@@ -146,6 +146,45 @@ class AccelerationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
             self.assertIn("PASS fx-t31-ui pointer track", result.stdout)
 
+    def test_lease_pointer(self):
+        # fx-gamecursor: the leased program's pointer (ShowCursor count,
+        # SetCursor shapes, DirectInput exclusive, ClipCursor) through the
+        # production desktop, cursor-only requests during the lease, and one
+        # bounded [desktop] lease-pointer record per lease.
+        out = ROOT / "build/host"
+        out.mkdir(parents=True, exist_ok=True)
+        sources = [ROOT / "apps/desktop" / name for name in
+                   ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c", "shell.c", "autoplay.c", "autoplay_content.c", "settings.c", "power_policy.c", "wallpaper.c", "keymap.c", "folder.c", "../files/model.c", "../files/transfer.c")]
+        sources += [*(ROOT / "apps/libdeskui" / n for n in ("draw.c","widgets.c","list.c","menu.c","dialog.c", "controls.c", "commdlg.c","textarea.c","icons.c","icon_map.c","iconx.c","fileicon.c","v3.c")), ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop/lease_pointer_test.c"]
+        with tempfile.TemporaryDirectory(prefix="lease-pointer-", dir=out) as directory:
+            binary = Path(directory) / "lease_pointer_test"
+            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=undefined",
+                            "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                            "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
+                            "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
+                            *map(str, sources), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"},
+                                    text=True, capture_output=True)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
+            for name in ("win32 holder", "native holder"):
+                self.assertIn("PASS fx-gamecursor " + name, result.stdout)
+            # fx-gamecursor2: scaled leases tracked with the map, the kernel's
+            # software pointer, colour and animated cursors.
+            for name in ("scaled lease", "no hardware cursor", "colour cursors"):
+                self.assertIn("PASS fx-gamecursor2 " + name, result.stdout)
+            records = [line for line in result.stderr.splitlines() if line.startswith("[desktop] lease-pointer ")]
+            self.assertEqual(len(records), 6, result.stderr[-4000:])   # one per lease
+            for line in records:
+                self.assertLessEqual(len(line), 240)
+            self.assertIn("pid=42 generation=91 cursor=shown shows=", records[0])
+            self.assertIn("tracked=1", records[1])                     # the scaled lease
+            self.assertIn("cursor=shown", records[2])                  # software pointer
+            self.assertIn("cursor=none", records[3])                   # an older kernel
+            self.assertRegex(records[4], r" colour=[1-9][0-9]* frames=[1-9]")
+            self.assertIn("pid=50 generation=91 cursor=shown shows=1 hides=0 shapes=1", records[5])
+
     def test_pointer_goldens(self):
         # f2-96: hardware and software pointer never both visible; golden
         # frames of each state and switch. CIUKI_RECORD_POINTER=1 rewrites

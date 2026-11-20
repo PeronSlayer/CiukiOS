@@ -68,8 +68,10 @@ static void user_options_sync(struct cp_app *a)
     if(w) { int disabled=!a->user_loaded || a->user_busy || !a->host.user_begin || !dirty;
         if(w->disabled!=disabled) { w->disabled=disabled; du_invalidate_widget(a->ui,w->id); } }
 }
+static void passwords_build(struct cp_app *);
 static void user_build(struct cp_app *a)
 {
+    if (accounts_mode(a) && a->page==CP_PASSWORDS) { passwords_build(a); return; }   /* fx-areafix-life2 */
     if(a->provider_active) { provider_build(a);return; }
     if (accounts_mode(a)) { accounts_build(a); return; }   /* sec-user-04 */
     int passwords=a->page==CP_PASSWORDS;

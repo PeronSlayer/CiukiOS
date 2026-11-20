@@ -84,7 +84,8 @@ void dd_lose(struct dd_device *d) {
   d->dirty = 0;
   for (struct dd_surface *s = d->surfaces; s; s = s->next)
     if (!((s->caps & DDSCAPS_SYSTEMMEMORY) &&
-          (s->caps & DDSCAPS_OFFSCREENPLAIN) && !s->implicit))
+          (s->caps & (DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE)) &&
+          !(s->caps & DDSCAPS_PRIMARYSURFACE) && !s->implicit))
       s->lost = 1;
 }
 void dd_sync(struct dd_device *d) {

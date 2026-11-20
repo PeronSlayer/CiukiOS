@@ -8862,14 +8862,6 @@ msgstr "Elimina utente"
 msgid "Remove this user from the logon list?\nThe profile's files will be kept."
 msgstr "Rimuovere l'utente dall'elenco di accesso?\nI file del profilo verranno conservati."
 
-#: apps/control/accounts.inc
-msgid "Remote Administration..."
-msgstr "Amministrazione remota..."
-
-#: apps/control/accounts.inc
-msgid "User profiles: every user has their own preferences, desktop icons, Network Neighborhood, Start menu and program groups."
-msgstr "Profili utente: ogni utente ha preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri."
-
 #: apps/control/provider.inc
 msgid "Remote administration is on: ADMIN$ and C$ accept the remote administration password."
 msgstr "Amministrazione remota attivata: ADMIN$ e C$ accettano la password di amministrazione remota."
@@ -8905,3 +8897,71 @@ msgstr "Gli amministratori di altri computer si connettono alle condivisioni nas
 #: apps/control/provider.inc
 msgid "Use 1 to 14 characters. Network passwords ignore letter case. File sharing must be on."
 msgstr "Usare da 1 a 14 caratteri. Le password di rete non distinguono maiuscole e minuscole. La condivisione dei file deve essere attiva."
+
+#: apps/control/app.c
+msgid "Passwords"
+msgstr "Password"
+
+#: apps/control/taxonomy.inc
+msgid "Passwords Properties"
+msgstr "Proprietà - Password"
+
+#: apps/control/accounts.inc
+msgid "Change Passwords"
+msgstr "Cambia password"
+
+#: apps/control/accounts.inc
+msgid "User Profiles"
+msgstr "Profili utente"
+
+#: apps/control/accounts.inc
+msgid "&All users of this computer use the same preferences and desktop settings"
+msgstr "&Tutti gli utenti di questo computer utilizzano le stesse preferenze e impostazioni del desktop"
+
+#: apps/control/accounts.inc
+msgid "&Users can customize their preferences and desktop settings. CiukiOS switches to your personal settings whenever you log on."
+msgstr "Gli &utenti possono personalizzare le preferenze e le impostazioni del desktop. CiukiOS passa alle impostazioni personali a ogni accesso."
+
+#: apps/control/accounts.inc
+msgid "User profile settings"
+msgstr "Impostazioni profili utente"
+
+#: apps/control/accounts.inc
+msgid "Include &desktop icons and Network Neighborhood contents in user settings"
+msgstr "Includi le icone del &desktop e il contenuto di Risorse di rete nelle impostazioni utente"
+
+#: apps/control/accounts.inc
+msgid "Include &Start menu and Program groups in user settings"
+msgstr "Includi il menu &Avvio e i gruppi di programmi nelle impostazioni utente"
+
+#: apps/control/accounts.inc
+msgid "CiukiOS always keeps a separate profile for every user account: its own preferences, desktop icons, Network Neighborhood, Start menu and program groups. These settings cannot be changed."
+msgstr "CiukiOS mantiene sempre un profilo separato per ogni account utente, con preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri. Queste impostazioni non possono essere modificate."
+
+#: apps/control/accounts.inc
+msgid "Windows password"
+msgstr "Password di Windows"
+
+#: apps/control/accounts.inc
+msgid "Click this button to change your Windows password."
+msgstr "Fare clic su questo pulsante per cambiare la password di Windows."
+
+#: apps/control/accounts.inc
+msgid "Change &Windows Password..."
+msgstr "Cambia password di &Windows..."
+
+#: apps/control/accounts.inc
+msgid "Other passwords"
+msgstr "Altre password"
+
+#: apps/control/accounts.inc
+msgid "Click this button to change your password for other password-protected services."
+msgstr "Fare clic su questo pulsante per cambiare la password di altri servizi protetti da password."
+
+#: apps/control/accounts.inc
+msgid "Change &Other Passwords..."
+msgstr "Cambia &altre password..."
+
+#: apps/control/accounts.inc
+msgid "&Network Password..."
+msgstr "Password di &rete..."

@@ -87,11 +87,8 @@ static void row_shell_custom_prompts(unsigned m)
     int y=s->box.y+3;for (int k=0;k<s->count;k++) { if (s->items[k].action==SH_ACT_NEW_TOOLBAR) { click(s->box.x+60,y+s->row_h/2,1);break; }y+=s->items[k].flags&SH_ITEM_SEPARATOR ? SH_SEPARATOR : s->row_h; }
     assert(d.sh.prompt_mode==2);step("New Toolbar folder dialog");tap(DU_KEY_ESC);step("New Toolbar cancelled");
     desk_menu_open(&d,SH_MENU_START,0,0);s=&d.sh.menus[0];click(s->box.x+100,s->box.y+3+s->row_h/2,2);
-    /* deskicons (5a114077f): the Start item context menu is the Windows 98
-     * one now (Open, Send To, Cut, Copy, Create Shortcut, Delete, Rename,
-     * ...), shown over the Start menu: its Rename row is found by action. */
-    s=&d.sh.menus[d.sh.levels-1];assert(s->kind==SH_MENU_START_ITEM);
-    y=s->box.y+3;for (int k=0;k<s->count;k++) { if (s->items[k].action==SH_ACT_START_RENAME) { click(s->box.x+60,y+s->row_h/2,1);break; }y+=s->items[k].flags&SH_ITEM_SEPARATOR ? SH_SEPARATOR : s->row_h; }
+    s=&d.sh.menus[d.sh.levels-1];y=s->box.y+3;   /* the context menu (topmost level) grew (Send To, Cut, Copy...): find Rename by action */
+    for (int k=0;k<s->count;k++) { if (s->items[k].action==SH_ACT_START_RENAME) { click(s->box.x+60,y+s->row_h/2,1);break; }y+=s->items[k].flags&SH_ITEM_SEPARATOR ? SH_SEPARATOR : s->row_h; }
     assert(d.sh.prompt_mode==3);step("Start item Rename dialog");tap(DU_KEY_ESC);step("Rename cancelled");
     free(d.sh.custom);d.sh.custom=NULL;wm_end();
 }

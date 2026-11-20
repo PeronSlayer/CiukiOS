@@ -70,7 +70,7 @@ ACCESSORIES = {
     "welcome": ["welcome_main.c", "welcome_view.c"],
     "update": ["update_gui.c", "update_view.c", "update_centre.c"],
     # fx-area-selftest: the trial self-test driver, started by the desktop for an SSH request (docs/design/area-selftest.md).
-    "areatest": ["../areatest/areatest_main.c", "../areatest/model.c"],
+    "areatest": ["../areatest/areatest_main.c", "../areatest/model.c", "../areatest/shots.c"],
 }
 # G30 system tools (apps/systools): Start > Programs > Accessories > System Tools.
 SYSTOOLS = ("diskmgmt", "resmeter", "schedtask", "sysinfo", "sysmon")

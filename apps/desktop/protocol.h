@@ -600,14 +600,23 @@ enum desk_opcode {
  *   damage_px, copy_bytes; result 0.
  * MENU: a = menu kind (0 the Start menu, else the SH_MENU_* kind a SUBMENU
  *   entry names), b = entry index; result = entries in that menu; payload
- *   "label\ticon\taction\targ\tflags\thash16\thash32" (hashes: FNV-1a of
- *   the pixels the menu draws, 0 without an icon).
+ *   "label\ticon\taction\targ\tflags\thash16\thash32\tclass" (hashes: FNV-1a
+ *   of the pixels the menu draws, 0 without an icon; class "generic" when
+ *   the picture is the default program icon, "document" for a file shown
+ *   with its type's icon, else "own", fx-areafix1).
  * FRAMES: starts the frame-test script (selftest_frames.h); result 0, then
  *   one unsolicited AREATEST_RESULT (serial of the request, op FRAMES) with
- *   the "desktop_frames ..." figure text.
+ *   the script's figures in the compact form of apps/areatest/model.h
+ *   at_frames_compact ("complete=C full=... move_bytes=...", fx-areafix1).
  * WINDOW: a = window id; payload u32 pid, first-frame ms after launch
  *   (UINT32_MAX none), ms since the last frame, frames received, flags
- *   (1 unresponsive, 2 minimized, 4 closing, 8 focused).
+ *   (1 unresponsive, 2 minimized, 4 closing, 8 focused), then (fx-areashots)
+ *   i32 x, y, w, h: the window's frame with its drop shadow in screen
+ *   coordinates (desk_outer), the rectangle of its screenshot (36 bytes),
+ *   then (fx-areafix1) ms since the last frame that was not a caret blink
+ *   (caret_damage.h), caret blinks received, and ms the latest PING has
+ *   waited for its PONG (0 when answered): 48 bytes (a reader of the first
+ *   20 or 36 still works).
  * KEY: a = CIUKI_CONSUMER_* volume/brightness action, pressed and released
  *   through the desktop's own handler; payload u32 volume, muted,
  *   brightness index before, the same after, mixer state; result 0 or -errno.
@@ -616,8 +625,17 @@ enum desk_opcode {
  * INPUT: a = CIUKI_INPUT_KEY (keys only), b = key code (1..767, the
  *   kernel's input codes), c = 1 press, 0 release, 2 repeat; the event goes
  *   through desk_input as a keyboard's would (the kernel's trusted secure
- *   attention is not reachable this way). */
-enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_LAST = DESK_AT_INPUT };
+ *   attention is not reachable this way).
+ * MENU_SHOW (fx-areashots): a = depth (0..4) in the low byte, or 0xff to close,
+ *   and the expected menu kind of the last level (the census named it) in the
+ *   bits above (a >> 8); b = the SUBMENU entry indices of levels 0 and 1, c =
+ *   those of levels 2 and 3 (16 bits each, the lower level in the low half).
+ *   Opens the real Start menu and the chain of submenus down to that menu,
+ *   for the screenshot; depth 0 is the Start menu alone; 0xff closes it.
+ *   Result: the open levels, -ENOENT when the live menu differs from the
+ *   census, -EINVAL for a bad depth or kind, -EBUSY while the machine powers
+ *   down. */
+enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_LAST = DESK_AT_MENU_SHOW };
 #define DESK_AT_PAYLOAD_MAX DESK_ARG_MAX
 #define DESK_AT_WINDOW_UNRESPONSIVE 1u
 #define DESK_AT_WINDOW_MINIMIZED 2u

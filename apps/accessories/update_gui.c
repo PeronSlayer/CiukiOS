@@ -70,15 +70,20 @@ static unsigned update_removable(void *ctx, char folders[][32], unsigned cap)
     }
     return n;
 }
+/* fx-areafix-life2: while a step runs the window tells the user it closes
+ * when the step ends (upd_close_request) instead of ignoring the request. */
 static int close_request(struct du_window *window,void *user)
 {
     (void)window; struct upd_main *m=user;
-    return !m->app.worker;
+    return upd_close_request(&m->app);
 }
 static void idle(void *user)
 {
     struct upd_main *m = user;
     if (m->app.closing && !m->app.worker) du_window_close(&m->window);
+    /* The deferred close waits for the step's result or restart answer
+     * and for the desktop's reply to a Restart now request. */
+    else if (!m->pending && upd_close_due(&m->app)) du_window_close(&m->window);
 }
 int main(int argc, char **argv)
 {

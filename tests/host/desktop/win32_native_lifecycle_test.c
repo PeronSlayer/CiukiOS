@@ -16,6 +16,13 @@ static void dos_metadata_delay(const char *);
 #include <unistd.h>
 #include <ciuki/w32_diagnostics.h>
 #include <ciuki/w32_core.h>
+#include "../../../apps/w32srv/console_protocol.h"
+int desk_w32_console_fd(void);
+int desk_w32_console_ready(void);
+/* fx-idlework: the desktop's watch channel (w32srv's console and end-session events). */
+static int watch_fixture,watch_fd=-1;
+static unsigned watch_enrolled,watch_count;
+static uint32_t watch_queue[8],poll_key,poll_count;
 void desk_cursor_update(struct desktop *d) { (void)d; }
 static unsigned directory_state=CIUKI_PROC_LIVE;
 int ciuki_proc_list(void *p,uint32_t n)
@@ -50,8 +57,21 @@ static unsigned autoplay_spawned, autoplay_release;
 static int autoplay_report;
 static uint32_t autoplay_pid=701;
 static _Thread_local int autoplay_rpc;
+/* fx-areafix-life2: a shortcut to a bundled console program reaches the
+ * shared launcher (client.c task_launch opens the Terminal) with its scoped
+ * Run, Start in and Close on exit. */
+static unsigned console_launches; static char console_name[16],console_cwd[96],console_args[4][32];
+static int console_argc,console_show,console_mode;
+static int console_launch(struct desktop *d,const char *name,const char *const *args,unsigned count)
+{
+    console_launches++; snprintf(console_name,sizeof(console_name),"%s",name);
+    snprintf(console_cwd,sizeof(console_cwd),"%s",d->launch_cwd ? d->launch_cwd : "");
+    console_argc=(int)count; for(unsigned k=0;k<count && k<4;k++) snprintf(console_args[k],sizeof(console_args[k]),"%s",args[k]);
+    console_show=d->launch_show; console_mode=d->launch_console; return 161;
+}
 int desk_task_launch(struct desktop *d,const char *name,const char *arg)
 {
+    if (!strcmp(name,"lua") || !strcmp(name,"tcc")) { assert(!arg); return console_launch(d,name,NULL,0); }
     if (!strcmp(name,"tasks")) {
         assert(!arg && !strcmp(d->launch_cwd,"/Programs")); taskman_reuses++; return 142;
     }
@@ -59,6 +79,7 @@ int desk_task_launch(struct desktop *d,const char *name,const char *arg)
 }
 int desk_task_launch_args(struct desktop *d,const char *name,const char *const *args,unsigned count)
 {
+    if (!strcmp(name,"lua") || !strcmp(name,"tcc")) return console_launch(d,name,args,count);
     if (!strcmp(name,"tasks")) {
         assert(count==1 && !strcmp(args[0],"--test=tasks") && !strcmp(d->launch_cwd,"/Programs"));
         taskman_reuses++; return 142;
@@ -120,10 +141,14 @@ void desk_launch_origin(struct desktop *d,unsigned origin,const char *label)
 
 static unsigned listens; /* fx-acceptwake: W32_SVC_LISTEN after registration */
 int desk_w32_listen_fd(void);
+/* fx-w32first2: the main loop reports the listener readable (a pending
+ * link); the fixture does so wherever it makes a link pending. */
+void desk_w32_listen_ready(void);
+static unsigned accept_calls,feedback_calls;   /* fx-w32first2: system calls per turn */
 uint32_t desk_w32_record(void *record,uint32_t bytes)
 {
     if(((struct ciuki_w32_header *)record)->operation==W32_SYSTEM){
-        struct ciuki_w32_system_args *a=record;
+        struct ciuki_w32_system_args *a=record;feedback_calls++;
         assert(bytes==sizeof(*a) && a->action==W32_S_LAUNCH_FEEDBACK);
         if(a->value){assert(a->value==701);feedback_pending--;}
         a->result=feedback_pending; a->low=feedback_pending?5000:0;
@@ -137,7 +162,7 @@ uint32_t desk_w32_record(void *record,uint32_t bytes)
     if(a->action==1){if(authorized)a->result=1;else a->error=5;}
     else if(a->action==W32_SVC_LISTEN){listens++;a->result=1;a->endpoint=62;} /* fx-acceptwake */
     else {
-        assert(a->action==3);
+        assert(a->action==3);accept_calls++;
         if(accept_pending){a->result=1;a->endpoint=61;a->pid=autoplay_fixture ? autoplay_pid : 701;accept_pending=0;}
     }
     return 0;
@@ -147,7 +172,7 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
 {
     if (autoplay_fixture && !strcmp(path,"/System/Win32/shell-launch")) {
         assert(count==1 && maps[0].target==4 && !strcmp(argv[1],"0"));
-        accept_pending=1; __atomic_store_n(&autoplay_spawned,1,__ATOMIC_RELEASE); return 900;
+        accept_pending=1;desk_w32_listen_ready(); __atomic_store_n(&autoplay_spawned,1,__ATOMIC_RELEASE); return 900;
     }
     /* The snapshot lists a live pid 700: a survivor of an earlier desktop
      * when this process's pid is above it (no reset), a child otherwise;
@@ -161,9 +186,17 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
 static unsigned kills;   /* review P2-7: the bounded shutdown's SIGKILL */
 int __wrap_kill(pid_t pid,int signo){assert(pid==(int)(100+starts) && (signo==SIGTERM || signo==SIGKILL));if(signo==SIGKILL)kills++;else signals++;return 0;}
 int desk_add_client(struct desktop *d,int fd){assert(fd==61);d->clients[1].channel=fd;return 1;}
-int ciuki_channel_pair(int *fds){assert(autoplay_fixture);assert(!pipe(fds));autoplay_report=fds[0];return 0;}
+int ciuki_channel_pair(int *fds)
+{
+    if(watch_fixture && watch_fd<0){assert(!pipe(fds));watch_fd=fds[0];return 0;}
+    assert(autoplay_fixture);assert(!pipe(fds));autoplay_report=fds[0];return 0;
+}
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
+    if(watch_fixture && fd==7 && m->length==8 && m->fd_count==1){   /* the desktop enrolls its watch channel */
+        uint32_t words[2];memcpy(words,m->data,8);assert(words[0]==W32C_WATCH_MAGIC && words[1]==1 && flags==DONTWAIT);
+        watch_enrolled++;return 0;
+    }
     assert(fd==7 && flags==DONTWAIT && !pthread_equal(pthread_self(),desktop_thread));
     memcpy(&idle_packet,m->data,sizeof(idle_packet));
     if(idle_packet.kind==W32R_BEGIN){
@@ -180,15 +213,26 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 }
 int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 {
+    if(watch_fd>=0 && fd==watch_fd){
+        assert(flags==DONTWAIT && pthread_equal(pthread_self(),desktop_thread));
+        if(!watch_count){errno=EAGAIN;return -1;}
+        memset(m,0,sizeof(*m));m->length=4;memcpy(m->data,&watch_queue[--watch_count],4);return 1;
+    }
     if (autoplay_fixture && fd==autoplay_report) {
         if (!__atomic_load_n(&autoplay_release,__ATOMIC_ACQUIRE)) {errno=EAGAIN;return -1;}
         memset(m,0,sizeof(*m));m->sender_pid=900;m->length=8;desk_put32(m->data,autoplay_pid);return 1;
     }
     assert(fd==7 && flags==DONTWAIT && !pthread_equal(pthread_self(),desktop_thread));
     memset(m,0,sizeof(*m));m->length=256;
-    struct w32r_packet p={.version=1,.id=idle_packet.id,.kind=idle_packet.kind,.total=sizeof(struct w32r_reply)};
-    p.offset=p.kind==W32R_READ?sizeof(struct w32r_reply):idle_packet.total;
-    if(p.kind==W32R_READ){struct w32r_reply r={.version=1};memcpy(p.bytes,&r,sizeof(r));if(!autoplay_rpc)__atomic_add_fetch(&idle_finished,1,__ATOMIC_RELEASE);}
+    /* fx-w32first2: the desktop sends W32R_PACKET_INLINE packets and w32srv
+     * answers in that version; the answer that completes the request
+     * carries the (here 40-byte) reply, so no READ follows. fx-idlework: the
+     * reply carries the fixture's delayed-request key/count. */
+    assert(idle_packet.version==W32R_PACKET_INLINE);
+    struct w32r_packet p={.version=idle_packet.version,.id=idle_packet.id,.kind=idle_packet.kind,.total=sizeof(struct w32r_reply)};
+    assert(p.kind!=W32R_READ);
+    p.offset=idle_packet.total;
+    struct w32r_reply r={.version=1,.key=poll_key,.count=poll_count};memcpy(p.bytes,&r,sizeof(r));if(!autoplay_rpc)__atomic_add_fetch(&idle_finished,1,__ATOMIC_RELEASE);
     memcpy(m->data,&p,sizeof(p));return 1;
 }
 static void idle_traffic(struct desktop *d)
@@ -225,6 +269,32 @@ static void idle_traffic(struct desktop *d)
     advance(110999);desk_w32_poll(d);assert(idle_calls==4);
     advance(111000);desk_w32_poll(d);wait_for(&idle_finished,5);
     puts("PASS desktop idle: blocked 2 s RPC off frame thread, one persistent worker, boot once, 500 ms HWND/launch and 5 s quiet intervals");
+}
+/* fx-idlework: with the watch channel enrolled an idle desktop never polls
+ * w32srv; ExitWindowsEx's event polls at once and a delayed request
+ * (InitiateSystemShutdown) is polled again when it falls due. */
+static void idle_events(struct desktop *d)
+{
+    unsigned calls=idle_calls,finished=idle_finished;
+    watch_fixture=1;assert(desk_w32_console_fd()==watch_fd && watch_fd>=0 && watch_enrolled==1);
+    d->clients[0].v3_win32_hwnd=123;   /* an installer's message box is up */
+    for(uint64_t ms=111100;ms<=171000;ms+=100){advance(ms);desk_w32_poll(d);}
+    assert(idle_calls==calls && desk_w32_storage_deadline()==UINT64_MAX);
+    printf("fx-idlework idle minute with a Win32 window: end-session polls=%u (fixed interval: 120)\n",idle_calls-calls);
+    watch_queue[watch_count++]=W32C_WATCH_SESSION;poll_key=700;poll_count=30000;
+    desk_w32_poll(d);wait_for(&idle_finished,finished+1);assert(idle_calls==calls+1);
+    for(unsigned i=0;i<20;i++){desk_w32_poll(d);struct timespec t={0,1000000};nanosleep(&t,NULL);}
+    assert(desk_w32_storage_deadline()==201000000000ull);
+    poll_key=poll_count=0;
+    advance(200999);desk_w32_poll(d);assert(idle_calls==calls+1);
+    advance(201000);desk_w32_poll(d);wait_for(&idle_finished,finished+2);
+    for(unsigned i=0;i<20;i++){desk_w32_poll(d);struct timespec t={0,1000000};nanosleep(&t,NULL);}
+    assert(idle_calls==calls+2 && desk_w32_storage_deadline()==UINT64_MAX);
+    /* A console change read by the end-session drain stays for its consumer. */
+    watch_queue[watch_count++]=W32C_WATCH_MAGIC;desk_w32_poll(d);
+    assert(idle_calls==calls+2 && desk_w32_console_ready()==1 && desk_w32_console_ready()==0);
+    d->clients[0].v3_win32_hwnd=0;watch_fixture=0;
+    puts("PASS fx-idlework end-session events: no poll in an idle minute, one on ExitWindowsEx's event, one when a delayed request falls due, console events kept");
 }
 static void *autoplay_launch_thread(void *arg)
 {
@@ -268,7 +338,7 @@ int main(void)
     authorized=0;assert(desk_w32_start(&d)==-EAGAIN);desk_w32_poll(&d);assert(!starts);
     authorized=1;assert(!desk_w32_start(&d));assert(starts==1);
     assert(listens==1 && desk_w32_listen_fd()==62); /* fx-acceptwake: the listener joins the desktop's poll set */
-    feedback_pending=2;accept_pending=1;desk_w32_poll(&d);
+    feedback_pending=2;accept_pending=1;desk_w32_listen_ready();desk_w32_poll(&d);
     assert(d.clients[1].pid==701 && d.clients[1].awaiting_frame && d.clients[1].launch_feedback_remote);
     assert(d.launch_remote_count==2 && d.launch_remote_until==5000000000ull && d.launch_presented);
     d.launch_presented(&d,701);assert(d.launch_remote_count==1);
@@ -321,9 +391,24 @@ int main(void)
     strcpy(r.target,"C:\\Documents\\tasks");
     assert(desk_w32_native_shortcut(&d,&r)==-EPERM && taskman_reuses==2);
     puts("PASS fx-taskmgr native shortcut shares Task Manager admission, preserves state, refuses forged identity");
+    /* fx-areafix-life2: the Start menu's Tiny C Compiler and Lua shortcuts open their console window (the
+     * shared launcher), not a windowless process: arguments, Run, Start in and Close on exit go with them,
+     * and the scoped launch state is restored. No Start in: no working directory (the Terminal's home). */
+    strcpy(r.target,"C:\\Programs\\tcc");strcpy(r.arguments,"hello.c -o hello");strcpy(r.directory,"D:\\Working Directory");
+    r.show=7;r.console=DESK_LINK_CONSOLE_CLOSE;d.launch_show=1;d.launch_console=0;d.launch_cwd=NULL;
+    assert(desk_w32_native_shortcut(&d,&r)==161 && console_launches==1 && native_launches==3);
+    assert(!strcmp(console_name,"tcc") && console_argc==3 && !strcmp(console_args[0],"hello.c") && !strcmp(console_args[2],"hello") &&
+           !strcmp(console_cwd,"/mnt/d/Working Directory") && console_show==7 && console_mode==DESK_LINK_CONSOLE_CLOSE);
+    assert(d.launch_show==1 && !d.launch_console && !d.launch_cwd && !strcmp(d.launch_arg,"retained") && !strcmp(d.launch_argv[0],"sentinel"));
+    strcpy(r.target,"C:\\Programs\\lua");r.arguments[0]=0;r.directory[0]=0;r.show=1;r.console=DESK_LINK_CONSOLE_KEEP;
+    assert(desk_w32_native_shortcut(&d,&r)==161 && console_launches==2 && native_launches==3);
+    assert(!strcmp(console_name,"lua") && !console_argc && !console_cwd[0] && console_mode==DESK_LINK_CONSOLE_KEEP && !d.launch_console);
+    r.console=3;assert(desk_w32_native_shortcut(&d,&r)==-EINVAL && console_launches==2);   /* not a valid record */
+    r.console=0;
+    puts("PASS fx-areafix-life2 console shortcuts: Lua and TCC shortcuts open their console window with arguments, Run, Start in and Close on exit");
     puts("PASS native shortcut uses existing launcher identity, extended argument vector, retained launch state and child-specific cwd");
     puts("PASS native desktop wiring: exact authorized child, crash/kill restart, flush-exit barrier, no restart during power-off, Cancel resumes service, failed flush blocks power-off");
-    many_arguments=0;idle_traffic(&d);
+    many_arguments=0;idle_traffic(&d);idle_events(&d);
     /* Review P2-7 (T23 c42f556e): the service's shutdown flush is bounded.
      * Not exited 10 s after SIGTERM: SIGKILL; reaped after that: the flush is
      * lost but the shutdown goes on (1, not -EIO); not reaped 10 s after the
@@ -348,11 +433,28 @@ int main(void)
      * keeps awaiting_frame. AutoPlay must not wait for that flag forever. */
     static struct desktop session;
     session.logon_session=1; desk_w32_start(&session);
-    accept_pending=1; feedback_pending=0; advance(400000); desk_w32_poll(&session);
+    accept_pending=1;desk_w32_listen_ready(); feedback_pending=0; advance(400000); desk_w32_poll(&session);
     assert(session.clients[1].awaiting_frame && session.clients[1].launch_feedback_remote);
     assert(!session.clients[1].window && !session.launch_remote_count && !session.launch_remote_until);
     assert(session.clients[1].launched_ns==400000000000ull);
     autoplay_handoff(&session);
     puts("PASS fx-acc-autoplay producer: LOGON server retains windowless awaiting_frame transport after remote startup feedback ends");
+    /* fx-w32first2: an idle desktop turn makes neither the ACCEPT nor the
+     * pending-start system call; a readable listener accepts at once, the
+     * pending-start count is asked every 100 ms and every turn while starts
+     * are pending. */
+    advance(500000); desk_w32_poll(&session);
+    unsigned a0=accept_calls,f0=feedback_calls;
+    for(unsigned i=0;i<50;i++) desk_w32_poll(&session);
+    assert(accept_calls==a0 && feedback_calls==f0);
+    advance(500099); desk_w32_poll(&session); assert(feedback_calls==f0);
+    advance(500100); desk_w32_poll(&session); assert(feedback_calls==f0+1 && accept_calls==a0);
+    desk_w32_listen_ready(); desk_w32_poll(&session); assert(accept_calls==a0+1);
+    feedback_pending=1; advance(500200); desk_w32_poll(&session); assert(session.launch_remote_count==1);
+    f0=feedback_calls; desk_w32_poll(&session); desk_w32_poll(&session); assert(feedback_calls==f0+2);
+    feedback_pending=0; desk_w32_poll(&session); assert(!session.launch_remote_count);
+    f0=feedback_calls; desk_w32_poll(&session); assert(feedback_calls==f0);
+    advance(501300); desk_w32_poll(&session); assert(accept_calls==a0+2); /* the 1 s safety net */
+    puts("PASS fx-w32first2 desktop turn: idle turns make no ACCEPT or pending-start call; readable listener, 100 ms cadence, pending starts and 1 s fallback");
     return 0;
 }

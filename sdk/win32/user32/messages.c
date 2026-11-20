@@ -2,6 +2,11 @@
 #include "internal.h"
 #include <w32/controls.h>
 BOOL u32_message(struct ciuki_w32_message_args *a) {
+  /* fx-w32first: another thread (possibly another process) may look this
+   * window up in w32srv's directory: deferred creation changes go first.
+   * Tid 0 names the calling thread itself (queue marks and reads). */
+  if (u32_sync_deferred && a->tid && a->tid != u32_tid())
+    u32_sync_flush();
   a->header = K32_HEADER(W32_MESSAGE, *a);
   a->result = a->error = 0;
   UINT saved = u32_suspend();

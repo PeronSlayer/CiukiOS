@@ -100,11 +100,26 @@ static UINT shape(HCURSOR h) {
     return DESK_CURSOR_ARROW;
   }
 }
+/* fx-gamecursor: Wine 10.0 dinput/mouse.c mouse_acquire calls
+ * ShowCursor(FALSE) for an exclusive system mouse and mouse_unacquire
+ * ShowCursor(TRUE) (Microsoft IDirectInputDevice8::SetCooperativeLevel: "If
+ * the system mouse is acquired in exclusive mode, the pointer is removed from
+ * the screen until the device is unacquired"). CiukiOS DirectInput keeps that
+ * acquisition as USER's exclusive window (input.c u32_input_exclusive, set by
+ * CiukiUserInputPointer) instead of a count change that a lost acquisition
+ * could leave unpaired: the thread owning that window counts one lower while
+ * it lasts, so ShowCursor's result, GetCursorInfo and the visibility sent to
+ * the desktop are Wine's. */
+int u32_cursor_count(const struct u32_thread *t) {
+  struct u32_window *x = u32_input_exclusive ? u32_window(u32_input_exclusive) : 0;
+  int n = t->cursor_count;
+  return x && x->tid == t->id && n > -32768 ? n - 1 : n;
+}
 static BOOL publish(void) {
   struct u32_thread *t = u32_thread();
   if (!t) return 0;
   HCURSOR current = t->cursor;
-  int cursor_count = t->cursor_count;
+  int cursor_count = u32_cursor_count(t);
   struct u32_window *target = u32_window(t->cursor_window);
   if (!target) target=u32_window(u32_foreground);
   if (target && target->tid != t->id) return 1;
@@ -175,19 +190,22 @@ int W32API ShowCursor(BOOL show) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
   if (!t) return 0;
-  int before = t->cursor_count;
+  int before = u32_cursor_count(t);
   if (show && t->cursor_count < 32767)
     t->cursor_count++;
   if (!show && t->cursor_count > -32768)
     t->cursor_count--;
+  int after = u32_cursor_count(t);
   /* fx-hlrun: the cursor is shown while the display count is >= 0
    * (Microsoft ShowCursor); the desktop uses only that, so a call that keeps
    * the visibility sends nothing. Half-Life's launcher calls ShowCursor(TRUE)
    * and ShowCursor(FALSE) on every pass of its idle loop. */
-  if ((before >= 0) != (t->cursor_count >= 0))
+  if ((before >= 0) != (after >= 0))
     publish();
-  return t->cursor_count;
+  return after;
 }
+/* fx-gamecursor: an exclusive DirectInput acquisition began or ended. */
+void u32_cursor_publish(void) { (void)publish(); }
 HCURSOR W32API SetCursor(HCURSOR h) {
   U32_GUARD;
   if (h && U32_PTR(h) < 0x10000) {

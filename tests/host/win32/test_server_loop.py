@@ -14,7 +14,7 @@ class ServerLoopTests(unittest.TestCase):
         cls.binary = out / 'server-loop'
         sources = [ROOT / 'tests/host/win32/server_loop_test.c']
         sources += [ROOT / 'apps/w32srv' / (name + '.c') for name in
-                    ('registry', 'storage', 'defaults', 'directory', 'protocol')]
+                    ('registry', 'storage', 'defaults', 'directory', 'protocol', 'identity')]
         subprocess.run([
             'clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
@@ -41,6 +41,12 @@ class ServerLoopTests(unittest.TestCase):
 
     def test_shutdown_countdown_after_idle(self):
         self.execute(2)
+
+    def test_credentials_checked_once_per_connection(self):
+        self.execute(5)
+
+    def test_foreign_credentials_refused_at_accept(self):
+        self.execute(6)
 
     def test_console_notification_enrollment(self):
         self.execute(3)

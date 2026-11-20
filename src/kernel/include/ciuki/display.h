@@ -40,6 +40,9 @@ int display_recovery_query(struct ciuki_display_recovery *);
 struct ciuki_w32_display_args;
 uint32_t w32_display_call(struct proc_thread *, struct ciuki_w32_display_args *);
 bool display_present_active(void);
+/* fx-gamecursor: the desktop that granted the active present lease, naming
+ * the lease's framebuffer generation (proc/grants.c cursor requests). */
+bool display_present_cursor_admit(uint32_t desktop, uint32_t generation);
 int display_present_revoke_kernel(void);
 void display_present_poll(void);
 void display_present_process_exit(struct process *);

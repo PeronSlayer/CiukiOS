@@ -70,6 +70,34 @@ class KernelLoaderTests(unittest.TestCase):
         (self.out/'corpus-results.json').write_text(json.dumps(results,indent=2)+'\n')
         print(f'kernel personality corpus: {len(results)}/137; peak bytes {min(peaks)}..{max(peaks)}')
 
+    def test_corpus_through_image_cache(self):
+        """fx-dllcache: the same 137 outcomes when every DLL goes through
+        W32_LDR_HEADERS (header-only snapshot parsed by the real ntdll
+        loader) and W32_LDR_IMAGE|W32_LDR_CACHED, kernel-relocated images
+        included; the cache is empty again at teardown."""
+        import re
+        env=dict(self.env,W32_MODEL_IMAGE_CACHE='1')
+        totals={'hits':0,'misses':0,'relocations':0};results=0
+        for spec in fixtures.manifests():
+            image=next(self.images/n for n in self.hashes if Path(n).stem==spec['id'])
+            error=spec['census'].get('error')
+            refusal=(error,193) if error else test_loader.LoaderTests.RUNTIME_REFUSALS.get(spec['id'])
+            with self.subTest(image=image.name):
+                result=subprocess.run([self.program,self.images,'load','/'+image.name,'/','observe'],
+                    capture_output=True,text=True,env=env,timeout=30)
+                out=result.stdout+result.stderr
+                self.assertEqual(result.returncode,1 if refusal else 0,out)
+                self.assertIn(f'REFUSE {refusal[0]} {refusal[1]}' if refusal else 'PASS load',out)
+                self.assertIn('KERNEL_MODEL teardown PASS',out)
+                stats=re.search(r'IMAGE_CACHE hits=(\d+) misses=(\d+) relocations=(\d+)',out)
+                self.assertIsNotNone(stats,out)
+                for key,value in zip(('hits','misses','relocations'),stats.groups()):totals[key]+=int(value)
+                results+=1
+        self.assertEqual(results,137)
+        self.assertGreater(totals['misses'],0)
+        print(f"image cache corpus: 137/137 same outcomes; misses={totals['misses']} hits={totals['hits']} "
+              f"kernel relocations={totals['relocations']}")
+
     def test_stub_records_have_process_budget_and_keep_fatal_load_diagnostics(self):
         out=self.command('diagnostics',self.images/'console.exe')
         self.assertEqual(out.count('[win32] stub fixture.dll!FixtureMissing'),1)

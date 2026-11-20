@@ -515,8 +515,8 @@ static void spawn_hold(void)
     pthread_mutex_unlock(&spawn_hold_lock);
 }
 static int real_spawn_mode;
-static unsigned areatest_spawns;
-static int areatest_argc;
+static unsigned areatest_spawns __attribute__((unused));   /* read only by the non-footprint includes */
+static int areatest_argc __attribute__((unused));
 static char areatest_argv[8][256];
 static const char *icon_spawn_path;
 ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],
@@ -594,8 +594,9 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
     else if (!strcmp(path,"/Programs/diskmgmt")) {
         assert(!strcmp(argv[0],"diskmgmt") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
     }
-    else if (!strcmp(path,"/Programs/areatest")) {
-        /* atfix: record the child's argv exactly as execve would receive it */
+    else if (!strcmp(path,"/Programs/areatest") || !strcmp(path,"/Programs/terminal")) {
+        /* atfix: record the child's argv exactly as execve would receive it
+         * (fx-areafix1: also the Terminal a console program opens in) */
         areatest_spawns++; areatest_argc=0;
         for (unsigned i=0;argv[i] && i<8;i++) { snprintf(areatest_argv[i],sizeof(areatest_argv[i]),"%s",argv[i]); areatest_argc++; }
     }
@@ -1192,6 +1193,7 @@ static void key(struct desktop *d,int code) { desk_shell_key(d,code,1); desk_she
 #include "launch_input_test.h"
 #include "launch_async_test.h"
 #include "areatest_launch_test.h"
+#include "areatest_shots_test.h"
 #endif
 static unsigned cd_player_launches;
 static int cd_player_error;
@@ -1875,9 +1877,11 @@ __attribute__((noinline)) static void test_network_service(void)
 static void test_g9_run(void)
 {
     static struct desktop d; desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
-    d.programs[0]=(struct desk_program){"hello","/Programs/hello"}; d.program_count=1; d.launch=launch_program;
+    /* fx-areafix1: Hello is a console program; Run starts it in the Terminal. */
+    d.programs[0]=(struct desk_program){"hello","/Programs/hello"}; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};
+    d.program_count=2; d.launch=launch_program;
     assert(!setenv("CIUKIRUN","C:\\PROGRAMS\\HELLO",1));
-    char env_command[]="%ciukirun%"; assert(run_command(&d,env_command)>0);
+    char env_command[]="%ciukirun%"; assert(run_command(&d,env_command)>0 && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=hello"));   /* fx-areafix-life2: Hello keeps its window */
     assert(d.sh.run_save_count==1 && !strcmp(d.sh.run_saves[0],env_command)); assert(!unsetenv("CIUKIRUN"));
     drop_all(&d); fake_reset();
     desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
@@ -2720,6 +2724,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--launch-input")) { test_launch_input(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--launch-async")) { test_launch_async(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--areatest-launch")) { test_areatest_launch(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--areatest-shots")) { test_areatest_shots(); return 0; }   /* fx-areashots */
 #endif
     test_network_service();
     test_clock_double_click();
@@ -2840,9 +2845,10 @@ int main(int argc,char **argv)
     puts("PASS production launcher: explicit channel-only inheritance/group, CLOEXEC/spawn rollback, PID binding, menu/drag/close/reap evidence, capacity, Files launch/checkpoints");
     /* The Run dialog strips the complete Programs prefix before menu lookup. */
     desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
-    d.programs[0]=hello; d.program_count=1; d.launch=launch_program;
+    d.programs[0]=hello; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};   /* fx-areafix1: Hello opens in the Terminal */
+    d.program_count=2; d.launch=launch_program;
     char command[]="/Programs/hello";
-    assert(run_command(&d,command)>0);
+    assert(run_command(&d,command)>0 && !strcmp(areatest_argv[0],"terminal") && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=hello"));
     drop_all(&d); fake_reset();
     {
         int saved_errno=errno;
@@ -2873,6 +2879,7 @@ int main(int argc,char **argv)
     test_dos_mode_session();
     test_dos_placement();
     test_t23_hang_close();
+    test_end_task_modal_owner();
     test_close_run_focus();
     test_thread_capacity(); /* last: it leaves the launcher worker started */
     return 0;

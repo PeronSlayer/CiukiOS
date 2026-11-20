@@ -454,7 +454,10 @@ static void test_security_retention(struct proc_thread *system)
         retire(ids[i]);CHECK(!security_subject_live(held[i]));
     }
     struct ciuki_credential c=standard(1200);struct ciuki_security_profile profile=profile_for(c.uid);uint32_t id;
-    CHECK(security_session_create(&c,&profile,&id)==-EAGAIN);
+    /* fx-sessionr3 admission (user-security-kernel.md, forced session end
+     * item 5): no free slot because ordinary holders still reference DEAD
+     * records answers EBUSY (LOGON retries); ENOSPC is only for leftovers. */
+    CHECK(security_session_create(&c,&profile,&id)==-EBUSY);
     for (unsigned i=0;i<4;i++) security_subject_put(held[i]);
     CHECK(!security_session_create(&c,&profile,&id) && id>ids[3]);
     struct process *reserved;CHECK(!proc_prepare(system->process,&reserved));CHECK(!security_session_attach(reserved,id));

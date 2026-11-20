@@ -292,6 +292,89 @@ static void test_filter(void)
     CHECK(at_fnv1a("a", 1, AT_FNV_SEED) == 0xe40c292cu);
 }
 
+/* fx-areafix1: the Start menu census rule shared by the driver and the host menu census. */
+static int row(struct at_menu_census *k, int kind, const char *text, int *submenu, int *other)
+{
+    char buffer[256]; snprintf(buffer, sizeof(buffer), "%s", text);
+    return at_menu_census_row(k, kind, buffer, submenu, other);
+}
+static void test_menu_census(void)
+{
+    static struct at_menu_census k;
+    int sub = 0, other = -1;
+    at_menu_census_init(&k);
+    CHECK(row(&k, 0, "Programs\tapplications-other\t1\t2\t0\t11\t12\town", &sub, &other) == AT_MENU_ROW_SUBMENU && sub == 2);
+    CHECK(row(&k, 0, "\t-\t0\t0\t1\t0\t0\town", &sub, &other) == AT_MENU_ROW_IGNORED);          /* separator */
+    CHECK(row(&k, 2, "Files\tsystem-file-manager\t3\t1\t0\taa\tab\town", &sub, &other) == AT_MENU_ROW_DISTINCT);
+    CHECK(row(&k, 2, "Files\tsystem-file-manager\t3\t1\t0\taa\tab\town", &sub, &other) == AT_MENU_ROW_REPEAT && other == 0);
+    CHECK(row(&k, 26, "People...\tsystem-search\t69\t0\t0\tbb\tbc\town", &sub, &other) == AT_MENU_ROW_DISTINCT);
+    CHECK(row(&k, 26, "Files or Folders...\tsystem-search\t68\t0\t0\tbb\tbc\town", &sub, &other) == AT_MENU_ROW_DUPLICATE && other == 1);
+    CHECK(k.duplicates == 1 && !strcmp(k.same, "People...=Files or Folders..."));
+    /* A size without a picture is never "equal": only the 32 px hashes are compared here. */
+    CHECK(row(&k, 2, "A\tx\t3\t5\t0\t0\tcc\town", &sub, &other) == AT_MENU_ROW_DISTINCT);
+    CHECK(row(&k, 2, "B\ty\t3\t6\t0\t0\tcd\town", &sub, &other) == AT_MENU_ROW_DISTINCT);
+    /* The bundled DOS games share the MS-DOS game icon; the default program icon and documents repeat. */
+    CHECK(row(&k, 113, "DOOM\ttango-dos-game\t40\t1\t0\tdd\tde\town", &sub, &other) == AT_MENU_ROW_DISTINCT);
+    CHECK(row(&k, 113, "Quake\ttango-dos-game\t40\t2\t0\tdd\tde\town", &sub, &other) == AT_MENU_ROW_DISTINCT);
+    CHECK(row(&k, 120, "Tool\t/C/X/TOOL.EXE\t41\t7\t0\tee\tef\tgeneric", &sub, &other) == AT_MENU_ROW_GENERIC);
+    CHECK(row(&k, 120, "Other\t/C/X/OTHER.EXE\t41\t8\t0\tee\tef\tgeneric", &sub, &other) == AT_MENU_ROW_GENERIC && k.generic == 2);
+    CHECK(row(&k, 121, "Site\tinternet-web-browser\t41\t9\t0\tf0\tf1\tdocument", &sub, &other) == AT_MENU_ROW_IGNORED);
+    CHECK(row(&k, 4, "notes.txt\ttext-x-generic\t30\t0\t0\tf2\tf3\town", &sub, &other) == AT_MENU_ROW_IGNORED);
+    /* No picture: missing (listed outside the Documents menu); a 7-field row of an older desktop still parses. */
+    CHECK(row(&k, 0, "Log Off CiukiUser...\taccount-picture:dog\t20\t0\t0\t0\t0", &sub, &other) == AT_MENU_ROW_MISSING);
+    CHECK(k.missing == 1 && !strcmp(k.noicon, "Log Off CiukiUser..."));
+    CHECK(row(&k, 0, "Disabled\tx\t3\t1\t2\t1\t1\town", &sub, &other) == AT_MENU_ROW_IGNORED);
+    CHECK(row(&k, 0, "short\trow", &sub, &other) == AT_MENU_ROW_BAD);
+}
+
+/* fx-areafix1: the trial run's frame-test line (181 bytes) lost "complete=1" in a 160-byte payload. */
+static void test_frames_compact(void)
+{
+    static const char line[] = "[selftest] desktop_frames full=4 full_composite_us=34000 full_present_us=35000 move=14 "
+        "move_composite_us=4000 move_present_us=4500 move_copies=43 move_bytes=0 window=646x507 step=24 complete=1";
+    char out[161];
+    size_t n = at_frames_compact(line, strlen(line), out, sizeof(out));
+    CHECK(n == strlen(out) && n < 160);
+    CHECK(!strcmp(out, "complete=1 full=4 full_composite_us=34000 full_present_us=35000 move=14 move_composite_us=4000 "
+                       "move_present_us=4500 move_copies=43 move_bytes=0"));
+    /* A cut keeps "complete=" (first) and whole figures only. */
+    n = at_frames_compact(line, strlen(line), out, 40);
+    CHECK(!strncmp(out, "complete=1 full=4", 17) && n < 40 && out[n - 1] != ' ');
+    /* Large figures (frames just under a second, 16 moves, a 1600x1200 screen) still fit one payload. */
+    static const char big[] = "desktop_frames full=4 full_composite_us=999999 full_present_us=999999 move=16 "
+        "move_composite_us=999999 move_present_us=999999 move_copies=9999 move_bytes=99999999 window=1600x1200 step=-24 complete=0";
+    n = at_frames_compact(big, strlen(big), out, sizeof(out));
+    CHECK(n < 160 && !strncmp(out, "complete=0 ", 11) && strstr(out, "move_bytes=99999999"));
+    CHECK(at_frames_compact("", 0, out, sizeof(out)) == 0 && !out[0]);
+}
+
+/* fx-areafix1 GFX: the predicates of gfx.gl_fullscreen, gfx.gl_window,
+ * gfx.ddraw_fullscreen and inst.fixture against lines in the formats their
+ * emitters print (display_present.c, gfxdemo main.c, lease_input.c,
+ * win32/diagnostics.c; synthetic values). */
+static void test_gfx_predicates(void)
+{
+    static const struct { const char *pattern, *line; uint32_t pid; int hit; } cases[] = {
+        {"[display] present_lease=first-frame pid=%PID% ",
+         "[display] present_lease=first-frame pid=41 token=900 ms=12 path=render3d", 41, 1},
+        {"[display] present_lease=first-frame pid=%PID% ",
+         "[display] present_lease=first-frame pid=410 token=900 ms=12 path=copy", 41, 0},
+        {"[gfxdemo] benchmark seconds=5 *status=ok ",
+         "[console] [gfxdemo] benchmark seconds=5 scene=cube source=1024x768 frames=70 average_fps=14.00 frame_us=71428 "
+         "p95_us=80000 status=ok backend=hardware policy=Automatic", 41, 1},
+        {"[gfxdemo] benchmark seconds=3 *status=ok ",
+         "[console] [gfxdemo] benchmark seconds=3 status=fullscreen_refused result=-16", 41, 0},
+        {"[input] lease route=armed holder=%PID% ",
+         "[input] lease route=armed holder=41 relative=0 clip=0 speed=8 arms=3", 41, 1},
+        {"[win32] exit pid=%PID% code=00000000 reason=normal ",
+         "[win32] exit pid=41 code=00000000 reason=normal peak_commit=4096 peak_handles=1 threads=1", 41, 1},
+        {"[win32] exit pid=%PID% code=00000000 reason=normal ",
+         "[win32] exit pid=41 code=00000001 reason=normal peak_commit=4096 peak_handles=1 threads=1", 41, 0},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++)
+        CHECK(at_match(cases[i].pattern, cases[i].line, strlen(cases[i].line), cases[i].pid) == cases[i].hit);
+}
+
 int main(void)
 {
     test_parse();
@@ -302,6 +385,9 @@ int main(void)
     test_windows();
     test_kernel();
     test_filter();
+    test_menu_census();
+    test_frames_compact();
+    test_gfx_predicates();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest model\n");
     return 0;

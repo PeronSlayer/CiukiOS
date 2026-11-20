@@ -1020,6 +1020,299 @@ static void indexed_lease(void)
          "SetEntries -> one DAC load of the changed entries, no repaint for a palette change, refused load kept the table");
     puts("PASS fx-ddraw8b concurrent SetEntries during a DAC load: no own load, merged into the running loader's next pass, latest colours in update order");
 }
+
+/* --- fx-gamecursor2: the kernel's software pointer over a present lease ---
+ * A leased mode without a hardware cursor (no accelerator, or one without
+ * capability bit 1) answers the desktop's cursor requests with the software
+ * pointer (fbdev.c "fx-gamecursor2", Windows 95 DDK "Cursor Support": the
+ * DIB engine cursor). Checked through the production present paths: the
+ * pointer is on the shown page over the program's pixels, every frame that
+ * overlaps it (whole, damaged, direct, copy, flipped) leaves the program's
+ * pixels exact under it (hiding it gives back exactly the frame), moves
+ * restore the old place, screen reads exclude it, colour shapes blend,
+ * indexed leases use the program's palette, and the revoke takes it away. */
+static uint32_t cursor_argb[32*32];
+static uint32_t cursor_mask[32], cursor_image[32];
+static int32_t cursor_x, cursor_y;
+static uint32_t cursor_w, cursor_h;
+static bool cursor_on;
+static int cursor_call(uint32_t op, uint32_t colour, int32_t x, int32_t y, uint32_t flags)
+{
+    struct ciuki_accel_request q={.size=sizeof(q),.operation=op,.generation=held.generation,.colour=colour,
+        .background=0x000000,.rect={0,0,x,y,flags,0}};
+    if (op==CIUKI_ACCEL_CURSOR_SET) {
+        memcpy(q.cursor_mask,cursor_mask,sizeof(cursor_mask)); memcpy(q.cursor_image,cursor_image,sizeof(cursor_image));
+        lcur_from_mono(cursor_mask,cursor_image,colour&0xffffffu,0,cursor_argb); cursor_w=cursor_h=32;
+        if (flags&CIUKI_CURSOR_SET_SHOW) { cursor_x=x; cursor_y=y; cursor_on=true; } else cursor_on=false;
+    } else if (op==CIUKI_ACCEL_CURSOR_MOVE) { cursor_x=x; cursor_y=y; }
+    else if (op==CIUKI_ACCEL_CURSOR_SHOW) cursor_on=colour!=0;
+    return fbdev_accel_request(&q);
+}
+static void cursor_shape(void)
+{
+    for (unsigned y=0;y<32;y++) {
+        unsigned n=y<20 ? (y<12 ? y+1 : 12) : 0;
+        cursor_mask[y]=n ? ~0u<<(32-n) : 0;
+        cursor_image[y]=cursor_mask[y]&(y&1 ? 0x55555555u : 0xaaaaaaa0u);
+    }
+}
+/* The picture the scanout must show: the program's frame (expected) with
+ * the pointer composed over it, as an independent reference for the
+ * opaque pixels (swdib_pack, or the nearest palette entry by brute force)
+ * and the core's straight-alpha blend for translucent ones. */
+static uint8_t *with_cursor;
+static void cursor_reference(void)
+{
+    const struct fb_device *f=fbdev_get();
+    size_t size=(size_t)f->pitch*f->height;
+    free(with_cursor); with_cursor=malloc(size); assert(with_cursor);
+    memcpy(with_cursor,expected,size);
+    if (!cursor_on) return;
+    bool indexed=lease_indexed(&layout,f);
+    struct lcur_format fmt={.bytes=f->bpp/8,.red_size=f->red_size,.red_pos=f->red_pos,.green_size=f->green_size,
+        .green_pos=f->green_pos,.blue_size=f->blue_size,.blue_pos=f->blue_pos,.palette=indexed ? palette : 0};
+    for (uint32_t j=0;j<cursor_h;j++) for (uint32_t i=0;i<cursor_w;i++) {
+        int64_t x=(int64_t)cursor_x+i, y=(int64_t)cursor_y+j;
+        uint32_t v=cursor_argb[j*cursor_w+i];
+        if (x<0 || y<0 || x>=f->width || y>=f->height || !(v>>24)) continue;
+        uint8_t *p=with_cursor+(size_t)y*f->pitch+(size_t)x*fmt.bytes;
+        uint32_t out;
+        if ((v>>24)==255u && indexed) {
+            uint32_t best=0, distance=UINT32_MAX;
+            for (uint32_t k=0;k<256;k++) {
+                int r=(int)((palette[k]>>16)&255)-(int)((v>>16)&255), g=(int)((palette[k]>>8)&255)-(int)((v>>8)&255),
+                    b=(int)(palette[k]&255)-(int)(v&255);
+                if ((uint32_t)(r*r+g*g+b*b)<distance) { distance=(uint32_t)(r*r+g*g+b*b); best=k; }
+            }
+            out=best;
+        } else if ((v>>24)==255u) out=swdib_pack(f,v&0xffffffu);
+        else out=lcur_compose(&fmt,lcur_load(p,fmt.bytes),v);
+        lcur_store(p,fmt.bytes,out);
+    }
+}
+static void cursor_page_is(uint32_t row, const char *what)
+{
+    const struct fb_device *f=fbdev_get();
+    cursor_reference();
+    const uint8_t *page=row ? flip_vram+(size_t)(row-f->height)*f->pitch : f->mapped;
+    for (unsigned y=0;y<f->height;y++)
+        for (unsigned x=0;x<f->width*(f->bpp/8);x++)
+            if ((page[(size_t)y*f->pitch+x]^with_cursor[(size_t)y*f->pitch+x])&~reserved_bits(f,x)) {
+                printf("FAIL fx-gamecursor2 %s: page %u row %u byte %u got %02x expected %02x (pointer %s at %d,%d)\n",what,row,y,x,
+                       page[(size_t)y*f->pitch+x],with_cursor[(size_t)y*f->pitch+x],cursor_on ? "on" : "off",cursor_x,cursor_y);
+                exit(1);
+            }
+}
+#ifndef FLIP_VBE_FIXTURE
+/* A driver with a hardware cursor and no rectangle engine (capability 2). */
+static struct hw_cursor_model { unsigned sets, hides, shows; int shown, x, y; struct accel_cursor last; } hwc;
+static unsigned hwc_caps(void *c) { (void)c; return 2; }
+static int hwc_set(void *c, const struct accel_cursor *k) { (void)c; hwc.sets++; hwc.last=*k; return 0; }
+static int hwc_move(void *c, int32_t x, int32_t y) { (void)c; hwc.x=x; hwc.y=y; return 0; }
+static int hwc_show(void *c, bool show) { (void)c; if (show) hwc.shows++; else hwc.hides++; hwc.shown=show; return 0; }
+static const struct accel_ops cursor_engine={.sync=fake_sync,.capabilities=hwc_caps,.cpu_ready=fake_ready,.stop=fake_stop,
+    .cursor_set=hwc_set,.cursor_move=hwc_move,.cursor_show=hwc_show};
+#endif
+static void soft_cursor(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,s,1);
+    const struct fb_device *f=fbdev_get();
+    assert(!acceleration && lsc.generation==held.generation);
+    fill_source(); assert(!present(0,0)); reference(NULL); cursor_page_is(0,"first frame");
+    /* The arrow shown at once: the program's pixels around it untouched. */
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,50,CIUKI_CURSOR_SET_SHOW));
+    assert(lsc.sw && lsc.visible); cursor_page_is(0,"shown");
+    /* Frames over it: damaged (overlapping, through the direct path), whole,
+     * and one beside it; after each the pointer is on top of the new pixels. */
+    assert(!present_damage(90,40,30,20) && !strcmp(record.path,"direct-damage")); cursor_page_is(0,"damage over it");
+    assert(!present_damage(300,300,50,50)); cursor_page_is(0,"damage beside it");
+    fill_source(); assert(!present(0,0)); reference(NULL); cursor_page_is(0,"whole frame under it");
+    /* Hidden: exactly the program's frame (no save-under left stale). */
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0)); cursor_page_is(0,"hidden");
+    assert(!present_damage(95,45,10,10)); cursor_page_is(0,"frame while hidden");
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,1,0,0,0)); cursor_page_is(0,"shown again");
+    /* Moves: the old place gets the program's pixels back. */
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,400,300,0)); cursor_page_is(0,"moved");
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,630,470,0)); cursor_page_is(0,"clipped at the corner");
+    assert(!present_damage(620,460,20,20)); cursor_page_is(0,"frame at the corner");
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,-10,-12,0)); cursor_page_is(0,"clipped at the origin");
+    /* The motion-time tracker moves it (drivers/pointer_track.c's call). */
+    assert(!fbdev_cursor_track(held.generation,200,150)); cursor_x=200; cursor_y=150; cursor_page_is(0,"tracked");
+    assert(lsc.stats.tracked==1);
+    /* A screen read never contains it. */
+    uint8_t *got=malloc((size_t)f->width*f->height*4); assert(got);
+    assert(!fbdev_capture_rows(f->generation,0,f->height,got,f->width*f->height*4));
+    for (unsigned y=0;y<f->height;y++) assert(!memcmp(got+(size_t)y*f->width*2,expected+(size_t)y*f->pitch,f->width*2));
+    free(got);
+    /* A colour pointer (CIUKI_ACCEL_CURSOR_ARGB): opaque, translucent and
+     * clear pixels, 24x20, blended over the program's pixels. */
+    uint32_t colour[24*20];
+    for (unsigned j=0;j<20;j++) for (unsigned i=0;i<24;i++)
+        colour[j*24+i]=i<8 ? 0xff20c040u : i<16 ? (j*12u+40u)<<24|0x00e01080u : 0;
+    assert(!fbdev_cursor_argb(held.generation,250,120,24,20,true,colour));
+    memcpy(cursor_argb,colour,sizeof(colour)); cursor_w=24; cursor_h=20; cursor_x=250; cursor_y=120; cursor_on=true;
+    assert(lsc.stats.colour==1); cursor_page_is(0,"colour shown");
+    assert(!present_damage(255,125,40,5)); cursor_page_is(0,"frame under the colour pointer");
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,260,130,0)); cursor_page_is(0,"colour moved");
+    /* The 3D paths bracket their engine writes (display_present.c): the
+     * pointer leaves the scanout, a move meanwhile only records the
+     * position, and it returns where it is now. */
+    fbdev_lease_cursor_exclude(held.generation);
+    assert(lsc.excluded==1 && !lsc.page[0].drawn);
+    cursor_on=false; cursor_page_is(0,"excluded for a 3D frame");
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,270,140,0)); cursor_page_is(0,"moved while excluded");
+    fill_source(); assert(!present(0,0)); reference(NULL);   /* stands in for the engine's frame */
+    fbdev_lease_cursor_include(held.generation);
+    cursor_on=true; assert(!lsc.excluded); cursor_page_is(0,"back after the 3D frame");
+    /* Back to a two-colour shape, then a scaled CPU copy frame (convert). */
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,60,60,CIUKI_CURSOR_SET_SHOW)); cursor_page_is(0,"mono again");
+#ifndef FLIP_VBE_FIXTURE
+    /* A mode with a hardware cursor (capability bit 1): a colour pointer is
+     * drawn in software with the hardware cursor hidden first; a two-colour
+     * CURSOR_SET hands the pointer back (software pixels restored), and the
+     * hardware cursor gets the exact colours (accel_cursor.exact_rgb). */
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0)); cursor_page_is(0,"before the hardware cursor");
+    acceleration=&cursor_engine; hwc=(struct hw_cursor_model){0};
+    assert(!fbdev_cursor_argb(held.generation,250,120,24,20,true,colour));
+    memcpy(cursor_argb,colour,sizeof(colour)); cursor_w=24; cursor_h=20; cursor_x=250; cursor_y=120; cursor_on=true;
+    assert(lsc.sw && !hwc.hides && !hwc.shown); cursor_page_is(0,"colour over a hardware-cursor mode");
+    struct ciuki_accel_request set={.size=sizeof(set),.operation=CIUKI_ACCEL_CURSOR_SET,.generation=held.generation,
+        .colour=0x123456,.background=0x0a0b0c,.rect={0,0,70,80,CIUKI_CURSOR_SET_SHOW,0}};
+    memcpy(set.cursor_mask,cursor_mask,sizeof(cursor_mask)); memcpy(set.cursor_image,cursor_image,sizeof(cursor_image));
+    assert(!fbdev_accel_request(&set));
+    cursor_on=false;
+    assert(!lsc.sw && hwc.sets==1 && hwc.shown && hwc.x==70 && hwc.y==80);
+    assert(hwc.last.exact_rgb && hwc.last.foreground_rgb==0x123456 && hwc.last.background_rgb==0x0a0b0c &&
+           hwc.last.foreground==swdib_pack(f,0x123456));
+    cursor_page_is(0,"hardware cursor: no software pixels left");
+    assert(!fbdev_cursor_track(held.generation,90,91) && hwc.x==90 && hwc.y==91);   /* the tracker moves the hardware one */
+    assert(!present_damage(60,70,40,40)); cursor_page_is(0,"frame under the hardware cursor");
+    /* A colour shape now: the shown hardware cursor is hidden first, then
+     * the software pointer draws it; a two-colour shape returns again. */
+    unsigned hides=hwc.hides;
+    assert(!fbdev_cursor_argb(held.generation,250,120,24,20,true,colour));
+    memcpy(cursor_argb,colour,sizeof(colour)); cursor_w=24; cursor_h=20; cursor_x=250; cursor_y=120; cursor_on=true;
+    assert(lsc.sw && hwc.hides==hides+1 && !hwc.shown); cursor_page_is(0,"colour replaces the hardware cursor");
+    assert(!fbdev_accel_request(&set)); cursor_on=false;
+    assert(!lsc.sw && hwc.sets==2 && hwc.shown); cursor_page_is(0,"hardware cursor again");
+    acceleration=NULL;
+    cursor_on=true; cursor_x=60; cursor_y=60;
+    lcur_from_mono(cursor_mask,cursor_image,0xffffffu,0,cursor_argb); cursor_w=cursor_h=32;
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,60,60,CIUKI_CURSOR_SET_SHOW)); cursor_page_is(0,"software again");
+#endif
+    /* Off a lease (another generation) the request is refused. */
+    struct ciuki_accel_request stale={.size=sizeof(stale),.operation=CIUKI_ACCEL_CURSOR_MOVE,.generation=held.generation+1};
+    assert(fbdev_accel_request(&stale)==-EAGAIN);
+    assert(fbdev_cursor_argb(held.generation+1,0,0,1,1,true,colour)==-EAGAIN);
+    assert(fbdev_cursor_argb(held.generation,0,0,33,1,true,colour)==-EINVAL);
+    /* The revoke takes the pointer away (its pixels back) and ends the state. */
+    unsigned draws=lsc.stats.draws;
+    assert(draws>=10);
+    unlease();
+    assert(!lsc.generation && !lsc.page[0].drawn && !lsc.sw);
+    /* No lease: the software pointer is not offered (the desktop draws its own). */
+    assert(fbdev_cursor_argb(fbdev_get()->generation,0,0,1,1,true,colour)==-EOPNOTSUPP);
+    struct ciuki_accel_request plain={.size=sizeof(plain),.operation=CIUKI_ACCEL_CURSOR_MOVE,.generation=fbdev_get()->generation};
+    assert(fbdev_accel_request(&plain)==-EOPNOTSUPP);
+    /* Scale 2: the convert path writes bands through present_native_rows. */
+    struct ciuki_present_surface small={320,240,640,320*240*2,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,small,2);
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,321,239,CIUKI_CURSOR_SET_SHOW)); cursor_page_is(0,"scaled lease");
+    fill_damage(150,110,40,40); assert(!present(pack(110,150),pack(40,40))); reference(NULL);
+    assert(!strcmp(record.path,"convert-damage")); cursor_page_is(0,"scaled damage over it");
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0)); cursor_page_is(0,"scaled hidden");
+    unlease();
+    free(with_cursor); with_cursor=0;
+    printf("PASS fx-gamecursor2 software pointer: shown over the lease without a hardware cursor, exact program pixels "
+           "under it after direct/whole/damaged/scaled frames and moves, clipped edges, tracker moves, captures exclude it, "
+           "colour ARGB blended, revoke removes it, refused off the lease (draws=%u)\n",draws);
+}
+/* An INDEX8 lease: the pointer's colours are the nearest entries of the
+ * program's palette, and change with it. */
+static void soft_cursor_indexed(void)
+{
+    cursor_shape();
+    lease_extra=0x105;
+    lease_mode(0x105,(struct ciuki_present_surface){640,480,640,640*480,CIUKI_PRESENT_INDEX8},1);
+    assert(lsc.indexed);
+    for (unsigned i=0;i<256;i++) { uint32_t c=rnd()&0xffffff; if (i==7) c=0xf8f8f0; if (i==9) c=0x080810; memcpy(user+i*4,&c,4); }
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=0,.first=0,.count=256};
+    w32_display_call(&game_thread,&q); assert(!q.error);
+    /* An indexed scanout shows the program's indices unchanged (indexed_lease). */
+    fill_source(); assert(!present(0,0)); memcpy(expected,user_frame,640*480);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,10,10,CIUKI_CURSOR_SET_SHOW)); cursor_page_is(0,"indexed");
+    const struct fb_device *f=fbdev_get();
+    assert(f->mapped[(size_t)10*f->pitch+10]==7 || f->mapped[(size_t)10*f->pitch+10]==9);
+    /* A fade step: entries 7 and 9 swap; the pointer follows the palette. */
+    uint32_t swap[2]={0x080810,0xf8f8f0}; memcpy(user+7*4,&swap[0],4); memcpy(user+9*4,&swap[1],4);
+    q.first=7; q.count=3; memcpy(user,user+7*4,12);
+    w32_display_call(&game_thread,&q); assert(!q.error);
+    cursor_page_is(0,"indexed after SetEntries");
+    assert(!present_damage(0,0,40,40)); memcpy(expected,user_frame,640*480); cursor_page_is(0,"indexed frame under it");
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0)); cursor_page_is(0,"indexed hidden");
+    unlease(); lease_extra=0;
+    puts("PASS fx-gamecursor2 indexed lease: the software pointer's colours are the nearest entries of the program's palette, redrawn after SetEntries");
+}
+/* Page flipping with the software pointer: the page about to be shown gets
+ * the pointer before the flip, a hidden page's old pointer goes before it
+ * is shown again, frames under it stay exact on both pages ("engine":
+ * the second page through the capture window; "vbe": the CPU alias). */
+static void soft_cursor_flip(void)
+{
+    cursor_shape();
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+#ifdef FLIP_VBE_FIXTURE
+    reserve_hook=alias_reserve; replace_hook=alias_replace;
+    const char *method="vbe";
+#else
+    const char *method="engine";
+#endif
+    lease_mode(0x111,s,1);
+#ifndef FLIP_VBE_FIXTURE
+    const struct fb_device *f=fbdev_get();
+    flip_vram=calloc(1,(size_t)f->pitch*(f->height+32)); assert(flip_vram);
+    acceleration=&fake_engine; reserve_hook=capture_reserve;
+#endif
+    flip_row_shown=flip_calls=0;
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!strcmp(record.path,"flip") && flip_row_shown==480);
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SET,0xffffff,100,100,CIUKI_CURSOR_SET_SHOW));
+    cursor_page_is(480,"flip: shown");
+    static const unsigned rects[][4]={{90,90,40,40},{0,0,640,480},{300,300,20,20},{110,105,3,3},{95,95,50,50},
+                                      {500,10,10,10},{0,0,1,1},{100,100,32,32}};
+    for (unsigned i=0;i<8;i++) {
+        if (i==2) assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,305,295,0));
+        if (i==5) assert(!cursor_call(CIUKI_ACCEL_CURSOR_MOVE,0,98,101,0));
+        if (i==1) { fill_source(); assert(!present(0,0)); reference(NULL); }
+        else assert(!present_damage(rects[i][0],rects[i][1],rects[i][2],rects[i][3]));
+        assert(!strncmp(record.path,"flip",4));
+        cursor_page_is(flip_row_shown,"flip: frame with the pointer");
+    }
+    /* Hidden: the shown page at once, then each page as it is shown again. */
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0)); cursor_page_is(flip_row_shown,"flip: hidden");
+    assert(!present_damage(400,400,5,5)); cursor_page_is(flip_row_shown,"flip: first page after hiding");
+    assert(!present_damage(410,400,5,5)); cursor_page_is(flip_row_shown,"flip: second page after hiding");
+    /* Shown again; the lease turns to the 3D path: row 0 shows it. */
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,1,0,0,0)); cursor_page_is(flip_row_shown,"flip: shown again");
+    lease_render3d=true;
+    assert(!present_damage(30,30,5,5) && flip_row_shown==0 && !lease_flip.row);
+    cursor_page_is(0,"flip stopped: row 0");
+    lease_render3d=false;
+    assert(!cursor_call(CIUKI_ACCEL_CURSOR_SHOW,0,0,0,0)); cursor_page_is(0,"flip stopped: hidden");
+    unlease();
+#ifndef FLIP_VBE_FIXTURE
+    free(flip_vram); flip_vram=0; reserve_hook=0;
+#else
+    reserve_hook=0; replace_hook=0;
+#endif
+    free(with_cursor); with_cursor=0;
+    printf("PASS fx-gamecursor2 software pointer with page flips (%s): on every shown page over the newest frame, "
+           "stale pointers removed before a page is shown again, row 0 after the flip stops\n",method);
+}
 int main(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
@@ -1027,15 +1320,19 @@ int main(int argc, char **argv)
 #ifdef FLIP_VBE_FIXTURE
     flip_frames(); /* only the page flip runs with the firmware display start */
     flip_timing();
+    soft_cursor_flip();
     free(expected); free(aperture); free(window); free(firmware_window);
     return 0;
 #endif
     formats();
     indexed_lease();
+    soft_cursor();
+    soft_cursor_indexed();
     direct_frames();
     native16();
     flip_frames();
     flip_timing();
+    soft_cursor_flip();
 #ifndef FLIP_VBE_FIXTURE
     refresh_query_test();
     marker_test();

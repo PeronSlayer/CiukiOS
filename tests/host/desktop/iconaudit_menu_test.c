@@ -4,6 +4,10 @@
  * Developer and Settings with every Control Panel category. Every open menu
  * is written as a frame and listed (menu, label, icon, subject) so that
  * test_iconaudit.py fails when two different programs share an icon.
+ * fx-areafix1: then every menu reachable from Start goes through the
+ * production census (shell.c desk_shell_areatest_menu, the rows the trial
+ * self-test's shell.menu check reads) and the shared rule of
+ * apps/areatest/model.c at_menu_census_row, one CENSUS line per row.
  * argv: portrait.xrgb, frame directory, seed directory, language, then the
  * image's /Programs names. SPDX-License-Identifier: MIT */
 #include "fake.h"
@@ -15,6 +19,7 @@
 #undef _SC_THREAD_STACK_MIN
 #include "../../../apps/desktop/start_layout.h"
 #include "../../../apps/desktop/disk_tools_io.h"
+#include "../../../apps/areatest/model.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -134,6 +139,54 @@ static void programs_path(const char *const *labels, unsigned count, const char 
     parity(); dump(name); close_all();
 }
 
+/* fx-areafix1: a G20 profile's "netshare" and "recorder" shortcuts (named after the program) leave
+ * Developer once; a user's own shortcut under such a name stays. */
+static void migrate_names(const char *seed)
+{
+    char root[CFG_PATH_MAX],developer[CFG_PATH_MAX],path[CFG_PATH_MAX];struct stat st;
+    assert(!sh_join(root,sizeof(root),seed,"migrate") && !sh_join(developer,sizeof(developer),root,"Developer"));
+    assert(!sh_mkdirs(developer));
+    assert(!sh_shortcut_add(developer,"/Programs/netshare","netshare",NULL));
+    assert(!sh_shortcut_add(developer,"/Programs/recorder","recorder",NULL));
+    assert(!sh_shortcut_add(developer,"/Programs/hello","hello",NULL));   /* not a renamed program: untouched */
+    assert(!sh_layout_migrate_names(root,d.programs,d.program_count));
+    assert(!sh_join(path,sizeof(path),developer,"netshare.lnk") && stat(path,&st));
+    assert(!sh_join(path,sizeof(path),developer,"recorder.lnk") && stat(path,&st));
+    assert(!sh_join(path,sizeof(path),developer,"hello.lnk") && !stat(path,&st));
+    assert(!sh_layout_path(path,root,"Accessories/Entertainment","Sound Recorder") && !stat(path,&st)); /* l10n-ignore: folder path */
+    /* A user's "netshare" shortcut to something else is not the seed's. */
+    assert(!sh_shortcut_add(developer,"/Programs/terminal","netshare",NULL));
+    assert(!sh_layout_migrate_names(root,d.programs,d.program_count));
+    assert(!sh_join(path,sizeof(path),developer,"netshare.lnk") && !stat(path,&st));
+    puts("PASS fx-areafix1 G20 shortcut names migrated");
+}
+/* shell.menu as the trial self-test runs it: Start, then every SUBMENU a row names. */
+static void census(void)
+{
+    static const char *const verdict[]=AT_MENU_ROW_NAMES;
+    static struct at_menu_census k; static int kinds[64];
+    unsigned nk=1; kinds[0]=0;
+    at_menu_census_init(&k);
+    for (unsigned q=0;q<nk;q++) {
+        char row[DESK_AT_PAYLOAD_MAX+1];
+        int count=desk_shell_areatest_menu(&d,kinds[q],0,row,sizeof(row));
+        assert(count>=0);
+        for (int i=0;i<count;i++) {
+            assert(desk_shell_areatest_menu(&d,kinds[q],(unsigned)i,row,sizeof(row))==count);
+            char shown[sizeof(row)]; snprintf(shown,sizeof(shown),"%s",row);
+            int submenu=0,other=-1,v=at_menu_census_row(&k,kinds[q],row,&submenu,&other);
+            assert(v!=AT_MENU_ROW_BAD);
+            if (v==AT_MENU_ROW_SUBMENU) {
+                int known=0;
+                for (unsigned n=0;n<nk;n++) known|=kinds[n]==submenu;
+                if (!known) { assert(nk<sizeof(kinds)/sizeof(*kinds)); kinds[nk++]=submenu; }
+            }
+            printf("CENSUS\t%d\t%s\t%s\t%s\n",kinds[q],verdict[v],shown,other>=0 ? k.items[other].label : "");
+        }
+    }
+    printf("CENSUS_SUMMARY menus=%u entries=%u distinct=%u duplicates=%u missing=%u generic=%u\n",nk,k.entries,k.count,k.duplicates,k.missing,k.generic);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc>=6);
@@ -180,6 +233,8 @@ int main(int argc, char **argv)
         char name[32]; snprintf(name,sizeof(name),"control-panel-%d",c);
         parity(); dump(name); close_all();
     }
+    census();
+    migrate_names(argv[3]);
     free(d.sh.custom); d.sh.custom=NULL; free(d.pixels);
     puts("PASS fx-iconaudit menus");
     return 0;

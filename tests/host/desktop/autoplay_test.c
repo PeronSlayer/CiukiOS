@@ -238,7 +238,7 @@ static void test_second_cd_autoplay(void)
         assert(d.sh.autoplay.open && !d.sh.autoplay.waiting);
         assert(d.sh.autoplay.active.generation==generation && d.sh.autoplay.content.entries==3);
         assert(d.focus==files && c->channel==60 && c->window);
-        int prompt=window(); assert(prompt>=0 && d.clients[prompt].flash && !d.clients[prompt].owner_id);
+        int prompt=window(); assert(prompt>=0 && d.clients[prompt].tray_flash && !d.clients[prompt].flash && !d.clients[prompt].owner_id);
         assert(d.clients[prompt].order<c->order);
         desk_autoplay_update(&d,volumes); autoplay_drain(&d);
         assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==generation);
@@ -247,7 +247,7 @@ static void test_second_cd_autoplay(void)
         d.mouse_x=button.x+button.w/2; d.mouse_y=button.y+button.h/2;
         struct ciuki_input_event click={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
         desk_input(&d,&click); click.value=0; desk_input(&d,&click);
-        assert(d.focus==prompt && !d.clients[prompt].flash && !d.clients[prompt].notice_flash_ns);
+        assert(d.focus==prompt && !d.clients[prompt].flash && !d.clients[prompt].tray_flash && !d.clients[prompt].notice_flash_ns);
         if (generation!=7) key(DU_KEY_ESC);
         else {
             key(DU_KEY_ENTER); desk_autoplay_service(&d);

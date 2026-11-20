@@ -42,6 +42,7 @@ void netbios_device_close(struct file_description *);
 #pragma weak security_subject_matches
 #pragma weak security_system
 #pragma weak proc_current
+#pragma weak file_dir_watch_close
 uint32_t net_socket_count(void) __attribute__((weak));
 uint32_t *net_socket_flags(struct proc_object *) __attribute__((weak));
 void net_fd_changed(struct process *, unsigned) __attribute__((weak));
@@ -51,6 +52,7 @@ static uint32_t file_descriptions;
 uint32_t file_description_count(void) { return __atomic_load_n(&file_descriptions,__ATOMIC_RELAXED); }
 static int image_open(void *cwd, const char *path, struct ciuki_file *out);
 static int image_open_whole(void *cwd, const char *path, struct ciuki_file *out);
+static int image_open_exec(void *cwd, const char *path, struct ciuki_file *out);
 static void reserved_ref(struct proc_object *o) { (void)o; }
 static struct proc_object reserved_slot = { reserved_ref, reserved_ref, false };
 static void file_retain(struct proc_object *object)
@@ -144,6 +146,7 @@ int file_description_close(struct file_description *d)
     if (com_device_close) com_device_close(d);
     if (lpt_device_close) lpt_device_close(d);
     if (netbios_device_close && d->node && d->node->kind == PX_NET) netbios_device_close(d);
+    if (d->dir_watch && file_dir_watch_close) file_dir_watch_close(d);   /* fx-idlework2 */
     /* No namespace/drive reservation while draining speculative transport. */
     cache_stream_close(&d->lock_description.stream);
     if (d->node) {
@@ -232,7 +235,7 @@ int file_fcntl(struct process *p, int32_t fd, uint32_t cmd, uint32_t arg)
     uint32_t *status = d ? &d->flags : desktop ? &desktop->flags : socket_status;
     if (!status) return -EINVAL;
     if (cmd == F_GETFL) return (int)*status;
-    if (cmd == F_SETFL && d && (d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_COM || d->node->kind == PX_LPT || d->node->kind == PX_DISK) && (arg & O_APPEND)) return -EINVAL;
+    if (cmd == F_SETFL && d && (d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_SESSION || d->node->kind == PX_COM || d->node->kind == PX_LPT || d->node->kind == PX_DISK) && (arg & O_APPEND)) return -EINVAL;
     if (cmd == F_SETFL) { *status = (*status & O_ACCMODE) | arg; return 0; }
     return -EINVAL;
 }
@@ -286,7 +289,7 @@ int file_seek_locked(struct file_description *d, int64_t off, uint32_t whence, i
     if (live) return live;
     if (!vfs_identity_live(d->node->space->vfs,d->identity)) return -EIO;
     if (whence > SEEK_END) return -EINVAL;
-    if (d->node->kind == PX_NULL || d->node->kind == PX_CONSOLE || d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_COM || d->node->kind == PX_LPT || d->node->kind == PX_DISK) return -ESPIPE;
+    if (d->node->kind == PX_NULL || d->node->kind == PX_CONSOLE || d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_SESSION || d->node->kind == PX_COM || d->node->kind == PX_LPT || d->node->kind == PX_DISK) return -ESPIPE;
     if (d->node->kind != PX_FILE) {
         if (off || whence != SEEK_SET) return -EINVAL;
         d->position = 0; d->cursor = 0; *out = 0; return 0;
@@ -680,7 +683,7 @@ int files_bootstrap(struct vfs *v)
     if (!p->fds) { p->fds = proc_fds_new(); if (!p->fds) return -ENOMEM; }
     static const struct supervisor_io_ops ops = { files_stdio, px_chdir };
     supervisor_set_io_ops(&ops);
-    static const struct ciuki_file_ops executable_ops = { image_open, image_open_whole };
+    static const struct ciuki_file_ops executable_ops = { image_open, image_open_whole, image_open_exec };
     proc_set_file_ops(&executable_ops);
     return files_stdio(p);
 }
@@ -940,6 +943,67 @@ static int image_ro_read(struct image_source *src, uint32_t offset, uint32_t byt
     proc_launch_volume_read(bytes, done);
     return !err && done != bytes ? -EIO : err;
 }
+/* fx-dllcache: content versions of executable images (files.h). The VFS
+ * entry points are weak for the fixtures that link this file over a
+ * modelled VFS; without them no image has a version (nothing is cached). */
+#pragma weak vfs_entry_version
+#pragma weak vfs_version_current
+#pragma weak vfs_version_watch
+#pragma weak vfs_version_unpin
+static void image_key_fat(struct px_namespace *s, struct px_node *n, struct file_image_key *key)
+{
+    *key = (struct file_image_key){0};
+    if (!vfs_entry_version || n->drive >= 26 || n->generation != s->vfs->generation[n->drive]) return;
+    struct vfs_file_version version;
+    vfs_entry_version(s->vfs, n->volume, n->drive, &n->entry, &version);
+    *key = (struct file_image_key){ .vfs = s->vfs, .volume = n->volume, .mount = version.mount,
+        .write_generation = version.write_generation, .kind = FILE_IMAGE_KEY_FAT, .drive = version.drive,
+        .drive_generation = version.drive_generation, .parent = version.parent, .index = version.index,
+        .first = version.first, .size = version.size, .write_date = version.write_date,
+        .write_time = version.write_time };
+}
+static void image_key_ro(struct px_namespace *s, struct px_node *n, struct file_image_key *key)
+{
+    *key = (struct file_image_key){0};
+    if (n->drive >= 26 || n->generation != s->vfs->generation[n->drive] || s->vfs->ro_volumes[n->drive] != n->ro) return;
+    *key = (struct file_image_key){ .vfs = s->vfs, .volume = n->ro, .object = n->ro_id, .kind = FILE_IMAGE_KEY_RO,
+        .drive = n->drive, .drive_generation = n->generation, .size = (uint32_t)n->ro_size };
+}
+static void key_version(const struct file_image_key *key, struct vfs_file_version *version)
+{
+    *version = (struct vfs_file_version){ .mount = key->mount, .write_generation = key->write_generation,
+        .drive = key->drive, .drive_generation = key->drive_generation, .parent = key->parent, .index = key->index,
+        .first = key->first, .size = key->size, .write_date = key->write_date, .write_time = key->write_time };
+}
+bool file_image_key_current(const struct file_image_key *key)
+{
+    if (!key || key->drive >= 26) return false;
+    struct vfs *v = key->vfs;
+    if (key->kind == FILE_IMAGE_KEY_RO)
+        return v && v->ro_volumes[key->drive] == key->volume && v->generation[key->drive] == key->drive_generation;
+    if (key->kind != FILE_IMAGE_KEY_FAT || !vfs_version_current) return false;
+    struct vfs_file_version version;
+    key_version(key, &version);
+    return vfs_version_current(v, key->volume, &version);
+}
+int file_image_key_watch(const struct file_image_key *key, uint64_t *serial)
+{
+    *serial = 0;
+    if (!key || key->kind != FILE_IMAGE_KEY_FAT) return 0; /* read-only volumes need none */
+    if (!vfs_version_watch) return -EOPNOTSUPP;
+    struct vfs_file_version version;
+    struct vfs_version_pin pin;
+    key_version(key, &version);
+    int err = px_error(vfs_version_watch(key->vfs, key->volume, &version, &pin));
+    if (!err) *serial = pin.serial;
+    return err;
+}
+void file_image_key_unwatch(const struct file_image_key *key, uint64_t serial)
+{
+    if (!key || !serial || !vfs_version_unpin) return;
+    struct vfs_version_pin pin = { key->vfs, serial };
+    vfs_version_unpin(&pin);
+}
 /* f1-93: FAT executable bytes come through the open-file reader path, one
  * 64 KiB run per admission, with no volume reservation across a device read
  * (the T23 1.0.0 alpha launch held drive C for 2294 ms reading a binary
@@ -948,7 +1012,8 @@ static int image_ro_read(struct image_source *src, uint32_t offset, uint32_t byt
  * run, and the whole image is read again (at most twice) if the file
  * changed meanwhile. Mandatory record locks are checked for every run.
  * Namespace and the drive's reservation held on entry and return. */
-static int image_fat(struct px_namespace *s, struct px_node *n, struct file_image *image, void *buffer, bool whole)
+static int image_fat(struct px_namespace *s, struct px_node *n, struct file_image *image, void *buffer, bool whole,
+                     struct file_image_key *key)
 {
     struct vfs *v = s->vfs;
     struct vfs_file_identity *id = 0;
@@ -972,6 +1037,12 @@ static int image_fat(struct px_namespace *s, struct px_node *n, struct file_imag
             vfs_change_generation(v, n->volume, entry.parent, entry.index) == generation) {
             /* G29d: queued only; the storage start-log task writes it. */
             vfs_startup_record_locked(v,n->volume,&entry,src.startup_order,src.startup_count);
+            /* fx-dllcache: the version these bytes belong to (none if the
+             * location changed between the check above and this read). */
+            if (key) {
+                image_key_fat(s, n, key);
+                if (key->write_generation != generation) key->kind = 0;
+            }
             break;
         }
         if (attempt == 2) { err = -EAGAIN; break; }
@@ -995,7 +1066,7 @@ static int image_network_read(struct image_source *src,uint32_t offset,uint32_t 
  * them (READ|EXEC on the resolved object) before any byte is read; every
  * open re-authorizes, so a snapshot or image cache is never a grant. */
 static int image_snapshot_open(void *cwd_arg, const struct security_subject *subject, const char *path,
-                               struct ciuki_file *out, bool whole)
+                               struct ciuki_file *out, bool whole, struct file_image_key *key)
 {
     struct px_node *cwd = cwd_arg;
     if (!cwd) return -ENOENT;
@@ -1033,10 +1104,11 @@ static int image_snapshot_open(void *cwd_arg, const struct security_subject *sub
             int close=VFS_PROVIDER_IO(s->vfs,np_close(s->vfs->network,remote->id,token)); if(!err) err=close;
         }
         px_release(r.node);
-    } else if (!err && !r.node->ro && r.node->volume) err = image_fat(s, r.node, image, buffer, whole);
+    } else if (!err && !r.node->ro && r.node->volume) err = image_fat(s, r.node, image, buffer, whole, key);
     else if (!err) {
         struct image_source src = { .read = image_ro_read, .buffer = buffer, .whole = whole, .space = s, .node = r.node };
         err = image_snapshot(image, &src);
+        if (!err && key && r.node->ro) image_key_ro(s, r.node, key); /* immutable while attached */
     }
     fs_contig_free(buffer,buffer_bytes);
     vfs_unlock(s->vfs);
@@ -1054,12 +1126,57 @@ static const struct security_subject *image_caller(void)
     return !p ? PX_KERNEL : px_process_subject(p);
 }
 static int image_open(void *cwd, const char *path, struct ciuki_file *out)
-{ return image_snapshot_open(cwd, image_caller(), path, out, false); }
+{ return image_snapshot_open(cwd, image_caller(), path, out, false, 0); }
 static int image_open_whole(void *cwd, const char *path, struct ciuki_file *out)
-{ return image_snapshot_open(cwd, image_caller(), path, out, true); }
+{ return image_snapshot_open(cwd, image_caller(), path, out, true, 0); }
+/* fx-dllcache2: a spawn's open, through the Win32 image cache (imagecache.c;
+ * weak: kernels and fixtures without it open the snapshot). */
+extern int w32_image_cache_exec_open(struct px_node *, const struct security_subject *, const char *,
+                                     struct ciuki_file *) __attribute__((weak));
+static int image_open_exec(void *cwd, const char *path, struct ciuki_file *out)
+{
+    int err = w32_image_cache_exec_open ? w32_image_cache_exec_open(cwd, image_caller(), path, out) : -ENOSYS;
+    return err == -ENOSYS ? image_open(cwd, path, out) : err;
+}
 int file_image_open_as(struct px_node *cwd, const struct security_subject *subject, const char *path, bool whole,
                        struct ciuki_file *out)
-{ return image_snapshot_open(cwd, subject, path, out, whole); }
+{ return image_snapshot_open(cwd, subject, path, out, whole, 0); }
+int file_image_open_keyed_as(struct px_node *cwd, const struct security_subject *subject, const char *path,
+                             struct ciuki_file *out, struct file_image_key *key)
+{
+    *key = (struct file_image_key){0};
+    return image_snapshot_open(cwd, subject, path, out, false, key);
+}
+/* fx-dllcache: the same resolution, READ|EXEC authorization, share and
+ * mandatory-lock checks as an image open (image_snapshot_open), without
+ * reading a byte: the version of the object that open would read.
+ * fx-dllcache2: it is the image search's probe (the DLL search order's and
+ * CreateProcess's candidates), so it resolves as one: a candidate found
+ * missing in an unchanged directory is not looked up again (posixpath.c
+ * negative rows; same result, same checks on every other component). */
+int file_image_key_as(struct px_node *cwd, const struct security_subject *subject, const char *path,
+                      struct file_image_key *key)
+{
+    *key = (struct file_image_key){0};
+    if (!cwd) return -ENOENT;
+    if (!subject) return -EACCES;
+    struct px_namespace *s = cwd->space; struct px_path r;
+    vfs_lock(s->vfs, 0);
+    int err = px_resolve_image_as_locked(s, cwd, path, subject, &r);
+    vfs_tag_locked(s->vfs, "open"); vfs_site_locked(s->vfs, "native");
+    if (!err && r.node->kind != PX_FILE) err = -EACCES;
+    if (!err) err = px_policy_check_locked(r.node, subject, POLICY_READ | POLICY_EXEC);
+    uint64_t size = err ? 0 : r.node->ro ? r.node->ro_size : r.node->entry.size;
+    if (!err && size > UINT32_MAX) err = -ENOEXEC;
+    if (!err) err = px_share_locked(r.node, VFS_READ, 0);
+    if (!err) err = px_range_locked(r.node, 0, size);
+    if (!err && (r.node->network || (!r.node->ro && !r.node->volume))) err = -EOPNOTSUPP;
+    else if (!err && r.node->ro) image_key_ro(s, r.node, key);
+    else if (!err) image_key_fat(s, r.node, key);
+    if (!err && !key->kind) err = -EOPNOTSUPP;
+    vfs_unlock(s->vfs);
+    return err;
+}
 
 /* fx-cupsize: packages are data, not executable snapshots. Keep a normal
  * description (including caller policy, mandatory locks and FAT identity)

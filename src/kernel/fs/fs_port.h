@@ -92,6 +92,9 @@ static inline void fs_read_evidence_finish(struct fs_read_evidence *e) {
 /* Opaque identity of the calling task (pthread on the host). Used only to
  * recognise the owner of an f1-89 writer turn; never dereferenced. */
 uintptr_t fs_task_token(void);
+/* fx-syswait: the calling task's accumulated CPU (user + kernel) and blocked
+ * milliseconds; differences of two readings attribute a VFS hold. */
+void fs_task_clock(uint32_t *cpu_ms, uint32_t *blocked_ms);
 int fs_request_check(void);
 /* Read through the platform RTC owner; never infer the NMI mask from a
  * read of port 70h (not a readable index register on the PC/AT). */
@@ -444,6 +447,7 @@ void fs_service(void);
 /* f1-93b: optional host observer of every fs_service point (the kernel's
  * only preemption point inside filesystem work). */
 void fs_host_service(void) __attribute__((weak));
+void fs_host_task_clock(uint32_t *cpu_ms, uint32_t *blocked_ms) __attribute__((weak)); /* fx-syswait */
 #endif
 /* No dependency on the host's errno ABI. All public failures are NEGATIVE. */
 enum fs_error {

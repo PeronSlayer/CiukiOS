@@ -1278,6 +1278,7 @@ static struct desk_cursor_raster scheme_raster(const struct desktop *d, struct d
 static unsigned pointer_scheme(const struct desktop *d)
 { return d->pointer_scheme_loaded<0 ? 0u : (unsigned)d->pointer_scheme_loaded; }
 static void pointer_poll(struct desktop *d);
+static struct desk_cursor_raster shape_raster(const struct desktop *d, unsigned shape);
 static struct desk_cursor_raster cursor_raster(const struct desktop *d)
 {
     DESK_PROFILE("cursor_raster", (void)0);
@@ -1285,7 +1286,12 @@ static struct desk_cursor_raster cursor_raster(const struct desktop *d)
         const struct desk_client *c=&d->clients[d->v3_cursor_slot]; unsigned id=d->v3_cursor_id-1;
         return (struct desk_cursor_raster){.hot_x=c->v3_hot_x[id],.hot_y=c->v3_hot_y[id],.width=32,.height=32};
     }
-    unsigned shape=d->cursor_shape;
+    return shape_raster(d,d->cursor_shape);
+}
+/* fx-gamecursor: the system raster of one shape (the lease pointer uses it
+ * for the leased program's SetCursor shape), with the scheme options. */
+static struct desk_cursor_raster shape_raster(const struct desktop *d, unsigned shape)
+{
     const struct desk_cursor_raster *generic=desk_generic_cursor(shape);
     struct desk_cursor_raster raster;
     const struct desk_cursor_raster *large=NULL;
@@ -4262,6 +4268,31 @@ static void pointer_track_state(struct desktop *d)
             t.flags|=CIUKI_POINTER_TRACK_CLIP; t.clip_x=clip.x; t.clip_y=clip.y; t.clip_w=clip.w; t.clip_h=clip.h;
         }
     }
+    /* fx-gamecursor: during a lease, the leased program's shown pointer on
+     * the lease's generation (desk_lease_pointer_tick), clipped to the
+     * leased screen where the desktop confines its pointer (input.c
+     * desk_lease_pointer_confine) and to the holder's ClipCursor. */
+    const struct desk_lease_pointer *lp=&d->lease_pointer;
+    if (d->v3_lease_state==1 && lp->generation && lp->shown && lp->tracked && d->input_sequence && !d->power.state) {
+        struct desk_box lc=lp->clip;
+        if (!(v && v->pid==d->v3_lease_pid && (v->v3_pointer&DESK_V3_CLIP) && !desk_intersect(v->v3_clip,lp->clip,&lc))) {
+            armed=1;
+            t=(struct ciuki_pointer_track){.size=sizeof(t),.generation=lp->generation,
+                .flags=CIUKI_POINTER_TRACK_ARMED|CIUKI_POINTER_TRACK_CLIP,.sequence=d->input_sequence,
+                .x=d->mouse_x,.y=d->mouse_y,.hot_x=lp->hot_x,.hot_y=lp->hot_y,
+                .speed=d->shell ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u,
+                .rx=d->shell ? d->sh.motion_rx : 0,.ry=d->shell ? d->sh.motion_ry : 0,
+                .clip_x=lc.x,.clip_y=lc.y,.clip_w=lc.w,.clip_h=lc.h};
+#ifdef CIUKI_POINTER_TRACK_MAP
+            /* fx-gamecursor2: the desktop's space and its map onto the
+             * leased mode (lease_pointer_mapping). */
+            t.flags|=CIUKI_POINTER_TRACK_MAP;
+            t.map_x=lp->map_x; t.map_y=lp->map_y; t.origin_x=lp->origin_x; t.origin_y=lp->origin_y;
+            t.divisor=lp->divisor>0 ? (uint32_t)lp->divisor : 1u; t.scale=lp->scale>0 ? (uint32_t)lp->scale : 1u;
+            t.space_width=d->width; t.space_height=d->height;
+#endif
+        }
+    }
     _Static_assert(sizeof(t)==sizeof(d->pointer_published),"pointer track record");
     struct ciuki_pointer_track was; memcpy(&was,d->pointer_published,sizeof(was));
     if (!memcmp(&t,&was,sizeof(t))) return;
@@ -4283,6 +4314,343 @@ static void pointer_track_state(struct desktop *d)
     errno=saved;
 #endif
 }
+/* --- fx-gamecursor (begin): the leased program's pointer ---
+ * Windows 98 keeps the system pointer over an exclusive full-screen program:
+ * the display driver's cursor (Windows 95 DDK "Cursor Support": hardware
+ * cursor, else the DIB engine's software cursor) is shown while the
+ * program's display count is >= 0 (Microsoft ShowCursor: "displayed only if
+ * the display count is greater than or equal to 0"; SetCursor(NULL) removes
+ * it; Wine 10.0 server/queue.c set_cursor: new_cursor = cursor_count < 0 ? 0
+ * : cursor), with the shape of its last SetCursor, whatever surface is on
+ * screen: DirectDraw never hides it (Wine 10.0 ddraw.c
+ * ddraw_set_cooperative_level only clips it), an exclusive DirectInput
+ * SysMouse removes it until unacquired (IDirectInputDevice8::
+ * SetCooperativeLevel remarks; user32 sends DESK_V3_HIDDEN), and programs
+ * that draw their own pointer hide it with ShowCursor(FALSE).
+ * USER sends that state with every DESK_SET_CURSOR (shape, bitmap id, the
+ * thread's effective count; icons.c publish). While a lease suspends the
+ * desktop's display grant the kernel admits only the three cursor requests
+ * on the lease's framebuffer generation (proc/grants.c grant_lease_cursor):
+ * the newest SetCursor of the holder (any of its windows; a native holder
+ * only once it set a pointer during the lease) is loaded as a two-colour
+ * hardware cursor and moved with the desktop's pointer; the kernel's
+ * motion-time tracker moves it between frames when the leased screen is
+ * the desktop's coordinate box (pointer_track_state). fx-gamecursor2: a mode
+ * without a hardware cursor gets the kernel's software pointer, colour and
+ * animated shapes go as CIUKI_ACCEL_CURSOR_ARGB, and the tracker maps the
+ * desktop's space onto scaled leases; only an older kernel's -EOPNOTSUPP
+ * ends the pointer for that lease. One bounded record per lease:
+ * [desktop] lease-pointer. */
+static int lease_pointer_source(const struct desktop *d)
+{
+    int best=-1; uint32_t serial=0;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        const struct desk_client *c=&d->clients[k];
+        if (!c->pid || c->pid!=d->v3_lease_pid || !c->cursor_serial) continue;
+        if (best<0 || (int32_t)(c->cursor_serial-serial)>0) { best=k; serial=c->cursor_serial; }
+    }
+    if (best>=0) return best;
+    /* A Win32 holder that never set one shows the system's (count 0 with
+     * a mouse: Microsoft ShowCursor). */
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        const struct desk_client *c=&d->clients[k];
+        if (c->window && c->window_id && c->window_id==d->v3_lease_window && c->pid==d->v3_lease_pid &&
+            c->version==DESK_V3_VERSION) return k;
+    }
+    return -1;
+}
+/* An image's opaque pixels (alpha >= 128) in black or white by luminance:
+ * the leased mode's cursor is the two-colour one. */
+static void lease_raster_threshold(const uint32_t *px, unsigned size, unsigned hot_x, unsigned hot_y,
+                                   struct desk_cursor_raster *r)
+{
+    memset(r,0,sizeof(*r)); r->width=r->height=32;
+    unsigned n=size>32 ? 32 : size;
+    for (unsigned y=0;y<n;y++) for (unsigned x=0;x<n;x++) {
+        unsigned sx=size>32 ? x*size/32 : x, sy=size>32 ? y*size/32 : y;
+        uint32_t v=px[sy*size+sx], bit=0x80000000u>>x;
+        if ((v>>24)<128u) continue;
+        r->mask[y]|=bit;
+        if ((((v>>16)&255u)*299u+((v>>8)&255u)*587u+(v&255u)*114u)/1000u>=128u) r->image[y]|=bit;
+    }
+    r->hot_x=size>32 ? hot_x*32/size : hot_x; r->hot_y=size>32 ? hot_y*32/size : hot_y;
+    if (r->hot_x>31) r->hot_x=31;
+    if (r->hot_y>31) r->hot_y=31;
+}
+/* fx-gamecursor2: an image frame that the two-colour cursor shows exactly
+ * (opaque black or white, transparent, the translucent black drop shadow
+ * left out), as image_raster decides for the desktop's own pointer. */
+static int lease_frame_raster(const uint32_t *px, unsigned size, unsigned hot_x, unsigned hot_y,
+                              struct desk_cursor_raster *r)
+{
+    if (!size || size>32) return 0;
+    memset(r,0,sizeof(*r)); r->width=r->height=32; r->hot_x=hot_x; r->hot_y=hot_y;
+    for (unsigned y=0;y<size;y++) for (unsigned x=0;x<size;x++) {
+        uint32_t v=px[y*size+x], bit=0x80000000u>>x;
+        if (!(v>>24) || ((v>>24)!=255u && !(v&0xffffffu))) continue;
+        if ((v>>24)!=255u || ((v&0xffffffu) && (v&0xffffffu)!=0xffffffu)) return 0;
+        r->mask[y]|=bit;
+        if (v&0xffffffu) r->image[y]|=bit;
+    }
+    return 1;
+}
+/* fx-gamecursor2: the colour frame sent with CIUKI_ACCEL_CURSOR_ARGB
+ * (straight-alpha ARGB, at most 32x32 as SM_CXCURSOR; larger images are
+ * sampled down as lease_raster_threshold does). */
+static uint32_t lease_argb[32*32];
+static void lease_frame_argb(const uint32_t *px, unsigned size, unsigned hot_x, unsigned hot_y,
+                             struct desk_cursor_raster *r, unsigned *edge)
+{
+    unsigned n=size>32 ? 32 : size;
+    for (unsigned y=0;y<n;y++) for (unsigned x=0;x<n;x++)
+        lease_argb[y*n+x]=px[(size>32 ? y*size/32 : y)*size+(size>32 ? x*size/32 : x)];
+    memset(r,0,sizeof(*r)); r->width=r->height=n;
+    r->hot_x=size>32 ? hot_x*32/size : hot_x; r->hot_y=size>32 ? hot_y*32/size : hot_y;
+    if (r->hot_x>=n) r->hot_x=n-1;
+    if (r->hot_y>=n) r->hot_y=n-1;
+    *edge=n;
+}
+/* The holder's shape now. Returns 1 when lease_argb holds a colour frame
+ * (*edge pixels square), 0 for the two-colour raster r. An animated image
+ * (.ani) runs on the lease's own clock: *frame is its current frame and
+ * *next the time to the next one (0: static), as the desktop animates its
+ * own pointer (cursorx_frame, jiffies of 1/60 s). Images with inverting
+ * pixels and colour shapes a kernel refused keep the two-colour reduction. */
+static int lease_pointer_shape(struct desktop *d, const struct desk_client *c, struct desk_cursor_raster *r,
+                               unsigned *edge, unsigned *frame, uint64_t *next)
+{
+    struct desk_lease_pointer *lp=&d->lease_pointer;
+    unsigned id=c->version==DESK_V3_VERSION ? c->v3_cursor : 0;
+    *frame=0; *next=0; *edge=32;
+    if (id && id<=4 && (c->v3_cursor_valid&(1u<<(id-1)))) {
+        const struct desk_pointer_image *p=c->v3_cursor_image[id-1];
+        if (p && p->size) {
+            if (lp->anim!=p) { lp->anim=p; lp->anim_started_ns=d->now_ns; }
+            unsigned f=cursorx_frame(&p->animation,d->now_ns>=lp->anim_started_ns ? d->now_ns-lp->anim_started_ns : 0,next);
+            if (f>=p->animation.frames && p->animation.frames) f=0;
+            *frame=f;
+            const uint32_t *px=p->pixels+(size_t)f*p->size*p->size;
+            if (lease_frame_raster(px,p->size,p->hot_x[f],p->hot_y[f],r)) return 0;
+            if (p->invert || lp->colour_refused) { lease_raster_threshold(px,p->size,p->hot_x[f],p->hot_y[f],r); return 0; }
+            lease_frame_argb(px,p->size,p->hot_x[f],p->hot_y[f],r,edge);
+            return 1;
+        }
+        lp->anim=NULL;
+        if (c->v3_cursor_pixels) {
+            const uint32_t *px=c->v3_cursor_pixels[id-1];
+            if (lease_frame_raster(px,32,c->v3_hot_x[id-1],c->v3_hot_y[id-1],r)) return 0;
+            if (lp->colour_refused) { lease_raster_threshold(px,32,c->v3_hot_x[id-1],c->v3_hot_y[id-1],r); return 0; }
+            lease_frame_argb(px,32,c->v3_hot_x[id-1],c->v3_hot_y[id-1],r,edge);
+            return 1;
+        }
+    }
+    lp->anim=NULL;
+    *r=shape_raster(d,c->cursor<DESK_CURSOR_COUNT ? c->cursor : DESK_CURSOR_ARROW);
+    return 0;
+}
+/* The leased screen's point for the desktop's (x, y): the lease window's
+ * client position times the lease scale, inside the centred surface
+ * (display_present.c band origin): ox + ((x - client.x) / vs) * n, the
+ * map the kernel's tracker applies (CIUKI_POINTER_TRACK_MAP). 1 when that
+ * is the identity. */
+struct lease_map { int32_t ox, oy, bx, by, vs, n; };
+static int lease_pointer_mapping(const struct desktop *d, struct lease_map *m)
+{
+    const struct desk_lease_tuple *t=&d->v3_lease_tuple;
+    const struct desk_client *w=NULL;
+    for (int k=0;k<DESK_CLIENTS;k++)
+        if (d->clients[k].window && d->clients[k].window_id && d->clients[k].window_id==d->v3_lease_window) w=&d->clients[k];
+    int32_t vs=w && w->v3_scale ? (int32_t)w->v3_scale : 1, n=t->scale ? (int32_t)t->scale : 1, ox=0, oy=0;
+    struct desk_box b=w ? desk_content(w) : (struct desk_box){0,0,0,0};
+    if (t->native_width && t->surface.width && t->surface.width*(uint32_t)n<=t->native_width)
+        ox=(int32_t)(t->native_width-t->surface.width*(uint32_t)n)/2;
+    if (t->native_height && t->surface.height && t->surface.height*(uint32_t)n<=t->native_height)
+        oy=(int32_t)(t->native_height-t->surface.height*(uint32_t)n)/2;
+    *m=(struct lease_map){ox,oy,b.x,b.y,vs,n};
+    return vs==1 && n==1 && !ox && !oy && !b.x && !b.y;
+}
+static void lease_map_apply(const struct lease_map *m, int32_t *x, int32_t *y)
+{ *x=m->ox+((*x-m->bx)/m->vs)*m->n; *y=m->oy+((*y-m->by)/m->vs)*m->n; }
+/* The kernel's tracker is armed on this lease: it moves the cursor at
+ * motion time and fbdev takes its position for any request, so a desktop
+ * MOVE per turn would only repeat it. */
+static int lease_pointer_kernel_moves(const struct desktop *d)
+{
+#ifdef INPUT_POINTER_TRACK
+    struct ciuki_pointer_track t; memcpy(&t,d->pointer_published,sizeof(t));
+    return d->pointer_track && d->lease_pointer.tracked && t.size && (t.flags&CIUKI_POINTER_TRACK_ARMED) &&
+        t.generation==d->lease_pointer.generation;
+#else
+    (void)d; return 0;
+#endif
+}
+/* The leased screen in the desktop's coordinates: input.c desk_lease_screen,
+ * repeated here because Control and LOGON link the compositor without
+ * input.c. */
+static int lease_pointer_screen(const struct desktop *d, struct desk_box *out)
+{
+    if (d->v3_lease_state!=1 || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
+    uint32_t scale=1;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        const struct desk_client *c=&d->clients[k];
+        if (c->window && c->window_id && c->window_id==d->v3_lease_window && c->v3_scale) { scale=c->v3_scale; break; }
+    }
+    uint64_t w=(uint64_t)d->v3_lease_w*scale, h=(uint64_t)d->v3_lease_h*scale;
+    if (w>d->width) w=d->width;
+    if (h>d->height) h=d->height;
+    *out=(struct desk_box){0,0,(int)w,(int)h};
+    return 1;
+}
+static int lease_cursor_call(struct desktop *d, struct ciuki_accel_request *q)
+{
+    q->size=sizeof(*q); q->generation=d->lease_pointer.generation;
+    return d->accel ? d->accel(d->display,q) : -ENOSYS;
+}
+/* A refusal: busy/stale answers retry after 100 ms (an older kernel, or a
+ * lease transaction, answers EBUSY for every turn); anything else (a kernel
+ * before fx-gamecursor2 without a hardware cursor in the leased mode) ends
+ * the pointer for this lease. */
+static void lease_pointer_refused(struct desktop *d, int e)
+{
+    struct desk_lease_pointer *lp=&d->lease_pointer;
+    lp->errors++; lp->last_error=e;
+    if (accel_retry(e)) { lp->refused++; lp->retry_ns=d->now_ns+100000000ull; return; }
+    lp->unsupported=1; lp->shown=lp->loaded=lp->tracked=0;
+}
+static void lease_pointer_record(struct desktop *d)
+{
+    struct desk_lease_pointer *lp=&d->lease_pointer;
+    /* fx-gamecursor2: colour= shapes sent in colour, frames= animation
+     * frames; cursor=shown means the kernel showed it (hardware cursor, or
+     * its software pointer: the [display] lease-cursor record says which). */
+    fprintf(stderr,"[desktop] lease-pointer pid=%u generation=%u cursor=%s shows=%u hides=%u shapes=%u colour=%u frames=%u "
+        "moves=%u tracked=%d count=%d hidden=%d errors=%u refused=%u last_error=%d\n",
+        lp->pid,lp->generation,lp->unsupported ? "none" : lp->shapes ? "shown" : "unused",lp->shows,lp->hides,
+        lp->shapes,lp->colours,lp->frames,lp->moves,lp->tracked,lp->visibility,lp->hidden,lp->errors,lp->refused,lp->last_error);
+    /* A native program asks again in its next lease. */
+    for (int k=0;k<DESK_CLIENTS;k++)
+        if (d->clients[k].pid==lp->pid && d->clients[k].version!=DESK_V3_VERSION) d->clients[k].cursor_serial=0;
+    memset(lp,0,sizeof(*lp));
+}
+void desk_lease_pointer_tick(struct desktop *d)
+{
+    struct desk_lease_pointer *lp=&d->lease_pointer;
+    uint32_t generation=d->v3_lease_state==1 && d->v3_lease_pid ? d->v3_lease_tuple.generation : 0;
+    if (lp->generation && lp->generation!=generation) {
+        /* The kernel hides it when the lease ends; a revoke the desktop must
+         * retry leaves the lease active, so hide it now (EBUSY once ended). */
+        if (lp->shown) { struct ciuki_accel_request q={.operation=CIUKI_ACCEL_CURSOR_SHOW,.colour=0}; (void)lease_cursor_call(d,&q); }
+        lease_pointer_record(d);
+    }
+    if (!generation) return;
+    if (!lp->generation) { lp->generation=generation; lp->pid=d->v3_lease_pid; lp->visibility=-1; }
+    int i=lease_pointer_source(d);
+    const struct desk_client *c=i>=0 ? &d->clients[i] : NULL;
+    const struct desk_client *v=d->v3_pointer_window>0 && d->v3_pointer_window<=DESK_CLIENTS ?
+        &d->clients[d->v3_pointer_window-1] : NULL;
+    if (v && v->pid!=d->v3_lease_pid) v=NULL;
+    lp->hidden=v && (v->v3_pointer&DESK_V3_HIDDEN);
+    lp->visibility=c ? (c->version==DESK_V3_VERSION ? c->v3_visibility : 0) : -1;
+    int want=c && lp->visibility>=0 && !lp->hidden && !lp->unsupported;
+    if (lp->retry_ns && d->now_ns<lp->retry_ns) return;
+    lp->retry_ns=0;
+    if (!want) {
+        lp->tracked=0; lp->next_ns=0;
+        if (!lp->shown) return;
+        struct ciuki_accel_request q={.operation=CIUKI_ACCEL_CURSOR_SHOW,.colour=0};
+        int e=lease_cursor_call(d,&q);
+        if (e) { lease_pointer_refused(d,e); return; }
+        lp->shown=0; lp->hides++;
+        return;
+    }
+    struct desk_cursor_raster r;
+    unsigned edge=32, frame=0;
+    uint64_t next=0;
+    int colour=lease_pointer_shape(d,c,&r,&edge,&frame,&next);
+    /* fx-gamecursor2: the next animation frame wakes the desktop (desktop.c). */
+    lp->next_ns=next ? d->now_ns+next : 0;
+    uint32_t key=(uint32_t)(i+1)|(c->version==DESK_V3_VERSION ? c->v3_cursor<<8 : 0)|((c->cursor&0xffffu)<<16);
+    int32_t x=d->mouse_x, y=d->mouse_y;
+    struct lease_map map;
+    (void)lease_pointer_mapping(d,&map);
+    lease_map_apply(&map,&x,&y);
+    x-=(int32_t)r.hot_x; y-=(int32_t)r.hot_y;
+    int e=0;
+    if (!lp->loaded || lp->key!=key || lp->images!=d->cursor_images || lp->frame!=frame || lp->colour!=colour) {
+        int animation=lp->loaded && lp->key==key && lp->images==d->cursor_images && lp->frame!=frame;
+#ifdef CIUKI_ACCEL_CURSOR_ARGB
+        if (colour) {
+            /* fx-gamecursor2: a colour shape (.cur with colour, a colour
+             * .ani frame) goes to the kernel whole; it draws it in software
+             * over the leased picture, as the Windows 98 DIB engine draws the
+             * colour cursors a display driver leaves to it. */
+            struct ciuki_accel_request q={.operation=CIUKI_ACCEL_CURSOR_ARGB,.colour=CIUKI_CURSOR_ARGB_SHOW,
+                .rect={0,0,x,y,edge,edge}};
+            uintptr_t at=(uintptr_t)lease_argb;   /* pixels_hi: zero on i386, the host tests' upper half */
+            q.write.pixels_lo=(uint32_t)at; q.write.pixels_hi=(uint32_t)((uint64_t)at>>32); q.write.stride=edge*4u;
+            e=lease_cursor_call(d,&q);
+            if (e && !accel_retry(e)) {
+                /* An older kernel: the two-colour reduction from now on. */
+                lp->colour_refused=1; lp->errors++; lp->last_error=e;
+                colour=lease_pointer_shape(d,c,&r,&edge,&frame,&next);
+                x=d->mouse_x; y=d->mouse_y; lease_map_apply(&map,&x,&y);
+                x-=(int32_t)r.hot_x; y-=(int32_t)r.hot_y;
+                e=0;
+            }
+            if (e) { lp->loaded=lp->shown=0; lease_pointer_refused(d,e); return; }
+        }
+#else
+        colour=0;
+#endif
+        if (!colour) {
+            struct ciuki_accel_request q={.operation=CIUKI_ACCEL_CURSOR_SET,.colour=0xffffff,.background=cursor_background()};
+            memcpy(q.cursor_mask,r.mask,sizeof(q.cursor_mask)); memcpy(q.cursor_image,r.image,sizeof(q.cursor_image));
+#ifdef CIUKI_CURSOR_SET_SHOW
+            q.rect=(struct ciuki_rect){0,0,x,y,CIUKI_CURSOR_SET_SHOW,0};
+            e=lease_cursor_call(d,&q);
+#else
+            e=lease_cursor_call(d,&q);
+            if (!e) { struct ciuki_accel_request m={.operation=CIUKI_ACCEL_CURSOR_MOVE,.rect={0,0,x,y,0,0}}; e=lease_cursor_call(d,&m); }
+            if (!e) { struct ciuki_accel_request s={.operation=CIUKI_ACCEL_CURSOR_SHOW,.colour=1}; e=lease_cursor_call(d,&s); }
+#endif
+            if (e) { lp->loaded=lp->shown=0; lease_pointer_refused(d,e); return; }
+        }
+        if (!lp->shown) lp->shows++;
+        lp->loaded=lp->shown=1; lp->key=key; lp->images=d->cursor_images; lp->frame=frame; lp->colour=colour;
+        if (animation) lp->frames++; else lp->shapes++;
+        if (colour) lp->colours++;
+    } else if (!lp->shown) {
+        struct ciuki_accel_request m={.operation=CIUKI_ACCEL_CURSOR_MOVE,.rect={0,0,x,y,0,0}};
+        e=lease_cursor_call(d,&m);
+        if (!e) { struct ciuki_accel_request s={.operation=CIUKI_ACCEL_CURSOR_SHOW,.colour=1}; e=lease_cursor_call(d,&s); }
+        if (e) { lease_pointer_refused(d,e); return; }
+        lp->shown=1; lp->shows++;
+    } else if ((x!=lp->x || y!=lp->y) && !lease_pointer_kernel_moves(d)) {
+        struct ciuki_accel_request m={.operation=CIUKI_ACCEL_CURSOR_MOVE,.rect={0,0,x,y,0,0}};
+        e=lease_cursor_call(d,&m);
+        if (e) { lease_pointer_refused(d,e); return; }
+        lp->moves++;
+    }
+    lp->x=x; lp->y=y; lp->hot_x=(int32_t)r.hot_x; lp->hot_y=(int32_t)r.hot_y;
+    /* fx-gamecursor2: motion-time moves on every lease. The tracker keeps
+     * the desktop's own coordinates (its clamps, its tablet scaling to the
+     * desktop's size, a relative reader's clamped position, the lease
+     * route's position) and maps them onto the leased mode as above, so a
+     * scaled or centred lease follows each motion too, not once a turn. */
+    struct desk_box screen;
+    lp->tracked=lease_pointer_screen(d,&screen);
+    lp->clip=lp->tracked ? screen : (struct desk_box){0,0,0,0};
+    lp->map_x=map.ox; lp->map_y=map.oy; lp->origin_x=map.bx; lp->origin_y=map.by; lp->divisor=map.vs; lp->scale=map.n;
+}
+/* fx-gamecursor2: the lease pointer between frames: the main loop runs it on
+ * every turn of a lease (an animation frame, a new shape or count) and
+ * publishes the tracker state with it. */
+void desk_lease_pointer_turn(struct desktop *d)
+{
+    desk_lease_pointer_tick(d);
+    pointer_track_state(d);
+}
+/* --- fx-gamecursor (end) --- */
 /* fx-t23desk: what the trial log needs to price a drag or a menu on the
  * hardware: frames, their rate and worst cost, the longest gap between two
  * frames (the desktop not scheduled, or blocked), the worst input-to-screen
@@ -4893,6 +5261,7 @@ int desk_redraw(struct desktop *d)
 }
 static int redraw_frame(struct desktop *d)
 {
+    desk_lease_pointer_tick(d);   /* fx-gamecursor: also records a lease that ended */
     if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
         d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0;
     }

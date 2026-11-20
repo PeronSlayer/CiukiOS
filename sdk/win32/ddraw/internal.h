@@ -34,6 +34,10 @@ struct dd_surface {
   struct dd_surface *next, *attached[3];
   struct dd_device *device;
   DWORD count, implicit, caps, lost, locked, lock_flags, busy, uniqueness;
+  /* fx-wormsrun: an implicit surface whose complex root was destroyed while
+   * the application still held a reference (GetAttachedSurface): storage
+   * returned, unlinked from the device, lost until its last Release. */
+  DWORD orphan;
   struct w32_dib dib;
   void *allocation, *lock_pointer;
   DWORD allocation_bytes, charge;

@@ -16,6 +16,7 @@
 #include "profile.h"
 #include "../dosbox/autorun.h"   /* fx-dosmode: the DOS Box command rules */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
+#include "console_program.h"   /* fx-areafix-life2: Close on exit */
 #include <errno.h>
 #include <string.h>
 #include <strings.h>
@@ -248,9 +249,36 @@ void desk_background(struct desktop *d, int i)
         d->clients[k].order++;
     if (d->sh.bar_order>=order) d->sh.bar_order++;
     d->order++; c->order=order;
-    c->flash=1; c->notice_flash_ns=d->now_ns+500000000ull;
+    desk_notice_attention(d,i);
     desk_v3_restack(d);
     desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
+}
+/* fx-instfocus: acc-installers inno2/inno3 (QEMU, 2026-11-20). The AutoPlay
+ * prompt shown behind the logon Welcome window inverted its caption every
+ * 500 ms for as long as it stayed unactivated (c->flash, the FlashWindow
+ * inversion); every repaint of that caption changed the screen, so the
+ * acceptance wizard, which presses a key once the screen has been still for
+ * a few seconds, never pressed Enter on the installer's MessageBox in 1200 s.
+ * Windows refuses such a foreground switch by flashing the taskbar button
+ * ForegroundFlashCount times and leaving it highlighted (FlashWindowEx with
+ * FLASHW_TRAY, not FLASHW_CAPTION); the window's caption stays inactive. */
+void desk_notice_attention(struct desktop *d, int i)
+{
+    if (i<0 || i>=DESK_CLIENTS) return;
+    struct desk_client *c=&d->clients[i];
+    c->tray_flash=1; c->notice_flashes=2*DESK_NOTICE_FLASH_COUNT-2;
+    c->notice_flash_ns=d->now_ns+DESK_NOTICE_FLASH_NS;
+    if (d->shell) desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height);
+}
+void desk_notice_attention_tick(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    if (!c->window || !c->notice_flash_ns || c->notice_flash_ns==UINT64_MAX || d->now_ns<c->notice_flash_ns) return;
+    if (c->notice_flashes) { c->notice_flashes--; c->tray_flash^=1; }
+    /* The last highlight stays until the user activates the window. */
+    if (!c->notice_flashes) { c->tray_flash=1; c->notice_flash_ns=UINT64_MAX; }
+    else c->notice_flash_ns=d->now_ns+DESK_NOTICE_FLASH_NS;
+    desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height);
 }
 /* Review P2-6: a program being closed, asked to end the session or caught by
  * the power sequence may show one modal prompt ("Save changes?") from the
@@ -264,6 +292,15 @@ static int process_being_closed(const struct desktop *d, uint32_t pid)
     return 0;
 }
 static void tx_release(struct desktop *, struct desk_client *);
+/* fx-w32first: no other program window of client i's process remains. */
+int desk_program_last_window(const struct desktop *d, int i)
+{
+    const struct desk_client *c=&d->clients[i];
+    if (!c->pid) return 1;
+    for (int j=0;j<DESK_CLIENTS;j++)
+        if (j!=i && d->clients[j].window && !d->clients[j].internal && d->clients[j].pid==c->pid) return 0;
+    return 1;
+}
 void desk_drop_client(struct desktop *d, int i)
 {
     struct desk_client *c = &d->clients[i];
@@ -332,8 +369,11 @@ void desk_drop_client(struct desktop *d, int i)
     if (popup && d->routed_popup==id) d->routed_popup=0;
     if (c->window) desk_tip_out(d,i);   /* fx-followups1: a tooltip fades out */
     if (c->window) desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
-    /* f2-95: a closing program (an installer) may have added shortcuts. */
-    if (c->window && !c->internal) d->v3_links_force|=DESK_LINKS_SCAN;
+    /* f2-95: a closing program (an installer) may have added shortcuts.
+     * fx-w32first: the program's last window, not each of its dialogs: the
+     * shortcut walk (desktop.c links_scan_once) holds the drive and 20-30 %
+     * of the CPU that the program's next window or the next program needs. */
+    if (c->window && !c->internal && desk_program_last_window(d,i)) d->v3_links_force|=DESK_LINKS_SCAN;
     if (c->pixels && !c->internal) d->ops.unmap((void *)c->pixels, c->info.allocation_bytes);
     if (c->surface >= 0) d->ops.close(c->surface);
     for (unsigned k=0;k<c->tx_count;k++) queued_attachments_close(d,&c->tx[(c->tx_head+k)%DESK_TX_MAX]);
@@ -494,6 +534,109 @@ static void v3_check_silent(struct desktop *d, int pi)
     fprintf(stderr,"[desktop] client_drop window=%u pending=%u silent_ms=%llu\n",
         p->window_id,p->tx_count+p->v3_over_count,(unsigned long long)(silent/1000000ull));
 }
+/* ---- fx-gamekeys: autorepeats a slow client has not read --------------
+ * Windows folds the autorepeats an application has not read yet into the
+ * pending key-down and raises its repeat count, instead of filling the queue
+ * (Microsoft, "About Keyboard Input", Keystroke Message Flags: Repeat
+ * Count). A game that stops reading its channel (level load, a long frame)
+ * used to receive here two messages per autorepeat (KEY, TEXT), 60 a second
+ * at the fastest rate: the 128 transport slots were full after about two
+ * seconds, and then the newest message, the key's release, was the one
+ * discarded. The game read a burst of stale repeats and kept the key held
+ * ("the keyboard freezes, then keys repeat by themselves", T23 upd12h).
+ * Now an autorepeat whose key's previous autorepeat (with its TEXT) is the
+ * newest unread record of that window raises that record's count (value2,
+ * abi.h CIUKI_INPUT_KEY) and its TEXT is not queued; a key edge that still
+ * finds no room takes the slot of the oldest unread autorepeat or TEXT, and
+ * an edge that cannot be kept at all leaves a RESYNC owed to its window,
+ * after which the program releases what it holds (user32 input.c). */
+static int key_payload(const struct ciuki_message *m)
+{
+    if (m->data[1]!=DESK_KEY) return -1;
+    if (m->data[0]==DESK_V3_VERSION) return m->length==56 ? 16 : -1;
+    return m->length==44 ? 4 : -1;
+}
+static uint32_t key_field(const struct ciuki_message *m, int base, unsigned offset)
+{ return desk_get32(m->data+base+offset); }   /* 12 type, 24 code, 28 value, 32 value2 */
+static int key_same_window(const struct ciuki_message *a, const struct ciuki_message *b)
+{
+    int v3=a->data[0]==DESK_V3_VERSION;
+    if (v3!=(b->data[0]==DESK_V3_VERSION)) return 0;
+    if (v3) return desk_get32(a->data+8)==desk_get32(b->data+8) && desk_get32(a->data+12)==desk_get32(b->data+12);
+    return a->data[3]==b->data[3];
+}
+/* k = 0 is the newest message not yet on the channel. */
+static struct ciuki_message *key_pending(struct desk_client *p, unsigned k)
+{
+    if (k<p->v3_over_count) return &p->v3_over[(p->v3_over_head+p->v3_over_count-1-k)%DESK_V3_OVER_MAX];
+    k-=p->v3_over_count;
+    return k<p->tx_count ? &p->tx[(p->tx_head+p->tx_count-1-k)%DESK_TX_MAX] : NULL;
+}
+static int key_repeat(const struct ciuki_message *m, int base)
+{ return key_field(m,base,12)==CIUKI_INPUT_KEY && (int32_t)key_field(m,base,28)==2; }
+static int key_fold(struct desktop *d, struct desk_client *p, struct desk_client *c, const struct ciuki_message *wire)
+{
+    int base=key_payload(wire);
+    if (base<0 || !key_repeat(wire,base)) return 0;
+    uint32_t code=key_field(wire,base,24);
+    int text=0;
+    for (unsigned k=0;;k++) {
+        struct ciuki_message *m=key_pending(p,k);
+        if (!m) return 0;
+        if (m->data[1]==DESK_MOTION || m->data[1]==DESK_V3_RELATIVE_EVENT) continue;   /* no key state */
+        int b=key_payload(m);
+        if (b<0 || !key_same_window(m,wire)) return 0;
+        if (!text && key_field(m,b,12)==CIUKI_INPUT_TEXT) { text=1; continue; }
+        if (!key_repeat(m,b) || key_field(m,b,24)!=code) return 0;
+        int32_t had=(int32_t)key_field(m,b,32), more=(int32_t)key_field(wire,base,32);
+        int64_t n=(int64_t)(had>0 ? had : 0)+1+(more>0 ? more : 0);
+        desk_put32(m->data+b+32,(uint32_t)(n>0xFFFE ? 0xFFFE : n));
+        c->key_folded=1; d->gamekeys.folded++;
+        return 1;
+    }
+}
+/* A key edge (press, release, RESYNC) or a button: state a program must not miss. */
+static int key_state_edge(const struct ciuki_message *m)
+{
+    if (m->data[1]==DESK_BUTTON) return 1;
+    int b=key_payload(m);
+    return b>=0 && ((key_field(m,b,12)==CIUKI_INPUT_KEY && (int32_t)key_field(m,b,28)!=2) ||
+                    key_field(m,b,12)==CIUKI_INPUT_RESYNC);
+}
+static int key_evict(struct desktop *d, struct desk_client *p)
+{
+    for (unsigned k=0;k<p->v3_over_count;k++) {
+        struct ciuki_message *victim=&p->v3_over[(p->v3_over_head+k)%DESK_V3_OVER_MAX];
+        int b=key_payload(victim);
+        if (b<0 || (key_field(victim,b,12)!=CIUKI_INPUT_TEXT && !key_repeat(victim,b))) continue;
+        for (unsigned j=k;j>0;j--)
+            p->v3_over[(p->v3_over_head+j)%DESK_V3_OVER_MAX]=p->v3_over[(p->v3_over_head+j-1)%DESK_V3_OVER_MAX];
+        p->v3_over_head=(p->v3_over_head+1)%DESK_V3_OVER_MAX; p->v3_over_count--;
+        p->v3_over_lost++; d->gamekeys.evicted++;
+        return 1;
+    }
+    return 0;
+}
+/* The window slot a v3 wire message names on transport pi, or -1. */
+static int key_window(struct desktop *d, int pi, const struct ciuki_message *wire)
+{
+    if (wire->data[0]!=DESK_V3_VERSION) return pi;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        const struct desk_client *w=&d->clients[k];
+        if ((k==pi || w->v3_peer==(unsigned)pi+1) && w->channel>=0 &&
+            w->v3_id==desk_get32(wire->data+8) && w->v3_generation==desk_get32(wire->data+12)) return k;
+    }
+    return -1;
+}
+void desk_gamekeys_lease(struct desktop *d, int begin, uint32_t pid)
+{
+    if (begin) { d->gamekeys_base=d->gamekeys; return; }
+    const struct desk_gamekeys *a=&d->gamekeys_base, *b=&d->gamekeys;
+    fprintf(stderr,"[desktop] lease keys pid=%u folded=%llu evicted=%llu resynced=%llu released=%llu\n",pid,
+        (unsigned long long)(b->folded-a->folded),(unsigned long long)(b->evicted-a->evicted),
+        (unsigned long long)(b->resynced-a->resynced),(unsigned long long)(b->released-a->released));
+    d->gamekeys_base=d->gamekeys;
+}
 static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
 {
     struct desk_client *p=&d->clients[pi];
@@ -530,11 +673,20 @@ static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
             p->v3_over_lost++;
             break;
         }
+        /* fx-gamekeys: no motion to give up: a key state edge takes the slot
+         * of the oldest unread autorepeat or character instead. */
+        if (p->v3_over_count==DESK_V3_OVER_MAX && key_state_edge(wire)) (void)key_evict(d,p);
     }
     if (!p->v3_over || p->v3_over_count==DESK_V3_OVER_MAX) {
         queued_attachments_close(d,wire);
         p->v3_over_lost++; /* bounded: only reachable inside the silence deadline, newest message discarded */
         if (p->version!=DESK_V3_VERSION) p->resync_pending=1;
+        else if (key_state_edge(wire)) {
+            /* fx-gamekeys: the window releases what it holds once the
+             * transport drains (desk_flush); never a stuck key. */
+            int w=key_window(d,pi,wire);
+            if (w>=0) { p->key_resync_slot=(unsigned)w+1; d->gamekeys.resynced++; }
+        }
         if (p->version==DESK_V3_VERSION) v3_check_silent(d,pi);
         return;
     }
@@ -600,6 +752,15 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
     if (i < 0 || i >= DESK_CLIENTS) { queued_attachments_close(d,m); return; }
     struct desk_client *c = &d->clients[i];
     if (c->channel < 0) { queued_attachments_close(d,m); return; }
+    if (m->data[1]!=DESK_PING && m->data[1]!=DESK_PONG) c->ping_owed=1;   /* fx-idlework */
+    /* fx-gamekeys: the character of an autorepeat folded into an unread one
+     * travels in that record's count (Windows: one WM_CHAR with the repeat
+     * count of its WM_KEYDOWN). */
+    if (c->key_folded) {
+        int b=key_payload(m);
+        c->key_folded=0;
+        if (b>=0 && key_field(m,b,12)==CIUKI_INPUT_TEXT) return;
+    }
     if (c->owned_sub && c->v3_peer && c->version!=DESK_V3_VERSION) { owned_queue(d,i,m); return; }
     if (c->version==DESK_V3_VERSION) {
         struct ciuki_message wire=*m;
@@ -618,6 +779,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
         }
         struct desk_client *peer=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
         int pi=(int)(peer-d->clients);
+        if (key_fold(d,peer,c,&wire)) return;   /* fx-gamekeys */
         if (peer->tx_count==DESK_TX_MAX || peer->v3_over_count || !tx_ready(d,peer)) { v3_hold(d,pi,&wire); return; }
         if (!peer->tx_count) peer->v3_progress_ns=d->now_ns;
         peer->tx[(peer->tx_head+peer->tx_count++)%DESK_TX_MAX]=wire;
@@ -628,6 +790,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
      * it contains anything, every newer packet follows it (even if a tx slot
      * opens); otherwise a key up or a new focus could overtake a held key.
      * Normalise here because refill copies directly into the transmit ring. */
+    if (key_fold(d,c,c,m)) return;   /* fx-gamekeys */
     if (c->v3_over_count || (c->tx_count==DESK_TX_MAX &&
         (m->data[1]==DESK_KEY || m->data[1]==DESK_FOCUS))) {
         struct ciuki_message wire=*m;
@@ -753,6 +916,20 @@ void desk_flush(struct desktop *d, int i)
     unsigned budget = DESK_TX_MAX;
     v3_refill(d,i);
     task_windows_refill(d,i);
+    /* fx-gamekeys: a key edge this transport could not keep: once its
+     * overflow has drained, the window gets a RESYNC behind everything it
+     * was sent, and releases the keys it still holds. */
+    if (c->key_resync_slot && !c->v3_over_count && c->tx_count<DESK_TX_MAX && c->channel>=0) {
+        int w=(int)c->key_resync_slot-1;
+        c->key_resync_slot=0;
+        if (w>=0 && w<DESK_CLIENTS && d->clients[w].channel>=0 &&
+            (w==i || d->clients[w].v3_peer==(unsigned)i+1)) {
+            struct ciuki_input_event e={.type=CIUKI_INPUT_RESYNC,.lost_count=1,.monotonic_ns=d->now_ns};
+            struct ciuki_message m;
+            desk_event_message(&m,DESK_KEY,&e);
+            desk_queue(d,w,&m);
+        }
+    }
     while (c->channel >= 0 && c->tx_count && budget--) {
         struct ciuki_message *message = &c->tx[c->tx_head];
         unsigned flags = DONTWAIT;
@@ -1527,6 +1704,19 @@ static struct desk_box surface_damage(const struct desk_client *c, uint32_t x, u
     return (struct desk_box){b.x+(int32_t)left,b.y+(int32_t)top,(int32_t)(right-left),(int32_t)(bottom-top)};
 }
 static uint64_t client_clock(struct desktop *d) { return d->time_ns ? d->time_ns() : d->now_ns; }
+/* fx-area-selftest, fx-areafix1: every frame a window shows, for AREATEST
+ * WINDOW; a caret blink (caret_damage.h) is counted apart from a repaint. */
+static void client_damage_record(struct desktop *d,struct desk_client *c,int caret)
+{
+    uint64_t now=client_clock(d);
+    c->last_damage_ns=now; c->damages++;
+    if (caret) c->caret_damages++; else c->content_damage_ns=now;
+}
+static int client_caret_damage(struct desktop *d,struct desk_client *c,int32_t x,int32_t y,uint32_t w,uint32_t h)
+{
+    if (w>(uint32_t)INT32_MAX || h>(uint32_t)INT32_MAX) return 0;
+    return desk_caret_damage(&c->caret_track,x,y,(int32_t)w,(int32_t)h,client_clock(d));
+}
 static void client_frame_ready(struct desktop *d,struct desk_client *c)
 {
     /* fx-bc-ux1 (WM-22): the erased client area gives way to the whole first frame.
@@ -1549,7 +1739,7 @@ static void client_frame_ready(struct desktop *d,struct desk_client *c)
         if (d->launch_mark) d->launch_mark(CIUKI_LAUNCH_DAMAGE,c->pid,0);
     }
     c->awaiting_frame=0;
-    c->last_damage_ns=client_clock(d); c->damages++;   /* fx-area-selftest: AREATEST WINDOW */
+    client_damage_record(d,c,c->damage_caret); c->damage_caret=0;   /* fx-area-selftest: AREATEST WINDOW */
 }
 void desk_gfx_complete(struct desktop *d, int i, int result, uint64_t completed, uint64_t next)
 {
@@ -1852,6 +2042,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             /* The DOS producer has already waited for its VM's real VGA
              * deadline. Do not quantize 35/70 Hz to the shell's 30/60 Hz. */
             if (visible && c->dosbox && d->next_frame_ns>d->now_ns) d->next_frame_ns=d->now_ns;
+            c->damage_caret=!c->awaiting_frame && client_caret_damage(d,c,p.x,p.y,p.width,p.height);
         }
         /* A valid replacement surface can also carry the first rendered frame. */
         client_frame_ready(d,c);
@@ -1929,7 +2120,15 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         break;
     }
     case DESK_SET_CURSOR:
-        c->cursor=p.flags; desk_cursor_update(d); break;
+        c->cursor=p.flags;
+        /* fx-gamecursor: a native full-screen program asks for a pointer by
+         * setting one while it holds the lease (gfxdemo and DOS full screen
+         * never do: they keep the pointer they had, none). */
+        if (d->v3_lease_state==1 && c->pid && c->pid==d->v3_lease_pid) {
+            if (!++d->cursor_serial) ++d->cursor_serial;
+            c->cursor_serial=d->cursor_serial; d->cursor_dirty=1;
+        }
+        desk_cursor_update(d); break;
     case DESK_DOS_POLICY:
         /* fx-pif: only a desktop-launched DOS Box states its PIF settings.
          * Run applies before its window exists, unless the launch (a
@@ -2100,7 +2299,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
          * requests and launches catalogue programs with their arguments or
          * opens an absolute path through the shell (areatest_desk.c). */
         int selftest_request = c->selftest && !c->taskman && (p.opcode == DESK_END_TASK || p.opcode == DESK_SWITCH_TO ||
-            (p.opcode == DESK_LAUNCH && (desk_program_graphical(p.title) || (!strcmp(p.title, "shell-open") && p.argument[0] == '/'))));
+            (p.opcode == DESK_LAUNCH && (desk_program_graphical(p.title) || desk_program_console(p.title) ||   /* fx-areafix1: Lua, TCC */
+                                         (!strcmp(p.title, "shell-open") && p.argument[0] == '/'))));
         /* fx-8: a queued launch owes this TASK_RESULT; it is sent when the
          * launcher worker completes, to this requester only. */
         d->launch_deferred = 0;
@@ -2478,17 +2678,67 @@ int desk_saver_input(struct desktop *d, const struct ciuki_input_event *e)
     }
     return consumed;
 }
+/* fx-powerdisp: power-policy.md item 6 merged. Windows 98's Turn off
+ * monitor is the active power scheme's timer for the current source (G11
+ * computed it but DPMS still read G10's monitor_seconds, which no page sets
+ * any more); G10's value applies until the first power record. */
+static uint64_t saver_monitor_seconds(const struct desktop *d)
+{
+    return d->sh.power_status.version==CIUKI_POWER_VERSION ? (uint64_t)d->sh.power_monitor_seconds :
+           d->sh.cfg.monitor_seconds>0 ? (uint64_t)d->sh.cfg.monitor_seconds : 0;
+}
+/* fx-idlework2: when the saver next needs the loop. Windows 98's USER starts
+ * the screen saver from its own idle timer (WM_SYSCOMMAND SC_SCREENSAVE
+ * after SPI_GETSCREENSAVETIMEOUT seconds without input) and nothing polls:
+ * with /dev/session (session_events>0) the policy query runs only when the
+ * kernel reports a change (saver_poll 0) and the wait carries the idle
+ * deadlines (saver start, monitor off) and the running saver's frames.
+ * Without it the former 1 s query cadence remains. While the saver is
+ * suppressed no idle deadline is armed: suppression ends on a turn
+ * (window, session or inhibition event) and the idle time restarts there. */
+uint64_t desk_saver_deadline(const struct desktop *d, uint64_t now)
+{
+    if (!d->shell || d->sh.gate || d->power.state) return UINT64_MAX;
+    uint64_t next=UINT64_MAX;
+    if (d->screen_control) {
+        if (!d->saver_poll) next=now;
+        else if (d->session_events<=0) next=d->saver_poll;
+        else if (d->saver_poll!=UINT64_MAX) next=d->saver_poll;
+    } else if (d->session_events<=0) next=d->saver_poll ? d->saver_poll : now+1000000000ull;
+    if (d->saver_active && !d->monitor_off && d->saver_frame!=UINT64_MAX && d->saver_frame<next) next=d->saver_frame;
+    if (d->session_events<=0 || saver_suppressed(d) || !d->saver_idle) return next;
+    if (!d->saver_active && d->sh.cfg.saver_enabled && d->sh.cfg.saver_seconds>0) {
+        uint64_t due=d->saver_idle+(uint64_t)d->sh.cfg.saver_seconds*1000000000ull;
+        if (due<next) next=due;
+    }
+    uint64_t monitor=saver_monitor_seconds(d);
+    if (!d->monitor_off && !d->monitor_failed && monitor) {
+        uint64_t due=d->saver_idle+monitor*1000000000ull;
+        if (due<next) next=due;
+    }
+    return next;
+}
 void desk_saver_tick(struct desktop *d)
 {
     if (!d->shell) return;
     if (!d->saver_idle) d->saver_idle=d->now_ns;
-    if (saver_suppressed(d)) {
+    int suppressed=saver_suppressed(d);
+    if (suppressed) {
         d->saver_idle=d->now_ns;
         (void)saver_wake(d);
+    } else if (d->saver_suppressed_seen && d->session_events>0) {
+        /* fx-idlework2: the idle time restarts where the suppression ended.
+         * The 1 s cadence (no /dev/session) reset it on every suppressed
+         * tick; event-driven ticks are sparse, so the last one may be old. */
+        d->saver_idle=d->now_ns;
     }
+    d->saver_suppressed_seen=suppressed;
     if (d->screen_control && d->now_ns>=d->saver_poll) {
         struct ciuki_screen_control q={.version=CIUKI_SCREEN_VERSION,.size=sizeof(q)};
-        d->saver_poll=d->now_ns+1000000000ull;
+        /* fx-idlework2: with /dev/session the next query waits for its
+         * screen serial (a program's SPI/SC_* request, an external saver,
+         * the end of a full-screen owner); else once a second. */
+        d->saver_poll=d->session_events>0 ? UINT64_MAX : d->now_ns+1000000000ull;
         if (!d->screen_control(&q)) {
             d->saver_display_inhibited=q.inhibited!=0;
             d->saver_external_running=q.running && !d->saver_active && !d->saver_reported;
@@ -2518,12 +2768,7 @@ void desk_saver_tick(struct desktop *d)
     if (!d->saver_active && d->sh.cfg.saver_enabled && d->sh.cfg.saver_seconds>0 &&
         idle>=(uint64_t)d->sh.cfg.saver_seconds*1000000000ull)
         if (!desk_saver_start(d,(unsigned)d->sh.cfg.saver_kind)) { d->saver_preview=0; saver_record(d,"idle",0); }
-    /* fx-powerdisp: power-policy.md item 6 merged. Windows 98's Turn off
-     * monitor is the active power scheme's timer for the current source
-     * (G11 computed it but DPMS still read G10's monitor_seconds, which no
-     * page sets any more); G10's value applies until the first power record. */
-    uint64_t monitor=d->sh.power_status.version==CIUKI_POWER_VERSION ? (uint64_t)d->sh.power_monitor_seconds :
-                     d->sh.cfg.monitor_seconds>0 ? (uint64_t)d->sh.cfg.monitor_seconds : 0;
+    uint64_t monitor=saver_monitor_seconds(d);
     if (!d->monitor_off && !d->monitor_failed && monitor &&
         idle>=monitor*1000000000ull) {
         int e=saver_monitor_off(d,2);
@@ -2587,10 +2832,10 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
         if (!desk_ping_tracked(d,c)) continue;
-        if (!c->ping_pending && now >= c->next_ping_ns && c->tx_count < DESK_TX_MAX) {
+        if (!c->ping_pending && c->ping_owed && now >= c->next_ping_ns && c->tx_count < DESK_TX_MAX) {
             struct ciuki_message m;
             desk_message(&m, DESK_PING, 8); desk_put32(m.data + 4, ++c->serial);
-            desk_queue(d, i, &m); c->ping_pending = 1; c->ping_queued = 1; c->ping_sent_ns = now;
+            desk_queue(d, i, &m); c->ping_pending = 1; c->ping_queued = 1; c->ping_sent_ns = now; c->ping_owed = 0;
             session_ping_sent(d,i);
         }
         /* A bounded IPC turn may leave a PONG queued. Only EAGAIN on this
@@ -3160,10 +3405,13 @@ void desk_close_folder_parents(struct desktop *d, int i)
     desk_user_close(d,i);
 }
 
-void desk_request_close(struct desktop *d, int i)
+/* fx-areafix1 (LIFE): `modal` routes the request as the title button does:
+ * to the modal dialog that disables the window (the user can only close the
+ * dialog). End Task names the task's own window and closes that one (below). */
+static void request_close(struct desktop *d, int i, int modal)
 {
     if (i<0 || i>=DESK_CLIENTS || !d->clients[i].window) return;
-    i=desk_modal_target(d,i);
+    if (modal) i=desk_modal_target(d,i);
     struct desk_client *c=&d->clients[i];
     if (c->internal==DESK_INTERNAL_TRANSFER) { desk_folder_cancel(d); return; }
     if (c->internal) { desk_drop_client(d,i); return; }
@@ -3182,6 +3430,7 @@ void desk_request_close(struct desktop *d, int i)
     if (d->shell_test && d->shell_stage==4 && c->pid==d->shell_pid) d->shell_stage=5;
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
 }
+void desk_request_close(struct desktop *d, int i) { request_close(d,i,1); }
 /* A delayed WM_CLOSE timeout has no foreground permission after the user
  * moved on. In particular its Cancel mnemonic must not consume typing in
  * Run (acc-accounts d63b25c1). Keep the close pending until the application's
@@ -3432,7 +3681,15 @@ int desk_task_end(struct desktop *d, uint32_t window_id, uint32_t pid)
             desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,c->pid,c->window_id,c->title);
             return 0;
         }
-        desk_request_close(d,i);
+        /* fx-areafix1 (LIFE), trial run d040c98b: End Task on Files showing
+         * "Cannot find" and on Passwords showing "Set Password..." closed
+         * only the sheet (desk_modal_target) and the program stayed, then
+         * "not responding" after DESK_HUNG_NS. Windows' Task Manager posts
+         * WM_CLOSE to the listed unowned top-level window itself (Wine 10.0
+         * programs/taskmgr/applpage.c ApplicationPage_OnEndTask; the list
+         * skips owned windows, GW_OWNER), and the program closes with its
+         * dialogs: the request goes to the named window, not its modal. */
+        request_close(d,i,0);
         /* T23 c42f556e (HungAppTimeout): the program's windows still open
          * DESK_HUNG_NS from now get "This program is not responding". */
         if (!c->internal && c->pid && c->pid!=d->self_pid && d->terminate) {
@@ -3447,7 +3704,12 @@ int desk_task_end(struct desktop *d, uint32_t window_id, uint32_t pid)
     for (int j=0; j<DESK_CLIENTS; j++) owned|=d->children[j].pid==pid;
     if (!owned) return -EPERM;   /* outside the desktop's close path: kernel authority */
     int windows=0;
-    for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].pid==pid) { desk_request_close(d,i); windows++; }
+    /* fx-areafix1: the task's unowned top-level windows, as Task Manager
+     * lists them (owned dialogs close with their owner); any window when the
+     * task shows only owned ones. */
+    int top=0;
+    for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].pid==pid && !d->clients[i].owner_id) top++;
+    for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].pid==pid && (!top || !d->clients[i].owner_id)) { request_close(d,i,0); windows++; }
     if (!windows) {
         for (int j=0; j<DESK_CLIENTS; j++) if (d->children[j].pid==pid) d->children[j].term_sent=1;
         if (!d->terminate || (d->terminate(pid,SIGTERM) && errno!=ESRCH)) return -EPERM;
@@ -3537,6 +3799,30 @@ static int task_launch(struct desktop *d,const struct desk_program *program,
         }
     }
     if (!d->launch) return -ENOSYS;
+    if (desk_program_console(program->name)) {
+        /* fx-areafix1 (LIFE), trial run d040c98b: Start > Programs >
+         * Developer > Lua and Tiny C Compiler ran with no window (and the
+         * self-test's launch was refused). A console program opens in a
+         * console window: the Terminal runs it ("--run=<name>" and its
+         * arguments) and shows its output and input. */
+        const struct desk_program *terminal=NULL;
+        for (unsigned k=0;k<d->program_count && !terminal;k++) if (!strcmp(d->programs[k].name,"terminal")) terminal=&d->programs[k];
+        if (!terminal) return -ENOENT;
+        char run[sizeof(program->name)+8]; snprintf(run,sizeof(run),"--run=%s",program->name);
+        const char *words[CIUKI_ARGV_MAX]; unsigned n=0;
+        /* fx-areafix-life2: the window closes when the program ends (Windows
+         * 98 console window, PIF "Close on exit" on by default) unless the
+         * shortcut's Close on exit is off or the program's own default
+         * keeps it (console_program.h: TCC, Hello, libc smoke test). A
+         * launch with an explicit working directory (a shortcut's Start in)
+         * keeps it; otherwise the Terminal starts in the user's home. */
+        if (desk_console_keep_open(program->name,(uint32_t)d->launch_console)) words[n++]="--keep-open";
+        if (d->launch_cwd) words[n++]="--keep-directory";
+        words[n++]=run;
+        if (argument && argument[0]) words[n++]=argument;
+        for (unsigned a=0;a<count && n<CIUKI_ARGV_MAX;a++) words[n++]=args[a];
+        return task_launch(d,terminal,NULL,words,n);
+    }
     d->launch_arg=argument && argument[0] ? argument : NULL;
     for (unsigned a=0;a<count;a++) d->launch_argv[a]=args[a];
     errno=0;
@@ -4904,6 +5190,7 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         d->v3_lease_error=0;
         error=d->v3_lease(d,c->pid,1,p->width,p->height,p->bpp,d->v3_lease_generation);
         if (!error) { c->v3_lease_wanted=1; c->v3_lease_w=p->width; c->v3_lease_h=p->height; c->v3_lease_bpp=p->bpp;
+            if (d->v3_lease_state!=1) desk_gamekeys_lease(d,1,c->pid);   /* fx-gamekeys */
             d->v3_lease_started=d->now_ns; d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
             exclusive_liveness(d);
             d->v3_lease_carrier=p->flags==DESK_V3_LEASE_CARRIER ? c->window_id : 0;
@@ -5012,6 +5299,7 @@ void desk_v3_revoke(struct desktop *d)
     if (i>=0 && !d->v3_revoke_attempts) v3_lease_event(d,i,3);
     /* Publish the final event before retiring its tuple. Failed restores
      * retain the complete owner above so the retry cannot repaint early. */
+    if (d->v3_lease_pid) desk_gamekeys_lease(d,0,d->v3_lease_pid);   /* fx-gamekeys */
     d->v3_lease_state=0; d->v3_lease_window=0; d->v3_lease_carrier=0; d->v3_lease_pid=0;
     d->v3_lease_w=d->v3_lease_h=d->v3_lease_bpp=0; d->v3_lease_started=0;
     d->v3_revoke_attempts=0; d->v3_revoke_after=0;
@@ -5783,6 +6071,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             c->awaiting_frame=1; c->launch_input_ns=anchor->launch_input_ns; c->launched_ns=anchor->launched_ns;
             c->window_ns=anchor->window_ns; c->launch_feedback_remote=anchor->launch_feedback_remote;
             anchor->awaiting_frame=0; client_frame_ready(d,c);
+        } else if (c->window) {
+            /* fx-areafix1: a v3 window's later frames count for AREATEST WINDOW too (before, only its
+             * first did, so a Win32 program that kept repainting looked idle 700 ms after it opened). */
+            client_damage_record(d,c,p.opcode==DESK_DAMAGE && client_caret_damage(d,c,p.x,p.y,p.width,p.height));
         }
         /* A pending resize stretches the old backing (surface_damage). */
         int visible=desk_client_damage(d,i,surface_damage(c,(uint32_t)p.x,(uint32_t)p.y,p.width,p.height));
@@ -5884,7 +6176,14 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     case DESK_SET_CURSOR:
         if (p.index && !(c->v3_cursor_valid&(1u<<(p.index-1)))) error=-ENOENT;
-        else { c->cursor=p.flags; c->v3_cursor=p.index; c->v3_visibility=p.result; d->cursor_loaded=DESK_CURSOR_COUNT; desk_cursor_update(d); }
+        else {
+            c->cursor=p.flags; c->v3_cursor=p.index; c->v3_visibility=p.result; d->cursor_loaded=DESK_CURSOR_COUNT;
+            /* fx-gamecursor: the newest SetCursor/ShowCursor of a leased program is its pointer. */
+            if (!++d->cursor_serial) ++d->cursor_serial;
+            c->cursor_serial=d->cursor_serial;
+            if (d->v3_lease_state) d->cursor_dirty=1;
+            desk_cursor_update(d);
+        }
         break;
     case DESK_V3_CURSOR_FILE: {
         void *pixels=d->ops.map(m->fds[0],PROT_READ);
@@ -5892,6 +6191,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         else {
             error=desk_pointer_install(d,i,p.index,pixels,p.count,p.width);
             d->ops.unmap(pixels,info.allocation_bytes);
+            d->cursor_images++;   /* fx-gamecursor: a lease pointer of this id reloads */
         }
         if (!error) close_attachments(d,m,-1);
         break;
@@ -5905,6 +6205,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             free(c->v3_cursor_image[p.index-1]); c->v3_cursor_image[p.index-1]=NULL;
             memcpy(c->v3_cursor_pixels[p.index-1],pixels,4096); c->v3_cursor_valid|=1u<<(p.index-1);
             c->v3_hot_x[p.index-1]=(uint8_t)p.x; c->v3_hot_y[p.index-1]=(uint8_t)p.y;
+            d->cursor_images++;   /* fx-gamecursor */
             d->ops.unmap(pixels,info.allocation_bytes); d->cursor_loaded=DESK_CURSOR_COUNT; d->cursor_dirty=1;
         }
         if (!error) close_attachments(d,m,-1);
@@ -6039,6 +6340,7 @@ void desk_v3_reactivate(struct desktop *d, int i)
     if (error) {d->v3_lease_error=error;v3_lease_event(d,j,0);return;}
     d->v3_lease_started=d->now_ns;
     desk_layout_cancel(d);
+    if (d->v3_lease_state!=1) desk_gamekeys_lease(d,1,c->pid);   /* fx-gamekeys */
     d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
     exclusive_liveness(d);
     d->v3_lease_carrier=0;

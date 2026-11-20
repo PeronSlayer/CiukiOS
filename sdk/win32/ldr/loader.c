@@ -134,8 +134,20 @@ struct w32_module *w32_ldr_module(struct w32_loader *l, const char *name) {
             return m;
     return 0;
 }
+/* fx-dllcache: DLLs go through the kernel image cache (headers only).
+ * fx-dllcache2: so does the EXE. The kernel binds the spawn's retained
+ * source to its first W32_LDR_HEADERS (a cached EXE: the entry whose digest
+ * selected the shims) or answers NOT_IMPLEMENTED for a retained snapshot,
+ * which open_image turns into W32_LDR_OPEN as before. */
+static int open_module(struct w32_loader *l, const char *path, struct w32_file *file, int exe) {
+    *file = (struct w32_file){0};
+    (void)exe;
+    if (l->services->open_image)
+        return l->services->open_image(l->services->opaque, path, file);
+    return l->services->open(l->services->opaque, path, file);
+}
 static int open_join(struct w32_loader *l, const char *dir, const char *name, char *path,
-                     struct w32_file *file) {
+                     struct w32_file *file, int exe) {
     ULONG a = w32_strlen(dir), b = w32_strlen(name);
     if (a + b + 2 > W32_PATH_MAX)
         return 0;
@@ -143,7 +155,7 @@ static int open_join(struct w32_loader *l, const char *dir, const char *name, ch
     if (a && path[a - 1] != '\\' && path[a - 1] != '/')
         path[a++] = '\\';
     w32_copy(path + a, name, b + 1);
-    return l->services->open(l->services->opaque, path, file);
+    return open_module(l, path, file, exe);
 }
 /* fx-d3dinteg: the builtin store file that provides module BASE. The
  * ddraw-wined3d shim gives the process Wine 9's DirectDraw (Direct3D 1-7 over
@@ -166,7 +178,7 @@ const char *w32_ldr_store_name(const struct w32_loader *l, const char *base) {
     return base;
 }
 static int locate(struct w32_loader *l, const char *name, char *path, struct w32_file *file,
-                  const struct w32_builtin **builtin) {
+                  const struct w32_builtin **builtin, int exe) {
     char base[W32_PATH_MAX];
     if (!dllname(base, name))
         return error(l, 193, "module-name-limit", name, 0);
@@ -174,7 +186,7 @@ static int locate(struct w32_loader *l, const char *name, char *path, struct w32
     if(!w32_stricmp(base,"mscoree.dll")){
         w32_report_refusal(W32_REFUSE_RUNTIME,base,193);return error(l,193,"unsupported-runtime",base,0);
     }
-    if(!fullpath(name)&&w32_shim_native(base)&&open_join(l,l->exe_directory,base,path,file))return 1;
+    if(!fullpath(name)&&w32_shim_native(base)&&open_join(l,l->exe_directory,base,path,file,exe))return 1;
     const char *store = w32_ldr_store_name(l, base);
     /* fx-hlplay-gl: with an importer list the module named ddraw.dll is
      * the authored DirectDraw by design (Half-Life's own launcher and
@@ -190,21 +202,21 @@ static int locate(struct w32_loader *l, const char *name, char *path, struct w32
         if (!w32_stricmp(l->builtins[i].name, store)) {
             *builtin = &l->builtins[i];
             w32_copy_string(path, W32_PATH_MAX, (*builtin)->path);
-            if (l->services->open(l->services->opaque, path, file))
+            if (open_module(l, path, file, exe))
                 return 1;
             return error(l, 126, "missing-dll", name, 0);
         }
     if (fullpath(name)) {
         if (!w32_copy_string(path, W32_PATH_MAX, name))
             return error(l, 193, "module-name-limit", name, 0);
-        if (l->services->open(l->services->opaque, path, file))
+        if (open_module(l, path, file, exe))
             return 1;
     } else {
         const char *dirs[] = {l->altered_directory ? l->altered_directory : l->exe_directory,
                               l->current_directory, l->system_directory,
                               l->windows_directory};
         for (ULONG i = 0; i < 4; i++)
-            if (open_join(l, dirs[i], base, path, file))
+            if (open_join(l, dirs[i], base, path, file, exe))
                 return 1;
         const char *p = l->path;
         while (p && *p) {
@@ -218,7 +230,7 @@ static int locate(struct w32_loader *l, const char *name, char *path, struct w32
             dir[n] = 0;
             if (*p)
                 p++;
-            if (n && open_join(l, dir, base, path, file))
+            if (n && open_join(l, dir, base, path, file, exe))
                 return 1;
         }
     }
@@ -586,7 +598,7 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     struct w32_file f;
     char path[W32_PATH_MAX];
     const struct w32_builtin *builtin;
-    if (!locate(l, name, path, &f, &builtin))
+    if (!locate(l, name, path, &f, &builtin, !!(flags & W32_LOAD_EXECUTABLE)))
         return 0;
     struct w32_module *m = l->services->alloc(l->services->opaque, sizeof(*m));
     if (!m) {
@@ -600,7 +612,9 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     m->load_flags = flags;
     w32_copy_string(m->path, sizeof(m->path), path);
     dllname(m->name, name);
-    int ok = w32_pe_parse(&m->pe, f.bytes, f.size, &l->error);
+    /* fx-dllcache: a cached image's snapshot holds its headers; parse sees
+     * the image's length, as with a whole snapshot. */
+    int ok = w32_pe_parse(&m->pe, f.bytes, f.file_size ? f.file_size : f.size, &l->error);
     /* Contract "Accepted images": MajorSubsystemVersion above 5 is accepted
      * with a log record, here naming the image. Builtin store images are
      * pinned by the store manifest instead (the reused Wine providers are
@@ -651,6 +665,16 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
                 ok = error(l, 193, "relocation-base-collision", name, 0);
             else {
                 m->pe.image = image;
+                /* fx-dllcache: a kernel-mapped image relocated for its base
+                 * says so in its mapped OptionalHeader.ImageBase (as Wine's
+                 * map_image_into_view): its absolute addresses (TLS, then
+                 * relocation) are checked against that base, no delta. The
+                 * headers lie inside the image (w32_pe_parse checks). */
+                if (l->services->image) {
+                    ULONG lfanew = w32_u32(m->pe.image + 60);
+                    if (lfanew <= m->pe.headers && m->pe.headers - lfanew >= 56)
+                        m->pe.base = w32_u32(m->pe.image + lfanew + 52);
+                }
                 ok = (l->services->image || w32_pe_copy_image(&m->pe, image)) &&
                      w32_pe_validate(&m->pe);
             }

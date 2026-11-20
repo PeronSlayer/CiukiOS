@@ -371,6 +371,69 @@ static void digest_version_watches(void) {
     for (unsigned i=0;i<VFS_VERSION_PINS;i++) CHECK(!space.version_watches[i].refs);
     puts("PASS f3-63 digest watches: 128 unrelated writes keep the version, same-bytes write and raw change invalidate, bounded watches/refcounts/stale pin/release without open handles");
 }
+/* fx-dllcache: versions of entries resolved outside a handle (the Win32
+ * image cache key): equal to the handle's, current until a write, a raw
+ * change or (unwatched) the change floor passes them; a watch keeps an
+ * unchanged location current through unrelated writes. */
+static void entry_versions(void) {
+    const char *base="C:/GAMES/SMALL.IMG";
+    int h=vfs_open(&t,base,VFS_READ,VFS_DENY_WRITE,0); CHECK(h>=0);
+    struct fat_entry entry; CHECK(!vfs_handle_stat(&t,h,&entry,0)); CHECK(!vfs_close(&t,h));
+    struct vfs_file_version handle=version_of(base), resolved;
+    vfs_entry_version(&space,&vol,2,&entry,&resolved);
+    CHECK(vfs_file_version_equal(&handle,&resolved) && vfs_version_current(&space,&vol,&resolved));
+    CHECK(!vfs_version_current(&space,&vol,&(struct vfs_file_version){.drive=26}));
+    struct vfs_version_pin pin={0}; CHECK(!vfs_version_watch(&space,&vol,&resolved,&pin) && pin.serial);
+    char path[32];
+    for (unsigned i=0;i<2*VFS_CHANGES;i++) {
+        snprintf(path,sizeof(path),"C:/W%03u.BIN",i); write_file(path,512,(uint8_t)(i+3),false,0);
+    }
+    CHECK(vfs_version_current(&space,&vol,&resolved));
+    struct vfs_file_version unwatched; int u=vfs_open(&t,"C:/W000.BIN",VFS_READ,VFS_DENY_WRITE,0); CHECK(u>=0);
+    struct fat_entry other; CHECK(!vfs_handle_stat(&t,u,&other,0)); CHECK(!vfs_close(&t,u));
+    vfs_entry_version(&space,&vol,2,&other,&unwatched); CHECK(vfs_version_current(&space,&vol,&unwatched));
+    write_file(base,512,11,false,0);
+    CHECK(!vfs_version_current(&space,&vol,&resolved));
+    struct vfs_version_pin stale={0}; CHECK(vfs_version_watch(&space,&vol,&resolved,&stale)==-FS_EAGAIN && !stale.serial);
+    vfs_version_unpin(&pin);
+    vfs_raw_changed(&space,&vol); CHECK(!vfs_version_current(&space,&vol,&unwatched));
+    for (unsigned i=0;i<VFS_VERSION_PINS;i++) CHECK(!space.version_watches[i].refs);
+    puts("PASS fx-dllcache entry versions: equal to the handle version, watched through 128 unrelated writes, write/raw change invalidate, stale watch refused");
+}
+/* fx-dllcache2: a directory's change generation (the image search's
+ * negative-lookup fence): grows with every create, write, rename in or out
+ * and removal of an entry in that directory, not with changes elsewhere,
+ * never decreases (eviction and raw changes raise the floor), and the
+ * FAT32 root is one directory whether spelled 0 or its cluster. */
+static void directory_generations(void) {
+    CHECK(!vfs_mkdir(&t,"C:/DG1",0) && !vfs_mkdir(&t,"C:/DG2",0));
+    struct fat_entry d1,d2; CHECK(!vfs_stat(&t,"C:/DG1",&d1) && !vfs_stat(&t,"C:/DG2",&d2) && d1.first!=d2.first);
+    uint64_t g1=vfs_directory_generation(&space,&vol,d1.first), g2=vfs_directory_generation(&space,&vol,d2.first);
+    write_file("C:/DG1/A.DLL",512,1,false,0);                       /* create + write in DG1 */
+    uint64_t a1=vfs_directory_generation(&space,&vol,d1.first);
+    CHECK(a1>g1 && vfs_directory_generation(&space,&vol,d2.first)==g2);
+    write_file("C:/DG1/A.DLL",1024,2,false,0);                      /* write in DG1 */
+    uint64_t b1=vfs_directory_generation(&space,&vol,d1.first); CHECK(b1>a1);
+    CHECK(!vfs_rename(&t,"C:/DG1/A.DLL","C:/DG2/B.DLL"));             /* out of DG1, into DG2 */
+    uint64_t c1=vfs_directory_generation(&space,&vol,d1.first), c2=vfs_directory_generation(&space,&vol,d2.first);
+    CHECK(c1>b1 && c2>g2);
+    CHECK(!vfs_delete(&t,"C:/DG2/B.DLL"));
+    uint64_t e2=vfs_directory_generation(&space,&vol,d2.first);
+    CHECK(e2>c2 && vfs_directory_generation(&space,&vol,d1.first)==c1);
+    uint64_t r0=vfs_directory_generation(&space,&vol,0);
+    CHECK(r0==vfs_directory_generation(&space,&vol,vol.root));
+    write_file("C:/DGROOT.DLL",512,3,false,0);
+    uint64_t r1=vfs_directory_generation(&space,&vol,0);
+    CHECK(r1>r0 && r1==vfs_directory_generation(&space,&vol,vol.root) && vfs_directory_generation(&space,&vol,d1.first)==c1);
+    /* Evicting DG1's records (more than VFS_CHANGES other locations) only
+     * raises the floor: the value never goes back. */
+    char path[32];
+    for (unsigned i=0;i<VFS_CHANGES+4;i++) { snprintf(path,sizeof(path),"C:/DG2/E%03u.BIN",i); write_file(path,512,(uint8_t)i,false,0); }
+    uint64_t f1=vfs_directory_generation(&space,&vol,d1.first); CHECK(f1>=c1);
+    vfs_raw_changed(&space,&vol);
+    CHECK(vfs_directory_generation(&space,&vol,d1.first)>f1);
+    puts("PASS fx-dllcache2 directory generations: create/write/rename/unlink advance only their directory, root spelled 0 or its cluster, eviction and raw change only raise");
+}
 /* Last: a device error empties the open file's cursor (no later writes). */
 static void error_path(void) {
     int r=vfs_open(&t,"C:/FRAG.BIN",VFS_READ,VFS_DENY_NONE,0); CHECK(r>=0);
@@ -395,6 +458,8 @@ int main(int argc, char **argv) {
     cursor_rules();
     write_generations();
     digest_version_watches();
+    entry_versions();
+    directory_generations();
     error_path();
     vfs_table_destroy(&t); vfs_table_destroy(&w);
     CHECK(!vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache); fake_close(&f);

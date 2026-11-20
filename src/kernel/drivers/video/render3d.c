@@ -344,12 +344,23 @@ int render3d_validate_state(const struct render3d_request *q)
     }
     return 0;
 }
+static bool deferred_from(const struct render3d_context *,uint32_t);
+static int settle(struct render3d_service *,struct render3d_context *,uint32_t);
 int render3d_destroy_resource(struct render3d_service *s, uint32_t p, uint32_t id, uint32_t h)
 {
     if (s->busy) return -EBUSY;
     struct render3d_context *c=context(s,p,id);
     struct render3d_resource *r=resource(c,h);
     if (!c || c->dying || !r || r->pending_free) return -ENOENT;
+    if (deferred_from(c,h)) {
+        s->busy=true;
+        int e=settle(s,c,h);
+        s->busy=false;
+        if (e==-EBUSY) return e;
+        /* A lost device: the fronts copied from h are undefined. */
+        if (e) for (unsigned i=0;i<R3D_RESOURCES;i++)
+            if (c->resources[i].copied_from==h) { c->resources[i].front=R3D_FRONT_NONE; c->resources[i].copied_from=0; }
+    }
     r->pending_free=true; collect(s,c); return 0;
 }
 static void resources(struct render3d_context *c, const struct render3d_request *q, struct render3d_resource *r[R3D_REFS])
@@ -406,6 +417,81 @@ static int validate(struct render3d_context *c, const struct render3d_request *q
     return 0;
 }
 static int sync_owned(struct render3d_service *, struct render3d_context *, struct render3d_resource *);
+/* fx-glperf2 (one copy per frame, docs/design/savage-async-submission.md
+ * Decision 1). Linux v6.1.100 savage_dispatch_swap blits the back buffer
+ * to the screen once per box and Mesa 7.11.2 reads GL_FRONT from the
+ * screen (savage_xmesa.c 608-613): the presentation needs no second copy.
+ * A pure COPY job to a resident linear front is completed without device
+ * access when the backend offers present_copy; the scanout presents the
+ * colour source. The copy is executed only before its source changes or
+ * is released, or when the front itself is read. */
+static bool writes_color(const struct render3d_request *q)
+{ return q->count || (q->flags&R3D_CLEAR_COLOR); }
+static bool deferrable(const struct render3d_service *s,const struct render3d_request *q,
+                       struct render3d_resource *const r[R3D_REFS])
+{
+    return s->backend->present_copy && q->flags==R3D_COPY && !q->count && r[0] && r[3] && r[3]!=r[0] &&
+        r[0]->hardware && r[0]->resident && r[3]->hardware && r[3]->resident &&
+        (r[3]->kind==R3D_LINEAR_COLOR || r[3]->kind==R3D_LINEAR565);
+}
+static bool deferred_from(const struct render3d_context *c,uint32_t h)
+{
+    if (!h || !c || !c->resources) return false;
+    for (unsigned i=0;i<R3D_RESOURCES;i++)
+        if (c->resources[i].live && c->resources[i].front==R3D_FRONT_DEFERRED && c->resources[i].copied_from==h) return true;
+    return false;
+}
+/* Inside enter/leave: execute every copy deferred from source h. */
+static int settle_entered(struct render3d_service *s,struct render3d_context *c,uint32_t h)
+{
+    struct render3d_resource *source=resource(c,h);
+    if (!source || !deferred_from(c,h)) return 0;
+    for (unsigned i=0;i<R3D_RESOURCES;i++) {
+        struct render3d_resource *f=&c->resources[i];
+        if (!f->live || f->front!=R3D_FRONT_DEFERRED || f->copied_from!=h) continue;
+        int e=s->backend->present_copy(s->device,source,f);
+        if (e) return e;
+        f->front=R3D_FRONT_NONE; s->materialized_copies++;
+    }
+    return 0;
+}
+/* The same outside a job (an upload to or the release of the source); the
+ * caller holds busy. A passing claim conflict is -EBUSY (retried). */
+static int settle(struct render3d_service *s,struct render3d_context *c,uint32_t h)
+{
+    if (!deferred_from(c,h)) return 0;
+    if (!usable(s)) return -EIO;
+    int e=s->backend->enter(s->device);
+    if (e==-EBUSY || e==-EAGAIN) return -EBUSY;
+    if (e) { render3d_device_lost(s); return e; }
+    e=settle_entered(s,c,h);
+    int idle=s->backend->idle(s->device);
+    if (!e) e=idle;
+    if (e && e!=-EAGAIN && (e!=-ETIMEDOUT || idle)) render3d_device_lost(s);
+    s->backend->leave(s->device);
+    return e;
+}
+/* Inside enter/leave, before a front's pixels are read: its deferred copy,
+ * or the read-back of the scanout it was presented to. A scanout that is
+ * no longer this generation's leaves the pixels undefined (OpenGL 1.1
+ * section 4.1.1, pixel ownership), never an error. */
+static int front_settle(struct render3d_service *s,struct render3d_context *c,struct render3d_resource *r)
+{
+    if (r->front==R3D_FRONT_DEFERRED) {
+        struct render3d_resource *source=resource(c,r->copied_from);
+        if (source && s->backend->present_copy) {
+            int e=s->backend->present_copy(s->device,source,r);
+            if (e) return e;
+            s->materialized_copies++;
+        }
+    } else if (r->front==R3D_FRONT_SCANOUT) {
+        int e=s->backend->capture ? s->backend->capture(s->device,r) : -EOPNOTSUPP;
+        if (e && e!=-EOPNOTSUPP) return e;
+        if (!e) s->captures++;
+    }
+    r->front=R3D_FRONT_NONE;
+    return 0;
+}
 #define R3D_SYNC_RETRY_US 20000u
 static int sync_owned_until(struct render3d_service *,struct render3d_context *,
                              struct render3d_resource *,uint64_t);
@@ -496,7 +582,8 @@ static int sync_owned_until(struct render3d_service *s,struct render3d_context *
         if (e==-EBUSY || e==-EAGAIN) { e=-EBUSY; continue; }
         if (e) { render3d_device_lost(s); return e; }
         r->references++;
-        e=s->backend->download(s->device,r);
+        e=front_settle(s,c,r);
+        if (!e) e=s->backend->download(s->device,r);
         int idle=s->backend->idle(s->device);
         if (!e || e==-EAGAIN) e=idle ? idle : e;
         if (e && e!=-EAGAIN && (e!=-ETIMEDOUT || idle)) render3d_device_lost(s);
@@ -536,6 +623,13 @@ static void rotate(struct render3d_service *s)
 int render3d_step(struct render3d_service *s)
 {
     if (s->busy) return -EBUSY;
+    /* fx-glperf2: retire a retained submission claim (backend-owned). */
+    if (s->backend && s->backend->maintain && !s->quarantined) {
+        s->busy=true;
+        int m=s->backend->maintain(s->device);
+        s->busy=false;
+        if (m) render3d_device_lost(s);
+    }
     if (!s->queued) return 0;
     unsigned slot=s->head; struct render3d_job *j=&s->jobs[slot];
     struct render3d_context *c=0;
@@ -548,14 +642,18 @@ int render3d_step(struct render3d_service *s)
     }
     struct render3d_request *q=(void *)s->ring[slot]; struct render3d_resource *r[R3D_REFS]; resources(c,q,r);
     int e=0,done=1; s->busy=true;
+    bool deferred=false;
     if (c->dying) e=-ECANCELED;
     else if (c->failure) e=c->failure;
     else if (c->hardware && !j->software) {
         if (!usable(s)) e=-EIO;
+        else if (deferrable(s,q,r)) { deferred=true; s->deferred_copies++; }
         else {
             e=s->backend->enter(s->device);
             if (!e) {
-                e=s->backend->execute(s->device,q,r);
+                /* A deferred presentation copy reads this target first. */
+                if (writes_color(q)) e=settle_entered(s,c,q->target);
+                if (!e) e=s->backend->execute(s->device,q,r);
                 int idle=s->backend->idle(s->device);
                 if (!e || e==-EAGAIN) e=idle ? idle : e;
                 /* A bounded CPU transfer can time out after completed engine
@@ -572,6 +670,7 @@ int render3d_step(struct render3d_service *s)
     } else {
         /* A scalar job of a hardware context reads and writes the shadows:
          * synchronize device-resident attachments first (no-op when fresh). */
+        if (c->hardware && writes_color(q)) e=settle(s,c,q->target);
         if (c->hardware) for (unsigned i=0;!e && i<R3D_REFS;i++) e=sync_owned(s,c,r[i]);
         if (!e) done=render3d_scalar_slice(q,r,j,&s->host);
     }
@@ -593,7 +692,10 @@ int render3d_step(struct render3d_service *s)
     if (!e && (q->count || (q->flags&R3D_CLEAR_COLOR)))
         for (unsigned i=0;i<R3D_RESOURCES;i++)
             if (c->resources[i].copied_from==q->target) c->resources[i].copied_from=0;
-    if (!e && (q->flags&R3D_COPY)) r[3]->copied_from=j->software ? 0 : q->target;
+    if (!e && (q->flags&R3D_COPY)) {
+        r[3]->copied_from=j->software ? 0 : q->target;
+        r[3]->front=deferred ? R3D_FRONT_DEFERRED : R3D_FRONT_NONE;
+    }
     if (!e && j->software && c->hardware) for (unsigned i=0;i<R3D_REFS;i++)
         if (r[i] && r[i]->kind!=R3D_TEXTURE) { r[i]->resident=false; r[i]->transferred=0; }
     if (e && !c->failure) c->failure=e;
@@ -602,6 +704,15 @@ int render3d_step(struct render3d_service *s)
     j->result=e; j->occupied=false; j->complete=true;
     memset(s->ring[slot],0,sizeof(s->ring[slot])); s->head=(s->head+1)%R3D_JOBS; s->queued--;
     collect(s,c); return e ? e : 1;
+}
+bool render3d_client_owned(const struct render3d_service *s, uint32_t p)
+{
+    if (!s || !p) return false;
+    for (unsigned i=0;i<R3D_CONTEXTS;i++) {
+        const struct render3d_context *c=&s->contexts[i];
+        if (c->live && !c->dying && c->process==p && c->generation==s->generation) return true;
+    }
+    return false;
 }
 int render3d_wait(struct render3d_service *s, uint32_t p, uint32_t id, struct render3d_fence f, uint32_t timeout_ms)
 {
@@ -657,6 +768,13 @@ int render3d_upload(struct render3d_service *s, uint32_t p, uint32_t id,
     if (!s->admission || c->failure) return c->failure ? c->failure : -ENODEV;
     if (!input || bytes!=r->bytes || r->kind==R3D_TEXTURE) return -EINVAL;
     if (r->references) return -EAGAIN;
+    if (deferred_from(c,h)) {
+        s->busy=true;
+        int e=settle(s,c,h);
+        s->busy=false;
+        if (e) return e;
+    }
+    r->front=R3D_FRONT_NONE;
     for (unsigned i=0;i<R3D_RESOURCES;i++)
         if (c->resources[i].copied_from==h) c->resources[i].copied_from=0;
     r->copied_from=0;
@@ -687,6 +805,9 @@ int render3d_scanout(struct render3d_service *s,uint32_t p,const struct ciuki_w3
         e=s->backend->scanout(s->device,source,fb);
         int idle=s->backend->idle(s->device);
         if (!e) e=idle;
+        /* fx-glperf2: the presented pixels of a deferred front are now the
+         * screen's; its own copy is executed only if it is ever read. */
+        if (!e && linear->front==R3D_FRONT_DEFERRED) linear->front=R3D_FRONT_SCANOUT;
         if (e && e!=-EOPNOTSUPP && (e!=-ETIMEDOUT || idle)) render3d_device_lost(s);
         s->backend->leave(s->device);
     } else if (e!=-EBUSY && e!=-EAGAIN) render3d_device_lost(s);

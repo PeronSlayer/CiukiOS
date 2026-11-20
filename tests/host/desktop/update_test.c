@@ -17,9 +17,13 @@
 static struct ciuki_update_job kernel;
 static pthread_mutex_t kernel_lock=PTHREAD_MUTEX_INITIALIZER;
 static unsigned stages, cancels, confirms, rollbacks, restarts; static int fail_next; static char staged[256];
+static int hold;   /* fx-areafix-life2: keeps a worker's step running */
 static int call(void *ctx, struct ciuki_update_job *j)
 {
     (void)ctx; assert(j->version == CIUKI_UPDATE_VERSION && j->size == sizeof(*j));
+    while (j->action != CIUKI_UPDATE_STATUS && __atomic_load_n(&hold, __ATOMIC_ACQUIRE)) {
+        struct timespec pause = {0, 1000000}; nanosleep(&pause, NULL);
+    }
     pthread_mutex_lock(&kernel_lock);
     if (fail_next) { int e = fail_next; fail_next = 0; pthread_mutex_unlock(&kernel_lock); return e; }
     switch (j->action) {
@@ -179,6 +183,56 @@ int main(int argc, char **argv)
         assert(!strcmp(line, "Copying files: CiukiOS Update 1.0.0-beta.1"));
         upd_activity_text(CIUKI_UPDATE_PHASE_VERIFY, "Verifying package", "CiukiOS Update", "", line, sizeof(line));
         assert(!strcmp(line, "Verifying package: CiukiOS Update"));
+    }
+    /* fx-areafix-life2: closing the window while a step runs is not ignored
+     * silently: the user is told it closes when the step ends, and it closes
+     * then, after the step's restart question or error has been answered. */
+    {
+        memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2;
+        du_init(&ui, pixels, UPD_W, UPD_H); upd_attach(&app, &ui, &host);
+        assert(upd_close_request(&app) == 1 && !app.close_after);   /* idle: closes at once */
+        char ready[700]; snprintf(ready, sizeof(ready), "%s/beta2.cup", dir);
+        upd_event(&ui, &(struct du_event){ .type = DU_EV_DIALOG, .id = UPD_D_BROWSE, .index = 0, .text = ready }, &app);
+        if (ui.dialog.kind) at_tap(&ui, DU_KEY_ENTER);
+        assert(app.selected >= 0 && !du_get(&ui, UPD_INSTALL)->disabled);
+        unsigned before = restarts;
+        __atomic_store_n(&hold, 1, __ATOMIC_RELEASE);
+        at_click_widget(&ui, UPD_INSTALL); at_tap(&ui, DU_KEY_ENTER);
+        assert(app.worker && du_get(&ui, UPD_CLOSE)->disabled);
+        assert(upd_close_request(&app) == 0 && app.close_after && ui.dialog.id == UPD_D_INFO &&
+               strstr(ui.dialog.text, "close when the current step has finished"));
+        du_render(&ui); at_save(folder, "update-close-wait", &ui);
+        assert(!upd_close_due(&app));
+        at_tap(&ui, DU_KEY_ENTER);
+        assert(upd_close_request(&app) == 0 && !ui.dialog.kind);   /* asked again: no second notice */
+        assert(!upd_close_due(&app));                              /* the step still runs */
+        __atomic_store_n(&hold, 0, __ATOMIC_RELEASE); wait_install(&app);
+        assert(ui.dialog.id == UPD_D_RESTART && !upd_close_due(&app));   /* the restart question is not hidden */
+        at_tap(&ui, DU_KEY_ESC);                                         /* Later */
+        assert(!ui.dialog.kind && restarts == before && upd_close_due(&app));
+        /* A failed step: its error is shown first, then the window closes. */
+        memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2;
+        du_init(&ui, pixels, UPD_W, UPD_H); upd_attach(&app, &ui, &host);
+        upd_event(&ui, &(struct du_event){ .type = DU_EV_DIALOG, .id = UPD_D_BROWSE, .index = 0, .text = ready }, &app);
+        if (ui.dialog.kind) at_tap(&ui, DU_KEY_ENTER);
+        __atomic_store_n(&hold, 1, __ATOMIC_RELEASE); fail_next = -EIO;
+        at_click_widget(&ui, UPD_INSTALL); at_tap(&ui, DU_KEY_ENTER);
+        assert(app.worker && upd_close_request(&app) == 0); at_tap(&ui, DU_KEY_ENTER);
+        __atomic_store_n(&hold, 0, __ATOMIC_RELEASE); wait_install(&app);
+        assert(ui.dialog.id == UPD_D_INFO && !upd_close_due(&app));
+        at_tap(&ui, DU_KEY_ENTER); assert(upd_close_due(&app));
+        /* Restart now: the request goes to the desktop (update_gui.c waits for its reply). */
+        memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2;
+        du_init(&ui, pixels, UPD_W, UPD_H); upd_attach(&app, &ui, &host);
+        upd_event(&ui, &(struct du_event){ .type = DU_EV_DIALOG, .id = UPD_D_BROWSE, .index = 0, .text = ready }, &app);
+        if (ui.dialog.kind) at_tap(&ui, DU_KEY_ENTER);
+        __atomic_store_n(&hold, 1, __ATOMIC_RELEASE);
+        at_click_widget(&ui, UPD_INSTALL); at_tap(&ui, DU_KEY_ENTER);
+        assert(upd_close_request(&app) == 0); at_tap(&ui, DU_KEY_ENTER);
+        __atomic_store_n(&hold, 0, __ATOMIC_RELEASE); wait_install(&app);
+        assert(ui.dialog.id == UPD_D_RESTART); at_tap(&ui, DU_KEY_ENTER);
+        assert(restarts == before + 1 && upd_close_due(&app));
+        puts("PASS fx-areafix-life2 CiukiOS Update: a close during a step says it closes when the step ends, then closes after its restart question or error");
     }
     /* Removable disks are scanned on request only. */
     at_click_widget(&ui, UPD_CLOSE); assert(app.closing);

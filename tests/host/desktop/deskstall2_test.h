@@ -91,6 +91,35 @@ static void test_deskstall2(const char *which)
         }
         stall2_no_false(which,records);
         puts("PASS fx-idlewatch: 21097 ms idle stall retained for input/work debt, including clock wrap");
+    } else if (!strcmp(which,"turn-cost")) {
+        /* fx-w32first2: the desktop thread's busy time by mark, against the
+         * real clock (the record converts time-stamp counter cycles with
+         * the sample's own window). 200 ms in "w32-poll", 40 ms in
+         * "storage-poll", then a 60 ms sleep that is not charged. */
+        struct timespec ts; char line[320];
+        clock_gettime(CLOCK_MONOTONIC,&ts); uint64_t t0=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
+        (void)desk_turn_cost_line(line,sizeof(line),t0);
+        desktop_turn_begin(t0);
+        const struct { const char *name; uint64_t ns; } spans[2]={{"w32-poll",200000000ull},{"storage-poll",40000000ull}};
+        for (unsigned k=0;k<2;k++) {
+            desktop_wait(spans[k].name);
+            uint64_t now;
+            do { clock_gettime(CLOCK_MONOTONIC,&ts); now=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec; } while (now<t0+spans[k].ns+(k?200000000ull:0));
+        }
+        desktop_stage(STALL_IDLE);
+        struct timespec nap={0,60000000}; nanosleep(&nap,NULL);
+        clock_gettime(CLOCK_MONOTONIC,&ts); uint64_t t1=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
+        int n=desk_turn_cost_line(line,sizeof(line),t1);
+        printf("TURN %s",n>0 ? line : "(none)\n");
+        assert(n>0 && strstr(line,"[desktop] turn-cost ") && strstr(line," turns=1 ") && strstr(line," w32-poll="));
+        unsigned busy=0,w32=0; const char *at=strstr(line,"busy_ms="); assert(at && sscanf(at,"busy_ms=%u",&busy)==1);
+        at=strstr(line," w32-poll="); assert(at && sscanf(at," w32-poll=%ums",&w32)==1);
+        assert(busy>=230 && busy<=290 && w32>=190 && w32<=230);   /* the sleep is not busy time */
+        /* A quiet sample prints nothing and the counters restarted. */
+        desktop_turn_begin(t1); desktop_stage(STALL_IDLE);
+        clock_gettime(CLOCK_MONOTONIC,&ts);
+        assert(!desk_turn_cost_line(line,sizeof(line),(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec+1000000ull));
+        records=0;
     } else {
         assert(!strcmp(which,"ownership"));
         stall2_busy=1;

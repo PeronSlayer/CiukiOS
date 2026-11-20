@@ -35,6 +35,7 @@ struct sched_stats {
     uint32_t starvation_granted, starvation_expired, budget_exhausted, audio_urgent;
     uint32_t wakeups;
     uint32_t raw_input_granted;   /* fx-nsresponsive: desktop raw-input reader boosts */
+    uint32_t start_boosts;        /* fx-w32first2: programs started at the foreground base */
 };
 void task_stack_init(void *base);  /* unused stack only, before its first frame */
 /* Bytes touched since creation, excluding the reserved canary word. A damaged
@@ -189,6 +190,14 @@ void task_set_class(struct task *t, enum task_prio prio);
 void task_set_base(struct task *t, enum task_prio prio, unsigned level);
 void task_set_inherited(struct task *t, unsigned priority);
 void task_focus(struct task *t);  /* NULL withdraws foreground promotion */
+/* fx-w32first2: a program the user starts runs at the foreground base until
+ * its first frame, its first input idle or `until` (g_ticks, at most
+ * TASK_START_BOOST_MAX ms ahead: the AppStarting bound). IRQ-safe. */
+#define TASK_START_BOOST_MAX 5000u
+void task_start_boost(const struct process *p, uint64_t until);
+void task_start_boost_end(const struct process *p);
+/* The focused process, or a process inside its start boost. */
+bool task_process_foreground(const struct process *p);
 void task_input_delivered(struct task *t);
 /* fx-nsresponsive: the desktop thread that reads the merged input queue is
  * the system's raw-input reader (ReactOS RawInputThreadMain runs at

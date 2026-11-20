@@ -128,6 +128,19 @@ __attribute__((weak)) void kmutex_unlock(struct kmutex *m) { CHECK(m->owner==g_c
  * fixture exercises the real namespace/fd/syscall/user-copy path without a NIC. */
 void net_state_snapshot(struct ciuki_net_state *out)
 { *out = (struct ciuki_net_state){ .version = 1, .size = sizeof(*out), .reason = "no_adapter" }; }
+/* fx-idlework2: the adapter state serial (drivers/net.c net_state_serial). */
+static uint32_t files_net_serial = 1;
+uint32_t net_state_serial(void) { return files_net_serial; }
+/* fx-idlework2: /dev/session and the native directory watch, production code. */
+#include <ciuki/session_events.h>
+static unsigned files_wakes;
+extern void net_input_changed(void) __attribute__((weak));
+void net_input_changed(void) { files_wakes++; }
+static bool files_inhibited;
+bool display_screen_inhibited(void) { return files_inhibited; }
+#include "../../../src/kernel/core/session_events.c"
+#include "../../../src/kernel/proc/dirwatch.c"
+
 
 static struct fake disk[3];
 static struct block_cache cache;
@@ -1289,11 +1302,11 @@ static void test_com_nodes(void)
 {
     /* Check all eight possible COM and LPT ports, including absent ones,
      * against all ATA slots and the fixed devices using the production stat
-     * path: fixed 1..6, COM 16..23, LPT 24..31, ATA 32..35. */
-    uint32_t numbers[6+4+CIUKI_COM_MAX+CIUKI_LPT_MAX]; unsigned count=0;
-    struct px_node *fixed[]={space->null,space->console,space->audio,space->mixer,space->net,space->media};
+     * path: fixed 1..7 (fx-idlework2: session 7), COM 16..23, LPT 24..31, ATA 32..35. */
+    uint32_t numbers[7+4+CIUKI_COM_MAX+CIUKI_LPT_MAX]; unsigned count=0;
+    struct px_node *fixed[]={space->null,space->console,space->audio,space->mixer,space->net,space->media,space->session};
     struct ciuki_stat device_stat;
-    for (unsigned i=0;i<6;i++) {
+    for (unsigned i=0;i<7;i++) {
         CHECK(!locked_stat(fixed[i],&device_stat) && device_stat.st_rdev==i+1);
         numbers[count++]=device_stat.st_rdev;
     }
@@ -1339,13 +1352,13 @@ static void test_com_nodes(void)
     CHECK(!file_close(client,dup) && mock_com_closes==1 && !mock_com_generation);
     int dir=file_open(client,"/dev",O_RDONLY|O_DIRECTORY,0); CHECK(dir>=0);
     struct ciuki_dirent entry;
-    const char *names[]={".","..","null","console","audio","mixer","net","media",
+    const char *names[]={".","..","null","console","audio","mixer","net","media","session",
                          "ata0","ata1","ata2","ata3","com1","com2","dri"};
     for (unsigned pass=0;pass<2;pass++) {
         for (unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++) {
             CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
             CHECK(!strcmp(entry.d_name,names[i]) && entry.d_off==(int64_t)i+1);
-            CHECK(entry.d_type==(i<2 || i==14 ? DT_DIR : DT_CHR));
+            CHECK(entry.d_type==(i<2 || i==15 ? DT_DIR : DT_CHR));
         }
         uint64_t end=file_fd(client,dir)->position;
         CHECK(!locked_dents(file_fd(client,dir),&entry) && file_fd(client,dir)->position==end);
@@ -1355,16 +1368,16 @@ static void test_com_nodes(void)
     /* Sparse/unlinked ports must be skipped without dereferencing NULL or
      * disturbing the fixed-device and ATA prefix. Restore the fixture. */
     space->com[0]->linked=false;
-    file_fd(client,dir)->position=12;
+    file_fd(client,dir)->position=13;   /* fx-idlework2: one more fixed node (session) */
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
-    CHECK(!strcmp(entry.d_name,"com2") && entry.d_off==13);
+    CHECK(!strcmp(entry.d_name,"com2") && entry.d_off==14);
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry) && !strcmp(entry.d_name,"dri"));
     CHECK(!locked_dents(file_fd(client,dir),&entry));
     space->com[0]->linked=true;
     struct px_node *first=space->com[0]; space->com[0]=0;
-    file_fd(client,dir)->position=12;
+    file_fd(client,dir)->position=13;   /* fx-idlework2: one more fixed node (session) */
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
-    CHECK(!strcmp(entry.d_name,"com2") && entry.d_off==13);
+    CHECK(!strcmp(entry.d_name,"com2") && entry.d_off==14);
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry) && !strcmp(entry.d_name,"dri"));
     CHECK(!locked_dents(file_fd(client,dir),&entry));
     space->com[0]=first;
@@ -1427,7 +1440,7 @@ static void test_lpt_nodes(void)
     CHECK(seen==1);
     /* Combined order: fixed nodes, ata0..3, linked COM, then linked LPT.
      * LPT slot 0 is a hole (only lpt2 is discovered); rewind reproduces it. */
-    const char *names[]={".","..","null","console","audio","mixer","net","media",
+    const char *names[]={".","..","null","console","audio","mixer","net","media","session",
                          "ata0","ata1","ata2","ata3","com1","com2","lpt2","dri"};
     CHECK(!space->lpt[0] && space->lpt[1]);
     for (unsigned pass=0;pass<2;pass++) {
@@ -1441,9 +1454,9 @@ static void test_lpt_nodes(void)
     }
     /* An unlinked COM port shifts the LPT entry down without a NULL access. */
     space->com[1]->linked=false;
-    file_fd(client,dir)->position=13;
+    file_fd(client,dir)->position=14;   /* fx-idlework2: one more fixed node (session) */
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
-    CHECK(!strcmp(entry.d_name,"lpt2") && entry.d_off==14);
+    CHECK(!strcmp(entry.d_name,"lpt2") && entry.d_off==15);
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry) && !strcmp(entry.d_name,"dri"));
     CHECK(!locked_dents(file_fd(client,dir),&entry));
     space->com[1]->linked=true;
@@ -1468,6 +1481,24 @@ static void test_net_node(void)
     CHECK(!call(CIUKI_SYS_DEVCTL, fd, NET_GET_STATE, USER, sizeof(state), 0));
     CHECK(!ua_read(client->memory, &state, USER, sizeof(state)) && !state.present && !strcmp(state.reason, "no_adapter"));
     CHECK(call(CIUKI_SYS_DEVCTL, fd, NET_GET_STATE, UINT32_MAX, sizeof(state), 0) == -EFAULT);
+    /* fx-idlework2: POLLIN until this description read the current adapter
+     * state; a state change (link, address, ...) makes it readable again. */
+    {
+        int other = file_open(client, "/dev/net", O_RDONLY, 0); CHECK(other >= 0);
+        CHECK(net_poll_events(file_fd(client, other)) == POLLIN);
+        CHECK(!net_poll_events(file_fd(client, fd)));
+        files_net_serial++;
+        CHECK(net_poll_events(file_fd(client, fd)) == POLLIN);
+        state = (struct ciuki_net_state){ .version = 1, .size = sizeof(state) };
+        CHECK(!ua_write(client->memory, USER, &state, sizeof(state)));
+        CHECK(!call(CIUKI_SYS_DEVCTL, fd, NET_GET_STATE, USER, sizeof(state), 0));
+        CHECK(!net_poll_events(file_fd(client, fd)) && net_poll_events(file_fd(client, other)) == POLLIN);
+        /* A refused read marks nothing. */
+        files_net_serial++;
+        CHECK(call(CIUKI_SYS_DEVCTL, fd, NET_GET_STATE, USER, sizeof(state) - 1, 0) == -EINVAL);
+        CHECK(net_poll_events(file_fd(client, fd)) == POLLIN);
+        CHECK(!file_close(client, other));
+    }
     CHECK(!file_close(client, fd));
     CHECK(call(CIUKI_SYS_DEVCTL, fd, NET_GET_STATE, USER, sizeof(state), 0) == -EBADF);
     int dir = file_open(client, "/dev", O_RDONLY | O_DIRECTORY, 0); CHECK(dir >= 0);
@@ -1475,7 +1506,140 @@ static void test_net_node(void)
     while ((n = locked_dents(file_fd(client, dir), &entry)) > 0)
         if (!strcmp(entry.d_name, "net")) { CHECK(entry.d_type == DT_CHR && !seen); seen = true; }
     CHECK(n == 0 && seen); CHECK(!file_close(client, dir));
-    puts("PASS /dev/net namespace: lookup/stat/getdents, readonly fd/close, seek/stream rejection, actual devctl dispatch and user copies");
+    puts("PASS /dev/net namespace: lookup/stat/getdents, readonly fd/close, seek/stream rejection, actual devctl dispatch and user copies, state-change readiness");
+}
+/* fx-idlework2: /dev/session through the production namespace, fd, devctl
+ * dispatch and user copies (core/session_events.c). */
+static void test_session_node(void)
+{
+    struct px_path path; CHECK(!resolve_path("/dev/session", &path) && path.node == space->session);
+    struct ciuki_stat st; CHECK(!locked_stat(path.node, &st) && st.st_mode == (S_IFCHR | 0444) && st.st_rdev == 7);
+    CHECK(file_open(client, "/dev/session", O_RDWR, 0) == -EACCES);
+    CHECK(file_open(client, "/dev/session", O_WRONLY, 0) == -EACCES);
+    int fd = file_open(client, "/dev/session", O_RDONLY | O_CLOEXEC, 0); CHECK(fd >= 0);
+    CHECK(file_fcntl(client, fd, F_SETFL, O_APPEND) == -EINVAL);
+    CHECK(call(CIUKI_SYS_READ, fd, USER, 1, 0, 0) == -EBADF);
+    CHECK(call(CIUKI_SYS_LSEEK64, fd, 0, 0, SEEK_SET, USER) == -ESPIPE);
+    struct file_description *f = file_fd(client, fd);
+    CHECK(session_poll_events(f) == POLLIN);   /* nothing read yet */
+    struct ciuki_session_events q = { .version = CIUKI_SESSION_VERSION, .size = sizeof(q) };
+    CHECK(!ua_write(client->memory, USER, &q, sizeof(q)));
+    CHECK(!call(CIUKI_SYS_DEVCTL, fd, SESSION_GET_EVENTS, USER, sizeof(q), 0));
+    CHECK(!ua_read(client->memory, &q, USER, sizeof(q)) && q.version == CIUKI_SESSION_VERSION && q.size == sizeof(q));
+    CHECK(!session_poll_events(f));
+    struct ciuki_session_events before = q;
+    /* Each source moves its own serial, wakes poll() and makes it readable. */
+    const enum session_source sources[] = { SESSION_POWER, SESSION_BACKLIGHT, SESSION_SCREEN };
+    for (unsigned i = 0; i < 3; i++) {
+        unsigned wakes = files_wakes;
+        session_event_signal(sources[i]);
+        CHECK(files_wakes == wakes + 1 && session_poll_events(f) == POLLIN);
+        q = (struct ciuki_session_events){ .version = CIUKI_SESSION_VERSION, .size = sizeof(q) };
+        CHECK(!ua_write(client->memory, USER, &q, sizeof(q)));
+        CHECK(!call(CIUKI_SYS_DEVCTL, fd, SESSION_GET_EVENTS, USER, sizeof(q), 0));
+        CHECK(!ua_read(client->memory, &q, USER, sizeof(q)) && !session_poll_events(f));
+        CHECK(q.power == before.power + (i == 0) && q.backlight == before.backlight + (i == 1) &&
+              q.screen == before.screen + (i == 2) && q.serial != before.serial);
+        before = q;
+    }
+    /* A re-evaluation without a change leaves it asleep; the display
+     * inhibition is folded into the screen serial (state, not event). */
+    session_event_recheck(); CHECK(!session_poll_events(f));
+    files_inhibited = true; session_event_recheck(); CHECK(session_poll_events(f) == POLLIN);
+    q = (struct ciuki_session_events){ .version = CIUKI_SESSION_VERSION, .size = sizeof(q) };
+    CHECK(!ua_write(client->memory, USER, &q, sizeof(q)));
+    CHECK(!call(CIUKI_SYS_DEVCTL, fd, SESSION_GET_EVENTS, USER, sizeof(q), 0));
+    CHECK(!ua_read(client->memory, &q, USER, sizeof(q)) && (q.screen & 0x80000000u) && !session_poll_events(f));
+    files_inhibited = false; CHECK(session_poll_events(f) == POLLIN);
+    /* Validation: version, size, reserved, pointer, wrong descriptor kind. */
+    q = (struct ciuki_session_events){ .version = 2, .size = sizeof(q) };
+    CHECK(!ua_write(client->memory, USER, &q, sizeof(q)));
+    CHECK(call(CIUKI_SYS_DEVCTL, fd, SESSION_GET_EVENTS, USER, sizeof(q), 0) == -EOPNOTSUPP);
+    q = (struct ciuki_session_events){ .version = CIUKI_SESSION_VERSION, .size = sizeof(q), .reserved = {1} };
+    CHECK(!ua_write(client->memory, USER, &q, sizeof(q)));
+    CHECK(call(CIUKI_SYS_DEVCTL, fd, SESSION_GET_EVENTS, USER, sizeof(q), 0) == -EINVAL);
+    CHECK(call(CIUKI_SYS_DEVCTL, fd, SESSION_GET_EVENTS, USER, sizeof(q) - 4, 0) == -EINVAL);
+    CHECK(call(CIUKI_SYS_DEVCTL, fd, SESSION_GET_EVENTS, UINT32_MAX, sizeof(q), 0) == -EFAULT);
+    CHECK(call(CIUKI_SYS_DEVCTL, fd, NET_GET_STATE, USER, sizeof(q), 0) == -ENOTTY);
+    CHECK(session_poll_events(f) == POLLIN);   /* refused reads marked nothing */
+    int net = file_open(client, "/dev/net", O_RDONLY, 0); CHECK(net >= 0);
+    CHECK(call(CIUKI_SYS_DEVCTL, net, SESSION_GET_EVENTS, USER, sizeof(q), 0) != 0);
+    CHECK(!file_close(client, net));
+    CHECK(!file_close(client, fd));
+    CHECK(call(CIUKI_SYS_DEVCTL, fd, SESSION_GET_EVENTS, USER, sizeof(q), 0) == -EBADF);
+    puts("PASS /dev/session: lookup/stat/readonly, readable until read, per-source serials, inhibition folded, version/size/reserved/fault/kind checks");
+}
+/* fx-idlework2: the native directory watch (proc/dirwatch.c) on the
+ * production FAT/VFS watch registry: FindFirstChangeNotification and
+ * FindNextChangeNotification semantics through CIUKI_DIR_WATCH. */
+static unsigned files_watch_count(void)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < VFS_WATCHES; i++) n += vfs.watches[i] != 0;
+    return n;
+}
+static int files_arm(int fd, uint32_t filter, uint32_t subtree, uint32_t *flags)
+{
+    struct ciuki_dir_watch w = { .version = CIUKI_DIR_WATCH_VERSION, .size = sizeof(w), .filter = filter, .subtree = subtree };
+    if (ua_write(client->memory, USER, &w, sizeof(w))) return -EFAULT;
+    int e = call(CIUKI_SYS_DEVCTL, fd, CIUKI_DIR_WATCH, USER, sizeof(w), 0);
+    if (!e && flags) { CHECK(!ua_read(client->memory, &w, USER, sizeof(w))); *flags = w.flags; }
+    return e;
+}
+static void test_dir_watch(void)
+{
+    const uint32_t names = CIUKI_DIR_NOTIFY_FILE_NAME | CIUKI_DIR_NOTIFY_DIR_NAME;
+    CHECK(!make_dir("/watched") && !make_dir("/watched/sub") && !make_dir("/unwatched"));
+    unsigned base = files_watch_count();
+    int fd = file_open(client, "/watched", O_RDONLY | O_DIRECTORY, 0); CHECK(fd >= 0);
+    struct file_description *f = file_fd(client, fd);
+    /* Unarmed: a directory stays always readable (no readiness change). */
+    CHECK(!f->dir_watch);
+    uint32_t flags = 99;
+    CHECK(!files_arm(fd, names, 1, &flags) && f->dir_watch && !flags && files_watch_count() == base + 1);
+    CHECK(!file_dir_watch_events(f));
+    /* A change elsewhere does not signal; one in the subtree does. */
+    unsigned wakes = files_wakes;
+    int other = file_open(client, "/unwatched/a.lnk", O_CREAT | O_RDWR, 0600); CHECK(other >= 0); CHECK(!file_close(client, other));
+    CHECK(!file_dir_watch_events(f) && files_wakes == wakes);
+    int created = file_open(client, "/watched/sub/new.lnk", O_CREAT | O_RDWR, 0600); CHECK(created >= 0);
+    CHECK(file_dir_watch_events(f) == POLLIN && files_wakes > wakes);
+    /* It stays readable until re-armed (FindNextChangeNotification). */
+    CHECK(!file_close(client, created));
+    CHECK(file_dir_watch_events(f) == POLLIN);
+    CHECK(!files_arm(fd, names, 1, NULL) && !file_dir_watch_events(f) && files_watch_count() == base + 1);
+    CHECK(!rename_path("/watched/sub/new.lnk", "/watched/sub/renamed.lnk") && file_dir_watch_events(f) == POLLIN);
+    CHECK(!files_arm(fd, names, 1, NULL) && !file_dir_watch_events(f));
+    CHECK(!remove_path_native("/watched/sub/renamed.lnk", false) && file_dir_watch_events(f) == POLLIN);
+    /* A duplicate shares the description and its watch; the last close removes it. */
+    int dup = file_dup(client, fd, 0, false, 0); CHECK(dup >= 0);
+    CHECK(!file_close(client, fd) && files_watch_count() == base + 1);
+    CHECK(!file_close(client, dup) && files_watch_count() == base);
+    /* Not subtree: only the directory's own entries. */
+    fd = file_open(client, "/watched", O_RDONLY | O_DIRECTORY, 0); CHECK(fd >= 0); f = file_fd(client, fd);
+    CHECK(!files_arm(fd, names, 0, NULL));
+    created = file_open(client, "/watched/sub/deep.lnk", O_CREAT | O_RDWR, 0600); CHECK(created >= 0); CHECK(!file_close(client, created));
+    CHECK(!file_dir_watch_events(f));
+    CHECK(!make_dir("/watched/third") && file_dir_watch_events(f) == POLLIN);
+    /* Validation. */
+    CHECK(files_arm(fd, 0, 0, NULL) == -EINVAL);
+    CHECK(files_arm(fd, 0x80000000u, 0, NULL) == -EINVAL);
+    CHECK(files_arm(fd, names, 2, NULL) == -EINVAL);
+    struct ciuki_dir_watch w = { .version = 2, .size = sizeof(w), .filter = names };
+    CHECK(!ua_write(client->memory, USER, &w, sizeof(w)));
+    CHECK(call(CIUKI_SYS_DEVCTL, fd, CIUKI_DIR_WATCH, USER, sizeof(w), 0) == -EOPNOTSUPP);
+    w = (struct ciuki_dir_watch){ .version = CIUKI_DIR_WATCH_VERSION, .size = sizeof(w), .filter = names, .reserved = 1 };
+    CHECK(!ua_write(client->memory, USER, &w, sizeof(w)));
+    CHECK(call(CIUKI_SYS_DEVCTL, fd, CIUKI_DIR_WATCH, USER, sizeof(w), 0) == -EINVAL);
+    CHECK(call(CIUKI_SYS_DEVCTL, fd, CIUKI_DIR_WATCH, USER, sizeof(w) - 4, 0) == -EINVAL);
+    CHECK(call(CIUKI_SYS_DEVCTL, fd, CIUKI_DIR_WATCH, UINT32_MAX, sizeof(w), 0) == -EFAULT);
+    CHECK(!file_close(client, fd) && files_watch_count() == base);
+    int file = file_open(client, "/watched/plain.bin", O_CREAT | O_RDWR, 0600); CHECK(file >= 0);
+    CHECK(files_arm(file, names, 0, NULL) == -ENOTDIR); CHECK(!file_close(client, file));
+    int dev = file_open(client, "/dev", O_RDONLY | O_DIRECTORY, 0); CHECK(dev >= 0);
+    CHECK(files_arm(dev, names, 0, NULL) == -EOPNOTSUPP); CHECK(!file_close(client, dev));
+    CHECK(files_watch_count() == base);
+    puts("PASS native directory watch: arm/subtree/non-subtree, pending until re-armed, create/rename/delete/mkdir, last-close removal, validation, ENOTDIR/EOPNOTSUPP");
 }
 /* w32srv registry directory commit (apps/w32srv/directory.c save() and
  * storage.c wr_commit()) through the native syscall path exactly as
@@ -1863,7 +2027,7 @@ int main(int argc, char **argv)
     client_thread=make_process(proc_supervisor(),&client); g_current=client_thread->task; g_current->state=T_RUNNING;
     client->cwd=space->root; px_retain(client->cwd); client->cwd_retain=px_retain; client->cwd_release=px_release;
     test_security_cwd();
-    test_paths(); test_fds(); test_io(); test_namespace(); test_syscalls(); test_read_interruption(); test_peer_walk_copy(); test_lifetime_and_legacy(); test_overwrite_ctime(); test_concurrent_append(); test_clocks(); test_net_node(); test_media_node();
+    test_paths(); test_fds(); test_io(); test_namespace(); test_syscalls(); test_read_interruption(); test_peer_walk_copy(); test_lifetime_and_legacy(); test_overwrite_ctime(); test_concurrent_append(); test_clocks(); test_net_node(); test_session_node(); test_dir_watch(); test_media_node();
     test_com_nodes(); test_lpt_nodes(); test_drm_node(); test_uname(); test_optical_native();
     test_launch_reads(); test_launch_throughput(); test_launch_sparse(); test_launch_pe_view();
     test_registry_commit(); test_setup_metadata(); test_file_info(); test_cleanup_remove_match();

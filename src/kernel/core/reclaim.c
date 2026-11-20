@@ -360,6 +360,9 @@ unsigned reclaim_prewrite_slice(unsigned limit)
 /* uaddr.c; weak for the paging models that link no address spaces. */
 #pragma weak ua_spare_trim
 extern uint32_t ua_spare_trim(void);
+/* fx-dllcache imagecache.c; weak for the models without the Win32 personality. */
+#pragma weak w32_image_cache_trim
+extern uint32_t w32_image_cache_trim(void);
 static bool pressure_ready(void *arg) { (void)arg; return ledger_pressure(); }
 /* f0-49: a task waiting for a frame (committed memory) asks for slices
  * back to back for 100 ms instead of one per 10 ms; each slice is still
@@ -382,6 +385,10 @@ static void reclaim_pressure_round(void)
     uint32_t (*trim)(void)=ua_spare_trim;
     uint32_t trimmed=trim ? trim() : 0;
     if (trimmed && !(spare_trims++&63u)) klog("[mem] spare-trim pages=%u rounds=%u",trimmed,spare_trims);
+    /* f0-42 M3 order: unused cache first. Win32 images no process maps
+     * (fx-dllcache) cost no write-back; mapped pages stay with their views. */
+    uint32_t (*images)(void)=w32_image_cache_trim;
+    if (images && ledger_pressure()) (void)images();
     if (ledger_pressure()) reclaim_slice();
 }
 static void reclaim_worker(void *arg)

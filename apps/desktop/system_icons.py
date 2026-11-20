@@ -31,9 +31,13 @@ SELECTED = {
 # filtered to 5/8 of the size) over its bottom-right corner, the geometry of
 # the existing Computer + portrait composite (computer_pixels). Integer
 # source-over compositing, straight alpha, rounding half up (compose()).
-# Badges carry one meaning across the family: system-search = view/inspect,
+# Badges carry one meaning across the family: system-search = view/inspect
+# (also Find, as Windows 98's Find > Files or Folders, Computer, On the
+# Internet and People show their subject under a magnifier, fx-areafix1),
+# preferences-system = settings of the base subject, go-next = a wizard's steps,
 # media-floppy = MS-DOS, network-wired = cable link, audio = sound.
 COMPOSITES = {
+    'tango-accessibility-wizard': ('preferences-desktop-accessibility', 'go-next'),
     'tango-backup': ('drive-harddisk', 'package-x-generic'),
     'tango-briefcase': ('folder', 'view-refresh'),
     'tango-c-compiler': ('text-x-script', 'applications-development'),
@@ -47,17 +51,23 @@ COMPOSITES = {
     'tango-dos-game': ('input-gaming', 'media-floppy'),
     'tango-dos-prompt': ('utilities-terminal', 'media-floppy'),
     'tango-drive-converter': ('drive-harddisk', 'go-jump'),
+    'tango-find-computer': ('computer', 'system-search'),
+    'tango-find-internet': ('internet-web-browser', 'system-search'),
+    'tango-find-people': ('x-office-address-book', 'system-search'),
     'tango-freecell': ('applications-games', 'face-glasses'),
     'tango-graphics-demo': ('video-display', 'applications-graphics'),
     'tango-hardware-report': ('preferences-desktop-peripherals', 'x-office-document'),
     'tango-hearts': ('applications-games', 'emblem-favorite'),
     'tango-image-viewer': ('image-x-generic', 'system-search'),
     'tango-input-demo': ('input-keyboard', 'input-mouse'),
+    'tango-internet-options': ('internet-web-browser', 'preferences-system'),
     'tango-library-test': ('package-x-generic', 'system-search'),
     'tango-log-viewer': ('text-x-generic', 'system-search'),
+    'tango-magnifier': ('preferences-desktop-accessibility', 'system-search'),
     'tango-media-player': ('applications-multimedia', 'media-playback-start'),
     'tango-music-player': ('audio-x-generic', 'audio-volume-high'),
     'tango-phone-dialer': ('x-office-address-book', 'network-transmit-receive'),
+    'tango-power-management': ('battery', 'preferences-system'),
     'tango-registry-editor': ('emblem-system', 'accessories-text-editor'),
     'tango-resource-meter': ('computer', 'battery'),
     'tango-scandisk': ('drive-harddisk', 'system-search'),
@@ -68,6 +78,7 @@ COMPOSITES = {
     'tango-system-monitor': ('utilities-system-monitor', 'applications-system'),
     'tango-task-manager': ('preferences-system-windows', 'utilities-system-monitor'),
     'tango-telnet': ('utilities-terminal', 'applications-internet'),
+    'tango-visual-effects': ('video-display', 'preferences-desktop-theme'),
     'tango-wordpad': ('x-office-document', 'format-text-bold'),
 }
 # Scope of the static icon catalogue: map, shell tables, CP hierarchy, Files,
@@ -108,6 +119,9 @@ PREVIOUS = {
     'menu:tasks': 'utilities-system-monitor',
     'tool:backup': 'system-file-manager', 'tool:cleanup': 'system-file-manager',
     'tool:convert': 'system-file-manager', 'tool:defrag': 'system-file-manager',
+    # fx-areafix1 (trial census shell.menu): applets that wore a program's or a Start command's icon.
+    'applet:effects': 'applications-graphics', 'applet:accwiz': 'preferences-desktop',
+    'applet:internet': 'internet-web-browser', 'applet:power': 'system-shutdown',
 }
 NOTICES = {'TANGO.TXT': 'upstream/COPYING', 'AUTHORS.TXT': 'upstream/AUTHORS',
            'CREDITS.TXT': 'CREDITS.TXT', 'HAIKU.TXT': 'upstream/HAIKU-LICENSE',
@@ -249,8 +263,9 @@ def inventory(icons):
                          'previous': name, 'status': 'retained', 'source': path})
     applets = (ROOT / 'apps/desktop/settings_catalog.h').read_text()
     for name, label, icon in re.findall(r'\{CP_\w+, CP_CAT_\w+, "([^"]+)", "([^"]+)", "([^"]+)"\}', applets):
-        rows.append({'object': 'applet:' + name, 'label': label, 'icon': icon,
-                     'previous': icon, 'status': 'retained', 'source': 'apps/desktop/settings_catalog.h'})
+        obj = 'applet:' + name
+        rows.append({'object': obj, 'label': label, 'icon': icon, 'previous': PREVIOUS.get(obj, icon),
+                     'status': 'replaced stand-in' if obj in PREVIOUS else 'retained', 'source': 'apps/desktop/settings_catalog.h'})
     rows.append({'object': 'animation:busy', 'icon': 'process-working-*', 'previous': 'process-working-*',
                  'status': 'retained', 'source': 'apps/libdeskui/icons.c'})
     for row in rows:

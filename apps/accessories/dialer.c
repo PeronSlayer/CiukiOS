@@ -60,34 +60,53 @@ static DWORD started;
 static char status_text[160];
 
 /* ---- per-user storage ---- */
+/* fx-areafix1 (LIFE), trial run d040c98b: Phone Dialer took 6.3 s to open and
+ * 5.7 s to exit after End Task, most of it in registry round trips (peer
+ * registry): every value opened, read or wrote and closed the key on its
+ * own (three requests each, about 47 values at start and again at exit).
+ * The key is opened once around a whole load or save (batch), and the exit
+ * writes only what changed since the last load or save. */
+static HKEY batch;
+static void batch_open(void) { DWORD disp; if (RegCreateKeyExA(HKCU, DIALER_KEY, 0, 0, 0, 0x2001fu, 0, &batch, &disp)) batch = 0; }
+static void batch_close(void) { if (batch) RegCloseKey(batch); batch = 0; }
 static int st_get(void *ctx, const char *name, char *out, unsigned cap)
 {
-    (void)ctx; HKEY k; DWORD disp, type = 0, size = cap;
-    if (RegCreateKeyExA(HKCU, DIALER_KEY, 0, 0, 0, 0x20019u, 0, &k, &disp)) return -1;
+    (void)ctx; HKEY k = batch; DWORD disp, type = 0, size = cap;
+    if (!k && RegCreateKeyExA(HKCU, DIALER_KEY, 0, 0, 0, 0x20019u, 0, &k, &disp)) return -1;
     LONG e = RegQueryValueExA(k, name, 0, &type, (uint8_t *)out, &size);
-    RegCloseKey(k);
+    if (k != batch) RegCloseKey(k);
     if (e || type != 1 || !size || out[size - 1]) { if (cap) out[0] = 0; return -1; }
     return 0;
 }
 static int st_set(void *ctx, const char *name, const char *value)
 {
-    (void)ctx; HKEY k; DWORD disp;
-    if (RegCreateKeyExA(HKCU, DIALER_KEY, 0, 0, 0, 0x2001fu, 0, &k, &disp)) return -1;
+    (void)ctx; HKEY k = batch; DWORD disp;
+    if (!k && RegCreateKeyExA(HKCU, DIALER_KEY, 0, 0, 0, 0x2001fu, 0, &k, &disp)) return -1;
     LONG e = RegSetValueExA(k, name, 0, 1, (const uint8_t *)value, tc_len(value) + 1);
-    RegCloseKey(k);
+    if (k != batch) RegCloseKey(k);
     return e ? -1 : 0;
 }
 static int st_remove(void *ctx, const char *name)
 {
-    (void)ctx; HKEY k; DWORD disp;
-    if (RegCreateKeyExA(HKCU, DIALER_KEY, 0, 0, 0, 0x2001fu, 0, &k, &disp)) return -1;
-    RegDeleteValueA(k, name); RegCloseKey(k);
+    (void)ctx; HKEY k = batch; DWORD disp;
+    if (!k && RegCreateKeyExA(HKCU, DIALER_KEY, 0, 0, 0, 0x2001fu, 0, &k, &disp)) return -1;
+    RegDeleteValueA(k, name); if (k != batch) RegCloseKey(k);
     return 0;
 }
 static const struct dialer_store store = {0, st_get, st_set, st_remove};
+static struct dialer_book stored;   /* the book as last loaded or saved */
+static int book_changed(void)
+{
+    const unsigned char *a = (const unsigned char *)&book, *b = (const unsigned char *)&stored;
+    for (unsigned i = 0; i < sizeof(book); i++) if (a[i] != b[i]) return 1;
+    return 0;
+}
 static void save(void)
 {
-    if (dialer_save(&store, &book)) MessageBoxA(window, dtr(N_("Phone Dialer could not save its settings.")), dtr(N_("Phone Dialer")), MB_OK | MB_ICONEXCLAMATION);
+    if (!book_changed()) return;
+    batch_open(); int e = dialer_save(&store, &book); batch_close();
+    if (e) MessageBoxA(window, dtr(N_("Phone Dialer could not save its settings.")), dtr(N_("Phone Dialer")), MB_OK | MB_ICONEXCLAMATION);
+    else stored = book;
 }
 
 /* ---- dialog templates ---- */
@@ -496,7 +515,8 @@ static HMENU menus(void)
 void W32API entry(void)
 {
     instance = GetModuleHandleA(0);
-    dialer_load(&store, &book);
+    batch_open(); dialer_load(&store, &book); batch_close();
+    stored = book;
     WNDCLASSA wc = {0};
     wc.lpfnWndProc = window_proc; wc.hInstance = instance; wc.hbrBackground = (HBRUSH)(uintptr_t)16; wc.lpszClassName = "CiukiPhoneDialer";
     if (!RegisterClassA(&wc)) ExitProcess(1);

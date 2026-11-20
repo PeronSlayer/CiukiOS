@@ -44,6 +44,29 @@ void pointer_track_motion(unsigned axis, int32_t delta, uint32_t sequence)
      * (input_external_event); sync.h allows only kwait_wake_irq there. */
     if (moved && mover) kwait_wake_irq(&changed, false);
 }
+/* fx-gamecursor: while the full-screen lease route carries the mouse
+ * (proc/lease_input.c, INPUT_LEASE_ROUTE) the desktop reads no motion and
+ * pointer_track_motion is not called. The route's own position, computed
+ * with the same arithmetic in the desktop's coordinates (the leased screen
+ * at the origin), is then the pointer's: an armed tracker takes it as is.
+ * Any context, under the input queue's exclusion like pointer_track_motion. */
+void pointer_track_route(int32_t x, int32_t y)
+{
+    uint32_t f = irq_save();
+    bool moved = track.armed && (track.x != x || track.y != y);
+    if (moved) {
+        track.x = ptrack_clamp(x, 0, track.width - 1); track.y = ptrack_clamp(y, 0, track.height - 1);
+        /* fx-gamecursor2: and the published clip (the leased surface in the
+         * desktop's space), as every motion is (ptrack_apply). */
+        if (track.clip) {
+            track.x = ptrack_clamp(track.x, track.clip_x, track.clip_x + track.clip_w - 1);
+            track.y = ptrack_clamp(track.y, track.clip_y, track.clip_y + track.clip_h - 1);
+        }
+        track.serial++; stats.motions++;
+    }
+    irq_restore(f);
+    if (moved && mover) kwait_wake_irq(&changed, false);
+}
 void pointer_track_disarm(void)
 {
     uint32_t f = irq_save();
@@ -54,7 +77,7 @@ bool pointer_track_position(uint32_t generation, int32_t *x, int32_t *y)
 {
     uint32_t f = irq_save();
     bool armed = track.armed && track.generation == generation;
-    if (armed) { *x = track.x - track.hot_x; *y = track.y - track.hot_y; }
+    if (armed) ptrack_top_left(&track, x, y);   /* fx-gamecursor2: mapped onto a scaled lease */
     irq_restore(f);
     return armed;
 }
@@ -71,7 +94,8 @@ static void mover_main(void *arg)
         uint32_t f = irq_save();
         uint32_t serial = track.serial, generation = track.generation;
         bool armed = track.armed;
-        int32_t x = track.x - track.hot_x, y = track.y - track.hot_y;
+        int32_t x, y;
+        ptrack_top_left(&track, &x, &y);
         moved_serial = serial;
         irq_restore(f);
         if (!armed) continue;
@@ -85,21 +109,31 @@ static void mover_main(void *arg)
                  stats.moves, stats.refused, e, stats.motions, stats.publications, stats.disarms);
     }
 }
+/* fx-gamecursor2: the record's size is CIUKI_POINTER_TRACK_V1_SIZE (no map
+ * fields) or the whole record; flag MAP needs the whole record and CLIP. */
 int pointer_track_publish(const struct ciuki_pointer_track *p)
 {
-    if (!p || p->size != sizeof(*p)) return -EINVAL;
+    if (!p || (p->size != sizeof(*p) && p->size != CIUKI_POINTER_TRACK_V1_SIZE)) return -EINVAL;
     const struct fb_device *fb = fbdev_get();
     bool armed = (p->flags & CIUKI_POINTER_TRACK_ARMED) != 0;
     if (!armed) { pointer_track_disarm(); return 0; }
     if (!fb->width || !fb->height) return -ENODEV;
     if (p->generation != fb->generation) return -EAGAIN;
-    if (p->x < 0 || p->y < 0 || (uint32_t)p->x >= fb->width || (uint32_t)p->y >= fb->height ||
-        p->hot_x < 0 || p->hot_y < 0 || p->hot_x > 63 || p->hot_y > 63 || !p->speed || p->speed > 64 ||
-        p->rx <= -8 || p->rx >= 8 || p->ry <= -8 || p->ry >= 8 || (p->flags & ~3u)) return -EINVAL;
+    bool map = (p->flags & CIUKI_POINTER_TRACK_MAP) != 0;
     bool clip = (p->flags & CIUKI_POINTER_TRACK_CLIP) != 0;
+    /* Without a map the space is the screen; with one, the desktop's. */
+    uint32_t width = map ? p->space_width : fb->width, height = map ? p->space_height : fb->height;
+    if (map && (p->size != sizeof(*p) || !clip || !width || !height || width > 16384u || height > 16384u ||
+                !p->divisor || p->divisor > 8u || !p->scale || p->scale > 8u ||
+                p->map_x < -65536 || p->map_x > 65535 || p->map_y < -65536 || p->map_y > 65535 ||
+                p->origin_x < -65536 || p->origin_x > 65535 || p->origin_y < -65536 || p->origin_y > 65535))
+        return -EINVAL;
+    if (p->x < 0 || p->y < 0 || (uint32_t)p->x >= width || (uint32_t)p->y >= height ||
+        p->hot_x < 0 || p->hot_y < 0 || p->hot_x > 63 || p->hot_y > 63 || !p->speed || p->speed > 64 ||
+        p->rx <= -8 || p->rx >= 8 || p->ry <= -8 || p->ry >= 8 || (p->flags & ~7u)) return -EINVAL;
     if (clip && (p->clip_x < 0 || p->clip_y < 0 || p->clip_w <= 0 || p->clip_h <= 0 ||
-                 (uint32_t)p->clip_x + (uint32_t)p->clip_w > fb->width ||
-                 (uint32_t)p->clip_y + (uint32_t)p->clip_h > fb->height)) return -EINVAL;
+                 (uint32_t)p->clip_x + (uint32_t)p->clip_w > width ||
+                 (uint32_t)p->clip_y + (uint32_t)p->clip_h > height)) return -EINVAL;
     if (!mover) {
         kwait_init(&changed);
         mover = task_create_kernel("pointer", mover_main, 0, P_DEVICE);
@@ -107,15 +141,20 @@ int pointer_track_publish(const struct ciuki_pointer_track *p)
     }
     struct ptrack_publish q = { .armed = true, .clip = clip, .generation = p->generation, .sequence = p->sequence,
         .num = p->speed, .x = p->x, .y = p->y, .rx = p->rx, .ry = p->ry, .hot_x = p->hot_x, .hot_y = p->hot_y,
-        .width = (int32_t)fb->width, .height = (int32_t)fb->height,
-        .clip_x = p->clip_x, .clip_y = p->clip_y, .clip_w = p->clip_w, .clip_h = p->clip_h };
+        .width = (int32_t)width, .height = (int32_t)height,
+        .clip_x = p->clip_x, .clip_y = p->clip_y, .clip_w = p->clip_w, .clip_h = p->clip_h,
+        .map = map, .map_x = map ? p->map_x : 0, .map_y = map ? p->map_y : 0,
+        .origin_x = map ? p->origin_x : 0, .origin_y = map ? p->origin_y : 0,
+        .divisor = map ? (int32_t)p->divisor : 1, .scale = map ? (int32_t)p->scale : 1 };
     uint32_t f = irq_save();
-    int32_t x = track.x - track.hot_x, y = track.y - track.hot_y;
+    int32_t x, y, nx, ny;
+    ptrack_top_left(&track, &x, &y);
     bool was = track.armed && track.generation == q.generation;
     ptrack_set(&track, &q);
-    /* Move when the pointer's top-left changes: newer motion replayed, or a
-     * new hotspot. */
-    bool ahead = !was || x != track.x - track.hot_x || y != track.y - track.hot_y;
+    ptrack_top_left(&track, &nx, &ny);
+    /* Move when the pointer's top-left changes: newer motion replayed, a
+     * new hotspot or a new map. */
+    bool ahead = !was || x != nx || y != ny;
     if (!ahead) moved_serial = track.serial;     /* nothing new to show */
     stats.publications++;
     irq_restore(f);

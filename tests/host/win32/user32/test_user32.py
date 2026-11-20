@@ -161,6 +161,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-hlplay round 4 DirectDraw on a 5:5:5 lease: primary and GetDisplayMode report 7C00/3E0/1F',output)
         self.assertIn('PASS IMM production USER:',output)
         self.assertIn('PASS w32r4 deactivation bounded:',output)  # fx-gap61 w32r4 richole stall
+        self.assertIn('PASS fx-instfocus MessageBox focus and keys:',output)  # acc-installers inno2/inno3
         self.assertNotIn('imm32.dll!',output)
         self.assertIn('[win32] exit pid=',output)
         for line in ('TRACE window order','TRACE display seam','TRACE lifecycle','TRACE SystemParametersInfo',
@@ -169,6 +170,11 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS USER windows messages input paint clipboard',output)
         # hlmenu2: RedrawWindow invalidates the tree, then paints parents first (Wine 10.0 redraw_window)
         self.assertIn('PASS hlmenu2 RedrawWindow: the tree is invalidated first, then painted parent first',output)
+        # fx-gamemenus: hidden, moved and destroyed windows of a leased program are recomposed on the screen
+        for bpp in (16,32):
+            self.assertIn('TRACE fx-gamemenus exposure %d bpp: hide=1 hidden-child=1 box=1 move=1 destroy=1'%bpp,output)
+        self.assertIn('TRACE fx-gamemenus message box 16 bpp: body=1 buttons=1 closed=1',output)
+        self.assertIn('[user32] lease-expose hwnd=',output)
         # fx-inst-engines: more than 64 registered classes (the Unreal setup asserted on the 65th).
         self.assertIn('TRACE fx-inst-engines class table: 300 classes registered, windowed and unregistered',output)
         # fx-inst-engines round 3: Setup Factory 6's 0 x 0 captioned frame; Gentee's disabled focused button.

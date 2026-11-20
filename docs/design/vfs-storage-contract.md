@@ -916,7 +916,8 @@ its executor without waiting under the USB host reservation.
 Mount adapters keep their write gates, tracing and counters. Executing task
 context carries priority/dependency frontier through their synchronous
 calldowns; offset-only partition views can resolve directly to their parent
-before admission. The 5 s `[storage] queue` record includes class depths,
+before admission. The 5 s `[storage] queue` record (fx-idlework: a trickle of fewer than 16
+completed requests with no abnormal counter waits for a 10 min heartbeat) includes class depths,
 oldest queued/issued age, command/merge/split/cancellation counts, timeouts,
 backpressure and current command cap. Record publication stays outside request execution/waiting, avoiding UART
 backpressure on the data path. A generation-safe deferred timer reports submit-only

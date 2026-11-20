@@ -3,6 +3,7 @@
 struct packet_fake {
     struct fake disk;
     void (*eject_check)(void);
+    void (*tur_check)(void); /* fx-syswait: runs at every TEST UNIT READY */
     uint8_t status, reason, command, bytes[65536], cdb[16], sense_key, asc, ascq;
     unsigned phase_bytes, remaining, pos, packet_words, packet_length, packets, polls;
     unsigned phases[40], phase_index, phase_count;
@@ -157,6 +158,7 @@ static void packet_cdb(struct packet_fake *f)
         f->sense_key=2; f->asc=4; f->ascq=1; f->status=0x41; f->reason=3; return;
     }
     if (f->cdb[0]==0x1b && f->cdb[4]==2 && f->eject_check) f->eject_check();
+    if (f->cdb[0]==0 && f->tur_check) f->tur_check();
     if (f->cdb[0]==0 && (f->attentions || f->no_medium || f->needs_start)) {
         f->sense_key=f->attentions ? 6 : 2; f->asc=f->attentions ? 0x29 : 0x3a;
         f->ascq=0;
@@ -622,6 +624,13 @@ static void test_packet_cache_fills(void)
     puts("PASS fx-hlis5 optical cache fills: 64 KiB/three DRQs, post-DRQ error, demand untouched, reservations unhashed, media/epoch invalidation of 2048-byte and run fills, fresh retry");
 }
 static struct storage optical_store;
+static unsigned tur_checked,tur_unreserved;
+static void tur_reservation_check(void)
+{
+    tur_checked++;
+    uint32_t held=optical_store.vfs.active|optical_store.vfs.reserved|optical_store.vfs.mutating;
+    if (!held) tur_unreserved++;
+}
 static struct vfs_table optical_handles;
 static void check_eject_unmounted(void)
 {
@@ -682,7 +691,12 @@ static void test_optical_lifecycle(void)
         CHECK(optical_eject(&optical_store,3,d->block.media_generation-1)==-FS_EIO);
         CHECK(optical_eject(&optical_store,3,d->block.media_generation)==-FS_EBUSY);
         uint32_t generation=d->block.media_generation;
+        /* fx-syswait: the 1 s readiness packet holds no reservation of D:
+         * (a reader on the disc is never queued behind it), on a steady
+         * poll as on the poll that finds the disc gone. */
+        tur_unreserved=tur_checked=0; f.tur_check=tur_reservation_check;
         f.no_medium=true; optical_service(&optical_store,2000);
+        CHECK(tur_checked>=1 && tur_unreserved==tur_checked); f.tur_check=0;
         CHECK(!vfs_drive_present(&optical_store.vfs,3) && !optical_store.optical[slot].mounted && d->block.media_generation>generation);
         CHECK(optical_store.optical_bindings[slot].drive==3 && vfs_drive_slot(&optical_store.vfs,3)==VFS_SLOT_OPTICAL); /* kept */
         CHECK(vfs_read(&optical_handles,h,bytes,1,&count)==-FS_EIO && !count);
@@ -721,10 +735,15 @@ static void test_optical_lifecycle(void)
         CHECK(optical_store.optical_bindings[1].drive==5 && optical_store.next_drive==6 && vfs_drive_slot(&optical_store.vfs,5)==VFS_SLOT_OPTICAL);
         f.no_medium=false; f.attentions=1; optical_service(&optical_store,1000);
         CHECK(optical_store.vfs.ro_volumes[5]==&optical_store.optical[1] && !vfs_drive_present(&optical_store.vfs,3));
+        /* fx-syswait: a steady poll of a mounted disc: unreserved packet, mount kept. */
+        tur_unreserved=tur_checked=0; f.tur_check=tur_reservation_check;
+        unsigned before=f.packets; optical_service(&optical_store,2000);
+        CHECK(tur_checked==1 && tur_unreserved==1 && f.packets==before+1 && optical_store.vfs.ro_volumes[5]==&optical_store.optical[1]);
+        f.tur_check=0;
         storage_destroy(&optical_store);
     }
     fclose(image);
-    puts("PASS optical lifecycle: secondary master/slave, empty boot, 1s insertion polling, reset attention, Joliet reads, EROFS, busy/stale eject, removal/stale handles, reinsertion, zero writes/PIO");
+    puts("PASS optical lifecycle: secondary master/slave, empty boot, 1s insertion polling, reset attention, Joliet reads, EROFS, busy/stale eject, removal/stale handles, reinsertion, zero writes/PIO, readiness polls outside the drive reservation (fx-syswait)");
     puts("PASS fx-emptydrive optical letters: empty drive owns D: (after C:) or F: (after three hard-disk letters) from its first pass, record names it, D: paths not ready (FS_ENXIO), letter kept after removal and eject, disc mounts at the owned letter");
 }
 

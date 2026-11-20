@@ -16,6 +16,15 @@ extern int file_image_open_as(struct px_node *, const struct security_subject *,
 extern int file_image_authorize(struct px_node *, const struct security_subject *, const char *) __attribute__((weak));
 static int loader_native_path(struct process *p, const char *name, char path[CIUKI_PATH_MAX]);
 extern void proc_update_image_used(struct process *,const char *) __attribute__((weak));
+/* fx-dllcache (imagecache.c); weak for the fixtures linking this file alone. */
+extern int w32_image_cache_headers(struct process *, const char *, uint32_t *, uint32_t *, uint32_t *) __attribute__((weak));
+extern int w32_image_cache_image(struct process *, uint32_t, uint32_t, uint32_t *, uint32_t) __attribute__((weak));
+/* fx-dllcache2 (imagecache.c); weak as above. */
+extern int w32_image_cache_exec_open(struct px_node *, const struct security_subject *, const char *,
+                                     struct ciuki_file *) __attribute__((weak));
+extern bool w32_image_cache_source_held(const struct process *) __attribute__((weak));
+extern int w32_image_cache_source_headers(struct process *, uint32_t *, uint32_t *, uint32_t *) __attribute__((weak));
+extern int w32_image_cache_source_open(struct process *, const char *, struct ciuki_file *) __attribute__((weak));
 /* Every image/DLL open is authorized as the loading process (READ|EXEC on
  * the resolved object) before a snapshot exists. */
 int w32_loader_open(struct process *p, const char *name, struct ciuki_file *out) {
@@ -27,6 +36,28 @@ int w32_loader_open(struct process *p, const char *name, struct ciuki_file *out)
     if (err)
         return err;
     if(proc_update_image_used)proc_update_image_used(p,path);
+    if (file_image_open_as)
+        return file_image_open_as(p->cwd, p->subject, path, false, out);
+    return ops->open(p->cwd, path, out);
+}
+/* fx-dllcache2: the same open for an image a spawn will run (Win32
+ * CreateProcess and its search path, the DOS agent): resolved and
+ * authorized identically, served from the image cache when its content
+ * version is cached (see imagecache.c), else the snapshot as before. */
+int w32_loader_exec_open(struct process *p, const char *name, struct ciuki_file *out) {
+    const struct ciuki_file_ops *ops = proc_get_file_ops();
+    if (!w32_image_cache_exec_open)
+        return w32_loader_open(p, name, out);
+    if (!ops)
+        return -ENOENT;
+    char path[CIUKI_PATH_MAX];
+    int err = loader_native_path(p, name, path);
+    if (err)
+        return err;
+    if(proc_update_image_used)proc_update_image_used(p,path);
+    err = w32_image_cache_exec_open(p->cwd, p->subject, path, out);
+    if (err != -ENOSYS)
+        return err;
     if (file_image_open_as)
         return file_image_open_as(p->cwd, p->subject, path, false, out);
     return ops->open(p->cwd, path, out);
@@ -88,12 +119,52 @@ static int loader_read(void *cookie, uint32_t offset, void *dst, uint32_t bytes)
     struct loader_snapshot *s = cookie;
     return ua_read(s->u, dst, s->base + offset, bytes);
 }
+/* fx-w32first2: the start's loader cost (w32_start_finished reports it).
+ * Weak: the personality RAM fixtures link this file without the scheduler
+ * and the time-stamp counter calibration (as file_image_open_as above). */
+extern uint64_t ktime_cycles(void) __attribute__((weak));
+extern uint64_t g_tsc_per_ms __attribute__((weak));
+extern void task_start_boost_end(const struct process *) __attribute__((weak));
+static uint64_t loader_cycles(void) { return ktime_cycles ? ktime_cycles() : 0; }
+static uint32_t loader_cost_open(struct process *p, uint32_t bytes, uint64_t start) {
+    if (p->w32) { p->w32->ldr_opens++; p->w32->ldr_open_kib += (bytes + 1023u) / 1024u; p->w32->ldr_open_cycles += loader_cycles() - start; }
+    return 0;
+}
+void w32_start_finished(struct process *p) {
+    if (!p || !p->w32) return;
+    p->w32->launch_feedback_until = 0;
+    /* Every later input idle passes here too: only the first one works. */
+    if (p->w32->start_reported) return;
+    p->w32->start_reported = true;
+    if (task_start_boost_end) task_start_boost_end(p);
+    uint64_t per_ms = &g_tsc_per_ms && g_tsc_per_ms ? g_tsc_per_ms : 1;
+    /* fx-dllcache: hits= headers served from the image cache (no read, no
+     * hash), misses= files read and hashed once (miss_kib), headers_ms=
+     * their time; cached= images mapped from the cache (relocated= at a
+     * relocated base); hit=1 when the start read no image file at all. */
+    const struct w32_process *w = p->w32;
+    klog("[win32] loader pid=%u opens=%u open_kib=%u open_ms=%u images=%u image_ms=%u hits=%u misses=%u "
+         "miss_kib=%u headers_ms=%u cached=%u relocated=%u hit=%u", p->pid,
+         w->ldr_opens, w->ldr_open_kib, (uint32_t)(w->ldr_open_cycles / per_ms),
+         w->ldr_images, (uint32_t)(w->ldr_image_cycles / per_ms), w->ldr_hits, w->ldr_misses, w->ldr_miss_kib,
+         (uint32_t)(w->ldr_headers_cycles / per_ms), w->ldr_cached_images, w->ldr_relocated,
+         w->ldr_hits && !w->ldr_misses && !w->ldr_opens ? 1u : 0u);
+}
 uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a) {
     struct process *p = t->process;
+    uint64_t cost_start = loader_cycles();
     if (a->action == W32_LDR_UNMAP) {
         struct ciuki_w32_view_args v = {.action = W32_VIEW_UNMAP, .address = a->address};
         uint32_t status = w32_view_call(t, &v);
         return status ? status : v.error ? W32_STATUS_INVALID_PARAMETER : 0;
+    }
+    if (a->action == W32_LDR_IMAGE && (a->flags & W32_LDR_CACHED)) {
+        int err = w32_image_cache_image ? w32_image_cache_image(p, a->source, a->bytes, &a->address, a->flags)
+                                        : -EINVAL;
+        if (err) /* as the snapshot path: the image itself was validated at its miss */
+            klog("[win32] load pid=%u check=relocation-base-collision error=193", p->pid);
+        if (p->w32) { p->w32->ldr_images++; p->w32->ldr_image_cycles += loader_cycles() - cost_start; }
+        return w32_status(err);
     }
     if (a->action == W32_LDR_IMAGE) {
         if (!a->bytes || a->bytes > 512u * 1024 * 1024 ||
@@ -128,6 +199,7 @@ uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a)
             w32_free(im, sizeof(*im));
         }
         ua_unpin(p->memory, &pin);
+        if (p->w32) { p->w32->ldr_images++; p->w32->ldr_image_cycles += loader_cycles() - cost_start; }
         return w32_status(err);
     }
     char path[FS_PATH_BYTES];
@@ -140,7 +212,49 @@ uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a)
     } while (path[n++] && n < sizeof(path));
     if (path[n - 1])
         return W32_STATUS_INVALID_PARAMETER;
-    if (p->w32_source && !strncmp(path, p->w32_source_name, sizeof(p->w32_source_name))) {
+    bool source_name = !strncmp(path, p->w32_source_name, sizeof(p->w32_source_name));
+    if (a->action == W32_LDR_HEADERS) {
+        /* fx-dllcache2: the image path while the spawn's source is retained
+         * binds exactly that source: a retained snapshot through OPEN
+         * (NOT_IMPLEMENTED sends the loader there), a retained cache entry
+         * here, once, re-authorized as OPEN re-authorizes the snapshot. */
+        if (source_name && p->w32_source)
+            return W32_STATUS_NOT_IMPLEMENTED;
+        char native[CIUKI_PATH_MAX];
+        err = loader_native_path(p, path, native);
+        if (!err && proc_update_image_used) proc_update_image_used(p, native);
+        if (!err && source_name && w32_image_cache_source_held && w32_image_cache_source_held(p)) {
+            err = file_image_authorize ? file_image_authorize(p->cwd, p->subject, native) : 0;
+            if (!err)
+                err = w32_image_cache_source_headers(p, &a->address, &a->bytes, &a->source);
+            return w32_status(err);
+        }
+        if (!err)
+            err = w32_image_cache_headers ? w32_image_cache_headers(p, native, &a->address, &a->bytes, &a->source)
+                                          : -ENOSYS;
+        return w32_status(err);
+    }
+    if (!p->w32_source && source_name && w32_image_cache_source_held && w32_image_cache_source_held(p)) {
+        /* fx-dllcache2: OPEN of the image path while a cached source is
+         * retained: the file only if it is still that version. */
+        char native[CIUKI_PATH_MAX];
+        struct ciuki_file file = {0};
+        err = loader_native_path(p, path, native);
+        if (!err && proc_update_image_used) proc_update_image_used(p, native);
+        if (!err) err = w32_image_cache_source_open(p, native, &file);
+        if (err)
+            return w32_status(err);
+        uint32_t address = 0;
+        err = w32_loader_snapshot(p, &file, &address);
+        if (file.close)
+            file.close(file.cookie);
+        if (err)
+            return w32_status(err);
+        a->address = address;
+        a->bytes = file.bytes;
+        return loader_cost_open(p, file.bytes, cost_start);
+    }
+    if (p->w32_source && source_name) {
         /* sec-k03: the retained source snapshot is bytes, not a grant: the
          * path is authorized again as this process before it is handed out. */
         char native[CIUKI_PATH_MAX];
@@ -165,7 +279,7 @@ uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a)
         return w32_status(err);
     a->address = address;
     a->bytes = file.bytes;
-    return 0;
+    return loader_cost_open(p, file.bytes, cost_start);
 }
 
 int w32_loader_snapshot(struct process *p, const struct ciuki_file *file, uint32_t *address) {

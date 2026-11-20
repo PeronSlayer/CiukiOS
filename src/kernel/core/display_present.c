@@ -12,6 +12,7 @@
 #include <ciuki/timing.h>
 #include "../vm/vga_presenter.h"
 #include "lease_perf.h"
+#include <ciuki/session_events.h>
 extern bool w32_service_desktop_client(struct process *, uint32_t);
 extern bool channel_connected(const struct process *, const struct process *);
 /* f7-14: a Win32 client holds a desktop service link; a native client holds
@@ -365,7 +366,34 @@ bool display_present_active(void) { return active || transfer || restore_pending
 /* fx-dinputdirect: the routed mouse input (proc/lease_input.c) belongs to the
  * holder of the active lease only; a single-word read of the current tuple. */
 bool display_present_holder(uint32_t pid) { return pid && active && !transfer && holder==pid; }
+/* fx-gamecursor: the system pointer over a leased screen (f5-presenter-display.md
+ * "Lease pointer"). Windows 98 keeps the display driver's cursor over an
+ * exclusive DirectDraw primary while the program's ShowCursor count is >= 0
+ * (Microsoft ShowCursor, SetCursor; Wine 10.0 server/queue.c set_cursor:
+ * new_cursor = cursor_count < 0 ? 0 : cursor; DirectDraw never hides it, Wine
+ * 10.0 ddraw.c ddraw_set_cooperative_level only clips it). While the lease
+ * suspends the desktop's display grant, proc/grants.c admits the desktop's
+ * three cursor requests (CIUKI_ACCEL_CURSOR_SET, _MOVE, _SHOW) only when the
+ * caller is the desktop that granted the active lease and names the lease's
+ * framebuffer generation; every other display request stays EBUSY. A revoke
+ * invalidates the tuple (active=false) before it changes the mode, and fbdev
+ * refuses any request whose generation is no longer the device's. */
+bool display_present_cursor_admit(uint32_t desktop, uint32_t generation)
+{
+    kmutex_lock(&lease_lock);
+    bool ok=desktop && generation && active && !transfer && desktop==desktop_pid && generation==fb_generation;
+    kmutex_unlock(&lease_lock);
+    return ok;
+}
+extern void pointer_track_disarm(void) __attribute__((weak));
 extern void lease_input_disarm(const char *) __attribute__((weak));
+/* fx-gamecursor2: the software lease pointer lives in fbdev.c; weak for the
+ * presenter fixtures that model fbdev without it. */
+#pragma weak fbdev_lease_cursor_begin
+#pragma weak fbdev_lease_cursor_end
+#pragma weak fbdev_lease_cursor_palette
+#pragma weak fbdev_lease_cursor_exclude
+#pragma weak fbdev_lease_cursor_include
 static bool owner_live(uint32_t pid)
 {
     struct process *p=proc_find(pid);
@@ -404,6 +432,21 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     struct present_record summary=record;
     uint32_t dac_total=dac_loads; int dac_result=palette_result;
     kmutex_unlock(&lease_lock);
+    /* fx-gamecursor: a lease pointer never outlives its lease. The tuple is
+     * invalid now, so no further cursor request is admitted; hide the one
+     * the desktop may have shown and stop the motion-time mover before the
+     * desktop's mode (a same-mode return keeps the cursor registers). */
+    struct fbdev_lease_cursor_stats pointer={0};
+    if (retiring) {
+        if (pointer_track_disarm) pointer_track_disarm();
+        fbdev_cursor_hide();
+        /* fx-gamecursor2: the software pointer's save-under goes back too. */
+        if (fbdev_lease_cursor_end) fbdev_lease_cursor_end(&pointer);
+    }
+    if (retiring && (pointer.shapes || pointer.colour))
+        klog("[display] lease-cursor token=%u software=%d shapes=%u colour=%u shows=%u hides=%u moves=%u tracked=%u draws=%u restores=%u excludes=%u errors=%u last_error=%d",
+             key,(int)pointer.software,pointer.shapes,pointer.colour,pointer.shows,pointer.hides,pointer.moves,
+             pointer.tracked,pointer.draws,pointer.restores,pointer.excludes,pointer.errors,pointer.last_error);
     if (summary.frames && retiring) present_log(&summary,"revoke",false);
     /* fx-ddraw8b: how many DAC loads the indexed lease cost (coalesced). */
     if (dac_total && retiring)
@@ -444,6 +487,7 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
                                               restore_attempts>=3 ? 1000u : 50u*(restore_attempts ? restore_attempts : 1u));
     }
     transfer=false;
+    if (session_event_recheck) session_event_recheck();   /* fx-idlework2: saver inhibition */
     kmutex_unlock(&lease_lock);
     /* Record every attempt up to the slow cadence, then one in ten. */
     bool record=!orphan || !e || attempts<=ORPHAN_ATTEMPTS || !(attempts%10);
@@ -597,8 +641,11 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
         active=true;
         if (lease_perf_begin) lease_perf_begin(holder,desktop_pid,token,fb_generation);
         a->token=token; a->generation=fb_generation; a->scale=scale; a->surface=leased;
+        /* fx-gamecursor2: the software pointer's state for this lease. */
+        if (fbdev_lease_cursor_begin) fbdev_lease_cursor_begin(fb_generation,lease_indexed(&leased,f));
     }
     transfer=false;
+    if (session_event_recheck) session_event_recheck();   /* fx-idlework2: saver inhibition */
     kmutex_unlock(&lease_lock);
     klog("[display] present_lease=grant pid=%u token=%u generation=%u scale=%u result=%d stage=%s mode=%u desktop_mode=%u format=%u",
         a->pid,fresh,fb_generation,chosen,e,e ? stage : "published",a->mode,saved_mode,leased.format);
@@ -642,6 +689,7 @@ int display_present_selftest(uint16_t mode, uint32_t hold_ms, struct display_lea
     if (suspended && !out->restore && !out->resume && fbdev_get()->present) display_present_returned();
     kmutex_lock(&lease_lock);
     transfer=false;
+    if (session_event_recheck) session_event_recheck();   /* fx-idlework2: saver inhibition */
     kmutex_unlock(&lease_lock);
     klog("[display] present_selftest mode=%u suspend=%d set=%d prepare=%d restore=%d resume=%d set_ms=%u restore_ms=%u",
         mode,out->suspend,out->set,out->prepare,out->restore,out->resume,out->set_ms,out->restore_ms);
@@ -920,7 +968,12 @@ int display_present_render3d(void *service, uint32_t pid,
             bool identity=true;
             for (unsigned i=0;i<256 && identity;i++)
                 if (gamma.red[i]!=i*257u || gamma.green[i]!=i*257u || gamma.blue[i]!=i*257u) identity=false;
+            /* fx-gamecursor2: the engine writes the scanout; the software
+             * pointer leaves it first and returns after. */
+            bool excluded=identity && valid(proc_find(pid),&a) && fbdev_lease_cursor_exclude;
+            if (excluded) fbdev_lease_cursor_exclude(a.generation);
             e=!valid(proc_find(pid),&a) ? -EACCES : !identity ? -EOPNOTSUPP : render3d_scanout(service,pid,r,&f);
+            if (excluded && fbdev_lease_cursor_include) fbdev_lease_cursor_include(a.generation);
             /* A non-identity device gamma ramp (Quake III's overbright bits
              * on SetDeviceGammaRamp) has no hardware LUT service here: the
              * frame is read back and the CPU copy applies the ramp. */
@@ -986,7 +1039,11 @@ int display_present_drm_control(void *opaque,uint32_t pid,struct ciuki_w32_rende
     if(!e) frame_running=true;
     kmutex_unlock(&lease_lock);
     if(e) return e;
+    /* fx-gamecursor2: a Mesa swap writes the scanout with the engine. */
+    bool excluded=(r->kind==CIUKI_DRM_PRESENT || r->kind==CIUKI_DRM_PRESENT_PLANE) && fbdev_lease_cursor_exclude;
+    if (excluded) fbdev_lease_cursor_exclude(lease.generation);
     e=dispatch(opaque,pid,r,data,bytes,&fb);
+    if (excluded && fbdev_lease_cursor_include) fbdev_lease_cursor_include(lease.generation);
     kmutex_lock(&lease_lock);
     if(!e && !valid(proc_find(pid),&lease)) e=-EACCES;
     bool first=false;
@@ -1167,6 +1224,10 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
             if (a->action==W32_DISPLAY_GAMMA) memcpy(&gamma,P2V(op.page),sizeof(gamma));
             else { cvp_palette_update(palette,a->first,a->count,P2V(op.page)); first=a->first; count=a->count; }
             indexed=lease_indexed(&layout,fbdev_get());
+            /* fx-gamecursor2: the software pointer's colours are entries of
+             * this palette on an indexed lease. */
+            if (indexed && a->action==W32_DISPLAY_PALETTE && fbdev_lease_cursor_palette)
+                fbdev_lease_cursor_palette(fb_generation,palette);
             /* fx-ddraw8: an indexed scanout shows a palette change through
              * the DAC; its pixels (the indices) do not change. */
             if (!indexed) whole_frame=true; /* every visible pixel may change */

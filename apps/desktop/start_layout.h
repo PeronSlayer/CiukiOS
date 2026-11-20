@@ -71,6 +71,37 @@ static inline int sh_layout_migrate(const char *programs,const struct desk_progr
     }
     return error;
 }
+/* fx-areafix1: the G20 seed named the shortcuts of Sound Recorder and Network
+ * Neighborhood and Sharing after the program ("recorder", "netshare"): they had
+ * no programs[] row, so desk_program_menu_label returned the name. The
+ * fx-iconaudit move looks for the labels of today and left both in Developer,
+ * where the trial Start menu showed "netshare" on the Network Neighborhood
+ * picture (shell.menu census). Once per profile: such a shortcut that still
+ * points at its program moves to its Windows 98 folder under its label, or is
+ * removed when the program has no Start shortcut (netshare: desktop icon only). */
+static inline int sh_layout_migrate_names(const char *programs,const struct desk_program *list,unsigned count)
+{
+    static const char *const renamed[]={"recorder","netshare"};
+    char from[CFG_PATH_MAX],to[CFG_PATH_MAX],folder[CFG_PATH_MAX];struct stat st;
+    struct desk_launch_record *r=calloc(1,sizeof(*r));
+    if (!r) return -ENOMEM;
+    int error=0;
+    for (unsigned k=0;k<count && !error;k++) {
+        int listed=0;
+        for (unsigned n=0;n<sizeof(renamed)/sizeof(*renamed);n++) listed|=!strcmp(list[k].name,renamed[n]);
+        if (!listed || sh_layout_path(from,programs,"Developer",list[k].name) || stat(from,&st)) continue; /* l10n-ignore: folder path */
+        memset(r,0,sizeof(*r));
+        if (sh_shortcut_read(from,r) || strcmp(r->target,list[k].path)) continue;   /* a user's own shortcut stays */
+        const char *group=desk_program_start_group(list[k].name);
+        if (!group) { if (unlink(from)) error=-errno; continue; }
+        if (sh_layout_path(to,programs,group,desk_program_menu_label(list[k].name))) continue;
+        if (!stat(to,&st)) { if (unlink(from)) error=-errno; continue; }   /* the Windows 98 shortcut exists: drop the old one */
+        if (sh_join(folder,sizeof(folder),programs,group) || (error=sh_mkdirs(folder))) break;
+        if (rename(from,to)) error=-errno;
+    }
+    free(r);
+    return error;
+}
 /* fx-iconaudit: the first seed of the All Users Programs folder in the Windows 98
  * layout (programs[] group; Windows 98 Resource Kit: Programs > Accessories >
  * Communications, Entertainment, System Tools), for the installed programs. */

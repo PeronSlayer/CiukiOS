@@ -214,6 +214,12 @@ void gdi_font_exit(void);
 int gdi_font_validate(const void *, DWORD);
 /* f5-10C2 PE-to-native font bridge (bridge.c): the guest's default backend. */
 extern const struct w32_gdi_face_backend gdi_bridge_backend;
+/* fx-w32first2: glyphs per bridge request (bridge.c) and the selection
+ * layer's prefetch of a string's missing glyphs (font.c, from text.c). */
+#define GDI_BRIDGE_BATCH 4u
+unsigned gdi_bridge_raster_batch(void *, const unsigned *, unsigned, unsigned,
+                                 struct w32_gdi_glyph *);
+void gdi_font_prefetch(const struct font *, const DWORD *, unsigned, int);
 /* f5-20B. */
 #if defined(_WIN32) && !defined(W32_HOST_MODEL)
 __declspec(dllimport) void W32API SetLastError(DWORD);

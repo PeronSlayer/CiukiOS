@@ -222,6 +222,8 @@ extern uint64_t desk_serialkeys_wake(const struct desktop *, uint64_t) __attribu
 extern uint64_t desk_clip_wake(const struct desktop *, uint64_t) __attribute__((weak));
 extern void desk_access_settings_changed(struct desktop *) __attribute__((weak));
 static unsigned pause_reason;
+static uint64_t links_watch_due;   /* fx-idlework2: coalesced scan after a shortcut folder change */
+#define LINKS_WATCH_MAX 8u          /* fx-idlework2: shortcut roots with a directory watch */
 static uint64_t input_settings_retry_ns;
 static void loop_deadline_for(uint64_t now,uint64_t deadline,uint64_t *wait,unsigned reason)
 {
@@ -247,6 +249,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
      * refuses frames (hidden console, full-screen session); its frames
      * would only wake the loop for another refused retry. */
     if (!d->v3_lease_state && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
+    /* fx-gamecursor2: the next frame of an animated pointer over a lease. */
+    if (d->v3_lease_state==1 && d->lease_pointer.next_ns) loop_deadline(now,d->lease_pointer.next_ns,&wait);
     /* fx-deskmotion: one outline position per refresh while it runs, on the
      * animation's own clock (desk_animation_tick). */
     if (!d->v3_lease_state && d->animation.active) {
@@ -269,10 +273,11 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     loop_deadline(now,timer,&wait);
     extern uint64_t desk_w32_storage_deadline(void) __attribute__((weak));
     if (desk_w32_storage_deadline) loop_deadline(now,desk_w32_storage_deadline(),&wait);
-    if (d->shell && !d->sh.gate && !d->power.state) {
-        loop_deadline(now,d->saver_poll ? d->saver_poll : now+1000000000ull,&wait);
-        if (d->saver_active && !d->monitor_off && d->saver_frame!=UINT64_MAX) loop_deadline(now,d->saver_frame,&wait);
-    }
+    /* fx-idlework2: the saver (idle deadlines, its frames, a due policy
+     * query), the backlight's fallback cadence and the open power reader
+     * (shell.c desk_idle_wake); with /dev/session nothing here is periodic. */
+    if (d->shell && !d->power.state) loop_deadline(now,desk_idle_wake(d,now,desk_display_refused(d)),&wait);
+    if (links_watch_due) loop_deadline(now,links_watch_due,&wait);   /* fx-idlework2: a watched shortcut folder changed */
     reason=PAUSE_PING;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
@@ -283,7 +288,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
          * desktop ran 190-320 turns/s (top=ping) and took 52 % of the CPU
          * for the six minutes the installer kept its hidden folder windows. */
         if (!desk_ping_tracked(d,c)) continue;
-        if (!c->ping_pending && c->tx_count<DESK_TX_MAX) loop_deadline(now,c->next_ping_ns,&wait);
+        if (!c->ping_pending && c->ping_owed && c->tx_count<DESK_TX_MAX) loop_deadline(now,c->next_ping_ns,&wait);   /* fx-idlework */
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (desk_modal_alert_deadline(d)!=UINT64_MAX) { reason=PAUSE_TIMER; loop_deadline(now,desk_modal_alert_deadline(d),&wait); }
@@ -317,10 +322,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         if (!d->v3_lease_state && !d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
             !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.power_open)
             loop_deadline(now,d->sh.hover_since+600000000ull,&wait);
-        /* fx-powerdisp: the brightness OSD's end and the 200 ms backlight poll. */
+        /* fx-powerdisp: the brightness OSD's end (its 200 ms read is in desk_idle_wake; fx-lockspin: not while the display refuses frames). */
         if (d->sh.osd_until_ns) loop_deadline(now,d->sh.osd_until_ns,&wait);
-        /* fx-lockspin: no OSD can show while the display refuses frames; the poll keeps the 1 s power cadence. */
-        if (!d->v3_lease_state && !desk_display_refused(d) && pp_backlight_usable(&d->sh.backlight)) loop_deadline(now,d->sh.backlight_poll_ns,&wait);
     } else if (d->shell && !d->sh.gate) {
         /* Shutdown suspends ordinary shell ticks and child close timeouts.
          * Stale shell deadlines must not turn its static Busy panel into a
@@ -336,7 +339,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
 #undef loop_deadline
 /* f2-95: service turns per 2 s and what shortened them. An idle desktop
  * turns 100 times a second; a deadline left in the past turns it every
- * 1 ms. Reported when above 150 turns/s, otherwise once a minute. */
+ * 1 ms. Reported when above 150 turns/s, otherwise once a minute while the
+ * loop is busy (fx-idlework: silent when idle). */
 static struct { unsigned turns, short_turns, reasons[PAUSE_REASONS]; uint64_t quiet_ns; } loop_turns;
 static void loop_turn(uint64_t wait)
 {
@@ -349,7 +353,10 @@ static int loop_record_line(char *line,size_t size,uint64_t now,uint64_t window_
     for (unsigned i=1;i<PAUSE_REASONS;i++) if (loop_turns.reasons[i]>loop_turns.reasons[top]) top=i;
     uint64_t per_second=window_ns ? (uint64_t)loop_turns.turns*1000000000ull/window_ns : 0;
     int n=0;
-    if (per_second>150 || now-loop_turns.quiet_ns>=60000000000ull) {
+    /* fx-idlework: the once-a-minute record only when the loop was busy
+     * (10 turns/s or a short wait); an idle loop's record was a protected
+     * boot-log line, so its own disk write every minute. */
+    if (per_second>150 || (now-loop_turns.quiet_ns>=60000000000ull && (per_second>=10 || loop_turns.short_turns))) {
         if (per_second<=150) loop_turns.quiet_ns=now;
         n=snprintf(line,size,"[desktop] loop turns=%u short=%u top=%s:%u window_ms=%llu\n",loop_turns.turns,
                    loop_turns.short_turns,pause_names[top],loop_turns.reasons[top],(unsigned long long)(window_ns/1000000ull));
@@ -1186,8 +1193,45 @@ static pthread_mutex_t watchdog_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t watchdog_changed=PTHREAD_COND_INITIALIZER;
 static const char *const desktop_stages[]={"idle","input","ipc","display",
     "theme","launch","shell","render","report"};
+/* fx-w32first2: where the desktop thread's busy time goes. The T23 trial
+ * (boot b768d41c) showed the input/compositor thread at 220-405 permille
+ * of the CPU during program launches and 120-160 permille while two idle
+ * Win32 dialogs were open (20 without them), with only two frames per 2 s:
+ * the work is in the loop's services, not in composition, and no record
+ * said which. Each desktop_wait/desktop_stage mark on the desktop thread
+ * charges the time-stamp counter cycles since the previous mark to that
+ * mark's name (no system call; the 2 s sample converts them to ms). The
+ * sleep (STALL_IDLE until the next turn) is not charged. */
+#define TURN_MARKS 48u
+static struct { const char *name; uint64_t cycles; uint32_t count; } turn_marks[TURN_MARKS];
+static _Thread_local int turn_thread;   /* the desktop's main loop thread */
+static const char *turn_mark_name;
+static uint64_t turn_mark_at;
+static uint32_t turn_count;
+static uint64_t turn_tsc(void)
+{
+#if defined(__i386__) || defined(__x86_64__)
+    return __builtin_ia32_rdtsc();
+#else
+    return 0;
+#endif
+}
+static void turn_mark(const char *name)
+{
+    if (!turn_thread) return;
+    uint64_t now=turn_tsc();
+    if (turn_mark_name) {
+        unsigned i=0;
+        while (i<TURN_MARKS && turn_marks[i].name && turn_marks[i].name!=turn_mark_name) i++;
+        if (i<TURN_MARKS) {
+            turn_marks[i].name=turn_mark_name;
+            turn_marks[i].cycles+=now-turn_mark_at; turn_marks[i].count++;
+        }
+    }
+    turn_mark_name=name; turn_mark_at=now;
+}
 static void desktop_wait(const char *name)
-{ __atomic_store_n(&desktop_watchdog.wait,name,__ATOMIC_RELEASE); }
+{ __atomic_store_n(&desktop_watchdog.wait,name,__ATOMIC_RELEASE); turn_mark(name); }
 static int desktop_receive(int fd,struct ciuki_message *m,uint32_t flags)
 {
     desktop_wait("ipc-recv");
@@ -1198,6 +1242,7 @@ static int desktop_receive(int fd,struct ciuki_message *m,uint32_t flags)
 static void desktop_stage(unsigned stage)
 {
     desktop_wait(stage<sizeof(desktop_stages)/sizeof(*desktop_stages) ? desktop_stages[stage] : "unknown");
+    if (stage==STALL_IDLE) turn_mark_name=NULL;   /* the sleep is not busy time */
     unsigned previous=__atomic_exchange_n(&desktop_watchdog.stage,stage,__ATOMIC_ACQ_REL);
     if (previous==STALL_IDLE && stage!=STALL_IDLE && desktop_watchdog.live) {
         /* The observer also has a timed wait. A missed signal may delay a
@@ -1232,6 +1277,7 @@ static void desktop_watchdog_loop(uint64_t now_ns,int standby)
  * "stalls" with no input or work pending and the CPU 77 % idle. */
 static void desktop_turn_begin(uint64_t now_ns)
 {
+    turn_thread=1; turn_count++;
     __atomic_store_n(&desktop_watchdog.loop_ms,(uint32_t)(now_ns/1000000ull),__ATOMIC_RELEASE);
     desktop_stage(STALL_SHELL);
 }
@@ -1667,6 +1713,38 @@ static void accel_record(struct desktop *d, uint64_t now)
     char line[384]; int n=accel_record_line(d,line,sizeof(line),now,&quiet_ns);
     if (n) (void)write(STDERR_FILENO,line,(size_t)n);
 }
+/* fx-w32first2: one "[desktop] turn-cost" record per 2 s sample in which
+ * the desktop thread was busy for more than 150 ms (7.5 %), with its turns
+ * and the four marks that took most of that time; the counters restart
+ * with every sample. */
+static int desk_turn_cost_line(char *line,size_t size,uint64_t now)
+{
+    static uint64_t last_now,last_tsc;
+    uint64_t tsc=turn_tsc(), window=now>last_now ? now-last_now : 0, cycles=tsc-last_tsc;
+    int first=!last_now;
+    last_now=now; last_tsc=tsc;
+    uint64_t busy=0;
+    for (unsigned i=0;i<TURN_MARKS && turn_marks[i].name;i++) busy+=turn_marks[i].cycles;
+    int n=0;
+    /* cycles per ms over the same window: no calibration constant needed. */
+    uint64_t per_ms=window>=1000000ull && cycles ? cycles/(window/1000000ull) : 0;
+    if (!first && per_ms && busy/per_ms>150) {
+        unsigned top[4]={TURN_MARKS,TURN_MARKS,TURN_MARKS,TURN_MARKS};
+        for (unsigned k=0;k<4;k++)
+            for (unsigned i=0;i<TURN_MARKS && turn_marks[i].name;i++) {
+                int used=0; for (unsigned j=0;j<k;j++) used|=top[j]==i;
+                if (!used && (top[k]==TURN_MARKS || turn_marks[i].cycles>turn_marks[top[k]].cycles)) top[k]=i;
+            }
+        n=snprintf(line,size,"[desktop] turn-cost window_ms=%llu turns=%u busy_ms=%llu",
+                   (unsigned long long)(window/1000000ull),turn_count,(unsigned long long)(busy/per_ms));
+        for (unsigned k=0;k<4 && n>0 && (size_t)n<size;k++) if (top[k]<TURN_MARKS)
+            n+=snprintf(line+n,size-(size_t)n," %s=%llums/%u",turn_marks[top[k]].name,
+                        (unsigned long long)(turn_marks[top[k]].cycles/per_ms),turn_marks[top[k]].count);
+        if (n>0 && (size_t)n+1<size) { line[n++]='\n'; line[n]=0; } else n=0;
+    }
+    memset(turn_marks,0,sizeof(turn_marks)); turn_count=0;
+    return n;
+}
 static void performance_sample(struct desktop *d, uint64_t now)
 {
     static uint64_t next_publication;
@@ -1678,6 +1756,7 @@ static void performance_sample(struct desktop *d, uint64_t now)
     if (publish) { next_publication=now+60000000000ull; accel_record(d,now); }
     /* Reset the loop counters every sample even when its record is quiet. */
     { char line[160]; int n=loop_record_line(line,sizeof(line),now,d->sample_ns); if (n && publish) (void)write(STDERR_FILENO,line,(size_t)n); }
+    { char line[320]; int n=desk_turn_cost_line(line,sizeof(line),now); if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     /* fx-q3perf4: every sample with a lease held, not once a minute. */
     { char line[240]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {
@@ -1961,11 +2040,16 @@ static void observer_repair_poll(struct desktop *d)
 }
 static int observer_repair_busy(void)
 { return observer_repairs[0].job.started || observer_repairs[1].job.started; }
+static int session_fd=-1;   /* fx-idlework2: /dev/session */
 static void observers_prepare(struct desktop *d)
 {
     if (!media_worker.started) observer_open(&d->media_fd,"/dev/media");
     observer_open(&d->network_fd,"/dev/net");
     if (d->mixer_fd<0) observer_open(&d->mixer_observer_fd,"/dev/mixer");
+    /* fx-idlework2: -1 until the first poll() answer says whether the
+     * kernel reports changes (POLLIN) or refuses (POLLNVAL: older kernel). */
+    if (observer_open(&session_fd,"/dev/session")>=0 && !d->session_events) d->session_events=-1;
+    if (d->network_fd>=0 && !d->net_events) d->net_events=-1;
 }
 static void observers_close(struct desktop *d)
 {
@@ -2002,6 +2086,53 @@ static void network_read(struct desktop *d)
         }
     }
     desk_shell_network_update(d, &state);
+}
+/* ---- fx-idlework2: the session's change readiness. /dev/session replaces
+ * the 1 s screen-saver and power reads and the 200 ms backlight read of an
+ * idle session; /dev/net the tray's 2 s network read. Both are read on the
+ * input thread at once (one devctl each: cached kernel state, no I/O), so
+ * a reported change is never left readable for the next poll(). */
+static void session_unavailable(struct desktop *d)
+{
+    if (d->session_events) fprintf(stderr,"[desktop] session events=unavailable fallback=polled\n");
+    d->session_events=0;   /* the former cadence resumes at once */
+    d->saver_poll=0; d->sh.power_poll_ns=0; d->sh.backlight_poll_ns=0;
+}
+static int session_watch_fd(const struct desktop *d)
+{
+    /* Also under the logon gate: the Fn-key OSD and the power records are
+     * read there too (the saver's query is not: desk_saver_deadline). */
+    if (!d->shell || d->power.state || !d->session_events) return -1;
+    return session_fd;
+}
+static void session_read(struct desktop *d)
+{
+    struct ciuki_session_events e={.version=CIUKI_SESSION_VERSION,.size=sizeof(e)};
+    if (session_fd<0 || ciuki_devctl(session_fd,SESSION_GET_EVENTS,&e,sizeof(e))) { session_unavailable(d); return; }
+    int first=d->session_events<0;
+    (void)desk_session_apply(d,&e);   /* the reads run on the turn poll() just ended */
+    if (first) fprintf(stderr,"[desktop] session events=active screen=%u power=%u backlight=%u\n",e.screen,e.power,e.backlight);
+}
+static int net_watch_fd(const struct desktop *d)
+{
+    if (!d->shell || d->power.state || !d->net_events || power_cleanup_busy() || observer_repair_busy()) return -1;
+    return d->network_fd;
+}
+static void readiness_result(struct desktop *d,int session_revents,int net_revents)
+{
+    if (session_revents>=0) {
+        if (session_revents&(POLLNVAL|POLLERR|POLLHUP)) session_unavailable(d);
+        else if (session_revents&POLLIN) session_read(d);
+    }
+    if (net_revents>=0) {
+        if (net_revents&(POLLNVAL|POLLERR|POLLHUP)) {
+            if (d->net_events) fprintf(stderr,"[desktop] network events=unavailable fallback=polled\n");
+            d->net_events=0;
+        } else {
+            if (d->net_events<0) { d->net_events=1; fprintf(stderr,"[desktop] network events=active\n"); }
+            if (net_revents&POLLIN) network_read(d);
+        }
+    }
 }
 static int autoplay_preference(struct desktop *d,const char *id,const char *label,int action)
 {
@@ -2358,10 +2489,11 @@ static void watch_result(struct desktop *d,int mixer_revents,int media_revents)
         else { if (mixer_events<0) mixer_events=1; if (mixer_revents&POLLIN) d->sh.want_reload|=4; }
     }
     if (media_revents>=0) {
-        if (media_revents&(POLLNVAL|POLLERR|POLLHUP)) media_events=0;
+        if (media_revents&(POLLNVAL|POLLERR|POLLHUP)) d->media_events_on=media_events=0;
         else {
             if (media_events<0) media_events=1;
             if (media_revents&POLLIN) { media_worker.rescan=1; d->sh.want_reload|=32; }
+            d->media_events_on=media_events;
         }
     }
 }
@@ -2484,13 +2616,24 @@ static int accel_notice(struct desktop *d)
     (void)d; return 1;
 #endif
 }
+static uint32_t storage_watched;   /* drives with a scan in progress (fx-idlework: keeps the 1 s wake) */
+static int storage_scan_watched(void) { return storage_watched!=0; }
+/* fx-idlework: nanoseconds to the next wall-clock second or minute edge (1 ms
+ * past it, so the turn that wakes reads the new value). */
+static uint64_t desktop_clock_edge_ns(int seconds)
+{
+    struct timespec rtc;
+    if (clock_gettime(CLOCK_REALTIME,&rtc) || rtc.tv_sec<0) return 1000000000ull;
+    uint64_t into=seconds ? (uint64_t)rtc.tv_nsec : (uint64_t)(rtc.tv_sec%60)*1000000000ull+(uint64_t)rtc.tv_nsec;
+    return (seconds ? 1000000000ull : 60000000000ull)-into+1000000ull;
+}
 static void storage_poll(struct desktop *d, uint64_t now)
 {
 #ifdef __i386__
     static uint64_t next;
     static char reported[26][80];
     static unsigned scan_seen[26], percent_seen[26];
-    static uint32_t watched;
+    uint32_t watched=storage_watched;
     static int discovered;
     static struct ciuki_devices_info info;
     if (d->sh.gate || now<next) return;
@@ -2537,6 +2680,7 @@ static void storage_poll(struct desktop *d, uint64_t now)
         desk_shell_notify_system(d,SH_NOTIFY_SCANDISK,NC_NORMAL,_("ScanDisk"),text,key,label);
         if (scan.state==CIUKI_SCAN_READY || (scan.state==CIUKI_SCAN_SKIPPED && scan.percent>=100)) watched&=~(1u<<drive);
     }
+    storage_watched=watched;
     for (unsigned i=0;i<info.count && i<CIUKI_DEVICES_MAX;i++) {
         const struct ciuki_device_record *v=&info.devices[i];
         if (v->id<0x41002 || v->id>=0x4101a || strcmp(v->driver,"fat")) continue;
@@ -2752,6 +2896,7 @@ __attribute__((weak)) int desk_w32_start(struct desktop *d) { (void)d; return -E
 __attribute__((weak)) void desk_w32_poll(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_w32_console_fd(void) { return -1; }
 __attribute__((weak)) int desk_w32_listen_fd(void) { return -1; } /* fx-acceptwake */
+__attribute__((weak)) void desk_w32_listen_ready(void) {} /* fx-w32first2 */
 __attribute__((weak)) void desk_w32_child_exited(struct desktop *d,uint32_t pid,int status)
 { (void)d; (void)pid; (void)status; }
 __attribute__((weak)) int desk_w32_shutdown(void) { return 1; }
@@ -3193,8 +3338,15 @@ static void shell_service(struct desktop *d)
     /* fx-powerdisp: the cached call-73 BRIGHTNESS record, every 200 ms while
      * a backlight method exists (Fn-key OSD), else with the 1 s power poll;
      * a level the policy or the slider asked for is set at once. */
+    /* fx-idlework2: with /dev/session the reads follow its events and a
+     * 60 s revalidation that rides on the minute clock turn
+     * (desk_status_interval); an open reader shortens it at once. */
+    uint64_t backlight_every=desk_status_interval(d,DESK_STATUS_BACKLIGHT,desk_display_refused(d));
+    uint64_t power_every=desk_status_interval(d,DESK_STATUS_POWER,desk_display_refused(d));
+    if (sh->backlight_poll_ns > d->now_ns+backlight_every) sh->backlight_poll_ns=d->now_ns+backlight_every;
+    if (sh->power_poll_ns > d->now_ns+power_every) sh->power_poll_ns=d->now_ns+power_every;
     if (d->now_ns >= sh->backlight_poll_ns) {
-        sh->backlight_poll_ns = d->now_ns + (pp_backlight_usable(&sh->backlight) && !d->v3_lease_state && !desk_display_refused(d) ? 200000000ull : 1000000000ull);
+        sh->backlight_poll_ns = d->now_ns + backlight_every;
         struct ciuki_backlight backlight;
         desktop_wait("backlight");
         if (!ciuki_backlight_get(&backlight)) desk_shell_backlight_update(d,&backlight);
@@ -3209,7 +3361,7 @@ static void shell_service(struct desktop *d)
         else sh->brightness_pick = 0;
     }
     if (d->now_ns >= sh->power_poll_ns) {
-        sh->power_poll_ns = d->now_ns + 1000000000ull;
+        sh->power_poll_ns = d->now_ns + power_every;
         struct ciuki_power_status status;
         desktop_wait("power-status");
         if (!ciuki_power_status(&status)) { desktop_wait("power-update"); (void)desk_shell_power_update(d,&status); }
@@ -3571,6 +3723,15 @@ static void links_directory(struct links_scan *s, const char *path, unsigned des
     }
     closedir(dir);
 }
+/* The synthetic legacy shell entries' records (links_list, the watch set). */
+static int links_builtin_path(const char *programs, char *out, size_t cap)
+{
+    const char *suffix=profile_path_tail(programs) ? strstr(programs,"/Start Menu/Programs") : NULL;
+    /* l10n-ignore: profile folder paths, never shown */
+    int n=suffix ? snprintf(out,cap,"%.*s/Settings/Shell Links",(int)(suffix-programs),programs) :
+        snprintf(out,cap,"/system/Settings/Shell Links");
+    return n>0 && (size_t)n<cap;
+}
 static int links_list(struct links_scan *s)
 {
     s->count=0;
@@ -3590,11 +3751,8 @@ static int links_list(struct links_scan *s)
      * Programs or desktop item for each record. */
     /* img53L: a profile of either layout (profile_path_tail); a native
      * session's records were looked for in the machine folder only. */
-    char builtin[260]; const char *suffix=profile_path_tail(s->programs) ? strstr(s->programs,"/Start Menu/Programs") : NULL;
-    /* l10n-ignore: profile folder paths, never shown */
-    int n=suffix ? snprintf(builtin,sizeof(builtin),"%.*s/Settings/Shell Links",(int)(suffix-s->programs),s->programs) :
-        snprintf(builtin,sizeof(builtin),"/system/Settings/Shell Links");
-    if (n>0 && (size_t)n<sizeof(builtin)) { s->budget=128; links_directory(s,builtin,2,s->cap,1); }
+    char builtin[260];
+    if (links_builtin_path(s->programs,builtin,sizeof(builtin))) { s->budget=128; links_directory(s,builtin,2,s->cap,1); }
     /* Stable labels independent of FAT enumeration order. */
     struct desk_link_entry *temp=s->count>1 ? malloc(sizeof(*temp)) : NULL;
     if (s->count>1 && !temp) return (int)s->count;
@@ -3987,7 +4145,16 @@ static void *links_thread(void *arg)
             if(!result && link_cancelled(w))result=-ECANCELED;
             if (!result) result=ciuki_win32_shell_launch_origin(r,w->completed_origin);
             free(r);
-            pthread_mutex_lock(&w->mutex); w->repair_result=resolution.result; w->result=result; w->completed=1; w->launch_busy=0; w->scan_requested=1; pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
+            /* fx-w32first: a launch rescans the shortcuts only when it rewrote one
+             * (a repaired target). The full walk otherwise ran during every
+             * program's start (T23 b768d41c: the links worker desktop#50 at
+             * 304 per mille, 291 of it in the kernel, and "[sched] inherit
+             * from=telephon.exe to=desktop#50 reason=drive" while the Win32
+             * loader bound its DLLs). New shortcuts of an installer are found
+             * when its last window closes and on the program-change notice. */
+            pthread_mutex_lock(&w->mutex); w->repair_result=resolution.result; w->result=result; w->completed=1; w->launch_busy=0;
+            if (resolution.result==FM_LINK_REPAIRED) w->scan_requested=1;
+            pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else links_scan_once(w,games);
     }
     return NULL;
@@ -4000,9 +4167,137 @@ static void links_request(struct links_worker *w, struct desktop *d, uint64_t no
     if (force && !w->scanning) {
         w->scan_requested=1; if (force&DESK_LINKS_GAMES) w->games_requested=1;
         d->v3_links_force=0; pthread_cond_signal(&w->changed);
-    } else if (!force && !w->scan_requested && !w->scanning && w->scanned_ns &&
+    } else if (!force && !d->links_watched && !w->scan_requested && !w->scanning && w->scanned_ns &&
                now-w->scanned_ns>=DESK_LINKS_RESCAN_NS) {
+        /* fx-idlework2: only while a shortcut root has no directory watch. */
         w->scan_requested=1; pthread_cond_signal(&w->changed);
+    }
+}
+/* ---- fx-idlework2: shortcut folder watches. Windows 98's shell learns of
+ * new, renamed and removed shortcuts from change notifications on its
+ * folders (FindFirstChangeNotification, SHChangeNotify), not by rescanning.
+ * Every root links_list walks gets a CIUKI_DIR_WATCH (subtree where the walk
+ * descends); a root that does not exist yet is watched through its nearest
+ * existing ancestor (names only) and the set is armed again when it fires.
+ * A change is re-armed at once and scanned after LINKS_WATCH_COALESCE_NS (an
+ * installer writes many files); the 60 s rescan remains only while a root
+ * could not be watched (links_request). Opening and arming do directory
+ * I/O, so they run in a job, never on the input thread; the job also
+ * closes the previous set, which the input thread stops polling first. */
+#define LINKS_WATCH_FILTER (CIUKI_DIR_NOTIFY_FILE_NAME|CIUKI_DIR_NOTIFY_DIR_NAME|CIUKI_DIR_NOTIFY_LAST_WRITE)
+#define LINKS_WATCH_NAMES (CIUKI_DIR_NOTIFY_FILE_NAME|CIUKI_DIR_NOTIFY_DIR_NAME)
+#define LINKS_WATCH_COALESCE_NS 1000000000ull
+struct links_watch_set {
+    int fd[LINKS_WATCH_MAX];
+    unsigned char ancestor[LINKS_WATCH_MAX];
+    unsigned count, roots, unwatched, wide, ancestors;
+};
+static struct links_watch_set links_watch;
+static struct links_watch_job {
+    struct cp_job job;
+    char programs[USERS_PATH];
+    struct links_watch_set old, fresh;
+} links_watch_job;
+static int links_watch_stale=1;
+static char links_watch_programs[USERS_PATH];
+static unsigned links_watch_scans;
+/* The roots links_list walks, in its order; subtree where it descends. */
+static unsigned links_watch_roots(const char *programs, char out[][260], unsigned char *subtree, unsigned cap)
+{
+    unsigned n=0;
+    const char *common=profile_common_folder(36);
+    if (programs[0] && (!common || strcmp(programs,common)) && n<cap) { snprintf(out[n],260,"%s",programs); subtree[n++]=1; }
+    for (unsigned r=0;r<sizeof(links_roots)/sizeof(*links_roots) && n<cap;r++) {
+        const char *root=r==0?common:r==1 && profile_native(profile_root_path())?profile_common_folder(34):links_roots[r];
+        if (!root) continue;
+        snprintf(out[n],260,"%s",root); subtree[n++]=links_depth[r]>1;
+    }
+    if (n<cap && links_builtin_path(programs,out[n],260)) subtree[n++]=0;
+    return n;
+}
+__attribute__((noinline)) static void links_watch_work(void *ctx)
+{
+    struct links_watch_job *j=ctx; desk_worker_role("links-watch");
+    for (unsigned k=0;k<j->old.count;k++) if (j->old.fd[k]>=0) close(j->old.fd[k]);
+    j->old=(struct links_watch_set){0};
+    static char roots[LINKS_WATCH_MAX][260], opened[LINKS_WATCH_MAX][260];
+    unsigned char subtree[LINKS_WATCH_MAX];
+    struct links_watch_set *set=&j->fresh; *set=(struct links_watch_set){0};
+    set->roots=links_watch_roots(j->programs,roots,subtree,LINKS_WATCH_MAX);
+    for (unsigned i=0;i<set->roots;i++) {
+        char *at=opened[set->count]; snprintf(at,260,"%s",roots[i]);
+        int ancestor=0, fd=open(at,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        while (fd<0 && errno==ENOENT && strcmp(at,"/")) {
+            char *slash=strrchr(at,'/');
+            if (!slash) break;
+            if (slash==at) slash[1]=0; else *slash=0;
+            ancestor=1; fd=open(at,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        }
+        if (fd<0) { set->unwatched++; continue; }
+        int duplicate=0;
+        for (unsigned k=0;k<set->count;k++) if (!strcmp(opened[k],at) && set->ancestor[k]==ancestor) duplicate=1;
+        if (duplicate) { close(fd); continue; }
+        struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
+            .filter=ancestor ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER,.subtree=ancestor ? 0u : subtree[i]};
+        if (ciuki_devctl(fd,CIUKI_DIR_WATCH,&w,sizeof(w))) { close(fd); set->unwatched++; continue; }
+        set->wide+=!!(w.flags&CIUKI_DIR_WATCH_WIDE); set->ancestors+=ancestor;
+        set->ancestor[set->count]=(unsigned char)ancestor; set->fd[set->count++]=fd;
+    }
+}
+static void links_watch_submit(struct desktop *d)
+{
+    struct links_watch_job *j=&links_watch_job;
+    if (j->job.started) return;
+    snprintf(j->programs,sizeof(j->programs),"%s",d->sh.profile.programs);
+    j->old=links_watch; links_watch=(struct links_watch_set){0};   /* no longer polled */
+    d->links_watched=0;
+    if (cp_job_start(&j->job,links_watch_work,j,d->wake,d->wake_ctx)) { links_watch=j->old; j->old=(struct links_watch_set){0}; return; }
+    links_watch_stale=0;
+    snprintf(links_watch_programs,sizeof(links_watch_programs),"%s",d->sh.profile.programs);
+}
+static void links_watch_turn(struct desktop *d)
+{
+    struct links_watch_job *j=&links_watch_job;
+    if (cp_job_ready(&j->job)) {
+        cp_job_finish(&j->job);
+        links_watch=j->fresh; j->fresh=(struct links_watch_set){0};
+        d->links_watched=links_watch.count && !links_watch.unwatched;
+        fprintf(stderr,"[desktop] links watch roots=%u watched=%u unwatched=%u wide=%u ancestors=%u\n",
+                links_watch.roots,links_watch.count,links_watch.unwatched,links_watch.wide,links_watch.ancestors);
+        /* A change between the last scan and the arming is not lost. */
+        d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0;
+    }
+    if (!j->job.started && d->shell && !d->power.state && !d->sh.gate && links_worker &&
+        (links_watch_stale || strcmp(links_watch_programs,d->sh.profile.programs))) links_watch_submit(d);
+    if (links_watch_due && d->now_ns>=links_watch_due) {
+        links_watch_due=0; d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0;
+    }
+    /* A finished scan is shown on the turn its worker woke, not at the
+     * next 2 s refresh turn (which an idle session may not have). */
+    struct links_worker *w=links_worker;
+    if (w) {
+        unsigned scans=__atomic_load_n(&w->scans,__ATOMIC_ACQUIRE);
+        if (scans!=links_watch_scans) { links_watch_scans=scans; d->v3_links_next=0; }
+    }
+}
+static unsigned links_watch_poll_set(const struct desktop *d, struct pollfd *out, unsigned cap)
+{
+    if (!d->shell || d->power.state || d->sh.gate || links_watch_job.job.started) return 0;
+    unsigned n=0;
+    for (unsigned k=0;k<links_watch.count && n<cap;k++) out[n++]=(struct pollfd){links_watch.fd[k],POLLIN,0};
+    return n;
+}
+static void links_watch_result(struct desktop *d, const struct pollfd *p, unsigned n)
+{
+    for (unsigned k=0;k<n && k<links_watch.count;k++) {
+        if (p[k].revents&(POLLNVAL|POLLERR|POLLHUP)) { links_watch_stale=1; d->links_watched=0; continue; }
+        if (!(p[k].revents&POLLIN)) continue;
+        /* FindNextChangeNotification before the scan: a change during it signals again. */
+        struct ciuki_dir_watch w={.version=CIUKI_DIR_WATCH_VERSION,.size=sizeof(w),
+            .filter=links_watch.ancestor[k] ? LINKS_WATCH_NAMES : LINKS_WATCH_FILTER};
+        if (ciuki_devctl(links_watch.fd[k],CIUKI_DIR_WATCH,&w,sizeof(w))) { links_watch_stale=1; d->links_watched=0; }
+        if (links_watch.ancestor[k]) links_watch_stale=1;   /* the missing root may exist now */
+        if (!links_watch_due) links_watch_due=d->now_ns+LINKS_WATCH_COALESCE_NS;
     }
 }
 static int links_snapshot(struct desktop *d, struct desk_link_entry *out, unsigned cap)
@@ -4649,6 +4944,7 @@ int main(int argc, char **argv)
             }
             if (!d->power.state) {
                 desktop_wait("shell-tick"); desk_shell_tick(d);
+                links_watch_turn(d);   /* fx-idlework2 */
                 if (!d->v3_lease_state) desk_links_refresh(d);
                 links_service(d);
                 if (desk_access_tick) desk_access_tick(d);
@@ -4985,6 +5281,9 @@ int main(int argc, char **argv)
         }
         desk_pointer_tick(d);
         desk_lease_route_tick(d);   /* fx-dinputdirect: arm/disarm the kernel's mouse route */
+        /* fx-gamecursor2: the lease pointer's animation, shape and tracker
+         * without waiting for a frame (a lease composes none). */
+        if (d->v3_lease_state==1) desk_lease_pointer_turn(d);
         uint64_t sleep_now=monotonic();
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
         uint64_t timer=d->shell && !gate && !d->power.state ? mixer_poll_next : UINT64_MAX;
@@ -5003,11 +5302,15 @@ int main(int argc, char **argv)
             d->startup.deadline-sleep_now<wait) wait=d->startup.deadline-sleep_now;
         loop_turn(wait);
         if (d->shell && !gate && !d->power.state) {
-            /* Shell clock/directory snapshots have a genuine one-second deadline. */
-            uint64_t second=1000000000ull-sleep_now%1000000000ull;
-            if (second<wait) wait=second;
+            /* fx-idlework: the tray clock changes once a minute (Windows 98's
+             * taskbar clock shows no seconds and sleeps to the next minute);
+             * one wake a second only while it shows seconds or a disk scan
+             * reports its progress. Before, every idle second woke the loop. */
+            uint64_t edge=desktop_clock_edge_ns(d->sh.cfg.clock_seconds || storage_scan_watched());
+            if (edge<wait) wait=edge;
         }
-        static struct pollfd fds[DESK_CLIENTS+8]; static int fd_slot[DESK_CLIENTS+8]; unsigned nfds=0;   /* +1: the SerialKeys port (fx-bc-acc1) */
+        /* +1: the SerialKeys port (fx-bc-acc1); fx-idlework2: +2 /dev/session and /dev/net, +LINKS_WATCH_MAX folder watches */
+        static struct pollfd fds[DESK_CLIENTS+10+LINKS_WATCH_MAX]; static int fd_slot[DESK_CLIENTS+10+LINKS_WATCH_MAX]; unsigned nfds=0;
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){d->input,POLLIN,0};
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){desktop_completion.fd[0],POLLIN,0};
         desk_clip_tick(d);
@@ -5026,11 +5329,20 @@ int main(int argc, char **argv)
         /* fx-acceptwake: a pending Win32 desktop link ends the wait; the next
          * turn's desk_w32_poll accepts it. */
         watch=gate ? -1 : desk_w32_listen_fd();
-        if (watch>=0) fds[nfds++]=(struct pollfd){watch,POLLIN,0};
+        int listen_at=-1;   /* fx-w32first2: accept only when it is readable */
+        if (watch>=0) { listen_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
         int spool_at=-1;   /* fx-notify: the print spooler's notifications */
         if (d->spool_channel_open) { spool_at=(int)nfds; fds[nfds++]=(struct pollfd){d->spool_channel,POLLIN,0}; }
         watch=gate || !desk_serialkeys_fd ? -1 : desk_serialkeys_fd(d);   /* fx-bc-acc1 SerialKeys */
         if (watch>=0) fds[nfds++]=(struct pollfd){watch,POLLIN,0};
+        /* fx-idlework2: session state, network state and shortcut folders. */
+        int session_at=-1, net_at=-1, links_at=-1;
+        watch=gate ? -1 : session_watch_fd(d);
+        if (watch>=0) { session_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
+        watch=gate ? -1 : net_watch_fd(d);
+        if (watch>=0) { net_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
+        unsigned links_n=gate ? 0 : links_watch_poll_set(d,fds+nfds,LINKS_WATCH_MAX);
+        if (links_n) { links_at=(int)nfds; nfds+=links_n; }
         int ready=poll(fds,nfds,du_wait_ms(sleep_now,wait==UINT64_MAX ? UINT64_MAX : sleep_now+wait));
         if (ready<0) {
             int saved=errno;
@@ -5052,6 +5364,9 @@ int main(int argc, char **argv)
             poll_resource_failures=0;
         }
         if (ready>=0) watch_result(d,mixer_at>=0 ? fds[mixer_at].revents : -1,media_at>=0 ? fds[media_at].revents : -1);
+        if (ready>=0) readiness_result(d,session_at>=0 ? fds[session_at].revents : -1,net_at>=0 ? fds[net_at].revents : -1);
+        if (ready>0 && links_at>=0) links_watch_result(d,fds+links_at,links_n);
+        if (ready>0 && listen_at>=0 && fds[listen_at].revents) desk_w32_listen_ready();
         if (ready>0 && spool_at>=0 && fds[spool_at].revents) {
             struct ciuki_message m;
             for (unsigned k=0;k<16;k++) {

@@ -646,6 +646,7 @@ static void test_ping_receive_budget(void)
     assert(!c->unresponsive);
     desk_receive_turn(&d,target,receive_backlog);
     assert(drain_at==17 && !c->ping_pending && !c->unresponsive);
+    c->ping_owed=1;   /* fx-idlework: something the client has not answered yet */
     desk_heartbeat(&d,7000000000ull); flush_all();
     assert(c->ping_pending && c->ping_sent_ns==7000000000ull);
     d.now_ns=11999999999ull; desk_receive_turn(&d,target,receive_backlog);
@@ -662,7 +663,7 @@ static void test_ping_receive_budget(void)
     assert(!c->unresponsive);
     /* Even an empty read after this next deadline cannot validate a later
      * budget-limited turn: a reply may arrive between the two turns. */
-    desk_heartbeat(&d,13000000000ull); flush_all();
+    c->ping_owed=1; desk_heartbeat(&d,13000000000ull); flush_all();
     d.now_ns=18000000000ull; desk_receive_turn(&d,target,receive_backlog);
     for (unsigned n=0;n<16;n++) request(&drain_backlog[n],DESK_PING,8);
     request(&drain_backlog[16],DESK_PONG,8);desk_put32(drain_backlog[16].data+4,c->serial);
@@ -686,7 +687,10 @@ static void test_lifecycle(void)
     assert(!d.clients[survivor].unresponsive);
     /* f2-88: one rule for every application. A first frame (or any reply) 2 s late is not "not responding". */
     d.clients[survivor].ping_pending=0; d.clients[survivor].next_ping_ns=0;
-    desk_heartbeat(&d,10000000000ull); assert(d.clients[survivor].ping_pending);
+    /* fx-idlework: an idle window is not pinged; input queued for it is what a PING checks. */
+    desk_heartbeat(&d,9000000000ull); assert(!d.clients[survivor].ping_pending);
+    d.clients[survivor].ping_owed=1;
+    desk_heartbeat(&d,10000000000ull); assert(d.clients[survivor].ping_pending && !d.clients[survivor].ping_owed);
     desk_flush(&d,survivor); /* fx-28: the timeout begins when this PING is delivered. */
     desk_heartbeat(&d,12100000000ull); assert(!d.clients[survivor].unresponsive);
     /* A desktop-owned wait (launch VFS lookup, present) past the 5 s deadline: the loop has not drained the

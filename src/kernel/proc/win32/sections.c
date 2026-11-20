@@ -27,29 +27,7 @@ static int section_authorize(struct file_description *d, bool write)
     return err;
 }
 
-struct section_data {
-    struct w32_object *object, *file;
-    uint32_t refs, kind, bytes, count, protect, image_base, writer, writable_views;
-    uint32_t *pages, *protection;
-    uint32_t committed;
-    uint8_t digest[32];
-    struct kmutex lock;
-    bool syncing;
-    /* fx-bc-nw4, network files: views mapped now, and per resident page the
-     * SHA-256 of the bytes last read from or written to the server (NULL
-     * until the first page; without it every resident page is written). */
-    uint32_t views;
-    uint8_t *clean;
-};
-struct w32_view {
-    struct w32_view *next;
-    struct process *process;
-    struct w32_object *object, *section;
-    uint32_t base, bytes, offset, access;
-    uint32_t *credits;
-    uint32_t active;
-    bool image, cow, writable, registered, busy, counted;
-};
+#include "image_section.h"
 static struct w32_view *view_at(struct uaddr *u, uint32_t va)
 {
     struct process *p = w32_process_for_memory(u);
@@ -115,6 +93,7 @@ static uint32_t section_page(struct section_data *s, unsigned index)
     }
     if (descriptor) descriptor->io_in_flight=0;
     s->pages[index] = page;
+    s->resident++;
     w32_accounts.pages++;
     if (s->file) {
         uint32_t n = s->bytes - index * PAGE_SIZE;
@@ -129,6 +108,7 @@ static void section_drop_pages(struct section_data *s)
         if (s->pages[i]) {
             mm_free(s->pages[i], MM_USER_SHARED);
             s->pages[i] = 0;
+            s->resident--;
             w32_accounts.pages--;
         }
     if (s->clean) memset(s->clean, 0, s->count * 32);
@@ -847,6 +827,68 @@ static int image_seed(
     }
     return 0;
 }
+struct w32_object *w32_image_section_find(const struct w32_image *im, const uint8_t digest[32])
+{
+    for (struct w32_object *it = w32_objects; it; it = it->next)
+        if (it->type == W32_OBJ_SECTION && it->u.section) {
+            struct section_data *s = it->u.section;
+            if (it->section_limit && s->kind == W32_SEC_IMAGE && !s->relocated && s->image_base == im->base
+                && s->bytes == im->bytes && !memcmp(s->digest, digest, 32)) {
+                w32_retain(it);
+                return it;
+            }
+        }
+    return 0;
+}
+/* A new unrelocated image section seeded from f: headers, each section's
+ * raw data, per-page protections. Published (section_limit) only when
+ * complete; the caller holds the one reference. */
+static int image_section_create(const struct ciuki_file *f, const struct w32_image *im, const uint8_t *digest,
+                                struct w32_object **out)
+{
+    struct w32_object *o = w32_object_new(W32_OBJ_SECTION);
+    if (!o)
+        return -ENOMEM;
+    int err = section_initialize(o, W32_SEC_IMAGE, im->bytes, W32_PAGE_EXECUTE_READWRITE);
+    if (err) {
+        w32_release(o);
+        return err;
+    }
+    o->section_limit = 0;
+    struct section_data *s = o->u.section;
+    s->image_base = im->base;
+    memcpy(s->digest, digest, 32);
+    err = image_seed(s, f, 0, 0, im->headers);
+    /* fx-inst-engines round 3: PointerToRawData 0 is a section without file data (zero-filled), as in
+     * Wine 10.0 ntdll/unix/virtual.c map_image_into_view and sdk/pe/pe.c pe_copy_image; seeding its
+     * SizeOfRawData from offset 0 copied the MZ header into a DLL's .bss. */
+    for (unsigned i = 0; !err && i < im->count; i++)
+        err = image_seed(s, f, im->section[i].rva, im->section[i].offset,
+                         im->section[i].offset ? im->section[i].raw : 0);
+    for (uint32_t page = 0; !err && page < PAGE_ALIGN_UP(im->bytes); page += PAGE_SIZE) {
+        uint32_t prot = page < im->headers ? PROT_READ : 0;
+        for (unsigned i = 0; i < im->count; i++) {
+            const struct w32_section *sec = &im->section[i];
+            if (!sec->bytes || page >= sec->rva + sec->bytes || page + PAGE_SIZE <= sec->rva)
+                continue;
+            if (sec->flags & 0x40000000)
+                prot |= PROT_READ;
+            if (sec->flags & 0x80000000)
+                prot |= PROT_READ | PROT_WRITE;
+            if (sec->flags & 0x20000000)
+                prot |= PROT_READ | PROT_EXEC;
+        }
+        s->protection[page / PAGE_SIZE] = !prot ? W32_PAGE_NOACCESS
+            : prot & PROT_EXEC ? (prot & PROT_WRITE ? W32_PAGE_EXECUTE_WRITECOPY : W32_PAGE_EXECUTE_READ)
+                               : (prot & PROT_WRITE ? W32_PAGE_WRITECOPY : W32_PAGE_READONLY);
+    }
+    if (!err)
+        o->section_limit = im->bytes;
+    else
+        w32_release(o);
+    *out = err ? 0 : o;
+    return err;
+}
 /* `known`: the image digest when the caller already hashed these exact,
  * immutable bytes (w32_loader_image); NULL hashes them here. */
 static int image_section_map_inner(
@@ -885,60 +927,14 @@ static int image_section_map_inner(
         if (err)
             return err;
     }
-    struct w32_object *o = 0;
-    for (struct w32_object *it = w32_objects; it; it = it->next)
-        if (it->type == W32_OBJ_SECTION && it->u.section) {
-            struct section_data *s = it->u.section;
-            if (it->section_limit && s->kind == W32_SEC_IMAGE && s->image_base == im->base
-                && s->bytes == im->bytes && !memcmp(s->digest, digest, 32)) {
-                o = it;
-                w32_retain(o);
-                break;
-            }
-        }
+    struct w32_object *o = w32_image_section_find(im, digest);
     if (!o) {
-        o = w32_object_new(W32_OBJ_SECTION);
-        if (!o)
-            return -ENOMEM;
-        err = section_initialize(o, W32_SEC_IMAGE, im->bytes, W32_PAGE_EXECUTE_READWRITE);
-        if (err) {
-            w32_release(o);
+        err = image_section_create(f, im, digest, &o);
+        if (err)
             return err;
-        }
-        o->section_limit = 0;
-        struct section_data *s = o->u.section;
-        s->image_base = im->base;
-        memcpy(s->digest, digest, 32);
-        err = image_seed(s, f, 0, 0, im->headers);
-        /* fx-inst-engines round 3: PointerToRawData 0 is a section without file data (zero-filled), as in
-         * Wine 10.0 ntdll/unix/virtual.c map_image_into_view and sdk/pe/pe.c pe_copy_image; seeding its
-         * SizeOfRawData from offset 0 copied the MZ header into a DLL's .bss. */
-        for (unsigned i = 0; !err && i < im->count; i++)
-            err = image_seed(s, f, im->section[i].rva, im->section[i].offset,
-                             im->section[i].offset ? im->section[i].raw : 0);
-        for (uint32_t page = 0; !err && page < PAGE_ALIGN_UP(im->bytes); page += PAGE_SIZE) {
-            uint32_t prot = page < im->headers ? PROT_READ : 0;
-            for (unsigned i = 0; i < im->count; i++) {
-                const struct w32_section *sec = &im->section[i];
-                if (!sec->bytes || page >= sec->rva + sec->bytes || page + PAGE_SIZE <= sec->rva)
-                    continue;
-                if (sec->flags & 0x40000000)
-                    prot |= PROT_READ;
-                if (sec->flags & 0x80000000)
-                    prot |= PROT_READ | PROT_WRITE;
-                if (sec->flags & 0x20000000)
-                    prot |= PROT_READ | PROT_EXEC;
-            }
-            s->protection[page / PAGE_SIZE] = !prot ? W32_PAGE_NOACCESS
-                : prot & PROT_EXEC ? (prot & PROT_WRITE ? W32_PAGE_EXECUTE_WRITECOPY : W32_PAGE_EXECUTE_READ)
-                                   : (prot & PROT_WRITE ? W32_PAGE_WRITECOPY : W32_PAGE_READONLY);
-        }
     }
-    if (!err)
-        o->section_limit = im->bytes;
     uint32_t base = im->base;
-    if (!err)
-        err = map_view(p, o, &base, im->bytes, 0, W32_FILE_MAP_COPY, true);
+    err = map_view(p, o, &base, im->bytes, 0, W32_FILE_MAP_COPY, true);
     if(!err && mapped)*mapped=base;
     w32_release(o);
     return err;
@@ -953,16 +949,25 @@ static bool image_section_available(void *unused)
     (void)unused;
     return !image_section_building;
 }
-static int image_map_serialized(
-    struct process *p, const struct ciuki_file *f, const struct w32_image *im, bool builtin, uint32_t *mapped,
-    const uint8_t *known)
+void w32_image_build_enter(void)
 {
     while (image_section_building)
         kwait_wait_until(&image_section_changed, image_section_available, 0, w32_now() + 1);
     image_section_building = true;
-    int err = image_section_map_inner(p, f, im, builtin, mapped, known);
+}
+void w32_image_build_exit(void)
+{
     image_section_building = false;
     kwait_wake_all(&image_section_changed);
+}
+bool w32_image_build_busy(void) { return image_section_building; }
+static int image_map_serialized(
+    struct process *p, const struct ciuki_file *f, const struct w32_image *im, bool builtin, uint32_t *mapped,
+    const uint8_t *known)
+{
+    w32_image_build_enter();
+    int err = image_section_map_inner(p, f, im, builtin, mapped, known);
+    w32_image_build_exit();
     return err;
 }
 int w32_image_section_map(struct process *p,const struct ciuki_file *f,const struct w32_image *im,bool builtin)
@@ -1038,7 +1043,7 @@ int w32_loader_image(struct process *p,const struct ciuki_file *f,struct w32_ima
     bool reused=false;
     for(struct w32_view *v=p->w32?p->w32->views:0;v;v=v->next){
         struct section_data *data=v->section->u.section;
-        if(v->image && v->base==preferred && data->bytes==im->bytes && !memcmp(data->digest,digest,32)){
+        if(v->image && v->base==preferred && !data->relocated && data->bytes==im->bytes && !memcmp(data->digest,digest,32)){
             reused=true;break;
         }
     }
@@ -1069,4 +1074,224 @@ int w32_loader_image(struct process *p,const struct ciuki_file *f,struct w32_ima
         }
     }
     return 0;
+}
+
+/* ---- fx-dllcache: image sections held by the Win32 image cache ---------- */
+int w32_image_section_new(const struct ciuki_file *f, const struct w32_image *im, const uint8_t digest[32],
+                          struct w32_object **out)
+{
+    return image_section_create(f, im, digest, out);
+}
+int w32_image_view_map(struct process *p, struct w32_object *o, const struct w32_image *im, bool builtin,
+                       uint32_t *base)
+{
+    /* The range rules of image_section_map_inner for the requested base. */
+    uint32_t limit = builtin ? CIUKI_W32_BUILTIN_LIMIT : CIUKI_W32_APP_LIMIT, at = *base;
+    if ((!at && builtin) || (at && at < (builtin ? CIUKI_W32_APP_LIMIT : CIUKI_W32_LOW)) || at >= limit
+        || (at & 65535) || im->bytes > limit - at || im->bytes != ((struct section_data *)o->u.section)->bytes)
+        return -ENOEXEC;
+    if (w32_process_init(p))
+        return -ENOMEM;
+    return map_view(p, o, base, im->bytes, 0, W32_FILE_MAP_COPY, true);
+}
+bool w32_image_view_present(struct process *p, uint32_t base, uint32_t bytes, const uint8_t digest[32])
+{
+    for (struct w32_view *v = p->w32 ? p->w32->views : 0; v; v = v->next) {
+        struct section_data *data = v->section->u.section;
+        if (v->image && v->base == base && !data->relocated && data->bytes == bytes && !memcmp(data->digest, digest, 32))
+            return true;
+    }
+    return false;
+}
+int w32_image_view_finish(struct process *p, const struct w32_image *im, uint32_t address, bool fresh)
+{
+    for (uint32_t off = 0; off < PAGE_ALIGN_UP(im->bytes); off += PAGE_SIZE) {
+        struct ua_extent *e = ua_find(p->memory, address + off);
+        if (e && !(e->prot & PROT_READ)) {
+            struct ciuki_w32_vm a = {.address = address + off, .bytes = PAGE_SIZE, .protect = W32_PAGE_READONLY};
+            if (w32_vm_protect(p->memory, &a)) {
+                if (fresh)
+                    unmap_view(p, address, true);
+                return -ENOMEM;
+            }
+        }
+    }
+    return 0;
+}
+int w32_image_view_unmap(struct process *p, uint32_t base) { return unmap_view(p, base, true); }
+bool w32_image_section_idle(const struct w32_object *o)
+{
+    const struct section_data *s = o ? o->u.section : 0;
+    return s && !s->views;
+}
+uint32_t w32_image_section_resident(const struct w32_object *o)
+{
+    const struct section_data *s = o ? o->u.section : 0;
+    return s ? s->resident : 0;
+}
+int w32_image_section_read(struct w32_object *o, uint32_t offset, void *dst, uint32_t bytes)
+{
+    struct section_data *s = o->u.section;
+    if (offset > s->bytes || bytes > s->bytes - offset)
+        return -EINVAL;
+    uint8_t *out = dst;
+    while (bytes) {
+        uint32_t index = offset / PAGE_SIZE, within = offset % PAGE_SIZE, n = PAGE_SIZE - within;
+        if (n > bytes)
+            n = bytes;
+        if (s->pages[index])
+            memcpy(out, (uint8_t *)P2V(s->pages[index]) + within, n);
+        else
+            memset(out, 0, n);
+        out += n;
+        offset += n;
+        bytes -= n;
+    }
+    return 0;
+}
+int w32_image_section_clone(struct w32_object *source, struct w32_object **out)
+{
+    struct section_data *from = source->u.section;
+    struct w32_object *o = w32_object_new(W32_OBJ_SECTION);
+    if (!o)
+        return -ENOMEM;
+    int err = section_initialize(o, W32_SEC_IMAGE, from->bytes, W32_PAGE_EXECUTE_READWRITE);
+    if (err) {
+        w32_release(o);
+        return err;
+    }
+    o->section_limit = 0;
+    struct section_data *s = o->u.section;
+    s->image_base = from->image_base;
+    memcpy(s->digest, from->digest, 32);
+    for (unsigned i = 0; !err && i < s->count; i++) {
+        s->protection[i] = from->protection[i];
+        if (from->pages[i]) {
+            uint32_t page = section_page(s, i);
+            if (!page)
+                err = -ENOMEM;
+            else
+                memcpy(P2V(page), P2V(from->pages[i]), PAGE_SIZE);
+        }
+        if (!((i + 1) & 15u))
+            kpreempt_point();
+    }
+    if (err) {
+        w32_release(o);
+        return err;
+    }
+    o->section_limit = from->bytes;
+    *out = o;
+    return 0;
+}
+/* sdk/pe/pe.c pe_span: [rva, rva+n) inside the image and covered by the
+ * headers and section spans without a gap. */
+static bool reloc_span(const struct w32_image *im, uint32_t rva, uint32_t n)
+{
+    if (rva > im->bytes || n > im->bytes - rva)
+        return false;
+    for (uint32_t at = rva, left = n; left;) {
+        uint32_t take = 0;
+        if (at < im->headers)
+            take = im->headers - at;
+        else
+            for (unsigned i = 0; i < im->count; i++) {
+                const struct w32_section *sec = &im->section[i];
+                if (at >= sec->rva && at - sec->rva < sec->bytes) {
+                    take = sec->bytes - (at - sec->rva);
+                    break;
+                }
+            }
+        if (!take)
+            return false;
+        if (take > left)
+            take = left;
+        at += take;
+        left -= take;
+    }
+    return true;
+}
+static uint32_t reloc_get(struct section_data *s, uint32_t rva, unsigned width)
+{
+    uint32_t value = 0;
+    for (unsigned i = 0; i < width; i++) {
+        uint32_t at = rva + i, page = s->pages[at / PAGE_SIZE];
+        value |= (uint32_t)(page ? ((uint8_t *)P2V(page))[at % PAGE_SIZE] : 0) << (8 * i);
+    }
+    return value;
+}
+static int reloc_put(struct section_data *s, uint32_t rva, unsigned width, uint32_t value)
+{
+    for (unsigned i = 0; i < width; i++) {
+        uint32_t at = rva + i, page = section_page(s, at / PAGE_SIZE);
+        if (!page)
+            return -ENOMEM;
+        ((uint8_t *)P2V(page))[at % PAGE_SIZE] = (uint8_t)(value >> (8 * i));
+    }
+    return 0;
+}
+/* One pass of sdk/pe/pe.c relocations(): the same block, type, bounds and
+ * HIGHADJ rules (Microsoft PE format, "The .reloc Section (Image Only)"). */
+static int reloc_walk(struct section_data *s, const struct w32_image *im, uint32_t delta, bool apply)
+{
+    uint32_t rva = im->directories[10], size = im->directories[11];
+    for (uint32_t off = 0; off < size;) {
+        if (size - off < 8 || !reloc_span(im, rva + off, 8))
+            return -ENOEXEC;
+        uint32_t page = reloc_get(s, rva + off, 4), n = reloc_get(s, rva + off + 4, 4);
+        if (n < 8 || (n & 1) || n > size - off || !reloc_span(im, rva + off + 8, n - 8))
+            return -ENOEXEC;
+        for (uint32_t i = 0; i < (n - 8) / 2; i++) {
+            uint32_t e = reloc_get(s, rva + off + 8 + i * 2, 2), kind = e >> 12, at = e & 4095;
+            if (kind > 4)
+                return -ENOEXEC;
+            if (!kind)
+                continue;
+            unsigned width = kind == 3 ? 4u : 2u;
+            if (page > im->bytes || at > im->bytes - page || width > im->bytes - page - at
+                || !reloc_span(im, page + at, width))
+                return -ENOEXEC;
+            int16_t add = 0;
+            if (kind == 4) {
+                if (i + 1 >= (n - 8) / 2)
+                    return -ENOEXEC;
+                add = (int16_t)reloc_get(s, rva + off + 8 + (++i) * 2, 2);
+            }
+            if (!apply)
+                continue;
+            uint32_t target = page + at, old = reloc_get(s, target, width), value = 0;
+            switch (kind) {
+            case 1: value = (old + (delta >> 16)) & 65535; break;
+            case 2: value = (old + (delta & 65535)) & 65535; break;
+            case 3: value = old + delta; break;
+            case 4: value = ((((uint32_t)old << 16) + (uint32_t)(int32_t)add + delta + 0x8000) >> 16) & 65535; break;
+            }
+            int err = reloc_put(s, target, width, value);
+            if (err)
+                return err;
+        }
+        off += n;
+        kpreempt_point();
+    }
+    return 0;
+}
+int w32_image_section_relocate(struct w32_object *o, const struct w32_image *im, uint32_t base)
+{
+    struct section_data *s = o->u.section;
+    if (!im->directories[11] || (im->flags & 1) || s->bytes != im->bytes || im->headers < 64)
+        return -ENOEXEC;
+    uint32_t lfanew = reloc_get(s, 60, 4);
+    /* OptionalHeader.ImageBase: PE signature 4 + file header 20 + 28. */
+    if (lfanew > im->headers || im->headers - lfanew < 56)
+        return -ENOEXEC;
+    int err = reloc_walk(s, im, 0, false);
+    if (!err)
+        err = reloc_walk(s, im, base - s->image_base, true);
+    if (!err)
+        err = reloc_put(s, lfanew + 52, 4, base);
+    if (!err) {
+        s->image_base = base;
+        s->relocated = true;
+    }
+    return err;
 }

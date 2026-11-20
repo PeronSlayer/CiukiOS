@@ -30,6 +30,16 @@ int savage2d_render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n
 { (void)s; (void)words; (void)n; (void)consumed; assert(!"unqualified service emitted a stream"); return -EIO; }
 int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n)
 { (void)s; (void)words; (void)n; assert(!"unqualified service emitted a packet"); return -EIO; }
+/* fx-glperf2: the native ring (savage3d.c) is reachable from the backend
+ * table; an unqualified service never queues, waits or restores. */
+int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done,bool setup)
+{ (void)s; (void)p; (void)n; (void)done; (void)setup; assert(!"unqualified service queued a batch"); return -EIO; }
+int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
+{ (void)s; (void)ticket; assert(!"unqualified service waited on the ring"); return -EIO; }
+int savage2d_drm_poll(struct savage2d *s) { (void)s; assert(!"unqualified service polled the ring"); return -EIO; }
+int savage2d_drm_finish(struct savage2d *s) { (void)s; assert(!"unqualified service drained the ring"); return -EIO; }
+int savage2d_drm_restore(struct savage2d *s,uint32_t mask,const uint32_t bitmap[4])
+{ (void)s; (void)mask; (void)bitmap; assert(!"unqualified service restored the ring state"); return -EIO; }
 static void *alloc_mem(void *ctx,size_t bytes)
 {
     (void)ctx; allocations++;

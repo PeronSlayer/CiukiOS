@@ -727,7 +727,13 @@ void usb_hid_poll(struct usb_device *d, struct usb_hid *h)
             }
         }
     }
-    if (h->repeat_key && usb_expired(host,h->repeat_at)) {
+    /* fx-gamekeys: CiukiOS's USB typematic (Linux v6.12 drivers/input/input.c
+     * input_repeat_key: repeat only while the key is still held). The
+     * controller keeps polling the armed transfer while this thread is late:
+     * a completed report still retiring (pipe_state 2, usb_interrupt.c) may
+     * be the key's release, so the repeat waits for it instead of reaching
+     * the program after the user let go. */
+    if (h->repeat_key && h->pipe_state != 2 && usb_expired(host,h->repeat_at)) {
         unsigned usage=0;
         for (unsigned i=2;i<8;i++) if (!h->reports && code(h->previous[i])==h->repeat_key) { usage=h->previous[i]; break; }
         key(d,h,usage,h->repeat_key,2); h->repeat_at=host->io.now(host->io.cookie)+repeat_interval_ms();

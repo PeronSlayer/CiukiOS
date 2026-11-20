@@ -1036,8 +1036,11 @@ bound to windows for windowed games; `EnumDisplayModes`, `EnumSurfaces`,
 `GetCaps` and `GetDisplayMode`. Capabilities MUST report the blit, colour-key,
 stretch and flip capabilities that the software implementation provides as
 hardware capabilities, so titles that refuse "emulation only" drivers run.
-Overlay surfaces, Z-buffers, textures and `DDSCAPS_3DDEVICE` belong to F7 and
-MUST fail with `DDERR_NOOVERLAYHW` or `DDERR_INVALIDCAPS`. The Savage 2D
+Overlay surfaces, Z-buffers and textures belong to F7 and MUST fail with
+`DDERR_NOOVERLAYHW` or `DDERR_INVALIDCAPS`. `DDSCAPS_3DDEVICE` is a placement
+hint that MUST NOT fail surface creation and MUST NOT be advertised, while
+`IDirect3D*` stays refused (Wine 10.0 ddraw: "Do not fail surface creation,
+only fail 3D device creation"; fx-wormsrun, 2026-11-20). The Savage 2D
 engine (f1-26) MAY accelerate presenter conversion and scaling once it is
 qualified; it MUST NOT be exposed to games.
 

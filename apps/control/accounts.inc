@@ -6,7 +6,12 @@
 enum { UA_LIST=1620, UA_HEAD, UA_LINE0, UA_LINE1, UA_LINE2, UA_TASK_HEAD, UA_TASK0=1630,
        UA_FORM_HEAD=1640, UA_NAME_LABEL, UA_NAME, UA_ADMIN, UA_OLD_LABEL, UA_OLD, UA_NEW_LABEL, UA_NEW, UA_CONFIRM_LABEL, UA_CONFIRM,
        UA_GO, UA_CANCEL, UA_NOTE, UA_TEXT, UA_NOTE2, UA_PROPERTIES, UA_PASSWORD_GROUP, UA_PASSWORD_STATE,
-       UA_PICTURES /* fx-acctpics: the Change Picture grid */, UA_PROFILES /* fx-gap61: Passwords > User Profiles */ };
+       UA_PICTURES /* fx-acctpics: the Change Picture grid */, UA_PROFILES /* fx-gap61: Passwords > User Profiles */,
+       /* fx-areafix-life2: the Passwords Properties sheet (Windows 98 Control Panel > Passwords). */
+       UA_PW_TABS, UA_PW_WINDOWS, UA_PW_WIN_GROUP, UA_PW_WIN_TEXT, UA_PW_OTHER_GROUP, UA_PW_OTHER_TEXT,
+       UA_PW_SAME, UA_PW_CUSTOM, UA_PW_SETTINGS, UA_PW_DESKTOP, UA_PW_START };
+/* fx-areafix-life2: the sheet's pages, in Windows 98 order. */
+enum { UA_PAGE_CHANGE, UA_PAGE_REMOTE, UA_PAGE_PROFILES };
 /* fx-acctpics: account pictures (libdeskui account_picture.inc). The page
  * shows the selected account's picture beside the list and a 16 px picture
  * on every row; Properties shows it at 48 px; Change Picture is a grid of
@@ -127,6 +132,96 @@ static int accounts_line(void) { return desk_font_line(desk_theme->font_ui)+1; }
 static int accounts_button_width(const char *label)
 { int width=du_label_width(label)+16; return width<80 ? 80 : width; }
 static void accounts_open_task(struct cp_app *, unsigned);
+/* fx-areafix-life2 (CP-14, SS-2): Control Panel > Passwords is Windows 98's
+ * Passwords Properties sheet (Resource Kit ch. 7 "To enable user profiles",
+ * ch. 9 "Changing Passwords", ch. 23 "To enable remote administration
+ * manually"): Change Passwords (Change Windows Password... opens the
+ * own-password task, Change Other Passwords... the File and Printer Sharing
+ * resource passwords), Remote Administration (File and Printer Sharing's
+ * ADMIN$/C$, offered to computer administrators where the network service
+ * exists) and User Profiles (fixed: CiukiOS keeps a profile per user). */
+static unsigned passwords_pages(const struct cp_app *a, int kinds[3])
+{
+    unsigned n=0; kinds[n++]=UA_PAGE_CHANGE;
+    if (a->host.provider_begin && a->accounts.valid && a->accounts.self_admin) kinds[n++]=UA_PAGE_REMOTE;
+    kinds[n++]=UA_PAGE_PROFILES; return n;
+}
+static void passwords_build(struct cp_app *a)
+{
+    const struct cpa_view *v=&a->accounts;
+    if (!a->account_loaded && !a->account_busy) accounts_submit(a,CPA_READ);
+    if (v->valid) a->account_uid=v->self_uid;
+    int kinds[3]; unsigned n=passwords_pages(a,kinds), active=0;
+    for (unsigned k=0;k<n;k++) if (kinds[k]==a->password_tab) active=k;
+    a->password_tab=kinds[active];   /* Remote Administration is offered after READ */
+    static const char *const names[]={N_("Change Passwords"),N_("Remote Administration"),N_("User Profiles")};
+    for (unsigned k=0;k<n;k++) a->tab_items[k].text[0]=_(names[kinds[k]]);
+    struct du_widget *w=du_get(a->ui,C_TABS);
+    if (w) { w->id=UA_PW_TABS; w->items=a->tab_items; w->count=(int)n; w->active=active; }
+    if (a->password_tab==UA_PAGE_REMOTE) {
+        if (!a->provider_active || !a->provider_remote) {
+            a->provider_active=1; a->provider_remote=1; provider_secrets_clear(a);
+            if (!a->provider_busy) provider_begin(a,CP_PROVIDER_READ);
+        }
+        provider_build(a); return;
+    }
+    if (a->provider_active) { provider_build(a); return; }   /* Change Other Passwords... (Back returns here) */
+    int line=accounts_line(), x=24, width=CP_WIDTH-48, y=44;
+    if (a->password_tab==UA_PAGE_PROFILES) {
+        static const char *const radios[]={N_("&All users of this computer use the same preferences and desktop settings"),
+            N_("&Users can customize their preferences and desktop settings. CiukiOS switches to your personal settings whenever you log on.")};
+        for (unsigned k=0;k<2;k++) {
+            int h=du_text_wrap(NULL,(struct du_rect){0,0,width-32,32767},_(radios[k]),0)*line+4;
+            w=add(a,DU_RADIO,UA_PW_SAME+(int)k,x+8,y,width-8,h<22 ? 22 : h,_(radios[k]));
+            w->total=UA_PW_SAME; w->value=k==1; w->disabled=1; y+=(h<22 ? 22 : h)+8;
+        }
+        y+=4;
+        add(a,DU_GROUP,UA_PW_SETTINGS,x,y,width,24+2*30,_("User profile settings"));
+        add(a,DU_CHECKBOX,UA_PW_DESKTOP,x+16,y+24,width-32,22,_("Include &desktop icons and Network Neighborhood contents in user settings"))->value=1;
+        add(a,DU_CHECKBOX,UA_PW_START,x+16,y+54,width-32,22,_("Include &Start menu and Program groups in user settings"))->value=1;
+        du_get(a->ui,UA_PW_DESKTOP)->disabled=1; du_get(a->ui,UA_PW_START)->disabled=1;
+        y+=24+2*30+12;
+        add(a,DU_LABEL,UA_PROFILES,x,y,width,3*line,_("CiukiOS always keeps a separate profile for every user account: its own preferences, desktop icons, Network Neighborhood, Start menu and program groups. These settings cannot be changed."));
+        return;
+    }
+    const struct cpa_record *self=v->valid ? cpa_find(v,v->self_uid) : NULL;
+    int busy=a->account_busy || !v->valid, group_h=line+8+2*line+8+24+12;
+    add(a,DU_GROUP,UA_PW_WIN_GROUP,x,y,width,group_h,_("Windows password"));
+    add(a,DU_LABEL,UA_PW_WIN_TEXT,x+16,y+line+8,width-32,2*line,_("Click this button to change your Windows password."));
+    const char *change=_("Change &Windows Password...");
+    w=add(a,DU_BUTTON,UA_PW_WINDOWS,x+16,y+line+8+2*line+8,accounts_button_width(change),24,change);
+    w->disabled=busy || !self || !cpa_allowed(v,CPA_PASSWORD,self);
+    y+=group_h+12;
+    add(a,DU_GROUP,UA_PW_OTHER_GROUP,x,y,width,group_h,_("Other passwords"));
+    add(a,DU_LABEL,UA_PW_OTHER_TEXT,x+16,y+line+8,width-32,2*line,_("Click this button to change your password for other password-protected services."));
+    int bx=x+16, by=y+line+8+2*line+8;
+    const char *other=_("Change &Other Passwords...");
+    w=add(a,DU_BUTTON,CP_PROVIDER_OPEN,bx,by,accounts_button_width(other),24,other);
+    w->disabled=busy || !a->host.provider_begin; bx+=w->box.w+8;
+    if (a->host.np_begin) { const char *network=_("&Network Password..."); add(a,DU_BUTTON,CP_NP_PASSWORDS,bx,by,accounts_button_width(network),24,network)->disabled=busy; }
+    y+=group_h+12;
+    add(a,DU_LABEL,UA_NOTE,x,y,width,3*line,a->account_note);
+}
+static int passwords_event(struct cp_app *a, const struct du_event *e)
+{
+    if (a->page!=CP_PASSWORDS) return 0;
+    if (e->id==UA_PW_TABS && e->type==DU_EV_SELECT) {
+        int kinds[3]; unsigned n=passwords_pages(a,kinds);
+        if (e->index>=0 && (unsigned)e->index<n && kinds[e->index]!=a->password_tab) {
+            if (a->provider_active) { provider_secrets_clear(a); a->provider_active=0; a->provider_remote=0; }
+            a->password_tab=kinds[e->index]; a->account_note[0]=0; build(a);
+        }
+        return 1;
+    }
+    if (e->id==UA_PW_WINDOWS && e->type==DU_EV_ACTIVATE) {
+        const struct cpa_record *self=a->accounts.valid ? cpa_find(&a->accounts,a->accounts.self_uid) : NULL;
+        int ok=!a->account_busy && self && cpa_allowed(&a->accounts,CPA_PASSWORD,self);
+        accounts_trace(a,ok ? "open" : "refused",CPA_PASSWORD,ok);
+        if (ok) { a->account_uid=self->uid; accounts_open_task(a,2); }
+        return 1;
+    }
+    return 0;
+}
 static void accounts_build(struct cp_app *a)
 {
     const struct cpa_view *v=&a->accounts;
@@ -203,17 +298,9 @@ static void accounts_build(struct cp_app *a)
         add(a,DU_BUTTON,CP_PROVIDER_OPEN,x,y,bw,24,_("Other Passwords..."))->disabled=busy;x+=bw+4; }
     if(a->host.np_begin) { int bw=accounts_button_width(_("Network Password..."));
         add(a,DU_BUTTON,CP_NP_PASSWORDS,x,y,bw,24,_("Network Password..."))->disabled=busy;x+=bw+4; }
-    /* fx-gap61 (SS-2): Windows 98 Passwords > Remote Administration; only the
-     * Passwords page of a computer administrator offers it. */
-    if(a->host.provider_begin && a->account_password_page && v->self_admin)
-        add(a,DU_BUTTON,CP_PROVIDER_REMOTE_OPEN,x,y,accounts_button_width(_("Remote Administration...")),24,_("Remote Administration..."))->disabled=busy;
+    /* fx-areafix-life2: Remote Administration and User Profiles are pages of
+     * the Passwords Properties sheet (passwords_build), no longer of this page. */
     y+=24+8;
-    if(a->account_password_page) {
-        /* Windows 98 Passwords > User Profiles: CiukiOS always keeps a profile per user (security model),
-         * which is Windows 98's "Users can customize their preferences" with both options selected. */
-        add(a,DU_LABEL,UA_PROFILES,8,y,width,2*line,_("User profiles: every user has their own preferences, desktop icons, Network Neighborhood, Start menu and program groups."));
-        y+=2*line+4;
-    }
     if(!a->account_note[0] && !busy) {
         const char *why=!v->self_admin ? _("Only a computer administrator can add, remove or change other accounts. To do it, log off and log on as an administrator.") :
             t && t->uid==v->self_uid ? _("You cannot delete, change the type of or turn off the account you are using.") :
@@ -410,6 +497,7 @@ static void accounts_properties(struct cp_app *a)
 }
 static int accounts_event(struct cp_app *a, const struct du_event *e)
 {
+    if(passwords_event(a,e))return 1;
     if(e->type==DU_EV_DIALOG && (e->id==UA_FORM_HEAD || e->id==UA_PROPERTIES)){build(a);return 1;}
     if(e->id==UA_LIST && e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->account_count) {
         a->account_uid=a->account_shown[e->index];a->account_note[0]=0;accounts_wipe(a);build(a);
@@ -442,7 +530,6 @@ static void accounts_poll(struct cp_app *a)
     a->account_busy=0;
     if (v.valid) { a->accounts=v; a->account_loaded=1; }
     if (e==-EPERM && !a->accounts.valid) e=-EIO;
-    int open_password=0;
     if (a->account_action==CPA_READ) {
         /* fx-uaccounts: a finished READ, failed or not, is not re-submitted
          * by the rebuild below (that loop kept "Reading the accounts..." on
@@ -451,11 +538,9 @@ static void accounts_poll(struct cp_app *a)
         a->account_note[0]=0;
         if (e) { char line[96]; snprintf(line,sizeof(line),_("The account service is not available (%d). Try again later."),e); accounts_note(a,line); }
         if (!a->account_uid) a->account_uid=a->accounts.self_uid;
-        if (a->account_password_page && !e) {
-            /* --panel=passwords: the caller's own password task. */
-            a->account_password_page=0; a->account_uid=a->accounts.self_uid;
-            open_password=1;
-        }
+        /* fx-areafix-life2: --panel=passwords opens the Passwords Properties
+         * sheet; its Change Windows Password... opens the own-password task. */
+        if (a->page==CP_PASSWORDS) a->account_uid=a->accounts.self_uid;
     } else {
         accounts_note(a,accounts_result(a,e));
         if (!e) {
@@ -471,5 +556,4 @@ static void accounts_poll(struct cp_app *a)
     }
     if (user_page(a)) build(a);
     else if (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SAVER) build(a);
-    if(open_password && user_page(a))accounts_open_task(a,2);
 }

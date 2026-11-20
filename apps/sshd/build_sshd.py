@@ -172,6 +172,9 @@ def compile_all(src, objdir, jobs):
     # fx-area-selftest: the area self-test model shared with /Programs/areatest
     add(ROOT / "apps/areatest/model.c", objdir / "shell_areatest_model.o",
         CFLAGS + ["-ffunction-sections", "-fdata-sections", "-idirafter" + str(ROOT / "src/kernel/include")])
+    # fx-areashots: the screenshot request grammar and the BMP writer (ciuki-screenshot and the shot server)
+    add(ROOT / "apps/areatest/shots.c", objdir / "shell_areatest_shots.o",
+        CFLAGS + ["-ffunction-sections", "-fdata-sections", "-idirafter" + str(ROOT / "src/kernel/include")])
     failures = []
 
     def run(job):
@@ -198,7 +201,8 @@ def link(objects, output, libs=()):
 def inputs():
     files = [q for q in HERE.rglob("*") if q.is_file() and "__pycache__" not in q.parts]
     files += [PIN, ROOT / "src/kernel/include/ciuki/abi.h", SDK / "manifest.json",
-              ROOT / "apps/areatest/model.c", ROOT / "apps/areatest/model.h"]
+              ROOT / "apps/areatest/model.c", ROOT / "apps/areatest/model.h",
+              ROOT / "apps/areatest/shots.c", ROOT / "apps/areatest/shots.h"]
     return {str(q.relative_to(ROOT)): digest(q) for q in sorted(set(files))}
 
 

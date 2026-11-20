@@ -57,12 +57,12 @@ msgid "ciuki-areatest: no report yet\n"
 msgstr "ciuki-areatest: ancora nessun rapporto\n"
 
 #: apps/sshd/shell/areatest.c
-msgid "usage: ciuki-areatest start [only=<prefixes>] [standby] | wait [seconds] | report | run [...] | status\n"
-msgstr "uso: ciuki-areatest start [only=<prefissi>] [standby] | wait [secondi] | report | run [...] | status\n"
+msgid "usage: ciuki-areatest start [only=<prefixes>] [standby] | wait [seconds] | shots [seconds] | report | run [...] | status\n"
+msgstr "uso: ciuki-areatest start [only=<prefissi>] [standby] | wait [secondi] | shots [secondi] | report | run [...] | status\n"
 
 #: apps/sshd/shell/builtins.c
-msgid "CiukiOS remote shell commands\n  help                      this list\n  whoami                    the account and its authority\n  ciuki-status              image/build identity, installed identity, uptime, network\n  ciuki-logs [list|boot|boot1|boot2|ssh|<name>]   BOOT*.LOG and the system logs\n  dir [path]                list a folder            type <file>   print a file\n  exit                      end the session\n  ciuki-update <args>       the CiukiOS Update command (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <program> [args]  start /WINDOWS/COMMAND/<program> or /Programs/<program> and relay\n                            its console (Ctrl-C stops it)\n  ciuki-run --list          the tools and programs; ciuki-ps lists the running processes\n  ciuki-stop <pid|name>     end a process\n  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n  ciuki-areatest run|start|wait|report|status   the area self-test (trial machines;\n                            report in /Documents/SelfTest/AREAREPORT.TXT)\n  reboot (ciuki-reboot)     restart the machine        shutdown   power off\n  <program> [args]          any other /WINDOWS/COMMAND or /Programs name runs as a program\nThe session runs under your administrator account: the kernel refuses SECRET system paths and\nwrites to SEALED ones, as at the console (system files change only through ciuki-update).\nscp and ciuki-screenshot write under /Documents or a profile only.\nNo network access in a remote session (sockets and network paths need a console session; beta).\n"
-msgstr "Comandi della shell remota di CiukiOS\n  help                      questo elenco\n  whoami                    l'account e i relativi privilegi\n  ciuki-status              identità dell'immagine e della build, identità installata, tempo di attività, rete\n  ciuki-logs [list|boot|boot1|boot2|ssh|<nome>]   BOOT*.LOG e i registri di sistema\n  dir [percorso]            elenca una cartella      type <file>   stampa un file\n  exit                      termina la sessione\n  ciuki-update <argomenti>  il comando CiukiOS Update (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <programma> [argomenti]  avvia /WINDOWS/COMMAND/<programma> o /Programs/<programma> e ne\n                            inoltra la console (Ctrl-C lo interrompe)\n  ciuki-run --list          gli strumenti e i programmi; ciuki-ps elenca i processi in esecuzione\n  ciuki-stop <pid|nome>     termina un processo\n  ciuki-screenshot <file>   salva il pannello come BMP a 24 bit\n  ciuki-areatest run|start|wait|report|status   l'autotest per aree (computer di prova;\n                            rapporto in /Documents/SelfTest/AREAREPORT.TXT)\n  reboot (ciuki-reboot)     riavvia il computer        shutdown   spegne il computer\n  <programma> [argomenti]   qualsiasi altro nome in /WINDOWS/COMMAND o /Programs viene eseguito come programma\nLa sessione è eseguita con il proprio account amministratore: il kernel rifiuta i percorsi di sistema SECRET e\nle scritture in quelli SEALED, come alla console (i file di sistema si modificano solo con ciuki-update).\nscp e ciuki-screenshot scrivono solo in /Documents o in un profilo.\nNessun accesso alla rete in una sessione remota (socket e percorsi di rete richiedono una sessione alla console; beta).\n"
+msgid "CiukiOS remote shell commands\n  help                      this list\n  whoami                    the account and its authority\n  ciuki-status              image/build identity, installed identity, uptime, network\n  ciuki-logs [list|boot|boot1|boot2|ssh|<name>]   BOOT*.LOG and the system logs\n  dir [path]                list a folder            type <file>   print a file\n  exit                      end the session\n  ciuki-update <args>       the CiukiOS Update command (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <program> [args]  start /WINDOWS/COMMAND/<program> or /Programs/<program> and relay\n                            its console (Ctrl-C stops it)\n  ciuki-run --list          the tools and programs; ciuki-ps lists the running processes\n  ciuki-stop <pid|name>     end a process\n  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n  ciuki-areatest run|start|wait|report|status|shots   the area self-test (trial machines;\n                            report and screenshots in /Documents/SelfTest)\n  reboot (ciuki-reboot)     restart the machine        shutdown   power off\n  <program> [args]          any other /WINDOWS/COMMAND or /Programs name runs as a program\nThe session runs under your administrator account: the kernel refuses SECRET system paths and\nwrites to SEALED ones, as at the console (system files change only through ciuki-update).\nscp and ciuki-screenshot write under /Documents or a profile only.\nNo network access in a remote session (sockets and network paths need a console session; beta).\n"
+msgstr "Comandi della shell remota di CiukiOS\n  help                      questo elenco\n  whoami                    l'account e i relativi privilegi\n  ciuki-status              identità dell'immagine e della build, identità installata, tempo di attività, rete\n  ciuki-logs [list|boot|boot1|boot2|ssh|<nome>]   BOOT*.LOG e i registri di sistema\n  dir [percorso]            elenca una cartella      type <file>   stampa un file\n  exit                      termina la sessione\n  ciuki-update <argomenti>  il comando CiukiOS Update (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <programma> [argomenti]  avvia /WINDOWS/COMMAND/<programma> o /Programs/<programma> e ne\n                            inoltra la console (Ctrl-C lo interrompe)\n  ciuki-run --list          gli strumenti e i programmi; ciuki-ps elenca i processi in esecuzione\n  ciuki-stop <pid|nome>     termina un processo\n  ciuki-screenshot <file>   salva il pannello come BMP a 24 bit\n  ciuki-areatest run|start|wait|report|status|shots   l'autotest per aree (computer di prova;\n                            rapporto e schermate in /Documents/SelfTest)\n  reboot (ciuki-reboot)     riavvia il computer        shutdown   spegne il computer\n  <programma> [argomenti]   qualsiasi altro nome in /WINDOWS/COMMAND o /Programs viene eseguito come programma\nLa sessione è eseguita con il proprio account amministratore: il kernel rifiuta i percorsi di sistema SECRET e\nle scritture in quelli SEALED, come alla console (i file di sistema si modificano solo con ciuki-update).\nscp e ciuki-screenshot scrivono solo in /Documents o in un profilo.\nNessun accesso alla rete in una sessione remota (socket e percorsi di rete richiedono una sessione alla console; beta).\n"
 
 #: apps/sshd/shell/builtins.c
 #, c-format
@@ -268,26 +268,23 @@ msgstr "ciuki-stop: SIGTERM inviato al pid %lu\n"
 
 #: apps/sshd/shell/screenshot.c
 #, c-format
-msgid "ciuki-screenshot: capture query: %s\n"
-msgstr "ciuki-screenshot: richiesta di acquisizione: %s\n"
-
-#: apps/sshd/shell/screenshot.c
-msgid "ciuki-screenshot: no panel\n"
-msgstr "ciuki-screenshot: nessun pannello disponibile\n"
-
-#: apps/sshd/shell/screenshot.c
-msgid "ciuki-screenshot: out of memory\n"
-msgstr "ciuki-screenshot: memoria insufficiente\n"
+msgid "%s: capture query: %s\n"
+msgstr "%s: richiesta di acquisizione: %s\n"
 
 #: apps/sshd/shell/screenshot.c
 #, c-format
-msgid "ciuki-screenshot: capture: %s\n"
-msgstr "ciuki-screenshot: acquisizione: %s\n"
+msgid "%s: no panel\n"
+msgstr "%s: nessun pannello disponibile\n"
 
 #: apps/sshd/shell/screenshot.c
 #, c-format
-msgid "ciuki-screenshot: %s: %s\n"
-msgstr "ciuki-screenshot: %s: %s\n"
+msgid "%s: out of memory\n"
+msgstr "%s: memoria insufficiente\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "%s: capture: %s\n"
+msgstr "%s: acquisizione: %s\n"
 
 #: apps/sshd/shell/screenshot.c
 #, c-format

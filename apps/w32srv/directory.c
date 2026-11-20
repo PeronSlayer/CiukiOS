@@ -250,7 +250,24 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         size_t cost=28+strlen(name)+1;if(cost>W32R_TEXT-d->bytes)return 8;
         unsigned count=0;for(struct window *w=d->windows;w;w=w->next)count++;if(count>=4096)return 8;
         struct window *w=calloc(1,sizeof(*w));if(!w)return 8;w->title=strdup(name);if(!w->title){free(w);return 8;}
-        w->value=(struct w32r_window){wr_new_id(s),pid,r->index,r->key,r->type,r->flags,0};if(!w->value.hwnd){free(w->title);free(w);return 1016;}
+        w->value=(struct w32r_window){0,pid,r->index,r->key,r->type,r->flags,0};
+        /* fx-w32first: the request may carry the window's whole initial
+         * record (hwnd 0; parent, owner, class and style as USER keeps them),
+         * as Wine 10.0's create_window request carries parent, owner, style
+         * and class (dlls/win32u/window.c create_window_handle): the window
+         * needs no WINDOW_SET right after its creation. Checked as SET. */
+        if(r->data_bytes){
+            struct w32r_window v;
+            if(r->data_bytes!=sizeof(v)){free(w->title);free(w);return 87;}
+            memcpy(&v,data,sizeof(v));
+            if(v.hwnd||v.pid!=pid||v.tid!=r->index||v.class_atom!=r->type||v.flags!=r->flags||(r->key&&v.parent!=r->key)){free(w->title);free(w);return 87;}
+            if(v.parent && v.parent!=(uint32_t)(uintptr_t)HWND_MESSAGE){
+                struct window *p=d->windows;while(p&&p->value.hwnd!=v.parent)p=p->next;
+                if(!p){free(w->title);free(w);return 1400;}
+            }
+            w->value=v;
+        }
+        w->value.hwnd=wr_new_id(s);if(!w->value.hwnd){free(w->title);free(w);return 1016;}
         w->next=d->windows;d->windows=w;d->bytes+=cost;touch(s);out->key=w->value.hwnd;return 0; /* fx-acc4: lazy checkpoint */
     }
     struct window **at=&d->windows;

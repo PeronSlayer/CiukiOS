@@ -151,10 +151,33 @@ static void message(struct du_window *w,const struct desk_packet *p,void *ctx)
 int main(int argc,char **argv)
 {
     int channel=3; const char *script=NULL;
+    /* fx-areafix1 (LIFE): "--run=<program> [arguments...]" is the console
+     * window of a console program started from the Start menu, Run or the
+     * shell (the desktop's task_launch): the program runs at once with this
+     * window as its standard input and output, as Windows 98 starts a console
+     * program in a console window.
+     * fx-areafix-life2: the window closes when the program ends, as Windows
+     * 98's console window and an MS-DOS window with "Close on exit"; with
+     * --keep-open (the shortcut's Close on exit off, or the program's own
+     * default, apps/desktop/console_program.h) it stays, titled
+     * "Finished - <program>" like Windows 98's MS-DOS window, at the
+     * Terminal prompt. --keep-directory: the launch named a working
+     * directory (a shortcut's Start in); otherwise the user's home. */
+    char *run[TERM_ARGS]; int run_count=0, keep_open=0, keep_directory=0;
     for(int i=1;i<argc;i++) {
         if(!strncmp(argv[i],"--channel-fd=",13)) { char *end; long fd=strtol(argv[i]+13,&end,10); if(!argv[i][13] || *end || fd<3 || fd>=CIUKI_OPEN_MAX)return 2; channel=(int)fd; }
-        else if(script || argv[i][0]=='-')return 2; else script=argv[i];
+        else if(!strcmp(argv[i],"--keep-open") && !run_count) keep_open=1;
+        else if(!strcmp(argv[i],"--keep-directory") && !run_count) keep_directory=1;
+        else if(!strncmp(argv[i],"--run=",6)) {
+            if(script || run_count || !argv[i][6] || strchr(argv[i]+6,'/'))return 2;
+            run[run_count++]=argv[i]+6;
+            while(++i<argc && run_count<TERM_ARGS-1)run[run_count++]=argv[i];
+            if(i<argc)return 2;
+        }
+        else if(script || run_count || argv[i][0]=='-')return 2; else script=argv[i];
     }
+    run[run_count]=NULL;
+    if((keep_open || keep_directory) && !run_count)return 2;
     struct native_terminal *x=calloc(1,sizeof(*x)); if(!x)return 1;
     if(du_window_open_resizable(&x->window,&x->ui,channel,TERM_WIDTH,TERM_HEIGHT,_("Terminal"),304,168)) { free(x); return 1; }
     du_help_topic(&x->ui, "terminal"); /* G15 */
@@ -165,7 +188,19 @@ int main(int argc,char **argv)
     if(term_attach(&x->app,&x->ui,&h)) { du_window_destroy(&x->window); free(x); return 1; }
     x->window.user=x; x->window.message=message; x->window.close_request=close_request;
     x->window.query_end_session=query_end_session;
-    if(chdir(profile_home()))term_printf(&x->app,_("Working directory: %s\n"),term_strerror(errno));
+    if(!keep_directory && chdir(profile_home()))term_printf(&x->app,_("Working directory: %s\n"),term_strerror(errno));
     if(script) { x->app.busy=1; int r=term_lua(&x->app,script,0,NULL); x->app.busy=0; if(r)term_printf(&x->app,_("Lua: %s\n"),term_strerror(-r)); }
+    if(run_count) {
+        (void)du_window_set_title(&x->window,run[0]);
+        x->app.busy=1; x->app.interrupted=0;
+        int r=term_run_command(&x->app,run_count,run);
+        x->app.busy=0;
+        if(r<0 && r!=-EINTR && !x->app.quit)term_printf(&x->app,_("%s: %s (error %d)\n"),run[0],term_strerror(-r),-r);
+        /* A program that could not start keeps its message on screen. */
+        if(!keep_open && (r>=0 || r==-EINTR || x->app.quit)) {
+            term_detach(&x->app); du_window_destroy(&x->window); free(x); return 0;
+        }
+        if(!x->app.quit) { char finished[96]; snprintf(finished,sizeof(finished),_("Finished - %s"),run[0]); (void)du_window_set_title(&x->window,finished); }
+    }
     int r=du_run(&x->window,NULL,NULL); term_detach(&x->app); du_window_destroy(&x->window); free(x); return r<0 ? 1 : 0;
 }

@@ -690,6 +690,7 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
                 o->u.timer.tid = t->tid;
                 o->u.timer.armed = true;
                 o->signalled = false;
+                w32_timer_changed();
             }
             break;
         case W32_OBJ_TIMER_CANCEL:
@@ -807,6 +808,7 @@ void w32_thread_objects_cleanup(struct proc_thread *t)
     w32_free(s, sizeof(*s));
     t->w32 = 0;
 }
+#pragma weak w32_image_cache_process_exit
 void w32_process_cleanup(struct process *p)
 {
     if (!p->w32)
@@ -825,6 +827,7 @@ void w32_process_cleanup(struct process *p)
     w32_diagnostic_cleanup(p);
     for(unsigned d=0;d<26;d++)if(p->w32->drive_cwd[d]&&p->cwd_release)p->cwd_release(p->w32->drive_cwd[d]);
     w32_services_cleanup(p);
+    if (w32_image_cache_process_exit) w32_image_cache_process_exit(p); /* fx-dllcache: held headers */
     w32_views_cleanup(p);
     for (unsigned c = 0; c < 64; c++)
         if (p->w32->chunks[c]) {

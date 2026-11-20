@@ -325,6 +325,15 @@ bool fs_rtc_store(uint16_t date,uint16_t time,uint8_t tenths)
 }
 static struct task *fs_worker;
 static uint32_t service_tick;
+/* fx-syswait: 1 ms PIT ticks (deadline_after_ms adds milliseconds to g_ticks). */
+void fs_task_clock(uint32_t *cpu_ms, uint32_t *blocked_ms)
+{
+    uint32_t f = irq_save();
+    const struct task *t = g_current;
+    *cpu_ms = t ? (uint32_t)(t->user_ticks + t->kernel_ticks) : 0;
+    *blocked_ms = t ? (uint32_t)t->blocked_ticks : 0;
+    irq_restore(f);
+}
 void fs_calendar_init(void) { fs_set_calendar_clock(rtc_calendar); }
 void fs_worker_enter(void) { fs_worker = g_current; service_tick = fs_now_ms(); }
 void fs_worker_leave(void) { fs_worker = 0; }
@@ -382,4 +391,9 @@ void fs_depend_release(const void *object) { if (fs_host_depend_release) fs_host
 /* f1-93b: host models observe the kernel's preemption points (a starved
  * holder loses the CPU at each one, T23 b453bc92). */
 void fs_service(void) { if (fs_host_service) fs_host_service(); }
+void fs_task_clock(uint32_t *cpu_ms, uint32_t *blocked_ms)
+{
+    *cpu_ms = *blocked_ms = 0;
+    if (fs_host_task_clock) fs_host_task_clock(cpu_ms, blocked_ms);
+}
 #endif

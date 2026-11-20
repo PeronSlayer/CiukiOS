@@ -105,6 +105,9 @@ check acc.mail kind=program area=3 bound=20000 program=mail rows=NW-9
 check acc.telnet kind=program area=3 bound=20000 program=telnet rows=NW-10
 check acc.dcc kind=program area=3 bound=20000 program=dcc rows=NW-11
 check acc.demo kind=program area=3 bound=20000 program=demo
+# fx-areafix-life2: console programs open in the Terminal and their window closes when they end
+# (Windows 98), except where apps/desktop/console_program.h keeps it: Lua is interactive (it waits for
+# input, settled and closed by End Task); TCC prints its usage and ends, its window stays ("Finished - tcc").
 check acc.lua kind=program area=3 bound=20000 program=lua
 check acc.tcc kind=program area=3 bound=20000 program=tcc rows=SY-15
 check acc.cdplayer kind=win32 area=3 bound=20000 program=/WINDOWS/CDPLAYER.EXE rows=MM-5,AX-9
@@ -115,14 +118,24 @@ check browser.netsurf kind=program area=4 bound=30000 program=netsurf arg=about:
 check browser.local_page kind=program area=4 bound=30000 program=netsurf arg=file:///System/AreaTest/BROWSER.HTM reject="[netsurf] navigate error=" rows=NW-8
 check net.dialup kind=program area=4 bound=20000 program=files arg=dialup: rows=NW-11
 check net.wab32 kind=win32 area=4 bound=30000 program=/System/Win32/Fixtures/wabclient.exe reject="[win32] exit pid=%PID% *reason=crash" rows=NW-9
-check gfx.gl_fullscreen kind=gl area=5 bound=45000 program=gfxdemo arg="--benchmark 5 --fullscreen" expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[input] lease route=armed holder=%PID% " reject="[display] present_lease=refused pid=%PID% " rows=MM-10,DS-11,WM-18
-check gfx.gl_window kind=program area=5 bound=30000 program=gfxdemo arg="--benchmark 3" rows=DS-11
-check gfx.ddraw_fullscreen kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/ddraw-exercise.exe expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[input] lease route=armed holder=%PID% " reject="[win32] exit pid=%PID% *reason=crash" reject="[display] present_lease=refused pid=%PID% " rows=MM-10,W32-4,WM-18
+# fx-areafix1 GFX: gfxdemo is a native program and a benchmark that never captures the mouse; the kernel routes the
+# mouse only to a Win32 holder that captured it (proc/lease_input.c, user32 input.c pointer_request), so the route is
+# proved by gfx.ddraw_fullscreen. Here: the lease, its first presented frame and the benchmark's own verdict.
+check gfx.gl_fullscreen kind=gl area=5 bound=45000 program=gfxdemo arg="--benchmark 5 --fullscreen" expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="[gfxdemo] benchmark seconds=5 *status=ok " reject="[display] present_lease=refused pid=%PID% " rows=MM-10,DS-11,WM-18
+# fx-areafix1 GFX: "--benchmark 3" measures three seconds and exits by itself (kind gl, not program: upd12i
+# reported its normal end as window_closed_itself).
+check gfx.gl_window kind=gl area=5 bound=30000 program=gfxdemo arg="--benchmark 3" expect="[gfxdemo] benchmark seconds=3 *status=ok " rows=DS-11
+# fx-areafix1 GFX: the fixture holds SetCapture over its exclusive modes, as a game does, so the desktop arms the
+# kernel mouse route; on hardware it then waits 30 s for the QEMU observer that is absent (fixture.h), hence 90 s.
+check gfx.ddraw_fullscreen kind=win32 area=5 bound=90000 program=/System/Win32/Fixtures/ddraw-exercise.exe expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[input] lease route=armed holder=%PID% " reject="[win32] exit pid=%PID% *reason=crash" reject="[display] present_lease=refused pid=%PID% " rows=MM-10,W32-4,WM-18
 check gfx.gl_win32 kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/gl-exercise.exe reject="[win32] exit pid=%PID% *reason=crash" rows=W32-4,W32-2
 check w32.core kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/w32core.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=W32-2
 check dos.window kind=program area=6 bound=30000 program=dosbox rows=DOS-1,DOS-2,AX-16
 check dos.video_sb kind=dos area=6 bound=60000 program=/System/AreaTest/AREADOS.COM expect="[vm-audio] vm=* play_dma=" expect="[vm-audio] vm=* cadence blocks=" reject="[dosvm] create refused" rows=DOS-6,DOS-1,MM-9
-check inst.fixture kind=installer area=7 bound=120000 program=/System/Win32/Fixtures/ciuki-installer-fixture.exe rows=W32-5,CP-3
+# fx-areafix1 GFX: driven like a user: Enter on Components and Installation Folder, the window closes by itself
+# (AutoCloseWindow), the files exist; then the registered uninstaller (arg): Enter on Confirmation, Enter (Close) on
+# Completed, and the folder is gone. The installer must end with exit code 0.
+check inst.fixture kind=installer area=7 bound=120000 program=/System/Win32/Fixtures/ciuki-installer-fixture.exe arg="/Program Files/Ciuki Installer Fixture/uninstall.exe" expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=W32-5,CP-3
 check hw.keys kind=keys area=8 bound=15000 rows=TB-7,MM-3,PW-8
 check hw.standby kind=standby area=8 bound=180000 rows=PW-6,SD-1,PW-9
 check kernel.serial.uart kind=kernel area=8 bound=1000 kernel=serial.uart rows=DOS-12

@@ -24,9 +24,9 @@
 #include <time.h>
 #include <unistd.h>
 
-/* The MENU rows carry shell.h's action and flag numbers; the driver
- * (apps/areatest/areatest_main.c MENU_*) relies on these. */
-_Static_assert(SH_ACT_SUBMENU == 1 && SH_ITEM_SEPARATOR == 1u && SH_ITEM_DISABLED == 2u && SH_MENU_DOCUMENTS == 4, "AREATEST MENU numbers");
+/* The MENU rows carry shell.h's action and flag numbers; the census of the
+ * driver and the host test (apps/areatest/model.h AT_MENU_*) relies on these. */
+_Static_assert(SH_ACT_SUBMENU == AT_MENU_ACT_SUBMENU && SH_ITEM_SEPARATOR == AT_MENU_ITEM_SEPARATOR && SH_ITEM_DISABLED == AT_MENU_ITEM_DISABLED && SH_MENU_DOCUMENTS == AT_MENU_KIND_DOCUMENTS, "AREATEST MENU numbers"); /* l10n-ignore: build check */
 #define POLL_NS 2000000000ull
 static struct {
     int checked, enabled, claim;
@@ -120,6 +120,15 @@ int desk_areatest_launch(struct desktop *d, const char *program, const char *arg
     return count ? desk_task_launch_args(d, program, (const char *const *)args, count) : desk_task_launch(d, program, NULL);
 }
 
+/* Milliseconds from `at` to the service turn's clock; UINT32_MAX for none.
+ * A frame stamped by the live clock after this turn began is 0 ms old. */
+static uint32_t since_ms(const struct desktop *d, uint64_t at)
+{
+    if (!at) return UINT32_MAX;
+    if (d->now_ns < at) return 0;
+    uint64_t ms = (d->now_ns - at) / 1000000ull;
+    return ms >= UINT32_MAX ? UINT32_MAX - 1 : (uint32_t)ms;
+}
 static void reply(struct desktop *d, int i, uint32_t serial, uint32_t op, int32_t result, const void *payload, size_t n)
 {
     struct ciuki_message m;
@@ -164,11 +173,21 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
             if (!w->window || w->window_id != p->values[0]) continue;
             uint32_t first = w->damage_ns && w->launched_ns && w->damage_ns >= w->launched_ns ?
                 (uint32_t)((w->damage_ns - w->launched_ns) / 1000000ull) : UINT32_MAX;
-            uint32_t idle = w->last_damage_ns && d->now_ns >= w->last_damage_ns ? (uint32_t)((d->now_ns - w->last_damage_ns) / 1000000ull) : UINT32_MAX;
+            uint32_t idle = since_ms(d, w->last_damage_ns);
             uint32_t flags = (w->unresponsive ? DESK_AT_WINDOW_UNRESPONSIVE : 0) | (w->minimized ? DESK_AT_WINDOW_MINIMIZED : 0) |
                              (w->closing ? DESK_AT_WINDOW_CLOSING : 0) | (d->focus == k ? DESK_AT_WINDOW_FOCUSED : 0);
-            uint32_t v[5] = {w->internal ? d->self_pid : w->pid, first, idle, w->damages, flags};
-            for (unsigned n = 0; n < 5; n++) desk_put32(payload + n * 4, v[n]);
+            const struct desk_box shot = desk_outer(w);   /* fx-areashots: the rectangle of the window's screenshot */
+            /* fx-areafix1: ms since the latest frame that was not a caret blink
+             * (caret_damage.h; until the first one, since the first frame),
+             * the caret blinks, and how long the desktop's latest PING has
+             * waited for its answer (0 answered). */
+            uint32_t content = w->content_damage_ns ? since_ms(d, w->content_damage_ns) : idle;
+            uint32_t ping = w->ping_pending ? since_ms(d, w->ping_sent_ns) : 0;
+            if (ping == UINT32_MAX) ping = 0;
+            uint32_t v[12] = {w->internal ? d->self_pid : w->pid, first, idle, w->damages, flags,
+                              (uint32_t)shot.x, (uint32_t)shot.y, (uint32_t)shot.w, (uint32_t)shot.h,
+                              content, w->caret_damages, ping};
+            for (unsigned n = 0; n < 12; n++) desk_put32(payload + n * 4, v[n]);
             reply(d, i, p->serial, p->request, 0, payload, sizeof(v));
             return;
         }
@@ -197,6 +216,13 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         reply(d, i, p->serial, p->request, 0, NULL, 0);
         return;
     }
+    case DESK_AT_MENU_SHOW: {   /* fx-areashots */
+        uint16_t path[AT_SHOW_DEPTH];
+        for (unsigned k = 0; k < AT_SHOW_DEPTH; k++) path[k] = (uint16_t)(p->values[1 + k / 2] >> (16 * (k & 1)));
+        int r = desk_shell_areatest_menu_show(d, p->values[0] & 0xffu, (int)(p->values[0] >> 8), path);
+        reply(d, i, p->serial, p->request, r, NULL, 0);
+        return;
+    }
     default:
         reply(d, i, p->serial, p->request, -EINVAL, NULL, 0);
     }
@@ -211,6 +237,9 @@ void desk_areatest_frames_answer(struct desktop *d, const char *line, size_t len
     if (i < 0 || i >= DESK_CLIENTS) return;
     const struct desk_client *c = &d->clients[i];
     if (c->channel < 0 || !c->selftest || c->pid != watch.frames_pid) return;   /* the driver has gone */
-    if (length > 11 && !memcmp(line, "[selftest] ", 11)) { line += 11; length -= 11; }
-    reply(d, i, watch.frames_serial, DESK_AT_FRAMES, 0, line, length);
+    /* fx-areafix1: the script's line is longer than a payload; the compact form keeps every figure the
+     * driver reads, "complete=" first (model.h at_frames_compact). */
+    char compact[DESK_AT_PAYLOAD_MAX + 1];
+    size_t n = at_frames_compact(line, length, compact, sizeof(compact));
+    reply(d, i, watch.frames_serial, DESK_AT_FRAMES, 0, compact, n);
 }

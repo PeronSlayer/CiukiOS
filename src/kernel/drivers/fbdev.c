@@ -76,6 +76,21 @@ static uint32_t batch_video_first, batch_video_end, batch_video_generation;
 static uint32_t offscreen_end(uint32_t *first);
 static uint64_t full_count, full_bytes, full_total_us, full_last_us, full_max_us, full_log_tick;
 enum { CONSOLE_BUSY = 1, PRESENT_BUSY = 2 };
+/* fx-gamecursor2: the kernel's software pointer over a present lease
+ * (implementation at the end of this file, after the flip state). */
+static bool lsc_lease(uint32_t generation);
+static void lsc_exclude(unsigned slot, unsigned x, unsigned y, unsigned w, unsigned h);
+static void lsc_written(unsigned slot);
+static void lsc_capture_patch(uint8_t *rows, uint32_t row_bytes, unsigned first, unsigned count);
+static int lsc_request(const struct ciuki_accel_request *q, bool hardware);
+static bool lsc_track(uint32_t generation, int32_t x, int32_t y, int *err);
+static uint32_t lsc_native(uint32_t rgb);
+static void lsc_forget(unsigned slot);
+static void lsc_page_ready(unsigned slot);
+/* The engine page's window (lsc_map): weak for the fixtures that link
+ * fbdev without the MMIO window service; the kernel always has it. */
+#pragma weak vmm_reserve_mmio
+#pragma weak vmm_revoke_mmio
 
 /* fx-accellost: accel_blocked set only because the bound driver's snapshot
  * reports a quarantine (the driver decides whether that is recoverable);
@@ -615,7 +630,9 @@ int fbdev_present_native_rows(uint32_t generation, unsigned x, unsigned y, unsig
     else if (!present_begin(&device,&r)) e = -EBUSY;
     else {
         if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e = -EIO;
+        if (!e) lsc_exclude(0,x,y,width,rows);   /* fx-gamecursor2: the software pointer's pixels first */
         if (!e) swdib_write(&device,&r,&r,pixels,stride);
+        if (!e) lsc_written(0);
         (void)present_end(&device,&r,false);
     }
     presenter_unlock();
@@ -636,6 +653,7 @@ int fbdev_present_native_spans(uint32_t generation, unsigned x, unsigned y, unsi
     else if (!present_begin(&device,&r)) e = -EBUSY;
     else {
         if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e = -EIO;
+        if (!e) lsc_exclude(0,x,y,width,rows);   /* fx-gamecursor2 */
         uint32_t row_bytes = width*bytes;
         for (unsigned i = 0; i < rows && !e; i++)
             for (uint32_t at = 0; at < row_bytes && !e;) {
@@ -647,6 +665,7 @@ int fbdev_present_native_spans(uint32_t generation, unsigned x, unsigned y, unsi
                 swdib_write(&device,&piece,&piece,p,n);
                 at += n;
             }
+        if (!e) lsc_written(0);
         (void)present_end(&device,&r,false);
     }
     presenter_unlock();
@@ -705,6 +724,8 @@ int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void 
             for (;b<n;b++) dst[b]=src[b];
         }
         if (windowed) vmm_revoke_mmio(capture_window,capture_capacity);
+        /* fx-gamecursor2: screen reads exclude the software pointer. */
+        if (!e) lsc_capture_patch(pixels,device.width*(device.bpp/8),first,rows);
         (void)present_end(&device,&r,false);
     }
     presenter_unlock();
@@ -861,6 +882,7 @@ int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y)
     if (!live()) goto done;
     if (accel_inflight || accel_initializing) { err = -EBUSY; goto done; }
     if (generation != device.generation) { err = -EAGAIN; goto done; }
+    if (lsc_track(generation,x,y,&err)) goto done;   /* fx-gamecursor2: the lease's software pointer */
     if (!acceleration || policy_software_cursor() || !(acceleration->capabilities(acceleration->ctx)&2u)) {
         err = -EOPNOTSUPP; goto done;
     }
@@ -1082,6 +1104,17 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         (void)present_end(&device,&c,false); goto done;
     }
     struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+    if (lsc_lease(q->generation)) {
+        /* fx-gamecursor2: during a present lease a mode without a usable
+         * hardware cursor shows the pointer in software (Windows 95 DDK
+         * "Cursor Support": DIB engine cursor), and a colour pointer stays
+         * in software until a two-colour shape hands it back. 1: continue
+         * with the hardware cursor below. */
+        bool hardware = acceleration && !policy_software_cursor() && (acceleration->capabilities(acceleration->ctx)&2u);
+        err = lsc_request(q,hardware);
+        if (err != 1) goto done;
+        err = -ENODEV;
+    }
     if (!acceleration || policy_software_cursor() || !(acceleration->capabilities(acceleration->ctx)&2u)) {
         /* fx-accellost: the desktop hides a pointer it abandons before it
          * draws the software one; a quarantine may still owe that hide. */
@@ -1097,7 +1130,10 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
     if (q->operation == CIUKI_ACCEL_CURSOR_SET) {
         struct accel_cursor cursor;
         memcpy(cursor.mask,q->cursor_mask,sizeof(cursor.mask)); memcpy(cursor.image,q->cursor_image,sizeof(cursor.image));
-        cursor.foreground=swdib_pack(&device,q->colour); cursor.background=swdib_pack(&device,q->background);
+        cursor.foreground=lsc_native(q->colour); cursor.background=lsc_native(q->background);
+        /* fx-gamecursor2: the exact colours for cursor colour registers that
+         * take RGB (an 8-bpp lease's packed value is a palette index). */
+        cursor.foreground_rgb=q->colour&0xffffffu; cursor.background_rgb=q->background&0xffffffu; cursor.exact_rgb=true;
         err=acceleration->cursor_show(acceleration->ctx,false);
         if (!err) err=acceleration->cursor_set(acceleration->ctx,&cursor);
         if (!err) batch_cursor_shape=true;
@@ -2453,6 +2489,7 @@ uint32_t fbdev_flip_page(uint32_t generation, const char **method, uint32_t *hid
         uint64_t bytes=(uint64_t)device.pitch*(device.height+device.height);
         if (flip_engine_ready(acceleration) && end && (uint64_t)at+device.height<=end) {
             lease_flip=(struct flip_state){.generation=generation,.row=at,.method="engine",.ops=acceleration,.handle=-1};
+            lsc_forget(1);   /* fx-gamecursor2: a new second page carries no pointer */
             if (video_cache_epoch<INT32_MAX) video_cache_epoch++; /* the offscreen rows are the lease's */
             flip_timing_init(true);
             row=at;
@@ -2473,6 +2510,7 @@ uint32_t fbdev_flip_page(uint32_t generation, const char **method, uint32_t *hid
             if (mapped) {
                 lease_flip=(struct flip_state){.generation=generation,.row=device.height,.method="vbe",.mapped=mapped,
                     .handle=h,.handle_generation=hg};
+                lsc_forget(1);   /* fx-gamecursor2 */
                 flip_timing_init(false);
                 row=device.height;
             }
@@ -2505,6 +2543,7 @@ int fbdev_flip_rows(uint32_t generation, uint32_t page, unsigned x, unsigned y, 
         if (!present_begin(&device,&busy)) e=-EBUSY;
         else {
             if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e=-EIO;
+            if (!e) lsc_exclude(page ? 1u : 0u,x,y,width,rows);   /* fx-gamecursor2 */
             if (!e) swdib_write(&v,&r,&r,pixels,stride);
             (void)present_end(&device,&busy,false);
         }
@@ -2514,6 +2553,7 @@ int fbdev_flip_rows(uint32_t generation, uint32_t page, unsigned x, unsigned y, 
         if (!present_begin(&device,&busy)) e=-EBUSY;
         else {
             verify_writes();
+            lsc_exclude(page ? 1u : 0u,x,y,width,rows);   /* fx-gamecursor2: before the engine writes there */
             service_begin();
             e=acceleration->write_rect(acceleration->ctx,&dst,&dst,pixels,stride);
             service_end();
@@ -2558,6 +2598,7 @@ int fbdev_flip_show(uint32_t generation, uint32_t page)
     kmutex_lock(&presenter);
     int e=flip_live(generation) ? 0 : -EIO;
     if (!e && page && page!=lease_flip.row) e=-EINVAL;
+    if (!e) lsc_page_ready(page ? 1u : 0u);   /* fx-gamecursor2: the pointer is on the page before it is shown */
     if (!e && !lease_flip.mapped) {
         service_begin();
         e=lease_flip.ops->flip(lease_flip.ops->ctx,page,false);
@@ -2585,6 +2626,7 @@ int fbdev_flip_show(uint32_t generation, uint32_t page)
     if (!e && lease_flip.generation==generation) {
         lease_flip.shown=page; lease_flip.shown_ms=g_ticks;
         if (measured) { lease_flip.period_us=measured; lease_flip.timing="retrace"; }
+        lsc_page_ready(page ? 1u : 0u);   /* fx-gamecursor2: a move while the flip was programmed */
     }
     presenter_unlock();
     return e;
@@ -2601,6 +2643,9 @@ void fbdev_flip_home(void)
     }
     int handle=-1; gen_t generation=0; void *mapped=0;
     flip_take(&handle,&generation,&mapped);
+    /* fx-gamecursor2: the second page is gone; row 0 shows the pointer. */
+    lsc_forget(1);
+    lsc_page_ready(0);
     presenter_unlock();
     if (firmware && biosvm_video_display_start) (void)biosvm_video_display_start(0,0);
     if (handle>=0 || mapped) flip_release(handle,generation,mapped);
@@ -2643,3 +2688,347 @@ static void flip_forget(void)
     presenter_unlock();
     if (handle>=0 || mapped) flip_release(handle,generation,mapped);
 }
+
+/* --- fx-gamecursor2 (begin): the software pointer over a present lease ---
+ * f5-presenter-display.md "Lease pointer". Windows 98 shows the pointer over
+ * an exclusive full-screen program through the display driver: a hardware
+ * cursor where the chip has one, otherwise (and for colour cursors the chip
+ * cannot show) the DIB engine's software cursor. Windows 95 DDK "Cursor
+ * Support" (techshelps.github.io/MSDN/WIN95DDK/HTML/S2807.HTM): "Minidrivers
+ * for display adapters that do not support a hardware cursor can use the DIB
+ * engine cursor functions to set, move, and manage a software cursor";
+ * "Most minidrivers should just let the DIB Engine's software cursor code
+ * handle the drawing of the color cursor"; "A driver has to dynamically
+ * 'turn off' its hardware cursor and 'turn on' the DIB Engine's software
+ * cursor". DIB_BeginAccess CURSOREXCLUDE: "Exclude the cursor (if a software
+ * cursor) from the given rectangle"; Windows 3.1 DDK MoveCursor: "screen bits
+ * under the current cursor position are restored and the bits under the new
+ * position are saved".
+ *
+ * Only a present lease uses it (display_present.c begins and ends it with
+ * the lease's generation); the desktop draws its own software pointer
+ * otherwise. Every write of the leased picture passes this file: the CPU
+ * band writes (present_native_rows/spans, flip_rows), the engine band
+ * writes (flip_rows' write_rect) and, bracketed by exclude/include, the 3D
+ * paths. Each removes the pointer from the page it writes where the band
+ * overlaps it (save-under back), and the page on screen gets it again after
+ * the write; a page about to be flipped to gets it before the flip, so the
+ * scanout never shows a frame without it and the program's pixels are never
+ * left under it. Screen reads (capture) see the saved pixels instead.
+ * Presenter held for every state change and pixel access. */
+#include "lease_cursor_core.h"
+static struct {
+    uint32_t generation;          /* the lease's framebuffer generation; 0: no lease */
+    bool sw, visible, shape, indexed;
+    unsigned excluded;            /* a 3D frame is being written to the scanout */
+    int32_t x, y;
+    uint32_t w, h, serial;
+    uint32_t palette[256];        /* the program's (indexed leases) */
+    uint32_t argb[LCUR_MAX * LCUR_MAX];
+    struct lcur_saved page[2];    /* [0] row 0, [1] the flip's second page */
+    struct fbdev_lease_cursor_stats stats;
+} lsc;
+static bool lsc_lease(uint32_t generation)
+{
+    return lsc.generation && lsc.generation==device.generation && generation==device.generation && device.present;
+}
+static void lsc_format(struct lcur_format *f)
+{
+    *f=(struct lcur_format){.bytes=device.bpp/8,.red_size=device.red_size,.red_pos=device.red_pos,
+        .green_size=device.green_size,.green_pos=device.green_pos,.blue_size=device.blue_size,.blue_pos=device.blue_pos,
+        .palette=lsc.indexed && device.bpp==8 ? lsc.palette : 0};
+}
+/* The packed pixel of a colour in the leased mode: the nearest entry of
+ * the program's palette on an indexed lease (the DAC holds that palette). */
+static uint32_t lsc_native(uint32_t rgb)
+{
+    if (lsc_lease(device.generation) && lsc.indexed && device.bpp==8) return lcur_nearest(lsc.palette,rgb&0xffffffu);
+    return swdib_pack(&device,rgb);
+}
+static unsigned lsc_shown(void)
+{
+    return lease_flip.row && lease_flip.generation==device.generation && lease_flip.shown==lease_flip.row ? 1u : 0u;
+}
+static bool lsc_usable(void)
+{
+    return device.mapped && !device.windowed && (device.bpp==8 || device.bpp==16 || device.bpp==32) &&
+        device.pitch>=device.width*(device.bpp/8);
+}
+/* CPU view of rows [first, first+rows) of a page: row 0's mapping, the
+ * "vbe" flip's alias, or the engine page through capture_page's uncached
+ * window (revoked by lsc_unmap). */
+static bool lsc_map(unsigned slot, uint32_t first, uint32_t rows, struct lcur_page *p, bool *windowed)
+{
+    *windowed=false;
+    *p=(struct lcur_page){.pitch=device.pitch,.width=device.width,.height=device.height,.first=first,.rows=rows};
+    if (!lsc_usable() || !rows || first>device.height || rows>device.height-first) return false;
+    if (!slot) { p->base=device.mapped+(size_t)first*device.pitch; return true; }
+    if (!lease_flip.row || lease_flip.generation!=device.generation) return false;
+    if (lease_flip.mapped) { p->base=lease_flip.mapped+(size_t)(lease_flip.row+first)*device.pitch; return true; }
+    uint64_t end=(uint64_t)(lease_flip.row+first+rows)*device.pitch;
+    if (!vmm_replace_mmio || !vmm_reserve_mmio || !vmm_revoke_mmio || !change_capacity || !device.phys ||
+        (uint64_t)rows*device.pitch+PAGE_SIZE>change_capacity ||
+        (g_boot.display.vram_bytes && end>g_boot.display.vram_bytes) || device.phys+end>UINT32_MAX) return false;
+    if (!capture_window) {
+        capture_capacity=change_capacity;
+        capture_window=vmm_reserve_mmio(capture_capacity);
+        if (!capture_window) return false;
+    }
+    uint8_t *m=vmm_replace_mmio(capture_window,capture_capacity,device.phys+(lease_flip.row+first)*device.pitch,
+                                rows*device.pitch);
+    if (!m) return false;
+    *windowed=true; p->base=m;
+    return true;
+}
+static void lsc_unmap(bool windowed) { if (windowed && vmm_revoke_mmio) vmm_revoke_mmio(capture_window,capture_capacity); }
+static int lsc_cpu(void)
+{
+    if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) return -EIO;
+    return 0;
+}
+static void lsc_error(int e) { if (e) { lsc.stats.errors++; lsc.stats.last_error=e; } }
+static int lsc_restore(unsigned slot)
+{
+    struct lcur_saved *s=&lsc.page[slot];
+    if (!s->drawn) return 0;
+    if (!s->cw) { s->drawn=false; return 0; }
+    struct lcur_format f; lsc_format(&f);
+    struct lcur_page p; bool windowed;
+    /* Without a view the saved pixels cannot go back: forget them (the
+     * pointer stays until the program's next frame covers it). */
+    if (!lsc_map(slot,s->cy,s->ch,&p,&windowed)) { s->drawn=false; return -EIO; }
+    lcur_restore(&f,&p,s);
+    lsc_unmap(windowed);
+    lsc.stats.restores++;
+    return 0;
+}
+static int lsc_draw(unsigned slot)
+{
+    struct lcur_saved *s=&lsc.page[slot];
+    struct lcur_page whole={.pitch=device.pitch,.width=device.width,.height=device.height,.rows=device.height};
+    uint32_t cx,cy,cw,ch;
+    if (!lcur_clip(&whole,lsc.x,lsc.y,lsc.w,lsc.h,&cx,&cy,&cw,&ch)) {
+        s->drawn=true; s->x=lsc.x; s->y=lsc.y; s->serial=lsc.serial; s->cw=s->ch=0;
+        return 0;
+    }
+    struct lcur_format f; lsc_format(&f);
+    struct lcur_page p; bool windowed;
+    if (!lsc_map(slot,cy,ch,&p,&windowed)) return -EIO;
+    lcur_draw(&f,&p,lsc.argb,lsc.w,lsc.h,lsc.x,lsc.y,lsc.serial,s);
+    lsc_unmap(windowed);
+    if (!s->drawn) return -EIO;
+    lsc.stats.draws++;
+    return 0;
+}
+/* The page shows the pointer as it is now (or none). Presenter held and
+ * the caller's drawing claim taken. */
+static int lsc_sync(unsigned slot)
+{
+    struct lcur_saved *s=&lsc.page[slot];
+    bool want=lsc.sw && lsc.visible && lsc.shape && !lsc.excluded;
+    if (s->drawn==want && (!want || (s->x==lsc.x && s->y==lsc.y && s->serial==lsc.serial))) return 0;
+    int e=lsc_cpu();
+    if (!e) e=lsc_restore(slot);
+    if (!e && want) e=lsc_draw(slot);
+    framebuffer_write_drain();
+    lsc_error(e);
+    return e;
+}
+static void lsc_forget(unsigned slot) { lsc.page[slot].drawn=false; }
+/* Before a band is written to SLOT at x,y,w,h (caller: presenter, drawing
+ * claim): the pointer's saved pixels go back where the band overlaps it. */
+static void lsc_exclude(unsigned slot, unsigned x, unsigned y, unsigned w, unsigned h)
+{
+    if (!lsc_lease(device.generation) || !lcur_overlaps(&lsc.page[slot],x,y,w,h)) return;
+    int e=lsc_cpu();
+    if (!e) e=lsc_restore(slot);
+    framebuffer_write_drain();
+    lsc_error(e);
+    lsc.stats.excludes++;
+}
+/* After a band reached SLOT: the page on screen shows the pointer again. */
+static void lsc_written(unsigned slot)
+{
+    if (lsc_lease(device.generation) && slot==lsc_shown()) (void)lsc_sync(slot);
+}
+/* Presenter held, no claim: the page the scanout shows (or is about to). */
+static void lsc_page_ready(unsigned slot)
+{
+    if (!lsc_lease(device.generation)) return;
+    struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!present_begin(&device,&busy)) { lsc_error(-EBUSY); return; }
+    (void)lsc_sync(slot);
+    (void)present_end(&device,&busy,false);
+}
+static void lsc_capture_patch(uint8_t *rows, uint32_t row_bytes, unsigned first, unsigned count)
+{
+    if (!lsc_lease(device.generation)) return;
+    struct lcur_format f; lsc_format(&f);
+    lcur_patch(&f,&lsc.page[lsc_shown()],rows,row_bytes,first,count);
+}
+/* The position a request names, or the motion-time tracker's. */
+static void lsc_position(int32_t x, int32_t y)
+{
+    if (pointer_track_position) (void)pointer_track_position(device.generation,&x,&y);
+    lsc.x=x; lsc.y=y;
+}
+/* CURSOR_SET/MOVE/SHOW of the lease's desktop (fbdev_accel_request, the
+ * presenter held, generation checked). hardware: the mode has a usable
+ * hardware cursor. 1: continue with it. */
+static int lsc_request(const struct ciuki_accel_request *q, bool hardware)
+{
+    if (hardware && !lsc.sw) return 1;
+    if (!lsc_usable()) return -EOPNOTSUPP;
+    struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!present_begin(&device,&busy)) return -EBUSY;
+    int e=0;
+    if (q->operation==CIUKI_ACCEL_CURSOR_SET && hardware) {
+        /* A two-colour shape goes back to the hardware cursor. */
+        lsc.sw=false;
+        e=lsc_sync(lsc_shown());   /* a hidden page's old one goes before it is shown (lsc_page_ready) */
+        if (!e) e=1;
+    } else if (q->operation==CIUKI_ACCEL_CURSOR_SET) {
+        lcur_from_mono(q->cursor_mask,q->cursor_image,q->colour&0xffffffu,q->background&0xffffffu,lsc.argb);
+        lsc.w=lsc.h=32; lsc.shape=lsc.sw=true; lsc.serial++; lsc.stats.shapes++;
+        if (q->rect.width&CIUKI_CURSOR_SET_SHOW) {
+            lsc_position(q->rect.dst_x,q->rect.dst_y);
+            if (!lsc.visible) lsc.stats.shows++;
+            lsc.visible=true;
+        } else lsc.visible=false;   /* as the hardware cursor_set: loaded hidden */
+        e=lsc_sync(lsc_shown());
+    } else if (q->operation==CIUKI_ACCEL_CURSOR_MOVE) {
+        lsc_position(q->rect.dst_x,q->rect.dst_y); lsc.stats.moves++;
+        e=lsc_sync(lsc_shown());
+    } else {
+        if (q->colour && !lsc.shape) e=-ENODEV;
+        else {
+            if (q->colour && !lsc.visible) lsc.stats.shows++;
+            if (!q->colour && lsc.visible) lsc.stats.hides++;
+            lsc.visible=q->colour!=0;
+            e=lsc_sync(lsc_shown());
+        }
+    }
+    (void)present_end(&device,&busy,false);
+    if (lsc.sw) lsc.stats.software=true;
+    return e;
+}
+/* The motion-time tracker's move (fbdev_cursor_track, presenter held). */
+static bool lsc_track(uint32_t generation, int32_t x, int32_t y, int *err)
+{
+    if (!lsc_lease(generation) || !lsc.sw) return false;
+    struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!present_begin(&device,&busy)) { *err=-EBUSY; return true; }
+    lsc.x=x; lsc.y=y; lsc.stats.tracked++;
+    *err=lsc_sync(lsc_shown());
+    (void)present_end(&device,&busy,false);
+    return true;
+}
+void fbdev_lease_cursor_begin(uint32_t generation, bool indexed)
+{
+    kmutex_lock(&presenter);
+    lsc.generation=generation==device.generation ? generation : 0;
+    lsc.sw=lsc.visible=lsc.shape=false; lsc.indexed=indexed; lsc.excluded=0;
+    lsc.page[0].drawn=lsc.page[1].drawn=false; lsc.serial++;
+    memset(lsc.palette,0,sizeof(lsc.palette));   /* the lease's palette starts black (display_present.c grant) */
+    lsc.stats=(struct fbdev_lease_cursor_stats){0};
+    presenter_unlock();
+}
+void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
+{
+    kmutex_lock(&presenter);
+    if (lsc_lease(device.generation) && (lsc.page[0].drawn || lsc.page[1].drawn)) {
+        /* The program's last frame, without the pointer, until the desktop's
+         * mode and picture return. */
+        struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+        if (present_begin(&device,&busy)) {
+            /* Both pages: the revoke shows row 0 again after this. */
+            int e=lsc_cpu();
+            if (!e) e=lsc_restore(0);
+            if (!e) e=lsc_restore(1);
+            framebuffer_write_drain();
+            lsc_error(e);
+            (void)present_end(&device,&busy,false);
+        }
+    }
+    if (out) *out=lsc.stats;
+    lsc.generation=0; lsc.sw=lsc.visible=lsc.shape=false; lsc.excluded=0;
+    lsc.page[0].drawn=lsc.page[1].drawn=false;
+    presenter_unlock();
+}
+void fbdev_lease_cursor_palette(uint32_t generation, const uint32_t palette[256])
+{
+    kmutex_lock(&presenter);
+    if (lsc_lease(generation) && lsc.indexed) {
+        memcpy(lsc.palette,palette,sizeof(lsc.palette));
+        lsc.serial++;   /* the pointer's colours are the nearest entries of the new palette */
+        if (lsc.sw) lsc_page_ready(lsc_shown());
+    }
+    presenter_unlock();
+}
+/* The 3D paths write the scanout with the engine, outside the band
+ * writers: the pointer leaves the screen before, and returns after. */
+void fbdev_lease_cursor_exclude(uint32_t generation)
+{
+    kmutex_lock(&presenter);
+    if (lsc_lease(generation)) {
+        lsc.excluded++;
+        if (lsc.page[0].drawn || lsc.page[1].drawn) {
+            struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+            int e=-EBUSY;
+            if (present_begin(&device,&busy)) {
+                e=lsc_cpu();
+                if (!e) e=lsc_restore(0);
+                if (!e) e=lsc_restore(1);
+                framebuffer_write_drain();
+                (void)present_end(&device,&busy,false);
+            }
+            /* Never leave a save-under the engine may overwrite. */
+            lsc_error(e); lsc_forget(0); lsc_forget(1);
+            lsc.stats.excludes++;
+        }
+    }
+    presenter_unlock();
+}
+void fbdev_lease_cursor_include(uint32_t generation)
+{
+    kmutex_lock(&presenter);
+    if (lsc_lease(generation) && lsc.excluded && !--lsc.excluded && lsc.sw) lsc_page_ready(lsc_shown());
+    presenter_unlock();
+}
+/* CIUKI_ACCEL_CURSOR_ARGB (grants.c copied the pixels): a colour pointer
+ * over the lease, always the software one (no driver offers a colour
+ * hardware cursor: accel_ops.cursor_limits is unset everywhere). */
+int fbdev_cursor_argb(uint32_t generation, int32_t x, int32_t y, uint32_t w, uint32_t h, bool show,
+                      const uint32_t *pixels)
+{
+    if (!pixels || !w || !h || w>LCUR_MAX || h>LCUR_MAX) return -EINVAL;
+    if (!initialized || !device.present) return -ENODEV;
+    if (changing) return -EBUSY;
+    kmutex_lock(&presenter);
+    int e=-ENODEV;
+    struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!live()) goto done;
+    if (accel_inflight || accel_initializing) { e=-EBUSY; goto done; }
+    if (generation!=device.generation) { e=-EAGAIN; goto done; }
+    if (!lsc_lease(generation) || !lsc_usable()) { e=-EOPNOTSUPP; goto done; }
+    if (!present_begin(&device,&busy)) { e=-EBUSY; goto done; }
+    e=0;
+    if (!lsc.sw && acceleration && (acceleration->capabilities(acceleration->ctx)&2u))
+        e=acceleration->cursor_show(acceleration->ctx,false);   /* the hardware cursor gives way */
+    else if (!lsc.sw && acceleration && acceleration->cursor_off) e=acceleration->cursor_off(acceleration->ctx);
+    if (!e) {
+        memcpy(lsc.argb,pixels,(size_t)w*h*4u);
+        lsc.w=w; lsc.h=h; lsc.shape=lsc.sw=true; lsc.serial++; lsc.stats.colour++; lsc.stats.software=true;
+        if (show) {
+            lsc_position(x,y);
+            if (!lsc.visible) lsc.stats.shows++;
+            lsc.visible=true;
+        } else lsc.visible=false;
+        e=lsc_sync(lsc_shown());
+    }
+    (void)present_end(&device,&busy,false);
+done:
+    presenter_unlock();
+    return e;
+}
+/* --- fx-gamecursor2 (end) --- */

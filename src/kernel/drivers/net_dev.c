@@ -37,6 +37,12 @@ static int driver_pack_query(uint32_t address,uint32_t bytes)
     return copy_to_user(address,&q,sizeof(q));
 }
 
+/* fx-idlework2: POLLIN while this description has not read the current
+ * adapter state (the fx-26 model of /dev/media). */
+int net_poll_events(struct file_description *f)
+{
+    return !f->observed_valid || f->observed != net_state_serial() ? POLLIN : 0;
+}
 int net_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, uint32_t bytes)
 {
     if (!file_fd_object(p, fd)) return -EBADF;
@@ -87,6 +93,10 @@ int net_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, uin
     if (err) return err;
     if (state.version != CIUKI_NET_VERSION) return -EOPNOTSUPP;
     if (state.size != sizeof(state) || state.reserved0[0] || state.reserved0[1] || state.reserved1) return -EINVAL;
+    /* The serial is taken before the state: a change made meanwhile leaves
+     * the description readable again. */
+    uint32_t serial = net_state_serial();
     net_state_snapshot(&state);
+    d->observed = serial; d->observed_valid = true;
     return copy_to_user(address, &state, sizeof(state));
 }

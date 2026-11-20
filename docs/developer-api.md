@@ -1263,6 +1263,14 @@ CIUKI_CHANNEL_REPLY; framed services/readiness channels reject it.
 
 ```c
 #define CIUKI_CHANNEL_NOTIFY 32u
+```
+
+KEY: code = set-1 position, value 0 up, 1 down, 2 autorepeat. fx-gamekeys:
+an autorepeat's value2 counts the further autorepeats of the same key that
+were folded into it while it waited unread (Windows repeat count minus
+one); 0 everywhere else.
+
+```c
 #define CIUKI_INPUT_KEY 1
 #define CIUKI_INPUT_TEXT 2
 #define CIUKI_INPUT_MOTION 3
@@ -2067,6 +2075,12 @@ char vendor[48];
 
 Read-only /dev/net carrier snapshot. IP configuration is reserved for lwIP.
 Initialize version/size and zero reserved fields before NET_GET_STATE.
+fx-idlework2: poll() on a /dev/net description reports POLLIN while it has
+not read (NET_GET_STATE) the current adapter state: presence, driver, MAC,
+link, running/quarantined/disabled state, reason or IPv4 address (the frame
+counters are not a change). Windows 98: the NDIS status indication
+(NdisMIndicateStatus media connect/disconnect) and the RNA connection
+events behind the tray's network icon; before, the tray re-read every 2 s.
 
 ```c
 #define CIUKI_NET_VERSION 1u
@@ -4719,6 +4733,112 @@ uint32_t reserved;
 };
 ```
 
+fx-idlework2: session state change readiness, /dev/session (read-only,
+any native client). poll() reports POLLIN while the description has not
+read the current serials (the fx-26 model of /dev/mixer and /dev/media).
+SESSION_GET_EVENTS: record = struct ciuki_session_events, size = sizeof;
+returns the per-source serials and marks them read. A serial moves only
+when its content changed, never on an unchanged provider poll:
+screen = a CIUKI_DISPLAY_SCREEN policy revision (configuration, SPI and
+SC_SCREENSAVE/SC_MONITORPOWER commands, external saver status) or its
+display inhibition (`inhibited`); power = the call-73 STATUS facts the
+desktop acts on (provider, ownership, error, AC, lid, shutdown requests,
+per battery presence, state, charge percent and the 5-minute remaining-
+time threshold) or an EVENTS counter; backlight = the BRIGHTNESS record
+apart from its own sequence (method, flags, level, percent, firmware key
+changes, the last SET's result). The reader then takes the facts from the
+existing calls. Windows 98: WM_POWERBROADCAST PBT_APMPOWERSTATUSCHANGE
+(sent on AC/battery-flag changes and percentage steps), the screen saver
+started by USER's own idle timer through WM_SYSCOMMAND SC_SCREENSAVE.
+
+```c
+#define CIUKI_SESSION_VERSION 1u
+#define SESSION_GET_EVENTS 0x5301u
+struct ciuki_session_events {
+    uint32_t version;
+    uint32_t size;
+    uint32_t serial;
+```
+
+out: moves with any source below
+
+```c
+uint32_t screen;
+```
+
+out: screen-saver policy and display inhibition
+
+```c
+uint32_t power;
+```
+
+out: power status and events
+
+```c
+uint32_t backlight;
+```
+
+out: panel backlight record
+
+```c
+uint32_t reserved[2];
+};
+```
+
+fx-idlework2: native directory change notification on an open directory
+descriptor, the twin of the Win32 W32_F_WATCH (FindFirstChangeNotification
+/ FindNextChangeNotification) over the same VFS watch service (FAT, NTFS,
+CD-ROM media, network shares). ciuki_devctl(dirfd, CIUKI_DIR_WATCH, record,
+sizeof): the first call arms a watch of the directory for `filter`
+(CIUKI_DIR_NOTIFY_* = FILE_NOTIFY_CHANGE_* classes; `subtree` 0 or 1);
+every later call re-arms it (FindNextChangeNotification; filter and
+subtree of the first call stay). Once armed, poll() on the descriptor
+reports POLLIN after a matching change until the next re-arm (an unarmed
+directory stays always readable). The watch ends at the description's
+last close. Errors: ENOTDIR, EINVAL (filter/subtree/reserved), EOPNOTSUPP
+(a device-provider directory that has no watchable volume), ENOSPC (no
+watch left: VFS_WATCHES in all, 16 per process). out flags: WIDE when the
+subtree is too large to follow exactly and the watch signals any change
+of its volume (spurious, never lost).
+
+```c
+#define CIUKI_DIR_WATCH_VERSION 1u
+#define CIUKI_DIR_WATCH 0x4601u
+#define CIUKI_DIR_NOTIFY_FILE_NAME 0x001u
+#define CIUKI_DIR_NOTIFY_DIR_NAME 0x002u
+#define CIUKI_DIR_NOTIFY_ATTRIBUTES 0x004u
+#define CIUKI_DIR_NOTIFY_SIZE 0x008u
+#define CIUKI_DIR_NOTIFY_LAST_WRITE 0x010u
+#define CIUKI_DIR_NOTIFY_LAST_ACCESS 0x020u
+#define CIUKI_DIR_NOTIFY_CREATION 0x040u
+#define CIUKI_DIR_NOTIFY_SECURITY 0x100u
+#define CIUKI_DIR_NOTIFY_ALL 0x17fu
+#define CIUKI_DIR_WATCH_WIDE 1u
+struct ciuki_dir_watch {
+    uint32_t version;
+    uint32_t size;
+    uint32_t filter;
+```
+
+CIUKI_DIR_NOTIFY_*
+
+```c
+uint32_t subtree;
+```
+
+0 or 1
+
+```c
+uint32_t flags;
+```
+
+out: CIUKI_DIR_WATCH_*
+
+```c
+uint32_t reserved;
+};
+```
+
 f2-33: process enumeration (call 70) and termination request (call 71).
 One system record, then process records in ascending PID order.
 
@@ -7200,6 +7320,19 @@ Without the flag CURSOR_SET loads the shape hidden, as before.
 #define CIUKI_CURSOR_SET_SHOW 1u
 ```
 
+fx-gamecursor: while a Win32/native present lease suspends the session
+desktop's display grant (every other request: -EBUSY), that desktop may
+still send CURSOR_SET, CURSOR_MOVE and CURSOR_SHOW on its display grant,
+with `generation` = the lease's framebuffer generation (the GRANT reply's
+generation), to show the leased program's pointer. Any other generation,
+process, trusted grant or suspension (DOS full screen, lease transaction,
+concealed console) answers -EBUSY. fx-gamecursor2: a leased mode without a
+hardware cursor shows the kernel's software pointer instead of answering
+-EOPNOTSUPP (see CIUKI_ACCEL_CURSOR_ARGB). INPUT_POINTER_TRACK may be
+armed on the same generation.
+The kernel hides the cursor and disarms the tracker when the lease ends.
+No record changes.
+
 Optional display-grant service. Native rectangles have software fallback;
 cursor returns -EOPNOTSUPP when the desktop must draw its overlay.
 Generation prevents stale operations across a firmware mode change.
@@ -7337,6 +7470,29 @@ is quarantined as for every synchronous request (-EIO).
 
 ```c
 #define CIUKI_ACCEL_WAIT_MARKER 19u
+```
+
+fx-gamecursor2: a colour pointer over a present lease (f5-presenter-
+display.md "Lease pointer"). The lease's desktop sends it on its display
+grant with `generation` = the lease's framebuffer generation, under the
+same admission as CURSOR_SET/MOVE/SHOW (proc/grants.c). rect.dst_x/dst_y:
+the shape's top-left on the leased screen (the motion-time tracker's
+position when it is armed); rect.width/height: 1..32 (SM_CXCURSOR);
+rect.src_x/src_y zero; write.pixels_lo/stride: ARGB rows, straight
+(not premultiplied) alpha as the desktop's pointer images; every other
+write field zero. colour
+CIUKI_CURSOR_ARGB_SHOW shows it at once, otherwise it is loaded hidden.
+The kernel draws it in software over the leased picture (save-under,
+restored around every write of the program's frames), as the Windows 98
+DIB engine does for colour cursors; CURSOR_MOVE/SHOW then move and show
+it, and a later two-colour CURSOR_SET returns to the hardware cursor
+where the mode has one. -EOPNOTSUPP outside a present lease. A mode
+without a hardware cursor also answers CURSOR_SET/MOVE/SHOW with the
+software pointer during a lease (no longer -EOPNOTSUPP there).
+
+```c
+#define CIUKI_ACCEL_CURSOR_ARGB 20u
+#define CIUKI_CURSOR_ARGB_SHOW 1u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u
@@ -8104,6 +8260,9 @@ includes every input event up to `sequence`; rx/ry are its speed
 remainders, speed the numerator over 8, hot the loaded shape's hotspot,
 clip the pointer clip rectangle (flag 2). Flag 1 arms; a disarmed
 publication stops the kernel's moves. Generation checked, on screen.
+fx-gamecursor: during a present lease the desktop arms it on the lease's
+generation for the leased program's pointer; while INPUT_LEASE_ROUTE
+carries the mouse, the route's position moves it.
 
 fx-t31-ui review: 0x490a is INPUT_FORCE_CONTROL (above); 0x490b is free
 (abi_layout_test.c checks every INPUT_* devctl number is distinct).
@@ -8112,6 +8271,20 @@ fx-t31-ui review: 0x490a is INPUT_FORCE_CONTROL (above); 0x490b is free
 #define INPUT_POINTER_TRACK 0x490Bu
 #define CIUKI_POINTER_TRACK_ARMED 1u
 #define CIUKI_POINTER_TRACK_CLIP 2u
+```
+
+fx-gamecursor2: the record's map fields are valid (size 92 only). With
+MAP the position, clip and absolute (tablet) scaling are in the desktop's
+coordinate space space_width x space_height (CLIP required), and the
+pointer's screen point on the leased mode is
+map_x + ((x - origin_x) / divisor) * scale (C integer division), likewise
+for y; its top-left is that point minus hot. A scaled or centred lease
+then moves at motion time too. Size 60 is the record before these fields
+(no map), still accepted.
+
+```c
+#define CIUKI_POINTER_TRACK_MAP 4u
+#define CIUKI_POINTER_TRACK_V1_SIZE 60u
 struct ciuki_pointer_track {
     uint32_t size;
     uint32_t generation;
@@ -8128,6 +8301,19 @@ struct ciuki_pointer_track {
     int32_t clip_y;
     int32_t clip_w;
     int32_t clip_h;
+    int32_t map_x;
+```
+
+60: fx-gamecursor2, flag MAP
+
+```c
+int32_t map_y;
+    int32_t origin_x;
+    int32_t origin_y;
+    uint32_t divisor;
+    uint32_t scale;
+    uint32_t space_width;
+    uint32_t space_height;
 };
 ```
 
@@ -9642,6 +9828,20 @@ flags: bit 0 exact placement, bit 1 builtin region, bit 2 DATAFILE. address is i
 bytes is raw snapshot length. UNMAP releases an image view. No native fd
 or kernel pointer crosses this boundary. WORD uses private generation-keyed
 compare/enqueue/wake; spurious returns are allowed.
+fx-dllcache: HEADERS (path in) resolves and authorizes the path like OPEN
+and serves the image from the kernel image cache: address/bytes return a
+private read-only snapshot of its SizeOfHeaders bytes only, source returns
+the length OPEN would have returned; the file is read and hashed only when
+its content version is not cached. W32_STATUS_NOT_IMPLEMENTED means "not
+cacheable" (network file, invalid image, changed while read): use OPEN.
+IMAGE with W32_LDR_CACHED maps the image whose headers HEADERS returned
+(source/bytes: that snapshot), with the same placement flags; a cached
+image mapped at another base is relocated already and its mapped
+OptionalHeader.ImageBase is the base it was relocated for.
+fx-dllcache2: for the process's own image path while the spawn's source
+is still retained, HEADERS binds that source once: a cached EXE (the
+bytes whose SHA-256 selected the shims) is returned as above, a retained
+snapshot answers W32_STATUS_NOT_IMPLEMENTED (OPEN binds it as before).
 
 ```c
 #define W32_LOADER 0x107u
@@ -9649,9 +9849,11 @@ compare/enqueue/wake; spurious returns are allowed.
 #define W32_LDR_OPEN 1u
 #define W32_LDR_IMAGE 2u
 #define W32_LDR_UNMAP 3u
+#define W32_LDR_HEADERS 4u
 #define W32_LDR_EXACT 1u
 #define W32_LDR_BUILTIN 2u
 #define W32_LDR_DATAFILE 4u
+#define W32_LDR_CACHED 8u
 struct ciuki_w32_loader_args {
     struct ciuki_w32_header header;
     uint32_t action;
@@ -11174,14 +11376,23 @@ STATS: payload the compositor's cumulative counters as u64 pairs (low,
   damage_px, copy_bytes; result 0.
 MENU: a = menu kind (0 the Start menu, else the SH_MENU_* kind a SUBMENU
   entry names), b = entry index; result = entries in that menu; payload
-  "label\ticon\taction\targ\tflags\thash16\thash32" (hashes: FNV-1a of
-  the pixels the menu draws, 0 without an icon).
+  "label\ticon\taction\targ\tflags\thash16\thash32\tclass" (hashes: FNV-1a
+  of the pixels the menu draws, 0 without an icon; class "generic" when
+  the picture is the default program icon, "document" for a file shown
+  with its type's icon, else "own", fx-areafix1).
 FRAMES: starts the frame-test script (selftest_frames.h); result 0, then
   one unsolicited AREATEST_RESULT (serial of the request, op FRAMES) with
-  the "desktop_frames ..." figure text.
+  the script's figures in the compact form of apps/areatest/model.h
+  at_frames_compact ("complete=C full=... move_bytes=...", fx-areafix1).
 WINDOW: a = window id; payload u32 pid, first-frame ms after launch
   (UINT32_MAX none), ms since the last frame, frames received, flags
-  (1 unresponsive, 2 minimized, 4 closing, 8 focused).
+  (1 unresponsive, 2 minimized, 4 closing, 8 focused), then (fx-areashots)
+  i32 x, y, w, h: the window's frame with its drop shadow in screen
+  coordinates (desk_outer), the rectangle of its screenshot (36 bytes),
+  then (fx-areafix1) ms since the last frame that was not a caret blink
+  (caret_damage.h), caret blinks received, and ms the latest PING has
+  waited for its PONG (0 when answered): 48 bytes (a reader of the first
+  20 or 36 still works).
 KEY: a = CIUKI_CONSUMER_* volume/brightness action, pressed and released
   through the desktop's own handler; payload u32 volume, muted,
   brightness index before, the same after, mixer state; result 0 or -errno.
@@ -11191,9 +11402,18 @@ INPUT: a = CIUKI_INPUT_KEY (keys only), b = key code (1..767, the
   kernel's input codes), c = 1 press, 0 release, 2 repeat; the event goes
   through desk_input as a keyboard's would (the kernel's trusted secure
   attention is not reachable this way).
+MENU_SHOW (fx-areashots): a = depth (0..4) in the low byte, or 0xff to close,
+  and the expected menu kind of the last level (the census named it) in the
+  bits above (a >> 8); b = the SUBMENU entry indices of levels 0 and 1, c =
+  those of levels 2 and 3 (16 bits each, the lower level in the low half).
+  Opens the real Start menu and the chain of submenus down to that menu,
+  for the screenshot; depth 0 is the Start menu alone; 0xff closes it.
+  Result: the open levels, -ENOENT when the live menu differs from the
+  census, -EINVAL for a bad depth or kind, -EBUSY while the machine powers
+  down.
 
 ```c
-enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_LAST = DESK_AT_INPUT };
+enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_LAST = DESK_AT_MENU_SHOW };
 #define DESK_AT_PAYLOAD_MAX DESK_ARG_MAX
 #define DESK_AT_WINDOW_UNRESPONSIVE 1u
 #define DESK_AT_WINDOW_MINIMIZED 2u

@@ -98,3 +98,18 @@ zero sectors, but a zero run longer than the protected prefix plus one batch
 ends the text, so it no longer reads every reserved sector of the three logs.
 `scripts/capture_physical_logs.py` copies all three logs and `CIUKIST.LOG`.
 Evidence: `docs/validation/fx-t31-ui.md`.
+
+## Amendment fx-idlework (2026-11-20)
+
+The acc-installers QEMU runs (image `69722789…`) wrote the disk 2-3 times a
+second with the system idle. Three producers kept doing so after the desktop's
+own records were removed: the empty block queue's 5 s record (each log write
+dirtied the queue again, so the record fed itself), the pager's unchanged line
+every 30 s and the APM cost window every 60 s, all protected lines. Now
+`[storage] queue name=… depth=0/0/0 …` and its per-unit rows, `[pager] stats `
+and `[apm] window calls=` are coalescible statistics (the 10 s tail is
+unchanged); a queue with work waiting (`depth` not `0/0/0`) and every other
+queue record still drain at once. `blkreq.c` reports a trickle of completed
+requests (fewer than 16, no cancellation, timeout, refusal or limit change) at
+a 10 min heartbeat; `pager.c` repeats an unchanged line only at a 10 min
+heartbeat. Research and host evidence: `docs/validation/fx-idlework.md`.

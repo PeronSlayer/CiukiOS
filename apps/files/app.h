@@ -229,6 +229,9 @@ struct files_app {
     int (*shell_record)(struct files_app *, const struct desk_launch_record *);
     int (*spawn)(struct files_app *, const char *program, char *const argv[]);
     void (*close)(struct files_app *);
+    /* fx-areafix-life2: a close asked for during a CiukiDOS update/restore:
+     * the window closes once that step's result has been dismissed. */
+    int close_after_result;
     /* fx-explorer: Folder Options changed single/double click: tell the desktop. */
     void (*click_style)(struct files_app *, int single);
     void (*close_declined)(struct files_app *);
@@ -249,7 +252,7 @@ struct files_app {
     struct ciuki_media_state media;
     struct files_drive_label drive_labels[26];
     char remote_drives[26][FM_PATH];
-    struct files_space { uint64_t total, free; unsigned known; } volume_spaces[26];
+    struct files_space { uint64_t total, free; unsigned known; uint32_t generation; } volume_spaces[26];
     int (*network_targets)(char [26][FM_PATH]);
     int (*media_label)(unsigned drive, char out[33]);
     /* fx-autorun: label plus AutoPlay verb (files.c: ap_drive_info); when
@@ -293,6 +296,9 @@ struct files_app {
     struct desk_launch_record property_link, property_link_saved;
     unsigned property_game;
     int property_link_dos;
+    /* fx-areafix-life2: the shortcut opens a bundled console program
+     * (console_program.h): its Program page has "Close on exit". */
+    int property_link_console;
     char property_dos_target[FM_PATH];
     char property_dos_command[97];
     struct fm_meta property_link_source;

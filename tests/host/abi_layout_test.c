@@ -468,6 +468,7 @@ _Static_assert(CIUKI_FONT_CACHE_GLYPHS==512u,"libfont glyph cache entries per fa
 _Static_assert(CIUKI_FONT_CACHE_BYTES==256u*1024u,"libfont glyph cache byte cap per face");
 #include "../../sdk/win32/include/w32/server.h"
 _Static_assert(W32R_CALLER == 4u, "fx-q3resp caller attribution packet kind");
+_Static_assert(W32R_PACKET_INLINE == 2u, "fx-w32first inline-reply packet version");
 _Static_assert(W32R_PROCESS_OWNER == 26u, "Recycle Bin process identity RPC");
 _Static_assert(W32R_PRINT_NOTIFY == 27u, "print worker notification RPC");
 /* fx-wormsauto: the window directory record gains its owner (GW_OWNER of another
@@ -1115,6 +1116,15 @@ _Static_assert(DESK_V3_ICON_ABOUT == 256u, "fx-aboutui ShellAbout one-shot icon 
 #include "../../sdk/win32/include/w32/window_handles.h"
 _Static_assert((uintptr_t)HWND_MESSAGE == (uintptr_t)(intptr_t)-3, "fx-hiddencreate HWND_MESSAGE");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
+/* fx-areashots: the AREATEST operations of the desktop protocol (installed as ciuki/desktop.h). MENU_SHOW is the next
+ * operation after INPUT; DESK_AT_WINDOW's reply grew from five words to nine (the window's screenshot rectangle), then to twelve (fx-areafix1:
+ * ms since the last non-caret frame, caret blinks, the PING's wait). */
+_Static_assert(DESK_AREATEST == 120u && DESK_AREATEST_RESULT == 121u, "fx-area-selftest AREATEST message numbers");
+_Static_assert(DESK_AT_STATS == 1u && DESK_AT_MENU == 2u && DESK_AT_FRAMES == 3u && DESK_AT_WINDOW == 4u, "fx-area-selftest AREATEST operations 1-4");
+_Static_assert(DESK_AT_KEY == 5u && DESK_AT_STANDBY == 6u && DESK_AT_INPUT == 7u, "fx-area-selftest AREATEST operations 5-7");
+_Static_assert(DESK_AT_MENU_SHOW == 8u, "fx-areashots AREATEST operation 8: show a Start menu level");
+_Static_assert(DESK_AT_LAST == DESK_AT_MENU_SHOW, "fx-areashots AREATEST last operation");
+_Static_assert(DESK_AT_WINDOW_UNRESPONSIVE == 1u && DESK_AT_WINDOW_MINIMIZED == 2u && DESK_AT_WINDOW_CLOSING == 4u && DESK_AT_WINDOW_FOCUSED == 8u, "AREATEST window flags");
 /* fx-q3resp: ciuki/desktop.h is installed from the desktop protocol header.
  * No kernel syscall record changes; each added decoded field is checked. */
 _Static_assert(DESK_APPEARANCE_PARTS==4u,"Beta appearance parts");
@@ -1666,7 +1676,9 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_POINTER_TRACK_ARMED", CIUKI_POINTER_TRACK_ARMED, 1u},
     {"constant.CIUKI_CURSOR_SET_SHOW", CIUKI_CURSOR_SET_SHOW, 1u},
     {"constant.CIUKI_POINTER_TRACK_CLIP", CIUKI_POINTER_TRACK_CLIP, 2u},
-    {"sizeof.ciuki_pointer_track", sizeof(struct ciuki_pointer_track), 60u},
+    {"constant.CIUKI_POINTER_TRACK_MAP", CIUKI_POINTER_TRACK_MAP, 4u},   /* fx-gamecursor2 */
+    {"constant.CIUKI_POINTER_TRACK_V1_SIZE", CIUKI_POINTER_TRACK_V1_SIZE, 60u},
+    {"sizeof.ciuki_pointer_track", sizeof(struct ciuki_pointer_track), 92u},
     {"alignof.ciuki_pointer_track", _Alignof(struct ciuki_pointer_track), 4u},
     {"offsetof.ciuki_pointer_track.size", __builtin_offsetof(struct ciuki_pointer_track,size), 0u},
     {"offsetof.ciuki_pointer_track.generation", __builtin_offsetof(struct ciuki_pointer_track,generation), 4u},
@@ -1683,6 +1695,14 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_pointer_track.clip_y", __builtin_offsetof(struct ciuki_pointer_track,clip_y), 48u},
     {"offsetof.ciuki_pointer_track.clip_w", __builtin_offsetof(struct ciuki_pointer_track,clip_w), 52u},
     {"offsetof.ciuki_pointer_track.clip_h", __builtin_offsetof(struct ciuki_pointer_track,clip_h), 56u},
+    {"offsetof.ciuki_pointer_track.map_x", __builtin_offsetof(struct ciuki_pointer_track,map_x), 60u},
+    {"offsetof.ciuki_pointer_track.map_y", __builtin_offsetof(struct ciuki_pointer_track,map_y), 64u},
+    {"offsetof.ciuki_pointer_track.origin_x", __builtin_offsetof(struct ciuki_pointer_track,origin_x), 68u},
+    {"offsetof.ciuki_pointer_track.origin_y", __builtin_offsetof(struct ciuki_pointer_track,origin_y), 72u},
+    {"offsetof.ciuki_pointer_track.divisor", __builtin_offsetof(struct ciuki_pointer_track,divisor), 76u},
+    {"offsetof.ciuki_pointer_track.scale", __builtin_offsetof(struct ciuki_pointer_track,scale), 80u},
+    {"offsetof.ciuki_pointer_track.space_width", __builtin_offsetof(struct ciuki_pointer_track,space_width), 84u},
+    {"offsetof.ciuki_pointer_track.space_height", __builtin_offsetof(struct ciuki_pointer_track,space_height), 88u},
     /* fx-dinputdirect: mouse input routed to the full-screen lease holder. */
     {"constant.INPUT_LEASE_ROUTE", INPUT_LEASE_ROUTE, 0x490Cu},
     {"constant.CIUKI_INPUT_LEASE_FD", (uint32_t)CIUKI_INPUT_LEASE_FD, 0xfffffffeu},
@@ -2994,6 +3014,38 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_BACKLIGHT_CAN_SET", CIUKI_BACKLIGHT_CAN_SET, 1u},
     {"constant.CIUKI_BACKLIGHT_HOTKEYS", CIUKI_BACKLIGHT_HOTKEYS, 2u},
     {"constant.CIUKI_BACKLIGHT_PENDING", CIUKI_BACKLIGHT_PENDING, 4u},
+    /* fx-idlework2: /dev/session readiness and the native directory watch. */
+    {"sizeof.ciuki_session_events", sizeof(struct ciuki_session_events), 32u},
+    {"alignof.ciuki_session_events", _Alignof(struct ciuki_session_events), 4u},
+    {"offsetof.ciuki_session_events.version", __builtin_offsetof(struct ciuki_session_events, version), 0u},
+    {"offsetof.ciuki_session_events.size", __builtin_offsetof(struct ciuki_session_events, size), 4u},
+    {"offsetof.ciuki_session_events.serial", __builtin_offsetof(struct ciuki_session_events, serial), 8u},
+    {"offsetof.ciuki_session_events.screen", __builtin_offsetof(struct ciuki_session_events, screen), 12u},
+    {"offsetof.ciuki_session_events.power", __builtin_offsetof(struct ciuki_session_events, power), 16u},
+    {"offsetof.ciuki_session_events.backlight", __builtin_offsetof(struct ciuki_session_events, backlight), 20u},
+    {"offsetof.ciuki_session_events.reserved", __builtin_offsetof(struct ciuki_session_events, reserved), 24u},
+    {"sizeof.ciuki_dir_watch", sizeof(struct ciuki_dir_watch), 24u},
+    {"alignof.ciuki_dir_watch", _Alignof(struct ciuki_dir_watch), 4u},
+    {"offsetof.ciuki_dir_watch.version", __builtin_offsetof(struct ciuki_dir_watch, version), 0u},
+    {"offsetof.ciuki_dir_watch.size", __builtin_offsetof(struct ciuki_dir_watch, size), 4u},
+    {"offsetof.ciuki_dir_watch.filter", __builtin_offsetof(struct ciuki_dir_watch, filter), 8u},
+    {"offsetof.ciuki_dir_watch.subtree", __builtin_offsetof(struct ciuki_dir_watch, subtree), 12u},
+    {"offsetof.ciuki_dir_watch.flags", __builtin_offsetof(struct ciuki_dir_watch, flags), 16u},
+    {"offsetof.ciuki_dir_watch.reserved", __builtin_offsetof(struct ciuki_dir_watch, reserved), 20u},
+    {"constant.CIUKI_SESSION_VERSION", CIUKI_SESSION_VERSION, 1u},
+    {"constant.SESSION_GET_EVENTS", SESSION_GET_EVENTS, 21249u},
+    {"constant.CIUKI_DIR_WATCH_VERSION", CIUKI_DIR_WATCH_VERSION, 1u},
+    {"constant.CIUKI_DIR_WATCH", CIUKI_DIR_WATCH, 17921u},
+    {"constant.CIUKI_DIR_NOTIFY_FILE_NAME", CIUKI_DIR_NOTIFY_FILE_NAME, 1u},
+    {"constant.CIUKI_DIR_NOTIFY_DIR_NAME", CIUKI_DIR_NOTIFY_DIR_NAME, 2u},
+    {"constant.CIUKI_DIR_NOTIFY_ATTRIBUTES", CIUKI_DIR_NOTIFY_ATTRIBUTES, 4u},
+    {"constant.CIUKI_DIR_NOTIFY_SIZE", CIUKI_DIR_NOTIFY_SIZE, 8u},
+    {"constant.CIUKI_DIR_NOTIFY_LAST_WRITE", CIUKI_DIR_NOTIFY_LAST_WRITE, 16u},
+    {"constant.CIUKI_DIR_NOTIFY_LAST_ACCESS", CIUKI_DIR_NOTIFY_LAST_ACCESS, 32u},
+    {"constant.CIUKI_DIR_NOTIFY_CREATION", CIUKI_DIR_NOTIFY_CREATION, 64u},
+    {"constant.CIUKI_DIR_NOTIFY_SECURITY", CIUKI_DIR_NOTIFY_SECURITY, 256u},
+    {"constant.CIUKI_DIR_NOTIFY_ALL", CIUKI_DIR_NOTIFY_ALL, 383u},
+    {"constant.CIUKI_DIR_WATCH_WIDE", CIUKI_DIR_WATCH_WIDE, 1u},
     {"constant.CIUKI_PPP_VERSION", CIUKI_PPP_VERSION, 1u},
     {"constant.CIUKI_PPP_CHUNK", CIUKI_PPP_CHUNK, 1024u},
     {"constant.COM_PPP_START", COM_PPP_START, 1129251329u},
@@ -3191,6 +3243,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_REFRESH_LINES", CIUKI_REFRESH_LINES, 1u},
     {"constant.CIUKI_ACCEL_COPY_MARK", CIUKI_ACCEL_COPY_MARK, 18u},   /* fx-deskmotion2: EXA MarkSync */
     {"constant.CIUKI_ACCEL_WAIT_MARKER", CIUKI_ACCEL_WAIT_MARKER, 19u},   /* fx-deskmotion2: EXA WaitMarker */
+    {"constant.CIUKI_ACCEL_CURSOR_ARGB", CIUKI_ACCEL_CURSOR_ARGB, 20u},   /* fx-gamecursor2: colour lease pointer */
+    {"constant.CIUKI_CURSOR_ARGB_SHOW", CIUKI_CURSOR_ARGB_SHOW, 1u},
     {"constant.CIUKI_ACCEL_CAP_MARKERS", CIUKI_ACCEL_CAP_MARKERS, 4u},   /* fx-deskmotion2: QUERY answer bit */
     {"constant.CIUKI_ACCEL_QUERY_COMMANDS", CIUKI_ACCEL_QUERY_COMMANDS, 12u},
     {"constant.CIUKI_BATCH_VERSION", CIUKI_BATCH_VERSION, 1u},
@@ -3963,9 +4017,11 @@ static const struct expectation expectations[] = {
     {"constant.W32_LDR_OPEN", W32_LDR_OPEN, 1u},
     {"constant.W32_LDR_IMAGE", W32_LDR_IMAGE, 2u},
     {"constant.W32_LDR_UNMAP", W32_LDR_UNMAP, 3u},
+    {"constant.W32_LDR_HEADERS", W32_LDR_HEADERS, 4u},
     {"constant.W32_LDR_EXACT", W32_LDR_EXACT, 1u},
     {"constant.W32_LDR_BUILTIN", W32_LDR_BUILTIN, 2u},
     {"constant.W32_LDR_DATAFILE", W32_LDR_DATAFILE, 4u},
+    {"constant.W32_LDR_CACHED", W32_LDR_CACHED, 8u},
     {"sizeof.ciuki_w32_loader_args", sizeof(struct ciuki_w32_loader_args), 40u},
     {"alignof.ciuki_w32_loader_args", _Alignof(struct ciuki_w32_loader_args), 4u},
     {"offsetof.ciuki_w32_loader_args.header", __builtin_offsetof(struct ciuki_w32_loader_args, header), 0u},

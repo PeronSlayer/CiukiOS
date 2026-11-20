@@ -199,7 +199,8 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     case W32_LOADER: {
         const struct ciuki_w32_loader_args *a=record;
         if(a->action==W32_LDR_OPEN)return !a->path||a->source||a->bytes||a->address||a->flags?-EINVAL:0;
-        if(a->action==W32_LDR_IMAGE)return a->path||!a->source||!a->bytes||a->flags&~7u?-EINVAL:0;
+        if(a->action==W32_LDR_IMAGE)return a->path||!a->source||!a->bytes||a->flags&~15u?-EINVAL:0;
+        if(a->action==W32_LDR_HEADERS)return !a->path||a->source||a->bytes||a->address||a->flags?-EINVAL:0;
         if(a->action==W32_LDR_UNMAP)return a->path||a->source||a->bytes||!a->address||a->flags?-EINVAL:0;
         return -EINVAL;
     }

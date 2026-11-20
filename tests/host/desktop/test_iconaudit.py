@@ -30,15 +30,10 @@ CLASS_ICONS = {"tango-dos-game"}
 IDENTITY = {"ciuki"}
 # One subject reached two ways: the Printers folder from Settings and as its Control Panel applet.
 SAME_SUBJECT = {"applet:printers": "program:printers"}
-# Control Panel applets whose icon equals a program's or a Start menu command's. The
-# applet icons (apps/desktop/settings_catalog.h) belong to the cpaudit lane, which audits
-# applet function and icons; each pair is reported there. Remove a pair when it is fixed.
-CPAUDIT_PENDING = {
-    frozenset({"applet:accwiz", "program:control"}),     # preferences-desktop: Accessibility Wizard = Control Panel
-    frozenset({"applet:internet", "program:netsurf"}),   # internet-web-browser: Internet Options = NetSurf
-    frozenset({"applet:effects", "program:paint"}),      # applications-graphics: Visual Effects = CiukPaint
-    frozenset({"applet:power", "action:5:0"}),           # system-shutdown: Power Management = Start > Shut Down (SH_ACT_SHUTDOWN)
-}
+# Control Panel applets whose icon equals a program's or a Start menu command's. fx-areafix1 gave
+# Accessibility Wizard, Internet Options, Visual Effects and Power Management their own icons (the
+# trial census of shell.menu found them); a pair added here must name the lane that owns it.
+CPAUDIT_PENDING = set()
 # Applets still drawn with a generic icon (cpaudit lane, settings_catalog.h).
 CPAUDIT_GENERIC = {"applet:default-programs"}      # application-x-executable
 
@@ -69,6 +64,7 @@ class IconAuditMenuTests(unittest.TestCase):
         sources += desktop.SHELL_SOURCES
         sources += [ROOT / "apps/libdeskui" / n for n in ("icons.c", "icon_map.c", "iconx.c", "fileicon.c")]
         sources += [ROOT / "tests/host/desktop" / n for n in ("fake.c", "iconaudit_menu_test.c")]
+        sources += [ROOT / "apps/areatest/model.c"]   # fx-areafix1: the census rule of the trial self-test (shell.menu)
         subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                         "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", *assets.defines(),
@@ -87,6 +83,8 @@ class IconAuditMenuTests(unittest.TestCase):
             assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
             assert "PASS fx-iconaudit menus" in result.stdout, result.stdout[-2000:]
             cls.rows[language] = [line.split("\t")[1:] for line in result.stdout.splitlines() if line.startswith("ITEM\t")]
+            cls.census = getattr(cls, "census", {})
+            cls.census[language] = (result.stdout, [line for line in result.stdout.splitlines() if line.startswith("CENSUS_SUMMARY ")])
         for raw in sorted(folder.glob("iconaudit-*.xrgb")):
             cls.frames[raw.stem] = raw.read_bytes()
         review = os.environ.get("CIUKI_FONT_REVIEW")
@@ -123,6 +121,20 @@ class IconAuditMenuTests(unittest.TestCase):
             self.assertTrue(all(any(what == g for _, _, _, what in self.rows[language]) for g in CPAUDIT_GENERIC))
         print(f"PASS icons: {len(self.rows['en'])} rows (EN) and {len(self.rows['it'])} (IT), no shared icon "
               f"outside the DOS game class and {len(CPAUDIT_PENDING)} applet pairs reported to cpaudit")
+
+    def test_trial_census(self):
+        """fx-areafix1: shell.menu of the trial self-test over the same menus (production census rows and
+        apps/areatest/model.c at_menu_census_row): no two subjects on one picture, no entry without one."""
+        for language in ("en", "it"):
+            stdout, summary = self.census[language]
+            self.assertEqual(len(summary), 1, language)
+            figures = dict(item.split("=") for item in summary[0].split()[1:])
+            bad = [line for line in stdout.splitlines() if line.startswith("CENSUS\t") and line.split("\t")[2] in ("duplicate", "missing", "bad")]
+            self.assertEqual(bad, [], language)
+            self.assertEqual((figures["duplicates"], figures["missing"]), ("0", "0"), language)
+            self.assertGreaterEqual(int(figures["menus"]), 20, language)
+            self.assertIn("PASS fx-areafix1 G20 shortcut names migrated", stdout)
+        print(f"PASS census: {summary[0]}")
 
     def test_windows_98_layout(self):
         labels = lambda name: [label for label, _, _ in self.menu("en", name)]

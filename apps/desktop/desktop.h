@@ -18,6 +18,7 @@ struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
 #include "access.h"
 #include "serialkeys.h"
 #include "../libdeskui/mailbox.h"
+#include "caret_damage.h"
 #include <stddef.h>
 #define DESK_CLIENTS ((int)DESK_CLIENT_SLOTS)
 /* fx-bc-w32q round 4: launches in flight have their own table (one bit per
@@ -183,6 +184,11 @@ struct desk_gfx_stats {
 struct desk_client {
     unsigned web_slot; /* 1..CFG_WEB_ITEMS, assigned at Web CREATE only */
     int channel, surface, hello, window, unresponsive, ping_pending, ping_queued, resync_pending;
+    /* fx-idlework: the desktop queued something for this window since its
+     * last PING. Windows 98 calls a thread hung only while it leaves input
+     * unprocessed (IsHungAppWindow: not waiting for input for 5 s); an idle
+     * window is not pinged, so it and the desktop both stay asleep. */
+    int ping_owed;
     int configure_pending, focus_pending, close_pending;
     int commit_pending, resizable, zoomed;
     unsigned cursor, native_flags;
@@ -207,10 +213,17 @@ struct desk_client {
      * clock. fx-inputlat also retains native key/focus typeahead here. */
     struct ciuki_message *v3_over; unsigned v3_over_head, v3_over_count, v3_over_lost;
     int v3_busy, v3_busy_mark;
+    /* fx-gamekeys: an autorepeat was folded into this window's unread one, so
+     * its TEXT is in that count too (key_folded); on a transport, the window
+     * (slot + 1) whose key edge a full queue could not keep, owed a RESYNC. */
+    unsigned key_folded, key_resync_slot;
     uint64_t v3_progress_ns;
     struct desk_box v3_clip;
     int32_t v3_visibility;
     unsigned v3_cursor, v3_cursor_valid;
+    /* fx-gamecursor: order of this client's last DESK_SET_CURSOR (desktop's
+     * cursor_serial), 0 none; a native client's only while it holds a lease. */
+    uint32_t cursor_serial;
     uint32_t v3_lease_w, v3_lease_h, v3_lease_bpp, v3_lease_wanted, v3_lease_mode;
     struct desk_pointer_image *v3_cursor_image[4];
     /* fx-bc-w32q round 4: the per-slot buffers below are allocated when a
@@ -251,6 +264,13 @@ struct desk_client {
     int selftest;                 /* fx-area-selftest: the /Programs/areatest started for a trial request (areatest_desk.c) */
     uint64_t last_damage_ns;      /* fx-area-selftest: its latest frame (AREATEST WINDOW) */
     uint32_t damages;             /* fx-area-selftest: frames received */
+    /* fx-areafix1 (caret_damage.h): the latest frame that was not a caret
+     * blink, the blinks counted apart, the blink tracker, and this damage's
+     * verdict (client_frame_ready). */
+    uint64_t content_damage_ns;
+    uint32_t caret_damages;
+    struct desk_caret_track caret_track;
+    int damage_caret;
     int gfxdemo;                  /* launch-bound graphics diagnostics authority */
     int dosbox;                   /* launch-bound DOS full-screen menu */
     /* fx-pif DOS_POLICY of a DOS window (protocol.h): dos_policy once one
@@ -285,7 +305,17 @@ struct desk_client {
     struct nc_spec notify_draft;
     uint32_t notify_serial, notify_body;
     int flash;                    /* G18: visual inversion, never activation */
-    uint64_t notice_flash_ns;     /* service notice attention until explicit activation */
+    /* fx-instfocus: a window shown without the activation (a background
+     * service notice, a late AutoPlay or logon window) asks for attention
+     * on its taskbar button only, as Windows does when it refuses a
+     * foreground switch (FlashWindowEx FLASHW_TRAY, uCount =
+     * SPI_GETFOREGROUNDFLASHCOUNT, then the button stays highlighted): its
+     * caption keeps the inactive colours. notice_flash_ns: the next toggle,
+     * UINT64_MAX once the button is steady, 0 when activated; tray_flash:
+     * the button's highlight; notice_flashes: toggles left. */
+    uint64_t notice_flash_ns;
+    int tray_flash;
+    unsigned notice_flashes;
     int initial_show;             /* shortcut Run state, consumed on CREATE */
     unsigned launch_origin;      /* retained through asynchronous presentation */
     int launch_origin_pending;   /* Win32 PID result has not been published yet */
@@ -629,6 +659,9 @@ struct desktop {
     int (*mail_send)(struct desktop *,const char *); /* fx-gap61 axr3: File > Send of Paint and WordPad: absolute path of the one attachment; 0 queued, -errno */
     struct desk_ops ops;
     int display, input, output, focus, drag;
+    /* fx-instfocus: the window that received the last key press recorded by
+     * "[desktop] keys" (one record per change of the keyboard's recipient). */
+    uint32_t key_record_window;
     int v3_pointer_window; /* slot + 1, zero means no capture/clip */
     unsigned v3_cursor_id, v3_cursor_slot, v3_cursor_hidden;
     uint32_t v3_lease_window, v3_lease_generation, v3_lease_state, v3_lease_pid;
@@ -670,7 +703,7 @@ struct desktop {
      * event the position includes; pointer_published the last state sent. */
     int (*pointer_track)(struct desktop *, const struct ciuki_pointer_track *);
     uint32_t input_sequence;
-    uint32_t pointer_published[15];   /* a struct ciuki_pointer_track (60 bytes) */
+    uint32_t pointer_published[23];   /* a struct ciuki_pointer_track (92 bytes; fx-gamecursor2 map fields) */
     unsigned pointer_track_errors;
     /* fx-dinputdirect: while a full-screen lease holder has the pointer
      * captured, the kernel routes the mouse to it (INPUT_LEASE_ROUTE);
@@ -682,6 +715,31 @@ struct desktop {
     int lease_route_last_error; /* fx-hlplay: the kernel's last refusal (negative errno) */
     uint64_t lease_route_retry_ns;    /* q3vid: a refused arm is asked again from this time */
     uint32_t lease_route_generation;  /* q3vid: the lease generation the route was armed for */
+    /* fx-gamecursor: the leased program's pointer (compositor.c
+     * desk_lease_pointer_tick). cursor_serial orders DESK_SET_CURSOR
+     * requests, cursor_images counts installed client cursor images. The
+     * lease pointer is the hardware cursor on the lease's framebuffer
+     * generation: loaded/shown/key/x/y what the kernel was last told, the
+     * counters the bounded per-lease record. */
+    uint32_t cursor_serial, cursor_images;
+    int pointer_absolute;   /* an absolute (tablet) position arrived: scaled to the desktop, not the leased mode */
+    struct desk_lease_pointer {
+        uint32_t generation, pid, key, images;
+        int loaded, shown, tracked, unsupported, visibility, hidden;
+        int32_t x, y, hot_x, hot_y;
+        struct desk_box clip;
+        unsigned shows, hides, shapes, moves, errors, refused;
+        int last_error;
+        uint64_t retry_ns;
+        /* fx-gamecursor2: colour shapes (CIUKI_ACCEL_CURSOR_ARGB), the
+         * animation of the current image on the lease's own clock, and the
+         * desktop space's map onto the leased mode for the tracker. */
+        int colour, colour_refused;
+        unsigned frame, colours, frames;
+        const struct desk_pointer_image *anim;
+        uint64_t anim_started_ns, next_ns;
+        int32_t map_x, map_y, origin_x, origin_y, divisor, scale;
+    } lease_pointer;
     const uint32_t *portrait;
     uint64_t saver_idle, saver_frame, saver_poll;
     unsigned saver_active, saver_kind, saver_sequence, saver_reported;
@@ -689,6 +747,19 @@ struct desktop {
     int monitor_off, monitor_failed, saver_external_running, saver_display_inhibited;
     int (*screen_control)(struct ciuki_screen_control *);
     int (*monitor_power)(int);
+    /* fx-idlework2: the kernel's change readiness replaces the timed polls
+     * of an idle session. Each: -1 not yet known, 1 the kernel reports the
+     * change (poll POLLIN), 0 refused (older kernel, no node): the former
+     * cadence applies. session_events: /dev/session (screen-saver policy and
+     * inhibition, power, backlight; session_seen the serials last read);
+     * net_events: /dev/net; media_events_on: the /dev/media watch;
+     * links_watched: 1 while every shortcut root has an armed directory
+     * watch (CIUKI_DIR_WATCH), so the 60 s rescan is not needed.
+     * saver_suppressed_seen: the saver was suppressed at the last tick (its
+     * idle time restarts when the suppression ends). */
+    int session_events, net_events, media_events_on, links_watched;
+    uint32_t session_seen[3];
+    int saver_suppressed_seen;
 
     /* Shell icons (desktop.c: libdeskui's Tango store, icon_map.c keys such as
      * "program:files"); NULL draws none. */
@@ -757,6 +828,11 @@ struct desktop {
      * tooltip left, blended away over the new screen, from the RAM frame at the moment it goes. */
     struct desk_tip_ghost { struct desk_box box; uint32_t *pixels; uint64_t start_ns; unsigned step; } tip_ghost[DESK_TIP_GHOSTS];
     uint8_t keys[513];
+    /* fx-gamekeys: autorepeats folded into an unread one, unread key records
+     * a full transport gave up for a key edge, RESYNCs owed for a lost edge,
+     * key-ups synthesised for the focus (release), since boot and at the
+     * start of the current full-screen lease. */
+    struct desk_gamekeys { uint64_t folded, evicted, resynced, released; } gamekeys, gamekeys_base;
     uint32_t buttons, routed_buttons;
     uint32_t routed_popup;   /* fx-owned-dialogs-2: the no-activate pop-up that took the held buttons (window id) */
     uint64_t order, now_ns, clock_second, presents, inputs, received, replied;
@@ -894,6 +970,7 @@ struct desktop {
      * owning connection's slot + 1, 0 for a free entry. */
     struct desk_win32_hotkey { int anchor; uint32_t window, id, modifiers, vk, tid; } win32_hotkeys[DESK_HOTKEYS];
     int launch_show;              /* scoped by the shortcut launcher */
+    int launch_console;           /* fx-areafix-life2: the shortcut's "Close on exit" (DESK_LINK_CONSOLE_*), scoped likewise */
     int (*drop_snapshot)(struct desktop *); /* private read-only drag surface */
     uint64_t v3_links_next;
     /* f2-95: DESK_LINKS_SCAN asks the shortcut worker for a scan at the next
@@ -1166,6 +1243,7 @@ int desk_contains(struct desk_box, int32_t, int32_t);
 int desk_hit(const struct desktop *, int32_t, int32_t);
 int desk_program_add(struct desktop *, const char *name, const uint8_t *elf, size_t);
 int desk_program_graphical(const char *name);
+int desk_program_console(const char *name);   /* fx-areafix1: started in the Terminal (shell.c) */
 int desk_ide_launch(struct desktop *, const char *path);
 const char *desk_program_label(const char *name);
 const char *desk_program_description(const char *name);   /* catalog.h application record, or NULL */
@@ -1351,6 +1429,7 @@ void desk_dos_pointer(struct desktop *);   /* fx-pif: a DOS window's exclusive m
 int desk_ignore_sigpipe(void);
 int desk_add_client(struct desktop *, int channel);
 void desk_drop_client(struct desktop *, int index);
+int desk_program_last_window(const struct desktop *, int index); /* fx-w32first */
 void desk_receive(struct desktop *, int index, const struct ciuki_message *);
 /* fx-q3perf4: what the desktop serves while a full-screen present lease is
  * held (Windows 98: an exclusive DirectX/GL application owns the display and
@@ -1361,6 +1440,7 @@ int desk_lease_record_line(char *, size_t, uint64_t window_ns, const char *route
 void desk_receive_turn(struct desktop *, int index,
     int (*receive)(int, struct ciuki_message *, uint32_t));
 void desk_queue(struct desktop *, int index, const struct ciuki_message *);
+void desk_gamekeys_lease(struct desktop *, int begin, uint32_t pid);   /* fx-gamekeys: key line per full-screen lease */
 int desk_client_button_pending(const struct desktop *, int index);   /* fx-phantomclick: a button message not yet on the channel */
 void desk_flush(struct desktop *, int index);
 void desk_heartbeat(struct desktop *, uint64_t now_ns);
@@ -1380,6 +1460,15 @@ void desk_modal_alert(struct desktop *, int modal);
 void desk_modal_alert_tick(struct desktop *);
 uint64_t desk_modal_alert_deadline(const struct desktop *);
 #define DESK_ALERT_FLASH_NS 70000000ull
+/* fx-instfocus: the taskbar attention of a window shown without the
+ * activation. Windows 98/2000 default ForegroundFlashCount = 3 (Microsoft
+ * Learn, SystemParametersInfo SPI_GETFOREGROUNDFLASHCOUNT): three
+ * highlights, 500 ms apart (the desktop's former notice cadence), then the
+ * button stays highlighted until the user activates the window. */
+#define DESK_NOTICE_FLASH_COUNT 3u
+#define DESK_NOTICE_FLASH_NS 500000000ull
+void desk_notice_attention(struct desktop *, int index);   /* shown below the foreground: start the taskbar attention */
+void desk_notice_attention_tick(struct desktop *, int index); /* the shell's turn: advance it when due */
 /* The task (root owner) of slot i is active: i or a window it owns has the focus. */
 int desk_task_active(const struct desktop *, int index);
 /* fx-owned-dialogs-2: the slot of window id (or -1); the no-activate pop-ups
@@ -1481,6 +1570,7 @@ static inline int desk_popup_sizing(const struct desk_client *c)
     ((c->v3_style&3u)==DESK_V3_POPUP && (c->v3_style&DESK_V3_SIZING)) : desk_popup_border(c->v3_style)==4); }
 void desk_saver_config(struct desktop *);
 void desk_saver_tick(struct desktop *);
+uint64_t desk_saver_deadline(const struct desktop *, uint64_t now);   /* fx-idlework2 */
 int desk_saver_start(struct desktop *, unsigned kind);
 int desk_saver_input(struct desktop *, const struct ciuki_input_event *);
 void desk_input(struct desktop *, const struct ciuki_input_event *);
@@ -1503,6 +1593,10 @@ void desk_lease_route_tick(struct desktop *); /* fx-dinputdirect, input.c */
  * full-screen lease is active (0 without one), and the pointer kept in it. */
 int desk_lease_screen(const struct desktop *, struct desk_box *);
 void desk_lease_pointer_confine(struct desktop *);
+/* fx-gamecursor: the leased program's pointer on the leased screen (each
+ * frame turn; records and resets when the lease ends). */
+void desk_lease_pointer_tick(struct desktop *);
+void desk_lease_pointer_turn(struct desktop *);   /* fx-gamecursor2: tick and tracker, every loop turn of a lease */
 const char *desk_lease_route_state(const struct desktop *); /* fx-hlplay: "armed" or why not (input.c) */
 int desk_pointer_install(struct desktop *, int slot, unsigned id, const void *, unsigned bytes, unsigned size);
 void desk_cursor_motion(struct desktop *);

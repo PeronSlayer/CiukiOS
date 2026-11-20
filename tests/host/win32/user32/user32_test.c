@@ -524,6 +524,7 @@ static DWORD frames_invalid, frame_calls, frame_inject_error, frame_inject_count
 /* fx-hlplay round 3: run once inside the next admitted FRAME, while the
  * kernel would be reading the screen copy (another thread drawing). */
 static void (*frame_during)(void);
+static void gm_scanout_frame(const struct ciuki_w32_display_args *r); /* fx-gamemenus */
 static DWORD lease_surface_w = 320, lease_surface_h = 200;
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
@@ -841,6 +842,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       frame_first = r->first;
       frame_count = r->count;
       frame_address = r->address;
+      gm_scanout_frame(r);
       __atomic_add_fetch(&frames_seen, 1, __ATOMIC_SEQ_CST);
       if (frame_during) {
         void (*during)(void) = frame_during;
@@ -4608,6 +4610,7 @@ static void hl_menu_run(BOOL x555) {
 }
 #include "ownerdraw_menu_test.inc"
 #include "redraw_order_test.inc"
+#include "gamemenus_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -4623,6 +4626,7 @@ static void test_hl_primary_surface(void) {
   hl_menu_run(1);
   test_ownerdraw_menu(); /* area3d round 2 */
   test_redraw_order(); /* hlmenu2 */
+  test_gamemenus_exposure(); /* fx-gamemenus */
   puts("TRACE fx-hlmenu: the launcher's child windows (an owner-drawn button blitted from an 8-bit "
        "bitmap, a SetDIBitsToDevice title animation) reach the leased screen at their own offsets");
   /* The fx-hlfix presenter sequence (grace frame, logo frames, dialog,
@@ -6080,6 +6084,7 @@ static void test_production_gdi(void) {
 #include "w98func2_test.inc"
 #include "w32r4_test.inc"
 #include "deactivate_test.inc"
+#include "instfocus_test.inc"
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -7075,6 +7080,95 @@ static void test_gaps_events(void)
   puts("PASS fx-rfix-gaps WinEvents: real callback/helper threads, recursive lock restoration, separate-process guarded emitter");
   puts("PASS fx-gaps-a external accessibility callbacks: ordered deferred delivery, emitter identity, filters and unhook cancellation");
 }
+
+/* fx-w32first: w32srv round trips of a dialog's creation. Each control's
+ * directory record is created complete (parent, owner, style, class) by
+ * WINDOW_ALLOC and its creation changes (WM_NCCREATE text, the show) reach
+ * w32srv once, before WM_INITDIALOG, in one WINDOW_SET: two exchanges per
+ * control (before: ALLOC, the first SET, the text SET and the visibility
+ * SET, four, each taking three packet exchanges on the wire). */
+extern UINT u32_sync_rpcs;
+static DWORD w32first_dialog, w32first_init_visible, w32first_init_titled;
+static BOOL directory_record(HWND h, struct w32r_window *v, char *title) {
+  struct { struct w32r_request r; char empty[2]; } q = {{.version = 1, .op = W32R_WINDOW_GET,
+      .key = U32_PTR(h), .path_bytes = 1, .name_bytes = 1}, {0, 0}};
+  static uint8_t out[W32R_MAX]; /* the directory answers into a W32R_MAX reply */
+  size_t total = 0;
+  if (wr_dispatch(&server, 999, &q, sizeof(q.r) + 2, out, sizeof(out), &total)) return 0;
+  struct w32r_reply r; memcpy(&r, out, sizeof(r));
+  if (r.error || r.data_bytes < sizeof(*v) + 1) return 0;
+  memcpy(v, out + sizeof(r), sizeof(*v));
+  snprintf(title, 64, "%s", (const char *)out + sizeof(r) + sizeof(*v));
+  return 1;
+}
+static intptr_t W32API w32first_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  (void)wp; (void)lp;
+  if (m == WM_INITDIALOG) {
+    /* Another process (here: the directory read directly) already sees every
+     * control complete when the dialog procedure first runs. */
+    struct w32r_window v; char title[64];
+    HWND c = GetDlgItem(h, 105);
+    w32first_dialog = U32_PTR(h);
+    if (directory_record(c, &v, title)) {
+      w32first_init_visible = v.parent == U32_PTR(h) && (v.flags & WS_VISIBLE) && (v.flags & WS_CHILD);
+      w32first_init_titled = !strcmp(title, "Item 5");
+    }
+    return 1;
+  }
+  return 0;
+}
+static void test_creation_round_trips(void) {
+  enum { CONTROLS = 12 };
+  static uint16_t words[1024];
+  memset(words, 0, sizeof(words));
+  unsigned at = 0;
+  DLGTEMPLATE header = {.style = WS_POPUP | WS_CAPTION | DS_MODALFRAME, .cdit = CONTROLS, .cx = 200, .cy = 140};
+  memcpy(words, &header, 18); at = 9;
+  words[at++] = 0; words[at++] = 0; /* no menu, default class */
+  const char *caption = "Round trips";
+  for (const char *p = caption; *p; p++) words[at++] = (uint16_t)*p;
+  words[at++] = 0;
+  for (unsigned i = 0; i < CONTROLS; i++) {
+    if (at & 1) at++; /* DWORD alignment */
+    DLGITEMTEMPLATE item = {.style = WS_CHILD | WS_VISIBLE | (i % 3 == 2 ? WS_BORDER : 0), .x = 4,
+                            .y = (int16_t)(4 + 10 * i), .cx = 80, .cy = 9, .id = (uint16_t)(100 + i)};
+    memcpy(words + at, &item, 18); at += 9;
+    words[at++] = 0xffff; words[at++] = (uint16_t)(0x80 + i % 3); /* BUTTON, EDIT, STATIC */
+    char text[16]; snprintf(text, sizeof(text), "Item %u", i);
+    for (const char *p = text; *p; p++) words[at++] = (uint16_t)*p;
+    words[at++] = 0;
+    words[at++] = 0; /* no creation data */
+  }
+  CHECK(at < sizeof(words) / sizeof(words[0]));
+  for (unsigned pass = 0; pass < 2; pass++) {
+    /* The first pass registers the predefined classes (one atom each). */
+    UINT before = exchanges, sets = u32_sync_rpcs;
+    w32first_init_visible = w32first_init_titled = 0;
+    HWND dlg = CreateDialogIndirectParamA(0, (const DLGTEMPLATE *)words, 0, w32first_proc, 0);
+    CHECK(dlg && w32first_dialog == U32_PTR(dlg));
+    CHECK(w32first_init_visible && w32first_init_titled);
+    UINT used = exchanges - before, set_rpcs = u32_sync_rpcs - sets;
+    printf("TRACE fx-w32first dialog creation pass=%u controls=%u exchanges=%u window_sets=%u\n",
+           pass, CONTROLS, used, set_rpcs);
+    if (pass) {
+      /* One ALLOC and one SET per control; the dialog: ALLOC and its text. */
+      CHECK(set_rpcs == CONTROLS + 1);
+      CHECK(used == 2 * (CONTROLS + 1));
+    }
+    struct w32r_window v; char title[64];
+    CHECK(directory_record(GetDlgItem(dlg, 111), &v, title));
+    CHECK(v.parent == U32_PTR(dlg) && (v.flags & WS_VISIBLE) && !strcmp(title, "Item 11"));
+    CHECK(directory_record(dlg, &v, title) && !v.parent && !strcmp(title, "Round trips"));
+    /* After creation a change is sent at once again. */
+    sets = u32_sync_rpcs;
+    CHECK(SetWindowTextA(GetDlgItem(dlg, 100), "Changed"));
+    CHECK(u32_sync_rpcs == sets + 1);
+    CHECK(directory_record(GetDlgItem(dlg, 100), &v, title) && !strcmp(title, "Changed"));
+    CHECK(DestroyWindow(dlg));
+  }
+  CHECK(!u32_sync_deferred);
+  puts("PASS fx-w32first dialog creation: complete ALLOC records, one directory update per control before WM_INITDIALOG");
+}
 static void run(void) {
   win98_text_surface();
   puts("STEP init");
@@ -7274,6 +7368,7 @@ static void run(void) {
   test_shell_restart();
   test_imm();
   test_modal_prompt_wire();
+  test_instfocus();
   test_lifecycle();
   test_victim_send_frame();
   test_class_table();
@@ -7283,6 +7378,7 @@ static void run(void) {
   #endif
   HANDLE process_imm = ImmCreateContext();
   CHECK(process_imm);
+  test_creation_round_trips();
   test_process_exit_detach(); /* process teardown precedes broker teardown */
   CHECK(!ImmSetOpenStatus(process_imm,0));
   clip_destroy(&fixture_clip_store);

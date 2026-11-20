@@ -10,6 +10,15 @@
       optionally resolves KERNEL checks from a T-boot SELFTEST.LOG, prints
       the counts per area and every FAIL; exit 1 when a check or row failed,
       2 when the report is incomplete or unreadable.
+  area_selftest.py shots-index DIR [--report R] [--manifest M] [--out FILE] [--no-png]
+      (fx-areashots) DIR is the screenshot folder fetched from the machine
+      (`scp -r <host>:/Documents/SelfTest/shots DIR`, or the whole SelfTest
+      folder). Writes DIR/index.html, a contact sheet with every picture, the
+      check and program it belongs to and the check's status; each BMP gets a
+      PNG beside it for the page (the browser then loads a window, not 2 MB).
+      The report (AREAREPORT.TXT or AREATEST.LOG, next to or above DIR, or
+      --report) names the pictures with its `SHOT <check> <file>` lines; exit 1
+      when it lists a picture the folder lacks, 2 when nothing can be read.
   area_selftest.py sync [--manifest M] [--inventory I]
       appends a `row <ID> area=<section default> gap=no_runtime_check_yet`
       line for every inventory row the manifest lacks (lanes then add checks).
@@ -19,10 +28,13 @@ area-selftest.md, section "Report"). SPDX-License-Identifier: MIT"""
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import re
 import shlex
+import struct
 import sys
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,6 +45,7 @@ KINDS = ("program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer
 STATUSES = ("PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL")
 ROW_ID = re.compile(r"^[A-Z][A-Z0-9]*-[0-9]+[a-z]?$")
 CHECK_ID = re.compile(r"^[a-z0-9._-]{1,31}$")
+SHOT_FILE = re.compile(r"^[a-z0-9_-][a-z0-9._-]{0,74}\.bmp$")   # apps/areatest/shots.h: a sanitised name plus .bmp
 SECTION_AREA = {"BT": 0, "SD": 8, "SS": 0, "WM": 1, "KB": 1, "DT": 1, "SM": 1, "TB": 1, "FM": 1, "DD": 1, "CB": 1,
                 "CD": 1, "FT": 2, "PR": 2, "IN": 8, "AC": 2, "DS": 2, "MM": 3, "PW": 8, "TM": 2, "ST": 3, "NW": 4,
                 "DOS": 6, "W32": 5, "CP": 2, "AX": 3, "SY": 3, "HP": 1, "ER": 3, "XF": 0}
@@ -242,6 +255,7 @@ class Report:
     checks: dict
     rows: dict
     summary: dict
+    shots: list = field(default_factory=list)   # (check id, file) in report order, from the SHOT lines
 
 
 def tokens(text: str) -> dict:
@@ -254,7 +268,7 @@ def tokens(text: str) -> dict:
 
 
 def parse_report(text: str) -> Report:
-    header, checks, rows, summary = None, {}, {}, {}
+    header, checks, rows, summary, shots = None, {}, {}, {}, []
     for line in text.splitlines():
         if line.startswith("CiukiOS area self-test "):
             header = tokens(line)
@@ -273,9 +287,13 @@ def parse_report(text: str) -> Report:
                 rows[parts[2]] = {"status": parts[1], **tokens(parts[3] if len(parts) > 3 else "")}
         elif line.startswith("SUMMARY "):
             summary = tokens(line)
+        elif line.startswith("SHOT "):
+            parts = line.split()
+            if len(parts) == 3 and CHECK_ID.match(parts[1]) and SHOT_FILE.match(parts[2]) and (parts[1], parts[2]) not in shots:
+                shots.append((parts[1], parts[2]))
     if header is None:
         raise ValueError("not an area self-test report")
-    return Report(header, bool(summary), checks, rows, summary)
+    return Report(header, bool(summary), checks, rows, summary, shots)
 
 
 def kernel_results(text: str) -> dict:
@@ -325,7 +343,151 @@ def summary_lines(manifest: Manifest, report: Report) -> tuple[list, int]:
     for r in manifest.rows.values():
         if r.status == "FAIL":
             worst = max(worst, 1)
+    lines += shot_lines(report)
     return lines, worst
+
+
+def shot_lines(report: Report) -> list:
+    """The pictures of the run: how many, the checks that asked for one and got none, then one line each."""
+    missing = sorted(cid for cid, data in report.checks.items() if data.get("shot") == "none")
+    failed = sorted(cid for cid, data in report.checks.items() if int(data.get("shot_failed", "0") or 0) > 0)
+    lines = [f"shots: {len(report.shots)} pictures, {len(missing)} checks without an answer, {len(failed)} with a failed capture"]
+    if missing:
+        lines.append("shots unanswered: " + ",".join(missing))
+    if failed:
+        lines.append("shots failed: " + ",".join(failed))
+    lines += [f"SHOT {cid} {name}" for cid, name in report.shots]
+    return lines
+
+
+# ---- fx-areashots: the contact sheet ---------------------------------------
+BMP_LIMIT = 8192            # the widest/tallest picture read (the waiter writes at most 2048 pixels)
+BMP_FILE_LIMIT = 64 << 20
+
+
+def read_bmp(data: bytes):
+    """A bottom-up (or top-down) 24-bit BI_RGB BMP as written by apps/areatest/shots.c: (width, height, rows of
+    RGB bytes, top row first). ValueError for anything else."""
+    if len(data) < 54 or data[:2] != b"BM":
+        raise ValueError("not a BMP")
+    offset, header = struct.unpack_from("<II", data, 10)
+    width, height, planes, bits, compression = struct.unpack_from("<iiHHI", data, 18)
+    if header < 40 or planes != 1 or bits != 24 or compression != 0:
+        raise ValueError("only 24-bit uncompressed BMPs")
+    top_down = height < 0
+    height = abs(height)
+    if not 1 <= width <= BMP_LIMIT or not 1 <= height <= BMP_LIMIT:
+        raise ValueError("bad BMP size")
+    stride = (width * 3 + 3) & ~3
+    if offset < 54 or offset + stride * height > len(data):
+        raise ValueError("truncated BMP")
+    rows = []
+    for y in range(height):
+        src = offset + stride * (y if top_down else height - 1 - y)
+        line = bytearray(data[src:src + width * 3])
+        line[0::3], line[2::3] = bytes(line[2::3]), bytes(line[0::3])   # BGR -> RGB
+        rows.append(bytes(line))
+    return width, height, rows
+
+
+def png_encode(width: int, height: int, rows) -> bytes:
+    """An 8-bit RGB PNG (filter 0 on every row; W3C PNG, 2nd edition, sections 5 and 11.2.2)."""
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
+    raw = b"".join(b"\x00" + row for row in rows)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def find_report(directory: Path, explicit: Path | None):
+    candidates = [explicit] if explicit else [directory / "AREAREPORT.TXT", directory / "AREATEST.LOG",
+                                              directory.parent / "AREAREPORT.TXT", directory.parent / "AREATEST.LOG"]
+    for path in candidates:
+        if path and path.is_file():
+            return path
+    return None
+
+
+def check_of_file(name: str, manifest: Manifest):
+    """The check a picture belongs to when the report has no SHOT line for it: the longest check id that
+    prefixes the name followed by '-'."""
+    stem = name[:-4]
+    best = None
+    for cid in manifest.checks:
+        if (stem == cid or stem.startswith(cid + "-")) and (best is None or len(cid) > len(best)):
+            best = cid
+    return best
+
+
+def build_index(directory: Path, report_path: Path | None, manifest: Manifest, make_png: bool, out: Path | None = None):
+    """Writes the contact sheet; returns (path, listed, missing, unlisted)."""
+    images = directory
+    if not any(directory.glob("*.bmp")) and (directory / "shots").is_dir():
+        images = directory / "shots"
+    report = parse_report(report_path.read_text(errors="replace")) if report_path else None
+    present = sorted(p.name for p in images.glob("*.bmp") if p.is_file())
+    entries, listed_files = [], set()
+    for cid, name in (report.shots if report else []):
+        entries.append((cid, name))
+        listed_files.add(name)
+    unlisted = [name for name in present if name not in listed_files]
+    entries += [(check_of_file(name, manifest), name) for name in unlisted]
+    missing = [name for _cid, name in entries[:len(report.shots) if report else 0] if name not in present]
+    index = out or directory / "index.html"
+    cards, area_of = [], {}
+    for cid, name in entries:
+        check = manifest.checks.get(cid) if cid else None
+        data = report.checks.get(cid, {}) if report and cid else {}
+        status = data.get("status", "-")
+        source = images / name
+        info, thumb = "missing", None
+        if name in present:
+            try:
+                raw = source.read_bytes() if source.stat().st_size <= BMP_FILE_LIMIT else b""
+                width, height, rows = read_bmp(raw)
+                info = f"{width}x{height}"
+                thumb = name
+                if make_png:
+                    png = source.with_suffix(".png")
+                    png.write_bytes(png_encode(width, height, rows))
+                    thumb = png.name
+            except (OSError, ValueError, struct.error) as error:
+                info = f"unreadable ({error})"
+        key = check.area if check else -1
+        area_of.setdefault(key, []).append((cid, name, check, status, info, thumb, data))
+        cards.append(name)
+    relative = images.relative_to(index.parent).as_posix() if images != index.parent else "."
+    title = "CiukiOS area self-test screenshots"
+    esc = html.escape
+    head = report.header if report else {}
+    body = [f"<h1>{esc(title)}</h1>",
+            f"<p>run {esc(head.get('run', '-'))} · build {esc(head.get('build', '-'))} · request {esc(head.get('request', '-'))} · "
+            f"{len(entries)} pictures, {len(missing)} missing, {len(unlisted)} not named by the report</p>"]
+    for key in sorted(area_of, key=lambda k: (k < 0, k)):
+        label = f"Area {key}: {manifest.areas[key][1]}" if key in manifest.areas else "Unassigned"
+        body.append(f"<h2>{esc(label)}</h2><div class=grid>")
+        for cid, name, check, status, info, thumb, data in area_of[key]:
+            href = f"{relative}/{name}"
+            figure = f'<a href="{esc(href)}"><img loading=lazy src="{esc(f"{relative}/{thumb}")}" alt="{esc(name)}"></a>' if thumb else '<div class=none>no picture</div>'
+            program = f"{check.kind} {check.program}".strip() if check else "-"
+            reason = data.get("reason", "")
+            body.append(f'<figure class="{esc(status.lower()) if status.isalpha() else "unknown"}">{figure}<figcaption><b>{esc(cid or "?")}</b> '
+                        f'<span class=st>{esc(status)}</span><br>{esc(program)}'
+                        f'{" · " + esc(reason) if reason else ""}<br><small>{esc(name)} · {esc(info)}</small></figcaption></figure>')
+        body.append("</div>")
+    page = ("<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            f"<title>{esc(title)}</title><style>"
+            ":root{color-scheme:light dark;--bg:#fff;--fg:#1b1b1b;--card:#f2f2f2;--line:#c8c8c8;--pass:#1a7f37;--fail:#c62828;--skip:#8a6d00}"
+            "@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e8e8e8;--card:#222;--line:#444;--pass:#5fd07f;--fail:#ff7b72;--skip:#e3b341}}"
+            "body{background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif;margin:16px}"
+            ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}"
+            "figure{margin:0;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px;overflow:hidden}"
+            "figure.fail{border-color:var(--fail)}img{width:100%;height:auto;display:block;background:#888}"
+            ".st{font-weight:600}.pass .st{color:var(--pass)}.fail .st{color:var(--fail)}.skip .st{color:var(--skip)}"
+            ".none{padding:40px 0;text-align:center;border:1px dashed var(--line)}figcaption{margin-top:6px;word-break:break-all}"
+            "</style>" + "".join(body) + "</html>\n")
+    index.write_text(page, encoding="utf-8")
+    return index, len(entries) - len(unlisted), missing, unlisted
 
 
 def main(argv=None) -> int:
@@ -335,6 +497,12 @@ def main(argv=None) -> int:
         p = sub.add_parser(name)
         p.add_argument("--manifest", type=Path, default=MANIFEST)
         p.add_argument("--inventory", type=Path, default=INVENTORY)
+    p = sub.add_parser("shots-index")
+    p.add_argument("directory", type=Path)
+    p.add_argument("--report", type=Path)
+    p.add_argument("--manifest", type=Path, default=MANIFEST)
+    p.add_argument("--out", type=Path)
+    p.add_argument("--no-png", action="store_true")
     p = sub.add_parser("summary")
     p.add_argument("report", type=Path)
     p.add_argument("--manifest", type=Path, default=MANIFEST)
@@ -346,6 +514,23 @@ def main(argv=None) -> int:
     except (OSError, ManifestError) as error:
         print(f"area_selftest: manifest: {error}", file=sys.stderr)
         return 2
+    if args.command == "shots-index":
+        if not args.directory.is_dir():
+            print(f"area_selftest: {args.directory}: not a folder", file=sys.stderr)
+            return 2
+        report_path = find_report(args.directory, args.report)
+        if args.report and not report_path:
+            print(f"area_selftest: {args.report}: not found", file=sys.stderr)
+            return 2
+        try:
+            index, listed, missing, unlisted = build_index(args.directory, report_path, manifest, not args.no_png, args.out)
+        except (OSError, ValueError) as error:
+            print(f"area_selftest: {error}", file=sys.stderr)
+            return 2
+        for name in missing:
+            print(f"missing picture {name}")
+        print(f"shots-index: {listed} listed, {len(unlisted)} not in the report, {len(missing)} missing -> {index}")
+        return 1 if missing else (0 if listed + len(unlisted) else 2)
     if args.command == "check-manifest":
         problems = check_manifest(manifest, inventory_rows(args.inventory.read_text()))
         for p in problems:
@@ -373,7 +558,8 @@ def main(argv=None) -> int:
     if args.json:
         print(json.dumps({"run": report.header.get("run"), "complete": report.complete,
                           "checks": {c.id: {"status": c.status, "reason": c.reason, "area": c.area} for c in manifest.checks.values()},
-                          "rows": {r.id: {"status": r.status, "area": r.area} for r in manifest.rows.values()}}, indent=1))
+                          "rows": {r.id: {"status": r.status, "area": r.area} for r in manifest.rows.values()},
+                          "shots": [{"check": cid, "file": name} for cid, name in report.shots]}, indent=1))
     else:
         print("\n".join(lines))
     return worst

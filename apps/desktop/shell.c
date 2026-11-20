@@ -526,6 +526,20 @@ static const char *desk_disk_tool_icon(unsigned k)
  * "Developer" for an unknown one (as its built-in category), NULL for none. */
 const char *desk_program_start_group(const char *name)
 { const struct program_info *p = program_find(name); return p ? p->group : "Developer"; } /* l10n-ignore: folder path */
+/* fx-areafix1 (LIFE): a bundled /Programs program the Start menu lists that
+ * opens no desktop window of its own (Lua, Hello, Tiny C Compiler, libc smoke
+ * test). Windows 98 starts a console program in a console window (an MS-DOS
+ * program's window closes at its end only with "Close on exit", Resource Kit
+ * ch. 25, wrkc25_3.htm); CiukiOS starts it in the Terminal (task_launch).
+ * Hidden system helpers (the self-test driver, Setup's helpers), the bundled
+ * Windows programs and programs this table does not know (a third-party
+ * native program may open its own window on the channel) are not. */
+int desk_program_console(const char *name)
+{
+    if (!name || !name[0] || name[0]=='/' || desk_program_graphical(name)) return 0;
+    const struct program_info *p = program_find(name);
+    return p && strcmp(p->category,"hidden") && !p->target;
+}
 /* The bundled Windows programs (programs[] rows with a target): CD Player, Phone Dialer. */
 unsigned desk_program_win32_count(void)
 { unsigned n=0; for (size_t k=0;k<sizeof(programs)/sizeof(programs[0]);k++) n+=programs[k].target!=NULL; return n; }
@@ -620,6 +634,20 @@ static const uint32_t *client_pixels(const struct desktop *d, int i, int size)
 }
 
 /* ---- menus ------------------------------------------------------------- */
+/* The pixels of a menu row at `size` (draw_menu and the self-test's census,
+ * one rule): a Win32 shortcut's own icon, a file's icon, else the named icon.
+ * fx-areafix1: the account picture of Log Off loads through the icon worker
+ * (NULL until it has); meanwhile the row shows Log Off's own icon, as
+ * Windows 98's Log Off always shows one, instead of an empty icon column. */
+static const uint32_t *menu_item_icon(struct desktop *d, const struct sh_item *it, int size)
+{
+    const uint32_t *ic = it->action==SH_ACT_WIN32_LINK && d->v3_link_icon && it->arg>=0 && (unsigned)it->arg<d->v3_link_count ?
+        d->v3_link_icon(d,d->v3_links[it->arg].source,(unsigned)size) : NULL;
+    if (!ic && it->file_icon && (size==16 || size==22 || size==32 || size==48)) ic=du_file_icon_keep(it->file_icon,0,(unsigned)size,0);
+    if (!ic && it->icon) ic=desk_shell_icon(it->icon,size);
+    if (!ic && it->action==SH_ACT_LOGOFF) ic=desk_shell_icon("system-log-out",size);
+    return ic;
+}
 static void item(struct sh_menu *m, const char *label, const char *icon, int action, int arg, unsigned flags)
 {
     if (m->count >= SH_ITEMS) return;
@@ -1003,9 +1031,11 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         break;
     case SH_MENU_FIND:
         item_text(m, C_("menu:find","&Files or Folders..."), "system-search", SH_ACT_FIND, 0, 0);
-        item_text(m, C_("menu:find","&Computer..."), "network-workgroup", SH_ACT_FIND_COMPUTER, 0, 0);
-        item_text(m, C_("menu:find","On the &Internet"), "internet-web-browser", SH_ACT_FIND_INTERNET, 0, 0);
-        item_text(m, C_("menu:find","&People..."), "system-search", SH_ACT_FIND_PEOPLE, 0, 0);
+        /* fx-areafix1: Windows 98's Find menu shows each subject under the magnifier (Find Files, Find
+         * Computer, the Internet, People): never the icon of Network Neighborhood or of the browser. */
+        item_text(m, C_("menu:find","&Computer..."), "tango-find-computer", SH_ACT_FIND_COMPUTER, 0, 0);
+        item_text(m, C_("menu:find","On the &Internet"), "tango-find-internet", SH_ACT_FIND_INTERNET, 0, 0);
+        item_text(m, C_("menu:find","&People..."), "tango-find-people", SH_ACT_FIND_PEOPLE, 0, 0);
         break;
     case SH_MENU_PROGRAMS: {
         /* f2-95: opening the menu asks for a fresh scan; the menu shows the
@@ -1087,9 +1117,11 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         shortcut_programs_menu(d,m,kind);
         if (desk_access_magnifier_set) {   /* G25: Accessories > Accessibility > Magnifier, one entry here */
             if (m->count) separator(m);
-            item(m, desk_access_magnifier_on(d) ? _("Magnifier (on)") : _("Magnifier"), "preferences-desktop-accessibility", SH_ACT_MAGNIFIER, 0, 0);
+            /* fx-areafix1: Magnifier, the Accessibility Wizard and the Accessibility Options applet are three
+             * subjects with three icons (the census found Magnifier and the Wizard on the applet's picture). */
+            item(m, desk_access_magnifier_on(d) ? _("Magnifier (on)") : _("Magnifier"), "tango-magnifier", SH_ACT_MAGNIFIER, 0, 0);
             if (program_index(d, "control") >= 0)   /* fx-bc-acc1 AC-7 */
-                item(m, _("Accessibility Wizard"), "preferences-desktop-accessibility", SH_ACT_ACCWIZ, 0, 0);
+                item(m, _("Accessibility Wizard"), "tango-accessibility-wizard", SH_ACT_ACCWIZ, 0, 0);
         }
         break;
     }
@@ -2327,10 +2359,7 @@ static void draw_menu(struct desktop *d, const struct sh_menu *m, struct desk_bo
         }
         int hot = k == m->hot && !(it->flags & SH_ITEM_DISABLED);
         if (hot) hot_row(&c, (struct du_rect){platinum ? x0 - 1 : x0, y, platinum ? w + 2 : w, h});
-        const uint32_t *ic = it->action==SH_ACT_WIN32_LINK && d->v3_link_icon && it->arg>=0 && (unsigned)it->arg<d->v3_link_count ?
-            d->v3_link_icon(d,d->v3_links[it->arg].source,(unsigned)m->icon) : NULL;
-        if (!ic && it->file_icon && (m->icon==16 || m->icon==22 || m->icon==32 || m->icon==48)) ic=du_file_icon_keep(it->file_icon,0,(unsigned)m->icon,0);
-        if (!ic) ic=desk_shell_icon(it->icon,m->icon);
+        const uint32_t *ic = menu_item_icon(d, it, m->icon);
         if (ic) du_icon_blit(&c, x0 + 6, y + (h - m->icon) / 2, ic, m->icon, it->flags & SH_ITEM_DISABLED ? DU_ICON_DISABLED : DU_ICON_NORMAL);
         if (it->flags & SH_ITEM_CHECKED)
             check_mark(&c,x0+6+(m->icon-7)/2,y+(h-7)/2,it->flags & SH_ITEM_DISABLED ? DU_GRAY : hot ? SH_HOT_INK : SH_INK);
@@ -2722,7 +2751,7 @@ static void draw_taskbar(struct desktop *d, struct desk_box clip)
         struct du_canvas bc = canvas(d, part);
         struct du_rect r = {button.x + 1, button.y, button.w - 2, button.h};
         /* fx-owned-dialogs: a task whose dialog is active shows its button pressed. */
-        int active = (desk_task_active(d, i) && !d->clients[i].minimized) != !!d->clients[i].flash;
+        int active = (desk_task_active(d, i) && !d->clients[i].minimized) != !!(d->clients[i].flash || d->clients[i].tray_flash);
         int hot=d->sh.hover_target==16+i;
         struct desk_paint p=painter(&bc);
         desk_paint_task(&p,r.x,r.y,r.w,r.h,
@@ -2799,6 +2828,54 @@ static void power_choice(struct desktop *d, int action, int force)
     if (action == PP_ACTION_NONE || d->sh.gate || desk_session_busy(d)) return;
     if (action == PP_ACTION_STANDBY) { if (!d->sh.want_standby) d->sh.want_standby = 2; return; }
     d->sh.want_power = 2; d->sh.want_power_force = force;
+}
+/* ---- fx-idlework2: the session's change readiness (/dev/session).
+ * A changed serial makes the matching status read due at once (Windows 98:
+ * the tray's power meter on WM_POWERBROADCAST PBT_APMPOWERSTATUSCHANGE, the
+ * brightness OSD on the hot key's notification, USER's saver policy on the
+ * SPI/SC_* request); an unchanged one changes nothing. Returns the changed
+ * sources (DESK_SESSION_*). The first record only primes. */
+unsigned desk_session_apply(struct desktop *d, const struct ciuki_session_events *e)
+{
+    if (!e || e->version!=CIUKI_SESSION_VERSION || e->size!=sizeof(*e)) return 0;
+    const uint32_t now[3]={e->screen,e->power,e->backlight};
+    unsigned changed=0;
+    for (unsigned i=0;i<3;i++) if (d->session_events<0 || now[i]!=d->session_seen[i]) changed|=1u<<i;
+    memcpy(d->session_seen,now,sizeof(now));
+    d->session_events=1;
+    if (changed&DESK_SESSION_SCREEN) d->saver_poll=0;
+    if (changed&DESK_SESSION_POWER) d->sh.power_poll_ns=0;
+    if (changed&DESK_SESSION_BACKLIGHT) d->sh.backlight_poll_ns=0;
+    return changed;
+}
+/* How long a status read stays valid. Without /dev/session: the former
+ * cadence (power 1 s; backlight 200 ms while a brightness method can show
+ * its OSD, else 1 s). With it: a 60 s revalidation that rides on whatever
+ * turn comes (the minute clock) and is never a wake by itself, and 1 s
+ * while the reader shows the changing figures (the power flyout or its
+ * tooltip: remaining time, charge; the brightness OSD). */
+uint64_t desk_status_interval(const struct desktop *d, unsigned which, int display_refused)
+{
+    const struct desk_shell *sh=&d->sh;
+    int usable=pp_backlight_usable(&sh->backlight) && !d->v3_lease_state && !display_refused;
+    if (d->session_events<=0) return which==DESK_STATUS_BACKLIGHT && usable ? 200000000ull : 1000000000ull;
+    if (which==DESK_STATUS_POWER) return sh->power_open || sh->tooltip==6 ? 1000000000ull : DESK_STATUS_REVALIDATE_NS;
+    return usable && (sh->osd_until_ns || sh->brightness_drag) ? 200000000ull : DESK_STATUS_REVALIDATE_NS;
+}
+/* The wake the idle session's status reads need (UINT64_MAX: none): the
+ * saver's (desk_saver_deadline), the backlight's fallback cadence and the
+ * open readers' 1 s refresh. A revalidation interval is never a wake. */
+uint64_t desk_idle_wake(const struct desktop *d, uint64_t now, int display_refused)
+{
+    uint64_t next=desk_saver_deadline(d,now);
+    if (!d->shell || d->power.state) return next;
+    const struct desk_shell *sh=&d->sh;
+    uint64_t power=desk_status_interval(d,DESK_STATUS_POWER,display_refused);
+    if (!sh->gate && d->session_events>0 && power<DESK_STATUS_REVALIDATE_NS && sh->power_poll_ns<next) next=sh->power_poll_ns;
+    uint64_t backlight=desk_status_interval(d,DESK_STATUS_BACKLIGHT,display_refused);
+    int usable=pp_backlight_usable(&sh->backlight) && !d->v3_lease_state && !display_refused;
+    if (usable && backlight<DESK_STATUS_REVALIDATE_NS && sh->backlight_poll_ns<next) next=sh->backlight_poll_ns;
+    return next;
 }
 int desk_shell_power_update(struct desktop *d, const struct ciuki_power_status *p)
 {
@@ -3807,7 +3884,9 @@ int desk_shell_open_record(struct desktop *d, const struct desk_launch_record *r
             if(r){free(scratch);return r;}
             d->launch_cwd=scratch->directory;
         }
+        int saved_console=d->launch_console; d->launch_console=(int)record->console;   /* fx-areafix-life2: Close on exit */
         int pid=count ? desk_task_launch_args(d,d->programs[i].name,(const char *const *)scratch->args,(unsigned)count) : desk_task_launch(d,d->programs[i].name,NULL);
+        d->launch_console=saved_console;
         d->launch_cwd=saved;free(scratch);return pid;
     }
     struct fm_meta meta;
@@ -5471,7 +5550,7 @@ void desk_shell_reconcile(struct desktop *d)
         const struct desk_client *c=&d->clients[i];
         if (now.box.w>0) {
             now.icon=client_icon(d,i);
-            now.flags=((desk_task_active(d,i) && !c->minimized) != !!c->flash ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
+            now.flags=((desk_task_active(d,i) && !c->minimized) != !!(c->flash || c->tray_flash) ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
                 (d->sh.taskbar_key && d->sh.task_pick==i ? 8u : 0u);
             snprintf(now.title,sizeof(now.title),"%s",c->closing ? _("Closing...") : c->unresponsive ? _("Not responding") : c->title);
         }
@@ -5760,7 +5839,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
             d->clients[k].order++;
         if (d->sh.bar_order>=order) d->sh.bar_order++;
         d->order++; c->order=order;
-        if (!status) { c->flash=1; c->notice_flash_ns=d->now_ns+500000000ull; }
+        if (!status) desk_notice_attention(d,i);
         desk_v3_restack(d);
     }
     damage(d, desk_outer(c));
@@ -6998,13 +7077,7 @@ void desk_shell_tick(struct desktop *d)
     web_sync(d);
     web_point_tick(d);
     service_notice_next(d);
-    for (int i=0;i<DESK_CLIENTS;i++) {
-        struct desk_client *c=&d->clients[i];
-        if (c->window && c->notice_flash_ns && d->now_ns>=c->notice_flash_ns) {
-            c->flash^=1; c->notice_flash_ns=d->now_ns+500000000ull;
-            damage(d,desk_task_button(d,i));
-        }
-    }
+    for (int i=0;i<DESK_CLIENTS;i++) desk_notice_attention_tick(d,i);   /* fx-instfocus: taskbar button only, bounded */
     band_scroll(d);
     slow_rename_tick(d);
     int run=-1,edited=d->sh.icon_editing>=0 ? d->sh.icon_editing :
@@ -7055,8 +7128,13 @@ void desk_shell_tick(struct desktop *d)
     if (desk_recovery_tick && !d->sh.gate) desk_recovery_tick(d);
     if (!d->sh.network_poll_ns || (d->now_ns >= d->sh.network_poll_ns &&
         d->now_ns - d->sh.network_poll_ns >= 2000000000ull)) {
+        /* fx-idlework2: once /dev/net reports its changes (net_events>0,
+         * desktop.c readiness_result reads them at once) the tray reads the
+         * state only then, as Windows 98's tray follows the NDIS media
+         * connect/disconnect indication; the first read and an older kernel
+         * keep this 2 s read on the loop's turns. */
         d->sh.network_poll_ns = d->now_ns ? d->now_ns : 1;
-        d->sh.want_reload |= 16|32;
+        d->sh.want_reload |= (d->net_events>0 ? 0u : 16u)|32u;
     }
     program_balloon_tick(d);
     nv_step(d);   /* fx-notify: animations, timeouts, queue, events */
@@ -8339,12 +8417,13 @@ int desk_link_launch(struct desktop *d, unsigned index)
 /* ---- fx-area-selftest (areatest_desk.c, docs/design/area-selftest.md) --- */
 /* The pixels a menu entry draws at `size`, resolved exactly as draw_menu does. */
 static const uint32_t *census_icon(struct desktop *d, const struct sh_item *it, int size)
+{ return menu_item_icon(d,it,size); }
+static uint32_t census_hash(const uint32_t *ic, int size)
 {
-    const uint32_t *ic = it->action==SH_ACT_WIN32_LINK && d->v3_link_icon && it->arg>=0 && (unsigned)it->arg<d->v3_link_count ?
-        d->v3_link_icon(d,d->v3_links[it->arg].source,(unsigned)size) : NULL;
-    if (!ic && it->file_icon) ic=du_file_icon_keep(it->file_icon,0,(unsigned)size,0);
-    if (!ic && it->icon) ic=desk_shell_icon(it->icon,size);
-    return ic;
+    if (!ic) return 0;
+    uint32_t h=2166136261u; const uint8_t *b=(const uint8_t *)ic;
+    for (size_t n=0;n<(size_t)size*(size_t)size*4u;n++) { h^=b[n]; h*=16777619u; }
+    return h;
 }
 static int census_kind(int kind)
 {
@@ -8357,7 +8436,7 @@ static int census_kind(int kind)
 }
 /* One entry of a menu as the user opens it: built into a private copy (the
  * open menus are untouched), one row "label\ticon\taction\targ\tflags\t
- * hash16\thash32". Returns the entry count, or -errno. */
+ * hash16\thash32\tclass" (class own, generic or document). Returns the entry count, or -errno. */
 int desk_shell_areatest_menu(struct desktop *d, int kind, unsigned index, char *out, size_t cap)
 {
     static struct sh_menu census;
@@ -8367,20 +8446,34 @@ int desk_shell_areatest_menu(struct desktop *d, int kind, unsigned index, char *
     build(d,&census,kind);
     if (index>=(unsigned)census.count) { if (cap) out[0]=0; return census.count; }
     const struct sh_item *it=&census.items[index];
-    uint32_t hash[2]={0,0}; static const int sizes[2]={16,32};
+    uint32_t hash[2]={0,0},generic[2]={0,0}; static const int sizes[2]={16,32};
     for (unsigned k=0;k<2;k++) {
-        const uint32_t *ic=it->flags&SH_ITEM_SEPARATOR ? NULL : census_icon(d,it,sizes[k]);
-        if (ic) {
-            hash[k]=2166136261u;
-            const uint8_t *b=(const uint8_t *)ic;
-            for (size_t n=0;n<(size_t)sizes[k]*(size_t)sizes[k]*4u;n++) { hash[k]^=b[n]; hash[k]*=16777619u; }
-        }
+        const int size=sizes[k];
+        const uint32_t *ic=it->flags&SH_ITEM_SEPARATOR ? NULL : census_icon(d,it,size);
+        hash[k]=census_hash(ic,size);
+        generic[k]=census_hash(desk_shell_icon(du_icon_name("type:executable"),size),size);
+    }
+    /* fx-areafix1: "generic" when the row shows the default program icon
+     * (an executable without an icon of its own, as Windows 98 shows for it);
+     * the census does not count those as two subjects sharing a picture. */
+    int is_generic=(hash[0] && hash[0]==generic[0]) || (hash[1] && hash[1]==generic[1]);
+    /* "document" for a file that shows its type's icon: a recent document, or
+     * a document or Internet shortcut (.url) placed in a Start menu folder
+     * (Favorites): Windows 98 draws every one with its type's icon. */
+    const char *cls=is_generic ? "generic" : "own";
+    if (it->action==SH_ACT_DOCUMENT) cls="document";
+    else if (it->action==SH_ACT_SHELL_ITEM && d->sh.custom && it->arg>=0 && (unsigned)it->arg<d->sh.custom->count) {
+        const struct sh_folder_item *e=&d->sh.custom->entries[it->arg];
+        size_t n=strlen(e->path);
+        int url=n>=4 && !strcasecmp(e->path+n-4,".url");
+        int type=!strncmp(e->icon,"type:",5) && du_icon_name(e->icon)!=du_icon_name("type:executable");
+        if (!e->own_icon && (url || type)) cls="document";
     }
     char label[sizeof(it->label)]; size_t n=0;
     for (const char *p=it->label;*p && n+1<sizeof(label);p++) if (*p!='&' || p[1]=='&') label[n++]=*p=='\t' ? ' ' : *p;
     label[n]=0;
-    int w=snprintf(out,cap,"%s\t%s\t%u\t%d\t%u\t%08x\t%08x",label,it->icon ? it->icon : it->file_icon ? it->file_icon : "-",
-                   (unsigned)it->action,(int)it->arg,(unsigned)it->flags,(unsigned)hash[0],(unsigned)hash[1]);
+    int w=snprintf(out,cap,"%s\t%s\t%u\t%d\t%u\t%08x\t%08x\t%s",label,it->icon ? it->icon : it->file_icon ? it->file_icon : "-",
+                   (unsigned)it->action,(int)it->arg,(unsigned)it->flags,(unsigned)hash[0],(unsigned)hash[1],cls);
     if (w<0 || (size_t)w>=cap) return -ENAMETOOLONG;
     return census.count;
 }
@@ -8399,6 +8492,31 @@ int desk_shell_areatest_key(struct desktop *d, unsigned action, uint32_t out[7])
     brightness=power_shown_index(d);
     out[3]=(uint32_t)d->sh.volume; out[4]=(uint32_t)d->sh.muted; out[5]=(uint32_t)brightness; out[6]=(uint32_t)d->sh.mixer_state;
     return handled ? 0 : -ENOTSUP;
+}
+/* fx-areashots: shows a Start menu level for the self-test's screenshot, as the
+ * user opens it: the Start menu, then the SUBMENU entry `path[k]` of each open
+ * level, so the picture holds the whole chain. `kind` is the menu the last
+ * level must be (the driver's census named it); depth 0 is the Start menu alone.
+ * Returns the open levels, -ENOENT when an entry is not that submenu (the live
+ * menu differs from the census), -EINVAL for a depth over AT_SHOW_DEPTH.
+ * depth == AT_SHOW_CLOSE closes the menu. The menu is the real one, opened
+ * through desk_menu_open/submenu: nothing is drawn by the test. */
+int desk_shell_areatest_menu_show(struct desktop *d, unsigned depth, int kind, const uint16_t path[AT_SHOW_DEPTH])
+{
+    if (!d->shell) return -ENODEV;
+    if (depth == AT_SHOW_CLOSE) { desk_menu_close(d); return 0; }
+    if (!kind) kind = SH_MENU_START;
+    if (depth > AT_SHOW_DEPTH || !census_kind(kind) || (!depth && kind != SH_MENU_START)) return -EINVAL;
+    if (d->power.state) return -EBUSY;
+    desk_menu_close(d);
+    desk_menu_open(d, SH_MENU_START, 0, 0);
+    for (unsigned k = 0; k < depth; k++) {
+        const struct sh_menu *m = &d->sh.menus[k];
+        if (d->sh.levels != (int)k + 1 || path[k] >= (unsigned)m->count || m->items[path[k]].action != SH_ACT_SUBMENU) { desk_menu_close(d); return -ENOENT; }
+        submenu(d, (int)k, path[k]);
+    }
+    if (d->sh.levels != (int)depth + 1 || d->sh.menus[depth].kind != kind) { desk_menu_close(d); return -ENOENT; }
+    return d->sh.levels;
 }
 /* The Shut Down dialog's Stand by. */
 int desk_shell_areatest_standby(struct desktop *d)

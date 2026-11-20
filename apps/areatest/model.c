@@ -721,3 +721,87 @@ int at_kernel_apply(struct at_manifest *m, const char *text, size_t length)
     }
     return resolved;
 }
+
+/* ---- Start menu census (shell.menu) ------------------------------------- */
+void at_menu_census_init(struct at_menu_census *k) { memset(k, 0, sizeof(*k)); }
+static void census_list(char *list, size_t cap, const char *a, const char *b)
+{
+    size_t n = strlen(list), need = strlen(a) + (b ? strlen(b) + 1 : 0) + (n ? 1 : 0);
+    if (n + need + 1 > cap) return;
+    if (n) strcat(list, ",");
+    strcat(list, a);
+    if (b) { strcat(list, "="); strcat(list, b); }
+}
+int at_menu_census_row(struct at_menu_census *k, int kind, char *row, int *submenu, int *other)
+{
+    static const char *const class_icons[] = AT_MENU_CLASS_ICONS;
+    if (submenu) *submenu = 0;
+    if (other) *other = -1;
+    char *f[8] = {0}; unsigned nf = 0; char *p = row;
+    while (nf < 8) { f[nf++] = p; char *tab = strchr(p, '\t'); if (!tab) break; *tab = 0; p = tab + 1; }
+    if (nf < 7) return AT_MENU_ROW_BAD;
+    unsigned action = (unsigned)strtoul(f[2], NULL, 10), flags = (unsigned)strtoul(f[4], NULL, 10);
+    int arg = (int)strtol(f[3], NULL, 10);
+    if (flags & AT_MENU_ITEM_SEPARATOR) return AT_MENU_ROW_IGNORED;
+    k->entries++;
+    if (action == AT_MENU_ACT_SUBMENU) { if (submenu) *submenu = arg; return AT_MENU_ROW_SUBMENU; }
+    if (flags & AT_MENU_ITEM_DISABLED) return AT_MENU_ROW_IGNORED;
+    uint32_t h16 = (uint32_t)strtoul(f[5], NULL, 16), h32 = (uint32_t)strtoul(f[6], NULL, 16);
+    if (!h16 && !h32) {
+        k->missing++;
+        if (kind != AT_MENU_KIND_DOCUMENTS) census_list(k->noicon, sizeof(k->noicon), f[0], NULL);
+        return AT_MENU_ROW_MISSING;
+    }
+    if (kind == AT_MENU_KIND_DOCUMENTS || (nf > 7 && !strcmp(f[7], "document"))) return AT_MENU_ROW_IGNORED;   /* type icons repeat by design */
+    if (nf > 7 && !strcmp(f[7], "generic")) { k->generic++; return AT_MENU_ROW_GENERIC; }
+    int class_icon = 0;
+    for (unsigned i = 0; i < sizeof(class_icons) / sizeof(*class_icons); i++) if (!strcmp(f[1], class_icons[i])) class_icon = 1;
+    for (unsigned q = 0; q < k->count; q++) {
+        const struct at_menu_entry *e = &k->items[q];
+        if (!strcmp(e->label, f[0]) || (e->action == action && e->arg == arg)) { if (other) *other = (int)q; return AT_MENU_ROW_REPEAT; }
+    }
+    for (unsigned q = 0; q < k->count && !class_icon; q++) {
+        const struct at_menu_entry *e = &k->items[q];
+        if ((h16 && e->hash16 == h16) || (h32 && e->hash32 == h32)) {
+            k->duplicates++;
+            census_list(k->same, sizeof(k->same), e->label, f[0]);
+            if (other) *other = (int)q;
+            return AT_MENU_ROW_DUPLICATE;
+        }
+    }
+    if (k->count < AT_MENU_ENTRIES_MAX) {
+        struct at_menu_entry *e = &k->items[k->count++];
+        snprintf(e->label, sizeof(e->label), "%s", f[0]); snprintf(e->icon, sizeof(e->icon), "%s", f[1]);
+        e->hash16 = h16; e->hash32 = h32; e->action = action; e->arg = arg;
+    }
+    return AT_MENU_ROW_DISTINCT;
+}
+
+/* ---- frame-test answer (shell.frames) ------------------------------------ */
+size_t at_frames_compact(const char *line, size_t length, char *out, size_t cap)
+{
+    if (!cap) return 0;
+    out[0] = 0;
+    size_t n = 0;
+    const char *complete = NULL; size_t complete_n = 0;
+    for (size_t at = 0; at < length;) {   /* "complete=" first */
+        while (at < length && line[at] == ' ') at++;
+        size_t start = at;
+        while (at < length && line[at] != ' ') at++;
+        if (at - start > 9 && !memcmp(line + start, "complete=", 9)) { complete = line + start; complete_n = at - start; }
+    }
+    if (complete && complete_n < cap) { memcpy(out, complete, complete_n); n = complete_n; out[n] = 0; }
+    for (size_t at = 0; at < length;) {
+        while (at < length && line[at] == ' ') at++;
+        size_t start = at;
+        while (at < length && line[at] != ' ') at++;
+        size_t k = at - start;
+        const char *w = line + start;
+        if (!k || !memchr(w, '=', k)) continue;   /* "[selftest]", "desktop_frames" */
+        if ((k > 7 && !memcmp(w, "window=", 7)) || (k > 5 && !memcmp(w, "step=", 5)) || (k > 9 && !memcmp(w, "complete=", 9))) continue;
+        if (n + (n ? 1 : 0) + k + 1 > cap) break;
+        if (n) out[n++] = ' ';
+        memcpy(out + n, w, k); n += k; out[n] = 0;
+    }
+    return n;
+}

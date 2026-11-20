@@ -12,6 +12,7 @@
 #include "disk_tools.h"
 #include "transfer_ui.h"
 #include "../desktop/catalog.h"
+#include "../desktop/console_program.h"   /* fx-areafix-life2: Close on exit */
 #include "../desktop/quickview.h"
 #include "../desktop/sounds.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
@@ -1395,6 +1396,25 @@ static int media_drive(const char *path)
     if (!path || strncmp(path,"/mnt/",5) || path[5]<'a' || path[5]>'z' || path[5]=='c' || (path[6] && path[6]!='/')) return -1;
     return path[5]-'a';
 }
+/* fx-syswait: a mounted optical disc (ISO 9660, read-only in CiukiOS)
+ * cannot change without a new media generation, so the 1 s media poll
+ * re-reads nothing on it: no AUTORUN.INF/label key, no free-space query,
+ * no re-listing of a folder on the disc. Windows 98 Explorer reads a disc
+ * when the CD-ROM driver reports an insertion, not on a timer (RK ch. 10
+ * wrkc10_6.htm: CDFS keeps "path, table, directory, and file information"
+ * in its supplemental cache). T23 run d040c98b: three Files windows each
+ * stat'ed D:\AUTORUN.INF every second, holding the whole letter 50-750 ms
+ * each time while a fourth window waited. */
+static int media_unchanged_disc(const struct files_app *a, int d, uint32_t generation)
+{
+    return d>=3 && d<26 && a->media.type[d]==CIUKI_MEDIA_OPTICAL && (a->media.removable_mask&(1u<<d)) &&
+        a->media.generation[d] && generation==a->media.generation[d];
+}
+static int folder_on_disc(const struct files_app *a)
+{
+    int d=media_drive(a->model.path);
+    return d>=0 && media_unchanged_disc(a,d,a->media.generation[d]);
+}
 /* fx-claude-fluid: the letters with a mounted volume (fm_volumes_slots:
  * C: always, then the mounted D:..Z:), one namespace listing. */
 static int mounted_letter(const char *name, const struct fm_meta *meta, void *ctx)
@@ -1456,11 +1476,13 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
         int drive=fm_volume(a->model.path); if (drive>='A' && drive<='Z') needed|=1u<<(drive-'A');
         for (unsigned d=0;d<26;d++) if (needed&(1u<<d)) {
             if (scan_cancelled(s)) break;
+            if (a->volume_spaces[d].known==3 && media_unchanged_disc(a,(int)d,a->volume_spaces[d].generation)) continue;
             struct ciuki_media_space sp; struct files_space value={0};
             if (!a->media_space(d,&sp)) {
                 value.total=(uint64_t)sp.total_clusters*sp.cluster_bytes;
                 value.free=(uint64_t)sp.free_clusters*sp.cluster_bytes;
                 value.known=sp.flags&CIUKI_MEDIA_SPACE_COUNTING ? 1 : 3;
+                value.generation=a->media.generation[d];
             }
             if (value.total!=a->volume_spaces[d].total || value.free!=a->volume_spaces[d].free || value.known!=a->volume_spaces[d].known) changed=1;
             a->volume_spaces[d]=value;
@@ -1489,6 +1511,7 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
             label->valid=1; label->provisional=1; changed=1;
             continue;
         }
+        if (label->valid && !label->provisional && media_unchanged_disc(a,(int)d,label->generation)) continue;
         struct files_label_key key={0};
         if (a->media_label_key && a->media_label_key(d,&key)) continue;
         int same=label->valid && !label->provisional && label->generation==a->media.generation[d] &&
@@ -2647,7 +2670,8 @@ static void *scan_run(void *arg)
             if (!s->error && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY) && !(a->navigation.options & FM_FORGET_VIEWS) &&
                 a->model.path[0] && !fm_is_namespace(a->model.path) && !fm_is_recycle(a->model.path))
                 (void)fm_positions_load(&s->source, &s->worker->positions, a->model.path, a->model.entries, a->model.count);
-            else if (s->kind==SCAN_MEDIA && a->model.path[0] && !fm_is_recycle(a->model.path) && !fm_is_namespace(a->model.path)) {
+            else if (s->kind==SCAN_MEDIA && a->model.path[0] && !fm_is_recycle(a->model.path) && !fm_is_namespace(a->model.path) &&
+                     !(!s->changed && folder_on_disc(a))) {
                 int topology=s->changed || s->labels_changed;
                 s->error=scan_listing(s);
                 if (topology) s->metadata_only=0;
@@ -3013,8 +3037,19 @@ static void scan_poll(struct files_app *a)
     a->reading = a->find_running = a->tree_scanning = 0;
     du_timer_stop(a->ui, T_BROWSER);
     if (s->kind==SCAN_TYPES) { types_publish(a,s); scan_free(s); navigation_flush(a); return; }
-    if (s->kind==SCAN_DOS_VERSIONS || s->kind==SCAN_DOS_RESTORE) {
+    if (s->kind==SCAN_DOS_VERSIONS || s->kind==SCAN_DOS_RESTORE || s->kind==SCAN_DOS_UPDATE) {
         a->loading=0; a->dos_updating=0;
+        /* fx-areafix1: a close asked for while it ran happens now.
+         * fx-areafix-life2: an update or restore first shows its result
+         * (success or failure) and closes when it is dismissed (files_event);
+         * a finished Previous versions listing has nothing to report. */
+        if (a->close_pending && !a->job_active) {
+            a->close_pending=0;
+            if (s->kind==SCAN_DOS_VERSIONS && !s->error) { scan_free(s); navigation_flush(a); if (a->close) a->close(a); return; }
+            a->close_after_result=1;
+        }
+    }
+    if (s->kind==SCAN_DOS_VERSIONS || s->kind==SCAN_DOS_RESTORE) {
         if (s->error) error_box(a,_("Previous versions"),
             s->error==-EBUSY || s->error==-EACCES ? _("Close all DOS windows before restoring a previous version.") :
             _("The previous version could not be opened or restored. Your DOS data has been kept."),s->error);
@@ -3027,7 +3062,6 @@ static void scan_poll(struct files_app *a)
         files_update(a); scan_free(s); navigation_flush(a); return;
     }
     if (s->kind==SCAN_DOS_UPDATE) {
-        a->loading=0; a->dos_updating=0;
         if (s->error) error_box(a,_("Update CiukiDOS"),
             s->error==-EBUSY || s->error==-EACCES ? _("Close all DOS windows before updating CiukiDOS.") :
             _("CiukiDOS could not be updated. Your previous DOS data has been kept."),s->error);
@@ -3211,7 +3245,11 @@ static void scan_poll(struct files_app *a)
             if (m->sort > 3 && fm_is_recycle(m->path) != fm_is_recycle(n->path)) m->sort = 0;
             memcpy(m->path, n->path, FM_PATH); memcpy(m->history, n->history, sizeof(m->history));
             m->history_count = n->history_count; m->history_at = n->history_at;
-            m->find_length = 0; m->find[0] = 0;
+            /* fx-areafix1: a refresh of the same folder (change notification, F5, media poll, a kept
+             * listing's revalidation) keeps the type-ahead run, as the Windows 98 list view keeps its
+             * incremental search until its timeout: the trial's "SYSTEM" typed into C:\WINDOWS lost
+             * "SYS" to a refresh published between the keys and opened TEMP. A new folder starts a new run. */
+            if (!refresh) { m->find_length = 0; m->find[0] = 0; }
             if (refresh && !same) for (unsigned i = 0; i < m->count; i++) if (!strcmp(active, m->searching && m->entries[i].result ? m->result_paths[m->entries[i].result-1] : m->entries[i].name)) m->active = m->anchor = i;
             if (!refresh) {
                 struct fm_folder_view *v=folder_view(a);
@@ -3579,7 +3617,7 @@ static int property_prepare(void *ctx)
     free(a->property_dos); free(a->property_dos_saved);
     a->property_dos=a->property_dos_saved=NULL;
     a->property_dos_page=-1; a->property_last_page=0;
-    a->property_have_link=0; a->property_game=0; a->property_link_dos=0; a->property_opens[0]=0;
+    a->property_have_link=0; a->property_game=0; a->property_link_dos=0; a->property_link_console=0; a->property_opens[0]=0;
     a->property_have_owner=0; a->property_owner_page=-1;
     struct fm_meta owner;
     if (j->count==1 && !j->fs.stat_path(j->fs.ctx,path,&owner) && owner.owner_known) {
@@ -3601,7 +3639,10 @@ static int property_prepare(void *ctx)
             for (unsigned k=0;k<DESK_GAME_COUNT;k++) if (strstr(a->property_link.arguments,desk_games[k].command)) a->property_game=k+1;
         }
         struct fm_entry target={0}; char native[FM_PATH];
-        if (!fm_posix_path(native,a->property_link.target)) (void)j->fs.stat_path(j->fs.ctx,native,&target.meta);
+        if (!fm_posix_path(native,a->property_link.target)) {
+            (void)j->fs.stat_path(j->fs.ctx,native,&target.meta);
+            a->property_link_console=desk_console_program_target(native)!=NULL;
+        }
         target.name=fm_basename(a->property_link.target);
         char kind[48]; snprintf(a->property_target_kind,sizeof(a->property_target_kind),"%s",fm_type_name(&target,kind,sizeof(kind)));
         unsigned usage;
@@ -3674,7 +3715,7 @@ static void property_page(struct files_app *a)
         int script_control=a->property_have_script && d->items[i].id>=PROPERTY_SCRIPT && d->items[i].id<=PROPERTY_SCRIPT_LAST;
         if (d->items[i].id==490) { d->items[i].hidden=d->items[3].active!=0; continue; }
         if (d->items[i].id==PROP_LINK_FIND && dos_page) { d->items[i].hidden=0; continue; }
-        int link_control=d->items[i].id>=PROP_LINK_FIRST && d->items[i].id<=PROP_LINK_PROGRAM;
+        int link_control=d->items[i].id>=PROP_LINK_FIRST && d->items[i].id<=PROP_LINK_CLOSE;
         d->items[i].hidden=(uint8_t)(link_control ? !link : d->items[i].id==PROPERTY_SHARING ? !sharing : usage ? !screen : script_control ? !script : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen || sharing || script || link || ownership || dos_page);
     }
     if (a->property_drive>=0) {
@@ -3691,6 +3732,7 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 {
     struct files_app *a=ctx;
     if (a->property_options) { folder_options_changed(a,e); return; }
+    if (a->property_have_link && !a->property_options && e->id==PROP_LINK_CLOSE) { u->dialog.items[2].disabled=0; du_invalidate(u,u->dialog.box); return; }
     if ((a->property_have_link || a->property_dos) && !a->property_options && e->type==DU_EV_ACTIVATE &&
         (e->id==PROP_LINK_FIND || e->id==PROP_LINK_ICON || e->id==PROP_LINK_PROGRAM || e->id==PROP_LINK_FIRST+13)) {
         property_link_action(a,e->id); du_invalidate(u,u->dialog.box); return;
@@ -3995,7 +4037,9 @@ static void properties_dialog(struct files_app *a)
     int script=a->property_have_script;
     a->property_page_count=0;
     property_add_page(a,N_("General"));
-    if (a->property_have_link) property_add_page(a,N_("Shortcut"));
+    /* fx-areafix-life2: a shortcut to a console program has Windows 98's
+     * PIF Program page (its Shortcut fields and Close on exit). */
+    if (a->property_have_link) property_add_page(a,a->property_link_console ? N_("Program") : N_("Shortcut"));
     else if (dos && !a->property_dos) property_add_page(a,N_("Screen"));
     else if (version) property_add_page(a,N_("Version"));
     else if (script) property_add_page(a,script_pages[1].text[0]);
@@ -5303,7 +5347,15 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
 /* The toolkit acknowledges the shell request while confirmation/cleanup waits. */
 int files_close_request(struct files_app *a)
 {
-    if (a->dos_updating) return 0;
+    /* fx-areafix1 (LIFE): the CiukiDOS update/restore worker must finish (it
+     * rewrites the DOS data), so the close waits for it and then happens
+     * (scan_done) instead of being ignored. fx-areafix-life2: the user is
+     * told so (as CiukiOS Update does) and sees the step's result first. */
+    if (a->dos_updating) {
+        if (!a->close_pending && !du_dialog_id(a->ui))
+            du_message(a->ui,D_INFO,_("Files"),_("CiukiDOS is being updated. Files will close when the update has finished."),DU_DLG_ICON_INFO,NULL,0,0,0);
+        a->close_pending=1; return 0;
+    }
     if (files_disk_busy(a)) return disk_close_request(a);
     if (!a->job_active && a->navigation_dirty) {
         a->navigation_closing=1; navigation_flush(a); return 0;
@@ -5768,6 +5820,10 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     struct files_app *a = arg;
     (void)u;
     if (a->navigation_closing && e->type!=DU_EV_TICK && e->type!=DU_EV_FOCUS) return;
+    /* fx-areafix-life2: the deferred close of a CiukiDOS update/restore. */
+    if (e->type==DU_EV_DIALOG && a->close_after_result && !du_dialog_id(a->ui)) {
+        a->close_after_result=0; if (a->close) a->close(a); return;
+    }
     if (a->rename_index >= 0 && e->id != W_RENAME &&
         (e->type == DU_EV_SELECT || e->type == DU_EV_OPEN || e->type == DU_EV_SORT || e->type == DU_EV_CONTEXT))
         rename_commit(a);

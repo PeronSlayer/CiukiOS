@@ -4,8 +4,16 @@ static int property_dos_target(struct files_app *,char [FM_PATH]);
 /* fx-props: the shared Files/desktop/Start Properties Shortcut page.
  * Source metadata stays in General; a link never borrows its target's size.
  * Included by app.c. SPDX-License-Identifier: MIT */
-enum { PROP_LINK_FIRST=460, PROP_LINK_FIND=480, PROP_LINK_ICON, PROP_ICON_PATH=482, PROP_ICON_INDEX, PROP_LINK_PROGRAM=485 };
+enum { PROP_LINK_FIRST=460, PROP_LINK_FIND=480, PROP_LINK_ICON, PROP_ICON_PATH=482, PROP_ICON_INDEX, PROP_LINK_PROGRAM=485,
+       PROP_LINK_CLOSE /* fx-areafix-life2: Close on exit */ };
 #define PROP_LINK_SLOT 8u
+#define PROP_LINK_CLOSE_SLOT 32u
+/* fx-areafix-life2: the console program a shortcut opens ("lua"), or NULL. */
+static const char *property_console_name(const struct desk_launch_record *r)
+{
+    char native[FM_PATH]; const struct desk_console_program *p=fm_posix_path(native,r->target) ? NULL : desk_console_program_target(native);
+    return p ? p->name : NULL;
+}
 static int property_dos_launcher(const char *path)
 { char native[FM_PATH]; return !fm_posix_path(native,path) && !strcasecmp(native,"/Programs/dosbox"); }
 static int property_suffix(const char *p,const char *ext)
@@ -49,6 +57,15 @@ static void property_link_controls(struct files_app *a)
         struct du_widget *w=du_property_control(a->ui,30,DU_BUTTON,PROP_LINK_PROGRAM,(struct du_rect){408,310,166,26},_("&Program settings..."));
         w->disabled=a->property_game ? !a->dos_command_settings : !a->dos_settings;
     }
+    /* fx-areafix-life2: Windows 98 PIF Program tab "Close on exit" for a
+     * console program: checked closes the window when the program ends
+     * (the program's default comes from console_program.h). */
+    const char *console=a->property_link_console ? property_console_name(r) : NULL;
+    if (console) {
+        struct du_widget *w=du_property_control(a->ui,PROP_LINK_CLOSE_SLOT,DU_CHECKBOX,PROP_LINK_CLOSE,(struct du_rect){24,346,550,22},_("Close on e&xit"));
+        w->value=!desk_console_keep_open(console,r->console);
+        w->help=_("Closes the program's window when the program ends. Clear it to keep the window and the program's last output open.");
+    }
 }
 static int property_link_draft(struct files_app *a)
 {
@@ -68,6 +85,14 @@ static int property_link_draft(struct files_app *a)
     char *end; errno=0; long n=strtol(w[PROP_LINK_SLOT+19].text,&end,10);
     if (errno || !w[PROP_LINK_SLOT+19].text[0] || *end || n<INT32_MIN || n>INT32_MAX) return -EINVAL;
     r->icon_index=(int32_t)n;
+    /* fx-areafix-life2: Close on exit; the program's default stays implicit
+     * until the user chooses otherwise. */
+    const char *console=a->property_link_console ? property_console_name(r) : NULL;
+    if (console && a->ui->dialog.count>PROP_LINK_CLOSE_SLOT && w[PROP_LINK_CLOSE_SLOT].id==PROP_LINK_CLOSE) {
+        int keep=!w[PROP_LINK_CLOSE_SLOT].value;
+        if (keep!=desk_console_keep_open(console,r->console))
+            r->console=keep==desk_console_keep_open(console,DESK_LINK_CONSOLE_DEFAULT) ? DESK_LINK_CONSOLE_DEFAULT : keep ? DESK_LINK_CONSOLE_KEEP : DESK_LINK_CONSOLE_CLOSE;
+    } else if (!console) r->console=DESK_LINK_CONSOLE_DEFAULT;
     return desk_launch_valid(r) ? 0 : -EINVAL;
 }
 static int property_link_source_check(struct files_app *a)

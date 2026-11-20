@@ -6,6 +6,13 @@
 struct accel_cursor {
     uint32_t mask[32], image[32]; /* 32x32, left pixel in bit 31; image selects fg */
     uint32_t foreground, background; /* native framebuffer pixel values */
+    /* fx-gamecursor2: the same colours as 0xRRGGBB when exact_rgb (fbdev
+     * always sets them; drivers whose cursor colour registers take RGB, as
+     * the Savage streams cursor's CR4A/CR4B stack does, use these instead
+     * of re-expanding a packed pixel: on an 8-bpp palettised lease the
+     * packed value is the program's palette index, not a colour). */
+    uint32_t foreground_rgb, background_rgb;
+    bool exact_rgb;
 };
 struct swdib_command;
 struct accel_ops {

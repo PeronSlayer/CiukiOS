@@ -562,7 +562,7 @@ static int fixture_open(void *o,const char *name,struct w32_file *file){
     if(record(&close,sizeof(close)) || close.error)ok=0;
     if(ok)for(unsigned i=0;i<128;i++)if(!snapshots[i].data){
         snapshots[i].data=data;snapshots[i].size=info.size_low;
-        *file=(struct w32_file){data,info.size_low,data};return 1;}
+        *file=(struct w32_file){data,info.size_low,data,0};return 1;}
     if(data)host.services.free(&host,data,info.size_low);return 0;
 }
 static void fixture_close(void *o,struct w32_file *file){

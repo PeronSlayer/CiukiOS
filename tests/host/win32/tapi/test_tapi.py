@@ -120,6 +120,11 @@ class TelephonyTests(unittest.TestCase):
         self.assertRegex(catalog, r'\{CP_TELEPHONY, CP_CAT_CONNECTIONS, "telephony", "Telephony", "[a-z-]+"\}')
         main = (ROOT / 'apps/control/main.c').read_text()
         self.assertIn('ciuki_spawn("/System/Win32/telephon.exe"', main)
+        # fx-areafix1: argv[1] is the whole Win32 command line (personality.c); the bare
+        # word "modems" was skipped as the program name and Modems opened Dialing Properties.
+        self.assertIn('"C:\\\\System\\\\Win32\\\\telephon.exe modems"', main)
+        self.assertIn('"C:\\\\System\\\\Win32\\\\telephon.exe telephony"', main)
+        self.assertNotIn('modems ? "modems" : "telephony"', main)
         shell = (ROOT / 'apps/desktop/shell.c').read_text()
         # fx-l10n (6eae8dff6) marks Start menu labels for translation; the
         # launcher name, icon, folder and path stay as Windows 98 has them.

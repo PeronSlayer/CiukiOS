@@ -84,7 +84,10 @@ int main(void)
     static const char *const sparse[]={
         "[cpu] task=sample", "[mem] ledger profile=periodic owner=1",
         "[mem] activity owner=1", "[kernel] smi_regs en=0",
-        "[win32] activity pid=6", "[storage] barrier task=writer error=0"
+        "[win32] activity pid=6", "[storage] barrier task=writer error=0",
+        /* fx-idlework: an empty queue's counters, its unit rows, the pager and APM cost windows */
+        "[storage] queue name=ata0 depth=0/0/0 age_ms=0 issued=9668", "[storage] queue name=ata0 unit=0 dma=1",
+        "[pager] stats state=1 extents=1", "[apm] window calls=89 events=0"
     };
     for (unsigned periodic=0;periodic<2;periodic++)
         for (unsigned kind=0;kind<sizeof(sparse)/sizeof(sparse[0]);kind++) {
@@ -101,7 +104,7 @@ int main(void)
             CHECK(disk_count(sparse[kind])==1 && !snapshot().queued);
             CHECK(published_size==snapshot().size && !bootlog_shutdown());
         }
-    puts("PASS Round 2: all six statistic classes / both APIs persist at the 10-second boundary");
+    puts("PASS Round 2 + fx-idlework: all ten statistic classes / both APIs persist at the 10-second boundary");
     /* A fault after a quiet period persists within one worker drain,
      * including the statistic tail in the other (prefix/runtime) stream.
      * Check all named evidence classes and both producer entry points. */
@@ -115,7 +118,10 @@ int main(void)
         "[storage] barrier task=writer error=-5", "[new-device] event=1",
         "[kernel] smi count=1", "[kernel] smi_coincide count=1",
         "[kernel] bootlog writes=1", "[sched] device_overrun count=1",
-        "[storage] queue depth=1", "[mem] pressure pending=1"
+        "[storage] queue depth=1", "[mem] pressure pending=1",
+        /* fx-idlework: work waiting in a queue, a queue without worker, the APM window setup */
+        "[storage] queue name=ata0 depth=1/0/0 age_ms=5200 issued=3", "[storage] queue name=ata0 worker=unavailable",
+        "[apm] window ranges=2 source=fadt"
     };
     for (unsigned periodic=0;periodic<2;periodic++)
         for (unsigned event=0;event<sizeof(events)/sizeof(events[0]);event++) {
@@ -138,7 +144,7 @@ int main(void)
             CHECK(published_size==snapshot().size);
             CHECK(!bootlog_shutdown());
         }
-    puts("PASS Round 2: 40 event/API combinations drain faults and both statistic streams within one turn");
+    puts("PASS Round 2 + fx-idlework: 46 event/API combinations drain faults and both statistic streams within one turn");
     /* Exhaust the statistic budget; kernel faults and failed barriers must
      * still be admitted, rather than inheriting a broad subsystem budget. */
     reset_model(); CHECK(!bootlog_activate(&fs,true,1));
@@ -186,5 +192,45 @@ int main(void)
     CHECK(disk_count("failure test=protected")==1 && disk_count("lock_order violations=1")==1 &&
           disk_count("[new-device] error=preserved")==1);
     puts("PASS output/bootlog: sparse writes coalesced, all logged trial rows, normal faults and unknown producers retained");
+    /* fx-idlework: an idle hour of an ordinary boot, every kernel producer at
+     * its idle cadence. Before: the empty queue's record every 5-10 s (each
+     * log write dirtied the queue again), the pager's unchanged line every
+     * 30 s and the APM cost window every 60 s were protected lines, each its
+     * own aligned write; stand-ins with an unrecognised prefix replay that.
+     * After: the queue and pager speak at their 10 min heartbeat, and with
+     * the ledger and the APM window everything shares one write a minute. */
+    for (unsigned after=0;after<2;after++) {
+        reset_model(); g_boot.flags=0; window_active=false;
+        CHECK(!bootlog_activate(&fs,true,1));
+        klog("initial event"); CHECK(!bootlog_drain());
+        unsigned long long first=snapshot().writes;
+        const char *queue=after ? "[storage] queue name=ata0" : "[old-storage] queue name=ata0";
+        const char *pager=after ? "[pager] stats" : "[old-pager] stats";
+        const char *apm=after ? "[apm] window" : "[old-apm] window";
+        for (unsigned second=1;second<=3600;second++) {
+            model_now=second*1000ull;
+            if (after ? !(second%600) : !(second%10))
+                klog("%s depth=0/0/0 age_ms=0 issued=%u merged=0 split=0 cancelled=3 timeout=0 backpressure=0 limit=65536",queue,second);
+            if (after ? !(second%600) : !(second%30))
+                klog("%s state=1 extents=1 capacity=4096 free=4096 used=0 reserved=0 bad=0 out=0 in=0",pager);
+            if (!(second%60)) {
+                klog("%s calls=89 events=0 event_calls=59 status_calls=30 skipped=0 max_us=241",apm);
+                for (unsigned owner=0;owner<22;owner++)
+                    klog("[mem] ledger snapshot=%u zone=%u resident=10",second/60,owner);
+            }
+            if (bootlog_due(model_now)) CHECK(!bootlog_drain());
+        }
+        struct bootlog_stats idle=snapshot();
+        unsigned long long writes=idle.writes-first;
+        printf("fx-idlework idle hour (ordinary boot, kernel producers): %s writes=%llu bytes=%llu protected_dropped=%u\n",
+            after ? "after" : "before",writes,(unsigned long long)idle.bytes_written,idle.dropped_protected);
+        CHECK(!idle.dropped_protected && !idle.budget_dropped_lines);
+        if (after) CHECK(writes<=61);
+        else CHECK(writes>=360);
+        CHECK(!bootlog_shutdown());
+        /* Nothing is lost: every record reaches the disk, at the latest at shutdown. */
+        CHECK(disk_count("[mem] ledger")==60*22 && disk_count(apm)==60 && disk_count(queue)==(after ? 6u : 360u));
+    }
+    puts("PASS fx-idlework: an idle hour's kernel statistics share one aligned write a minute (before: one per record)");
     return 0;
 }

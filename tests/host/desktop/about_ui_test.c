@@ -384,8 +384,28 @@ static void test_v3_wire(void)
     assert(desk_parse(&m, 1, NULL, &p) && !strcmp(p.title, "help"));               /* no name: an ordinary (refused) Help argument */
     puts("PASS About v3 wire: ciukiabout: reaches the About window, about: stays NetSurf's");
 }
+/* fx-w32first: closing one of a program's windows does not rescan the
+ * shortcuts; its last window does (an installer may have added some). */
+static void test_last_window_rescan(void)
+{
+    struct desktop *t = calloc(1, sizeof(*t));
+    assert(t);
+    t->clients[0].window = 1; t->clients[0].pid = 40;
+    t->clients[1].window = 1; t->clients[1].pid = 40;
+    t->clients[2].window = 1; t->clients[2].pid = 41;
+    t->clients[3].window = 1; t->clients[3].pid = 40; t->clients[3].internal = 1;
+    assert(!desk_program_last_window(t, 0) && !desk_program_last_window(t, 1));
+    assert(desk_program_last_window(t, 2));
+    t->clients[1].window = 0;
+    assert(desk_program_last_window(t, 0));   /* an internal (desktop-owned) window does not count */
+    t->clients[0].pid = 0;
+    assert(desk_program_last_window(t, 0));
+    free(t);
+    puts("PASS fx-w32first shortcut rescan on a program's last window only");
+}
 int main(void)
 {
+    test_last_window_rescan();
     test_v3_wire(); test_keyboard(); test_scrolling(); test_actions(); test_placement(); test_protocol(); test_program_about(); test_icon_wire(); test_program_modal();
     return 0;
 }

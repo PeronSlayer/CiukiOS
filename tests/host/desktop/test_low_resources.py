@@ -49,6 +49,9 @@ class LowResourceTests(unittest.TestCase):
             print('PASS serial notice closure: Esc, expiry and coalescing')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
             self.assertIn("PASS ER-6", result.stdout)
+            # fx-instfocus: the operator's Enter reaches the installer's box (a Win32 window, title "Wine"
+            # in the fixture) and the desktop records the recipient once.
+            self.assertRegex(result.stderr, r"\[desktop\] keys pid=\d+ window=\d+ internal=0 key=enter app=Wine\n")
 
 if __name__ == "__main__":
     unittest.main()

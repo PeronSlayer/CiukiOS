@@ -39,9 +39,27 @@ int desk_drain_input(struct desktop *d, int (*read_events)(int, struct ciuki_inp
     errno=error;
     return n<0 && error!=EAGAIN && error!=EINTR ? -1 : total;
 }
+/* fx-instfocus: acc-installers inno2/inno3 could not tell where the
+ * operator's Enter went (the focus record named the installer's MessageBox).
+ * The first key press each window receives after another window had the
+ * keyboard is recorded: its process, window and application, and whether it
+ * was Enter or Esc (any other key is "other": no typed text in the log). */
+static void key_record(struct desktop *d, int i, const struct ciuki_input_event *e)
+{
+    if (i<0 || i>=DESK_CLIENTS || e->type!=CIUKI_INPUT_KEY || e->value!=1) return;
+    const struct desk_client *c=&d->clients[i];
+    if (!c->window_id || c->window_id==d->key_record_window) return;
+    d->key_record_window=c->window_id;
+    char line[160], app[25];
+    desk_diag_token(app, sizeof(app), c->application[0] ? c->application : c->title);
+    int n=snprintf(line, sizeof(line), "[desktop] keys pid=%u window=%u internal=%d key=%s app=%s", (unsigned)c->pid,
+                   (unsigned)c->window_id, c->internal, e->code==0x1c ? "enter" : e->code==0x01 ? "esc" : "other", app);
+    if (n > 0 && (size_t)n < sizeof(line)) desk_diag_record(line, n);
+}
 static void route(struct desktop *d, int i, unsigned op, const struct ciuki_input_event *e)
 {
     struct ciuki_message m;
+    if (op==DESK_KEY) key_record(d,i,e);
     desk_event_message(&m, op, e); desk_queue(d, i, &m);
 }
 void desk_route_text(struct desktop *d, unsigned ch)
@@ -100,6 +118,7 @@ static void release(struct desktop *d, const struct ciuki_input_event *base)
     e.type = CIUKI_INPUT_KEY; e.value = e.value2 = 0; e.lost_count = 0;
     for (int k = 0; k <= 0x200; k++) if (d->keys[k]) {
         e.code = k; route(d, d->focus, DESK_KEY, &e); d->keys[k] = 0;
+        d->gamekeys.released++;   /* fx-gamekeys: synthesised key-up */
     }
     e.type = CIUKI_INPUT_BUTTON;
     int target = desk_routed_target(d);   /* fx-owned-dialogs-2: a pressed pop-up gets its release */
@@ -208,6 +227,7 @@ void desk_focus(struct desktop *d, int i)
     if (i >= 0 && i != d->focus && d->shell && (d->sh.levels || d->menu_open)) desk_menu_dismiss(d);
     if (i>=0 && d->clients[i].notice_flash_ns) {
         d->clients[i].notice_flash_ns=0; d->clients[i].flash=0;
+        d->clients[i].tray_flash=0; d->clients[i].notice_flashes=0;
         focus_damage(d,i);
     }
     if (i>=0 && d->sh.address_focus) { d->sh.address_focus=0;desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height); }
@@ -572,7 +592,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         int32_t tx=d->width>1 ? (int32_t)((int64_t)e.value*(int32_t)(d->width-1)/65535) : 0;
         int32_t ty=d->height>1 ? (int32_t)((int64_t)e.value2*(int32_t)(d->height-1)/65535) : 0;
         e.type=CIUKI_INPUT_MOTION; e.value=tx-d->mouse_x; e.value2=ty-d->mouse_y;
-        absolute=1;
+        absolute=1; d->pointer_absolute=1;   /* fx-gamecursor */
     }
     if (d->sh.want_power && !d->sh.gate && !d->power.state) return;
     /* fx-sessionend: the session-end card takes its keys and clicks (End

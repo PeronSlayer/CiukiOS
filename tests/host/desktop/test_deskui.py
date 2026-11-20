@@ -117,7 +117,8 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fx-props: aligned General, Shortcut, Permissions and shared game settings; rendered frames inspected.
 # fx-w98audit: files-tree re-pinned (the script now visits /system/Ciuki for the folder-into-itself case first; reviewed).
 # fx-w98audit: g6-file without the Contains: row (a file); files-context-background and files-menu-view show Arrange Icons as a cascade (reviewed).
-G6_FRAMES = {'fx-props-duke.xrgb': 'f75f7dbe207e84552f0a152abf39ce16256c468dbe81cc8962a6c0dffd157464',
+G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': 'c9cf859bc9c552ce8c25daf680b804f8502498054c4cfaf5d6a9c9e5f1bfb1a1',   # fx-areafix-life2: console shortcut Program page
+             'fx-props-duke.xrgb': 'f75f7dbe207e84552f0a152abf39ce16256c468dbe81cc8962a6c0dffd157464',
  'fx-props-permissions.xrgb': '9db3126ec4773cf2f76849965b3afc11e1043141d9ecc904832c4505ece987a0',
  'fx-props-shortcut.xrgb': 'abb10145f7b579719a405f4c1761b6e900637861562305757b2dcec9004b1b6d',
  'g6-attributes.xrgb': 'e8ed3a5c789635caa42fc621718be5eb8a5c1b5c2b5582d8543fba7aca31e99a',
@@ -341,6 +342,7 @@ class DeskuiTests(unittest.TestCase):
             "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c",
             "apps/files/transfer.c", *TOOLKIT], frames=True)
         self.assertIn("PASS G6 Properties", stdout)
+        self.assertIn("PASS fx-areafix-life2 Program page", stdout)
         self.check_frames(digests, G6_FRAMES, "G6")
 
     def test_files_cleanup(self):
@@ -536,10 +538,14 @@ class DeskuiTests(unittest.TestCase):
             "tests/host/desktop/network_objects_test.c", *TOOLKIT],
             lambda folder: folder, frames=True, cflags=("-pthread",))
         self.assertIn("PASS Files network objects", stdout)
+        self.assertIn("PASS fx-areafix-life2 Dial-Up Networking", stdout)
         # fx-w98ui: dialup-connected, dialup-folder and find-computer re-pinned after review (list gutter).
         # fx-gap61 NW-11: dialup-server-types re-pinned after review (Enable software compression, on by default).
+        # fx-areafix-life2: dialup-connected re-pinned (the busy note says the connection stays while the
+        # window is open: the call runs in this window); dialup-close-question is the close-time question.
         self.assertEqual(digests, {
-            "dialup-connected.xrgb": "1985d0c1bc5edf6c8b9bf669ca9268055f299a3caab811c9b9f1bc61b570a892",
+            "dialup-close-question.xrgb": "e1f2010f5e0c9127d8cf2f69fea503c22ded7aefd86d816a919187a80aa2a2ec",
+            "dialup-connected.xrgb": "79ae311f0ed2faa81046942f8d779044ca36750d0828c8c41f1fc1d1077345b7",
             "dialup-folder.xrgb": "4b4a11426281643dc001611a0086a0bfe75e80411655c221f86fab09c77ef3c1",
             "dialup-properties.xrgb": "cd560076e59c0f4701a0cd74e7d256054a6a806d45c38bc692e3d99961c512da",
             "dialup-server-types.xrgb": "6ed08a395cb4a42a432eecc1973dfaf52309971978b58051dc6aefdf7d91df12",

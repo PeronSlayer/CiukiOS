@@ -48,12 +48,14 @@ class DesktopStallTests(unittest.TestCase):
             # Same process-lifetime cache policy as the existing harness.
             env = dict(os.environ, TMPDIR=tmp, ASAN_OPTIONS='detect_leaks=0')
             binary = build_footprint(Path(tmp), env)
-            for case in ('completion', 'worker', 'new-input', 'new-work', 'idle-stall', 'ownership'):
+            for case in ('completion', 'worker', 'new-input', 'new-work', 'idle-stall', 'ownership', 'turn-cost'):
                 with self.subTest(case=case):
                     result = subprocess.run([binary, '--deskstall2', case], capture_output=True,
                                             text=True, env=env, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
                     self.assertIn('false_stalls=0', result.stdout)
+                    if case == 'turn-cost':
+                        self.assertIn('[desktop] turn-cost ', result.stdout)
                     if case == 'idle-stall':
                         self.assertIn('PASS fx-idlewatch: 21097 ms idle stall retained', result.stdout)
                     print(result.stdout, end='')

@@ -59,12 +59,18 @@ class CaretBlinkTests(unittest.TestCase):
         self.run_site('telnet',['apps/serial/screen.c','tests/host/desktop/caretblink_sites_test.c'],['-DCARET_SITE=5'])
 
     def test_browser(self):
+        # chrome.c uses the patched hotlist API (patch 0045): refresh the host
+        # NetSurf source tree through the recipe, as tests/host/netsurf does.
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('caretblink_netsurf',ROOT/'sdk/netsurf/build.py')
+        recipe=importlib.util.module_from_spec(spec);spec.loader.exec_module(recipe)
+        recipe.build(host=True)
         cache=ROOT/'build/external/netsurf-host'
         flags=['-DCIUKI_HOST','-DCIUKI_NETSURF','-Dnsframebuffer',
                '-I'+str(ROOT),'-I'+str(cache/'prefix/include'),'-I'+str(cache/'source/netsurf'),
                '-I'+str(cache/'source/netsurf/include'),'-I'+str(cache/'source/netsurf/frontends'),
                '-I'+str(cache/'source/netsurf/frontends/framebuffer/ciuki')]
-        self.run_site('browser',['tests/host/netsurf/caretblink_browser_test.c'],flags)
+        self.run_site('browser',['tests/host/netsurf/caretblink_browser_test.c','sdk/netsurf/port/library.c','sdk/netsurf/port/suggest.c'],flags)
 
     def test_dos(self):
         self.run_site('dos',['tests/host/desktop/caretblink_dos_test.c'])
