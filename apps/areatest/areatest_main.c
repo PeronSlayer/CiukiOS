@@ -13,8 +13,13 @@
  * marks every check in the kernel log for the SSH command's log predicates.
  * The report is /Documents/SelfTest/AREATEST.LOG, rewritten after every
  * check with a trailing RUNNING line.
+ * fx-areashots: after a window has settled (and for every Start menu level)
+ * the driver asks `ciuki-areatest wait|shots` (SSH lineage, the only one
+ * allowed the panel capture) for a screenshot through shot.req/shot.ack
+ * (shots.h) and lists each picture as a SHOT line of the report.
  * SPDX-License-Identifier: MIT */
 #include "model.h"
+#include "shots.h"
 #include "../accessories/acc.h"
 #include <ciuki/abi.h>
 #include <ciuki/devices.h>
@@ -207,6 +212,124 @@ static void take_snapshot(struct app *a)
 }
 static unsigned elapsed_ms(uint64_t since) { return (unsigned)((du_now() - since) / MS); }
 
+
+/* ---- fx-areashots: screenshots ---------------------------------------------
+ * The driver may not capture the panel (DISPLAY_GET_CAPTURE is for the SSH
+ * service lineage). It writes shot.req and waits up to AT_SHOT_WAIT_MS, while
+ * answering the desktop, for the waiter's shot.ack; a missing ack never fails
+ * a check (the figure `shot=none` says so), and after AT_SHOT_MISS_LIMIT
+ * unanswered requests in a row the run stops asking. The time spent here is
+ * not part of a check's `ms` (shot_ms carries it), so no timing measurement or
+ * bound includes a shot. */
+#define SHOT_LOG_MAX 512u
+static struct {
+    uint32_t serial;
+    unsigned misses, off;                /* consecutive unanswered requests; 1 after AT_SHOT_MISS_LIMIT */
+    unsigned acked, missing, failed;     /* of the running check */
+    unsigned total;                      /* pictures of the run */
+    uint64_t spent_ms;                   /* of the running check */
+    struct { char check[AT_ID_MAX]; char file[AT_SHOT_FILE_MAX]; } log[SHOT_LOG_MAX];
+    unsigned count;
+} shots;
+struct shot_rect { int full; int32_t x, y, w, h; };
+
+static int write_small(const char *path, const char *text, size_t n)
+{
+    char temp[96];
+    snprintf(temp, sizeof(temp), "%s.tmp", path);
+    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) return -errno;
+    size_t done = 0;
+    while (done < n) { ssize_t w = write(fd, text + done, n - done); if (w <= 0) break; done += (size_t)w; }
+    int e = done == n ? 0 : -EIO;
+    if (!e && fsync(fd)) e = -errno;
+    close(fd);
+    if (!e && rename(temp, path)) { (void)unlink(path); if (rename(temp, path)) e = -errno; }
+    if (e) (void)unlink(temp);
+    return e;
+}
+static int read_small(const char *path, char *out, size_t cap)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    ssize_t n = read(fd, out, cap - 1);
+    close(fd);
+    if (n <= 0) return -EIO;
+    out[n] = 0;
+    return (int)n;
+}
+static int shot_logged(const char *file)
+{
+    for (unsigned i = 0; i < shots.count; i++) if (!strcmp(shots.log[i].file, file)) return 1;
+    return 0;
+}
+static void shots_check_begin(void) { shots.acked = shots.missing = shots.failed = 0; shots.spent_ms = 0; }
+/* The figures of the finished check: shots=<n>, shot=none when a request got no ack, shot_error=<n> when the
+ * waiter answered with a failure, shot_ms=<ms spent waiting>. */
+static void shots_check_figures(struct at_check *c)
+{
+    if (shots.acked) at_figure_u(c->figures, sizeof(c->figures), "shots", shots.acked);
+    if (shots.missing) at_figure(c->figures, sizeof(c->figures), "shot", "none");
+    if (shots.failed) at_figure_u(c->figures, sizeof(c->figures), "shot_failed", shots.failed);
+    if (shots.spent_ms) at_figure_u(c->figures, sizeof(c->figures), "shot_ms", (unsigned long long)shots.spent_ms);
+}
+/* Asks for the picture <check>-<label> of `rect` (NULL: the whole screen). Returns 0 with the file listed in
+ * the report, or a negative errno (-ETIMEDOUT: no waiter answered). */
+static int take_shot(struct app *a, struct at_check *c, const char *label, const struct shot_rect *rect)
+{
+    if (a->closed) return -ECANCELED;
+    if (shots.off) { shots.missing++; return -ETIMEDOUT; }
+    uint64_t began = du_now();
+    struct at_shot_request r;
+    memset(&r, 0, sizeof(r));
+    char base[AT_SHOT_NAME_MAX];
+    if (!at_shot_name(base, sizeof(base), c->id, label)) snprintf(base, sizeof(base), "shot");
+    snprintf(r.name, sizeof(r.name), "%s", base);
+    char file[AT_SHOT_FILE_MAX];
+    snprintf(file, sizeof(file), "%s.bmp", r.name);
+    for (unsigned k = 2; shot_logged(file) && k < 100; k++) {   /* the same name twice in one run */
+        snprintf(r.name, sizeof(r.name), "%.*s-%u", (int)(sizeof(r.name) - 6), base, k);
+        snprintf(file, sizeof(file), "%s.bmp", r.name);
+    }
+    r.serial = ++shots.serial ? shots.serial : ++shots.serial;
+    r.time = (uint64_t)time(NULL);
+    snprintf(r.run, sizeof(r.run), "%s", a->run);
+    if (rect && !rect->full) { r.x = rect->x; r.y = rect->y; r.w = rect->w; r.h = rect->h; r.full = 0; } else r.full = 1;
+    int result = -ETIMEDOUT;
+    char text[AT_SHOT_LINE_MAX];
+    size_t n = at_shot_request_format(text, sizeof(text), &r);
+    (void)mkdir(AT_REPORT_DIR, 0777);
+    if (!n) result = -EINVAL;
+    else if (write_small(AT_SHOT_REQUEST_PATH, text, n)) result = -EIO;
+    else {
+        while (!a->closed && du_now() - began < (uint64_t)AT_SHOT_WAIT_MS * MS) {
+            sleep_ms(a, 100);
+            char ack_text[AT_SHOT_LINE_MAX]; struct at_shot_ack ack;
+            int got = read_small(AT_SHOT_ACK_PATH, ack_text, sizeof(ack_text));
+            if (got > 0 && !at_shot_ack_parse(&ack, ack_text, (size_t)got) && ack.serial == r.serial) { result = ack.result; break; }
+        }
+    }
+    shots.spent_ms += (du_now() - began) / MS;
+    if (result == -ETIMEDOUT || result == -EINVAL || result == -EIO) {
+        shots.missing++;
+        if (result == -ETIMEDOUT && ++shots.misses >= AT_SHOT_MISS_LIMIT) shots.off = 1;
+        return result;
+    }
+    shots.misses = 0;   /* a waiter is there, even when its capture failed */
+    if (result) { shots.failed++; return result; }
+    if (shots.count < SHOT_LOG_MAX) {
+        snprintf(shots.log[shots.count].check, sizeof(shots.log[0].check), "%s", c->id);
+        snprintf(shots.log[shots.count].file, sizeof(shots.log[0].file), "%s", file);
+        shots.count++;
+    }
+    shots.acked++; shots.total++;
+    return 0;
+}
+static void shots_report(char *text, size_t cap, size_t *n)
+{
+    for (unsigned i = 0; i < shots.count && *n < cap; i++) *n += at_report_shot(text + *n, cap - *n, shots.log[i].check, shots.log[i].file);
+}
+
 /* ---- report --------------------------------------------------------------- */
 static void write_report(struct app *a, const char *running)
 {
@@ -214,6 +337,7 @@ static void write_report(struct app *a, const char *running)
     size_t n = at_report_header(text, sizeof(text), a->run, a->request.id, a->build, a->started_unix);
     at_rows_aggregate(a->m);
     for (unsigned i = 0; i < a->m->check_count; i++) n += at_report_check(text + n, sizeof(text) - n, &a->m->checks[i]);
+    shots_report(text, sizeof(text), &n);   /* fx-areashots: SHOT <check> <file> */
     if (running) n += (size_t)snprintf(text + n, sizeof(text) - n, "RUNNING %s\n", running);
     else {
         for (unsigned i = 0; i < a->m->row_count; i++) n += at_report_row(text + n, sizeof(text) - n, a->m, i);
@@ -256,7 +380,7 @@ static int wait_window_of(struct app *a, uint32_t pid, const char *program, uint
 }
 static int wait_window(struct app *a, uint32_t pid, uint64_t since, unsigned bound, struct opened *o)
 { return wait_window_of(a, pid, NULL, since, bound, o); }
-struct winstate { uint32_t pid, first_ms, idle_ms, frames, flags; };
+struct winstate { uint32_t pid, first_ms, idle_ms, frames, flags; int have_rect; int32_t x, y, w, h; };   /* rect: fx-areashots */
 static int window_state(struct app *a, uint32_t window, struct winstate *s)
 {
     int32_t r = at_call(a, DESK_AT_WINDOW, window, 0, 0, 2000);
@@ -265,7 +389,24 @@ static int window_state(struct app *a, uint32_t window, struct winstate *s)
     const uint8_t *b = (const uint8_t *)a->payload;
     s->pid = desk_get32(b); s->first_ms = desk_get32(b + 4); s->idle_ms = desk_get32(b + 8);
     s->frames = desk_get32(b + 12); s->flags = desk_get32(b + 16);
+    s->have_rect = a->payload_n >= 36;   /* the window's rectangle follows the five words (fx-areashots) */
+    if (s->have_rect) { s->x = (int32_t)desk_get32(b + 20); s->y = (int32_t)desk_get32(b + 24); s->w = (int32_t)desk_get32(b + 28); s->h = (int32_t)desk_get32(b + 32); }
     return 0;
+}
+/* The picture of a window: its rectangle from the desktop, else the whole screen. */
+static int shoot_window(struct app *a, struct at_check *c, uint32_t window, const char *program)
+{
+    if (shots.off) { shots.missing++; return -ETIMEDOUT; }   /* the run stopped asking: no query either */
+    char label[AT_SHOT_NAME_MAX];
+    at_shot_program_label(label, sizeof(label), program);
+    struct winstate s = {0};
+    struct shot_rect rect = {1, 0, 0, 0, 0};
+    uint64_t t = du_now();
+    int known = !window_state(a, window, &s);
+    shots.spent_ms += (du_now() - t) / MS;
+    if (known && s.have_rect && s.w > 0 && s.h > 0 && !(s.flags & DESK_AT_WINDOW_MINIMIZED))
+        rect = (struct shot_rect){0, s.x, s.y, s.w, s.h};
+    return take_shot(a, c, label, &rect);
 }
 /* Settled: drew its first frame, answers the desktop, and has not drawn for
  * SETTLE_QUIET_MS (its data is loaded and painted). */
@@ -362,6 +503,7 @@ static unsigned check_launch(struct app *a, struct at_check *c, uint64_t t0)
     if (e == -EDEADLK) fail(c, &status, "not_responding", 0);
     else if (e) fail(c, &status, "not_settled", 0);
     else at_figure_u(c->figures, sizeof(c->figures), "settled_ms", elapsed_ms(t0));
+    (void)shoot_window(a, c, o.window, c->program);   /* fx-areashots: after the measurements, before the close */
     if (c->kind == AT_KIND_DOS) {   /* the program runs to its end; the box then closes or returns to the prompt */
         if (wait_exit(a, o.window, 0, du_now(), 20000) == 0) return status;
     }
@@ -581,6 +723,45 @@ static unsigned check_installer(struct app *a, struct at_check *c, uint64_t t0)
     return status;
 }
 
+/* fx-areashots: one picture of the whole screen per Start menu level, the menu opened by the desktop as a user
+ * opens it (DESK_AT_MENU_SHOW: Start, then each SUBMENU entry of the chain). Runs after the census, so no
+ * figure or verdict of the census depends on it; a level deeper than the request's four entries, or one the live
+ * menu no longer has, is skipped (figure menu_shot_skipped). */
+#define MENU_SHOW_DEPTH 4u
+#define MENU_SHOW_CLOSE 0xffu
+#define MENU_SETTLE_MS 700u   /* the menu's open animation and a folder menu's scan */
+static void menu_shots(struct app *a, struct at_check *c, unsigned nk, const int *kinds, const unsigned char *parent,
+                       const uint16_t *parent_index, char (*menu_label)[24])
+{
+    unsigned skipped = 0;
+    for (unsigned k = 0; k < nk && !a->closed && !shots.off; k++) {
+        uint16_t path[MENU_SHOW_DEPTH] = {0}; unsigned depth = 0, chain[MENU_SHOW_DEPTH + 1];
+        char label[AT_SHOT_NAME_MAX]; label[0] = 0;
+        for (unsigned at = k; at; at = parent[at]) {
+            if (depth == MENU_SHOW_DEPTH) { depth = MENU_SHOW_DEPTH + 1; break; }
+            chain[depth++] = at;
+        }
+        if (depth > MENU_SHOW_DEPTH) { skipped++; continue; }
+        for (unsigned d = 0; d < depth; d++) path[d] = parent_index[chain[depth - 1 - d]];
+        snprintf(label, sizeof(label), "menu-start");
+        for (unsigned d = 0; d < depth; d++) {
+            size_t n = strlen(label);
+            snprintf(label + n, sizeof(label) - n, "-%s", menu_label[chain[depth - 1 - d]]);
+        }
+        uint32_t b = path[0] | (depth > 1 ? (uint32_t)path[1] << 16 : 0u), cc = (depth > 2 ? path[2] : 0u) | (depth > 3 ? (uint32_t)path[3] << 16 : 0u);
+        uint64_t t = du_now();   /* opening, settling and closing the menu are shot time too: take_shot counts its own wait */
+        int r = at_call(a, DESK_AT_MENU_SHOW, depth | ((uint32_t)kinds[k] << 8), depth ? b : 0, cc, 3000);
+        if (r >= 0) sleep_ms(a, MENU_SETTLE_MS);
+        shots.spent_ms += (du_now() - t) / MS;
+        if (r < 0) { skipped++; continue; }
+        (void)take_shot(a, c, label, NULL);
+        t = du_now();
+        (void)at_call(a, DESK_AT_MENU_SHOW, MENU_SHOW_CLOSE, 0, 0, 3000);
+        shots.spent_ms += (du_now() - t) / MS;
+    }
+    if (skipped) at_figure_u(c->figures, sizeof(c->figures), "menu_shot_skipped", skipped);
+}
+
 /* Start menu census: every menu the user can open from Start, every entry's
  * icon resolved as the menu draws it; launchable entries need an icon and no
  * two different entries may show the same picture. */
@@ -588,9 +769,10 @@ struct entry { char label[44]; uint32_t hash16, hash32; unsigned action; int arg
 static unsigned check_menu(struct app *a, struct at_check *c)
 {
     static int kinds[48]; static struct entry entries[400];
+    static unsigned char parent[48]; static uint16_t parent_index[48]; static char menu_label[48][24];   /* fx-areashots: how each level is opened */
     unsigned nk = 1, ne = 0, menus = 0, missing = 0, duplicates = 0, total = 0;
     char dup[120] = "", noicon[80] = "";
-    kinds[0] = 0;
+    kinds[0] = 0; parent[0] = 0; parent_index[0] = 0; snprintf(menu_label[0], sizeof(menu_label[0]), "start");
     for (unsigned k = 0; k < nk && !a->closed; k++) {
         int count = at_call(a, DESK_AT_MENU, (uint32_t)kinds[k], 0, 0, 3000);
         if (count < 0) { if (!k) { unsigned s = AT_PASS; fail(c, &s, "menu_refused", count); return s; } continue; }
@@ -607,7 +789,10 @@ static unsigned check_menu(struct app *a, struct at_check *c)
             if (action == MENU_ACT_SUBMENU) {
                 int known = 0;
                 for (unsigned q = 0; q < nk; q++) if (kinds[q] == arg) known = 1;
-                if (!known && nk < sizeof(kinds) / sizeof(*kinds)) kinds[nk++] = arg;
+                if (!known && nk < sizeof(kinds) / sizeof(*kinds)) {
+                    parent[nk] = (unsigned char)k; parent_index[nk] = (uint16_t)i; snprintf(menu_label[nk], sizeof(menu_label[nk]), "%s", f[0]);
+                    kinds[nk++] = arg;
+                }
                 continue;   /* folders share the folder picture, as in Windows 98 */
             }
             if (flags & MENU_ITEM_DISABLED) continue;
@@ -642,6 +827,7 @@ static unsigned check_menu(struct app *a, struct at_check *c)
     unsigned s = AT_PASS;
     if (duplicates) fail(c, &s, "icons_not_distinct", 0);
     else if (missing) fail(c, &s, "entry_without_icon", 0);
+    menu_shots(a, c, nk, kinds, parent, parent_index, menu_label);
     return s;
 }
 
@@ -689,6 +875,7 @@ static unsigned check_frames(struct app *a, struct at_check *c, uint64_t t0)
             else if (full > 393000) fail(c, &status, "full_frame_slow", 0);
         }
     }
+    (void)shoot_window(a, c, o.window, c->program);   /* fx-areashots */
     if (!o.reused && close_program(a, c, &o, 8000) && status == AT_PASS) fail(c, &status, "close_failed", 0);
     return status;
 }
@@ -813,6 +1000,7 @@ static unsigned check_input(struct app *a, struct at_check *c, uint64_t t0)
     int e = wait_settled(a, c, o.window, t0, &s);
     if (e == -EDEADLK) fail(c, &status, "not_responding", 0);
     else if (e) fail(c, &status, "not_settled", 0);
+    if (e != -ESRCH) (void)shoot_window(a, c, o.window, c->program);   /* fx-areashots */
     if (!o.reused) {
         int closed = close_program(a, c, &o, 8000);
         if (closed && status == AT_PASS) fail(c, &status, closed == -EBUSY ? "process_lingers" : "close_failed", closed);
@@ -913,6 +1101,7 @@ static unsigned check_files(struct app *a, struct at_check *c, uint64_t t0)
         else if (e == -EDEADLK) fail(c, &status, "not_responding", 0);
         else if (e) fail(c, &status, "input_refused", e);
     }
+    (void)shoot_window(a, c, o.window, c->program);   /* fx-areashots: after the three folder changes */
     int closed = close_program(a, c, &o, 8000);
     if (closed && status == AT_PASS) fail(c, &status, closed == -EBUSY ? "process_lingers" : "close_failed", closed);
     return status;
@@ -976,6 +1165,7 @@ static void run_check(struct app *a, struct at_check *c)
     uint64_t t0 = du_now();
     unsigned s;
     c->figures[0] = 0; c->reason[0] = 0;
+    shots_check_begin();
     switch (c->kind) {
     case AT_KIND_PROGRAM: case AT_KIND_GL: case AT_KIND_WIN32: case AT_KIND_DOS: s = check_launch(a, c, t0); break;
     case AT_KIND_INSTALLER: s = check_installer(a, c, t0); break;
@@ -988,7 +1178,8 @@ static void run_check(struct app *a, struct at_check *c)
     case AT_KIND_FILES: s = check_files(a, c, t0); break;
     default: s = AT_SKIP; at_set_reason(c, "unknown_kind"); break;
     }
-    at_check_finish(c, s, elapsed_ms(t0));
+    shots_check_figures(c);   /* fx-areashots: the check's own time excludes the shots' */
+    at_check_finish(c, s, elapsed_ms(t0) > shots.spent_ms ? elapsed_ms(t0) - (unsigned)shots.spent_ms : 0);
     mark("end", c->id, extra);
     sleep_ms(a, 300);   /* the desktop repaints what the program covered */
 }
@@ -1053,6 +1244,8 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < a->m->check_count; i++) if (a->m->checks[i].kind == AT_KIND_KERNEL) a->m->checks[i].status = AT_KERNEL;
     char started[64]; snprintf(started, sizeof(started), "request=%s", a->request.id);
     mark("start", a->run, started);
+    (void)unlink(AT_SHOT_REQUEST_PATH); (void)unlink(AT_SHOT_ACK_PATH);   /* fx-areashots: no stale request or ack */
+    shots.serial = at_fnv1a(a->run, strlen(a->run), AT_FNV_SEED) >> 1;
     for (unsigned i = 0; i < a->m->check_count && !a->closed; i++) {
         struct at_check *c = &a->m->checks[i];
         if (c->kind == AT_KIND_KERNEL || c->status == AT_SKIP) continue;

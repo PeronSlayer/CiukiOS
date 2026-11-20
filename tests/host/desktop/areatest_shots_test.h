@@ -1,0 +1,128 @@
+/* fx-areashots: the desktop side of the area self-test's screenshots, through
+ * the production request handler (areatest_desk.c) and the production shell
+ * (shell.c):
+ *  - DESK_AT_WINDOW carries the window's screenshot rectangle (desk_outer);
+ *  - DESK_AT_MENU_SHOW opens the real Start menu and the chain of submenus the
+ *    driver's census named, closes it, and refuses a bad depth, a bad kind, a
+ *    chain the live menu does not have, a client that is not the driver and a
+ *    machine that is powering down.
+ * Included by shell_launch_test.c (spawn seam); run with --areatest-shots.
+ * SPDX-License-Identifier: MIT */
+static struct ciuki_message *shots_last_reply(struct desktop *d, int i)
+{
+    struct desk_client *c = &d->clients[i];
+    assert(c->tx_count);
+    return &c->tx[(c->tx_head + c->tx_count - 1) % DESK_TX_MAX];
+}
+/* One AREATEST request and its reply: the result; *payload and *n the reply's bytes. */
+static int32_t shots_ask(struct desktop *d, int i, uint32_t op, uint32_t a, uint32_t b, uint32_t c, const uint8_t **payload, unsigned *n)
+{
+    static uint32_t serial;
+    struct desk_packet p;
+    memset(&p, 0, sizeof(p));
+    p.opcode = DESK_AREATEST; p.serial = ++serial; p.request = op;
+    p.values[0] = a; p.values[1] = b; p.values[2] = c;
+    d->clients[i].tx_count = 0;
+    desk_areatest_request(d, i, &p);
+    struct ciuki_message *m = shots_last_reply(d, i);
+    assert(m->data[1] == DESK_AREATEST_RESULT && desk_get32(m->data + 4) == serial && desk_get32(m->data + 8) == op);
+    if (n) *n = desk_get32(m->data + 16);
+    if (payload) *payload = m->data + 20;
+    return (int32_t)desk_get32(m->data + 12);
+}
+static int32_t shots_show(struct desktop *d, int i, unsigned depth, int kind, const unsigned path[AT_SHOW_DEPTH])
+{
+    unsigned p[AT_SHOW_DEPTH] = {0};
+    for (unsigned k = 0; path && k < AT_SHOW_DEPTH; k++) p[k] = path[k];
+    return shots_ask(d, i, DESK_AT_MENU_SHOW, depth | ((uint32_t)kind << 8), p[0] | (p[1] << 16), p[2] | (p[3] << 16), NULL, NULL);
+}
+/* The SUBMENU entries of a menu as the driver's census reads them: index and the menu kind each names. */
+static unsigned shots_submenus(struct desktop *d, int i, int kind, unsigned index[64], int arg[64])
+{
+    unsigned found = 0;
+    const uint8_t *row; unsigned n;
+    int count = shots_ask(d, i, DESK_AT_MENU, (uint32_t)kind, 0, 0, &row, &n);
+    for (int k = 0; k < count && found < 64; k++) {
+        assert(shots_ask(d, i, DESK_AT_MENU, (uint32_t)kind, (uint32_t)k, 0, &row, &n) == count);
+        char text[DESK_AT_PAYLOAD_MAX + 1]; memcpy(text, row, n); text[n] = 0;
+        char *f[7] = {0}; char *at = text; unsigned nf = 0;
+        while (nf < 7) { f[nf++] = at; char *tab = strchr(at, '\t'); if (!tab) break; *tab = 0; at = tab + 1; }
+        if (nf < 7) continue;
+        unsigned action = (unsigned)strtoul(f[2], NULL, 10), flags = (unsigned)strtoul(f[4], NULL, 10);
+        if (flags & SH_ITEM_SEPARATOR) continue;
+        if (action == SH_ACT_SUBMENU) { index[found] = (unsigned)k; arg[found] = (int)strtol(f[3], NULL, 10); found++; }
+    }
+    return found;
+}
+static void test_areatest_shots(void)
+{
+    static struct desktop d;
+    fake_reset(); desk_init(&d, &fake_ops, 1024, 768); desk_shell_enable(&d);
+    fake_channel(12); int i = desk_add_client(&d, 12); assert(i >= 0);
+    d.clients[i].selftest = 1;
+    const uint8_t *payload; unsigned n;
+
+    /* the window rectangle: five words as before, then x, y, w, h of desk_outer */
+    fake_channel(13); int w = desk_add_client(&d, 13); assert(w >= 0);
+    d.clients[w].window = 1; d.clients[w].window_id = 77; d.clients[w].pid = 900;
+    d.clients[w].frame = (struct desk_box){120, 80, 400, 300};
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && n == 36);
+    struct desk_box want = desk_outer(&d.clients[w]);
+    assert(desk_get32(payload) == 900 && (int32_t)desk_get32(payload + 20) == want.x && (int32_t)desk_get32(payload + 24) == want.y &&
+           (int32_t)desk_get32(payload + 28) == want.w && (int32_t)desk_get32(payload + 32) == want.h);
+    assert(want.w >= 400 && want.h >= 300);                              /* the shadow only adds */
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 78, 0, 0, &payload, &n) == -ESRCH);
+
+    /* the Start menu alone, then every submenu the census names, then the ones below them */
+    assert(shots_show(&d, i, 0, 0, NULL) == 1 && d.sh.levels == 1 && d.sh.menus[0].kind == SH_MENU_START && d.menu_open);
+    assert(shots_show(&d, i, 0, SH_MENU_START, NULL) == 1);              /* the kind may be named */
+    unsigned index[64], below[64]; int arg[64], below_arg[64];
+    unsigned top = shots_submenus(&d, i, 0, index, arg), deep = 0;
+    assert(top >= 3);
+    for (unsigned k = 0; k < top; k++) {
+        unsigned path[AT_SHOW_DEPTH] = {index[k]};
+        assert(shots_show(&d, i, 1, arg[k], path) == 2);
+        assert(d.sh.levels == 2 && d.sh.menus[1].kind == arg[k] && d.menu_open);
+        const struct desk_box a = d.sh.menus[0].box, b = d.sh.menus[1].box;
+        assert(b.x >= 0 && b.y >= 0 && b.x + b.w <= (int)d.width && b.y + b.h <= (int)d.height && a.w > 0 && b.w > 0);   /* the picture shows both */
+        unsigned inner = shots_submenus(&d, i, arg[k], below, below_arg);
+        for (unsigned j = 0; j < inner; j++) {
+            unsigned path2[AT_SHOW_DEPTH] = {index[k], below[j]};
+            assert(shots_show(&d, i, 2, below_arg[j], path2) == 3 && d.sh.levels == 3 && d.sh.menus[2].kind == below_arg[j]);
+            deep++;
+        }
+    }
+    assert(deep >= 1);
+
+    /* closing */
+    assert(shots_ask(&d, i, DESK_AT_MENU_SHOW, AT_SHOW_CLOSE, 0, 0, NULL, NULL) == 0 && d.sh.levels == 0 && !d.menu_open);
+    assert(shots_ask(&d, i, DESK_AT_MENU_SHOW, AT_SHOW_CLOSE, 0, 0, NULL, NULL) == 0);   /* closing a closed menu is fine */
+
+    /* refusals leave no menu open */
+    unsigned first[AT_SHOW_DEPTH] = {index[0]};
+    assert(shots_show(&d, i, 1, arg[0] == SH_MENU_DOCUMENTS ? SH_MENU_PROGRAMS : SH_MENU_DOCUMENTS, first) == -ENOENT && d.sh.levels == 0);   /* not that submenu */
+    assert(shots_show(&d, i, 5, SH_MENU_PROGRAMS, first) == -EINVAL && d.sh.levels == 0);                                               /* too deep */
+    assert(shots_show(&d, i, 1, 40000, first) == -EINVAL && d.sh.levels == 0);                                                          /* not a census kind */
+    assert(shots_show(&d, i, 1, 9999, first) == -ENOENT && d.sh.levels == 0);                                                           /* a folder kind the chain does not reach */
+    assert(shots_show(&d, i, 1, SH_MENU_TASK, first) == -EINVAL && d.sh.levels == 0);                                                   /* a context menu is not */
+    assert(shots_show(&d, i, 0, SH_MENU_PROGRAMS, NULL) == -EINVAL && d.sh.levels == 0);                                                /* depth 0 is Start */
+    unsigned far[AT_SHOW_DEPTH] = {5000};
+    assert(shots_show(&d, i, 1, SH_MENU_PROGRAMS, far) == -ENOENT && d.sh.levels == 0);                                                 /* no such entry */
+    unsigned plain[AT_SHOW_DEPTH] = {0}; int found_plain = 0;
+    for (unsigned k = 0; k < 20 && !found_plain; k++) {
+        int is_submenu = 0;
+        for (unsigned j = 0; j < top; j++) if (index[j] == k) is_submenu = 1;
+        if (!is_submenu) { plain[0] = k; found_plain = 1; }
+    }
+    assert(found_plain && shots_show(&d, i, 1, SH_MENU_PROGRAMS, plain) == -ENOENT && d.sh.levels == 0);                                /* not a submenu entry */
+
+    /* only the driver the desktop started for the request */
+    d.clients[i].selftest = 0;
+    assert(shots_ask(&d, i, DESK_AT_MENU_SHOW, 0, 0, 0, NULL, NULL) == -EPERM && d.sh.levels == 0);
+    d.clients[i].selftest = 1;
+    d.power.state = 1;
+    assert(shots_show(&d, i, 0, 0, NULL) == -EBUSY && d.sh.levels == 0);
+    d.power.state = 0;
+    drop_all(&d); desk_render_release(&d); fake_reset();
+    printf("PASS areashots desktop: window rectangle in DESK_AT_WINDOW, DESK_AT_MENU_SHOW opens %u top and %u nested levels and refuses the rest\n", top, deep);
+}

@@ -6,15 +6,20 @@
 - config/area-selftest.lst covers every inventory row exactly once, and the C
   parser and the Python mirror (scripts/test/area_selftest.py) read it the same;
 - the host summary tool on recorded reports (PASS, FAIL, incomplete, T-boot merge);
+- fx-areashots: the screenshot side channel (apps/areatest/shots.c: request/ack protocol, names, crop, BMP writer,
+  SHOT report lines), `summary`'s picture list and `shots-index`'s contact sheet;
 - the wiring: build lists, staging, icon map, help text, SSH command, DOS fixture.
 SPDX-License-Identifier: MIT"""
 import importlib.util
 import json
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +52,12 @@ class Model(unittest.TestCase):
         result = subprocess.run([str(binary)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS areatest model", result.stdout)
+
+    def test_shots_unit_tests(self):
+        binary = build("areatest_shots_test", [ROOT / "tests/host/areatest/shots_test.c", ROOT / "apps/areatest/shots.c", ROOT / "apps/areatest/model.c"])
+        result = subprocess.run([str(binary)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS areatest shots", result.stdout)
 
     def test_protocol_wire(self):
         binary = build("areatest_protocol_test", [ROOT / "tests/host/areatest/protocol_test.c", ROOT / "apps/desktop/protocol.c"],
@@ -235,10 +246,219 @@ class Summary(unittest.TestCase):
         self.assertIn("area 2 control: checks pass=", r.stdout)
 
 
+def write_shot_bmps(folder: Path, x=3, y=2, w=11, h=7):
+    """The production BMP writer's output for a known panel (tests/host/areatest/bmp_dump.c); returns the crop."""
+    binary = build("areatest_bmp_dump", [ROOT / "tests/host/areatest/bmp_dump.c", ROOT / "apps/areatest/shots.c"])
+    result = subprocess.run([str(binary), str(folder / "whole.bmp"), str(folder / "crop.bmp"), str(x), str(y), str(w), str(h)],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return tuple(int(v) for v in result.stdout.split())
+
+
+def panel_pixel(x, y):
+    return ((13 * x + y) & 255, (11 * x + 5 * y) & 255, (7 * x + 3 * y) & 255)   # red, green, blue
+
+
+def png_rows(data: bytes):
+    """Decodes the 8-bit RGB filter-0 PNG that png_encode writes (and checks its structure and CRCs)."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    at, chunks = 8, []
+    while at < len(data):
+        length, kind = struct.unpack_from(">I4s", data, at)
+        payload = data[at + 8:at + 8 + length]
+        crc, = struct.unpack_from(">I", data, at + 8 + length)
+        assert crc == zlib.crc32(kind + payload) & 0xFFFFFFFF, kind
+        chunks.append((kind, payload))
+        at += 12 + length
+    assert [k for k, _ in chunks] == [b"IHDR", b"IDAT", b"IEND"]
+    width, height, depth, colour, _c, _f, interlace = struct.unpack(">IIBBBBB", chunks[0][1])
+    assert (depth, colour, interlace) == (8, 2, 0)
+    raw = zlib.decompress(chunks[1][1])
+    stride = 1 + 3 * width
+    assert len(raw) == stride * height
+    assert all(raw[y * stride] == 0 for y in range(height))
+    return width, height, [raw[y * stride + 1:(y + 1) * stride] for y in range(height)]
+
+
+class ShotsTool(unittest.TestCase):
+    """fx-areashots: the BMP the target writes, read by the host's contact sheet; summary and shots-index."""
+
+    def test_writer_and_reader_agree_pixel_for_pixel(self):
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            folder = Path(folder)
+            rect = write_shot_bmps(folder)
+            self.assertEqual(rect, (3, 2, 11, 7))
+            width, height, rows = TOOL.read_bmp((folder / "whole.bmp").read_bytes())
+            self.assertEqual((width, height), (37, 23))
+            for y in range(height):
+                self.assertEqual(rows[y], b"".join(bytes(panel_pixel(x, y)) for x in range(width)), y)
+            width, height, rows = TOOL.read_bmp((folder / "crop.bmp").read_bytes())
+            self.assertEqual((width, height), (11, 7))
+            for y in range(height):
+                self.assertEqual(rows[y], b"".join(bytes(panel_pixel(3 + x, 2 + y)) for x in range(width)), y)
+            self.assertEqual((folder / "crop.bmp").stat().st_size, 54 + ((11 * 3 + 3) & ~3) * 7)   # rows padded to four bytes
+            # the PNG for the page holds the same pixels
+            png = TOOL.png_encode(width, height, rows)
+            pw, ph, prows = png_rows(png)
+            self.assertEqual((pw, ph, prows), (11, 7, rows))
+            try:
+                from PIL import Image
+            except ImportError:
+                return
+            (folder / "crop.png").write_bytes(png)
+            image = Image.open(folder / "crop.png").convert("RGB")
+            self.assertEqual(image.getpixel((4, 3)), panel_pixel(3 + 4, 2 + 3))
+            bmp = Image.open(folder / "crop.bmp").convert("RGB")          # a general viewer reads the target's BMP too
+            self.assertEqual(bmp.getpixel((4, 3)), panel_pixel(3 + 4, 2 + 3))
+
+    def test_reader_refuses_what_the_writer_never_writes(self):
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            write_shot_bmps(Path(folder))
+            good = (Path(folder) / "crop.bmp").read_bytes()
+        for bad in (b"", b"BM", good[:60], b"XX" + good[2:], good[:28] + b"\x20\x00" + good[30:],   # 32 bits
+                    good[:30] + b"\x01\x00\x00\x00" + good[34:],                                      # compressed
+                    good[:18] + struct.pack("<i", 0) + good[22:], good[:18] + struct.pack("<i", 100000) + good[22:]):
+            with self.assertRaises((ValueError, struct.error)):
+                TOOL.read_bmp(bad)
+
+    def test_summary_lists_the_pictures(self):
+        report = REPORT.replace("duplicates=0", "duplicates=0 shots=2 shot_ms=2100").replace("open_ms=900", "open_ms=900 shot=none") + \
+            "SHOT shell.menu shell.menu-menu-start.bmp\nSHOT shell.menu shell.menu-menu-start-programs.bmp\nSHOT shell.menu shell.menu-menu-start.bmp\n" \
+            "SHOT bad name x.bmp\nSHOT shell.menu ../up.bmp\nSUMMARY checks=2 passed=1 failed=1\n"
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            path = Path(folder) / "AREAREPORT.TXT"
+            path.write_text(report)
+            text = subprocess.run([sys.executable, str(ROOT / "scripts/test/area_selftest.py"), "summary", str(path)],
+                                  capture_output=True, text=True)
+            data = subprocess.run([sys.executable, str(ROOT / "scripts/test/area_selftest.py"), "summary", str(path), "--json"],
+                                  capture_output=True, text=True)
+        self.assertEqual(text.returncode, 1, text.stdout + text.stderr)          # a check failed; pictures never change the verdict
+        self.assertIn("shots: 2 pictures, 1 checks without an answer, 0 with a failed capture", text.stdout)
+        self.assertIn("shots unanswered: cp.display", text.stdout)
+        self.assertIn("SHOT shell.menu shell.menu-menu-start.bmp", text.stdout)
+        self.assertIn("SHOT shell.menu shell.menu-menu-start-programs.bmp", text.stdout)
+        self.assertNotIn("x.bmp", text.stdout)                                    # an invalid line is not a picture
+        self.assertNotIn("up.bmp", text.stdout)
+        self.assertEqual(json.loads(data.stdout)["shots"], [{"check": "shell.menu", "file": "shell.menu-menu-start.bmp"},
+                                                            {"check": "shell.menu", "file": "shell.menu-menu-start-programs.bmp"}])
+        # a report without pictures (a run without a waiter) still summarises
+        plain = TOOL.parse_report(REPORT + "SUMMARY checks=1\n")
+        self.assertEqual(plain.shots, [])
+        self.assertEqual(TOOL.shot_lines(plain)[0], "shots: 0 pictures, 0 checks without an answer, 0 with a failed capture")
+
+    def index(self, folder, *extra):
+        return subprocess.run([sys.executable, str(ROOT / "scripts/test/area_selftest.py"), "shots-index", str(folder), *extra],
+                              capture_output=True, text=True)
+
+    def test_contact_sheet(self):
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            folder = Path(folder)
+            shots = folder / "shots"
+            shots.mkdir()
+            write_shot_bmps(shots)
+            (shots / "shell.menu-menu-start.bmp").write_bytes((shots / "whole.bmp").read_bytes())
+            (shots / "cp.display-control.bmp").write_bytes((shots / "crop.bmp").read_bytes())
+            (shots / "cp.mouse-control.bmp").write_bytes((shots / "crop.bmp").read_bytes())      # on disk, not in the report
+            (shots / "stray.bmp").write_bytes(b"not a bmp")
+            (shots / "whole.bmp").unlink()
+            (shots / "crop.bmp").unlink()
+            report = REPORT.replace("reason=not_settled", "reason=not_settled<img>").replace("CHECK FAIL", "CHECK FAIL") + \
+                "SHOT shell.menu shell.menu-menu-start.bmp\nSHOT cp.display cp.display-control.bmp\n" \
+                "SHOT cp.display cp.display-gone.bmp\nSUMMARY checks=2\n"
+            (folder / "AREAREPORT.TXT").write_text(report)
+            r = self.index(folder)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)                   # the report names a picture the folder lacks
+            self.assertIn("missing picture cp.display-gone.bmp", r.stdout)
+            self.assertIn("shots-index: 3 listed, 2 not in the report, 1 missing", r.stdout)
+            page = (folder / "index.html").read_text()
+            self.assertIn("<title>CiukiOS area self-test screenshots</title>", page)
+            self.assertIn("run 0badc0de", page)
+            for name in ("shell.menu-menu-start.bmp", "cp.display-control.bmp", "cp.mouse-control.bmp", "stray.bmp"):
+                self.assertIn(name, page)
+            self.assertIn('src="shots/shell.menu-menu-start.png"', page)            # the PNG for the page, the BMP behind the link
+            self.assertIn('href="shots/shell.menu-menu-start.bmp"', page)
+            self.assertTrue((shots / "shell.menu-menu-start.png").is_file() and (shots / "cp.display-control.png").is_file())
+            width, height, _rows = png_rows((shots / "shell.menu-menu-start.png").read_bytes())
+            self.assertEqual((width, height), (37, 23))
+            self.assertIn("37x23", page)
+            self.assertIn("11x7", page)
+            self.assertIn("shell.menu", page)
+            self.assertIn("<br>menu<br>", page)                                       # check kind from the manifest
+            self.assertIn("Area 1:", page)                                            # grouped by area
+            self.assertIn("cp.mouse", page)                                           # the unlisted file found by its check-id prefix
+            self.assertIn("unreadable", page)                                         # stray.bmp
+            self.assertIn("missing", page)
+            self.assertIn("not_settled&lt;img&gt;", page)                              # report text is escaped
+            self.assertNotIn("<img>", page)
+            self.assertIn("fail", page)                                               # the failed check's card is marked
+            # --no-png points the page at the BMPs
+            for png in shots.glob("*.png"):
+                png.unlink()
+            r = self.index(folder, "--no-png")
+            self.assertEqual(r.returncode, 1)
+            self.assertFalse(list(shots.glob("*.png")))
+            self.assertIn('src="shots/shell.menu-menu-start.bmp"', (folder / "index.html").read_text())
+
+    def test_contact_sheet_without_a_report_or_pictures(self):
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            folder = Path(folder)
+            r = self.index(folder)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)                   # nothing to show
+            write_shot_bmps(folder)
+            (folder / "crop.bmp").rename(folder / "cp.display-control.bmp")
+            (folder / "whole.bmp").unlink()
+            r = self.index(folder)                                                    # no report: pictures are matched by name
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("0 listed, 1 not in the report, 0 missing", r.stdout)
+            self.assertIn("cp.display", (folder / "index.html").read_text())
+            self.assertEqual(self.index(folder / "nope").returncode, 2)
+            self.assertEqual(self.index(folder, "--report", str(folder / "absent.txt")).returncode, 2)
+
+    def test_driver_hooks_and_shared_capture(self):
+        driver = (ROOT / "apps/areatest/areatest_main.c").read_text()
+        for function in ("check_launch", "check_frames", "check_input", "check_files"):
+            body = driver.split(f"static unsigned {function}(", 1)[1].split("\nstatic ", 1)[0]
+            self.assertIn("shoot_window(", body, function)                           # a shot per window check, after its measurements
+        self.assertIn("menu_shots(a, c, nk, kinds, parent, parent_index, menu_label);", driver)
+        launch = driver.split("static unsigned check_launch(", 1)[1].split("\nstatic ", 1)[0]
+        self.assertLess(launch.index('"settled_ms"'), launch.index("shoot_window("))      # after the settle figure
+        self.assertLess(launch.index("shoot_window("), launch.index("close_program(a, c, &o, 8000)", launch.index("shoot_window(")))
+        menus = driver.split("static void menu_shots(", 1)[1].split("\n}\n", 1)[0]
+        self.assertEqual(menus.count("shots.spent_ms +="), 2)                              # the menu's open, settle and close are shot time
+        census = driver.split("static unsigned check_menu(", 1)[1].split("\nstatic ", 1)[0]
+        self.assertLess(census.index('"missing_icons"'), census.index("menu_shots("))     # the census verdict is complete before any shot
+        run = driver.split("static void run_check(", 1)[1].split("\nstatic ", 1)[0]
+        self.assertIn("shots_check_begin();", run)
+        self.assertIn("elapsed_ms(t0) - (unsigned)shots.spent_ms", run)                  # no bound or ms includes a shot's wait
+        self.assertIn("shots_report(text, sizeof(text), &n);", driver)
+        self.assertNotIn("ciuki_devctl", driver)                                         # the driver never captures
+        self.assertIn("MENU_SHOW_DEPTH 4u", driver)
+        self.assertIn("MENU_SHOW_CLOSE 0xffu", driver)
+        shell_h = (ROOT / "apps/desktop/shell.h").read_text()
+        self.assertIn("#define AT_SHOW_DEPTH 4u", shell_h)
+        self.assertIn("#define AT_SHOW_CLOSE 0xffu", shell_h)
+        waiter = (ROOT / "apps/sshd/shell/areatest.c").read_text()
+        self.assertIn("shell_capture_panel(s,", waiter)
+        self.assertNotIn("ciuki_devctl", waiter)                                         # one capture implementation
+        screenshot = (ROOT / "apps/sshd/shell/screenshot.c").read_text()
+        self.assertEqual(screenshot.count("DISPLAY_GET_CAPTURE, &q"), 2)
+        self.assertIn("at_bmp_write(", screenshot)
+        self.assertNotIn("put32", screenshot)                                            # the BMP writer exists once, in shots.c
+        kernel = (ROOT / "src/kernel/proc/syscalls_file.c").read_text()
+        self.assertIn("if (!security_sshd_lineage(p)) return -EPERM;", kernel)           # the kernel check is not widened
+        protocol = (ROOT / "apps/desktop/protocol.h").read_text()
+        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_LAST = DESK_AT_MENU_SHOW", protocol)
+
+    def test_documented(self):
+        text = (ROOT / "docs/design/area-selftest.md").read_text()
+        for marker in ("## 7. Screenshots", "shot.req", "shot.ack", "shots-index", "DESK_AT_MENU_SHOW", "AT_SHOT_MISS_LIMIT"):
+            self.assertIn(marker, text, marker)
+
+
 class Wiring(unittest.TestCase):
     def test_build_and_staging(self):
         desktop = (ROOT / "apps/desktop/build_desktop.py").read_text()
-        self.assertIn('"areatest": ["../areatest/areatest_main.c", "../areatest/model.c"]', desktop)
+        self.assertIn('"areatest": ["../areatest/areatest_main.c", "../areatest/model.c", "../areatest/shots.c"]', desktop)
         self.assertIn('"areatest_desk.c", "../areatest/model.c"', desktop)
         image = (ROOT / "scripts/build_image.py").read_text()
         self.assertIn('"/Programs/areatest": DESKTOP / "areatest"', image)
@@ -249,6 +469,8 @@ class Wiring(unittest.TestCase):
         sshd = (ROOT / "apps/sshd/build_sshd.py").read_text()
         self.assertIn('"areatest"]', sshd)
         self.assertIn('apps/areatest/model.c", objdir / "shell_areatest_model.o"', sshd)
+        self.assertIn('apps/areatest/shots.c", objdir / "shell_areatest_shots.o"', sshd)      # fx-areashots
+        self.assertIn('ROOT / "apps/areatest/shots.c", ROOT / "apps/areatest/shots.h"', sshd)  # the payload's input digest
         icons = (ROOT / "apps/libdeskui/icon_map.c").read_text()
         self.assertIn('{"program:areatest", "applications-system"}', icons)
         shell = (ROOT / "apps/desktop/shell.c").read_text()
@@ -275,7 +497,7 @@ class Wiring(unittest.TestCase):
         before_admin, after_admin = builtins.split('if (!s->admin)', 1)
         self.assertNotIn("shell_areatest", before_admin.split("shell_execute", 1)[1])   # administrators only
         self.assertIn('if (IS("ciuki-areatest")) return shell_areatest(s, argc, argv);', after_admin)
-        self.assertIn("ciuki-areatest run|start|wait|report|status", builtins)
+        self.assertIn("ciuki-areatest run|start|wait|report|status|shots", builtins)
         source = (ROOT / "apps/sshd/shell/areatest.c").read_text()
         self.assertIn('read_system_log("BOOT.LOG"', source)
         self.assertIn('read_system_log("SELFTEST.LOG"', source)

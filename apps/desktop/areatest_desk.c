@@ -167,8 +167,10 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
             uint32_t idle = w->last_damage_ns && d->now_ns >= w->last_damage_ns ? (uint32_t)((d->now_ns - w->last_damage_ns) / 1000000ull) : UINT32_MAX;
             uint32_t flags = (w->unresponsive ? DESK_AT_WINDOW_UNRESPONSIVE : 0) | (w->minimized ? DESK_AT_WINDOW_MINIMIZED : 0) |
                              (w->closing ? DESK_AT_WINDOW_CLOSING : 0) | (d->focus == k ? DESK_AT_WINDOW_FOCUSED : 0);
-            uint32_t v[5] = {w->internal ? d->self_pid : w->pid, first, idle, w->damages, flags};
-            for (unsigned n = 0; n < 5; n++) desk_put32(payload + n * 4, v[n]);
+            const struct desk_box shot = desk_outer(w);   /* fx-areashots: the rectangle of the window's screenshot */
+            uint32_t v[9] = {w->internal ? d->self_pid : w->pid, first, idle, w->damages, flags,
+                             (uint32_t)shot.x, (uint32_t)shot.y, (uint32_t)shot.w, (uint32_t)shot.h};
+            for (unsigned n = 0; n < 9; n++) desk_put32(payload + n * 4, v[n]);
             reply(d, i, p->serial, p->request, 0, payload, sizeof(v));
             return;
         }
@@ -195,6 +197,13 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         e.monotonic_ns = d->now_ns;
         desk_input(d, &e);
         reply(d, i, p->serial, p->request, 0, NULL, 0);
+        return;
+    }
+    case DESK_AT_MENU_SHOW: {   /* fx-areashots */
+        uint16_t path[AT_SHOW_DEPTH];
+        for (unsigned k = 0; k < AT_SHOW_DEPTH; k++) path[k] = (uint16_t)(p->values[1 + k / 2] >> (16 * (k & 1)));
+        int r = desk_shell_areatest_menu_show(d, p->values[0] & 0xffu, (int)(p->values[0] >> 8), path);
+        reply(d, i, p->serial, p->request, r, NULL, 0);
         return;
     }
     default:

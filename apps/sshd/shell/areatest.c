@@ -4,11 +4,15 @@
  *   ciuki-areatest start [only=<id prefixes>] [standby]
  *       writes /System/Settings/areatest.req; the desktop (trial machines
  *       only) starts /Programs/areatest, which drives every check
- *   ciuki-areatest wait [seconds]     follows AREATEST.LOG until its SUMMARY
+ *   ciuki-areatest wait [seconds]     follows AREATEST.LOG until its SUMMARY and
+ *       serves the driver's screenshot requests meanwhile (fx-areashots)
+ *   ciuki-areatest shots [seconds]    only the screenshot server, until the
+ *       report is complete: for a second SSH session beside `start`
  *   ciuki-areatest report             evaluates the run: the driver's results,
  *       each check's log predicates over its BOOT.LOG slice, the T-boot
  *       SELFTEST.LOG for the kernel checks; writes and prints
- *       /Documents/SelfTest/AREAREPORT.TXT (one ROW line per inventory row)
+ *       /Documents/SelfTest/AREAREPORT.TXT (one ROW line per inventory row, one
+ *       SHOT line per screenshot the run took, in /Documents/SelfTest/shots)
  *   ciuki-areatest run [only=...] [standby]   start, wait, report
  *   ciuki-areatest status             the driver's last line
  * The logs are read through the administrator log service (call 99
@@ -18,8 +22,10 @@
 #include "shell.h"
 #include "l10n.h"
 #include "../../areatest/model.h"
+#include "../../areatest/shots.h"
 #include <ciuki/abi.h>
 #include <ciuki/recovery.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -92,6 +98,7 @@ static int load_manifest(struct shell *s)
     return 0;
 }
 
+static void shots_clear(void);
 static int start(struct shell *s, int argc, char *argv[], char id_out[16])
 {
     struct at_request r;
@@ -109,6 +116,7 @@ static int start(struct shell *s, int argc, char *argv[], char id_out[16])
     size_t n = at_request_format(text, sizeof(text), &r);
     struct at_request check;
     if (!n || at_request_parse(&check, text, n)) { shell_write(s, _("ciuki-areatest: invalid only= list (letters, digits, . _ - and commas)\n")); return 2; }
+    shots_clear();   /* fx-areashots: the previous run's pictures are not this run's */
     int e = write_file(AT_REQUEST_PATH, text, n);
     if (e) { shell_printf(s, _("ciuki-areatest: %s: %s\n"), AT_REQUEST_PATH, strerror(-e)); return 1; }
     shell_audit(s, "areatest request id=%s only=%s standby=%d", r.id, r.only[0] ? r.only : "-", r.standby);  /* l10n-ignore */
@@ -133,17 +141,110 @@ static int report_state(char *request, size_t request_size, char *last, size_t l
     free(text);
     return 0;
 }
-static int wait_run(struct shell *s, const char *id, unsigned seconds)
+/* ---- fx-areashots: the screenshot server ----------------------------------
+ * The driver (desktop lineage) may not capture the panel; this command runs in
+ * the SSH service lineage for the whole run, so it answers the driver's
+ * request files (shots.h): capture, crop to the window rectangle, write the
+ * BMP, write the ack. A request is answered once; a stale one (the driver gave
+ * up) is dropped. */
+struct shot_server { uint32_t answered; unsigned served, failed; };
+static void shot_ack(const struct at_shot_request *r, int result, const char *file, uint32_t width, uint32_t height)
+{
+    struct at_shot_ack a;
+    memset(&a, 0, sizeof(a));
+    a.serial = r->serial; a.result = result; a.width = width; a.height = height;
+    if (file) snprintf(a.file, sizeof(a.file), "%s", file);
+    char text[AT_SHOT_LINE_MAX];
+    size_t n = at_shot_ack_format(text, sizeof(text), &a);
+    if (n) (void)write_file(AT_SHOT_ACK_PATH, text, n);
+}
+/* Serves the pending request, if any; returns 1 when one was answered. */
+static int serve_shot(struct shell *s, struct shot_server *srv)
+{
+    char *text = NULL; size_t n = 0;
+    if (read_file(AT_SHOT_REQUEST_PATH, &text, &n)) return 0;
+    struct at_shot_request r;
+    int bad = at_shot_request_parse(&r, text, n);
+    free(text);
+    if (bad || r.serial == srv->answered) return 0;
+    srv->answered = r.serial;
+    if (!at_shot_request_fresh(&r, (uint64_t)time(NULL))) return 0;   /* the driver has moved on */
+    char *ack_text = NULL; size_t ack_n = 0;
+    if (!read_file(AT_SHOT_ACK_PATH, &ack_text, &ack_n)) {   /* another waiter answered it */
+        struct at_shot_ack seen;
+        int done = !at_shot_ack_parse(&seen, ack_text, ack_n) && seen.serial == r.serial;
+        free(ack_text);
+        if (done) return 0;
+    }
+    struct shell_capture c;
+    if (shell_capture_panel(s, "ciuki-areatest", &c)) { srv->failed++; shot_ack(&r, errno ? -errno : -EIO, NULL, 0, 0); return 1; }
+    struct at_shot_rect rect;
+    if (at_shot_crop(&r, c.width, c.height, &rect)) { free(c.pixels); srv->failed++; shot_ack(&r, -ERANGE, NULL, c.width, c.height); return 1; }
+    (void)mkdir(AT_SHOT_DIR, 0777);
+    char file[AT_SHOT_FILE_MAX], path[sizeof(AT_SHOT_DIR) + AT_SHOT_FILE_MAX + 2];
+    snprintf(file, sizeof(file), "%s.bmp", r.name);
+    snprintf(path, sizeof(path), AT_SHOT_DIR "/%s", file);
+    int e = shell_capture_write_bmp(&c, &rect, path);
+    int saved = errno;
+    free(c.pixels);
+    if (e) { srv->failed++; shot_ack(&r, saved ? -saved : -EIO, NULL, rect.w, rect.h); return 1; }
+    srv->served++;
+    shot_ack(&r, 0, file, rect.w, rect.h);
+    shell_audit(s, "areatest shot %s %ux%u", file, (unsigned)rect.w, (unsigned)rect.h);  /* l10n-ignore */
+    return 1;
+}
+static void shot_pause(void)
+{
+    struct timespec pause = {.tv_sec = 0, .tv_nsec = (long)AT_SHOT_POLL_MS * 1000000L};
+    nanosleep(&pause, NULL);
+}
+/* A new run starts with an empty shots folder and no stale request or ack. */
+static void shots_clear(void)
+{
+    (void)unlink(AT_SHOT_REQUEST_PATH);
+    (void)unlink(AT_SHOT_ACK_PATH);
+    DIR *d = opendir(AT_SHOT_DIR);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        size_t k = strlen(e->d_name);
+        if (k < 5 || strcmp(e->d_name + k - 4, ".bmp") || k >= AT_SHOT_FILE_MAX) continue;
+        char path[sizeof(AT_SHOT_DIR) + AT_SHOT_FILE_MAX + 2];
+        snprintf(path, sizeof(path), AT_SHOT_DIR "/%s", e->d_name);
+        (void)unlink(path);
+    }
+    closedir(d);
+}
+
+/* The id of the request the last `start` wrote (the run `wait` and `shots` follow), or "" when none. */
+static void pending_request_id(char id[16])
+{
+    char *text = NULL; size_t n = 0; struct at_request r;
+    id[0] = 0;
+    if (read_file(AT_REQUEST_PATH, &text, &n)) return;
+    if (!at_request_parse(&r, text, n)) snprintf(id, 16, "%s", r.id);
+    free(text);
+}
+/* Follows the report of run `id` (any run when NULL) while serving shots. With
+ * `shots_only` it stops at the run's SUMMARY without printing the report lines. */
+static int wait_run(struct shell *s, const char *id, unsigned seconds, int shots_only)
 {
     char request[16], last[AT_LINE_MAX], shown[AT_LINE_MAX] = "";
+    struct shot_server srv = {0, 0, 0};
+    unsigned polls_per_second = 1000u / AT_SHOT_POLL_MS;
     for (unsigned t = 0; t < seconds; t++) {
         int complete = 0;
         if (!report_state(request, sizeof(request), last, sizeof(last), &complete) && (!id || !strcmp(request, id))) {
-            if (strcmp(last, shown)) { shell_printf(s, "%s\n", last); snprintf(shown, sizeof(shown), "%s", last); }
-            if (complete) return 0;
+            if (!shots_only && strcmp(last, shown)) { shell_printf(s, "%s\n", last); snprintf(shown, sizeof(shown), "%s", last); }
+            if (complete) {
+                while (serve_shot(s, &srv)) {}
+                shell_printf(s, "shots served=%u failed=%u\n", srv.served, srv.failed);  /* l10n-ignore: report grammar */
+                return 0;
+            }
         }
-        sleep(1);
+        for (unsigned k = 0; k < polls_per_second; k++) { (void)serve_shot(s, &srv); shot_pause(); }
     }
+    if (shots_only) { shell_printf(s, "shots served=%u failed=%u\n", srv.served, srv.failed); return 0; }  /* l10n-ignore: report grammar */
     shell_printf(s, _("ciuki-areatest: no complete report after %u s\n"), seconds);
     return 1;
 }
@@ -155,6 +256,9 @@ static int report(struct shell *s)
     int e = read_file(AT_REPORT_PATH, &text, &n);
     if (e) { shell_printf(s, _("ciuki-areatest: %s: %s\n"), AT_REPORT_PATH, strerror(-e)); return 1; }
     int loaded = at_report_load(&manifest, text, n, run, sizeof(run), &complete);
+    static char shot_lines[AT_SHOT_REPORT_MAX];   /* fx-areashots: the driver's SHOT lines carry over verbatim */
+    unsigned shots = 0;
+    size_t shot_bytes = at_report_shot_lines(shot_lines, sizeof(shot_lines), text, n, &shots);
     char header[AT_LINE_MAX]; size_t h = strcspn(text, "\n"); if (h >= sizeof(header)) h = sizeof(header) - 1;
     memcpy(header, text, h); header[h] = 0;
     free(text);
@@ -180,8 +284,9 @@ static int report(struct shell *s)
     at_rows_aggregate(&manifest);
     static char out[AT_CHECKS_MAX * AT_LINE_MAX + AT_ROWS_MAX * 160 + 1024];
     size_t w = (size_t)snprintf(out, sizeof(out), "%s\n", header);
-    w += (size_t)snprintf(out + w, sizeof(out) - w, "EVALUATED driver_complete=%d log_slices=%d kernel_checks=%d\n", complete, slices, kernel);  /* l10n-ignore: report grammar */
+    w += (size_t)snprintf(out + w, sizeof(out) - w, "EVALUATED driver_complete=%d log_slices=%d kernel_checks=%d shots=%u\n", complete, slices, kernel, shots);  /* l10n-ignore: report grammar */
     for (unsigned i = 0; i < manifest.check_count; i++) w += at_report_check(out + w, sizeof(out) - w, &manifest.checks[i]);
+    if (shot_bytes && shot_bytes < sizeof(out) - w) { memcpy(out + w, shot_lines, shot_bytes); w += shot_bytes; }
     for (unsigned i = 0; i < manifest.row_count; i++) w += at_report_row(out + w, sizeof(out) - w, &manifest, i);
     w += at_report_summary(out + w, sizeof(out) - w, &manifest, 0);
     e = write_file(AT_FINAL_PATH, out, w);
@@ -194,6 +299,7 @@ static int report(struct shell *s)
                  k.checks[AT_PASS], k.checks[AT_FAIL], k.checks[AT_SKIP], k.checks[AT_KERNEL], k.checks[AT_PENDING] + k.checks[AT_UNCHECKED],
                  k.rows[AT_PASS], k.rows[AT_FAIL], k.rows[AT_SKIP], k.rows[AT_KERNEL], k.rows[AT_UNCHECKED] + k.rows[AT_PENDING]);
     shell_printf(s, _("Report: %s (scp it from %s)\n"), AT_FINAL_PATH, AT_REPORT_DIR);
+    if (shots) shell_printf(s, "shots=%u in %s (scp -r it; area_selftest.py shots-index <dir> makes the contact sheet)\n", shots, AT_SHOT_DIR);  /* l10n-ignore */
     return complete && !k.checks[AT_FAIL] && !k.rows[AT_FAIL] ? 0 : 1;
 }
 
@@ -201,7 +307,12 @@ int shell_areatest(struct shell *s, int argc, char *argv[])
 {
     const char *sub = argc > 1 ? argv[1] : "";
     if (!strcmp(sub, "start")) return start(s, argc - 2, argv + 2, NULL);
-    if (!strcmp(sub, "wait")) return wait_run(s, NULL, argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 1800u);
+    if (!strcmp(sub, "wait") || !strcmp(sub, "shots")) {
+        /* follows the run the last `start` requested, so an older complete report ends nothing early */
+        char id[16];
+        pending_request_id(id);
+        return wait_run(s, id[0] ? id : NULL, argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 1800u, sub[0] == 's');
+    }
     if (!strcmp(sub, "report")) return report(s);
     if (!strcmp(sub, "status")) {
         char request[16], last[AT_LINE_MAX]; int complete = 0;
@@ -213,9 +324,9 @@ int shell_areatest(struct shell *s, int argc, char *argv[])
         char id[16];
         int e = start(s, argc - 2, argv + 2, id);
         if (e) return e;
-        if (wait_run(s, id, 1800)) return 1;
+        if (wait_run(s, id, 1800, 0)) return 1;
         return report(s);
     }
-    shell_write(s, _("usage: ciuki-areatest start [only=<prefixes>] [standby] | wait [seconds] | report | run [...] | status\n"));
+    shell_write(s, _("usage: ciuki-areatest start [only=<prefixes>] [standby] | wait [seconds] | shots [seconds] | report | run [...] | status\n"));
     return 2;
 }
