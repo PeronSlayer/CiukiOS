@@ -1302,13 +1302,11 @@
          ["128368610aa95ede58c5dc70f9fd27a3d62f7a98eb210583d1e8bb526fc7b579", [268]],
          ["296dc3adb48727d4806e313ec23125719be20ab710df97c9186a760db3706158", [681]],
          ["2e8e0b6a8adf28e1de1cb9df3aac77ec0cf380bd68c6c4fd1b554441cb886fd4", [45]],
-         ["55778d5037b1d46c4c4bc4067c40d1aec33556304a8a8a793434e1aaa28436fa", [569]],
          ["56f75827009d87ef9dc9aaf91135e6768bfd03b7387c2c65cc6ffdba9b12f920", [12]],
          ["6c9d0c3eb6b3b1160a6313fc9f1108a2190c570ae595f1265b262e997ef924c9", [10]],
          ["805382a564ba7b75caf9cd11cd677d1f3dcacc128c4995546c388d533a21c88a", [4]],
          ["89e262d19fe19bc8cb7595f21ba2bdb3a0750b26273e75cfdb12ce0b7ec36c95", [6]],
          ["8b2acdf853996db70442131623b5c8e1cca4ec5b07033ba8e91e09f17e33a1f4", [452]],
-         ["d170ca01663497fc3c8de1651bac942b79bfb3b342fa42a8590ac6abd55cc905", [570]],
          ["d553ab71ebb9290e804c09ce46fc76421d95175acee84be4df9b65344f279d46", [504]],
          ["d8ead89c315a72c01c718f90d1fbadf1f827d29ed2e806746916a219f54ac258", [735]],
          ["d9f99ffc51d2597896087a6e1ca30090f2d204e4f541d7afb765f0f772f322b8", [532]],
@@ -1325,8 +1323,12 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["6175efd0cd697dbccf7aee88a75c642f7212d0beb45e01ad2e64f63bbdc694f6", [570]],
+         ["76d1a7335d36cb60bed858a9b685847106025ee98a18479b225c9e50db5916dd", [622]],
+         ["9fce451f3ae1a4d162c738d84021f8485f5b893124d8d09275c6fbd5ba2f0a1a", [596]],
          ["a6f8e41e879788537856d300553e2180bc4a205a84fb352def019f3b07798a18", [704]],
-         ["d39a9a0fd5f927be40cc354cef57df9a4a222b77a840bc4c0d76c1dd4bb6d579", [703]]
+         ["d39a9a0fd5f927be40cc354cef57df9a4a222b77a840bc4c0d76c1dd4bb6d579", [703]],
+         ["ed30c4264a54f9436e5fe49aede4f782b404ec1aba8e7ebe00b7868a36dde6cc", [571]]
        ]}
     ],
     "apps/areatest/model.c": [
@@ -15189,6 +15191,7 @@
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["368e8a71a3997075b68a7f2724abe2f0550025d857c25d769e78d30bba029949", [105]],
+         ["80180d24e65aa9d8c18ba2dbfc68f02e2eb3b75337f7e0de8b98af427ba16586", [32]],
          ["a758f3d31cbb4a73e8ddc3b09b81c8abdb2c74527941ad7292de4cb0431b8bd3", [104]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
