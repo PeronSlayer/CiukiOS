@@ -21,6 +21,9 @@
   fx-areafix1: `apps/desktop/caret_damage.h` (caret blinks apart from repaints, `tests/host/areatest/caret_test.c`)
   and the Start menu census rule `at_menu_census_row` (`model.c`), which `tests/host/desktop/test_iconaudit.py`
   also applies to the seeded Start menu through the production census.
+  fx-gamecheck: `apps/areatest/games.inc` (kind `game`: the owner's installed games, section 9), the game
+  helpers and slice figures of `model.c` (`at_game_*`, `at_timedemo_*`, `slice_game`), `scripts/test/t23_games.py`
+  (the lead's per-game verdict over SSH).
 
 ## 1. Lead procedure
 
@@ -32,6 +35,7 @@ scp -i ... CiukiUser@<ip>:/Documents/SelfTest/AREAREPORT.TXT .
 python3 scripts/test/area_selftest.py summary AREAREPORT.TXT [--selftest SELFTEST.LOG]
 scp -r -i ... CiukiUser@<ip>:/Documents/SelfTest/shots shots            # the screenshots (section 7)
 python3 scripts/test/area_selftest.py shots-index shots --report AREAREPORT.TXT      # shots/index.html
+python3 scripts/test/t23_games.py --host <ip> [--games q3,hl,worms]                   # the games alone (section 9)
 ```
 
 `run` = `start` (write the request) + `wait` (follow `AREATEST.LOG` until its `SUMMARY`, at most
@@ -121,6 +125,7 @@ than its bound fails with `deadline_exceeded=1` (as the T-boot model).
 | `standby` | Stand by in the Shut Down dialog | only with `standby` in the request (procedure in 1.1): the dialog's own Stand by (`want_standby = 1`), the resume counted by `ciuki_power_events`, then 5 s for the devices; FAIL when fewer USB devices or sound devices are ready than before. The machine must be woken by hand: no timed wake exists (6). Without `standby` the check reports `SKIP reason=standby_not_requested` |
 | `input` | a keyboard shortcut | `arg` holds key chords as the desktop receives them (PC/AT set 1, 0x100 for E0-prefixed keys: `347+18` is Win+E); each key is pressed and released through the desktop's own input entry (`desk_input`, AREATEST INPUT, keys only; the kernel's trusted Ctrl+Alt+Del path is not reachable this way); then the window of `program` must open, settle and close as for `program`. The tool for the area lanes' shortcut rows |
 | `files` | a user changing folders in Files (FM-39, filesperf4) | `arg=/<parent>/<child>` (the manifest uses `/WINDOWS/SYSTEM`, the 1,103-entry folder of the filesperf twin). Files opens on the parent (`launch files <parent>`, settled); the child is entered as a user does, by typing its name in the focused list (type-ahead, key codes from the name) and Enter: a folder not visited by this window, read cold; Alt+Up goes to the parent (a folder the window kept: the folder-cache path) and Alt+Left (Back) returns to the child (kept: the second, cached visit). After each step the window title (`Files - <folder>`) must name the folder (`no_navigation` / `wrong_folder` otherwise, with figure `title=` of the title seen; `not_responding` with `ping_wait_ms` when Files' loop was blocked) and the window must settle. A reused window is not driven (`SKIP files_window_reused`). Figures `launch_ms open_ms folder enter_ms up_ms back_ms close_ms exit_ms` (key-to-title time as polled, about 25 ms coarse). The timing is the log predicates' job: Files writes one `[files] folder pid=<pid> rows=<n> cached=<0\|1> loading_shown=<0\|1> click_to_rows_us=<us>` line per change (click to rows ready), and the check passes only with a cold line, a cached line without a Loading state, no cold line above 100,000 us (`{>100000}`, the cold-folder target) and no cached line above 16,700 us (one 60 Hz frame). These are the filesperf targets, not figures measured on the T23: a miss is the finding. Type-ahead needs the list focused (Files focuses it on opening) and a layout whose letters match the codes (every layout of the image) |
+| `game` | playing an installed game from its Start menu shortcut | section 9 (fx-gamecheck): the recipe in `arg=` (`q3menu`, `q3demo`, `hl`, `worms`) drives the game to its menu or through a timedemo, with keys through the desktop's input entry, then quits it (End Task), and the desktop must compose again; `SKIP not_installed` without the executable |
 | `kernel` | none | the result of the named T-boot check in `C:\SYSTEM\LOGS\SELFTEST.LOG`; `KERNEL` (unresolved) when that log is absent |
 
 ## 4. Manifest
@@ -325,3 +330,114 @@ SSH lineage for the whole run and captures for it. They talk through two small f
 - Advanced Power Management BIOS Interface Specification 1.2 (Intel, Microsoft, 1996), function
   5311h; Creative Labs "Sound Blaster Series Hardware Programming Guide" (DSP 14h, 40h, D3h, E1h,
   reset 2x6h); Intel 8237A data sheet; IBM VGA Technical Reference (input status 1, 3DAh bit 3).
+
+## 9. Games (fx-gamecheck, 2026-11-21)
+
+**Why.** upd12j passed the host suites, the QEMU smoke and this self-test and still broke Quake III (black screen
+after the match loaded, then the whole PC hung), Half-Life (never reached its menu) and Worms (crash) on the trial
+machine: no check launched a real game. The `games` checks play the owner's installed copies on the trial machine,
+over SSH, before any package. The games are the owner's: they are never copied, shipped or tracked; on a machine
+without them each check is `SKIP not_installed`.
+
+**Lead procedure.**
+
+```
+python3 scripts/test/t23_games.py --host <ip>                    # all games: ciuki-areatest run only=games
+python3 scripts/test/t23_games.py --host <ip> --games q3         # one game (q3 = both Quake III checks; hl; worms)
+python3 scripts/test/t23_games.py --report AREAREPORT.TXT        # the verdicts of a copied report
+ssh ... 'ciuki-areatest start only=games.hl'                    # or by hand, as any area check (section 1)
+```
+
+The script runs `ciuki-areatest run only=<prefixes>` (start, wait with the screenshot server, report), copies
+`AREAREPORT.TXT` and `shots/` to `build/lead-scratch/gamecheck/<time>/` (`--out`), and prints one verdict per game
+with its figures and what its reason means. Exit 0 every selected game passed, 1 a game failed, 2 no complete
+report, 3 nothing was played (every game skipped). When the SSH session ends without a report (the machine hung or
+lost the network), it prints the last `[areatest] heartbeat` the netlog receiver kept
+(`legacy/local/physical/unknown/net/boot-*.log`, `--netlog`). Nobody may use the machine meanwhile.
+
+**Launch as the Start menu launches.** The Start menu opens a shortcut with `fm_launch_resolve` and
+`ciuki_win32_shell_launch` (`customize_runtime.inc` `custom_open_path`); the driver's `shell-open` of an absolute
+path runs the same resolver and launcher (`desktop.c` `shell_open_path`, the links worker). `games.inc` finds the
+shortcut in the user's Start Menu (contract folder 12, CSIDL_STARTMENU) and the common one (35), as the menu
+shows both: a CiukiOS `.lnk` (`CIUKLNK3/4`, the format Win32 installers write through IShellLink,
+`sdk/win32/shell/link.c`) whose target is the executable in any spelling (`C:\Programs\Q3DEMO\quake3.exe` and
+`/Programs/Q3DEMO/quake3.exe` are one file, `at_game_path_equal`), the one with the fewest arguments. A recipe
+without switches opens that shortcut file itself; Quake III's recipes open a copy,
+`/Documents/SelfTest/gamecheck.lnk`, with the switches appended (same target, working directory and show
+state). The Win32 loader applies the executable's shims either way (`[win32] start ... shims=`, figure `shims`).
+Without a shortcut the executable is opened as a double-click opens it (`via=exe`, its folder as the working
+directory).
+
+**Recipes.**
+
+| Check | Recipe | Steps | Driver verdicts |
+| --- | --- | --- | --- |
+| `games.q3.menu` | `q3menu` | Quake III Arena demo (1.11) with `+set logfile 2` (a `set` line keeps the id logo); the console log (`demoq3/qconsole.log`, read every 3 s) must show the UI VM loaded within 60 s; 15 s more on the menu; screenshot `menu`; quit | `no_console_log`, `no_menu`, `exited_*`, `not_responding_*`, `quit_timeout`, `desktop_not_restored` |
+| `games.q3.timedemo` | `q3demo` | `+set logfile 2 +set timedemo 1 +set gc_a "demo demo001; set nextdemo vstr gc_b" +set gc_b "demo demo002; set nextdemo vstr gc_a" +vstr gc_a`: the demo's own `demo001` and `demo002` (`demoq3/pak0.pk3`, [f7 record](../validation/f7-quake3-demo-2026-10-25.md)) in turn as timedemos, at least `AT_GAME_RUN_MS` (2 minutes) and one result line; screenshot `ingame` after a minute; quit | figures `td_runs td_fps td_min td_frames`; `fps_low` when a run's average is under `AT_GAME_FPS_FLOOR`; `no_timedemo`, `q3_error` (an `ERROR:` line, figure `q3_error`), and the above |
+| `games.hl` | `hl` | Half-Life from its shortcut; the launcher plays `media\sierra.avi` and `media\valve.avi`: 96 presses of Z (no menu mnemonic) meanwhile, as fx-ghl/acc-hl (upd12j: `client_drop pending=128`, menu never shown); then its `Half-Life` window drawn and answering within 90 s; screenshot of that window; quit | `no_menu`, `exited_*`, `not_responding_*`, `quit_timeout`, `desktop_not_restored` |
+| `games.worms` | `worms` | Worms Armageddon from its shortcut; 20 s of intro (DirectDraw, full screen), screenshot `intro`, Escape twice, 15 s on the menu, screenshot `menu`; quit | `error_dialog` (a window titled `Error`: a missing CD and the like), and the above |
+
+While a game runs the driver writes `[areatest] heartbeat <check> phase=<p>,t=<s>,pid=<pid>,alive=<0|1>` to the
+kernel log every `AT_GAME_HEARTBEAT_MS` (5 s, from the window loop, so every wait keeps it) and
+`[areatest] phase <check> <p>` at each change (`launch`, `intro`, `menu`, `menu-wait`, `timedemo`, `quit`,
+`desktop`, `done`): after a hard hang, the netlog copy names the game and phase that ran last. Liveness while
+watching: every process of the launch gone is `exited_<phase>`; the desktop's PING unanswered five polls in a row
+(about 5 s; the window's `not responding` flag or a PING older than 3 s) is `not_responding_<phase>`.
+**Quit** is End Task on the game's window: WM_CLOSE, which Quake III turns into its own `quit`
+(`win32/win_wndproc.c`), as Alt+F4 does; a window the game opens then (a confirmation) gets Enter, its default
+button, every 4 s; every process must end within 30 s (`quit_ms`, `quit_timeout`). **Desktop restored**: after the
+end the driver changes its own label and the desktop must compose at least one frame (AREATEST STATS,
+`desk_frames`); a lease never released or a desktop that never took the screen back composes nothing.
+
+**Records (`ciuki-areatest report`).** The manifest predicates (each named emitter is pinned by
+`tests/host/test_area_selftest.py`): Quake III and Worms need the lease grant (`result=0`), its first presented frame
+and its release (`[win32] display lease=revoke pid=<pid>`, `win32_presenter.c`); Quake III rejects
+`[gl] provider=software reason=` (the software fallback) and any `present_lease=holder-fault`; Half-Life needs the
+intro's `CiukiAVIWindow`, the menu's `&New Game` button shown and the desktop's `Half-Life` window, and rejects
+`[desktop] client_drop` and `desktop-connection-lost`; every game rejects `[win32] crash pid=<pid>`. `model.c`
+`slice_game` adds, per game check: `gl_s` (seconds with a `[3d] second pid=<pid>` record of the Savage DRM),
+`gl_fps`/`gl_p10` (median and 10th percentile of whole frames per second over the seconds at 2 fps or more:
+loading seconds do not count), `presents` (the highest `frames=` of the 2D lease's `[display] present at=` records,
+DirectDraw), `shims`, `dialog` (the game's first MessageBox text, e.g. Worms' `Please insert the ... CD`). Quake III
+fails `probe_blocked` when the boot's last `[3d] probe ... result=` was `blocked` (anywhere in BOOT.LOG, before the
+slice), `no_3d_frames` without a `[3d] second` record, `fps_low` when the median is under the floor; Worms fails
+`no_presents` with fewer than two presented frames (a black lease); any game fails `error_dialog` with a MessageBox.
+
+**Frame-rate floor.** `AT_GAME_FPS_FLOOR` = 12 fps, from the best earlier T23 Quake III session in the netlog
+archive: `legacy/local/physical/unknown/net/boot-000030-da2b6d17-...log`, the longest in-game run (129 s between
+loading screens) at median 19.7 fps, mean 19.2, 10th percentile 12.0 (the other sessions: medians 9-17 fps). A
+timedemo average or an in-game median under that session's 10th percentile is a regression. The timedemo of the
+demo has never run on the T23: its figures (`td_fps`) are recorded for the next floor review.
+
+**Screenshots** go through section 7's waiter as whole-screen pictures (`<check>-menu`, `-ingame`, `-intro`; the
+Half-Life menu is a desktop window and is cropped to it). A full-screen lease may refuse the panel capture: the check
+then records `shot_err=<errno>` (or `shot=none` without a waiter) and is not failed.
+
+**Limits and decisions recorded.**
+- The menu proofs are records, not pictures: Quake III's UI VM loaded (console log), Half-Life's `&New Game`
+  button shown; Worms has no record that names its front end, so its menu is "the game kept its lease and answered
+  the desktop for 15 s after Escape" plus the 2D present count. A record of the Worms front end needs a Win32-side
+  diagnostic; until then the `menu` screenshot is the lead's evidence.
+- Quake III writes `qconsole.log` (its own console log) into its game folder (`demoq3`); a previous one is
+  overwritten by Quake III itself. The desktop user must be allowed to write there (an administrator; `/Programs` is
+  PROGRAM class), as Quake III already needs for `q3config.cfg`.
+- `vstr` and multi-word `set` are Quake III 1.32 source behaviour (GPL release); the 1.11 demo is assumed to share
+  them. If the loop does not start, `qconsole.log` shows `Unknown command` and the check fails `no_timedemo`, with
+  the log on the machine for the lead.
+- The check cannot force-kill a game that ignores WM_CLOSE (a second End Task opens "This program is not
+  responding", `client.c` `desk_task_end`): `quit_timeout` leaves it running and the next game check then likely
+  fails; the lead ends it by hand.
+
+**Sources.** id Software, Quake III Arena GPL source (github.com/id-Software/Quake-III-Arena):
+`code/win32/win_wndproc.c` (WM_CLOSE appends `quit`), `code/qcommon/common.c` (`Com_ParseCommandLine` splits on
+`+` outside quotes; `Com_AddStartupCommands` counts only non-`set` lines; `logfile 2` unbuffered,
+`FS_ForceFlush`), `code/qcommon/cmd.c` (`Cbuf_Execute` splits on `;` outside quotes), `code/qcommon/cvar.c`
+(`Cvar_Set_f` joins the words after the name), `code/client/cl_main.c` (`CL_DemoCompleted` prints
+`%i frames, %3.1f seconds: %3.1f fps` then runs `nextdemo`, `CL_NextDemo` clears it first),
+`code/qcommon/files.c` (`FS_FOpenFileWrite` writes below `fs_homepath`/`fs_gamedir`). Windows 98 Resource Kit
+(`build/rskt`): Ch. 12 "Overview of Multimedia" (`wrkc12_1.htm`: DirectDraw's full-screen page flipping and
+Direct3D, the APIs these games use) and "Buying a Multimedia Computer" (`wrkc12_4.htm`: the Entertainment PC 98
+class is defined by games), Ch. 25 "Technical Notes" (`wrkc25_5.htm`: Close Program ends a task, per-thread
+resources freed). The repository's own evidence: `tests/suites/acc-hl.json` (fx-ghl's intro key presses and menu
+records), the T23 netlog sessions above, `docs/validation/f7-quake3-demo-2026-10-25.md` (the demo ships
+`demo001.dm3` and `demo002.dm3`).

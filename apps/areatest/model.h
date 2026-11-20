@@ -57,6 +57,7 @@ enum at_kind {
     AT_KIND_KERNEL,    /* evidence of the T-boot self-test (SELFTEST.LOG) */
     AT_KIND_INPUT,     /* a key chord through the desktop's input path, then the window it opens */
     AT_KIND_FILES,     /* Files folder changes: open the parent, enter the folder by type-ahead, Up, Back (filesperf4) */
+    AT_KIND_GAME,      /* fx-gamecheck: an installed game from its Start menu shortcut, driven by a recipe (arg=) */
     AT_KIND_COUNT
 };
 enum at_status {
@@ -182,6 +183,59 @@ int at_request_should_launch(const char *trial, size_t trial_length, const char 
 #define AT_OPEN_FRAME_MAX_US 20000u  /* and every animation frame under 20 ms */
 #define AT_SHOW_TARGET_MS 250u       /* a typical program's complete window within ~250 ms (figure only) */
 struct at_show { uint32_t pid, show_ms, partial, zoom, zoom_to_show_ms, placeholder; };
+/* fx-gamecheck (docs/design/area-selftest.md section 9): the owner's games,
+ * launched as their Start menu shortcut launches them and driven by a recipe,
+ * the first word of the check's arg=:
+ * - q3menu: Quake III Arena (demo 1.11) to its main menu, its console log on;
+ * - q3demo: Quake III's timedemo of the demo's own demo001/demo002 in a loop
+ *   for at least AT_GAME_RUN_MS, then quit (End Task: WM_CLOSE runs "quit");
+ * - hl: Half-Life through its intro videos with key presses (fx-ghl) to the
+ *   launcher menu, then quit;
+ * - worms: Worms Armageddon, its intro (DirectDraw) and main menu, then quit.
+ * The program= is the installed executable (absolute path); a check whose
+ * executable is absent is SKIP not_installed. */
+enum at_game { AT_GAME_NONE = 0, AT_GAME_Q3MENU, AT_GAME_Q3DEMO, AT_GAME_HL, AT_GAME_WORMS, AT_GAME_COUNT };
+#define AT_GAME_NAMES {"none", "q3menu", "q3demo", "hl", "worms"}
+unsigned at_game_recipe(const char *arg);          /* AT_GAME_NONE when the first word names no recipe */
+const char *at_game_recipe_name(unsigned recipe);
+#define AT_GAME_RUN_MS 120000u       /* q3demo: at least two minutes of play */
+#define AT_GAME_HEARTBEAT_MS 5000u   /* the driver's "[areatest] heartbeat" while a game runs */
+/* Quake III frame-rate floor (frames per second). The best earlier T23 session
+ * in the netlog archive (legacy/local/physical/unknown/net/boot-000030-da2b6d17,
+ * 129 s in a match) ran at median 19.7 fps, 10th percentile 12.0 fps: a run
+ * whose timedemo average or in-game median falls below that session's 10th
+ * percentile is a regression. */
+#define AT_GAME_FPS_FLOOR 12u
+/* C:\Dir\x.exe, c:/dir/x.exe, D:\x (/mnt/d/x) and /Dir/x.exe name
+ * the same file when equal ignoring case (FAT), as desk_w32_native_path maps a
+ * shortcut's target. at_game_posix_path returns 0 or -1 (not a path). */
+int at_game_posix_path(const char *path, char *out, size_t cap);
+int at_game_path_equal(const char *a, const char *b);
+/* Quake III's console log (qconsole.log with +set logfile 2): the timedemo
+ * result lines ("%i frames, %3.1f seconds: %3.1f fps", cl_main.c
+ * CL_DemoCompleted), the UI and cgame VMs loaded, and the first ERROR line. */
+struct at_timedemo {
+    unsigned lines, runs, frames, tenths;   /* last run's frames and seconds (tenths) */
+    unsigned fps10_min, fps10_last, fps10_sum;   /* frames per second times ten */
+    int ui_loaded, cgame_loaded;
+    char error[64];
+};
+int at_timedemo_line(const char *line, size_t n, unsigned *frames, unsigned *tenths, unsigned *fps10);
+void at_timedemo_scan(struct at_timedemo *, const char *text, size_t length);
+/* Per game check, from its BOOT.LOG slice: the Savage DRM's per-second
+ * "[3d] second pid=<pid> ... frames=<n>" records of the game (histogram of
+ * whole frames per second, 0..63, seconds under 2 fps not counted: loading),
+ * the 2D lease's "[display] present at=... frames=<n>" count (DirectDraw),
+ * the first MessageBox text of the game and its shims. The whole log also
+ * gives the last "[3d] probe ... result=" (blocked: no hardware 3D). */
+#define AT_GAME_SLOTS 8u
+#define AT_GAME_HIST 64u
+struct at_game_slice {
+    int16_t check;
+    uint16_t gl_seconds, hist[AT_GAME_HIST];
+    uint32_t presents, start_pid;   /* start_pid: the "[win32] start" record's (it precedes the pid mark) */
+    char dialog[40], shims[24];
+};
 struct at_slice {
     char run[16];
     int current;                 /* check index inside begin..end, or -1 */
@@ -194,6 +248,10 @@ struct at_slice {
     uint8_t shows[AT_CHECKS_MAX];
     uint16_t anims[AT_CHECKS_MAX], anim_fps_min[AT_CHECKS_MAX], anims_unheld[AT_CHECKS_MAX];
     uint32_t anim_frame_max_us[AT_CHECKS_MAX];
+    struct at_game_slice game[AT_GAME_SLOTS];   /* fx-gamecheck */
+    unsigned games;
+    int probe_blocked;
+    char probe_reason[24];
 };
 void at_slice_begin(struct at_slice *, const char *run);
 void at_slice_line(struct at_slice *, const struct at_manifest *, const char *line, size_t length);
@@ -211,7 +269,13 @@ void at_slice_line(struct at_slice *, const struct at_manifest *, const char *li
  * the window before its first complete frame; its placeholder after 3 s is
  * not one), zoom_over_window (an open, restore or maximise zoom played while
  * the window was already on the screen: over_window=1), anim_fps_low (< 50 fps) or
- * anim_frame_slow (a frame of 20 ms or more). */
+ * anim_frame_slow (a frame of 20 ms or more).
+ * fx-gamecheck: every game check gets gl_s (seconds with a "[3d] second"
+ * record), gl_fps and gl_p10 (median and 10th percentile of the seconds at
+ * 2 fps or more), presents, shims and dialog; a Quake III recipe fails with
+ * probe_blocked, no_3d_frames or fps_low (median under AT_GAME_FPS_FLOOR),
+ * Worms with no_presents (fewer than two presented frames: a black lease)
+ * and any game with error_dialog when it showed a MessageBox. */
 int at_slice_apply(const struct at_slice *, struct at_manifest *);
 /* Pattern match used by the slice ('*' wildcard, %PID% substitution). */
 int at_match(const char *pattern, const char *line, size_t length, uint32_t pid);

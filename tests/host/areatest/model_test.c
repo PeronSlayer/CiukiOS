@@ -392,6 +392,160 @@ static void test_gfx_predicates(void)
         CHECK(at_match(cases[i].pattern, cases[i].line, strlen(cases[i].line), cases[i].pid) == cases[i].hit);
 }
 
+
+/* fx-gamecheck: the game kind, its recipes, the shortcut path rule, Quake III's console log and the game
+ * figures and verdicts of a game check's slice. */
+static const char games_manifest[] =
+    "format 1\n"
+    "area 5 graphics \"3D games and graphics\"\n"
+    "check games.q3.timedemo kind=game area=5 bound=420000 program=/Programs/Q3DEMO/quake3.exe arg=q3demo "
+    "expect=\"[display] present_lease=grant pid=%PID% *result=0 \" reject=\"[win32] crash pid=%PID% \" rows=W32-11\n"
+    "check games.worms kind=game area=5 bound=240000 program=/Team17/Worms_Armageddon/wa.exe arg=worms rows=W32-11,MM-10\n"
+    "check games.hl kind=game area=5 bound=300000 program=/SIERRA/Half-Life/hl.exe arg=hl "
+    "reject=\"[desktop] client_drop \" reject=\"desktop-connection-lost\" rows=W32-11\n"
+    "row W32-11 area=5\n"
+    "row MM-10 area=5\n";
+static void reset_check(struct at_check *c) { c->status = AT_PASS; c->figures[0] = 0; c->reason[0] = 0; }
+static void test_games(void)
+{
+    char error[128];
+    CHECK(at_manifest_parse(&m, games_manifest, strlen(games_manifest), error, sizeof(error)) == 0);
+    CHECK(m.check_count == 3 && m.checks[0].kind == AT_KIND_GAME && !strcmp(at_kind_name(AT_KIND_GAME), "game"));
+    CHECK(at_game_recipe("q3menu") == AT_GAME_Q3MENU && at_game_recipe("q3demo extra") == AT_GAME_Q3DEMO &&
+          at_game_recipe("hl") == AT_GAME_HL && at_game_recipe("worms") == AT_GAME_WORMS);
+    CHECK(at_game_recipe("q3") == AT_GAME_NONE && at_game_recipe("") == AT_GAME_NONE && at_game_recipe(NULL) == AT_GAME_NONE &&
+          at_game_recipe("hlx") == AT_GAME_NONE && !strcmp(at_game_recipe_name(AT_GAME_HL), "hl"));
+    static const char *const bad[] = {
+        "format 1\narea 5 g \"G\"\ncheck x kind=game area=5 program=quake3.exe arg=q3menu rows=W32-11\nrow W32-11 area=5\n",   /* not absolute */
+        "format 1\narea 5 g \"G\"\ncheck x kind=game area=5 program=/q/quake3.exe arg=quake rows=W32-11\nrow W32-11 area=5\n",   /* no recipe */
+        "format 1\narea 5 g \"G\"\ncheck x kind=game area=5 program=/q/quake3.exe rows=W32-11\nrow W32-11 area=5\n",              /* no arg */
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        static struct at_manifest scratch;
+        CHECK(at_manifest_parse(&scratch, bad[i], strlen(bad[i]), error, sizeof(error)) == -1 && strstr(error, "game check"));
+    }
+    /* a shortcut's target in any spelling names the installed file (desk_w32_native_path's mapping, FAT case) */
+    char out[64];
+    CHECK(at_game_posix_path("C:\\Programs\\Q3DEMO\\quake3.exe", out, sizeof(out)) == 0 && !strcmp(out, "/Programs/Q3DEMO/quake3.exe"));
+    CHECK(at_game_posix_path("d:\\SETUP.EXE", out, sizeof(out)) == 0 && !strcmp(out, "/mnt/d/SETUP.EXE"));
+    CHECK(at_game_posix_path("C:/SIERRA//Half-Life/", out, sizeof(out)) == 0 && !strcmp(out, "/SIERRA/Half-Life"));
+    CHECK(at_game_posix_path("quake3.exe", out, sizeof(out)) == -1 && at_game_posix_path("C:\\x", out, 2) == -1);
+    CHECK(at_game_path_equal("C:\\PROGRAMS\\Q3DEMO\\QUAKE3.EXE", "/Programs/Q3DEMO/quake3.exe"));
+    CHECK(at_game_path_equal("c:/Team17/Worms_Armageddon/WA.exe", "/Team17/Worms_Armageddon/wa.exe"));
+    CHECK(!at_game_path_equal("C:\\Programs\\Q3DEMO\\quake3.exe", "/Programs/Q3DEMO/quake3.ex"));
+    CHECK(!at_game_path_equal("D:\\Q3DEMO\\quake3.exe", "/Q3DEMO/quake3.exe") && !at_game_path_equal("https://x/y.exe", "/y.exe"));
+    /* Quake III's timedemo line (cl_main.c CL_DemoCompleted: "%i frames, %3.1f seconds: %3.1f fps") */
+    unsigned frames = 0, tenths = 0, fps10 = 0;
+    const char *line = "1346 frames, 57.8 seconds: 23.3 fps";
+    CHECK(at_timedemo_line(line, strlen(line), &frames, &tenths, &fps10) == 0 && frames == 1346 && tenths == 578 && fps10 == 233);
+    line = "1346 frames, 732.6 seconds:  1.8 fps\r";
+    CHECK(at_timedemo_line(line, strlen(line), &frames, &tenths, &fps10) == 0 && tenths == 7326 && fps10 == 18);
+    static const char *const not_lines[] = {"frames, 1 seconds: 2 fps", "12 frames, x seconds: 2 fps", "12 frames, 1.0 seconds: 2 fps trailing",
+                                            "12.5 frames, 1.0 seconds: 2.0 fps", "12 frames 1.0 seconds: 2.0 fps"};
+    for (unsigned i = 0; i < sizeof(not_lines) / sizeof(not_lines[0]); i++)
+        CHECK(at_timedemo_line(not_lines[i], strlen(not_lines[i]), &frames, &tenths, &fps10) == -1);
+    static const char qlog[] =
+        "logfile opened on Sat Nov 21 00:10:00 2026\n"
+        "Loading vm file vm/ui.qvm.\r\n"
+        "CL_InitCGame: 13.48 seconds\n"
+        "1346 frames, 57.8 seconds: 23.3 fps\n"
+        "CL_InitCGame: 9.10 seconds\n"
+        "1020 frames, 51.0 seconds: 20.0 fps\n"
+        "ERROR: CL_ParseServerMessage: Illegible server message\r\n";
+    struct at_timedemo td;
+    at_timedemo_scan(&td, qlog, sizeof(qlog) - 1);
+    CHECK(td.runs == 2 && td.frames == 1020 && td.tenths == 510 && td.fps10_last == 200 && td.fps10_min == 200 && td.fps10_sum == 433);
+    CHECK(td.ui_loaded && td.cgame_loaded && td.lines == 7 && !strcmp(td.error, "ERROR: CL_ParseServerMessage: Illegible server message"));
+    at_timedemo_scan(&td, "", 0);
+    CHECK(!td.runs && !td.ui_loaded && !td.error[0]);
+    /* the slice: [3d] second records of the game (fps per second; loading seconds under 2 fps not counted), the probe
+     * verdict before any slice, the 2D present count, MessageBox text and shims */
+    int q = at_manifest_check_index(&m, "games.q3.timedemo"), w = at_manifest_check_index(&m, "games.worms"), h = at_manifest_check_index(&m, "games.hl");
+    struct at_slice s;
+    reset_check(&m.checks[q]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[3d] probe driver=savage phase=queued elapsed_us=0 budget_us=1 gate_us=1 after=desktop_frame priority=idle");
+    feed(&s, "[3d] probe result=pass reason=ok error=0 hardware=1");
+    feed(&s, "[user 9] [areatest] begin games.q3.timedemo run=0badc0de");
+    feed(&s, "[win32] start pid=67 exe=C:\\Programs\\Q3DEMO\\quake3.exe pe=1:2 shims=q3gamma tick_ms=1");
+    feed(&s, "[user 9] [areatest] pid games.q3.timedemo 67");
+    feed(&s, "[display] present_lease=grant pid=67 token=1 generation=1 scale=1 result=0 stage=published");
+    feed(&s, "[3d] second pid=67 start_us=0 end_us=1000000 frames=1 intervals=0 avg_us=0 max_us=0 gap_us=0");          /* loading: 1 fps */
+    for (unsigned k = 0; k < 9; k++) {
+        char text[200];
+        snprintf(text, sizeof(text), "[3d] second pid=67 start_us=%u000000 end_us=%u000000 frames=%u intervals=1 avg_us=1 max_us=1 gap_us=1",
+                 k + 1, k + 2, 14 + k * 2);   /* 14,16,...,30 fps: median 22, 10th percentile 14 */
+        feed(&s, text);
+    }
+    feed(&s, "[3d] second pid=99 start_us=0 end_us=1000000 frames=60 intervals=0 avg_us=0 max_us=0 gap_us=0");         /* another client */
+    feed(&s, "[user 9] [areatest] heartbeat games.q3.timedemo phase=timedemo,t=35,pid=67,alive=1");
+    feed(&s, "[user 9] [areatest] end games.q3.timedemo run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[q].status == AT_PASS);
+    CHECK(strstr(m.checks[q].figures, "gl_s=10 gl_fps=22 gl_p10=14") && strstr(m.checks[q].figures, "shims=q3gamma") &&
+          strstr(m.checks[q].figures, "log=ok") && !strstr(m.checks[q].figures, "probe="));
+    /* under the floor; then no 3D frames at all; then a blocked probe (the last probe verdict of the boot) */
+    reset_check(&m.checks[q]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.q3.timedemo run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.q3.timedemo 67");
+    feed(&s, "[display] present_lease=grant pid=67 token=1 generation=1 scale=1 result=0 stage=published");
+    feed(&s, "[3d] second pid=67 start_us=0 end_us=1000000 frames=9 intervals=0 avg_us=0 max_us=0 gap_us=0");
+    feed(&s, "[3d] second pid=67 start_us=1000000 end_us=2000000 frames=11 intervals=0 avg_us=0 max_us=0 gap_us=0");
+    feed(&s, "[user 9] [areatest] end games.q3.timedemo run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && m.checks[q].status == AT_FAIL && !strcmp(m.checks[q].reason, "fps_low") && strstr(m.checks[q].figures, "gl_fps=9"));
+    reset_check(&m.checks[q]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.q3.timedemo run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.q3.timedemo 67");
+    feed(&s, "[display] present_lease=grant pid=67 token=1 generation=1 scale=1 result=0 stage=published");
+    feed(&s, "[user 9] [areatest] end games.q3.timedemo run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[q].reason, "no_3d_frames") && strstr(m.checks[q].figures, "gl_s=0"));
+    reset_check(&m.checks[q]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[3d] probe driver=savage result=blocked reason=mode_changed error=-16 marker=unarmed");
+    feed(&s, "[user 9] [areatest] begin games.q3.timedemo run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.q3.timedemo 67");
+    feed(&s, "[3d] second pid=67 start_us=0 end_us=1000000 frames=30 intervals=0 avg_us=0 max_us=0 gap_us=0");
+    feed(&s, "[user 9] [areatest] end games.q3.timedemo run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[q].reason, "probe_blocked") && strstr(m.checks[q].figures, "probe=mode_changed"));
+    /* Worms: presents counted from the 2D lease's running count; a black lease (one present) fails; a MessageBox fails */
+    reset_check(&m.checks[w]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.worms run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.worms 154");
+    feed(&s, "[display] present at=first path=convert us=900 bytes=1 bands=1 reads=0 frames=1 avg_us=900 max_us=900 scale=1 dst=640x480x8");
+    feed(&s, "[display] present at=periodic path=convert us=700 bytes=1 bands=1 reads=0 frames=212 avg_us=800 max_us=900 scale=1 dst=640x480x8");
+    feed(&s, "[user 9] [areatest] end games.worms run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[w].status == AT_PASS && strstr(m.checks[w].figures, "gl_s=0 presents=212") &&
+          !strstr(m.checks[w].figures, "gl_fps"));
+    reset_check(&m.checks[w]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.worms run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.worms 154");
+    feed(&s, "[display] present at=first path=convert us=900 bytes=1 bands=1 reads=0 frames=1 avg_us=900 max_us=900 scale=1 dst=640x480x8");
+    feed(&s, "[user 9] [areatest] end games.worms run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[w].reason, "no_presents"));
+    reset_check(&m.checks[w]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.worms run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.worms 86");
+    feed(&s, "[win32] ui pid=86 hwnd=0000448a api=MessageBox title=\"Error\" text=\"Please insert the Worms Armageddon CD into your CD-ROM drive before starting the game.\" buttons=00000002 result=pending");
+    feed(&s, "[user 9] [areatest] end games.worms run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[w].reason, "error_dialog") && strstr(m.checks[w].figures, "dialog=Please_insert_the_Worms_Armageddon_CD"));
+    /* Half-Life: a dropped desktop connection inside the slice fails it (fx-ghl) */
+    reset_check(&m.checks[h]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.hl run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.hl 18");
+    feed(&s, "[user 48] [desktop] client_drop window=31 pending=128 silent_ms=12937");
+    feed(&s, "[user 9] [areatest] end games.hl run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[h].reason, "log_reject_seen"));
+    /* the slots are bounded: a game check beyond AT_GAME_SLOTS gets no figures but never overflows */
+    at_slice_begin(&s, "0badc0de");
+    for (unsigned k = 0; k < AT_GAME_SLOTS + 2; k++) { s.current = k % 3 == 0 ? q : k % 3 == 1 ? w : h; feed(&s, "[3d] second pid=0 start_us=0 end_us=1 frames=1"); }
+    CHECK(s.games <= AT_GAME_SLOTS);
+}
+
 int main(void)
 {
     test_parse();
@@ -405,6 +559,7 @@ int main(void)
     test_menu_census();
     test_frames_compact();
     test_gfx_predicates();
+    test_games();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest model\n");
     return 0;
