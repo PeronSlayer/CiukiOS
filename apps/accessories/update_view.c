@@ -246,6 +246,25 @@ void upd_destroy(struct upd_app *a)
 {
     if(a->worker) { pthread_join(a->worker->thread,NULL); free(a->worker); a->worker=NULL; }
 }
+/* fx-areafix-life2: a close request during an install, retry or restore
+ * step used to be refused without a word. The step is a kernel update
+ * transaction that is not interrupted (Windows 98 setup and update programs
+ * ask the user to wait and finish their step first, Resource Kit ch. 4/5);
+ * the user is told the window closes when it ends, and it does: after the
+ * step's result or restart question has been answered (upd_close_due), so
+ * a pending restart is never hidden. */
+int upd_close_request(struct upd_app *a)
+{
+    if(!a->worker) return 1;
+    if(!a->close_after && !a->ui->dialog.kind)
+        info(a,UPD_D_INFO,_("CiukiOS Update is installing. It will close when the current step has finished."),DU_DLG_ICON_INFO);
+    a->close_after=1;
+    return 0;
+}
+int upd_close_due(const struct upd_app *a)
+{
+    return a->close_after && !a->worker && !a->ui->dialog.kind;
+}
 static void simple(struct upd_app *a, uint32_t action, const char *done)
 {
     int r = call(a, action, NULL);

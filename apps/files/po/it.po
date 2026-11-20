@@ -3378,10 +3378,6 @@ msgid "Dial-Up &Server..."
 msgstr "&Server di Accesso remoto..."
 
 #: apps/files/network_objects.inc
-msgid "Closing this folder keeps the connection active."
-msgstr "La chiusura di questa cartella mantiene attiva la connessione."
-
-#: apps/files/network_objects.inc
 msgid "PPP connections use the native TCP/IP network."
 msgstr "Le connessioni PPP usano la rete TCP/IP nativa."
 
@@ -4701,3 +4697,41 @@ msgstr "Seleziona un tipo per modificarne azioni e icona."
 #: apps/files/types_catalog.inc
 msgid "Loading registered file types..."
 msgstr "Caricamento dei tipi di file registrati..."
+
+#: apps/files/app.c
+msgid "Program"
+msgstr "Programma"
+
+#: apps/files/network_objects.inc
+msgid "The connection stays active while this window is open."
+msgstr "La connessione resta attiva finché questa finestra è aperta."
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "You are connected to %s. Closing Dial-Up Networking disconnects it.\n\nDo you want to disconnect now?"
+msgstr "La connessione a %s è attiva. Chiudendo Accesso remoto la connessione viene interrotta.\n\nDisconnettersi ora?"
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "Dial-Up Networking is connecting to %s. Closing it cancels the call.\n\nDo you want to disconnect now?"
+msgstr "Accesso remoto sta effettuando la connessione a %s. Chiudendolo la chiamata viene annullata.\n\nDisconnettersi ora?"
+
+#: apps/files/network_objects.inc
+msgid "&Disconnect Now"
+msgstr "&Disconnetti ora"
+
+#: apps/files/network_objects.inc
+msgid "&Stay Connected"
+msgstr "&Resta connesso"
+
+#: apps/files/shortcut_page.inc
+msgid "Close on e&xit"
+msgstr "Chiudi all'&uscita"
+
+#: apps/files/shortcut_page.inc
+msgid "Closes the program's window when the program ends. Clear it to keep the window and the program's last output open."
+msgstr "Chiude la finestra del programma quando il programma termina. Deselezionare per lasciare aperta la finestra con l'ultimo output del programma."
+
+#: apps/files/app.c
+msgid "CiukiDOS is being updated. Files will close when the update has finished."
+msgstr "Aggiornamento di CiukiDOS in corso. Files verrà chiuso al termine dell'aggiornamento."

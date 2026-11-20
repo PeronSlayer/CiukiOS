@@ -12,6 +12,7 @@
 #include "disk_tools.h"
 #include "transfer_ui.h"
 #include "../desktop/catalog.h"
+#include "../desktop/console_program.h"   /* fx-areafix-life2: Close on exit */
 #include "../desktop/quickview.h"
 #include "../desktop/sounds.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
@@ -3015,10 +3016,14 @@ static void scan_poll(struct files_app *a)
     if (s->kind==SCAN_TYPES) { types_publish(a,s); scan_free(s); navigation_flush(a); return; }
     if (s->kind==SCAN_DOS_VERSIONS || s->kind==SCAN_DOS_RESTORE || s->kind==SCAN_DOS_UPDATE) {
         a->loading=0; a->dos_updating=0;
-        /* fx-areafix1: a close asked for while it ran happens now; a failure is still shown. */
+        /* fx-areafix1: a close asked for while it ran happens now.
+         * fx-areafix-life2: an update or restore first shows its result
+         * (success or failure) and closes when it is dismissed (files_event);
+         * a finished Previous versions listing has nothing to report. */
         if (a->close_pending && !a->job_active) {
-            if (!s->error) { scan_free(s); navigation_flush(a); if (a->close) a->close(a); return; }
             a->close_pending=0;
+            if (s->kind==SCAN_DOS_VERSIONS && !s->error) { scan_free(s); navigation_flush(a); if (a->close) a->close(a); return; }
+            a->close_after_result=1;
         }
     }
     if (s->kind==SCAN_DOS_VERSIONS || s->kind==SCAN_DOS_RESTORE) {
@@ -3589,7 +3594,7 @@ static int property_prepare(void *ctx)
     free(a->property_dos); free(a->property_dos_saved);
     a->property_dos=a->property_dos_saved=NULL;
     a->property_dos_page=-1; a->property_last_page=0;
-    a->property_have_link=0; a->property_game=0; a->property_link_dos=0; a->property_opens[0]=0;
+    a->property_have_link=0; a->property_game=0; a->property_link_dos=0; a->property_link_console=0; a->property_opens[0]=0;
     a->property_have_owner=0; a->property_owner_page=-1;
     struct fm_meta owner;
     if (j->count==1 && !j->fs.stat_path(j->fs.ctx,path,&owner) && owner.owner_known) {
@@ -3611,7 +3616,10 @@ static int property_prepare(void *ctx)
             for (unsigned k=0;k<DESK_GAME_COUNT;k++) if (strstr(a->property_link.arguments,desk_games[k].command)) a->property_game=k+1;
         }
         struct fm_entry target={0}; char native[FM_PATH];
-        if (!fm_posix_path(native,a->property_link.target)) (void)j->fs.stat_path(j->fs.ctx,native,&target.meta);
+        if (!fm_posix_path(native,a->property_link.target)) {
+            (void)j->fs.stat_path(j->fs.ctx,native,&target.meta);
+            a->property_link_console=desk_console_program_target(native)!=NULL;
+        }
         target.name=fm_basename(a->property_link.target);
         char kind[48]; snprintf(a->property_target_kind,sizeof(a->property_target_kind),"%s",fm_type_name(&target,kind,sizeof(kind)));
         unsigned usage;
@@ -3684,7 +3692,7 @@ static void property_page(struct files_app *a)
         int script_control=a->property_have_script && d->items[i].id>=PROPERTY_SCRIPT && d->items[i].id<=PROPERTY_SCRIPT_LAST;
         if (d->items[i].id==490) { d->items[i].hidden=d->items[3].active!=0; continue; }
         if (d->items[i].id==PROP_LINK_FIND && dos_page) { d->items[i].hidden=0; continue; }
-        int link_control=d->items[i].id>=PROP_LINK_FIRST && d->items[i].id<=PROP_LINK_PROGRAM;
+        int link_control=d->items[i].id>=PROP_LINK_FIRST && d->items[i].id<=PROP_LINK_CLOSE;
         d->items[i].hidden=(uint8_t)(link_control ? !link : d->items[i].id==PROPERTY_SHARING ? !sharing : usage ? !screen : script_control ? !script : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen || sharing || script || link || ownership || dos_page);
     }
     if (a->property_drive>=0) {
@@ -3701,6 +3709,7 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 {
     struct files_app *a=ctx;
     if (a->property_options) { folder_options_changed(a,e); return; }
+    if (a->property_have_link && !a->property_options && e->id==PROP_LINK_CLOSE) { u->dialog.items[2].disabled=0; du_invalidate(u,u->dialog.box); return; }
     if ((a->property_have_link || a->property_dos) && !a->property_options && e->type==DU_EV_ACTIVATE &&
         (e->id==PROP_LINK_FIND || e->id==PROP_LINK_ICON || e->id==PROP_LINK_PROGRAM || e->id==PROP_LINK_FIRST+13)) {
         property_link_action(a,e->id); du_invalidate(u,u->dialog.box); return;
@@ -4005,7 +4014,9 @@ static void properties_dialog(struct files_app *a)
     int script=a->property_have_script;
     a->property_page_count=0;
     property_add_page(a,N_("General"));
-    if (a->property_have_link) property_add_page(a,N_("Shortcut"));
+    /* fx-areafix-life2: a shortcut to a console program has Windows 98's
+     * PIF Program page (its Shortcut fields and Close on exit). */
+    if (a->property_have_link) property_add_page(a,a->property_link_console ? N_("Program") : N_("Shortcut"));
     else if (dos && !a->property_dos) property_add_page(a,N_("Screen"));
     else if (version) property_add_page(a,N_("Version"));
     else if (script) property_add_page(a,script_pages[1].text[0]);
@@ -5315,8 +5326,13 @@ int files_close_request(struct files_app *a)
 {
     /* fx-areafix1 (LIFE): the CiukiDOS update/restore worker must finish (it
      * rewrites the DOS data), so the close waits for it and then happens
-     * (scan_done) instead of being ignored. */
-    if (a->dos_updating) { a->close_pending=1; return 0; }
+     * (scan_done) instead of being ignored. fx-areafix-life2: the user is
+     * told so (as CiukiOS Update does) and sees the step's result first. */
+    if (a->dos_updating) {
+        if (!a->close_pending && !du_dialog_id(a->ui))
+            du_message(a->ui,D_INFO,_("Files"),_("CiukiDOS is being updated. Files will close when the update has finished."),DU_DLG_ICON_INFO,NULL,0,0,0);
+        a->close_pending=1; return 0;
+    }
     if (files_disk_busy(a)) return disk_close_request(a);
     if (!a->job_active && a->navigation_dirty) {
         a->navigation_closing=1; navigation_flush(a); return 0;
@@ -5781,6 +5797,10 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     struct files_app *a = arg;
     (void)u;
     if (a->navigation_closing && e->type!=DU_EV_TICK && e->type!=DU_EV_FOCUS) return;
+    /* fx-areafix-life2: the deferred close of a CiukiDOS update/restore. */
+    if (e->type==DU_EV_DIALOG && a->close_after_result && !du_dialog_id(a->ui)) {
+        a->close_after_result=0; if (a->close) a->close(a); return;
+    }
     if (a->rename_index >= 0 && e->id != W_RENAME &&
         (e->type == DU_EV_SELECT || e->type == DU_EV_OPEN || e->type == DU_EV_SORT || e->type == DU_EV_CONTEXT))
         rename_commit(a);

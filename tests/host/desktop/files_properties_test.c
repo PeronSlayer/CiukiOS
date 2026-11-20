@@ -280,6 +280,8 @@ static int query_private(struct ciuki_dosvm_private_entry *r)
     else if (!r->cursor) { strcpy(r->name,"DUKE3D.BAT"); r->cursor=1; r->attributes=32; }
     return 0;
 }
+static unsigned closes;
+static void count_close(struct files_app *a) { (void)a; closes++; }
 static void composed_cases(void)
 {
     app.dos_profile_read=profile_read; app.dos_profile_write=profile_write; app.target_open=target_open;
@@ -318,13 +320,16 @@ static void composed_cases(void)
     sheet(link); select_page((unsigned)app.property_dos_page);
     assert(!dos_control(998)->disabled && !strcmp(dos_control(998)->text,"Update CiukiDOS"));
     ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=998},&app);
+    /* fx-areafix-life2: a close during the update waits for it; its result is shown, then Files closes. */
+    app.close=count_close; closes=0;
     assert(app.dos_updating && !files_close_request(&app)); files_test_wait(&app);
-    assert(!app.dos_updating && dos_updates==1 && dos_update_game==5 && strstr(ui.dialog.text,"up to date")); cancel();
+    assert(!app.dos_updating && dos_updates==1 && dos_update_game==5 && strstr(ui.dialog.text,"up to date") && !closes);
+    cancel(); assert(closes==1 && !app.close_after_result); app.close=NULL;
     app.dos_version=dos_version;
     sheet(link); select_page((unsigned)app.property_dos_page);
     assert(!dos_control(997)->disabled);
     ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=997},&app);
-    assert(app.dos_updating && !files_close_request(&app)); files_test_wait(&app);
+    assert(app.dos_updating); files_test_wait(&app);
     assert(!app.dos_updating && app.dos_version_count==16 && !strcmp(ui.dialog.title,"Previous versions"));
     assert(strstr(app.dos_version_labels[0],"aaaa") && strstr(app.dos_version_labels[0],"6145"));
     unsigned versions_id=(unsigned)ui.dialog.id;
@@ -334,8 +339,14 @@ static void composed_cases(void)
     assert(app.dos_version_count==2 && ui.dialog.items[1].disabled);
     ui.dialog.items[5].value=1; assert(!ui.dialog.accept(&ui,0,&app));
     du_dialog_close(&ui);
-    files_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=(int)versions_id,.index=0},&app); files_test_wait(&app);
+    files_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=(int)versions_id,.index=0},&app);
+    files_test_wait(&app);
     assert(dos_restores==1 && dos_restored.cursor==18 && dos_restored.bytes==6162 && strstr(ui.dialog.text,"displaced")); cancel();
+    /* ...and during a Previous versions listing (nothing to report): closes when it ends. */
+    sheet(link); select_page((unsigned)app.property_dos_page); app.close=count_close; closes=0;
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=997},&app);
+    assert(app.dos_updating && !files_close_request(&app)); files_test_wait(&app);
+    assert(closes==1 && !app.dos_updating && !app.close_after_result); app.close=NULL; if (du_dialog_id(&ui)) cancel();
     dos_version_error=-EBUSY;
     sheet(link); select_page((unsigned)app.property_dos_page);
     ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=997},&app); files_test_wait(&app);
@@ -412,6 +423,31 @@ static void property_gestures(void)
         finish_job();assert(!strcmp(app.job.sources[0],targets[k]));cancel();
     }
     puts("PASS fx-w98func raw Alt+double-click and Alt+Enter file/folder/link/PE/DOS/script identity, Cancel and focused tree Properties");
+}
+/* Runs last: a new fixture node shifts the fake timestamps of later frames. */
+static void console_link_case(const char *frames)
+{
+    files_destroy(&app); memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520);
+    assert(!files_setup(&app,&ui,&fake_vfs,"/Documents")); files_test_wait(&app);
+    /* fx-areafix-life2: a shortcut to a console program (the Start menu's TCC)
+     * has the PIF-like Program page with Close on exit (slot 32, id 486). TCC
+     * keeps its window by default (console_program.h): unchecked; checking it
+     * stores "close", returning to the default stores the default again. */
+    link_fixture("/Documents/TCC.lnk","/Programs/tcc","");
+    sheet("/Documents/TCC.lnk"); assert(app.property_link_console && !strcmp(ui.dialog.items[3].items[1].text[0],"Program"));
+    select_page(1); assert(ui.dialog.count>32 && ui.dialog.items[32].id==486 && ui.dialog.items[32].kind==DU_CHECKBOX &&
+                           !ui.dialog.items[32].hidden && !ui.dialog.items[32].value && ui.dialog.items[32].help);
+    dump(frames,"fx-areafix-life2-program-page");
+    ui.dialog.items[32].value=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_CHANGE,.id=486},&app);
+    assert(!ui.dialog.items[2].disabled);
+    apply(); assert(app.property_link_saved.console==DESK_LINK_CONSOLE_CLOSE); cancel();
+    struct desk_launch_record stored; assert(!fm_link_read(&fake_vfs,"/Documents/TCC.lnk",&stored) && stored.console==DESK_LINK_CONSOLE_CLOSE);
+    sheet("/Documents/TCC.lnk"); select_page(1); assert(ui.dialog.items[32].value==1);
+    ui.dialog.items[32].value=0; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_CHANGE,.id=486},&app);
+    apply(); assert(app.property_link_saved.console==DESK_LINK_CONSOLE_DEFAULT); cancel();
+    sheet("/Documents/Editor.lnk"); assert(!app.property_link_console && !strcmp(ui.dialog.items[3].items[1].text[0],"Shortcut"));
+    select_page(1); assert(ui.dialog.count<=32 || ui.dialog.items[32].id!=486); cancel();
+    puts("PASS fx-areafix-life2 Program page: a console program's shortcut has Close on exit, stored in the link; other shortcuts keep the Shortcut page");
 }
 int main(int argc,char **argv)
 {
@@ -608,6 +644,7 @@ int main(int argc,char **argv)
     fx_props_cases(argv[1]);
     composed_cases();
     property_gestures();
+    console_link_case(argv[1]);   /* fx-areafix-life2 */
     files_destroy(&app); du_dialog_close(&ui); fake_assert_clean();
     puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals; script Script page and .wsh");
     return 0;

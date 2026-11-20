@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT
  * CiukiOS .lnk v3/v4: magic[8], show, signed icon index, five u32 lengths,
- * u32 hotkey (upper 16 bits zero); counted UTF-8 label,target,args,cwd,icon. No NULs.
+ * u32 hotkey word (low 16 bits the hotkey; fx-areafix-life2: bits 16-17 the
+ * console program's "Close on exit", DESK_LINK_CONSOLE_*, other bits zero);
+ * counted UTF-8 label,target,args,cwd,icon. No NULs.
  * v4 adds 32 bytes of local target identity before the strings. v3 remains readable.
  * This is the f5-15 IShellLink writer hand-off, not MS-SHLLINK decoding. */
 #ifndef CIUKI_SHELL_LINK_H
@@ -37,11 +39,18 @@ static inline int desk_link_utf8(const uint8_t *p,unsigned n)
  * (a registered root or the existing C:\GAME fallback on its private C:,
  * location "dosc:C:\actual\root"). */
 enum desk_program_kind { DESK_PROGRAM_WIN32, DESK_PROGRAM_GAME, DESK_PROGRAM_DOS, DESK_PROGRAM_NATIVE, DESK_PROGRAM_DOSC };
+/* fx-areafix-life2: a console program's window after the program ends, the
+ * shortcut's Properties "Close on exit" (Windows 98 PIF Program tab, cwe):
+ * the program's own default (the Apps.inf-like table of console_program.h),
+ * close, or keep the window open. Stored in bits 16-17 of the hotkey word. */
+enum { DESK_LINK_CONSOLE_DEFAULT, DESK_LINK_CONSOLE_CLOSE, DESK_LINK_CONSOLE_KEEP };
 struct desk_launch_record {
     char label[64], target[260], arguments[1024], directory[260], icon[260];
     uint32_t show;
     int32_t icon_index;
     uint32_t hotkey;
+    uint32_t console;   /* DESK_LINK_CONSOLE_* */
+    uint32_t spare;     /* always 0: keeps the record free of padding (records are compared with memcmp) */
     uint64_t target_ino, target_size;
     int64_t target_modified;
     uint32_t target_dev, target_type; /* 0: legacy/no identity; fm_type + 1 */
@@ -127,7 +136,7 @@ static inline int desk_launch_valid(const struct desk_launch_record *r)
     }
     if (!desk_target_url(r->target) && r->target[0]!='/' && !((r->target[0]>='A' && r->target[0]<='Z') || (r->target[0]>='a' && r->target[0]<='z'))) return 0;
     if (!desk_target_url(r->target) && r->target[0]!='/' && (r->target[1]!=':' || (r->target[2]!='\\' && r->target[2]!='/'))) return 0;
-    return desk_link_hotkey_valid(r->hotkey) && (r->show==1 || r->show==3 || r->show==7);
+    return desk_link_hotkey_valid(r->hotkey) && r->console<=DESK_LINK_CONSOLE_KEEP && !r->spare && (r->show==1 || r->show==3 || r->show==7);
 }
 static inline int desk_link_decode(const uint8_t *bytes, unsigned count, struct desk_launch_record *out)
 {
@@ -135,7 +144,9 @@ static inline int desk_link_decode(const uint8_t *bytes, unsigned count, struct 
     int identity=!memcmp(bytes,"CIUKLNK4",8);
     if ((!identity && memcmp(bytes,"CIUKLNK3",8)) || (identity && count<72)) return 0;
     memset(out,0,sizeof(*out)); out->show=desk_link_get32(bytes+8); out->icon_index=(int32_t)desk_link_get32(bytes+12);
-    out->hotkey=desk_link_get32(bytes+36);
+    uint32_t word=desk_link_get32(bytes+36);
+    if(word>>18)return 0;
+    out->hotkey=word&0xffffu; out->console=word>>16;
     char *fields[]={out->label,out->target,out->arguments,out->directory,out->icon};
     const unsigned caps[]={sizeof(out->label),sizeof(out->target),sizeof(out->arguments),sizeof(out->directory),sizeof(out->icon)};
     unsigned offset=identity ? 72 : 40;
@@ -162,7 +173,7 @@ static inline unsigned desk_link_encode(const struct desk_launch_record *r, uint
     for (unsigned k=0;k<5;k++) total+=(unsigned)strlen(fields[k]);
     if (total>cap || total>DESK_LINK_BYTES) return 0;
     memset(out,0,header); memcpy(out,header==72 ? "CIUKLNK4" : "CIUKLNK3",8); desk_link_put32(out+8,r->show); desk_link_put32(out+12,(uint32_t)r->icon_index);
-    desk_link_put32(out+36,r->hotkey);
+    desk_link_put32(out+36,r->hotkey|r->console<<16);
     if(header==72) {
         desk_link_put32(out+40,(uint32_t)r->target_ino);desk_link_put32(out+44,(uint32_t)(r->target_ino>>32));
         desk_link_put32(out+48,(uint32_t)r->target_size);desk_link_put32(out+52,(uint32_t)(r->target_size>>32));

@@ -54,10 +54,17 @@ int main(int argc,char **argv)
     edit(CP_PROVIDER_OLD,"Read-Old");edit(CP_PROVIDER_NEW,"Read-New");edit(CP_PROVIDER_CONFIRM,"Read-New");
     at_click_widget(&ui,CP_PROVIDER_APPLY);ready();assert(!result.error);frame(argv[1],"cp-provider-password-changed");
     edit(CP_PROVIDER_OLD,"erase me");at_click_widget(&ui,CP_PROVIDER_BACK);assert(!app.provider_active && !app.provider_request.old_password[0]);
-    /* fx-gap61 (SS-2): Passwords > Remote Administration for an administrator; User Profiles summary. */
-    assert(du_get(&ui,CP_PROVIDER_REMOTE_OPEN) && du_get(&ui,1659));
-    du_post(&ui,DU_EV_ACTIVATE,CP_PROVIDER_REMOTE_OPEN,0);ready();
-    assert(app.provider_active && du_get(&ui,CP_PROVIDER_REMOTE_ENABLE) && !du_get(&ui,CP_PROVIDER_LIST));
+    /* fx-gap61 (SS-2), fx-areafix-life2: the Passwords Properties sheet of an administrator with the
+     * network service has the Remote Administration page (1660: the sheet's tabs). */
+    assert(!du_get(&ui,CP_PROVIDER_REMOTE_OPEN) && du_get(&ui,CP_PROVIDER_OPEN) && !du_get(&ui,CP_PROVIDER_OPEN)->disabled);
+    struct du_widget *tabs=du_get(&ui,1660);
+    assert(tabs && tabs->count==3 && !strcmp(tabs->items[0].text[0],"Change Passwords") &&
+           !strcmp(tabs->items[1].text[0],"Remote Administration") && !strcmp(tabs->items[2].text[0],"User Profiles"));
+    frame(argv[1],"cp-passwords-sheet");
+    du_post(&ui,DU_EV_SELECT,1660,2);assert(du_get(&ui,1659) && du_get(&ui,1667)->value && !app.provider_active);
+    du_post(&ui,DU_EV_SELECT,1660,1);ready();
+    assert(app.provider_active && app.provider_remote && du_get(&ui,CP_PROVIDER_REMOTE_ENABLE) && !du_get(&ui,CP_PROVIDER_LIST) &&
+           !du_get(&ui,CP_PROVIDER_BACK));
     at_click_widget(&ui,CP_PROVIDER_REMOTE_ENABLE);edit(CP_PROVIDER_NEW,"Admin-1");edit(CP_PROVIDER_CONFIRM,"Admin-1");
     at_click_widget(&ui,CP_PROVIDER_APPLY);ready();assert(result.error==-ENOTCONN && strstr(app.provider_note,"file sharing"));
     assert(!app.provider_request.password[0] && !ns_load(config,&c) && ns_share_find(&c,"ADMIN$")<0);
@@ -70,7 +77,8 @@ int main(int argc,char **argv)
     frame(argv[1],"cp-provider-remote-admin");
     du_get(&ui,CP_PROVIDER_REMOTE_ENABLE)->value=0;at_click_widget(&ui,CP_PROVIDER_APPLY);ready();
     assert(!result.error && !result.remote_admin && !ns_load(config,&c) && ns_share_find(&c,"ADMIN$")<0);
-    at_click_widget(&ui,CP_PROVIDER_BACK);assert(!app.provider_active && !du_get(&ui,CP_PROVIDER_REMOTE_ENABLE));
+    edit(CP_PROVIDER_NEW,"erase on leave");du_post(&ui,DU_EV_SELECT,1660,0);
+    assert(!app.provider_active && !du_get(&ui,CP_PROVIDER_REMOTE_ENABLE) && !app.provider_request.password[0] && du_get(&ui,1661));
     du_post(&ui,DU_EV_ACTIVATE,CP_PROVIDER_OPEN,0);ready();edit(CP_PROVIDER_NEW,"erase too");cp_open(&app,CP_NETWORK);
     assert(!app.provider_request.password[0] && !app.provider_active);
     cp_detach(&app);

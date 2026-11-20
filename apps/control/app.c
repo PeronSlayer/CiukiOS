@@ -37,7 +37,7 @@ enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE
 enum { C_REGISTERED=6290 };   /* fx-bc-ux1: three labels */
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
 static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications", "themes", "effects", "desktop-web", "printers", "performance", "default-programs", "accwiz"};
-static const char *const page_labels[CP_PAGES] = {N_("Display"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("Device Manager"), N_("Drivers"), N_("Network"), N_("Power Management"), N_("Display"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("User Accounts"), N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers"), N_("Performance"), N_("Default Programs"), N_("Accessibility Wizard")};
+static const char *const page_labels[CP_PAGES] = {N_("Display"), N_("Mouse"), N_("Keyboard"), N_("System Sounds"), N_("Date and Time"), N_("System"), N_("Device Manager"), N_("Drivers"), N_("Network"), N_("Power Management"), N_("Display"), N_("Fonts"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Sounds and Audio Devices"), N_("User Accounts"), N_("Passwords") /* fx-areafix-life2: Control Panel > Passwords */, N_("Regional Settings"), N_("Internet Options"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications"), N_("Desktop Themes"), N_("Visual Effects"), N_("Desktop Web"), N_("Printers"), N_("Performance"), N_("Default Programs"), N_("Accessibility Wizard")};
 static int wallpaper_path(const char *path)
 {
     if (!path || path[0]!='/' || strstr(path,"/../") || strstr(path,"/./")) return 0;
@@ -3399,12 +3399,13 @@ void cp_open(struct cp_app *a, int page)
     user_wipe(a);
     certificates_secret_clear(a);
     if (page==CP_USERS || page==CP_PASSWORDS) a->user_loaded=0;
-    /* sec-user-04: secrets never survive a page change; Passwords opens the own-password task. */
+    /* sec-user-04: secrets never survive a page change. fx-areafix-life2: Passwords opens the
+     * Passwords Properties sheet on Change Passwords (Windows 98), not the password task. */
     accounts_wipe(a);
     np_clear(a);a->np_active=0;a->mm_active=0;a->codec_open=0;
     provider_secrets_clear(a);
     memset(a->dun_password,0,sizeof(a->dun_password));a->provider_active=0;a->provider_remote=0;
-    if (page==CP_USERS || page==CP_PASSWORDS) { a->account_loaded=0; a->account_task=0; a->account_note[0]=0; a->account_password_page=page==CP_PASSWORDS; }
+    if (page==CP_USERS || page==CP_PASSWORDS) { a->account_loaded=0; a->account_task=0; a->account_note[0]=0; a->password_tab=0; }
     a->machine_locked=a->host.self_admin && !a->host.self_admin(a->host.ctx);
     if (a->game_save) { game_note(a,_("Waiting for game properties to finish saving..."));return; }
     if (a->mode_state==CP_MODE_SAVE) { text(a,C_STATUS,_("Waiting for display settings to finish saving...")); return; }

@@ -119,19 +119,22 @@ static void scenario_control_panel(void)
          "refused by the service, own password changed, every result adopted PASS");
     log_off();
 
-    /* Guest through the Passwords launch name: the own-password task opens
-     * after READ; the old password is required. */
+    /* Guest through the Passwords launch name (fx-areafix-life2): the
+     * Passwords Properties sheet opens after READ; Change Windows Password...
+     * opens the own-password task; the old password is required. */
     logon_as("Guest", "guestpass1");
     control_start("passwords");
     control_settle();
     v = cpt_view();
     CHECK(v->valid && v->self_uid == 501 && v->self_guest && !v->self_admin);
-    CHECK(cpt_rows() == 1 && cpt_find("Guest") == 0 && cpt_task() == 1 + CPT_PASSWORD && cpt_text(CPT_OLD));
+    CHECK(cpt_rows() == 0 && cpt_task() == 0 && cpt_disabled(CPT_PW_TABS) == 0 && cpt_disabled(CPT_PW_WINDOWS) == 0);
+    cpt_activate(CPT_PW_WINDOWS);
+    CHECK(cpt_task() == 1 + CPT_PASSWORD && cpt_text(CPT_OLD));
     control_password("guestpass1", "guestpass2");
     CHECK(note_is("The password was changed.") && cpt_password_notices() == 1);
     control_stop();
-    puts("H12 Control Panel Guest: Passwords opens the own-password task after READ, password changed with the old "
-         "one PASS");
+    puts("H12 Control Panel Guest: Passwords opens the Passwords Properties sheet after READ, Change Windows Password... "
+         "opens the own-password task, password changed with the old one PASS");
 }
 
 /* fx-accounts2: the owner's ready image through the real page. CiukiUser

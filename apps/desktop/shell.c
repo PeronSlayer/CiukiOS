@@ -3836,7 +3836,9 @@ int desk_shell_open_record(struct desktop *d, const struct desk_launch_record *r
             if(r){free(scratch);return r;}
             d->launch_cwd=scratch->directory;
         }
+        int saved_console=d->launch_console; d->launch_console=(int)record->console;   /* fx-areafix-life2: Close on exit */
         int pid=count ? desk_task_launch_args(d,d->programs[i].name,(const char *const *)scratch->args,(unsigned)count) : desk_task_launch(d,d->programs[i].name,NULL);
+        d->launch_console=saved_console;
         d->launch_cwd=saved;free(scratch);return pid;
     }
     struct fm_meta meta;

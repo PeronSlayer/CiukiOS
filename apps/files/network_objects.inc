@@ -26,7 +26,9 @@ enum { FN_QUERY=2100,FN_SEARCH,FN_STOP,FN_LIST,FN_OPEN,FN_NEW,FN_EDIT,FN_DELETE,
        /* fx-gap61 NW-11: Server Types > Enable software compression (MPPC). */
        FN_COMPRESS,
        /* fx-bc-nw5: Connections > Dial-Up Server. */
-       FN_SERVER };
+       FN_SERVER,
+       /* fx-areafix-life2: the question asked when the window closes during a call. */
+       FN_CLOSE_CONFIRM };
 /* COM port 0 selects the Microsoft VPN Adapter (PPTP, the kernel tunnel
  * slot): the telephone number is the server's host name or IP address. */
 #define FN_VPN_PORT 0u
@@ -51,6 +53,9 @@ struct fn_objects {
     int dialup,operation,error,editing,selected,ignored;
     unsigned count;
     int cancelled,config_page,connect_after_save;
+    /* fx-areafix-life2: Disconnect Now from the close question (close_pending);
+     * the call has ended and the window may close (close_ready). */
+    int close_pending,close_ready;
     struct dp_call *call;
     const struct dp_ops *dial_ops;
     struct du_item config_tabs[3],auth_items[5];
@@ -498,7 +503,7 @@ static void fn_build(struct fn_objects *a)
         fn_add(a,DU_BUTTON,FN_DISCONNECT,16,322,170,26,_("&Disconnect"))->disabled=!busy;
         /* Windows 98: Connections > Dial-Up Server (the dcc program's window). */
         fn_add(a,DU_BUTTON,FN_SERVER,198,322,170,26,_("Dial-Up &Server..."))->disabled=!a->launch;
-        fn_add(a,DU_LABEL,2197,16,354,568,20,busy?_("Closing this folder keeps the connection active."):_("PPP connections use the native TCP/IP network."));
+        fn_add(a,DU_LABEL,2197,16,354,568,20,busy?_("The connection stays active while this window is open."):_("PPP connections use the native TCP/IP network."));
     }
     char shown[sizeof(a->status)];snprintf(shown,sizeof(shown),"%s",a->status);
     size_t length=strlen(shown);
@@ -564,9 +569,37 @@ static void fn_connect(struct fn_objects *a,const struct fn_connection *c)
     if(!ops) { snprintf(a->status,sizeof(a->status),_("No modem transport is available."));fn_build(a);return; }
     a->call=dp_start(c,a->ui,ops);if(!a->call)snprintf(a->status,sizeof(a->status),_("Cannot start the connection: %s"),ciuki_strerror(errno));else snprintf(a->status,sizeof(a->status),c->port==FN_VPN_PORT?_("Connecting to the VPN server..."):_("Opening the modem..."));fn_build(a);
 }
+/* fx-areafix-life2: closing the Dial-Up Networking window during a call.
+ * The modem/PPP relay of the call runs in this window's process
+ * (dialup_ppp.inc), so the window cannot go and leave the call up as
+ * Windows 98's RNAAPP does after its "Connected to" box is closed. Windows
+ * 98 asks before a connection is ended for the user (Internet Explorer's
+ * Auto Disconnect: Disconnect Now / Stay Connected); the window asks the
+ * same and closes once the call has ended. 1: close now. */
+static int fn_close_query(struct fn_objects *a)
+{
+    if (!dp_active(a->call)) return 1;
+    if (a->close_pending) return 0;   /* already disconnecting: closes when the call ends */
+    char text[320];int connected;
+    pthread_mutex_lock(&a->call->lock);connected=a->call->status.state==CIUKI_PPP_CONNECTED;pthread_mutex_unlock(&a->call->lock);
+    snprintf(text,sizeof(text),connected ? _("You are connected to %s. Closing Dial-Up Networking disconnects it.\n\nDo you want to disconnect now?") :
+             _("Dial-Up Networking is connecting to %s. Closing it cancels the call.\n\nDo you want to disconnect now?"),a->call->connection.name);
+    const char *buttons[]={_("&Disconnect Now"),_("&Stay Connected")};
+    du_message(a->ui,FN_CLOSE_CONFIRM,_("Dial-Up Networking"),text,DU_DLG_ICON_QUESTION,buttons,2,0,1);
+    return 0;
+}
 static void fn_event(struct du_ui *u,const struct du_event *e,void *v)
 {
     struct fn_objects *a=v;
+    if (e->type==DU_EV_DIALOG && e->id==FN_CLOSE_CONFIRM) {
+        if (e->index!=0) return;   /* Stay Connected */
+        a->close_pending=1;
+        if (!dp_active(a->call)) { a->close_ready=1;return; }
+        __atomic_store_n(&a->call->stop,1,__ATOMIC_RELEASE);
+        snprintf(a->status,sizeof(a->status),"%s",_("Disconnecting..."));
+        struct du_widget *label=du_get(u,FN_STATUS);if (label) du_set_text(label,a->status);
+        return;
+    }
     if (a->job.started) { if (e->type==DU_EV_ACTIVATE && e->id==FN_STOP) { __atomic_store_n(&a->cancelled,1,__ATOMIC_RELEASE);du_set_text(du_get(u,FN_STATUS),_("Stopping the search...")); }return; }
     if (e->type==DU_EV_DIALOG && e->id==FN_CONFIRM) { if (e->index==0) fn_schedule(a,FN_REMOVE);return; }
     if(e->id==FN_PASSWORD && e->type==DU_EV_KEY && a->editing) {
@@ -635,6 +668,7 @@ static void fn_idle(void *v)
         }
         if(du_job_ready(&a->call->job)) { du_job_finish(&a->call->job);fn_build(a); }
     }
+    if (a->close_pending && !dp_active(a->call)) a->close_ready=1;
     if (!du_job_ready(&a->job)) return;
     du_job_finish(&a->job);
     struct fn_objects *result=a->work;
@@ -676,7 +710,7 @@ struct fn_window { struct du_window window;struct du_ui ui;struct fn_objects app
 static int fn_folder_queue(void *v,const struct ciuki_message *msg)
 { return du_window_queue(&((struct fn_window *)v)->window,(struct ciuki_message *)msg); }
 static int fn_close_request(struct du_window *w,void *v)
-{ (void)w;return !dp_active(((struct fn_window *)v)->app.call); }
+{ (void)w;return fn_close_query(&((struct fn_window *)v)->app); }
 static int fn_session_request(struct du_window *w,uint32_t flags,void *v)
 { (void)w;(void)flags;(void)v;return DESK_SESSION_AGREE; }
 static void fn_window_idle(void *v)
@@ -684,6 +718,7 @@ static void fn_window_idle(void *v)
     struct fn_window *m=v;
     if(m->app.dialup && !m->published && !files_folder_publish(DESK_DIALUP_FOLDER,1,fn_folder_queue,m))m->published=1;
     fn_idle(&m->app);
+    if(m->app.close_ready)du_window_close(&m->window);   /* fx-areafix-life2: Disconnect Now, the call has ended */
 }
 static int fn_launch(void *v,const char *name,const char *path)
 {

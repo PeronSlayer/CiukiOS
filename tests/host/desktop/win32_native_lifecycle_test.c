@@ -50,8 +50,21 @@ static unsigned autoplay_spawned, autoplay_release;
 static int autoplay_report;
 static uint32_t autoplay_pid=701;
 static _Thread_local int autoplay_rpc;
+/* fx-areafix-life2: a shortcut to a bundled console program reaches the
+ * shared launcher (client.c task_launch opens the Terminal) with its scoped
+ * Run, Start in and Close on exit. */
+static unsigned console_launches; static char console_name[16],console_cwd[96],console_args[4][32];
+static int console_argc,console_show,console_mode;
+static int console_launch(struct desktop *d,const char *name,const char *const *args,unsigned count)
+{
+    console_launches++; snprintf(console_name,sizeof(console_name),"%s",name);
+    snprintf(console_cwd,sizeof(console_cwd),"%s",d->launch_cwd ? d->launch_cwd : "");
+    console_argc=(int)count; for(unsigned k=0;k<count && k<4;k++) snprintf(console_args[k],sizeof(console_args[k]),"%s",args[k]);
+    console_show=d->launch_show; console_mode=d->launch_console; return 161;
+}
 int desk_task_launch(struct desktop *d,const char *name,const char *arg)
 {
+    if (!strcmp(name,"lua") || !strcmp(name,"tcc")) { assert(!arg); return console_launch(d,name,NULL,0); }
     if (!strcmp(name,"tasks")) {
         assert(!arg && !strcmp(d->launch_cwd,"/Programs")); taskman_reuses++; return 142;
     }
@@ -59,6 +72,7 @@ int desk_task_launch(struct desktop *d,const char *name,const char *arg)
 }
 int desk_task_launch_args(struct desktop *d,const char *name,const char *const *args,unsigned count)
 {
+    if (!strcmp(name,"lua") || !strcmp(name,"tcc")) return console_launch(d,name,args,count);
     if (!strcmp(name,"tasks")) {
         assert(count==1 && !strcmp(args[0],"--test=tasks") && !strcmp(d->launch_cwd,"/Programs"));
         taskman_reuses++; return 142;
@@ -321,6 +335,21 @@ int main(void)
     strcpy(r.target,"C:\\Documents\\tasks");
     assert(desk_w32_native_shortcut(&d,&r)==-EPERM && taskman_reuses==2);
     puts("PASS fx-taskmgr native shortcut shares Task Manager admission, preserves state, refuses forged identity");
+    /* fx-areafix-life2: the Start menu's Tiny C Compiler and Lua shortcuts open their console window (the
+     * shared launcher), not a windowless process: arguments, Run, Start in and Close on exit go with them,
+     * and the scoped launch state is restored. No Start in: no working directory (the Terminal's home). */
+    strcpy(r.target,"C:\\Programs\\tcc");strcpy(r.arguments,"hello.c -o hello");strcpy(r.directory,"D:\\Working Directory");
+    r.show=7;r.console=DESK_LINK_CONSOLE_CLOSE;d.launch_show=1;d.launch_console=0;d.launch_cwd=NULL;
+    assert(desk_w32_native_shortcut(&d,&r)==161 && console_launches==1 && native_launches==3);
+    assert(!strcmp(console_name,"tcc") && console_argc==3 && !strcmp(console_args[0],"hello.c") && !strcmp(console_args[2],"hello") &&
+           !strcmp(console_cwd,"/mnt/d/Working Directory") && console_show==7 && console_mode==DESK_LINK_CONSOLE_CLOSE);
+    assert(d.launch_show==1 && !d.launch_console && !d.launch_cwd && !strcmp(d.launch_arg,"retained") && !strcmp(d.launch_argv[0],"sentinel"));
+    strcpy(r.target,"C:\\Programs\\lua");r.arguments[0]=0;r.directory[0]=0;r.show=1;r.console=DESK_LINK_CONSOLE_KEEP;
+    assert(desk_w32_native_shortcut(&d,&r)==161 && console_launches==2 && native_launches==3);
+    assert(!strcmp(console_name,"lua") && !console_argc && !console_cwd[0] && console_mode==DESK_LINK_CONSOLE_KEEP && !d.launch_console);
+    r.console=3;assert(desk_w32_native_shortcut(&d,&r)==-EINVAL && console_launches==2);   /* not a valid record */
+    r.console=0;
+    puts("PASS fx-areafix-life2 console shortcuts: Lua and TCC shortcuts open their console window with arguments, Run, Start in and Close on exit");
     puts("PASS native shortcut uses existing launcher identity, extended argument vector, retained launch state and child-specific cwd");
     puts("PASS native desktop wiring: exact authorized child, crash/kill restart, flush-exit barrier, no restart during power-off, Cancel resumes service, failed flush blocks power-off");
     many_arguments=0;idle_traffic(&d);

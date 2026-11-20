@@ -1881,7 +1881,7 @@ static void test_g9_run(void)
     d.programs[0]=(struct desk_program){"hello","/Programs/hello"}; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};
     d.program_count=2; d.launch=launch_program;
     assert(!setenv("CIUKIRUN","C:\\PROGRAMS\\HELLO",1));
-    char env_command[]="%ciukirun%"; assert(run_command(&d,env_command)>0 && !strcmp(areatest_argv[2],"--run=hello"));
+    char env_command[]="%ciukirun%"; assert(run_command(&d,env_command)>0 && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=hello"));   /* fx-areafix-life2: Hello keeps its window */
     assert(d.sh.run_save_count==1 && !strcmp(d.sh.run_saves[0],env_command)); assert(!unsetenv("CIUKIRUN"));
     drop_all(&d); fake_reset();
     desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
@@ -2848,7 +2848,7 @@ int main(int argc,char **argv)
     d.programs[0]=hello; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};   /* fx-areafix1: Hello opens in the Terminal */
     d.program_count=2; d.launch=launch_program;
     char command[]="/Programs/hello";
-    assert(run_command(&d,command)>0 && !strcmp(areatest_argv[0],"terminal") && !strcmp(areatest_argv[2],"--run=hello"));
+    assert(run_command(&d,command)>0 && !strcmp(areatest_argv[0],"terminal") && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=hello"));
     drop_all(&d); fake_reset();
     {
         int saved_errno=errno;
