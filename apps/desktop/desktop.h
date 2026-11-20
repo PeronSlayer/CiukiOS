@@ -62,7 +62,7 @@ enum { DESK_SLOT_PROGRAM, DESK_SLOT_TASKMAN, DESK_SLOT_PROMPT, DESK_SLOT_SYSTEM,
 struct desk_dirty_row { int32_t left, right; };   /* visible-span painter (compositor.c) */
 #define DESK_TX_MAX 64
 #define DESK_V3_OVER_MAX 64              /* f2-91: v3 transport overflow behind a full tx ring (lazily allocated) */
-#define DESK_V3_SILENT_NS 5000000000ull  /* f2-91: a v3 client silent this long with 128 pending is dropped */
+#define DESK_V3_SILENT_NS 5000000000ull  /* f2-91: a v3 client silent this long with 128 pending is dropped, fx-ghl: only when no input waits in its overflow (control messages only) */
 #define DESK_BORDER DESK_FRAME_BORDER   /* theme.h: one frame geometry for windows and dialogs */
 #define DESK_TITLE DESK_FRAME_TITLE
 #define DESK_RESIZE_MARGIN 7
@@ -223,8 +223,10 @@ struct desk_client {
     int v3_busy, v3_busy_mark;
     /* fx-gamekeys: an autorepeat was folded into this window's unread one, so
      * its TEXT is in that count too (key_folded); on a transport, the window
-     * (slot + 1) whose key edge a full queue could not keep, owed a RESYNC. */
-    unsigned key_folded, key_resync_slot;
+     * (slot + 1) whose key edge a full queue could not keep, owed a RESYNC.
+     * fx-ghl: key_resync_owed marks any further window of the transport
+     * owed one, key_resync_others says the transport has such windows. */
+    unsigned key_folded, key_resync_slot, key_resync_owed, key_resync_others;
     uint64_t v3_progress_ns;
     struct desk_box v3_clip;
     int32_t v3_visibility;
