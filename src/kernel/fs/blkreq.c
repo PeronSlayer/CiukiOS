@@ -609,11 +609,24 @@ static void record_queue(struct blk_queue *q,const struct blk_queue_stats *snaps
     }
 #endif
 }
+/* Queue lock held. */
+static bool record_due(const struct blk_queue *q,uint32_t now) {
+    if (!(q->head || q->busy || q->record_dirty) || now-q->last_record<BLK_RECORD_MS) return false;
+    const struct blk_queue_stats *s=&q->stats,*r=&q->recorded;
+    if (q->head || q->busy || s->issued-r->issued>=BLK_RECORD_BURST || s->cancelled!=r->cancelled ||
+        s->timeouts!=r->timeouts || s->backpressure!=r->backpressure || s->split!=r->split || q->limit_bytes!=r->limit_bytes)
+        return true;
+    return now-q->last_record>=BLK_RECORD_IDLE_MS;
+}
+static void record_taken(struct blk_queue *q,uint32_t now,struct blk_queue_stats *s) {
+    q->last_record=now; snapshot_locked(q,s); q->record_dirty=false;
+    q->recorded=q->stats; q->recorded.limit_bytes=q->limit_bytes;
+}
 void blk_queue_poll(struct blk_queue *q) {
     struct blk_queue_stats s; uint32_t now=fs_now_ms();
     fs_lock_take(&q->lock);
-    bool report=(q->head || q->busy || q->record_dirty) && now-q->last_record>=5000;
-    if (report) { q->last_record=now; snapshot_locked(q,&s); q->record_dirty=false; }
+    bool report=record_due(q,now);
+    if (report) record_taken(q,now,&s);
     fs_lock_drop(&q->lock);
     if (report) record_queue(q,&s);
 }
@@ -629,11 +642,11 @@ static void queue_timer(void *arg,uint32_t generation,unsigned kind) {
         ktimer_arm(&q->report_timer,deadline_after_ms(1),0,q,&q->report_generation,queue_timer); return;
     }
     uint32_t now=fs_now_ms();
-    bool report=(q->head || q->busy || q->record_dirty) && now-q->last_record>=5000;
-    if (report) { q->last_record=now; snapshot_locked(q,&s); q->record_dirty=false; }
+    bool report=record_due(q,now);
+    if (report) record_taken(q,now,&s);
     fs_lock_drop(&q->lock);
     if (report) record_queue(q,&s);
-    if (!q->stopped) ktimer_arm(&q->report_timer,deadline_after_ms(5000),0,q,&q->report_generation,queue_timer);
+    if (!q->stopped) ktimer_arm(&q->report_timer,deadline_after_ms(BLK_RECORD_MS),0,q,&q->report_generation,queue_timer);
 }
 #endif
 int blkdev_request(struct blkdev *d,enum blk_operation op,uint64_t lba,uint32_t n,

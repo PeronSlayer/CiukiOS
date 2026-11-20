@@ -27,7 +27,7 @@ static int joined(struct process *p, const char *dir, unsigned n,
   if (n && resolved[n - 1] != '/' && resolved[n - 1] != '\\')
     resolved[n++] = '\\';
   memcpy(resolved + n, name, strlen(name) + 1);
-  return w32_loader_open(p, resolved, file);
+  return w32_loader_exec_open(p, resolved, file); /* fx-dllcache2 */
 }
 /* PATH is part of the ACP environment; image/loader path records are UTF-8.
  * Mapping: Microsoft CP1252 table, Unicode vendor mapping dated 1998-04-15. */
@@ -104,7 +104,7 @@ static int executable(struct process *p, const char *image, const char *env,
    * rule's ".exe", which would name a file that does not exist. */
   if (!ext && name[0] == '/' && name[1] != '/' && name[1] != '\\') {
     memcpy(resolved, name, n + 1);
-    int e = w32_loader_open(p, name, file);
+    int e = w32_loader_exec_open(p, name, file);
     if (e != -ENOENT && e != -ENOTDIR)
       return e;
   }
@@ -115,7 +115,7 @@ static int executable(struct process *p, const char *image, const char *env,
   }
   if (explicit) {
     memcpy(resolved, name, strlen(name) + 1);
-    return w32_loader_open(p, name, file);
+    return w32_loader_exec_open(p, name, file);
   }
   const char *exe = p->w32_source_name;
   unsigned last = 0;
@@ -274,7 +274,7 @@ static int dos_shell(struct process *p, const char *image, const char *env,
   if (strlen(name) >= FS_PATH_BYTES)
     return -ENAMETOOLONG;
   memcpy(resolved, name, strlen(name) + 1);
-  return w32_loader_open(p, W32_DOS_AGENT, file);
+  return w32_loader_exec_open(p, W32_DOS_AGENT, file);
 }
 uint32_t w32_process_call(struct proc_thread *t,
                           struct ciuki_w32_spawn_args *a) {

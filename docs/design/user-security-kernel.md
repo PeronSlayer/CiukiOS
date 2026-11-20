@@ -1124,7 +1124,9 @@ all padding are zero, input selector fields are preserved.
 
 A second ACTIVE console session or a still-unfenced CLOSING one returns EBUSY
 on CREATE. Four retained slots include unpublished construction and draining
-records; exhaustion returns EAGAIN. A failed spawn leaves the session admitted
+records; a table without a free slot answers as the forced-end amendment's
+admission rule says (EBUSY while ordinary holders reference DEAD records,
+ENOSPC when leftovers hold them); id exhaustion returns EAGAIN. A failed spawn leaves the session admitted
 but launches nothing; LOGON must end it before returning to
 LOGON. GROUP/uid fields are trusted only on the SYSTEM LOGON CREATE route,
 never on public spawn/exec/Win32 records. No operation changes a live token.

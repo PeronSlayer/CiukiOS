@@ -46,6 +46,9 @@ const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_ALIAS_BYTES (1024u * 8192u)
 #define SAVAGE3D_MESA_HOLD_US 20000u
 #define SAVAGE3D_BATCH_WORDS (256u * 28u)
+/* fx-glperf2: a recorded native job also holds its write mask, clears,
+ * 17 state registers and copy around the triangle list (at most 61 words). */
+#define SAVAGE3D_RECORD_EXTRA 128u
 /* fx-t29: windows of one triangle list. Each 20 ms window is fenced and
  * proven complete before the next (savage2d_render3d_stream); a list that
  * needs more windows than this is refused with the engine idle. 8 windows
@@ -293,7 +296,17 @@ struct savage3d_device {
     uint32_t max_channel_error, max_depth_error;
     int32_t depth24_shift[2]; /* fx-t34: D24 change to the 1/8-pixel sample point, min/max */
     uint64_t fullsize_us;
-    uint32_t commands[SAVAGE3D_BATCH_WORDS];
+    uint32_t commands[SAVAGE3D_BATCH_WORDS+SAVAGE3D_RECORD_EXTRA];
+    /* fx-glperf2: native render3d jobs on the retained ring (switch
+     * present_overlap=1, docs/design/savage-async-submission.md). recording:
+     * packet() appends to commands[record_count] instead of sending.
+     * native_ring: the retained claim (mesa_active) was taken by native jobs
+     * and is retired by the render3d maintenance hook. Trial evidence:
+     * batches queued, drains for CPU access, deferred copies executed on
+     * demand, scanout read-backs. */
+    bool recording, native_ring;
+    unsigned record_count;
+    uint64_t native_batches, native_drains, materialized, captures;
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
     uint64_t packets, triangles, copies, scanouts;

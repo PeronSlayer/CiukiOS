@@ -160,7 +160,14 @@ struct render3d_resource {
     uint32_t format, levels, level_offset[R3D_MIPS];
     uint64_t last_use;
     void *shadow;
+    /* fx-glperf2: where a linear presentation front's pixels are when its
+     * device copy was not executed (render3d_backend.present_copy). NONE:
+     * in its own VRAM (or shadow). DEFERRED: still in the copied_from
+     * colour target, copied on demand. SCANOUT: presented directly from
+     * that target; the pixels are the screen's (Linux DRI1 front buffer). */
+    uint8_t front;
 };
+enum { R3D_FRONT_NONE, R3D_FRONT_DEFERRED, R3D_FRONT_SCANOUT };
 struct render3d_context {
     uint32_t handle, process, generation, queued;
     enum render3d_policy policy;
@@ -227,9 +234,25 @@ struct render3d_backend {
      * windowed swap (DRI1 savage_dispatch_swap): the source placed with its
      * top-left pixel at (x,y) on the framebuffer, copied only inside the
      * given screen boxes. render3d_scanout_window has already clipped every
-     * box to the framebuffer and to the placed source. */
+     * box to the framebuffer and to the placed source. A backend that queues
+     * the copy (fx-glperf2 retained ring) returns only once it completed:
+     * the desktop may draw where a withdrawn box was as soon as it returns.
+     * A windowed swap leaves a deferred front (present_copy) deferred: the
+     * screen holds only its visible boxes, so capture cannot restore it. */
     int (*scanout_window)(void *, const struct render3d_resource *, const struct fb_device *,
                           const struct render3d_window *);
+    /* fx-glperf2, optional (one copy per frame): with present_copy a pure
+     * COPY job to a resident linear front completes without device access
+     * (front=DEFERRED) and the scanout presents its colour source directly.
+     * Inside enter/leave: present_copy executes the deferred copy (source
+     * to front); capture copies the leased scanout rectangle back into a
+     * front presented directly (-EOPNOTSUPP: the scanout is no longer this
+     * generation's, the pixels are undefined). maintain runs at every
+     * render3d_step outside enter/leave (retires a retained submission
+     * claim); an error is a device loss. */
+    int (*present_copy)(void *, const struct render3d_resource *, struct render3d_resource *);
+    int (*capture)(void *, struct render3d_resource *);
+    int (*maintain)(void *);
 };
 struct render3d_host {
     void *ctx;
@@ -253,6 +276,9 @@ struct render3d_service {
     uint64_t sequence;
     bool admission, quarantined, busy;
     unsigned head, queued;
+    /* fx-glperf2 trial evidence: COPY jobs completed without device access,
+     * deferred copies executed on demand, and scanout read-backs. */
+    uint64_t deferred_copies, materialized_copies, captures;
     struct render3d_context contexts[R3D_CONTEXTS];
     struct render3d_job jobs[R3D_JOBS];
     /* Exactly 256 KiB staging; slot stride is aligned for request records. */

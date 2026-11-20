@@ -118,7 +118,12 @@ the RAM scene and GPU frames.
 
 - One copy per frame on the render3d path still goes through the owned
   linear copy (`R3D_COPY`, the receipt) before the windowed copy: fx-glperf
-  decision 1 applies to windows too.
+  decision 1 applies to windows too. Since fx-glperf2 that copy is deferred
+  (`savage-async-submission.md`, "Windowed swaps"): the windowed swap
+  presents the colour target box by box and leaves the front deferred, so
+  `READ` or the next redraw still executes it. With `present_overlap=1` the
+  box copies go on the retained ring as one batch and the swap waits for
+  that batch only.
 - The region must be shown 1:1 and in the desktop's colour depth (32 bpp
   desktop: XRGB8888 contexts); others keep the RAM path. WGL pixel-format
   enumeration is unchanged (fx-hlplay-gl decision 4).

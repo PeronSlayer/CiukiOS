@@ -120,6 +120,74 @@ static void copy_loop(uint32_t user,char drive) {
         CHECK(!transactions && !lookups);
     }
 }
+/* fx-dllcache2: the image search's negative rows (posixpath.c) over the
+ * production FAT/VFS/px path. A probe is file_image_key_as, the kernel
+ * loader's W32_LDR_HEADERS and exec-open resolution, as the client. */
+static int image_probe(const char *path) {
+    struct file_image_key key;
+    return file_image_key_as(client->cwd, client->subject, path, &key);
+}
+static void create_file(const char *path) {
+    struct ciuki_w32_file_args a=open_request(path,0xc0000000u,3,1); CHECK(!a.error); close_handle(a.result);
+}
+static void negative_probes(uint32_t user) {
+    const char *dll="/Giochi lunghi/Half-Life/NOPE.DLL", *win="C:\\Giochi lunghi\\Half-Life\\NOPE.DLL";
+    struct px_negative_stats base=px_negative_stats;
+    CHECK(image_probe(dll)==-ENOENT && px_negative_stats.stores==base.stores+1 && px_negative_stats.hits==base.hits);
+    CHECK(image_probe(dll)==-ENOENT && px_negative_stats.hits==base.hits+1);
+    CHECK(image_probe("/Giochi lunghi/Half-Life/nope.dll")==-ENOENT && px_negative_stats.hits==base.hits+2);
+    /* Only image probes use rows; an ordinary resolution looks up and stores none. */
+    struct px_path r; vfs_lock(&vfs,0);
+    CHECK(px_resolve_locked(space,space->root,dll,false,&r)==-ENOENT); vfs_unlock(&vfs);
+    CHECK(px_negative_stats.hits==base.hits+2 && px_negative_stats.stores==base.stores+1);
+    /* Created: its directory's generation moved, the probe finds it. */
+    create_file(win);
+    CHECK(image_probe(dll)!=-ENOENT);
+    /* Removed: missing again (a new row), then a hit. */
+    CHECK(!path_request(win,W32_F_DELETE));
+    base=px_negative_stats;
+    CHECK(image_probe(dll)==-ENOENT && px_negative_stats.stores==base.stores+1);
+    CHECK(image_probe(dll)==-ENOENT && px_negative_stats.hits==base.hits+1);
+    /* A create and a write in another directory leave this row valid. */
+    create_file("C:\\NEGOTHER.TXT");
+    struct ciuki_w32_file_args a=open_request("C:\\NEGOTHER.TXT",0xc0000000u,3,3); CHECK(!a.error);
+    struct ciuki_w32_file_args w=request(0,(struct ciuki_w32_file_args){.action=W32_F_WRITE,.handle=a.result,.buffer=user,.bytes=512});
+    CHECK(!w.error && w.result==512); close_handle(a.result);
+    CHECK(image_probe(dll)==-ENOENT && px_negative_stats.hits==base.hits+2);
+    /* Renamed in under that name: found. */
+    create_file("C:\\Giochi lunghi\\MOVEME.DLL");
+    put_path(USER,"C:\\Giochi lunghi\\MOVEME.DLL"); put_path(USER+512,win);
+    struct ciuki_w32_file_args move={.action=W32_F_MOVE,.path=USER,.path2=USER+512};
+    CHECK(!w32_file_call(client_thread,&move) && !move.error);
+    CHECK(image_probe(dll)!=-ENOENT);
+    CHECK(!path_request(win,W32_F_DELETE));
+    /* A namespace change in flight (the drive's writer turn held): rows are
+     * neither used nor taken. */
+    CHECK(image_probe(dll)==-ENOENT);
+    base=px_negative_stats;
+    vfs_lock(&vfs,0); vfs.turn_owner[2]=1; vfs.turn_depth[2]=1; vfs_unlock(&vfs);
+    CHECK(image_probe(dll)==-ENOENT && px_negative_stats.hits==base.hits && px_negative_stats.stores==base.stores);
+    vfs_lock(&vfs,0); vfs.turn_owner[2]=0; vfs.turn_depth[2]=0; vfs_unlock(&vfs);
+    CHECK(image_probe(dll)==-ENOENT && px_negative_stats.hits==base.hits+1);
+    /* A re-published namespace (lookup epoch) retires every row. */
+    vfs_lock(&vfs,0); vfs_lookup_changed_locked(&vfs); vfs_unlock(&vfs);
+    base=px_negative_stats;
+    CHECK(image_probe(dll)==-ENOENT && px_negative_stats.hits==base.hits && px_negative_stats.stores==base.stores+1);
+    /* The FAT32 root (spelled 0 or its cluster) and the second volume. */
+    base=px_negative_stats;
+    CHECK(image_probe("/NEGROOT.DLL")==-ENOENT && image_probe("/NEGROOT.DLL")==-ENOENT);
+    CHECK(px_negative_stats.stores==base.stores+1 && px_negative_stats.hits==base.hits+1);
+    create_file("C:\\NEGROOT.DLL");
+    CHECK(image_probe("/NEGROOT.DLL")!=-ENOENT);
+    CHECK(!path_request("C:\\NEGROOT.DLL",W32_F_DELETE) && !path_request("C:\\NEGOTHER.TXT",W32_F_DELETE));
+    CHECK(image_probe("/mnt/E/Giochi lunghi/Half-Life/NOPE.DLL")==-ENOENT);
+    CHECK(image_probe("/mnt/E/Giochi lunghi/Half-Life/NOPE.DLL")==-ENOENT);
+    create_file("E:\\Giochi lunghi\\Half-Life\\NOPE.DLL");
+    CHECK(image_probe("/mnt/E/Giochi lunghi/Half-Life/NOPE.DLL")!=-ENOENT);
+    CHECK(!path_request("E:\\Giochi lunghi\\Half-Life\\NOPE.DLL",W32_F_DELETE));
+    printf("PASS fx-dllcache2 image search negative rows: hits=%llu stores=%llu, created/renamed-in/removed per directory generation, in-flight turn and epoch fenced, root and second volume\n",
+        (unsigned long long)px_negative_stats.hits,(unsigned long long)px_negative_stats.stores);
+}
 /* Import real DDE/COM producer bytes, then discard every cached namespace
  * and FAT object before reading them and their long/short targets again. */
 static void shortcut_reboot(uint32_t user,const char *directory) {
@@ -210,6 +278,7 @@ int main(int argc,char **argv) {
     CHECK(!path_request("E:",W32_F_CHDIR));
     fullpath("C:",0,"C:\\Giochi lunghi\\Half-Life");
     copy_loop(user,'C'); copy_loop(user,'E');
+    negative_probes(user);
     if(argc==4)shortcut_reboot(user,argv[3]);
     struct ciuki_w32_file_args isolated=open_request("C:\\Giochi lunghi\\Half-Life\\FILE1.DAT",0x80000000u,3,3);
     CHECK(!isolated.error);

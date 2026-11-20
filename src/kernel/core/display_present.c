@@ -12,6 +12,7 @@
 #include <ciuki/timing.h>
 #include "../vm/vga_presenter.h"
 #include "lease_perf.h"
+#include <ciuki/session_events.h>
 extern bool w32_service_desktop_client(struct process *, uint32_t);
 extern bool channel_connected(const struct process *, const struct process *);
 /* f7-14: a Win32 client holds a desktop service link; a native client holds
@@ -486,6 +487,7 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
                                               restore_attempts>=3 ? 1000u : 50u*(restore_attempts ? restore_attempts : 1u));
     }
     transfer=false;
+    if (session_event_recheck) session_event_recheck();   /* fx-idlework2: saver inhibition */
     kmutex_unlock(&lease_lock);
     /* Record every attempt up to the slow cadence, then one in ten. */
     bool record=!orphan || !e || attempts<=ORPHAN_ATTEMPTS || !(attempts%10);
@@ -645,6 +647,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
         if (fbdev_lease_cursor_begin) fbdev_lease_cursor_begin(fb_generation,lease_indexed(&leased,f));
     }
     transfer=false;
+    if (session_event_recheck) session_event_recheck();   /* fx-idlework2: saver inhibition */
     kmutex_unlock(&lease_lock);
     klog("[display] present_lease=grant pid=%u token=%u generation=%u scale=%u result=%d stage=%s mode=%u desktop_mode=%u format=%u",
         a->pid,fresh,fb_generation,chosen,e,e ? stage : "published",a->mode,saved_mode,leased.format);
@@ -688,6 +691,7 @@ int display_present_selftest(uint16_t mode, uint32_t hold_ms, struct display_lea
     if (suspended && !out->restore && !out->resume && fbdev_get()->present) display_present_returned();
     kmutex_lock(&lease_lock);
     transfer=false;
+    if (session_event_recheck) session_event_recheck();   /* fx-idlework2: saver inhibition */
     kmutex_unlock(&lease_lock);
     klog("[display] present_selftest mode=%u suspend=%d set=%d prepare=%d restore=%d resume=%d set_ms=%u restore_ms=%u",
         mode,out->suspend,out->set,out->prepare,out->restore,out->resume,out->set_ms,out->restore_ms);

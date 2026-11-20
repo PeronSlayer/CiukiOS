@@ -10,6 +10,7 @@
 #pragma weak play_runtime_diagnostic
 #pragma weak play_runtime_exit
 #pragma weak play_runtime_shims
+#pragma weak w32_image_cache_source_identity /* fx-dllcache2: fixtures without imagecache.c */
 struct w32_stub_record {struct w32_stub_record *next;char name[212];};
 struct w32_diagnostic_state {
     struct w32_stub_record *stubs;
@@ -356,6 +357,20 @@ uint32_t w32_task_cw(const struct task *task){struct proc_thread *t=proc_thread_
 uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     struct process *p=t->process;
     if(a->action==1){
+        /* fx-dllcache2: the spawn's EXE retained as an image cache entry:
+         * its digest is the SHA-256 of exactly the bytes the spawn read (the
+         * fingerprint below would hash), computed once (imagecache.c). */
+        if(!a->source&&!p->w32_source&&w32_image_cache_source_identity){
+            char hex[65];uint32_t stamp,image,file;
+            int e=w32_image_cache_source_identity(p,hex,&stamp,&image,&file);
+            if(e==-ENOEXEC)return W32_STATUS_INVALID_IMAGE_FORMAT;
+            if(!e){
+                if(copy_to_user(a->settings,hex,65))return W32_STATUS_ACCESS_VIOLATION;
+                struct w32_diagnostic_state *s=diag_state(p);if(!s)return W32_STATUS_NO_MEMORY;
+                a->timestamp=stamp;a->image_size=image;s->timestamp=stamp;s->image_size=image;
+                a->file_size=file;return 0;
+            }
+        }
         uint8_t chunk[256],digest[32];struct sha256_ctx hash;sha256_init(&hash);
         uint32_t source=a->source?a->source:p->w32_source,bytes=a->source?a->source_bytes:p->w32_source_bytes;
         if(!source||bytes<84||bytes>512u*1024*1024||!ua_range(p->memory,source,bytes,PROT_READ))return W32_STATUS_INVALID_IMAGE_FORMAT;

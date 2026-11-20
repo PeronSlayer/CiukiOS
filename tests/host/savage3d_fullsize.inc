@@ -757,13 +757,16 @@ static void large_batch3d(void)
     FULL_CHECK(!render3d_wait(&scratch3d,7,context[0],fence,0));
     struct render3d_resource *linear=&scratch3d.contexts[0].resources[3];
     unsigned copy_job_reads=memory3d-reads_before;
-    FULL_CHECK(linear->stale && copy_job_reads==2*32); /* sampled frame guards of colour and linear only */
+    /* fx-glperf2: the presentation COPY job is deferred (no device access);
+     * the READ below executes it, sampling the colour and linear guards. */
+    FULL_CHECK(linear->stale && !copy_job_reads && linear->front==R3D_FRONT_DEFERRED);
     FULL_CHECK(!m.reg[0x850c/4] && !m.reg[0x48c40/4] && !m.reg[0x48c24/4]);
     read_delay3d=0;
     static uint32_t frame_copy[640*480];
     reads_before=memory3d;
     FULL_CHECK(!render3d_readback(&scratch3d,7,context[0],handles[0][3],frame_copy,sizeof(frame_copy)) && !linear->stale);
-    FULL_CHECK(memory3d-reads_before==640*480+2048 && job_yields3d==640*480/128-1);
+    FULL_CHECK(memory3d-reads_before==2*32+640*480+2048 && job_yields3d==640*480/128-1);
+    FULL_CHECK(linear->front==R3D_FRONT_NONE && scratch3d.materialized_copies==1);
     static uint32_t color_copy[640*480];
     FULL_CHECK(!render3d_readback(&scratch3d,7,context[0],handles[0][0],color_copy,sizeof(color_copy)));
     FULL_CHECK(!memcmp(frame_copy,color_copy,sizeof(frame_copy)));
@@ -796,7 +799,7 @@ static void large_batch3d(void)
     q=(struct render3d_request){.target=fresh_target,.flags=R3D_CLEAR_COLOR,.clear_color=0xff123456};
     FULL_CHECK(!render3d_submit(&scratch3d,7,fresh_context,&q,sizeof(q),&fence));
     FULL_CHECK(render3d_step(&scratch3d)==1 && !render3d_wait(&scratch3d,7,fresh_context,fence,0));
-    printf("GPU-resident frame: COPY job reads %u words (sampled guards); on-demand READ 640x480 with %u presenter yields; unchanged copy re-read free; slow bus stops at %llu us (200 ms absolute) restored without quarantine PASS\n",
+    printf("GPU-resident frame: deferred COPY job reads %u words; on-demand READ 640x480 with %u presenter yields; unchanged copy re-read free; slow bus stops at %llu us (200 ms absolute) restored without quarantine PASS\n",
         copy_job_reads,640*480/128-1,(unsigned long long)download_us);
     puts("bounded CPU readback: nominal completes; 1 us/read hits total deadline with every chunk under 1 ms; restores without quarantine PASS");
     FULL_CHECK(!render3d_close(&scratch3d) && !render3d_close(&reference3d) && !allocations3d); finish();

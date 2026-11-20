@@ -1756,6 +1756,40 @@ state and needs no grant; reads keep every rule above. Other events stay
 0; audio stream descriptions keep no poll support. A master change or a
 namespace change wakes waiting polls at once.
 
+### fx-idlework2 amendment: session, network and directory change readiness
+
+`/dev/session` (fixed device 7, read-only, any native client) is readable
+while its description has not read the current change serials; its one
+operation `SESSION_GET_EVENTS` (5301h) copies the 32-byte
+`ciuki_session_events` (version/size, serial, screen, power, backlight,
+two reserved words that must be zero) and marks them read. A serial moves
+only when its facts changed: `screen` with a `CIUKI_DISPLAY_SCREEN` policy
+revision (CONFIG, SPI 15/17/97, SC_SCREENSAVE, SC_MONITORPOWER) or with the
+saver's display inhibition (bit 31 is the inhibition itself); `power` with
+the call-73 STATUS facts the desktop acts on (provider, ownership, error,
+AC, lid, shutdown requests, the stop latch, per battery presence, unit,
+state, charge percent and the 5-minute remaining-time threshold) or an
+EVENTS counter, never with an unchanged provider poll; `backlight` with the
+BRIGHTNESS record apart from its own `sequence`. The facts are read with
+the existing calls and their rules.
+
+A `/dev/net` description is readable while it has not read (NET_GET_STATE)
+the current adapter state: presence, driver, MAC, link, running,
+quarantined or disabled state, reason, or the stack's IPv4 address; the
+frame counters are not a change. Before this amendment `/dev/net` answered
+POLLNVAL.
+
+`CIUKI_DIR_WATCH` (4601h) on a directory descriptor arms a change watch of
+that directory (`ciuki_dir_watch`: version/size, filter of
+`CIUKI_DIR_NOTIFY_*` = FILE_NOTIFY_CHANGE_* classes, subtree 0/1, out
+flags with `CIUKI_DIR_WATCH_WIDE`, reserved zero); a later call re-arms it
+(filter and subtree of the first call stay). It is the native twin of the
+Win32 `W32_F_WATCH` over the same VFS watch registry. The description's
+READ right is required; device-provider directories answer EOPNOTSUPP, a
+non-directory ENOTDIR, no watch left ENOSPC. Once armed, the directory
+description is readable only while a change is pending (an unarmed one
+stays always readable). The watch ends at the description's final close.
+
 ### F4-08 amendment: hardware observations
 
 `MIXER_GET_DIAGNOSTICS` (4203h) is a read-only operation on `/dev/mixer`,

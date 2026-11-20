@@ -1254,6 +1254,11 @@ extern int channel_listen_poll_events(struct process *, const struct desktop_des
  * (media_dev.c): POLLIN while the description has not read the current state. */
 extern int audio_mixer_poll_events(struct file_description *) __attribute__((weak));
 extern int media_poll_events(struct file_description *) __attribute__((weak));
+/* fx-idlework2: /dev/session (core/session_events.c), /dev/net
+ * (drivers/net_dev.c) and an armed directory watch (proc/dirwatch.c). */
+extern int session_poll_events(struct file_description *) __attribute__((weak));
+extern int net_poll_events(struct file_description *) __attribute__((weak));
+extern int file_dir_watch_events(struct file_description *) __attribute__((weak));
 static unsigned mailbox_count(sys_mbox_t box)
 {
     extern unsigned cu_mbox_count(sys_mbox_t); return box ? cu_mbox_count(box) : 0;
@@ -1281,6 +1286,9 @@ static int readiness(struct process *p, int fd, struct proc_object *o)
     if (file) {
         if (file->node->kind == PX_MIXER) return audio_mixer_poll_events ? audio_mixer_poll_events(file) : POLLNVAL;
         if (file->node->kind == PX_MEDIA) return media_poll_events ? media_poll_events(file) : POLLNVAL;
+        if (file->node->kind == PX_SESSION) return session_poll_events ? session_poll_events(file) : POLLNVAL;
+        if (file->node->kind == PX_NET) return net_poll_events ? net_poll_events(file) : POLLNVAL;
+        if (file->node->kind == PX_DIRECTORY && file->dir_watch && file_dir_watch_events) return file_dir_watch_events(file);
         if (file->node->kind != PX_FILE && file->node->kind != PX_DIRECTORY &&
             file->node->kind != PX_MNT && file->node->kind != PX_DEV) return POLLNVAL;
         unsigned mode = file->flags & O_ACCMODE;

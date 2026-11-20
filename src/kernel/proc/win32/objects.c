@@ -690,6 +690,7 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
                 o->u.timer.tid = t->tid;
                 o->u.timer.armed = true;
                 o->signalled = false;
+                w32_timer_changed();
             }
             break;
         case W32_OBJ_TIMER_CANCEL:

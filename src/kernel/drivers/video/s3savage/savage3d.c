@@ -275,6 +275,15 @@ static void trace(struct savage3d_device *d,const char *name,uint32_t reg,uint32
 }
 static int packet(struct savage3d_device *d,const uint32_t *words,unsigned n)
 {
+    /* fx-glperf2: a native ring job records its words through the same
+     * encoders; nothing reaches the engine (and nothing is dirty) until
+     * native_queue posts the whole job. */
+    if (d->recording) {
+        if (n>ARRAY_SIZE(d->commands)-d->record_count) return -EINVAL;
+        memcpy(d->commands+d->record_count,words,n*sizeof(*words));
+        d->record_count+=n;
+        return 0;
+    }
     if (now_us(d)-d->slice_started>=20000) return -ETIMEDOUT;
     d->dirty|=SAVAGE3D_DIRTY_BCI; /* write mask and PBD/SBD may change */
     int e=savage2d_render3d_packet(d->engine,words,n);
@@ -1276,11 +1285,23 @@ static int draw_stream(struct savage3d_device *d,unsigned total)
     if (!e) d->slice_started=now_us(d);
     return e;
 }
+/* fx-glperf2 native ring (docs/design/savage-async-submission.md,
+ * Decision 2); defined after the Mesa ring functions they share. */
+static bool native_eligible(const struct savage3d_device *,struct render3d_resource *const [R3D_REFS]);
+static int execute_native(struct savage3d_device *,const struct render3d_request *,struct render3d_resource *const [R3D_REFS]);
+static int native_drain(struct savage3d_device *);
+static int scanout_native(struct savage3d_device *,const struct render3d_resource *,const struct fb_device *,
+                          const struct render3d_window *);
+static int sample_attachments(struct savage3d_device *,const struct render3d_resource *);
 static int execute(void *device,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct savage3d_device *d=device;
     int e=validate(d,q,r); if (e) return e; /* no write on invalid extents */
     if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused) return -ENODEV;
+    /* fx-glperf2: a resident runtime job is one batch on the retained ring;
+     * anything else first drains it and runs synchronously as before. */
+    if (native_eligible(d,r)) return execute_native(d,q,r);
+    e=native_drain(d); if (e) return e;
     d->slice_started=now_us(d);
     struct savage3d_saved_state saved;
     uint64_t job_start=d->slice_started,started;
@@ -1458,11 +1479,22 @@ static int scanout_checked(struct savage3d_device *d,const struct render3d_resou
  * the Mesa lease presentation (fx-q3mesa3), instead of 2048 uncached reads
  * per frame. The scanout copy only reads the source; its destination ends
  * at heap_first, where the first resource's front guard page starts, so a
- * destination overrun reaches a sampled word. The source's guards were
- * already sampled by the COPY job that wrote it this frame (guards_sample),
- * and its full pages are still checked by every download (read_resource). */
+ * destination overrun reaches a sampled word. Full guard pages are still
+ * checked by every download (read_resource). */
+/* fx-glperf2: the guard sample of every presented frame covers each
+ * resident attachment of the presenting service (the COPY job that used to
+ * sample them is now deferred, render3d.c). On the retained ring the
+ * presentation queues its copy behind the frame (scanout_native). */
 static int scanout(void *owner,const struct render3d_resource *source,const struct fb_device *fb)
-{ return scanout_checked(owner,source,fb,true); }
+{
+    struct savage3d_device *d=owner;
+    if (!d || !d->locked) return -EOPNOTSUPP;
+    if (native_eligible(d,0)) return scanout_native(d,source,fb,0);
+    int e=native_drain(d); if (e) return e;
+    e=scanout_checked(d,source,fb,true);
+    if (!e) e=sample_attachments(d,source);
+    return e;
+}
 /* fx-glwindow: every box inside the framebuffer and inside the source
  * placed at the window origin (the copy reads and writes nowhere else). */
 static bool window_boxes_valid(const struct render3d_window *w,const struct render3d_resource *source,
@@ -1481,11 +1513,11 @@ static bool window_boxes_valid(const struct render3d_window *w,const struct rend
  * box from the back buffer to the front): the completed colour target is
  * copied to the framebuffer box by box at the window's position. No border
  * fill (the desktop owns every pixel outside the boxes); the same register
- * save/restore and sampled guards as the full-screen scanout. */
-static int scanout_window(void *owner,const struct render3d_resource *source,const struct fb_device *fb,
-                          const struct render3d_window *w)
+ * save/restore and sampled guards as the full-screen scanout_checked (the
+ * Mesa client's synchronous windowed swap calls it directly). */
+static int scanout_window_checked(struct savage3d_device *d,const struct render3d_resource *source,
+                                  const struct fb_device *fb,const struct render3d_window *w)
 {
-    struct savage3d_device *d=owner;
     unsigned bytes=pixel_bytes(source);
     if (!d || !d->locked || scanout_valid(d,source,fb) || !w || w->count>R3D_WINDOW_BOXES) return -EOPNOTSUPP;
     if (!window_boxes_valid(w,source,fb)) return -EINVAL;
@@ -1512,6 +1544,23 @@ static int scanout_window(void *owner,const struct render3d_resource *source,con
     }
     return e;
 }
+/* fx-glwindow with fx-glperf2: the render3d windowed swap takes the lease
+ * scanout's route. On the retained ring (present_overlap) its per-box copies
+ * are queued behind the frame and waited for (scanout_native); otherwise the
+ * ring is drained and the boxes are copied synchronously. Either way every
+ * resident attachment's guards are sampled (the deferred COPY job no longer
+ * samples them). */
+static int scanout_window(void *owner,const struct render3d_resource *source,const struct fb_device *fb,
+                          const struct render3d_window *w)
+{
+    struct savage3d_device *d=owner;
+    if (!d || !d->locked) return -EOPNOTSUPP;
+    if (native_eligible(d,0)) return scanout_native(d,source,fb,w);
+    int e=native_drain(d); if (e) return e;
+    e=scanout_window_checked(d,source,fb,w);
+    if (!e) e=sample_attachments(d,source);
+    return e;
+}
 /* On-demand download of one resident attachment into its canonical shadow
  * (render3d sync, inside enter/leave on proven-idle engines). Only the tile
  * register is borrowed, restored and verified at the end; the job
@@ -1521,7 +1570,9 @@ static int download(void *device,struct render3d_resource *r)
 {
     struct savage3d_device *d=device;
     if (!d || !d->locked || d->lost || !r || !r->hardware || !r->resident || r->kind==R3D_TEXTURE ||
-        !extent(d,r) || !d->engine->cpu_safe || d->engine->event_pending) return -EINVAL;
+        !extent(d,r)) return -EINVAL;
+    int drained=native_drain(d); if (drained) return drained; /* fx-glperf2: CPU access drains */
+    if (!d->engine->cpu_safe || d->engine->event_pending) return -EINVAL;
     struct savage_io *io=&d->engine->io;
     uint32_t saved_tile=mmio_read(d,0x48c40);
     if (saved_tile==UINT32_MAX) return -EIO;
@@ -1556,6 +1607,10 @@ static void leave(void *device)
 static int idle(void *device)
 {
     struct savage3d_device *d=device;
+    /* fx-glperf2: a native job completes when its batch is posted; the
+     * retained claim owns completion, deadlines and containment. */
+    if (d->mesa_active && d->native_ring)
+        return d->engine->active && !d->engine->quarantined && !d->lost ? 0 : -EIO;
     return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO;
 }
 /* The 2D owner (owner.c) hides its cursor before release and records the
@@ -1783,9 +1838,11 @@ static int probe_draw(struct savage3d_device *d,const struct render3d_request *q
 }
 extern int savage3d_owner_prepare(uint32_t) __attribute__((weak));
 extern int savage3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
+static void native_sync(struct savage3d_device *);
 static void detach(struct render3d_service *s,void *owner)
 {
     struct savage3d_device *d=owner;
+    native_sync(d);
     if (d && d->consumer==s) {
         d->consumer=0;
         if (d->detach_owner) d->detach_owner(d);
@@ -1799,6 +1856,7 @@ static int reserve_context(void *owner)
 static void unreserve_context(void *owner)
 {
     struct savage3d_device *d=owner;
+    native_sync(d); /* fx-glperf2: the heap is returned idle and restored */
     if (d && d->unreserve) d->unreserve(d);
 }
 static void query_caps(void *owner,struct ciuki_r3d_caps *out)
@@ -1835,6 +1893,11 @@ static uint32_t texture_pool_bytes(void *owner)
     const struct savage3d_device *d=owner;
     return d && d->texture_bytes ? d->texture_bytes : SAVAGE3D_TEXTURE_MIN;
 }
+static int backend_enter(void *);
+static void backend_leave(void *);
+static int present_copy(void *,const struct render3d_resource *,struct render3d_resource *);
+static int capture(void *,struct render3d_resource *);
+static int maintain(void *);
 extern const struct drm_driver savage_mesa_drm_driver __attribute__((weak));
 const struct render3d_backend *savage3d_backend(void)
 {
@@ -1845,12 +1908,12 @@ const struct render3d_backend *savage3d_backend(void)
         .texture_formats=63,.depth_functions=255,.alpha_functions=255,
         .blend_factors=15,.combine_modes=15,.filters=31,.max_pixel_work=4096};
     static const struct render3d_backend backend={.drm=&savage_mesa_drm_driver,.features=R3D_WIRE_FEATURES,.qualified=qualified,
-        .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
+        .layout=layout,.validate=validate,.enter=backend_enter,.leave=backend_leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=savage3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
         .resident_bytes=(sizeof(struct savage3d_device)+4095u)&~4095u,
         .reserve=reserve_context,.unreserve=unreserve_context,.prepare=savage3d_owner_prepare,.scanout=scanout,.scanout_window=scanout_window,
-        .download=download};
+        .download=download,.present_copy=present_copy,.capture=capture,.maintain=maintain};
     return &backend;
 }
 
@@ -2787,7 +2850,9 @@ static void mesa_park(struct savage3d_device *d)
 {
     d->mesa_parked=true; d->locked=false; d->mesa_park(d->memory.ctx);
 }
-static int mesa_release(struct savage3d_device *d,int e)
+/* The retained claim's give-back without the drawing claim itself
+ * (fx-glperf2: a native job that needs the CPU keeps its entered claim). */
+static int release_state(struct savage3d_device *d,int e)
 {
     if (d->dirty && d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
         d->slice_started=now_us(d);
@@ -2802,9 +2867,16 @@ static int mesa_release(struct savage3d_device *d,int e)
         savage2d_render3d_contained(d->engine)) {
         d->engine->stream_yield=0; d->engine->stream_yield_arg=0;
         d->engine->stream_sleep=0; d->engine->stream_sleep_arg=0;
-        hook_job(d,0,0); d->mesa_active=false; leave(d);
-    } else mesa_park(d); /* unproven writer/state retains exclusion */
+        hook_job(d,0,0); d->mesa_active=false; d->native_ring=false;
+    }
     return e ? e : d->dirty ? -EIO : 0;
+}
+static int mesa_release(struct savage3d_device *d,int e)
+{
+    e=release_state(d,e);
+    if (!d->mesa_active) leave(d);
+    else mesa_park(d); /* unproven writer/state retains exclusion */
+    return e;
 }
 int savage3d_mesa_sync(struct savage3d_device *d)
 {
@@ -3026,7 +3098,7 @@ static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_con
         if(w && !window_boxes_valid(w,&r,fb)) return -EINVAL;
         int e=enter(d); if(e) return e;
         e=mesa_guards(d,c,false,false,256);
-        if(!e) e=w ? scanout_window(d,&r,fb,w) : scanout_checked(d,&r,fb,true);
+        if(!e) e=w ? scanout_window_checked(d,&r,fb,w) : scanout_checked(d,&r,fb,true);
         leave(d); return e;
     }
     int e=scanout_valid(d,&r,fb); if(e) return e;
@@ -3188,4 +3260,278 @@ int savage3d_mesa_retire(struct savage3d_device *d,const struct mesa_drm_config 
     if(!d || !c || !d->engine || d->locked || d->lost || d->dirty || !d->engine->active ||
         !d->engine->cpu_safe || d->engine->event_pending || d->engine->quarantined) return -EIO;
     return mesa_guards(d,c,false,false,4);
+}
+
+/* fx-glperf2: native render3d jobs on the retained ring (Decision 2 of
+ * docs/design/savage-async-submission.md). Linux v6.1.100 savage_state.c
+ * savage_bci_cmdbuf (997-1185) dispatches a whole command buffer into the
+ * BCI stream and ends with DMA_FLUSH(), and savage_bci.c waits only for
+ * FIFO space (savage_bci_wait_fifo_s4, 102-121) or an event tag
+ * (savage_bci_wait_event_reg, 157-177); Mesa 7.11.2 savageSwapBuffers
+ * (savageioctl.c 434-468) waits only for the previous swap's event. With
+ * the present_overlap switch the native client does the same through the
+ * Mesa client's ring: one batch per job (FIFO credit, WAIT_2D|WAIT_3D and an
+ * event tag per bounded window), the presentation waits for the previous
+ * presentation's ticket, CPU access drains. Containment is the ring's:
+ * 500 ms per batch, dead or unexpected tags, guard samples, verified
+ * restoration (savage2d_drm_* and release_state). */
+static bool native_eligible(const struct savage3d_device *d,struct render3d_resource *const r[R3D_REFS])
+{
+    if (!d->present_overlap || !d->mesa_park || !d->mesa_resume || !runtime_job(d) || d->diagnosing ||
+        d->sweep_active || d->probe_transfers || tracing(d) || (d->consumer && d->consumer->drm) ||
+        (d->mesa_active && !d->native_ring)) return false;
+    if (r) for (unsigned i=0;i<R3D_REFS;i++) if (r[i] && !r[i]->resident) return false;
+    return true;
+}
+/* Caller entered (locked). The first batch saves the shared state into the
+ * retained claim, powers the 3D clock on the drained engine and publishes
+ * the private heap as the hang range, as savage3d_mesa_queue does. */
+static int native_queue(struct savage3d_device *d,const uint32_t *p,unsigned n)
+{
+    int e=0;
+    if (!d->mesa_active) {
+        e=save_state(d,&d->mesa_saved); if (e) return e;
+        d->mesa_active=d->native_ring=true; d->mesa_parked=false;
+        d->engine->stream_yield=d->job_yield ? stream_yield_hook : 0;
+        d->engine->stream_yield_arg=d;
+        d->engine->stream_sleep=d->job_yield && d->job_sleep ? stream_sleep_hook : 0;
+        d->engine->stream_sleep_arg=d;
+        hook_job(d,&d->mesa_saved,0);
+        d->engine->render3d_first=d->heap.first; d->engine->render3d_end=d->heap.first+d->heap.bytes;
+        e=power_on(d,&d->mesa_saved);
+    }
+    unsigned at=0;
+    while (!e && at<n) {
+        unsigned done=0;
+        d->dirty|=SAVAGE3D_DIRTY_BCI;
+        e=savage2d_drm_queue(d->engine,p+at,n-at,&done,false);
+        if (!e && !done) e=-EIO;
+        at+=done;
+        if (!e && at<n && d->job_yield) d->job_yield(d->memory.ctx);
+    }
+    if (e) return release_state(d,e);
+    d->mesa_queued_us=now_us(d); d->native_batches++;
+    return 0;
+}
+/* Caller entered (locked): finish the ring and give the shared state back
+ * before any CPU access to VRAM or a synchronous job (contract item 7). The
+ * drawing claim stays entered; backend_leave releases or, when restoration
+ * is unproven, parks it (retained exclusion). */
+static int native_drain(struct savage3d_device *d)
+{
+    if (!d->mesa_active) return 0;
+    if (!d->native_ring) return -EBUSY; /* a Mesa client's claim, never ours */
+    d->native_drains++;
+    int e=savage2d_drm_finish(d->engine);
+    return release_state(d,e);
+}
+static void native_sync(struct savage3d_device *d)
+{
+    if (d && d->mesa_active && d->native_ring && !d->locked) (void)savage3d_mesa_sync(d);
+}
+static int execute_native(struct savage3d_device *d,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
+{
+    d->recording=true; d->record_count=0;
+    int e=setreg(d,0xd7,UINT32_MAX);
+    if (!e && (q->flags&R3D_CLEAR_COLOR)) e=clear_resource(d,r[0],q->clear_color,q);
+    if (!e && (q->flags&(R3D_CLEAR_DEPTH|R3D_CLEAR_STENCIL))) e=clear_depth_stencil(d,q,r[1]);
+    if (!e && q->count) {
+        e=state(d,q,r);
+        unsigned total=d->record_count;
+        uint32_t zmax=r[1] && r[1]->kind==R3D_D24S8 ? 16777215u : 65535u;
+        for (unsigned first=0;!e && first<q->count;first+=3) {
+            unsigned count=0;
+            if (ARRAY_SIZE(d->commands)-total<28) { e=-EINVAL; break; }
+            e=draw_packet(q,zmax,first,d->commands+total,&count); total+=count;
+        }
+        d->record_count=total;
+    }
+    if (!e && (q->flags&R3D_COPY)) e=copy_resource(d,r[0],base(r[3]),descriptor(r[3],false),0);
+    unsigned n=d->record_count;
+    d->recording=false; d->record_count=0;
+    if (e) return e; /* refused while recording: nothing was written */
+    e=native_queue(d,d->commands,n);
+    if (!e) {
+        d->packets++;
+        if (q->count) d->triangles+=q->count/3;
+        if (q->flags&R3D_COPY) d->copies++;
+    }
+    return e;
+}
+/* The per-frame guard sample (16 words per page, both pages) of every
+ * resident attachment of the presenting service except `skip`. Textures are
+ * never an engine destination; their pages are checked by every upload. */
+static int sample_attachments(struct savage3d_device *d,const struct render3d_resource *skip)
+{
+    const struct render3d_service *s=d->consumer;
+    if (!s) return 0;
+    for (unsigned i=0;i<R3D_CONTEXTS;i++) {
+        const struct render3d_context *c=&s->contexts[i];
+        if (!c->live || !c->hardware || !c->resources) continue;
+        for (unsigned j=0;j<R3D_RESOURCES;j++) {
+            const struct render3d_resource *r=&c->resources[j];
+            if (!r->live || !r->hardware || !r->resident || r->kind==R3D_TEXTURE || !r->reserved ||
+                (skip && r->offset==skip->offset) || !extent(d,r)) continue;
+            int e=sampled_guards(d,r); if (e) return e;
+        }
+    }
+    return 0;
+}
+/* Mesa 7.11.2 savageSwapBuffers on the retained ring, as mesa_present_from:
+ * wait for the previous presentation's ticket only, sample the guards at
+ * that proven point, queue mask, border and copy with the scanout marked
+ * visible for hang classification, return without waiting.
+ * fx-glwindow: `w` (optional) is the render3d windowed swap, as
+ * mesa_present_from's: one copy per visible box at the window's position
+ * (copy_area words, no border fill), then a wait for this ticket, because
+ * the desktop may draw where a withdrawn box was as soon as this returns. */
+static int scanout_native(struct savage3d_device *d,const struct render3d_resource *source,const struct fb_device *fb,
+                          const struct render3d_window *w)
+{
+    int e=scanout_valid(d,source,fb); if (e) return e;
+    if (w && w->count>R3D_WINDOW_BOXES) return -EOPNOTSUPP;
+    if (w && !window_boxes_valid(w,source,fb)) return -EINVAL;
+    if (w && !w->count) return 0;
+    struct savage2d *s=d->engine;
+    if (d->mesa_active) {
+        /* Tickets never decrease; one from before an engine restart is void. */
+        uint64_t previous=d->present_ticket<=s->drm_tail ? d->present_ticket : 0;
+        if (previous>s->drm_done) {
+            e=savage2d_drm_wait(s,previous);
+            if (e) return release_state(d,e);
+        }
+        e=sampled_guards(d,source);
+        if (!e) e=sample_attachments(d,source);
+        if (e) {
+            int drained=savage2d_drm_finish(s);
+            return release_state(d,drained ? drained : e);
+        }
+    } else {
+        e=sampled_guards(d,source);
+        if (!e) e=sample_attachments(d,source);
+        if (e) return e;
+    }
+    unsigned bytes=pixel_bytes(source),n=0;
+    uint32_t bd=0x10000000u|(fb->bpp<<16)|(fb->pitch/bytes);
+    unsigned ox=(fb->width-source->width)/2,oy=(fb->height-source->height)/2;
+    uint32_t words[2+6+9*R3D_WINDOW_BOXES];
+    words[n++]=0x960100d7u; words[n++]=UINT32_MAX;
+    if (!w && (ox || oy || fb->width!=source->width || fb->height!=source->height)) {
+        const uint32_t border[]={0x4bcc8c00u,0,bd,0,0,(fb->height<<16)|fb->width};
+        memcpy(words+n,border,sizeof(border)); n+=6;
+    }
+    for (unsigned i=0;i<(w ? w->count : 1u);i++) {
+        uint32_t sxy=0,dxy=(oy<<16)|ox,wh=(source->height<<16)|source->width;
+        if (w) {
+            uint32_t x=(uint32_t)w->box[i].x1,y=(uint32_t)w->box[i].y1;
+            sxy=((y-(uint32_t)w->y)<<16)|(x-(uint32_t)w->x); dxy=(y<<16)|x;
+            wh=((uint32_t)(w->box[i].y2-w->box[i].y1)<<16)|(uint32_t)(w->box[i].x2-w->box[i].x1);
+        }
+        const uint32_t copy[]={0x960400e2u,0,bd,base(source),descriptor(source,true),0x4bcc0900u,sxy,dxy,wh};
+        memcpy(words+n,copy,sizeof(copy)); n+=9;
+    }
+    uint64_t visible=s->drm_visible;
+    s->drm_visible=s->drm_tail+1;
+    e=native_queue(d,words,n);
+    if (e) {
+        if (!s->quarantined) s->drm_visible=visible;
+        return e;
+    }
+    s->drm_visible=d->present_ticket=s->drm_tail;
+    d->copies++; d->scanouts++;
+    if (w) {
+        d->window_copies+=w->count;
+        e=savage2d_drm_wait(s,d->present_ticket);
+        if (e) return release_state(d,e);
+    }
+    return 0;
+}
+/* fx-glperf2 Decision 1: one synchronous EXA copy (the copy_resource words)
+ * on the drained engine, with both offscreen ranges as the hang target,
+ * the guards of what it touched sampled and the shared state restored. */
+static int copy_sync(struct savage3d_device *d,const uint32_t words[9],
+                     const struct render3d_resource *a,const struct render3d_resource *b)
+{
+    struct savage3d_saved_state saved;
+    d->slice_started=now_us(d);
+    int e=save_state(d,&saved); if (e) return e;
+    hook_job(d,&saved,0);
+    uint32_t first=a->offset,end=a->offset+a->reserved;
+    if (b && b->offset<first) first=b->offset;
+    if (b && b->offset+b->reserved>end) end=b->offset+b->reserved;
+    d->engine->render3d_first=first; d->engine->render3d_end=end;
+    e=setreg(d,0xd7,UINT32_MAX);
+    if (!e) e=packet(d,words,9);
+    if (!e) d->copies++;
+    if (!e) e=guards_sample(d,a);
+    if (!e && b) e=guards_sample(d,b);
+    int restored=0;
+    if (d->dirty && d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
+        d->slice_started=now_us(d);
+        restored=restore_state(d,&saved);
+    }
+    if (d->dirty && savage2d_render3d_contained(d->engine)) {
+        d->pending_tile=saved.tile; d->pending_power=saved.power; d->pending_valid=true;
+    }
+    hook_job(d,0,0);
+    if (restored) { quarantine(d); return restored; }
+    return e;
+}
+/* The deferred presentation copy, executed on demand (render3d.c). */
+static int present_copy(void *device,const struct render3d_resource *source,struct render3d_resource *front)
+{
+    struct savage3d_device *d=device;
+    if (!d || !d->locked || d->lost || !source || !front || !source->resident || !front->resident ||
+        !extent(d,source) || !extent(d,front)) return -EINVAL;
+    int e=native_drain(d); if (e) return e;
+    const uint32_t words[]={0x960400e2u,base(front),descriptor(front,false),base(source),descriptor(source,true),
+        0x4bcc0900u,0,0,(source->height<<16)|source->width};
+    e=copy_sync(d,words,source,front);
+    if (!e) d->materialized++;
+    return e;
+}
+/* A front presented directly: its pixels are the leased scanout rectangle
+ * (Linux DRI1 front buffer; Mesa 7.11.2 savage_xmesa.c 608-613 maps GL_FRONT
+ * at the screen's frontOffset). Copy them back, framebuffer to front, with
+ * the scanout's own words reversed. -EOPNOTSUPP: not this generation's. */
+static int capture(void *device,struct render3d_resource *front)
+{
+    struct savage3d_device *d=device;
+    if (!d || !d->locked || d->lost || !front || !front->resident || !extent(d,front)) return -EINVAL;
+    const struct fb_device *fb=d->engine->fb;
+    if (!fb || scanout_valid(d,front,fb)) return -EOPNOTSUPP;
+    int e=native_drain(d); if (e) return e;
+    unsigned bytes=pixel_bytes(front);
+    uint32_t bd=0x10000000u|(fb->bpp<<16)|(fb->pitch/bytes);
+    unsigned ox=(fb->width-front->width)/2,oy=(fb->height-front->height)/2;
+    const uint32_t words[]={0x960400e2u,base(front),descriptor(front,false),0,bd,
+        0x4bcc0900u,(oy<<16)|ox,0,(front->height<<16)|front->width};
+    e=copy_sync(d,words,front,0);
+    if (!e) d->captures++;
+    return e;
+}
+/* render3d's engine claim: a retained native claim is resumed, never
+ * re-entered; leaving parks it while batches are pending. */
+static int backend_enter(void *device)
+{
+    struct savage3d_device *d=device;
+    if (d && d->mesa_active) return d->native_ring ? mesa_resume(d) : -EBUSY;
+    return enter(device);
+}
+static void backend_leave(void *device)
+{
+    struct savage3d_device *d=device;
+    if (!d || !d->locked) return;
+    if (d->mesa_active) mesa_park(d);
+    else leave(d);
+}
+/* The display worker's maintenance (render3d_step): retire tickets, and
+ * release an idle claim after SAVAGE3D_MESA_HOLD_US (savage3d_mesa_poll).
+ * A passing claim conflict is retried at the next step. */
+static int maintain(void *device)
+{
+    struct savage3d_device *d=device;
+    if (!d || !d->mesa_active || !d->native_ring || d->locked) return 0;
+    int e=savage3d_mesa_poll(d);
+    return e==-EBUSY || e==-EAGAIN ? 0 : e;
 }

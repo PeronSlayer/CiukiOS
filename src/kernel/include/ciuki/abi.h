@@ -1569,7 +1569,13 @@ struct ciuki_hardware_info {
 };
 
 /* Read-only /dev/net carrier snapshot. IP configuration is reserved for lwIP.
- * Initialize version/size and zero reserved fields before NET_GET_STATE. */
+ * Initialize version/size and zero reserved fields before NET_GET_STATE.
+ * fx-idlework2: poll() on a /dev/net description reports POLLIN while it has
+ * not read (NET_GET_STATE) the current adapter state: presence, driver, MAC,
+ * link, running/quarantined/disabled state, reason or IPv4 address (the frame
+ * counters are not a change). Windows 98: the NDIS status indication
+ * (NdisMIndicateStatus media connect/disconnect) and the RNA connection
+ * events behind the tray's network icon; before, the tray re-read every 2 s. */
 #define CIUKI_NET_VERSION 1u
 #define NET_GET_STATE 0x4301u
 #define NET_QUERY_DRIVER_PACK 0x4302u
@@ -3246,6 +3252,69 @@ struct ciuki_backlight {
     uint32_t changes; /* monotonic: changes the firmware or its keys made (not SET) */
     uint32_t sequence; /* monotonic: any published change */
     int32_t error; /* negative errno of the last SET, 0 */
+    uint32_t reserved;
+};
+/* fx-idlework2: session state change readiness, /dev/session (read-only,
+ * any native client). poll() reports POLLIN while the description has not
+ * read the current serials (the fx-26 model of /dev/mixer and /dev/media).
+ * SESSION_GET_EVENTS: record = struct ciuki_session_events, size = sizeof;
+ * returns the per-source serials and marks them read. A serial moves only
+ * when its content changed, never on an unchanged provider poll:
+ * screen = a CIUKI_DISPLAY_SCREEN policy revision (configuration, SPI and
+ * SC_SCREENSAVE/SC_MONITORPOWER commands, external saver status) or its
+ * display inhibition (`inhibited`); power = the call-73 STATUS facts the
+ * desktop acts on (provider, ownership, error, AC, lid, shutdown requests,
+ * per battery presence, state, charge percent and the 5-minute remaining-
+ * time threshold) or an EVENTS counter; backlight = the BRIGHTNESS record
+ * apart from its own sequence (method, flags, level, percent, firmware key
+ * changes, the last SET's result). The reader then takes the facts from the
+ * existing calls. Windows 98: WM_POWERBROADCAST PBT_APMPOWERSTATUSCHANGE
+ * (sent on AC/battery-flag changes and percentage steps), the screen saver
+ * started by USER's own idle timer through WM_SYSCOMMAND SC_SCREENSAVE. */
+#define CIUKI_SESSION_VERSION 1u
+#define SESSION_GET_EVENTS 0x5301u
+struct ciuki_session_events {
+    uint32_t version;
+    uint32_t size;
+    uint32_t serial; /* out: moves with any source below */
+    uint32_t screen; /* out: screen-saver policy and display inhibition */
+    uint32_t power; /* out: power status and events */
+    uint32_t backlight; /* out: panel backlight record */
+    uint32_t reserved[2];
+};
+/* fx-idlework2: native directory change notification on an open directory
+ * descriptor, the twin of the Win32 W32_F_WATCH (FindFirstChangeNotification
+ * / FindNextChangeNotification) over the same VFS watch service (FAT, NTFS,
+ * CD-ROM media, network shares). ciuki_devctl(dirfd, CIUKI_DIR_WATCH, record,
+ * sizeof): the first call arms a watch of the directory for `filter`
+ * (CIUKI_DIR_NOTIFY_* = FILE_NOTIFY_CHANGE_* classes; `subtree` 0 or 1);
+ * every later call re-arms it (FindNextChangeNotification; filter and
+ * subtree of the first call stay). Once armed, poll() on the descriptor
+ * reports POLLIN after a matching change until the next re-arm (an unarmed
+ * directory stays always readable). The watch ends at the description's
+ * last close. Errors: ENOTDIR, EINVAL (filter/subtree/reserved), EOPNOTSUPP
+ * (a device-provider directory that has no watchable volume), ENOSPC (no
+ * watch left: VFS_WATCHES in all, 16 per process). out flags: WIDE when the
+ * subtree is too large to follow exactly and the watch signals any change
+ * of its volume (spurious, never lost). */
+#define CIUKI_DIR_WATCH_VERSION 1u
+#define CIUKI_DIR_WATCH 0x4601u
+#define CIUKI_DIR_NOTIFY_FILE_NAME 0x001u
+#define CIUKI_DIR_NOTIFY_DIR_NAME 0x002u
+#define CIUKI_DIR_NOTIFY_ATTRIBUTES 0x004u
+#define CIUKI_DIR_NOTIFY_SIZE 0x008u
+#define CIUKI_DIR_NOTIFY_LAST_WRITE 0x010u
+#define CIUKI_DIR_NOTIFY_LAST_ACCESS 0x020u
+#define CIUKI_DIR_NOTIFY_CREATION 0x040u
+#define CIUKI_DIR_NOTIFY_SECURITY 0x100u
+#define CIUKI_DIR_NOTIFY_ALL 0x17fu
+#define CIUKI_DIR_WATCH_WIDE 1u
+struct ciuki_dir_watch {
+    uint32_t version;
+    uint32_t size;
+    uint32_t filter; /* CIUKI_DIR_NOTIFY_* */
+    uint32_t subtree; /* 0 or 1 */
+    uint32_t flags; /* out: CIUKI_DIR_WATCH_* */
     uint32_t reserved;
 };
 
@@ -5850,7 +5919,11 @@ struct ciuki_w32_render3d_args {
  * IMAGE with W32_LDR_CACHED maps the image whose headers HEADERS returned
  * (source/bytes: that snapshot), with the same placement flags; a cached
  * image mapped at another base is relocated already and its mapped
- * OptionalHeader.ImageBase is the base it was relocated for. */
+ * OptionalHeader.ImageBase is the base it was relocated for.
+ * fx-dllcache2: for the process's own image path while the spawn's source
+ * is still retained, HEADERS binds that source once: a cached EXE (the
+ * bytes whose SHA-256 selected the shims) is returned as above, a retained
+ * snapshot answers W32_STATUS_NOT_IMPLEMENTED (OPEN binds it as before). */
 #define W32_LOADER 0x107u
 #define W32_WORD 0x108u
 #define W32_LDR_OPEN 1u

@@ -43,7 +43,7 @@ static int dos_redirect(struct process *p, const struct ciuki_file *file,
         if (!err) err = proc_strings_add(next, original, (uint32_t)strlen(original) + 1, true);
     }
     struct ciuki_file replacement = {0};
-    if (!err) err = w32_loader_open(p, agent, &replacement);
+    if (!err) err = w32_loader_exec_open(p, agent, &replacement); /* fx-dllcache2: image cache */
     if (err == -ENOENT) klog("[win32] load check=dos-agent-missing error=2 image=%s", agent);
     /* The agent is a PE: the recursion ends there. */
     if (!err && w32_dos_kind(&replacement, agent) != W32_DOS_NONE) err = -ENOEXEC;

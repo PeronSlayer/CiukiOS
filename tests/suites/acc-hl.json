@@ -71,12 +71,38 @@
      "name": "hl-autoplay",
      "check": "launch",
      "timeout": 120,
-     "settle": 3,
      "required": false,
-     "wait": [
-      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
-      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=D default=\\d+$"
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+     "note": "the probe of the inserted disc; fx-idlework2: the prompt is then awaited by its focus record (it is logged before the prompt line)"
+    },
+    {
+     "name": "hl-autoplay-front",
+     "check": "launch",
+     "required": false,
+     "requires": [
+      "hl-autoplay"
      ],
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "fx-idlework2 (as acc-installers, fx-idlework): the logon Welcome window holds the focus when the disc arrives, so the prompt opens behind it (fx-welcomefocus) and its key would reach Welcome; Alt+Tab brings it forward (the switcher's next entry); a prompt that took the focus itself is left in front"
+    },
+    {
+     "name": "hl-autoplay-close",
+     "check": "launch",
+     "requires": [
+      "hl-autoplay"
+     ],
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "screendump": "hl-autoplay"
@@ -98,7 +124,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -150,7 +177,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "MessageBox 'Avete sentito il file audio?' (Yes/No): Enter = Yes"
     },
@@ -171,7 +199,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "Benvenuti: Enter = Avanti"
     },
@@ -192,7 +221,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "licence page: Enter = Si"
     },
@@ -213,7 +243,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "destination page (default C:\\SIERRA\\Half-Life): Enter = Avanti"
     },
@@ -267,7 +298,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
     },
@@ -289,7 +321,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
     },
@@ -311,7 +344,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
     },
@@ -331,7 +365,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 5,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "Enter = Fine / Finish (restart-later already chosen with N)"
     },
@@ -474,12 +509,38 @@
      "name": "hl-autoplay",
      "check": "launch",
      "timeout": 120,
-     "settle": 3,
      "required": false,
-     "wait": [
-      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
-      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=D default=\\d+$"
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+     "note": "the probe of the inserted disc; fx-idlework2: the prompt is then awaited by its focus record (it is logged before the prompt line)"
+    },
+    {
+     "name": "hl-autoplay-front",
+     "check": "launch",
+     "required": false,
+     "requires": [
+      "hl-autoplay"
      ],
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "fx-idlework2 (as acc-installers, fx-idlework): the logon Welcome window holds the focus when the disc arrives, so the prompt opens behind it (fx-welcomefocus) and its key would reach Welcome; Alt+Tab brings it forward (the switcher's next entry); a prompt that took the focus itself is left in front"
+    },
+    {
+     "name": "hl-autoplay-close",
+     "check": "launch",
+     "requires": [
+      "hl-autoplay"
+     ],
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "screendump": "hl-autoplay"
@@ -501,7 +562,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -553,7 +615,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "MessageBox 'Avete sentito il file audio?' (Yes/No): Enter = Yes"
     },
@@ -574,7 +637,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "Benvenuti: Enter = Avanti"
     },
@@ -595,7 +659,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "licence page: Enter = Si"
     },
@@ -616,7 +681,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "destination page (default C:\\SIERRA\\Half-Life): Enter = Avanti"
     },
@@ -670,7 +736,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
     },
@@ -692,7 +759,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
     },
@@ -714,7 +782,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 3,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
     },
@@ -734,7 +803,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 5,
-      "timeout": 60
+      "timeout": 60,
+      "small_px": 16384
      },
      "note": "Enter = Fine / Finish (restart-later already chosen with N)"
     },
@@ -1197,12 +1267,38 @@
      "name": "hl-autoplay",
      "check": "launch",
      "timeout": 120,
-     "settle": 3,
      "required": false,
-     "wait": [
-      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
-      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=D default=\\d+$"
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+     "note": "the probe of the inserted disc; fx-idlework2: the prompt is then awaited by its focus record (it is logged before the prompt line)"
+    },
+    {
+     "name": "hl-autoplay-front",
+     "check": "launch",
+     "required": false,
+     "requires": [
+      "hl-autoplay"
      ],
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "fx-idlework2 (as acc-installers, fx-idlework): the logon Welcome window holds the focus when the disc arrives, so the prompt opens behind it (fx-welcomefocus) and its key would reach Welcome; Alt+Tab brings it forward (the switcher's next entry); a prompt that took the focus itself is left in front"
+    },
+    {
+     "name": "hl-autoplay-close",
+     "check": "launch",
+     "requires": [
+      "hl-autoplay"
+     ],
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "screendump": "hl-autoplay"

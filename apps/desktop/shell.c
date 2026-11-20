@@ -2829,6 +2829,54 @@ static void power_choice(struct desktop *d, int action, int force)
     if (action == PP_ACTION_STANDBY) { if (!d->sh.want_standby) d->sh.want_standby = 2; return; }
     d->sh.want_power = 2; d->sh.want_power_force = force;
 }
+/* ---- fx-idlework2: the session's change readiness (/dev/session).
+ * A changed serial makes the matching status read due at once (Windows 98:
+ * the tray's power meter on WM_POWERBROADCAST PBT_APMPOWERSTATUSCHANGE, the
+ * brightness OSD on the hot key's notification, USER's saver policy on the
+ * SPI/SC_* request); an unchanged one changes nothing. Returns the changed
+ * sources (DESK_SESSION_*). The first record only primes. */
+unsigned desk_session_apply(struct desktop *d, const struct ciuki_session_events *e)
+{
+    if (!e || e->version!=CIUKI_SESSION_VERSION || e->size!=sizeof(*e)) return 0;
+    const uint32_t now[3]={e->screen,e->power,e->backlight};
+    unsigned changed=0;
+    for (unsigned i=0;i<3;i++) if (d->session_events<0 || now[i]!=d->session_seen[i]) changed|=1u<<i;
+    memcpy(d->session_seen,now,sizeof(now));
+    d->session_events=1;
+    if (changed&DESK_SESSION_SCREEN) d->saver_poll=0;
+    if (changed&DESK_SESSION_POWER) d->sh.power_poll_ns=0;
+    if (changed&DESK_SESSION_BACKLIGHT) d->sh.backlight_poll_ns=0;
+    return changed;
+}
+/* How long a status read stays valid. Without /dev/session: the former
+ * cadence (power 1 s; backlight 200 ms while a brightness method can show
+ * its OSD, else 1 s). With it: a 60 s revalidation that rides on whatever
+ * turn comes (the minute clock) and is never a wake by itself, and 1 s
+ * while the reader shows the changing figures (the power flyout or its
+ * tooltip: remaining time, charge; the brightness OSD). */
+uint64_t desk_status_interval(const struct desktop *d, unsigned which, int display_refused)
+{
+    const struct desk_shell *sh=&d->sh;
+    int usable=pp_backlight_usable(&sh->backlight) && !d->v3_lease_state && !display_refused;
+    if (d->session_events<=0) return which==DESK_STATUS_BACKLIGHT && usable ? 200000000ull : 1000000000ull;
+    if (which==DESK_STATUS_POWER) return sh->power_open || sh->tooltip==6 ? 1000000000ull : DESK_STATUS_REVALIDATE_NS;
+    return usable && (sh->osd_until_ns || sh->brightness_drag) ? 200000000ull : DESK_STATUS_REVALIDATE_NS;
+}
+/* The wake the idle session's status reads need (UINT64_MAX: none): the
+ * saver's (desk_saver_deadline), the backlight's fallback cadence and the
+ * open readers' 1 s refresh. A revalidation interval is never a wake. */
+uint64_t desk_idle_wake(const struct desktop *d, uint64_t now, int display_refused)
+{
+    uint64_t next=desk_saver_deadline(d,now);
+    if (!d->shell || d->power.state) return next;
+    const struct desk_shell *sh=&d->sh;
+    uint64_t power=desk_status_interval(d,DESK_STATUS_POWER,display_refused);
+    if (!sh->gate && d->session_events>0 && power<DESK_STATUS_REVALIDATE_NS && sh->power_poll_ns<next) next=sh->power_poll_ns;
+    uint64_t backlight=desk_status_interval(d,DESK_STATUS_BACKLIGHT,display_refused);
+    int usable=pp_backlight_usable(&sh->backlight) && !d->v3_lease_state && !display_refused;
+    if (usable && backlight<DESK_STATUS_REVALIDATE_NS && sh->backlight_poll_ns<next) next=sh->backlight_poll_ns;
+    return next;
+}
 int desk_shell_power_update(struct desktop *d, const struct ciuki_power_status *p)
 {
     if (!p || p->version != CIUKI_POWER_VERSION || p->size != sizeof(*p) ||
@@ -7072,8 +7120,13 @@ void desk_shell_tick(struct desktop *d)
     if (desk_recovery_tick && !d->sh.gate) desk_recovery_tick(d);
     if (!d->sh.network_poll_ns || (d->now_ns >= d->sh.network_poll_ns &&
         d->now_ns - d->sh.network_poll_ns >= 2000000000ull)) {
+        /* fx-idlework2: once /dev/net reports its changes (net_events>0,
+         * desktop.c readiness_result reads them at once) the tray reads the
+         * state only then, as Windows 98's tray follows the NDIS media
+         * connect/disconnect indication; the first read and an older kernel
+         * keep this 2 s read on the loop's turns. */
         d->sh.network_poll_ns = d->now_ns ? d->now_ns : 1;
-        d->sh.want_reload |= 16|32;
+        d->sh.want_reload |= (d->net_events>0 ? 0u : 16u)|32u;
     }
     program_balloon_tick(d);
     nv_step(d);   /* fx-notify: animations, timeouts, queue, events */

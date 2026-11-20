@@ -15,6 +15,20 @@ struct w32_wait {
 };
 static struct w32_wait *waiters, **wait_tail = &waiters;
 static uint32_t w32_change_generation;
+/* fx-syswait: Win32 object waits block on their own queue and are woken
+ * only when their own outcome changed, as a Windows dispatcher wait block
+ * is satisfied by the objects it names (Windows 98 VWIN32 blocks on the
+ * object's blocking ID; NT KeWaitForMultipleObjects). The publication pass
+ * (w32_wait_pump) already evaluates every enrolled wait on each change, so
+ * a waiter whose result is still PENDING has nothing to do on that change.
+ * Before, every change anywhere (a message, an event, a file write) made
+ * every blocked Win32 thread of every process runnable: T23 run d040c98b
+ * showed 1 s WaitForSingleObject timeouts with 300-700 ms of non-blocked
+ * time each and up to 4,700 context switches a second. timer_generation
+ * still wakes every waiter when a waitable timer is armed, so a waiter
+ * recomputes its deadline. */
+static struct kwait object_waits;
+static uint32_t w32_timer_generation;
 static bool object_ready(struct w32_object *o, uint32_t tid)
 {
     if (o->type == W32_OBJ_MUTEX)
@@ -88,7 +102,25 @@ void w32_changed_wake(void)
 {
     w32_change_generation++;
     w32_wait_pump();
+    kwait_wake_ready(&object_waits);
     kwait_wake_all(&w32_changed);
+}
+void w32_timer_changed(void)
+{
+    w32_timer_generation++;
+}
+/* fx-syswait: the timers whose due time ends this wait: the ones it waits
+ * on and the ones whose completion routine targets its thread (an APC for
+ * an alertable wait). Another thread's timer is polled by that thread's own
+ * wait; it no longer wakes every Win32 waiter at its due time. */
+static bool wait_timer(const struct w32_wait *w, const struct w32_object *o)
+{
+    if (o->u.timer.routine && o->u.timer.tid == w->thread->tid)
+        return true;
+    for (unsigned i = 0; i < w->count; i++)
+        if (w->objects[i] == o)
+            return true;
+    return false;
 }
 static uint32_t resolve(struct w32_wait *w, const uint32_t *handles)
 {
@@ -128,7 +160,7 @@ uint32_t w32_wait_try(struct proc_thread *t, const uint32_t *handles, unsigned c
 static bool wait_ready(void *arg)
 {
     struct w32_wait *w = arg;
-    return w->result != W32_WAIT_PENDING || w->generation != w32_change_generation ||
+    return w->result != W32_WAIT_PENDING || w->generation != w32_timer_generation ||
         w->thread->process->state != PROC_LIVE || w->thread->stopped;
 }
 uint32_t w32_wait_call(struct proc_thread *t, struct ciuki_w32_wait_args *a)
@@ -188,7 +220,7 @@ uint32_t w32_wait_call(struct proc_thread *t, struct ciuki_w32_wait_args *a)
     }
     kpreempt_release();
     while (!a->error && w.result == W32_WAIT_PENDING) {
-        w.generation = w32_change_generation;
+        w.generation = w32_timer_generation;
         uint64_t now = w32_now();
         if (a->timeout != W32_INFINITE && (int64_t)(now - deadline) >= 0) {
             w.result = W32_WAIT_TIMEOUT;
@@ -208,9 +240,9 @@ uint32_t w32_wait_call(struct proc_thread *t, struct ciuki_w32_wait_args *a)
         }
         uint64_t wake = deadline;
         for (struct w32_object *o = w32_objects; o; o = o->next)
-            if (o->type == W32_OBJ_TIMER && o->u.timer.armed && o->u.timer.due < wake)
+            if (o->type == W32_OBJ_TIMER && o->u.timer.armed && o->u.timer.due < wake && wait_timer(&w, o))
                 wake = o->u.timer.due;
-        kwait_wait_until(&w32_changed, wait_ready, &w, wake);
+        kwait_wait_until(&object_waits, wait_ready, &w, wake);
         if (t->process->state != PROC_LIVE || t->stopped) {
             w.result = W32_WAIT_FAILED;
             a->error = 995;

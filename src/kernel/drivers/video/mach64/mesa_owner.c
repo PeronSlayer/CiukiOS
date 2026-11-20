@@ -150,4 +150,4 @@ static int present(void *ctx,const struct fb_device *fb) {
     unsection(c->owner);
     return e;
 }
-const struct drm_driver mach64_mesa_drm_driver={MACH64_MESA_DRIVER_ID,open_device,close_device,control,transfer,present,NULL,NULL};
+const struct drm_driver mach64_mesa_drm_driver={MACH64_MESA_DRIVER_ID,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */};
