@@ -121,6 +121,7 @@ static void visible_area(struct u32_window *w, struct u32_region *visible) {
  * process holds an active full-screen lease (the GDI presenter's gate). */
 static BOOL gdi_leased;
 static void primary_check(void); /* fx-hlplay round 2 */
+static void placement_check(void); /* fx-gamemenus */
 void u32_display_cache(void) {
   gdi_leased = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++)
@@ -145,6 +146,7 @@ void u32_display_cache(void) {
     }
     __atomic_add_fetch(&c->seq, 1, __ATOMIC_SEQ_CST);
   }
+  placement_check();
   primary_check();
 }
 /* 1 copied, 0 no such window, -1 a writer kept the slot busy. */
@@ -551,21 +553,15 @@ static void primary_update(void) {
       return;
     }
 }
-/* ROOT's damage R (root-surface coordinates) as screen pixels of the lease. */
-void u32_display_gdi_damage(struct u32_window *root, RECT r) {
-  if (!gdi_leased || !root || root->parent)
-    return;
-  POINT o = u32_surface_origin(root);
-  OffsetRect(&r, o.x, o.y);
+/* Screen damage R of the lease. Merge only while the union stays inside
+ * INSIDE (a union across windows could cover pixels no GDI window owns: the
+ * program's own frame) and, fx-hlfix, only while it does not mostly cover
+ * pixels nobody drew: an animation in one corner and a button in the other
+ * stay two small rectangles instead of one full-screen frame per paint. */
+static void gdi_dirty(RECT r, RECT inside) {
   if (IsRectEmpty(&r))
     return;
   gdi.damaged = 1;
-  /* Merge only while the union stays inside ROOT (a union across windows
-   * could cover pixels no GDI window owns: the program's own frame) and,
-   * fx-hlfix, only while it does not mostly cover pixels nobody drew: an
-   * animation in one corner and a button in the other stay two small
-   * rectangles instead of one full-screen frame per paint. */
-  RECT inside = {o.x, o.y, o.x + (LONG)root->surface.width, o.y + (LONG)root->surface.height};
   UINT best = GDI_RECTS;
   uint64_t growth = 0;
   for (UINT i = 0; i < gdi.n; i++) {
@@ -589,6 +585,124 @@ void u32_display_gdi_damage(struct u32_window *root, RECT r) {
     UnionRect(&gdi.dirty[best], &gdi.dirty[best], &r);
   else
     gdi.full = 1; /* too many separate updates: recompose the whole screen */
+}
+/* ROOT's damage R (root-surface coordinates) as screen pixels of the lease. */
+void u32_display_gdi_damage(struct u32_window *root, RECT r) {
+  if (!gdi_leased || !root || root->parent)
+    return;
+  POINT o = u32_surface_origin(root);
+  OffsetRect(&r, o.x, o.y);
+  RECT inside = {o.x, o.y, o.x + (LONG)root->surface.width, o.y + (LONG)root->surface.height};
+  gdi_dirty(r, inside);
+}
+static BOOL app_frames(void) {
+  return gdi.token && __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == gdi.token &&
+         __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == gdi.generation;
+}
+/* fx-gamemenus: a top-level window of this process appeared, disappeared,
+ * moved, changed size or changed its place in the stacking order while the
+ * process holds the lease. Windows 98 has one screen surface: what a hidden,
+ * moved or destroyed window covered is exposed and the windows below repaint
+ * it; a window shown or raised paints its own area. Here every top-level
+ * window keeps its pixels in its own surface and the presenter composes them,
+ * so the screen needs only the composition of the area that changed: the old
+ * and the new rectangle, as Wine 10.0 server/window.c expose_window repaints
+ * the union of the old and new visible regions of a composited window.
+ * Without it the leased screen kept the pixels of closed dialogs (the
+ * Half-Life launcher's video modes list under its video page, upd12h) and
+ * showed a moved dialog only where it painted again afterwards.
+ * Over a program that presents its own frames (DirectDraw, OpenGL) only the
+ * parts other GDI windows still cover are recomposed: the rest belongs to
+ * the program's frame, whose next present replaces it, as on a Windows 98
+ * primary surface the program owns. */
+static void gdi_expose(RECT r) {
+  RECT screen = {0, 0, (LONG)gdi.width, (LONG)gdi.height};
+  if (!gdi_leased || !gdi.width || !gdi.height || !IntersectRect(&r, &r, &screen))
+    return;
+  if (!app_frames()) {
+    gdi_dirty(r, screen);
+    return;
+  }
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    if (!w->handle || w->parent || w->destroying || !w->surface.pixels ||
+        !IsWindowVisible(w->handle) || IsIconic(w->handle))
+      continue;
+    POINT o = u32_surface_origin(w);
+    RECT inside = {o.x, o.y, o.x + (LONG)w->surface.width, o.y + (LONG)w->surface.height}, cut;
+    if (IntersectRect(&cut, &r, &inside))
+      gdi_dirty(cut, inside);
+  }
+}
+/* Where each top-level window was on the screen the last time USER looked:
+ * its surface rectangle, whether it was composed, and its rank among the
+ * composed windows (z values are renumbered on every restack, ranks are
+ * not). */
+static struct {
+  HWND handle;
+  RECT rect;
+  UINT rank;
+  BOOL shown;
+} placed[U32_WINDOWS];
+static BOOL placed_valid;
+static void placement_check(void) {
+  /* Only while this process holds the lease; its grant composes the whole
+   * screen, so the first look under a lease only records. */
+  if (!gdi_leased) {
+    placed_valid = 0;
+    return;
+  }
+  BOOL expose = placed_valid;
+  placed_valid = 1;
+  /* Scratch tables, under the USER lock like cached[] (4 KiB frame limit). */
+  static BOOL shown[U32_WINDOWS];
+  static RECT rect[U32_WINDOWS];
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    shown[i] = w->handle && !w->parent && !w->destroying && w->surface.pixels &&
+               IsWindowVisible(w->handle) && !IsIconic(w->handle);
+    rect[i] = (RECT){0, 0, 0, 0};
+    if (shown[i]) {
+      POINT o = u32_surface_origin(w);
+      rect[i] = (RECT){o.x, o.y, o.x + (LONG)w->surface.width, o.y + (LONG)w->surface.height};
+    }
+  }
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    HWND handle = w->handle && !w->parent ? w->handle : 0;
+    UINT rank = 0;
+    if (shown[i])
+      for (UINT j = 0; j < U32_WINDOWS; j++)
+        if (j != i && shown[j] && u32_windows[j].z < w->z)
+          rank++;
+    if (placed[i].handle == handle && placed[i].shown == shown[i] &&
+        (!shown[i] || (EqualRect(&placed[i].rect, &rect[i]) && placed[i].rank == rank)))
+      continue;
+    if (expose && placed[i].shown)
+      gdi_expose(placed[i].rect);
+    if (expose && shown[i])
+      gdi_expose(rect[i]);
+    /* T23 evidence, at most 48 per process: which window changed and how
+     * (0 hidden or destroyed, 1 shown, 2 moved or resized, 3 restacked). */
+    static UINT exposures;
+    if (expose && exposures < 48 && (placed[i].shown || shown[i])) {
+      extern int wsprintfA(char *, const char *, ...);
+      char line[160];
+      RECT o = placed[i].rect, n = rect[i];
+      wsprintfA(line, "[user32] lease-expose hwnd=%u change=%u old=%d,%d-%d,%d new=%d,%d-%d,%d",
+                U32_PTR(handle ? handle : placed[i].handle),
+                !shown[i] ? 0u : !placed[i].shown || placed[i].handle != handle ? 1u
+                : !EqualRect(&placed[i].rect, &rect[i]) ? 2u : 3u,
+                (int)o.left, (int)o.top, (int)o.right, (int)o.bottom, (int)n.left, (int)n.top, (int)n.right,
+                (int)n.bottom);
+      u32_debug_line(line);
+      exposures++;
+    }
+    placed[i].handle = handle;
+    placed[i].rect = rect[i];
+    placed[i].rank = rank;
+    placed[i].shown = shown[i];
+  }
 }
 /* Compose AREA (screen pixels inside the lease) from this process's visible
  * top-level windows, bottom to top; with BLACK, uncovered pixels are black.
@@ -814,11 +928,14 @@ void u32_display_gdi_present(void) {
     gdi.dirty[0] = gdi.dirty[--gdi.n];
     if (!IntersectRect(&r, &d, &screen))
       continue;
+    /* fx-gamemenus: without program frames every pixel of the screen is
+     * GDI's, and one no window covers is black, as in the complete
+     * composition (an exposed area nothing covers any more). */
     if (!primary_root)
-      gdi_compose(r, 0);
+      gdi_compose(r, !app);
     else if (!primary_swap(&r)) {
       primary_leave();
-      gdi_compose(r, 0);
+      gdi_compose(r, !app);
     }
     DWORD e = gdi_submit(&r);
     if (gdi.token != l.token || gdi.generation != l.generation)

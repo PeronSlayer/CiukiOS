@@ -40,6 +40,20 @@ BOOL W32API IntersectRect(RECT *r,const RECT *a,const RECT *b)
         a->right<b->right ? a->right : b->right,a->bottom<b->bottom ? a->bottom : b->bottom};
     return !IsRectEmpty(r);
 }
+/* fx-gamemenus: u32_display_cache's placement pass (lease exposure) and the
+ * presenter's damage merge, as user32 windows.c implements them. */
+BOOL W32API EqualRect(const RECT *a,const RECT *b)
+{
+    return a->left==b->left && a->top==b->top && a->right==b->right && a->bottom==b->bottom;
+}
+BOOL W32API UnionRect(RECT *r,const RECT *a,const RECT *b)
+{
+    if (IsRectEmpty(a)) { *r=*b; return !IsRectEmpty(b); }
+    if (IsRectEmpty(b)) { *r=*a; return 1; }
+    *r=(RECT){a->left<b->left ? a->left : b->left,a->top<b->top ? a->top : b->top,
+        a->right>b->right ? a->right : b->right,a->bottom>b->bottom ? a->bottom : b->bottom};
+    return 1;
+}
 HWND W32API GetForegroundWindow(void) { return foreground; }
 BOOL W32API SetForegroundWindow(HWND h) { if (!IsWindow(h)) return 0; foreground=h; return 1; }
 HWND W32API CreateWindowExA(DWORD ex,const char *cls,const char *title,DWORD style,
