@@ -28,6 +28,7 @@ _Static_assert(DU_LIST_SCROLL_COLUMNS==2u,"deskui horizontal column scrolling op
 _Static_assert((DU_LIST_SINGLE_CLICK&DU_LIST_SCROLL_COLUMNS)==0u,"deskui list options are distinct");
 _Static_assert(sizeof(((struct du_widget *)0)->list_options)==1,"deskui list options width");
 _Static_assert(__builtin_offsetof(struct du_widget,list_options)==__builtin_offsetof(struct du_widget,no_tabstop)+1,"deskui list options follow no_tabstop");
+_Static_assert(DU_LIST_SINGLE_CLICK==1u && DU_LIST_SCROLL_COLUMNS==2u && DU_LIST_LABEL_CACHE==4u && (DU_LIST_LABEL_CACHE&0xffu)==DU_LIST_LABEL_CACHE,"filesperf4 label cache option is the third bit of the one-byte list options");
 #if defined(__i386__)
 _Static_assert(__builtin_offsetof(struct du_widget,list_options)==1531,"deskui i686 list options occupy padding");
 #endif

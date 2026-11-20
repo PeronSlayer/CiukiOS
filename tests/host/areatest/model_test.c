@@ -55,6 +55,11 @@ static void test_parse(void)
         "format 1\narea 1 shell \"S\"\ncheck X! kind=menu area=1\n",
         "format 1\narea 1 shell \"S\"\ncheck x kind=input area=1 arg=347+18\n",        /* input needs program= */
         "format 1\narea 1 shell \"S\"\ncheck x kind=input area=1 program=files\n",     /* and arg= */
+        "format 1\narea 1 shell \"S\"\ncheck x kind=files area=1 program=files\n",           /* files needs arg= */
+        "format 1\narea 1 shell \"S\"\ncheck x kind=files area=1 program=files arg=/WINDOWS/\n",   /* and a child */
+        "format 1\narea 1 shell \"S\"\ncheck x kind=files area=1 program=files arg=/SYSTEM\n",     /* and a parent */
+        "format 1\narea 1 shell \"S\"\ncheck x kind=files area=1 program=files arg=/WINDOWS/SYS-TEM\n", /* letters and digits */
+        "format 1\narea 1 shell \"S\"\ncheck x kind=files area=1 program=control arg=/WINDOWS/SYSTEM\n", /* Files only */
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
         static struct at_manifest scratch;
@@ -163,6 +168,18 @@ static void test_slice(void)
     CHECK(at_match("a*c", "xxabbbcxx", 9, 0) && !at_match("a*d", "abc", 3, 0));
     CHECK(at_match("pid=%PID% ", "x pid=37 y", 10, 37) && !at_match("pid=%PID% ", "x pid=371 y", 11, 37));
     CHECK(!at_match("pid=%PID%", "pid=37", 6, 0));
+    /* filesperf4: number bounds ({<=N} {>=N} {<N} {>N}) on a decimal run. */
+    CHECK(at_match("us={<=100000}", "x us=99999 y", 12, 0) && at_match("us={<=100000}", "us=100000", 9, 0) && !at_match("us={<=100000}", "us=100001", 9, 0));
+    CHECK(at_match("us={>100000}", "us=100001", 9, 0) && !at_match("us={>100000}", "us=100000", 9, 0) && !at_match("us={>100000}", "us=7", 4, 0));
+    CHECK(at_match("rows={>=1}", "rows=1 z", 8, 0) && !at_match("rows={>=1}", "rows=0", 6, 0) && at_match("n={<5}", "n=4", 3, 0) && !at_match("n={<5}", "n=5", 3, 0));
+    CHECK(!at_match("us={<=9}", "us=", 3, 0) && !at_match("us={<=9}", "us=x", 4, 0));                       /* a number is required */
+    CHECK(!at_match("us={>1}", "us=99999999999999999999", 23, 0));                                        /* too long to compare */
+    CHECK(at_match("a={>5} b={<=3}", "a=10 b=3", 8, 0) && !at_match("a={>5} b={<=3}", "a=10 b=4", 8, 0));
+    CHECK(at_match("{x}", "q{x}", 4, 0) && at_match("{<=}", "{<=}", 4, 0));                               /* not a bound: literal braces */
+    CHECK(at_match("[files] folder pid=%PID% rows=* cached=1 loading_shown=* click_to_rows_us={>16700}",
+                   "[user 9] [files] folder pid=9 rows=1103 cached=1 loading_shown=0 click_to_rows_us=20000", 87, 9)
+          && !at_match("[files] folder pid=%PID% rows=* cached=1 loading_shown=* click_to_rows_us={>16700}",
+                       "[user 9] [files] folder pid=9 rows=1103 cached=1 loading_shown=0 click_to_rows_us=3100", 86, 9));
     int d = at_manifest_check_index(&m, "gfx.ddraw");
     m.checks[d].status = AT_PASS;
     struct at_slice s;

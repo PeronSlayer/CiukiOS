@@ -2,10 +2,11 @@
 # Read by /Programs/areatest and ciuki-areatest (apps/areatest/model.c) and checked against
 # docs/design/os-feature-inventory.md by scripts/test/area_selftest.py (every inventory row exactly once).
 # Area lanes add their runtime checks here (fx-areas.md); a row without a check stays UNCHECKED.
-# check <id> kind=<program|menu|frames|scroll|gl|win32|dos|installer|standby|keys|kernel|input> area=<0-8>
+# check <id> kind=<program|menu|frames|scroll|gl|win32|dos|installer|standby|keys|kernel|input|files> area=<0-8>
 #       bound=<ms> [program=<name|/path>] [arg="..."] [kernel=<SELFTEST.LOG id>]
-#       (input: arg="<code>+<code> ..." key chords, program= the window it must open)
-#       [expect="<log substring, * wildcard, %PID%>"]... [reject="..."]... rows=<ID,...>
+#       (input: arg="<code>+<code> ..." key chords, program= the window it must open;
+#        files: program=files arg=/<parent>/<child>, the folder changes of FM-39)
+#       [expect="<log substring, * wildcard, %PID%, {<=N} {>=N} {<N} {>N} number bound>"]... [reject="..."]... rows=<ID,...>
 # row <ID> area=<0-8> [gap=<why no runtime check exists>]
 format 1
 area 0 core "Boot, sessions and core system (outside the eight fx-areas lanes)"
@@ -28,6 +29,7 @@ check shell.help kind=program area=1 bound=20000 program=help rows=HP-1,HP-2,SM-
 check shell.find kind=program area=1 bound=20000 program=files arg=find:/Documents rows=FM-30,SM-6
 check shell.run_terminal kind=program area=1 bound=15000 program=terminal rows=SM-8
 check shell.win_e kind=input area=1 bound=15000 program=files arg=347+18 rows=KB-12
+check shell.files_folder_change kind=files area=1 bound=60000 program=files arg=/WINDOWS/SYSTEM expect="[files] folder pid=%PID% rows=* cached=0 loading_shown=* click_to_rows_us=*" expect="[files] folder pid=%PID% rows=* cached=1 loading_shown=0 click_to_rows_us=*" reject="[files] folder pid=%PID% rows=* cached=0 loading_shown=* click_to_rows_us={>100000}" reject="[files] folder pid=%PID% rows=* cached=1 loading_shown=* click_to_rows_us={>16700}" rows=FM-39
 check cp.home kind=program area=2 bound=20000 program=control rows=CP-5
 check cp.display kind=program area=2 bound=20000 program=control arg=--panel=display rows=CP-5,DS-1,DS-2,DS-3,DS-4,DS-5,DS-7,DS-8,DS-9
 check cp.mouse kind=program area=2 bound=20000 program=control arg=--panel=mouse rows=CP-11,IN-6,WM-20,WM-21
@@ -292,7 +294,7 @@ row FM-35 area=1 gap=no_runtime_check_yet
 row FM-36 area=1 gap=no_runtime_check_yet
 row FM-37 area=1 gap=no_runtime_check_yet
 row FM-38 area=1 gap=no_runtime_check_yet
-row FM-39 area=1 gap=no_runtime_check_yet
+row FM-39 area=1
 row DD-1 area=1 gap=no_runtime_check_yet
 row DD-2 area=1 gap=no_runtime_check_yet
 row DD-3 area=1 gap=no_runtime_check_yet

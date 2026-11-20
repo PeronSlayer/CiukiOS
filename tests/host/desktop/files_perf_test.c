@@ -457,6 +457,37 @@ int main(int argc, char **argv)
         list->scroll = 0; files_update(&app); assert(!strcmp(drawn, app.texts[last].type));
         printf("PASS filesperf3 virtual list: %u rows, %u formatted at once, a drawn row and the auto-fit format the rest\n", app.model.count, FILES_EAGER_ROWS);
     }
+    /* filesperf4: the List view keeps each label's width (DU_LIST_LABEL_CACHE) and files_update drops them whenever a row
+     * is formatted again. The layout of the cached list always equals an uncached twin of the same widget: after a
+     * selection click, and after the labels of the widest names change under the very same pointers (the stale
+     * case of the toolkit contract). */
+    {
+        struct du_widget *list = W(&app, W_LIST); list->view = DU_LIST; list->scroll = 0; list->hscroll = 0;
+        assert(list->list_options & DU_LIST_LABEL_CACHE);
+        files_update(&app); du_render(&ui);
+        unsigned n = app.model.count; assert(n > 200);
+        struct du_widget twin = *list; twin.list_options &= (uint8_t)~DU_LIST_LABEL_CACHE;
+        #define SAME_LAYOUT(what) do { twin = *list; twin.list_options &= (uint8_t)~DU_LIST_LABEL_CACHE; \
+            for (unsigned at = 0; at < n; at += 37) { struct du_rect x = du_list_row(list, at), y = du_list_row(&twin, at); \
+                if (memcmp(&x, &y, sizeof(x))) { fprintf(stderr, "list layout differs (%s) at %u: %d,%d vs %d,%d\n", what, at, x.x, x.y, y.x, y.y); abort(); } } \
+            assert(du_list_page(list) == du_list_page(&twin)); } while (0)
+        SAME_LAYOUT("first");
+        struct du_rect before = du_list_row(list, 60);
+        fm_select(&app.model, 5, 0); files_update(&app); SAME_LAYOUT("selection");
+        struct du_rect again = du_list_row(list, 60); assert(!memcmp(&before, &again, sizeof(before)));
+        size_t longest = 0; for (unsigned i = 0; i < n; i++) if (strlen(app.model.entries[i].name) > longest) longest = strlen(app.model.entries[i].name);
+        unsigned shrunk = 0;
+        for (unsigned i = 0; i < n; i++) if (strlen(app.model.entries[i].name) + 2 >= longest && longest > 6) {
+            char *text = (char *)(uintptr_t)app.model.entries[i].name; text[3] = 0; shrunk++;   /* same pointer, shorter text */
+        }
+        assert(shrunk);
+        files_update(&app);
+        SAME_LAYOUT("labels changed under the same pointers");
+        struct du_rect after = du_list_row(list, 60);
+        assert(memcmp(&before, &after, sizeof(before)));   /* the widest names shrank: the columns moved */
+        #undef SAME_LAYOUT
+        printf("PASS filesperf4 label cache in Files: List layout equals the uncached twin after a selection and after %u labels (longest %zu characters) changed under their pointers\n", shrunk, longest);
+    }
     printf("SUMMARY system_entries=%u model_count=%u factor=%.1f sizeof_scan=%zu sizeof_app=%zu sizeof_entry=%zu\n", system_count, app.model.count, factor,
            sizeof(struct files_scan), sizeof(struct files_app), sizeof(struct fm_entry));
     /* Two lists of limits, both T23-model milliseconds of the first frame that shows the result:

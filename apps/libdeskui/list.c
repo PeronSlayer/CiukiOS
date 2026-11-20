@@ -72,13 +72,74 @@ static int list_gutter(const struct du_widget *w)
     return LIST_TEXT_GUTTER;
 }
 
-static int name_width(const struct du_widget *w)
+/* filesperf4: List and Small Icons need the widest label for every layout (render, hit test, scroll, page size).
+ * A list whose owner opted in with DU_LIST_LABEL_CACHE keeps each label's width: an item's entry is valid while
+ * its text pointer, the item array, the item count and the font's metrics key are unchanged; the owner calls
+ * du_list_labels_changed when a label's text can change under the same pointer (a rename, a new language), as
+ * Windows 98's list view keeps the widths it measured until LVM_SETITEMTEXT/LVM_UPDATE says otherwise.
+ * Results are identical to measuring every label (label_cache_test.c). Per thread, two lists. */
+#define LABEL_CACHE_SLOTS 2
+#define LABEL_UNKNOWN 0xffffu
+struct label_cache {
+    const struct du_widget *widget; const struct du_item *items; unsigned count, capacity;
+    int font; uint64_t key, tick;
+    const char **text; uint16_t *width;
+};
+static __thread struct label_cache label_caches[LABEL_CACHE_SLOTS];
+static __thread uint64_t label_tick;
+static void label_cache_drop(struct label_cache *c)
+{ free(c->text); free(c->width); memset(c, 0, sizeof(*c)); }
+void du_list_labels_changed(const struct du_widget *w)
+{
+    for (unsigned i = 0; i < LABEL_CACHE_SLOTS; i++) if (label_caches[i].widget == w) label_cache_drop(&label_caches[i]);
+}
+static struct label_cache *label_cache_of(const struct du_widget *w)
+{
+    struct label_cache *free_slot = NULL, *oldest = &label_caches[0];
+    for (unsigned i = 0; i < LABEL_CACHE_SLOTS; i++) {
+        struct label_cache *c = &label_caches[i];
+        if (c->widget == w) return c;
+        if (!c->widget) free_slot = c;
+        if (c->tick < oldest->tick) oldest = c;
+    }
+    struct label_cache *c = free_slot ? free_slot : oldest;
+    label_cache_drop(c); c->widget = w;
+    return c;
+}
+static int label_width(const char *text) { return text && text[0] ? du_text_width(text) : 0; }
+static int widest_label(const struct du_widget *w)
 {
     int widest = 0;
-    for (unsigned i = 0; i < w->count; i++) {
-        int t = w->items[i].text[0] ? du_text_width(w->items[i].text[0]) : 0;
-        if (t > widest) widest = t;
+    if (!(w->list_options & DU_LIST_LABEL_CACHE) || w->kind != DU_LISTVIEW || !w->count) {
+        for (unsigned i = 0; i < w->count; i++) { int t = label_width(w->items[i].text[0]); if (t > widest) widest = t; }
+        return widest;
     }
+    struct label_cache *c = label_cache_of(w);
+    int font = desk_theme->font_ui; uint64_t key = desk_text_metrics_key(font);
+    if (c->items != w->items || c->count != w->count || c->font != font || c->key != key) {
+        if (c->capacity < w->count) {
+            free(c->text); free(c->width); c->text = NULL; c->width = NULL; c->capacity = 0;
+            c->text = calloc(w->count, sizeof(*c->text)); c->width = malloc(w->count * sizeof(*c->width));
+            if (!c->text || !c->width) { label_cache_drop(c); for (unsigned i = 0; i < w->count; i++) { int t = label_width(w->items[i].text[0]); if (t > widest) widest = t; } return widest; }
+            c->capacity = w->count;
+        } else memset(c->text, 0, w->count * sizeof(*c->text));
+        for (unsigned i = 0; i < w->count; i++) c->width[i] = LABEL_UNKNOWN;
+        c->widget = w; c->items = w->items; c->count = w->count; c->font = font; c->key = key;
+    }
+    c->tick = ++label_tick;
+    for (unsigned i = 0; i < w->count; i++) {
+        const char *text = w->items[i].text[0];
+        if (c->width[i] == LABEL_UNKNOWN || c->text[i] != text) {
+            int t = label_width(text);
+            c->text[i] = text; c->width[i] = (uint16_t)(t > 4000 ? 4000 : t);   /* the layout clamps far below this */
+        }
+        if (c->width[i] > widest) widest = c->width[i];
+    }
+    return widest;
+}
+static int name_width(const struct du_widget *w)
+{
+    int widest = widest_label(w);
     widest += list_gutter(w) + 2 + 12;
     return widest < 90 ? 90 : widest > 240 ? 240 : widest;
 }

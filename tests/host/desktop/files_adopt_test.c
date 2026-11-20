@@ -13,8 +13,8 @@
 
 static struct fm_entry *copy_entries(const struct fm_model *m)
 {
-    struct fm_entry *e = malloc((m->count ? m->count : 1) * sizeof(*e)); assert(e);   /* an empty folder keeps a valid array */
-    if (m->count) memcpy(e, m->entries, m->count * sizeof(*e));
+    /* filesperf4: a copy with its own name pool (an empty folder keeps a valid array). */
+    struct fm_entry *e = fm_entries_dup(m->entries, m->count, m->count ? m->count : 1); assert(e);
     return e;
 }
 static unsigned checked;
@@ -76,7 +76,7 @@ int main(void)
         struct fm_model reader; fm_init(&reader, &fake_vfs); reader.sort = sort; reader.descending = descending;
         assert(!fm_navigate(&reader, "/Documents/Alpha")); struct fm_entry *entries = copy_entries(&reader); unsigned count = reader.count; fm_destroy(&reader);
         assert(!fm_navigate(&cached, "/Documents/Alpha/inner"));
-        struct fm_entry *again = copy_entries(&ref); (void)again; free(again);
+        struct fm_entry *again = copy_entries(&ref); (void)again; fm_entries_free(again);
         assert(!fm_navigate_adopt(&cached, "/Documents/Alpha", entries, count, 1));
         int selected_inner = 0; for (unsigned i = 0; i < cached.count; i++) selected_inner |= cached.entries[i].selected && !strcmp(cached.entries[i].name, "inner");
         assert(selected_inner);
@@ -94,10 +94,10 @@ int main(void)
     }
     /* Namespace and recycle paths are refused and take no ownership. */
     struct fm_model m; fm_init(&m, &fake_vfs);
-    struct fm_entry *e = calloc(1, sizeof(*e)); assert(e);
+    struct fm_entry *e = fm_entries_resize(NULL, 1); assert(e); memset(e, 0, sizeof(*e));
     assert(fm_navigate_adopt(&m, "", e, 1, 1) == -EINVAL); assert(fm_navigate_adopt(&m, FM_RECYCLE, e, 1, 1) == -EINVAL);
     assert(fm_history_adopt(&m, -1, e, 1, 1) == -ENOENT);
-    free(e); fm_destroy(&m);
+    fm_entries_free(e); fm_destroy(&m);
     fake_assert_clean();
     printf("PASS folder cache adoption: %u model states equal the read path (4 sorts x 2 directions, walk, Back/Forward, Up selection, resort, refusals)\n", checked);
     return 0;

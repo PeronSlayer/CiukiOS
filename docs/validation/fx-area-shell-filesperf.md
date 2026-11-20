@@ -294,3 +294,102 @@ layout of the List and Small Icons views.
 Frames: ten Files pins changed, all because the Type column no longer grows to the data: the rows of BOOT.CFG show
 "Configuration Setti..." (`files-system-details`, `files-confirm-delete`, `files-cp1-system` ... `files-cp4-copied`,
 `files-menu-file`, `files-multi-select`, `files-sort-size-desc`, `fm1-links-folder`); each viewed before/after.
+
+## Round 4 (filesperf4, 2026-11-20)
+
+Lead items applied: (1) List and Small Icons views no longer measure every label at each layout; (2) `struct fm_entry`
+no longer holds the 766-byte name inline (per-array string pool, the model API unchanged); (3) FM-39 gets a runtime
+check in the area self-test instead of a gap.
+
+Sources (read 2026-11-20): Microsoft Learn, [LVM_SETCOLUMNWIDTH](https://learn.microsoft.com/en-us/windows/win32/controls/lvm-setcolumnwidth)
+(in list-view mode the one width of all columns is set by the owner and sent as a message, not re-derived by the control
+at every paint), [LVM_GETSTRINGWIDTH](https://learn.microsoft.com/en-us/windows/win32/controls/lvm-getstringwidth) (the
+width of a string is a value the owner asks for and pads) and [LVM_SETITEMTEXT](https://learn.microsoft.com/en-us/windows/win32/controls/lvm-setitemtext)
+(an item's text changes through a message the control hears). They are the model for item 1: the owner of the items
+(Files) tells the toolkit when label text changes (`du_list_labels_changed`), and nothing else invalidates the widths.
+No primary source covers item 2 (an internal allocation layout) or the numeric bounds of item 3 (the lead's filesperf
+targets: 100 ms cold, one 60 Hz frame cached).
+
+### 1. Label metrics cache (`apps/libdeskui/list.c`, `apps/desktop/theme.c`)
+
+* `DU_LIST_LABEL_CACHE` (bit 4 of `du_widget.list_options`, a byte that already existed; no record changed) opts a list
+  in. The List and Small Icons layout (`name_width`: render, hit test, scroll, page size, `du_list_cell`) then reads
+  one cached width per item: an entry is valid while its text pointer, the item array, the item count and the font's
+  metrics key are the same. The key is `desk_text_metrics_key(font)` (new, theme.c): the face, pixel size, atlas size,
+  plain/appearance mode, emoji cell and line height, everything `desk_text_measure` reads, so a text zoom, theme or
+  appearance change is seen without a notification. Per thread, two lists; the cache is released by
+  `du_list_labels_changed(widget)` (new, deskui.h).
+* A label can change under the same pointer (a rename, a new language, a recycled heap slot). Files therefore calls
+  `du_list_labels_changed` in `files_update` whenever a row is formatted again, the entry array or its count changed,
+  the display epoch (folder, language, Regional Settings, hide-extensions) changed, or the rows are not kept
+  (Computer, Recycle Bin, search, namespace); a selection click changes none of these and keeps the widths. It also
+  releases them on close.
+* Equivalence (`tests/host/desktop/toolkit_label_cache_test.c`, in `test_files_perf_units.py`, ASan/UBSan/LSan):
+  217 layouts of the cached list equal an uncached twin (List and Small Icons, 1-1,300 items of ASCII, Latin-1 and emoji
+  labels, text zoom 75-150 %); replaced, reordered, appended and removed items and a replaced array are seen without a
+  notification; a label rewritten under the same pointer is stale until the notification and then seen; zoom and
+  another list font are seen without one; two lists coexist and a third evicts one. At the Files level the twin (`files_perf_test.c`, "filesperf4 label cache in Files") checks that the cached List
+  layout of C:\\WINDOWS\\SYSTEM equals the uncached twin after a selection click and after 421 labels changed under their
+  own pointers; with the `du_list_labels_changed` call in `files_update` disabled the test fails (checked). Host -O2: one layout of a
+  1,103-item Small Icons list 0.176 ms measured, 0.011 ms cached (16x; x32 for the T23 model: 5.6 ms to 0.35 ms).
+
+### 2. String pool for entry names (`apps/files/model.[ch]` and every owner of an entry array)
+
+* `fm_entry.name` is a `const char *` into the pool of the array that holds the entry, so about 330 reads of `e->name`
+  (and every `strcmp`, `fm_basename`, sort key) compile unchanged; `struct fm_entry` is 184 bytes (host) / 156 bytes
+  (i686) instead of 944 / 940. A 1,103-name folder costs 31,744 bytes of pool (chunks of 1, 2, 4, 8 and 16 KiB, owned by a header before
+  the array) against 1.04 MB of inline names. The folder cache's six slots of up to 2,400
+  entries shrink from 2.27 MB each to 0.5 MB.
+* The pool is owned by the array, so it moves with it (model, worker listing, folder cache, search result, frame):
+  `fm_entries_resize(array, capacity)` allocates or grows (names do not move: chunks are separate allocations),
+  `fm_entries_name(array, text)` stores a name, `fm_entries_dup(array, count, capacity)` makes an independent copy,
+  `fm_entries_free(array)` releases both; a header magic aborts on an array that did not come from `fm_entries_resize`
+  (ASan reports it as an underflow in the tests). Deep copies that used `memcpy` take their own pool: the desktop
+  folder's action clone and its 1 s poll snapshot (`folder_async.inc`, `folder.c`), the media scan's model copy
+  (`app.c`); a search result copies the name out of the walk's listing, which is freed as the walk leaves a folder.
+  Stand-alone temporaries (a record built to ask `fm_kind`, `fm_type_name` or an icon question) name a string that
+  outlives them.
+* Tests: `files_pool_test.c` (1,103 names over growth steps, the 765-byte name and a 40 KB one, a duplicate that
+  outlives its source, an array moved between structures, six independent arrays; LSan on), `files_adopt_test.c`
+  (the adopted model equals the read model, now with pooled copies), and the existing Files, desktop-folder,
+  recycle, file-operation and security suites below. Twin (HEAD against this tree, back to back, load average 3, factor
+  32, +-1.5 ms): `fm_sort` 3.05 -> 2.46 ms; List view of C:\WINDOWS\SYSTEM first 19.8 -> 17.5 ms, settled 55.9 -> 50.1 ms
+  (item 1); cold C:\WINDOWS\SYSTEM first 78.1 -> 65.1 ms; the other rows are within noise.
+
+### 3. FM-39 in the area self-test (`config/area-selftest.lst`, `apps/areatest`, `docs/design/area-selftest.md`)
+
+* New check kind `files` and check `shell.files_folder_change` (`program=files arg=/WINDOWS/SYSTEM`): Files opens on
+  C:\WINDOWS, the driver types `SYSTEM` and Enter in the focused list (a cold folder change), Alt+Up (the kept parent)
+  and Alt+Left (Back to SYSTEM, kept: the cached revisit); each step waits for the window title to name the folder
+  and for the window to settle.
+* The timing comes from Files' own T23 record (`[files] folder pid=<pid> rows=<n> cached=<0|1> loading_shown=<0|1>
+  click_to_rows_us=<us>`, unchanged). New predicate syntax `{<=N}` `{>=N}` `{<N}` `{>N}` (a decimal run within the
+  bound) lets the manifest turn it into a result: expects a cold line and a cached line without a Loading state;
+  rejects a cold line above 100,000 us and a cached line above 16,700 us. The bounds are the filesperf targets, not
+  measured on the T23: a miss is the finding. FM-39's `gap=` is removed; the row is UNCHECKED until a run, PASS or FAIL
+  after it.
+* Host tests: `tests/host/areatest/model_test.c` (number bounds on the exact Files line, refusals of malformed `files`
+  checks), `tests/host/test_area_selftest.py` (every kind has a check, the C and Python manifest parsers agree, every
+  inventory row once). The driver itself runs only on the target.
+
+### Verification and pre-existing failures
+
+Suites run on this tree: label cache, name pool, adoption, type lookup, text fast paths, glyph cache, the T23 twin
+(strict, 17 guards pass; the GAP lines are the same as before: cached folders at 16.6-18.9 ms, one frame is 16.7),
+`test_deskui` (all 44 tests, in six groups), `test_file_operations`, `test_taskbar`, `test_deskurgent`,
+`test_settings_save2`, `test_iconaudit`, `test_roundtrip`, `test_briefcase`, `test_control_extensions`,
+`test_system_clipboard`, `test_iconcache`, `test_area_shell`, `test_area_selftest`, the two security suites that build
+the Files operation tests, the ABI section. Failures that the unmodified HEAD has too (same assertions, checked on a
+`git archive` of HEAD): `test_desktop_folder` (`desktop-transfers-goldens.json` pins differ), `test_recycle`
+(`recycle_ui_test.c:214`), `test_desktop_gate` (3 tests, `ciuki_channel_send` flags assertion), `test_desktop`
+`test_shell_launcher` (`shell_launch_test.c:1531`, the Hardware Report icon is now `tango-hardware-report`: the test
+was not updated by the icon audit).
+
+### Remaining gaps
+
+* The first List or Small Icons layout after a folder change measures the folder's labels once (1,103 labels about
+  6 ms of T23 time); the widths are not kept with the folder cache's rows, so a cached revisit in List view pays it
+  again. Keeping a width per cached row would remove it.
+* Cached folder revisits and List view are at the one-frame target within the twin's noise (16.6-18.9 ms against
+  16.7), not under it.
+* The self-test check needs the T23: its bounds and the type-ahead/Alt+Up/Alt+Left route are unproven on hardware.

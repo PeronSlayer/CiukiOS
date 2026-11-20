@@ -507,12 +507,13 @@ static int collect(const char *name, const struct fm_meta *meta, void *ctx)
     if (l->count == FM_ENTRIES) return -E2BIG;
     if (l->count == l->capacity) {
         unsigned cap = l->capacity ? l->capacity * 2 : 32;
-        struct fm_entry *p = realloc(l->entries, cap * sizeof(*p));
+        struct fm_entry *p = fm_entries_resize(l->entries, cap);
         if (!p) return -ENOMEM;
         l->entries = p; l->capacity = cap;
     }
     struct fm_entry *e = &l->entries[l->count++];
-    memset(e, 0, sizeof(*e)); strcpy(e->name, name); e->meta = *meta;
+    memset(e, 0, sizeof(*e)); e->meta = *meta;
+    if (!(e->name = fm_entries_name(l->entries, name))) { l->count--; return -ENOMEM; }
     return 0;
 }
 static int collect_walk(const char *name, const struct fm_meta *meta, void *ctx)
@@ -521,7 +522,7 @@ static int listing(struct fm_vfs *fs, const char *path, struct listing *l)
 {
     memset(l, 0, sizeof(*l));
     int r = fs->list(fs->ctx, path, FM_LIST_METADATA, collect_walk, l);
-    if (r) { free(l->entries); memset(l, 0, sizeof(*l)); }
+    if (r) { fm_entries_free(l->entries); memset(l, 0, sizeof(*l)); }
     return r;
 }
 
@@ -552,7 +553,7 @@ static int collect_shell(void *ctx, const struct fm_shell_item *item)
     l->entries[l->count - 1].shell = ++l->shell_count;
     return 0;
 }
-static void listing_free(struct listing *l) { free(l->entries); free(l->bin); free(l->shell); memset(l, 0, sizeof(*l)); }
+static void listing_free(struct listing *l) { fm_entries_free(l->entries); free(l->bin); free(l->shell); memset(l, 0, sizeof(*l)); }
 int fm_is_namespace(const char *path)
 {
     if (!path) return 0;
@@ -610,11 +611,11 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
         r = fm_volumes_slots(fs, slots, collect, l);
         struct fm_meta launcher={.type=FM_OTHER};
         for (unsigned i=0;!r && i<sizeof(computer_names)/sizeof(*computer_names);i++) r=collect(computer_names[i],&launcher,l);
-        if (r) { free(l->entries); memset(l, 0, sizeof(*l)); }
+        if (r) { fm_entries_free(l->entries); memset(l, 0, sizeof(*l)); }
     } else {
         memset(l, 0, sizeof(*l));
         r = fs->list(fs->ctx, path, FM_LIST_NAMES_ONLY, collect, l);
-        if (r) { free(l->entries); memset(l, 0, sizeof(*l)); }
+        if (r) { fm_entries_free(l->entries); memset(l, 0, sizeof(*l)); }
     }
     if (!r) {
         unsigned count = 0;
@@ -695,7 +696,68 @@ void fm_clipboard_clear(struct fm_model *m)
     for (unsigned i = 0; i < m->clipboard_count; i++) free(m->clipboard[i]);
     free(m->clipboard); m->clipboard = NULL; m->clipboard_count = 0; m->cut = 0;
 }
-void fm_destroy(struct fm_model *m) { free(m->entries); free(m->bin); free(m->shell); free(m->result_paths); fm_clipboard_clear(m); memset(m, 0, sizeof(*m)); }
+/* ---- filesperf4: entry arrays with their name pool ----
+ * The pool is a list of chunks owned by a header placed just before the array, so the array and its names are one
+ * object whichever structure holds the pointer. Chunks never move (a grown array keeps its names) and double from
+ * 1 KiB to 16 KiB, so a 17-entry folder costs one small chunk and a 1,103-name folder two or three. */
+#define FM_POOL_FIRST 1024u
+#define FM_POOL_MAX 16384u
+#define FM_HEAD_MAGIC 0x464d4e50u
+struct fm_name_chunk { struct fm_name_chunk *next; size_t used, size; char text[]; };
+struct fm_entries_head { struct fm_name_chunk *chunks; size_t total; uint32_t magic; };
+#define FM_HEAD_BYTES ((sizeof(struct fm_entries_head) + 15u) & ~(size_t)15u)
+static struct fm_entries_head *head_of(const struct fm_entry *entries)
+{
+    struct fm_entries_head *h = (struct fm_entries_head *)((char *)entries - FM_HEAD_BYTES);
+    if (h->magic != FM_HEAD_MAGIC) abort();   /* an array that was not allocated by fm_entries_resize */
+    return h;
+}
+struct fm_entry *fm_entries_resize(struct fm_entry *entries, unsigned capacity)
+{
+    if (capacity > (1u << 24)) return NULL;   /* far above FM_ENTRIES; keeps the byte count inside 32 bits of size_t */
+    struct fm_entries_head *old = entries ? head_of(entries) : NULL;
+    struct fm_entries_head *h = realloc(old, FM_HEAD_BYTES + (size_t)capacity * sizeof(struct fm_entry));
+    if (!h) return NULL;
+    if (!old) { memset(h, 0, sizeof(*h)); h->magic = FM_HEAD_MAGIC; }
+    return (struct fm_entry *)((char *)h + FM_HEAD_BYTES);
+}
+const char *fm_entries_name(struct fm_entry *entries, const char *name)
+{
+    struct fm_entries_head *h = head_of(entries);
+    size_t n = strlen(name) + 1;
+    struct fm_name_chunk *c = h->chunks;
+    if (!c || c->size - c->used < n) {
+        size_t size = c ? c->size * 2 : FM_POOL_FIRST;
+        if (size > FM_POOL_MAX) size = FM_POOL_MAX;
+        if (size < n) size = n;
+        struct fm_name_chunk *fresh = malloc(sizeof(*fresh) + size);
+        if (!fresh) return NULL;
+        fresh->next = h->chunks; fresh->used = 0; fresh->size = size; h->chunks = c = fresh; h->total += size;
+    }
+    char *at = c->text + c->used; memcpy(at, name, n); c->used += n;
+    return at;
+}
+struct fm_entry *fm_entries_dup(const struct fm_entry *entries, unsigned count, unsigned capacity)
+{
+    if (capacity < count) capacity = count;
+    struct fm_entry *copy = fm_entries_resize(NULL, capacity);
+    if (!copy) return NULL;
+    for (unsigned i = 0; i < count; i++) {
+        copy[i] = entries[i];
+        if (!(copy[i].name = fm_entries_name(copy, entries[i].name))) { fm_entries_free(copy); return NULL; }
+    }
+    return copy;
+}
+void fm_entries_free(struct fm_entry *entries)
+{
+    if (!entries) return;
+    struct fm_entries_head *h = head_of(entries);
+    for (struct fm_name_chunk *c = h->chunks, *next; c; c = next) { next = c->next; free(c); }
+    h->magic = 0;
+    free(h);
+}
+size_t fm_entries_pool_bytes(const struct fm_entry *entries) { return entries ? head_of(entries)->total : 0; }
+void fm_destroy(struct fm_model *m) { fm_entries_free(m->entries); free(m->bin); free(m->shell); free(m->result_paths); fm_clipboard_clear(m); memset(m, 0, sizeof(*m)); }
 
 static int result_location_order(const char *a, const char *b)
 {
@@ -825,7 +887,7 @@ void fm_sort(struct fm_model *m, unsigned column, int descending)
 /* The model takes a listing as the shown folder: the state change of load(), shared with the folder cache. */
 static void install_listing(struct fm_model *m, const char *path, struct listing *l, int sorted)
 {
-    free(m->entries); free(m->bin); free(m->shell);
+    fm_entries_free(m->entries); free(m->bin); free(m->shell);
     free(m->result_paths); m->result_paths = NULL; m->result_count = 0; m->searching = 0;
     m->entries = l->entries; m->count = l->count; m->capacity = l->capacity; m->bin = l->bin; m->bin_count = l->bin_count;
     m->shell = l->shell; m->shell_count = l->shell_count;
@@ -925,7 +987,7 @@ int fm_refresh(struct fm_model *m)
     if (m->active < m->count) strcpy(active, m->entries[m->active].name);
     for (unsigned i = 0; i < l.count; i++) for (unsigned j = 0; j < m->count; j++)
         if (!strcmp(l.entries[i].name, m->entries[j].name)) l.entries[i].selected = m->entries[j].selected;
-    free(m->entries); free(m->bin); free(m->shell);
+    fm_entries_free(m->entries); free(m->bin); free(m->shell);
     m->entries = l.entries; m->count = l.count; m->capacity = l.capacity; m->bin = l.bin; m->bin_count = l.bin_count; m->active = m->anchor = 0;
     m->shell = l.shell; m->shell_count = l.shell_count;
     for (unsigned i = 0; i < m->count; i++) if (!strcmp(active, m->entries[i].name)) m->active = m->anchor = i;
@@ -1129,7 +1191,7 @@ int fm_rename(struct fm_model *m,unsigned index,const char *name)
 }
 
 /* ---- incremental jobs ---- */
-static void free_frame(struct fm_frame *f) { free(f->entries); memset(f, 0, sizeof(*f)); }
+static void free_frame(struct fm_frame *f) { fm_entries_free(f->entries); memset(f, 0, sizeof(*f)); }
 static int cleanup(struct fm_job *j)
 {
     int error = 0, r;

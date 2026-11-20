@@ -273,8 +273,9 @@ static void third_cascades(void)
 static void third_bin_find(void)
 {
     fake_image_tree(); struct fm_model *m=calloc(1,sizeof(*m)); assert(m); fm_init(m,&fake_vfs);
-    strcpy(m->path,FM_RECYCLE); m->entries=calloc(1,sizeof(*m->entries)); m->bin=calloc(1,sizeof(*m->bin)); assert(m->entries && m->bin);
-    m->count=m->bin_count=1; m->entries[0].bin=1; strcpy(m->entries[0].name,"Dc0.txt");
+    strcpy(m->path,FM_RECYCLE); m->entries=fm_entries_resize(NULL,1); m->bin=calloc(1,sizeof(*m->bin)); assert(m->entries && m->bin);
+    memset(m->entries,0,sizeof(*m->entries)); m->entries[0].name=fm_entries_name(m->entries,"Dc0.txt");
+    m->count=m->bin_count=1; m->entries[0].bin=1;
     strcpy(m->bin[0].stored,"Dc0.txt"); strcpy(m->bin[0].original,"C:\\Documents\\Élan.txt");
     assert(fm_find(m,0xe9,UINT64_C(2000000000))==0);
     fm_destroy(m); free(m);

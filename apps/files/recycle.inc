@@ -534,10 +534,10 @@ static int rb_migrate_into(const struct fm_vfs *fs, struct rb_bin *b)
 {
     struct listing l = {0};
     int r = fs->list(fs->ctx, RB_LEGACY_TRASH, FM_LIST_METADATA, collect, &l);
-    if (r) { free(l.entries); return r == -ENOENT ? 0 : r; }
+    if (r) { fm_entries_free(l.entries); return r == -ENOENT ? 0 : r; }
     int64_t now = rb_now();
     char *scratch = malloc(2u * FM_PATH);
-    if (!scratch) { free(l.entries); return -ENOMEM; }
+    if (!scratch) { fm_entries_free(l.entries); return -ENOMEM; }
     for (unsigned i = 0; i < l.count; i++) {
         const struct fm_entry *e = &l.entries[i];
         if (e->meta.type == FM_OTHER) continue;
@@ -554,10 +554,10 @@ static int rb_migrate_into(const struct fm_vfs *fs, struct rb_bin *b)
         if (e->meta.type == FM_DIR) { struct rb_walk w = {fs, 0, 0}; rb_tree_bytes(&w, source, 0); if (w.error) continue; item.size = w.bytes; }
         if (fs->rename(fs->ctx, source, target)) continue;       /* stays in the Trash folder; tried again later */
         b->next++;
-        if ((r = rb_add(b, &item))) { free(l.entries); free(scratch); return r; }
+        if ((r = rb_add(b, &item))) { fm_entries_free(l.entries); free(scratch); return r; }
         b->dirty = 1;
     }
-    free(l.entries); free(scratch);
+    fm_entries_free(l.entries); free(scratch);
     if (!rb_legacy_count(fs)) fs->rmdir(fs->ctx, RB_LEGACY_TRASH);
     return 0;
 }
@@ -790,7 +790,7 @@ static int rb_list_into(const struct fm_vfs *fs, uint32_t fixed, struct listing 
             if (l->count >= FM_ENTRIES) break;
             if (l->count == capacity) {
                 capacity = capacity ? capacity * 2 : 32; if (capacity > FM_ENTRIES) capacity = FM_ENTRIES;
-                struct fm_entry *pe = realloc(l->entries, capacity * sizeof(*pe));
+                struct fm_entry *pe = fm_entries_resize(l->entries, capacity);
                 struct rb_item *pb = pe ? realloc(l->bin, capacity * sizeof(*pb)) : NULL;
                 if (pe) l->entries = pe;
                 if (!pe || !pb) { r = -ENOMEM; break; }
@@ -799,7 +799,8 @@ static int rb_list_into(const struct fm_vfs *fs, uint32_t fixed, struct listing 
             const struct rb_item *item = &b.items[i];
             struct fm_entry *e = &l->entries[l->count];
             memset(e, 0, sizeof(*e));
-            snprintf(e->name, sizeof(e->name), "%s%s", item->legacy?"legacy:":"", item->stored);
+            char stored_name[FM_NAME + 8]; snprintf(stored_name, sizeof(stored_name), "%s%s", item->legacy?"legacy:":"", item->stored);
+            if (!(e->name = fm_entries_name(l->entries, stored_name))) { r = -ENOMEM; break; }
             e->meta = (struct fm_meta){.type=item->directory ? FM_DIR : FM_FILE, .size=item->size,
                 .ino=item->index, .dev=(uint32_t)item->drive, .mode=item->directory ? 0040777u : 0100666u,
                 .modified=item->modified ? item->modified : item->deleted};
@@ -809,7 +810,7 @@ static int rb_list_into(const struct fm_vfs *fs, uint32_t fixed, struct listing 
         }
         rb_bin_free(&b);
     }
-    if (r) { free(l->entries); free(l->bin); memset(l, 0, sizeof(*l)); }
+    if (r) { fm_entries_free(l->entries); free(l->bin); memset(l, 0, sizeof(*l)); }
     return r;
 }
 
@@ -1084,10 +1085,10 @@ static int rb_retry_list(void *ctx,const char *path,unsigned flags,fm_emit emit,
     do {
         memset(&names,0,sizeof(names));
         e=r->fs.list(r->fs.ctx,path,flags,collect,&names);
-        if (e) { free(names.entries); names.entries=NULL; }
+        if (e) { fm_entries_free(names.entries); names.entries=NULL; }
     } while (e && job_retry(r->job,e));
     if (!e) for (unsigned i=0;i<names.count && !e;i++) e=emit(names.entries[i].name,&names.entries[i].meta,arg);
-    free(names.entries); return e;
+    fm_entries_free(names.entries); return e;
 }
 static struct fm_vfs rb_retry_fs(struct rb_retry *r)
 {

@@ -800,17 +800,17 @@ static __attribute__((noinline)) void association_tests(const char *directory)
     char name[300]; assert(!fm_registry_enum("",0,name,sizeof(name)) && name[0]);
     /* fx-explorer: known-type filtering cannot stop after the old 128-entry
      * cache limit. These are real HKCR extensions sharing a registered type. */
-    struct fm_entry *typed=calloc(130,sizeof(*typed)); assert(typed);
+    struct fm_entry *typed=calloc(130,sizeof(*typed)); char (*typed_names)[48]=calloc(130,sizeof(*typed_names)); assert(typed && typed_names);   /* filesperf4: names are pointers */
     assert(!fm_registry_set("ExplorerCache.Type","","Explorer cache type"));
     for (unsigned i=0;i<130;i++) {
         char extension[32]; snprintf(extension,sizeof(extension),".ex%03u",i);
         assert(!fm_registry_set(extension,"","ExplorerCache.Type"));
-        snprintf(typed[i].name,sizeof(typed[i].name),"file%s",extension); typed[i].meta.type=FM_FILE;
+        snprintf(typed_names[i],sizeof(typed_names[i]),"file%s",extension); typed[i].name=typed_names[i]; typed[i].meta.type=FM_FILE;
     }
     fm_registered_types(typed,130); m->hide_extensions=1;
     for (unsigned i=0;i<130;i++) assert(typed[i].registered && !strcmp(typed[i].registered_type,"Explorer cache type") && fm_hidden_extension(m,&typed[i]));
     assert(!fm_registry_set("ExplorerCache.Type","","")); fm_registered_types(typed,130);
-    assert(typed[129].registered && !typed[129].registered_type[0] && fm_hidden_extension(m,&typed[129])); free(typed);
+    assert(typed[129].registered && !typed[129].registered_type[0] && fm_hidden_extension(m,&typed[129])); free(typed); free(typed_names);
     puts("PASS fx-explorer registered types: beyond 128 extensions, empty descriptions remain known, real HKCR and hidden suffix model");
     run_history_tests();
     assert(!registry.handles); assert(calls>40);

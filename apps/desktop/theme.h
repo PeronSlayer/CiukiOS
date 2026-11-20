@@ -59,6 +59,7 @@ int desk_text_advance(int font, unsigned codepoint);
 int desk_text_measure(int font, const char *utf8);           /* pixels; '&' is literal */
 /* chars counts display clusters; emoji sequences occupy one cluster. */
 int desk_text_measure_n(int font, const char *utf8, size_t chars);
+uint64_t desk_text_metrics_key(int font);   /* filesperf4: changes whenever a measure of this font can change */
 int desk_text_cluster_advance(int font, const char *utf8, size_t *used);
 size_t desk_text_fit_chars(int font, const char *utf8, int width); /* characters that fit */
 unsigned desk_utf8_decode(const char *s, size_t *used);
