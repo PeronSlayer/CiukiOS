@@ -1134,6 +1134,7 @@ int desk_contains(struct desk_box, int32_t, int32_t);
 int desk_hit(const struct desktop *, int32_t, int32_t);
 int desk_program_add(struct desktop *, const char *name, const uint8_t *elf, size_t);
 int desk_program_graphical(const char *name);
+int desk_program_console(const char *name);   /* fx-areafix1: started in the Terminal (shell.c) */
 int desk_ide_launch(struct desktop *, const char *path);
 const char *desk_program_label(const char *name);
 const char *desk_program_description(const char *name);   /* catalog.h application record, or NULL */

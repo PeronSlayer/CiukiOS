@@ -161,7 +161,13 @@ static void *telephony_wait(void *arg)
 }
 static int telephony_spawn(int modems,ciuki_pid_t *out)
 {
-    char *argv[]={"C:\\System\\Win32\\telephon.exe",modems ? "modems" : "telephony",NULL};extern char **environ;
+    /* fx-areafix1 (LIFE): a native caller passes a Win32 child its whole
+     * command line as argv[1] (src/kernel/proc/win32/personality.c copies
+     * argv[1] as CommandLine; apps/accessories/com_bridge.c). The bare word
+     * "modems" was the command line, telephon.exe skipped it as the program
+     * name and Control Panel > Modems opened Dialing Properties (trial run
+     * d040c98b, both checks showed "Dialing Properties"). */
+    char *argv[]={"C:\\System\\Win32\\telephon.exe",modems ? "C:\\System\\Win32\\telephon.exe modems" : "C:\\System\\Win32\\telephon.exe telephony",NULL};extern char **environ;
     ciuki_pid_t pid=ciuki_spawn("/System/Win32/telephon.exe",argv,environ,NULL,0,0);
     if(pid<0)return -errno;
     *out=pid;return 0;

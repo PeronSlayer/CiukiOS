@@ -2094,7 +2094,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
          * requests and launches catalogue programs with their arguments or
          * opens an absolute path through the shell (areatest_desk.c). */
         int selftest_request = c->selftest && !c->taskman && (p.opcode == DESK_END_TASK || p.opcode == DESK_SWITCH_TO ||
-            (p.opcode == DESK_LAUNCH && (desk_program_graphical(p.title) || (!strcmp(p.title, "shell-open") && p.argument[0] == '/'))));
+            (p.opcode == DESK_LAUNCH && (desk_program_graphical(p.title) || desk_program_console(p.title) ||   /* fx-areafix1: Lua, TCC */
+                                         (!strcmp(p.title, "shell-open") && p.argument[0] == '/'))));
         /* fx-8: a queued launch owes this TASK_RESULT; it is sent when the
          * launcher worker completes, to this requester only. */
         d->launch_deferred = 0;
@@ -3146,10 +3147,13 @@ void desk_close_folder_parents(struct desktop *d, int i)
     desk_user_close(d,i);
 }
 
-void desk_request_close(struct desktop *d, int i)
+/* fx-areafix1 (LIFE): `modal` routes the request as the title button does:
+ * to the modal dialog that disables the window (the user can only close the
+ * dialog). End Task names the task's own window and closes that one (below). */
+static void request_close(struct desktop *d, int i, int modal)
 {
     if (i<0 || i>=DESK_CLIENTS || !d->clients[i].window) return;
-    i=desk_modal_target(d,i);
+    if (modal) i=desk_modal_target(d,i);
     struct desk_client *c=&d->clients[i];
     if (c->internal==DESK_INTERNAL_TRANSFER) { desk_folder_cancel(d); return; }
     if (c->internal) { desk_drop_client(d,i); return; }
@@ -3168,6 +3172,7 @@ void desk_request_close(struct desktop *d, int i)
     if (d->shell_test && d->shell_stage==4 && c->pid==d->shell_pid) d->shell_stage=5;
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
 }
+void desk_request_close(struct desktop *d, int i) { request_close(d,i,1); }
 /* A delayed WM_CLOSE timeout has no foreground permission after the user
  * moved on. In particular its Cancel mnemonic must not consume typing in
  * Run (acc-accounts d63b25c1). Keep the close pending until the application's
@@ -3418,7 +3423,15 @@ int desk_task_end(struct desktop *d, uint32_t window_id, uint32_t pid)
             desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,c->pid,c->window_id,c->title);
             return 0;
         }
-        desk_request_close(d,i);
+        /* fx-areafix1 (LIFE), trial run d040c98b: End Task on Files showing
+         * "Cannot find" and on Passwords showing "Set Password..." closed
+         * only the sheet (desk_modal_target) and the program stayed, then
+         * "not responding" after DESK_HUNG_NS. Windows' Task Manager posts
+         * WM_CLOSE to the listed unowned top-level window itself (Wine 10.0
+         * programs/taskmgr/applpage.c ApplicationPage_OnEndTask; the list
+         * skips owned windows, GW_OWNER), and the program closes with its
+         * dialogs: the request goes to the named window, not its modal. */
+        request_close(d,i,0);
         /* T23 c42f556e (HungAppTimeout): the program's windows still open
          * DESK_HUNG_NS from now get "This program is not responding". */
         if (!c->internal && c->pid && c->pid!=d->self_pid && d->terminate) {
@@ -3433,7 +3446,12 @@ int desk_task_end(struct desktop *d, uint32_t window_id, uint32_t pid)
     for (int j=0; j<DESK_CLIENTS; j++) owned|=d->children[j].pid==pid;
     if (!owned) return -EPERM;   /* outside the desktop's close path: kernel authority */
     int windows=0;
-    for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].pid==pid) { desk_request_close(d,i); windows++; }
+    /* fx-areafix1: the task's unowned top-level windows, as Task Manager
+     * lists them (owned dialogs close with their owner); any window when the
+     * task shows only owned ones. */
+    int top=0;
+    for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].pid==pid && !d->clients[i].owner_id) top++;
+    for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].pid==pid && (!top || !d->clients[i].owner_id)) { request_close(d,i,0); windows++; }
     if (!windows) {
         for (int j=0; j<DESK_CLIENTS; j++) if (d->children[j].pid==pid) d->children[j].term_sent=1;
         if (!d->terminate || (d->terminate(pid,SIGTERM) && errno!=ESRCH)) return -EPERM;
@@ -3523,6 +3541,22 @@ static int task_launch(struct desktop *d,const struct desk_program *program,
         }
     }
     if (!d->launch) return -ENOSYS;
+    if (desk_program_console(program->name)) {
+        /* fx-areafix1 (LIFE), trial run d040c98b: Start > Programs >
+         * Developer > Lua and Tiny C Compiler ran with no window (and the
+         * self-test's launch was refused). A console program opens in a
+         * console window: the Terminal runs it ("--run=<name>" and its
+         * arguments) and shows its output and input. */
+        const struct desk_program *terminal=NULL;
+        for (unsigned k=0;k<d->program_count && !terminal;k++) if (!strcmp(d->programs[k].name,"terminal")) terminal=&d->programs[k];
+        if (!terminal) return -ENOENT;
+        char run[sizeof(program->name)+8]; snprintf(run,sizeof(run),"--run=%s",program->name);
+        const char *words[CIUKI_ARGV_MAX]; unsigned n=0;
+        words[n++]=run;
+        if (argument && argument[0]) words[n++]=argument;
+        for (unsigned a=0;a<count && n<CIUKI_ARGV_MAX;a++) words[n++]=args[a];
+        return task_launch(d,terminal,NULL,words,n);
+    }
     d->launch_arg=argument && argument[0] ? argument : NULL;
     for (unsigned a=0;a<count;a++) d->launch_argv[a]=args[a];
     errno=0;

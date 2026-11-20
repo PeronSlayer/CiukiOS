@@ -526,6 +526,20 @@ static const char *desk_disk_tool_icon(unsigned k)
  * "Developer" for an unknown one (as its built-in category), NULL for none. */
 const char *desk_program_start_group(const char *name)
 { const struct program_info *p = program_find(name); return p ? p->group : "Developer"; } /* l10n-ignore: folder path */
+/* fx-areafix1 (LIFE): a bundled /Programs program the Start menu lists that
+ * opens no desktop window of its own (Lua, Hello, Tiny C Compiler, libc smoke
+ * test). Windows 98 starts a console program in a console window (an MS-DOS
+ * program's window closes at its end only with "Close on exit", Resource Kit
+ * ch. 25, wrkc25_3.htm); CiukiOS starts it in the Terminal (task_launch).
+ * Hidden system helpers (the self-test driver, Setup's helpers), the bundled
+ * Windows programs and programs this table does not know (a third-party
+ * native program may open its own window on the channel) are not. */
+int desk_program_console(const char *name)
+{
+    if (!name || !name[0] || name[0]=='/' || desk_program_graphical(name)) return 0;
+    const struct program_info *p = program_find(name);
+    return p && strcmp(p->category,"hidden") && !p->target;
+}
 /* The bundled Windows programs (programs[] rows with a target): CD Player, Phone Dialer. */
 unsigned desk_program_win32_count(void)
 { unsigned n=0; for (size_t k=0;k<sizeof(programs)/sizeof(programs[0]);k++) n+=programs[k].target!=NULL; return n; }

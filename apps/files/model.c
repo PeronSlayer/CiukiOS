@@ -662,8 +662,19 @@ int fm_canonical(const struct fm_vfs *fs, const char *in, char *out)
         char found[FM_NAME] = ""; struct resolve r = {part, found};
         int e = fs->list(fs->ctx, result, FM_LIST_NAMES_ONLY, match, &r);
         if (e) return e;
-        if (!found[0]) return -ENOENT;
         char next[FM_PATH];
+        if (!found[0]) {
+            /* fx-areafix1 (LIFE): a kernel view (layout 1, docs/validation/fx-layout.md R3-2/R3-7:
+             * /Documents -> /CiukiOS/Shared/Documents, /tmp, /System) resolves on lookup but is
+             * not an entry of its parent's listing. Trial run d040c98b: "files /Documents" said
+             * "Cannot find" and fell back to C:\. A directory the lookup resolves keeps the
+             * spelling given; a name that resolves to nothing stays ENOENT. */
+            struct fm_meta view;
+            if ((e = fm_join(next, result, part))) return e;
+            if (fs->stat_path(fs->ctx, next, &view) || view.type != FM_DIR) return -ENOENT;
+            strcpy(result, next);
+            continue;
+        }
         if ((e = fm_join(next, result, found))) return e;
         strcpy(result, next);
     }
