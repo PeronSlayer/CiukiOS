@@ -17,10 +17,15 @@
  * the driver asks `ciuki-areatest wait|shots` (SSH lineage, the only one
  * allowed the panel capture) for a screenshot through shot.req/shot.ack
  * (shots.h) and lists each picture as a SHOT line of the report.
+ * fx-gamecheck: kind game plays the owner's installed games from their Start
+ * menu shortcuts (games.inc), with a heartbeat in the kernel log while a game
+ * runs.
  * SPDX-License-Identifier: MIT */
 #include "model.h"
 #include "shots.h"
 #include "../accessories/acc.h"
+#include "../desktop/profile.h"      /* fx-gamecheck: the Start Menu folders of this session */
+#include "../desktop/shell_link.h"   /* fx-gamecheck: the CiukiOS .lnk codec (desk_link_decode/encode) */
 #include <ciuki/abi.h>
 #include <ciuki/devices.h>
 #include <ciuki/input_abi.h>
@@ -83,6 +88,18 @@ static void mark(const char *verb, const char *id, const char *extra)
 }
 
 /* ---- window and loop ------------------------------------------------------ */
+/* fx-gamecheck: the heartbeat of a running game (games.inc), written from the
+ * window loop so every wait of the driver keeps it. */
+static struct { int active; char id[AT_ID_MAX]; char phase[16]; uint32_t pid; uint64_t began, next; } beat;
+static int process_alive(uint32_t pid);
+static void heartbeat(uint64_t now)
+{
+    beat.next = now + (uint64_t)AT_GAME_HEARTBEAT_MS * 1000000ull;
+    char extra[80];
+    snprintf(extra, sizeof(extra), "phase=%s,t=%llu,pid=%u,alive=%d", beat.phase,
+             (unsigned long long)((now - beat.began) / 1000000000ull), (unsigned)beat.pid, beat.pid ? process_alive(beat.pid) : -1);
+    mark("heartbeat", beat.id, extra);
+}
 static void status(struct app *a, int id, const char *text)
 {
     struct du_widget *w = du_get(&a->ui, id);
@@ -126,6 +143,7 @@ static int pump(struct app *a, uint64_t deadline, done_fn done)
         if (a->closed) return 0;
         if (done && done(a)) return 1;
         uint64_t now = du_now();
+        if (beat.active && now >= beat.next) heartbeat(now);
         if (now >= deadline) return 1;
         if (du_window_turn(&a->window, now) <= 0) { a->closed = 1; return 0; }
         uint64_t next = now + 20 * MS;
@@ -1299,6 +1317,9 @@ static unsigned check_standby(struct app *a, struct at_check *c, uint64_t t0)
     return status;
 }
 
+static int read_text(const char *path, char **out, size_t *length);
+#include "games.inc"   /* fx-gamecheck */
+
 static void run_check(struct app *a, struct at_check *c)
 {
     char text[96];
@@ -1321,6 +1342,7 @@ static void run_check(struct app *a, struct at_check *c)
     case AT_KIND_STANDBY: s = check_standby(a, c, t0); break;
     case AT_KIND_INPUT: s = check_input(a, c, t0); break;
     case AT_KIND_FILES: s = check_files(a, c, t0); break;
+    case AT_KIND_GAME: s = check_game(a, c, t0); break;
     default: s = AT_SKIP; at_set_reason(c, "unknown_kind"); break;
     }
     shots_check_figures(c);   /* fx-areashots: the check's own time excludes the shots' */

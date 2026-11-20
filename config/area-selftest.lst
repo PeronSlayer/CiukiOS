@@ -2,10 +2,11 @@
 # Read by /Programs/areatest and ciuki-areatest (apps/areatest/model.c) and checked against
 # docs/design/os-feature-inventory.md by scripts/test/area_selftest.py (every inventory row exactly once).
 # Area lanes add their runtime checks here (fx-areas.md); a row without a check stays UNCHECKED.
-# check <id> kind=<program|menu|frames|scroll|gl|win32|dos|installer|standby|keys|kernel|input|files> area=<0-8>
+# check <id> kind=<program|menu|frames|scroll|gl|win32|dos|installer|standby|keys|kernel|input|files|game> area=<0-8>
 #       bound=<ms> [program=<name|/path>] [arg="..."] [kernel=<SELFTEST.LOG id>]
 #       (input: arg="<code>+<code> ..." key chords, program= the window it must open;
-#        files: program=files arg=/<parent>/<child>, the folder changes of FM-39)
+#        files: program=files arg=/<parent>/<child>, the folder changes of FM-39;
+#        game: program=<installed executable> arg=<q3menu|q3demo|hl|worms>, fx-gamecheck)
 #       [expect="<log substring, * wildcard, %PID%, {<=N} {>=N} {<N} {>N} number bound>"]... [reject="..."]... rows=<ID,...>
 # row <ID> area=<0-8> [gap=<why no runtime check exists>]
 format 1
@@ -131,6 +132,15 @@ check gfx.gl_window kind=gl area=5 bound=30000 program=gfxdemo arg="--benchmark 
 # kernel mouse route; on hardware it then waits 30 s for the QEMU observer that is absent (fixture.h), hence 90 s.
 check gfx.ddraw_fullscreen kind=win32 area=5 bound=90000 program=/System/Win32/Fixtures/ddraw-exercise.exe expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[input] lease route=armed holder=%PID% " reject="[win32] exit pid=%PID% *reason=crash" reject="[display] present_lease=refused pid=%PID% " rows=MM-10,W32-4,WM-18
 check gfx.gl_win32 kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/gl-exercise.exe reject="[win32] exit pid=%PID% *reason=crash" rows=W32-4,W32-2
+# fx-gamecheck: the owner's installed games (never shipped; SKIP not_installed elsewhere), each launched from its
+# Start menu shortcut and played by a recipe (apps/areatest/games.inc, docs/design/area-selftest.md section 9).
+# `ciuki-areatest start only=games` runs all four; only=games.q3, games.hl or games.worms one game. Report-side
+# (model.c slice_game): gl_s/gl_fps/gl_p10 from "[3d] second", presents, shims, dialog; Quake III fails on a blocked
+# 3D probe, no 3D frames or a median under 12 fps (AT_GAME_FPS_FLOOR), Worms on fewer than two presents.
+check games.q3.menu kind=game area=5 bound=240000 program=/Programs/Q3DEMO/quake3.exe arg=q3menu expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% " reject="[win32] crash pid=%PID% " reject="[gl] provider=software reason=" reject="[display] present_lease=holder-fault pid=%PID%" rows=W32-11,DS-11
+check games.q3.timedemo kind=game area=5 bound=420000 program=/Programs/Q3DEMO/quake3.exe arg=q3demo expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% " reject="[win32] crash pid=%PID% " reject="[gl] provider=software reason=" reject="[display] present_lease=holder-fault pid=%PID%" rows=W32-11,DS-11
+check games.hl kind=game area=5 bound=300000 program=/SIERRA/Half-Life/hl.exe arg=hl expect="[user32] create pid=%PID% *class=CiukiAVIWindow " expect="[win32] window pid=%PID% hwnd=* event=show title=*New Game" expect="[desktop] window pid=%PID% *title=Half-Life" reject="[desktop] client_drop " reject="desktop-connection-lost" reject="[win32] crash pid=%PID% " rows=W32-11
+check games.worms kind=game area=5 bound=240000 program=/Team17/Worms_Armageddon/wa.exe arg=worms expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="display lease=revoke pid=%PID% " reject="[win32] crash pid=%PID% " reject="[display] present_lease=holder-fault pid=%PID%" reject="[win32] exit pid=%PID% *reason=crash" rows=W32-11,MM-10
 check w32.core kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/w32core.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=W32-2
 check dos.window kind=program area=6 bound=30000 program=dosbox rows=DOS-1,DOS-2,AX-16
 check dos.video_sb kind=dos area=6 bound=60000 program=/System/AreaTest/AREADOS.COM expect="[vm-audio] vm=* play_dma=" expect="[vm-audio] vm=* cadence blocks=" reject="[dosvm] create refused" rows=DOS-6,DOS-1,MM-9
@@ -456,7 +466,7 @@ row W32-7 area=0 gap=no_runtime_check_yet
 row W32-8 area=3 gap=no_runtime_check_yet
 row W32-9 area=1 gap=no_runtime_check_yet
 row W32-10 area=1 gap=no_runtime_check_yet
-row W32-11 area=5 gap=no_runtime_check_yet
+row W32-11 area=5
 row CP-1 area=2
 row CP-2 area=2
 row CP-3 area=7

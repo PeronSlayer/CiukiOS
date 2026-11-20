@@ -6,7 +6,7 @@
 #include <string.h>
 
 static const char *const kind_names[AT_KIND_COUNT] = {
-    "none", "program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files"
+    "none", "program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files", "game"
 };
 static const char *const status_names[AT_STATUS_COUNT] = {"PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL"};
 
@@ -154,6 +154,10 @@ static int parse_check(struct at_manifest *m, char *words[], unsigned n, unsigne
             if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9')))
                 return fail(error, cap, line, "files check child must be letters and digits", c->id);
         if (strcmp(c->program, "files")) return fail(error, cap, line, "files check needs program=files", c->id);
+    }
+    if (c->kind == AT_KIND_GAME) {   /* fx-gamecheck: the installed executable and a known recipe */
+        if (c->program[0] != '/') return fail(error, cap, line, "game check needs an absolute program=", c->id);
+        if (at_game_recipe(c->arg) == AT_GAME_NONE) return fail(error, cap, line, "game check needs arg=<recipe>", c->id);
     }
     m->check_count++;
     return 0;
@@ -553,6 +557,108 @@ static int match_at(const char *pat, const char *s, size_t n, const char *pid, s
     }
     return 1;
 }
+/* ---- fx-gamecheck ------------------------------------------------------ */
+static const char *const game_names[AT_GAME_COUNT] = AT_GAME_NAMES;
+unsigned at_game_recipe(const char *arg)
+{
+    if (!arg) return AT_GAME_NONE;
+    size_t n = strcspn(arg, " ");
+    for (unsigned i = 1; i < AT_GAME_COUNT; i++) if (strlen(game_names[i]) == n && !strncmp(arg, game_names[i], n)) return i;
+    return AT_GAME_NONE;
+}
+const char *at_game_recipe_name(unsigned recipe) { return recipe < AT_GAME_COUNT ? game_names[recipe] : "none"; }
+static char lower_ascii(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
+int at_game_posix_path(const char *path, char *out, size_t cap)
+{
+    if (!path || !out || !cap) return -1;
+    size_t n = 0; const char *p = path;
+    char prefix[8] = "";
+    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')) {
+        if (lower_ascii(p[0]) != 'c') snprintf(prefix, sizeof(prefix), "/mnt/%c", lower_ascii(p[0]));
+        p += 2;
+    } else if (p[0] != '/') return -1;
+    size_t k = strlen(prefix);
+    if (k + strlen(p) >= cap) return -1;
+    memcpy(out, prefix, k); n = k;
+    for (; *p; p++) {
+        char ch = *p == '\\' ? '/' : *p;
+        if (ch == '/' && n && out[n - 1] == '/') continue;   /* doubled separators */
+        out[n++] = ch;
+    }
+    while (n > 1 && out[n - 1] == '/') n--;
+    out[n] = 0;
+    return 0;
+}
+int at_game_path_equal(const char *a, const char *b)
+{
+    char x[260], y[260];
+    if (at_game_posix_path(a, x, sizeof(x)) || at_game_posix_path(b, y, sizeof(y))) return 0;
+    size_t i = 0;
+    for (; x[i] && y[i]; i++) if (lower_ascii(x[i]) != lower_ascii(y[i])) return 0;
+    return !x[i] && !y[i];
+}
+/* "%i frames, %3.1f seconds: %3.1f fps" (Quake III cl_main.c CL_DemoCompleted). */
+static int decimal_tenths(const char **p, const char *end, unsigned *out)
+{
+    const char *s = *p; unsigned long long v = 0; int digits = 0;
+    while (s < end && *s == ' ') s++;
+    while (s < end && *s >= '0' && *s <= '9') { if (++digits > 9) return -1; v = v * 10 + (unsigned)(*s++ - '0'); }
+    if (!digits) return -1;
+    v *= 10;
+    if (s < end && *s == '.') {
+        s++;
+        if (s < end && *s >= '0' && *s <= '9') v += (unsigned)(*s++ - '0');
+        while (s < end && *s >= '0' && *s <= '9') s++;
+    }
+    *out = (unsigned)v; *p = s;
+    return 0;
+}
+static int literal(const char **p, const char *end, const char *text)
+{
+    size_t k = strlen(text);
+    if ((size_t)(end - *p) < k || memcmp(*p, text, k)) return -1;
+    *p += k; return 0;
+}
+int at_timedemo_line(const char *line, size_t n, unsigned *frames, unsigned *tenths, unsigned *fps10)
+{
+    const char *p = line, *end = line + n;
+    unsigned f10, s10, r10;
+    while (p < end && *p == ' ') p++;
+    if (decimal_tenths(&p, end, &f10) || f10 % 10 || literal(&p, end, " frames,") ||
+        decimal_tenths(&p, end, &s10) || literal(&p, end, " seconds:") ||
+        decimal_tenths(&p, end, &r10) || literal(&p, end, " fps")) return -1;
+    while (p < end && (*p == ' ' || *p == '\r')) p++;
+    if (p != end) return -1;
+    *frames = f10 / 10; *tenths = s10; *fps10 = r10;
+    return 0;
+}
+static const char *find_text(const char *line, size_t n, const char *needle);
+void at_timedemo_scan(struct at_timedemo *t, const char *text, size_t length)
+{
+    memset(t, 0, sizeof(*t));
+    for (size_t at = 0; at < length;) {
+        size_t start = at;
+        while (at < length && text[at] != '\n') at++;
+        size_t n = at - start; if (at < length) at++;
+        const char *line = text + start;
+        if (!n) continue;
+        t->lines++;
+        unsigned frames, tenths, fps10;
+        if (!at_timedemo_line(line, n, &frames, &tenths, &fps10)) {
+            t->runs++; t->frames = frames; t->tenths = tenths; t->fps10_last = fps10; t->fps10_sum += fps10;
+            if (t->runs == 1 || fps10 < t->fps10_min) t->fps10_min = fps10;
+            continue;
+        }
+        if (find_text(line, n, "vm/ui.qvm") || find_text(line, n, "ui.qvm")) t->ui_loaded = 1;
+        if (find_text(line, n, "CL_InitCGame:")) t->cgame_loaded = 1;
+        if (!t->error[0] && (n >= 6 && (!memcmp(line, "ERROR:", 6) || find_text(line, n, "Sys_Error") || find_text(line, n, "Hunk_Alloc failed")))) {
+            size_t k = n < sizeof(t->error) - 1 ? n : sizeof(t->error) - 1;
+            memcpy(t->error, line, k); t->error[k] = 0;
+            while (k && (t->error[k - 1] == '\r' || t->error[k - 1] == ' ')) t->error[--k] = 0;
+        }
+    }
+}
+
 int at_match(const char *pattern, const char *line, size_t length, uint32_t pid)
 {
     char p[16]; int pn = snprintf(p, sizeof(p), "%u", (unsigned)pid);
@@ -574,6 +680,61 @@ static const char *find_bytes(const char *line, size_t n, const char *needle)
     for (size_t i = 0; i + k <= n; i++) if (!memcmp(line + i, needle, k)) return line + i;
     return NULL;
 }
+static const char *find_text(const char *line, size_t n, const char *needle) { return find_bytes(line, n, needle); }
+/* fx-gamecheck: the slot of a game check's slice records (-1 when none is free). */
+static int game_slot(struct at_slice *s, int check)
+{
+    for (unsigned k = 0; k < s->games; k++) if (s->game[k].check == check) return (int)k;
+    if (s->games >= AT_GAME_SLOTS) return -1;
+    struct at_game_slice *g = &s->game[s->games];
+    memset(g, 0, sizeof(*g)); g->check = (int16_t)check;
+    return (int)s->games++;
+}
+/* A copy of the record's text from `from`, bounded, for token_value. */
+static void record_text(char *out, size_t cap, const char *line, size_t n, const char *from)
+{
+    size_t len = n - (size_t)(from - line);
+    if (len >= cap) len = cap - 1;
+    memcpy(out, from, len); out[len] = 0;
+}
+static int pid_is(const char *text, const char *key, uint32_t pid)
+{
+    char v[16];
+    return pid && token_value(text, key, v, sizeof(v)) && (uint32_t)strtoul(v, NULL, 10) == pid;
+}
+static void slice_game_line(struct at_slice *s, const struct at_check *c, uint32_t pid, const char *line, size_t n)
+{
+    const char *second = find_bytes(line, n, "[3d] second pid=");
+    const char *present = second ? NULL : find_bytes(line, n, "[display] present at=");
+    const char *ui = second || present ? NULL : find_bytes(line, n, "[win32] ui pid=");
+    const char *start = second || present || ui ? NULL : find_bytes(line, n, "[win32] start pid=");
+    if (!second && !present && !ui && !start) return;
+    int slot = game_slot(s, s->current);
+    if (slot < 0) return;
+    struct at_game_slice *g = &s->game[slot];
+    char text[AT_LINE_MAX], v[24];
+    record_text(text, sizeof(text), line, n, second ? second : present ? present : ui ? ui : start);
+    if (second && pid_is(text, "pid", pid)) {
+        char a[24], b[24];
+        if (g->gl_seconds < 65535u) g->gl_seconds++;
+        if (token_value(text, "start_us", a, sizeof(a)) && token_value(text, "end_us", b, sizeof(b)) && token_value(text, "frames", v, sizeof(v))) {
+            unsigned long long us = strtoull(b, NULL, 10) - strtoull(a, NULL, 10), frames = strtoull(v, NULL, 10);
+            unsigned long long fps = us ? (frames * 1000000ull + us / 2) / us : 0;
+            if (fps >= 2) g->hist[fps >= AT_GAME_HIST ? AT_GAME_HIST - 1 : fps]++;
+        }
+    } else if (present && token_value(text, "frames", v, sizeof(v))) {
+        unsigned long frames = strtoul(v, NULL, 10);   /* the lease's running count (display_present.c present_account) */
+        if (frames > g->presents) g->presents = (uint32_t)frames;
+    } else if (ui && !g->dialog[0] && pid_is(text, "pid", pid) && strstr(text, " api=MessageBox ")) {
+        const char *q = strstr(text, " text=\"");
+        if (q) { q += 7; size_t k = strcspn(q, "\""); if (k >= sizeof(g->dialog)) k = sizeof(g->dialog) - 1; memcpy(g->dialog, q, k); g->dialog[k] = 0; }
+    } else if (start && token_value(text, "shims", v, sizeof(v)) && (!g->start_pid || pid_is(text, "pid", pid))) {
+        char p[16];   /* resolved against the check's pid when the slice is applied */
+        g->start_pid = token_value(text, "pid", p, sizeof(p)) ? (uint32_t)strtoul(p, NULL, 10) : 0;
+        snprintf(g->shims, sizeof(g->shims), "%s", v);
+    }
+    (void)c;
+}
 void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *line, size_t n)
 {
     const char *mark = find_bytes(line, n, AT_MARK_PREFIX);
@@ -590,9 +751,20 @@ void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *
             if (i >= 0 && !strcmp(verb, "pid") && s->current == i) { s->pid[i] = (uint32_t)strtoul(extra, NULL, 10); return; }
         }
     }
+    /* fx-gamecheck: the last 3D probe verdict of the boot, before and outside every slice. */
+    const char *probe = find_bytes(line, n, "[3d] probe ");
+    if (probe) {
+        char text[AT_LINE_MAX], v[24];
+        record_text(text, sizeof(text), line, n, probe);
+        if (token_value(text, "result", v, sizeof(v))) {
+            s->probe_blocked = !strcmp(v, "blocked");
+            if (!token_value(text, "reason", s->probe_reason, sizeof(s->probe_reason))) s->probe_reason[0] = 0;
+        }
+    }
     if (s->current < 0) return;
     const struct at_check *c = &m->checks[s->current];
     uint32_t pid = s->pid[s->current] ? s->pid[s->current] : c->pid;
+    if (c->kind == AT_KIND_GAME) slice_game_line(s, c, pid, line, n);
     /* fx-deskopen: the desktop's window records inside this check's slice. */
     const char *show = find_bytes(line, n, "[desktop] first-show ");
     const char *anim = show ? NULL : find_bytes(line, n, "[desktop] animate kind=");
@@ -660,10 +832,49 @@ static int slice_windows(const struct at_slice *s, struct at_check *c, unsigned 
     if (was && c->status == AT_FAIL) changed = 1;
     return changed;
 }
+/* fx-gamecheck: the game figures and verdicts of a game check's slice. */
+static unsigned hist_rank(const struct at_game_slice *g, unsigned total, unsigned permille)
+{
+    unsigned want = (unsigned)(((unsigned long long)total * permille + 999u) / 1000u), seen = 0;
+    if (!want) want = 1;
+    for (unsigned f = 0; f < AT_GAME_HIST; f++) { seen += g->hist[f]; if (seen >= want) return f; }
+    return AT_GAME_HIST - 1;
+}
+static int slice_game(const struct at_slice *s, struct at_check *c, unsigned i)
+{
+    if (c->kind != AT_KIND_GAME || (c->status != AT_PASS && c->status != AT_FAIL)) return 0;
+    const struct at_game_slice *g = NULL;
+    for (unsigned k = 0; k < s->games; k++) if (s->game[k].check == (int16_t)i) g = &s->game[k];
+    static const struct at_game_slice none = {0};
+    if (!g) g = &none;
+    unsigned recipe = at_game_recipe(c->arg), counted = 0;
+    for (unsigned f = 0; f < AT_GAME_HIST; f++) counted += g->hist[f];
+    int was = c->status == AT_PASS, q3 = recipe == AT_GAME_Q3MENU || recipe == AT_GAME_Q3DEMO;
+    unsigned median = counted ? hist_rank(g, counted, 500) : 0;
+    at_figure_u(c->figures, sizeof(c->figures), "gl_s", g->gl_seconds);
+    if (counted) {
+        at_figure_u(c->figures, sizeof(c->figures), "gl_fps", median);
+        at_figure_u(c->figures, sizeof(c->figures), "gl_p10", hist_rank(g, counted, 100));
+    }
+    if (g->presents) at_figure_u(c->figures, sizeof(c->figures), "presents", g->presents);
+    uint32_t pid = s->pid[i] ? s->pid[i] : c->pid;
+    if (g->shims[0] && g->start_pid == pid) at_figure(c->figures, sizeof(c->figures), "shims", g->shims);
+    if (g->dialog[0]) at_figure(c->figures, sizeof(c->figures), "dialog", g->dialog);
+    if (q3 && s->probe_blocked) at_figure(c->figures, sizeof(c->figures), "probe", s->probe_reason[0] ? s->probe_reason : "blocked");
+    if (c->status == AT_PASS) {
+        if (g->dialog[0]) { c->status = AT_FAIL; at_set_reason(c, "error_dialog"); }
+        else if (q3 && s->probe_blocked) { c->status = AT_FAIL; at_set_reason(c, "probe_blocked"); }
+        else if (q3 && !g->gl_seconds) { c->status = AT_FAIL; at_set_reason(c, "no_3d_frames"); }
+        else if (q3 && counted && median < AT_GAME_FPS_FLOOR) { c->status = AT_FAIL; at_set_reason(c, "fps_low"); }
+        else if (recipe == AT_GAME_WORMS && g->presents < 2) { c->status = AT_FAIL; at_set_reason(c, "no_presents"); }
+    }
+    return was && c->status == AT_FAIL;
+}
 int at_slice_apply(const struct at_slice *s, struct at_manifest *m)
 {
     int changed = 0;
     for (unsigned i = 0; i < m->check_count; i++) changed += slice_windows(s, &m->checks[i], i);
+    for (unsigned i = 0; i < m->check_count; i++) changed += slice_game(s, &m->checks[i], i);
     for (unsigned i = 0; i < m->check_count; i++) {
         struct at_check *c = &m->checks[i];
         unsigned want = 0, have = s->expect_hit[i], rejected = s->reject_hit[i], predicates = 0;

@@ -532,5 +532,167 @@ class Wiring(unittest.TestCase):
         self.assertEqual(data[:3], bytes([0xFC, 0x31, 0xC0]))      # cld; xor ax,ax
 
 
+class GameCheck(unittest.TestCase):
+    """fx-gamecheck: the owner's games in the area self-test (kind game), the lead script and the records."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+        cls.games = {cid: c for cid, c in cls.manifest.checks.items() if c.kind == "game"}
+
+    def test_manifest_games(self):
+        programs = {cid: (c.program, c.arg) for cid, c in self.games.items()}
+        self.assertEqual(programs, {
+            "games.q3.menu": ("/Programs/Q3DEMO/quake3.exe", "q3menu"),          # C:\Programs\Q3DEMO\quake3.exe
+            "games.q3.timedemo": ("/Programs/Q3DEMO/quake3.exe", "q3demo"),
+            "games.hl": ("/SIERRA/Half-Life/hl.exe", "hl"),                     # C:\SIERRA\Half-Life\hl.exe
+            "games.worms": ("/Team17/Worms_Armageddon/wa.exe", "worms"),        # C:\Team17\Worms_Armageddon\wa.exe
+        })
+        for cid, c in self.games.items():
+            self.assertTrue(cid.startswith("games."), cid)                      # `only=games` selects them all, alone
+            self.assertIn("W32-11", c.rows)
+            self.assertIn("[win32] crash pid=%PID% ", c.reject, cid)            # a crash of the game fails it
+        self.assertGreaterEqual(self.games["games.q3.timedemo"].bound, 60000 + 120000 + 90000)   # launch, two minutes of play, quit
+        hl = self.games["games.hl"]
+        self.assertIn("[desktop] client_drop ", hl.reject)                       # fx-ghl: upd12j's dropped connection
+        self.assertIn("desktop-connection-lost", hl.reject)
+        self.assertIn("[win32] window pid=%PID% hwnd=* event=show title=*New Game", hl.expect)   # acc-hl's menu record
+        for cid in ("games.q3.menu", "games.q3.timedemo"):
+            self.assertIn("[gl] provider=software reason=", self.games[cid].reject)   # software fallback fails Quake III
+            self.assertIn("display lease=revoke pid=%PID% ", self.games[cid].expect)  # the lease was released
+        self.assertIn("display lease=revoke pid=%PID% ", self.games["games.worms"].expect)
+        self.assertEqual(self.manifest.rows["W32-11"].gap, "")                  # the row now has a runtime check
+
+    def test_predicates_name_emitted_records(self):
+        emitted = {
+            "[display] present_lease=grant pid=%PID% *result=0 ": ("src/kernel/core/display_present.c", "[display] present_lease=grant pid=%u"),
+            "[display] present_lease=first-frame pid=%PID% ": ("src/kernel/core/display_present.c", "[display] present_lease=first-frame pid=%u "),
+            "[display] present_lease=holder-fault pid=%PID%": ("src/kernel/core/display_present.c", "[display] present_lease=holder-fault pid=%u"),
+            "display lease=revoke pid=%PID% ": ("apps/desktop/win32_presenter.c", "[win32] display lease=%s pid=%u serial="),
+            "[win32] crash pid=%PID% ": ("src/kernel/proc/win32/diagnostics.c", "[win32] crash pid=%u tid="),
+            "[win32] exit pid=%PID% *reason=crash": ("src/kernel/proc/win32/diagnostics.c", "[win32] exit pid=%u code=%08x reason=%s "),
+            "[gl] provider=software reason=": ("sdk/win32/opengl32/mesa.c", "[gl] provider=software reason="),
+            "[user32] create pid=%PID% *class=CiukiAVIWindow ": ("sdk/win32/user32/windows.c", "[user32] create pid=%u tid=%u hwnd=%u parent=%u class=%s shown=%u"),
+            "[win32] window pid=%PID% hwnd=* event=show title=*New Game": ("src/kernel/proc/win32/diagnostics.c", "[win32] window pid=%u hwnd=%08x event=%s title=\\\"%s\\\""),
+            "[desktop] window pid=%PID% *title=Half-Life": ("apps/desktop/input.c", "[desktop] window pid=%u window=%u owner=%u modal=%u state=%s title=%s"),
+            "[desktop] client_drop ": ("apps/desktop/client.c", "[desktop] client_drop window=%u pending=%u"),
+            "desktop-connection-lost": ("sdk/win32/user32/desktop.c", '"desktop-connection-lost"'),
+        }
+        for cid, c in self.games.items():
+            for pattern in c.expect + c.reject:
+                self.assertIn(pattern, emitted, f"{cid}: {pattern!r} has no known emitter")
+                source, fmt = emitted[pattern]
+                self.assertIn(fmt, (ROOT / source).read_text(), f"{cid}: {source} no longer prints {fmt!r}")
+        # the slice's own records (model.c slice_game_line)
+        self.assertIn('"[3d] second pid=%u start_us=%llu end_us=%llu frames=%llu ', (ROOT / "src/kernel/drivers/video/s3savage/savage3d_owner.c").read_text())
+        self.assertIn('"[display] present at=%s path=%s us=%u bytes=%u bands=%u reads=%u frames=%u ', (ROOT / "src/kernel/core/display_present.c").read_text())
+        self.assertIn("result=blocked reason=%s", (ROOT / "src/kernel/drivers/video/render3d_probe_worker.h").read_text())
+        self.assertIn('api=%s title=\\"%s\\" text=\\"%s\\"', (ROOT / "src/kernel/proc/win32/diagnostics.c").read_text())
+        self.assertIn("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s ", (ROOT / "src/kernel/proc/win32/diagnostics.c").read_text())
+
+    def test_driver_recipes(self):
+        games = (ROOT / "apps/areatest/games.inc").read_text()
+        driver = (ROOT / "apps/areatest/areatest_main.c").read_text()
+        self.assertIn('#include "games.inc"', driver)
+        self.assertIn("case AT_KIND_GAME: s = check_game(a, c, t0); break;", driver)
+        pump = driver.split("static int pump(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("if (beat.active && now >= beat.next) heartbeat(now);", pump)    # every wait keeps the heartbeat
+        self.assertIn('mark("heartbeat", beat.id, extra);', driver)
+        self.assertIn('mark("phase", c->id, phase);', games)
+        # Quake III: console log, timedemo of the demo's own demos in a loop, quit by WM_CLOSE (End Task)
+        for switch in ("+set logfile 2", "+set timedemo 1", "demo demo001", "demo demo002", "set nextdemo vstr gc_a", "+vstr gc_a"):
+            self.assertIn(switch, games)
+        self.assertIn("ran >= AT_GAME_RUN_MS && w.td.runs", games)
+        self.assertIn("w.td.fps10_min < AT_GAME_FPS_FLOOR * 10u", games)
+        # Half-Life: 96 key presses during the intro (fx-ghl), Z is no menu mnemonic
+        self.assertEqual(games.count("game_keys(a, c, &o, KEY_Z_CODE, 48, 60, &keys)"), 2)
+        self.assertIn("#define KEY_Z_CODE 44u", games)
+        self.assertIn('game_titled(a, "Half-Life", &menu)', games)
+        # Worms: Escape to the menu; an error box is error_dialog
+        self.assertIn("game_keys(a, c, &o, KEY_ESCAPE_CODE, 2, 1500, &keys)", games)
+        self.assertIn('game_titled(a, "Error", &e)', games)
+        # launch as the Start menu does: the shortcut through shell-open, never a direct exec
+        self.assertIn('launch(a, "shell-open", path)', games)
+        self.assertIn("profile_location(12, user, sizeof(user)), profile_machine_folder(35,", games)
+        self.assertIn('at_set_reason(c, "not_installed"); return AT_SKIP;', games)
+        self.assertIn("game_desktop_back(a, c)", games)
+        model = (ROOT / "apps/areatest/model.h").read_text()
+        self.assertIn("#define AT_GAME_FPS_FLOOR 12u", model)
+        self.assertIn("#define AT_GAME_HEARTBEAT_MS 5000u", model)
+        self.assertIn("#define AT_GAME_RUN_MS 120000u", model)
+        self.assertEqual(TOOL.GAME_RECIPES, tuple(re.search(r'AT_GAME_NAMES \{"none", (.*)\}', model).group(1).replace('"', "").split(", ")))
+
+    def test_documented(self):
+        text = (ROOT / "docs/design/area-selftest.md").read_text()
+        for marker in ("## 9. Games", "only=games", "heartbeat", "t23_games.py", "AT_GAME_FPS_FLOOR", "qconsole.log"):
+            self.assertIn(marker, text, marker)
+
+
+GAME_REPORT = """CiukiOS area self-test format=1 run=0badc0de request=00c0ffee build=0.9 started=1000
+EVALUATED driver_complete=1 log_slices=4 kernel_checks=0 shots=2
+CHECK PASS games.q3.menu kind=game area=5 ms=61000 pid=67 rows=W32-11,DS-11 via=shortcut open_ms=4100 menu_ms=21000 quit_ms=900 desk_frames=3 gl_s=40 gl_fps=48 gl_p10=30 log=ok
+CHECK {q3} games.q3.timedemo kind=game area=5 ms=150000 pid=68 rows=W32-11,DS-11{reason} via=shortcut td_runs=2 td_fps=21.6 td_min=20.0 gl_s=120 gl_fps=21 gl_p10=13
+CHECK PASS games.hl kind=game area=5 ms=70000 pid=69 rows=W32-11 via=shortcut keys=96 menu_ms=40000 quit_ms=2000 desk_frames=4 log=ok
+CHECK SKIP games.worms kind=game area=5 ms=0 pid=0 rows=W32-11,MM-10 reason=not_installed
+SHOT games.q3.menu games.q3.menu-menu.bmp
+SHOT games.hl games.hl-menu.bmp
+{summary}"""
+
+
+class LeadScript(unittest.TestCase):
+    """fx-gamecheck: scripts/test/t23_games.py on copied reports (no SSH)."""
+
+    def run_script(self, text, *extra):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "AREAREPORT.TXT"
+            path.write_text(text)
+            return subprocess.run([sys.executable, str(ROOT / "scripts/test/t23_games.py"), "--report", str(path), "--netlog", folder, *extra],
+                                  capture_output=True, text=True, timeout=60)
+
+    def test_verdicts(self):
+        summary = "SUMMARY checks=4 passed=3 failed=0 skipped=1 unchecked=0 kernel=0 rows=3 rows_pass=3 rows_fail=0 rows_skip=0 rows_unchecked=0 rows_kernel=0 ms=1"
+        ok = self.run_script(GAME_REPORT.format(q3="PASS", reason="", summary=summary))
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("games.q3.timedemo    PASS\n", ok.stdout)
+        self.assertIn("td_fps=21.6", ok.stdout)
+        self.assertIn("reason=not_installed", ok.stdout)
+        self.assertIn("screenshots: games.q3.menu-menu.bmp games.hl-menu.bmp", ok.stdout)
+        bad = self.run_script(GAME_REPORT.format(q3="FAIL", reason=" reason=fps_low", summary=summary))
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("reason=fps_low", bad.stdout)
+        self.assertIn("under the 12 fps floor", bad.stdout)
+        only = self.run_script(GAME_REPORT.format(q3="FAIL", reason=" reason=fps_low", summary=summary), "--games", "hl")
+        self.assertEqual(only.returncode, 0, only.stdout)                     # one game selected: the others are not judged
+        self.assertNotIn("games.q3", only.stdout)
+        skipped = self.run_script(GAME_REPORT.format(q3="PASS", reason="", summary=summary), "--games", "worms")
+        self.assertEqual(skipped.returncode, 3)                               # nothing was played
+
+    def test_incomplete_names_the_last_heartbeat(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = Path(folder) / "AREATEST.LOG"
+            report.write_text(GAME_REPORT.format(q3="PENDING", reason="", summary="RUNNING games.q3.timedemo"))
+            (Path(folder) / "boot-000041-0badc0de-1.log").write_text(
+                "[user 9] [areatest] phase games.q3.timedemo timedemo\n"
+                "[user 9] [areatest] heartbeat games.q3.timedemo phase=timedemo,t=95,pid=68,alive=1\n"
+                "[3d] second pid=68 start_us=1 end_us=2 frames=1\n")
+            r = subprocess.run([sys.executable, str(ROOT / "scripts/test/t23_games.py"), "--report", str(report), "--netlog", folder],
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("report incomplete", r.stdout)
+        self.assertIn("heartbeat games.q3.timedemo phase=timedemo,t=95,pid=68,alive=1", r.stdout)
+
+    def test_refuses_unknown_game(self):
+        r = subprocess.run([sys.executable, str(ROOT / "scripts/test/t23_games.py"), "--report", "x", "--games", "doom"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("unknown game", r.stderr)
+
+    def test_floor_matches_the_model(self):
+        script = (ROOT / "scripts/test/t23_games.py").read_text()
+        self.assertIn("FPS_FLOOR = 12", script)
+        self.assertIn('"ciuki-areatest run only={selected}"', script.replace("f\"ciuki-areatest", "\"ciuki-areatest"))
+        self.assertIn('"scp", "-O"', script)
+
+
 if __name__ == "__main__":
     unittest.main()
