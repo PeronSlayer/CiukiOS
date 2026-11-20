@@ -345,7 +345,16 @@ int desk_text_cluster_advance(int font, const char *s, size_t *used)
  * resolution per glyph (desk_font_scale, glyph_index: 49% of a Files layout on the host twin).
  * Results are identical: each entry is desk_text_advance(font, c). */
 struct ascii_advances { const struct desk_font *face; int font, pixels, size, plain; int16_t advance[0x7f - 0x20]; };
-static __thread struct ascii_advances ascii_memo[8];
+/* Per process: the host replay models processes with threads, so the host build keeps one copy per
+ * thread (as client.c and clipboard.c); CiukiOS has no compiler TLS and each process has its own copy. */
+#ifndef DU_PROCESS_LOCAL
+#ifdef __linux__
+#define DU_PROCESS_LOCAL _Thread_local
+#else
+#define DU_PROCESS_LOCAL
+#endif
+#endif
+static DU_PROCESS_LOCAL struct ascii_advances ascii_memo[8];
 static int ascii_safe(const char *s)
 {
     unsigned char c=(unsigned char)s[0];

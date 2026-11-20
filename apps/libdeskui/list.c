@@ -85,8 +85,17 @@ struct label_cache {
     int font; uint64_t key, tick;
     const char **text; uint16_t *width;
 };
-static __thread struct label_cache label_caches[LABEL_CACHE_SLOTS];
-static __thread uint64_t label_tick;
+/* Per process: the host replay models processes with threads, so the host build keeps one copy per
+ * thread (as client.c and clipboard.c); CiukiOS has no compiler TLS and each process has its own copy. */
+#ifndef DU_PROCESS_LOCAL
+#ifdef __linux__
+#define DU_PROCESS_LOCAL _Thread_local
+#else
+#define DU_PROCESS_LOCAL
+#endif
+#endif
+static DU_PROCESS_LOCAL struct label_cache label_caches[LABEL_CACHE_SLOTS];
+static DU_PROCESS_LOCAL uint64_t label_tick;
 static void label_cache_drop(struct label_cache *c)
 { free(c->text); free(c->width); memset(c, 0, sizeof(*c)); }
 void du_list_labels_changed(const struct du_widget *w)
