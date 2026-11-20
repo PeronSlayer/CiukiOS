@@ -265,6 +265,9 @@ BOOL u32_directory(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
 BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
                    const char *name, const void *data, DWORD n,
                    struct w32r_reply *reply, void *result, DWORD cap) {
+  /* fx-w32first: a directory read sees this process's deferred changes. */
+  if (u32_sync_deferred && (op == W32R_WINDOW_GET || op == W32R_WINDOW_ENUM || op == W32R_WINDOW_CLASS))
+    u32_sync_flush();
   const char *utf8=name ? name : "";
   unsigned length=w32_strlen(utf8);
   if (length>1020) return u32_fail(87);
@@ -350,7 +353,76 @@ static BOOL same_bytes(const void *a, const void *b, UINT n) {
       return 0;
   return 1;
 }
+/* fx-w32first: while a window is being created (CreateWindowEx, the
+ * controls of a dialog template), a change to a window that already has its
+ * directory record (title from WM_NCCREATE, WS_VISIBLE from the show) is
+ * recorded and sent once when the outermost creation ends, instead of one
+ * synchronous w32srv round trip per change. USER keeps every window of the
+ * process locally, so this process sees the new state at once (Windows 98
+ * keeps window management in USER itself, Resource Kit chapter 28, "Core
+ * System Components"). Another process can only see it through w32srv, so
+ * any directory read and any message to another thread flushes first. */
+UINT u32_sync_deferred;
+static DWORD hold_tid;
+static UINT hold_depth;
+/* One creating thread holds at a time (USER is released around desktop
+ * waits, so another thread may create meanwhile: it just sends at once). */
+BOOL u32_sync_begin(void) {
+  DWORD tid = u32_tid();
+  if (hold_depth && hold_tid != tid)
+    return 0;
+  hold_tid = tid;
+  hold_depth++;
+  return 1;
+}
+void u32_sync_end(BOOL held) {
+  if (!held || !hold_depth)
+    return;
+  if (!--hold_depth) {
+    hold_tid = 0;
+    if (u32_sync_deferred)
+      u32_sync_flush();
+  }
+}
+#ifdef W32_HOST_MODEL
+UINT u32_sync_rpcs; /* host tests: WINDOW_SET round trips sent */
+#endif
+static BOOL sync_now(struct u32_window *w);
 BOOL u32_sync_window(struct u32_window *w) {
+  if (hold_depth && w->synced && hold_tid == u32_tid()) {
+    if (!w->sync_deferred) {
+      w->sync_deferred = 1;
+      u32_sync_deferred++;
+    }
+    u32_display_cache();
+    return 1;
+  }
+  if (w->sync_deferred) {
+    w->sync_deferred = 0;
+    u32_sync_deferred--;
+  }
+  return sync_now(w);
+}
+BOOL u32_sync_flush(void) {
+  BOOL ok = 1;
+  for (UINT i = 0; u32_sync_deferred && i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    if (!w->handle || !w->sync_deferred)
+      continue;
+    w->sync_deferred = 0;
+    u32_sync_deferred--;
+    if (!sync_now(w))
+      ok = 0;
+  }
+  return ok;
+}
+void u32_sync_forget(struct u32_window *w) {
+  if (w->sync_deferred) {
+    w->sync_deferred = 0;
+    u32_sync_deferred--;
+  }
+}
+static BOOL sync_now(struct u32_window *w) {
   uint8_t data[sizeof(struct w32r_window) + W32R_NAME];
   /* fx-wormsauto: the owner too (GW_OWNER across processes). */
   struct w32r_window v = {U32_PTR(w->handle), w->pid,       w->tid,
@@ -366,6 +438,9 @@ BOOL u32_sync_window(struct u32_window *w) {
     return 1;
   }
   struct w32r_reply r;
+#ifdef W32_HOST_MODEL
+  u32_sync_rpcs++;
+#endif
   BOOL ok = u32_directory(W32R_WINDOW_SET, w->handle, 0, 0, 0, "", data, sizeof(v) + 1 + n,
                           &r, 0, 0);
   if (ok) {

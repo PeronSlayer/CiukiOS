@@ -3969,7 +3969,16 @@ static void *links_thread(void *arg)
             if(!result && link_cancelled(w))result=-ECANCELED;
             if (!result) result=ciuki_win32_shell_launch_origin(r,w->completed_origin);
             free(r);
-            pthread_mutex_lock(&w->mutex); w->repair_result=resolution.result; w->result=result; w->completed=1; w->launch_busy=0; w->scan_requested=1; pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
+            /* fx-w32first: a launch rescans the shortcuts only when it rewrote one
+             * (a repaired target). The full walk otherwise ran during every
+             * program's start (T23 b768d41c: the links worker desktop#50 at
+             * 304 per mille, 291 of it in the kernel, and "[sched] inherit
+             * from=telephon.exe to=desktop#50 reason=drive" while the Win32
+             * loader bound its DLLs). New shortcuts of an installer are found
+             * when its last window closes and on the program-change notice. */
+            pthread_mutex_lock(&w->mutex); w->repair_result=resolution.result; w->result=result; w->completed=1; w->launch_busy=0;
+            if (resolution.result==FM_LINK_REPAIRED) w->scan_requested=1;
+            pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else links_scan_once(w,games);
     }
     return NULL;

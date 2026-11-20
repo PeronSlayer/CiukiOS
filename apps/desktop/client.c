@@ -262,6 +262,15 @@ static int process_being_closed(const struct desktop *d, uint32_t pid)
     return 0;
 }
 static void tx_release(struct desktop *, struct desk_client *);
+/* fx-w32first: no other program window of client i's process remains. */
+int desk_program_last_window(const struct desktop *d, int i)
+{
+    const struct desk_client *c=&d->clients[i];
+    if (!c->pid) return 1;
+    for (int j=0;j<DESK_CLIENTS;j++)
+        if (j!=i && d->clients[j].window && !d->clients[j].internal && d->clients[j].pid==c->pid) return 0;
+    return 1;
+}
 void desk_drop_client(struct desktop *d, int i)
 {
     struct desk_client *c = &d->clients[i];
@@ -330,8 +339,11 @@ void desk_drop_client(struct desktop *d, int i)
     if (popup && d->routed_popup==id) d->routed_popup=0;
     if (c->window) desk_tip_out(d,i);   /* fx-followups1: a tooltip fades out */
     if (c->window) desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
-    /* f2-95: a closing program (an installer) may have added shortcuts. */
-    if (c->window && !c->internal) d->v3_links_force|=DESK_LINKS_SCAN;
+    /* f2-95: a closing program (an installer) may have added shortcuts.
+     * fx-w32first: the program's last window, not each of its dialogs: the
+     * shortcut walk (desktop.c links_scan_once) holds the drive and 20-30 %
+     * of the CPU that the program's next window or the next program needs. */
+    if (c->window && !c->internal && desk_program_last_window(d,i)) d->v3_links_force|=DESK_LINKS_SCAN;
     if (c->pixels && !c->internal) d->ops.unmap((void *)c->pixels, c->info.allocation_bytes);
     if (c->surface >= 0) d->ops.close(c->surface);
     for (unsigned k=0;k<c->tx_count;k++) queued_attachments_close(d,&c->tx[(c->tx_head+k)%DESK_TX_MAX]);

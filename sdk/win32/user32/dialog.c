@@ -953,6 +953,9 @@ HWND u32_dialog_create_ex(HINSTANCE instance, const struct u32_template *t,
   d->menu = menu;
   d->owns_menu = menu != 0;
   w->dialog = d;
+  /* fx-w32first: the controls of the template are created as one unit; their
+   * directory updates are sent together before WM_INITDIALOG (u32_sync_end). */
+  BOOL held = u32_sync_begin();
   if (font)
     SendMessageA(h, WM_SETFONT, (WPARAM)font, 0);
   for (UINT i = 0; i < t->count && IsWindow(h); i++) {
@@ -975,6 +978,7 @@ HWND u32_dialog_create_ex(HINSTANCE instance, const struct u32_template *t,
     if (!c) {
       if (t->style & DS_NOFAILCREATE)
         continue;
+      u32_sync_end(held);
       DestroyWindow(h);
       return 0;
     }
@@ -1002,6 +1006,7 @@ HWND u32_dialog_create_ex(HINSTANCE instance, const struct u32_template *t,
         (cs & 15) == BS_DEFPUSHBUTTON)
       d->defid = it->id;
   }
+  u32_sync_end(held);
   if (!IsWindow(h))
     return 0;
   HWND first = GetNextDlgTabItem(h, 0, 0);

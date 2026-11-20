@@ -214,11 +214,27 @@ BOOL W32API UnregisterClassA(const char *n, HINSTANCE i) {
   w32_fill(c, 0, sizeof(*c));
   return 1;
 }
+static HWND create_window(DWORD ex, const char *klass, const char *title,
+                          DWORD style, int x, int y, int width, int height,
+                          HWND parent, HANDLE menu, HINSTANCE instance,
+                          void *param);
+/* fx-w32first: the directory changes of a creation (the WM_NCCREATE text,
+ * the show) reach w32srv once, when the outermost creation returns
+ * (u32_sync_window). */
 HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
                             DWORD style, int x, int y, int width, int height,
                             HWND parent, HANDLE menu, HINSTANCE instance,
                             void *param) {
   U32_GUARD;
+  BOOL held = u32_sync_begin();
+  HWND h = create_window(ex, klass, title, style, x, y, width, height, parent, menu, instance, param);
+  u32_sync_end(held);
+  return h;
+}
+static HWND create_window(DWORD ex, const char *klass, const char *title,
+                          DWORD style, int x, int y, int width, int height,
+                          HWND parent, HANDLE menu, HINSTANCE instance,
+                          void *param) {
   /* f5-10C: predefined control atoms and the dialog class register lazily. */
   static const char *const predefined[] = {"BUTTON",  "EDIT",      "STATIC",
                                            "LISTBOX", "SCROLLBAR", "COMBOBOX"};
@@ -278,11 +294,29 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     u32_fail(8);
     return 0;
   }
+  /* fx-w32first: the directory record is created complete, in one RPC
+   * (Wine 10.0 dlls/win32u/window.c create_window_handle: the
+   * create_window request carries parent, owner, style and class). The
+   * parent and owner are those assigned below; the title is the empty text
+   * USER holds until WM_NCCREATE stores it (store_window_text). */
+  HWND record_parent = 0, record_owner = 0;
+  if ((style & WS_CHILD) || parent == HWND_MESSAGE ||
+      (u32_window(parent) && !u32_root(u32_window(parent))))
+    record_parent = parent;
+  else {
+    struct u32_window *top = u32_window(parent) ? u32_root(u32_window(parent)) : 0;
+    record_owner = top ? top->handle : parent;
+  }
+  struct w32r_window record = {0, u32_pid(), u32_tid(), U32_PTR(record_parent), c->atom,
+                               style & ~WS_VISIBLE, U32_PTR(record_owner)};
   struct w32r_reply r;
-  if (!u32_directory(W32R_WINDOW_ALLOC, parent==U32_MESSAGE?U32_MESSAGE:0, u32_tid(), c->atom, style, title, 0,
-                     0, &r, 0, 0))
+  if (!u32_directory(W32R_WINDOW_ALLOC, parent==U32_MESSAGE?U32_MESSAGE:0, record.tid, c->atom,
+                     record.flags, "", &record, sizeof(record), &r, 0, 0))
     return 0;
   w32_fill(w, 0, sizeof(*w));
+  record.hwnd = r.key;
+  w->synced = 1;
+  w->synced_record = record;
   w->surface.fd = -1;
   w->handle = (HWND)(uintptr_t)r.key;
   HWND hwnd = w->handle;
@@ -822,6 +856,7 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
   }
   u32_backend.drop_surface(&w->surface);
   struct w32r_reply r;
+  u32_sync_forget(w); /* fx-w32first: a freed record needs no deferred update */
   BOOL ok = u32_directory(W32R_WINDOW_FREE, h, 0, 0, 0, "", 0, 0, &r, 0, 0);
   w->cls->refs--;
   u32_free(w->extra);

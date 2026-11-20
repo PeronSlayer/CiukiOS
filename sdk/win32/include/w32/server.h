@@ -183,8 +183,19 @@ struct w32r_window {
 #define W32R_BEGIN 1u
 #define W32R_WRITE 2u
 #define W32R_READ 3u
-/* Optional diagnostic prelude: offset is the caller TID, never authority. */
+/* Optional diagnostic prelude: offset is the caller TID, never authority.
+ * fx-w32first: a client announces it once per connection and calling thread
+ * (the server keeps it across transactions), not before every request. */
 #define W32R_CALLER 4u
+/* fx-w32first: packet version of a client that takes the reply inline. The
+ * server answers every packet with the version it was sent. When the BEGIN
+ * or WRITE fragment that completes a version-2 request is answered, that
+ * answer also carries the first min(total, 232) reply bytes in `bytes`;
+ * READ continues at that offset, and a reply that fit is already released.
+ * A small RPC is then one send and one receive, as a Wine server call is one
+ * write and one read (Wine 10.0 dlls/ntdll/unix/server.c send_request and
+ * wait_reply). Version-1 clients (native tools) keep the READ exchange. */
+#define W32R_PACKET_INLINE 2u
 struct w32r_packet {
     uint32_t version, id, kind, total, offset, error;
     uint8_t bytes[232];
