@@ -75,6 +75,56 @@ def game_oracle(bpp,fullscreen):
     result[at:at+depth//8]=((1<<min(depth,24))-1).to_bytes(depth//8,'little')
     return bytes(result)
 
+def worms_cab():
+    """data1.cab of the owner's Worms Armageddon CD (local only, never tracked)."""
+    configured = os.environ.get('CIUKI_WORMS_CD')
+    bases = [Path(configured)] if configured else \
+        [base/'legacy/local/worms-cd/full' for base in (ROOT, ROOT.parent/'CiukiOS', Path.home()/'Desktop/CiukiOS')]
+    return next((b/'Install/data1.cab' for b in bases if (b/'Install/data1.cab').is_file()), None)
+
+def is5_extract(cab, wanted, root):
+    """InstallShield 5 cabinet (header inside data1.cab, as unshield's
+    libunshield/header.c and file.c read it: common header, cab descriptor,
+    file table of directory then file descriptor offsets; compressed files
+    are 16-bit-length chunks of raw deflate). wanted maps (lower-case
+    directory, lower-case name) to a path below root. Returns the paths written."""
+    import struct, zlib
+    data = cab.read_bytes()
+    _, _, _, descriptor, _ = struct.unpack_from('<5I', data, 0)
+    table = descriptor + struct.unpack_from('<I', data, descriptor + 0x0c)[0]
+    directories = struct.unpack_from('<I', data, descriptor + 0x1c)[0]
+    files = struct.unpack_from('<I', data, descriptor + 0x28)[0]
+    offsets = struct.unpack_from('<%dI' % (directories + files), data, table)
+    def text(at):
+        return data[at:data.index(b'\0', at)].decode('latin-1')
+    names = [text(table + offsets[i]).lower() for i in range(directories)]
+    written = []
+    for i in range(files):
+        at = table + offsets[directories + i]
+        name_at, directory, flags, expanded, compressed = struct.unpack_from('<IIHII', data, at)
+        offset = struct.unpack_from('<I', data, at + 0x26)[0]
+        try:
+            key = (names[directory] if directory < len(names) else '', text(table + name_at).lower())
+        except ValueError:
+            continue
+        if key not in wanted:
+            continue
+        body = data[offset:offset + compressed]
+        if flags & 4:
+            out, p = b'', 0
+            while p < len(body):
+                n = struct.unpack_from('<H', body, p)[0]
+                out += zlib.decompressobj(-15).decompress(body[p + 2:p + 2 + n])
+                p += 2 + n
+            body = out
+        if len(body) != expanded:
+            continue
+        target = root/wanted[key]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+        written.append(wanted[key])
+    return written
+
 class DirectDrawTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -188,6 +238,59 @@ class DirectDrawTests(unittest.TestCase):
         coverage=json.loads((self.out/'builtin/ddraw-coverage.json').read_text())
         self.assertTrue(coverage['exports'])
         self.assertTrue(all(e['status']=='implemented' for e in coverage['exports']))
+
+    def test_real_team17_directx2d_frontend_and_dxmfc_fonts(self):
+        """fx-gworms: the owner's DirectX2D.dll in the i386 PE replay (pe_dx2d.c)."""
+        import signal
+        import shutil
+        from tests.host.win32.adapter import build
+        cab = worms_cab()
+        if not cab:
+            self.skipTest('no local Worms Armageddon CD (legacy/local/worms-cd/full or $CIUKI_WORMS_CD)')
+        out = self.out/'dx2d-pe';shutil.rmtree(out, ignore_errors=True);out.mkdir(parents=True)
+        run = out/'run'
+        try:
+            # Private files: extracted under build/ only, removed below.
+            wanted = {('', 'directx2d.dll'): 'DirectX2D.dll', ('graphics', 'backdrop.bmp'): 'Graphics/backdrop.bmp',
+                      ('graphics\\background stuff', 'stars.bmp'): 'Graphics/Background Stuff/stars.bmp',
+                      ('graphics', 'stdfont.bmp'): 'Graphics/StdFont.bmp', ('graphics', 'medfont.bmp'): 'Graphics/MedFont.bmp',
+                      ('graphics', 'bigfont.bmp'): 'Graphics/BigFont.bmp', ('graphics', 'smlfont.bmp'): 'Graphics/SmlFont.bmp'}
+            found = is5_extract(cab, wanted, run)
+            self.assertEqual(sorted(found), sorted(wanted.values()))
+            host = build.build(out/'core')
+            shutil.copyfile(out/'core/i686-pc-windows-msvc/ntdll.dll', out/'ntdll.dll')
+            sources = [ROOT/'sdk/win32/ddraw'/s for s in ddraw.SOURCES if s != 'native.c']
+            sources += [ROOT/'sdk/win32/gdi32'/s for s in gdi32.SOURCES if not s.startswith('compiler')]
+            sources += [ROOT/'sdk/win32/services/bytes.c', ROOT/'sdk/win32/kernel32/compiler.c',
+                        ROOT/'sdk/win32/kernel32/compiler.S', ROOT/'tests/host/win32/no_environment.c',
+                        HERE/'shim.c', HERE/'pe_support.c', HERE/'pe_dx2d.c']
+            objects = []
+            for i, source in enumerate(sources):
+                obj = out/f'{i}.obj'
+                subprocess.run(['clang', *gdi32.FLAGS, '-ffunction-sections', '-fdata-sections',
+                                '-I'+str(ROOT/'sdk/win32/include'), '-I'+str(ROOT/'src/kernel/include'),
+                                '-c', str(source), '-o', str(obj)], check=True)
+                objects.append(str(obj))
+            image = out/'dx2d-replay.exe'
+            # /opt:noref: with reference elimination lld bound the replay's
+            # locally defined KERNEL32 stand-ins that gdi32 imports (HeapCreate,
+            # MapViewOfFile...) to the image base; CreateDIBSection jumped to 400000h.
+            subprocess.run(['lld-link', '/machine:x86', '/entry:entry@0', '/nodefaultlib', '/safeseh:no',
+                            '/ignore:4217', '/timestamp:0', '/incremental:no', '/opt:noref', '/base:0x400000',
+                            '/subsystem:console,4.0', '/out:'+str(image), *objects,
+                            str(out/'core/i686-pc-windows-msvc/ntdll.lib')], check=True)
+            probe = subprocess.run([host, 'validate', image], capture_output=True, text=True, timeout=10)
+            if probe.returncode == -signal.SIGSYS:
+                self.skipTest('Sandbox denies baseline Linux i386 adapter syscall (SIGSYS); PE execution unverified')
+            self.assertEqual(probe.returncode, 0, probe.stdout+probe.stderr)
+            # The replay opens DirectX2D.dll and Graphics\\... relative to its directory, as wa.exe does.
+            result = subprocess.run([host, 'exec-core', image, out], capture_output=True, text=True, timeout=120, cwd=run)
+            (self.out/'dx2d-pe.log').write_text(result.stdout+result.stderr)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            self.assertIn('RESULT 0', result.stdout)
+            self.assertIn('PASS fx-gworms real DirectX2D.dll', result.stdout)
+        finally:
+            shutil.rmtree(run, ignore_errors=True)
 
     def test_indexed_actual_pe_replay_loss_order_pixels_and_allocations(self):
         import signal
