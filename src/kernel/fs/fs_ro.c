@@ -181,6 +181,7 @@ static int view(struct fs_ro_volume *vol, uint64_t dir, struct fs_ro_view **out)
     if (e) { view_free(v); return e; }
     v->next = vol->views; vol->views = v; vol->view_count++; *out = v; return 0;
 }
+static void parent_note(struct fs_ro_volume *, uint64_t, uint64_t);
 int fs_ro_lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out)
 {
     if (!name || !out) return -FS_EINVAL;
@@ -209,6 +210,7 @@ int fs_ro_lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct 
     }
     if (!hit) return -FS_ENOENT;
     if (hit->status) return hit->status;
+    if (v->changed) parent_note(v, hit->id, dir); /* fx-gap61 w32r4 */
     *out = *hit; return 0;
 }
 int fs_ro_next(struct fs_ro_volume *v, uint64_t dir, uint32_t *cursor, struct fs_ro_node *out)
@@ -249,6 +251,65 @@ static void views_patch(struct fs_ro_volume *v, uint64_t id)
             n->attr = (uint8_t)((n->attr & FS_RO_DIRECTORY) | (fresh.attr & ~FS_RO_DIRECTORY));
         }
 }
+/* fx-gap61 w32r4: change events (fs_ro.h). Only cached views are read: no I/O. */
+static void report(struct fs_ro_volume *v, const struct fs_ro_change *c)
+{
+    if (v->changed && c->classes) v->changed(v->changed_ctx, v, c);
+}
+/* The cached view entry `name` of directory dir (before a remove/rename). */
+static bool view_entry(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out)
+{
+    for (struct fs_ro_view *w = v->views; w; w = w->next) {
+        if (w->directory != dir) continue;
+        for (unsigned i = 0; i < w->count; i++) {
+            struct fs_ro_node *n = at(w, i);
+            if (path_equal(name, n->name) || (n->alias[0] && path_equal(name, n->alias))) { *out = *n; return true; }
+        }
+    }
+    return false;
+}
+static void parent_note(struct fs_ro_volume *v, uint64_t id, uint64_t dir)
+{
+    for (unsigned i = 0; i < FS_RO_PARENT_CACHE; i++)
+        if (v->parent_cache[i].id == id && v->parent_cache[i].dir == dir) return;
+    unsigned i = v->parent_next++ % FS_RO_PARENT_CACHE;
+    v->parent_cache[i].id = id; v->parent_cache[i].dir = dir;
+}
+/* A known entry left dir (remove: to_dir 0; rename: to_dir); an unknown one clears every pair. */
+static void parent_moved(struct fs_ro_volume *v, bool known, uint64_t id, uint64_t dir, uint64_t to_dir)
+{
+    for (unsigned i = 0; i < FS_RO_PARENT_CACHE; i++) {
+        if (!known) { v->parent_cache[i].id = v->parent_cache[i].dir = 0; continue; }
+        if (v->parent_cache[i].id != id || v->parent_cache[i].dir != dir) continue;
+        if (to_dir) v->parent_cache[i].dir = to_dir; else v->parent_cache[i].id = v->parent_cache[i].dir = 0;
+    }
+}
+struct ro_parents { uint64_t dir[FS_RO_CHANGE_PARENTS]; unsigned count; bool anywhere; };
+static void parent_add(struct ro_parents *p, uint64_t dir)
+{
+    for (unsigned k = 0; k < p->count; k++) if (p->dir[k] == dir) return;
+    if (p->count == FS_RO_CHANGE_PARENTS) p->anywhere = true; else p->dir[p->count++] = dir;
+}
+/* Directories whose cached views list id (taken before views_patch can drop them). */
+static void parents(struct fs_ro_volume *v, uint64_t id, struct ro_parents *p)
+{
+    p->count = 0; p->anywhere = false;
+    if (!v->changed) return;
+    for (struct fs_ro_view *w = v->views; w && !p->anywhere; w = w->next) {
+        bool listed = false;
+        for (unsigned i = 0; i < w->count && !listed; i++) listed = at(w, i)->id == id;
+        if (listed) parent_add(p, w->directory);
+    }
+    for (unsigned i = 0; i < FS_RO_PARENT_CACHE; i++)
+        if (id && v->parent_cache[i].id == id) parent_add(p, v->parent_cache[i].dir);
+    if (!p->count) p->anywhere = true;
+}
+static void report_data(struct fs_ro_volume *v, const struct ro_parents *p, uint64_t id, uint32_t classes)
+{
+    struct fs_ro_change c = {.id = id, .classes = classes, .kind = FS_RO_CHANGE_DATA, .anywhere = p->anywhere};
+    if (p->anywhere) { report(v, &c); return; }
+    for (unsigned k = 0; k < p->count; k++) { c.dir = c.to_dir = p->dir[k]; report(v, &c); }
+}
 int fs_ro_writable(struct fs_ro_volume *v)
 {
     int e = fs_ro_check(v); if (e) return e;
@@ -263,6 +324,9 @@ int fs_ro_create(struct fs_ro_volume *v, uint64_t dir, const char *name, uint8_t
     if (v->ops->flags & FS_RO_STREAM_SYNTAX) for (const char *p = name; *p; p++) if (*p == ':') return -FS_EOPNOTSUPP;
     views_drop(v);
     e = v->ops->write->create(v, dir, name, attr, directory, out);
+    if (!e) parent_note(v, out->id, dir);
+    if (!e) report(v, &(struct fs_ro_change){.dir = dir, .to_dir = dir, .id = out->id, .kind = FS_RO_CHANGE_CREATE,
+        .classes = directory ? FS_RO_CHANGE_DIR_NAME : FS_RO_CHANGE_FILE_NAME, .directory = directory, .known = true});
     if (!e) e = fs_ro_check(v);
     return e;
 }
@@ -271,7 +335,9 @@ int fs_ro_write(struct fs_ro_volume *v, uint64_t id, uint64_t pos, const void *b
     if (!done || (n && !buf)) return -FS_EINVAL;
     *done = 0; int e = fs_ro_writable(v); if (e) return e;
     e = v->ops->write->write(v, id, pos, buf, n, done);
+    struct ro_parents p; parents(v, id, &p);
     views_patch(v, id);
+    if (!e || *done) report_data(v, &p, id, FS_RO_CHANGE_SIZE | FS_RO_CHANGE_LAST_WRITE);
     if (!e) e = fs_ro_check(v);
     return e;
 }
@@ -279,15 +345,25 @@ int fs_ro_resize(struct fs_ro_volume *v, uint64_t id, uint64_t size)
 {
     int e = fs_ro_writable(v); if (e) return e;
     e = v->ops->write->resize(v, id, size);
+    struct ro_parents p; parents(v, id, &p);
     views_patch(v, id);
+    if (!e) report_data(v, &p, id, FS_RO_CHANGE_SIZE | FS_RO_CHANGE_LAST_WRITE);
     return e ? e : fs_ro_check(v);
 }
 int fs_ro_remove(struct fs_ro_volume *v, uint64_t dir, const char *name)
 {
     int e = fs_ro_writable(v); if (e) return e;
     if (!name) return -FS_EINVAL;
+    struct fs_ro_node old; bool known = v->changed && view_entry(v, dir, name, &old);
     views_drop(v);
     e = v->ops->write->remove(v, dir, name);
+    if (!e) parent_moved(v, known, known ? old.id : 0, dir, 0);
+    if (!e) {
+        bool directory = known && (old.attr & FS_RO_DIRECTORY);
+        report(v, &(struct fs_ro_change){.dir = dir, .to_dir = dir, .id = known ? old.id : 0, .kind = FS_RO_CHANGE_REMOVE,
+            .classes = !known ? FS_RO_CHANGE_FILE_NAME | FS_RO_CHANGE_DIR_NAME : directory ? FS_RO_CHANGE_DIR_NAME : FS_RO_CHANGE_FILE_NAME,
+            .directory = directory, .known = known});
+    }
     return e ? e : fs_ro_check(v);
 }
 int fs_ro_rename(struct fs_ro_volume *v, uint64_t from_dir, const char *from, uint64_t to_dir, const char *to)
@@ -296,22 +372,35 @@ int fs_ro_rename(struct fs_ro_volume *v, uint64_t from_dir, const char *from, ui
     int e = fs_ro_writable(v); if (e) return e;
     if (!from || !to) return -FS_EINVAL;
     if ((e = path_validate_name(to, units, &length))) return e;
+    struct fs_ro_node old; bool known = v->changed && view_entry(v, from_dir, from, &old);
     views_drop(v);
     e = v->ops->write->rename(v, from_dir, from, to_dir, to);
+    if (!e) parent_moved(v, known, known ? old.id : 0, from_dir, to_dir);
+    if (!e) {
+        bool directory = known && (old.attr & FS_RO_DIRECTORY);
+        report(v, &(struct fs_ro_change){.dir = from_dir, .to_dir = to_dir, .id = known ? old.id : 0, .kind = FS_RO_CHANGE_RENAME,
+            .classes = !known ? FS_RO_CHANGE_FILE_NAME | FS_RO_CHANGE_DIR_NAME : directory ? FS_RO_CHANGE_DIR_NAME : FS_RO_CHANGE_FILE_NAME,
+            .directory = directory, .known = known});
+    }
     return e ? e : fs_ro_check(v);
 }
 int fs_ro_set_attr(struct fs_ro_volume *v, uint64_t id, uint8_t attr)
 {
     int e = fs_ro_writable(v); if (e) return e;
     e = v->ops->write->set_attr(v, id, attr);
+    struct ro_parents p; parents(v, id, &p);
     views_patch(v, id);
+    if (!e) report_data(v, &p, id, FS_RO_CHANGE_ATTRIBUTES);
     return e ? e : fs_ro_check(v);
 }
 int fs_ro_set_times(struct fs_ro_volume *v, uint64_t id, uint64_t create, uint64_t access, uint64_t write)
 {
     int e = fs_ro_writable(v); if (e) return e;
     e = v->ops->write->set_times(v, id, create, access, write);
+    struct ro_parents p; parents(v, id, &p);
     views_patch(v, id);
+    if (!e) report_data(v, &p, id, (create ? FS_RO_CHANGE_CREATION : 0) | (access ? FS_RO_CHANGE_LAST_ACCESS : 0) |
+                                   (write ? FS_RO_CHANGE_LAST_WRITE : 0));
     return e ? e : fs_ro_check(v);
 }
 int fs_ro_sync(struct fs_ro_volume *v)

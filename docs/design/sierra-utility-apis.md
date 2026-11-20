@@ -73,10 +73,14 @@ saved and restored; the existing HALFTONE renderer does not yet apply its
 gamma/color transform. Resetting printer driver settings is also unsupported.
 These are remaining rendering gaps, not evidence of complete GDI compatibility.
 
-The UART facade supports immediate polling and finite constant read/write
-timeouts. Flow control, 1.5 stop bits, finite inter-byte or multiplier timeouts,
-infinite waits and overlapped COM handles are explicitly refused with
-ERROR_NOT_SUPPORTED. SetupComm queue sizes are advisory. USB joystick results
+The UART facade applies every COMMTIMEOUTS combination (inter-byte interval,
+total multiplier and constant, MAXDWORD special cases, no timeouts) and supports
+overlapped COM handles: ReadFile, WriteFile and WaitCommEvent with an OVERLAPPED
+complete at once or return ERROR_IO_PENDING, ReadFileEx/WriteFileEx queue their
+completion routine, and PurgeComm, CancelIo and CloseHandle abort pending
+operations (fx-gap61 w32r4, `docs/validation/fx-gap61-w32r4-comio.md`). Software
+flow control and 1.5 stop bits are still refused with ERROR_NOT_SUPPORTED.
+SetupComm queue sizes are advisory. USB joystick results
 are normalized native HID axes; JOY_RETURNRAWDATA is unsupported for USB, while
 the analog path can return raw values. Legacy capture messages contain the
 first four buttons; extended polling exposes the native button mask.

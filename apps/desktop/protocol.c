@@ -390,7 +390,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
     }
     if(p->opcode==DESK_V3_ABOUT_CLOSED)   /* fx-aboutui round 4: server to client, the token of the request it closes */
         return !client && !n && !m->fd_count && !p->window_id && !p->generation && p->request;
-    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_REGIONAL || p->opcode==DESK_REGIONAL_CHANGED || p->opcode==DESK_V3_RESULT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
+    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_REGIONAL || p->opcode==DESK_REGIONAL_CHANGED || p->opcode==DESK_HOTKEY || p->opcode==DESK_HOTKEY_PRESSED || p->opcode==DESK_V3_RESULT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
     switch (p->opcode) {
     case DESK_LAUNCH:
         /* v3 launch: byte count followed by one argument. G15B: Win32's
@@ -448,6 +448,19 @@ static int v3_parse(const struct ciuki_message *m, int client,
         }
         memcpy(p->title,b+4,48); p->title[48]=0;
         expected=52; break;
+    case DESK_HOTKEY:
+        /* fx-gap61 w32r4: op, window, id, modifiers, virtual key, thread (protocol.h). */
+        if (!client || n!=24 || m->fd_count || !p->request) return 0;
+        p->flags=desk_get32(b); p->index=desk_get32(b+4); p->values[0]=desk_get32(b+8);
+        p->values[1]=desk_get32(b+12); p->values[2]=desk_get32(b+16); p->count=desk_get32(b+20);
+        if (p->flags>1 || (p->values[1]&~0x400fu) || !p->count || (p->flags && (!p->values[2] || p->values[2]>254)))
+            return 0;
+        expected=24; break;
+    case DESK_HOTKEY_PRESSED:
+        if (client || n!=16 || m->fd_count || p->request) return 0;
+        p->index=desk_get32(b); p->values[0]=desk_get32(b+4); p->values[1]=desk_get32(b+8); p->count=desk_get32(b+12);
+        if (!p->count || (p->values[1]&0xfff0u) || !(p->values[1]>>16) || (p->values[1]>>16)>254) return 0;
+        expected=16; break;
     case DESK_REGIONAL_CHANGED:
         if (client || n!=4 || m->fd_count || p->request) return 0;
         p->index=desk_get32(b); if (p->index>=DESK_REGIONAL_FIELDS) return 0;
@@ -709,7 +722,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
     case DESK_V3_RESULT:
         if (client || n!=8) return 0;
         p->index=desk_get32(b); p->result=(int32_t)desk_get32(b+4);
-        if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_REGIONAL && p->index!=DESK_LAUNCH && p->index!=DESK_ACCESS_SUBSCRIBE) || !p->request || p->result>0 || p->result < -4095) return 0;
+        if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_REGIONAL && p->index!=DESK_HOTKEY && p->index!=DESK_LAUNCH && p->index!=DESK_ACCESS_SUBSCRIBE) || !p->request || p->result>0 || p->result < -4095) return 0;
         expected=8; break;
     case DESK_V3_ACTIVATE:
         if (n!=8 && (!client && n!=12)) return 0;

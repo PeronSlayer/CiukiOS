@@ -222,6 +222,7 @@ class NtfsWritePaths(unittest.TestCase):
         volume = RW.mkimg(OUT / f"{self._testMethodName}-e.vol", mib=64)
         p = self.run_bin("kernel32_ntfs", system, volume)
         self.assertIn("PASS fx-bc-ntfsw Win32", p.stdout)
+        self.assertIn("PASS fx-gap61 w32r4 NTFS change notification", p.stdout)
         self.ntfs3g_consistent(volume)
         self.assertEqual(RW.cat(volume, "/Games/Half-Life Demo/config settings.cfg"), pattern(0, 150000, 1))
         self.assertEqual(RW.cat(volume, "/log.txt"), b"line1\nline2\n")

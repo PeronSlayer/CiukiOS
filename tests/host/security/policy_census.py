@@ -448,6 +448,11 @@ MAP['devctl'] = {
     'COM_SET_CHARS': ('own-session port owner with write access (COM fd, generation)',
                       'tests/host/com_test.c::COM_SET_CHARS::-EACCES'),
     'COM_GET_CHARS': ('own-session port owner (COM fd, generation)', 'tests/host/com_test.c::COM_GET_CHARS'),
+    # fx-gap61 w32r4: overlapped COM ReadFile/WriteFile steps (W32 file service only; GENERIC_READ/WRITE
+    # by direction, pinned user buffer) and the CancelIo/CloseHandle wake of the caller's own lease.
+    'COM_TRANSFER': ('own-session port owner with read or write access by direction (COM handle, generation)',
+                     'tests/host/com_test.c::COM_TRANSFER::com_transfer_user(&d,&t,cancelled)==-EBADF'),
+    'COM_CANCEL': ('own-session port owner (COM handle, generation)', 'tests/host/com_test.c::COM_CANCEL'),
     'DISK_GET_INFO': (ANY + ' (copied geometry)', 'tests/host/libdisk_test.c::DISK_GET_INFO'),
     'DISK_LEASE_STATE': (ANY + ' (bounded lease state)', 'tests/host/proc/disk_test.c::DISK_LEASE_STATE'),
     'DISK_LEASE_ACQUIRE': (SETUP, DEV + '::DISK_LEASE_ACQUIRE'),

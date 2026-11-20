@@ -114,7 +114,10 @@ static int32_t h1_shared_call(void *record,uint32_t size) {
         a->result=W32_WAIT_TIMEOUT; return 0;
     } else if (h->operation==W32_SECTION && size==sizeof(struct ciuki_w32_section_args)) {
         struct ciuki_w32_section_args *a=record;
-        if (a->kind!=W32_SEC_PAGEFILE || a->protect!=(4u|0x08000000u)) return -38;
+        /* KERNEL32 sends the page protection alone since fx-instengines2 (SEC_COMMIT is the section
+         * kind, sdk/win32/kernel32/core.c CreateFileMappingA): DPLAYX's PAGE_READWRITE | SEC_COMMIT
+         * arrives as PAGE_READWRITE (fx-gap61 w32r4: the model still wanted the SEC bit). */
+        if (a->kind!=W32_SEC_PAGEFILE || a->protect!=4u) return -38;
         a->error=0; a->result=0;
         if (!a->bytes || a->bytes>1024u*1024u) { a->error=87; return 0; }
         struct h1_shared_object *o=h1_shared_create(W32_OBJ_SECTION,a->name,&a->error);

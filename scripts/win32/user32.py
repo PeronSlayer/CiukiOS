@@ -140,6 +140,9 @@ def build(out, base, flags):
     # fx-gap61 g61w32r3: Windows 98 exports that are another export under a second name.
     for alias,target in win98_exports.ALIASES['user32.dll'].items():
         if alias not in exports:exports[alias]=exports[target]
+    # fx-gap61 w32r4: an IMPL obligation must be implemented (as gdi32.py and audio.py check).
+    lacking=win98_exports.implemented('user32.dll')-exports.keys()
+    if lacking:raise ValueError('user32 lacks Windows 98 implementations: '+', '.join(sorted(lacking)))
     wide=wide_gate(objects,exports,objdir,'user32.dll',MINUS_ONE_FAILURES,flags)
     names=stubs.imports((ROOT/'docs/design/research/win32-layer-2026-10-14.md').read_text()).get('user32.dll',set())
     names |= stubs.imports((ROOT/'docs/design/win32-census/fixtures.txt').read_text()).get('user32.dll',set())

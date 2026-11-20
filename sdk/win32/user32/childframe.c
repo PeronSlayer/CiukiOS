@@ -82,6 +82,7 @@ static UINT button_command(struct u32_window *w, UINT hit, BOOL *enabled) {
 }
 
 /* ---- painting ------------------------------------------------------------ */
+HWND u32_move_size_window; /* fx-gap61 w32r4: the window in a move/size loop */
 static HWND pressed_window;
 static UINT pressed_hit;
 static BOOL pressed_in;
@@ -482,6 +483,8 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
   struct u32_child_outline outline = {.child = h, .parent = parent};
   struct u32_child_outline *previous = thread->child_outline;
   thread->child_outline = &outline;
+  HWND outer_move_size = u32_move_size_window;
+  u32_move_size_window = h; /* fx-gap61 w32r4: GetGUIThreadInfo hwndMoveSize */
   MSG msg;
   for (UINT guard = 0; guard < 1000000; guard++) {
     if (!IsWindow(h) || GetCapture() != h)
@@ -584,6 +587,7 @@ void u32_child_track(HWND h, UINT command, LPARAM lp) {
     DispatchMessageA(&msg);
   }
   thread->child_outline = previous;
+  u32_move_size_window = outer_move_size;
   if (changed && IsWindow(h)) {
     if (!accept && full)
       track_place(h, start, size);

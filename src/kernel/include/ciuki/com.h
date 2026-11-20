@@ -47,8 +47,13 @@ int com_wait(unsigned index, uint32_t generation, bool write, unsigned timeout_m
  * waits until an event, a mask change (events 0), close or cancellation. */
 int com_wait_event(unsigned index, uint32_t generation, struct ciuki_com_event *, bool (*cancelled)(void));
 int com_control(unsigned index, uint32_t generation, uint32_t op, void *record, unsigned size, bool writable);
+/* fx-gap61 w32r4: one bounded step of a Win32 COM ReadFile/WriteFile (COM_TRANSFER);
+ * data is a kernel buffer of t->bytes (<= CIUKI_COM_QUEUE). */
+int com_transfer_step(unsigned index, uint32_t generation, struct ciuki_com_transfer *t, void *data,
+                      bool (*cancelled)(void));
 int com_device_open(struct file_description *, uint32_t flags);
 void com_device_close(struct file_description *);
 int com_rw_user(struct file_description *, uint32_t address, uint32_t bytes, bool write);
+int com_transfer_user(struct file_description *, struct ciuki_com_transfer *, bool (*cancelled)(void));
 int com_devctl(struct process *, int32_t fd, uint32_t op, uint32_t address, uint32_t bytes);
 #endif

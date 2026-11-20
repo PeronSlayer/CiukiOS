@@ -28,6 +28,8 @@ static int32_t native_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t e
 /* fx-bc-ax8 round 4: the named pipe layer (npipe.c) shares the gate. */
 int32_t k32_native_call(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t edx) { return native_gate(op, ebx, ecx, edx); }
 extern void k32_comm_opened(const char *, HANDLE, DWORD) __attribute__((weak));
+/* fx-gap61 w32r4: ReadFile/WriteFile on a COM port KERNEL32 opened (comm.c). */
+extern int k32_comm_io(HANDLE, void *, DWORD, DWORD *, OVERLAPPED *, int, BOOL *) __attribute__((weak));
 extern int k32_npipe_name(const char *) __attribute__((weak));
 extern HANDLE k32_npipe_open(const char *, DWORD, SECURITY_ATTRIBUTES *, DWORD) __attribute__((weak));
 extern int k32_npipe_is(HANDLE) __attribute__((weak));
@@ -167,7 +169,7 @@ HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
     return K32_INVALID;
   if (disposition == 2 || disposition == 4)
     SetLastError(a.error);
-  if ((flags & 0x40000000u) && k32_comm_opened)   /* WaitCommEvent is asynchronous only on these */
+  if (k32_comm_opened)   /* COM ports: COMMTIMEOUTS, overlapped I/O with FILE_FLAG_OVERLAPPED */
     k32_comm_opened(name, (HANDLE)(uintptr_t)a.result, flags);
   return (HANDLE)(uintptr_t)a.result;
 }
@@ -206,6 +208,8 @@ BOOL W32API ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
   if(k32_native_std(h)>=0 && k32_mailslot_is && k32_mailslot_is(h))return k32_mailslot_rw(h,p,n,done,ov,0);
   if(k32_native_std(h)>=0)return native_io(k32_native_std(h),p,n,done,ov,0);
   if(k32_console_handle && k32_console_handle(h)){if(ov){SetLastError(87);return 0;}return ReadConsoleA(h,p,n,done,0);}
+  BOOL comm;
+  if (k32_comm_io && k32_comm_io(h, p, n, done, ov, 0, &comm)) return comm;
   return io(h, p, n, done, ov, W32_F_READ);
 }
 BOOL W32API WriteFile(HANDLE h, const void *p, DWORD n, DWORD *done,
@@ -214,6 +218,8 @@ BOOL W32API WriteFile(HANDLE h, const void *p, DWORD n, DWORD *done,
   if(k32_native_std(h)>=0 && k32_mailslot_is && k32_mailslot_is(h))return k32_mailslot_rw(h,(void *)p,n,done,ov,1);
   if(k32_native_std(h)>=0)return native_io(k32_native_std(h),(void *)p,n,done,ov,1);
   if(k32_console_handle && k32_console_handle(h)){if(ov){SetLastError(87);return 0;}return WriteConsoleA(h,p,n,done,0);}
+  BOOL comm;
+  if (k32_comm_io && k32_comm_io(h, (void *)p, n, done, ov, 1, &comm)) return comm;
   return io(h, (void *)p, n, done, ov, W32_F_WRITE);
 }
 BOOL W32API GetOverlappedResult(HANDLE h, OVERLAPPED *ov, DWORD *done,

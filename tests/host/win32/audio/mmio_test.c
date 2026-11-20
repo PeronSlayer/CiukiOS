@@ -34,6 +34,11 @@ BOOL W32API CloseHandle(HANDLE h) {
   (void)h;
   return 1;
 }
+/* fx-gap61 w32r4: mmioRename's DOS procedure (covered by the media suite). */
+BOOL W32API MoveFileA(const char *from, const char *to) {
+  (void)from, (void)to;
+  return 0;
+}
 DWORD W32API GetFileSize(HANDLE h, DWORD *p) {
   (void)h;
   (void)p;

@@ -73,6 +73,30 @@ int com_rw_user(struct file_description *d, uint32_t address, uint32_t bytes, bo
     if (t) { t->operation=0; t->cleanup=0; }
     operation_free(o); return e ? e : n;
 }
+/* fx-gap61 w32r4: COM_TRANSFER for the Win32 file service. The user buffer
+ * is pinned before any byte leaves the receive queue, so a read never drops
+ * data it consumed; at most CIUKI_COM_QUEUE bytes move per step. */
+int com_transfer_user(struct file_description *d, struct ciuki_com_transfer *t, bool (*cancelled)(void))
+{
+    bool write=!!(t->flags&CIUKI_COM_TRANSFER_WRITE);
+    if (write ? (d->flags&O_ACCMODE)==O_RDONLY : (d->flags&O_ACCMODE)==O_WRONLY) return -EBADF;
+    if (!security_device_session(proc_current()) && !security_device_system(proc_current())) return -EACCES;
+    if (t->bytes>CIUKI_IO_MAX) return -EINVAL;
+    struct ciuki_com_transfer step=*t;
+    if (step.bytes>CIUKI_COM_QUEUE) step.bytes=CIUKI_COM_QUEUE;
+    struct com_operation *o=kzalloc(sizeof(*o)); if (!o) return -ENOMEM;
+    o->description=d; o->process=proc_current(); d->object.retain(&d->object);
+    struct proc_thread *th=proc_thread_for(g_current);
+    if (th) { th->operation=o; th->cleanup=operation_free; }
+    int e=step.bytes ? ua_pin(o->process->memory,&o->pin,t->buffer,step.bytes,!write) : 0; o->pinned=step.bytes && !e;
+    if (!e && write && step.bytes) e=copy_from_user(o->copied,t->buffer,step.bytes);
+    if (!e) e=com_transfer_step(d->node->drive,d->com_generation,&step,o->copied,cancelled);
+    if (!e && !write && step.result) e=copy_to_user(t->buffer,o->copied,step.result);
+    if (th) { th->operation=0; th->cleanup=0; }
+    operation_free(o);
+    t->abort=step.abort; t->cancel=step.cancel; t->result=e ? 0 : step.result;
+    return e;
+}
 struct ppp_user {
     struct file_description *description;
     struct process *process;

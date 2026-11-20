@@ -116,8 +116,22 @@ struct np_router {
     /* fx-gap61 round 3: RAP NetWkstaUserLogon on server\IPC$ (CIUKI_NETWORK_DOMAIN_LOGON). */
     int (*logon_callbacks[NP_PROVIDERS])(void *,const struct np_domain_logon *);
     struct np_cached *cache[NP_CACHE];
-
+    /* fx-gap61 w32r4: directory change notification for changes this machine
+     * makes through the router (the Windows 9x IFS manager signals the changes
+     * that pass through it). Called after a successful mutation, with the
+     * router lock held: it must not block, do I/O or reenter the router.
+     * root[0..root_bytes) is the share root (\\server\share), path the
+     * provider-relative changed entry, classes FILE_NOTIFY_CHANGE_* bits. */
+    void (*changed)(void *,const char *root,unsigned root_bytes,const char *path,uint32_t classes);
+    void *changed_ctx;
 };
+#define NP_CHANGE_FILE_NAME 0x001u
+#define NP_CHANGE_DIR_NAME 0x002u
+#define NP_CHANGE_ATTRIBUTES 0x004u
+#define NP_CHANGE_SIZE 0x008u
+#define NP_CHANGE_LAST_WRITE 0x010u
+#define NP_CHANGE_LAST_ACCESS 0x020u
+#define NP_CHANGE_CREATION 0x040u
 void np_init(struct np_router *,struct np_host);
 void np_destroy(struct np_router *);
 int np_register(struct np_router *,const struct np_ops *,void *);

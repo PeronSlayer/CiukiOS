@@ -14,7 +14,9 @@ from scripts import build_kernel
 
 SOURCES = ('dib.c', 'region.c', 'objects.c', 'clip.c', 'bitmap.c', 'palette.c',
            'draw.c', 'path.c', 'utilities.c', 'render3d.c', 'printing.c', 'printprops.c', 'text.c', 'font.c', 'compat.c', 'upper.c', 'metafile.c',
-           'uniscribe.c', 'bridge.c', 'pixelformat.c', 'wine_dibdrv.c', 'compiler.c', 'compiler.S')
+           'uniscribe.c', 'bridge.c', 'pixelformat.c', 'wine_dibdrv.c', 'w32r4.c', 'compiler.c', 'compiler.S')
+# fx-gap61 w32r4: Windows 9x GDI32 data exports (Wine 10.0 gdi32.spec `extern`), sdk/win32/gdi32/palette.c.
+DATA_EXPORTS = ('pfnSelectPalette', 'pfnRealizePalette')
 C_EXPORTS = ('w32_dib_validate','w32_dib_raw','w32_dib_rgb','w32_dib_encode',
              'w32_dib_put','w32_gdi_rop3','w32_dib_blt')
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-O2',
@@ -42,6 +44,9 @@ def build(out, base=0x72000000, flags=None):
             for name in C_EXPORTS:
                 if re.search(r'\bT _'+name+r'\s*$',nm,re.M):
                     exports[name]=name
+            for name in DATA_EXPORTS:  # fx-gap61 w32r4: Windows 9x data exports
+                if re.search(r'\b[DdBb] _'+name+r'\s*$',nm,re.M):
+                    exports[name]=name
     from scripts.win32 import user32 as user_generator
     wide = user_generator.wide_gate(objects, exports, out, 'gdi32.dll', (), FLAGS)
     imports = stubs.imports((ROOT/'docs/design/research/win32-layer-2026-10-14.md').read_text()).get('gdi32.dll', set())
@@ -50,6 +55,10 @@ def build(out, base=0x72000000, flags=None):
     from scripts.win32 import win98_exports
     imports |= win98_exports.names('gdi32.dll')  # fx-w32exports
     imports |= {f'#{n}' for n in win98_exports.unnamed('gdi32.dll')}  # Windows 98 ordinal-only slots
+    # fx-gap61 w32r4: Windows 98 exports that are another export under a second name.
+    for alias, target in win98_exports.ALIASES.get('gdi32.dll', {}).items():
+        if target in exports and alias not in exports:
+            exports[alias] = exports[target]
     lacking = win98_exports.implemented('gdi32.dll') - exports.keys()
     if lacking:
         raise ValueError('gdi32 lacks Windows 98 implementations: ' + ', '.join(sorted(lacking)))
@@ -74,13 +83,14 @@ def build(out, base=0x72000000, flags=None):
                                            ' CreateDirectoryA@8\n RemoveDirectoryA@4\n MoveFileA@8\n GetLastError@0\n GetCurrentProcessId@0\n GetFullPathNameA@16\n GetModuleHandleA@4\n LoadLibraryA@4\n FreeLibrary@4\n GetProcAddress@8\n SetLastError@4\n WriteFile@20\n'
                                            ' GetTickCount@0\n GetVersion@0\n GetSystemTime@4\n GetEnvironmentVariableA@12\n'
                                            ' GetUserDefaultUILanguage@0\n'
-                                           ' HeapCreate@12\n HeapDestroy@4\n HeapAlloc@12\n HeapFree@12\n')]:  # fx-hlplay round 2: gdi_alloc's private heap; fx-l10n: printer properties (w32/ui_language.h)   # G31's file/path imports, G23's GetTickCount, sec-user-05's USERPROFILE queue
+                                           ' HeapCreate@12\n HeapDestroy@4\n HeapAlloc@12\n HeapFree@12\n'
+                                           ' GlobalLock@4\n GlobalUnlock@4\n')]:  # fx-hlplay round 2: gdi_alloc's private heap; fx-l10n: printer properties (w32/ui_language.h)   # G31's file/path imports, G23's GetTickCount, sec-user-05's USERPROFILE queue
         definition = out/f'gdi32-{dll}.def'
         definition.write_text(f'LIBRARY {dll}.dll\nEXPORTS\n'+declarations)
         subprocess.run(['llvm-dlltool', '-m', 'i386', '-k', '-d', str(definition), '-l', str(out/f'gdi32-{dll}.lib')], check=True)
     definition = out/'gdi32.def'
     pin = lambda n: win98_exports.pin_suffix('gdi32.dll', n)  # Windows 98 SE ordinals (ordinal imports bind by number)
-    definition.write_text('LIBRARY gdi32.dll\nEXPORTS\n'+''.join(f' {n}={target}{pin(n)}\n' for n,target in sorted(exports.items()))+
+    definition.write_text('LIBRARY gdi32.dll\nEXPORTS\n'+''.join(f' {n}={target}{pin(n)}'+(' DATA' if n in DATA_EXPORTS else '')+'\n' for n,target in sorted(exports.items()))+
                           ''.join((f' ordinal_{name[1:]}=missing{i} @{name[1:]} NONAME' if name.startswith('#') else
                                    f' {name}='+(typed[name][1] if name in typed else f'missing{i}')+pin(name))+'\n'
                                   for i,name in enumerate(missing)))

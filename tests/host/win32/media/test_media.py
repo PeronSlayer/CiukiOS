@@ -612,6 +612,28 @@ class Media(unittest.TestCase):
                                   check=True).stdout
             self.assertNotRegex(text, r'\b(?:xmm\d|mm[0-7])\b', dll)
 
+    # fx-gap61 w32r4: Windows 98 WINMM functions ported from Wine 10.0 (docs/validation/fx-gap61-w32r4-ports.md).
+    def test_w32r4_midi_mci_driver_services(self):
+        exe = compile_program('w32r4-winmm', [HERE / 'w32r4_winmm_test.c', *MCI_SOURCES, AUDIO / 'mcicmd.c'])
+        stdout, trace = self.run_harness(exe, 'w32r4-winmm')
+        self.assertIn('PASS fx-gap61 w32r4 WINMM driver, MCI and MIDI ports', stdout)
+        for part in ('mciLoadCommandResource/mciFreeCommandResource', 'midiOutMessage/midiInMessage',
+                     'midiStreamPosition', 'mciGetDriverData/mciSetDriverData/mciDriverNotify/mciDriverYield'):
+            self.assertIn('TRACE w32r4 ' + part, stdout)
+        self.assertIn('NOTIFY t=', trace)  # mciDriverNotify reached the MM_MCINOTIFY path
+
+    def test_w32r4_mmio_io_procedures(self):
+        exe = compile_program('w32r4-mmio', [HERE / 'w32r4_mmio_test.c', ROOT / 'sdk/win32/services/bytes.c'])
+        p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, env=env())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('PASS fx-gap61 w32r4 MMIO I/O procedures, buffers, messages and renames', p.stdout)
+
+    def test_w32r4_driver_callback_and_flags(self):
+        exe = compile_program('w32r4-driver', [HERE / 'w32r4_driver_test.c'])
+        p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, env=env())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('PASS fx-gap61 w32r4 DriverCallback and GetDriverFlags', p.stdout)
+
     def test_midi_and_mci_string_fuzz(self):
         exe = compile_program('mci-fuzz', [HERE / 'mci_fuzz.c', *MCI_SOURCES])
         p = subprocess.run([str(exe), str(self.fixtures), '20000'], capture_output=True, text=True,

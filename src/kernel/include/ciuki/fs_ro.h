@@ -97,6 +97,35 @@ struct fs_ro_ops {
     const struct fs_ro_write_ops *write; /* fx-bc-ntfsw: optional, see below */
 };
 struct fs_ro_view;
+/* fx-gap61 w32r4: directory change notification (FindFirstChangeNotification)
+ * for writable fs_ro volumes (NTFS). Every mutation wrapper below reports one
+ * event after it changed the volume, from the mutating task, under VFS_IO
+ * (the namespace lock released). The hook (fs_ro_volume.changed, set by the
+ * VFS when the volume is attached, null otherwise) must not block or do I/O.
+ * classes are the FILE_NOTIFY_CHANGE_* bits. dir is the parent directory id
+ * of the changed entry; to_dir differs only for a move; id is the entry when
+ * known. A data change of an id (write, resize, attributes, times) names the
+ * directories whose name views list the id; when none is cached, or more
+ * than FS_RO_CHANGE_PARENTS do, `anywhere` asks the VFS to signal every watch
+ * of the volume (a spurious signal, never a lost one). For remove and rename
+ * `known` says whether the entry was found in the cached view of its
+ * directory (its kind and id are then exact). */
+#define FS_RO_CHANGE_FILE_NAME 0x001u
+#define FS_RO_CHANGE_DIR_NAME 0x002u
+#define FS_RO_CHANGE_ATTRIBUTES 0x004u
+#define FS_RO_CHANGE_SIZE 0x008u
+#define FS_RO_CHANGE_LAST_WRITE 0x010u
+#define FS_RO_CHANGE_LAST_ACCESS 0x020u
+#define FS_RO_CHANGE_CREATION 0x040u
+#define FS_RO_CHANGE_PARENTS 4u
+#define FS_RO_PARENT_CACHE 16u
+enum fs_ro_change_kind { FS_RO_CHANGE_CREATE, FS_RO_CHANGE_REMOVE, FS_RO_CHANGE_RENAME, FS_RO_CHANGE_DATA };
+struct fs_ro_change {
+    uint64_t dir, to_dir, id;
+    uint32_t classes;
+    enum fs_ro_change_kind kind;
+    bool directory, known, anywhere;
+};
 struct fs_ro_volume {
     const struct fs_ro_ops *ops;
     struct block_cache *cache;
@@ -111,6 +140,15 @@ struct fs_ro_volume {
     const char *diagnostic;
     bool writable;            /* fx-bc-ntfsw: read-write mount (ops->write set) */
     const char *ro_reason;    /* why a writable driver mounted read-only */
+    /* fx-gap61 w32r4: change hook (above); set after mount by the VFS. */
+    void (*changed)(void *, struct fs_ro_volume *, const struct fs_ro_change *);
+    void *changed_ctx;
+    /* Recent (id, parent directory) pairs from lookups and creations, so a
+     * data change of an open file names its directory without I/O after its
+     * view was dropped. A remove or rename of an entry not found in the
+     * cached view clears it (a stale pair could name the wrong directory). */
+    struct { uint64_t id, dir; } parent_cache[FS_RO_PARENT_CACHE];
+    unsigned parent_next;
 };
 extern const struct fs_ro_ops iso9660_ops;
 extern const struct fs_ro_ops ntfs_ops;

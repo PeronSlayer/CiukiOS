@@ -480,6 +480,7 @@ struct mci_device {
   uint32_t yield_data;
   int32_t break_key;
   uintptr_t break_window;
+  uintptr_t driver_data; /* fx-gap61 w32r4: mciSetDriverData (Wine dwPrivate) */
 };
 const struct mci_driver *mci_wave_driver(void);
 const struct mci_driver *mci_seq_driver(void);

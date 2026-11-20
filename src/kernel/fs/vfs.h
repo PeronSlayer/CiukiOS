@@ -105,8 +105,21 @@ struct vfs_startup_hint {
  * exact (more than VFS_WATCH_DIRS directories, or a directory moved into the
  * tree) the watch becomes `wide` and signals for any change of its volume,
  * the safe direction (a notification may be spurious, never lost).
- * Read-only providers, network shares and NTFS have no FAT hook and never
- * signal. All fields are protected by identity_lock. */
+ * All fields are protected by identity_lock.
+ * fx-gap61 w32r4: the same service covers the other providers.
+ * - fs_ro volumes (NTFS, CD-ROM): every fs_ro mutation wrapper reports its
+ *   event (fs_ro.h fs_ro_change) and the watch matches it by directory id,
+ *   with the same subtree set; a read-only volume (ISO 9660) never mutates.
+ * - Media: attaching, expiring or detaching the volume of a drive (disc
+ *   insert, eject, swap; floppy or USB media change) signals every watch of
+ *   that drive letter; the watch stays bound to the letter.
+ * - Network shares (`net`): mutations made by this machine through the
+ *   network router signal at once (np_router.changed, matched by canonical
+ *   UNC directory); changes made by another machine are found by a bounded
+ *   poll: vfs_watch_poll_network lists the watched directory (a subtree
+ *   watch: at most VFS_WATCH_NET_DIRS directories) at most every
+ *   VFS_WATCH_NET_POLL_MS and compares per-class digests of the entries.
+ *   A tree over the bound signals on every poll (spurious, never lost). */
 #define VFS_WATCHES 64u
 #define VFS_WATCH_OWNER 16u
 #define VFS_WATCH_DIRS 64u
@@ -119,11 +132,29 @@ struct vfs_startup_hint {
 #define VFS_NOTIFY_CREATION 0x040u
 #define VFS_NOTIFY_SECURITY 0x100u
 #define VFS_NOTIFY_ALL 0x17fu
+#define VFS_WATCH_NET_DIRS 32u
+#define VFS_WATCH_NET_POLL_MS 5000u
+#define VFS_WATCH_NET_PATH 1040u /* NP_PATH */
+#define VFS_WATCH_NET_ARENA 8192u /* queued subdirectory names of one poll */
+enum { VFS_NET_FILE_NAMES, VFS_NET_DIR_NAMES, VFS_NET_ATTRIBUTES, VFS_NET_SIZE, VFS_NET_LAST_WRITE,
+       VFS_NET_LAST_ACCESS, VFS_NET_CREATION, VFS_NET_DIGESTS };
+struct vfs_watch_net {
+    uint32_t uid, session;         /* np_identity of the watching caller */
+    uint64_t serial;               /* names the watch across an unlocked listing */
+    uint32_t next_poll;            /* fs_now_ms when the next listing is due */
+    uint64_t digest[VFS_NET_DIGESTS];
+    bool baseline, failed;
+    char unc[VFS_WATCH_NET_PATH];     /* canonical \\server\share\dir: local events */
+    char display[VFS_WATCH_NET_PATH]; /* the caller's spelling: listed through its mapping */
+};
 struct vfs_watch {
-    struct fat_volume *volume; /* null once the volume went away */
+    struct fat_volume *volume; /* FAT; null once the volume went away */
+    struct fs_ro_volume *ro;   /* fx-gap61 w32r4: fs_ro (NTFS, CD); null once detached */
+    struct vfs_watch_net *net; /* fx-gap61 w32r4: network share */
     uint64_t mount;
-    uint32_t dir, filter, owner, ndirs;
-    uint32_t dirs[VFS_WATCH_DIRS]; /* subtree: directory clusters (root = 0), dirs[0] = dir */
+    uint64_t dir;
+    uint32_t filter, owner, ndirs, drive; /* drive: letter index, 26 for none (network) */
+    uint64_t dirs[VFS_WATCH_DIRS]; /* subtree: FAT clusters (root = 0) or fs_ro ids, dirs[0] = dir */
     bool subtree, pending, wide;
     void (*signal)(void *);
     void *context;
@@ -314,6 +345,9 @@ struct vfs {
     struct vfs_version_watch version_watches[VFS_VERSION_PINS];
     uint64_t next_version_watch;
     struct vfs_watch *watches[VFS_WATCHES]; /* identity_lock; fx-gap61 w32r3 */
+    fs_lock watch_poll_lock; /* fx-gap61 w32r4: one network watch listing at a time; before the router lock */
+    uint64_t next_watch_serial; /* identity_lock */
+    unsigned watch_poll_cursor; /* identity_lock */
     struct vfs_change changes[VFS_CHANGES];
     /* G29d start queue (identity_lock): ring of `startup_count` hints from
      * `startup_head`; one flusher at a time. Counters are diagnostics. */
@@ -465,6 +499,23 @@ uint64_t vfs_change_generation(struct vfs *, struct fat_volume *, uint32_t paren
  * runs under the identity lock, from the mutating task, and must not block. */
 int vfs_watch_add_locked(struct vfs *, struct fat_volume *, uint32_t dir, bool subtree, uint32_t filter,
                          uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
+/* fx-gap61 w32r4: watch the fs_ro directory id `dir` of drive `drive`
+ * (NTFS, CD-ROM), same rules; a subtree of a writable volume is read here. */
+int vfs_watch_add_ro_locked(struct vfs *, unsigned drive, struct fs_ro_volume *, uint64_t dir, bool subtree, uint32_t filter,
+                            uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
+/* fx-gap61 w32r4: watch a network directory: unc is its canonical UNC (np_resolve), display the caller's path
+ * (listed through the caller's connection), uid/session the caller's np_identity. Takes no I/O; any lock may be
+ * held. vfs_watch_prime_network then takes the first listing: call it with no VFS or router lock held, before
+ * the watch is visible to anyone who could remove it. */
+int vfs_watch_add_network(struct vfs *, uint32_t uid, uint32_t session, const char *unc, const char *display, bool subtree,
+                          uint32_t filter, uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
+void vfs_watch_prime_network(struct vfs *, struct vfs_watch *);
+/* fx-gap61 w32r4: list the next due network watch (at most VFS_WATCH_NET_DIRS directories) and signal it when a
+ * class of its filter changed. No VFS or router lock held. Returns 1 when a watch was listed, 0 otherwise. */
+unsigned vfs_watch_poll_network(struct vfs *, uint32_t now_ms);
+/* fx-gap61 w32r4: np_router.changed hook: path (provider-relative, '\\' separated) below the share root
+ * root[0..root_bytes) changed by this machine. Takes the identity lock only. */
+void vfs_watch_network_changed(void *, const char *root, unsigned root_bytes, const char *path, uint32_t classes);
 void vfs_watch_rearm(struct vfs *, struct vfs_watch *); /* clears `pending` */
 void vfs_watch_remove(struct vfs *, struct vfs_watch *); /* any state; frees it */
 /* Filesystem expressions must not call namespace/observer helpers. */

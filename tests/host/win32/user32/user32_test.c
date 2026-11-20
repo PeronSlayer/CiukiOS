@@ -536,6 +536,14 @@ static void (*desk_reply_hook)(const struct ciuki_message *sent, BOOL after_resu
 static UINT about_close_after, about_polls_left, about_requests, about_closes;
 static DWORD about_token;
 static BOOL about_never;
+/* fx-gap61 w32r4: the desktop leaves a deactivation (DESK_V3_ACTIVATE with
+ * focused 0) unanswered, as in the riched20 richole stall. A held answer is
+ * delivered after deactivate_late_ms so that a wrong unbounded wait ends
+ * with a failed check instead of hanging the fixture. */
+static BOOL deactivate_silent;
+static UINT deactivate_held;
+static DWORD deactivate_token, deactivate_wire, deactivate_generation, deactivate_since;
+static const DWORD deactivate_late_ms = 10000;
 static UINT about_drop_after;   /* with about_never: the connection ends after this many empty polls */
 /* fx-hlplay round 4: the desktop granted a 16-bit lease on a 5:5:5 mode. */
 static BOOL lease_555;
@@ -717,6 +725,13 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                   flags ? desk_get32(sent->data + 24) : 200,
                   flags ? desk_get32(sent->data + 28) : 8);
     }
+    if (deactivate_silent && sent->data[1] == DESK_V3_ACTIVATE && !desk_get32(sent->data + 16) &&
+        !deactivate_token) {
+      deactivate_held++; deactivate_token = desk_get32(sent->data + 4);
+      deactivate_wire = desk_get32(sent->data + 8); deactivate_generation = desk_get32(sent->data + 12);
+      deactivate_since = GetTickCount();
+      return 0;
+    }
     if (sent->data[0] == 3 && desk_get32(sent->data + 4)) {
       CHECK(in_tail - in_head < 256);
       struct ciuki_message *reply = &incoming[in_tail++ % 256];
@@ -748,6 +763,13 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   }
   if (call == CIUKI_SYS_CHANNEL_RECV) {
     if(lease_hold_until && (int32_t)(GetTickCount()-lease_hold_until)<0)return (DWORD)-11;
+    if (deactivate_token && GetTickCount() - deactivate_since >= deactivate_late_ms) {
+      CHECK(in_tail - in_head < 256);
+      struct ciuki_message *late = &incoming[in_tail++ % 256];
+      desk_v3_message(late, DESK_V3_RESULT, 8, deactivate_token, deactivate_wire, deactivate_generation);
+      desk_put32(late->data + 16, DESK_V3_ACTIVATE); desk_put32(late->data + 20, 0);
+      deactivate_token = 0;
+    }
     lease_hold_until=0;
     if (in_head == in_tail && about_drop_after && !--about_drop_after)
       u32_desktop.disconnected = 1;
@@ -6056,6 +6078,8 @@ static void test_production_gdi(void) {
 #include "mdi_test.inc"
 #include "winpos_test.inc"
 #include "w98func2_test.inc"
+#include "w32r4_test.inc"
+#include "deactivate_test.inc"
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -6933,6 +6957,8 @@ static void run(void) {
   test_mdi();
   test_winpos();
   test_w98func2();
+  test_w32r4();
+  test_deactivate_bounded();
   test_machine_font_change();
   test_caret_channel();
   test_scroll_hint();

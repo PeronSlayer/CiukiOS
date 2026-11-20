@@ -201,7 +201,7 @@ class ProductionRuntime(unittest.TestCase):
         result = unittest.TestResult()
         case.run(result)
         self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
-        image = ROOT / 'build/host/win32/g61/W32CORE.EXE'
+        image = ROOT / 'build/host/win32/g61/w32core.exe'  # w32core_fixture.py names it in lower case
         shutil.copyfile(image, self.folder / 'root/C/TEST/W32CORE.EXE')
         code, output = self.fd.run(self.service, 'C:\\TEST\\W32CORE.EXE', '"C:\\TEST\\W32CORE.EXE"', 300)
         (self.fd.OUT / 'g61w32r3-w32core.log').write_text(output)

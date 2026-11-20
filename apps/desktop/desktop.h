@@ -830,6 +830,9 @@ struct desktop {
      * worker scans the DOS Box profiles); the key starts the program. */
     struct desk_dos_hotkey { uint32_t hotkey; char command[97], name[16]; } dos_hotkeys[DESK_DOS_HOTKEYS];
     unsigned dos_hotkey_count;
+    /* fx-gap61 w32r4: Win32 RegisterHotKey registrations of every connection (DESK_HOTKEY); anchor is the
+     * owning connection's slot + 1, 0 for a free entry. */
+    struct desk_win32_hotkey { int anchor; uint32_t window, id, modifiers, vk, tid; } win32_hotkeys[DESK_HOTKEYS];
     int launch_show;              /* scoped by the shortcut launcher */
     int (*drop_snapshot)(struct desktop *); /* private read-only drag surface */
     uint64_t v3_links_next;

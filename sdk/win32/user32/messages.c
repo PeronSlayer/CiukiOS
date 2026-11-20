@@ -407,9 +407,11 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
     mask = QS_ALLINPUT;
   /* fx-hlplay: the session notifications are polled once, by u32_pump. */
   u32_session_pump();
-  if (mask & QS_SENDMESSAGE)
+  if (mask & QS_SENDMESSAGE) {
     while (sent_message(0)) {
     }
+    u32_callbacks_dispatch(); /* fx-gap61 w32r4: SendMessageCallback results */
+  }
   u32_pump_without_session();
   u32_winevent_dispatch();
   u32_mark();
@@ -516,6 +518,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
   return 0;
 found:
   t->last = *out;
+  t->message_extra = 0; /* fx-gap61 w32r4: GetMessageExtraInfo (no hardware extra info) */
   if ((flags & PM_REMOVE) &&
       (out->message == WM_KEYDOWN || out->message == WM_SYSKEYDOWN ||
        out->message == WM_KEYUP || out->message == WM_SYSKEYUP)) {
@@ -548,8 +551,9 @@ BOOL W32API GetMessageA(MSG *out, HWND h, UINT lo, UINT hi) {
   idle.header = (struct ciuki_w32_header){1, sizeof(idle), W32_SYSTEM, 0};
   u32_backend.call(&idle, sizeof(idle));
   while (!u32_peek(out, h, lo, hi, 1)) {
-    DWORD r = MsgWaitForMultipleObjectsEx(0, 0, W32_INFINITE, QS_ALLINPUT,
-                                          MWMO_INPUTAVAILABLE);
+    /* fx-gap61 w32r4: a SendMessageCallback answer wakes no queue; poll it. */
+    DWORD r = MsgWaitForMultipleObjectsEx(0, 0, u32_callbacks_pending() ? 10 : W32_INFINITE,
+                                          QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     if (r == W32_WAIT_FAILED)
       return -1;
   }
@@ -749,8 +753,15 @@ DWORD W32API GetQueueStatus(UINT mask) {
 }
 BOOL W32API WaitMessage(void) {
   U32_GUARD;
-  return MsgWaitForMultipleObjectsEx(0, 0, W32_INFINITE, QS_ALLINPUT, 0) !=
-         W32_WAIT_FAILED;
+  /* fx-gap61 w32r4: WaitMessage also delivers SendMessageCallback results. */
+  for (;;) {
+    if (u32_callbacks_dispatch())
+      return 1;
+    BOOL pending = u32_callbacks_pending();
+    DWORD r = MsgWaitForMultipleObjectsEx(0, 0, pending ? 10 : W32_INFINITE, QS_ALLINPUT, 0);
+    if (r != W32_WAIT_TIMEOUT || !pending)
+      return r != W32_WAIT_FAILED;
+  }
 }
 LONG W32API GetMessageTime(void) {
   U32_GUARD;

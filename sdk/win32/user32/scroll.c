@@ -1,6 +1,7 @@
 /* Window scroll bars, the SCROLLBAR control and thumb tracking.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "classic.h"
+#include "w32r4.h"
 #define DC32(dc) U32_PTR(dc)
 typedef struct u32_scroll_state state_t;
 static state_t *bar_state(struct u32_window *w, int bar) {
@@ -401,6 +402,8 @@ LRESULT u32_scrollbar_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return GetScrollRange(h, SB_CTL, (int *)wp, (int *)lp);
   case SBM_ENABLE_ARROWS:
     return EnableScrollBar(h, SB_CTL, (UINT)wp);
+  case U32_SBM_GETSCROLLBARINFO: /* fx-gap61 w32r4: GetScrollBarInfo(OBJID_CLIENT) */
+    return u32_scroll_bar_info(h, SB_CTL, (U32SCROLLBARINFO *)lp);
   case WM_GETDLGCODE:
     return DLGC_WANTARROWS;
   case WM_LBUTTONDOWN: {
@@ -443,4 +446,47 @@ LRESULT u32_scrollbar_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     *handled = 0;
     return 0;
   }
+}
+
+/* ---- GetScrollBarInfo ------------------------------------------------------ */
+/* fx-gap61 w32r4: Wine 10.0 win32u/scroll.c get_scroll_bar_info over this
+ * module's geometry (measure, bar_rect): the bar in screen coordinates, the
+ * thumb as offsets from its start (dxyLineButton is the thumb's height, as
+ * the Platform SDK documents), and the states of the bar, the two arrows,
+ * the two page regions and the thumb. USER keeps no pressed part. */
+BOOL u32_scroll_bar_info(HWND h, int bar, U32SCROLLBARINFO *info) {
+  U32_GUARD;
+  struct u32_window *w = u32_window(h);
+  if (!w || !info || info->cbSize != sizeof(*info) || bar < SB_HORZ || bar > SB_CTL)
+    return 0;
+  const state_t *v = bar_state(w, bar);
+  RECT r = bar_rect(w, bar);
+  if (bar != SB_CTL) {
+    /* A hidden window bar still has its place beside the client area. */
+    if (bar == SB_VERT && r.right == r.left)
+      r.right = r.left + GetSystemMetrics(2 /* SM_CXVSCROLL */);
+    if (bar == SB_HORZ && r.bottom == r.top)
+      r.bottom = r.top + GetSystemMetrics(3 /* SM_CYHSCROLL */);
+  }
+  BOOL vertical = bar == SB_VERT || (bar == SB_CTL && (w->style & SBS_VERT));
+  struct geometry g = measure(v, r, vertical);
+  info->rcScrollBar = r;
+  info->dxyLineButton = g.empty ? 0 : g.thumb;
+  info->xyThumbTop = g.empty ? 0 : g.thumb_at;
+  info->xyThumbBottom = info->xyThumbTop + info->dxyLineButton;
+  info->reserved = 0;
+  int page = v->page ? (int)v->page - 1 : 0;
+  info->rgstate[0] = 0;
+  if (bar != SB_CTL && !bar_visible(w, bar))
+    info->rgstate[0] |= U32_STATE_INVISIBLE;
+  if (v->minimum >= v->maximum - page)
+    info->rgstate[0] |= info->rgstate[0] & U32_STATE_INVISIBLE ? U32_STATE_OFFSCREEN : U32_STATE_UNAVAILABLE;
+  if (bar == SB_CTL && (w->style & WS_DISABLED))
+    info->rgstate[0] |= U32_STATE_UNAVAILABLE;
+  info->rgstate[1] = v->disabled & ESB_DISABLE_LTUP ? U32_STATE_UNAVAILABLE : 0;
+  info->rgstate[2] = v->position == v->minimum ? U32_STATE_INVISIBLE : 0;
+  info->rgstate[3] = 0;
+  info->rgstate[4] = v->position >= v->maximum - 1 ? U32_STATE_INVISIBLE : 0;
+  info->rgstate[5] = v->disabled & ESB_DISABLE_RTDN ? U32_STATE_UNAVAILABLE : 0;
+  return 1;
 }

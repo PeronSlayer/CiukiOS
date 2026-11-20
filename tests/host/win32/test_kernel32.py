@@ -346,6 +346,23 @@ class Kernel32Files(unittest.TestCase):
         self.assertIn('PASS kernel32 i386 QT_Thunk FT_Prolog FT_Thunk FT_Exit SMapLS SUnMapLS IP_EBP UnMapSLFixArray',result.stdout)
         self.assertIn('PASS kernel32 LS01 relay stubs MapLS MapSL UTRegister',result.stdout)
 
+    def test_fx_gap61_w32r4_windows9x_internals(self):
+        """fx-gap61 w32r4: the Windows 9x KERNEL32 internals that were nonreturning
+        W21 stubs, ported from Wine 10.0 krnl386.exe16 (w9xint.c), run as i386
+        code (Linux -m32): register entry points, WINAPIV SSCall, WOW callbacks
+        through the Win16 provider, 16-bit handle failures, USER helpers."""
+        out=ROOT/'build/host/win32/f5-20a';out.mkdir(parents=True,exist_ok=True)
+        program=out/'kernel32-w9xint-i386'
+        subprocess.run(['nice','-n','19','clang','-m32','-no-pie','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            str(ROOT/'tests/host/win32/kernel32_w9xint_test.c'),str(ROOT/'sdk/win32/kernel32/w9xint.c'),
+            str(ROOT/'sdk/win32/kernel32/thunk.c'),'-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,timeout=60,
+            env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:detect_stack_use_after_return=0'))
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS kernel32 w32r4 Windows 9x internals:',result.stdout)
+
     def test_fx_cdclose_thread_exit_outside_loader_lock(self):
         """fx-cdclose: USER/OpenGL thread state is released by ExitThread before
         DLL_THREAD_DETACH, never under the loader lock (CD Player Close deadlock)."""

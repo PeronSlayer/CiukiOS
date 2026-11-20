@@ -238,6 +238,19 @@ _Static_assert(sizeof(struct ciuki_ppp_data)==1040, "PPP serial data ABI");
  * when received; XON/XOFF are stored and returned (no software flow control). */
 #define COM_SET_CHARS  0x434f010cu /* struct ciuki_com_chars; writers only */
 #define COM_GET_CHARS  0x434f010du /* struct ciuki_com_chars */
+/* fx-gap61 w32r4: overlapped COM ReadFile/WriteFile (Win32 file service only).
+ * COM_TRANSFER moves at most CIUKI_COM_QUEUE bytes and waits at most
+ * timeout_ms (<= 60000) while nothing can move; KERNEL32 keeps the COMMTIMEOUTS
+ * clock. With CIUKI_COM_TRANSFER_EPOCHS a PurgeComm abort of this direction
+ * since `abort` fails it (ERROR_OPERATION_ABORTED) and a COM_CANCEL since
+ * `cancel` ends it (ERROR_CANCELLED) before or during the wait, with nothing
+ * moved; both epochs are returned. bytes 0 only returns the epochs.
+ * COM_CANCEL (struct ciuki_com_purge, flags 0) ends every COM_TRANSFER and
+ * COM_WAIT_EVENT wait of the lease once (CancelIo, CloseHandle). */
+#define COM_TRANSFER   0x434f010eu /* struct ciuki_com_transfer; read or write access by direction */
+#define COM_CANCEL     0x434f010fu /* struct ciuki_com_purge with flags 0 */
+#define CIUKI_COM_TRANSFER_WRITE 1u
+#define CIUKI_COM_TRANSFER_EPOCHS 2u
 #define CIUKI_COM_PURGE_TXABORT 1u
 #define CIUKI_COM_PURGE_RXABORT 2u
 #define CIUKI_COM_PURGE_TXCLEAR 4u
@@ -373,6 +386,19 @@ _Static_assert(sizeof(struct ciuki_com_chars) == 24, "COM chars v1");
 _Static_assert(sizeof(struct ciuki_com_purge) == 16, "COM purge v1");
 _Static_assert(sizeof(struct ciuki_com_immediate) == 16, "COM immediate v1");
 _Static_assert(sizeof(struct ciuki_com_event) == 24, "COM event v1");
+struct ciuki_com_transfer {
+    uint32_t version;
+    uint32_t size;
+    uint32_t flags;
+    uint32_t buffer;
+    uint32_t bytes;
+    uint32_t timeout_ms;
+    uint32_t abort;
+    uint32_t cancel;
+    uint32_t result;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_com_transfer) == 40, "COM transfer v1");
 
 /* f1-114: exclusive parallel-port ABI; peripheral-driver-coverage.md. */
 #define CIUKI_LPT_VERSION 1u
