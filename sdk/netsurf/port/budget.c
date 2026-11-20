@@ -62,10 +62,26 @@ bool ciuki_layout_local_url(const char *url)
     }
     return false;
 }
+/* Browser area round 3: host-clock time spent in yield turns (responsive.h).
+ * A yield turn runs inside the layout's clock check; its duration moves the
+ * active deadline and is subtracted from every open span's elapsed time, so
+ * a layout is accepted or rejected exactly as without yield turns. */
+static uint64_t yield_clock(void) { return ciuki_turn_yield_clock_ns?ciuki_turn_yield_clock_ns():0; }
+static uint64_t deadline_yield_mark;   /* yield clock the active deadline already accounts for */
+static void deadline_follow_yields(void)
+{
+    uint64_t y=yield_clock();
+    if(y>deadline_yield_mark) {
+        uint64_t d=y-deadline_yield_mark;
+        if(deadline)deadline=deadline>UINT64_MAX-d?UINT64_MAX:deadline+d;
+        deadline_yield_mark=y;
+    }
+}
 struct ciuki_layout_span ciuki_layout_begin_limit(bool timed,uint64_t limit_ns)
 {
+    deadline_follow_yields();
     struct ciuki_layout_span span={.start=now(),.outer_deadline=deadline,.outer_limit=active_limit,
-        .limit=deadline?active_limit:limit_ns,.timed=timed || deadline};
+        .limit=deadline?active_limit:limit_ns,.yielded=yield_clock(),.timed=timed || deadline};
     if(timed && !deadline) {
         uint64_t limit=(limit_ns+scale()-1)/scale();
         deadline=span.start>UINT64_MAX-limit?UINT64_MAX:span.start+limit;
@@ -73,6 +89,7 @@ struct ciuki_layout_span ciuki_layout_begin_limit(bool timed,uint64_t limit_ns)
     }
     clock_reset();
     if(ciuki_work_enter)ciuki_work_enter(CIUKI_WORK_LAYOUT);
+    if(ciuki_turn_layout_enter)ciuki_turn_layout_enter();
     return span;
 }
 struct ciuki_layout_span ciuki_layout_begin(bool timed) { return ciuki_layout_begin_limit(timed,CIUKI_LAYOUT_LIMIT_NS); }
@@ -88,13 +105,19 @@ static void keepalive_at(uint64_t t)
  * (responsive.h ciuki_turn_slice_at: the channel read ends the turn once it
  * holds CIUKI_TURN_SLICE_NS); outside one (printing's own loop, start-up)
  * the 20 ms pump stays. */
-static bool turn_slice(uint64_t t) { return ciuki_turn_slice_at && ciuki_turn_slice_at(t); }
+static bool turn_slice(uint64_t t) { return ciuki_turn_quiet_at && ciuki_turn_quiet_at(t); }
+/* Browser area round 3: the layout clock checks are yield points. */
+static bool turn_yield(uint64_t t)
+{
+    if(ciuki_turn_yield_at)return ciuki_turn_yield_at(t);
+    return turn_slice(t);
+}
 void ciuki_ui_keepalive(void)
 {
     /* Text plots call this; a run with new glyphs costs milliseconds of the
      * T23 model (rasterising), so every second call checks. */
     if(++keepalive_calls & 1)return;
-    if(ciuki_turn_slice_point && ciuki_turn_slice_point())return;
+    if(ciuki_turn_quiet_point && ciuki_turn_quiet_point())return;
     if(!ciuki_ui_pump)return;
     keepalive_at(now());
 }
@@ -111,14 +134,20 @@ bool ciuki_layout_expired(void)
     if(!deadline && !ciuki_ui_pump && !(ciuki_turn_slices_enabled && ciuki_turn_slices_enabled() && ciuki_turn_slice_at))return false;
     if(clock_checks++ % CIUKI_LAYOUT_CLOCK_STRIDE)return false;
     uint64_t t=now();
-    if(!turn_slice(t))keepalive_at(t);
+    if(!turn_yield(t))keepalive_at(t);
+    else if(yield_clock()!=deadline_yield_mark) { deadline_follow_yields();t=now(); }
     expired_seen=deadline && t>=deadline;
     return expired_seen;
 }
 bool ciuki_layout_end(struct ciuki_layout_span span,bool accepted)
 {
-    uint64_t finish=now(),elapsed=charged(finish>=span.start?finish-span.start:UINT64_MAX);
+    deadline_follow_yields();
+    uint64_t finish=now(),yielded=yield_clock()-span.yielded;
+    uint64_t raw=finish>=span.start?finish-span.start:UINT64_MAX;
+    if(raw!=UINT64_MAX)raw=raw>yielded?raw-yielded:0;
+    uint64_t elapsed=charged(raw);
     if(ciuki_work_leave)ciuki_work_leave(CIUKI_WORK_LAYOUT);
+    if(ciuki_turn_layout_leave)ciuki_turn_layout_leave();
     if(elapsed>ciuki_layout_max_ns)ciuki_layout_max_ns=elapsed;
     uint64_t *bucket=span.timed?&ciuki_layout_remote_max_ns:&ciuki_layout_local_max_ns;
     if(elapsed>*bucket)*bucket=elapsed;

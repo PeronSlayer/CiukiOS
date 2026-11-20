@@ -90,6 +90,11 @@ extern void (*ciuki_font_progress)(void) __attribute__((weak));
 #include <time.h>
 #include "netsurf/url_db.h"
 static struct du_ui ui;
+/* Browser area round 3: chrome code on the stack (its render, toolkit event
+ * callback and scheduled ticks). A yield turn reached from inside it
+ * (responsive.h) hands nothing to the chrome and paints nothing. */
+static unsigned chrome_depth;
+bool ciuki_chrome_reentered(void) { return chrome_depth!=0; }
 static struct ciuki_tabs tabs;   /* fx-browser2-ui */
 static struct cp_ui printing;
 static struct ciuki_browser_surface *surface;
@@ -931,7 +936,10 @@ static void tabs_trim(void)
     if(!over)low_unload_ms=now?now:1;
     tab_unload((unsigned)pick);
 }
+static void tabs_tick_body(void *unused);
 static void tabs_tick(void *unused)
+{ chrome_depth++;tabs_tick_body(unused);chrome_depth--; }
+static void tabs_tick_body(void *unused)
 {
     (void)unused;
     tabs_trim();
@@ -1613,7 +1621,10 @@ static int library_key(struct du_ui *u,unsigned code)
     return 0;
 }
 #include "context_actions.inc"   /* fx-nsresponsive */
+static void event_body(struct du_ui *u,const struct du_event *e,void *unused);
 static void event(struct du_ui *u,const struct du_event *e,void *unused)
+{ chrome_depth++;event_body(u,e,unused);chrome_depth--; }
+static void event_body(struct du_ui *u,const struct du_event *e,void *unused)
 {
     (void)unused;
     if(e->type==DU_EV_ACTIVATE && ciuki_context_id(e->id)) { context_activate(e->id);return; }
@@ -1753,8 +1764,12 @@ static void profile_poll(void)
 {
     static time_t checked;
     static bool refresh;
+    if(profile_ready && ciuki_profile_history_poll()<0)
+        ciuki_chrome_status(_("Unable to record this page in history."));
     time_t now=time(NULL);
     if(!active || !profile_ready || now==checked)return;
+    /* a save still running: look again next second, without waiting for it */
+    if(ciuki_profile_history_busy())return;
     checked=now;
     int changed=ciuki_profile_changed();if(changed>0)refresh=true;
     if(!refresh)return;
@@ -1770,7 +1785,10 @@ static void profile_poll(void)
     struct browser_window *bw=browser();nsurl *url=bw?browser_window_access_url(bw):NULL;
     if(profile_page(url))browser_window_reload(bw,true);
 }
+static void profile_tick_body(void *unused);
 static void profile_tick(void *unused)
+{ chrome_depth++;profile_tick_body(unused);chrome_depth--; }
+static void profile_tick_body(void *unused)
 {
     (void)unused;
     if(!profile_ready)return;
@@ -1796,7 +1814,10 @@ static void window_poll(void)
         snprintf(own_window.name,sizeof(own_window.name),"%s",name);window_register();
     }
 }
+static void window_tick_body(void *unused);
 static void window_tick(void *unused)
+{ chrome_depth++;window_tick_body(unused);chrome_depth--; }
+static void window_tick_body(void *unused)
 {
     (void)unused;
     if(!profile_ready)return;
@@ -1811,7 +1832,11 @@ static void chrome_caret_tick(void)
             content_caret_redraw(content_caret_ctx);
     }
 }
+static void chrome_strips(void);
+static void chrome_render_body(void);
 void ciuki_chrome_render(void)
+{ chrome_depth++;chrome_render_body();chrome_depth--; }
+static void chrome_render_body(void)
 {
     chrome_caret_tick();
     tab_restore_scroll();
@@ -1831,6 +1856,12 @@ void ciuki_chrome_render(void)
     proxy_dialog();
     downloads_poll();
     chrome_cursor(); /* also retry a refused cursor send on an otherwise idle UI turn */
+    chrome_strips();
+}
+/* The toolbar, tab strip, popups and status bar when they changed; the page
+ * pixels below stay as the framebuffer painted them. */
+static void chrome_strips(void)
+{
     if(!active || (!ui.dirty && !status_dirty))return;
     struct browser_window *bw=browser();
     du_get(&ui,BACK)->disabled=!bw || !browser_window_back_available(bw);
@@ -1926,7 +1957,9 @@ void ciuki_chrome_complete(struct gui_window *window)
     /* Store views are not visits: otherwise a notification reload would
      * save another visit and notify every window again, once per second. */
     if(profile_page(url))return;
-    if(url && (ciuki_profile_visit(nsurl_access(url)) || ciuki_profile_history_save()))
+    /* Browser area round 3: the save runs on a thread of its own (profile.c);
+     * profile_poll adopts it and reports a failure. */
+    if(url && (ciuki_profile_visit(nsurl_access(url)) || ciuki_profile_history_save_async()))
         ciuki_chrome_status(_("Unable to record this page in history."));
 }
 /* f6-18 test profile: gate, fixture anchors and the one-shot page report. */
@@ -2161,6 +2194,71 @@ void ciuki_chrome_dispatch(struct ciuki_browser_surface *s,const struct ciuki_in
         }
     }
 }
+/* Browser area round 3: yield turns (responsive.h). This mirrors the paths
+ * of ciuki_chrome_input above and answers true only where the event changes
+ * chrome state alone or is routed to the page, which only queues it
+ * (ciuki_browser_input): pointer motion (hover, the pressed button, an
+ * address selection drag), a left press on a toolbar button (the command
+ * runs on the release, widgets.c) or in the address box, the end of an
+ * address selection drag, and editing keys and text in the address box.
+ * Every shortcut, Enter, Esc, Tab, a button release, a menu, popup or dialog,
+ * the tab strip and anything unknown answer false: the packet then waits for
+ * the main loop with everything after it. Keep in step with
+ * ciuki_chrome_input. */
+bool ciuki_chrome_yield_safe(const struct ciuki_browser_surface *s,const struct desk_packet *p)
+{
+    const struct ciuki_input_event *e=&p->event;
+    if(chrome_depth)return false;
+    if(!active)return true;    /* no chrome: ciuki_chrome_input routes all of it to the page */
+    if(ciuki_browser_chromeless())return !(ciuki_browser_embedded() && ui.dialog.kind);
+    if(e->type==CIUKI_INPUT_RESYNC || ui.popup || ui.dialog.kind || ui.combo_open || ui.whats_this || ui.menu>=0)return false;
+    if(s->buttons && (e->type==CIUKI_INPUT_MOTION || e->type==CIUKI_INPUT_BUTTON))return true;   /* a page drag */
+    int top=CIUKI_BROWSER_TOP,bottom=(int)surface->current.info.height-CIUKI_BROWSER_STATUS;
+    const struct du_widget *captured=ui.capture>=0 && (unsigned)ui.capture<ui.count?&ui.widgets[ui.capture]:NULL;
+    if(ui.capture>=0 && !captured)return false;
+    switch(e->type) {
+    case CIUKI_INPUT_MOTION:
+        return !captured || captured->kind==DU_TOOLBUTTON || captured->id==URL;
+    case CIUKI_INPUT_WHEEL: case CIUKI_INPUT_HWHEEL:
+        return !captured && ui.mouse_y>=top && ui.mouse_y<bottom;
+    case CIUKI_INPUT_BUTTON:
+        if(!captured && ui.mouse_y>=top && ui.mouse_y<bottom)return true;   /* a page click */
+        if(e->code==1 && e->value && !captured) {
+            int hit=du_hit(&ui,ui.mouse_x,ui.mouse_y);
+            if(hit<0 || (unsigned)hit>=ui.count)return false;
+            const struct du_widget *w=&ui.widgets[hit];
+            if(w->disabled)return false;
+            if(w->kind==DU_TOOLBUTTON)return !(w->dropdown>0 && ui.mouse_x>=w->box.x+w->box.w-w->dropdown);
+            return w->id==URL;
+        }
+        return e->code==1 && !e->value && captured && captured->id==URL;
+    case CIUKI_INPUT_TEXT:
+        return !toolbar_keys || du_focused(&ui)==URL;
+    case CIUKI_INPUT_KEY: {
+        int code=e->code;
+        if(code<0 || code>0x200)return false;
+        if(code==DU_KEY_LCTRL || code==DU_KEY_RCTRL || code==DU_KEY_LSHIFT || code==DU_KEY_RSHIFT || code==DU_KEY_LALT || code==DU_KEY_RALT)return true;
+        if(!e->value)return !toolbar_keys || du_focused(&ui)==URL;
+        bool altgr=ui.keys[DU_KEY_RALT];
+        if((ui.modifiers&DU_CTRL) || ((ui.modifiers&DU_ALT) && !altgr))return false;
+        if(code==DU_KEY_ESC || ciuki_context_menu_key((unsigned)code,ui.modifiers))return false;
+        if(!toolbar_keys)return true;   /* the page's key: queued */
+        if(du_focused(&ui)!=URL)return false;
+        return code==DU_KEY_BACKSPACE || code==DU_KEY_DELETE || code==DU_KEY_LEFT || code==DU_KEY_RIGHT ||
+               code==DU_KEY_HOME || code==DU_KEY_END || du_keymap(DU_LAYOUT_US,code,0);
+    }
+    default:
+        return false;
+    }
+}
+/* The yield turn's paint: the chrome strips only. The page is locked or being
+ * plotted; polls (profile, downloads, printing, proxy) wait for the main loop. */
+void ciuki_chrome_yield_render(void)
+{
+    if(chrome_depth || !active || ciuki_browser_chromeless() || ui.dialog.kind)return;
+    chrome_cursor();
+    chrome_strips();
+}
 void ciuki_chrome_file(struct gui_window *window,struct hlcache_handle *content,struct form_control *gadget)
 {
     (void)content;
@@ -2248,7 +2346,10 @@ static void download_done(struct gui_download_window *d)
     if(progress_download==d) { progress_download=NULL;if(ui.dialog.id==DOWNLOAD_PROGRESS)du_dialog_close(&ui);fbtk_request_redraw(fbtk); }
     ciuki_chrome_status(_("Flushing download..."));
 }
+static void download_tick_body(void *unused);
 static void download_tick(void *unused)
+{ chrome_depth++;download_tick_body(unused);chrome_depth--; }
+static void download_tick_body(void *unused)
 { (void)unused;downloads_poll(); }
 static void downloads_poll(void)
 {
@@ -2668,6 +2769,23 @@ void ciuki_chrome_exit_report(void)
             (unsigned long long)(ciuki_turns.busy_ns/1000u),work,
             ciuki_net_pump_deferrals?ciuki_net_pump_deferrals():0u,
             (unsigned long long)(ciuki_turns.pump_phase_max_ns/1000u))>0) {
+        ciuki_write_all(2,line,strlen(line));
+    }
+    /* Browser area round 3: history saves on their own thread (profile.c). */
+    struct ciuki_profile_save_stats saves={0};
+    ciuki_profile_save_stats_get(&saves);   /* kept after ciuki_profile_fini */
+    if(format_line(line,sizeof(line),"[netsurf] history saves=%llu ok=%llu failed=%llu folded=%llu waits=%llu own_tokens=%llu sync=%llu max_us=%llu",
+            (unsigned long long)saves.started,(unsigned long long)saves.saved,(unsigned long long)saves.failed,
+            (unsigned long long)saves.folded,(unsigned long long)saves.waits,(unsigned long long)saves.own_tokens,
+            (unsigned long long)saves.sync_fallbacks,(unsigned long long)saves.max_us)>0) {
+        ciuki_write_all(2,line,strlen(line));
+    }
+    /* Browser area round 3: the yield turns inside layout passes (responsive.h)
+     * and gap_max_us, the longest work between two turns that handled input. */
+    if(format_line(line,sizeof(line),"[netsurf] yields count=%llu packets=%llu held=%llu max_us=%llu gap_max_us=%llu layout_gap_max_us=%llu",
+            (unsigned long long)ciuki_turns.yields,(unsigned long long)ciuki_turns.yield_packets,
+            (unsigned long long)ciuki_turns.yield_held,(unsigned long long)(ciuki_turns.yield_max_ns/1000u),
+            (unsigned long long)(ciuki_turns.gap_max_ns/1000u),(unsigned long long)(ciuki_turns.layout_gap_max_ns/1000u))>0) {
         ciuki_write_all(2,line,strlen(line));
     }
     /* Scripts compiled once and in the background (js_bytecode.h). */

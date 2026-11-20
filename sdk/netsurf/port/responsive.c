@@ -87,7 +87,11 @@ const char *ciuki_work_name(enum ciuki_work kind)
 static enum ciuki_work work_top(unsigned depth);
 static void work_charge(uint64_t t)
 {
-    if (work_depth && t >= work_since) {
+    /* Browser area round 3: only work inside a turn is a turn's work. Work
+     * before the main loop (start-up style sheets and resources) was charged
+     * to its kind but to no turn; the history save that left the UI thread
+     * used to hide the difference in LoadTurnTests. */
+    if (work_depth && t >= work_since && current != CIUKI_TURN_WAIT) {
         enum ciuki_work top = work_top(work_depth);
         uint64_t spent = charged(t - work_since);
         turn_work[top] += spent;
@@ -154,6 +158,36 @@ static void keep_top(uint64_t ns)
 }
 
 static uint64_t turn_ns, span_ns;
+/* Round 3: the work since the last turn that handled input, yield turns included. */
+static uint64_t gap_ns;
+/* The clock at the end of the last turn that handled input (the input read
+ * of the main loop or a yield turn): a yield is due SLICE after it, even
+ * when a quiet slice point (responsive.h) ended the turn in between. */
+static uint64_t gap_clock;
+static bool gap_due(uint64_t t);
+static uint64_t gap_phase[CIUKI_TURN_PHASES], gap_work[CIUKI_WORK_KINDS];
+/* Host evidence: CIUKI_NETSURF_GAP_TRACE_US=N logs every gap longer than N us
+ * (budget time) between two turns that handled input, with its split. */
+static void gap_close(void)
+{
+    static long long threshold = -2;
+    if (threshold == -2) {
+        const char *e = getenv("CIUKI_NETSURF_GAP_TRACE_US");
+        threshold = e && *e ? atoll(e) : -1;
+    }
+    if (gap_ns > ciuki_turns.gap_max_ns) ciuki_turns.gap_max_ns = gap_ns;
+    if (threshold >= 0 && gap_ns / 1000u > (uint64_t)threshold) {
+        char work[160];
+        ciuki_work_format(work, sizeof(work), gap_work);
+        fprintf(stderr, "[netsurf] gap trace us=%llu pump_us=%llu schedule_us=%llu input_us=%llu redraw_us=%llu present_us=%llu%s\n",
+            (unsigned long long)(gap_ns / 1000u), (unsigned long long)(gap_phase[CIUKI_TURN_PUMP] / 1000u),
+            (unsigned long long)(gap_phase[CIUKI_TURN_SCHEDULE] / 1000u), (unsigned long long)(gap_phase[CIUKI_TURN_INPUT] / 1000u),
+            (unsigned long long)(gap_phase[CIUKI_TURN_REDRAW] / 1000u), (unsigned long long)(gap_phase[CIUKI_TURN_PRESENT] / 1000u), work);
+    }
+    gap_ns = 0;
+    for (unsigned p = 0; p < CIUKI_TURN_PHASES; p++) gap_phase[p] = 0;
+    for (unsigned k = 0; k < CIUKI_WORK_KINDS; k++) gap_work[k] = 0;
+}
 /* Host evidence (fx-nsresponsive round 4): CIUKI_NETSURF_TURN_TRACE_US=N logs
  * every turn longer than N us (budget time) with its phases and work split,
  * so a test can bound every turn of a load, not only the four longest. */
@@ -230,6 +264,9 @@ static void record_turn(void)
         }
     }
     span_ns += turn_ns;
+    gap_ns += turn_ns;
+    for (unsigned p = 0; p < CIUKI_TURN_PHASES; p++) gap_phase[p] += phase_ns[p];
+    for (unsigned k = 0; k < CIUKI_WORK_KINDS; k++) gap_work[k] += turn_work[k];
     turn_ns = 0;
     for (unsigned p = 0; p < CIUKI_TURN_PHASES; p++) phase_ns[p] = 0;
     for (unsigned k = 0; k < CIUKI_WORK_KINDS; k++) turn_work[k] = 0;
@@ -245,6 +282,8 @@ void ciuki_turn_input_read(void)
     /* Input read at the slice points of this span is handled from here. */
     if (span_ns > ciuki_turns.span_max_ns) ciuki_turns.span_max_ns = span_ns;
     span_ns = 0;
+    gap_close();
+    gap_clock = t;
     current = CIUKI_TURN_INPUT;
     phase_start = phase_origin = t;
     step(false);
@@ -263,13 +302,15 @@ static uint64_t turn_elapsed(uint64_t t)
 {
     return turn_ns + (t >= phase_start ? charged(t - phase_start) : 0);
 }
-static void slice(bool present)
+static bool slice(bool present)
 {
+    bool ended = false;
     slicing = true;
     if (present && ciuki_turn_present) { ciuki_turn_present(); ciuki_turns.band_presents++; sliced_unpresented = false; }
     /* The read is part of the turn it ends; without a channel (the host
      * twin) the slice point stands for it. */
     if (!ciuki_turn_reader || ciuki_turn_reader()) {
+        ended = true;
         uint64_t t = now();
         close_phase(t);
         work_charge(t);
@@ -280,8 +321,11 @@ static void slice(bool present)
         if (current == CIUKI_TURN_REDRAW && !present) sliced_unpresented = true;
     }
     slicing = false;
+    return ended;
 }
-bool ciuki_turn_slice_at(uint64_t t)
+/* Round 4 slice points that only end the turn (browser area round 3: the
+ * "quiet" points, where a yield turn would re-enter code in progress). */
+bool ciuki_turn_quiet_at(uint64_t t)
 {
     /* Another thread: nothing to read or present, no keepalive either. */
     if (ui_thread_known && !pthread_equal(pthread_self(), ui_thread)) return true;
@@ -291,28 +335,152 @@ bool ciuki_turn_slice_at(uint64_t t)
     if (t != 0 && turn_elapsed(t) >= CIUKI_TURN_SLICE_NS) slice(false);
     return true;
 }
-bool ciuki_turn_slice_point(void)
+bool ciuki_turn_quiet_point(void)
 {
     if (ui_thread_known && !pthread_equal(pthread_self(), ui_thread)) return true;
     if (current == CIUKI_TURN_WAIT || !ciuki_turn_slices_enabled()) return false;
-    return ciuki_turn_slice_at(now());
+    return ciuki_turn_quiet_at(now());
+}
+/* Browser area round 3: every other slice point is a yield point. */
+bool ciuki_turn_slice_at(uint64_t t) { return ciuki_turn_yield_at(t); }
+bool ciuki_turn_slice_point(void) { return ciuki_turn_yield_point(); }
+/* Browser area round 3: yield turns (responsive.h). */
+bool (*ciuki_turn_yield)(unsigned *packets, bool *held);
+static uint64_t yield_clock;
+bool ciuki_turn_yields_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) { const char *e = getenv("CIUKI_NETSURF_TURN_YIELD"); enabled = !(e && *e == '0'); }
+    return enabled && ciuki_turn_slices_enabled();
+}
+uint64_t ciuki_turn_yield_clock_ns(void) { return yield_clock; }
+#ifdef CIUKI_HOST
+/* Host evidence: the twin has no desktop channel. CIUKI_NETSURF_YIELD_PROBE=1
+ * stands a yield turn that handles one packet in for the surface's, so the
+ * records show where the layout would hand input over and how far apart. */
+static bool host_probe(unsigned *packets, bool *held) { *packets = 1; *held = false; return true; }
+static void host_probe_install(void)
+{
+    static bool done;
+    if (done) return;
+    done = true;
+    const char *e = getenv("CIUKI_NETSURF_YIELD_PROBE");
+    if (e && *e == '1' && !ciuki_turn_yield) ciuki_turn_yield = host_probe;
+}
+#else
+static void host_probe_install(void) {}
+#endif
+static unsigned layout_depth;
+static uint64_t layout_gap_start;
+static void layout_gap_close(uint64_t t)
+{
+    uint64_t gap = t >= layout_gap_start ? charged(t - layout_gap_start) : 0;
+    if (gap > ciuki_turns.layout_gap_max_ns) ciuki_turns.layout_gap_max_ns = gap;
+}
+void ciuki_turn_layout_enter(void)
+{
+    if (ui_thread_known && !pthread_equal(pthread_self(), ui_thread)) return;
+    host_probe_install();
+    if (!layout_depth++) layout_gap_start = now();
+}
+void ciuki_turn_layout_leave(void)
+{
+    if (ui_thread_known && !pthread_equal(pthread_self(), ui_thread)) return;
+    if (layout_depth && !--layout_depth) layout_gap_close(now());
+}
+/* The restricted UI turn at a layout yield point. It is a turn of its own:
+ * the work turn before it was recorded by slice(); the yield turn is charged
+ * to the INPUT phase at the normal step, and the layout's phase, work kinds
+ * and step resume after it. */
+static void yield_turn(uint64_t t0)
+{
+    enum ciuki_turn_phase resume = current;
+    if (layout_depth) layout_gap_close(t0);
+    unsigned depth = work_depth;
+    work_charge(t0);
+    slicing = true;
+    current = CIUKI_TURN_INPUT;
+    phase_start = t0;
+    step(false);
+    unsigned packets = 0;
+    bool held = false;
+    bool handled = ciuki_turn_yield(&packets, &held);
+    uint64_t t1 = now();
+    close_phase(t1);
+    uint64_t spent = turn_ns;
+    record_turn();
+    ciuki_turns.yields++;
+    ciuki_turns.yield_packets += packets;
+    if (held) ciuki_turns.yield_held++;
+    if (spent > ciuki_turns.yield_max_ns) ciuki_turns.yield_max_ns = spent;
+    if (handled) {
+        /* The turn handled input: the gap since the last one closes here. */
+        gap_close();
+    }
+    if (t1 >= t0) yield_clock += t1 - t0;
+    layout_gap_start = t1;
+    if (handled) gap_clock = t1;
+    /* The layout goes on: same phase (its origin unchanged), same kinds. */
+    work_depth = depth;
+    work_since = t1;
+    current = resume;
+    phase_start = t1;
+    step(resume == CIUKI_TURN_PUMP || resume == CIUKI_TURN_SCHEDULE);
+    slicing = false;
+}
+bool ciuki_turn_yield_at(uint64_t t)
+{
+    if (ui_thread_known && !pthread_equal(pthread_self(), ui_thread)) return true;
+    if (current == CIUKI_TURN_WAIT || !ciuki_turn_slices_enabled()) return false;
+    if (slicing) return true;
+    if (t == 0) return true;
+    /* The main loop's paint and present phases (the chrome's own render,
+     * the frontend plotting) only slice; paint bands yield (below). */
+    if (current == CIUKI_TURN_REDRAW || current == CIUKI_TURN_PRESENT) return ciuki_turn_quiet_at(t);
+    /* Due when the turn is (as at any slice point), or when the layout ran
+     * that long since its last yield turn: a slice point that is not a yield
+     * point (the font library's progress hook inside a text measurement)
+     * may have ended the turn just before, and the input it read must not
+     * wait for the next full slice. */
+    bool due = (layout_depth && t >= layout_gap_start && charged(t - layout_gap_start) >= CIUKI_TURN_SLICE_NS) || gap_due(t);
+    if (turn_elapsed(t) < CIUKI_TURN_SLICE_NS && !(due && ciuki_turn_yields_enabled() && ciuki_turn_yield)) return true;
+    host_probe_install();
+    if (slice(false) && ciuki_turn_yields_enabled() && ciuki_turn_yield) yield_turn(now());
+    return true;
+}
+bool ciuki_turn_yield_point(void)
+{
+    if (ui_thread_known && !pthread_equal(pthread_self(), ui_thread)) return true;
+    if (current == CIUKI_TURN_WAIT || !ciuki_turn_slices_enabled()) return false;
+    return ciuki_turn_yield_at(now());
 }
 /* <ciuki/font.h> ciuki_font_progress (installed by chrome.c at start-up):
  * after every glyph libfont loads and every 64 glyphs of a run. */
 void ciuki_turn_font_progress(void)
 {
-    (void) ciuki_turn_slice_point();
+    /* inside libfont, which the chrome's own text uses: no yield turn */
+    (void) ciuki_turn_quiet_point();
+}
+static bool gap_due(uint64_t t)
+{
+    return ciuki_turn_yield && ciuki_turn_yields_enabled() && t >= gap_clock && charged(t - gap_clock) >= CIUKI_TURN_SLICE_NS;
 }
 bool ciuki_turn_paint_band_due(void)
 {
     if (current == CIUKI_TURN_WAIT || slicing || !ciuki_turn_slices_enabled()) return false;
-    return sliced_unpresented || turn_elapsed(now()) >= CIUKI_TURN_SLICE_NS;
+    uint64_t t = now();
+    return sliced_unpresented || turn_elapsed(t) >= CIUKI_TURN_SLICE_NS || gap_due(t);
 }
 void ciuki_turn_paint_band(void)
 {
     if (current == CIUKI_TURN_WAIT || slicing || !ciuki_turn_slices_enabled()) return;
-    if (turn_elapsed(now()) >= CIUKI_TURN_SLICE_NS) slice(true);
-    else if (sliced_unpresented && ciuki_turn_present) {
+    uint64_t t = now();
+    if (turn_elapsed(t) >= CIUKI_TURN_SLICE_NS || gap_due(t)) {
+        /* Browser area round 3: between two bands nothing is being plotted;
+         * page input is only queued there too (responsive.h). */
+        host_probe_install();
+        if (slice(true) && ciuki_turn_yields_enabled() && ciuki_turn_yield) yield_turn(now());
+    } else if (sliced_unpresented && ciuki_turn_present) {
         /* A slice inside the band: show the finished bands now. */
         slicing = true;
         ciuki_turn_present();

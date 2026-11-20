@@ -61,6 +61,13 @@ struct ciuki_turn_stats {
     uint64_t span_max_ns;                    /* the longest work between two input turns */
     uint64_t band_presents;                  /* progressive presents between paint bands */
     uint64_t pump_phase_max_ns;              /* the longest fetch pump phase, its slices included */
+    /* Browser area round 3 (yield turns, below). */
+    uint64_t yields;                         /* yield turns run at yield points */
+    uint64_t yield_packets;                  /* desktop packets handled in them */
+    uint64_t yield_held;                     /* yield turns that left page or command input held */
+    uint64_t yield_max_ns;                   /* the longest yield turn */
+    uint64_t gap_max_ns;                     /* the longest work between two input turns, yield turns included */
+    uint64_t layout_gap_max_ns;              /* the longest layout work without a yield turn (pass start, yields, end) */
 };
 extern struct ciuki_turn_stats ciuki_turns;
 /* Enter phase, closing the previous one. PUMP and SCHEDULE lower the
@@ -172,6 +179,75 @@ extern void (*ciuki_turn_present)(void);
 /* Call sites that run very often check the clock every (mask+1)-th call. */
 static inline void ciuki_turn_slice_every(unsigned *calls, unsigned mask)
 { if (!(++*calls & mask) && ciuki_turn_slice_point) (void) ciuki_turn_slice_point(); }
+/* Browser area round 3: slice points that never run a yield turn (below):
+ * inside libfont (its progress hook), plotting (effects, text keepalive),
+ * printing and the profile's own file work. */
+bool ciuki_turn_quiet_at(uint64_t t) __attribute__((weak));
+bool ciuki_turn_quiet_point(void) __attribute__((weak));
+static inline void ciuki_turn_quiet_every(unsigned *calls, unsigned mask)
+{ if (!(++*calls & mask) && ciuki_turn_quiet_point) (void) ciuki_turn_quiet_point(); }
+/* Browser area round 3 (lead decision 2026-11-20): yield turns.
+ *
+ * A slice point used to end the turn only statistically: the input it read
+ * waited for the end of the whole operation (span_max_ns: 0.23-0.33 s of the
+ * T23 model for a Wikipedia layout pass, 0.1-0.2 s for a first paint). The
+ * operations are not split further. NetSurf 3.11 lays a document out in one
+ * synchronous call (html_reformat -> layout_document), and while it runs the
+ * content is locked (content.c content__reformat sets c->locked;
+ * content_redraw, content_exec and browser_window_redraw_ready refuse a
+ * locked content) and htmlc->reflowing is set (interaction.c and
+ * box_textarea.c drop redraw requests "during layout"): upstream's own
+ * guards for code that runs while a layout is in progress. So the slice
+ * points run a restricted UI turn instead, the yield turn, when the slice
+ * is due (the running turn, or the time since the last turn that handled
+ * input, reached CIUKI_TURN_SLICE_NS): the surface reads the desktop
+ * channel, answers PING, and hands every input packet the chrome can take
+ * without touching the content (pointer motion, toolbar hover and press,
+ * editing in the address box) to the chrome; packets for the page are only
+ * queued as frontend events (gui.c dispatches them after the operation);
+ * the first packet that could run a command (a button release, a shortcut,
+ * Enter, a menu, a dialog, a resize) stops the hand-over and stays held with
+ * everything after it, in order. The chrome strips are repainted and the
+ * frame is presented. Nothing in a yield turn reads or changes the box
+ * tree, the DOM, the script heap or the fetchers (the address suggestions
+ * read the history list and urldb, whose own code has no yield points), so
+ * the operation resumes exactly where it stopped and its result is
+ * byte-identical; the time a yield turn takes is not charged to a layout's
+ * time limit (budget.c).
+ *
+ * Yield points: the layout's clock checks (budget.c) and tree walks
+ * (layout.c LAYOUT_SLICE_POINT), the boundaries between paint bands, and
+ * every other ciuki_turn_slice_* call (HTML and CSS pieces, DOM events,
+ * libdom walks, box normalisation, QuickJS's interrupt handler, allocator
+ * and progress hook, TLS records) in the fetch pump, scheduler and input
+ * phases. Quiet points (ciuki_turn_quiet_*) only end the turn: libfont's
+ * progress hook (the chrome's own text uses libfont), plotting (effects,
+ * text keepalive), printing, the profile's file work, and every slice point
+ * in the redraw and present phases but the band boundaries. A yield turn
+ * reached while chrome code is on the stack (its render, toolkit event
+ * callback or scheduled ticks: ciuki_chrome_reentered) does nothing.
+ * CIUKI_NETSURF_TURN_YIELD=0 turns them off (the negative control). */
+/* Set by the surface (nsfb_surface.c): run one yield turn; true when it
+ * handled at least one packet (their number in *packets; *held when input
+ * stays held for the next main-loop turn). NULL on the host twin unless the
+ * host probe (CIUKI_NETSURF_YIELD_PROBE=1) installs a stand-in that reports
+ * one packet. Yield turns also run between paint bands (gui.c fb_redraw),
+ * where nothing is being plotted. */
+extern bool (*ciuki_turn_yield)(unsigned *packets, bool *held);
+/* A yield point: slices when due, then runs the yield turn. */
+bool ciuki_turn_yield_at(uint64_t t) __attribute__((weak));
+bool ciuki_turn_yield_point(void) __attribute__((weak));
+static inline void ciuki_turn_yield_every(unsigned *calls, unsigned mask)
+{ if (!(++*calls & mask) && ciuki_turn_yield_point) (void) ciuki_turn_yield_point(); }
+bool ciuki_turn_yields_enabled(void) __attribute__((weak));
+/* budget.c around every layout span (nested spans count once): the layout
+ * gap (layout_gap_max_ns) runs from the pass start to the first yield turn,
+ * between yield turns, and from the last one to the pass end. */
+void ciuki_turn_layout_enter(void) __attribute__((weak));
+void ciuki_turn_layout_leave(void) __attribute__((weak));
+/* Host-clock nanoseconds (not scaled) spent in yield turns so far; budget.c
+ * keeps them out of a layout's elapsed time and deadline. */
+uint64_t ciuki_turn_yield_clock_ns(void) __attribute__((weak));
 /* Run-time choice for host negative controls: CIUKI_NETSURF_TURN_PRIORITY=0
  * keeps the thread at normal (the code before fx-nsresponsive). */
 bool ciuki_turn_priority_enabled(void);

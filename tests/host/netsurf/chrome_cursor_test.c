@@ -36,6 +36,67 @@ const char *ciuki_profile_path(const char *n) { (void)n;return NULL; }
 void ciuki_chrome_ui_library_sync(struct du_ui *u,const struct ciuki_library *l) { (void)u;(void)l;abort(); }
 nserror hotlist_nodes(void *c,hotlist_node_cb cb) { (void)c;(void)cb;abort(); }
 void ciuki_download_task_abandon(struct ciuki_download_task *t) { (void)t;abort(); }
+/* context_menu.c's rule, without its menu tables */
+bool ciuki_context_menu_key(unsigned code,unsigned modifiers)
+{ return !(modifiers&(DU_CTRL|DU_ALT)) && (code==DU_KEY_MENU || (code==DU_KEY_F10 && (modifiers&DU_SHIFT))); }
+static struct desk_packet packet(unsigned opcode,unsigned type,int code,int value)
+{
+    struct desk_packet p={.opcode=opcode};p.event.type=type;p.event.code=code;p.event.value=value;return p;
+}
+/* Browser area round 3: what a yield turn may hand to the chrome. */
+static void yield_classifier(void)
+{
+    struct ciuki_browser_surface s={0};
+    ui.count=3;ui.focus=ui.capture=ui.menu=-1;ui.popup=NULL;ui.dialog.kind=0;ui.modifiers=0;toolbar_keys=false;
+    ui.widgets[0]=(struct du_widget){.kind=DU_EDIT,.id=URL,.box={40,30,400,24}};
+    ui.widgets[1]=(struct du_widget){.kind=DU_TOOLBUTTON,.id=BACK,.box={4,30,30,24}};
+    ui.widgets[2]=(struct du_widget){.kind=DU_TOOLBUTTON,.id=FORWARD,.box={450,30,40,24},.dropdown=12};
+    struct desk_packet motion=packet(DESK_MOTION,CIUKI_INPUT_MOTION,0,0);
+    ui.mouse_x=10;ui.mouse_y=40;assert(ciuki_chrome_yield_safe(&s,&motion));          /* toolbar hover */
+    ui.mouse_y=200;assert(ciuki_chrome_yield_safe(&s,&motion));                         /* page hover: queued */
+    struct desk_packet wheel=packet(DESK_MOTION,CIUKI_INPUT_WHEEL,0,-1);
+    assert(ciuki_chrome_yield_safe(&s,&wheel));                                          /* page wheel: queued */
+    ui.mouse_y=40;assert(!ciuki_chrome_yield_safe(&s,&wheel));                          /* a wheel on the chrome */
+    struct desk_packet press=packet(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,1),release=packet(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0);
+    ui.mouse_y=200;assert(ciuki_chrome_yield_safe(&s,&press) && ciuki_chrome_yield_safe(&s,&release));   /* page click: queued */
+    ui.mouse_x=10;ui.mouse_y=40;assert(ciuki_chrome_yield_safe(&s,&press));             /* Back pressed: drawn, not run */
+    assert(!ciuki_chrome_yield_safe(&s,&release));                                       /* its release runs Back: held */
+    ui.widgets[1].disabled=1;assert(!ciuki_chrome_yield_safe(&s,&press));ui.widgets[1].disabled=0;
+    ui.mouse_x=485;assert(!ciuki_chrome_yield_safe(&s,&press));                         /* a drop-down part opens a menu */
+    ui.mouse_x=455;assert(ciuki_chrome_yield_safe(&s,&press));
+    ui.mouse_x=100;assert(ciuki_chrome_yield_safe(&s,&press));                          /* into the address box */
+    ui.capture=0;assert(ciuki_chrome_yield_safe(&s,&release) && ciuki_chrome_yield_safe(&s,&motion));
+    ui.capture=1;assert(ciuki_chrome_yield_safe(&s,&motion) && !ciuki_chrome_yield_safe(&s,&release));
+    ui.capture=-1;
+    struct desk_packet middle=packet(DESK_BUTTON,CIUKI_INPUT_BUTTON,2,1);
+    assert(!ciuki_chrome_yield_safe(&s,&middle));
+    /* keys: the page's are queued, shortcuts and commands are held */
+    struct desk_packet a=packet(DESK_KEY,CIUKI_INPUT_KEY,0x1e,1),esc=packet(DESK_KEY,CIUKI_INPUT_KEY,DU_KEY_ESC,1);
+    struct desk_packet enter=packet(DESK_KEY,CIUKI_INPUT_KEY,DU_KEY_ENTER,1),back=packet(DESK_KEY,CIUKI_INPUT_KEY,DU_KEY_BACKSPACE,1);
+    struct desk_packet menu=packet(DESK_KEY,CIUKI_INPUT_KEY,DU_KEY_MENU,1),ctrl=packet(DESK_KEY,CIUKI_INPUT_KEY,DU_KEY_LCTRL,1);
+    struct desk_packet text=packet(DESK_KEY,CIUKI_INPUT_TEXT,'a',0),up=packet(DESK_KEY,CIUKI_INPUT_KEY,DU_KEY_UP,1);
+    struct desk_packet tab=packet(DESK_KEY,CIUKI_INPUT_KEY,DU_KEY_TAB,1),a_up=packet(DESK_KEY,CIUKI_INPUT_KEY,0x1e,0);
+    assert(ciuki_chrome_yield_safe(&s,&a) && ciuki_chrome_yield_safe(&s,&text) && ciuki_chrome_yield_safe(&s,&enter));
+    assert(!ciuki_chrome_yield_safe(&s,&esc) && !ciuki_chrome_yield_safe(&s,&menu) && ciuki_chrome_yield_safe(&s,&ctrl));
+    ui.modifiers=DU_CTRL;assert(!ciuki_chrome_yield_safe(&s,&a) && ciuki_chrome_yield_safe(&s,&a_up));ui.modifiers=0;
+    ui.modifiers=DU_ALT;assert(!ciuki_chrome_yield_safe(&s,&a));ui.modifiers=0;
+    toolbar_keys=true;ui.focus=0;assert(du_focused(&ui)==URL);
+    assert(ciuki_chrome_yield_safe(&s,&a) && ciuki_chrome_yield_safe(&s,&text) && ciuki_chrome_yield_safe(&s,&back) && ciuki_chrome_yield_safe(&s,&a_up));
+    assert(!ciuki_chrome_yield_safe(&s,&enter) && !ciuki_chrome_yield_safe(&s,&tab) && !ciuki_chrome_yield_safe(&s,&up) && !ciuki_chrome_yield_safe(&s,&esc));
+    ui.focus=1;assert(!ciuki_chrome_yield_safe(&s,&a) && !ciuki_chrome_yield_safe(&s,&a_up));
+    ui.focus=-1;toolbar_keys=false;
+    /* menus, popups and dialogs run commands: everything is held */
+    static const struct du_menu_item item;
+    ui.popup=&item;assert(!ciuki_chrome_yield_safe(&s,&motion));ui.popup=NULL;
+    ui.dialog.kind=1;assert(!ciuki_chrome_yield_safe(&s,&motion));ui.dialog.kind=0;
+    struct desk_packet resync=packet(DESK_KEY,CIUKI_INPUT_RESYNC,0,0);assert(!ciuki_chrome_yield_safe(&s,&resync));
+    /* a page drag keeps its motion and release, routed to the page queue */
+    s.buttons=1;ui.mouse_x=10;ui.mouse_y=40;assert(ciuki_chrome_yield_safe(&s,&motion) && ciuki_chrome_yield_safe(&s,&release));
+    s.buttons=0;
+    active=false;assert(ciuki_chrome_yield_safe(&s,&esc));active=true;                   /* no chrome: all of it is the page's */
+    ui.count=0;
+    puts("PASS browser area round 3 yield classifier: hover, toolbar press, address editing and page input taken; releases, shortcuts, Enter/Esc/Tab, menus, popups, dialogs held");
+}
 int ciuki_browser_cursor(struct ciuki_browser_surface *s,unsigned shape)
 { assert(s==surface);selected=shape;selections++;return 0; }
 int main(void)
@@ -58,6 +119,7 @@ int main(void)
     ciuki_chrome_pointer(GUI_POINTER_POINT);assert(selected==DESK_CURSOR_TEXT);
     ui.dialog.kind=0;ui.mouse_y=470;chrome_cursor();assert(selected==DESK_CURSOR_ARROW);
     unsigned before=selections;active=false;ciuki_chrome_pointer(GUI_POINTER_POINT);assert(selections==before);
+    active=true;yield_classifier();active=false;
     puts("PASS f2-99 browser chrome: content hand/caret/help, URL and dialog I-beams, status arrow, loading feedback and viewport return");
     fflush(stdout);return 0;
 }

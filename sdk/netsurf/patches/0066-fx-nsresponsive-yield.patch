@@ -1,0 +1,17 @@
+CiukiOS browser area round 3 (fx-nsresponsive): the layout's box tree walks are yield points (responsive.h ciuki_turn_yield_every); the layout clock checks become yield points in budget.c.
+
+--- a/netsurf/content/handlers/html/layout.c
++++ b/netsurf/content/handlers/html/layout.c
+@@ -136,7 +136,11 @@
+  * whole box tree without the layout clock checks; every 64th box is a UI
+  * slice point (responsive.h). */
+ static unsigned layout_slice_boxes;
+-#define LAYOUT_SLICE_POINT() ciuki_turn_slice_every(&layout_slice_boxes, 63)
++/* Browser area round 3: these walks and the layout clock checks (budget.c)
++ * are yield points: when the slice is due, the UI runs a restricted turn
++ * (responsive.h ciuki_turn_yield) that never touches this content, which
++ * stays locked (content.c) and reflowing (html.c) until the pass ends. */
++#define LAYOUT_SLICE_POINT() ciuki_turn_yield_every(&layout_slice_boxes, 63)
+ #include "sdk/netsurf/port/docmem.h"
+ 
+ static void layout_minmax_block(
