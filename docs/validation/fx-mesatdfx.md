@@ -106,6 +106,14 @@ application -> opengl32 WGL -> shared Mesa core -> Mesa tdfx (unchanged logic)
    `transfer`, tiled back/aux addressed with `tdfx_tile_address`, Glide's
    128 x 32 tiles) only after the chip may have written, and uploaded before
    the next submission when a write lock was taken.
+   Lane decision 5 (merge round): the transfer is restricted to the locked
+   buffer. `cm_display.span_planes(opaque, write, planes)` (shared
+   `sdk/mesa/device.c`, plane mask: front 1, back 2, depth 4) moves only the
+   named planes; `tdfx.c` keeps one valid bit and one dirty bit per plane and
+   maps Glide's buffer argument (front 0, back 1, aux/depth/alpha 2) to the
+   mask. `tests/host/mesa_tdfx_test.c` counts the bytes the owner callback
+   moves by plane during DrawPixels/ReadPixels on the back buffer and asserts
+   zero front and depth traffic (the whole-device copy moved all three).
 7. **Transport.** `mesa_transport.c` replays verified words through command
    FIFO 0 placed in the client's ring at `heap_first`, using the DDX
    sequences of xf86-video-tdfx 1.5.0 `src/tdfx_priv.c`: `InstallFifo`

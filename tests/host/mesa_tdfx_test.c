@@ -25,6 +25,9 @@ static struct tdfx_fifo_stats fifo_stats;
 static struct render3d_service *service;
 static uint32_t heap_first = 0x200000u, heap_end = 0x1000000u;
 static unsigned submits;
+/* Kernel transfers of pixel planes, by plane (set per session: front, back, depth). */
+static uint32_t plane_front, plane_front_end, plane_back, plane_depth;
+static uint64_t moved_front, moved_back, moved_depth;
 static int owner_submit(void *ctx, const struct tdfx_mesa_config *c, const uint32_t *w, uint32_t n)
 {
     (void)ctx;
@@ -39,6 +42,9 @@ static int owner_memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int 
     assert(at >= heap_first && bytes <= heap_end - at && !chip->enabled);
     if (write) memcpy(chip->vram + at, data, bytes);
     else memcpy(data, chip->vram + at, bytes);
+    if (plane_depth && at >= plane_depth) moved_depth += bytes;
+    else if (plane_depth && at >= plane_back) moved_back += bytes;
+    else if (at >= plane_front && at < plane_front_end) moved_front += bytes;
     return 0;
 }
 static void owner_lost(void *ctx) { (void)ctx; assert(!"owner lost"); }
@@ -301,6 +307,8 @@ static void session(uint16_t device, unsigned bits, const char *name)
     assert(dev);
     struct tdfx_mesa_config c;
     assert(!tdfx_mesa_layout(device, 640, 480, bits, depth, heap_first, heap_end, &c));
+    plane_front = c.front; plane_front_end = c.front + c.color_pitch * 480u; plane_back = c.back; plane_depth = c.depth;
+    moved_front = moved_back = moved_depth = 0;
     struct cm_context *ctx = cm_device_context(dev, NULL, 1, bits == 32 ? 8 : 0, bits == 32 ? 8 : 0);
     assert(ctx);
     const char *renderer = (const char *)glGetString(GL_RENDERER);
@@ -367,6 +375,7 @@ static void session(uint16_t device, unsigned bits, const char *name)
         block[4 * i] = (uint8_t)((i * 8) & 0xf8); block[4 * i + 1] = (uint8_t)((i * 4) & 0xfc);
         block[4 * i + 2] = (uint8_t)((255 - i) & 0xf8); block[4 * i + 3] = 255;
     }
+    uint64_t front_before = moved_front, back_before = moved_back, depth_before = moved_depth;
     glDrawBuffer(GL_BACK);
     glRasterPos2i(8, 8);
     glDrawPixels(S, S, GL_RGBA, GL_UNSIGNED_BYTE, block);
@@ -398,6 +407,15 @@ static void session(uint16_t device, unsigned bits, const char *name)
     struct cm_cost cost;
     cm_get_cost(ctx, &cost);
     assert(cost.software_spans >= 1);
+    /* fx-mesatdfx decision 5: a locked pixel access moves only the locked
+     * buffer. DrawPixels and ReadPixels name the back buffer, so the front
+     * and depth planes must not cross the kernel boundary (the whole-device
+     * copy moved all three on every lock). */
+    fprintf(stderr, "%s: pixel access moved back %llu, front %llu, depth %llu bytes\n", name,
+            (unsigned long long)(moved_back - back_before), (unsigned long long)(moved_front - front_before),
+            (unsigned long long)(moved_depth - depth_before));
+    assert(moved_back > back_before);
+    assert(moved_front == front_before && moved_depth == depth_before);
     struct tdfx_mesa_stats st;
     glDeleteTextures(2, textures);
     cm_destroy(ctx);

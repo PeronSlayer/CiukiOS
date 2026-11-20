@@ -37,7 +37,7 @@ struct board {
     unsigned char *regs;
     struct cm_tdfx_submit *buffer;
     int screen_live, contexts;
-    int lfb_valid, lfb_dirty;   /* LFB image current / written since the last upload */
+    unsigned lfb_valid, lfb_dirty;   /* LFB planes current / written since the last upload (bit per plane) */
     struct cm_cost cost;
 };
 struct loader {
@@ -76,7 +76,7 @@ static void failed(struct board *b, int e) { b->cost.error = e; exit(1); }
 /* Mesa tdfx issues no DRM command: the Linux tdfx module has none. */
 static int no_command(void *p, unsigned cmd, void *data, size_t bytes)
 { (void)p; (void)cmd; (void)data; (void)bytes; return -EINVAL; }
-static void lfb_sync(struct board *b, int write);
+static void lfb_sync(struct board *b, int write, unsigned planes);
 /* Whether a command touches device memory: packet 3 triangles, packet 5
  * linear writes, the 3D triangle/fast-fill commands and the 2D command
  * register (h3regs.h SstRegs/SstGRegs). State-only packets, such as the
@@ -102,7 +102,7 @@ static int submit(void *p, const uint32_t *words, uint32_t count)
     struct board *b = p;
     if (b->display.read_only) return 0; /* capability contexts never reach the device */
     if (!count || count > CM_TDFX_MAX_WORDS) return -EINVAL;
-    if (b->lfb_dirty) lfb_sync(b, 1);    /* CPU pixels precede the commands that follow them */
+    if (b->lfb_dirty) lfb_sync(b, 1, b->lfb_dirty);    /* CPU pixels precede the commands that follow them */
     b->buffer->words = count;
     b->buffer->flags = 0;
     memcpy(b->buffer->data, words, count * 4u);
@@ -124,7 +124,7 @@ static int submit(void *p, const uint32_t *words, uint32_t count)
  * framebuffer image at Glide's own LFB addresses; the common device keeps
  * linear aliases of front, back and depth and moves them through the
  * kernel (device.c spans, mesa_owner.c transfer). */
-static void lfb_sync(struct board *b, int write)
+static void lfb_sync(struct board *b, int write, unsigned planes)
 {
     const struct cm_display *d = &b->display;
     if (!d->span) return;
@@ -132,32 +132,42 @@ static void lfb_sync(struct board *b, int write)
     cm_glide_lfb_layout(offsets, &front_stride, &lfb_stride);
     unsigned plane_bytes = d->aperture_pitch * d->height;
     for (unsigned plane = 0; write && plane < 3; plane++) {
+        if (!(planes & (1u << plane))) continue;
         unsigned row = d->width * (plane == 2 ? (d->depth_bits == 16 ? 2u : 4u) : d->color_bits / 8u);
         unsigned stride = plane ? lfb_stride : front_stride;
         for (unsigned y = 0; y < d->height; y++)
             memcpy(d->aperture + plane * plane_bytes + y * d->aperture_pitch,
                    d->framebuffer + offsets[plane] + y * stride, row);
     }
-    int e = d->span(d->opaque, write);
+    /* Only the named planes cross the kernel boundary (fx-mesatdfx decision
+     * 5): span_planes moves a plane mask; a device without it moves all. */
+    int e = d->span_planes ? d->span_planes(d->opaque, write, planes) : d->span(d->opaque, write);
     if (e) failed(b, e);
     for (unsigned plane = 0; !write && plane < 3; plane++) {
+        if (!(planes & (1u << plane))) continue;
         unsigned row = d->width * (plane == 2 ? (d->depth_bits == 16 ? 2u : 4u) : d->color_bits / 8u);
         unsigned stride = plane ? lfb_stride : front_stride;
         for (unsigned y = 0; y < d->height; y++)
             memcpy(d->framebuffer + offsets[plane] + y * stride,
                    d->aperture + plane * plane_bytes + y * d->aperture_pitch, row);
     }
-    if (write) b->lfb_dirty = 0;
-    else b->lfb_valid = 1;
+    if (write) b->lfb_dirty &= ~planes;
+    else b->lfb_valid |= planes;
+}
+/* Glide buffer to LFB plane mask (front, back, aux/depth/alpha). */
+static unsigned plane_mask(int buffer)
+{
+    return buffer >= 0 && buffer <= 2 ? 1u << buffer : buffer == 3 || buffer == 4 ? 4u : 7u;
 }
 static void lfb(void *p, int write, int buffer)
 {
     struct board *b = p;
-    (void)buffer;
-    if (write) { b->lfb_dirty = 1; return; }
-    if (b->lfb_valid) return;
+    unsigned mask = plane_mask(buffer);
+    if (write) { b->lfb_dirty |= mask; return; }
+    mask &= ~b->lfb_valid;
+    if (!mask) return;
     b->cost.software_spans++;
-    lfb_sync(b, 0);
+    lfb_sync(b, 0, mask);
 }
 /* The kernel's layout (mesa_owner.c): the RAM ring at heap_first, front,
  * textures, then the tiled back and aux buffers whose LFB views end inside
