@@ -34,6 +34,7 @@
 #include <ciuki/swdib.h>
 #include "nv3.h"
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 
 #include "../render3d.h"
 static const struct render3d_family render_family = {
@@ -285,33 +286,33 @@ static const struct accel_ops *start(const struct fb_device *fb,struct vfs *unus
 static int marker(struct vfs *vfs,bool clear,bool *previous)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    static struct vfs_table table; /* worker-only, too large for kernel stack */
-    int e=vfs_table_init(vfs,&table,2);
+    static struct vfs_table *table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */ /* worker-only, too large for kernel stack */
+    int e=vfs_table_open(vfs,&table,2);
     if (e) return e;
     struct fat_entry entry;
     if (!clear) {
         const char *paths[]={LEGACY_MARKER,MARKER};
         for (unsigned i=0;i<ARRAY_SIZE(paths);i++) {
-            e=vfs_stat(&table,paths[i],&entry);
+            e=vfs_stat(table,paths[i],&entry);
             if (!e && entry.size) { *previous=true; goto done; }
             if (e && e!=-FS_ENOENT) goto done;
         }
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto done; }
-    int fd=vfs_open(&table,MARKER,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(table,MARKER,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto done; }
-    if (clear) e=vfs_truncate(&table,fd,0);
+    if (clear) e=vfs_truncate(table,fd,0);
     else {
         const char data[]="driver=riva128\npci=12d2:0018\nstate=attempt\n";
         size_t written=0;
-        e=vfs_write(&table,fd,data,sizeof(data)-1,&written);
+        e=vfs_write(table,fd,data,sizeof(data)-1,&written);
         if (!e && written!=sizeof(data)-1) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&table,fd);
-    int closed=vfs_close(&table,fd);
+    if (!e) e=vfs_commit(table,fd);
+    int closed=vfs_close(table,fd);
     if (!e) e=closed;
 done:
-    vfs_table_destroy(&table);
+    vfs_table_close(&table);
     return e;
 }
 static int attempt_begin(struct vfs *vfs)

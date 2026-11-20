@@ -28,14 +28,21 @@
 /* First-fit allocator over a fixed buffer: the X server records the driver
  * allocates (ScrnInfoRec, ATIRec with its saved register images, the mode
  * pool) exceed the kernel heap's request limit. */
-#define M64DDX_ARENA_BYTES (192u * 1024u)
+#define M64DDX_ARENA_BYTES (256u * 1024u)
 struct m64ddx_arena {
-    _Alignas(16) uint8_t bytes[M64DDX_ARENA_BYTES];
+    uint8_t *bytes;   /* lowmem2: M64DDX_ARENA_BYTES of NORMAL pages, taken by the first
+                       * allocation of an opened port, returned when the last block
+                       * is freed (the port closed); never image .bss */
     bool ready;
     uint32_t in_use, peak, refused;
+    uint32_t backings, releases; /* page runs taken and returned */
 };
 void *m64ddx_arena_alloc(struct m64ddx_arena *, size_t);
 void m64ddx_arena_free(struct m64ddx_arena *, void *);
+/* Takes the backing now (a driver start refuses cleanly without it);
+ * m64ddx_arena_trim returns it while no block is live. */
+int m64ddx_arena_reserve(struct m64ddx_arena *);
+void m64ddx_arena_trim(struct m64ddx_arena *);
 
 struct m64ddx {
     const struct xddx_services *services;

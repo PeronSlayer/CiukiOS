@@ -168,12 +168,12 @@ static void marker_delay(void);
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
 { CHECK(v==&settings_vfs && drive==2 && !table_open); if (marker_fault==1) return -FS_ENOMEM; table_open=true; t->vfs=v; return 0; }
 void vfs_table_destroy(struct vfs_table *t)
-{ CHECK(t==&attempt_table && table_open && !marker_open); table_open=false; }
+{ CHECK(t==attempt_table && table_open && !marker_open); table_open=false; }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *e)
-{ CHECK(t==&attempt_table); if (!strcmp(path,LEGACY_ATTEMPT_PATH)) return -FS_ENOENT; CHECK(strstr(path,"accel-s3savage-5333-")); if (marker_fault==2) return -FS_EIO; e->size=disk_size; return marker_exists ? 0 : -FS_ENOENT; }
+{ CHECK(t==attempt_table); if (!strcmp(path,LEGACY_ATTEMPT_PATH)) return -FS_ENOENT; CHECK(strstr(path,"accel-s3savage-5333-")); if (marker_fault==2) return -FS_EIO; e->size=disk_size; return marker_exists ? 0 : -FS_ENOENT; }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,uint8_t attr)
 {
-    CHECK(t==&attempt_table && (!strcmp(path,"C:/system/settings/accel-s3savage-5333-8c2e.cfg") || !strcmp(path,"C:/system/settings/accel-s3savage-5333-8a22.cfg")) && (flags==(VFS_WRITE|VFS_CREATE) || flags==VFS_WRITE) && deny==VFS_DENY_ALL && !attr);
+    CHECK(t==attempt_table && (!strcmp(path,"C:/system/settings/accel-s3savage-5333-8c2e.cfg") || !strcmp(path,"C:/system/settings/accel-s3savage-5333-8a22.cfg")) && (flags==(VFS_WRITE|VFS_CREATE) || flags==VFS_WRITE) && deny==VFS_DENY_ALL && !attr);
     if (marker_error) return -FS_EIO;
     snprintf(last_marker_path,sizeof(last_marker_path),"%s",path);
     marker_open=true; memcpy(cache_marker,disk_marker,sizeof(cache_marker)); cache_size=disk_size; return 0;
@@ -182,22 +182,22 @@ int vfs_read(struct vfs_table *t,int fd,void *buf,size_t n,size_t *done)
 { (void)t;(void)fd;(void)buf;(void)n;(void)done; CHECK(false); return -FS_EIO; }
 int vfs_write(struct vfs_table *t,int fd,const void *buf,size_t n,size_t *done)
 {
-    CHECK(t==&attempt_table && fd==0 && marker_open && !locks && !initializing);
+    CHECK(t==attempt_table && fd==0 && marker_open && !locks && !initializing);
     CHECK((n==14 || n==30) && !memcmp(buf,"accel=attempt\n",14));
     if (n==30) CHECK(!memcmp((const char *)buf+14,"status=",7) && ((const char *)buf)[29]=='\n');
     memcpy(cache_marker,buf,n); cache_size=n; *done=marker_fault==3 ? n-1 : n; return marker_fault==4 ? -FS_EIO : 0;
 }
 int vfs_truncate(struct vfs_table *t,int fd,uint64_t n)
-{ CHECK(t==&attempt_table && fd==0 && marker_open && !n); cache_size=0; return 0; }
+{ CHECK(t==attempt_table && fd==0 && marker_open && !n); cache_size=0; return 0; }
 int vfs_commit(struct vfs_table *t,int fd)
 {
-    CHECK(t==&attempt_table && fd==0 && marker_open);
+    CHECK(t==attempt_table && fd==0 && marker_open);
     marker_delay();
     if ((!cache_size && clear_error) || marker_fault==5) return -FS_EIO;
     memcpy(disk_marker,cache_marker,sizeof(disk_marker)); disk_size=cache_size; marker_exists=true; marker_commits++; return 0;
 }
 int vfs_close(struct vfs_table *t,int fd)
-{ CHECK(t==&attempt_table && fd==0 && marker_open); marker_open=false; return marker_fault==6 ? -FS_EIO : 0; }
+{ CHECK(t==attempt_table && fd==0 && marker_open); marker_open=false; return marker_fault==6 ? -FS_EIO : 0; }
 
 struct model {
     uint32_t reg[SAVAGE_MMIO_BYTES/4], packet[16];

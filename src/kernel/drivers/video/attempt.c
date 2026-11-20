@@ -4,10 +4,11 @@
 #include <ciuki/kernel.h>
 #include <ciuki/display_driver.h>
 #include "../../fs/vfs.h"
+#include "../../fs/vfs_table_pages.h"
 
 /* One persistence worker/diagnostic at a time; never put a VFS table on the
  * kernel stack. A yielding filesystem call cannot re-enter this table. */
-static struct vfs_table attempt_table;
+static struct vfs_table *attempt_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static bool attempt_busy;
 
 /* fx-t34-reboot: a shutdown past its programs refuses every new attempt
@@ -35,17 +36,17 @@ static void open_note(const char *path, bool begun)
 
 static int marker_write(const char *path, const char *data, size_t size, bool clear)
 {
-    int fd=vfs_open(&attempt_table,path,VFS_WRITE | (clear ? 0 : VFS_CREATE),VFS_DENY_ALL,0);
+    int fd=vfs_open(attempt_table,path,VFS_WRITE | (clear ? 0 : VFS_CREATE),VFS_DENY_ALL,0);
     if (fd<0) return fd;
     int err;
-    if (clear) err=vfs_truncate(&attempt_table,fd,0);
+    if (clear) err=vfs_truncate(attempt_table,fd,0);
     else {
         size_t done=0;
-        err=vfs_write(&attempt_table,fd,data,size,&done);
+        err=vfs_write(attempt_table,fd,data,size,&done);
         if (!err && done!=size) err=-FS_EIO;
     }
-    if (!err) err=vfs_commit(&attempt_table,fd);
-    int closed=vfs_close(&attempt_table,fd);
+    if (!err) err=vfs_commit(attempt_table,fd);
+    int closed=vfs_close(attempt_table,fd);
     return err ? err : closed;
 }
 
@@ -72,15 +73,15 @@ int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     if (attempt_busy) return -EBUSY;
     attempt_busy=true;
-    int err=vfs_table_init(vfs,&attempt_table,2);
+    int err=vfs_table_open(vfs,&attempt_table,2);
     if (err) goto done;
     if (!clear && !diagnostic) {
         struct fat_entry entry;
-        err=vfs_stat(&attempt_table,path,&entry);
+        err=vfs_stat(attempt_table,path,&entry);
         if (!err && entry.size) { *previous=true; goto out; }
         if (err && err!=-FS_ENOENT) goto out;
         if (legacy_path) {
-            err=vfs_stat(&attempt_table,legacy_path,&entry);
+            err=vfs_stat(attempt_table,legacy_path,&entry);
             if (!err && entry.size) {
                 /* Even an unreadable, oversized or read-only legacy record
                  * remains a retained attempt. Never guess its contents away. */
@@ -89,12 +90,12 @@ int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
                 char bytes[256];
                 static const char note[]="migrated=legacy\n";
                 if (entry.size>sizeof(bytes)-(sizeof(note)-1)) { err=-FS_EIO; goto out; }
-                int fd=vfs_open(&attempt_table,legacy_path,VFS_READ,VFS_DENY_ALL,0);
+                int fd=vfs_open(attempt_table,legacy_path,VFS_READ,VFS_DENY_ALL,0);
                 if (fd<0) { err=fd; goto out; }
                 size_t count=0;
-                err=vfs_read(&attempt_table,fd,bytes,entry.size,&count);
+                err=vfs_read(attempt_table,fd,bytes,entry.size,&count);
                 if (!err && count!=entry.size) err=-FS_EIO;
-                int closed=vfs_close(&attempt_table,fd);
+                int closed=vfs_close(attempt_table,fd);
                 if (!err) err=closed;
                 if (err) goto out;
                 memcpy(bytes+count,note,sizeof(note)-1);
@@ -115,7 +116,7 @@ int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
     err=marker_write(path,data,strlen(data),clear);
     if (!err && !diagnostic) open_note(path,!clear);
 out:
-    vfs_table_destroy(&attempt_table);
+    vfs_table_close(&attempt_table);
 done:
     attempt_busy=false;
     return err;
@@ -145,7 +146,7 @@ static int declared_path(char *out, size_t size, const char *pattern, uint16_t d
 static int attempt_size(const char *path, uint32_t *size)
 {
     struct fat_entry entry;
-    int err=vfs_stat(&attempt_table,path,&entry);
+    int err=vfs_stat(attempt_table,path,&entry);
     *size=err ? 0 : entry.size;
     return err==-FS_ENOENT ? 0 : err;
 }
@@ -162,12 +163,12 @@ static int retry_request(struct vfs *vfs, const struct display_driver *d,
     int length=ksnprintf(expected,sizeof(expected),"driver=%s\npci=%04x:%04x\n",d->id,p->vendor,p->device);
     bool match=false;
     if (size<sizeof(request)) {
-        int fd=vfs_open(&attempt_table,DISPLAY_RETRY_PATH,VFS_READ,VFS_DENY_ALL,0);
+        int fd=vfs_open(attempt_table,DISPLAY_RETRY_PATH,VFS_READ,VFS_DENY_ALL,0);
         if (fd<0) return fd;
         size_t done=0;
-        err=vfs_read(&attempt_table,fd,request,size,&done);
+        err=vfs_read(attempt_table,fd,request,size,&done);
         if (!err && done!=size) err=-FS_EIO;
-        int closed=vfs_close(&attempt_table,fd);
+        int closed=vfs_close(attempt_table,fd);
         if (!err) err=closed;
         if (err) return err;
         match=length>0 && size==(uint32_t)length && !memcmp(request,expected,size);
@@ -207,7 +208,7 @@ int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     if (attempt_busy) return -EBUSY;
     attempt_busy=true;
-    int err=vfs_table_init(vfs,&attempt_table,2);
+    int err=vfs_table_open(vfs,&attempt_table,2);
     if (err) goto done;
     err=retry_request(vfs,d,p,paths,count);
     for (unsigned i=0; !err && i<count; i++) {
@@ -219,7 +220,7 @@ int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
             break;
         }
     }
-    vfs_table_destroy(&attempt_table);
+    vfs_table_close(&attempt_table);
 done:
     attempt_busy=false;
     (void)recovered_2d; /* 3D marker history is diagnostic even on a cold boot. */

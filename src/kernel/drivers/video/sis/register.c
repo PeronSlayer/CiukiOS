@@ -12,6 +12,7 @@
 #include <ciuki/timing.h>
 #include <ciuki/swdib.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 #include "sis.h"
 #include "sis3d.h"
 
@@ -298,35 +299,35 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
 }
 static const char *marker_path(void)
 { return engine.generation==SIS_300 ? "C:/system/settings/sis300.cfg" : "C:/system/settings/sis315.cfg"; }
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static int marker(struct vfs *vfs,bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    int e=vfs_table_init(vfs,&marker_table,2); if (e) return e;
+    int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
     if (!clear) {
         const char *paths[]={"C:/system/settings/accel.cfg",marker_path()};
         for (unsigned i=0;i<ARRAY_SIZE(paths);i++) {
             struct fat_entry entry;
-            e=vfs_stat(&marker_table,paths[i],&entry);
+            e=vfs_stat(marker_table,paths[i],&entry);
             if (!e && entry.size) { e=-EIO; goto out; }
             if (e && e!=-FS_ENOENT) goto out;
         }
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto out; }
-    int fd=vfs_open(&marker_table,marker_path(),VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,marker_path(),VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto out; }
-    if (clear) e=vfs_truncate(&marker_table,fd,0);
+    if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
         char text[80];
         int n=ksnprintf(text,sizeof(text),"driver=sis%u\npci=%04x:%04x\nstate=attempt\n",engine.generation==SIS_300 ? 300u : 315u,gpu->vendor,gpu->device);
         size_t done=0;
-        e=n<0 || (unsigned)n>=sizeof(text) ? -FS_EIO : vfs_write(&marker_table,fd,text,(size_t)n,&done);
+        e=n<0 || (unsigned)n>=sizeof(text) ? -FS_EIO : vfs_write(marker_table,fd,text,(size_t)n,&done);
         if (!e && done!=(size_t)n) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&marker_table,fd);
-    int closed=vfs_close(&marker_table,fd); if (!e) e=closed;
+    if (!e) e=vfs_commit(marker_table,fd);
+    int closed=vfs_close(marker_table,fd); if (!e) e=closed;
 out:
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return e;
 }
 static int attempt_begin(struct vfs *vfs)

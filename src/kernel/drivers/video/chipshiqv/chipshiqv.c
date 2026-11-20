@@ -74,6 +74,7 @@
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 
 static const struct display_match hiqv_matches[]={
     {0x102c,0x00e0,3,255}, {0x102c,0x00e4,3,255}, {0x102c,0x00e5,3,255}
@@ -87,7 +88,7 @@ static gen_t port_gen, reg_gen, scratch_gen;
 static bool attempt_owned, attempt_blocked;
 static const char *decline_reason="pending";
 static int (*engine_stop)(void *);
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 
 static bool hiqv_probe(const struct pci_func *p)
 {
@@ -266,26 +267,26 @@ static const struct accel_ops *hiqv_fallback(void)
 static int marker_io(struct vfs *vfs,bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted || vfs->volumes[2]->readonly) return -EIO;
-    int e=vfs_table_init(vfs,&marker_table,2); if (e) return e;
+    int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
     if (!clear) {
         struct fat_entry entry;
-        e=vfs_stat(&marker_table,"C:/system/settings/accel.cfg",&entry);
+        e=vfs_stat(marker_table,"C:/system/settings/accel.cfg",&entry);
         if (!e && entry.size) { e=-EIO; decline_reason="previous_attempt"; goto out; }
         if (e && e!=-FS_ENOENT) goto out;
     }
-    int fd=vfs_open(&marker_table,"C:/system/settings/accel.cfg",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,"C:/system/settings/accel.cfg",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto out; }
-    if (clear) e=vfs_truncate(&marker_table,fd,0);
+    if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
         const char mark[]="accel=attempt\ndriver=chipshiqv\n";
         size_t done=0;
-        e=vfs_write(&marker_table,fd,mark,sizeof(mark)-1,&done);
+        e=vfs_write(marker_table,fd,mark,sizeof(mark)-1,&done);
         if (!e && done!=sizeof(mark)-1) e=-EIO;
     }
-    if (!e) e=vfs_commit(&marker_table,fd);
-    int closed=vfs_close(&marker_table,fd); if (!e) e=closed;
+    if (!e) e=vfs_commit(marker_table,fd);
+    int closed=vfs_close(marker_table,fd); if (!e) e=closed;
 out:
-    vfs_table_destroy(&marker_table); return e;
+    vfs_table_close(&marker_table); return e;
 }
 static int hiqv_attempt_begin(struct vfs *vfs)
 {

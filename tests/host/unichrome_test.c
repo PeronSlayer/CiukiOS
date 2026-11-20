@@ -143,11 +143,11 @@ static unsigned marker_size, legacy_size, file_writes, commits, closes, truncate
 static bool stat_failure, open_failure, short_write, commit_failure, close_failure;
 static char marker_content[96];
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
-{ CHECK(v==&vfs && t==&marker_table && drive==2); return 0; }
-void vfs_table_destroy(struct vfs_table *t) { CHECK(t==&marker_table); }
+{ CHECK(v==&vfs && t==marker_table && drive==2); return 0; }
+void vfs_table_destroy(struct vfs_table *t) { CHECK(t==marker_table); }
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *out)
 {
-    CHECK(t==&marker_table);
+    CHECK(t==marker_table);
     if (stat_failure) return -FS_EIO;
     memset(out,0,sizeof(*out));
     if (!strcmp(path,LEGACY_PATH)) out->size=legacy_size;
@@ -155,19 +155,19 @@ int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *out)
     return out->size ? 0 : -FS_ENOENT;
 }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
-{ CHECK(t==&marker_table && !strcmp(path,MARKER_PATH) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return open_failure ? -FS_EIO : 3; }
+{ CHECK(t==marker_table && !strcmp(path,MARKER_PATH) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return open_failure ? -FS_EIO : 3; }
 int vfs_write(struct vfs_table *t,int fd,const void *data,size_t size,size_t *done)
 {
-    CHECK(t==&marker_table && fd==3 && size<sizeof(marker_content));
+    CHECK(t==marker_table && fd==3 && size<sizeof(marker_content));
     memcpy(marker_content,data,size); marker_content[size]=0; marker_size=(unsigned)size;
     file_writes++; *done=short_write ? size-1 : size; return 0;
 }
 int vfs_truncate(struct vfs_table *t,int fd,uint64_t size)
-{ CHECK(t==&marker_table && fd==3 && !size); truncates++; marker_size=0; return 0; }
+{ CHECK(t==marker_table && fd==3 && !size); truncates++; marker_size=0; return 0; }
 int vfs_commit(struct vfs_table *t,int fd)
-{ CHECK(t==&marker_table && fd==3); commits++; return commit_failure ? -FS_EIO : 0; }
+{ CHECK(t==marker_table && fd==3); commits++; return commit_failure ? -FS_EIO : 0; }
 int vfs_close(struct vfs_table *t,int fd)
-{ CHECK(t==&marker_table && fd==3); closes++; return close_failure ? -FS_EIO : 0; }
+{ CHECK(t==marker_table && fd==3); closes++; return close_failure ? -FS_EIO : 0; }
 
 static uint32_t direct_read(void *ctx,unsigned r) { (void)ctx; return uc_test_read(r); }
 static void direct_write(void *ctx,unsigned r,uint32_t v) { (void)ctx; uc_test_write(r,v); }

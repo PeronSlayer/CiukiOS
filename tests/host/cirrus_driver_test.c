@@ -93,23 +93,23 @@ int fbdev_accel_probe(const struct fb_device *d, int (*fn)(void *), void *ctx)
     native_lock=false; locks--; return e;
 }
 int vfs_table_init(struct vfs *v, struct vfs_table *table, unsigned drive)
-{ assert(!locks && v==&disk && table==&marker_table && drive==2); file_calls++; return fail_io==IO_INIT ? -EIO : 0; }
-void vfs_table_destroy(struct vfs_table *table) { assert(!locks && table==&marker_table); destroyed++; }
+{ assert(!locks && v==&disk && table==marker_table && drive==2); file_calls++; return fail_io==IO_INIT ? -EIO : 0; }
+void vfs_table_destroy(struct vfs_table *table) { assert(!locks && table==marker_table); destroyed++; }
 int vfs_stat(struct vfs_table *table, const char *path, struct fat_entry *entry)
 {
-    assert(!locks && table==&marker_table && !strcmp(path,"C:/system/settings/accel.cfg"));
+    assert(!locks && table==marker_table && !strcmp(path,"C:/system/settings/accel.cfg"));
     if (fail_io==IO_STAT) return -EIO;
     entry->size=file_size; return file_size ? 0 : -FS_ENOENT;
 }
 int vfs_open(struct vfs_table *table, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
 {
-    assert(!locks && table==&marker_table && !strcmp(path,"C:/system/settings/accel.cfg"));
+    assert(!locks && table==marker_table && !strcmp(path,"C:/system/settings/accel.cfg"));
     assert(flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr);
     return fail_io==IO_OPEN ? -EIO : 1;
 }
 int vfs_write(struct vfs_table *table, int fd, const void *data, size_t size, size_t *done)
 {
-    assert(!locks && table==&marker_table && fd==1);
+    assert(!locks && table==marker_table && fd==1);
     assert(size==strlen("accel=attempt\ndriver=cirrus\n") && !memcmp(data,"accel=attempt\ndriver=cirrus\n",size));
     *done=fail_io==IO_SHORT ? size-1 : size;
     if (fail_io==IO_WRITE) return -EIO;
@@ -117,14 +117,14 @@ int vfs_write(struct vfs_table *table, int fd, const void *data, size_t size, si
 }
 int vfs_truncate(struct vfs_table *table, int fd, uint64_t size)
 {
-    assert(!locks && table==&marker_table && fd==1 && !size);
+    assert(!locks && table==marker_table && fd==1 && !size);
     if (fail_io==IO_TRUNCATE) return -EIO;
     cleared++; file_size=0; return 0;
 }
 int vfs_commit(struct vfs_table *table, int fd)
-{ assert(!locks && table==&marker_table && fd==1); committed++; return fail_io==IO_COMMIT ? -EIO : 0; }
+{ assert(!locks && table==marker_table && fd==1); committed++; return fail_io==IO_COMMIT ? -EIO : 0; }
 int vfs_close(struct vfs_table *table, int fd)
-{ assert(!locks && table==&marker_table && fd==1); closed++; return fail_io==IO_CLOSE ? -EIO : 0; }
+{ assert(!locks && table==marker_table && fd==1); closed++; return fail_io==IO_CLOSE ? -EIO : 0; }
 
 static void setup(unsigned bpp, uint16_t id)
 {

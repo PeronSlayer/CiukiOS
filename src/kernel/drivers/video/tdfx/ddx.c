@@ -3,6 +3,7 @@
  * and colours to the X conventions those entry points take.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "ddx.h"
+#include <ciuki/kpages.h>
 #if __STDC_HOSTED__
 #include <errno.h>
 #include <string.h>
@@ -18,15 +19,33 @@ static struct chunk *next_chunk(struct tdfx_arena *a, struct chunk *c)
     uint8_t *n = (uint8_t *)c + sizeof(*c) + c->bytes;
     return n < a->bytes + TDFX_ARENA_BYTES ? (struct chunk *)(void *)n : 0;
 }
+/* lowmem2: the backing is a NORMAL page run held only while the port has
+ * live blocks (xddx_open's record lives until xddx_destroy), so only the
+ * present card's driver pays, and never inside the 16 MiB boot map. */
+int tdfx_arena_reserve(struct tdfx_arena *a)
+{
+    if (a->bytes) return 0;
+    a->bytes = kpages_alloc(TDFX_ARENA_BYTES);
+    if (!a->bytes) { a->refused++; return -ENOMEM; }
+    a->ready = false; a->backings++;
+    return 0;
+}
+void tdfx_arena_trim(struct tdfx_arena *a)
+{
+    if (!a->bytes || a->in_use) return;
+    kpages_free(a->bytes, TDFX_ARENA_BYTES);
+    a->bytes = 0; a->ready = false; a->releases++;
+}
 void *tdfx_arena_alloc(struct tdfx_arena *a, size_t bytes)
 {
+    if (!bytes || bytes > TDFX_ARENA_BYTES) { a->refused++; return 0; }
+    if (tdfx_arena_reserve(a)) return 0;
     if (!a->ready) {
         struct chunk *first = (struct chunk *)(void *)a->bytes;
         first->bytes = TDFX_ARENA_BYTES - sizeof(*first); first->used = 0;
-        a->ready = true; a->in_use = a->peak = 0;
+        a->ready = true; a->in_use = 0;
     }
-    if (!bytes || bytes > TDFX_ARENA_BYTES) { a->refused++; return 0; }
-    uint32_t need = (uint32_t)((bytes + 15) & ~(size_t)15) + 8; /* payloads stay 8-byte aligned */
+    uint32_t need = (uint32_t)((bytes + 15) & ~(size_t)15) + 8;
     for (struct chunk *c = (struct chunk *)(void *)a->bytes; c; c = next_chunk(a, c)) {
         if (c->used) continue;
         for (struct chunk *n = next_chunk(a, c); n && !n->used; n = next_chunk(a, c)) c->bytes += sizeof(*n) + n->bytes;
@@ -42,15 +61,17 @@ void *tdfx_arena_alloc(struct tdfx_arena *a, size_t bytes)
         return c + 1;
     }
     a->refused++;
+    tdfx_arena_trim(a);
     return 0;
 }
 void tdfx_arena_free(struct tdfx_arena *a, void *p)
 {
-    if (!p) return;
+    if (!p || !a->bytes) return;
     struct chunk *c = (struct chunk *)p - 1;
     if ((uint8_t *)c < a->bytes || (uint8_t *)c >= a->bytes + TDFX_ARENA_BYTES || !c->used) return;
     c->used = 0;
     a->in_use -= c->bytes;
+    tdfx_arena_trim(a);
 }
 
 bool tdfx_ddx_device(uint16_t vendor, uint16_t device)

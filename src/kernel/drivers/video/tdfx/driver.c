@@ -28,6 +28,7 @@
 #include <ciuki/timing.h>
 #include <ciuki/vga_ports.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 #include "engine.h"
 #include "ddx.h"
 #include "tdfx3d.h"
@@ -55,7 +56,7 @@ static volatile uint8_t *mapped[NCLAIMS];
 static const uint32_t window_bytes[NCLAIMS] = {TDFX_MMIO_BYTES, 0, 0, 0, TDFX_PORT_TOP_BYTES, VGA_BYTES};
 static bool acquired, vga_window, authorized, blocked;
 static struct vfs *render_vfs;
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static unsigned dropped_ports, logs;
 static const char *rom_reason = "none";
 static unsigned rom_bytes;
@@ -540,7 +541,14 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
     if (!p || !authorized || acquired || f != fbdev_get() || !adopt(p, f)) return 0;
     authorized = false; /* consume exactly one durable authorization */
     engine.fb = *f; engine.cpu_safe = true; engine.reason = "resource_unavailable";
-    if (acquire(f->size)) return 0;
+    /* lowmem2: the X server records live in NORMAL pages taken now, before
+     * any lease or register access; without them the firmware path stays. */
+    if (tdfx_arena_reserve(&arena)) {
+        engine.reason = "arena_no_memory";
+        klog("[tdfx] start result=%d reason=arena_no_memory fallback=firmware", -ENOMEM);
+        return 0;
+    }
+    if (acquire(f->size)) { tdfx_arena_trim(&arena); return 0; }
     xpci.primary = vga_window; /* without the A0000h window: mode-only save, as for a secondary head */
     {
         uint8_t probe_rom[64];
@@ -563,6 +571,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
         if (e == -ETIMEDOUT) { engine.touched = true; engine.cpu_safe = false; (void)fault("engine_timeout"); blocked = true; return 0; }
         engine.reason = ddx.reason ? ddx.reason : "mode_refused";
         (void)release();
+        tdfx_arena_trim(&arena); /* lowmem2: no live port block, no backing */
         return 0;
     }
     engine.touched = true; engine.active = true; engine.quarantined = false;
@@ -595,33 +604,33 @@ static void marker_path(const struct pci_func *p, char out[40])
 static int marker(struct vfs *vfs, const struct pci_func *p, bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -EIO;
-    int err = vfs_table_init(vfs, &marker_table, 2);
+    int err = vfs_table_open(vfs, &marker_table, 2);
     if (err) return err;
     char path[40];
     marker_path(p, path);
     if (!clear) {
         struct fat_entry entry;
-        err = vfs_stat(&marker_table, path, &entry);
+        err = vfs_stat(marker_table, path, &entry);
         if (!err && entry.size) { engine.reason = "previous_attempt"; err = -EIO; goto out; }
         if (err && err != -FS_ENOENT) goto out;
     }
     if (vfs->volumes[2]->readonly) { err = -FS_EROFS; goto out; }
-    int fd = vfs_open(&marker_table, path, VFS_WRITE | VFS_CREATE, VFS_DENY_ALL, 0);
+    int fd = vfs_open(marker_table, path, VFS_WRITE | VFS_CREATE, VFS_DENY_ALL, 0);
     if (fd < 0) { err = fd; goto out; }
-    if (clear) err = vfs_truncate(&marker_table, fd, 0);
+    if (clear) err = vfs_truncate(marker_table, fd, 0);
     else {
         char text[] = "driver=tdfx pci=121a:0000 attempt\n";
         static const char hex[] = "0123456789abcdef";
         for (int i = 0; i < 4; i++) text[21 + i] = hex[p->device >> (12 - 4 * i) & 15];
         size_t done = 0;
-        err = vfs_write(&marker_table, fd, text, strlen(text), &done);
+        err = vfs_write(marker_table, fd, text, strlen(text), &done);
         if (!err && done != strlen(text)) err = -EIO;
     }
-    if (!err) err = vfs_commit(&marker_table, fd);
-    int closed = vfs_close(&marker_table, fd);
+    if (!err) err = vfs_commit(marker_table, fd);
+    int closed = vfs_close(marker_table, fd);
     if (!err) err = closed;
 out:
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return err;
 }
 static int attempt_begin(struct vfs *vfs)
@@ -770,10 +779,18 @@ static int enter(uint16_t mode)
 {
     const struct dos_video_mode *m = dos_video_mode(mode);
     if (!m || !mode_pci || !adopt(mode_pci, 0)) return -EOPNOTSUPP;
+    if (tdfx_arena_reserve(&arena)) {
+        klog("[display] native_tdfx phase=enter mode=%x result=%d reason=arena_no_memory", mode, -ENOMEM);
+        return -ENOMEM;
+    }
     int e = acquire(DOS_VBE_LEGACY_BYTES);
-    if (e) return e == -EINVAL ? -EOPNOTSUPP : e; /* an overlapping owner: the firmware path decides */
+    if (e) {
+        tdfx_arena_trim(&arena);
+        return e == -EINVAL ? -EOPNOTSUPP : e; /* an overlapping owner: the firmware path decides */
+    }
     xpci.primary = vga_window;
     e = tdfx_ddx_lease_begin(&ddx, &xpci, m->width, m->height, m->bpp, m->pitch, vram);
+    if (e) tdfx_arena_trim(&arena);
     klog("[display] native_tdfx phase=enter mode=%x result=%d", mode, e);
     return e;
 }

@@ -81,31 +81,31 @@ int fbdev_accel_probe(const struct fb_device *fb,int (*fn)(void *),void *ctx)
 }
 void klog(const char *fmt,...) { (void)fmt; }
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
-{ assert(!probing && v==&volume && t==&marker_table && drive==2); return 0; }
-void vfs_table_destroy(struct vfs_table *t) { assert(t==&marker_table); destroys++; }
+{ assert(!probing && v==&volume && t==marker_table && drive==2); return 0; }
+void vfs_table_destroy(struct vfs_table *t) { assert(t==marker_table); destroys++; }
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *entry)
 {
-    assert(t==&marker_table);
+    assert(t==marker_table);
     entry->size=(!strcmp(path,LEGACY_PATH) ? legacy_marker : own_marker) ? 1 : 0;
     return 0;
 }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
 {
-    assert(!probing && t==&marker_table && !strcmp(path,MARKER_PATH) &&
+    assert(!probing && t==marker_table && !strcmp(path,MARKER_PATH) &&
         flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return 3;
 }
 int vfs_write(struct vfs_table *t,int fd,const void *data,size_t size,size_t *done)
 {
-    assert(!probing && t==&marker_table && fd==3 && size<80);
+    assert(!probing && t==marker_table && fd==3 && size<80);
     assert(strstr(data,"driver=matrox pci=102b:") && strstr(data,"revision="));
     own_marker=true; *done=short_write ? size-1 : size; file_writes++; return 0;
 }
 int vfs_truncate(struct vfs_table *t,int fd,uint64_t size)
-{ assert(!probing && t==&marker_table && fd==3 && !size); if (bad_clear) return -FS_EIO; own_marker=false; return 0; }
+{ assert(!probing && t==marker_table && fd==3 && !size); if (bad_clear) return -FS_EIO; own_marker=false; return 0; }
 int vfs_commit(struct vfs_table *t,int fd)
-{ assert(!probing && t==&marker_table && fd==3); commits++; return bad_commit ? -FS_EIO : 0; }
+{ assert(!probing && t==marker_table && fd==3); commits++; return bad_commit ? -FS_EIO : 0; }
 int vfs_close(struct vfs_table *t,int fd)
-{ assert(!probing && t==&marker_table && fd==3); closes++; return bad_close ? -FS_EIO : 0; }
+{ assert(!probing && t==marker_table && fd==3); closes++; return bad_close ? -FS_EIO : 0; }
 
 static void boot(void)
 {

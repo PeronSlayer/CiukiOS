@@ -179,6 +179,10 @@ static void completion_workers(const char *mode)
 {
     bool ohci=strstr(mode,"ohci")!=NULL, poll=strstr(mode,"poll")!=NULL;
     setup(ohci,false);route_ready=!poll;deliver_irq=strstr(mode,"-irq")!=NULL;
+    /* lowmem2: production host records are a page run usb_init takes for
+     * the first controller; this mode attaches one directly. */
+    if(!hosts) hosts=kpages_alloc(sizeof(*hosts)*USB_HOST_MAX);
+    assert(hosts);
     host_count=1;
     struct pci_func p=*pci_get(0);p.prog_if=ohci ? 0x10:0;
     p.bar[ohci ? 0:4]=ohci ? 0xf0000000:0xc001;

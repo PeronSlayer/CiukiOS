@@ -10,6 +10,7 @@
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 #include "intel2d.h"
 
 #include "intel3d.h"
@@ -449,14 +450,14 @@ int intel2d_3d_submit(const uint32_t *words,unsigned n,uint64_t deadline)
 }
 
 /* Each PCI owner has its own durable marker; file I/O is worker-only. */
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static int marker(struct vfs *vfs, bool clear)
 {
     if (!chip || !vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -EIO;
     char path[64];
     ksnprintf(path,sizeof(path),"C:/system/settings/intel2d-%04x.cfg",chip->device);
-    struct vfs_table *table=&marker_table;
-    int e=vfs_table_init(vfs,table,2);
+    int e=vfs_table_open(vfs,&marker_table,2);
+    struct vfs_table *table=marker_table;
     if (e) return e;
     if (!clear) {
         struct fat_entry entry;
@@ -479,7 +480,7 @@ static int marker(struct vfs *vfs, bool clear)
     int closed=vfs_close(table,fd);
     if (!e) e=closed;
 out:
-    vfs_table_destroy(table); return e;
+    vfs_table_close(&marker_table); return e;
 }
 static int attempt_begin(struct vfs *vfs)
 {

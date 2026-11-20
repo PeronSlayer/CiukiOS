@@ -59,6 +59,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 #include "engine.h"
 
 #include "../render3d.h"
@@ -347,33 +348,33 @@ static const struct accel_ops *start(const struct fb_device *d, struct vfs *vfs)
 /* Preserve the part A global legacy record, including nonempty records from
  * any other driver. Keying/migration belongs to part B, not this family. */
 #define ATTEMPT_PATH "C:/system/settings/accel.cfg"
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static int marker(struct vfs *vfs, bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    int e=vfs_table_init(vfs,&marker_table,2);
+    int e=vfs_table_open(vfs,&marker_table,2);
     if (e) return e;
     if (!clear) {
         struct fat_entry entry;
-        e=vfs_stat(&marker_table,ATTEMPT_PATH,&entry);
+        e=vfs_stat(marker_table,ATTEMPT_PATH,&entry);
         if (!e && entry.size) { decision="previous_attempt"; e=-EIO; goto out; }
         if (e && e!=-FS_ENOENT) goto out;
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto out; }
-    int fd=vfs_open(&marker_table,ATTEMPT_PATH,VFS_WRITE | VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,ATTEMPT_PATH,VFS_WRITE | VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto out; }
-    if (clear) e=vfs_truncate(&marker_table,fd,0);
+    if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
         const char value[]="accel=attempt\n";
         size_t done=0;
-        e=vfs_write(&marker_table,fd,value,sizeof(value)-1,&done);
+        e=vfs_write(marker_table,fd,value,sizeof(value)-1,&done);
         if (!e && done!=sizeof(value)-1) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&marker_table,fd);
-    int closed=vfs_close(&marker_table,fd);
+    if (!e) e=vfs_commit(marker_table,fd);
+    int closed=vfs_close(marker_table,fd);
     if (!e) e=closed;
 out:
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return e;
 }
 static int attempt_begin(struct vfs *vfs)

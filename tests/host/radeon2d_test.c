@@ -131,23 +131,23 @@ void console_framebuffer_changed(const struct fb_device *d) { (void)d; }
 
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
 { CHECK(!locks && v==&test_vfs && drive==2); t->vfs=v; marker_ios++; return marker_error==1 ? -EIO : 0; }
-void vfs_table_destroy(struct vfs_table *t) { CHECK(!locks && t==&marker_table); destroyed++; }
+void vfs_table_destroy(struct vfs_table *t) { CHECK(!locks && t==marker_table); destroyed++; }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *entry)
-{ CHECK(!locks && t==&marker_table && !strcmp(path,ATTEMPT_PATH)); entry->size=marker_size; return marker_error==2 ? -EIO : 0; }
+{ CHECK(!locks && t==marker_table && !strcmp(path,ATTEMPT_PATH)); entry->size=marker_size; return marker_error==2 ? -EIO : 0; }
 int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
-{ (void)flags; (void)share; (void)attr; CHECK(!locks && t==&marker_table && !strcmp(path,ATTEMPT_PATH)); return marker_error==3 ? -EIO : 0; }
+{ (void)flags; (void)share; (void)attr; CHECK(!locks && t==marker_table && !strcmp(path,ATTEMPT_PATH)); return marker_error==3 ? -EIO : 0; }
 int vfs_write(struct vfs_table *t, int fd, const void *data, size_t n, size_t *done)
 {
-    CHECK(!locks && t==&marker_table && fd==0 && n==14 && !memcmp(data,"accel=attempt\n",n));
+    CHECK(!locks && t==marker_table && fd==0 && n==14 && !memcmp(data,"accel=attempt\n",n));
     *done=short_write ? n-1 : n; marker_size=(unsigned)*done;
     return marker_error==4 ? -EIO : 0;
 }
 int vfs_truncate(struct vfs_table *t, int fd, uint64_t size)
-{ CHECK(!locks && t==&marker_table && fd==0 && !size); if (marker_error==7) return -EIO; marker_size=0; return 0; }
+{ CHECK(!locks && t==marker_table && fd==0 && !size); if (marker_error==7) return -EIO; marker_size=0; return 0; }
 int vfs_commit(struct vfs_table *t, int fd)
-{ CHECK(!locks && t==&marker_table && fd==0); commits++; return marker_error==5 ? -EIO : 0; }
+{ CHECK(!locks && t==marker_table && fd==0); commits++; return marker_error==5 ? -EIO : 0; }
 int vfs_close(struct vfs_table *t, int fd)
-{ CHECK(!locks && t==&marker_table && fd==0); closes++; return marker_error==6 ? -EIO : 0; }
+{ CHECK(!locks && t==marker_table && fd==0); closes++; return marker_error==6 ? -EIO : 0; }
 
 static uint32_t m_read(void *ctx, uint32_t reg)
 {

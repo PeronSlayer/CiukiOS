@@ -17,14 +17,58 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / 'upstream/src'
 # (file, old, new, PATCHES.md item): each old string must occur exactly once.
 PATCHES = [
+    # Item 3 (lowmem2): ATIPreInit's 64 KiB BIOS image buffer is taken from
+    # the server heap for the duration of the call, neither on the 4 KiB
+    # kernel stack nor in the kernel image (16 MiB boot map).
+    ('atipreinit.c',
+     'Bool\n'
+     'ATIPreInit\n'
+     '(\n'
+     '    ScrnInfoPtr pScreenInfo,\n'
+     '    int flags\n'
+     ')\n'
+     '{\n',
+     '/* CiukiOS view (PATCHES.md item 3): upstream\'s ATIPreInit body runs as\n'
+     ' * ciuki_ATIPreInit with its 64 KiB BIOS image buffer allocated from the\n'
+     ' * server heap (calloc, freed on return) instead of a stack array (kernel\n'
+     ' * frame limit 4 KiB) or static storage (16 MiB kernel boot map). Without\n'
+     ' * the buffer PreInit fails, as upstream\'s other allocation failures do. */\n'
+     'static CARD8 (*ciuki_bios)[BIOS_SIZE];\n'
+     'static Bool ciuki_ATIPreInit(ScrnInfoPtr, int);\n'
+     '\n'
+     'Bool\n'
+     'ATIPreInit\n'
+     '(\n'
+     '    ScrnInfoPtr pScreenInfo,\n'
+     '    int flags\n'
+     ')\n'
+     '{\n'
+     '    Bool result;\n'
+     '\n'
+     '    ciuki_bios = calloc(1, sizeof(*ciuki_bios));\n'
+     '    if (!ciuki_bios)\n'
+     '        return FALSE;\n'
+     '    result = ciuki_ATIPreInit(pScreenInfo, flags);\n'
+     '    free(ciuki_bios);\n'
+     '    ciuki_bios = NULL;\n'
+     '    return result;\n'
+     '}\n'
+     '\n'
+     'static Bool\n'
+     'ciuki_ATIPreInit\n'
+     '(\n'
+     '    ScrnInfoPtr pScreenInfo,\n'
+     '    int flags\n'
+     ')\n'
+     '{\n',
+     3),
     ('atipreinit.c',
      '    CARD8            BIOS[BIOS_SIZE];\n',
-     '    /* CiukiOS view (PATCHES.md item 3): the 64 KiB BIOS image buffer is\n'
-     '     * zero-initialised static storage instead of a stack array (kernel\n'
-     '     * frame limit 4 KiB). Its contents only count up to BIOSSize, which\n'
-     '     * stays 0 unless the vbe module copies a BIOS image (absent in this\n'
-     '     * port, PATCHES.md item 6); one driver instance per boot (item 8). */\n'
-     '    static CARD8     BIOS[BIOS_SIZE];\n',
+     '    /* CiukiOS view (PATCHES.md item 3): BIOS is the wrapper\'s heap\n'
+     '     * buffer, still an array of BIOS_SIZE bytes (SizeOf(BIOS) is\n'
+     '     * unchanged). Its contents only count up to BIOSSize, which stays 0\n'
+     '     * unless the platform rom service supplies an image (item 12). */\n'
+     '#define BIOS (*ciuki_bios)\n',
      3),
     # Item 12: the initialised video BIOS image the vbe/int10 path would have
     # copied (BIOSseg << 4) reaches the driver through the platform's rom
