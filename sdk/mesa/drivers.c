@@ -9,5 +9,6 @@ extern const struct cm_driver cm_i810_driver;
 extern const struct cm_driver cm_unichrome_driver;
 extern const struct cm_driver cm_r128_driver;
 extern const struct cm_driver cm_radeon_driver;
+extern const struct cm_driver cm_tdfx_driver;
 extern const struct cm_driver cm_mach64_driver;
-const struct cm_driver *const cm_drivers[]={&cm_savage_driver,&cm_mga_driver,&cm_sis_driver,&cm_i810_driver,&cm_unichrome_driver,&cm_r128_driver,&cm_radeon_driver,&cm_mach64_driver,0};
+const struct cm_driver *const cm_drivers[]={&cm_savage_driver,&cm_mga_driver,&cm_sis_driver,&cm_i810_driver,&cm_unichrome_driver,&cm_r128_driver,&cm_radeon_driver,&cm_tdfx_driver,&cm_mach64_driver,0};

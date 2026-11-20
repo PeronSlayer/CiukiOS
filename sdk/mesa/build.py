@@ -17,7 +17,7 @@ import fcntl
 ROOT = Path(__file__).resolve().parents[2]
 MESA = ROOT / 'third_party/mesa-7.11.2'
 HERE = Path(__file__).resolve().parent
-FAMILIES = [runpy.run_path(str(HERE / 'drivers' / name / 'recipe.py')) for name in ('r128', 'radeon', 'mach64')]
+FAMILIES = [runpy.run_path(str(HERE / 'drivers' / name / 'recipe.py')) for name in ('r128', 'radeon', 'tdfx', 'mach64')]
 
 
 def variables(path):

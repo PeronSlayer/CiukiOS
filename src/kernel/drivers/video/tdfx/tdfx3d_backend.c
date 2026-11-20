@@ -101,9 +101,13 @@ static void caps(void *ctx,struct ciuki_r3d_caps *out)
 }
 static int execute(void *ctx,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 { return tdfx3d_experiment_run(ctx,q,r); }
+/* fx-gap61 (G5): the Mesa tdfx/Glide3 port's DRM module (mesa_owner.c);
+ * weak so the 3D fixtures that do not link the port keep a NULL DRM. */
+struct drm_driver;
+extern const struct drm_driver tdfx_mesa_drm_driver __attribute__((weak));
 const struct render3d_backend *tdfx3d_backend(void)
 {
-    static const struct render3d_backend b={.features=TDFX3D_FEATURES,.qualified=qualified,
+    static const struct render3d_backend b={.drm=&tdfx_mesa_drm_driver,.features=TDFX3D_FEATURES,.qualified=qualified,
         .layout=tdfx3d_layout,.validate=validate,.enter=enter,.leave=leave,
         .execute=execute,
         .idle=idle,.quarantine=quarantine,.max_size=R3D_MAX_SIZE,.texture_pool_bytes=pool,

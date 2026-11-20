@@ -1,0 +1,15 @@
+{
+  "linux": "v6.2 (the last release with drivers/gpu/drm/tdfx; removed in v6.3)",
+  "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+  "fetched_from": "https://raw.githubusercontent.com/torvalds/linux/v6.2/<path>",
+  "fetched": "2026-11-20",
+  "paths": [
+    "drivers/gpu/drm/tdfx/tdfx_drv.c",
+    "drivers/gpu/drm/tdfx/tdfx_drv.h",
+    "drivers/gpu/drm/tdfx/Makefile",
+    "include/drm/drm_pciids.h"
+  ],
+  "note": "tdfx_drv.c and tdfx_drv.h are byte-identical to stable v6.1.100 (the pin of the other DRI1 modules). The module is a DRIVER_LEGACY registration without ioctls: its driver record and tdfx_PCI_IDS are what it contributes; under DRI1 the client wrote the command FIFO itself.",
+  "hashes": "SHA256SUMS records the original upstream bytes; every file is compiled or kept unchanged.",
+  "admission": "src/kernel/drivers/video/tdfx/linux (service headers and glue), verifier mesa_drm.c, transport mesa_transport.c, owner mesa_owner.c and mesa_platform.c; see docs/validation/fx-mesatdfx.md. Hardware qualification remains lead-owned."
+}

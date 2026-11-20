@@ -138,4 +138,6 @@ int tdfx3d_owner_stop(struct tdfx_engine *);
 /* Display marker worker only, outside presenter; healthy stopped owner only. */
 int tdfx3d_owner_retire_marker(struct vfs *);
 int tdfx3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
+/* fx-gap61 (G5): mesa_platform.c only. */
+volatile uint8_t *tdfx3d_owner_linear(const void *, uint32_t, uint32_t *, uint32_t *, struct tdfx_engine **);
 #endif
