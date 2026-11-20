@@ -48,6 +48,13 @@ class Model(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS areatest model", result.stdout)
 
+    def test_caret_rule(self):
+        # fx-areafix1: the settle detector ignores caret blinks (apps/desktop/caret_damage.h).
+        binary = build("areatest_caret_test", [ROOT / "tests/host/areatest/caret_test.c"])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS areatest caret", result.stdout)
+
     def test_protocol_wire(self):
         binary = build("areatest_protocol_test", [ROOT / "tests/host/areatest/protocol_test.c", ROOT / "apps/desktop/protocol.c"],
                        ["-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),

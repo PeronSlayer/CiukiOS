@@ -22,9 +22,10 @@ static struct custom_worker custom_worker;
 static int custom_seed(struct custom_worker *w)
 {
     /* Once only: deleted default shortcuts must stay deleted after a restart. */
-    char marker[CFG_PATH_MAX],layout[CFG_PATH_MAX];
+    char marker[CFG_PATH_MAX],layout[CFG_PATH_MAX],names[CFG_PATH_MAX];
     sh_join(marker,sizeof(marker),sh_start_folder(),".g20-seeded");
     sh_join(layout,sizeof(layout),sh_start_folder(),".fx-iconaudit-layout");
+    sh_join(names,sizeof(names),sh_start_folder(),".fx-areafix1-names");
     /* fx-layout L5: the session's All Users Programs folder (contract 36). */
     const char *programs=sh_programs_folder(); char quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
     struct stat st; int previously_seeded=!stat(marker,&st);
@@ -37,14 +38,22 @@ static int custom_seed(struct custom_worker *w)
         if (r) return r;
     }
     if (previously_seeded) {
-        if (!stat(layout,&st)) return 0;
-        int r=sh_layout_migrate(programs,w->seed_programs,w->seed_count);
-        return r ? r : sh_write_atomic(layout,"1\n",2);
+        int r=0;
+        if (stat(layout,&st)) {
+            r=sh_layout_migrate(programs,w->seed_programs,w->seed_count);
+            if (!r) r=sh_write_atomic(layout,"1\n",2);
+        }
+        if (!r && stat(names,&st)) {   /* fx-areafix1: also after an fx-iconaudit move that already ran */
+            r=sh_layout_migrate_names(programs,w->seed_programs,w->seed_count);
+            if (!r) r=sh_write_atomic(names,"1\n",2);
+        }
+        return r;
     }
     int error=sh_layout_seed(programs,w->seed_programs,w->seed_count);
     if (!error) error=sh_mkdirs(sh_quick_folder(quick,sizeof(quick)));
     if (!error) error=sh_mkdirs(sh_links_folder(links,sizeof(links)));
     if (!error) error=sh_write_atomic(layout,"1\n",2);
+    if (!error) error=sh_write_atomic(names,"1\n",2);
     if (!error) error=sh_write_atomic(marker,"1\n",2);
     return error;
 }

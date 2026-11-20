@@ -18,6 +18,7 @@ struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
 #include "access.h"
 #include "serialkeys.h"
 #include "../libdeskui/mailbox.h"
+#include "caret_damage.h"
 #include <stddef.h>
 #define DESK_CLIENTS ((int)DESK_CLIENT_SLOTS)
 /* fx-bc-w32q round 4: launches in flight have their own table (one bit per
@@ -245,6 +246,13 @@ struct desk_client {
     int selftest;                 /* fx-area-selftest: the /Programs/areatest started for a trial request (areatest_desk.c) */
     uint64_t last_damage_ns;      /* fx-area-selftest: its latest frame (AREATEST WINDOW) */
     uint32_t damages;             /* fx-area-selftest: frames received */
+    /* fx-areafix1 (caret_damage.h): the latest frame that was not a caret
+     * blink, the blinks counted apart, the blink tracker, and this damage's
+     * verdict (client_frame_ready). */
+    uint64_t content_damage_ns;
+    uint32_t caret_damages;
+    struct desk_caret_track caret_track;
+    int damage_caret;
     int gfxdemo;                  /* launch-bound graphics diagnostics authority */
     int dosbox;                   /* launch-bound DOS full-screen menu */
     /* fx-pif DOS_POLICY of a DOS window (protocol.h): dos_policy once one

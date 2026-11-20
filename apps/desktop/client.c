@@ -1399,6 +1399,19 @@ static struct desk_box surface_damage(const struct desk_client *c, uint32_t x, u
     return (struct desk_box){b.x+(int32_t)left,b.y+(int32_t)top,(int32_t)(right-left),(int32_t)(bottom-top)};
 }
 static uint64_t client_clock(struct desktop *d) { return d->time_ns ? d->time_ns() : d->now_ns; }
+/* fx-area-selftest, fx-areafix1: every frame a window shows, for AREATEST
+ * WINDOW; a caret blink (caret_damage.h) is counted apart from a repaint. */
+static void client_damage_record(struct desktop *d,struct desk_client *c,int caret)
+{
+    uint64_t now=client_clock(d);
+    c->last_damage_ns=now; c->damages++;
+    if (caret) c->caret_damages++; else c->content_damage_ns=now;
+}
+static int client_caret_damage(struct desktop *d,struct desk_client *c,int32_t x,int32_t y,uint32_t w,uint32_t h)
+{
+    if (w>(uint32_t)INT32_MAX || h>(uint32_t)INT32_MAX) return 0;
+    return desk_caret_damage(&c->caret_track,x,y,(int32_t)w,(int32_t)h,client_clock(d));
+}
 static void client_frame_ready(struct desktop *d,struct desk_client *c)
 {
     /* fx-bc-ux1 (WM-22): the erased client area gives way to the whole first frame. */
@@ -1410,7 +1423,7 @@ static void client_frame_ready(struct desktop *d,struct desk_client *c)
         if (d->launch_mark) d->launch_mark(CIUKI_LAUNCH_DAMAGE,c->pid,0);
     }
     c->awaiting_frame=0;
-    c->last_damage_ns=client_clock(d); c->damages++;   /* fx-area-selftest: AREATEST WINDOW */
+    client_damage_record(d,c,c->damage_caret); c->damage_caret=0;   /* fx-area-selftest: AREATEST WINDOW */
 }
 void desk_gfx_complete(struct desktop *d, int i, int result, uint64_t completed, uint64_t next)
 {
@@ -1710,6 +1723,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             /* The DOS producer has already waited for its VM's real VGA
              * deadline. Do not quantize 35/70 Hz to the shell's 30/60 Hz. */
             if (visible && c->dosbox && d->next_frame_ns>d->now_ns) d->next_frame_ns=d->now_ns;
+            c->damage_caret=!c->awaiting_frame && client_caret_damage(d,c,p.x,p.y,p.width,p.height);
         }
         /* A valid replacement surface can also carry the first rendered frame. */
         client_frame_ready(d,c);
@@ -5633,6 +5647,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             c->awaiting_frame=1; c->launch_input_ns=anchor->launch_input_ns; c->launched_ns=anchor->launched_ns;
             c->window_ns=anchor->window_ns; c->launch_feedback_remote=anchor->launch_feedback_remote;
             anchor->awaiting_frame=0; client_frame_ready(d,c);
+        } else if (c->window) {
+            /* fx-areafix1: a v3 window's later frames count for AREATEST WINDOW too (before, only its
+             * first did, so a Win32 program that kept repainting looked idle 700 ms after it opened). */
+            client_damage_record(d,c,p.opcode==DESK_DAMAGE && client_caret_damage(d,c,p.x,p.y,p.width,p.height));
         }
         /* A pending resize stretches the old backing (surface_damage). */
         int visible=desk_client_damage(d,i,surface_damage(c,(uint32_t)p.x,(uint32_t)p.y,p.width,p.height));

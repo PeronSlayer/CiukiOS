@@ -714,7 +714,7 @@
     "status": "retained"
   },
   {
-    "icon": "preferences-desktop",
+    "icon": "tango-accessibility-wizard",
     "label": "Accessibility Wizard",
     "object": "applet:accwiz",
     "previous": "preferences-desktop",
@@ -723,7 +723,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/settings_catalog.h",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "preferences-desktop-peripherals",
@@ -810,7 +810,7 @@
     "status": "retained"
   },
   {
-    "icon": "applications-graphics",
+    "icon": "tango-visual-effects",
     "label": "Visual Effects",
     "object": "applet:effects",
     "previous": "applications-graphics",
@@ -819,7 +819,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/settings_catalog.h",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "preferences-desktop-font",
@@ -834,7 +834,7 @@
     "status": "retained"
   },
   {
-    "icon": "internet-web-browser",
+    "icon": "tango-internet-options",
     "label": "Internet Options",
     "object": "applet:internet",
     "previous": "internet-web-browser",
@@ -843,7 +843,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/settings_catalog.h",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "input-gaming",
@@ -942,7 +942,7 @@
     "status": "retained"
   },
   {
-    "icon": "system-shutdown",
+    "icon": "tango-power-management",
     "label": "Power Management",
     "object": "applet:power",
     "previous": "system-shutdown",
@@ -951,7 +951,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/settings_catalog.h",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "printer",
@@ -1665,17 +1665,6 @@
     "status": "retained"
   },
   {
-    "icon": "applications-graphics",
-    "object": "apps/desktop/settings_catalog.h:applications-graphics",
-    "previous": "applications-graphics",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/settings_catalog.h",
-    "status": "retained"
-  },
-  {
     "icon": "applications-other",
     "object": "apps/desktop/settings_catalog.h:applications-other",
     "previous": "applications-other",
@@ -1762,17 +1751,6 @@
     "status": "retained"
   },
   {
-    "icon": "internet-web-browser",
-    "object": "apps/desktop/settings_catalog.h:internet-web-browser",
-    "previous": "internet-web-browser",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/settings_catalog.h",
-    "status": "retained"
-  },
-  {
     "icon": "network-transmit-receive",
     "object": "apps/desktop/settings_catalog.h:network-transmit-receive",
     "previous": "network-transmit-receive",
@@ -1809,17 +1787,6 @@
     "icon": "package-x-generic",
     "object": "apps/desktop/settings_catalog.h:package-x-generic",
     "previous": "package-x-generic",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/settings_catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "preferences-desktop",
-    "object": "apps/desktop/settings_catalog.h:preferences-desktop",
-    "previous": "preferences-desktop",
     "previous_derived_sizes": [
       48
     ],
@@ -1949,9 +1916,9 @@
     "status": "retained"
   },
   {
-    "icon": "system-shutdown",
-    "object": "apps/desktop/settings_catalog.h:system-shutdown",
-    "previous": "system-shutdown",
+    "icon": "system-users",
+    "object": "apps/desktop/settings_catalog.h:system-users",
+    "previous": "system-users",
     "previous_derived_sizes": [
       48
     ],
@@ -1960,12 +1927,37 @@
     "status": "retained"
   },
   {
-    "icon": "system-users",
-    "object": "apps/desktop/settings_catalog.h:system-users",
-    "previous": "system-users",
-    "previous_derived_sizes": [
-      48
-    ],
+    "icon": "tango-accessibility-wizard",
+    "object": "apps/desktop/settings_catalog.h:tango-accessibility-wizard",
+    "previous": "tango-accessibility-wizard",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-internet-options",
+    "object": "apps/desktop/settings_catalog.h:tango-internet-options",
+    "previous": "tango-internet-options",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-power-management",
+    "object": "apps/desktop/settings_catalog.h:tango-power-management",
+    "previous": "tango-power-management",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-visual-effects",
+    "object": "apps/desktop/settings_catalog.h:tango-visual-effects",
+    "previous": "tango-visual-effects",
+    "previous_derived_sizes": [],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/settings_catalog.h",
     "status": "retained"
@@ -2612,17 +2604,6 @@
     "status": "retained"
   },
   {
-    "icon": "preferences-desktop-accessibility",
-    "object": "apps/desktop/shell.c:preferences-desktop-accessibility",
-    "previous": "preferences-desktop-accessibility",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/shell.c",
-    "status": "retained"
-  },
-  {
     "icon": "preferences-desktop-keyboard-shortcuts",
     "object": "apps/desktop/shell.c:preferences-desktop-keyboard-shortcuts",
     "previous": "preferences-desktop-keyboard-shortcuts",
@@ -2788,6 +2769,15 @@
     "status": "retained"
   },
   {
+    "icon": "tango-accessibility-wizard",
+    "object": "apps/desktop/shell.c:tango-accessibility-wizard",
+    "previous": "tango-accessibility-wizard",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "tango-briefcase",
     "object": "apps/desktop/shell.c:tango-briefcase",
     "previous": "tango-briefcase",
@@ -2860,6 +2850,33 @@
     "status": "retained"
   },
   {
+    "icon": "tango-find-computer",
+    "object": "apps/desktop/shell.c:tango-find-computer",
+    "previous": "tango-find-computer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-find-internet",
+    "object": "apps/desktop/shell.c:tango-find-internet",
+    "previous": "tango-find-internet",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-find-people",
+    "object": "apps/desktop/shell.c:tango-find-people",
+    "previous": "tango-find-people",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "tango-freecell",
     "object": "apps/desktop/shell.c:tango-freecell",
     "previous": "tango-freecell",
@@ -2926,6 +2943,15 @@
     "icon": "tango-log-viewer",
     "object": "apps/desktop/shell.c:tango-log-viewer",
     "previous": "tango-log-viewer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-magnifier",
+    "object": "apps/desktop/shell.c:tango-magnifier",
+    "previous": "tango-magnifier",
     "previous_derived_sizes": [],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/shell.c",

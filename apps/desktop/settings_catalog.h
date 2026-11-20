@@ -35,12 +35,15 @@ static inline int cp_display_page(int page)
     return page==CP_DISPLAY || page==CP_DESKTOP_THEMES ||
            page==CP_VISUAL_EFFECTS || page==CP_DESKTOP_WEB;
 }
+/* fx-areafix1: every applet its own icon, distinct from the Start menu's programs and commands (the trial
+ * census, shell.menu): Visual Effects (was CiukPaint's), Accessibility Wizard (was Control Panel's), Internet
+ * Options (was NetSurf's) and Power Management (was Shut Down's) are Tango compositions (system_icons.py). */
 struct cp_applet { int page, category; const char *name, *label, *icon; };
 static const struct cp_applet cp_applets[] = {
     {CP_DISPLAY, CP_CAT_APPEARANCE, "display", "Display", "preferences-desktop-wallpaper"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_TASKBAR, CP_CAT_APPEARANCE, "taskbar", "Taskbar & Start Menu", "preferences-system-windows"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_DESKTOP_THEMES, CP_CAT_APPEARANCE, "themes", "Desktop Themes", "preferences-desktop-theme"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
-    {CP_VISUAL_EFFECTS, CP_CAT_APPEARANCE, "effects", "Visual Effects", "applications-graphics"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_VISUAL_EFFECTS, CP_CAT_APPEARANCE, "effects", "Visual Effects", "tango-visual-effects"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_FONTS, CP_CAT_APPEARANCE, "fonts", "Fonts", "preferences-desktop-font"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_PRINTERS_PAGE, CP_CAT_HARDWARE, "printers", "Printers", "printer"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_SOUNDS, CP_CAT_SOUND, "sounds", "System Sounds", "audio-card"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
@@ -49,17 +52,17 @@ static const struct cp_applet cp_applets[] = {
     {CP_MOUSE, CP_CAT_INPUT, "mouse", "Mouse", "input-mouse"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_JOYSTICK, CP_CAT_INPUT, "joystick", "Game controllers", "input-gaming"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_ACCESS, CP_CAT_ACCESS, "access", "Accessibility Options", "preferences-desktop-accessibility"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {CP_ACCESS_WIZARD, CP_CAT_ACCESS, "accwiz", "Accessibility Wizard", "preferences-desktop"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_ACCESS_WIZARD, CP_CAT_ACCESS, "accwiz", "Accessibility Wizard", "tango-accessibility-wizard"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_DATETIME, CP_CAT_TIME, "datetime", "Date and Time", "office-calendar"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_REGIONAL, CP_CAT_TIME, "regional", "Regional Settings", "preferences-desktop-locale"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {CP_INTERNET, CP_CAT_CONNECTIONS, "internet", "Internet Options", "internet-web-browser"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_INTERNET, CP_CAT_CONNECTIONS, "internet", "Internet Options", "tango-internet-options"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_DESKTOP_WEB, CP_CAT_CONNECTIONS, "desktop-web", "Desktop Web", "user-desktop"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_NETWORK, CP_CAT_CONNECTIONS, "network", "Network", "network-wired"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     /* fx-tapi: tapi32's Modems Properties and Dialing Properties (Windows 98
      * modem.cpl and telephon.cpl), started as /System/Win32/telephon.exe. */
     {CP_MODEMS, CP_CAT_CONNECTIONS, "modems", "Modems", "network-transmit-receive"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_TELEPHONY, CP_CAT_CONNECTIONS, "telephony", "Telephony", "x-office-address-book"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
-    {CP_POWER, CP_CAT_DEVICES, "power", "Power Management", "system-shutdown"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    {CP_POWER, CP_CAT_DEVICES, "power", "Power Management", "tango-power-management"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     {CP_AUTOPLAY, CP_CAT_DEVICES, "storage", "Storage and removable devices", "drive-removable-media"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_ADDHW, CP_CAT_DEVICES, "addhw", "Add New Hardware", "preferences-desktop-peripherals"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_UNINSTALL, CP_CAT_PROGRAMS, "programs", "Add/Remove Programs", "system-installer"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */

@@ -38,6 +38,7 @@
 #define AT_REPORT_DIR "/Documents/SelfTest"
 #define AT_REPORT_PATH "/Documents/SelfTest/AREATEST.LOG"
 #define AT_FINAL_PATH "/Documents/SelfTest/AREAREPORT.TXT"
+#define AT_MENU_PATH "/Documents/SelfTest/AREAMENU.TXT"   /* shell.menu: every census row (fx-areafix1) */
 #define AT_REQUEST_MAX_AGE_S 600u   /* a request older than ten minutes is ignored */
 #define AT_MARK_PREFIX "[areatest] "
 
@@ -190,6 +191,58 @@ int at_match(const char *pattern, const char *line, size_t length, uint32_t pid)
  * "FAIL id ...", "SKIP id ...") to the checks naming that id. Returns the
  * number of checks resolved. */
 int at_kernel_apply(struct at_manifest *, const char *text, size_t length);
+
+/* Start menu census (check shell.menu, fx-areafix1). The driver feeds every
+ * MENU row ("label\ticon\taction\targ\tflags\thash16\thash32", protocol.h
+ * DESK_AT_MENU) of every menu reachable from Start; the host test
+ * (tests/host/desktop/iconaudit_menu_test.c) feeds the same rows from the
+ * production census of a seeded Start menu, so both apply one rule:
+ * - a SUBMENU row names a further menu (folders share the folder picture, as
+ *   in Windows 98); separators and disabled rows are not entries;
+ * - the Documents menu, and a row of class "document" (a document or an
+ *   Internet shortcut in a Start menu folder such as Favorites), show each
+ *   file's type icon (repeats by design, as in Windows 98);
+ * - the same entry or program reached twice (same label, or same action and
+ *   argument) counts once;
+ * - a class icon (AT_MENU_CLASS_ICONS: the bundled DOS games' MS-DOS game
+ *   icon, the approved Ciuki portrait of the identity entries) may repeat;
+ * - a row of class "generic" (an 8th field: the picture is the default
+ *   program icon, which Windows 98 shows for every executable without an
+ *   icon of its own) is counted apart (figure generic_icons), not compared;
+ * - otherwise two entries whose 16 or 32 px pictures are equal (FNV-1a of the
+ *   pixels; a size without a picture is never "equal") are a duplicate, and
+ *   a launchable entry without any picture is missing. */
+#define AT_MENU_ENTRIES_MAX 400u
+#define AT_MENU_KIND_DOCUMENTS 4         /* shell.h SH_MENU_DOCUMENTS */
+#define AT_MENU_ACT_SUBMENU 1u           /* shell.h SH_ACT_SUBMENU */
+#define AT_MENU_ITEM_SEPARATOR 1u        /* shell.h SH_ITEM_SEPARATOR */
+#define AT_MENU_ITEM_DISABLED 2u         /* shell.h SH_ITEM_DISABLED */
+#define AT_MENU_CLASS_ICONS {"tango-dos-game", "ciuki"}
+struct at_menu_entry { char label[44]; char icon[48]; uint32_t hash16, hash32; unsigned action; int arg; };
+struct at_menu_census {
+    unsigned entries, duplicates, missing, generic, count;
+    char same[AT_FIGURES_MAX];       /* "a=b,..." pairs (figure same_icon) */
+    char noicon[96];                 /* labels without a picture (figure no_icon) */
+    struct at_menu_entry items[AT_MENU_ENTRIES_MAX];   /* the distinct entries */
+};
+enum { AT_MENU_ROW_IGNORED = 0, AT_MENU_ROW_SUBMENU, AT_MENU_ROW_DISTINCT, AT_MENU_ROW_REPEAT, AT_MENU_ROW_DUPLICATE,
+       AT_MENU_ROW_MISSING, AT_MENU_ROW_GENERIC, AT_MENU_ROW_BAD };
+#define AT_MENU_ROW_NAMES {"ignored", "submenu", "distinct", "repeat", "duplicate", "missing", "generic", "bad"}
+void at_menu_census_init(struct at_menu_census *);
+/* Applies one MENU row of menu `kind` (the row is split in place). Returns
+ * an AT_MENU_ROW_* verdict; *submenu gets the SUBMENU's kind, *other the
+ * index in items[] of the entry a DUPLICATE or REPEAT matched (else -1). */
+int at_menu_census_row(struct at_menu_census *, int kind, char *row, int *submenu, int *other);
+
+/* fx-areafix1: the frame-test answer for the driver. The desktop's script
+ * line ("desktop_frames full=... move_bytes=... window=WxH step=S
+ * complete=C", selftest_frames.c) is up to ~185 bytes and an AREATEST_RESULT
+ * payload holds DESK_AT_PAYLOAD_MAX (160): the trial run lost "complete=1"
+ * off its end and reported script_incomplete for a finished script. The
+ * compact form drops the leading "[selftest] desktop_frames" words and the
+ * window and step figures (the driver does not use them), and puts
+ * "complete=" first so it survives any cut. Returns the length written. */
+size_t at_frames_compact(const char *line, size_t length, char *out, size_t cap);
 
 /* FNV-1a 32-bit. */
 uint32_t at_fnv1a(const void *data, size_t length, uint32_t seed);
