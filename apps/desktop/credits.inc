@@ -53,6 +53,7 @@ CREDIT(0, "Linux agpgart and DRM AGP layer", "Linux v6.1.100", "GPL-2.0; MIT-sty
 CREDIT(0, "Linux HID core", "Linux v6.12", "GPL-2.0, BSD-3-Clause")
 CREDIT(0, "Linux DRI1 DRM modules", "Linux v6.1.100", "GPL-2.0; MIT-style grants")
 CREDIT(0, "Linux Savage DRM", "Linux v6.1.100", "GPL-2.0; MIT-style grants")
+CREDIT(0, "Linux nouveau DRM and TTM", "Linux v3.3", "MIT-style grants; GPL-2.0")
 CREDIT(0, "Matrox WARP microcode", "linux-firmware", "Matrox permissive")
 CREDIT(0, "ATI Rage 128 CCE microcode", "linux-firmware", "MIT")
 CREDIT(0, "libdrm headers", "2.4.134", "MIT")

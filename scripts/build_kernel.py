@@ -317,6 +317,17 @@ def main() -> int:
         run(["clang", *CFLAGS, *radeon_recipe["flags"](), *radeon_recipe["includes"](), "-c", str(c), "-o", str(o)])
         radeon_objs.append(o)
     objs.append(radeon_recipe["combine"](run, radeon_objs, OBJ / "radeon_dri1.o"))
+    # fx-mesanv stage 2: the Linux v3.3 nouveau DRM (NV04-NV2x 3D path, TTM,
+    # drm_gem/drm_mm/drm_hashtab/drm_global, lib/rbtree), unmodified, over
+    # drivers/video/nv2d/mesa (port.c, excluded.c, device.c); one object
+    # exporting only the nv_mesa_* seam. The platform is nv2d/mesa_platform.c.
+    nouveau_recipe = runpy.run_path(str(SRC / "drivers/video/nv2d/mesa/build.py"))
+    nouveau_objs = []
+    for c in nouveau_recipe["sources"]():
+        o = OBJ / ("nouveau_drm_" + c.parent.name + "_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *nouveau_recipe["flags"](c), *nouveau_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        nouveau_objs.append(o)
+    objs.append(nouveau_recipe["combine"](run, nouveau_objs, OBJ / "nouveau_drm.o"))
     # fx-usbhid: the Linux v6.12 HID core, HID input mapping, hid-generic and
     # the quirk table, unmodified, over usb/hid_linux/linux_port.c; one object
     # exporting only the ciuki_hid_* seam. The transport is usb/usb_hid.c.
@@ -370,7 +381,7 @@ def main() -> int:
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c")] +
-                    [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c")] +
+                    [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "mesa_owner.c", "mesa_platform.c")] +
                     [SRC / "drivers/video/riva128" / name for name in ("driver.c", "engine.c")] +
                     [SRC / "drivers/video/matrox" / name for name in ("engine.c", "driver.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_owner.c")] +
                     [SRC / "drivers/video/trident" / name for name in ("engine.c", "driver.c")] +

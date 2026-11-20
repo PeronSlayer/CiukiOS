@@ -9,6 +9,15 @@ the client half of the complete port (Mesa 7.11.2 nouveau_vieux and libdrm
 host against a Linux v3.3 nouveau DRM stand-in. The kernel nouveau DRM port
 is not started, so the software-only admission below stays in force.
 
+**Update 2026-11-20 05:00 (fx-mesanv stage 2):** by the owner's decision of
+2026-11-20 01:32 the unchanged Linux v3.3 nouveau DRM units of the 3D path
+(with TTM and the GEM core) now run on this owner, including the NV04
+software methods and the NV04/NV1x context switches this record found
+missing (they come with `nv04_graph.c`/`nv10_graph.c`); see
+[fx-mesanv](../validation/fx-mesanv.md). The descriptor names a DRM-only
+backend admitted only after a hardware probe; until a board passes it the
+software-only admission below still holds in practice.
+
 **Decision: software 3D only.** The descriptor is `R3D_SOFTWARE_ONLY`, with
 no backend provider. A complete source-backed PIO 3D/context lifecycle on
 the existing owner has not been established. This is an implementation

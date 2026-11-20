@@ -13,15 +13,33 @@ Family: RIVA TNT/TNT2/Vanta (NV04/NV05), GeForce 256 (NV10), GeForce2
 (NV25/NV28), the exact candidates of `nv2d/matches.h` listed in
 [f7-family-nvidia-nv04-nv20.md](../design/f7-family-nvidia-nv04-nv20.md).
 
-**State on 2026-11-20 (this lane): the client half is complete and proven on
-the host; the kernel nouveau DRM port is not started.** The family therefore
-keeps software 3D (f7-26) and its inventory row is unchanged.
+**State on 2026-11-20 05:00 (stage 2):** the complete family port exists
+and is proven on the host. Client half (stage 1): Mesa 7.11.2 nouveau_vieux
+and libdrm 2.4.33 libdrm_nouveau. Kernel half (stage 2): the Linux v3.3
+nouveau DRM units of the NV04-NV2x 3D path, TTM and the DRM GEM core,
+unchanged, on the nv2d owner, by the owner's decision below. On hardware the
+DRM driver is admitted only after this boot's hardware probe (no NVIDIA board
+has run it yet), so every machine keeps software 3D until one does.
+
+## Owner decision 2026-11-20 01:32
+
+Recorded as given: port **unchanged** every Linux v3.3 nouveau unit the 3D
+path uses, with TTM, on the existing nv2d owner; leave out modesetting,
+VBIOS execution and power management (**owner-approved exception to driver
+rule 3**); write the plan for the complete module (KMS/VBIOS/PM,
+xf86-video-nouveau 2D, DOS VGA hand-off) for when real NVIDIA hardware
+exists: [nouveau-complete-module-plan.md](../design/nouveau-complete-module-plan.md).
+Lead decisions of the same assignment: Linux v3.3 (the tarball of
+`build/downloads/mesanv`); command buffers in VRAM first; one current
+context per process; NV04 software methods and NV10/NV17 context restore
+from the port; swap/present through the 2D engine; H1 GL harness;
+self-test check; every change to upstream listed.
 
 ## Per-row table (before / after this lane)
 
 | Row | Before | After | Evidence |
 | --- | --- | --- | --- |
-| NVIDIA TNT-GeForce4 hardware 3D ([os-feature-inventory.md](../design/os-feature-inventory.md) F7 ledger) | missing: software-only (f7-26), port not started | **partial (not "done (host)")**: complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33 libdrm_nouveau built into the shared Mesa library (native SDK and PE `opengl32.dll`), CiukiOS DRI2/libdrm personality, WGL front end; kernel nouveau DRM not ported, so no hardware admission | `test_mesa_nouveau.py`, `test_mesa_nouveau_wgl.py` (ASan/UBSan/LSan and `--ubsan`), `test_mesa_sdk.py`, PE recipe |
+| NVIDIA TNT-GeForce4 hardware 3D ([os-feature-inventory.md](../design/os-feature-inventory.md) F7 ledger) | missing: software-only (f7-26), port not started | **done (host)**: complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33 (stage 1) and the unchanged Linux v3.3 nouveau DRM/TTM/GEM units of the 3D path on the nv2d owner (stage 2), DRM driver 8, admission behind the hardware probe of `display.3d_qualification`; display, VBIOS and power management excluded by the owner's exception (plan written); hardware proof pending (no board) | `test_nouveau_port.py` (+ `--mesa`, `--ubsan`), `test_mesa_nouveau_wgl_kernel.py`, `test_nv2d.py`, `test_selftest.py`, stage-1 tests |
 
 ## Primary sources and version decisions
 
@@ -29,7 +47,7 @@ keeps software 3D (f7-26) and its inventory row is unchanged.
 | --- | --- | --- | --- |
 | Mesa classic `nouveau_vieux` (NV04/NV10/NV20 drivers) | 7.11.2 | [MesaLib-7.11.2.tar.bz2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2), SHA-256 `57746aa8c60bc6f5596ec6c6c7274de40fa12edce5ec33fe899e704fa00b5357` (the archive already pinned) | The shared core is 7.11.2; `configure.ac:28` requires `LIBDRM_NOUVEAU_REQUIRED=0.6`. Later nouveau_vieux releases (Mesa 8.0+, from upstream commit `2e47d01c` "switch to libdrm_nouveau-2.0", 2012-04-14) need a newer Mesa core and the libdrm_nouveau 2.x API. All 63 files of `src/mesa/drivers/dri/nouveau` are vendored; the build takes `DRIVER_SOURCES` from its `Makefile`. |
 | libdrm_nouveau | libdrm 2.4.33 (libdrm_nouveau 0.6 API) | [libdrm-2.4.33.tar.bz2](https://dri.freedesktop.org/libdrm/libdrm-2.4.33.tar.bz2), SHA-256 `2d7b9d94ada0e3a6ede6243509883df2ded01c2983e24322759a366283898fea`, released 2012-03-28 | The last release before the libdrm_nouveau 2.x rewrite (2.4.34). Its `nouveau/` differs from 2.4.27 (contemporary of Mesa 7.11.2, SHA-256 `ea6b04dd...`) only by one grobj-unbind fix. `third_party/libdrm-nouveau/` holds `nouveau/` (sources from `libdrm_nouveau_la_SOURCES`) and `include/drm/nouveau_drm.h`, unchanged (`SHA256SUMS`, `NOTICE.txt`, `UPSTREAM.json`). |
-| Linux nouveau DRM (kernel ABI) | **v3.3** (pre-rewrite nouveau, DRM 0.0.16) | [linux-3.3.tar.xz](https://cdn.kernel.org/pub/linux/kernel/v3.x/linux-3.3.tar.xz), SHA-256 `355df2085626cdf0083c4bc0fe3017419034b6db5cce6f437ae8234a5e90b40c` (matches kernel.org `sha256sums.asc`), released 2012-03-18 | `nouveau_drv.h:37` `DRIVER_PATCHLEVEL 16`, the only 0.x patchlevel `nouveau_device_open_existing` accepts. Every record of libdrm 2.4.33 `nouveau_drm.h` is identical to Linux v3.3 `include/drm/nouveau_drm.h` (the diff is three unused GETPARAM numbers, `TILE_COMP` and the ioctl macros). v3.3 is the contemporary of libdrm 2.4.33 and precedes the 3.7 nvkm rewrite (the cached Linux 6.1 keeps ABI16 only as a compatibility layer). Not vendored yet: it is needed by the kernel stage (below). |
+| Linux nouveau DRM (kernel ABI) | **v3.3** (pre-rewrite nouveau, DRM 0.0.16) | [linux-3.3.tar.xz](https://cdn.kernel.org/pub/linux/kernel/v3.x/linux-3.3.tar.xz), SHA-256 `355df2085626cdf0083c4bc0fe3017419034b6db5cce6f437ae8234a5e90b40c` (matches kernel.org `sha256sums.asc`), released 2012-03-18 | `nouveau_drv.h:37` `DRIVER_PATCHLEVEL 16`, the only 0.x patchlevel `nouveau_device_open_existing` accepts. Every record of libdrm 2.4.33 `nouveau_drm.h` is identical to Linux v3.3 `include/drm/nouveau_drm.h` (the diff is three unused GETPARAM numbers, `TILE_COMP` and the ioctl macros). v3.3 is the contemporary of libdrm 2.4.33 and precedes the 3.7 nvkm rewrite (the cached Linux 6.1 keeps ABI16 only as a compatibility layer). Vendored in stage 2 (`third_party/linux-nouveau-3.3/`, below). |
 | 2D (DDX) | X.Org `xf86-video-nv` pin `0b6619fe` (existing `nv2d` owner) | [nv2d/README.md](../../src/kernel/drivers/video/nv2d/README.md) | The DRI2 swap copy and present belong to the kernel stage. |
 | Windows 98 behaviour | Resource Kit | `build/rskt/wrkc12_1.htm:22` (Direct3D supports the adapter's 3D functionality), `wrkc30_3.htm:426-436` (OS-owned AGP/GART setup) | Same model as the other families: the OS owns the adapter, applications reach its 3D through the API. |
 
@@ -138,46 +156,158 @@ eviction), so relocations and libdrm's presumed-offset update run.
 | `python3 -c "from scripts.win32 import opengl32; opengl32.build('build/codex/mesanv-pe')"` | exit 0: PE `opengl32.dll` with the nouveau and libdrm units; every Mesa CRT import in the Wine msvcrt allowlist; i686 instruction audit of every object |
 | `test_mesa_r128.py`, `test_mesa_r128_wgl.py`, `test_mesa_radeon_wgl.py`, `test_mesa_wgl.py` | exit 0 (shared library and registry unchanged for the other families) |
 
-## What remains for the family (kernel stage)
+## Stage 2: the Linux v3.3 nouveau DRM on the nv2d owner
 
-1. **The Linux v3.3 nouveau DRM, ported whole on the nv2d owner** (verifier
-   on a register file and transport on the hardware, as the Radeon port):
-   the units the NV04-NV2x 3D path executes are `nouveau_drv.c`,
-   `nouveau_state.c` (engine tables, GETPARAM), `nouveau_channel.c`,
-   `nouveau_object.c`, `nouveau_ramht.c`, `nouveau_notifier.c`,
-   `nouveau_gem.c`, `nouveau_bo.c`, `nouveau_fence.c`, `nouveau_dma.c`,
-   `nouveau_mem.c`, `nouveau_mm.c`, `nouveau_sgdma.c`, `nouveau_irq.c`,
-   `nv04_fifo.c`, `nv10_fifo.c`, `nv04_graph.c`, `nv10_graph.c`,
-   `nv20_graph.c`, `nv04_instmem.c`, `nv04_fb.c`, `nv10_fb.c`, `nv04_mc.c`,
-   `nv04_timer.c` (about 15,200 lines with `nouveau_drv.h`) plus TTM
-   (`drivers/gpu/drm/ttm`, about 7,500 lines), `drm_gem.c` and `drm_mm.c`.
-   The NV04 PGRAPH interrupt handler emulates bind/operation methods in
-   software (`nv04_graph.c` NVOBJ_MTHD; the stand-in counted 4 per NV04
-   context) and NV10/NV17 need the FIFO-injected context restore
-   (`nv10_graph.c:814-939`): both come with the port, not with the 2D owner.
-2. **SWAP and PRESENT**: the back-to-front copy and the copy to the leased
-   scanout with the existing X.Org `nv` 2D engine of the owner.
-3. **H1 GL harness** (`tests/host/win32/gl/kernel_engine.c`) and the
-   fx-area-selftest runtime check: both need the kernel backend.
-4. Inventory row: unchanged until the whole family is done (host).
+### Sources
 
-## Decisions needed
+| Component | Version and hash | Use |
+| --- | --- | --- |
+| Linux nouveau DRM, TTM, DRM GEM core | [linux-3.3.tar.xz](https://cdn.kernel.org/pub/linux/kernel/v3.x/linux-3.3.tar.xz), SHA-256 `355df2085626cdf0083c4bc0fe3017419034b6db5cce6f437ae8234a5e90b40c` | 91 files vendored byte for byte in `third_party/linux-nouveau-3.3/` (`SHA256SUMS`, `NOTICE.txt` with every file's own notice, `UPSTREAM.json`, `COPYING`): nouveau `nouveau_drv.c state channel mem object irq notifier sgdma dma util bo fence gem ttm ramht mm`, `nv04_timer nv04_mc nv04_fb nv10_fb nv04_fifo nv10_fifo nv04_graph nv10_graph nv20_graph nv04_instmem` and the nouveau headers; TTM `ttm_bo ttm_bo_util ttm_bo_manager ttm_tt ttm_memory ttm_page_alloc ttm_module`; `drm_gem.c drm_mm.c drm_hashtab.c drm_global.c`; `lib/rbtree.c`; the `include/drm` and `include/linux/rbtree.h` headers they include |
+| xf86-video-nouveau | 1.0.1, cached tarball SHA-256 `0b27a3bbbd97e71fb2248864b5c6c769f844d5e6bbb21351baa54f36a5f839f1` | the server-side DRI2 copy: `nv_accel_common.c` `NVAccelInitNull/ContextSurfaces/Rop/ImagePattern/ImageBlit`, `nv04_exa.c` `NV04EXAPrepareCopy`/`NV04EXACopy` (GXcopy, SRCCOPY), `nv_dma.h` object handles |
+| envytools | [hw/fifo/dma-pusher](https://envytools.readthedocs.io/en/latest/hw/fifo/dma-pusher.html), [hw/fifo/puller](https://envytools.readthedocs.io/en/latest/hw/fifo/puller.html) | the host model's pusher (method headers, old jump, NV1A+ call/return, USER DMA_PUT/GET) and software-engine CACHE_ERROR; "on NV4 the DMA object has to be located in PCI or AGP memory" matches the v3.3 NV04 push-buffer ctxdma over PCI (`nouveau_channel.c`). The NV4 VRAM/PRAMIN and PGRAPH interrupt pages are stubs ("write me"), so those behaviours follow the v3.3 code the port runs |
+| Windows 98 behaviour | Resource Kit `wrkc12_1.htm:22`, `wrkc30_3.htm:426-436` | as stage 1: the OS owns the adapter; applications reach its 3D through the API |
 
-1. **Kernel source version**: Linux v3.3 (native DRM 0.0.16, pre-nvkm,
-   contemporary of libdrm 2.4.33; recommended) or the cached Linux v6.1
-   (nvkm with the ABI16 compatibility layer, several times larger).
-2. **Scope of "complete Linux DRM module" for a KMS driver**: nouveau has no
-   UMS mode. Its modesetting, VBIOS script interpreter (`nouveau_bios.c`,
-   6,503 lines), connectors, i2c, backlight and power management would take
-   the display from the VBE/nv2d owner. Recommended: port every unit of the
-   3D path unchanged (list above) and leave the display/BIOS/PM units out,
-   recorded as an exception the owner approves, as the Radeon port kept
-   only the DRI1 paths.
-3. **Pushbuffer placement**: GART (Linux default `nouveau_vram_pushbuf=0`,
-   needs the PCI GART of `nouveau_sgdma.c` and bus mastering while a client
-   is open) or VRAM (`nouveau_vram_pushbuf=1`, a Linux module option; no
-   host DMA for commands). Recommended: VRAM first, GART with the sgdma port.
-4. **Share groups across threads**: the libdrm 0.6 single pending entry per
-   BO (above) is contained for one current context per process; concurrent
-   rendering of one share group on two threads needs either serialising the
-   group in the WGL front end or the libdrm_nouveau 2.x design (Mesa 8.0+).
+### Decisions and how they are implemented
+
+1. **Unchanged units over a service header.** `nv2d/mesa/include/ciuki_nouveau_linux.h`
+   (Linux kernel services) and `ciuki_nouveau_drm.h` (the `drmP.h` records
+   the units touch; the GEM reference helpers are copied from v3.3 `drmP.h`
+   1557-1631) with one-line `<linux/...>` shims. `port.c` implements them and
+   the DRM-core entry points outside the vendored units with the v3.3
+   semantics named next to each (`drm_pci_init` + the PCI probe,
+   `drm_get_pci_dev`/`drm_put_dev`, `drm_irq_install`, idr, kobject, work
+   queues, pages, ioremap). `excluded.c` holds the excluded units' entry
+   points with their original prototypes (the ones the NV04-NV2x path reaches
+   return what lets the original code continue, each stated). `build.py`
+   links everything into one object exporting only `nv_mesa_*`
+   (41 units, needs only `memcpy memset strncmp` and the stack protector).
+2. **Module lifecycle as on Linux.** `nv_mesa_create` calls the TTM and
+   nouveau `module_init` functions; `nouveau_init` → `drm_pci_init` →
+   `nouveau_pci_probe` → `drm_get_pci_dev` → `nouveau_load` →
+   `nouveau_card_init`; destroy runs `module_exit` (`nouveau_unload`,
+   `ttm_exit`). DRM files follow v3.3 `drm_open_helper`/`drm_release`; every
+   request runs the original handler of `nouveau_ioctls[]` or `drm_gem.c`
+   with `drm_ioctl`'s checks (flags `DRM_AUTH/DRM_MASTER/DRM_ROOT_ONLY`,
+   `_IOC_SIZE` record size): the client's SETPARAM is refused (`-EACCES`) as
+   Linux refuses a non-master.
+3. **Interrupts without a line.** `NV03_PMC_INTR_EN_0` writes are forced to 0
+   (the card never asserts INTA); every wait point (schedule, delays, wait
+   queues, `jiffies` reads in busy waits, end of each request) reads
+   `NV03_PMC_INTR_0` and calls the original `nouveau_irq_handler`. This runs
+   the NV04 software methods (`nv04_graph.c` `NVOBJ_MTHD` handlers through
+   `nv04_graph_isr`), the NV04/NV1x software context switches
+   (`nv04/nv10_graph_context_switch`, which include the NV10/NV17
+   FIFO-injected vertex-buffer restore), the PFIFO software methods
+   (`nouveau_fifo_swmthd`: NvSw binds, the NV04 fence method 0x150) and the
+   NV17 LMA methods. NV2x switch in hardware.
+4. **Command buffers in VRAM** (lead decision): module parameter
+   `nouveau_vram_pushbuf=1` (Linux `nouveau.vram_pushbuf=1`), so
+   CHANNEL_ALLOC reports VRAM push buffers and the client's libdrm allocates
+   them there; NV04 still fetches them over PCI (the v3.3 "NV04 cmdbuf
+   hack"), so bus mastering is on while the port is loaded. TT objects use
+   the v3.3 PCI GART (`nouveau_sgdma.c`, 64 MiB aperture).
+5. **The owner's VRAM stays the owner's.** `nouveau_mem.c` alone is built
+   with `-Dttm_bo_init_mm=ciuki_nv_ttm_bo_init_mm`: when TTM's VRAM manager
+   exists (before Linux allocates anything), the port pins GEM objects over
+   `[0, heap_first)` (the scanout, which the server names for PRESENT) and
+   `[heap_end, fb_available)`, using TTM's best fit with one hole each time.
+   Linux's own `vga_ram`, push buffers and fences and all client objects
+   fall inside the exclusive heap. Linux's top 512 KiB of instance memory
+   holds nv2d's 128 KiB tail; nv2d is stopped while nouveau runs (6).
+6. **Hand-off to and from nv2d.** begin: nv2d's own stop path (idle,
+   cursor hidden, inactive; the desktop draws in software meanwhile); end,
+   after `nouveau_unload`: nv2d's setup and DM9 comparison again
+   (`fbdev_accel_probe`), quarantine on failure.
+7. **DRI2 server side.** A second DRM file plays the X server: it creates
+   the front/back/depth GEM objects and flinks them (names 1, 2, 3 of
+   `wire.h`), opens its own channel and, with the original GROBJ/NOTIFIER
+   ioctls, the xf86-video-nouveau objects (NV01 null, context surfaces 2D
+   0x42/0x62, ROP, pattern, image blit 0x5f/0x9f with FLIP_SET_READ on
+   NV11+). SWAP (back → front) and PRESENT (front → leased scanout) are
+   `NV04EXAPrepareCopy`/`NV04EXACopy` submitted through the original
+   GEM_PUSHBUF with LOW relocations and the suffix protocol of libdrm 2.4.33.
+   The DDX's MISC subchannel (1) is DRM 0.0.16's NvSw subchannel (the
+   kernel's fences use it), so ROP and pattern use subchannel 5.
+8. **One current context per process** (lead decision): unchanged from the
+   stage-1 client glue; the kernel serves one client file per open.
+9. **Admission.** The nv2d family descriptor names a DRM-only backend
+   (`render3d_nouveau_backend`, no native features). It attaches only after
+   this boot's hardware probe passed for the current generation; the probe
+   runs inside the existing self-test check `display.3d_qualification` when
+   nv2d drives an NV04-NV2x board (load, a DRI2 swap through the 2D engine,
+   unload, nv2d set up and compared again; records `[3d] nouveau-mesa probe
+   load|result`). Elsewhere the check is unchanged.
+10. **H1 GL harness.** H1 (`tests/host/win32/gl/kernel_engine.c`) drives a
+    family's native render3d encoder; NVIDIA has none and rule 3 excludes
+    writing one, so the production path is proven with the WGL front end
+    over the real driver instead (`test_mesa_nouveau_wgl_kernel.py`).
+    Decision needed below.
+
+### Every change to upstream code
+
+None. All 91 Linux files match `SHA256SUMS` (checked by
+`test_nouveau_port.py`). Glue-side items for upstream behaviour:
+
+| Upstream behaviour | Where | Containment |
+| --- | --- | --- |
+| `nouveau_gem_pushbuf_reloc_apply` checks `bo_index > nr_buffers` (and `reloc_bo_index`): an index equal to `nr_buffers` reads one entry past the copied list | `nouveau_gem.c` | `device.c` refuses such relocations (`-EINVAL`) before the call |
+| `ttm_page_pool_fill_locked` counts the old pool list instead of the new pages when an allocation fails inside a fill, corrupting the pool count (ASan found the overflow) | `ttm_page_alloc.c` | contract in `nv_mesa.h`: the owner reserves DMA pages for the whole `ram_budget`, so TTM's own accounting stops first; `mesa_platform.c` reserves 8 MiB contiguous at begin |
+| `nouveau_mem_vram_init` does not drop its TTM global references when it fails, so `nouveau_card_init`'s unwind leaves them (BUG in `drm_global_release`) | `nouveau_mem.c`/`nouveau_state.c` | `nv_mesa_create` refuses an impossible heap before the load; a VRAM size that disagrees with the owner's unloads normally |
+| `dev_priv->apertures` is handed to fbcon (freed by `framebuffer_release`) | `nouveau_state.c` | fbcon is excluded; `device.c` frees it at unload |
+| `kmalloc(0)` returns `ZERO_SIZE_PTR` (zero relocations) | mm/slab | `port.c` returns and ignores it as Linux |
+| TTM asks for write-combined TT pages when it evicts a write-combined VRAM object | `ttm_bo.c` | the PCI GART is snooped on x86: the attribute request succeeds, pages stay cached |
+| TTM swaps objects to their shmem file under memory pressure | `ttm_tt.c` | no swap: `shmem_read_mapping_page` fails, the object stays resident |
+| GNU C defines `1 << 31` (`NV_RAMHT_CONTEXT_VALID`) | several | host UBSan `shift-base` is off for upstream units only |
+
+### Platform boundary
+
+- Port: `src/kernel/drivers/video/nv2d/mesa/` (`build.py`, `include/`,
+  `port.c`, `port.h`, `excluded.c`, `device.c`, `nv_mesa.h`), linked by
+  `scripts/build_kernel.py` as `nouveau_drm.o`.
+- Owner: `nv2d/mesa_owner.c`/`.h` (DRM driver 8: OPEN/QUERY, CLOSE,
+  CONTROL with the wire header checked by `nv_mesa_wire`, PRESENT and
+  PRESENT_PLANE(front), POLL; TRANSFER refused), `nv2d/mesa_platform.c`
+  (services, page reservation, bus mastering, hand-off, backend, probe),
+  `nv2d/adapter.c` (`nv2d_mesa_view/stop/restart/heap`, descriptor).
+- Self-test: `src/kernel/core/selftest_checks.c` `display.3d_qualification`.
+- Kernel log: `[3d] nouveau-mesa begin|end|probe|declined`, Linux errors as
+  `[3d] nouveau-mesa linux ...`.
+
+### Host evidence (stage 2)
+
+The kernel side runs on `tests/host/nouveau_gpu_model.h`, a test model of an
+NV04-NV2x adapter (registers, PTIMER, PFB sizing, RAMIN, PFIFO pusher and
+puller with RAMHT/RAMFC, ctxdma decoding of linear and PCI page-table
+objects, PGRAPH interrupts with the trapped (class, method) pairs generated
+from the vendored `NVOBJ_MTHD` lines, M2MF and 2D blit execution).
+
+| Command | Result |
+| --- | --- |
+| `nice -n 19 python3 tests/host/test_nouveau_port.py --mesa` | hashes; i686 kernel object (41 units, exports only `nv_mesa_*`); per chipset NV04, NV05, NV10, NV11, NV15, NV17, NV18, NV20, NV25, NV28: original load and unload with nothing left allocated, scanout bytes untouched outside PRESENT, getparam, refusals, client channel and objects, M2MF copy checked byte for byte, NV04 trapped methods, NV04/NV1x context switches (19-44 per run), TTM evictions through the kernel's M2MF (31-51) with contents checked after the moves, SWAP and PRESENT checked pixel for pixel; then the complete Mesa nouveau_vieux end to end on every chipset in XRGB8888/Z24S8 and RGB565/Z16 plus XRGB8888/Z16 on NV04/NV10/NV20 (no GL error, no fallback, draws on the chip's 3D class, 5 swaps as 2D blits, read-back). ASan/UBSan/LSan |
+| `nice -n 19 python3 tests/host/test_nouveau_port.py --ubsan --mesa` | the same, UBSan tier |
+| `nice -n 19 python3 tests/host/test_mesa_nouveau_wgl_kernel.py` (and `--ubsan`) | production WGL front end → `drm.c` → DRM driver 8 → port on the NV11 model: 10 frames (20 blits, the scanout changed), read-back, share group, single-buffer front flush (one blit, no back copy), software provider without qualification |
+| `nice -n 19 python3 -m unittest tests.host.test_nv2d` | 5 tests OK (descriptor now the unqualified DRM-only backend; software caps and refusals unchanged) |
+| `nice -n 19 python3 -m unittest tests.host.test_selftest` | 13 tests OK |
+
+### What remains
+
+- **Hardware.** No NVIDIA board has run the probe: `[3d] nouveau-mesa probe
+  result=0` on one NV04/NV05, one NV1x and one NV2x board (self-test boot),
+  then GL programs with `begin/end` records and the desktop's 2D back
+  afterwards. Until then no machine admits the driver.
+- The excluded units (display, VBIOS, PM, AGP) per the plan.
+- Share groups rendering on two threads at once (stage-1 limitation of the
+  libdrm 0.6 containment).
+- The 2D hand-off's interaction with fbdev while nv2d is stopped is code
+  review only (no hardware).
+
+### Decisions needed
+
+1. H1 GL harness for NVIDIA: H1 needs a native render3d encoder, which rule
+   3 excludes; accept the WGL production test as the family's GL harness, or
+   define an H1 variant over DRM providers.
+2. Inventory row status: recorded as **done (host)** like Radeon, with the
+   hardware proof pending; confirm, given that admission requires a probe no
+   board has run.
+3. RAM budget of the port (8 MiB of pinned contiguous pages while a client
+   is open) for the 1998-2004 baseline.
