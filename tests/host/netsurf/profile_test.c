@@ -9,6 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "sdk/netsurf/port/profile.h"
+#include "sdk/netsurf/port/bookmark_records.h"
 #include "apps/control/internet_history.h"
 static int writer(const char *path,void *context)
 {
@@ -129,6 +130,97 @@ static void other_window(const char *profile,const char *visit,const char *bookm
     }
     reap(child);
 }
+/* Browser area round 5: Bookmarks.html as NetSurf writes it (desktop/
+ * hotlist.c hotlist_export, utf8.inc's utf8_to_html into ISO-8859-1). */
+#define NS_HEAD "<!DOCTYPE html PUBLIC \"//W3C/DTD HTML 4.01//EN\" \"http://www.w3.org/TR/html4/strict.dtd\">\n" \
+    "<html>\n<head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\">\n" \
+    "<title>NetSurf hotlist</title>\n</head>\n<body>\n<ul>\n"
+#define NS_TAIL "</ul>\n</body>\n</html>\n"
+static int parse(const char *text,struct ciuki_bookmark_list *out) { return ciuki_bookmarks_parse(text,strlen(text),out); }
+static int parse_status(const char *body)
+{
+    char text[4096];snprintf(text,sizeof(text),NS_HEAD "%s" NS_TAIL,body);
+    struct ciuki_bookmark_list l;int r=parse(text,&l);
+    if(!r)ciuki_bookmarks_free(&l);
+    return r;
+}
+static void bookmark_parser(void)
+{
+    struct ciuki_bookmark_list l;
+    const char *file=NS_HEAD
+        "<li><a href=\"https://a.test/?x=1&#x000026;y=2\">Caf\xe9 &#x000026; bar &#x000026;lt; &#x0065e5;</a></li>\n"
+        "<h4>News &amp; more</h4>\n<ul>\n"
+        "<li><a href=\"https://b.test/\">B &quot;quoted&quot; &#60;x&#62;</a></li>\n"
+        "<h4>Empty</h4>\n<ul id=\"default\">\n</ul>\n"
+        "</ul>\n"
+        "<li><a href=\"https://c.test/\">C</a></li>\n" NS_TAIL;
+    assert(!parse(file,&l) && l.count==7);
+    const struct ciuki_bookmark_record *r=l.records;
+    assert(r[0].kind==CIUKI_BOOKMARK_ENTRY && !strcmp(r[0].url,"https://a.test/?x=1&y=2"));
+    assert(!strcmp(r[0].title,"Caf\xc3\xa9 & bar &lt; \xe6\x97\xa5"));          /* Latin-1 and a reference to UTF-8 */
+    assert(r[1].kind==CIUKI_BOOKMARK_FOLDER && !strcmp(r[1].title,"News & more") && !r[1].default_folder);
+    assert(r[2].kind==CIUKI_BOOKMARK_ENTRY && !strcmp(r[2].title,"B \"quoted\" <x>"));
+    assert(r[3].kind==CIUKI_BOOKMARK_FOLDER && !strcmp(r[3].title,"Empty") && r[3].default_folder);
+    assert(r[4].kind==CIUKI_BOOKMARK_LEAVE && r[5].kind==CIUKI_BOOKMARK_LEAVE);
+    assert(r[6].kind==CIUKI_BOOKMARK_ENTRY && !strcmp(r[6].url,"https://c.test/") && !strcmp(r[6].title,"C"));
+    ciuki_bookmarks_free(&l);
+    /* hotlist_load reads the first <ul> of the body; what follows it is not read */
+    assert(!parse(NS_HEAD NS_TAIL,&l) && l.count==0);ciuki_bookmarks_free(&l);
+    /* a folder's list closes; then the next entry is the folder's sibling */
+    assert(!parse_status("<h4>F</h4>\n<ul>\n<li><a href=\"https://in.test/\">in</a></li>\n</ul>\n<li><a href=\"https://out.test/\">out</a></li>\n"));
+    /* anything NetSurf does not write is left to the UI thread's reader */
+    const char *refused[]={
+        "<li><a href=\"https://x.test/\">X</a></li><p>",                  /* another element */
+        "<li><a href=https://x.test/>X</a></li>",                          /* an unquoted value */
+        "<li><a href=\"https://x.test/\"y\">X</a></li>",                    /* a quote inside the address */
+        "<li><a href=\"https://x.test/\">X&nbsp;Y</a></li>",               /* a named reference it never writes */
+        "<li><a href=\"https://x.test/\">X&#x80;</a></li>",                /* Windows-1252 remaps it */
+        "<li><a href=\"https://x.test/\">X\x85</a></li>",                  /* likewise the byte */
+        "<li><a href=\"https://x.test/\">X&#0;</a></li>",
+        "<li><a href=\"https://x.test/\"></a></li>",                        /* no title */
+        "<li><a href=\"\">X</a></li>",                                     /* no address */
+        "<li><a href=\"https://x.test/\"><b>X</b></a></li>",               /* markup in a title */
+        "<ul>\n</ul>\n",                                                   /* a list without its <h4> */
+        "<h4></h4>\n<ul>\n</ul>\n",
+        "<li><a href=\"https://x.test/\">X</a></li>\r\n",                  /* CR: hubbub normalises it */
+        "<li><a href=\"https://x.test/\">X &#xZ1;</a></li>",
+        "<li><a href=\"https://x.test/\">X &#x110000;</a></li>",
+        "<h4>F</h4>\n<ul>\n<li><a href=\"https://x.test/\">X</a></li>\n", /* the folder never closes */
+    };
+    for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++) {
+        int s=parse_status(refused[i]);
+        if(s!=1) { fprintf(stderr,"refused[%u] parsed %d\n",i,s);abort(); }
+    }
+    assert(parse("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p><DT><A HREF=\"https://x.test/\">X</A></DL>",&l)==1);
+    char nul[]=NS_HEAD "<li><a href=\"https://x.test/\">X</a></li>\n" NS_TAIL;nul[sizeof(NS_HEAD)+5]=0;
+    assert(ciuki_bookmarks_parse(nul,sizeof(nul)-1,&l)==1);
+    /* folders nest at most CIUKI_BOOKMARK_DEPTH deep */
+    {
+        char deep[8192]=NS_HEAD;
+        for(unsigned i=0;i<CIUKI_BOOKMARK_DEPTH+1;i++)strcat(deep,"<h4>F</h4>\n<ul>\n");
+        for(unsigned i=0;i<CIUKI_BOOKMARK_DEPTH+1;i++)strcat(deep,"</ul>\n");
+        strcat(deep,NS_TAIL);
+        assert(parse(deep,&l)==1);
+    }
+    puts("PASS browser area round 5 bookmark parser: NetSurf's own Bookmarks.html (entries, nested and default folders, Latin-1, character references) read as hotlist_load reads it; other files left to the UI thread");
+}
+static int netsurf_bookmarks_writer(const char *path,void *url)
+{
+    FILE *out=fopen(path,"w");if(!out)return -1;
+    fprintf(out,NS_HEAD "<h4>Folder</h4>\n<ul>\n<li><a href=\"%s\">Saved \xe0 la carte</a></li>\n</ul>\n" NS_TAIL,(const char *)url);
+    return fclose(out);
+}
+static void other_window_netsurf(const char *profile,const char *bookmark)
+{
+    pid_t child=fork();assert(child>=0);
+    if(!child) {
+        ciuki_profile_fini();assert(!ciuki_profile_init(profile));
+        struct internet_profile_lock lock;assert(!ciuki_profile_transaction_begin(&lock));
+        assert(!ciuki_profile_replace("Bookmarks.html",netsurf_bookmarks_writer,(void *)bookmark));internet_profile_unlock(&lock);
+        ciuki_profile_fini();_exit(0);
+    }
+    reap(child);
+}
 static void async_refresh(const char *profile)
 {
     unsigned changes=0;
@@ -146,13 +238,30 @@ static void async_refresh(const char *profile)
     /* 3. another window's bookmarks: both */
     other_window(profile,NULL,"https://bookmarked.test/");
     assert(!ciuki_profile_refresh_async() && refresh_done(&changes)==1 && changes==(CIUKI_PROFILE_HISTORY_CHANGED|CIUKI_PROFILE_BOOKMARKS_CHANGED));
+    {
+        /* round 5: not NetSurf's format: the UI thread reads it itself */
+        struct ciuki_bookmark_list l;
+        assert(ciuki_profile_bookmarks_take(&l)==0 && !l.count && !l.records);
+        ciuki_profile_refresh_stats_get(&st);assert(st.bookmarks_unparsed==1 && st.bookmarks_parsed==0);
+        /* round 5: NetSurf's own file is read and parsed on the check's thread */
+        other_window_netsurf(profile,"https://netsurf-format.test/?a=1&#x000026;b=2");
+        assert(!ciuki_profile_refresh_async() && refresh_done(&changes)==1 && (changes&CIUKI_PROFILE_BOOKMARKS_CHANGED));
+        assert(ciuki_profile_bookmarks_take(&l)==1 && l.count==3);
+        assert(l.records[0].kind==CIUKI_BOOKMARK_FOLDER && !strcmp(l.records[0].title,"Folder"));
+        assert(l.records[1].kind==CIUKI_BOOKMARK_ENTRY && !strcmp(l.records[1].url,"https://netsurf-format.test/?a=1&b=2"));
+        assert(!strcmp(l.records[1].title,"Saved \xc3\xa0 la carte") && l.records[2].kind==CIUKI_BOOKMARK_LEAVE);
+        ciuki_bookmarks_free(&l);
+        assert(ciuki_profile_bookmarks_take(&l)==0);   /* taken once */
+        ciuki_profile_refresh_stats_get(&st);assert(st.bookmarks_parsed==1 && st.bookmarks_read_max_us>0);
+        printf("bookmarks parsed on the check's thread: read and parse %llu us\n",(unsigned long long)st.bookmarks_read_max_us);
+    }
     /* 4. this window's own bookmark save is not a change to reload */
     {
         struct internet_profile_lock lock;assert(!ciuki_profile_transaction_begin(&lock));
         assert(!ciuki_profile_replace("Bookmarks.html",bookmarks_writer,"https://own.test/"));internet_profile_unlock(&lock);
     }
     assert(!ciuki_profile_refresh_async() && refresh_done(&changes)==1 && !changes);
-    ciuki_profile_refresh_stats_get(&st);assert(st.own_tokens>=1 && st.bookmarks==1 && !st.failed);
+    ciuki_profile_refresh_stats_get(&st);assert(st.own_tokens>=1 && st.bookmarks==2 && !st.failed);
     /* 5. a cross-window clear drops the visits not yet saved */
     assert(!ciuki_profile_visit("https://pending-before-clear.test/") && !internet_history_clear(profile));
     assert(!ciuki_profile_refresh_async() && refresh_done(&changes)==1 && (changes&CIUKI_PROFILE_HISTORY_CHANGED));
@@ -256,6 +365,7 @@ int main(int argc,char **argv)
         char command[700];snprintf(command,sizeof(command),"ls '%s' | grep -c 'Downloads.lst.' >/dev/null",argv[1]);
         assert(system(command)!=0);
     }
+    bookmark_parser();
     async_saves(argv[1]);
     async_refresh(argv[1]);
     ciuki_profile_fini();puts("NetSurf profile: retention, restart, escaping, corrupt input and atomic ENOSPC/rename failure passed");fflush(stdout);return 0;

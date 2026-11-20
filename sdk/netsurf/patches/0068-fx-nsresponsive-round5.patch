@@ -1,0 +1,622 @@
+CiukiOS browser area round 5 (fx-nsresponsive, lead decisions 2026-11-20): a scroll of the last frame fills the uncovered strips with
+the page's canvas colour cached at the last complete paint (gui.c, redraw_fx.c html_fx_canvas_colour), never white; the horizontal
+wheel scrolls the last frame too (gui.c ciuki_frontend_yield_hwheel); Stop, Back and every other command cut plain-text passes as HTML
+ones (textplain.c); a page whose pass a command cut is laid out and repainted at once when the navigation away ends without replacing
+it (content_protected.h ciuki_layout_resume, browser_window.c, html.c); the hotlist is built from Bookmarks.html records parsed off the
+UI thread (hotlist.c/h ciuki_hotlist_init_records); host probes (gui.c).
+
+--- a/netsurf/content/content_protected.h
++++ b/netsurf/content/content_protected.h
+@@ -277,6 +277,12 @@
+ 	bool locked;
+ 	/** Deferred layout error: READY/DONE stacks must unwind before broadcast. */
+ 	bool ciuki_layout_rejected;
++	/** CiukiOS browser area round 5: set while the last layout pass was cut
++	 *  by a cancel request (framebuffer/ciuki/responsive.h): asks the
++	 *  handler for a new pass now (scheduled; it waits while the window
++	 *  loads another page). The window calls it when a navigation that
++	 *  left this content in place ends without replacing it. */
++	void (*ciuki_layout_resume)(struct content *c);
+ 
+ 	/**
+ 	 * Total data size, 0 if unknown.
+--- a/netsurf/content/handlers/html/html.c
++++ b/netsurf/content/handlers/html/html.c
+@@ -1188,6 +1188,8 @@
+     if (!htmlc->ciuki_layout_cancelled || c->locked || htmlc->ciuki_layout_failed) return;
+     if (c->status != CONTENT_STATUS_READY && c->status != CONTENT_STATUS_DONE) return;
+     if (htmlc->bw != NULL && htmlc->bw->loading_content != NULL) return;
++    /* browser area round 5: a resume the window asked for is served here */
++    if (ciuki_turn_cut_resumed) ciuki_turn_cut_resumed();
+     content__reformat(c, false, c->available_width, c->available_height);
+ }
+ void ciuki_html_layout_retry_request(struct content *c);
+@@ -1218,15 +1220,27 @@
+ 			INTTOFIX(height), htmlc->unit_len_ctx.device_dpi);
+ 	htmlc->unit_len_ctx.root_style = htmlc->layout->style;
+ 
++	/* CiukiOS browser area round 5: the intrinsic widths a cut pass may have
++	 * left (layout.c ciuki_layout_forget_minmax); the flag stays until a
++	 * pass completes, so a pass cut again repeats this */
++	if (htmlc->ciuki_layout_cancelled && htmlc->layout != NULL) {
++		extern void ciuki_layout_forget_minmax(struct box *);
++		/* CIUKI_NETSURF_CUT_RESET=0: as before (host negative control) */
++		const char *ciuki_reset = getenv("CIUKI_NETSURF_CUT_RESET");
++		if (!(ciuki_reset && *ciuki_reset == '0'))
++			ciuki_layout_forget_minmax(htmlc->layout);
++	}
+ 	bool ciuki_ok = layout_document(htmlc, width, height);
+ 	if (!ciuki_ok && ciuki_layout_last_cause() == CIUKI_LAYOUT_CANCELLED) {
+         /* Browser area round 4: cut by a cancel request. Not an error: the
+          * extents stay those of the last complete pass; html_redraw and the
+          * mouse handlers wait for the next one (ciuki_layout_retry). */
+         htmlc->reflowing=false;htmlc->ciuki_layout_cancelled=true;
++        /* round 5: the window resumes it when a navigation away fails */
++        c->ciuki_layout_resume=ciuki_html_layout_retry_request;
+         return;
+     }
+-	htmlc->ciuki_layout_cancelled=false;
++	htmlc->ciuki_layout_cancelled=false;c->ciuki_layout_resume=NULL;
+ 	if (!ciuki_ok) {
+         htmlc->reflowing=false;htmlc->ciuki_layout_failed=true;c->ciuki_layout_rejected=true;
+         c->width=1;c->height=1;
+--- a/netsurf/content/handlers/html/layout.c
++++ b/netsurf/content/handlers/html/layout.c
+@@ -5745,6 +5745,30 @@
+  * min_width/max_width stay layout units for good: nothing outside the layout
+  * code reads them.
+  */
++/*
++ * CiukiOS browser area round 5: after a pass that a cancel request cut
++ * (patch 0067), forget the intrinsic widths too.  layout_minmax_* keep a
++ * box's min_width/max_width between passes and stop at max_width !=
++ * UNKNOWN_MAX_WIDTH; a cut pass may have stored them from measurements it
++ * interrupted (the font module then reports a stand-in width), so the
++ * next pass computes every one again.  html.c calls this before each pass
++ * while the content is marked cut.
++ */
++void ciuki_layout_forget_minmax(struct box *box);
++void ciuki_layout_forget_minmax(struct box *box)
++{
++	for (; box != NULL; box = box->next) {
++		box->min_width = 0;
++		box->max_width = UNKNOWN_MAX_WIDTH;
++		if (box->list_marker != NULL) {
++			box->list_marker->min_width = 0;
++			box->list_marker->max_width = UNKNOWN_MAX_WIDTH;
++		}
++		if (box->children != NULL)
++			ciuki_layout_forget_minmax(box->children);
++	}
++}
++
+ static void layout_forget_measures(struct box *box)
+ {
+ 	for (; box != NULL; box = box->next) {
+--- a/netsurf/content/handlers/html/redraw_fx.c
++++ b/netsurf/content/handlers/html/redraw_fx.c
+@@ -53,6 +53,7 @@
+ #include "html/box_inspect.h"
+ #include "html/private.h"
+ #include "html/redraw_fx.h"
++#include "css/utils.h"   /* CiukiOS round 5: nscss_color_to_ns */
+ #include "html/html.h"
+ #include "javascript/js.h"
+ 
+@@ -545,6 +546,44 @@
+ 	return c != NULL && ((const html_content *) c)->ciuki_has_sticky;
+ }
+ 
++/* CiukiOS browser area round 5 (redraw_fx.h). */
++colour html_fx_canvas_colour(struct hlcache_handle *h, bool *known)
++{
++	struct content *c;
++	const html_content *html;
++	struct box *root;
++	css_color bg;
++
++	*known = false;
++	if (h == NULL)
++		return 0xffffff;
++	c = hlcache_handle_get_content(h);
++	if (c == NULL || c->locked)
++		return 0xffffff;
++	if (content_get_type(h) != CONTENT_HTML) {
++		*known = true;
++		return 0xffffff;
++	}
++	html = (const html_content *) c;
++	root = html->layout;
++	if (root == NULL || html->reflowing || html->ciuki_layout_failed ||
++			html->ciuki_layout_cancelled)
++		return 0xffffff;
++	*known = true;
++	if (root->style != NULL) {
++		css_computed_background_color(root->style, &bg);
++		if (!nscss_color_is_transparent(bg))
++			return nscss_color_to_ns(bg);
++	}
++	if (root->children != NULL && root->children->style != NULL) {
++		css_computed_background_color(root->children->style, &bg);
++		if (!nscss_color_is_transparent(bg))
++			return nscss_color_to_ns(bg);
++	}
++	return html->background_colour != NS_TRANSPARENT ?
++			html->background_colour : 0xffffff;
++}
++
+ /*
+  * fx-nsresponsive round 2: a vertical pan of a page with sticky boxes is
+  * the pixel copy plus the exposed strip plus, for each sticky box whose
+--- a/netsurf/content/handlers/html/redraw_fx.h
++++ b/netsurf/content/handlers/html/redraw_fx.h
+@@ -63,6 +63,14 @@
+ /** Does the HTML content have a position: sticky box? */
+ bool html_fx_has_sticky(struct hlcache_handle *h);
+ 
++/** CiukiOS browser area round 5: the colour the page's canvas is painted
++ *  with (0xBBGGRR): the root element's background colour, else the body's
++ *  (CSS 2.1 section 14.2, html_redraw_find_bg_box), else white; white for
++ *  other contents (text/plain and images paint on white). \a known is false
++ *  while the content cannot be read (no layout, a pass running, cut or
++ *  rejected): the caller keeps the colour it had. */
++colour html_fx_canvas_colour(struct hlcache_handle *h, bool *known);
++
+ /** fx-nsresponsive round 2: the viewport rectangles (0..width, 0..height)
+  *  that a vertical pan from scroll offset y0 to y1 leaves wrong after the
+  *  pixel copy because a sticky box's shift changes.  Returns their number
+--- a/netsurf/content/handlers/text/textplain.c
++++ b/netsurf/content/handlers/text/textplain.c
+@@ -70,6 +70,10 @@
+ 	bool ciuki_layout_failed;
+ 	bool ciuki_layout_timeout;
+ 	bool ciuki_layout_memory; /* fx-14: over the document memory budget */
++	/* CiukiOS browser area round 5: the last pass was cut by a cancel
++	 * request (framebuffer/ciuki/responsive.h): the line table is partial,
++	 * so the text is neither painted nor hit tested until a new pass. */
++	bool ciuki_layout_cancelled;
+ 	int formatted_width;
+ 	struct browser_window *bw;
+ 
+@@ -406,6 +410,7 @@
+ #include "framebuffer/ciuki/budget.h"
+ #include "sdk/netsurf/port/docmem.h"
+ #include "desktop/browser_private.h"
++#include "framebuffer/ciuki/responsive.h"
+ static void ciuki_text_error(void *context)
+ {
+     struct content *c=context;
+@@ -455,7 +460,13 @@
+     {
+         size_t budget=ciuki_doc_budget_refresh(),wrap=width>2*MARGIN && columns>=1?columns:1;
+         size_t lines=utf8_data_size/wrap+2;
+-        for (size_t at=0;at<utf8_data_size;at++) lines+=utf8_data[at]=='\n' || utf8_data[at]=='\r';
++        /* CiukiOS browser area round 5: the scan is a yield point every
++         * 16 KiB (4.6 MB held the T23 model for 40 ms without one) */
++        for (size_t at=0;at<utf8_data_size;) {
++            size_t stop=utf8_data_size-at>16384?at+16384:utf8_data_size;
++            for (;at<stop;at++) lines+=utf8_data[at]=='\n' || utf8_data[at]=='\r';
++            if (ciuki_layout_expired()) return false;
++        }
+         size_t need=lines>(SIZE_MAX-utf8_data_size)/sizeof(*line)?SIZE_MAX:utf8_data_size+lines*sizeof(*line);
+         if (need>budget) {
+             text->ciuki_layout_memory=true;
+@@ -559,6 +570,26 @@
+  * Destroy a CONTENT_TEXTPLAIN and free all resources it owns.
+  */
+ 
++/* CiukiOS browser area round 5 (lead decision 2026-11-20): Stop, Back and
++ * every other command cut a plain-text pass too, at its next clock check
++ * (every 256 characters), as patch 0067 does for HTML: no error page, the
++ * content keeps its last extents, its next redraw (or the window, when a
++ * navigation away fails) asks for a new pass, which waits while the window
++ * loads another page. */
++static void ciuki_text_retry(void *context)
++{
++    struct content *c=context;
++    textplain_content *text=(textplain_content *)c;
++    if (!text->ciuki_layout_cancelled || c->locked || text->ciuki_layout_failed) return;
++    if (c->status != CONTENT_STATUS_READY && c->status != CONTENT_STATUS_DONE) return;
++    if (text->bw != NULL && text->bw->loading_content != NULL) return;
++    if (ciuki_turn_cut_resumed) ciuki_turn_cut_resumed();
++    content__reformat(c, false, c->available_width, c->available_height);
++}
++static void ciuki_text_retry_request(struct content *c)
++{
++    guit->misc->schedule(0, ciuki_text_retry, c);
++}
+ static void textplain_reformat(struct content *c, int width, int height)
+ {
+     textplain_content *text=(textplain_content *)c;
+@@ -570,9 +601,20 @@
+     struct browser_window *bw=text->bw;
+     bool document=ciuki_layout_top_level || (bw && !bw->parent && bw->current_content &&
+                                              hlcache_handle_get_content(bw->current_content) == c);
+-    struct ciuki_layout_span span=ciuki_layout_begin_limit(!local,document?CIUKI_LAYOUT_DOCUMENT_LIMIT_NS:CIUKI_LAYOUT_LIMIT_NS);
++    int ciuki_old_width=c->width,ciuki_old_height=c->height;
++    struct ciuki_layout_span span=ciuki_layout_begin_cancellable(!local,document?CIUKI_LAYOUT_DOCUMENT_LIMIT_NS:CIUKI_LAYOUT_LIMIT_NS);
+     bool accepted=ciuki_text_reformat(c,width,height);
+-    if (!ciuki_layout_end(span,accepted)) {
++    bool ciuki_ok=ciuki_layout_end(span,accepted);
++    if (!ciuki_ok && ciuki_layout_last_cause()==CIUKI_LAYOUT_CANCELLED) {
++        /* browser area round 5: cut, not an error (the extents of the last
++         * complete pass stay; the line table is partial) */
++        text->ciuki_layout_cancelled=true;text->physical_line_count=0;
++        c->width=ciuki_old_width;c->height=ciuki_old_height;
++        c->ciuki_layout_resume=ciuki_text_retry_request;
++        return;
++    }
++    text->ciuki_layout_cancelled=false;c->ciuki_layout_resume=NULL;
++    if (!ciuki_ok) {
+         text->ciuki_layout_failed=true;c->ciuki_layout_rejected=true;text->physical_line_count=0;
+         text->ciuki_layout_timeout=ciuki_layout_last_cause()==CIUKI_LAYOUT_TIME;
+         c->width=1;c->height=1;
+@@ -585,6 +627,7 @@
+ static void textplain_destroy(struct content *c)
+ {
+     guit->misc->schedule(-1,ciuki_text_error,c);
++    guit->misc->schedule(-1,ciuki_text_retry,c);
+ 	textplain_content *text = (textplain_content *) c;
+ 
+ 	lwc_string_unref(text->encoding);
+@@ -765,6 +808,7 @@
+ 		       int x, int y)
+ {
+     if (((textplain_content *)c)->ciuki_layout_failed) return NSERROR_STOPPED;
++    if (((textplain_content *)c)->ciuki_layout_cancelled) return NSERROR_OK;   /* round 5: no hit test on a cut pass */
+ 	textplain_content *text = (textplain_content *) c;
+ 	browser_pointer_shape pointer = BROWSER_POINTER_DEFAULT;
+ 	union content_msg_data msg_data;
+@@ -816,6 +860,7 @@
+ 		      int x, int y)
+ {
+     if (((textplain_content *)c)->ciuki_layout_failed) return NSERROR_STOPPED;
++    if (((textplain_content *)c)->ciuki_layout_cancelled) return NSERROR_OK;
+ 	textplain_content *text = (textplain_content *) c;
+ 
+ 	if (browser_window_get_drag_type(bw) == DRAGGING_SELECTION && !mouse) {
+@@ -1120,6 +1165,11 @@
+ 		 const struct redraw_context *ctx)
+ {
+     if (((textplain_content *)c)->ciuki_layout_failed) return true;
++    if (((textplain_content *)c)->ciuki_layout_cancelled) {
++        /* browser area round 5: the frame on the screen stays until the next pass */
++        ciuki_text_retry_request(c);
++        return true;
++    }
+ 	textplain_content *text = (textplain_content *) c;
+ 	struct browser_window *bw = text->bw;
+ 	char *utf8_data = text->utf8_data;
+--- a/netsurf/desktop/browser_window.c
++++ b/netsurf/desktop/browser_window.c
+@@ -64,6 +64,8 @@
+ #include "desktop/browser_history.h"
+ #include "desktop/theme.h"
+ #include "framebuffer/ciuki/budget.h"
++#include "content/content_protected.h"   /* CiukiOS round 5: ciuki_layout_resume */
++#include "framebuffer/ciuki/responsive.h"
+ 
+ #ifdef WITH_THEME_INSTALL
+ #include "desktop/theme.h"
+@@ -410,6 +412,32 @@
+  *
+  * \param bw browser window
+  */
++/* CiukiOS browser area round 5 (framebuffer/ciuki/responsive.h): a command
++ * that navigates away cuts the current page's layout pass; the cut page
++ * waits for the new one. When the navigation ends without replacing it (a
++ * Stop, a download, a login or certificate question), the old page is laid
++ * out and repainted at once instead of keeping the last frame until its
++ * next redraw. CIUKI_NETSURF_CUT_RESUME=0 turns this off (the host
++ * negative control). */
++static void ciuki_bw_resume_cut(struct browser_window *bw)
++{
++	static int enabled = -1;
++	struct content *c;
++
++	if (enabled < 0) {
++		const char *e = getenv("CIUKI_NETSURF_CUT_RESUME");
++		enabled = !(e && *e == '0');
++	}
++	if (!enabled || bw->loading_content != NULL || bw->current_content == NULL)
++		return;
++	c = hlcache_handle_get_content(bw->current_content);
++	if (c == NULL || c->ciuki_layout_resume == NULL)
++		return;
++	if (ciuki_turn_cut_resume_request)
++		ciuki_turn_cut_resume_request();
++	c->ciuki_layout_resume(c);
++}
++
+ static nserror browser_window_stop_throbber(struct browser_window *bw)
+ {
+ 	nserror res = NSERROR_OK;
+@@ -688,6 +716,7 @@
+ 	/* remove content from browser window */
+ 	hlcache_handle_release(bw->loading_content);
+ 	bw->loading_content = NULL;
++	ciuki_bw_resume_cut(bw);
+ 
+ 	browser_window_stop_throbber(bw);
+ }
+@@ -1435,6 +1464,10 @@
+ 		break;
+ 	}
+ 
++	/* CiukiOS round 5: an error page or question navigates again (the old
++	 * page is left); a login dialog leaves the old page in place */
++	ciuki_bw_resume_cut(bw);
++
+ 	return res;
+ }
+ 
+@@ -4127,6 +4160,7 @@
+ 		hlcache_handle_abort(bw->loading_content);
+ 		hlcache_handle_release(bw->loading_content);
+ 		bw->loading_content = NULL;
++		ciuki_bw_resume_cut(bw);
+ 	}
+ 
+ 	if (bw->current_content != NULL &&
+--- a/netsurf/desktop/hotlist.c
++++ b/netsurf/desktop/hotlist.c
+@@ -38,6 +38,7 @@
+ #include "netsurf/misc.h"
+ #include "desktop/gui_internal.h"
+ #include "desktop/hotlist.h"
++#include "framebuffer/ciuki/bookmark_records.h"
+ #include "desktop/treeview.h"
+ #include "netsurf/browser_window.h"
+ 
+@@ -1743,6 +1744,87 @@
+ 	return NSERROR_OK;
+ }
+ 
++
++/* CiukiOS browser area round 5 (hotlist.h): the records in the order
++ * hotlist_load_directory_cb meets the elements: an entry whose address
++ * does not parse is skipped, as hotlist_load_entry skips it, and a failed
++ * entry insertion is ignored as there. */
++static nserror ciuki_hotlist_populate_records(
++		const struct ciuki_bookmark_record *r, size_t count)
++{
++	struct { treeview_node *rel; enum treeview_relationship relshp; }
++		stack[CIUKI_BOOKMARK_DEPTH + 1], cur = { NULL, TREE_REL_FIRST_CHILD };
++	unsigned depth = 0;
++
++	for (size_t i = 0; i < count; i++) {
++		if (r[i].kind == CIUKI_BOOKMARK_ENTRY) {
++			nsurl *url;
++			if (nsurl_create(r[i].url, &url) != NSERROR_OK)
++				continue;
++			(void) hotlist_add_entry_internal(url, r[i].title, NULL,
++					cur.rel, cur.relshp, &cur.rel);
++			nsurl_unref(url);
++			cur.relshp = TREE_REL_NEXT_SIBLING;
++		} else if (r[i].kind == CIUKI_BOOKMARK_FOLDER) {
++			struct hotlist_folder *f;
++			if (depth >= CIUKI_BOOKMARK_DEPTH ||
++			    hotlist_add_folder_internal(r[i].title, cur.rel,
++					cur.relshp, &f, r[i].default_folder) != NSERROR_OK)
++				return NSERROR_NOMEM;
++			if (r[i].default_folder)
++				hl_ctx.default_folder = f;
++			cur.rel = f->folder;
++			cur.relshp = TREE_REL_NEXT_SIBLING;
++			stack[depth++] = cur;
++			cur.rel = f->folder;
++			cur.relshp = TREE_REL_FIRST_CHILD;
++		} else if (depth > 0) {
++			cur = stack[--depth];
++		}
++	}
++	return NSERROR_OK;
++}
++
++nserror ciuki_hotlist_init_records(const struct ciuki_bookmark_record *records,
++		size_t count, const char *save_path)
++{
++	nserror err;
++
++	err = treeview_init();
++	if (err != NSERROR_OK)
++		return err;
++	hl_ctx.tree = NULL;
++	hl_ctx.built = false;
++	hl_ctx.default_folder = NULL;
++	hl_ctx.save_path = NULL;
++	if (save_path != NULL && (hl_ctx.save_path = strdup(save_path)) == NULL) {
++		(void) treeview_fini();
++		return NSERROR_NOMEM;
++	}
++	err = hotlist_initialise_entry_fields();
++	if (err == NSERROR_OK)
++		err = treeview_create(&hl_ctx.tree, &hl_tree_cb_t,
++				HL_N_FIELDS, hl_ctx.fields, NULL, NULL,
++				TREEVIEW_SEARCHABLE);
++	if (err != NSERROR_OK) {
++		free(hl_ctx.save_path);
++		hl_ctx.save_path = NULL;
++		hl_ctx.tree = NULL;
++		(void) treeview_fini();
++		return err;
++	}
++	err = ciuki_hotlist_populate_records(records, count);
++	if (err != NSERROR_OK) {
++		/* nothing to save: drop the partial tree */
++		free(hl_ctx.save_path);
++		hl_ctx.save_path = NULL;
++		(void) hotlist_fini();
++		return err;
++	}
++	hl_ctx.built = true;
++	return NSERROR_OK;
++}
++
+ 
+ /* Exported interface, documented in hotlist.h */
+ nserror hotlist_manager_init(struct core_window_callback_table *cw_t,
+--- a/netsurf/desktop/hotlist.h
++++ b/netsurf/desktop/hotlist.h
+@@ -47,6 +47,17 @@
+  * \param save_path The path to save hotlist to, or NULL for read-only mode.
+  * \return NSERROR_OK on success, appropriate error otherwise
+  */
++/**
++ * CiukiOS browser area round 5: initialise the hotlist from records parsed
++ * off the UI thread (framebuffer/ciuki/bookmark_records.h) instead of a
++ * file. The tree is the one hotlist_load builds from the file the records
++ * were parsed from. On failure the hotlist is finalised again.
++ */
++#include <stddef.h>
++struct ciuki_bookmark_record;
++nserror ciuki_hotlist_init_records(const struct ciuki_bookmark_record *records,
++		size_t count, const char *save_path);
++
+ nserror hotlist_init(
+ 		const char *load_path,
+ 		const char *save_path);
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -399,6 +399,20 @@
+ static unsigned ciuki_paint_depth;
+ static bool ciuki_paint_scrolled, ciuki_paint_rest_set;
+ static struct rect ciuki_paint_rest;
++/* CiukiOS browser area round 5 (lead decision 2026-11-20): the strips a
++ * scroll of the last frame uncovers are filled with the page's canvas
++ * colour as cached at the last complete paint, never a fixed white (a dark
++ * page no longer flashes white while it is laid out). NetSurf colour
++ * 0xBBGGRR; CIUKI_NETSURF_ASYNC_BG=0 fills white (the round 4 code, the
++ * host negative control). */
++static colour ciuki_async_bg = 0xffffff;
++static void ciuki_async_note_canvas(struct browser_window *bw)
++{
++	bool known;
++	colour c = html_fx_canvas_colour(browser_window_get_content(bw), &known);
++	if (known)
++		ciuki_async_bg = c;
++}
+ /* fx-nsresponsive round 2: paint one viewport rectangle now, keeping the
+  * redraw already queued for the widget. */
+ static void
+@@ -746,6 +760,10 @@
+ 			&clip, &ctx);
+ 
+ 	ciuki_paint_depth--;
++	/* CiukiOS browser area round 5: the canvas colour of the page as last
++	 * painted, for the strips a scroll of the frame uncovers */
++	if (!ciuki_cut)
++		ciuki_async_note_canvas(bw);
+ 	if (!ciuki_cut && fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h) && ciuki_chrome_caret_visible()) {
+ 		/* This widget has caret, so render it */
+ 		nsfb_bbox_t line;
+@@ -1022,13 +1040,26 @@
+ 	ciuki_async_lag_x = ciuki_async_lag_y = 0;
+ }
+ 
++static colour ciuki_async_fill_colour(void)
++{
++	static int enabled = -1;
++	if (enabled < 0) {
++		const char *e = getenv("CIUKI_NETSURF_ASYNC_BG");
++		enabled = !(e && *e == '0');
++	}
++	return enabled ? ciuki_async_bg : 0xffffff;
++}
++
+ static void ciuki_async_fill(nsfb_t *nsfb, int x0, int y0, int x1, int y1)
+ {
+ 	nsfb_bbox_t strip = { x0, y0, x1, y1 };
++	colour c = ciuki_async_fill_colour();
+ 	if (x1 <= x0 || y1 <= y0)
+ 		return;
+-	nsfb_plot_rectangle_fill(nsfb, &strip, 0xffffffff);
++	nsfb_plot_rectangle_fill(nsfb, &strip, 0xff000000u | c);
+ 	nsfb_update(nsfb, &strip);
++	ciuki_async.fills++;
++	ciuki_async.fill_rgb = ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
+ }
+ 
+ /* Move the frame by the pending pan and commit it (the yield turn). */
+@@ -1141,6 +1172,19 @@
+ 	return true;
+ }
+ 
++/* CiukiOS browser area round 5: the horizontal wheel (fx-usbhid, > 0
++ * right), the window's step as fb_browser_window_click's buttons 6 and 7. */
++bool ciuki_frontend_yield_hwheel(int x, int y, int steps)
++{
++	struct gui_window *gw = ciuki_async_window(x, y, false);
++	if (gw == NULL || steps == 0)
++		return false;
++	widget_scroll_x(gw, 100 * steps, false);
++	ciuki_async.hwheels++;
++	(void) ciuki_async_apply(gw);
++	return true;
++}
++
+ bool ciuki_frontend_yield_pointer(int kind, int x, int y)
+ {
+ 	struct gui_window *gw = window_list;
+@@ -1226,10 +1270,51 @@
+ 	if (window_list != NULL && window_list->bw != NULL)
+ 		browser_window_stop(window_list->bw);
+ }
++/* Browser area round 5: the stale frame a cut first pass leaves on the
++ * screen (the view filled with magenta, as the frontend shows it), and a
++ * navigation away (responsive.c ends it with Stop some turns later, so it
++ * ends without replacing the page: browser_window.c ciuki_bw_resume_cut). */
++void ciuki_frontend_probe_mark(void);
++void ciuki_frontend_probe_mark(void)
++{
++	struct gui_window *gw = window_list;
++	if (gw == NULL || gw->browser == NULL)
++		return;
++	nsfb_t *nsfb = fbtk_get_nsfb(gw->browser);
++	int x = fbtk_get_absx(gw->browser), y = fbtk_get_absy(gw->browser);
++	nsfb_bbox_t all = { x, y, x + fbtk_get_width(gw->browser), y + fbtk_get_height(gw->browser) };
++	nsfb_bbox_t saved;
++	nsfb_plot_get_clip(nsfb, &saved);
++	nsfb_plot_set_clip(nsfb, &all);
++	nsfb_plot_rectangle_fill(nsfb, &all, 0xffff00ff);
++	nsfb_update(nsfb, &all);
++	nsfb_plot_set_clip(nsfb, &saved);
++}
++void ciuki_frontend_probe_navigate(const char *address);
++void ciuki_frontend_probe_navigate(const char *address)
++{
++	nsurl *url;
++	if (window_list == NULL || window_list->bw == NULL || nsurl_create(address, &url) != NSERROR_OK)
++		return;
++	browser_window_navigate(window_list->bw, url, NULL, BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
++	nsurl_unref(url);
++}
++extern void ciuki_chrome_bookmarks_probe(const char *path) __attribute__((weak));
+ extern void ciuki_turn_probe_arm(void) __attribute__((weak));
+ static void ciuki_probe_reformat(void *p)
+ {
+ 	struct gui_window *gw = p;
++	/* browser area round 5: CIUKI_NETSURF_PROBE_PRESCROLL=dy,dx scrolls the
++	 * last frame before the pass (no operation running), the reference a
++	 * scroll inside the pass must catch up to */
++	const char *pre = getenv("CIUKI_NETSURF_PROBE_PRESCROLL");
++	int pre_dy = 0, pre_dx = 0;
++	if (pre != NULL && sscanf(pre, "%d,%d", &pre_dy, &pre_dx) >= 1) {
++		if (pre_dy)
++			(void) ciuki_frontend_yield_wheel(400, 300, -pre_dy / 100);
++		if (pre_dx)
++			(void) ciuki_frontend_yield_hwheel(400, 300, pre_dx / 100);
++	}
+ 	if (ciuki_turn_probe_arm)
+ 		ciuki_turn_probe_arm();
+ 	browser_window_reformat(gw->bw, false, fbtk_get_width(gw->browser), fbtk_get_height(gw->browser));
+@@ -1313,6 +1398,9 @@
+             /* browser area round 4: the host probe's layout pass of the loaded page */
+             if (ciuki_capture_turns==1 && getenv("CIUKI_NETSURF_INPUT_PROBE") != NULL)
+                 framebuffer_schedule(0, ciuki_probe_reformat, window_list);
++            /* browser area round 5: the bookmarks re-read, both ways (chrome.c) */
++            if (ciuki_capture_turns==1 && getenv("CIUKI_NETSURF_BOOKMARKS_PROBE") != NULL && ciuki_chrome_bookmarks_probe)
++                ciuki_chrome_bookmarks_probe(getenv("CIUKI_NETSURF_BOOKMARKS_PROBE"));
+ #endif
+             if (ciuki_capture_turns==1 && ciuki_capture_wait_ms > 0) {
+                 struct timespec ts;

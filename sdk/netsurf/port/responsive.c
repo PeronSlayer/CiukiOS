@@ -331,6 +331,22 @@ static void cancel_reached_main_loop(uint64_t t)
     /* each operation of a later turn that the request still cuts counts again */
     cancel_counted = 0;
 }
+/* Browser area round 5: a cut page resumed by its window (responsive.h). */
+static uint64_t resume_clock;
+void ciuki_turn_cut_resume_request(void)
+{
+    if (!on_ui_thread()) return;
+    ciuki_turns.resumes++;
+    resume_clock = now();
+}
+void ciuki_turn_cut_resumed(void)
+{
+    if (!resume_clock) return;
+    uint64_t t = now();
+    uint64_t took = t >= resume_clock ? charged(t - resume_clock) : 0;
+    if (took > ciuki_turns.resume_max_ns) ciuki_turns.resume_max_ns = took;
+    resume_clock = 0;
+}
 void (*ciuki_turn_probe_main)(void);
 void ciuki_turn_input_read(void)
 {
@@ -438,6 +454,15 @@ static unsigned layout_depth;
  *   cancel       a held Stop: a cancel request; the main loop clears it and
  *                runs browser_window_stop on its next turn;
  *   cancel-kept  the same request with page clicks queued before it;
+ *   cancel-nav   round 5: the stale frame a cut first pass leaves (the view
+ *                filled with magenta) and a held command that navigates: a
+ *                cancel request; the main loop then starts a navigation to
+ *                CIUKI_NETSURF_PROBE_NAV (a server that never answers) and
+ *                stops it 8 main-loop turns later (CIUKI_NETSURF_PROBE_NAV_TURNS),
+ *                so redraws run while it is pending (the navigation then
+ *                ends without replacing the page);
+ *   hwheel       round 5: one horizontal wheel step right
+ *                (ciuki_frontend_yield_hwheel), queued when not taken;
  *   press, move, release  a left press, motion and release at x, y, as the
  *                surface hands page-area pointer packets over: a scroll bar
  *                takes them in the yield turn (ciuki_frontend_yield_pointer),
@@ -452,7 +477,7 @@ static unsigned layout_depth;
 #define PROBE_EVENTS 64
 static struct probe_action { char name[16]; unsigned yield; int x, y; bool set_xy; } probe[PROBE_ACTIONS];
 static unsigned probe_count, probe_next, probe_yields;
-static bool probe_armed, probe_pass, probe_stop_due, probe_queued_wheel;
+static bool probe_armed, probe_pass, probe_stop_due, probe_queued_wheel, probe_nav_due;
 static uint64_t probe_queued_since, probe_queued_gap_clock, probe_stop_since;
 static nsfb_event_t probe_queue[PROBE_EVENTS];
 static unsigned probe_head, probe_len;
@@ -485,6 +510,9 @@ static bool probe_marker(int dx, int dy)
 }
 extern void ciuki_frontend_probe_frame(const char *path) __attribute__((weak));
 extern void ciuki_frontend_probe_stop(void) __attribute__((weak));
+extern void ciuki_frontend_probe_mark(void) __attribute__((weak));
+extern void ciuki_frontend_probe_navigate(const char *address) __attribute__((weak));
+static unsigned probe_nav_stop_in;
 static void probe_frame(unsigned index)
 {
     const char *dir = getenv("CIUKI_NETSURF_PROBE_FRAMES");
@@ -557,6 +585,24 @@ static void probe_act(struct probe_action *a, unsigned index)
             (void)probe_push(e);
         }
         how = taken ? "applied" : "queued";
+    } else if (!strcmp(a->name, "hwheel")) {
+        if (!(ciuki_frontend_yield_hwheel && ciuki_frontend_yield_hwheel(a->x, a->y, 1))) {
+            nsfb_event_t e = { .type = NSFB_EVENT_MOVE_ABSOLUTE };
+            e.value.vector.x = a->x; e.value.vector.y = a->y;
+            (void)probe_push(e);
+            e = (nsfb_event_t){ .type = NSFB_EVENT_KEY_DOWN };
+            e.value.keycode = NSFB_KEY_MOUSE_7;
+            (void)probe_push(e);
+            e.type = NSFB_EVENT_KEY_UP;
+            (void)probe_push(e);
+            how = "queued";
+        }
+    } else if (!strcmp(a->name, "cancel-nav")) {
+        if (ciuki_frontend_probe_mark) ciuki_frontend_probe_mark();
+        if (ciuki_turn_cancel_request) ciuki_turn_cancel_request(true);
+        probe_nav_due = true;
+        probe_stop_since = t0;
+        how = ciuki_turn_cancels_enabled() ? "requested" : "off";
     } else if (!strcmp(a->name, "frame")) {
         how = "frame";
     } else if (!strcmp(a->name, "cancel") || !strcmp(a->name, "cancel-kept")) {
@@ -572,7 +618,7 @@ static void probe_act(struct probe_action *a, unsigned index)
     uint64_t dump = now() - t1;
     phase_start += dump;
     if (cancel_clock) cancel_clock += dump;
-    if (probe_stop_due) probe_stop_since += dump;
+    if (probe_stop_due || probe_nav_due) probe_stop_since += dump;
     if (probe_queued_wheel) probe_queued_since += dump;
     fprintf(stderr, "[netsurf] probe action=%s n=%u yield=%u how=%s gap_us=%llu apply_us=%llu lag_us=%llu\n",
         a->name, index, a->yield, how, (unsigned long long)(t0 >= gap_clock ? charged(t0 - gap_clock) / 1000u : 0),
@@ -604,6 +650,26 @@ static void probe_main(void)
         if (ciuki_turn_cancel_clear) ciuki_turn_cancel_clear();
         if (ciuki_frontend_probe_stop) ciuki_frontend_probe_stop();
         fprintf(stderr, "[netsurf] probe stop ran after_us=%llu yields=%u\n",
+            (unsigned long long)(t >= probe_stop_since ? charged(t - probe_stop_since) / 1000u : 0), probe_yields);
+    }
+    if (probe_nav_stop_in && !--probe_nav_stop_in) {
+        if (ciuki_frontend_probe_stop) ciuki_frontend_probe_stop();
+        fprintf(stderr, "[netsurf] probe nav stopped\n");
+    }
+    if (probe_nav_due) {
+        probe_nav_due = false;
+        if (ciuki_turn_cancel_clear) ciuki_turn_cancel_clear();
+        const char *address = getenv("CIUKI_NETSURF_PROBE_NAV");
+        if (ciuki_frontend_probe_navigate && address && *address) ciuki_frontend_probe_navigate(address);
+        /* CIUKI_NETSURF_PROBE_NAV_TURNS: main-loop turns before the Stop
+         * (default 8; 0: at once, before any redraw) */
+        const char *turns = getenv("CIUKI_NETSURF_PROBE_NAV_TURNS");
+        probe_nav_stop_in = turns && *turns ? (unsigned)atoi(turns) : 8;
+        if (!probe_nav_stop_in && ciuki_frontend_probe_stop) {
+            ciuki_frontend_probe_stop();
+            fprintf(stderr, "[netsurf] probe nav stopped\n");
+        }
+        fprintf(stderr, "[netsurf] probe nav-stop ran after_us=%llu yields=%u\n",
             (unsigned long long)(t >= probe_stop_since ? charged(t - probe_stop_since) / 1000u : 0), probe_yields);
     }
     if (probe_queued_wheel) {

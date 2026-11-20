@@ -40,6 +40,7 @@
 #include "content/content.h"
 #include "desktop/browser_history.h"
 #include "desktop/hotlist.h"
+#include "bookmark_records.h"
 #include "netsurf/bitmap.h"
 #include "desktop/gui_internal.h"
 #include "desktop/browser_private.h"
@@ -1776,6 +1777,26 @@ static uint64_t profile_clock_us(void)
     if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;
     return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u;
 }
+/* Browser area round 5 (lead decision 2026-11-20): the bookmarks another
+ * window replaced were read and parsed on the check's thread (profile.c,
+ * bookmark_records.h); the UI thread only builds the hotlist from the
+ * records (patch 0068 ciuki_hotlist_init_records: the same tree
+ * hotlist_load builds from the file). A file not in NetSurf's own format,
+ * or records the hotlist refuses, are read here as before. */
+static void bookmarks_reload_parsed(void)
+{
+    struct ciuki_bookmark_list list;
+    int parsed=ciuki_profile_bookmarks_take(&list);
+    if(hotlist_ready)hotlist_fini();
+    hotlist_ready=parsed && ciuki_hotlist_init_records(list.records,list.count,NULL)==NSERROR_OK;
+    ciuki_bookmarks_free(&list);
+    if(!hotlist_ready) {
+        ciuki_profile_bookmarks_fallback();
+        hotlist_ready=hotlist_init(ciuki_profile_path("Bookmarks.html"),NULL)==NSERROR_OK;
+    }
+    bookmarks=0;
+    if(hotlist_ready)(void)hotlist_iterate(NULL,NULL,count_bookmark,NULL);
+}
 static void profile_poll(void)
 {
     static time_t checked;
@@ -1784,19 +1805,20 @@ static void profile_poll(void)
     unsigned changes=0;
     uint64_t t0=profile_clock_us();
     if(profile_ready && ciuki_profile_refresh_poll(&changes)>0 && changes) {
-        if(changes&CIUKI_PROFILE_BOOKMARKS_CHANGED) {
-            if(hotlist_ready)hotlist_fini();
-            hotlist_ready=hotlist_init(ciuki_profile_path("Bookmarks.html"),NULL)==NSERROR_OK;
-            bookmarks=0;
-            if(hotlist_ready)(void)hotlist_iterate(NULL,NULL,count_bookmark,NULL);
-        }
+        if(changes&CIUKI_PROFILE_BOOKMARKS_CHANGED)bookmarks_reload_parsed();
         struct browser_window *bw=browser();nsurl *url=bw?browser_window_access_url(bw):NULL;
         if(profile_page(url))browser_window_reload(bw,true);
         uint64_t t1=profile_clock_us();
         if(t0 && t1>=t0)ciuki_profile_refresh_ui_time(t1-t0);
     }
     time_t now=time(NULL);
-    if(!active || !profile_ready || now==checked)return;
+    bool polling=active;
+#ifdef CIUKI_HOST
+    /* browser area round 5: the host twin has no chrome; its test of
+     * another window's change runs the poll (test_responsive.py) */
+    if(getenv("CIUKI_NETSURF_PROFILE_POLL"))polling=true;
+#endif
+    if(!polling || !profile_ready || now==checked)return;
     /* a save or check still running: look again next second, without waiting */
     if(ciuki_profile_history_busy())return;
     checked=now;
@@ -2269,34 +2291,152 @@ bool ciuki_chrome_yield_safe(const struct ciuki_browser_surface *s,const struct 
     }
 }
 /* Browser area round 4 (responsive.h, cancellation): the held commands that
- * leave or stop the page. Mirrors ciuki_chrome_input: Esc (Stop), Alt+Left
- * and Alt+Right (Back, Forward), Ctrl+R (Reload), Ctrl+W (close the tab),
- * Enter in the address box (with or without the suggestions open), and the
- * release of a pressed Back, Forward, Reload, Stop or Home button over it
- * (widgets.c runs a tool button on its release). The modifiers are the
- * chrome's as they stand: modifier edges still held behind are not applied
- * yet. A menu, popup or dialog runs its own commands: nothing is cancelled
- * for them. The window's Close (DESK_CLOSE_REQUEST) is the surface's. */
-bool ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *s,const struct desk_packet *p)
+ * cancel a running operation. Browser area round 5 (lead decision 2026-11-20:
+ * every command cancels): this mirrors ciuki_chrome_input and the toolkit's
+ * own command paths (menu.c, controls.c, widgets.c) and answers
+ * - CIUKI_CHROME_CANCEL_ALL for a command that does not read the page's
+ *   layout: Esc (Stop), Alt+Left/Right, the toolbar's buttons released over
+ *   themselves (Back, Forward, Reload, Stop, Home, Bookmark, New tab, New
+ *   window, Library, Wallpaper, Allow pop-up), Enter in the address box, a
+ *   click on an address suggestion, a press on another tab or on a tab's
+ *   close box, a middle press on a tab (closes it), the browser's Ctrl
+ *   shortcuts (R, W, T, Tab, L, N, O, B, H, J), and the right-click menu's
+ *   items but those below;
+ * - CIUKI_CHROME_CANCEL_KEEP_LAYOUT for a command that reads the layout
+ *   (the page's selection, editing in a page field, printing: the menu's
+ *   Copy, Select All, Print and its text-field items; Ctrl+P; any other Ctrl
+ *   or Alt chord, which goes to the page or edits the address box; the
+ *   context-menu key, which hit-tests the page; an access key in an open
+ *   menu, whose item is not resolved here): scripts and paints end, the
+ *   layout pass finishes, then the command runs;
+ * - CIUKI_CHROME_CANCEL_NONE otherwise (hover, a press that only arms a
+ *   button, a release outside its button, a menu's separator or disabled
+ *   item, keys that move a menu's highlight).
+ * The held packets before this one have not reached the chrome: the scan
+ * state carries the pointer, the modifiers and a left press they leave
+ * (ciuki_chrome_cancel_scan_begin; this function advances it). Dialogs run
+ * their own commands: nothing is cancelled for them. The window's Close
+ * (DESK_CLOSE_REQUEST) is the surface's. */
+static int cancel_kind_of(int id)
+{
+    switch(id) {
+    case CTX_PRINT: case CTX_SELECT_ALL: case CTX_COPY:
+    case CTX_EDIT_UNDO: case CTX_EDIT_CUT: case CTX_EDIT_COPY: case CTX_EDIT_PASTE:
+    case CTX_EDIT_DELETE: case CTX_EDIT_SELECT_ALL:
+        return CIUKI_CHROME_CANCEL_KEEP_LAYOUT;
+    default:
+        return CIUKI_CHROME_CANCEL_ALL;
+    }
+}
+/* The items and the box of open menu level k (0: the popup or the drop-down). */
+static const struct du_menu_item *cancel_menu_level(unsigned k,unsigned *n,struct du_rect *box)
+{
+    const struct du_menu_item *items=NULL;
+    *n=0;
+    if(k==0) {
+        if(ui.popup) { items=ui.popup;*n=ui.popup_count; }
+        else if(ui.menu>=0 && (unsigned)ui.menu<ui.menu_count) { items=ui.menus[ui.menu].items;*n=ui.menus[ui.menu].count; }
+    } else if(k<=ui.cascades && k<=DU_SUBMENU_DEPTH) { items=ui.cascade[k-1].items;*n=ui.cascade[k-1].count; }
+    *box=du_menu_level_box(&ui,k);
+    return items;
+}
+static int cancel_menu_item(const struct du_menu_item *items,unsigned n,int index)
+{
+    if(!items || index<0 || (unsigned)index>=n)return CIUKI_CHROME_CANCEL_NONE;
+    const struct du_menu_item *it=&items[index];
+    if(it->flags&(DU_ITEM_DISABLED|DU_ITEM_SEPARATOR|DU_ITEM_SUBMENU))return CIUKI_CHROME_CANCEL_NONE;
+    return cancel_kind_of(it->id);
+}
+static bool cancel_modifier(int code)
+{ return code==DU_KEY_LCTRL || code==DU_KEY_RCTRL || code==DU_KEY_LSHIFT || code==DU_KEY_RSHIFT || code==DU_KEY_LALT || code==DU_KEY_RALT; }
+void ciuki_chrome_cancel_scan_begin(const struct ciuki_browser_surface *s,struct ciuki_cancel_scan *st)
 {
     (void)s;
+    st->x=ui.mouse_x;st->y=ui.mouse_y;st->modifiers=ui.modifiers;st->altgr=ui.keys[DU_KEY_RALT]!=0;st->pressed=-1;
+}
+static int cancel_classify(const struct desk_packet *p,const struct ciuki_cancel_scan *st)
+{
     const struct ciuki_input_event *e=&p->event;
-    if(!active || ciuki_browser_chromeless() || chrome_depth)return false;
-    if(ui.popup || ui.dialog.kind || ui.menu>=0 || ui.whats_this)return false;
-    if(p->opcode==DESK_KEY && e->type==CIUKI_INPUT_KEY && e->value) {
-        bool ctrl=ui.modifiers&DU_CTRL,alt=(ui.modifiers&DU_ALT) && !ui.keys[DU_KEY_RALT];
-        if(e->code==DU_KEY_ESC)return true;
-        if(alt && (e->code==DU_KEY_LEFT || e->code==DU_KEY_RIGHT))return true;
-        if(ctrl && (e->code==0x13 || e->code==0x11))return true;
-        return e->code==DU_KEY_ENTER && !ctrl && !alt && toolbar_keys && du_focused(&ui)==URL;
+    if(!active || ciuki_browser_chromeless() || chrome_depth)return CIUKI_CHROME_CANCEL_NONE;
+    if(ui.dialog.kind || ui.whats_this)return CIUKI_CHROME_CANCEL_NONE;
+    bool key=p->opcode==DESK_KEY && e->type==CIUKI_INPUT_KEY && e->value && e->code>=0 && e->code<=0x200;
+    bool button=p->opcode==DESK_BUTTON && e->type==CIUKI_INPUT_BUTTON;
+    bool ctrl=st->modifiers&DU_CTRL,alt=(st->modifiers&DU_ALT) && !st->altgr;
+    if(key && cancel_modifier(e->code))return CIUKI_CHROME_CANCEL_NONE;
+    /* the right-click menu and the drop-down menus (menu.c du_menu_release, du_menu_key) */
+    if(ui.popup || ui.menu>=0) {
+        if(button && !e->value) {
+            for(unsigned k=ui.cascades+1;k-->0;) {
+                unsigned n;struct du_rect box;
+                const struct du_menu_item *items=cancel_menu_level(k,&n,&box);
+                if(items && du_contains(box,st->x,st->y))return cancel_menu_item(items,n,du_menu_item_at(items,n,box,st->y));
+            }
+            return CIUKI_CHROME_CANCEL_NONE;
+        }
+        if(!key)return CIUKI_CHROME_CANCEL_NONE;
+        int code=e->code;
+        if(code==DU_KEY_ENTER || code==DU_KEY_SPACE) {
+            unsigned k=ui.cascades,n;struct du_rect box;
+            const struct du_menu_item *items=cancel_menu_level(k,&n,&box);
+            return cancel_menu_item(items,n,k?ui.cascade[k-1].item:ui.menu_item);
+        }
+        if(code==DU_KEY_ESC || code==DU_KEY_F10 || code==DU_KEY_UP || code==DU_KEY_DOWN || code==DU_KEY_LEFT ||
+           code==DU_KEY_RIGHT || code==DU_KEY_HOME || code==DU_KEY_END || code==DU_KEY_TAB)return CIUKI_CHROME_CANCEL_NONE;
+        return CIUKI_CHROME_CANCEL_KEEP_LAYOUT;   /* an access key */
     }
-    if(p->opcode==DESK_BUTTON && e->type==CIUKI_INPUT_BUTTON && e->code==1 && !e->value &&
-       ui.capture>=0 && (unsigned)ui.capture<ui.count) {
-        const struct du_widget *w=&ui.widgets[ui.capture];
-        if(w->kind!=DU_TOOLBUTTON || w->disabled || !du_contains(w->box,ui.mouse_x,ui.mouse_y))return false;
-        return w->id==BACK || w->id==FORWARD || w->id==RELOAD || w->id==STOP || w->id==HOME;
+    if(key) {
+        int code=e->code;
+        if(code==DU_KEY_ESC)return CIUKI_CHROME_CANCEL_ALL;
+        if(alt && (code==DU_KEY_LEFT || code==DU_KEY_RIGHT))return CIUKI_CHROME_CANCEL_ALL;
+        if(ctrl && !alt) {
+            /* R reload, W close tab, T new tab, Tab next tab, L address, N new
+             * window, O open, B/H/J the Library (ciuki_chrome_input) */
+            if(code==0x13 || code==0x11 || code==0x14 || code==DU_KEY_TAB || code==0x26 || code==0x31 ||
+               code==0x18 || code==0x30 || code==0x23 || code==0x24)return CIUKI_CHROME_CANCEL_ALL;
+            return CIUKI_CHROME_CANCEL_KEEP_LAYOUT;   /* Ctrl+P, or the page's / the address box's */
+        }
+        if(alt)return CIUKI_CHROME_CANCEL_KEEP_LAYOUT;
+        if(!toolbar_keys && ciuki_context_menu_key((unsigned)code,st->modifiers))return CIUKI_CHROME_CANCEL_KEEP_LAYOUT;
+        if(code==DU_KEY_ENTER && toolbar_keys && du_focused(&ui)==URL)return CIUKI_CHROME_CANCEL_ALL;
+        return CIUKI_CHROME_CANCEL_NONE;
     }
-    return false;
+    if(!button)return CIUKI_CHROME_CANCEL_NONE;
+    struct du_widget *tabs=du_get(&ui,TABS);
+    bool on_tabs=tabs && !tabs->hidden && du_tabs_hit(tabs,st->x,st->y)>=0;
+    /* a middle press on a tab closes it */
+    if(e->code==CIUKI_BUTTON_MIDDLE && e->value)return on_tabs?CIUKI_CHROME_CANCEL_ALL:CIUKI_CHROME_CANCEL_NONE;
+    if(e->code!=1)return CIUKI_CHROME_CANCEL_NONE;
+    if(e->value) {
+        /* widgets.c: a press on a tab's close box closes it, on another tab shows it */
+        if(on_tabs && ui.capture<0 && (du_tabs_close_hit(tabs,st->x,st->y)>=0 || du_tabs_hit(tabs,st->x,st->y)!=(int)tabs->active))
+            return CIUKI_CHROME_CANCEL_ALL;
+        return CIUKI_CHROME_CANCEL_NONE;
+    }
+    /* controls.c: a release on an address suggestion navigates */
+    if(ui.combo_open && ui.combo_open==du_get(&ui,URL) && du_combo_item_at(&ui,st->x,st->y)>=0)return CIUKI_CHROME_CANCEL_ALL;
+    int at=ui.capture>=0?ui.capture:st->pressed;
+    if(at<0 || (unsigned)at>=ui.count)return CIUKI_CHROME_CANCEL_NONE;
+    const struct du_widget *w=&ui.widgets[at];
+    if(w->kind!=DU_TOOLBUTTON || w->disabled || !du_contains(w->box,st->x,st->y))return CIUKI_CHROME_CANCEL_NONE;
+    /* the drop-down part of a split button opens a menu */
+    if(w->dropdown>0 && st->x>=w->box.x+w->box.w-w->dropdown)return CIUKI_CHROME_CANCEL_NONE;
+    return CIUKI_CHROME_CANCEL_ALL;
+}
+int ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *s,const struct desk_packet *p,struct ciuki_cancel_scan *st)
+{
+    (void)s;
+    int kind=cancel_classify(p,st);
+    /* what this packet leaves for the next one */
+    const struct ciuki_input_event *e=&p->event;
+    if(e->type==CIUKI_INPUT_MOTION) { st->x=e->value;st->y=e->value2; }
+    else if(p->opcode==DESK_KEY && e->type==CIUKI_INPUT_KEY && cancel_modifier(e->code)) {
+        unsigned bit=e->code==DU_KEY_LCTRL || e->code==DU_KEY_RCTRL?DU_CTRL:e->code==DU_KEY_LALT || e->code==DU_KEY_RALT?DU_ALT:DU_SHIFT;
+        if(e->value)st->modifiers|=bit; else st->modifiers&=~bit;
+        if(e->code==DU_KEY_RALT)st->altgr=e->value!=0;
+    } else if(p->opcode==DESK_BUTTON && e->type==CIUKI_INPUT_BUTTON && e->code==1) {
+        st->pressed=e->value && ui.capture<0?du_hit(&ui,st->x,st->y):-1;
+    }
+    return kind;
 }
 /* The yield turn's paint: the chrome strips only. The page is locked or being
  * plotted; polls (profile, downloads, printing, proxy) wait for the main loop. */
@@ -2841,17 +2981,21 @@ void ciuki_chrome_exit_report(void)
      * The serial console only, as above (NETSURF.LOG keeps two lines a run). */
     struct ciuki_async_stats async={0};
     if(ciuki_frontend_async_stats)ciuki_frontend_async_stats(&async);
-    if(format_line(line,sizeof(line),"[netsurf] async scrolls=%llu px=%llu wheels=%llu bar_events=%llu markers=%llu cut_paints=%llu catch_ups=%llu max_us=%llu",
+    /* round 5: hwheels (the horizontal wheel), fills and the fill colour of
+     * the uncovered strips (the page's canvas colour at the last paint) */
+    if(format_line(line,sizeof(line),"[netsurf] async scrolls=%llu px=%llu wheels=%llu hwheels=%llu bar_events=%llu markers=%llu cut_paints=%llu catch_ups=%llu fills=%llu fill=%06x max_us=%llu",
             (unsigned long long)async.scrolls,(unsigned long long)async.px,(unsigned long long)async.wheels,
-            (unsigned long long)async.bar_events,(unsigned long long)async.markers,(unsigned long long)async.cut_paints,
-            (unsigned long long)async.catch_ups,(unsigned long long)(async.max_ns/1000u))>0) {
+            (unsigned long long)async.hwheels,(unsigned long long)async.bar_events,(unsigned long long)async.markers,
+            (unsigned long long)async.cut_paints,(unsigned long long)async.catch_ups,(unsigned long long)async.fills,
+            (unsigned)async.fill_rgb,(unsigned long long)(async.max_ns/1000u))>0) {
         ciuki_write_all(2,line,strlen(line));
     }
-    if(format_line(line,sizeof(line),"[netsurf] cancels requests=%llu layouts=%llu scripts=%llu paints=%llu pumps=%llu kept_layouts=%llu cut_max_us=%llu max_us=%llu",
+    if(format_line(line,sizeof(line),"[netsurf] cancels requests=%llu layouts=%llu scripts=%llu paints=%llu pumps=%llu kept_layouts=%llu cut_max_us=%llu max_us=%llu resumes=%llu resume_max_us=%llu",
             (unsigned long long)ciuki_turns.cancels,(unsigned long long)ciuki_turns.cancel_layouts,
             (unsigned long long)ciuki_turns.cancel_scripts,(unsigned long long)ciuki_turns.cancel_paints,
             (unsigned long long)ciuki_turns.cancel_pumps,(unsigned long long)ciuki_turns.cancel_kept_layouts,
-            (unsigned long long)(ciuki_turns.cancel_cut_max_ns/1000u),(unsigned long long)(ciuki_turns.cancel_max_ns/1000u))>0) {
+            (unsigned long long)(ciuki_turns.cancel_cut_max_ns/1000u),(unsigned long long)(ciuki_turns.cancel_max_ns/1000u),
+            (unsigned long long)ciuki_turns.resumes,(unsigned long long)(ciuki_turns.resume_max_ns/1000u))>0) {
         ciuki_write_all(2,line,strlen(line));
     }
     if(format_line(line,sizeof(line),"[netsurf] lag samples=%llu max_us=%llu over_frame=%llu scroll_samples=%llu scroll_max_us=%llu scroll_over_frame=%llu frame_us=%u",
@@ -2863,9 +3007,12 @@ void ciuki_chrome_exit_report(void)
     }
     struct ciuki_profile_refresh_stats refresh={0};
     ciuki_profile_refresh_stats_get(&refresh);
-    if(format_line(line,sizeof(line),"[netsurf] profile refreshes=%llu unchanged=%llu adopted=%llu bookmarks=%llu failed=%llu ui_max_us=%llu max_us=%llu",
+    /* round 5: bookmarks parsed off the UI thread, left to it, read on it */
+    if(format_line(line,sizeof(line),"[netsurf] profile refreshes=%llu unchanged=%llu adopted=%llu bookmarks=%llu parsed=%llu unparsed=%llu fallbacks=%llu read_max_us=%llu failed=%llu ui_max_us=%llu max_us=%llu",
             (unsigned long long)refresh.started,(unsigned long long)refresh.unchanged,(unsigned long long)refresh.adopted,
-            (unsigned long long)refresh.bookmarks,(unsigned long long)refresh.failed,(unsigned long long)refresh.ui_max_us,
+            (unsigned long long)refresh.bookmarks,(unsigned long long)refresh.bookmarks_parsed,(unsigned long long)refresh.bookmarks_unparsed,
+            (unsigned long long)refresh.bookmarks_fallbacks,(unsigned long long)refresh.bookmarks_read_max_us,
+            (unsigned long long)refresh.failed,(unsigned long long)refresh.ui_max_us,
             (unsigned long long)refresh.max_us)>0) {
         ciuki_write_all(2,line,strlen(line));
     }
@@ -2956,3 +3103,122 @@ const char *ciuki_charset_language(void)
 #endif
     return browser_internet.languages[0] ? browser_internet.languages : "";
 }
+
+#ifdef CIUKI_HOST
+/* Browser area round 5 host evidence (tests/host/netsurf/test_responsive.py
+ * BookmarksTests): with CIUKI_NETSURF_BOOKMARKS_PROBE=<Bookmarks.html> the
+ * real NetSurf core builds the hotlist from the file both ways, the UI
+ * thread's reader of rounds 1-4 (hotlist_init: read, libdom parse, tree)
+ * and round 5's (the file read and parsed as the check's thread does,
+ * then ciuki_hotlist_init_records on the UI thread), dumps both trees and
+ * reports whether they are identical and what each step costs on the turn
+ * clock (the T23 model on the host: UI-thread CPU time x the clock scale). */
+struct bookmarks_dump { char *text; size_t used, cap; unsigned entries, folders; };
+static void dump_put(struct bookmarks_dump *d,const char *a,const char *b)
+{
+    size_t need=strlen(a)+(b?strlen(b):0)+2;
+    if(d->used+need>d->cap) {
+        size_t cap=d->cap?d->cap*2:65536;
+        while(cap<d->used+need)cap*=2;
+        char *t=realloc(d->text,cap);
+        if(!t)abort();
+        d->text=t;d->cap=cap;
+    }
+    d->used+=(size_t)sprintf(d->text+d->used,"%s%s\n",a,b?b:"");
+}
+static nserror dump_enter(void *ctx,const char *title) { struct bookmarks_dump *d=ctx;d->folders++;dump_put(d,"F ",title);return NSERROR_OK; }
+static nserror dump_leave(void *ctx) { dump_put(ctx,"L",NULL);return NSERROR_OK; }
+static nserror dump_address(void *ctx,nsurl *url,const char *title)
+{
+    struct bookmarks_dump *d=ctx;d->entries++;
+    dump_put(d,"E ",nsurl_access(url));dump_put(d,"  ",title);return NSERROR_OK;
+}
+static uint64_t probe_now(void) { return ciuki_turn_clock?ciuki_turn_clock():0; }
+static uint64_t probe_us(uint64_t t0,uint64_t t1) { return t1>=t0 && ciuki_turn_charged?ciuki_turn_charged(t1-t0)/1000u:0; }
+void ciuki_chrome_bookmarks_probe(const char *path);
+void ciuki_chrome_bookmarks_probe(const char *path)
+{
+    /* the window's own hotlist steps aside and comes back after */
+    bool had=hotlist_ready;
+    if(had) { hotlist_fini();hotlist_ready=false; }
+    uint64_t old_us[3],read_us[3],records_us[3];
+    struct bookmarks_dump old_dump={0},new_dump={0};
+    int parsed=-2;
+    size_t records=0;
+    char export_path[600];
+    bool exported=false;
+    for(unsigned run=0;run<3;run++) {
+        /* rounds 1-4: everything on the UI thread */
+        uint64_t t0=probe_now();
+        bool ok=hotlist_init(path,NULL)==NSERROR_OK;
+        uint64_t t1=probe_now();
+        old_us[run]=probe_us(t0,t1);
+        if(run==0 && ok) {
+            (void)hotlist_iterate(&old_dump,dump_enter,dump_address,dump_leave);
+            /* NetSurf's own writer: its file must read back as the same tree */
+            snprintf(export_path,sizeof(export_path),"%s.export",path);
+            exported=hotlist_export(export_path,NULL)==NSERROR_OK;
+        }
+        if(ok)hotlist_fini();
+        /* round 5: read and parse (the check's thread), then the tree */
+        t0=probe_now();
+        struct ciuki_bookmark_list list={0};
+        FILE *in=fopen(path,"rb");
+        char *data=NULL;size_t size=0;
+        if(in) {
+            if(!fseek(in,0,SEEK_END) && (size=(size_t)ftell(in))>0 && !fseek(in,0,SEEK_SET) && (data=malloc(size)) &&
+               fread(data,1,size,in)==size)parsed=ciuki_bookmarks_parse(data,size,&list);
+            fclose(in);
+        }
+        free(data);
+        t1=probe_now();
+        read_us[run]=probe_us(t0,t1);
+        records=list.count;
+        t0=probe_now();
+        ok=!parsed && ciuki_hotlist_init_records(list.records,list.count,NULL)==NSERROR_OK;
+        t1=probe_now();
+        records_us[run]=probe_us(t0,t1);
+        ciuki_bookmarks_free(&list);
+        if(run==0 && ok)(void)hotlist_iterate(&new_dump,dump_enter,dump_address,dump_leave);
+        if(ok)hotlist_fini();
+    }
+    /* the middle of three runs */
+    for(unsigned i=0;i<3;i++)for(unsigned j=i+1;j<3;j++) {
+        uint64_t *v[3]={old_us,read_us,records_us};
+        for(unsigned k=0;k<3;k++)if(v[k][j]<v[k][i]) { uint64_t t=v[k][i];v[k][i]=v[k][j];v[k][j]=t; }
+    }
+    bool same=old_dump.used==new_dump.used && old_dump.used && !memcmp(old_dump.text,new_dump.text,old_dump.used);
+    /* the export read back by the round 5 path */
+    int export_same=-1;
+    if(exported) {
+        struct ciuki_bookmark_list list={0};
+        struct bookmarks_dump dump={0};
+        FILE *in=fopen(export_path,"rb");
+        char *data=NULL;size_t size=0;
+        int r=-2;
+        if(in) {
+            if(!fseek(in,0,SEEK_END) && (size=(size_t)ftell(in))>0 && !fseek(in,0,SEEK_SET) && (data=malloc(size)) &&
+               fread(data,1,size,in)==size)r=ciuki_bookmarks_parse(data,size,&list);
+            fclose(in);
+        }
+        free(data);
+        if(!r && ciuki_hotlist_init_records(list.records,list.count,NULL)==NSERROR_OK) {
+            (void)hotlist_iterate(&dump,dump_enter,dump_address,dump_leave);
+            hotlist_fini();
+        }
+        ciuki_bookmarks_free(&list);
+        export_same=dump.used==old_dump.used && dump.used && !memcmp(dump.text,old_dump.text,dump.used);
+        free(dump.text);
+        unlink(export_path);
+    }
+    fprintf(stderr,"[netsurf] bookmarks probe parsed=%d records=%zu entries=%u folders=%u same=%d export_same=%d old_ui_us=%llu thread_read_parse_us=%llu records_ui_us=%llu\n",
+        parsed,records,old_dump.entries,old_dump.folders,same,export_same,(unsigned long long)old_us[1],(unsigned long long)read_us[1],
+        (unsigned long long)records_us[1]);
+    if(!same && getenv("CIUKI_NETSURF_BOOKMARKS_DUMP")) {
+        FILE *o=fopen(getenv("CIUKI_NETSURF_BOOKMARKS_DUMP"),"w");
+        if(o) { fwrite(old_dump.text,1,old_dump.used,o);fputs("=====\n",o);if(new_dump.text)fwrite(new_dump.text,1,new_dump.used,o);fclose(o); }
+    }
+    free(old_dump.text);free(new_dump.text);
+    if(had)hotlist_ready=hotlist_init(ciuki_profile_path("Bookmarks.html"),NULL)==NSERROR_OK;
+}
+#endif

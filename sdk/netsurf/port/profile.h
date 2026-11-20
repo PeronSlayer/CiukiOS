@@ -57,7 +57,21 @@ struct ciuki_profile_refresh_stats {
     uint64_t started, unchanged, adopted, bookmarks, failed, own_tokens;
     uint64_t max_us;      /* the longest check, start to adoption (monotonic) */
     uint64_t ui_max_us;   /* the longest UI-thread adoption, bookmarks re-read included (chrome.c) */
+    /* Browser area round 5: replaced Bookmarks.html files parsed on the
+     * check's thread, those left to the UI thread's reader (unparsed: not
+     * NetSurf's own format; fallbacks: read on the UI thread), and the
+     * longest read and parse on the thread. */
+    uint64_t bookmarks_parsed, bookmarks_unparsed, bookmarks_fallbacks, bookmarks_read_max_us;
 };
 void ciuki_profile_refresh_stats_get(struct ciuki_profile_refresh_stats *);
 void ciuki_profile_refresh_ui_time(uint64_t us);
+/* Browser area round 5 (lead decision 2026-11-20): when a check reported
+ * CIUKI_PROFILE_BOOKMARKS_CHANGED, the replaced Bookmarks.html was read and
+ * parsed on its thread (bookmark_records.h). take: 1 with the records
+ * (the caller frees them with ciuki_bookmarks_free), 0 when the UI thread
+ * must read the file itself (not NetSurf's format, unreadable); fallback
+ * counts that read. */
+struct ciuki_bookmark_list;
+int ciuki_profile_bookmarks_take(struct ciuki_bookmark_list *out);
+void ciuki_profile_bookmarks_fallback(void);
 #endif

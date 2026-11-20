@@ -867,3 +867,213 @@ turn plus the action's own work.
   - `ui_max_us` is the UI thread's share: a bookmarks re-read only when another window
     replaced them.
 - `[netsurf] layout slow ... cancelled=1` for a pass a command cut.
+
+## 11. Browser area round 5: canvas-coloured strips, every command cancels, cut passes leave no state, bookmarks off the UI thread (host record 2026-11-20)
+
+Lead decisions of 2026-11-20 on round 4:
+
+1. During an operation the wheel scrolls the whole window and page wheel listeners cannot
+   block it: accepted (Internet Explorer on Windows 98 behaves alike).
+2. Cache the page's background colour at the last paint and fill the uncovered strips with it,
+   never white.
+3. Extend cancelling to every command: the right-click menu's commands, address suggestions,
+   closing a tab, a middle click.
+4. Interrupting every page script while a command waits: accepted.
+5. The window's own bookmark saves no longer reload: confirmed.
+
+The round also closes these round-4 remaining items:
+- Stop and Back cut plain-text passes too.
+- After a cut followed by a failed navigation, the old page repaints at once.
+- Re-reading the bookmarks that another window replaced runs off the UI thread.
+- The horizontal wheel scrolls the last frame too.
+
+Nothing is committed, and nothing in this round ran on QEMU or the hardware.
+
+### 11.1 Sources
+
+- **CSS 2.1 §14.2, The background**, https://www.w3.org/TR/CSS21/colors.html#background.
+  - "The background of the root element becomes the background of the canvas and covers the
+    entire canvas".
+  - For an HTML root element whose background is transparent with no image, "user agents must
+    instead use the computed value of the background properties from that element's first HTML
+    "BODY" element".
+  - NetSurf applies this rule in `content/handlers/html/redraw.c html_redraw_find_bg_box`. The
+    cached colour follows the same rule.
+- **Firefox Async Pan/Zoom**, https://firefox-source-docs.mozilla.org/gfx/AsyncPanZoom.html#checkerboarding:
+  when a scroll reaches an area not yet painted, users "see unpainted content; this is referred
+  to as "checkerboarding"". Round 4 filled that area with white. Round 5 fills it with the
+  page's canvas colour.
+- **WM_MOUSEHWHEEL**, https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-mousehwheel:
+  "A positive value indicates that the wheel was rotated to the right". CiukiOS's
+  `CIUKI_INPUT_HWHEEL` uses the same sign (fx-usbhid, patch 0034: buttons 6 and 7, 100 px a
+  step).
+- **WHATWG Encoding Standard, Names and labels**, https://encoding.spec.whatwg.org/#names-and-labels.
+  The label "iso-8859-1" names windows-1252. NetSurf writes Bookmarks.html with that label
+  (`desktop/hotlist.c hotlist_export`, with `utf8.inc utf8_to_html`), and hubbub reads it as
+  windows-1252.
+- **HTML Standard, numeric character reference end state**,
+  https://html.spec.whatwg.org/multipage/parsing.html#numeric-character-reference-end-state.
+  - References 0x80-0x9F are replaced through the windows-1252 table (0x80 → U+20AC).
+  - 0x00, values above 0x10FFFF and surrogates become U+FFFD.
+  - The off-thread parser hands every such case back to the UI thread's reader (below).
+- **NetSurf 3.11 (this tree).**
+  - `desktop/hotlist.c hotlist_load` / `hotlist_load_directory_cb`: the first `<ul>` of the
+    body; `<li>` → `<a>` text and `href`; `<h4>` followed by `<ul>` is a folder (a `<ul>`
+    without its `<h4>` is skipped); `id="default"`. libdom and libwapcaplet strings belong to
+    the UI thread.
+  - `desktop/browser_window.c`: the points where `loading_content` is dropped without replacing
+    the current content (Stop, a download, an error that opens a question).
+  - `content/handlers/text/textplain.c`: the plain-text pass and its memory admission scan.
+  - `content/handlers/html/layout.c`: `layout_forget_measures` resets only non-zero space widths
+    (0 means "no space follows"), and `layout_minmax_*` keep `max_width` between passes.
+- **Windows 98 Resource Kit** (`build/rskt`, ch. 25): posted messages and the hung-application
+  probe give no priority boost. Decisions 1 and 4 keep that model.
+
+### 11.2 Changes
+
+The NetSurf changes are in patch **0068** (`0068-fx-nsresponsive-round5.patch`; 0067 was the
+highest on every branch and worktree).
+
+**Canvas colour (decision 2).**
+- `redraw_fx.c html_fx_canvas_colour` returns the root's background colour, else the body's,
+  else white. Non-HTML contents return white, which is what they paint on.
+- `gui.c fb_redraw` caches the colour after every complete paint (not after a cut one). While a
+  pass runs or is cut, the content is unreadable and the cache keeps its colour.
+- `ciuki_async_fill` fills the uncovered strips with the cached colour.
+- `CIUKI_NETSURF_ASYNC_BG=0` restores round 4's white (the host negative control).
+
+**Horizontal wheel.** `gui.c ciuki_frontend_yield_hwheel` takes the window's step (100 px, as
+buttons 6 and 7) and moves the last frame like the vertical wheel. `nsfb_surface.c async_take`
+gives it `CIUKI_INPUT_HWHEEL` in yield turns.
+
+**Every command cancels (decision 3).** `chrome.c ciuki_chrome_yield_cancels` now returns one of
+three answers.
+
+| Answer | Commands |
+| --- | --- |
+| `CIUKI_CHROME_CANCEL_ALL` (the pass may be cut) | Esc; Alt+Left/Right; every toolbar button released over itself (Back, Forward, Reload, Stop, Home, Bookmark, New tab, New window, Library, Wallpaper, Allow pop-up); Enter in the address box; a release on an address suggestion (`du_combo_item_at`, new in libdeskui); a press on another tab or on a tab's close box; a middle press on a tab; the browser's Ctrl shortcuts (R, W, T, Tab, L, N, O, B, H, J); the right-click menu's items except those below |
+| `CIUKI_CHROME_CANCEL_KEEP_LAYOUT` (scripts and paints end, the pass finishes, then the command runs) | Commands that read the layout: the menu's Copy, Select All, Print and its text-field items; Ctrl+P; every other Ctrl or Alt chord (the page's, or editing in the address box); the context-menu key (it hit-tests the page); an access key in an open menu |
+| `CIUKI_CHROME_CANCEL_NONE` | Hover, a press that only arms a button, a release away from its button, a disabled item, a separator, keys that move a menu's highlight |
+
+How the surface uses the answers (`nsfb_surface.c cancel_scan`):
+- It classifies every held packet in order.
+- A scan state carries the pointer, the modifiers and a held left press of the packets before.
+  The packets held while a menu is open never reached the chrome.
+- The pass is cut only when no command in the sequence reads the layout and no page click waits
+  before them (round 4's rule).
+
+Dialogs still run their own commands without cancelling (§11.4).
+
+**Plain-text passes are cut** (`textplain.c`).
+- The pass is cancellable. A cut is not an error: the content keeps its last extents, is neither
+  painted nor hit tested, and its next redraw asks for a new pass. This mirrors patch 0067's HTML
+  path.
+- The memory admission scan over the whole text is now a yield point every 16 KiB. Before, it
+  held the T23 model for 40 ms on a 4.6 MB file.
+
+**The old page repaints after a failed navigation.**
+- A content whose pass was cut sets `content->ciuki_layout_resume`.
+- `browser_window.c ciuki_bw_resume_cut` calls it when the navigation that left the content in
+  place ends without replacing it: Stop, a download, or an error whose handler opens no new page.
+- The new pass is scheduled at once. It still waits while another page is loading.
+- `CIUKI_NETSURF_CUT_RESUME=0` is the negative control.
+
+**Defect of round 4 found and fixed: a cut pass left state behind.**
+- What went wrong:
+  - When a cut interrupted a measurement, `font.c font_width_plain` stored width 0 and returned
+    an error.
+  - Several layout sites ignore that error and store the width.
+  - A box's space width of 0 means "no space follows", and `layout_forget_measures` never resets
+    0, so the space was lost for good.
+  - The Wikipedia-shaped page then painted "governmentisland" after a Stop at yield 3, in 5 of 6
+    runs once the page had settled. Round 4's tests captured before the page settled, so they
+    missed it.
+- Intrinsic widths that a cut pass computed from interrupted measurements also stayed cached.
+- The fix:
+  - An interrupted measurement now reports 1 layout unit, which the next pass resets and
+    measures again.
+  - The first pass after a cut forgets every box's `min_width`/`max_width`
+    (`layout.c ciuki_layout_forget_minmax`, called from `html.c`).
+- `CIUKI_NETSURF_CUT_RESET=0` is the negative control.
+
+**Bookmarks off the UI thread** (`bookmark_records.h`, `profile.c`, `chrome.c`, `hotlist.c`).
+- When the refresh check finds Bookmarks.html replaced, its thread reads the file from one open
+  descriptor (the identity comes from `fstat` on that descriptor) and parses it into records:
+  `ciuki_bookmarks_parse`.
+- The parser accepts exactly NetSurf's own format and yields the tree `hotlist_load` builds.
+  Anything else (other elements, references it never writes, bytes 0x80-0x9F, CR, NUL, an empty
+  title, a `<ul>` without its `<h4>`, more than 32 levels) is "not handled".
+- The UI thread builds the hotlist from the records (`ciuki_hotlist_init_records`). If the file
+  was not handled, or the records fail, it reads the file as before (`fallbacks`).
+- `CIUKI_NETSURF_BOOKMARKS_THREAD=0` (host only) is the negative control.
+
+### 11.3 Host figures
+
+All figures use the T23 model (UI-thread CPU ×32), 1018×685. Logs:
+`build/codex/areabrowser5-resp-Round5Tests.log` and `areabrowser5-resp-AsyncTests.log`.
+
+| Case | Round 5 | Negative control (same binary) |
+| --- | --- | --- |
+| Wheel, then horizontal wheel, during a pass; dark wide page (canvas `#1b2230`) | wheel lag 7.9 ms, horizontal wheel lag 7.7-7.9 ms (apply 1.7 ms); strips `#1b2230` (`fill=1b2230`); final frame identical to the same two steps taken before the pass | `ASYNC_BG=0`: strips white; `TURN_ASYNC=0`: both steps queued, frame unchanged during the pass |
+| Saved Wikipedia main page, 3 wheel steps | strips `#f8f9fa` (its canvas), frames moved by exactly 100/200/300 px | - |
+| Stop during a plain-text pass (4.6 MB) | Stop ran 0.27-0.33 ms after the request (cut 0.14 ms); final frame identical to the uncut page | `TURN_CANCEL=0`: Stop ran 428-433 ms later |
+| Plain-text pass, longest layout work without input | 7.9-13.2 ms | 39.6 ms before the scan was sliced |
+| Back cuts the pass, the navigation (to a server that never answers) is stopped 8 main-loop turns later | new pass 0.12 ms after the Stop; final frame identical to the uncut page | `CUT_RESUME=0`: the stale frame stays (magenta marker in the final capture) |
+| Stop at yield 3, frame after 1.5 s (six runs) | 6/6 identical to the uncut page | `CUT_RESET=0`: 0/6 and 2/6 identical in two runs (5 of 6 differed in the sweep) |
+| Bookmarks.html, 1,000 entries, 34 folders (NetSurf's format, Latin-1, references) | UI thread 34 ms (tree only); read and parse on the check's thread 6.3-7.1 ms; tree identical to `hotlist_init`'s; NetSurf's own export of it reads back identically | UI thread, rounds 1-4 (`hotlist_init`): 169-173 ms |
+| Another window replaces Bookmarks.html (500 entries) while the real front end runs | `parsed=1 fallbacks=0`; UI share 1.05 ms of host wall time | `BOOKMARKS_THREAD=0`: `fallbacks=1`, UI share 2.9-3.2 ms of host wall time |
+
+The 500-entry figures are wall time on the workstation, not the T23 model.
+
+**Frames viewed** (PNG copies in `build/codex/areabrowser5-frames/`):
+- `dark-probe-1`, `dark-probe-2`: the dark page moved up, then left, with dark strips.
+- `dark-white-probe-1`: round 4's white strip on the dark page.
+- `dark-final`: the page after catch-up, scrolled right; NetSurf paints white beyond the root
+  box, as in the pre-scrolled reference.
+- `wheel-capture-probe-3`: the Wikipedia strips in `#f8f9fa`.
+- `resume-final` and `resume-off-final`: the page repainted, and the stale frame.
+- `cut-lost-spaces-round4`: round 4's defect, "governmentisland".
+
+**Unit tests.**
+- `chrome_cursor_test.c`: every classifier branch, with the real `menu.c` and `controls.c` hit
+  tests.
+- `nsfb_test.c`: the horizontal wheel is taken; the scan keeps the pass when one command reads
+  the layout, and makes no request without a command.
+- `profile_test.c`, under ASan/UBSan and ThreadSanitizer:
+  - parser cases (format, Latin-1, references, 16 refused shapes, depth);
+  - the thread's parse of another window's file;
+  - a file not in NetSurf's format left to the UI thread.
+
+### 11.4 Remaining
+
+- **Dialogs** (the Library's Open, the file dialogs) run their commands after the operation; they
+  do not cancel.
+- **Commands that neither leave nor read the page** (Bookmark, Library, Ctrl+L, New window, link
+  and image copy/save) cut the pass. The page keeps its last frame until a new pass completes:
+  one more pass of CPU (decision for the lead).
+- **Building the hotlist** from the records is still one UI-thread step: 34 ms of the T23 model
+  for 1,000 bookmarks, about 17 ms at the window's 500-bookmark cap. Building it in slices would
+  need the hotlist hidden (`hotlist_ready` false) while it is built.
+- **The horizontal wheel** scrolls the window, not an inner scrolling box, as the vertical wheel
+  does.
+- **The host twin has no desktop channel:** the yield turn's real chrome repaint, present and
+  `DESK_SCROLL` cost are measurable only on CiukiOS.
+- **Native layout inventory:** this round adds 50 lexical hits to classify, and 4 classified
+  `chrome.c` lines changed (stale). The list is in `build/codex/areabrowser5-nlclass-hits.txt`;
+  the other 42 unclassified hits predate this round.
+
+### 11.5 T23 records to read (serial console, at browser exit)
+
+- `[netsurf] async scrolls= px= wheels= hwheels= bar_events= markers= cut_paints= catch_ups= fills= fill= max_us=`
+  - `fill` is the colour (RRGGBB) of the last uncovered strip: the page's canvas, not `ffffff`
+    on a dark page.
+  - `hwheels>0` after tilting a USB mouse wheel during a load.
+- `[netsurf] cancels requests= layouts= scripts= paints= pumps= kept_layouts= cut_max_us= max_us= resumes= resume_max_us=`
+  - `requests` now also counts right-click menu commands, suggestions, tab closes and shortcuts.
+  - `kept_layouts` counts commands that read the layout.
+  - `resumes>0` after Back or Enter during a load followed by Stop; `resume_max_us` under one
+    frame.
+- `[netsurf] profile refreshes= unchanged= adopted= bookmarks= parsed= unparsed= fallbacks= read_max_us= failed= ui_max_us= max_us=`
+  - After another window saved a bookmark: `parsed=1 fallbacks=0`.
+  - `read_max_us` is the thread's read and parse; `ui_max_us` is the UI thread's tree build.
+- `[netsurf] layout slow ... cancelled=1` for a plain-text pass a command cut.
