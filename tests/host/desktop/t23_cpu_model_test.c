@@ -458,7 +458,7 @@ static struct op_result timed_ops(unsigned lateness_ms)
                 continue;
             }
             uint64_t wait=wait_ns(next_dos<at && !done ? next_dos : (done ? next_dos : at));
-            uint64_t anim=d.animation.active ? d.animation.started+(d.animation.step+1)*25000000ull : UINT64_MAX;
+            uint64_t anim=d.animation.active ? d.animation.started+((vnow-d.animation.started)/DESK_FRAME_NS+1)*DESK_FRAME_NS : UINT64_MAX;   /* fx-deskmotion: per refresh */
             if (anim>vnow && anim-vnow<wait) wait=anim-vnow;
             rnd=rnd*1103515245u+12345u;
             vnow+=wait+(lateness_ms ? (uint64_t)((rnd>>16)%(lateness_ms*1000u))*1000ull : 0);

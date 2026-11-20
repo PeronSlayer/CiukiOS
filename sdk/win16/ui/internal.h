@@ -144,6 +144,10 @@ struct w16ui_ops {
 #define W16UI_WAKE_PARAM 0x57313601u
 struct w16ui {
     struct {char name[256],menu[256];uint16_t atom,instance,menu_id;} class_menus[64];
+    /* fx-inst-win16 round 3: the string-named classes a guest module registered, to unregister a library's when it is
+     * freed (Windows frees a module's window classes with it; a native class of instance 0 would otherwise outlive the
+     * library and make the next load of the same DLL fail RegisterClass in its LibMain: OC25.DLL's AfxWnd). */
+    struct {char name[64];uint16_t instance;uintptr_t native;uint8_t used;} owned_classes[64];
     /* fx-bc-w16c round 4: DDE/drop block ledger (dde.c). */
     struct w16ui_transfer transfers[W16UI_TRANSFERS];
     int dde_fresh,dde_ack,dde_dispatch;
@@ -226,6 +230,7 @@ int w16ui_callback32(struct w16ui *, uint32_t, uint16_t, uintptr_t *);
 int w16ui_callback32_as(struct w16ui *,uint32_t,uint16_t,unsigned,uintptr_t *);
 int w16ui_callback16(struct w16ui *, uintptr_t, uint32_t *);
 void w16ui_shutdown(struct w16ui *);
+void w16ui_classes_release(struct w16ui *,uint16_t);
 unsigned w16ui_message_class(uint16_t);
 uint16_t w16ui_control32(const struct w16ui *, uintptr_t, uint16_t);
 uint16_t w16ui_control16(uint16_t);

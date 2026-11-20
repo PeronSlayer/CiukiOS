@@ -280,7 +280,7 @@ int main(int argc, char **argv)
         idle_turns(d, 16, &drag_idle);
     }
     button(d, 0); frame(d, &s);
-    char line[400];
+    char line[512];
     int n = desk_interaction_line(d, line, sizeof(line));
     if (n) printf("RECORD theme=%s %s", theme, line);
     if (check) assert(n && strstr(line, "interact kind=drag frames=4") && !desk_interaction_line(d, line, sizeof(line)));

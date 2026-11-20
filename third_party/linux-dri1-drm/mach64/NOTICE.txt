@@ -1,0 +1,31 @@
+drm.git mach64 DRI1 module (DRM module for the ATI Rage Pro), libdrm-2.4.14
+(commit ac71f0849928f4b2fbb69c01304ac6f9df8916a1), shared-core/mach64_dma.c,
+mach64_drm.h, mach64_drv.h, mach64_irq.c, mach64_state.c and
+linux-core/mach64_drv.c. Authors: Gareth Hughes, Frank C. Earl, Leif Delgass,
+Jose Fonseca, The Weather Channel, Inc. Each file keeps its original copyright
+and permission notice (the X11/MIT-style license reproduced below, from
+mach64_state.c). SHA256SUMS records the original bytes; the files are compiled
+unchanged. Source:
+https://gitlab.freedesktop.org/mesa/libdrm/-/tree/libdrm-2.4.14/shared-core
+
+Copyright 2000 Gareth Hughes
+Copyright 2002-2003 Leif Delgass
+All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE COPYRIGHT OWNER(S) BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

@@ -26,9 +26,11 @@ struct channel_queue { struct channel_message *head, *tail; unsigned count; };
 static struct channel *security_channels;
 static uint32_t endpoint_high_water, service_exchanges;
 struct npipe;
+struct mailslot;
 struct channel {
     uint8_t *pipe_buffer;
     struct npipe *npipe; /* fx-bc-ax8: a named pipe instance (channel_npipe.inc) */
+    struct mailslot *mailslot; /* fx-gap61 w32r3: a mailslot end (channel_mailslot.inc) */
     unsigned pipe_head,pipe_bytes;uint32_t pipe_page;
     struct channel_queue inbox[2];
     struct kwait changed[2];
@@ -187,6 +189,9 @@ static void channel_message_free(struct channel_message *m)
 void npipe_release(struct desktop_description *d);
 int npipe_rw(struct process *, struct desktop_description *, uint32_t, uint32_t, bool);
 int npipe_poll_events(struct desktop_description *d);
+void mailslot_release(struct desktop_description *d);
+int mailslot_rw(struct process *, struct desktop_description *, uint32_t, uint32_t, bool);
+int mailslot_poll_events(struct desktop_description *d);
 /* f7-14: both processes hold opposite open ends of one channel. The
  * desktop's native clients are exactly its channel peers; the present lease
  * admits them beside the Win32 service links. */
@@ -211,6 +216,7 @@ void channel_release(struct desktop_description *d)
     struct channel *c = d->u.endpoint.channel;
     if (!c) return;
     if (c->npipe) { npipe_release(d); return; }
+    if (c->mailslot) { mailslot_release(d); return; }
     unsigned side = d->u.endpoint.side;
     /* Keep this side open while reclaim releases the unaccepted peer: its
      * final release must not free the channel underneath this release. */
@@ -348,7 +354,7 @@ static bool channel_send_ready(void *arg)
  * protocol. Writes of at most 4096 bytes publish atomically; larger writes
  * may return a partial count. No pin/copy failure consumes buffered bytes. */
 bool channel_is_pipe(const struct desktop_description *d)
-{ return d&&d->kind==DESKTOP_CHANNEL&&d->u.endpoint.channel&&(d->u.endpoint.channel->pipe_buffer||d->u.endpoint.channel->npipe); }
+{ return d&&d->kind==DESKTOP_CHANNEL&&d->u.endpoint.channel&&(d->u.endpoint.channel->pipe_buffer||d->u.endpoint.channel->npipe||d->u.endpoint.channel->mailslot); }
 int channel_pipe_pair(struct process *p,int32_t fds[2])
 {
     uint32_t page=pmm_alloc();if(!page)return -ENOMEM;
@@ -370,6 +376,7 @@ static bool pipe_ready(void *ctx)
 int channel_pipe_rw(struct process *p,struct desktop_description *d,uint32_t address,uint32_t bytes,bool write)
 {
     if(channel_is_pipe(d)&&d->u.endpoint.channel->npipe)return npipe_rw(p,d,address,bytes,write);
+    if(channel_is_pipe(d)&&d->u.endpoint.channel->mailslot)return mailslot_rw(p,d,address,bytes,write);
     if(!channel_is_pipe(d)||d->u.endpoint.side!=(unsigned)write)return -EBADF;
     if(bytes>CIUKI_IO_MAX)return -EINVAL;
     struct channel *c=d->u.endpoint.channel;
@@ -420,7 +427,7 @@ int channel_pipe_rw(struct process *p,struct desktop_description *d,uint32_t add
  * pipe that p may use, the check channel_pipe_rw makes per transfer. */
 bool channel_pipe_end(const struct desktop_description *d,bool write,const struct process *p)
 {
-    if(!channel_is_pipe(d)||d->u.endpoint.channel->npipe||d->u.endpoint.side!=(unsigned)write)return false;
+    if(!channel_is_pipe(d)||d->u.endpoint.channel->npipe||d->u.endpoint.channel->mailslot||d->u.endpoint.side!=(unsigned)write)return false;
     const struct channel *c=d->u.endpoint.channel;
     return !c->revoked[d->u.endpoint.side]&&security_process_live(p)&&security_subject_matches(c->subjects[d->u.endpoint.side],p);
 }
@@ -433,7 +440,7 @@ static bool pipe_kernel_ready(void *ctx)
 }
 int channel_pipe_kernel_rw(struct desktop_description *d,void *buffer,uint32_t bytes,bool write,bool (*stop)(void *),void *arg)
 {
-    if(!channel_is_pipe(d)||d->u.endpoint.channel->npipe||d->u.endpoint.side!=(unsigned)write)return -EBADF;
+    if(!channel_is_pipe(d)||d->u.endpoint.channel->npipe||d->u.endpoint.channel->mailslot||d->u.endpoint.side!=(unsigned)write)return -EBADF;
     if(!bytes)return 0;
     struct channel *c=d->u.endpoint.channel;unsigned side=d->u.endpoint.side;
     struct pipe_kernel_wait wait={c,side,write,stop,arg};
@@ -880,6 +887,7 @@ int channel_poll_events(struct desktop_description *d)
 {
     struct channel *c = d->u.endpoint.channel; unsigned side = d->u.endpoint.side;
     if(c->npipe)return npipe_poll_events(d);
+    if(c->mailslot)return mailslot_poll_events(d);
     if(c->pipe_buffer) {
         bool revoked=c->revoked[0]||c->revoked[1];
         if(!side)return (c->pipe_bytes||!c->open[1]||revoked?POLLIN:0)|(!c->open[1]||revoked?POLLHUP:0);
@@ -1366,3 +1374,4 @@ void channel_owner_done(struct owner_exchange *exchange)
     security_subject_put(exchange->subject); channel_peer_put(&exchange->peer); memset(exchange,0,sizeof(*exchange));
 }
 #include "channel_npipe.inc"
+#include "channel_mailslot.inc"

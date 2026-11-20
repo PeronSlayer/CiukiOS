@@ -100,10 +100,21 @@ static int pending_path(const struct ns_session *s,const char *name,int target)
         if (slash==prefix) slash[1]=0;else *slash=0;target=1;
     }
 }
+/* fx-sessionr2 (fx-brightset follow-up): a close is not a durable commit.
+ * CiukiOS's fsync is a whole-volume barrier that freezes every writer's
+ * admission (fs/vfs.c FAT_TX_COMMIT), so each shared-file close made a
+ * barrier burst while a session started. Windows 98 serves shares through
+ * VCACHE's write-behind cache and lazy writer (Resource Kit ch. 10,
+ * wrkc10_9.htm, "Disable write-behind caching": off by default; ch. 26,
+ * wrkc26_4.htm, "the cache lazy writing"), and Samba's defaults are the
+ * same split (smb.conf: "sync always = no", every write is not followed by
+ * fsync(); "strict sync = yes", a client's explicit flush request is
+ * honoured). Closes, tree disconnects and connection teardown now leave the
+ * data to the storage writer; SMB_COM_FLUSH (cmd 5) still commits. */
 static int handle_close(struct ns_session *s,struct ns_handle *h)
 {
     if (!h->id) return 0;int error=0;
-    if (!h->directory && fsync(h->fd)) error=errno;if (close(h->fd) && !error) error=errno;
+    if (close(h->fd)) error=errno;
     ns_locks_close(s,h->id);
     if (h->delete_on_close) {
         int empty=1;
@@ -741,9 +752,9 @@ static uint32_t command(struct command *q,unsigned cmd,int *length)
         if (cmd==0xc1 && !h->print) return BADFID;
         if (cmd==4 || cmd==0xc2) {
             if (cmd==0xc2 && !h->print) return BADFID;
-            /* fsync before close makes the error observable. Submit only an
-             * explicitly closed print job; connection teardown cancels. */
-            if (!h->directory && fsync(h->fd)) return error_status();
+            /* Submit only an explicitly closed print job; connection
+             * teardown cancels. fx-sessionr2: no durable commit on close
+             * (handle_close); close()'s own error is still returned. */
             /* MS-CIFS 3.3.5.7: a read-only close still succeeds, but its
              * LastTimeModified cannot change file metadata. */
             if (!h->print && cmd==4 && q->tree->write && (data_write(h->access) || (h->access&4)) && r32(p+2) && r32(p+2)!=UINT32_MAX && !(h->suppress&NS_META_MODIFIED)) {

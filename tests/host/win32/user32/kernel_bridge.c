@@ -16,8 +16,11 @@ void klog(const char *fmt, ...) {
   if (on_klog) on_klog(fmt);
 }
 static struct process *ui_processes[2];
-static struct proc_thread *ui_threads[3];
-static uint32_t buffers[3];
+/* [0] and [1],[3],[4]: threads of the first process (the Win16 host's tasks: fx-inst-win16 runs up to four
+ * concurrent tasks); [2]: the second process. */
+#define UI_THREADS 5
+static struct proc_thread *ui_threads[UI_THREADS];
+static uint32_t buffers[UI_THREADS];
 static unsigned current_thread;
 static void (*dispatch)(void);
 static void interleave(void) {
@@ -34,7 +37,11 @@ void ui_kernel_init(void) {
   CHECK(!proc_thread_prepare(ui_processes[0], 0x401000, 0, 0, 0, 0, 0, true,
                              &ui_threads[1]));
   ui_threads[2] = object_process(proc_supervisor(), &ui_processes[1]);
-  for (unsigned i = 0; i < 3; i++) {
+  CHECK(!proc_thread_prepare(ui_processes[0], 0x401000, 0, 0, 0, 0, 0, true,
+                             &ui_threads[3]));
+  CHECK(!proc_thread_prepare(ui_processes[0], 0x401000, 0, 0, 0, 0, 0, true,
+                             &ui_threads[4]));
+  for (unsigned i = 0; i < UI_THREADS; i++) {
     struct ciuki_w32_vm a = {.bytes = 65536,
                              .flags = W32_MEM_RESERVE | W32_MEM_COMMIT,
                              .protect = W32_PAGE_READWRITE};
@@ -46,7 +53,7 @@ void ui_kernel_init(void) {
   g_current->state = T_RUNNING;
 }
 void ui_kernel_switch(unsigned i) {
-  CHECK(i < 3);
+  CHECK(i < UI_THREADS);
   current_thread = i;
   g_current = ui_threads[i]->task;
   g_current->state = T_RUNNING;
@@ -183,7 +190,7 @@ unsigned ui_kernel_idle_end(uint64_t *deadline) {
   on_kwait=0;*deadline=idle_first_deadline;return idle_wait_calls;
 }
 void ui_kernel_session_notify(uint32_t pid,uint32_t tid) {
-  for (unsigned i=0;i<3;i++)
+  for (unsigned i=0;i<UI_THREADS;i++)
     if (ui_threads[i]->tid==tid && ui_threads[i]->process->pid==pid) {
       ui_threads[i]->w32->session_pending=true;
       w32_changed_wake();

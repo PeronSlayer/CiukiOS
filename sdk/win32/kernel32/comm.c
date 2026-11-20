@@ -19,19 +19,26 @@ BOOL W32API GetCommState(HANDLE h,void *dcb) {
   w32_put32(p+8,1u | (l.parity ? 2u : 0) |
       ((outputs&CIUKI_COM_DTR) ? 0x10u : 0) | ((outputs&CIUKI_COM_RTS) ? 0x1000u : 0));
   p[18]=(uint8_t)l.data_bits;p[19]=(uint8_t)l.parity;p[20]=l.stop_bits==2 ? 2 : 0;
-  p[21]=17;p[22]=19;return 1;
+  /* XonChar, XoffChar and EvtChar are the driver's (COM_GET_CHARS); ErrorChar and EofChar are zero. */
+  struct ciuki_com_chars c={.version=CIUKI_COM_VERSION,.size=sizeof(c)};
+  if(!control(h,COM_GET_CHARS,&c,sizeof(c),0)) return 0;
+  p[21]=(uint8_t)c.xon_char;p[22]=(uint8_t)c.xoff_char;p[25]=(uint8_t)c.event_char;return 1;
 }
 BOOL W32API SetCommState(HANDLE h,const void *dcb) {
   if(!dcb) return parameter();
   const uint8_t *p=dcb;DWORD f=k32_u32(p+8);
   if(k32_u32(p)!=28 || p[18]<5 || p[18]>8 || p[19]>4 || p[20]>2 || p[21]==p[22] || !(f&1)) return parameter();
-  /* UART ABI v1 cannot express handshaking, 1.5 stop bits or XON/XOFF.
-   * Refuse these settings instead of silently claiming to have applied them. */
+  /* UART ABI v1 cannot express handshaking, 1.5 stop bits or XON/XOFF flow control
+   * (the XonChar/XoffChar/EvtChar values are stored by COM_SET_CHARS; only EvtChar acts,
+   * as EV_RXFLAG). Refuse these settings instead of silently claiming to have applied them. */
   if((f&~0x1013u) || ((f>>4)&3)>1 || ((f>>12)&3)>1 || p[20]==1) {SetLastError(50);return 0;}
   struct ciuki_com_line l={.version=1,.size=sizeof(l)};
   if(!control(h,COM_GET_LINE,&l,sizeof(l),0)) return 0;
   l.baud=k32_u32(p+4);l.data_bits=p[18];l.parity=(f&2) ? p[19] : 0;l.stop_bits=p[20]==2 ? 2 : 1;
   if(!control(h,COM_SET_LINE,&l,sizeof(l),0)) return 0;
+  struct ciuki_com_chars c={.version=CIUKI_COM_VERSION,.size=sizeof(c),
+      .event_char=p[25],.xon_char=p[21],.xoff_char=p[22]};
+  if(!control(h,COM_SET_CHARS,&c,sizeof(c),0)) return 0;
   struct ciuki_com_modem m={.version=1,.size=sizeof(m),
       .outputs=((f&0x10) ? CIUKI_COM_DTR : 0)|((f&0x1000) ? CIUKI_COM_RTS : 0)};
   return control(h,COM_SET_MODEM,&m,sizeof(m),0);
@@ -480,12 +487,61 @@ static DWORD W32API comm_wait_worker(void *p) {
   comm_complete(j.ov, ok, error);
   return 0;
 }
+/* fx-gap61 w32r3: only a handle opened with FILE_FLAG_OVERLAPPED runs
+ * WaitCommEvent asynchronously; on any other handle lpOverlapped is ignored
+ * and the call blocks until an event occurs (Microsoft Learn WaitCommEvent
+ * and "Synchronous and Asynchronous I/O"). CreateFile reports every
+ * overlapped open of a COM port here; CloseHandle forgets it. A duplicate
+ * made by DuplicateHandle or inherited by a child is not tracked and
+ * therefore waits synchronously. */
+#define K32_FILE_FLAG_OVERLAPPED 0x40000000u
+#define K32_COMM_OVL_MAX 64u
+static HANDLE comm_ovl[K32_COMM_OVL_MAX];
+static volatile uint32_t comm_ovl_busy;
+static void comm_ovl_lock(void) { while (__atomic_exchange_n(&comm_ovl_busy, 1, __ATOMIC_ACQUIRE)) {} }
+static void comm_ovl_unlock(void) { __atomic_store_n(&comm_ovl_busy, 0, __ATOMIC_RELEASE); }
+static int comm_device_name(const char *name) {
+  if (!name) return 0;
+  const char *leaf = name;
+  for (const char *p = name; *p; p++) if (*p == '\\' || *p == '/') leaf = p + 1;
+  if ((leaf[0] | 32) != 'c' || (leaf[1] | 32) != 'o' || (leaf[2] | 32) != 'm') return 0;
+  const char *d = leaf + 3;
+  if (*d < '0' || *d > '9') return 0;
+  while (*d >= '0' && *d <= '9') d++;
+  if (*d == ':') d++;
+  return !*d;
+}
+void k32_comm_opened(const char *name, HANDLE h, DWORD flags) {
+  if (!(flags & K32_FILE_FLAG_OVERLAPPED) || !comm_device_name(name)) return;
+  DWORD saved = GetLastError();
+  struct ciuki_com_status probe = {.version = CIUKI_COM_VERSION, .size = sizeof(probe)};
+  if (control(h, COM_GET_STATUS, &probe, sizeof(probe), 0)) {   /* the kernel says this is a COM port */
+    comm_ovl_lock();
+    for (unsigned i = 0; i < K32_COMM_OVL_MAX; i++)
+      if (comm_ovl[i] == h) break;
+      else if (!comm_ovl[i]) { comm_ovl[i] = h; break; }
+    comm_ovl_unlock();
+  }
+  SetLastError(saved);
+}
+void k32_comm_forget(HANDLE h) {
+  comm_ovl_lock();
+  for (unsigned i = 0; i < K32_COMM_OVL_MAX; i++) if (comm_ovl[i] == h) comm_ovl[i] = 0;
+  comm_ovl_unlock();
+}
+static int comm_overlapped(HANDLE h) {
+  int found = 0;
+  comm_ovl_lock();
+  for (unsigned i = 0; i < K32_COMM_OVL_MAX; i++) if (comm_ovl[i] == h) found = 1;
+  comm_ovl_unlock();
+  return found;
+}
 /* Without an OVERLAPPED the call returns when an event occurs. With one, a
  * recorded event completes it at once; otherwise a worker thread waits and
  * completes the OVERLAPPED (ERROR_IO_PENDING), as for overlapped pipe I/O. */
 BOOL W32API WaitCommEvent(HANDLE h, DWORD *events, OVERLAPPED *ov) {
   if (!events) return parameter();
-  if (!ov) return comm_wait(h, 1, events);
+  if (!ov || !comm_overlapped(h)) return comm_wait(h, 1, events);
   HANDLE event = (HANDLE)((uintptr_t)ov->event & ~(uintptr_t)1);
   DWORD got = 0;
   if (comm_wait(h, 0, &got)) {

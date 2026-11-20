@@ -279,9 +279,11 @@ void klog_periodic(const char *fmt, ...)
     CHECK(n > 0 && n < 256);
 }
 
+static unsigned boot_cancel_logs; /* fx-sessionr3 A: "[dosvm] boot cancelled" */
 void klog(const char *fmt, ...)
 {
     log_sequence++;
+    if (!strncmp(fmt, "[dosvm] boot cancelled", 22)) { boot_cancel_logs++; return; }
     CHECK(strncmp(fmt, "[dos-output]", 12)); /* never protected UART admission */
     if (strstr(fmt, "[dosvm] compat rte200 ")) {
         if (rte200_log_hook) rte200_log_hook();

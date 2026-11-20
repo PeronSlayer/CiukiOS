@@ -124,9 +124,8 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
             struct ciuki_w32_exception e; struct ciuki_w32_context c;
             err = copy_from_user(&e, a->exception, sizeof(e));
             if (!err) err = copy_from_user(&c, a->context, sizeof(c));
-            if (!err && (e.count > 15 || e.flags & ~1u || e.chain ||
-                !w32_context_validate(&c, u, g_cpu_fxsr, fpu_mxcsr_mask()))) status = W32_STATUS_INVALID_PARAMETER;
-            if (!err && !status) { w32_deliver(self, tf, &e, &c); replaced = true; }
+            if (!err && (e.count > 15 || e.flags & ~1u || e.chain)) status = W32_STATUS_INVALID_PARAMETER;
+            if (!err && !status) { w32_raise(self, tf, &e, &c); replaced = true; }
             break;
         }
         case W32_THREAD: status = create_thread(self, (void *)record); break;

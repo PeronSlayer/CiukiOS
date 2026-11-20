@@ -291,6 +291,11 @@ static void test_brightness(void)
     struct pp_backlight_state rs = {0};
     assert(pp_backlight_step(&rs, &c, &s, &ro, 1, &index) == 0);
     ro.changes = 5; ro.current = 6; assert(pp_backlight_step(&rs, &c, &s, &ro, 2, &index) == PP_BL_OSD && c.brightness[PP_BATTERY] == 86);
+    /* fx-brightset: the ThinkPad \CMOS proof adds CAN_SET after priming:
+     * the stored level of the current source is applied once. */
+    ro.flags |= CIUKI_BACKLIGHT_CAN_SET; index = 99;
+    assert(pp_backlight_step(&rs, &c, &s, &ro, 2, &index) == PP_BL_APPLY && index == 6);
+    assert(pp_backlight_step(&rs, &c, &s, &ro, 2, &index) == 0);
     /* No stored value: never applied; a vanished method re-primes. */
     struct pp_config fresh; pp_defaults(&fresh); struct pp_backlight_state fs = {0};
     assert(pp_backlight_step(&fs, &fresh, &s, &b, 1, &index) == 0 && fs.primed);

@@ -4,6 +4,11 @@ static uint32_t ec_native_pte(uint32_t);
 static void *ec_native_phys(uint32_t);
 static const void *ec_native_map_ro(uint32_t, uint32_t);
 static void ec_native_unmap(void *, uint32_t);
+/* fx-brightset: the driver's only direct port write is the \CMOS SMI
+ * trigger (OUT 0B2h); this harness never reaches it (no firmware ACPI
+ * ownership, no DSDT scan): recorded so a test could assert it. */
+static unsigned ec_native_port_writes;
+static void ec_native_write_port(uint16_t port, uint8_t value) { (void)port; (void)value; ec_native_port_writes++; }
 #undef P2V
 #define P2V(p) ec_native_phys(p)
 #define inb ec_native_read_port

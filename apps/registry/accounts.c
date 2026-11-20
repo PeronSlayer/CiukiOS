@@ -11,16 +11,61 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+/* fx-sessionr2 (fx-brightset follow-up): the installation identity is
+ * written once by the OWNER store's first boot (apps/accounts/firstboot.c)
+ * and never changes while this service runs. Every non-SYSTEM request used
+ * to open and verify /System/Security/machine.sid again; during a session
+ * start those reads queued behind the volume's commits (T23 boot-000030:
+ * registry slow-request op=16 up to 1955 ms). The first verified copy is
+ * kept for the life of the service, as Windows 98 keeps its loaded
+ * SYSTEM.DAT identity; a failed read is not kept and is retried. */
+static struct { int valid; uint32_t sid[3]; uint64_t volume; unsigned reads; } machine_cache;
 static int machine(struct rb_identity *out)
 {
+    if(machine_cache.valid){
+        for(unsigned i=0;i<3;i++)out->machine_sid[i]=machine_cache.sid[i];
+        out->volume=machine_cache.volume;return 0;
+    }
+    machine_cache.reads++;
     FILE *f=fopen("/System/Security/machine.sid","rb");if(!f)return -errno;
     uint8_t bytes[65],digest[32];size_t n=fread(bytes,1,sizeof(bytes),f);int e=ferror(f)?-EIO:0;
     if(fclose(f)&&!e)e=-EIO;if(e)return e;
     if(n!=64||memcmp(bytes,"CIUKISID",8)||rb_get32(bytes+20))return -EIO;
     sha256(bytes,32,digest);if(memcmp(digest,bytes+32,32))return -EIO;
     for(unsigned i=0;i<3;i++)out->machine_sid[i]=rb_get32(bytes+8+i*4);
-    out->volume=rb_get64(bytes+24);return out->volume?0:-EIO;
+    out->volume=rb_get64(bytes+24);if(!out->volume)return -EIO;
+    for(unsigned i=0;i<3;i++)machine_cache.sid[i]=out->machine_sid[i];
+    machine_cache.volume=out->volume;machine_cache.valid=1;return 0;
 }
+/* fx-sessionr2: the profile reply (op 8) is a function of the uid and the
+ * account generation (the request names the generation and the reply must
+ * echo it). It is kept per uid and asked again only when op 1 reports a new
+ * generation, so a request makes one ACCOUNTS round trip instead of two.
+ * The account itself (enabled, groups, generation: op 1) is still checked
+ * on every request, so disabling an account or changing its groups takes
+ * effect at the next registry call. */
+#define PROFILE_CACHE 8u
+static struct { uint32_t uid; uint64_t generation; char profile[64]; unsigned used; } profile_cache[PROFILE_CACHE];
+static unsigned profile_clock,profile_rpcs;
+static int profile_cached(uint32_t uid,uint64_t generation,char out[64])
+{
+    for(unsigned i=0;i<PROFILE_CACHE;i++)if(profile_cache[i].used&&profile_cache[i].uid==uid){
+        if(profile_cache[i].generation!=generation){profile_cache[i].used=0;return 0;}
+        memcpy(out,profile_cache[i].profile,64);profile_cache[i].used=++profile_clock;return 1;
+    }
+    return 0;
+}
+static void profile_keep(uint32_t uid,uint64_t generation,const char profile[64])
+{
+    unsigned slot=0;
+    for(unsigned i=0;i<PROFILE_CACHE;i++){
+        if(profile_cache[i].used&&profile_cache[i].uid==uid){slot=i;break;}
+        if(profile_cache[i].used<profile_cache[slot].used)slot=i;
+    }
+    profile_cache[slot].uid=uid;profile_cache[slot].generation=generation;
+    memcpy(profile_cache[slot].profile,profile,64);profile_cache[slot].used=++profile_clock;
+}
+static void profile_forget(void){memset(profile_cache,0,sizeof(profile_cache));}
 int rb_installation_identity(struct rb_identity *out){memset(out,0,sizeof(*out));return machine(out);}
 /* fx-q3ping: one ACCOUNTS link for the life of this service. Every registry
  * round trip of a non-SYSTEM caller re-reads the caller's account (inspect,
@@ -54,9 +99,12 @@ static int accounts_rpc(unsigned op,const uint8_t *request,size_t n,uint8_t *rep
     accounts_calls++;accounts_ms+=accounts_clock()-start;
     return e?-e:0;
 }
-void rb_account_close(void){reg_remote_close(&accounts_link);}
+void rb_account_close(void){reg_remote_close(&accounts_link);profile_forget();}
 void rb_account_stats(struct rb_account_stats *out)
-{if(out){out->connects=accounts_connects;out->calls=accounts_calls;out->ms=accounts_ms;}}
+{
+    if(out){out->connects=accounts_connects;out->calls=accounts_calls;out->ms=accounts_ms;
+        out->profile_calls=profile_rpcs;out->machine_reads=machine_cache.reads;}
+}
 int rb_account_current(void *unused,uint32_t uid,struct rb_identity *out,int *enabled)
 {
     (void)unused;if(!out||!enabled)return -EACCES;
@@ -74,12 +122,13 @@ int rb_account_current(void *unused,uint32_t uid,struct rb_identity *out,int *en
         if(groups&4u)out->groups[out->group_count++]=546;
         if(!groups||(groups&~7u))e=-EIO;else memcpy(out->name,reply+32,32);
     }
-    if(!e){
+    if(!e&&!profile_cached(uid,out->account_generation,out->profile)){
         rb_put64(request+40,out->account_generation);
+        profile_rpcs++;
         e=accounts_rpc(8,request,sizeof(request),reply,sizeof(reply),&n);
         if(!e&&(n!=272||rb_get32(reply)!=1||rb_get32(reply+4)!=272||rb_get32(reply+8)!=uid||
             rb_get32(reply+12)||rb_get64(reply+16)!=out->account_generation||!memchr(reply+32,0,64)))e=-EIO;
-        if(!e)memcpy(out->profile,reply+32,64);
+        if(!e){memcpy(out->profile,reply+32,64);profile_keep(uid,out->account_generation,out->profile);}
     }
     /* A reply that framed correctly but does not decode leaves the link in
      * an unknown state: start the next check on a new one. */

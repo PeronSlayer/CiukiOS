@@ -1773,6 +1773,18 @@ static void visible_start(struct desktop *d, int index, struct desk_box clip)
     (void)index;
     if (desk_shell_start) desk_shell_start(d,clip);
 }
+/* fx-deskmotion: element k of the window animation (client.c): the caption
+ * band, the dark fill with its last row light so it reads over light and
+ * dark pixels alike; the trailing band in the inactive caption colours. */
+int desk_animation_outline(const struct desktop *d, unsigned k, struct desk_box *out, uint32_t *dark, uint32_t *light)
+{
+    if (!d->animation.active || k>=d->animation.count) return 0;
+    if (d->animation.trail[k].w<=0 || d->animation.trail[k].h<=0) return 0;
+    *out=desk_animation_band(d->animation.trail[k]);
+    *dark=k ? desk_theme->title_inactive[0] : desk_theme->title[0];
+    *light=k ? desk_theme->title_inactive[1] : 0xffffffu;
+    return 1;
+}
 static void scene(struct desktop *d, struct desk_box clip)
 {
     if (d->saver_active) { saver_scene(d,clip); return; }
@@ -1807,14 +1819,13 @@ static void scene(struct desktop *d, struct desk_box clip)
     if (d->shell && !bar_painted) paint_bars(d,clip);
     if (d->shell && desk_shell_overlay) desk_shell_overlay(d,clip);
     if (d->animation.active) {
-        struct desk_box b=d->animation.box;
+        /* fx-deskmotion: caption bands, the trailing one first (client.c
+         * desk_animation_outline): one-colour rows, engine fills. */
         struct desk_paint p=paint_of(d,clip);
-        for (int k=0;k<3;k++) {
-            uint32_t ink=k==1 ? 0xffffffu : 0x101010u;
-            desk_paint_fill(&p,b.x+k,b.y+k,b.w-2*k,1,ink);
-            desk_paint_fill(&p,b.x+k,b.y+b.h-1-k,b.w-2*k,1,ink);
-            desk_paint_fill(&p,b.x+k,b.y+k,1,b.h-2*k,ink);
-            desk_paint_fill(&p,b.x+b.w-1-k,b.y+k,1,b.h-2*k,ink);
+        for (int k=DESK_ANIM_TRAIL-1;k>=0;k--) {
+            struct desk_box b; uint32_t dark, light;
+            if (!desk_animation_outline(d,(unsigned)k,&b,&dark,&light)) continue;
+            desk_paint_fill(&p,b.x,b.y,b.w,b.h-1,dark); desk_paint_fill(&p,b.x,b.y+b.h-1,b.w,1,light);
         }
     }
     if(d->shell && d->sh.cfg.mouse_trails>1 && !d->v3_cursor_id && !d->v3_cursor_hidden) {
@@ -2057,7 +2068,8 @@ void desk_render_release(struct desktop *d)
  * spaces a frame from the previous completed one). */
 int desk_small_damage(const struct desktop *d, uint64_t now)
 {
-    if (d->cursor_dirty || d->move_damage.count || d->present_damage.count || d->copy_pending ||
+    /* fx-deskmotion: an animation runs at the refresh rate, not at 30 fps. */
+    if (d->animation.active || d->cursor_dirty || d->move_damage.count || d->present_damage.count || d->copy_pending ||
         d->frame_input_ns || (d->last_input_ns && now-d->last_input_ns<DESK_INPUT_ACTIVE_NS) || !d->damage.count)
         return 0;
     uint64_t area=0;
@@ -2196,6 +2208,9 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
         memcpy(blob+h->targets_offset+32,&target,32);
     }
     if (bytes) memcpy(blob+prefix,payload,bytes);
+    for (unsigned i=0;i<count;i++)
+        if (records[i].opcode==CIUKI_CMD_WRITE && !(d->command_native&(1u<<CIUKI_CMD_WRITE)))
+            d->frame_stats.replay_bytes+=(uint64_t)records[i].dw*records[i].dh*4u;
     struct ciuki_batch_reply reply={0};
     int e=d->batch(d->display,blob,total,&reply);
     free(blob);
@@ -2527,10 +2542,9 @@ static int copy_occluders(struct desktop *d,int index,struct desk_box *out)
      * A copy may neither carry those pixels away nor cover them. */
     if(d->geometry_outline) out[n++]=d->geometry_preview;
     if(d->v3_outline_window) out[n++]=d->v3_outline;
-    if (d->animation.active) {
-        struct desk_box a=d->animation.box;
-        out[n++]=(struct desk_box){a.x,a.y,a.w,3}; out[n++]=(struct desk_box){a.x,a.y+a.h-3,a.w,3};
-        out[n++]=(struct desk_box){a.x,a.y,3,a.h}; out[n++]=(struct desk_box){a.x+a.w-3,a.y,3,a.h};
+    for (unsigned k=0;d->animation.active && k<DESK_ANIM_TRAIL;k++) {
+        struct desk_box a; uint32_t dark, light;
+        if (desk_animation_outline(d,k,&a,&dark,&light)) out[n++]=a;
     }
     if(d->shell) {
         struct desk_box boxes[SH_OVERLAYS];unsigned count=desk_shell_occluders ? desk_shell_occluders(d,boxes) : 0;
@@ -4006,7 +4020,36 @@ static void interaction_frame(struct desktop *d, uint64_t begin, uint64_t end)
     if (s->frame_ns>x->input_lag_max_ns) x->input_lag_max_ns=s->frame_ns;
     x->requests+=s->presents; x->engine_ops+=s->accel_fills+s->accel_copies;
     x->lfb_bytes+=s->lfb_bytes; x->scene_px+=s->scene_px;
+    x->move_ns+=s->move_ns; x->expose_ns+=s->expose_ns; x->damage_ns+=s->damage_ns; x->flush_ns+=s->flush_ns;
+    x->replay_bytes+=s->replay_bytes; x->lag_sum_ns+=s->frame_ns;
     x->last_end_ns=x->end_ns=end;
+}
+/* fx-deskmotion: an animation's frames (desk_animation_line). */
+static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
+{
+    __typeof__(d->animation.stats) *a=&d->animation.stats;
+    if (!a->kind || a->ready || (!d->animation.active && !a->closing)) return;
+    const struct desk_frame_stats *s=&d->frame_stats;
+    if (!a->frames) a->start_ns=begin;
+    a->frames++; a->end_ns=end; a->composite_ns+=s->composite_ns; a->present_ns+=s->present_ns;
+    if (end-begin>a->frame_max_ns) a->frame_max_ns=end-begin;
+    a->scene_px+=s->scene_px; a->engine_ops+=s->accel_fills+s->accel_copies; a->replay_bytes+=s->replay_bytes;
+    if (a->closing) a->ready=1;
+}
+int desk_animation_line(struct desktop *d, char *line, size_t size)
+{
+    __typeof__(d->animation.stats) *a=&d->animation.stats;
+    if (!a->ready) return 0;
+    static const char *const names[]={"zoom","zoom","open","close","sheet","minimise","restore","maximise"};
+    uint64_t ms=(a->end_ns-a->start_ns)/1000000ull;
+    int n=snprintf(line,size,"[desktop] animate kind=%s frames=%llu ms=%llu fps=%llu frame_max_us=%llu composite_us=%llu "
+        "present_us=%llu scene_px=%llu engine_ops=%llu replay_kib=%llu\n",
+        names[a->kind>=0 && a->kind<8 ? a->kind : 0],(unsigned long long)a->frames,(unsigned long long)ms,
+        (unsigned long long)(ms ? a->frames*1000ull/ms : a->frames),(unsigned long long)(a->frame_max_ns/1000),
+        (unsigned long long)(a->composite_ns/1000),(unsigned long long)(a->present_ns/1000),(unsigned long long)a->scene_px,
+        (unsigned long long)a->engine_ops,(unsigned long long)(a->replay_bytes/1024));
+    memset(a,0,sizeof(*a));
+    return n>0 && (size_t)n<size ? n : 0;
 }
 int desk_interaction_line(struct desktop *d, char *line, size_t size)
 {
@@ -4014,13 +4057,16 @@ int desk_interaction_line(struct desktop *d, char *line, size_t size)
     if (!x->kind || interaction_kind(d)==x->kind) return 0;
     uint64_t ms=(x->end_ns-x->start_ns)/1000000ull;
     int n=snprintf(line,size,"[desktop] interact kind=%s frames=%llu ms=%llu fps=%llu frame_max_us=%llu interval_max_us=%llu "
-        "input_lag_max_us=%llu composite_us=%llu present_us=%llu requests=%llu engine_ops=%llu lfb_bytes=%llu scene_px=%llu\n",
+        "input_lag_max_us=%llu composite_us=%llu present_us=%llu requests=%llu engine_ops=%llu lfb_bytes=%llu scene_px=%llu "
+        "move_us=%llu expose_us=%llu damage_us=%llu flush_us=%llu replay_kib=%llu input_lag_avg_us=%llu\n",
         x->kind==1 ? "drag" : "menu",(unsigned long long)x->frames,(unsigned long long)ms,
         (unsigned long long)(ms ? x->frames*1000ull/ms : x->frames),(unsigned long long)(x->frame_max_ns/1000),
         (unsigned long long)(x->interval_max_ns/1000),(unsigned long long)(x->input_lag_max_ns/1000),
         (unsigned long long)(x->composite_ns/1000),(unsigned long long)(x->present_ns/1000),
         (unsigned long long)x->requests,(unsigned long long)x->engine_ops,(unsigned long long)x->lfb_bytes,
-        (unsigned long long)x->scene_px);
+        (unsigned long long)x->scene_px,(unsigned long long)(x->move_ns/1000),(unsigned long long)(x->expose_ns/1000),
+        (unsigned long long)(x->damage_ns/1000),(unsigned long long)(x->flush_ns/1000),
+        (unsigned long long)(x->replay_bytes/1024),(unsigned long long)(x->frames ? x->lag_sum_ns/x->frames/1000 : 0));
     memset(x,0,sizeof(*x));
     return n>0 && (size_t)n<size ? n : 0;
 }
@@ -4248,11 +4294,14 @@ static int redraw_frame(struct desktop *d)
         }
     }
     if (!flip && !d->flip_front && d->flip_page) flip_behind_all(d);   /* this frame writes page 0 */
+    uint64_t stage=time_now(d);   /* fx-deskmotion: the present stage split */
     if (engine_copy && complete && (!flip || !moving) &&
         (moving ? move_copy(d,&copied,&copy) : copy_each(d,&copied,&copy,1))) complete=0;   /* fx-deskaccel */
+    uint64_t lap=time_now(d); s->move_ns+=lap-stage; stage=lap;
     /* Move exposure excludes the exact scanout copy. General damage (new
      * client pixels, changed captions) must still overwrite that destination. */
     if (complete && moving && region_each(d,&move_region,engine_copy ? &copied : NULL,1)) complete=0;
+    lap=time_now(d); s->expose_ns+=lap-stage; stage=lap;
     if (complete && region_each(d,&damage_region,scrolling ? &copied : NULL,1)) complete=0;
     if (complete) for (unsigned i=0;i<d->present_damage.count;i++) {
         struct desk_box dirty=d->present_damage.boxes[i];
@@ -4260,11 +4309,14 @@ static int redraw_frame(struct desktop *d)
         s->damage_px+=(uint64_t)dirty.w*dirty.h;
         if (present_box(d,dirty)) { complete=0; break; }
     }
+    s->damage_ns+=time_now(d)-stage;
     pixman_region32_fini(&copied);pixman_region32_fini(&move_region); pixman_region32_fini(&damage_region);
     }
     d->direct_settling=0;
+    uint64_t flush_begin=time_now(d);
     if (complete) { if (frame_flush(d)) { engine_failed(d); complete=0; } }
     else d->frame_command_count=d->frame_command_samples=0;
+    s->flush_ns+=time_now(d)-flush_begin;
     if (d->flip_frame) {
         /* fx-deskaccel round 3: show the composed page at vertical blank. */
         if (complete && flip_show(d,time_now(d))) { engine_failed(d); complete=0; }
@@ -4334,6 +4386,7 @@ static int redraw_frame(struct desktop *d)
         d->damage.count=d->present_damage.count=0; d->scanout_valid=1; d->restore_cpu_frame=0;
         d->last_frame_ns=frame_begin;
         interaction_frame(d,frame_begin,end);
+        animation_frame(d,frame_begin,end);   /* fx-deskmotion */
     } else {
         d->scanout_valid=0;
         if (d->accel) d->cursor_dirty=1;

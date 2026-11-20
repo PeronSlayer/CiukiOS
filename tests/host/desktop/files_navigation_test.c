@@ -487,6 +487,82 @@ static void favorites_during_navigation_test(void)
     }
     puts("PASS Favorites during blocked navigation: Refresh/Add/Organize/Open Folder/Open, stable link identity, usable contents and Copy");
 }
+/* filesperf: a folder the window left is shown at once when it is visited again (no Loading state)
+ * while the worker re-reads it; changes merge by name, a selection made meanwhile stays, and a folder
+ * that vanished sends the window to its parent. */
+static void folder_cache_test(void)
+{
+    fake_image_tree(); fake_create("/Documents/Deep",FM_DIR);
+    fake_file("/Documents/Deep/a.txt",5,1); fake_file("/Documents/Deep/b.txt",6,2);
+    struct fm_vfs blocked=fake_vfs; blocked.list=blocking_list;
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520); app.shell_open=shell_open;
+    assert(!files_setup(&app,&ui,&blocked,"/Documents"));
+    assert(app.folder_cache_on);
+    assert(!files_navigate(&app,"/Documents/Deep")); assert(app.model.count==2 && !app.loading);
+    assert(!files_navigate(&app,"/Documents")); assert(!files_navigate(&app,"/system"));
+    /* Back to /Documents: from the cache, no Loading state, then merged. */
+    fake_file("/Documents/new-while-away.txt",9,3);
+    block_arm("/Documents");
+    struct du_event back={.type=DU_EV_ACTIVATE,.id=BACK};
+    raw_event(&ui,&back,&app); block_wait();
+    assert(!app.loading && app.reading && !strcmp(app.model.path,"/Documents"));
+    unsigned before=app.model.count; assert(before && widget(LIST)->count==before && !widget(LIST)->disabled);
+    assert(find("new-while-away.txt")<0);                       /* the kept (old) listing */
+    int at=find("one.txt"); if (at<0) at=0;
+    char chosen[FM_NAME]; snprintf(chosen,sizeof(chosen),"%s",app.model.entries[at].name);
+    fm_select(&app.model,(unsigned)at,0); files_update(&app);   /* the user clicks a row before the read ends */
+    unblock(); settle();
+    assert(!app.reading && app.model.count==before+1 && find("new-while-away.txt")>=0);
+    int still=find(chosen); assert(still>=0 && app.model.entries[still].selected);
+    assert(app.model.history_at+1<app.model.history_count);   /* Back kept Forward available */
+    /* A folder click into a kept folder: shown at once. */
+    block_arm("/Documents/Deep");
+    assert(!raw_navigate(&app,"/Documents/Deep")); block_wait();
+    assert(!app.loading && app.reading && !strcmp(app.model.path,"/Documents/Deep") && app.model.count==2);
+    unblock(); settle(); assert(app.model.count==2 && !app.reading);
+    /* The kept folder disappears while the window is elsewhere: the revalidation fails and the window goes up. */
+    assert(!files_navigate(&app,"/system"));
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Deep/a.txt")); assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Deep/b.txt"));
+    assert(!fake_vfs.rmdir(fake_vfs.ctx,"/Documents/Deep"));
+    assert(!raw_navigate(&app,"/Documents/Deep")); settle();
+    /* filesperf2: Windows 98's "Cannot find the file '...' (or one of its components)." */
+    assert(du_dialog_id(&ui) && !app.reading && !app.loading && strstr(ui.dialog.text,"Cannot find the file 'C:\\Documents\\Deep'"));
+    key(DU_KEY_ENTER); settle();
+    assert(strcmp(app.model.path,"/Documents/Deep") && !app.loading);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS folder cache: kept listing shown at once on Back and on a folder click, merged by name with the selection kept, vanished folder goes up");
+}
+/* filesperf2 (lead decision 3): an item of the listing on screen that another program removed. Opening
+ * it gives Windows 98's "Cannot find the file" message and reads the folder again; nothing is checked on
+ * the UI thread (the file through its launch's ENOENT, the folder through the worker's read). */
+static void open_item(unsigned index) { du_focus(&ui,LIST); fm_select(&app.model,index,0); app.model.active=index; files_update(&app); key(DU_KEY_ENTER); }
+static void missing_item_test(void)
+{
+    fake_image_tree(); fake_create("/Documents/Gone",FM_DIR); fake_file("/Documents/gone.txt",5,1);
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520); app.shell_open=shell_open;
+    assert(!files_setup(&app,&ui,&fake_vfs,"/Documents")); settle();
+    int file=find("gone.txt"); assert(file>=0 && find("Gone")>=0);
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/gone.txt"));
+    int before=opened; open_item((unsigned)file);
+    assert(opened==before+1 && !strcmp(opened_path,"/Documents/gone.txt") && !du_dialog_id(&ui));
+    files_launch_failed(&app,ENOENT);   /* the desktop's DESK_TASK_RESULT for the launch */
+    assert(du_dialog_id(&ui) && !strcmp(ui.dialog.title,"gone.txt") &&
+           strstr(ui.dialog.text,"Cannot find the file 'C:\\Documents\\gone.txt' (or one of its components).") && app.reading);
+    key(DU_KEY_ENTER); settle();
+    assert(!du_dialog_id(&ui) && !strcmp(app.model.path,"/Documents") && find("gone.txt")<0 && find("Gone")>=0);
+    /* Another program's failure after a folder change is not attributed to the item. */
+    assert(!files_navigate(&app,"/Documents")); settle(); files_launch_failed(&app,ENOENT);
+    assert(du_dialog_id(&ui) && !strstr(ui.dialog.text,"Cannot find")); key(DU_KEY_ENTER); settle();
+    /* A folder of the listing that is gone: the worker's read fails, the message names it, the listing is read again. */
+    int folder=find("Gone"); assert(folder>=0);
+    assert(!fake_vfs.rmdir(fake_vfs.ctx,"/Documents/Gone"));
+    open_item((unsigned)folder); settle();
+    assert(du_dialog_id(&ui) && !strcmp(ui.dialog.title,"Gone") && strstr(ui.dialog.text,"Cannot find the file 'C:\\Documents\\Gone'"));
+    key(DU_KEY_ENTER); settle();
+    assert(!du_dialog_id(&ui) && !strcmp(app.model.path,"/Documents") && find("Gone")<0 && !app.loading && !app.reading);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS missing item: a removed file (launch ENOENT) and a removed folder (worker read) give Windows 98's Cannot find message and read the folder again");
+}
 static void types_during_navigation_test(void)
 {
     for (int cancel=0;cancel<2;cancel++) {
@@ -693,5 +769,5 @@ int main(int argc,char **argv) {
     gaps_mouse();
     const char *regression=getenv("CIUKI_RFIX_CASE");
     if (regression && !strcmp(regression,"files-text")) return 0;
-    model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); types_during_navigation_test(); click_preference_tests(); return 0;
+    model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); types_during_navigation_test(); click_preference_tests(); folder_cache_test(); missing_item_test(); return 0;
 }

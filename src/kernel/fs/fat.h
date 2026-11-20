@@ -20,7 +20,10 @@ int fat_alias_basis(const uint16_t *,unsigned,uint8_t out[11]);
 int fat_alias_basis_oem(const uint16_t *,unsigned,uint8_t out[11],unsigned page);
 enum fat_publication_stage { FAT_P_DATA, FAT_P_CHAIN, FAT_P_LINK, FAT_P_DIRECTORY,
     FAT_P_FSINFO, FAT_P_DELETE, FAT_P_RENAME, FAT_P_RECLAIM, FAT_P_FLAGS, FAT_P_STAGES };
-enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_UNLINK, FAT_ID_REPAIR };
+/* FAT_ID_CREATE (fx-gap61 w32r3): a new entry, `before` the published entry.
+ * FAT_ID_ATTR: attributes or timestamps of an entry changed, before -> after. */
+enum fat_identity_change { FAT_ID_WRITE, FAT_ID_TRUNCATE, FAT_ID_RENAME, FAT_ID_UNLINK, FAT_ID_REPAIR,
+    FAT_ID_CREATE, FAT_ID_ATTR };
 /* f3-51c: an open file's last resolved (cluster index -> cluster) pair, the
  * model of MS-DOS's SFT sf_cluspos/sf_lstclus (FNDCLUS continues from it when
  * the target is at or after it, else from sf_firclus). It is a hint, valid

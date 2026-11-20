@@ -10,6 +10,7 @@
 #include <ciuki/signal.h>
 #include "fd_storage.h"
 #include <ciuki/supervisor.h>
+#pragma weak klog /* fx-shutdownfix supervisor records; host harnesses may link no log sink */
 
 extern void w32_process_cleanup(struct process *) __attribute__((weak));
 extern void w32_process_died(struct process *) __attribute__((weak));
@@ -343,6 +344,30 @@ void proc_interrupt(struct proc_thread *t)
     irq_restore(flags);
 }
 
+static unsigned stop_threads(struct process *p, int raw_code)
+{
+    unsigned in_call = 0;
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+        struct proc_thread *t = proc_thread_slot(i);
+        if (t && t->process == p && t->task && t->task != g_current) {
+            if (t->in_syscall && task_alive(t->task)) {
+                /* A sleeping kernel invocation may own a device request or
+                 * mutex. Let it unwind/drain; the trap boundary cannot return
+                 * it to user mode once STOPPING is set. Never destroy a held
+                 * kernel mutex by killing its owner's suspended C stack. */
+                in_call++;
+                ww_interrupt(&t->word_wait, -ECANCELED);
+                if (t->task->state == T_BLOCKED) {
+                    t->task->wake_tick = 0;
+                    task_start(t->task);
+                }
+            } else {
+                task_kill(t->task, raw_code);
+            }
+        }
+    }
+    return in_call;
+}
 void proc_stop(struct process *p, int raw_code, uint32_t signal)
 {
     if (p == &supervisor || p->state == PROC_STOPPING || p->state == PROC_ZOMBIE)
@@ -354,25 +379,20 @@ void proc_stop(struct process *p, int raw_code, uint32_t signal)
     security_process_stopping(p);
     if (net_fd_changed) net_fd_changed(0, 0);
     if (play_runtime_stopping) play_runtime_stopping(p);
-    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
-        struct proc_thread *t = proc_thread_slot(i);
-        if (t && t->process == p && t->task && t->task != g_current) {
-            if (t->in_syscall && task_alive(t->task)) {
-                /* A sleeping kernel invocation may own a device request or
-                 * mutex. Let it unwind/drain; the trap boundary cannot return
-                 * it to user mode once STOPPING is set. Never destroy a held
-                 * kernel mutex by killing its owner's suspended C stack. */
-                ww_interrupt(&t->word_wait, -ECANCELED);
-                if (t->task->state == T_BLOCKED) {
-                    t->task->wake_tick = 0;
-                    task_start(t->task);
-                }
-            } else {
-                task_kill(t->task, raw_code);
-            }
-        }
-    }
+    stop_threads(p, raw_code);
     proc_notify();
+}
+/* fx-sessionr3: a session end's kill step (security.c session_overdue)
+ * finds its members already STOPPING (END_BEGIN stopped them), where
+ * proc_stop returns at once. Repeat the interruption for the threads still
+ * inside a kernel call: a wake-up that arrived before the thread blocked
+ * again is otherwise lost for good. Returns the threads still in a call. */
+unsigned proc_stop_reinterrupt(struct process *p)
+{
+    if (!p || p == &supervisor || p->state != PROC_STOPPING) return 0;
+    unsigned in_call = stop_threads(p, p->raw_exit);
+    proc_notify();
+    return in_call;
 }
 
 bool proc_task_exiting(struct task *task, int code)
@@ -615,23 +635,70 @@ void proc_task_switch(struct task *next)
     if (arch_w32_fs_switch) arch_w32_fs_switch(t ? t->teb : 0);
 }
 
+/* fx-shutdownfix (T23 upd12f 9d1552db1, owner 2026-11-19 22:35: Shut Down
+ * froze on "Saving your settings"; blackbox, disk log and netlog stopped
+ * together, no 30 s/60 s periodic record for ~150 s). The kernel is not
+ * preemptible (arch/trap.c reschedules only on the way back to user mode),
+ * so PID 1 gives the CPU away only where it blocks. A pass that re-armed
+ * collect_pending used to start the next pass at once. While a closing
+ * session's console fence is pending (security_poll -> session_conceal ->
+ * grants_console_conceal), every pass answers EBUSY and calls proc_notify,
+ * and the fence waits for other tasks: a present in flight (grants.c
+ * `presenting`), the display worker, the exiting desktop's threads. None of
+ * them ran again, nor did LOGON, the log writers or the periodic records.
+ * Windows 98's Process Scheduler gives every runnable thread its time
+ * slice (Resource Kit ch. 28, "Virtual Machine Manager", wrkc28_4.htm:
+ * preemptive multitasking of Win32 threads); a kernel service loop that
+ * never blocks breaks that here, so PID 1 must block between passes.
+ * Every pass now ends at a scheduling point: a re-armed pass yields (an
+ * equal or higher priority task runs first), and SUPERVISOR_SPIN_PASSES
+ * re-armed passes in a row sleep one tick, so any ready task of any
+ * priority runs before PID 1 polls again. */
+#define SUPERVISOR_SPIN_PASSES 4u
+#define SUPERVISOR_SPIN_REPORT_MS 2000u
+static unsigned supervisor_spins;
+static uint64_t supervisor_spin_started, supervisor_spin_sleeps;
+static bool supervisor_spin_reported;
+void supervisor_step(void)
+{
+    supervisor_poll();
+    proc_collect();
+    uint32_t flags = irq_save();
+    bool rearmed = collect_pending;
+    collect_pending = false;
+    irq_restore(flags);
+    if (!rearmed) {
+        if (supervisor_spin_reported && klog)
+            klog("[supervisor] re-armed passes ended after %llu ms sleeps=%llu",
+                 (unsigned long long)(g_ticks - supervisor_spin_started), (unsigned long long)supervisor_spin_sleeps);
+        supervisor_spins = 0; supervisor_spin_sleeps = 0; supervisor_spin_reported = false;
+        supervisor_spin_started = 0;
+        /* Block only if nothing arrived meanwhile (proc_notify starts a
+         * BLOCKED supervisor; the check and the state change are atomic). */
+        flags = irq_save();
+        if (collect_pending) { irq_restore(flags); return; }
+        g_current->state = T_BLOCKED;
+        irq_restore(flags);
+        schedule();
+        return;
+    }
+    if (!supervisor_spin_started) supervisor_spin_started = g_ticks ? g_ticks : 1;
+    if (++supervisor_spins < SUPERVISOR_SPIN_PASSES) {
+        schedule();                 /* T_RUNNING: requeued behind its peers */
+        return;
+    }
+    supervisor_spins = 0; supervisor_spin_sleeps++;
+    if (!supervisor_spin_reported && g_ticks - supervisor_spin_started >= SUPERVISOR_SPIN_REPORT_MS && klog) {
+        supervisor_spin_reported = true;
+        klog("[supervisor] passes keep re-arming for %llu ms (a fence or drain waits on other tasks); PID 1 sleeps between passes",
+             (unsigned long long)(g_ticks - supervisor_spin_started));
+    }
+    task_sleep_ms(1);
+}
 static void supervisor_main(void *arg)
 {
     (void)arg;
-    for (;;) {
-        supervisor_poll();
-        proc_collect();
-        uint32_t flags = irq_save();
-        if (collect_pending) {
-            collect_pending = false;
-        } else {
-            g_current->state = T_BLOCKED;
-            irq_restore(flags);
-            schedule();
-            continue;
-        }
-        irq_restore(flags);
-    }
+    for (;;) supervisor_step();
 }
 
 void proc_init(void)

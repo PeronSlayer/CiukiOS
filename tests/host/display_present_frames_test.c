@@ -83,7 +83,9 @@ static void lease_mode(uint16_t mode, struct ciuki_present_surface s, unsigned s
     g_boot.display.mode_count=3;
     g_boot.display.modes[2]=(struct ciuki_boot_display_mode){0x112,640,480,32,2576,1,0};
     if (lease_extra) {
-        g_boot.display.modes[3]=(struct ciuki_boot_display_mode){lease_extra,640,480,16,1296,1,0};
+        /* fx-ddraw8: 0x105 is the fixture's 640x480x8 packed mode (pitch 640). */
+        g_boot.display.modes[3]=lease_extra==0x105 ? (struct ciuki_boot_display_mode){0x105,640,480,8,640,1,0} :
+            (struct ciuki_boot_display_mode){lease_extra,640,480,16,1296,1,0};
         g_boot.display.mode_count=4;
     }
     desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
@@ -859,6 +861,58 @@ static void costs(bool bench)
     }
     if (!bench) puts("PASS fx-swpresent per-frame bounds: <=64 user reads, presenter and lease holds per 640x480 frame");
 }
+/* fx-ddraw8: Worms Armageddon's 640x480x8 DirectDraw primary (T23 upd12f).
+ * On the 8-bpp mode the frame copies the program's indices unchanged and
+ * every PALETTE call loads those entries (gamma applied) into the DAC
+ * through the video BIOS; no RGB332 quantisation, and a palette change
+ * alone is no full repaint. */
+static unsigned dac_calls, dac_first, dac_count;
+static uint8_t dac_table[256*4];
+static int dac_error;
+int biosvm_video_palette(unsigned first, unsigned count, const uint8_t *bgr0)
+{
+    assert(first<256 && count && count<=256-first && bgr0);
+    dac_calls++; dac_first=first; dac_count=count;
+    memcpy(dac_table+first*4,bgr0,count*4);
+    return dac_error;
+}
+static void indexed_lease(void)
+{
+    lease_extra=0x105;
+    lease_mode(0x105,(struct ciuki_present_surface){640,480,640,640*480,CIUKI_PRESENT_INDEX8},1);
+    const struct fb_device *f=fbdev_get();
+    assert(f->bpp==8 && f->pitch==640 && held.scale==1);
+    uint32_t entries[256];
+    for (unsigned i=0;i<256;i++) { entries[i]=rnd()&0xffffff; memcpy(user+i*4,&entries[i],4); }
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=0,.first=0,.count=256};
+    w32_display_call(&game_thread,&q); assert(!q.error && dac_calls==1 && dac_first==0 && dac_count==256);
+    for (unsigned i=0;i<256;i++)
+        assert(dac_table[i*4]==(entries[i]&255) && dac_table[i*4+1]==((entries[i]>>8)&255) &&
+               dac_table[i*4+2]==((entries[i]>>16)&255) && !dac_table[i*4+3]);
+    fill_source();
+    assert(!present(0,0));
+    for (unsigned y=0;y<480;y++) assert(!memcmp(f->mapped+(size_t)y*f->pitch,user_frame+(size_t)y*640,640));
+    /* A fade step: two entries, one DAC load of those two, no repaint. */
+    entries[16]=0x102030; entries[17]=0x405060;
+    memcpy(user,&entries[16],8);
+    q=(struct ciuki_w32_display_args){.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=0,.first=16,.count=2};
+    w32_display_call(&game_thread,&q); assert(!q.error && dac_calls==2 && dac_first==16 && dac_count==2);
+    assert(dac_table[16*4]==0x30 && dac_table[16*4+2]==0x10 && dac_table[17*4+1]==0x50 && !whole_frame);
+    /* A refused DAC load does not fail SetEntries (the table is kept). */
+    dac_error=-EBUSY; memcpy(user,&entries[16],4);
+    q.first=16; q.count=1; w32_display_call(&game_thread,&q); assert(!q.error && dac_calls==3);
+    dac_error=0;
+    fill_source();
+    assert(!present(pack(10,20),pack(30,40)));
+    for (unsigned y=0;y<480;y++)
+        for (unsigned x=0;x<640;x++)
+            if (y>=10 && y<40 && x>=20 && x<60) assert(f->mapped[(size_t)y*640+x]==user_frame[(size_t)y*640+x]);
+    unlease(); lease_extra=0;
+    puts("PASS fx-ddraw8 640x480x8 INDEX8 lease on the 8-bpp mode: indices copied unchanged (full and damaged frames), "
+         "SetEntries -> one DAC load of the changed entries, no repaint for a palette change, refused load kept the table");
+}
 int main(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
@@ -870,6 +924,7 @@ int main(int argc, char **argv)
     return 0;
 #endif
     formats();
+    indexed_lease();
     direct_frames();
     native16();
     flip_frames();

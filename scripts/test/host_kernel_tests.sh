@@ -147,6 +147,8 @@ python3 "$root/tests/host/entropy/run.py" --kernel
 
 python3 "$root/tests/host/record_scope_test.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_hardware_check.py
+# fx-sessionr2: kernel-only worker loops keep their scheduling points.
+python3 -B -m unittest discover -s "$root/tests/host" -p test_worker_loops.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_boot_modes.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_splash_progress.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_loader_menu.py
@@ -217,6 +219,8 @@ python3 -B "$root/tests/host/test_mesa_r128.py"
 python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
 python3 -B "$root/tests/host/test_mesa_radeon.py"
 python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
+python3 -B "$root/tests/host/test_mesa_mach64.py"
+python3 -B "$root/tests/host/test_mesa_mach64_wgl.py"
 python3 -B "$root/tests/host/test_savage_qualification.py"
 python3 -B "$root/tests/host/test_i8103d.py"
 python3 -B "$root/tests/host/test_matrox3d.py"
@@ -484,6 +488,15 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/backlight_test.c" \
     "$root/src/kernel/core/backlight_model.c" -o "$out/backlight_test"
 "$out/backlight_test"
+# fx-brightset: ThinkPad \CMOS brightness (T23 DSDT AML signature, SMI mailbox, read-back proof, UCMS steps).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/thinkpad_cmos_test.c" \
+    "$root/src/kernel/drivers/thinkpad_cmos.c" -o "$out/thinkpad_cmos_test"
+"$out/thinkpad_cmos_test"
+# fx-sessionr2: scheduler stall watchdog (timer IRQ names the task that holds the CPU; PID 1 livelock schedule).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/sched_watchdog_test.c" -o "$out/sched_watchdog_test"
+"$out/sched_watchdog_test"
 # APM suspend-service owner: call-73 stop path as quiesce_dma, PIC/PIT/RTC resume.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_platform_test.c" \
@@ -575,6 +588,11 @@ python3 -B "$root/tests/host/test_savage_owner.py"
 # fx-deskaccel: desktop composited through the EXA hooks (engine model, banded
 # moves, scroll hints, cache slots, fallbacks); also alone with --deskaccel.
 nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+
+# fx-area-shell filesperf: Files folder-change/animation T23 twin (budgets and guards), and the equivalence
+# tests of its fast paths (ASCII text, extension lookup, folder-cache adoption).
+nice -n 19 python3 -B "$root/tests/host/desktop/test_files_perf.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_files_perf_units.py"
 
 # f2-125: per-game controller/COM/LPT panel, persistence and launch services.
 python3 -B "$root/tests/host/desktop/test_game_properties.py"

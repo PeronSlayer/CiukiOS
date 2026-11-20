@@ -250,6 +250,11 @@ def build(out=None):
     audit=shellaudit_fixture.build(fixture_source/'shellaudit')
     shutil.copyfile(audit,fixture_source/audit.name)
     hashes[audit.name]=hashlib.sha256((fixture_source/audit.name).read_bytes()).hexdigest()
+    # fx-gap61 G1: the Win32-core runtime check of the area self-test (check w32.core).
+    from scripts.win32 import w32core_fixture
+    w32core=w32core_fixture.build(ROOT/'build/host/win32/w32core')[0]
+    shutil.copyfile(w32core,fixture_source/w32core.name)
+    hashes[w32core.name]=hashlib.sha256((fixture_source/w32core.name).read_bytes()).hexdigest()
     # Same authored PE bytes under a separate, explicitly shimmed identity.
     shutil.copyfile(fixture_source/'console.exe',fixture_source/'shim-fixture.exe')
     hashes['shim-fixture.exe']=hashlib.sha256((fixture_source/'shim-fixture.exe').read_bytes()).hexdigest()

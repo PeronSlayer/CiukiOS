@@ -17,7 +17,7 @@ def production_binary():
     global _BINARY
     if _BINARY:return _BINARY
     sources=[ROOT/'tests/host/win16/app16_host_test.c',ROOT/'tests/host/win16/x86run.c',ROOT/'tests/host/dosvm_guest_cpu.c',
-        ROOT/'tests/host/win16/app16_lz_test.c',ROOT/'tests/host/win16/app16_files.c',ROOT/'tests/host/win16/app16_fold.c',ROOT/'tests/host/win16/app16_gdi.c',ROOT/'tests/host/win16/app16_registry.c',
+        ROOT/'tests/host/win16/app16_lz_test.c',ROOT/'tests/host/win16/app16_files.c',ROOT/'tests/host/win16/app16_fold.c',ROOT/'tests/host/win16/app16_gdi.c',ROOT/'tests/host/win16/app16_registry.c',ROOT/'tests/host/win16/app16_fiber.c',ROOT/'tests/host/win16/app16_snapshot.c',
         *[ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')],
         *[ROOT/'sdk/win32/lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')],
         ROOT/'sdk/win32/gdi32/native_font.c',ROOT/'sdk/libfont/font.c',
@@ -459,8 +459,11 @@ class Apps(unittest.TestCase):
                     if complete:
                         self.assertIsNotNone(launch,'no hand-off to the 32-bit engine')
                         self.assertRegex(launch[1].upper(),r'\\_INS\d{4}\._MP$')
-                        engine=disk/launch[1][0]/launch[1][3:].replace('\\','/')
-                        data=next((p for p in engine.parent.iterdir() if p.name.upper()==engine.name.upper())).read_bytes()
+                        # The fixture does not run the engine: the stub goes on as if it had returned and _ISDEL.EXE
+                        # deletes it (a task of its own since fx-inst-win16), so the engine is read from the copy the
+                        # fixture keeps of the file as it was at the launch (LAUNCH\\ on the disk).
+                        name=launch[1].upper().rsplit('\\',1)[1]
+                        data=next((p for p in (disk/'LAUNCH').iterdir() if p.name.upper()==name)).read_bytes()
                         offset=int.from_bytes(data[60:64],'little')
                         self.assertEqual((data[:2],data[offset:offset+4]),(b'MZ',b'PE\0\0'))
                         self.assertIn('KERNEL.166',calls)
@@ -500,7 +503,6 @@ class Apps(unittest.TestCase):
                     CIUKI_APP16_REENTER='40',CIUKI_APP16_POLL_TICK='20'))
         text=log.read_text(errors='replace')
         disk=re.search(r'APP16_FILES (.+)',text)
-        if disk:shutil.rmtree(Path(disk[1]),ignore_errors=True)
         self.assertEqual(r.returncode,0,text[-5000:])
         self.assertIn('status=0 exit=0 faults=0',text,text[-3000:])
         self.assertNotIn('win16-api-service',text)
@@ -510,7 +512,15 @@ class Apps(unittest.TestCase):
         launch=re.search(r'^APP16_LAUNCH_PE show=\d+ "([^"]+)"',text,re.M)
         self.assertIsNotNone(launch,'no hand-off to the 32-bit engine')
         self.assertRegex(launch[1].upper(),r'^C:\\WINDOWS\\_INS\d+\._MP$')
-        self.assertRegex(text,r'APP16_LAUNCH_IMAGE pe=1 bytes=\d+')
+        # the engine as it was at the hand-off (the stub deletes it afterwards): the fixture's LAUNCH copy
+        try:
+            self.assertIsNotNone(disk,'no fixture disk')
+            launched=Path(disk[1])/'LAUNCH'
+            engine=next(p for p in launched.iterdir() if p.name.upper()==launch[1].upper().rsplit('\\',1)[1])
+            data=engine.read_bytes();offset=int.from_bytes(data[60:64],'little')
+            self.assertEqual((data[:2],data[offset:offset+4]),(b'MZ',b'PE\0\0'))
+        finally:
+            if disk:shutil.rmtree(Path(disk[1]),ignore_errors=True)
 
     def test_installshield5_original_cd_on_drive_d(self):
         """fx-wormsw16: the owner's complete Worms Armageddon CD as the
@@ -549,10 +559,12 @@ class Apps(unittest.TestCase):
         disk=Path(re.search(r'APP16_FILES (.+)',text)[1])
         try:
             self.assertTrue((disk/'D').is_symlink())
-            windows=disk/'C'/'WINDOWS'
-            # win16fix: the engine is checked as it was at the hand-off (app16_host_test.c
-            # launch_pe); the stub deletes it once the fixture's instant child has ended.
-            self.assertRegex(text,r'APP16_LAUNCH_IMAGE pe=1 bytes=\d+')
-            ini=next(p for p in windows.iterdir() if p.name.upper()=='_INS0432.INI').read_text(errors='replace')
+            # The stub's _ISDEL.EXE deletes the engine after the stub ends (the fixture does not run the engine): the
+            # files are read from the copy the fixture keeps as they were at the launch.
+            launched=disk/'LAUNCH'
+            engine=next(p for p in launched.iterdir() if p.name.upper()==launch[1].upper().rsplit('\\',1)[1])
+            data=engine.read_bytes();offset=int.from_bytes(data[60:64],'little')
+            self.assertEqual((data[:2],data[offset:offset+4]),(b'MZ',b'PE\0\0'))
+            ini=next(p for p in launched.iterdir() if p.name.upper()=='_INS0432.INI').read_text(errors='replace')
             self.assertIn('-fD:\\Install\\SETUP.INS',ini)
         finally:shutil.rmtree(disk)

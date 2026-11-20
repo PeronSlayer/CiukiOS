@@ -35,7 +35,15 @@ enum w32_file_action {
   W32_F_UNLOCK,
   /* fx-hlutils: COM controls; flags is a native COM_* control or 1..5
    * (get/set timeouts, get/set mask, setup queues). */
-  W32_F_COMM
+  W32_F_COMM,
+  /* fx-gap61 w32r3: FindFirstChangeNotification. WATCH: path = the
+   * directory, flags = FILE_NOTIFY_CHANGE_* filter, low = bWatchSubtree;
+   * result = a W32_OBJ_CHANGE handle. error: 3 no such directory, 267 not a
+   * directory, 5 denied, 87 empty or unknown filter, 8 no watch left.
+   * WATCH_NEXT: handle = the change handle; re-arms it
+   * (FindNextChangeNotification). */
+  W32_F_WATCH,
+  W32_F_WATCH_NEXT
 };
 /* W32_F_DISK: validate path as an existing authorized directory (Ex query).
  * Zero retains the root/type query used by legacy disk API clients. */

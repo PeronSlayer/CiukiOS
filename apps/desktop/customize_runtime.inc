@@ -85,6 +85,7 @@ static void *custom_thread(void *arg)
         struct sh_folder_snapshot *s=calloc(1,sizeof(*s));
         if (!s && !error) error=-ENOMEM;
         if (s) sh_snapshot_load_user(s,&w->cfg,w->user_programs);
+        if (s && !error) (void)desk_shell_warm_icons(s,64);   /* deskicons: the menu opens with its icons */
         if (!error && w->edit.operation==SH_EDIT_CLEAR) { w->cfg.recent_count=0;memset(w->cfg.recent,0,sizeof(w->cfg.recent)); }
         else { char recent[CFG_PATH_MAX]; sh_recent_merge(&w->cfg,sh_recent_path(recent,sizeof(recent))); }
         pthread_mutex_lock(&w->lock);
@@ -124,7 +125,9 @@ static void custom_service(struct desktop *d)
 #endif
     }
     if (pthread_mutex_trylock(&w->lock)) return;
-    if (w->ready && (s->custom_drag>=0 || (s->levels && s->menus[0].kind==SH_MENU_START_ITEM))) {
+    int context_open=0;   /* deskicons: a context menu of a Start item is open: its row numbers must stay valid */
+    for (int l=0;l<s->levels;l++) if (s->menus[l].ctx) context_open=1;
+    if (w->ready && (s->custom_drag>=0 || context_open)) {
         pthread_mutex_unlock(&w->lock);return;
     }
     if (w->ready) {
@@ -152,6 +155,8 @@ static void custom_service(struct desktop *d)
                 desk_shell_custom_updated(d);
             } else s->custom_refresh=1;
             if (w->operation==SH_EDIT_CLEAR) s->want_save=1;
+            /* deskicons: a shortcut was made on the desktop (Create Shortcut, Send To, a drag from Start): read it. */
+            if (w->operation==SH_EDIT_ADD && !strcmp(w->edit.destination,sh_desktop_folder())) desk_shell_desktop_rescan(d);
         }
         desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
     }

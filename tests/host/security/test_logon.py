@@ -122,6 +122,19 @@ class LogonServiceTests(unittest.TestCase):
                 with self.subTest(progress=progress, action=action):
                     self.run_scenario(f'power-{progress}-{action}', ('H10 terminal power:',))
 
+    def test_end_session_orders(self):   # fx-shutdownfix
+        markers = {'standby': 'H10 end order Stand by:'}
+        for notice in ('logoff', 'shutdown', 'restart', 'standby'):
+            for order in ((0,) if notice == 'standby' else (0, 1, 2, 3)):
+                with self.subTest(notice=notice, order=order):
+                    marker = markers.get(notice, 'H10 end order ')
+                    self.run_scenario(f'end-order-{notice}-{order}', (marker,))
+
+    def test_pid1_fence_yields(self):   # fx-shutdownfix: the T23 upd12f freeze
+        for notice in ('shutdown', 'restart', 'logoff'):
+            with self.subTest(notice=notice):
+                self.run_scenario(f'pid1-fence-{notice}', ('H10 PID 1 fence:', 'H10 PID 1 fence '))
+
     def test_setup_install(self):
         self.run_scenario('setup', ('H10 lock:', 'H10 LOGON_UI restart:', 'H10 shutdown:'))
 
@@ -136,6 +149,13 @@ class LogonServiceTests(unittest.TestCase):
 
     def test_system_recovery_gate(self):   # fx-bc-st2
         self.run_scenario('recovery', ('H10 System Recovery pending:',))
+
+    def test_forced_end_restart_required(self):   # fx-sessionr3
+        self.run_scenario('restart-required', ('H10 fx-sessionr3 restart required: four Log Offs',
+                                               'H10 fx-sessionr3 restart required: once the stuck calls unwind'))
+
+    def test_slot_holders_retry(self):   # fx-sessionr3 C
+        self.run_scenario('slot-holders', ('H10 fx-sessionr3 slot holders:',))
 
     def test_start_failure_and_logon_restart(self):
         self.run_scenario('restart', ('H10 start failure:', 'H10 LOGON restart:'))

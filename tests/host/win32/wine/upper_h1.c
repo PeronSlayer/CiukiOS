@@ -167,13 +167,13 @@ static struct {ULONG op,key,status;} recent_server[16];
 #define H1_STDERR 0x40000018u
 static ULONG enosys_ops[16][2];
 
-static void count_enosys(ULONG op) {
+static ULONG count_enosys(ULONG op) {
     for (unsigned i = 0; i < 16; i++)
         if (enosys_ops[i][0] == op || !enosys_ops[i][1]) {
             enosys_ops[i][0] = op;
-            enosys_ops[i][1]++;
-            return;
+            return ++enosys_ops[i][1];
         }
+    return 1;
 }
 
 static int32_t h1_console(struct ciuki_w32_file_args *a) {
@@ -251,12 +251,16 @@ static int32_t h1_kernel(void *record, uint32_t size) {
         if (shared_status!=-38) return shared_status;
     }
     kernel_enosys++;
-    count_enosys(h->operation);
-    host_print("KERNEL ENOSYS op=");
-    print_hex(h->operation);
-    host_print(" size=");
-    host_number(size);
-    host_print("\n");
+    /* fx-inst-engines: the first 8 of each operation are recorded; a polling loop (an installer waiting in
+     * its own PeekMessage loop) would otherwise fill the 1 MiB log window with one line and hide every later
+     * record. The STATS line keeps the counts. */
+    if (count_enosys(h->operation) <= 8) {
+        host_print("KERNEL ENOSYS op=");
+        print_hex(h->operation);
+        host_print(" size=");
+        host_number(size);
+        host_print("\n");
+    }
     return -38;
 }
 

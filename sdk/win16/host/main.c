@@ -42,7 +42,14 @@ static void import_trace(const char *kind,const char *module,unsigned ordinal,co
     }
     text[at]=0;w32_diag(kind,module,text);
 }
-static void trace(void *p,const char *module,unsigned ordinal,const char *name) {(void)p;import_trace("lookup",module,ordinal,name);}
+/* fx-wormsinst: the last 16-bit import the guest called, kept for the
+ * exception record (the offset alone cannot say which call faulted). */
+static char last_module[12];static volatile unsigned last_ordinal;
+static void remember(const char *module,unsigned ordinal) {
+    unsigned i=0;while(module && module[i] && i+1<sizeof(last_module)){last_module[i]=module[i];i++;}
+    last_module[i]=0;last_ordinal=ordinal;
+}
+static void trace(void *p,const char *module,unsigned ordinal,const char *name) {(void)p;remember(module,ordinal);import_trace("lookup",module,ordinal,name);}
 static void demand(void *p,const char *module,unsigned ordinal,const char *name,int ok) {(void)p;import_trace(ok?"lookup":"lookup-miss",module,ordinal,name);}
 static struct ciuki_w32_header header(uint32_t operation,uint32_t bytes) {
     return (struct ciuki_w32_header){1,bytes,operation,0};
@@ -484,6 +491,40 @@ static void host_stop(int is5,const char *path,const char *tail,const char *step
     if(!is5)ExitProcess(error);
     char reason[48];host_reason(reason,step,error);is5_fallback(path,tail,reason);
 }
+/* fx-wormsinst: the host itself taking an exception (a defect of this
+ * host, the kernel's Win16 services or a native adapter, on any thread).
+ * Trial machine upd12a, Worms Armageddon CD: the stub's host crashed
+ * (c0000005, "install.exe has performed an illegal operation") after its
+ * first 16-bit calls and the install ended there, because only errors the
+ * host RETURNS reached the logged is5boot fallback. The process-wide
+ * unhandled-exception filter now takes the same road for an admitted IS5
+ * stub that has not started its 32-bit engine yet: one record naming the
+ * faulting offset, then the bootstrap runs the install. Any other program
+ * keeps the record and the normal crash report. */
+static struct {const char *path,*tail;int is5;struct native_host *host;volatile uint32_t entered;} crash_state;
+static LONG W32API host_exception(struct w32_exception_pointers *p) {
+    if(__atomic_exchange_n(&crash_state.entered,1,__ATOMIC_ACQ_REL) || !crash_state.path)return 0;
+    uint32_t code=p && p->ExceptionRecord?p->ExceptionRecord->ExceptionCode:0,eip=p && p->ContextRecord?p->ContextRecord->Eip:0;
+    /* The offset inside the host image (base 0x400000) is the number; a
+     * code other than an access violation is its own step. */
+    const char *step=code==0xc0000005u?"win16-exception":"win16-exception-code";
+    uint32_t value=code==0xc0000005u?(eip>=0x400000u?eip-0x400000u:eip):code;
+    host_record(crash_state.path,step,value,crash_state.is5);
+    if(crash_state.is5 && crash_state.host && !__atomic_load_n(&crash_state.host->launches,__ATOMIC_ACQUIRE)) {
+        char reason[96];host_reason(reason,step,value);
+        /* ":last-MODULE.ORDINAL": the guest's most recent import call. */
+        unsigned at=0;while(reason[at])at++;
+        const char mark[]=":last-";for(unsigned i=0;mark[i];i++)reason[at++]=mark[i];
+        for(unsigned i=0;last_module[i] && at<sizeof(reason)-12;i++)reason[at++]=last_module[i];
+        reason[at++]='.';
+        char digits[10];unsigned d=0,v=last_ordinal;do{digits[d++]=(char)('0'+v%10);v/=10;}while(d<10 && v);
+        while(d)reason[at++]=digits[--d];
+        reason[at]=0;
+        is5_fallback(crash_state.path,crash_state.tail,reason);
+    }
+    crash_state.entered=0;   /* the normal report follows; a second fault is recorded again */
+    return 0;
+}
 void W32API entry(void) {
     /* The program and its tail come first: the IS5 decision needs them
      * whatever the host's own state (fx-is5win16b). */
@@ -499,6 +540,8 @@ void W32API entry(void) {
     int is5=is5_image(path);
     struct native_host *n=HeapAlloc(GetProcessHeap(),8,sizeof(*n));if(!n)host_stop(is5,path,tail,"win16-host-init",8);
     n->gate.gate=gate;n->tail=tail;n->is5=is5;
+    crash_state.path=path;crash_state.tail=tail;crash_state.is5=is5;crash_state.host=n;
+    SetUnhandledExceptionFilter(host_exception);
     struct w16_host_ops ops={.tid=tid,.wait=wait_word,.wake=wake_word,.pause=pause_cpu,.resolve=resolve,.probe=probe,
         .worker=worker,.queue_count=queue_count,.launch_pe=launch_pe,.fault=fault,.diagnostic=ui_diagnostic,.dos=dos,.trace=trace,.demand=demand,
         .nudge=nudge,.ack_nudge=ack_nudge,.reap=reap,

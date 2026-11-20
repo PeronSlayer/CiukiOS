@@ -29,6 +29,10 @@ struct m64_engine {
     uint32_t mem_cntl;    /* Read-only boot evidence, before size caps. */
     bool render3d_qualified;
     uint64_t render3d_writes;
+    /* fx-gap61 Mach64 Mesa port: the 2D owner's HOST_CNTL (m64_configure)
+     * restored after each DRM submission, and the DRM's write counter. */
+    uint32_t host_cntl;
+    uint64_t dri_restores;
 };
 void m64_attach(struct m64_engine *, const struct fb_device *, const struct m64_io *, uint8_t *, uint32_t);
 int m64_configure(struct m64_engine *);
@@ -41,6 +45,16 @@ bool m64_format(const struct fb_device *);
  * the setup-engine block 1 sits 0x400 below block 0, as X.Org derives
  * Block1Base = Block0Base - 0x400 (atipreinit.c:1939). One budget covers
  * every FIFO wait and the final idle proof of a 3D window. */
+/* fx-gap61 (Mach64 Mesa port): after the DRI module ran, restore this 2D
+ * owner's register context exactly as xf86-video-mach64 6.9.6
+ * atimach64accel.c ATIMach64Sync does when NeedDRISync is set (BUS_CNTL,
+ * the GUI_TRAJ_CNTL components, offsets/pitches, data path, 3D/texture
+ * controls cleared, scissor), with this owner's m64_configure values. */
+int m64_dri_restore(struct m64_engine *, uint32_t bus_cntl);
+/* Copy a private off-screen surface (offset, pitch in pixels, the
+ * framebuffer's pixel format) to the top-left of the visible scanout with
+ * the 2D blitter; the 2D context is restored afterwards. */
+int m64_present_offscreen(struct m64_engine *, uint32_t offset, uint32_t pitch, uint32_t width, uint32_t height);
 struct m64_write { uint32_t reg, value; };
 struct m64_budget { uint64_t start; unsigned reads; };
 #define M64_3D_WINDOW_US 20000u

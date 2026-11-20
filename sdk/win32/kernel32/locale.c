@@ -107,7 +107,8 @@ static const struct field *field(DWORD lcid, DWORD type) {
       {0x6f,0,"Italian (Italy)"},{0x72,0,"Italian (Italy)"},{0x73,0,"italiano (Italia)"},
       {0x78,0,"d MMMM"},{0x79,0,"HH:mm"},{0x7b,0,"it-IT"},
       {0x1001,0,"Italian"},{0x1002,0,"Italy"},{0x1003,0,"HH:mm:ss"},{0x1006,0,"MMMM yyyy"},
-      {0x1007,0,"Euro"},{0x1008,0,"euro"},{0x1012,1,"20280"}};
+      {0x1007,0,"Euro"},{0x1008,0,"euro"},{0x1012,1,"20280"},
+      {0x100a,1,"9"},{0x100c,1,"0"},{0x100d,1,"2"}};
   if (lcid == IT)
     for (unsigned i=0;i<sizeof(italian)/sizeof(*italian);i++)
       if (italian[i].type==type) return &italian[i];
@@ -127,7 +128,7 @@ static const struct field *regional_field(const struct regional *r,DWORD lcid,DW
   if(!f || lcid!=(r->italian?IT:US) || (flags&0x80000000u)) return f;
   static const char *const groups[]={"0","1;0","2;0","3;0","4;0","5;0","6;0","7;0","8;0","9;0"};
   if(type==0x10 || type==0x18) {
-    *scratch=*f; scratch->value=groups[r->value[REG_GROUPING][0]-'0']; return scratch;
+    *scratch=*f; scratch->value=groups[r->value[type==0x10?REG_GROUPING:REG_MON_GROUPING][0]-'0']; return scratch;
   }
   const char *derived=0;
   switch(type) {
@@ -145,6 +146,10 @@ static const struct field *regional_field(const struct regional *r,DWORD lcid,DW
   int index=-1;
   switch(type) {
   case 0x0d:index=REG_MEASURE;break;
+  case 0x0c:index=REG_LIST;break; case 0x12:index=REG_LZERO;break;
+  case 0x50:index=REG_POSSIGN;break; case 0x51:index=REG_NEGSIGN;break;
+  case 0x1006:index=REG_YEARMONTH;break; case 0x100a:index=REG_PAPER;break;
+  case 0x100c:index=REG_FIRSTDAY;break; case 0x100d:index=REG_FIRSTWEEK;break;
   case 0x0e:index=REG_DECIMAL;break; case 0x0f:index=REG_THOUSAND;break;
   case 0x11:index=REG_DIGITS;break; case 0x1010:index=REG_NEGATIVE;break;
   case 0x14:index=REG_SYMBOL;break; case 0x16:index=REG_MON_DECIMAL;break;
@@ -222,6 +227,147 @@ int W32API GetLocaleInfoA(DWORD lcid, DWORD type, char *out, int cap) {
  * (Windows 98 refused the W form; Microsoft Layer for Unicode model). */
 int W32API GetLocaleInfoW(DWORD lcid, DWORD type, WCHAR *out, int cap) {
   return locale_info(lcid, type, out, cap, 1);
+}
+/* fx-gap61 w32r3: SetLocaleInfoA/W. The Windows 98 set is the thirty LCTYPEs of the Platform SDK
+ * (January 1999) SetLocaleInfo reference: ICALENDARTYPE, ICURRDIGITS, ICURRENCY, IDIGITS,
+ * IFIRSTDAYOFWEEK, IFIRSTWEEKOFYEAR, ILZERO, IMEASURE, INEGCURR, INEGNUMBER, IPAPERSIZE, ITIME,
+ * S1159, S2359, SCURRENCY, SDATE, SDECIMAL, SGROUPING, SLIST, SLONGDATE, SMONDECIMALSEP,
+ * SMONGROUPING, SMONTHOUSANDSEP, SNEGATIVESIGN, SPOSITIVESIGN, SSHORTDATE, STHOUSAND, STIME,
+ * STIMEFORMAT, SYEARMONTH.
+ *
+ * Ported from Wine 10.0 dlls/kernelbase/locale.c SetLocaleInfoW: a NULL string is
+ * ERROR_INVALID_PARAMETER, only the low word of the LCTYPE selects the value (flag bits are
+ * ignored), any other LCTYPE (Wine's extra Vista-era types included) is ERROR_INVALID_FLAGS;
+ * SDATE and STIME replace the separators of the short date / time-format picture
+ * (locale_replace_separator, find_format) and ITIME changes the hour field of the time-format
+ * picture between h and H, as Wine does. Wine stores each value in HKCU\Control Panel\International
+ * without checking it. Here the value is checked against the regional model the Control Panel
+ * edits (reg_valid, reg_consistent) and stored through the desktop that owns the profile's
+ * Settings\desktop.cfg (DESK_REGIONAL, k32_regional_store): a value the model cannot hold
+ * (non-ASCII text, a grouping other than one size, a thousands separator outside . , blank) is
+ * ERROR_INVALID_PARAMETER. LCID: the user's regional locale (or the default selectors) only. */
+static const struct { uint16_t type; uint8_t field; } settable_simple[] = {
+    {0x0c, REG_LIST}, {0x0d, REG_MEASURE}, {0x0e, REG_DECIMAL}, {0x0f, REG_THOUSAND},
+    {0x11, REG_DIGITS}, {0x12, REG_LZERO}, {0x14, REG_SYMBOL}, {0x16, REG_MON_DECIMAL},
+    {0x17, REG_MON_THOUSAND}, {0x19, REG_MON_DIGITS}, {0x1b, REG_MON_POSITIVE},
+    {0x1c, REG_MON_NEGATIVE}, {0x1f, REG_DATE}, {0x20, REG_LONG_DATE}, {0x28, REG_AM},
+    {0x29, REG_PM}, {0x50, REG_POSSIGN}, {0x51, REG_NEGSIGN}, {0x1003, REG_TIME},
+    {0x1006, REG_YEARMONTH}, {0x100a, REG_PAPER}, {0x100c, REG_FIRSTDAY}, {0x100d, REG_FIRSTWEEK},
+    {0x1010, REG_NEGATIVE}};
+/* Wine find_format: the first format character of `accept` outside quotes; "ddd"/"dddd" (day names) are skipped. */
+static char *find_format(char *str, const char *accept) {
+  for (; *str; str++) {
+    if (*str == '\'') {
+      for (str++; *str && *str != '\''; str++) {}
+      if (!*str) return 0;
+    } else {
+      const char *a = accept;
+      while (*a && *a != *str) a++;
+      if (*a) {
+        if (str[0] != 'd' || str[1] != 'd' || str[2] != 'd') return str;
+        str += 2;
+        while (str[1] == 'd') str++;
+      }
+    }
+  }
+  return 0;
+}
+/* Wine locale_replace_separator: `buffer` keeps its fields, the text between them becomes `sep`. */
+static int replace_separator(char *buffer, const char *sep) {
+  char res[REG_VALUE * 2];
+  unsigned pos = 0, sl = (unsigned)w32_strlen(sep);
+  char *next, *str = find_format(buffer, "dMyHhms");
+  if (!str) return 1;
+  pos = (unsigned)(str - buffer);
+  w32_copy(res, buffer, pos);
+  for (;;) {
+    if (pos + 2 + sl >= sizeof(res)) return 0;
+    res[pos++] = *str++;
+    while (str[0] == str[-1]) res[pos++] = *str++;   /* copy repeated chars */
+    if (!(next = find_format(str, "dMyHhms"))) break;
+    w32_copy(res + pos, sep, sl);
+    pos += sl;
+    str = next;
+  }
+  unsigned rest = (unsigned)w32_strlen(str);
+  if (pos + rest + 1 > REG_VALUE) return 0;
+  w32_copy(res + pos, str, rest + 1);
+  w32_copy(buffer, res, pos + rest + 1);
+  return 1;
+}
+/* "N" or "N;0" (one group size, 0 = none) -> the model's one digit; the NT list "3;2;0" has no field. */
+static int grouping_digit(const char *s, char *out) {
+  if (s[0] < '0' || s[0] > '9') return 0;
+  if (s[1] && !(s[1] == ';' && s[2] == '0' && !s[3])) return 0;
+  out[0] = s[0]; out[1] = 0;
+  return 1;
+}
+static BOOL set_locale_info(DWORD lcid, DWORD lctype, const char *data) {
+  if (!data) { SetLastError(87); return 0; }
+  DWORD type = lctype & 0xffff;
+  int field = -1, special = 0;
+  for (unsigned i = 0; i < sizeof(settable_simple) / sizeof(*settable_simple); i++)
+    if (settable_simple[i].type == type) field = settable_simple[i].field;
+  if (field < 0) {
+    switch (type) {
+    case 0x10: field = REG_GROUPING; special = 1; break;      /* SGROUPING */
+    case 0x18: field = REG_MON_GROUPING; special = 1; break;  /* SMONGROUPING */
+    case 0x23: field = REG_TIME; special = 2; break;          /* ITIME */
+    case 0x1d: field = REG_DATE; special = 3; break;          /* SDATE */
+    case 0x1e: field = REG_TIME; special = 3; break;          /* STIME */
+    case 0x1009: special = 4; break;                          /* ICALENDARTYPE */
+    default: SetLastError(ERROR_INVALID_FLAGS); return 0;
+    }
+  }
+  struct regional r; k32_regional(&r);
+  if (!(lcid = regional_resolve(lcid, &r)) || lcid != (r.italian ? IT : US)) { SetLastError(87); return 0; }
+  char value[REG_VALUE];
+  if (special == 4) {   /* the Gregorian calendar is the only one the model has */
+    if (data[0] == '1' && !data[1]) return 1;
+    SetLastError(87); return 0;
+  }
+  if (special == 1) {
+    if (!grouping_digit(data, value)) { SetLastError(87); return 0; }
+  } else {
+    unsigned n = 0;
+    while (data[n] && n < REG_VALUE) n++;
+    if (n >= REG_VALUE) { SetLastError(87); return 0; }
+    w32_copy(value, data, n + 1);
+    if (special == 2) {   /* ITIME: "0" is the 12-hour clock (h), "1" the 24-hour one (H) */
+      if ((data[0] != '0' && data[0] != '1') || data[1]) { SetLastError(87); return 0; }
+      w32_copy(value, r.value[REG_TIME], w32_strlen(r.value[REG_TIME]) + 1);
+      char *str = find_format(value, "Hh");
+      if (!str) { SetLastError(87); return 0; }
+      while (*str == 'h' || *str == 'H') *str++ = data[0] == '0' ? 'h' : 'H';
+    } else if (special == 3) {   /* SDATE / STIME: the separators of the date / time picture */
+      w32_copy(value, r.value[field], w32_strlen(r.value[field]) + 1);
+      if (!replace_separator(value, data)) { SetLastError(87); return 0; }
+    }
+  }
+  struct regional trial = r;
+  if (!reg_valid((unsigned)field, value)) { SetLastError(87); return 0; }
+  reg_copy(trial.value[field], value);
+  if (!reg_consistent(&trial)) { SetLastError(87); return 0; }
+  DWORD e = k32_regional_store((unsigned)field, value);
+  if (e) { SetLastError(e); return 0; }
+  return 1;
+}
+BOOL W32API SetLocaleInfoA(DWORD lcid, DWORD lctype, const char *data) {
+  if (!data) { SetLastError(87); return 0; }
+  for (unsigned i = 0; data[i]; i++)
+    if ((uint8_t)data[i] > 126) { SetLastError(87); return 0; }   /* the model holds printable ASCII */
+  return set_locale_info(lcid, lctype, data);
+}
+BOOL W32API SetLocaleInfoW(DWORD lcid, DWORD lctype, const WCHAR *data) {
+  char narrow[REG_VALUE];
+  if (!data) { SetLastError(87); return 0; }
+  unsigned n = 0;
+  for (; data[n]; n++) {
+    if (n >= REG_VALUE - 1 || data[n] > 126) { SetLastError(87); return 0; }
+    narrow[n] = (char)data[n];
+  }
+  narrow[n] = 0;
+  return set_locale_info(lcid, lctype, narrow);
 }
 /* Version resource language IDs are exact IDs, not locale-default selectors.
  * Unlike GetLocaleInfo, this API returns a truncated string and excludes NUL
@@ -865,7 +1011,7 @@ int W32API GetNumberFormatA(DWORD lcid, DWORD flags, const char *value, const NU
     return 0;
   }
   NUMBERFMTA d = {
-      (DWORD)(regional_name(&r,lcid,0x11,flags)[0]-'0'),1,3,
+      (DWORD)(regional_name(&r,lcid,0x11,flags)[0]-'0'),(DWORD)(regional_name(&r,lcid,0x12,flags)[0]-'0'),3,
       regional_name(&r,lcid,0x0e,flags),regional_name(&r,lcid,0x0f,flags),
       (DWORD)(regional_name(&r,lcid,0x1010,flags)[0]-'0')};
   if(lcid==(r.italian?IT:US) && !(flags&0x80000000u)) d.grouping=(DWORD)(r.value[REG_GROUPING][0]-'0');
@@ -887,11 +1033,11 @@ int W32API GetCurrencyFormatA(DWORD lcid, DWORD flags, const char *value,
   }
   struct field nf,pf;
   CURRENCYFMTA d = {
-      (DWORD)(regional_name(&r,lcid,0x19,flags)[0]-'0'),1,3,
+      (DWORD)(regional_name(&r,lcid,0x19,flags)[0]-'0'),(DWORD)(regional_name(&r,lcid,0x12,flags)[0]-'0'),3,
       regional_name(&r,lcid,0x16,flags),regional_name(&r,lcid,0x17,flags),
       number(regional_field(&r,lcid,0x1c,flags,&nf)),
       number(regional_field(&r,lcid,0x1b,flags,&pf)),regional_name(&r,lcid,0x14,flags)};
-  if(lcid==(r.italian?IT:US) && !(flags&0x80000000u)) d.grouping=(DWORD)(r.value[REG_GROUPING][0]-'0');
+  if(lcid==(r.italian?IT:US) && !(flags&0x80000000u)) d.grouping=(DWORD)(r.value[REG_MON_GROUPING][0]-'0');
   if (fmt)
     d = *fmt;
   if (!d.decimal || !d.thousand || !d.symbol || d.negative > 15 || d.positive > 3) {

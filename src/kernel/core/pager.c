@@ -604,6 +604,19 @@ out:
     pager_order_exit(PAGER_ORDER_MANAGER);
     return progress;
 }
+/* fx-sessionr2 (audit of the fx-shutdownfix class): the manager's wait
+ * predicate. kwait_wait_until returns without a scheduling point while its
+ * predicate holds, and the kernel is not preemptible, so a predicate that
+ * stays true while pager_manager_step can do nothing spins the worker:
+ * after a refused growth, want > extents held for GROW_RETRY_MS while the
+ * commit waiter that resets want (P_NORMAL, asleep in task_sleep_ms) could
+ * never run again. A deferred growth is not work. */
+bool pager_manager_ready(uint64_t now)
+{
+    if (!pager.boot_ready || !pager.backend) return false;
+    if (!pager.opened) return true;
+    return pager.want > pager.extents && !(pager.grow_blocked && now - pager.grow_retry < GROW_RETRY_MS);
+}
 bool pager_commit_wait(uint32_t pages)
 {
     if (!pager.backend || !pager.boot_ready || pager.sticky || (g_current && g_current->preempt_holds)) return false;
@@ -749,24 +762,34 @@ void pager_poll(uint64_t now)
 #ifndef PAGER_HOST_MODEL
 static bool work_ready(void *arg)
 { (void)arg; return reclaim_writeback_waiting() || pager.retries; }
+/* fx-sessionr2: work_ready stays true while a completion waits for an
+ * object a faulting thread holds (ua_page_finish: o->busy until its page-in
+ * I/O ends). A pass that moved nothing sleeps a tick, so the holder and the
+ * storage worker run whatever their priority, instead of a requeue at the
+ * slice end that only peers and higher levels can use. */
 static void pageout_worker(void *arg)
 {
     (void)arg;
     for (;;) {
         kwait_wait_until(&pager.work, work_ready, 0, deadline_after_ms(PAGER_PREWRITE_GAP_MS));
-        for (unsigned n = 0; n < 4 && pager_pageout_step(); n++) {}
+        bool progress = false;
+        for (unsigned n = 0; n < 4 && pager_pageout_step(); n++) progress = true;
         pager_prewrite_step(now_ms());
-        kpreempt_point();
+        if (!progress && pager.retries) task_sleep_ms(1);
+        else kpreempt_point();
     }
 }
 static bool manager_ready(void *arg)
-{ (void)arg; return pager.boot_ready && pager.backend && (!pager.opened || pager.want > pager.extents); }
+{ (void)arg; return pager_manager_ready(now_ms()); }
 static void manager_worker(void *arg)
 {
     (void)arg;
     for (;;) {
         kwait_wait_until(&pager.manager, manager_ready, 0, deadline_after_ms(1000));
-        pager_manager_step(now_ms());
+        /* A step without progress (store not openable yet, growth refused)
+         * blocks before the next one: never a pass loop without a
+         * scheduling point. */
+        if (!pager_manager_step(now_ms())) task_sleep_ms(10);
     }
 }
 /* Pin the worker stack's PFNs through its kernel PTE vector (one token). */

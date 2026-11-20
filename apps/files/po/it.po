@@ -631,6 +631,18 @@ msgstr "Trova computer"
 msgid "The network command failed:"
 msgstr "Impossibile eseguire il comando di rete:"
 
+#: apps/files/app.c apps/files/model.c
+msgid "File Folder"
+msgstr "Cartella di file"
+
+#: apps/files/app.c apps/files/model.c
+msgid "Application"
+msgstr "Applicazione"
+
+#: apps/files/app.c apps/files/model.c
+msgid "Folder Shortcut"
+msgstr "Collegamento a cartella"
+
 #: apps/files/app.c
 msgid "(path too long)"
 msgstr "(percorso troppo lungo)"
@@ -880,12 +892,12 @@ msgid "Cannot read the file:"
 msgstr "Impossibile leggere il file:"
 
 #: apps/files/app.c
-msgid "Cannot search this location:"
-msgstr "Impossibile eseguire la ricerca in questo percorso:"
-
-#: apps/files/app.c
 msgid "Cannot open the folder."
 msgstr "Impossibile aprire la cartella."
+
+#: apps/files/app.c
+msgid "Cannot search this location:"
+msgstr "Impossibile eseguire la ricerca in questo percorso:"
 
 #: apps/files/app.c
 msgid "The target is not visible in this folder."
@@ -898,6 +910,11 @@ msgstr "Impossibile aprire alcuni volumi NTFS"
 #: apps/files/app.c
 msgid "Cannot start the application:"
 msgstr "Impossibile avviare l'applicazione:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Cannot find the file '%s' (or one of its components). Make sure the path and filename are correct and that all required libraries are available."
+msgstr "Impossibile trovare il file '%s' (o uno dei suoi componenti). Verificare che il percorso e il nome del file siano corretti e che tutte le librerie richieste siano disponibili."
 
 #: apps/files/app.c
 msgid "Cannot open the file."
@@ -3118,10 +3135,6 @@ msgid "MS-DOS Application"
 msgstr "Applicazione MS-DOS"
 
 #: apps/files/model.c
-msgid "Application"
-msgstr "Applicazione"
-
-#: apps/files/model.c
 msgid "ELF Program"
 msgstr "Programma ELF"
 
@@ -3140,14 +3153,6 @@ msgstr "Immagine CD-ROM"
 #: apps/files/model.c
 msgid "ZIP Archive"
 msgstr "Archivio ZIP"
-
-#: apps/files/model.c
-msgid "Folder Shortcut"
-msgstr "Collegamento a cartella"
-
-#: apps/files/model.c
-msgid "File Folder"
-msgstr "Cartella di file"
 
 #: apps/files/model.c
 msgid "Device"
@@ -3313,12 +3318,12 @@ msgid "&Use IP header compression"
 msgstr "&Usa compressione intestazioni IP"
 
 #: apps/files/network_objects.inc
-msgid "Require data &encryption (VPN)"
-msgstr "Richiedi &crittografia dei dati (VPN)"
-
-#: apps/files/network_objects.inc
 msgid "Enable software &compression"
 msgstr "Abilita &compressione software"
+
+#: apps/files/network_objects.inc
+msgid "Require data &encryption (VPN)"
+msgstr "Richiedi &crittografia dei dati (VPN)"
 
 #: apps/files/network_objects.inc
 msgid "IP address (blank: server):"

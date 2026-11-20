@@ -55,27 +55,42 @@ def sample(name):
     implementing worktree's own ignored legacy/local/installers)."""
     own = ROOT / 'legacy/local/installers' / name
     return PRIVATE / name if (PRIVATE / name).is_dir() or not own.is_dir() else own
+
+
+def private(name):
+    """A private sample directory: the main tree's, else this worktree's own legacy/local/installers
+    (a lane that sourced a sample keeps it in its worktree until the lead moves it)."""
+    for base in (PRIVATE, ROOT / 'legacy/local/installers'):
+        if (base / name).is_dir():
+            return base / name
+    return PRIVATE / name
+
+
 WORKLOADS = main_tree() / 'build/downloads/win32'
 
 # id: (family, medium directory, entry point relative to it, seconds)
 FAMILIES = {
-    'inno-4': ('Inno Setup 4.2', PRIVATE / 'inno-4', 'isetup-4.2.7.exe', 240),
-    'inno-5': ('Inno Setup 5.2', PRIVATE / 'inno-5', 'isetup-5.2.3.exe', 240),
-    'nsis-2': ('NSIS 2.46', PRIVATE / 'nsis-2', 'nsis-2.46-setup.exe', 240),
-    'wise-32': ('Wise Installation System 32-bit', PRIVATE / 'wise-python22', 'Python-2.2.exe', 480),
+    'inno-2': ('Inno Setup 2.0', private('inno-2'), 'isetup-2.0.19.exe', 240),
+    'inno-3': ('Inno Setup 3.0', private('inno-3'), 'isetup-3.0.7.exe', 240),
+    'inno-4': ('Inno Setup 4.2', private('inno-4'), 'isetup-4.2.7.exe', 240),
+    'inno-5': ('Inno Setup 5.2', private('inno-5'), 'isetup-5.2.3.exe', 240),
+    'nsis-20': ('NSIS 2.0', private('nsis-20'), 'nsis20.exe', 240),
+    'nsis-2': ('NSIS 2.46', private('nsis-2'), 'nsis-2.46-setup.exe', 240),
+    'nsis-3': ('NSIS 3.08', private('nsis-3'), 'nsis-3.08-setup.exe', 240),
+    'wise-32': ('Wise Installation System 32-bit', private('wise-python22'), 'Python-2.2.exe', 480),
     'wise-uplink': ('Wise Installation System 32-bit (game)', WORKLOADS / 'half-life-uplink', 'hluplink.exe', 300),
-    'msi-20': ('Windows Installer 2.0 redistributable (IExpress + MSI)', PRIVATE / 'msi-redist', 'instmsia.exe', 240),
+    'msi-20': ('Windows Installer 2.0 redistributable (IExpress + MSI)', private('msi-redist'), 'instmsia.exe', 240),
     # fx-inst-msi: a Windows Installer package opened as Explorer opens it
     # (Msi.Package "Open": msiexec /i), the reused Wine 10.0 MSI engine.
-    'msi-python24': ('Windows Installer package (Python 2.4, 2004)', PRIVATE / 'msi-python24', 'python-2.4.msi', 300),
-    'vb6-runtime': ('IExpress (VB6 SP6 runtime, advpack INF)', PRIVATE / 'vb6-runtime', 'vbrun60sp6.exe', 240),
-    'dx81': ('DirectX 8.1 redistributable (WinZip SE + DXSETUP)', PRIVATE / 'dx81', 'DX81Redist.exe', 300),
-    'dx9c': ('DirectX 9.0c redistributable (IExpress + DXSETUP)', PRIVATE / 'dx9c', 'directx_dec2006_redist.exe', 300),
+    'msi-python24': ('Windows Installer package (Python 2.4, 2004)', private('msi-python24'), 'python-2.4.msi', 300),
+    'vb6-runtime': ('IExpress (VB6 SP6 runtime, advpack INF)', private('vb6-runtime'), 'vbrun60sp6.exe', 240),
+    'dx81': ('DirectX 8.1 redistributable (WinZip SE + DXSETUP)', private('dx81'), 'DX81Redist.exe', 300),
+    'dx9c': ('DirectX 9.0c redistributable (IExpress + DXSETUP)', private('dx9c'), 'directx_dec2006_redist.exe', 300),
     'is5-pe': ('InstallShield 5.x PE stub (game demo)', WORKLOADS / 'heroes3-demo', 'h3demo.exe', 300),
-    'is-ar40': ('InstallShield 5.x self-extracting (Acrobat Reader 4)', PRIVATE / 'ar40', 'ar40por.exe', 300),
-    'is-ar505': ('InstallShield 5.5/6 self-extracting (Acrobat Reader 5)', PRIVATE / 'ar505', 'RP505ENU.EXE', 300),
-    'is-ar30-32': ('InstallShield 3 32-bit self-extracting (Acrobat Reader 3)', PRIVATE / 'ar30-32', 'AR32E30.EXE', 240),
-    'isx2': ('InstallShield Express 2 product setup', PRIVATE / 'isexpress2', 'isx2.exe', 240),
+    'is-ar40': ('InstallShield 5.x self-extracting (Acrobat Reader 4)', private('ar40'), 'ar40por.exe', 300),
+    'is-ar505': ('InstallShield 5.5/6 self-extracting (Acrobat Reader 5)', private('ar505'), 'RP505ENU.EXE', 300),
+    'is-ar30-32': ('InstallShield 3 32-bit self-extracting (Acrobat Reader 3)', private('ar30-32'), 'AR32E30.EXE', 240),
+    'isx2': ('InstallShield Express 2 product setup', private('isexpress2'), 'isx2.exe', 240),
     # fx-inst-ikernel: InstallShield 6 (IKernel.exe local COM server, setup.inx) game demo of 2000.
     'is6-mdk2': ('InstallShield 6 IKernel (game demo)', sample('mdk2-demo'), 'MDK2Demo.exe', 600),
     'iexpress-aoe': ('IExpress + Microsoft game setup (setupenu.dll)', WORKLOADS / 'aoe-trial', 'MSAoE.exe', 300),
@@ -91,7 +106,7 @@ FAMILIES = {
     'ghost-studio': ('Ghost Installer Studio demo setup', PRIVATE / 'ghost-studio', 'GIStudioDemo.exe', 300),
     'gentee': ('Gentee installer', PRIVATE / 'gentee-gen', 'Setup Generator.ver.2000.2.6.Multi (eng).exe', 240),
     'is5-ne-worms': ('InstallShield 5 NE stub (Worms CD, fx-wormsauto)', main_tree() / 'legacy/local/worms-cd', 'Install.exe', 0),
-    'is3-16': ('InstallShield 3 16-bit self-extracting', PRIVATE / 'ar30-16', 'AR16E30.EXE', 0),
+    'is3-16': ('InstallShield 3 16-bit self-extracting', private('ar30-16'), 'AR16E30.EXE', 0),
 }
 
 
@@ -100,7 +115,11 @@ FAMILIES = {
 # dialog mnemonic, '!' is Escape, '~' Tab, '_' Space, '^'/'=' Up/Down). A family whose wizard has a
 # non-default page (a licence to accept,
 # a Cancel default) lists its sequence here; the others run on Enter alone.
-ANSWERS = {'inno-4': '.NA_NNNNIIFFF', 'inno-5': '.NA_NNNNIIFFF', 'winzipse-ut': 'NNNIFF', 'blizzard-sc': 'A.N!!!',
+# NSIS 2.46 (Modern UI 2): Welcome, Licence, Components, Directory (Enter each), then install and the Finish
+# page, whose two checked boxes would start the installed program and a viewer: Space unchecks the focused one,
+# Tab moves, Enter presses Finish. (fx-inst-engines round 1)
+ANSWERS = {'nsis-2': '...._~_.', 'nsis-20': '...._.', 'nsis-3': '...._~_.', 'inno-2': '.Y...._.', 'inno-3': '.NA_NNNNI_F',
+           'inno-4': '.NA_NNNNIIFFF', 'inno-5': '.NA_NNNNIIFFF', 'winzipse-ut': 'NNNIFF', 'blizzard-sc': 'A.N!!!',
            # fx-gap61 G7: the IExpress extractor's licence page holds a read-only multiline edit with the focus, which keeps
            # Enter on Windows too: the user accepts with the "Yes" button (&Yes)
            'dx9c': 'Y',
@@ -148,7 +167,7 @@ START_MENU_UNINSTALL = {'blizzard-diablo'}
 # The census runs every UninstallString as Add/Remove Programs runs it (apps/desktop/win32_registry.c,
 # uninstall_record): CreateProcess(NULL, line), the documented split search, the found image quoted in the child's
 # command line (Wine 10.0 get_file_name), so the uninstaller's argv[0] is the whole path.
-UNINSTALL_ANSWERS = {'inno-4': 'Y.', 'inno-5': 'Y.', 'blizzard-sc': 'U.', 'winzipse-ut': 'NNNFF', 'winzipse-rct': '.yn..', 'gentee': '.'}
+UNINSTALL_ANSWERS = {'inno-2': 'Y.', 'inno-3': 'Y.', 'inno-4': 'Y.', 'inno-5': 'Y.', 'blizzard-sc': 'U.', 'winzipse-ut': 'NNNFF', 'winzipse-rct': '.yn..', 'gentee': '.'}
 
 
 # Gentee's uninstaller ends on a custom window ("Uninstallation was successful", the files that were created after the
@@ -639,7 +658,8 @@ def run_one(name, seconds=None, options=None, until=None):
             if stage == 'completed' and (installed_registry or menu) and not os.environ.get('CIUKI_CENSUS_NO_UNINSTALL'):
                 result['uninstall'] = run_uninstaller(service, test_is5boot,
                     installed_registry or {'-': {'uninstallstring': menu}}, seconds or limit,
-                    (options_for(name, uninstall=True) + ' ' + os.environ.get('CIUKI_CENSUS_OPTIONS', '')).strip())
+                    (options_for(name, uninstall=True) + ' ' + os.environ.get('CIUKI_CENSUS_OPTIONS', '') + ' ' +
+                     os.environ.get('CIUKI_CENSUS_UNOPTIONS', '')).strip())
                 result['uninstall']['files_before'] = installed_files
                 after = [p for p in (service.root / 'C').rglob('*') if p.is_file()
                          and 'System' not in p.relative_to(service.root / 'C').parts[:1]
@@ -706,9 +726,15 @@ def run_uninstaller(service, test_is5boot, entries, seconds, options):
         logs = [test_is5boot.records(c) for c in list(service.children) if c.process.pid not in before]
         outcome['presses'] = sum(len(re.findall(r'^GAME default n=', log, re.M)) for log in logs)
         outcome['windows'] = sum(len(set(re.findall(r'^GAME desktop op=2 window=(\d+) generation=(\d+)', log, re.M))) for log in logs)
+        outcome['processes'] = [{'exit': c.process.poll(), 'log_lines': len(test_is5boot.records(c).splitlines()),
+                                 'presses': len(re.findall(r'^GAME default n=', test_is5boot.records(c), re.M))}
+                                for c in list(service.children) if c.process.pid not in before]
+        # CiukiOS's own refusals and faults in the uninstaller's processes (never installer text)
+        outcome['records'] = [r for log in logs for r in own_records(log)
+                              if r.startswith(('REFUSE', 'FAULT', 'fault', 'REPORT', '[win32] load', '[win32] lookup-miss'))][:12]
         if os.environ.get('CIUKI_CENSUS_VERBOSE'):
             outcome['log'] = [line[:140] for log in logs for line in log.splitlines()
-                              if line.startswith(('GAME default', 'GAME desktop op=2 ', 'GAME desktop op=5 ', 'GAME desktop op=71', 'GAME installer'))][:80]
+                              if line.startswith(('GAME default', 'GAME desktop op=2 ', 'GAME desktop op=5 ', 'GAME desktop op=71', 'GAME installer', 'GAME thread', 'GAME apicall', 'GAME apiresult', 'GAME api-count'))][:400]
         break
     return outcome
 

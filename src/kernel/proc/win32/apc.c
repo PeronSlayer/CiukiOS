@@ -213,36 +213,6 @@ static struct proc_thread *context_target(struct proc_thread *caller, uint32_t h
     }
     return 0;
 }
-static void merge_context(struct ciuki_w32_context *dst, const struct ciuki_w32_context *src, uint32_t f)
-{
-    if (f & 1) {
-        dst->ebp = src->ebp;
-        dst->eip = src->eip;
-        dst->cs = src->cs;
-        dst->eflags = src->eflags;
-        dst->esp = src->esp;
-        dst->ss = src->ss;
-    }
-    if (f & 2) {
-        dst->edi = src->edi;
-        dst->esi = src->esi;
-        dst->ebx = src->ebx;
-        dst->edx = src->edx;
-        dst->ecx = src->ecx;
-        dst->eax = src->eax;
-    }
-    if (f & 4) {
-        dst->gs = src->gs;
-        dst->fs = src->fs;
-        dst->es = src->es;
-        dst->ds = src->ds;
-    }
-    if (f & 8)
-        dst->floating = src->floating;
-    if (f & 0x20)
-        memcpy(dst->extended, src->extended, 512);
-    memset(dst->debug, 0, sizeof(dst->debug));
-}
 uint32_t w32_context_call(struct proc_thread *caller, struct ciuki_w32_context_args *a)
 {
     struct proc_thread *t = context_target(caller, a->thread);
@@ -284,7 +254,7 @@ uint32_t w32_context_call(struct proc_thread *caller, struct ciuki_w32_context_a
         struct ciuki_w32_context c = { 0 };
         if (a->action == W32_CTX_GET) {
             c.flags = f;
-            merge_context(&c, s->context, f);
+            w32_context_merge(&c, s->context, f);
             if (copy_to_user(a->context, &c, sizeof(c)))
                 a->error = 998;
         } else {
@@ -296,13 +266,13 @@ uint32_t w32_context_call(struct proc_thread *caller, struct ciuki_w32_context_a
                 a->error = 998;
                 return 0;
             }
+            /* w32crash: the named parts over the saved state, sanitized as
+             * Windows' NtSetContextThread does (never refused). */
             struct ciuki_w32_context merged = *s->context;
-            merge_context(&merged, &c, f);
             merged.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | (g_cpu_fxsr ? W32_CONTEXT_EXTENDED : 0);
-            if (!w32_context_validate(&merged, t->process->memory, g_cpu_fxsr, fpu_mxcsr_mask()))
-                a->error = 87;
-            else
-                *s->context = merged;
+            c.flags = f;
+            w32_context_apply(&merged, &c, g_cpu_fxsr, fpu_mxcsr_mask());
+            *s->context = merged;
         }
     } else
         a->error = 87;

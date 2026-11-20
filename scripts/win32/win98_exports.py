@@ -16,6 +16,11 @@ Sources:
   4.80 on the Windows line); ordinal-only KERNEL32 exports: Chappell
   .../kernel32/history/ords410.htm and Wine 10.0 dlls/kernel32/kernel32.spec
   ("win95 dlls import kernel32.dll by ordinal").
+* USER32, GDI32 and WINMM 4.10.2222 (fx-gap61 g61w32r3): names and ordinals
+  read from the export directories of the real Windows 98 SE DLLs by the
+  rust-dos project's tools/win98_ordinals.py (https://github.com/dividebysandwich/
+  rust-dos/tree/2a302ff/src/win32/ordinals, retrieved 2026-11-19), frozen in
+  config/win98-exports.json; see docs/validation/fx-gap61-w32exports.md.
 * ABI widths: the pinned Wine 10.0 .spec files (stub_signatures.CATALOG).
 * DirectX 5 DSETUP.DLL ordinals: export directory of the DirectX 5
   redistributable (metadata only, read from the private acceptance media).
@@ -120,7 +125,9 @@ KERNEL32 = _table([
         BuildCommDCBA BuildCommDCBAndTimeoutsA BuildCommDCBAndTimeoutsW BuildCommDCBW CommConfigDialogA
         CommConfigDialogW GetCommConfig GetDefaultCommConfigA GetDefaultCommConfigW SetCommConfig
         SetDefaultCommConfigA SetDefaultCommConfigW PurgeComm TransmitCommChar WaitCommEvent
-        SetTimeZoneInformation'''),
+        SetTimeZoneInformation
+        SetLocaleInfoA SetLocaleInfoW SetComputerNameA SetComputerNameW
+        Heap32First Heap32ListFirst Heap32ListNext Heap32Next'''),
     # Windows 95/98/Me export these but do not support them (Microsoft Learn:
     # "Windows 95/98/Me: Unsupported"); same Windows 98 result.
     (0, '''CopyFileExA CopyFileExW GetProcessPriorityBoost GetThreadPriorityBoost ReadFileScatter
@@ -133,14 +140,14 @@ KERNEL32 = _table([
     (0, '''BackupRead BackupSeek BackupWrite BeginUpdateResourceA BeginUpdateResourceW
         ContinueDebugEvent CreateIoCompletionPort CreateRemoteThread DebugActiveProcess
         DefineDosDeviceA DefineDosDeviceW EndUpdateResourceA EndUpdateResourceW
-        FindCloseChangeNotification FindNextChangeNotification FoldStringA FoldStringW
-        GenerateConsoleCtrlEvent GetDevicePowerState GetMailslotInfo GetNumberOfConsoleMouseButtons
+        FoldStringA FoldStringW
+        GenerateConsoleCtrlEvent GetDevicePowerState GetNumberOfConsoleMouseButtons
         GetProcessTimes GetProcessWorkingSetSize GetQueuedCompletionStatus GetThreadSelectorEntry
-        GetThreadTimes Heap32First Heap32ListFirst Heap32ListNext Heap32Next
+        GetThreadTimes
         QueryDosDeviceA QueryDosDeviceW ReadDirectoryChangesW RequestDeviceWakeup
         RequestWakeupLatency CancelDeviceWakeupRequest SetCalendarInfoA SetCalendarInfoW
-        SetComputerNameA SetComputerNameW SetConsoleCP SetConsoleOutputCP SetLocaleInfoA
-        SetLocaleInfoW SetMailslotInfo SetVolumeLabelW SetProcessWorkingSetSize SetSystemPowerState
+        SetConsoleCP SetConsoleOutputCP
+        SetVolumeLabelW SetProcessWorkingSetSize SetSystemPowerState
         SetSystemTimeAdjustment SetThreadAffinityMask SetThreadLocale
         Toolhelp32ReadProcessMemory UpdateResourceA UpdateResourceW
         WaitForDebugEvent WriteConsoleInputW InvalidateNLSCache GetHandleContext SetHandleContext
@@ -152,8 +159,11 @@ KERNEL32 = _table([
         K32WOWGlobalUnlock16 MapHModuleLS MapHModuleSL'''),
     (3, '''CreateTapePartition EraseTape GetTapeParameters GetTapePosition GetTapeStatus PrepareTape
         SetTapeParameters SetTapePosition WriteTapemark GetWriteWatch ResetWriteWatch'''),
-    (4, '''CreateMailslotA CreateMailslotW FindFirstChangeNotificationA FindFirstChangeNotificationW
-        GetCompressedFileSizeA GetCompressedFileSizeW'''),
+    (4, '''GetCompressedFileSizeA GetCompressedFileSizeW'''),
+    # fx-gap61 w32r3: directory change notifications (notify.c over the VFS
+    # watch service, W32_F_WATCH) and mailslots (mailslot.c over call 105).
+    (IMPL, '''FindFirstChangeNotificationA FindFirstChangeNotificationW FindNextChangeNotification
+        FindCloseChangeNotification CreateMailslotA CreateMailslotW GetMailslotInfo SetMailslotInfo'''),
     # Windows 95/98 internals (VxD, 16-bit thunks, Win32s, private string and
     # callback helpers) without a failure value: exported so that an importer
     # loads; a call stops with STATUS_NOT_IMPLEMENTED and one diagnostic.
@@ -195,11 +205,8 @@ ADVAPI32 = _table([
         CloseEventLog
        
        
-        CreatePrivateObjectSecurity CreateProcessAsUserA CryptAcquireContextW CryptContextAddRef
-        CryptDuplicateHash CryptDuplicateKey CryptEnumProviderTypesA CryptEnumProviderTypesW
-        CryptEnumProvidersA CryptEnumProvidersW CryptGetDefaultProviderA CryptGetDefaultProviderW
-        CryptSetProviderExA CryptSetProviderExW CryptSetProviderW CryptSignHashW
-        CryptVerifySignatureW DeleteAce DeregisterEventSource DestroyPrivateObjectSecurity
+        CreatePrivateObjectSecurity CreateProcessAsUserA
+        DeleteAce DeregisterEventSource DestroyPrivateObjectSecurity
         DuplicateToken DuplicateTokenEx EnumDependentServicesA EnumDependentServicesW
         EnumServicesStatusA EnumServicesStatusW EqualPrefixSid FindFirstFreeAce GetAce
         GetAclInformation GetCurrentHwProfileW GetKernelObjectSecurity GetNumberOfEventLogRecords
@@ -244,14 +251,21 @@ ADVAPI32 = _table([
     (None, 'RegRemapPreDefKey'),
     # GetSecurityDescriptorLength returns the length; 0 for an invalid descriptor.
     (0, 'GetSecurityDescriptorLength'),
-    # CryptoAPI 1.0 (ADVAPI32 "4.0 from Windows NT 4.0, and higher", so in
-    # 4.80): Windows 98 SE routes it to the Microsoft Base Cryptographic
-    # Provider, which CiukiOS does not ship; every call fails (FALSE, 120).
-    (0, '''CryptAcquireContextA CryptCreateHash CryptDecrypt CryptDeriveKey CryptDestroyHash
-        CryptDestroyKey CryptEncrypt CryptExportKey CryptGenKey CryptGenRandom CryptGetHashParam
-        CryptGetKeyParam CryptGetProvParam CryptGetUserKey CryptHashData CryptHashSessionKey
-        CryptImportKey CryptReleaseContext CryptSetHashParam CryptSetKeyParam CryptSetProvParam
-        CryptSetProviderA CryptSignHashA CryptVerifySignatureA'''),
+    # CryptoAPI 1.0 (ADVAPI32 "4.0 from Windows NT 4.0, and higher" and
+    # "4.80 and higher"): Windows 98 SE routes it to the Microsoft Base
+    # Cryptographic Provider. fx-gap61 (W32-2): the client is Wine 10.0's
+    # advapi32 crypt.c built as the upper module ADVCRYPT (patch 0043), which
+    # the facade forwards these names to (scripts/win32/facades.CRYPT_FORWARDS),
+    # and the provider is RSAENH (HKLM Software\Microsoft\Cryptography\Defaults).
+    (IMPL, '''CryptAcquireContextA CryptAcquireContextW CryptContextAddRef CryptCreateHash
+        CryptDecrypt CryptDeriveKey CryptDestroyHash CryptDestroyKey CryptDuplicateHash
+        CryptDuplicateKey CryptEncrypt CryptEnumProviderTypesA CryptEnumProviderTypesW
+        CryptEnumProvidersA CryptEnumProvidersW CryptExportKey CryptGenKey CryptGenRandom
+        CryptGetDefaultProviderA CryptGetDefaultProviderW CryptGetHashParam CryptGetKeyParam
+        CryptGetProvParam CryptGetUserKey CryptHashData CryptHashSessionKey CryptImportKey
+        CryptReleaseContext CryptSetHashParam CryptSetKeyParam CryptSetProvParam
+        CryptSetProviderA CryptSetProviderExA CryptSetProviderExW CryptSetProviderW
+        CryptSignHashA CryptSignHashW CryptVerifySignatureA CryptVerifySignatureW'''),
 ])
 
 # Windows 9x DirectDraw/DirectSound HAL exports used by DirectX 2-5 runtime
@@ -280,7 +294,19 @@ GDI32 = _table([
         GetMetaFileA GetMetaFileW GetMetaRgn GetRasterizerCaps GetRelAbs GetWorldTransform
         ModifyWorldTransform PlayEnhMetaFileRecord PolyTextOutA PolyTextOutW SetColorSpace
         SetGraphicsMode SetICMMode SetICMProfileA SetICMProfileW SetMetaRgn SetRelAbs
-        SetVirtualResolution SetWorldTransform GetOutlineTextMetricsW GetGlyphOutline''')])
+        SetVirtualResolution SetWorldTransform GetOutlineTextMetricsW GetGlyphOutline'''),
+    # fx-gap61 g61w32r3: the rest of the Windows 98 SE GDI32 export set (config/win98-exports.json). The font
+    # resource, kerning-free float width and EUDC entry points have no Windows 98 backing in CiukiOS; the
+    # builder emits them as typed W21 stubs (FALSE/NULL/0 with ERROR_CALL_NOT_IMPLEMENTED).
+    (0, '''AddFontResourceW CombineTransform CreateScalableFontResourceW EnableEUDC EnumFontsW
+        GdiGetBatchLimit GetCharABCWidthsFloatW GetCharWidthFloatW RemoveFontResourceW SetLayout
+        SetMagicColors UpdateICMRegKeyA UpdateICMRegKeyW'''),
+    # Windows 9x GDI internals (spooler journal, 16-bit palette hooks, device-capabilities extension):
+    # no documented prototype, no failure value.
+    (None, '''ByeByeGDI CheckColorsInGamut ColorCorrectPalette ColorMatchToTarget DeviceCapabilitiesEx
+        DeviceCapabilitiesExA DeviceCapabilitiesExW GdiPlayDCScript GdiPlayJournal GdiPlayScript
+        GetFontResourceInfo SetFontEnumeration gdiPlaySpoolStream pfnRealizePalette pfnSelectPalette'''),
+])
 
 # USER32: the Windows 95/98 DDEML and input/shell exports that the Visual
 # Basic 5 runtime (MSVBVM50.DLL, shipped on game CDs next to VB setup
@@ -288,7 +314,58 @@ GDI32 = _table([
 # Windows 98 SE USER32 export table only importer-proven names are listed.
 USER32 = _table([(0, '''AttachThreadInput DdeAbandonTransaction DdePostAdvise DdeQueryConvInfo
     DdeSetUserHandle DdeAddData DdeConnectList DdeDisconnectList DdeEnableCallback
-    DdeKeepStringHandle DdeQueryNextServer DdeReconnect GetShellWindow ShowWindowAsync''')])
+    DdeKeepStringHandle DdeQueryNextServer DdeReconnect GetShellWindow ShowWindowAsync'''),
+    # fx-gap61 g61w32r3: the rest of the Windows 98 SE USER32 export set (config/win98-exports.json). Each
+    # name is a typed W21 stub (FALSE/NULL/0 with ERROR_CALL_NOT_IMPLEMENTED) unless USER32_ALIASES maps it
+    # to an implementation; Windows 98 itself does not implement the desktop/window-station and NT
+    # security families it exports.
+    (0, '''AlignRects AnimateWindow BlockInput BroadcastSystemMessage BroadcastSystemMessageA
+        BroadcastSystemMessageW CallMsgFilter CascadeChildWindows ChangeDisplaySettingsExA
+        ChangeMenuA ChangeMenuW CloseDesktop CloseWindowStation CreateDesktopA CreateDesktopW
+        CreateWindowStationA CreateWindowStationW DdeImpersonateClient DdeSetQualityOfService
+        DragObject DrawCaption DrawCaptionTempA DrawCaptionTempW DrawFrame DrawMenuBarTemp
+        EditWndProc EndTask EnumDesktopWindows EnumDesktopsA EnumDesktopsW EnumDisplayDevicesA
+        EnumDisplaySettingsExA EnumPropsA EnumPropsExA EnumPropsExW EnumPropsW EnumWindowStationsA
+        EnumWindowStationsW FlashWindowEx GetAltTabInfo GetClassWord GetCursorInfo GetGUIThreadInfo
+        GetGuiResources GetInputDesktop GetInputState GetInternalWindowPos GetKBCodePage
+        GetMessageExtraInfo GetMouseMovePoints GetProcessDefaultLayout GetProcessWindowStation
+        GetScrollBarInfo GetThreadDesktop GetTitleBarInfo GetUserObjectInformationA
+        GetUserObjectInformationW GetUserObjectSecurity GetWindowModuleFileNameA
+        GetWindowModuleFileNameW IMPGetIMEA IMPGetIMEW IMPQueryIMEA IMPQueryIMEW IMPSetIMEA
+        IMPSetIMEW ImpersonateDdeClientWindow InSendMessageEx IsHungThread LockWindowStation
+        LookupIconIdFromDirectory LookupIconIdFromDirectoryEx MenuItemFromPoint OpenDesktopA
+        OpenDesktopW OpenInputDesktop OpenWindowStationA OpenWindowStationW PaintDesktop
+        RealChildWindowFromPoint RealGetWindowClass RegisterDeviceNotificationA
+        RegisterDeviceNotificationW RegisterLogonProcess RegisterSystemThread RegisterTasklist
+        SendIMEMessageExA SendIMEMessageExW SendMessageCallbackA SendMessageCallbackW SetClassWord
+        SetDebugErrorLevel SetDeskWallpaper SetInternalWindowPos SetLastErrorEx SetLogonNotifyWindow
+        SetMessageExtraInfo SetMessageQueue SetProcessDefaultLayout SetProcessWindowStation
+        SetShellWindow SetSysColorsTemp SetSystemCursor SetThreadDesktop SetUserObjectInformationA
+        SetUserObjectInformationW SetUserObjectSecurity SwapMouseButton SwitchDesktop
+        SwitchToThisWindow TileChildWindows UnloadKeyboardLayout UnlockWindowStation
+        UnregisterDeviceNotification UserClientDllInitialize UserSignalProc WINNLSEnableIME
+        WINNLSGetEnableStatus WINNLSGetIMEHotkey'''),
+    # Windows 9x internals (USER16 helpers, power management, shell hooks) without a documented
+    # prototype: no failure value; exported so that an importer loads, a call stops with
+    # STATUS_NOT_IMPLEMENTED and one diagnostic.
+    (None, '''ClientThreadConnect GetNextQueueWindow HasSystemSleepStarted InitSharedTable InitTask
+        ModifyAccess PlaySoundEvent RegisterNetworkCapabilities SetDesktopBitmap
+        SetWindowFullScreenState SysErrorBox UserIsSystemResumeAutomatic UserSetDeviceHoldState
+        UserTickleTimer WNDPROC_CALLBACK WinOldAppHackoMatic YieldTask _SetProcessDefaultLayout'''),
+])
+
+# Windows 98 SE exports that are another export's implementation (same stack width): Wine 10.0
+# user32.spec (`IsDialogMessage` -> IsDialogMessageA, `TranslateAccelerator` -> TranslateAcceleratorA)
+# and winmm.spec (`DrvClose` -> CloseDriver, `DrvDefDriverProc` -> DefDriverProc, `DrvOpen` ->
+# OpenDriver, `DrvSendMessage` -> SendDriverMessage, `DrvOpenA` -> OpenDriverA).
+ALIASES = {'user32.dll': {'IsDialogMessage': 'IsDialogMessageA',
+                          'TranslateAccelerator': 'TranslateAcceleratorA'},
+           'winmm.dll': {'DrvClose': 'CloseDriver', 'DrvDefDriverProc': 'DefDriverProc',
+                         'DrvOpen': 'OpenDriver', 'DrvSendMessage': 'SendDriverMessage',
+                         'DrvOpenA': 'OpenDriverA',
+                         # Windows 98: PlaySound (ordinal 18) is the ANSI PlaySoundA (ordinal 2); the old
+                         # `PlaySound @2` alias of f5-15B is replaced by the pinned ordinals.
+                         'PlaySound': 'PlaySoundA'}}
 
 # WINMM 4.03 (Windows 98): multimedia exports the census and the trial media
 # import (RollerCoaster Tycoon writes saves with mmioCreateChunk/mmioWrite;
@@ -302,6 +379,15 @@ WINMM = _table([
     # Custom I/O procedures, renames and buffer changes of the MMIO layer.
     (2, 'mmioSetBuffer mmioRenameA mmioRenameW'),
     (0, 'mmioSendMessage mmioInstallIOProcA mmioInstallIOProcW'),
+    # fx-gap61 g61w32r3: the rest of the Windows 98 SE WINMM export set (config/win98-exports.json). The
+    # installable-driver callbacks, MIDI patch caching/connection and MCI command-table entry points need
+    # a driver host CiukiOS does not have: BOOL/UINT/DWORD 0 or MMSYSERR_NOTSUPPORTED with error 120.
+    (0, '''DriverCallback GetDriverFlags mciDriverNotify mciDriverYield mciFreeCommandResource
+        mciGetDriverData mciLoadCommandResource mciSetDriverData'''),
+    (2, '''midiConnect midiDisconnect midiInMessage midiOutCacheDrumPatches midiOutCachePatches
+        midiOutMessage midiStreamPosition'''),
+    # 16-bit thunk glue (WINMM.DLL <-> MMSYSTEM.DLL): no prototype, no failure value.
+    (None, 'mmioInstallIOProc16 winmmf_ThunkData32 winmmsl_ThunkData32'),
 ])
 
 # DirectX 5 DSETUP.DLL export ordinals (DSETUP32.DLL imports 7, 12, 13, 14).
@@ -337,8 +423,52 @@ ABI = {('kernel32.dll', 'Heap32First'): 3, ('kernel32.dll', 'Heap32ListNext'): 2
        ('advapi32.dll', 'SetEntriesInAccessListA'): 6, ('advapi32.dll', 'SetEntriesInAccessListW'): 6,
        ('advapi32.dll', 'SetEntriesInAuditListA'): 6, ('advapi32.dll', 'SetEntriesInAuditListW'): 6,
        ('advapi32.dll', 'SetNamedSecurityInfoExA'): 9, ('advapi32.dll', 'SetNamedSecurityInfoExW'): 9,
-       ('advapi32.dll', 'SetSecurityInfoExA'): 9, ('advapi32.dll', 'SetSecurityInfoExW'): 9}
+       ('advapi32.dll', 'SetSecurityInfoExA'): 9, ('advapi32.dll', 'SetSecurityInfoExW'): 9,
+       # USER32 exports Wine 10.0 lists as `stub` (no argument list): widths of the documented or
+       # header-published prototypes (winuser.h GetMouseMovePoints, winnls32.h IMP*IME, EndTask,
+       # LockWindowStation/UnlockWindowStation, DrawFrame, IsHungThread).
+       ('user32.dll', 'GetMouseMovePoints'): 5, ('user32.dll', 'IMPGetIMEA'): 2,
+       ('user32.dll', 'IMPGetIMEW'): 2, ('user32.dll', 'IMPQueryIMEA'): 1,
+       ('user32.dll', 'IMPQueryIMEW'): 1, ('user32.dll', 'IMPSetIMEA'): 2,
+       ('user32.dll', 'IMPSetIMEW'): 2, ('user32.dll', 'EndTask'): 3,
+       ('user32.dll', 'LockWindowStation'): 1, ('user32.dll', 'UnlockWindowStation'): 1,
+       ('user32.dll', 'GetInputDesktop'): 0, ('user32.dll', 'DrawFrame'): 4,
+       ('user32.dll', 'IsHungThread'): 1}
 _UNSET = object()
+
+# Windows 98 SE export ordinals (config/win98-exports.json: the export directory of the real DLLs).
+# `pins(dll)` maps a name to its ordinal; `unnamed(dll)` lists the ordinal-only slots (no name in the
+# export table, e.g. GDI32 100-104, WINMM 1, 3, 4). Builders export every named obligation and every
+# name they already export at its Windows 98 ordinal, because ordinal imports bind by number.
+_FROZEN = None
+
+
+def _frozen():
+    global _FROZEN
+    if _FROZEN is None:
+        import json
+        from pathlib import Path
+        path = Path(__file__).resolve().parents[2] / 'config/win98-exports.json'
+        _FROZEN = json.loads(path.read_text())['dlls']
+    return _FROZEN
+
+
+def pins(dll):
+    """Name -> Windows 98 SE ordinal of every named export of DLL ({} when no table is frozen)."""
+    row = _frozen().get(dll.lower(), {})
+    return dict(row.get('ordinals', {}))
+
+
+def unnamed(dll):
+    """Ordinal-only slots of the Windows 98 SE DLL, as ordinals."""
+    row = _frozen().get(dll.lower(), {}).get('ordinal_only', {})
+    return sorted(o for name, o in row.items() if name.startswith('#'))  # KERNEL32's carry names: ORDINALS
+
+
+def pin_suffix(dll, name):
+    """' @N' for a name with a frozen Windows 98 ordinal, else ''."""
+    ordinal = pins(dll).get(name)
+    return f' @{ordinal}' if ordinal else ''
 
 
 def names(dll):

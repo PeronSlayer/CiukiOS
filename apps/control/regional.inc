@@ -2,13 +2,21 @@
  * SPDX-License-Identifier: MIT */
 #include "l10n.h"   /* fx-l10n: Display language (the control text domain) */
 enum { C_REG_TABS=1800, C_REG_PRESET, C_REG_APPLY, C_REG_OK, C_REG_CANCEL, C_REG_LANGUAGE,
-       C_REG_FIELD=1820, C_REG_LABEL=1840, C_REG_NOTE=1860 };
+       C_REG_FIELD=1820, C_REG_LABEL=1850, C_REG_NOTE=1880 };   /* fx-gap61 w32r3: 30 fields per block (REG_FIELDS is 26) */
 static const char *const regional_labels[REG_FIELDS]={
     N_("Decimal symbol:"),N_("Digit grouping symbol:"),N_("Decimal digits:"),N_("Negative number format:"),
     N_("Grouping size:"),N_("Currency symbol:"),N_("Decimal symbol:"),N_("Digit grouping symbol:"),
     N_("Decimal digits:"),N_("Negative number format:"),N_("Position of currency symbol:"),
-    N_("Short date:"),N_("Long date:"),N_("Time format:"),N_("AM symbol:"),N_("PM symbol:"),N_("Measurement system:")
+    N_("Short date:"),N_("Long date:"),N_("Time format:"),N_("AM symbol:"),N_("PM symbol:"),N_("Measurement system:"),
+    /* fx-gap61 w32r3: the values SetLocaleInfo sets. Windows 98 Regional Settings shows the list
+     * separator, the negative sign, the leading zeroes and the currency digit grouping; the others
+     * (positive sign, first day and week, paper size, year-month picture) have no page and are kept. */
+    N_("List separator:"),N_("Display leading zeroes:"),N_("Negative sign symbol:"),N_("Grouping size:"),
+    N_("Positive sign symbol:"),N_("First day of week:"),N_("First week of year:"),N_("Paper size:"),N_("Year and month:")
 };
+/* The rows of the Number and Currency tabs after their contiguous range. */
+static const unsigned regional_number_extra[]={REG_NEGSIGN,REG_LZERO,REG_LIST};
+static const unsigned regional_currency_extra[]={REG_MON_GROUPING};
 static int regional_dirty(struct cp_app *a)
 {
     if(a->settings_reload_error || memcmp(&a->regional_edit,&a->cfg.regional,sizeof(a->regional_edit)) || a->regional_language!=a->regional_language_saved) return 1;
@@ -153,19 +161,29 @@ static void regional_build(struct cp_app *a)
     } else {
         unsigned first=a->regional_tab==1?REG_DECIMAL:a->regional_tab==2?REG_SYMBOL:a->regional_tab==3?REG_TIME:REG_DATE;
         unsigned end=a->regional_tab==1?REG_SYMBOL:a->regional_tab==2?REG_DATE:a->regional_tab==3?REG_MEASURE:REG_TIME;
+        unsigned rows[12],row_count=0;
+        for(unsigned i=first;i<end;i++) rows[row_count++]=i;
+        if(a->regional_tab==1) for(unsigned k=0;k<sizeof(regional_number_extra)/sizeof(*regional_number_extra);k++) rows[row_count++]=regional_number_extra[k];
+        if(a->regional_tab==2) for(unsigned k=0;k<sizeof(regional_currency_extra)/sizeof(*regional_currency_extra);k++) rows[row_count++]=regional_currency_extra[k];
         int y=48;
-        for(unsigned i=first;i<end;i++,y+=34) {
+        for(unsigned r=0;r<row_count;r++,y+=34) {
+            unsigned i=rows[r];
             add(a,DU_LABEL,C_REG_LABEL+(int)i,24,y+4,250,18,_(regional_labels[i]));
             unsigned count=regional_format_count(i);
             if(regional_picture_slot(i)>=0) regional_picture_build(a,i,y);
-            else if(i==REG_DIGITS || i==REG_MON_DIGITS || i==REG_GROUPING) {
+            else if(i==REG_LZERO) {
+                /* Windows 98: "Display leading zeroes", 0.7 or .7 (LOCALE_ILZERO 1 or 0). */
+                static struct du_item zeroes[2]={{.text={".7"}},{.text={"0.7"}}};
+                struct du_widget *f=add(a,DU_COMBO,C_REG_FIELD+(int)i,280,y,232,24,"");
+                du_combo_set(f,zeroes,2,a->regional_edit.value[i][0]=='0' ? 0u : 1u);
+            } else if(i==REG_DIGITS || i==REG_MON_DIGITS || i==REG_GROUPING || i==REG_MON_GROUPING) {
                 for(unsigned k=0;k<10;k++) {
                     snprintf(a->regional_number_text[k],sizeof(a->regional_number_text[k]),"%u",k);
                     a->regional_numbers[k]=(struct du_item){.text={a->regional_number_text[k]}};
                     a->regional_groups[k]=(struct du_item){.text={k ? a->regional_number_text[k] : _("None")}};
                 }
                 struct du_widget *f=add(a,DU_COMBO,C_REG_FIELD+(int)i,280,y,232,24,"");
-                du_combo_set(f,i==REG_GROUPING ? a->regional_groups : a->regional_numbers,10,(unsigned)atoi(a->regional_edit.value[i]));
+                du_combo_set(f,i==REG_GROUPING || i==REG_MON_GROUPING ? a->regional_groups : a->regional_numbers,10,(unsigned)atoi(a->regional_edit.value[i]));
             } else if(count) {
                 /* fx-cpfunc: a format order is chosen from examples drawn with the current symbols, as
                  * Windows 98 Regional Settings does (it was an edit field taking 0-4 / 0-3 / 0-15 with an
@@ -175,7 +193,6 @@ static void regional_build(struct cp_app *a)
                 struct du_widget *f=add(a,DU_COMBO,C_REG_FIELD+(int)i,280,y,232,24,""); du_combo_set(f,items,count,(unsigned)value);
             } else add(a,DU_EDIT,C_REG_FIELD+(int)i,280,y,232,22,a->regional_edit.value[i]);
         }
-        if(a->regional_tab==2) add(a,DU_LABEL,C_REG_NOTE,24,262,510,18,_("Digit grouping uses the size selected on the Number tab."));
         if(a->regional_tab>=3) add(a,DU_LABEL,C_REG_NOTE,24,222,510,38,_("Choose how the example date or time should appear."));
     }
 }

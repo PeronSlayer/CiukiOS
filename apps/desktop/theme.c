@@ -327,15 +327,53 @@ unsigned desk_utf8_decode(const char *s, size_t *used)
 
 int desk_text_cluster_advance(int font, const char *s, size_t *used)
 {
+    /* filesperf: printable ASCII that cannot begin a keycap is one cluster of
+     * one glyph; skip the emoji lookup and the second decode (T23 hot path:
+     * every list row is measured on each update). */
+    unsigned char c=(unsigned char)s[0];
+    if (c>=0x20 && c<0x7f && ((c!='#' && c!='*' && (c<'0' || c>'9')) || (unsigned char)s[1]<0x80)) {
+        *used=1; return desk_text_advance(font,c);
+    }
     int cell=du_emoji_lookup(s,(size_t)-1,used);
     size_t scalar; unsigned cp=desk_utf8_decode(s,&scalar);
     return cell>=0 ? desk_emoji_size(font) : desk_text_advance(font,cp);
 }
 
+/* filesperf2: the scaled advances of printable ASCII for one font, kept per thread and keyed by
+ * exactly what desk_text_advance reads (the face, and the zoom or appearance scale's pixels and
+ * atlas size), so a measure is one table read per character instead of the zoom/appearance
+ * resolution per glyph (desk_font_scale, glyph_index: 49% of a Files layout on the host twin).
+ * Results are identical: each entry is desk_text_advance(font, c). */
+struct ascii_advances { const struct desk_font *face; int font, pixels, size, plain; int16_t advance[0x7f - 0x20]; };
+static __thread struct ascii_advances ascii_memo[8];
+static int ascii_safe(const char *s)
+{
+    unsigned char c=(unsigned char)s[0];
+    return c>=0x20 && c<0x7f && ((c!='#' && c!='*' && (c<'0' || c>'9')) || (unsigned char)s[1]<0x80);
+}
+static const int16_t *ascii_advances(int font)
+{
+    int base=zoom_base(font), pixels=0, size=0, plain=0;
+    const struct desk_font *face;
+    if (base>=0) { face=zoom_face(base); pixels=zoom_pixels(base); size=face->size; }
+    else if (!desk_appearance_active) { face=font_plain(font); plain=1; }
+    else { face=font_plain(font); pixels=font_pixels(font); size=face->size; }
+    struct ascii_advances *m=&ascii_memo[(unsigned)font%8u];
+    if (m->face!=face || m->font!=font || m->pixels!=pixels || m->size!=size || m->plain!=plain) {
+        for (unsigned c=0x20;c<0x7f;c++) m->advance[c-0x20]=(int16_t)desk_text_advance(font,c);
+        m->face=face; m->font=font; m->pixels=pixels; m->size=size; m->plain=plain;
+    }
+    return m->advance;
+}
+
 int desk_text_measure_n(int font, const char *s, size_t chars)
 {
-    int w = 0;
+    int w = 0; const int16_t *ascii = NULL;
     for (size_t n = 0; *s && n < chars; n++) {
+        if (ascii_safe(s)) {
+            if (!ascii) ascii = ascii_advances(font);
+            w += ascii[(unsigned char)*s - 0x20]; s++; continue;
+        }
         size_t used;
         w += desk_text_cluster_advance(font,s,&used); s += used;
     }
@@ -346,10 +384,11 @@ int desk_text_measure(int font, const char *s) { return desk_text_measure_n(font
 
 size_t desk_text_fit_chars(int font, const char *s, int width)
 {
-    size_t n = 0; int w = 0;
+    size_t n = 0; int w = 0; const int16_t *ascii = NULL;
     while (*s) {
-        size_t used;
-        int a = desk_text_cluster_advance(font,s,&used);
+        size_t used = 1; int a;
+        if (ascii_safe(s)) { if (!ascii) ascii = ascii_advances(font); a = ascii[(unsigned char)*s - 0x20]; }
+        else a = desk_text_cluster_advance(font,s,&used);
         if (w + a > width) break;
         w += a; s += used; n++;
     }

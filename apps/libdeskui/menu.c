@@ -151,6 +151,14 @@ static const struct du_menu_item *open_items(const struct du_ui *u, unsigned *n,
     }
     *n = 0; return NULL;
 }
+/* fx-deskmotion: the drop-down the menu animation unrolls in this canvas
+ * (draw_menus clips it to the rows shown), 0 when the open menu is drawn
+ * in its own popup window or none is open. */
+int du_menu_reveal_box(const struct du_ui *u, struct du_rect *box)
+{
+    unsigned n;
+    return !u->popup_windows && open_items(u,&n,box) && box->w>0 && box->h>0;
+}
 
 static int item_top(const struct du_menu_item *items, unsigned index, struct du_rect box)
 {

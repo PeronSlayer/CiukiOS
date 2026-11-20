@@ -20,3 +20,7 @@ UNUSED(WritePrivateProfileStringA) UNUSED(WritePrivateProfileStructA)
 UNUSED(CreateFileMappingA) UNUSED(CreateSemaphoreA) UNUSED(DosDateTimeToFileTime) UNUSED(FileTimeToDosDateTime)
 UNUSED(FileTimeToLocalFileTime) UNUSED(FileTimeToSystemTime) UNUSED(k32_current_bias) UNUSED(OpenEventA)
 UNUSED(OpenSemaphoreA) UNUSED(VirtualQuery)
+/* wide.c's directory helpers (fx-gap61): GetSystem/WindowsDirectory and the TEMP path. */
+#ifndef RPC_NP_TEST   /* start_rpcss reaches GetSystemDirectoryW: rpc_np_transport_test.c models them */
+UNUSED(GetSystemDirectoryA) UNUSED(GetWindowsDirectoryA) UNUSED(GetTempPathA)
+#endif

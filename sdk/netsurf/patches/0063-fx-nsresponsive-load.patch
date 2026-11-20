@@ -1,0 +1,322 @@
+CiukiOS fx-nsresponsive round 3: per-turn work kinds (HTML, CSS, image), scripts compiled once and large ones on a background worker (the web API polyfill prewarmed at start-up), no EVENT_MAP lookup per DOM event when JS holds no event.
+
+--- a/netsurf/content/handlers/css/css.c
++++ b/netsurf/content/handlers/css/css.c
+@@ -36,6 +36,15 @@
+ #include "css/css.h"
+ #include "css/hints.h"
+ #include "css/internal.h"
++#ifdef CIUKI_NETSURF
++/* fx-nsresponsive round 3: work kinds of the running UI turn */
++#include "framebuffer/ciuki/responsive.h"
++#define CIUKI_WORK_BEGIN(kind) unsigned ciuki_work_depth = ciuki_work_begin(kind)
++#define CIUKI_WORK_END() ciuki_work_end(ciuki_work_depth)
++#else
++#define CIUKI_WORK_BEGIN(kind) do { } while (0)
++#define CIUKI_WORK_END() do { } while (0)
++#endif
+ 
+ /* Define to trace import fetches */
+ #undef NSCSS_IMPORT_TRACE
+@@ -274,8 +283,12 @@
+ static css_error nscss_process_css_data(struct content_css_data *c,
+ 		const char *data, unsigned int size)
+ {
+-	return css_stylesheet_append_data(c->sheet,
++	css_error error;
++	CIUKI_WORK_BEGIN(CIUKI_WORK_CSS);
++	error = css_stylesheet_append_data(c->sheet,
+ 			(const uint8_t *) data, size);
++	CIUKI_WORK_END();
++	return error;
+ }
+ 
+ /**
+@@ -308,7 +321,11 @@
+ {
+ 	css_error error;
+ 
+-	error = css_stylesheet_data_done(c->sheet);
++	{
++		CIUKI_WORK_BEGIN(CIUKI_WORK_CSS);
++		error = css_stylesheet_data_done(c->sheet);
++		CIUKI_WORK_END();
++	}
+ 
+ 	/* Process pending imports */
+ 	if (error == CSS_IMPORTS_PENDING) {
+--- a/netsurf/content/handlers/html/html.c
++++ b/netsurf/content/handlers/html/html.c
+@@ -38,6 +38,15 @@
+ #include "utils/messages.h"
+ #include "utils/talloc.h"
+ #include "utils/utf8.h"
++#ifdef CIUKI_NETSURF
++/* fx-nsresponsive round 3: work kinds of the running UI turn */
++#include "framebuffer/ciuki/responsive.h"
++#define CIUKI_WORK_BEGIN(kind) unsigned ciuki_work_depth = ciuki_work_begin(kind)
++#define CIUKI_WORK_END() ciuki_work_end(ciuki_work_depth)
++#else
++#define CIUKI_WORK_BEGIN(kind) do { } while (0)
++#define CIUKI_WORK_END() do { } while (0)
++#endif
+ #include "utils/nsoption.h"
+ #include "utils/string.h"
+ #include "utils/ascii.h"
+@@ -773,9 +782,13 @@
+ 	 * the encoding is now specified at parser start which means
+ 	 * it cannot be changed again.
+ 	 */
+-	error = dom_hubbub_parser_parse_chunk(html->parser,
+-					      source_data,
+-					      source_size);
++	{
++		CIUKI_WORK_BEGIN(CIUKI_WORK_HTML);
++		error = dom_hubbub_parser_parse_chunk(html->parser,
++						      source_data,
++						      source_size);
++		CIUKI_WORK_END();
++	}
+ 
+ 	return libdom_hubbub_error_to_nserror(error);
+ }
+@@ -791,10 +804,12 @@
+ 	html_content *html = (html_content *) c;
+ 	dom_hubbub_error dom_ret;
+ 	nserror err = NSERROR_OK; /* assume its all going to be ok */
++	CIUKI_WORK_BEGIN(CIUKI_WORK_HTML);
+ 
+ 	dom_ret = dom_hubbub_parser_parse_chunk(html->parser,
+ 					      (const uint8_t *) data,
+ 					      size);
++	CIUKI_WORK_END();
+ 
+ 	err = libdom_hubbub_error_to_nserror(dom_ret);
+ 
+@@ -907,7 +922,11 @@
+ 	if (htmlc->parse_completed == false) {
+ 		NSLOG(netsurf, INFO, "Completing parse (%p)", htmlc);
+ 		/* complete parsing */
+-		error = dom_hubbub_parser_completed(htmlc->parser);
++		{
++			CIUKI_WORK_BEGIN(CIUKI_WORK_HTML);
++			error = dom_hubbub_parser_completed(htmlc->parser);
++			CIUKI_WORK_END();
++		}
+ 		if (error == DOM_HUBBUB_HUBBUB_ERR_PAUSED && htmlc->base.active > 0) {
+ 			/* The act of completing the parse failed because we've
+ 			 * encountered a sync script which needs to run
+--- a/netsurf/content/handlers/image/image_cache.c
++++ b/netsurf/content/handlers/image/image_cache.c
+@@ -38,6 +38,15 @@
+ 
+ #include "image/image_cache.h"
+ #include "image/image.h"
++#ifdef CIUKI_NETSURF
++/* fx-nsresponsive round 3: work kinds of the running UI turn */
++#include "framebuffer/ciuki/responsive.h"
++#define CIUKI_WORK_BEGIN(kind) unsigned ciuki_work_depth = ciuki_work_begin(kind)
++#define CIUKI_WORK_END() ciuki_work_end(ciuki_work_depth)
++#else
++#define CIUKI_WORK_BEGIN(kind) do { } while (0)
++#define CIUKI_WORK_END() do { } while (0)
++#endif
+ 
+ /**
+  * Age of an entry within the cache
+@@ -354,7 +363,9 @@
+ 
+ 	if (centry->bitmap == NULL) {
+ 		if (centry->convert != NULL) {
++			CIUKI_WORK_BEGIN(CIUKI_WORK_IMAGE);
+ 			centry->bitmap = centry->convert(centry->content);
++			CIUKI_WORK_END();
+ 		}
+ 
+ 		if (centry->bitmap != NULL) {
+@@ -548,7 +559,9 @@
+ 		/* no bitmap, check to see if we should speculatively convert */
+ 		if ((centry->convert != NULL) &&
+ 		    (image_cache_speculate(content) == true)) {
++			CIUKI_WORK_BEGIN(CIUKI_WORK_IMAGE);
+ 			centry->bitmap = centry->convert(centry->content);
++			CIUKI_WORK_END();
+ 
+ 			if (centry->bitmap != NULL) {
+ 				image_cache_stats_bitmap_add(centry);
+@@ -812,7 +825,9 @@
+ 
+ 	if (centry->bitmap == NULL) {
+ 		if (centry->convert != NULL) {
++			CIUKI_WORK_BEGIN(CIUKI_WORK_IMAGE);
+ 			centry->bitmap = centry->convert(centry->content);
++			CIUKI_WORK_END();
+ 		}
+ 
+ 		if (centry->bitmap != NULL) {
+--- a/netsurf/content/handlers/javascript/content.c
++++ b/netsurf/content/handlers/javascript/content.c
+@@ -35,11 +35,50 @@
+ #include "utils/messages.h"
+ #include "utils/utils.h"
+ #include "javascript/content.h"
++#ifdef CIUKI_NETSURF
++#include "netsurf/misc.h"
++#include "desktop/gui_internal.h"
++#include "framebuffer/ciuki/js_bytecode.h"
++#endif
+ 
+ typedef struct javascript_content {
+ 	struct content base;
++#ifdef CIUKI_NETSURF
++	struct ciuki_js_job *ciuki_job; /**< background compile in flight */
++#endif
+ } javascript_content;
+ 
++#ifdef CIUKI_NETSURF
++/* fx-nsresponsive round 3 (js_bytecode.h): a large script is compiled on
++ * the background worker; it is DONE (the page's parser and async queue run
++ * it) once its bytecode is in the cache. Polled every 10 ms, the period
++ * NetSurf's own fetchers are polled at. */
++#define CIUKI_JS_POLL_MS 10
++static void javascript_ciuki_poll(void *p)
++{
++	javascript_content *script = p;
++	if (!ciuki_js_compile_finished(script->ciuki_job)) {
++		guit->misc->schedule(CIUKI_JS_POLL_MS, javascript_ciuki_poll, script);
++		return;
++	}
++	ciuki_js_compile_release(script->ciuki_job);
++	script->ciuki_job = NULL;
++	content_set_done(&script->base);
++}
++static bool javascript_ciuki_start(javascript_content *script)
++{
++	const uint8_t *data;
++	size_t size;
++	data = content__get_source_data(&script->base, &size);
++	script->ciuki_job = ciuki_js_compile_start(data, size,
++			nsurl_access(content_get_url(&script->base)));
++	if (script->ciuki_job == NULL)
++		return false;
++	guit->misc->schedule(CIUKI_JS_POLL_MS, javascript_ciuki_poll, script);
++	return true;
++}
++#endif
++
+ static nserror javascript_create(const content_handler *handler,
+ 		lwc_string *imime_type, const struct http_parameter *params,
+ 		llcache_handle *llcache, const char *fallback_charset,
+@@ -67,6 +106,10 @@
+ static bool javascript_convert(struct content *c)
+ {
+ 	content_set_ready(c);
++#ifdef CIUKI_NETSURF
++	if (javascript_ciuki_start((javascript_content *) c))
++		return true;
++#endif
+ 	content_set_done(c);
+ 
+ 	return true;
+@@ -87,6 +130,13 @@
+ 		content_destroy(&script->base);
+ 		return error;
+ 	}
++#ifdef CIUKI_NETSURF
++	/* A clone of a script still compiling gets its own wait (the cache
++	 * answers it at once when the original has finished). */
++	if (((const javascript_content *) old)->ciuki_job != NULL &&
++	    !javascript_ciuki_start(script))
++		content_set_done(&script->base);
++#endif
+ 
+ 	*newc = (struct content *) script;
+ 
+@@ -95,6 +145,16 @@
+ 
+ static void javascript_destroy(struct content *c)
+ {
++#ifdef CIUKI_NETSURF
++	javascript_content *script = (javascript_content *) c;
++	if (script->ciuki_job != NULL) {
++		guit->misc->schedule(-1, javascript_ciuki_poll, script);
++		ciuki_js_compile_release(script->ciuki_job);
++		script->ciuki_job = NULL;
++	}
++#else
++	(void) c;
++#endif
+ }
+ 
+ static content_type javascript_content_type(void)
+--- a/netsurf/content/handlers/javascript/duktape/dukky.c
++++ b/netsurf/content/handlers/javascript/duktape/dukky.c
+@@ -49,8 +49,15 @@
+ 
+ /* fx-browser2-js: natives of the web APIs (web.js is their prelude) */
+ #include "web.inc"
++#ifdef CIUKI_NETSURF
++#include "frontends/framebuffer/ciuki/js_bytecode.h"
++#endif
+ 
+ #define EVENT_MAGIC MAGIC(EVENT_MAP)
++#ifdef CIUKI_NETSURF
++/* EVENT_MAP entries alive in the process (js_event_cleanup). */
++static unsigned long ciuki_event_entries;
++#endif
+ #define HANDLER_LISTENER_MAGIC MAGIC(HANDLER_LISTENER_MAP)
+ #define HANDLER_MAGIC MAGIC(HANDLER_MAP)
+ #define EVENT_LISTENER_JS_MAGIC MAGIC(EVENT_LISTENER_JS_MAP)
+@@ -596,6 +603,13 @@
+ 	/* nsoption_set_bool(enable_javascript, true);
+ 	 */
+ 	javascript_init();
++#ifdef CIUKI_NETSURF
++	/* fx-nsresponsive round 3: every page's script thread runs the 140 KB
++	 * web API polyfill; compile it once, on the background worker, while
++	 * the browser starts (js_bytecode.h). */
++	if (nsoption_bool(enable_javascript))
++		ciuki_js_compile_prewarm(web_js, web_js_len, "web.js");
++#endif
+ }
+ 
+ 
+@@ -1309,6 +1323,9 @@
+ 		/* ... events eobj eventptr eobj */
+ 		duk_put_prop(ctx, -4);
+ 		/* ... events eobj */
++#ifdef CIUKI_NETSURF
++		ciuki_event_entries++;
++#endif
+ 	}
+ 	/* ... events event */
+ 	duk_replace(ctx, -2);
+@@ -1832,10 +1849,28 @@
+ void js_event_cleanup(jsthread *thread, struct dom_event *evt)
+ {
+ 	assert(thread);
++#ifdef CIUKI_NETSURF
++	/* fx-nsresponsive round 3: libdom ends every dispatched event here
++	 * (dom_event.c dom_default_action_finished_cb), including each
++	 * DOMNodeInserted, DOMAttrModified and DOMSubtreeModified of the HTML
++	 * parser; an EVENT_MAP lookup and delete each time was 9 % of a
++	 * Wikipedia load on the host. Only dukky_push_event adds entries: with
++	 * none in the process there is nothing to delete. */
++	if (ciuki_event_entries == 0)
++		return;
++#endif
+ 	dukky_enter_thread(thread);
+ 	/* ... */
+ 	duk_get_global_string(CTX, EVENT_MAGIC);
+ 	/* ... EVENT_MAP */
++#ifdef CIUKI_NETSURF
++	duk_push_pointer(CTX, evt);
++	duk_get_prop(CTX, -2);
++	/* ... EVENT_MAP event? */
++	if (!duk_is_undefined(CTX, -1) && ciuki_event_entries > 0)
++		ciuki_event_entries--;
++	duk_pop(CTX);
++#endif
+ 	duk_push_pointer(CTX, evt);
+ 	/* ... EVENT_MAP eventptr */
+ 	duk_del_prop(CTX, -2);

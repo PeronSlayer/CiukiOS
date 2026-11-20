@@ -395,7 +395,12 @@ DWORD W32API GetProcessFlags(DWORD pid) {
   (void)pid;
   return 0;
 }
+/* Windows NT/98: the number of heaps of the process (the default heap first,
+ * then those HeapCreate made); at most `count` handles are stored. */
+extern DWORD k32_heap_list(DWORD, HANDLE *) __attribute__((weak));
 DWORD W32API GetProcessHeaps(DWORD count, HANDLE *heaps) {
+  if (k32_heap_list)
+    return k32_heap_list(count, heaps);
   if (count && heaps)
     heaps[0] = GetProcessHeap();
   return 1;

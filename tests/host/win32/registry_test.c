@@ -410,6 +410,35 @@ static void facts_component(void)
     CHECK(!get(&s,r.key,"Version")&&r.data_bytes==26&&result[40]=='4'&&result[42]=='.'&&result[44]=='0'&&result[46]=='7');
     wr_destroy(&s);clear(&d);puts("PASS Windows 98 SE facts component: new and older hives, kept values, Windows 9x keys");
 }
+/* fx-gap61 (W32-2): the CryptoAPI 1.0 provider registration that the reused
+ * advapi32 CryptAcquireContext reads (Image Path, Type, Provider Types\Type
+ * 001 Name); a hive installed before it gets it once and keeps changes. */
+static void crypto_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);CHECK(!wr_flush(&s));
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\CryptoAPI"));
+    static const char *const providers[]={
+        "Software\\Microsoft\\Cryptography\\Defaults\\Provider\\Microsoft Base Cryptographic Provider v1.0",
+        "Software\\Microsoft\\Cryptography\\Defaults\\Provider\\Microsoft Enhanced Cryptographic Provider v1.0"};
+    for(unsigned i=0;i<2;i++){
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,providers[i],"",0,NULL,0,0));uint32_t key=r.key;
+        CHECK(!get(&s,key,"Image Path")&&r.type==1&&r.data_bytes==22&&!memcmp(result+40,"r\0s\0a\0e\0n\0h\0.\0d\0l\0l\0\0\0",22));
+        CHECK(!get(&s,key,"Type")&&r.type==4&&r.data_bytes==4&&result[40]==1&&!result[41]&&!result[42]&&!result[43]);
+    }
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Cryptography\\Defaults\\Provider Types\\Type 001","",0,NULL,0,0));
+    CHECK(!get(&s,r.key,"Name")&&r.type==1&&result[40]=='M'&&result[42]=='i'&&result[44]=='c');
+    /* An older hive: no marker, a changed Image Path survives, the rest is restored once. */
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\CryptoAPI");
+    CHECK(!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *base=wr_walk(&s,0,providers[0]);CHECK(base&&!wr_remove_value(&s,base,"Type"));
+    static const uint8_t custom[]={'x',0,'.',0,'d',0,'l',0,'l',0,0,0};
+    CHECK(!wr_put(&s,base,"Image Path",1,custom,sizeof(custom)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,providers[0],"",0,NULL,0,0));uint32_t key=r.key;
+    CHECK(!get(&s,key,"Image Path")&&r.data_bytes==sizeof(custom)&&!memcmp(result+40,custom,sizeof(custom)));
+    CHECK(!get(&s,key,"Type")&&r.type==4&&result[40]==1);
+    wr_destroy(&s);clear(&d);puts("PASS CryptoAPI provider component: Base and Enhanced providers, Type 001 default, older hive upgraded once, changed Image Path kept");
+}
 static void default_deletions(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
@@ -1475,7 +1504,7 @@ int main(int argc,char **argv)
 {
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();facts_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

@@ -1285,6 +1285,7 @@ static void locale_tests(void) {
   CHECK(GetCurrencyFormatW(0x409, 0, W("0.5"), 0, w, 300) == 6 && wide_equal(w, "$0.50"));
   CHECK(!GetCurrencyFormatW(0x409, 0, W("x"), 0, w, 300) && last_error == 87);
   regional_nls_tests();
+  regional_set_tests();
   nls_enum_tests();
   puts("PASS kernel32 upper NLS LCID names locale info code pages types dates times numbers");
 }
