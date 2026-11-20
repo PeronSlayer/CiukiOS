@@ -46,6 +46,31 @@ static uint16_t saved_mode;
 static struct ciuki_present_surface layout;
 static uint32_t palette[256];
 static struct ciuki_present_gamma gamma;
+/* fx-ddraw8: a palettised (INDEX8) lease on an 8-bpp mode is the Windows 98
+ * 8-bit primary: the program's indices are the scanout's indices and
+ * IDirectDrawPalette::SetEntries loads the DAC (DirectX 6 SDK,
+ * IDirectDrawSurface::SetPalette "on a primary surface ... the palette of
+ * the display hardware"; xf86cmap.c LoadPalette for a PseudoColor screen).
+ * Frames then pass the indices through the fbdev index encoding unchanged
+ * (index_identity, under lease_lock) and the palette goes to the video BIOS
+ * (biosvm_video_palette, VBE 4F09h). The RGB332 quantisation through the
+ * desktop palette is kept only for direct-colour sources on 8-bpp modes. */
+static uint32_t index_identity[256];
+static int palette_result=1; /* last DAC load result of this lease (1: none) */
+extern int biosvm_video_palette(unsigned, unsigned, const uint8_t *) __attribute__((weak));
+static bool lease_indexed(const struct ciuki_present_surface *s, const struct fb_device *f)
+{
+    return s->format==CIUKI_PRESENT_INDEX8 && f->bpp==8;
+}
+/* RGB values that the 8-bpp layout's channel encoding maps back to index i. */
+static void indexed_identity(const struct fb_device *f, uint32_t out[256])
+{
+    for (unsigned i=0;i<256;i++) {
+        unsigned r=(i>>f->red_pos)&((1u<<f->red_size)-1u), g=(i>>f->green_pos)&((1u<<f->green_size)-1u),
+            b=(i>>f->blue_pos)&((1u<<f->blue_size)-1u);
+        out[i]=(uint32_t)(r<<(8-f->red_size))<<16 | (uint32_t)(g<<(8-f->green_size))<<8 | (b<<(8-f->blue_size));
+    }
+}
 static uint64_t next_frame;
 static bool frame_running;
 static bool awaiting_first_frame;
@@ -379,16 +404,39 @@ static volatile uint32_t attention_requests;
 static uint32_t attention_seen;
 static bool attention_revoke; /* lease lock */
 void display_present_attention(void) { attention_requests++; }
+/* fx-ddraw8: a lease holder that faulted. Its process stays live until the
+ * user closes "has performed an illegal operation" (W32_REPORT_CLOSE), but
+ * the desktop draws that dialog and is suspended by the lease: on T23 upd12f
+ * Worms Armageddon (wa.exe+1F31, C0000094) left a black 640x480x8 screen
+ * until the process was killed over SSH. Under Windows 98 the fault dialog
+ * is GDI output on the screen; here the lease is returned at once, as for
+ * Ctrl+Alt+Delete, so the desktop and its dialog appear. The faulting
+ * thread only records the PID (no mode set in its exception path). */
+static volatile uint32_t faulted_holder;
+void display_present_holder_fault(uint32_t pid)
+{
+    if (!pid) return;
+    /* The display worker polls every 10 ms while a lease is active. */
+    __atomic_store_n(&faulted_holder,pid,__ATOMIC_RELEASE);
+}
 void display_present_poll(void)
 {
     uint32_t attention_now=attention_requests;
     bool attention=attention_now!=attention_seen;
     attention_seen=attention_now;
+    uint32_t faulted=__atomic_load_n(&faulted_holder,__ATOMIC_ACQUIRE);
     kmutex_lock(&lease_lock);
     uint32_t key=token, generation=fb_generation, pid=holder;
     bool leased=active || restore_pending, was_active=active, was_pending=restore_pending;
     if (attention && leased) attention_revoke=true;
-    bool needed=(attention_revoke && active) || (restore_pending && deadline_passed(restore_retry_after)) ||
+    /* A fault during a grant transaction waits for its publication. */
+    bool fault=false;
+    if (faulted && !transfer) {
+        uint32_t expected=faulted;
+        fault=active && holder==faulted;
+        (void)__atomic_compare_exchange_n(&faulted_holder,&expected,0,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+    }
+    bool needed=fault || (attention_revoke && active) || (restore_pending && deadline_passed(restore_retry_after)) ||
         (active && (!owner_live(holder) || !owner_live(desktop_pid) ||
         !grants_display_owner(proc_find(desktop_pid)) ||
         !present_client(proc_find(desktop_pid),holder) ||
@@ -396,6 +444,7 @@ void display_present_poll(void)
     if (!active && !restore_pending) attention_revoke=false;
     kmutex_unlock(&lease_lock);
     if (attention) klog("[display] present_lease=attention holder=%u active=%d restore_pending=%d",pid,(int)was_active,(int)was_pending);
+    if (fault) klog("[display] present_lease=holder-fault pid=%u token=%u",pid,key);
     if (needed) (void)revoke(key,generation,pid);
 }
 /* fx-hlplay round 4: a 16-bit source leases the mode's own layout, as a
@@ -475,6 +524,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
             palette[i]=0;
             gamma.red[i]=gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257);
         }
+        palette_result=1;
         active=true;
         if (lease_perf_begin) lease_perf_begin(holder,desktop_pid,token,fb_generation);
         a->token=token; a->generation=fb_generation; a->scale=scale; a->surface=leased;
@@ -611,7 +661,9 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a)
     uint64_t deadline=next_frame;
     cvp_format fmt=band_format(&f);
     /* PALETTE/GAMMA are refused while frame_running: the tables stay exact. */
-    int e=cvp_surface_lut_init(&band_lut,&s,palette,&gamma,&fmt) ? -EINVAL : 0;
+    bool indexed=lease_indexed(&s,&f);
+    if (indexed) indexed_identity(&f,index_identity);
+    int e=cvp_surface_lut_init(&band_lut,&s,indexed ? index_identity : palette,indexed ? NULL : &gamma,&fmt) ? -EINVAL : 0;
     if (!e) frame_running=true;
     bool flip_was=flip_on, render3d=lease_render3d || flip_refused;
     struct flip_damage pending[2]={flip_pending[0],flip_pending[1]};
@@ -1039,12 +1091,34 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
         if (!e) e=copy_from_user(P2V(op.page),a->address,bytes);
         kmutex_lock(&lease_lock);
         if (!e && (!valid(p,a) || frame_running)) e=frame_running ? -EBUSY : -EACCES;
+        bool indexed=false;
+        unsigned dac_first=0, dac_count=256;
+        uint8_t *dac=op.page ? (uint8_t *)P2V(op.page)+2048 : 0; /* B,G,R,0 x 256 after the user bytes */
         if (!e) {
             if (a->action==W32_DISPLAY_GAMMA) memcpy(&gamma,P2V(op.page),sizeof(gamma));
-            else cvp_palette_update(palette,a->first,a->count,P2V(op.page));
-            whole_frame=true; /* every visible pixel may change */
+            else { cvp_palette_update(palette,a->first,a->count,P2V(op.page)); dac_first=a->first; dac_count=a->count; }
+            indexed=lease_indexed(&layout,fbdev_get());
+            /* fx-ddraw8: an indexed scanout shows a palette change through
+             * the DAC; its pixels (the indices) do not change. */
+            if (!indexed) whole_frame=true; /* every visible pixel may change */
+            for (unsigned i=0;indexed && i<dac_count;i++) {
+                uint32_t v=palette[dac_first+i];
+                dac[i*4]=(uint8_t)(gamma.blue[v&255]>>8); dac[i*4+1]=(uint8_t)(gamma.green[(v>>8)&255]>>8);
+                dac[i*4+2]=(uint8_t)(gamma.red[(v>>16)&255]>>8); dac[i*4+3]=0;
+            }
         }
+        uint32_t lease_token=token;
         kmutex_unlock(&lease_lock);
+        if (indexed) {
+            int loaded=biosvm_video_palette ? biosvm_video_palette(dac_first,dac_count,dac) : -ENOSYS;
+            kmutex_lock(&lease_lock);
+            bool report=token==lease_token && loaded!=palette_result;
+            if (report) palette_result=loaded;
+            kmutex_unlock(&lease_lock);
+            /* One record per lease and outcome: first load, then changes. */
+            if (report) klog("[display] present_lease=palette token=%u path=vbe-4f09 first=%u count=%u result=%d",
+                lease_token,dac_first,dac_count,loaded);
+        }
         t->cleanup=0; t->operation=0; frame_cleanup(&op);
     } else e=-EINVAL;
     a->error=e<0 ? (uint32_t)-e : 0; a->result=!e;

@@ -54,6 +54,8 @@ const struct u32_graphics *u32_graphics(void) {
   B(save_dc, "SaveDC");
   B(restore_dc, "RestoreDC");
   B(intersect_clip_rect, "IntersectClipRect");
+  B(dib_section, "CreateDIBSection");
+  B(set_dib_bits, "SetDIBits");
 #undef B
   if (!t.brush || !t.delete_object || !t.select || !t.patblt ||
       !t.text_color || !t.bk_mode || !t.bk_color || !t.draw_text)

@@ -186,7 +186,50 @@ int W32API LoadStringW(HINSTANCE instance, UINT id, WCHAR *out, int cap) {
  * (Microsoft "BITMAPV4HEADER", "BITMAPV5HEADER"; Wine 10.0 COMCTL32's
  * toolbar/image-list bitmaps are 32-bit BITMAPV4HEADER BI_BITFIELDS DIBs
  * that LoadImage(LR_CREATEDIBSECTION) and LoadBitmap must accept). */
-static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size, DWORD bits_off) {
+#define U32_LR_CREATEDIBSECTION 0x2000u
+/* fx-ddraw8: LR_CREATEDIBSECTION keeps the file's own format, as Wine 10.0
+ * dlls/user32/cursoricon.c BITMAP_Load does: CreateDIBSection(0, info with
+ * biCompression = BI_RGB, "DIBSection can't be compressed") and the pixels
+ * drawn into it at their own size. Microsoft LoadImage: "LR_CREATEDIBSECTION
+ * ... causes the function to return a DIB section bitmap rather than a
+ * compatible bitmap", so GetObject reports the file's depth and bmBits.
+ * Worms Armageddon's DXMfc.dll CSpriteList::Create loads
+ * "Graphics\Background Stuff\stars.bmp" this way and refuses any
+ * bmBitsPixel but 8; the display-compatible bitmap left its sprite count at 0
+ * and wa.exe+1F31 divided rand() by it (T23 upd12f, code C0000094). */
+static HANDLE dib_to_section(const struct u32_graphics *g, const uint8_t *dib,
+                             const struct dib_layout *d, uint32_t at) {
+  /* Header, BI_BITFIELDS masks and colour table (dibparse.h offset). */
+  uint8_t info[124 + 12 + 256 * 4];
+  if (!g->dib_section || !g->set_dib_bits || d->offset > sizeof(info))
+    return (HANDLE)(uintptr_t)u32_fail(120);
+  w32_copy(info, dib, d->offset);
+  if (d->header != 12 && (d->compression == 1 || d->compression == 2)) {
+    w32_put32(info + 16, 0); /* BI_RGB */
+    w32_put32(info + 20, 0); /* biSizeImage */
+  }
+  void *bits = 0;
+  DWORD section = g->dib_section(0, info, 0, &bits, 0, 0);
+  if (!section || !bits) {
+    if (section)
+      g->delete_object(section);
+    return (HANDLE)(uintptr_t)u32_fail(8);
+  }
+  if (d->compression != 1 && d->compression != 2) {
+    /* Same header and colour table: the pixel rows are the file's rows. */
+    w32_copy(bits, dib + at, d->size);
+    return (HANDLE)(uintptr_t)section;
+  }
+  DWORD dc = g->memory_dc(0);
+  int lines = g->set_dib_bits(dc, section, 0, d->height, dib + at, dib, 0);
+  g->delete_dc(dc);
+  if (lines <= 0) {
+    g->delete_object(section);
+    return (HANDLE)(uintptr_t)u32_fail(13);
+  }
+  return (HANDLE)(uintptr_t)section;
+}
+static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size, DWORD bits_off, UINT flags) {
   struct dib_layout d;
   uint32_t at, rle;
   if (!bmp_dib_admit(dib, size, bits_off, &d, &at, &rle))
@@ -194,6 +237,19 @@ static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size, DWORD bits_off) {
   const struct u32_graphics *g = u32_graphics();
   if (!g || !g->dib_bitmap || !g->memory_dc)
     return (HANDLE)(uintptr_t)u32_fail(120);
+  if (flags & U32_LR_CREATEDIBSECTION) {
+    if (!rle || d.image_bytes)
+      return dib_to_section(g, dib, &d, at);
+    /* GDI wants biSizeImage for RLE; some encoders leave it zero. */
+    uint8_t *copy = u32_alloc(size);
+    if (!copy) return (HANDLE)(uintptr_t)u32_fail(8);
+    w32_copy(copy, dib, size);
+    w32_put32(copy + 20, rle);
+    d.image_bytes = rle;
+    HANDLE h = dib_to_section(g, copy, &d, at);
+    u32_free(copy);
+    return h;
+  }
   uint8_t *patched = 0;
   if (rle && !d.image_bytes) {
     /* GDI wants biSizeImage for RLE; some encoders leave it zero. */
@@ -218,9 +274,18 @@ HANDLE W32API LoadBitmapA(HINSTANCE instance, const char *name) {
   const uint8_t *dib = u32_resource(instance, name, 2, &size);
   if (!dib)
     return (HANDLE)(uintptr_t)u32_fail(1814);
-  return dib_to_bitmap(dib, size, 0);
+  return dib_to_bitmap(dib, size, 0, 0);
 }
-static HANDLE bitmap_file(const char *path) {
+static HANDLE resource_bitmap(HINSTANCE instance, const char *name, UINT flags) {
+  if (!instance)
+    return (HANDLE)(uintptr_t)u32_fail(1814);
+  DWORD size = 0;
+  const uint8_t *dib = u32_resource(instance, name, 2, &size);
+  if (!dib)
+    return (HANDLE)(uintptr_t)u32_fail(1814);
+  return dib_to_bitmap(dib, size, 0, flags);
+}
+static HANDLE bitmap_file(const char *path, UINT flags) {
   HANDLE file = CreateFileA(path, 0x80000000u, 1, 0, 3, 0, 0);
   if (!file || file == (HANDLE)(intptr_t)-1)
     return (HANDLE)(uintptr_t)u32_fail(2);
@@ -251,7 +316,7 @@ static HANDLE bitmap_file(const char *path) {
     /* Realign the DIB that follows the 14-byte file header. */
     for (DWORD i = BMP_FILE_HEADER; i < n; i++)
       data[i - BMP_FILE_HEADER] = data[i];
-    h = dib_to_bitmap(data, dib_bytes, bits_off);
+    h = dib_to_bitmap(data, dib_bytes, bits_off, flags);
   }
   else
     u32_fail(13);
@@ -264,7 +329,9 @@ HANDLE W32API LoadImageA(HINSTANCE instance, const char *name, UINT type,
   /* CUR/ANI files are resampled by the bounded cursor core; other requested
    * sizes are not resampled (W21). */
   if (type == 0)
-    return flags & 0x10 ? bitmap_file(name) : LoadBitmapA(instance, name);
+    return flags & 0x10 ? bitmap_file(name, flags)
+           : flags & U32_LR_CREATEDIBSECTION ? resource_bitmap(instance, name, flags)
+                                             : LoadBitmapA(instance, name);
   if ((flags & 0x10) && type==2) return u32_cursor_file(name,cx,cy,flags);
   if (flags & 0x10)
     return (HANDLE)(uintptr_t)u32_fail(120);

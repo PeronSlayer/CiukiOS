@@ -47,6 +47,10 @@ size_t du_emoji_cluster(const char *s, size_t bytes)
     unsigned cp=emoji_decode(s,bytes,&at);
     if (!at) return 0;
     if (cp<128 && cp!='#' && cp!='*' && (cp<'0' || cp>'9')) return at;
+    /* filesperf: a digit, '#' or '*' starts a keycap only when a non-ASCII
+     * extender follows; file names are full of digits, so the common case
+     * (ASCII or the end next) skips the property tables. Same result. */
+    if (cp<128 && (at>=bytes || (unsigned char)s[at]<0x80)) return at;
     if (!EMOJI_HAS(Emoji,cp) && !EMOJI_HAS(Extended_Pictographic,cp)) return at;
     int ep=EMOJI_HAS(Extended_Pictographic,cp), ri=emoji_ri(cp), join=0;
     while (at<bytes) {
@@ -104,7 +108,7 @@ int du_emoji_lookup(const char *s, size_t bytes, size_t *used)
 {
     size_t len=du_emoji_cluster(s,bytes), first;
     if(used) *used=len;
-    if(!len) return -1;
+    if(len<=1) return -1;   /* one byte is ASCII: an emoji needs FE0F/20E3/ZWJ, never a lone scalar below 128 */
     unsigned cp=emoji_decode(s,len,&first);
     if(cp<128 && cp!='#' && cp!='*' && (cp<'0' || cp>'9')) return -1;
     if(!EMOJI_HAS(Emoji,cp) && !EMOJI_HAS(Extended_Pictographic,cp)) return -1;
