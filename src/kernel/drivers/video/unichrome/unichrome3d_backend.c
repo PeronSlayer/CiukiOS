@@ -675,10 +675,18 @@ static int mesa_guards(struct uc3d_device *d,const struct uc_mesa_config *c,bool
 int uc3d_mesa_retire(struct uc3d_device *d,const struct uc_mesa_config *c)
 {
     /* Serialized display-worker retirement can run after drawing admission
-     * was revoked. No new commands, drawing-domain lock or yield here. */
+     * was revoked. No new commands and no yield here. mesalock
+     * (docs/validation/mesalock.md): the status poll writes the 2D owner's
+     * cpu_safe and a failed guard quarantines (cursor hide), so retirement
+     * runs inside a presenter 3D section whenever the presenter grants one;
+     * only a refused section (mode change, revoked admission) retires
+     * without it, as before. */
     if(!d || !c || d->locked || d->dirty || d->lost || !valid(d)) return -EIO;
+    bool held=!enter(d);
     d->execution_until=d->restore_until=0;
-    int e=drain(d);return e?e:mesa_guards(d,c,false,false);
+    int e=drain(d);if(!e) e=mesa_guards(d,c,false,false);
+    if(held) leave(d);
+    return e;
 }
 int uc3d_mesa_initialize(struct uc3d_device *d,const struct uc_mesa_config *c)
 {

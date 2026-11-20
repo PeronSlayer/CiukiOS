@@ -27,6 +27,15 @@ struct nv_mesa_owner {
     /* Takes the engines back after nv_mesa_destroy (or a failed create);
      * nonzero quarantines. */
     int (*end)(void *, int lost);
+    /* mesalock: one fbdev presenter 3D section (fbdev_render3d_enter) around
+     * every DRM operation that reaches the engines (the hand-off and module
+     * load of OPEN, CONTROL, PRESENT, POLL and the unload of CLOSE): the 2D
+     * owner's stop, the cursor, LeaveVT and the DOS mode provider run under
+     * the presenter. end (the 2D take-back, which probes under the
+     * presenter itself) runs after the section. A refusal touched nothing.
+     * NULL only in fixtures whose caller already serialises. */
+    int (*enter)(void *);
+    void (*leave)(void *);
 };
 extern const struct drm_driver nv_mesa_drm_driver;
 #endif

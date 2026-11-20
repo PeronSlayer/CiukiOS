@@ -119,6 +119,11 @@ static void sequence(uint16_t id, unsigned bpp, bool rgb555)
     assert(engine.ops.write_rect(&engine,&dst,&clip,m.pixels,160)==-EOPNOTSUPP);
     assert(engine.ops.write_rect(&engine,&dst,&clip,input,1)==-EOPNOTSUPP);
     assert(m.traced==writes); compare();
+    /* mesalock: lent to the nouveau port (mesa_platform.c begin..end), the
+     * stopped owner touches nothing: sync has no work, stop refuses. */
+    writes=m.traced; engine.lent=true;
+    assert(!engine.ops.sync(&engine) && engine.ops.stop(&engine)==-EBUSY && m.traced==writes);
+    engine.lent=false;
     assert(!engine.ops.stop(&engine) && engine.ops.cpu_ready(&engine));
     assert(!engine.ops.capabilities(&engine));
     printf("nv2d %04x/%u%s: object setup, transport, FILL/COPY(81 overlaps)/PATTERN/WRITE, guards PASS\n",

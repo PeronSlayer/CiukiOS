@@ -282,6 +282,27 @@ static int initialize(void *ctx, const struct radeon_mesa_config *c)
     if (e) { if (release(NULL)) lost(); }
     return e;
 }
+/* mesalock (docs/validation/mesalock.md): the CP ring, the PCI GART pages
+ * and the 2D registers saved and restored around every CP use (saved_2d) are
+ * also used by the desktop's 2D requests and cursor, by stop/LeaveVT and by
+ * the DOS mode provider, all under the fbdev presenter. A Mesa DRM operation
+ * runs on the display worker without it (display_present_drm_control
+ * releases lease_lock before dispatching), so the dispatcher client
+ * (mesa_owner.c) runs each operation that reaches the engine inside one
+ * presenter 3D section (fbdev_render3d_enter: presenter mutex, drawing
+ * claim, 2D engine synchronised), as the Savage owner brackets its BCI
+ * (savage3d.c enter) and the tdfx platform its FIFO lend. initialize's
+ * fbdev_render3d_yield needs that section held. A refused section (mode
+ * change, generation, busy presenter) touched nothing. */
+static int section_enter(void *ctx)
+{
+    (void)ctx;
+    int e = fbdev_render3d_enter(platform.owner.generation);
+    if (e) return e;
+    if (!valid()) { fbdev_render3d_leave(); return -EACCES; }
+    return 0;
+}
+static void section_leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
 static int chip_identity(uint32_t pci, struct radeon_mesa_chip *chip)
 {
     for (unsigned i = 0; i < ARRAY_SIZE(radeon_ids); i++) {
@@ -349,7 +370,8 @@ int radeon_mesa_owner_prepare(uint32_t generation)
     platform.heap = heap;
     platform.owner = (struct radeon_mesa_owner){.transport = {.submit = submit, .idle = wait_idle,
         .gart_write = gart_write, .memory = memory}, .chip = chip, .generation = generation, .ready = 1,
-        .initialize = initialize, .guards = guards, .release = release};
+        .initialize = initialize, .guards = guards, .release = release, .enter = section_enter,
+        .leave = section_leave};
     radeon3d_owner_bind_mesa(&platform.owner);
     return 0;
 }

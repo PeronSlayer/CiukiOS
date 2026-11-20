@@ -35,6 +35,7 @@ struct nv2d_mesa_view { struct nv2d *engine; struct fb_device fb; uint32_t bar0,
 int nv2d_mesa_view(struct nv2d_mesa_view *);
 int nv2d_mesa_stop(void);
 int nv2d_mesa_restart(void);
+void nv2d_mesa_unlend(void);
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes);
 
 #define NV_MESA_RAM_BUDGET (8u * 1024u * 1024u)
@@ -243,11 +244,32 @@ static int end(void *ctx, int lost)
     int e = lost || platform.lost ? -EIO : 0;
     if (!e) release_pages();
     if (!e && !platform.lost) e = nv2d_mesa_restart();
+    else nv2d_mesa_unlend();
     platform.loaded = false;
     klog("[3d] nouveau-mesa end result=%d lost=%d", e, lost || platform.lost);
     if (e) platform.lost = true;
     return e;
 }
+
+/* mesalock (docs/validation/mesalock.md): while the port is loaded nouveau
+ * owns PFIFO, PGRAPH and instance memory, and the stopped 2D owner (lent,
+ * nv2d.h) refuses its own stop. The hand-off (begin: the owner's stop path),
+ * nouveau_load, every ioctl, the DRI2 present, the poll and nouveau_unload
+ * still run beside the desktop's cursor, LeaveVT and the DOS mode provider,
+ * all of which run under the fbdev presenter, and a Mesa DRM operation runs
+ * on the display worker without it (display_present_drm_control releases
+ * lease_lock before dispatching). So the dispatcher client (mesa_owner.c)
+ * and the hardware probe run each of them inside one presenter 3D section
+ * (fbdev_render3d_enter), as the Savage owner brackets its BCI. end's
+ * take-back (nv2d_mesa_restart: fbdev_accel_probe takes the presenter
+ * itself) runs after the section. A refused section touched nothing. */
+static int section_enter(void *ctx)
+{
+    (void)ctx;
+    if (platform.lost) return -EACCES;
+    return fbdev_render3d_enter(platform.owner.generation);
+}
+static void section_leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
 
 /* ---- DRM-only backend ------------------------------------------------------ */
 static bool qualified(void *device, uint32_t generation)
@@ -282,9 +304,17 @@ const struct render3d_backend *render3d_nouveau_backend(void) { return &backend;
 int nv2d_mesa_probe(uint32_t generation)
 {
     struct nv_mesa_config c = {.width = 64, .height = 64, .cpp = 4, .zcpp = 4};
-    platform.owner = (struct nv_mesa_owner){.io = &io, .generation = generation, .ready = 1, .begin = begin, .end = end};
-    int e = begin(NULL, &c);
-    if (!e && c.cpp * 8u != platform.view.fb.bpp) { end(NULL, 0); e = -EOPNOTSUPP; }
+    platform.owner = (struct nv_mesa_owner){.io = &io, .generation = generation, .ready = 1, .begin = begin, .end = end,
+        .enter = section_enter, .leave = section_leave};
+    /* The hand-off, load, swap and unload in one section; end after it. */
+    int e = section_enter(NULL);
+    if (e) {
+        klog("[3d] nouveau-mesa probe refused=%d", e);
+        return e;
+    }
+    e = begin(NULL, &c);
+    bool loaded = !e;
+    if (!e && c.cpp * 8u != platform.view.fb.bpp) e = -EOPNOTSUPP;
     struct nv_mesa *nv = NULL;
     if (!e) {
         platform.owner.pci_device = platform.view.device;
@@ -299,6 +329,9 @@ int nv2d_mesa_probe(uint32_t generation)
             int d = nv_mesa_destroy(nv);
             if (!e) e = d;
         }
+    }
+    section_leave(NULL);
+    if (loaded) {
         int r = end(NULL, e == -EIO);
         if (!e) e = r;
     }

@@ -17,6 +17,13 @@ struct client {
     struct mach64_mesa *module;
 };
 static uint32_t page(uint32_t n) { return (n+4095u)&~4095u; }
+/* mesalock (docs/validation/mesalock.md): each DRM operation that reaches the
+ * engine is one presenter 3D section of the owner; the module's register
+ * stream and the 2D context restore that ends it never interleave with a 2D
+ * request. A refused section touched nothing and is returned as is, without
+ * quarantine; errors inside it keep their meaning. */
+static int section(struct mach64_mesa_owner *o) { return o->enter?o->enter(o->ctx):0; }
+static void unsection(struct mach64_mesa_owner *o) { if(o->leave)o->leave(o->ctx); }
 int mach64_mesa_layout(uint32_t chipset,uint32_t first,uint32_t end,uint32_t width,uint32_t height,
                        uint32_t color_bits,struct mach64_mesa_config *c)
 {
@@ -79,8 +86,10 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     if(a->kind==CIUKI_DRM_QUERY) { *out=NULL;return 0; }
     struct client *c=s->host.alloc(s->host.ctx,sizeof(*c));if(!c) return -ENOMEM;
     *c=(struct client){.service=s,.owner=o,.config=config};
-    e=o->initialize(o->ctx,&config);
+    e=section(o);
     if(e) { s->host.free(s->host.ctx,c);return e; }
+    e=o->initialize(o->ctx,&config);
+    if(e) { unsection(o);s->host.free(s->host.ctx,c);return e; }
     struct mach64_mesa_host h={.ctx=c,.alloc=allocate,.free=deallocate,.read=read_register,.write=write_register,
         .delay=delay,.memory=memory,.restore=restore,.log=log_line};
     c->module=mach64_mesa_create(&h,&config);
@@ -89,8 +98,10 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
          * idle before the client's memory is reused. */
         e=o->idle(o->ctx);
         if(e) quarantine(c,"open_idle",e);
+        unsection(o);
         s->host.free(s->host.ctx,c);return e?e:-EIO;
     }
+    unsection(o);
     *out=c;return 0;
 }
 static int proof(struct client *c) {
@@ -102,32 +113,41 @@ static int proof(struct client *c) {
 static int close_device(void *ctx) {
     struct client *c=ctx;if(!c) return 0;
     if(c->service->busy || c->service->queued) return -EBUSY;
-    int e=proof(c);
-    if(e) { quarantine(c,"close_proof",e);return e; } /* Retain client, heap and owner resources. */
-    mach64_mesa_destroy(c->module);c->service->host.free(c->service->host.ctx,c);return 0;
+    int e=section(c->owner);if(e) return e; /* refused: client, heap and module untouched */
+    e=proof(c);
+    if(e) { quarantine(c,"close_proof",e);unsection(c->owner);return e; } /* Retain client, heap and owner resources. */
+    mach64_mesa_destroy(c->module); /* DRM_MACH64_CLEANUP_DMA */
+    unsection(c->owner);
+    c->service->host.free(c->service->host.ctx,c);return 0;
 }
 static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
     struct client *c=ctx;if(a->format) return -EINVAL;
     struct mach64_mesa_stats before,after;
+    int e=section(c->owner);if(e) return e;
     mach64_mesa_get_stats(c->module,&before);
-    int e=mach64_mesa_control(c->module,a->resource,data,bytes,&a->sequence_lo);
+    e=mach64_mesa_control(c->module,a->resource,data,bytes,&a->sequence_lo);
     mach64_mesa_get_stats(c->module,&after);
     /* A refusal (preflight or the module's vertex verification) leaves the
      * engine as it was; a failure after the module queued or wrote anything
      * (timeout, refused or dead register) does not. */
     if(e && after.faults!=before.faults) quarantine(c,"control",e);
+    unsection(c->owner);
     return e;
 }
 static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write) {
     struct client *c=ctx;
-    int e=mach64_mesa_transfer(c->module,plane,at,data,bytes,write);
+    int e=section(c->owner);if(e) return e;
+    e=mach64_mesa_transfer(c->module,plane,at,data,bytes,write);
     if(e && e!=-EINVAL) quarantine(c,"transfer",e);
+    unsection(c->owner);
     return e;
 }
 static int present(void *ctx,const struct fb_device *fb) {
-    struct client *c=ctx;int e=proof(c);
+    struct client *c=ctx;int e=section(c->owner);if(e) return e;
+    e=proof(c);
     if(!e) e=c->owner->present(c->owner->ctx,&c->config,fb);
     if(e) quarantine(c,"present",e);
+    unsection(c->owner);
     return e;
 }
 const struct drm_driver mach64_mesa_drm_driver={MACH64_MESA_DRIVER_ID,open_device,close_device,control,transfer,present,NULL,NULL};

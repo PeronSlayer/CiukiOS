@@ -29,6 +29,12 @@ static void quarantine(struct client *c)
     if (c->service->backend->quarantine) c->service->backend->quarantine(c->service->device);
 }
 
+/* mesalock (docs/validation/mesalock.md): each DRM operation that reaches the
+ * engines is one presenter 3D section of the owner. A refused section touched
+ * nothing and is returned as is, without quarantine. */
+static int section(struct nv_mesa_owner *o) { return o->enter ? o->enter(o->ctx) : 0; }
+static void unsection(struct nv_mesa_owner *o) { if (o->leave) o->leave(o->ctx); }
+
 static int open_device(struct render3d_service *s, const struct ciuki_w32_render3d_args *a, struct ciuki_drm_info *i,
                        void **out)
 {
@@ -55,9 +61,12 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
     c->owner = o;
     c->config = (struct nv_mesa_config){.pci_device = o->pci_device, .width = a->width, .height = a->height,
                                         .cpp = cpp, .zcpp = zcpp};
-    int e = o->begin(o->ctx, &c->config);
+    int e = section(o);
     if (e) { s->host.free(s->host.ctx, c); return e; }
+    e = o->begin(o->ctx, &c->config);
+    if (e) { unsection(o); s->host.free(s->host.ctx, c); return e; }
     e = nv_mesa_create(o->io, &c->config, &c->nv);
+    unsection(o);
     if (e) {
         if (o->end(o->ctx, 0)) quarantine(c);
         s->host.free(s->host.ctx, c);
@@ -72,7 +81,10 @@ static int close_device(void *ctx)
     struct client *c = ctx;
     if (!c) return 0;
     if (c->service->busy || c->service->queued) return -EBUSY;
+    int e = section(c->owner);
+    if (e) return e; /* refused: the port stays loaded, untouched */
     int lost = nv_mesa_destroy(c->nv) != 0;
+    unsection(c->owner);
     c->nv = NULL;
     if (c->owner->end(c->owner->ctx, lost) || lost) { quarantine(c); return -EIO; } /* client retained */
     c->service->host.free(c->service->host.ctx, c);
@@ -82,7 +94,12 @@ static int close_device(void *ctx)
 static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uint32_t bytes)
 {
     struct client *c = ctx;
-    return a->format ? -EINVAL : nv_mesa_wire(c->nv, a->resource, data, bytes);
+    if (a->format) return -EINVAL;
+    int e = section(c->owner);
+    if (e) return e;
+    e = nv_mesa_wire(c->nv, a->resource, data, bytes);
+    unsection(c->owner);
+    return e;
 }
 
 static int transfer(void *ctx, uint32_t plane, uint32_t at, void *data, uint32_t bytes, bool write)
@@ -98,7 +115,11 @@ static int present(void *ctx, const struct fb_device *fb)
     /* The leased scanout is the owner's (offset and pitch from begin). */
     if (!fb || fb->generation != c->owner->generation || fb->bpp != k->cpp * 8u || fb->width < k->width ||
         fb->height < k->height || fb->pitch != k->scanout_pitch) return -EACCES;
-    return nv_mesa_present(c->nv);
+    int e = section(c->owner);
+    if (e) return e;
+    e = nv_mesa_present(c->nv);
+    unsection(c->owner);
+    return e;
 }
 
 static int present_plane(void *ctx, const struct fb_device *fb, uint32_t plane)
@@ -110,7 +131,10 @@ static int present_plane(void *ctx, const struct fb_device *fb, uint32_t plane)
 static int poll(void *ctx)
 {
     struct client *c = ctx;
+    /* A refused poll section is skipped; the next poll runs it. */
+    if (section(c->owner)) return 0;
     int e = nv_mesa_poll(c->nv);
+    unsection(c->owner);
     if (e) quarantine(c);
     return e;
 }

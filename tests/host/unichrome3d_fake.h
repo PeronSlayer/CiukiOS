@@ -12,7 +12,7 @@
 #include "../../src/kernel/drivers/video/unichrome/regs.h"
 struct uc_fake {
     uint32_t regs[0x500/4],state[256],tex[2][256],general,selector,vertex[32];
-    unsigned vertex_at,vertex_count,writes,draws,copies,selfchecks,locks,unlocks;
+    unsigned vertex_at,vertex_count,writes,draws,copies,selfchecks,locks,unlocks,refuse_locks;
     uint64_t fragments,clock,memory_writes;
     uint8_t *ram;
     uint8_t *scanout;
@@ -295,7 +295,7 @@ static uint64_t uc_clock(void *ctx)
 static void uc_drain(void *ctx) { (void)ctx; }
 static bool uc_valid(void *ctx) { return !((struct uc_fake *)ctx)->invalid; }
 static int uc_lock(void *ctx,uint32_t generation)
-{ struct uc_fake *f=ctx; assert(generation==uc_framebuffer.generation && f->locks==f->unlocks); f->locks++;return 0; }
+{ struct uc_fake *f=ctx; if (f->refuse_locks) return -EBUSY; assert(generation==uc_framebuffer.generation && f->locks==f->unlocks); f->locks++;return 0; }
 static void uc_unlock(void *ctx) { struct uc_fake *f=ctx; assert(f->locks==f->unlocks+1); f->unlocks++; }
 static unsigned uc_allocations;
 static void *uc_alloc(void *ctx,size_t n) { (void)ctx; void *p=malloc(n); if (p) uc_allocations++; return p; }

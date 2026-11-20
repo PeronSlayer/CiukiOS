@@ -181,13 +181,35 @@ static int present(void *ctx,const struct r128_mesa_config *c,const struct fb_de
         ((fb->pitch/(fb->bpp/8)/8)<<21),0,0,(c->width<<16)|c->height};
     return submit(NULL,p,ARRAY_SIZE(p),NULL,0);
 }
+/* mesalock (docs/validation/mesalock.md): the CCE ring, its microcode
+ * engine and the 2D registers saved and restored around each submission
+ * (shared_registers) are also used by the desktop's 2D requests and cursor,
+ * by stop/LeaveVT and by the DOS mode provider, all under the fbdev
+ * presenter. A Mesa DRM operation runs on the display worker without it
+ * (display_present_drm_control releases lease_lock before dispatching), so
+ * the dispatcher client (mesa_owner.c) runs each operation that reaches the
+ * engine inside one presenter 3D section (fbdev_render3d_enter: presenter
+ * mutex, drawing claim, 2D engine synchronised), as the Savage owner
+ * brackets its BCI (savage3d.c enter) and the tdfx platform its FIFO lend.
+ * initialize's fbdev_render3d_yield needs that section held. A refused
+ * section (mode change, generation, busy presenter) touched nothing. */
+static int section_enter(void *ctx) {
+    (void)ctx;int e=fbdev_render3d_enter(platform.owner.generation);if(e)return e;
+    if(!valid()){fbdev_render3d_leave();return -EACCES;}
+    return 0;
+}
+static void section_leave(void *ctx) { (void)ctx;fbdev_render3d_leave(); }
+static void unreserve(bool);
 static bool release_proof(int handle,gen_t generation) {
     if(handle!=platform.claim || generation!=platform.claim_generation || platform.cce)return false;
     if(platform.linear){vmm_revoke_mmio((void *)platform.linear,platform.device.heap.bytes);platform.linear=NULL;}
     return true;
 }
 int r128_mesa_owner_reserve(void *ctx) {
-    (void)ctx;if(platform.reserved || platform.lost || !valid())return -EBUSY;
+    (void)ctx;
+    /* A teardown deferred by a refused section completes first. */
+    if(platform.reserved && platform.cce && !platform.lost && !(platform.service && platform.service->drm))unreserve(false);
+    if(platform.reserved || platform.lost || !valid())return -EBUSY;
     struct render3d_extent h=platform.device.heap;uint32_t physical=platform.engine->fb.phys+h.first;
     if(physical<platform.engine->fb.phys || h.bytes>UINT32_MAX-physical)return -EINVAL;
     platform.claim=registry_claim(RES_MMIO,physical,physical+h.bytes,"rage128-mesa-heap",false);
@@ -208,16 +230,33 @@ fail:
     if(!registry_release(platform.claim,platform.claim_generation))platform.claim=-1;
     return e;
 }
-void r128_mesa_owner_unreserve(void *ctx) {
-    (void)ctx;if(platform.cce) {
-        uint32_t saved[ARRAY_SIZE(shared_registers)];
-        for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++)saved[j]=read_register(NULL,shared_registers[j]);
-        int e=r128_cce_destroy_private(platform.cce);if(e){lost();return;}platform.cce=NULL;
-        platform.engine->dma_idle=NULL;
-        for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++) {
-            e=write_register(NULL,shared_registers[j],saved[j]);if(e){lost();return;}
+/* Original r128_do_cleanup_cce with the 2D registers given back; the caller
+ * holds the presenter (a 3D section, or the 2D owner's stop). */
+static int teardown_cce(void) {
+    uint32_t saved[ARRAY_SIZE(shared_registers)];
+    for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++)saved[j]=read_register(NULL,shared_registers[j]);
+    int e=r128_cce_destroy_private(platform.cce);if(e){lost();return e;}platform.cce=NULL;
+    platform.engine->dma_idle=NULL;
+    for(unsigned j=0;j<ARRAY_SIZE(shared_registers);j++) {
+        e=write_register(NULL,shared_registers[j],saved[j]);if(e){lost();return e;}
+    }
+    e=engine_idle(NULL);if(e){lost();return e;}
+    return 0;
+}
+static void unreserve(bool presenter) {
+    if(platform.cce) {
+        /* The dispatcher's unreserve (after CLOSE, or a failed OPEN) runs on
+         * the display worker: the CCE is ended inside a 3D section. A refused
+         * section keeps the CCE, its DMA pages and the heap reserved, all
+         * untouched; the next reserve or the 2D owner's stop ends them. */
+        int e=presenter?0:section_enter(NULL);
+        if(e) {
+            klog("[3d] rage128-mesa unreserve deferred error=%d",e);
+            return;
         }
-        e=engine_idle(NULL);if(e){lost();return;}
+        e=teardown_cce();
+        if(!presenter)section_leave(NULL);
+        if(e)return;
     }
     if(platform.lost && (platform.dma[0].pointer || platform.dma[1].pointer))return;
     if(platform.claim>=0) {
@@ -228,9 +267,11 @@ void r128_mesa_owner_unreserve(void *ctx) {
     }
     platform.reserved=false;
 }
+void r128_mesa_owner_unreserve(void *ctx) { (void)ctx;unreserve(false); }
+/* The 2D owner's stop runs under the presenter (accel_ops.stop). */
 int r128_mesa_owner_stop(void) {
     if(platform.service && platform.service->drm)return -EBUSY;
-    r128_mesa_owner_unreserve(NULL);if(platform.cce || platform.reserved)return -EBUSY;
+    unreserve(true);if(platform.cce || platform.reserved)return -EBUSY;
     platform.owner.ready=0;
     if(platform.service)render3d_device_lost(platform.service);
     platform.service=NULL;platform.engine=NULL;return 0;
@@ -256,7 +297,8 @@ int r128_mesa_owner_prepare(uint32_t generation) {
     platform.engine=engine;
     platform.owner=(struct r128_mesa_owner){.transport={.submit=submit,.idle=wait_private,.dma_address=R128_CCE_VERTEX_GPU,.memory=memory},
         .chipset=display_driver_owner()->device,.generation=generation,.ready=1,
-        .initialize=initialize,.guards=guards,.transfer=transfer,.present=present};
+        .initialize=initialize,.guards=guards,.transfer=transfer,.present=present,
+        .enter=section_enter,.leave=section_leave};
     platform.device=(struct r1283d_device){.heap={first,end-first},.width=engine->fb.width,.height=engine->fb.height,
         .texture_bytes=R1283D_TEXTURE_MIN,.mesa_owner=&platform.owner};
     return 0;

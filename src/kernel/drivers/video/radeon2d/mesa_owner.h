@@ -26,6 +26,14 @@ struct radeon_mesa_owner {
     int (*guards)(void *, const struct radeon_mesa_config *);
     /* Original teardown; on failure all DMA/GART backing stays pinned. */
     int (*release)(void *);
+    /* mesalock: one fbdev presenter 3D section (fbdev_render3d_enter) around
+     * every DRM operation that reaches the CP, the PCI GART or the 2D
+     * registers (saved_2d), as the Savage and tdfx owners bracket theirs: the
+     * desktop's 2D requests, cursor, LeaveVT and the DOS mode provider use
+     * them under the presenter. A refusal touched nothing. NULL only in
+     * fixtures whose caller already serialises. */
+    int (*enter)(void *);
+    void (*leave)(void *);
 };
 extern const struct drm_driver radeon_mesa_drm_driver;
 int radeon_mesa_owner_prepare(uint32_t) __attribute__((weak));
