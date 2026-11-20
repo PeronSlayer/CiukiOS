@@ -249,6 +249,7 @@ int grants_install_session(struct process *p, uint32_t session, int32_t fds[2])
     return 0;
 }
 /* --- sec-k07 (end) --- */
+extern void display_drawable_barrier(void) __attribute__((weak));
 uint32_t grants_display_pid(void) { return user_active() ? grant_owner : 0; } /* sec-k07: active USER owner */
 int grants_display_suspend(bool suspended)
 {
@@ -268,6 +269,9 @@ int grants_display_suspend(bool suspended)
     display_suspended = suspended;
     irq_restore(f);
     if (!suspended) return 0;
+    /* fx-glwindow: a windowed GPU swap borrows this grant and is refused
+     * from now on (grants_display_presentable); wait for one in flight. */
+    if (display_drawable_barrier) display_drawable_barrier();
     const unsigned bound_ms=250; /* existing fullscreen presenter budget */
     uint64_t started=g_ticks;
     unsigned sleeps=0;
@@ -586,6 +590,21 @@ static int display_live(void)
     return 0;
 }
 
+/* fx-glwindow: the authority a windowed GPU swap borrows from the desktop
+ * that published the window region (core/display_drawable.c): it owns a
+ * writable display grant whose domain may present now (not suspended by a
+ * lease, a DOS full screen or a session handoff; not concealed), on a live
+ * framebuffer. The same conditions as one CIUKI_SYS_PRESENT of that desktop. */
+bool grants_display_presentable(const struct process *p)
+{
+    if (!grants_display_owner(p) || display_suspended || display_live()) return false;
+    for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
+        struct desktop_description *d = desktop_fd(p, (int32_t)i);
+        if (d && d->kind == DESKTOP_DISPLAY && d->owner == p->pid && (d->maximum & PROT_WRITE))
+            return grant_domain(d, DESKTOP_DISPLAY) == 0;
+    }
+    return false;
+}
 int grant_display_info(struct process *p, int32_t fd, struct ciuki_framebuffer_info *out)
 {
     int err = grant_query_check(p, fd);

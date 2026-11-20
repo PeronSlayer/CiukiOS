@@ -5,6 +5,7 @@
 #pragma weak desk_schedsvc_exited
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+#include <ciuki/present_abi.h>   /* fx-glwindow */
 #include "areatest_desk.h"   /* fx-area-selftest */
 #include "caption.h"
 #include "../libdeskui/deskui.h"
@@ -299,10 +300,68 @@ int desk_program_last_window(const struct desktop *d, int i)
         if (j!=i && d->clients[j].window && !d->clients[j].internal && d->clients[j].pid==c->pid) return 0;
     return 1;
 }
+/* fx-glwindow DESK_GPU_WINDOW_EVENT (protocol.h), v2 or on the v3 transport. */
+static void gpu_window_event(struct desktop *d, int i, uint32_t serial, int result)
+{
+    struct desk_client *c=&d->clients[i];
+    struct ciuki_message m; uint8_t *b;
+    int granted=!result && c->gpu_state;
+    if (c->version==DESK_V3_VERSION) {
+        desk_v3_message(&m,DESK_GPU_WINDOW_EVENT,24,serial,c->v3_id,c->v3_generation); b=m.data+DESK_V3_HEADER;
+    } else {
+        desk_message(&m,DESK_GPU_WINDOW_EVENT,32); desk_put32(m.data+4,serial); b=m.data+8;
+    }
+    desk_put32(b,(uint32_t)granted);
+    if (granted) {
+        desk_put32(b+4,c->gpu_handle); desk_put32(b+8,c->gpu_generation);
+        desk_put32(b+12,(uint32_t)c->gpu_box.w); desk_put32(b+16,(uint32_t)c->gpu_box.h);
+    }
+    desk_put32(b+20,(uint32_t)(result<0 && result>=-4095 ? result : result ? -EIO : 0));
+    desk_queue(d,c->v3_peer ? (int)c->v3_peer-1 : i,&m);
+}
+void desk_gpu_window_regenerated(struct desktop *d, int i) { gpu_window_event(d,i,0,0); }
+/* fx-glwindow: a GL client asks for (1), starts swapping into (2) or
+ * releases (0) its GPU window region. The drawable is created at once with
+ * no visible boxes; they are published (and withheld from RAM presents) only
+ * after the client's first GPU swap, so the screen never alternates between
+ * the RAM scene and the GPU frame. */
+static int gpu_window_request(struct desktop *d, int i, const struct desk_packet *p, uint32_t serial)
+{
+    struct desk_client *c=&d->clients[i];
+    if (p->flags==0) {
+        if (c->gpu_state) desk_gpu_release(d,i,"client");
+        gpu_window_event(d,i,serial,0);
+        return 0;
+    }
+    if (p->flags==2) {
+        if (c->gpu_state==1) {
+            c->gpu_state=2;
+            if (desk_gpu_publish(d,i,1)) { desk_gpu_release(d,i,"publish"); gpu_window_event(d,i,0,-EIO); return -EIO; }
+        }
+        return c->gpu_state ? 0 : -ENOENT;
+    }
+    int e=0;
+    struct desk_box content=desk_content(c);
+    if (!c->window || c->closing || c->dosbox || c->internal || !d->drawable) e=-EOPNOTSUPP;
+    /* The kernel copies surface pixels 1:1: no scaled presentation. */
+    else if ((uint32_t)content.w!=c->info.width || c->v3_scale>1) e=-EOPNOTSUPP;
+    else if (!c->gpu_published && !(c->gpu_published=calloc(1,sizeof(*c->gpu_published)))) e=-ENOMEM;
+    if (!e) {
+        int had=c->gpu_state;
+        c->gpu_box=(struct desk_box){p->x,p->y,(int32_t)p->width,(int32_t)p->height};
+        if (!had) { c->gpu_state=1; d->gpu_windows++; }
+        e=desk_gpu_publish(d,i,1);
+        if (e) desk_gpu_release(d,i,"refused");
+    } else if (c->gpu_state) desk_gpu_release(d,i,"refused");
+    gpu_window_event(d,i,serial,e);
+    if (e) fprintf(stderr,"[desktop] gpu_window=refused pid=%u result=%d\n",c->pid,e);
+    return e;
+}
 void desk_drop_client(struct desktop *d, int i)
 {
     struct desk_client *c = &d->clients[i];
     if (c->channel < 0 && !c->internal) return;
+    if (c->gpu_state || c->gpu_published) desk_gpu_release(d,i,"closed");
     if (!strcmp(c->application,"help")) { d->help_starting=0; d->help_pending[0]=0; memset(d->help_users,0,sizeof(d->help_users)); }
     if (c->version==DESK_V3_VERSION && !c->v3_peer)
         for (unsigned k=0;k<DESK_CLIENTS;k++) if (d->help_users[k]==c->pid) d->help_users[k]=0;
@@ -2013,6 +2072,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         if (e) v2_lease_refused(d,i,&p,e);
         break;
     }
+    case DESK_GPU_WINDOW: (void)gpu_window_request(d,i,&p,p.serial); break;   /* fx-glwindow */
     case DESK_TEXT_CARET: text_caret(d,i,&p); break;
     case DESK_NOTIFY: (void)desk_shell_notify_native(d,i,&p); break;   /* fx-notify */
     case DESK_SET_TITLE:
@@ -5886,6 +5946,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     }
     case DESK_TEXT_CARET: text_caret(d,i,&p); return 0;
+    case DESK_GPU_WINDOW:   /* fx-glwindow: Win32 USER; the event first, then the RESULT that ends USER's wait */
+        error=gpu_window_request(d,i,&p,p.request); break;
     case DESK_SCROLL:
         /* fx-deskaccel round 2: ScrollWindowEx/ScrollDC (user32), no reply. */
         if (c->window) {

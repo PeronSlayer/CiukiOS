@@ -1644,6 +1644,9 @@ static int gfx_benchmark(struct desktop *d, unsigned index, uint64_t values[3])
         e=-errno;
         desk_damage_add(&d->present_damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
     }
+    /* fx-glwindow: that full present covered every GPU region; the next
+     * publish differs, so the kernel repaints them from their last frames. */
+    for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].gpu_published) d->clients[k].gpu_published->count=0;
     d->scanout_valid=0; d->copy_pending=0;
     if (ctx.surface>=0) { munmap(t.pixels,info.allocation_bytes); close(ctx.surface); }
     if (!e) { values[0]=result.bytes; values[1]=result.ns; values[2]=result.operations; }
@@ -4600,6 +4603,7 @@ int main(int argc, char **argv)
     d->logon_session=logon_session; d->session_lock=logon_session ? desk_logon_lock : NULL;   /* sec-user-03 */
     d->session_secure=logon_session ? desk_logon_secure : NULL;   /* sec-user-04 */
     d->drop_snapshot=drop_snapshot;
+    d->drawable=desk_drawable_kernel;   /* fx-glwindow: GPU window regions */
     du_clip_bind(desk_clip_local,d);
     d->now_ns=monotonic(); /* startup notifications use the same clock as service turns */
     d->time_ns=monotonic;

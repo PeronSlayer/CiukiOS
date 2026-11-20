@@ -730,6 +730,37 @@ _Static_assert(GLU_ERROR == 100103, "fx-beta-glu GLU_ERROR");
 _Static_assert(GLU_EDGE_FLAG == 100104, "fx-beta-glu GLU_EDGE_FLAG");
 #include <ciuki/present_abi.h>
 _Static_assert(W32_DISPLAY_CAPTURE == 6u, "fx-keys2 one-shot capture action");
+/* fx-glwindow: the desktop's GPU window regions (W32_DISPLAY_DRAWABLE). */
+_Static_assert(W32_DISPLAY_DRAWABLE == 7u, "fx-glwindow drawable action");
+_Static_assert(CIUKI_DRAWABLE_VERSION == 1u && CIUKI_DRAWABLE_BOXES == 32u && CIUKI_DRAWABLE_DESTROY == 1u, "fx-glwindow drawable constants");
+_Static_assert(sizeof(struct ciuki_drawable_box) == 16u && _Alignof(struct ciuki_drawable_box) == 4u, "drawable box size");
+_Static_assert(__builtin_offsetof(struct ciuki_drawable_box, x1) == 0u, "ciuki_drawable_box.x1");
+_Static_assert(__builtin_offsetof(struct ciuki_drawable_box, y1) == 4u, "ciuki_drawable_box.y1");
+_Static_assert(__builtin_offsetof(struct ciuki_drawable_box, x2) == 8u, "ciuki_drawable_box.x2");
+_Static_assert(__builtin_offsetof(struct ciuki_drawable_box, y2) == 12u, "ciuki_drawable_box.y2");
+_Static_assert(sizeof(struct ciuki_present_drawable) == 544u && _Alignof(struct ciuki_present_drawable) == 4u, "drawable record size");
+_Static_assert(__builtin_offsetof(struct ciuki_present_drawable, version) == 0u, "ciuki_present_drawable.version");
+_Static_assert(__builtin_offsetof(struct ciuki_present_drawable, size) == 4u, "ciuki_present_drawable.size");
+_Static_assert(__builtin_offsetof(struct ciuki_present_drawable, x) == 8u, "ciuki_present_drawable.x");
+_Static_assert(__builtin_offsetof(struct ciuki_present_drawable, y) == 12u, "ciuki_present_drawable.y");
+_Static_assert(__builtin_offsetof(struct ciuki_present_drawable, width) == 16u, "ciuki_present_drawable.width");
+_Static_assert(__builtin_offsetof(struct ciuki_present_drawable, height) == 20u, "ciuki_present_drawable.height");
+_Static_assert(__builtin_offsetof(struct ciuki_present_drawable, count) == 24u, "ciuki_present_drawable.count");
+_Static_assert(__builtin_offsetof(struct ciuki_present_drawable, stamp) == 28u, "ciuki_present_drawable.stamp");
+_Static_assert(__builtin_offsetof(struct ciuki_present_drawable, boxes) == 32u, "ciuki_present_drawable.boxes");
+_Static_assert(sizeof(((struct ciuki_present_drawable *)0)->boxes) == 32u*16u, "ciuki_present_drawable.boxes extent");
+/* fx-glwindow: the native libGL windowed swap record (sdk/libgl/include/ciuki/gl.h). */
+#include "../../sdk/libgl/include/ciuki/gl.h"
+_Static_assert(sizeof(struct ciuki_gl_window) == 36u && _Alignof(struct ciuki_gl_window) == 4u, "ciuki_gl_window size");
+_Static_assert(__builtin_offsetof(struct ciuki_gl_window, size) == 0u, "ciuki_gl_window.size");
+_Static_assert(__builtin_offsetof(struct ciuki_gl_window, handle) == 4u, "ciuki_gl_window.handle");
+_Static_assert(__builtin_offsetof(struct ciuki_gl_window, generation) == 8u, "ciuki_gl_window.generation");
+_Static_assert(__builtin_offsetof(struct ciuki_gl_window, width) == 12u, "ciuki_gl_window.width");
+_Static_assert(__builtin_offsetof(struct ciuki_gl_window, height) == 16u, "ciuki_gl_window.height");
+_Static_assert(__builtin_offsetof(struct ciuki_gl_window, stamp) == 20u, "ciuki_gl_window.stamp");
+_Static_assert(__builtin_offsetof(struct ciuki_gl_window, boxes) == 24u, "ciuki_gl_window.boxes");
+_Static_assert(__builtin_offsetof(struct ciuki_gl_window, drawable_width) == 28u, "ciuki_gl_window.drawable_width");
+_Static_assert(__builtin_offsetof(struct ciuki_gl_window, drawable_height) == 32u, "ciuki_gl_window.drawable_height");
 /* fx-hlplay round 4: GRANT first=NATIVE16 leases the mode's own 16-bit layout. */
 _Static_assert(W32_DISPLAY_GRANT_NATIVE16 == 1u, "fx-hlplay native 16-bit lease");
 _Static_assert(CIUKI_PRESENT_XRGB1555 == 3u && CIUKI_PRESENT_RGB565 == 2u, "fx-hlplay lease formats");
@@ -1872,6 +1903,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_R3D_WAIT", CIUKI_R3D_WAIT, 10u},
     {"constant.CIUKI_R3D_PRESENT", CIUKI_R3D_PRESENT, 11u},
     {"constant.CIUKI_R3D_DRM", CIUKI_R3D_DRM, 12u},
+    {"constant.CIUKI_R3D_PRESENT_WINDOW", CIUKI_R3D_PRESENT_WINDOW, 13u},
     {"constant.CIUKI_DRM_VERSION", CIUKI_DRM_VERSION, 1u},
     {"constant.CIUKI_DRM_QUERY", CIUKI_DRM_QUERY, 1u},
     {"constant.CIUKI_DRM_OPEN", CIUKI_DRM_OPEN, 2u},
@@ -1881,6 +1913,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DRM_READ", CIUKI_DRM_READ, 6u},
     {"constant.CIUKI_DRM_PRESENT", CIUKI_DRM_PRESENT, 7u},
     {"constant.CIUKI_DRM_PRESENT_PLANE", CIUKI_DRM_PRESENT_PLANE, 8u},
+    {"constant.CIUKI_DRM_PRESENT_WINDOW", CIUKI_DRM_PRESENT_WINDOW, 9u},
     {"constant.CIUKI_DRM_TEXTURE", CIUKI_DRM_TEXTURE, 1u},
     {"constant.CIUKI_DRM_FRONT", CIUKI_DRM_FRONT, 2u},
     {"constant.CIUKI_DRM_BACK", CIUKI_DRM_BACK, 3u},

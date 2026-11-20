@@ -18,10 +18,11 @@ const char *gfx_backend_name(unsigned policy)
     return policy==CIUKI_GL_BACKEND_HARDWARE ? _("Hardware") : policy==CIUKI_GL_BACKEND_SOFTWARE ? _("Software") : _("Automatic");
 }
 /* Presentation mode (contract 6): windowed frames are copied into the
- * desktop's composition; a lease presents by GPU copy or CPU copy. */
+ * desktop's composition, or (fx-glwindow) swapped by the GPU into the
+ * window region; a lease presents by GPU copy or CPU copy. */
 const char *gfx_present_name(const struct gfx_app *a)
 {
-    if (a->full_state!=GFX_FULL_ACTIVE) return "desktop-copy";
+    if (a->full_state!=GFX_FULL_ACTIVE) return a->gpu_window ? "gpu-window" : "desktop-copy";
     return a->scene.presented>0 ? "gpu-copy" : "cpu-copy";
 }
 void gfx_gl_status(struct gfx_app *a)
@@ -35,8 +36,11 @@ void gfx_apply_backend(struct gfx_app *a)
      * VRAM and download colour + depth before that RAM composition. A lease
      * can use the resident GPU present path instead (f7-15).
      * Explicit Hardware remains available for comparison. */
+    /* fx-glwindow: a window region granted to the GPU is presented by the
+     * kernel's clip-box swap, not by RAM composition: Automatic may render
+     * there in hardware too. */
     unsigned effective=a->backend;
-    if (effective==CIUKI_GL_BACKEND_AUTO && a->full_state!=GFX_FULL_ACTIVE)
+    if (effective==CIUKI_GL_BACKEND_AUTO && a->full_state!=GFX_FULL_ACTIVE && !a->gpu_window)
         effective=CIUKI_GL_BACKEND_SOFTWARE;
     if (a->backend_applied==effective+1) return;
     a->backend_error=ciuki_gl_set_backend(effective);
@@ -44,8 +48,8 @@ void gfx_apply_backend(struct gfx_app *a)
     if (a->backend==CIUKI_GL_BACKEND_AUTO) {
         printf("[gfxdemo] automatic=%s target=%s reason=%s\n",
             effective==CIUKI_GL_BACKEND_SOFTWARE ? "software" : "qualified-3d",
-            a->full_state==GFX_FULL_ACTIVE ? "lease" : "window",
-            a->full_state==GFX_FULL_ACTIVE ? "gpu-present-eligible" : "ram-composition");
+            a->full_state==GFX_FULL_ACTIVE ? "lease" : a->gpu_window ? "gpu-window" : "window",
+            a->full_state==GFX_FULL_ACTIVE || a->gpu_window ? "gpu-present-eligible" : "ram-composition");
         fflush(stdout);
     }
 }
@@ -156,7 +160,7 @@ void gfx_attach(struct gfx_app *a,struct du_ui *u,const uint32_t *portrait)
     du_add(u,DU_BUTTON,GFX_BACKEND,(struct du_rect){0},_("Backend: Automatic"));
     du_add(u,DU_CHECKBOX,GFX_NATIVE,(struct du_rect){0},_("Native resolution"))->value=1;
     du_add(u,DU_BUTTON,GFX_FULLSCREEN,(struct du_rect){0},_("Full screen"));
-    du_tooltip(u,GFX_BACKEND,_("Automatic uses software in a window and qualified 3D hardware in full screen; Hardware requires it; Software always renders on the CPU."));
+    du_tooltip(u,GFX_BACKEND,_("Automatic uses qualified 3D hardware in full screen and in a window the desktop gives to the GPU, otherwise software; Hardware requires it; Software always renders on the CPU."));
     du_tooltip(u,GFX_NATIVE,_("Render at the size of the view (or of the screen in full screen) instead of 320 x 240 scaled."));
     du_tooltip(u,GFX_FULLSCREEN,_("Show the scene on the whole screen. Press Esc to return."));
     u->event=event; u->paint=gfx_paint; u->layout=layout; u->user=a;
@@ -298,6 +302,25 @@ void gfx_update_scene(struct gfx_app *a)
     gfx_gl_status(a);
     gfx_store_scene(a);
     if (a->deferred) a->scene_render_ns=scene_now(a)-begin;
+}
+int gfx_gpu_eligible(struct gfx_app *a)
+{
+    if (!a->page || a->full_state!=GFX_WINDOWED || a->backend==CIUKI_GL_BACKEND_SOFTWARE) return 0;
+    scene_layout(a);
+    return a->scene.width==(unsigned)a->viewport.w && a->scene.height==(unsigned)a->viewport.h;
+}
+void gfx_render_gpu(struct gfx_app *a,struct ciuki_gl_window *w)
+{
+    uint64_t begin=scene_now(a);
+    scene_layout(a);
+    gfx_apply_backend(a);
+    w->width=a->scene.width; w->height=a->scene.height;
+    a->scene.window=w;
+    if (a->page==1) gfx_cube(&a->scene,a->elapsed_ns,a->portrait,a->gouraud);
+    else gfx_sprites(&a->scene,a->elapsed_ns,a->portrait);
+    a->scene.window=NULL;
+    gfx_gl_status(a);
+    a->scene_render_ns=scene_now(a)-begin;
 }
 /* One private successor; the compositor's front is read-only until completion.
  * Diff against the submitted source, not the toolkit's stale UI back buffer. */

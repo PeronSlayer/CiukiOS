@@ -2,6 +2,7 @@
  * Integer-only CPU compositor. All drawing is clipped before pixel access. */
 #include "desktop.h"
 #include "saver.h"
+#include <ciuki/present_abi.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2709,6 +2710,115 @@ static int copy_region(struct desktop *d,pixman_region32_t *region,const struct 
     static struct desk_box cuts[DESK_COPY_OCCLUDERS];
     return copy_region_boxes(region,r,cuts,copy_occluders(d,index,cuts),NULL);
 }
+/* ---- fx-glwindow: GPU-owned window regions (DRI1 drawables) ----
+ * The visible part of a client's GPU region, in screen pixels: the region
+ * minus everything a window copy may neither carry nor cover (windows above
+ * with their shadows, the taskbar, menus, notifications, outlines, the
+ * Start orb, accessibility overlays) and minus a software pointer, whose
+ * save-under is RAM. X.Org gives DRI1 the window's clipList the same way:
+ * what the window shows of itself after every sibling above. Nothing is
+ * visible while the region is not swapping yet, the window is hidden,
+ * minimised, collapsed or scaled, a screen saver or text recovery owns the
+ * screen, or the flip page 1 is shown (the GPU writes page 0). */
+static void gpu_visible(struct desktop *d, int i, struct ciuki_present_drawable *r)
+{
+    static struct desk_box cuts[DESK_COPY_OCCLUDERS];
+    struct desk_client *c=&d->clients[i];
+    struct desk_box content=desk_content(c);
+    *r=(struct ciuki_present_drawable){.version=CIUKI_DRAWABLE_VERSION,.size=sizeof(*r),
+        .x=content.x+c->gpu_box.x,.y=content.y+c->gpu_box.y,
+        .width=(uint32_t)c->gpu_box.w,.height=(uint32_t)c->gpu_box.h};
+    if (c->gpu_state!=2 || !desk_scene_visible(d,c) || c->collapsed || c->minimized || c->closing ||
+        d->saver_active || d->monitor_off || d->v3_lease_state || d->flip_front ||
+        d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT || (uint32_t)content.w!=c->info.width) return;
+    struct desk_box view;
+    if (!desk_intersect((struct desk_box){r->x,r->y,c->gpu_box.w,c->gpu_box.h},content,&view) ||
+        !desk_intersect(view,(struct desk_box){0,0,(int)d->width,(int)d->height},&view)) return;
+    int n=copy_occluders(d,i,cuts);
+    if (n<0) return;
+    pixman_region32_t region;
+    pixman_region32_init_rect(&region,view.x,view.y,(unsigned)view.w,(unsigned)view.h);
+    int ok=1;
+    for (int k=0;k<n && ok;k++) ok=region_cut(&region,cuts[k]);
+    if (ok && !d->hw_cursor && !d->hw_cursor_shown) ok=region_cut(&region,pointer_box(d));
+    int count=0; const pixman_box32_t *b=pixman_region32_rectangles(&region,&count);
+    /* More boxes than the drawable holds: the region is withheld (frozen)
+     * until it is simpler; the desktop keeps presenting it from RAM. */
+    if (ok && count>0 && count<=(int)CIUKI_DRAWABLE_BOXES) {
+        for (int k=0;k<count;k++) r->boxes[k]=(struct ciuki_drawable_box){b[k].x1,b[k].y1,b[k].x2,b[k].y2};
+        r->count=(uint32_t)count;
+    }
+    pixman_region32_fini(&region);
+}
+int desk_gpu_publish(struct desktop *d, int i, int force)
+{
+    struct desk_client *c=&d->clients[i];
+    if (!c->gpu_state || !c->gpu_published || !d->drawable) return -EINVAL;
+    struct ciuki_present_drawable r;
+    gpu_visible(d,i,&r);
+    struct ciuki_present_drawable *old=c->gpu_published;
+    uint32_t generation=d->accel_generation;
+    if (!force && c->gpu_handle && generation==c->gpu_generation && old->x==r.x && old->y==r.y &&
+        old->width==r.width && old->height==r.height && old->count==r.count &&
+        !memcmp(old->boxes,r.boxes,r.count*sizeof(r.boxes[0]))) return 0;
+    struct ciuki_w32_display_args a={.header={1,sizeof(a),W32_DISPLAY,0},.action=W32_DISPLAY_DRAWABLE,
+        .pid=c->pid,.token=c->gpu_handle,.generation=generation};
+    int e=generation ? d->drawable(d,&a,&r) : -ENODEV;
+    d->gpu_publishes++;
+    if (e) { d->gpu_publish_errors++; return e; }
+    int regenerated=c->gpu_handle && generation!=c->gpu_generation;
+    c->gpu_handle=a.token; c->gpu_generation=generation;
+    r.stamp=a.count; *old=r;
+    /* A mode change: the client learns the new framebuffer generation. */
+    if (regenerated && desk_gpu_window_regenerated) desk_gpu_window_regenerated(d,i);
+    return 0;
+}
+void desk_gpu_publish_all(struct desktop *d)
+{
+    if (!d->gpu_windows) return;
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        struct desk_client *c=&d->clients[i];
+        if (!c->gpu_state) continue;
+        int e=desk_gpu_publish(d,i,0);
+        /* The drawable is gone (a refused update cannot leave stale boxes
+         * in the kernel): the region returns to RAM composition. */
+        if (e && e!=-ENODEV) desk_gpu_release(d,i,"publish");
+    }
+}
+void desk_gpu_release(struct desktop *d, int i, const char *why)
+{
+    struct desk_client *c=&d->clients[i];
+    if (c->gpu_handle && d->drawable) {
+        struct ciuki_w32_display_args a={.header={1,sizeof(a),W32_DISPLAY,0},.action=W32_DISPLAY_DRAWABLE,
+            .pid=c->pid,.token=c->gpu_handle,.first=CIUKI_DRAWABLE_DESTROY};
+        (void)d->drawable(d,&a,NULL);
+    }
+    /* The boxes the GPU owned are RAM-composed again. */
+    if (c->gpu_published) for (unsigned k=0;k<c->gpu_published->count && k<CIUKI_DRAWABLE_BOXES;k++) {
+        struct ciuki_drawable_box b=c->gpu_published->boxes[k];
+        desk_damage_add(&d->damage,(struct desk_box){b.x1,b.y1,b.x2-b.x1,b.y2-b.y1},d->width,d->height);
+    }
+    if (c->gpu_state && d->gpu_windows) d->gpu_windows--;
+    if (c->gpu_state) fprintf(stderr,"[desktop] gpu_window=release pid=%u handle=%u reason=%s\n",c->pid,c->gpu_handle,why);
+    free(c->gpu_published);
+    c->gpu_published=NULL; c->gpu_state=0; c->gpu_handle=c->gpu_generation=0; c->gpu_box=(struct desk_box){0};
+}
+/* The screen pixels the GPU owns now: never presented from RAM. */
+static int gpu_owned(const struct desktop *d, pixman_region32_t *out)
+{
+    pixman_region32_init(out);
+    int any=0;
+    for (int i=0;d->gpu_windows && i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d->clients[i];
+        if (c->gpu_state!=2 || !c->gpu_published) continue;
+        for (unsigned k=0;k<c->gpu_published->count && k<CIUKI_DRAWABLE_BOXES;k++) {
+            struct ciuki_drawable_box b=c->gpu_published->boxes[k];
+            pixman_region32_union_rect(out,out,b.x1,b.y1,(unsigned)(b.x2-b.x1),(unsigned)(b.y2-b.y1));
+            any=1;
+        }
+    }
+    return any;
+}
 /* Banded regions are sorted top-to-bottom, left-to-right. Reverse them
  * when moving down/right so no rectangle overwrites another one's source. */
 static int copy_each(struct desktop *d,const pixman_region32_t *region,const struct ciuki_rect *copy,int engine)
@@ -3210,6 +3320,8 @@ static uint64_t flip_sync_px;
 static int flip_begin(struct desktop *d, int moving, const pixman_region32_t *copied, const struct ciuki_rect *copy)
 {
     if (!desk_accel_page || !desk_accel_flip) return 0;
+    /* fx-glwindow: GPU swaps write page 0; no flip while a region swaps. */
+    if (d->gpu_windows && !d->flip_front) return 0;
     int want=1;
     if (!d->flip_front) {
         int width=0, height=0;
@@ -3867,7 +3979,28 @@ static int present_box_raw(struct desktop *d, struct desk_box b)
 /* Attribute actual present calls intersecting each outstanding demo window.
  * A merged upload can include other damaged pixels; never estimate PCI time
  * from bytes or count that duration as additional compositor work. */
+static int present_box_unowned(struct desktop *d, struct desk_box b);
 static int present_box(struct desktop *d, struct desk_box b)
+{
+    /* fx-glwindow: the GPU-owned boxes keep the client's swapped frame. */
+    if (d->gpu_windows) {
+        pixman_region32_t owned;
+        if (gpu_owned(d,&owned)) {
+            pixman_region32_t rest;
+            pixman_region32_init_rect(&rest,b.x,b.y,(unsigned)b.w,(unsigned)b.h);
+            int result=0;
+            if (pixman_region32_subtract(&rest,&rest,&owned)) {
+                int n; const pixman_box32_t *r=pixman_region32_rectangles(&rest,&n);
+                for (int k=0;k<n && !result;k++) result=present_box_unowned(d,box_region(r[k]));
+            } else result=present_box_unowned(d,b);
+            pixman_region32_fini(&rest); pixman_region32_fini(&owned);
+            return result;
+        }
+        pixman_region32_fini(&owned);
+    }
+    return present_box_unowned(d,b);
+}
+static int present_box_unowned(struct desktop *d, struct desk_box b)
 {
     /* One bit per client slot (fx-bc-w32q round 4: more than 64 slots). */
     uint64_t mask[(DESK_CLIENTS+63)/64]={0}; int any=0;
@@ -4734,6 +4867,9 @@ static int redraw_frame(struct desktop *d)
     int sync_error=desk_pointer_sync(d);
     if (sync_error) { d->next_frame_ns=refused_frame_time(d,time_now(d)); errno=-sync_error; return -1; }
     desk_pointer_tick(d);
+    /* fx-glwindow: the kernel stops swapping into boxes this frame covers
+     * before the frame is presented (display_drawable.c). */
+    desk_gpu_publish_all(d);
     if (d->recovering_fence) {
         struct ciuki_batch_reply result;
         int e=d->fence(d->display,d->recovering_fence,CIUKI_FENCE_WAIT,1,&result);

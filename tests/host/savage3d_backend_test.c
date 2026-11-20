@@ -975,6 +975,70 @@ static void scanout_receipt3d(void)
     CHECK(!render3d_close(&scratch3d) && !allocations3d); finish();
     puts("GPU scanout: padded current pitch, tiled copy, exact inherited mask restore, stale generation/owner refusal, modified/freed source receipt refusal PASS");
 }
+/* fx-glwindow: the windowed swap of Linux v6.1 savage_dispatch_swap. One
+ * retained-selector copy per visible box, the drawable-sized tiled source
+ * read at (box - drawable origin), written at the box on the scanout. No
+ * border fill and no pixel outside the boxes; boxes are clipped to the
+ * source and the framebuffer; the inherited write mask is restored. */
+static uint32_t scanout_raw3d(unsigned x,unsigned y)
+{ uint32_t value; memcpy(&value,device.mapped+y*device.pitch+x*4,4); return value; }
+static void scanout_window3d(void)
+{
+    prepare(32); m.exact_clock=true; device.width=96;
+    gpu3d=(struct savage3d_device){.engine=&test_engine,.heap={0x800000,sizeof(ram3d)},.generation=42,
+        .qualified=true,.memory={0,memory_read3d,memory_write3d,lock3d,unlock3d}};
+    test_engine.render3d_qualified=true; test_engine.io.write32=write_engine3d;
+    struct render3d_host host={0,allocate3d,free3d,clock3d,0};
+    render3d_init(&scratch3d,&host,42,savage3d_backend(),&gpu3d,gpu3d.heap); gpu3d.consumer=&scratch3d;
+    unsigned c,color,linear;
+    CHECK(!render3d_create_context(&scratch3d,7,R3D_HARDWARE_REQUIRED,&c));
+    CHECK(!render3d_create_resource(&scratch3d,7,c,R3D_COLOR,32,32,0,0,&color));
+    CHECK(!render3d_create_resource(&scratch3d,7,c,R3D_LINEAR_COLOR,32,32,0,0,&linear));
+    /* Columns 0..15 A, 16..31 B: the source offset of every box shows. */
+    struct render3d_request q={.target=color,.flags=R3D_CLEAR_COLOR,.clear_color=0xff112233};
+    struct render3d_fence fence;
+    CHECK(!render3d_submit(&scratch3d,7,c,&q,sizeof(q),&fence) && render3d_step(&scratch3d)==1);
+    q.flags=R3D_CLEAR_COLOR|R3D_SCISSOR|R3D_COPY; q.copy_target=linear; q.clear_color=0xff445566;
+    q.scissor.x=16; q.scissor.y=0; q.scissor.width=16; q.scissor.height=32;
+    CHECK(!render3d_submit(&scratch3d,7,c,&q,sizeof(q),&fence) && render3d_step(&scratch3d)==1);
+    for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++) {
+        uint32_t sentinel=0x00777777; memcpy(device.mapped+y*device.pitch+x*4,&sentinel,4);
+    }
+    struct ciuki_w32_render3d_args a={.context=c,.resource=linear,.width=32,.height=32,.generation=42};
+    /* Window at (40,8); its lower right quarter is covered by another window. */
+    struct render3d_window w={.x=40,.y=8,.count=2,.box={{40,8,56,40},{56,8,72,20}}};
+    unsigned before=scanout_copies3d,copied=0,window_before=gpu3d.window_copies;
+    m.reg[0x8128/4]=0x0f0f0f0f;
+    CHECK(!render3d_scanout_window(&scratch3d,7,&a,&device,&w,&copied) && copied==2);
+    CHECK(scanout_copies3d==before+2 && gpu3d.window_copies==window_before+2 && m.reg[0x8128/4]==0x0f0f0f0f);
+    CHECK(scanout_rgb3d(40,8,0x112233) && scanout_rgb3d(55,39,0x112233) && scanout_rgb3d(56,8,0x445566) &&
+        scanout_rgb3d(71,19,0x445566));
+    CHECK(scanout_raw3d(60,30)==0x00777777 && scanout_raw3d(39,8)==0x00777777 && scanout_raw3d(72,8)==0x00777777 &&
+        scanout_raw3d(40,40)==0x00777777 && scanout_raw3d(0,0)==0x00777777 && scanout_raw3d(95,63)==0x00777777);
+    /* A window partly off the left edge: its boxes start at the screen. */
+    w=(struct render3d_window){.x=-8,.y=0,.count=1,.box={{0,0,24,32}}};
+    CHECK(!render3d_scanout_window(&scratch3d,7,&a,&device,&w,&copied) && copied==1);
+    CHECK(scanout_rgb3d(0,0,0x112233) && scanout_rgb3d(7,31,0x112233) && scanout_rgb3d(8,0,0x445566) &&
+        scanout_rgb3d(23,31,0x445566) && scanout_raw3d(24,0)==0x00777777 && scanout_raw3d(0,32)==0x00777777);
+    /* A drawable larger than the frame (a resize in flight) and boxes past
+     * the framebuffer are clipped to the frame and to the screen. */
+    w=(struct render3d_window){.x=80,.y=40,.count=2,.box={{80,40,120,80},{-5,-5,0,0}}};
+    CHECK(!render3d_scanout_window(&scratch3d,7,&a,&device,&w,&copied) && copied==1);
+    CHECK(scanout_rgb3d(80,40,0x112233) && scanout_rgb3d(95,63,0x112233));
+    /* Nothing visible: success, no copy. */
+    before=scanout_copies3d; w=(struct render3d_window){.x=0,.y=0,.count=0};
+    CHECK(!render3d_scanout_window(&scratch3d,7,&a,&device,&w,&copied) && !copied && scanout_copies3d==before);
+    /* Same authority as the lease scanout: generation, owner, receipt. */
+    w=(struct render3d_window){.x=40,.y=8,.count=1,.box={{40,8,72,40}}};
+    a.generation=41; CHECK(render3d_scanout_window(&scratch3d,7,&a,&device,&w,&copied)==-EOPNOTSUPP); a.generation=42;
+    CHECK(render3d_scanout_window(&scratch3d,8,&a,&device,&w,&copied)==-EOPNOTSUPP && scanout_copies3d==before);
+    q=(struct render3d_request){.target=color,.flags=R3D_CLEAR_COLOR,.clear_color=0xff000000};
+    CHECK(!render3d_submit(&scratch3d,7,c,&q,sizeof(q),&fence) && render3d_step(&scratch3d)==1);
+    CHECK(render3d_scanout_window(&scratch3d,7,&a,&device,&w,&copied)==-EOPNOTSUPP && scanout_copies3d==before);
+    CHECK(!render3d_destroy_resource(&scratch3d,7,c,color));
+    CHECK(!render3d_close(&scratch3d) && !allocations3d); finish();
+    puts("GPU window swap: per-box retained copy at the box minus origin, no border, covered pixels untouched, off-screen and oversize clipping, stale generation/owner/receipt refusal PASS");
+}
 /* f7-15 lead decision: render targets stay GPU-resident. A frame that
  * starts with a full clear uploads nothing; jobs read nothing back; the CPU
  * gets the pixels only on demand (READ, a scalar job, a CPU presentation). */
@@ -1252,7 +1316,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"background")) {
         background_suite3d(); background_minimum3d=true; backend3d(0,false);
     }
-    else if (argc==2 && !strcmp(argv[1],"scanout")) { scanout_receipt3d(); scanout_5653d(); resident3d(); }
+    else if (argc==2 && !strcmp(argv[1],"scanout")) { scanout_receipt3d(); scanout_window3d(); scanout_5653d(); resident3d(); }
     else if (argc==2 && !strcmp(argv[1],"cache")) cache_epoch3d();
     else if (argc==2 && !strcmp(argv[1],"power")) { t23_power3d(); t23_img13_3d(); t23_phase2_3d(); }
     else if (argc==2 && !strcmp(argv[1],"probe2")) { probe2_destination3d(); probe2_golden3d(); probe2_decisions3d(); probe2_subtiles3d(); }

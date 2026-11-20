@@ -21,8 +21,8 @@
 static unsigned provider_waits;
 static int provider_call(struct ciuki_w32_render3d_args *a,void *payload) {
   const struct ciuki_w32_render3d_args first=*a;
-  const int idempotent=a->action==CIUKI_R3D_WAIT ||
-    a->action==CIUKI_R3D_READ || a->action==CIUKI_R3D_UPLOAD || a->action==CIUKI_R3D_PRESENT;
+  const int idempotent=a->action==CIUKI_R3D_WAIT || a->action==CIUKI_R3D_READ ||
+    a->action==CIUKI_R3D_UPLOAD || a->action==CIUKI_R3D_PRESENT || a->action==CIUKI_R3D_PRESENT_WINDOW;
   int e=0;
   for (unsigned i=0;i<GL_PROVIDER_TRIES;i++) {
     if (i) { *a=first; provider_waits++; }
@@ -252,6 +252,27 @@ static int present(unsigned id,unsigned token,unsigned generation,unsigned width
   e=provider_call(&a,0);
   return e ? e : 1;
 }
+/* fx-glwindow: the same completed copy, swapped by the kernel into the
+ * desktop window region `handle` (one copy per visible clip box). */
+static int present_window(unsigned id,unsigned handle,unsigned generation,unsigned width,unsigned height,
+                          unsigned out[4]) {
+  struct provider_context *c=lookup(id);
+  if (!c || !handle || generation!=c->caps.generation || width!=c->width || height!=c->height || c->rgb565)
+    return 0;
+  struct render3d_request *r=GL_PROVIDER_ALLOC(sizeof(*r));
+  if (!r) return -ENOMEM;
+  r->flags=R3D_COPY; r->target=c->color; r->copy_target=c->linear;
+  int e=submit_request(c,r); GL_PROVIDER_FREE(r,sizeof(*r));
+  if (e) return e;
+  struct ciuki_w32_render3d_args a=args(c,CIUKI_R3D_PRESENT_WINDOW);
+  a.resource=c->linear; a.token=handle; a.width=width; a.height=height; a.pitch=width*4;
+  a.sequence_lo=c->sequence_lo; a.sequence_hi=c->sequence_hi;
+  a.ordinal_lo=c->ordinal_lo; a.ordinal_hi=c->ordinal_hi;
+  e=provider_call(&a,0);
+  if (e) return e;
+  if (out) { out[0]=a.kind; out[1]=a.levels; out[2]=a.width; out[3]=a.height; }
+  return 1;
+}
 /* f7-15: the owned linear copy of the last present is the front buffer of a
  * GPU swap. The kernel reads it back from VRAM only on this request. */
 static int read_presented(unsigned id,uint32_t *pixels,unsigned width,unsigned height) {
@@ -264,4 +285,4 @@ static int read_presented(unsigned id,uint32_t *pixels,unsigned width,unsigned h
 static unsigned waits_provider(void) { return provider_waits; }
 static const struct gl_hw_driver provider={GL_HW_VERSION,sizeof(provider),query,open_provider,
   close_provider,accept,load,read_provider,texture,free_texture,submit,finish_provider,present,
-  read_presented,waits_provider};
+  read_presented,waits_provider,present_window};

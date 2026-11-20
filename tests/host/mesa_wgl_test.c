@@ -64,9 +64,19 @@ static const struct ciuki_w32_compat empty_compat;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
 int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
 void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
+/* fx-glwindow: a captioned window (no lease) whose GPU region USER asks
+ * the desktop for; the DRM token is the drawable handle. */
+static int window_mode;
+static unsigned window_requests,window_swapping,window_presents,window_plane;
 BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
     if(dc!=model.dc) return 0;
-    v[0]=640;v[1]=480;v[2]=7;v[3]=1;return 1;
+    v[0]=640;v[1]=480;v[2]=7;v[3]=!window_mode;return 1;
+}
+int32_t w32_user_gl_window(DWORD dc,DWORD action,DWORD *out) {
+    assert(dc==model.dc && window_mode && action<=2);
+    if(action==1) { window_requests++; out[0]=21; out[1]=model.generation; out[2]=640; out[3]=480; }
+    if(action==2) window_swapping++;
+    return 0;
 }
 BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
 /* fx-hlplay-gl round 2: the colour depth of the program's full-screen mode. */
@@ -126,6 +136,10 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
     memcpy(model.texture+at,data,bytes); model.uploads++;model.uploaded+=bytes;return 0;
 }
 static int present(void *p,const struct fb_device *fb) { assert(fb->generation==model.generation);assert(!async_wait(p,async_tail(p)));model.presents++;return 0; }
+static int present_window(void *p,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
+    assert(fb->generation==model.generation && w && w->count==1 && w->x==100 && w->y==50);
+    assert(!async_wait(p,async_tail(p))); window_presents++; window_plane=plane; return 0;
+}
 void gl_test_pause_ms(unsigned ms) { model.pauses++; mesa_clock_ms+=ms; }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
@@ -133,6 +147,17 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
      * 2D activation answered EBUSY (w32_render3d_call native prepare). */
     if(a->kind==CIUKI_DRM_OPEN && model.open_busy) { model.open_busy--; return -16; }
     int lease=!model.no_lease && a->token==model.token && a->generation==model.generation;
+    /* fx-glwindow: the drawable authorises the windowed client (display_drawable.c). */
+    if(window_mode) {
+        assert(!lease || a->token!=21);
+        lease=a->token==21 && a->generation==model.generation;
+        if(a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE) return -13;
+        if(a->kind==CIUKI_DRM_PRESENT_WINDOW) {
+            struct fb_device screen={.width=1024,.height=768,.generation=model.generation};
+            struct render3d_window w={.x=100,.y=50,.count=1,.box={{100,50,740,530}}};
+            return lease ? drm_present_window(model.service,10,a,&screen,&w) : -13;
+        }
+    }
     int e=drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
     if(!e && a->kind==CIUKI_DRM_OPEN) q3vid_after_open();
     return e;
@@ -432,7 +457,7 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={1,open_device,close_device,command,transfer,present,NULL,NULL};
+    const struct drm_driver driver={1,open_device,close_device,command,transfer,present,NULL,NULL,present_window};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -552,6 +577,22 @@ int main(int argc,char **argv) {
     assert(!model.pauses && mesa_open_records==1 && strstr(mesa_open_last,"result=refused error=-13 attempts=1"));
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));model.qualified=1;
     puts("fx-q3native: transient DRM_OPEN refusals retried within 5 s before the permanent provider choice; definitive refusal immediate PASS");
+    {   /* fx-glwindow: a windowed Quake III (r_fullscreen 0): no lease, the
+         * window's GPU region binds the Mesa context to the hardware and its
+         * swaps are DRI1 windowed swaps of the intact front plane. */
+        window_mode=1; unsigned presents=model.presents,opens=model.opens;
+        rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+        assert(gl_current()->mesa_window && window_requests>=1 && model.opens==opens+1);
+        w32_glViewport(0,0,640,480);
+        for(unsigned frame=0;frame<3;frame++) {
+            w32_glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);triangle();
+            assert(w32_glGetError()==GL_NO_ERROR && w32_gl_swap(model.dc));
+        }
+        assert(window_presents==3 && window_plane==CIUKI_DRM_FRONT && window_swapping==1 && model.presents==presents);
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
+        window_mode=0;
+        puts("fx-glwindow: windowed Mesa context bound through the window's GPU region, DRI1 windowed swaps of the front plane, one swapping notice PASS");
+    }
     hl_gl(32);
     hl_gl(16); /* fx-hlplay-gl round 2: hl.exe's default 640x480x16 mode */
     q3_gl16(); /* q3gl16: the trial crash at the first wglMakeCurrent of a 16 bpp Quake III */

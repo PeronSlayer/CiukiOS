@@ -140,4 +140,4 @@ static int poll(void *ctx)
 }
 
 const struct drm_driver nv_mesa_drm_driver = {NV_MESA_DRIVER_ID, open_device, close_device, control, transfer,
-                                              present, present_plane, poll};
+                                              present, present_plane, poll,NULL /* fx-glwindow present_window */};

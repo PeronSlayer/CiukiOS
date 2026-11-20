@@ -580,6 +580,20 @@ int gl_hw_present(struct gl_context *c, unsigned token, unsigned generation,
   if (presented > 0) c->transient_losses = 0;
   return presented;
 }
+/* fx-glwindow: the same completed-frame swap into a window region. */
+int gl_hw_present_window(struct gl_context *c, unsigned handle, unsigned generation,
+                         unsigned width, unsigned height, unsigned out[4]) {
+  struct gl_hw_context *h = c->hardware;
+  if (!h || !h->context || !h->loaded || !h->driver->present_window) return 0;
+  if (c->sw.color != c->back_color) return 0;
+  gl_hw_flush(c);
+  if (!h->context) return 0;
+  { int e = h->driver->finish(h->context); if (e) { FAIL(c, e); return 0; } }
+  int presented = h->driver->present_window(h->context, handle, generation, width, height, out);
+  h->presented = presented > 0;
+  if (presented > 0) c->transient_losses = 0;
+  return presented;
+}
 /* fx-gl-fallback hysteresis. A frame that switched from hardware to the
  * CPU more than once with more than half of its draws refused, or more than
  * GL_HW_FRAME_TRANSITIONS times in any case, makes the next cpu_backoff frames run whole

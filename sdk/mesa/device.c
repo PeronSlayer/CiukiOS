@@ -190,6 +190,17 @@ struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *shar
 int cm_device_present(struct cm_device *d) {
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT}; return exchange(d,&a,NULL);
 }
+/* fx-glwindow: the windowed DRI1 swap: the named intact plane (the private
+ * front after Mesa's SAVAGE_CMD_SWAP) copied by the kernel into the
+ * window's visible boxes. out (optional): boxes copied, drawable stamp,
+ * drawable width, height. */
+int cm_device_present_window(struct cm_device *d,unsigned plane,unsigned out[4]) {
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -22;
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT_WINDOW,.resource=plane};
+    int e=exchange(d,&a,NULL);
+    if(!e && out) { out[0]=a.levels; out[1]=a.ordinal_lo; out[2]=a.width; out[3]=a.height; }
+    return e;
+}
 int cm_device_present_plane(struct cm_device *d,unsigned plane) {
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -22;
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT_PLANE,.resource=plane};

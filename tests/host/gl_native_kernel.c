@@ -42,6 +42,36 @@ static int present_wire(void *ctx,uint32_t pid,const struct ciuki_w32_render3d_a
     CHECK(bytes<=sizeof(frame_pixels) && bytes==a->width*a->height*4);
     memcpy(frame_pixels,data,bytes); gpu_presents++; return 0;
 }
+/* fx-glwindow: the kernel's windowed swap (display_drawable.c) as seen by
+ * the client: the drawable named by handle, the completed owned linear copy
+ * placed at the drawable origin and copied only into its boxes. The Savage
+ * per-box packets are covered by savage3d_backend_test.c scanout_window3d. */
+static unsigned window_handle, window_swaps, window_count;
+static int32_t window_x, window_y, window_boxes[8][4];
+static uint32_t window_screen[1024*768];
+void gl_native_window(unsigned handle,int x,int y,unsigned count,const int32_t (*boxes)[4])
+{
+    window_handle=handle; window_x=x; window_y=y; window_count=count<8 ? count : 8;
+    for (unsigned i=0;i<window_count;i++) memcpy(window_boxes[i],boxes[i],sizeof(window_boxes[i]));
+}
+unsigned gl_native_window_swaps(void) { return window_swaps; }
+uint32_t gl_native_window_pixel(unsigned x,unsigned y) { return window_screen[y*1024+x]; }
+int display_drawable_present(void *ctx,uint32_t pid,struct ciuki_w32_render3d_args *a)
+{
+    (void)ctx;
+    if (pid!=wire_pid || !window_handle || a->token!=window_handle) return -EACCES;
+    if (a->generation!=42) return -ENODEV;
+    CHECK(!a->bytes && a->pitch==a->width*4);
+    uint32_t *frame=malloc((size_t)a->width*a->height*4); CHECK(frame);
+    int e=render3d_readback(&scratch3d,pid,a->context,a->resource,frame,a->width*a->height*4);
+    for (unsigned i=0;!e && i<window_count;i++)
+        for (int y=window_boxes[i][1];y<window_boxes[i][3];y++) for (int x=window_boxes[i][0];x<window_boxes[i][2];x++)
+            window_screen[y*1024+x]=frame[(y-window_y)*(int)a->width+(x-window_x)];
+    free(frame);
+    if (e) return e;
+    window_swaps++; a->kind=window_swaps; a->levels=window_count;
+    return 0;
+}
 /* qualified: 0 = no positive boot probe (QEMU and every unqualified
  * device), 2 = probe and full-size qualification at the current mode. */
 void gl_native_setup(int qualified)

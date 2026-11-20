@@ -120,7 +120,9 @@ check net.wab32 kind=win32 area=4 bound=30000 program=/System/Win32/Fixtures/wab
 check gfx.gl_fullscreen kind=gl area=5 bound=45000 program=gfxdemo arg="--benchmark 5 --fullscreen" expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[display] present_lease=first-frame pid=%PID% " expect="[gfxdemo] benchmark seconds=5 *status=ok " reject="[display] present_lease=refused pid=%PID% " rows=MM-10,DS-11,WM-18
 # fx-areafix1 GFX: "--benchmark 3" measures three seconds and exits by itself (kind gl, not program: upd12i
 # reported its normal end as window_closed_itself).
-check gfx.gl_window kind=gl area=5 bound=30000 program=gfxdemo arg="--benchmark 3" expect="[gfxdemo] benchmark seconds=3 *status=ok " rows=DS-11
+# fx-glwindow: the window's scene is a GPU region (DRI1 drawable): the kernel's first windowed swap into it,
+# and a benchmark rendered in hardware and presented by the GPU into the window, never through RAM.
+check gfx.gl_window kind=gl area=5 bound=30000 program=gfxdemo arg="--benchmark 3" expect="[display] drawable=first-frame pid=%PID% " expect="[gfxdemo] benchmark seconds=3 *status=ok backend=hardware *present=gpu-window " reject="[gfxdemo] gpu_window=fallback " rows=DS-11
 # fx-areafix1 GFX: the fixture holds SetCapture over its exclusive modes, as a game does, so the desktop arms the
 # kernel mouse route; on hardware it then waits 30 s for the QEMU observer that is absent (fixture.h), hence 90 s.
 check gfx.ddraw_fullscreen kind=win32 area=5 bound=90000 program=/System/Win32/Fixtures/ddraw-exercise.exe expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[input] lease route=armed holder=%PID% " reject="[win32] exit pid=%PID% *reason=crash" reject="[display] present_lease=refused pid=%PID% " rows=MM-10,W32-4,WM-18

@@ -60,6 +60,7 @@ static uint64_t now(void *ctx) { (void)ctx; return g_ticks*1000; }
 static void pause_ms(void *ctx) { (void)ctx; task_sleep_ms(1); }
 static bool job_done(void *arg) { return ((struct wire_job *)arg)->done; }
 extern bool display_present_drm_live(uint32_t,uint32_t,uint32_t);
+static bool drm_live(uint32_t,uint32_t,uint32_t);
 /* fx-glperf: the native render3d client (gfxdemo, opengl32 over render3d)
  * makes 8-9 wire calls per frame (SUBMIT x3-4 of 28 KiB, WAIT x4, PRESENT).
  * Each used to allocate, zero and free a job page and a contiguous payload
@@ -94,8 +95,7 @@ static void idle_trim(void)
     if (!j) return;
     struct process *owner=proc_find(j->process);
     bool keep=retainable(j) && owner && owner->state==PROC_LIVE &&
-        (j->args.action!=CIUKI_R3D_DRM ||
-         display_present_drm_live(j->process,j->args.token,j->args.generation));
+        (j->args.action!=CIUKI_R3D_DRM || drm_live(j->process,j->args.token,j->args.generation));
     flags=irq_save();
     if (keep && !idle_job) { idle_job=j; j=0; }
     irq_restore(flags);
@@ -127,6 +127,18 @@ static void cleanup(void *arg)
     drop(j);
 }
 extern int display_present_render3d(void *,uint32_t,const struct ciuki_w32_render3d_args *,const void *,uint32_t);
+/* fx-glwindow (display_drawable.c); weak for the worker fixtures. */
+extern void display_drawable_repaint(void *) __attribute__((weak));
+extern bool display_drawable_live(uint32_t,uint32_t,uint32_t) __attribute__((weak));
+extern int display_drawable_drm_control(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,
+    int (*)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *)) __attribute__((weak));
+/* A DRM client's authority: the present lease, or (fx-glwindow) a window
+ * region the desktop gave the caller. */
+static bool drm_live(uint32_t pid,uint32_t token,uint32_t generation)
+{
+    return display_present_drm_live(pid,token,generation) ||
+        (display_drawable_live && display_drawable_live(pid,token,generation));
+}
 extern int render3d_native_refresh(struct render3d_service *) __attribute__((weak));
 extern int render3d_native_prepare(void) __attribute__((weak));
 /* The service for the current mode generation. After a mode change the
@@ -233,7 +245,7 @@ void w32_render3d_poll(void)
     polling=true;
     if (selftest_requested && !selftest_done) selftest_draw();
     if (service) {
-        if(service->drm) drm_reap(service,display_present_drm_live);
+        if(service->drm) drm_reap(service,drm_live);
         idle_trim();
         for (unsigned i=0;i<R3D_CONTEXTS;i++) {
             struct render3d_context *c=&service->contexts[i];
@@ -242,6 +254,7 @@ void w32_render3d_poll(void)
         }
         if (render3d_native_refresh) (void)render3d_native_refresh(service);
         (void)render3d_step(service);
+        if (display_drawable_repaint) display_drawable_repaint(service);
     }
     uint32_t flags=irq_save();
     struct wire_job *j=pending; pending=0;
@@ -254,6 +267,9 @@ void w32_render3d_poll(void)
         if (!e) {
             if(j->args.action==CIUKI_R3D_DRM && j->args.kind==CIUKI_DRM_QUERY)
                 e=drm_dispatch(service,j->process,&j->args,j->data,j->args.bytes,fbdev_get(),false);
+            else if(j->args.action==CIUKI_R3D_DRM && !display_present_drm_live(j->process,j->args.token,j->args.generation) &&
+                    display_drawable_drm_control && display_drawable_live && display_drawable_live(j->process,j->args.token,j->args.generation))
+                e=display_drawable_drm_control(service,j->process,&j->args,j->data,j->args.bytes,drm_worker_dispatch);
             else if(j->args.action==CIUKI_R3D_DRM)
                 e=display_present_drm_control(service,j->process,&j->args,j->data,j->args.bytes,drm_worker_dispatch);
             else {
@@ -278,7 +294,7 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
 {
     if (!render3d_wire_valid(a) || (a->action!=CIUKI_R3D_PRESENT && a->bytes &&
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }
-    if(a->action==CIUKI_R3D_DRM && a->kind!=CIUKI_DRM_QUERY && !display_present_drm_live(t->process->pid,a->token,a->generation)) {
+    if(a->action==CIUKI_R3D_DRM && a->kind!=CIUKI_DRM_QUERY && !drm_live(t->process->pid,a->token,a->generation)) {
         a->error=EACCES;return 0;
     }
     bool prepared=false;

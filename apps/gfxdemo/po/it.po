@@ -92,8 +92,8 @@ msgid "Full screen"
 msgstr "Schermo intero"
 
 #: apps/gfxdemo/app.c
-msgid "Automatic uses software in a window and qualified 3D hardware in full screen; Hardware requires it; Software always renders on the CPU."
-msgstr "Automatico usa il software in finestra e l'hardware 3D qualificato a schermo intero; Hardware lo richiede; Software esegue sempre il rendering sulla CPU."
+msgid "Automatic uses qualified 3D hardware in full screen and in a window the desktop gives to the GPU, otherwise software; Hardware requires it; Software always renders on the CPU."
+msgstr "Automatico usa l'hardware 3D qualificato a schermo intero e in una finestra che il desktop affida alla GPU, altrimenti il software; Hardware lo richiede; Software esegue sempre il rendering sulla CPU."
 
 #: apps/gfxdemo/app.c
 msgid "Render at the size of the view (or of the screen in full screen) instead of 320 x 240 scaled."

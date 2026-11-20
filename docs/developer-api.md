@@ -9394,6 +9394,17 @@ wrong plane. resource selects CIUKI_DRM_FRONT or CIUKI_DRM_BACK.
 
 ```c
 #define CIUKI_DRM_PRESENT_PLANE 8u
+```
+
+fx-glwindow: the windowed DRM client. Its token is not a lease but the
+drawable handle the desktop gave the caller (W32_DISPLAY_DRAWABLE) with
+the framebuffer generation; OPEN takes the drawable's size. PRESENT_WINDOW
+copies the named intact plane (resource FRONT or BACK, bytes 0) into the
+drawable's visible boxes at its screen position and returns levels=boxes
+copied, ordinal_lo=the drawable stamp, width/height=its size now.
+
+```c
+#define CIUKI_DRM_PRESENT_WINDOW 9u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u
@@ -9404,6 +9415,19 @@ fx-agpport: the client's AGP texture heap, offsets from agp_texture.
 
 ```c
 #define CIUKI_DRM_AGP_TEXTURE 5u
+```
+
+fx-glwindow: GPU swap of a completed owned linear copy (as PRESENT) into a
+desktop window region instead of the leased screen. token is the drawable
+handle the desktop gave the caller (W32_DISPLAY_DRAWABLE, owned by the
+calling process), generation the framebuffer generation, bytes 0. The
+kernel copies the frame's source at the drawable's screen position, one
+BCI rectangle per visible clip box (Linux v6.1 savage_dispatch_swap), and
+returns kind=the drawable stamp, levels=boxes copied (0: nothing visible),
+width/height=the drawable size now (a resize asks for a new target).
+
+```c
+#define CIUKI_R3D_PRESENT_WINDOW 13u
 struct ciuki_drm_info {
     uint32_t version;
     uint32_t driver;
@@ -11246,7 +11270,27 @@ exactly those modifiers becomes the event instead of keyboard input (Wine queue_
 release is delivered as usual; MOD_NOREPEAT drops autorepeats. Ctrl+Alt+Del is never a hot key.
 
 ```c
-DESK_HOTKEY = 124, DESK_HOTKEY_PRESSED = 125
+DESK_HOTKEY = 124, DESK_HOTKEY_PRESSED = 125,
+```
+
+fx-glwindow: hardware OpenGL in a window (the X.Org DRI1 drawable
+model). v2, header then:
+GPU_WINDOW (client to desktop, 28 bytes, no fds): u32 serial (nonzero),
+  action (0 release; 1 request, or move/resize the region; 2 the client
+  swapped its first frame on the GPU: the desktop publishes the visible
+  boxes and stops presenting them from RAM), then x, y, width, height
+  of the region in surface pixels (1; zero for 0 and 2). The region's
+  surface pixels must be shown 1:1 (no scaled window).
+GPU_WINDOW_EVENT (desktop to client, 32 bytes): u32 serial answered (0
+  unsolicited: the region was withdrawn), state (0 refused or ended,
+  1 granted), drawable handle, framebuffer generation, width, height,
+  signed result. The client swaps with ciuki_gl_present_window
+  (handle, generation); the kernel copies each frame only into the
+  region's visible boxes, which the desktop republishes whenever the
+  window moves, is covered, uncovered, minimised or restored.
+
+```c
+DESK_GPU_WINDOW = 126, DESK_GPU_WINDOW_EVENT = 127
 };
 #define DESK_HOTKEYS 64u
 #define DESK_REGIONAL_FIELDS 26u
@@ -11260,16 +11304,23 @@ STATS: payload the compositor's cumulative counters as u64 pairs (low,
   damage_px, copy_bytes; result 0.
 MENU: a = menu kind (0 the Start menu, else the SH_MENU_* kind a SUBMENU
   entry names), b = entry index; result = entries in that menu; payload
-  "label\ticon\taction\targ\tflags\thash16\thash32" (hashes: FNV-1a of
-  the pixels the menu draws, 0 without an icon).
+  "label\ticon\taction\targ\tflags\thash16\thash32\tclass" (hashes: FNV-1a
+  of the pixels the menu draws, 0 without an icon; class "generic" when
+  the picture is the default program icon, "document" for a file shown
+  with its type's icon, else "own", fx-areafix1).
 FRAMES: starts the frame-test script (selftest_frames.h); result 0, then
   one unsolicited AREATEST_RESULT (serial of the request, op FRAMES) with
-  the "desktop_frames ..." figure text.
+  the script's figures in the compact form of apps/areatest/model.h
+  at_frames_compact ("complete=C full=... move_bytes=...", fx-areafix1).
 WINDOW: a = window id; payload u32 pid, first-frame ms after launch
   (UINT32_MAX none), ms since the last frame, frames received, flags
   (1 unresponsive, 2 minimized, 4 closing, 8 focused), then (fx-areashots)
   i32 x, y, w, h: the window's frame with its drop shadow in screen
-  coordinates (desk_outer), the rectangle of its screenshot; 36 bytes.
+  coordinates (desk_outer), the rectangle of its screenshot (36 bytes),
+  then (fx-areafix1) ms since the last frame that was not a caret blink
+  (caret_damage.h), caret blinks received, and ms the latest PING has
+  waited for its PONG (0 when answered): 48 bytes (a reader of the first
+  20 or 36 still works).
 KEY: a = CIUKI_CONSUMER_* volume/brightness action, pressed and released
   through the desktop's own handler; payload u32 volume, muted,
   brightness index before, the same after, mixer state; result 0 or -errno.
@@ -12215,6 +12266,81 @@ struct ciuki_gl_lease {
 int ciuki_gl_present(const struct ciuki_gl_lease *lease);
 ```
 
+fx-glwindow: windowed presentation in hardware. The desktop gives a
+window region to the GPU (DESK_GPU_WINDOW / DESK_GPU_WINDOW_EVENT: the
+drawable handle and the framebuffer generation); the bound target must
+have the drawable's size. On a qualified provider the completed frame is
+copied on the GPU into the visible part of that region (returns 1, the
+pixels stay resident as after a GPU ciuki_gl_present). Otherwise the
+frame completes into the caller's pixels like ciuki_gl_finish (returns
+0) and the caller composes it through the desktop as before. Negative
+errno: the drawable is gone or not this process's (-EACCES), a mode
+change (-ENODEV) or the record is invalid (-EINVAL; the frame still
+completes into the caller's pixels). out: stamp changes with every change
+of the region (move, cover, resize); boxes is the number of visible
+rectangles copied (0: hidden or covered); drawable_width/height is the
+region's size now (a resize asks for a target of that size).
+
+```c
+struct ciuki_gl_window {
+    uint32_t size;
+```
+
+in: sizeof(struct ciuki_gl_window)
+
+```c
+uint32_t handle;
+```
+
+in: drawable handle
+
+```c
+uint32_t generation;
+```
+
+in: framebuffer generation of the drawable
+
+```c
+uint32_t width;
+```
+
+in: bound target width
+
+```c
+uint32_t height;
+```
+
+in: bound target height
+
+```c
+uint32_t stamp;
+```
+
+out
+
+```c
+uint32_t boxes;
+```
+
+out
+
+```c
+uint32_t drawable_width;
+```
+
+out
+
+```c
+uint32_t drawable_height;
+```
+
+out
+
+```c
+};
+int ciuki_gl_present_window(struct ciuki_gl_window *window);
+```
+
 Address of an advertised extension entry point by name (the
 wglGetProcAddress set of opengl32), NULL for core or unknown names.
 
@@ -12643,6 +12769,81 @@ Delegated-present transport. SPDX-License-Identifier: MIT
 #define W32_DISPLAY_CAPTURE 6u
 ```
 
+fx-glwindow: the desktop's GPU-owned window regions (DRI1 drawables).
+DRAWABLE: desktop only (the supervisor desktop holding the display grant).
+pid is the connected client that renders the region; generation is the
+framebuffer generation. first=0 creates (token=0) or updates (token=the
+handle) the drawable from the ciuki_present_drawable record at address;
+first=CIUKI_DRAWABLE_DESTROY with the handle and address=0 destroys it.
+Returns token=handle and count=the drawable's new stamp. X.Org DRI1
+(xserver 1.7 hw/xfree86/dri/dri.c DRIClipNotify / DRIGetDrawableInfo)
+publishes the window's clipList and bumps the drawable's stamp the same
+way; the kernel then blits each GPU swap only to the published boxes.
+
+```c
+#define W32_DISPLAY_DRAWABLE 7u
+#define CIUKI_DRAWABLE_VERSION 1u
+#define CIUKI_DRAWABLE_BOXES 32u
+#define CIUKI_DRAWABLE_DESTROY 1u
+```
+
+Screen pixels, half-open [x1,x2) x [y1,y2) (drm_clip_rect order).
+
+```c
+struct ciuki_drawable_box {
+    int32_t x1;
+    int32_t y1;
+    int32_t x2;
+    int32_t y2;
+};
+```
+
+x/y: the drawable's top-left pixel on the screen (it may lie partly off
+screen); width/height: its size; count: visible boxes, each inside both
+the drawable and the screen, pairwise disjoint (0: nothing visible, a
+minimised, covered or hidden window). stamp is output only (zero in).
+
+```c
+struct ciuki_present_drawable {
+    uint32_t version;
+    uint32_t size;
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    uint32_t count;
+    uint32_t stamp;
+    struct ciuki_drawable_box boxes[CIUKI_DRAWABLE_BOXES];
+};
+```
+
+fx-glwindow: the DRAWABLE record's geometry rule, shared by the kernel
+(core/display_drawable.c) and the desktop's publisher: boxes inside the
+drawable and the screen, pairwise disjoint, so the kernel never copies a
+pixel twice or outside the window. 0 or -EINVAL.
+
+```c
+static inline int ciuki_present_drawable_valid(const struct ciuki_present_drawable *r,
+                                               uint32_t screen_w, uint32_t screen_h)
+{
+    if (r->version!=CIUKI_DRAWABLE_VERSION || r->size!=sizeof(*r) || r->stamp ||
+        !r->width || !r->height || r->width>4096 || r->height>4096 ||
+        r->x<-4096 || r->x>4096 || r->y<-4096 || r->y>4096 || r->count>CIUKI_DRAWABLE_BOXES) return -EINVAL;
+    for (unsigned i=0;i<r->count;i++) {
+        const struct ciuki_drawable_box *b=&r->boxes[i];
+        if (b->x1>=b->x2 || b->y1>=b->y2 || b->x1<0 || b->y1<0 ||
+            (uint32_t)b->x2>screen_w || (uint32_t)b->y2>screen_h ||
+            b->x1<r->x || b->y1<r->y || (int64_t)b->x2>(int64_t)r->x+r->width ||
+            (int64_t)b->y2>(int64_t)r->y+r->height) return -EINVAL;
+        for (unsigned j=0;j<i;j++) {
+            const struct ciuki_drawable_box *o=&r->boxes[j];
+            if (b->x1<o->x2 && o->x1<b->x2 && b->y1<o->y2 && o->y1<b->y2) return -EINVAL;
+        }
+    }
+    return 0;
+}
+```
+
 fx-hlplay round 4: GRANT with first=W32_DISPLAY_GRANT_NATIVE16 and a 16-bit
 source (RGB565 or XRGB1555) leases the mode's own 16-bit layout: the
 returned surface.format is CIUKI_PRESENT_XRGB1555 on an x1r5g5b5 mode and
@@ -12695,13 +12896,16 @@ Returns 1 for a well-formed record, 0 otherwise.
 ```c
 static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
 {
-    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_CAPTURE) return 0;
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_DRAWABLE) return 0;
     if (a->action==W32_DISPLAY_GRANT)
         return !(a->token || a->generation || a->address || a->count ||
                  (a->first && a->first!=W32_DISPLAY_GRANT_NATIVE16));
     if (a->mode || a->scale) return 0;
     const unsigned char *surface=(const unsigned char *)&a->surface;
     for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_DRAWABLE)
+        return a->pid && !a->count && (a->first==CIUKI_DRAWABLE_DESTROY ? a->token && !a->address :
+            !a->first && a->address && a->generation);
     if (a->action==W32_DISPLAY_CAPTURE) return !(a->first || (!a->address && a->count));
     if (a->action==W32_DISPLAY_FRAME)
         return !a->count ? !a->first : (a->count&0xffffu) && (a->count>>16);

@@ -123,6 +123,8 @@ class OpenGLTests(unittest.TestCase):
         output, _ = _native_hardware_replay(demo=True)
         print(output, end="")
         self.assertIn("PASS demo automatic RAM target: zero render3d exchanges", output)
+        # fx-glwindow: a GPU window region swaps in hardware without the RAM download.
+        self.assertIn("PASS demo GPU window:", output)
 
     def test_native_hardware_replay(self):
         output = native_hardware_replay()

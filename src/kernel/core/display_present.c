@@ -497,8 +497,10 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     return e ? e : 1;
 }
 int display_present_revoke_kernel(void) { return revoke(0,0,0); }
+#pragma weak display_drawable_process_exit
 void display_present_process_exit(struct process *p)
 {
+    if (display_drawable_process_exit) display_drawable_process_exit(p);
     kmutex_lock(&lease_lock);
     uint32_t key=token, generation=fb_generation, pid=holder;
     bool needed=p && (active || restore_pending) && (p->pid==holder || p->pid==desktop_pid);
@@ -1182,6 +1184,7 @@ int display_capture_system(struct process *p, uint32_t record)
     t->cleanup=0; t->operation=0; capture_cleanup(&op);
     return e ? e : copy_to_user(record,&q,sizeof(q));
 }
+#pragma weak display_drawable_call
 uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *a)
 {
     struct process *p=t->process;
@@ -1194,6 +1197,13 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
             e=a->token ? revoke(a->token,a->generation,a->pid) : -EACCES;
             if (e>0) e=0;
         }
+    } else if (a->action==W32_DISPLAY_DRAWABLE) {
+        /* fx-glwindow: the desktop publishes a client's GPU window region;
+         * the client must be its connected peer (as for a lease grant). A
+         * destroy needs no live peer: the client may already be gone. */
+        if (p->pid!=supervisor_desktop_pid() || !grants_display_owner(p)) e=-EPERM;
+        else if (a->first!=CIUKI_DRAWABLE_DESTROY && !present_client(p,a->pid)) e=-EPERM;
+        else e=display_drawable_call ? display_drawable_call(p,a) : -ENOSYS;
     } else if (a->action==W32_DISPLAY_CAPTURE) e=capture(t,a);
     else if (a->action==W32_DISPLAY_FRAME) e=frame(t,a);
     else if (a->action==W32_DISPLAY_PALETTE || a->action==W32_DISPLAY_GAMMA) {

@@ -303,6 +303,23 @@ static void test_gfx_predicates(void)
          "p95_us=80000 status=ok backend=hardware policy=Automatic", 41, 1},
         {"[gfxdemo] benchmark seconds=3 *status=ok ",
          "[console] [gfxdemo] benchmark seconds=3 status=fullscreen_refused result=-16", 41, 0},
+        /* fx-glwindow: gfx.gl_window needs the windowed hardware path. */
+        {"[gfxdemo] benchmark seconds=3 *status=ok backend=hardware *present=gpu-window ",
+         "[console] [gfxdemo] benchmark seconds=3 scene=cube source=640x480 frames=180 average_fps=60.00 frame_us=16666 "
+         "p95_us=17000 status=ok backend=hardware policy=Automatic gpu_frames=180 cpu_frames=0 refusals=0 fallbacks=0 "
+         "present=gpu-window pacing=uncapped", 41, 1},
+        {"[gfxdemo] benchmark seconds=3 *status=ok backend=hardware *present=gpu-window ",
+         "[console] [gfxdemo] benchmark seconds=3 scene=cube source=640x480 frames=14 average_fps=4.66 frame_us=214000 "
+         "p95_us=230000 status=ok backend=software policy=Automatic gpu_frames=0 cpu_frames=14 refusals=0 fallbacks=0 "
+         "present=desktop-copy pacing=60hz-slots", 41, 0},
+        {"[gfxdemo] benchmark seconds=3 *status=ok backend=hardware *present=gpu-window ",
+         "[console] [gfxdemo] benchmark seconds=3 scene=cube source=640x480 frames=40 average_fps=13.33 frame_us=75000 "
+         "p95_us=80000 status=ok backend=hardware policy=Automatic gpu_frames=40 cpu_frames=0 refusals=0 fallbacks=0 "
+         "present=desktop-copy pacing=60hz-slots", 41, 0},
+        {"[display] drawable=first-frame pid=%PID% ",
+         "[display] drawable=first-frame pid=41 handle=3 boxes=1 width=640 height=480", 41, 1},
+        {"[display] drawable=first-frame pid=%PID% ",
+         "[display] drawable=first-frame pid=411 handle=3 boxes=1 width=640 height=480", 41, 0},
         {"[input] lease route=armed holder=%PID% ",
          "[input] lease route=armed holder=41 relative=0 clip=0 speed=8 arms=3", 41, 1},
         {"[win32] exit pid=%PID% code=00000000 reason=normal ",

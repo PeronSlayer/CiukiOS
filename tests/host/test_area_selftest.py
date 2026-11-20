@@ -134,9 +134,16 @@ class Manifest(unittest.TestCase):
         fixture = (ROOT / "src/probes/win32_ddraw/exercise.c").read_text()
         self.assertIn("SetCapture(scene_window)", fixture)
         # a benchmark ends by itself: kind gl, with its own verdict line
-        for cid, seconds in (("gfx.gl_fullscreen", 5), ("gfx.gl_window", 3)):
-            self.assertEqual(checks[cid].kind, "gl", cid)
-            self.assertIn(f"[gfxdemo] benchmark seconds={seconds} *status=ok ", checks[cid].expect, cid)
+        self.assertEqual(checks["gfx.gl_fullscreen"].kind, "gl")
+        self.assertIn("[gfxdemo] benchmark seconds=5 *status=ok ", checks["gfx.gl_fullscreen"].expect)
+        # fx-glwindow: the windowed check requires the hardware path (GPU window region), not RAM composition.
+        self.assertEqual(checks["gfx.gl_window"].kind, "gl")
+        self.assertIn("[gfxdemo] benchmark seconds=3 *status=ok backend=hardware *present=gpu-window ",
+                      checks["gfx.gl_window"].expect)
+        self.assertIn("[display] drawable=first-frame pid=%PID% ", checks["gfx.gl_window"].expect)
+        self.assertIn("[gfxdemo] gpu_window=fallback ", checks["gfx.gl_window"].reject)
+        self.assertIn('"gpu-window"', (ROOT / "apps/gfxdemo/app.c").read_text())
+        self.assertIn('"[gfxdemo] gpu_window=%s result=%d frames=%llu\\n"', (ROOT / "apps/gfxdemo/main.c").read_text())
         self.assertEqual(checks["dos.video_sb"].program, "/System/AreaTest/AREADOS.COM")
         self.assertTrue(any("play_dma=" in e for e in checks["dos.video_sb"].expect))
         self.assertEqual(checks["inst.fixture"].kind, "installer")
@@ -159,6 +166,10 @@ class Manifest(unittest.TestCase):
             "[display] present_lease=first-frame pid=%PID% ": ("src/kernel/core/display_present.c", "[display] present_lease=first-frame pid=%u "),
             "[gfxdemo] benchmark seconds=5 *status=ok ": ("apps/gfxdemo/main.c", "[gfxdemo] benchmark seconds=%u scene="),
             "[gfxdemo] benchmark seconds=3 *status=ok ": ("apps/gfxdemo/main.c", " status=%s "),
+            # fx-glwindow: the windowed benchmark swaps on the GPU into the window region.
+            "[gfxdemo] benchmark seconds=3 *status=ok backend=hardware *present=gpu-window ":
+                ("apps/gfxdemo/main.c", " status=%s \"\n        \"backend=%s policy=%s"),
+            "[display] drawable=first-frame pid=%PID% ": ("src/kernel/core/display_drawable.c", "[display] drawable=first-frame pid=%u "),
             "[input] lease route=armed holder=%PID% ": ("src/kernel/proc/lease_input.c", "[input] lease route=armed holder=%u "),
             "[win32] exit pid=%PID% code=00000000 reason=normal ": ("src/kernel/proc/win32/diagnostics.c", "[win32] exit pid=%u code=%08x reason=%s "),
         }

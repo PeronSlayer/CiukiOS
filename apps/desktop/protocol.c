@@ -367,6 +367,28 @@ static int scroll_parse(const uint8_t *b, const struct ciuki_surface_info *s, st
     int64_t sx=(int64_t)p->x-dx, sy=(int64_t)p->y-dy;
     return sx>=0 && sy>=0 && sx+p->width<=s->width && sy+p->height<=s->height;
 }
+/* fx-glwindow GPU_WINDOW / GPU_WINDOW_EVENT payloads (protocol.h), the same
+ * after the v2 serial and after the v3 header. */
+static int gpu_window_fields(const uint8_t *b, unsigned n, int client,
+                             const struct ciuki_surface_info *s, struct desk_packet *p)
+{
+    if (client) {
+        if (n!=20) return 0;
+        p->flags=desk_get32(b); p->x=(int32_t)desk_get32(b+4); p->y=(int32_t)desk_get32(b+8);
+        p->width=desk_get32(b+12); p->height=desk_get32(b+16);
+        if (p->flags>2) return 0;
+        if (p->flags!=1) return !p->x && !p->y && !p->width && !p->height;
+        return desk_surface_valid(s) && p->x>=0 && p->y>=0 && p->width && p->height &&
+            p->width<=4096 && p->height<=4096 && (uint32_t)p->x<=s->width && (uint32_t)p->y<=s->height &&
+            p->width<=s->width-(uint32_t)p->x && p->height<=s->height-(uint32_t)p->y;
+    }
+    if (n!=24) return 0;
+    p->flags=desk_get32(b); p->index=desk_get32(b+4); p->values[0]=desk_get32(b+8);
+    p->width=desk_get32(b+12); p->height=desk_get32(b+16); p->result=(int32_t)desk_get32(b+20);
+    if (p->flags>1 || p->result>0 || p->result<-4095) return 0;
+    if (p->flags) return p->index && p->values[0] && p->width && p->height && !p->result;
+    return !p->index && !p->values[0] && !p->width && !p->height;
+}
 static int v3_parse(const struct ciuki_message *m, int client,
                     const struct ciuki_surface_info *s, struct desk_packet *p)
 {
@@ -458,6 +480,12 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->values[1]=desk_get32(b+12); p->values[2]=desk_get32(b+16); p->count=desk_get32(b+20);
         if (p->flags>1 || (p->values[1]&~0x400fu) || !p->count || (p->flags && (!p->values[2] || p->values[2]>254)))
             return 0;
+        expected=24; break;
+    case DESK_GPU_WINDOW:
+        if (!client || m->fd_count || !p->request || !gpu_window_fields(b,n,1,s,p)) return 0;
+        expected=20; break;
+    case DESK_GPU_WINDOW_EVENT:
+        if (client || m->fd_count || !gpu_window_fields(b,n,0,s,p)) return 0;
         expected=24; break;
     case DESK_HOTKEY_PRESSED:
         if (client || n!=16 || m->fd_count || p->request) return 0;
@@ -925,6 +953,15 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (client || m->data[0]!=DESK_SHELL_VERSION || m->length!=76 || m->fd_count ||
             !lease_event_fields(m->data+4,72,p)) return 0;
         n=76; break;
+    case DESK_GPU_WINDOW:
+        if (!client || m->length!=28 || m->fd_count || !(p->serial=desk_get32(m->data+4)) ||
+            !gpu_window_fields(m->data+8,20,1,s,p)) return 0;
+        n=28; break;
+    case DESK_GPU_WINDOW_EVENT:
+        if (client || m->length!=32 || m->fd_count) return 0;
+        p->serial=desk_get32(m->data+4);
+        if (!gpu_window_fields(m->data+8,24,0,s,p)) return 0;
+        n=32; break;
     case DESK_GFX_PRESENTED:
         if (client || (!resize && m->length!=32) || (m->length!=32 && m->length!=64) || desk_get32(m->data+28)) return 0;
         p->serial=desk_get32(m->data+4); p->result=(int32_t)desk_get32(m->data+8);

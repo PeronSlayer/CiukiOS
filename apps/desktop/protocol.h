@@ -590,7 +590,23 @@ enum desk_opcode {
      * window, u32 id, u32 lParam (modifiers | virtual key << 16), u32 thread id. A key press or autorepeat with
      * exactly those modifiers becomes the event instead of keyboard input (Wine queue_hotkey_message); the
      * release is delivered as usual; MOD_NOREPEAT drops autorepeats. Ctrl+Alt+Del is never a hot key. */
-    DESK_HOTKEY = 124, DESK_HOTKEY_PRESSED = 125
+    DESK_HOTKEY = 124, DESK_HOTKEY_PRESSED = 125,
+    /* fx-glwindow: hardware OpenGL in a window (the X.Org DRI1 drawable
+     * model). v2, header then:
+     * GPU_WINDOW (client to desktop, 28 bytes, no fds): u32 serial (nonzero),
+     *   action (0 release; 1 request, or move/resize the region; 2 the client
+     *   swapped its first frame on the GPU: the desktop publishes the visible
+     *   boxes and stops presenting them from RAM), then x, y, width, height
+     *   of the region in surface pixels (1; zero for 0 and 2). The region's
+     *   surface pixels must be shown 1:1 (no scaled window).
+     * GPU_WINDOW_EVENT (desktop to client, 32 bytes): u32 serial answered (0
+     *   unsolicited: the region was withdrawn), state (0 refused or ended,
+     *   1 granted), drawable handle, framebuffer generation, width, height,
+     *   signed result. The client swaps with ciuki_gl_present_window
+     *   (handle, generation); the kernel copies each frame only into the
+     *   region's visible boxes, which the desktop republishes whenever the
+     *   window moves, is covered, uncovered, minimised or restored. */
+    DESK_GPU_WINDOW = 126, DESK_GPU_WINDOW_EVENT = 127
 };
 #define DESK_HOTKEYS 64u
 #define DESK_REGIONAL_FIELDS 26u /* REG_FIELDS of sdk/libciuki/regional_model.h (checked in client.c) */

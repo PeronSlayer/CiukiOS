@@ -15,6 +15,8 @@ int gl_mesa_share(struct gl_context *,struct gl_context *);
 int gl_mesa_extension(const char *);
 void *gl_mesa_extension_proc(const char *);
 int gl_mesa_lease(struct gl_context *,struct ciuki_w32_render3d_args *);
+/* fx-glwindow (present.c): the first windowed Mesa swap reached the GPU region. */
+void gl_mesa_window_swapping(struct gl_context *);
 extern const char *gl_mesa_lease_refusal; /* fx-hlplay-gl: target, window, refused, size */
 extern int gl_mesa_lease_error;
 void gl_mesa_shutdown(void);

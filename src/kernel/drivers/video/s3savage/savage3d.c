@@ -906,15 +906,22 @@ static uint32_t descriptor(const struct render3d_resource *r,bool tiled)
  * display driver 275bd/27717). Both old inline copies erased the source.
  * One transport packet retains the existing both-engine WAIT/event bound.
  * This is also the native scanout path: no second copy encoder to drift. */
-static int copy_resource(struct savage3d_device *d,const struct render3d_resource *source,
-                         uint32_t destination,uint32_t bd,uint32_t xy)
+/* fx-glwindow: one rectangle of that copy; source and destination XY are
+ * independent (Linux v6.1 savage_dispatch_swap sends BCI_X_Y(x1,y1) for
+ * both, its back buffer being screen-sized; a CiukiOS drawable's buffers are
+ * drawable-sized, so the source XY is the box minus the drawable origin). */
+static int copy_area(struct savage3d_device *d,const struct render3d_resource *source,
+                     uint32_t destination,uint32_t bd,uint32_t source_xy,uint32_t xy,uint32_t wh)
 {
     uint32_t words[]={0x960400e2u,destination,bd,base(source),
         descriptor(source,!(sweeping(d) && (d->sweep_options&SWEEP_LINEAR_COPY))),
-        0x4bcc0900u,0,xy,(source->height<<16)|source->width};
+        0x4bcc0900u,source_xy,xy,wh};
     if (tracing(d)) memcpy(d->evidence.copy_words,words,sizeof(words));
     return packet(d,words,ARRAY_SIZE(words));
 }
+static int copy_resource(struct savage3d_device *d,const struct render3d_resource *source,
+                         uint32_t destination,uint32_t bd,uint32_t xy)
+{ return copy_area(d,source,destination,bd,0,xy,(source->height<<16)|source->width); }
 /* fx-q3-savage: the rectangle a clear fills. Linux v6.1 savage_dispatch_clear
  * fills each clip box (BCI_X_Y(x1,y1), BCI_W_H(x2-x1,y2-y1)); Mesa 7.11.2
  * savageioctl.c intersects the cliprects with the GL scissor first. */
@@ -1456,6 +1463,55 @@ static int scanout_checked(struct savage3d_device *d,const struct render3d_resou
  * and its full pages are still checked by every download (read_resource). */
 static int scanout(void *owner,const struct render3d_resource *source,const struct fb_device *fb)
 { return scanout_checked(owner,source,fb,true); }
+/* fx-glwindow: every box inside the framebuffer and inside the source
+ * placed at the window origin (the copy reads and writes nowhere else). */
+static bool window_boxes_valid(const struct render3d_window *w,const struct render3d_resource *source,
+                               const struct fb_device *fb)
+{
+    for (unsigned i=0;i<w->count;i++) {
+        int64_t x1=w->box[i].x1, y1=w->box[i].y1, x2=w->box[i].x2, y2=w->box[i].y2;
+        if (x1<0 || y1<0 || x1>=x2 || y1>=y2 || x2>fb->width || y2>fb->height ||
+            x1<w->x || y1<w->y || x2-w->x>source->width || y2-w->y>source->height) return false;
+    }
+    return true;
+}
+/* fx-glwindow: the windowed swap. The X.Org DRI1 model (Mesa 7.11.2
+ * savageSwapBuffers queues SAVAGE_CMD_SWAP with the drawable's cliprects;
+ * Linux v6.1 savage_dispatch_swap emits one ROP 0xCC rectangle copy per
+ * box from the back buffer to the front): the completed colour target is
+ * copied to the framebuffer box by box at the window's position. No border
+ * fill (the desktop owns every pixel outside the boxes); the same register
+ * save/restore and sampled guards as the full-screen scanout. */
+static int scanout_window(void *owner,const struct render3d_resource *source,const struct fb_device *fb,
+                          const struct render3d_window *w)
+{
+    struct savage3d_device *d=owner;
+    unsigned bytes=pixel_bytes(source);
+    if (!d || !d->locked || scanout_valid(d,source,fb) || !w || w->count>R3D_WINDOW_BOXES) return -EOPNOTSUPP;
+    if (!window_boxes_valid(w,source,fb)) return -EINVAL;
+    struct savage3d_saved_state saved;
+    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
+    int e=save_state(d,&saved); if (e) return e;
+    e=setreg(d,0xd7,UINT32_MAX);
+    uint32_t bd=0x10000000u|(fb->bpp<<16)|(fb->pitch/bytes);
+    for (unsigned i=0;i<w->count && !e;i++) {
+        uint32_t x=(uint32_t)w->box[i].x1, y=(uint32_t)w->box[i].y1;
+        uint32_t width=(uint32_t)(w->box[i].x2-w->box[i].x1), height=(uint32_t)(w->box[i].y2-w->box[i].y1);
+        e=copy_area(d,source,0,bd,((y-(uint32_t)w->y)<<16)|(x-(uint32_t)w->x),(y<<16)|x,(height<<16)|width);
+        if (!e) d->window_copies++;
+    }
+    if (!e) {
+        d->copies++; d->scanouts++;
+        struct render3d_resource checked=*source;
+        e=sampled_guards(d,&checked);
+    }
+    if (d->dirty && d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
+        d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
+        int restored=restore_state(d,&saved);
+        if (restored) { quarantine(d); return restored; }
+    }
+    return e;
+}
 /* On-demand download of one resident attachment into its canonical shadow
  * (render3d sync, inside enter/leave on proven-idle engines). Only the tile
  * register is borrowed, restored and verified at the end; the job
@@ -1793,7 +1849,7 @@ const struct render3d_backend *savage3d_backend(void)
         .idle=idle,.quarantine=quarantine,.attach=savage3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
         .resident_bytes=(sizeof(struct savage3d_device)+4095u)&~4095u,
-        .reserve=reserve_context,.unreserve=unreserve_context,.prepare=savage3d_owner_prepare,.scanout=scanout,
+        .reserve=reserve_context,.unreserve=unreserve_context,.prepare=savage3d_owner_prepare,.scanout=scanout,.scanout_window=scanout_window,
         .download=download};
     return &backend;
 }
@@ -2948,10 +3004,15 @@ static int present_guards(struct savage3d_device *d,const struct mesa_drm_config
  * plane presentation (savage3d_mesa_present_plane). Both planes have the
  * same geometry, tiling and guard pages (mesa_guards), so the sequence and
  * its words are the same; only the source base word differs. */
+/* fx-glwindow: `w` (optional) is a windowed swap: the plane is copied box
+ * by box at the window's position (no border fill), with the same ordering,
+ * ticket and guard sampling as the lease presentation. */
 static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb,
-                             uint32_t source)
+                             uint32_t source,const struct render3d_window *w)
 {
     if(!d || !qualified(d,d->generation) || !fb || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
+    if(w && (w->count>R3D_WINDOW_BOXES)) return -EINVAL;
+    if(w && !w->count) return 0;
     struct render3d_resource r={.kind=c->color_bits==16?R3D_COLOR565:R3D_COLOR,.format=c->color_bits==16?R3D_RGB565:R3D_RGBA8888,
         .width=c->width,.height=c->height,.pitch=c->width*4u,.offset=source-4096u,
         .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
@@ -2962,12 +3023,14 @@ static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_con
          * frame, the plane guards sampled before the copy and the front
          * buffer's own pages after it. */
         int barrier=savage3d_mesa_sync(d); if (barrier) return barrier;
+        if(w && !window_boxes_valid(w,&r,fb)) return -EINVAL;
         int e=enter(d); if(e) return e;
         e=mesa_guards(d,c,false,false,256);
-        if(!e) e=scanout_checked(d,&r,fb,true);
+        if(!e) e=w ? scanout_window(d,&r,fb,w) : scanout_checked(d,&r,fb,true);
         leave(d); return e;
     }
     int e=scanout_valid(d,&r,fb); if(e) return e;
+    if(w && !window_boxes_valid(w,&r,fb)) return -EINVAL;
     if(d->mesa_active) {
         e=mesa_resume(d); if(e) return e;
         /* Tickets never decrease; one from before an engine restart is void. */
@@ -2992,17 +3055,25 @@ static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_con
     unsigned bytes=pixel_bytes(&r),n=0;
     uint32_t bd=0x10000000u|(fb->bpp<<16)|(fb->pitch/bytes);
     unsigned ox=(fb->width-r.width)/2,oy=(fb->height-r.height)/2;
-    uint32_t words[17];
+    uint32_t words[2+6+9*R3D_WINDOW_BOXES];
     words[n++]=0x960100d7u; words[n++]=UINT32_MAX; /* setreg(0xd7): full write mask */
-    if(ox || oy || fb->width!=r.width || fb->height!=r.height) {
+    if(!w && (ox || oy || fb->width!=r.width || fb->height!=r.height)) {
         const uint32_t border[]={0x4bcc8c00u,0,bd,0,0,(fb->height<<16)|fb->width};
         memcpy(words+n,border,sizeof(border)); n+=6;
     }
     /* copy_resource(d,&r,0,bd,xy): inline descriptors source then
-     * destination, from the selected tiled colour plane. */
-    const uint32_t copy[]={0x960400e2u,0,bd,base(&r),descriptor(&r,true),
-        0x4bcc0900u,0,(oy<<16)|ox,(r.height<<16)|r.width};
-    memcpy(words+n,copy,sizeof(copy)); n+=9;
+     * destination, from the selected tiled colour plane; a window's copy
+     * per box reads at the box minus the window origin (copy_area). */
+    for(unsigned i=0;i<(w ? w->count : 1);i++) {
+        uint32_t sxy=0,dxy=(oy<<16)|ox,wh=(r.height<<16)|r.width;
+        if(w) {
+            uint32_t x=(uint32_t)w->box[i].x1,y=(uint32_t)w->box[i].y1;
+            sxy=((y-(uint32_t)w->y)<<16)|(x-(uint32_t)w->x); dxy=(y<<16)|x;
+            wh=((uint32_t)(w->box[i].y2-w->box[i].y1)<<16)|(uint32_t)(w->box[i].x2-w->box[i].x1);
+        }
+        const uint32_t copy[]={0x960400e2u,0,bd,base(&r),descriptor(&r,true),0x4bcc0900u,sxy,dxy,wh};
+        memcpy(words+n,copy,sizeof(copy)); n+=9;
+    }
     /* The batch about to be written targets the scanout (savage2d.h). */
     uint64_t visible=s->drm_visible;
     s->drm_visible=s->drm_tail+1;
@@ -3015,10 +3086,25 @@ static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_con
     }
     s->drm_visible=d->present_ticket=s->drm_tail;
     d->copies++; d->scanouts++;
+    if(w) {
+        d->window_copies+=w->count;
+        /* A window's boxes may be withdrawn as soon as this returns (the
+         * desktop then draws there with the CPU): the copy completes first,
+         * as the render3d windowed swap does (it waits for idle). */
+        e=savage3d_mesa_wait(d,d->present_ticket);
+        if(e) return e;
+    }
     return 0;
 }
 int savage3d_mesa_present(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb)
-{ return c ? mesa_present_from(d,c,fb,c->front) : -EOPNOTSUPP; }
+{ return c ? mesa_present_from(d,c,fb,c->front,0) : -EOPNOTSUPP; }
+/* fx-glwindow: the named intact plane into a window's visible boxes. */
+int savage3d_mesa_present_window(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb,
+                                 uint32_t plane,const struct render3d_window *w)
+{
+    if(!c || !w || (plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK)) return -EINVAL;
+    return mesa_present_from(d,c,fb,plane==CIUKI_DRM_BACK ? c->back : c->front,w);
+}
 /* Round-5 GPU plane presentation (CIUKI_DRM_PRESENT_PLANE): a DirectDraw /
  * Direct3D 6/7 flip chain keeps two intact drawable planes and names the
  * one that became visible; opengl32 finishes the stream (no
@@ -3042,7 +3128,7 @@ int savage3d_mesa_present_plane(struct savage3d_device *d,const struct mesa_drm_
                                 uint32_t plane)
 {
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
-    return c ? mesa_present_from(d,c,fb,plane==CIUKI_DRM_BACK ? c->back : c->front) : -EOPNOTSUPP;
+    return c ? mesa_present_from(d,c,fb,plane==CIUKI_DRM_BACK ? c->back : c->front,0) : -EOPNOTSUPP;
 }
 
 /* fx-q3mesa2: `step` is 4 for the complete pages (open, close) and 256 for

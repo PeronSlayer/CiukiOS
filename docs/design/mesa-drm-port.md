@@ -138,3 +138,14 @@ owner restores its 2D context as xf86-video-mach64's ATIMach64Sync does, so
 each submission re-emits the complete 3D context. Bus-master DMA (the
 module's default asynchronous mode) is not admitted.
 
+## fx-glwindow amendment: windowed DRM clients
+
+A DRM client's authority is the present lease **or** a window region the
+desktop gave the caller ([GPU window regions](gl-window-regions.md)): its
+token is the drawable handle (`W32_DISPLAY_DRAWABLE`), OPEN takes the
+drawable's size, and `CIUKI_DRM_PRESENT_WINDOW` copies the named intact plane
+into the drawable's visible boxes (Linux v6.1 `savage_dispatch_swap`, one
+copy per clip box), waiting for that copy before it returns. The lease
+presentations (`PRESENT`, `PRESENT_PLANE`) stay lease-only. The Mesa
+`__DRIdrawable` is unchanged (x = y = 0, one full clip rectangle): the
+buffers are drawable-sized and the kernel owns the screen position.

@@ -339,6 +339,25 @@ void gl_kernel_teardown(void)
 #endif
 }
 void gl_kernel_revoke(void) { lease_token++; }
+/* fx-glwindow: the kernel's windowed swap (display_drawable.c) for the
+ * caller's drawable `handle`: a 64x64 window at (x,0) whose right part is
+ * covered, through the production render3d_scanout_window and Savage BCI. */
+static unsigned window_handle; static int window_x;
+void gl_kernel_window(unsigned handle,int x) { window_handle=handle; window_x=x; }
+uint32_t gl_kernel_window_pixel(unsigned x,unsigned y)
+{ uint32_t v; memcpy(&v,device.mapped+y*device.pitch+x*4,4); return v&0xffffffu; }
+void gl_kernel_window_fill(uint32_t value)
+{ for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++) memcpy(device.mapped+y*device.pitch+x*4,&value,4); }
+int display_drawable_present(void *ctx,uint32_t pid,struct ciuki_w32_render3d_args *a)
+{
+    (void)ctx;
+    if (pid!=7 || !window_handle || a->token!=window_handle) return -EACCES;
+    struct render3d_window w={.x=window_x,.y=0,.count=1,.box={{window_x,0,window_x+40,(int32_t)a->height}}};
+    unsigned copied=0;
+    int e=render3d_scanout_window(&scratch3d,pid,a,&device,&w,&copied);
+    if (!e) { a->kind=1; a->levels=copied; }
+    return e;
+}
 void gl_kernel_process_exit(void) { render3d_process_exit(&scratch3d,7); }
 unsigned gl_kernel_draws(void) { return draw3d; }
 unsigned gl_kernel_copies(void) { return copy3d; }

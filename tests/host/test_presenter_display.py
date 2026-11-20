@@ -34,6 +34,18 @@ class PresenterTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-gamecursor2 lease cursor core',result.stdout)
         print(result.stdout,end='')
+    def test_gpu_window_drawables(self):
+        # fx-glwindow: the kernel's GPU window regions (core/display_drawable.c).
+        out=ROOT/'build/host/presenter';out.mkdir(parents=True,exist_ok=True)
+        program=out/'display_drawable_test'
+        env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',TMPDIR=str(out))
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),
+                        str(ROOT/'tests/host/display_drawable_test.c'),'-o',str(program)],check=True,env=env)
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-glwindow drawable',result.stdout)
+        print(result.stdout,end='')
     def build(self,source,flags=()):
         out=ROOT/'build/host/presenter';out.mkdir(parents=True,exist_ok=True)
         program=out/(Path(source).stem+('-bench' if '-O2' in flags else '')+('-vbe' if '-DFLIP_VBE_FIXTURE' in flags else ''))

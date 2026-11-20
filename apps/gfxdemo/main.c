@@ -38,7 +38,21 @@ struct runtime {
      * window regains focus (after Alt+Tab) is taken again. */
     int full_wanted;
     uint64_t benchmark_software_frames;
+    /* fx-glwindow: the scene viewport as a GPU window region (DESK_GPU_WINDOW).
+     * gpu_state 0 none, 1 requested, 2 granted (frames swap on the GPU; the
+     * desktop still shows its RAM copy), 3 swapping (the desktop publishes
+     * the region's visible boxes to the kernel). gpu_off: refused or fell
+     * back; not asked again until the policy changes. */
+    int gpu_state, gpu_off;
+    unsigned gpu_policy, gpu_cpu_frames;
+    uint32_t gpu_serial;
+    struct du_rect gpu_box;
+    struct ciuki_gl_window gpu;
+    uint64_t next_gpu_ns, gpu_requested_ns;
 };
+/* CPU frames a granted region tolerates before it is given back (the
+ * provider's qualification can still be finishing after the grant). */
+#define GFX_GPU_CPU_FRAMES 30u
 /* Command-line choices beyond the original arguments() signature. */
 static unsigned cli_backend=CIUKI_GL_BACKEND_AUTO;
 static int cli_fullscreen;
@@ -87,6 +101,9 @@ static void benchmark_tick(struct runtime *r,uint64_t now)
     if (!r->benchmark_started) {
         /* A full-screen run measures from its first leased frame. */
         if (cli_fullscreen && r->app.full_state!=GFX_FULL_ACTIVE) return;
+        /* fx-glwindow: a windowed run measures one path: from its first GPU
+         * swap once the desktop granted the region, the RAM path otherwise. */
+        if (!cli_fullscreen && r->gpu_state && r->gpu_state<3) return;
         gfx_fps_start(&r->fps,now,r->benchmark_seconds);r->benchmark_started=1;
         gfx_gl_status(&r->app);r->benchmark_software_frames=r->app.gl.software_frames;
     }
@@ -109,7 +126,7 @@ static void benchmark_tick(struct runtime *r,uint64_t now)
         r->app.gl.backend==CIUKI_GL_BACKEND_HARDWARE ? "hardware" : "software",gfx_backend_name(r->app.backend),
         (unsigned long long)r->app.gl.hardware_frames,(unsigned long long)r->app.gl.software_frames,
         (unsigned long long)r->app.gl.refusals,(unsigned long long)r->app.gl.fallbacks,gfx_present_name(&r->app),
-        full && r->full_uncapped ? "uncapped" : "60hz-slots");
+        (full && r->full_uncapped) || (r->gpu_state==3 && r->benchmark_seconds) ? "uncapped" : "60hz-slots");
     fflush(stdout);r->benchmark_done=1;r->benchmark_error=r->fps.overflow || !r->fps.frames || hardware_lost;
 }
 /* DESK_LEASE: request (1) the common present lease for the focused window,
@@ -202,6 +219,100 @@ static void full_frame(struct runtime *r,uint64_t now)
     if (!r->full_uncapped)
         r->next_full_ns+=((now-r->next_full_ns)/GFX_FRAME_NS+1)*GFX_FRAME_NS;
 }
+/* fx-glwindow DESK_GPU_WINDOW (protocol.h): 1 request or move/resize the
+ * region (surface pixels), 2 the first frame was swapped, 0 release. */
+static int gpu_send(struct runtime *r,unsigned action,struct du_rect box)
+{
+    struct ciuki_message m; desk_message(&m,DESK_GPU_WINDOW,28);
+    uint32_t serial=++r->serial; if (!serial) serial=++r->serial;
+    desk_put32(m.data+4,serial); desk_put32(m.data+8,action);
+    if (action==1) {
+        desk_put32(m.data+12,(uint32_t)box.x); desk_put32(m.data+16,(uint32_t)box.y);
+        desk_put32(m.data+20,(uint32_t)box.w); desk_put32(m.data+24,(uint32_t)box.h);
+    }
+    if (du_window_queue(&r->window,&m)) return -EIO;
+    if (action==1) r->gpu_serial=serial;
+    return 0;
+}
+/* The region returns to RAM composition: the next scene frame is whole. */
+static void gpu_leave(struct runtime *r,const char *why,int result,int send)
+{
+    if (!r->gpu_state) return;
+    if (send) (void)gpu_send(r,0,(struct du_rect){0});
+    printf("[gfxdemo] gpu_window=%s result=%d frames=%llu\n",why,result,(unsigned long long)r->app.gl.hardware_presents);
+    fflush(stdout);
+    int swapped=r->gpu_state>=2;
+    r->gpu_state=0; r->app.gpu_window=0; r->gpu_off=1; r->gpu_cpu_frames=0;
+    if (!swapped) return; /* refused or unanswered: the RAM path never stopped */
+    r->app.scene_ready=0; r->app.animation_due=1; r->ui.dirty=1;
+    /* The scene buffer is stale after GPU frames: force a whole diff. */
+    memset(r->app.scene.pixels,0,sizeof(r->app.scene.pixels));
+}
+static void gpu_event(struct runtime *r,const struct desk_packet *p)
+{
+    if (!r->gpu_state || (p->serial && p->serial!=r->gpu_serial)) return;
+    if (p->flags==1) {
+        r->gpu=(struct ciuki_gl_window){.size=sizeof(r->gpu),.handle=p->index,.generation=p->values[0]};
+        if (r->gpu_state==1) {
+            r->gpu_state=2; r->next_gpu_ns=du_now(); r->gpu_cpu_frames=0;
+            printf("[gfxdemo] gpu_window=granted handle=%u generation=%u size=%ux%u\n",p->index,p->values[0],p->width,p->height);
+            fflush(stdout);
+        }
+        r->app.gpu_window=1;
+    } else gpu_leave(r,p->serial ? "refused" : "ended",p->result,0);
+}
+/* Ask for the region while the scene is shown 1:1 in a window; follow the
+ * viewport; give it back when the scene no longer qualifies. */
+static void gpu_tick(struct runtime *r,uint64_t now)
+{
+    struct gfx_app *a=&r->app;
+    if (r->gpu_policy!=a->backend) { r->gpu_policy=a->backend; r->gpu_off=0; }
+    if (!r->window.configured || r->window.closing || a->full_state!=GFX_WINDOWED) return;
+    int eligible=gfx_gpu_eligible(a);
+    if (!r->gpu_state) {
+        if (r->gpu_off || !eligible) return;
+        r->gpu_box=a->viewport; r->gpu_requested_ns=now;
+        if (!gpu_send(r,1,a->viewport)) r->gpu_state=1;
+        return;
+    }
+    if (!eligible) { gpu_leave(r,"ended",0,1); r->gpu_off=0; return; }
+    /* No answer: the desktop predates GPU regions. */
+    if (r->gpu_state==1 && now-r->gpu_requested_ns>2000000000ull) { gpu_leave(r,"unanswered",-ETIMEDOUT,0); return; }
+    if (r->gpu_state>=2 && memcmp(&r->gpu_box,&a->viewport,sizeof(r->gpu_box))) {
+        r->gpu_box=a->viewport; (void)gpu_send(r,1,a->viewport);
+    }
+}
+/* One windowed frame swapped by the GPU into the region. */
+static void gpu_frame(struct runtime *r,uint64_t now)
+{
+    struct gfx_app *a=&r->app;
+    gfx_render_gpu(a,&r->gpu);
+    int presented=a->scene.presented;
+    if (a->scene.error) return; /* reported by the windowed path below */
+    if (presented>0) {
+        uint64_t done=du_now();
+        gfx_presented(a,done);
+        if (r->benchmark_started) gfx_fps_frame(&r->fps,done);
+        r->gpu_cpu_frames=0;
+        if (r->gpu_state==2 && !gpu_send(r,2,(struct du_rect){0})) {
+            r->gpu_state=3;
+            printf("[gfxdemo] gpu_window=swapping handle=%u boxes=%u stamp=%u source=%ux%u\n",r->gpu.handle,
+                r->gpu.boxes,r->gpu.stamp,r->gpu.width,r->gpu.height);
+            fflush(stdout);
+        }
+    } else if (!presented) {
+        /* A CPU frame: not on the GPU. Before the region swaps it is
+         * dropped (the desktop still shows the RAM scene); after, or when
+         * hardware never comes, the scene returns to RAM composition. */
+        if (r->gpu_state==3 || ++r->gpu_cpu_frames>=GFX_GPU_CPU_FRAMES) gpu_leave(r,"fallback",0,1);
+    } else if (presented!=-ENODEV && presented!=-EBUSY && presented!=-EAGAIN) {
+        /* -ENODEV: a mode change; the desktop sends the new generation. */
+        gpu_leave(r,"present-failed",presented,1);
+    }
+    int uncapped=r->benchmark_seconds && r->benchmark_started;
+    if (uncapped) r->next_gpu_ns=now;
+    else r->next_gpu_ns+=((now-r->next_gpu_ns)/GFX_FRAME_NS+1)*GFX_FRAME_NS;
+}
 static int request(void *ctx,unsigned op,unsigned index)
 {
     struct runtime *r=ctx; struct ciuki_message m;
@@ -246,6 +357,8 @@ static void message(struct du_window *w,const struct desk_packet *p,void *ctx)
         gfx_receive(&r->app,p);
     else if (p->opcode==DESK_LEASE_EVENT)
         lease_event(r,p);
+    else if (p->opcode==DESK_GPU_WINDOW_EVENT)
+        gpu_event(r,p);
 }
 static void idle(void *ctx)
 {
@@ -268,9 +381,15 @@ static void idle(void *ctx)
     }
     /* Windowed frames continue until the desktop grants the lease. */
     if (r->app.full_state==GFX_FULL_ACTIVE) goto queries;
+    /* fx-glwindow: the GPU swaps the scene into the window region; only
+     * the toolkit's own damage still goes through the composition. */
+    gpu_tick(r,now);
+    int gpu=r->gpu_state>=2;
+    if (gpu && r->app.page && !r->app.paused && now>=r->next_gpu_ns) gpu_frame(r,now);
+    gpu=r->gpu_state>=2;
     /* Rendering touches only the private scene. Toolkit repaint/replacement
      * stays completion-gated; it supersedes any prepared successor. */
-    if (r->app.page && !r->app.paused && !r->ui.dirty && !r->window.swap_sent &&
+    if (!gpu && r->app.page && !r->app.paused && !r->ui.dirty && !r->window.swap_sent &&
         !r->window.request_serial && r->app.animation_due && !r->app.scene_ready) {
         uint64_t phase=r->app.elapsed_ns;
         /* Predict the successor's slot, including on a coarse monotonic clock.
@@ -289,17 +408,17 @@ static void idle(void *ctx)
         r->benchmark_error=1;r->benchmark_done=1;return;
     }
     if (!r->window.present_pending && !r->window.swap_sent && !r->ui.dirty && r->window.count<16) {
-        if (r->app.scene_ready) {
+        if (r->app.scene_ready || (gpu && (r->window.damaged || r->window.replacement))) {
             struct gfx_app *a=&r->app; struct du_rect box=a->viewport,dirty=a->scene_damage;
             uint64_t begin=du_now();
             if (a->page || r->scene_active || r->window.damaged) {
                 /* Explicit changed source bounds; no whole-window diff on animation. */
                 /* A toolkit repaint already published its source rows. */
-                if (a->page && dirty.w>0 && dirty.h>0) gfx_submit_scene(a,r->window.pixels,r->window.info.width);
+                if (!gpu && a->page && dirty.w>0 && dirty.h>0) gfx_submit_scene(a,r->window.pixels,r->window.info.width);
                 struct ciuki_message m; desk_message(&m,DESK_GFX_FRAME,84);
                 uint32_t serial=r->serial+1; if (!serial) serial++;
                 desk_put32(m.data+4,serial);
-                if (a->page) {
+                if (a->page && !gpu) {
                     desk_put32(m.data+8,(uint32_t)box.x); desk_put32(m.data+12,(uint32_t)box.y);
                     desk_put32(m.data+16,(uint32_t)box.w); desk_put32(m.data+20,(uint32_t)box.h);
                     desk_put32(m.data+24,a->scene.width); desk_put32(m.data+28,a->scene.height);
@@ -324,11 +443,11 @@ static void idle(void *ctx)
                 if (!du_window_queue(&r->window,&m)) {
                     r->submitted_ns=du_now();r->submitted_copy_ns=r->submitted_ns-begin;
                     r->submitted_render_ns=a->scene_render_ns;
-                    r->serial=r->frame_serial=serial; r->window.present_pending=1; r->scene_active=a->page!=0;
+                    r->serial=r->frame_serial=serial; r->window.present_pending=1; r->scene_active=a->page!=0 && !gpu;
                     a->scene_ready=0;
                     /* Prepare immediately on the next turn, after FIFO flush.
                      * There is at most one successor and one outstanding frame. */
-                    if (a->page && !a->paused) a->animation_due=1;
+                    if (a->page && !a->paused && !gpu) a->animation_due=1;
                     r->window.damaged=0;
                     if (r->window.replacement) r->window.swap_sent=1;
                 }
@@ -390,11 +509,13 @@ int main(int argc,char **argv)
             else if (r->next_full_ns<next) next=r->next_full_ns;
         }
         if (r->app.page && !r->app.paused && !r->window.present_pending && r->app.next_ns<next) next=r->app.next_ns;
+        if (r->gpu_state>=2 && r->app.page && !r->app.paused && r->next_gpu_ns<next) next=r->next_gpu_ns;
         if (r->benchmark_started && r->fps.end<next) next=r->fps.end;
         if (du_window_wait(&r->window,next)) { result=-1;break; }
     }
     int failed=result<0 || r->window.error || r->benchmark_error ||
         (r->benchmark_seconds && !r->benchmark_done);
     if (r->app.full_state!=GFX_WINDOWED) { (void)lease_request(r,0); (void)du_window_turn(&r->window,du_now()); }
+    else if (r->gpu_state) { (void)gpu_send(r,0,(struct du_rect){0}); (void)du_window_turn(&r->window,du_now()); }
     du_window_destroy(&r->window);ciuki_gl_close();free(r->full_pixels);free(r->portrait);free(r);return failed ? 1 : 0;
 }

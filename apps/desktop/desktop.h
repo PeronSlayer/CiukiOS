@@ -20,6 +20,8 @@ struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
 #include "../libdeskui/mailbox.h"
 #include "caret_damage.h"
 #include <stddef.h>
+struct ciuki_present_drawable;
+struct ciuki_w32_display_args;
 #define DESK_CLIENTS ((int)DESK_CLIENT_SLOTS)
 /* fx-bc-w32q round 4: launches in flight have their own table (one bit per
  * job in the launcher's 64-bit masks), independent of the window slots. */
@@ -337,6 +339,16 @@ struct desk_client {
     uint64_t gfx_completed_ns, gfx_next_ns;
     int gfx_timing;
     struct desk_gfx_stats gfx_stats;
+    /* fx-glwindow DESK_GPU_WINDOW: the window's GPU-owned region. gpu_state
+     * 0 none, 1 granted (the kernel drawable exists with no boxes: the
+     * desktop still presents the region from RAM), 2 presenting (the client
+     * swaps on the GPU; the published boxes are never presented from RAM).
+     * gpu_box is in surface pixels; gpu_published the last record sent to
+     * the kernel (allocated while granted). */
+    int gpu_state;
+    struct desk_box gpu_box;
+    uint32_t gpu_handle, gpu_generation;
+    struct ciuki_present_drawable *gpu_published;
     char title[DESK_TITLE_MAX + 1];
     char application[64];        /* launch-bound program identity, never supplied by a client */
     char application_path[DESK_ARG_MAX + 1]; /* native launch path, including subfolders */
@@ -667,6 +679,15 @@ struct desktop {
     int (*v3_lease)(struct desktop *, uint32_t pid, int acquire,
                     uint32_t w, uint32_t h, uint32_t bpp, uint32_t generation);
     int (*v3_restart)(struct desktop *, uint32_t pid, uint32_t flags);
+    /* fx-glwindow: the kernel drawable call (W32_DISPLAY_DRAWABLE; NULL: no
+     * GPU window regions, DESK_GPU_WINDOW is refused). gpu_windows counts
+     * clients with gpu_state; flips and RAM presents respect their boxes. */
+    /* record: the update's geometry (NULL for a destroy); the transport
+     * names it by address. Returns 0 or negative errno; token and count
+     * (stamp) are written back into the args. */
+    int (*drawable)(struct desktop *, struct ciuki_w32_display_args *, struct ciuki_present_drawable *);
+    unsigned gpu_windows;
+    uint64_t gpu_publishes, gpu_publish_errors;
     uint32_t v3_dialog_pid, v3_restart_flags;
     int v3_dialog_kind; /* 1 crash, 2 restart, 3 launch refusal, 4 display recovery */
     int v3_details_open;
@@ -1527,6 +1548,18 @@ int desk_frame_due(const struct desktop *, uint64_t now);
 int desk_small_damage(const struct desktop *, uint64_t now);
 uint64_t desk_frame_time(const struct desktop *, uint64_t now);
 void desk_gfx_complete(struct desktop *, int index, int result, uint64_t completed, uint64_t next);
+/* fx-glwindow (compositor.c): publish client i's visible GPU boxes to the
+ * kernel when they changed (force: always); 0 or negative errno. publish_all
+ * runs before every frame's presentation; release destroys the drawable,
+ * returns the region to RAM composition and damages it. */
+int desk_gpu_publish(struct desktop *, int index, int force);
+void desk_gpu_publish_all(struct desktop *);
+void desk_gpu_release(struct desktop *, int index, const char *why);
+/* client.c: an unsolicited GPU_WINDOW_EVENT with the new framebuffer
+ * generation after a mode change (weak: compositor-only fixtures). */
+void desk_gpu_window_regenerated(struct desktop *, int index) __attribute__((weak));
+/* win32_presenter.c: the production W32_DISPLAY_DRAWABLE transport. */
+int desk_drawable_kernel(struct desktop *, struct ciuki_w32_display_args *, struct ciuki_present_drawable *);
 void desk_direct_settle(struct desktop *) __attribute__((weak));
 void desk_stats_sample(struct desktop *);
 void desk_display_reply(struct desktop *, int result);

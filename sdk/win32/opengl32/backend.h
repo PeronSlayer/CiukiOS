@@ -70,6 +70,14 @@ struct gl_hw_driver {
   /* Optional (fx-q3-savage): calls the provider repeated after ETIMEDOUT,
    * EAGAIN or EBUSY (bounded back-pressure), cumulative per process. */
   unsigned (*waits)(void);
+  /* Optional (fx-glwindow): the completed GPU copy swapped into a desktop
+   * window region (DRI1 swap per visible clip box): handle names the
+   * drawable the desktop published for this process, generation the
+   * framebuffer generation. 1=presented, 0=unsupported (no effect),
+   * negative=failure. out: drawable stamp, boxes copied, drawable width,
+   * drawable height (a changed size asks the caller for a new target). */
+  int (*present_window)(unsigned context, unsigned handle, unsigned generation,
+                        unsigned width, unsigned height, unsigned out[4]);
 };
 struct gl_context;
 void gl_hw_probe(struct gl_context *);
@@ -96,6 +104,7 @@ void gl_hw_frame(struct gl_context *);
 int gl_hw_triangle(struct gl_context *, const struct sw_vertex *);
 int gl_hw_clear(struct gl_context *, unsigned, unsigned, unsigned);
 int gl_hw_present(struct gl_context *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
+int gl_hw_present_window(struct gl_context *, unsigned, unsigned, unsigned, unsigned, unsigned[4]);
 void gl_hw_texture_changed(struct sw_texture *);
 int gl_hw_active(const struct gl_context *);
 unsigned gl_hw_waits(void);

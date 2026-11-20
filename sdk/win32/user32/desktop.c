@@ -728,6 +728,13 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   case DESK_V3_LEASE_EVENT:
     u32_display_event(w, p);
     break;
+  case DESK_GPU_WINDOW_EVENT:
+    /* fx-glwindow: granted (or the new framebuffer generation after a mode
+     * change), or withdrawn; opengl32 reads it through w32_user_gl_window. */
+    w->gl_granted = p->flags == 1;
+    w->gl_handle = p->flags == 1 ? p->index : 0;
+    w->gl_generation = p->flags == 1 ? p->values[0] : 0;
+    break;
   case DESK_V3_POINTER_STATE:
     if (!u32_pointer_changing && !(p->flags & DESK_V3_CAPTURE) && u32_capture &&
         u32_root(u32_window(u32_capture)) == w) {
@@ -751,6 +758,7 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
     w->wire = 0;
     w->ping = 0;
     w->lease_wanted = 0;
+    w->gl_granted = 0; w->gl_handle = w->gl_generation = 0;
     u32_display_event(w, p);
     break;
   default:

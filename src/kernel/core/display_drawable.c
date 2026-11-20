@@ -1,0 +1,259 @@
+/* fx-glwindow: GPU-owned window regions (the DRI1 drawable model).
+ *
+ * Under X.Org DRI1 the X server keeps each GL window's visible region
+ * (its clipList) and a stamp that changes whenever that region changes
+ * (xserver 1.7 hw/xfree86/dri/dri.c DRIClipNotify, DRIGetDrawableInfo,
+ * drmUpdateDrawableInfo); the client's swap carries the cliprects
+ * (Mesa 7.11.2 savageioctl.c savageFlushCmdBuf) and the DRM copies the
+ * back buffer to the screen once per clip box (Linux v6.1
+ * drivers/gpu/drm/savage/savage_state.c savage_dispatch_swap). A Windows 98
+ * ICD does the same through the DirectDraw clipper of the primary surface.
+ *
+ * Here the desktop publishes, per GL client window, the drawable's screen
+ * position and its visible boxes (W32_DISPLAY_DRAWABLE); a client swap
+ * (CIUKI_R3D_PRESENT_WINDOW) names the drawable by handle and the kernel
+ * copies the completed frame box by box. The boxes are read under this
+ * module's mutex, which the desktop's update also takes: once an update
+ * returns, no swap can still use the previous boxes, so the desktop may
+ * draw a menu over a region it just withdrew. A changed region is
+ * repainted from the last completed frame on the display worker (the
+ * exposure that DRI1 leaves to the client's redraw).
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/kernel.h>
+#include <ciuki/display.h>
+#include <ciuki/fbdev.h>
+#include <ciuki/present_abi.h>
+#include <ciuki/supervisor.h>
+#include "../drivers/video/render3d.h"
+#include "../drivers/video/drm/drm.h"
+
+#define DRAWABLES 8u
+struct drawable {
+    bool live, repaint, presented;
+    uint32_t handle, owner, desktop, generation, stamp;
+    int32_t x, y;
+    uint32_t width, height;
+    unsigned count;
+    struct ciuki_drawable_box boxes[CIUKI_DRAWABLE_BOXES];
+    /* The last completed swap's owned copy, repainted after an exposure;
+     * drm: a windowed DRM client's swap (its intact front plane instead). */
+    uint32_t context, resource, frame_width, frame_height, frame_generation;
+    bool drm;
+    uint32_t frames, repaints, refused;
+};
+static struct drawable table[DRAWABLES];
+static uint32_t next_handle, next_stamp;
+/* Lock order: drawable -> framebuffer presenter (render3d enter). Never
+ * nested with the lease lock. */
+static struct kmutex lock = KMUTEX_CLASS("display.drawable", KMUTEX_LEVEL_OUTER);
+
+static struct drawable *find(uint32_t handle)
+{
+    for (unsigned i=0;handle && i<DRAWABLES;i++)
+        if (table[i].live && table[i].handle==handle) return &table[i];
+    return 0;
+}
+static void place(struct render3d_window *w, const struct drawable *d)
+{
+    *w=(struct render3d_window){.x=d->x,.y=d->y,.count=d->count};
+    for (unsigned i=0;i<d->count;i++) {
+        w->box[i].x1=d->boxes[i].x1; w->box[i].y1=d->boxes[i].y1;
+        w->box[i].x2=d->boxes[i].x2; w->box[i].y2=d->boxes[i].y2;
+    }
+}
+/* The desktop's display may receive the swap now: the publishing desktop
+ * is still the live supervisor desktop with a presentable grant, no lease
+ * or DOS full screen owns the screen, and the mode is the drawable's. */
+static bool presentable(const struct drawable *d)
+{
+    struct process *desktop=proc_find(d->desktop);
+    return desktop && desktop->state==PROC_LIVE && desktop->pid==supervisor_desktop_pid() &&
+        grants_display_presentable(desktop) && !display_present_active() &&
+        fbdev_get()->present && fbdev_get()->generation==d->generation;
+}
+static void drop(struct drawable *d, const char *why)
+{
+    uint32_t pid=d->owner, handle=d->handle, frames=d->frames, repaints=d->repaints, refused=d->refused;
+    *d=(struct drawable){0};
+    kmutex_unlock(&lock);
+    klog("[display] drawable=destroy pid=%u handle=%u frames=%u repaints=%u refused=%u reason=%s",
+        pid,handle,frames,repaints,refused,why);
+    kmutex_lock(&lock);
+}
+int display_drawable_call(struct process *desktop, struct ciuki_w32_display_args *a)
+{
+    if (!desktop || !a->pid) return -EINVAL;
+    if (a->first==CIUKI_DRAWABLE_DESTROY) {
+        kmutex_lock(&lock);
+        struct drawable *d=find(a->token);
+        int e=!d || d->desktop!=desktop->pid || d->owner!=a->pid ? -ENOENT : 0;
+        if (!e) drop(d,"desktop");
+        kmutex_unlock(&lock);
+        return e;
+    }
+    struct ciuki_present_drawable r;
+    int e=copy_from_user(&r,a->address,sizeof(r));
+    if (e) return e;
+    const struct fb_device *fb=fbdev_get();
+    if (!fb->present || a->generation!=fb->generation) return -ENODEV;
+    if ((e=ciuki_present_drawable_valid(&r,fb->width,fb->height))) return e;
+    kmutex_lock(&lock);
+    struct drawable *d=0;
+    bool created=false;
+    if (a->token) {
+        d=find(a->token);
+        if (!d || d->desktop!=desktop->pid || d->owner!=a->pid) e=-ENOENT;
+    } else {
+        for (unsigned i=0;i<DRAWABLES && !d;i++) if (!table[i].live) d=&table[i];
+        if (!d) e=-ENOSPC;
+        else {
+            *d=(struct drawable){.live=true,.owner=a->pid,.desktop=desktop->pid};
+            do d->handle=++next_handle; while (!d->handle || find(d->handle)!=d);
+            created=true;
+        }
+    }
+    bool wake=false;
+    if (!e) {
+        bool moved=d->x!=r.x || d->y!=r.y || d->count!=r.count ||
+            memcmp(d->boxes,r.boxes,r.count*sizeof(r.boxes[0])) || d->generation!=a->generation;
+        d->generation=a->generation; d->x=r.x; d->y=r.y; d->width=r.width; d->height=r.height;
+        d->count=r.count; memcpy(d->boxes,r.boxes,r.count*sizeof(r.boxes[0]));
+        if (!++next_stamp) next_stamp=1;
+        d->stamp=next_stamp;
+        /* Exposure: the new boxes are shown from the last completed frame. */
+        if (moved && d->presented && d->count) d->repaint=wake=true;
+        a->token=d->handle; a->count=d->stamp;
+    }
+    uint32_t handle=d && !e ? d->handle : 0;
+    kmutex_unlock(&lock);
+    if (wake) display_worker_wake();
+    if (created)
+        klog("[display] drawable=create pid=%u handle=%u x=%d y=%d width=%u height=%u boxes=%u generation=%u",
+            a->pid,handle,r.x,r.y,r.width,r.height,r.count,a->generation);
+    return e;
+}
+/* CIUKI_R3D_PRESENT_WINDOW on the display worker, after the fence and the
+ * owned-linear proof (render3d_transport_dispatch). */
+int display_drawable_present(void *service, uint32_t pid, struct ciuki_w32_render3d_args *a)
+{
+    kmutex_lock(&lock);
+    struct drawable *d=find(a->token);
+    int e=!d || d->owner!=pid ? -EACCES : d->generation!=a->generation ? -ENODEV : 0;
+    bool first=false;
+    unsigned copied=0;
+    uint32_t handle=a->token, stamp=0, width=0, height=0;
+    if (!e) {
+        if (d->count && presentable(d)) {
+            struct render3d_window w; place(&w,d);
+            struct fb_device f=*fbdev_get();
+            e=render3d_scanout_window(service,pid,a,&f,&w,&copied);
+        }
+        if (!e) {
+            d->context=a->context; d->resource=a->resource; d->frame_width=a->width;
+            d->frame_height=a->height; d->frame_generation=a->generation;
+            d->frames++; first=!d->presented; d->presented=true; d->repaint=false;
+        } else d->refused++;
+        stamp=d->stamp; width=d->width; height=d->height;
+    }
+    kmutex_unlock(&lock);
+    if (!e) { a->kind=stamp; a->levels=copied; a->width=width; a->height=height; }
+    if (first)
+        klog("[display] drawable=first-frame pid=%u handle=%u boxes=%u width=%u height=%u",
+            pid,handle,copied,width,height);
+    return e;
+}
+/* fx-glwindow, the windowed DRM client (static Mesa): its token is the
+ * drawable handle. Live while the caller owns the drawable of this
+ * framebuffer generation (the lease's display_present_drm_live twin). */
+bool display_drawable_live(uint32_t pid, uint32_t handle, uint32_t generation)
+{
+    kmutex_lock(&lock);
+    struct drawable *d=find(handle);
+    bool live=d && d->owner==pid && d->generation==generation && generation==fbdev_get()->generation;
+    kmutex_unlock(&lock);
+    return live;
+}
+/* DRM requests of a windowed client on the display worker. OPEN takes the
+ * drawable's size (Mesa's DRI drawable: x/y 0 in its private buffers, the
+ * kernel owns the screen position). Rendering requests touch only the
+ * client's private heap and run without the drawable lock; PRESENT_WINDOW
+ * writes the screen and runs under it, as the render3d windowed swap. */
+int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_render3d_args *r,
+    void *data, uint32_t bytes,
+    int (*dispatch)(void *, uint32_t, struct ciuki_w32_render3d_args *, void *, uint32_t, const struct fb_device *))
+{
+    kmutex_lock(&lock);
+    struct drawable *d=find(r->token);
+    int e=!d || d->owner!=pid ? -EACCES : d->generation!=r->generation ? -ENODEV : 0;
+    if (!e && r->kind==CIUKI_DRM_OPEN && (r->width!=d->width || r->height!=d->height)) e=-EOPNOTSUPP;
+    if (e || r->kind!=CIUKI_DRM_PRESENT_WINDOW) {
+        bool present_kind=r->kind==CIUKI_DRM_PRESENT || r->kind==CIUKI_DRM_PRESENT_PLANE;
+        kmutex_unlock(&lock);
+        if (e) return e;
+        /* A lease presentation is never a windowed client's. */
+        if (present_kind) return -EACCES;
+        struct fb_device f=*fbdev_get();
+        return dispatch(service,pid,r,data,bytes,&f);
+    }
+    bool first=false;
+    unsigned copied=0;
+    if (d->count && presentable(d)) {
+        struct render3d_window w; place(&w,d);
+        struct fb_device f=*fbdev_get();
+        e=drm_present_window(service,pid,r,&f,&w);
+        if (!e) copied=d->count;
+    } else if (r->bytes || (r->resource!=CIUKI_DRM_FRONT && r->resource!=CIUKI_DRM_BACK)) e=-EINVAL;
+    if (!e) {
+        d->drm=true; d->context=r->context; d->resource=CIUKI_DRM_FRONT; d->frame_generation=r->generation;
+        d->frames++; first=!d->presented; d->presented=true; d->repaint=false;
+        r->levels=copied; r->ordinal_lo=d->stamp; r->width=d->width; r->height=d->height;
+    } else d->refused++;
+    uint32_t handle=d->handle, width=d->width, height=d->height;
+    kmutex_unlock(&lock);
+    if (first)
+        klog("[display] drawable=first-frame pid=%u handle=%u boxes=%u width=%u height=%u client=drm",
+            pid,handle,copied,width,height);
+    return e;
+}
+/* Display worker: show the last completed frame in a drawable whose boxes
+ * changed (moved, uncovered, restored). A frame the client already started
+ * to overwrite has no completed-copy receipt and is skipped; its own swap
+ * follows. */
+void display_drawable_repaint(void *service)
+{
+    kmutex_lock(&lock);
+    for (unsigned i=0;i<DRAWABLES;i++) {
+        struct drawable *d=&table[i];
+        if (!d->live || !d->repaint) continue;
+        d->repaint=false;
+        if (!d->presented || !d->count || !presentable(d) || d->frame_generation!=d->generation) continue;
+        struct render3d_window w; place(&w,d);
+        struct fb_device f=*fbdev_get();
+        unsigned copied=0;
+        if (d->drm) {
+            /* The intact front plane holds the last swapped frame. */
+            struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_PRESENT_WINDOW,
+                .context=d->context,.resource=CIUKI_DRM_FRONT,.generation=d->frame_generation,.token=d->handle};
+            if (!drm_present_window(service,d->owner,&a,&f,&w)) d->repaints++;
+            continue;
+        }
+        struct ciuki_w32_render3d_args a={.context=d->context,.resource=d->resource,.width=d->frame_width,
+            .height=d->frame_height,.pitch=d->frame_width*4,.generation=d->frame_generation,.token=d->handle};
+        if (!render3d_scanout_window(service,d->owner,&a,&f,&w,&copied) && copied) d->repaints++;
+    }
+    kmutex_unlock(&lock);
+}
+void display_drawable_process_exit(struct process *p)
+{
+    if (!p) return;
+    kmutex_lock(&lock);
+    for (unsigned i=0;i<DRAWABLES;i++)
+        if (table[i].live && (table[i].owner==p->pid || table[i].desktop==p->pid))
+            drop(&table[i],table[i].owner==p->pid ? "exit" : "desktop-exit");
+    kmutex_unlock(&lock);
+}
+void display_drawable_barrier(void)
+{
+    kmutex_lock(&lock);
+    kmutex_unlock(&lock);
+}

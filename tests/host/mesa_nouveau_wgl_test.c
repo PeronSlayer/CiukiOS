@@ -77,7 +77,7 @@ static int present(void *ctx,const struct fb_device *fb) { (void)ctx;assert(fb->
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
     (void)ctx;(void)plane;assert(fb->generation==model.generation);model.plane_presents++;return 0;
 }
-static const struct drm_driver nouveau_test_driver={CM_NOUVEAU_DRIVER_ID,open_device,close_device,control,transfer,present,present_plane,NULL};
+static const struct drm_driver nouveau_test_driver={CM_NOUVEAU_DRIVER_ID,open_device,close_device,control,transfer,present,present_plane,NULL,NULL /* fx-glwindow present_window */};
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;

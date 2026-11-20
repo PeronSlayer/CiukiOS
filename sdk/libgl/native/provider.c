@@ -75,7 +75,7 @@ int ciuki_gl_native_available(const struct gl_hw_format *f) {
 }
 static const struct gl_hw_driver native_provider = {GL_HW_VERSION, sizeof(native_provider), cached_query,
   open_provider, close_provider, accept, load, read_provider, texture, free_texture, submit, finish_provider, present,
-  read_presented, waits_provider};
+  read_presented, waits_provider, present_window};
 const struct gl_hw_driver *ciuki_gl_native_render3d(unsigned version) {
   return version == GL_HW_VERSION ? &native_provider : 0;
 }

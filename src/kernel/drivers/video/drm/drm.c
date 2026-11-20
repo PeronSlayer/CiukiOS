@@ -78,6 +78,17 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
     }
 }
 
+int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
+                       const struct fb_device *fb,const struct render3d_window *w)
+{
+    if(!fb || !w || !pid || !a->token || !s || !s->backend || !s->backend->drm ||
+        a->generation!=s->generation || !s->admission || s->quarantined ||
+        !s->backend->qualified(s->device,s->generation)) return -EACCES;
+    struct drm_client *c=s->drm;
+    if(!c || c->pid!=pid || c->token!=a->token || c->generation!=a->generation || c->handle!=a->context) return -EACCES;
+    if(a->bytes || (a->resource!=CIUKI_DRM_FRONT && a->resource!=CIUKI_DRM_BACK)) return -EINVAL;
+    return c->driver->present_window ? c->driver->present_window(c->private,fb,a->resource,w) : -EOPNOTSUPP;
+}
 void drm_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,uint32_t))
 {
     struct drm_client *c=s->drm;

@@ -267,6 +267,28 @@ int ciuki_gl_status(struct ciuki_gl_status *out) {
   out->presents = presents; out->hardware_presents = hardware_presents;
   return 0;
 }
+/* fx-glwindow: the windowed GPU swap (gl.h). */
+int ciuki_gl_present_window(struct ciuki_gl_window *w) {
+  struct gl_context *c = current;
+  if (!c || c->tiny.in_begin) return -EINVAL;
+  if (!w || w->size != sizeof(*w) || !w->handle || !w->generation ||
+      w->width != c->sw.width || w->height != c->sw.height) {
+    ciuki_gl_finish();
+    return -EINVAL;
+  }
+  unsigned out[4] = {0, 0, 0, 0};
+  int gpu = gl_hw_present_window(c, w->handle, w->generation, w->width, w->height, out);
+  if (gpu > 0) {
+    w->stamp = out[0]; w->boxes = out[1]; w->drawable_width = out[2]; w->drawable_height = out[3];
+    account(c); presents++; hardware_presents++; gpu_presented = 1;
+    return 1;
+  }
+  /* Not on the GPU: the frame completes into the caller's pixels. */
+  gl_hw_sync(c);
+  copy_out(c);
+  account(c);
+  return gpu < 0 ? gpu : 0;
+}
 /* The present lease frame path: the same W32_DISPLAY record and kernel
  * authority checks the Win32 personality uses (token, generation, holder). */
 static int32_t display_frame(struct ciuki_w32_display_args *a, const void *payload) {

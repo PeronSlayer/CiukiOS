@@ -22,7 +22,7 @@ static bool functional_seen;
 static bool fault_reported;
 static bool cache_borrowed, stopping, probe_active, revalidation_pending, cache_return_pending;
 static uint32_t scheduled_generation;
-static uint64_t runtime_triangles, runtime_copies, runtime_scanouts;
+static uint64_t runtime_triangles, runtime_copies, runtime_scanouts, runtime_window_copies;
 static uint64_t runtime_downloads, runtime_download_pixels, runtime_uploads, runtime_upload_pixels, runtime_upload_skips, runtime_transfer_slices;
 /* Raster evidence survives scanout generations, never a different device or
  * firmware VRAM layout. The layout key is deliberately stricter than PCI ID. */
@@ -542,8 +542,9 @@ static void return_heap(void *ctx)
         device.lost=true; lost_notify(0);
     }
     fbdev_render3d_prepared();
-    klog("[3d] runtime state=release generation=%u triangles=%llu copies=%llu scanouts=%llu downloads=%llu download_pixels=%llu uploads=%llu upload_pixels=%llu upload_skips=%llu transfer_slices=%llu error=%d",
+    klog("[3d] runtime state=release generation=%u triangles=%llu copies=%llu scanouts=%llu window_copies=%llu downloads=%llu download_pixels=%llu uploads=%llu upload_pixels=%llu upload_skips=%llu transfer_slices=%llu error=%d",
         device.generation,device.triangles-runtime_triangles,device.copies-runtime_copies,device.scanouts-runtime_scanouts,
+        device.window_copies-runtime_window_copies,
         device.downloads-runtime_downloads,device.download_pixels-runtime_download_pixels,device.uploads-runtime_uploads,
         device.upload_pixels-runtime_upload_pixels,device.upload_skips-runtime_upload_skips,
         device.transfer_slices-runtime_transfer_slices,e);
@@ -582,7 +583,7 @@ static int reserve_heap(void *ctx)
     }
     fbdev_render3d_prepared();
     if (!e) {
-        runtime_triangles=device.triangles; runtime_copies=device.copies; runtime_scanouts=device.scanouts;
+        runtime_triangles=device.triangles; runtime_copies=device.copies; runtime_scanouts=device.scanouts; runtime_window_copies=device.window_copies;
         runtime_downloads=device.downloads; runtime_download_pixels=device.download_pixels;
         runtime_uploads=device.uploads; runtime_upload_pixels=device.upload_pixels; runtime_upload_skips=device.upload_skips; runtime_transfer_slices=device.transfer_slices;
         klog("[3d] runtime state=reserve generation=%u width=%u height=%u heap_first=%u heap_bytes=%u texture_bytes=%u transfer_bound_us=%u revalidate_bound_us=%u mode_ready_bound_us=%u",
@@ -2034,7 +2035,8 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
 /* `plane` is CIUKI_DRM_FRONT for the ordinary presentation (the private
  * front after Mesa's SWAP) or the plane named by CIUKI_DRM_PRESENT_PLANE;
  * accounting and the frame record are the same for both. */
-static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t plane,bool named)
+static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t plane,bool named,
+                               const struct render3d_window *w)
 {
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
@@ -2044,7 +2046,8 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
      * lastSwap), samples every plane's guards at that proven moment and
      * queues this frame's copy behind its SWAP; present_us is that wait
      * plus the queueing, no longer the whole frame's GPU time. */
-    int e=named ? savage3d_mesa_present_plane(m->device,&m->config,fb,plane)
+    int e=w ? savage3d_mesa_present_window(m->device,&m->config,fb,plane,w) :
+          named ? savage3d_mesa_present_plane(m->device,&m->config,fb,plane)
                 : savage3d_mesa_present(m->device,&m->config,fb);
     m->present_us+=mesa_clock(m)-start;
     if (!e) drm_frame_perf_present(&m->perf,mesa_clock(m));
@@ -2055,13 +2058,16 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
             read=savage3d_mesa_pixel(m->device,&m->config,CIUKI_DRM_FRONT,&front);
             if(!read) read=savage3d_mesa_pixel(m->device,&m->config,CIUKI_DRM_BACK,&back);
             unsigned bytes=fb->bpp/8,ox=(fb->width-m->config.width)/2,oy=(fb->height-m->config.height)/2;
-            if(fb->mapped && (bytes==2 || bytes==4))
+            if(w) { ox=(unsigned)(w->x>0 ? w->x : 0); oy=(unsigned)(w->y>0 ? w->y : 0); }
+            if(fb->mapped && (bytes==2 || bytes==4) && ox+m->config.width/2<fb->width && oy+m->config.height/2<fb->height)
                 memcpy(&screen,fb->mapped+(oy+m->config.height/2)*fb->pitch+(ox+m->config.width/2)*bytes,bytes);
         }
         struct mesa_drm_stats t; mesa_drm_get_stats(m->drm,&t);
         /* The record keeps its fields; a plane presentation appends the
          * shown plane. */
-        if(named) klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d plane=%s",
+        if(w) klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d window=%d,%d boxes=%u",
+            frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e,w->x,w->y,w->count);
+        else if(named) klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d plane=%s",
             frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e,plane==CIUKI_DRM_BACK ? "back" : "front");
         else klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d",
             frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e);
@@ -2069,9 +2075,12 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
     return e;
 }
 static int mesa_present(void *ctx,const struct fb_device *fb)
-{ return mesa_present_source(ctx,fb,CIUKI_DRM_FRONT,false); }
+{ return mesa_present_source(ctx,fb,CIUKI_DRM_FRONT,false,0); }
 static int mesa_present_plane(void *ctx,const struct fb_device *fb,uint32_t plane)
-{ return mesa_present_source(ctx,fb,plane,true); }
+{ return mesa_present_source(ctx,fb,plane,true,0); }
+/* fx-glwindow: the windowed DRI1 swap of the plane into the window's boxes. */
+static int mesa_present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w)
+{ return w ? mesa_present_source(ctx,fb,plane,true,w) : -EINVAL; }
 const struct drm_driver savage_mesa_drm_driver={.id=1,.open=mesa_open,.close=mesa_close,
     .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present,
-    .present_plane=mesa_present_plane,.poll=mesa_poll};
+    .present_plane=mesa_present_plane,.poll=mesa_poll,.present_window=mesa_present_window};

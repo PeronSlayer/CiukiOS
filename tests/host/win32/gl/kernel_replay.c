@@ -291,6 +291,19 @@ void gl_kernel_replay(void) {
   assert(!d->submit(id,&q) && !d->finish(id));
   assert(d->present(id,1234,42,64,64,32,256)==1);
   assert(gl_kernel_copies()==1 && gl_kernel_presents()==1 && gl_kernel_pixels()[0]==0xff123456);
+  {   /* fx-glwindow: the same completed copy swapped into a window region,
+       * box by box, never outside it; another process's drawable refuses. */
+    extern void gl_kernel_window(unsigned,int), gl_kernel_window_fill(uint32_t);
+    extern uint32_t gl_kernel_window_pixel(unsigned,unsigned);
+    gl_kernel_window_fill(0x777777); gl_kernel_window(5,16);
+    unsigned out[4]={0,0,0,0};
+    assert(d->present_window && d->present_window(id,5,42,64,64,out)==1 && out[1]==1 && out[2]==64 && out[3]==64);
+    assert(gl_kernel_window_pixel(16,0)==0x123456 && gl_kernel_window_pixel(55,63)==0x123456 &&
+        gl_kernel_window_pixel(56,0)==0x777777 && gl_kernel_window_pixel(15,0)==0x777777);
+    assert(d->present_window(id,6,42,64,64,out)<0);
+    assert(!d->present_window(id,5,41,64,64,out));       /* another generation: not this context's */
+    gl_kernel_window(0,0);
+  }
   gl_kernel_revoke(); assert(d->present(id,1234,42,64,64,32,256)<0 && gl_kernel_presents()==1);
   decoded_texture_replay(d);
   assert(!d->submit(id,&q)); gl_kernel_process_exit();

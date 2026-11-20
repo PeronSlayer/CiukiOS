@@ -5559,12 +5559,28 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
  * A separate opcode makes older kernels reject it instead of presenting the
  * wrong plane. resource selects CIUKI_DRM_FRONT or CIUKI_DRM_BACK. */
 #define CIUKI_DRM_PRESENT_PLANE 8u
+/* fx-glwindow: the windowed DRM client. Its token is not a lease but the
+ * drawable handle the desktop gave the caller (W32_DISPLAY_DRAWABLE) with
+ * the framebuffer generation; OPEN takes the drawable's size. PRESENT_WINDOW
+ * copies the named intact plane (resource FRONT or BACK, bytes 0) into the
+ * drawable's visible boxes at its screen position and returns levels=boxes
+ * copied, ordinal_lo=the drawable stamp, width/height=its size now. */
+#define CIUKI_DRM_PRESENT_WINDOW 9u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u
 #define CIUKI_DRM_DEPTH 4u
 /* fx-agpport: the client's AGP texture heap, offsets from agp_texture. */
 #define CIUKI_DRM_AGP_TEXTURE 5u
+/* fx-glwindow: GPU swap of a completed owned linear copy (as PRESENT) into a
+ * desktop window region instead of the leased screen. token is the drawable
+ * handle the desktop gave the caller (W32_DISPLAY_DRAWABLE, owned by the
+ * calling process), generation the framebuffer generation, bytes 0. The
+ * kernel copies the frame's source at the drawable's screen position, one
+ * BCI rectangle per visible clip box (Linux v6.1 savage_dispatch_swap), and
+ * returns kind=the drawable stamp, levels=boxes copied (0: nothing visible),
+ * width/height=the drawable size now (a resize asks for a new target). */
+#define CIUKI_R3D_PRESENT_WINDOW 13u
 struct ciuki_drm_info {
     uint32_t version;
     uint32_t driver;

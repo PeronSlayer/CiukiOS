@@ -32,7 +32,7 @@ static int present_plane(void *p,const struct fb_device *fb,uint32_t plane) {
 static bool gone(uint32_t p,uint32_t t,uint32_t g) { (void)p; (void)t; (void)g; return false; }
 int main(void) {
     struct model m={.qualified=true};
-    struct drm_driver driver={1,open_device,close_device,control,transfer,present,NULL,NULL};
+    struct drm_driver driver={1,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified,.reserve=reserve,.unreserve=unreserve};
     struct render3d_service *s=calloc(1,sizeof(*s)); assert(s);
     s->backend=&backend; s->device=&m; s->generation=7; s->admission=true;

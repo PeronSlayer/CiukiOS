@@ -221,6 +221,57 @@ static void present_plane3d(void)
     }
     puts("fx-savageplane PRESENT_PLANE: front/back shown by the presentation copy from the named plane (synchronous and queued), planes intact, EINVAL, lease refusal, guard quarantine PASS");
 }
+/* fx-glwindow: the windowed DRI1 swap of a static-Mesa client. One copy per
+ * visible box from the named plane at the box minus the window origin, no
+ * border; the presentation returns only after its copy completed (queued
+ * path: its own ticket waited), so the desktop may draw where a withdrawn
+ * box was as soon as the swap returns. */
+static uint32_t window_pixel3d(unsigned x,unsigned y)
+{ uint32_t pixel;memcpy(&pixel,device.mapped+y*device.pitch+x*4,4);return pixel; }
+static void present_window3d(void)
+{
+    struct mesa_drm_config c=async_config3d();
+    const uint32_t red=0xff0000aau,blue=0xff00bb00u;
+    for (unsigned overlap=0;overlap<2;overlap++) {
+        async_prepare3d();async_hold3d=false;async_gpu_us3d=5000;
+        gpu3d.present_overlap=overlap;test_engine.drm_overlap=overlap;
+        CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+        plane_fill3d(&c,red,blue);
+        for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++) {
+            uint32_t sentinel=0x00777777u; memcpy(device.mapped+y*device.pitch+x*4,&sentinel,4);
+        }
+        /* The 64x32 drawable at (20,10); its right part covered. */
+        struct render3d_window w={.x=20,.y=10,.count=2,.box={{20,10,52,42},{52,10,84,20}}};
+        unsigned shown=scanout_copies3d,logged=async_logged3d;
+        CHECK(!savage3d_mesa_present_window(&gpu3d,&c,&device,CIUKI_DRM_BACK,&w));
+        CHECK(scanout_copies3d==shown+2 && test_engine.drm_done==test_engine.drm_tail && !locks);
+        CHECK((window_pixel3d(20,10)&0xffffffu)==(blue&0xffffffu) && (window_pixel3d(51,41)&0xffffffu)==(blue&0xffffffu) &&
+            (window_pixel3d(83,19)&0xffffffu)==(blue&0xffffffu));
+        CHECK(window_pixel3d(60,30)==0x00777777u && window_pixel3d(19,10)==0x00777777u &&
+            window_pixel3d(20,9)==0x00777777u && window_pixel3d(0,0)==0x00777777u);
+        if (overlap) {
+            unsigned n=0;
+            for (unsigned k=logged;k+8<async_logged3d;k++)
+                if (async_log3d[k]==0x960400e2u && async_log3d[k+5]==0x4bcc0900u) {
+                    CHECK(!async_log3d[k+1] && async_log3d[k+3]==c.back);
+                    CHECK(async_log3d[k+6]==(n ? 32u : 0u) && async_log3d[k+7]==(n ? (10u<<16)|52u : (10u<<16)|20u));
+                    n++;
+                }
+            CHECK(n==2);
+            for (unsigned k=logged;k<async_logged3d;k++) CHECK(async_log3d[k]!=0x4bcc8c00u);   /* no border fill */
+        }
+        /* Nothing visible: nothing queued. A box outside the plane: refused. */
+        unsigned emitted=writes3d;
+        w.count=0; CHECK(!savage3d_mesa_present_window(&gpu3d,&c,&device,CIUKI_DRM_FRONT,&w) && writes3d==emitted);
+        w=(struct render3d_window){.x=20,.y=10,.count=1,.box={{20,10,90,20}}};
+        CHECK(savage3d_mesa_present_window(&gpu3d,&c,&device,CIUKI_DRM_FRONT,&w)==-EINVAL && writes3d==emitted);
+        CHECK(savage3d_mesa_present_window(&gpu3d,&c,&device,CIUKI_DRM_DEPTH,&w)==-EINVAL);
+        CHECK(!savage3d_mesa_sync(&gpu3d) && plane_intact3d(&c,red,blue) && !gpu3d.lost && !test_engine.quarantined);
+        CHECK(!savage3d_mesa_guards(&gpu3d,&c,false));
+        finish();
+    }
+    puts("fx-glwindow Mesa windowed swap: one copy per box from the named plane at box minus origin, no border, completed before return (synchronous and queued), empty and out-of-plane windows PASS");
+}
 static void present_overlap3d(void)
 {
     struct mesa_drm_config c=async_config3d();
@@ -533,4 +584,5 @@ static void mesa_async3d(void)
     present_overlap3d();
     present_switch_off3d();
     present_plane3d();
+    present_window3d();
 }

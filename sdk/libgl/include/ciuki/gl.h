@@ -62,6 +62,32 @@ struct ciuki_gl_lease {
     uint32_t token, generation, width, height, bpp, pitch;
 };
 int ciuki_gl_present(const struct ciuki_gl_lease *lease);
+/* fx-glwindow: windowed presentation in hardware. The desktop gives a
+ * window region to the GPU (DESK_GPU_WINDOW / DESK_GPU_WINDOW_EVENT: the
+ * drawable handle and the framebuffer generation); the bound target must
+ * have the drawable's size. On a qualified provider the completed frame is
+ * copied on the GPU into the visible part of that region (returns 1, the
+ * pixels stay resident as after a GPU ciuki_gl_present). Otherwise the
+ * frame completes into the caller's pixels like ciuki_gl_finish (returns
+ * 0) and the caller composes it through the desktop as before. Negative
+ * errno: the drawable is gone or not this process's (-EACCES), a mode
+ * change (-ENODEV) or the record is invalid (-EINVAL; the frame still
+ * completes into the caller's pixels). out: stamp changes with every change
+ * of the region (move, cover, resize); boxes is the number of visible
+ * rectangles copied (0: hidden or covered); drawable_width/height is the
+ * region's size now (a resize asks for a target of that size). */
+struct ciuki_gl_window {
+    uint32_t size;            /* in: sizeof(struct ciuki_gl_window) */
+    uint32_t handle;          /* in: drawable handle */
+    uint32_t generation;      /* in: framebuffer generation of the drawable */
+    uint32_t width;           /* in: bound target width */
+    uint32_t height;          /* in: bound target height */
+    uint32_t stamp;           /* out */
+    uint32_t boxes;           /* out */
+    uint32_t drawable_width;  /* out */
+    uint32_t drawable_height; /* out */
+};
+int ciuki_gl_present_window(struct ciuki_gl_window *window);
 /* Address of an advertised extension entry point by name (the
  * wglGetProcAddress set of opengl32), NULL for core or unknown names. */
 void *ciuki_gl_get_proc_address(const char *name);

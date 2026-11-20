@@ -110,6 +110,14 @@ struct gl_context {
   M4 *texture_base[2], *texture_ptr[2];
   int primitive, locked_first, locked_count;
   unsigned frames, leased_window;
+  /* fx-glwindow: the window's GPU region (user32 w32_user_gl_window):
+   * state 0 none, 1 granted, 2 swapping; off after a refusal or a frame the
+   * GPU could not swap (the window stays on the RAM path). */
+  unsigned gpu_window_state, gpu_window_off, gpu_window_handle, gpu_window_generation;
+  unsigned gpu_window_w, gpu_window_h;
+  /* fx-glwindow: the static-Mesa context swaps into the window's GPU
+   * region (its DRM token is the drawable handle, not a lease). */
+  unsigned mesa_window;
   unsigned mesa_present_source;
   unsigned mesa_independent_planes;
   unsigned logged_present_path;

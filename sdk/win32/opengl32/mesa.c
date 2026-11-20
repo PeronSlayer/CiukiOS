@@ -25,6 +25,7 @@ struct mesa_state {
     struct cm_cost previous,window_cost;
     unsigned frames,window_frames,fallback;
     uint64_t window_ms;
+    unsigned window_swapping; /* fx-glwindow: the desktop was told of the first windowed swap */
 };
 static struct shared_device *shared;
 static int open_error; /* fx-q3native: the kernel's answer to the last DRM_OPEN */
@@ -325,7 +326,13 @@ int gl_mesa_present(struct gl_context *c,int front) {
         struct cm_cost now; cm_get_cost(m->context,&now); m->previous=now;
         return 1;
     }
-    if(!e) e=source ? cm_device_present_plane(m->shared->device,
+    if(!e && c->mesa_window) {
+        /* fx-glwindow: the DRI1 windowed swap; the first one tells the
+         * desktop the region now shows GPU frames. */
+        unsigned out[4]={0,0,0,0};
+        e=cm_device_present_window(m->shared->device,source==GL_BACK?CIUKI_DRM_BACK:CIUKI_DRM_FRONT,out);
+        if(!e && !m->window_swapping) { gl_mesa_window_swapping(c); m->window_swapping=1; }
+    } else if(!e) e=source ? cm_device_present_plane(m->shared->device,
         source==GL_FRONT?CIUKI_DRM_FRONT:CIUKI_DRM_BACK) : cm_device_present(m->shared->device);
     struct cm_cost now; cm_get_cost(m->context,&now);
     if(e || now.error) return 0;

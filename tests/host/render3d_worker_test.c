@@ -95,6 +95,13 @@ int display_present_render3d(void *x,uint32_t p,const struct ciuki_w32_render3d_
     for (unsigned i=0;i<b;i++) assert(((const unsigned char *)v)[i]==(unsigned char)(i*37));
     presents++;return 0;
 }
+/* fx-glwindow: the windowed swap reaches the drawable presenter after the
+ * fence and the owned-linear proof, with no payload; its outputs return. */
+static unsigned window_presents;
+int display_drawable_present(void *x,uint32_t p,struct ciuki_w32_render3d_args *a) {
+    assert(x==service && p==7 && a->token==77 && !a->bytes && a->pitch==a->width*4);
+    window_presents++; a->kind=31; a->levels=2; a->width=a->height=16; return 0;
+}
 static struct ciuki_w32_render3d_args query(void) {
     return (struct ciuki_w32_render3d_args){.action=CIUKI_R3D_QUERY,.address=1,.bytes=sizeof(struct ciuki_r3d_caps),
         .kind=CIUKI_R3D_D16,.format=CIUKI_R3D_ARGB8888,.width=64,.height=64};
@@ -192,6 +199,24 @@ static void full_transfers(void) {
             .action=CIUKI_R3D_SUBMIT,.address=1,.bytes=sizeof(q)};exchange(&a);
         a.action=CIUKI_R3D_PRESENT;a.resource=resource[2];a.width=w;a.height=h;
         a.pitch=w*4;a.token=1234;a.bytes=bytes;a.address=0;exchange(&a);
+        {   /* fx-glwindow PRESENT_WINDOW */
+            unsigned n=window_presents;
+            struct ciuki_w32_render3d_args win={.generation=device.generation,.context=context,
+                .action=CIUKI_R3D_PRESENT_WINDOW,.resource=resource[2],.width=w,.height=h,.pitch=w*4,.token=77,
+                .sequence_lo=a.sequence_lo,.sequence_hi=a.sequence_hi,.ordinal_lo=a.ordinal_lo,.ordinal_hi=a.ordinal_hi};
+            exchange(&win);
+            assert(window_presents==n+1 && win.kind==31 && win.levels==2 && win.width==16 && win.height==16);
+            win=(struct ciuki_w32_render3d_args){.generation=device.generation,.context=context,
+                .action=CIUKI_R3D_PRESENT_WINDOW,.resource=resource[2],.width=w,.height=h,.pitch=w*4,.token=77,
+                .sequence_lo=a.sequence_lo,.sequence_hi=a.sequence_hi,.ordinal_lo=a.ordinal_lo,.ordinal_hi=a.ordinal_hi,
+                .address=1,.bytes=4};
+            w32_render3d_call(&thread,&win); assert(win.error==EINVAL);           /* no payload */
+            win.address=0; win.bytes=0; win.token=0; win.error=0;
+            w32_render3d_call(&thread,&win); assert(win.error==EOPNOTSUPP);       /* no drawable */
+            win.token=77; win.resource=resource[0]; win.error=0;
+            w32_render3d_call(&thread,&win); assert(win.error==EINVAL);           /* not the owned linear copy */
+            assert(window_presents==n+1 && !pending && !staging);
+        }
         if (w==1024 && h==768) {
             /* fx-glperf (T23 b768d41c: gfxdemo 14.8 fps at 1024x768, 236 of
              * 261 kernel samples/s on the memset page): a GPU-presented frame

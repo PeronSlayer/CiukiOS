@@ -39,6 +39,20 @@ static int finish(struct render3d_service *s, uint32_t p, uint32_t id,
     }
     return -ETIMEDOUT;
 }
+extern int display_drawable_present(void *,uint32_t,struct ciuki_w32_render3d_args *) __attribute__((weak));
+static bool owned_linear(struct render3d_service *s,uint32_t p,const struct ciuki_w32_render3d_args *a)
+{
+    for (unsigned i=0;i<R3D_CONTEXTS;i++) {
+        struct render3d_context *c=&s->contexts[i];
+        if (c->live && !c->dying && c->handle==a->context && c->process==p && c->resources)
+            for (unsigned j=0;j<R3D_RESOURCES;j++) {
+                struct render3d_resource *r=&c->resources[j];
+                if (r->live && !r->pending_free && r->handle==a->resource &&
+                    (r->kind==R3D_LINEAR_COLOR || r->kind==R3D_LINEAR565) && r->width==a->width && r->height==a->height) return true;
+            }
+    }
+    return false;
+}
 int render3d_transport_dispatch(struct render3d_transport *t, uint32_t p,
     struct ciuki_w32_render3d_args *a, void *data, uint32_t bytes)
 { return render3d_transport_dispatch_staged(t,p,a,data,bytes,0,0); }
@@ -108,17 +122,7 @@ int render3d_transport_dispatch_staged(struct render3d_transport *t, uint32_t p,
         int e=finish(s,p,a->context,f,100);
         if (e) return e;
         /* Require the owned linear destination, never an arbitrary texture. */
-        bool linear=false;
-        for (unsigned i=0;i<R3D_CONTEXTS;i++) {
-            struct render3d_context *c=&s->contexts[i];
-            if (c->live && !c->dying && c->handle==a->context && c->process==p && c->resources)
-                for (unsigned j=0;j<R3D_RESOURCES;j++) {
-                    struct render3d_resource *r=&c->resources[j];
-                    if (r->live && !r->pending_free && r->handle==a->resource &&
-                        (r->kind==R3D_LINEAR_COLOR || r->kind==R3D_LINEAR565) && r->width==a->width && r->height==a->height) linear=true;
-                }
-        }
-        if (!linear) return -EINVAL;
+        if (!owned_linear(s,p,a)) return -EINVAL;
         /* GPU-resident frame: NULL pixels ask the presenter for its direct
          * native path only. The linear copy is read back (on demand) only
          * when presentation needs the CPU (conversion, gamma, scaling). */
@@ -128,6 +132,16 @@ int render3d_transport_dispatch_staged(struct render3d_transport *t, uint32_t p,
         if (!data && !(data=scratch(scratch_ctx,bytes))) return -ENOMEM;
         e=render3d_readback(s,p,a->context,a->resource,data,bytes);
         return e ? e : t->present(t->present_ctx,p,a,data,bytes);
+    }
+    case CIUKI_R3D_PRESENT_WINDOW: {
+        /* fx-glwindow: the same completed owned copy as PRESENT, swapped
+         * into the caller's window region instead of a leased screen. */
+        if (!display_drawable_present || !a->token || !a->width || !a->height ||
+            a->width>R3D_MAX_SIZE || a->height>R3D_MAX_SIZE || a->pitch!=a->width*4u) return -EOPNOTSUPP;
+        int e=finish(s,p,a->context,f,100);
+        if (e) return e;
+        if (!owned_linear(s,p,a)) return -EINVAL;
+        return display_drawable_present(t->present_ctx,p,a);
     }
     default: return -EINVAL;
     }

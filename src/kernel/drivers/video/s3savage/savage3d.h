@@ -38,6 +38,10 @@ int savage3d_mesa_present(struct savage3d_device *,const struct mesa_drm_config 
 /* CIUKI_DRM_PRESENT_PLANE: the same copy from the named drawable plane
  * (CIUKI_DRM_FRONT or CIUKI_DRM_BACK); neither plane is written. */
 int savage3d_mesa_present_plane(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *,uint32_t);
+/* fx-glwindow: the plane into a window's visible boxes; returns after the copy completed. */
+struct render3d_window;
+int savage3d_mesa_present_window(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *,uint32_t,
+                                 const struct render3d_window *);
 const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_ALIAS_BYTES (1024u * 8192u)
 #define SAVAGE3D_MESA_HOLD_US 20000u
@@ -293,6 +297,7 @@ struct savage3d_device {
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
     uint64_t packets, triangles, copies, scanouts;
+    uint64_t window_copies; /* fx-glwindow: clip-box copies of windowed swaps */
     /* Trial evidence: on-demand downloads and CPU target uploads (pixels),
      * uploads skipped because the job initialized the whole attachment. */
     uint64_t downloads, download_pixels, uploads, upload_pixels, upload_skips;

@@ -1599,6 +1599,39 @@ BOOL W32API w32_user_gl_target(DWORD dc,DWORD *values) {
   * owner cannot service the synchronous presentation transport. */
  return w->tid==u32_tid()?1:-1;
 }
+/* fx-glwindow: the GPU window region of the DC's window (the X.Org DRI1
+ * drawable: the desktop publishes its visible boxes, the kernel swaps the
+ * GL back buffer into them). action 1 asks for the window's client area
+ * (or follows its new place/size in the top-level surface) and fills out:
+ * drawable handle, framebuffer generation, width, height; 2 says the first
+ * GPU swap happened (the desktop stops presenting the region from RAM);
+ * 0 gives the region back. 0 on success, -1 otherwise. */
+int32_t W32API w32_user_gl_window(DWORD dc, DWORD action, DWORD *out) {
+ U32_GUARD;
+ HWND hwnd=u32_dc_window((HDC)(uintptr_t)dc);
+ struct u32_window *w=hwnd?u32_window(hwnd):0, *root=w?u32_root(w):0;
+ if(!w||!root||!root->wire||w->destroying||root->destroying||root->closing||w->tid!=u32_tid()||action>2)return -1;
+ uint8_t b[20]={0};desk_put32(b,action);
+ if(action==1){
+  RECT r;GetClientRect(w->handle,&r);
+  POINT o={0,0};if(w!=root)MapWindowPoints(w->handle,root->handle,&o,1);
+  if(r.right<=0||r.bottom<=0||o.x<0||o.y<0||(DWORD)(o.x+r.right)>root->surface.width||
+     (DWORD)(o.y+r.bottom)>root->surface.height)return -1;
+  if(root->gl_granted&&root->gl_x==o.x&&root->gl_y==o.y&&root->gl_w==r.right&&root->gl_h==r.bottom){
+   if(out){out[0]=root->gl_handle;out[1]=root->gl_generation;out[2]=(DWORD)r.right;out[3]=(DWORD)r.bottom;}
+   return 0;
+  }
+  desk_put32(b+4,(DWORD)o.x);desk_put32(b+8,(DWORD)o.y);desk_put32(b+12,(DWORD)r.right);desk_put32(b+16,(DWORD)r.bottom);
+  root->gl_x=o.x;root->gl_y=o.y;root->gl_w=r.right;root->gl_h=r.bottom;
+ }
+ /* The desktop answers with GPU_WINDOW_EVENT, then the RESULT this waits for. */
+ BOOL ok=u32_wire(root,DESK_GPU_WINDOW,b,sizeof(b),-1);
+ if(u32_window(hwnd)!=w||u32_root(w)!=root)return -1;
+ if(action==0){root->gl_granted=0;root->gl_handle=root->gl_generation=0;return ok?0:-1;}
+ if(!ok||(action==1&&!root->gl_granted))return -1;
+ if(action==1&&out){out[0]=root->gl_handle;out[1]=root->gl_generation;out[2]=(DWORD)root->gl_w;out[3]=(DWORD)root->gl_h;}
+ return 0;
+}
 /* GL has finished its private frame before publishing damage. The desktop
  * clips the copied surface through the existing v3 compositor path. */
 BOOL W32API w32_user_gl_damage(DWORD dc) {

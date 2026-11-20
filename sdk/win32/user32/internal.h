@@ -105,6 +105,12 @@ struct u32_window {
   HWND lease_carrier; /* borrowed grant: release the actual carrier synchronously */
   DWORD lease_w, lease_h, lease_bpp;
   BOOL lease_wanted;
+  /* fx-glwindow: the GPU window region of this top-level window's surface
+   * (DESK_GPU_WINDOW_EVENT): granted, the kernel drawable handle and its
+   * framebuffer generation, the region in surface pixels. */
+  BOOL gl_granted;
+  DWORD gl_handle, gl_generation;
+  LONG gl_x, gl_y, gl_w, gl_h;
   BOOL lease_failed; /* permanent driver failure: GL uses composition */
   BOOL synced;       /* fx-claude-w32ui: the directory holds a record of this window */
   struct w32r_window synced_record; /* ... with these fields and title (u32_sync_window */
@@ -552,4 +558,6 @@ void u32_mdi_created(HWND child, HWND client);
 void u32_mdi_destroyed(HWND);
 LRESULT W32API u32_mdi_client_proc(HWND, UINT, WPARAM, LPARAM);
 #define U32_MDI_CLASS "MDICLIENT"
+/* fx-glwindow (paint.c): the GL window's GPU region. */
+int32_t W32API w32_user_gl_window(DWORD dc, DWORD action, DWORD *out);
 #endif

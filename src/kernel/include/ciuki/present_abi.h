@@ -10,6 +10,67 @@
 #define W32_DISPLAY_PALETTE 4u
 #define W32_DISPLAY_GAMMA 5u
 #define W32_DISPLAY_CAPTURE 6u
+/* fx-glwindow: the desktop's GPU-owned window regions (DRI1 drawables).
+ * DRAWABLE: desktop only (the supervisor desktop holding the display grant).
+ * pid is the connected client that renders the region; generation is the
+ * framebuffer generation. first=0 creates (token=0) or updates (token=the
+ * handle) the drawable from the ciuki_present_drawable record at address;
+ * first=CIUKI_DRAWABLE_DESTROY with the handle and address=0 destroys it.
+ * Returns token=handle and count=the drawable's new stamp. X.Org DRI1
+ * (xserver 1.7 hw/xfree86/dri/dri.c DRIClipNotify / DRIGetDrawableInfo)
+ * publishes the window's clipList and bumps the drawable's stamp the same
+ * way; the kernel then blits each GPU swap only to the published boxes. */
+#define W32_DISPLAY_DRAWABLE 7u
+#define CIUKI_DRAWABLE_VERSION 1u
+#define CIUKI_DRAWABLE_BOXES 32u
+#define CIUKI_DRAWABLE_DESTROY 1u
+/* Screen pixels, half-open [x1,x2) x [y1,y2) (drm_clip_rect order). */
+struct ciuki_drawable_box {
+    int32_t x1;
+    int32_t y1;
+    int32_t x2;
+    int32_t y2;
+};
+_Static_assert(sizeof(struct ciuki_drawable_box)==16,"drawable box");
+/* x/y: the drawable's top-left pixel on the screen (it may lie partly off
+ * screen); width/height: its size; count: visible boxes, each inside both
+ * the drawable and the screen, pairwise disjoint (0: nothing visible, a
+ * minimised, covered or hidden window). stamp is output only (zero in). */
+struct ciuki_present_drawable {
+    uint32_t version;
+    uint32_t size;
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    uint32_t count;
+    uint32_t stamp;
+    struct ciuki_drawable_box boxes[CIUKI_DRAWABLE_BOXES];
+};
+_Static_assert(sizeof(struct ciuki_present_drawable)==544,"drawable record");
+/* fx-glwindow: the DRAWABLE record's geometry rule, shared by the kernel
+ * (core/display_drawable.c) and the desktop's publisher: boxes inside the
+ * drawable and the screen, pairwise disjoint, so the kernel never copies a
+ * pixel twice or outside the window. 0 or -EINVAL. */
+static inline int ciuki_present_drawable_valid(const struct ciuki_present_drawable *r,
+                                               uint32_t screen_w, uint32_t screen_h)
+{
+    if (r->version!=CIUKI_DRAWABLE_VERSION || r->size!=sizeof(*r) || r->stamp ||
+        !r->width || !r->height || r->width>4096 || r->height>4096 ||
+        r->x<-4096 || r->x>4096 || r->y<-4096 || r->y>4096 || r->count>CIUKI_DRAWABLE_BOXES) return -EINVAL;
+    for (unsigned i=0;i<r->count;i++) {
+        const struct ciuki_drawable_box *b=&r->boxes[i];
+        if (b->x1>=b->x2 || b->y1>=b->y2 || b->x1<0 || b->y1<0 ||
+            (uint32_t)b->x2>screen_w || (uint32_t)b->y2>screen_h ||
+            b->x1<r->x || b->y1<r->y || (int64_t)b->x2>(int64_t)r->x+r->width ||
+            (int64_t)b->y2>(int64_t)r->y+r->height) return -EINVAL;
+        for (unsigned j=0;j<i;j++) {
+            const struct ciuki_drawable_box *o=&r->boxes[j];
+            if (b->x1<o->x2 && o->x1<b->x2 && b->y1<o->y2 && o->y1<b->y2) return -EINVAL;
+        }
+    }
+    return 0;
+}
 /* fx-hlplay round 4: GRANT with first=W32_DISPLAY_GRANT_NATIVE16 and a 16-bit
  * source (RGB565 or XRGB1555) leases the mode's own 16-bit layout: the
  * returned surface.format is CIUKI_PRESENT_XRGB1555 on an x1r5g5b5 mode and
@@ -53,13 +114,16 @@ _Static_assert(sizeof(struct ciuki_w32_display_args)==80,"display wire");
  * Returns 1 for a well-formed record, 0 otherwise. */
 static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
 {
-    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_CAPTURE) return 0;
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_DRAWABLE) return 0;
     if (a->action==W32_DISPLAY_GRANT)
         return !(a->token || a->generation || a->address || a->count ||
                  (a->first && a->first!=W32_DISPLAY_GRANT_NATIVE16));
     if (a->mode || a->scale) return 0;
     const unsigned char *surface=(const unsigned char *)&a->surface;
     for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_DRAWABLE)
+        return a->pid && !a->count && (a->first==CIUKI_DRAWABLE_DESTROY ? a->token && !a->address :
+            !a->first && a->address && a->generation);
     if (a->action==W32_DISPLAY_CAPTURE) return !(a->first || (!a->address && a->count));
     if (a->action==W32_DISPLAY_FRAME)
         return !a->count ? !a->first : (a->count&0xffffu) && (a->count>>16);

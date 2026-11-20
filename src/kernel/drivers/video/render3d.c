@@ -703,6 +703,61 @@ int render3d_scanout(struct render3d_service *s,uint32_t p,const struct ciuki_w3
     s->busy=false; collect(s,c);
     return e;
 }
+/* fx-glwindow: the windowed swap. Same ownership, receipt and generation
+ * proof as the lease scanout; the windowed source can be smaller or larger
+ * than the drawable after a resize, so every box is clipped to the source
+ * placed at (x,y) and to the framebuffer (X.Org DRI1 publishes the window's
+ * clipList already clipped to the screen; the copy never leaves either). */
+int render3d_scanout_window(struct render3d_service *s,uint32_t p,const struct ciuki_w32_render3d_args *a,
+                            const struct fb_device *fb,const struct render3d_window *w,unsigned *copied)
+{
+    if (copied) *copied=0;
+    if (!s || !a || !fb || !w || !usable(s) || !s->backend->scanout_window || w->count>R3D_WINDOW_BOXES)
+        return -EOPNOTSUPP;
+    if (s->busy) return -EBUSY;
+    struct render3d_context *c=context(s,p,a->context);
+    struct render3d_resource *linear=resource(c,a->resource);
+    struct render3d_resource *source=linear ? resource(c,linear->copied_from) : 0;
+    if (!c || c->dying || c->failure || !c->hardware || !linear || !source ||
+        !linear->hardware || !linear->resident || linear->pending_free || linear->references ||
+        !source->hardware || !source->resident || source->pending_free || source->references ||
+        (linear->kind!=R3D_LINEAR_COLOR && linear->kind!=R3D_LINEAR565) ||
+        (source->kind!=R3D_COLOR && source->kind!=R3D_COLOR565) ||
+        source->width!=a->width || source->height!=a->height || linear->width!=source->width ||
+        linear->height!=source->height || fb->generation!=s->generation || a->generation!=s->generation)
+        return -EOPNOTSUPP;
+    struct render3d_window clip={.x=w->x,.y=w->y};
+    int64_t sx2=(int64_t)w->x+source->width, sy2=(int64_t)w->y+source->height;
+    for (unsigned i=0;i<w->count;i++) {
+        int64_t x1=w->box[i].x1, y1=w->box[i].y1, x2=w->box[i].x2, y2=w->box[i].y2;
+        if (x1<w->x) x1=w->x;
+        if (y1<w->y) y1=w->y;
+        if (x1<0) x1=0;
+        if (y1<0) y1=0;
+        if (x2>sx2) x2=sx2;
+        if (y2>sy2) y2=sy2;
+        if (x2>fb->width) x2=fb->width;
+        if (y2>fb->height) y2=fb->height;
+        if (x1>=x2 || y1>=y2) continue;
+        clip.box[clip.count].x1=(int32_t)x1; clip.box[clip.count].y1=(int32_t)y1;
+        clip.box[clip.count].x2=(int32_t)x2; clip.box[clip.count].y2=(int32_t)y2;
+        clip.count++;
+    }
+    if (!clip.count) return 0;
+    s->busy=true; source->references++; linear->references++;
+    int e=s->backend->enter(s->device);
+    if (!e) {
+        e=s->backend->scanout_window(s->device,source,fb,&clip);
+        int idle=s->backend->idle(s->device);
+        if (!e) e=idle;
+        if (e && e!=-EOPNOTSUPP && e!=-EINVAL && (e!=-ETIMEDOUT || idle)) render3d_device_lost(s);
+        s->backend->leave(s->device);
+    } else if (e!=-EBUSY && e!=-EAGAIN) render3d_device_lost(s);
+    if (!s->quarantined) { source->references--; linear->references--; }
+    s->busy=false; collect(s,c);
+    if (!e && copied) *copied=clip.count;
+    return e;
+}
 void render3d_process_exit(struct render3d_service *s, uint32_t p)
 {
     for (unsigned i=0;i<R3D_CONTEXTS;i++) {

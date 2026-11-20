@@ -46,6 +46,19 @@ bool display_present_cursor_admit(uint32_t desktop, uint32_t generation);
 int display_present_revoke_kernel(void);
 void display_present_poll(void);
 void display_present_process_exit(struct process *);
+/* fx-glwindow (core/display_drawable.c): GPU-owned window regions. */
+int display_drawable_call(struct process *desktop, struct ciuki_w32_display_args *);
+void display_drawable_process_exit(struct process *);
+/* Waits for any windowed swap in flight (a lease or mode change follows). */
+void display_drawable_barrier(void);
+struct ciuki_w32_render3d_args;
+/* Display worker: CIUKI_R3D_PRESENT_WINDOW, and the exposure repaint. */
+int display_drawable_present(void *service, uint32_t pid, struct ciuki_w32_render3d_args *);
+void display_drawable_repaint(void *service);
+bool display_drawable_live(uint32_t pid, uint32_t handle, uint32_t generation);
+struct fb_device;
+int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_render3d_args *, void *, uint32_t,
+    int (*)(void *, uint32_t, struct ciuki_w32_render3d_args *, void *, uint32_t, const struct fb_device *));
 void display_present_returned(void);
 uint32_t display_change_counter(void);
 void display_console_changed(void); /* sec-k07 */
@@ -110,5 +123,6 @@ int display_fullscreen_record(const char *step, int result);
 int grants_display_suspend(bool suspended);
 uint32_t grants_display_pid(void);
 bool grants_display_owner(const struct process *);
+bool grants_display_presentable(const struct process *);
 bool grants_display_busy(void);
 #endif

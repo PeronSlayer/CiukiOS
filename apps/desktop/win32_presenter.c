@@ -7,6 +7,16 @@
 #include <string.h>
 #include <stdlib.h>
 uint32_t desk_w32_record(void *,uint32_t);
+/* fx-glwindow: W32_DISPLAY_DRAWABLE (present_abi.h). The record is copied
+ * by the kernel before the call returns. */
+int desk_drawable_kernel(struct desktop *d,struct ciuki_w32_display_args *a,struct ciuki_present_drawable *r)
+{
+    (void)d;
+    a->address=(uint32_t)(uintptr_t)r;
+    uint32_t status=desk_w32_record(a,sizeof(*a));
+    return status ? ((int32_t)status<0 && status>=(uint32_t)-4095 ? (int32_t)status : -EIO) :
+        a->error ? -(int)a->error : a->result ? 0 : -EIO;
+}
 int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int mode,
     uint32_t w,uint32_t h,uint32_t bpp,uint32_t generation)
 {

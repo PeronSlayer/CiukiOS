@@ -186,6 +186,13 @@ struct render3d_host;
  * validate/layout have NO side effects. execute emits one bounded slice,
  * flush/idle prove completion, error quarantines the same 2D owner. */
 struct drm_driver;
+/* fx-glwindow: a windowed swap's placement and visible screen boxes. */
+#define R3D_WINDOW_BOXES 32u
+struct render3d_window {
+    int32_t x, y;
+    unsigned count;
+    struct { int32_t x1, y1, x2, y2; } box[R3D_WINDOW_BOXES];
+};
 struct render3d_backend {
     const struct drm_driver *drm;
     uint32_t features;
@@ -216,6 +223,13 @@ struct render3d_backend {
      * A backend with download leaves attachments device-resident after
      * execute; one without it keeps every shadow current in execute. */
     int (*download)(void *, struct render3d_resource *);
+    /* fx-glwindow, optional, inside enter/leave: the scanout copy of a
+     * windowed swap (DRI1 savage_dispatch_swap): the source placed with its
+     * top-left pixel at (x,y) on the framebuffer, copied only inside the
+     * given screen boxes. render3d_scanout_window has already clipped every
+     * box to the framebuffer and to the placed source. */
+    int (*scanout_window)(void *, const struct render3d_resource *, const struct fb_device *,
+                          const struct render3d_window *);
 };
 struct render3d_host {
     void *ctx;
@@ -279,6 +293,12 @@ int render3d_close(struct render3d_service *);
  * nomination, never chooses a family or grants a presentation lease. */
 int render3d_native_prepare(void);
 int render3d_scanout(struct render3d_service *, uint32_t, const struct ciuki_w32_render3d_args *, const struct fb_device *);
+/* fx-glwindow: the same completed-receipt proof as render3d_scanout, then
+ * the backend's windowed copy. Boxes are clipped here to the framebuffer and
+ * to the source placed at (x,y); empty boxes are dropped; the clipped count
+ * is returned in *copied (0 copies nothing and succeeds). */
+int render3d_scanout_window(struct render3d_service *, uint32_t, const struct ciuki_w32_render3d_args *,
+                            const struct fb_device *, const struct render3d_window *, unsigned *copied);
 int render3d_native_init(struct render3d_service *, const struct render3d_host *);
 int render3d_native_refresh(struct render3d_service *);
 /* Private fbdev exclusion; successful enter must pair with leave on the

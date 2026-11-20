@@ -16,6 +16,9 @@ unsigned gl_native_reads(void), gl_native_uploads(void), gl_native_exchanges(voi
 unsigned gl_native_draws(void), gl_native_writes(void);
 void gl_native_lease(unsigned token,unsigned generation);
 unsigned gl_native_copies(void), gl_native_gpu_presents(void), gl_native_cpu_presents(void);
+void gl_native_window(unsigned handle,int x,int y,unsigned count,const int32_t (*boxes)[4]);
+unsigned gl_native_window_swaps(void);
+uint32_t gl_native_window_pixel(unsigned x,unsigned y);
 
 enum { WIDTH=672, HEIGHT=670, FRAMES=6 };
 static const char *const names[]={"cube-flat","cube-gouraud","tiles"};
@@ -118,6 +121,52 @@ static void transitions(const uint32_t *portrait)
     ciuki_gl_close(); free(pixels); free(ui); free(a);
     puts("PASS demo target transitions: pending lease stays in RAM; active lease has one provider copy/frame and zero attachment reads; freed lease target returns to software; explicit Software lease stays on CPU");
 }
+/* fx-glwindow: a window region the desktop gave to the GPU. Automatic
+ * renders there in hardware and the frame reaches the screen through the
+ * windowed swap, without the colour+depth download of the RAM path. */
+static void window_swap(const uint32_t *portrait)
+{
+    struct gfx_app *a=calloc(1,sizeof(*a)); assert(a);
+    struct du_ui *ui=calloc(1,sizeof(*ui)); assert(ui);
+    uint32_t *pixels=calloc(WIDTH*HEIGHT,4); assert(pixels);
+    ui->canvas=(struct du_canvas){.pixels=pixels,.width=WIDTH,.height=HEIGHT,.clip={0,0,WIDTH,HEIGHT}};
+    a->ui=ui; a->portrait=portrait; a->page=1; a->native_resolution=1; a->backend=CIUKI_GL_BACKEND_AUTO;
+    assert(!ciuki_gl_set_backend(CIUKI_GL_BACKEND_AUTO));
+    frame(a,0);
+    assert(gfx_gpu_eligible(a) && a->scene.width==640 && a->scene.height==480);
+    /* Granted: the region at (100,50) with its lower right part covered. */
+    static const int32_t boxes[2][4]={{100,50,420,530},{420,50,740,170}};
+    gl_native_window(5,100,50,2,boxes);
+    a->gpu_window=1;
+    struct ciuki_gl_window w={.size=sizeof(w),.handle=5,.generation=42};
+    unsigned reads=gl_native_reads(),swaps=gl_native_window_swaps(),uploads=gl_native_uploads();
+    for (unsigned n=0;n<3;n++) {
+        a->elapsed_ns=1234567890ull+(uint64_t)n*400000000ull;
+        gfx_render_gpu(a,&w);
+        assert(!a->scene.error && a->scene.presented==1 && w.boxes==2 && w.width==640 && w.height==480);
+    }
+    gfx_gl_status(a);
+    assert(gl_native_window_swaps()==swaps+3 && gl_native_reads()==reads && gl_native_uploads()==uploads);
+    assert(a->gl.backend==CIUKI_GL_BACKEND_HARDWARE && a->gl.hardware_presents>=3 && !strcmp(gfx_present_name(a),"gpu-window"));
+    /* The swapped pixels are the frame, inside the boxes only. */
+    ciuki_gl_finish();
+    for (unsigned y=50;y<530;y+=7) for (unsigned x=100;x<740;x+=5) {
+        int inside=(x<420) || (y<170);
+        uint32_t got=gl_native_window_pixel(x,y);
+        if (inside) assert(got==a->scene.pixels[(y-50)*640+(x-100)]);
+        else assert(got==0);
+    }
+    assert(!gl_native_window_pixel(99,50) && !gl_native_window_pixel(100,49) && !gl_native_window_pixel(740,60));
+    /* The desktop withdrew the drawable: the swap fails, the frame completes in RAM. */
+    gl_native_window(0,0,0,0,boxes);
+    gfx_render_gpu(a,&w);
+    assert(a->scene.presented==-EACCES && gl_native_window_swaps()==swaps+3);
+    /* Back to RAM composition: Automatic renders on the CPU again. */
+    a->gpu_window=0; frame(a,4); gfx_gl_status(a);
+    assert(a->gl.policy==CIUKI_GL_BACKEND_SOFTWARE && strcmp(gfx_present_name(a),"gpu-window"));
+    ciuki_gl_close(); free(pixels); free(ui); free(a);
+    puts("PASS demo GPU window: a granted region renders in hardware under Automatic and swaps through PRESENT_WINDOW with zero attachment reads; the swapped pixels are the frame, inside the boxes only; a withdrawn drawable refuses and the window returns to software");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2 || (argc==3 && !strcmp(argv[2],"--benchmark")));
@@ -127,7 +176,7 @@ int main(int argc,char **argv)
     gl_native_setup(2);
     for (int native=0;native<=1;native++) for (unsigned scene=0;scene<3;scene++)
         for (unsigned policy=0;policy<3;policy++) replay(portrait,scene,policy,native,argc==3);
-    if (argc==2) transitions(portrait);
+    if (argc==2) { transitions(portrait); window_swap(portrait); }
     gl_native_teardown();
     free(portrait);
     if (argc==2) puts("PASS demo automatic RAM target: zero render3d exchanges; explicit Hardware and Software honoured at 320x240 and 640x480");

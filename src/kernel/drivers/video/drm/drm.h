@@ -8,6 +8,7 @@
 #include <stdbool.h>
 struct render3d_service;
 struct fb_device;
+struct render3d_window;
 struct drm_driver {
     uint32_t id;
     /* QUERY fills info without creating a hardware client. On error, open
@@ -19,7 +20,14 @@ struct drm_driver {
     int (*present)(void *,const struct fb_device *);
     int (*present_plane)(void *,const struct fb_device *,uint32_t);
     int (*poll)(void *);
+    /* fx-glwindow, optional: the plane's copy into a window's boxes (the
+     * DRI1 swap of Linux v6.1 savage_dispatch_swap, per clip box). */
+    int (*present_window)(void *,const struct fb_device *,uint32_t,const struct render3d_window *);
 };
+/* fx-glwindow: PRESENT_WINDOW of the caller's client, boxes already placed
+ * and clipped to the screen by the caller (core/display_drawable.c). */
+int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,
+                       const struct fb_device *,const struct render3d_window *);
 int drm_dispatch(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *,bool);
 void drm_reap(struct render3d_service *,bool (*)(uint32_t,uint32_t,uint32_t));
 int drm_close_service(struct render3d_service *);

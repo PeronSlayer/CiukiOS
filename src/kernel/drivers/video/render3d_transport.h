@@ -10,7 +10,7 @@ static inline bool render3d_wire_valid(const struct ciuki_w32_render3d_args *a)
     case CIUKI_R3D_DRM:
         switch(a->kind) {
         case CIUKI_DRM_QUERY: case CIUKI_DRM_OPEN: return a->bytes==sizeof(struct ciuki_drm_info);
-        case CIUKI_DRM_CLOSE: case CIUKI_DRM_PRESENT: return !a->bytes;
+        case CIUKI_DRM_CLOSE: case CIUKI_DRM_PRESENT: case CIUKI_DRM_PRESENT_WINDOW: return !a->bytes;
         case CIUKI_DRM_CONTROL: return a->bytes<=327680u;
         case CIUKI_DRM_UPLOAD: case CIUKI_DRM_READ: return a->bytes && a->bytes<=262144u;
         default: return false;
@@ -18,7 +18,7 @@ static inline bool render3d_wire_valid(const struct ciuki_w32_render3d_args *a)
     case CIUKI_R3D_QUERY: return a->bytes==sizeof(struct ciuki_r3d_caps);
     case CIUKI_R3D_SUBMIT: return a->bytes==sizeof(struct ciuki_r3d_draw);
     case CIUKI_R3D_OPEN: case CIUKI_R3D_CLOSE: case CIUKI_R3D_RESOURCE:
-    case CIUKI_R3D_FREE: case CIUKI_R3D_WAIT: return !a->bytes;
+    case CIUKI_R3D_FREE: case CIUKI_R3D_WAIT: case CIUKI_R3D_PRESENT_WINDOW: return !a->bytes;
     case CIUKI_R3D_READ: case CIUKI_R3D_UPLOAD: case CIUKI_R3D_PRESENT:
         /* Canonical color attachments can span the qualified display. The
          * dispatcher still checks the exact owned resource size/format. */
@@ -35,6 +35,11 @@ struct render3d_transport {
      * needs the CPU copy; the dispatcher then reads back and calls again. */
     int (*present)(void *, uint32_t, const struct ciuki_w32_render3d_args *, const void *, uint32_t);
 };
+/* fx-glwindow: PRESENT_WINDOW goes, after the fence and owned-linear proof,
+ * to display_drawable_present (core/display_drawable.c; <ciuki/display.h>)
+ * with present_ctx; the drawable authority and the clip boxes are its own.
+ * Weak: without it (fixtures) the windowed swap is -EOPNOTSUPP and the
+ * client composes in RAM. */
 int render3d_transport_dispatch(struct render3d_transport *, uint32_t,
     struct ciuki_w32_render3d_args *, void *, uint32_t);
 /* fx-glperf: the same dispatch with frame-sized staging for the CPU

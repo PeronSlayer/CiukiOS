@@ -24,6 +24,7 @@ static struct {
   int32_t(W32API *lease)(uintptr_t, DWORD, DWORD, DWORD, struct dd_lease *);
   void(W32API *release)(uintptr_t);
   void(W32API *presented)(DWORD, DWORD); /* fx-hlvideo, optional */
+  int32_t(W32API *gl_window)(DWORD, DWORD, DWORD *); /* fx-glwindow, optional */
 } user;
 static struct {
   DWORD(W32API *presenter)(BOOL);
@@ -60,6 +61,8 @@ static void bind_user(void) {
   extern int32_t w32_user_display_lease(uintptr_t, DWORD, DWORD, DWORD, struct dd_lease *);
   extern void w32_user_display_release(uintptr_t);
   extern void w32_user_display_presented(DWORD, DWORD) __attribute__((weak));
+  extern int32_t w32_user_gl_window(DWORD, DWORD, DWORD *) __attribute__((weak));
+  user.gl_window = w32_user_gl_window;
   user.target = w32_user_gl_target;
   user.damage = w32_user_gl_damage;
   user.lease = w32_user_display_lease;
@@ -74,6 +77,7 @@ static void bind_user(void) {
   user.lease = GetProcAddress(m, "w32_user_display_lease");
   user.release = GetProcAddress(m, "w32_user_display_release");
   user.presented = GetProcAddress(m, "w32_user_display_presented");
+  user.gl_window = GetProcAddress(m, "w32_user_gl_window");
 #endif
 }
 int gl_target(HDC dc, unsigned *w, unsigned *h, unsigned *window) {
@@ -114,8 +118,14 @@ void gl_render_size(unsigned *w, unsigned *h) {
       return;
     }
 }
+/* fx-glwindow: the window's GPU region goes back to RAM composition. */
+static void gpu_window_release(struct gl_context *c) {
+  if (c->gpu_window_state && user.gl_window) (void)user.gl_window(c->dc, 0, 0);
+  c->gpu_window_state = c->gpu_window_handle = c->gpu_window_generation = 0;
+}
 void gl_release_present(struct gl_context *c) {
   bind_user();
+  gpu_window_release(c);
   if (c->leased_window && user.release)
     user.release(c->leased_window);
   c->leased_window = 0;
@@ -150,11 +160,25 @@ const char *gl_mesa_lease_refusal;
 int gl_mesa_lease_error;
 int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
   bind_user(); DWORD values[4]={0,0,0,0};
+  struct ciuki_w32_render3d_args *args_out=out;
   gl_mesa_lease_refusal="target"; gl_mesa_lease_error=0;
   if(!user.target || user.target(c->dc,values)<=0) return 0;
   /* USER's answer: not a top-level captionless popup, or a hidden one not
    * sized to the full-screen mode (user32 u32_gl_lease_eligible). */
-  if(!values[3] || !user.lease) { gl_mesa_lease_refusal="window"; return 0; }
+  if(!values[3] || !user.lease) {
+    /* fx-glwindow: a window's GPU region authorises the DRM client instead
+     * of a lease (the X.Org DRI1 drawable); its region is the GL target. */
+    DWORD out[4]={0,0,0,0};
+    if(user.gl_window && !c->sw.rgb565 && values[0]==c->sw.width && values[1]==c->sw.height &&
+       !user.gl_window(c->dc,1,out) && out[0] && out[2]==c->sw.width && out[3]==c->sw.height) {
+      gl_mesa_lease_refusal=0; c->mesa_window=1;
+      *args_out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=out[0],
+          .generation=out[1],.width=out[2],.height=out[3],.format=32,.levels=c->depth_bits};
+      return 1;
+    }
+    gl_mesa_lease_refusal="window"; return 0;
+  }
+  c->mesa_window=0;
   struct dd_lease lease={0};
   int32_t e=user.lease(values[2],c->sw.width,c->sw.height,c->sw.rgb565?16:32,&lease);
   if(e || !lease.active) { gl_mesa_lease_refusal="refused"; gl_mesa_lease_error=e; return 0; }
@@ -169,6 +193,10 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
   *out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=lease.token,.generation=lease.generation,
       .width=lease.width,.height=lease.height,.format=c->sw.rgb565?16:32,.levels=c->depth_bits};
   return 1;
+}
+void gl_mesa_window_swapping(struct gl_context *c) {
+  bind_user();
+  if (user.gl_window) (void)user.gl_window(c->dc, 2, 0);
 }
 static int32_t display_call(struct ciuki_w32_display_args *a, const void *payload) {
 #ifdef W32_HOST_MODEL
@@ -274,7 +302,7 @@ static void frame_log(struct gl_context *c, unsigned path) {
   uint64_t completed = ++c->logged_presents;
   if (!c->census) return;
   if (c->logged_present_path == path && completed % 16 != 1) return;
-  const char *const paths[] = {"none", "gpu", "lease-source", "lease-convert", "window"};
+  const char *const paths[] = {"none", "gpu", "lease-source", "lease-convert", "window", "gpu-window"};
   struct frame_line l = {0};
   frame_text(&l, "GL_FRAME");
   frame_number(&l, " context=", c->handle);
@@ -290,6 +318,35 @@ static void frame_log(struct gl_context *c, unsigned path) {
   frame_number(&l, " stencil=", c->stencil_bits);
   gl_debug_write(l.data, l.used);
   c->logged_present_path = path;
+}
+/* fx-glwindow: a hardware context in a window swaps on the GPU into the
+ * window's region (the Windows 98 ICD / X.Org DRI1 model: the back buffer
+ * stays in VRAM, the swap copies it to the visible part of the window), not
+ * by reading colour and depth back for StretchDIBits. 1 when the frame was
+ * swapped; 0 leaves this frame (and the window) to the RAM path. */
+static int gpu_window_swap(struct gl_context *c, unsigned w, unsigned h) {
+  if (!user.gl_window || c->gpu_window_off || !gl_hw_active(c) || c->sw.width != w || c->sw.height != h ||
+      c->sw.rgb565) {
+    if (c->gpu_window_state) gpu_window_release(c);
+    return 0;
+  }
+  DWORD out[4] = {0, 0, 0, 0};
+  /* Cached while the region keeps its place and size in the window. */
+  if (user.gl_window(c->dc, 1, out) || out[2] != w || out[3] != h || !out[0]) {
+    gpu_window_release(c); c->gpu_window_off = 1; return 0;
+  }
+  if (!c->gpu_window_state) c->gpu_window_state = 1;
+  c->gpu_window_handle = out[0]; c->gpu_window_generation = out[1]; c->gpu_window_w = w; c->gpu_window_h = h;
+  unsigned result[4];
+  int gpu = gl_hw_present_window(c, c->gpu_window_handle, c->gpu_window_generation, w, h, result);
+  if (gpu > 0) {
+    if (c->gpu_window_state == 1 && !user.gl_window(c->dc, 2, 0)) c->gpu_window_state = 2;
+    play_notify("opengl32.dll","frame"); size_log(c, w, h); frame_log(c, 5);
+    return 1;
+  }
+  /* -ENODEV: a mode change; USER learns the new generation from the desktop. */
+  if (gpu != -ENODEV) { gpu_window_release(c); c->gpu_window_off = 1; }
+  return 0;
 }
 BOOL gl_present(struct gl_context *c, int front) {
   unsigned w, h, window;
@@ -388,6 +445,8 @@ BOOL gl_present(struct gl_context *c, int front) {
     frame_log(c, path);
     return 1;
   }
+  if (window && !front && gpu_window_swap(c, w, h))
+    return 1;
   /* LEASE(0) is synchronous: composition must be restored before PRESENT. */
   gl_hw_sync(c);
   gl_release_present(c);

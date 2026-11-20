@@ -50,6 +50,7 @@ static void finish(struct gfx_scene *s)
     /* A leased full-screen frame completes through the present path: a GPU
      * copy on a qualified provider, otherwise the finished pixels by CPU. */
     if (s->lease) s->presented=ciuki_gl_present(s->lease);
+    else if (s->window) s->presented=ciuki_gl_present_window(s->window);
     else ciuki_gl_finish();
     GLenum error=glGetError();if (error) s->error=(int)error;
 }

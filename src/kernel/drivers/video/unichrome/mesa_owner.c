@@ -62,4 +62,4 @@ static int present(void *ctx,const struct fb_device *fb) { struct uc_client *m=c
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
     struct uc_client *m=ctx;return uc3d_mesa_present_plane(m->device,&m->config,fb,plane);
 }
-const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present,present_plane,NULL};
+const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present,present_plane,NULL,NULL /* fx-glwindow present_window */};
