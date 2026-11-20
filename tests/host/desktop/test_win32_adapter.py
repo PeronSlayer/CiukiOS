@@ -40,7 +40,7 @@ class Win32AdapterTests(unittest.TestCase):
         subprocess.run([*common,'-Dwr_posix_io=host_posix_io','-c',str(ROOT/'apps/w32srv/posix_io.c'),
                         '-Wno-unused-command-line-argument','-o',str(io_object)],check=True,env=env)
         server=work/'real-w32srv'
-        server_sources=['apps/w32srv/'+n+'.c' for n in ('registry','storage','directory','defaults','protocol','progman','restart','shell_fs','main')]
+        server_sources=['apps/w32srv/'+n+'.c' for n in ('registry','storage','directory','defaults','protocol','progman','restart','shell_fs','identity','main')]
         server_sources+=['tests/host/desktop/w32_platform.c','apps/desktop/protocol.c']
         base=['-include',str(ROOT/'tests/host/desktop/replay_base.h'),'-I'+str(ROOT/'src/kernel/include'),
               '-idirafter',str(ROOT/'sdk/sysroot-overlay/include')]

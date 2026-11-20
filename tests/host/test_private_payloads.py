@@ -426,7 +426,7 @@ class DistributionTests(Workspace):
         source = inspect.getsource(cd.build)
         self.assertIn("p[\"path\"].casefold() not in skipped", source)
         self.assertIn("eligibility(config, cd_paths, games, included_private)", source)
-        self.assertIn("name.casefold() not in private_dirs", source)
+        self.assertIn("p.casefold() not in private_physical_dirs", source)
 
     def test_release_assembly_refuses(self):
         import build_games_edition

@@ -515,8 +515,8 @@ static void spawn_hold(void)
     pthread_mutex_unlock(&spawn_hold_lock);
 }
 static int real_spawn_mode;
-static unsigned areatest_spawns;
-static int areatest_argc;
+static unsigned areatest_spawns __attribute__((unused));   /* read only by the non-footprint includes */
+static int areatest_argc __attribute__((unused));
 static char areatest_argv[8][256];
 static const char *icon_spawn_path;
 ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],
