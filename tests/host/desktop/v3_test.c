@@ -1058,16 +1058,31 @@ static void slow_client_storm(void)
     assert(ng==5 && got[0]==DESK_KEY && got[1]==DESK_MOTION && got[2]==DESK_BUTTON && got[3]==DESK_MOTION && got[4]==DESK_KEY);
     assert(vals[1]==103);   /* last of the two merged motions wins */
     cleanup();
-    /* the drop only after the deadline, with the record. */
+    /* fx-ghl: a client whose overflow still holds input is busy, not lost:
+     * past the deadline it keeps its windows, the key edge that found no
+     * room is owed a RESYNC, delivered behind everything once it reads. */
     setup(); root=peer(10,42); a=create(root,20,1,1,0,0); flush(); d.focus=a; d.now_ns=1000000000ull; fake_block=1;
     for (unsigned k=0;k<DESK_TX_MAX+DESK_V3_OVER_MAX;k++) { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x1e,.value=(int)(k&1)}; desk_event_message(&m,DESK_KEY,&e); desk_queue(&d,a,&m); }
     r=&d.clients[root]; assert(!r->v3_failed && r->tx_count==DESK_TX_MAX && r->v3_over_count==DESK_V3_OVER_MAX);
     d.now_ns+=4900000000ull; { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x1e,.value=1}; desk_event_message(&m,DESK_KEY,&e); desk_queue(&d,a,&m); }
+    assert(!r->v3_failed && r->key_resync_slot==(unsigned)a+1);
+    d.now_ns+=60000000000ull; desk_heartbeat(&d,d.now_ns); flush();
+    assert(!r->v3_failed && d.clients[a].window && d.clients[a].channel>=0);
+    sent0=fake_sent; fake_block=0; for (int n=0;n<8;n++) flush();
+    assert(!r->tx_count && !r->v3_over_count && !r->key_resync_slot && fake_sent-sent0==DESK_TX_MAX+DESK_V3_OVER_MAX+1);
+    assert(fake_messages[fake_sent-1].data[1]==DESK_KEY && desk_get32(fake_messages[fake_sent-1].data+28)==CIUKI_INPUT_RESYNC);
+    cleanup();
+    /* The drop only for an overflow of control messages, after the
+     * deadline, with the record: nothing in it can give way. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); flush(); d.focus=a; d.now_ns=1000000000ull; fake_block=1;
+    for (unsigned k=0;k<DESK_TX_MAX+DESK_V3_OVER_MAX;k++) { desk_message(&m,DESK_PING,8); desk_put32(m.data+4,k+100); desk_queue(&d,a,&m); }
+    r=&d.clients[root]; assert(!r->v3_failed && r->tx_count==DESK_TX_MAX && r->v3_over_count==DESK_V3_OVER_MAX);
+    d.now_ns+=4900000000ull; desk_message(&m,DESK_PING,8); desk_put32(m.data+4,999); desk_queue(&d,a,&m);
     assert(!r->v3_failed);
     d.now_ns+=200000000ull; desk_heartbeat(&d,d.now_ns);
     assert(r->v3_failed); desk_flush(&d,root); fake_block=0; assert(!d.clients[a].window);
     cleanup();
-    puts("PASS v3 slow client: merged motion, ordered keys/buttons, busy mark, drop only after the deadline");
+    puts("PASS v3 slow client: merged motion, ordered keys/buttons, busy mark, a busy client is never dropped, control-only overflow dropped after the deadline");
 }
 
 /* fx-phantomclick: a slow client (Quake III on the trial laptop stalls for
@@ -1183,6 +1198,77 @@ static void gamekeys_slow_client(void)
     assert(desk_get32(last->data+8)==d.clients[a].v3_id);
     cleanup();
     puts("PASS fx-gamekeys v3 slow client: held key's autorepeats fold into one counted repeat, the release always arrives (evicts a character, or a RESYNC is owed)");
+}
+/* fx-ghl: Half-Life's launcher plays its intro with `play media\\sierra.avi
+ * wait` (hl.exe strings, docs/validation/area3d.md): its UI thread reads
+ * nothing for 16 s while it holds the display lease, and the user presses
+ * keys, clicks and moves the mouse. T23 upd12j (and the 16 and 18 November
+ * boots): "[desktop] client_drop window=0 pending=128 silent_ms=12937", the
+ * lease revoked, every window of the program closed, the menu it created
+ * next never shown ("desktop-connection-lost"). */
+static void ghl_busy_program(void)
+{
+    struct ciuki_message m;
+    setup(); int root=peer(10,42);
+    int launcher=create(root,20,1,1,DESK_V3_POPUP|DESK_V3_TOPMOST,0);
+    d.v3_lease=lease; leases=revokes=revoke_calls=0; lease_error=0;
+    desk_focus(&d,launcher); request_lease(root,1); flush();
+    assert(d.v3_lease_state==1 && leases==1);
+    d.now_ns=1000000000ull; unsigned sent0=fake_sent; fake_block=1;
+    for (unsigned ms=0;ms<16000;ms+=10) {
+        struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=(int)(ms%300),.value2=(int)(ms%200)};
+        desk_event_message(&m,DESK_MOTION,&e); desk_queue(&d,launcher,&m);
+        if (ms%250==0) {
+            gamekeys_send(launcher,CIUKI_INPUT_KEY,0x39,1); gamekeys_send(launcher,CIUKI_INPUT_TEXT,' ',0);
+            gamekeys_send(launcher,CIUKI_INPUT_KEY,0x39,0);
+        }
+        if (ms%1000==500) {
+            struct ciuki_input_event b={.type=CIUKI_INPUT_BUTTON,.code=1,.value=1};
+            desk_event_message(&m,DESK_BUTTON,&b); desk_queue(&d,launcher,&m);
+            b.value=0; desk_event_message(&m,DESK_BUTTON,&b); desk_queue(&d,launcher,&m);
+        }
+        d.now_ns+=10000000ull;
+        if (ms%100==0) desk_heartbeat(&d,d.now_ns);
+        flush();
+    }
+    struct desk_client *r=&d.clients[root];
+    assert(d.clients[launcher].window && d.clients[launcher].channel>=0 && r->channel>=0 && !r->v3_failed);
+    assert(d.v3_lease_state==1 && !revokes);
+    /* The video ends: the launcher reads again and gets, in order, the input
+     * the transport could hold; every press it gets has its release (or the
+     * window is told to release what it holds). */
+    fake_block=0; for (int n=0;n<16;n++) flush();
+    assert(!r->tx_count && !r->v3_over_count && !r->v3_busy);
+    int downs=0, ups=0, buttons=0, resync=0;
+    for (unsigned k=sent0;k<fake_sent;k++) {
+        const struct ciuki_message *q=&fake_messages[k]; if (q->data[0]!=DESK_V3_VERSION) continue;
+        if (q->data[1]==DESK_BUTTON) buttons++;
+        if (q->data[1]!=DESK_KEY) continue;
+        unsigned type=desk_get32(q->data+28); int value=(int32_t)desk_get32(q->data+44);
+        if (type==CIUKI_INPUT_RESYNC) resync++;
+        else if (type==CIUKI_INPUT_KEY && value==1) { assert(downs==ups); downs++; }
+        else if (type==CIUKI_INPUT_KEY && !value) { assert(downs==ups+1); ups++; }
+    }
+    assert(downs>0 && (downs==ups || resync) && buttons%2==0);
+    d.clients[launcher].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
+    leases=revokes=revoke_calls=0;
+    /* A control message behind an overflow of input (key edges only) is
+     * kept: the oldest edge gives way and its window is owed a RESYNC. */
+    setup(); root=peer(10,42); int a=create(root,20,1,1,0,0); flush(); d.focus=a; d.now_ns=1000000000ull; fake_block=1;
+    for (unsigned k=0;k<DESK_TX_MAX+DESK_V3_OVER_MAX;k++) gamekeys_send(a,CIUKI_INPUT_KEY,0x10+(int)(k%40),(int)((k/40+1)&1));
+    r=&d.clients[root]; assert(r->v3_over_count==DESK_V3_OVER_MAX && !r->v3_over_lost);
+    desk_message(&m,DESK_PING,8); desk_put32(m.data+4,0x7777); desk_queue(&d,a,&m);
+    assert(r->v3_over_count==DESK_V3_OVER_MAX && r->v3_over_lost==1 && r->key_resync_slot==(unsigned)a+1);
+    d.now_ns+=30000000000ull; desk_heartbeat(&d,d.now_ns); flush(); assert(!r->v3_failed && d.clients[a].window);
+    sent0=fake_sent; fake_block=0; for (int n=0;n<8;n++) flush();
+    int pinged=0;
+    for (unsigned k=sent0;k<fake_sent;k++)
+        if (fake_messages[k].data[1]==DESK_PING && desk_get32(fake_messages[k].data+16)==0x7777) pinged++;
+    assert(pinged==1 && fake_messages[fake_sent-1].data[1]==DESK_KEY &&
+           desk_get32(fake_messages[fake_sent-1].data+28)==CIUKI_INPUT_RESYNC &&
+           desk_get32(fake_messages[fake_sent-1].data+8)==d.clients[a].v3_id);
+    cleanup();
+    puts("PASS fx-ghl: a program that reads nothing for 16 s under input keeps its windows and lease; control messages are never the ones lost; lost edges end in a RESYNC");
 }
 static void exclusive_liveness_test(void)
 {
@@ -2598,6 +2684,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    win32_tooltip_fade(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    win32_tooltip_fade(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

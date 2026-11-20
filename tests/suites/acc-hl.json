@@ -914,6 +914,167 @@
      "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] "
     },
     {
+     "name": "hl-intro",
+     "check": "game",
+     "timeout": 180,
+     "wait": "^\\[user \\d+\\] \\[user32\\] create pid=<<hl>> tid=\\d+ hwnd=\\d+ parent=\\d+ class=CiukiAVIWindow shown=0$",
+     "note": "fx-ghl: the first intro video window (media\\sierra.avi) of the launcher"
+    },
+    {
+     "name": "hl-intro-input",
+     "check": "game",
+     "actions": [
+      {
+       "keys": [
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z"
+       ],
+       "pause": 0.1
+      },
+      {
+       "mouse": {
+        "dx": 40,
+        "dy": 20
+       }
+      },
+      {
+       "mouse": {
+        "dx": -40,
+        "dy": -20
+       }
+      },
+      {
+       "keys": [
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z"
+       ],
+       "pause": 0.1
+      },
+      {
+       "screendump": "hl-intro-input"
+      }
+     ],
+     "note": "fx-ghl: the launcher plays media\\sierra.avi and media\\valve.avi with \"play ... wait\" (its UI thread reads nothing for 26 s) while the user presses keys, as the owner did on upd12j (client_drop pending=128 silent_ms=12937, every window closed, menu never shown): 96 key presses (KEY, TEXT, KEY each: more than the 192 messages the kernel channel, the transmit ring and the overflow hold) and pointer motion; Z is no mnemonic of the launcher menu"
+    },
+    {
+     "name": "hl-intro-end",
+     "check": "game",
+     "timeout": 120,
+     "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=destroy title=\"media valve\\.avi\" class=\"CiukiAVIWindow\"$",
+     "note": "fx-ghl: the second intro video ended inside the same desktop connection"
+    },
+    {
+     "name": "hl-menu-desktop",
+     "check": "game",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> window=\\d+ owner=\\d+ modal=0 state=\\w+ title=Half-Life$",
+     "note": "fx-ghl: the desktop registers the launcher's Half-Life window after the videos (absent on upd12j: the connection had been dropped)"
+    },
+    {
+     "name": "hl-menu-ready",
+     "check": "game",
+     "timeout": 60,
+     "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&New Game\" class=\"Button\"$",
+     "actions": [
+      {
+       "screendump": "hl-menu-after-intro-input"
+      }
+     ],
+     "note": "fx-ghl: the main menu's buttons are shown (upd12h photo hlmenu.png); the screendump must show the menu"
+    },
+    {
      "name": "hl-window",
      "check": "game",
      "timeout": 180,
@@ -1198,7 +1359,11 @@
      }
     ]
    },
-   "note": "fx-hlacc: LOCAL ONLY. Run: scripts/test/acceptance.sh --suite acc-hl --case acc-hl-gl (install then play in one case; the overlay of acc-hl-install is not reusable by the runner). QEMU has no Savage: software GL expected."
+   "note": "fx-hlacc: LOCAL ONLY. Run: scripts/test/acceptance.sh --suite acc-hl --case acc-hl-gl (install then play in one case; the overlay of acc-hl-install is not reusable by the runner). QEMU has no Savage: software GL expected.",
+   "forbid": [
+    "^(?:\\[console\\] )?\\[desktop\\] client_drop window=\\d+ pending=\\d+ silent_ms=\\d+$",
+    "^\\[win32\\] warning check=desktop-connection-lost module=user32\\.dll pid=\\d+ "
+   ]
   },
   {
    "kind": "acceptance",
@@ -1408,6 +1573,167 @@
      "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] "
     },
     {
+     "name": "hl-intro",
+     "check": "game",
+     "timeout": 180,
+     "wait": "^\\[user \\d+\\] \\[user32\\] create pid=<<hl>> tid=\\d+ hwnd=\\d+ parent=\\d+ class=CiukiAVIWindow shown=0$",
+     "note": "fx-ghl: the first intro video window (media\\sierra.avi) of the launcher"
+    },
+    {
+     "name": "hl-intro-input",
+     "check": "game",
+     "actions": [
+      {
+       "keys": [
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z"
+       ],
+       "pause": 0.1
+      },
+      {
+       "mouse": {
+        "dx": 40,
+        "dy": 20
+       }
+      },
+      {
+       "mouse": {
+        "dx": -40,
+        "dy": -20
+       }
+      },
+      {
+       "keys": [
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z",
+        "z"
+       ],
+       "pause": 0.1
+      },
+      {
+       "screendump": "hl-intro-input"
+      }
+     ],
+     "note": "fx-ghl: the launcher plays media\\sierra.avi and media\\valve.avi with \"play ... wait\" (its UI thread reads nothing for 26 s) while the user presses keys, as the owner did on upd12j (client_drop pending=128 silent_ms=12937, every window closed, menu never shown): 96 key presses (KEY, TEXT, KEY each: more than the 192 messages the kernel channel, the transmit ring and the overflow hold) and pointer motion; Z is no mnemonic of the launcher menu"
+    },
+    {
+     "name": "hl-intro-end",
+     "check": "game",
+     "timeout": 120,
+     "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=destroy title=\"media valve\\.avi\" class=\"CiukiAVIWindow\"$",
+     "note": "fx-ghl: the second intro video ended inside the same desktop connection"
+    },
+    {
+     "name": "hl-menu-desktop",
+     "check": "game",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> window=\\d+ owner=\\d+ modal=0 state=\\w+ title=Half-Life$",
+     "note": "fx-ghl: the desktop registers the launcher's Half-Life window after the videos (absent on upd12j: the connection had been dropped)"
+    },
+    {
+     "name": "hl-menu-ready",
+     "check": "game",
+     "timeout": 60,
+     "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&New Game\" class=\"Button\"$",
+     "actions": [
+      {
+       "screendump": "hl-menu-after-intro-input"
+      }
+     ],
+     "note": "fx-ghl: the main menu's buttons are shown (upd12h photo hlmenu.png); the screendump must show the menu"
+    },
+    {
      "name": "hl-window",
      "check": "game",
      "timeout": 180,
@@ -1692,7 +2018,11 @@
      }
     ]
    },
-   "note": "fx-hlacc: LOCAL ONLY. Run: scripts/test/acceptance.sh --suite acc-hl --case acc-hl-gl (install then play in one case; the overlay of acc-hl-install is not reusable by the runner). QEMU has no Savage: software GL expected."
+   "note": "fx-hlacc: LOCAL ONLY. Run: scripts/test/acceptance.sh --suite acc-hl --case acc-hl-gl (install then play in one case; the overlay of acc-hl-install is not reusable by the runner). QEMU has no Savage: software GL expected.",
+   "forbid": [
+    "^(?:\\[console\\] )?\\[desktop\\] client_drop window=\\d+ pending=\\d+ silent_ms=\\d+$",
+    "^\\[win32\\] warning check=desktop-connection-lost module=user32\\.dll pid=\\d+ "
+   ]
   }
  ]
 }

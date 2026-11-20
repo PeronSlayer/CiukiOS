@@ -489,7 +489,8 @@ static void unresponsive_record(struct desktop *d, const struct desk_client *c, 
  * position wins, only inside a trailing motion run of the same window), keys/buttons/everything else
  * keep their order. A full ring never drops the window: the message waits in an ordered overflow,
  * the windows are marked busy ("not responding" path) and delivery resumes when the client drains.
- * Only a client that read nothing for DESK_V3_SILENT_NS with ring and overflow both full is dropped. */
+ * fx-ghl: a client that read nothing for DESK_V3_SILENT_NS with ring and overflow both full is
+ * dropped only when no input waits in the overflow (v3_check_silent). */
 /* fx-bc-w32q round 4: a connection takes a transmit ring from the
  * desktop's pool at its first queued message (desktop.h tx_pool), without
  * an allocation after the first frame. None left reads as a full ring. */
@@ -592,10 +593,36 @@ static void v3_set_busy(struct desktop *d, int pi, int busy)
         if (d->shell) desk_damage_add(&d->damage,desk_task_button(d,j),d->width,d->height);
     }
 }
+/* fx-ghl: a message that carries user input (pointer motion, wheel, raw
+ * delta, button, key, character, RESYNC). Everything else is control: window,
+ * activation, lease, session, pointer state and request replies. */
+static int v3_is_input(const struct ciuki_message *m)
+{
+    unsigned op=m->data[1];
+    return op==DESK_MOTION || op==DESK_V3_RELATIVE_EVENT || op==DESK_BUTTON || op==DESK_KEY;
+}
+static int v3_over_has_input(const struct desk_client *p)
+{
+    for (unsigned k=0;k<p->v3_over_count;k++)
+        if (v3_is_input(&p->v3_over[(p->v3_over_head+k)%DESK_V3_OVER_MAX])) return 1;
+    return 0;
+}
+/* fx-ghl: the deadline drop is only for a transport that cannot be kept
+ * consistent. A program that is alive but does not read (Half-Life's
+ * launcher inside `play media\sierra.avi wait`, a level load, a long
+ * modal loop) keeps its windows, as on Windows 98, where a thread that does
+ * not read its queue is "not responding" but is never disconnected: its
+ * waiting input is bounded (merged motion, folded autorepeats, the oldest
+ * input giving way to control messages, a RESYNC for every lost edge), so
+ * silence alone never ends the connection. Three T23 boots (16, 18 and 20
+ * November) lost Half-Life here while the user pressed keys during the intro
+ * video. Only an overflow with no input left to give way, full of control
+ * messages unread for DESK_V3_SILENT_NS, still drops the client. */
 static void v3_check_silent(struct desktop *d, int pi)
 {
     struct desk_client *p=&d->clients[pi];
     if (p->v3_failed || p->tx_count<DESK_TX_MAX || p->v3_over_count<DESK_V3_OVER_MAX) return;
+    if (v3_over_has_input(p)) return;   /* fx-ghl: busy, not lost */
     uint64_t silent=d->now_ns>p->v3_progress_ns ? d->now_ns-p->v3_progress_ns : 0;
     if (silent<DESK_V3_SILENT_NS) return;
     p->v3_failed=1;
@@ -696,6 +723,54 @@ static int key_window(struct desktop *d, int pi, const struct ciuki_message *wir
     }
     return -1;
 }
+/* fx-ghl: window w of transport pi lost a key or button edge; it gets a
+ * RESYNC once the transport drains (desk_flush) and releases what it holds.
+ * The transport names the first such window, any other one is marked. */
+static void owe_resync(struct desktop *d, int pi, int w)
+{
+    struct desk_client *p=&d->clients[pi];
+    if (w<0 || w>=DESK_CLIENTS) return;
+    if (!p->key_resync_slot || p->key_resync_slot==(unsigned)w+1) p->key_resync_slot=(unsigned)w+1;
+    else { d->clients[w].key_resync_owed=1; p->key_resync_others=1; }
+    d->gamekeys.resynced++;
+}
+static void over_remove(struct desk_client *p, unsigned k)
+{
+    for (unsigned j=k;j>0;j--)
+        p->v3_over[(p->v3_over_head+j)%DESK_V3_OVER_MAX]=p->v3_over[(p->v3_over_head+j-1)%DESK_V3_OVER_MAX];
+    p->v3_over_head=(p->v3_over_head+1)%DESK_V3_OVER_MAX; p->v3_over_count--;
+    p->v3_over_lost++;
+}
+/* fx-ghl: a control message arrives behind a full overflow (a window,
+ * activation, lease or session event, a reply). Losing it would leave the
+ * program out of step with the desktop, so the oldest waiting input gives way
+ * instead: merged motion or a wheel step first, then an unread autorepeat or
+ * character, then the oldest key or button edge, whose window is owed a
+ * RESYNC (Windows 98 also loses input a busy thread's queue cannot hold;
+ * never a window event). Returns 0 when the overflow holds no input. */
+static int v3_evict_input(struct desktop *d, int pi)
+{
+    struct desk_client *p=&d->clients[pi];
+    for (unsigned k=0;k<p->v3_over_count;k++) {
+        struct ciuki_message *victim=&p->v3_over[(p->v3_over_head+k)%DESK_V3_OVER_MAX];
+        if (!v3_is_droppable(victim)) continue;
+        queued_attachments_close(d,victim);
+        over_remove(p,k);
+        return 1;
+    }
+    if (key_evict(d,p)) return 1;
+    for (unsigned k=0;k<p->v3_over_count;k++) {
+        struct ciuki_message *victim=&p->v3_over[(p->v3_over_head+k)%DESK_V3_OVER_MAX];
+        if (!v3_is_input(victim)) continue;
+        int w=key_window(d,pi,victim);
+        queued_attachments_close(d,victim);
+        over_remove(p,k);
+        owe_resync(d,pi,w);
+        d->gamekeys.evicted++;
+        return 1;
+    }
+    return 0;
+}
 void desk_gamekeys_lease(struct desktop *d, int begin, uint32_t pid)
 {
     if (begin) { d->gamekeys_base=d->gamekeys; return; }
@@ -745,15 +820,20 @@ static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
          * of the oldest unread autorepeat or character instead. */
         if (p->v3_over_count==DESK_V3_OVER_MAX && key_state_edge(wire)) (void)key_evict(d,p);
     }
+    /* fx-ghl: a control message is never the one discarded while input waits. */
+    if (p->v3_over && p->v3_over_count==DESK_V3_OVER_MAX && p->version==DESK_V3_VERSION && !v3_is_input(wire))
+        (void)v3_evict_input(d,pi);
     if (!p->v3_over || p->v3_over_count==DESK_V3_OVER_MAX) {
         queued_attachments_close(d,wire);
-        p->v3_over_lost++; /* bounded: only reachable inside the silence deadline, newest message discarded */
+        /* Bounded: newest input discarded (a busy program, fx-ghl), or a
+         * control message behind an overflow of control messages only,
+         * which ends the client at the silence deadline. */
+        p->v3_over_lost++;
         if (p->version!=DESK_V3_VERSION) p->resync_pending=1;
         else if (key_state_edge(wire)) {
             /* fx-gamekeys: the window releases what it holds once the
              * transport drains (desk_flush); never a stuck key. */
-            int w=key_window(d,pi,wire);
-            if (w>=0) { p->key_resync_slot=(unsigned)w+1; d->gamekeys.resynced++; }
+            owe_resync(d,pi,key_window(d,pi,wire));
         }
         if (p->version==DESK_V3_VERSION) v3_check_silent(d,pi);
         return;
@@ -987,7 +1067,7 @@ void desk_flush(struct desktop *d, int i)
     /* fx-gamekeys: a key edge this transport could not keep: once its
      * overflow has drained, the window gets a RESYNC behind everything it
      * was sent, and releases the keys it still holds. */
-    if (c->key_resync_slot && !c->v3_over_count && c->tx_count<DESK_TX_MAX && c->channel>=0) {
+    if ((c->key_resync_slot || c->key_resync_others) && !c->v3_over_count && c->tx_count<DESK_TX_MAX && c->channel>=0) {
         int w=(int)c->key_resync_slot-1;
         c->key_resync_slot=0;
         if (w>=0 && w<DESK_CLIENTS && d->clients[w].channel>=0 &&
@@ -997,6 +1077,21 @@ void desk_flush(struct desktop *d, int i)
             desk_event_message(&m,DESK_KEY,&e);
             desk_queue(d,w,&m);
         }
+        /* fx-ghl: every other window of this transport that lost an edge;
+         * what a full ring leaves waits for the next flush. */
+        int left=0;
+        for (int k=0;k<DESK_CLIENTS && c->key_resync_others;k++) {
+            struct desk_client *o=&d->clients[k];
+            if (!o->key_resync_owed || (k!=i && o->v3_peer!=(unsigned)i+1)) continue;
+            if (o->channel<0) { o->key_resync_owed=0; continue; }
+            if (c->v3_over_count || c->tx_count>=DESK_TX_MAX) { left=1; continue; }
+            o->key_resync_owed=0;
+            struct ciuki_input_event e={.type=CIUKI_INPUT_RESYNC,.lost_count=1,.monotonic_ns=d->now_ns};
+            struct ciuki_message m;
+            desk_event_message(&m,DESK_KEY,&e);
+            desk_queue(d,k,&m);
+        }
+        c->key_resync_others=left;
     }
     while (c->channel >= 0 && c->tx_count && budget--) {
         struct ciuki_message *message = &c->tx[c->tx_head];
