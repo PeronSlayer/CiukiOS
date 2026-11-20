@@ -4,9 +4,15 @@
 #include <ciuki/cpu.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/files.h>
+#include <ciuki/supervisor.h> /* fx-w32first2: the session desktop */
+/* fx-w32first2: weak for the personality RAM fixtures (no scheduler). */
+extern void task_start_boost(const struct process *, uint64_t) __attribute__((weak));
+extern bool task_process_foreground(const struct process *) __attribute__((weak));
 /* sec-k03: weak for the personality RAM fixtures; the kernel links fdtable.c. */
 extern int file_image_open_as(struct px_node *, const struct security_subject *, const char *, bool,
                               struct ciuki_file *) __attribute__((weak));
+/* fx-dllcache imagecache.c: weak for the fixtures without the image cache. */
+extern int w32_image_cache_builtin(struct process *, const char *, struct w32_image *, bool *) __attribute__((weak));
 
 static int copy_string(struct uaddr *u, uint32_t dst, const struct proc_strings *s,
                        uint32_t offset, uint32_t *bytes)
@@ -166,13 +172,22 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
     if (err) {klog("[win32] load check=image-address-range error=193");goto done;}
     const struct ciuki_file_ops *ops = proc_get_file_ops();
     struct ciuki_file loader = {0};
-    /* sec-k03: the builtin loader is read as the process it will run in. */
-    err = !ops ? -ENOENT : file_image_open_as ? file_image_open_as(p->cwd, p->subject, "/System/Win32/ntdll.dll", false, &loader) :
-        ops->open(p->cwd, "/System/Win32/ntdll.dll", &loader);
-    if (err) { klog("[win32] load pid=%u check=missing-dll error=126",p->pid);w32_refusal_queue(p,W32_REFUSE_MISSING_DLL,"ntdll.dll",126); goto done; }
-    err = w32_pe_validate(&loader, im);
-    if (!err && !(im->flags & 0x2000)) err = -ENOEXEC;
-    if (!err) err = w32_image_map(p, &loader, im, true);
+    /* fx-dllcache: a cached ntdll version is mapped without reading or
+     * hashing it (authorized as this process all the same); -ENOSYS: not
+     * cacheable here, the snapshot path. opened: the image was found (a
+     * later error is the image's, reported as below). */
+    bool opened = false;
+    err = w32_image_cache_builtin ? w32_image_cache_builtin(p, "/System/Win32/ntdll.dll", im, &opened) : -ENOSYS;
+    if (err == -ENOSYS) {
+        /* sec-k03: the builtin loader is read as the process it will run in. */
+        err = !ops ? -ENOENT : file_image_open_as ? file_image_open_as(p->cwd, p->subject, "/System/Win32/ntdll.dll", false, &loader) :
+            ops->open(p->cwd, "/System/Win32/ntdll.dll", &loader);
+        opened = !err;
+        if (!err) err = w32_pe_validate(&loader, im);
+        if (!err && !(im->flags & 0x2000)) err = -ENOEXEC;
+        if (!err) err = w32_image_map(p, &loader, im, true);
+    }
+    if (!opened) { klog("[win32] load pid=%u check=missing-dll error=126",p->pid);w32_refusal_queue(p,W32_REFUSE_MISSING_DLL,"ntdll.dll",126); goto done; }
     uint32_t entry = 0;
     if(!err)err=w32_bootstrap_entry(p,im,&entry);
     if(err)klog("[win32] load pid=%u check=builtin-entry error=193",p->pid);
@@ -241,7 +256,20 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
         if (!err) task_native_frame(t->task, top);
     }
 done:
-    if (!err && p->w32) p->w32->launch_feedback_until = w32_now() + 5000;
+    if (!err && p->w32) {
+        p->w32->launch_feedback_until = w32_now() + 5000;
+        /* fx-w32first2: a program started by the user (from the session's
+         * desktop, by the foreground program or one still starting, or by a
+         * program the desktop started less than the bound ago: Control
+         * Panel's applet launcher before its own window has the focus) runs
+         * at the foreground base until its first frame or input idle. */
+        struct process *creator = proc_find(p->ppid);
+        uint32_t desktop = supervisor_desktop_pid();
+        bool user_started = creator && desktop && (creator->pid == desktop ||
+            (creator->ppid == desktop && g_ticks - creator->start_tick < TASK_START_BOOST_MAX));
+        if (task_start_boost && creator && (user_started || task_process_foreground(creator)))
+            task_start_boost(p, p->w32->launch_feedback_until);
+    }
     if (host.close) host.close(host.cookie);
     pmm_free(scratch);
     return err;

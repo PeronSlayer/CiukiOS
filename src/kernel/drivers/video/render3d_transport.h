@@ -37,6 +37,15 @@ struct render3d_transport {
 };
 int render3d_transport_dispatch(struct render3d_transport *, uint32_t,
     struct ciuki_w32_render3d_args *, void *, uint32_t);
+/* fx-glperf: the same dispatch with frame-sized staging for the CPU
+ * presentation path only. A PRESENT may then arrive with NULL data: the
+ * direct GPU path needs no staging, and a 1024x768 frame no longer costs a
+ * 3 MiB allocation and two zero fills per SwapBuffers (T23 b768d41c: 236 of
+ * 261 kernel samples/s of gfxdemo on the memset/memmove page). scratch
+ * returns at least the requested bytes owned by the caller, or NULL. */
+int render3d_transport_dispatch_staged(struct render3d_transport *, uint32_t,
+    struct ciuki_w32_render3d_args *, void *, uint32_t,
+    void *(*scratch)(void *, uint32_t), void *scratch_ctx);
 void render3d_wire_caps(const struct render3d_service *, struct ciuki_r3d_caps *);
 void render3d_filter_caps(const struct ciuki_r3d_caps *,
     const struct ciuki_w32_render3d_args *, struct ciuki_r3d_caps *);

@@ -5824,15 +5824,27 @@ struct ciuki_w32_render3d_args {
  * flags: bit 0 exact placement, bit 1 builtin region, bit 2 DATAFILE. address is in/out;
  * bytes is raw snapshot length. UNMAP releases an image view. No native fd
  * or kernel pointer crosses this boundary. WORD uses private generation-keyed
- * compare/enqueue/wake; spurious returns are allowed. */
+ * compare/enqueue/wake; spurious returns are allowed.
+ * fx-dllcache: HEADERS (path in) resolves and authorizes the path like OPEN
+ * and serves the image from the kernel image cache: address/bytes return a
+ * private read-only snapshot of its SizeOfHeaders bytes only, source returns
+ * the length OPEN would have returned; the file is read and hashed only when
+ * its content version is not cached. W32_STATUS_NOT_IMPLEMENTED means "not
+ * cacheable" (network file, invalid image, changed while read): use OPEN.
+ * IMAGE with W32_LDR_CACHED maps the image whose headers HEADERS returned
+ * (source/bytes: that snapshot), with the same placement flags; a cached
+ * image mapped at another base is relocated already and its mapped
+ * OptionalHeader.ImageBase is the base it was relocated for. */
 #define W32_LOADER 0x107u
 #define W32_WORD 0x108u
 #define W32_LDR_OPEN 1u
 #define W32_LDR_IMAGE 2u
 #define W32_LDR_UNMAP 3u
+#define W32_LDR_HEADERS 4u
 #define W32_LDR_EXACT 1u
 #define W32_LDR_BUILTIN 2u
 #define W32_LDR_DATAFILE 4u
+#define W32_LDR_CACHED 8u
 struct ciuki_w32_loader_args {
     struct ciuki_w32_header header;
     uint32_t action;

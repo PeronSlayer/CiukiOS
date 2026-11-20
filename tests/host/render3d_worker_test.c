@@ -82,12 +82,15 @@ void kwait_wake_all(struct kwait *q) { (void)q; }
 int render3d_native_init(struct render3d_service *s,const struct render3d_host *h) {
     render3d_init(s,h,device.generation,0,0,(struct render3d_extent){0});return 0;
 }
-static unsigned direct_presents;
+static unsigned direct_presents, gpu_presents;
+static bool direct_ok;
 int display_present_render3d(void *x,uint32_t p,const struct ciuki_w32_render3d_args *a,const void *v,uint32_t b) {
     (void)x;
     assert(p==7 && a->token==1234 && a->pitch==a->width*4 && b==a->width*a->height*4);
     /* f7-15 contract: NULL pixels first ask for the direct path only; this
-     * presenter has none, so the dispatcher reads back and calls again. */
+     * presenter has none, so the dispatcher reads back and calls again.
+     * fx-glperf: with direct_ok it is the GPU scanout and needs no pixels. */
+    if (!v && direct_ok) { gpu_presents++; return 0; }
     if (!v) { direct_presents++; return -EOPNOTSUPP; }
     for (unsigned i=0;i<b;i++) assert(((const unsigned char *)v)[i]==(unsigned char)(i*37));
     presents++;return 0;
@@ -189,8 +192,34 @@ static void full_transfers(void) {
             .action=CIUKI_R3D_SUBMIT,.address=1,.bytes=sizeof(q)};exchange(&a);
         a.action=CIUKI_R3D_PRESENT;a.resource=resource[2];a.width=w;a.height=h;
         a.pitch=w*4;a.token=1234;a.bytes=bytes;a.address=0;exchange(&a);
+        if (w==1024 && h==768) {
+            /* fx-glperf (T23 b768d41c: gfxdemo 14.8 fps at 1024x768, 236 of
+             * 261 kernel samples/s on the memset page): a GPU-presented frame
+             * stages nothing, and the per-frame SUBMIT/PRESENT pair reuses
+             * the client's one retained arena instead of allocating, zeroing
+             * and freeing a job page and its payload on every call. */
+            direct_ok=true;
+            uint32_t base=physical_bytes; physical_peak=physical_bytes;
+            unsigned calls=allocation_calls;
+            for (unsigned frame=0;frame<16;frame++) {
+                memcpy(user_memory,&q,sizeof(q));
+                a=(struct ciuki_w32_render3d_args){.generation=device.generation,.context=context,
+                    .action=CIUKI_R3D_SUBMIT,.address=1,.bytes=sizeof(q)};exchange(&a);
+                a.action=CIUKI_R3D_PRESENT;a.resource=resource[2];a.width=w;a.height=h;
+                a.pitch=w*4;a.token=1234;a.bytes=bytes;a.address=0;exchange(&a);
+            }
+            assert(gpu_presents==16 && physical_peak-base<bytes/8);
+            assert(allocation_calls-calls<=2 && idle_job && idle_job->process==7);
+            direct_ok=false;
+            /* The CPU path still stages and presents the read-back frame. */
+            a.result=a.error=0;exchange(&a);
+            assert(presents==4 && direct_presents==4);
+            presents--; direct_presents--;
+        }
         a=(struct ciuki_w32_render3d_args){.generation=device.generation,.context=context,
             .action=CIUKI_R3D_CLOSE};exchange(&a);
+        /* A closed client keeps no retained arena. */
+        assert(!idle_job);
     }
     assert(presents==4 && direct_presents==4 && allocations==1);
     unsigned before=dispatches;

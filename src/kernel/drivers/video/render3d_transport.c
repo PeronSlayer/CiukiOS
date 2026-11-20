@@ -41,9 +41,14 @@ static int finish(struct render3d_service *s, uint32_t p, uint32_t id,
 }
 int render3d_transport_dispatch(struct render3d_transport *t, uint32_t p,
     struct ciuki_w32_render3d_args *a, void *data, uint32_t bytes)
+{ return render3d_transport_dispatch_staged(t,p,a,data,bytes,0,0); }
+int render3d_transport_dispatch_staged(struct render3d_transport *t, uint32_t p,
+    struct ciuki_w32_render3d_args *a, void *data, uint32_t bytes,
+    void *(*scratch)(void *, uint32_t), void *scratch_ctx)
 {
     struct render3d_service *s=t->service;
-    if (!p || !s || bytes!=a->bytes || (bytes && !data) || bytes>CIUKI_R3D_WIRE_LIMIT) return -EINVAL;
+    if (!p || !s || bytes!=a->bytes || bytes>CIUKI_R3D_WIRE_LIMIT) return -EINVAL;
+    if (bytes && !data && !(a->action==CIUKI_R3D_PRESENT && scratch)) return -EINVAL;
     if (a->action!=CIUKI_R3D_QUERY && a->generation!=s->generation) return -ENODEV;
     struct render3d_fence f={a->generation,a->context,
         (uint64_t)a->sequence_hi<<32|a->sequence_lo,(uint64_t)a->ordinal_hi<<32|a->ordinal_lo};
@@ -119,6 +124,8 @@ int render3d_transport_dispatch(struct render3d_transport *t, uint32_t p,
          * when presentation needs the CPU (conversion, gamma, scaling). */
         e=t->present(t->present_ctx,p,a,0,bytes);
         if (e!=-EOPNOTSUPP) return e;
+        /* fx-glperf: staging only now that the CPU copy is required. */
+        if (!data && !(data=scratch(scratch_ctx,bytes))) return -ENOMEM;
         e=render3d_readback(s,p,a->context,a->resource,data,bytes);
         return e ? e : t->present(t->present_ctx,p,a,data,bytes);
     }

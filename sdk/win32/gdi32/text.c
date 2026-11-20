@@ -93,6 +93,16 @@ static int measure(struct dc *d, const void *text, unsigned count, int wide,
   unsigned at = 0, breaks = 0;
   int64_t advance = 0;
   DWORD previous = 0;
+  {
+    /* fx-w32first2: the string's missing glyphs in batched requests. */
+    DWORD cps[64];
+    unsigned n = 0;
+    while (at < count && n < 64)
+      cps[n++] = indices ? ((const WCHAR *)text)[at++]
+                         : codepoint(text, &at, count, wide);
+    gdi_font_prefetch(f, cps, n, indices);
+    at = 0;
+  }
   while (at < count) {
     unsigned before = at;
     DWORD cp = indices ? ((const WCHAR *)text)[at++]

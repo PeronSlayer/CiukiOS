@@ -603,6 +603,15 @@ int render3d_step(struct render3d_service *s)
     memset(s->ring[slot],0,sizeof(s->ring[slot])); s->head=(s->head+1)%R3D_JOBS; s->queued--;
     collect(s,c); return e ? e : 1;
 }
+bool render3d_client_owned(const struct render3d_service *s, uint32_t p)
+{
+    if (!s || !p) return false;
+    for (unsigned i=0;i<R3D_CONTEXTS;i++) {
+        const struct render3d_context *c=&s->contexts[i];
+        if (c->live && !c->dying && c->process==p && c->generation==s->generation) return true;
+    }
+    return false;
+}
 int render3d_wait(struct render3d_service *s, uint32_t p, uint32_t id, struct render3d_fence f, uint32_t timeout_ms)
 {
     if (s->busy) return -EBUSY;

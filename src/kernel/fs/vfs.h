@@ -64,8 +64,10 @@ struct vfs_file_version {
 struct vfs;
 struct vfs_table;
 /* f3-51c: the DOS session digest cache pins up to DOSVM_DIGESTS (16)
- * versions and the boot-time image check one more (dosvm_disk.c asserts). */
-#define VFS_VERSION_PINS 24u
+ * versions and the boot-time image check one more (dosvm_disk.c asserts).
+ * fx-dllcache: plus one per Win32 image cache entry (W32_IMAGE_CACHE_ENTRIES,
+ * 64, imagecache.c); a full table only makes that cache invalidate more. */
+#define VFS_VERSION_PINS 88u
 /* Counter watches retain no file/volume handle. The VFS must outlive every
  * token; unpin before destroying a nonresident VFS. */
 struct vfs_version_pin { struct vfs *vfs; uint64_t serial; };
@@ -76,6 +78,12 @@ struct vfs_version_watch {
 };
 int vfs_version_pin(struct vfs_table *,int,const struct vfs_file_version *,struct vfs_version_pin *);
 void vfs_version_unpin(struct vfs_version_pin *);
+/* fx-dllcache: versions of entries resolved outside a vfs_table handle (the
+ * px image opens): take one, check it later without resolving, watch it. */
+void vfs_entry_version(struct vfs *, struct fat_volume *, unsigned drive, const struct fat_entry *,
+                       struct vfs_file_version *);
+bool vfs_version_current(struct vfs *, struct fat_volume *, const struct vfs_file_version *);
+int vfs_version_watch(struct vfs *, struct fat_volume *, const struct vfs_file_version *, struct vfs_version_pin *);
 /* G29d program starts (CIUKIST.LOG hints), queued by exec and written later
  * by a background flusher, as Windows 98's Task Monitor logs application
  * starts asynchronously: exec never waits on the log's write or commit.

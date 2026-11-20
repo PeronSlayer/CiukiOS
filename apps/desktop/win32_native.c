@@ -25,6 +25,7 @@
 #include "win32_crash.h"
 #include "profile.h" /* sec-user-05 */
 #include "../w32srv/console_protocol.h"
+#include "../w32srv/rpc_client.h"   /* fx-w32first2: inline replies */
 #if defined(__CIUKIOS__) && !defined(__linux__)
 #include "../../sdk/libreg/transport.h"
 static struct reg_remote registry_broker={.fd=-1};
@@ -143,7 +144,8 @@ static uint32_t packet(int fd,uint32_t pid,const struct w32r_packet *in,struct w
         if(m.fd_count){for(unsigned i=0;i<m.fd_count && i<4;i++)close(m.fds[i]);return 13;}
         if(m.length!=256 || (pid && m.sender_pid!=pid))return 13;
         memcpy(out,m.data,256);
-        if(out->version!=1)return 13;
+        /* fx-w32first2: w32srv answers in the request's version. */
+        if(out->version!=in->version && out->version!=1)return 13;
         /* A timed-out read-only operation may leave a late reply; a fresh
          * BEGIN resets its session. Never mistake that reply for this one. */
         if(out->id!=in->id){if(clock_ns()>=deadline)return 1062;continue;}
@@ -207,6 +209,8 @@ int desk_w32_console_ready(void)
     return changed;
 }
 static int service_registered_once;
+static uint32_t exchange_packet(void *fd,const struct w32r_packet *in,struct w32r_packet *out)
+{ return packet(*(const int *)fd,0,in,out); }
 uint32_t desk_w32_exchange(const void *input,uint32_t n,void *output,uint32_t cap,uint32_t *used)
 {
     if(!input || !output || !used || n>W32R_MAX || n<sizeof(struct w32r_request)+2)return 87;
@@ -222,23 +226,10 @@ uint32_t desk_w32_exchange(const void *input,uint32_t n,void *output,uint32_t ca
     struct w32r_service a;uint32_t error=service(2,2,&a);
     if(!error && !a.result)error=1062;
     uint32_t id=++serial;if(!id)id=++serial;
-    struct w32r_packet in,out;uint32_t at=0,total=0;
-    while(!error && at<n){
-        in=(struct w32r_packet){.version=1,.id=id,.kind=at?W32R_WRITE:W32R_BEGIN,.total=n,.offset=at};
-        uint32_t bytes=n-at;if(bytes>232)bytes=232;memcpy(in.bytes,(const uint8_t *)input+at,bytes);
-        error=packet((int)a.endpoint,0,&in,&out);if(error)break;
-        at+=bytes;if(out.offset!=at){error=13;break;}total=out.total;
-    }
-    if(!error && (total<sizeof(struct w32r_reply) || total>cap || total>W32R_MAX))error=13;
-    at=0;
-    while(!error && at<total){
-        in=(struct w32r_packet){.version=1,.id=id,.kind=W32R_READ,.total=total,.offset=at};
-        error=packet((int)a.endpoint,0,&in,&out);if(error)break;
-        uint32_t bytes=total-at;if(bytes>232)bytes=232;
-        if(out.total!=total || out.offset!=at+bytes){error=13;break;}
-        memcpy((uint8_t *)output+at,out.bytes,bytes);at+=bytes;
-    }
-    if(!error){*used=total;__atomic_store_n(&service_registered_once,1,__ATOMIC_RELEASE);}
+    /* fx-w32first2: one exchange for a reply that fits a packet. */
+    int fd=(int)a.endpoint;
+    if(!error)error=w32r_client_exchange(exchange_packet,&fd,id,input,n,output,cap,used);
+    if(!error)__atomic_store_n(&service_registered_once,1,__ATOMIC_RELEASE);
     pthread_mutex_unlock(&rpc_lock);return error;
 }
 static struct desktop *owner;
@@ -706,11 +697,6 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
     if(watch_session_pending){watch_session_pending=0;idle_wanted=1;}
     if (d->session.state || d->power.state) return;
     if (broker_async() && broker_restart_busy()) return;
-    int active=!!__atomic_load_n(&launch_inflight,__ATOMIC_ACQUIRE);
-    for(unsigned i=0;i<DESK_CLIENTS;i++)if(d->clients[i].v3_win32_hwnd){active=1;break;}
-    if(!pthread_mutex_trylock(&launch_lock)){
-        active|=pending.ready;pthread_mutex_unlock(&launch_lock);
-    }else active=1;
     if (idle_ui.pending && (idle_ui.epoch!=idle_epoch || restart.stage)) idle_ui.pending=0;
     if (idle_ui.pending) {
         if (broker_restart_submit(BR_IDLE,0,0,&idle_ui.reply)) d->mailbox_retry=1;
@@ -754,6 +740,13 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
     if(idle_polled && !idle_wanted){
         if(idle_watched()){ if(!idle_due || now<idle_due)return; }
         else {
+            /* fx-w32first2: the client-table scan below only when a poll can be due. */
+            if(now-idle_last<DESK_RESTART_IDLE_MS)return;
+            int active=!!__atomic_load_n(&launch_inflight,__ATOMIC_ACQUIRE);
+            for(unsigned i=0;i<DESK_CLIENTS;i++)if(d->clients[i].v3_win32_hwnd){active=1;break;}
+            if(!pthread_mutex_trylock(&launch_lock)){
+                active|=pending.ready;pthread_mutex_unlock(&launch_lock);
+            }else active=1;
             unsigned interval=active?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS;
             if(now-idle_last<interval)return;
         }
@@ -933,6 +926,12 @@ int desk_w32_listen_fd(void)
     if(!authorized || __atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE))return -1;
     return w32_listener;
 }
+/* fx-w32first2: the main loop saw the listener readable; the next poll
+ * accepts. Without a listener (or once a second as a safety net) every turn
+ * accepts as before; with one, an idle turn makes no ACCEPT system call. */
+static int listen_ready=1;
+static uint64_t accept_last_ns;
+void desk_w32_listen_ready(void){listen_ready=1;}
 int desk_w32_start(struct desktop *d)
 {
     struct w32r_service a;uint32_t e=service(1,1,&a);
@@ -958,7 +957,8 @@ void desk_w32_poll(struct desktop *d)
     if(desk_console_poll)desk_console_poll(d);
     fault_poll(d);
     int message_present=0;
-    for (unsigned i=0;i<DESK_CLIENTS;i++)
+    /* fx-w32first2: the 320-slot scan only while a restart notice waits. */
+    for (unsigned i=0;restart_closing_pending && i<DESK_CLIENTS;i++)
         if (d->clients[i].window && d->clients[i].internal==DESK_INTERNAL_MESSAGE) message_present=1;
     /* Do not bind restart progress to an unrelated confirmation, or leave a
      * queued progress dialog to appear after restart cancellation. */
@@ -982,8 +982,14 @@ void desk_w32_poll(struct desktop *d)
     }
     if(!role_server)desk_w32_supervise(&supervisor,&supervision,now);
     struct w32r_service a;
-    for(unsigned k=0;!__atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE) && k<DESK_CLIENTS;k++){
+    /* fx-w32first2: accept when the listener was readable (fx-acceptwake),
+     * without one, or once a second; otherwise no ACCEPT call this turn. */
+    int accept_now=w32_listener<0 || listen_ready || now-accept_last_ns>=1000000000ull;
+    unsigned accepted=0;
+    if(accept_now && !__atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE)){listen_ready=0;accept_last_ns=now;}
+    for(unsigned k=0;accept_now && !__atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE) && k<DESK_CLIENTS;k++){
         if(service(3,1,&a) || !a.result)break;
+        accepted++;
         int i=desk_add_client(d,(int)a.endpoint);
         if(i<0)close((int)a.endpoint);else {
             struct desk_client *c=&d->clients[i];
@@ -1033,8 +1039,18 @@ void desk_w32_poll(struct desktop *d)
             complete.ready=0;
         }
     }
-    launch_feedback_poll(d,0);
-    desk_cursor_update(d);
+    /* fx-w32first2: the kernel's pending-start count is asked every turn
+     * while starts are pending or a client was just accepted, otherwise at
+     * most every 100 ms (a start made by a program, CreateProcess, shows its
+     * AppStarting feedback within that), and the pointer shape is
+     * recomputed with it. Before, every turn made the system call and
+     * walked the client table for the pointer. */
+    static uint64_t feedback_last_ns;
+    if(d->launch_remote_count || accepted || now-feedback_last_ns>=100000000ull){
+        feedback_last_ns=now;
+        launch_feedback_poll(d,0);
+        desk_cursor_update(d);
+    }
 }
 void desk_w32_child_exited(struct desktop *d,uint32_t pid,int status)
 {

@@ -47,12 +47,15 @@ static void prepare(void)
 }
 #elif CARET_SITE == 5
 #include "../../../apps/serial/telnet_view.c"
+/* the caret site is independent of glyph rendering: no FreeType in this build */
+void telnet_font_draw(const struct telnet_font *f,struct du_canvas *c,int x,int y,unsigned char ch,uint32_t ink)
+{ (void)f;(void)c;(void)x;(void)y;(void)ch;(void)ink; }
 static struct telnet_app test_app;
 static void prepare(void)
 {
-    test_app.ui=&test_ui;test_app.s.state=TELNET_ONLINE;screen_init(&test_app.s.screen,SCREEN_VT100);
+    test_app.ui=&test_ui;test_app.s.prefs.background=0xffffffu;test_app.font.cell_w=8;test_app.font.cell_h=16;test_app.s.state=TELNET_ONLINE;screen_init(&test_app.s.screen,SCREEN_VT100);
     test_ui.text_caret=telnet_caret;test_ui.paint=telnet_paint;test_ui.user=&test_app;
-    du_add(&test_ui,DU_CANVAS,TV_CANVAS,grid_box(),"");du_focus(&test_ui,TV_CANVAS);
+    du_add(&test_ui,DU_CANVAS,TV_CANVAS,telnet_grid_box(&test_app),"");du_focus(&test_ui,TV_CANVAS);
 }
 #endif
 int main(void)

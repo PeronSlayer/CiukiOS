@@ -1508,6 +1508,20 @@ static int design_advance(const struct face *f, unsigned glyph) {
       return f->advance[c];
   return f->advance[0];
 }
+static struct gentry *store(struct realized *, struct face *, unsigned,
+                            unsigned, unsigned, struct w32_gdi_glyph *, DWORD);
+static int p_raster(void *, unsigned, DWORD, int, struct w32_gdi_glyph *);
+static struct gentry *lookup_entry(const struct realized *r,
+                                   const struct face *draw, unsigned flags,
+                                   unsigned glyph, unsigned b) {
+  for (int i = S.heads[b]; i >= 0; i = S.cache[i].next) {
+    struct gentry *e = &S.cache[i];
+    if (e->base == r->face->id && e->face == draw->id && e->em26 == r->em26 && e->flags == flags &&
+        e->glyph == glyph)
+      return e;
+  }
+  return 0;
+}
 /* Returns a cached glyph, pinned until gdi_font_unpin. */
 static struct gentry *cached(struct realized *r, DWORD cp, int index) {
   if (!resolve(r) || !cache_ready())
@@ -1529,14 +1543,11 @@ static struct gentry *cached(struct realized *r, DWORD cp, int index) {
   }
   unsigned flags = r->flags | (native ? 0 : 0x100);
   unsigned b = bucket(draw->id, r->em26, flags, glyph);
-  for (int i = S.heads[b]; i >= 0; i = S.cache[i].next) {
-    struct gentry *e = &S.cache[i];
-    if (e->base == r->face->id && e->face == draw->id && e->em26 == r->em26 && e->flags == flags &&
-        e->glyph == glyph) {
-      e->stamp = ++S.clock;
-      S.stats.hits++;
-      return e;
-    }
+  struct gentry *hit = lookup_entry(r, draw, flags, glyph, b);
+  if (hit) {
+    hit->stamp = ++S.clock;
+    S.stats.hits++;
+    return hit;
   }
   S.stats.misses++;
   struct w32_gdi_glyph raw = {0}, made;
@@ -1559,6 +1570,14 @@ static struct gentry *cached(struct realized *r, DWORD cp, int index) {
     made = (struct w32_gdi_glyph){0, 0, 0, 0, 0,
                                   (adv + (r->bold_synth ? 1 : 0)) * 64, 0};
   }
+  return store(r, draw, glyph, flags, b, &made, bytes);
+}
+/* fx-w32first2: the cache entry of a synthesized glyph (owned by the cache
+ * from here; freed when it cannot be stored). */
+static struct gentry *store(struct realized *r, struct face *draw,
+                            unsigned glyph, unsigned flags, unsigned b,
+                            struct w32_gdi_glyph *made_in, DWORD bytes) {
+  struct w32_gdi_glyph made = *made_in;
   while (S.stats.glyph_bytes + bytes > GLYPH_BUDGET || S.stats.glyphs >= GLYPH_SLOTS)
     if (!evict_one()) {
       if (made.coverage)
@@ -1582,6 +1601,58 @@ static struct gentry *cached(struct realized *r, DWORD cp, int index) {
   S.stats.glyphs++;
   peaks();
   return e;
+}
+/* fx-w32first2: before a string is measured or drawn, its glyphs that the
+ * cache lacks are fetched from the bridge GDI_BRIDGE_BATCH at a time instead
+ * of one request each (bridge.c gdi_bridge_raster_batch). Only the base
+ * face's native glyphs are prefetched; linked fallbacks, bitmap faces and
+ * other backends keep the per-glyph path in cached(), which then finds the
+ * prefetched entries. Prefetched glyphs count as the misses they replace. */
+void gdi_font_prefetch(const struct font *font, const DWORD *cps, unsigned n,
+                       int index) {
+  if (!font || font->provider.raster != p_raster || !n || !S.backend ||
+      S.backend != &gdi_bridge_backend)
+    return;
+  struct realized *r = font->face;
+  if (!resolve(r) || !cache_ready() || r->face->raster || !face_open(r->face))
+    return;
+  unsigned flags = r->flags, missing[64], count = 0;
+  for (unsigned i = 0; i < n && count < 64; i++) {
+    unsigned glyph = glyph_index(r, cps[i], index);
+    if (!glyph)
+      continue;
+    unsigned seen = 0;
+    for (unsigned k = 0; k < count && !seen; k++)
+      seen = missing[k] == glyph;
+    if (!seen && !lookup_entry(r, r->face, flags, glyph,
+                               bucket(r->face->id, r->em26, flags, glyph)))
+      missing[count++] = glyph;
+  }
+  for (unsigned at = 0; at < count;) {
+    struct w32_gdi_glyph raw[GDI_BRIDGE_BATCH];
+    unsigned want = count - at < GDI_BRIDGE_BATCH ? count - at : GDI_BRIDGE_BATCH;
+    /* A single glyph gains nothing from the batch: cached() asks for it. */
+    if (want < 2 || !r->face->native_face)
+      return;
+    unsigned got = gdi_bridge_raster_batch(r->face->native_face, &missing[at],
+                                           want, r->em26, raw);
+    if (!got)
+      return;
+    for (unsigned k = 0; k < got; k++) {
+      struct w32_gdi_glyph made;
+      DWORD bytes = 0;
+      int ok = synthesize(r, &raw[k], &made, &bytes);
+      S.backend->free_glyph(r->face->native_face, &raw[k]);
+      if (!ok)
+        continue;
+      S.stats.misses++;
+      unsigned glyph = missing[at + k];
+      store(r, r->face, glyph, flags, bucket(r->face->id, r->em26, flags, glyph),
+            &made, bytes);
+    }
+    face_account(r->face);
+    at += got;
+  }
 }
 
 /* ---- provider over the f5-10B boundary --------------------------------- */

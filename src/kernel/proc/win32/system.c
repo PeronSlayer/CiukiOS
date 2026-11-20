@@ -193,7 +193,7 @@ uint32_t w32_system_call(struct proc_thread *t,
       else a->result=1;
     }
   } else if (a->action == W32_S_LAUNCH_IDLE) {
-    if (t->process->w32) t->process->w32->launch_feedback_until = 0;
+    w32_start_finished(t->process);   /* fx-w32first2: feedback, start boost, loader record */
     a->result = 1;
   } else if (a->action == W32_S_LAUNCH_FEEDBACK) {
     struct process *desktop = t->process;
@@ -206,7 +206,8 @@ uint32_t w32_system_call(struct proc_thread *t,
       struct process *p = proc_at_slot(i);
       if (!p || !p->published || p->state != PROC_LIVE || !p->w32 ||
           !security_same(desktop,p)) continue;
-      if (p->pid == a->value) p->w32->launch_feedback_until = 0;
+      /* fx-w32first2: the first presented frame also ends its start boost. */
+      if (p->pid == a->value) w32_start_finished(p);
       uint64_t until = p->w32->launch_feedback_until;
       if (until > now) {
         a->result++;

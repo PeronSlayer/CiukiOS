@@ -36,7 +36,7 @@ static uint32_t tid(void *o){(void)o;return 1;}
 static void diagnostic(void *o,const char *event,const char *module,const char *detail){(void)o;(void)module;(void)detail;if(!strcmp(event,"stub"))stub_records++;}
 static int open_db(void *o,const char *path,struct w32_file *f){(void)o;
     if(strcmp(path,"C:\\System\\Win32\\SHIMS.INI"))return 0;
-    *f=(struct w32_file){(const void *)db,(uint32_t)strlen(db),0};return 1;
+    *f=(struct w32_file){(const void *)db,(uint32_t)strlen(db),0,0};return 1;
 }
 static void close_db(void *o,struct w32_file *f){(void)o;(void)f;}
 static int fingerprint(void *o,struct w32_shim_identity *id){(void)o;id->file_size=1024;id->timestamp=7;id->image_size=8192;memset(id->sha256,'a',64);id->sha256[64]=0;return 1;}

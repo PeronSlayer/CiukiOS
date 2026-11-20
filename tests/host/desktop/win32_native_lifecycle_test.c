@@ -141,10 +141,14 @@ void desk_launch_origin(struct desktop *d,unsigned origin,const char *label)
 
 static unsigned listens; /* fx-acceptwake: W32_SVC_LISTEN after registration */
 int desk_w32_listen_fd(void);
+/* fx-w32first2: the main loop reports the listener readable (a pending
+ * link); the fixture does so wherever it makes a link pending. */
+void desk_w32_listen_ready(void);
+static unsigned accept_calls,feedback_calls;   /* fx-w32first2: system calls per turn */
 uint32_t desk_w32_record(void *record,uint32_t bytes)
 {
     if(((struct ciuki_w32_header *)record)->operation==W32_SYSTEM){
-        struct ciuki_w32_system_args *a=record;
+        struct ciuki_w32_system_args *a=record;feedback_calls++;
         assert(bytes==sizeof(*a) && a->action==W32_S_LAUNCH_FEEDBACK);
         if(a->value){assert(a->value==701);feedback_pending--;}
         a->result=feedback_pending; a->low=feedback_pending?5000:0;
@@ -158,7 +162,7 @@ uint32_t desk_w32_record(void *record,uint32_t bytes)
     if(a->action==1){if(authorized)a->result=1;else a->error=5;}
     else if(a->action==W32_SVC_LISTEN){listens++;a->result=1;a->endpoint=62;} /* fx-acceptwake */
     else {
-        assert(a->action==3);
+        assert(a->action==3);accept_calls++;
         if(accept_pending){a->result=1;a->endpoint=61;a->pid=autoplay_fixture ? autoplay_pid : 701;accept_pending=0;}
     }
     return 0;
@@ -168,7 +172,7 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
 {
     if (autoplay_fixture && !strcmp(path,"/System/Win32/shell-launch")) {
         assert(count==1 && maps[0].target==4 && !strcmp(argv[1],"0"));
-        accept_pending=1; __atomic_store_n(&autoplay_spawned,1,__ATOMIC_RELEASE); return 900;
+        accept_pending=1;desk_w32_listen_ready(); __atomic_store_n(&autoplay_spawned,1,__ATOMIC_RELEASE); return 900;
     }
     /* The snapshot lists a live pid 700: a survivor of an earlier desktop
      * when this process's pid is above it (no reset), a child otherwise;
@@ -220,9 +224,15 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
     }
     assert(fd==7 && flags==DONTWAIT && !pthread_equal(pthread_self(),desktop_thread));
     memset(m,0,sizeof(*m));m->length=256;
-    struct w32r_packet p={.version=1,.id=idle_packet.id,.kind=idle_packet.kind,.total=sizeof(struct w32r_reply)};
-    p.offset=p.kind==W32R_READ?sizeof(struct w32r_reply):idle_packet.total;
-    if(p.kind==W32R_READ){struct w32r_reply r={.version=1,.key=poll_key,.count=poll_count};memcpy(p.bytes,&r,sizeof(r));if(!autoplay_rpc)__atomic_add_fetch(&idle_finished,1,__ATOMIC_RELEASE);}
+    /* fx-w32first2: the desktop sends W32R_PACKET_INLINE packets and w32srv
+     * answers in that version; the answer that completes the request
+     * carries the (here 40-byte) reply, so no READ follows. fx-idlework: the
+     * reply carries the fixture's delayed-request key/count. */
+    assert(idle_packet.version==W32R_PACKET_INLINE);
+    struct w32r_packet p={.version=idle_packet.version,.id=idle_packet.id,.kind=idle_packet.kind,.total=sizeof(struct w32r_reply)};
+    assert(p.kind!=W32R_READ);
+    p.offset=idle_packet.total;
+    struct w32r_reply r={.version=1,.key=poll_key,.count=poll_count};memcpy(p.bytes,&r,sizeof(r));if(!autoplay_rpc)__atomic_add_fetch(&idle_finished,1,__ATOMIC_RELEASE);
     memcpy(m->data,&p,sizeof(p));return 1;
 }
 static void idle_traffic(struct desktop *d)
@@ -328,7 +338,7 @@ int main(void)
     authorized=0;assert(desk_w32_start(&d)==-EAGAIN);desk_w32_poll(&d);assert(!starts);
     authorized=1;assert(!desk_w32_start(&d));assert(starts==1);
     assert(listens==1 && desk_w32_listen_fd()==62); /* fx-acceptwake: the listener joins the desktop's poll set */
-    feedback_pending=2;accept_pending=1;desk_w32_poll(&d);
+    feedback_pending=2;accept_pending=1;desk_w32_listen_ready();desk_w32_poll(&d);
     assert(d.clients[1].pid==701 && d.clients[1].awaiting_frame && d.clients[1].launch_feedback_remote);
     assert(d.launch_remote_count==2 && d.launch_remote_until==5000000000ull && d.launch_presented);
     d.launch_presented(&d,701);assert(d.launch_remote_count==1);
@@ -423,11 +433,28 @@ int main(void)
      * keeps awaiting_frame. AutoPlay must not wait for that flag forever. */
     static struct desktop session;
     session.logon_session=1; desk_w32_start(&session);
-    accept_pending=1; feedback_pending=0; advance(400000); desk_w32_poll(&session);
+    accept_pending=1;desk_w32_listen_ready(); feedback_pending=0; advance(400000); desk_w32_poll(&session);
     assert(session.clients[1].awaiting_frame && session.clients[1].launch_feedback_remote);
     assert(!session.clients[1].window && !session.launch_remote_count && !session.launch_remote_until);
     assert(session.clients[1].launched_ns==400000000000ull);
     autoplay_handoff(&session);
     puts("PASS fx-acc-autoplay producer: LOGON server retains windowless awaiting_frame transport after remote startup feedback ends");
+    /* fx-w32first2: an idle desktop turn makes neither the ACCEPT nor the
+     * pending-start system call; a readable listener accepts at once, the
+     * pending-start count is asked every 100 ms and every turn while starts
+     * are pending. */
+    advance(500000); desk_w32_poll(&session);
+    unsigned a0=accept_calls,f0=feedback_calls;
+    for(unsigned i=0;i<50;i++) desk_w32_poll(&session);
+    assert(accept_calls==a0 && feedback_calls==f0);
+    advance(500099); desk_w32_poll(&session); assert(feedback_calls==f0);
+    advance(500100); desk_w32_poll(&session); assert(feedback_calls==f0+1 && accept_calls==a0);
+    desk_w32_listen_ready(); desk_w32_poll(&session); assert(accept_calls==a0+1);
+    feedback_pending=1; advance(500200); desk_w32_poll(&session); assert(session.launch_remote_count==1);
+    f0=feedback_calls; desk_w32_poll(&session); desk_w32_poll(&session); assert(feedback_calls==f0+2);
+    feedback_pending=0; desk_w32_poll(&session); assert(!session.launch_remote_count);
+    f0=feedback_calls; desk_w32_poll(&session); assert(feedback_calls==f0);
+    advance(501300); desk_w32_poll(&session); assert(accept_calls==a0+2); /* the 1 s safety net */
+    puts("PASS fx-w32first2 desktop turn: idle turns make no ACCEPT or pending-start call; readable listener, 100 ms cadence, pending starts and 1 s fallback");
     return 0;
 }

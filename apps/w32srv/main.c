@@ -159,6 +159,35 @@ static int alive(void *unused,uint32_t pid)
 }
 #endif
 extern void ws_profile(void *,const char *);
+#if !defined(__linux__) || defined(W32SRV_HOST_SECURITY)
+/* fx-w32first2: credentials are checked once per connection. A published
+ * process keeps its credential (security.c attaches one only while the
+ * process is PROC_PREPARING), and QUERY_PEER reports the subject the link
+ * was connected with, not a later holder of the descriptor. Revocation,
+ * a peer's death and a session's end make the channel operations themselves
+ * fail (channel.c: -ESRCH/-EACCES/-EPIPE on recv/send), which closes the
+ * client below; messages from another process are refused by sender_pid.
+ * Before, every loop turn asked the kernel twice per client (self and peer):
+ * O(clients) security calls on each wake of the server. Windows checks
+ * access when a handle to a securable object is opened, not on each use of
+ * the handle (Microsoft Learn, "Access Control Model"); a connection is that
+ * handle here. */
+static struct ciuki_credential own_credential;
+static int own_known;
+static int own_credential_get(struct ciuki_credential *out)
+{
+    if(!own_known){
+        if(ciuki_security_self(&own_credential))return -1;
+        own_known=1;
+    }
+    *out=own_credential;return 0;
+}
+static int peer_admitted(int fd)
+{
+    struct ciuki_credential peer,self;
+    return !own_credential_get(&self)&&!ciuki_security_peer(fd,&peer)&&!memcmp(&self,&peer,sizeof(peer));
+}
+#endif
 int main(int argc,char **argv)
 {
     /* Also used by the image payload recipe to create fresh default hives.
@@ -270,7 +299,7 @@ int main(int argc,char **argv)
          * names the end-session writer. No pid or name is trusted. --- */
         if(logon_launched){
             struct ciuki_credential own;
-            for(unsigned n=0;n<4&&!ciuki_security_self(&own);n++){
+            for(unsigned n=0;n<4&&!own_credential_get(&own);n++){
                 struct ciuki_security_link in={.version=1,.size=64,.service=CIUKI_SECURITY_SERVICE_W32SRV},out;
                 memset(&out,0,sizeof(out));
                 struct ciuki_security_args sa={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_ACCEPT,
@@ -286,19 +315,13 @@ int main(int argc,char **argv)
         while(service(3,&a)>0){
             unsigned i=0;while(i<64&&clients[i].fd>=0)i++;
             if(i==64){close((int)a.endpoint);continue;}
-#if !defined(__linux__)
-            struct ciuki_credential peer,self;
-            if(ciuki_security_self(&self)||ciuki_security_peer((int)a.endpoint,&peer)||memcmp(&self,&peer,sizeof(peer))){close((int)a.endpoint);continue;}
+#if !defined(__linux__) || defined(W32SRV_HOST_SECURITY)
+            if(!peer_admitted((int)a.endpoint)){close((int)a.endpoint);continue;}
 #endif
             clients[i].fd=(int)a.endpoint;clients[i].session.pid=a.pid;
         }
         for(unsigned i=0;i<64;i++)if(clients[i].fd>=0){
-#if !defined(__linux__)
-            struct ciuki_credential peer,self;
-            if(ciuki_security_self(&self)||ciuki_security_peer(clients[i].fd,&peer)||memcmp(&self,&peer,sizeof(peer))){
-                wr_exit(&s,clients[i].session.pid);wr_session_close(&clients[i].session);close(clients[i].fd);clients[i].fd=-1;continue;
-            }
-#endif
+            /* fx-w32first2: admitted once at accept (peer_admitted). */
             struct ciuki_message m;int r=ciuki_channel_recv(clients[i].fd,&m,1);
             if(r<0&&errno==EAGAIN)continue;
             if(r<=0){wr_exit(&s,clients[i].session.pid);wr_session_close(&clients[i].session);close(clients[i].fd);clients[i].fd=-1;continue;}
