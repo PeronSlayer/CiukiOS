@@ -41,6 +41,13 @@ struct w32_process {
     bool closing, gui, input_idle;
     bool service_pending; /* accepted client retired: server must drain its hangup */
     uint64_t launch_feedback_until; /* monotonic ms; zero after presentation/idle */
+    /* fx-w32first2: the loader's work until the start ended (first frame,
+     * first input idle or the AppStarting bound): W32_LDR_OPEN snapshots
+     * (file bytes read and copied) and W32_LDR_IMAGE maps (hash, section
+     * lookup or seed, view), in kernel cycles; one "[win32] loader" record. */
+    uint32_t ldr_opens, ldr_images, ldr_open_kib;
+    uint64_t ldr_open_cycles, ldr_image_cycles;
+    bool start_reported;
     /* f5-19b P6: group ledger reference (members only), the host record (the
      * group's Win16 host only) and the attached flag (a PE child the host
      * spawned with W32_SPAWN_WIN16_ATTACH: it dies with an abnormal host end). */
@@ -152,6 +159,9 @@ uint32_t w32_changed_generation(void);      /* bumped by every w32_changed_wake 
 void w32_unpark(struct proc_thread *t);     /* resume of a thread parked at user return */
 void w32_services_desktop_died(uint32_t desktop_pid); /* retire the dead desktop's window server */
 void w32_process_died(struct process *p);
+/* fx-w32first2: the program's start ended (first frame, first input idle,
+ * LAUNCH_IDLE): AppStarting feedback off, start boost off, loader record. */
+void w32_start_finished(struct process *p);
 struct w32_object *w32_object_new(uint32_t type);
 void w32_retain(struct w32_object *o);
 void w32_release(struct w32_object *o);

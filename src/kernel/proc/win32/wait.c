@@ -204,7 +204,7 @@ uint32_t w32_wait_call(struct proc_thread *t, struct ciuki_w32_wait_args *a)
          * The whole queue must be empty, even for a filtered input wait. */
         if (a->wake_mask && t->w32->queue && !w32_queue_bits(t) && t->process->w32->gui) {
             t->process->w32->input_idle = true;
-            t->process->w32->launch_feedback_until = 0;
+            w32_start_finished(t->process);   /* fx-w32first2 */
         }
         uint64_t wake = deadline;
         for (struct w32_object *o = w32_objects; o; o = o->next)

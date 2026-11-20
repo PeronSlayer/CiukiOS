@@ -1170,8 +1170,45 @@ static pthread_mutex_t watchdog_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t watchdog_changed=PTHREAD_COND_INITIALIZER;
 static const char *const desktop_stages[]={"idle","input","ipc","display",
     "theme","launch","shell","render","report"};
+/* fx-w32first2: where the desktop thread's busy time goes. The T23 trial
+ * (boot b768d41c) showed the input/compositor thread at 220-405 permille
+ * of the CPU during program launches and 120-160 permille while two idle
+ * Win32 dialogs were open (20 without them), with only two frames per 2 s:
+ * the work is in the loop's services, not in composition, and no record
+ * said which. Each desktop_wait/desktop_stage mark on the desktop thread
+ * charges the time-stamp counter cycles since the previous mark to that
+ * mark's name (no system call; the 2 s sample converts them to ms). The
+ * sleep (STALL_IDLE until the next turn) is not charged. */
+#define TURN_MARKS 48u
+static struct { const char *name; uint64_t cycles; uint32_t count; } turn_marks[TURN_MARKS];
+static _Thread_local int turn_thread;   /* the desktop's main loop thread */
+static const char *turn_mark_name;
+static uint64_t turn_mark_at;
+static uint32_t turn_count;
+static uint64_t turn_tsc(void)
+{
+#if defined(__i386__) || defined(__x86_64__)
+    return __builtin_ia32_rdtsc();
+#else
+    return 0;
+#endif
+}
+static void turn_mark(const char *name)
+{
+    if (!turn_thread) return;
+    uint64_t now=turn_tsc();
+    if (turn_mark_name) {
+        unsigned i=0;
+        while (i<TURN_MARKS && turn_marks[i].name && turn_marks[i].name!=turn_mark_name) i++;
+        if (i<TURN_MARKS) {
+            turn_marks[i].name=turn_mark_name;
+            turn_marks[i].cycles+=now-turn_mark_at; turn_marks[i].count++;
+        }
+    }
+    turn_mark_name=name; turn_mark_at=now;
+}
 static void desktop_wait(const char *name)
-{ __atomic_store_n(&desktop_watchdog.wait,name,__ATOMIC_RELEASE); }
+{ __atomic_store_n(&desktop_watchdog.wait,name,__ATOMIC_RELEASE); turn_mark(name); }
 static int desktop_receive(int fd,struct ciuki_message *m,uint32_t flags)
 {
     desktop_wait("ipc-recv");
@@ -1182,6 +1219,7 @@ static int desktop_receive(int fd,struct ciuki_message *m,uint32_t flags)
 static void desktop_stage(unsigned stage)
 {
     desktop_wait(stage<sizeof(desktop_stages)/sizeof(*desktop_stages) ? desktop_stages[stage] : "unknown");
+    if (stage==STALL_IDLE) turn_mark_name=NULL;   /* the sleep is not busy time */
     unsigned previous=__atomic_exchange_n(&desktop_watchdog.stage,stage,__ATOMIC_ACQ_REL);
     if (previous==STALL_IDLE && stage!=STALL_IDLE && desktop_watchdog.live) {
         /* The observer also has a timed wait. A missed signal may delay a
@@ -1216,6 +1254,7 @@ static void desktop_watchdog_loop(uint64_t now_ns,int standby)
  * "stalls" with no input or work pending and the CPU 77 % idle. */
 static void desktop_turn_begin(uint64_t now_ns)
 {
+    turn_thread=1; turn_count++;
     __atomic_store_n(&desktop_watchdog.loop_ms,(uint32_t)(now_ns/1000000ull),__ATOMIC_RELEASE);
     desktop_stage(STALL_SHELL);
 }
@@ -1651,6 +1690,38 @@ static void accel_record(struct desktop *d, uint64_t now)
     char line[384]; int n=accel_record_line(d,line,sizeof(line),now,&quiet_ns);
     if (n) (void)write(STDERR_FILENO,line,(size_t)n);
 }
+/* fx-w32first2: one "[desktop] turn-cost" record per 2 s sample in which
+ * the desktop thread was busy for more than 150 ms (7.5 %), with its turns
+ * and the four marks that took most of that time; the counters restart
+ * with every sample. */
+static int desk_turn_cost_line(char *line,size_t size,uint64_t now)
+{
+    static uint64_t last_now,last_tsc;
+    uint64_t tsc=turn_tsc(), window=now>last_now ? now-last_now : 0, cycles=tsc-last_tsc;
+    int first=!last_now;
+    last_now=now; last_tsc=tsc;
+    uint64_t busy=0;
+    for (unsigned i=0;i<TURN_MARKS && turn_marks[i].name;i++) busy+=turn_marks[i].cycles;
+    int n=0;
+    /* cycles per ms over the same window: no calibration constant needed. */
+    uint64_t per_ms=window>=1000000ull && cycles ? cycles/(window/1000000ull) : 0;
+    if (!first && per_ms && busy/per_ms>150) {
+        unsigned top[4]={TURN_MARKS,TURN_MARKS,TURN_MARKS,TURN_MARKS};
+        for (unsigned k=0;k<4;k++)
+            for (unsigned i=0;i<TURN_MARKS && turn_marks[i].name;i++) {
+                int used=0; for (unsigned j=0;j<k;j++) used|=top[j]==i;
+                if (!used && (top[k]==TURN_MARKS || turn_marks[i].cycles>turn_marks[top[k]].cycles)) top[k]=i;
+            }
+        n=snprintf(line,size,"[desktop] turn-cost window_ms=%llu turns=%u busy_ms=%llu",
+                   (unsigned long long)(window/1000000ull),turn_count,(unsigned long long)(busy/per_ms));
+        for (unsigned k=0;k<4 && n>0 && (size_t)n<size;k++) if (top[k]<TURN_MARKS)
+            n+=snprintf(line+n,size-(size_t)n," %s=%llums/%u",turn_marks[top[k]].name,
+                        (unsigned long long)(turn_marks[top[k]].cycles/per_ms),turn_marks[top[k]].count);
+        if (n>0 && (size_t)n+1<size) { line[n++]='\n'; line[n]=0; } else n=0;
+    }
+    memset(turn_marks,0,sizeof(turn_marks)); turn_count=0;
+    return n;
+}
 static void performance_sample(struct desktop *d, uint64_t now)
 {
     static uint64_t next_publication;
@@ -1662,6 +1733,7 @@ static void performance_sample(struct desktop *d, uint64_t now)
     if (publish) { next_publication=now+60000000000ull; accel_record(d,now); }
     /* Reset the loop counters every sample even when its record is quiet. */
     { char line[160]; int n=loop_record_line(line,sizeof(line),now,d->sample_ns); if (n && publish) (void)write(STDERR_FILENO,line,(size_t)n); }
+    { char line[320]; int n=desk_turn_cost_line(line,sizeof(line),now); if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     /* fx-q3perf4: every sample with a lease held, not once a minute. */
     { char line[240]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {
@@ -2736,6 +2808,7 @@ __attribute__((weak)) int desk_w32_start(struct desktop *d) { (void)d; return -E
 __attribute__((weak)) void desk_w32_poll(struct desktop *d) { (void)d; }
 __attribute__((weak)) int desk_w32_console_fd(void) { return -1; }
 __attribute__((weak)) int desk_w32_listen_fd(void) { return -1; } /* fx-acceptwake */
+__attribute__((weak)) void desk_w32_listen_ready(void) {} /* fx-w32first2 */
 __attribute__((weak)) void desk_w32_child_exited(struct desktop *d,uint32_t pid,int status)
 { (void)d; (void)pid; (void)status; }
 __attribute__((weak)) int desk_w32_shutdown(void) { return 1; }
@@ -5022,7 +5095,8 @@ int main(int argc, char **argv)
         /* fx-acceptwake: a pending Win32 desktop link ends the wait; the next
          * turn's desk_w32_poll accepts it. */
         watch=gate ? -1 : desk_w32_listen_fd();
-        if (watch>=0) fds[nfds++]=(struct pollfd){watch,POLLIN,0};
+        int listen_at=-1;   /* fx-w32first2: accept only when it is readable */
+        if (watch>=0) { listen_at=(int)nfds; fds[nfds++]=(struct pollfd){watch,POLLIN,0}; }
         int spool_at=-1;   /* fx-notify: the print spooler's notifications */
         if (d->spool_channel_open) { spool_at=(int)nfds; fds[nfds++]=(struct pollfd){d->spool_channel,POLLIN,0}; }
         watch=gate || !desk_serialkeys_fd ? -1 : desk_serialkeys_fd(d);   /* fx-bc-acc1 SerialKeys */
@@ -5048,6 +5122,7 @@ int main(int argc, char **argv)
             poll_resource_failures=0;
         }
         if (ready>=0) watch_result(d,mixer_at>=0 ? fds[mixer_at].revents : -1,media_at>=0 ? fds[media_at].revents : -1);
+        if (ready>0 && listen_at>=0 && fds[listen_at].revents) desk_w32_listen_ready();
         if (ready>0 && spool_at>=0 && fds[spool_at].revents) {
             struct ciuki_message m;
             for (unsigned k=0;k<16;k++) {

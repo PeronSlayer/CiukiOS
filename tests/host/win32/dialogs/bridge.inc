@@ -197,6 +197,10 @@ static void bridge_equality(void) {
              (double)(bridge_transactions - transactions),
          (unsigned long long)native_us, (unsigned long long)bridge_us,
          b.service_face_peak, b.service_budget);
+  /* fx-w32first2: a string's missing glyphs travel GDI_BRIDGE_BATCH per
+   * request (100 transactions for these 90 glyphs and 7 CMAP pages when each
+   * glyph was its own request; 35 with the batch). */
+  CHECK(bridge_transactions - transactions + 0u < b.glyphs / 2 + b.cmap_pages + 2);
   /* Cache hits: the same text again crosses no glyph request. */
   struct w32_gdi_font_stats f0, f1;
   w32_gdi_font_statistics(&f0);

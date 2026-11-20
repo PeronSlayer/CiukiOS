@@ -563,6 +563,54 @@ static void foreground_process_test(void)
     task_focus(0);
     puts("fx-fgproc foreground process: all its threads at 9, kernel/background at 7, worker and storage-io run within one quantum, focus moves the boost atomically PASS");
 }
+/* fx-w32first2: start boost. T23 boot b768d41c: telephon.exe (base 7) was
+ * runnable but not running 45-66 % of each second of its start beside the
+ * desktop compositor (9) and w32srv (7) on a 90-99 % busy CPU. A program
+ * the user starts runs at the foreground base until its first frame, its
+ * first input idle or the 5 s bound, and the server it waits on inherits
+ * that level (channel donation). */
+static char w32srv_queue;
+static void start_boost_test(void)
+{
+    /* Negative control: no boost, the starting thread waits for the step. */
+    foreground_reset(); running(&ui); task_start(&middle);
+    unsigned plain_first, plain=fg_run(&middle,20,2000,&plain_first);
+    CHECK(middle.base_priority==7 && plain_first>=100);
+    /* The start boost: the whole starting process at the compositor's level. */
+    foreground_reset(); uint32_t granted=scheduler_stats.start_boosts;
+    task_start_boost(&fg_process_a,g_ticks+5000);
+    CHECK(scheduler_stats.start_boosts==granted+1 && task_process_foreground(&fg_process_a));
+    CHECK(middle.base_priority==9 && normal.base_priority==9 && background.base_priority==7 && storage_io.base_priority==7);
+    running(&ui); task_start(&middle);
+    unsigned first, boosted=fg_run(&middle,20,2000,&first);
+    char plain_text[24];
+    if (plain==UINT32_MAX) snprintf(plain_text,sizeof(plain_text),"more than 2000");
+    else snprintf(plain_text,sizeof(plain_text),"%u",plain);
+    printf("fx-w32first2 starting thread beside the spinning compositor: plain first dispatch %u ms, 20 ms in %s ms; "
+           "start-boosted first dispatch %u ms, 20 ms in %u ms\n",plain_first,plain_text,first,boosted);
+    CHECK(first<=10 && boosted<=60);
+    /* Its request to the window server: w32srv inherits the start level. */
+    running(&middle); ksync_depend(&storage_io,&w32srv_queue,KSYNC_DEPEND_CHANNEL); middle.state=T_BLOCKED;
+    CHECK(storage_io.inherited_priority==9 && storage_io.effective_priority==9);
+    running(&storage_io); ksync_depend_release(&w32srv_queue);
+    CHECK(!storage_io.inherited_priority && storage_io.effective_priority==7);
+    /* The first frame (or input idle) ends it at once. */
+    task_start_boost_end(&fg_process_a);
+    CHECK(middle.base_priority==7 && normal.base_priority==7 && !task_process_foreground(&fg_process_a));
+    /* The bound: at most 5 s, ended by the timer without any other event. */
+    foreground_reset(); task_start_boost(&fg_process_a,g_ticks+60000);
+    CHECK(middle.base_priority==9);
+    uint64_t start=g_ticks; running(&ui);
+    while (middle.base_priority==9 && g_ticks-start<6000) { run_tick(0); kpreempt_point(); }
+    printf("fx-w32first2 start boost bound: requested 60000 ms, ended after %llu ms\n",(unsigned long long)(g_ticks-start));
+    CHECK(middle.base_priority==7 && g_ticks-start>=4990 && g_ticks-start<=5010);
+    /* A focused process is foreground; the focus and the boost combine. */
+    foreground_reset(); task_start_boost(&fg_process_b,g_ticks+100); task_focus(&middle);
+    CHECK(background.base_priority==9 && middle.base_priority==9);
+    task_start_boost_end(&fg_process_b); CHECK(background.base_priority==7 && middle.base_priority==9);
+    task_focus(0);
+    puts("fx-w32first2 start boost: starting process at the foreground base, w32srv inherits it, first frame/idle ends it, 5 s bound PASS");
+}
 /* fx-t23desk: the session desktop's input/compositor thread is a user
  * thread of the compositor class (P_INTERACTIVE, spawn.c). Beside a focused
  * application it is at the foreground level, not below it, and a thread
@@ -772,7 +820,7 @@ int SCHED_PRIORITIES_TEST_MAIN(int argc,char **argv)
     device_donation_recovery();
     input_and_io();completion_test();inversion_test();withdrawal_tests();cycle_test();fifo_test();fifo_cancellation();combined_load();saturation_test();
     input_forwarding();dosvm_wait_dependency_test();dosvm_wait_combined_load();
-    reservation_inheritance_test();holder_dispatch_test();idle_reader_inheritance_test();foreground_process_test();compositor_class_test();channel_request_lifetime();
+    reservation_inheritance_test();holder_dispatch_test();idle_reader_inheritance_test();foreground_process_test();start_boost_test();compositor_class_test();channel_request_lifetime();
     lowered_worker_test();
     raw_input_test();
     return 0;

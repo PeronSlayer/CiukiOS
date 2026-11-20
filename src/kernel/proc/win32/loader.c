@@ -88,8 +88,32 @@ static int loader_read(void *cookie, uint32_t offset, void *dst, uint32_t bytes)
     struct loader_snapshot *s = cookie;
     return ua_read(s->u, dst, s->base + offset, bytes);
 }
+/* fx-w32first2: the start's loader cost (w32_start_finished reports it).
+ * Weak: the personality RAM fixtures link this file without the scheduler
+ * and the time-stamp counter calibration (as file_image_open_as above). */
+extern uint64_t ktime_cycles(void) __attribute__((weak));
+extern uint64_t g_tsc_per_ms __attribute__((weak));
+extern void task_start_boost_end(const struct process *) __attribute__((weak));
+static uint64_t loader_cycles(void) { return ktime_cycles ? ktime_cycles() : 0; }
+static uint32_t loader_cost_open(struct process *p, uint32_t bytes, uint64_t start) {
+    if (p->w32) { p->w32->ldr_opens++; p->w32->ldr_open_kib += (bytes + 1023u) / 1024u; p->w32->ldr_open_cycles += loader_cycles() - start; }
+    return 0;
+}
+void w32_start_finished(struct process *p) {
+    if (!p || !p->w32) return;
+    p->w32->launch_feedback_until = 0;
+    /* Every later input idle passes here too: only the first one works. */
+    if (p->w32->start_reported) return;
+    p->w32->start_reported = true;
+    if (task_start_boost_end) task_start_boost_end(p);
+    uint64_t per_ms = &g_tsc_per_ms && g_tsc_per_ms ? g_tsc_per_ms : 1;
+    klog("[win32] loader pid=%u opens=%u open_kib=%u open_ms=%u images=%u image_ms=%u", p->pid,
+         p->w32->ldr_opens, p->w32->ldr_open_kib, (uint32_t)(p->w32->ldr_open_cycles / per_ms),
+         p->w32->ldr_images, (uint32_t)(p->w32->ldr_image_cycles / per_ms));
+}
 uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a) {
     struct process *p = t->process;
+    uint64_t cost_start = loader_cycles();
     if (a->action == W32_LDR_UNMAP) {
         struct ciuki_w32_view_args v = {.action = W32_VIEW_UNMAP, .address = a->address};
         uint32_t status = w32_view_call(t, &v);
@@ -128,6 +152,7 @@ uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a)
             w32_free(im, sizeof(*im));
         }
         ua_unpin(p->memory, &pin);
+        if (p->w32) { p->w32->ldr_images++; p->w32->ldr_image_cycles += loader_cycles() - cost_start; }
         return w32_status(err);
     }
     char path[FS_PATH_BYTES];
@@ -165,7 +190,7 @@ uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a)
         return w32_status(err);
     a->address = address;
     a->bytes = file.bytes;
-    return 0;
+    return loader_cost_open(p, file.bytes, cost_start);
 }
 
 int w32_loader_snapshot(struct process *p, const struct ciuki_file *file, uint32_t *address) {

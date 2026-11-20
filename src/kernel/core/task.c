@@ -345,9 +345,36 @@ static void rq_remove(struct task *t)
  * process that owns the focused thread runs at the foreground base, so a
  * busy UI thread no longer starves its own workers to the 100 ms step.
  * Kernel tasks and DOS VM workers have no process and keep their base. */
+/* fx-w32first2: start boost. A program the user starts is the foreground
+ * program in Windows: its window takes the foreground when it appears, and
+ * until then the system shows the AppStarting feedback for it (at most 5 s,
+ * ended early by the first input idle). Windows raises the foreground
+ * process's threads (Microsoft Learn, "Priority Boosts"); the Windows 98
+ * Resource Kit text describes the foreground as the window the user works
+ * in and does not document the levels. Here a starting process gets the
+ * foreground base (P_NORMAL + 2, the compositor's level) from its launch
+ * until its first frame is presented, its first input idle, or the bound;
+ * the servers it waits on inherit that level by channel donation
+ * (KSYNC_DEPEND_CHANNEL). Before, a starting Win32 program ran at 7 behind
+ * the desktop compositor (9) while the CPU was 90-99 % busy, and was
+ * runnable but not running 45-66 % of each second of its start (T23 boot
+ * b768d41c, telephon.exe and DIALER.EXE). */
+#define START_BOOSTS 8u
+static struct { const struct process *process; uint32_t pid; uint64_t until; } start_boosts[START_BOOSTS];
+static struct ktimer start_timer;
+static uint32_t start_generation = 1;
+static bool start_boosted(const struct process *p)
+{
+    if (!p) return false;
+    for (unsigned i = 0; i < START_BOOSTS; i++)
+        if (start_boosts[i].process == p && start_boosts[i].pid == p->pid && start_boosts[i].until > g_ticks)
+            return true;
+    return false;
+}
 static bool task_foreground(const struct task *t)
 {
-    return t->focused || (t->process && ui_focus && ui_focus->process == t->process);
+    return t->focused || (t->process && ui_focus && ui_focus->process == t->process) ||
+        (t->process && start_boosted(t->process));
 }
 
 static unsigned priority_base(struct task *t)
@@ -723,6 +750,75 @@ static void process_foreground_update(const struct process *p, const struct task
     if (!p) return;
     for (struct task *t = all_tasks; t; t = t->all_next)
         if (t->process == p && t != a && t != b && t->state < T_ZOMBIE) priority_update(t);
+}
+/* fx-w32first2: the start boost table (see start_boosted). The timer ends
+ * the earliest boost at its bound; a grant, an end and an expiry recompute
+ * the bases of the process's live threads. IRQ-safe. */
+static void start_timer_event(void *owner, uint32_t generation, unsigned kind);
+static void start_timer_rearm(void)
+{
+    uint64_t next = UINT64_MAX;
+    for (unsigned i = 0; i < START_BOOSTS; i++)
+        if (start_boosts[i].process && start_boosts[i].until < next) next = start_boosts[i].until;
+    if (next == UINT64_MAX) ktimer_cancel(&start_timer);
+    else ktimer_arm(&start_timer, next, 3, &start_timer, &start_generation, start_timer_event);
+}
+static void start_boost_drop(unsigned i)
+{
+    const struct process *p = start_boosts[i].process;
+    start_boosts[i].process = 0; start_boosts[i].pid = 0; start_boosts[i].until = 0;
+    process_foreground_update(p, 0, 0);
+}
+static void start_timer_event(void *owner, uint32_t generation, unsigned kind)
+{
+    (void)owner; (void)kind;
+    uint32_t f = irq_save();
+    if (generation == start_generation) {
+        for (unsigned i = 0; i < START_BOOSTS; i++)
+            if (start_boosts[i].process && start_boosts[i].until <= g_ticks) start_boost_drop(i);
+        start_timer_rearm();
+    }
+    irq_restore(f);
+}
+void task_start_boost(const struct process *p, uint64_t until)
+{
+    if (!p) return;
+    uint32_t f = irq_save();
+    if (until > g_ticks + TASK_START_BOOST_MAX) until = g_ticks + TASK_START_BOOST_MAX;
+    unsigned slot = START_BOOSTS;
+    for (unsigned i = 0; i < START_BOOSTS; i++)
+        if (start_boosts[i].process == p) { slot = i; break; }
+    for (unsigned i = 0; slot == START_BOOSTS && i < START_BOOSTS; i++)
+        if (!start_boosts[i].process || start_boosts[i].until <= g_ticks) slot = i;
+    /* A full table (eight starts within the bound) ends the oldest. */
+    if (slot == START_BOOSTS) {
+        slot = 0;
+        for (unsigned i = 1; i < START_BOOSTS; i++) if (start_boosts[i].until < start_boosts[slot].until) slot = i;
+    }
+    if (start_boosts[slot].process && start_boosts[slot].process != p) start_boost_drop(slot);
+    if (until > g_ticks) {
+        start_boosts[slot].process = p; start_boosts[slot].pid = p->pid; start_boosts[slot].until = until;
+        scheduler_stats.start_boosts++;
+        process_foreground_update(p, 0, 0);
+    }
+    start_timer_rearm();
+    irq_restore(f);
+}
+void task_start_boost_end(const struct process *p)
+{
+    if (!p) return;
+    uint32_t f = irq_save();
+    for (unsigned i = 0; i < START_BOOSTS; i++)
+        if (start_boosts[i].process == p) start_boost_drop(i);
+    start_timer_rearm();
+    irq_restore(f);
+}
+bool task_process_foreground(const struct process *p)
+{
+    uint32_t f = irq_save();
+    bool foreground = p && ((ui_focus && ui_focus->process == p) || start_boosted(p));
+    irq_restore(f);
+    return foreground;
 }
 void task_focus(struct task *t)
 {

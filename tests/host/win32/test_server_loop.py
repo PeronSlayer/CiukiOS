@@ -42,6 +42,12 @@ class ServerLoopTests(unittest.TestCase):
     def test_shutdown_countdown_after_idle(self):
         self.execute(2)
 
+    def test_credentials_checked_once_per_connection(self):
+        self.execute(5)
+
+    def test_foreign_credentials_refused_at_accept(self):
+        self.execute(6)
+
     def test_console_notification_enrollment(self):
         self.execute(3)
 

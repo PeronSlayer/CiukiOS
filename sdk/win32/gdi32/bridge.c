@@ -187,6 +187,79 @@ static int bridge_raster(void *o, unsigned glyph, unsigned em26,
     gdi_free(reply, LARGE_REPLY);
   return ok;
 }
+/* fx-w32first2: up to GDI_BRIDGE_BATCH glyphs in one request (the wire
+ * takes W32R_FONT_BATCH; this client's request buffer carries four ids,
+ * still one 256-byte packet with the face path). The service answers the
+ * records in request order, as many as fit its reply (apps/w32srv/fonts.c);
+ * the prefix it returned is decoded into out[]. Returns that count, 0 on an
+ * error (the caller then rasterises glyph by glyph as before). A dialog's
+ * first paint asked one glyph per round trip. */
+unsigned gdi_bridge_raster_batch(void *o, const unsigned *glyphs, unsigned n,
+                                 unsigned em26, struct w32_gdi_glyph *out) {
+  struct bridge_face *f = o;
+  if (!f || !n)
+    return 0;
+  if (n > GDI_BRIDGE_BATCH)
+    n = GDI_BRIDGE_BATCH;
+  uint8_t small[SMALL_REPLY], *reply = small;
+  DWORD cap = sizeof(small), used = 0;
+  struct w32r_reply r;
+  uint32_t ids[GDI_BRIDGE_BATCH];
+  for (unsigned i = 0; i < n; i++)
+    ids[i] = glyphs[i];
+  DWORD e = call(f, W32R_FONT_GLYPHS, em26, n, ids, reply, cap, &r, &used);
+  if (e == 13 && used == 0) {
+    reply = gdi_alloc(LARGE_REPLY);
+    if (!reply) {
+      failed(8);
+      return 0;
+    }
+    cap = LARGE_REPLY;
+    e = call(f, W32R_FONT_GLYPHS, em26, n, ids, reply, cap, &r, &used);
+  }
+  unsigned done = 0;
+  if (!e && (!r.count || r.count > n))
+    e = 13;
+  DWORD at = sizeof(r), end = sizeof(r) + (e ? 0 : r.data_bytes);
+  for (unsigned i = 0; !e && i < r.count; i++) {
+    struct w32r_glyph g;
+    if (end - at < sizeof(g)) {
+      e = 13;
+      break;
+    }
+    w32_copy(&g, reply + at, sizeof(g));
+    DWORD bytes = (DWORD)g.width * g.height;
+    if (g.glyph != ids[i] || end - at - sizeof(g) < bytes) {
+      e = 13;
+      break;
+    }
+    uint8_t *coverage = bytes ? gdi_alloc(bytes) : 0;
+    if (bytes && !coverage) {
+      e = 8;
+      break;
+    }
+    if (bytes)
+      w32_copy(coverage, reply + at + sizeof(g), bytes);
+    out[i] = (struct w32_gdi_glyph){g.width, g.height, g.width, g.left,
+                                    g.top,   g.advance, coverage};
+    at += sizeof(g) + bytes;
+    done++;
+  }
+  if (!e && at != end)
+    e = 13;
+  if (e) {
+    for (unsigned i = 0; i < done; i++)
+      if (out[i].coverage)
+        gdi_free(out[i].coverage, out[i].pitch * out[i].height);
+    done = 0;
+    failed(e);
+  } else {
+    stats.glyphs += done;
+  }
+  if (reply != small)
+    gdi_free(reply, LARGE_REPLY);
+  return done;
+}
 static void bridge_free(void *o, struct w32_gdi_glyph *g) {
   (void)o;
   if (g->coverage)
