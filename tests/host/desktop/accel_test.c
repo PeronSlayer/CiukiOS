@@ -128,6 +128,7 @@ static void completed_ram_frame(void)
         for (unsigned i=0;i<n;i++) for (int y=stale[i].y;y<stale[i].y+stale[i].h;y++)
             memcpy(expected+(size_t)y*d.width+stale[i].x,d.pixels+(size_t)y*d.width+stale[i].x,(size_t)stale[i].w*4);
     }
+    (void)desk_animation_held_restore(&d,expected,d.pixels);   /* fx-deskmotion2: rows revealed in slices */
     if (memcmp(d.pixels,expected,(size_t)d.width*d.height*4))
         for (unsigned p=0;p<d.width*d.height;p++) if (d.pixels[p]!=expected[p]) {
             fprintf(stderr,"RAM mismatch at %u,%u got=%x expected=%x copy=%d client=%d\n",
@@ -277,6 +278,9 @@ static void identical_frame(void)
         if (cursor.cursor_mask[y]&(0x80000000u>>x))
             visible[(unsigned)py*d.width+(unsigned)px]=(cursor.cursor_image[y]&(0x80000000u>>x)) ? cursor.colour : cursor.background;
     }
+    /* fx-deskmotion2: an animation's held repaint (composed in slices over
+     * the zoom) still shows the previous screen there; the rest must match. */
+    (void)desk_animation_held_restore(&d,expected,visible);
     if (memcmp(visible,expected,(size_t)d.width*d.height*4)) {
         for (unsigned p=0;p<d.width*d.height;p++) if (visible[p]!=expected[p]) {
             fprintf(stderr,"frame mismatch x=%u y=%u got=%x expected=%x caps=%u copies=%u\n",p%d.width,p/d.width,visible[p],expected[p],caps,copies);

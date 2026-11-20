@@ -3269,10 +3269,33 @@ static void draw_network(struct desktop *d, struct desk_box clip)
     snprintf(text, sizeof(text), _("Reason: %s"), n->reason);
     du_text(&c, p.x + 10, p.y + 92, text, SH_INK);
 }
+/* fx-deskmotion2: the tooltip fade. Windows 2000 fades tooltips in
+ * (SystemParametersInfo SPI_GETTOOLTIPANIMATION/SPI_GETTOOLTIPFADE, "Windows
+ * 2000"; a layered window, "Layered Windows", MSDN January 2000) under
+ * Display Properties' "Use transition effects for menus and tooltips"
+ * (KB300041); Windows 98 rolls menus only. Compiz fades tooltips in 150 ms.
+ * Here: SH_TIP_FADE_STEPS steps, one per refresh, the tooltip blended over
+ * the pixels below it (a tooltip is a few thousand pixels: the CPU blend
+ * costs microseconds, unlike a window). The menus' switch decides
+ * (Effects > "Animate windows, menus and lists"), never in Safe Mode. */
+int desk_tooltip_fades(const struct desktop *d)
+{
+    return !d->safe_mode && d->now_ns && desk_appearance_active && (desk_appearance.effects&AP_MENU_ANIMATION);
+}
+unsigned desk_tooltip_fade_step(const struct desktop *d)
+{
+    if (!d->sh.tooltip_shown_ns || d->now_ns<d->sh.tooltip_shown_ns) return d->sh.tooltip_shown_ns ? 0 : SH_TIP_FADE_STEPS;
+    uint64_t step=(d->now_ns-d->sh.tooltip_shown_ns)/(SH_TIP_FADE_NS/SH_TIP_FADE_STEPS)+1;
+    return step>SH_TIP_FADE_STEPS ? SH_TIP_FADE_STEPS : (unsigned)step;
+}
 static void draw_tooltip(struct desktop *d, struct desk_box clip)
 {
     struct desk_box t = tooltip_box(d), b;
     if (!desk_intersect(t, clip, &b)) return;
+    unsigned step=desk_tooltip_fade_step(d);
+    uint32_t *under=NULL;
+    if (step<SH_TIP_FADE_STEPS && (under=malloc((size_t)b.w*(size_t)b.h*4u)))
+        for (int y=0;y<b.h;y++) memcpy(under+(size_t)y*b.w,d->pixels+(size_t)(b.y+y)*d->width+b.x,(size_t)b.w*4u);
     struct desk_theme role; const struct desk_theme *saved=desk_theme_role(&role,AP_TOOLTIP);
     struct du_canvas c = canvas(d, b);
     char text[1024]; tooltip_text(d, text, sizeof(text));
@@ -3280,6 +3303,19 @@ static void draw_tooltip(struct desktop *d, struct desk_box clip)
     du_outline(&c, R(t), SH_INK);
     du_text_wrap(&c,(struct du_rect){t.x+8,t.y+5,t.w-16,t.h-10},text,desk_appearance_active ? desk_appearance.item[AP_TOOLTIP].text : SH_INK);
     desk_theme=saved;
+    if (!under) return;
+    /* out = under + (tip - under) * a, a = step / steps, per channel. */
+    uint32_t a=step*256u/SH_TIP_FADE_STEPS;
+    for (int y=0;y<b.h;y++) {
+        uint32_t *row=d->pixels+(size_t)(b.y+y)*d->width+b.x; const uint32_t *old=under+(size_t)y*b.w;
+        for (int x=0;x<b.w;x++) {
+            uint32_t p=row[x], q=old[x];
+            uint32_t rb=((q&0xff00ffu)*(256u-a)+(p&0xff00ffu)*a)>>8&0xff00ffu;
+            uint32_t g=((q&0x00ff00u)*(256u-a)+(p&0x00ff00u)*a)>>8&0x00ff00u;
+            row[x]=(p&0xff000000u)|rb|g;
+        }
+    }
+    free(under);
 }
 
 /* ---- desktop icons ----------------------------------------------------- */
@@ -5723,6 +5759,9 @@ static int internal_open(struct desktop *d, int kind, int notice)
     }
     damage(d, desk_outer(c));
     damage(d, desk_taskbar(d));
+    /* fx-deskmotion2: a built-in window the user opened zooms open (a sheet
+     * when it belongs to another window); a background notice appears at once. */
+    if (!background) desk_animate_open(d, i);
     return i;
 }
 int desk_internal_open(struct desktop *d, int kind)
@@ -6376,7 +6415,7 @@ static void tooltip_hide(struct desktop *d)
     if (d->sh.tooltip) {
         damage(d,tooltip_box(d));
         if (d->sh.tooltip_painted) damage(d,d->sh.tooltip_last);
-        d->sh.tooltip=0; d->sh.tooltip_painted=0;
+        d->sh.tooltip=0; d->sh.tooltip_painted=0; d->sh.tooltip_shown_ns=0;
     }
 }
 int desk_shell_button(struct desktop *d, int button, int down)
@@ -7041,6 +7080,15 @@ void desk_shell_tick(struct desktop *d)
         !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.power_open &&
         d->now_ns>=d->sh.hover_since && d->now_ns-d->sh.hover_since>=600000000ull) {
         d->sh.tooltip=target; damage(d,tooltip_box(d));
+        /* fx-deskmotion2: Windows 2000's tooltip fade (SPI_SETTOOLTIPFADE,
+         * "Use transition effects for menus and tooltips"), with the menus'
+         * switch; never in Safe Mode. */
+        d->sh.tooltip_shown_ns=desk_tooltip_fades(d) ? d->now_ns : 0; d->sh.tooltip_fade_step=0;
+    }
+    if (d->sh.tooltip && d->sh.tooltip_shown_ns) {
+        unsigned step=desk_tooltip_fade_step(d);
+        if (step!=d->sh.tooltip_fade_step) { d->sh.tooltip_fade_step=step; damage(d,tooltip_box(d)); }
+        if (step>=SH_TIP_FADE_STEPS) d->sh.tooltip_shown_ns=0;
     }
     if (d->sh.tooltip) {
         char text[1024]; tooltip_text(d,text,sizeof(text));

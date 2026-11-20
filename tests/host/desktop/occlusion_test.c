@@ -100,6 +100,7 @@ static void batch_frame(void)
         unsigned blue=(s&255)+(((*under&255)*(255-a)+127)/255);
         *under=red<<16|green<<8|blue;
     }
+    (void)desk_animation_held_restore(&d,expected,visible);   /* fx-deskmotion2: rows revealed in slices */
     for (unsigned i=0;i<d.width*d.height;i++) {
         uint32_t a=expected[i], b=visible[i];
         if (pixel_bpp==16) { a=((a>>8)&0xf800)|((a>>5)&0x07e0)|((a>>3)&31); b=((b>>8)&0xf800)|((b>>5)&0x07e0)|((b>>3)&31); }

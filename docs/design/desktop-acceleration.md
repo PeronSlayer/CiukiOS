@@ -347,6 +347,19 @@ Directive: `docs/directives/fx-deskaccel.md` (owner 2026-11-18). Report:
    The interact record gains the present split (`move_us`, `expose_us`,
    `damage_us`, `flush_us`, `replay_kib`). Measurements and the window
    animations built on the same costs: `docs/design/window-animations.md`.
+25. **EXA markers: the move copy overlaps the composition (fx-deskmotion2).**
+   `CIUKI_ACCEL_COPY_MARK` (18) queues the move copy and returns a marker
+   without waiting for the engine (xorg-server 1.7.7 `exa/exa.c`
+   exaMarkSync, lines 1058-1066, called after DoneCopy in
+   `exa_accel.c` exaHWCopyNtoN, line 506); `CIUKI_ACCEL_WAIT_MARKER` (19)
+   is WaitMarker (xf86-video-savage 2.3.9 `savage_exa.c` SavageEXASync,
+   lines 197-201: WaitIdleEmpty, no partial markers). The kernel waits for
+   an outstanding marker before every CPU access to the frame buffer and
+   every entry that needs the engine idle (exaWaitSync before
+   PrepareAccess, `exa.c` line 338). The desktop queues the copy first and
+   composes the exposure while the engine copies. The phase lock also
+   anticipates the scheduler's wake lateness. Model and figures:
+   `docs/design/window-animations.md` §7.
 
 ## Limits
 

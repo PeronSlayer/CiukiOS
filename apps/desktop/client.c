@@ -938,13 +938,20 @@ static void animation_place(struct desktop *d, uint64_t age)
     d->animation.count=DESK_ANIM_TRAIL;
     d->animation.box=d->animation.trail[0];
 }
+static void animation_reveal_all(struct desktop *d)
+{
+    for (unsigned i=0;i<d->animation.reveal.count;i++) desk_damage_add(&d->damage,d->animation.reveal.boxes[i],d->width,d->height);
+    d->animation.reveal.count=0; d->animation.reveal_armed=0;
+}
 static void animation_start(struct desktop *d, struct desk_box from, struct desk_box to, int kind)
 {
     if (d->animation.active) animation_damage_all(d);
+    animation_reveal_all(d);   /* fx-deskmotion2: an interrupted animation's held repaint, at once */
     d->animation.active=0; d->animation.count=0;
     if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0 || from.h<=0 || to.h<=0 || !desk_animations_enabled(d)) return;
     d->animation.from=from; d->animation.to=to; d->animation.duration=DESK_ANIM_NS; d->animation.kind=kind;
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
+    d->animation.reveal_armed=1;   /* fx-deskmotion2: the next frame defers the window's own change */
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
     animation_place(d,0);
     animation_damage_all(d);
@@ -962,9 +969,9 @@ static struct desk_box animation_centre(struct desk_box f)
     return (struct desk_box){f.x+(f.w-w)/2,f.y+(f.h-h)/2,w,h};
 }
 /* Open and close animate the windows of programs the user started (their
- * first frame after a launch, client_frame_ready) and the dialogs those
- * windows own (CREATE_WINDOW), as the Finder zooms the windows it opens; the
- * shell's own windows open at once as on Windows 98. c->animated marks a
+ * first frame after a launch, client_frame_ready), the dialogs those
+ * windows own (CREATE_WINDOW), as the Finder zooms the windows it opens, and
+ * (fx-deskmotion2) the shell's own windows (shell.c internal_open). c->animated marks a
  * window that animated open: only those animate closed. A dialog owned by a visible framed window unrolls
  * like a sheet from the bottom of its owner's title bar ("Sheets are
  * displayed as an animation that appears to emerge from the window's title
@@ -979,8 +986,15 @@ static int animation_sheet(struct desktop *d, const struct desk_client *c, struc
     *edge=(struct desk_box){f.x,o.y+DESK_TITLE<f.y ? o.y+DESK_TITLE : f.y,f.w,4};
     return 1;
 }
+/* fx-deskmotion2 (lead decision 2026-11-20): the shell's own windows (About,
+ * Run, Shut Down, messages, Properties, Browse, ...) zoom too; only the
+ * "Shutting down..." status window, which replaces the whole session,
+ * appears at once. */
 static int animation_window(const struct desktop *d, const struct desk_client *c)
-{ return c->window && !c->minimized && !c->internal && !desk_noactivate(c) && (c->v3_style&3)!=DESK_V3_POPUP && desk_scene_visible(d,c); }
+{
+    return c->window && !c->minimized && c->internal!=DESK_INTERNAL_POWER && !desk_noactivate(c) &&
+           (c->v3_style&3)!=DESK_V3_POPUP && desk_scene_visible(d,c);
+}
 void desk_animate_open(struct desktop *d, int i)
 {
     struct desk_client *c=&d->clients[i]; struct desk_box edge;
@@ -996,6 +1010,15 @@ void desk_animate_close(struct desktop *d, int i)
     if (animation_sheet(d,c,&edge)) animation_start(d,c->frame,edge,DESK_ANIM_SHEET);
     else animation_start(d,c->frame,animation_centre(c->frame),DESK_ANIM_CLOSE);
 }
+/* fx-deskmotion2: the animation running now ends at once, as if its 200 ms
+ * had passed (its bands cleared, the held repaint composed by the next
+ * frame); a screen captured for review shows the settled screen. */
+void desk_animation_finish(struct desktop *d)
+{
+    if (!d->animation.active) { animation_reveal_all(d); return; }
+    d->animation.started=d->now_ns>=d->animation.duration ? d->now_ns-d->animation.duration : 0;
+    desk_animation_tick(d);
+}
 /* Called every loop turn: the outlines follow the clock, so each presented
  * frame shows them where they are now (one position per refresh). */
 void desk_animation_tick(struct desktop *d)
@@ -1004,6 +1027,7 @@ void desk_animation_tick(struct desktop *d)
     uint64_t age=d->now_ns>=d->animation.started ? d->now_ns-d->animation.started : 0;
     if (age>=d->animation.duration) {
         animation_damage_all(d); d->animation.active=0; d->animation.count=0;
+        animation_reveal_all(d);   /* fx-deskmotion2: whatever the slices have not composed yet */
         d->animation.stats.closing=1;   /* the next frame clears the last bands, then the record is ready */
         return;
     }
@@ -4820,6 +4844,10 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
      * the normal state (0) restores the window to its previous place. */
     if (c->zoomed && p->flags==0) { c->zoomed=0; frame=c->restore; }
     else if (c->zoomed) frame=c->frame;
+    /* fx-deskmotion2: an owned Win32 dialog that unrolled rolls back up
+     * into its owner's title bar when it is hidden (EndDialog hides it
+     * before DestroyWindow), as a native owned dialog does when it closes. */
+    if (p->flags==2 && !c->minimized && c->animated && c->owner_id) { desk_animate_close(d,i); c->animated=0; }
     c->frame=frame;
     c->minimized=p->flags==3 ? 0 : (int)p->flags; c->resize_serial++; if (!c->resize_serial) c->resize_serial++;
     if (c->minimized==2) {
@@ -4833,6 +4861,16 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
     }
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
     v3_configure(d,i); desk_v3_restack(d);
+    /* fx-deskmotion2: an owned Win32 dialog (an overlapped window with an
+     * owner: DialogBox, MessageBox, property sheets) unrolls like a sheet from
+     * its owner's title bar each time it appears (created visible, or
+     * ShowWindow after a hidden creation), as the native owned dialogs do
+     * (CREATE_WINDOW owned_sub). Tool windows and popups appear at once. */
+    if (c->minimized) c->v3_shown=0;
+    else if (!c->v3_shown) {
+        c->v3_shown=1;
+        if (c->owner_id && (c->v3_style&3)==DESK_V3_OVERLAPPED && window_by_id(d,c->owner_id)>=0) desk_animate_open(d,i);
+    }
 }
 int desk_v3_dialog_accept(struct desktop *d)
 {

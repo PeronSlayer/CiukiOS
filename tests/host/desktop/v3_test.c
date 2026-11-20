@@ -930,6 +930,35 @@ static void modal_page_shown(void)
     flush(); cleanup();
     puts("PASS v3 modal prompt shown after a hiding PLACE takes the focus from its owner (Installer VISE pages); other windows keep it");
 }
+/* fx-deskmotion2: an owned Win32 dialog (DialogBox, MessageBox, property
+ * sheets) unrolls like a sheet from its owner's title bar each time it is
+ * shown, created visible or shown after a hiding PLACE, and rolls back up
+ * into it when EndDialog hides it; the owner, owned tool windows and every
+ * window in Safe Mode appear at once. */
+static void owned_dialog_sheets(void)
+{
+    setup(); d.now_ns=5000000000ull;
+    int root=peer(10,42), owner=create(root,20,1,1,DESK_V3_OVERLAPPED,0);
+    assert(!d.animation.active && !d.clients[owner].animated);
+    int dlg=create(root,21,2,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,1);
+    struct desk_box f=d.clients[dlg].frame;
+    assert(d.animation.active && d.animation.kind==DESK_ANIM_SHEET && d.clients[dlg].animated && d.clients[dlg].v3_shown);
+    assert(d.animation.from.x==f.x && d.animation.from.w==f.w && d.animation.from.h==4 && !memcmp(&d.animation.to,&f,sizeof(f)));
+    desk_animation_finish(&d); assert(!d.animation.active);
+    place_window(root,2,dlg,2,DESK_V3_MODAL);   /* EndDialog: hidden before DestroyWindow */
+    assert(d.animation.active && d.animation.kind==DESK_ANIM_SHEET && d.animation.to.h==4 && !d.clients[dlg].animated);
+    desk_animation_finish(&d);
+    place_window(root,2,dlg,0,DESK_V3_MODAL);   /* shown again: unrolls again */
+    assert(d.animation.active && d.animation.kind==DESK_ANIM_SHEET && d.clients[dlg].animated);
+    desk_animation_finish(&d);
+    int tool=create(root,23,3,1,DESK_V3_TOOL,1);
+    assert(!d.animation.active && !d.clients[tool].animated);
+    d.safe_mode=1;
+    place_window(root,2,dlg,2,DESK_V3_MODAL); place_window(root,2,dlg,0,DESK_V3_MODAL);
+    assert(!d.animation.active);
+    flush(); cleanup();
+    puts("PASS fx-deskmotion2 owned Win32 dialogs unroll as sheets from the owner's title bar on show and roll back on hide; tool windows and Safe Mode at once");
+}
 /* q3exec2/q3exec3: a per-window message that arrives after its window's
  * DESK_CLOSE or names window 0 (a PING answer included), or a frame update
  * whose rectangle no longer fits the window's surface, is refused alone;
@@ -2409,6 +2438,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

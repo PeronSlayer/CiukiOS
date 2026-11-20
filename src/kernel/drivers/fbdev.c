@@ -892,10 +892,49 @@ void fbdev_scanout_home(void)
     presenter_unlock();
 }
 static int refresh_query(uint32_t which);   /* fx-deskaccel round 6: CIUKI_ACCEL_REFRESH */
+/* fx-deskmotion2: EXA markers (abi.h CIUKI_ACCEL_COPY_MARK, WAIT_MARKER).
+ * mark_seq is the last marker returned, mark_done the last one proven
+ * complete; a marker is a 31-bit sequence, never 0. Presenter held. */
+static uint32_t mark_seq, mark_done;
+static bool marker_passed(uint32_t m) { return (int32_t)(m-mark_done)<=0; }
+/* exaWaitSync before an access the engine's queued copy could race: the
+ * accelerator's own bounded sync (Savage: owner.c sync_engine), which
+ * quarantines an engine that does not finish. 0 or -EIO. */
+static int marker_settle(void)
+{
+    const struct accel_ops *a=acceleration;
+    if (mark_seq==mark_done || !a) { mark_done=mark_seq; return 0; }
+    int e=a->sync(a->ctx);
+    if (!e && !a->cpu_ready(a->ctx)) e=-EIO;
+    if (!e) mark_done=mark_seq;
+    return e ? -EIO : 0;
+}
+/* The copy of CIUKI_ACCEL_COPY with CIUKI_ACCEL_COPY_MARK: queued through
+ * accel_ops.copy_mark, the marker returned (> 0). Rectangles validated by
+ * the caller, as for copy_rect. */
+static int copy_marked(const struct fb_rect *r, int32_t x, int32_t y)
+{
+    struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!present_begin(&device,&busy)) return -EBUSY;
+    /* The sequence restarts only with nothing outstanding (after 2^31 copies). */
+    if (mark_seq>=(uint32_t)INT32_MAX) {
+        if (marker_settle()) { (void)present_end(&device,&busy,false); return -EAGAIN; }
+        mark_seq=mark_done=0;
+    }
+    framebuffer_write_drain();
+    int e=acceleration->copy_mark(acceleration->ctx,r,x,y);
+    if (!e) {
+        display_driver_count(CIUKI_ENGINE_COPY,true);
+        e=(int)++mark_seq;
+    } else e=-EAGAIN;   /* as fbdev_copy_to: the caller rebuilds from its RAM frame */
+    (void)present_end(&device,&busy,false);
+    return e;
+}
 int fbdev_accel_request(const struct ciuki_accel_request *q)
 {
     if (!q || q->size != sizeof(*q) || (q->operation > CIUKI_ACCEL_OFFSCREEN && q->operation!=CIUKI_ACCEL_CACHE_EPOCH &&
-        q->operation!=CIUKI_ACCEL_VBLANK && q->operation!=CIUKI_ACCEL_FLIP && q->operation!=CIUKI_ACCEL_REFRESH) ||
+        q->operation!=CIUKI_ACCEL_VBLANK && q->operation!=CIUKI_ACCEL_FLIP && q->operation!=CIUKI_ACCEL_REFRESH &&
+        q->operation!=CIUKI_ACCEL_COPY_MARK && q->operation!=CIUKI_ACCEL_WAIT_MARKER) ||
         q->operation == CIUKI_ACCEL_WRITE) return -EINVAL;
     if (changing) return -EBUSY;
     kmutex_lock(&presenter);
@@ -905,6 +944,25 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
     if (q->generation != device.generation) { err = -EAGAIN; goto done; }
     if (q->operation==CIUKI_ACCEL_CACHE_EPOCH) { err=(int)video_cache_epoch; goto done; }
     if (q->operation==CIUKI_ACCEL_REFRESH) { err=refresh_query(q->colour); goto done; }
+    if (q->operation==CIUKI_ACCEL_WAIT_MARKER) {
+        /* fx-deskmotion2: EXA WaitMarker (abi.h). A marker never returned is
+         * refused; one already proven, or no engine any more, returns 0. */
+        uint32_t m=q->colour;
+        if (!m || m>(uint32_t)INT32_MAX || (int32_t)(m-mark_seq)>0) { err=-EINVAL; goto done; }
+        if (marker_passed(m) || !acceleration) { err=0; goto done; }
+        struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+        if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
+        uint64_t start=fb_read_tsc();
+        service_begin();
+        err=marker_settle();
+        service_end();
+        if (!err) {
+            uint64_t cycles=fb_read_tsc()-start, us=g_tsc_per_ms ? cycles*1000u/g_tsc_per_ms : 0;
+            err=us>INT32_MAX ? INT32_MAX : (int)us;
+        }
+        (void)present_end(&device,&busy,false);
+        goto done;
+    }
     if (q->operation==CIUKI_ACCEL_VBLANK) {
         /* fx-deskaccel: the DDX's own retrace wait, under the presenter lock
          * so no engine request or CPU present interleaves. */
@@ -950,7 +1008,10 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         goto done;
     }
     if (q->operation == CIUKI_ACCEL_QUERY) {
-        err = (int)fbdev_native_capabilities(); goto done;
+        err = (int)fbdev_native_capabilities();
+        /* fx-deskmotion2: the driver queues marked copies (abi.h). */
+        if ((err&1) && acceleration && acceleration->copy_mark) err|=(int)CIUKI_ACCEL_CAP_MARKERS;
+        goto done;
     }
     if (q->operation == CIUKI_ACCEL_OFFSCREEN) {
         struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
@@ -960,7 +1021,7 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         uint32_t first = 0, end = offscreen_end(&first);
         err = end > first && end < 65536u ? (int)((end << 16) | first) : 0; goto done;
     }
-    if (q->operation == CIUKI_ACCEL_COPY) {
+    if (q->operation == CIUKI_ACCEL_COPY || q->operation == CIUKI_ACCEL_COPY_MARK) {
         struct ciuki_rect c = q->rect;
         if (!c.width || !c.height) {
             /* Empty copies keep the original strict screen validation. */
@@ -981,7 +1042,10 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         if (sb < 0 || db < 0) { err = -EINVAL; goto done; }
         struct fb_rect r = {c.src_x,c.src_y,(int32_t)c.width,(int32_t)c.height};
         service_begin();
-        if (!sb && !db) err = fbdev_copy_to(&device,&r,c.dst_x,c.dst_y);
+        /* fx-deskmotion2: a marked copy returns before the engine finishes. */
+        if (q->operation==CIUKI_ACCEL_COPY_MARK && acceleration && acceleration->copy_mark &&
+            (acceleration->capabilities(acceleration->ctx)&1u)) err = copy_marked(&r,c.dst_x,c.dst_y);
+        else if (!sb && !db) err = fbdev_copy_to(&device,&r,c.dst_x,c.dst_y);
         else {
             /* An engine-only endpoint has no CPU path: the caller
              * reconstructs from its RAM frame after -EAGAIN. */
@@ -1991,6 +2055,9 @@ static int batch_begin(void *arg, struct display_batch *b)
     if (!initialized || !device.present) return -ENODEV;
     if (b->header.generation!=device.generation) return -EAGAIN;
     if (!live()) return -EAGAIN;
+    /* fx-deskmotion2: a batch may replay records with the CPU: a marked copy
+     * still running is waited for first (exaWaitSync before access). */
+    if (marker_settle()) return -EIO;
     if (!fbdev_cpu_ready()) return -EAGAIN;
     bool shape=batch_cursor_shape;
     for (unsigned i=0;i<b->header.record_count;i++) {

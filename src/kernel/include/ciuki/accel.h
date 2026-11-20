@@ -78,8 +78,15 @@ struct accel_ops {
      * vertical total, vertical sync start and displayed lines, read from the
      * chip's CRTC registers as its DDX programs them (Savage: VGA CR06/CR07/
      * CR10/CR12 plus CR5E, xf86-video-savage 2.3.9 SavageModeInit). 0 or a
-     * negative errno. Last member. */
+     * negative errno. */
     int (*crtc_lines)(void *, uint32_t *total, uint32_t *sync_start, uint32_t *display);
+    /* fx-deskmotion2, optional, presenter held: copy_rect without the final
+     * wait (EXA: Copy/DoneCopy, then exaMarkSync instead of exaWaitSync).
+     * The engine runs on; cpu_ready() is false and sync() is the WaitMarker
+     * that proves it idle, with the driver's own bounded wait and fault
+     * handling. Same validation and failure contract as copy_rect. Last
+     * member. */
+    int (*copy_mark)(void *, const struct fb_rect *, int32_t, int32_t);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

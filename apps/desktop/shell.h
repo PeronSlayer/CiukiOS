@@ -293,6 +293,9 @@ struct desk_shell {
     struct desk_box tooltip_last;
     uint32_t tooltip_hash;
     int tooltip_painted;
+    /* fx-deskmotion2: the hover tooltip fades in from tooltip_shown_ns over
+     * SH_TIP_FADE_NS (0: shown opaque); tooltip_fade_step the last step drawn. */
+    uint64_t tooltip_shown_ns; unsigned tooltip_fade_step;
     struct sh_notification notification;
     /* fx-notify: the notification service (N1 panels, queue, history). */
     struct nc_center notify;
@@ -455,6 +458,11 @@ const char *desk_shell_language_label(const struct desktop *, int *x, int *y);
 struct desk_box desk_shell_clock_box(const struct desktop *);
 void desk_shell_clock_text_at(const struct desktop *, uint64_t, char *, size_t);
 void desk_shell_tooltip_text(const struct desktop *, char *, size_t);   /* fx-w98audit: text of d->sh.tooltip */
+/* fx-deskmotion2: the hover tooltip's fade-in (shell.c draw_tooltip). */
+#define SH_TIP_FADE_NS 150000000ull
+#define SH_TIP_FADE_STEPS 9u   /* one a refresh at 60 Hz */
+int desk_tooltip_fades(const struct desktop *);
+unsigned desk_tooltip_fade_step(const struct desktop *);   /* SH_TIP_FADE_STEPS: opaque */
 int desk_shell_clock_width_at(const struct desktop *, uint64_t);
 /* fx-startbar: the one-line clock "time  date" (compositor.c). */
 void desk_shell_date_text_at(const struct desktop *, uint64_t, char *, size_t);

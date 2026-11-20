@@ -791,6 +791,69 @@ static void refresh_query_test(void)
     unlease(); free(flip_vram); flip_vram=0;
     puts("PASS fx-deskaccel refresh query: period from the CRTC rate or two timed retraces (once per generation), CRTC lines when they describe the mode");
 }
+/* fx-deskmotion2: EXA markers (abi.h CIUKI_ACCEL_COPY_MARK/WAIT_MARKER,
+ * fbdev.c copy_marked/marker_settle). The engine keeps a queued copy until
+ * sync() (WaitMarker) proves it done; cpu_ready() is false meanwhile. */
+static unsigned mark_queued, mark_syncs, mark_copies, plain_copies;
+static int mark_fail;
+static int mark_sync(void *c) { (void)c; if (mark_queued) mark_syncs++; mark_queued=0; return mark_fail==2 ? -EIO : 0; }
+static bool mark_ready(void *c) { (void)c; return !mark_queued; }
+static int mark_copy(void *c, const struct fb_rect *r, int32_t x, int32_t y)
+{ (void)c; (void)r; (void)x; (void)y; if (mark_fail==1) return -EIO; mark_queued++; mark_copies++; return 0; }
+static int plain_copy(void *c, const struct fb_rect *r, int32_t x, int32_t y)
+{ (void)c; (void)r; (void)x; (void)y; plain_copies++; return 0; }
+static const struct accel_ops fake_engine_marks={.sync=mark_sync,.copy_rect=plain_copy,.capabilities=fake_caps,.cpu_ready=mark_ready,
+    .stop=fake_stop,.write_rect=fake_write,.offscreen=fake_offscreen,.wait_vblank=fake_vblank,.flip=fake_flip,
+    .panic_home=fake_panic_home,.copy_mark=mark_copy};
+static const struct accel_ops fake_engine_nomarks={.sync=mark_sync,.copy_rect=plain_copy,.capabilities=fake_caps,.cpu_ready=mark_ready,
+    .stop=fake_stop,.write_rect=fake_write,.offscreen=fake_offscreen,.wait_vblank=fake_vblank,.flip=fake_flip,
+    .panic_home=fake_panic_home};
+static int accel_op(uint32_t operation, uint32_t colour)
+{
+    struct ciuki_accel_request q={.size=sizeof(q),.operation=operation,.generation=fbdev_get()->generation,.colour=colour,
+        .rect={0,0,16,8,64,32}};
+    return fbdev_accel_request(&q);
+}
+static void marker_test(void)
+{
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,s,1);
+    flip_vram=calloc(1,(size_t)fbdev_get()->pitch*(fbdev_get()->height+32)); assert(flip_vram);
+    const struct accel_ops *saved=acceleration;
+    /* Advertised in QUERY only by a driver that queues marked copies. */
+    acceleration=&fake_engine_nomarks;
+    assert(!(accel_op(CIUKI_ACCEL_QUERY,0)&(int)CIUKI_ACCEL_CAP_MARKERS));
+    /* Without copy_mark the marked request is the synchronous copy: 0, no marker. */
+    assert(accel_op(CIUKI_ACCEL_COPY_MARK,0)==0 && plain_copies==1 && !mark_queued);
+    acceleration=&fake_engine_marks;
+    assert(accel_op(CIUKI_ACCEL_QUERY,0)&(int)CIUKI_ACCEL_CAP_MARKERS);
+    /* Queued: markers 1 and 2, the engine not idle, no wait taken. */
+    int m1=accel_op(CIUKI_ACCEL_COPY_MARK,0), m2=accel_op(CIUKI_ACCEL_COPY_MARK,0);
+    assert(m1>0 && m2==m1+1 && mark_copies==2 && mark_queued==2 && !mark_syncs && !fbdev_cpu_ready());
+    /* A marker never returned, and 0, are refused. */
+    assert(accel_op(CIUKI_ACCEL_WAIT_MARKER,(uint32_t)m2+1)==-EINVAL && accel_op(CIUKI_ACCEL_WAIT_MARKER,0)==-EINVAL);
+    /* WaitMarker: one sync proves both; the later marker is then passed at once. */
+    assert(accel_op(CIUKI_ACCEL_WAIT_MARKER,(uint32_t)m1)>=0 && mark_syncs==1 && !mark_queued && fbdev_cpu_ready());
+    assert(accel_op(CIUKI_ACCEL_WAIT_MARKER,(uint32_t)m2)==0 && mark_syncs==1);
+    /* exaWaitSync before CPU access: a CPU present after a queued copy waits first. */
+    assert(accel_op(CIUKI_ACCEL_COPY_MARK,0)>0 && mark_queued==1);
+    struct fb_surface src={.pixels=calloc(1,64*32*4),.width=64,.height=32,.pitch=256,.size=64*32*4};
+    assert(src.pixels);
+    struct fb_rect r={0,0,64,32};
+    assert(!fbdev_present_to(fbdev_get(),&src,&r) && !mark_queued && mark_syncs==2);
+    free((void *)src.pixels);
+    /* A failed queue is the copy's failure (-EAGAIN: rebuild from RAM); a
+     * failed wait is -EIO (the driver quarantined the engine). */
+    mark_fail=1; assert(accel_op(CIUKI_ACCEL_COPY_MARK,0)==-EAGAIN); mark_fail=0;
+    int m3=accel_op(CIUKI_ACCEL_COPY_MARK,0); assert(m3>0);
+    mark_fail=2; assert(accel_op(CIUKI_ACCEL_WAIT_MARKER,(uint32_t)m3)==-EIO); mark_fail=0;
+    /* Other colour values of COPY stay ignored (gfxdemo sends its fill colour). */
+    unsigned plain=plain_copies;
+    assert(accel_op(CIUKI_ACCEL_COPY,0x527e99)==0 && plain_copies==plain+1 && !mark_queued);
+    acceleration=saved;
+    unlease(); free(flip_vram); flip_vram=0;
+    puts("PASS fx-deskmotion2 markers: COPY_MARK queues and returns a marker, WAIT_MARKER syncs once, CPU access waits first, QUERY advertises it");
+}
 #endif
 /* First frame and the frame after a PALETTE change are whole even with damage. */
 static void forced_full(void)
@@ -931,6 +994,7 @@ int main(int argc, char **argv)
     flip_timing();
 #ifndef FLIP_VBE_FIXTURE
     refresh_query_test();
+    marker_test();
 #endif
     forced_full();
     costs(false);
