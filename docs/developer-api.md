@@ -337,7 +337,31 @@ struct ciuki_com_chars; writers only
 
 struct ciuki_com_chars
 
+fx-gap61 w32r4: overlapped COM ReadFile/WriteFile (Win32 file service only).
+COM_TRANSFER moves at most CIUKI_COM_QUEUE bytes and waits at most
+timeout_ms (<= 60000) while nothing can move; KERNEL32 keeps the COMMTIMEOUTS
+clock. With CIUKI_COM_TRANSFER_EPOCHS a PurgeComm abort of this direction
+since `abort` fails it (ERROR_OPERATION_ABORTED) and a COM_CANCEL since
+`cancel` ends it (ERROR_CANCELLED) before or during the wait, with nothing
+moved; both epochs are returned. bytes 0 only returns the epochs.
+COM_CANCEL (struct ciuki_com_purge, flags 0) ends every COM_TRANSFER and
+COM_WAIT_EVENT wait of the lease once (CancelIo, CloseHandle).
+
 ```c
+#define COM_TRANSFER   0x434f010eu
+```
+
+struct ciuki_com_transfer; read or write access by direction
+
+```c
+#define COM_CANCEL     0x434f010fu
+```
+
+struct ciuki_com_purge with flags 0
+
+```c
+#define CIUKI_COM_TRANSFER_WRITE 1u
+#define CIUKI_COM_TRANSFER_EPOCHS 2u
 #define CIUKI_COM_PURGE_TXABORT 1u
 #define CIUKI_COM_PURGE_RXABORT 2u
 #define CIUKI_COM_PURGE_TXCLEAR 4u
@@ -483,6 +507,22 @@ struct ciuki_com_chars {
     uint32_t event_char;
     uint32_t xon_char;
     uint32_t xoff_char;
+    uint32_t reserved;
+};
+
+
+
+
+struct ciuki_com_transfer {
+    uint32_t version;
+    uint32_t size;
+    uint32_t flags;
+    uint32_t buffer;
+    uint32_t bytes;
+    uint32_t timeout_ms;
+    uint32_t abort;
+    uint32_t cancel;
+    uint32_t result;
     uint32_t reserved;
 };
 ```
@@ -11058,8 +11098,25 @@ the value) and answers DESK_V3_RESULT(index=REGIONAL, 0 or -EINVAL / -EPERM). RE
 WM_SETTINGCHANGE with lParam "intl" to the process's top-level windows, as Windows does.
 
 ```c
-DESK_REGIONAL = 122, DESK_REGIONAL_CHANGED = 123
+DESK_REGIONAL = 122, DESK_REGIONAL_CHANGED = 123,
+```
+
+fx-gap61 w32r4 system-wide hot keys (v3, no window). HOTKEY (client to desktop, request token, 24 bytes):
+u32 op (1 RegisterHotKey, 0 UnregisterHotKey), u32 window (the HWND, 0 for a thread hot key), u32 id,
+u32 modifiers (MOD_ALT 1, MOD_CONTROL 2, MOD_SHIFT 4, MOD_WIN 8, MOD_NOREPEAT 0x4000), u32 virtual key
+(1..254), u32 thread id. The desktop keeps one table for every connection (Wine 10.0 server/queue.c
+register_hotkey): a key and modifier set another registration holds -> -EEXIST
+(ERROR_HOTKEY_ALREADY_REGISTERED), the same window/id/thread -> replaced, unregister of an unknown one
+-> -ENOENT (ERROR_HOTKEY_NOT_REGISTERED), table full -> -ENOMEM; answered with DESK_V3_RESULT(index=HOTKEY).
+A connection's hot keys go with it. HOTKEY_PRESSED (desktop to the owning connection, 16 bytes): u32
+window, u32 id, u32 lParam (modifiers | virtual key << 16), u32 thread id. A key press or autorepeat with
+exactly those modifiers becomes the event instead of keyboard input (Wine queue_hotkey_message); the
+release is delivered as usual; MOD_NOREPEAT drops autorepeats. Ctrl+Alt+Del is never a hot key.
+
+```c
+DESK_HOTKEY = 124, DESK_HOTKEY_PRESSED = 125
 };
+#define DESK_HOTKEYS 64u
 #define DESK_REGIONAL_FIELDS 26u
 ```
 
@@ -15377,6 +15434,12 @@ DU_EV_TICK preserves dirty state; callbacks invalidate changed content.
 int du_timer_start(struct du_ui *, int id, uint64_t interval_ns, int repeat);
 void du_timer_stop(struct du_ui *, int id);
 void du_tick(struct du_ui *, uint64_t now);
+int du_menu_reveal_box(const struct du_ui *, struct du_rect *box);
+```
+
+fx-deskmotion
+
+```c
 uint64_t du_next_deadline(const struct du_ui *);
 void du_clipboard_set(const char *);
 const char *du_clipboard_get(void);

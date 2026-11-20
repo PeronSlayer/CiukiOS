@@ -875,6 +875,58 @@ uintptr_t W32API mciGetYieldProc(uint32_t id, uint32_t *data) {
   return proc;
 }
 
+/* fx-gap61 w32r4: the MCI driver services of Windows 98 WINMM (Wine 10.0
+ * dlls/winmm/mci.c). mciGetDriverData/mciSetDriverData keep one value per
+ * open device (Wine dwPrivate); mciDriverNotify posts MM_MCINOTIFY;
+ * mciDriverYield runs the device's yield procedure, or lets sent messages
+ * through (PeekMessage PM_REMOVE | PM_QS_SENDMESSAGE) and answers 0. */
+uintptr_t W32API mciGetDriverData(uint32_t id) {
+  mci_lock();
+  struct mci_device *d = find_id(id);
+  uintptr_t data = d ? d->driver_data : 0;
+  mci_unlock();
+  return data;
+}
+BOOL W32API mciSetDriverData(uint32_t id, uintptr_t data) {
+  mci_lock();
+  struct mci_device *d = find_id(id);
+  if (d)
+    d->driver_data = data;
+  mci_unlock();
+  return d != 0;
+}
+BOOL W32API mciDriverNotify(uintptr_t window, uint32_t id, uint32_t status) {
+#ifdef W32_HOST_MODEL
+  mci_host_post(window, status, id);
+  return 1;
+#else
+  typedef BOOL(W32API * post_fn)(uintptr_t, uint32_t, uintptr_t, intptr_t);
+  HANDLE user = GetModuleHandleA("user32.dll");
+  post_fn post_message = user ? (post_fn)GetProcAddress(user, "PostMessageA") : 0;
+  return post_message ? post_message(window, MM_MCINOTIFY, status, (intptr_t)id) : 0;
+#endif
+}
+uint32_t W32API mciDriverYield(uint32_t id) {
+  mci_lock();
+  struct mci_device *d = find_id(id);
+  uintptr_t yield = d ? d->yield : 0;
+  uint32_t data = d ? d->yield_data : 0;
+  mci_unlock();
+  if (yield) {
+    typedef uint32_t(W32API * yield_fn)(uint32_t, uint32_t);
+    return ((yield_fn)yield)(id, data);
+  }
+#ifndef W32_HOST_MODEL
+  typedef BOOL(W32API * peek_fn)(void *, uintptr_t, uint32_t, uint32_t, uint32_t);
+  HANDLE user = GetModuleHandleA("user32.dll");
+  peek_fn peek = user ? (peek_fn)GetProcAddress(user, "PeekMessageA") : 0;
+  uint32_t msg[7];
+  if (peek)
+    peek(msg, 0, 0, 0, 0x00400001u); /* PM_REMOVE | PM_QS_SENDMESSAGE */
+#endif
+  return 0;
+}
+
 /* Error texts: original CiukiOS wording, codes from mmsystem.h. */
 static const struct {
   uint16_t code;

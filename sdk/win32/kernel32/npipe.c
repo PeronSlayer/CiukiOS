@@ -477,15 +477,21 @@ BOOL k32_npipe_cancel(int fd) {
   struct ciuki_npipe_args a = {.action = CIUKI_NPIPE_CANCEL, .fd = fd};
   return !np_call(&a);
 }
+/* fx-gap61 w32r4: overlapped COM operations (comm.c). */
+extern int k32_comm_cancel(HANDLE, OVERLAPPED *, int, BOOL *) __attribute__((weak));
 BOOL W32API CancelIo(HANDLE h) {
   int fd = k32_native_std(h);
   if (fd >= 0 && (np_kind_of(fd) & NP_NAMED)) return k32_npipe_cancel(fd);
   if (fd >= 0) return 1;
+  BOOL comm;
+  if (k32_comm_cancel && k32_comm_cancel(h, 0, 0, &comm)) return comm;
   struct ciuki_w32_object_args a = {.header = {1, sizeof(a), W32_OBJECT, 0}, .action = W32_OBJ_QUERY, .handle = K32_PTR(h)};
   if (!k32_status(w32_ciuki_call(&a, sizeof(a))) || a.error) { SetLastError(ERROR_INVALID_HANDLE); return 0; }
   return 1;   /* file and device requests complete synchronously */
 }
 BOOL W32API CancelIoEx(HANDLE h, OVERLAPPED *ov) {
+  BOOL comm;
+  if (k32_native_std(h) < 0 && k32_comm_cancel && k32_comm_cancel(h, ov, 1, &comm)) return comm;
   (void)ov;   /* per-request cancellation cancels the handle's requests */
   return CancelIo(h);
 }

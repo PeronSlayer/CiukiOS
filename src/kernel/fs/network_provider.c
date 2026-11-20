@@ -28,7 +28,18 @@ struct np_handle {
     char *directory; /* captured provider-relative path, owned with the token */
     char *path; /* fx-bc-nw4: a file's provider-relative path, for metadata */
     bool writable; /* opened with write access: its FID may set metadata */
+    bool written; /* fx-gap61 w32r4: data changed through this handle */
 };
+static unsigned root_length(const char *);
+/* fx-gap61 w32r4: report a change made through connection c (np_router.changed). */
+static void changed(struct np_router *r,const struct np_connection *c,const char *path,uint32_t classes)
+{ if(r->changed && c && path && classes) r->changed(r->changed_ctx,c->mapping.target,root_length(c->mapping.target),path,classes); }
+static uint32_t metadata_classes(const struct np_info *i)
+{
+    unsigned set=i->set ? i->set : NP_SET_ATTRIBUTES|NP_SET_MODIFIED;
+    return (set&NP_SET_ATTRIBUTES ? NP_CHANGE_ATTRIBUTES : 0)|(set&NP_SET_CREATED ? NP_CHANGE_CREATION : 0)|
+           (set&NP_SET_ACCESSED ? NP_CHANGE_LAST_ACCESS : 0)|(set&NP_SET_MODIFIED ? NP_CHANGE_LAST_WRITE : 0);
+}
 static bool same(struct np_identity a,struct np_identity b)
 { return a.uid==b.uid && a.session==b.session; }
 static void wipe(void *v,size_t n)
@@ -545,7 +556,12 @@ static int open_token(struct np_router *r,struct np_identity who,const char *p,u
     if(!e) e=result(r,c,directory ? c->ops->stat(c->context,path,info) : c->ops->open(c->context,path,flags,&h->remote,info));
     if(!e && directory && !(info->attributes&16)) e=-ENOTDIR;
     if(!e && directory) { h->directory=path; path=0; }
-    else if(!e) { h->path=path; path=0; h->writable=(flags&O_ACCMODE)!=O_RDONLY; }
+    else if(!e) {
+        h->path=path; path=0; h->writable=(flags&O_ACCMODE)!=O_RDONLY;
+        /* O_CREAT may have made the file, O_TRUNC emptied it (a print job is no directory entry). */
+        if(!(c->mapping.flags&NP_PRINT) && (flags&(O_CREAT|O_TRUNC)))
+            changed(r,c,h->path,(flags&O_CREAT ? NP_CHANGE_FILE_NAME : 0)|(flags&O_TRUNC ? NP_CHANGE_SIZE|NP_CHANGE_LAST_WRITE : 0));
+    }
     if(!e) { h->connection=c; h->dead=false; h->token=(++r->serial)*NP_HANDLES+slot; c->refs++; r->handles[slot]=h; e=(int)h->token; h=0; }
     fs_contig_free(h,sizeof(*h)); fs_contig_free(path,NP_PATH); fs_lock_drop(&r->lock); return e;
 }
@@ -576,6 +592,8 @@ int np_close(struct np_router *r,struct np_identity who,int token)
     fs_lock_take(&r->lock); struct np_handle *h=handle(r,who,token); int e=-EBADF;
     if(h) {
         struct np_connection *c=h->connection; e=h->dead || h->directory ? 0 : result(r,c,c->ops->close(c->context,h->remote));
+        /* The server sets the last write time at close (MS-CIFS 2.2.4.5 SMB_COM_CLOSE LastTimeModified). */
+        if(h->written && !(c->mapping.flags&NP_PRINT)) changed(r,c,h->path,NP_CHANGE_SIZE|NP_CHANGE_LAST_WRITE);
         fs_contig_free(h->directory,NP_PATH); fs_contig_free(h->path,NP_PATH);
         r->handles[(unsigned)token%NP_HANDLES]=0; fs_contig_free(h,sizeof(*h));
         if(!--c->refs && c->detached) release(c);
@@ -588,6 +606,9 @@ int np_io(struct np_router *r,struct np_identity who,int token,uint64_t off,void
     if(off>UINT64_MAX-bytes) return -EOVERFLOW;
     fs_lock_take(&r->lock); struct np_handle *h=handle(r,who,token);
     int e=!h ? -EBADF : h->dead ? -ENOTCONN : h->directory ? -EISDIR : result(r,h->connection,h->connection->ops->io(h->connection->context,h->remote,off,data,bytes,write));
+    if(write && e>0 && !(h->connection->mapping.flags&NP_PRINT)) {
+        h->written=true; changed(r,h->connection,h->path,NP_CHANGE_SIZE|NP_CHANGE_LAST_WRITE);
+    }
     fs_lock_drop(&r->lock); return e;
 }
 static int control(struct np_router *r,struct np_identity who,int token,unsigned op,uint64_t start,uint64_t length,bool exclusive,bool unlock)
@@ -596,7 +617,8 @@ static int control(struct np_router *r,struct np_identity who,int token,unsigned
     if(!e && h->directory) { fs_lock_drop(&r->lock); return op==0 ? 0 : -EISDIR; }
     if(!e) { struct np_connection *c=h->connection;
         e=op==0 ? c->ops->flush(c->context,h->remote) : op==1 ? c->ops->truncate(c->context,h->remote,start) :
-            c->ops->lock(c->context,h->remote,start,length,exclusive,unlock);e=result(r,c,e); }
+            c->ops->lock(c->context,h->remote,start,length,exclusive,unlock);e=result(r,c,e);
+        if(op==1 && !e) { h->written=true; changed(r,c,h->path,NP_CHANGE_SIZE|NP_CHANGE_LAST_WRITE); } }
     fs_lock_drop(&r->lock); return e;
 }
 int np_flush(struct np_router *r,struct np_identity who,int h) { return control(r,who,h,0,0,0,true,false); }
@@ -636,6 +658,12 @@ int np_mutate(struct np_router *r,struct np_identity who,unsigned op,const char 
     }
     if(!e)e=result(r,c,op==4 && c->ops->metadata ? c->ops->metadata(c->context,0,paths,info) :
         c->ops->mutate(c->context,op,paths,b?paths+NP_PATH:0,info));
+    if(!e) {
+        /* 0 mkdir, 1 unlink, 2 rmdir, 3 rename (the kind is unknown: both name classes), 4 metadata. */
+        static const uint32_t names[4]={NP_CHANGE_DIR_NAME,NP_CHANGE_FILE_NAME,NP_CHANGE_DIR_NAME,NP_CHANGE_FILE_NAME|NP_CHANGE_DIR_NAME};
+        changed(r,c,paths,op==4 ? metadata_classes(info) : names[op]);
+        if(op==3) changed(r,c,paths+NP_PATH,names[3]);
+    }
     fs_lock_drop(&r->lock); fs_contig_free(paths,NP_PATH*2); return e;
 }
 int np_handle_metadata(struct np_router *r,struct np_identity who,int token,const struct np_info *info)
@@ -652,6 +680,7 @@ int np_handle_metadata(struct np_router *r,struct np_identity who,int token,cons
         e=!path ? -EBADF : c->ops->metadata ? c->ops->metadata(c->context,h->directory || !h->writable ? 0 : &h->remote,path,info) :
             c->ops->mutate(c->context,4,path,0,info);
         e=result(r,c,e);
+        if(!e) changed(r,c,path,metadata_classes(info));
     }
     fs_lock_drop(&r->lock); return e;
 }

@@ -119,7 +119,7 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * fx-os-help: a NULL window is only the authenticated Help broker request;
    * its result is matched by the connection request token, with both IDs zero. */
   if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH) ||
-      (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL) ||
+      (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL && op!=DESK_HOTKEY) ||
       (w->wire && !w->generation) || (w->closing && op != DESK_CLOSE))) ||
       !u32_connect())
     return 0;
@@ -129,7 +129,14 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * this token's definitive reply, pumping and dropping USER between waits.
    * Only an answered transient refusal can be retried. */
   BOOL lease = op == DESK_V3_LEASE;
-  BOOL mode_wait = lease || op == DESK_V3_ACTIVATE;
+  /* fx-gap61 w32r4: only an activation (focused != 0) can revoke another
+   * owner's full-screen lease (fx-hlmode), so only it waits for the
+   * definitive answer. A deactivation (SetActiveWindow(0), sent by
+   * DestroyWindow and by SetParent of an active top-level window) grants
+   * nothing to this caller and uses the ordinary bounded two-second wait:
+   * Windows never lets DestroyWindow block on the activation of another
+   * window (riched20 richole stalled here in DestroyWindow). */
+  BOOL mode_wait = lease || (op == DESK_V3_ACTIVATE && (!data || n < 4 || desk_get32(data) != 0));
   HWND hwnd = w ? w->handle : 0;
   DWORD wire = w ? w->wire : 0, generation = w ? w->generation : 0;
   UINT retries = 0;
@@ -504,6 +511,7 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
   if(p->opcode==DESK_REGIONAL_CHANGED) { u32_regional_changed(); return; }
+  if(p->opcode==DESK_HOTKEY_PRESSED) { u32_hotkey_pressed(p); return; } /* fx-gap61 w32r4 */
   if(p->opcode==DESK_V3_ABOUT_CLOSED) { about_closed_event(p->request); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;

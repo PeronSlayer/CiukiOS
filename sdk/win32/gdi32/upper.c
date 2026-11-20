@@ -568,6 +568,23 @@ int W32API EnumFontFamiliesW(HDC h, const WCHAR *family, FONTENUMPROCW proc,
     lf.lfFaceName[i] = family[i];
   return EnumFontFamiliesExW(h, &lf, proc, lparam, 0);
 }
+/* fx-gap61 w32r4: EnumFontsW (Windows 95/98 GDI32), after Wine 10.0
+ * dlls/gdi32/text.c EnumFontsW -> font_enum(..., unicode, FALSE): the faces
+ * EnumFontsA lists (each face of a family with a name, one per family
+ * without), with LOGFONTW/TEXTMETRICW as EnumFontFamiliesW gives them. */
+int W32API EnumFontsW(HDC h, const WCHAR *face, FONTENUMPROCW proc, intptr_t lparam) {
+  if (!proc)
+    return 0;
+  char name[LF_FACESIZE];
+  unsigned i = 0;
+  for (; face && i + 1 < LF_FACESIZE && face[i]; i++) {
+    int c = gdi_cp1252_ansi(face[i]);
+    name[i] = (char)(c < 0 ? '?' : c);
+  }
+  name[i] = 0;
+  struct enum_w e = {proc, lparam};
+  return EnumFontsA(h, face ? name : 0, enum_thunk, (intptr_t)&e);
+}
 /* fx-inst-sysfacts round 2: GetICMProfileA/W (Windows 95/98 GDI32; Adobe's
  * AceLite imports it). The profile of every CiukiOS device is the sRGB
  * profile in the Windows 98 ICM 2.0 colour directory (C:\WINDOWS\SYSTEM\

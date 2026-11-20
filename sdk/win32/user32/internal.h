@@ -204,6 +204,7 @@ struct u32_thread {
   UINT text_count, dead_accent, dead_layout, key_scan, keyboard_layout;
   HWND key_window, translate_window;
   DWORD key_time, translate_time, key_lparam;
+  LPARAM message_extra; /* fx-gap61 w32r4: Get/SetMessageExtraInfo (w32r4_ports.c) */
 };
 struct u32_timer {
   DWORD tid;
@@ -305,6 +306,13 @@ BOOL u32_try_lock(void); /* fx-hlplay: USER lock only if free; u32_unlock releas
 void u32_pump_without_session(void); /* fx-hlplay: u32_pump minus the session poll */
 void u32_yield(void); /* fx-hlplay: give up the processor, USER lock released */
 BOOL u32_peek(MSG *, HWND, UINT, UINT, UINT); /* fx-hlplay: PeekMessage without its yield (USER loops) */
+/* fx-gap61 w32r4: SendMessageCallback results of the calling thread (w32r4_ports.c). */
+BOOL u32_callbacks_pending(void);
+UINT u32_callbacks_dispatch(void);
+void u32_callbacks_cleanup(DWORD tid);
+/* fx-gap61 w32r4: RegisterHotKey (w32r4_hotkey.c). */
+void u32_hotkey_pressed(const struct desk_packet *);
+void u32_hotkeys_cleanup(HWND window, DWORD tid);
 BOOL u32_connect(void);
 void u32_input_snapshot(const uint32_t *);
 UINT u32_input_value(UINT);

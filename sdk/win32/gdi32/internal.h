@@ -56,6 +56,10 @@ struct dc_state {
   SIZE window_ext, viewport_ext;
   struct region clip;
   int has_clip;
+  /* fx-gap61 w32r4: the meta region (SetMetaRgn; Wine 10.0 dc->hMetaRgn), device coordinates.
+   * The DC's clip is its intersection with the clip region. */
+  struct region meta;
+  int has_meta;
   int arc_direction;
   uint32_t miter_bits;
   uint8_t color_adjustment[24];

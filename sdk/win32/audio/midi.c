@@ -38,6 +38,13 @@ struct midi {
   uint32_t long_count;
   uint64_t retry_at;
   uint32_t id;
+  /* fx-gap61 w32r4: stream position (Wine 10.0 winmm.c WINE_MIDIStream
+   * dwPulses, dwElapsedMS, dwLastPositionMS) on the mixer clock: PLAYED
+   * counts the frames rendered while the stream was not paused (CLOCK is
+   * the last frame counted), PULSES the ticks of the events played,
+   * LAST_PLAYED the value of PLAYED when the last of them played. */
+  uint64_t played, clock, last_played;
+  uint32_t pulses;
 };
 static struct midi *device;
 static uint32_t midi_volume = 0xffffffffu;
@@ -505,6 +512,12 @@ uint32_t W32API midiOutGetID(uintptr_t h, uint32_t *id) {
   *id = d->id;CiukiAudioUnlock();
   return 0;
 }
+/* Counts the frames rendered since the last call while the stream plays. */
+static void stream_clock(struct midi *d, uint64_t now) {
+  if (d->stream && !d->paused && now > d->clock)
+    d->played += now - d->clock;
+  d->clock = now;
+}
 uint32_t W32API midiStreamOpen(uintptr_t *out, uint32_t *id, uint32_t count,
                                uintptr_t cb, uintptr_t user, uint32_t flags) {
   if (!id || count != 1)
@@ -513,6 +526,7 @@ uint32_t W32API midiStreamOpen(uintptr_t *out, uint32_t *id, uint32_t count,
   if (!r) {
     device->stream = 1;
     device->paused = 1;
+    device->clock = midi_engine()->rendered;
   }
   return r;
 }
@@ -586,21 +600,173 @@ uint32_t W32API midiStreamRestart(uintptr_t h) {
   struct midi *d = get(h);
   if (!d || !d->stream)
     return 5;
+  CiukiAudioLock();
+  stream_clock(d, midi_engine()->rendered);
   d->paused = 0;
+  CiukiAudioUnlock();
   return 0;
 }
 uint32_t W32API midiStreamPause(uintptr_t h) {
   struct midi *d = get(h);
   if (!d || !d->stream)
     return 5;
+  CiukiAudioLock();
+  stream_clock(d, midi_engine()->rendered);
   d->paused = 1;
+  CiukiAudioUnlock();
   return 0;
 }
 uint32_t W32API midiStreamStop(uintptr_t h) {
   uint32_t r = midiOutReset(h);
-  if (!r)
+  if (!r) {
+    CiukiAudioLock();
+    /* WINE_MSM_STOP: the position returns to zero. */
     device->paused = 1;
+    device->played = device->last_played = 0;
+    device->pulses = 0;
+    device->clock = midi_engine()->rendered;
+    CiukiAudioUnlock();
+  }
   return r;
+}
+/* fx-gap61 w32r4: midiStreamPosition (Wine 10.0 dlls/winmm/winmm.c,
+ * midistream_get_playing_position and midistream_get_current_pulse) on the
+ * mixer clock. TIME_MIDI is a song position (sixteenth notes) for a
+ * PPQN time division; TIME_SMPTE, TIME_BYTES, TIME_SAMPLES and unknown
+ * types answer TIME_MS, as Wine does. */
+#define MIDI_TIME_MS 1u
+#define MIDI_TIME_MIDI 0x10u
+#define MIDI_TIME_TICKS 0x20u
+static uint32_t stream_ms(uint64_t frames) {
+  uint32_t rate = midi_engine()->rate;
+  return rate ? (uint32_t)(frames * 1000u / rate) : 0;
+}
+static uint32_t stream_pulse(const struct midi *d) {
+  uint32_t delta = stream_ms(d->played) - stream_ms(d->last_played), pulses = 0;
+  if (d->division > 0x8000) { /* SMPTE: frames per second times ticks per frame */
+    uint32_t fps = 256u - (d->division >> 8 & 255u), sub = d->division & 255u;
+    pulses = delta * fps * sub / 1000u;
+  } else if (d->division && d->tempo)
+    pulses = (uint32_t)((uint64_t)delta * d->division * 1000u / d->tempo);
+  return d->pulses + pulses;
+}
+uint32_t W32API midiStreamPosition(uintptr_t h, uint32_t *time, uint32_t bytes) {
+  CiukiAudioLock();
+  struct midi *d = get(h);
+  uint32_t r = 0;
+  if (!d || !d->stream)
+    r = 5;
+  else if (!time || bytes != 12) /* sizeof(MMTIME) */
+    r = 11;
+  else {
+    stream_clock(d, midi_engine()->rendered);
+    switch (time[0]) {
+    case MIDI_TIME_MIDI:
+      if (d->division < 0x8000) {
+        uint32_t division = d->division > 24 ? d->division : 24, pulses = stream_pulse(d);
+        time[1] = (pulses + division / 8) / (division / 4);
+        if (!time[1] && pulses)
+          time[1]++;
+        break;
+      }
+      /* fall through */
+    default:
+      time[0] = MIDI_TIME_MS;
+      /* fall through */
+    case MIDI_TIME_MS:
+      time[1] = stream_ms(d->played);
+      break;
+    case MIDI_TIME_TICKS:
+      time[1] = stream_pulse(d);
+      break;
+    }
+  }
+  CiukiAudioUnlock();
+  return r;
+}
+/* fx-gap61 w32r4: midiOutMessage (Wine 10.0 dlls/winmm/winmm.c). An open
+ * handle passes the message to its driver, which in CiukiOS is this file:
+ * the MODM_* messages map onto the functions above, as a Windows 98 MIDI
+ * driver's modMessage answers them; MODM_OPEN and MODM_CLOSE are refused
+ * (Wine: "can't handle OPEN or CLOSE message"), an unknown message gets
+ * the driver answer MMSYSERR_NOTSUPPORTED. A device ID (or MIDI_MAPPER)
+ * receives the physical-feature queries of MMDRV_PhysicalFeatures. */
+static uint32_t physical_features(uint32_t message, uintptr_t p1, uintptr_t p2) {
+  switch (message) {
+  case 0x801: { /* DRV_QUERYDRVENTRY: the driver file, winmm.dll itself */
+    static const char name[] = "winmm.dll";
+    char *out = (char *)p1;
+    uint32_t cap = p2 & 0xffffu;
+    if (out && cap) {
+      uint32_t i = 0;
+      for (; name[i] && i + 1 < cap; i++)
+        out[i] = name[i];
+      out[i] = 0;
+    }
+    return 0;
+  }
+  case 0x802: /* DRV_QUERYDEVNODE */
+    *(uint32_t *)p1 = 0;
+    return 0;
+  case 0x803: /* DRV_QUERYNAME */
+  case 0x804: /* DRV_QUERYDRIVERIDS */
+    return 0;
+  case 0x805: /* DRV_QUERYMAPPABLE: no separate mapper driver */
+    return 0;
+  case 0x2015: { /* DRVM_MAPPER_PREFERRED_GET: the saved MIDI endpoint, else none */
+    uint32_t preferred = (uint32_t)preferred_fm(), chosen = UINT32_MAX;
+    for (uint32_t n = 1; preferred && n <= 3; n++)
+      if (native_endpoint(n) == preferred)
+        chosen = n;
+    *(uint32_t *)p1 = chosen;
+    *(uint32_t *)p2 = 0;
+    return 0;
+  }
+  case 0x80c: /* DRV_QUERYDEVICEINTERFACE */
+  case 0x80d: /* DRV_QUERYDEVICEINTERFACESIZE: no device interface */
+    return 8;
+  default:
+    return 11;
+  }
+}
+uint32_t W32API midiOutMessage(uintptr_t h, uint32_t message, uintptr_t p1, uintptr_t p2) {
+  CiukiAudioLock();
+  struct midi *d = get(h);
+  CiukiAudioUnlock();
+  if (!d) {
+    if (message == 1) { /* MODM_GETNUMDEVS without a handle (Wine's special case) */
+      *(uint32_t *)p1 = midiOutGetNumDevs();
+      return 0;
+    }
+    if (h < midiOutGetNumDevs() || h == UINT32_MAX || h == 0xffffu)
+      return physical_features(message, p1, p2);
+    return 5;
+  }
+  switch (message) {
+  case 1: /* MODM_GETNUMDEVS */
+    return midiOutGetNumDevs();
+  case 2: /* MODM_GETDEVCAPS (MIDIOUTCAPS of Windows 98 drivers: ANSI) */
+    return midiOutGetDevCapsA(h, (void *)p1, (uint32_t)p2);
+  case 3: /* MODM_OPEN */
+  case 4: /* MODM_CLOSE */
+    return 8;
+  case 5:
+    return midiOutPrepareHeader(h, (struct midi_header *)p1, (uint32_t)p2);
+  case 6:
+    return midiOutUnprepareHeader(h, (struct midi_header *)p1, (uint32_t)p2);
+  case 7: /* MODM_DATA */
+    return midiOutShortMsg(h, (uint32_t)p1);
+  case 8: /* MODM_LONGDATA */
+    return midiOutLongMsg(h, (struct midi_header *)p1, (uint32_t)p2);
+  case 9:
+    return midiOutReset(h);
+  case 10:
+    return midiOutGetVolume(h, (uint32_t *)p1);
+  case 11:
+    return midiOutSetVolume(h, (uint32_t)p1);
+  default: /* MODM_CACHEPATCHES/CACHEDRUMPATCHES (no patch cache) and the rest */
+    return 8;
+  }
 }
 void wa_midi_tick(void) {
   struct midi *d = device;
@@ -608,6 +774,7 @@ void wa_midi_tick(void) {
     return;
   struct wa_engine *e = midi_engine();
   uint64_t now = e->rendered;
+  stream_clock(d, now);
   if(now<d->retry_at)return;
   while(d->long_count && (!native_long_data ||
         native_long_data==(const uint8_t *)d->long_headers[0]->data)) {
@@ -671,6 +838,10 @@ void wa_midi_tick(void) {
     d->deadline = d->next_deadline;
     d->remainder = d->next_remainder;
     d->scheduled = 0;
+    if (w32_u32(b + d->offset)) { /* the event's delta has elapsed */
+      d->pulses += w32_u32(b + d->offset);
+      d->last_played = d->played;
+    }
     if (event & 0x40000000) {
       struct wa_event v = {.due = now + 1,
                            .callback = d->callback,

@@ -92,3 +92,8 @@ intptr_t W32API CloseDriver(uintptr_t token,uintptr_t p1,uintptr_t p2)
     intptr_t result=proc(id,token,4,p1,p2);if(!result) {lock();d->state=2;unlock();return 0;}
     retire(d,1);return result;
 }
+/* fx-gap61 w32r4: GetDriverFlags (Wine 10.0 dlls/winmm/driver.c): an open
+ * driver answers WINE_GDF_EXIST (0x80000000) with its external flag bits
+ * (none are set by OpenDriver here), anything else 0. */
+uint32_t W32API GetDriverFlags(uintptr_t token)
+{lock();struct driver *d=find(token);uint32_t flags=d && d->state==2 ? 0x80000000u : 0;unlock();return flags;}

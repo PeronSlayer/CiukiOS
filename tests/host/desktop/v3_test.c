@@ -422,6 +422,74 @@ static void regional_request(void)
 }
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }
+/* fx-gap61 w32r4: RegisterHotKey/UnregisterHotKey (DESK_HOTKEY, DESK_HOTKEY_PRESSED). */
+static void hotkey_msg(struct ciuki_message *m, unsigned op, unsigned window, unsigned id, unsigned mods, unsigned vk, unsigned tid)
+{
+    msg(m,DESK_HOTKEY,24,0,0);
+    desk_put32(m->data+16,op); desk_put32(m->data+20,window); desk_put32(m->data+24,id);
+    desk_put32(m->data+28,mods); desk_put32(m->data+32,vk); desk_put32(m->data+36,tid);
+}
+static int hotkey_result(unsigned from)
+{
+    int result=1; struct desk_packet p;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_V3_RESULT) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.index==DESK_HOTKEY); result=p.result;
+    }
+    return result;
+}
+static void hotkey_request(void)
+{
+    setup(); int root=peer(10,42), other=peer(11,43); struct ciuki_message m; struct desk_packet p;
+    int window=create(other,12,1,1,DESK_V3_OVERLAPPED,0); desk_focus(&d,window); flush();
+    hotkey_msg(&m,1,0x1234,7,2|4,'K',99);
+    assert(desk_parse(&m,1,NULL,&p) && p.flags==1 && p.index==0x1234 && p.values[0]==7 && p.values[1]==6 && p.values[2]=='K' && p.count==99);
+    struct ciuki_message bad=m; bad.length--; assert(!desk_parse(&bad,1,NULL,&p));
+    hotkey_msg(&bad,1,0,1,0x10,'K',99); assert(!desk_parse(&bad,1,NULL,&p));   /* unknown modifier */
+    hotkey_msg(&bad,1,0,1,2,0,99); assert(!desk_parse(&bad,1,NULL,&p));       /* no key */
+    hotkey_msg(&bad,1,0,1,2,255,99); assert(!desk_parse(&bad,1,NULL,&p));
+    hotkey_msg(&bad,1,0,1,2,'K',0); assert(!desk_parse(&bad,1,NULL,&p));      /* no thread */
+    hotkey_msg(&bad,2,0,1,2,'K',9); assert(!desk_parse(&bad,1,NULL,&p));      /* unknown operation */
+    assert(!desk_parse(&m,0,NULL,&p));                                         /* client to desktop only */
+    unsigned from=fake_sent;
+    assert(!desk_v3_receive(&d,root,&m)); flush(); assert(hotkey_result(from)==0);
+    /* Another registration of the same key and modifiers fails, even from the same window and id. */
+    from=fake_sent; hotkey_msg(&m,1,0x99,1,6,'K',100); m.sender_pid=43; assert(desk_v3_receive(&d,other,&m)==-EEXIST); flush(); assert(hotkey_result(from)==-EEXIST);
+    hotkey_msg(&m,1,0x1234,7,6,'K',99); assert(desk_v3_receive(&d,root,&m)==-EEXIST);
+    hotkey_msg(&m,1,0,3,2,'K',100); m.sender_pid=43; assert(!desk_v3_receive(&d,other,&m));    /* Ctrl+K differs from Ctrl+Shift+K */
+    /* Ctrl+Shift+K: the press and autorepeat become HOTKEY_PRESSED for the registering connection; the release reaches the window. */
+    from=fake_sent;
+    key(0x1d,1); key(0x2a,1); key(0x25,1); key(0x25,2); key(0x25,0); key(0x2a,0); key(0x1d,0); flush();
+    unsigned pressed=0,k_down=0,k_up=0;
+    for (unsigned k=from;k<fake_sent;k++) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if (p.opcode==DESK_HOTKEY_PRESSED) {
+            assert(fake_destinations[k]==10 && p.index==0x1234 && p.values[0]==7 && p.values[1]==(6u|('K'<<16)) && p.count==99);
+            pressed++;
+        }
+        if (p.opcode==DESK_KEY && p.event.type==CIUKI_INPUT_KEY && p.event.code==0x25) { if (p.event.value) k_down++; else k_up++; }
+    }
+    assert(pressed==2 && !k_down && k_up==1);
+    /* MOD_NOREPEAT: the press only. Replacing a registration (same window, id and thread) keeps one entry. */
+    hotkey_msg(&m,1,0x1234,7,6|0x4000,'L',99); assert(!desk_v3_receive(&d,root,&m));
+    from=fake_sent; key(0x1d,1); key(0x2a,1); key(0x25,1); key(0x25,0); key(0x26,1); key(0x26,2); key(0x26,2); key(0x26,0); key(0x2a,0); key(0x1d,0); flush();
+    pressed=0; k_down=0;
+    for (unsigned k=from;k<fake_sent;k++) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if (p.opcode==DESK_HOTKEY_PRESSED) { assert(p.values[1]==(6u|('L'<<16))); pressed++; }
+        if (p.opcode==DESK_KEY && p.event.type==CIUKI_INPUT_KEY && p.event.code==0x25 && p.event.value) k_down++;
+    }
+    assert(pressed==1 && k_down==1); /* Ctrl+Shift+K is no hot key any more */
+    /* Unregister: once, then ERROR_HOTKEY_NOT_REGISTERED. */
+    from=fake_sent; hotkey_msg(&m,0,0x1234,7,0,0,99); assert(!desk_v3_receive(&d,root,&m)); flush(); assert(hotkey_result(from)==0);
+    assert(desk_v3_receive(&d,root,&m)==-ENOENT);
+    /* A connection's hot keys go with it. */
+    hotkey_msg(&m,1,0x1234,8,1,'M',99); assert(!desk_v3_receive(&d,root,&m));
+    desk_drop_client(&d,root);
+    hotkey_msg(&m,1,0,4,1,'M',100); m.sender_pid=43; assert(!desk_v3_receive(&d,other,&m));
+    unsigned used=0; for (unsigned k=0;k<DESK_HOTKEYS;k++) used+=!!d.win32_hotkeys[k].anchor;
+    assert(used==2);
+    cleanup(); puts("PASS fx-gap61 w32r4 DESK_HOTKEY: parse bounds, conflicts, replacement, press/autorepeat/MOD_NOREPEAT, release routed, unregister, connection teardown");
+}
 static void creation_typeahead(void)
 {
     setup(); int root=peer(10,42);
@@ -2323,6 +2391,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

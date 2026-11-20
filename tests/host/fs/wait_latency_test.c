@@ -27,6 +27,11 @@ void klog_diag(const char *fmt,...) { (void)fmt; }
  * vfs_destroy frees them (none are created by these replays). */
 void *(kmalloc)(size_t size) { return malloc(size); }
 void kfree(void *p) { free(p); }
+/* fx-gap61 w32r4: vfs.c's network change-notification watch keeps its listing
+ * state in contiguous pages (fs_contig_alloc/free). These replays create no
+ * watch; the physical allocator fails closed and a free must never happen. */
+uint32_t pmm_alloc_contig(uint32_t pages) { (void)pages; return 0; }
+void pmm_free(uint32_t page) { (void)page; abort(); }
 /* T23 2ca3b0b6 review: the long lock-wait record (fs_port.h) is observed
  * here; every short production wait in this file must leave it silent. */
 static unsigned long_wait_calls;

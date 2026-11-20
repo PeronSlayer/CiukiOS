@@ -903,4 +903,94 @@ static void win32_comm_events(void)
     com_close(1,g);
     puts("PASS COM WaitCommEvent history/mask/cancel, PurgeComm clear+abort, TransmitCommChar ahead of the queue");
 }
-int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); flow_control(); discovery(); native(); ppp_native(); peripheral_leases(); win32_comm_events(); reset(); return 0; }
+/* fx-gap61 w32r4: COM_TRANSFER (one bounded step of an overlapped or
+ * COMMTIMEOUTS-timed ReadFile/WriteFile) and COM_CANCEL (CancelIo,
+ * CloseHandle) on the production driver and the checked user boundary. */
+static void step_cancel(void)
+{
+    struct ciuki_com_purge q={1,sizeof(q),0,0};
+    assert(!com_control(1,event_generation,COM_CANCEL,&q,sizeof(q),false));   /* COM_CANCEL needs no write access */
+}
+static void win32_comm_transfer(void)
+{
+    reset(); make_model(0,0x2f8,CIUKI_COM_16550A); assert(admit(0,2,3,CIUKI_COM_PNP)==1);
+    uint32_t g; assert(!com_open(1,&g)); event_generation=g;
+    uint8_t buf[CIUKI_COM_QUEUE+8];
+    struct ciuki_com_transfer t={1,sizeof(t),0,0,4,0,0,0,7,0};
+    t.reserved=1; assert(com_transfer_step(1,g,&t,buf,0)==-EINVAL); t.reserved=0;
+    t.flags=4; assert(com_transfer_step(1,g,&t,buf,0)==-EINVAL); t.flags=0;
+    t.timeout_ms=60001; assert(com_transfer_step(1,g,&t,buf,0)==-EINVAL); t.timeout_ms=0;
+    t.bytes=CIUKI_COM_QUEUE+1; assert(com_transfer_step(1,g,&t,buf,0)==-EINVAL); t.bytes=4;
+    assert(com_transfer_step(1,g+1,&t,buf,0)==-ENODEV);
+    /* A poll moves nothing, is no error and returns both epochs. */
+    assert(!com_transfer_step(1,g,&t,buf,0) && !t.result && t.abort==ports[1].rx_abort && t.cancel==ports[1].cancel_epoch);
+    /* A wait ends as soon as a byte arrives; an expired wait is a success with nothing moved. */
+    t.timeout_ms=30; wait_hook=event_receive;
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && t.result==1 && buf[0]==0x41); wait_hook=0;
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && !t.result);
+    cancel_wait=true; assert(com_transfer_step(1,g,&t,buf,cancelled)==-EINTR); cancel_wait=false;
+    /* COM_CANCEL during the wait: -ECANCELED (ERROR_CANCELLED), nothing moved, the new epoch returned. */
+    struct ciuki_com_purge bad={1,sizeof(bad),1,0};
+    assert(com_control(1,g,COM_CANCEL,&bad,sizeof(bad),true)==-EINVAL);
+    uint32_t old_cancel=t.cancel;
+    t.flags=CIUKI_COM_TRANSFER_EPOCHS; wait_hook=step_cancel;
+    assert(com_transfer_step(1,g,&t,buf,cancelled)==-ECANCELED && !t.result && t.cancel==old_cancel+1); wait_hook=0;
+    /* A stale cancel epoch ends the next step at once and leaves received bytes queued. */
+    receive(&models[0],'x'); interrupt(3); assert(ports[1].status.rx_queued==1);
+    t.cancel=old_cancel; assert(com_transfer_step(1,g,&t,buf,cancelled)==-ECANCELED && ports[1].status.rx_queued==1);
+    /* PurgeComm(PURGE_RXABORT) since the issue: ERROR_OPERATION_ABORTED before any byte moves. */
+    uint32_t old_abort=t.abort; purge_flags=CIUKI_COM_PURGE_RXABORT; event_purge();
+    assert(com_transfer_step(1,g,&t,buf,cancelled)==-EINTR && ports[1].status.rx_queued==1 && t.abort==old_abort+1);
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && t.result==1 && buf[0]=='x');   /* the current epochs move it */
+    wait_hook=event_purge; t.timeout_ms=30;
+    assert(com_transfer_step(1,g,&t,buf,cancelled)==-EINTR && !t.result); wait_hook=0;
+    purge_flags=CIUKI_COM_PURGE_TXABORT; event_purge();                  /* a write abort leaves reads alone */
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && !t.result);
+    /* Writes: at most the free output queue moves, the rest waits for room. */
+    t=(struct ciuki_com_transfer){1,sizeof(t),CIUKI_COM_TRANSFER_WRITE,0,CIUKI_COM_QUEUE,0,0,0,0,0};
+    memset(buf,'w',sizeof(buf));
+    struct ciuki_com_modem flow={1,sizeof(flow),CIUKI_COM_DTR|CIUKI_COM_RTS_CTS,0};
+    models[0].modem=0; assert(!com_control(1,g,COM_SET_MODEM,&flow,sizeof(flow),true));   /* CTS low holds output */
+    assert(!com_transfer_step(1,g,&t,buf,0) && t.result==CIUKI_COM_QUEUE && t.abort==ports[1].tx_abort);
+    t.bytes=4; t.timeout_ms=30; t.flags|=CIUKI_COM_TRANSFER_EPOCHS;
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && !t.result);          /* WriteTotalTimeout expiry */
+    wait_hook=event_purge; assert(com_transfer_step(1,g,&t,buf,cancelled)==-EINTR && !t.result); wait_hook=0;
+    t.abort=ports[1].tx_abort; purge_flags=CIUKI_COM_PURGE_TXCLEAR; event_purge();
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && t.result==4);
+    flow.outputs=CIUKI_COM_DTR|CIUKI_COM_RTS; assert(!com_control(1,g,COM_SET_MODEM,&flow,sizeof(flow),true));
+    for (unsigned i=0;i<8 && ports[1].status.tx_queued;i++) interrupt(3);
+    /* COM_CANCEL also ends a WaitCommEvent wait once (CancelIo, CloseHandle). */
+    struct ciuki_com_event m={1,sizeof(m),CIUKI_COM_EV_RXCHAR,0,0,0};
+    assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    struct ciuki_com_event e={1,sizeof(e),0,0,CIUKI_COM_WAIT_FOREVER,0};
+    wait_hook=step_cancel; assert(com_wait_event(1,g,&e,cancelled)==-ECANCELED); wait_hook=0;
+    wait_hook=event_receive; assert(!com_wait_event(1,g,fresh(&e),cancelled) && e.events==CIUKI_COM_EV_RXCHAR); wait_hook=0;
+    com_close(1,g);
+    t=(struct ciuki_com_transfer){1,sizeof(t),0,0,4,0,0,0,0,0};
+    assert(com_transfer_step(1,g,&t,buf,0)==-ENODEV);
+    /* The checked user boundary: pinned buffer, rights by direction, bounce of one queue. */
+    reset(); make_model(0,0x2f8,CIUKI_COM_16550A); assert(admit(0,2,3,CIUKI_COM_BDA)==1);
+    struct px_node node={.kind=PX_COM,.drive=1};
+    struct file_description d={.node=&node,.flags=O_RDWR,.references=1,.object={user_retain,user_release,false}};
+    user_description=&d; user_process.memory=&user_memory; user_process.pid=42; user_thread.process=&user_process;
+    assert(!com_device_open(&d,O_RDWR)); event_generation=d.com_generation;
+    t=(struct ciuki_com_transfer){1,sizeof(t),0,0x1000,3,0,0,0,0,0};
+    assert(!com_transfer_user(&d,&t,cancelled) && !t.result);
+    for (unsigned i=0;i<3;i++) receive(&models[0],(uint8_t)('a'+i));
+    interrupt(3);
+    memset(user_bytes,0,sizeof(user_bytes)); user_read_only=true;
+    assert(com_transfer_user(&d,&t,cancelled)==-EFAULT && ports[1].status.rx_queued==3);   /* pinned first: nothing lost */
+    user_read_only=false;
+    assert(!com_transfer_user(&d,&t,cancelled) && t.result==3 && !memcmp(user_bytes,"abc",3));
+    t.flags=CIUKI_COM_TRANSFER_WRITE; memcpy(user_bytes,"xyz",3);
+    unsigned start=models[0].tx_used;
+    assert(!com_transfer_user(&d,&t,cancelled) && t.result==3);
+    for (unsigned i=0;i<8 && ports[1].status.tx_queued;i++) interrupt(3);
+    assert(models[0].tx_used-start==3 && !memcmp(models[0].tx+start,"xyz",3));
+    d.flags=O_RDONLY; assert(com_transfer_user(&d,&t,cancelled)==-EBADF); d.flags=O_RDWR;
+    t.bytes=CIUKI_IO_MAX+1; assert(com_transfer_user(&d,&t,cancelled)==-EINVAL);
+    assert(!user_pins && d.references==1 && !user_thread.cleanup);
+    com_device_close(&d);
+    puts("PASS COM_TRANSFER bounded steps (poll, arrival, expiry, abort/cancel epochs, writes) and COM_CANCEL of transfer and event waits");
+}
+int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); flow_control(); discovery(); native(); ppp_native(); peripheral_leases(); win32_comm_events(); win32_comm_transfer(); reset(); return 0; }

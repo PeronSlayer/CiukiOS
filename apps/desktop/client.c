@@ -281,6 +281,9 @@ void desk_drop_client(struct desktop *d, int i)
                 (void)d->terminate(k->pid,SIGKILL);
             }
         }
+    /* fx-gap61 w32r4: a connection's hot keys go with it. */
+    if (!c->v3_peer)
+        for (unsigned k=0;k<DESK_HOTKEYS;k++) if (d->win32_hotkeys[k].anchor==i+1) memset(&d->win32_hotkeys[k],0,sizeof(d->win32_hotkeys[k]));
     /* fx-aboutui: a connection that goes is not told that the About window closed. */
     if (!c->v3_peer && d->sh.about_wait_peer==(unsigned)i+1) d->sh.about_wait_peer=0;
     /* fx-owned-dialogs: the owned windows of a native (v2) connection share
@@ -5068,6 +5071,45 @@ static int regional_setting(struct desktop *d, const struct desk_packet *p)
     }
     return 0;
 }
+/* fx-gap61 w32r4: RegisterHotKey/UnregisterHotKey of a Win32 program (DESK_HOTKEY, protocol.h), after
+ * Wine 10.0 server/queue.c register_hotkey and unregister_hotkey: one table for the whole desktop, a key
+ * and modifier set held by any registration is refused, the same window, id and thread replace theirs. */
+static int win32_hotkey(struct desktop *d, int anchor, const struct desk_packet *p)
+{
+    uint32_t window=p->index, id=p->values[0], modifiers=p->values[1], vk=p->values[2], tid=p->count;
+    int owner=anchor+1, mine=-1, free_slot=-1;
+    for (unsigned k=0;k<DESK_HOTKEYS;k++) {
+        struct desk_win32_hotkey *h=&d->win32_hotkeys[k];
+        if (!h->anchor) { if (free_slot<0) free_slot=(int)k; continue; }
+        if (p->flags && h->vk==vk && (h->modifiers&15u)==(modifiers&15u)) return -EEXIST;
+        if (h->anchor==owner && h->window==window && h->id==id && h->tid==tid) mine=(int)k;
+    }
+    if (!p->flags) {
+        if (mine<0) return -ENOENT;
+        memset(&d->win32_hotkeys[mine],0,sizeof(d->win32_hotkeys[mine]));
+        return 0;
+    }
+    if (mine<0 && free_slot<0) return -ENOMEM;
+    struct desk_win32_hotkey *h=&d->win32_hotkeys[mine>=0 ? mine : free_slot];
+    *h=(struct desk_win32_hotkey){owner,window,id,modifiers,vk,tid};
+    return 0;
+}
+/* The hot key of a key press: the event goes to the registering connection instead of keyboard input. */
+int desk_win32_hotkey_key(struct desktop *d, unsigned vk, unsigned modifiers, int repeat)
+{
+    for (unsigned k=0;k<DESK_HOTKEYS;k++) {
+        struct desk_win32_hotkey *h=&d->win32_hotkeys[k];
+        if (!h->anchor || h->vk!=vk || (h->modifiers&15u)!=modifiers) continue;
+        if (repeat && (h->modifiers&0x4000u)) return 1; /* MOD_NOREPEAT */
+        struct ciuki_message event;
+        desk_v3_message(&event,DESK_HOTKEY_PRESSED,16,0,0,0);
+        desk_put32(event.data+16,h->window); desk_put32(event.data+20,h->id);
+        desk_put32(event.data+24,modifiers|(vk<<16)); desk_put32(event.data+28,h->tid);
+        desk_queue(d,h->anchor-1,&event);
+        return 1;
+    }
+    return 0;
+}
 static int input_setting(struct desktop *d, int i, const struct desk_packet *p)
 {
     if(p->flags&DESK_INPUT_THREAD_LAYOUT) {
@@ -5266,6 +5308,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             desk_queue(d,i,&event);
         }
         return 0;
+    }
+    if(p.opcode==DESK_HOTKEY && !id && !generation) {
+        int error=win32_hotkey(d,peer,&p);
+        if(p.request)v3_reply(d,peer,&p,error);
+        return error;
     }
     if(p.opcode==DESK_REGIONAL && !id && !generation) {
         int error=regional_setting(d,&p);

@@ -14,6 +14,22 @@ static unsigned shortcut_modifiers(const struct desktop *d,int code)
         (d->sh.modifiers&DU_CTRL ? 2u : 0u) |
         (d->sh.modifiers&DU_ALT ? 4u : 0u) | (code>=0x100 ? 8u : 0u);
 }
+/* fx-gap61 w32r4: a Win32 RegisterHotKey key (client.c desk_win32_hotkey_key): a press or autorepeat with
+ * exactly the registered modifiers (MOD_ALT 1, MOD_CONTROL 2, MOD_SHIFT 4, MOD_WIN 8) is the hot key; the
+ * release reaches the program (Wine 10.0 server/queue.c queue_hotkey_message). */
+int desk_win32_hotkey_key(struct desktop *,unsigned,unsigned,int);
+static int win32_hotkey(struct desktop *d,int code,int value)
+{
+    if (!value) return 0;
+    unsigned vk=shortcut_vk(d,code);
+    unsigned mods=(d->sh.modifiers&DU_ALT ? 1u : 0u)|(d->sh.modifiers&DU_CTRL ? 2u : 0u)|
+        (d->sh.modifiers&DU_SHIFT ? 4u : 0u)|(d->sh.logo_keys ? 8u : 0u);
+    if (!vk || (code==0x153 && (mods&3u)==3u)) return 0; /* system Ctrl+Alt+Del */
+    if (!desk_win32_hotkey_key(d,vk,mods,value==2)) return 0;
+    if (mods&1u) d->sh.alt_used=1;
+    d->sh.logo_down=0;
+    return 1;
+}
 static int shortcut_hotkey(struct desktop *d,int code,int value)
 {
     if (d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_SHORTCUT) return 0;

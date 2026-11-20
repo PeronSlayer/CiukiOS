@@ -75,6 +75,21 @@ static void *gdi_heap(void) {
   }
   return mode == 1 ? gdi_heap_handle : 0;
 }
+/* fx-gap61 w32r4: FreeLibrary of GDI32 (DllMain detach, lpReserved NULL)
+ * releases every object first (w32_gdi_process_exit), so no block of the
+ * private heap is live any more: the heap itself goes too, and a later load
+ * makes a new one. Before, the heap header and its first segment outlived
+ * the DLL (the H1 attach/detach census counted allocations=4 for every DLL
+ * that loads GDI32 through comctl32: two KERNEL32 command-line buffers and
+ * this heap). Microsoft Learn, DllMain: on DLL_PROCESS_DETACH after
+ * FreeLibrary "the DLL should free ... resources"; on process termination
+ * (lpReserved non-NULL) the system reclaims them and nothing is freed. */
+static void gdi_heap_release(void) {
+  void *heap = __atomic_exchange_n(&gdi_heap_handle, (void *)0, __ATOMIC_ACQ_REL);
+  __atomic_store_n(&gdi_heap_mode, 0, __ATOMIC_RELEASE);
+  if (heap && GDI_HEAP_LINKED)
+    HeapDestroy(heap);
+}
 void *gdi_alloc(DWORD n) {
   if (!n)
     return 0;
@@ -301,9 +316,9 @@ static void dc_defaults(struct dc *d) {
                            .viewport_ext = {1, 1}};
 }
 void gdi_dc_reset_state(struct dc *d) {
-  gdi_path_free(d);state_refs(&d->s,-1);gdi_region_free(&d->s.clip);
+  gdi_path_free(d);state_refs(&d->s,-1);gdi_region_free(&d->s.clip);gdi_region_free(&d->s.meta);
   while(d->saved){struct saved *s=d->saved;d->saved=s->next;state_refs(&s->state,-1);
-    gdi_region_free(&s->state.clip);gdi_path_destroy(s->path);gdi_free(s,sizeof(*s));}
+    gdi_region_free(&s->state.clip);gdi_region_free(&s->state.meta);gdi_path_destroy(s->path);gdi_free(s,sizeof(*s));}
   d->level=0;dc_defaults(d);
 }
 static HDC new_dc(int memory, const struct w32_dib *surface) {
@@ -493,6 +508,7 @@ BOOL W32API DeleteDC(HDC h) {
   gdi_path_free(d);
   state_refs(&d->s, -1);
   gdi_region_free(&d->s.clip);
+  gdi_region_free(&d->s.meta);
   gdi_region_free(&d->visible);
   gdi_region_free(&d->shape);
   while (d->saved) {
@@ -500,6 +516,7 @@ BOOL W32API DeleteDC(HDC h) {
     d->saved = s->next;
     state_refs(&s->state, -1);
     gdi_region_free(&s->state.clip);
+    gdi_region_free(&s->state.meta);
     gdi_path_destroy(s->path);
     gdi_free(s, sizeof(*s));
   }
@@ -519,13 +536,16 @@ int W32API SaveDC(HDC h) {
     return 0;
   s->state = d->s;
   s->state.clip = (struct region){0};
-  if (!gdi_region_copy(&s->state.clip, &d->s.clip)) {
+  s->state.meta = (struct region){0};
+  if (!gdi_region_copy(&s->state.clip, &d->s.clip) ||
+      !gdi_region_copy(&s->state.meta, &d->s.meta)) { /* fx-gap61 w32r4: the meta region is saved too */
+    gdi_region_free(&s->state.clip);
     gdi_free(s, sizeof(*s));
     return 0;
   }
   s->path=gdi_path_clone(d->path);
   if(d->path && !s->path) {
-    gdi_region_free(&s->state.clip);gdi_free(s,sizeof(*s));return 0;
+    gdi_region_free(&s->state.clip);gdi_region_free(&s->state.meta);gdi_free(s,sizeof(*s));return 0;
   }
   state_refs(&s->state, 1);
   s->level = ++d->level;
@@ -551,6 +571,7 @@ BOOL W32API RestoreDC(HDC h, int index) {
     if (s->level == target) {
       state_refs(&d->s, -1);
       gdi_region_free(&d->s.clip);
+      gdi_region_free(&d->s.meta);
       d->s = s->state;
       gdi_path_free(d);d->path=s->path;
       d->level = target - 1;
@@ -559,6 +580,7 @@ BOOL W32API RestoreDC(HDC h, int index) {
     }
     state_refs(&s->state, -1);
     gdi_region_free(&s->state.clip);
+    gdi_region_free(&s->state.meta);
     gdi_path_destroy(s->path);
     gdi_free(s, sizeof(*s));
   }
@@ -719,8 +741,10 @@ BOOL W32API GdiDllMain(void *module, DWORD reason, void *reserved) {
   (void)module;
   if (!reason && reserved)
     gdi_process_terminate();
-  else if (!reason)
+  else if (!reason) {
     w32_gdi_process_exit();
+    gdi_heap_release();
+  }
   return 1;
 }
 int W32API GetObjectA(HGDIOBJ h, int bytes, void *out) {

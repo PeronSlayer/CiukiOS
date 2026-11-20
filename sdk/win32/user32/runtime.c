@@ -604,6 +604,8 @@ static void cleanup_thread(DWORD tid, UINT mode) {
   for (UINT i = 0; i < U32_TIMERS; i++)
     if (!tid || u32_timers[i].tid == tid) w32_fill(&u32_timers[i], 0, sizeof(u32_timers[i]));
   u32_hooks_cleanup(tid);
+  u32_callbacks_cleanup(tid); /* fx-gap61 w32r4 */
+  u32_hotkeys_cleanup(0, tid); /* fx-gap61 w32r4: RegisterHotKey of the thread */
   u32_clipboard_cleanup(tid);
   u32_desktop_cleanup(tid);
   u32_imm_cleanup(tid);

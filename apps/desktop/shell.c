@@ -7599,6 +7599,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
          ((d->sh.modifiers&DU_CTRL) && (code==DU_KEY_ESC || code==0x153)))) {
         du_popups_close(d->sh.text_editor);damage_all(d);
     }
+    if (win32_hotkey(d,code,value)) return 1; /* fx-gap61 w32r4: RegisterHotKey */
     if (shortcut_hotkey(d,code,value)) {
         if(d->sh.text_editor && d->sh.text_editor->popup) {du_popups_close(d->sh.text_editor);damage_all(d);}
         return 1;

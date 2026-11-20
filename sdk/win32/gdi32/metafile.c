@@ -850,6 +850,48 @@ BOOL W32API PlayMetaFile(HDC dc, HGDIOBJ h) {
   struct object *o = meta_of(h, GDI_METAFILE);
   return o && play_wmf(dc, o->u.meta.bits, o->u.meta.size);
 }
+/* fx-gap61 w32r4: GetMetaFileA/W (Windows 95/98 GDI32), after Wine 10.0
+ * dlls/gdi32/metafile.c GetMetaFileA/GetMetaFileW and MF_ReadMetaFile: the
+ * file is opened for reading, shared for reading; it must start with a
+ * METAHEADER of 9 words and hold mtSize words; a disk metafile (mtType 2)
+ * becomes a memory metafile (mtType 1). A placeable (Aldus) header is not a
+ * METAHEADER and fails, as on Windows. */
+HGDIOBJ W32API GetMetaFileA(const char *file) {
+  GDI_GUARD;
+  if (!file)
+    return 0;
+  void *f = CreateFileA(file, 0x80000000u /* GENERIC_READ */, 1 /* FILE_SHARE_READ */, 0,
+                        3 /* OPEN_EXISTING */, 0, 0);
+  if (!f || f == (void *)(intptr_t)-1)
+    return 0;
+  DWORD high = 0, size = GetFileSize(f, &high), got = 0;
+  uint8_t *bits = 0;
+  HGDIOBJ result = 0;
+  if (size == 0xffffffffu || high || size < 18 || size > WMF_LIMIT)
+    SetLastError(13);
+  else if (!(bits = gdi_alloc(size)))
+    SetLastError(8);
+  else if (!ReadFile(f, bits, size, &got, 0) || got != size)
+    SetLastError(30);
+  else {
+    if (w32_u16(bits) == 2)
+      bits[0] = 1; /* METAFILE_DISK -> METAFILE_MEMORY */
+    if (!valid_wmf(bits, size))
+      SetLastError(13);
+    else
+      result = meta_new(GDI_METAFILE, bits, w32_u32(bits + 6) * 2);
+  }
+  if (bits)
+    gdi_free(bits, size);
+  CloseHandle(f);
+  return result;
+}
+HGDIOBJ W32API GetMetaFileW(const WCHAR *file) {
+  char name[260];
+  if (!file)
+    return 0;
+  return narrow_name(file, name) ? GetMetaFileA(name) : 0;
+}
 
 /* ---- enhanced metafile bits ----------------------------------------------- */
 /* ENHMETAHEADER: type 1, size, bounds, frame (.01 mm), signature " EMF",
@@ -1425,6 +1467,196 @@ BOOL W32API PlayEnhMetaFile(HDC dc, HGDIOBJ h, const RECT *rect) {
   if (o && !rect)
     SetLastError(87);
   return o && play_emf(dc, o->u.meta.bits, o->u.meta.size, rect);
+}
+/* fx-gap61 w32r4: EnumEnhMetaFile and PlayEnhMetaFileRecord (Windows 95/98
+ * GDI32), after Wine 10.0 dlls/gdi32/enhmetafile.c. Wine keeps the playback
+ * state in front of the HANDLETABLE it gives the callback and finds it again
+ * from that pointer in PlayEnhMetaFileRecord; here the active enumerations
+ * are listed and PlayEnhMetaFileRecord finds its state by the table address.
+ * Every record, the header and EMR_EOF included, reaches the callback with
+ * the table (slot 0 is the metafile, as Windows and Wine) and the header's
+ * handle count; a zero answer stops the walk and EnumEnhMetaFile returns
+ * FALSE. A DC requires a rectangle (ERROR_INVALID_PARAMETER); without a DC
+ * the records are only enumerated. The DC's state is restored and the
+ * objects the records created are deleted afterwards. A table not from an
+ * enumeration plays with the identity mapping, as a single record. */
+struct emf_enum {
+  struct emf_enum *next;
+  struct objects o; /* o.h is the HANDLETABLE */
+  struct emf_map m, saved[16];
+  unsigned depth;
+};
+static struct emf_enum *emf_enums;
+typedef int(W32API *emf_enum_proc)(HDC, HGDIOBJ *, const void *, int, intptr_t);
+BOOL W32API EnumEnhMetaFile(HDC dc, HGDIOBJ h, emf_enum_proc callback, void *data,
+                            const RECT *rect) {
+  GDI_GUARD;
+  if (dc && !rect) {
+    SetLastError(87);
+    return 0;
+  }
+  struct object *mo = meta_of(h, GDI_ENHMETAFILE);
+  if (!mo || !callback || (dc && !gdi_dc(dc)))
+    return 0;
+  const uint8_t *bits = mo->u.meta.bits;
+  unsigned handles = w32_u16(bits + 56);
+  if (!handles)
+    handles = 1;
+  if (handles > 256) {
+    SetLastError(87);
+    return 0;
+  }
+  struct emf_enum *e = gdi_alloc(sizeof(*e));
+  if (!e) {
+    SetLastError(8);
+    return 0;
+  }
+  w32_fill(e, 0, sizeof(*e));
+  emf_reset(&e->m);
+  emf_frame(bits, &e->m);
+  if (rect) {
+    e->m.rx = rect->left;
+    e->m.ry = rect->top;
+    e->m.rw = rect->right - rect->left;
+    e->m.rh = rect->bottom - rect->top;
+  }
+  e->o.count = handles;
+  e->o.h[0] = h;
+  HGDIOBJ pen = dc ? GetCurrentObject(dc, GDI_PEN) : 0, brush = dc ? GetCurrentObject(dc, GDI_BRUSH) : 0,
+          font = dc ? GetCurrentObject(dc, GDI_FONT) : 0;
+  int level = dc ? SaveDC(dc) : 0;
+  gdi_ref(h, 1);
+  e->next = emf_enums;
+  emf_enums = e;
+  BOOL result = 1;
+  DWORD at = 0, end = w32_u32(bits + 48);
+  while (at + 8 <= end) {
+    DWORD n = w32_u32(bits + at + 4);
+    if (n < 8 || at + n > end)
+      break;
+    if (!callback(dc, e->o.h, bits + at, (int)handles, (intptr_t)data)) {
+      result = 0;
+      break;
+    }
+    at += n;
+  }
+  for (struct emf_enum **p = &emf_enums; *p; p = &(*p)->next)
+    if (*p == e) {
+      *p = e->next;
+      break;
+    }
+  e->o.h[0] = 0; /* the metafile is the caller's */
+  if (dc) {
+    RestoreDC(dc, level);
+    objects_free(dc, &e->o, pen, brush, font);
+  } else
+    for (unsigned i = 0; i < e->o.count; i++)
+      if (e->o.h[i])
+        DeleteObject(e->o.h[i]);
+  gdi_ref(h, -1);
+  gdi_free(e, sizeof(*e));
+  return result;
+}
+BOOL W32API PlayEnhMetaFileRecord(HDC dc, HGDIOBJ *table, const void *record, unsigned count) {
+  GDI_GUARD;
+  if (!record || !gdi_dc(dc) || count > 256 || (count && !table))
+    return 0;
+  const uint8_t *r = record;
+  DWORD n = w32_u32(r + 4);
+  if (n < 8 || (n & 3) || n > WMF_LIMIT)
+    return 0;
+  for (struct emf_enum *e = emf_enums; e; e = e->next)
+    if (table && table == e->o.h) {
+      play_emf_record(dc, &e->m, &e->o, r, n, e->saved, &e->depth);
+      return 1;
+    }
+  struct emf_enum *s = gdi_alloc(sizeof(*s));
+  if (!s)
+    return 0;
+  w32_fill(s, 0, sizeof(*s));
+  emf_reset(&s->m);
+  s->m.fw = s->m.fh = s->m.rw = s->m.rh = 1; /* identity: reference = target */
+  s->o.count = count;
+  if (count)
+    w32_copy(s->o.h, table, count * sizeof(HGDIOBJ));
+  play_emf_record(dc, &s->m, &s->o, r, n, s->saved, &s->depth);
+  if (count)
+    w32_copy(table, s->o.h, count * sizeof(HGDIOBJ));
+  gdi_free(s, sizeof(*s));
+  return 1;
+}
+/* Wine 10.0 dlls/gdi32/enhmetafile.c GetEnhMetaFileDescriptionW: the
+ * description (nDescription characters, both strings and their NULs) with
+ * no buffer its length, otherwise min(size, length) characters. */
+unsigned W32API GetEnhMetaFileDescriptionW(HGDIOBJ h, unsigned size, WCHAR *out) {
+  GDI_GUARD;
+  struct object *o = meta_of(h, GDI_ENHMETAFILE);
+  if (!o)
+    return 0;
+  const uint8_t *bits = o->u.meta.bits;
+  DWORD count = w32_u32(bits + 60), at = w32_u32(bits + 64);
+  if (!count || !at || at + count * 2 > o->u.meta.size)
+    return 0;
+  if (!out || !size)
+    return count;
+  if (size > count)
+    size = count;
+  w32_copy(out, bits + at, size * 2);
+  return size;
+}
+/* GetEnhMetaFileDescriptionA: the same converted to the ANSI code page
+ * (1252, one byte a character); with no buffer the byte count. */
+unsigned W32API GetEnhMetaFileDescriptionA(HGDIOBJ h, unsigned size, char *out) {
+  GDI_GUARD;
+  struct object *o = meta_of(h, GDI_ENHMETAFILE);
+  if (!o)
+    return 0;
+  const uint8_t *bits = o->u.meta.bits;
+  DWORD count = w32_u32(bits + 60), at = w32_u32(bits + 64);
+  if (!count || !at || at + count * 2 > o->u.meta.size)
+    return 0;
+  if (!out || !size)
+    return count;
+  if (size > count)
+    size = count;
+  for (unsigned i = 0; i < size; i++) {
+    int c = gdi_cp1252_ansi(w32_u16(bits + at + 2 * i));
+    out[i] = (char)(c < 0 ? '?' : c);
+  }
+  return size;
+}
+/* Wine 10.0 dlls/gdi32/enhmetafile.c GetEnhMetaFilePaletteEntries: 0 without
+ * a palette, the header's count with no buffer, else the EMR_EOF record's
+ * entries (nPalEntries at +8, offPalEntries at +12), at most `count`. */
+unsigned W32API GetEnhMetaFilePaletteEntries(HGDIOBJ h, unsigned count, PALETTEENTRY *out) {
+  GDI_GUARD;
+  struct object *o = meta_of(h, GDI_ENHMETAFILE);
+  if (!o)
+    return 0;
+  const uint8_t *bits = o->u.meta.bits;
+  DWORD entries = w32_u32(bits + 68);
+  if (!entries)
+    return 0;
+  if (!out)
+    return entries;
+  DWORD at = 0, end = w32_u32(bits + 48);
+  while (at + 8 <= end) {
+    DWORD n = w32_u32(bits + at + 4);
+    if (n < 8 || at + n > end)
+      break;
+    if (w32_u32(bits + at) == E_EOF) {
+      if (n < 20)
+        return GDI_ERROR;
+      DWORD have = w32_u32(bits + at + 8), offset = w32_u32(bits + at + 12);
+      DWORD copy = have < count ? have : count;
+      if (offset > n || copy > (n - offset) / 4)
+        return GDI_ERROR;
+      w32_copy(out, bits + at + offset, copy * 4);
+      return copy;
+    }
+    at += n;
+  }
+  return GDI_ERROR;
 }
 
 /* ---- EMF -> WMF (GetWinMetaFileBits) --------------------------------------- */

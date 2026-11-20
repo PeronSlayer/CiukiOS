@@ -40,6 +40,8 @@ struct com_port {
     unsigned immediate;
     /* fx-gap61 w32r3: DCB EvtChar (EV_RXFLAG), XonChar, XoffChar (serial.sys SET_CHARS). */
     uint8_t event_char, xon_char, xoff_char;
+    /* fx-gap61 w32r4: COM_CANCEL epoch; a change ends COM_TRANSFER and event waits once. */
+    uint32_t cancel_epoch;
 };
 static struct com_port ports[CIUKI_COM_MAX];
 static const char *const names[CIUKI_COM_MAX] = {
@@ -663,12 +665,12 @@ int com_wait(unsigned i, uint32_t g, bool write, unsigned timeout, bool (*cancel
 /* WaitCommEvent (IOCTL_SERIAL_WAIT_ON_MASK): the recorded masked events, or
  * a wait until one occurs. A mask change (SetCommMask) during the wait ends
  * it with no events, as Microsoft documents for WaitCommEvent. */
-struct com_event_waiter { struct com_port *port; uint32_t generation, epoch; bool (*cancelled)(void); };
+struct com_event_waiter { struct com_port *port; uint32_t generation, epoch, cancel; bool (*cancelled)(void); };
 static bool event_ready(void *arg)
 {
     struct com_event_waiter *w=arg;
     return !live(w->port,w->generation) || (w->cancelled && w->cancelled()) ||
-        w->port->events || w->port->event_epoch!=w->epoch;
+        w->port->events || w->port->event_epoch!=w->epoch || w->port->cancel_epoch!=w->cancel;
 }
 static int event_take(struct com_port *p, struct ciuki_com_event *e)
 {
@@ -688,7 +690,7 @@ int com_wait_event(unsigned i, uint32_t g, struct ciuki_com_event *e, bool (*can
     else if (!p->event_mask) r=-EINVAL;
     else r=event_take(p,e);
     e->epoch=epoch;
-    struct com_event_waiter w={p,g,epoch,cancelled};
+    struct com_event_waiter w={p,g,epoch,p->cancel_epoch,cancelled};
     irq_restore(f);
     if (r!=-EAGAIN || !e->timeout_ms) return r;
     uint64_t deadline=e->timeout_ms==CIUKI_COM_WAIT_FOREVER ? UINT64_MAX :
@@ -698,8 +700,63 @@ int com_wait_event(unsigned i, uint32_t g, struct ciuki_com_event *e, bool (*can
     if (!live(p,g)) r=-ENODEV;
     else if (cancelled && cancelled()) r=-EINTR;
     else if (p->event_epoch!=w.epoch) { e->events=0; r=0; }
-    else { r=event_take(p,e); if (r==-EAGAIN) r=-ETIMEDOUT; }
+    else { r=event_take(p,e); if (r==-EAGAIN) r=p->cancel_epoch!=w.cancel ? -ECANCELED : -ETIMEDOUT; }
     irq_restore(f); return r;
+}
+/* fx-gap61 w32r4: one bounded step of a Win32 COM ReadFile/WriteFile
+ * (COM_TRANSFER). KERNEL32 keeps the COMMTIMEOUTS clock and the request
+ * queue (Wine 10.0 dlls/ntdll/unix/file.c get_io_timeouts and
+ * get_next_io_timeout); the driver moves what it can and otherwise waits
+ * at most timeout_ms for input, output room, a PurgeComm abort of this
+ * direction, a COM_CANCEL, close or thread cancellation. An abort or cancel
+ * reported here never moved data. */
+struct com_step_waiter { struct com_port *port; uint32_t generation, abort, cancel; bool write; bool (*cancelled)(void); };
+static bool step_ready(void *arg)
+{
+    struct com_step_waiter *w=arg;
+    return !live(w->port,w->generation) || (w->cancelled && w->cancelled()) ||
+        abort_count(w->port,w->write)!=w->abort || w->port->cancel_epoch!=w->cancel ||
+        (w->write ? w->port->status.tx_queued<CIUKI_COM_QUEUE : w->port->status.rx_queued!=0);
+}
+static int step_check(struct com_step_waiter *w)
+{
+    if (!live(w->port,w->generation)) return -ENODEV;
+    if (w->cancelled && w->cancelled()) return -EINTR;
+    if (abort_count(w->port,w->write)!=w->abort) return -EINTR;  /* ERROR_OPERATION_ABORTED */
+    if (w->port->cancel_epoch!=w->cancel) return -ECANCELED;
+    return 0;
+}
+int com_transfer_step(unsigned i, uint32_t g, struct ciuki_com_transfer *t, void *data, bool (*cancelled)(void))
+{
+    if (i>=CIUKI_COM_MAX || !t || t->version!=CIUKI_COM_VERSION || t->size!=sizeof(*t) || t->reserved ||
+        (t->flags&~(CIUKI_COM_TRANSFER_WRITE|CIUKI_COM_TRANSFER_EPOCHS)) || t->timeout_ms>60000 ||
+        t->bytes>CIUKI_COM_QUEUE || (!data && t->bytes)) return -EINVAL;
+    struct com_step_waiter w={&ports[i],g,0,0,!!(t->flags&CIUKI_COM_TRANSFER_WRITE),cancelled};
+    t->result=0;
+    uint32_t f=irq_save();
+    if (!live(w.port,g)) { irq_restore(f); return -ENODEV; }
+    w.abort=abort_count(w.port,w.write); w.cancel=w.port->cancel_epoch;
+    int e=0;
+    if (t->flags&CIUKI_COM_TRANSFER_EPOCHS) {
+        if (t->abort!=w.abort) e=-EINTR;
+        else if (t->cancel!=w.cancel) e=-ECANCELED;
+    }
+    t->abort=w.abort; t->cancel=w.cancel;
+    irq_restore(f);
+    if (e) return e;
+    if (cancelled && cancelled()) return -EINTR;
+    int n=com_transfer(i,g,data,t->bytes,w.write);
+    if (n==-EAGAIN && t->timeout_ms) {
+        (void)kwait_wait_until(&w.port->wait,step_ready,&w,deadline_after_ms(t->timeout_ms));
+        f=irq_save(); e=step_check(&w);
+        if (live(w.port,g)) { t->abort=abort_count(w.port,w.write); t->cancel=w.port->cancel_epoch; }
+        irq_restore(f);
+        if (e) return e;
+        n=com_transfer(i,g,data,t->bytes,w.write);
+    }
+    if (n==-EAGAIN) n=0;
+    if (n<0) return n;
+    t->result=(uint32_t)n; return 0;
 }
 int com_control(unsigned i, uint32_t g, uint32_t op, void *record, unsigned bytes, bool writable)
 {
@@ -708,7 +765,8 @@ int com_control(unsigned i, uint32_t g, uint32_t op, void *record, unsigned byte
         op==COM_GET_OWNER ? sizeof(struct ciuki_com_owner) : op==COM_SET_MOUSE ? sizeof(struct ciuki_com_mouse) :
         op==COM_PURGE ? sizeof(struct ciuki_com_purge) : op==COM_IMMEDIATE ? sizeof(struct ciuki_com_immediate) :
         op==COM_SET_EVENTS || op==COM_WAIT_EVENT ? sizeof(struct ciuki_com_event) :
-        op==COM_SET_CHARS || op==COM_GET_CHARS ? sizeof(struct ciuki_com_chars) : 0;
+        op==COM_SET_CHARS || op==COM_GET_CHARS ? sizeof(struct ciuki_com_chars) :
+        op==COM_CANCEL ? sizeof(struct ciuki_com_purge) : 0;
     if (!size) return -ENOTTY;
     if (!record || size!=bytes) return -EINVAL;
     /* com_control never blocks: COM_WAIT_EVENT here only polls. */
@@ -740,6 +798,11 @@ int com_control(unsigned i, uint32_t g, uint32_t op, void *record, unsigned byte
             if (!p->deferred) wr(p,1,p->ier);
             kwait_wake_irq(&p->wait,false);
         }
+    } else if (op==COM_CANCEL) {
+        /* fx-gap61 w32r4: CancelIo/CloseHandle end every wait of the lease once. */
+        struct ciuki_com_purge *q=record;
+        if (q->reserved || q->flags) e=-EINVAL;
+        else { p->cancel_epoch++; kwait_wake_irq(&p->wait,false); }
     } else if (op==COM_IMMEDIATE) {
         struct ciuki_com_immediate *q=record;
         if (q->reserved || q->character>255) e=-EINVAL;

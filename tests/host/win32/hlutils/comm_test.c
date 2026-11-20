@@ -1,5 +1,6 @@
 /* Native transport fixture; compile the real facade without pointer narrowing.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
+#define _POSIX_C_SOURCE 200809L   /* clock_gettime, nanosleep (fx-gap61 w32r4) */
 #include <w32/kernel32.h>
 #include <assert.h>
 #include <stdio.h>
@@ -177,6 +178,15 @@ HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *sa,DWORD stack,DWORD(W32API *fn)
   struct start *s=malloc(sizeof(*s));s->fn=fn;s->arg=arg;
   assert(!pthread_create(&worker,0,thread_main,s));threads++;*tid=1;return (HANDLE)0x99;
 }
+/* fx-gap61 w32r4: the operation table's clock, yield and thread identity;
+ * ReadFileEx/WriteFileEx are covered by kernel32_comm_io_test.c. */
+#include <time.h>
+#include <sched.h>
+DWORD W32API GetTickCount(void) {struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (DWORD)(t.tv_sec*1000u+t.tv_nsec/1000000);}
+void W32API Sleep(DWORD ms) {struct timespec t={ms/1000,(long)(ms%1000)*1000000L};if(!ms) sched_yield();else nanosleep(&t,0);}
+DWORD W32API GetCurrentThreadId(void) {return 1;}
+BOOL W32API DuplicateHandle(HANDLE a,HANDLE b,HANDLE c,HANDLE *d,DWORD e,BOOL f,DWORD g) {(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;assert(0);return 0;}
+DWORD W32API QueueUserAPC(void(W32API *fn)(uintptr_t),HANDLE t,uintptr_t arg) {(void)fn;(void)t;(void)arg;assert(0);return 0;}
 static void await_waiter(void) {
   pthread_mutex_lock(&lock);while(!waiting) pthread_cond_wait(&posted,&lock);pthread_mutex_unlock(&lock);
 }
@@ -197,7 +207,8 @@ static void event_tests(HANDLE h) {
   OVERLAPPED ov={0};ov.event=(HANDLE)0x78;ev=0;ov.internal=0x5a5a;
   post(2,0);assert(WaitCommEvent(h,&ev,&ov) && ev==2 && ov.internal==0x5a5a && !events_set && !threads);
   ov.internal=0;
-  /* Not tracked by name: a regular file, a name that is no COM port, or an open without the flag. */
+  /* Not tracked by name: a regular file or a name that is no COM port. fx-gap61 w32r4: an open
+   * without the flag is tracked (COMMTIMEOUTS) and still waits synchronously. */
   k32_comm_opened("C:\\DATA\\COM1.TXT",h,K32_FILE_FLAG_OVERLAPPED);k32_comm_opened("COM1",h,0);
   k32_comm_opened("LPT1",h,K32_FILE_FLAG_OVERLAPPED);
   post(2,0);assert(WaitCommEvent(h,&ev,&ov) && ev==2 && !events_set && !threads);

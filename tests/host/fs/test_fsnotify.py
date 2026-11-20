@@ -1,4 +1,4 @@
-"""fx-gap61 w32r3: FAT directory change notifications (vfs_watch_*) on the production VFS and FAT code
+"""fx-gap61 w32r3/w32r4: FAT, fs_ro (NTFS-class, CD-ROM media) and network-share directory change notifications (vfs_watch_*) on the production VFS and FAT code
 (FAT12/16/32 fixtures, ASan/UBSan). The kernel32 service on top is exercised by
 tests/host/win32/test_kernel32.py::test_drive_service_on_real_vfs."""
 import os
@@ -14,7 +14,8 @@ class FsNotifyTests(unittest.TestCase):
         subprocess.run(['python3',str(ROOT/'tests/host/fs/fixtures.py')],check=True,env=env,capture_output=True)
         sources=['src/kernel/fs/fs_port.c','src/kernel/fs/blkreq.c','src/kernel/fs/cache.c','src/kernel/fs/partition.c',
                  'src/kernel/fs/path.c','src/kernel/fs/fat.c','src/kernel/fs/vfs.c','src/kernel/fs/fs_ro.c',
-                 'src/kernel/fs/iso9660.c','tests/host/fs/fake.c','tests/host/fs/scan.c','tests/host/fs/test_fsnotify.c']
+                 'src/kernel/fs/iso9660.c','src/kernel/fs/network_provider.c','src/kernel/fs/vfs_network.c',
+                 'tests/host/fs/fake.c','tests/host/fs/scan.c','tests/host/fs/test_fsnotify.c']
         program=out/'test_fsnotify'
         subprocess.run(['clang','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-std=c17','-Wall','-Wextra','-Werror','-g','-O1',
                         '-fsanitize=address,undefined','-fno-omit-frame-pointer','-pthread',
@@ -27,6 +28,8 @@ class FsNotifyTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         for bits in (12,16,32):
             self.assertIn('PASS FAT%d fsnotify'%bits,result.stdout)
+        self.assertIn('PASS fs_ro fsnotify',result.stdout)     # fx-gap61 w32r4
+        self.assertIn('PASS network fsnotify',result.stdout)
         print(result.stdout,end='')
         for image in images:Path(image).unlink()
 if __name__=='__main__':unittest.main()

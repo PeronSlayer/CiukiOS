@@ -22,6 +22,7 @@
 #pragma weak com_control
 #pragma weak com_rw_user
 #pragma weak com_wait_event
+#pragma weak com_transfer_user
 /* fx-gap61 w32r2: a blocking WaitCommEvent ends when its thread is being
  * terminated or its process stops (the cancellation rule of the lock wait). */
 static bool w32_comm_cancelled(void) {
@@ -640,16 +641,30 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       error = 5;
     else if (!a->flags || (a->flags & ~VFS_NOTIFY_ALL))
       error = 87;
-    else if (r.node->volume) {
-      vfs_reserve_locked(v, vfs_drive_mask(r.node->drive));
-      e = vfs_watch_add_locked(v, r.node->volume, r.node->entry.first, a->low != 0, a->flags, p->pid,
-                               change_signal, o, &o->u.change.watch);
+    else {
+      /* fx-gap61 w32r4: FAT, fs_ro (NTFS, CD-ROM: media changes) and network
+       * directories each have their watch (vfs.h). A directory of a device
+       * provider (no volume, no share) keeps a valid handle that never signals. */
+      if (r.node->volume) {
+        vfs_reserve_locked(v, vfs_drive_mask(r.node->drive));
+        e = vfs_watch_add_locked(v, r.node->volume, r.node->entry.first, a->low != 0, a->flags, p->pid,
+                                 change_signal, o, &o->u.change.watch);
+      } else if (r.node->ro && r.node->drive < 26) {
+        vfs_reserve_locked(v, vfs_drive_mask(r.node->drive));
+        e = vfs_watch_add_ro_locked(v, r.node->drive, r.node->ro, r.node->ro_id, a->low != 0, a->flags, p->pid,
+                                    change_signal, o, &o->u.change.watch);
+      } else if (r.node->network) {
+        e = vfs_watch_add_network(v, r.node->network->id.uid, r.node->network->id.session, r.node->network->path,
+                                  r.node->network->display, a->low != 0, a->flags, p->pid, change_signal, o,
+                                  &o->u.change.watch);
+      }
       if (e) error = e == -FS_ENOSPC || e == -FS_ENOMEM ? 8 : e == -FS_EINVAL ? 87 : dos_error(px_error(e));
-      else o->u.change.vfs = v;
+      else if (o->u.change.watch) o->u.change.vfs = v;
     }
-    /* A directory of a read-only, network or device provider has no FAT hook:
-     * the handle is valid and never signals (a CD-ROM behaves the same). */
     vfs_unlock(v);
+    /* The first listing of a share, with no VFS lock held; nobody else can
+     * reach the watch before the handle is installed. */
+    if (!error && o->u.change.watch && o->u.change.watch->net) vfs_watch_prime_network(v, o->u.change.watch);
     if (!error) error = w32_handle_install(p, o, ~0u, false, &a->result);
     w32_release(o);
     goto done;
@@ -720,6 +735,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
           a->flags==COM_PURGE ? sizeof(struct ciuki_com_purge) : a->flags==COM_IMMEDIATE ? sizeof(struct ciuki_com_immediate) :
           a->flags==COM_WAIT_EVENT ? sizeof(struct ciuki_com_event) :
           a->flags==COM_SET_CHARS || a->flags==COM_GET_CHARS ? sizeof(struct ciuki_com_chars) :
+          a->flags==COM_TRANSFER ? sizeof(struct ciuki_com_transfer) : a->flags==COM_CANCEL ? sizeof(struct ciuki_com_purge) :
           a->flags==1 || a->flags==2 ? 20 : a->flags==3 || a->flags==4 ? 4 : a->flags==5 ? 0 : UINT32_MAX;
       if(size==UINT32_MAX || a->bytes!=size || (size && !a->buffer)) {error=87;goto release;}
       _Alignas(4) uint8_t record[sizeof(struct ciuki_com_status)]={0};
@@ -730,8 +746,24 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         struct ciuki_com_event ev; memcpy(&ev,record,sizeof(ev));
         e=com_wait_event ? com_wait_event(d->node->drive,d->com_generation,&ev,w32_comm_cancelled) : -ENODEV;
         /* A timed-out bounded wait returns its epoch too (the next wait carries it). */
-        if(!e || e==-ETIMEDOUT) { memcpy(record,&ev,sizeof(ev)); int c=copy_to_user(a->buffer,record,size); if(c) e=c; }
-        a->high=o->u.file.comm_outputs;error=dos_error(e);
+        if(!e || e==-ETIMEDOUT || e==-ECANCELED) { memcpy(record,&ev,sizeof(ev)); int c=copy_to_user(a->buffer,record,size); if(c) e=c; }
+        /* fx-gap61 w32r4: COM_CANCEL (CancelIo, CloseHandle) ended the wait: ERROR_CANCELLED. */
+        a->high=o->u.file.comm_outputs;error=e==-ECANCELED ? 1223 : dos_error(e);
+        goto release;
+      }
+      if(!e && a->flags==COM_TRANSFER) {
+        /* fx-gap61 w32r4: one bounded step of an overlapped or COMMTIMEOUTS-timed
+         * ReadFile/WriteFile; GENERIC_READ or GENERIC_WRITE by direction. A
+         * PurgeComm abort or thread termination is ERROR_OPERATION_ABORTED, a
+         * COM_CANCEL ERROR_CANCELLED; the epochs return in every case. */
+        struct ciuki_com_transfer tr; memcpy(&tr,record,sizeof(tr));
+        bool w=!!(tr.flags&CIUKI_COM_TRANSFER_WRITE);
+        if(!(o->u.file.access&(w ? 0x40000000u : 0x80000000u))) e=-EACCES;
+        else e=com_transfer_user ? com_transfer_user(d,&tr,w32_comm_cancelled) : -ENODEV;
+        if(!e || e==-EINTR || e==-ECANCELED) {
+          memcpy(record,&tr,sizeof(tr)); int c=copy_to_user(a->buffer,record,size); if(c && !e) e=c;
+        }
+        a->high=o->u.file.comm_outputs;error=e==-ECANCELED ? 1223 : dos_error(e);
         goto release;
       }
       struct ua_pin pin;bool pinned=false;
@@ -1032,8 +1064,10 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       if(exists && r.node->kind==PX_COM && (a->share || a->disposition!=3)) error=87;
       /* fx-gap61 w32r3: FILE_FLAG_OVERLAPPED is accepted on a COM port (Windows modem and
        * terminal programs always open it that way); KERNEL32 remembers the flag and runs
-       * WaitCommEvent asynchronously only on such a handle, ReadFile/WriteFile keep the
-       * synchronous file-service contract. */
+       * WaitCommEvent asynchronously only on such a handle. fx-gap61 w32r4: KERNEL32 runs
+       * ReadFile/WriteFile on the COM handles it opened as bounded COM_TRANSFER steps
+       * (overlapped on such a handle, COMMTIMEOUTS on every one); W32_F_READ/W32_F_WRITE
+       * remain for handles it does not know (duplicated or inherited). */
       if (exists && (r.node->kind == PX_DIRECTORY)) {
         if (!(a->flags & 0x02000000u) || a->disposition != 3 ||
             a->access & 0x40000000u || (a->flags&0x04000000u))
