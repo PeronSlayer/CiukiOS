@@ -6876,7 +6876,7 @@ _Static_assert(__builtin_offsetof(struct w16_local_block,bytes)==2,"f5-19b w16_l
 _Static_assert(__builtin_offsetof(struct w16_local_block,handle)==4,"f5-19b w16_local_block.handle");
 _Static_assert(__builtin_offsetof(struct w16_local_block,flags)==6,"f5-19b w16_local_block.flags");
 _Static_assert(__builtin_offsetof(struct w16_local_block,used)==7,"f5-19b w16_local_block.used");
-_Static_assert(W16_VERSION_GETVERSION==0x070a5f03u&&W16_VERSION_INT2F_1600==0x0a04u&&W16_WINFLAGS==0x0c29u,"f5-19b D-VER and GetWinFlags");
+_Static_assert(W16_VERSION_GETVERSION==0x070a6203u&&W16_VERSION_INT2F_1600==0x0a04u&&W16_WINFLAGS==0x0c29u,"f5-19b D-VER and GetWinFlags");
 
 _Static_assert(W16_ABI_VERSION==2u,"Win16 ABI v2 D/B semantics");
 
