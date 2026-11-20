@@ -34,6 +34,29 @@ undone). The machine needs `ssh=1` in `C:\SYSTEM\SETTINGS\trial.cfg` (the same s
 the SSH service) and a logged-on desktop. No reboot is needed; the T-boot rows come from the last
 `SELFTEST.LOG` on the disk (start a `T` boot first when they must be fresh).
 
+### 1.1 Stand by (`hw.standby`)
+
+A run without the word `standby` skips `hw.standby` (`SKIP reason=standby_not_requested`): Stand by
+cuts the network, and nothing in CiukiOS can wake the machine at a set time (6), so the request must
+say that a person is at the machine.
+
+1. Someone stays at the machine for the whole check.
+2. `ssh ... 'ciuki-areatest start only=hw.standby standby'` (or `run standby` for every check;
+   `start` returns at once, `run` also waits and reports). The request line carries `standby=1` and
+   the desktop passes `--standby=1` to `/Programs/areatest`.
+3. When the driver reaches `hw.standby` its status line reads `hw.standby (standby)`; it counts the
+   ready USB and sound devices, then asks the desktop for the Shut Down dialog's Stand by
+   (AREATEST STANDBY). The screen goes dark; the SSH session may drop with the network.
+4. Within the check's bound (180 s from its start) the person wakes the machine: a key, the power
+   button or opening the lid (APM resume events; RK Ch. 30 "Overview of Power Management",
+   `wrkc30_4.htm`: wake events are device input or a software timer).
+5. After the resume the driver waits 5 s and counts the devices again. `PASS` with figures
+   `resume_ms usb_before usb_after sound_before sound_after`; `FAIL no_resume` when no resume was
+   counted within the bound, `usb_lost`/`audio_lost` when fewer devices are ready; `SKIP
+   cannot_stand_by` when the desktop reports that the machine cannot stand by.
+6. Reconnect, then `ssh ... 'ciuki-areatest wait'` and `ciuki-areatest report` (or let `run`
+   finish) and copy `AREAREPORT.TXT` as in 1.
+
 ## 2. Why a request file
 
 The SSH shell and everything it starts run under the administrator's **sessionless** remote
@@ -79,12 +102,12 @@ than its bound fails with `deadline_exceeded=1` (as the T-boot model).
 | `menu` | opening every Start menu folder | every menu reachable from Start through SUBMENU entries is built exactly as the user opens it (a private copy; the open menus are untouched) and every entry's icon is resolved as the menu draws it, at 16 and 32 px. FAIL when two entries that launch different things show the same picture (FNV-1a of the pixels; folders share the folder icon and the Documents menu shows each file's type icon, as in Windows 98; the same program reached from two menus counts once) or a launchable entry has none. Figures `menus entries distinct_icons duplicates missing_icons same_icon=<a=b,...>` |
 | `frames` | dragging a window | the program is opened and settled, then the desktop's frame-test script (`selftest_frames.c`, fx-selftest2) draws four full-screen frames and drags the topmost window 16 steps and back; thresholds of [fx-selftest2](../validation/fx-selftest2.md): a drag frame within 16,667 us, a full frame under 393 ms |
 | `scroll` | scrolling a window | the driver's own window scrolls 16 times through `du_scroll` (ScrollWindowEx), whose `DESK_SCROLL` hint the desktop turns into a screen copy; per-frame composite+present time from the compositor's cumulative counters (AREATEST STATS), engine copies and CPU bytes; FAIL above 16,667 us a frame |
-| `gl` | a full-screen OpenGL program | `gfxdemo --benchmark 5 --fullscreen` (bundled, authored) opens, holds its native present lease (mode change) for its five-second measurement and exits by itself; log predicates require the lease grant (`[display] present_lease=grant pid=<pid> ... result=0`) and the armed input route (`[input] lease route=armed holder=<pid>`) |
-| `win32` | double-clicking a program in Files | `shell-open` of the authored fixture (`/System/Win32/Fixtures/*.exe`, `/WINDOWS/CDPLAYER.EXE`, `/WINDOWS/DIALER.EXE`); a fixture that ends by itself is waited for, others are settled and closed. `ddraw-exercise.exe` sets 640x480 in 8, 16 and 32 bpp exclusive full screen and loses/restores its surfaces ten times; predicates as `gl` and no `[win32] exit ... reason=crash`. `w32core.exe` (fx-gap61 G1, `scripts/win32/w32core_fixture.py`) is a console program that runs the KERNEL32/ADVAPI32 checks of the Win32 core (console buffers, NLS, comm, time zone, SetLocaleInfo, computer name, toolhelp heaps, CryptoAPI, SERIALUI, change notifications, mailslots) and exits with its failure count, so check `w32.core` requires `[win32] exit pid=<pid> code=00000000 reason=normal` |
+| `gl` | an OpenGL benchmark | the program measures for a fixed time and exits by itself (a window that closes is its normal end, not `window_closed_itself`); End Task after the bound fails `did_not_finish`. `gfx.gl_fullscreen`: `gfxdemo --benchmark 5 --fullscreen` (bundled, authored) holds its native present lease (mode change); predicates: the lease grant (`[display] present_lease=grant pid=<pid> ... result=0`), its first presented frame (`[display] present_lease=first-frame pid=<pid>`) and the benchmark's verdict (`[gfxdemo] benchmark seconds=5 ... status=ok`). `gfx.gl_window`: `gfxdemo --benchmark 3` in its window, `[gfxdemo] benchmark seconds=3 ... status=ok`. No mouse-route predicate: gfxdemo is native and never captures the mouse, and the kernel routes the mouse only to a Win32 holder that captured it (fx-areafix1, 6) |
+| `win32` | double-clicking a program in Files | `shell-open` of the authored fixture (`/System/Win32/Fixtures/*.exe`, `/WINDOWS/CDPLAYER.EXE`, `/WINDOWS/DIALER.EXE`); a fixture that ends by itself is waited for, others are settled and closed. `ddraw-exercise.exe` sets 640x480 in 8, 16 and 32 bpp exclusive full screen and loses/restores its surfaces ten times, holding the mouse with `SetCapture` after each mode set as a game does (fx-areafix1); predicates: the lease grant, the armed mouse route (`[input] lease route=armed holder=<pid>`), no `[win32] exit ... reason=crash`, no refused lease. Bound 90 s: on hardware the fixture then waits 30 s for the QEMU observer's release (`src/probes/win32_core/fixture.h` `fixture_finish`) and exits with code 1, so its exit code is not a verdict there. `w32core.exe` (fx-gap61 G1, `scripts/win32/w32core_fixture.py`) is a console program that runs the KERNEL32/ADVAPI32 checks of the Win32 core (console buffers, NLS, comm, time zone, SetLocaleInfo, computer name, toolhelp heaps, CryptoAPI, SERIALUI, change notifications, mailslots) and exits with its failure count, so check `w32.core` requires `[win32] exit pid=<pid> code=00000000 reason=normal` |
 | `dos` | double-clicking a DOS program | `shell-open` of `/System/AreaTest/AREADOS.COM`: mode 13h, 60 frames on the vertical retrace, then eight silent 2048-byte single-cycle Sound Blaster DMA blocks at 11025 Hz, each ended by the DSP IRQ (speaker off). Predicates: `[vm-audio] vm=* play_dma=` and `[vm-audio] vm=* cadence blocks=` (the VM's DSP and IRQ cadence records) and no `[dosvm] create refused`. The window closes by itself or is ended at the prompt |
-| `installer` | running a setup program | `shell-open` of the authored NSIS fixture; the installer window must open and close. Driving its pages and the uninstall through Add/Remove Programs is **not** automated yet: the check reports `SKIP reason=install_uninstall_not_driven scope=launch_only` (see 6) |
+| `installer` | installing and removing a program | `program` is the setup, `arg` the uninstaller it registers (its folder is the installation). The setup opens by `shell-open` (a double-click: RK Ch. 25 "Using Add/Remove Programs with Win32-based Applications", `wrkc25_2.htm`) and settles; every page is answered with Enter, its default button, and only while the window holds the focus (keys go to the focused window: otherwise Task Manager's Switch To once, then no key and `*_not_focused`): Next on Components (the title must change within 15 s), Install on Installation Folder, then Enter again only on a settled window (Close, if the setup does not close by itself) until the window and the process are gone (60 s). The folder must then hold the uninstaller and at least one more file. The uninstaller opens by `shell-open` of `arg`; its window is the first new window whose title starts with the setup's product name (the text before " Setup": NSIS runs a copy, `Au_.exe`, in another process); Enter on Confirmation (Uninstall), Enter on Completed (Close); the folder must be gone within 3 s. A folder that exists before the run is never touched (`SKIP fixture_preinstalled`). Predicate: the setup ends with `[win32] exit pid=<pid> code=00000000 reason=normal`. Figures `launch_ms open_ms first_frame_ms settled_ms page_ms install_ms installed_files uninstall_open_ms uninstall_ms [left_files]`; reasons `install_page_stuck install_window_gone install_not_focused install_not_finished install_incomplete uninstall_launch_refused uninstall_no_window uninstall_window_gone uninstall_not_settled uninstall_not_responding uninstall_not_focused uninstall_page_stuck uninstall_not_finished uninstall_incomplete` |
 | `keys` | the volume and brightness keys | each key goes through the desktop's own consumer-key handler (`desk_shell_consumer`, the path of a USB or ThinkPad key): Volume Up then Down (volume back), Mute twice, Brightness Down then Up (or Up then Down at the lowest level). SKIP without a mixer and a settable backlight |
-| `standby` | Stand by in the Shut Down dialog | only with `standby` in the request: the dialog's own Stand by (`want_standby = 1`), the resume counted by `ciuki_power_events`, then 5 s for the devices; FAIL when fewer USB devices or sound devices are ready than before. The machine must be woken by hand: no timed wake exists (6) |
+| `standby` | Stand by in the Shut Down dialog | only with `standby` in the request (procedure in 1.1): the dialog's own Stand by (`want_standby = 1`), the resume counted by `ciuki_power_events`, then 5 s for the devices; FAIL when fewer USB devices or sound devices are ready than before. The machine must be woken by hand: no timed wake exists (6). Without `standby` the check reports `SKIP reason=standby_not_requested` |
 | `input` | a keyboard shortcut | `arg` holds key chords as the desktop receives them (PC/AT set 1, 0x100 for E0-prefixed keys: `347+18` is Win+E); each key is pressed and released through the desktop's own input entry (`desk_input`, AREATEST INPUT, keys only; the kernel's trusted Ctrl+Alt+Del path is not reachable this way); then the window of `program` must open, settle and close as for `program`. The tool for the area lanes' shortcut rows |
 | `files` | a user changing folders in Files (FM-39, filesperf4) | `arg=/<parent>/<child>` (the manifest uses `/WINDOWS/SYSTEM`, the 1,103-entry folder of the filesperf twin). Files opens on the parent (`launch files <parent>`, settled); the child is entered as a user does, by typing its name in the focused list (type-ahead, key codes from the name) and Enter: a folder not visited by this window, read cold; Alt+Up goes to the parent (a folder the window kept: the folder-cache path) and Alt+Left (Back) returns to the child (kept: the second, cached visit). After each step the window title (`Files - <folder>`) must name the folder (`no_navigation` / `wrong_folder` otherwise) and the window must settle. A reused window is not driven (`SKIP files_window_reused`). Figures `launch_ms open_ms folder enter_ms up_ms back_ms close_ms exit_ms` (key-to-title time as polled, about 25 ms coarse). The timing is the log predicates' job: Files writes one `[files] folder pid=<pid> rows=<n> cached=<0\|1> loading_shown=<0\|1> click_to_rows_us=<us>` line per change (click to rows ready), and the check passes only with a cold line, a cached line without a Loading state, no cold line above 100,000 us (`{>100000}`, the cold-folder target) and no cached line above 16,700 us (one 60 Hz frame). These are the filesperf targets, not figures measured on the T23: a miss is the finding. Type-ahead needs the list focused (Files focuses it on opening) and a layout whose letters match the codes (every layout of the image) |
 | `kernel` | none | the result of the named T-boot check in `C:\SYSTEM\LOGS\SELFTEST.LOG`; `KERNEL` (unresolved) when that log is absent |
@@ -137,17 +160,28 @@ still set by the lead from this evidence, for the image SHA-256 it ran on (AGENT
   Timer", ACPI RTC alarm with `_PRW`/fixed RTC wake; Windows 98's OnNow lets software wake the
   machine at a set time, RK Ch. 30 "Overview of Power Management", `wrkc30_4.htm`). Until a kernel
   lane adds one, `hw.standby` runs only with `standby` and a person pressing a key.
-- **Install and uninstall through Add/Remove Programs**: Add/Remove's Install accepts only
-  `setup.exe`/`install.exe`/`.bat` on removable media (`desktop.c` `install_program`), and the
-  installer's pages need input. A later step either drives the installer UI with the authored
-  fixture's `/S` mode through a launch that accepts arguments for Win32 images, or adds an Add/Remove
-  automation request; until then `inst.fixture` proves only that the installer opens and closes.
+- **Install and uninstall** (fx-areafix1): the setup's and the uninstaller's own pages are driven
+  with Enter (section 3). Add/Remove's Install accepts only `setup.exe`/`install.exe`/`.bat` on
+  removable media (`desktop.c` `install_program`), so the setup is opened as a double-click opens it.
+  The removal runs the registered uninstaller rather than Add/Remove's Remove: the driver cannot read
+  which entry Add/Remove has selected (the selection is drawn inside the Control Panel window and
+  the `[control] programs select` record is in the machine log, which only administrators read), and
+  a type-ahead that landed on another entry would remove another program. Add/Remove's Remove of the
+  same fixture is proved by the QEMU acceptance case `acc-t23` (guarded by that record).
+- **Mouse route of a full-screen program** (fx-areafix1): the desktop arms the kernel's mouse route
+  (`proc/lease_input.c`) only for the Win32 holder of the present lease whose window holds the
+  pointer capture (SetCapture, or DirectInput's exclusive mouse: `sdk/win32/user32/input.c`
+  `pointer_request`; `apps/desktop/input.c` `lease_route_why`), as Windows 98 hands mouse input to
+  the program that holds it. upd12i's `[desktop] lease ... route=no-pointer-window` for both
+  full-screen checks was the absence of a capture, not a defect: the predicate now belongs to the
+  DirectDraw fixture, which captures the mouse.
 - **Settle criterion** ("loads its data within a bound"): 700 ms without a frame after the first
   frame, while the program answers the desktop's PINGs. A program that animates forever (clock,
   Media Player playing) never settles and fails `not_settled`; such programs need a check with
   their own criterion in their area lane.
-- **Desktop-launched program output** (`gfxdemo`'s benchmark line) is assumed to reach the kernel
-  log through the inherited console descriptors; the GL check does not depend on it.
+- **Desktop-launched program output** (`gfxdemo`'s benchmark line) reaches the kernel log through
+  the inherited console descriptors as `[console] [gfxdemo] benchmark ...` (upd12i): the GL checks
+  use it as the benchmark's verdict (fx-areafix1).
 
 ## 7. References
 

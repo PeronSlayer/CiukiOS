@@ -22,6 +22,7 @@
 #include <ciuki/power.h>
 #include <ciuki/proc.h>
 #include <ciuki/raw.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -369,12 +370,213 @@ static unsigned check_launch(struct app *a, struct at_check *c, uint64_t t0)
     if (closed == -ETIMEDOUT) fail(c, &status, "close_timeout", 0);
     else if (closed == -EBUSY) fail(c, &status, "process_lingers", 0);
     else if (closed) fail(c, &status, "close_failed", closed);
-    if (c->kind == AT_KIND_INSTALLER && status == AT_PASS) {
-        /* Add/Remove's Install route started the installer and it closed;
-         * driving its pages and the uninstall is not automated yet. */
-        at_figure(c->figures, sizeof(c->figures), "scope", "launch_only");
-        at_set_reason(c, "install_uninstall_not_driven");
-        return AT_SKIP;
+    return status;
+}
+
+/* fx-areafix1: a setup program and its uninstaller driven as a user does
+ * (Windows 98 Resource Kit Ch. 25, "Using Add/Remove Programs with
+ * Win32-based Applications", wrkc25_2.htm: a setup program not named
+ * Install or Setup is started by double-clicking it; Setup registers what
+ * to delete when the application is removed). program= is the setup
+ * (shell-open), arg= the uninstaller it registers (its folder is the
+ * installation). Every page is answered with Enter, the key of its default
+ * button (Next, Install, Uninstall, Close): a wizard page changes the
+ * window title, a progress page has no enabled default button, so Enter is
+ * repeated only once the window has settled, until the window closes. The
+ * removal runs the registered uninstaller itself rather than Add/Remove
+ * Programs' Remove: the driver cannot read which entry Add/Remove has
+ * selected, and a type-ahead that landed on another program would remove
+ * it (the QEMU acceptance case acc-t23 drives that route with the
+ * "[control] programs select" record as its guard). */
+#define KEY_ENTER_CODE 28u
+#define PAGE_MS 15000u
+static int send_chords(struct app *a, const char *text, unsigned *keys);
+/* wait_settled within `ms` instead of the check's whole bound (a progress
+ * page that keeps drawing must not hold the check). */
+static int settle_within(struct app *a, struct at_check *c, uint32_t window, unsigned ms)
+{
+    struct winstate s;
+    unsigned bound = c->bound_ms;
+    c->bound_ms = ms;
+    int e = wait_settled(a, c, window, du_now(), &s);
+    c->bound_ms = bound;
+    return e;
+}
+/* Task Manager's Switch To. */
+static int switch_to(struct app *a, uint32_t window)
+{
+    struct ciuki_message m;
+    desk_message(&m, DESK_SWITCH_TO, 12); m.data[0] = DESK_SHELL_VERSION;
+    a->want = next_serial(a); a->want_op = DESK_SWITCH_TO; a->got = 0;
+    desk_put32(m.data + 4, a->want); desk_put32(m.data + 8, window);
+    if (queue(a, &m)) return -EAGAIN;
+    pump(a, du_now() + 3000 * MS, got_reply);
+    return a->got ? a->result : -ETIMEDOUT;
+}
+/* Enter for `window` only: keys go to the focused window, so a window that
+ * lost the focus is brought back with Switch To once, and no key is sent
+ * when it still is not focused (-EACCES) or is gone (-ENOENT). */
+static int press_enter(struct app *a, uint32_t window)
+{
+    struct winstate s;
+    for (unsigned attempt = 0;; attempt++) {
+        int e = window_state(a, window, &s);
+        if (e == -ESRCH) return -ENOENT;
+        if (e) return e;
+        if (s.flags & DESK_AT_WINDOW_FOCUSED) break;
+        if (attempt) return -EACCES;
+        (void)switch_to(a, window);
+        sleep_ms(a, 300);
+    }
+    unsigned keys = 0;
+    char enter[8]; snprintf(enter, sizeof(enter), "%u", KEY_ENTER_CODE);
+    return send_chords(a, enter, &keys);
+}
+static int window_title(struct app *a, uint32_t window, char *out, size_t n)
+{
+    int count = windows(a);
+    if (count < 0) return count;
+    int row = find_window(a, window);
+    if (row < 0) return -ENOENT;
+    snprintf(out, n, "%s", a->rows[row].title);
+    return 0;
+}
+/* Enter, then the next page: the title changes (0), the window closes
+ * (-ENOENT) or neither within PAGE_MS (-ETIMEDOUT). */
+static int next_page(struct app *a, struct at_check *c, uint32_t window, char *title, size_t n)
+{
+    char now[DESK_TITLE_MAX + 1];
+    int e = press_enter(a, window);
+    if (e) return e;
+    uint64_t t = du_now();
+    while (elapsed_ms(t) < PAGE_MS && !a->closed) {
+        e = window_title(a, window, now, sizeof(now));
+        if (e == -ENOENT) return -ENOENT;
+        if (!e && strcmp(now, title)) {
+            snprintf(title, n, "%s", now);
+            e = settle_within(a, c, window, PAGE_MS);
+            return e == -ESRCH ? -ENOENT : 0;
+        }
+        sleep_ms(a, 100);
+    }
+    return -ETIMEDOUT;
+}
+/* Progress, then the last page: Enter on the settled window (Close, or
+ * nothing while the progress page has no enabled button) until the window
+ * and its process are gone. 0, -ETIMEDOUT, or press_enter's error. */
+static int finish_pages(struct app *a, struct at_check *c, uint32_t window, uint32_t pid, unsigned bound)
+{
+    uint64_t t = du_now();
+    while (elapsed_ms(t) < bound && !a->closed) {
+        if (!wait_exit(a, window, pid, du_now(), 3000)) return 0;
+        if (settle_within(a, c, window, 5000)) continue;   /* closing, or the progress page still drawing */
+        int e = press_enter(a, window);
+        if (e && e != -ENOENT) return e;
+    }
+    return -ETIMEDOUT;
+}
+/* A window opened since the snapshot by any process but this one whose
+ * title starts with `prefix` (the uninstaller runs as a copy of itself in
+ * another process: NSIS's Au_.exe). */
+static int wait_window_titled(struct app *a, const char *prefix, uint64_t since, unsigned bound, struct opened *o)
+{
+    size_t k = strlen(prefix);
+    while (elapsed_ms(since) < bound && !a->closed) {
+        if (windows(a) > 0)
+            for (unsigned i = 0; i < a->list_count; i++) {
+                const struct win *r = &a->rows[i];
+                if (r->pid == a->self || in_snapshot(a, r->id) || strncmp(r->title, prefix, k)) continue;
+                o->window = r->id; o->pid = r->pid; o->reused = 0; o->open_ms = elapsed_ms(since); return 0;
+            }
+        sleep_ms(a, 150);
+    }
+    return -ETIMEDOUT;
+}
+static unsigned folder_files(const char *path)
+{
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    unsigned n = 0;
+    for (struct dirent *e; (e = readdir(d));) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) n++;
+    closedir(d);
+    return n;
+}
+static void end_window(struct app *a, struct at_check *c, const struct opened *o)
+{
+    if (windows(a) >= 0 && find_window(a, o->window) >= 0) (void)close_program(a, c, o, 8000);
+}
+static unsigned check_installer(struct app *a, struct at_check *c, uint64_t t0)
+{
+    unsigned status = AT_PASS;
+    char folder[AT_TEXT_MAX];
+    struct stat st;
+    const char *slash = strrchr(c->arg, '/');
+    if (c->program[0] != '/' || c->arg[0] != '/' || !slash || slash == c->arg) { fail(c, &status, "bad_arg", 0); return status; }
+    snprintf(folder, sizeof(folder), "%.*s", (int)(slash - c->arg), c->arg);
+    if (stat(c->program, &st)) { at_set_reason(c, "fixture_absent"); return AT_SKIP; }
+    /* Never remove an installation this run did not make. */
+    if (!stat(folder, &st)) { at_set_reason(c, "fixture_preinstalled"); return AT_SKIP; }
+    take_snapshot(a);
+    int pid = launch(a, "shell-open", c->program);
+    at_figure_u(c->figures, sizeof(c->figures), "launch_ms", elapsed_ms(t0));
+    if (pid < 0) { fail(c, &status, "launch_refused", pid); return status; }
+    struct opened o = {0};
+    if (wait_window(a, (uint32_t)pid, t0, c->bound_ms, &o)) { fail(c, &status, "no_window", 0); return status; }
+    c->pid = o.pid;
+    char text[16]; snprintf(text, sizeof(text), "%u", (unsigned)o.pid); mark("pid", c->id, text);
+    at_figure_u(c->figures, sizeof(c->figures), "open_ms", o.open_ms);
+    struct winstate s = {0};
+    int e = wait_settled(a, c, o.window, t0, &s);
+    at_figure_u(c->figures, sizeof(c->figures), "first_frame_ms", s.first_ms == UINT32_MAX ? 0 : s.first_ms);
+    if (e == -ESRCH) { fail(c, &status, "window_closed_itself", 0); return status; }
+    if (e) { fail(c, &status, e == -EDEADLK ? "not_responding" : "not_settled", 0); end_window(a, c, &o); return status; }
+    at_figure_u(c->figures, sizeof(c->figures), "settled_ms", elapsed_ms(t0));
+    /* The product name: the setup's title up to " Setup" (NSIS "$(^Name) Setup: <page>"); its uninstaller's title
+     * starts with it. */
+    char title[DESK_TITLE_MAX + 1] = "", product[DESK_TITLE_MAX + 1];
+    (void)window_title(a, o.window, title, sizeof(title));
+    snprintf(product, sizeof(product), "%s", title);
+    char *setup = strstr(product, " Setup");
+    if (setup) *setup = 0;
+    /* First page (Components) -> Installation Folder; Install; the setup closes by itself or on Close. */
+    uint64_t t = du_now();
+    e = next_page(a, c, o.window, title, sizeof(title));
+    if (e) {
+        fail(c, &status, e == -ENOENT ? "install_window_gone" : e == -EACCES ? "install_not_focused" : "install_page_stuck", 0);
+        end_window(a, c, &o); return status;
+    }
+    at_figure_u(c->figures, sizeof(c->figures), "page_ms", elapsed_ms(t));
+    t = du_now();
+    e = finish_pages(a, c, o.window, o.pid, 60000);
+    at_figure_u(c->figures, sizeof(c->figures), "install_ms", elapsed_ms(t));
+    if (e) { fail(c, &status, e == -EACCES ? "install_not_focused" : "install_not_finished", 0); end_window(a, c, &o); return status; }
+    unsigned files = folder_files(folder);
+    at_figure_u(c->figures, sizeof(c->figures), "installed_files", files);
+    if (stat(c->arg, &st) || files < 2) { fail(c, &status, "install_incomplete", 0); return status; }
+    /* The registered uninstaller: Confirmation, Uninstall, Close. */
+    take_snapshot(a);
+    t = du_now();
+    pid = launch(a, "shell-open", c->arg);
+    if (pid < 0) { fail(c, &status, "uninstall_launch_refused", pid); return status; }
+    struct opened u = {0};
+    if (wait_window_titled(a, product, t, 30000, &u)) { fail(c, &status, "uninstall_no_window", 0); return status; }
+    at_figure_u(c->figures, sizeof(c->figures), "uninstall_open_ms", u.open_ms);
+    e = settle_within(a, c, u.window, PAGE_MS);
+    if (e == -ESRCH) { fail(c, &status, "uninstall_window_gone", 0); return status; }
+    if (e) { fail(c, &status, e == -EDEADLK ? "uninstall_not_responding" : "uninstall_not_settled", 0); end_window(a, c, &u); return status; }
+    (void)window_title(a, u.window, title, sizeof(title));
+    t = du_now();
+    e = next_page(a, c, u.window, title, sizeof(title));
+    if (e && e != -ENOENT) { fail(c, &status, e == -EACCES ? "uninstall_not_focused" : "uninstall_page_stuck", 0); end_window(a, c, &u); return status; }
+    if (!e) e = finish_pages(a, c, u.window, u.pid, 60000);
+    else e = wait_exit(a, u.window, u.pid, du_now(), 10000);
+    at_figure_u(c->figures, sizeof(c->figures), "uninstall_ms", elapsed_ms(t));
+    if (e) { fail(c, &status, e == -EACCES ? "uninstall_not_focused" : "uninstall_not_finished", 0); end_window(a, c, &u); return status; }
+    t = du_now();
+    while (!stat(folder, &st) && elapsed_ms(t) < 3000) sleep_ms(a, 100);
+    if (!stat(folder, &st)) {
+        at_figure_u(c->figures, sizeof(c->figures), "left_files", folder_files(folder));
+        fail(c, &status, "uninstall_incomplete", 0);
     }
     return status;
 }
@@ -775,7 +977,8 @@ static void run_check(struct app *a, struct at_check *c)
     unsigned s;
     c->figures[0] = 0; c->reason[0] = 0;
     switch (c->kind) {
-    case AT_KIND_PROGRAM: case AT_KIND_GL: case AT_KIND_WIN32: case AT_KIND_DOS: case AT_KIND_INSTALLER: s = check_launch(a, c, t0); break;
+    case AT_KIND_PROGRAM: case AT_KIND_GL: case AT_KIND_WIN32: case AT_KIND_DOS: s = check_launch(a, c, t0); break;
+    case AT_KIND_INSTALLER: s = check_installer(a, c, t0); break;
     case AT_KIND_MENU: s = check_menu(a, c); break;
     case AT_KIND_FRAMES: s = check_frames(a, c, t0); break;
     case AT_KIND_SCROLL: s = check_scroll(a, c); break;

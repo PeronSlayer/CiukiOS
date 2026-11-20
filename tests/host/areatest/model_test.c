@@ -231,6 +231,33 @@ static void test_filter(void)
     CHECK(at_fnv1a("a", 1, AT_FNV_SEED) == 0xe40c292cu);
 }
 
+/* fx-areafix1 GFX: the predicates of gfx.gl_fullscreen, gfx.gl_window,
+ * gfx.ddraw_fullscreen and inst.fixture against lines in the formats their
+ * emitters print (display_present.c, gfxdemo main.c, lease_input.c,
+ * win32/diagnostics.c; synthetic values). */
+static void test_gfx_predicates(void)
+{
+    static const struct { const char *pattern, *line; uint32_t pid; int hit; } cases[] = {
+        {"[display] present_lease=first-frame pid=%PID% ",
+         "[display] present_lease=first-frame pid=41 token=900 ms=12 path=render3d", 41, 1},
+        {"[display] present_lease=first-frame pid=%PID% ",
+         "[display] present_lease=first-frame pid=410 token=900 ms=12 path=copy", 41, 0},
+        {"[gfxdemo] benchmark seconds=5 *status=ok ",
+         "[console] [gfxdemo] benchmark seconds=5 scene=cube source=1024x768 frames=70 average_fps=14.00 frame_us=71428 "
+         "p95_us=80000 status=ok backend=hardware policy=Automatic", 41, 1},
+        {"[gfxdemo] benchmark seconds=3 *status=ok ",
+         "[console] [gfxdemo] benchmark seconds=3 status=fullscreen_refused result=-16", 41, 0},
+        {"[input] lease route=armed holder=%PID% ",
+         "[input] lease route=armed holder=41 relative=0 clip=0 speed=8 arms=3", 41, 1},
+        {"[win32] exit pid=%PID% code=00000000 reason=normal ",
+         "[win32] exit pid=41 code=00000000 reason=normal peak_commit=4096 peak_handles=1 threads=1", 41, 1},
+        {"[win32] exit pid=%PID% code=00000000 reason=normal ",
+         "[win32] exit pid=41 code=00000001 reason=normal peak_commit=4096 peak_handles=1 threads=1", 41, 0},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); i++)
+        CHECK(at_match(cases[i].pattern, cases[i].line, strlen(cases[i].line), cases[i].pid) == cases[i].hit);
+}
+
 int main(void)
 {
     test_parse();
@@ -240,6 +267,7 @@ int main(void)
     test_slice();
     test_kernel();
     test_filter();
+    test_gfx_predicates();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest model\n");
     return 0;
