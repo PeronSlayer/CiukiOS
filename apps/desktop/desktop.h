@@ -733,6 +733,19 @@ struct desktop {
     int monitor_off, monitor_failed, saver_external_running, saver_display_inhibited;
     int (*screen_control)(struct ciuki_screen_control *);
     int (*monitor_power)(int);
+    /* fx-idlework2: the kernel's change readiness replaces the timed polls
+     * of an idle session. Each: -1 not yet known, 1 the kernel reports the
+     * change (poll POLLIN), 0 refused (older kernel, no node): the former
+     * cadence applies. session_events: /dev/session (screen-saver policy and
+     * inhibition, power, backlight; session_seen the serials last read);
+     * net_events: /dev/net; media_events_on: the /dev/media watch;
+     * links_watched: 1 while every shortcut root has an armed directory
+     * watch (CIUKI_DIR_WATCH), so the 60 s rescan is not needed.
+     * saver_suppressed_seen: the saver was suppressed at the last tick (its
+     * idle time restarts when the suppression ends). */
+    int session_events, net_events, media_events_on, links_watched;
+    uint32_t session_seen[3];
+    int saver_suppressed_seen;
 
     /* Shell icons (desktop.c: libdeskui's Tango store, icon_map.c keys such as
      * "program:files"); NULL draws none. */
@@ -1494,6 +1507,7 @@ static inline int desk_popup_sizing(const struct desk_client *c)
     ((c->v3_style&3u)==DESK_V3_POPUP && (c->v3_style&DESK_V3_SIZING)) : desk_popup_border(c->v3_style)==4); }
 void desk_saver_config(struct desktop *);
 void desk_saver_tick(struct desktop *);
+uint64_t desk_saver_deadline(const struct desktop *, uint64_t now);   /* fx-idlework2 */
 int desk_saver_start(struct desktop *, unsigned kind);
 int desk_saver_input(struct desktop *, const struct ciuki_input_event *);
 void desk_input(struct desktop *, const struct ciuki_input_event *);

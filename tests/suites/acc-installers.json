@@ -90,7 +90,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -317,7 +318,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -522,7 +524,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -747,7 +750,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -972,7 +976,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -1144,7 +1149,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -1417,7 +1423,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -1641,7 +1648,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -1858,7 +1866,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -2075,7 +2084,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -2298,7 +2308,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -2529,7 +2540,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -2746,7 +2758,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -2976,7 +2989,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -3251,7 +3265,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -3499,7 +3514,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -3747,7 +3763,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -3995,7 +4012,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -4243,7 +4261,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -4491,7 +4510,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -4739,7 +4759,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -4992,7 +5013,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -5240,7 +5262,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -5493,7 +5516,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -5741,7 +5765,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -5994,7 +6019,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -6247,7 +6273,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -6500,7 +6527,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -6753,7 +6781,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -7006,7 +7035,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -7259,7 +7289,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -7512,7 +7543,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -7765,7 +7797,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -8018,7 +8051,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -8271,7 +8305,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -8524,7 +8559,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -8772,7 +8808,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -9024,7 +9061,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -9277,7 +9315,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -9530,7 +9569,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -9783,7 +9823,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -10031,7 +10072,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -10284,7 +10326,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -10532,7 +10575,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -10780,7 +10824,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -11041,7 +11086,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -11302,7 +11348,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -11550,7 +11597,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },

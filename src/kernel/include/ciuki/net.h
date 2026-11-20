@@ -127,6 +127,9 @@ bool netif_pop(struct netif *, struct net_packet *);
 void netif_snapshot(struct netif *, struct net_stats *);
 /* First running adapter, otherwise first detected adapter; no hardware I/O. */
 void net_state_snapshot(struct ciuki_net_state *);
+/* fx-idlework2: moves with every change of the NET_GET_STATE facts. */
+uint32_t net_state_serial(void);
+void net_state_changed(void);
 struct process;
 int net_devctl(struct process *, int32_t fd, uint32_t op, uint32_t address, uint32_t bytes);
 void net_mac_text(const uint8_t address[6], char text[18]);

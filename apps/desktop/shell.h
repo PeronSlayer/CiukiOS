@@ -483,6 +483,17 @@ void desk_shell_tray_damage(struct desktop *, int previous_width);
 int desk_shortcut_hides_extension(const char *name);   /* fx-deskurgent: ".lnk" is never shown (NeverShowExt) */
 const char *desk_volume_icon_name(int volume, int muted);   /* fx-deskurgent: Tango audio-volume-muted/low/medium/high */
 int desk_shell_power_update(struct desktop *, const struct ciuki_power_status *);
+/* fx-idlework2: /dev/session events and the status reads they replace. */
+#define DESK_SESSION_SCREEN 1u
+#define DESK_SESSION_POWER 2u
+#define DESK_SESSION_BACKLIGHT 4u
+#define DESK_STATUS_POWER 0u
+#define DESK_STATUS_BACKLIGHT 1u
+#define DESK_STATUS_REVALIDATE_NS 60000000000ull
+struct ciuki_session_events;
+unsigned desk_session_apply(struct desktop *, const struct ciuki_session_events *);
+uint64_t desk_status_interval(const struct desktop *, unsigned which, int display_refused);
+uint64_t desk_idle_wake(const struct desktop *, uint64_t now, int display_refused);
 /* G11: the power meter icon is shown (a valid record and "Show power meter
  * on taskbar"). */
 /* G11: after each status poll: EVENTS (NULL when unavailable) and QUERY's

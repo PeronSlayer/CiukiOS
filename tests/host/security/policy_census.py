@@ -90,8 +90,8 @@ def channel(root):
     return out
 
 
-DEVCTL = re.compile(r'#define ((?:AUDIO|MIXER|NET|COM|DISK|INPUT|LPT|MEDIA|CIUKI_SETUP|DISPLAY_GET)_\w+)\s+'
-                    r'(0x(?:4[1-9a-d][0-9a-fA-F]{2}|434f01[0-9a-fA-F]{2}|4c5001[0-9a-fA-F]{2}|5354[0-9a-fA-F]{4}))u\b')
+DEVCTL = re.compile(r'#define ((?:AUDIO|MIXER|NET|COM|DISK|INPUT|LPT|MEDIA|CIUKI_SETUP|DISPLAY_GET|SESSION|CIUKI_DIR)_\w+)\s+'
+                    r'(0x(?:4[1-9a-d][0-9a-fA-F]{2}|5301|434f01[0-9a-fA-F]{2}|4c5001[0-9a-fA-F]{2}|5354[0-9a-fA-F]{4}))u\b')
 
 
 def devctl(root):
@@ -421,6 +421,10 @@ MAP['devctl'] = {
     'MIXER_GET_LINE': (ANY + ' (mixer fd)', AUD + '::ciuki_mixer_line'),
     'MIXER_SET_LINE': ('designated desktop or SYSTEM; playback needs control fd, recording accepts observer (k04)', AUD + '::ciuki_mixer_line'),
     'NET_GET_STATE': (ANY + ' (net fd, copied state)', FILES + '::NET_GET_STATE'),
+    # fx-idlework2: change serials only (no facts); the facts stay behind their own calls' checks.
+    'SESSION_GET_EVENTS': (ANY + ' (session fd, copied change serials)', FILES + '::SESSION_GET_EVENTS'),
+    # fx-idlework2: FindFirstChangeNotification twin; the description's own READ right (sec-k03).
+    'CIUKI_DIR_WATCH': ('directory fd with the READ right (description rights, sec-k03)', FILES + '::CIUKI_DIR_WATCH'),
     'NET_QUERY_DRIVER_PACK': (ANY + ' (net fd, copied qualification)', H13N + '::NET_QUERY_DRIVER_PACK'),
     # fx-census: interface counters are public (GetIfEntry); the provider router is per logon session and
     # its machine policy (SET) administrator-only, the remote password change the caller's own identity.

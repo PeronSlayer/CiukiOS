@@ -10,8 +10,8 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-DEVCTL = re.compile(r'#define ((?:AUDIO|MIXER|NET|COM|DISK|INPUT|LPT|MEDIA|CIUKI_SETUP|DISPLAY_GET)_\w+)\s+'
-                    r'(0x(?:4[1-9a-d][0-9a-fA-F]{2}|434f01[0-9a-fA-F]{2}|4c5001[0-9a-fA-F]{2}|5354[0-9a-fA-F]{4}))u\b')
+DEVCTL = re.compile(r'#define ((?:AUDIO|MIXER|NET|COM|DISK|INPUT|LPT|MEDIA|CIUKI_SETUP|DISPLAY_GET|SESSION|CIUKI_DIR)_\w+)\s+'
+                    r'(0x(?:4[1-9a-d][0-9a-fA-F]{2}|5301|434f01[0-9a-fA-F]{2}|4c5001[0-9a-fA-F]{2}|5354[0-9a-fA-F]{4}))u\b')
 
 
 def numbers(root=ROOT):

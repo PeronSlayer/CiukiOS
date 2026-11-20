@@ -230,9 +230,10 @@ class AppGateTests(unittest.TestCase):
         result = subprocess.run([str(binary)], check=True, capture_output=True, text=True, env=self.env)
         self.assertEqual(result.stderr, "")
         # f9-02 adds /dev/ata0..3; fx-mesasavage (6fa102859) adds the
-        # /dev/dri directory and its card0 device. Both must be released.
-        self.assertEqual(result.stdout, "namespace teardown: gate_nodes_before=15 gate_nodes_after=16 "
-                                      "detached_nodes=16 freed_nodes=16 live_allocations=0\n")
+        # /dev/dri directory and its card0 device; fx-idlework2 /dev/session.
+        # All must be released.
+        self.assertEqual(result.stdout, "namespace teardown: gate_nodes_before=16 gate_nodes_after=17 "
+                                      "detached_nodes=17 freed_nodes=17 live_allocations=0\n")
 
     def test_gate_launch_environment_matches_metadata(self):
         source = (ROOT / "src/kernel/proc/supervisor.c").read_text()

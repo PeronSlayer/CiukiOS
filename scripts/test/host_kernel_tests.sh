@@ -490,6 +490,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/backlight_test.c" \
     "$root/src/kernel/core/backlight_model.c" -o "$out/backlight_test"
 "$out/backlight_test"
+# fx-idlework2: the /dev/session power serial on the production arbiter (moves only for the facts the desktop acts on).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/session_power_test.c" -o "$out/session_power_test"
+"$out/session_power_test"
 # fx-brightset: ThinkPad \CMOS brightness (T23 DSDT AML signature, SMI mailbox, read-back proof, UCMS steps).
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/thinkpad_cmos_test.c" \

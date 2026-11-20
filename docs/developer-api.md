@@ -2075,6 +2075,12 @@ char vendor[48];
 
 Read-only /dev/net carrier snapshot. IP configuration is reserved for lwIP.
 Initialize version/size and zero reserved fields before NET_GET_STATE.
+fx-idlework2: poll() on a /dev/net description reports POLLIN while it has
+not read (NET_GET_STATE) the current adapter state: presence, driver, MAC,
+link, running/quarantined/disabled state, reason or IPv4 address (the frame
+counters are not a change). Windows 98: the NDIS status indication
+(NdisMIndicateStatus media connect/disconnect) and the RNA connection
+events behind the tray's network icon; before, the tray re-read every 2 s.
 
 ```c
 #define CIUKI_NET_VERSION 1u
@@ -4721,6 +4727,112 @@ int32_t error;
 ```
 
 negative errno of the last SET, 0
+
+```c
+uint32_t reserved;
+};
+```
+
+fx-idlework2: session state change readiness, /dev/session (read-only,
+any native client). poll() reports POLLIN while the description has not
+read the current serials (the fx-26 model of /dev/mixer and /dev/media).
+SESSION_GET_EVENTS: record = struct ciuki_session_events, size = sizeof;
+returns the per-source serials and marks them read. A serial moves only
+when its content changed, never on an unchanged provider poll:
+screen = a CIUKI_DISPLAY_SCREEN policy revision (configuration, SPI and
+SC_SCREENSAVE/SC_MONITORPOWER commands, external saver status) or its
+display inhibition (`inhibited`); power = the call-73 STATUS facts the
+desktop acts on (provider, ownership, error, AC, lid, shutdown requests,
+per battery presence, state, charge percent and the 5-minute remaining-
+time threshold) or an EVENTS counter; backlight = the BRIGHTNESS record
+apart from its own sequence (method, flags, level, percent, firmware key
+changes, the last SET's result). The reader then takes the facts from the
+existing calls. Windows 98: WM_POWERBROADCAST PBT_APMPOWERSTATUSCHANGE
+(sent on AC/battery-flag changes and percentage steps), the screen saver
+started by USER's own idle timer through WM_SYSCOMMAND SC_SCREENSAVE.
+
+```c
+#define CIUKI_SESSION_VERSION 1u
+#define SESSION_GET_EVENTS 0x5301u
+struct ciuki_session_events {
+    uint32_t version;
+    uint32_t size;
+    uint32_t serial;
+```
+
+out: moves with any source below
+
+```c
+uint32_t screen;
+```
+
+out: screen-saver policy and display inhibition
+
+```c
+uint32_t power;
+```
+
+out: power status and events
+
+```c
+uint32_t backlight;
+```
+
+out: panel backlight record
+
+```c
+uint32_t reserved[2];
+};
+```
+
+fx-idlework2: native directory change notification on an open directory
+descriptor, the twin of the Win32 W32_F_WATCH (FindFirstChangeNotification
+/ FindNextChangeNotification) over the same VFS watch service (FAT, NTFS,
+CD-ROM media, network shares). ciuki_devctl(dirfd, CIUKI_DIR_WATCH, record,
+sizeof): the first call arms a watch of the directory for `filter`
+(CIUKI_DIR_NOTIFY_* = FILE_NOTIFY_CHANGE_* classes; `subtree` 0 or 1);
+every later call re-arms it (FindNextChangeNotification; filter and
+subtree of the first call stay). Once armed, poll() on the descriptor
+reports POLLIN after a matching change until the next re-arm (an unarmed
+directory stays always readable). The watch ends at the description's
+last close. Errors: ENOTDIR, EINVAL (filter/subtree/reserved), EOPNOTSUPP
+(a device-provider directory that has no watchable volume), ENOSPC (no
+watch left: VFS_WATCHES in all, 16 per process). out flags: WIDE when the
+subtree is too large to follow exactly and the watch signals any change
+of its volume (spurious, never lost).
+
+```c
+#define CIUKI_DIR_WATCH_VERSION 1u
+#define CIUKI_DIR_WATCH 0x4601u
+#define CIUKI_DIR_NOTIFY_FILE_NAME 0x001u
+#define CIUKI_DIR_NOTIFY_DIR_NAME 0x002u
+#define CIUKI_DIR_NOTIFY_ATTRIBUTES 0x004u
+#define CIUKI_DIR_NOTIFY_SIZE 0x008u
+#define CIUKI_DIR_NOTIFY_LAST_WRITE 0x010u
+#define CIUKI_DIR_NOTIFY_LAST_ACCESS 0x020u
+#define CIUKI_DIR_NOTIFY_CREATION 0x040u
+#define CIUKI_DIR_NOTIFY_SECURITY 0x100u
+#define CIUKI_DIR_NOTIFY_ALL 0x17fu
+#define CIUKI_DIR_WATCH_WIDE 1u
+struct ciuki_dir_watch {
+    uint32_t version;
+    uint32_t size;
+    uint32_t filter;
+```
+
+CIUKI_DIR_NOTIFY_*
+
+```c
+uint32_t subtree;
+```
+
+0 or 1
+
+```c
+uint32_t flags;
+```
+
+out: CIUKI_DIR_WATCH_*
 
 ```c
 uint32_t reserved;
@@ -11260,16 +11372,23 @@ STATS: payload the compositor's cumulative counters as u64 pairs (low,
   damage_px, copy_bytes; result 0.
 MENU: a = menu kind (0 the Start menu, else the SH_MENU_* kind a SUBMENU
   entry names), b = entry index; result = entries in that menu; payload
-  "label\ticon\taction\targ\tflags\thash16\thash32" (hashes: FNV-1a of
-  the pixels the menu draws, 0 without an icon).
+  "label\ticon\taction\targ\tflags\thash16\thash32\tclass" (hashes: FNV-1a
+  of the pixels the menu draws, 0 without an icon; class "generic" when
+  the picture is the default program icon, "document" for a file shown
+  with its type's icon, else "own", fx-areafix1).
 FRAMES: starts the frame-test script (selftest_frames.h); result 0, then
   one unsolicited AREATEST_RESULT (serial of the request, op FRAMES) with
-  the "desktop_frames ..." figure text.
+  the script's figures in the compact form of apps/areatest/model.h
+  at_frames_compact ("complete=C full=... move_bytes=...", fx-areafix1).
 WINDOW: a = window id; payload u32 pid, first-frame ms after launch
   (UINT32_MAX none), ms since the last frame, frames received, flags
   (1 unresponsive, 2 minimized, 4 closing, 8 focused), then (fx-areashots)
   i32 x, y, w, h: the window's frame with its drop shadow in screen
-  coordinates (desk_outer), the rectangle of its screenshot; 36 bytes.
+  coordinates (desk_outer), the rectangle of its screenshot (36 bytes),
+  then (fx-areafix1) ms since the last frame that was not a caret blink
+  (caret_damage.h), caret blinks received, and ms the latest PING has
+  waited for its PONG (0 when answered): 48 bytes (a reader of the first
+  20 or 36 still works).
 KEY: a = CIUKI_CONSUMER_* volume/brightness action, pressed and released
   through the desktop's own handler; payload u32 volume, muted,
   brightness index before, the same after, mixer state; result 0 or -errno.

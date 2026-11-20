@@ -20,6 +20,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/clock.h>
 #endif
+extern void net_state_changed(void) __attribute__((weak));   /* fx-idlework2: drivers/net.c (absent in host models) */
 struct ethernet_port {
     struct netif interface;
     uint8_t mac[6];
@@ -356,6 +357,8 @@ static void status(struct netif *n)
     }
     configured_dns(p);
     if (p->attached) dhcp_observe(p);
+    /* fx-idlework2: the address /dev/net reports (net_state_snapshot). */
+    if (old != current && net_state_changed) net_state_changed();
     cu_changed();
 }
 static err_t interface_init(struct netif *n)

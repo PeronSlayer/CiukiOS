@@ -131,6 +131,11 @@ struct power_source_counters {
     uint32_t sleep_requests, battery_low, critical, resumes, status_changes;
 };
 void power_source_counters(struct power_source_counters *);
+/* fx-idlework2: FNV-1a of the power facts the desktop acts on (provider,
+ * ownership, error, AC, lid, shutdown requests, the stop latch, per battery
+ * presence/unit/state/percent/5-minute threshold, the event counters); the
+ * /dev/session power serial moves only when it changes. */
+uint32_t power_source_fingerprint(const struct ciuki_power_status *, const struct power_source_counters *, bool halted);
 /* The first unmet standby qualification (CIUKI_POWER_STANDBY_*): an active
  * provider, its sleep capability, then a resume path for every native DMA
  * device (power_devices_resume_ready). Cache only. */

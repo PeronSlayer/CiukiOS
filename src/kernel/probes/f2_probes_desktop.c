@@ -476,6 +476,7 @@ static const char *native_handle_name(uint8_t kind)
     switch (kind) {
     case 0: return "none";
     case 1+PX_MEDIA: return "media";
+    case 1+PX_SESSION: return "session";
     case 1+PX_NET: return "net";
     case 1+PX_MIXER: return "mixer";
     case 1+PX_AUDIO: return "audio";

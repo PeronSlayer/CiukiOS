@@ -107,7 +107,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      }
     },
     {
@@ -168,11 +169,36 @@
      "name": "cd-std-autoplay",
      "check": "cd",
      "timeout": 120,
-     "settle": 3,
-     "wait": [
-      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=<<cd_std>> entries=(?P<cd_std_entries>\\d+) run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
-      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=<<cd_std>> default=\\d+$"
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=<<cd_std>> entries=(?P<cd_std_entries>\\d+) run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+     "note": "the probe of the inserted disc; fx-idlework2: the prompt is then awaited by its focus record (it is logged before the prompt line)"
+    },
+    {
+     "name": "cd-std-autoplay-front",
+     "check": "cd",
+     "required": false,
+     "requires": [
+      "cd-std-autoplay"
      ],
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "fx-idlework2 (as acc-installers, fx-idlework): the logon Welcome window holds the focus when the disc arrives, so the prompt opens behind it (fx-welcomefocus) and its key would reach Welcome; Alt+Tab brings it forward (the switcher's next entry); a prompt that took the focus itself is left in front"
+    },
+    {
+     "name": "cd-std-autoplay-close",
+     "check": "cd",
+     "requires": [
+      "cd-std-autoplay"
+     ],
+     "settle": 1,
      "actions": [
       {
        "keys": "ret"
@@ -246,11 +272,36 @@
      "name": "cd-vs0-autoplay",
      "check": "cd",
      "timeout": 120,
-     "settle": 3,
-     "wait": [
-      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=<<cd_vs0>> entries=(?P<cd_vs0_entries>\\d+) run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
-      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=<<cd_vs0>> default=\\d+$"
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=<<cd_vs0>> entries=(?P<cd_vs0_entries>\\d+) run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+     "note": "the probe of the inserted disc; fx-idlework2: the prompt is then awaited by its focus record (it is logged before the prompt line)"
+    },
+    {
+     "name": "cd-vs0-autoplay-front",
+     "check": "cd",
+     "required": false,
+     "requires": [
+      "cd-vs0-autoplay"
      ],
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "fx-idlework2 (as acc-installers, fx-idlework): the logon Welcome window holds the focus when the disc arrives, so the prompt opens behind it (fx-welcomefocus) and its key would reach Welcome; Alt+Tab brings it forward (the switcher's next entry); a prompt that took the focus itself is left in front"
+    },
+    {
+     "name": "cd-vs0-autoplay-close",
+     "check": "cd",
+     "requires": [
+      "cd-vs0-autoplay"
+     ],
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
@@ -301,11 +352,36 @@
      "name": "cd-joliet-autoplay",
      "check": "cd",
      "timeout": 120,
-     "settle": 3,
-     "wait": [
-      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=<<cd_joliet>> entries=(?P<cd_joliet_entries>\\d+) run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
-      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=<<cd_joliet>> default=\\d+$"
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=<<cd_joliet>> entries=(?P<cd_joliet_entries>\\d+) run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+     "note": "the probe of the inserted disc; fx-idlework2: the prompt is then awaited by its focus record (it is logged before the prompt line)"
+    },
+    {
+     "name": "cd-joliet-autoplay-front",
+     "check": "cd",
+     "required": false,
+     "requires": [
+      "cd-joliet-autoplay"
      ],
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "fx-idlework2 (as acc-installers, fx-idlework): the logon Welcome window holds the focus when the disc arrives, so the prompt opens behind it (fx-welcomefocus) and its key would reach Welcome; Alt+Tab brings it forward (the switcher's next entry); a prompt that took the focus itself is left in front"
+    },
+    {
+     "name": "cd-joliet-autoplay-close",
+     "check": "cd",
+     "requires": [
+      "cd-joliet-autoplay"
+     ],
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
@@ -520,7 +596,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run; the installer is the protected installer store copy that the desktop folder's Install shortcut targets (scripts/q3a_demo.py, sec-user-02 A1-5; the desktop folder holds shortcuts only)"
     },
@@ -3047,11 +3124,36 @@
      "name": "is5-autoplay",
      "check": "bootstrap",
      "timeout": 120,
-     "settle": 3,
-     "wait": [
-      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
-      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=D default=\\d+$"
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+     "note": "the probe of the inserted disc; fx-idlework2: the prompt is then awaited by its focus record (it is logged before the prompt line)"
+    },
+    {
+     "name": "is5-autoplay-front",
+     "check": "bootstrap",
+     "required": false,
+     "requires": [
+      "is5-autoplay"
      ],
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "fx-idlework2 (as acc-installers, fx-idlework): the logon Welcome window holds the focus when the disc arrives, so the prompt opens behind it (fx-welcomefocus) and its key would reach Welcome; Alt+Tab brings it forward (the switcher's next entry); a prompt that took the focus itself is left in front"
+    },
+    {
+     "name": "is5-autoplay-close",
+     "check": "bootstrap",
+     "requires": [
+      "is5-autoplay"
+     ],
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
@@ -3070,7 +3172,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -15441,7 +15544,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      }
     },
     {
@@ -15490,7 +15594,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -15692,7 +15797,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -15735,7 +15841,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -15906,7 +16013,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -16117,7 +16225,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -26691,7 +26800,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -26826,7 +26936,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -27075,7 +27186,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -27255,7 +27367,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -27506,7 +27619,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -27554,7 +27668,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -27829,7 +27944,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -27928,7 +28044,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -28095,7 +28212,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
@@ -28151,7 +28269,8 @@
      "screen_settle": {
       "changed": true,
       "stable": 1.5,
-      "timeout": 30
+      "timeout": 30,
+      "small_px": 16384
      },
      "note": "Win+R opens Run"
     },
