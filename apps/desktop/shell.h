@@ -461,6 +461,9 @@ void desk_shell_tooltip_text(const struct desktop *, char *, size_t);   /* fx-w9
 /* fx-deskmotion2: the hover tooltip's fade-in (shell.c draw_tooltip). */
 #define SH_TIP_FADE_NS 150000000ull
 #define SH_TIP_FADE_STEPS 9u   /* one a refresh at 60 Hz */
+/* fx-followups1: fading out takes 100 ms in 6 steps (the UX guideline for frequent operations). */
+#define SH_TIP_OUT_NS 100000000ull
+#define SH_TIP_OUT_STEPS 6u
 int desk_tooltip_fades(const struct desktop *);
 unsigned desk_tooltip_fade_step(const struct desktop *);   /* SH_TIP_FADE_STEPS: opaque */
 int desk_shell_clock_width_at(const struct desktop *, uint64_t);

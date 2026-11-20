@@ -1052,7 +1052,7 @@ static struct desk_frame_style frame_style(struct desktop *d, int i)
             d->shell && !c->owner_id && (c->v3_style&3)!=DESK_V3_TOOL && !desk_dialog_window(c) ? DESK_TB_CLOSE|DESK_TB_MINIMIZE|(desk_can_zoom(c) ? DESK_TB_COLLAPSE : 0) : DESK_TB_CLOSE,
         .hot=hot, .pressed=hot && code==d->title_down && (d->buttons&1u) ? hot : 0};
 }
-static void window(struct desktop *d, int i, struct desk_box clip)
+static void window_draw(struct desktop *d, int i, struct desk_box clip)
 {
     /* Every window (programs, the DOS window, the built-in About/Run/Shut
      * Down/message windows) goes through theme.c desk_paint_frame, the
@@ -1111,6 +1111,79 @@ static void window(struct desktop *d, int i, struct desk_box clip)
             if (gy >= f.y+DESK_TITLE)
                 desk_paint_fill(&p,f.x+f.w-3,gy,1,2,t->dark);
         }
+    }
+}
+/* fx-followups1: the tooltip fade's steps and alphas (client.c keeps the
+ * clocks; window-animations.md section 8). Here, not in client.c, so that every
+ * build of the compositor carries them. */
+unsigned desk_tip_in_step(const struct desktop *d, uint64_t start)
+{
+    if (d->now_ns<start) return 1;
+    uint64_t step=(d->now_ns-start)/(SH_TIP_FADE_NS/SH_TIP_FADE_STEPS)+1;
+    return step>SH_TIP_FADE_STEPS ? SH_TIP_FADE_STEPS : (unsigned)step;
+}
+unsigned desk_tip_out_step(const struct desktop *d, uint64_t start)
+{
+    if (d->now_ns<start) return 1;
+    uint64_t step=(d->now_ns-start)/(SH_TIP_OUT_NS/SH_TIP_OUT_STEPS)+1;
+    return step>SH_TIP_OUT_STEPS ? SH_TIP_OUT_STEPS : (unsigned)step;
+}
+unsigned desk_tip_alpha(const struct desktop *d, const struct desk_client *c)
+{
+    if (!c->tip_in_ns) return 256;
+    return desk_tip_in_step(d,c->tip_in_ns)*256u/SH_TIP_FADE_STEPS;
+}
+unsigned desk_tip_ghost_alpha(const struct desktop *d, unsigned slot)
+{
+    const struct desk_tip_ghost *g=&d->tip_ghost[slot];
+    if (!g->pixels) return 0;
+    return 256u-desk_tip_out_step(d,g->start_ns)*256u/SH_TIP_OUT_STEPS;
+}
+int desk_tip_active(const struct desktop *d)
+{
+    for (unsigned k=0;k<DESK_TIP_GHOSTS;k++) if (d->tip_ghost[k].pixels) return 1;
+    for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].tip_in_ns) return 1;
+    return 0;
+}
+/* fx-followups1: out = under + (over - under) * a / 256 per channel, a in 0..256
+ * (the shell tooltip's blend, shell.c draw_tooltip). */
+static void blend_rows(uint32_t *dst, const uint32_t *over, int n, uint32_t a)
+{
+    for (int x=0;x<n;x++) {
+        uint32_t p=dst[x], q=over[x];
+        uint32_t rb=((p&0xff00ffu)*(256u-a)+(q&0xff00ffu)*a)>>8&0xff00ffu;
+        uint32_t g=((p&0x00ff00u)*(256u-a)+(q&0x00ff00u)*a)>>8&0x00ff00u;
+        dst[x]=(q&0xff000000u)|rb|g;
+    }
+}
+/* A tooltip window that is fading in is composed over what lies below it:
+ * those pixels are saved before the window is drawn and blended back
+ * (client.c desk_tip_*; docs/design/window-animations.md section 8). */
+static void window(struct desktop *d, int i, struct desk_box clip)
+{
+    struct desk_client *c=&d->clients[i];
+    unsigned a=desk_tip_alpha(d,c);
+    struct desk_box b;
+    uint32_t *under;
+    if (a>=256 || !desk_intersect(desk_outer(c),clip,&b) || !(under=malloc((size_t)b.w*(size_t)b.h*4u))) { window_draw(d,i,clip); return; }
+    for (int y=0;y<b.h;y++) memcpy(under+(size_t)y*(size_t)b.w,d->pixels+(size_t)(b.y+y)*d->width+(size_t)b.x,(size_t)b.w*4u);
+    window_draw(d,i,clip);
+    for (int y=0;y<b.h;y++) blend_rows(under+(size_t)y*(size_t)b.w,d->pixels+(size_t)(b.y+y)*d->width+(size_t)b.x,b.w,a);
+    for (int y=0;y<b.h;y++) memcpy(d->pixels+(size_t)(b.y+y)*d->width+(size_t)b.x,under+(size_t)y*(size_t)b.w,(size_t)b.w*4u);
+    free(under);
+}
+/* Tooltips that went (client.c desk_tip_out): their last pixels over the
+ * new screen, fading away. The new screen is already composed in clip. */
+static void tip_ghosts(struct desktop *d, struct desk_box clip)
+{
+    for (unsigned k=0;k<DESK_TIP_GHOSTS;k++) {
+        const struct desk_tip_ghost *g=&d->tip_ghost[k];
+        struct desk_box b;
+        unsigned a=desk_tip_ghost_alpha(d,k);
+        if (!g->pixels || !a || !desk_intersect(g->box,clip,&b)) continue;
+        for (int y=0;y<b.h;y++)
+            blend_rows(d->pixels+(size_t)(b.y+y)*d->width+(size_t)b.x,
+                       g->pixels+(size_t)(b.y-g->box.y+y)*(size_t)g->box.w+(size_t)(b.x-g->box.x),b.w,a);
     }
 }
 /* Programs that open a desktop window receive their channel at fd 3. */
@@ -1734,7 +1807,7 @@ int desk_web_paint(struct desktop *d,struct desk_box clip)
 }
 static int client_only(const struct desktop *d, struct desk_box clip)
 {
-    if (d->geometry_outline || d->v3_outline_window || d->animation.active || d->menu_open || d->sh.levels || d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.power_open || d->sh.osd_until_ns || d->sh.tooltip || (d->sh.text_editor && d->sh.text_editor->popup) || desk_shell_chrome_intersects(d,clip) || d->sh.switcher ||
+    if (desk_tip_active(d) || d->geometry_outline || d->v3_outline_window || d->animation.active || d->menu_open || d->sh.levels || d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.power_open || d->sh.osd_until_ns || d->sh.tooltip || (d->sh.text_editor && d->sh.text_editor->popup) || desk_shell_chrome_intersects(d,clip) || d->sh.switcher ||
         clip.y<DESK_TOPBAR || (d->shell && !(clip.x+clip.w<=desk_taskbar(d).x || clip.x>=desk_taskbar(d).x+desk_taskbar(d).w || clip.y+clip.h<=desk_taskbar(d).y || clip.y>=desk_taskbar(d).y+desk_taskbar(d).h)))
         return -1;
     for (int i=0;i<DESK_CLIENTS;i++) {
@@ -1818,6 +1891,7 @@ static void scene(struct desktop *d, struct desk_box clip)
     }
     if (d->shell && !bar_painted) paint_bars(d,clip);
     if (d->shell && desk_shell_overlay) desk_shell_overlay(d,clip);
+    tip_ghosts(d,clip);   /* fx-followups1: tooltips fading out */
     if (d->animation.active) {
         /* fx-deskmotion: caption bands, the trailing one first (client.c
          * desk_animation_outline): one-colour rows, engine fills. */

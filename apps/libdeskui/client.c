@@ -745,7 +745,9 @@ static void popups_sync_view(struct du_window *w, struct du_owned *tool)
         for (unsigned k = 0; k < DU_POPUPS && !o; k++) if (w->owned_popups[k].state <= 0) o = &w->owned_popups[k];
         if (!o) { popups_fallback(w, key); return; }
         unsigned owner = tool ? tool->n : want[j].view ? w->owned.n : 0;
-        if (owned_create(w, o, want[j].box.w, want[j].box.h, owner, DESK_V3_POPUP | DESK_OWNED_NOACTIVATE, 1,
+        /* fx-followups1: a tooltip fades in and out (the desktop's DESK_V3_TIP); menus and lists do not. */
+        if (owned_create(w, o, want[j].box.w, want[j].box.h, owner,
+                         DESK_V3_POPUP | DESK_OWNED_NOACTIVATE | (want[j].kind == DU_POPUP_TIP ? DESK_V3_TIP : 0), 1,
                          want[j].box.x, want[j].box.y, want[j].alt_x, want[j].alt_y, " ")) {
             if (errno == EAGAIN) return;   /* the queue is full: next turn */
             fprintf(stderr, "[deskui] pop-up window failed: %s\n", strerror(errno));

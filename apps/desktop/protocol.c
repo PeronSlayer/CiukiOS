@@ -549,6 +549,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
                 (p->style&(DESK_V3_MODAL|DESK_V3_DESKTOP)))) ||
             ((p->style&DESK_V3_DESKTOP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_TOPMOST|DESK_V3_MODAL)))) ||
             ((p->style&DESK_V3_POPUP_BITS) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_DESKTOP))) ||
+            ((p->style&DESK_V3_TIP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_DESKTOP|DESK_V3_MODAL)))) ||
             (!!p->owner != !!p->owner_generation) || ((p->style&DESK_V3_MODAL) && !p->owner)) return 0;
         if (n==44+p->count) {
             if (desk_get32(b+36+p->count)!=DESK_V3_CREATE_STATE_VERSION) return 0;
@@ -571,7 +572,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
         if (((p->style&DESK_OWNED_NOACTIVATE) && ((p->style&3)!=DESK_V3_POPUP ||
                 (p->style&(DESK_V3_MODAL|DESK_V3_DESKTOP)))) || p->flags>3 || (p->style&~(DESK_V3_STYLES|DESK_OWNED_NOACTIVATE)) || (p->style&3)>DESK_V3_TOOL ||
             ((p->style&DESK_V3_DESKTOP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_TOPMOST|DESK_V3_MODAL)))) ||
-            ((p->style&DESK_V3_POPUP_BITS) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_DESKTOP)))) return 0;
+            ((p->style&DESK_V3_POPUP_BITS) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_DESKTOP))) ||
+            ((p->style&DESK_V3_TIP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_DESKTOP|DESK_V3_MODAL))))) return 0;
         expected=28; break;
     case DESK_V3_LIMITS:
         if (!client || n!=16) return 0;
@@ -717,7 +719,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
         if (((p->style&DESK_OWNED_NOACTIVATE) && ((p->style&3)!=DESK_V3_POPUP ||
                 (p->style&(DESK_V3_MODAL|DESK_V3_DESKTOP)))) || !p->serial || p->flags>3 || (p->style&~(DESK_V3_STYLES|DESK_OWNED_NOACTIVATE)) || (p->style&3)>DESK_V3_TOOL ||
             ((p->style&DESK_V3_DESKTOP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_TOPMOST|DESK_V3_MODAL)))) ||
-            ((p->style&DESK_V3_POPUP_BITS) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_DESKTOP)))) return 0;
+            ((p->style&DESK_V3_POPUP_BITS) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_DESKTOP))) ||
+            ((p->style&DESK_V3_TIP) && ((p->style&3)!=DESK_V3_POPUP || (p->style&(DESK_V3_DESKTOP|DESK_V3_MODAL))))) return 0;
         expected=32; break;
     case DESK_V3_RESULT:
         if (client || n!=8) return 0;
@@ -1044,6 +1047,8 @@ int desk_parse(const struct ciuki_message *m, int client,
             ((p->style&DESK_V3_POPUP) && (p->style&DESK_V3_CONTEXTHELP)) ||
             /* fx-owned-dialogs-2: a no-activate window is a pop-up (menu, list, tip) */
             ((p->style&DESK_OWNED_NOACTIVATE) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_MODAL))) ||
+            /* fx-followups1: a tooltip is a no-activate pop-up */
+            ((p->style&DESK_V3_TIP) && !(p->style&DESK_OWNED_NOACTIVATE)) ||
             /* fx-bc-ax8: a tool window (floating control bar) is neither modal nor a pop-up */
             (p->style&3)==3 || ((p->style&3)==DESK_V3_TOOL && (p->style&(DESK_V3_MODAL|DESK_V3_CONTEXTHELP)))) return 0;
         if (m->length>=20) {

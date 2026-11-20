@@ -34,7 +34,7 @@ THK_THUNKDATA16LS db 'LS01'
             dd 5678EF01h        ; 04 checksum (equal to the 32-bit side's)
             dd 0                ; 08 targetTable (16:16, set in DllEntryPoint)
             dd 0                ; 0C firstTime
-ls_table    dd 5 dup (0)        ; Ls16Mul, Ls16Fill, Ls16Rect, Ls16Sub, Ls16Regs
+ls_table    dd 7 dup (0)        ; Ls16Mul, Ls16Fill, Ls16Rect, Ls16Sub, Ls16Regs, Ls16Common, Ls16Ot
 data32ls    db 'THK_THUNKDATA32LS', 0
 connected_ls dw 0
 name16      db 'THKDLL16.DLL', 0
@@ -47,7 +47,7 @@ assume cs:_TEXT, ds:DGROUP
 extrn ThunkConnect16:far
 extrn C16ThkSL01:far
 public DllEntryPoint, ThkAdd, ThkNeg, ThkConnected, ThkLs
-public Ls16Mul, Ls16Fill, Ls16Rect, Ls16Sub, Ls16Regs
+public Ls16Mul, Ls16Fill, Ls16Rect, Ls16Sub, Ls16Regs, Ls16Common, Ls16Ot
 ; BOOL FAR PASCAL DllEntryPoint(DWORD dwReason, WORD hInst, WORD wDS,
 ;                               WORD wHeapSize, DWORD dwReserved1, WORD wReserved2)
 DllEntryPoint proc far
@@ -84,6 +84,10 @@ DllEntryPoint proc far
             mov word ptr ls_table+0Eh, cs
             mov word ptr ls_table+10h, offset Ls16Regs
             mov word ptr ls_table+12h, cs
+            mov word ptr ls_table+14h, offset Ls16Common
+            mov word ptr ls_table+16h, cs
+            mov word ptr ls_table+18h, offset Ls16Ot
+            mov word ptr ls_table+1Ah, cs
             push ds
             push offset name16
             push ds
@@ -201,5 +205,35 @@ Ls16Regs proc far
             mov cx, 77h
             retf
 Ls16Regs endp
+; fx-followups1: Windows 9x Common32ThkLS target. Entered by a 0x66 far
+; return frame (8 bytes) at SS:SP, then 32 bytes of scratch space, then the
+; 32-bit arguments (Wine 10.0 krnl386.exe16/thunk.c Common32ThkLS): DI is
+; the target number * 4, the stub returns AX = a + b, DX = DI, BL = 8 (the
+; bytes the 32-bit caller loses) and returns with a 0x66 lret. It writes the
+; scratch space to prove it exists.
+Ls16Common proc far
+            mov bp, sp
+            mov word ptr [bp+8], 0BEEFh
+            mov word ptr [bp+38], 0CAFEh
+            mov ax, [bp+40]
+            add ax, [bp+44]
+            mov dx, di
+            mov bx, 8
+            db 66h, 0CBh            ; retfd: pop EIP and the 4-byte CS slot
+Ls16Common endp
+; fx-followups1: Windows 9x OT_32ThkLSF relay (Wine krnl386.exe16 OT_32ThkLSF):
+; a 16-bit far return, then {count, a, b}. It returns AX = a + b, DX = 55h,
+; writes 0AAAAh over `a` (the 32-bit side reads it back) and pops the 6
+; argument bytes with RETF 6.
+Ls16Ot proc far
+            push bp
+            mov bp, sp
+            mov ax, [bp+8]
+            add ax, [bp+10]
+            mov dx, 55h
+            mov word ptr [bp+8], 0AAAAh
+            pop bp
+            retf 6
+Ls16Ot endp
 _TEXT ends
 end

@@ -755,6 +755,104 @@ static void test_tooltips(const char *dir)
     puts("PASS tooltips and What's This?: owned pop-up windows below the pointer, above it at the screen edge");
 }
 
+/* fx-followups1: a tooltip pop-up fades in over the screen below it and fades out over the screen it
+ * leaves (docs/design/window-animations.md section 8), under the Effects switch. The steps are put on
+ * the clock one by one and the frames compared: the tooltip's distance from the screen without it
+ * grows 1 -> 5 -> 9 of 9 steps and shrinks over 6 steps to nothing. */
+static void set_time(uint64_t t) { if (t > now) now = t; d->now_ns = now; }
+static uint64_t box_distance(const uint32_t *a, const uint32_t *b, struct desk_box r)
+{
+    uint64_t sum = 0;
+    for (int y = r.y; y < r.y + r.h; y++)
+        for (int x = r.x; x < r.x + r.w; x++) {
+            uint32_t p = a[(size_t)y * d->width + (size_t)x], q = b[(size_t)y * d->width + (size_t)x];
+            for (unsigned sh = 0; sh < 24; sh += 8) { int u = (int)(p >> sh & 255), v = (int)(q >> sh & 255); sum += (uint64_t)(u > v ? u - v : v - u); }
+        }
+    return sum;
+}
+static void composite_to(uint32_t *out)
+{
+    desk_composite(d, (struct desk_box){0, 0, (int32_t)d->width, (int32_t)d->height});
+    memcpy(out, d->pixels, (size_t)d->width * d->height * 4);
+}
+static void test_tooltip_fade(const char *dir)
+{
+    struct appearance saved = desk_appearance; int saved_active = desk_appearance_active;
+    ap_default(&desk_appearance, 0); desk_appearance.effects |= AP_MENU_ANIMATION; desk_appearance_active = 1;
+    static const char *const buttons[2] = {"OK", "Cancel"};
+    du_form_dialog(&ui, 9610, "Tips", "Hover the button.", 320, 150, buttons, 2, 1);
+    struct du_widget *b = du_property_control(&ui, 4, DU_BUTTON, 9611, (struct du_rect){20, 40, 120, 24}, "&Details");
+    du_set_tip(b, "Shows the details of the selected entry");
+    pump();
+    int dlg = dialog_slot(); assert(dlg >= 0);
+    struct desk_client *D = &d->clients[dlg];
+    struct desk_box content = desk_content(D);
+    struct du_rect bb = ui.dialog.items[4].box;
+    int mx = content.x + bb.x + 10, my = content.y + bb.y + 8;
+    if (now < ui.now) set_time(ui.now);
+    point(mx, my);
+    size_t pixels = (size_t)d->width * d->height;
+    uint32_t *below = malloc(pixels * 4), *frame = malloc(pixels * 4);
+    assert(below && frame);
+    composite_to(below);   /* the screen without the tooltip, the pointer where it will hover */
+    set_time(now + 700000000ull); pump();
+    assert(ui.tip.visible && popup_count() == 1);
+    int t = popup_slot(0); struct desk_client *T = &d->clients[t];
+    /* The toolkit marks its tooltip (not its menus or lists); the desktop is fading it in. */
+    assert((T->v3_style & DESK_V3_TIP) && (T->v3_style & DESK_OWNED_NOACTIVATE) && T->tip_in_ns && desk_tip_active(d));
+    struct desk_box box = T->frame;
+    uint64_t start = T->tip_in_ns, step_in = SH_TIP_FADE_NS / SH_TIP_FADE_STEPS;
+    set_time(start); desk_tip_tick(d); composite_to(frame);
+    assert(desk_tip_alpha(d, T) == 1 * 256 / SH_TIP_FADE_STEPS);
+    uint64_t d1 = box_distance(frame, below, box);
+    capture(dir, "tooltip-fade-in-1");
+    set_time(start + 4 * step_in); desk_tip_tick(d); composite_to(frame);
+    assert(desk_tip_alpha(d, T) == 5 * 256 / SH_TIP_FADE_STEPS);
+    uint64_t d5 = box_distance(frame, below, box);
+    capture(dir, "tooltip-fade-in-5");
+    set_time(start + 8 * step_in); desk_tip_tick(d); composite_to(frame);
+    assert(!T->tip_in_ns && desk_tip_alpha(d, T) == 256 && !desk_tip_active(d));
+    uint64_t d9 = box_distance(frame, below, box);
+    capture(dir, "tooltip-fade-in-9");
+    assert(d1 > 0 && d1 < d5 && d5 < d9);
+    /* Step 1 is a faint tooltip: no more than a ninth of the opaque difference (plus rounding). */
+    assert(d1 * 5 < d9);
+    /* Away from the tooltip: it goes, and its last pixels fade over the screen it leaves. */
+    uint32_t *opaque = malloc(pixels * 4); assert(opaque); memcpy(opaque, frame, pixels * 4);
+    point(mx + 200, my + 60);
+    assert(popup_count() == 0);
+    unsigned ghosts = 0; const struct desk_tip_ghost *G = NULL;
+    for (unsigned k = 0; k < DESK_TIP_GHOSTS; k++) if (d->tip_ghost[k].pixels) { ghosts++; G = &d->tip_ghost[k]; }
+    assert(ghosts == 1 && G->box.x == box.x && G->box.y == box.y && G->box.w == box.w && G->box.h == box.h && desk_tip_active(d));
+    uint64_t out_start = G->start_ns, step_out = SH_TIP_OUT_NS / SH_TIP_OUT_STEPS;
+    set_time(out_start); desk_tip_tick(d); composite_to(frame);
+    uint64_t o1 = box_distance(frame, below, box);
+    capture(dir, "tooltip-fade-out-1");
+    set_time(out_start + 2 * step_out); desk_tip_tick(d); composite_to(frame);
+    uint64_t o3 = box_distance(frame, below, box);
+    capture(dir, "tooltip-fade-out-3");
+    set_time(out_start + 4 * step_out); desk_tip_tick(d); composite_to(frame);
+    uint64_t o5 = box_distance(frame, below, box);
+    capture(dir, "tooltip-fade-out-5");
+    assert(desk_tip_active(d) && o1 < d9 && o1 > o3 && o3 > o5 && o5 > 0);
+    set_time(out_start + 5 * step_out); desk_tip_tick(d); composite_to(frame);
+    assert(!desk_tip_active(d) && box_distance(frame, below, box) == 0);
+    /* The setting off: appears and goes at once, no clock, no ghost. */
+    desk_appearance.effects &= ~AP_MENU_ANIMATION;
+    point(mx, my); composite_to(below);
+    set_time(now + 700000000ull); pump();
+    assert(ui.tip.visible && popup_count() == 1);
+    T = &d->clients[popup_slot(0)];
+    assert((T->v3_style & DESK_V3_TIP) && !T->tip_in_ns && !desk_tip_active(d) && desk_tip_alpha(d, T) == 256);
+    point(mx + 200, my + 60);
+    assert(popup_count() == 0 && !desk_tip_active(d));
+    free(below); free(frame); free(opaque);
+    desk_appearance = saved; desk_appearance_active = saved_active;
+    key(DU_KEY_ESC);
+    assert(!ui.dialog.kind);
+    puts("PASS fx-followups1 tooltip pop-ups fade in (1, 5, 9 of 9) and out (6 steps) under the Effects switch; menus and lists unmarked");
+}
+
 /* The protocol forms of round 2: a no-activate window is a frameless,
  * modeless pop-up; the 28-byte request carries the alternative place; a
  * pop-up's CONFIGURE carries the place the desktop chose. */
@@ -978,6 +1076,7 @@ int main(int argc, char **argv)
     test_menu_outside(dir);
     test_combo_outside(dir);
     test_tooltips(dir);
+    test_tooltip_fade(dir);
     test_in_window_stack();
     test_protocol_forms();
     test_tool_window(dir);

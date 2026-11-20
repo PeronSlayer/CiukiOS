@@ -48,7 +48,7 @@ _Static_assert(__builtin_offsetof(struct du_emoji_entry,sequence)==8,"emoji sequ
 _Static_assert(__builtin_offsetof(struct du_emoji_entry,name)==8+sizeof(void *),"emoji name offset");
 _Static_assert(__builtin_offsetof(struct du_emoji_entry,keywords)==8+2*sizeof(void *),"emoji keywords offset");
 _Static_assert(DESK_V3_DESKTOP==32u,"Web desktop style ABI");
-_Static_assert(DESK_V3_STYLES==261695u,"desktop style mask ABI including caption icon suppression");
+_Static_assert(DESK_V3_STYLES==523839u,"desktop style mask ABI including caption icon suppression");
 _Static_assert(DESK_V3_BORDER==512u,"fx-bc-w32q round 6 WS_BORDER captionless frame");
 _Static_assert(DESK_V3_DLGFRAME==1024u,"fx-bc-w32q round 6 WS_DLGFRAME captionless frame");
 _Static_assert(DESK_V3_NOTASK==2048u,"fx-bc-w32q round 6 tool pop-up off the taskbar");
@@ -59,6 +59,9 @@ _Static_assert(DESK_V3_SIZING==65536u,"independent sizing capability ABI");
 _Static_assert(DESK_V3_NOICON==131072u,"caption without system menu ABI");
 _Static_assert(DESK_V3_POPUP_BITS==130560u,"captionless popup capabilities ABI");
 _Static_assert(DESK_OWNED_NOACTIVATE==64u&&(DESK_OWNED_NOACTIVATE&DESK_V3_STYLES)==0u,"fx-sfix-r7 owned no-activate bit is not a v3 frame bit");
+/* fx-followups1: the tooltip bit is no frame bit, is accepted for v3 windows and owned pop-ups, and clears every owned-only bit. */
+_Static_assert(DESK_V3_TIP==262144u&&(DESK_V3_STYLES&DESK_V3_TIP)==DESK_V3_TIP&&(DESK_OWNED_STYLES&DESK_V3_TIP)==DESK_V3_TIP,"tooltip fade bit ABI");
+_Static_assert((DESK_V3_TIP&(DESK_V3_POPUP_BITS|DESK_V3_NOICON|DESK_OWNED_NOACTIVATE|DESK_V3_DESKTOP|DESK_V3_TOPMOST|DESK_V3_MODAL))==0u,"tooltip fade bit overlaps a frame, owned or window bit");
 _Static_assert(CIUKI_NETWORK_ENUM==5u,"WNet includes device-less resources");
 /* fx-bc-ax8 round 4: named pipe actions and states (enums are not dumped). */
 _Static_assert(CIUKI_NPIPE_CREATE==1&&CIUKI_NPIPE_OPEN==2&&CIUKI_NPIPE_LISTEN==3&&CIUKI_NPIPE_DISCONNECT==4,"npipe actions");
@@ -1075,7 +1078,7 @@ _Static_assert(CTRL_BREAK_EVENT==1u,"fx-w32console CTRL_BREAK_EVENT");
 _Static_assert(CTRL_CLOSE_EVENT==2u,"fx-w32console CTRL_CLOSE_EVENT");
 #include "../../apps/desktop/protocol.h"
 _Static_assert(DESK_V3_DESKTOP==32u,"Web desktop style ABI");
-_Static_assert(DESK_V3_STYLES==261695u,"desktop style mask ABI including caption icon suppression");
+_Static_assert(DESK_V3_STYLES==523839u,"desktop style mask ABI including caption icon suppression");
 _Static_assert(DESK_V3_BORDER==512u,"fx-bc-w32q round 6 WS_BORDER captionless frame");
 _Static_assert(DESK_V3_DLGFRAME==1024u,"fx-bc-w32q round 6 WS_DLGFRAME captionless frame");
 _Static_assert(DESK_V3_NOTASK==2048u,"fx-bc-w32q round 6 tool pop-up off the taskbar");

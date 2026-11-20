@@ -175,8 +175,6 @@ KERNEL32 = _table([
     (None, '''        
             ThunkTheTemplateHandle
          GDIReallyCares   
-           OT_32ThkLSF  
-        Common32ThkLS     
            
           IsThreadId   
            BoostFileCache TlsAllocGlobal
@@ -194,7 +192,8 @@ KERNEL32 = _table([
         QueryOldestEventLogRecord     '''),
     # fx-gap61 w32r4: the Windows 9x internals ported from Wine 10.0 krnl386.exe16 (sdk/win32/kernel32/
     # w9xint.c, FT_PrologPrime/QT_ThunkPrime in thunk.c); table in docs/validation/fx-gap61-w32r4.md.
-    (IMPL, '''CommonUnimpStub HouseCleanLogicallyDeadHandles DisposeLZ32Handle TerminateThreadEx RefreshDaylightInformation K32_RtlNtStatusToDosError _DebugOut _DebugPrintf dprintf GlobalFree16 GlobalUnfix16 FreeLibrary16 K32WOWGlobalFree16 K32WOWGlobalUnlockFree16 K32WOWGetVDMPointerUnfix K32WOWYield16 K32WOWDirectedYield16 K32WOWGetDescriptor MapHModuleLS MapHModuleSL K32WOWCallback16Ex K32WOWCallback16 ThunkInitSL AllocSLCallback FreeSLCallback PK16FNF AllocMappedBuffer FreeMappedBuffer VxDCall0 VxDCall1 VxDCall2 VxDCall3 VxDCall4 VxDCall5 VxDCall6 VxDCall7 VxDCall8 LogApiThkLSF LogApiThkSL LogCBThkSL MapHInstLS MapHInstLS_PN MapHInstSL MapHInstSL_PN W32S_BackTo32 SSCall FT_PrologPrime QT_ThunkPrime k32LoadStringA k32wsprintfA k32wvsprintfA K32_NtCreateFile'''),
+    (IMPL, '''CommonUnimpStub HouseCleanLogicallyDeadHandles DisposeLZ32Handle TerminateThreadEx RefreshDaylightInformation K32_RtlNtStatusToDosError _DebugOut _DebugPrintf dprintf GlobalFree16 GlobalUnfix16 FreeLibrary16 K32WOWGlobalFree16 K32WOWGlobalUnlockFree16 K32WOWGetVDMPointerUnfix K32WOWYield16 K32WOWDirectedYield16 K32WOWGetDescriptor MapHModuleLS MapHModuleSL K32WOWCallback16Ex K32WOWCallback16 ThunkInitSL AllocSLCallback FreeSLCallback PK16FNF AllocMappedBuffer FreeMappedBuffer VxDCall0 VxDCall1 VxDCall2 VxDCall3 VxDCall4 VxDCall5 VxDCall6 VxDCall7 VxDCall8 LogApiThkLSF LogApiThkSL LogCBThkSL MapHInstLS MapHInstLS_PN MapHInstSL MapHInstSL_PN W32S_BackTo32 SSCall FT_PrologPrime QT_ThunkPrime k32LoadStringA k32wsprintfA k32wvsprintfA K32_NtCreateFile
+        Common32ThkLS OT_32ThkLSF'''),
     # winbase.h BOOL SetMessageWaitingIndicator(HANDLE, ULONG) (KERNEL32 4.10 and later): not backed.
     (0, 'SetMessageWaitingIndicator'),
 ])
@@ -542,8 +541,6 @@ def has(dll, name):
 UNTYPED_REASONS = {
     'wine-stub': 'Wine 10.0 lists it as `stub` (a call raises EXCEPTION_WINE_STUB); no published prototype',
     'no-source': 'Windows 9x internal (Chappell: undocumented); not in Wine 10.0; no published prototype',
-    'win16-regs': 'register-ABI 32->16 thunk primitive: Wine runs it through WCB16_REGS; the CiukiOS Win16 '
-                  'provider call returns no EBX/ESP, which these need to clean the caller frame',
     'thunk-data': 'flat-thunk data block of the 16-bit MMSYSTEM.DLL (ThunkConnect16 data), not a function',
 }
 UNTYPED = {
@@ -557,8 +554,7 @@ UNTYPED = {
             k32iswctype k32towupper GetCryptApiExponentValue ThunkConnect32NonLocking SetTaskmonControl
             ResetNLSUserInfoCache SignalSysMsgHandlers Callback4 Callback8 Callback12 Callback16 Callback20
             Callback24 Callback28 Callback32 Callback36 Callback40 Callback44 Callback48 Callback52 Callback56
-            Callback60 Callback64""".split()] +
-        [(n, 'win16-regs') for n in ('Common32ThkLS', 'OT_32ThkLSF')]),
+            Callback60 Callback64""".split()]),
     'user32.dll': dict(
         [(n, 'wine-stub') for n in 'ClientThreadConnect PlaySoundEvent RegisterNetworkCapabilities WNDPROC_CALLBACK'.split()] +
         [(n, 'no-source') for n in """GetNextQueueWindow HasSystemSleepStarted InitSharedTable InitTask ModifyAccess

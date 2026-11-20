@@ -1031,7 +1031,7 @@ static uint32_t call16_locked(struct w16_host *h,struct w16_call16 *c) {
     if(h->dying)return 6;
     unsigned i=(unsigned)task;struct w16_task *t=&h->tasks[i];struct w16_host_state *s=&h->state[i];
     uint32_t bytes=c->bytes&~1u,error=0,originals[32]={0};
-    if(bytes>W16_CALL16_BYTES || (bytes && !c->args))return 87;
+    if(bytes>W16_CALL16_BYTES || (bytes && !c->args) || (c->flags&~W16_CALL_LONG_RETURN))return 87;
     if(t->depth==W16_CALLBACK_DEPTH)return 8;
     uint8_t block[W16_CALL16_BYTES];
     if(bytes) {
@@ -1056,16 +1056,22 @@ static uint32_t call16_locked(struct w16_host *h,struct w16_call16 *c) {
     s->escaped=0;unsigned depth=t->depth++;
     s->boundary[depth].ss=s->frame.ss;s->boundary[depth].sp=base;s->boundary[depth].slack=(uint16_t)bytes;
     if(bytes && !(error=memory(h,s->frame.ss,start,block,bytes,1)))set_sp(h,&s->frame,start);
-    if(!error)error=push(h,&s->frame,h->stubs.selector,2);
-    if(!error)error=push(h,&s->frame,0,2);
+    if(c->flags&W16_CALL_LONG_RETURN) {
+        /* A 0x66 far return pops EIP (4 bytes) and a 4-byte CS slot. */
+        if(!error)error=push(h,&s->frame,h->stubs.selector,4);
+        if(!error)error=push(h,&s->frame,0,4);
+    } else {
+        if(!error)error=push(h,&s->frame,h->stubs.selector,2);
+        if(!error)error=push(h,&s->frame,0,2);
+    }
     if(!error) {
         s->frame.cs=selector;s->frame.eip=offset;
         s->frame.eax=c->eax;s->frame.ebx=c->ebx;s->frame.ecx=c->ecx;s->frame.edx=c->edx;s->frame.esi=c->esi;s->frame.edi=c->edi;
         error=drive(h,i,1);
     }
     if(!error && !s->escaped) {
-        c->popped=stack_offset(h,&s->frame)-start;
-        c->eax=s->frame.eax;c->ecx=s->frame.ecx;c->edx=s->frame.edx;
+        c->esp=stack_offset(h,&s->frame);c->popped=c->esp-start;
+        c->eax=s->frame.eax;c->ebx=s->frame.ebx;c->ecx=s->frame.ecx;c->edx=s->frame.edx;
         if(c->copy_back && bytes && !(error=memory(h,saved.ss,start,block,bytes,0))) {
             for(unsigned n=0;n<32;n++)if(c->map&(1u<<n))w16_put32(block+2*n,originals[n]);
             uint8_t *target=h->ops.probe(h->cookie,c->args,bytes,1)?h->memory->pointer(h->memory_cookie,c->args,bytes):0;

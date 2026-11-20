@@ -258,6 +258,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         uint64_t step=SH_TIP_FADE_NS/SH_TIP_FADE_STEPS, age=now>d->sh.tooltip_shown_ns ? now-d->sh.tooltip_shown_ns : 0;
         loop_deadline(now,d->sh.tooltip_shown_ns+(age/step+1)*step,&wait);
     }
+    /* fx-followups1: tooltip windows fading in, tooltips fading out (client.c desk_tip_deadline). */
+    if (!d->v3_lease_state) { uint64_t tip=desk_tip_deadline(d); if (tip) loop_deadline(now,tip,&wait); }
     if (!d->v3_lease_state) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)

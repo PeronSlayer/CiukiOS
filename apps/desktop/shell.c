@@ -6419,6 +6419,8 @@ static void volume_set_from(struct desktop *d, int32_t y)
 static void tooltip_hide(struct desktop *d)
 {
     if (d->sh.tooltip) {
+        /* fx-followups1: the tooltip fades out (client.c desk_tip_ghost_box), from what it shows now. */
+        if (d->sh.tooltip_painted) desk_tip_ghost_box(d,d->sh.tooltip_last);
         damage(d,tooltip_box(d));
         if (d->sh.tooltip_painted) damage(d,d->sh.tooltip_last);
         d->sh.tooltip=0; d->sh.tooltip_painted=0; d->sh.tooltip_shown_ns=0;

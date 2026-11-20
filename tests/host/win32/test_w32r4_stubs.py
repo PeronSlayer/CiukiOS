@@ -23,7 +23,7 @@ SOURCES = {'kernel32.dll': ['kernel32-remainder.c'], 'user32.dll': ['user32-obje
            'user32-objects/internals.c'], 'gdi32.dll': ['gdi32-remainder.c'], 'winmm.dll': ['winmm.dll-remainder.c'],
            'advapi32.dll': ['facades/advapi32-stubs.c']}
 TRAP = re.compile(r'"([\w.]+)","(\w+)"\);\s*__builtin_trap')
-# Ported in this pass (w9xint.c, thunk.c, palette.c): never a remainder stub again.
+# Ported in this pass (w9xint.c, thunk.c, palette.c; Common32ThkLS and OT_32ThkLSF in fx-followups1): never a remainder stub again.
 PORTED = {'kernel32.dll': '''CommonUnimpStub HouseCleanLogicallyDeadHandles DisposeLZ32Handle TerminateThreadEx
     RefreshDaylightInformation K32_RtlNtStatusToDosError K32_NtCreateFile _DebugOut _DebugPrintf dprintf GlobalFree16
     GlobalUnfix16 FreeLibrary16 K32WOWGlobalFree16 K32WOWGlobalUnlockFree16 K32WOWGetVDMPointerUnfix K32WOWYield16
@@ -31,7 +31,7 @@ PORTED = {'kernel32.dll': '''CommonUnimpStub HouseCleanLogicallyDeadHandles Disp
     ThunkInitSL AllocSLCallback FreeSLCallback PK16FNF AllocMappedBuffer FreeMappedBuffer VxDCall0 VxDCall8 LogApiThkLSF
     LogApiThkSL LogCBThkSL MapHInstLS MapHInstLS_PN MapHInstSL MapHInstSL_PN W32S_BackTo32 SSCall FT_PrologPrime
     QT_ThunkPrime k32LoadStringA k32wsprintfA k32wvsprintfA TlsAllocInternal TlsFreeInternal GetBinaryType
-    UnMapLSFixArray'''.split(), 'gdi32.dll': ['pfnRealizePalette', 'pfnSelectPalette']}
+    UnMapLSFixArray Common32ThkLS OT_32ThkLSF'''.split(), 'gdi32.dll': ['pfnRealizePalette', 'pfnSelectPalette']}
 
 
 class NonreturningStubCensus(unittest.TestCase):
@@ -57,7 +57,7 @@ class NonreturningStubCensus(unittest.TestCase):
                 self.assertEqual(trapped, set(win98_exports.UNTYPED.get(dll, {})))
                 self.assertFalse(trapped & set(PORTED.get(dll, ())))
             total += len(trapped)
-        self.assertEqual(total, 92)
+        self.assertEqual(total, 90)
         definition = (CORE / 'kernel32.def').read_text()
         for name in PORTED['kernel32.dll']:
             self.assertRegex(definition, r'(?m)^\s+' + re.escape(name) + r'=', name)

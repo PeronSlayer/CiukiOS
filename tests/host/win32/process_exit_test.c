@@ -44,6 +44,10 @@ static const struct w32_services services = {.thread_id = thread_id, .wait_word 
                                              .wake_word = wake_word, .process_exit = process_exit};
 const struct w32_services *w32_get_services(void) { return &services; }
 void w32_diag(const char *a, const char *b, const char *c) { (void)a; (void)b; (void)c; }
+/* ldr_exports.c w32_ldr_bind installs the delay-load thunk factory (fx-hlplay-gl); this
+ * fixture never delay-loads, so the production sdk/win32/ntdll/delay_import.c (which needs the
+ * loader's module table) is not linked. */
+void *w32_delay_import(struct w32_loader *l, const char *module, const char *symbol) { (void)l; (void)module; (void)symbol; return 0; }
 void *W32API RtlAllocateHeap(void *h, ULONG f, uint32_t n) { (void)h; (void)f; return malloc(n); }
 BOOLEAN W32API RtlFreeHeap(void *h, ULONG f, void *p) { (void)h; (void)f; free(p); return 1; }
 /* The kernel step (system.c W32_S_EXIT_THREADS, tested on the production

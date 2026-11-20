@@ -359,7 +359,24 @@ int main(int argc, char **argv)
     at_click_widget(&u,4102); assert(!a.cfg.schemes[0].name[0]);
     /* Save As uses a modal response through its own ID. */
     select(CP_DISPLAY_TABS_ID,CP_EFFECTS);
-    for(int i=0;i<4;i++) { unsigned old=a.cfg.appearance.effects; at_click_widget(&u,4113+i); assert((a.cfg.appearance.effects^old)==(1u<<i)); }
+    /* The first three boxes flip their own bit. The fourth, Windows 98's one "Animate windows, menus and lists"
+     * box (KB187222: SPI_SETANIMATION and SPI_SETMENUANIMATION together), flips both the menu animation bit and the
+     * (inverted) window animation bit, so each follows the check mark. */
+    for(int i=0;i<3;i++) { unsigned old=a.cfg.appearance.effects; at_click_widget(&u,4113+i); assert((a.cfg.appearance.effects^old)==(1u<<i)); }
+    for(int round=0;round<1;round++) {
+        unsigned old=a.cfg.appearance.effects; int was=!!(old&AP_MENU_ANIMATION);
+        assert(was==!(old&AP_NO_WINDOW_ANIMATION));
+        at_click_widget(&u,4116);
+        unsigned now=a.cfg.appearance.effects;
+        assert((now^old)==(AP_MENU_ANIMATION|AP_NO_WINDOW_ANIMATION));
+        assert(!!(now&AP_MENU_ANIMATION)==!was && !(now&AP_NO_WINDOW_ANIMATION)==!was);
+        struct du_widget *box=du_get(&u,4116); assert(box && box->kind==DU_CHECKBOX && !!box->value==!was);
+    }
+    /* A program that set only one of the two (SPI) shows the box checked; a click makes both off (the state the
+     * review renders below expect: every effect flipped once). */
+    a.cfg.appearance.effects=(a.cfg.appearance.effects|AP_MENU_ANIMATION)|AP_NO_WINDOW_ANIMATION; select(CP_DISPLAY_TABS_ID,CP_EFFECTS);
+    { struct du_widget *box=du_get(&u,4116); assert(box && box->value); }
+    at_click_widget(&u,4116); assert(!(a.cfg.appearance.effects&AP_MENU_ANIMATION) && (a.cfg.appearance.effects&AP_NO_WINDOW_ANIMATION));
     /* fx-cpfunc: effects are check boxes whose mark follows the setting; the two icon pictures are
      * drop-down lists (they were push buttons reading "[X] ..." and "Documents icon: Home"). */
     for(int i=0;i<4;i++) { struct du_widget *c=du_get(&u,4113+i); assert(c && c->kind==DU_CHECKBOX && c->value==!!(a.cfg.appearance.effects&(1u<<i)) && !strchr(c->text,'[')); }
