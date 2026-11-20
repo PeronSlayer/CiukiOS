@@ -471,3 +471,191 @@ pump_phase_max_us=61334`.
 - `[cpu] task=netsurf#NN class=2 base=8 effective=8 ... inherited=0` during a load, and
   `[sched] inherit from=desktop#NN to=netsurf#NN level=9 reason=channel count=` far below
   da2b6d17's 1,897 (only shutdown, power and close requests lend).
+
+## 9. Browser area round 3: input handled during the operation; history saved off the UI thread (host record 2026-11-20)
+
+Lead decisions of 2026-11-20 for this round:
+
+1. PING and answers give no priority, as in Windows 98 (accepted).
+2. Input must be handled within one turn even during a Wikipedia layout (0.23-0.33 s of the T23
+   model before this round). The layout must stay byte-identical.
+3. History saving (profile lock, sync, History.html rewrite) moves to a background thread.
+4. The SDK rebuild is the canonical build's job.
+5. fx-11's single-read rule stays.
+
+Nothing is committed, and nothing in this round ran on QEMU or the hardware.
+
+### 9.1 Sources
+
+- **NetSurf 3.11 (this tree, `build/external/netsurf-all-3.11`) as upstream design.**
+  - `content/content.c content__reformat` sets `c->locked` around `handler->reformat`.
+    `content_redraw`, `content_scaled_redraw` and `content_exec` refuse a locked content ("not
+    safe to attempt redraw", "Not safe to do stuff").
+  - `desktop/browser_window.c browser_window_redraw_ready` reports a locked current content as
+    not ready ("Can't render locked contents").
+  - `content/handlers/html/private.h` documents `reflowing` as "Whether a layout (reflow) is in
+    progress". `interaction.c html_overflow_scroll_callback` and `box_textarea.c` drop redraw
+    requests while it is set ("Can't redraw during layout, and it will be redrawn after layout
+    anyway").
+  - NetSurf therefore already expects code to run while a layout is in progress, and it guards
+    the content for that case. The layout pass itself (`html_reformat` → `layout_document`) is
+    one synchronous call, called synchronously by eight callers (`content__reformat`, object
+    and web-font callbacks, `browser_window_content_ready`, printing). Its result is read right
+    after it returns, for example by `content_set_done` and the history thumbnail.
+  - I could not fetch the old NetSurf 2.x sources (`gui_multitask`) to cite them. The 404s are
+    recorded in the report.
+- **Mozilla, Gecko:Reflow Refactoring (interruptible reflow),
+  https://wiki.mozilla.org/Gecko:Reflow_Refactoring.** Gecko interrupts a reflow and leaves the
+  rest dirty for a later pass. NetSurf has no incremental layout to resume from, so I did not
+  copy that model.
+- **Windows 98 Resource Kit (`build/rskt`, read-only), ch. 25 (separate message queues).**
+  Posted messages and the hung-application probe give no priority boost; this backs lead
+  decision 1.
+
+### 9.2 Decision and design
+
+The pass is not cut into separately scheduled pieces. Cutting it would make `content__reformat`
+asynchronous for its eight synchronous callers, and each of them reads the result immediately.
+Instead, each slice point that is due runs a restricted UI turn, called a **yield turn** (full
+contract in `sdk/netsurf/port/responsive.h`).
+
+**When a yield turn runs.** A slice point runs one when either of these reaches
+`CIUKI_TURN_SLICE_NS` (6 ms):
+- the running turn;
+- the time since the last turn that handled input.
+
+**What a yield turn does.**
+- The surface reads the channel and answers PING.
+- It gives the chrome the held input packets, oldest first, while the chrome can take them
+  without touching the content (`ciuki_chrome_yield_safe`, mirroring `ciuki_chrome_input`):
+  - pointer motion and hover;
+  - a left press on a toolbar button (the command runs on the release);
+  - a press in the address box, and the end of an address selection drag;
+  - editing keys and text in the address box.
+- Page input is only queued as frontend events. `gui.c` dispatches it after the operation.
+- The first packet that could run a command stops the hand-over. That packet, and everything
+  behind it, waits in order for the main loop: button releases, shortcuts, Enter, Esc, Tab,
+  menus, popups, dialogs, the tab strip, resizes and activation.
+- It repaints the chrome strips (`ciuki_chrome_yield_render`) and presents the frame.
+
+**What a yield turn never touches:** the box tree, the DOM, the script heap and the fetchers.
+That is why the operation resumes where it stopped and the frames are identical. Its time is
+also kept out of every layout span's elapsed time and deadline (`budget.c`), so the 75 ms and
+10 s layout limits accept and reject exactly as before.
+
+**Yield points.**
+- the layout clock checks (`budget.c`);
+- the layout tree walks (patch **0066**, `LAYOUT_SLICE_POINT`);
+- the boundaries between paint bands;
+- every other `ciuki_turn_slice_*` point in the pump, schedule and input phases: HTML and CSS
+  pieces, DOM events, libdom walks, box normalisation, QuickJS (interrupt handler, allocator
+  and progress hook), and TLS records.
+
+**Quiet points** (they only end the turn):
+- libfont's progress hook (the chrome draws its text with libfont);
+- plotting (effects, the text keepalive) and printing;
+- the profile's file work;
+- every point in the redraw and present phases except the band boundaries.
+
+**Re-entrancy.** A yield turn reached while chrome code is on the stack does nothing. That
+covers the chrome's render, its toolkit event callback and its scheduled ticks
+(`ciuki_chrome_reentered`). The surface also refuses a yield turn inside its own input
+dispatch (`in_input`).
+
+**History save.** `ciuki_profile_history_save_async` (`profile.c`) starts a job on a
+128 KiB-stack thread. The job owns copies of:
+- the pending visits, with their serials;
+- the clear marker and the retention days;
+- the change token this window last saw.
+
+The thread takes the profile lock, imports History.html into its own list, adds the copied
+visits (none if another window cleared the history in the meantime), writes the file, and
+reports back. `profile_poll` adopts the result on a later UI turn: the new list plus the
+visits made since the job started.
+
+Rules around the job:
+- A request made while a save is running is folded into one more save.
+- Reload, forget, profile transactions and the synchronous save at exit first wait for the
+  running job.
+- If nothing else changed the profile meanwhile, the job's own change token counts as seen, so
+  the window no longer reloads everything one second after its own save.
+- If no thread can be created, the save runs synchronously, as before.
+
+While fixing a regression this round exposed, I also changed `responsive.c`: work kinds are now
+charged only inside a turn. Start-up work was charged to a kind but to no turn, and the removed
+UI-thread history save had been hiding the difference in `LoadTurnTests`.
+
+### 9.3 Host figures
+
+All figures use the T23 model: UI-thread CPU time ×32, 1018×685, `CIUKI_NETSURF_YIELD_PROBE=1`
+(the stand-in yield turn of the host twin). The negative control is `CIUKI_NETSURF_TURN_YIELD=0`.
+
+**Logs:**
+- `build/codex/areabrowser3-resp-YieldTests.log` (Yield runs);
+- `build/codex/areabrowser3-resp-SliceTests.log` and `areabrowser3-resp-TurnTests.log` (the
+  max-turn figures in the last paragraph).
+
+**Column meanings:**
+- **Layout gap:** the longest layout work without a turn that handled input.
+- **Whole-load gap:** the longest work of any kind without a turn that handled input.
+
+| Page | Layout pass ms | Layout gap ms, off → on | Whole-load gap ms, on | Yield turns | Longest yield turn ms | Frame |
+| --- | --- | --- | --- | --- | --- | --- |
+| Wikipedia-shaped | 275 | 270 → **11.9** | 14.4 | 78 | 0.024 | identical |
+| Saved Wikipedia main page | 208 | 208 → **11.2** | 14.0 | 132 | 0.019 | see below |
+| Heavy synthetic page | 813 | 796 → **12.8** | 12.8 | 259 | 0.028 | identical |
+
+**Saved Wikipedia frame.** Identical with and without yield turns in three of six runs this
+round. Section 8 notes that this capture is not deterministic run to run even without slices
+(a throttled reflow sometimes lands after the capture); the two deterministic pages are
+identical in every run.
+
+**Whole-load gap, before vs after extending yields.**
+- Before yields were extended beyond the layout (logs overwritten): 91-222 ms.
+- After: at most 14.4 ms (the table above), and 18.3 ms on one run of the Wikipedia-shaped page.
+- The same page measured 9.8 and 11.3 ms on two reruns, with a load average of 4-6 on the
+  workstation.
+
+**Not changed by this round:** `span_max_us` (work between two main-loop input reads, when held
+page input is dispatched) stays at 0.2-0.3 s on Wikipedia.
+
+**Longest turns** on the slice suites: 11.6-12.7 ms, with 15.2 ms once on Wikipedia plus the
+790 KB batch. All are traced and within the 18 ms bound.
+
+**History save.**
+
+| Case | Result |
+| --- | --- |
+| Another window holds the profile lock for 300 ms; `ciuki_profile_history_save_async` | Returns in 0 ms; the save lands after about 315 ms |
+| Same case, synchronous save (the code before this round) | Blocks the calling thread about 316 ms |
+
+The history save is clean under ThreadSanitizer (`profile_test.c`).
+
+### 9.4 Remaining
+
+- Page input (a click, the wheel or keys on the page) is queued during an operation and
+  dispatched when the operation ends (`span_max_us`). Chrome input, hover, PING and presents are
+  handled within one turn. Scrolling the page during a layout would need a frame that does not
+  read the locked content (for example a blit of the last frame); that is a decision for the
+  lead.
+- Commands (button releases, Enter, shortcuts) wait for the end of the operation too. The
+  pressed state appears at once.
+- The host twin has no desktop channel. The yield turn's surface side is proven by `nsfb_test.c`
+  and the chrome rule by `chrome_cursor_test.c`. The real yield turn's cost (chrome repaint and
+  present) is measured only on CiukiOS (`[netsurf] yields max_us=`).
+- `profile_poll`'s own reload after another window's change still runs on the UI thread.
+
+### 9.5 T23 records to read
+
+- **`[netsurf] yields count= packets= held= max_us= gap_max_us= layout_gap_max_us=`** (serial)
+  - `count`: above 0 during loads.
+  - `packets`: input handled inside operations.
+  - `max_us`: the yield turn's own cost.
+  - `gap_max_us`: the longest work without input handling; compare it with `span_max_us`.
+- **`[netsurf] history saves= ok= failed= folded= waits= own_tokens= sync= max_us=`** (serial)
+  - `failed` and `sync` should be 0.
+  - `max_us`: the background save's duration on the disk.
+- **`[netsurf] turns ...`** as in §8.5.
+  - `span_max_us` is now the latency of page input only.
+  - The desktop's "not responding" should no longer appear during a layout, because PING is
+    answered in yield turns.

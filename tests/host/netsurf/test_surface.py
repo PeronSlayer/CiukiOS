@@ -38,7 +38,7 @@ class SurfaceTests(unittest.TestCase):
                "-include",str(ROOT / "tests/host/desktop/replay_base.h")]
         subprocess.run([*flags,str(ROOT / "tests/host/netsurf/chrome_cursor_test.c"),
                         str(ROOT / "apps/libdeskui/widgets.c"),str(ROOT / "apps/libdeskui/draw.c"),
-                        str(ROOT / "apps/desktop/theme.c"),
+                        str(ROOT / "apps/desktop/theme.c"),str(ROOT / "apps/libdeskui/keymap.c"),
                         str(ROOT / "sdk/netsurf/port/library.c"),str(ROOT / "sdk/netsurf/port/suggest.c"),
                         "-o",str(out / "chrome-cursor")],check=True)
         subprocess.run([str(out / "chrome-cursor")],check=True,

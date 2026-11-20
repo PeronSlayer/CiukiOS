@@ -35,6 +35,13 @@ Host evidence for docs/directives/fx-nsresponsive.md:
   the negative control. Browser area round 2: the twin touches its window
   surface at creation as CiukiOS does (no first-paint exception), and the
   font library, the QuickJS tokenisers and arena allocator are slice points.
+* Browser area round 3 (lead decision 2026-11-20): YieldTests. Every due
+  slice point outside plotting, libfont and the profile runs a yield turn
+  (responsive.h) that handles the chrome's input and PING without touching
+  the content; the host stand-in (CIUKI_NETSURF_YIELD_PROBE=1) proves the
+  layout gap and the whole-load gap between two input-handling turns within
+  the turn bound, the frames identical, and CIUKI_NETSURF_TURN_YIELD=0 (the
+  round 2 code: input waited for the whole pass) as the negative control.
 * ContextMenuTests build sdk/netsurf/port/context_menu.c with the toolkit and
   check every hit combination, keyboard and pointer interaction and rendered
   frames, in English and Italian.
@@ -619,6 +626,100 @@ class SliceTests(unittest.TestCase):
             (folder / "modules.js").write_text(module_batch(790 * 1024))
             page.write_text(page.read_text().replace("</head>", '<script async src="modules.js"></script></head>', 1))
             self.check("Wikipedia capture + 790 KB batch", page.as_uri(), folder, identical=False)
+
+
+def yield_records(text):
+    line = re.search(r"\[netsurf\] yields (.*)", text)
+    assert line, text[-3000:]
+    return dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", line.group(1)))
+
+
+class YieldTests(unittest.TestCase):
+    """Browser area round 3 (lead decision 2026-11-20: input handled within
+    one turn even during a Wikipedia layout). The layout's yield points (its
+    clock checks and tree walks) run a restricted UI turn when the slice is
+    due (responsive.h, "yield turns"). The host twin has no desktop channel:
+    CIUKI_NETSURF_YIELD_PROBE=1 installs a stand-in turn, so the exit record
+    "[netsurf] yields" says how often the pass handed control to the UI and
+    layout_gap_max_us how much layout work (T23 model) ran between two such
+    turns at most. What the surface does in a yield turn is proven by
+    nsfb_test.c (test_surface.py) and the chrome rule by chrome_cursor_test.c.
+    Negative control: CIUKI_NETSURF_TURN_YIELD=0 (the round 2 code, where
+    the input read at a slice point waited for the whole pass). The frames
+    with and without yield turns are identical: nothing in a yield turn
+    touches the box tree, and its time is not charged to the layout limit."""
+
+    @classmethod
+    def setUpClass(cls):
+        load("netsurf_recipe_yields", ROOT / "sdk/netsurf/build.py").build(host=True)
+        cls.base = ROOT / "build/external/netsurf-host"
+        cls.out = ROOT / "build/host/netsurf-responsive"
+        cls.out.mkdir(parents=True, exist_ok=True)
+
+    def run_url(self, url, folder, yields=True, width=1018, height=685):
+        profile = folder / ("profile-y%d" % yields)
+        profile.mkdir(exist_ok=True)
+        capture = folder / "page.xrgb"
+        env = dict(os.environ, CIUKI_NETSURF_CPU_CLOCK="1", CIUKI_NETSURF_YIELD_PROBE="1",
+                   CIUKI_NETSURF_TURN_YIELD="1" if yields else "0", CIUKI_NETSURF_GAP_TRACE_US=str(MAX_TURN_US))
+        result = subprocess.run([
+            "nice", "-n", "19", self.base / "stage/Programs/netsurf", "-w", str(width), "-h", str(height),
+            "--ciuki-resources=" + str(self.base / "stage/system/netsurf"), "--ciuki-clock-scale=32",
+            "--ciuki-profile=" + str(profile), "--ciuki-capture=" + str(capture), url],
+            capture_output=True, text=True, timeout=300, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-3000:])
+        pixels = capture.read_bytes()
+        capture.unlink()
+        self.assertEqual(len(pixels), width * height * 4)
+        fields, _ = records(result.stderr)
+        text = result.stderr[:result.stderr.index("[netsurf] turns ")]
+        gaps = [dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", m))
+                for m in re.findall(r"\[netsurf\] gap trace (.*)", text)]
+        y = yield_records(result.stderr)
+        y["traces"] = gaps
+        return fields, y, hashlib.sha256(pixels).hexdigest()
+
+    def check(self, label, url, folder, identical=True):
+        fields, y, digest = self.run_url(url, folder)
+        old, old_y, old_digest = self.run_url(url, folder, yields=False)
+        print(f"{label}: layout_max_us={fields['exit_layout_max_us']} yields={y['count']} "
+              f"layout_gap_max_us={y['layout_gap_max_us']} gap_max_us={y['gap_max_us']} yield_max_us={y['max_us']} "
+              f"max_us={fields['max_us']} span_max_us={fields['span_max_us']} | yields off (before): "
+              f"yields={old_y['count']} layout_gap_max_us={old_y['layout_gap_max_us']} span_max_us={old['span_max_us']}",
+              flush=True)
+        print(f"   frame {'identical' if digest == old_digest else 'different'} without yield turns", flush=True)
+        for gap in y["traces"]:
+            print("   gap over the bound:", " ".join(f"{k}={v}" for k, v in gap.items() if v), flush=True)
+        if identical:
+            self.assertEqual(digest, old_digest)
+        self.assertGreater(y["count"], 0)
+        self.assertEqual(old_y["count"], 0)
+        # Input waits at most one turn during a layout pass: the layout work
+        # between two yield turns stays within the turn bound.
+        self.assertLessEqual(y["layout_gap_max_us"], MAX_TURN_US)
+        # The round 2 code: the whole pass ran before input was handled.
+        self.assertGreater(old_y["layout_gap_max_us"], 4 * MAX_TURN_US)
+        self.assertGreaterEqual(old_y["layout_gap_max_us"] * 2, int(old["exit_layout_max_us"]))
+        self.assertLessEqual(int(fields["max_us"]), MAX_TURN_US)
+        return fields, y
+
+    def test_wiki_shaped_page(self):
+        with tempfile.TemporaryDirectory(prefix="yield-wiki-", dir=self.out) as name:
+            folder = Path(name)
+            self.check("wiki-shaped page", wiki_page(folder).as_uri(), folder)
+
+    def test_heavy_page(self):
+        with tempfile.TemporaryDirectory(prefix="yield-heavy-", dir=self.out) as name:
+            folder = Path(name)
+            self.check("heavy page", heavy_page(folder).as_uri(), folder)
+
+    def test_wikipedia_capture(self):
+        with tempfile.TemporaryDirectory(prefix="yield-capture-", dir=self.out) as name:
+            folder = Path(name)
+            page = capture_page(folder)
+            if page is None:
+                self.skipTest("ignored Wikipedia capture unavailable (build/codex/wiki)")
+            self.check("Wikipedia capture", page.as_uri(), folder, identical=False)
 
 
 class JsBytecodeTests(unittest.TestCase):

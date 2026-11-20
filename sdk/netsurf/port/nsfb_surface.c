@@ -28,6 +28,7 @@ extern int ciuki_chrome_caret_timeout(int) __attribute__((weak));
  * weak, so the surface library links into host tests without the frontend. */
 extern void ciuki_turn_mark(enum ciuki_turn_phase) __attribute__((weak));
 extern bool (*ciuki_turn_reader)(void) __attribute__((weak));
+extern bool (*ciuki_turn_yield)(unsigned *,bool *) __attribute__((weak));
 /* fx-nsresponsive round 2: the front end's pans (gui.c fb_pan, patch 0061). */
 extern void ciuki_pan_stats(uint64_t *pans,uint64_t *sticky_pans,uint64_t *sticky_px,uint64_t *repaints) __attribute__((weak));
 /* fx-nsresponsive round 2: what reached the desktop while the browser was in
@@ -185,6 +186,41 @@ static bool slice_read(void)
     pump();
     return true;
 }
+/* Browser area round 3: the yield turn inside a layout pass or between paint
+ * bands (responsive.h). PING is answered out of order; held input is handed
+ * to the chrome from the oldest packet on while the chrome can take it
+ * without running a command (ciuki_chrome_yield_safe); page input it routes
+ * is only queued (ciuki_browser_input). The first packet it cannot take
+ * stops the hand-over until the next main-loop turn drains the ring, so the
+ * order of input is kept. */
+static bool yield_blocked;
+static bool yield_turn(unsigned *packets,bool *held)
+{
+    struct ciuki_browser_surface *s=ciuki_browser_active;
+    *packets=0;*held=false;
+    if(!s || s->in_input || s->closed || !s->ready || ciuki_chrome_reentered())return false;
+    pump();
+    struct desk_packet p;
+    unsigned handled=0;
+    while(ciuki_browser_held_take(s,DESK_PING,&p)) { s->ping=p.serial;handled++; }
+    s->in_input=true;
+    const struct desk_packet *next;
+    while(!yield_blocked && handled<CIUKI_BROWSER_DRAIN && (next=ciuki_browser_held_peek(s))) {
+        bool input=next->opcode==DESK_KEY || next->opcode==DESK_MOTION || next->opcode==DESK_BUTTON;
+        if(!input || !ciuki_chrome_yield_safe(s,next)) { yield_blocked=true;break; }
+        (void)ciuki_browser_unhold(s,&p);
+        ciuki_browser_packet(s,&p);
+        if(ciuki_chrome_caret_packet)ciuki_chrome_caret_packet(&p);
+        ciuki_chrome_dispatch(s,&p.event);
+        handled++;
+    }
+    s->in_input=false;
+    ciuki_chrome_yield_render();
+    ciuki_browser_present(s);present_record(s);
+    if(s->ping && !du3_ui_progress(&s->connection,s->window,s->generation,s->ping))s->ping=0;
+    *packets=handled;*held=s->held_count!=0;
+    return handled!=0;
+}
 static int defaults(nsfb_t *fb)
 { fb->width=ciuki_browser_web() ? (int)ciuki_web_component.width : 800;fb->height=ciuki_browser_web() ? (int)ciuki_web_component.height : 542;fb->format=NSFB_FMT_XRGB8888;select_plotters(fb);return 0; }
 /* fx-deskaccel round 3: libnsfb's generic copy (plot/generic.c copy, the
@@ -232,12 +268,15 @@ static int initialise(nsfb_t *fb)
     if(ciuki_browser_open(s,&ops,channel,fb->width,fb->height+CIUKI_BROWSER_TOP+CIUKI_BROWSER_STATUS)) { free(s);return -1; }
     fb->surface_priv=ciuki_browser_active=s; bind_surface(fb,s);
     du_clip_bind(clipboard_rpc,s);
-    ciuki_chrome_init(s);ciuki_ui_pump=pump;if(&ciuki_turn_reader)ciuki_turn_reader=slice_read;return 0;
+    ciuki_chrome_init(s);ciuki_ui_pump=pump;if(&ciuki_turn_reader)ciuki_turn_reader=slice_read;
+    if(&ciuki_turn_yield)ciuki_turn_yield=yield_turn;
+    yield_blocked=false;return 0;
 }
 static int finalise(nsfb_t *fb)
 {
     struct ciuki_browser_surface *s=fb->surface_priv;
     ciuki_ui_pump=NULL;if(&ciuki_turn_reader)ciuki_turn_reader=NULL;
+    if(&ciuki_turn_yield)ciuki_turn_yield=NULL;
     du_clip_bind(NULL,NULL);
     if(s) { ciuki_chrome_release();ciuki_browser_close(s);free(s); }
     ciuki_browser_active=NULL;fb->ptr=NULL;fb->surface_priv=NULL;return 0;
@@ -255,6 +294,8 @@ static bool input(nsfb_t *fb,nsfb_event_t *event,int timeout)
     if(ciuki_help_turn)ciuki_help_turn();
     struct ciuki_browser_surface *s=fb->surface_priv;
     if(!s)return false;
+    /* A main-loop turn drains the held ring in order: yield turns resume. */
+    yield_blocked=false;
     if(ciuki_browser_event(s,event))return true;
     /* f6-20: drain the channel, held packets first, instead of one input
      * packet per UI turn: a slow turn (the T23) with the pointer moving over

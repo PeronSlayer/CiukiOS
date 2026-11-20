@@ -31,6 +31,9 @@
 enum ciuki_layout_cause { CIUKI_LAYOUT_ACCEPTED, CIUKI_LAYOUT_ADMISSION, CIUKI_LAYOUT_TIME };
 struct ciuki_layout_span {
     uint64_t start, outer_deadline, limit, outer_limit;
+    /* Browser area round 3: the yield-turn clock (responsive.h) at the start;
+     * time in yield turns is not the layout's (elapsed and deadline). */
+    uint64_t yielded;
     bool timed;
 };
 /* Set by browser_window.c around a top-level window's reformat (the first

@@ -103,6 +103,11 @@ void ciuki_browser_mark_closed(struct ciuki_browser_surface *,const char *reason
 bool ciuki_browser_held_room(const struct ciuki_browser_surface *);
 bool ciuki_browser_hold(struct ciuki_browser_surface *,const struct desk_packet *);
 bool ciuki_browser_unhold(struct ciuki_browser_surface *,struct desk_packet *);
+/* Browser area round 3 (yield turns, responsive.h): the oldest held packet
+ * (NULL when none); take the oldest held packet with this opcode, keeping
+ * the others in order. */
+const struct desk_packet *ciuki_browser_held_peek(const struct ciuki_browser_surface *);
+bool ciuki_browser_held_take(struct ciuki_browser_surface *,unsigned opcode,struct desk_packet *);
 /* Bound to the framebuffer frontend's sole UI thread. */
 extern struct ciuki_browser_surface *ciuki_browser_active;
 extern int ciuki_browser_channel;   /* --channel-fd=N, or -1: use CIUKI_BROWSER_CHANNEL_FD */
@@ -113,4 +118,13 @@ bool ciuki_chrome_input(const struct ciuki_input_event *);
 /* Route client coordinates before converting page Y to viewport coordinates. */
 void ciuki_chrome_dispatch(struct ciuki_browser_surface *,const struct ciuki_input_event *);
 void ciuki_chrome_release(void);
+/* Browser area round 3 (yield turns, responsive.h): true when the chrome can
+ * take this held input packet now, inside a layout pass or a paint: the
+ * packet changes only chrome state (hover, a pressed toolbar button, the
+ * address being edited) or is queued for the page. False for anything that
+ * could run a command. yield_render repaints only the chrome strips. */
+bool ciuki_chrome_yield_safe(const struct ciuki_browser_surface *,const struct desk_packet *);
+void ciuki_chrome_yield_render(void);
+/* True while chrome code is on the stack: the yield turn then does nothing. */
+bool ciuki_chrome_reentered(void);
 #endif

@@ -390,6 +390,21 @@ bool ciuki_browser_unhold(struct ciuki_browser_surface *s,struct desk_packet *ou
     *out=s->held[s->held_head]; s->held_head=(s->held_head+1)%CIUKI_BROWSER_HELD; s->held_count--;
     return true;
 }
+/* Browser area round 3: the yield turn looks at the oldest held packet
+ * before taking it, and answers a held PING out of order. */
+const struct desk_packet *ciuki_browser_held_peek(const struct ciuki_browser_surface *s)
+{ return s->held_count?&s->held[s->held_head]:NULL; }
+bool ciuki_browser_held_take(struct ciuki_browser_surface *s,unsigned opcode,struct desk_packet *out)
+{
+    for(unsigned i=0;i<s->held_count;i++) {
+        if(held_at(s,i)->opcode!=opcode)continue;
+        *out=*held_at(s,i);
+        for(unsigned j=i+1;j<s->held_count;j++)*held_at(s,j-1)=*held_at(s,j);
+        s->held_count--;
+        return true;
+    }
+    return false;
+}
 static void push(struct ciuki_browser_surface *s,nsfb_event_t e)
 {
     /* f6-20: pointer motion replaces a trailing queued motion, so a UI turn

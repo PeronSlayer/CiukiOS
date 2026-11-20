@@ -82,6 +82,14 @@ void ciuki_chrome_dispatch(struct ciuki_browser_surface *s,const struct ciuki_in
     bool drag=s->buttons && (e->type==CIUKI_INPUT_MOTION || e->type==CIUKI_INPUT_BUTTON);
     if(drag || !ciuki_chrome_input(e))ciuki_browser_input(s,e);
 }
+/* Browser area round 3: the yield turn. This fixture's chrome takes every
+ * input packet but a button release (the real rule: chrome_cursor_test.c). */
+bool (*ciuki_turn_yield)(unsigned *,bool *);   /* responsive.c's hook; the surface installs its turn */
+static unsigned yield_renders;
+bool ciuki_chrome_yield_safe(const struct ciuki_browser_surface *s,const struct desk_packet *p)
+{ (void)s;return !(p->opcode==DESK_BUTTON && !p->event.value); }
+void ciuki_chrome_yield_render(void) { yield_renders++; }
+bool ciuki_chrome_reentered(void) { return false; }
 static void result(unsigned op,uint32_t request)
 {
     desk_v3_message(&incoming,DESK_V3_RESULT,8,request,1,1);
@@ -242,6 +250,42 @@ int main(void)
         assert(s->closed && !strcmp(s->close_reason,quits[i].reason) && s->close_detail==quits[i].detail);
         recv_fault=0;nsfb_free(fb);assert(!ciuki_browser_active && !live);
     }
+    /* Browser area round 3: a yield turn inside a layout pass answers PING,
+     * hands input to the chrome from the oldest packet on, queues the page's
+     * input, stops at the first packet that could run a command (kept with
+     * everything after it, in order) and presents; the main loop resumes. */
+    fb=nsfb_new(NSFB_SURFACE_CIUKI);assert(fb);
+    assert(!nsfb_set_geometry(fb,640,422,NSFB_FMT_XRGB8888));assert(!nsfb_init(fb));
+    s=ciuki_browser_active;result(DESK_CREATE_WINDOW,s->create_request);assert(!nsfb_event(fb,&e,0) && s->ready);
+    assert(ciuki_turn_yield);
+    enqueue(DESK_MOTION,CIUKI_INPUT_MOTION,0,80,100);
+    enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,1,0);
+    enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0,0);     /* the chrome cannot take it now */
+    enqueue(DESK_MOTION,CIUKI_INPUT_MOTION,0,90,100);  /* so this waits behind it */
+    desk_v3_message(&fifo[(fifo_head+fifo_count++)%128],DESK_PING,4,0,1,1);
+    desk_put32(fifo[(fifo_head+fifo_count-1)%128].data+16,79);
+    before_pongs=pongs;unsigned renders=yield_renders;uint64_t presents=s->stats.presents;
+    unsigned packets=0;bool held=false;
+    assert(ciuki_turn_yield(&packets,&held) && packets==3 && held);   /* PING, motion, press */
+    assert(pongs==before_pongs+1 && yield_renders==renders+1 && !fifo_count);
+    assert(s->held_count==2 && s->held[s->held_head].opcode==DESK_BUTTON && !s->held[s->held_head].event.value);
+    assert(s->count==2 && s->buttons);                                  /* queued for the page, not dispatched */
+    (void)presents;
+    /* nothing new: the next yield turn takes nothing out of order */
+    enqueue(DESK_MOTION,CIUKI_INPUT_MOTION,0,95,100);
+    assert(!ciuki_turn_yield(&packets,&held) && !packets && held && s->held_count==2);
+    /* the main loop: queued page events first, then the held ring in order */
+    assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE && e.value.vector.x==80);
+    assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_KEY_DOWN && e.value.keycode==NSFB_KEY_MOUSE_1);
+    assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_KEY_UP && !s->buttons);
+    assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE && e.value.vector.x==95);
+    assert(!s->held_count && !nsfb_event(fb,&e,0));
+    /* after a main-loop turn the hand-over resumes */
+    enqueue(DESK_MOTION,CIUKI_INPUT_MOTION,0,99,100);
+    assert(ciuki_turn_yield(&packets,&held) && packets==1 && !held && s->count==1);
+    assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE && e.value.vector.x==99);
+    nsfb_free(fb);assert(!ciuki_browser_active && !live && !ciuki_turn_yield);
+    puts("PASS browser area round 3 yield turn: PING answered, chrome-safe input taken in order, page input queued, the first held packet keeps the rest behind it");
     puts("NetSurf registered Ciuki surface: constructor, viewport, content drag, resize and cleanup passed");
     puts("PASS f6-20 surface QUIT reasons: channel EOF/error, desktop close request and CLOSED");
     assert(du_clip_open()==-ENOSYS);clip_destroy(&shared_clip);
