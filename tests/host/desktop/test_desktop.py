@@ -955,7 +955,8 @@ class DesktopTests(unittest.TestCase):
                                            "ciuki-portrait.xrgb",  # f3-02 /Programs/dosbox; desktop shell /Programs/control
                                            "tango.cis", "TANGO.TXT", "AUTHORS.TXT", "CREDITS.TXT",  # Tango store
                                            "briefcase", "calc", "charmap", "clock", "help", "hwreport", "mixer", "mplayer", "music", "paint", "viewer", "mines", "solitaire", "freecell", "hearts", "serial", "dcc", "clipbrd", "logview", "printers", "printspool", "quickview", "msconfig", "recorder", "resmeter", "schedtask", "scandisk", "sysinfo", "sysmon", "wordpad",
-                                           "mail", "telnet", "welcome", "update"} | set(build.ICON_FILES))  # legacy-recovery accessories, the f9-07 Hardware Report, system tools and games
+                                           "mail", "telnet", "welcome", "update",
+                                           "areatest"} | set(build.ICON_FILES))  # areatest: the area self-test driver (fx-areatest); legacy-recovery accessories, the f9-07 Hardware Report, system tools and games
         self.assertEqual(m["icons"]["store_sha256"], m["files"]["tango.cis"])
         expected = build.inputs()
         self.assertTrue(build.current_build(expected))
@@ -975,11 +976,14 @@ class DesktopTests(unittest.TestCase):
                                         "/Programs/briefcase",
                                         "/Programs/quickview",  # FM-32: opened from a file's Quick View command, hidden from the menus.
                                         "/Programs/netshare",  # fx-bc-nw1/nw2: Network Neighborhood and Sharing (catalog.h).
+                                        "/Programs/areatest",  # fx-areatest: the area self-test driver.
+                                        "/system/settings/desktop.cfg",  # machine desktop defaults (config/desktop-defaults.cfg)
                                         "/system/assets/ciuki-portrait.xrgb",
                                         *licenses, "/system/fonts/LICENSES.TXT",
                                         *image.font_payloads()[0],
                                         *image.radeon_firmware_payloads(),  # desktop_payloads adds the Radeon CP firmware (D-F5)
-                                        *(f"/system/fonts/{p.name}" for p in (ROOT / "assets/fonts/native").glob("*.CFN")),
+                                        *image.account_picture_payloads()[0],  # fx-acctpics: account picture catalogue + notices
+                                        *(f"/system/fonts/{p.name}" for p in (ROOT / "assets/fonts/native").glob("*.CFN") if p.name != "INCONLAT.CFN"),  # INCONLAT: the kernel console range, not a desktop face
                                         *(f"/system/icons/{name}" for name in build.ICON_FILES),
                                         "/system/icons/TANGO.TXT", "/system/icons/AUTHORS.TXT", "/system/icons/CREDITS.TXT",
                                         "/system/wallpapers/Ciuk1.png", "/system/wallpapers/Ciuk2.png", "/system/wallpapers/Ciuk3.png",
@@ -1020,8 +1024,12 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(r["sha256"], metadata["wallpaper_thumbnails"]["files"][Path(r["path"]).name]["sha256"])
             elif r["path"].startswith("/System/cache/wallpaper/"):
                 self.assertEqual(r["sha256"], metadata["wallpaper_cache"]["files"][Path(r["path"]).name]["sha256"])
+            elif Path(r["path"]).name in m["files"]:
+                self.assertEqual(r["sha256"], m["files"][Path(r["path"]).name])   # a desktop build output
             else:
-                self.assertEqual(r["sha256"], m["files"][Path(r["path"]).name])
+                # Copied assets (account pictures, emoji atlases and notices, desktop defaults):
+                # byte-identical to the source file the image builder names.
+                self.assertEqual(r["sha256"], hashlib.sha256(Path(sources[r["path"]]).read_bytes()).hexdigest())
         # Private wallpapers (third_party/win_bg, local only) never enter the image.
         self.assertFalse(any("win_bg" in str(v) or Path(k).suffix.lower() == ".bmp" for k, v in sources.items()))
         print("PASS desktop/demo/Files ELF, SDK/source/output provenance, payload size/SHA-256 inventory")
