@@ -79,6 +79,16 @@
 
 #include "iconpng.inc"
 
+/* A short pause or a yield (ns == 0) that builds with every sysroot the toolkit is compiled
+ * against: the target timespec has reserved fields, and not every sysroot declares sched_yield. */
+static void icon_nap(long ns)
+{
+    struct timespec t;
+    memset(&t, 0, sizeof(t));
+    t.tv_nsec = ns;
+    nanosleep(&t, NULL);
+}
+
 int (*du_file_icon_registry)(const char *, const char *, char *, unsigned);
 static char root[DU_FILE_ICON_PATH];   /* host harnesses: every POSIX path lives under this prefix */
 
@@ -966,7 +976,7 @@ const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size
      * times before answering "not now" (the caller keeps the icon it drew and is asked to repaint). */
     for (unsigned tries = 0; pthread_mutex_trylock(&C.lock); tries++) {
         if (tries >= 3) { if (du_mailbox_trylock(&C.lock,&C.retry)) return NULL; break; }
-        struct timespec nap = {0, 40000}; nanosleep(&nap, NULL);
+        icon_nap(40000);
     }
     reap(now);
     C.stats.lookups++;
@@ -1185,7 +1195,7 @@ static int cache_save_locked(void)
         if (k >= C.count) break;
         count += (unsigned)cache_record(&o, C.entries[k]);
         pthread_mutex_unlock(&C.lock);     /* between entries: a waiting lookup goes first */
-        sched_yield();
+        icon_nap(0);
         pthread_mutex_lock(&C.lock);
     }
     pthread_mutex_unlock(&C.lock);
