@@ -317,6 +317,27 @@ static void primitives(struct savage_ddx *d,struct savage_ddx *r,struct model *a
     uint32_t padded=0;unsigned tail=row%4 ? row%4 : 4;
     memcpy(&padded,image+1+row+((row-1)/4)*4,tail);
     assert(a->events[a->count-1].value==padded);
+    if (bpp==32) {
+        /* fx-animhw: aligned whole-DWORD rows: one rectangle command for
+         * the four rows (BCI_W_H(7,4)), as EXA's UploadToScreen of a box;
+         * no per-row command (BCI_W_H(7,1)); the words in row order. */
+        static uint32_t rows4[7*4];
+        for (unsigned i=0;i<7*4;i++) rows4[i]=0x10000u*i+0x55u;
+        PAIR(upload,1,2,7,4,rows4,sizeof(rows4),28);
+        unsigned whole=0, single=0, at=0;
+        for (unsigned i=0;i<a->count;i++) {
+            if (a->events[i].type!=WRITE) continue;
+            if (a->events[i].value==((4u<<16)|7u)) { whole++; at=i; }
+            if (a->events[i].value==((1u<<16)|7u)) single++;
+        }
+        assert(whole==1 && !single);
+        for (unsigned i=0,k=0;i<a->count && k<7*4;i++)
+            if (i>at && a->events[i].type==WRITE) assert(a->events[i].value==rows4[k++]);
+        /* An unaligned source keeps the row-at-a-time path. */
+        PAIR(upload,1,2,7,2,image+1,sizeof(image)-1,28);
+        single=0; for (unsigned i=0;i<a->count;i++) single+=a->events[i].type==WRITE && a->events[i].value==((1u<<16)|7u);
+        assert(single==2);
+    }
     clear_trace(a);clear_trace(b);assert(!savage_ddx_sync(d));assert(!reference_savage_ddx_sync(r));equal(a,b);
     uint8_t cursor[1024];memset(cursor,0xa5,sizeof(cursor));
     PAIR(cursor_image,cursor,0x123456,0xabcdef);

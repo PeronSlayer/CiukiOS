@@ -654,3 +654,22 @@ waits):
 The drag's input-to-frame maximum is 35.1 ms, of which up to one refresh is the drag copy's own wait for
 the beam (fx-deskaccel round 6 `desk_accel_copy_wait`); unmodified HEAD 4ce2a93c8 measures 33.1 ms and a
 25.8 ms worst frame for the same scenario with its piece-by-piece reveal.
+
+## 10. Frames within a refresh on the hardware (fx-animhw, 2026-11-20)
+
+Directive `docs/directives/fx-animhw.md`. Evidence, sources and measurements are in
+`docs/validation/fx-animhw.md`. On T23 upd12j (dc333585) the 188 held animations ran at a median 36-38 fps
+with 28-33 ms frames. The work missing from composite_us/present_us is the hold's slices: the CPU
+composition, then the upload. The Savage upload is one BCI host-data band per row, each with an idle wait.
+That work ran during the self-test, at the hardware's rates and under the self-test's own CPU load.
+
+- **Slices bounded by time** (`compositor.c` hold_fit). Each frame composes and uploads only what fits in
+  13/16 of a refresh beside the frame's other work. Both are measured in wall time on the machine. A zoom
+  whose slices are late waits at its end position, one frame a refresh, at most DESK_ANIM_EXTEND_NS
+  (250 ms). The commit is still one frame, and nothing appears before the zoom ends (section 9 unchanged).
+- The hold takes off-screen rows in 16-row steps instead of eighths.
+- The Savage uploads whole-DWORD rows several at a time, as EXA's UploadToScreen of a box does.
+- The record gains `hold_us= gap_max_us= cpu_us= extend_ms=`.
+- The host model has a calibrated `t23hw` profile (`deskaccel_test.c`). It fails on HEAD 27dbd0c44 and
+  passes for the self-test's windows. Boxes taller than the free off-screen rows (800x600 windows,
+  maximise) still have a 19-36 ms commit frame; that and the desktop's scheduling are open decisions.

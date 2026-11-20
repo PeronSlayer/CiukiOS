@@ -774,11 +774,27 @@ int savage_ddx_upload(struct savage_ddx *d,int x,int y,int w,int h,
     PixmapRec pixmap=screen_pixmap(d);
     Bool (*upload)(PixmapPtr,int,int,int,int,char *,int)=d->exa_ready && d->exa.UploadToScreen ?
         d->exa.UploadToScreen : SavageUploadToScreen;
-    /* EXA uploads read whole DWORDs. Keep their padding in private storage. */
-    for (int line=0;line<h && !d->error;line++) {
+    /* fx-animhw: rows that are whole DWORDs (32 bpp, or even widths at
+     * 16 bpp) from an aligned source go to UploadToScreen several at a
+     * time, as EXA calls it with a whole box (one BCI rectangle command,
+     * the rows' words after it, exaMarkSync once: xf86-video-savage 2.3.9
+     * src/savage_exa.c 433-561), instead of one command and one
+     * exaWaitSync (WaitIdle) per row. At most 1024 words a call: what a
+     * single 1024-pixel row at 32 bpp already sends here, and the size of
+     * the kernel's 4 KiB staging band (grants.c accel_write). */
+    unsigned per=!(row&3u) && row<=4096u && !(((uintptr_t)source|pitch)&3u) && pitch<=INT32_MAX ? 4096u/row : 1u;
+    /* Other rows: EXA uploads read whole DWORDs; keep their padding in
+     * private storage. */
+    for (int line=0;line<h && !d->error;) {
+        int n=h-line<(int)per ? h-line : (int)per;
+        if (n>1) {
+            if (!upload(&pixmap,x,y+line,w,n,(char *)(uintptr_t)((const uint8_t *)source+(size_t)line*pitch),(int)pitch)) failed(d,-5);
+            line+=n; continue;
+        }
         memset(d->upload_row,0,(row+3)&~3u);
         memcpy(d->upload_row,(const uint8_t *)source+(size_t)line*pitch,row);
         if (!upload(&pixmap,x,y+line,w,1,(void *)d->upload_row,(int)((row+3)&~3u))) failed(d,-5);
+        line++;
     }
     return operation_done(d);
 }

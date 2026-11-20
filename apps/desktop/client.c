@@ -1385,7 +1385,14 @@ void desk_animation_tick(struct desktop *d)
     open_placeholders(d);
     if (!d->animation.active) return;
     uint64_t age=d->now_ns>=d->animation.started ? d->now_ns-d->animation.started : 0;
-    if (age>=d->animation.duration) {
+    /* fx-animhw: slices still to compose (each frame composes only what fits
+     * in a refresh, compositor.c hold_fit): the bands wait at their end for
+     * them, at most DESK_ANIM_EXTEND_NS; then the rest is composed at once. */
+    if (age>=d->animation.duration && desk_hold_pending(d) && age<d->animation.duration+DESK_ANIM_EXTEND_NS) {
+        d->animation.stats.extend_ns=age-d->animation.duration;
+        age=d->animation.duration+DESK_ANIM_TRAIL*(d->animation.duration/8u);   /* every band at its end */
+    }
+    else if (age>=d->animation.duration) {
         animation_damage_all(d); d->animation.active=0; d->animation.count=0;
         if (d->animation.launch && d->animation.client>=0) d->clients[d->animation.client].zoom_end_ns=d->now_ns;
         /* fx-deskopen: the held change appears with the frame that clears the
