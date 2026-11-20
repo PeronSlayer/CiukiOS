@@ -335,14 +335,51 @@ static void idle_telemetry(void) {
     for (unsigned i=0;i<3;i++) assert(!blkdev_read(&m.dev,i,1,b));
     assert(!m.queue.head && !m.queue.busy && m.queue.record_dirty);
     clock_ms=5999; blk_queue_poll(&m.queue); assert(records==before);
+    /* The queue's first record (its command cap was never published). */
     clock_ms=6000; blk_queue_poll(&m.queue); assert(records==before+1 && !m.queue.record_dirty);
     assert(reported.issued==3 && reported.device[0].dma==3 && reported.device[0].service[2]==3);
     clock_ms=11000; blk_queue_poll(&m.queue); assert(records==before+1);
+    /* fx-idlework: a trickle (the boot log's own aligned write and barrier)
+     * waits for the idle heartbeat instead of starting the next log write. */
     m.dma=false; m.delay_ms=1; assert(!blkdev_read(&m.dev,0,1,b));
-    blk_queue_poll(&m.queue); assert(records==before+2 && reported.device[0].pio==1);
-    assert(reported.device[0].dma==3 && reported.device[0].service[0]==1);
+    blk_queue_poll(&m.queue); assert(records==before+1 && m.queue.record_dirty);
+    clock_ms=6000+BLK_RECORD_IDLE_MS-1; blk_queue_poll(&m.queue); assert(records==before+1);
+    clock_ms=6000+BLK_RECORD_IDLE_MS; blk_queue_poll(&m.queue); assert(records==before+2 && reported.device[0].pio==1);
+    assert(reported.device[0].dma==3 && reported.device[0].service[0]==1 && !m.queue.record_dirty);
+    /* A burst keeps the 5 s cadence. */
+    uint32_t base=clock_ms;
+    for (unsigned i=0;i<BLK_RECORD_BURST;i++) assert(!blkdev_read(&m.dev,i,1,b));
+    clock_ms=base+BLK_RECORD_MS-1; blk_queue_poll(&m.queue); assert(records==before+2);
+    clock_ms=base+BLK_RECORD_MS; blk_queue_poll(&m.queue); assert(records==before+3 && reported.issued==4+BLK_RECORD_BURST);
+    /* So does a cancellation, a timeout or a refusal, however small. */
+    assert(!blkdev_read(&m.dev,0,1,b)); m.queue.stats.cancelled++;
+    clock_ms+=BLK_RECORD_MS; blk_queue_poll(&m.queue); assert(records==before+4 && reported.cancelled==1);
+    clock_ms+=BLK_RECORD_IDLE_MS; blk_queue_poll(&m.queue); assert(records==before+4);   /* nothing new: silent */
     assert(!blk_queue_destroy(&m.queue)); fake_clock=idle_report=false;
-    puts("PASS f1-86 idle queue telemetry: completed DMA burst published at next 5s boundary, no empty duplicates, later PIO completion retained");
+    puts("PASS f1-86/fx-idlework idle queue telemetry: first burst at the 5s boundary, a trickle at the 10 min heartbeat, bursts and abnormal counters at 5s, no empty duplicates");
+}
+/* fx-idlework: the feedback loop of an idle system. Every published queue
+ * record is a boot-log line, and the log publishes it with one aligned write
+ * and its barrier (two requests on this queue). With the 5 s cadence that
+ * write made the next record due: 720 records (and 720 writes) an idle hour.
+ * A trickle now waits for the heartbeat: 6 records an hour. */
+static void idle_feedback_hour(void) {
+    struct disk m; fake_clock=true; clock_ms=1000; init(&m); uint8_t b[512]={0};
+    idle_report=true; m.delay_ms=1;
+    assert(!blkdev_write(&m.dev,0,1,b));                       /* the boot's last real I/O */
+    unsigned before=records,published=0;
+    for (clock_ms=1000;clock_ms<=1000+3600000;clock_ms+=1000) {
+        unsigned seen=records;
+        blk_queue_poll(&m.queue);
+        if (records!=seen) {                                    /* the log writes the record */
+            published++;
+            assert(!blkdev_write(&m.dev,8,1,b)); assert(!blkdev_write(&m.dev,16,1,b));
+        }
+    }
+    printf("fx-idlework idle hour on the production queue: records=%u (5 s cadence before: 720)\n",published);
+    assert(records-before==published && published>=6 && published<=7);
+    assert(!blk_queue_destroy(&m.queue)); fake_clock=idle_report=false;
+    puts("PASS fx-idlework: the queue record no longer feeds the log write that feeds the next record");
 }
 static void queue_expiry_orderings(void) {
     for (unsigned fault=0;fault<3;fault++)
@@ -369,4 +406,4 @@ int main(void) {
     queue_expiry_orderings();
     caller_deadline_isolation();
     urgent_readers();
-    background_readers(); pool_bounds(); priorities(); merging(); faults(); pinned_limits(); telemetry(); calldown(); aged_split(); service_telemetry(); idle_telemetry(); pool_cleanup(); return 0; }
+    background_readers(); pool_bounds(); priorities(); merging(); faults(); pinned_limits(); telemetry(); calldown(); aged_split(); service_telemetry(); idle_telemetry(); idle_feedback_hour(); pool_cleanup(); return 0; }

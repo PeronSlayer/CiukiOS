@@ -180,18 +180,30 @@ int desk_w32_console_fd(void)
     }else{console_retry_at=0;console_retry_ms=1000;}
     return console_watch;
 }
-int desk_w32_console_ready(void)
+/* fx-idlework: one drain for both kinds of event on the watch channel, so a
+ * console change read while the end-session poll looks for its event (or
+ * the reverse) is kept for its own consumer. A closed channel counts as a
+ * console change (re-enumerate) and as a session event (poll once). */
+static int watch_console_pending,watch_session_pending;
+static void watch_drain(void)
 {
-    int fd=desk_w32_console_fd(),changed=0;
-    if(fd<0)return 0;
+    int fd=console_watch;
+    if(fd<0)return;
     for(unsigned i=0;i<64;i++){
         struct ciuki_message m;int n=ciuki_channel_recv(fd,&m,DONTWAIT);
         if(n<0 && (errno==EAGAIN || errno==EINTR))break;
-        if(n<=0){close(fd);console_watch=-1;return 1;}
+        if(n<=0){close(fd);console_watch=-1;watch_console_pending=watch_session_pending=1;return;}
         for(unsigned j=0;j<m.fd_count;j++)close(m.fds[j]);
         uint32_t magic=0;if(m.length==4)memcpy(&magic,m.data,4);
-        if(magic==W32C_WATCH_MAGIC)changed=1;
+        if(magic==W32C_WATCH_MAGIC)watch_console_pending=1;
+        else if(magic==W32C_WATCH_SESSION)watch_session_pending=1;
     }
+}
+int desk_w32_console_ready(void)
+{
+    if(desk_w32_console_fd()<0 && !watch_console_pending)return 0;
+    watch_drain();
+    int changed=watch_console_pending;watch_console_pending=0;
     return changed;
 }
 static int service_registered_once;
@@ -660,6 +672,16 @@ static struct {
 static unsigned idle_epoch;
 static uint64_t idle_last;
 static int idle_polled;
+/* fx-idlework: Windows 98 begins the end of the session inside ExitWindowsEx;
+ * here w32srv queues the request and writes W32C_WATCH_SESSION on the
+ * desktop's watch channel. While that channel is enrolled the desktop polls
+ * only at start (the boot check), on that event and when a delayed request
+ * (InitiateSystemShutdown) falls due; the 500 ms / 5 s intervals remain the
+ * fallback without a channel. Before, an idle desktop with a Win32 window
+ * asked w32srv twice a second and logged every empty answer. */
+static int idle_wanted;     /* an event arrived and no poll has been sent since */
+static uint64_t idle_due;   /* ms: the pending request falls due (0: none) */
+static int idle_watched(void) { return console_watch>=0; }
 /* UI-owned reply retry: a busy broker never requires reacquiring the idle
  * worker's mutex to put a consumed completion back. */
 static struct { int pending; unsigned epoch; struct w32r_reply reply; } idle_ui;
@@ -680,6 +702,8 @@ static void *restart_idle_worker(void *unused)
 }
 static void restart_idle_poll(struct desktop *d,uint64_t now)
 {
+    watch_drain();
+    if(watch_session_pending){watch_session_pending=0;idle_wanted=1;}
     if (d->session.state || d->power.state) return;
     if (broker_async() && broker_restart_busy()) return;
     int active=!!__atomic_load_n(&launch_inflight,__ATOMIC_ACQUIRE);
@@ -701,14 +725,22 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
         }
         pthread_detach(thread);idle.started=1;
     }
-    struct w32r_reply reply;int take=0;
+    struct w32r_reply reply;int take=0,failed=0;
     if(idle.ready && (idle.result_epoch!=idle_epoch || (!restart.stage && !d->v3_dialog_kind))){
         take=!idle.error && idle.result_epoch==idle_epoch;
+        failed=idle.error && idle.result_epoch==idle_epoch;
         reply=idle.reply;idle.ready=idle.busy=0;
     }
     /* A direct restart supersedes a completed idle poll. */
     if(idle.ready && restart.stage){idle.ready=idle.busy=0;}
     pthread_mutex_unlock(&idle_lock);
+    /* fx-idlework: a request not yet due says when it will be; a failed poll
+     * is retried at the quiet interval. */
+    if(take) idle_due=!reply.data_bytes && reply.key && reply.count ? now+reply.count : 0;
+    if(failed) idle_due=now+DESK_RESTART_QUIET_MS;
+    /* An empty answer after the boot check changes nothing: no broker job,
+     * no storage-result record. */
+    if(take && !reply.data_bytes && restart.boot_checked) take=0;
     if(take) {
         if (broker_async()) {
             idle_ui.reply=reply; idle_ui.epoch=idle_epoch;
@@ -719,12 +751,17 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
         desk_restart_idle_result(&restart,&restart_ops,&reply,now);
     }
     if(restart.stage || d->v3_dialog_kind)return;
-    unsigned interval=active?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS;
-    if(idle_polled && now-idle_last<interval)return;
+    if(idle_polled && !idle_wanted){
+        if(idle_watched()){ if(!idle_due || now<idle_due)return; }
+        else {
+            unsigned interval=active?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS;
+            if(now-idle_last<interval)return;
+        }
+    }
     if (du_mailbox_trylock(&idle_lock,&d->mailbox_retry)) return;
     if(!idle.busy){
         idle.busy=idle.request=1;idle.flags=restart.boot_checked?0:1;idle.epoch=idle_epoch;
-        idle_last=now;idle_polled=1;pthread_cond_signal(&idle_wake);
+        idle_last=now;idle_polled=1;idle_wanted=0;idle_due=0;pthread_cond_signal(&idle_wake);
     }
     pthread_mutex_unlock(&idle_lock);
 }
@@ -859,7 +896,22 @@ int ciuki_win32_shell_restart(uint32_t pid,uint32_t flags)
     return broker_restart_submit(BR_BEGIN,pid,flags,NULL);
 }
 uint64_t desk_w32_storage_deadline(void)
-{ return broker_async() && restart.stage && !broker_restart_busy() ? restart.next_poll*1000000ull : UINT64_MAX; }
+{
+    uint64_t next=broker_async() && restart.stage && !broker_restart_busy() ? restart.next_poll*1000000ull : UINT64_MAX;
+    /* fx-idlework: the end-session poll's own deadline (a delayed request
+     * falling due; the fixed intervals only without a watch channel). */
+    if(authorized && owner && idle_polled && !restart.stage){
+        uint64_t poll=UINT64_MAX;
+        if(idle_watched()) poll=idle_due ? idle_due*1000000ull : UINT64_MAX;
+        else {
+            int active=!!__atomic_load_n(&launch_inflight,__ATOMIC_ACQUIRE);
+            for(unsigned i=0;i<DESK_CLIENTS;i++)if(owner->clients[i].v3_win32_hwnd){active=1;break;}
+            poll=(idle_last+(active?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS))*1000000ull;
+        }
+        if(poll<next)next=poll;
+    }
+    return next;
+}
 /* One kernel snapshot counts all live launches, even before USER connects.
  * Completion is reported only after a successful compositor presentation. */
 static void launch_feedback_poll(struct desktop *d,uint32_t presented)

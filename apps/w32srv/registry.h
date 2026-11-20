@@ -59,6 +59,7 @@ struct wr_server {
     struct wr_console *consoles;
     uint32_t next_console;
     void (*console_notify)(void); /* desktop's authenticated change channel */
+    void (*shutdown_notify)(void); /* fx-idlework: an end-session request waits for the desktop's POLL */
     uint32_t (*console_parent)(uint32_t pid); /* kernel process snapshot, never RPC input */
     /* f5-10C2 font bridge (fonts.c); NULL refuses W32R_FONT_* with 120.
      * Set after wr_init, which clears the server. */

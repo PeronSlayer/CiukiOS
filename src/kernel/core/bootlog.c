@@ -151,8 +151,22 @@ static bool coalescible_line(const char *s, unsigned n)
 {
     /* Lead decision 2026-10-30: the dosvm perf rows (every 2 s per VM) and
      * audio transport rows (every 5 s while sound plays) are statistics too. */
+    /* fx-idlework: the pager and APM cost windows (30 s and 60 s emitters)
+     * are statistics as well; as protected lines each one started its own
+     * aligned write on an idle system. */
     static const char *const prefixes[]={"[cpu] ","[mem] ledger ","[mem] activity ",
-        "[kernel] smi_regs ","[win32] activity ","[dosvm] perf","[audio] transport ",0};
+        "[kernel] smi_regs ","[win32] activity ","[dosvm] perf","[audio] transport ",
+        "[pager] stats ","[apm] window calls=",0};
+    /* fx-idlework: an empty queue's counters ("depth=0/0/0") and its
+     * per-unit service rows are statistics; a queue with work waiting and
+     * any other queue record (a worker that could not start) stay events. */
+    if (starts_with(s,n,"[storage] queue name=")) {
+        for (unsigned i=0;i<n;i++) {
+            if (starts_with(s+i,n-i," depth=")) return starts_with(s+i,n-i," depth=0/0/0 ");
+            if (starts_with(s+i,n-i," unit=")) return true;
+        }
+        return false;
+    }
     if (starts_with(s,n,"[storage] barrier ")) {
         for (unsigned i=0;i<n;i++)
             if (starts_with(s+i,n-i,"error="))

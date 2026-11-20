@@ -58,6 +58,9 @@ PRESS = r'^\[user \d+\] \[desktop\] focus pid=[1-9]\d* window=\d+ titled=\d inte
 CLOSE = r'^\[user \d+\] \[desktop\] focus pid=\d+ window=\d+ titled=1 internal=0 app=files$'
 REFUSED = r'^\[win32\] refuse (?:missing-dll|missing-export|invalid-image) pid=\d+ '
 WINDOW = r'^\[user \d+\] \[desktop\] window pid=[1-9]\d* window=\d+ owner=\d+ modal=\d state=shown '
+# The desktop's focus record names an internal window by its kind: apps/desktop/shell.h
+# DESK_INTERNAL_AUTOPLAY (input.c focus_record internal=).
+AUTOPLAY_INTERNAL = 6
 
 
 def rank(stage):
@@ -81,10 +84,21 @@ def insert_steps(media):
          'note': 'QMP blockdev-change-medium of the generated installer CD'},
         {'name': 'media-mount', 'check': 'media', 'timeout': 240,
          'wait': r'^\[storage\] optical slot=\d+ drive=(?P<cd>D) mode=ro generation=\d+ result=\d+ reason=mounted$'},
-        {'name': 'media-autoplay', 'check': 'media', 'required': False, 'timeout': 60, 'settle': 3,
+        {'name': 'media-autoplay', 'check': 'media', 'required': False, 'timeout': 60,
          'wait': r'^\[user \d+\] \[desktop\] autoplay probe drive=D entries=\d+ ',
-         'actions': [{'keys': 'esc'}],
-         'note': 'AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does'},
+         'note': 'AutoPlay offers the folder (or an AUTORUN.INF open= program)'},
+        # fx-idlework: the logon Welcome window holds the focus when the CD arrives, so
+        # the prompt opens behind it (fx-welcomefocus) and an Esc would reach Welcome
+        # (acc-installers inno2/inno3, 2026-11-20). The user brings the prompt forward
+        # first: the switcher's next entry is the prompt, the window shown below the
+        # active one (Alt+Tab, most recently active first). A prompt that took the
+        # focus itself is already in front.
+        {'name': 'autoplay-front', 'check': 'media', 'required': False, 'timeout': 5,
+         'wait': r'^\[user \d+\] \[desktop\] focus pid=0 window=\d+ titled=\d internal=%d app=' % AUTOPLAY_INTERNAL,
+         'fallback': {'actions': [{'keys': 'alt+tab'}], 'timeout': 10, 'counts_as': 'pass'},
+         'note': 'the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)'},
+        {'name': 'autoplay-close', 'check': 'media', 'required': False, 'settle': 1, 'actions': [{'keys': 'esc'}],
+         'note': 'Esc closes the prompt so that the Run line below starts the installer as a user does'},
     ]
 
 

@@ -33,6 +33,8 @@ static void file(const char *name,const char *text)
 {char p[2048];snprintf(p,sizeof(p),"%s/%s",root,name);assert(!fs.write(fs.opaque,p,text,strlen(text)));}
 static int present(const char *name)
 {char p[2048];int dir;uint64_t n;snprintf(p,sizeof(p),"%s/%s",root,name);return !fs.stat(fs.opaque,p,&dir,&n);}
+static unsigned shutdown_events;   /* fx-idlework */
+static void shutdown_event(void) { shutdown_events++; }
 static uint32_t rpc(uint32_t pid,unsigned op,unsigned index,uint32_t key,uint32_t type,uint32_t flags,
                     const char *path,const char *name,const void *data,unsigned n,struct w32r_reply *reply,void *out,size_t cap)
 {
@@ -369,9 +371,15 @@ static void session(void)
     assert(d.stage==5 && launched==1);live=1;tick(&d,&ops,server.now+300001);assert(!live);
     for(unsigned i=0;i<20&&d.stage;i++)tick(&d,&ops,server.now+20);
     assert(!d.stage);
+    /* fx-idlework: an accepted request tells the desktop (its watch channel);
+     * a refused one and an abort do not. */
+    shutdown_events=0;server.shutdown_notify=shutdown_event;
     assert(!rpc(10,W32R_SHUTDOWN,W32R_SHUTDOWN_REQUEST,0,10,2,"message","",NULL,0,&r,NULL,0));
+    assert(shutdown_events==1);
+    assert(rpc(10,W32R_SHUTDOWN,W32R_SHUTDOWN_REQUEST,0,10,2,"message","",NULL,0,&r,NULL,0)==1115 && shutdown_events==1);
     assert(!rpc(10,W32R_SHUTDOWN,W32R_SHUTDOWN_ABORT,0,0,0,"","",NULL,0,&r,NULL,0));
     assert(rpc(10,W32R_SHUTDOWN,W32R_SHUTDOWN_ABORT,0,0,0,"","",NULL,0,&r,NULL,0)==1116);
+    assert(shutdown_events==1);server.shutdown_notify=NULL;
     assert(rpc(10,W32R_SHUTDOWN,W32R_SHUTDOWN_BEGIN,0,0,0,"","",NULL,0,&r,NULL,0)==5);
     assert(!wr_client_join(&server,12));assert(!wr_flush(&server));
     ws_destroy(shell);wr_destroy(&server);assert(wr_init(&server,&io,server.now));

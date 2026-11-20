@@ -749,6 +749,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
     if (i < 0 || i >= DESK_CLIENTS) { queued_attachments_close(d,m); return; }
     struct desk_client *c = &d->clients[i];
     if (c->channel < 0) { queued_attachments_close(d,m); return; }
+    if (m->data[1]!=DESK_PING && m->data[1]!=DESK_PONG) c->ping_owed=1;   /* fx-idlework */
     /* fx-gamekeys: the character of an autorepeat folded into an unread one
      * travels in that record's count (Windows: one WM_CHAR with the repeat
      * count of its WM_KEYDOWN). */
@@ -2644,10 +2645,10 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
         if (!desk_ping_tracked(d,c)) continue;
-        if (!c->ping_pending && now >= c->next_ping_ns && c->tx_count < DESK_TX_MAX) {
+        if (!c->ping_pending && c->ping_owed && now >= c->next_ping_ns && c->tx_count < DESK_TX_MAX) {
             struct ciuki_message m;
             desk_message(&m, DESK_PING, 8); desk_put32(m.data + 4, ++c->serial);
-            desk_queue(d, i, &m); c->ping_pending = 1; c->ping_queued = 1; c->ping_sent_ns = now;
+            desk_queue(d, i, &m); c->ping_pending = 1; c->ping_queued = 1; c->ping_sent_ns = now; c->ping_owed = 0;
             session_ping_sent(d,i);
         }
         /* A bounded IPC turn may leave a PONG queued. Only EAGAIN on this

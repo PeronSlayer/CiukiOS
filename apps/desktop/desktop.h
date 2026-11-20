@@ -178,6 +178,11 @@ struct desk_gfx_stats {
 struct desk_client {
     unsigned web_slot; /* 1..CFG_WEB_ITEMS, assigned at Web CREATE only */
     int channel, surface, hello, window, unresponsive, ping_pending, ping_queued, resync_pending;
+    /* fx-idlework: the desktop queued something for this window since its
+     * last PING. Windows 98 calls a thread hung only while it leaves input
+     * unprocessed (IsHungAppWindow: not waiting for input for 5 s); an idle
+     * window is not pinged, so it and the desktop both stay asleep. */
+    int ping_owed;
     int configure_pending, focus_pending, close_pending;
     int commit_pending, resizable, zoomed;
     unsigned cursor, native_flags;
