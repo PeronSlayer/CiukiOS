@@ -108,10 +108,23 @@ class Manifest(unittest.TestCase):
             self.assertIn(name, launched, f"Start menu program {name} has no launch check")
         for cid in ("gfx.gl_fullscreen", "gfx.ddraw_fullscreen"):
             self.assertTrue(any("present_lease=grant" in e for e in checks[cid].expect), cid)
-            self.assertTrue(any("lease route=armed" in e for e in checks[cid].expect), cid)
+        # fx-areafix1: the kernel routes the mouse only to a Win32 lease holder that captured it
+        # (proc/lease_input.c); the DirectDraw fixture captures it, the native GL benchmark does not.
+        self.assertTrue(any("lease route=armed" in e for e in checks["gfx.ddraw_fullscreen"].expect))
+        self.assertFalse(any("lease route" in e for e in checks["gfx.gl_fullscreen"].expect))
+        self.assertTrue(any("present_lease=first-frame" in e for e in checks["gfx.gl_fullscreen"].expect))
+        fixture = (ROOT / "src/probes/win32_ddraw/exercise.c").read_text()
+        self.assertIn("SetCapture(scene_window)", fixture)
+        # a benchmark ends by itself: kind gl, with its own verdict line
+        for cid, seconds in (("gfx.gl_fullscreen", 5), ("gfx.gl_window", 3)):
+            self.assertEqual(checks[cid].kind, "gl", cid)
+            self.assertIn(f"[gfxdemo] benchmark seconds={seconds} *status=ok ", checks[cid].expect, cid)
         self.assertEqual(checks["dos.video_sb"].program, "/System/AreaTest/AREADOS.COM")
         self.assertTrue(any("play_dma=" in e for e in checks["dos.video_sb"].expect))
         self.assertEqual(checks["inst.fixture"].kind, "installer")
+        # fx-areafix1: install and uninstall are driven; arg is the registered uninstaller
+        self.assertTrue(checks["inst.fixture"].arg.endswith("/uninstall.exe"))
+        self.assertIn("[win32] exit pid=%PID% code=00000000 reason=normal ", checks["inst.fixture"].expect)
         self.assertEqual(checks["hw.standby"].kind, "standby")
         self.assertEqual(checks["hw.keys"].kind, "keys")
         # every T-boot check id named exists in the kernel's check table
@@ -119,6 +132,24 @@ class Manifest(unittest.TestCase):
         for c in checks.values():
             if c.kind == "kernel":
                 self.assertIn(f'"{c.kernel}"', table, c.kernel)
+
+    def test_gfx_predicates_name_emitted_records(self):
+        """fx-areafix1: each GFX/installer predicate names a record its emitter still prints
+        (upd12i: a predicate on a record the program never writes reads as a defect on hardware)."""
+        emitted = {
+            "[display] present_lease=grant pid=%PID% *result=0 ": ("src/kernel/core/display_present.c", "[display] present_lease=grant pid=%u"),
+            "[display] present_lease=first-frame pid=%PID% ": ("src/kernel/core/display_present.c", "[display] present_lease=first-frame pid=%u "),
+            "[gfxdemo] benchmark seconds=5 *status=ok ": ("apps/gfxdemo/main.c", "[gfxdemo] benchmark seconds=%u scene="),
+            "[gfxdemo] benchmark seconds=3 *status=ok ": ("apps/gfxdemo/main.c", " status=%s "),
+            "[input] lease route=armed holder=%PID% ": ("src/kernel/proc/lease_input.c", "[input] lease route=armed holder=%u "),
+            "[win32] exit pid=%PID% code=00000000 reason=normal ": ("src/kernel/proc/win32/diagnostics.c", "[win32] exit pid=%u code=%08x reason=%s "),
+        }
+        checks = self.manifest.checks
+        for cid in ("gfx.gl_fullscreen", "gfx.gl_window", "gfx.ddraw_fullscreen", "inst.fixture"):
+            for pattern in checks[cid].expect:
+                self.assertIn(pattern, emitted, f"{cid}: {pattern!r} has no known emitter")
+                source, fmt = emitted[pattern]
+                self.assertIn(fmt, (ROOT / source).read_text(), f"{cid}: {source} no longer prints {fmt!r}")
 
     def test_c_and_python_parse_alike(self):
         binary = build("areatest_manifest_dump", [ROOT / "tests/host/areatest/manifest_dump.c", ROOT / "apps/areatest/model.c"])
