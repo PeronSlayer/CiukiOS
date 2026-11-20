@@ -327,9 +327,29 @@ static bool report3d_scheduled(void)
  * diagnostic) and the qualification waits for the desktop's first frame; a run that is
  * not scheduled within this grace never will be on this start. */
 #define SCHEDULE_GRACE_MS 15000u
+/* fx-mesanv stage 2: on an NV04-NV2x board driven by nv2d the 3D
+ * qualification is the hardware probe of the Linux v3.3 nouveau port (load,
+ * DRI2 swap through the 2D engine, unload, 2D owner set up and DM9-compared
+ * again); it is the only path that admits the DRM driver for this boot. */
+extern int nv2d_mesa_probe(uint32_t generation) __attribute__((weak));
+static bool nouveau_probe(struct selftest_result *r)
+{
+    const struct display_driver *d = display_driver_bound();
+    const struct pci_func *p = display_driver_owner();
+    const struct fb_device *fb = fbdev_get();
+    if (!nv2d_mesa_probe || !d || !p || strncmp(d->id, "nv2d", 5) || !fb || !fb->present ||
+        p->device < 0x0020 || p->device >= 0x0300) return false;
+    int e = nv2d_mesa_probe(fb->generation);
+    selftest_figures(r, "nouveau_probe=%d pci=10de:%04x", e, p->device);
+    if (!e) pass(r);
+    else if (e == -ENODEV || e == -EOPNOTSUPP) skip(r, "no_3d_backend");
+    else fail(r, "nouveau_probe");
+    return true;
+}
 CHECK(check_3d)
 {
     UNUSED;
+    if (nouveau_probe(r)) return;
     if (!render3d_qualification_report) { skip(r, "not_built"); return; }
     render3d_qualification_report(&report3d);
     if (!report3d.present) { skip(r, "no_3d_backend"); return; }

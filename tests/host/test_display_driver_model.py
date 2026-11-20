@@ -174,7 +174,11 @@ class DisplayDriverTests(unittest.TestCase):
             if source.parent.parent != video and source.parent != video:
                 nested = source.parent / 'build.py'
                 if nested.is_file():
-                    extra = runpy.run_path(str(nested))['includes']()
+                    recipe = runpy.run_path(str(nested))
+                    extra = recipe['includes']()
+                    # nv2d/mesa selects the Linux (not BSD) DRM headers with the
+                    # recipe's -D__linux__, as the kernel build does.
+                    if 'nv2d' in source.parts: extra += ['-D__linux__=1', '-D__KERNEL__']
             text = subprocess.check_output(['clang', '--target=i686-unknown-elf', '-ffreestanding',
                 '-I', str(ROOT/'src/kernel/include'), *extra, '-E', '-P', str(source)], text=True)
             for name, body in re.findall(r'const struct display_driver\s+(\w+)\s*=\s*\{(.*?)\};', text, re.S):

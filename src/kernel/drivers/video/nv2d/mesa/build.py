@@ -1,0 +1,85 @@
+"""fx-mesanv stage 2: the Linux v3.3 nouveau DRM port (docs/validation/fx-mesanv.md).
+
+The upstream files in third_party/linux-nouveau-3.3 (the nouveau units of
+the NV04-NV2x 3D path, TTM, drm_gem.c, drm_mm.c, drm_hashtab.c,
+drm_global.c and lib/rbtree.c) are compiled unmodified against the Linux
+service headers of include/ (ciuki_nouveau_linux.h, ciuki_nouveau_drm.h).
+port.c implements those services and the DRM core entry points, excluded.c
+the refusal stubs of the units outside the port (modesetting, VBIOS, power
+management, NV40+), and device.c the seam (nv_mesa.h). Everything is linked
+into one relocatable object that exports only nv_mesa_*."""
+# SPDX-License-Identifier: GPL-2.0-only
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[6]
+HERE = Path(__file__).resolve().parent
+LINUX = ROOT / "third_party/linux-nouveau-3.3"
+DRM = LINUX / "drivers/gpu/drm"
+NOUVEAU_UNITS = (
+    "nouveau_drv.c", "nouveau_state.c", "nouveau_channel.c", "nouveau_mem.c", "nouveau_object.c",
+    "nouveau_irq.c", "nouveau_notifier.c", "nouveau_sgdma.c", "nouveau_dma.c", "nouveau_util.c",
+    "nouveau_bo.c", "nouveau_fence.c", "nouveau_gem.c", "nouveau_ttm.c", "nouveau_ramht.c",
+    "nouveau_mm.c", "nv04_timer.c", "nv04_mc.c", "nv04_fb.c", "nv10_fb.c", "nv04_fifo.c",
+    "nv10_fifo.c", "nv04_graph.c", "nv10_graph.c", "nv20_graph.c", "nv04_instmem.c",
+)
+TTM_UNITS = ("ttm_bo.c", "ttm_bo_util.c", "ttm_bo_manager.c", "ttm_tt.c", "ttm_memory.c",
+             "ttm_page_alloc.c", "ttm_module.c")
+CORE_UNITS = ("drm_gem.c", "drm_mm.c", "drm_hashtab.c", "drm_global.c")
+GLUE = ("port.c", "excluded.c", "device.c")
+
+
+def upstream():
+    return ([DRM / "nouveau" / n for n in NOUVEAU_UNITS] + [DRM / "ttm" / n for n in TTM_UNITS] +
+            [DRM / n for n in CORE_UNITS] + [LINUX / "lib/rbtree.c"])
+
+
+def sources():
+    files = [HERE / n for n in GLUE] + upstream()
+    missing = [str(f) for f in files if not f.is_file()]
+    if missing:
+        raise SystemExit(f"nouveau port: missing {missing}")
+    return files
+
+
+def includes():
+    return ["-I", str(HERE / "include"), "-I", str(HERE), "-I", str(DRM / "nouveau"),
+            "-I", str(LINUX / "include/drm"), "-I", str(LINUX / "include")]
+
+
+def flags(source=None):
+    """Linux v3.3 builds these files as GNU C (gnu89) without -Wextra and with
+    -Wno-sign-compare and -fno-delete-null-pointer-checks. The unmodified
+    sources do not clear the kernel's -Wall -Wextra -Werror, so the warnings
+    they raise are disabled for the port's units only. nouveau_mem.c calls
+    ttm_bo_init_mm through the port (ciuki_nv_ttm_bo_init_mm, port.c), which
+    reserves the owner's VRAM ranges before Linux allocates any object."""
+    out = ["-std=gnu11", "-D__KERNEL__", "-D__linux__=1", "-fno-delete-null-pointer-checks",
+           "-Wno-unused-parameter", "-Wno-sign-compare", "-Wno-unused-function", "-Wno-unused-variable",
+           "-Wno-missing-field-initializers", "-Wno-unused-but-set-variable", "-Wno-implicit-fallthrough",
+           "-Wno-pointer-sign", "-Wno-unused-const-variable", "-Wno-unused-label", "-Wno-format",
+           "-Wno-gnu-variable-sized-type-not-at-end", "-Wno-unused-value", "-Wno-tautological-compare",
+           "-Wno-pointer-to-int-cast", "-Wno-int-to-pointer-cast", "-Wno-shift-negative-value",
+           "-Wno-initializer-overrides", "-Wno-parentheses-equality", "-Wno-self-assign",
+           "-Wno-constant-conversion", "-Wno-enum-conversion", "-Wno-incompatible-pointer-types-discards-qualifiers",
+           "-Wno-null-pointer-arithmetic", "-Wno-unknown-warning-option", "-Wno-compare-distinct-pointer-types",
+           "-Wno-tautological-constant-out-of-range-compare", "-Wno-string-plus-int", "-Wno-empty-body",
+           "-Wno-gnu-folding-constant", "-Wno-unused-result", "-Wno-misleading-indentation",
+           "-Wno-tautological-pointer-compare", "-Wno-address-of-packed-member", "-Wno-array-parameter"]
+    if source is not None:
+        # module_init/module_exit name the port's entry per unit (ttm_module, nouveau_drv).
+        out.append(f"-DCIUKI_NV_MODULE={Path(source).stem}")
+    if source is not None and Path(source).name == "nouveau_mem.c":
+        out.append("-Dttm_bo_init_mm=ciuki_nv_ttm_bo_init_mm")
+    return out
+
+
+EXPORTS = ("nv_mesa_*",)
+
+
+def combine(run, objects, output, linker=("ld.lld", "-m", "elf_i386"), objcopy="llvm-objcopy"):
+    """Relocatable link; only the seam stays global (as drivers/agp)."""
+    whole = output.with_suffix(".whole.o")
+    run([*linker, "-r", "-o", str(whole), *map(str, objects)])
+    run([objcopy, "--wildcard", *(f"--keep-global-symbol={name}" for name in EXPORTS), str(whole), str(output)])
+    whole.unlink()
+    return output
