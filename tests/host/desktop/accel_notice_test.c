@@ -1,8 +1,12 @@
 /* f1-97: the desktop's one-line 2D acceleration notice (production
  * accel_notice in apps/desktop/desktop.c), no display or disk.
  * SPDX-License-Identifier: MIT */
+/* fx-idlework2: the extracted range also holds fx-idlework's clock-edge
+ * helper (clock_gettime) and the ScanDisk watch flag. */
+#define _POSIX_C_SOURCE 200809L
 #include <ciuki/abi.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"accel-notice:%d: %s\n",__LINE__,#c);exit(1); } } while (0)
@@ -52,6 +56,8 @@ int main(void)
 {
     struct desktop d={.now_ns=5000000000ull};
     char text[160];
+    /* fx-idlework2: the minute edge is at most a minute (+1 ms) away; no scan watched. */
+    CHECK(desktop_clock_edge_ns(0)<=60001000000ull && desktop_clock_edge_ns(1)<=1001000000ull && !storage_scan_watched());
     /* f2-92: YES only once the engine has drawn; OK (drawing: software) before. */
     accel_notice_text(text,sizeof(text),1,1,"accelerated","Recording adapter");
     CHECK(!strcmp(text,"2D acceleration: YES \xE2\x80\x94 Recording adapter"));

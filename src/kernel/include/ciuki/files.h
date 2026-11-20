@@ -6,7 +6,8 @@
 #include <ciuki/process.h>
 #include "../../fs/vfs.h"
 
-enum px_kind { PX_FILE, PX_DIRECTORY, PX_NULL, PX_CONSOLE, PX_MNT, PX_DEV, PX_AUDIO, PX_MIXER, PX_NET, PX_MEDIA, PX_COM, PX_LPT, PX_DISK, PX_DRM };
+enum px_kind { PX_FILE, PX_DIRECTORY, PX_NULL, PX_CONSOLE, PX_MNT, PX_DEV, PX_AUDIO, PX_MIXER, PX_NET, PX_MEDIA, PX_COM, PX_LPT, PX_DISK, PX_DRM,
+    PX_SESSION /* fx-idlework2: /dev/session change readiness */ };
 struct px_namespace;
 struct px_network_node;
 struct px_lookup_cache;
@@ -65,6 +66,10 @@ struct file_description {
      * while the current state differs or nothing was read yet. */
     uint32_t observed;
     bool observed_valid;
+    /* fx-idlework2: the native directory watch of a directory description
+     * (CIUKI_DIR_WATCH, dirwatch.c); removed at the final close. */
+    struct vfs_watch *dir_watch;
+    struct vfs *dir_watch_vfs;
     struct fat_cursor fat_cursor; /* serialized description I/O; private FAT reads need no drive hold */
     struct fat_dir_hint dir_hint; /* f1-93b readdir position of cursor; namespace + volume reservation */
     /* sec-k03: opener's retained subject (NULL only for kernel-internal
@@ -76,7 +81,7 @@ struct file_description {
 struct px_namespace {
     struct vfs *vfs;
     struct px_namespace *next;
-    struct px_node *nodes, *root, *mnt, *dev, *null, *console, *audio, *mixer, *net, *media;
+    struct px_node *nodes, *root, *mnt, *dev, *null, *console, *audio, *mixer, *net, *media, *session;
     struct px_node *dri, *drm; /* shared /dev/dri/card0 control endpoint */
     struct px_node *com[CIUKI_COM_MAX];
     struct px_node *lpt[CIUKI_LPT_MAX];
@@ -312,4 +317,10 @@ const struct security_subject *px_process_subject(const struct process *);
  * caller holds the drive's writer turn (also usable once at mount). */
 int px_creator_reconcile_locked(struct px_namespace *, unsigned drive);
 /* ---- end sec-k03 --------------------------------------------------------- */
+/* fx-idlework2 (dirwatch.c): CIUKI_DIR_WATCH on a directory description,
+ * its poll readiness (POLLIN while a change is pending) and the final-close
+ * removal. */
+int file_dir_watch(struct process *, struct file_description *, uint32_t address, uint32_t bytes);
+int file_dir_watch_events(struct file_description *);
+void file_dir_watch_close(struct file_description *);
 #endif

@@ -45,6 +45,8 @@ static void desk_shell_notify(struct desktop *d,const char *title,const char *te
     CHECK(!d->sh.gate && (!strcmp(title,"Storage is read-only") || !strcmp(title,"ScanDisk")) && icon==2 && action==0);
     snprintf(last,sizeof(last),"%s",text);notices++;
 }
+/* fx-idlework2: desktop.c declares the watched-scan mask just before storage_poll. */
+static uint32_t storage_watched;
 #include "latency_storage_notice.inc"
 int main(void)
 {

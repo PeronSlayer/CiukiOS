@@ -49,6 +49,10 @@ rule off) and every screen change in that time stayed inside a box of at most
 why it has not pressed (screen never still, focus not matched, presses used
 up), its poll count and its longest still interval, so a step timeout tells
 an unsettled screen from an input failure.
+fx-idlework2: `screen_settle` takes the same `small_px`: a change inside a box
+of at most that many pixels (a caret, a progress bar) does not restart its
+`stable` interval and does not count as the `changed` the step waits for, so
+a page with a focused edit settles after `stable` seconds, not at `timeout`.
 A step with `template` expands to a standard boot (loader key, kernel,
 desktop, display mode record).
 
@@ -638,8 +642,11 @@ def validate_case(case, root=ROOT):
             validate_wizard(step['wizard'], where)
             refuse(step.get('wait'), where + ': a wizard needs the wait that ends it')
         settle = step.get('screen_settle')
-        refuse(settle is None or isinstance(settle, dict) and set(settle) <= {'stable', 'timeout', 'changed', 'region'},
-               where + ': screen_settle stable, timeout, changed, region')
+        refuse(settle is None or isinstance(settle, dict) and set(settle) <= {'stable', 'timeout', 'changed', 'region', 'small_px'},
+               where + ': screen_settle stable, timeout, changed, region, small_px')
+        if settle and 'small_px' in settle:
+            refuse(type(settle['small_px']) is int and 0 < settle['small_px'] <= 1 << 20,
+                   where + ': screen_settle small_px 1..1048576')
         screen = step.get('screen')
         refuse(screen is None or isinstance(screen, dict) and set(screen) <= {'geometry', 'desktop', 'region', 'sha256', 'indexed_ddraw'}, where + ': screen geometry, desktop, region, sha256, indexed_ddraw')
         if 'dismiss_low_resources' in step:
@@ -1322,7 +1329,10 @@ class Session:
             if ctx['queue']:
                 self.cursor = max(self.cursor, len(self.parser.lines))
                 if step.get('screen_settle', {}).get('changed'):
-                    ctx['baseline'] = self._pace_hash(qmp, step['screen_settle'].get('region'))
+                    if step['screen_settle'].get('small_px'):
+                        ctx['baseline'] = self._pace_frame(qmp, step['screen_settle'].get('region'))
+                    else:
+                        ctx['baseline'] = self._pace_hash(qmp, step['screen_settle'].get('region'))
             self.phase = 'actions'; ctx['due'] = now
             return True
         if phase == 'actions':
@@ -1669,6 +1679,8 @@ class Session:
         if now < s['next']:
             return False
         s['next'] = now + SCREEN_POLL
+        if spec.get('small_px'):
+            return self._settled_small(spec, qmp, now, s)
         current = self._pace_hash(qmp, spec.get('region'))
         if current is None:
             return False
@@ -1680,6 +1692,41 @@ class Session:
             return False
         if now - s['stable_since'] >= spec.get('stable', 2.0):
             self._record(screen_settle='stable')
+            return True
+        return False
+
+    def _settled_small(self, spec, qmp, now, s):
+        """fx-idlework2: `_settled` where changes inside a box of at most
+        `small_px` pixels are neither the awaited change nor the end of the
+        stable interval (the wizard's small-change rule, `_wizard_observe`)."""
+        frame = self._pace_frame(qmp, spec.get('region'))
+        if frame is None:
+            return False
+        current, width, height, pixels = frame
+        small, region = spec['small_px'], spec.get('region')
+
+        def large(previous):
+            if previous is None or previous[0] == current:
+                return False
+            if previous[1:3] != (width, height):
+                return True
+            box = change_box(width, height, previous[3], pixels, region, small)
+            return box is not None and box[2] * box[3] > small
+        if spec.get('changed') and not s.get('changed_seen'):
+            base = self.ctx.get('baseline')
+            if base is not None and not large(base):
+                s['stable_since'] = None
+                return False
+            s['changed_seen'] = True
+        previous = s.get('last_frame')
+        s['last_frame'] = frame; s['last'] = current
+        if s['stable_since'] is None or large(previous):
+            s['stable_since'] = now
+            return False
+        if previous is not None and previous[0] != current:
+            s['small_changes'] = s.get('small_changes', 0) + 1
+        if now - s['stable_since'] >= spec.get('stable', 2.0):
+            self._record(screen_settle='stable', **({'small_changes': s['small_changes']} if s.get('small_changes') else {}))
             return True
         return False
 

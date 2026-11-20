@@ -104,8 +104,10 @@ def insert_steps(media):
 
 def run_steps(command):
     return [
+        # fx-idlework2: Run's focused edit blinks its caret (530 ms), so a plain stable 1.5 s
+        # ended only at the timeout; small changes do not restart the interval.
         {'name': 'run-open', 'check': 'started', 'actions': [{'keys': 'meta_l+r'}],
-         'screen_settle': {'changed': True, 'stable': 1.5, 'timeout': 30}, 'note': 'Win+R opens Run'},
+         'screen_settle': {'changed': True, 'stable': 1.5, 'timeout': 30, 'small_px': 16384}, 'note': 'Win+R opens Run'},
         {'name': 'run-type', 'check': 'started', 'actions': [{'text': command}, {'keys': 'ret'}]},
     ]
 

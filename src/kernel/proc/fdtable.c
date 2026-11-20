@@ -42,6 +42,7 @@ void netbios_device_close(struct file_description *);
 #pragma weak security_subject_matches
 #pragma weak security_system
 #pragma weak proc_current
+#pragma weak file_dir_watch_close
 uint32_t net_socket_count(void) __attribute__((weak));
 uint32_t *net_socket_flags(struct proc_object *) __attribute__((weak));
 void net_fd_changed(struct process *, unsigned) __attribute__((weak));
@@ -145,6 +146,7 @@ int file_description_close(struct file_description *d)
     if (com_device_close) com_device_close(d);
     if (lpt_device_close) lpt_device_close(d);
     if (netbios_device_close && d->node && d->node->kind == PX_NET) netbios_device_close(d);
+    if (d->dir_watch && file_dir_watch_close) file_dir_watch_close(d);   /* fx-idlework2 */
     /* No namespace/drive reservation while draining speculative transport. */
     cache_stream_close(&d->lock_description.stream);
     if (d->node) {
@@ -233,7 +235,7 @@ int file_fcntl(struct process *p, int32_t fd, uint32_t cmd, uint32_t arg)
     uint32_t *status = d ? &d->flags : desktop ? &desktop->flags : socket_status;
     if (!status) return -EINVAL;
     if (cmd == F_GETFL) return (int)*status;
-    if (cmd == F_SETFL && d && (d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_COM || d->node->kind == PX_LPT || d->node->kind == PX_DISK) && (arg & O_APPEND)) return -EINVAL;
+    if (cmd == F_SETFL && d && (d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_SESSION || d->node->kind == PX_COM || d->node->kind == PX_LPT || d->node->kind == PX_DISK) && (arg & O_APPEND)) return -EINVAL;
     if (cmd == F_SETFL) { *status = (*status & O_ACCMODE) | arg; return 0; }
     return -EINVAL;
 }
@@ -287,7 +289,7 @@ int file_seek_locked(struct file_description *d, int64_t off, uint32_t whence, i
     if (live) return live;
     if (!vfs_identity_live(d->node->space->vfs,d->identity)) return -EIO;
     if (whence > SEEK_END) return -EINVAL;
-    if (d->node->kind == PX_NULL || d->node->kind == PX_CONSOLE || d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_COM || d->node->kind == PX_LPT || d->node->kind == PX_DISK) return -ESPIPE;
+    if (d->node->kind == PX_NULL || d->node->kind == PX_CONSOLE || d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_SESSION || d->node->kind == PX_COM || d->node->kind == PX_LPT || d->node->kind == PX_DISK) return -ESPIPE;
     if (d->node->kind != PX_FILE) {
         if (off || whence != SEEK_SET) return -EINVAL;
         d->position = 0; d->cursor = 0; *out = 0; return 0;

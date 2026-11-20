@@ -1238,6 +1238,94 @@ class SessionTests(Base):
                 self.assertEqual(s.state[1]['status'], 'pass')
                 self.assertEqual(bool(s.state[1].get('fallback_used')), behind)
 
+    def test_screen_settle_small_changes_keep_the_interval(self):
+        """fx-idlework2: Win+R opens Run, whose focused edit blinks its caret
+        every 530 ms: a plain `stable` 1.5 s ended only at the 30 s timeout.
+        With `small_px` the caret's 2x16 box neither restarts the interval nor
+        counts as the change the step waits for."""
+        dialog = lambda on: self.caret_frame(on, colour=(90, 90, 200))
+        frames = [ppm((200, 200, 200))] * 2 + [dialog(k % 2 == 0) for k in range(200)]
+        for small, settled in ((None, 'timeout'), (16384, 'stable')):
+            with self.subTest(small=small):
+                settle = {'changed': True, 'stable': 1.5, 'timeout': 30, **({'small_px': small} if small else {})}
+                steps = [{'name': 'open', 'actions': [{'keys': 'meta_l+r'}], 'screen_settle': settle},
+                         {'name': 'typed', 'actions': [{'text': 'ab'}]}]
+                s, qmp = self.session(case(steps=steps), frames=frames)
+                end = drive(s, qmp, until=60)
+                self.assertTrue(s.done, s.state)
+                self.assertEqual(s.state[0]['screen_settle'], settled)
+                if small:
+                    self.assertLess(end, 8)
+                    self.assertGreater(s.state[0]['small_changes'], 1)
+                else:
+                    self.assertGreaterEqual(end, 30)
+        # A caret toggle alone is not the awaited change (the dialog never opened).
+        steps = [{'name': 'open', 'actions': [{'keys': 'meta_l+r'}],
+                  'screen_settle': {'changed': True, 'stable': 1.5, 'timeout': 10, 'small_px': 16384}}]
+        s, qmp = self.session(case(steps=steps), frames=[self.caret_frame(k % 2 == 0) for k in range(200)])
+        drive(s, qmp, until=30)
+        self.assertEqual(s.state[0]['screen_settle'], 'timeout')
+        for bad in (0, -1, 1.5, 1 << 21, '16384'):
+            with self.subTest(bad=bad), self.assertRaises(res.Refusal) as caught:
+                acceptance.validate_case(case(steps=[{'name': 'open', 'actions': [{'keys': 'meta_l+r'}],
+                                                      'screen_settle': {'stable': 1, 'small_px': bad}}]))
+            self.assertIn('small_px', str(caught.exception))
+
+    def test_suites_bring_autoplay_forward_and_settle_over_a_caret(self):
+        """fx-idlework2: acc-hl, acc-worms and acc-t23 meet the AutoPlay prompt
+        as acc-installers does (fx-idlework): the probe, then the prompt's
+        focus (Alt+Tab when it opened behind Welcome), then its key; no step
+        presses a key on the prompt line itself. Every Run dialog and every
+        installer page the suites pace by the screen tolerates a caret."""
+        import installer_cases
+        focus = D + ' focus pid=0 window=7 titled=1 internal=%d app=AutoPlay' % installer_cases.AUTOPLAY_INTERNAL
+        seen = {}
+        for suite in ('acc-hl', 'acc-worms', 'acc-t23', 'acc-installers'):
+            raw = json.loads((ROOT / 'tests/suites' / (suite + '.json')).read_text())
+            for c in raw['cases']:
+                steps = c.get('steps', [])
+                if not steps:
+                    continue
+                acceptance.validate_case(c)
+                for i, step in enumerate(steps):
+                    waits = step.get('wait') if isinstance(step.get('wait'), list) else [step.get('wait') or '']
+                    if any('autoplay prompt' in w for w in waits):
+                        self.assertNotIn('actions', step, (suite, c['id'], step['name']))
+                    if any('autoplay probe' in w for w in waits) and steps[i + 1:i + 2] and \
+                            steps[i + 1].get('name', '').endswith('autoplay-front'):
+                        front, close = steps[i + 1], steps[i + 2]
+                        self.assertRegex(focus, front['wait'])
+                        self.assertNotRegex(D + ' focus pid=10 window=1 titled=1 internal=0 app=welcome', front['wait'])
+                        self.assertEqual(front['fallback']['actions'], [{'keys': 'alt+tab'}])
+                        self.assertTrue(close['name'].endswith('autoplay-close') and close['actions'])
+                        self.assertNotIn('actions', step)
+                        seen[suite] = seen.get(suite, 0) + 1
+                    settle = step.get('screen_settle')
+                    # The DOS installer replays are the generated recipe of dos_games.py (dos_calibrate.bootstrap).
+                    if settle and 'dos_install' not in c and any(a.get('keys') == 'meta_l+r' for a in step.get('actions', [])):
+                        self.assertEqual(settle.get('small_px'), 16384, (suite, c['id'], step['name']))
+                    if suite in ('acc-hl', 'acc-worms') and settle and step.get('check') == 'engine':
+                        # Installer pages pace by the screen; the copy waits on its progress
+                        # bar, whose small changes must keep it waiting.
+                        self.assertEqual('small_px' in settle, step['name'] != 'copy-wait', (suite, step['name']))
+        self.assertEqual(seen, {'acc-hl': 3, 'acc-worms': 2, 'acc-t23': 4, 'acc-installers': 46})
+        # acc-hl's install case through the runner: prompt behind Welcome, then in front.
+        raw = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        steps = raw['cases'][0]['steps']
+        names = [s.get('name') for s in steps]
+        start = names.index('hl-autoplay')
+        self.assertEqual(names[start:start + 3], ['hl-autoplay', 'hl-autoplay-front', 'hl-autoplay-close'])
+        probe = (0.0, D + ' autoplay probe drive=D entries=4 run_kind=1 music=0 pictures=0 result=0')
+        for behind in (True, False):
+            with self.subTest(behind=behind):
+                c = case(steps=[dict(s) for s in steps[start:start + 3]])
+                s, qmp = self.session(c, on_key={'alt#1': [focus]} if behind else None)
+                lines = [probe] + ([] if behind else [(0.2, focus), (0.3, D + ' autoplay prompt drive=D default=0')])
+                drive(s, qmp, until=40, lines=lines)
+                self.assertTrue(s.done, s.state)
+                self.assertEqual(qmp.pressed(), ['alt', 'tab', 'esc'] if behind else ['esc'])
+                self.assertEqual(bool(s.state[1].get('fallback_used')), behind)
+
     def test_screen_settle_waits_for_a_change_then_stillness(self):
         steps = [{'name': 'open', 'actions': [{'keys': 'meta_l+r'}], 'screen_settle': {'changed': True, 'stable': 1.5, 'timeout': 30}},
                  {'name': 'typed', 'actions': [{'text': 'ab'}]}]

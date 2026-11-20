@@ -38,6 +38,9 @@ int32_t net_socket_rw(struct process *, int, uint32_t, uint32_t, bool) __attribu
 int drm_devctl(struct process *,uint32_t,uint32_t) __attribute__((weak));
 int media_devctl(struct process *, int32_t, uint32_t, uint32_t, uint32_t);
 #pragma weak media_devctl
+#include <ciuki/session_events.h>
+#pragma weak session_devctl
+#pragma weak file_dir_watch
 int grant_input_devctl(struct process *, int32_t, uint32_t, uint32_t, uint32_t) __attribute__((weak));
 int file_setup_fat(struct process *, struct file_description *, uint32_t, struct ciuki_setup_fat *) __attribute__((weak));
 int file_setup_clock(struct process *, const struct ciuki_setup_clock *) __attribute__((weak));
@@ -189,7 +192,7 @@ static int byte_io(struct file_operation *op, const struct trap_frame *tf)
     if (media_error) return media_error;
     uint32_t mode = d->flags & O_ACCMODE;
     if (write ? mode == O_RDONLY : mode == O_WRONLY) return -EBADF;
-    if (d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA) {
+    if (d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_SESSION) {
         if (positioned) return -ESPIPE;
         if (d->node->kind == PX_MIXER || !write) return -EBADF;
         return -EBADF; /* audio write dispatch owns its own cancellable operation */
@@ -252,7 +255,7 @@ static int fd_call(struct file_operation *op, const struct trap_frame *tf)
     int err = 0;
     if (tf->eax == CIUKI_SYS_GETDENTS && d->node->kind != PX_DIRECTORY &&
         d->node->kind != PX_MNT && d->node->kind != PX_DEV) return -ENOTDIR;
-    if (tf->eax == CIUKI_SYS_LSEEK64 && (d->node->kind == PX_NULL || d->node->kind == PX_CONSOLE || d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_DISK)) return -ESPIPE;
+    if (tf->eax == CIUKI_SYS_LSEEK64 && (d->node->kind == PX_NULL || d->node->kind == PX_CONSOLE || d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_SESSION || d->node->kind == PX_DISK)) return -ESPIPE;
     if (tf->eax == CIUKI_SYS_LSEEK64)
         err = output_pin(op, tf->edi, sizeof(int64_t), true);
     else if (tf->eax == CIUKI_SYS_FSTAT)
@@ -484,6 +487,11 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
             return media_devctl ? media_devctl(p, (int32_t)tf->ebx, tf->ecx, tf->edx, tf->esi) : -ENOTTY;
         if (d && d->node->kind == PX_NET)
             return net_devctl ? net_devctl(p, (int32_t)tf->ebx, tf->ecx, tf->edx, tf->esi) : -ENOTTY;
+        /* fx-idlework2: /dev/session and the native directory watch. */
+        if (d && d->node->kind == PX_SESSION)
+            return session_devctl ? session_devctl(p, (int32_t)tf->ebx, tf->ecx, tf->edx, tf->esi) : -ENOTTY;
+        if (d && tf->ecx == CIUKI_DIR_WATCH)
+            return file_dir_watch ? file_dir_watch(p, d, tf->edx, tf->esi) : -ENOTTY;
         if (d && d->node->kind == PX_DISK)
             return disk_devctl ? disk_devctl(p, (int32_t)tf->ebx, tf->ecx, tf->edx, tf->esi) : -ENOTTY;
         return audio_devctl ? audio_devctl(p, (int32_t)tf->ebx, tf->ecx, tf->edx, tf->esi) :

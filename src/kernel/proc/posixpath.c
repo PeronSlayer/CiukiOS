@@ -480,10 +480,11 @@ int files_attach(struct vfs *v, struct px_namespace **out)
             s->mixer = node_new(s, s->dev, PX_MIXER);
             s->net = node_new(s, s->dev, PX_NET);
             s->media = node_new(s, s->dev, PX_MEDIA);
+            s->session = node_new(s, s->dev, PX_SESSION);   /* fx-idlework2 */
             s->dri = node_new(s, s->dev, PX_DEV);
             if(s->dri) s->drm = node_new(s,s->dri,PX_DRM);
             if(!s->dri || !s->drm) err=-ENOMEM;
-            if (!s->null || !s->console || !s->audio || !s->mixer || !s->net || !s->media) err = -ENOMEM;
+            if (!s->null || !s->console || !s->audio || !s->mixer || !s->net || !s->media || !s->session) err = -ENOMEM;
             for (unsigned i = 0; !err && i < CIUKI_DISK_SLOTS; i++) {
                 s->disks[i] = node_new(s, s->dev, PX_DISK);
                 if (!s->disks[i]) err = -ENOMEM;
@@ -495,6 +496,7 @@ int files_attach(struct vfs *v, struct px_namespace **out)
             memcpy(s->audio->entry.name, "audio", 6); memcpy(s->mixer->entry.name, "mixer", 6);
             memcpy(s->net->entry.name, "net", 4);
             memcpy(s->media->entry.name, "media", 6);
+            memcpy(s->session->entry.name, "session", 8);
             memcpy(s->dri->entry.name,"dri",4); memcpy(s->drm->entry.name,"card0",6);
             if (com_snapshot) for (unsigned i=0;i<CIUKI_COM_MAX;i++) {
                 struct ciuki_com_status info;
@@ -655,6 +657,7 @@ static int child_lookup_namespace(struct px_node *p, const char *name, struct px
         else if (path_equal(name, "mixer")) *out = s->mixer;
         else if (path_equal(name, "net")) *out = s->net;
         else if (path_equal(name, "media")) *out = s->media;
+        else if (path_equal(name, "session")) *out = s->session;
         else if (path_equal(name,"dri")) *out=s->dri;
         else if (path_equal(name, "ata0") || path_equal(name, "ata1") || path_equal(name, "ata2") || path_equal(name, "ata3"))
             *out = s->disks[name[3] - '0'];
@@ -1690,7 +1693,7 @@ static int px_stat_fill(struct px_node *n, struct ciuki_stat *out, uint32_t chai
     memset(out, 0, sizeof(*out));
     out->st_ino = n->ino; out->st_nlink = n->linked ? 1 : 0;
     out->st_mode = directory(n) ? S_IFDIR | 0777 : n->kind == PX_FILE ?
-        S_IFREG | (n->entry.attr & FAT_ATTR_RO ? 0444 : 0666) : S_IFCHR | ((n->kind == PX_NET || n->kind == PX_MEDIA) ? 0444 :
+        S_IFREG | (n->entry.attr & FAT_ATTR_RO ? 0444 : 0666) : S_IFCHR | ((n->kind == PX_NET || n->kind == PX_MEDIA || n->kind == PX_SESSION) ? 0444 :
         n->kind == PX_DISK ? 0644 : 0666);
     out->st_blksize = 4096;
     /* Unknown ownership must not look like SYSTEM ownership. Managed roots
@@ -1718,16 +1721,16 @@ static int px_stat_fill(struct px_node *n, struct ciuki_stat *out, uint32_t chai
         return 0;
     }
     if (!n->volume) {
-        /* Disjoint character-device numbers: fixed nodes 1..6, COM1..8
+        /* Disjoint character-device numbers: fixed nodes 1..6 (session 7), COM1..8
          * 16..23, LPT1..8 24..31, ATA0..3 32..35. COM and ATA keep their
          * merged values; LPT moved from 32 + slot, which overlapped ATA. */
-        _Static_assert(6 < 16, "fixed and COM device numbers overlap");
+        _Static_assert(7 < 16, "fixed and COM device numbers overlap");
         _Static_assert(16 + CIUKI_COM_MAX <= 24, "COM and LPT device numbers overlap");
         _Static_assert(24 + CIUKI_LPT_MAX <= 32, "LPT and ATA device numbers overlap");
         _Static_assert(CIUKI_DISK_SLOTS == 4, "ATA device numbers 32..35 and the ata0..3 names cover four slots");
         out->st_rdev = n->kind == PX_NULL ? 1 : n->kind == PX_CONSOLE ? 2 :
             n->kind == PX_AUDIO ? 3 : n->kind == PX_MIXER ? 4 :
-            n->kind == PX_NET ? 5 : n->kind == PX_MEDIA ? 6 :
+            n->kind == PX_NET ? 5 : n->kind == PX_MEDIA ? 6 : n->kind == PX_SESSION ? 7 :
             n->kind == PX_COM ? 16 + n->drive : n->kind == PX_LPT ? 24 + n->drive :
             n->kind == PX_DISK ? 32 + n->drive : n->kind==PX_DRM ? 64 : 0;
         return 0;
@@ -1977,7 +1980,7 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     }
     if (r.node && r.node->delete_pending) return -EACCES;
     if (r.node && r.node->ro && (err=px_share_locked(r.node,d->win32 ? d->share_access : ro_access,d->deny))) return err;
-    if (r.node && (r.node->kind == PX_NULL || r.node->kind == PX_CONSOLE || r.node->kind == PX_AUDIO || r.node->kind == PX_MIXER || r.node->kind == PX_NET || r.node->kind == PX_MEDIA || r.node->kind == PX_COM || r.node->kind == PX_LPT || r.node->kind == PX_DISK || r.node->kind==PX_DRM)) {
+    if (r.node && (r.node->kind == PX_NULL || r.node->kind == PX_CONSOLE || r.node->kind == PX_AUDIO || r.node->kind == PX_MIXER || r.node->kind == PX_NET || r.node->kind == PX_MEDIA || r.node->kind == PX_SESSION || r.node->kind == PX_COM || r.node->kind == PX_LPT || r.node->kind == PX_DISK || r.node->kind==PX_DRM)) {
         if ((err = device_open(r.node->kind, flags))) return err;
         if (r.node->kind == PX_DISK) {
             err = disk_node_open_locked ? disk_node_open_locked(r.node->drive, subject) : -ENXIO;
@@ -2647,6 +2650,7 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
         int e=px_lpt_refresh_locked(dir->space); if (e) return e;
         /* Stable order: fixed nodes, ata0..3, linked COM, then linked LPT. */
         struct px_node *devices[] = { dir->space->null, dir->space->console, dir->space->audio, dir->space->mixer, dir->space->net, dir->space->media,
+                                      dir->space->session /* fx-idlework2 */,
                                       dir->space->disks[0], dir->space->disks[1], dir->space->disks[2], dir->space->disks[3] };
         const unsigned first_port = 2 + sizeof(devices) / sizeof(devices[0]);
         if (d->position < first_port) n = devices[d->position - 2];

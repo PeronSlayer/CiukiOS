@@ -20,6 +20,7 @@ static void recovery_poll(void);
 static uint32_t current_refresh_request;
 #include <ciuki/dos_video_modes.h>
 #include <ciuki/selftest.h>
+#include <ciuki/session_events.h>
 static const struct display_mode_provider *fullscreen_provider;
 static const struct display_mode_provider *present_provider;
 static struct fb_device present_previous;
@@ -1050,6 +1051,11 @@ static struct ciuki_screen_control screen_policy = {
     .version=CIUKI_SCREEN_VERSION,.size=sizeof(struct ciuki_screen_control),
     .timeout=600,.saver=1
 };
+/* fx-idlework2: the saver's inhibition, also folded into /dev/session's
+ * screen serial so the desktop learns when a full-screen owner ends. */
+bool display_screen_inhibited(void)
+{ return fullscreen_display || (display_present_active && display_present_active()); }
+static void screen_inhibition_changed(void) { if (session_event_recheck) session_event_recheck(); }
 static int screen_control(struct process *p, struct ciuki_screen_control *q)
 {
     if (q->version!=CIUKI_SCREEN_VERSION || q->size!=sizeof(*q) ||
@@ -1060,7 +1066,7 @@ static int screen_control(struct process *p, struct ciuki_screen_control *q)
         !security_same(p,proc_find(supervisor_desktop_pid()))))) return -EPERM;
     if ((q->action==CIUKI_SCREEN_CONFIG || q->action==CIUKI_SCREEN_STATUS) && !desktop) return -EPERM;
     uint32_t action=q->action;
-    bool inhibited=fullscreen_display || (display_present_active && display_present_active());
+    bool inhibited=display_screen_inhibited();
     if (action==0xf140 && inhibited) return -EBUSY;
     int32_t old=0;
     uint32_t irq=irq_save();
@@ -1091,12 +1097,17 @@ static int screen_control(struct process *p, struct ciuki_screen_control *q)
         screen_policy.command=action; screen_policy.argument=q->value; break;
     default: goto invalid;
     }
-    if (action && action!=CIUKI_SCREEN_STATUS) {
+    bool revised=action && action!=CIUKI_SCREEN_STATUS;
+    if (revised) {
         if (!++screen_policy.sequence) ++screen_policy.sequence;
         screen_policy.flags|=q->flags;
     }
     *q=screen_policy; q->value=old; q->inhibited=inhibited;
-    irq_restore(irq); return 0;
+    irq_restore(irq);
+    /* fx-idlework2: a program's SPI/SC_* request (or the desktop's own
+     * configuration) wakes the desktop's /dev/session wait at once. */
+    if (revised && session_event_signal) session_event_signal(SESSION_SCREEN);
+    return 0;
 invalid:
     irq_restore(irq); return -EINVAL;
 }
@@ -1587,6 +1598,7 @@ int display_fullscreen_begin(uint16_t mode)
         if (!e && dos_video_mode(mode)) e=fullscreen_map(mode,info);
     }
     fullscreen_display=true; /* also brackets rollback of a partially set mode */
+    screen_inhibition_changed();   /* fx-idlework2 */
     fullscreen_last_provider=native ? 1u : 2u;
     if (!e) fullscreen_refusal=0;
     switching=false;
@@ -1728,6 +1740,7 @@ int display_fullscreen_end(void)
     fbdev_change_end();
     bool native=fullscreen_native;
     fullscreen_display=false;
+    screen_inhibition_changed();   /* fx-idlework2 */
     fullscreen_native=false;
     fullscreen_provider=0;
     grants_display_suspend(false);

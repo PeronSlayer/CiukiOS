@@ -16,6 +16,9 @@ static char log_line[256];
 void klog(const char *fmt, ...)
 { va_list ap; va_start(ap, fmt); vsnprintf(log_line, sizeof(log_line), fmt, ap); va_end(ap); }
 #include "../../src/kernel/core/backlight.c"
+/* fx-idlework2: the /dev/session backlight serial (session_events.c). */
+static unsigned session_signals;
+void session_event_signal(enum session_source source) { if (source == SESSION_BACKLIGHT) session_signals++; }
 
 static int parse(const uint64_t *v, unsigned n, struct backlight_levels *l) { return backlight_bcl_parse(v, NULL, n, l); }
 static bool levels_are(const struct backlight_levels *l, const uint32_t *want, unsigned n)
@@ -151,9 +154,36 @@ static void test_service(void)
     backlight_unregister(CIUKI_BACKLIGHT_THINKPAD); backlight_snapshot(&r);
     CHECK(r.method == CIUKI_BACKLIGHT_NONE && !r.flags && backlight_set_index(1) == -ENOTSUP);
 }
+/* fx-idlework2: the desktop waits on /dev/session instead of reading the
+ * record every 200 ms; the serial moves only for a changed record (a key,
+ * a SET and its answer, the method), never for an unchanged report (the
+ * ThinkPad NVRAM watch and ACPI notifications report the same level). */
+static void test_session_signal(void)
+{
+    backlight_reset(); session_signals = 0;
+    struct backlight_method m = {.method = CIUKI_BACKLIGHT_ACPI, .flags = CIUKI_BACKLIGHT_CAN_SET | CIUKI_BACKLIGHT_HOTKEYS, .request = request};
+    const uint64_t v[] = {100, 50, 10, 20, 30, 50, 70, 100};
+    CHECK(!parse(v, 8, &m.levels));
+    CHECK(!backlight_register(&m) && session_signals == 1);
+    backlight_report(CIUKI_BACKLIGHT_ACPI, 30, false, 0); CHECK(session_signals == 2);   /* initial level */
+    struct ciuki_backlight a, b; backlight_snapshot(&a);
+    for (unsigned i = 0; i < 50; i++) backlight_report(CIUKI_BACKLIGHT_ACPI, 30, false, 0);
+    backlight_snapshot(&b);
+    CHECK(session_signals == 2 && b.sequence == a.sequence + 50);   /* sequence moves, the serial does not */
+    backlight_report(CIUKI_BACKLIGHT_ACPI, 50, false, 0); CHECK(session_signals == 3);   /* Fn key */
+    backlight_report(CIUKI_BACKLIGHT_THINKPAD, 7, false, 0); CHECK(session_signals == 3);   /* not the owner */
+    request_result = 0;
+    CHECK(!backlight_set_index(4) && session_signals == 4);   /* PENDING */
+    backlight_report(CIUKI_BACKLIGHT_ACPI, 70, true, 0); CHECK(session_signals == 5);   /* answered */
+    request_result = -EIO;
+    CHECK(backlight_set_index(1) == -EIO && session_signals == 7);   /* PENDING, then refused */
+    request_result = 0;
+    backlight_unregister(CIUKI_BACKLIGHT_ACPI); CHECK(session_signals == 8);
+    backlight_unregister(CIUKI_BACKLIGHT_ACPI); CHECK(session_signals == 8);   /* nothing to withdraw */
+}
 int main(void)
 {
-    test_parse(); test_steps(); test_service();
+    test_parse(); test_steps(); test_service(); test_session_signal();
     printf("backlight model and service: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }
