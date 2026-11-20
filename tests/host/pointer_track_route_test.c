@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
 #include <stdarg.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <ciuki/cpu.h>
@@ -56,5 +57,47 @@ int main(void)
     pointer_track_route(10, 10);
     assert(!pointer_track_position(91, &x, &y) && wakes==before && !irq_depth);
     puts("PASS fx-gamecursor pointer track route: an armed tracker takes the routed position (clamped), wakes the mover once per change, ignores it disarmed or on another generation");
+
+    /* fx-gamecursor2: a 320x200 surface at scale 2 centred on 640x480 (oy
+     * 40), the lease window's client at (16,24) of an 800x600 desktop, window
+     * scale 1: the tracker keeps the desktop's coordinates and maps them as
+     * compositor.c lease_pointer_map does. */
+    struct ciuki_pointer_track m={.size=sizeof(m),.generation=91,
+        .flags=CIUKI_POINTER_TRACK_ARMED|CIUKI_POINTER_TRACK_CLIP|CIUKI_POINTER_TRACK_MAP,
+        .sequence=10,.x=116,.y=74,.hot_x=4,.hot_y=3,.speed=8,.clip_x=16,.clip_y=24,.clip_w=320,.clip_h=200,
+        .map_x=0,.map_y=40,.origin_x=16,.origin_y=24,.divisor=1,.scale=2,.space_width=800,.space_height=600};
+    assert(!pointer_track_publish(&m));
+    assert(pointer_track_position(91, &x, &y) && x==0+(116-16)*2-4 && y==40+(74-24)*2-3);
+    /* motion at interrupt time, in desktop units: one unit is two pixels */
+    pointer_track_motion(0, 5, 11); pointer_track_motion(1, -3, 12);
+    assert(pointer_track_position(91, &x, &y) && x==(121-16)*2-4 && y==40+(71-24)*2-3);
+    /* the clip is the leased surface in the desktop's space (800x600 is not
+     * the 640x480 mode: a position past the mode's width is valid) */
+    pointer_track_route(700, 500);
+    assert(pointer_track_position(91, &x, &y) && x==(335-16)*2-4 && y==40+(223-24)*2-3);
+    /* window scale 2 (divisor): C integer division as the desktop's */
+    m.divisor=2; m.sequence=13; m.x=117; m.y=75; m.clip_w=640; m.clip_h=400;
+    assert(!pointer_track_publish(&m));
+    assert(pointer_track_position(91, &x, &y) && x==((117-16)/2)*2-4 && y==40+((75-24)/2)*2-3);
+    /* the record before the map (60 bytes) is still accepted, without MAP */
+    struct ciuki_pointer_track v1=t; v1.size=CIUKI_POINTER_TRACK_V1_SIZE; v1.sequence=14;
+    assert(!pointer_track_publish(&v1) && pointer_track_position(91, &x, &y) && x==320-4 && y==240-3);
+    v1.flags|=CIUKI_POINTER_TRACK_MAP; assert(pointer_track_publish(&v1)==-EINVAL);
+    /* MAP needs CLIP, a divisor and scale 1..8, a bounded space; the position
+     * and clip lie in the space */
+    struct ciuki_pointer_track bad=m; bad.flags&=~CIUKI_POINTER_TRACK_CLIP; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.divisor=0; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.scale=9; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.space_width=0; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.space_height=20000; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.x=800; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.clip_w=800; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.map_x=70000; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.flags|=8u; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.size=sizeof(bad)-4; assert(pointer_track_publish(&bad)==-EINVAL);
+    /* without MAP the space is the mode: 700 is past 640 */
+    bad=t; bad.x=700; assert(pointer_track_publish(&bad)==-EINVAL);
+    assert(!irq_depth);
+    puts("PASS fx-gamecursor2 pointer track map: a scaled, centred lease maps the desktop's position (motion, route, window scale) onto the leased mode; the 60-byte record still works; map validation");
     return 0;
 }

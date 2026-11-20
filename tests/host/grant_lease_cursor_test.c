@@ -17,6 +17,11 @@
 static unsigned irq_depth;
 #define irq_save() (++irq_depth)
 #define irq_restore(f) do { assert((f)==irq_depth); irq_depth--; } while (0)
+/* fx-gamecursor2: one host page for the CURSOR_ARGB copy. */
+static uint8_t host_page[4096] __attribute__((aligned(4096)));
+static unsigned pages_out;
+#undef P2V
+#define P2V(p) ((void)(p), (void *)host_page)
 #include "../../src/kernel/proc/grants.c"
 
 volatile uint64_t g_ticks;
@@ -56,8 +61,21 @@ int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t n, bool 
 void ua_unpin(struct uaddr *u, struct ua_pin *pin) { (void)u; (void)pin; }
 int ua_read(const struct uaddr *u, void *out, uint32_t base, uint32_t n)
 { (void)u; (void)out; (void)base; (void)n; assert(0); return -EFAULT; }
-uint32_t pmm_alloc(void) { assert(0); return 0; }
-void pmm_free(uint32_t page) { (void)page; }
+uint32_t pmm_alloc(void) { assert(!pages_out); pages_out++; return 4096; }
+void pmm_free(uint32_t page) { assert(page==4096 && pages_out==1); pages_out--; }
+/* fx-gamecursor2: the desktop's ARGB rows at user address 0x1000. */
+static uint32_t user_pixels[32*64];
+int copy_from_user(void *dst, uint32_t src, uint32_t n)
+{
+    if (src<0x1000 || src-0x1000>sizeof(user_pixels) || n>sizeof(user_pixels)-(src-0x1000)) return -EFAULT;
+    memcpy(dst,(const uint8_t *)user_pixels+(src-0x1000),n); return 0;
+}
+static unsigned argb_calls; static uint32_t argb_seen[32*32], argb_w, argb_h; static int32_t argb_x, argb_y; static bool argb_show;
+int fbdev_cursor_argb(uint32_t generation, int32_t x, int32_t y, uint32_t w, uint32_t h, bool show, const uint32_t *pixels)
+{
+    assert(generation==41 && pages_out==1);
+    argb_calls++; argb_x=x; argb_y=y; argb_w=w; argb_h=h; argb_show=show; memcpy(argb_seen,pixels,w*h*4); return 0;
+}
 int fbdev_accel_write_epoch(uint32_t generation, const struct fb_rect *dst, const struct fb_rect *limit,
                             void *rows, uint32_t stride, uint32_t epoch)
 { (void)generation; (void)dst; (void)limit; (void)rows; (void)stride; (void)epoch; assert(0); return -EIO; }
@@ -119,7 +137,39 @@ int main(void)
     { struct ciuki_framebuffer_info fb; assert(grant_display_info(&desk,3,&fb)==-EBUSY); }
     { struct ciuki_accel_request q={.size=sizeof(q),.operation=CIUKI_ACCEL_QUERY,.generation=41}; struct ciuki_accel_info info;
       assert(grant_accel_info(&desk,3,&q,&info)==-EBUSY); }
+    /* fx-gamecursor2: CIUKI_ACCEL_CURSOR_ARGB under the same admission;
+     * the rows are copied into one kernel page and handed to fbdev. */
+    for (unsigned i=0;i<32*64;i++) user_pixels[i]=0x80000000u|i;
+    struct ciuki_accel_request a={.size=sizeof(a),.operation=CIUKI_ACCEL_CURSOR_ARGB,.generation=41,
+        .colour=CIUKI_CURSOR_ARGB_SHOW,.rect={0,0,-3,470,24,20}};
+    a.write.pixels_lo=0x1000; a.write.stride=64*4;
+    assert(!grant_accel(&desk,3,&a) && argb_calls==1 && argb_show && argb_x==-3 && argb_y==470 && argb_w==24 && argb_h==20);
+    for (unsigned y=0;y<20;y++) for (unsigned x=0;x<24;x++) assert(argb_seen[y*24+x]==(0x80000000u|(y*64+x)));
+    assert(!pages_out);
+    /* the same refusals as the other cursor requests */
+    a.generation=55; assert(grant_accel(&desk,3,&a)==-EBUSY); a.generation=41;
+    assert(grant_accel(&other,3,&a)==-EACCES);
+    lease_active=false; assert(grant_accel(&desk,3,&a)==-EBUSY); lease_active=true;
+    display.grant_trusted=true; trusted_owner=8; console_trusted=true;
+    assert(grant_accel(&desk,3,&a)==-EBUSY);
+    display.grant_trusted=false; trusted_owner=0; console_trusted=false;
+    /* malformed records: never copied, never drawn */
+    struct ciuki_accel_request b=a; b.rect.width=33; assert(grant_accel(&desk,3,&b)==-EINVAL);
+    b=a; b.rect.height=0; assert(grant_accel(&desk,3,&b)==-EINVAL);
+    b=a; b.rect.src_x=1; assert(grant_accel(&desk,3,&b)==-EINVAL);
+    b=a; b.write.stride=24*4-4; assert(grant_accel(&desk,3,&b)==-EINVAL);
+    b=a; b.write.stride=4100; assert(grant_accel(&desk,3,&b)==-EINVAL);
+    b=a; b.write.pixels_hi=1; assert(grant_accel(&desk,3,&b)==-EINVAL);
+    b=a; b.write.clip_width=1; assert(grant_accel(&desk,3,&b)==-EINVAL);
+    b=a; b.colour=2; assert(grant_accel(&desk,3,&b)==-EINVAL);
+    b=a; b.write.pixels_lo=0x1000+sizeof(user_pixels)-64; assert(grant_accel(&desk,3,&b)==-EFAULT);
+    b=a; b.write.pixels_lo=0xfffffff0u; assert(grant_accel(&desk,3,&b)==-EFAULT);
+    assert(argb_calls==1 && !pages_out);
+    /* not suspended: the request reaches fbdev, which answers outside a lease */
+    fixture(); a.generation=41; assert(!grant_accel(&desk,3,&a) && argb_calls==2);
     assert(!presenting && !irq_depth);
+    puts("PASS fx-gamecursor2 grant admission: CIUKI_ACCEL_CURSOR_ARGB under the same lease rules, rows copied into one kernel page, "
+         "malformed records refused before any copy");
     puts("PASS fx-gamecursor grant admission: during a lease only the granting desktop's CURSOR_SET/MOVE/SHOW on the lease generation; "
          "every other request, generation, descriptor, process, trusted grant, concealed console and lease-less suspension refused");
     return 0;

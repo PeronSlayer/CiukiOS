@@ -216,6 +216,27 @@ int fbdev_engine_info(uint32_t generation, struct ciuki_display_engine_info *);
 int fbdev_accel_validate(uint64_t deadline, bool (*cancel)(void *), void *, uint32_t *tested);
 int fbdev_accel_diagnostic(struct vfs *, uint64_t, bool (*)(void *), void *, uint32_t *);
 void fbdev_cursor_hide(void);
+/* fx-gamecursor2 (f5-presenter-display.md "Lease pointer"): the kernel's
+ * software pointer over a present lease, for modes without a usable
+ * hardware cursor and for colour pointers. display_present.c begins it with
+ * the lease's framebuffer generation once the leased mode is set (indexed:
+ * an 8-bpp palettised lease, whose palette it passes on), brackets its 3D
+ * scanout writes with exclude/include and ends it at the revoke, before the
+ * desktop's mode (end restores the pixels under it and returns the lease's
+ * counters). fbdev_cursor_argb: a straight-alpha ARGB w x h (<= 32x32) shape
+ * at top-left x,y (the tracker's position when armed), shown when show. */
+struct fbdev_lease_cursor_stats {
+    uint32_t shapes, colour, shows, hides, moves, tracked, draws, restores, excludes, errors;
+    int last_error;
+    bool software;
+};
+void fbdev_lease_cursor_begin(uint32_t generation, bool indexed);
+void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out);
+void fbdev_lease_cursor_palette(uint32_t generation, const uint32_t palette[256]);
+void fbdev_lease_cursor_exclude(uint32_t generation);
+void fbdev_lease_cursor_include(uint32_t generation);
+int fbdev_cursor_argb(uint32_t generation, int32_t x, int32_t y, uint32_t w, uint32_t h, bool show,
+                      const uint32_t *pixels);
 /* fx-s3virge: monitor power through the active accelerator's own DPMS entry
  * point, under the presenter. -EOPNOTSUPP when there is none (or a mode
  * change or engine request is in flight): the caller uses the firmware.

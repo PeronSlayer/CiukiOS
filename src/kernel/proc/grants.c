@@ -513,10 +513,37 @@ static int accel_write(struct process *p, const struct ciuki_accel_request *q, s
  * the lease at any time; the cursor covers at most 32x32 pixels, as the
  * Windows pointer does, and a revoke hides it before the desktop's mode. */
 extern bool display_present_cursor_admit(uint32_t, uint32_t) __attribute__((weak));
+/* fx-gamecursor2: and CIUKI_ACCEL_CURSOR_ARGB, the colour shape (at most
+ * 32x32 straight-alpha pixels the kernel copies here and draws in software
+ * over the leased picture, restoring what it covered around every write of
+ * the program's frames): it carries a shape and a position like the other
+ * three and reads or writes none of the program's pixels. */
 static bool accel_cursor_request(const struct ciuki_accel_request *q)
 {
     return q->size == sizeof(*q) && (q->operation == CIUKI_ACCEL_CURSOR_SET ||
-        q->operation == CIUKI_ACCEL_CURSOR_MOVE || q->operation == CIUKI_ACCEL_CURSOR_SHOW);
+        q->operation == CIUKI_ACCEL_CURSOR_MOVE || q->operation == CIUKI_ACCEL_CURSOR_SHOW ||
+        q->operation == CIUKI_ACCEL_CURSOR_ARGB);
+}
+/* abi.h CIUKI_ACCEL_CURSOR_ARGB: validate, copy the rows into one kernel
+ * page outside every display lock (user memory may fault), hand them over. */
+static int accel_cursor_argb(const struct ciuki_accel_request *q, struct accel_operation *op)
+{
+    const struct ciuki_accel_write *w = &q->write;
+    uint32_t width = q->rect.width, height = q->rect.height;
+    if (!width || !height || width > 32u || height > 32u || q->rect.src_x || q->rect.src_y ||
+        w->pixels_hi || (w->stride & 3u) || w->stride < width * 4u || w->stride > 4096u ||
+        w->source_width || w->source_height || w->clip_x || w->clip_y || w->clip_width || w->clip_height ||
+        (q->colour & ~CIUKI_CURSOR_ARGB_SHOW) || q->background) return -EINVAL;
+    if ((uint64_t)w->pixels_lo + (uint64_t)(height - 1) * w->stride + width * 4u > UINT32_MAX) return -EFAULT;
+    if (!(op->page = pmm_alloc())) return -EIO;
+    uint32_t *pixels = P2V(op->page);
+    int err = 0;
+    for (uint32_t y = 0; y < height && !err; y++)
+        if (copy_from_user(pixels + y * width, w->pixels_lo + y * w->stride, width * 4u)) err = -EFAULT;
+    if (!err) err = fbdev_cursor_argb(q->generation, q->rect.dst_x, q->rect.dst_y, width, height,
+                                      (q->colour & CIUKI_CURSOR_ARGB_SHOW) != 0, pixels);
+    pmm_free(op->page); op->page = 0;
+    return err;
 }
 static int grant_lease_cursor(struct process *p, int32_t fd, const struct ciuki_accel_request *q)
 {
@@ -542,7 +569,8 @@ int grant_accel(struct process *p, int32_t fd, const struct ciuki_accel_request 
     if (t) { t->cleanup=accel_cleanup; t->operation=&op; }
     presenting++;
     if (op.grant->grant_trusted) trusted_presenting++; /* sec-k07 */
-    err = q->size == sizeof(*q) && q->operation == CIUKI_ACCEL_WRITE ? accel_write(p,q,&op) : fbdev_accel_request(q);
+    err = q->size == sizeof(*q) && q->operation == CIUKI_ACCEL_WRITE ? accel_write(p,q,&op) :
+        q->size == sizeof(*q) && q->operation == CIUKI_ACCEL_CURSOR_ARGB ? accel_cursor_argb(q,&op) : fbdev_accel_request(q);
     if (t) { t->cleanup=0; t->operation=0; }
     accel_cleanup(&op);
     return err;
@@ -771,12 +799,14 @@ int grant_input_devctl(struct process *p, int32_t fd, uint32_t command, uint32_t
     if (command==INPUT_POINTER_TRACK) {
         /* fx-t31-ui: the desktop's pointer state for the motion-time
          * hardware pointer (drivers/pointer_track.c). */
-        struct ciuki_pointer_track track;
-        if (bytes!=sizeof(track)) return -EINVAL;
+        struct ciuki_pointer_track track={0};
+        /* fx-gamecursor2: the record before the map fields is accepted too. */
+        if (bytes!=sizeof(track) && bytes!=CIUKI_POINTER_TRACK_V1_SIZE) return -EINVAL;
         struct ua_pin pin;
         err=ua_pin(p->memory,&pin,address,bytes,false);
         if (err) return err;
         err=copy_from_user(&track,address,bytes);
+        if (!err && track.size!=bytes) err=-EINVAL;
         if (!err) err=grant_check(p,fd,DESKTOP_INPUT,PROT_READ);
         if (!err && !security_process_live(p)) err=-EACCES;
         if (!err) err=pointer_track_publish ? pointer_track_publish(&track) : -ENOTTY;

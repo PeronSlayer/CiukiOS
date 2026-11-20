@@ -38,6 +38,10 @@ struct ptrack {
     int32_t clip_x, clip_y, clip_w, clip_h;
     unsigned head, count;
     bool lost_valid;
+    /* fx-gamecursor2: the desktop's space onto a scaled or centred lease
+     * (abi.h CIUKI_POINTER_TRACK_MAP); width/height are then that space. */
+    bool map;
+    int32_t map_x, map_y, origin_x, origin_y, divisor, scale;
     struct ptrack_entry log[PTRACK_LOG];
 };
 struct ptrack_publish {
@@ -45,6 +49,8 @@ struct ptrack_publish {
     uint32_t generation, sequence, num;
     int32_t x, y, rx, ry, hot_x, hot_y, width, height;
     int32_t clip_x, clip_y, clip_w, clip_h;
+    bool map;   /* fx-gamecursor2 */
+    int32_t map_x, map_y, origin_x, origin_y, divisor, scale;
 };
 
 static inline int32_t ptrack_clamp(int64_t v, int32_t lo, int32_t hi)
@@ -124,6 +130,8 @@ static inline void ptrack_set(struct ptrack *t, const struct ptrack_publish *p)
     t->generation = p->generation; t->num = p->num; t->published = p->sequence;
     t->hot_x = p->hot_x; t->hot_y = p->hot_y; t->width = p->width; t->height = p->height;
     t->clip_x = p->clip_x; t->clip_y = p->clip_y; t->clip_w = p->clip_w; t->clip_h = p->clip_h;
+    t->map = p->map; t->map_x = p->map_x; t->map_y = p->map_y; t->origin_x = p->origin_x; t->origin_y = p->origin_y;
+    t->divisor = p->divisor > 0 ? p->divisor : 1; t->scale = p->scale > 0 ? p->scale : 1;
     if (keep) {
         t->x = ptrack_clamp(t->x, 0, t->width - 1); t->y = ptrack_clamp(t->y, 0, t->height - 1);
         if (t->clip) {
@@ -139,5 +147,18 @@ static inline void ptrack_set(struct ptrack *t, const struct ptrack_publish *p)
             }
     }
     t->serial++;
+}
+/* fx-gamecursor2: the pointer's top-left on the screen: the position mapped
+ * onto the leased mode as the desktop maps it (apps/desktop/compositor.c
+ * lease_pointer_map: C integer division), minus the shape's hotspot. */
+static inline void ptrack_top_left(const struct ptrack *t, int32_t *x, int32_t *y)
+{
+    int64_t px = t->x, py = t->y;
+    if (t->map) {
+        px = (int64_t)t->map_x + ((px - t->origin_x) / t->divisor) * t->scale;
+        py = (int64_t)t->map_y + ((py - t->origin_y) / t->divisor) * t->scale;
+    }
+    *x = ptrack_clamp(px - t->hot_x, -65536, 65535);
+    *y = ptrack_clamp(py - t->hot_y, -65536, 65535);
 }
 #endif

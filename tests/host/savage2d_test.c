@@ -871,6 +871,22 @@ int main(void)
         CHECK(!acceleration->cursor_set(acceleration->ctx,&cursor));
         CHECK(!acceleration->cursor_show(acceleration->ctx,true));CHECK(m.cr[0x45]&1);
         CHECK(!acceleration->cursor_show(acceleration->ctx,false));
+        {   /* fx-gamecursor2: the streams cursor's colour stack (CR4A/CR4B)
+             * gets the exact RGB fbdev passes, low byte first, not the packed
+             * pixel re-expanded (0x123456 at 16 bpp would be 0x103452). */
+            struct savage2d *sc=acceleration->ctx;
+            CHECK(savage_ddx_cursor_truecolor(sc->ddx));
+            struct accel_cursor exact={.mask={0x80000000},.image={0x80000000},.foreground=0x1234,.background=0x0a0b,
+                .foreground_rgb=0x123456,.background_rgb=0x0a0b0c,.exact_rgb=true};
+            CHECK(!acceleration->cursor_set(acceleration->ctx,&exact));
+            CHECK(m.colour[0][0]==0x56 && m.colour[0][1]==0x34 && m.colour[0][2]==0x12);
+            CHECK(m.colour[1][0]==0x0c && m.colour[1][1]==0x0b && m.colour[1][2]==0x0a);
+            /* without exact colours: the packed pixel expanded, as before */
+            struct accel_cursor packed={.mask={0x80000000},.image={0x80000000},.foreground=bpp==16 ? 0xf800u : 0xff0000u};
+            CHECK(!acceleration->cursor_set(acceleration->ctx,&packed));
+            CHECK(m.colour[0][0]==0 && m.colour[0][1]==0 && m.colour[0][2]==0xff);
+            printf("fx-gamecursor2 Savage cursor colours at %u bpp: exact RGB to CR4A/CR4B PASS\n",bpp);
+        }
         /* fx-deskaccel round 3: accel_ops.flip is the DDX's AdjustFrame
          * (MM81C0/MM81C4); rows outside the engine-only rows or not a
          * multiple of 32 are refused; a stop shows row 0 again. */
