@@ -393,3 +393,71 @@ was not updated by the icon audit).
 * Cached folder revisits and List view are at the one-frame target within the twin's noise (16.6-18.9 ms against
   16.7), not under it.
 * The self-test check needs the T23: its bounds and the type-ahead/Alt+Up/Alt+Left route are unproven on hardware.
+
+## Round 5 (filesperf5, 2026-11-20)
+
+Lead item applied: the List and Small Icons label widths are stored with the folder cache's rows, so a cached revisit
+does not measure the labels again; they are invalidated on rename, font and DPI (text size) change.
+
+Sources: the round-4 Microsoft Learn pages ([LVM_SETCOLUMNWIDTH](https://learn.microsoft.com/en-us/windows/win32/controls/lvm-setcolumnwidth),
+[LVM_GETSTRINGWIDTH](https://learn.microsoft.com/en-us/windows/win32/controls/lvm-getstringwidth),
+[LVM_SETITEMTEXT](https://learn.microsoft.com/en-us/windows/win32/controls/lvm-setitemtext)): a width is a value the owner
+of the items keeps and the control is told when an item's text changes. No primary source describes keeping widths
+across folder changes (a list view belongs to one folder's items); the design below is this project's own, validated by
+the tests.
+
+### What changed
+
+* Toolkit (`apps/libdeskui/list.c`, `deskui.h`; two functions, no record or constant changed, `abi_layout_test.c` needs no
+  entry): `du_list_labels_export(list, &key, store, ctx)` hands the owner each width the list has measured for its current
+  items and font, with the metrics key of the measurement (given before the first `store`); `du_list_labels_seed(list, key,
+  width, ctx)` gives a list widths measured earlier. The seed is refused (-1) when `key` is not the current
+  `desk_text_metrics_key` of the list font (another face, size, text zoom or appearance: DPI/zoom reach the metrics key through
+  the zoomed font id) or the list did not opt in; a width the list already has stands; an item the owner answers `< 0` for
+  is measured as before.
+* Files (`apps/files/app.[ch]`): `struct files_row` gains `label_key` (the row key the width was measured for), `label_width`
+  and `label_ok`; `files_app.label_key` / `files_cached_folder.label_key` hold the metrics key of a row set. When a folder
+  is left (`folder_cache_keep`) the list's measured widths are exported into the rows that are kept; the rows move with the
+  folder into the cache and back (`folder_cache_adopt`). `files_update` already computes each row's key
+  (`row_key`: the entry's name and data under the display epoch, so a rename, another language, hidden extensions or Regional
+  Settings change it); it now sets `label_ok = (label_key == key)` and, when the list's widths are dropped (`labels_changed`),
+  seeds the list from the rows with `label_ok`. No hash or measurement per label is added. A set measured under another font
+  is cleared at the next export and refused by the toolkit at once.
+* A first version validated each width with a hash of the label text; measured, the hash cost 0.39 ms of T23 time for
+  1,103 labels against 0.65 ms for measuring them, so the row key (already computed) replaced it.
+
+### Tests (all green)
+
+* `toolkit_label_cache_test.c` (in `test_files_perf_units.py`, ASan/UBSan/LSan): export of nothing before a layout, of a list
+  that did not opt in and of another widget; seed of 1,103 items equals measuring (List and Small Icons) and asks each width
+  once; a second seed gives nothing; a deliberately wrong width shows in the layout (proves the seed is used) until
+  `du_list_labels_changed`; a partial seed (every third item) measures the rest; a seed taken at 100 % is refused under a
+  125 % zoomed list font, widths measured at 125 % are refused at 100 %, and a list whose font changed exports nothing.
+* `files_perf_test.c` ("filesperf5", the T23 twin, production Files over C:\WINDOWS\SYSTEM, 1,103 rows, List view): after
+  leaving, every kept row has a width for its key; with all kept widths set to 1000 on purpose the revisit's layout differs
+  from the uncached twin (the widths are used, checked before the worker's re-read is polled) and equals it after
+  `du_list_labels_changed`; a renamed entry (a new name in the kept array, its old width set to 1) is measured, layout equals
+  the twin; a revisit under another list font with canary widths equals the twin, and so does the font back. Also run under
+  ASan/UBSan (`build_and_run(True)`): clean.
+
+### Results (T23 model, factor 32, best of 25 / best of 5, load average 2-4, +-1.5 ms)
+
+| item | before | after |
+|---|---|---|
+| first List layout of 1,103 SYSTEM labels (`du_list_page` after the cache is emptied) | 0.61 ms (measure) | 0.10 ms (seed from the rows) |
+| cached revisit of C:\WINDOWS\SYSTEM in List view, first frame | 17.4-18.5 ms (widths dropped) | 17.0-17.1 ms (kept) |
+
+The round-4 figure of about 6 ms for 1,103 labels came from the toolkit micro-benchmark, whose labels mix Latin-1,
+ellipsis and emoji (the slow measuring path, 0.177 ms host x 32). The real names of the Windows 98 SE mix are printable ASCII
+and read the per-face advance table (round 2): measuring them costs 0.6 ms of T23 time, so keeping the widths saves about
+0.5 ms on a SYSTEM revisit; a folder of non-ASCII names saves proportionally more. The cached List revisit stays at the
+one-frame limit within noise (17.0 ms against 16.7; `GAP target5` line, `PASS guard5` against the widths-dropped revisit).
+The remaining time of that first frame is the click (2.4-3 ms), the render (about 4 ms) and the list upload (7 ms), not label
+measuring.
+
+### Remaining gaps
+
+* A refresh that replaces the entry array without leaving the folder (a changed re-read) still measures the labels of rows
+  whose widths were not exported: widths are exported only when a folder is left, because the old rows' strings may already
+  be freed at the other points.
+* The cached revisit in List view is 17.0 ms on the host model, not under 16.7; nothing label-related remains on the path.

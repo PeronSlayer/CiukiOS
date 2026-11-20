@@ -50,7 +50,13 @@ enum { FILES_NET_MAP = 1, FILES_NET_DISCONNECT, FILES_NET_FIND_COMPUTER };
  * shows it (du_widget.item_shown, LVN_GETDISPINFO style): files_update fills a new row's label and type icon and
  * sets `pending` (the key the row gets once formatted); files_item_shown formats it when it is drawn. */
 struct files_row { char *label, *location; char size[32], type[260], modified[32], attributes[8];
-                   const uint32_t *icon16, *icon32; uint64_t key, pending; unsigned icon_generation; uint8_t own; };
+                   const uint32_t *icon16, *icon32; uint64_t key, pending; unsigned icon_generation; uint8_t own;
+                   /* filesperf5: the width of the label in the List and Small Icons views. label_key is the row key
+                    * (the entry's name and data under the display epoch) the width was measured for, 0 for none;
+                    * label_ok is set by every files_update: the row's key is still label_key, so the label text is
+                    * the same and the width stands. The widths are valid for one font (files_app.label_key) and move
+                    * with the row into the folder cache, so a revisit does not measure the labels again. */
+                   uint64_t label_key; uint16_t label_width; uint8_t label_ok; };
 /* G2: the Recycle Bin view's extra columns. */
 struct files_bin_row { char name[FM_NAME], where[RB_PATH], deleted[24]; };
 struct files_place { char name[64], path[FM_PATH]; };
@@ -101,6 +107,7 @@ struct files_cached_folder {
     /* filesperf2: the folder's formatted rows (struct files_row, aligned with `entries`), kept with it so a
      * revisit formats nothing; `text_capacity` rows are allocated. NULL when the window had none to keep. */
     struct files_row *texts; unsigned text_capacity;
+    uint64_t label_key;   /* filesperf5: the metrics key of the rows' label widths (files_app.label_key) */
 };
 struct files_app {
     char infotip[256],summary_path[FM_PATH],summary_text[256];
@@ -160,6 +167,7 @@ struct files_app {
     uint64_t folder_type_epoch, exec_type_epoch; char folder_type_text[48], exec_type_text[48];   /* filesperf: "File Folder" in the epoch's language */
     const uint32_t *folder_icons[2];                         /* filesperf: the plain folder, 16 and 32 px */
     const void *label_entries; unsigned label_count; uint64_t label_epoch; /* filesperf4: what the list's cached label widths were taken from */
+    uint64_t label_key;   /* filesperf5: the toolkit metrics key the rows' label_width values were measured with (0: none) */
     uint64_t rows_epoch; int rows_show_attributes, missing_from_launch;          /* filesperf3: what a pending row is formatted with (files_item_shown) */
     int navigation_lazy, undo_known, labels_loaded;           /* filesperf: deferred-save and first-scan flags */
     struct du_widget *shadow; unsigned shadow_count, update_depth; uint64_t layout_sig, tree_sig;   /* filesperf: targeted damage */

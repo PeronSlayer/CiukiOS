@@ -15165,6 +15165,21 @@ filesperf4: a DU_LIST_LABEL_CACHE list's label text can have changed under the s
 
 ```c
 void du_list_labels_changed(const struct du_widget *);
+```
+
+filesperf5: the owner keeps label widths with its own rows. du_list_labels_export calls store(ctx, index, text, width)
+for every item whose width the list has measured for its current items and font, and returns the count; *key
+receives the metrics key of those measurements before the first store call (0 when none). du_list_labels_seed gives the list widths measured
+earlier: width(ctx, index, text) returns the width of an item (>= 0) or < 0 when unknown; a width the list
+already has stands; the call is refused (-1) when key is not the current metrics key of the list's font (a font,
+size, zoom or appearance change) or the list is not a DU_LIST_LABEL_CACHE list; otherwise it returns the count
+given. The owner vouches that a width belongs to the item's current text.
+
+```c
+unsigned du_list_labels_export(const struct du_widget *, uint64_t *key,
+                               void (*store)(void *ctx, unsigned index, const char *text, unsigned width), void *ctx);
+int du_list_labels_seed(const struct du_widget *, uint64_t key,
+                        int (*width)(void *ctx, unsigned index, const char *text), void *ctx);
 int du_list_target(const struct du_widget *, unsigned code);
 ```
 
