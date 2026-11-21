@@ -218,3 +218,4 @@ Documenti di design, validazione, fonti esterne.
 | [img53M e img54, driver grafici completi e aggiornamenti della sera](2026-11-16-01-img54-driver-completi-aggiornamenti.md) | 16 novembre 2026 | prova hardware, integrazione, decisione |
 | [img55: correzioni della notte e immagine da 1 GiB](2026-11-17-01-img55-correzioni-notte.md) | 17 novembre 2026 | correzione, integrazione, prova QEMU, decisione |
 | [Metodo per aree, upd12a–upd12f e integrazione di upd12h](2026-11-19-01-metodo-per-aree-upd12h.md) | 19–20 novembre 2026 | decisione, correzione, integrazione, analisi hardware |
+| [Pacchetti upd12i–upd12n: terminale SSH completo, AGP attivo, disco esteso, Quake III più veloce](2026-11-21-01-upd12k-upd12n-ssh-agp-disco.md) | 20–21 novembre 2026 | decisione, correzione, integrazione, analisi hardware |
