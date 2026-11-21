@@ -6389,7 +6389,7 @@
          ["79c20e71b34045bd01fecd33357e0e184e097d837fed2a2895dacd25bb71358d", [2933]],
          ["7cdae3265384b755fd1d8ba9b52a7edd6a75d0ffcfd8476734e4c4e083b85986", [1760]],
          ["7d187134db36d5ce3379c2153ee08ac806902cd8921dc6dadfdf2c0eed08f936", [1745]],
-         ["7d6b6e921dcc003214655a044e14161a60e62a90f6bcbf63b3b43b089f7afe1a", [1709, 1713, 1717, 1721, 1725, 1729, 1733, 1737, 1742, 1751, 1755, 1759, 1763, 1767, 1772, 1777, 1781, 1786, 1790]],
+         ["7d6b6e921dcc003214655a044e14161a60e62a90f6bcbf63b3b43b089f7afe1a", [1709, 1713, 1717, 1721, 1725, 1729, 1733, 1737, 1742, 1751, 1755, 1759, 1763, 1767, 1772, 1777, 1781, 1786, 1790, 2265]],
          ["7dc715edee59f0fc1db490a7368334e460bdcb12a0690fc7f12685e2449d615f", [2552]],
          ["7f484859c66afd3857e4eb6e782707151c1f44a3784a66bb500fc04afd2a5f08", [3421, 3425, 3469]],
          ["7f4e226f6f2b59daaa8b0533438edb84673b48b840e5bcea8d645abac072acbf", [2930]],
@@ -27860,7 +27860,8 @@
          ["fd56a7c906b540664f932aae6b90ee9a8a63e8472a803d5bad462250e41e0895", [1883]],
          ["fdb6cdb9ec0c25e091b1ae017492b6669b7f3fc7d5b2dffe495c3bf78a83eaa6", [2873]],
          ["feeac149b528c9b01f8e1964d14c4cd1f2c0fa522b7f5d2bc7447059537c65cd", [80]],
-         ["ec26f39f7017a567325466c330ddaac1e32b9d609b60e405cb3dab63289ce57c", [6194]]
+         ["ec26f39f7017a567325466c330ddaac1e32b9d609b60e405cb3dab63289ce57c", [6194]],
+         ["d5e27117ca54004ca5e21abf62d81c28700268a42499b2db787c86ffd59f734d", [3580]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -29254,7 +29255,8 @@
          ["d762eed9089f86e1cca99f67c6d1fb8d418571819f1cd96d8db0cb9a6086fc75", [689]],
          ["d7a90166e57cc66e22410b7b9ce03489376ac68022eee3be007f6070d0dcd2e3", [764]],
          ["da709b84f544e36a7507ba7b6b407b3b2447b59228c9f19641b1b175977cc773", [810]],
-         ["ee5e750776e62e165a6538ac19494cdf1b7e128f9334edc87dd532004c655775", [761]]
+         ["ee5e750776e62e165a6538ac19494cdf1b7e128f9334edc87dd532004c655775", [761]],
+         ["d5223ee34f63a20934f4b8bf0b1786295028cacd20a7ed504681f0fb0695187e", [299]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -31802,6 +31804,19 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["eced970b3c45ea49ba47be5edd50d9756c82a22705082f6657c1cdf1410646e9", [256]]
+       ]}
+    ],
+    "src/kernel/core/hangdiag.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["9476f5d0abf9d8322deb96980b6169bb547cdf89aa1db7070b80519de3241726", [603]]
+       ]}
+    ],
+    "src/kernel/core/hangdiag_model.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["d3c108a42672a5ac0bc98ed836b8b60e37351efb6969c5427e57052b86d0dbac", [88]],
+         ["760bf412b018c721168d69d0658f6febb2eae7364124fac4e08147dbee489ca3", [90]]
        ]}
     ]
   }

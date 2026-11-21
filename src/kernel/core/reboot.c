@@ -232,6 +232,7 @@ static void firmware(void *ctx)
 }
 #endif
 #if !defined(REBOOT_HOST) || defined(REBOOT_HOST_RUNTIME)
+void hangdiag_stop(const char *) __attribute__((weak)); /* fx-hangdiag */
 __attribute__((noreturn)) void kernel_reboot(void)
 {
     static const struct reboot_ops ops = { disable, status, pulse, delay, triple, hard, firmware, acpi, record };
@@ -239,6 +240,9 @@ __attribute__((noreturn)) void kernel_reboot(void)
      * Keep IF clear from the drain through reset: no producer can refill it.
      * See docs/validation/fx-acc2-safe.md. */
     (void)irq_save();
+    /* fx-hangdiag: the TCO halts with NO_REBOOT set and the NMI source
+     * stops before the reset (Linux watchdog_stop_on_reboot). */
+    if (hangdiag_stop) hangdiag_stop("reboot");
     serial_flush();
     for (;;) reboot_sequence(&ops, 0);
 }
@@ -246,6 +250,7 @@ int kernel_reboot_pci_only(void)
 {
     static const struct reboot_ops ops = { disable, status, pulse, delay, triple, hard, firmware, acpi, record };
     uint32_t f = irq_save();
+    if (hangdiag_stop) hangdiag_stop("reboot");
     serial_flush();
     bool written = reboot_pci_reset(&ops, 0);
     irq_restore(f);

@@ -238,11 +238,14 @@ void syscall_dispatch(struct trap_frame *tf)
 {
     struct task *task=g_current;
     uint32_t nr=tf->eax;
+    /* fx-hangdiag: plain stores, read by the lockup reports. */
+    task->sys_last_nr=nr; task->sys_last_op=tf->ebx; task->sys_last_tick=g_ticks; task->sys_inside=true;
     if (!task->win32 || nr==CIUKI_SYS_W32 || !w32_native_call_begin || !w32_native_call_end) {
-        syscall_dispatch_inner(tf); return;
+        syscall_dispatch_inner(tf); task->sys_inside=false; return;
     }
     uint64_t start,blocked;
     w32_native_call_begin(tf,&start,&blocked);
     syscall_dispatch_inner(tf);
     w32_native_call_end(nr,start,blocked);
+    task->sys_inside=false;
 }

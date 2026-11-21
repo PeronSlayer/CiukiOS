@@ -10,6 +10,8 @@
 #include <ciuki/bootstat.h>
 #include <ciuki/storage.h>
 #include "../fs/fs_port.h"
+#include <ciuki/hangdiag.h>
+#pragma weak hangdiag_report
 
 /* Storage results are negative FS_* codes (fs_port.h). */
 static int fs_errno(int e)
@@ -74,6 +76,15 @@ int32_t recovery_syscall_subject(struct process *p, const struct security_subjec
             e = 0; /* the check's own outcome is r.result */
         }
         if (e) return fs_errno(e);
+        return copy_to_user(tf->ecx, &r, sizeof(r)) ? -EFAULT : 0;
+    }
+    /* fx-hangdiag: the previous boot's end and this boot's lockup counts,
+     * read-only for every process (core/hangdiag.c). */
+    if (op == CIUKI_RECOVERY_HANG) {
+        struct ciuki_hang_report r;
+        if (tf->edx != sizeof(r)) return -EINVAL;
+        if (!hangdiag_report) return -ENOSYS;
+        hangdiag_report(&r);
         return copy_to_user(tf->ecx, &r, sizeof(r)) ? -EFAULT : 0;
     }
     struct ciuki_recovery_status s;

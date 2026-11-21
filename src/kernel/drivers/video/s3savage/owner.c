@@ -19,6 +19,10 @@
 #include <ciuki/bootlog.h>
 #include <ciuki/blackbox.h>
 #include "../../../fs/vfs.h"
+#include <ciuki/hangdiag.h>
+#pragma weak hangdiag_event
+#pragma weak hangdiag_display_reporter
+static int hang_report(char *out, size_t cap, bool live); /* fx-hangdiag, below */
 #define RECT 0x48000000u
 #define XP 0x01000000u
 #define YP 0x02000000u
@@ -397,6 +401,9 @@ static int fault(struct savage2d *s)
         /* f2-92: a drawing request's failure flips the indicator; the
          * records are emitted after the presenter lock is released. */
         if (!initializing && !probing) runtime_fault(s);
+        /* fx-hangdiag: the breadcrumb's event (a store and a port write,
+         * no record or wait here); the containment above is unchanged. */
+        if (!initializing && !probing && hangdiag_event) hangdiag_event(HD_EVENT_GPU, "savage", s->reason ? s->reason : "fault");
     }
     s->fallbacks++;
     return -EIO;
@@ -2340,6 +2347,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
             hw_fault(0); engine.quarantined = true; return decline("register_claim_failed");
         }
         reg_generation = registry_get(reg_claim)->generation;
+        if (hangdiag_display_reporter) hangdiag_display_reporter(hang_report);   /* fx-hangdiag */
         if (!register_window) register_window=vmm_reserve_mmio(SAVAGE_MMIO_BYTES);
         registers = register_window ? vmm_replace_mmio(register_window,SAVAGE_MMIO_BYTES,base,SAVAGE_MMIO_BYTES) : 0;
         if (!registers || registry_activate(reg_claim, reg_generation)) {
@@ -2728,4 +2736,30 @@ int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line line, void *
         engine.quarantined=true; engine.active=false; engine.reason="check_writer_unsafe";
     }
     out->error=e; return e;
+}
+
+/* fx-hangdiag: the engine's state for a lockup report (core/hangdiag.c),
+ * from the NMI or a stalled timer interrupt: no lock, wait or allocation.
+ * The retained values first; live adds one read of the status word (MM48C60
+ * on Savage4/SuperSavage, Linux v6.1 savage_bci_wait_fifo_s4 reads
+ * SAVAGE_ALT_STATUS_WORD0) and of the event word (MM48C64,
+ * savage_bci_wait_event_reg) through the existing mapping, the way Linux
+ * savage reads them. Returns the length, 0 without an engine. */
+static int hang_report(char *out, size_t cap, bool live)
+{
+    struct savage2d *s = &engine;
+    if (!cap || (!s->active && !s->quarantined && !s->submitted)) return 0;
+    if (!live)
+        return ksnprintf(out, cap, "driver=savage active=%u quarantined=%u cpu_safe=%u event_pending=%u tag=%04x status=%08x raw=%08x event=%08x reason=%s fifo_used=%u drm=%u/%llu/%llu r3d_hang=%u timeouts=%llu",
+            s->active, s->quarantined, s->cpu_safe, s->event_pending, s->event_tag, s->status, s->last_raw,
+            s->event_status, s->reason ? s->reason : "-", s->fifo_used_last, s->drm_count,
+            (unsigned long long)s->drm_done, (unsigned long long)s->drm_tail, s->render3d_hang,
+            (unsigned long long)s->timeouts);
+    volatile uint8_t *r = registers;
+    if (!r || !s->status_reg) return ksnprintf(out, cap, "driver=savage mmio=unmapped");
+    uint32_t status = *(volatile uint32_t *)(r + s->status_reg);
+    uint32_t event = *(volatile uint32_t *)(r + SAVAGE_EVENT_STATUS);
+    return ksnprintf(out, cap, "driver=savage status_reg=%05x status=%08x fifo_used=%u event=%08x idle=%u",
+        s->status_reg, status, status & s->fifo_mask, event,
+        status != UINT32_MAX && s->idle_mask && (status & s->idle_mask) == s->idle_value);
 }

@@ -67,6 +67,16 @@ queue as kind `NETLOG_BOOT`, app `kernel`, and the black box RAM ring.
   A stall that never ends leaves the record on the serial line and in RAM
   only. Past a restart's point of no return (`power_watchdog_armed`) no
   flush is requested (the disk is fenced).
+- fx-hangdiag (2026-11-21, `docs/validation/fx-hangdiag.md`; lead decision
+  requested): one bounded exception for a stall that does not end. At
+  `stall-emergency` and at every `still-stalled` record, `core/hangdiag.c`
+  dumps the stuck context (`[hangdiag] soft-lockup ...`) and sends the
+  netlog queue by polled transmit (`netlog_emergency_drain`, oldest first,
+  nothing older dropped) and the dump lines to raw black-box sectors
+  (`blackbox_panic`, idle ATA channel only); still nothing past the restart
+  point of no return. The ICH TCO watchdog stops being kicked after 30 s of
+  stall, so a stall that never ends resets the machine about 30 s later and
+  the next boot reports it.
 
 Example (host test `tests/host/sched_watchdog_test.c`, the fx-shutdownfix
 schedule):

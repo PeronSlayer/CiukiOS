@@ -87,6 +87,8 @@ extern void w32_shared_publish(void) __attribute__((weak));
 extern void power_watchdog_tick(void) __attribute__((weak));
 /* fx-sessionr2: the scheduler stall watchdog (core/sched_watchdog.c). */
 extern void sched_watchdog_tick(const struct trap_frame *) __attribute__((weak));
+/* fx-hangdiag: phases, NMI check, TCO kicks (core/hangdiag.c). */
+extern void hangdiag_tick(const struct trap_frame *) __attribute__((weak));
 #define SHARED_SERVICE_TICKS 100u
 static void timer_irq(struct trap_frame *tf)
 {
@@ -105,6 +107,7 @@ static void timer_irq(struct trap_frame *tf)
     /* fx-sessionr2: name the task that keeps every other one off the CPU
      * (core/sched_watchdog.c); a few compares per tick otherwise. */
     if (sched_watchdog_tick) sched_watchdog_tick(tf);
+    if (hangdiag_tick) hangdiag_tick(tf);
 }
 
 void pit_init(void)

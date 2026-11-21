@@ -82,6 +82,16 @@ void desk_recovery_start(struct desktop *d)
     if (have && (s.boot_flags & CIUKI_BOOT_FAILED) && !d->safe_mode)
         notice("CiukiOS", _("CiukiOS did not start correctly the last time. If this happens again, hold Ctrl "
                "(or press F8) while the computer starts and choose Safe mode."), DU_DLG_ICON_WARNING, 0);
+    /* fx-hangdiag: the previous session froze and the hardware watchdog
+     * restarted the computer, or it ended without an orderly shutdown after
+     * a lockup, a graphics engine hang or a fatal error was recorded. */
+    struct ciuki_hang_report hang;
+    if (!d->terminal_shell && !ciuki_hang_report(&hang) && (hang.flags & CIUKI_HANG_VALID) &&
+        (hang.end == CIUKI_HANG_END_WATCHDOG || (hang.end == CIUKI_HANG_END_UNCLEAN && hang.event))) {
+        hang.text[sizeof(hang.text) - 1] = 0;
+        snprintf(text, sizeof(text), _("Previous boot: %s. The details are in the boot log."), hang.text);
+        notice("CiukiOS", text, DU_DLG_ICON_WARNING, 0);
+    }
     if (have && s.newly_skipped) {
         class_list(s.newly_skipped, list, sizeof(list));
         snprintf(text, sizeof(text), s.newly_skipped & (s.newly_skipped - 1) ?

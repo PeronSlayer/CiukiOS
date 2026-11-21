@@ -500,6 +500,33 @@ void netlog_panic_flush(void)
     panic_count = 0;
     running = false;
 }
+/* fx-hangdiag: a lockup detector's push (core/hangdiag.c). The scheduler is
+ * stalled (the TCP/IP core thread cannot run) or interrupts are off for
+ * good, so the queue is sent oldest first by the panic path's polled
+ * transmit and consumed as netlog_commit would; nothing older is dropped.
+ * A record that could not be sent stays queued for the core thread. A
+ * producer interrupted inside the ring (in_lock) leaves it untouched. The
+ * core thread may send a record it had peeked once more (same sequenceId);
+ * the collector sees a duplicate, never a gap. Interrupts off; no wait. */
+unsigned netlog_emergency_drain(unsigned max)
+{
+    static bool running;
+    static struct netlog_record rec;
+    if (running || state != ENABLED || !netif_emergency_transmit || !route.valid || in_lock) return 0;
+    running = true;
+    struct netlog_route r = route;
+    struct netlog_origin o = { r.hostname, netlog_boot_id(), r.utc_ms_base };
+    unsigned failures = 0, sent = 0;
+    while (q.count && sent < max) {
+        read_entry(&q, q.head, &rec);
+        panic_send(&r, &o, &rec, &failures);
+        if (failures) break;
+        remove_oldest(&q, false);
+        sent++;
+    }
+    running = false;
+    return sent;
+}
 
 #ifdef NETLOG_HOST
 void netlog_host_set_seq(uint32_t s) { uint32_t f = lock(); next_seq = s; unlock(f); }

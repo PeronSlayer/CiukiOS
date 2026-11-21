@@ -312,6 +312,31 @@ static void panic_path(void)
     puts("PASS panic path: newest 64 records then the panic record by polled transmit, nothing without a route, bounded on a busy device");
 }
 
+/* fx-hangdiag: the lockup push sends the oldest records first, drops
+ * nothing older, keeps a record the device refused, and stops at max. */
+static void emergency_drain(void)
+{
+    netlog_reset(); transmitted = 0; refuse = 0;
+    struct netlog_config c = { NETLOG_UNICAST, 5514, 0x0202000a, 0 };
+    netlog_configure(&c, 0, 0);
+    char text[64];
+    for (unsigned i = 0; i < 100; i++) { snprintf(text, sizeof(text), "[t] stall %u\n", i); netlog_capture(text, strlen(text), false, false); }
+    CHECK(netlog_emergency_drain(10) == 0 && !transmitted);   /* no route: nothing */
+    netlog_set_route(&test_route); netlog_set_boot_id("00112233aabbccdd");
+    CHECK(netlog_emergency_drain(10) == 10 && transmitted == 10);
+    CHECK(strstr(sent_text[0], "[t] stall 0") && strstr(sent_text[9], "[t] stall 9"));
+    struct netlog_stats st; netlog_snapshot(&st);
+    CHECK(st.queued == 90 && !st.dropped);
+    refuse = 1;
+    CHECK(netlog_emergency_drain(10) == 0);                     /* refused: still queued */
+    netlog_snapshot(&st); CHECK(st.queued == 90);
+    CHECK(netlog_emergency_drain(NETLOG_EMERGENCY_RECORDS) == 90 && strstr(sent_text[10], "[t] stall 10") &&
+          strstr(sent_text[99], "[t] stall 99"));
+    netlog_snapshot(&st); CHECK(!st.queued && !st.dropped);
+    transmitted = 0;
+    puts("PASS emergency drain: oldest first, nothing dropped, a refused record stays queued, bounded per call");
+}
+
 static void emit(void)
 {
     netlog_reset();
@@ -341,7 +366,7 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--emit")) { emit(); return 0; }
     netlog_host_now = 5;
-    queue_model(); configure_moves(); lines_and_kinds(); settings(); exposure(); format(); frames(); panic_path();
+    queue_model(); configure_moves(); lines_and_kinds(); settings(); exposure(); format(); frames(); panic_path(); emergency_drain();
     for (unsigned i = 0; i < MAXSEQ; i++) free(expected[i]);
     puts("PASS fx-ota netlog core host suite");
     return 0;

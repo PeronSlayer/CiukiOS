@@ -1,5 +1,7 @@
 /* Native syscall rows owned by f2-02. Wire records/constants come from abi.h.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/hangdiag.h>
+#pragma weak hangdiag_nmi
 #include <ciuki/kernel.h>
 #include <ciuki/security_device.h>
 #include <ciuki/cpu.h>
@@ -138,6 +140,10 @@ static const struct { const char *start, *end, *fixup; } copy_fixups[] = {
 #include "../core/lease_perf.h"
 void proc_trap_dispatch(struct trap_frame *tf)
 {
+    /* fx-hangdiag: an NMI (vector 2) is never a fault of the interrupted
+     * code; the lockup detector, platform reasons and the TCO self-test
+     * own it (core/hangdiag.c) and the frame resumes unchanged. */
+    if (tf->vector == 2 && hangdiag_nmi) { hangdiag_nmi(tf); return; }
     if (tf->vector == 14) {
         struct process *p = proc_current();
         if (p && lease_perf_fault) lease_perf_fault(p->pid);

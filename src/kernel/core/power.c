@@ -46,6 +46,9 @@
 #include <ciuki/ata_power.h>
 #include <ciuki/power_stage.h>
 #pragma weak blackbox_checkpoint
+#include <ciuki/hangdiag.h>
+#pragma weak hangdiag_shutdown
+#pragma weak hangdiag_stop
 /* fx-t34-reboot (core/power_stage.c, drivers/video/attempt.c, fbdev.c),
  * weak for the harnesses without them. */
 #pragma weak power_watchdog_arm
@@ -718,6 +721,9 @@ static int power_sequence(bool off, struct process *caller)
          * (a power off keeps its safe-to-turn-off end state instead). */
         power_stage_kind = off ? "off" : "reboot";
         if (!off && power_watchdog_arm) power_watchdog_arm(POWER_RESTART_WATCHDOG_MS);
+        /* fx-hangdiag: the breadcrumb names the orderly end before the
+         * last records leave; the TCO keeps guarding the stages. */
+        if (hangdiag_shutdown) hangdiag_shutdown(off);
         /* Review L5: after the storage flush, so its records reach the LAN
          * too; before the quiesce stops the network. At most 1 s. */
         power_shutdown_stage("netlog");
@@ -767,6 +773,9 @@ static int power_sequence(bool off, struct process *caller)
         klog("[power] no qualified soft-off provider=%s acpi_s5=%s; devices stopped, safe to turn off", name, s5_fallback_state());
         power_checkpoint(); return -ENOTSUP;
     }
+    /* fx-hangdiag: no reset may interrupt the soft-off (Linux stops the
+     * watchdog for SYS_POWER_OFF too). */
+    if (hangdiag_stop) hangdiag_stop("off");
     if (active) {
         klog("[power] stage=%s-off state=quiescent", name); power_checkpoint();
         e = power_source_soft_off();

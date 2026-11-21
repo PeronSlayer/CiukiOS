@@ -10,6 +10,10 @@
  * status: this start's boot flags and the boot-status record (flags lacks
  * CIUKI_RECOVERY_VALID when the system volume has none). */
 int ciuki_recovery_status(struct ciuki_recovery_status *status);
+/* fx-hangdiag: how the previous boot ended (watchdog reset, unclean end,
+ * orderly), what it was doing, and this boot's lockup counts; report->text
+ * is the English summary. ENOSYS: a kernel without the detectors. */
+int ciuki_hang_report(struct ciuki_hang_report *report);
 /* Selective startup classes and requests for the next start (EPERM
  * without the recovery authority, ENODEV without a boot-status sector). */
 int ciuki_recovery_configure(uint8_t disabled_classes, uint8_t requests);

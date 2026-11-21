@@ -44,13 +44,23 @@ enum sched_wd_event sched_wd_waiters(struct sched_wd *w, uint64_t now, unsigned 
 #include <ciuki/arch.h>
 #include <ciuki/task.h>
 #include <ciuki/blackbox.h>
+#include <ciuki/hangdiag.h>
 #pragma weak blackbox_flush_request
+#pragma weak hangdiag_soft_lockup
 bool power_watchdog_armed(void); /* core/power_stage.c */
 #pragma weak power_watchdog_armed
 
 static struct sched_wd watchdog;
 static char stalled_name[16]; /* the stalled task's name, for the recovered record */
 uint32_t sched_watchdog_episodes(void) { return watchdog.episodes; }
+/* fx-hangdiag: a stall in progress (waiters starved) and its length so far;
+ * the TCO kick policy reads it from the same timer interrupt. */
+bool sched_watchdog_stalled(uint64_t now, uint64_t *ms)
+{
+    bool stalled = watchdog.armed && watchdog.stalled;
+    if (ms) *ms = stalled && now >= watchdog.since ? now - watchdog.since : 0;
+    return stalled;
+}
 /* fx-sessionr3 (lead decision on round 2): the timer interrupt never writes
  * to the disk or the network. klog already keeps every record in RAM (boot
  * log ring, black-box RAM capture, netlog queue); the emergency record is
@@ -116,6 +126,10 @@ void sched_watchdog_tick(const struct trap_frame *tf)
     if (n < 0) return;
     if (n > (int)sizeof(line) - 2) n = (int)sizeof(line) - 2;
     klog("%s", line);
+    /* fx-hangdiag (directive item 1): the stuck context and the queued log
+     * leave by polled transmit now; the TCP/IP thread is among the starved
+     * tasks. The first push at the emergency, a short one at each repeat. */
+    if (e != SCHED_WD_STALL && hangdiag_soft_lockup) hangdiag_soft_lockup(tf, e == SCHED_WD_EMERGENCY);
     if (e != SCHED_WD_EMERGENCY) return;
     /* Kept in memory; sched_watchdog_flush (task context) asks for the
      * durable copy. No device is touched from this interrupt. */

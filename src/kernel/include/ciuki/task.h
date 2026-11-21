@@ -155,6 +155,11 @@ struct task {
     uint32_t debug_bytes;              /* bytes accepted by debug_write */
     struct { uint32_t nr; int32_t result; uint32_t side_effects; } sys_log[16];
     uint32_t sys_log_n;
+    /* fx-hangdiag: the last system call entered (number, EBX operation,
+     * g_ticks) and whether it is still running, for the lockup reports. */
+    uint32_t sys_last_nr, sys_last_op;
+    uint64_t sys_last_tick;
+    bool sys_inside;
     uint64_t ready_since, max_wait_ticks;
     struct task *next, *rq_prev;    /* constant-time timer-driven reinsert */
     struct task *all_next;
