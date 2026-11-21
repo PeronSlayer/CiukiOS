@@ -951,7 +951,8 @@ class DesktopTests(unittest.TestCase):
             self.skipTest("run python3 apps/desktop/build_desktop.py first")
         m = build.validate_payloads()
         self.assertEqual(set(m["files"]), {"desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "diskmaint", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "diskmgmt", "libdeskui.a",
-                                           "sectest", "netshare", "ciuki-update",  # ciuki-update: fx-ota, in C:\WINDOWS\COMMAND; peer server and graphical workgroup browser; U6-4: retained in the image; hidden from Start and Add/Remove Programs.
+                                           "sectest", "netshare", "ciuki-update", "cmd",  # cmd: fx-sshcmd console command prompt in C:\WINDOWS\COMMAND (the SSH session shell);
+                                        # ciuki-update: fx-ota, in C:\WINDOWS\COMMAND; peer server and graphical workgroup browser; U6-4: retained in the image; hidden from Start and Add/Remove Programs.
                                            "ciuki-portrait.xrgb",  # f3-02 /Programs/dosbox; desktop shell /Programs/control
                                            "tango.cis", "TANGO.TXT", "AUTHORS.TXT", "CREDITS.TXT",  # Tango store
                                            "briefcase", "calc", "charmap", "clock", "help", "hwreport", "mixer", "mplayer", "music", "paint", "viewer", "mines", "solitaire", "freecell", "hearts", "serial", "dcc", "clipbrd", "logview", "printers", "printspool", "quickview", "msconfig", "recorder", "resmeter", "schedtask", "scandisk", "sysinfo", "sysmon", "wordpad",
@@ -972,6 +973,7 @@ class DesktopTests(unittest.TestCase):
                                         "/Programs/welcome", "/Programs/update",  # fx-bc-ux1: Welcome to CiukiOS and CiukiOS Update (catalog.h)
                                         "/Programs/sectest",  # U6-4: retained runtime probe, hidden from the menus.
                                         "/WINDOWS/COMMAND/ciuki-update",  # fx-ota: the CiukiOS Update command, off the Start menu.
+                                        "/WINDOWS/COMMAND/cmd",  # fx-sshcmd: the console command prompt the SSH session runs.
                                         "/Programs/diskmaint",  # fx-bc: unattended Maintenance Wizard worker.
                                         "/Programs/briefcase",
                                         "/Programs/quickview",  # FM-32: opened from a file's Quick View command, hidden from the menus.
