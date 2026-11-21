@@ -52,6 +52,15 @@ static void (*accel_log_cost)(const char *);
 void klog_periodic(const char *fmt, ...) __attribute__((alias("klog")));
 void klog(const char *fmt, ...)
 {
+    /* fx-gq3: fbdev_render3d_notice logs a preformatted "[accel] " line. */
+    if (!strcmp(fmt, "%s")) {
+        va_list ap; va_start(ap, fmt); const char *line = va_arg(ap, const char *); va_end(ap);
+        if (line && !strncmp(line, "[accel] ", 8)) {
+            snprintf(accel_log[accel_count++ % ACCEL_LOG_CAP], sizeof(accel_log[0]), "%s", line);
+            if (accel_log_cost) accel_log_cost(accel_log[(accel_count-1) % ACCEL_LOG_CAP]);
+        }
+        return;
+    }
     if (!strncmp(fmt, "[accel] ", 8)) {
         va_list ap; va_start(ap, fmt);
         vsnprintf(accel_log[accel_count++ % ACCEL_LOG_CAP], sizeof(accel_log[0]), fmt, ap);

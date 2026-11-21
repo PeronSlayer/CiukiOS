@@ -296,6 +296,17 @@ above exactly like the Mesa client:
    complete; a refused release keeps exclusion. A guard overrun is detected
    at most one frame after it happened (the Mesa client's existing bound).
 
+fx-gq3 amendment (2026-11-20, T23 `dc333585`, `docs/validation/fx-gq3.md`):
+a runtime job (any job with the `stream_sleep` hook: the Mesa ring, the
+native ring, a render3d stream) names a ring event once it is half its
+500 ms bound late (`[accel] savage event-late`), and names a hung engine
+(`[accel] savage 3d-hang ... reset=next`) before the CR66 reset touches the
+chip. Each line is logged with the presenter and its preemption hold
+released and the claim kept (`fbdev_render3d_notice`); the hang line is
+followed by a 100 ms sleep so netlog sends it before the reset. A reset
+that never returns now leaves its cause in the trial log. Containment
+itself is unchanged.
+
 With the switch off, runtime native jobs keep the synchronous per-packet
 path; Decision 1 applies in both modes.
 

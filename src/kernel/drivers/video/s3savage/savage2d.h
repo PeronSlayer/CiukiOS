@@ -194,6 +194,16 @@ struct savage2d {
      * udelay, for waits of milliseconds). Returns 0 when it slept. */
     int (*stream_sleep)(void *);
     void *stream_sleep_arg;
+    /* fx-gq3: a runtime 3D job's notice (fbdev_render3d_notice: presenter
+     * released, drawing claim and accel_inflight kept, the line logged, the
+     * task sleeps flush_ms in scheduler ticks so the log writers (netlog,
+     * the boot log) run, presenter retaken). Set and cleared with
+     * stream_sleep. Used before the CR66 reset of a hung 3D engine and when
+     * a ring event is late, so a reset that never returns still leaves its
+     * cause in the trial log. late/hang: notices given. */
+    void (*stream_notice)(void *, const char *, unsigned);
+    void *stream_notice_arg;
+    uint64_t late_notices, hang_notices;
     /* fx-q3disp counters: sleeps by wait kind and their wall time. */
     uint64_t fifo_sleeps, fence_sleeps, idle_sleeps, sleep_us;
     enum savage_chip chip;

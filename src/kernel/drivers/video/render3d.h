@@ -340,6 +340,10 @@ void fbdev_render3d_yield(void);
 /* fx-q3disp: the same release for one scheduler tick (task_sleep_ms(1)),
  * for waits on GPU backpressure that queued work covers. 0 when it slept. */
 int fbdev_render3d_sleep(void);
+/* fx-gq3: the same release; `line` is logged with the presenter free and
+ * the task sleeps flush_ms scheduler ticks (one at a time) so the log
+ * writers run before the caller touches a hung engine again. */
+void fbdev_render3d_notice(const char *line, unsigned flush_ms);
 int fbdev_render3d_prepare(uint32_t);
 /* fx-q3lease3: 2D for this generation ended without an accelerator and
  * nothing re-arms it before the next mode change: prepare cannot succeed. */

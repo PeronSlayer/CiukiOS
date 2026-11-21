@@ -430,6 +430,11 @@ static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
 static void job_yield(void *ctx) { (void)ctx; fbdev_render3d_yield(); }
 /* fx-q3disp: GPU backpressure waits sleep a tick (savage2d.h stream_sleep). */
 static int job_sleep(void *ctx) { (void)ctx; return fbdev_render3d_sleep(); }
+/* fx-gq3: a hung engine's or late event's line, sent before the reset
+ * (savage2d.h stream_notice). Weak for the fixtures without fbdev. */
+extern void fbdev_render3d_notice(const char *,unsigned) __attribute__((weak));
+static void job_notice(void *ctx,const char *line,unsigned flush_ms)
+{ (void)ctx; if (fbdev_render3d_notice) fbdev_render3d_notice(line,flush_ms); }
 static void mesa_park(void *ctx) { (void)ctx; fbdev_render3d_park(); }
 static int mesa_resume(void *ctx,uint32_t generation) { (void)ctx; return fbdev_render3d_resume(generation); }
 static bool safe_extent(uint32_t first,uint32_t bytes)
@@ -1240,7 +1245,7 @@ static void qualification(void)
         device=(struct savage3d_device){.engine=engine,.generation=fb->generation,.heap=heap,
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=SAVAGE3D_TEXTURE_MIN,
-            .memory={0,memory_read,memory_write,enter,leave},.job_yield=job_yield,.job_sleep=job_sleep,.lost_notify=lost_notify,
+            .memory={0,memory_read,memory_write,enter,leave},.job_yield=job_yield,.job_sleep=job_sleep,.job_notice=job_notice,.lost_notify=lost_notify,
             .mesa_park=mesa_park,.mesa_resume=mesa_resume,
             .probe_checkpoint=probe_checkpoint,.probe_phase=probe_phase,.probe_slice=probe_slice,
             .reserve=reserve_heap,.unreserve=return_heap,.detach_owner=return_heap};
