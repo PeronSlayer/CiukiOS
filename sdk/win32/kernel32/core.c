@@ -109,12 +109,26 @@ BOOL W32API HeapValidate(HANDLE h, DWORD f, const void *p) {
 }
 BOOL W32API HeapLock(HANDLE h) { return RtlLockHeap(h); }
 BOOL W32API HeapUnlock(HANDLE h) { return RtlUnlockHeap(h); }
+/* PROCESS_HEAP_ENTRY has RtlWalkHeap's layout with other flag values
+ * (winbase.h PROCESS_HEAP_REGION 1, _UNCOMMITTED_RANGE 2, _ENTRY_BUSY 4);
+ * the conversion both ways is Wine 10.0 dlls/kernelbase/memory.c HeapWalk. */
 BOOL W32API HeapWalk(HANDLE h, struct w32_heap_entry *e) {
-  NTSTATUS s = RtlWalkHeap(h, e);
+  enum { REGION = 1, UNCOMMITTED = 2, BUSY = 4 };
+  if (!e) {
+    SetLastError(87);
+    return 0;
+  }
+  struct w32_heap_entry r = *e;
+  r.Flags = (e->Flags & BUSY ? W32_HEAP_ENTRY_BUSY : 0) | (e->Flags & REGION ? W32_HEAP_ENTRY_REGION : 0) |
+            (e->Flags & UNCOMMITTED ? W32_HEAP_ENTRY_UNCOMMITTED : 0);
+  NTSTATUS s = RtlWalkHeap(h, &r);
   if (s) {
     SetLastError((ULONG)s == 0x8000001a ? 259 : RtlNtStatusToDosError(s));
     return 0;
   }
+  r.Flags = r.Flags & W32_HEAP_ENTRY_BUSY ? BUSY : r.Flags & W32_HEAP_ENTRY_REGION ? REGION
+          : r.Flags & W32_HEAP_ENTRY_UNCOMMITTED ? UNCOMMITTED : 0;
+  *e = r;
   return 1;
 }
 static int object(struct ciuki_w32_object_args *a) {
@@ -963,9 +977,12 @@ DWORD W32API HeapCompact(HANDLE h, DWORD flags) {
   w32_fill(&e, 0, sizeof(e));
   DWORD largest = 0;
   NTSTATUS s;
+  /* Free committed blocks only: RtlWalkHeap also reports regions and the
+   * uncommitted tail of each subheap. */
   while (!(s = RtlWalkHeap(h, &e)))
-    if (!(e.Flags & 3) && e.DataSize > largest)
-      largest = e.DataSize;
+    if (!(e.Flags & (W32_HEAP_ENTRY_BUSY | W32_HEAP_ENTRY_REGION | W32_HEAP_ENTRY_UNCOMMITTED)) &&
+        e.DataSize > largest)
+      largest = (DWORD)e.DataSize;
   if ((ULONG)s != 0x8000001au) {
     SetLastError(6);
     return 0;

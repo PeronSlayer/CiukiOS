@@ -2,6 +2,7 @@
  * Copyright 2026 CiukiOS contributors. */
 #include "linux.h"
 #include <w32/shims.h> /* fx-d3dinteg: w32_shims, W32_SH_DDRAW_WINED3D */
+void w32_stub_vm_teardown(void); /* services/ciuki_stub.c (fx-q3cpu) */
 int w32_builtin_version(const char *, uint16_t[4]); /* ntdll/ldr_exports.c */
 #ifdef W32_HOST_MODEL
 #include <pthread.h>
@@ -40,7 +41,13 @@ static int heap_stress(void) {
             for (ULONG k = 0; k < length[i]; k++)
                 if (slot[i][k] != (uint8_t)(i + k))
                     return 0;
-            if (RtlSizeHeap(h, 0, slot[i]) != length[i])
+            /* Exact on i386 (the CiukiOS target, the real-i386 run). fx-q3cpu:
+             * on 64-bit host models Wine's layout (BLOCK_ALIGN 16, 8-byte
+             * header) lets an in-place LFH shrink keep a larger bin, so
+             * HeapSize may exceed the request by less than one bin step. */
+            ULONG reported = RtlSizeHeap(h, 0, slot[i]);
+            if (reported != length[i] &&
+                !(sizeof(void *) == 8 && reported > length[i] && reported - length[i] < 256))
                 return 0;
             if (kind & 1) {
                 if (!RtlFreeHeap(h, 0, slot[i]))
@@ -78,6 +85,11 @@ static int heap_stress(void) {
     return !RtlDestroyHeap(h);
 }
 static int heaps(void) {
+    /* fx-q3cpu: the heap is Wine 10.0's, whose first heap is the main
+     * process heap (never destroyed); the loader creates it first. */
+    if (!host.peb.ProcessHeap)
+        host.peb.ProcessHeap = RtlCreateHeap(HEAP_GROWABLE, 0, 0x100000, 0x10000, 0, 0);
+    REQUIRE(host.peb.ProcessHeap);
     ULONG baseline = host.allocations;
     void *h = RtlCreateHeap(HEAP_GROWABLE, 0, 0, 0, 0, 0);
     REQUIRE(h);
@@ -97,7 +109,7 @@ static int heaps(void) {
     REQUIRE(!RtlWalkHeap(h, &e) && e.Flags == 2);
     ULONG busy = 0, freed = 0, walked = 0;
     while (!RtlWalkHeap(h, &e) && walked++ < 1000) {
-        if (e.Flags == 1) {
+        if (e.Flags & W32_HEAP_ENTRY_BUSY) { /* Wine/NT: BUSY | BLOCK | COMMITTED */
             busy++;
             REQUIRE(e.DataAddress == b && e.DataSize == 170);
         } else if (!e.Flags)
@@ -109,8 +121,11 @@ static int heaps(void) {
     REQUIRE(!RtlFreeHeap(h, 0, b + 8) && !RtlFreeHeap(h, 0, b + 1));
     REQUIRE(RtlSizeHeap(h, 0, b) == 170);
     REQUIRE(RtlFreeHeap(h, 0, 0));
+    b[100] = 0x72;
     REQUIRE(RtlFreeHeap(h, 0, b));
-    REQUIRE(b[0] == 0x72);
+    /* Freed bytes are not zeroed or poisoned; the first 8 hold the free
+     * list's links (Wine's struct entry, NT's FreeList entry). */
+    REQUIRE(b[100] == 0x72);
     REQUIRE(!RtlFreeHeap(h, 0, b));
     REQUIRE(!RtlReAllocateHeap(h, 0, 0, 32));
     REQUIRE(RtlValidateHeap(h, 0, 0));
@@ -122,20 +137,23 @@ static int heaps(void) {
     REQUIRE(h);
     a = RtlAllocateHeap(h, 0, 1000);
     REQUIRE(a);
-    REQUIRE(!RtlAllocateHeap(h, 0, 5000));
-    REQUIRE(!RtlReAllocateHeap(h, HEAP_REALLOC_IN_PLACE_ONLY, a, 5000));
+    /* fx-q3cpu: 9000 bytes exceed the bounded region on 32- and 64-bit hosts
+     * (Wine rounds regions to 0x400 * sizeof(void *)). */
+    REQUIRE(!RtlAllocateHeap(h, 0, 9000));
+    REQUIRE(!RtlReAllocateHeap(h, HEAP_REALLOC_IN_PLACE_ONLY, a, 9000));
     REQUIRE(RtlSizeHeap(h, 0, a) == 1000);
     REQUIRE(!RtlDestroyHeap(h));
+    /* Wine 10.0, as NT, takes tail and free checking from the global flags
+     * only (CiukiOS has none): requested at creation they change nothing. */
     h = RtlCreateHeap(HEAP_GROWABLE | HEAP_TAIL_CHECKING_ENABLED | HEAP_FREE_CHECKING_ENABLED, 0, 0,
                       0, 0, 0);
     REQUIRE(h);
     a = RtlAllocateHeap(h, 0, 16);
-    REQUIRE(a && w32_u32(a) == 0xbaadf00d);
+    REQUIRE(a && w32_u32(a) != 0xbaadf00d);
     a[16] = 0;
-    REQUIRE(!RtlValidateHeap(h, 0, a));
-    REQUIRE(!RtlFreeHeap(h, 0, a));
-    a[16] = 0xab;
-    REQUIRE(RtlFreeHeap(h, 0, a) && w32_u32(a) == 0xfeeefeee);
+    REQUIRE(RtlValidateHeap(h, 0, a));
+    a[0] = 0x11;
+    REQUIRE(RtlFreeHeap(h, 0, a) && w32_u32(a) != 0xfeeefeee);
     REQUIRE(!RtlDestroyHeap(h));
     h = RtlCreateHeap(HEAP_GROWABLE | HEAP_NO_SERIALIZE, 0, 0, 0, 0, 0);
     REQUIRE(h);
@@ -644,6 +662,9 @@ static void *heap_contender(void *h) {
 }
 static int heap_exceptions(void) {
     host.services.terminate = stub_terminate;
+    if (!host.peb.ProcessHeap) /* fx-q3cpu: as the loader, before any private heap */
+        host.peb.ProcessHeap = RtlCreateHeap(HEAP_GROWABLE, 0, 0x100000, 0x10000, 0, 0);
+    REQUIRE(host.peb.ProcessHeap);
     void *h = RtlCreateHeap(HEAP_GENERATE_EXCEPTIONS, 0, 4096, 4096, 0, 0);
     REQUIRE(h);
     void *p = RtlAllocateHeap(h, 0, 32);
@@ -1115,8 +1136,11 @@ static int resources_and_start(const char *directory) {
     REQUIRE(!w32_strcmp(loader.error.reason, "expected-executable"));
     REQUIRE(!w32_ldr_start_message(&loader, path, message, sizeof(message)));
     w32_ldr_shutdown(&loader);
-    REQUIRE(host.peb.ProcessHeap && !RtlDestroyHeap(host.peb.ProcessHeap));
+    /* fx-q3cpu: Wine 10.0 never destroys the main process heap; its regions
+     * go back at process exit (the stub transport's teardown). */
+    REQUIRE(host.peb.ProcessHeap && RtlDestroyHeap(host.peb.ProcessHeap) == host.peb.ProcessHeap);
     host.peb.ProcessHeap = 0;
+    w32_stub_vm_teardown();
     REQUIRE(!host.allocations && !host.mappings);
     host_print("PASS resources-start\n");
     return 0;

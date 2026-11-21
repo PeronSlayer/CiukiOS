@@ -14,7 +14,59 @@ struct wire_job {
     bool queued, done, cancelled;
     int error;
     uint32_t capacity;
+    /* fx-q3cpu round 2: TSC at system-call entry, publication, the worker's
+     * poll entry, the job taken and its completion (submit_steps). */
+    uint64_t t_entry, t_queued, t_poll, t_taken, t_done;
 };
+/* fx-q3cpu round 2 (lead decision 2026-11-21 item 2): where a DRM control's
+ * wall time goes, per second for the lease's process, so a hardware run
+ * separates the steps a Linux DRM ioctl does not have (the worker hand-off)
+ * from the ones it shares (verifier, PIO): copy = entry to publication
+ * (lease check, arena, payload copy); wake = publication to the worker's poll
+ * entry; housekeeping = the poll's work before it takes the job; dispatch =
+ * the job (lease check, verifier, PIO, fences); resume = completion to the
+ * caller running again. TSC cycles, attribution only. */
+struct submit_steps { uint32_t pid, jobs; uint64_t copy, wake, house, dispatch, resume, max_wake, max_resume; };
+/* P6 RDTSC without serialization (as cpu.h read_tsc_unserialized; local so
+ * the host fixtures that include this file need no CPU header of their own). */
+static inline uint64_t submit_tsc(void)
+{
+    uint32_t lo,hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi) :: "memory");
+    return ((uint64_t)hi<<32)|lo;
+}
+static struct submit_steps submit_steps;
+extern uint64_t g_tsc_per_ms __attribute__((weak));
+static void submit_steps_add(uint32_t pid,const struct wire_job *j,uint64_t resumed)
+{
+    uint64_t start=j->t_poll>j->t_queued ? j->t_poll : j->t_queued;
+    uint64_t wake=j->t_poll>j->t_queued ? j->t_poll-j->t_queued : 0;
+    if (j->t_queued<j->t_entry || j->t_taken<start || j->t_done<j->t_taken || resumed<j->t_done) return;
+    uint32_t flags=irq_save();
+    if (submit_steps.pid!=pid) submit_steps=(struct submit_steps){.pid=pid};
+    submit_steps.jobs++;
+    submit_steps.copy+=j->t_queued-j->t_entry; submit_steps.wake+=wake;
+    submit_steps.house+=j->t_taken-start; submit_steps.dispatch+=j->t_done-j->t_taken;
+    submit_steps.resume+=resumed-j->t_done;
+    if (wake>submit_steps.max_wake) submit_steps.max_wake=wake;
+    if (resumed-j->t_done>submit_steps.max_resume) submit_steps.max_resume=resumed-j->t_done;
+    irq_restore(flags);
+}
+/* Called once a second by the lease profile (lease_perf.inc). */
+void w32_render3d_submit_report(uint32_t pid)
+{
+    uint32_t flags=irq_save();
+    struct submit_steps s=submit_steps;
+    submit_steps=(struct submit_steps){.pid=s.pid};
+    irq_restore(flags);
+    uint64_t per_ms=&g_tsc_per_ms && g_tsc_per_ms ? g_tsc_per_ms : 0;
+    if (!per_ms || s.pid!=pid || !s.jobs) return;
+#define SUBMIT_US(c) ((unsigned long long)((c)*1000/per_ms))
+    klog_periodic("[3d] submit pid=%u jobs=%u copy_us=%llu wake_us=%llu housekeeping_us=%llu dispatch_us=%llu resume_us=%llu max_wake_us=%llu max_resume_us=%llu",
+        pid,s.jobs,SUBMIT_US(s.copy),SUBMIT_US(s.wake),SUBMIT_US(s.house),SUBMIT_US(s.dispatch),SUBMIT_US(s.resume),
+        SUBMIT_US(s.max_wake),SUBMIT_US(s.max_resume));
+#undef SUBMIT_US
+}
 static struct wire_job *pending, *staging;
 static struct wire_job *idle_job; /* one charged arena, a live DRM lease or render3d client */
 /* Static queue outlives a killed caller's stack waiter and cleanup hook. */
@@ -243,6 +295,7 @@ void w32_render3d_poll(void)
 {
     if (polling) return;
     polling=true;
+    uint64_t poll_entry=submit_tsc();
     if (selftest_requested && !selftest_done) selftest_draw();
     if (service) {
         if(service->drm) drm_reap(service,drm_live);
@@ -261,6 +314,7 @@ void w32_render3d_poll(void)
     if (j) j->queued=false;
     irq_restore(flags);
     if (j) {
+        j->t_poll=poll_entry; j->t_taken=submit_tsc();
         struct process *p=proc_find(j->process);
         int e=j->cancelled || !p || p->state!=PROC_LIVE ? -ECANCELED : 0;
         if (!e) e=service_open();
@@ -280,7 +334,7 @@ void w32_render3d_poll(void)
         }
         p=proc_find(j->process);
         if (service && (j->cancelled || !p || p->state!=PROC_LIVE)) render3d_process_exit(service,j->process);
-        flags=irq_save(); j->error=e; j->done=true; irq_restore(flags);
+        flags=irq_save(); j->error=e; j->done=true; j->t_done=submit_tsc(); irq_restore(flags);
         kwait_wake_all(&job_completions);
         drop(j);
     }
@@ -292,6 +346,7 @@ void w32_render3d_poll(void)
 }
 uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args *a)
 {
+    uint64_t t_entry=submit_tsc();
     if (!render3d_wire_valid(a) || (a->action!=CIUKI_R3D_PRESENT && a->bytes &&
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }
     if(a->action==CIUKI_R3D_DRM && a->kind!=CIUKI_DRM_QUERY && !drm_live(t->process->pid,a->token,a->generation)) {
@@ -352,7 +407,7 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     void *arena=j->data; uint32_t capacity=j->capacity;
     if (!capacity) arena=0;
     memset(j,0,sizeof(*j)); j->data=arena; j->capacity=capacity;
-    j->args=*a; j->process=t->process->pid; j->refs=1;
+    j->args=*a; j->process=t->process->pid; j->refs=1; j->t_entry=t_entry;
     t->cleanup=cleanup; t->operation=j;
     bool output=a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_READ ||
         (a->action==CIUKI_R3D_DRM && (a->kind==CIUKI_DRM_QUERY || a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_READ));
@@ -373,7 +428,7 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     }
     flags=irq_save();
     if (!e && pending) e=-EAGAIN;
-    if (!e) { j->refs++; j->queued=true; pending=j; }
+    if (!e) { j->refs++; j->queued=true; j->t_queued=submit_tsc(); pending=j; }
     irq_restore(flags);
     if (!e) display_worker_wake();
     /* The predicate is tested with IRQs excluded by kwait: a completion
@@ -381,6 +436,8 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
      * keeps the copied payload alive until wait unlink. */
     if (!e && !kwait_wait_until(&job_completions,job_done,j,deadline_after_ms(2000))) e=-ETIMEDOUT;
     if (!e) e=j->error;
+    if (!e && a->action==CIUKI_R3D_DRM && a->kind==CIUKI_DRM_CONTROL)
+        submit_steps_add(t->process->pid,j,submit_tsc());
     if (!e && output) e=ua_write(t->process->memory,a->address,j->data,a->bytes);
     if (!e) { *a=j->args; a->result=1; }
     a->error=e<0 ? (uint32_t)-e : 0;

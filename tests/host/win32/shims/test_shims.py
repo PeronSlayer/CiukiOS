@@ -31,6 +31,7 @@ class ShimTests(unittest.TestCase):
         out=ROOT/'build/host/win32/shims';out.mkdir(parents=True,exist_ok=True)
         sources=['tests/host/win32/shims/shims_test.c']+['sdk/win32/ntdll/'+s+'.c' for s in ('shims','shim_start','rtl','heap','critical')]
         sources+=['sdk/win32/kernel32/time.c']
+        sources+=['tests/host/win32/heap_host_vm.c']  # fx-q3cpu: Wine 10.0 heap over the host NT VM model
         from scripts.win32.stub_signatures import wide_gate
         gates=out/'wide.c'
         text=['#include <w32/shims.h>','unsigned wide_real_calls;']
@@ -47,6 +48,7 @@ class ShimTests(unittest.TestCase):
         subprocess.run(['clang','-std=c17','-O1','-g','-DW32_HOST_MODEL','-Wall','-Wextra','-Werror',
             '-Wno-ignored-attributes','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-fsanitize=address,undefined',
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            '-I'+str(ROOT/'sdk/win32/ntdll/wine_heap'),'-I'+str(ROOT/'third_party/wine/ntdll/include'),
             *[str(ROOT/s) for s in sources],'-o',str(program)],check=True)
         result=subprocess.run([program,str(ROOT/'assets/win32/SHIMS.INI')],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)

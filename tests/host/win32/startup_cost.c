@@ -7,6 +7,8 @@
 #include <time.h>
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "startup cost line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
+void w32_stub_vm_teardown(void); /* services/ciuki_stub.c */
+unsigned w32_stub_vm_mapped(void);
 static struct w32_services original;
 static unsigned protects, pages, opens, maps, attaches;
 static uint64_t protect_ns, open_ns, map_ns, attach_ns;
@@ -123,14 +125,21 @@ int host_main(int argc, char **argv) {
     uint64_t start=now();
     CHECK(!w32_ldr_start_process(&loader,argv[1],&m));
     uint64_t total=now()-start;
-    printf("COST total_ns=%llu open_ns=%llu map_ns=%llu protect_ns=%llu attach_ns=%llu protects=%u pages=%u opens=%u maps=%u attaches=%u modules=%u\n",
+    /* fx-q3cpu: the process heap's regions (Wine 10.0 heap over the stub
+     * transport) come through the same services map; maps counts images. */
+    unsigned heap_regions=w32_stub_vm_mapped();
+    CHECK(maps>=heap_regions);
+    printf("COST total_ns=%llu open_ns=%llu map_ns=%llu protect_ns=%llu attach_ns=%llu protects=%u pages=%u opens=%u maps=%u attaches=%u modules=%u heap_regions=%u\n",
            (unsigned long long)total,(unsigned long long)open_ns,(unsigned long long)map_ns,
-           (unsigned long long)protect_ns,(unsigned long long)attach_ns,protects,pages,opens,maps,attaches,loader.module_count);
+           (unsigned long long)protect_ns,(unsigned long long)attach_ns,protects,pages,opens,maps-heap_regions,attaches,loader.module_count,heap_regions);
     printf("PE_COST parse_ns=%llu copy_ns=%llu validate_ns=%llu relocate_ns=%llu\n",
            (unsigned long long)parse_ns,(unsigned long long)copy_ns,
            (unsigned long long)validate_ns,(unsigned long long)relocate_ns);
     w32_ldr_shutdown(&loader);
-    if (host.peb.ProcessHeap) RtlDestroyHeap(host.peb.ProcessHeap);
+    /* fx-q3cpu: Wine 10.0's heap never destroys the main process heap; its
+     * regions go back at process exit (the stub transport's teardown). */
+    if (host.peb.ProcessHeap) CHECK(RtlDestroyHeap(host.peb.ProcessHeap) == host.peb.ProcessHeap);
+    w32_stub_vm_teardown();
     CHECK(!host.allocations && !host.mappings);
     return 0;
 }

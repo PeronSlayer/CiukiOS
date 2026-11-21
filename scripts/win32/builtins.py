@@ -25,6 +25,11 @@ def build(out=None):
     for source in sources:
         obj=out/(source.parent.name+'-'+source.stem+'.obj')
         mspack=[]
+        # fx-q3cpu: ntdll/heap.c builds Wine 10.0's heap.c unmodified; its
+        # includes resolve to the glue (wine_heap/) and Wine's wine/list.h.
+        if source.name=='heap.c' and source.parent.name=='ntdll':
+            mspack=['-I'+str(core/'ntdll/wine_heap'),'-I'+str(core/'ntdll/wine_heap/pe'),
+                    '-I'+str(ROOT/'third_party/wine/ntdll/include')]
         if source.name in ('cab_lzx.c','lzxd.c'):
             mspack=['-DMSPACK_NO_DEFAULT_SYSTEM','-DSIZEOF_OFF_T=8','-I'+str(core/'lz32/compat'),'-I'+str(core/'lz32/mspack')]
             if source.name=='lzxd.c':mspack+=['-Wno-unused-parameter','-Wno-sign-compare']

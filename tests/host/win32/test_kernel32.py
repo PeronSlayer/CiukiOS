@@ -82,35 +82,43 @@ class Kernel32Files(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('PASS GetTickCount shared tick',result.stdout)
 
-    def test_heap_retains_free_growth_segments(self):
-        """fx-q3mesa: a steady alloc/free maps no segment per call (heap_retain_test.c)."""
-        out=ROOT/'build/host/win32/heap-retain';out.mkdir(parents=True,exist_ok=True)
-        program=out/'heap'
-        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL',
-            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
-            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
-            str(ROOT/'tests/host/win32/heap_retain_test.c'),
-            str(ROOT/'sdk/win32/services/bytes.c'),'-o',str(program)],check=True)
-        result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
-        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('PASS fx-q3mesa heap keeps free growth segments',result.stdout)
+    # fx-q3cpu round 2: the heap is Wine 10.0's heap.c; the host models the NT
+    # virtual-memory services (heap_host_vm.c) and runs the production
+    # critical sections (critical.c over futexes).
+    HEAP_SOURCES=('sdk/win32/ntdll/heap.c','sdk/win32/ntdll/critical.c','sdk/win32/services/bytes.c',
+                  'tests/host/win32/heap_host_vm.c')
+    HEAP_FLAGS=('-std=c17','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-D_GNU_SOURCE','-pthread',
+                '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+                '-I'+str(ROOT/'sdk/win32/ntdll/wine_heap'),'-I'+str(ROOT/'third_party/wine/ntdll/include'))
 
-    def test_heap_segment_index(self):
-        """fx-q3cpu: sorted segment index, same decisions as the previous heap (heap_scale_test.c)."""
-        out=ROOT/'build/host/win32/heap-scale';out.mkdir(parents=True,exist_ok=True)
-        sources=[str(ROOT/'tests/host/win32/heap_scale_test.c'),str(ROOT/'tests/host/win32/heap_oracle_unit.c'),
-                 str(ROOT/'sdk/win32/services/bytes.c')]
-        common=['-std=c17','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL',
-                '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include')]
-        program=out/'heap'
-        subprocess.run(['clang',*common,'-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all',
-            *sources,'-o',str(program)],check=True)
-        result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+    def build_heap(self,name,sources,extra):
+        out=ROOT/'build/host/win32/heap-wine';out.mkdir(parents=True,exist_ok=True)
+        program=out/name
+        subprocess.run(['clang',*self.HEAP_FLAGS,*extra,*[str(ROOT/s) for s in (*sources,*self.HEAP_SOURCES)],
+                        '-o',str(program)],check=True,timeout=300)
+        return program
+
+    def test_wine_heap(self):
+        """fx-q3cpu: Wine 10.0 heap: process heap, msvcrt steady state, large blocks, LFH, threads, shims (heap_wine_test.c)."""
+        for name,extra in (('heap',['-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all']),
+                           ('heap32',['-m32','-march=pentiumpro','-mno-sse','-O2','-g','-fsanitize=undefined',
+                                      '-fno-sanitize-recover=all'])):
+            program=self.build_heap(name,('tests/host/win32/heap_wine_test.c',),extra)
+            result=subprocess.run([program],capture_output=True,text=True,timeout=300,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS fx-q3cpu Wine 10.0 heap',result.stdout)
+            print(result.stdout,end='')
+
+    def test_wine_heap_against_previous_heap(self):
+        """fx-q3cpu: the previous heap (heap_oracle.c) as an oracle of behaviour; timing of both (heap_scale_test.c)."""
+        sources=('tests/host/win32/heap_scale_test.c','tests/host/win32/heap_oracle_unit.c')
+        program=self.build_heap('scale',sources,['-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all'])
+        result=subprocess.run([program],capture_output=True,text=True,timeout=600,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('PASS fx-q3cpu heap matches the previous heap',result.stdout)
-        timing=out/'heap-timing'
-        subprocess.run(['clang',*common,'-m32','-march=pentiumpro','-mno-sse','-O2',*sources,'-o',str(timing)],check=True)
-        result=subprocess.run([timing,'timing'],capture_output=True,text=True)
+        self.assertIn('PASS fx-q3cpu Wine heap behaves as the previous heap',result.stdout)
+        print(result.stdout,end='')
+        timing=self.build_heap('scale-timing',sources,['-m32','-march=pentiumpro','-mno-sse','-O2'])
+        result=subprocess.run([timing,'timing'],capture_output=True,text=True,timeout=600)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         print(result.stdout,end='')
 

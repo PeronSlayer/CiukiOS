@@ -1,0 +1,25 @@
+{
+  "archive": "wine-10.0.tar.xz",
+  "archive_sha256": "c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601",
+  "commit": "b073859675060c9211fcbccfd90e4e87520dc2c2",
+  "files": {
+    "ntdll/heap.c": {
+      "upstream": "dlls/ntdll/heap.c",
+      "upstream_sha256": "7e7869da37264396030818719f59b313fcc4a841a59028da0b7ccdc27a6758d7",
+      "sha256": "25df8eb9fb2d3169c9b538b483e02d2d2e0da88e4d616c9dd620c11caeaf4f58"
+    },
+    "ntdll/include/wine/list.h": {
+      "sha256": "0a26ad30970b147c06f2068e6e419f88b638db03414aed653fc4df594ef73ae7",
+      "upstream": "include/wine/list.h"
+    }
+  },
+  "modifications": "one upstream Wine commit applied (patches above); built through sdk/win32/ntdll/heap.c and the glue in sdk/win32/ntdll/wine_heap/ (fx-q3cpu round 2)",
+  "license": "LGPL-2.1-or-later (COPYING.LIB; authors in AUTHORS)",
+  "patches": {
+    "ntdll/patches/0001-ntdll-heap-lfh-realloc-bin-size.patch": {
+      "sha256": "1b2582919eafe07cc99d8c0a7ccc43a3e4052c67b8060da8d14eb13292020bb9",
+      "upstream_commit": "dd22c706cc31b10f3db4e9929a09cbd3393f205b",
+      "summary": "Wine upstream (2025-07-29, after 10.0): heap_resize_block_lfh takes the tail size from the LFH bin size"
+    }
+  }
+}

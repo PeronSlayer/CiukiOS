@@ -120,6 +120,8 @@ int w32_kernel32_runtime(void) {
   CHECK(!WriteProcessMemory(K32_INVALID,dst,src,2,&copied)&&GetLastError()==299&&!copied&&dst[0]=='C');
   CHECK(!ReadProcessMemory((HANDLE)0xdead,src,src,2,&copied)&&GetLastError()==6&&!copied);
   CHECK(VirtualFree(p,0,0x8000));
+  extern HANDLE W32API GetProcessHeap(void);
+  CHECK(GetProcessHeap()); /* fx-q3cpu: the process heap first, as in a process (Wine 10.0 heap) */
   HANDLE heap = HeapCreate(0, 4096, 0);
   CHECK(heap);
   uint8_t *b = HeapAlloc(heap, 8, 31);
@@ -158,7 +160,6 @@ int w32_kernel32_runtime(void) {
   extern void *W32API GlobalWire(HANDLE);
   extern BOOL W32API GlobalUnWire(HANDLE);
   extern DWORD W32API HeapCompact(HANDLE, DWORD);
-  extern HANDLE W32API GetProcessHeap(void);
   CHECK(GlobalCompact(0) == HeapCompact(GetProcessHeap(), 0) &&
         LocalCompact(4096) == GlobalCompact(4096) && LocalShrink(0, 0) == GlobalCompact(0));
   g = GlobalAlloc(2, 16);

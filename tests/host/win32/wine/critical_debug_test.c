@@ -66,7 +66,10 @@ int main(void) {
     CHECK(RtlDeleteCriticalSection(&owned) == STATUS_INVALID_PARAMETER && RtlValidateHeap(heap, 0, debug));
     owned.OwningThread = 0;
     CHECK(!RtlDeleteCriticalSection(&owned) && !RtlValidateHeap(heap, 0, debug));
-    CHECK(RtlValidateHeap(heap, 0, 0) && !RtlDestroyHeap(heap));
+    /* fx-q3cpu: the first heap is Wine 10.0's main process heap, which
+     * RtlDestroyHeap never destroys (it returns the handle, as HeapDestroy
+     * of the process heap fails on Windows). */
+    CHECK(RtlValidateHeap(heap, 0, 0) && RtlDestroyHeap(heap) == heap);
     puts("PASS critical section debug blocks: owned freed, static and foreign kept");
     return 0;
 }

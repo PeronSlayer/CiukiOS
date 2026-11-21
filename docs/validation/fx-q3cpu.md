@@ -209,6 +209,9 @@ per-triangle gain there should be larger. That is not measured.
 
 ### 3.1 ntdll heap (`sdk/win32/ntdll/heap.c`)
 
+Superseded by round 2 (section 8.2): the heap is now Wine 10.0's. The text
+below records round 1.
+
 - `owner()` binary-searches an address-sorted segment index, which grows by
   doubling through the same services allocator. `find()` checks the
   physical neighbours against the segment it found. Segments never overlap,
@@ -355,3 +358,322 @@ The commands and exit codes are in `build/codex/q3cpu-report.md`.
 5. **40 fps target.** About 22–25 fps is modelled after this lane. The rest
    needs decisions 2 and 3 and a profile of Quake III's own code (about half
    of the unlisted samples).
+
+## 8. Round 2 (lead decisions 2026-11-21 15:15)
+
+Implementer date 2026-11-21 16:03 CET. Host evidence only: no QEMU, no image
+build, no hardware run. The commands and exit codes are in
+`build/codex/q3cpu-report.md`.
+
+### 8.1 Render3D: one DRM control, step by step (decision 2)
+
+**Sources.** Mesa 7.11.2 savage (`third_party/mesa-7.11.2/src/mesa/drivers/dri/savage`):
+`savagecontext.h` 87 `SAVAGE_CMDBUF_SIZE 1024` (qwords, 8 KiB),
+`savage_xmesa.c` 328-330 (command buffer) and 450-458 (client vertex buffer
+of `bufferSize` bytes), `savageioctl.c` 542-631 `savageFlushCmdBufLocked`,
+`savageioctl.h` (`savageAllocVtxBuf`, `savageAllocCmdBuf`, `savageAllocElts`).
+xf86-video-savage 2.3.9 `savage_driver.h` 91-92 `SAVAGE_BUFFER_SIZE (1 << 16)`,
+`savage_dri.c` 1107 `bufferSize = SAVAGE_BUFFER_SIZE`. Linux savage DRM
+(`third_party/linux-savage-drm/savage_state.c` 997-1077
+`savage_bci_cmdbuf`).
+
+**Buffer sizes: identical to upstream.** `sdk/mesa/drivers/savage/savage.c`
+passes `bufferSize=65536` (the DDX's `SAVAGE_BUFFER_SIZE`); the 8-KiB command
+buffer is Mesa's own constant. Nothing in the CiukiOS glue changes either.
+
+**Flush points: identical to upstream; why about 26 per frame.** Mesa savage
+submits a command buffer (one DRM control) when:
+- the hardware vertex size changes (`savagetris.c` 1183-1186
+  `savageFlushCmdBuf(imesa, GL_TRUE)`: a command buffer carries one
+  `vb_stride`). Quake III alternates lightmapped two-texture surfaces and
+  single-texture models, sky and effects, so the vertex format changes
+  several times a frame;
+- the scissor changes (`savagestate.c` 627 `FLUSH_BATCH`);
+- the command buffer (8 KiB) or the client vertex buffer (64 KiB) is full;
+- at swap (`savageioctl.c` 455-473) and around texture uploads
+  (`savagetex.c` 1045-1048), which the trial shows only while loading
+  (`upload_bytes=0`).
+CiukiOS reports Savage DRM 2.2 (fx-q3mesa2), so Mesa's 2.3+ texture
+timestamp flush (`savagetex.c` 1736-1743, one control plus an event per
+texture change) is not taken; Linux with DRM 2.4 takes it, so Linux makes
+at least as many controls. Trial numbers (netlog boot-000048, `[3d] mesa`
+frames 600 to 1200, inside the timedemo): 15 871 controls, 49 130 597 BCI
+words and 59 026 draws in 600 frames, i.e. **26.5 controls, 81 884 words and
+98 draws per frame, 3.7 draws and 3 096 words per control**. At 3 096 words a
+control neither buffer is full: the controls follow the vertex-format and
+scissor changes, as upstream.
+
+**One control on the T23 (21-fps timedemo second, netlog lines 9300-9312).**
+`[3d] control controls=518 control_us=194326 submit_us=113310 verify_us=80994`,
+`[3d] cpu display_us=224137`, `[3d] ops 514.12:490/381` (the game thread's
+Render3D calls: 490 calls, 381 ms of wall time).
+
+| Step | CiukiOS | Linux `savage_bci_cmdbuf` | Per control |
+| --- | --- | --- | ---: |
+| user copy | `savage_wire.c` copies header, used command words, used vertices (trimmed, `savage.c`) and boxes into the retained staging record | none | ~11.5 KiB, ~10 us (estimate: 281 vertices of 32-40 B by `vertex_checks`, ~1.3 KiB of commands) |
+| system call + kernel copy | `w32_render3d_call`: lease check, arena, `ua_read` of the record | ioctl entry, `copy_from_user` of the command words, of the whole `vb_size` (Mesa passes the 64-KiB capacity, `savageioctl.c` 572) and of the boxes | CiukiOS ~11.5 KiB; Linux ~65 KiB |
+| hand-off | publish the job, wake the display worker, sleep; worker poll housekeeping (`drm_reap`, `idle_trim`, context scan, refresh, step, drawable repaint) before it takes the job; completion wake | none (the ioctl runs in the caller) | worker CPU outside controls: (224 - 194) ms / 518 = **58 us** |
+| verifier and emission | `mesa_drm_ioctl`: register/state save, CiukiOS preflight (vertex checks memoized per buffer), the port's `memdup` of the command and vertex words (upstream's `copy_from_user`, `kmalloc` mapped to the temporary arena), upstream `savage_bci_cmdbuf` into the fake-DMA page, `savage_fake_dma_flush` into the staged output | upstream verifier; `savage_fake_dma_flush` writes the BCI directly | `verify_us` 80 994 / 518 = **156 us** |
+| PIO | owner writes the staged words to the BCI (66 ns/word: 1.72 M words/s in 113 ms) | same words, same PIO (no command DMA on SuperSavage, fx-savageagp) | `submit_us` 113 310 / 518 = **219 us** |
+| fences | `event_wait_us=22` per second | same | ~0 |
+| game waiting, not explained by the worker's CPU | | | 381 ms / 490 - (375 + 58) us = **~345 us** |
+
+So per frame the controls cost the game ~20.6 ms of wall time (26.5 x 0.78
+ms), of which the worker spends 9.9 ms in controls (PIO 5.8, verifier 4.1)
+and 1.5 ms around them. The PIO and the upstream verifier are what Linux does
+too. The CiukiOS-only parts are the two extra copies (user staging and the
+arena, together less data than Linux's single copy of the 64-KiB vertex
+buffer), the worker hand-off (two wake-ups and two context switches per
+control, 58 us of housekeeping) and ~9 ms per frame of game waiting that the
+records do not attribute.
+
+**What changed in round 2.** To attribute that wait on the next hardware
+run, `src/kernel/core/render3d_transport.c` timestamps every DRM control
+(TSC, attribution only): system-call entry, publication, the worker's poll
+entry, the job taken, completion and the caller running again. Once a
+second the lease profile prints:
+
+```
+[3d] submit pid=P jobs=N copy_us=A wake_us=B housekeeping_us=C dispatch_us=D resume_us=E max_wake_us=F max_resume_us=G
+```
+
+copy = entry to publication (lease check, arena, `ua_read`); wake =
+publication to the worker's poll entry; housekeeping = poll entry to the job
+taken; dispatch = the job (lease check, verifier, PIO, fences); resume =
+completion to the caller running. Sums over the second, in microseconds
+(`g_tsc_per_ms`); no record when the second had no control.
+
+**Not changed (decisions, section 8.6).** The flush points and buffer sizes
+already match upstream. Removing the CiukiOS-only steps means (a) running
+the DRM control in the caller's context as the Linux ioctl does (the display
+worker owns the engine today; the owner, presentation and 2D paths would
+need one lock instead of the single worker), (b) one copy instead of three
+(the kernel reading the three user ranges, an ABI change of the
+`CIUKI_DRM_CONTROL` payload), and (c) emitting the BCI words directly instead
+of through the staged output. fx-q3mesa2's `ctxOwner = 0` after every
+submission (`savage.c`) makes every command buffer start with the full saved
+state; the owner keeps the claim between controls since fx-q3mesa §8.2, so
+the state is lost only after a release (presentation, transfers, 20-ms
+idle). Telling Mesa only then needs a "state lost" reply and a retry from
+`cmdBuf.base` (about 2-3 % of the words). None of these is a mechanical
+change; none was made.
+
+### 8.2 ntdll heap: Wine 10.0's heap.c (decision 1)
+
+**Version.** Wine 10.0, tag `wine-10.0`, commit
+`b073859675060c9211fcbccfd90e4e87520dc2c2`, the version
+`config/wine-pin.json` pins for the reused Wine DLLs (archive
+`wine-10.0.tar.xz`, SHA-256 `c5e0b3f5...ac3601`, verified locally).
+`dlls/ntdll/heap.c` (SHA-256 `7e7869da...6758d7`) and `include/wine/list.h`
+(`0a26ad30...f73ae7`) are in `third_party/wine/ntdll/`, recorded in
+`third_party/wine/ntdll-sources.json`.
+
+**Changes to the upstream file: one, Wine's own.** Wine commit
+`dd22c706cc31b10f3db4e9929a09cbd3393f205b` (Yuxuan Shui, 2025-07-29, after
+10.0: "ntdll: Fix inconsistency in LFH block size calculation during
+realloc.") adds one line to `heap_resize_block_lfh`,
+`block_size = BLOCK_BIN_SIZE( BLOCK_SIZE_BIN( block_size ) );`
+(`third_party/wine/ntdll/patches/0001-ntdll-heap-lfh-realloc-bin-size.patch`;
+result SHA-256 `25df8eb9...af4f58`). Without it, after an in-place shrink of
+an LFH block `HeapSize` reported up to one bin step more than requested and
+the existing conformance test (`adapter/runtime_tests.c` `heap_stress`)
+failed. With it `HeapSize` is exact on i386; on 64-bit host models
+(BLOCK_ALIGN 16, 8-byte header) the shrink can still keep a larger bin, which
+the host tests bound and count there only. `sdk/win32/ntdll/heap.c` includes
+the file after the glue (`sdk/win32/ntdll/wine_heap/wine_heap_glue.h`; the Wine
+header names it includes are one-line headers in that directory, and
+`wine_heap/pe/` gives the freestanding PE build `assert.h`, `stdlib.h`,
+`stdio.h` and `string.h`). The glue:
+
+- virtual memory: `NtAllocateVirtualMemory` (existing, `native.c`) and a new
+  internal `NtFreeVirtualMemory` (`native.c`, not exported) over
+  `W32_VM_ALLOC`/`W32_VM_FREE`. The kernel places reservations on the
+  64-KiB granularity (`memory.c` `placement`), which Wine's subheap lookup
+  needs (`block_get_subheap`). New regions are reserved `MEM_TOP_DOWN`: the
+  CiukiOS loader creates the process heap before it maps the EXE
+  (`ldr/loader.c` `w32_ldr_start_process`; NT maps the EXE first), and a
+  bottom-up heap region could take an EXE's preferred base (titles without
+  relocations would not load). The previous heap's runtime allocations were
+  top-down as well. `test_loader`'s relocated-EXE case found it;
+- locking: the core's critical sections, seen through Wine's field types
+  (`DebugInfo` as `RTL_CRITICAL_SECTION_DEBUG *`, same layout, static
+  asserts); a private heap's debug block comes from the process heap as
+  kernel32 `InitializeCriticalSectionEx` does (`W32_CS_DEBUG_OWNED`), with a
+  shared static block if that fails;
+- the LFH: `Interlocked*`, `ReadNoFence`/`ReadAcquire`/`WriteRelease`,
+  `BitScan*` as compiler atomics; the SList with Wine 10.0 `sync.c`'s
+  algorithm on an 8-byte header and CMPXCHG8B (every baseline CPU has it);
+  TEB `HeapVirtualAffinity` at 0xfa8 (Wine `winternl.h`; added to
+  `struct w32_teb` in `w32/ntdll.h`, inside the NT-reserved area the kernel
+  maps zeroed);
+- thread exit: `w32_ldr_thread_detach` calls Wine's `heap_thread_detach`
+  after releasing the loader lock, as Wine's `LdrShutdownThread` does;
+- debug flags: no NtGlobalFlag (0), TRACE/WARN/FIXME compiled out (Wine's
+  default), ERR to `w32_diag` at most 8 times per process; last error into
+  the TEB (`RtlSetLastWin32ErrorAndNtStatusFromNtStatus`);
+- names: Wine's public functions compile as `wine_Rtl*`; the unit exports the
+  CiukiOS prototypes over them and applies the f5-16 shims there: heap-zero
+  adds `HEAP_ZERO_MEMORY`; heap-pad allocates N more bytes that `RtlSizeHeap`
+  and `RtlWalkHeap` do not report (Wine's 16-bit tail field cannot hold up to
+  64 KiB of hidden padding, so the pad is part of the block);
+- `HEAP_GENERATE_EXCEPTIONS` given to `HeapCreate` applies to every
+  `HeapAlloc`/`HeapReAlloc` (Microsoft, HeapCreate; the previous heap did
+  so). Wine 10.0 passes only the call's flags to `heap_set_status`; the
+  exported wrappers add the heap's flag (`adapter/runtime_tests.c`
+  `heap_exceptions` checks it).
+
+Integration changes outside the heap:
+
+- `struct w32_heap_entry` is Wine's `rtl_heap_entry` (28 bytes on i386, the
+  size of `PROCESS_HEAP_ENTRY`; the former 32-byte struct overran an
+  application's entry in `HeapWalk`) with flag names `W32_HEAP_ENTRY_*`;
+- kernel32 `HeapWalk` converts RTL flags to `PROCESS_HEAP_*` both ways
+  (Wine 10.0 `dlls/kernelbase/memory.c` HeapWalk); `HeapCompact` counts only
+  committed free blocks; Toolhelp `Heap32First/Next` skip region and
+  uncommitted entries and pass the previous block's kind back (Wine's walk
+  decodes `lpData` from it);
+- host transports: `services/ciuki_stub.c` (host harnesses only) answers
+  `W32_VM_ALLOC`/`W32_VM_FREE` over the harness's services (its runtime
+  allocator for top-down reservations, page mappings otherwise) and releases
+  the rest at process exit (`w32_stub_vm_teardown`); the adapter's
+  `exec-core` mode creates the process heap through the PE ntdll, as a
+  CiukiOS process does;
+- every build that compiles `ntdll/heap.c` gets the glue include paths
+  (`scripts/win32/builtins.py`, the adapter, the H1 ntdll, the host models).
+
+**Behaviour now Wine's (and NT's), recorded for the lead:**
+
+- the first heap of a process (the loader's) is the main process heap and
+  `RtlDestroyHeap` never destroys it;
+- blocks of 0x7eff0 bytes and more get their own region, released on free;
+  smaller blocks live in subheaps of 1, 2, ... 16 MiB (reserved, committed
+  in 64-KiB steps, decommitted beyond 64 KiB of hysteresis);
+- a subheap whose only block is freed is released at once: a lone transient
+  in an otherwise empty private heap costs reserve + commit + release
+  (3 VM calls per pair in `heap_wine_test.c`); with Quake III's msvcrt heap
+  holding Mesa's images the per-draw transients make **no** VM call;
+- the LFH serves sizes up to 32 KiB without the heap lock once a bin is hot
+  (0x10 allocations of the smallest bin, 0x800 of a bin up to 1 KiB, or many
+  live blocks); `RtlWalkHeap` lists an LFH group as one busy block, not the
+  blocks inside it;
+- an invalid or interior pointer is checked from its own header only (no
+  segment index): a double free of a block that was merged into its
+  predecessor is not detected, as on Windows;
+- freed memory is not zeroed or poisoned (contract, "Sections, heaps and file
+  mappings"), but the first 8 bytes of a freed block hold the free list's
+  links (Wine's `struct entry`; NT keeps its free-list entry there too); the
+  previous heap kept every byte;
+- `HEAP_TAIL_CHECKING_ENABLED`/`HEAP_FREE_CHECKING_ENABLED` at creation are
+  ignored (Wine takes them from the global flags only).
+
+**Host evidence** (`tests/host/win32/heap_wine_test.c`, `heap_scale_test.c`,
+on `heap_host_vm.c`, which keeps uncommitted pages `PROT_NONE`):
+
+- the steady Quake III pattern (160 images, 40 000 draws of 1-3 arrays of
+  `count*16` bytes): 8 reserves and 122 commits while loading, 0 VM calls
+  in the second pass;
+- LFH activation, 4 threads x 60 000 operations on one LFH heap, shims,
+  exceptions, last error; x86-64 ASan/UBSan and i686 UBSan;
+- the previous heap as an oracle of behaviour over 120 000 random steps
+  (success, alignment, HeapSize, resize contents, zeroing, foreign pointers,
+  walk, validate): equal except the two Wine properties above;
+- time per free+allocate pair of small blocks (i686 -O2, host Zen 4, best of
+  5; not a T23 figure):
+
+| Live large blocks | Pre-round-1 heap | Round-1 heap (HEAD) | Wine 10.0 heap |
+| ---: | ---: | ---: | ---: |
+| 16 | 780 ns | 663 ns | 359-375 ns |
+| 128 | 2 014 ns | 679 ns | 362-368 ns |
+| 600 | 4 106 ns | 679 ns | 364-365 ns |
+
+### 8.3 64-byte profile buckets (decision 3)
+
+`src/kernel/core/lease_perf.inc` keeps a second space-saving table of 128
+slots keyed by `EIP & ~63`, filled by the same IRQ0 sample as the 4-KiB
+pages, and prints after each `[3d] prof` line:
+
+```
+[3d] prof64 pid=P replaced=R top=ADDR:COUNT,ADDR:COUNT,...
+```
+
+ADDR is the 64-byte-aligned address (8 hex digits), COUNT the samples in the
+second; the 12 largest, then `-` when empty; `replaced` counts slots taken
+over by a newcomer (it inherits the count, as the page table does). The
+host test (`tests/host/lease_perf_test.c`) checks two functions of one page
+apart. Resolve the addresses with the image's link maps
+(`opengl32.map`; `/map` of the other builtins).
+
+### 8.4 Wine msvcrt memmove/memset (decision 4)
+
+The reused `msvcrt.dll` is built from the pinned Wine 10.0
+(`config/wine-upper.json`). Its `dlls/msvcrt/string.c` already has the
+optimized versions upstream: `memmove` (3053-3155) uses `sse2_memmove`
+when `sse2_supported` and otherwise copies aligned machine words with a
+shift-merge for misaligned sources; `memcpy` calls it; `memset` (3194-3240)
+writes 8-byte words and an unrolled 32-byte aligned loop. The Pentium III-M
+has no SSE2 and takes the word path. Nothing to do.
+
+### 8.5 Model after round 2
+
+Basis as section 5 (trial, 20.0 fps, 50 ms per frame: game 27.0 ms, display
+worker 10.4, desktop 2.1, the rest 10.5).
+
+| Change | ms/frame saved | Basis |
+| --- | ---: | --- |
+| heap (Wine 10.0) | 5.5-6.1 | trial heap page 6.7 ms/frame; Wine 82-91 % below the trial's heap at 128-600 live large blocks (8.2), round 1's heap 66-83 % |
+| `w32_copy`/`w32_fill` (round 1) | 0.5-1.2 | section 5 |
+| Mesa SSE paths (round 1) | 0.3-1.0 | section 5 |
+| Render3D | 0 | diagnostics only (8.1) |
+
+Game CPU 18.7-20.7 ms per frame. With the rest fixed, 41.7-43.7 ms per
+frame, **23-24 fps**; with the rest scaling with busy time, about 24-25 fps.
+**The 40-fps target is not reached.** 25 ms per frame needs about 14-15 ms
+less, and the remaining levers are:
+
+| Lever | Size (ms/frame) | Status |
+| --- | ---: | --- |
+| game waiting in controls that the worker's CPU does not explain | ~9 | to be attributed by `[3d] submit` on the next run |
+| worker hand-off CPU (58 us x 26.5) and the two extra copies | ~2 | needs decision (a)/(b) |
+| verifier pass through staged output and the CiukiOS preflight | part of 4.1 | needs decision (c) |
+| full state per command buffer (`ctxOwner = 0`) | 0.2-0.3 | needs the "state lost" protocol |
+| PIO (82 k words at 66 ns) | 5.4-5.8 | upstream has no command DMA on SuperSavage |
+| Quake III and Mesa TNL in the game thread | ~13-16 | the 64-byte profile names the functions |
+
+### 8.6 Decisions for the lead
+
+1. Confirm the one upstream change to Wine 10.0's heap.c (commit
+   `dd22c706`, applied as a listed patch, 8.2) and the two Windows semantics
+   kept at the exported wrappers (top-down regions, `HEAP_GENERATE_EXCEPTIONS`
+   of `HeapCreate`). Freed blocks now lose their first 8 bytes to the free
+   list (NT and Wine do the same); the contract sentence "titles of the era
+   read freed blocks" may need that precision.
+2. Export the other NT heap functions the Wine file now contains
+   (`RtlCompactHeap`, `RtlGetProcessHeaps`, `RtlQueryHeapInformation`,
+   `RtlSetHeapInformation`, `RtlGetUserInfoHeap`, `RtlSetUserValueHeap`,
+   `RtlSetUserFlagsHeap`; and kernel32 `HeapQueryInformation`,
+   `HeapSetInformation`): today they are compiled but not in `ntdll.def`.
+3. Render3D: run the DRM control in the caller's context (a), single copy
+   (b), direct BCI emission (c), the "state lost" reply. Each is a kernel and
+   protocol change; the `[3d] submit` record of the next run sizes them.
+
+### 8.7 Hardware procedure (round 2)
+
+1. Canonical image from the integrated tree (`make build-full` under the
+   usual scope). `ntdll.dll` contains `wine_RtlAllocateHeap`
+   (`llvm-nm` of `build/apps/win32/ntdll-heap.obj`).
+2. `acc-t23` first (fx-accept), then `games.q3.timedemo` with the timedemo
+   before/after comparison: the timedemo's own fps line and
+   `[3d] second frames=` against 20.0 (trial) and the round-1 image.
+3. Records over the timedemo seconds of the Quake III pid:
+   - `[3d] cpu` `game_us` (target: below 20 ms per frame);
+   - `[3d] prof` and the new `[3d] prof64`: the ntdll pages near
+     `0x70000000` should no longer be in the top; resolve the prof64
+     addresses against the build's maps (Mesa, quake3.exe ranges);
+   - the new `[3d] submit`: `wake_us`, `housekeeping_us`, `resume_us` per job
+     against `dispatch_us` (the share Linux does not have);
+   - `[3d] vm`: `reserve`/`commit`/`decommit`/`release` instead of `runtime`
+     for the heaps; near 0 per second in steady play;
+   - `[3d] control`, `[3d] calls`: unchanged by this round.
+4. If a title misbehaves with the new heap, the evidence to collect is the
+   `[win32]` crash record and any `heap` error lines (`w32_diag` ERR, at most
+   8 per process).
