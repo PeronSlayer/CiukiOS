@@ -66,7 +66,7 @@ static const uint32_t sid[3]={17,31,99};
 
 /* ---- identities --------------------------------------------------------- */
 struct actor { struct process *p; struct proc_thread *t; const char *name; };
-static struct actor alice, bob, admin, guest, systemp, remote;
+static struct actor alice, bob, admin, guest, systemp, remote, member;
 static void identity(struct actor *a,const char *name,uint32_t uid,unsigned count,uint32_t g0,uint32_t g1)
 {
     a->t=make_process(proc_supervisor(),&a->p); a->name=name;
@@ -597,6 +597,63 @@ static void test_remote_administrator(void)
     fd=sys_open(&systemp,"/Windows/USER.CRG",O_RDONLY); CHECK(fd>=0); CHECK(!sys_close(&systemp,fd));
     puts("fx-ota ssh H04 remote administrator token: SEALED read-only, SECRET refused, case/backslash/8.3/.. spellings refused as for the console administrator PASS");
 }
+/* fx-sshfix (review gap): a member of a REMOTE logon session (fx-sshcmd)
+ * carries a session id, with no console session record. A session id grants
+ * no path: SEALED stays read-only and SECRET refused exactly as for the
+ * sessionless remote template and the console administrator; once the
+ * session starts ending (L1) the member holds no rights at all. The REMOTE
+ * record is the kernel's own table entry (security.c), set here as
+ * remote_create would set it for an authenticated connection. */
+static void member_same(const char *path,uint32_t flags,int32_t expected)
+{
+    int32_t fd=sys_open(&member,path,flags);
+    if(fd!=expected && !(expected>=0 && fd>=0)) printf("remote member %s flags=%x: %d expected %d\n",path,flags,fd,expected);
+    if(expected<0) CHECK(fd==expected); else { CHECK(fd>=0); CHECK(!sys_close(&member,fd)); }
+    remote_same(path,flags,expected);
+}
+static void test_remote_session_member(void)
+{
+    struct remote_session *r=&remote_sessions[0];
+    CHECK(!r->state);
+    const char *why=0;
+    memset(r,0,sizeof(*r));
+    r->credential=(struct ciuki_credential){ .version=1, .size=64, .uid=1000, .primary_gid=545, .group_count=2, .groups={544,545} };
+    r->credential.session_id=++session_high_water;
+    CHECK(!security_remote_profile(1000,&r->profile,&why));
+    r->state=CIUKI_SECURITY_SESSION_ACTIVE; r->creator_pid=1;
+    struct ciuki_credential *c=&member.p->subject->credential;
+    *c=r->credential;
+    CHECK(c->session_id && !c->flags && !member.p->subject->session && security_process_live(member.p));
+    uint32_t kind=0; CHECK(security_process_session(member.p,&kind)==c->session_id && kind==CIUKI_SECURITY_SESSION_KIND_REMOTE);
+    uint32_t kernel=kernel_size("C:/System/VMM.ELF"), hive=kernel_size("C:/Windows/USER.CRG");
+    member_same("/System/VMM.ELF",O_RDONLY,0);
+    member_same("/System/VMM.ELF",O_WRONLY,-EACCES);
+    member_same("/system/vmm.elf",O_WRONLY|O_TRUNC,-EACCES);
+    member_same("/System/Settings/PERFOR~1.CFG",O_WRONLY,-EACCES);
+    member_same("/Documents/../System/VMM.ELF",O_WRONLY|O_TRUNC,-EACCES);
+    member_same("/Windows/USER.CRG",O_RDONLY,-EACCES);
+    member_same("/WINDOWS/user.crg",O_WRONLY,-EACCES);
+    member_same(ALICE_HOME "/USER.CRG",O_WRONLY,-EACCES);
+    member_same(ALICE_HOME "/Settings/Registry/hive.dat",O_RDONLY,-EACCES);
+    member_same("/System/Logs/BOOT.LOG",O_RDONLY,-EACCES);
+    member_same("/System/Logs/EVIL.LOG",O_CREAT|O_WRONLY,-EACCES);
+    member_same("/System/Security/secret.dat",O_RDONLY,-EACCES);
+    member_same("/System/Security",O_RDONLY|O_DIRECTORY,-EACCES);
+    CHECK(kernel_size("C:/System/VMM.ELF")==kernel && kernel_size("C:/Windows/USER.CRG")==hive);
+    CHECK(!kernel_exists("C:/System/Logs/EVIL.LOG"));
+    int32_t fd=sys_open(&member,"/Documents/member-upload.cup",O_CREAT|O_WRONLY); CHECK(fd>=0); CHECK(!sys_close(&member,fd));
+    fd=sys_open(&member,ALICE_HOME "/private.txt",O_RDONLY); CHECK(fd>=0); CHECK(!sys_close(&member,fd));
+    /* L1: the session is ending: no rights, not even what was allowed. */
+    r->state=CIUKI_SECURITY_SESSION_CLOSING;
+    CHECK(!security_process_live(member.p));
+    CHECK(sys_open(&member,"/Documents/member-upload.cup",O_RDONLY)<0);
+    CHECK(sys_open(&member,"/System/VMM.ELF",O_RDONLY)<0);
+    /* The record decides while it exists; the kernel ends every member
+     * (STOPPING, subject revoked) before it frees the record (credentials
+     * fx-sshfix H01). */
+    memset(r,0,sizeof(*r));
+    puts("fx-sshfix H04 REMOTE session member: a session id grants no path (SEALED read-only, SECRET refused as for the console administrator), no rights once the session ends PASS");
+}
 int main(int argc,char **argv)
 {
     /* fx-deskbasics: argv[3] "--desktop-standard" / "--desktop-administrator"
@@ -617,6 +674,7 @@ int main(int argc,char **argv)
     identity(&alice,"alice",1007,1,545,0); identity(&bob,"bob",1001,1,545,0); identity(&admin,"admin",1000,2,544,545);
     identity(&guest,"guest",501,1,546,0); identity(&systemp,"system",0,0,0,0);
     identity(&remote,"remote",1000,2,544,545); remote.p->subject->credential.flags=0; /* fx-ota ssh: SPAWN_REMOTE's template */
+    identity(&member,"member",1000,2,544,545); member.p->subject->credential.flags=0; /* fx-sshfix: a REMOTE session member */
     if (desktop_mode) {
         bind_policy();
         if (desktop_mode==1) test_desktop_session(&bob,BOB_HOME,0); else test_desktop_session(&admin,ADMIN_HOME,1);
@@ -627,9 +685,10 @@ int main(int argc,char **argv)
     test_private_recycle();
     test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_unmanaged_and_guest();
     test_win32(); test_legacy_tables(); test_lease(); test_missing_subject(); test_remote_administrator();
+    test_remote_session_member();
     }
-    struct actor *all[]={&alice,&bob,&admin,&guest,&systemp,&remote};
-    for(unsigned i=0;i<6;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }
+    struct actor *all[]={&alice,&bob,&admin,&guest,&systemp,&remote,&member};
+    for(unsigned i=0;i<7;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }
     g_current=client_thread->task; all_closed(); stop_collect(client);
     for(int fd=0;fd<3;fd++) if(file_fd_object(proc_supervisor(),fd)) CHECK(!file_close(proc_supervisor(),fd));
     px_release(proc_supervisor()->cwd); proc_supervisor()->cwd=0;

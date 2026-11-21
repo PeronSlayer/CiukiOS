@@ -21,6 +21,8 @@ struct term_console_state {
     uint32_t self_uid;            /* this process's credential */
     uint32_t console_session_id;  /* 0: nobody logged on at the console */
     uint32_t console_uid;         /* CIUKI_UID_INVALID (0xffffffff) when nobody */
+    uint32_t console_state;       /* fx-sshfix L5: CIUKI_SECURITY_CONSOLE_TRUSTED while locked or at the
+                                   * logon screen, _USER while the desktop shows, 0 unknown */
     char user[64];                /* this session's account name (USER), for messages */
 };
 struct sound_scheme;   /* apps/desktop/sounds.h */

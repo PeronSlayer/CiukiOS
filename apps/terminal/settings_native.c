@@ -37,7 +37,7 @@ static int console(void *ctx, struct term_console_state *c)
     memset(&a, 0, sizeof(a)); a.version = 1; a.size = 64; a.operation = CIUKI_SECURITY_REMOTE_SESSION_QUERY;
     r.version = 1; r.size = sizeof(r);
     e = sys->security(sys->ctx, &a, NULL, 0, &r, sizeof(r));
-    if (!e) { c->console_session_id = r.console_session_id; c->console_uid = r.console_uid; return 0; }
+    if (!e) { c->console_session_id = r.console_session_id; c->console_uid = r.console_uid; c->console_state = r.console_state; return 0; }
     /* A kernel without the query: a process of the console session itself
      * (the interactive credential) knows its own session. */
     if ((self.flags & CIUKI_CRED_INTERACTIVE) && self.session_id) { c->console_session_id = self.session_id; c->console_uid = self.uid; return 0; }

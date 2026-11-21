@@ -66,8 +66,8 @@ msgid "Ends the command prompt or the current batch file.\n\nEXIT [/B] [exitcode
 msgstr "Chiude il prompt dei comandi o il file batch corrente.\n\nEXIT [/B] [codiceuscita]\n"
 
 #: apps/terminal/admin.c
-msgid "Starts a program of the Start menu in its own window.\n\nSTART program [file]\n"
-msgstr "Avvia un programma del menu Start in una propria finestra.\n\nSTART programma [file]\n"
+msgid "Starts a program of the Start menu in its own window, or opens a file, folder, shortcut or web address as a double-click does (programs, MS-DOS programs, documents by their associated program).\n\nSTART program [file]\nSTART path | URL\n"
+msgstr "Avvia un programma del menu Start in una propria finestra, oppure apre un file, una cartella, un collegamento o un indirizzo web come un doppio clic (programmi, programmi MS-DOS, documenti con il programma associato).\n\nSTART programma [file]\nSTART percorso | URL\n"
 
 #: apps/terminal/admin.c
 msgid "Runs a native program with this command line as its console.\n\nRUN program [arguments]\n"
@@ -158,8 +158,8 @@ msgid "System File Checker.\n\nSFC [/UPDATE file | /RESTORE file source]\n"
 msgstr "Controllo file di sistema.\n\nSFC [/UPDATE file | /RESTORE file origine]\n"
 
 #: apps/terminal/admin.c
-msgid "Lists the running processes.\n\nTASKLIST [/FO TABLE|LIST|CSV] [/NH] [/FI \"IMAGENAME eq name\" | \"PID eq n\"]\n"
-msgstr "Elenca i processi in esecuzione.\n\nTASKLIST [/FO TABLE|LIST|CSV] [/NH] [/FI \"IMAGENAME eq nome\" | \"PID eq n\"]\n"
+msgid "Lists the running processes and the session of each (Console, SSH#n for a remote session, Services).\n\nTASKLIST [/FO TABLE|LIST|CSV] [/NH] [/FI \"IMAGENAME eq name\" | \"PID eq n\" | \"SESSION eq n\" | \"SESSIONNAME eq name\"]\n"
+msgstr "Elenca i processi in esecuzione e la sessione di ciascuno (Console, SSH#n per una sessione remota, Services).\n\nTASKLIST [/FO TABLE|LIST|CSV] [/NH] [/FI \"IMAGENAME eq nome\" | \"PID eq n\" | \"SESSION eq n\" | \"SESSIONNAME eq nome\"]\n"
 
 #: apps/terminal/admin.c
 msgid "Ends one or more processes.\n\nTASKKILL {/PID pid | /IM imagename} [/T] [/F]\n  /T  also ends the processes it started\n  /F  ends the process without asking it to close\n"
@@ -234,17 +234,17 @@ msgid "ERROR: /NH is valid only with the TABLE and CSV formats.\n"
 msgstr "ERRORE: /NH è valido solo con i formati TABLE e CSV.\n"
 
 #: apps/terminal/admin.c
-msgid "Image Name                     PID     PPID    Mem Usage\n========================= ======== ======== ============\n"
-msgstr "Nome immagine                  PID     PPID    Utilizzo memoria\n========================= ======== ======== ============\n"
+msgid "Image Name                     PID Session Name        Session#    Mem Usage\n========================= ======== ================ =========== ============\n"
+msgstr "Nome immagine                  PID Nome sessione       Sessione#   Utilizzo memoria\n========================= ======== ================ =========== ============\n"
 
 #: apps/terminal/admin.c
-msgid "\"Image Name\",\"PID\",\"PPID\",\"Mem Usage\"\n"
-msgstr "\"Nome immagine\",\"PID\",\"PPID\",\"Utilizzo memoria\"\n"
+msgid "\"Image Name\",\"PID\",\"Session Name\",\"Session#\",\"Mem Usage\"\n"
+msgstr "\"Nome immagine\",\"PID\",\"Nome sessione\",\"Sessione#\",\"Utilizzo memoria\"\n"
 
 #: apps/terminal/admin.c
 #, c-format
-msgid "%sImage Name:   %s\nPID:          %u\nPPID:         %u\nMem Usage:    %s\n"
-msgstr "%sNome immagine:    %s\nPID:              %u\nPPID:             %u\nUtilizzo memoria: %s\n"
+msgid "%sImage Name:   %s\nPID:          %u\nSession Name: %s\nSession#:     %s\nMem Usage:    %s\n"
+msgstr "%sNome immagine:    %s\nPID:              %u\nNome sessione:    %s\nSessione#:        %s\nUtilizzo memoria: %s\n"
 
 #: apps/terminal/admin.c
 msgid "INFO: No tasks are running which match the specified criteria.\n"
@@ -3357,3 +3357,20 @@ msgstr "La nuova pianificazione dell'operazione non è valida."
 #, c-format
 msgid "SUCCESS: The parameters of scheduled task \"%s\" have been changed.\n"
 msgstr "OPERAZIONE RIUSCITA: i parametri dell'operazione pianificata \"%s\" sono stati modificati.\n"
+
+#: apps/terminal/commands.c
+msgid "START opens a file as a double-click does: it takes no parameters. Use a shortcut that carries them.\n"
+msgstr "START apre un file come un doppio clic: non accetta parametri. Usare un collegamento che li contenga.\n"
+
+#: apps/terminal/settings.c
+msgid "The console desktop refused the request: the console is locked or shows the logon screen.\n"
+msgstr "Il desktop della console ha rifiutato la richiesta: la console è bloccata o mostra la schermata di accesso.\n"
+
+#: apps/terminal/settings.c
+msgid "The console is locked or shows the logon screen: unlock it to act on the console desktop.\n"
+msgstr "La console è bloccata o mostra la schermata di accesso: sbloccarla per agire sul desktop della console.\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "The setting is saved; the console is locked, so it applies the next time %s logs on.\n"
+msgstr "L'impostazione è salvata; la console è bloccata, quindi verrà applicata al prossimo accesso di %s.\n"

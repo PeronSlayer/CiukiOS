@@ -95,6 +95,43 @@ int main(void)
     struct ciuki_proc_system bad; memcpy(&bad, buffer, sizeof(bad)); bad.version = 2; memcpy(buffer, &bad, sizeof(bad));
     assert(tm_update(&m, buffer, n, (int)record_count) == -EIO && m.count == before);
 
+    /* fx-sshfix M2: session records (call 70 CIUKI_PROC_LIST_SESSIONS):
+     * the Session column (Console, SSH#n, Services); version-1 records
+     * leave it empty; inconsistent session fields are refused. */
+    {
+        static struct ciuki_proc_session_record sr[4];
+        const struct { uint32_t pid, id, kind; const char *name; } rows[] = {
+            {1, 0, 0, "supervisor"}, {5, 3, CIUKI_SECURITY_SESSION_KIND_CONSOLE, "desktop"},
+            {20, 0, 0, "sshd"}, {21, 7, CIUKI_SECURITY_SESSION_KIND_REMOTE, "cmd"} };
+        for (unsigned i = 0; i < 4; i++) {
+            sr[i] = (struct ciuki_proc_session_record){ .version = CIUKI_PROC_SESSION_VERSION, .size = sizeof(sr[i]), .pid = rows[i].pid,
+                .ppid = 1, .pgid = rows[i].pid, .state = CIUKI_PROC_LIVE, .threads = 1, .resident_pages = 10,
+                .session_id = rows[i].id, .session_kind = rows[i].kind };
+            snprintf(sr[i].name, sizeof(sr[i].name), "%s", rows[i].name);
+        }
+        struct ciuki_proc_system s2 = { .version = CIUKI_PROC_VERSION, .size = sizeof(s2), .tick_hz = 1000, .records = 4,
+            .total_ticks = 4000, .idle_ticks = 3000, .usable_pages = 32000, .free_pages = 24000, .processes = 4 };
+        memset(buffer, 0, sizeof(buffer)); memcpy(buffer, &s2, sizeof(s2)); memcpy(buffer + sizeof(s2), sr, sizeof(sr));
+        size_t bytes = sizeof(s2) + sizeof(sr);
+        assert(tm_update(&m, buffer, bytes, 4) == 0 && m.count == 5);
+        assert(!strcmp(find(&m, 5)->cells[TM_SESSION], "Console") && !strcmp(find(&m, 21)->cells[TM_SESSION], "SSH#7"));
+        assert(!strcmp(find(&m, 20)->cells[TM_SESSION], "Services") && !strcmp(find(&m, 0)->cells[TM_SESSION], "Services"));
+        assert(find(&m, 21)->session_known && find(&m, 21)->session_id == 7 && find(&m, 5)->session_kind == CIUKI_SECURITY_SESSION_KIND_CONSOLE);
+        tm_sort(&m, TM_SESSION, 0);
+        assert(m.processes[m.count - 1].pid == 21 && m.processes[m.count - 2].pid == 5);
+        tm_sort(&m, TM_PID, 0);
+        assert(tm_update(&m, buffer, bytes - 1, 4) == -EIO);                /* short for 96-byte records */
+        sr[3].session_kind = 0; memcpy(buffer + sizeof(s2), sr, sizeof(sr));
+        assert(tm_update(&m, buffer, bytes, 4) == -EIO); sr[3].session_kind = CIUKI_SECURITY_SESSION_KIND_REMOTE;
+        sr[2].session_kind = 3; memcpy(buffer + sizeof(s2), sr, sizeof(sr));
+        assert(tm_update(&m, buffer, bytes, 4) == -EIO); sr[2].session_kind = 0;
+        sr[1].size = 80; memcpy(buffer + sizeof(s2), sr, sizeof(sr));
+        assert(tm_update(&m, buffer, bytes, 4) == -EIO && m.count == 5);
+        /* A kernel before fx-sshfix: version-1 records, no session. */
+        n = pack(5000, 3500);
+        assert(tm_update(&m, buffer, n, (int)record_count) == 0 && !find(&m, 5)->session_known && !find(&m, 5)->cells[TM_SESSION][0]);
+    }
+
     /* History: one point per sampler snapshot, 60 retained, counter reset. */
     struct ciuki_proc_system s = { .version = 1, .size = 64, .tick_hz = 1000, .usable_pages = 10, .free_pages = 5 };
     for (unsigned i = 1; i <= 61; i++) {            /* second i is (i % 4) * 25 % busy */
@@ -141,6 +178,6 @@ int main(void)
     assert(tm_route(&m, 5, 5) == TM_REFUSE_DESKTOP && tm_route(&m, 7, 5) == TM_VIA_DESKTOP);
     assert(tm_route(&m, 9, 5) == TM_VIA_KERNEL && tm_route(&m, 13, 5) == TM_VIA_KERNEL && tm_route(&m, 99, 5) == TM_REFUSE_GONE);
     assert(tm_route(&m, 7, 0) == TM_VIA_KERNEL);
-    puts("PASS tasks model: call-70 parsing/validation, CPU deltas and identity, kernel/idle rows, sorting, history, window lists, End Process routing");
+    puts("PASS tasks model: call-70 parsing/validation (session records included), CPU deltas and identity, kernel/idle rows, sorting, history, window lists, End Process routing");
     return 0;
 }

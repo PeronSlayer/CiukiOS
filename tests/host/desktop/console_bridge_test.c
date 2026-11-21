@@ -6,7 +6,12 @@
  * queued to the frame thread and applied there (desk_bridge_drain), its reply
  * sent with the request's serial, malformed requests refused without
  * reaching the frame thread, the worker-thread ops (FONTS), a full queue and
- * a closed connection. */
+ * a closed connection.
+ * fx-sshfix: L5 every request (FONTS on the worker thread included) refused
+ * while the console is locked or at the logon screen, also when it locks
+ * between the worker and the frame thread; L6 "shell-open" of an absolute
+ * path or URL accepted, a deferred LAUNCH answered at its completion (also
+ * one completed during apply), ETIMEDOUT for one that never completes. */
 #include "../../../apps/desktop/console_bridge.h"
 #include "../../../apps/logon/logon_proto.h"
 #include <assert.h>
@@ -14,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define HAS(text, needle) do { if (!strstr(text, needle)) { fprintf(stderr, "missing [%s] in:\n%s\n", needle, text); assert(0); } } while (0)
 
@@ -24,6 +30,10 @@ static uint32_t self_uid = 1000, self_session = 7;
 static int listen_calls, closes;
 static char log_text[8192];
 static unsigned applied; static struct desk_bridge_request last_applied;
+static int locked;                 /* fx-sshfix L5: io.available answers EACCES */
+static int defer_next, complete_inside; static uint32_t deferred_token;   /* fx-sshfix L6 */
+static struct desk_bridge *bridge_under_test;
+static int available(void *ctx) { (void)ctx; return locked ? -EACCES : 0; }
 
 static struct conn *conn_fd(int fd) { for (unsigned i = 0; i < conn_count; i++) if (conns[i].fd == fd) return &conns[i]; return NULL; }
 static int security(void *ctx, struct ciuki_security_args *a, const void *in, uint32_t in_bytes, void *out, uint32_t out_bytes)
@@ -68,6 +78,13 @@ static const struct lgn_client_sys sys = {NULL, security, send_, recv_, wait_, c
 static void apply(void *ctx, const struct desk_bridge_request *q, struct desk_bridge_reply *r)
 {
     (void)ctx; applied++; last_applied = *q;
+    if (q->op == DESK_BRIDGE_LAUNCH && defer_next) {
+        /* As the desktop: the spawn or the shell open is still running. */
+        deferred_token = desk_bridge_token(bridge_under_test); assert(deferred_token);
+        desk_bridge_defer(bridge_under_test); r->result = 0; defer_next = 0;
+        if (complete_inside) { desk_bridge_complete(bridge_under_test, deferred_token, 555); complete_inside = 0; }
+        return;
+    }
     if (q->op == DESK_BRIDGE_LAUNCH) r->result = 444;
     else if (q->op == DESK_BRIDGE_FONTS) { strcpy(r->text, "Arial\tarial.ttf\n"); r->values[1] = 1; r->result = 0; }
     else r->result = 0;
@@ -114,8 +131,11 @@ static struct desk_bridge_reply reply_of(struct conn *c, unsigned index)
 
 int main(void)
 {
-    struct desk_bridge_io io = {.sys = &sys, .apply = apply, .log = log_line, .worker_ops = 1u << DESK_BRIDGE_FONTS};
+    struct desk_bridge_io io = {.sys = &sys, .apply = apply, .log = log_line, .worker_ops = 1u << DESK_BRIDGE_FONTS,
+                                .available = available};
     struct desk_bridge *b = desk_bridge_create(&io); assert(b);
+    bridge_under_test = b;
+    assert(!desk_bridge_token(b));   /* outside apply() */
     assert(!desk_bridge_listen(b) && listen_calls == 1 && desk_bridge_uid(b) == 1000);
     HAS(log_text, "console bridge listening uid=1000");
 
@@ -152,6 +172,66 @@ int main(void)
     queue_request(mine, DESK_BRIDGE_FONTS, 12, NULL, NULL);
     (void)desk_bridge_step(b);
     r = reply_of(mine, 0); assert(r.serial == 12 && !r.result && strstr(r.text, "Arial") && applied == 2);
+
+    /* fx-sshfix L5: locked or at the logon screen: every request refused,
+     * the worker's FONTS included (old code: FONTS was served before the
+     * lock check), nothing reaches the frame thread. */
+    mine->out_count = 0; locked = 1; unsigned before = applied;
+    queue_request(mine, DESK_BRIDGE_FONTS, 13, NULL, NULL);
+    queue_request(mine, DESK_BRIDGE_LAUNCH, 14, "ciukgame", NULL);
+    queue_request(mine, DESK_BRIDGE_QUERY, 15, NULL, NULL);
+    (void)desk_bridge_step(b);
+    assert(applied == before && !desk_bridge_drain(b));
+    assert(reply_of(mine, 0).result == -EACCES && reply_of(mine, 1).result == -EACCES && reply_of(mine, 2).result == -EACCES);
+    HAS(log_text, "console bridge fonts uid=1000 pid=70 result=-13");
+    /* Locked between the worker and the frame thread: refused at the drain. */
+    mine->out_count = 0; locked = 0;
+    queue_request(mine, DESK_BRIDGE_LAUNCH, 16, "ciukgame", NULL);
+    (void)desk_bridge_step(b);
+    locked = 1; assert(desk_bridge_drain(b) == 1 && applied == before); locked = 0;
+    (void)desk_bridge_step(b); assert(reply_of(mine, 0).result == -EACCES);
+
+    /* fx-sshfix L6: shell-open of an absolute path or URL (the desktop's
+     * double-click path); a relative path, an empty one or another scheme
+     * is refused before the frame thread. */
+    struct desk_bridge_request open; memset(&open, 0, sizeof(open)); open.magic = DESK_BRIDGE_MAGIC; open.version = 1; open.op = DESK_BRIDGE_LAUNCH;
+    strcpy(open.program, DESK_BRIDGE_SHELL_OPEN);
+    static const char *const good[] = {"/Documents/Desktop/DOOM.lnk", "C:\\GAMES\\DOOM\\DOOM.EXE", "d:/setup.exe", "https://example.org/", "/Documents/letter.txt"};
+    static const char *const bad_paths[] = {"", "DOOM.EXE", "games/doom.lnk", "C:", "ftp://x/", "/Documents/a\tb"};
+    for (unsigned i = 0; i < sizeof(good) / sizeof(*good); i++) { snprintf(open.argument, sizeof(open.argument), "%s", good[i]); assert(!desk_bridge_validate(&open)); }
+    for (unsigned i = 0; i < sizeof(bad_paths) / sizeof(*bad_paths); i++) {
+        snprintf(open.argument, sizeof(open.argument), "%s", bad_paths[i]);
+        if (i == 5) open.argument[11] = '\t';
+        assert(desk_bridge_validate(&open) == -EINVAL);
+    }
+    /* A deferred LAUNCH is answered when it completes, with its pid. */
+    mine->out_count = 0; before = applied;
+    defer_next = 1;
+    queue_request(mine, DESK_BRIDGE_LAUNCH, 17, DESK_BRIDGE_SHELL_OPEN, "/Documents/Desktop/DOOM.lnk");
+    (void)desk_bridge_step(b);
+    assert(desk_bridge_drain(b) == 1 && applied == before + 1 && !strcmp(last_applied.argument, "/Documents/Desktop/DOOM.lnk"));
+    (void)desk_bridge_step(b); assert(!mine->out_count);   /* waiting */
+    desk_bridge_complete(b, deferred_token + 1000, 1);      /* another token: ignored */
+    (void)desk_bridge_step(b); assert(!mine->out_count);
+    desk_bridge_complete(b, deferred_token, 812);
+    (void)desk_bridge_step(b); r = reply_of(mine, 0); assert(r.serial == 17 && r.result == 812);
+    HAS(log_text, "console bridge launch uid=1000 pid=70 result=812");
+    desk_bridge_complete(b, deferred_token, 9);              /* late: nothing */
+    /* Completed inside apply() (a launch that finished at once). */
+    mine->out_count = 0; defer_next = 1; complete_inside = 1;
+    queue_request(mine, DESK_BRIDGE_LAUNCH, 18, "ciukgame", NULL);
+    (void)desk_bridge_step(b); assert(desk_bridge_drain(b) == 1);
+    (void)desk_bridge_step(b); assert(reply_of(mine, 0).result == 555);
+    /* One that never completes: ETIMEDOUT within the client's timeout. */
+    mine->out_count = 0; defer_next = 1;
+    queue_request(mine, DESK_BRIDGE_LAUNCH, 19, "ciukgame", NULL);
+    (void)desk_bridge_step(b); assert(desk_bridge_drain(b) == 1);
+    (void)desk_bridge_step(b); assert(!mine->out_count);
+    struct timespec pause = {0, 0}; pause.tv_sec = DESK_BRIDGE_DEFER_MS / 1000; pause.tv_nsec = (long)(DESK_BRIDGE_DEFER_MS % 1000) * 1000000L + 20000000L;
+    if (pause.tv_nsec >= 1000000000L) { pause.tv_sec++; pause.tv_nsec -= 1000000000L; }
+    nanosleep(&pause, NULL);
+    (void)desk_bridge_step(b); assert(reply_of(mine, 0).result == -ETIMEDOUT);
+    desk_bridge_complete(b, deferred_token, 1);              /* too late: ignored */
 
     /* A closed connection is dropped. */
     mine->closed = 1; (void)desk_bridge_step(b); assert(mine->fd < 0);

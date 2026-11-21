@@ -64,6 +64,32 @@ int term_parse(char *s, char **argv)
     }
     return n;
 }
+/* fx-sshfix L6: START opens what a double-click opens (cmd.exe's start
+ * uses ShellExecute, learn.microsoft.com/windows-server/administration/
+ * windows-commands/start): a path or URL goes to the desktop's shell open
+ * ("shell-open": shortcuts, Win32 and DOS programs, PIF files, documents by
+ * association); a Start menu program name keeps its optional file. Over SSH
+ * both reach the console desktop through the console bridge, in the window
+ * through the desktop's LAUNCH. A name without a folder, a drive or a dot
+ * opens a file of that name in the current folder when there is one. */
+__attribute__((noinline)) static int start_command(struct terminal *t, int n, char **a)
+{
+    if(n<2 || n>3) return -EINVAL;
+    const char *name=a[1]; char path[FM_PATH]; int open=0, r=0;
+    if(!strncmp(name,"/Programs/",10) && !strpbrk(name+10,"/\\"))name+=10;
+    if(!strncmp(name,"http://",7) || !strncmp(name,"https://",8)) { open=1; if(strlen(name)>=sizeof(path)) return -ENAMETOOLONG; strcpy(path,name); }
+    else if(strpbrk(name,"/\\:.")) { open=1; if((r=term_path(t,name,path))) return r; if(!path[0]) return -EINVAL; }
+    else { struct fm_meta meta;
+        if(t->host.fs.stat_path && !term_path(t,name,path) && path[0] && !t->host.fs.stat_path(t->host.fs.ctx,path,&meta)) open=1; }
+    if(open && n==3) { term_write(t,_("START opens a file as a double-click does: it takes no parameters. Use a shortcut that carries them.\n")); return -EINVAL; }
+    if(!open) {
+        if(!*name || strlen(name)>DESK_TITLE_MAX || strpbrk(name," \t")) return -EINVAL;
+        if(n==3) { if((r=term_path(t,a[2],path))) return r; if(!path[0]) return -EINVAL; }
+    }
+    r=t->host.launch ? t->host.launch(t->host.ctx,open ? "shell-open" : name,open || n==3 ? path : NULL) : -ENOSYS;   /* l10n-ignore */
+    if(!r)term_write(t,_("Launch requested.\n"));
+    return r;
+}
 __attribute__((noinline)) int term_path(struct terminal *t, const char *in, char *out)
 {
     char raw[FM_PATH], normalized[FM_PATH]; int r;
@@ -449,14 +475,7 @@ int term_command(struct terminal *t,const char *line)
                 if(!r) { int s=t->host.fs.stat_path(t->host.fs.ctx,path,&meta); r=!s ? -EEXIST : s!=-ENOENT ? s : t->host.fs.rename(t->host.fs.ctx,m.paths[0],path); } }
             else if(!r)r=transfer(t,equal(a[0],"MOVE") || equal(a[0],"mv"),&m,a[2]); release(&m); }
     }
-    else if(equal(a[0],"START")) {
-        if(n<2 || n>3)r=-EINVAL; else { const char *name=a[1]; char path[FM_PATH];
-            if(!strncmp(name,"/Programs/",10))name+=10;
-            if(!*name || strlen(name)>DESK_TITLE_MAX || strpbrk(name," /\\\t"))r=-EINVAL;
-            if(!r && n==3) { r=term_path(t,a[2],path); if(!r && !path[0])r=-EINVAL; }
-            if(!r)r=t->host.launch ? t->host.launch(t->host.ctx,name,n==3 ? path : NULL) : -ENOSYS;
-            if(!r)term_write(t,_("Launch requested.\n")); }
-    }
+    else if(equal(a[0],"START"))r=start_command(t,n,a);   /* fx-sshfix L6 */
     else if(equal(a[0],"LUA") || (strlen(a[0])>4 && equal(a[0]+strlen(a[0])-4,".lua"))) {
         if(t->busy==2)r=-EBUSY;
         else if(equal(a[0],"LUA") && n==1) { t->lua_mode=1; term_write(t,_("Lua 5.4.8. Type .exit to return.\n")); }

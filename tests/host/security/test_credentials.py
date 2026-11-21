@@ -107,6 +107,7 @@ static inline int ciuki_error(uint32_t r) { return r >= (uint32_t)-4095 ? -(int3
         self.assertIn('fx-acceptwake H01:', result.stdout)
         self.assertIn('fx-ota ssh H01 remote session:', result.stdout)
         self.assertIn('fx-sshcmd H01 remote logon session:', result.stdout)
+        self.assertIn('fx-sshfix H01 remote session review:', result.stdout)
         if adapter_flags:
             self.assertIn('H01 review 4 adapter:', result.stdout)
 

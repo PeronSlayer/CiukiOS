@@ -35,6 +35,8 @@ int ciuki_proc_list(void *buffer,uint32_t bytes)
     }
     assert(at==s.records); return (int)at;
 }
+/* fx-sshfix M2: a kernel before the session records answers version-1 records. */
+int ciuki_proc_list_sessions(void *buffer,uint32_t bytes) { return ciuki_proc_list(buffer,bytes); }
 int ciuki_proc_terminate(ciuki_pid_t pid,int signo,int authority)
 {
     assert(pid==96 && signo==SIGKILL && authority==4 && external_live);

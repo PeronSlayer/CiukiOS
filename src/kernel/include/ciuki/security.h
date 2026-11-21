@@ -52,6 +52,13 @@ int security_remote_profile(uint32_t uid, struct ciuki_security_profile *out, co
 int security_remote_join(struct process *child, const struct process *caller, uint32_t id, const char **why);
 /* 1 when id names a live (ACTIVE or CLOSING) REMOTE session. */
 bool security_remote_session(uint32_t id);
+/* fx-sshfix L7: a member of REMOTE session id was published (proc_spawn_remote);
+ * the session then ends when its last process exits. */
+void security_remote_member_started(uint32_t id);
+/* fx-sshfix M2: the logon session of p for the process list (call 70
+ * CIUKI_PROC_LIST_SESSIONS): its id, and *kind 0 (none),
+ * CIUKI_SECURITY_SESSION_KIND_CONSOLE or _REMOTE. */
+uint32_t security_process_session(const struct process *p, uint32_t *kind);
 /* The kernel's own account lookup (fs/owner_system.c, the ACCOUNT store
  * accounts.db): the record's ACCT_* flags and type. */
 #define SECURITY_ACCOUNT_ENABLED 1u /* ACCT_ENABLED, apps/accounts/accounts.h */

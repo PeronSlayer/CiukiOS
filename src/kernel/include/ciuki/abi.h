@@ -1260,6 +1260,12 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
  * session and its user. SPAWN_REMOTE with session_id set starts the child as
  * a member of that REMOTE session of the calling connection. The session
  * also ends when its connection or its last process exits. */
+/* fx-sshfix L5 (ssh-admin.md 5.8): QUERY's console_state is the ACTIVE
+ * console session's console: 0 nobody logged on, CIUKI_SECURITY_CONSOLE_TRUSTED
+ * (1) while the trusted gate is up (locked, the logon, unlock or
+ * Ctrl+Alt+Del screen, not yet activated), CIUKI_SECURITY_CONSOLE_USER (2)
+ * while the user's desktop shows. It was reserved[0]: zero in a CREATE
+ * input record. Service 7 admits a client only while it is USER. */
 #define CIUKI_SECURITY_REMOTE_SESSION_CREATE 19u
 #define CIUKI_SECURITY_REMOTE_SESSION_END 20u
 #define CIUKI_SECURITY_REMOTE_SESSION_QUERY 21u
@@ -1416,7 +1422,8 @@ struct ciuki_security_remote {
     uint32_t started_ms_lo;
     uint32_t started_ms_hi;
     char peer[48];
-    uint32_t reserved[8];
+    uint32_t console_state; /* fx-sshfix: 0 nobody, CONSOLE_TRUSTED locked or logon screen, CONSOLE_USER; 0 in CREATE */
+    uint32_t reserved[7];
 };
 struct ciuki_security_link {
     uint32_t version;
@@ -3401,7 +3408,36 @@ struct ciuki_proc_record {
 };
 _Static_assert(sizeof(struct ciuki_proc_system) == 64, "proc system record");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_system, total_ticks) == 16, "proc system ticks");
+/* fx-sshfix M2 (docs/design/ssh-admin.md 5.8): call 70 with edx =
+ * CIUKI_PROC_LIST_SESSIONS answers records of this second layout, the first
+ * 80 bytes unchanged plus the logon session each process belongs to
+ * (Windows' Session Name/Session# of tasklist and Task Manager). edx 0 keeps
+ * the 80-byte records; any other edx bit is EINVAL. A kernel before
+ * fx-sshfix ignores edx and answers version-1 records: callers check
+ * version and size. session_kind: 0 none (SYSTEM services and sessionless
+ * programs), CIUKI_SECURITY_SESSION_KIND_CONSOLE or _REMOTE. A REMOTE
+ * member keeps its kind after its session ended (a leftover being ended). */
+#define CIUKI_PROC_LIST_SESSIONS 1u
+#define CIUKI_PROC_SESSION_VERSION 2u
+struct ciuki_proc_session_record {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t pgid;
+    uint32_t state;
+    uint32_t threads;
+    uint32_t resident_pages;
+    uint64_t cpu_ticks;
+    uint64_t start_tick;
+    char name[32];
+    uint32_t session_id;
+    uint32_t session_kind;
+    uint32_t reserved[2];
+};
 _Static_assert(sizeof(struct ciuki_proc_record) == 80, "proc record");
+_Static_assert(sizeof(struct ciuki_proc_session_record) == 96, "proc session record");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_session_record, session_id) == 80, "proc session record session");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, cpu_ticks) == 32, "proc record ticks");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, name) == 48, "proc record name");
 

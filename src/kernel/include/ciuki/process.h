@@ -196,6 +196,8 @@ int proc_launch_mark(struct process *caller, uint32_t event, uint32_t pid, uint6
 void proc_set_name(struct process *p, const char *path);
 unsigned proc_list_snapshot(struct ciuki_proc_record *out, unsigned capacity, unsigned *total);
 int proc_list(uint32_t buffer, uint32_t bytes);
+/* fx-sshfix M2: call 70 with its edx flags (CIUKI_PROC_LIST_SESSIONS). */
+int proc_list_flags(uint32_t buffer, uint32_t bytes, uint32_t flags);
 int proc_terminate(struct process *caller, int32_t pid, uint32_t signo, int32_t authority_fd);
 int proc_authority_install(struct process *p);
 bool proc_authority_object(const struct proc_object *o);

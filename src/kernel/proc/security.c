@@ -143,8 +143,23 @@ bool security_admin(const struct process *p)
         if (c->groups[i] == CIUKI_GID_ADMINISTRATORS) return true;
     return false;
 }
+/* fx-sshfix L1: a member of a REMOTE logon session is live only while that
+ * session is ACTIVE, as a console member is only while its console session
+ * is: once the end begins its programs keep running for the grace (SIGTERM
+ * handlers) but hold no rights. A REMOTE member is a credential with a
+ * session id, the remote template's flags (never CIUKI_CRED_INTERACTIVE) and
+ * no console session record; a console credential is always interactive
+ * (credential_template); endpoint leases follow their origin. Once its
+ * REMOTE record is gone every member is STOPPING (its subject revoked by
+ * proc_stop): the record decides only while it exists. */
+static bool remote_member_subject(const struct security_subject *s)
+{
+    return s && !s->session && !s->origin && s->credential.session_id && !(s->credential.flags & CIUKI_CRED_INTERACTIVE);
+}
+static bool remote_closing(uint32_t id);
 bool security_subject_live(const struct security_subject *s)
 { return s && s->live && (!s->session || s->session->state == CIUKI_SECURITY_SESSION_ACTIVE) &&
+    (!remote_member_subject(s) || !remote_closing(s->credential.session_id)) &&
     (!s->origin || (security_subject_live(s->origin) && channel_peer_live && channel_peer_live(&s->peer))); }
 bool security_process_live(const struct process *p)
 { return p && security_subject_live(p->subject); }
@@ -310,16 +325,64 @@ struct remote_session {
     const char *reason;
     char peer[CIUKI_SECURITY_REMOTE_PEER_MAX];
 };
-static struct remote_session remote_sessions[CIUKI_SECURITY_REMOTE_SESSION_MAX];
+/* fx-sshfix M1: CIUKI_SECURITY_REMOTE_SESSION_MAX ACTIVE sessions (the SSH
+ * service's own cap) and as many again that are ending. A session that is
+ * ending never refuses a new logon (a disconnected Windows session never
+ * blocks a new one): with every slot taken, the oldest CLOSING session is
+ * ended by force at once (remote_reclaim). */
+#define REMOTE_SLOTS (2u * CIUKI_SECURITY_REMOTE_SESSION_MAX)
+/* fx-sshfix M1: the console path's escalation (session_overdue), with the
+ * REMOTE grace: SIGTERM when the end begins; at
+ * CIUKI_SECURITY_REMOTE_END_GRACE_MS SIGKILL to every member still LIVE or
+ * PREPARING and a new interruption of every thread of a STOPPING member
+ * still inside a kernel call; REMOTE_END_HUNG_MS later the end is forced:
+ * the session goes DEAD and frees its slot, a member still STOPPING is a
+ * contained leftover (subject revoked, never back in user mode) that
+ * security_poll interrupts again about every REMOTE_LEFTOVER_REINTERRUPT_MS
+ * until its kernel call unwinds (secure_console.c leftovers_poll). */
+#define REMOTE_END_HUNG_MS 5000u
+#define REMOTE_LEFTOVER_REINTERRUPT_MS 5000u
+#define REMOTE_LEFTOVER_RECORD_MS 60000u
+static struct remote_session remote_sessions[REMOTE_SLOTS];
 static uint64_t remote_now(void) { return &g_ticks ? g_ticks : 0; }
 static const struct process *lineage_parent(const struct process *p);
 static struct remote_session *remote_find(uint32_t id)
 {
-    for (unsigned i = 0; id && i < CIUKI_SECURITY_REMOTE_SESSION_MAX; i++)
+    for (unsigned i = 0; id && i < REMOTE_SLOTS; i++)
         if (remote_sessions[i].state && remote_sessions[i].credential.session_id == id) return &remote_sessions[i];
     return 0;
 }
+static bool remote_closing(uint32_t id)
+{
+    struct remote_session *r = remote_find(id);
+    return r && r->state != CIUKI_SECURITY_SESSION_ACTIVE;
+}
 bool security_remote_session(uint32_t id) { return remote_find(id) != 0; }
+/* fx-sshfix L4: audit lines any process can cause (operation 19 and 20
+ * refusals, service 7 refusals) are rate limited as Linux's printk_ratelimit
+ * (lib/ratelimit.c ___ratelimit: a burst per interval, then one line with
+ * the count suppressed). The first line of every burst is kept. */
+#define AUDIT_LIMIT_MS 5000u
+#define AUDIT_LIMIT_BURST 10u
+struct audit_limit { uint64_t begin; unsigned lines, suppressed; };
+static struct audit_limit remote_audit_limit, bridge_audit_limit;
+static void audit_limit_flush(struct audit_limit *l, uint64_t now)
+{
+    if (l->lines && now - l->begin < AUDIT_LIMIT_MS) return;
+    if (l->suppressed && klog) {
+        if (l == &bridge_audit_limit) klog("[security] console bridge refused: %u lines suppressed in %u ms", l->suppressed, AUDIT_LIMIT_MS);
+        else klog("[security] remote session audit: %u lines suppressed in %u ms", l->suppressed, AUDIT_LIMIT_MS);
+    }
+    l->begin = now; l->lines = l->suppressed = 0;
+}
+static bool audit_allowed(struct audit_limit *l)
+{
+    uint64_t now = remote_now();
+    audit_limit_flush(l, now);
+    if (l->lines < AUDIT_LIMIT_BURST) { l->lines++; return true; }
+    if (l->suppressed != UINT32_MAX) l->suppressed++;
+    return false;
+}
 /* The committed profile of a remote administrator (formerly computed inline
  * by proc_spawn_remote): the u<hex> root, or OWNER's committed record in the
  * native layout (fx-layout R3-6). */
@@ -340,20 +403,95 @@ int security_remote_profile(uint32_t uid, struct ciuki_security_profile *out, co
     return 0;
 }
 /* The ACTIVE console session and its user, or 0/CIUKI_UID_INVALID. */
+static struct security_session *console_session_record(void)
+{
+    for (unsigned i = 0; i < CIUKI_SECURITY_SESSION_MAX; i++)
+        if (security_sessions[i].state == CIUKI_SECURITY_SESSION_ACTIVE) return &security_sessions[i];
+    return 0;
+}
 static void console_session_active(uint32_t *id, uint32_t *uid)
 {
-    *id = 0; *uid = CIUKI_UID_INVALID;
-    for (unsigned i = 0; i < CIUKI_SECURITY_SESSION_MAX; i++)
-        if (security_sessions[i].state == CIUKI_SECURITY_SESSION_ACTIVE) {
-            *id = security_sessions[i].credential.session_id; *uid = security_sessions[i].credential.uid; return;
-        }
+    struct security_session *s = console_session_record();
+    *id = s ? s->credential.session_id : 0; *uid = s ? s->credential.uid : CIUKI_UID_INVALID;
+}
+/* fx-sshfix L5: the console of a console session as the bridge and QUERY see
+ * it: TRUSTED while the trusted gate is up (locked, the logon, unlock or
+ * Ctrl+Alt+Del screen, not yet activated), USER while the user's desktop
+ * shows. The interim desktop of an image without LOGON (bootstrap session)
+ * has no kernel gate: its own G32 gate is the desktop's (console_bridge.c). */
+static uint32_t console_session_state(const struct security_session *s)
+{
+    if (!s) return 0;
+    return s->bootstrap || s->console.state == CIUKI_SECURITY_CONSOLE_USER ? CIUKI_SECURITY_CONSOLE_USER :
+        CIUKI_SECURITY_CONSOLE_TRUSTED;
 }
 unsigned security_session_members(uint32_t id);
+static unsigned remote_leftovers;
+static uint64_t remote_leftover_reinterrupt, remote_leftover_record;
+/* fx-sshfix L2: the last REMOTE sessions that ended, so that a spawn into
+ * one of them answers ESRCH (ended: the SSH service retries with a fresh
+ * session) instead of EINVAL (never a REMOTE session); M1: the leftovers of
+ * these sessions are interrupted again. A leftover of an older session is
+ * still contained (STOPPING, subject revoked), only no longer re-interrupted. */
+#define REMOTE_ENDED 64u
+static uint32_t remote_ended[REMOTE_ENDED];
+static unsigned remote_ended_next;
+static bool remote_recently_ended(uint32_t id)
+{
+    for (unsigned i = 0; id && i < REMOTE_ENDED; i++) if (remote_ended[i] == id) return true;
+    return false;
+}
+/* A process of a REMOTE session whose record is gone (DEAD): session ids
+ * are never reused, so the credential still names the ended session. */
+static bool remote_leftover(const struct process *p)
+{
+    const struct security_subject *s = p ? p->subject : 0;
+    return remote_member_subject(s) && p->state != PROC_ZOMBIE && !remote_find(s->credential.session_id) &&
+        remote_recently_ended(s->credential.session_id);
+}
+/* PID 1 (security_poll): the contained leftovers of forced REMOTE ends. */
+static void remote_leftovers_poll(void)
+{
+    if (!remote_leftovers) return;
+    uint64_t now = remote_now();
+    unsigned processes = 0, threads = 0;
+    bool again = now >= remote_leftover_reinterrupt;
+    for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
+        struct process *p = proc_reserved_at_slot(i);
+        if (!remote_leftover(p)) continue;
+        processes++;
+        if (again && p->state == PROC_STOPPING && proc_stop_reinterrupt) threads += proc_stop_reinterrupt(p);
+        /* A leftover cannot run user code; one that is not STOPPING yet is
+         * ended now (it cannot have started after its session ended). */
+        else if (again && p->state != PROC_STOPPING) proc_stop(p, 0, SIGKILL);
+    }
+    if (!processes) {
+        if (klog) klog("[security] remote session leftovers released");
+        remote_leftovers = 0;
+        return;
+    }
+    remote_leftovers = processes;
+    if (!again) return;
+    remote_leftover_reinterrupt = now + REMOTE_LEFTOVER_REINTERRUPT_MS;
+    if (now >= remote_leftover_record) {
+        remote_leftover_record = now + REMOTE_LEFTOVER_RECORD_MS;
+        if (klog) klog("[security] remote session leftovers re-interrupted processes=%u threads_in_call=%u", processes, threads);
+    }
+}
 static void remote_dead(struct remote_session *r)
 {
+    uint32_t id = r->credential.session_id;
+    unsigned left = security_session_members(id);
     if (klog) klog("[security] remote session end: uid=%u session=%u reason=%s", r->credential.uid,
-                   r->credential.session_id, r->reason ? r->reason : "ended");
+                   id, r->reason ? r->reason : "ended");
     memset(r, 0, sizeof(*r));
+    remote_ended[remote_ended_next++ % REMOTE_ENDED] = id;
+    if (left) {
+        uint64_t now = remote_now();
+        if (klog) klog("[security] remote session %u ended with leftovers processes=%u", id, left);
+        if (!remote_leftovers) { remote_leftover_reinterrupt = now + REMOTE_LEFTOVER_REINTERRUPT_MS; remote_leftover_record = now + REMOTE_LEFTOVER_RECORD_MS; }
+        remote_leftovers += left;
+    }
 }
 static void remote_end(struct remote_session *r, const char *reason)
 {
@@ -364,13 +502,36 @@ static void remote_end(struct remote_session *r, const char *reason)
     if (!security_session_members(r->credential.session_id)) { remote_dead(r); return; }
     proc_notify();
 }
-/* PID 1's poll: last member gone, creator gone, SIGTERM, then SIGKILL. */
+/* SIGKILL to the members still LIVE or PREPARING, a new interruption of the
+ * STOPPING ones; one line per member, as session_overdue. */
+static unsigned remote_kill(struct remote_session *r, uint64_t ms)
+{
+    uint32_t id = r->credential.session_id;
+    unsigned left = 0;
+    for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
+        struct process *p = proc_reserved_at_slot(i);
+        if (!p || !p->subject || p->subject->credential.session_id != id || p->state == PROC_ZOMBIE) continue;
+        left++;
+        unsigned state = (unsigned)p->state, in_call = 0;
+        bool stopping = p->state == PROC_STOPPING;
+        if (!stopping) proc_stop(p, 0, SIGKILL);
+        else if (proc_stop_reinterrupt) in_call = proc_stop_reinterrupt(p);
+        if (klog) klog("[security] remote session %u end overdue ms=%llu pid=%u process=%s state=%u threads_in_call=%u: %s", id,
+                       (unsigned long long)ms, p->pid, p->name[0] ? p->name : "-", state, in_call,
+                       stopping ? "still in a kernel call: interrupted again" : "not responding: ended");
+    }
+    r->killed = true;
+    proc_notify();
+    return left;
+}
+/* PID 1's poll: last member gone, creator gone, SIGTERM, SIGKILL, forced end. */
 static void remote_step(struct remote_session *r)
 {
     uint32_t id = r->credential.session_id;
     unsigned members = security_session_members(id);
     if (r->state == CIUKI_SECURITY_SESSION_ACTIVE) {
-        if (members) r->had_members = true;
+        /* fx-sshfix L7: membership is recorded when a member starts
+         * (security_remote_member_started), not by this poll. */
         struct process *creator = proc_find(r->creator_pid);
         if (!creator || creator->state != PROC_LIVE || security_process_generation(creator) != r->creator_generation)
             remote_end(r, "connection closed");
@@ -379,25 +540,41 @@ static void remote_step(struct remote_session *r)
     }
     if (r->state != CIUKI_SECURITY_SESSION_CLOSING) return;
     if (!members) { remote_dead(r); return; }
-    bool kill = remote_now() - r->closing_since >= CIUKI_SECURITY_REMOTE_END_GRACE_MS;
-    if (r->termed && (!kill || r->killed)) return;
-    for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
-        struct process *p = proc_reserved_at_slot(i);
-        if (!p || !p->subject || p->subject->credential.session_id != id) continue;
-        if (kill && p->state != PROC_ZOMBIE && p->state != PROC_STOPPING) proc_stop(p, 0, SIGKILL);
-        else if (!r->termed && p->state == PROC_LIVE) {
+    uint64_t ms = remote_now() - r->closing_since;
+    if (!r->termed) {
+        for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
+            struct process *p = proc_reserved_at_slot(i);
+            if (!p || !p->subject || p->subject->credential.session_id != id || p->state != PROC_LIVE) continue;
             if (proc_signal_post) proc_signal_post(p, 0, SIGTERM, 0);
             /* Harnesses without signal.c: the default action of SIGTERM. */
             else if (!p->actions || p->actions[SIGTERM].handler != SIG_IGN) proc_stop(p, 0, SIGTERM);
         }
+        r->termed = true;
+        proc_notify();
     }
-    r->termed = true;
-    if (kill) {
-        r->killed = true;
-        if (klog) klog("[security] remote session %u end overdue: %u process(es) not ended after %u ms: killed", id, members,
-                       CIUKI_SECURITY_REMOTE_END_GRACE_MS);
+    if (ms < CIUKI_SECURITY_REMOTE_END_GRACE_MS) return;
+    if (!r->killed) { (void)remote_kill(r, ms); return; }
+    if (ms < CIUKI_SECURITY_REMOTE_END_GRACE_MS + REMOTE_END_HUNG_MS) return;
+    if (klog) klog("[security] remote session %u end forced ms=%llu processes=%u", id, (unsigned long long)ms, members);
+    remote_dead(r);
+}
+/* fx-sshfix M1: a new logon finds every slot taken: the oldest CLOSING
+ * session ends at once (SIGKILL, interruption, forced end), its slot is the
+ * new session's. NULL when every slot holds an ACTIVE session. */
+static struct remote_session *remote_reclaim(void)
+{
+    struct remote_session *oldest = 0;
+    for (unsigned i = 0; i < REMOTE_SLOTS; i++) {
+        struct remote_session *r = &remote_sessions[i];
+        if (r->state == CIUKI_SECURITY_SESSION_CLOSING && (!oldest || r->closing_since < oldest->closing_since)) oldest = r;
     }
-    proc_notify();
+    if (!oldest) return 0;
+    uint64_t ms = remote_now() - oldest->closing_since;
+    unsigned left = remote_kill(oldest, ms);
+    if (klog) klog("[security] remote session %u end forced ms=%llu processes=%u: slot reclaimed for a new logon",
+                   oldest->credential.session_id, (unsigned long long)ms, left);
+    remote_dead(oldest);
+    return oldest;
 }
 static int remote_create(struct process *caller, const struct ciuki_credential *c, const char *peer, uint32_t *id,
                          const char **why)
@@ -405,16 +582,22 @@ static int remote_create(struct process *caller, const struct ciuki_credential *
     int err = security_remote_account(c, why);
     if (err) return err;
     struct remote_session *slot = 0;
-    for (unsigned i = 0; i < CIUKI_SECURITY_REMOTE_SESSION_MAX; i++) {
+    unsigned active = 0;
+    for (unsigned i = 0; i < REMOTE_SLOTS; i++) {
         struct remote_session *r = &remote_sessions[i];
         if (!r->state) { if (!slot) slot = r; continue; }
-        if (r->creator_pid == caller->pid && r->creator_generation == security_process_generation(caller) &&
-            r->state == CIUKI_SECURITY_SESSION_ACTIVE) { *why = "this connection already has a remote session"; return -EBUSY; }
+        if (r->state != CIUKI_SECURITY_SESSION_ACTIVE) continue;
+        active++;
+        if (r->creator_pid == caller->pid && r->creator_generation == security_process_generation(caller))
+            { *why = "this connection already has a remote session"; return -EBUSY; }
     }
-    if (!slot) { *why = "remote session limit reached"; return -EAGAIN; }
+    /* Only ACTIVE sessions count against the SSH service's cap. */
+    if (active >= CIUKI_SECURITY_REMOTE_SESSION_MAX) { *why = "remote session limit reached"; return -EAGAIN; }
     struct ciuki_security_profile profile;
     if ((err = security_remote_profile(c->uid, &profile, why))) return err;
     if (session_high_water == UINT32_MAX) { *why = "session ids exhausted"; return -EAGAIN; }
+    if (!slot) slot = remote_reclaim();
+    if (!slot) { *why = "remote session limit reached"; return -EAGAIN; }
     memset(slot, 0, sizeof(*slot));
     slot->credential = *c;
     slot->credential.session_id = ++session_high_water;
@@ -449,9 +632,24 @@ int security_remote_join(struct process *child, const struct process *caller, ui
     child->subject->credential.session_id = id;
     return 0;
 }
+/* fx-sshfix L7: a member was published (proc_spawn_remote): from now on the
+ * session ends when its last process exits, however short the command. */
+void security_remote_member_started(uint32_t id)
+{
+    struct remote_session *r = remote_find(id);
+    if (r && r->state == CIUKI_SECURITY_SESSION_ACTIVE) r->had_members = true;
+}
+/* fx-sshfix M2: the logon session of a process for the process list. */
+uint32_t security_process_session(const struct process *p, uint32_t *kind)
+{
+    const struct security_subject *s = p ? p->subject : 0;
+    uint32_t id = s ? s->credential.session_id : 0;
+    *kind = !id ? 0 : remote_member_subject(s) ? CIUKI_SECURITY_SESSION_KIND_REMOTE : CIUKI_SECURITY_SESSION_KIND_CONSOLE;
+    return id;
+}
 static void remote_creator_stopping(const struct process *p)
 {
-    for (unsigned i = 0; i < CIUKI_SECURITY_REMOTE_SESSION_MAX; i++) {
+    for (unsigned i = 0; i < REMOTE_SLOTS; i++) {
         struct remote_session *r = &remote_sessions[i];
         if (r->state == CIUKI_SECURITY_SESSION_ACTIVE && r->creator_pid == p->pid &&
             r->creator_generation == security_process_generation(p)) remote_end(r, "connection closed");
@@ -462,6 +660,7 @@ static void remote_fill(struct ciuki_security_remote *o, uint32_t id, uint32_t s
     memset(o, 0, sizeof(*o));
     o->version = 1; o->size = sizeof(*o);
     console_session_active(&o->console_session_id, &o->console_uid);
+    o->console_state = console_session_state(console_session_record());   /* fx-sshfix L5 */
     o->session_id = id;
     struct remote_session *r = remote_find(id);
     struct security_session *s = 0;
@@ -670,12 +869,17 @@ static void session_remember(const struct security_session *s)
     unsigned slot = ended_credential_next++ % ENDED_CREDENTIALS;
     ended_credentials[slot].id = id; ended_credentials[slot].credential = s->credential;
 }
+/* fx-sshfix L4: the reason a REMOTE session ended through this path is
+ * its caller's: power_end.c at shut down, LOGON's operation 6 otherwise. */
+static int session_end_as(uint32_t id, bool begin, uint32_t *state, const char *remote_reason);
 int security_session_end(uint32_t id, bool begin, uint32_t *state)
+{ return session_end_as(id, begin, state, "system shut down"); }
+static int session_end_as(uint32_t id, bool begin, uint32_t *state, const char *remote_reason)
 {
     if (!id || id > session_high_water) return -ESRCH;
     struct remote_session *r = remote_find(id);
     if (r) {   /* fx-sshcmd: a REMOTE session (power_end.c ends every session at shut down) */
-        if (begin) remote_end(r, "system shut down");
+        if (begin) remote_end(r, remote_reason);
         r = remote_find(id);
         *state = r ? r->state : CIUKI_SECURITY_SESSION_DEAD;
         return 0;
@@ -919,10 +1123,16 @@ int security_service_allowed(const struct process *p, uint32_t service)
          * of the console session's own user (PsExec -i style: the program
          * starts in the interactive session of that user only). */
         const struct ciuki_credential *c=security_credential(p);
-        if (bridge_console(c->session_id)) return 0;
-        const char *why=!c->session_id ? "no session" : remote_find(c->session_id) ?
-            "the console session belongs to another user or nobody is logged on" : "not an active session";
-        if (klog) klog("[security] console bridge refused: uid=%u session=%u pid=%u: %s",c->uid,c->session_id,p->pid,why);
+        uint32_t console=bridge_console(c->session_id);
+        /* fx-sshfix L5: never while the trusted gate is up (locked, the
+         * logon, unlock or Ctrl+Alt+Del screen). Only the client is
+         * refused: the desktop keeps listening (security_service_server)
+         * and refuses a request already connected (console_bridge.c). */
+        if (console && console_session_state(session_find(console))==CIUKI_SECURITY_CONSOLE_USER) return 0;
+        const char *why=console ? "the console is locked or at the logon screen" : !c->session_id ? "no session" :
+            remote_find(c->session_id) ? "the console session belongs to another user or nobody is logged on" : "not an active session";
+        if (klog && audit_allowed(&bridge_audit_limit))   /* fx-sshfix L4: any process can cause it */
+            klog("[security] console bridge refused: uid=%u session=%u pid=%u: %s",c->uid,c->session_id,p->pid,why);
         return -EACCES;
     }
     default: return -EINVAL;
@@ -1328,8 +1538,10 @@ unsigned security_session_members(uint32_t id)
 void security_poll(void)
 {
     if (channel_security_poll) channel_security_poll();
-    for (unsigned i=0;i<CIUKI_SECURITY_REMOTE_SESSION_MAX;i++)   /* fx-sshcmd */
+    for (unsigned i=0;i<REMOTE_SLOTS;i++)   /* fx-sshcmd */
         if (remote_sessions[i].state) remote_step(&remote_sessions[i]);
+    remote_leftovers_poll();   /* fx-sshfix M1 */
+    audit_limit_flush(&remote_audit_limit,remote_now()); audit_limit_flush(&bridge_audit_limit,remote_now());   /* fx-sshfix L4 */
     for (unsigned i=0;i<CIUKI_SECURITY_SESSION_MAX;i++) {
         struct security_session *s=&security_sessions[i];
         if (s->state==CIUKI_SECURITY_SESSION_CLOSING) session_overdue(s);
@@ -1508,7 +1720,7 @@ static int security_span(uint32_t at, uint32_t bytes)
 }
 static bool security_overlap(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
 { return a < b + bn && b < a + an; }
-struct remote_audit { uint32_t operation, uid; const char *why; };
+struct remote_audit { uint32_t operation, uid; const char *why; uint32_t session; };
 static int security_call(struct trap_frame *tf, struct remote_audit *audit);
 /* fx-sshcmd (ssh-admin.md 5.7): operations 19..21, the REMOTE session.
  * Unused fields are zero; records are copied whole and checked. */
@@ -1546,15 +1758,23 @@ static int remote_session_call(struct process *p, uint32_t args_va, struct ciuki
         return copy_to_user(args_va, a, 64);
     }
     if (a->operation == CIUKI_SECURITY_REMOTE_SESSION_END) {
+        /* fx-sshfix L4: every refusal is audited (security_syscall). */
+        audit->session = a->session_id;
+        audit->uid = security_credential(p)->uid;
+        audit->why = "arguments";
         if (!a->session_id || a->credential_address || a->spawn_address || a->output_address || a->output_bytes) return -EINVAL;
+        audit->why = "no such session";
         if (a->session_id > session_high_water) return -ESRCH;
         struct remote_session *r = remote_find(a->session_id);
         if (r) {
             bool creator = p->pid == r->creator_pid && security_process_generation(p) == r->creator_generation;
+            audit->why = "caller is neither the creating connection, LOGON nor the system";
             if (!creator && !security_logon(p) && p != proc_supervisor()) return -EPERM;
-            remote_end(r, creator ? "ended by the SSH service" : "ended by the system");
+            remote_end(r, creator ? "ended by the SSH service" : security_logon(p) ? "ended by the logon service" : "ended by the system");
             r = remote_find(a->session_id);
-        } else if (session_find(a->session_id)) return -EINVAL;   /* a console session ends through LOGON (op 6) */
+        } else if (session_find(a->session_id)) {   /* a console session ends through LOGON (op 6) */
+            audit->why = "a console session"; return -EINVAL;
+        }
         a->state = r ? r->state : CIUKI_SECURITY_SESSION_DEAD;
         return copy_to_user(args_va, a, 64);
     }
@@ -1577,15 +1797,25 @@ static int remote_session_call(struct process *p, uint32_t args_va, struct ciuki
  * spawn). */
 int security_syscall(struct trap_frame *tf)
 {
-    struct remote_audit audit = { 0, CIUKI_UID_INVALID, "arguments" };
+    struct remote_audit audit = { 0, CIUKI_UID_INVALID, "arguments", 0 };
     int err = security_call(tf, &audit);
     if (err && audit.operation == CIUKI_SECURITY_SPAWN_REMOTE && klog) {
         struct process *p = proc_current();
         klog("[security] remote session refused: uid=%u by pid=%u error=%d: %s", audit.uid, p ? p->pid : 0, err, audit.why);
     }
+    /* fx-sshfix L4: any process can ask for operations 19 and 20: the
+     * refusal lines they cause are rate limited (audit_allowed); those of
+     * the SSH service itself (one per refused authenticated logon) are not. */
     if (err && audit.operation == CIUKI_SECURITY_REMOTE_SESSION_CREATE && klog) {   /* fx-sshcmd */
         struct process *p = proc_current();
-        klog("[security] remote session start refused: uid=%u by pid=%u error=%d: %s", audit.uid, p ? p->pid : 0, err, audit.why);
+        bool service = p && security_system(p) && security_sshd_lineage(p);
+        if (service || audit_allowed(&remote_audit_limit))
+            klog("[security] remote session start refused: uid=%u by pid=%u error=%d: %s", audit.uid, p ? p->pid : 0, err, audit.why);
+    }
+    if (err && audit.operation == CIUKI_SECURITY_REMOTE_SESSION_END && klog && audit_allowed(&remote_audit_limit)) {
+        struct process *p = proc_current();
+        klog("[security] remote session end refused: session=%u uid=%u by pid=%u error=%d: %s", audit.session, audit.uid,
+             p ? p->pid : 0, err, audit.why);
     }
     return err;
 }
@@ -1693,7 +1923,13 @@ static int security_call(struct trap_frame *tf, struct remote_audit *audit)
         if (!a.credential_address || !a.spawn_address) return -EINVAL;
         /* fx-sshcmd: session_id names a REMOTE session; proc_spawn_remote
          * checks it belongs to this connection (security_remote_join). */
-        if (a.session_id && !remote_find(a.session_id)) { audit->why = "session is not a remote session"; return -EINVAL; }
+        if (a.session_id && !remote_find(a.session_id)) {
+            /* fx-sshfix L2: an id that never was a REMOTE session is invalid;
+             * one that has ended since the SSH service checked it answers
+             * ESRCH, and the service retries with a fresh session. */
+            if (!remote_recently_ended(a.session_id)) { audit->why = "session is not a remote session"; return -EINVAL; }
+            audit->why = "session is not an active remote session"; return -ESRCH;
+        }
         if ((err = security_span(a.credential_address, 64))) return err;
         if (security_overlap(tf->ebx, 64, a.credential_address, 64)) return -EINVAL;
         if ((err = copy_from_user(&credential, a.credential_address, 64))) return err;
@@ -1756,7 +1992,7 @@ static int security_call(struct trap_frame *tf, struct remote_audit *audit)
         err = proc_spawn_remote ? proc_spawn_remote(a.spawn_address, &credential, tf->ebx, a.credential_address, a.session_id, &a.result, &audit->why) : -ENOSYS;
         break;
     case CIUKI_SECURITY_SESSION_END:
-        err = security_session_end(a.session_id, a.flags == CIUKI_SECURITY_END_BEGIN, &a.state); break;
+        err = session_end_as(a.session_id, a.flags == CIUKI_SECURITY_END_BEGIN, &a.state, "ended by the logon service"); break;
     case CIUKI_SECURITY_SESSION_QUERY:
         err = security_session_query(p, a.session_id, &a.state);
         if (!err) a.result=security_session_generation(a.session_id);

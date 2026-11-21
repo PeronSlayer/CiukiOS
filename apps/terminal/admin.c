@@ -48,7 +48,7 @@ static const struct term_usage_row usages[] = {
     {"VER", N_("Shows the CiukiOS version.\n\nVER\n")},
     {"HELP", N_("Lists the commands. Type a command followed by /? for its help.\n\nHELP\n")},
     {"EXIT", N_("Ends the command prompt or the current batch file.\n\nEXIT [/B] [exitcode]\n")},
-    {"START", N_("Starts a program of the Start menu in its own window.\n\nSTART program [file]\n")},
+    {"START", N_("Starts a program of the Start menu in its own window, or opens a file, folder, shortcut or web address as a double-click does (programs, MS-DOS programs, documents by their associated program).\n\nSTART program [file]\nSTART path | URL\n")},
     {"RUN", N_("Runs a native program with this command line as its console.\n\nRUN program [arguments]\n")},
     {"SET", N_("Shows, sets or removes environment variables.\n\nSET [variable=[string]]\n")},
     {"ATTRIB", N_("Shows or changes file attributes.\n\nATTRIB [+R | -R] [+A | -A] [+S | -S] [+H | -H] [drive:][path][filename]\n")},
@@ -74,7 +74,7 @@ static const struct term_usage_row usages[] = {
     /* SCANDISK (recovery.c), CHKDSK, DEFRAG, DISKPART and FSUTIL (diskcmds.c,
      * diskpart.c) print their own /? text since fx-sshdisk: no row here, so
      * that table and command never disagree. */
-    {"TASKLIST", N_("Lists the running processes.\n\nTASKLIST [/FO TABLE|LIST|CSV] [/NH] [/FI \"IMAGENAME eq name\" | \"PID eq n\"]\n")},
+    {"TASKLIST", N_("Lists the running processes and the session of each (Console, SSH#n for a remote session, Services).\n\nTASKLIST [/FO TABLE|LIST|CSV] [/NH] [/FI \"IMAGENAME eq name\" | \"PID eq n\" | \"SESSION eq n\" | \"SESSIONNAME eq name\"]\n")},
     {"TASKKILL", N_("Ends one or more processes.\n\nTASKKILL {/PID pid | /IM imagename} [/T] [/F]\n  /T  also ends the processes it started\n  /F  ends the process without asking it to close\n")},
     {"SHUTDOWN", N_("Shuts down or restarts the computer.\n\nSHUTDOWN [/S | /R | /A] [/T seconds] [/F] [/C \"comment\"]\nSHUTDOWN /L | /H | /STANDBY\n  /S  shut down       /R  restart\n  /T  wait the given seconds first (0 to 315360000; Ctrl+C cancels)\n  /A  abort a shutdown that is waiting\n  /L  log off this session   /H  hibernate   /STANDBY  stand by\n")},
     {"REBOOT", N_("Restarts the computer (SHUTDOWN /R /T 0).\n\nREBOOT\n")},
@@ -126,7 +126,7 @@ static const char *image_name(const struct tm_process *p)
     const char *base = strrchr(p->name, '/');
     return base ? base + 1 : p->name;
 }
-struct filter { int field; unsigned long pid; const char *image; int negate; };   /* field: 0 none, 1 image, 2 pid */
+struct filter { int field; unsigned long pid; const char *image; int negate; };   /* field: 0 none, 1 image, 2 pid, 3 session, 4 session name */
 static int parse_filter(const char *text, struct filter *f)
 {
     char field[16], op[4], value[64];
@@ -135,11 +135,17 @@ static int parse_filter(const char *text, struct filter *f)
     f->negate = same(op, "ne");
     if (same(field, "IMAGENAME")) { static char image[64]; snprintf(image, sizeof(image), "%s", value); f->image = image; f->field = 1; return 0; }
     if (same(field, "PID")) { char *end; f->pid = strtoul(value, &end, 10); if (*end) return -EINVAL; f->field = 2; return 0; }
+    /* fx-sshfix M2: tasklist's SESSION and SESSIONNAME filters. */
+    if (same(field, "SESSION")) { char *end; f->pid = strtoul(value, &end, 10); if (*end || !value[0]) return -EINVAL; f->field = 3; return 0; }
+    if (same(field, "SESSIONNAME")) { static char name[64]; snprintf(name, sizeof(name), "%s", value); f->image = name; f->field = 4; return 0; }
     return -EINVAL;
 }
 static int filter_match(const struct filter *f, const struct tm_process *p)
 {
-    int hit = f->field == 0 ? 1 : f->field == 1 ? term_wildcard(f->image, image_name(p)) : p->pid == f->pid;
+    char session[32]; tm_format_session(session, sizeof(session), p);
+    int hit = f->field == 0 ? 1 : f->field == 1 ? term_wildcard(f->image, image_name(p)) :
+        f->field == 3 ? p->session_known && p->session_id == f->pid : f->field == 4 ? p->session_known && term_wildcard(f->image, session) :
+        p->pid == f->pid;
     return f->negate ? !hit : hit;
 }
 static int cmd_tasklist(struct terminal *t, int n, char **a)
@@ -155,15 +161,21 @@ static int cmd_tasklist(struct terminal *t, int n, char **a)
     int r; struct tm_model *m = process_list(t, &r);
     if (!m) return r;
     unsigned shown = 0;
-    if (format == 0 && header) term_write(t, _("Image Name                     PID     PPID    Mem Usage\n========================= ======== ======== ============\n"));
-    if (format == 2 && header) term_write(t, _("\"Image Name\",\"PID\",\"PPID\",\"Mem Usage\"\n"));
+    /* fx-sshfix M2: tasklist's columns, Session Name and Session# included
+     * (learn.microsoft.com/windows-server/administration/windows-commands/tasklist);
+     * a kernel before fx-sshfix reports no session (both left empty). */
+    if (format == 0 && header) term_write(t, _("Image Name                     PID Session Name        Session#    Mem Usage\n========================= ======== ================ =========== ============\n"));
+    if (format == 2 && header) term_write(t, _("\"Image Name\",\"PID\",\"Session Name\",\"Session#\",\"Mem Usage\"\n"));
     for (unsigned i = 0; i < m->count; i++) {
         const struct tm_process *p = &m->processes[i];
         if (!filter_match(&f, p)) continue;
-        char memory[32]; tm_format_k(memory, sizeof(memory), (uint64_t)p->pages * 4);
-        if (format == 0) term_printf(t, "%-25.25s %8u %8u %12s\n", image_name(p), p->pid, p->ppid, memory);
-        else if (format == 2) term_printf(t, "\"%s\",\"%u\",\"%u\",\"%s\"\n", image_name(p), p->pid, p->ppid, memory);
-        else term_printf(t, _("%sImage Name:   %s\nPID:          %u\nPPID:         %u\nMem Usage:    %s\n"), shown ? "\n" : "", image_name(p), p->pid, p->ppid, memory);
+        char memory[32], session[32], number[16];
+        tm_format_k(memory, sizeof(memory), (uint64_t)p->pages * 4);
+        tm_format_session(session, sizeof(session), p);
+        if (p->session_known) snprintf(number, sizeof(number), "%u", (unsigned)p->session_id); else number[0] = 0;
+        if (format == 0) term_printf(t, "%-25.25s %8u %-16.16s %11s %12s\n", image_name(p), p->pid, session, number, memory);
+        else if (format == 2) term_printf(t, "\"%s\",\"%u\",\"%s\",\"%s\",\"%s\"\n", image_name(p), p->pid, session, number, memory);
+        else term_printf(t, _("%sImage Name:   %s\nPID:          %u\nSession Name: %s\nSession#:     %s\nMem Usage:    %s\n"), shown ? "\n" : "", image_name(p), p->pid, session, number, memory);
         shown++;
     }
     free(m);

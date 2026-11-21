@@ -107,6 +107,7 @@ int ciuki_ssh_env_name_valid(const char *name)
  * exits, when its last process exits (a later channel then creates a new
  * one) and at shut down. The peer is the client address of CIUKI_SSH_PEER. */
 static uint32_t remote_session_id;
+static int refusal_stage;   /* fx-sshfix L3: 1 the REMOTE session was refused, 2 the spawn */
 static const char *env_value(char *const envp[], const char *name)
 {
     size_t n = strlen(name);
@@ -120,6 +121,27 @@ static void remote_template(struct ciuki_credential *cred, uint32_t uid)
     cred->version = CIUKI_SECURITY_VERSION; cred->size = sizeof(*cred);
     cred->uid = uid; cred->primary_gid = CIUKI_GID_USERS; cred->group_count = 2;
     cred->groups[0] = CIUKI_GID_ADMINISTRATORS; cred->groups[1] = CIUKI_GID_USERS;
+}
+/* fx-sshfix L3: true when the kernel knows the REMOTE session operations:
+ * QUERY (21) of the caller's own session answers on any kernel since
+ * fx-sshcmd; a kernel before it answers EINVAL for an unknown operation
+ * (security.c: operation above the highest), as it may for a refused
+ * CREATE, so the error of CREATE alone cannot tell the two apart. */
+static int remote_sessions_known(void)
+{
+    struct ciuki_security_remote q;
+    struct ciuki_security_args a;
+    memset(&q, 0, sizeof(q)); memset(&a, 0, sizeof(a));
+    a.version = CIUKI_SECURITY_VERSION; a.size = sizeof(a); a.operation = CIUKI_SECURITY_REMOTE_SESSION_QUERY;
+    a.output_address = (uint32_t)(uintptr_t)&q; a.output_bytes = sizeof(q);
+    if (ciuki_security(&a) >= 0) return 1;
+    return !(errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP);
+}
+static void log_refusal(const char *what, uint32_t uid, int error)
+{
+    char line[160];
+    snprintf(line, sizeof(line), "%s for uid=%u: %s (error %d)", what, (unsigned)uid, strerror(error), error);
+    ciuki_ssh_log_line(LOG_WARNING, line);
 }
 /* 0: no session (sessionless spawn), > 0 the session id, -1 refused (errno). */
 static long remote_session_for(uint32_t uid, char *const envp[])
@@ -144,22 +166,27 @@ static long remote_session_for(uint32_t uid, char *const envp[])
     a.version = CIUKI_SECURITY_VERSION; a.size = sizeof(a); a.operation = CIUKI_SECURITY_REMOTE_SESSION_CREATE;
     a.credential_address = (uint32_t)(uintptr_t)&cred; a.spawn_address = (uint32_t)(uintptr_t)&in;
     if (ciuki_security(&a) >= 0 && a.result) { remote_session_id = a.result; return (long)a.result; }
-    if (errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) {
+    int error = errno ? errno : EIO;
+    if ((error == EINVAL || error == ENOSYS || error == EOPNOTSUPP) && !remote_sessions_known()) {
         /* A kernel without operation 19 (before fx-sshcmd): the round-1
          * sessionless remote credential, as before. */
         char line[128];
-        snprintf(line, sizeof(line), "remote session not available (error %d): sessionless remote shell for uid=%u", errno, (unsigned)uid);
+        snprintf(line, sizeof(line), "remote session not available (operation unknown): sessionless remote shell for uid=%u", (unsigned)uid);
         ciuki_ssh_log_line(LOG_WARNING, line);
         return 0;
     }
+    /* fx-sshfix L3: a kernel that knows the operation refused it (account,
+     * limit, record): never a silent sessionless shell; the client is told
+     * (ciuki_ssh_spawn_command). */
+    log_refusal("remote session refused", uid, error);
+    refusal_stage = 1;
+    errno = error;
     return -1;
 }
 
-static ciuki_pid_t spawn_as_administrator(uint32_t uid, const char *path, char *const argv[], char *const envp[],
-                                          const struct ciuki_spawn_fd *fds, uint32_t count)
+static ciuki_pid_t spawn_into(uint32_t uid, long session, const char *path, char *const argv[], char *const envp[],
+                              const struct ciuki_spawn_fd *fds, uint32_t count)
 {
-    long session = remote_session_for(uid, envp);
-    if (session < 0) return -1;
     struct ciuki_credential cred; remote_template(&cred, uid);
     struct ciuki_spawn_args spawn;
     memset(&spawn, 0, sizeof(spawn));
@@ -173,6 +200,45 @@ static ciuki_pid_t spawn_as_administrator(uint32_t uid, const char *path, char *
     a.session_id = (uint32_t)session;   /* a member of this connection's REMOTE session (0: sessionless) */
     if (ciuki_security(&a) < 0) return -1;
     return (ciuki_pid_t)a.result;
+}
+/* fx-sshfix L2: the session can end between the check in
+ * remote_session_for and the spawn (its last process exited, PID 1's poll
+ * ended it): the kernel answers ESRCH and the spawn is tried once more in a
+ * fresh session. */
+static ciuki_pid_t spawn_as_administrator(uint32_t uid, const char *path, char *const argv[], char *const envp[],
+                                          const struct ciuki_spawn_fd *fds, uint32_t count)
+{
+    for (unsigned attempt = 0; ; attempt++) {
+        long session = remote_session_for(uid, envp);
+        if (session < 0) return -1;
+        ciuki_pid_t pid = spawn_into(uid, session, path, argv, envp, fds, count);
+        if (pid >= 0) return pid;
+        int error = errno;
+        if (error == ESRCH && session > 0 && !attempt) {
+            char line[128];
+            snprintf(line, sizeof(line), "remote session %ld ended before the spawn: retrying in a new session", session);
+            ciuki_ssh_log_line(LOG_INFO, line);
+            if (remote_session_id == (uint32_t)session) remote_session_id = 0;
+            continue;
+        }
+        log_refusal("remote spawn refused", uid, error);
+        refusal_stage = 2;
+        errno = error;
+        return -1;
+    }
+}
+/* fx-sshfix L3: the text the client receives when its shell or command
+ * cannot start; the Dropbear port (0001-ciukios-port.patch ciuki_command)
+ * sends it as one SSH_MSG_CHANNEL_EXTENDED_DATA on the stderr stream before
+ * the channel request fails (RFC 4254 5.2 and 6.5). No process is started
+ * for it: the SSH service's SYSTEM lineage never runs a program for the
+ * client (review B). */
+int ciuki_ssh_refusal_text(int error, int pty, char *out, size_t cap)
+{
+    if (!out || !cap) return -1;
+    const char *what = refusal_stage == 1 ? "the remote logon session was refused" : "the remote shell could not start";
+    int n = snprintf(out, cap, "CiukiOS: %s: %s (error %d).%s", what, strerror(error), error, pty ? "\r\n" : "\n");
+    return n < 0 || (size_t)n >= cap ? -1 : n;
 }
 
 int ciuki_ssh_spawn_command(const char *shell, const char *command, char *const envp[],
@@ -195,6 +261,7 @@ int ciuki_ssh_spawn_command(const char *shell, const char *command, char *const 
     char *argv[4] = {argv0, NULL, NULL, NULL};
     if (command) { argv[1] = "-c"; argv[2] = (char *)command; }
     struct ciuki_spawn_fd fds[] = {{in[0], 0}, {outp[1], 1}, {pty ? outp[1] : err[1], 2}};
+    refusal_stage = 0;
     ciuki_pid_t pid = spawn_as_administrator(uid, shell, argv, envp, fds, 3);
     int saved = errno;
     /* CIUKI_SECURITY_SPAWN_REMOTE moves the child's ends (in[0], outp[1],

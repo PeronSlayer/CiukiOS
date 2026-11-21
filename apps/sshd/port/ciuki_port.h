@@ -160,6 +160,10 @@ pid_t ciuki_ssh_spawn_session(const char *self_path, int socket_fd, int childpip
  * size are added to the environment (the shell echoes and edits lines). */
 int ciuki_ssh_spawn_command(const char *shell, const char *command, char *const envp[],
                             int pty, uint32_t uid, struct ciuki_ssh_child *out);
+/* fx-sshfix L3: after ciuki_ssh_spawn_command failed with error, the line
+ * the client is sent on its stderr stream (CR LF for a pty). The length,
+ * or -1. */
+int ciuki_ssh_refusal_text(int error, int pty, char *out, size_t cap);
 /* A name usable as USER/LOGNAME in the kernel-checked environment. */
 int ciuki_ssh_env_name_valid(const char *name);
 /* Pseudo-terminal emulation: a pair of pipes, remembered by master number. */

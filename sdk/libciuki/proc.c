@@ -13,6 +13,8 @@ static int proc_result(uint32_t value)
 }
 int ciuki_proc_list(void *buffer, uint32_t bytes)
 { return proc_result(CU_CALL(PROC_LIST, CU_PTR(buffer), bytes, 0, 0, 0, 0)); }
+int ciuki_proc_list_sessions(void *buffer, uint32_t bytes)
+{ return proc_result(CU_CALL(PROC_LIST, CU_PTR(buffer), bytes, CIUKI_PROC_LIST_SESSIONS, 0, 0, 0)); }
 int ciuki_proc_terminate(ciuki_pid_t pid, int signo, int authority_fd)
 {
     uint32_t authority = authority_fd < 0 ? CIUKI_PROC_NO_AUTHORITY : (uint32_t)authority_fd;

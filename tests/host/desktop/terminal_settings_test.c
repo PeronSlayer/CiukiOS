@@ -6,7 +6,12 @@
  * (RELOAD, SOUND_RELOAD, DISPLAY, VOLUME, LAUNCH, POWER), the profile write
  * and the "next logon" message when nobody or another user is logged on, the
  * refusals of START and of the console power actions, parsing errors, /?,
- * the power scheme store used by POWERCFG and the audit lines. */
+ * the power scheme store used by POWERCFG and the audit lines.
+ * fx-sshfix: L5 the console locked (or at the logon screen): every console
+ * action refused with the reason, settings saved for the next logon, a
+ * desktop refusal (EACCES) explained; L6 START of a path, a shortcut, a file
+ * in the current folder or a URL goes to the shell open ("shell-open"),
+ * parameters with a file are refused, a program name keeps its file. */
 #include "../../../apps/terminal/settings.h"
 #include "../../../apps/desktop/console_bridge.h"
 #include "../../../apps/desktop/power_policy.h"
@@ -91,6 +96,7 @@ static void reset(void) { sent_count = 0; bridge_result = 0; transport_error = 0
 static void same_user(void) { who = (struct term_console_state){.self_uid = 1000, .console_session_id = 7, .console_uid = 1000}; strcpy(who.user, "Mario"); }
 static void nobody(void) { who = (struct term_console_state){.self_uid = 1000, .console_session_id = 0, .console_uid = 0xffffffffu}; strcpy(who.user, "Mario"); }
 static void other_user(void) { who = (struct term_console_state){.self_uid = 1000, .console_session_id = 7, .console_uid = 1001}; strcpy(who.user, "Mario"); }
+static void locked_console(void) { same_user(); who.console_state = CIUKI_SECURITY_CONSOLE_TRUSTED; }
 
 static void test_list_and_help(void)
 {
@@ -166,6 +172,49 @@ static void test_console_actions(void)
     reset(); assert(run("SETTINGS fonts REMOVE Arial") == 0); assert(sent[0].values[0] == DESK_BRIDGE_FONTS_REMOVE && !strcmp(sent[0].argument, "Arial"));
     nobody(); reset(); assert(run("SETTINGS fonts") == -ENOENT); HAS(out, "Fonts folder service");
 }
+/* fx-sshfix L5: this user's console is locked or at the logon screen. */
+static void test_locked_console(void)
+{
+    locked_console(); reset();
+    assert(run("START ciukgame") == -EACCES); HAS(out, "The console is locked or shows the logon screen"); assert(!sent_count);
+    HAS(audit_log, "refused console launch ciukgame: console locked");
+    reset(); assert(run("START C:\\GAMES\\DOOM\\DOOM.EXE") == -EACCES); assert(!sent_count);
+    HAS(audit_log, "refused console launch shell-open /GAMES/DOOM/DOOM.EXE: console locked");
+    reset(); out[0] = 0; assert(term_console_power(t, TERM_CONSOLE_STANDBY) == -EACCES); HAS(out, "locked"); assert(!sent_count);
+    reset(); out[0] = 0; assert(term_console_power(t, TERM_CONSOLE_LOGOFF) == -EACCES); assert(!sent_count);
+    reset(); assert(run("SETTINGS sounds SET master_volume=10") == -EACCES); assert(!sent_count);
+    reset(); assert(run("SETTINGS fonts") == -EACCES); assert(!sent_count);
+    reset(); assert(run("SETTINGS joystick") == -EACCES); assert(!sent_count);
+    /* A per-user setting is saved; it applies at the next logon. */
+    reset(); assert(run("SETTINGS mouse SET wheel_lines=4") == 0); assert(!sent_count && writes == 1);
+    HAS(out, "The setting is saved; the console is locked, so it applies the next time Mario logs on.");
+    HAS(audit_log, "settings reload saved: console locked");
+    /* Locked after this session looked: the desktop (or the kernel) refuses. */
+    same_user(); reset(); bridge_result = -EACCES;
+    assert(run("START ciukgame") == -EACCES); HAS(out, "The console desktop refused the request: the console is locked");
+    reset(); transport_error = -EACCES; assert(run("SETTINGS keyboard SET repeat_delay=1") == 0);
+    HAS(out, "the console is locked or shows the logon screen"); HAS(out, "could not apply it now");
+}
+/* fx-sshfix L6: START opens what a double-click opens. */
+static void test_start_shell_open(void)
+{
+    same_user(); reset();
+    assert(run("START C:\\GAMES\\DOOM\\DOOM.EXE") == 0); HAS(out, "Launch requested.");
+    assert(sent_count == 1 && !strcmp(sent[0].program, "shell-open") && !strcmp(sent[0].argument, "/GAMES/DOOM/DOOM.EXE"));
+    HAS(audit_log, "console launch shell-open /GAMES/DOOM/DOOM.EXE result=321");
+    reset(); assert(run("START \"/Documents/Desktop/Doom II.lnk\"") == 0 && !strcmp(sent[0].argument, "/Documents/Desktop/Doom II.lnk"));
+    reset(); assert(run("START letter.txt") == 0 && !strcmp(sent[0].program, "shell-open") && !strcmp(sent[0].argument, "/Documents/letter.txt"));
+    reset(); assert(run("START ..\\Documents\\GAME.PIF") == 0 && !strcmp(sent[0].argument, "/Documents/GAME.PIF"));
+    reset(); assert(run("START https://example.org/") == 0 && !strcmp(sent[0].program, "shell-open") && !strcmp(sent[0].argument, "https://example.org/"));
+    /* A file named like a program in the current folder opens; otherwise the name is the program's. */
+    reset(); assert(run("START readme") == 0 && !strcmp(sent[0].program, "shell-open") && !strcmp(sent[0].argument, "/Documents/readme"));
+    reset(); assert(run("START ciukgame") == 0 && !strcmp(sent[0].program, "ciukgame") && !sent[0].argument[0]);
+    reset(); assert(run("START /Programs/paint /Documents/letter.txt") == 0 && !strcmp(sent[0].program, "paint") && !strcmp(sent[0].argument, "/Documents/letter.txt"));
+    /* Parameters with a file: refused, nothing sent. */
+    reset(); assert(run("START C:\\GAMES\\DOOM.EXE -warp") == -EINVAL); HAS(out, "takes no parameters"); assert(!sent_count);
+    /* The desktop's outcome (a shortcut whose target is gone) is the command's. */
+    reset(); bridge_result = -ENOENT; assert(run("START /Documents/Desktop/Gone.lnk") == -ENOENT);
+}
 static void test_sounds_and_power(void)
 {
     same_user(); reset();
@@ -198,11 +247,16 @@ int main(void)
     t->host.fs = fake_vfs; t->host.output = output; t->host.audit = audit; t->host.display = display;
     t->host.launch = launch; t->host.volume = volume; t->host.settings = &settings_host;
     fake_reset(); assert(fake_create("/Documents", FM_DIR) >= 0);
+    /* fx-sshfix L6: files START opens from the current folder. */
+    assert(fake_create("/Documents/letter.txt", FM_FILE) >= 0 && fake_create("/Documents/readme", FM_FILE) >= 0);
+    snprintf(t->cwd, sizeof(t->cwd), "%s", "/Documents");
     sound_defaults(&stored_sounds);
     test_list_and_help();
     test_same_user_live();
     test_other_and_nobody();
     test_console_actions();
+    test_locked_console();
+    test_start_shell_open();
     test_sounds_and_power();
     free(t);
     puts("terminal-settings: PASS");

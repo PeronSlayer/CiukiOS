@@ -15,7 +15,11 @@
  * SystemParametersInfo with SPIF_UPDATEINIFILE | SPIF_SENDCHANGE writes the
  * user profile and broadcasts it,
  * learn.microsoft.com/windows/win32/api/winuser/nf-winuser-systemparametersinfoa):
- *   LAUNCH        desk_task_launch, the Start menu's and the scheduler's path
+ *   LAUNCH        desk_task_launch, the Start menu's and the scheduler's path,
+ *                 or (program "shell-open") the shell's open of a path, as a
+ *                 double-click: shortcuts (CiukiOS and Microsoft .lnk), Win32
+ *                 and DOS programs, PIF files, documents by association
+ *                 (fx-sshfix L6); the reply waits for the launch's outcome
  *   RELOAD        DESK_SETTINGS_RELOAD: re-read the user's desktop.cfg (which
  *                 the client has just written with cfg_format) and apply it
  *   SOUND_RELOAD  DESK_SETTINGS_SOUND_RELOAD (sound scheme saved by the client)
@@ -33,7 +37,10 @@
  * lgn_client_call (apps/logon/logon_proto.c) over service 7; CONNECT carries
  * no session: the kernel maps the caller's REMOTE session to the ACTIVE
  * console session of the same uid and refuses (EACCES, audited) otherwise. Every request is audited by the desktop:
- *   [desktop] console bridge <op> uid=<uid> pid=<pid> result=<n> */
+ *   [desktop] console bridge <op> uid=<uid> pid=<pid> result=<n>
+ * fx-sshfix L5: no request is carried out while the console is locked or at
+ * the logon screen (the kernel refuses CONNECT then; the desktop refuses a
+ * request already connected, EACCES, through io.available). */
 #ifndef CIUKI_DESKTOP_CONSOLE_BRIDGE_H
 #define CIUKI_DESKTOP_CONSOLE_BRIDGE_H
 #include <stddef.h>
@@ -46,8 +53,14 @@
 #define DESK_BRIDGE_ARGUMENT 176u
 #define DESK_BRIDGE_TEXT 208u
 #define DESK_BRIDGE_TIMEOUT_MS 15000u
+/* fx-sshfix L6: a deferred LAUNCH (its spawn or shell open still running) is
+ * answered when it completes, or ETIMEDOUT after this, before the client's
+ * own DESK_BRIDGE_TIMEOUT_MS. */
+#define DESK_BRIDGE_DEFER_MS (DESK_BRIDGE_TIMEOUT_MS - 1000u)
+#define DESK_BRIDGE_SHELL_OPEN "shell-open"
 enum desk_bridge_op {
-    DESK_BRIDGE_LAUNCH = 1,       /* program, argument (optional file); result: pid */
+    DESK_BRIDGE_LAUNCH = 1,       /* program, argument (optional file); result: pid. program "shell-open":
+                                   * argument an absolute path (/..., X:...) or an http(s) URL (fx-sshfix L6) */
     DESK_BRIDGE_RELOAD = 2,
     DESK_BRIDGE_SOUND_RELOAD = 3,
     DESK_BRIDGE_DISPLAY = 4,      /* values[0] VBE mode id, values[1] refresh (mHz, 0 default) */
@@ -83,7 +96,8 @@ _Static_assert(sizeof(struct ciuki_joystick_control) <= DESK_BRIDGE_ARGUMENT, "j
 /* The audit name of an op ("launch", "reload", ...); "?" when unknown. */
 const char *desk_bridge_op_name(uint32_t op);
 /* 0 when the request is well formed (magic, version, op, terminated strings,
- * a program name without a folder for LAUNCH, ...), else -EINVAL. */
+ * a program name without a folder for LAUNCH or "shell-open" with an
+ * absolute path, ...), else -EINVAL. */
 int desk_bridge_validate(const struct desk_bridge_request *);
 
 /* ---- the service (console_bridge.c) ----
@@ -101,6 +115,11 @@ struct desk_bridge_io {
     void (*apply)(void *ctx, const struct desk_bridge_request *, struct desk_bridge_reply *);
     void (*log)(void *ctx, const char *line);
     void (*wake)(void *ctx);   /* ask the frame thread to drain soon (may be NULL) */
+    /* fx-sshfix L5: 0 while the console desktop may act, else -errno
+     * (EACCES: locked or at the logon screen). Called on the worker thread
+     * before every request (worker ops included) and on the frame thread
+     * again before apply(). NULL: always. */
+    int (*available)(void *ctx);
     /* Ops (bit 1 << op) that apply() handles on the worker thread at once
      * because they wait for another service and touch no desktop state. */
     uint32_t worker_ops;
@@ -120,6 +139,13 @@ int desk_bridge_step(struct desk_bridge *);
 unsigned desk_bridge_fds(struct desk_bridge *, int *fds, unsigned cap);
 /* Frame thread: applies every queued request; returns how many. */
 unsigned desk_bridge_drain(struct desk_bridge *);
+/* fx-sshfix L6, frame thread, inside apply(): the token of the request being
+ * applied, and its deferral: its reply waits for desk_bridge_complete(token)
+ * (DESK_BRIDGE_DEFER_MS at most, then ETIMEDOUT). A completion that arrives
+ * during apply() itself is kept. 0 outside apply(). */
+uint32_t desk_bridge_token(struct desk_bridge *);
+void desk_bridge_defer(struct desk_bridge *);
+void desk_bridge_complete(struct desk_bridge *, uint32_t token, int32_t result);
 /* Starts the worker thread (native); 0 or -errno. */
 int desk_bridge_start(struct desk_bridge *);
 void desk_bridge_destroy(struct desk_bridge *);
@@ -129,4 +155,7 @@ uint32_t desk_bridge_uid(const struct desk_bridge *);
 struct desktop;
 int desk_console_bridge_start(struct desktop *);
 void desk_console_bridge_tick(struct desktop *);
+/* fx-sshfix L6: the outcome of a LAUNCH the bridge deferred
+ * (desk_launch_completed, origin DESK_LAUNCH_BRIDGE, serial = token). */
+void desk_console_bridge_completed(struct desktop *, uint32_t token, int result);
 #endif

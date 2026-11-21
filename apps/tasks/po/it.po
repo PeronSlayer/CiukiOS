@@ -154,6 +154,18 @@ msgid "Mem Usage"
 msgstr "Uso memoria"
 
 #: apps/tasks/view.c
+msgid "Session"
+msgstr "Sessione"
+
+#: apps/tasks/model.c
+msgid "Console"
+msgstr "Console"
+
+#: apps/tasks/model.c
+msgid "Services"
+msgstr "Services"
+
+#: apps/tasks/view.c
 msgctxt "menu:tasks file"
 msgid "&New Task (Run...)"
 msgstr "&Nuova operazione (Esegui...)"
