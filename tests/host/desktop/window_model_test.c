@@ -3416,6 +3416,9 @@ static void wm_dump(void)
     fprintf(stderr,"fx-deskopen hold active=%d at_end=%d committed=%d box=%d,%d,%dx%d vram_slot=%d anim kind=%d client=%d launch=%d\n",
         d.animation.hold.active,d.animation.hold.at_end,d.animation.hold.committed,d.animation.hold.box.x,d.animation.hold.box.y,
         d.animation.hold.box.w,d.animation.hold.box.h,d.animation.hold.vram_slot,d.animation.kind,d.animation.client,d.animation.launch);
+    fprintf(stderr,"fx-animfluid sprite img=%d %dx%d box=%d,%d,%dx%d alpha=%d shown=%d,%d,%dx%d hold sprite=%d rows=%d\n",d.animation.sprite.img!=NULL,
+        d.animation.sprite.img_w,d.animation.sprite.img_h,d.animation.box.x,d.animation.box.y,d.animation.box.w,d.animation.box.h,d.animation.sprite.alpha,
+        d.animation.sprite.shown.x,d.animation.sprite.shown.y,d.animation.sprite.shown.w,d.animation.sprite.shown.h,d.animation.hold.sprite,d.animation.hold.rows_commit);
     fprintf(stderr,"cursor shape=%u loaded=%u hw=%d hw_shown=%d dirty=%d shown=%d at=%d,%d v3=%u hidden=%u retry=%u fallbacks=%u\n",d.cursor_shape,d.cursor_loaded,
         d.hw_cursor,d.hw_cursor_shown,d.cursor_dirty,shown,cursor_x,cursor_y,d.v3_cursor_id,d.v3_cursor_hidden,d.hw_cursor_retries,d.hw_cursor_fallbacks);
     for (int l=0;l<d.sh.levels;l++) fprintf(stderr," menu %d kind=%d box=%d,%d,%dx%d\n",l,d.sh.menus[l].kind,

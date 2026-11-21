@@ -59,6 +59,7 @@ enum at_kind {
     AT_KIND_FILES,     /* Files folder changes: open the parent, enter the folder by type-ahead, Up, Back (filesperf4) */
     AT_KIND_GAME,      /* fx-gamecheck: an installed game from its Start menu shortcut, driven by a recipe (arg=) */
     AT_KIND_LOGON,     /* fx-animfluid: the logon screen's transitions of this boot, from BOOT.LOG */
+    AT_KIND_SESSION,   /* fx-animfluid: the session's start, stall and first-frame records of this boot, from BOOT.LOG */
     AT_KIND_COUNT
 };
 enum at_status {
@@ -265,6 +266,10 @@ struct at_slice {
     uint8_t shows[AT_CHECKS_MAX];
     uint16_t anims[AT_CHECKS_MAX], anim_fps_min[AT_CHECKS_MAX], anims_unheld[AT_CHECKS_MAX];
     uint32_t anim_frame_max_us[AT_CHECKS_MAX];
+    /* fx-animfluid: animations whose record names its planned duration
+     * (duration_ms=) and that drew fewer frames than it allows; the fewest
+     * frames of such a record and the lowest scale cap (permille, 1000 = none). */
+    uint16_t anims_timed[AT_CHECKS_MAX], anims_short[AT_CHECKS_MAX], anim_frames_min[AT_CHECKS_MAX], anim_cap_min[AT_CHECKS_MAX];
     struct at_game_slice game[AT_GAME_SLOTS];   /* fx-gamecheck */
     unsigned games;
     int probe_blocked;
@@ -273,6 +278,20 @@ struct at_slice {
      * the slices: the logon's screens precede the run). */
     uint16_t logon_transitions, logon_short, logon_frames_min;
     uint32_t logon_frame_max_us, logon_first_us_max, logon_response_us_max;
+    /* fx-animfluid: every "[desktop] reveal" record (the hand-off from the
+     * logon's screen to the desktop): the fewest frames, the longest reveal
+     * and the worst frame time or interval. */
+    uint16_t reveals, reveal_frames_min;
+    uint32_t reveal_ms_max, reveal_worst_us;
+    /* fx-animfluid: the session records of the boot (kind session), outside
+     * the slices. */
+    struct at_session_slice {
+        uint16_t stalls_idle, stalls_startup, stalls_other;   /* "[desktop] stall" records by kind */
+        uint32_t stall_max_ms;
+        uint16_t starts, first_frames, menus, files, controls, wallpapers, dailies, dailies_blocking;
+        uint32_t start_ms, first_frame_ms, menu_ms_max, files_ms_max, control_ms_max, wallpaper_ms_max, daily_ms_max;
+        char wallpaper[12];          /* the last wallpaper record's source */
+    } session;
 };
 /* fx-animfluid (docs/design/window-animations.md section 11): the logon's
  * screen-change dissolves on the trial machine. A complete dissolve has
@@ -282,6 +301,24 @@ struct at_slice {
 /* A screen change's first frame (the response to the key or click) within
  * three 60 Hz refreshes. */
 #define AT_LOGON_RESPONSE_US 50000u
+/* The desktop's reveal after LOGON's screen: about 13 frames over 216 ms;
+ * fewer than 10, or a frame or interval of 20 ms or more, is visible. */
+#define AT_REVEAL_FRAMES_MIN 10u
+#define AT_REVEAL_FRAME_MAX_US 20000u
+/* fx-animfluid: a window animation whose record carries duration_ms= draws
+ * one frame a 60 Hz refresh: at least duration_ms*60/1000 - 1 frames (11 of
+ * 200 ms, 6 of 120 ms). */
+#define AT_ANIM_FRAMES_MIN(duration_ms) ((duration_ms) * 60u / 1000u > 1u ? (duration_ms) * 60u / 1000u - 1u : 0u)
+/* fx-animfluid, screens load at once. The Start menu is drawn from the
+ * snapshot in memory: its first frame within 0.1 s of the click or key (the
+ * limit under which a response feels instantaneous: J. Nielsen, "Response
+ * Times: The 3 Important Limits", after Miller 1968 and Card et al. 1991,
+ * https://www.nngroup.com/articles/response-times-3-important-limits/). A
+ * program's window (Files, Control Panel) is complete on the screen within
+ * 1 s of the click, the limit for an uninterrupted flow of thought in the
+ * same source; the trial machine's boot 47 showed Files after 937 ms. */
+#define AT_SESSION_MENU_MS 100u
+#define AT_SESSION_WINDOW_MS 1000u
 void at_slice_begin(struct at_slice *, const char *run);
 void at_slice_line(struct at_slice *, const struct at_manifest *, const char *line, size_t length);
 /* Applies the slice to the checks: a PASS check with an unmatched expect or a
@@ -297,8 +334,10 @@ void at_slice_line(struct at_slice *, const struct at_manifest *, const char *li
  * anim_frame_max_us=<highest>. It fails with partial_frame (a frame showed
  * the window before its first complete frame; its placeholder after 3 s is
  * not one), zoom_over_window (an open, restore or maximise zoom played while
- * the window was already on the screen: over_window=1), anim_fps_low (< 50 fps) or
- * anim_frame_slow (a frame of 20 ms or more).
+ * the window was already on the screen: over_window=1), anim_fps_low (< 50 fps),
+ * anim_frame_slow (a frame of 20 ms or more) or (fx-animfluid, records with
+ * duration_ms=) anim_frames_low (fewer than AT_ANIM_FRAMES_MIN frames), with
+ * the figures anim_frames=<fewest> and anim_cap=<lowest scale cap, 1000 none>.
  * fx-gamecheck: every game check gets gl_s (seconds with a "[3d] second"
  * record), gl_fps and gl_p10 (median and 10th percentile of the seconds at
  * 2 fps or more), presents, shims and dialog; a Quake III recipe fails with
@@ -320,7 +359,31 @@ int at_slice_apply(const struct at_slice *, struct at_manifest *);
  * logon_response_slow (a screen change's first frame AT_LOGON_RESPONSE_US or
  * later); an interrupted dissolve counts only for the frame interval and the
  * response. show_ms is a figure only: the boot's first screen shares the CPU
- * with the services starting. */
+ * with the services starting.
+ * Each "[desktop] reveal frames=<n> ms=<ms> frame_max_us=<us>
+ * interval_max_us=<us> refused=<n> screen=WxH" record (one per hand-off from
+ * LOGON's screen to the desktop) adds the figures reveal_frames (the fewest)
+ * and reveal_ms (the longest) and the failures reveal_frames_low (fewer than
+ * AT_REVEAL_FRAMES_MIN frames) and reveal_frame_slow (frame_max_us or
+ * interval_max_us of AT_REVEAL_FRAME_MAX_US or more). No record, no verdict:
+ * animations may be off. */
+/* fx-animfluid: a session check (kind session) reads, from the whole
+ * BOOT.LOG: "[desktop] stall stage=<stage> ... input_pending=<n> ..."
+ * (stalls=<idle records with no input pending and the display not refused>,
+ * stalls_startup, stalls_other, stall_max_ms), "[desktop] startup ...
+ * total_ms=" (start_ms), "[desktop] session first-frame ms=" (first_frame_ms),
+ * "[desktop] wallpaper source=<preload|cache|decode|miss> ms=" (wallpaper,
+ * wallpaper_ms), "[desktop] registry-daily ms= ... thread=<worker|none>"
+ * (daily_ms), "[desktop] start-menu first-frame ms=" (menu_ms, the slowest)
+ * and "[desktop] first-frame name=<files|control> ... total_ms=" (files_ms,
+ * control_ms, the slowest). It fails with no_session_records (no startup
+ * record: an image older than these records), idle_stall (the desktop owed a
+ * frame for 500 ms while idle with no input: must never happen),
+ * startup_blocked (its start blocked for 500 ms with the first frame owed),
+ * daily_on_desktop (the Registry Checker request not on its worker),
+ * start_menu_slow (a first frame AT_SESSION_MENU_MS or later), files_slow or
+ * control_slow (a window AT_SESSION_WINDOW_MS or later). Records of screens
+ * that were not opened leave no figure and no verdict. */
 /* Pattern match used by the slice ('*' wildcard, %PID% substitution). */
 int at_match(const char *pattern, const char *line, size_t length, uint32_t pid);
 

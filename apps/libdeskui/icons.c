@@ -26,6 +26,7 @@
 #include <pthread.h>
 #include "mailbox.h"
 #include <sys/stat.h>
+#include <time.h>
 #ifdef __linux__ /* The native host's unistd enums follow different _SC values. */
 #undef _SC_ARG_MAX
 #undef _SC_OPEN_MAX

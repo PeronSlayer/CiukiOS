@@ -2087,7 +2087,17 @@ int main(int argc, char **argv)
     }
     struct cp_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
+    /* fx-animfluid: what the Control Panel's own start costs before its
+     * first frame (the toolkit's "[deskui] startup" and "first-frame" records
+     * and the desktop's "[desktop] first-frame name=control" carry the rest). */
+    uint64_t init_begin=du_now();
     if (control_init(m,channel,page,game,set_wallpaper)) { free(m); return 1; }
+    {
+        struct du_icon_stats icons; du_icon_snapshot(&icons);
+        fprintf(stderr,"[control] startup pid=%u page=%d init_us=%llu icon_reads=%llu icon_bytes=%llu icons_decoded=%u\n",
+                (unsigned)getpid(),page,(unsigned long long)((du_now()-init_begin)/1000u),
+                (unsigned long long)icons.read_requests,(unsigned long long)(icons.store_bytes+icons.portrait_bytes),(unsigned)icons.decoded);
+    }
     if(install_soundfont)cp_soundfont_install(&m->app,install_soundfont);
     int r = control_run(m);
     control_destroy(m); free(m);

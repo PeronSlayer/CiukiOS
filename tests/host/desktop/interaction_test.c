@@ -186,11 +186,10 @@ static void geometry(void)
 #ifdef DESK_CURSOR_API
     assert(d.animation.active && d.animation.step>=1);   /* fx-deskmotion: one position per tick */
     frame_matches();
-    /* fx-deskopen: plus a slice of the restored window composed off screen
-     * (the hold: its rest divided by the refreshes left, here at least 4). */
-    uint64_t held=d.animation.hold.active ? (uint64_t)d.animation.hold.box.w*(uint64_t)d.animation.hold.box.h/4u : 0;
-    d.now_ns+=25000000; desk_heartbeat(&d,d.now_ns); frame_matches();
-    assert(d.frame_stats.scene_px<30000+held); /* only old/new outline strips */
+    /* fx-animfluid round 2: a whole repaint (this capture leaves the frame to be
+     * repainted whole) puts the restored window on the screen at once; its image
+     * does not go on growing over it (compositor.c motion_end_now). */
+    assert(!d.animation.active && !d.animation.hold.active && !d.animation.sprite.img);
     d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); assert(!d.animation.active); frame_matches();
 #endif
     desk_move(&d,i,-500,-500); assert(c->frame.y>=DESK_TOPBAR); desk_move(&d,i,5000,5000);

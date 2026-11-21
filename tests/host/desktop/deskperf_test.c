@@ -356,10 +356,10 @@ static void scenario_scroll(void)
 static void scenario_animation(void)
 {
     begin("window_open_close_animation");
-    struct desk_box from = {180, 72, 460, 320}, to = {500, 700, 160, 30};
-    desk_animate(d, from, to);
+    /* fx-animfluid round 2: the window's own image (minimise into the taskbar and back). */
+    desk_minimize(d, 0);
     for (int k = 0; k < 8; k++) { turn(25000000ull); frame(); }
-    desk_animate(d, to, from);
+    desk_minimize(d, 0);
     for (int k = 0; k < 8; k++) { turn(25000000ull); frame(); }
     settle();
     report(0, 0);

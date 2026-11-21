@@ -6031,6 +6031,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     a->tree = calloc(FILES_TREE, sizeof(*a->tree));
     a->tree_items = calloc(FILES_TREE, sizeof(*a->tree_items));
     if (!a->tree || !a->tree_items) return -ENOMEM;
+    uint64_t model_done=setup_clock();   /* fx-animfluid: "[files] startup-detail" */
     static int pages_translated;
     if (!pages_translated) {
         pages_translated = 1;
@@ -6059,6 +6060,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
     a->find_menus[4] = a->menus[6];
     u->menus = a->menus; u->menu_count = 7;
     struct du_rect zero = {0, 0, 0, 0};
+    uint64_t menus_done=setup_clock();
     du_add(u, DU_SEPARATOR, W_BAND1, zero, "");
     for (unsigned i = 0; i < sizeof(toolbar) / sizeof(toolbar[0]); i++) {
         struct du_widget *b = du_add(u, DU_TOOLBUTTON, toolbar[i].id, zero, _(toolbar[i].label));
@@ -6069,6 +6071,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         snprintf(b->tip, sizeof(b->tip), "%s", _(toolbar[i].label));   /* G15: tooltip after the pointer rests on the button */
         if (toolbar[i].id == C_VIEWS || toolbar[i].id==C_BACK || toolbar[i].id==C_FORWARD) b->dropdown = 12;
     }
+    uint64_t toolbar_done=setup_clock();
     du_add(u, DU_SEPARATOR, W_TSEP1, zero, ""); du_add(u, DU_SEPARATOR, W_TSEP2, zero, ""); du_add(u, DU_SEPARATOR, W_TSEP3, zero, "");
     du_add(u, DU_SEPARATOR, W_TSEP4, zero, "");
     du_add(u, DU_SEPARATOR, W_BAND2, zero, "");
@@ -6137,6 +6140,13 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         (unsigned long long)((layout-portrait)/1000),(unsigned long long)((end-layout)/1000),
         (unsigned long long)((end-start)/1000),(unsigned long long)icons.read_requests,
         (unsigned long long)(icons.store_bytes+icons.portrait_bytes));
+    /* fx-animfluid: where widgets_us goes (362 ms on the trial machine's
+     * boot 47): the model and namespaces, the menus, the toolbar with its
+     * icons, the panes; and what the icon store did for them. */
+    fprintf(stderr,"[files] startup-detail pid=%u model_us=%llu menus_us=%llu toolbar_us=%llu panes_us=%llu icons_decoded=%u icons_cached=%u icon_read_max=%u\n",
+        (unsigned)getpid(),(unsigned long long)((model_done-start)/1000),(unsigned long long)((menus_done-model_done)/1000),
+        (unsigned long long)((toolbar_done-menus_done)/1000),(unsigned long long)((widgets-toolbar_done)/1000),
+        (unsigned)icons.decoded,(unsigned)icons.cached,(unsigned)icons.read_max);
     return 0;
 }
 

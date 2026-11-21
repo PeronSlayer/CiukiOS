@@ -846,13 +846,13 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
     c->launch_origin=d->launch_request.origin;
     c->launched_ns=monotonic();
     c->launch_input_ns=click_ns;
-    /* fx-deskopen: a launch the user clicked zooms from the pointer at once,
-     * as feedback; the window takes the zoom over when its first complete
-     * frame comes (client.c desk_animate_launch, desk_animate_open). */
+    /* fx-animfluid round 2: a launch the user clicked remembers the box under
+     * the pointer; the program's first window grows out of it (client.c
+     * desk_animate_launch, desk_animate_open). */
     unsigned origin=d->launch_request.origin;
     if (c->awaiting_frame && (origin==DESK_LAUNCH_SHELL || origin==DESK_LAUNCH_RUN || origin==DESK_LAUNCH_GAME)) {
         desk_animate_launch(d,index,(struct desk_box){d->mouse_x-16,d->mouse_y-16,32,32});
-        c->launch_zoomed=d->animation.active && d->animation.launch && d->animation.client==index;
+        c->launch_zoomed=0;
     }
 }
 static int launch_program(struct desktop *d, const struct desk_program *program)
@@ -1197,7 +1197,8 @@ static void desktop_mailbox_retries(struct desktop *d)
     }
 }
 enum desktop_stage { STALL_IDLE, STALL_INPUT, STALL_IPC, STALL_DISPLAY,
-    STALL_THEME, STALL_LAUNCH, STALL_SHELL, STALL_RENDER, STALL_REPORT };
+    STALL_THEME, STALL_LAUNCH, STALL_SHELL, STALL_RENDER, STALL_REPORT,
+    STALL_STARTUP };   /* fx-animfluid: main() between the watchdog's start and the first turn */
 static struct {
     pthread_t thread;
     const struct desktop *desktop;
@@ -1210,7 +1211,7 @@ static struct {
 static pthread_mutex_t watchdog_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t watchdog_changed=PTHREAD_COND_INITIALIZER;
 static const char *const desktop_stages[]={"idle","input","ipc","display",
-    "theme","launch","shell","render","report"};
+    "theme","launch","shell","render","report","startup"};
 /* fx-w32first2: where the desktop thread's busy time goes. The T23 trial
  * (boot b768d41c) showed the input/compositor thread at 220-405 permille
  * of the CPU during program launches and 120-160 permille while two idle
@@ -1447,6 +1448,43 @@ static void *desktop_watchdog_run(void *unused)
     }
     return NULL;
 }
+/* fx-animfluid: which start step the desktop thread is in (the watchdog's
+ * "wait=" while stage=startup), and one record of what the start cost
+ * between the process entry and the first turn. */
+static void desktop_startup_wait(const char *step)
+{
+    if (__atomic_load_n(&desktop_watchdog.stage,__ATOMIC_ACQUIRE)==STALL_STARTUP)
+        __atomic_store_n(&desktop_watchdog.wait,step,__ATOMIC_RELEASE);
+}
+static int desk_startup_line(char *line,size_t size,uint64_t entry,const uint64_t step[5])
+{
+    int n=snprintf(line,size,"[desktop] startup entry_ms=%llu shell_ms=%llu services_ms=%llu display_ms=%llu recovery_ms=%llu total_ms=%llu\n",
+        (unsigned long long)((step[0]-entry)/1000000ull),(unsigned long long)((step[1]-step[0])/1000000ull),
+        (unsigned long long)((step[2]-step[1])/1000000ull),(unsigned long long)((step[3]-step[2])/1000000ull),
+        (unsigned long long)((step[4]-step[3])/1000000ull),(unsigned long long)((step[4]-entry)/1000000ull));
+    return n>0 && (size_t)n<size ? n : 0;
+}
+static void startup_record(const uint64_t step[5])
+{
+    char line[200]; int n=desk_startup_line(line,sizeof(line),startup_begin,step);
+    if (n) (void)write(STDERR_FILENO,line,(size_t)n);
+}
+static void desktop_watchdog_arm(struct desktop *d)
+{
+    desktop_watchdog.desktop=d;
+    /* fx-animfluid: the desktop thread is not idle before its first turn; it
+     * is starting. A start that blocks while the first frame is owed (the
+     * wallpaper request, wallpaper_load) is reported as "stage=startup
+     * wait=<step>": the trial machine's boot 47 recorded such a block (the
+     * Registry Checker request, 1005 ms) as "stage=idle wait=unknown", the
+     * words of an idle desktop that owed nothing. */
+    __atomic_store_n(&desktop_watchdog.stage,(unsigned)STALL_STARTUP,__ATOMIC_RELEASE);
+    __atomic_store_n(&desktop_watchdog.wait,"startup",__ATOMIC_RELEASE);
+    __atomic_store_n(&desktop_watchdog.frame_ms,(uint32_t)(monotonic()/1000000ull),__ATOMIC_RELEASE);
+    __atomic_store_n(&desktop_watchdog.loop_ms,(uint32_t)(monotonic()/1000000ull),__ATOMIC_RELEASE);
+}
+/* The observer thread; the stage it reports is whatever was set before (main()
+ * arms the startup stage first, desktop_watchdog_arm). */
 static void desktop_watchdog_start(struct desktop *d)
 {
     desktop_watchdog.desktop=d;
@@ -1786,6 +1824,34 @@ static int desk_turn_cost_line(char *line,size_t size,uint64_t now)
     memset(turn_marks,0,sizeof(turn_marks)); turn_count=0;
     return n;
 }
+/* fx-animfluid: what the "render" mark of the same 2 s sample composed and
+ * presented (desk_stats_sample's window), so a render figure can be told
+ * apart: many small frames, a few whole-screen ones, or adapter time. The
+ * trial machine's "render=220ms/49" (boot 47) could not be attributed. */
+static int desk_turn_cost_render(char *line,size_t size,int n,const struct desk_frame_stats *s)
+{
+    if (n<=0 || line[n-1]!='\n') return n;
+    int m=snprintf(line+n-1,size-(size_t)(n-1)," frames=%llu scene_px=%llu lfb_bytes=%llu composite_ms=%llu present_ms=%llu frame_max_us=%llu\n",
+        (unsigned long long)s->frames,(unsigned long long)s->scene_px,(unsigned long long)s->lfb_bytes,
+        (unsigned long long)(s->composite_ns/1000000ull),(unsigned long long)(s->present_ns/1000000ull),
+        (unsigned long long)(s->frame_max_ns/1000ull));
+    if (m<=0 || (size_t)m>=size-(size_t)(n-1)) { line[n-1]='\n'; line[n]=0; return n; }
+    return n-1+m;
+}
+/* fx-animfluid: the Start menu's first frame, from the turn that opened it
+ * (the click or the key) to the end of the frame that shows it. The menu is
+ * drawn from the snapshot in memory; "scan_pending" says a scan asked for
+ * at the opening had not answered yet (the menu never waits for it to draw). */
+static int desk_start_menu_line(struct desktop *d,char *line,size_t size,uint64_t now)
+{
+    uint64_t opened=d->sh.start_open_ns; d->sh.start_open_ns=0;
+    if (!opened || !d->sh.levels || d->sh.menus[0].kind!=SH_MENU_START) return 0;
+    int n=snprintf(line,size,"[desktop] start-menu first-frame ms=%llu items=%d scene_px=%llu composite_us=%llu present_us=%llu scan_pending=%d\n",
+        (unsigned long long)(now>opened ? (now-opened)/1000000ull : 0),d->sh.menus[0].count,
+        (unsigned long long)d->frame_stats.scene_px,(unsigned long long)(d->frame_stats.composite_ns/1000ull),
+        (unsigned long long)(d->frame_stats.present_ns/1000ull),desk_snapshot_pending && desk_snapshot_pending(d) ? 1 : 0);
+    return n>0 && (size_t)n<size ? n : 0;
+}
 static void performance_sample(struct desktop *d, uint64_t now)
 {
     static uint64_t next_publication;
@@ -1797,7 +1863,9 @@ static void performance_sample(struct desktop *d, uint64_t now)
     if (publish) { next_publication=now+60000000000ull; accel_record(d,now); }
     /* Reset the loop counters every sample even when its record is quiet. */
     { char line[160]; int n=loop_record_line(line,sizeof(line),now,d->sample_ns); if (n && publish) (void)write(STDERR_FILENO,line,(size_t)n); }
-    { char line[320]; int n=desk_turn_cost_line(line,sizeof(line),now); if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
+    { char line[448]; int n=desk_turn_cost_line(line,sizeof(line),now);
+      if (n) n=desk_turn_cost_render(line,sizeof(line),n,&d->sample);
+      if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     /* fx-q3perf4: every sample with a lease held, not once a minute. */
     { char line[240]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {
@@ -1905,6 +1973,7 @@ static void display_start(struct desktop *d)
     desk_display_start_recover(d); /* preference absent from this boot's inventory */
 }
 
+static uint64_t wallpaper_submitted_ns;   /* fx-animfluid: the worker request the next "[desktop] wallpaper" record times */
 static void wallpaper_load(struct desktop *d)
 {
     desk_image_free(&d->sh.image);
@@ -1932,8 +2001,10 @@ static void wallpaper_load(struct desktop *d)
     if (wallpaper_worker_failed) { d->sh.wallpaper_pending=0; d->sh.image_failed=1; return; }
     /* The thread may exist before the first frame; decoding never starts before it. */
     wallpaper_serial=0;
-    if (wallpaper_worker_started && __atomic_load_n(&startup_us[3],__ATOMIC_ACQUIRE))
+    if (wallpaper_worker_started && __atomic_load_n(&startup_us[3],__ATOMIC_ACQUIRE)) {
         wallpaper_serial=desk_wall_worker_submit(&wallpaper_worker,&wallpaper_request);
+        wallpaper_submitted_ns=monotonic();
+    }
 }
 static void wallpaper_update(struct desktop *d)
 {
@@ -1958,11 +2029,30 @@ static void wallpaper_update(struct desktop *d)
  * native frame is read synchronously here; on any miss the solid colour stays
  * (desk_shell_wallpaper_update ran in wallpaper_load) and the worker decodes
  * after the first frame as before. */
+/* fx-animfluid: one record per wallpaper the desktop obtained: where it came
+ * from (preload: the cached frame read before the first frame; cache: the
+ * worker's cached frame; decode: the worker decoded and scaled the file;
+ * miss: no cached frame at the start, the worker follows) and how long the
+ * desktop waited for it. */
+static int desk_wallpaper_line(char *line,size_t size,const char *source,uint64_t ns,uint32_t width,uint32_t height,int changed,int error)
+{
+    int n=snprintf(line,size,"[desktop] wallpaper source=%s ms=%llu bytes=%llu changed=%d error=%d\n",source,
+                   (unsigned long long)(ns/1000000ull),(unsigned long long)width*height*4ull,changed,error);
+    return n>0 && (size_t)n<size ? n : 0;
+}
+static void wallpaper_record(const struct desktop *d,const char *source,uint64_t ns,int changed,int error)
+{
+    char line[160]; int n=desk_wallpaper_line(line,sizeof(line),source,ns,d->width,d->height,changed,error);
+    if (n) (void)write(STDERR_FILENO,line,(size_t)n);
+}
 static void wallpaper_preload(struct desktop *d)
 {
     if (!d->shell || d->sh.gate || !d->sh.wallpaper_pending || wallpaper_worker_failed) return;
     uint32_t *pixels=NULL;
-    if (desk_wall_preload(&wallpaper_request,DESK_WALL_CACHE,&pixels,startup_stage) || !pixels) return;
+    uint64_t preload_begin=monotonic();
+    int preload_error=desk_wall_preload(&wallpaper_request,DESK_WALL_CACHE,&pixels,startup_stage);
+    wallpaper_record(d,!preload_error && pixels ? "preload" : "miss",monotonic()-preload_begin,!preload_error && pixels,preload_error);
+    if (preload_error || !pixels) return;
     if (d->scanout_valid) { free(pixels); return; }
     free(d->sh.wall); free(d->sh.background); d->sh.background=NULL;
     d->sh.wall=pixels; d->sh.wall_w=d->width; d->sh.wall_h=d->height;
@@ -1999,11 +2089,11 @@ static void wallpaper_poll(struct desktop *d)
     if (wallpaper_worker_started && !wallpaper_serial) {
         desktop_wait("wallpaper-submit");
         wallpaper_serial=desk_wall_worker_submit(&wallpaper_worker,&wallpaper_request);
+        wallpaper_submitted_ns=monotonic();
     }
     uint32_t *pixels=NULL; int error=0, hit=0;
     desktop_wait("wallpaper-take");
     if (!wallpaper_worker_started || !desk_wall_worker_take(&wallpaper_worker,wallpaper_serial,&pixels,&error,&hit)) return;
-    (void)hit;
     d->sh.wallpaper_pending=0; d->sh.image_failed=error!=0;
     int changed=1;
     if (!error) {
@@ -2021,6 +2111,8 @@ static void wallpaper_poll(struct desktop *d)
         if (changed) d->sh.background_valid=0;
         startup_stage("wallpaper_applied");
     } else desk_shell_notify_error(d,_("Wallpaper cannot be shown"),error);
+    wallpaper_record(d,hit ? "cache" : "decode",wallpaper_submitted_ns ? monotonic()-wallpaper_submitted_ns : 0,!error && changed,error);
+    wallpaper_submitted_ns=0;
     if (changed) desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
 }
 /* Prepare observers before the first gate snapshot. Polls retain descriptors:
@@ -4792,8 +4884,8 @@ static void shell_setup(struct desktop *d, int gate)
          * hold input only until the worker has read the optional policy. */
         user_initial=1; d->sh.user_gate=-1; d->sh.user_previous_focus=d->focus;
         d->sh.user_request.operation=USERS_READ; d->sh.user_want=1;
-        desktop_watchdog_start(d);
-    } else if (!gate) desktop_watchdog_start(d);   /* sec-user-03: LOGON authenticated this session */
+        desktop_watchdog_arm(d); desktop_watchdog_start(d);
+    } else if (!gate) { desktop_watchdog_arm(d); desktop_watchdog_start(d); }   /* sec-user-03: LOGON authenticated this session */
     /* fx-8: ordinary desktops spawn on the launcher worker. */
     if (!gate) { int error=launcher_start(d); if (error) desk_shell_notify_error(d,_("Program launcher unavailable"),error); }
 }
@@ -4892,6 +4984,7 @@ int main(int argc, char **argv)
     desk_init(d,&ops,info.width,info.height); d->display=display; d->input=input;
     d->logon_session=logon_session; d->session_lock=logon_session ? desk_logon_lock : NULL;   /* sec-user-03 */
     d->session_secure=logon_session ? desk_logon_secure : NULL;   /* sec-user-04 */
+    if (logon_session) d->reveal.armed=-1;   /* fx-animfluid: rises out of LOGON's screen (decided at the first frame) */
     d->drop_snapshot=drop_snapshot;
     d->drawable=desk_drawable_kernel;   /* fx-glwindow: GPU window regions */
     du_clip_bind(desk_clip_local,d);
@@ -4923,7 +5016,9 @@ int main(int argc, char **argv)
     d->safe_mode=safe_mode;
     if (desk_recovery_init) desk_recovery_init(d,safe_mode,terminal_shell);
     int firstboot_pending=!gate && !terminal_shell;
+    uint64_t startup_step[5]; startup_step[0]=monotonic();
     shell_setup(d,gate);
+    startup_step[1]=monotonic(); desktop_startup_wait("services-spawn");
     if (!gate && !test) {
         char *spool_argv[] = {"/System/printspool",NULL};
         /* sec-user-05: the session's worker services its own profile queue
@@ -4951,12 +5046,16 @@ int main(int argc, char **argv)
         }
     }
     if (fullscreen_test) d->realtime_second=12*3600;
+    startup_step[2]=monotonic(); desktop_startup_wait("display-start");
     display_start(d);
     if (!gate) display_start_record(d);
     /* f3-02: --launch=<name> starts one /Programs menu program through the same
      * path as a menu click (the f3:vm-window probe opens /Programs/dosbox so). */
     if (launch && !gate) startup_launch(d,launch);
+    startup_step[3]=monotonic(); desktop_startup_wait("recovery-start");
     if (!gate && desk_recovery_start) desk_recovery_start(d);
+    startup_step[4]=monotonic(); desktop_startup_wait("first-turn");
+    if (!gate) startup_record(startup_step);
     /* Channels and input now share a blocking native poll wait. */
     for (int i=0; i<channel_count; i++) desk_add_client(d,channels[i]);
     for (int i=0; i<demo_count; i++) if (spawn_demo(d,demos[i],0) < 0) fprintf(stderr,"desktop: demo spawn failed\n");
@@ -4977,7 +5076,7 @@ int main(int argc, char **argv)
     unsigned report_send=0;
     uint64_t report_deadline=0, next_input_report=0;
     unsigned reported_progress=0;
-    int holding=0, shifted=0, startup_sound=0, accel_noticed=0;
+    int holding=0, shifted=0, startup_sound=0, accel_noticed=0, session_first_frame=0;
     d->startup.done=gate || test || fullscreen_test;
 #ifdef __i386__
     if (devices.boot_flags & ((1u<<0)|(1u<<6))) d->startup.skip=1; /* safe/test boot */
@@ -5220,6 +5319,17 @@ int main(int argc, char **argv)
             fprintf(stderr,"desktop: present failed (errno=%d)\n",errno); display_reported=1;
         }
         if (!gate && render_ready && !redraw && d->presents) startup_stage("first_frame_presented");
+        if (!gate && d->shell && d->sh.start_open_ns && render_ready && !redraw) {
+            char line[200]; int n=desk_start_menu_line(d,line,sizeof(line),monotonic());
+            if (n) (void)write(STDERR_FILENO,line,(size_t)n);
+        }
+        if (!gate && !session_first_frame && render_ready && !redraw && d->presents) {
+            /* fx-animfluid: the session's first composed frame (still behind
+             * the logon screen on a logon session), from the process entry. */
+            session_first_frame=1;
+            fprintf(stderr,"[desktop] session first-frame ms=%llu concealed=%d\n",
+                    (unsigned long long)((monotonic()-startup_begin)/1000000ull),d->logon_session ? 1 : 0);
+        }
         /* sec-user-03: profile loaded and the first frame composed (still
          * concealed): the session's readiness; then LOGON's menu choices. */
         if (d->logon_session && render_ready && !desk_logon_ready_sent()) { startup_stage("session_ready"); desk_logon_ready(d); }
@@ -5255,6 +5365,8 @@ int main(int argc, char **argv)
                 (void)write(STDERR_FILENO,line,(size_t)n);
             /* fx-deskmotion: one record per finished window animation. */
             if ((n=desk_animation_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
+            /* fx-animfluid: the desktop's rise out of LOGON's screen. */
+            if ((n=desk_reveal_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
         }
         /* The controller hashes the framebuffer during this report: send it
          * only after the checkpoint frame has been presented completely. */
