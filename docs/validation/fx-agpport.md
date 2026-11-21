@@ -207,8 +207,9 @@ build variant:
 - `[agp] enable requested= bridge_command= device_command= rate= sba= fw=`
   (the AGP command registers read back after `agp_generic_enable`);
 - `[agp] alloc handle= bytes= pages= current_pages=`,
-  `[agp] bind handle= pg_start= pages= bus= binds= unbinds= flushes=`,
-  `[agp] unbind ...`, `[agp] free handle= current_pages=`;
+  `[agp] bind handle= pg_start= pages= bus= binds= unbinds= flushes= pinned=`,
+  `[agp] unbind ... pinned=`, `[agp] free handle= current_pages= pinned=`
+  (fx-gq3b: `pinned=` counts the pages pinned for the device, see section 10);
 - `[agp] error op= error=`, `[agp] disabled reason=`;
 - `[agp] linux: ...`: upstream printk/dev_* messages (for example
   "Intel 830M Chipset", "AGP aperture is 256M @ 0x...", "putting AGP V2
@@ -420,3 +421,28 @@ Quake III, serial capture or BOOT.LOG:
   overruns are detected one frame later; hangs are declared up to 500 ms
   after the last observed progress.
 - The nForce2, VIA, i815, i845 and 440BX paths are host-modelled only.
+
+## 10. fx-gq3b amendment: device-read pages are pinned
+
+Record written 2026-11-21 (fx-gq3b, [validation record](fx-gq3b.md)). Linux
+keeps every page the bridge can fetch reserved: the GATT pages
+(`agp_generic_create_gatt_table`, `SetPageReserved`, generic.c 931), the
+scratch page and every allocated page (`agp_generic_alloc_page`,
+`get_page`, generic.c 1227), released only by `agp_generic_free_gatt_table`
+and `agp_generic_destroy_page`. The port's pages were ordinary MM_DMA pages:
+nothing stopped another path (a stale double free of a recycled frame) from
+freeing one while the GATT still named it. The seam now pins, through the
+optional platform hooks `pin_pages`/`unpin_pages` (kernel: the page
+descriptor pin that `pmm_free` refuses with a panic record):
+
+- the GATT and the scratch page from bring-up to `ciuki_agp_shutdown`;
+- a client's pages from `ciuki_agp_drm_bind` to its unbind (after the
+  scratch entries and the TLB flush) or its free (before
+  `drm_legacy_agp_free`, which unbinds and frees in one call; the owner
+  calls it only after its idle proof, `savage3d_owner.c` `mesa_close`).
+
+Host test: `agp_test gpu-pins` (fails on the previous seam at the first GATT
+pin check) and the model's `m_free_pages`, which now refuses a pinned page
+in every scenario. Expected T23 record with the Quake III client:
+`[agp] bind handle=1 ... pinned=4161` (64 GATT + 1 scratch + 4096).
+

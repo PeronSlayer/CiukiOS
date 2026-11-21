@@ -60,6 +60,15 @@ struct ciuki_agp_platform {
     void (*release_aperture)(void *ctx);
     int (*vformat)(char *buf, size_t size, const char *fmt, va_list ap);
     void (*log)(void *ctx, const char *line);
+    /* fx-gq3b, optional: pages the device may read through the GART (the
+     * GATT, the scratch page, every bound page) are pinned for as long as a
+     * GATT entry or the bridge's ATTBASE names them, so no other path can
+     * free or recycle them under an in-flight fetch (the kernel: the page
+     * descriptor pin that pmm_free refuses with a panic record). The seam
+     * unpins only on its own unbind/free/shutdown, after the owner's idle
+     * proof. Pages outside the platform's RAM are ignored. */
+    void (*pin_pages)(void *ctx, uint32_t phys, unsigned count);
+    void (*unpin_pages)(void *ctx, uint32_t phys, unsigned count);
 };
 
 struct ciuki_agp_status {
@@ -82,6 +91,7 @@ struct ciuki_agp_info {            /* drm_agp_info (include/uapi/drm/drm.h) */
 struct ciuki_agp_stats {
     uint64_t allocs, frees, binds, unbinds, bound_pages, flushes, tlb_flushes, errors;
     uint32_t command_bridge, command_device;  /* AGP command registers after enable */
+    uint32_t pinned_pages;                    /* fx-gq3b: pages pinned for the device now */
 };
 
 /* Seam (drivers/agp/linux_port.c). The platform comes from

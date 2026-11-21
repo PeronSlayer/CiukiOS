@@ -63,7 +63,7 @@ class AgpTests(unittest.TestCase):
                         '-fno-sanitize-recover=undefined', '-I', str(ROOT / 'src/kernel/include'),
                         str(ROOT / 'tests/host/agp_test.c'), *objects, '-o', str(binary)], check=True)
         cases = subprocess.check_output([str(binary), 'list'], text=True).split()
-        self.assertGreaterEqual(len(cases), 17)
+        self.assertGreaterEqual(len(cases), 18)
         for case in cases:
             result = subprocess.run([str(binary), case], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, (case, result.stdout[-3000:], result.stderr[-3000:]))

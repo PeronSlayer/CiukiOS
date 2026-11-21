@@ -81,6 +81,25 @@ static void platform_free_pages(void *ctx, uint32_t phys, unsigned count)
     (void)ctx;
     for (unsigned i = 0; i < count; i++) mm_free(phys + i * 4096u, MM_DMA);
 }
+/* fx-gq3b: the GART's pages (GATT, scratch, bound pages) carry a page
+ * descriptor pin while the device may fetch them; pmm_free refuses a pinned
+ * page with a panic (its record flushes netlog), so no other path can free
+ * or recycle one under an in-flight AGP read. Only allocated PMM pages. */
+static void platform_pin(uint32_t phys, unsigned count, bool pin)
+{
+    for (unsigned i = 0; i < count; i++) {
+        uint32_t p = phys + i * 4096u;
+        uint32_t f = irq_save();
+        struct mm_page_descriptor *d = pmm_descriptor ? pmm_descriptor(p) : 0;
+        if (d && !pmm_is_reserved(p) && !pmm_page_free(p / 4096u)) {
+            if (pin) d->pins++;
+            else if (d->pins) d->pins--;
+        }
+        irq_restore(f);
+    }
+}
+static void platform_pin_pages(void *ctx, uint32_t phys, unsigned count) { (void)ctx; platform_pin(phys, count, true); }
+static void platform_unpin_pages(void *ctx, uint32_t phys, unsigned count) { (void)ctx; platform_pin(phys, count, false); }
 static void *platform_phys_to_virt(void *ctx, uint32_t phys) { (void)ctx; return P2V(phys); }
 static uint32_t platform_virt_to_phys(void *ctx, const volatile void *v) { (void)ctx; return V2P(v); }
 static void *platform_alloc(void *ctx, size_t bytes)
@@ -163,5 +182,6 @@ static const struct ciuki_agp_platform kernel_platform = {
     .now_us = platform_now_us, .delay_us = platform_delay, .total_pages = platform_total_pages,
     .claim_aperture = platform_claim_aperture, .release_aperture = platform_release_aperture,
     .vformat = kvsnprintf, .log = platform_log,
+    .pin_pages = platform_pin_pages, .unpin_pages = platform_unpin_pages,
 };
 const struct ciuki_agp_platform *ciuki_agp_platform_get(void) { return &kernel_platform; }

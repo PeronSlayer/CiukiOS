@@ -27,6 +27,9 @@
 #define RAM_PAGES (48u * 256u)   /* 48 MiB */
 static unsigned char *cpu_ram, *dev_ram;
 static unsigned char used[RAM_PAGES];
+/* fx-gq3b: the kernel's page descriptor pins (pmm_free panics on a pinned
+ * page): a free of a page the GART still names is a failure. */
+static unsigned pins[RAM_PAGES], pinned_total, foreign_pins;
 static unsigned live_pages, live_allocs, flushes, alloc_calls;
 static int fail_contig, fail_after = -1;
 static uint64_t clock_us;
@@ -54,7 +57,11 @@ static void m_free_pages(void *ctx, uint32_t phys, unsigned count)
     (void)ctx;
     CHECK(phys >= RAM_BASE && !(phys & 4095u));
     unsigned i = (phys - RAM_BASE) / 4096u;
-    for (unsigned j = 0; j < count; j++) { CHECK(i + j < RAM_PAGES && used[i + j]); used[i + j] = 0; }
+    for (unsigned j = 0; j < count; j++) {
+        CHECK(i + j < RAM_PAGES && used[i + j]);
+        CHECK(!pins[i + j]);   /* fx-gq3b: never free a page the device may still fetch */
+        used[i + j] = 0;
+    }
     memset(cpu_ram + (size_t)i * 4096u, 0x5a, (size_t)count * 4096u);
     live_pages -= count;
 }
@@ -71,6 +78,27 @@ static uint32_t m_v2p(void *ctx, const volatile void *v)
     CHECK(p >= cpu_ram && p < cpu_ram + (size_t)RAM_PAGES * 4096u);
     return RAM_BASE + (uint32_t)(p - cpu_ram);
 }
+static void m_pin(void *ctx, uint32_t phys, unsigned count)
+{
+    (void)ctx;
+    for (unsigned j = 0; j < count; j++) {
+        uint32_t p = phys + j * 4096u;
+        if (p < RAM_BASE || p >= RAM_BASE + RAM_PAGES * 4096u) { foreign_pins++; continue; }
+        CHECK(!(p & 4095u) && used[(p - RAM_BASE) / 4096u]);   /* only allocated pages */
+        pins[(p - RAM_BASE) / 4096u]++; pinned_total++;
+    }
+}
+static void m_unpin(void *ctx, uint32_t phys, unsigned count)
+{
+    (void)ctx;
+    for (unsigned j = 0; j < count; j++) {
+        uint32_t p = phys + j * 4096u;
+        if (p < RAM_BASE || p >= RAM_BASE + RAM_PAGES * 4096u) continue;
+        CHECK(pins[(p - RAM_BASE) / 4096u]);   /* no unbalanced unpin */
+        pins[(p - RAM_BASE) / 4096u]--; pinned_total--;
+    }
+}
+static bool page_pinned(uint32_t phys) { return phys >= RAM_BASE && phys < RAM_BASE + RAM_PAGES * 4096u && pins[(phys - RAM_BASE) / 4096u]; }
 static void *m_alloc(void *ctx, size_t bytes) { (void)ctx; live_allocs++; return calloc(1, bytes); }
 static void m_free(void *ctx, void *p) { (void)ctx; if (p) { live_allocs--; free(p); } }
 static void m_flush(void *ctx) { (void)ctx; flushes++; memcpy(dev_ram, cpu_ram, (size_t)RAM_PAGES * 4096u); }
@@ -204,6 +232,7 @@ static struct ciuki_agp_platform model = {
     .alloc = m_alloc, .free = m_free, .flush_caches = m_flush, .ioremap = m_ioremap, .iounmap = m_iounmap,
     .rdmsr = m_rdmsr, .wrmsr = m_wrmsr, .now_us = m_now, .delay_us = m_delay, .total_pages = m_total,
     .claim_aperture = m_claim, .release_aperture = m_release, .vformat = m_vformat, .log = m_log,
+    .pin_pages = m_pin, .unpin_pages = m_unpin,
 };
 const struct ciuki_agp_platform *ciuki_agp_platform_get(void) { return no_platform ? NULL : &model; }
 
@@ -235,6 +264,7 @@ static void setup(void)
 static void teardown_and_check_leaks(void)
 {
     ciuki_agp_shutdown();
+    CHECK(pinned_total == 0);
     CHECK(live_pages == 0);
     CHECK(live_allocs == 0);
 }
@@ -657,6 +687,61 @@ static void scenario_runtime_fault(void)
     puts("AGP runtime fault: new allocations refused, owner frees bound memory PASS");
 }
 
+/* fx-gq3b: every page the device can fetch through the GART is pinned for
+ * as long as the GATT (or ATTBASE) names it, and only for that long: the
+ * GATT and the scratch page from bring-up to shutdown, a client's pages
+ * from bind to unbind/free. m_free_pages refuses a pinned page, so every
+ * scenario also proves the seam unpins only on its own release paths. */
+static void expect_client_pins(const struct client *c, uint32_t gatt, bool pinned)
+{
+    for (uint32_t i = 0; i < c->bytes / 4096u; i++) {
+        uint32_t page = cpu_read32(gatt + i * 4u) & ~0xfffu;
+        if (pinned) CHECK(page_pinned(page));
+    }
+}
+static void scenario_gpu_pins(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u);
+    struct ciuki_agp_pci req = requester_of(t23_savage);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    uint32_t scratch = dev_read32(st.gatt_phys) & ~0xfffu;
+    /* Bring-up: the whole GATT (64 pages for 65536 entries) and the scratch page. */
+    for (uint32_t i = 0; i < 64; i++) CHECK(page_pinned(st.gatt_phys + i * 4096u));
+    CHECK(page_pinned(scratch) && pinned_total == 65);
+    struct ciuki_agp_stats s; ciuki_agp_stats_get(&s); CHECK(s.pinned_pages == 65);
+
+    /* Bind: every page the GATT names for the client. */
+    struct client c = savage_agp_init(0xe0000000u, 0x17u);
+    expect_client_pins(&c, st.gatt_phys, true);
+    CHECK(pinned_total == 65 + 4096);
+    CHECK(logged("[agp] bind handle=1 pg_start=0 pages=4096 bus=e0000000 binds=1 unbinds=0 flushes="));
+    CHECK(logged(" pinned=4161"));   /* the T23 record: GATT 64 + scratch 1 + 4096 */
+    /* An allocated, never bound buffer is not the device's. */
+    uint32_t h2; CHECK(!ciuki_agp_drm_alloc(8192, &h2));
+    CHECK(pinned_total == 65 + 4096);
+    CHECK(!ciuki_agp_drm_free(h2));
+    /* Unbind: the entries are the scratch page again; the pages are the owner's. */
+    uint32_t first = cpu_read32(st.gatt_phys) & ~0xfffu;
+    CHECK(!ciuki_agp_drm_unbind(c.handle));
+    CHECK(!page_pinned(first) && pinned_total == 65 && page_pinned(scratch));
+    /* Rebind, then free while bound (drm_legacy_agp_free unbinds and frees
+     * in one call: the pins go first, m_free_pages checks it). */
+    CHECK(!ciuki_agp_drm_bind(c.handle, 0, NULL));
+    CHECK(pinned_total == 65 + 4096);
+    CHECK(!ciuki_agp_drm_free(c.handle));
+    CHECK(pinned_total == 65);
+    /* A bound client at shutdown: drm_legacy_agp_clear and modules_exit free
+     * the client, the GATT and the scratch page; all unpinned first. */
+    CHECK(!ciuki_agp_drm_release());
+    struct client d = savage_agp_init(0xe0000000u, 0x17u);
+    (void)d;
+    CHECK(pinned_total == 65 + 4096);
+    teardown_and_check_leaks();
+    CHECK(foreign_pins == 0);
+    puts("AGP device-read pins: GATT+scratch from bring-up to shutdown, client pages from bind to unbind/free, no free while pinned PASS");
+}
+
 /* display3d.cfg (system_settings.h): both switches default off; an unknown
  * key or a value other than 0/1 invalidates the whole file. */
 static void scenario_switches(void)
@@ -696,6 +781,7 @@ int main(int argc, char **argv)
         {"bios-forgot", scenario_bios_forgot}, {"conflict", scenario_conflict},
         {"pci-card", scenario_pci_card}, {"no-platform", scenario_no_platform},
         {"runtime-fault", scenario_runtime_fault}, {"switches", scenario_switches},
+        {"gpu-pins", scenario_gpu_pins},
     };
     if (argc == 2 && !strcmp(argv[1], "list")) {
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) puts(cases[i].name);
