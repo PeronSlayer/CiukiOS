@@ -1704,6 +1704,17 @@ static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
         savage3d_mesa_submit(m->device,&m->config,words,count);
     m->submit_us+=mesa_clock(m)-start;return e;
 }
+/* fx-q3cpu round 4: a faked-DMA flush that the control continues; the
+ * synchronous adapter has no open stream, so it keeps one fenced window. */
+static int mesa_submit_more(void *ctx,const uint32_t *words,unsigned count)
+{
+    struct savage_mesa_client *m=ctx;
+    uint64_t start=mesa_clock(m);
+    m->submit_jobs++;
+    int e=m->async_ready ? savage3d_mesa_queue_more(m->device,&m->config,words,count) :
+        savage3d_mesa_submit(m->device,&m->config,words,count);
+    m->submit_us+=mesa_clock(m)-start;return e;
+}
 static uint64_t mesa_tail(void *ctx)
 { return ((struct savage_mesa_client *)ctx)->device->engine->drm_tail; }
 static int mesa_wait(void *ctx,uint64_t ticket)
@@ -1824,7 +1835,7 @@ static void mesa_free(void *ctx,void *p)
 static int dri_screen(void *ctx)
 {
     struct savage_mesa_client *m=ctx;
-    struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit,mesa_tail,mesa_wait};
+    struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit,mesa_tail,mesa_wait,mesa_submit_more};
     m->drm=mesa_drm_create(&host,&m->config);return m->drm?0:-ENOMEM;
 }
 static int dri_finish(void *ctx)
@@ -2092,10 +2103,13 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
 {
     struct mesa_drm_stats t={0};
     if(m->drm) mesa_drm_get_stats(m->drm,&t);
-    /* fx-q3perf4: vertex_checks/target_checks of the CiukiOS preflight. */
-    klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d vertex_checks=%llu target_checks=%llu",
+    /* fx-q3perf4: vertex_checks/target_checks of the CiukiOS checks.
+     * fx-q3cpu round 4: flushes/fences (faked-DMA flushes, of which fenced:
+     * one per control that emitted words) and partial (refused command
+     * buffers whose prefix reached the engine, as Linux). */
+    klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d vertex_checks=%llu target_checks=%llu flushes=%llu fences=%llu partial=%llu",
         state,m->frames,t.submissions,t.words,t.draws,t.rejected,m->control_errors,m->last_command,m->last_error,
-        m->device->scanouts-m->scanouts_at_open,error,t.vertex_checks,t.target_checks);
+        m->device->scanouts-m->scanouts_at_open,error,t.vertex_checks,t.target_checks,t.flushes,t.fences,t.partial);
     klog("[3d] mesa cost transport=fake-dma submit_us=%llu transfer_us=%llu present_us=%llu idle_waits=%llu poll_us=%llu submit_jobs=%llu",
         m->submit_us,m->transfer_us,m->present_us,m->device->engine->idle_waits-m->idle_at_open,
         m->device->engine->poll_us-m->poll_at_open,m->submit_jobs);

@@ -26,7 +26,8 @@ struct wire_job {
  * entry; housekeeping = the poll's work before it takes the job; dispatch =
  * the job (lease check, verifier, PIO, fences); resume = completion to the
  * caller running again. TSC cycles, attribution only. */
-/* fx-q3cpu round 3: a CONTROL_REF runs in the caller's thread. It adds to
+/* fx-q3cpu round 3: a CONTROL_REF runs in the caller's thread (round 4:
+ * every family's CONTROL too). It adds to
  * jobs and direct; copy = entry to the service request (the record read),
  * lock = waiting for the service (a worker poll or another control in it),
  * dispatch = the control in the service (user copy, verifier, PIO, fences);
@@ -210,6 +211,54 @@ static void idle_trim(void)
     if (keep && !idle_job) { idle_job=j; j=0; }
     irq_restore(flags);
     if (j) { rfree(0,j->data); rfree(0,j); }
+}
+/* fx-q3cpu round 4 (lead decision 2026-11-21 20:59 item 1): the kernel
+ * copy of a CONTROL record, which now runs in the calling thread for every
+ * DRM family. Linux v6.1.100 drm_ioctl copies the ioctl argument into
+ * kernel memory (a 128-byte stack buffer, kmalloc above it) before
+ * drm_ioctl_kernel runs the driver in the caller; the families' CONTROL
+ * records carry their command and vertex words inline, so this is the one
+ * copy_from_user of that data. One retained buffer stands for the kmalloc:
+ * a caller takes it before the copy (outside the service reservation, as
+ * Linux copies before drm_global_mutex), gives it back after the control,
+ * and the worker's poll frees it once no DRM client is open. A caller that
+ * finds it taken allocates its own, charged to the same ledger. */
+struct direct_buffer { void *data; uint32_t capacity; };
+static struct direct_buffer direct_cache;
+static void direct_free(struct direct_buffer *b)
+{
+    rfree(0,b->data); *b=(struct direct_buffer){0};
+}
+static int direct_take(struct direct_buffer *b,uint32_t bytes)
+{
+    uint32_t flags=irq_save();
+    *b=direct_cache; direct_cache=(struct direct_buffer){0};
+    irq_restore(flags);
+    if (b->capacity>=bytes) return 0;
+    direct_free(b);
+    b->data=ralloc(0,bytes);
+    if (!b->data) return -ENOMEM;
+    b->capacity=bytes; return 0;
+}
+static void direct_give(struct direct_buffer *b)
+{
+    if (!b->data) return;
+    uint32_t flags=irq_save();
+    bool kept=!direct_cache.data && b->capacity<=WIRE_ARENA_RETAIN;
+    if (kept) { direct_cache=*b; *b=(struct direct_buffer){0}; }
+    irq_restore(flags);
+    if (!kept) direct_free(b);
+}
+/* A caller stopped inside the control (proc_thread_cleanup) gives the
+ * buffer back; its contents are overwritten by the next copy. */
+static void direct_cleanup(void *arg) { direct_give(arg); }
+static void direct_trim(void)
+{
+    if (service && service->drm) return;
+    uint32_t flags=irq_save();
+    struct direct_buffer b=direct_cache; direct_cache=(struct direct_buffer){0};
+    irq_restore(flags);
+    direct_free(&b);
 }
 /* fx-glperf: PRESENT staging, allocated by the worker only when the
  * presenter needs the CPU copy (render3d_transport_dispatch). The job owns
@@ -397,6 +446,7 @@ void w32_render3d_poll(void)
         kwait_wake_all(&job_completions);
         drop(j);
     }
+    direct_trim(); /* after the job: a CLOSE or revoke ends the client */
     uint32_t saved=irq_save();
     if (service) render3d_wire_caps(service,&caps_snapshot);
     else caps_snapshot=(struct ciuki_r3d_caps){0};
@@ -413,25 +463,39 @@ static int user_read(void *ctx,void *dst,uint32_t address,uint32_t bytes)
     if (!address || (uint64_t)address+bytes>UINT32_MAX) return -EFAULT;
     return ua_read(ctx,dst,address,bytes) ? -EFAULT : 0;
 }
-/* CONTROL_REF in the calling thread (see service_enter): the lease or
- * drawable authority and the same dispatch as the worker's DRM jobs, no
- * job, no arena, no hand-off. The caller's 28-byte record is the only
- * thing read here; the driver copies the ranges it names once. */
+/* CONTROL_REF and (fx-q3cpu round 4) CONTROL in the calling thread (see
+ * service_enter): the lease or drawable authority and the same dispatch as
+ * the worker's DRM jobs, no job, no hand-off. For CONTROL_REF the caller's
+ * 28-byte record is the only thing read here and the driver copies the
+ * ranges it names once; a CONTROL record is copied once into the direct
+ * buffer (see direct_take), as the worker's job arena held it. Nothing is
+ * copied back: the record is input, the results travel in the arguments,
+ * as on the worker path. */
 static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_args *a,uint64_t t_entry)
 {
     uint32_t pid=t->process->pid;
     struct drm_user_copy user={t->process->memory,user_read};
     struct drm_control_ref r={.user=&user};
-    int e=a->bytes ? (ua_read(t->process->memory,&r.ref,a->address,sizeof(r.ref)) ? -EFAULT : 0) : 0;
+    struct direct_buffer copy={0};
+    void *data=&r;
+    int e=0;
+    if (a->kind==CIUKI_DRM_CONTROL_REF)
+        e=a->bytes ? (ua_read(t->process->memory,&r.ref,a->address,sizeof(r.ref)) ? -EFAULT : 0) : 0;
+    else if (a->bytes) {
+        t->cleanup=direct_cleanup; t->operation=&copy;
+        e=direct_take(&copy,a->bytes);
+        if (!e && ua_read(t->process->memory,copy.data,a->address,a->bytes)) e=-EFAULT;
+        data=copy.data;
+    } else data=0;
     if (!e) {
         uint64_t t_request=submit_tsc();
         service_enter();
         uint64_t t_held=submit_tsc();
         if (!service || service->generation!=fbdev_get()->generation) e=-EACCES;
         else if (display_present_drm_live(pid,a->token,a->generation))
-            e=display_present_drm_control(service,pid,a,&r,a->bytes,drm_worker_dispatch);
+            e=display_present_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch);
         else if (display_drawable_drm_control && display_drawable_live && display_drawable_live(pid,a->token,a->generation))
-            e=display_drawable_drm_control(service,pid,a,&r,a->bytes,drm_worker_dispatch);
+            e=display_drawable_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch);
         else e=-EACCES;
         struct process *p=proc_find(pid);
         if (service && (!p || p->state!=PROC_LIVE)) render3d_process_exit(service,pid);
@@ -439,6 +503,8 @@ static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_a
         service_leave();
         if (!e) submit_steps_direct(pid,t_entry,t_request,t_held,t_done);
     }
+    if (t->operation==&copy) { t->cleanup=0; t->operation=0; }
+    direct_give(&copy);
     a->result=!e; a->error=e<0 ? (uint32_t)-e : 0;
     return 0;
 }
@@ -450,7 +516,8 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     if(a->action==CIUKI_R3D_DRM && a->kind!=CIUKI_DRM_QUERY && !drm_live(t->process->pid,a->token,a->generation)) {
         a->error=EACCES;return 0;
     }
-    if (a->action==CIUKI_R3D_DRM && a->kind==CIUKI_DRM_CONTROL_REF) return direct_control(t,a,t_entry);
+    if (a->action==CIUKI_R3D_DRM && (a->kind==CIUKI_DRM_CONTROL_REF || a->kind==CIUKI_DRM_CONTROL))
+        return direct_control(t,a,t_entry);
     bool prepared=false;
     if ((a->action==CIUKI_R3D_OPEN || (a->action==CIUKI_R3D_DRM && a->kind==CIUKI_DRM_OPEN)) && render3d_native_prepare) {
         int e=render3d_native_prepare();
@@ -536,7 +603,9 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
      * keeps the copied payload alive until wait unlink. */
     if (!e && !kwait_wait_until(&job_completions,job_done,j,deadline_after_ms(2000))) e=-ETIMEDOUT;
     if (!e) e=j->error;
-    if (!e && a->action==CIUKI_R3D_DRM && a->kind==CIUKI_DRM_CONTROL)
+    /* fx-q3cpu round 4: every DRM kind still handed to the worker (PRESENT,
+     * UPLOAD/READ, OPEN/CLOSE); CONTROL no longer is. */
+    if (!e && a->action==CIUKI_R3D_DRM && a->kind!=CIUKI_DRM_QUERY)
         submit_steps_add(t->process->pid,j,submit_tsc());
     if (!e && output) e=ua_write(t->process->memory,a->address,j->data,a->bytes);
     if (!e) { *a=j->args; a->result=1; }

@@ -25,6 +25,9 @@ struct savage3d_device;
 struct mesa_drm_config;
 struct savage3d_saved_state { uint32_t tile, bitmap[4], write_mask, power; };
 int savage3d_mesa_queue(struct savage3d_device *,const struct mesa_drm_config *,const uint32_t *,unsigned);
+/* fx-q3cpu round 4: the same words continued without a fence (a Mesa
+ * command buffer's earlier faked-DMA flushes; the last one is fenced). */
+int savage3d_mesa_queue_more(struct savage3d_device *,const struct mesa_drm_config *,const uint32_t *,unsigned);
 int savage3d_mesa_wait(struct savage3d_device *,uint64_t);
 int savage3d_mesa_sync(struct savage3d_device *);
 int savage3d_mesa_poll(struct savage3d_device *);

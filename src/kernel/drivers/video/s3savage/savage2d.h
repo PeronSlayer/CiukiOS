@@ -83,6 +83,9 @@ struct savage2d {
     unsigned drm_head, drm_count;
     uint16_t drm_observed;
     uint64_t drm_tail, drm_done;
+    /* fx-q3cpu round 4: words queued by savage2d_drm_queue_more, which a
+     * later fence covers (counter only, for records and tests). */
+    uint64_t drm_unfenced;
     /* fx-agpport Part B: the last ticket whose batch writes the visible
      * scanout (the presentation's queued front->scanout copy; Mesa 7.11.2
      * savageioctl.c:440-474 queues SAVAGE_CMD_SWAP in the command stream).
@@ -296,6 +299,10 @@ int savage2d_drm_stream(struct savage2d *,const uint32_t *,unsigned,unsigned *);
  * keeps the drawing claim across the completed-window presenter yield. */
 int savage2d_drm_continue(struct savage2d *,const uint32_t *,unsigned,unsigned *);
 int savage2d_drm_queue(struct savage2d *,const uint32_t *,unsigned,unsigned *,bool);
+/* fx-q3cpu round 4: the same without a fence or ring slot (a Mesa command
+ * buffer continued by a later call of the same control, as Linux's faked
+ * DMA flushes reach the BCI with no event between them). */
+int savage2d_drm_queue_more(struct savage2d *,const uint32_t *,unsigned,unsigned *,bool);
 int savage2d_drm_validate(const uint32_t *,unsigned);
 int savage2d_drm_wait(struct savage2d *,uint64_t);
 int savage2d_drm_poll(struct savage2d *);

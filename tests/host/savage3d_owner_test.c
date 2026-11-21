@@ -674,6 +674,14 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *words,unsigned n,unsig
     plane_note76(words,n,true);
     *done=n;s->drm_tail++;s->drm_count++;s->event_pending=true;s->cpu_safe=false;return 0;
 }
+/* fx-q3cpu round 4: a continued faked-DMA flush, without a fence or ring
+ * slot; the control's next savage2d_drm_queue ticket covers it. */
+int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *done,bool setup)
+{
+    (void)setup;assert(mesa_client3 && locked3 && !mesa_teardown3 && s==&engine3 && words && n);
+    plane_note76(words,n,true);
+    *done=n;s->drm_unfenced+=n;s->cpu_safe=false;return 0;
+}
 int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
 { assert(mesa_client3 && locked3 && s==&engine3 && ticket<=s->drm_tail);s->drm_done=ticket;return 0; }
 int savage2d_drm_poll(struct savage2d *s)

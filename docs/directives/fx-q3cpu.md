@@ -80,3 +80,19 @@ the model is pessimistic; keep calibrating it on the hardware figures.
    lacks the primitive, implement the primitive.
 5. Suites green (render3d all cases, kernel32, loader, gdi32, registry, installers, Mesa savage, ABI, test_teb_layout
    reported pre-existing: say which commit broke it), updated projection, report build/codex/fx-q3cpu-report.md.
+
+## Lead decisions on round 3 (2026-11-21 20:59) — round 4
+
+Round 3 committed on wt/q3cpu. The trial machine is away until tomorrow; host evidence only for now.
+1. Move the other eight DRM families to the same in-caller control path (Linux runs every DRM ioctl in the caller's
+   context; the platform glue is shared, AGENTS.md driver rule 3), with their host replays green.
+2. A command buffer refused part-way: follow Linux — refuse that buffer, keep accepting the client's next ones.
+3. Several fenced PIO windows for a buffer over the fake-DMA size: accepted if it is what savage_bci.c's faked DMA does
+   (cite the lines); otherwise copy upstream.
+4. RtlCompactHeap returning the largest free block (Windows) and GetProcessHeaps storing nothing when the array is too
+   small (NT): accepted.
+5. Fix the stale literal in test_teb_layout here (merge 0f3c6cbe4, cite it in the commit note of your report).
+   test_rage3d's link error (gl_kernel_window* in kernel_replay.c) belongs to the suite-reds work: leave it.
+6. The "CiukiOS preflight" (~part of the 4 ms with the verifier): Linux has only savage_state.c's verifier. Remove
+   any step that duplicates it or make it constant-cost, keeping every security check the verifier does not cover
+   (list them). Update the projection and the hardware procedure (section 9.6).

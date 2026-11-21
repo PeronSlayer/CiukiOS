@@ -35,7 +35,9 @@ struct ciuki_radeon_port {
     int fault;
 };
 
-/* The display worker (or a host test) runs one port operation at a time. */
+/* One port operation at a time: the render3d service reservation (the
+ * display worker's poll, or a CONTROL in the calling thread since fx-q3cpu
+ * round 4), or a host test. */
 void ciuki_radeon_enter(struct ciuki_radeon_port *);
 void ciuki_radeon_leave(void);
 /* Copy windows: the copied wire payload and the glue's result records are

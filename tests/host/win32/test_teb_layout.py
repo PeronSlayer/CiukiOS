@@ -44,9 +44,19 @@ class TebLayoutTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_h1_threads_get_a_whole_teb(self):
-        """Every H1 thread TEB is allocated and cleared with CIUKI_W32_TEB_SIZE, never a 4096-byte page."""
+        """Every H1 thread TEB is allocated and cleared with one size that holds the whole struct w32_teb
+        (CIUKI_W32_TEB_SIZE, or since fx-inst-msi 590cc3b9e the adapter's H1_TEB_BYTES with its static
+        assert), never a 4096-byte page.
+
+        fx-q3cpu round 4: the literal CIUKI_W32_TEB_SIZE check went stale in merge 0f3c6cbe4 (2026-11-19),
+        which took the integration branch's h1_game.c (H1_TEB_BYTES 8192) and kept this test."""
         text = (ROOT / 'tests/host/win32/installers/h1_game.c').read_text()
-        self.assertIn('t->teb = host.services.alloc(&host, CIUKI_W32_TEB_SIZE);', text)
+        alloc = re.search(r't->teb = host\.services\.alloc\(&host, (\w+)\);', text)
+        self.assertIsNotNone(alloc, 'H1 thread TEB allocation not found')
+        size = alloc.group(1)
+        if size != 'CIUKI_W32_TEB_SIZE':
+            self.assertIn(f'_Static_assert(sizeof(struct w32_teb) <= {size},', text)
+        self.assertIn(f'w32_fill(teb, 0, {size});', text)
         self.assertFalse(re.search(r'teb[^;\n]*\b4096\b', text))
 
 

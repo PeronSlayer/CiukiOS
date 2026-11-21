@@ -32,7 +32,7 @@ static int fault_control(void *ctx,unsigned command,void *data,size_t bytes) {
 }
 static void initial_scissor(void) {
     struct mock m={0}; struct mesa_drm_config c=layout();
-    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL};
     m.drm=mesa_drm_create(&host,&c); assert(m.drm && !mesa_drm_start(m.drm));
     /* A previous client left a large hardware clip. The new client's first
      * control flags and inclusive 1x1 scissor are both zero. */
@@ -73,7 +73,7 @@ static unsigned memo_buffer(drm_savage_cmd_header_t *commands,const struct mesa_
 }
 static void preflight_memo(void) {
     struct mock m={0}; struct mesa_drm_config c=layout();
-    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL};
     m.drm=mesa_drm_create(&host,&c); assert(m.drm && !mesa_drm_start(m.drm));
     drm_savage_init_t init_args=init(&c); assert(!control(&m,DRM_SAVAGE_BCI_INIT,&init_args,sizeof(init_args)));
     static drm_savage_cmd_header_t commands[1024];
@@ -92,9 +92,11 @@ static void preflight_memo(void) {
     /* A new command buffer validates every vertex again. */
     before=after; assert(!control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b)));
     mesa_drm_get_stats(m.drm,&after); assert(after.vertex_checks-before.vertex_checks==40);
-    /* A vertex first named by the last draw is still checked: NaN rejects. */
-    vertices[39*10]=0x7fc00000u; unsigned submits=m.submits;
-    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.submits==submits);
+    /* A NaN vertex is still checked: the first draw naming it is refused
+     * and emits nothing (fx-q3cpu round 4: what upstream emitted before it,
+     * the STATE and the scissor, reaches the engine, as Linux). */
+    vertices[39*10]=0x7fc00000u; unsigned draws=m.draws;
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.draws==draws);
     vertices[39*10]=0;
     /* Another layout (skip mask) of an already proven vertex checks again:
      * dword 5 is the unchecked specular colour without skip, but s0 once
@@ -104,19 +106,27 @@ static void preflight_memo(void) {
     commands[3+2].idx.skip=0x02;
     vertices[2*10+5]=0x7f800000u; /* Inf in a slot only the second layout validates */
     b.size=size; b.vb_size=3*10*4;
-    submits=m.submits;
-    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.submits==submits);
+    draws=m.draws; /* the first layout's draw goes out, the second is refused */
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.draws==draws+1);
     commands[3+2].idx.skip=0; assert(!control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))); /* first layout alone passes */
     vertices[2*10+5]=0;
     /* A STATE command between draws revalidates the target: an invalid
-     * destination after valid draws rejects the whole buffer. */
+     * destination after valid draws refuses the draw that would use it;
+     * the three draws before it reach the engine (Linux), the fourth not. */
     memset(commands,0,sizeof(commands));
     unsigned first=memo_buffer(commands,&c,3,3,3,front);
     unsigned second=memo_buffer(commands+first,&c,1,3,3,0u);
-    b.size=first+second; submits=m.submits;
-    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.submits==submits);
+    b.size=first+second; draws=m.draws;
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.draws==draws+3 && !m.state[SAVAGE_DESTCTRL_S4]);
+    /* The mirror is the engine's: the destination 0 the refused buffer left
+     * on the engine refuses a later buffer's draw too, until a STATE sets
+     * a valid one again. */
+    b.cmd_addr=commands+3; b.size=first-3; /* the three draws without their STATE */
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.draws==draws+3);
+    b.cmd_addr=commands; b.size=first;
+    assert(!control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b)) && m.draws==draws+6);
     mesa_drm_destroy(m.drm);
-    puts("Preflight memo: 50 indexed draws cost 1 target and 40 vertex checks (was 50 and 3000); new buffers, layouts and STATE commands validate again PASS");
+    puts("Savage checks in upstream's walk: 50 indexed draws cost 1 target and 40 vertex checks (was 50 and 3000); new buffers, layouts and STATE commands validate again; a refused draw emits nothing, its prefix reaches the engine PASS");
 }
 /* fx-q3cpu round 3: CIUKI_DRM_CONTROL_REF. The caller's three ranges are
  * read once each (stats.copied_bytes, recopied_bytes 0), the words reach
@@ -147,8 +157,8 @@ static int ref_submit(void *ctx,const uint32_t *words,unsigned count) {
 static void control_ref_path(void) {
     struct mesa_drm_config c=layout();
     struct ref_capture inline_capture={0},ref_capture={0};
-    struct mesa_drm_host hi={&inline_capture,allocate,deallocate,ref_submit,NULL,NULL};
-    struct mesa_drm_host hr={&ref_capture,allocate,deallocate,ref_submit,NULL,NULL};
+    struct mesa_drm_host hi={&inline_capture,allocate,deallocate,ref_submit,NULL,NULL,NULL};
+    struct mesa_drm_host hr={&ref_capture,allocate,deallocate,ref_submit,NULL,NULL,NULL};
     struct mesa_drm *a=mesa_drm_create(&hi,&c),*b=mesa_drm_create(&hr,&c); assert(a && b && !mesa_drm_start(a) && !mesa_drm_start(b));
     static drm_savage_cmd_header_t commands[2048]; static uint32_t vertices[200*10];
     memset(commands,0,sizeof(commands));
@@ -193,26 +203,90 @@ static void control_ref_path(void) {
     assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_EVENT_EMIT,0,&r,ref_read,&u,&event)==-22);
     /* Events take no record. */
     assert(!mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_EVENT_EMIT,0,NULL,ref_read,&u,&event) && event);
-    /* Upstream refuses a 4-vertex triangle list that the preflight passes
-     * (savage_dispatch_vb_prim: n % 3), after the group's first draw was
-     * emitted; its error path flushes that prefix to the engine (Linux
-     * savage_bci_cmdbuf DMA_FLUSH before done). The client is refused. */
+    /* Upstream refuses a 4-vertex triangle list (savage_dispatch_vb_prim:
+     * n % 3) after the group's first draw was emitted; its error path
+     * flushes that prefix to the engine (Linux savage_bci_cmdbuf DMA_FLUSH
+     * before done). fx-q3cpu round 4: as Linux, the client goes on. */
     memset(commands,0,sizeof(commands));
     unsigned at=memo_buffer(commands,&c,0,0,200,front);
     commands[at].prim.cmd=SAVAGE_CMD_VB_PRIM;commands[at].prim.prim=SAVAGE_PRIM_TRILIST;commands[at].prim.count=3;at++;
     commands[at].prim.cmd=SAVAGE_CMD_VB_PRIM;commands[at].prim.prim=SAVAGE_PRIM_TRILIST;commands[at].prim.count=4;at++;
     u=(struct ref_space){.range={{0x10000,commands,at*8},{0x40000,vertices,sizeof(vertices)},{0x80000,&clip,8}}};
     r=(struct ciuki_drm_cmdbuf_ref){0x10000,at*8,0x40000,sizeof(vertices),10,0x80000,1};
-    submits=ref_capture.m.submits;
+    submits=ref_capture.m.submits; unsigned draws=ref_capture.m.draws;
+    struct mesa_drm_stats before; mesa_drm_get_stats(b,&before);
     assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event)==-22 && ref_capture.m.submits==submits+1);
+    assert(ref_capture.m.draws==draws+1);
+    struct mesa_drm_stats after; mesa_drm_get_stats(b,&after);
+    assert(after.partial==before.partial+1 && after.rejected==before.rejected+1);
     r.command_bytes=(at-1)*8; /* the valid prefix alone */
+    assert(!mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event) && ref_capture.m.draws==draws+2);
+    assert(!mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_EVENT_EMIT,0,NULL,ref_read,&u,&event));
+    mesa_drm_destroy(a); mesa_drm_destroy(b); free(inline_capture.words); free(ref_capture.words);
+    printf("CONTROL_REF: %u words per buffer in %u fake-DMA flushes (largest %u), identical to the inline record; one copy per range (%llu bytes, 0 recopied); fault, malformed; a refusal after a flush leaves the client usable PASS\n",
+        (unsigned)(sb.words/2),(unsigned)sb.flushes,ref_capture.largest,(unsigned long long)sb.copied_bytes);
+}
+/* fx-q3cpu round 4 (lead decision item 3): with host.submit_more, a buffer
+ * larger than the faked DMA is one stream behind one fence, as Linux's
+ * faked DMA writes it into the BCI (savage_bci.c savage_dma_alloc flushes
+ * the full faked buffer and goes on; savage_fake_dma_flush emits no event):
+ * the continued flushes go to submit_more, only the last to submit; the
+ * words are the same as with a fence per flush. A refusal after continued
+ * flushes still ends with a fenced flush of the prefix, and a failing
+ * owner (a transport failure) ends the client. */
+struct fence_capture { struct ref_capture c; unsigned more,fenced,fail_at; uint32_t *open_words; };
+static int fence_submit(void *ctx,const uint32_t *words,unsigned count) {
+    struct fence_capture *f=ctx; f->fenced++;
+    if(f->fail_at && f->more+f->fenced==f->fail_at) return -5;
+    return ref_submit(&f->c,words,count);
+}
+static int fence_more(void *ctx,const uint32_t *words,unsigned count) {
+    struct fence_capture *f=ctx; f->more++;
+    if(f->fail_at && f->more+f->fenced==f->fail_at) return -5;
+    return ref_submit(&f->c,words,count);
+}
+static void continued_flushes(void) {
+    struct mesa_drm_config c=layout();
+    struct ref_capture plain={0}; struct fence_capture f={0};
+    struct mesa_drm_host hp={&plain,allocate,deallocate,ref_submit,NULL,NULL,NULL};
+    struct mesa_drm_host hf={&f,allocate,deallocate,fence_submit,NULL,NULL,fence_more};
+    struct mesa_drm *a=mesa_drm_create(&hp,&c),*b=mesa_drm_create(&hf,&c);
+    assert(a && b && !mesa_drm_start(a) && !mesa_drm_start(b));
+    static drm_savage_cmd_header_t commands[2048]; static uint32_t vertices[200*10];
+    memset(commands,0,sizeof(commands));
+    for(unsigned i=0;i<200*10;i++) vertices[i]=i%10<2 ? 0x43000000u+(i%7)*0x10000u : 0x3f000000u;
+    const uint32_t front=((c.front>>11)<<8)|20u|0x80000000u;
+    struct drm_clip_rect clip={0,0,640,480};
+    unsigned size=memo_buffer(commands,&c,40,120,200,front);
+    struct ref_space u={.range={{0x10000,commands,size*8},{0x40000,vertices,sizeof(vertices)},{0x80000,&clip,8}}};
+    struct ciuki_drm_cmdbuf_ref r={0x10000,size*8,0x40000,sizeof(vertices),10,0x80000,1};
+    uint32_t event=0;
+    assert(!mesa_drm_wire_control_ref(a,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event));
+    u.reads=0; u.bytes=0;
+    assert(!mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event));
+    struct mesa_drm_stats sa,sb; mesa_drm_get_stats(a,&sa); mesa_drm_get_stats(b,&sb);
+    assert(f.fenced==1 && f.more==sb.flushes-1 && f.more>=2 && sb.fences==1 && sa.fences==sa.flushes);
+    assert(plain.count==f.c.count && !memcmp(plain.words,f.c.words,plain.count*4) && f.c.m.draws==40);
+    /* The same buffer with an invalid triangle list as its last draw: the
+     * continued prefix and its fenced end reach the engine, the client goes on. */
+    unsigned at=size;
+    commands[at].prim.cmd=SAVAGE_CMD_VB_PRIM;commands[at].prim.prim=SAVAGE_PRIM_TRILIST;commands[at].prim.count=4;at++;
+    u.range[0].bytes=at*8; r.command_bytes=at*8;
+    unsigned fenced=f.fenced,draws=f.c.m.draws;
+    assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event)==-22);
+    assert(f.fenced==fenced+1 && f.c.m.draws==draws+40);
+    r.command_bytes=size*8;
+    assert(!mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event) && f.fenced==fenced+2);
+    /* A failing continued flush: words upstream emitted are lost, so the
+     * client is refused from then on. */
+    f.fail_at=f.more+f.fenced+1;
+    assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event)==-5);
+    f.fail_at=0;
     assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event)==-5);
     assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_EVENT_EMIT,0,NULL,ref_read,&u,&event)==-5);
-    /* The same refusal before any flush on the inline path's instance: a
-     * buffer the preflight refuses submits nothing and changes nothing. */
-    mesa_drm_destroy(a); mesa_drm_destroy(b); free(inline_capture.words); free(ref_capture.words);
-    printf("CONTROL_REF: %u words per buffer in %u fake-DMA flushes (largest %u), identical to the inline record; one copy per range (%llu bytes, 0 recopied); fault, malformed and post-flush refusal PASS\n",
-        (unsigned)(sb.words/2),(unsigned)sb.flushes,ref_capture.largest,(unsigned long long)sb.copied_bytes);
+    mesa_drm_destroy(a); mesa_drm_destroy(b); free(plain.words); free(f.c.words);
+    printf("Faked DMA as upstream: %u words in %u flushes, %u continued without a fence and 1 fenced, the same words as a fence per flush; refusal after continued flushes fenced, transport failure ends the client PASS\n",
+        (unsigned)sb.words,(unsigned)sb.flushes,(unsigned)(sb.flushes-sb.fences));
 }
 extern int cm_option_set(void *,const char *,int);
 static void option_defaults(void) {
@@ -236,40 +310,58 @@ static void triangle(void) {
     glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,1); glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,1); glVertex3f(-.5f,.5f,0);
     glEnd();
 }
+/* fx-q3cpu round 4: refusals as Linux's savage_bci_cmdbuf makes them. What
+ * upstream emitted before the refused command reaches the engine (DMA_FLUSH
+ * before done), the refused command emits nothing, and the client's next
+ * buffers are accepted. No refused draw ever reaches the engine. */
 static void verifier_rejections(struct mock *m) {
     drm_savage_cmd_header_t cmds[3]={0};
     struct drm_clip_rect box={0,0,640,480};
     drm_savage_cmdbuf_t b={.cmd_addr=cmds,.size=1,.box_addr=&box,.nbox=1};
-    unsigned submits=m->submits;
+    unsigned submits=m->submits,draws=m->draws,swaps=m->swaps;
+    const uint32_t dest=m->state[SAVAGE_DESTCTRL_S4],texaddr=m->state[SAVAGE_TEXADDR0_S4];
+    assert(dest && (texaddr&7u)==2u);
     cmds[0].state.cmd=SAVAGE_CMD_STATE; cmds[0].state.start=0xe0; cmds[0].state.count=1;
     assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* truncated */
     b.size=2; assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* unauthorized selector */
+    assert(m->submits==submits); /* refused first commands: nothing to flush */
     cmds[0].cmd.cmd=SAVAGE_CMD_SWAP; cmds[1].cmd.cmd=255;
     assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* valid prefix + invalid tail */
-    assert(m->submits==submits);
-    b.size=1; box.x2=641; assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22);
+    assert(m->swaps==swaps+1 && m->submits==submits+1); /* the prefix reaches the engine, as Linux */
+    submits=m->submits;
+    b.size=1; box.x2=641; assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* clip outside the drawable */
+    assert(m->submits==submits); /* a per-buffer check: nothing emitted */
     box.x2=640; cmds[0].prim.cmd=SAVAGE_CMD_DMA_PRIM;
-    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22);
+    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* no DMA buffers (upstream) */
     cmds[0].state.cmd=SAVAGE_CMD_STATE; cmds[0].state.start=0x34; cmds[0].state.count=1;
     ((uint32_t *)(cmds+1))[0]=0; /* visible-memory target */
     cmds[2].prim.cmd=SAVAGE_CMD_VB_PRIM; cmds[2].prim.count=3; b.size=3;
     uint32_t vertices[30]={0}; b.vb_addr=vertices; b.vb_size=sizeof(vertices); b.vb_stride=10;
     assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22);
-    assert(m->submits==submits);
+    assert(m->draws==draws && !m->state[SAVAGE_DESTCTRL_S4]); /* the STATE went out, the draw did not */
+    b.cmd_addr=cmds+2; b.size=1; /* a later buffer's draw sees what the engine has */
+    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m->draws==draws);
+    b.cmd_addr=cmds; b.size=3; ((uint32_t *)(cmds+1))[0]=dest; /* the client goes on */
+    assert(!control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b)) && m->draws==draws+1 && m->state[SAVAGE_DESTCTRL_S4]==dest);
+    draws=m->draws;
     memset(cmds,0,sizeof(cmds));
     cmds[0].state.cmd=SAVAGE_CMD_STATE;cmds[0].state.start=0x22;cmds[0].state.count=1;
     ((uint32_t *)(cmds+1))[0]=layout().texture+layout().texture_bytes-2048u+2u;
     cmds[2].prim.cmd=SAVAGE_CMD_VB_PRIM;cmds[2].prim.count=3;
     assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* Full 512-square footprint overruns pool. */
+    assert(m->draws==draws);
+    ((uint32_t *)(cmds+1))[0]=texaddr; b.size=2; assert(!control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b)));
     memset(cmds,0,sizeof(cmds));b.size=2;
     cmds[0].idx.cmd=SAVAGE_CMD_VB_IDX;cmds[0].idx.count=3;
     uint16_t *indices=(uint16_t *)(cmds+1);indices[0]=0;indices[1]=1;indices[2]=3;
-    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* index == vertex count */
+    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* index == vertex count (upstream accepts it) */
     b.size=1;cmds[0].prim.cmd=SAVAGE_CMD_VB_PRIM;cmds[0].prim.start=0;vertices[0]=0x7fc00000u;
     assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* NaN position */
     vertices[0]=0;vertices[6]=0x7fc00000u;
     assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* NaN texture coordinate */
-    assert(m->submits==submits);
+    assert(m->draws==draws);
+    vertices[6]=0; assert(!control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b)) && m->draws==draws+1);
+    submits=m->submits;
     drm_savage_event_wait_t future={.count=UINT32_MAX};
     assert(control(m,DRM_SAVAGE_BCI_EVENT_WAIT,&future,sizeof(future))==-22);
     drm_savage_event_emit_t invalid={.flags=4};
@@ -302,7 +394,7 @@ static void rgb565_frame(void) {
     struct mesa_drm_config c={.chipset=7,.width=640,.height=480,.color_bits=16,.depth_bits=16,
         .heap_first=0x100000,.heap_bytes=0xf00000,.front=0x100000,.back=0x200000,.depth=0x300000,
         .color_pitch=1280,.depth_pitch=1280,.texture=0x400000,.texture_bytes=0xb00000};
-    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL};
     m.drm=mesa_drm_create(&host,&c); assert(m.drm);
     drm_savage_init_t i=init(&c); i.depth_bpp=16;
     assert(!control(&m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i)));
@@ -367,7 +459,7 @@ static void agp_heap_frame(void) {
     env=(struct agp_env){0};
     struct mesa_drm_config c=layout();
     c.texture_bytes=0x40000; c.agp_texture=0xe0000000u; c.agp_texture_bytes=16u<<20;
-    struct mesa_drm_host host={&env.m,allocate,deallocate,submit,NULL,NULL};
+    struct mesa_drm_host host={&env.m,allocate,deallocate,submit,NULL,NULL,NULL};
     env.m.drm=mesa_drm_create(&host,&c); assert(env.m.drm);
     drm_savage_init_t i=init(&c);
     assert(control(&env.m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i))==-22);             /* no AGP map named */
@@ -418,10 +510,13 @@ static void agp_heap_frame(void) {
     cmds[0].state.cmd=SAVAGE_CMD_STATE;cmds[0].state.start=0x22;cmds[0].state.count=1;
     ((uint32_t *)(cmds+1))[0]=c.agp_texture+c.agp_texture_bytes-2048u+3u;
     cmds[2].prim.cmd=SAVAGE_CMD_VB_PRIM;cmds[2].prim.count=3;
+    /* fx-q3cpu round 4: the address is inside the map, so upstream emits
+     * the STATE (Linux); the CiukiOS footprint check refuses the draw. */
+    unsigned draws=env.m.draws;
+    assert(control(&env.m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && env.m.draws==draws);
     unsigned submits=env.m.submits;
-    assert(control(&env.m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22);
-    ((uint32_t *)(cmds+1))[0]=0xd0000000u+3u;   /* below the map */
-    assert(control(&env.m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && env.m.submits==submits);
+    ((uint32_t *)(cmds+1))[0]=0xd0000000u+3u;   /* below the map: upstream refuses the STATE itself */
+    assert(control(&env.m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && env.m.submits==submits && env.m.draws==draws);
     glDeleteTextures(1,&texture); cm_destroy(ctx);
     mesa_drm_destroy(env.m.drm);
     /* The same address on a client without an AGP heap. */
@@ -429,7 +524,9 @@ static void agp_heap_frame(void) {
     struct mock m={0}; host.ctx=&m; m.drm=mesa_drm_create(&host,&local); assert(m.drm);
     i=init(&local); assert(!control(&m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i)));
     ((uint32_t *)(cmds+1))[0]=addr;
-    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && !m.submits);
+    /* No texture is enabled yet, so upstream emits the STATE; the draw is
+     * refused (no AGP heap, no client targets) and never reaches the engine. */
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && !m.draws);
     struct mesa_drm_config bad=layout(); bad.agp_texture=0xe0000800u; bad.agp_texture_bytes=4096;
     assert(!mesa_drm_create(&host,&bad));   /* unaligned map */
     bad.agp_texture=0xe0000000u; bad.agp_texture_bytes=0;
@@ -446,9 +543,10 @@ int main(int argc,char **argv) {
     if(argc==1) rgb565_frame();
     if(argc==1) agp_heap_frame();
     if(argc==1) control_ref_path();
+    if(argc==1) continued_flushes();
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
-    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL};
     m.drm=mesa_drm_create(&host,&c); assert(m.drm);
     drm_savage_init_t i=init(&c); assert(!control(&m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i)));
     unsigned char *fb=calloc(1,0x1000000),*aperture=calloc(1,0x5000000); assert(fb && aperture);

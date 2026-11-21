@@ -1163,6 +1163,59 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
     gpu_ring_queued(s,s->io.now_us(s->io.ctx));
     s->stream.stage="queued"; *done=at; return 0;
 }
+/* fx-q3cpu round 4 (lead decision 2026-11-21 20:59 item 3): the words of a
+ * Mesa command buffer that continue in a later call of the same control,
+ * without a fence. Linux v6.1.100 savage_bci.c: faked DMA pages do not age
+ * (savage_dma_wait returns at once for &dev_priv->fake_dma) and
+ * savage_fake_dma_flush writes each page into the BCI behind BEGIN_BCI's
+ * FIFO credit only, with no event or WAIT; savage_dma_alloc flushes the
+ * faked buffer when it is full and goes on filling it. So a command buffer
+ * larger than the faked buffer reaches the BCI as one stream: only the
+ * control's last flush is fenced (savage2d_drm_queue). Same checks, FIFO
+ * budget, window and setup words as savage2d_drm_queue; no ring slot, no
+ * tag, so the hardware event namespace is unchanged; the fence of the next
+ * savage2d_drm_queue (or savage2d_drm_finish's idle wait) covers these
+ * words. */
+int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done,bool setup)
+{
+    if (done) *done=0;
+    if (!s || !done) return -EINVAL;
+    int valid=savage2d_drm_validate(p,n); if (valid) return valid;
+    if (!s->active || s->quarantined) return -EIO;
+    if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER) return -EOPNOTSUPP;
+    if (settle_marked(s)) return -EIO;
+    if (s->cpu_safe) {
+        uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+        if (raw==UINT32_MAX) return fail(s,"dead_event_mmio");
+        s->drm_observed=(uint16_t)raw; s->event_tag=(uint16_t)raw;
+    }
+    uint64_t start=s->io.now_us(s->io.ctx),deadline=start+RENDER3D_WAIT_US;
+    if (!s->drm_overlap && s->drm_count && s->drm_ring[s->drm_head].deadline<deadline)
+        deadline=s->drm_ring[s->drm_head].deadline;
+    struct bci_budget budget={.untimed=true,.deadline=deadline,.yield_after=start+WAIT_US};
+    s->stream=(struct savage_stream_record){.stage="feed",.total=n};
+    struct bci_budget window={.start=start};
+    s->cpu_safe=false; s->submitted=true;
+    s->io.drain(s->io.ctx); fifo_free=0; fifo_busy=false;
+    int e=0; unsigned at=0;
+    if (setup) {
+        const uint32_t mask[]={0x960100d7u,UINT32_MAX};
+        e=fifo_send_budget(s,mask,2,&budget);
+    }
+    while (!e && at<n) {
+        if (at && (window_closed(s,&window) || budget.reads>=SLICED_POLLS)) { s->stream.closed=true; break; }
+        unsigned size=mesa_packet_size(p+at,n-at);
+        e=fifo_send_budget(s,p+at,size,&budget);
+        if (!e) { at+=size; s->stream.commands++; }
+    }
+    fifo_free=0; fifo_busy=false;
+    stream_merge(s,&budget); s->stream.words=at; s->stream.error=e;
+    s->stream.us=s->io.now_us(s->io.ctx)-start;
+    if (e) return render3d_hang(s);
+    s->drm_unfenced+=at;
+    gpu_ring_queued(s,s->io.now_us(s->io.ctx));
+    s->stream.stage="queued"; *done=at; return 0;
+}
 /* One window for the whole list: a list that does not fit is refused with
  * the engine proven idle (-ETIMEDOUT, contained), never left half-written. */
 int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)

@@ -30,8 +30,17 @@ below are shared by subsequent graphics families.
 - UPLOAD/READ select a texture or attachment with `format`, and a byte offset
   with `resource`. They copy bounded RAM blocks. Clients receive private heap
   offsets, never physical addresses, MMIO mappings or hardware DMA authority.
-- Every mutable request runs on the existing display worker under a verified
-  live display lease and frame exclusion. The read-only DRM QUERY exception
+- Every mutable request runs under the render3d service reservation, one
+  holder at a time, under a verified live display lease and frame exclusion.
+  The display worker's poll takes it for the requests it runs (OPEN, CLOSE,
+  UPLOAD/READ, PRESENT and the poll's own work); CONTROL and CONTROL_REF run
+  in the calling thread, as a Linux DRM ioctl runs in the caller's process
+  context (`drm_ioctl` -> `drm_ioctl_kernel`, Linux v6.1.100
+  `drivers/gpu/drm/drm_ioctl.c`), with the reservation standing for
+  `drm_global_mutex` (fx-q3cpu rounds 3 and 4, `docs/validation/fx-q3cpu.md`
+  sections 9 and 10). A CONTROL record is copied once into a retained kernel
+  buffer before the reservation is taken; CONTROL_REF (Savage) names the
+  caller's ranges, which the driver copies once. The read-only DRM QUERY exception
   uses the nominated owner's layout planner without reserve/open/clear/DMA
   operations and grants no rendering authority; see
   [the private capability contract](wine9-direct3d-port.md#private-capability-query). Closing or revoking the lease cannot

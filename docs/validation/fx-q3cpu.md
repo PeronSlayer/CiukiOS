@@ -873,6 +873,8 @@ between that and 25 ms per frame:
 
 ### 9.6 Hardware procedure (round 3)
 
+Superseded by section 10.6 (round 4), which adds the round-4 records.
+
 1. Canonical image from the integrated tree (`make build-full` under the
    usual scope). `opengl32.dll`'s Savage wire sends `CONTROL_REF` (32-bit);
    no build variant exists or is needed.
@@ -893,3 +895,258 @@ between that and 25 ms per frame:
      ends the client with `-EIO`).
 4. A Quake III that stops at its first frame with `[3d] mesa control_error
    ... command=1` names a `CONTROL_REF` refusal (error and record in the log).
+
+## 10. Round 4 (lead decisions 2026-11-21 20:59)
+
+Implementer date 2026-11-21 21:26-23:26 CET. Host evidence only: no QEMU, no
+image build, no hardware run (the trial machine is away). Commands and exit
+codes: `build/codex/q3cpu-report.md`; logs `build/codex/q3cpu4/`.
+
+### 10.1 Every DRM family's CONTROL in the calling thread (decision 1)
+
+**Source.** Linux v6.1.100 `drivers/gpu/drm/drm_ioctl.c` (section 9.1):
+`drm_ioctl` copies the ioctl argument into kernel memory (a 128-byte
+`stack_kdata`, `kmalloc` above it) and calls `drm_ioctl_kernel`, which runs
+the handler in the calling task, under `drm_global_mutex` for an ioctl
+without `DRM_UNLOCKED`. That holds for every DRI1 family CiukiOS ports
+(mach64, r128, radeon, mga, i810, sis, unichrome; for example
+`third_party/linux-dri1-drm/r128/r128_state.c` 1636 `R128_VERTEX` and
+`via/via_dri1.c` 3593 `VIA_CMDBUFFER`, both `DRM_AUTH` only). Nouveau's
+ioctls (Linux 3.3, `third_party/linux-nouveau-3.3/drivers/gpu/drm/nouveau/
+nouveau_channel.c` 484, `NOUVEAU_GEM_PUSHBUF` `DRM_UNLOCKED|DRM_AUTH`) run in
+the caller without the global mutex, serialized by the driver's own locks,
+which the CiukiOS port reduces to the one-operation-at-a-time rule that the
+reservation now provides. tdfx's DRI1 module has no command ioctl (Glide
+writes the FIFO); its CiukiOS CONTROL is the copied FIFO submission. The lead's
+directive says eight families; the tree has nine besides Savage (the list
+above), and all nine are covered, because the change is in the shared glue.
+
+**What changed (shared glue only, `src/kernel/core/render3d_transport.c`).**
+`w32_render3d_call` sends `CIUKI_DRM_CONTROL` to `direct_control`, the round-3
+CONTROL_REF path: the caller's thread takes the service reservation (the
+counterpart of `drm_global_mutex`, held by the display worker around its whole
+poll), checks the lease or drawable authority and dispatches through the same
+`display_present_drm_control`/`display_drawable_drm_control` →
+`drm_dispatch` → family `control` as the worker did. No job, no arena, no
+worker wake-up, no completion wait.
+
+- **One copy.** The CONTROL record is read once (`ua_read`) into a *direct
+  buffer*, the stand-in for Linux's `kmalloc` of the argument: one retained
+  buffer, taken by the caller before the copy (outside the reservation, as
+  Linux copies before `drm_global_mutex`), given back after the control,
+  freed by the worker's poll once no DRM client is open (`direct_trim`); a
+  second caller that finds it taken allocates its own on the same
+  `R3D_RAM_LIMIT` ledger. A stopped caller gives it back through
+  `proc_thread.cleanup`. Nothing is copied back: the record is input and
+  results travel in the arguments (`sequence_lo/hi`), exactly as on the
+  worker path.
+- `[3d] submit`: the controls of every family count as `direct`; the worker's
+  `wake/housekeeping/resume` fields now cover every DRM kind still handed to
+  the worker (PRESENT, UPLOAD/READ, OPEN/CLOSE), so `jobs - direct` is the
+  frame's presentations and transfers, as the round-3 procedure assumed (it
+  counted only worker CONTROLs, which no longer exist).
+- Comments: `abi.h` (CONTROL joins CONTROL_REF in the calling thread; no
+  record or number changed, the ABI section passes and the API reference was
+  regenerated), `docs/design/mesa-drm-port.md` (the contract: every mutable
+  request under the service reservation; CONTROL/CONTROL_REF in the caller),
+  and the families' serialization notes (`mach64`, `rage128`, `radeon2d`,
+  `nv2d`, `tdfx` `mesa_platform.c`, `radeon2d/mesa/port.h`,
+  `nv2d/mesa/include/ciuki_nouveau_linux.h`, `sis/mesa_linux.h`): one port
+  operation at a time is now guaranteed by the reservation, not by the worker
+  being the only caller.
+- **Audit for waits on the worker.** A control in the caller holds the
+  reservation, so a control that waited for the worker's poll would deadlock
+  until its own timeout. Only nouveau has a `poll` op (`drm_reap` →
+  `nv_mesa_poll`), and its control steps the port's work itself
+  (`ciuki_nv_wait_step` in `nv_mesa_control`); every other family waits on
+  its engine with its own bounded loops inside its presenter 3D section
+  (mesalock). Savage's ring-full wait (`savage2d_drm_queue` →
+  `savage2d_drm_wait`) polls the engine itself. No control depends on the
+  worker.
+- **Copies against Linux.** The families whose Linux ioctl names a user
+  buffer that the port copies with `copy_from_user` (rage128, radeon,
+  unichrome, nouveau: their ports map it to a memcpy) still copy the record a
+  second time, from the direct buffer, as they copied from the worker's arena
+  before: one copy more than Linux. Removing it is a per-family `CONTROL_REF`
+  record like Savage's (ABI rows, user wire), decision 1 in the report.
+
+Host evidence: `render3d_completion_test.c` on the production transport
+(`test_q3perf3`): 2 001 controls in the calling thread, no worker poll, no
+allocation after the first, the stop hook set inside each and cleared after
+it, every one counted `direct`; EFAULT, a poll holding the service, a revoked
+lease, a second caller with the buffer taken, and close/revoke freeing the
+buffer. The family replays call `drm_dispatch` directly, so the transport
+change does not alter them; all of them stay green (report, verification
+table).
+
+### 10.2 A command buffer refused part-way (decision 2)
+
+As Linux v6.1.100 `savage_state.c` `savage_bci_cmdbuf` (lines 1019-1214 of the
+pinned file after this round's three hooks): a refusal after commands were
+emitted flushes them (`DMA_FLUSH()` before `goto done` at 1117, 1151, 1164,
+1182, 1188 and 1199) and returns the error; the client's next buffers are
+accepted. `mesa_drm.c` no longer refuses
+the client after such a buffer, no longer restores upstream's shadow state or
+the register mirror after a refusal (Linux keeps its shadow state), and flushes
+words upstream left in the faked buffer when a draw refusal returns without
+`DMA_FLUSH` (the `savage_dispatch_draw` call at 1131-1138, `goto done` with no
+flush; Linux sends those words with its next flush).
+
+The reason round 3 refused the client was the CiukiOS preflight's register
+mirror: it mirrored the whole buffer before the first word was emitted, so
+after a partial buffer it described registers the engine never received
+(for example `[STATE dest=other][STATE refused by upstream][STATE
+dest=client]` left the engine on `other` and the mirror on the client's
+buffer, and a later draw would have been checked against the wrong
+destination). The mirror is now written only by a STATE command upstream has
+accepted and is about to emit (10.4), so it always describes what the engine
+has. Only a **transport** failure ends the client (`-EIO` afterwards): the
+owner's PIO failing, or the per-ioctl output bound (131 072 words, a CiukiOS
+bound on PIO time) being exceeded; then words upstream produced never reached
+the engine and neither its shadow state nor the mirror describes the engine.
+
+Mesa still exits on any refused buffer (`savageioctl.c`
+`savageFlushCmdBufLocked`), so Quake III never sends a buffer after a refusal;
+the change matters for other clients and for the record (`[3d] mesa close ...
+partial=`).
+
+### 10.3 Faked DMA flushes without a fence (decision 3)
+
+Upstream (`third_party/linux-savage-drm/savage_bci.c`, Linux v6.1.100):
+- `savage_dma_wait` 358-360: "Faked DMA buffer pages don't age." It returns
+  at once for `&dev_priv->fake_dma`: no event is waited for;
+- `savage_dma_alloc` 381-435: when the faked buffer is full it calls
+  `dev_priv->dma_flush` (403) and goes on filling it from page 0;
+- `savage_fake_dma_flush` 523-558: each used page is written into the BCI
+  behind `BEGIN_BCI` (FIFO credit only); no event, no WAIT.
+
+So a command buffer larger than the faked buffer reaches the BCI as one
+stream with no fence between its flushes. Round 3's "several fenced PIO
+windows" (each flush a separate owner window with WAIT + event tag) is not
+what upstream does; round 4 copies upstream:
+- `mesa_drm_host.submit_more` (optional, last member): `savage_dma_alloc`'s
+  flush (`dev_priv->dma_flush` = `ciuki_fake_dma_flush`) goes there without a
+  fence; `DMA_FLUSH()` (redefined in `mesa_drm.c` after including
+  `savage_bci.c`, glue only) and the ioctl's own final flush go to `submit`,
+  whose fence covers the whole control.
+- Owner: `savage2d_drm_queue_more` (`owner.c`) sends the words with the same
+  checks, FIFO budget, window and setup words as `savage2d_drm_queue`, but no
+  fence, no tag and no ring slot (`drm_unfenced` counts them);
+  `savage3d_mesa_queue_more` and the owner's `mesa_submit_more` route it. The
+  synchronous adapter (`async_ready` false) keeps one fenced and restored
+  window per call, because it has no open stream to continue.
+- The owner's own time-slicing of one long queue call into several windows
+  (`window_closed`, `WAIT_US`) is unchanged: it is the owner's latency bound
+  for the desktop, not a faked-DMA flush.
+
+Host evidence: `mesa_savage_test.c continued_flushes` (48 047 words in 14
+flushes: 13 continued without a fence and 1 fenced; the same words as with a
+fence per flush; a refusal after continued flushes ends with a fenced flush of
+the prefix; a failing continued flush ends the client), `mesa_fifo_test.c`
+(continued words: no tag, no ring slot, the next fenced queue's ticket and
+`savage2d_drm_finish` cover them), and the i686 and 64-bit WGL replays with
+`submit_more` in the mock (`mesa_mock.h` carries the submission's state and
+scissor blocks across the continuation; no draw relies on an earlier
+submission's state).
+
+Quake III's controls average 3 096 words, below the 4 096-word faked buffer,
+so most of them were one window already; the change removes one fence per
+extra flush of the larger ones.
+
+### 10.4 The CiukiOS preflight (decision 6)
+
+The preflight was a separate pass over the whole copied buffer before
+upstream's own walk. It is gone. Each check it made is either removed,
+because upstream's verifier makes it, or kept and run once, where upstream
+dispatches the command it concerns, through three `#ifdef CIUKI_DRM_PORT`
+calls in `third_party/linux-savage-drm/savage_state.c` (inventory row in
+`docs/validation/fx-mesasavage.md`): `ciuki_savage_state` after
+`savage_verify_state_s4` (line 242), `ciuki_savage_draw` after
+`savage_dispatch_vb_prim`'s range check (509) and after
+`savage_dispatch_vb_idx`'s stride check (769), each before the command's
+words are emitted.
+
+**Removed (upstream's `savage_state.c` checks the same):** a command running
+past the buffer (`savage_bci_cmdbuf`: VB_IDX/DMA_IDX 1113-1119, STATE
+1147-1153, CLEAR 1160-1166); unknown commands (1179-1184); DMA_PRIM/DMA_IDX
+without DMA buffers (`savage_dispatch_dma_prim` 307-310 and
+`savage_dispatch_dma_idx` 574-577, "called without dma buffers"); a STATE outside 0x1e..0x39 (`savage_verify_state_s4`); texture
+addresses with reserved bits or outside the texture/AGP heap
+(`savage_verify_texaddr`); primitive type and vertex count; skip flags above
+`SAVAGE_SKIP_ALL_S4`; a vertex size above the stride; a VB_PRIM range outside
+the vertex buffer; `dma_idx`/`discard` (ignored upstream without DMA buffers);
+CLEAR flag bits outside FRONT/BACK/DEPTH (ignored upstream, no effect); and
+the per-ioctl save and restore of upstream's state and the mirror (Linux keeps
+its shadow state).
+
+**Kept: the security checks upstream does not make** (Linux trusts the
+authenticated DRI client; CiukiOS binds everything to the client's own heap
+and drawable):
+
+| Check | Where, how often | Why upstream does not cover it |
+| --- | --- | --- |
+| clip rectangles inside the drawable (x1<x2, y1<y2, x2<=width, y2<=height) | `buffer_checks`, once per buffer (at most 64) | Linux uses the client's cliprects as given; they place CLEAR's and SWAP's rectangles and the scissor |
+| destination = the client's front or back descriptor, depth = the client's depth descriptor | `ciuki_savage_draw`, once per draw after a STATE (cached) | `savage_verify_state_s4` checks only texture addresses; DESTCTRL/ZBUFOFF are unchecked |
+| every enabled texture's whole footprint (all mip levels to dMax) in the texture or AGP heap | same | upstream checks only that the base address lies in the heap |
+| palette address inside the texture heap | `ciuki_savage_state`, per STATE | TEXPALADDR is not checked upstream |
+| each index strictly below the vertex count | `ciuki_savage_draw`, per index | `savage_dispatch_vb_idx` refuses only `idx > vb_size/(vb_stride*4)`, so an index equal to the count reads one vertex past the copied buffer |
+| each named vertex finite, position inside the 4096 range | `ciuki_savage_draw`, once per distinct vertex and layout per buffer (stamp memo, one compare per index) | no vertex scan upstream |
+| arena bounds (64 KiB commands, 256 KiB vertices, 64 boxes), stride <= 10, dword vertex data | `stage_copy`/`buffer_checks`, once per buffer | CiukiOS's bounded arena (Linux kmallocs any size) |
+| at most 131 072 emitted words per ioctl | `fake_flush` | CiukiOS bound on PIO time under the presenter section |
+| no direct BCI word except the event's | `mesa_drm_bci_write` | the owner fences every window itself |
+
+**Cost.** Host micro-benchmark (`build/codex/q3cpu4/bench.txt`): one Quake
+III-sized buffer (full S4 STATE block, 4 indexed draws of 78 indices over 280
+vertices, 3 156 output words) through `mesa_drm_ioctl`, i686 `-O2
+-march=pentium3`, median of 9: **2 604 ns** in round 3, **2 098 ns** now
+(-19 %); upstream's verifier and the glue alone (checks short-circuited, a
+diagnosis build) 1 591 ns. The CiukiOS share falls from 1 013 ns (39 %) to
+507 ns (24 %); what remains is one stamp compare per index and one validation
+per distinct vertex, the targets check once per STATE, and the boxes once per
+buffer. x86-64: 1 678 → 1 487 ns.
+
+### 10.5 Projection after round 4
+
+No hardware figure exists for rounds 2-3 yet; the model stacks on section 9.5
+(28.2-31.0 ms per frame, 32-35 fps).
+
+| Change | ms/frame | Basis |
+| --- | ---: | --- |
+| preflight pass removed, checks inside upstream's walk, no per-ioctl state save | -0.6 to -0.7 | -19 % of the per-control verifier cost (10.4) on the T23's ~120-135 us per control left after round 3 (156 us measured in round 2, minus the staged-output pass round 3 removed), x 26.5 controls |
+| one fence per control instead of one per faked-DMA flush | < -0.1 | most Quake III controls fit one 4 096-word flush (average 3 096 words) |
+| other families in the caller | 0 | not on the T23 path |
+
+Frame 27.5-30.4 ms: **33-36 fps** by the model; with round 1's measured
+under-estimate (8-23 %), up to about 39 fps. **40 fps is still not shown.**
+The remaining levers are those of 9.5: the PIO itself (5.4-5.8 ms,
+upstream-equivalent), the verifier (now about 3.3 ms with its CiukiOS share
+about 0.8 ms), the full register state per command buffer (0.2-0.3 ms,
+`ctxOwner = 0`) and Quake III with Mesa TNL in the game thread (13-16 ms, to
+be named by `[3d] prof64`).
+
+### 10.6 Hardware procedure (rounds 3 and 4; replaces 9.6)
+
+1. Canonical image from the integrated tree (`make build-full` under the
+   usual scope). No build variant exists or is needed.
+2. `acc-t23` first (fx-accept), then `games.q3.timedemo`; the timedemo's fps
+   against 27.1 (round 1) and 20.0 (before).
+3. Records over the timedemo seconds of the Quake III pid:
+   - `[3d] submit`: `direct` = the controls per second (every Savage
+     command, now also any family's CONTROL); `jobs - direct` = the frame's
+     worker jobs (PRESENT, transfers); `lock_us`/`max_lock_us` the waits for
+     a worker poll; `dispatch_us / direct` the per-control cost in the game
+     thread; `wake_us`, `housekeeping_us`, `resume_us` only from the
+     remaining worker jobs;
+   - `[3d] cpu`: `display_us` down to the presents and polls; `game_us` up by
+     the verifier and PIO;
+   - `[3d] control`: `controls` and `verify_us` per control, to compare with
+     round 2's 156 us (expected about 100-125 us);
+   - `[3d] prof` / `[3d] prof64`: the hot functions (resolve with the link
+     maps);
+   - `[3d] mesa close ... flushes= fences= partial=`: `fences` about equal to
+     the controls that emitted words, `flushes - fences` the continued faked-DMA
+     flushes; `partial` and `control_errors` must stay 0 for Quake III (Mesa
+     exits on any refusal).
+4. A Quake III that stops at its first frame with `[3d] mesa control_error
+   ... command=1` names a refused command buffer (error and record in the
+   log); after a transport failure every later control answers `-EIO` (5).

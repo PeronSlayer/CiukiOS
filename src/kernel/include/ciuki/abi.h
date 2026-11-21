@@ -5639,7 +5639,8 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
 
 /* F7 copied render3d records. Addresses name bounded user RAM, never VRAM.
  * Dispatch runs on the existing display worker, except CIUKI_DRM_CONTROL_REF
- * (fx-q3cpu round 3), which runs in the calling thread. State enum ordinals follow
+ * (fx-q3cpu round 3) and CIUKI_DRM_CONTROL (round 4), which run in the
+ * calling thread. State enum ordinals follow
  * the native render3d contract; unknown state is rejected before submission. */
 #define W32_RENDER3D 514u
 #define CIUKI_R3D_VERSION 4u

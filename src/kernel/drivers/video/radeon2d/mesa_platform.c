@@ -286,8 +286,10 @@ static int initialize(void *ctx, const struct radeon_mesa_config *c)
  * and the 2D registers saved and restored around every CP use (saved_2d) are
  * also used by the desktop's 2D requests and cursor, by stop/LeaveVT and by
  * the DOS mode provider, all under the fbdev presenter. A Mesa DRM operation
- * runs on the display worker without it (display_present_drm_control
- * releases lease_lock before dispatching), so the dispatcher client
+ * runs under the render3d service reservation (the display worker's poll,
+ * or since fx-q3cpu round 4 a CONTROL in the calling thread) without it
+ * (display_present_drm_control releases lease_lock before dispatching), so
+ * the dispatcher client
  * (mesa_owner.c) runs each operation that reaches the engine inside one
  * presenter 3D section (fbdev_render3d_enter: presenter mutex, drawing
  * claim, 2D engine synchronised), as the Savage owner brackets its BCI

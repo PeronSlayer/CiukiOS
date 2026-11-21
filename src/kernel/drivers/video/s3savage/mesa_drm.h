@@ -15,6 +15,11 @@ struct mesa_drm_host {
      * posts PIO; tail identifies it and wait proves an ordered prefix. */
     uint64_t (*tail)(void *);
     int (*wait)(void *,uint64_t);
+    /* fx-q3cpu round 4, optional: a faked-DMA flush that the same ioctl
+     * continues (Linux savage_dma_alloc's flush of a full faked buffer):
+     * the words without a fence; the ioctl's last flush goes to submit,
+     * whose fence covers them. Absent: every flush goes to submit. */
+    int (*submit_more)(void *,const uint32_t *,unsigned);
 };
 struct mesa_drm_config {
     uint32_t chipset,width,height,color_bits,depth_bits;
@@ -25,14 +30,19 @@ struct mesa_drm_config {
      * agp_textures map (savage_bci.c savage_do_init_bci). */
     uint32_t agp_texture,agp_texture_bytes;
 };
-/* fx-q3perf4: vertex_checks/target_checks count the CiukiOS preflight's
- * per-vertex and per-target validations (each unique vertex and layout once
- * per command buffer; targets once per state change). */
+/* fx-q3perf4: vertex_checks/target_checks count the CiukiOS per-vertex and
+ * per-target validations (each unique vertex and layout once per command
+ * buffer; targets once per state change). */
 /* fx-q3cpu round 3: copied_bytes is the single copy of the command
  * buffers (stage_copy), recopied_bytes what upstream copied again because a
  * buffer was not where its own allocation landed (0 by construction),
  * flushes the fake-DMA flushes handed to host.submit. */
-struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes; };
+/* fx-q3cpu round 4: fences counts the flushes handed to submit (one per
+ * ioctl that emitted words; flushes - fences went to submit_more), partial
+ * the refused command buffers whose emitted prefix reached the engine (as
+ * Linux; the client goes on). draws counts vertex-buffer draws as upstream
+ * dispatches them, once per clip rectangle. */
+struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes,fences,partial; };
 struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *,const struct mesa_drm_config *);
 void mesa_drm_destroy(struct mesa_drm *);
 /* Private UAPI command argument after the outer transport has copied it and
