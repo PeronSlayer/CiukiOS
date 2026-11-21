@@ -848,7 +848,7 @@ Open points after round 3 (2026-11-21):
   the store, not of the command. (fx-schtasks, 2026-11-21: ONLOGON and ONIDLE `/I minutes` are
   in the store, the service, the GUI and the command, and ONSTART runs once per boot; see
   `system-tools.md`, "Event triggers". Round 2, same day: MINUTE and HOURLY (a daily series, `/MO`, `/RI`, `/ET`,
-  `/DU`, `/K`), `/MO` for DAILY, WEEKLY and MONTHLY, `/M`, `/ED` and `/RU` for an administrator are in the store, the
+  `/DU`, `/K`; round 3: `/QUERY` shows Minute or Hourly), `/MO` for DAILY, WEEKLY and MONTHLY, `/M`, `/ED` and `/RU` for an administrator are in the store, the
   service and the command; ONEVENT is a Windows Vista event-log trigger with no Windows 98 counterpart and is refused
   with a message; see "Schedule options".)
 - **6.7** After the merge with wt/beta-img53L, `SCANDISK`, `CHKDSK`, `DEFRAG`, `DISKPART`

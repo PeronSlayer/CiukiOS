@@ -183,6 +183,7 @@ static int valid(const struct st_task *t)
     if (t->end.year) {
         if (!calendar || t->kind == ST_ONCE || !date_ok(t->end) || days_from_civil(t->end.year, t->end.month, t->end.day) < start_day(t)) return 0;
     } else if (t->end.month || t->end.day) return 0;
+    if (t->series > ST_SERIES_HOURLY) return 0;
     if (!boot_ok(t->boot) || (t->boot[0] && t->kind != ST_AT_START)) return 0;
     return 1;
 }
@@ -190,6 +191,8 @@ static void normalise(struct st_task *t)
 {
     if (t->interval == 1) t->interval = 0;                 /* every day, week or month has one spelling: zero */
     if (t->month_mask == 0xfff) t->month_mask = 0;
+    /* A Minute or Hourly label only describes a daily series of that kind: a task edited into something else loses it. */
+    if (t->series && (t->kind != ST_DAILY || !t->repeat_minutes || (t->series == ST_SERIES_HOURLY && t->repeat_minutes % 60))) t->series = ST_SERIES_NONE;
 }
 int st_add(struct st_store *s, const struct st_task *t)
 {
@@ -227,12 +230,13 @@ int st_save(const struct st_store *s, char *out, size_t cap)
         w = snprintf(out + at, cap - at, "settings=%s|%u|%u|%u\n", t->name, t->conditions, t->idle_minutes, t->idle_deadline);
         if (w < 0 || (size_t)w >= cap - at) return -ENOSPC;
         at += (size_t)w;
-        if (t->interval || t->month_week || t->month_mask || t->repeat_minutes || t->end.year || t->boot[0]) {
+        if (t->interval || t->month_week || t->month_mask || t->repeat_minutes || t->end.year || t->boot[0] || t->series) {
             /* fx-schtasks round 2: the fields a round 1 reader does not know sit on a line of their own, which it skips. */
             char end[16] = "-";
             if (t->end.year) snprintf(end, sizeof(end), "%04d-%02d-%02d", t->end.year, t->end.month, t->end.day);
-            w = snprintf(out + at, cap - at, "ext=%s|%u|%u|%u|%u|%u|%u|%s|%s\n", t->name, t->interval, t->month_week, t->month_mask,
-                         t->repeat_minutes, t->repeat_duration, t->repeat_kill, end, t->boot);
+            char label[8] = ""; if (t->series) snprintf(label, sizeof(label), "|%u", t->series);   /* a field after the boot only when set: older lines read unchanged */
+            w = snprintf(out + at, cap - at, "ext=%s|%u|%u|%u|%u|%u|%u|%s|%s%s\n", t->name, t->interval, t->month_week, t->month_mask,
+                         t->repeat_minutes, t->repeat_duration, t->repeat_kill, end, t->boot, label);
             if (w < 0 || (size_t)w >= cap - at) return -ENOSPC;
             at += (size_t)w;
         }
@@ -310,6 +314,8 @@ int st_load(struct st_store *s, const char *text)
                     x.repeat_kill = (unsigned)strtoul(f[6], &end, 10); ok = ok && !*end && f[6][0];
                     memset(&x.end, 0, sizeof(x.end));
                     if (strcmp(f[7], "-") && sscanf(f[7], "%d-%d-%d", &x.end.year, &x.end.month, &x.end.day) != 3) ok = 0;
+                    char *label = strchr(f[8], '|'); x.series = ST_SERIES_NONE;
+                    if (label) { *label++ = 0; x.series = (unsigned)strtoul(label, &end, 10); ok = ok && !*end && *label; }
                     if (strlen(f[8]) >= ST_BOOT) ok = 0; else { memset(x.boot, 0, sizeof(x.boot)); strcpy(x.boot, f[8]); }
                     if (x.kind == ST_MONTHLY && x.month_week) x.day_of_month = 0;     /* the placeholder day of the task= line */
                     normalise(&x); if (ok && valid(&x)) s->t[i] = x;     /* a damaged line leaves the task as the task= line made it */

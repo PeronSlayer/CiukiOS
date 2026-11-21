@@ -1071,14 +1071,19 @@ static const char *schedule_type(const struct st_task *k, char *out, size_t cap)
     static const char *const days[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"}, *const months[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
     static const char *const nth[] = {"", N_("first"), N_("second"), N_("third"), N_("fourth"), N_("last")};
     if (k->kind == ST_WHEN_IDLE) { snprintf(out, cap, _("When idle for %u min"), k->idle_trigger); return out; }
-    size_t at = (size_t)snprintf(out, cap, "%s", kind_name(k->kind));
+    size_t at = (size_t)snprintf(out, cap, "%s", k->series == ST_SERIES_MINUTE ? _("Minute") : k->series == ST_SERIES_HOURLY ? _("Hourly") : kind_name(k->kind));
 #define ADD(...) do { if (at < cap) at += (size_t)snprintf(out + at, cap - at, __VA_ARGS__); } while (0)
     if (k->interval > 1) ADD(k->kind == ST_DAILY ? _(", every %u days") : k->kind == ST_WEEKLY ? _(", every %u weeks") : _(", every %u months"), k->interval);
     if (k->kind == ST_MONTHLY && k->month_week >= ST_FIRST && k->month_week <= ST_LAST) {
         for (unsigned d = 0; d < 7; d++) if (k->weekday_mask & (1u << d)) ADD(", %s %s", _(nth[k->month_week]), days[d]);   /* l10n-ignore: the /D token */
     } else if (k->kind == ST_MONTHLY && k->month_week == ST_LASTDAY) ADD(_(", last day"));
     if (k->month_mask) { ADD(", "); const char *sep = ""; for (unsigned m = 0; m < 12; m++) if (k->month_mask & (1u << m)) { ADD("%s%s", sep, months[m]); sep = ","; } }   /* l10n-ignore */
-    if (k->repeat_minutes) ADD(_(", repeat every %u min for %u min%s"), k->repeat_minutes, k->repeat_duration, k->repeat_kill ? _(", stop at the end") : "");
+    if (k->series) {
+        /* a Minute or Hourly task shows its own interval; the duration only when it is not the default day */
+        ADD(k->series == ST_SERIES_MINUTE ? _(", every %u min") : _(", every %u h"), k->series == ST_SERIES_MINUTE ? k->repeat_minutes : k->repeat_minutes / 60);
+        if (k->repeat_duration != 1440) ADD(_(", for %u min"), k->repeat_duration);
+        if (k->repeat_kill) ADD(_(", stop at the end"));
+    } else if (k->repeat_minutes) ADD(_(", repeat every %u min for %u min%s"), k->repeat_minutes, k->repeat_duration, k->repeat_kill ? _(", stop at the end") : "");
     if (k->end.year) ADD(_(", until %04d-%02d-%02d"), k->end.year, k->end.month, k->end.day);
 #undef ADD
     return out;
@@ -1354,7 +1359,7 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
                 r = sched_error(t, _("Invalid value for /D option: one day, MON, TUE, WED, THU, FRI, SAT or SUN, with /MO FIRST, SECOND, THIRD, FOURTH or LAST.")); goto done;
             }
         } else if (k.kind == ST_MONTHLY) {
-            k.day_of_month = (unsigned)d;
+            k.day_of_month = 1;   /* schtasks: without /D the task runs on day 1 of the month */
             if (days && parse_number(days, 1, 31, &k.day_of_month)) { r = sched_error(t, _("Invalid value for /D option: a day of the month, 1 to 31.")); goto done; }
         } else if (days) { r = sched_error(t, _("The /D option is used with /SC WEEKLY or MONTHLY.")); goto done; }
         if (end_day) {
@@ -1365,6 +1370,7 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
             const char *bad = repeat_options(&k, minutely || hourly, repeat_text, end_time, duration_text, kill);
             if (bad) { r = sched_error(t, bad); goto done; }
         }
+        k.series = minutely ? ST_SERIES_MINUTE : hourly ? ST_SERIES_HOURLY : ST_SERIES_NONE;
         k.created = now; k.last_run = -1;
         if (k.kind == ST_AT_START && u->boot_identity) (void)u->boot_identity(k.boot);   /* created in this boot: it runs at the next one */
         if (index >= 0) {

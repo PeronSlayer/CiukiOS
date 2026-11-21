@@ -253,7 +253,14 @@ Windows Vista event-log trigger (Task Scheduler 2.0) with no counterpart in Wind
 - SCHTASKS: `/SC MINUTE|HOURLY` is a daily series with `/MO` as the interval (default 1; a day long unless `/ET` or
   `/DU`), `/MO` for DAILY, WEEKLY, MONTHLY (a number, or FIRST..FOURTH and LAST with `/D` one weekday, or LASTDAY with
   `/M`), `/M`, `/RI` (with `/ET` or `/DU`; `/ET` or `/DU` alone repeat every 10 minutes), `/K`, `/ED`; `/CHANGE`
-  accepts `/ED /RI /ET /DU /K`; `/QUERY` lists what is not default in the Schedule Type. `/RU user` (and `.\user`)
+  accepts `/ED /RI /ET /DU /K`; `/QUERY` lists what is not default in the Schedule Type.
+  Round 3 (2026-11-21): `/SC MONTHLY` without `/D` runs on day 1 of the month (Microsoft's `schtasks create`: "/D ... the
+  default is 1"), not on the day it was created. A MINUTE or HOURLY task is still a daily series in the store (Task
+  Scheduler 1.0 has no minute trigger) but keeps the schedule type it was created with in `struct st_task.series`
+  (`ST_SERIES_MINUTE`/`ST_SERIES_HOURLY`, a last `ext=` field after the boot identity, written only when set, so older lines read unchanged), and
+  `/QUERY` shows "Minute, every N min" or "Hourly, every N h" (then ", for D min" when the duration is not the default day,
+  and ", stop at the end"). `normalise` drops the label when the task stops being that kind of series (no repetition, another
+  kind, an Hourly interval that is not whole hours), so a GUI or `/CHANGE /RI 90` edit never leaves a wrong name. `/RU user` (and `.\user`)
   names the owner of the task list: an administrator works on another user's list with `/CREATE`, `/QUERY`, `/CHANGE`
   and `/DELETE` (not `/RUN`: a task starts in its owner's session). The terminal asks the accounts service (`CPA_READ`
   for the uid, the account's PROFILE operation for its profile root, which the service answers for an administrator

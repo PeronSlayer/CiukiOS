@@ -3336,6 +3336,26 @@ msgid ", last day"
 msgstr ", ultimo giorno"
 
 #: apps/terminal/admin_users.c
+msgid "Minute"
+msgstr "Ogni minuti"
+
+#: apps/terminal/admin_users.c
+msgid "Hourly"
+msgstr "Ogni ore"
+
+#: apps/terminal/admin_users.c
+msgid ", every %u min"
+msgstr ", ogni %u min"
+
+#: apps/terminal/admin_users.c
+msgid ", every %u h"
+msgstr ", ogni %u h"
+
+#: apps/terminal/admin_users.c
+msgid ", for %u min"
+msgstr ", per %u min"
+
+#: apps/terminal/admin_users.c
 msgid ", repeat every %u min for %u min%s"
 msgstr ", ripetizione ogni %u min per %u min%s"
 

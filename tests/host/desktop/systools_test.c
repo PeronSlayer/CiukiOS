@@ -648,6 +648,24 @@ static void test_schedule_options(void)
     assert(st_load(&back, damaged) == 1 && back.t[0].interval == 0);                                      /* an invalid ext line leaves the task a plain daily one */
     snprintf(damaged, sizeof(damaged), "task=three|0|1|480|0|0|2026-10-23|%lld|-1|0|/bin/x\next=three|3|0|0\next=ghost|3|0|0|0|0|0|-|\next=three|3x|0|0|0|0|0|-|\n", (long long)t0);
     assert(st_load(&back, damaged) == 1 && back.t[0].interval == 0);                                      /* short, orphan and non-numeric lines are skipped */
+    /* the Minute / Hourly label (round 3): stored on an ext field after the boot, round trip, dropped when it no longer describes the task */
+    {
+        struct st_store ser; st_init(&ser);
+        struct st_task m = ktask("minute", ST_DAILY, 480, d23, t0); m.repeat_minutes = 7; m.repeat_duration = 1440; m.series = ST_SERIES_MINUTE;
+        struct st_task h = ktask("hourly", ST_DAILY, 480, d23, t0); h.repeat_minutes = 120; h.repeat_duration = 1440; h.series = ST_SERIES_HOURLY;
+        struct st_task odd = ktask("odd", ST_DAILY, 480, d23, t0); odd.repeat_minutes = 90; odd.repeat_duration = 1440; odd.series = ST_SERIES_HOURLY;   /* not whole hours */
+        struct st_task weekly = ktask("wk", ST_WEEKLY, 480, d23, t0); weekly.weekday_mask = 2; weekly.repeat_minutes = 10; weekly.repeat_duration = 60; weekly.series = ST_SERIES_MINUTE;
+        struct st_task still = ktask("still", ST_DAILY, 480, d23, t0); still.series = ST_SERIES_MINUTE;                                                    /* no repetition */
+        assert(st_add(&ser, &m) == 0 && st_add(&ser, &h) == 0 && st_add(&ser, &odd) == 0 && st_add(&ser, &weekly) == 0 && st_add(&ser, &still) == 0);
+        assert(ser.t[0].series == ST_SERIES_MINUTE && ser.t[1].series == ST_SERIES_HOURLY && !ser.t[2].series && !ser.t[3].series && !ser.t[4].series);
+        char text3[SS_TEXT]; assert(st_save(&ser, text3, sizeof(text3)) > 0);
+        assert(strstr(text3, "ext=minute|0|0|0|7|1440|0|-||1\n") && strstr(text3, "ext=hourly|0|0|0|120|1440|0|-||2\n") && strstr(text3, "ext=odd|0|0|0|90|1440|0|-|\n"));
+        struct st_store again; assert(st_load(&again, text3) == 5);
+        assert(again.t[0].series == ST_SERIES_MINUTE && again.t[1].series == ST_SERIES_HOURLY && !again.t[2].series && !strcmp(again.t[0].boot, "") && again.t[0].repeat_minutes == 7);
+        struct st_task wrong = m; snprintf(wrong.name, sizeof(wrong.name), "w"); wrong.series = 3; assert(valid_check(&wrong) == -EINVAL);   /* unknown label */
+        char bad3[SS_TEXT]; snprintf(bad3, sizeof(bad3), "task=minute|0|1|480|0|0|2026-10-23|%lld|-1|0|/bin/x\next=minute|0|0|0|7|1440|0|-||x\n", (long long)t0);
+        assert(st_load(&again, bad3) == 1 && !again.t[0].series && !again.t[0].repeat_minutes);                                                       /* a damaged label leaves the plain task */
+    }
     /* the boot identity: the test seam, the host's own id */
     char id[ST_BOOT]; int (*saved_source)(char *) = st_boot_source;
     st_boot_source = fake_boot; assert(st_boot_identity(id) == 0 && !strcmp(id, "boot-test") && saved_source == NULL);

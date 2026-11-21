@@ -163,7 +163,11 @@ struct st_task {
     unsigned repeat_kill;             /* stop the program still running when the series ends */
     struct st_date end;               /* last day the schedule is in force; year 0 none (calendar kinds other than ONCE) */
     char boot[ST_BOOT];               /* ST_AT_START: identity of the boot the task was created in or last ran at (st_boot_identity) */
+    /* fx-schtasks round 3: the schedule type SCHTASKS /SC MINUTE|HOURLY created the task with. Task Scheduler 1.0 has no minute
+     * trigger, so the task is a daily series (kind ST_DAILY with repeat_*); this keeps the name /QUERY shows. */
+    unsigned series;                  /* enum st_series; ST_SERIES_NONE unless kind is ST_DAILY with a repetition (HOURLY: a whole number of hours) */
 };
+enum st_series { ST_SERIES_NONE, ST_SERIES_MINUTE, ST_SERIES_HOURLY };
 enum st_month_week { ST_BY_DAY, ST_FIRST, ST_SECOND, ST_THIRD, ST_FOURTH, ST_LAST, ST_LASTDAY };
 #define ST_IDLE 1u
 #define ST_AC_ONLY 2u

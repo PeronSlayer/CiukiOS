@@ -29,3 +29,13 @@ Round 1 committed on wt/schtasks.
    administrator creating a task for another user (kernel-checked, audited). ONEVENT is a Vista event-log trigger:
    refuse it with a clear message. Host tests for each.
 4. Suites green, classification pass, report build/codex/fx-schtasks-report.md.
+
+## Lead decisions on round 2 (2026-11-21 23:40) — round 3 (last)
+
+1. /SC MONTHLY without /D: day 1, as Microsoft's schtasks documentation says.
+2. MINUTE/HOURLY stored as a daily series with repetition: accepted, but /QUERY shows the schedule type the task was
+   created with ("Minute", "Hourly") as schtasks does.
+3. No late runs for repeating tasks, one catch-up run for non-repeating ones; months list only in SCHTASKS; one extra
+   At startup run after the update for round-1 files: accepted.
+4. The lead checks /RU and the profile write on the trial machine.
+5. Suites green, report.

@@ -513,11 +513,11 @@ static void test_schtasks_options(void)
     schedule_length = 0;
     /* MINUTE and HOURLY are a daily series: /MO is the interval, the duration is a day unless /ET or /DU says otherwise */
     RUN("SCHTASKS /CREATE /TN Hour /TR calc /SC HOURLY /ST 08:00", 0);
-    HAS(schedule_text, "task=Hour|0|1|480|"); HAS(schedule_text, "ext=Hour|0|0|0|60|1440|0|-|\n");
+    HAS(schedule_text, "task=Hour|0|1|480|"); HAS(schedule_text, "ext=Hour|0|0|0|60|1440|0|-||2\n");
     RUN("SCHTASKS /CREATE /TN Min /TR calc /SC MINUTE /MO 20 /ST 17:00 /ET 08:00 /K", 0);
-    HAS(schedule_text, "ext=Min|0|0|0|20|900|1|-|\n");                                          /* 17:00 to 08:00, stopped at the end */
+    HAS(schedule_text, "ext=Min|0|0|0|20|900|1|-||1\n");                                          /* 17:00 to 08:00, stopped at the end */
     RUN("SCHTASKS /CREATE /TN Hours3 /TR calc /SC HOURLY /MO 3 /DU 0012:30 /ST 06:00", 0);
-    HAS(schedule_text, "ext=Hours3|0|0|0|180|750|0|-|\n");
+    HAS(schedule_text, "ext=Hours3|0|0|0|180|750|0|-||2\n");
     RUN("SCHTASKS /CREATE /TN X /TR calc /SC MINUTE /MO 0", 1); HAS(o, "MINUTE takes 1 to 1439");
     RUN("SCHTASKS /CREATE /TN X /TR calc /SC MINUTE /MO 1440", 1);
     RUN("SCHTASKS /CREATE /TN X /TR calc /SC HOURLY /MO 24", 1); HAS(o, "HOURLY takes 1 to 23");
@@ -557,6 +557,9 @@ static void test_schtasks_options(void)
     RUN("SCHTASKS /CREATE /TN X /TR calc /SC MONTHLY /M XYZ", 1); HAS(o, "Invalid value for /M option");
     RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /M JAN", 1); HAS(o, "The /M option is used with /SC MONTHLY");
     RUN("SCHTASKS /CREATE /TN X /TR calc /SC MONTHLY /D 32", 1);
+    /* /SC MONTHLY without /D runs on day 1 (schtasks), whatever today is */
+    RUN("SCHTASKS /CREATE /TN Mday1 /TR calc /SC MONTHLY /ST 08:00", 0); HAS(schedule_text, "task=Mday1|2|1|480|0|1|");
+    RUN("SCHTASKS /CREATE /TN Mday9 /TR calc /SC MONTHLY /D 9 /ST 08:00", 0); HAS(schedule_text, "task=Mday9|2|1|480|0|9|");
     /* /ED, ONEVENT */
     RUN("SCHTASKS /CREATE /TN Endy /TR calc /SC DAILY /SD 2030-01-01 /ED 2030-02-01 /ST 08:00", 0); HAS(schedule_text, "ext=Endy|0|0|0|0|0|0|2030-02-01|\n");
     RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /SD 2030-01-02 /ED 2030-01-01", 1); HAS(o, "The schedule is not valid");
@@ -569,7 +572,8 @@ static void test_schtasks_options(void)
     RUN("SCHTASKS /CREATE /TN Login /TR calc /SC ONLOGON", 0); LACKS(schedule_text, "ext=Login|");
     /* /QUERY says what is not the default */
     RUN("SCHTASKS /QUERY /FO LIST /V", 0);
-    HAS(o, "Schedule Type: Daily, repeat every 60 min for 1440 min"); HAS(o, "Schedule Type: Daily, repeat every 20 min for 900 min, stop at the end");
+    HAS(o, "Schedule Type: Hourly, every 1 h"); HAS(o, "Schedule Type: Minute, every 20 min, for 900 min, stop at the end");
+    HAS(o, "Schedule Type: Hourly, every 3 h, for 750 min");
     HAS(o, "Schedule Type: Daily, every 3 days"); HAS(o, "Schedule Type: Weekly, every 2 weeks"); HAS(o, "Schedule Type: Monthly, every 3 months, MAR,SEP");
     HAS(o, "Schedule Type: Monthly, second SUN"); HAS(o, "Schedule Type: Monthly, last FRI"); HAS(o, "Schedule Type: Monthly, last day, FEB,DEC");
     HAS(o, "Schedule Type: Daily, until 2030-02-01");
@@ -578,6 +582,11 @@ static void test_schtasks_options(void)
     RUN("SCHTASKS /CHANGE /TN Hour /RI 30 /DU 06:00 /K", 0); HAS(schedule_text, "ext=Hour|0|0|0|30|360|1|-|\n");
     RUN("SCHTASKS /CHANGE /TN Hour /RI 45", 0); HAS(schedule_text, "ext=Hour|0|0|0|45|360|1|-|\n");                 /* the duration is kept */
     RUN("SCHTASKS /CHANGE /TN Hour /RI 400", 1); HAS(o, "must be longer");
+    /* the Minute or Hourly label stays while the task is still such a series, and is dropped when it no longer is (Hour above: 30 and 45 minutes) */
+    RUN("SCHTASKS /CHANGE /TN Min /RI 7", 0); HAS(schedule_text, "ext=Min|0|0|0|7|900|1|-||1\n");
+    RUN("SCHTASKS /CHANGE /TN Hours3 /RI 120", 0); HAS(schedule_text, "ext=Hours3|0|0|0|120|750|0|-||2\n");
+    RUN("SCHTASKS /QUERY /FO LIST /V", 0); HAS(o, "Schedule Type: Minute, every 7 min, for 900 min, stop at the end"); HAS(o, "Schedule Type: Hourly, every 2 h, for 750 min");
+    HAS(o, "Schedule Type: Daily, repeat every 45 min for 360 min, stop at the end");
     RUN("SCHTASKS /CHANGE /TN D3 /ED 2031-01-01", 0); HAS(schedule_text, "ext=D3|3|0|0|0|0|0|2031-01-01|\n");
     RUN("SCHTASKS /CHANGE /TN D3 /K", 1); HAS(o, "The /K option needs a repetition");
     RUN("SCHTASKS /CHANGE /TN Boot /RI 5", 1); HAS(o, "calendar schedules");

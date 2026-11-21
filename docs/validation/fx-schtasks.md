@@ -50,3 +50,13 @@ options" (Task Scheduler 1.0 `TASK_TRIGGER`, `schtasks create`).
 Not covered: the guest (real boot counter after a reboot, a real series against the clock, a real `/RU` write into another
 profile under the kernel's access check, the accounts service's PROFILE answer over the LOGON link); the Advanced page
 has no months list (a SCHTASKS option with no Windows 98 control).
+
+## Round 3 (2026-11-21): MONTHLY default day, Minute/Hourly schedule type
+
+| Behaviour | Test |
+| --- | --- |
+| `/SC MONTHLY` without `/D` stores day 1 (with `/D 9`, day 9) | `terminal_users_test.c` `test_schtasks_options` |
+| `/QUERY` shows "Minute, every N min" / "Hourly, every N h" (duration and stop-at-end suffixes), the `ext=` label field, the label kept by `/CHANGE /RI` while it still fits and dropped otherwise (Hourly with 30 or 45 minutes shows as Daily with repetition) | `terminal_users_test.c` `test_schtasks_options` |
+| the label in the store: `ext=` field after the boot identity only when set, round trip, dropped for non-repeating, non-daily and non-whole-hour Hourly tasks, unknown or damaged label refused | `systools_test.c` `test_schedule_options` |
+
+Not covered: the guest; the label has no GUI control (the folder and Properties describe the task as a daily series).
