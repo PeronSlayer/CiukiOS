@@ -294,13 +294,20 @@ static int game_close_keys(struct app *a, struct opened *o)
  * default button), until every process of the launch has ended. A game that
  * has not ended GAME_QUIT_KEYS_MS after Alt+F4 gets Close Program's End Task
  * (what a user does next); End Task alone when the keys cannot reach it.
- * Figure quit_via names the path taken. */
+ * fx-q3stab round 2: "This program is not responding" opened for the game
+ * (End Task on a window still closing opens it at once; a game that stops
+ * answering after Alt+F4 gets it after the HungAppTimeout) is answered with
+ * its End Task, as a Windows 98 user does: the shell terminates the
+ * process, so a game the self-test started always ends. The check still
+ * fails on the report's reject of that dialog. Figure quit_via names the path
+ * taken (`...,dialog_end_task`); dialog_error when the dialog could not be
+ * answered (figures are AT_FIGURES_MAX bytes: no timing figure for it). */
 static int game_quit(struct app *a, struct at_check *c, struct opened *o)
 {
     uint64_t t = du_now();
     take_snapshot(a);
-    char via[32] = "alt_f4";
-    int e = game_window(a, o) ? -ESRCH : game_close_keys(a, o), escalated = 0;
+    char via[48] = "alt_f4";
+    int e = game_window(a, o) ? -ESRCH : game_close_keys(a, o), escalated = 0, answered = 0, dialog_errors = 0, dialog_error = 0;
     if (e && e != -ESRCH) {
         at_figure_u(c->figures, sizeof(c->figures), "keys_error", (unsigned long long)-e);
         snprintf(via, sizeof(via), "end_task");
@@ -313,6 +320,17 @@ static int game_quit(struct app *a, struct at_check *c, struct opened *o)
         if (!escalated && elapsed_ms(t) >= GAME_QUIT_KEYS_MS) {
             escalated = 1; snprintf(via, sizeof(via), "alt_f4,end_task");
             e = game_window(a, o) ? -ESRCH : end_task(a, o->window, o->pid);
+        }
+        if (!answered && dialog_errors < 3) {
+            uint32_t kind = 0;
+            int r = dialog_end_task(a, a->family, a->family_count, &kind);
+            if (r == 1) {
+                answered = 1;
+                size_t n = strlen(via);
+                snprintf(via + n, sizeof(via) - n, ",%s", dialog_via(kind));
+                continue;   /* the next turn sees the processes end; no Enter meanwhile */
+            }
+            if (r < 0) { dialog_errors++; dialog_error = r; }
         }
         if (elapsed_ms(t) >= next_enter) {
             next_enter += 4000;
@@ -330,6 +348,7 @@ static int game_quit(struct app *a, struct at_check *c, struct opened *o)
     at_figure(c->figures, sizeof(c->figures), "quit_via", via);
     if (enters) at_figure_u(c->figures, sizeof(c->figures), "quit_keys", enters);
     if (e && e != -ESRCH && result) at_figure_u(c->figures, sizeof(c->figures), "end_task_error", (unsigned long long)-e);
+    if (dialog_error) at_figure_u(c->figures, sizeof(c->figures), "dialog_error", (unsigned long long)-dialog_error);
     return result;
 }
 /* The desktop shows itself again after the game: it composes a frame for a

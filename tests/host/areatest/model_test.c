@@ -450,6 +450,25 @@ static void test_games(void)
     CHECK(!at_game_process_is("C:\\G\\a_very_long_game_executable_name_x.exe", "a_very_long_game_executable_na"));
     CHECK(!at_game_same_executable("C:\\Team17\\wa.exe.lnk", "/Team17/wa.exe") && !at_game_same_executable("C:\\", "/wa.exe"));
     CHECK(!at_game_same_executable("wa.exe", "/wa.exe") && !at_game_same_executable(NULL, "/wa.exe"));
+    /* fx-q3stab round 2: the driver answers only the End Task dialog of a process it started, focused first */
+    { const uint32_t family[3] = {17, 0, 23};
+      uint32_t d[AT_DIALOG_WORDS] = {1, 0, 17, 5, 41, AT_DIALOG_FOCUSED, 0x12, 300, 200, 75, 23};   /* Quake III pid 17, E */
+      CHECK(at_dialog_action(d, AT_DIALOG_WORDS, family, 3) == AT_DIALOG_PRESS);
+      d[2] = 23; CHECK(at_dialog_action(d, AT_DIALOG_WORDS, family, 3) == AT_DIALOG_PRESS);   /* a child of the launch */
+      d[0] = 2; CHECK(at_dialog_action(d, AT_DIALOG_WORDS, family, 3) == AT_DIALOG_PRESS);    /* the MS-DOS warning: Yes */
+      d[0] = 3; CHECK(at_dialog_action(d, AT_DIALOG_WORDS, family, 3) == AT_DIALOG_IGNORE);   /* unknown kind */
+      d[0] = 1; d[5] = 0; CHECK(at_dialog_action(d, AT_DIALOG_WORDS, family, 3) == AT_DIALOG_FOCUS);
+      d[6] = 0; CHECK(at_dialog_action(d, AT_DIALOG_WORDS, family, 3) == AT_DIALOG_NO_KEY);
+      d[6] = 0x12; d[5] = AT_DIALOG_FOCUSED;
+      d[2] = 40; CHECK(at_dialog_action(d, AT_DIALOG_WORDS, family, 3) == AT_DIALOG_IGNORE);  /* another program's dialog */
+      d[2] = 0; CHECK(at_dialog_action(d, AT_DIALOG_WORDS, family, 3) == AT_DIALOG_IGNORE);   /* no process: never matches a 0 slot */
+      d[2] = 17; d[1] = 1; CHECK(at_dialog_action(d, AT_DIALOG_WORDS, family, 3) == AT_DIALOG_IGNORE);   /* the session's question */
+      d[1] = 0; d[4] = 0; CHECK(at_dialog_action(d, AT_DIALOG_WORDS, family, 3) == AT_DIALOG_IGNORE);    /* on the session-end card */
+      d[4] = 41;
+      CHECK(at_dialog_action(d, AT_DIALOG_WORDS - 1, family, 3) == AT_DIALOG_IGNORE);
+      CHECK(at_dialog_action(NULL, AT_DIALOG_WORDS, family, 3) == AT_DIALOG_IGNORE);
+      CHECK(at_dialog_action(d, AT_DIALOG_WORDS, NULL, 0) == AT_DIALOG_IGNORE);
+      CHECK(at_dialog_action(d, AT_DIALOG_WORDS, family, 1) == AT_DIALOG_PRESS); }
     /* fx-endtask: a difference of counter reads never underflows (d44cde08 desk_frames=18446744073709551598) */
     { int back = 0;
       CHECK(at_counter_delta(100, 118, &back) == 18 && !back);

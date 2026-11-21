@@ -27,6 +27,8 @@
 /* The MENU rows carry shell.h's action and flag numbers; the census of the
  * driver and the host test (apps/areatest/model.h AT_MENU_*) relies on these. */
 _Static_assert(SH_ACT_SUBMENU == AT_MENU_ACT_SUBMENU && SH_ITEM_SEPARATOR == AT_MENU_ITEM_SEPARATOR && SH_ITEM_DISABLED == AT_MENU_ITEM_DISABLED && SH_MENU_DOCUMENTS == AT_MENU_KIND_DOCUMENTS, "AREATEST MENU numbers"); /* l10n-ignore: build check */
+_Static_assert(DESK_HANG_NOT_RESPONDING == (int)DESK_AT_HANG_NOT_RESPONDING && DESK_HANG_DOS == (int)DESK_AT_HANG_DOS && DESK_AT_HANG_NOT_RESPONDING == 1u &&
+               DESK_AT_HANG_DOS == 2u && DESK_AT_END_TASK_BYTES == AT_DIALOG_WORDS * 4u && DESK_AT_WINDOW_FOCUSED == AT_DIALOG_FOCUSED, "AREATEST END_TASK_DIALOG"); /* l10n-ignore: build check */
 #define POLL_NS 2000000000ull
 static struct {
     int checked, enabled, claim;
@@ -257,6 +259,13 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         e.monotonic_ns = d->now_ns;
         desk_input(d, &e);
         reply(d, i, p->serial, p->request, 0, NULL, 0);
+        return;
+    }
+    case DESK_AT_END_TASK_DIALOG: {   /* fx-q3stab round 2: the driver presses End Task as a user does */
+        uint32_t v[DESK_AT_END_TASK_BYTES / 4];
+        int r = desk_shell_areatest_end_task(d, v);
+        for (unsigned n = 0; n < DESK_AT_END_TASK_BYTES / 4; n++) desk_put32(payload + n * 4, v[n]);
+        reply(d, i, p->serial, p->request, r, payload, r ? 0 : DESK_AT_END_TASK_BYTES);
         return;
     }
     case DESK_AT_MENU_SHOW: {   /* fx-areashots */

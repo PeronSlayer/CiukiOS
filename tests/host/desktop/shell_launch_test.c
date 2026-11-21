@@ -2725,6 +2725,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--launch-async")) { test_launch_async(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--areatest-launch")) { test_areatest_launch(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--areatest-shots")) { test_areatest_shots(); return 0; }   /* fx-areashots */
+    if (argc==2 && !strcmp(argv[1],"--areatest-endtask")) { test_areatest_end_task_dialog(); return 0; }   /* fx-q3stab round 2 */
 #endif
     test_network_service();
     test_clock_double_click();
@@ -2882,6 +2883,7 @@ int main(int argc,char **argv)
     test_end_task_modal_owner();
     test_close_run_focus();
     test_endtask_lifetime();   /* fx-endtask */
+    test_areatest_end_task_dialog();   /* fx-q3stab round 2 */
     test_thread_capacity(); /* last: it leaves the launcher worker started */
     return 0;
 }

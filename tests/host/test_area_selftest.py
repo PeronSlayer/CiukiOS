@@ -470,7 +470,7 @@ class ShotsTool(unittest.TestCase):
         kernel = (ROOT / "src/kernel/proc/syscalls_file.c").read_text()
         self.assertIn("if (!security_sshd_lineage(p)) return -EPERM;", kernel)           # the kernel check is not widened
         protocol = (ROOT / "apps/desktop/protocol.h").read_text()
-        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_LAST = DESK_AT_MENU_SHOW", protocol)
+        self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG, DESK_AT_LAST = DESK_AT_END_TASK_DIALOG", protocol)   # fx-q3stab: 9 follows
         # fx-areafix2 item 1: the covering windows follow fx-areafix1's words; a covered window fails "overlapped"
         self.assertIn("s->have_cover = a->payload_n >= 60;", driver)
         self.assertIn('at_set_reason(c, "overlapped");', driver)
@@ -634,6 +634,20 @@ class GameCheck(unittest.TestCase):
         quit = games.split("static int game_quit(", 1)[1].split("\n}\n", 1)[0]
         self.assertLess(quit.index("game_close_keys(a, o)"), quit.index("end_task(a, o->window, o->pid)"))
         self.assertIn('at_figure(c->figures, sizeof(c->figures), "quit_via", via);', quit)
+        # fx-q3stab round 2: "This program is not responding" opened for the game is answered with its End Task (a user's
+        # key through the desktop), only for a process of the launch, so a game the self-test started always ends
+        self.assertIn("dialog_end_task(a, a->family, a->family_count, &kind)", quit)
+        self.assertIn('snprintf(via + n, sizeof(via) - n, ",%s", dialog_via(kind));', quit)
+        self.assertIn('"dialog_error"', quit)
+        self.assertIn('return kind == DESK_AT_HANG_DOS ? "dialog_yes" : "dialog_end_task";', driver)
+        answer = driver.split("static int dialog_end_task(struct app *a, const uint32_t *pids, unsigned count, uint32_t *kind)\n{", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(answer.index("at_dialog_action(h, AT_DIALOG_WORDS, pids, count)"), answer.index("send_chords(a, key, &keys)"))
+        self.assertLess(answer.index("switch_to(a, window)"), answer.index("send_chords(a, key, &keys)"))   # keys go to the focused dialog
+        self.assertIn("if (action == AT_DIALOG_IGNORE) return 0;", answer)
+        closing = driver.split("static int close_program(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("dialog_end_task(a, pids, 2, &kind)", closing)
+        self.assertIn("if (!gone || answered) return -ETIMEDOUT;", closing)   # a program ended through the dialog still failed to close
+        self.assertIn("case DESK_AT_END_TASK_DIALOG:", (ROOT / "apps/desktop/areatest_desk.c").read_text())
         self.assertIn('#define KEY_ALT_F4 "56+62"', games)
         close = games.split("static int game_close_keys(", 1)[1].split("\n}\n", 1)[0]
         self.assertLess(close.index("DESK_AT_WINDOW_FOCUSED"), close.index("send_chords(a, KEY_ALT_F4, &n)"))   # never Alt+F4 on the desktop (Shut Down)

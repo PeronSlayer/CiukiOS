@@ -549,19 +549,37 @@ static void settle_figures(struct at_check *c, const struct winstate *s, int e)
         if (s->quiet_ms != UINT32_MAX) at_figure_u(c->figures, sizeof(c->figures), "quiet_ms", s->quiet_ms);
     }
 }
-/* Ends the window and its process; figures close_ms, exit_ms. */
+static int dialog_end_task(struct app *a, const uint32_t *pids, unsigned count, uint32_t *kind);
+static const char *dialog_via(uint32_t kind) { return kind == DESK_AT_HANG_DOS ? "dialog_yes" : "dialog_end_task"; }
+/* Ends the window and its process; figures close_ms, exit_ms. fx-q3stab
+ * round 2: End Task's "This program is not responding" (HungAppTimeout,
+ * DESK_HUNG_NS) or the MS-DOS warning opened for the program is answered
+ * with its End Task (Yes), as a user does, so no dialog outlives the check
+ * and the program ends; the close still failed (close_timeout, figure
+ * ended_by=dialog_end_task). */
 static int close_program(struct app *a, struct at_check *c, const struct opened *o, unsigned bound_ms)
 {
     uint64_t t = du_now();
     int e = end_task(a, o->window, o->pid);
     if (e < 0 && e != -ESRCH) { at_figure_u(c->figures, sizeof(c->figures), "end_task_error", (unsigned long long)-e); return -EIO; }
-    int gone = 0;
+    int gone = 0, answered = 0, dialog_errors = 0;
+    const uint32_t pids[2] = {o->internal ? 0 : o->pid, o->launched};
+    uint32_t kind = 0;
     while (elapsed_ms(t) < bound_ms && !a->closed) {
         if (windows(a) >= 0 && find_window(a, o->window) < 0) { gone = 1; break; }
+        if (!answered && dialog_errors < 3) {
+            int r = dialog_end_task(a, pids, 2, &kind);
+            if (r == 1) { answered = 1; at_figure(c->figures, sizeof(c->figures), "ended_by", dialog_via(kind)); }
+            else if (r < 0 && !dialog_errors++) at_figure_u(c->figures, sizeof(c->figures), "dialog_error", (unsigned long long)-r);
+        }
         sleep_ms(a, 150);
     }
     at_figure_u(c->figures, sizeof(c->figures), "close_ms", elapsed_ms(t));
-    if (!gone) return -ETIMEDOUT;
+    if (answered && gone && o->pid && !o->internal) {   /* the termination: the process too, then the verdict */
+        while (elapsed_ms(t) < bound_ms + 3000 && process_alive(o->pid) == 1) sleep_ms(a, 100);
+        at_figure_u(c->figures, sizeof(c->figures), "exit_ms", elapsed_ms(t));
+    }
+    if (!gone || answered) return -ETIMEDOUT;
     if (o->reused || o->internal || !o->pid) return 0;
     /* fx-areafix1: the launched process too when the window is its child's
      * (Control Panel waits for telephon.exe, then ends). */
@@ -717,6 +735,59 @@ static int press_enter(struct app *a, uint32_t window)
     unsigned keys = 0;
     char enter[8]; snprintf(enter, sizeof(enter), "%u", KEY_ENTER_CODE);
     return send_chords(a, enter, &keys);
+}
+/* fx-q3stab round 2: the shell's End Task dialog (protocol.h
+ * DESK_AT_END_TASK_DIALOG). */
+static int hang_dialog(struct app *a, uint32_t words[AT_DIALOG_WORDS])
+{
+    int32_t r = at_call(a, DESK_AT_END_TASK_DIALOG, 0, 0, 0, 2000);
+    if (r < 0) return r;
+    if (a->payload_n < DESK_AT_END_TASK_BYTES) return -EPROTO;
+    for (unsigned k = 0; k < AT_DIALOG_WORDS; k++) words[k] = desk_get32((const uint8_t *)a->payload + 4 * k);
+    return 0;
+}
+/* "This program is not responding" (or the MS-DOS program warning) open for
+ * one of `pids` is answered as a Windows 98 user who wants the program
+ * closed answers it (RK Ch. 25, wrkc25_5.htm: Close Program closes the
+ * unresponsive application; Microsoft TerminateProcess): the dialog is
+ * brought to the front when it lost the focus (Switch To, once), then its
+ * End Task (Yes) button's mnemonic key, which the shell takes as that
+ * button (a Win32 dialog does the same: Microsoft, Dialog Box Keyboard
+ * Interface, BM_CLICK). Never a dialog of the end of the session or of
+ * another program. 1 pressed and the dialog closed (*kind its
+ * DESK_AT_HANG_*), 0 no such dialog (or it closed by itself), -EACCES it
+ * cannot get the focus, -ENXIO it has no key, -EIO it stayed after the
+ * key, or the call's error. */
+static int dialog_end_task(struct app *a, const uint32_t *pids, unsigned count, uint32_t *kind)
+{
+    uint32_t h[AT_DIALOG_WORDS];
+    int e = hang_dialog(a, h);
+    if (e == -ENOENT) return 0;
+    if (e) return e;
+    int action = at_dialog_action(h, AT_DIALOG_WORDS, pids, count);
+    if (action == AT_DIALOG_IGNORE) return 0;
+    if (action == AT_DIALOG_NO_KEY) return -ENXIO;
+    const uint32_t window = h[4];
+    if (action == AT_DIALOG_FOCUS) {
+        (void)switch_to(a, window);
+        sleep_ms(a, 300);
+        e = hang_dialog(a, h);
+        if (e == -ENOENT || (!e && h[4] != window)) return 0;   /* closed meanwhile: its process ended */
+        if (e) return e;
+        action = at_dialog_action(h, AT_DIALOG_WORDS, pids, count);
+        if (action != AT_DIALOG_PRESS) return action == AT_DIALOG_FOCUS ? -EACCES : action == AT_DIALOG_NO_KEY ? -ENXIO : 0;
+    }
+    *kind = h[0];
+    char key[12]; snprintf(key, sizeof(key), "%u", (unsigned)h[6]);
+    unsigned keys = 0;
+    e = send_chords(a, key, &keys);
+    if (e) return e;
+    for (unsigned k = 0; k < 10; k++) {
+        e = hang_dialog(a, h);
+        if (e == -ENOENT || (!e && h[4] != window)) return 1;
+        sleep_ms(a, 100);
+    }
+    return -EIO;
 }
 static int window_title(struct app *a, uint32_t window, char *out, size_t n)
 {

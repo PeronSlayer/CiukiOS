@@ -11523,14 +11523,30 @@ MENU_SHOW (fx-areashots): a = depth (0..4) in the low byte, or 0xff to close,
   Result: the open levels, -ENOENT when the live menu differs from the
   census, -EINVAL for a bad depth or kind, -EBUSY while the machine powers
   down.
+END_TASK_DIALOG (fx-q3stab): the shell's open End Task dialog, "This
+  program is not responding" or the MS-DOS program warning (one at a
+  time); a, b, c unused (0). Result 0, or -ENOENT when none is open.
+  Payload DESK_AT_END_TASK_BYTES: u32 kind (DESK_AT_HANG_NOT_RESPONDING,
+  DESK_AT_HANG_DOS), session (1: asked for the end of the session),
+  process the dialog names, that program's window id (0 none), the
+  dialog's window id (0: shown on the session-end card, no window),
+  flags (DESK_AT_WINDOW_FOCUSED while the dialog holds the focus), the
+  input code of the End Task (Yes) button's mnemonic letter in the
+  current language (0 none or no window), then i32 x, y, w, h of that
+  button in screen coordinates (0 without a window). That key pressed
+  through INPUT while the dialog holds the focus is the button: the
+  process is terminated, as Windows 98's End Task does.
 
 ```c
-enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_LAST = DESK_AT_MENU_SHOW };
+enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG, DESK_AT_LAST = DESK_AT_END_TASK_DIALOG };
 #define DESK_AT_PAYLOAD_MAX DESK_ARG_MAX
 #define DESK_AT_WINDOW_UNRESPONSIVE 1u
 #define DESK_AT_WINDOW_MINIMIZED 2u
 #define DESK_AT_WINDOW_CLOSING 4u
 #define DESK_AT_WINDOW_FOCUSED 8u
+#define DESK_AT_HANG_NOT_RESPONDING 1u
+#define DESK_AT_HANG_DOS 2u
+#define DESK_AT_END_TASK_BYTES 44u
 #define DESK_SCROLL_BYTES 24u
 #define DESK_SCROLL_MAX 32767
 #define DESK_DOS_RUN_STDIO 1u

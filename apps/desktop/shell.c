@@ -5665,6 +5665,17 @@ static int label_key(const char *label, unsigned code)
     ciuki_intl_accel(label,plain,sizeof(plain),&mark);
     return mark && mark<=strlen(plain) && (unsigned)tolower((unsigned char)plain[mark-1])==letter;
 }
+/* The End Task dialog's keys: 0 Cancel / No (the default button: Enter
+ * keeps the program; Esc, C, N), 1 End Task / Yes (its mnemonic, E or Y in
+ * English), -1 none. fx-q3stab: one rule for internal_key and the
+ * self-test's DESK_AT_END_TASK_DIALOG key. */
+static int end_task_key(int kind, unsigned code)
+{
+    if (code == DU_KEY_ESC || code == DU_KEY_ENTER || code == 0x2e || code == 0x31 || label_key(_("&No"),code)) return 0;
+    if ((kind == DESK_HANG_DOS && label_key(_("&Yes"),code)) || (kind == DESK_HANG_NOT_RESPONDING && label_key(_("&End Task"),code)))
+        return 1;
+    return -1;
+}
 /* G3: the Windows 98 texts, with CiukiOS for Windows. */
 static const char *end_task_text(const struct desktop *d)
 {
@@ -7570,12 +7581,11 @@ static int internal_key(struct desktop *d, int index, int code, int value)
     }
     case DESK_INTERNAL_ABOUT:
         return about_key(d, index, code);
-    case DESK_INTERNAL_END_TASK:
-        /* Cancel / No is the default button: Enter keeps the program. */
-        if (code == DU_KEY_ESC || code == DU_KEY_ENTER || code == 0x2e || code == 0x31 || label_key(_("&No"),code)) desk_end_task_choice(d, 0);
-        else if ((d->end_task.kind == DESK_HANG_DOS && label_key(_("&Yes"),code)) || (d->end_task.kind == DESK_HANG_NOT_RESPONDING && label_key(_("&End Task"),code)))
-            desk_end_task_choice(d, 1);   /* Y (Yes) / E (End Task) */
+    case DESK_INTERNAL_END_TASK: {
+        int choice=end_task_key(d->end_task.kind,(unsigned)code);
+        if (choice>=0) desk_end_task_choice(d, choice);
         return 1;
+    }
     case DESK_INTERNAL_SHUTDOWN: {
         shutdown_input(d,index,(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=code,.value=value});
         return 1;
@@ -8542,6 +8552,30 @@ int desk_shell_areatest_standby(struct desktop *d)
     if (!d->sh.power_can_standby) return -ENOTSUP;
     if (d->sh.want_standby || d->power.state) return -EBUSY;
     d->sh.want_standby=1;
+    return 0;
+}
+/* fx-q3stab round 2: DESK_AT_END_TASK_DIALOG (protocol.h). The key is the
+ * one internal_key takes for the End Task (Yes) button in this language
+ * (end_task_key over the letter codes scan_letter knows), so the driver presses
+ * the button the way a user does: its mnemonic letter, which a Win32 dialog
+ * also turns into a click of that button (Microsoft, Dialog Box Keyboard
+ * Interface: "presses the key that corresponds to the mnemonic or presses
+ * this key and the ALT key"; BM_CLICK). */
+int desk_shell_areatest_end_task(const struct desktop *d, uint32_t out[11])
+{
+    const struct desk_end_task *e=&d->end_task;
+    memset(out,0,11*sizeof(out[0]));
+    if (e->kind!=DESK_HANG_NOT_RESPONDING && e->kind!=DESK_HANG_DOS) return -ENOENT;
+    int w=e->window;
+    int shown=w>=0 && w<DESK_CLIENTS && d->clients[w].window && d->clients[w].internal==DESK_INTERNAL_END_TASK;
+    out[0]=e->kind==DESK_HANG_DOS ? DESK_AT_HANG_DOS : DESK_AT_HANG_NOT_RESPONDING;
+    out[1]=e->session ? 1u : 0u; out[2]=e->pid; out[3]=e->target;
+    if (!shown) return 0;   /* on the session-end card: its own controls, no window to press */
+    out[4]=d->clients[w].window_id;
+    out[5]=d->focus==w ? DESK_AT_WINDOW_FOCUSED : 0u;
+    for (unsigned code=0x10; code<0x40 && !out[6]; code++) if (end_task_key(e->kind,code)==1) out[6]=code;
+    const struct desk_box b=end_task_box(d,desk_content(&d->clients[w]),0);
+    out[7]=(uint32_t)b.x; out[8]=(uint32_t)b.y; out[9]=(uint32_t)b.w; out[10]=(uint32_t)b.h;
     return 0;
 }
 

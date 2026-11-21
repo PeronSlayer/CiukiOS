@@ -47,3 +47,16 @@ class completely. Model claude-opus-5-5, effort xhigh (kernel). Base wt/beta-img
 4. Host tests for each class; suites green (kernel host suites, tests/host/fs, tests/host/test_sshd,
    tests/host/desktop/test_desktop, win32 user32/ddraw/opengl tests). docs/validation/fx-q3stab.md and report
    build/codex/fx-q3stab-report.md with what the lead must check on the trial machine.
+
+## Lead decisions on round 1 (2026-11-21 17:29) — round 2
+
+Round 1 is committed (403891cca) and merged in wt/beta-img53L (90d7838ff; the Dropbear patch's two spawn-failure paths
+were unified by the lead as `ciuki_command_failed(channel, chansess, error, pty)` with ciuki_ssh_refusal_text).
+Trial machine after fx-endtask (upd12m, 2026-11-21): Quake III quits through Alt+F4 in 3-6 s, no instance left.
+1. The self-test presses End Task in the "not responding" dialog as a Windows 98 user would (new desktop protocol query;
+   fx-endtask is merged, the area is yours now), so a game the self-test started always ends; record it in the
+   game's figures (`quit_via=...,dialog_end_task`).
+2. 64-process limit kept: accepted.
+3. The lead runs the full host suites on the integrated tree now and will hand the remaining reds (GPU replay glwindow
+   helpers, s3virge_ddx, kernel_latency, schedtask, user32 fixtures) to a dedicated lane; do not fix them here.
+4. Suites green for what you touch; report build/codex/fx-q3stab-report.md.
