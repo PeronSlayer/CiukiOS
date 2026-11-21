@@ -41,8 +41,8 @@ static int sink_send(void *ctx,const void *data,size_t bytes)
     struct sink *k=ctx; assert(bytes<=HR_FRAME_MAX && !k->done);
     int r=hr_frame_rx_feed(&k->rx,data,bytes); assert(r>=0); k->frames++; k->done=r; return 0;
 }
-static int names(void *ctx,unsigned bus,unsigned vendor,unsigned device,char *out,size_t n)
-{ (void)ctx; (void)vendor; (void)device; snprintf(out,n,"Fixture %s product",bus==1 ? "PCI" : "USB"); return 0; }
+static int names(void *ctx,unsigned bus,unsigned vendor,unsigned device,unsigned sub_vendor,unsigned sub_device,char *out,size_t n)
+{ (void)ctx; (void)vendor; (void)device; (void)sub_vendor; (void)sub_device; snprintf(out,n,"Fixture %s product",bus==1 ? "PCI" : "USB"); return 0; }
 struct disk { char temp[HR_TEXT_MAX],final[HR_TEXT_MAX]; size_t used,n; int fail,closed,removed,published,presents; };
 static int op_open(void *c,const char *p) { struct disk *d=c; assert(strstr(p,"CIUKIREP.TMP")); return d->fail==1 ? -ENOSPC : 7; }
 static ssize_t op_write(void *c,int fd,const void *p,size_t n)

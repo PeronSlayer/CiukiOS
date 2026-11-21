@@ -336,6 +336,9 @@ static int take_shot(struct app *a, struct at_check *c, const char *label, const
         }
     }
     shots.spent_ms += (du_now() - began) / MS;
+    /* fx-areafix2: the driver moves on; a waiter that reads the request
+     * later, or finishes its capture now, finds it withdrawn (shots.h). */
+    if (result == -ETIMEDOUT) (void)unlink(AT_SHOT_REQUEST_PATH);
     if (result == -ETIMEDOUT || result == -EINVAL || result == -EIO) {
         shots.missing++;
         if (result == -ETIMEDOUT && ++shots.misses >= AT_SHOT_MISS_LIMIT) shots.off = 1;
@@ -425,6 +428,7 @@ struct winstate {
     uint32_t pid, first_ms, idle_ms, frames, flags;
     int have_rect; int32_t x, y, w, h;          /* fx-areashots: the window's screenshot rectangle */
     uint32_t quiet_ms, carets, ping_ms;         /* fx-areafix1: caret blinks apart, the PING's wait */
+    int have_cover; uint32_t over, over_id, over_pid;   /* fx-areafix2: unrelated windows covering it */
 };
 static int window_state(struct app *a, uint32_t window, struct winstate *s)
 {
@@ -441,19 +445,37 @@ static int window_state(struct app *a, uint32_t window, struct winstate *s)
     s->quiet_ms = extended ? desk_get32(b + 36) : s->idle_ms;
     s->carets = extended ? desk_get32(b + 40) : 0;
     s->ping_ms = extended ? desk_get32(b + 44) : 0;
+    s->have_cover = a->payload_n >= 60;   /* fx-areafix2: the covering windows follow */
+    s->over = s->have_cover ? desk_get32(b + 48) : 0;
+    s->over_id = s->have_cover ? desk_get32(b + 52) : 0;
+    s->over_pid = s->have_cover ? desk_get32(b + 56) : 0;
     return 0;
 }
-/* The picture of a window: its rectangle from the desktop, else the whole screen. */
-static int shoot_window(struct app *a, struct at_check *c, uint32_t window, const char *program)
+/* fx-areafix2 item 1: the checked window, settled, must not be covered by
+ * another program's window (trial upd12j: the AutoPlay prompt stayed above
+ * every window opened after it). A new top-level window of the program the
+ * user starts is activated and comes on top, as on Windows 98. */
+static void check_cover(struct at_check *c, unsigned *status, const struct winstate *s)
 {
-    if (shots.off) { shots.missing++; return -ETIMEDOUT; }   /* the run stopped asking: no query either */
-    char label[AT_SHOT_NAME_MAX];
-    at_shot_program_label(label, sizeof(label), program);
+    if (!s->have_cover || !s->over || (s->flags & DESK_AT_WINDOW_MINIMIZED)) return;
+    at_figure_u(c->figures, sizeof(c->figures), "overlapped", s->over);
+    at_figure_u(c->figures, sizeof(c->figures), "over_window", s->over_id);
+    at_figure_u(c->figures, sizeof(c->figures), "over_pid", s->over_pid);
+    if (*status == AT_PASS) { *status = AT_FAIL; at_set_reason(c, "overlapped"); }
+}
+/* The picture of a window: its rectangle from the desktop, else the whole
+ * screen; the same query checks that nothing unrelated covers it. */
+static int shoot_window(struct app *a, struct at_check *c, uint32_t window, const char *program, unsigned *status)
+{
     struct winstate s = {0};
-    struct shot_rect rect = {1, 0, 0, 0, 0};
     uint64_t t = du_now();
     int known = !window_state(a, window, &s);
     shots.spent_ms += (du_now() - t) / MS;
+    if (known && status) check_cover(c, status, &s);
+    if (shots.off) { shots.missing++; return -ETIMEDOUT; }   /* the run stopped asking for pictures */
+    char label[AT_SHOT_NAME_MAX];
+    at_shot_program_label(label, sizeof(label), program);
+    struct shot_rect rect = {1, 0, 0, 0, 0};
     if (known && s.have_rect && s.w > 0 && s.h > 0 && !(s.flags & DESK_AT_WINDOW_MINIMIZED))
         rect = (struct shot_rect){0, s.x, s.y, s.w, s.h};
     return take_shot(a, c, label, &rect);
@@ -600,7 +622,7 @@ static unsigned check_launch(struct app *a, struct at_check *c, uint64_t t0)
     if (e == -EDEADLK) fail(c, &status, "not_responding", 0);
     else if (e) fail(c, &status, "not_settled", 0);
     else at_figure_u(c->figures, sizeof(c->figures), "settled_ms", elapsed_ms(t0));
-    (void)shoot_window(a, c, o.window, c->program);   /* fx-areashots: after the measurements, before the close */
+    (void)shoot_window(a, c, o.window, c->program, &status);   /* fx-areashots: after the measurements, before the close */
     if (c->kind == AT_KIND_DOS) {   /* the program runs to its end; the box then closes or returns to the prompt */
         if (wait_exit(a, o.window, 0, du_now(), 20000) == 0) return status;
     }
@@ -1008,7 +1030,7 @@ static unsigned check_frames(struct app *a, struct at_check *c, uint64_t t0)
             else if (full > 393000) fail(c, &status, "full_frame_slow", 0);
         }
     }
-    (void)shoot_window(a, c, o.window, c->program);   /* fx-areashots */
+    (void)shoot_window(a, c, o.window, c->program, &status);   /* fx-areashots */
     if (!o.reused && close_program(a, c, &o, 8000) && status == AT_PASS) fail(c, &status, "close_failed", 0);
     return status;
 }
@@ -1133,7 +1155,7 @@ static unsigned check_input(struct app *a, struct at_check *c, uint64_t t0)
     int e = wait_settled(a, c, o.window, t0, &s);
     if (e == -EDEADLK) fail(c, &status, "not_responding", 0);
     else if (e) fail(c, &status, "not_settled", 0);
-    if (e != -ESRCH) (void)shoot_window(a, c, o.window, c->program);   /* fx-areashots */
+    if (e != -ESRCH) (void)shoot_window(a, c, o.window, c->program, &status);   /* fx-areashots */
     if (!o.reused) {
         int closed = close_program(a, c, &o, 8000);
         if (closed && status == AT_PASS) fail(c, &status, closed == -EBUSY ? "process_lingers" : "close_failed", closed);
@@ -1246,7 +1268,7 @@ static unsigned check_files(struct app *a, struct at_check *c, uint64_t t0)
         else if (e == -EDEADLK) fail(c, &status, "not_responding", 0);
         else if (e) fail(c, &status, "input_refused", e);
     }
-    (void)shoot_window(a, c, o.window, c->program);   /* fx-areashots: after the three folder changes */
+    (void)shoot_window(a, c, o.window, c->program, &status);   /* fx-areashots: after the three folder changes */
     int closed = close_program(a, c, &o, 8000);
     if (closed && status == AT_PASS) fail(c, &status, closed == -EBUSY ? "process_lingers" : "close_failed", closed);
     return status;

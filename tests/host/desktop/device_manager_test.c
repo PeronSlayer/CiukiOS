@@ -121,6 +121,20 @@ int main(int argc, char **argv)
     char hwid[65];
     assert(!cp_hwid_lookup_json("{\"8086:2485\": \"INF Audio Name\"}", 0x8086, 0x2485, hwid, sizeof(hwid)) && !strcmp(hwid, "INF Audio Name"));
     assert(cp_hwid_lookup_json("{}", 0x8086, 0x2485, hwid, sizeof(hwid)));
+    /* fx-areafix2: the subsystem entry only on an exact match of both subsystem ids; the device key never
+     * matches inside a subsystem key, and a subsystem key never answers the device lookup. */
+    {
+        static const char db[] = "{\"8086:1031:1014:022d\": \"iSeries 2892 10/100 Ethernet Port\", "
+                                 "\"8086:1031\": \"Intel(R) PRO/100 VE Network Connection\"}";
+        static const char only_subsys[] = "{\"8086:1031:1014:022d\": \"iSeries 2892 10/100 Ethernet Port\"}";
+        assert(!cp_hwid_lookup_json_subsys(db, 0x8086, 0x1031, 0x1014, 0x022d, hwid, sizeof(hwid)) && !strcmp(hwid, "iSeries 2892 10/100 Ethernet Port"));
+        assert(cp_hwid_lookup_json_subsys(db, 0x8086, 0x1031, 0x1014, 0x0209, hwid, sizeof(hwid)));
+        assert(cp_hwid_lookup_json_subsys(db, 0x8086, 0x1031, 0x1014, 0, hwid, sizeof(hwid)));
+        assert(cp_hwid_lookup_json_subsys(db, 0x8086, 0x1031, 0, 0, hwid, sizeof(hwid)));
+        assert(!cp_hwid_lookup_json(db, 0x8086, 0x1031, hwid, sizeof(hwid)) && !strcmp(hwid, "Intel(R) PRO/100 VE Network Connection"));
+        assert(cp_hwid_lookup_json(only_subsys, 0x8086, 0x1031, hwid, sizeof(hwid)));
+        assert(cp_hwid_lookup_json(only_subsys, 0x1014, 0x022d, hwid, sizeof(hwid)));
+    }
     app.host = (struct cp_host){.pack_scan=pack_scan, .pack_preview=pack_preview, .pack_install=pack_install, .pack_remove=pack_remove, .load = settings_load, .devices = devices, .firmware = firmware, .display=display, .engine=engine, .network=network, .mixer=mixer, .power=action, .log_read=log_read, .autoplay_list=autoplay, .hwid_name = hwid_lookup, .usb_hwid_name = usb_hwid_lookup, .boot_load = boot_load, .boot_save = boot_save,
         .portrait = portrait, .screen_w = 1024, .screen_h = 768, .mem_total_k = 512 * 1024, .mem_free_k = 480 * 1024,
         .version = "0.9.0 pre-alpha", .build = "host-preview", .machine = "i686", .processes = 6, .fonts_path = argv[3]};

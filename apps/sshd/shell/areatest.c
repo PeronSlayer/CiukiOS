@@ -188,6 +188,12 @@ static int serve_shot(struct shell *s, struct shot_server *srv)
     int saved = errno;
     free(c.pixels);
     if (e) { srv->failed++; shot_ack(&r, saved ? -saved : -EIO, NULL, rect.w, rect.h); return 1; }
+    /* fx-areafix2: kept only while the driver still waits for this request
+     * (shots.h at_shot_request_current); a withdrawn one is not its screen. */
+    text = NULL; n = 0;
+    int pending = !read_file(AT_SHOT_REQUEST_PATH, &text, &n) && at_shot_request_current(&r, text, n);
+    free(text);
+    if (!pending) { (void)unlink(path); srv->failed++; return 1; }
     srv->served++;
     shot_ack(&r, 0, file, rect.w, rect.h);
     shell_audit(s, "areatest shot %s %ux%u", file, (unsigned)rect.w, (unsigned)rect.h);  /* l10n-ignore */

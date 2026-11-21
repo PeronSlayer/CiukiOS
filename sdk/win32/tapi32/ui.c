@@ -1086,6 +1086,23 @@ static intptr_t W32API modems_diagnostics(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     return 1;
 }
+/* Control Panel > Modems with no modem set up: the Install New Modem wizard
+ * starts at once (Windows 98 Resource Kit, chapter 21 "Installing a modem":
+ * "If no modem is currently installed on your computer, the Install New
+ * Modem Wizard starts automatically"). fx-areafix2 item 5: cancelling it
+ * ends the applet; Modems Properties opens only once a modem exists. The
+ * sheet used to open after the cancelled wizard, a new window after the
+ * program's last one had closed, so the process stayed (upd12j cp.modems
+ * process_lingers exit_ms=11090). */
+static int modems_ready(HWND owner, struct modems *s)
+{
+    w32_fill(s, 0, sizeof(*s));
+    modems_load(s);
+    if (s->count) return 1;
+    if (!install_wizard(owner)) return 0;
+    modems_load(s);
+    return 1;
+}
 LONG tapi_modems_dialog(HWND owner)
 {
     static volatile LONG open;
@@ -1094,10 +1111,8 @@ LONG tapi_modems_dialog(HWND owner)
     uint8_t *g = tapi_alloc(TPL), *d = tapi_alloc(TPL);
     LONG e = 0;
     if (!s || !g || !d) e = LINEERR_NOMEM;
+    else if (!modems_ready(owner, s)) { /* the wizard was cancelled: no Modems Properties */ }
     else {
-        w32_fill(s, 0, sizeof(*s));
-        modems_load(s);
-        if (!s->count && install_wizard(owner)) modems_load(s);   /* no modem: the wizard starts at once */
         struct tpl t = {g, 0};
         begin(&t, PAGE_STYLE, 252, 218, "General");
         label(&t, 6, 8, 240, W32_TEXT("The following &modems are set up on this computer:", "Nel computer sono configurati i seguenti &modem:"));

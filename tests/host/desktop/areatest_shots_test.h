@@ -67,13 +67,39 @@ static void test_areatest_shots(void)
     d.clients[w].window = 1; d.clients[w].window_id = 77; d.clients[w].pid = 900;
     d.clients[w].frame = (struct desk_box){120, 80, 400, 300};
     d.clients[w].caret_damages = 3; d.clients[w].ping_pending = 0;
-    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && n == 48);   /* fx-areafix1's three words follow the rectangle */
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && n == 60);   /* fx-areafix1's three words, fx-areafix2's three follow the rectangle */
     struct desk_box want = desk_outer(&d.clients[w]);
     assert(desk_get32(payload) == 900 && (int32_t)desk_get32(payload + 20) == want.x && (int32_t)desk_get32(payload + 24) == want.y &&
            (int32_t)desk_get32(payload + 28) == want.w && (int32_t)desk_get32(payload + 32) == want.h);
     assert(desk_get32(payload + 40) == 3 && desk_get32(payload + 44) == 0);   /* fx-areafix1: caret blinks, PING answered */
     assert(want.w >= 400 && want.h >= 300);                              /* the shadow only adds */
+    assert(desk_get32(payload + 48) == 0 && desk_get32(payload + 52) == 0 && desk_get32(payload + 56) == 0);   /* nothing covers it */
     assert(shots_ask(&d, i, DESK_AT_WINDOW, 78, 0, 0, &payload, &n) == -ESRCH);
+    /* fx-areafix2 item 1: unrelated windows above it that overlap it are
+     * reported (trial upd12j's AutoPlay prompt over every checked window);
+     * its own process's windows, windows it owns and windows below it are not. */
+    int notice = desk_internal_notice(&d, DESK_INTERNAL_AUTOPLAY); assert(notice >= 0);   /* the AutoPlay prompt */
+    d.clients[notice].frame = (struct desk_box){200, 150, 300, 200};
+    fake_channel(14); int same = desk_add_client(&d, 14); assert(same >= 0);
+    d.clients[same].window = 1; d.clients[same].window_id = 79; d.clients[same].pid = 900;
+    d.clients[same].frame = (struct desk_box){140, 100, 200, 100};
+    fake_channel(15); int lower = desk_add_client(&d, 15); assert(lower >= 0);
+    d.clients[lower].window = 1; d.clients[lower].window_id = 80; d.clients[lower].pid = 901;
+    d.clients[lower].frame = (struct desk_box){140, 100, 200, 100};
+    fake_channel(16); int apart = desk_add_client(&d, 16); assert(apart >= 0);
+    d.clients[apart].window = 1; d.clients[apart].window_id = 81; d.clients[apart].pid = 902;
+    d.clients[apart].frame = (struct desk_box){700, 500, 100, 100};   /* above, but elsewhere */
+    d.clients[lower].order = 9; d.clients[w].order = 10; d.clients[same].order = 11; d.clients[apart].order = 12;
+    d.clients[notice].order = 8;                                              /* below it: not covering */
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && n == 60 && desk_get32(payload + 48) == 0);
+    d.clients[notice].order = 13;                                             /* above it */
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && desk_get32(payload + 48) == 1 &&
+           desk_get32(payload + 52) == d.clients[notice].window_id && desk_get32(payload + 56) == d.self_pid);
+    d.clients[notice].owner_id = 77;                                          /* a dialog it owns is part of it */
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && desk_get32(payload + 48) == 0);
+    d.clients[notice].owner_id = 0;
+    desk_drop_client(&d, notice);
+    d.clients[same].window = d.clients[lower].window = d.clients[apart].window = 0;
 
     /* the Start menu alone, then every submenu the census names, then the ones below them */
     assert(shots_show(&d, i, 0, 0, NULL) == 1 && d.sh.levels == 1 && d.sh.menus[0].kind == SH_MENU_START && d.menu_open);

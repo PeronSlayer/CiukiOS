@@ -15,11 +15,16 @@
  * wait in a bounded FIFO queue (oldest low urgency dropped first when it is
  * full). A notification posted with the replaces token of a live one
  * updates it in place; an identical consecutive one coalesces into a
- * repeat count. Low and normal urgency expire (NC_DEFAULT_MS when the
- * sender says -1, never when it says 0); the time does not run while the
- * pointer is over the notification or while the user is idle. Critical
- * notifications stay until dismissed or acted on. Every notification is
- * also recorded in a session history (memory only). */
+ * repeat count. fx-areafix2 item 2: every notification on screen expires
+ * by the Windows balloon rule (NOTIFYICONDATA uTimeout, Wine explorer
+ * systray.c BALLOON_SHOW_MIN/MAX_TIMEOUT): NC_DEFAULT_MS when the sender
+ * says -1, any requested time clamped to NC_MIN_MS..NC_MAX_MS, and a
+ * "never" (0) or a critical notification gets the longest, NC_MAX_MS; a
+ * ScanDisk result stayed on screen for minutes with timeout 0 (trial
+ * upd12j). The time does not run while the pointer is over the notification
+ * or while the user is idle. Every notification, expired ones included,
+ * is also recorded in a session history (memory only), where it can be
+ * read and acted on again. */
 #ifndef CIUKI_NOTIFY_CENTER_H
 #define CIUKI_NOTIFY_CENTER_H
 #include <stdint.h>
@@ -32,9 +37,9 @@
 #define NC_ACTIONS 2u
 #define NC_MUTES 8u
 #define NC_EVENTS 32u
-#define NC_DEFAULT_MS 8000
-#define NC_MIN_MS 1000
-#define NC_MAX_MS 600000
+#define NC_DEFAULT_MS 10000           /* the balloon default and minimum (Windows 2000/XP, Wine) */
+#define NC_MIN_MS 10000
+#define NC_MAX_MS 30000
 #define NC_IDLE_NS 30000000000ull    /* no input for 30 s: the user is away, timeouts pause */
 #define NC_ENTER_NS 150000000ull     /* slide in from the right edge */
 #define NC_EXIT_NS 120000000ull      /* slide out */
@@ -141,8 +146,8 @@ static inline void nc_copy(char *out, size_t size, const char *in)
 static inline void nc_init(struct nc_center *c) { memset(c, 0, sizeof(*c)); }
 static inline uint64_t nc_timeout_ns(const struct nc_spec *s)
 {
-    if (s->urgency == NC_CRITICAL || s->timeout_ms == 0) return 0;
-    int32_t ms = s->timeout_ms < 0 ? NC_DEFAULT_MS : s->timeout_ms;
+    int32_t ms = s->urgency == NC_CRITICAL || s->timeout_ms == 0 ? NC_MAX_MS :
+                 s->timeout_ms < 0 ? NC_DEFAULT_MS : s->timeout_ms;
     if (ms < NC_MIN_MS) ms = NC_MIN_MS;
     if (ms > NC_MAX_MS) ms = NC_MAX_MS;
     return (uint64_t)ms * 1000000ull;
@@ -359,8 +364,10 @@ static inline uint32_t nc_post(struct nc_center *c, const struct nc_spec *spec, 
         uint32_t token = old->s.token;
         old->s = s; old->s.token = token; old->repeat = 0;
         old->remaining = nc_timeout_ns(&old->s);
+        if (old->shown) old->counted = now;   /* the timeout restarts now, not at the last tick */
         struct nc_history *h = nc_history_find(c, old->id);
         if (h) { h->note = *old; }
+        else nc_history_add(c, old, 1, 0);   /* a transient progress panel replaced by its kept result */
         if (updated) *updated = 1;
         return old->id;
     }
@@ -370,6 +377,7 @@ static inline uint32_t nc_post(struct nc_center *c, const struct nc_spec *spec, 
                              c->visible_count && !c->visible[0].closing ? &c->visible[0] : NULL;
     if (newest && nc_same(&newest->s, &s)) {
         newest->repeat++; newest->remaining = nc_timeout_ns(&newest->s);
+        if (newest->shown) newest->counted = now;
         struct nc_history *h = nc_history_find(c, newest->id);
         if (h) h->note.repeat = newest->repeat;
         if (updated) *updated = 1;

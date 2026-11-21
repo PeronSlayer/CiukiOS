@@ -55,6 +55,30 @@ legacy peripherals. No vendor wildcard or description keyword guesses expand
 the public tables. This is a bounded naming catalogue, not an exhaustive census
 of every historical peripheral. New public pairs require an explicit class.
 
+Only unqualified hardware IDs (`PCI\VEN_v&DEV_d`, `USB\VID_v&PID_p`) name a
+pair. A row qualified by `&SUBSYS_`, `&REV_`, `&CC_` or `&MI_` matches only that
+subsystem, revision, class or interface (Microsoft, Identifiers for PCI Devices
+and Standard USB Identifiers), so it never names the pair (fx-areafix2: IBM's
+`SUBSYS_022D1014` row named every ICH3 PRO/100 VE `8086:1031` "iSeries 2892
+10/100 Ethernet Port"). A pair an INF names only through qualified rows takes
+the public database's device line, as pciutils names a device by its device
+line and uses a subsystem line only when subvendor and subdevice both match;
+without one, a retro-scope pair falls back to the shortest qualified label
+(ATI's family names of secondary display functions) and any other pair stays
+unnamed. Public labels use the vendor's bracketed short name or its name
+without the company form and end at a word boundary within 64 characters.
+
+Subsystem names keep their own keys, `"vvvv:dddd:ssss:SSSS"` (vendor, device,
+subvendor, subdevice, from `&SUBSYS_ssssvvvv` rows qualified by nothing else).
+They are emitted only for `retro-scope.json` pairs and only where the name
+differs from the pair's: 2,258 keys, PCI table 66,743 -> 213,327 bytes
+(combined 79,305 -> 221,497; every named pair would exceed the 400 KiB
+ceiling). Windows names a device by its most specific matching hardware ID,
+so every runtime lookup (About, Control Panel Device Manager and Display,
+the hardware report) tries the subsystem key with both subsystem IDs, then
+the device key. Keys are matched with their closing quote, so a device key
+never matches inside a subsystem key.
+
 INF names win for every included pair, including scoped System devices.
 Next come `native-pci-ids.json` reference labels (six native NICs plus i740 PCI
 and QEMU/Bochs VGA). Public database names fill remaining scoped gaps.

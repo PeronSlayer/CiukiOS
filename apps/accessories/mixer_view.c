@@ -101,6 +101,8 @@ static void show(struct mixer_app *a)
         }
     }
 }
+static uint32_t master_levels(const struct ciuki_mixer_master *m)
+{ return (m->left & 0xffu) | (m->right & 0xffu) << 8 | (m->mute ? 1u : 0u) << 16; }
 static void describe(struct mixer_app *a)
 {
     if (!a->available) snprintf(a->status, sizeof(a->status), _("No mixer: /dev/mixer is unavailable (error %d)"), a->error);
@@ -109,6 +111,17 @@ static void describe(struct mixer_app *a)
     /* fx-9b: a volume-key change is applied at once and saved by the desktop
      * once the keys are quiet (error 0). */
     else if (a->master.save_state == CIUKI_MIXER_UNSAVED && !a->master.save_error) snprintf(a->status, sizeof(a->status), _("Applied by the volume keys; saved shortly"));
+    /* fx-areafix2 item 7: inside a user session the kernel applies the
+     * master for the session only and never writes the machine default
+     * (sec-k04, audio_dev.c audio_master_apply: save_error -EOPNOTSUPP).
+     * The desktop keeps the session's levels in the user's profile
+     * (Desktop\Audio, master_storage.c) and applies them again at logon;
+     * its answer to this window's own change reports a failed profile save. */
+    else if (mixer_session_scope(&a->master)) {
+        if (a->unsaved_error && master_levels(&a->master) == a->unsaved_levels)
+            snprintf(a->status, sizeof(a->status), _("Applied, not saved (error %d)"), a->unsaved_error);
+        else snprintf(a->status, sizeof(a->status), _("Saved in your user profile"));
+    }
     else if (a->master.save_state == CIUKI_MIXER_UNSAVED) snprintf(a->status, sizeof(a->status), _("Applied, not saved (error %d)"), (int)a->master.save_error);
     else snprintf(a->status, sizeof(a->status), _("Default setting (nothing saved yet)"));
 }
@@ -135,8 +148,14 @@ static void apply(struct mixer_app *a)
 void mixer_result(struct mixer_app *a, int result)
 {
     a->waiting = 0;
+    a->unsaved_error = 0;
     if (result) {
         mixer_refresh(a);
+        /* Applied but the desktop could not save it in the profile. */
+        if (a->available && mixer_session_scope(&a->master)) {
+            a->unsaved_error = result;
+            a->unsaved_levels = master_levels(&a->master);
+        }
         snprintf(a->status, sizeof(a->status), result == -EPERM ? _("Only the desktop can change the volume (access denied)") :
                  result == -ENODEV ? _("The desktop has no mixer control handle") : _("The volume could not be changed (error %d)"), result);
         show(a);

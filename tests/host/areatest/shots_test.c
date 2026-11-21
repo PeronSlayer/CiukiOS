@@ -119,6 +119,28 @@ static void test_fresh(void)
     CHECK(at_shot_request_fresh(&r, 950) && !at_shot_request_fresh(&r, 900)); /* the waiter's clock a little behind, but not far */
 }
 
+/* fx-areafix2: trial upd12j filed the screen after Add/Remove Programs had
+ * closed (and Game Controllers was opening) as cp.programs-control.bmp: the
+ * waiter served a request the driver had abandoned. A picture is kept only
+ * while shot.req still holds the request the waiter served. */
+static void test_current(void)
+{
+    struct at_shot_request r; memset(&r, 0, sizeof(r));
+    r.serial = 7; r.time = 1000; r.full = 1;
+    snprintf(r.run, sizeof(r.run), "cdc5a040"); snprintf(r.name, sizeof(r.name), "cp.programs-control");
+    char text[AT_SHOT_LINE_MAX];
+    size_t n = at_shot_request_format(text, sizeof(text), &r);
+    CHECK(n && at_shot_request_current(&r, text, n));                         /* the driver still waits */
+    CHECK(!at_shot_request_current(&r, NULL, 0));                             /* withdrawn: shot.req removed */
+    struct at_shot_request next = r; next.serial = 8; snprintf(next.name, sizeof(next.name), "cp.joystick-control");
+    n = at_shot_request_format(text, sizeof(text), &next);
+    CHECK(n && !at_shot_request_current(&r, text, n));                        /* the next check's request */
+    struct at_shot_request other = r; snprintf(other.run, sizeof(other.run), "0badf00d");
+    n = at_shot_request_format(text, sizeof(text), &other);
+    CHECK(n && !at_shot_request_current(&r, text, n));                        /* another run's */
+    CHECK(!at_shot_request_current(&r, "garbage", 7));
+}
+
 static void test_names(void)
 {
     char n[AT_SHOT_NAME_MAX];
@@ -293,6 +315,7 @@ int main(void)
     test_request();
     test_ack_and_handshake();
     test_fresh();
+    test_current();
     test_names();
     test_crop();
     test_bmp();

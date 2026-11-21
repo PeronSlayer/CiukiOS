@@ -77,11 +77,11 @@ static void row_g18_shortcuts(unsigned m)
         assert(strcmp(it->label,"Editor"));
     }
     assert(vendor==1 && other==1);
-    desk_menu_open(&d,128+1,30,60); step("installed Vendor submenu");
+    desk_menu_open(&d,SH_LINK_MENU_BASE+1,30,60); step("installed Vendor submenu");
     assert(d.sh.menus[0].count==2);
     assert(!strcmp(d.sh.menus[0].items[0].label,"Tools"));
-    assert(d.sh.menus[0].items[0].arg==130);
-    desk_menu_open(&d,130,60,80); step("installed nested Tools submenu");
+    assert(d.sh.menus[0].items[0].arg==SH_LINK_MENU_BASE+2);
+    desk_menu_open(&d,SH_LINK_MENU_BASE+2,60,80); step("installed nested Tools submenu");
     assert(d.sh.menus[0].count==1 && d.sh.menus[0].items[0].action==SH_ACT_WIN32_LINK && d.sh.menus[0].items[0].arg==0);
     d.v3_links_list=g18_pending_snapshot; d.v3_links_next=0; g18_snapshot_polls=0;
     desk_links_refresh(&d); assert(!g18_snapshot_polls); step("displayed installed menu retains its link identities");

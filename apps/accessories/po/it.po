@@ -1732,8 +1732,8 @@ msgid "sound;volume;mute;audio;AC'97;speakers;balance"
 msgstr "audio;volume;disattiva audio;suono;AC'97;altoparlanti;bilanciamento"
 
 #: apps/accessories/help_topics.c
-msgid "Sound and volume\n\nCiukiOS plays sound through Intel AC'97 compatible audio. Volume\nControl sets the master volume (0 to 100), the balance and mute;\nthe setting is saved in C:\\SYSTEM\\AUDIO.CFG and kept after a\nrestart. A muted system stays muted until you clear Mute. DOS\ngames use the virtual Sound Blaster; their own volume settings\nnever change the master volume.\n\nControl Panel > Sounds and Audio chooses the sound for each\nevent, such as the start-up chime, a warning or a new e-mail.\n"
-msgstr "Audio e volume\n\nCiukiOS riproduce l'audio tramite schede compatibili Intel AC'97.\nControllo volume imposta il volume principale (da 0 a 100), il\nbilanciamento e la disattivazione dell'audio; l'impostazione viene\nsalvata in C:\\SYSTEM\\AUDIO.CFG e mantenuta dopo il riavvio. Un\nsistema con audio disattivato resta muto finché non si deseleziona\nDisattiva audio. I giochi DOS usano la Sound Blaster virtuale; le\nloro impostazioni del volume non modificano mai il volume\nprincipale.\n\nPannello di controllo > Suoni e audio permette di scegliere il suono\ndi ogni evento, come il suono di avvio, un avviso o un nuovo\nmessaggio di posta.\n"
+msgid "Sound and volume\n\nCiukiOS plays sound through Intel AC'97 compatible audio. Volume\nControl sets the master volume (0 to 100), the balance and mute;\nthe setting is saved in your user profile and applied again when\nyou log on. A muted system stays muted until you clear Mute. DOS\ngames use the virtual Sound Blaster; their own volume settings\nnever change the master volume.\n\nControl Panel > Sounds and Audio chooses the sound for each\nevent, such as the start-up chime, a warning or a new e-mail.\n"
+msgstr "Audio e volume\n\nCiukiOS riproduce l'audio tramite schede compatibili Intel AC'97.\nControllo volume imposta il volume principale (da 0 a 100), il\nbilanciamento e la disattivazione dell'audio; l'impostazione viene\nsalvata nel profilo utente e applicata di nuovo all'accesso. Un\nsistema con audio disattivato resta muto finché non si deseleziona\nDisattiva audio. I giochi DOS usano la Sound Blaster virtuale; le\nloro impostazioni del volume non modificano mai il volume\nprincipale.\n\nPannello di controllo > Suoni e audio permette di scegliere il suono\ndi ogni evento, come il suono di avvio, un avviso o un nuovo\nmessaggio di posta.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Files"
@@ -3006,6 +3006,10 @@ msgstr "Applicato dai tasti del volume; salvataggio a breve"
 #, c-format
 msgid "Applied, not saved (error %d)"
 msgstr "Applicato, non salvato (errore %d)"
+
+#: apps/accessories/mixer_view.c
+msgid "Saved in your user profile"
+msgstr "Salvato nel profilo utente"
 
 #: apps/accessories/mixer_view.c
 msgid "Default setting (nothing saved yet)"
@@ -4515,6 +4519,10 @@ msgid "The update was installed. No restart is needed."
 msgstr "L'aggiornamento è stato installato. Non è necessario riavviare."
 
 #: apps/accessories/update_view.c
+msgid "CiukiOS Update is installing. It will close when the current step has finished."
+msgstr "CiukiOS Update sta installando. Verrà chiuso al termine del passaggio in corso."
+
+#: apps/accessories/update_view.c
 msgid "CiukiOS could not restart now. Restart from Start > Shut Down to install the update."
 msgstr "Impossibile riavviare CiukiOS ora. Riavviare da Avvio > Chiudi sessione per installare l'aggiornamento."
 
@@ -5189,7 +5197,3 @@ msgstr "&Sommario"
 #: apps/accessories/welcome_view.c
 msgid "&Show this screen each time CiukiOS starts"
 msgstr "&Visualizza questa schermata a ogni avvio di CiukiOS"
-
-#: apps/accessories/update_view.c
-msgid "CiukiOS Update is installing. It will close when the current step has finished."
-msgstr "CiukiOS Update sta installando. Verrà chiuso al termine del passaggio in corso."

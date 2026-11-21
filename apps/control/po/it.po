@@ -825,6 +825,70 @@ msgid "The change could not be confirmed. Review the list before trying again."
 msgstr "Impossibile confermare la modifica. Controllare l'elenco prima di riprovare."
 
 #: apps/control/accounts.inc
+msgid "Change Passwords"
+msgstr "Cambia password"
+
+#: apps/control/accounts.inc apps/control/provider.inc
+msgid "Remote Administration"
+msgstr "Amministrazione remota"
+
+#: apps/control/accounts.inc
+msgid "User Profiles"
+msgstr "Profili utente"
+
+#: apps/control/accounts.inc
+msgid "&All users of this computer use the same preferences and desktop settings"
+msgstr "&Tutti gli utenti di questo computer utilizzano le stesse preferenze e impostazioni del desktop"
+
+#: apps/control/accounts.inc
+msgid "&Users can customize their preferences and desktop settings. CiukiOS switches to your personal settings whenever you log on."
+msgstr "Gli &utenti possono personalizzare le preferenze e le impostazioni del desktop. CiukiOS passa alle impostazioni personali a ogni accesso."
+
+#: apps/control/accounts.inc
+msgid "User profile settings"
+msgstr "Impostazioni profili utente"
+
+#: apps/control/accounts.inc
+msgid "Include &desktop icons and Network Neighborhood contents in user settings"
+msgstr "Includi le icone del &desktop e il contenuto di Risorse di rete nelle impostazioni utente"
+
+#: apps/control/accounts.inc
+msgid "Include &Start menu and Program groups in user settings"
+msgstr "Includi il menu &Avvio e i gruppi di programmi nelle impostazioni utente"
+
+#: apps/control/accounts.inc
+msgid "CiukiOS always keeps a separate profile for every user account: its own preferences, desktop icons, Network Neighborhood, Start menu and program groups. These settings cannot be changed."
+msgstr "CiukiOS mantiene sempre un profilo separato per ogni account utente, con preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri. Queste impostazioni non possono essere modificate."
+
+#: apps/control/accounts.inc
+msgid "Windows password"
+msgstr "Password di Windows"
+
+#: apps/control/accounts.inc
+msgid "Click this button to change your Windows password."
+msgstr "Fare clic su questo pulsante per cambiare la password di Windows."
+
+#: apps/control/accounts.inc
+msgid "Change &Windows Password..."
+msgstr "Cambia password di &Windows..."
+
+#: apps/control/accounts.inc
+msgid "Other passwords"
+msgstr "Altre password"
+
+#: apps/control/accounts.inc
+msgid "Click this button to change your password for other password-protected services."
+msgstr "Fare clic su questo pulsante per cambiare la password di altri servizi protetti da password."
+
+#: apps/control/accounts.inc
+msgid "Change &Other Passwords..."
+msgstr "Cambia &altre password..."
+
+#: apps/control/accounts.inc
+msgid "&Network Password..."
+msgstr "Password di &rete..."
+
+#: apps/control/accounts.inc
 msgctxt "account status"
 msgid "Active"
 msgstr "Attivo"
@@ -1106,6 +1170,10 @@ msgstr "Suoni e periferiche audio"
 #: apps/control/app.c
 msgid "User Accounts"
 msgstr "Account utente"
+
+#: apps/control/app.c
+msgid "Passwords"
+msgstr "Password"
 
 #: apps/control/app.c
 msgid "Regional Settings"
@@ -1662,12 +1730,12 @@ msgid "View Web content on the desktop"
 msgstr "Visualizza contenuto Web sul desktop"
 
 #: apps/control/app.c
-msgid "(empty desktop item)"
-msgstr "(elemento del desktop vuoto)"
-
-#: apps/control/app.c
 msgid "Web page"
 msgstr "Pagina Web"
+
+#: apps/control/app.c
+msgid "No desktop items. Choose New to add a Web page."
+msgstr "Nessun elemento del desktop. Scegliere Nuovo per aggiungere una pagina Web."
 
 #: apps/control/app.c
 msgid "Web page (http://, https:// or file:///):"
@@ -1676,6 +1744,10 @@ msgstr "Pagina Web (http://, https:// o file:///):"
 #: apps/control/app.c
 msgid "Left                 Top                  Width                Height"
 msgstr "Sinistra             Alto                 Larghezza            Altezza"
+
+#: apps/control/app.c apps/control/midicustom.inc
+msgid "New..."
+msgstr "Nuovo..."
 
 #: apps/control/app.c
 msgid "Remove item"
@@ -1686,12 +1758,24 @@ msgid "Refresh Web items"
 msgstr "Aggiorna elementi Web"
 
 #: apps/control/app.c
-msgid "Select an empty row to add a page. Apply saves the desktop items."
-msgstr "Selezionare una riga vuota per aggiungere una pagina. Applica salva gli elementi del desktop."
+msgid "Apply saves the desktop items."
+msgstr "Applica salva gli elementi del desktop."
+
+#: apps/control/app.c
+msgid "Type a Web page address to add a desktop item."
+msgstr "Digitare l'indirizzo di una pagina Web per aggiungere un elemento."
 
 #: apps/control/app.c
 msgid "Correct the Web item before selecting another row."
 msgstr "Correggere l'elemento Web prima di selezionare un'altra riga."
+
+#: apps/control/app.c
+msgid "Correct the Web item before adding another one."
+msgstr "Correggere l'elemento Web prima di aggiungerne un altro."
+
+#: apps/control/app.c
+msgid "Every desktop item is in use. Remove one to add another."
+msgstr "Tutti gli elementi del desktop sono in uso. Rimuoverne uno per aggiungerne un altro."
 
 #: apps/control/app.c
 msgid "Correct the Web item before refreshing."
@@ -4275,7 +4359,7 @@ msgstr "Numero di telefono:"
 msgid "User name:"
 msgstr "Nome utente:"
 
-#: apps/control/dialup.inc
+#: apps/control/dialup.inc apps/control/provider.inc
 msgid "Password:"
 msgstr "Password:"
 
@@ -4304,16 +4388,16 @@ msgid "Require data encryption"
 msgstr "Richiedi crittografia dei dati"
 
 #: apps/control/dialup.inc
-msgid "Enable software compression"
-msgstr "Abilita compressione software"
-
-#: apps/control/dialup.inc
 msgid "Use default gateway"
 msgstr "Usa gateway predefinito"
 
 #: apps/control/dialup.inc
 msgid "Direct serial cable (no dial)"
 msgstr "Cavo seriale diretto (senza composizione)"
+
+#: apps/control/dialup.inc
+msgid "Enable software compression"
+msgstr "Abilita compressione software"
 
 #: apps/control/dialup.inc
 msgid "Save"
@@ -6798,10 +6882,6 @@ msgid "Custom configuration"
 msgstr "Configurazione personalizzata"
 
 #: apps/control/midicustom.inc
-msgid "New..."
-msgstr "Nuovo..."
-
-#: apps/control/midicustom.inc
 msgid "Add New Instrument..."
 msgstr "Aggiungi nuovo strumento..."
 
@@ -8062,8 +8142,40 @@ msgid "The network resource password was changed."
 msgstr "La password della risorsa di rete è stata modificata."
 
 #: apps/control/provider.inc
+msgid "Remote administration is on: ADMIN$ and C$ accept the remote administration password."
+msgstr "Amministrazione remota attivata: ADMIN$ e C$ accettano la password di amministrazione remota."
+
+#: apps/control/provider.inc
+msgid "Remote administration is off."
+msgstr "Amministrazione remota disattivata."
+
+#: apps/control/provider.inc
 msgid "Network services saved."
 msgstr "Servizi di rete salvati."
+
+#: apps/control/provider.inc
+msgid "Turn on file sharing first (Network, File and Print Sharing)."
+msgstr "Attivare prima la condivisione dei file (Rete, Condivisione di file e stampanti)."
+
+#: apps/control/provider.inc
+msgid "Remove a shared folder first: the remote administration shares need two free share slots."
+msgstr "Rimuovere prima una cartella condivisa: le condivisioni di amministrazione remota richiedono due posizioni libere."
+
+#: apps/control/provider.inc
+msgid "Type the same password in both boxes (1 to 14 characters)."
+msgstr "Digitare la stessa password in entrambe le caselle (da 1 a 14 caratteri)."
+
+#: apps/control/provider.inc
+msgid "&Enable Remote Administration of this server"
+msgstr "&Attiva amministrazione remota del server"
+
+#: apps/control/provider.inc
+msgid "Administrators on other computers connect to the hidden ADMIN$ and C$ shares with this password and manage this computer's files."
+msgstr "Gli amministratori di altri computer si connettono alle condivisioni nascoste ADMIN$ e C$ con questa password e gestiscono i file di questo computer."
+
+#: apps/control/provider.inc
+msgid "Use 1 to 14 characters. Network passwords ignore letter case. File sharing must be on."
+msgstr "Usare da 1 a 14 caratteri. Le password di rete non distinguono maiuscole e minuscole. La condivisione dei file deve essere attiva."
 
 #: apps/control/provider.inc
 msgid "Change Other Passwords - File and Printer Sharing"
@@ -8547,6 +8659,10 @@ msgid "System Properties"
 msgstr "Proprietà - Sistema"
 
 #: apps/control/taxonomy.inc
+msgid "Passwords Properties"
+msgstr "Proprietà - Password"
+
+#: apps/control/taxonomy.inc
 msgid "Background, colors and screen setup."
 msgstr "Sfondo, colori e schermo."
 
@@ -8861,107 +8977,3 @@ msgstr "Elimina utente"
 #: apps/control/users.inc
 msgid "Remove this user from the logon list?\nThe profile's files will be kept."
 msgstr "Rimuovere l'utente dall'elenco di accesso?\nI file del profilo verranno conservati."
-
-#: apps/control/provider.inc
-msgid "Remote administration is on: ADMIN$ and C$ accept the remote administration password."
-msgstr "Amministrazione remota attivata: ADMIN$ e C$ accettano la password di amministrazione remota."
-
-#: apps/control/provider.inc
-msgid "Remote administration is off."
-msgstr "Amministrazione remota disattivata."
-
-#: apps/control/provider.inc
-msgid "Turn on file sharing first (Network, File and Print Sharing)."
-msgstr "Attivare prima la condivisione dei file (Rete, Condivisione di file e stampanti)."
-
-#: apps/control/provider.inc
-msgid "Remove a shared folder first: the remote administration shares need two free share slots."
-msgstr "Rimuovere prima una cartella condivisa: le condivisioni di amministrazione remota richiedono due posizioni libere."
-
-#: apps/control/provider.inc
-msgid "Type the same password in both boxes (1 to 14 characters)."
-msgstr "Digitare la stessa password in entrambe le caselle (da 1 a 14 caratteri)."
-
-#: apps/control/provider.inc
-msgid "Remote Administration"
-msgstr "Amministrazione remota"
-
-#: apps/control/provider.inc
-msgid "&Enable Remote Administration of this server"
-msgstr "&Attiva amministrazione remota del server"
-
-#: apps/control/provider.inc
-msgid "Administrators on other computers connect to the hidden ADMIN$ and C$ shares with this password and manage this computer's files."
-msgstr "Gli amministratori di altri computer si connettono alle condivisioni nascoste ADMIN$ e C$ con questa password e gestiscono i file di questo computer."
-
-#: apps/control/provider.inc
-msgid "Use 1 to 14 characters. Network passwords ignore letter case. File sharing must be on."
-msgstr "Usare da 1 a 14 caratteri. Le password di rete non distinguono maiuscole e minuscole. La condivisione dei file deve essere attiva."
-
-#: apps/control/app.c
-msgid "Passwords"
-msgstr "Password"
-
-#: apps/control/taxonomy.inc
-msgid "Passwords Properties"
-msgstr "Proprietà - Password"
-
-#: apps/control/accounts.inc
-msgid "Change Passwords"
-msgstr "Cambia password"
-
-#: apps/control/accounts.inc
-msgid "User Profiles"
-msgstr "Profili utente"
-
-#: apps/control/accounts.inc
-msgid "&All users of this computer use the same preferences and desktop settings"
-msgstr "&Tutti gli utenti di questo computer utilizzano le stesse preferenze e impostazioni del desktop"
-
-#: apps/control/accounts.inc
-msgid "&Users can customize their preferences and desktop settings. CiukiOS switches to your personal settings whenever you log on."
-msgstr "Gli &utenti possono personalizzare le preferenze e le impostazioni del desktop. CiukiOS passa alle impostazioni personali a ogni accesso."
-
-#: apps/control/accounts.inc
-msgid "User profile settings"
-msgstr "Impostazioni profili utente"
-
-#: apps/control/accounts.inc
-msgid "Include &desktop icons and Network Neighborhood contents in user settings"
-msgstr "Includi le icone del &desktop e il contenuto di Risorse di rete nelle impostazioni utente"
-
-#: apps/control/accounts.inc
-msgid "Include &Start menu and Program groups in user settings"
-msgstr "Includi il menu &Avvio e i gruppi di programmi nelle impostazioni utente"
-
-#: apps/control/accounts.inc
-msgid "CiukiOS always keeps a separate profile for every user account: its own preferences, desktop icons, Network Neighborhood, Start menu and program groups. These settings cannot be changed."
-msgstr "CiukiOS mantiene sempre un profilo separato per ogni account utente, con preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri. Queste impostazioni non possono essere modificate."
-
-#: apps/control/accounts.inc
-msgid "Windows password"
-msgstr "Password di Windows"
-
-#: apps/control/accounts.inc
-msgid "Click this button to change your Windows password."
-msgstr "Fare clic su questo pulsante per cambiare la password di Windows."
-
-#: apps/control/accounts.inc
-msgid "Change &Windows Password..."
-msgstr "Cambia password di &Windows..."
-
-#: apps/control/accounts.inc
-msgid "Other passwords"
-msgstr "Altre password"
-
-#: apps/control/accounts.inc
-msgid "Click this button to change your password for other password-protected services."
-msgstr "Fare clic su questo pulsante per cambiare la password di altri servizi protetti da password."
-
-#: apps/control/accounts.inc
-msgid "Change &Other Passwords..."
-msgstr "Cambia &altre password..."
-
-#: apps/control/accounts.inc
-msgid "&Network Password..."
-msgstr "Password di &rete..."

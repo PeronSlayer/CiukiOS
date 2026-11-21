@@ -5095,23 +5095,38 @@ static int foreground_fullscreen(const struct desktop *d)
     }
     return -1;
 }
-static unsigned stack_band(const struct desktop *d, int i, int v3, int full)
+/* fx-areafix2 item 1: the shell's own windows (AutoPlay, Run, About,
+ * Programs, message boxes, transfer progress...) are ordinary overlapped
+ * windows, as Explorer's are on Windows 98: Windows 9x bands only topmost
+ * windows (WS_EX_TOPMOST) above the rest, and activation orders windows
+ * inside each band (SetWindowPos, "Window Features: Z-Order"). Formerly
+ * every built-in window formed a band above all others while any Win32
+ * window existed, so an AutoPlay prompt once activated stayed above every
+ * program opened after it (trial upd12j). Only the system dialogs (Close
+ * Program/End Task, Shut Down and its progress, the DESK_SLOT_SYSTEM
+ * kinds) stay above every band, as the Windows 98 Close Program dialog
+ * and the Shut Down screen do. */
+static int system_dialog(const struct desk_client *c)
+{
+    return c->internal==DESK_INTERNAL_END_TASK || c->internal==DESK_INTERNAL_SHUTDOWN ||
+           c->internal==DESK_INTERNAL_POWER;
+}
+static unsigned stack_band(const struct desktop *d, int i, int full)
 {
     if (i==DESK_CLIENTS) return full>=0 && !d->sh.bar_raised ? 0u :
         d->sh.cfg.taskbar_top && !d->sh.cfg.taskbar_autohide;
     const struct desk_client *c=&d->clients[i];
     if (i==full && !d->sh.bar_raised) return 1u;
     if (c->notice_flash_ns) return 0; /* unactivated service notices stay below applications */
-    return (c->taskman && d->sh.close_program) ? 2u : (c->internal && c->internal!=DESK_INTERNAL_CONSOLE) ? (v3 ? 2u : 0u) : !!(c->v3_style&DESK_V3_TOPMOST);
+    return ((c->taskman && d->sh.close_program) || system_dialog(c)) ? 2u : !!(c->v3_style&DESK_V3_TOPMOST);
 }
 void desk_v3_restack(struct desktop *d)
 {
     /* Stable band partition, then owner-before-owned topological sorting. */
     int full=foreground_fullscreen(d);
-    int list[DESK_CLIENTS+1], n=0, any=d->shell, v3=0;
+    int list[DESK_CLIENTS+1], n=0, any=d->shell;
     for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window) {
         list[n++]=k;
-        if (d->clients[k].version==DESK_V3_VERSION) v3=1;
         if (d->clients[k].version==DESK_V3_VERSION || d->clients[k].v3_style&DESK_V3_TOPMOST || d->clients[k].internal ||
             d->clients[k].owner_id) any=1;
     }
@@ -5123,7 +5138,7 @@ void desk_v3_restack(struct desktop *d)
         list[b]=key;
     }
     for (int a=0;a<n;a++) for (int b=0;b+1<n;b++) {
-        if (stack_band(d,list[b],v3,full)>stack_band(d,list[b+1],v3,full)) {
+        if (stack_band(d,list[b],full)>stack_band(d,list[b+1],full)) {
             int t=list[b]; list[b]=list[b+1]; list[b+1]=t;
         }
     }

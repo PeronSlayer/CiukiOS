@@ -29,6 +29,7 @@
 #ifndef DESK_ABOUT_FACTS_H
 #define DESK_ABOUT_FACTS_H
 #include <ciuki/abi.h>
+#include "memory_figure.h"   /* fx-areafix2: one RAM figure everywhere */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -48,6 +49,9 @@ struct about_facts {
     uint64_t memory_total_k, memory_free_k; int memory_valid;
     uint64_t disk_total, disk_free; int disk_state;     /* C:, in bytes */
     uint32_t uptime_s; uint64_t uptime_ns;              /* kernel uptime and the desktop clock when it was read */
+    /* fx-areafix2: the PCI identity of the display adapter's inventory record, so the display query
+     * (which carries no subsystem) is named by its subsystem row when the ids match. */
+    unsigned display_vendor, display_device, display_sub_vendor, display_sub_device;
 };
 
 /* Length of a registration mark at p: "(R)", "(C)" or "(TM)" in any case; 0 when there is none. */
@@ -218,13 +222,10 @@ static inline void about_cpu_text(char *out, size_t cap, const struct ciuki_devi
     }
     if (!out[0]) snprintf(out, cap, "%s", machine && machine[0] ? machine : "x86");
 }
-/* Name of a PCI device in the hardware-id table (assets/hwids/pci-ids.json, the table Control Panel and
- * the hardware report use): `"vvvv:dddd": "name"` with lower-case hex. 0 on success. */
-static inline int about_hwid_name(const char *db, unsigned vendor, unsigned device, char *out, size_t cap)
+/* One table entry by its exact key (quotes included). The closing quote of the key means a device key
+ * "vvvv:dddd" never matches inside a subsystem key "vvvv:dddd:ssss:SSSS". 0 on success. */
+static inline int about_hwid_entry(const char *db, const char *key, char *out, size_t cap)
 {
-    if (!db || !cap || !vendor) return -1;
-    char key[16];
-    snprintf(key, sizeof(key), "\"%04x:%04x\"", vendor & 0xffffu, device & 0xffffu);
     const char *p = strstr(db, key);
     if (!p) return -1;
     p += strlen(key);
@@ -239,6 +240,25 @@ static inline int about_hwid_name(const char *db, unsigned vendor, unsigned devi
     snprintf(out, cap, "%s", tidy);
     return 0;
 }
+/* Name of a PCI device in the hardware-id table (assets/hwids/pci-ids.json, the table Control Panel and
+ * the hardware report use), as Windows names a device by its most specific matching hardware ID
+ * (fx-areafix2): the subsystem key `"vvvv:dddd:ssss:SSSS"` (vendor, device, subvendor, subdevice) when
+ * both subsystem ids match one, else the device key `"vvvv:dddd"`; lower-case hex. 0 on success. */
+static inline int about_hwid_name_subsys(const char *db, unsigned vendor, unsigned device, unsigned sub_vendor,
+                                         unsigned sub_device, char *out, size_t cap)
+{
+    if (!db || !cap || !vendor) return -1;
+    char key[32];
+    if (sub_vendor || sub_device) {
+        snprintf(key, sizeof(key), "\"%04x:%04x:%04x:%04x\"", vendor & 0xffffu, device & 0xffffu,
+                 sub_vendor & 0xffffu, sub_device & 0xffffu);
+        if (!about_hwid_entry(db, key, out, cap)) return 0;
+    }
+    snprintf(key, sizeof(key), "\"%04x:%04x\"", vendor & 0xffffu, device & 0xffffu);
+    return about_hwid_entry(db, key, out, cap);
+}
+static inline int about_hwid_name(const char *db, unsigned vendor, unsigned device, char *out, size_t cap)
+{ return about_hwid_name_subsys(db, vendor, device, 0, 0, out, cap); }
 /* The device of one class a user would call "the" adapter: ready first, then the firmware's own
  * settings, then a stopped one; absent entries and nameless placeholders are skipped. A PCI device the
  * id table knows is shown by that name ("Intel PRO/100 Ethernet"), else by the kernel's class name. */
@@ -254,7 +274,8 @@ static inline void about_device_text(char *out, size_t cap, const struct ciuki_d
     }
     out[0] = 0;
     if (!best) return;
-    if (best->bus_type == CIUKI_BUS_PCI && !about_hwid_name(db, best->vendor, best->device, out, cap)) return;
+    if (best->bus_type == CIUKI_BUS_PCI &&
+        !about_hwid_name_subsys(db, best->vendor, best->device, best->sub_vendor, best->sub_device, out, cap)) return;
     char raw[sizeof(best->name) + 1]; memcpy(raw, best->name, sizeof(best->name)); raw[sizeof(best->name)] = 0;
     about_tidy_name(out, cap, raw);
 }
@@ -271,6 +292,15 @@ static inline void about_facts_devices(struct about_facts *f, const struct ciuki
         f->build_number = info->build_number;
     }
     about_device_text(f->adapter, sizeof(f->adapter), info, CIUKI_DEVICE_DISPLAY, db);
+    f->display_vendor = f->display_device = f->display_sub_vendor = f->display_sub_device = 0;
+    unsigned count = info ? (info->count > CIUKI_DEVICES_MAX ? CIUKI_DEVICES_MAX : info->count) : 0;
+    for (unsigned i = 0; i < count; i++) {
+        const struct ciuki_device_record *r = &info->devices[i];
+        if (r->class_id != CIUKI_DEVICE_DISPLAY || r->bus_type != CIUKI_BUS_PCI || !r->vendor) continue;
+        f->display_vendor = r->vendor; f->display_device = r->device;
+        f->display_sub_vendor = r->sub_vendor; f->display_sub_device = r->sub_device;
+        break;
+    }
     about_device_text(f->sound, sizeof(f->sound), info, CIUKI_DEVICE_SOUND, db);
     about_device_text(f->network, sizeof(f->network), info, CIUKI_DEVICE_NETWORK, db);
     f->devices_read = 1;
@@ -283,7 +313,9 @@ static inline void about_facts_display(struct about_facts *f, const struct ciuki
     if (!v) return;
     if (v->bpp) f->bpp = v->bpp;
     char name[ABOUT_NAME];
-    if (!about_hwid_name(db, v->pci_vendor, v->pci_device, name, sizeof(name))) snprintf(f->adapter, sizeof(f->adapter), "%s", name);
+    int same = v->pci_vendor && v->pci_vendor == f->display_vendor && v->pci_device == f->display_device;
+    if (!about_hwid_name_subsys(db, v->pci_vendor, v->pci_device, same ? f->display_sub_vendor : 0, same ? f->display_sub_device : 0,
+                                name, sizeof(name))) snprintf(f->adapter, sizeof(f->adapter), "%s", name);
     else if (v->product[0]) {
         char raw[sizeof(v->product) + 1]; memcpy(raw, v->product, sizeof(v->product)); raw[sizeof(v->product)] = 0;
         about_tidy_name(f->adapter, sizeof(f->adapter), raw);
@@ -388,7 +420,7 @@ static inline size_t about_report(char *out, size_t cap, const struct about_fact
 {
     char a[32], b[32], c[32], d[32];
     const char *none = "not detected"; /* l10n-ignore: the support report is English by design */
-    about_size_english(a, sizeof(a), f->memory_total_k * 1024); about_size_english(b, sizeof(b), f->memory_free_k * 1024);
+    about_size_english(a, sizeof(a), desk_ram_figure_kb(f->memory_total_k) * 1024); about_size_english(b, sizeof(b), f->memory_free_k * 1024);
     about_size_english(c, sizeof(c), f->disk_free); about_size_english(d, sizeof(d), f->disk_total);
     char memory[80], disk[96], up[32], head[256], cache[96], number[40];
     if (f->memory_valid) snprintf(memory, sizeof(memory), "%s, %s free", a, b); else snprintf(memory, sizeof(memory), "unknown");

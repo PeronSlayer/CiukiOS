@@ -13,7 +13,11 @@
  *
  * The waiter ignores a request older than AT_SHOT_MAX_AGE_S (the driver gave
  * up after AT_SHOT_WAIT_MS: a late waiter must never photograph a screen the
- * driver has left) and a serial it already answered. This file also holds the
+ * driver has left) and a serial it already answered. fx-areafix2: a driver
+ * that stops waiting removes shot.req, and the waiter keeps a picture only
+ * when, after the capture, shot.req still holds the request it served
+ * (at_shot_request_current); whole-second ages alone let trial upd12j file
+ * the screen after Add/Remove Programs closed as cp.programs-control.bmp. This file also holds the
  * BMP writer both the waiter and ciuki-screenshot use, so the capture format
  * exists once. Design: docs/design/area-selftest.md section "Screenshots".
  * SPDX-License-Identifier: MIT */
@@ -60,6 +64,10 @@ int at_shot_ack_parse(struct at_shot_ack *, const char *text, size_t length);
 /* 1 when the request may still be served at `now` (not older than
  * AT_SHOT_MAX_AGE_S, not more than 60 s in the future). */
 int at_shot_request_fresh(const struct at_shot_request *, uint64_t now);
+/* 1 when `text` (shot.req as read again after the capture; NULL when it is
+ * gone) still holds the request `served`: same serial and run. 0 when the
+ * driver withdrew or replaced it: the picture is not the driver's. */
+int at_shot_request_current(const struct at_shot_request *served, const char *text, size_t length);
 
 /* "<check>-<label>" sanitised to [a-z0-9._-]: other bytes (a path separator,
  * space, upper case) become one '-', runs and the ends are trimmed, the length

@@ -28,12 +28,10 @@ static char *names(const char *path)
     }
     fclose(f); return out;
 }
-static int device_name(void *ctx,unsigned bus,unsigned vendor,unsigned device,char *out,size_t cap)
+/* One entry by its exact quoted key: the closing quote keeps "vvvv:dddd" from matching inside a
+ * subsystem key "vvvv:dddd:ssss:SSSS" (fx-areafix2). */
+static int lookup(const char *db,const char *key,char *out,size_t cap)
 {
-    struct hr_native *n=ctx;
-    const char *db=bus==CIUKI_BUS_USB ? n->usb_names : n->pci_names;
-    if (!db || !cap) return -ENOENT;
-    char key[16]; snprintf(key,sizeof(key),"\"%04x:%04x\"",vendor,device);
     const char *p=strstr(db,key); if (!p) return -ENOENT;
     p+=strlen(key); while (*p==' ' || *p==':') p++;
     if (*p++!='"') return -EINVAL;
@@ -41,6 +39,21 @@ static int device_name(void *ctx,unsigned bus,unsigned vendor,unsigned device,ch
     while (p[i] && p[i]!='"' && i+1<cap) { out[i]=p[i]; i++; }
     if (p[i]!='"') return -EINVAL;
     out[i]=0; return 0;
+}
+/* Windows names a device by its most specific matching hardware ID: a PCI subsystem entry when both
+ * subsystem ids match, else the vendor:device entry. */
+static int device_name(void *ctx,unsigned bus,unsigned vendor,unsigned device,unsigned sub_vendor,unsigned sub_device,char *out,size_t cap)
+{
+    struct hr_native *n=ctx;
+    const char *db=bus==CIUKI_BUS_USB ? n->usb_names : n->pci_names;
+    if (!db || !cap) return -ENOENT;
+    char key[32];
+    if (bus!=CIUKI_BUS_USB && (sub_vendor || sub_device)) {
+        snprintf(key,sizeof(key),"\"%04x:%04x:%04x:%04x\"",vendor&0xffffu,device&0xffffu,sub_vendor&0xffffu,sub_device&0xffffu);
+        if (!lookup(db,key,out,cap)) return 0;
+    }
+    snprintf(key,sizeof(key),"\"%04x:%04x\"",vendor&0xffffu,device&0xffffu);
+    return lookup(db,key,out,cap);
 }
 static int firmware(void *ctx,struct ciuki_firmware_page *p)
 { (void)ctx; return ciuki_firmware_inventory(p) ? -errno : 0; }

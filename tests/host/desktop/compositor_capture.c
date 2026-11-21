@@ -85,6 +85,8 @@ static void about_fixture(struct desktop *d,int variant)
         struct ciuki_device_record *r=&info.devices[info.count++];
         r->id=k+1; r->class_id=defs[k].cls; r->state=defs[k].state; r->bus_type=defs[k].bus; r->vendor=defs[k].vendor; r->device=defs[k].device;
         strcpy(r->name,defs[k].name);
+        /* fx-areafix2: the T23's SuperSavage IX/C carries IBM's subsystem 1014:01fc (docs/design/savage-2d.md). */
+        if (defs[k].vendor==0x5333) { r->sub_vendor=0x1014; r->sub_device=0x01fc; }
     }
     disp.version=CIUKI_DISPLAY_VERSION; disp.size=sizeof(disp); disp.width=(uint16_t)d->width; disp.height=(uint16_t)d->height; disp.bpp=32;
     strcpy(disp.vendor,"S3 Graphics"); strcpy(disp.product,"SuperSavage/IXC"); disp.pci_vendor=0x5333; disp.pci_device=0x8c2e;

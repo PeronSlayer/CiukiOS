@@ -643,6 +643,11 @@ static int hwid_name(void *ctx, unsigned vendor, unsigned device, char *out, siz
     struct cp_main *m=ctx; m->assets_requested=1;
     return cp_hwid_lookup_json(m->hwid_pci,vendor,device,out,size);
 }
+static int hwid_subsys_name(void *ctx, unsigned vendor, unsigned device, unsigned sub_vendor, unsigned sub_device, char *out, size_t size)
+{
+    struct cp_main *m=ctx; m->assets_requested=1;
+    return cp_hwid_lookup_json_subsys(m->hwid_pci,vendor,device,sub_vendor,sub_device,out,size);
+}
 static int usb_hwid_name(void *ctx, unsigned vendor, unsigned device, char *out, size_t size)
 {
     struct cp_main *m=ctx; m->assets_requested=1;
@@ -1982,7 +1987,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->audio_diagnostics = audio_query; h->capture_caps=capture_caps; h->audio_endpoint=audio_endpoint; h->touchpad_query=touchpad_query; h->audio_line=audio_line; h->multimedia_open=multimedia_open;h->sharing_open=sharing_open;
     h->codec_begin=codec_begin;h->codec_poll=codec_poll_io;
     h->game_begin=game_begin;h->game_poll=game_poll_result;
-    h->joystick = joystick_request; h->joystick_save_game = joystick_save_game; h->devices = devices; h->firmware = firmware; h->hwid_name = hwid_name; h->usb_hwid_name = usb_hwid_name; h->monotonic = monotonic; h->boot_load = boot_load; h->boot_save = boot_save;
+    h->joystick = joystick_request; h->joystick_save_game = joystick_save_game; h->devices = devices; h->firmware = firmware; h->hwid_name = hwid_name; h->hwid_subsys_name = hwid_subsys_name; h->usb_hwid_name = usb_hwid_name; h->monotonic = monotonic; h->boot_load = boot_load; h->boot_save = boot_save;
     h->hw_load = hw_load; h->hw_save = hw_save; h->boot_serial = boot_serial; h->pager_status = pager_status; h->perf_load = perf_load; h->perf_save = perf_save; h->memory = memory_query; h->driver_catalog = driver_catalog;
 
     const char *display = getenv("CIUKI_DISPLAY");

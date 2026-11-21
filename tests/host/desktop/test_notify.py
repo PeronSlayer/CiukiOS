@@ -34,7 +34,7 @@ class NotifyTests(unittest.TestCase):
                             "-o", str(binary)], check=True)
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout.count("PASS"), 11, result.stdout)
+            self.assertEqual(result.stdout.count("PASS"), 12, result.stdout)
 
     def test_shell(self):
         parent = ROOT / "build/host/fx-notify"

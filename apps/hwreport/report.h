@@ -29,7 +29,8 @@ struct hr_source {
     const char *build_txt;
     size_t build_length;
     int build_error;
-    int (*device_name)(void *, unsigned bus, unsigned vendor, unsigned device, char *, size_t);
+    /* fx-areafix2: the subsystem's name when both subsystem ids match an entry, else the device's. */
+    int (*device_name)(void *, unsigned bus, unsigned vendor, unsigned device, unsigned sub_vendor, unsigned sub_device, char *, size_t);
 };
 extern const char hr_summary[];
 extern const char hr_privacy[];

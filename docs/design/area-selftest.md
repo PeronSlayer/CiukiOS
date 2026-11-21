@@ -247,13 +247,23 @@ SSH lineage for the whole run and captures for it. They talk through two small f
   code `ciuki-screenshot` also uses), crops to the rectangle (`at_shot_crop`: clamped to the screen, a drop
   shadow past an edge is cut; `full` or an empty rectangle is the whole screen), writes the BMP through
   `at_bmp_write` (the one BMP writer, also used by `ciuki-screenshot`) and then the ack. `start` clears the
-  previous run's `shots/*.bmp`, `shot.req` and `shot.ack`.
+  previous run's `shots/*.bmp`, `shot.req` and `shot.ack`. **Withdrawal (fx-areafix2).** Whole-second ages
+  are too coarse: trial upd12j filed the screen after Add/Remove Programs had closed as
+  `cp.programs-control.bmp` (`shot=none`, the waiter wrote it during the next check). The driver removes
+  `shot.req` when it stops waiting, and the waiter keeps the BMP and acknowledges only when, after the
+  capture, `shot.req` still holds the request it served (`at_shot_request_current`: serial, run and name);
+  otherwise it deletes the picture.
 - **What is photographed.** A window check: after the window has settled (it drew and has not drawn for
   700 ms) and its figures were taken, before End Task: `program`, `control` panels, `dos` and `installer`
   windows (a window that closed itself or is not there is not photographed), `frames` after the frame script,
   `input` after its settle and `files` after the three folder changes. The rectangle is the window's frame
   with its drop shadow (`desk_outer`), which `DESK_AT_WINDOW` now carries in four more words (x, y, w, h,
-  bytes 20-35; fx-areafix1's quiet time, caret blinks and PING wait follow as bytes 36-47, 48 in all). A GL or Win32 fixture ends by itself and a full-screen game owns the panel: they
+  bytes 20-35; fx-areafix1's quiet time, caret blinks and PING wait follow as bytes 36-47; fx-areafix2's count of
+  unrelated windows above it that overlap it, the topmost one's window id and process as bytes 48-59, 60 in all).
+  **Overlap (fx-areafix2).** At the screenshot a window check fails with `overlapped` (figures `overlapped=<n>
+  over_window=<id> over_pid=<pid>`) when windows of another process, not in the checked window's owner chain,
+  are shown above it and overlap it: a newly started program's window is activated and comes on top, as on
+  Windows 98 (trial upd12j's AutoPlay prompt covered every window opened after it). A GL or Win32 fixture ends by itself and a full-screen game owns the panel: they
   are not photographed. A Start menu check (`menu`): after the census, one whole-screen picture per menu
   level, the menu opened by the desktop exactly as a user opens it (`DESK_AT_MENU_SHOW`).
 - **`DESK_AT_MENU_SHOW` (= 8, the next AREATEST operation after INPUT = 7).** `a` = depth 0..4 in the low

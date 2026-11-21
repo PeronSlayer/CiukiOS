@@ -448,6 +448,20 @@ static void test_initialize_race(void)
     puts("PASS lineInitializeEx race: eight concurrent applications get eight slots");
 }
 
+/* fx-areafix2 item 5 (upd12j cp.modems process_lingers): Control Panel >
+ * Modems with no modem starts the Install New Modem wizard; cancelling it
+ * ends the applet without opening Modems Properties after it, as a program
+ * whose last window closed. With a modem, Modems Properties opens directly. */
+static void test_modems_applet(int installed)
+{
+    unsigned dialogs, sheets, dialogs_after, sheets_after;
+    fake_ui_counts(&dialogs, &sheets);
+    LONG e = internalConfig(0, "modems", 0, 0);   /* the host sheet fails to open (-1) */
+    fake_ui_counts(&dialogs_after, &sheets_after);
+    if (!installed) assert(!e && dialogs_after == dialogs + 1 && sheets_after == sheets);
+    else assert(dialogs_after == dialogs && sheets_after == sheets + 1);
+    printf("PASS modems applet %s\n", installed ? "opens Modems Properties" : "ends with the cancelled wizard");
+}
 int main(void)
 {
     const char *base = getenv("TAPI_TEST_DIR");
@@ -456,7 +470,9 @@ int main(void)
     modem = fm_new();
     fake_setup(reg, dir);
     fake_attach_modem(2, modem);
+    test_modems_applet(0);
     install();
+    test_modems_applet(1);
     /* TAPI_ONLY=review|race runs one regression (baseline checks against old sources) */
     const char *only = getenv("TAPI_ONLY");
     if (only && !strcmp(only, "review")) { test_review_fixes(); return 0; }

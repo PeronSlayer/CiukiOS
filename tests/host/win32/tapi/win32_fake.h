@@ -10,4 +10,5 @@ const char *fake_launched(unsigned *count);
 void fake_set_alive(unsigned pid);
 int fake_port_open(unsigned port);
 void fake_slow_events(unsigned ms);   /* widen the lineInitialize race window */
+void fake_ui_counts(unsigned *dialogs, unsigned *sheets);   /* modal dialogs and property sheets opened */
 #endif

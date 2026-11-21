@@ -361,8 +361,10 @@ static void internal_scenario(unsigned m)
 {
     /* The trial's shape: a shell window (Run, Programs, AutoPlay...) and
      * native windows are open when the first v3 window (NetSurf) starts.
-     * desk_v3_restack then places every internal window above all others;
-     * only the new v3 window's own frame was repainted. */
+     * desk_v3_restack used to place every internal window above all others
+     * (only the new v3 window's own frame was repainted). fx-areafix2: the
+     * shell's windows are ordinary windows; the v3 restack keeps the native
+     * window above Run, and both keep repainting correctly. */
     begin(m,1);
     int run=desk_internal_open(&d,DESK_INTERNAL_RUN); assert(run>=0);
     snprintf(step_name,sizeof(step_name),"internal opened"); frame();
@@ -374,12 +376,12 @@ static void internal_scenario(unsigned m)
     v3_peer(30);
     int browser=v3_create(31,1,DESK_V3_OVERLAPPED,0,380,300,0x0a0b0c);
     snprintf(step_name,sizeof(step_name),"browser starts, internal restacked"); frame();
-    assert(d.clients[run].order>d.clients[native].order && browser>=0);
+    assert(d.clients[native].order>d.clients[run].order && browser>=0);
     for (unsigned round=0;round<3;round++) {
         fill_pattern(native,round*0x030303u); native_damage(native,0,0,260,160);
-        snprintf(step_name,sizeof(step_name),"native animates under internal %u",round); frame();
+        snprintf(step_name,sizeof(step_name),"native animates over internal %u",round); frame();
         desk_damage_add(&d.damage,desk_content(&d.clients[run]),d.width,d.height);
-        snprintf(step_name,sizeof(step_name),"internal repaints %u",round); frame();
+        snprintf(step_name,sizeof(step_name),"internal repaints under native %u",round); frame();
     }
     end();
 }
