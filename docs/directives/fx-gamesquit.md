@@ -1,0 +1,40 @@
+# fx-gamesquit — Worms Armageddon ignores Alt+F4, Half-Life takes 47 s to its menu, acc-hl power-off step (2026-11-21 21:30)
+
+Trial machine, upd12n (identity 70a5bc3c, boot 57, 2026-11-21 20:40-20:46), self-test games run (private evidence,
+read in place: legacy/local/physical/upd12n/games/ and the netlog
+legacy/local/physical/unknown/net/boot-000057-70a5bc3c-*.log):
+- `games.worms PASS ... quit_ms=24596 quit_via=alt_f4,end_task`: Alt+F4 did not end Worms Armageddon; the self-test needed
+  End Task after its timeout.
+- `games.hl PASS ... open_ms=14246 keys=96 menu_ms=47613 ... shims=ddraw-wined3d_1_hw.dll_`: 47 s to the menu.
+- Earlier QEMU acc-hl: `acc-hl-install` FAIL at step w-power (the power-off the case expects after the installation never
+  came, 240 s) and acc-hl-gl FAIL because hl.exe was missing (installation not saved) — checklist entry 2026-11-20 01:00.
+Area method, Windows 98 behaviour. Model claude-opus-5-5, effort high. Base wt/beta-img53L (dc66d4e46). Worktree
+~/Desktop/CiukiDEV/CiukiOS-wt-gamesquit. No commits, no QEMU, no image builds. Sibling lanes: fx-q3cpu (Win32 heap,
+render3d), fx-animfluid (desktop), fx-suitereds (test fixes).
+
+1. **Worms Alt+F4**: find what Worms Armageddon does with Alt+F4 on Windows 98 (DirectDraw exclusive full screen:
+   WM_SYSKEYDOWN VK_F4 → DefWindowProc → WM_SYSCOMMAND SC_CLOSE → WM_CLOSE; does WA handle WM_CLOSE by asking, by
+   quitting, or by ignoring it while a DirectDraw exclusive mode is active? Research Team17 / community documentation,
+   Wine bug reports and Wine's user32/ddraw behaviour) and make CiukiOS deliver exactly what Windows delivers: trace the
+   Alt+F4 path in the netlog (`[user32] close phase=` records from fx-q3stab) and fix any step that differs. If WA on
+   Windows really ignores Alt+F4 in game, the self-test's quit for Worms uses the game's own quit path instead, and
+   the report says so with the source.
+2. **Half-Life time to menu**: break the 47 s down from the netlog (process start, DLL loads, wined3d/ddraw init, file
+   reads of the .pak/.wad, texture uploads, the self-test's 96 keys) and compare with the earlier trial runs (upd12k/l
+   boots 45-49 if HL ran there). Fix what is CiukiOS's cost (file I/O pattern, a shim, a sleep, a synchronous wait);
+   target Windows 98 class on this hardware (state the reference).
+3. **acc-hl power-off**: find why the installer's final power-off/restart request never arrived in QEMU and why the
+   installation was not saved (scripts/test acceptance case acc-hl, Sierra/InstallShield flow, shell reboot path), fix it
+   so the case can pass; host tests for each fix.
+4. Suites green (win32 installers, user32, ddraw, area self-test), docs/validation/fx-gamesquit.md, report
+   build/codex/fx-gamesquit-report.md with what the lead checks on the trial machine.
+
+## Item 5 (added 21:43) — Worms intro colours
+
+The self-test screenshot of the Worms Armageddon intro on upd12n
+(legacy/local/physical/upd12n/games/shots/games.worms-intro.bmp, 640x480, private, read in place) shows the MicroProse
+and Worms logos with heavy per-pixel colour noise and wrong hues — the look of an 8-bpp surface shown or captured
+with the wrong palette (or palette updates applied to the wrong entries/at the wrong time). Find whether the screen
+itself is wrong or only the capture (the capture path for an 8-bpp DirectDraw exclusive surface, the Savage 8-bpp
+native mode with its DAC palette, IDirectDrawPalette::SetEntries timing, WM_PALETTECHANGED), fix the cause, and make
+the self-test's screenshot of an 8-bpp game use the palette actually on the DAC. Host test with an 8-bpp fixture.

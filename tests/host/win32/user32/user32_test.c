@@ -1323,6 +1323,13 @@ static void test_shell_restart(void) {
   CHECK(UnregisterClassA(cls.lpszClassName,0));
   puts("PASS tray restart: retained HDC pixels, fresh tuples, hidden and shown TaskbarCreated, application icon re-add, duplicate episode ignored");
 }
+static UINT ended_on_close;
+static intptr_t W32API end_on_close(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  (void)wp; (void)lp;
+  if (m == WM_INITDIALOG) return 1;
+  if (m == WM_CLOSE) { ended_on_close++; EndDialog(h, 15); return 1; }
+  return 0;
+}
 static void test_desktop_close(void) {
   MSG msg;
   HWND h = CreateWindowExA(0, "USER fixture", "closing", WS_VISIBLE | WS_CAPTION,
@@ -1391,6 +1398,24 @@ static void test_desktop_close(void) {
     DispatchMessageA(&msg);
   CHECK(!IsWindow(h) && !close_acks(before, wire));
   puts("PASS T23 desktop close is SC_CLOSE: an SC_CLOSE-ignoring window survives and declines, grayed Close declines at once, enabled Close destroys");
+  /* fx-gamesquit (trial upd12n, Worms Armageddon): a modeless dialog whose
+   * WM_CLOSE calls EndDialog (MFC's modal loop over CreateDialog destroys it
+   * later) is ending: no decline after the SC_CLOSE dispatch, and none when
+   * it is destroyed. */
+  HWND dlg = CreateDialogIndirectParamA(0, &prompt_template.t, 0, end_on_close, 0);
+  CHECK(dlg);
+  ValidateRect(dlg, 0);
+  w = u32_window(dlg);
+  CHECK(w && w->wire);
+  wire = w->wire;
+  before = outgoing_count;
+  ended_on_close = 0;
+  event(w, DESK_CLOSE_REQUEST, 0, 0);
+  for (UINT i = 0; i < 100 && PeekMessageA(&msg, 0, 0, 0, 1); i++)
+    DispatchMessageA(&msg);
+  CHECK(ended_on_close == 1 && IsWindow(dlg) && !close_acks(before, wire) && w->desktop_close);
+  CHECK(DestroyWindow(dlg) && !close_acks(before, wire));
+  puts("PASS fx-gamesquit desktop close of a dialog that calls EndDialog: no decline, destroyed silently");
 }
 /* f5-19b (Win16 contract P2): the wait hooks run at the two blocking sites
  * only, always with the USER lock released (token before USER lock), in

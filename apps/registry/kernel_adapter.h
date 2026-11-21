@@ -27,4 +27,7 @@ int rb_kernel_live(struct rb_kernel *,uintptr_t lease);
  * on it while a connection waits for ACCEPT. The fd, or -errno. */
 int rb_kernel_listen(struct rb_kernel *);
 void rb_kernel_shutdown(struct rb_kernel *);
+/* fx-gamesquit: the process id the kernel named for an accepted link (0 when
+ * the lease is not live); diagnostics only, never an authority. */
+uint32_t rb_kernel_peer_pid(struct rb_kernel *,uintptr_t lease);
 #endif

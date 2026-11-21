@@ -88,3 +88,4 @@ int rb_kernel_listen(struct rb_kernel *k)
 void rb_kernel_shutdown(struct rb_kernel *k){if(k->listener){acct_sys_close(k->listener-1);k->listener=0;}}
 void rb_kernel_retire(struct rb_kernel *k,uintptr_t lease){struct rb_kernel_link *l=link(k,lease);if(l){l->retiring=1;release(k,lease);}}
 int rb_kernel_live(struct rb_kernel *k,uintptr_t lease){struct ciuki_credential c;return peer(link(k,lease),&c);}
+uint32_t rb_kernel_peer_pid(struct rb_kernel *k,uintptr_t lease){struct rb_kernel_link *l=link(k,lease);return l?l->wire.peer_pid:0;}

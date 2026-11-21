@@ -121,6 +121,7 @@ void rb_kernel_retire(struct rb_kernel *k,uintptr_t l){(void)k;(void)l;}
  * step then takes new links at each pass (rb_kernel_accept above). */
 int rb_kernel_listen(struct rb_kernel *k){(void)k;return -ENOSYS;}
 void rb_kernel_shutdown(struct rb_kernel *k){(void)k;}
+uint32_t rb_kernel_peer_pid(struct rb_kernel *k,uintptr_t l){(void)k;(void)l;return 0;} /* fx-gamesquit */
 /* Persistent machine identity is a storage boundary, not an account reply. */
 FILE *runtime_fopen(const char *path,const char *mode)
 {

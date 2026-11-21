@@ -191,6 +191,13 @@ static void test_fairness(struct rb_server *s,struct proc_thread *server)
     CHECK(busy.replies==1&&other==1);
     /* Each later step serves the busy link's next request, once. */
     for(unsigned step=2;step<=4;step++){acting=server;rb_server_step(s,0);CHECK(busy.replies==step);}
+    /* fx-gamesquit: each link counts its served requests and names its
+     * process for the link-cost record. */
+    for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease){
+        const struct rb_client *c=s->clients+i;
+        if(c->endpoint==links[0].endpoint_generation)CHECK(c->requests==busy.replies&&c->pid==users[0]->pid);
+        if(c->endpoint==links[1].endpoint_generation)CHECK(c->requests==1&&c->pid==users[1]->pid);
+    }
     reply_sent=NULL;
     for(unsigned w=0;w<2;w++){acting=threads[w];CHECK(!acct_sys_close(links[w].endpoint_fd));}
     acting=server;rb_server_step(s,0);
