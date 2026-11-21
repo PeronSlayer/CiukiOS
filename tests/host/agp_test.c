@@ -318,7 +318,8 @@ static void texture_round_trip(const struct client *c, uint32_t gatt)
 }
 
 /* --------------------------------------------------------- scenarios */
-static struct fn *t23_bridge, *t23_savage, *t23_igd;
+static struct fn *t23_bridge, *t23_savage, *t23_igd, *t23_p2p;
+static void put16(struct fn *x, unsigned at, uint16_t v) { memcpy(x->cfg + at, &v, 2); }
 static void model_t23(uint8_t apsize, uint32_t apbase)
 {
     /* 830MP host bridge (82830 MCH, PCI_DEVICE_ID_INTEL_82830_HB), AGP 2.0
@@ -329,7 +330,15 @@ static void model_t23(uint8_t apsize, uint32_t apbase)
     set_bar0(t23_bridge, apbase, 256u << 20);
     add_agp_cap(t23_bridge, 0xa0, 0x00200002u, 0x1f000217u);
     t23_bridge->cfg[0x50] = 0x10; t23_bridge->cfg[0xb4] = apsize;
-    add_fn(0, 1, 0, 0x8086, 0x3576, 0x06, 0x04, 0x01);       /* PCI-to-AGP bridge */
+    /* PCI-to-AGP bridge (82830 device 1): bus 0 -> secondary/subordinate 1,
+     * the firmware's I/O, memory (Savage MMIO) and prefetchable (LFB)
+     * windows, decode and bus mastering on, as a BIOS leaves it. */
+    t23_p2p = add_fn(0, 1, 0, 0x8086, 0x3576, 0x06, 0x04, 0x01);
+    t23_p2p->cfg[0x04] = 0x07; t23_p2p->cfg[0x0d] = 0x20;
+    t23_p2p->cfg[0x18] = 0; t23_p2p->cfg[0x19] = 1; t23_p2p->cfg[0x1a] = 1;
+    t23_p2p->cfg[0x1c] = 0x30; t23_p2p->cfg[0x1d] = 0x30;
+    put16(t23_p2p, 0x20, 0xc000); put16(t23_p2p, 0x22, 0xc010);
+    put16(t23_p2p, 0x24, 0xe800); put16(t23_p2p, 0x26, 0xeff0);
     t23_igd = add_fn(0, 2, 0, 0x8086, 0x3577, 0x03, 0x00, 0x00); /* a display it must not touch */
     add_fn(0, 31, 0, 0x8086, 0x248c, 0x06, 0x01, 0x80);      /* ICH3-M LPC */
     /* S3 SuperSavage IX/C on the AGP bus: AGP 2.0, 1x/2x + SBA, RQ 31. */
@@ -742,6 +751,68 @@ static void scenario_gpu_pins(void)
     puts("AGP device-read pins: GATT+scratch from bring-up to shutdown, client pages from bind to unbind/free, no free while pinned PASS");
 }
 
+/* fx-savageagp: Linux enables the requester through pci_enable_device
+ * (drm_pci.c drm_legacy_get_pci_dev), whose pci_enable_device_flags first
+ * runs pci_enable_bridge on the upstream PCI-to-AGP bridge: decode for its
+ * open windows and bus mastering (pci.c v6.1.100), before savage_driver_load
+ * sets bus mastering on the card. A firmware that left the bridge's bus
+ * master enable off must not keep the card's AGP/PCI master cycles from
+ * being forwarded. The old glue set bus mastering on the card only. */
+static void scenario_t23_bridge_master(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u);
+    t23_p2p->cfg[0x04] = 0x00; t23_p2p->cfg[0x0d] = 0x00;  /* firmware: decode and master off */
+    struct ciuki_agp_pci req = requester_of(t23_savage);
+    CHECK(!ciuki_agp_bringup(&req, NULL));
+    unsigned before = wlog_count;
+    struct client c = savage_agp_init(0xe0000000u, 0x17u);
+    /* The bridge: I/O + memory (its open windows), bus master, latency 64. */
+    CHECK(t23_p2p->cfg[0x04] == 0x07 && t23_p2p->cfg[0x0d] == 64);
+    CHECK((t23_savage->cfg[0x04] & 0x07) == 0x07 && t23_savage->cfg[0x0d] == 64);
+    int bridge_cmd = last_write(t23_p2p, 0x04), card_cmd = last_write(t23_savage, 0x04);
+    CHECK(bridge_cmd >= (int)before && card_cmd > bridge_cmd);   /* the bridge first, as pci_enable_device_flags */
+    CHECK(logged("[agp] linux: info 0000:00:01.0: enabling device (0000 -> 0003)"));
+    CHECK(logged("[agp] master device=0000:01:00.0 command=0007 bridge=0000:00:01.0 bridge_command=0007"));
+    /* The host bridge (bus 0, no upstream bridge) and the IGD are untouched. */
+    CHECK(t23_igd->writes == 0);
+    /* A second enable is counted, not repeated (pci_enable_device_flags). */
+    unsigned writes = t23_p2p->writes;
+    CHECK(!ciuki_agp_set_master() && t23_p2p->writes == writes);
+    CHECK(!ciuki_agp_drm_free(c.handle) && !ciuki_agp_drm_release());
+    teardown_and_check_leaks();
+    puts("AGP 830MP: upstream PCI-to-AGP bridge enabled and bus-mastered before the card (Linux pci_enable_bridge) PASS");
+}
+/* fx-savageagp: the gate before a command buffer can make the device fetch
+ * a texture from AGP: bound, pinned, published. */
+static void scenario_agp_ready(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u);
+    struct ciuki_agp_pci req = requester_of(t23_savage);
+    CHECK(ciuki_agp_ready(1) == -19);                      /* nothing brought up */
+    CHECK(!ciuki_agp_bringup(&req, NULL));
+    CHECK(!ciuki_agp_drm_acquire());
+    struct ciuki_agp_info info; CHECK(!ciuki_agp_drm_info(&info));
+    CHECK(!ciuki_agp_drm_enable((info.mode & ~7u) | 1u));
+    CHECK(!ciuki_agp_set_master());
+    uint32_t h; CHECK(!ciuki_agp_drm_alloc(16u << 20, &h));
+    CHECK(ciuki_agp_ready(h) == -5);                       /* allocated, not bound */
+    CHECK(ciuki_agp_ready(h + 9) == -22);                  /* unknown handle */
+    CHECK(!ciuki_agp_drm_bind(h, 0, NULL));
+    CHECK(ciuki_agp_ready(h) == 0);                        /* bound, pinned, published */
+    static unsigned char tex[4096];
+    memset(tex, 0x5a, sizeof(tex));
+    CHECK(!ciuki_agp_write(h, 8192, tex, sizeof(tex)));
+    CHECK(ciuki_agp_ready(h) == 0);                        /* the write was written back */
+    CHECK(!ciuki_agp_drm_unbind(h));
+    CHECK(ciuki_agp_ready(h) == -5);                       /* scratch entries again */
+    CHECK(!ciuki_agp_drm_bind(h, 0, NULL) && !ciuki_agp_ready(h));
+    ciuki_agp_disable("savage_fault");
+    CHECK(ciuki_agp_ready(h) == -19);                      /* AGP off: no fetch admitted */
+    CHECK(!ciuki_agp_drm_free(h) && !ciuki_agp_drm_release());
+    teardown_and_check_leaks();
+    puts("AGP fetch gate: refused unless bound, pinned and written back; refused after a fault PASS");
+}
+
 /* display3d.cfg (system_settings.h): both switches default off; an unknown
  * key or a value other than 0/1 invalidates the whole file. */
 static void scenario_switches(void)
@@ -782,6 +853,7 @@ int main(int argc, char **argv)
         {"pci-card", scenario_pci_card}, {"no-platform", scenario_no_platform},
         {"runtime-fault", scenario_runtime_fault}, {"switches", scenario_switches},
         {"gpu-pins", scenario_gpu_pins},
+        {"t23-bridge-master", scenario_t23_bridge_master}, {"agp-ready", scenario_agp_ready},
     };
     if (argc == 2 && !strcmp(argv[1], "list")) {
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) puts(cases[i].name);

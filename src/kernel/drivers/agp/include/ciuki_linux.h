@@ -314,7 +314,10 @@ static inline resource_size_t resource_size(const struct resource *r) { return r
 #define DEVICE_COUNT_RESOURCE 6
 #define PCI_D0 ((pci_power_t)0)
 #define PCI_D3hot ((pci_power_t)3)
-struct pci_bus { unsigned char number; int domain; };
+/* self: the bridge whose secondary bus this is (NULL for bus 0), as
+ * probe.c pci_add_new_bus sets child->self; pci_upstream_bridge reads it. */
+struct pci_dev;
+struct pci_bus { unsigned char number; int domain; struct pci_dev *self; };
 struct pci_dev {
     struct pci_bus *bus;
     unsigned int devfn;
@@ -326,6 +329,8 @@ struct pci_dev {
     struct pci_driver *driver;
     char name[16];
     int ciuki_index;      /* CiukiOS inventory position */
+    int enable_cnt;       /* pci.c pci_enable_device_flags / pci_is_enabled */
+    bool is_busmaster;    /* pci.c __pci_set_master */
 };
 #define to_pci_dev(d) container_of(d, struct pci_dev, dev)
 struct pci_device_id {

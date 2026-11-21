@@ -142,7 +142,8 @@ int set_pages_uc(struct page *p, int n) { (void)p; (void)n; return 0; }
 int set_pages_wb(struct page *p, int n) { (void)p; (void)n; return 0; }
 int set_pages_array_uc(struct page **p, int n) { (void)p; (void)n; return 0; }
 int set_pages_array_wb(struct page **p, int n) { (void)p; (void)n; return 0; }
-void wbinvd(void) { plat->flush_caches(plat->ctx); stats.flushes++; ram_dirty = false; }
+static bool texture_dirty;  /* fx-savageagp: a CPU write into bound pages not yet written back */
+void wbinvd(void) { plat->flush_caches(plat->ctx); stats.flushes++; ram_dirty = false; texture_dirty = false; }
 void wbinvd_on_all_cpus(void) { wbinvd(); }
 static void publish(void) { if (ram_dirty) wbinvd(); }
 
@@ -164,11 +165,24 @@ static void pin_range(uint32_t phys, unsigned count, bool pin)
     else return;
     if (pin) stats.pinned_pages += count; else stats.pinned_pages -= count;
 }
+/* fx-savageagp: the allocations whose pages are pinned now (ciuki_agp_ready). */
+static const struct agp_memory *pinned_memory[CIUKI_AGP_MAX_MAPS];
 static void pin_memory(const struct agp_memory *m, bool pin)
 {
     if (!m || !m->pages) return;
     for (size_t i = 0; i < m->page_count; i++)
         if (m->pages[i]) pin_range((uint32_t)page_to_phys(m->pages[i]), 1, pin);
+    if (!plat->pin_pages) return;   /* no pins on this platform: nothing to track */
+    for (unsigned i = 0; i < CIUKI_AGP_MAX_MAPS; i++) {
+        if (!pin && pinned_memory[i] == m) pinned_memory[i] = NULL;
+        else if (pin && !pinned_memory[i]) { pinned_memory[i] = m; pin = false; }
+    }
+}
+static bool memory_pinned(const struct agp_memory *m)
+{
+    if (!plat->pin_pages) return true;   /* a platform without pins (host fixtures) */
+    for (unsigned i = 0; i < CIUKI_AGP_MAX_MAPS; i++) if (pinned_memory[i] == m) return true;
+    return false;
 }
 static void pin_bridge(bool pin)
 {
@@ -288,9 +302,33 @@ u8 pci_find_capability(struct pci_dev *d, int cap)
     }
     return 0;
 }
+/* fx-savageagp: probe.c pci_read_bridge_io/_mmio/_mmio_pref: which
+ * windows of a PCI-to-PCI bridge are open (base <= limit). Linux turns
+ * them into the bridge's window resources and pci_enable_resources sets
+ * PCI_COMMAND_IO/MEMORY for them; x86 claims the firmware's windows at
+ * boot (pcibios_allocate_bridge_resources), so they count as claimed. */
+static u16 bridge_window_decode(struct pci_dev *d)
+{
+    u16 cmd = 0;
+    u8 io_base, io_limit; u16 mem_base, mem_limit, pref_base, pref_limit;
+    pci_read_config_byte(d, PCI_IO_BASE, &io_base); pci_read_config_byte(d, PCI_IO_LIMIT, &io_limit);
+    unsigned long io_lo = (io_base & PCI_IO_RANGE_MASK) << 8, io_hi = (io_limit & PCI_IO_RANGE_MASK) << 8;
+    if ((io_base & PCI_IO_RANGE_TYPE_MASK) == PCI_IO_RANGE_TYPE_32) {
+        u16 base_hi, limit_hi;
+        pci_read_config_word(d, PCI_IO_BASE_UPPER16, &base_hi); pci_read_config_word(d, PCI_IO_LIMIT_UPPER16, &limit_hi);
+        io_lo |= (unsigned long)base_hi << 16; io_hi |= (unsigned long)limit_hi << 16;
+    }
+    if (io_lo <= io_hi) cmd |= PCI_COMMAND_IO;
+    pci_read_config_word(d, PCI_MEMORY_BASE, &mem_base); pci_read_config_word(d, PCI_MEMORY_LIMIT, &mem_limit);
+    if (((unsigned long)mem_base & PCI_MEMORY_RANGE_MASK) <= ((unsigned long)mem_limit & PCI_MEMORY_RANGE_MASK)) cmd |= PCI_COMMAND_MEMORY;
+    pci_read_config_word(d, PCI_PREF_MEMORY_BASE, &pref_base); pci_read_config_word(d, PCI_PREF_MEMORY_LIMIT, &pref_limit);
+    if (((unsigned long)pref_base & PCI_PREF_RANGE_MASK) <= ((unsigned long)pref_limit & PCI_PREF_RANGE_MASK)) cmd |= PCI_COMMAND_MEMORY;
+    return cmd;
+}
 /* drivers/pci/setup-res.c pci_enable_resources: set the decode bits the
- * device's assigned BARs need; the firmware's assignment is kept. */
-int pci_enable_device(struct pci_dev *d)
+ * device's assigned BARs (and a bridge's open windows) need; the firmware's
+ * assignment is kept. */
+static int enable_resources(struct pci_dev *d)
 {
     u16 cmd, old; pci_read_config_word(d, PCI_COMMAND, &cmd); old = cmd;
     for (int i = 0; i < DEVICE_COUNT_RESOURCE; i++) {
@@ -298,14 +336,44 @@ int pci_enable_device(struct pci_dev *d)
         if (!d->resource[i].start) { dev_err(&d->dev, "BAR %d: not assigned; can't enable device\n", i); return -EINVAL; }
         cmd |= (d->resource[i].flags & IORESOURCE_MEM) ? PCI_COMMAND_MEMORY : PCI_COMMAND_IO;
     }
+    if ((d->hdr_type & 0x7f) == PCI_HEADER_TYPE_BRIDGE) cmd |= bridge_window_decode(d);
     if (cmd != old) {
         dev_info(&d->dev, "enabling device (%04x -> %04x)\n", old, cmd);
         pci_write_config_word(d, PCI_COMMAND, cmd);
     }
     return 0;
 }
-/* drivers/pci/pci.c __pci_set_master + arch/x86/pci/common.c
- * pcibios_set_master (pcibios_max_latency 255). */
+/* include/linux/pci.h pci_upstream_bridge: NULL on the root bus. */
+static struct pci_dev *upstream_bridge(struct pci_dev *d)
+{ return d->bus && d->bus->number ? d->bus->self : NULL; }
+/* drivers/pci/pci.c (v6.1.100) pci_enable_bridge: enable every bridge
+ * above first; an already enabled bridge only gets bus mastering; an
+ * enable error is reported and bus mastering is still set. */
+static void pci_enable_bridge(struct pci_dev *d)
+{
+    struct pci_dev *bridge = upstream_bridge(d);
+    if (bridge) pci_enable_bridge(bridge);
+    if (d->enable_cnt > 0) {
+        if (!d->is_busmaster) pci_set_master(d);
+        return;
+    }
+    int e = pci_enable_device(d);
+    if (e) dev_err(&d->dev, "Error enabling bridge (%d), continuing\n", e);
+    pci_set_master(d);
+}
+/* drivers/pci/pci.c pci_enable_device -> pci_enable_device_flags: count
+ * the enable, enable the upstream bridges, then the device's resources. */
+int pci_enable_device(struct pci_dev *d)
+{
+    if (++d->enable_cnt > 1) return 0;   /* already enabled */
+    struct pci_dev *bridge = upstream_bridge(d);
+    if (bridge) pci_enable_bridge(bridge);
+    int e = enable_resources(d);
+    if (e < 0) d->enable_cnt--;
+    return e;
+}
+/* drivers/pci/pci.c __pci_set_master + pcibios_set_master
+ * (pcibios_max_latency 255 on x86). */
 void pci_set_master(struct pci_dev *d)
 {
     u16 old, cmd; pci_read_config_word(d, PCI_COMMAND, &old);
@@ -314,6 +382,7 @@ void pci_set_master(struct pci_dev *d)
         dev_info(&d->dev, "enabling bus mastering\n");
         pci_write_config_word(d, PCI_COMMAND, cmd);
     }
+    d->is_busmaster = true;
     u8 lat; pci_read_config_byte(d, PCI_LATENCY_TIMER, &lat);
     if (lat < 16) {
         lat = 64;
@@ -457,6 +526,7 @@ extern void (*const ciuki_agp_exit_agp_via_cleanup)(void);
 
 static void reset_port(void)
 {
+    memset(pinned_memory, 0, sizeof(pinned_memory)); texture_dirty = false;
     memset(devices, 0, sizeof(devices)); memset(buses, 0, sizeof(buses));
     device_count = 0; requester_dev = NULL; INIT_LIST_HEAD(&drivers);
     memset(maps, 0, sizeof(maps)); ram_dirty = false;
@@ -521,6 +591,16 @@ int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_st
         if (p.class_code == 0x03 && !same) continue;
         add_device(&p);
         if (same) requester_dev = &devices[device_count - 1];
+    }
+    /* probe.c pci_scan_bridge/pci_add_new_bus: each PCI-to-PCI bridge is
+     * the self of its secondary bus (pci_upstream_bridge). */
+    for (unsigned i = 0; i < device_count; i++) {
+        struct pci_dev *d = &devices[i];
+        if ((d->hdr_type & 0x7f) != PCI_HEADER_TYPE_BRIDGE) continue;
+        u8 secondary; pci_read_config_byte(d, PCI_SECONDARY_BUS, &secondary);
+        if (secondary > d->bus->number && !buses[secondary].self) {
+            buses[secondary].number = secondary; buses[secondary].self = d;
+        }
     }
     if (!requester_dev) { disable_with("requester_absent"); started = false; if (out) *out = status; return -ENODEV; }
     /* xf86-video-savage savage_driver.c: psav->IsPCI =
@@ -710,7 +790,16 @@ int ciuki_agp_drm_free(uint32_t handle)
 int ciuki_agp_set_master(void)
 {
     if (!requester_dev || live()) return -ENODEV;
+    /* drm_legacy_get_pci_dev, then savage_driver_load (agp.h). */
+    int e = pci_enable_device(requester_dev);
+    if (e) return fail("enable_device", e);
     pci_set_master(requester_dev);
+    struct pci_dev *bridge = upstream_bridge(requester_dev);
+    u16 bridge_cmd = 0, device_cmd = 0;
+    if (bridge) pci_read_config_word(bridge, PCI_COMMAND, &bridge_cmd);
+    pci_read_config_word(requester_dev, PCI_COMMAND, &device_cmd);
+    emit("[agp] master device=%s command=%04x bridge=%s bridge_command=%04x",
+         requester_dev->name, device_cmd, bridge ? bridge->name : "none", bridge_cmd);
     return 0;
 }
 static int access(uint32_t handle, uint32_t offset, void *data, uint32_t bytes, bool write)
@@ -724,7 +813,7 @@ static int access(uint32_t handle, uint32_t offset, void *data, uint32_t bytes, 
         uint32_t page = offset >> PAGE_SHIFT, in = offset & (PAGE_SIZE - 1);
         uint32_t n = (uint32_t)PAGE_SIZE - in; if (n > bytes) n = bytes;
         unsigned char *v = (unsigned char *)page_address(m->memory->pages[page]) + in;
-        if (write) memcpy(v, p, n); else memcpy(p, v, n);
+        if (write) { texture_dirty = true; memcpy(v, p, n); } else memcpy(p, v, n);
         p += n; offset += n; bytes -= n;
     }
     return 0;
@@ -737,4 +826,19 @@ int ciuki_agp_write(uint32_t handle, uint32_t offset, const void *data, uint32_t
 }
 int ciuki_agp_read(uint32_t handle, uint32_t offset, void *data, uint32_t bytes)
 { return access(handle, offset, data, bytes, false); }
+/* fx-savageagp: the gate before a command buffer may make the device fetch
+ * this handle's pages (agp.h). Bound (drm_legacy_agp_bind, TLB flushed by
+ * agp_generic_insert_memory), pinned (fx-gq3b) and published (no CPU write
+ * since the last wbinvd; the GATT itself is published before every bridge
+ * configuration write, cfg_write). */
+int ciuki_agp_ready(uint32_t handle)
+{
+    if (live()) return -ENODEV;
+    struct drm_agp_mem *m = entry(handle);
+    if (!m || !m->memory) return -EINVAL;
+    if (!m->bound || !m->memory->is_bound) return -EIO;
+    if (!memory_pinned(m->memory)) return -EIO;
+    if (texture_dirty || ram_dirty) return -EIO;
+    return 0;
+}
 void ciuki_agp_stats_get(struct ciuki_agp_stats *out) { *out = stats; }

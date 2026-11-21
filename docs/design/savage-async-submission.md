@@ -307,6 +307,24 @@ followed by a 100 ms sleep so netlog sends it before the reset. A reset
 that never returns now leaves its cause in the trial log. Containment
 itself is unchanged.
 
+fx-savageagp amendment (2026-11-21, `docs/validation/fx-savageagp.md`):
+- **FIFO credit.** A runtime job's FIFO credit is Linux v6.1
+  `savage_bci_wait_fifo_s4`: return as soon as the words fit. The fx-q3disp
+  low-water mark is removed.
+- **Sleeping.** A runtime job sleeps a scheduler tick (FIFO credit, ring
+  event, final idle) only while the entries the status word shows queued
+  cover two ticks at the fastest drain rate measured. Otherwise it polls
+  every 5 us with the presenter-yield slices, as Linux does.
+- **Audit.** Every status read of a runtime wait is classified from the
+  hardware status word (engine busy / queued with idle engines / idle and
+  empty). Every sleep is audited by the read after it (`[3d] feed`).
+- **Hang record.** A hang is preceded by `[accel] savage feed-stop`
+  (status word frozen or not, AGP heap bound or not).
+- **Records.** They name the transport `fake-dma`
+  (`savage_fake_dma_flush`); command and vertex DMA stay off on
+  SuperSavage, as every upstream has them.
+- **Unchanged.** Bounds, read caps and containment are unchanged.
+
 With the switch off, runtime native jobs keep the synchronous per-packet
 path; Decision 1 applies in both modes.
 

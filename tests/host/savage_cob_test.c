@@ -486,8 +486,10 @@ static void sleep_model(void)
         CHECK(!o.error && !s->quarantined && !sleeper.sleeps && !s->sleep_us);
         s->stream_sleep=0; finish();
     }
-    /* A GPU that never drains is still contained at the 3D bound: sleeping
-     * moves no deadline (RENDER3D_WAIT_US from the queue call). */
+    /* A GPU that never drains is still contained at the 3D bound.
+     * fx-savageagp: with no engine drain ever measured the feed rule
+     * polls (Linux), so this run may not sleep at all; feed_model checks
+     * that sleeps after a measured drain move no deadline either. */
     {
         struct savage2d *s=&test_engine;
         start_cob(0x7e0000); bind_bus(BCI_FIFO_WORDS+COB_ENTRIES);
@@ -501,10 +503,109 @@ static void sleep_model(void)
         uint64_t us=(bus.cpu_ns-t0)/1000u;
         printf("SAVAGE_SLEEP_HANG error=%d elapsed_us=%llu sleeps=%llu quarantined=%u\n",e,(unsigned long long)us,
             (unsigned long long)sleeper.sleeps,(unsigned)s->quarantined);
-        CHECK(e && s->quarantined && s->render3d_hang && sleeper.sleeps>0 && us>=RENDER3D_WAIT_US && us<=RENDER3D_WAIT_US*3);
+        CHECK(e && s->quarantined && s->render3d_hang && us>=RENDER3D_WAIT_US && us<=RENDER3D_WAIT_US*3);
         s->stream_sleep=0; finish();
     }
     puts("Savage sleeping waits: GPU-bound and fence-bound frames keep their rate, the display worker polls < 5 % of the window, hangs still contained PASS");
+}
+/* fx-savageagp: Mesa 7.11.2 waits for the engine before every texture
+ * upload (savagetex.c savageUploadTexImages 1036-1048, WAIT_IDLE_EMPTY or
+ * the heap's event), so a level load is batch, idle wait, CPU upload,
+ * batch... The fx-q3disp waits polled 200 us and then slept whole ticks,
+ * so a batch that completed inside a tick left the engine idle for the
+ * rest of it while the CPU slept. The feed rule (owner.c
+ * feed_covers_sleep) sleeps only while the queued words cover two ticks at
+ * the measured drain rate: here (8 surfaces, about 1.9 ms of engine work
+ * per batch) it polls, so the sleeping run keeps the polling run's time
+ * and no sleep is ever followed by an idle, empty engine. On the previous
+ * owner.c the sleeping run took about a third longer (checked by building
+ * this case against it, docs/validation/fx-savageagp.md). */
+struct sync_run { uint64_t total_us, fence_sleeps, starved, fed, spin_us; int error; };
+static struct sync_run run_sync(bool sleep)
+{
+    struct savage2d *s=&test_engine;
+    start_cob(0x7e0000); bind_bus(BCI_FIFO_WORDS+COB_ENTRIES);
+    memset(&sleeper,0,sizeof(sleeper));
+    s->stream_sleep=sleep ? bus_sleep : 0; s->stream_sleep_arg=0;
+    (void)frame_words();
+    bus.write_ns=450; bus.read_ns=1000; bus.parse_ns=50; bus.raster_ns=230000;
+    const unsigned batch=8u*SURFACE_WORDS;
+    struct sync_run r={0};
+    uint64_t f0=s->fence_sleeps,st0=s->starved_sleeps,fed0=s->fed_sleeps,w0=s->poll_us+s->fifo_wait_us,sl0=s->sleep_us;
+    uint64_t t0=bus.cpu_ns;
+    for (unsigned i=0;i<40 && !r.error;i++) {
+        for (unsigned at=0;at<batch && !r.error;) {
+            unsigned done=0;
+            r.error=savage2d_drm_queue(s,frame+at,batch-at,&done,!at);
+            if (!r.error && !done) r.error=-EIO;
+            at+=done;
+        }
+        if (!r.error) r.error=savage2d_drm_finish(s);   /* WAIT_IDLE_EMPTY before the upload */
+        bus.cpu_ns+=300000u;                              /* the CPU's texture upload */
+    }
+    r.total_us=(bus.cpu_ns-t0)/1000u;
+    r.fence_sleeps=s->fence_sleeps-f0; r.starved=s->starved_sleeps-st0; r.fed=s->fed_sleeps-fed0;
+    uint64_t wait=s->poll_us+s->fifo_wait_us-w0, slept=s->sleep_us-sl0;
+    r.spin_us=wait>slept ? wait-slept : 0;
+    CHECK(!r.error && !s->quarantined && !bus.overflow && s->cpu_safe && !s->event_pending);
+    s->stream_sleep=0; finish();
+    return r;
+}
+static void sync_model(void)
+{
+    struct sync_run poll=run_sync(false), slept=run_sync(true);
+    printf("SAVAGE_SYNC_MODEL poll_total_us=%llu sleep_total_us=%llu fence_sleeps=%llu fed_sleeps=%llu starved_sleeps=%llu sleep_spin_us=%llu\n",
+        (unsigned long long)poll.total_us,(unsigned long long)slept.total_us,(unsigned long long)slept.fence_sleeps,
+        (unsigned long long)slept.fed,(unsigned long long)slept.starved,(unsigned long long)slept.spin_us);
+    /* The engine never waits for a sleeping CPU: the time of the polling run. */
+    CHECK(slept.total_us<=poll.total_us+poll.total_us/50);
+    CHECK(!slept.starved);
+    puts("Savage feed rule: upload-sync batches keep the polling time, no sleep leaves the engine idle PASS");
+}
+/* fx-savageagp: the status word classifies every runtime read; a GPU that
+ * stops consuming is named (feed-stop, frozen=1) before the 3d-hang line
+ * and the CR66 reset. */
+static char feed_notice[256];
+static unsigned feed_notices;
+static void cob_notice(void *ctx,const char *line,unsigned flush_ms)
+{
+    (void)ctx; (void)flush_ms;
+    if (strstr(line,"feed-stop")) { snprintf(feed_notice,sizeof(feed_notice),"%s",line); feed_notices++; }
+}
+static void feed_model(void)
+{
+    struct savage2d *s=&test_engine;
+    start_cob(0x7e0000); bind_bus(BCI_FIFO_WORDS+COB_ENTRIES);
+    memset(&sleeper,0,sizeof(sleeper)); feed_notices=0;
+    s->stream_sleep=bus_sleep; s->stream_notice=cob_notice;
+    unsigned n=frame_words();
+    bus.write_ns=450; bus.read_ns=1000; bus.parse_ns=50; bus.raster_ns=150000;
+    /* A healthy GPU-bound burst: reads classified, sleeps audited as fed. */
+    uint64_t busy0=s->feed_busy+s->feed_queued;
+    for (unsigned rep=0;rep<3;rep++)
+        for (unsigned at=0;at<n;) { unsigned done=0; CHECK(!savage2d_drm_queue(s,frame+at,n-at,&done,!rep && !at)); at+=done; }
+    CHECK(!savage2d_drm_finish(s));
+    CHECK(s->feed_busy+s->feed_queued>busy0 && s->feed_idle>0 && s->drain_peak_wpms>0);
+    CHECK(s->fed_sleeps>0 && !s->starved_sleeps && !s->frozen_stops && !feed_notices);
+    printf("SAVAGE_FEED_MODEL reads busy_or_queued=%llu idle=%llu fed_sleeps=%llu drain_wpms=%u tick_us=%u\n",
+        (unsigned long long)(s->feed_busy+s->feed_queued),(unsigned long long)s->feed_idle,
+        (unsigned long long)s->fed_sleeps,s->drain_peak_wpms,s->sleep_tick_us);
+    /* Then the GPU stops consuming (a 4 s raster): contained at the 3D
+     * bound, named frozen with the queued count first. */
+    bus.raster_ns=4000000000ull;
+    int e=0;
+    uint64_t sleeps0=sleeper.sleeps,t0=bus.cpu_ns;
+    for (unsigned rep=0;rep<3 && !e;rep++)
+        for (unsigned at=0;at<n && !e;) { unsigned done=0; e=savage2d_drm_queue(s,frame+at,n-at,&done,false); at+=done; }
+    uint64_t us=(bus.cpu_ns-t0)/1000u;
+    CHECK(e && s->quarantined && s->render3d_hang && s->frozen_stops==1 && feed_notices==1);
+    /* Sleeping (the queue covers two ticks at the measured rate) moves no
+     * deadline: contained within the 3D bound of the queue call. */
+    CHECK(sleeper.sleeps>sleeps0 && us>=RENDER3D_WAIT_US && us<=RENDER3D_WAIT_US*3);
+    CHECK(strstr(feed_notice,"[accel] savage feed-stop status=") && strstr(feed_notice," frozen=1 ") && strstr(feed_notice," agp=0"));
+    printf("SAVAGE_FEED_STOP %s\n",feed_notice);
+    s->stream_sleep=0; s->stream_notice=0; finish();
+    puts("Savage feed: status-word classes, fed sleeps, frozen engine named before the reset PASS");
 }
 int main(void)
 {
@@ -515,5 +616,7 @@ int main(void)
     gpu_estimate();
     overlap_model();
     sleep_model();
+    sync_model();
+    feed_model();
     return failures ? 1 : 0;
 }

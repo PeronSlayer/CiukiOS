@@ -206,6 +206,25 @@ struct savage2d {
     uint64_t late_notices, hang_notices;
     /* fx-q3disp counters: sleeps by wait kind and their wall time. */
     uint64_t fifo_sleeps, fence_sleeps, idle_sleeps, sleep_us;
+    /* fx-savageagp: GPU feed measured from the status word (owner.c
+     * feed_observe), runtime 3D waits only. feed_busy/queued/idle: reads
+     * with an engine busy, with entries queued but every engine idle, and
+     * idle and empty (WaitIdleEmpty4). fed_sleeps: sleeps after which the
+     * engine still held work (proven fed throughout: only this CPU adds
+     * words); starved_sleeps/starve_sleep_us: sleeps after which it was
+     * idle and empty, and their length (an upper bound of the idle time the
+     * sleep caused). drain_peak_wpms/drain_prev_wpms: the fastest drain
+     * (entries per ms over at least half a tick) in this and the previous
+     * one-second window; sleep_tick_us: the measured sleep length.
+     * feed_raw/feed_raw_since: the last status word and when it last
+     * changed; last_consumed_us: the last read that proved consumption;
+     * frozen_stops: hangs declared with the status word frozen. agp_heap:
+     * the 3D owner's client has its AGP texture heap bound. */
+    uint64_t feed_busy, feed_queued, feed_idle;
+    uint64_t fed_sleeps, starved_sleeps, starve_sleep_us;
+    uint32_t drain_peak_wpms, drain_prev_wpms, sleep_tick_us, feed_raw;
+    uint64_t drain_window_start, feed_raw_since, last_consumed_us, frozen_stops;
+    bool agp_heap;
     enum savage_chip chip;
     uint32_t status_reg, fifo_mask, cob_offset, saved_cob;
     /* fx-savagecob: BCI entries the COB adds to the 32 on-chip ones (Linux
