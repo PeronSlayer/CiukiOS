@@ -119,6 +119,11 @@ class DropbearPin(unittest.TestCase):
             self.assertIn("fsync(fd)", text)
             self.assertIn("#ifndef MAX_CHANNELS", text)
             self.assertIn("ciuki_ssh_authorized_keys_path(ses.authstate.pw_uid", text)
+            # fx-q3stab: a shell that cannot be started is reported to the client
+            # (reason on stderr, exit status 127), not a bare channel failure.
+            self.assertIn("return ciuki_command_failed(channel, chansess, error, pty);", text)
+            self.assertIn("chansess->exit.exitstatus = 127;", text)
+            self.assertIn("channel->errfd = fds[0];", text)
 
     def test_child_path_is_generated_by_kernel(self):
         patch = (ROOT / "apps/sshd/patches/0001-ciukios-port.patch").read_text()
@@ -236,7 +241,7 @@ class DropbearPin(unittest.TestCase):
         self.assertIn("a.session_id = (uint32_t)session;", spawn)
         # fx-sshfix L3: the sessionless fallback only when the kernel lacks the operations (QUERY probe)
         self.assertIn("if ((error == EINVAL || error == ENOSYS || error == EOPNOTSUPP) && !remote_sessions_known()) {", spawn)
-        self.assertIn("ciuki_refusal_to_client(channel, error, pty);", (ROOT / "apps/sshd/patches/0001-ciukios-port.patch").read_text())
+        self.assertIn("n = ciuki_ssh_refusal_text(error, pty, text, sizeof(text));", (ROOT / "apps/sshd/patches/0001-ciukios-port.patch").read_text())
         shell = (ROOT / "apps/sshd/shell/main.c").read_text()
         self.assertIn("(!self.session_id || remote_session_member(&self))", shell)
         self.assertNotIn("ciuki_spawn(shell,", spawn)

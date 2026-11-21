@@ -68,6 +68,25 @@ if [[ ${1:-} == --cache-reservation ]]; then
     host_summary filesystem-cache-reservation
     exit
 fi
+# fx-q3stab: description slots change free <-> live under identity_lock; the
+# identity walk of a write (storage writer, namespace released) never
+# dereferences a live slot without a node (trial d44cde08 panic), a release
+# never underflows, an open owns its description until it completes.
+group_description_slots() {
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+        src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
+        tests/host/fs/test_description_slots.c -o build/host/fs/test_description_slots
+    build/host/fs/test_description_slots
+    rm build/host/fs/test_description_slots
+}
+if [[ ${1:-} == --description-slots ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group description-slots group_description_slots
+    host_summary filesystem-description-slots
+    exit
+fi
 if [[ ${1:-} == --is5hl ]]; then
     ((missing == 0)) || exit 1
     host_run_group is5hl python3 -B tests/host/fs/is5hl.py
@@ -540,6 +559,7 @@ rm build/host/fs/test_reader_inheritance
 
 }
 host_run_group reader-inheritance group_reader_inheritance
+host_run_group description-slots group_description_slots
 group_fat_concurrency() {
 rm build/host/fs/test_fat_transactions
 # f1-89: concurrent writers/namespace mutators/readers through the public

@@ -120,6 +120,9 @@ class RuntimePaths(unittest.TestCase):
         self.assertIn("ETIMEDOUT=Tempo scaduto per l'operazione", it)
         en = self.run_mode("strerror", "C")
         self.assertIn("ENOENT=No such file or directory", en)
+        # fx-q3stab: EAGAIN is a busy resource, not newlib's "No more processes".
+        self.assertIn("EAGAIN=Resource temporarily unavailable", en)
+        self.assertIn("EAGAIN=Risorsa temporaneamente non disponibile", it)
         self.assertNotIn("Impossibile", en)
         for text in (it, en):          # unknown numbers and zero fall back to the C library
             self.assertRegex(text, r"UNKNOWN=.+")

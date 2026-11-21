@@ -653,7 +653,21 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
     BOOL edge = p->opcode == DESK_BUTTON ||
                 (p->opcode == DESK_KEY && (p->event.type == CIUKI_INPUT_RESYNC ||
                  (p->event.type == CIUKI_INPUT_KEY && p->event.value != 2)));
-    if (!t || t->event_count >= (edge ? 256u + 64u : 256u)) {
+    /* fx-q3stab: the shell's control events (close request, closed, focus,
+     * activation, configure, lease) are never refused for a full queue of
+     * input: only pointer motion and key autorepeat may be (trial d44cde08,
+     * End Task's close to Quake III left no trace). A refusal is recorded. */
+    BOOL control = p->opcode != DESK_MOTION && p->opcode != DESK_V3_RELATIVE_EVENT && p->opcode != DESK_KEY &&
+                   p->opcode != DESK_BUTTON;
+    if (!t || t->event_count >= (edge || control ? 256u + 64u : 256u)) {
+      static DWORD dropped;
+      if (!dropped++ || control) {
+        extern int wsprintfA(char *, const char *, ...);
+        char line[160];
+        wsprintfA(line, "[user32] shell event refused opcode=%u window=%u queued=%u refused=%u",
+                  (UINT)p->opcode, (UINT)p->window_id, t ? t->event_count : 0u, dropped);
+        u32_debug_line(line);
+      }
       u32_event_release(p);
       u32_fail(1816);
       return;
@@ -704,7 +718,17 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
      * went on copying files with no window. A grayed or CS_NOCLOSE close
      * declines at once; End Task stays the way to end such a program. */
     UINT state = w->system_menu ? GetMenuState(w->system_menu, SC_CLOSE, MF_BYCOMMAND) : (UINT)-1;
-    if ((w->cls && (w->cls->c.style & 0x200u)) || (state != (UINT)-1 && (state & (MF_GRAYED | MF_DISABLED)))) {
+    BOOL refuse = (w->cls && (w->cls->c.style & 0x200u)) || (state != (UINT)-1 && (state & (MF_GRAYED | MF_DISABLED)));
+    {
+      /* fx-q3stab: which program got the close and whether a full-screen
+       * lease was held (trial d44cde08: End Task to Quake III, no end). */
+      extern int wsprintfA(char *, const char *, ...);
+      char line[160];
+      wsprintfA(line, "[user32] close phase=%s hwnd=%u lease=%u", refuse ? "declined-noclose" : "request",
+                U32_PTR(h), (UINT)(w->lease.active != 0));
+      u32_debug_line(line);
+    }
+    if (refuse) {
       static const uint8_t declined[4];
       u32_wire(w, DESK_CLOSE_ACK, declined, sizeof(declined), -1);
       break;

@@ -484,6 +484,16 @@ static void test_games(void)
     CHECK(at_game_same_executable("C:\\Team17\\Worms Armageddon\\WA.EXE", "/Team17/Worms_Armageddon/wa.exe"));
     CHECK(at_game_same_executable("D:\\GAMES\\HL\\hl.exe", "/SIERRA/Half-Life/HL.EXE"));
     CHECK(!at_game_same_executable("C:\\Team17\\Worms Armageddon\\wa.exe", "/Team17/Worms Armageddon/wa2.exe"));
+    /* fx-q3stab: a running instance of the game's executable in the process list */
+    CHECK(at_game_process_is("C:\\Quake III Arena\\quake3.exe", "quake3.exe"));
+    CHECK(at_game_process_is("/Quake_III_Arena/QUAKE3.EXE", "Quake3.exe"));
+    CHECK(at_game_process_is("C:\\Games\\quake3.exe", "C:\\Other\\quake3.exe"));
+    CHECK(!at_game_process_is("C:\\Quake III Arena\\quake3.exe", "quake3.ex"));
+    CHECK(!at_game_process_is("C:\\Quake III Arena\\quake3.exe", "quake3.exe.bak"));
+    CHECK(!at_game_process_is("C:\\Quake III Arena\\quake3.exe", ""));
+    CHECK(!at_game_process_is("C:\\Quake III Arena\\quake3.exe", 0));
+    CHECK(at_game_process_is("C:\\G\\a_very_long_game_executable_name_x.exe", "a_very_long_game_executable_nam"));
+    CHECK(!at_game_process_is("C:\\G\\a_very_long_game_executable_name_x.exe", "a_very_long_game_executable_na"));
     CHECK(!at_game_same_executable("C:\\Team17\\wa.exe.lnk", "/Team17/wa.exe") && !at_game_same_executable("C:\\", "/wa.exe"));
     CHECK(!at_game_same_executable("wa.exe", "/wa.exe") && !at_game_same_executable(NULL, "/wa.exe"));
     /* fx-endtask: a difference of counter reads never underflows (d44cde08 desk_frames=18446744073709551598) */

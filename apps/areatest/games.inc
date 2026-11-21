@@ -423,6 +423,18 @@ static unsigned check_game(struct app *a, struct at_check *c, uint64_t t0)
     if (q3) e = game_target(c, recipe == AT_GAME_Q3DEMO ? Q3_DEMO_ARGS : Q3_MENU_ARGS, path, sizeof(path), directory, sizeof(directory));
     else e = game_target(c, NULL, path, sizeof(path), directory, sizeof(directory));
     if (e) { fail(c, &status, "shortcut_unusable", e); return status; }
+    /* fx-q3stab (trial d44cde08): a game whose earlier instance is still
+     * running is not started again (two leaked Quake III kept the display
+     * lease from the next ones and filled the machine): the check fails and
+     * names the running pid; ending it is the trial's next step. */
+    {
+        int n; const struct ciuki_proc_record *r = process_list(&n);
+        for (int i = 0; i < n; i++) if (at_game_process_is(c->program, r[i].name)) {
+            at_figure_u(c->figures, sizeof(c->figures), "running_pid", r[i].pid);
+            fail(c, &status, "previous_instance_running", 0);
+            return status;
+        }
+    }
     game_beat_begin(c);
     uint64_t launched_unix = (uint64_t)time(NULL);
     take_snapshot(a);

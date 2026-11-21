@@ -29,6 +29,7 @@ int main(int argc, char **argv)
         printf("EACCES=%s\n", ciuki_dstrerror("sysrecovery", EACCES));
         printf("ENOSPC=%s\n", ciuki_dstrerror("sysrecovery", ENOSPC));
         printf("ETIMEDOUT=%s\n", ciuki_dstrerror("sysrecovery", ETIMEDOUT));
+        printf("EAGAIN=%s\n", ciuki_dstrerror("sysrecovery", EAGAIN));
         printf("UNKNOWN=%s\n", ciuki_dstrerror("sysrecovery", 9999));
         printf("ZERO=%s\n", ciuki_dstrerror("sysrecovery", 0));
         return 0;

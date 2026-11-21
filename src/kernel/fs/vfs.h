@@ -350,6 +350,17 @@ struct vfs {
     uint64_t lookup_epoch;
     struct vfs_waiter *waiters;
     fs_lock identity_lock; /* short table updates; no I/O or namespace acquisition */
+    /* fx-q3stab: description slots change free <-> live (refs 0 <-> non-zero
+     * with their node) only under identity_lock, the caller also holding
+     * namespace. A walker with namespace released (identity_change in a
+     * VFS_IO window) scans descriptions[] under identity_lock alone. Order:
+     * namespace -> identity_lock -> cache lock (stream cancel); cache.c never
+     * takes identity_lock. A live slot without a node, or a release of a free
+     * slot, is counted here and reported at the next unlocked boundary. */
+    uint32_t slot_faults, slot_faults_logged; /* identity_lock */
+    uint32_t slot_fault_refs; uint16_t slot_fault_index; char slot_fault_site[12]; /* identity_lock */
+    struct fs_task_identity slot_fault_task; char slot_fault_op[12]; /* identity_lock: the task and its operation */
+    uint32_t slot_fault_seen[(VFS_DESCRIPTIONS+31u)/32u]; /* identity_lock: a broken slot is counted once */
     uint64_t next_identity, next_unlinked_id;
     uint32_t next_identity_generation;
     struct vfs_file_identity identities[VFS_IDENTITIES];

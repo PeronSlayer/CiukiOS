@@ -58,6 +58,13 @@ static unsigned drawing;
 static bool accel_inflight;
 static bool render3d_preparing;
 static bool render3d_mode_waiting;
+/* fx-q3stab: a mode change waits (bounded) for the engine job in flight;
+ * no new 3D job or preparation pin is admitted meanwhile. */
+static bool render3d_draining;
+#define FBDEV_INFLIGHT_BOUND_MS 500u
+/* The task whose request or 3D job holds accel_inflight: a mode change asked
+ * on that task (inside its own yield) is refused at once, never waited for. */
+static struct task *inflight_owner;
 /* fx-t34-reboot: call 73 settles the acceleration attempts before the final
  * flush: no new 3D pin, and the one in progress is asked to cancel. */
 static bool render3d_shutdown;
@@ -843,13 +850,13 @@ static void service_begin(void)
     framebuffer_write_drain();
     if (accel_inflight && !claim_borrows++)
         klog("[display] engine claim borrowed caller=%p", __builtin_return_address(0));
-    accel_inflight = true;
+    accel_inflight = true; inflight_owner = g_current;
     if (acceleration && acceleration->set_pause) acceleration->set_pause(acceleration->ctx, accel_pause, 0);
 }
 static void service_end(void)
 {
     if (acceleration && acceleration->set_pause) acceleration->set_pause(acceleration->ctx, 0, 0);
-    accel_inflight = false;
+    accel_inflight = false; inflight_owner = 0;
 }
 /* The first write or offscreen use proves both through verify_write; caller holds the presenter lock and a drawing claim. */
 static void verify_writes(void)
@@ -1512,7 +1519,37 @@ static bool change_retired(void)
         !acceleration && (old->state==RS_QUIESCING || old->state==RS_RELEASED);
 }
 static void flip_forget(void);
+static int change_admit(bool recovery, bool reset);
+/* fx-q3stab (trial d44cde08): the lease revoke that returns the screen (End
+ * Task's "not responding" dialog, the holder's exit, Ctrl+Alt+Del) met the
+ * rendering game's entered 3D job (accel_inflight) and was refused at once
+ * with -EBUSY, then retried with backoff until it found a gap between two
+ * jobs (three attempts there; a GPU-bound game can keep the gap closed).
+ * Windows 98 takes exclusive mode back from the program, whose next call
+ * reports DDERR_SURFACELOST. A mode change now stops new 3D jobs and waits
+ * for the one in flight, which ends within its own bounds (slices, the
+ * engine's hang reset), at most FBDEV_INFLIGHT_BOUND_MS; then the usual
+ * admission runs. A change asked by the claim's own task (from inside its
+ * yield: grants_display_yield) is refused at once, as before. */
 static int change_begin(bool recovery, bool reset)
+{
+    if (initialized && !changing && !render3d_mode_waiting && !__atomic_load_n(&render3d_draining,__ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && inflight_owner!=g_current) {
+        uint64_t started=g_ticks; unsigned sleeps=0;
+        __atomic_store_n(&render3d_draining,true,__ATOMIC_SEQ_CST);
+        while (__atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && sleeps<FBDEV_INFLIGHT_BOUND_MS &&
+               g_ticks-started<FBDEV_INFLIGHT_BOUND_MS) { sleeps++; task_sleep_ms(1); }
+        klog("[display] mode_inflight_wait waited_ms=%llu sleeps=%u bound_ms=%u result=%s",
+            (unsigned long long)(g_ticks-started),sleeps,FBDEV_INFLIGHT_BOUND_MS,
+            __atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) ? "timeout" : "drained");
+        int e=change_admit(recovery,reset);
+        /* Admitted: `changing` refuses new jobs from here to change_end. */
+        __atomic_store_n(&render3d_draining,false,__ATOMIC_SEQ_CST);
+        return e;
+    }
+    return change_admit(recovery,reset);
+}
+static int change_admit(bool recovery, bool reset)
 {
     bool retired=recovery && change_retired();
     /* A probe callback cannot wait for the initialization it is running.
@@ -1893,7 +1930,7 @@ int fbdev_render3d_prepare_cancel(uint32_t generation,void (*cancel)(void))
     if (!initialized || !live()) return -EBUSY;
     kmutex_lock(&presenter);
     int e=-EBUSY;
-    if (!changing && !render3d_mode_waiting && !render3d_shutdown && !accel_initializing && !render3d_preparing &&
+    if (!changing && !render3d_mode_waiting && !render3d_draining && !render3d_shutdown && !accel_initializing && !render3d_preparing &&
         acceleration && device.generation==generation) {
         render3d_cancel_prepare=cancel;
         render3d_preparing=true; e=0;
@@ -1921,7 +1958,7 @@ bool fbdev_render3d_mode_refused(uint32_t generation)
 }
 bool fbdev_render3d_interrupted(void)
 {
-    return render3d_mode_waiting || render3d_shutdown;
+    return render3d_mode_waiting || render3d_shutdown || __atomic_load_n(&render3d_draining,__ATOMIC_ACQUIRE);
 }
 /* fx-t34-reboot (core/power.c settle_display_attempts): on, no new 3D
  * preparation pin is granted and the pin in progress is cancelled (the
@@ -2004,16 +2041,16 @@ int fbdev_render3d_enter(uint32_t generation)
     if (!initialized || !live()) return -EBUSY;
     kmutex_lock(&presenter);
     unsigned empty=0;
-    if (changing || accel_initializing || accel_inflight || batch_owner || !acceleration ||
+    if (changing || render3d_draining || accel_initializing || accel_inflight || batch_owner || !acceleration ||
         !device.present || generation!=device.generation ||
         !__atomic_compare_exchange_n(&drawing,&empty,PRESENT_BUSY,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) {
         presenter_unlock(); return -EBUSY;
     }
-    accel_inflight=true;
+    accel_inflight=true; inflight_owner=g_current;
     /* This unsliced transition retains presenter until both engines drain. */
     if (acceleration->set_pause) acceleration->set_pause(acceleration->ctx,0,0);
     if (acceleration->sync(acceleration->ctx)) {
-        accel_inflight=false; __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
+        accel_inflight=false; inflight_owner=0; __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
         presenter_unlock(); return -EIO;
     }
     scanout_home_locked();   /* fx-deskaccel round 3: 3D draws and presents row 0 */
@@ -2025,7 +2062,7 @@ void fbdev_render3d_leave(void)
 {
     render3d_parked=false;
     render3d_pin_acceleration=0;
-    framebuffer_write_drain(); accel_inflight=false;
+    framebuffer_write_drain(); accel_inflight=false; inflight_owner=0;
     __atomic_store_n(&drawing,0,__ATOMIC_RELEASE); presenter_unlock();
 }
 void fbdev_render3d_park(void)

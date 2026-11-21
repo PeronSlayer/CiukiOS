@@ -146,7 +146,8 @@ static int vn_open(struct vfs_table *t,const char *p,unsigned flags,unsigned den
                     if(!e) {
                         memset(d,0,sizeof(*d)); memset(node,0,sizeof(*node)); node->refs=1; node->drive=t->drive;
                         node->generation=t->vfs->generation[node->drive]; vn_entry(&f->info,&node->entry);
-                        d->network=f; d->node=node; d->refs=1; d->access=flags&3; d->deny=deny;
+                        d->network=f; d->access=flags&3; d->deny=deny;
+                        description_publish(t->vfs,d,node); /* fx-q3stab: slot rule */
                         t->handles[h]=d; if(status) *status=flags&VFS_TRUNCATE ? 3 : flags&VFS_CREATE ? 2 : 1;
                         e=h; f=0;
                     }

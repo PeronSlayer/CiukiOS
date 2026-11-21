@@ -260,7 +260,7 @@ diff --color -ruN -x scp.c a/src/svr-chansession.c b/src/svr-chansession.c
  
  	/* Set up the rows/col counts */
  	sessionwinchange(chansess);
-@@ -768,10 +787,127 @@
+@@ -768,10 +787,138 @@
  /* Execute a command and set up redirection of stdin/stdout/stderr without a
   * pty.
   * Returns DROPBEAR_SUCCESS or DROPBEAR_FAILURE */
@@ -324,22 +324,34 @@ diff --color -ruN -x scp.c a/src/svr-chansession.c b/src/svr-chansession.c
 +	}
 +}
 +
-+/* fx-sshfix L3: the client learns why its shell or command did not start:
-+ * one SSH_MSG_CHANNEL_EXTENDED_DATA on the stderr stream (RFC 4254 5.2)
-+ * before the request fails (6.5); the text is ciuki_spawn.c's. */
-+static void ciuki_refusal_to_client(struct Channel *channel, int error, int pty) {
++/* fx-q3stab + fx-sshfix L3: the session's shell or command could not be
++ * started (a kernel refusal, no process slot, memory, a missing image). The
++ * client gets the reason on stderr (ciuki_spawn.c's text) and exit status
++ * 127, as from an OpenSSH child whose exec failed, instead of a bare channel
++ * failure or a session that only ends. No helper process runs for it. */
++static int ciuki_command_failed(struct Channel *channel, struct ChanSess *chansess, int error, int pty) {
++	int fds[2];
 +	char text[200];
-+	int n = ciuki_ssh_refusal_text(error, pty, text, sizeof(text));
-+	if (n <= 0 || (unsigned int)n > channel->transwindow) {
-+		return;
++	int n;
++
++	if (pipe(fds) < 0) {
++		return DROPBEAR_FAILURE;
 +	}
-+	CHECKCLEARTOWRITE();
-+	buf_putbyte(ses.writepayload, SSH_MSG_CHANNEL_EXTENDED_DATA);
-+	buf_putint(ses.writepayload, channel->remotechan);
-+	buf_putint(ses.writepayload, SSH_EXTENDED_DATA_STDERR);
-+	buf_putstring(ses.writepayload, text, (unsigned int)n);
-+	encrypt_packet();
-+	channel->transwindow -= (unsigned int)n;
++	n = ciuki_ssh_refusal_text(error, pty, text, sizeof(text));
++	if (n > 0 && write(fds[1], text, (size_t)n) < 0) {
++		n = 0;
++	}
++	m_close(fds[1]);
++	channel->writefd = -1;
++	channel->readfd = -1;
++	channel->errfd = fds[0];
++	channel->bidir_fd = 0;
++	ses.maxfd = MAX(ses.maxfd, fds[0]);
++	chansess->exit.exitpid = 0;
++	chansess->exit.exitstatus = 127;
++	chansess->exit.exitsignal = -1;
++	chansess->exit.exitcore = 0;
++	return DROPBEAR_SUCCESS;
 +}
 +
 +static int ciuki_command(struct Channel *channel, struct ChanSess *chansess, int pty) {
@@ -350,8 +362,7 @@ diff --color -ruN -x scp.c a/src/svr-chansession.c b/src/svr-chansession.c
 +	if (ciuki_ssh_spawn_command(get_user_shell(), chansess->cmd, environ, pty, ses.authstate.pw_uid, &child) < 0) {
 +		int error = errno;
 +		dropbear_log(LOG_WARNING, "Failed to start %s: %s", get_user_shell(), strerror(error));
-+		ciuki_refusal_to_client(channel, error, pty);
-+		return DROPBEAR_FAILURE;
++		return ciuki_command_failed(channel, chansess, error, pty);
 +	}
 +	chansess->pid = child.pid;
 +	addchildpid(chansess, child.pid);
@@ -388,7 +399,7 @@ diff --color -ruN -x scp.c a/src/svr-chansession.c b/src/svr-chansession.c
  	ret = spawn_command(execchild, chansess, 
  			&channel->writefd, &channel->readfd, &channel->errfd,
  			&chansess->pid);
-@@ -828,6 +964,9 @@
+@@ -828,6 +975,9 @@
  		dropbear_log(LOG_WARNING, "No pty was allocated, couldn't execute");
  		return DROPBEAR_FAILURE;
  	}
@@ -398,7 +409,7 @@ diff --color -ruN -x scp.c a/src/svr-chansession.c b/src/svr-chansession.c
  	
  #if DROPBEAR_VFORK
  	pid = vfork();
-@@ -843,7 +982,11 @@
+@@ -843,7 +993,11 @@
  		TRACE(("back to normal sigchld"))
  		/* Revert to normal sigchld handling */
  		if (signal(SIGCHLD, SIG_DFL) == SIG_ERR) {
@@ -410,7 +421,7 @@ diff --color -ruN -x scp.c a/src/svr-chansession.c b/src/svr-chansession.c
  		}
  		
  		/* redirect stdin/stdout/stderr */
-@@ -1046,7 +1189,11 @@
+@@ -1046,7 +1200,11 @@
  	if (chdir(ses.authstate.pw_dir) < 0) {
  		int e = errno;
  		if (chdir("/") < 0) {
@@ -422,7 +433,7 @@ diff --color -ruN -x scp.c a/src/svr-chansession.c b/src/svr-chansession.c
  		}
  		fprintf(stderr, "Failed chdir '%s': %s\n", ses.authstate.pw_dir, strerror(e));
  	}
-@@ -1084,7 +1231,12 @@
+@@ -1084,7 +1242,12 @@
  	sa_chld.sa_flags = SA_NOCLDSTOP;
  	sigemptyset(&sa_chld.sa_mask);
  	if (sigaction(SIGCHLD, &sa_chld, NULL) < 0) {
@@ -435,7 +446,7 @@ diff --color -ruN -x scp.c a/src/svr-chansession.c b/src/svr-chansession.c
  	}
  	
  }
-@@ -1105,6 +1257,10 @@
+@@ -1105,6 +1268,10 @@
  	newvar[plen+vlen+1] = '\0';
  	/* newvar is leaked here, but that's part of putenv()'s semantics */
  	if (putenv(newvar) < 0) {
