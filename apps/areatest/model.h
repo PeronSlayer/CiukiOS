@@ -224,6 +224,19 @@ int at_game_same_executable(const char *a, const char *b);
  * game's executable `program` (DOS or POSIX path): the file names are equal,
  * case ignored, or the entry is the executable's name cut at 31 characters. */
 int at_game_process_is(const char *program, const char *process_name);
+/* fx-q3stab round 2: what the driver does with the shell's End Task dialog,
+ * from the DESK_AT_END_TASK_DIALOG payload (`words`, AT_DIALOG_WORDS u32:
+ * kind, session, pid, target, dialog window, flags, key, button x, y, w, h)
+ * and the processes the check started (`pids`, zeros ignored).
+ * AT_DIALOG_IGNORE: a short payload, an unknown kind, the end of the
+ * session's question, a dialog without a window (the session-end card) or one
+ * for another process: never answered. AT_DIALOG_FOCUS: ours but without the
+ * focus (Switch To first, keys go to the focused window). AT_DIALOG_PRESS:
+ * ours and focused: press the key words[6]. AT_DIALOG_NO_KEY: ours, no key. */
+#define AT_DIALOG_WORDS 11u
+#define AT_DIALOG_FOCUSED 8u          /* DESK_AT_WINDOW_FOCUSED (checked in areatest_desk.c) */
+enum { AT_DIALOG_IGNORE, AT_DIALOG_FOCUS, AT_DIALOG_PRESS, AT_DIALOG_NO_KEY };
+int at_dialog_action(const uint32_t *words, unsigned count, const uint32_t *pids, unsigned npids);
 /* fx-endtask: a figure computed as the difference of two reads of a counter
  * that must not go backwards. Returns after - before, or 0 with *went_back
  * set when after < before (an unsigned difference would read 2^64-n: trial

@@ -945,3 +945,88 @@ static void test_endtask_lifetime(void)
     memset(&d->stats,0,sizeof(d->stats)); memset(&d->stats_sum,0,sizeof(d->stats_sum));
     puts("PASS fx-endtask: desk_stats_total keeps counting across the 2 s stats sample (d44cde08 desk_frames underflow)");
 }
+/* fx-q3stab round 2 (trial d44cde08: Quake III ignored End Task's close and
+ * stayed after the check, "This program is not responding" left open): the
+ * self-test driver reads the desktop's End Task dialog (DESK_AT_END_TASK_DIALOG)
+ * and presses its End Task button the way a user does, with its mnemonic
+ * through the desktop's own input entry (DESK_AT_INPUT): the process is
+ * terminated (SIGKILL, TerminateProcess). Production request handler,
+ * production shell keys, production End Task path. */
+static int etq_driver(struct desktop *d)
+{
+    int i=0;
+    while (i<DESK_CLIENTS && (d->clients[i].channel>=0 || d->clients[i].internal)) i++;
+    assert(i<DESK_CLIENTS);
+    fake_channel(FAKE_SLOT_CHANNEL(i));
+    assert(desk_add_client(d,FAKE_SLOT_CHANNEL(i))==i);
+    d->clients[i].selftest=1;
+    return i;
+}
+static void etq_press(struct desktop *d, int drv, uint32_t code)
+{
+    assert(shots_ask(d,drv,DESK_AT_INPUT,CIUKI_INPUT_KEY,code,1,NULL,NULL)==0);
+    assert(shots_ask(d,drv,DESK_AT_INPUT,CIUKI_INPUT_KEY,code,0,NULL,NULL)==0);
+}
+static void test_areatest_end_task_dialog(void)
+{
+    struct desktop *d=&shutdown_desktop;
+    const uint8_t *b; unsigned n;
+    es_setup(); d->terminate=hc_terminate; hc_terms=0;
+    int drv=etq_driver(d);
+    int game=hc_client(17,"Quake III Arena");
+    assert(shots_ask(d,drv,DESK_AT_END_TASK_DIALOG,0,0,0,&b,&n)==-ENOENT && n==0);   /* none open */
+    /* Alt+F4 (the window is "Closing..."), the game does not end; Close Program's End Task opens the dialog at once */
+    desk_focus(d,game); hc_alt_f4();
+    assert(d->clients[game].closing && !d->end_task.kind);
+    assert(desk_task_end(d,d->clients[game].window_id,17)==0 && d->end_task.kind==DESK_HANG_NOT_RESPONDING);
+    int dialog=d->end_task.window; assert(dialog>=0 && d->clients[dialog].internal==DESK_INTERNAL_END_TASK);
+    assert(shots_ask(d,drv,DESK_AT_END_TASK_DIALOG,0,0,0,&b,&n)==0 && n==DESK_AT_END_TASK_BYTES);
+    uint32_t w[AT_DIALOG_WORDS]; for (unsigned k=0;k<AT_DIALOG_WORDS;k++) w[k]=desk_get32(b+4*k);
+    assert(w[0]==DESK_AT_HANG_NOT_RESPONDING && w[1]==0 && w[2]==17 && w[3]==d->clients[game].window_id);
+    assert(w[4]==d->clients[dialog].window_id && w[5]==DESK_AT_WINDOW_FOCUSED);
+    assert(w[6]==0x12);                                                      /* E of "&End Task" (scan code set 1) */
+    struct desk_box content=desk_content(&d->clients[dialog]);
+    assert((int32_t)w[9]==75 && (int32_t)w[10]==23 && (int32_t)w[7]>=content.x && (int32_t)w[8]>=content.y &&
+           (int32_t)(w[7]+w[9])<=content.x+content.w && (int32_t)(w[8]+w[10])<=content.y+content.h);   /* the button, inside the dialog */
+    const uint32_t family[2]={17,0};
+    assert(at_dialog_action(w,AT_DIALOG_WORDS,family,2)==AT_DIALOG_PRESS);
+    const uint32_t other[1]={18};
+    assert(at_dialog_action(w,AT_DIALOG_WORDS,other,1)==AT_DIALOG_IGNORE);   /* never another program's dialog */
+    /* a client that is not the trial's driver is refused */
+    d->clients[drv].selftest=0;
+    assert(shots_ask(d,drv,DESK_AT_END_TASK_DIALOG,0,0,0,&b,&n)==-EPERM && n==0);
+    d->clients[drv].selftest=1;
+    /* the key goes to the focused window: with the focus elsewhere the dialog reports it, Switch To gives it back */
+    desk_focus(d,game);
+    assert(shots_ask(d,drv,DESK_AT_END_TASK_DIALOG,0,0,0,&b,&n)==0 && desk_get32(b+20)==0);
+    for (unsigned k=0;k<AT_DIALOG_WORDS;k++) w[k]=desk_get32(b+4*k);
+    assert(at_dialog_action(w,AT_DIALOG_WORDS,family,2)==AT_DIALOG_FOCUS);
+    assert(desk_task_switch(d,d->clients[dialog].window_id)==0 && d->focus==dialog);
+    assert(shots_ask(d,drv,DESK_AT_END_TASK_DIALOG,0,0,0,&b,&n)==0 && desk_get32(b+20)==DESK_AT_WINDOW_FOCUSED);
+    /* Enter is the default button, Cancel: nothing is terminated (then End Task again opens it after the retry) */
+    etq_press(d,drv,28);
+    assert(!d->end_task.kind && !hc_terms);
+    shutdown_at(d->now_ns+DESK_HUNG_NS+1);
+    assert(desk_task_end(d,d->clients[game].window_id,17)==0 && d->end_task.kind==DESK_HANG_NOT_RESPONDING);
+    dialog=d->end_task.window; assert(d->focus==dialog);
+    /* the driver's key: End Task terminates the game */
+    etq_press(d,drv,w[6]);
+    assert(hc_killed(17,SIGKILL)==1 && !d->end_task.kind && et_internal(d,DESK_INTERNAL_END_TASK)<0);
+    assert(shots_ask(d,drv,DESK_AT_END_TASK_DIALOG,0,0,0,&b,&n)==-ENOENT && n==0);
+    /* the MS-DOS program warning: Yes (Y) ends it too */
+    desk_end_task_open(d,DESK_HANG_DOS,0,17,d->clients[game].window_id,"MS-DOS Prompt");
+    assert(d->end_task.kind==DESK_HANG_DOS);
+    assert(shots_ask(d,drv,DESK_AT_END_TASK_DIALOG,0,0,0,&b,&n)==0 && desk_get32(b)==DESK_AT_HANG_DOS && desk_get32(b+24)==0x15);   /* Y */
+    etq_press(d,drv,desk_get32(b+24));
+    assert(hc_killed(17,SIGKILL)==2 && !d->end_task.kind);
+    /* the end of the session's question is reported as such (the driver never answers it) */
+    desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,1,17,d->clients[game].window_id,"Quake III Arena");
+    assert(d->end_task.kind && d->end_task.session);
+    assert(shots_ask(d,drv,DESK_AT_END_TASK_DIALOG,0,0,0,&b,&n)==0 && desk_get32(b+4)==1);
+    for (unsigned k=0;k<AT_DIALOG_WORDS;k++) w[k]=desk_get32(b+4*k);
+    assert(at_dialog_action(w,AT_DIALOG_WORDS,family,2)==AT_DIALOG_IGNORE);
+    desk_end_task_choice(d,-1);
+    assert(hc_killed(17,SIGKILL)==2);
+    shutdown_cleanup();
+    puts("PASS fx-q3stab areatest end task: the driver reads Not Responding (pid, window, focus, E key, button), Enter keeps the game, E terminates it, Y for the MS-DOS warning, the session's question flagged");
+}

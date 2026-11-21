@@ -30,7 +30,13 @@ int main(void)
     CHECK(!desk_parse(&m, 0, NULL, &p));                      /* never from the desktop */
     request(&m, 0, DESK_AT_MENU, 24); CHECK(!desk_parse(&m, 1, NULL, &p));          /* serial 0 */
     /* fx-areashots: MENU_SHOW is the next operation; its three words (depth|kind<<8, two index pairs) arrive as values */
-    CHECK(DESK_AT_MENU_SHOW == 8 && DESK_AT_LAST == DESK_AT_MENU_SHOW && DESK_AT_INPUT == 7);
+    CHECK(DESK_AT_MENU_SHOW == 8 && DESK_AT_INPUT == 7);
+    CHECK(DESK_AT_END_TASK_DIALOG == 9 && DESK_AT_LAST == DESK_AT_END_TASK_DIALOG);   /* fx-q3stab round 2 */
+    request(&m, 9, DESK_AT_END_TASK_DIALOG, 24);
+    CHECK(desk_parse(&m, 1, NULL, &p) && p.request == DESK_AT_END_TASK_DIALOG);
+    result(&m, 9, DESK_AT_END_TASK_DIALOG, 0, "12345678901234567890123456789012345678901234");   /* the 44-byte dialog record */
+    CHECK(desk_parse(&m, 0, NULL, &p) && p.result == 0 && p.count == DESK_AT_END_TASK_BYTES);
+    result(&m, 9, DESK_AT_END_TASK_DIALOG, -ENOENT, NULL); CHECK(desk_parse(&m, 0, NULL, &p) && p.result == -ENOENT && !p.count);
     request(&m, 8, DESK_AT_MENU_SHOW, 24);
     CHECK(desk_parse(&m, 1, NULL, &p) && p.request == DESK_AT_MENU_SHOW && p.values[0] == 7 && p.values[1] == 8 && p.values[2] == 9);
     result(&m, 8, DESK_AT_MENU_SHOW, 3, NULL); CHECK(desk_parse(&m, 0, NULL, &p) && p.result == 3 && !p.count);

@@ -607,6 +607,15 @@ int at_game_same_executable(const char *a, const char *b)
     for (; *p && *q; p++, q++) if (lower_ascii(*p) != lower_ascii(*q)) return 0;
     return !*p && !*q;
 }
+int at_dialog_action(const uint32_t *words, unsigned count, const uint32_t *pids, unsigned npids)
+{
+    if (!words || count < AT_DIALOG_WORDS || (words[0] != 1u && words[0] != 2u) || words[1] || !words[2] || !words[4]) return AT_DIALOG_IGNORE;
+    int ours = 0;
+    for (unsigned i = 0; pids && i < npids; i++) ours |= pids[i] && pids[i] == words[2];
+    if (!ours) return AT_DIALOG_IGNORE;
+    if (!words[6]) return AT_DIALOG_NO_KEY;
+    return (words[5] & AT_DIALOG_FOCUSED) ? AT_DIALOG_PRESS : AT_DIALOG_FOCUS;
+}
 int at_game_process_is(const char *program, const char *process_name)
 {
     char x[260];

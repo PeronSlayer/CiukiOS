@@ -1159,7 +1159,10 @@ _Static_assert(DESK_AREATEST == 120u && DESK_AREATEST_RESULT == 121u, "fx-area-s
 _Static_assert(DESK_AT_STATS == 1u && DESK_AT_MENU == 2u && DESK_AT_FRAMES == 3u && DESK_AT_WINDOW == 4u, "fx-area-selftest AREATEST operations 1-4");
 _Static_assert(DESK_AT_KEY == 5u && DESK_AT_STANDBY == 6u && DESK_AT_INPUT == 7u, "fx-area-selftest AREATEST operations 5-7");
 _Static_assert(DESK_AT_MENU_SHOW == 8u, "fx-areashots AREATEST operation 8: show a Start menu level");
-_Static_assert(DESK_AT_LAST == DESK_AT_MENU_SHOW, "fx-areashots AREATEST last operation");
+_Static_assert(DESK_AT_END_TASK_DIALOG == 9u, "fx-q3stab AREATEST operation 9: the open End Task dialog (the next after MENU_SHOW)");
+_Static_assert(DESK_AT_LAST == DESK_AT_END_TASK_DIALOG, "fx-q3stab AREATEST last operation");
+_Static_assert(DESK_AT_HANG_NOT_RESPONDING == 1u && DESK_AT_HANG_DOS == 2u, "fx-q3stab AREATEST END_TASK_DIALOG kinds");
+_Static_assert(DESK_AT_END_TASK_BYTES == 44u, "fx-q3stab AREATEST END_TASK_DIALOG payload: eleven u32 words");
 _Static_assert(DESK_AT_WINDOW_UNRESPONSIVE == 1u && DESK_AT_WINDOW_MINIMIZED == 2u && DESK_AT_WINDOW_CLOSING == 4u && DESK_AT_WINDOW_FOCUSED == 8u, "AREATEST window flags");
 /* fx-q3resp: ciuki/desktop.h is installed from the desktop protocol header.
  * No kernel syscall record changes; each added decoded field is checked. */

@@ -461,6 +461,8 @@ int desk_shell_areatest_key(struct desktop *, unsigned action, uint32_t out[7]);
 #define AT_SHOW_CLOSE 0xffu
 int desk_shell_areatest_menu_show(struct desktop *, unsigned depth, int kind, const uint16_t path[AT_SHOW_DEPTH]);
 int desk_shell_areatest_standby(struct desktop *);
+/* fx-q3stab round 2: DESK_AT_END_TASK_DIALOG (protocol.h): the open End Task dialog as 11 payload words; -ENOENT none. */
+int desk_shell_areatest_end_task(const struct desktop *, uint32_t out[11]);
 int desk_shell_wheel(struct desktop *, int detents);   /* wheel over the focused built-in window; 1 when consumed */
 int desk_internal_click(struct desktop *, int index, int32_t x, int32_t y);
 void desk_shell_scale_motion(struct desktop *, int32_t *dx, int32_t *dy);

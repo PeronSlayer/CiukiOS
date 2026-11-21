@@ -709,6 +709,11 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(shots.returncode, 0, shots.stdout + shots.stderr)
             self.assertIn("PASS areashots desktop", shots.stdout)
             print(shots.stdout, end="")
+            # fx-q3stab round 2: the driver reads "This program is not responding" and presses its End Task
+            endtask = subprocess.run([str(binary), "--areatest-endtask"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(endtask.returncode, 0, endtask.stdout + endtask.stderr)
+            self.assertIn("PASS fx-q3stab areatest end task", endtask.stdout)
+            print(endtask.stdout, end="")
             subprocess.run([str(binary)], check=True, env=env)
             subprocess.run([str(binary), "--launch-input"], check=True, env=env)
             # fx-8: a 3891 ms spawn (T23 423b803a NetSurf) runs on the launcher

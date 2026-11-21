@@ -99,7 +99,8 @@ That boundary is deliberate and is not widened here. Instead:
    catalogue programs with arguments (an argument with spaces becomes several, as a shortcut's
    command line) or open an absolute path through the shell (`shell-open`, the ShellExecute path of
    a double-click in Files), and may send the AREATEST queries (protocol.h 120/121: STATS, MENU,
-   FRAMES, WINDOW, KEY, STANDBY, INPUT). None of these exceed what the logged-on user can already
+   FRAMES, WINDOW, KEY, STANDBY, INPUT, MENU_SHOW, END_TASK_DIALOG: read-only, what the user sees
+   of the open End Task dialog). None of these exceed what the logged-on user can already
    do with Task Manager, the Start menu, Files and the keyboard; INPUT takes keys only and reaches
    the desktop's input dispatcher, never the kernel's trusted secure-attention path.
 
@@ -415,8 +416,20 @@ To first and never sends Alt+F4 while no window of the game holds it: on the des
 desktop's Alt+F4 is `desk_user_close`, WM_CLOSE through SC_CLOSE, which Quake III turns into its own `quit`
 (`win32/win_wndproc.c`); a window the game opens then (a confirmation) gets Enter, its default button, every 4 s.
 A game not ended 15 s after Alt+F4 gets Close Program's End Task, as a user does next; End Task alone when the keys
-cannot reach it (figure `keys_error`). Figure `quit_via` = `alt_f4`, `alt_f4,end_task` or `end_task`. Every process
-must end within 30 s (`quit_ms`, `quit_timeout`). Before fx-endtask the driver used End Task first, which armed the
+cannot reach it (figure `keys_error`). fx-q3stab round 2: "This program is not responding" opened for a process of the
+launch (End Task on a window still "Closing..." opens it at once; a game that stops answering after Alt+F4 gets it after
+the HungAppTimeout) is answered as a Windows 98 user answers it: the driver reads it with AREATEST `END_TASK_DIALOG`
+(`protocol.h`: kind, process, window, focus, the End Task button's mnemonic key), gives it the focus with Switch To
+when it lost it, and presses that key through AREATEST `INPUT`; the desktop takes it as the button and terminates the
+process (`desk_end_task_choice`, SIGKILL: TerminateProcess). A Win32 dialog takes a push button's mnemonic, alone or
+with Alt, as a click (Microsoft, "Dialog Box Keyboard Interface", BM_CLICK); the desktop's dialog ignores Alt chords, so
+the letter alone is sent. Never a dialog of another process or of the end of the session (`at_dialog_action`). The
+check still fails on the report's reject of the dialog record below; the game no longer stays. Figure `quit_via` =
+`alt_f4`, `alt_f4,end_task` or `end_task`, followed by `,dialog_end_task` (`,dialog_yes` for the MS-DOS warning) when
+the dialog was answered (`dialog_error=<errno>` when it could not be). Every
+process must end within 30 s (`quit_ms`, `quit_timeout`). The same answer ends a program whose End Task opened the dialog
+in the other kinds' close (`close_program`): the check keeps its `close_timeout`, with figure `ended_by=dialog_end_task`,
+and no dialog outlives it. Before fx-endtask the driver used End Task first, which armed the
 desktop's HungAppTimeout on every window of the game: on trial d44cde08 Worms' hidden OLE window, still present
 while ExitProcess ran, brought "This program is not responding", left on screen after the exit. **Desktop
 restored**: after the end the driver changes its own label and the desktop must compose at least one frame
@@ -464,9 +477,9 @@ then records `shot_err=<errno>` (or `shot=none` without a waiter) and is not fai
 - `vstr` and multi-word `set` are Quake III 1.32 source behaviour (GPL release); the 1.11 demo is assumed to share
   them. If the loop does not start, `qconsole.log` shows `Unknown command` and the check fails `no_timedemo`, with
   the log on the machine for the lead.
-- The check cannot force-kill a game that ignores WM_CLOSE (a second End Task opens "This program is not
-  responding", `client.c` `desk_task_end`, whose End Task is the process's termination): `quit_timeout` leaves it
-  running; the lead ends it by hand. fx-q3stab: a game check whose executable still has a running instance (process
+- A game that ignores WM_CLOSE is ended through "This program is not responding" (the second End Task opens it,
+  `client.c` `desk_task_end`; its End Task is the process's termination): fx-q3stab round 2, `quit_via=...,dialog_end_task`.
+  Before, the driver did not answer the dialog and `quit_timeout` left the game running. fx-q3stab: a game check whose executable still has a running instance (process
   list name, `at_game_process_is`) is not started again: it fails `previous_instance_running` with figure
   `running_pid` (trial d44cde08: four Quake III instances, the two leaked ones kept the display lease from the next).
 
