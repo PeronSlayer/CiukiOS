@@ -3134,6 +3134,8 @@ static void power_maintenance(int ending)
 static int power_cancel_standby(void) { return ciuki_power(CIUKI_POWER_CANCEL_STANDBY); }
 static int power_hibernate(void) { return ciuki_power(CIUKI_POWER_HIBERNATE); }
 static int power_standby(void) { return ciuki_power(CIUKI_POWER_STANDBY); }   /* G11 */
+/* fx-sshfix round 2: the system power manager's sleep request (call 73 SYSTEM CLAIM/DONE). */
+static int power_system(struct desktop *d, struct ciuki_power_system *r) { (void)d; return ciuki_power_system(r) ? -errno : 0; }
 static int power_alive(struct desktop *d, uint32_t pid)
 {
     /* One syscall snapshot per loop, shared by all targets. Disconnecting
@@ -3421,6 +3423,10 @@ static void shell_service(struct desktop *d)
         desktop_wait("power-events"); int events_ok=!ciuki_power_events(&events);
         desktop_wait("power-query"); int query=ciuki_power(CIUKI_POWER_QUERY);
         desktop_wait("power-apply"); desk_shell_power_events(d,events_ok ? &events : NULL,query);
+        /* fx-sshfix round 2: an administrator's Stand by or Hibernate over
+         * SSH, posted by the kernel to this console desktop whatever its
+         * user and lock state (the post moves the /dev/session power serial). */
+        desktop_wait("power-system"); desk_shell_power_system(d);
         uint32_t disks=pp_timer(&sh->power_cfg,&sh->power_summary,PP_DISKS);
         if (disks!=sh->power_disk_sent && !sh->gate) {
             struct ciuki_power_policy policy={.disk_seconds=disks};
@@ -4711,6 +4717,7 @@ static void shell_setup(struct desktop *d, int gate)
     d->power_standby=power_standby;d->power_hibernate=power_hibernate;
     d->power_maintenance=power_maintenance;
     d->power_cancel_standby=power_cancel_standby;
+    d->power_system=power_system;
     const char *mixer=getenv("CIUKI_MIXER_FD");
     fd=mixer ? number(mixer,CIUKI_OPEN_MAX-1) : -1;
     d->mixer_fd=fd>=3 && fcntl(fd,F_GETFD)>=0 ? fd : -1;

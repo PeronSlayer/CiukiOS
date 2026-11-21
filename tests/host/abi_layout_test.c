@@ -489,6 +489,7 @@ _Static_assert(sizeof(((struct ciuki_security_remote *)0)->peer)==48,"ciuki_secu
 _Static_assert(sizeof(((struct ciuki_security_remote *)0)->reserved)==28,"ciuki_security_remote reserved extent");
 _Static_assert(sizeof(((struct ciuki_proc_session_record *)0)->name)==32,"ciuki_proc_session_record name extent");
 _Static_assert(sizeof(((struct ciuki_proc_session_record *)0)->reserved)==8,"ciuki_proc_session_record reserved extent");
+_Static_assert(sizeof(((struct ciuki_power_system *)0)->reserved)==12,"ciuki_power_system reserved extent");
 _Static_assert(sizeof(((struct ciuki_system_font *)0)->source)==260,"ciuki_system_font source extent");
 _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_font leaf extent");
 
@@ -3051,6 +3052,37 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_BACKLIGHT_CAN_SET", CIUKI_BACKLIGHT_CAN_SET, 1u},
     {"constant.CIUKI_BACKLIGHT_HOTKEYS", CIUKI_BACKLIGHT_HOTKEYS, 2u},
     {"constant.CIUKI_BACKLIGHT_PENDING", CIUKI_BACKLIGHT_PENDING, 4u},
+    /* fx-sshfix round 2: the system power manager's sleep request (call 73 SYSTEM). */
+    {"sizeof.ciuki_power_system", sizeof(struct ciuki_power_system), 64u},
+    {"alignof.ciuki_power_system", _Alignof(struct ciuki_power_system), 4u},
+    {"offsetof.ciuki_power_system.version", __builtin_offsetof(struct ciuki_power_system, version), 0u},
+    {"offsetof.ciuki_power_system.size", __builtin_offsetof(struct ciuki_power_system, size), 4u},
+    {"offsetof.ciuki_power_system.op", __builtin_offsetof(struct ciuki_power_system, op), 8u},
+    {"offsetof.ciuki_power_system.action", __builtin_offsetof(struct ciuki_power_system, action), 12u},
+    {"offsetof.ciuki_power_system.serial", __builtin_offsetof(struct ciuki_power_system, serial), 16u},
+    {"offsetof.ciuki_power_system.state", __builtin_offsetof(struct ciuki_power_system, state), 20u},
+    {"offsetof.ciuki_power_system.route", __builtin_offsetof(struct ciuki_power_system, route), 24u},
+    {"offsetof.ciuki_power_system.result", __builtin_offsetof(struct ciuki_power_system, result), 28u},
+    {"offsetof.ciuki_power_system.console_session", __builtin_offsetof(struct ciuki_power_system, console_session), 32u},
+    {"offsetof.ciuki_power_system.console_uid", __builtin_offsetof(struct ciuki_power_system, console_uid), 36u},
+    {"offsetof.ciuki_power_system.console_state", __builtin_offsetof(struct ciuki_power_system, console_state), 40u},
+    {"offsetof.ciuki_power_system.requester_uid", __builtin_offsetof(struct ciuki_power_system, requester_uid), 44u},
+    {"offsetof.ciuki_power_system.requester_pid", __builtin_offsetof(struct ciuki_power_system, requester_pid), 48u},
+    {"offsetof.ciuki_power_system.reserved", __builtin_offsetof(struct ciuki_power_system, reserved), 52u},
+    {"constant.CIUKI_POWER_SYSTEM", CIUKI_POWER_SYSTEM, 16u},
+    {"constant.CIUKI_POWER_SYSTEM_VERSION", CIUKI_POWER_SYSTEM_VERSION, 1u},
+    {"constant.CIUKI_POWER_SYSTEM_REQUEST", CIUKI_POWER_SYSTEM_REQUEST, 1u},
+    {"constant.CIUKI_POWER_SYSTEM_STATUS", CIUKI_POWER_SYSTEM_STATUS, 2u},
+    {"constant.CIUKI_POWER_SYSTEM_CANCEL", CIUKI_POWER_SYSTEM_CANCEL, 3u},
+    {"constant.CIUKI_POWER_SYSTEM_CLAIM", CIUKI_POWER_SYSTEM_CLAIM, 4u},
+    {"constant.CIUKI_POWER_SYSTEM_DONE", CIUKI_POWER_SYSTEM_DONE, 5u},
+    {"constant.CIUKI_POWER_SYSTEM_IDLE", CIUKI_POWER_SYSTEM_IDLE, 0u},
+    {"constant.CIUKI_POWER_SYSTEM_POSTED", CIUKI_POWER_SYSTEM_POSTED, 1u},
+    {"constant.CIUKI_POWER_SYSTEM_RUNNING", CIUKI_POWER_SYSTEM_RUNNING, 2u},
+    {"constant.CIUKI_POWER_SYSTEM_ENDED", CIUKI_POWER_SYSTEM_ENDED, 3u},
+    {"constant.CIUKI_POWER_SYSTEM_DIRECT", CIUKI_POWER_SYSTEM_DIRECT, 1u},
+    {"constant.CIUKI_POWER_SYSTEM_DESKTOP", CIUKI_POWER_SYSTEM_DESKTOP, 2u},
+    {"constant.CIUKI_POWER_SYSTEM_CLAIM_MS", CIUKI_POWER_SYSTEM_CLAIM_MS, 10000u},
     /* fx-idlework2: /dev/session readiness and the native directory watch. */
     {"sizeof.ciuki_session_events", sizeof(struct ciuki_session_events), 32u},
     {"alignof.ciuki_session_events", _Alignof(struct ciuki_session_events), 4u},

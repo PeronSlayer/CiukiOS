@@ -145,6 +145,11 @@ void display_attempt_shutdown(bool on)
 unsigned display_attempts_open(void) { return 1; }
 void fbdev_attempts_shutdown(bool on) { if (on) fbdev_latch++; }
 bool fbdev_attempts_busy(void) { return ++busy_polls<busy_until; }
+/* fx-sshfix round 2: the system power request learns the desktop's own sleep. */
+static unsigned slept_calls; static uint32_t slept_action; static int32_t slept_result; static const struct process *slept_caller;
+#include <ciuki/power_system.h>
+void power_system_slept(const struct process *caller, uint32_t action, int32_t result)
+{ slept_calls++; slept_caller=caller; slept_action=action; slept_result=result; }
 #include "../../src/kernel/core/power_source.c"
 #include "../../src/kernel/core/power.c"
 /* A REBOOT that resets returns through reboot_return: POWER_RESET. */
@@ -447,14 +452,23 @@ static void test_g11(void)
     g11_resume = true;
     assert(power_source_standby_reason() == CIUKI_POWER_STANDBY_AVAILABLE);
     assert(power_syscall(CIUKI_POWER_QUERY) == (3 | CIUKI_POWER_CAN_STANDBY));
-    g11_nested=true; g11_standby_result = 0; assert(power_syscall(CIUKI_POWER_STANDBY) == 0 && g11_standbys == 1 && !stages);
-    assert(!power_syscall(CIUKI_POWER_CANCEL_STANDBY) && g11_cancels==1);
+    g11_nested=true; g11_standby_result = 0; slept_calls=0; assert(power_syscall(CIUKI_POWER_STANDBY) == 0 && g11_standbys == 1 && !stages);
+    assert(slept_calls==1 && slept_caller==&desktop && slept_action==CIUKI_POWER_STANDBY && !slept_result);   /* fx-sshfix round 2 */
+    assert(!power_syscall(CIUKI_POWER_CANCEL_STANDBY) && g11_cancels==1 && slept_calls==1);
     g11_nested=false; g11_standby_result = -EIO; assert(power_syscall(CIUKI_POWER_STANDBY) == -EIO && g11_standbys == 2);
-    desktop.pid = 7; assert(power_syscall(CIUKI_POWER_STANDBY) == -EPERM && g11_standbys == 2); desktop.pid = 42;
+    assert(slept_calls==2 && slept_result==-EIO);
+    /* fx-sshfix round 2: the system power manager's own path (nobody logged
+     * on) is the same body: capability bits, the stand-by, the busy guard. */
+    assert(power_sleep_capabilities()==CIUKI_POWER_CAN_STANDBY && power_sleep_now(CIUKI_POWER_OFF)==-EINVAL);
+    g11_standby_result=0; assert(!power_sleep_now(CIUKI_POWER_STANDBY) && g11_standbys==3 && slept_calls==2);
+    power_running=true; assert(power_sleep_now(CIUKI_POWER_STANDBY)==-EBUSY && g11_standbys==3); power_running=false;
+    g11_standby_result=-EIO;
+    desktop.pid = 7; assert(power_syscall(CIUKI_POWER_STANDBY) == -EPERM && g11_standbys == 3 && slept_calls==2); desktop.pid = 42;
     /* After the orderly stop nothing can stand by. */
     assert(power_syscall(CIUKI_POWER_OFF) == -EIO && !strcmp(order, "SNQP"));
     assert(!(power_syscall(CIUKI_POWER_QUERY) & CIUKI_POWER_CAN_STANDBY));
-    assert(power_syscall(CIUKI_POWER_STANDBY) == -EBUSY && g11_standbys == 2);
+    assert(power_syscall(CIUKI_POWER_STANDBY) == -EBUSY && g11_standbys == 3);
+    assert(power_sleep_now(CIUKI_POWER_STANDBY) == -EBUSY && !power_sleep_capabilities());
     reset(); power_source_release(POWER_SOURCE_ACPI, false, 0);
     assert(power_source_standby_reason() == CIUKI_POWER_STANDBY_NO_PROVIDER);
     /* APM event counters: boot-monotonic, APM only, active provider only. */

@@ -597,6 +597,12 @@ struct desk_power_broadcast {
     int standby_error;
     int resume_pending;
     uint64_t resume_input_ns;
+    /* fx-sshfix round 2: a remote request runs the sequence (the system power
+     * request or the same-user console bridge): lParam 0, the resume lock
+     * whatever the preference; system_serial: the kernel's request to report
+     * (call 73 SYSTEM DONE), 0 for the bridge. */
+    int remote;
+    uint32_t system_serial;
 };
 /* The broker may be stalled or busy (an ExitWindowsEx restart owns it): its
  * BEGIN/STATUS errors are retried for this long, then the Win32 programs are
@@ -1089,6 +1095,8 @@ struct desktop {
     int (*power_standby)(void);
     int (*power_hibernate)(void);
     int (*power_cancel_standby)(void);
+    /* fx-sshfix round 2: call 73 SYSTEM (CLAIM, DONE): 0 or -errno. NULL: none. */
+    int (*power_system)(struct desktop *, struct ciuki_power_system *);
     struct desk_power_broadcast pbt;
     /* Shutdown syscall seams; elapsed time is d->now_ns. alive: 0 gone,
      * 1 still present, -1 unknown (never infer exit from an IPC disconnect). */

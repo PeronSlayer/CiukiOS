@@ -388,6 +388,20 @@ Amendment fx-hlautorun (2026-11-02, `docs/validation/fx-hlautorun.md`):
 `disk_seconds` (in), `disks`, `refused`, `applied_seconds`, `error`
 (negative errno of the first failure) (out), `reserved` (zero).
 
+Amendment fx-sshfix round 2 (2026-11-21, `docs/design/ssh-admin.md` 5.9):
+`CIUKI_POWER_SYSTEM` (16, C = `struct ciuki_power_system`, D = 64), the
+system power manager's sleep request. An administrator of the SSH service's
+lineage asks for STANDBY or HIBERNATE; with a console session whose desktop
+runs (any user, locked or not) the kernel posts it to that desktop, which
+claims it, runs the Stand by sequence of item 22 with PBT_APMQUERYSUSPEND
+lParam 0 and the resume lock armed whatever the user's preference, and
+reports the outcome; with nobody logged on the kernel sleeps itself
+(`power_sleep_now`, the body of STANDBY/HIBERNATE). The desktop's own
+STANDBY/HIBERNATE while it runs a claimed request is recorded
+(`power_system_slept`). Host evidence: `tests/host/security/credentials_test.c`
+(`test_power_system`), `tests/host/power_runtime_test.c` (G11),
+`tests/host/desktop/desktop_test.c` (`test_system_power`).
+
 `struct ciuki_power_events` (version 1, 40 bytes): `version`, `size`,
 `sleep_requests` (APM 0001h, 0002h, 0009h, 000Ah; ACPI sleep button), `battery_low` (0005h),
 `critical` (0008h), `resumes` (0003h, 0004h, 000Bh), `status_changes`

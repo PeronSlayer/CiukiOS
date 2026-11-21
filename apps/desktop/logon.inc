@@ -87,7 +87,10 @@ int desk_session_saver_lock(struct desktop *d)
 }
 int desk_session_arm_resume(struct desktop *d)
 {
-    if (!d->logon_session || !desk_secure_pref(d->sh.cfg.extra,DESK_SECURE_RESUME)) return 1;
+    /* fx-sshfix round 2: a remote Stand by (the system power request, the
+     * console bridge) resumes to the lock screen whatever the preference:
+     * nobody at the console asked for it (a blank owner: LGN_EVENT_BLANK). */
+    if (!d->logon_session || (!desk_secure_pref(d->sh.cfg.extra,DESK_SECURE_RESUME) && !d->pbt.remote)) return 1;
     if (!d->session_secure) return -ENOSYS;
     unsigned flags=0;
     int e=d->session_secure(d,d->resume_arming ? LGN_NOTICE_QUERY : LGN_NOTICE_STANDBY,&flags);

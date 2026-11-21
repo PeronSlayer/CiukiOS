@@ -1962,6 +1962,129 @@ static void test_power_policy(void)
     cleanup();
     puts("PASS power policy desktop: meter tooltip and option, scheme and meter menus, alarms once per discharge with sound/message/action/Force, button and lid, APM sleep-request notice, Stand by button and sequence (query, deny, 20 s, suspend, resume, failure), idle standby, broadcast coalescing");
 }
+/* fx-sshfix round 2 (docs/design/ssh-admin.md 5.9): an administrator's
+ * Stand by or Hibernate over SSH reaches this console desktop through the
+ * kernel's system power request (call 73 SYSTEM CLAIM/DONE), whatever the
+ * console's user and lock state: the desktop's own sequence runs with
+ * PBT_APMQUERYSUSPEND lParam 0, the resume lock is armed whatever the
+ * user's preference, the outcome is reported (slept, refused by a program,
+ * the gate, the firmware, busy, unsupported); the same-user console bridge
+ * runs the same code (serial 0, no report). */
+#include "session_prefs.h"
+#include "../../../apps/logon/logon_proto.h"
+static struct ciuki_power_system sys_posted, sys_reports[16];
+static int sys_pending; static unsigned sys_report_count;
+static unsigned sys_notices[16], sys_notice_count, sys_lock_flags; static int sys_lock_error;
+static int sys_power(struct desktop *desktop, struct ciuki_power_system *r)
+{
+    (void)desktop;
+    if (r->op==CIUKI_POWER_SYSTEM_CLAIM) {
+        if (!sys_pending) return -ENOENT;
+        sys_pending=0; *r=sys_posted; r->state=CIUKI_POWER_SYSTEM_RUNNING; return 0;
+    }
+    assert(r->op==CIUKI_POWER_SYSTEM_DONE && sys_report_count<16);
+    sys_reports[sys_report_count++]=*r; return 0;
+}
+static int sys_secure(struct desktop *desktop, unsigned notice, unsigned *flags)
+{
+    (void)desktop;
+    if (sys_notice_count<16) sys_notices[sys_notice_count]=notice;
+    sys_notice_count++;
+    if (flags) *flags=sys_lock_flags;
+    return sys_lock_error;
+}
+static void sys_post(uint32_t serial, uint32_t action)
+{
+    sys_posted=(struct ciuki_power_system){.version=1,.size=64,.op=CIUKI_POWER_SYSTEM_CLAIM,.action=action,.serial=serial,.requester_uid=1000};
+    sys_pending=1;
+}
+static const struct ciuki_power_system *sys_last(void) { assert(sys_report_count); return &sys_reports[sys_report_count-1]; }
+static int sys_gate_standby(void) { assert(d.sh.user_gate==2); power_standbys++; return 0; }
+static void test_system_power(void)
+{
+    setup(800,600); desk_shell_enable(&d); d.now_ns=1000000000ull;
+    d.w32_power=power_w32; d.power_standby=power_standby_seam; d.power_hibernate=power_hibernate_seam; d.power_cancel_standby=power_cancel_seam;
+    d.power_system=sys_power; sys_report_count=0; sys_pending=0; power_standbys=0; power_hibernates=0; power_standby_result=0; power_cancels=0;
+    const int caps=3|CIUKI_POWER_CAN_STANDBY|CIUKI_POWER_CAN_HIBERNATE;
+    power_call_count=0; power_poll(t23(80,1),caps); power_drain();
+    /* Nothing posted: the claim finds nothing (ENOENT), nothing changes. */
+    desk_shell_power_system(&d); assert(!d.sh.want_standby && !sys_report_count && !d.pbt.remote);
+    /* A LOGON session (its own user or another one; the kernel chose this
+     * desktop because it is the console's) whose owner turned "prompt for
+     * password on resume" off, already locked: claimed, lParam 0, the gate is
+     * asked for anyway (LOCKED: no wait), slept, reported 0. */
+    d.logon_session=1; d.session_secure=sys_secure; strcpy(d.sh.profile.name,"Bob");
+    assert(!desk_secure_store(d.sh.cfg.extra,sizeof(d.sh.cfg.extra),DESK_SECURE_RESUME,0));
+    sys_notice_count=0; sys_lock_flags=LGN_EVENT_LOCKED; sys_lock_error=0;
+    sys_post(7,CIUKI_POWER_STANDBY); power_call_count=0;
+    desk_shell_power_system(&d);
+    assert(d.sh.want_standby==5 && d.pbt.remote && d.pbt.system_serial==7 && !sys_report_count);
+    desk_shell_power_system(&d); assert(!sys_pending && d.sh.want_standby==5);   /* one request at a time */
+    desk_power_policy_tick(&d);
+    assert(d.pbt.standby==DESK_STANDBY_QUERY && last_begin()->event==PP_PBT_QUERYSUSPEND && !last_begin()->lparam);
+    power_drain();
+    assert(power_standbys==1 && sys_notice_count>=1 && sys_notices[0]==LGN_NOTICE_STANDBY);
+    assert(sys_report_count==1 && sys_last()->serial==7 && !sys_last()->result && sys_last()->op==CIUKI_POWER_SYSTEM_DONE);
+    assert(!d.pbt.remote && !d.pbt.system_serial && begins(PP_PBT_SUSPEND)==1 && begins(PP_PBT_RESUMEAUTOMATIC)==1);
+    /* The console's own Stand by with the preference off: no gate (unchanged). */
+    sys_notice_count=0; d.sh.want_standby=1; power_drain(); assert(power_standbys==2 && !sys_notice_count && sys_report_count==1);
+    /* Unlocked at the console: the gate goes up first (LOGON's fence still
+     * draining: Stand by waits), then the sleep. */
+    sys_lock_flags=0; sys_post(8,CIUKI_POWER_STANDBY); desk_shell_power_system(&d);
+    for (unsigned i=0;i<12;i++) { d.now_ns+=1000000ull; desk_power_policy_tick(&d); }
+    assert(power_standbys==2 && sys_notice_count>=2 && sys_report_count==1);
+    sys_lock_flags=LGN_EVENT_LOCKED; power_drain();
+    assert(power_standbys==3 && sys_report_count==2 && sys_last()->serial==8 && !sys_last()->result);
+    /* A blank owner: LOGON answers BLANK (no lock exists): the sleep goes on. */
+    sys_lock_flags=LGN_EVENT_BLANK; sys_post(9,CIUKI_POWER_STANDBY); desk_shell_power_system(&d); power_drain();
+    assert(power_standbys==4 && sys_last()->serial==9 && !sys_last()->result);
+    /* LOGON cannot raise the gate: refused, nothing slept (fail closed). */
+    sys_lock_flags=0; sys_lock_error=-EIO; sys_post(10,CIUKI_POWER_STANDBY); desk_shell_power_system(&d); power_drain();
+    assert(power_standbys==4 && sys_last()->serial==10 && sys_last()->result==-EIO);
+    sys_lock_error=0; sys_lock_flags=LGN_EVENT_LOCKED; d.sh.notification.active=0;
+    /* A program refuses (PBT_APMQUERYSUSPEND denied): ECANCELED. */
+    sys_post(11,CIUKI_POWER_STANDBY); power_call_count=0; power_w32_state=DESK_W32_PENDING;
+    desk_shell_power_system(&d); desk_power_policy_tick(&d);
+    power_w32_state=DESK_W32_VETOED; desk_power_policy_tick(&d);
+    assert(sys_last()->serial==11 && sys_last()->result==-ECANCELED && power_standbys==4 && begins(PP_PBT_QUERYSUSPENDFAILED)<=1);
+    power_drain();
+    /* Hibernate: the console user's own "enable hibernation" does not
+     * decide an administrator's request (the requester checked its own). */
+    d.sh.power_cfg.hibernate=0; sys_post(12,CIUKI_POWER_HIBERNATE); power_call_count=0;
+    desk_shell_power_system(&d); assert(d.sh.want_standby==6); power_drain();
+    assert(power_hibernates==1 && sys_last()->serial==12 && !sys_last()->result);
+    for (unsigned i=0;i<power_call_count;i++) if (power_calls[i].event==PP_PBT_QUERYSUSPEND) assert(!power_calls[i].lparam);
+    d.sh.power_cfg.hibernate=1;
+    /* The firmware sleep failed: its error. */
+    power_standby_result=-EIO; sys_post(13,CIUKI_POWER_STANDBY); desk_shell_power_system(&d); power_drain();
+    assert(sys_last()->serial==13 && sys_last()->result==-EIO); power_standby_result=0; d.sh.notification.active=0;
+    /* Busy (the console's own sequence is due): EBUSY at once. */
+    d.sh.want_standby=1; unsigned n=sys_report_count; sys_post(14,CIUKI_POWER_STANDBY); desk_shell_power_system(&d);
+    assert(sys_report_count==n+1 && sys_last()->serial==14 && sys_last()->result==-EBUSY && d.sh.want_standby==1 && !d.pbt.remote);
+    power_drain();
+    /* Not available on this computer: ENOTSUP at once. */
+    power_poll(t23(80,1),3); power_drain();
+    sys_post(15,CIUKI_POWER_HIBERNATE); desk_shell_power_system(&d); assert(sys_last()->serial==15 && sys_last()->result==-ENOTSUP);
+    sys_post(16,CIUKI_POWER_STANDBY); desk_shell_power_system(&d); assert(sys_last()->serial==16 && sys_last()->result==-ENOTSUP);
+    power_poll(t23(80,1),caps); power_drain();
+    /* The same-user console bridge: the same entry and sequence, no report. */
+    n=sys_report_count; int slept=power_standbys;
+    assert(!desk_shell_remote_sleep(&d,0,0) && d.sh.want_standby==5 && d.pbt.remote && !d.pbt.system_serial);
+    assert(desk_shell_remote_sleep(&d,1,0)==-EBUSY);
+    power_drain(); assert(power_standbys==slept+1 && sys_report_count==n && !d.pbt.remote);
+    /* The interim desktop of an image without LOGON (a named profile): its
+     * G32 gate is up before the sleep whatever "power_password" (the monitor
+     * is off here, so no frame is painted: this fixture has no scanout). */
+    d.logon_session=0; d.session_secure=NULL; d.sh.power_cfg.password=0; strcpy(d.sh.profile.name,"Alice"); d.monitor_off=1;
+    d.power_standby=sys_gate_standby; sys_post(17,CIUKI_POWER_STANDBY); desk_shell_power_system(&d); power_drain();
+    assert(power_standbys==slept+2 && sys_last()->serial==17 && !sys_last()->result && d.sh.user_gate==2);
+    { struct users_view v={.authenticated=1}; desk_logon_result(&d,&v,0); }
+    d.power_standby=power_standby_seam; d.sh.profile.name[0]=0; d.monitor_off=0;
+    /* A kernel without the operation (EINVAL): nothing. */
+    d.power_system=NULL; desk_shell_power_system(&d); assert(!d.sh.want_standby);
+    cleanup();
+    puts("PASS fx-sshfix round 2 desktop system power request: claimed in any console state, lParam 0, resume lock whatever the preference (locked, unlocking, blank owner, gate failure), outcome reported (slept, refused, hibernate, firmware error, busy, unsupported), bridge on the same code, interim G32 gate");
+}
 static void test_native_power(void)
 {
     setup(640,480); desk_shell_enable(&d); d.now_ns=1000000000ull;
@@ -2364,7 +2487,7 @@ int main(void)
     const char *only=getenv("DESKTOP_TEST_ONLY");
     if (only && !strcmp(only,"rclick")) { test_rclick(); fake_reset(); return 0; }
     if (only && !strcmp(only,"power")) {
-        test_power_status(); test_power_policy(); test_native_power(); test_powerdisp(); test_scheme_monitor();
+        test_power_status(); test_power_policy(); test_system_power(); test_native_power(); test_powerdisp(); test_scheme_monitor();
         fake_reset(); puts("PASS desktop power tests"); return 0;
     }
     test_control_audio_completion();
@@ -2379,7 +2502,7 @@ int main(void)
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();
     test_power_status();
-    test_power_policy(); test_native_power(); test_powerdisp(); test_scheme_monitor();
+    test_power_policy(); test_system_power(); test_native_power(); test_powerdisp(); test_scheme_monitor();
     /* fx-nsresponsive round 4: fake.c checked every send's NOTIFY flag; both
      * kinds occurred (power broadcasts and session queries await answers). */
     assert(fake_notify_sends > 1000 && fake_request_sends > 0);

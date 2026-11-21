@@ -25,6 +25,7 @@
 #include "../files/cleanup.h"
 #include "../libprint/print.h"
 #include "../desktop/power_policy.h"
+#include <ciuki/abi.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -772,6 +773,124 @@ static int cmd_powercfg(struct terminal *t, int n, char **a)
 }
 
 /* ================= LOGOFF, SHUTDOWN /L /H, stand-by ================= */
+/* fx-sshfix round 2 (docs/design/ssh-admin.md 5.9): an administrator's
+ * Stand by and Hibernate over SSH go to the system power manager (call 73
+ * SYSTEM), as on Windows, where the system, not the interactive desktop,
+ * owns a power transition: with a console session (this user or another,
+ * locked or not) the kernel asks its desktop, which runs its own Stand by
+ * sequence (programs are asked first, PBT_APMQUERYSUSPEND with lParam 0)
+ * and resumes to the lock screen; with nobody logged on the kernel sleeps
+ * itself. The command waits for the outcome: the computer sleeps meanwhile,
+ * and the SSH connection may not survive it. Ctrl+C withdraws a request the
+ * desktop has not taken yet. */
+#define SYSTEM_SLEEP_WAIT_S 180
+static int power_system(struct terminal *t, struct ciuki_power_system *r)
+{ return t->host.power_system ? t->host.power_system(t->host.ctx, r) : -ENOSYS; }
+static const char *console_text(uint32_t state)
+{
+    return state == CIUKI_SECURITY_CONSOLE_USER ? "unlocked" : state == CIUKI_SECURITY_CONSOLE_TRUSTED ? "locked" : "nobody";   /* l10n-ignore: audit */
+}
+static int system_sleep_outcome(struct terminal *t, int hibernate, const struct ciuki_power_system *r)
+{
+    audit(t, "system %s request=%u result=%d", hibernate ? "hibernate" : "standby", r->serial, r->result);   /* l10n-ignore */
+    switch (r->result) {
+    case 0:
+        term_write(t, hibernate ? _("The computer has resumed from hibernation.\n") : _("The computer has resumed from stand by.\n"));
+        return 0;
+    case -ECANCELED:
+        term_write(t, hibernate ? _("A program on the console desktop refused hibernation (it may have unsaved work).\n") :
+                   _("A program on the console desktop refused stand by (it may have unsaved work).\n"));
+        return 1;
+    case -EBUSY:
+        term_write(t, _("The console desktop is busy (a stand-by, log-off or shut-down is in progress). Try again later.\n"));
+        return 1;
+    case -ENOTSUP:
+        term_write(t, hibernate ? _("Hibernation is not supported by this computer.\n") : _("Stand by is not supported by this computer.\n"));
+        return 1;
+    case -ETIMEDOUT:
+        term_write(t, _("The console desktop did not answer the request.\n"));
+        return 1;
+    case -EPIPE:
+        term_write(t, _("The console desktop ended before the computer could sleep.\n"));
+        return 1;
+    default:
+        term_printf(t, hibernate ? _("Hibernation failed: %s (error %d).\n") : _("Stand by failed: %s (error %d).\n"), term_strerror(-r->result), -r->result);
+        return 1;
+    }
+}
+/* -EPERM, -EINVAL or -ENOSYS: not an administrator, or a kernel without the
+ * request: the caller takes the same-user console path. */
+static int system_sleep(struct terminal *t, int action)
+{
+    int hibernate = action == TERM_POWER_HIBERNATE;
+    if (hibernate) {
+        /* Windows shutdown /h: "if hibernation is enabled" (POWERCFG /HIBERNATE). */
+        struct pp_config *c = calloc(1, sizeof(*c));
+        if (!c) return -ENOMEM;
+        int enabled = term_settings_power_load(t, c) || c->hibernate;
+        free(c);
+        if (!enabled) {
+            term_write(t, _("Hibernation is not enabled. POWERCFG /HIBERNATE ON enables it.\n"));
+            audit(t, "refused hibernate: hibernation is disabled");   /* l10n-ignore */
+            return 1;
+        }
+    }
+    struct ciuki_power_system r; memset(&r, 0, sizeof(r));
+    r.op = CIUKI_POWER_SYSTEM_REQUEST; r.action = hibernate ? CIUKI_POWER_HIBERNATE : CIUKI_POWER_STANDBY;
+    int e = power_system(t, &r);
+    if (e == -EPERM || e == -EINVAL || e == -ENOSYS) return e;
+    if (e) {
+        audit(t, "system %s refused error=%d", hibernate ? "hibernate" : "standby", e);   /* l10n-ignore */
+        if (e == -ENOTSUP) {
+            term_write(t, hibernate ? _("Hibernation is not supported by this computer.\n") : _("Stand by is not supported by this computer.\n"));
+            return 1;
+        }
+        if (e == -EBUSY) {
+            term_write(t, _("The computer is busy: another stand-by or shut-down is running, or the console session is starting or ending. Try again later.\n"));
+            return 1;
+        }
+        return e;
+    }
+    audit(t, "system %s request=%u route=%s console=%s session=%u uid=%u", hibernate ? "hibernate" : "standby", r.serial,   /* l10n-ignore */
+          r.route == CIUKI_POWER_SYSTEM_DIRECT ? "kernel" : "desktop", console_text(r.console_state), r.console_session, r.console_uid);   /* l10n-ignore */
+    if (r.state == CIUKI_POWER_SYSTEM_ENDED) return system_sleep_outcome(t, hibernate, &r);
+    term_write(t, r.console_state == CIUKI_SECURITY_CONSOLE_USER ?
+               (hibernate ? _("The console desktop prepares the computer to hibernate; its programs are asked first.\n") :
+                            _("The console desktop prepares the computer to stand by; its programs are asked first.\n")) :
+               (hibernate ? _("The console is locked: its desktop prepares the computer to hibernate; its programs are asked first.\n") :
+                            _("The console is locked: its desktop prepares the computer to stand by; its programs are asked first.\n")));
+    time_t start = t->host.now ? t->host.now(t->host.ctx) : time(NULL);
+    for (;;) {
+        if (t->host.pump) t->host.pump(t->host.ctx);
+        if (t->interrupted || t->quit) {
+            struct ciuki_power_system c; memset(&c, 0, sizeof(c));
+            c.op = CIUKI_POWER_SYSTEM_CANCEL; c.serial = r.serial;
+            int ce = power_system(t, &c);
+            if (!ce && c.state == CIUKI_POWER_SYSTEM_ENDED && c.result == -ECANCELED) {
+                term_write(t, _("The request was withdrawn.\n"));
+                audit(t, "system %s request=%u withdrawn", hibernate ? "hibernate" : "standby", r.serial);   /* l10n-ignore */
+                return -EINTR;
+            }
+            if (ce == -EALREADY) {   /* it ended first: its outcome */
+                memset(&c, 0, sizeof(c)); c.op = CIUKI_POWER_SYSTEM_STATUS; c.serial = r.serial;
+                if (!power_system(t, &c) && c.state == CIUKI_POWER_SYSTEM_ENDED) return system_sleep_outcome(t, hibernate, &c);
+            }
+            term_write(t, _("The console desktop is already preparing the computer: the request continues.\n"));
+            return -EINTR;
+        }
+        struct ciuki_power_system q; memset(&q, 0, sizeof(q));
+        q.op = CIUKI_POWER_SYSTEM_STATUS; q.serial = r.serial;
+        e = power_system(t, &q);
+        if (e) { audit(t, "system request=%u status error=%d", r.serial, e); return e; }   /* l10n-ignore */
+        if (q.state == CIUKI_POWER_SYSTEM_ENDED) return system_sleep_outcome(t, hibernate, &q);
+        time_t now = t->host.now ? t->host.now(t->host.ctx) : time(NULL);
+        if (now - start >= SYSTEM_SLEEP_WAIT_S) {
+            term_write(t, _("The console desktop has not finished yet; the request continues.\n"));
+            return 1;
+        }
+        struct timespec pause = {.tv_sec = 0, .tv_nsec = 100000000}; nanosleep(&pause, NULL);
+    }
+}
 int term_power_extra(struct terminal *t, int action)
 {
     /* The Terminal window runs in the console session: its "current user's
@@ -783,6 +902,12 @@ int term_power_extra(struct terminal *t, int action)
         t->quit = 1;
         if (t->host.quit) t->host.quit(t->host.ctx);
         return 0;
+    }
+    if (action == TERM_POWER_STANDBY || action == TERM_POWER_HIBERNATE) {
+        /* fx-sshfix round 2: an administrator's request works in every
+         * console state; anyone else keeps the same-user console path. */
+        int r = system_sleep(t, action);
+        if (r != -EPERM && r != -EINVAL && r != -ENOSYS) return r;
     }
     int r = term_console_power(t, action == TERM_POWER_STANDBY ? TERM_CONSOLE_STANDBY : action == TERM_POWER_HIBERNATE ? TERM_CONSOLE_HIBERNATE : TERM_CONSOLE_LOGOFF);
     if (r != -ENOENT || action == TERM_POWER_LOGOFF_CONSOLE) return r;
