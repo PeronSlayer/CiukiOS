@@ -1,0 +1,305 @@
+/* SPDX-License-Identifier: MIT
+ * fx-animfluid: the logon screen's motion (apps/logon/motion.h, frame.c,
+ * ui.c, ui_main.c) through the production native loop and presenter with a
+ * scripted 60 Hz clock:
+ *  - the motion model: ease-out curve, drift offsets, blend end points, the
+ *    marquee's glide;
+ *  - the first screen dissolves in over the bare card (SHOW) in 12-14 frames,
+ *    every frame one 60 Hz period apart, intermediate frames between the two
+ *    images, the last frame byte-identical to a direct paint;
+ *  - a tile selection (Welcome -> password) and Esc back dissolve (SCREEN,
+ *    forward and back), with one "[logon] transition" record each that fits
+ *    one DEBUG_WRITE and names both screens;
+ *  - only the content's box is damaged per frame: the bars never repaint;
+ *  - input during a dissolve is processed at once and restarts it from the
+ *    shown image (interrupted=1), nothing jumps;
+ *  - a progress screen (Please wait) shows the marquee, repaints only its
+ *    track per frame and paces the loop at 60 Hz; idle screens read input
+ *    every 8 ms;
+ *  - ENDING after a domain switch continues the desktop's card: no SHOW;
+ *  - the static layer is built once (no rebuild on the first surface).
+ */
+#define _DEFAULT_SOURCE 1
+#include "../desktop/replay_base.h"
+#define main unused_logon_native_main
+#define LUI_ACCOUNT_PICTURE_SOURCE NULL
+#include "../../../apps/logon/ui_main.c"
+#undef main
+#include <assert.h>
+
+static int failures, checks;
+#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+static uint64_t clock_us_now = 5000000;
+static uint64_t test_ms(void *ctx) { (void)ctx; return clock_us_now / 1000; }
+static uint64_t test_us(void *ctx) { (void)ctx; return clock_us_now; }
+const struct lgn_client_sys lgn_client_ciuki = {.now_ms = test_ms};
+
+static unsigned transitions;
+static char last_transition[256], all_transitions[4096];
+void lgn_log_ciuki(const char *s)
+{
+    assert(strlen(s) <= CIUKI_DEBUG_WRITE_MAX);
+    if (!strncmp(s, "[logon] transition ", 19)) {
+        transitions++;
+        snprintf(last_transition, sizeof(last_transition), "%s", s);
+        size_t n = strlen(all_transitions);
+        snprintf(all_transitions + n, sizeof(all_transitions) - n, "%s\n", s);
+    }
+}
+static unsigned display_w = 1024, display_h = 768;
+int ciuki_display_info(int fd, struct ciuki_framebuffer_info *out)
+{ (void)fd; *out = (struct ciuki_framebuffer_info){.width = display_w, .height = display_h, .bpp = 32, .generation = 9}; return 0; }
+int ciuki_surface_create(uint32_t w, uint32_t h, uint32_t fmt)
+{ assert(w == display_w && h == display_h && fmt == CIUKI_SURFACE_XRGB8888); int fd = open("/dev/null", O_RDONLY); assert(fd >= 0); return fd; }
+void *ciuki_surface_map(int fd, int prot) { (void)fd; return mmap(NULL, N.mapped, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); }
+static int position(struct desktop *d, int publish) { (void)d; (void)publish; return 0; }
+static uint64_t uploaded_px;
+static int upload(int fd, int surface, const struct ciuki_rect *r)
+{ (void)fd; (void)surface; uploaded_px += (uint64_t)r->width * r->height; return 0; }
+static int accel(int fd, const struct ciuki_accel_request *q) { (void)fd; return q->operation == CIUKI_ACCEL_QUERY ? 0 : -ENOTSUP; }
+
+/* The scripted LOGON: the mode the test sets, and two accounts. */
+static uint32_t lgn_mode = LGN_MODE_WELCOME, lgn_generation = 1;
+static int script_call(void *ctx, unsigned service, uint32_t op, const void *body, size_t n, void *reply, size_t cap, size_t *used, int *status)
+{
+    (void)ctx; (void)body; (void)n;
+    *status = 0;
+    if (service == LGN_SERVICE_AUTH && op == LGN_AUTH_LIST) {
+        uint8_t *r = reply; size_t bytes = 16 + 144 * 2;
+        assert(cap >= bytes);
+        memset(r, 0, bytes);
+        r[0] = 1; r[4] = 2;
+        const char *names[2] = {"Alice", "Bob"};
+        for (int i = 0; i < 2; i++) {
+            uint8_t *a = r + 16 + 144 * i;
+            a[0] = (uint8_t)(1000 + i); a[1] = 3;   /* uid 1000/1001 little-endian */
+            memcpy(a + 16, names[i], strlen(names[i]));
+        }
+        *used = bytes; return 0;
+    }
+    assert(op == LGN_OP_UI_STATE && cap == LGN_UI_STATE_BYTES);
+    struct lgn_state state = {.mode = lgn_mode, .console = 2, .generation = lgn_generation};
+    assert(!lgn_state_encode(&state, reply, cap)); *used = LGN_UI_STATE_BYTES; return 0;
+}
+static const struct lui_host test_host = {NULL, test_ms, script_call, NULL, test_us};
+
+/* The T23 counted-work model of logon_latency_test.c (Pentium III-M
+ * 1.13 GHz, PC133, Savage IX AGP, 1024x768x32) applied to one dissolve
+ * frame: the blend reads two design rows and writes one per pixel of the
+ * recomputed rectangles (frame.c transition_segments)
+ * (12 bytes at the 300 MB/s copy rate), the compare reads the blended and
+ * the shown row (8 bytes at 400 MB/s), compose is 8 cycles per damaged
+ * pixel and the upload 4 bytes per damaged pixel at 100 MB/s. */
+static double model_max_us;
+static double frame_model_us(uint64_t box_px, uint64_t damage_px)
+{
+    return (double)box_px * 12 / 300 + (double)box_px * 8 / 400 + (double)damage_px * 8 / 1130 + (double)damage_px * 4 / 100;
+}
+static unsigned frames_until_still(unsigned limit)
+{
+    unsigned n = 0;
+    while (n < limit && lui_frame_animating(&frame)) {
+        clock_us_now += LUI_MOTION_FRAME_US;
+        uint64_t up = uploaded_px, box = 0;
+        for (unsigned i = 0; i < frame.tr.segments; i++) box += (uint64_t)frame.tr.seg[i].w * (uint64_t)frame.tr.seg[i].h;
+        (void)step(NULL, 0, 0); n++;
+        double m = frame_model_us(box, uploaded_px - up);
+        if (m > model_max_us) model_max_us = m;
+    }
+    return n;
+}
+static uint64_t field_u(const char *line, const char *key)
+{
+    const char *p = strstr(line, key);
+    return p ? strtoull(p + strlen(key), NULL, 10) : ~0ull;
+}
+/* The view painted directly (no dissolve) equals the shown image. */
+static int shown_is_design(void) { return !memcmp(frame.shown, frame.design, sizeof(frame.shown)); }
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    /* ---- the motion model ---- */
+    CHECK(lui_motion_ease(0, LUI_MOTION_US) == 0);
+    CHECK(lui_motion_ease(LUI_MOTION_US, LUI_MOTION_US) == 256);
+    unsigned prev = 0, mid = lui_motion_ease(LUI_MOTION_US / 2, LUI_MOTION_US);
+    CHECK(mid >= 215 && mid <= 230);   /* ease-out: 87.5 % at half time */
+    for (uint64_t t = 0; t <= LUI_MOTION_US; t += 1000) { unsigned e = lui_motion_ease(t, LUI_MOTION_US); CHECK(e >= prev); prev = e; }
+    CHECK(lui_motion_in_offset(0, 1) == LUI_MOTION_DRIFT && lui_motion_in_offset(256, 1) == 0);
+    CHECK(lui_motion_out_offset(0, 1) == 0 && lui_motion_out_offset(256, 1) == -LUI_MOTION_DRIFT);
+    CHECK(lui_motion_in_offset(0, -1) == -LUI_MOTION_DRIFT && lui_motion_out_offset(256, -1) == LUI_MOTION_DRIFT);
+    uint32_t a[3] = {0x000000, 0xffffff, 0x123456}, b[3] = {0xffffff, 0x000000, 0x123456}, o[3];
+    lui_motion_blend(o, a, b, 3, 0); CHECK(!memcmp(o, a, sizeof(o)));
+    lui_motion_blend(o, a, b, 3, 256); CHECK(!memcmp(o, b, sizeof(o)));
+    lui_motion_blend(o, a, b, 3, 128); CHECK(o[0] == 0x7f7f7f && o[1] == 0x7f7f7f && o[2] == 0x123456);
+    CHECK(lui_marquee_offset(0, LUI_MARQUEE_W, LUI_MARQUEE_SEG) == 0);
+    CHECK(lui_marquee_offset(LUI_MARQUEE_MS / 2, LUI_MARQUEE_W, LUI_MARQUEE_SEG) == LUI_MARQUEE_W - LUI_MARQUEE_SEG);
+    CHECK(lui_marquee_offset(LUI_MARQUEE_MS, LUI_MARQUEE_W, LUI_MARQUEE_SEG) == 0);
+    int step_max = 0, last = 0;
+    for (uint64_t ms = 0; ms <= LUI_MARQUEE_MS; ms += 17) {
+        int x = lui_marquee_offset(ms, LUI_MARQUEE_W, LUI_MARQUEE_SEG), d = x > last ? x - last : last - x;
+        if (d > step_max) step_max = d;
+        last = x;
+    }
+    CHECK(step_max <= 6);   /* never a visible jump at 60 Hz */
+    struct lui_motion_stats st; lui_motion_begin(&st, 100);
+    lui_motion_frame(&st, 16767, 4000, 10); lui_motion_frame(&st, 36767, 9000, 20);
+    CHECK(st.frames == 2 && st.frame_max_us == 20000 && st.cost_max_us == 9000 && st.damage_px_max == 20);
+    puts("motion model: ease-out, drift, blend end points, marquee glide, frame stats PASS");
+
+    /* ---- the native loop: first screen ---- */
+    du_screen_init(&screen, LUI_W, LUI_H);
+    screen.accel = accel; screen.ops.present = upload; screen.pointer_position = position;
+    screen.time_ns = monotonic_ns;
+    N.display = 3; N.input = 4; N.surface = -1;
+    lui_init(&ui, &test_host, NULL, DU_LAYOUT_US);
+    struct du_canvas pre = {frame.design, LUI_W, LUI_H, {0, 0, LUI_W, LUI_H}};
+    desk_theme_logical(1); lui_paint(&ui, &pre); desk_theme_logical(0);
+    struct lui_cost cost; lui_cost_take(&ui, &cost);
+    CHECK(cost.static_builds == 1);
+    motion.show = 1;
+    clock_us_now += LUI_MOTION_FRAME_US;
+    (void)step(NULL, 0, 1);
+    lui_cost_take(&ui, &cost);
+    CHECK(!cost.static_builds);   /* the first surface does not rebuild the prebuilt layer */
+    CHECK(ui.visible && ui.state.mode == LGN_MODE_WELCOME && ui.view == LUI_VIEW_LIST && ui.count == 2);
+    CHECK(lui_frame_animating(&frame));
+    /* The first frame: the bare card (the dissolve clock starts after it). */
+    const uint32_t *base = lui_static_pixels(&ui);
+    struct du_rect box = frame.tr.box;
+    CHECK(box.w > 0 && box.h > 0 && box.y >= 0 && box.y + box.h <= LUI_BOTTOM);   /* the bar's clock and buttons fade in too; the footer never changes */
+    unsigned differ_design = 0, differ_base = 0;
+    for (int y = box.y; y < box.y + box.h; y++)
+        for (int x = box.x; x < box.x + box.w; x++) {
+            size_t i = (size_t)y * LUI_W + x;
+            differ_design += frame.shown[i] != frame.design[i];
+            differ_base += frame.shown[i] != base[i];
+        }
+    CHECK(differ_design > 1000 && differ_base == 0);
+    unsigned frames = 1 + frames_until_still(40);
+    CHECK(!lui_frame_animating(&frame) && shown_is_design());
+    CHECK(transitions == 1);
+    CHECK(strstr(last_transition, "kind=show from=console to=welcome/list ") != NULL);
+    uint64_t f = field_u(last_transition, " frames="), fmax = field_u(last_transition, " frame_max_us=");
+    CHECK(f >= 12 && f <= 14 && f == frames);   /* the first frame's delay is first_us (the response), not an interval */
+    CHECK(fmax <= LUI_MOTION_FRAME_US && field_u(last_transition, " ms=") <= 240 && field_u(last_transition, " first_us=") >= 1);
+    CHECK(strstr(last_transition, " interrupted=0 screen=1024x768"));
+    printf("%s\n", last_transition);
+    puts("first screen: dissolves in over the bare card, 12-14 frames at 60 Hz, ends on the exact design PASS");
+
+    /* Idle: the loop reads input every 8 ms; nothing repaints. */
+    CHECK(pause_ms(0, motion_us()) == 8);
+    uint64_t up = uploaded_px;
+    clock_us_now += 8000; (void)step(NULL, 0, 0);
+    CHECK(uploaded_px == up && !lui_frame_animating(&frame));
+
+    /* ---- a tile selection dissolves forward ---- */
+    int tile = -1;
+    for (unsigned i = 0; i < ui.item_count; i++) if (ui.items[i].action == LUI_TILE && ui.items[i].index == 0) tile = (int)i;
+    CHECK(tile >= 0);
+    ui.focus = tile;
+    uint32_t before[LUI_W * LUI_H]; memcpy(before, frame.shown, sizeof(before));
+    struct ciuki_input_event enter = {.type = CIUKI_INPUT_KEY, .code = DU_KEY_ENTER, .value = 1};
+    clock_us_now += 8000; (void)step(&enter, 1, 0);
+    CHECK(ui.view == LUI_VIEW_PASSWORD && lui_frame_animating(&frame) && frame.tr.direction == 1);
+    /* The first frame already moved: neither the old nor the new screen. */
+    CHECK(memcmp(frame.shown, before, sizeof(before)) && !shown_is_design());
+    /* The top bar never repaints during the dissolve. */
+    frames = 1 + frames_until_still(40);
+    CHECK(shown_is_design());
+    CHECK(strstr(last_transition, "kind=screen from=welcome/list to=welcome/password ") != NULL);
+    f = field_u(last_transition, " frames="); fmax = field_u(last_transition, " frame_max_us=");
+    CHECK(f >= 12 && f <= 14 && f == frames && fmax <= LUI_MOTION_FRAME_US && field_u(last_transition, " first_us=") >= 1);
+    uint64_t dmg = field_u(last_transition, " damage_px_max=");
+    CHECK(dmg > 0 && dmg < (uint64_t)display_w * display_h / 2);
+    printf("%s\n", last_transition);
+    /* The final frame equals a direct paint of the password screen. */
+    {
+        static uint32_t direct[LUI_W * LUI_H];
+        struct du_canvas c = {direct, LUI_W, LUI_H, {0, 0, LUI_W, LUI_H}};
+        desk_theme_logical(1); lui_paint(&ui, &c); desk_theme_logical(0);
+        CHECK(!memcmp(direct, frame.shown, sizeof(direct)));
+    }
+    puts("tile selection: forward dissolve, 12-14 frames, damage limited to the content, exact final frame PASS");
+
+    /* ---- Esc goes back, downwards; a key during the dissolve restarts it ---- */
+    struct ciuki_input_event esc = {.type = CIUKI_INPUT_KEY, .code = DU_KEY_ESC, .value = 1};
+    clock_us_now += 8000; (void)step(&esc, 1, 0);
+    CHECK(ui.view == LUI_VIEW_LIST && lui_frame_animating(&frame) && frame.tr.direction == -1);
+    for (int i = 0; i < 3; i++) { clock_us_now += LUI_MOTION_FRAME_US; (void)step(NULL, 0, 0); }
+    memcpy(before, frame.shown, sizeof(before));
+    ui.focus = tile;
+    unsigned records = transitions;
+    clock_us_now += LUI_MOTION_FRAME_US; (void)step(&enter, 1, 0);   /* the tile again, mid-dissolve */
+    CHECK(ui.view == LUI_VIEW_PASSWORD && frame.tr.direction == 1);
+    CHECK(transitions == records + 1 && strstr(last_transition, " interrupted=1 "));
+    /* No jump: the restarted dissolve starts from the image that was shown,
+     * so its first frame stays close to it (one step of the curve). */
+    unsigned far = 0;
+    for (size_t i = 0; i < (size_t)LUI_W * LUI_H; i++) {
+        uint32_t p = frame.shown[i], q = before[i];
+        int d = abs((int)(p & 0xff) - (int)(q & 0xff)) + abs((int)(p >> 8 & 0xff) - (int)(q >> 8 & 0xff)) + abs((int)(p >> 16 & 0xff) - (int)(q >> 16 & 0xff));
+        far += d > 3 * 160;
+    }
+    CHECK(far < 2000);
+    frames_until_still(40);
+    CHECK(shown_is_design() && strstr(last_transition, "to=welcome/password ") && strstr(last_transition, " interrupted=0 "));
+    puts("back and restart: Esc dissolves downwards, input mid-dissolve restarts from the shown image PASS");
+
+    /* ---- a progress screen: the marquee ---- */
+    lgn_mode = LGN_MODE_LOADING; lgn_generation++;
+    ui.next_query = 0;
+    clock_us_now += 8000; (void)step(NULL, 0, 0);
+    CHECK(ui.state.mode == LGN_MODE_LOADING && lui_animating(&ui));
+    frames_until_still(40);
+    CHECK(strstr(last_transition, "to=loading/"));
+    CHECK(pause_ms(0, motion_us()) <= 17 && pause_ms(0, motion_us() - 20000) == 1);
+    unsigned moved = 0;
+    for (int i = 0; i < 20; i++) {
+        uint64_t u0 = uploaded_px;
+        clock_us_now += LUI_MOTION_FRAME_US; (void)step(NULL, 0, 0);
+        if (uploaded_px > u0) moved++;
+        CHECK(uploaded_px - u0 < 20000);   /* only the track (240x6 design px) */
+    }
+    CHECK(moved >= 18);
+    printf("marquee: %u of 20 frames moved\n", moved);
+    puts("progress screen: the marquee moves every 60 Hz frame and repaints only its track PASS");
+
+    /* ---- the session runs: the logon hides; ENDING after the switch continues the desktop's card ---- */
+    lgn_mode = LGN_MODE_HIDDEN; lgn_generation++; ui.next_query = 0;
+    clock_us_now += 8000; (void)step(NULL, 0, 0);
+    CHECK(!ui.visible && !lui_frame_animating(&frame));
+    lgn_mode = LGN_MODE_ENDING; lgn_generation++;
+    records = transitions;
+    struct ciuki_input_event resync = {.type = CIUKI_INPUT_RESYNC};
+    clock_us_now += 8000; (void)step(&resync, 1, 0);
+    CHECK(ui.visible && ui.state.mode == LGN_MODE_ENDING);
+    CHECK(!frame.tr.active || frame.tr.kind != LUI_MOTION_SHOW);
+    frames_until_still(40);
+    CHECK(strstr(all_transitions, "kind=show from=console to=ending") == NULL);
+    /* Logged off: the Welcome screen dissolves in from the ending card. */
+    lgn_mode = LGN_MODE_WELCOME; lgn_generation++; ui.next_query = 0;
+    clock_us_now += 8000; (void)step(NULL, 0, 0);
+    frames_until_still(40);
+    CHECK(strstr(last_transition, "kind=screen from=ending/") && strstr(last_transition, "to=welcome/list"));
+    /* Lock: the console comes back on the locked screen, dissolving in. */
+    lgn_mode = LGN_MODE_HIDDEN; lgn_generation++; ui.next_query = 0;
+    clock_us_now += 8000; (void)step(NULL, 0, 0);
+    lgn_mode = LGN_MODE_LOCKED; lgn_generation++;
+    clock_us_now += 8000; (void)step(&resync, 1, 0);
+    frames_until_still(40);
+    CHECK(strstr(last_transition, "kind=show from=console to=locked/password "));
+    f = field_u(last_transition, " frames=");
+    CHECK(f >= 12 && f <= 14 && shown_is_design());
+    printf("%s\n", last_transition);
+    puts("hand-offs: ENDING continues the desktop card, log off and lock dissolve PASS");
+
+    desk_pointer_release(&screen); surface_close();
+    /* Every dissolve frame fits a 60 Hz period on the T23 model with room
+     * for the pointer and the loop (16.7 ms budget, 12 ms bound). */
+    CHECK(model_max_us > 0 && model_max_us <= 12000);
+    printf("T23 model: largest dissolve frame %.1f ms (budget 16.7 ms)\n", model_max_us / 1000.0);
+    printf("logon motion: %s checks=%d failures=%d\n", failures ? "FAIL" : "PASS", checks, failures);
+    return failures ? 1 : 0;
+}

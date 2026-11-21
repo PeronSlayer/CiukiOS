@@ -129,6 +129,17 @@ class LogonFrameTests(unittest.TestCase):
                         *(str(ROOT / s) for s in sources), '-pthread', '-o', str(program)], check=True)
         return out, program
 
+    def test_motion(self):
+        """fx-animfluid: the logon's screen changes dissolve at 60 Hz (12-14
+        frames, exact final frame, content-only damage, restart without a
+        jump), the progress marquee repaints only its track, and every
+        dissolve leaves one "[logon] transition" record."""
+        _, program = self._program('motion', 'tests/host/security/logon_motion_test.c')
+        result = subprocess.run([str(program)], capture_output=True, text=True, timeout=300)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('logon motion: PASS', result.stdout)
+
     def test_repaint_areas(self):
         """fx-logonui: clock, caret, typing, focus and hover repaint only their
         controls; partial repaints equal full ones; plain motion paints nothing."""

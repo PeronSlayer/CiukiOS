@@ -2,7 +2,7 @@
 # Read by /Programs/areatest and ciuki-areatest (apps/areatest/model.c) and checked against
 # docs/design/os-feature-inventory.md by scripts/test/area_selftest.py (every inventory row exactly once).
 # Area lanes add their runtime checks here (fx-areas.md); a row without a check stays UNCHECKED.
-# check <id> kind=<program|menu|frames|scroll|gl|win32|dos|installer|standby|keys|kernel|input|files|game> area=<0-8>
+# check <id> kind=<program|menu|frames|scroll|gl|win32|dos|installer|standby|keys|kernel|input|files|game|logon> area=<0-8>
 #       bound=<ms> [program=<name|/path>] [arg="..."] [kernel=<SELFTEST.LOG id>]
 #       (input: arg="<code>+<code> ..." key chords, program= the window it must open;
 #        files: program=files arg=/<parent>/<child>, the folder changes of FM-39;
@@ -172,6 +172,10 @@ check kernel.desktop.frame_time kind=kernel area=1 bound=1000 kernel=desktop.fra
 check kernel.dos.return kind=kernel area=6 bound=1000 kernel=dos.return rows=DOS-5
 check kernel.security.registry_backup kind=kernel area=3 bound=1000 kernel=security.registry_backup rows=BT-7,SY-10
 check kernel.security.lock_latency kind=kernel area=0 bound=1000 kernel=security.lock_latency rows=SS-3,SD-5
+# fx-animfluid: the logon screen's dissolves of this boot (first screen, lock, log off, password), from the
+# "[logon] transition" records in BOOT.LOG: 12-14 frames each, no frame interval of 20 ms or more
+# (docs/design/window-animations.md section 11). Evaluated by ciuki-areatest report, never run by the driver.
+check core.logon_motion kind=logon area=0 bound=1000 rows=SS-1
 check kernel.optical.drive kind=kernel area=8 bound=1000 kernel=optical.drive rows=ST-2,ST-7
 check kernel.optical.disc kind=kernel area=8 bound=1000 kernel=optical.disc rows=ST-4
 check kernel.audio.device kind=kernel area=8 bound=1000 kernel=audio.device rows=MM-2
@@ -209,7 +213,7 @@ row SD-4 area=8 gap=no_runtime_check_yet
 row SD-5 area=1
 row SD-6 area=0 gap=no_runtime_check_yet
 row SD-7 area=8 gap=no_runtime_check_yet
-row SS-1 area=0 gap=no_runtime_check_yet
+row SS-1 area=0
 row SS-2 area=2
 row SS-3 area=0
 row SS-4 area=2

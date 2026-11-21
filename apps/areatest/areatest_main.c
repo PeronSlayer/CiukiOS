@@ -1443,14 +1443,17 @@ int main(int argc, char **argv)
     a->started_ns = du_now(); a->started_unix = (uint64_t)time(NULL);
     snprintf(a->run, sizeof(a->run), "%08x", (unsigned)(at_fnv1a(&a->started_ns, sizeof(a->started_ns), AT_FNV_SEED) ^ (uint32_t)a->started_unix));
     at_manifest_filter(a->m, a->request.only);
-    for (unsigned i = 0; i < a->m->check_count; i++) if (a->m->checks[i].kind == AT_KIND_KERNEL) a->m->checks[i].status = AT_KERNEL;
+    /* KERNEL and (fx-animfluid) LOGON checks are evaluated from the system
+     * logs by ciuki-areatest report, not run by the driver. */
+    for (unsigned i = 0; i < a->m->check_count; i++)
+        if (a->m->checks[i].kind == AT_KIND_KERNEL || a->m->checks[i].kind == AT_KIND_LOGON) a->m->checks[i].status = AT_KERNEL;
     char started[64]; snprintf(started, sizeof(started), "request=%s", a->request.id);
     mark("start", a->run, started);
     (void)unlink(AT_SHOT_REQUEST_PATH); (void)unlink(AT_SHOT_ACK_PATH);   /* fx-areashots: no stale request or ack */
     shots.serial = at_fnv1a(a->run, strlen(a->run), AT_FNV_SEED) >> 1;
     for (unsigned i = 0; i < a->m->check_count && !a->closed; i++) {
         struct at_check *c = &a->m->checks[i];
-        if (c->kind == AT_KIND_KERNEL || c->status == AT_SKIP) continue;
+        if (c->kind == AT_KIND_KERNEL || c->kind == AT_KIND_LOGON || c->status == AT_SKIP) continue;
         run_check(a, c);
         struct at_counts k; at_counts(a->m, &k);
         char line[96]; snprintf(line, sizeof(line), _("%u passed, %u failed, %u skipped"), k.checks[AT_PASS], k.checks[AT_FAIL], k.checks[AT_SKIP]);

@@ -120,6 +120,33 @@ static void test_deskstall2(const char *which)
         clock_gettime(CLOCK_MONOTONIC,&ts);
         assert(!desk_turn_cost_line(line,sizeof(line),(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec+1000000ull));
         records=0;
+    } else if (!strcmp(which,"lease")) {
+        /* fx-animfluid: a program holds the full-screen present lease. The
+         * desktop composes nothing and keeps its damage for the lease's
+         * return, turning every DESK_LEASE_TURN_NS (T23 d44cde08 boot 47:
+         * 41 of 43 stall records during Worms Armageddon's lease). */
+        d.v3_lease_state=1;
+        for (unsigned turn=0;turn<30;turn++) {
+            stall2_now=d.now_ns=(uint64_t)(1000+turn*2000)*1000000ull;
+            desktop_turn_begin(stall2_now);
+            d.damage.count=1; desktop_watchdog_work(&d);
+            int result=desk_redraw(&d);
+            desktop_watchdog_frame(&d,d.presents,result); desktop_stage(STALL_IDLE);
+            for (unsigned t=100;t<2000;t+=100) records+=stall2_record((uint32_t)(stall2_now/1000000)+t);
+        }
+        stall2_no_false(which,records);
+        assert(d.damage.count);   /* retained for the return */
+        /* A turn that really blocks under the lease is still diagnosed. */
+        desktop_stage(STALL_RENDER); desktop_input_pending();
+        assert(stall2_record((uint32_t)(stall2_now/1000000)+2601));
+        /* The lease ends: the retained damage is frame debt again, and reaches the display. */
+        d.v3_lease_state=0; desktop_stage(STALL_IDLE);
+        stall2_now+=2000000000ull; d.now_ns=stall2_now;
+        desktop_turn_begin(stall2_now); desktop_watchdog_frame(&d,0,0);
+        d.damage.count=1; desktop_watchdog_work(&d);
+        assert(stall2_record((uint32_t)(stall2_now/1000000)+501));
+        assert(!desk_redraw(&d)); desktop_watchdog_frame(&d,0,0);
+        frames=stall2_present_count; assert(frames && !d.damage.count);
     } else {
         assert(!strcmp(which,"ownership"));
         stall2_busy=1;

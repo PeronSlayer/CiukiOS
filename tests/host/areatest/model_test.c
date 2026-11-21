@@ -292,6 +292,52 @@ static void test_filter(void)
     CHECK(at_fnv1a("a", 1, AT_FNV_SEED) == 0xe40c292cu);
 }
 
+/* fx-animfluid: the logon check reads every "[logon] transition" record of the boot. */
+static void test_logon(void)
+{
+    static const char text[] =
+        "format 1\narea 0 core \"Core\"\n"
+        "check core.logon_motion kind=logon area=0 bound=1000 rows=SS-1\n"
+        "row SS-1 area=0\n";
+    char error[128];
+    CHECK(at_manifest_parse(&m, text, strlen(text), error, sizeof(error)) == 0);
+    CHECK(m.checks[0].kind == AT_KIND_LOGON && !strcmp(at_kind_name(AT_KIND_LOGON), "logon"));
+    struct at_slice s;
+    /* Before and outside every slice: the boot's first screen, a tile, an interrupted dissolve. */
+    m.checks[0].status = AT_KERNEL;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 41] [logon] transition kind=show from=console to=welcome/list frames=13 ms=216 frame_max_us=16900 "
+             "cost_max_us=8000 damage_px_max=26666 first_us=41000 interrupted=0 screen=1024x768");
+    feed(&s, "[user 41] [logon] transition kind=screen from=welcome/list to=welcome/password frames=4 ms=60 frame_max_us=17100 "
+             "cost_max_us=8000 damage_px_max=60000 first_us=0 interrupted=1 screen=1024x768");
+    feed(&s, "[user 41] [logon] transition kind=screen from=welcome/list to=welcome/password frames=13 ms=200 frame_max_us=16700 "
+             "cost_max_us=9000 damage_px_max=60000 first_us=12500 interrupted=0 screen=1024x768");
+    CHECK(at_slice_apply(&s, &m) >= 0 && m.checks[0].status == AT_PASS);
+    CHECK(strstr(m.checks[0].figures, "transitions=3") && strstr(m.checks[0].figures, "frames_min=13") &&
+          strstr(m.checks[0].figures, "frame_max_us=17100") && strstr(m.checks[0].figures, "show_ms=41") &&
+          strstr(m.checks[0].figures, "response_ms=12"));
+    /* No record, a short complete dissolve (the owner's frames=1), a stalled frame. */
+    static const struct { const char *line, *reason; } bad[] = {
+        {NULL, "no_transitions"},
+        {"[logon] transition kind=screen from=a/b to=c/d frames=1 ms=48 frame_max_us=48000 first_us=0 interrupted=0", "logon_frames_low"},
+        {"[logon] transition kind=show from=console to=locked/password frames=13 ms=230 frame_max_us=21000 first_us=9000 interrupted=0",
+         "logon_frame_slow"},
+        {"[logon] transition kind=screen from=welcome/list to=welcome/password frames=13 ms=216 frame_max_us=16800 first_us=61000 "
+         "interrupted=0", "logon_response_slow"},
+    };
+    for (unsigned k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
+        m.checks[0].status = AT_KERNEL; m.checks[0].figures[0] = 0; m.checks[0].reason[0] = 0;
+        at_slice_begin(&s, "0badc0de");
+        if (bad[k].line) feed(&s, bad[k].line);
+        (void)at_slice_apply(&s, &m);
+        CHECK(m.checks[0].status == AT_FAIL && !strcmp(m.checks[0].reason, bad[k].reason));
+    }
+    /* Filtered out (only=...): stays SKIP. */
+    m.checks[0].status = AT_SKIP; at_slice_begin(&s, "0badc0de");
+    (void)at_slice_apply(&s, &m);
+    CHECK(m.checks[0].status == AT_SKIP);
+}
+
 /* fx-areafix1: the Start menu census rule shared by the driver and the host menu census. */
 static int row(struct at_menu_census *k, int kind, const char *text, int *submenu, int *other)
 {
@@ -592,6 +638,7 @@ int main(void)
     test_frames_compact();
     test_gfx_predicates();
     test_games();
+    test_logon();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest model\n");
     return 0;
