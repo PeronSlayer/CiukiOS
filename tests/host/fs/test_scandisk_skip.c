@@ -92,7 +92,20 @@ static void skipped(bool lazy, bool hard, bool disabled, bool orphan, const char
      * the ordered clean-flag publication. */
     s=start(); v=storage_volume(s,2); CHECK(v);
     OK(storage_enable_write(s,2)); storage_system_volume_settle(s,v);
-    CHECK(!v->fat.readonly && !v->fat.dirty_preserved); stop(s,true);
+    CHECK(!v->fat.readonly && !v->fat.dirty_preserved);
+    /* fx-sshdisk Part B (trial boot 42): after the repair's remount the
+     * free count is exact and known, never 0 for "unknown"; FSInfo on disk
+     * carries the ScanDisk count (Windows 98 ScanDisk recomputes it). */
+    {
+        bool known=false; uint32_t clusters=fat_free_estimate(&v->fat,&known);
+        uint64_t bytes=0; uint32_t cb=0; OK(vfs_free_space(&table,2,&bytes,&cb));
+        CHECK(known && clusters && clusters==report.free_clusters && bytes==(uint64_t)clusters*cb);
+    }
+    stop(s,true);
+    {
+        uint8_t b[512], info[512]; OK(fake_raw_read(&media[0],0,b));
+        OK(fake_raw_read(&media[0],fs_rd16(b+48),info)); CHECK(fs_rd32(info+488)==report.free_clusters);
+    }
     for (unsigned f=0;f<2;f++) CHECK((fat_flags(&media[0],f)&0x0c000000u)==0x0c000000u);
     fsck_clean("after Skip, the next start's ScanDisk and an orderly shutdown");
     reset();

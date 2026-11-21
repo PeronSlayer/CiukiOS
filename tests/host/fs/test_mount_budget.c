@@ -295,7 +295,10 @@ static void removable(void) {
         fs_host_contig_fail=0;
         assert(v.mounted && v.readonly && v.scan_deferred && !v.scan_complete && !v.scan_passes);
         assert(m.reads==7 && m.max_read==1 && !m.writes && !m.flushes && !v.prepare_cache);
-        assert(!v.free_clusters && v.next_free==2); /* zero/unknown hints are advisory */
+        /* Zero/unknown hints are advisory. fx-sshdisk: an unknown count is an
+         * upper bound (every cluster) until counted, never 0 for "unknown". */
+        assert((v.free_unknown ? v.free_clusters==v.clusters : !v.free_clusters) && v.next_free==2);
+        { bool known=true; assert(fat_free_estimate(&v,&known)==v.free_clusters && known==!v.free_unknown); }
         v.preparing=false; /* production publication switches to the shared cache */
         if(mode==6) fs_host_contig_fail=1;
         if(mode==7) m.fail_read=true;

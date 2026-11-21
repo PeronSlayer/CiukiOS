@@ -759,5 +759,6 @@ int vfs_chdir(struct vfs_table *, const char *);
 int vfs_set_drive(struct vfs_table *, unsigned drive);
 int vfs_getcwd(struct vfs_table *, unsigned drive, char out[FS_PATH_BYTES]);
 int vfs_free_space(struct vfs_table *, unsigned drive, uint64_t *bytes, uint32_t *cluster_bytes);
+bool vfs_free_space_known(struct vfs_table *, unsigned drive); /* fx-sshdisk: exact, not a bound */
 /* DOS compatibility and mandatory record claims share native node identities. */
 #endif

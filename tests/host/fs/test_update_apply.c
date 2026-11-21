@@ -211,8 +211,15 @@ static void stage_apply_rollback(void)
     {
         uint64_t free_bytes = 0; uint32_t cluster = 0; OK(vfs_free_space(&table, 2, &free_bytes, &cluster));
         update_apply_margin_bytes = free_bytes + 1;
+        update_space_record[0] = 0;
         CHECK(update_boot_apply(&table, 2, &out) == -FS_ENOSPC && !out.rolled_back);
         update_apply_margin_bytes = 1u << 20;
+        /* fx-sshdisk Part B: the refusal is a klog record with its numbers. */
+        {
+            char want[96]; snprintf(want, sizeof(want), "[update] space apply free=%llu known=1 ", (unsigned long long)free_bytes);
+            CHECK(!strncmp(update_space_record, want, strlen(want)) && strstr(update_space_record, " need=") &&
+                  strstr(update_space_record, " result=-28"));
+        }
         CHECK(!present("C:/System/Update/PENDING") && !present("C:/System/Rollback"));
         check_old(true);
         OK(update_stage(&table, 2, &p, old_identity, false, reason));

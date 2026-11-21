@@ -194,7 +194,10 @@ int storage_resize_locked(struct storage *s, unsigned disk, struct ciuki_disk_re
         if (e == -FS_EBUSY && v) {
             /* Mounted: libparted cannot open a live file system. Its limits
              * still follow from the live FAT (used clusters). */
-            uint64_t used = (uint64_t)(v->fat.clusters - v->fat.free_clusters) * v->fat.spc;
+            /* fx-sshdisk: while the free count is still being counted it is
+             * only an upper bound; the limit then assumes the volume full. */
+            bool known = false; uint32_t free = fat_free_estimate(&v->fat, &known);
+            uint64_t used = (uint64_t)(v->fat.clusters - (known && free <= v->fat.clusters ? free : 0)) * v->fat.spc;
             info.fat_type = v->fat.type; info.cluster_bytes = v->fat.spc * 512u;
             info.min_sectors = used + used / 8 + v->fat.data_sector + 65536; /* estimate; APPLY rechecks exactly */
             /* libparted keeps the cluster size: FAT32 needs 65525 of them. */

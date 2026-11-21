@@ -106,17 +106,37 @@ static int drive_of(const char *s, unsigned *drive)
     }
     return 0;
 }
+/* fx-sshdisk: the Windows 98 ScanDisk switches (Resource Kit ch. 10,
+ * "Command-Line Switches for Disk Utilities": scandskw /A /N /P; the
+ * MS-DOS scandisk /ALL /AUTOFIX /CHECKONLY /NOSAVE /NOSUMMARY /SURFACE) and
+ * the exit codes of Table 10.7 as ERRORLEVEL. */
+static const char scandisk_help[] = N_(
+"ScanDisk checks drives for errors and repairs them.\n\n"
+"SCANDISK [drive: ...] [/A] [/AUTOFIX | /CHECKONLY] [/SURFACE] [/NOSAVE] [/N] [/NOSUMMARY]\n\n"
+"  /A, /ALL       Every local fixed drive.\n"
+"  /AUTOFIX       Fixes the errors: a data drive not in use is repaired now (taken\n"
+"                 offline); C: or a drive in use is repaired at the next start.\n"
+"  /CHECKONLY, /P Reports the errors and changes nothing (the default).\n"
+"  /SURFACE       Thorough: also reads every sector (/THOROUGH).\n"
+"  /NOSAVE        Frees lost file fragments instead of saving them as FILEnnnn.CHK.\n"
+"  /N, /NOSUMMARY, /MONO, /CUSTOM  Accepted for Windows 98 batch files.\n\n"
+"ERRORLEVEL: 0 no errors, 1 errors found and all fixed, 252 errors not all fixed,\n"
+"253 a drive could not be checked.\n");
 static int scandisk(struct terminal *t, int n, char **a)
 {
     unsigned drives[26], count = 0, drive; uint32_t flags = 0; int all = 0;
     for (int i = 1; i < n; i++) {
+        if (!strcmp(a[i], "/?")) { term_write(t, _(scandisk_help)); return 0; }
         if (drive_of(a[i], &drive)) { if (count < 26) drives[count++] = drive; }
         else if (is(a[i], "/A") || is(a[i], "/ALL")) all = 1;
         else if (is(a[i], "/THOROUGH") || is(a[i], "/SURFACE")) flags |= CIUKI_SCANDISK_THOROUGH;
         else if (is(a[i], "/AUTOFIX")) flags |= CIUKI_SCANDISK_FIX;
-        else if (is(a[i], "/P") || is(a[i], "/N")) continue;
-        else return -EINVAL;
+        else if (is(a[i], "/CHECKONLY") || is(a[i], "/P") || is(a[i], "/PREVIEW")) flags &= ~(uint32_t)CIUKI_SCANDISK_FIX;
+        else if (is(a[i], "/NOSAVE")) flags |= CIUKI_SCANDISK_FREE_LOST;
+        else if (is(a[i], "/N") || is(a[i], "/NONINTERACTIVE") || is(a[i], "/NOSUMMARY") || is(a[i], "/MONO") || is(a[i], "/CUSTOM")) continue;
+        else { term_printf(t, _("Invalid parameter - %s\n"), a[i]); return -EINVAL; }
     }
+    int unfixed = 0, unchecked = 0, fixed_any = 0;
     if (all) for (count = 0, drive = 2; drive < 26; drive++) drives[count++] = drive;
     if (!count) {
         drives[count++] = !strncmp(t->cwd, "/mnt/", 5) && t->cwd[5] ? (unsigned)((t->cwd[5] | 0x20) - 'a') : 2;
@@ -126,8 +146,9 @@ static int scandisk(struct terminal *t, int n, char **a)
         struct ciuki_scandisk r;
         char text[2048];
         if (ciuki_scandisk(drives[k], flags, &r)) {
-            if (all && errno == ENODEV) continue;
+            if (all && (errno == ENODEV || errno == ENOENT)) continue;
             term_printf(t, _("ScanDisk cannot check drive %c: (%s).\n"), 'A' + drives[k], term_strerror(errno));
+            unchecked++;
             continue;
         }
         if (t->host.pump) t->host.pump(t->host.ctx);
@@ -137,10 +158,13 @@ static int scandisk(struct terminal *t, int n, char **a)
         (void)scandisk_log("", &r, (int64_t)time(NULL));
         if (r.flags & CIUKI_SCANDISK_SCHEDULED) term_write(t, _("Type REBOOT to restart and fix the errors now.\n"));
         else if ((r.flags & CIUKI_SCANDISK_ERRORS) && !(flags & CIUKI_SCANDISK_FIX))
-            term_write(t, _("Type SCANDISK /AUTOFIX to repair them at the next start.\n"));
+            term_write(t, _("Type SCANDISK /AUTOFIX to repair them.\n"));
+        if ((r.flags & CIUKI_SCANDISK_ERRORS) && !(r.flags & CIUKI_SCANDISK_FIXED)) unfixed++;
+        else if (r.flags & CIUKI_SCANDISK_FIXED) fixed_any++;
         checked++;
     }
-    return checked || !count ? 0 : -ENODEV;
+    if (!checked && count) return -ENODEV;
+    return unchecked ? 0xFD : unfixed ? 0xFC : fixed_any ? 1 : 0;   /* Table 10.7 */
 }
 
 static int sfc(struct terminal *t, int n, char **a)

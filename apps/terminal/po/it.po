@@ -195,6 +195,21 @@ msgstr "Troppi file aperti"
 
 #: apps/terminal/commands.c
 #, c-format
+msgid "%16s File(s) %14s bytes\n"
+msgstr "%16s file %14s byte\n"
+
+#: apps/terminal/commands.c
+#, c-format
+msgid "%16s Dir(s) %15s bytes free\n"
+msgstr "%16s cartelle %15s byte disponibili\n"
+
+#: apps/terminal/commands.c
+#, c-format
+msgid "%16s Dir(s)\n"
+msgstr "%16s cartelle\n"
+
+#: apps/terminal/commands.c
+#, c-format
 msgid "Staging cleanup: %s (error %d)\n"
 msgstr "Pulizia dell'area temporanea: %s (errore %d)\n"
 
@@ -293,8 +308,8 @@ msgid "Close programs and shut down CiukiOS?"
 msgstr "Chiudere i programmi e arrestare CiukiOS?"
 
 #: apps/terminal/commands.c
-msgid "DIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir       RD/rmdir dir\nTYPE/cat files         CLS/clear          ECHO text\nVER  HELP  EXIT        START program [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [port]       TELNET host [port]\nPOP3 host [port]      SMTP host [port]      NEWS host [port]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]   RUN native-program [args]\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\nSCANDISK [d:] [/A] [/THOROUGH] [/AUTOFIX]   WIN (after Command prompt only)\nSET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\nLABEL [d:] [text]      VOL [d:]            CHKDSK [d:]\nFIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\nIPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\nBatch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\nTab: complete path; Up/Down: history; PgUp/PgDn: scroll.\nCtrl+C: copy selection or interrupt; Ctrl+V: paste.\nDisk tools: BACKUP, RESTORE, FDISK (type the command for help).\nInteractive Lua: .exit returns to the command prompt.\n"
-msgstr "DIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella  RD/rmdir cartella\nTYPE/cat file          CLS/clear          ECHO testo\nVER  HELP  EXIT        START programma [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [porta]      TELNET host [porta]\nPOP3 host [porta]     SMTP host [porta]     NEWS host [porta]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua arg]  script.lua [arg]   RUN programma-nativo [arg]\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f orig]\nSCANDISK [d:] [/A] [/THOROUGH] [/AUTOFIX]   WIN (solo dal prompt dei comandi)\nSET [nome=valore]      ATTRIB [+R -R +H -H +S -S +A -A] [file]\nLABEL [d:] [testo]     VOL [d:]            CHKDSK [d:]\nFIND [/I /V /C /N] \"testo\" [file]   SORT [/R]   MORE\nIPCONFIG [/ALL]  FORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:etichetta] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   nome.bat [arg]\nBatch: ECHO ON/OFF REM :etichetta GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]. Racchiudere tra virgolette i percorsi con spazi; * e ? corrispondono ai nomi.\nTab: completa il percorso; Su/Giù: cronologia; PgSu/PgGiù: scorrimento.\nCtrl+C: copia la selezione o interrompe; Ctrl+V: incolla.\nStrumenti disco: BACKUP, RESTORE, FDISK (digitare il comando per la Guida).\nLua interattivo: .exit torna al prompt dei comandi.\n"
+msgid "DIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir       RD/rmdir dir\nTYPE/cat files         CLS/clear          ECHO text\nVER  HELP  EXIT        START program [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [port]       TELNET host [port]\nPOP3 host [port]      SMTP host [port]      NEWS host [port]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]   RUN native-program [args]\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (after Command prompt only)\nSET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\nLABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\nIPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\nBatch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\nTab: complete path; Up/Down: history; PgUp/PgDn: scroll.\nCtrl+C: copy selection or interrupt; Ctrl+V: paste.\nDisk tools: BACKUP, RESTORE, FDISK (type the command for help); CHKDSK /?, DEFRAG /?, DISKPART /?.\nInteractive Lua: .exit returns to the command prompt.\n"
+msgstr "DIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella  RD/rmdir cartella\nTYPE/cat file          CLS/clear          ECHO testo\nVER  HELP  EXIT        START programma [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [porta]      TELNET host [porta]\nPOP3 host [porta]     SMTP host [porta]     NEWS host [porta]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua arg]  script.lua [arg]   RUN programma-nativo [arg]\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f orig]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (solo dal prompt dei comandi)\nSET [nome=valore]      ATTRIB [+R -R +H -H +S -S +A -A] [file]\nLABEL [d:] [testo]     VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"testo\" [file]   SORT [/R]   MORE\nIPCONFIG [/ALL]  FORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:etichetta] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   nome.bat [arg]\nBatch: ECHO ON/OFF REM :etichetta GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]. Racchiudere tra virgolette i percorsi con spazi; * e ? corrispondono ai nomi.\nTab: completa il percorso; Su/Giù: cronologia; PgSu/PgGiù: scorrimento.\nCtrl+C: copia la selezione o interrompe; Ctrl+V: incolla.\nStrumenti disco: BACKUP, RESTORE, FDISK (digitare il comando per la Guida); CHKDSK /?, DEFRAG /?, DISKPART /?.\nLua interattivo: .exit torna al prompt dei comandi.\n"
 
 #: apps/terminal/commands.c
 msgid "Command too long.\n"
@@ -312,7 +327,7 @@ msgstr "Avvio richiesto.\n"
 msgid "Lua 5.4.8. Type .exit to return.\n"
 msgstr "Lua 5.4.8. Digitare .exit per tornare al prompt.\n"
 
-#: apps/terminal/commands.c apps/terminal/script.c
+#: apps/terminal/commands.c apps/terminal/main.c apps/terminal/script.c
 #, c-format
 msgid "%s: %s (error %d)\n"
 msgstr "%s: %s (errore %d)\n"
@@ -320,6 +335,675 @@ msgstr "%s: %s (errore %d)\n"
 #: apps/terminal/commands.c
 msgid "Syntax"
 msgstr "Sintassi"
+
+#: apps/terminal/diskcmds.c
+msgctxt "number grouping"
+msgid ","
+msgstr "."
+
+#: apps/terminal/diskcmds.c apps/terminal/script.c
+#, c-format
+msgid " Volume Serial Number is %04X-%04X\n"
+msgstr " Numero di serie del volume: %04X-%04X\n"
+
+#: apps/terminal/diskcmds.c
+msgid "Checks a disk and displays a status report.\n\nCHKDSK [drive:] [/F] [/R]\n\n  drive:  The drive to check (default: the current drive).\n  /F      Fixes errors on the disk. A data drive that is not in use is\n          taken offline and repaired now; C: or a drive in use is checked\n          the next time CiukiOS starts.\n  /R      Locates bad sectors and recovers readable information (implies /F).\n  /X      Same as /F (the drive is taken offline first).\n\nWithout /F, CHKDSK only reports problems (read-only check). SCANDISK is the\nWindows 98 name of the same check.\n"
+msgstr "Controlla un disco e visualizza un rapporto sullo stato.\n\nCHKDSK [unità:] [/F] [/R]\n\n  unità:  L'unità da controllare (predefinita: l'unità corrente).\n  /F      Corregge gli errori sul disco. Un'unità dati non in uso viene\n          messa offline e riparata subito; C: o un'unità in uso viene\n          controllata al prossimo avvio di CiukiOS.\n  /R      Individua i settori danneggiati e recupera le informazioni leggibili (implica /F).\n  /X      Come /F (l'unità viene prima messa offline).\n\nSenza /F, CHKDSK segnala soltanto i problemi (controllo in sola lettura). SCANDISK\nè il nome Windows 98 dello stesso controllo.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%u lost allocation units found in %u chains.\n"
+msgstr "%u unità di allocazione perse trovate in %u catene.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%u recovered files saved in \\%s.\n"
+msgstr "%u file recuperati salvati in \\%s.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "The lost allocation units were freed.\n"
+msgstr "Le unità di allocazione perse sono state liberate.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%u cross-linked files; %u copied.\n"
+msgstr "%u file con collegamenti incrociati; %u copiati.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%u invalid allocation chains %s.\n"
+msgstr "%u catene di allocazione non valide %s.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "ended"
+msgstr "terminate"
+
+#: apps/terminal/diskcmds.c
+msgid "found"
+msgstr "trovate"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%u file sizes %s.\n"
+msgstr "%u dimensioni di file %s.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "corrected"
+msgstr "corrette"
+
+#: apps/terminal/diskcmds.c
+msgid "are wrong"
+msgstr "errate"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%u invalid directory entries %s.\n"
+msgstr "%u voci di cartella non valide %s.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "The copies of the file allocation table differ in %u sectors.\n"
+msgstr "Le copie della tabella di allocazione file differiscono in %u settori.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%u bad sectors found; %u free units marked bad, %u units moved.\n"
+msgstr "%u settori danneggiati trovati; %u unità libere contrassegnate come danneggiate, %u unità spostate.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "First damaged entry: %s\n"
+msgstr "Prima voce danneggiata: %s\n"
+
+#: apps/terminal/diskcmds.c apps/terminal/diskpart.c apps/terminal/recovery.c
+#, c-format
+msgid "Invalid parameter - %s\n"
+msgstr "Parametro non valido - %s\n"
+
+#: apps/terminal/diskcmds.c
+msgid "CHKDSK is verifying files, folders and every sector (/R). This can take a long time...\n"
+msgstr "CHKDSK sta verificando file, cartelle e ogni settore (/R). L'operazione può richiedere molto tempo...\n"
+
+#: apps/terminal/diskcmds.c
+msgid "CHKDSK is verifying files and folders...\n"
+msgstr "CHKDSK sta verificando file e cartelle...\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "Cannot open drive %c: for direct access (not a mounted FAT drive).\n"
+msgstr "Impossibile aprire l'unità %c: per l'accesso diretto (non è un'unità FAT montata).\n"
+
+#: apps/terminal/diskcmds.c
+msgid "Access denied: CHKDSK /F needs an administrator.\n"
+msgstr "Accesso negato: CHKDSK /F richiede un amministratore.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "The type of the file system is FAT%u.\n"
+msgstr "Il tipo di file system è FAT%u.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "File and folder verification is complete.\n"
+msgstr "Verifica di file e cartelle completata.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "The check stopped: %s (error %d).\n"
+msgstr "Il controllo si è interrotto: %s (errore %d).\n"
+
+#: apps/terminal/diskcmds.c
+msgid "CiukiOS has checked the file system and found no problems.\n"
+msgstr "CiukiOS ha controllato il file system e non ha rilevato problemi.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "CiukiOS has made corrections to the file system.\n"
+msgstr "CiukiOS ha apportato correzioni al file system.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "Chkdsk cannot repair drive %c: while CiukiOS runs from it.\nThis volume will be checked and repaired the next time the system restarts.\nType REBOOT to restart now.\n"
+msgstr "Chkdsk non può riparare l'unità %c: mentre CiukiOS è in esecuzione da essa.\nIl volume verrà controllato e riparato al prossimo riavvio del sistema.\nDigitare REBOOT per riavviare ora.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "Chkdsk cannot lock drive %c: because it is in use (open files or a current folder).\nThis volume will be checked and repaired the next time the system restarts.\nType REBOOT to restart now, or close the files and run CHKDSK /F again.\n"
+msgstr "Chkdsk non può bloccare l'unità %c: perché è in uso (file aperti o una cartella corrente).\nIl volume verrà controllato e riparato al prossimo riavvio del sistema.\nDigitare REBOOT per riavviare ora, oppure chiudere i file ed eseguire di nuovo CHKDSK /F.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "CiukiOS found problems with the file system.\nRun CHKDSK with the /F (fix) option to correct these.\n"
+msgstr "CiukiOS ha rilevato problemi nel file system.\nEseguire CHKDSK con l'opzione /F (correggi) per correggerli.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "Some problems could not be corrected.\n"
+msgstr "Alcuni problemi non è stato possibile correggerli.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%14s KB total disk space.\n"
+msgstr "%14s KB di spazio totale su disco.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%14s KB in %s folders.\n"
+msgstr "%14s KB in %s cartelle.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%14s KB in %s files.\n"
+msgstr "%14s KB in %s file.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%14s KB in bad sectors.\n"
+msgstr "%14s KB in settori danneggiati.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%14s KB are available.\n"
+msgstr "%14s KB disponibili.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%14s bytes in each allocation unit.\n"
+msgstr "%14s byte in ogni unità di allocazione.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%14s total allocation units on disk.\n"
+msgstr "%14s unità di allocazione totali su disco.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "%14s allocation units available on disk.\n"
+msgstr "%14s unità di allocazione disponibili su disco.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "Disk Defragmenter: locates and consolidates fragmented files on a drive.\n\nDEFRAG drive: [-a] [-f] [-v]\nDEFRAG drive: | /ALL [/F | /U | /Q] [/NOPROMPT] [/CONCISE | /DETAILED]\n\n  -a         Analyze only: report the fragmentation, move nothing.\n  -f         Defragment even when free space is low.\n  -v, /DETAILED  Report every pass.\n  /ALL       Every local fixed drive.\n  /F, /U, /Q, /NOPROMPT, /CONCISE  Accepted for Windows 98 batch files.\n"
+msgstr "Utilità di deframmentazione dischi: individua e consolida i file frammentati di un'unità.\n\nDEFRAG unità: [-a] [-f] [-v]\nDEFRAG unità: | /ALL [/F | /U | /Q] [/NOPROMPT] [/CONCISE | /DETAILED]\n\n  -a         Solo analisi: riporta la frammentazione, non sposta nulla.\n  -f         Deframmenta anche quando lo spazio libero è scarso.\n  -v, /DETAILED  Riporta ogni passaggio.\n  /ALL       Tutte le unità fisse locali.\n  /F, /U, /Q, /NOPROMPT, /CONCISE  Accettate per i file batch di Windows 98.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "    %s files, %s fragmented (%llu%%), %llu%% free space\n"
+msgstr "    %s file, %s frammentati (%llu%%), %llu%% di spazio libero\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "CiukiOS Disk Defragmenter, drive %c:\n"
+msgstr "Utilità di deframmentazione dischi di CiukiOS, unità %c:\n"
+
+#: apps/terminal/diskcmds.c
+msgid "Analysis report"
+msgstr "Rapporto di analisi"
+
+#: apps/terminal/diskcmds.c
+msgid "You should defragment this volume.\n"
+msgstr "Si consiglia di deframmentare questo volume.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "You do not need to defragment this volume.\n"
+msgstr "Non è necessario deframmentare questo volume.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "The drive changed; Disk Defragmenter starts again.\n"
+msgstr "L'unità è cambiata; la deframmentazione ricomincia.\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "Defragmenting: %u%% (%u files moved)\n"
+msgstr "Deframmentazione: %u%% (%u file spostati)\n"
+
+#: apps/terminal/diskcmds.c
+msgid "Defragmentation report"
+msgstr "Rapporto di deframmentazione"
+
+#: apps/terminal/diskcmds.c
+msgid "Defragmentation is complete.\n"
+msgstr "Deframmentazione completata.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "Defragmentation was stopped. The files already moved are safe.\n"
+msgstr "La deframmentazione è stata interrotta. I file già spostati sono al sicuro.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "FSUTIL VOLUME DISKFREE drive:   Free space of a volume.\nOther FSUTIL commands are not supported.\n"
+msgstr "FSUTIL VOLUME DISKFREE unità:   Spazio libero di un volume.\nGli altri comandi FSUTIL non sono supportati.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "FSUTIL VOLUME DISKFREE drive:   Free space of a volume.\n"
+msgstr "FSUTIL VOLUME DISKFREE unità:   Spazio libero di un volume.\n"
+
+#: apps/terminal/diskcmds.c
+msgid "Usage: FSUTIL VOLUME DISKFREE drive:\n"
+msgstr "Uso: FSUTIL VOLUME DISKFREE unità:\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "Total # of free bytes        : %llu\n"
+msgstr "Numero totale di byte liberi        : %llu\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "Total # of bytes             : %llu\n"
+msgstr "Numero totale di byte              : %llu\n"
+
+#: apps/terminal/diskcmds.c
+#, c-format
+msgid "Total # of avail free bytes  : %llu\n"
+msgstr "Numero totale di byte disponibili  : %llu\n"
+
+#: apps/terminal/diskcmds.c
+msgid "(The free space is still being counted; the figure is an upper bound.)\n"
+msgstr "(Lo spazio libero è ancora in fase di conteggio; il valore è un limite superiore.)\n"
+
+#: apps/terminal/diskpart.c
+msgid "Extended"
+msgstr "Estesa"
+
+#: apps/terminal/diskpart.c
+msgid "Logical"
+msgstr "Logica"
+
+#: apps/terminal/diskpart.c
+msgid "Primary"
+msgstr "Primaria"
+
+#: apps/terminal/diskpart.c
+msgid "DiskPart needs an administrator. Log on as an administrator and try again.\n"
+msgstr "DiskPart richiede un amministratore. Accedere come amministratore e riprovare.\n"
+
+#: apps/terminal/diskpart.c
+msgid "The disk changed since it was read. Type RESCAN and select the partition again.\n"
+msgstr "Il disco è cambiato dall'ultima lettura. Digitare RESCAN e selezionare di nuovo la partizione.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "DiskPart has encountered an error: %s (error %d).\n"
+msgstr "DiskPart ha rilevato un errore: %s (errore %d).\n"
+
+#: apps/terminal/diskpart.c
+msgid "There is no disk selected.\nPlease select a disk and try again.\n"
+msgstr "Nessun disco selezionato.\nSelezionare un disco e riprovare.\n"
+
+#: apps/terminal/diskpart.c
+msgid "There is no volume selected.\nPlease select a volume and try again.\n"
+msgstr "Nessun volume selezionato.\nSelezionare un volume e riprovare.\n"
+
+#: apps/terminal/diskpart.c
+msgid "There is no partition selected.\nPlease select a partition and try again.\n"
+msgstr "Nessuna partizione selezionata.\nSelezionare una partizione e riprovare.\n"
+
+#: apps/terminal/diskpart.c
+msgid "  Disk ###  Status      Size     Free     Model\n  --------  ----------  -------  -------  --------------------\n"
+msgstr "  Disco ### Stato       Dim.     Libero   Modello\n  --------  ----------  -------  -------  --------------------\n"
+
+#: apps/terminal/diskpart.c
+msgid "Error"
+msgstr "Errore"
+
+#: apps/terminal/diskpart.c
+msgid "Online"
+msgstr "Online"
+
+#: apps/terminal/diskpart.c
+msgid "System"
+msgstr "Sistema"
+
+#: apps/terminal/diskpart.c
+msgid "System, resize at restart"
+msgstr "Sistema, ridimensiona al riavvio"
+
+#: apps/terminal/diskpart.c
+msgid "Resize at restart"
+msgstr "Ridimensiona al riavvio"
+
+#: apps/terminal/diskpart.c
+msgid "Partition"
+msgstr "Partizione"
+
+#: apps/terminal/diskpart.c
+msgid "Offline"
+msgstr "Offline"
+
+#: apps/terminal/diskpart.c
+msgid "Unformatted"
+msgstr "Non formattato"
+
+#: apps/terminal/diskpart.c
+msgid "Healthy"
+msgstr "Integro"
+
+#: apps/terminal/diskpart.c
+msgid "  Volume ###  Ltr  Label        Fs     Type        Size     Status     Info\n  ----------  ---  -----------  -----  ----------  -------  ---------  --------\n"
+msgstr "  Volume ###  Let  Etichetta    Fs     Tipo        Dim.     Stato      Info\n  ----------  ---  -----------  -----  ----------  -------  ---------  --------\n"
+
+#: apps/terminal/diskpart.c
+msgid "There are no volumes.\n"
+msgstr "Non ci sono volumi.\n"
+
+#: apps/terminal/diskpart.c
+msgid "  Partition ###  Type              Size     Offset\n  -------------  ----------------  -------  -------\n"
+msgstr "  Partizione ### Tipo              Dim.     Offset\n  -------------  ----------------  -------  -------\n"
+
+#: apps/terminal/diskpart.c
+msgid "There are no partitions on this disk to show.\n"
+msgstr "Non ci sono partizioni da mostrare su questo disco.\n"
+
+#: apps/terminal/diskpart.c
+msgid "Resize request : none\n"
+msgstr "Ridimensionamento : nessuno\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "Resize request : refused at the last start (%s, error %d); the partition is unchanged\n"
+msgstr "Ridimensionamento : rifiutato all'ultimo avvio (%s, errore %d); la partizione è invariata\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "Resize request : %s at the next start: start sector %u -> %u, %s -> %s\n"
+msgstr "Ridimensionamento : %s al prossimo avvio: settore iniziale %u -> %u, %s -> %s\n"
+
+#: apps/terminal/diskpart.c
+msgid "completes"
+msgstr "si completa"
+
+#: apps/terminal/diskpart.c
+msgid "scheduled"
+msgstr "pianificato"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "Resize request : %s at the next start\n"
+msgstr "Ridimensionamento : %s al prossimo avvio\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "Resize running : %u%%\n"
+msgstr "Ridimensionamento in corso : %u%%\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "Partition %u\nType    : %s (%s)\nActive  : %s\nOffset in sectors: %u\nSize    : %s\n"
+msgstr "Partizione %u\nTipo    : %s (%s)\nAttiva  : %s\nOffset in settori: %u\nDim.    : %s\n"
+
+#: apps/terminal/diskpart.c
+msgid "Yes"
+msgstr "Sì"
+
+#: apps/terminal/diskpart.c
+msgid "No"
+msgstr "No"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "Volume  : %c%s  %s  %s\n"
+msgstr "Volume  : %c%s  %s  %s\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "Free    : %s\n"
+msgstr "Libero  : %s\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "System  : %s\n"
+msgstr "Sistema : %s\n"
+
+#: apps/terminal/diskpart.c
+msgid "Yes (resized at the next start)"
+msgstr "Sì (ridimensionato al prossimo avvio)"
+
+#: apps/terminal/diskpart.c
+msgid "DETAIL DISK | VOLUME | PARTITION\n"
+msgstr "DETAIL DISK | VOLUME | PARTITION\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "%s\nDisk %d  Size: %s  Serial: %s  Firmware: %s\nType    : ATA  Partition table: MBR%s\n"
+msgstr "%s\nDisco %d  Dim.: %s  Numero di serie: %s  Firmware: %s\nTipo    : ATA  Tabella delle partizioni: MBR%s\n"
+
+#: apps/terminal/diskpart.c
+msgid " (damaged)"
+msgstr " (danneggiata)"
+
+#: apps/terminal/diskpart.c
+msgid "SELECT DISK n | VOLUME n|letter | PARTITION n\n"
+msgstr "SELECT DISK n | VOLUME n|lettera | PARTITION n\n"
+
+#: apps/terminal/diskpart.c
+msgid "The disk you specified is not valid.\nThere is no disk selected.\n"
+msgstr "Il disco specificato non è valido.\nNessun disco selezionato.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "Disk %lu is now the selected disk.\n"
+msgstr "Il disco %lu è ora il disco selezionato.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "Volume %u is the selected volume.\n"
+msgstr "Il volume %u è il volume selezionato.\n"
+
+#: apps/terminal/diskpart.c
+msgid "The volume you selected is not valid or does not exist.\n"
+msgstr "Il volume selezionato non è valido o non esiste.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "Partition %lu is now the selected partition.\n"
+msgstr "La partizione %lu è ora la partizione selezionata.\n"
+
+#: apps/terminal/diskpart.c
+msgid "The specified partition is not valid.\nPlease select a valid partition.\n"
+msgstr "La partizione specificata non è valida.\nSelezionare una partizione valida.\n"
+
+#: apps/terminal/diskpart.c
+msgid "Only FAT16 and FAT32 volumes can be extended, shrunk or moved.\n"
+msgstr "Solo i volumi FAT16 e FAT32 possono essere estesi, ridotti o spostati.\n"
+
+#: apps/terminal/diskpart.c
+msgid "Scheduling the change of the system volume...\n"
+msgstr "Pianificazione della modifica del volume di sistema...\n"
+
+#: apps/terminal/diskpart.c
+msgid "Resizing... This can take several minutes. Do not turn off the computer.\n"
+msgstr "Ridimensionamento... Può richiedere alcuni minuti. Non spegnere il computer.\n"
+
+#: apps/terminal/diskpart.c
+msgid "C: is the system volume: the change is scheduled.\nCiukiOS resizes the partition the next time it starts. Type REBOOT to restart now.\n"
+msgstr "C: è il volume di sistema: la modifica è pianificata.\nCiukiOS ridimensiona la partizione al prossimo avvio. Digitare REBOOT per riavviare ora.\n"
+
+#: apps/terminal/diskpart.c
+msgid "The volume is in use: the change is scheduled.\nCiukiOS resizes the partition the next time it starts. Type REBOOT to restart now.\n"
+msgstr "Il volume è in uso: la modifica è pianificata.\nCiukiOS ridimensiona la partizione al prossimo avvio. Digitare REBOOT per riavviare ora.\n"
+
+#: apps/terminal/diskpart.c
+msgid "The size must be a whole number of MB.\n"
+msgstr "La dimensione deve essere un numero intero di MB.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "There is not enough usable free space after this volume to extend it by that much.\nThe most it can grow is %s.\n"
+msgstr "Dopo questo volume non c'è abbastanza spazio libero utilizzabile per estenderlo di tanto.\nPuò crescere al massimo di %s.\n"
+
+#: apps/terminal/diskpart.c
+msgid "DiskPart successfully extended the volume.\n"
+msgstr "DiskPart ha esteso il volume.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "The maximum number of reclaimable bytes is: %s\n"
+msgstr "Il numero massimo di byte recuperabili è: %s\n"
+
+#: apps/terminal/diskpart.c
+msgid "The specified shrink size is too big and will cause the volume to be smaller than the minimum volume size.\n"
+msgstr "La riduzione specificata è troppo grande: il volume diventerebbe più piccolo della dimensione minima.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "DiskPart successfully shrunk the volume by: %s\n"
+msgstr "DiskPart ha ridotto il volume di: %s\n"
+
+#: apps/terminal/diskpart.c
+msgid "RESIZE [START=MB | BEFORE=MB] [SIZE=MB]: whole MB, START or BEFORE, not both.\n"
+msgstr "RESIZE [START=MB | BEFORE=MB] [SIZE=MB]: MB interi, START oppure BEFORE, non entrambi.\n"
+
+#: apps/terminal/diskpart.c
+msgid "The start of a partition can only move right (to a higher offset).\n"
+msgstr "L'inizio di una partizione può spostarsi solo a destra (verso un offset maggiore).\n"
+
+#: apps/terminal/diskpart.c
+msgid "The start of the system drive cannot move. Use EXTEND or SHRINK.\n"
+msgstr "L'inizio dell'unità di sistema non può spostarsi. Usare EXTEND o SHRINK.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "The new extent is outside the limits: the size must be at least %s, and the space before it plus the size at most %s.\n"
+msgstr "La nuova estensione è fuori dai limiti: la dimensione deve essere almeno %s, e lo spazio prima più la dimensione al massimo %s.\n"
+
+#: apps/terminal/diskpart.c
+msgid "DiskPart successfully resized the volume. The data on the partition is unchanged.\n"
+msgstr "DiskPart ha ridimensionato il volume. I dati della partizione sono invariati.\n"
+
+#: apps/terminal/diskpart.c
+msgid "No resize is scheduled on this disk.\n"
+msgstr "Nessun ridimensionamento pianificato su questo disco.\n"
+
+#: apps/terminal/diskpart.c
+msgid "The scheduled resize was withdrawn.\n"
+msgstr "Il ridimensionamento pianificato è stato annullato.\n"
+
+#: apps/terminal/diskpart.c
+msgid "The partition is in use, active or the system partition: it cannot be changed.\n"
+msgstr "La partizione è in uso, attiva o di sistema: non può essere modificata.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "The new volume is drive %c:.\n"
+msgstr "Il nuovo volume è l'unità %c:.\n"
+
+#: apps/terminal/diskpart.c
+msgid "Restart the computer to use the new drive.\n"
+msgstr "Riavviare il computer per usare la nuova unità.\n"
+
+#: apps/terminal/diskpart.c
+msgid "CREATE PARTITION PRIMARY | EXTENDED | LOGICAL [SIZE=MB]\n"
+msgstr "CREATE PARTITION PRIMARY | EXTENDED | LOGICAL [SIZE=MB]\n"
+
+#: apps/terminal/diskpart.c
+msgid "A FAT32 partition needs at least 33 MB.\n"
+msgstr "Una partizione FAT32 richiede almeno 33 MB.\n"
+
+#: apps/terminal/diskpart.c
+msgid "There is not enough free space in the extended partition for the operation.\n"
+msgstr "Non c'è abbastanza spazio libero nella partizione estesa per l'operazione.\n"
+
+#: apps/terminal/diskpart.c
+msgid "There is not enough usable free space on the selected disk for the operation.\n"
+msgstr "Non c'è abbastanza spazio libero utilizzabile sul disco selezionato per l'operazione.\n"
+
+#: apps/terminal/diskpart.c
+msgid "DiskPart succeeded in creating the specified partition.\n"
+msgstr "DiskPart ha creato la partizione specificata.\n"
+
+#: apps/terminal/diskpart.c
+msgid "DELETE PARTITION\n"
+msgstr "DELETE PARTITION\n"
+
+#: apps/terminal/diskpart.c
+msgid "Cannot delete a protected partition (the system or active partition).\n"
+msgstr "Impossibile eliminare una partizione protetta (la partizione di sistema o attiva).\n"
+
+#: apps/terminal/diskpart.c
+msgid "Cannot delete a mounted volume: this is the drive of a published letter.\n"
+msgstr "Impossibile eliminare un volume montato: è l'unità di una lettera pubblicata.\n"
+
+#: apps/terminal/diskpart.c
+msgid "DiskPart successfully deleted the selected partition.\n"
+msgstr "DiskPart ha eliminato la partizione selezionata.\n"
+
+#: apps/terminal/diskpart.c
+msgid "Disk Management formats partitions as FAT32 only (FS=FAT32).\n"
+msgstr "Gestione disco formatta le partizioni solo come FAT32 (FS=FAT32).\n"
+
+#: apps/terminal/diskpart.c
+msgid "The label must be at most 11 characters, without * ? . , ; : / \\ | + = < > [ ] \".\n"
+msgstr "L'etichetta deve avere al massimo 11 caratteri, senza * ? . , ; : / \\ | + = < > [ ] \".\n"
+
+#: apps/terminal/diskpart.c
+msgid "The volume is mounted (it has a drive letter in use). Only an unmounted or new partition can be formatted here; use FORMAT drive: for a mounted removable drive.\n"
+msgstr "Il volume è montato (ha una lettera di unità in uso). Qui si può formattare solo una partizione non montata o nuova; usare FORMAT unità: per un'unità rimovibile montata.\n"
+
+#: apps/terminal/diskpart.c
+msgid "This partition cannot be formatted.\n"
+msgstr "Questa partizione non può essere formattata.\n"
+
+#: apps/terminal/diskpart.c
+msgid "Formatting (quick)...\n"
+msgstr "Formattazione (veloce)...\n"
+
+#: apps/terminal/diskpart.c
+msgid "Formatting with a full surface check... This can take several minutes.\n"
+msgstr "Formattazione con controllo completo della superficie... Può richiedere alcuni minuti.\n"
+
+#: apps/terminal/diskpart.c
+msgid "100 percent completed\n\nDiskPart successfully formatted the volume.\n"
+msgstr "100 percento completato\n\nDiskPart ha formattato il volume.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "The volume already has drive letter %c:.\n"
+msgstr "Il volume ha già la lettera di unità %c:.\n"
+
+#: apps/terminal/diskpart.c
+msgid "CiukiOS assigns drive letters itself, in the Windows 98 order (C: and D: the first primaries, then logical drives); a letter cannot be changed.\n"
+msgstr "CiukiOS assegna da sé le lettere di unità, nell'ordine di Windows 98 (C: e D: le prime primarie, poi le unità logiche); una lettera non può essere cambiata.\n"
+
+#: apps/terminal/diskpart.c
+msgid "This partition has no file system CiukiOS can mount. FORMAT FS=FAT32 gives it a drive letter.\n"
+msgstr "Questa partizione non ha un file system che CiukiOS possa montare. FORMAT FS=FAT32 le assegna una lettera di unità.\n"
+
+#: apps/terminal/diskpart.c
+msgid "Microsoft-compatible DiskPart commands (CiukiOS):\n\nLIST DISK | VOLUME | PARTITION      Lists the objects (* is the selected one).\nSELECT DISK n | VOLUME n|letter | PARTITION n   Moves the focus.\nDETAIL DISK | VOLUME | PARTITION    Shows the object, a scheduled resize and the last result.\nEXTEND [SIZE=MB]                    Grows the selected volume into the free space after it.\nSHRINK [DESIRED=MB] [MINIMUM=MB]    Shrinks it (SHRINK QUERYMAX: how much it can).\nRESIZE [START=MB | BEFORE=MB] [SIZE=MB]   Moves the start right and/or resizes (Disk\n                                    Management's Resize/Move; START is the offset from\n                                    the disk start, BEFORE the free space left before it).\nCANCEL                              Withdraws a resize scheduled for the next start.\nCREATE PARTITION PRIMARY | EXTENDED | LOGICAL [SIZE=MB]\nDELETE PARTITION                    Deletes the selected (unmounted) partition.\nFORMAT [FS=FAT32] [LABEL=text] [QUICK]   Formats the selected unmounted partition.\nASSIGN [LETTER=x]                   Shows the drive letter CiukiOS gave the volume.\nRESCAN                              Reads the disks again.\nREM text                            A comment (scripts).\nEXIT                                Leaves DiskPart.\n\nC: (the system volume) or a volume in use is changed the next time CiukiOS starts.\nDISKPART /S file runs a script; it stops at the first error unless the command has NOERR.\n"
+msgstr "Comandi DiskPart compatibili con Microsoft (CiukiOS):\n\nLIST DISK | VOLUME | PARTITION      Elenca gli oggetti (* indica quello selezionato).\nSELECT DISK n | VOLUME n|lettera | PARTITION n   Sposta lo stato attivo.\nDETAIL DISK | VOLUME | PARTITION    Mostra l'oggetto, un ridimensionamento pianificato e l'ultimo esito.\nEXTEND [SIZE=MB]                    Estende il volume selezionato nello spazio libero che lo segue.\nSHRINK [DESIRED=MB] [MINIMUM=MB]    Lo riduce (SHRINK QUERYMAX: di quanto può).\nRESIZE [START=MB | BEFORE=MB] [SIZE=MB]   Sposta l'inizio a destra e/o ridimensiona (Ridimensiona/\n                                    Sposta di Gestione disco; START è l'offset dall'inizio\n                                    del disco, BEFORE lo spazio libero lasciato prima).\nCANCEL                              Annulla un ridimensionamento pianificato per il prossimo avvio.\nCREATE PARTITION PRIMARY | EXTENDED | LOGICAL [SIZE=MB]\nDELETE PARTITION                    Elimina la partizione selezionata (non montata).\nFORMAT [FS=FAT32] [LABEL=testo] [QUICK]   Formatta la partizione selezionata non montata.\nASSIGN [LETTER=x]                   Mostra la lettera di unità che CiukiOS ha dato al volume.\nRESCAN                              Rilegge i dischi.\nREM testo                           Un commento (script).\nEXIT                                Esce da DiskPart.\n\nC: (il volume di sistema) o un volume in uso viene modificato al prossimo avvio di CiukiOS.\nDISKPART /S file esegue uno script; si ferma al primo errore se il comando non ha NOERR.\n"
+
+#: apps/terminal/diskpart.c
+msgid "The command line is not valid.\n"
+msgstr "La riga di comando non è valida.\n"
+
+#: apps/terminal/diskpart.c
+msgid "LIST DISK | VOLUME | PARTITION\n"
+msgstr "LIST DISK | VOLUME | PARTITION\n"
+
+#: apps/terminal/diskpart.c
+msgid "DiskPart has finished scanning your configuration.\n"
+msgstr "DiskPart ha terminato l'analisi della configurazione.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "The command %s is not a DiskPart command. Type HELP for the list.\n"
+msgstr "Il comando %s non è un comando DiskPart. Digitare HELP per l'elenco.\n"
+
+#: apps/terminal/diskpart.c
+msgid "DISKPART [/S script]\n\nWithout /S DiskPart reads commands from the keyboard (prompt DISKPART>) or from\nredirected input. Type HELP at the prompt for the commands.\n"
+msgstr "DISKPART [/S script]\n\nSenza /S DiskPart legge i comandi dalla tastiera (prompt DISKPART>) o dall'input\nreindirizzato. Digitare HELP al prompt per i comandi.\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "DiskPart cannot open the script %s: %s.\n"
+msgstr "DiskPart non può aprire lo script %s: %s.\n"
+
+#: apps/terminal/diskpart.c
+msgid "\nCiukiOS DiskPart (Microsoft DiskPart command syntax)\n\n"
+msgstr "\nDiskPart di CiukiOS (sintassi dei comandi Microsoft DiskPart)\n\n"
+
+#: apps/terminal/diskpart.c
+#, c-format
+msgid "DiskPart stopped the script at an error (%d). Add NOERR to a command to continue past it.\n"
+msgstr "DiskPart ha fermato lo script a un errore (%d). Aggiungere NOERR a un comando per proseguire oltre.\n"
+
+#: apps/terminal/diskpart.c
+msgid "Leaving DiskPart...\n"
+msgstr "Uscita da DiskPart...\n"
 
 #: apps/terminal/disktools.c
 #, c-format
@@ -450,6 +1134,11 @@ msgstr "Richiesta al desktop accettata.\n"
 msgid "Working directory: %s\n"
 msgstr "Cartella di lavoro: %s\n"
 
+#: apps/terminal/main.c
+#, c-format
+msgid "Finished - %s"
+msgstr "Terminato - %s"
+
 #: apps/terminal/native_commands.c
 msgid "This is a DOS program. Start it from a CiukiDOS window: its standard input and output cannot be connected to this command line.\n"
 msgstr "Questo è un programma DOS. Avviarlo da una finestra CiukiDOS: il suo input e output standard non possono essere collegati a questa riga di comando.\n"
@@ -563,28 +1252,6 @@ msgstr "Proto Indirizzo locale            Indirizzo remoto        Stato         
 msgid "%s  %llu ms (destination unreachable)"
 msgstr "%s  %llu ms (destinazione non raggiungibile)"
 
-#: apps/terminal/network_use.inc
-msgid "The syntax of this command is:\n\nNET LOGON user [password] /DOMAIN:name [/YES] [/SAVEPW:NO]\n"
-msgstr "La sintassi del comando è:\n\nNET LOGON utente [password] /DOMAIN:nome [/YES] [/SAVEPW:NO]\n"
-
-#: apps/terminal/network_use.inc
-msgid "No domain server was available to validate your password.\n"
-msgstr "Nessun server di dominio era disponibile per convalidare la password.\n"
-
-#: apps/terminal/network_use.inc
-#, c-format
-msgid "The domain controller %s has validated the logon of %s in the domain %s.\n"
-msgstr "Il controller di dominio %s ha convalidato l'accesso di %s nel dominio %s.\n"
-
-#: apps/terminal/network_use.inc
-#, c-format
-msgid "Logon script: %s\n"
-msgstr "Script di accesso: %s\n"
-
-#: apps/terminal/network_use.inc
-msgid "The domain password you supplied is not correct.\n"
-msgstr "La password di dominio fornita non è corretta.\n"
-
 #: apps/terminal/network.c
 msgid "Type NET TIME \\\\computer [/SET] [/YES]; CiukiOS reads the time of an SMB server.\n"
 msgstr "Digitare NET TIME \\\\computer [/SET] [/YES]; CiukiOS legge l'ora di un server SMB.\n"
@@ -649,6 +1316,28 @@ msgstr "Esecuzione di Ping %s [%s]\n"
 #, c-format
 msgid "Packets: Sent = %u, Received = %u, Lost = %u\n"
 msgstr "Pacchetti: inviati = %u, ricevuti = %u, persi = %u\n"
+
+#: apps/terminal/network_use.inc
+msgid "The syntax of this command is:\n\nNET LOGON user [password] /DOMAIN:name [/YES] [/SAVEPW:NO]\n"
+msgstr "La sintassi del comando è:\n\nNET LOGON utente [password] /DOMAIN:nome [/YES] [/SAVEPW:NO]\n"
+
+#: apps/terminal/network_use.inc
+msgid "No domain server was available to validate your password.\n"
+msgstr "Nessun server di dominio era disponibile per convalidare la password.\n"
+
+#: apps/terminal/network_use.inc
+#, c-format
+msgid "The domain controller %s has validated the logon of %s in the domain %s.\n"
+msgstr "Il controller di dominio %s ha convalidato l'accesso di %s nel dominio %s.\n"
+
+#: apps/terminal/network_use.inc
+#, c-format
+msgid "Logon script: %s\n"
+msgstr "Script di accesso: %s\n"
+
+#: apps/terminal/network_use.inc
+msgid "The domain password you supplied is not correct.\n"
+msgstr "La password di dominio fornita non è corretta.\n"
 
 #: apps/terminal/network_use.inc
 msgid "Status        Local  Remote\n"
@@ -732,6 +1421,10 @@ msgid "Registry and configuration files backed up to C:\\SYSTEM\\SYSBCKUP\\%s.\n
 msgstr "Eseguito il backup del Registro di sistema e dei file di configurazione in C:\\SYSTEM\\SYSBCKUP\\%s.\n"
 
 #: apps/terminal/recovery.c
+msgid "ScanDisk checks drives for errors and repairs them.\n\nSCANDISK [drive: ...] [/A] [/AUTOFIX | /CHECKONLY] [/SURFACE] [/NOSAVE] [/N] [/NOSUMMARY]\n\n  /A, /ALL       Every local fixed drive.\n  /AUTOFIX       Fixes the errors: a data drive not in use is repaired now (taken\n                 offline); C: or a drive in use is repaired at the next start.\n  /CHECKONLY, /P Reports the errors and changes nothing (the default).\n  /SURFACE       Thorough: also reads every sector (/THOROUGH).\n  /NOSAVE        Frees lost file fragments instead of saving them as FILEnnnn.CHK.\n  /N, /NOSUMMARY, /MONO, /CUSTOM  Accepted for Windows 98 batch files.\n\nERRORLEVEL: 0 no errors, 1 errors found and all fixed, 252 errors not all fixed,\n253 a drive could not be checked.\n"
+msgstr "ScanDisk controlla le unità alla ricerca di errori e li ripara.\n\nSCANDISK [unità: ...] [/A] [/AUTOFIX | /CHECKONLY] [/SURFACE] [/NOSAVE] [/N] [/NOSUMMARY]\n\n  /A, /ALL       Tutte le unità fisse locali.\n  /AUTOFIX       Corregge gli errori: un'unità dati non in uso viene riparata subito (messa\n                 offline); C: o un'unità in uso viene riparata al prossimo avvio.\n  /CHECKONLY, /P Segnala gli errori e non modifica nulla (predefinito).\n  /SURFACE       Completo: legge anche ogni settore (/THOROUGH).\n  /NOSAVE        Libera i frammenti di file persi invece di salvarli come FILEnnnn.CHK.\n  /N, /NOSUMMARY, /MONO, /CUSTOM  Accettate per i file batch di Windows 98.\n\nERRORLEVEL: 0 nessun errore, 1 errori trovati e tutti corretti, 252 errori non tutti corretti,\n253 un'unità non è stata controllata.\n"
+
+#: apps/terminal/recovery.c
 #, c-format
 msgid "ScanDisk cannot check drive %c: (%s).\n"
 msgstr "ScanDisk non può controllare l'unità %c: (%s).\n"
@@ -754,8 +1447,8 @@ msgid "Type REBOOT to restart and fix the errors now.\n"
 msgstr "Digitare REBOOT per riavviare e correggere subito gli errori.\n"
 
 #: apps/terminal/recovery.c
-msgid "Type SCANDISK /AUTOFIX to repair them at the next start.\n"
-msgstr "Digitare SCANDISK /AUTOFIX per ripararli al prossimo avvio.\n"
+msgid "Type SCANDISK /AUTOFIX to repair them.\n"
+msgstr "Digitare SCANDISK /AUTOFIX per ripararli.\n"
 
 #: apps/terminal/recovery.c
 #, c-format
@@ -857,44 +1550,6 @@ msgid " Volume in drive %c has no label\n"
 msgstr " Il volume nell'unità %c non ha etichetta\n"
 
 #: apps/terminal/script.c
-msgid "CHKDSK checks only: /F is not available, nothing is repaired.\n"
-msgstr "CHKDSK esegue solo il controllo: /F non è disponibile, non viene riparato nulla.\n"
-
-#: apps/terminal/script.c
-#, c-format
-msgid " Volume %s\n"
-msgstr " Volume %s\n"
-
-#: apps/terminal/script.c
-#, c-format
-msgid "%14llu bytes total disk space\n"
-msgstr "%14llu byte di spazio totale su disco\n"
-
-#: apps/terminal/script.c
-#, c-format
-msgid "%14llu bytes in %llu hidden files\n"
-msgstr "%14llu byte in %llu file nascosti\n"
-
-#: apps/terminal/script.c
-#, c-format
-msgid "%14llu bytes in %llu folders\n"
-msgstr "%14llu byte in %llu cartelle\n"
-
-#: apps/terminal/script.c
-#, c-format
-msgid "%14llu bytes in %llu user files\n"
-msgstr "%14llu byte in %llu file utente\n"
-
-#: apps/terminal/script.c
-#, c-format
-msgid "%14llu bytes available on disk\n"
-msgstr "%14llu byte disponibili su disco\n"
-
-#: apps/terminal/script.c
-msgid "No errors are looked for in the file system: this is a read-only survey (use ScanDisk for repairs).\n"
-msgstr "Il file system non viene controllato per rilevare errori: questa è una verifica di sola lettura (usare ScanDisk per le riparazioni).\n"
-
-#: apps/terminal/script.c
 msgid "CiukiOS IP Configuration\n\nEthernet adapter:\n"
 msgstr "Configurazione IP di CiukiOS\n\nScheda Ethernet:\n"
 
@@ -938,8 +1593,3 @@ msgstr "   Stato della scheda. . . . . : %s\n"
 #, c-format
 msgid "Environment variable %s not defined\n"
 msgstr "Variabile di ambiente %s non definita\n"
-
-#: apps/terminal/main.c
-#, c-format
-msgid "Finished - %s"
-msgstr "Terminato - %s"

@@ -2718,7 +2718,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_label.drive", __builtin_offsetof(struct ciuki_media_label, drive), 8u},
     {"offsetof.ciuki_media_label.flags", __builtin_offsetof(struct ciuki_media_label, flags), 12u},
     {"offsetof.ciuki_media_label.label", __builtin_offsetof(struct ciuki_media_label, label), 16u},
-    {"offsetof.ciuki_media_label.reserved", __builtin_offsetof(struct ciuki_media_label, reserved), 28u},
+    {"offsetof.ciuki_media_label.serial", __builtin_offsetof(struct ciuki_media_label, serial), 28u},
     {"offsetof.ciuki_dirent.d_attributes", __builtin_offsetof(struct ciuki_dirent, d_attributes), 21u},
     {"constant.CIUKI_HARDWARE_VERSION", CIUKI_HARDWARE_VERSION, 3u},
     {"sizeof.ciuki_hardware_info", sizeof(struct ciuki_hardware_info), 4500u},

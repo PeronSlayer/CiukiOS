@@ -75,6 +75,8 @@ class TerminalTests(unittest.TestCase):
                  '-D_POSIX_C_SOURCE=200809L', '-DLUA_COMPAT_5_3', '-fsanitize=address,undefined',
                  '-fno-sanitize-recover=undefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                  '-I', str(source), '-I', str(ROOT / 'src/kernel/include')]
+        if fixture == 'terminal_disk_test':
+            sources += [ROOT / 'apps/terminal/diskcmds.c', ROOT / 'apps/terminal/diskpart.c']
         if fixture == 'terminal_native_test':
             include = temp / 'include'; include.mkdir()
             (include / 'ciuki').symlink_to(ROOT / 'sdk/sysroot-overlay/include/ciuki', target_is_directory=True)
@@ -101,6 +103,18 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('terminal-native: PASS', result.stdout)
             print(result.stdout.strip())
+
+    def test_disk_commands(self):
+        # fx-sshdisk: DISKPART, CHKDSK, DEFRAG, FSUTIL, DIR footer and VOL serial.
+        parent = ROOT / 'build/host'; parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='terminal-disk-', dir=parent) as scratch:
+            binary, env = self.build_fixture(Path(scratch), 'terminal_disk_test')
+            result = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('terminal-disk: PASS', result.stdout)
+            print(result.stdout.strip())
+        for name in ('diskcmds.c', 'diskpart.c', 'diskcmds_native.c'):
+            self.assertIn(f'../terminal/{name}', (ROOT / 'apps/desktop/build_desktop.py').read_text())
 
     def test_registration(self):
         for path in ('apps/build_apps.py', 'scripts/build_image.py'):
