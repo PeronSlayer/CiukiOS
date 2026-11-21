@@ -121,3 +121,15 @@ Round 2 committed on wt/sshchk. Owner rule: nothing half-done.
    (time field) implemented as Windows; DIR over SSH uses the session user's own regional settings now that the hive
    loads.
 7. Suites green, classification pass, report with the SSH re-checks.
+
+## Lead decisions on round 3 (2026-11-21 21:01) — round 4 (last)
+
+1. Unused-hive cache: follow Windows — unload a hive as soon as no session and no handle uses it (cache 0).
+2. ciuki-screenshot writing anywhere the kernel allows for administrators: accepted.
+3. DIR /Q /X column order: check it against an implementation that copies Windows' output (ReactOS cmd dir.c, and
+   Microsoft's dir page) and match Windows; record the source.
+4. `.DEFAULT` handles closing before the first logon: accepted.
+5. Remaining items in scope: the Open/Save dialogs follow Folder Options (hidden and protected files) like Files;
+   the deleted-key-across-logon edge case marks its subkeys deleted. The desktop-bin-full.xrgb golden belongs to the
+   suite-reds work: leave it.
+6. Suites green, report with the SSH checks.

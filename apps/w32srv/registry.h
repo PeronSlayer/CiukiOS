@@ -53,6 +53,7 @@ struct wr_mount {
     uint32_t uid; int used, created;
     int prepared;              /* profile folders exist (the hive was read from them or written once) */
     uint64_t used_at;          /* server clock of the last request that reached it (LRU) */
+    uint64_t retry_at;         /* round 4: an unload whose commit failed is retried from then on */
     struct wr_hive state;      /* hive WR_HIVE_MOUNT+m: sequence, slot, dirty, text */
     char path[128], branch[96];
     struct wr_key *stash;      /* the file's other keys, never linked into the tree */

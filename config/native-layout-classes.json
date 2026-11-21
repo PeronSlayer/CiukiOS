@@ -10496,7 +10496,8 @@
          ["deab7b40715e55903a26a1f8a48f38efa801f9474f8d2f2d962f906066decffb", [421]],
          ["ea68ead7881ad6e1ac14cc0619b510ca13d3d0d31dd4490dad8fea2157cb93de", [4]],
          ["f51b67521312213badd9cad99f5b8e3217d6fe37f8af8ec62976b37f927a9fa2", [398]],
-         ["feb2279de95198dd002639b92fa90262ee66900eaa61d169c9797b8516e60ae2", [1159]]
+         ["feb2279de95198dd002639b92fa90262ee66900eaa61d169c9797b8516e60ae2", [1159]],
+         ["f4dc0af7b69487107cab1a902ab42254e122a13a85907692a93a707e217aca39", [14]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -11341,7 +11342,8 @@
          ["f1d5cf93dd868da14f2caebe59620323c91ce349d6d3984878697724207001f9", [772]],
          ["f76413cfc0e44232fa35f0b2a55328ce2da70a215d9cc236d02d5280e9ba4928", [15]],
          ["f9ed3a74dfdeda67de8efe64d954e5163f4192bc7260cd29c6c7f990bd2b6ab8", [1146]],
-         ["fc8050eca6bceb026f3093a58e3f848f9f9247271b28a9daf36343ef6b776a33", [189]]
+         ["fc8050eca6bceb026f3093a58e3f848f9f9247271b28a9daf36343ef6b776a33", [189]],
+         ["a53b83043ecb8731bb615036e9d589a6d1ea57105b88cca1fc40c7981414fa67", [535]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -11389,7 +11391,13 @@
          ["cb6b1aa4c4f7f47e551c4ce66ef2d3a0039c9ebdfdadabd306d64d133a9c0a44", [1788]],
          ["cc1d49ca359a02e60e7496e0f9756e017d175bad090fa5b1b7128ccef9cffad8", [1040]],
          ["d6dc1a7111d3cbaffe5abcfe9b0cb7455f75a033698b7878d9c5a88054cb9af1", [1450]],
-         ["e81afdab408769570b8169fc2c7479cfbb529b72a6842b62784cf745ab15cb7c", [941]]
+         ["e81afdab408769570b8169fc2c7479cfbb529b72a6842b62784cf745ab15cb7c", [941]],
+         ["fe9779cd61f09a07a2cd1cb9b9f7656033542984b2a84f8fee3d43f59e6bebae", [11]],
+         ["f4dc0af7b69487107cab1a902ab42254e122a13a85907692a93a707e217aca39", [12]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["53d0b9ac9cb4144f9df9246fbee8ae1132a4c70ee47baa039283dec0f02aafb4", [524]]
        ]}
     ],
     "apps/libdeskui/draw.c": [

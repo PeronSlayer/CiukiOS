@@ -24,10 +24,21 @@
  * uid, named as LookupAccountSid names it), /X "Displays the short names
  * generated for non-8dot3 file names ... the short name is inserted before
  * the long name", /T:C|A|W "Specifies which time field to display or to use
- * for sorting" (creation, last access, last written). Column layout as
- * Wine's cmd (programs/cmd/directory.c WCMD_list_directory): the short name
- * left-justified in 13 columns, the owner in 23, before the name; /B turns
- * /X off, /B and /X turn /W off, /W turns /Q off; /O:D sorts by the /T field.
+ * for sorting" (creation, last access, last written). The switch
+ * interplay as Wine's cmd (programs/cmd/directory.c WCMD_list_directory):
+ * /B turns /X off, /B and /X turn /W off, /W turns /Q off; /O:D sorts by the
+ * /T field. Round 4 decision 3, column order checked against Windows: the
+ * owner is exactly 23 columns, cut and never followed by a separator when
+ * longer (Windows 10 `dir /q` captures in
+ * https://github.com/msys2/MSYS2-packages/issues/3734:
+ * "<DIR>          NT SERVICE\\TrustedInsta." and
+ * "1 229 BUILTIN\\Administrators hosts.default", backslashes doubled
+ * here), and the short name, 13 columns, comes right before the long
+ * name as Microsoft's page says ("the short name is inserted before the
+ * long name"), so after the owner when both are on. Wine prints the
+ * short name before the owner and pads the owner without cutting it;
+ * ReactOS (base/shell/cmd/dir.c) parses /Q but prints no owner and puts
+ * the short name in " %-12s" before the name.
  * The system's internal folders (/dev, /mnt, /tmp: fm_internal_attributes)
  * are hidden+system, so they appear only with /A; /S never descends into
  * them (they are mount points, which DIR /S does not follow as it does not
@@ -212,6 +223,24 @@ static int dir_details(struct dir_run *r, const char *folder, struct dir_list *l
 static void dir_display(char *out, const char *path)
 { if (fm_display_path(out, path)) snprintf(out, FM_PATH, "%s", path); }
 static void dir_lower(char *s) { for (; *s; s++) *s = (char)lower((unsigned char)*s); }
+/* round 4: text in a field of exactly `width` characters, cut or padded with
+ * spaces, counting UTF-8 characters as cmd counts WCHARs (an account named
+ * with accents keeps the columns aligned and is never cut inside a
+ * character). Returns the bytes written. */
+static size_t dir_column(char *out, size_t cap, const char *text, unsigned width)
+{
+    size_t at = 0; unsigned chars = 0;
+    if (!cap) return 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p && chars < width;) {
+        size_t n = 1;
+        while ((p[n] & 0xc0u) == 0x80u) n++;   /* continuation bytes of this character */
+        if (at + n >= cap) break;
+        memcpy(out + at, p, n); at += n; p += n; chars++;
+    }
+    while (chars < width && at + 1 < cap) { out[at++] = ' '; chars++; }
+    out[at] = 0;
+    return at;
+}
 
 /* The entries of one folder that match; prints them; 0 or -errno. */
 static int dir_folder(struct dir_run *r, const char *folder, int depth)
@@ -257,17 +286,17 @@ static int dir_folder(struct dir_run *r, const char *folder, int depth)
                 if (++column == columns || i + 1 == l.count) { snprintf(line, FM_PATH + 96, "%s\n", cell); column = 0; }
                 else snprintf(line, FM_PATH + 96, "%-*s", (int)(width + 2), cell);
             } else {
-                char when[48], size[32], columns_text[48] = "", owner[64] = "", alias[16];
+                char when[48], size[32], columns_text[128] = "", owner[64] = "", alias[16];
                 dir_when(r, dir_time(o->time_field, &it->meta), when, sizeof(when));
                 size_t at = 0;
-                if (o->short_names) {
+                if (o->owner) {   /* round 4: exactly 23 columns, cut like cmd's (NT SERVICE\TrustedInsta) */
+                    if (it->meta.owner_known && term_account_owner) term_account_owner(t, r->accounts, it->meta.uid, owner, sizeof(owner));
+                    at += dir_column(columns_text + at, sizeof(columns_text) - at, owner, 23);
+                }
+                if (o->short_names) {   /* "inserted before the long name": after the owner */
                     snprintf(alias, sizeof(alias), "%s", it->alias);
                     if (o->lower) dir_lower(alias);
-                    at += (size_t)snprintf(columns_text + at, sizeof(columns_text) - at, "%-13s", alias);
-                }
-                if (o->owner) {
-                    if (it->meta.owner_known && term_account_owner) term_account_owner(t, r->accounts, it->meta.uid, owner, sizeof(owner));
-                    snprintf(columns_text + at, sizeof(columns_text) - at, "%-23s", owner);
+                    snprintf(columns_text + at, sizeof(columns_text) - at, "%-13s", alias);
                 }
                 if (folder_entry) snprintf(line, FM_PATH + 96, "%s    <DIR>          %s%s\n", when, columns_text, name);  /* l10n-ignore: cmd's column */
                 else { dir_number(o, it->meta.size, size, sizeof(size)); snprintf(line, FM_PATH + 96, "%s %17s %s%s\n", when, size, columns_text, name); }

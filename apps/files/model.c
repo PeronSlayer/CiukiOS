@@ -11,6 +11,7 @@
 #include "text.h"
 #include "../desktop/catalog.h"
 #include "../desktop/profile.h"
+#include "../desktop/system_folders.h"
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/media.h>
 #include <ciuki/proc.h>
@@ -171,15 +172,12 @@ int fm_drop_check(char *const *sources, unsigned count, const char *destination,
     return effect == FM_EFFECT_MOVE && already == count ? -EEXIST : 0;
 }
 
+/* G2: the Recycle Bin's folder is a system folder at every volume root;
+ * fx-sshchk item 7 and round 4: dev, mnt and tmp at the root of C:. The one
+ * rule shared with the toolkit's Open/Save dialogs (system_folders.h). */
 int fm_hidden(const char *parent, const char *name)
 {
-    static const char *const hidden[] = {"dev", "mnt", "tmp"};
-    /* G2: the Recycle Bin's folder is a system folder at every volume root. */
-    if ((!strcmp(parent, "/") || fm_drive_root(parent)) && (!compare(name, RB_DIR) || !compare(name,"RECYCLER"))) return 1;
-    if (strcmp(parent, "/")) return 0;
-    for (unsigned i = 0; i < sizeof(hidden) / sizeof(hidden[0]); i++)
-        if (!compare(name, hidden[i])) return 1;
-    return 0;
+    return desk_system_folder(parent, name);
 }
 
 uint32_t fm_internal_attributes(const char *path)

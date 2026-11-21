@@ -1387,6 +1387,14 @@ _Static_assert(DU_FILE_ALLOW_MULTIPLE==32u,"G16B DU_FILE_ALLOW_MULTIPLE");
 _Static_assert(DU_FILE_READONLY_BOX==64u,"G16B DU_FILE_READONLY_BOX");
 _Static_assert(DU_FILE_READONLY==128u,"G16B DU_FILE_READONLY");
 _Static_assert(DU_FILE_CREATE_PROMPT==256u,"fx-cd2 DU_FILE_CREATE_PROMPT");
+_Static_assert(DU_FILE_FORCE_SHOW_HIDDEN==512u,"fx-sshchk round 4 DU_FILE_FORCE_SHOW_HIDDEN (OFN_FORCESHOWHIDDEN)");
+_Static_assert(DU_FILE_ATTR_READONLY==0x01u,"fx-sshchk round 4 DU_FILE_ATTR_READONLY");
+_Static_assert(DU_FILE_ATTR_HIDDEN==0x02u,"fx-sshchk round 4 DU_FILE_ATTR_HIDDEN");
+_Static_assert(DU_FILE_ATTR_SYSTEM==0x04u,"fx-sshchk round 4 DU_FILE_ATTR_SYSTEM");
+_Static_assert(DU_FILE_ATTR_KNOWN==0x80000000u,"fx-sshchk round 4 DU_FILE_ATTR_KNOWN");
+_Static_assert(sizeof(struct du_folder_view)==8,"fx-sshchk round 4 du_folder_view size");
+_Static_assert(__builtin_offsetof(struct du_folder_view,show_hidden)==0,"fx-sshchk round 4 du_folder_view.show_hidden");
+_Static_assert(__builtin_offsetof(struct du_folder_view,hide_system)==4,"fx-sshchk round 4 du_folder_view.hide_system");
 _Static_assert(DU_FONT_FIXED_CELL==2u,"G16B DU_FONT_FIXED_CELL");
 #if defined(__i386__)
 _Static_assert(sizeof(struct du_file_result)==20,"G16B du_file_result size");
@@ -1395,10 +1403,11 @@ _Static_assert(__builtin_offsetof(struct du_file_result,capacity)==4,"G16B du_fi
 _Static_assert(__builtin_offsetof(struct du_file_result,required)==8,"G16B du_file_result.required");
 _Static_assert(__builtin_offsetof(struct du_file_result,count)==12,"G16B du_file_result.count");
 _Static_assert(__builtin_offsetof(struct du_file_result,read_only)==16,"G16B du_file_result.read_only");
-_Static_assert(sizeof(struct du_file_entry)==780,"native UTF-8 file entry size");
+_Static_assert(sizeof(struct du_file_entry)==784,"native UTF-8 file entry size");
 _Static_assert(__builtin_offsetof(struct du_file_entry,name)==0,"native file entry name");
 _Static_assert(__builtin_offsetof(struct du_file_entry,directory)==768,"native file entry kind");
 _Static_assert(__builtin_offsetof(struct du_file_entry,size)==772,"native file entry size field");
+_Static_assert(__builtin_offsetof(struct du_file_entry,attributes)==780,"fx-sshchk round 4 native file entry attributes");
 _Static_assert(sizeof(struct du_file_options)==64,"G16B du_file_options size");
 _Static_assert(__builtin_offsetof(struct du_file_options,flags)==0,"G16B du_file_options.flags");
 _Static_assert(__builtin_offsetof(struct du_file_options,title)==4,"G16B du_file_options.title");

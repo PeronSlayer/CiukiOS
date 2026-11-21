@@ -15265,6 +15265,11 @@ enum du_dialog_icon { DU_DLG_ICON_NONE, DU_DLG_ICON_INFO, DU_DLG_ICON_WARNING, D
 ```
 
 Directory entries for the open/save dialog, from a replaceable lister.
+fx-sshchk round 4: attributes are the Windows FILE_ATTRIBUTE_* bits
+(DU_FILE_ATTR_HIDDEN, DU_FILE_ATTR_SYSTEM, ...) with DU_FILE_ATTR_KNOWN
+set when the lister filled them; a lister that leaves them 0 (zeroed or
+never set) lets the dialog read them from the native file information
+when the user's Folder Options would hide something.
 
 ```c
 #define DU_FILE_NAME 766
@@ -15273,9 +15278,40 @@ Directory entries for the open/save dialog, from a replaceable lister.
 255 UTF-16 units in UTF-8, matching the native file model
 
 ```c
-struct du_file_entry { char name[DU_FILE_NAME]; int directory; uint64_t size; };
+struct du_file_entry {
+    char name[DU_FILE_NAME];
+    int directory;
+    uint64_t size;
+    uint32_t attributes;
+};
+#define DU_FILE_ATTR_READONLY 0x01u
+#define DU_FILE_ATTR_HIDDEN 0x02u
+#define DU_FILE_ATTR_SYSTEM 0x04u
+#define DU_FILE_ATTR_KNOWN 0x80000000u
 typedef int (*du_lister)(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
 int du_posix_lister(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
+```
+
+fx-sshchk round 4 decision 5: the Open/Save As and Browse For Folder
+dialogs list a folder as Files does, by the user's Folder Options
+(files.view: "Show hidden files", "Hide protected operating system
+files"), as Windows' common dialogs follow Explorer's settings unless
+OFN_FORCESHOWHIDDEN is given. du_folder_view_read reads the two settings
+(both 0 when the user never saved them, Files' defaults);
+du_folder_view_filter drops, in place, the entries of folder such a view
+hides (the system's internal folders count as hidden+system,
+apps/desktop/system_folders.h) and returns the count kept; force is
+OFN_FORCESHOWHIDDEN ("a file that is marked both system and hidden is not
+shown").
+
+```c
+struct du_folder_view {
+    int show_hidden;
+    int hide_system;
+};
+void du_folder_view_read(struct du_folder_view *);
+unsigned du_folder_view_filter(const struct du_folder_view *, int force, const char *folder,
+                               struct du_file_entry *entries, unsigned count);
 
 struct du_dialog {
     enum du_dialog_kind kind;
@@ -15912,6 +15948,9 @@ not exist with the Windows wording. The New Folder button calls make_dir
 DU_FILE_CREATE_PROMPT asks before Open returns a missing file name; Yes
 returns the path without creating it, No/Cancel keep the picker open.
 FILE_MUST_EXIST takes precedence. Save As keeps its overwrite behaviour.
+The list follows the user's Folder Options for hidden and protected
+files (du_folder_view_filter); DU_FILE_FORCE_SHOW_HIDDEN is
+OFN_FORCESHOWHIDDEN. A hidden name typed in full is still found.
 Returns 0 or -errno (the folder could not be listed).
 
 ```c
@@ -15919,7 +15958,7 @@ struct du_file_filter { const char *label, *pattern; };
 enum { DU_FILE_SAVE = 1, DU_FILE_OVERWRITE_PROMPT = 2, DU_FILE_FILE_MUST_EXIST = 4,
        DU_FILE_PATH_MUST_EXIST = 8, DU_FILE_NO_NEW_FOLDER = 16,
        DU_FILE_ALLOW_MULTIPLE = 32, DU_FILE_READONLY_BOX = 64, DU_FILE_READONLY = 128,
-       DU_FILE_CREATE_PROMPT = 256 };
+       DU_FILE_CREATE_PROMPT = 256, DU_FILE_FORCE_SHOW_HIDDEN = 512 };
 typedef int (*du_mkdir_fn)(void *ctx, const char *path);
 typedef int (*du_rename_fn)(void *ctx, const char *from, const char *to);
 typedef int (*du_remove_fn)(void *ctx, const char *path);
@@ -16075,6 +16114,8 @@ DU_FOLDER_EDITBOX enables a typed destination with validation. The
 tree starts at root and opens initial. prompt is shown above
 the tree. F2 and Make New Folder edit the selected non-root name in place;
 rename_dir defaults to POSIX rename, Enter commits and Escape cancels.
+The tree follows the user's Folder Options for hidden and protected
+folders, as Files and SHBrowseForFolder do (du_folder_view_filter).
 Result: DU_EV_DIALOG index 0, text the folder path.
 
 ```c

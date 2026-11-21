@@ -84,7 +84,7 @@ static void native_cases(void){
     reg_remote_close(&stale);reg_tree_free(candidate);
     puts("H07 native: no backing access, rights, generation, staged >8192 root, revoke, cleanup PASS");
 }
-static unsigned hive_writes;static int hive_fail;
+static unsigned hive_writes,hive_attempts;static int hive_fail;
 static volatile sig_atomic_t stop_requested;
 static void stop_signal(int signal_number){(void)signal_number;stop_requested=1;}
 #define HIVE_FILES 40u
@@ -93,7 +93,7 @@ static unsigned hive_file(const char *name,int create){for(unsigned i=0;i<HIVE_F
     if(create)for(unsigned i=0;i<HIVE_FILES;i++)if(!hive_files[i].path[0]){assert(strlen(name)<160);strcpy(hive_files[i].path,name);return i;}return HIVE_FILES;}
 static int hive_read(void *p,const char *name,uint8_t **out,size_t *n){(void)p;unsigned i=hive_file(name,0);if(i==HIVE_FILES)return 0;
     *n=hive_files[i].size;*out=malloc(*n);assert(*out);memcpy(*out,hive_files[i].bytes,*n);return 1;}
-static int hive_write(void *p,const char *name,const void *v,size_t n){(void)p;if(hive_fail)return -EIO;
+static int hive_write(void *p,const char *name,const void *v,size_t n){(void)p;hive_attempts++;if(hive_fail)return -EIO;
     assert(!strncmp(name,"/System/Security/Registry/Machine/",34)||!strncmp(name,"/Windows/Profiles/u000003e8/Settings/Registry/",45)||
            !strncmp(name,"/Windows/Profiles/u000003e9/Settings/Registry/",45)||
            !strncmp(name,"/Windows/Profiles/u000003ea/Settings/Registry/",45)||   /* fx-sshchk decision 3: Carol, loaded by an administrator */
@@ -358,57 +358,125 @@ static char *sid_path(char *out,size_t cap,unsigned uid,const char *rest)
 { snprintf(out,cap,"S-1-5-21-1-2-3-%u%s",uid,rest);return out; }
 static int loaded(struct wr_server *s,unsigned uid)
 { char sid[64];return wr_mount_find(s,sid_path(sid,sizeof(sid),uid,""))>=0; }
-/* fx-sshchk round 3 decision 1: no fixed number of loaded user hives (round
- * 2 stopped at four and then answered HKCU "not found"). Every user in use
- * stays loaded; an unused hive stays cached and goes least recently used
- * first, when the idle budget needs the room or memory runs out; only when
- * memory truly runs out with every hive in use is the answer an error (8),
- * never "not found". Carol (1002) is cached, unused, from the cases before. */
+/* fx-sshchk round 3 decision 1 and round 4 decision 1: no fixed number of
+ * loaded user hives (round 2 stopped at four and then answered HKCU "not
+ * found"). Every user in use stays loaded; a hive nothing uses any more is
+ * committed and unloaded at once (Windows keeps no cache of unused hives;
+ * round 3 cached 512 KiB of them); only when memory truly runs out with
+ * every hive in use is the answer an error (8), never "not found". A hive
+ * that cannot be written stays loaded and is retried a second later. */
 static void many_users_cases(struct wr_server *s)
 {
     unsigned admin;assert(!rb_connect(&broker,1,&admin));
     char path[96];uint32_t keys[64]={0};struct w32r_reply r;
-    assert(loaded(s,1002)&&!wr_mount_held(s,(unsigned)wr_mount_find(s,"S-1-5-21-1-2-3-1002")));
-    for(unsigned uid=1010;uid<=1040;uid++){
+    assert(!loaded(s,1002));   /* Carol went with her last handle */
+    for(unsigned uid=1010;uid<=1041;uid++){
         s->now=uid;
         r=w32_call(admin,W32R_OPEN,W32R_HKU,sid_path(path,sizeof(path),uid,"\\Software"),0x20019,NULL,0);assert(!r.error);keys[uid-1010]=r.key;
     }
     unsigned used=0;for(unsigned m=0;m<s->mount_count;m++)used+=s->mounts[m].used!=0;
-    assert(used==32&&s->mount_count==32);   /* 31 users in use + Carol cached: the table is full */
-    for(unsigned uid=1010;uid<=1040;uid++)assert(loaded(s,uid));
-    /* memory runs out growing the table: the unused hive (Carol) goes, the new user loads */
-    fail_realloc=1;s->now=2000;
-    r=w32_call(admin,W32R_OPEN,W32R_HKU,sid_path(path,sizeof(path),1041,"\\Software"),0x20019,NULL,0);assert(!r.error);keys[31]=r.key;
-    assert(!loaded(s,1002)&&loaded(s,1041)&&s->mount_count==32);
+    assert(used==32&&s->mount_count==32);   /* 32 users in use: the table is full */
     /* every hive in use and no memory: a clear error, never "not found"; nothing in use was unloaded */
+    fail_realloc=1;s->now=2000;
     r=w32_call(admin,W32R_OPEN,W32R_HKU,sid_path(path,sizeof(path),1042,"\\Software"),0x20019,NULL,0);assert(r.error==8);
     r=w32_call(admin,W32R_OPEN,W32R_HKU,sid_path(path,sizeof(path),1099,"\\Software"),0x20019,NULL,0);assert(r.error==2);   /* no such account */
     for(unsigned uid=1010;uid<=1041;uid++)assert(loaded(s,uid));
     fail_realloc=0;
     r=w32_call(admin,W32R_OPEN,W32R_HKU,sid_path(path,sizeof(path),1042,"\\Software"),0x20019,NULL,0);assert(!r.error&&loaded(s,1042));keys[32]=r.key;
     assert(s->mount_count==64);
-    /* least recently used first: 1012 (used at 4000), 1011 (5000), then 1010 (6000) */
-    const unsigned order[3][2]={{1012,4000},{1011,5000},{1010,6000}};
-    for(unsigned i=0;i<3;i++){
-        unsigned uid=order[i][0];s->now=order[i][1];
-        r=w32_call(admin,W32R_CLOSE,keys[uid-1010],"",0,NULL,0);assert(!r.error);keys[uid-1010]=0;
-        r=w32_call(admin,W32R_OPEN,W32R_HKU,sid_path(path,sizeof(path),uid,""),0x20019,NULL,0);assert(!r.error);
-        r=w32_call(admin,W32R_CLOSE,r.key,"",0,NULL,0);assert(!r.error);
-    }
-    size_t one=wr_mount_size(s,(unsigned)wr_mount_find(s,"S-1-5-21-1-2-3-1010"));assert(one);
-    unsigned trigger;
-    broker.idle_hive_text=2*one;assert(!rb_connect(&broker,2,&trigger));rb_disconnect(&broker,trigger);
-    assert(!loaded(s,1012)&&loaded(s,1011)&&loaded(s,1010));
-    broker.idle_hive_text=one;assert(!rb_connect(&broker,2,&trigger));rb_disconnect(&broker,trigger);
-    assert(!loaded(s,1011)&&loaded(s,1010));
-    broker.idle_hive_text=0;assert(!rb_connect(&broker,2,&trigger));rb_disconnect(&broker,trigger);
-    assert(!loaded(s,1010));
+    /* round 4 decision 1: the last handle closes, the hive goes with that request; the others stay */
+    s->now=3000;
+    r=w32_call(admin,W32R_CLOSE,keys[2],"",0,NULL,0);assert(!r.error);keys[2]=0;
+    assert(!loaded(s,1012)&&loaded(s,1011)&&loaded(s,1013));
+    /* a failed open of a key that does not exist leaves nothing loaded either */
+    r=w32_call(admin,W32R_OPEN,W32R_HKU,sid_path(path,sizeof(path),1012,"\\NoSuchKey"),0x20019,NULL,0);assert(r.error==2);
+    assert(!loaded(s,1012));
+    /* a hive that cannot be written stays loaded (nothing is lost) and is retried a second later, not on every request */
+    r=w32_call(admin,W32R_CREATE,W32R_HKU,"S-1-5-21-1-2-3-1002\\Software\\Retry",0xf003f,NULL,0);assert(!r.error&&loaded(s,1002));
+    uint32_t retry=r.key;
+    r=w32_call(admin,W32R_SET,retry,"",0,"once",5);assert(!r.error);
+    hive_fail=1;unsigned attempts=hive_attempts;
+    r=w32_call(admin,W32R_CLOSE,retry,"",0,NULL,0);assert(!r.error);
+    assert(loaded(s,1002)&&hive_attempts==attempts+1);
+    r=w32_call(admin,W32R_OPEN,W32R_HKLM,"",0x20019,NULL,0);assert(!r.error);
+    r=w32_call(admin,W32R_CLOSE,r.key,"",0,NULL,0);assert(!r.error);
+    assert(loaded(s,1002)&&hive_attempts==attempts+1);   /* not retried within the second */
+    hive_fail=0;s->now=4000;
+    r=w32_call(admin,W32R_OPEN,W32R_HKLM,"",0x20019,NULL,0);assert(!r.error);
+    r=w32_call(admin,W32R_CLOSE,r.key,"",0,NULL,0);assert(!r.error);
+    assert(!loaded(s,1002));
+    {   unsigned carol=hive_named("u000003ea/Settings/Registry/USER.CRG.1");assert(carol<HIVE_FILES);   /* her second commit: the other slot */
+        assert(HAS_BYTES(carol,"Software\\x5cRetry]")&&HAS_BYTES(carol,"=00000003:6f6e636500"));   }
     for(unsigned uid=1013;uid<=1042;uid++)assert(loaded(s,uid));   /* in use (open handles): never unloaded */
     /* the last handles close with the administrator's link: nothing uses them any more */
     rb_disconnect(&broker,admin);
     used=0;for(unsigned m=0;m<s->mount_count;m++)used+=s->mounts[m].used!=0;assert(!used);
-    broker.idle_hive_text=RB_IDLE_HIVE_TEXT;
-    puts("fx-sshchk round 3 broker: 33 user hives loaded at once (no cap of four), unused ones cached and unloaded least recently used first, memory exhaustion unloads unused hives and then answers 8, never \"not found\" PASS");
+    puts("fx-sshchk round 3/4 broker: 33 user hives loaded at once (no cap of four), a hive unloaded with its last handle (no cache, round 4), an unwritable one kept and retried a second later, memory exhaustion with every hive in use answers 8, never \"not found\" PASS");
+}
+/* fx-sshchk round 4 decision 5: SYSTEM holds handles into a branch of
+ * Alice's file other than her own (a file can carry one: another SID's
+ * leftover branch) when Bob's console logon demotes her hive; that branch
+ * goes to the mount's stash. Through the held handle the subkeys stay
+ * reachable (open, create, count) and deleting the key marks every subkey
+ * deleted, in the stash and created since (round 3 left the stash ones live
+ * and wrote them back); the branch itself is a hive root, never deleted. */
+static void stash_delete_cases(void)
+{
+    struct rb_identity saved[3];memcpy(saved,f.peer,sizeof(saved));
+    f.peer[0]=(struct rb_identity){.uid=1000,.session=1,.interactive=1,.process_generation=1,.machine_sid={1,2,3},.volume=42,.account_generation=1,.groups={545},.group_count=1};
+    strcpy(f.peer[0].profile,"/Windows/Profiles/u000003e8");strcpy(f.peer[0].name,"Alice");
+    f.peer[1]=f.peer[0];f.peer[1].uid=1001;f.peer[1].session=2;strcpy(f.peer[1].profile,"/Windows/Profiles/u000003e9");strcpy(f.peer[1].name,"Bob");
+    f.peer[2]=(struct rb_identity){.uid=0,.process_generation=1,.machine_sid={1,2,3},.volume=42,.account_generation=1};
+    struct wr_server s;struct wr_io io={NULL,hive_read,hive_write,hive_patch,hive_sync,hive_log};assert(wr_init_secure(&s,&io,0));
+    struct rb_authority a=authority();struct rb_storage storage={.context=&f,.read=storage_read,.write=storage_write};
+    assert(!rb_init(&broker,&a,&storage,&s));
+    unsigned alice,bob,system;assert(!rb_connect(&broker,1,&alice));
+    struct w32r_reply r=w32_call(alice,W32R_OPEN,W32R_HKCU,"",0x20019,NULL,0);assert(!r.error);
+    r=w32_call(alice,W32R_CLOSE,r.key,"",0,NULL,0);assert(!r.error);
+    assert(!strcmp(s.user_branch,"S-1-5-21-1-2-3-1000"));
+    assert(wr_add_key(&s,s.roots[1],"S-1-5-21-1-2-3-1005",1));   /* the leftover branch in Alice's file */
+    assert(!rb_connect(&broker,3,&system));
+    r=w32_call(system,W32R_CREATE,W32R_HKU,"S-1-5-21-1-2-3-1005\\Probe\\Old",0xf003f,NULL,0);
+    if(r.error)printf("create err=%u\n",r.error);assert(!r.error);uint32_t old=r.key;
+    r=w32_call(system,W32R_OPEN,W32R_HKU,"S-1-5-21-1-2-3-1005\\Probe",0xf003f,NULL,0);assert(!r.error);uint32_t probe=r.key;
+    r=w32_call(system,W32R_OPEN,W32R_HKU,"S-1-5-21-1-2-3-1005",0xf003f,NULL,0);assert(!r.error);uint32_t top=r.key;
+    assert(!rb_flush(&broker));
+    rb_disconnect(&broker,alice);
+    assert(!rb_connect(&broker,2,&bob));
+    r=w32_call(bob,W32R_OPEN,W32R_HKCU,"",0x20019,NULL,0);assert(!r.error);
+    r=w32_call(bob,W32R_CLOSE,r.key,"",0,NULL,0);assert(!r.error);
+    assert(!strcmp(s.user_branch,"S-1-5-21-1-2-3-1001"));
+    int m=wr_mount_find(&s,"S-1-5-21-1-2-3-1000");assert(m>=0&&wr_mount_held(&s,(unsigned)m));   /* SYSTEM's handles keep it */
+    r=w32_call(system,W32R_OPEN,W32R_HKU,"S-1-5-21-1-2-3-1005",0x20019,NULL,0);assert(r.error==2);   /* in the stash, not under HKU */
+    /* the held handle still reaches the stash subkeys (round 3: "not found") and creates beside them */
+    r=w32_call(system,W32R_OPEN,probe,"Old",0x20019,NULL,0);assert(!r.error);
+    r=w32_call(system,W32R_CLOSE,r.key,"",0,NULL,0);assert(!r.error);
+    r=w32_call(system,W32R_CREATE,probe,"New\\Deeper",0xf003f,NULL,0);assert(!r.error);uint32_t deeper=r.key;
+    r=w32_call(system,W32R_INFO,probe,"",0,NULL,0);assert(!r.error&&r.count==2);
+    r=w32_call(system,W32R_ENUM_KEY,probe,"",0,NULL,0);assert(!r.error);
+    /* the stash branch is the top of a hive branch: never deleted */
+    r=w32_call(system,W32R_DELETE_KEY,top,"",0,NULL,0);assert(r.error==5);
+    /* deleting Probe marks its stash subkey and the ones created since deleted */
+    r=w32_call(system,W32R_DELETE_KEY,probe,"",0,NULL,0);assert(!r.error);
+    r=w32_call(system,W32R_QUERY,old,"",0,NULL,0);assert(r.error==1018);
+    r=w32_call(system,W32R_QUERY,deeper,"",0,NULL,0);assert(r.error==1018);
+    r=w32_call(system,W32R_OPEN,top,"Probe",0x20019,NULL,0);assert(r.error==2);
+    r=w32_call(system,W32R_INFO,top,"",0,NULL,0);assert(!r.error&&r.count==0);
+    rb_disconnect(&broker,system);
+    assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1000")<0);   /* unused: committed and unloaded (round 4 decision 1) */
+    /* Alice's file was written without them: after her next logon the branch has no Probe */
+    rb_disconnect(&broker,bob);
+    assert(!rb_connect(&broker,1,&alice));
+    r=w32_call(alice,W32R_OPEN,W32R_HKCU,"",0x20019,NULL,0);assert(!r.error);
+    assert(!strcmp(s.user_branch,"S-1-5-21-1-2-3-1000"));
+    assert(!rb_connect(&broker,3,&system));
+    r=w32_call(system,W32R_OPEN,W32R_HKU,"S-1-5-21-1-2-3-1005\\Probe",0x20019,NULL,0);assert(r.error==2);
+    r=w32_call(system,W32R_OPEN,W32R_HKU,"S-1-5-21-1-2-3-1005",0x20019,NULL,0);assert(!r.error);
+    rb_disconnect(&broker,system);rb_disconnect(&broker,alice);rb_destroy(&broker);wr_destroy(&s);
+    memcpy(f.peer,saved,sizeof(saved));
+    for(unsigned i=0;i<HIVE_FILES;i++)free(hive_files[i].bytes);
+    memset(hive_files,0,sizeof(hive_files));
+    puts("fx-sshchk round 4 broker: a handle held across a logon into the demoted file's other branch reaches its stash subkeys, and deleting the key marks every subkey deleted (stash and created since), written so in the user's own file PASS");
 }
 static void admin_load_cases(void)
 {
@@ -438,13 +506,12 @@ static void admin_load_cases(void)
     /* reading a user who never logged on: the default profile answers, nothing is written to Carol's profile */
     r=w32_call(admin,W32R_OPEN,W32R_HKU,"S-1-5-21-1-2-3-1002\\Software",0x20019,NULL,0);assert(!r.error);
     assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1002")==0&&wr_mount_held(&s,0));
-    r=w32_call(admin,W32R_CLOSE,r.key,"",0,NULL,0);assert(!r.error&&!wr_mount_held(&s,0));
+    /* round 4 decision 1: its last handle closed, nothing uses it: unloaded with that request (no cache) */
+    r=w32_call(admin,W32R_CLOSE,r.key,"",0,NULL,0);assert(!r.error&&wr_mount_find(&s,"S-1-5-21-1-2-3-1002")<0);
     assert(!rb_flush(&broker)&&hive_named("u000003ea")==HIVE_FILES);
     /* round 3 decision 4: reading created no folder of Carol's profile */
     assert(!prepared_for("/Windows/Profiles/u000003ea"));
-    /* round 3 decision 1: unused, it stays cached until the idle budget needs the room */
-    rb_disconnect(&broker,admin);assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1002")==0&&hive_named("u000003ea")==HIVE_FILES);
-    assert(!prepared_for("/Windows/Profiles/u000003ea"));
+    rb_disconnect(&broker,admin);assert(hive_named("u000003ea")==HIVE_FILES&&!prepared_for("/Windows/Profiles/u000003ea"));
     /* writing it: the change lands in Carol's own profile hive (applies at her next logon) */
     assert(!rb_connect(&broker,1,&admin));
     r=w32_call(admin,W32R_CREATE,W32R_HKU,"S-1-5-21-1-2-3-1002\\Control Panel\\Desktop",0xf003f,NULL,0);assert(!r.error);
@@ -453,8 +520,9 @@ static void admin_load_cases(void)
     unsigned plain;assert(!rb_connect(&broker,2,&plain));
     r=w32_call(plain,W32R_OPEN,W32R_HKU,"S-1-5-21-1-2-3-1002",0x20019,NULL,0);assert(r.error==5);
     rb_disconnect(&broker,plain);
-    assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1002")==0);
+    assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1002")==0);   /* the administrator's CREATE handle still uses it */
     rb_disconnect(&broker,admin);
+    assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1002")<0);   /* committed and unloaded with the last handle */
     assert(prepared_for("/Windows/Profiles/u000003ea"));   /* the first write created the folders */
     unsigned carol=hive_named("u000003ea/Settings/Registry/USER.CRG");assert(carol<HIVE_FILES);
     assert(HAS_BYTES(carol,"HKU\\x5cS-1-5-21-1-2-3-1002\\x5cControl Panel\\x5cDesktop]") && HAS_BYTES(carol,"=00000003:626c756500"));
@@ -472,7 +540,7 @@ static void admin_load_cases(void)
     memcpy(f.peer,saved,sizeof(saved));
     for(unsigned i=0;i<HIVE_FILES;i++)free(hive_files[i].bytes);
     memset(hive_files,0,sizeof(hive_files));
-    puts("fx-sshchk broker: an administrator loads a user who is not logged on (default profile until written, then the user's own hive; folders created by the first write, never by a read), cached when unused; non-administrators refused PASS");
+    puts("fx-sshchk broker: an administrator loads a user who is not logged on (default profile until written, then the user's own hive; folders created by the first write, never by a read), unloaded as soon as nothing uses it; non-administrators refused PASS");
 }
 static void remote_session_cases(void)
 {
@@ -529,10 +597,11 @@ static void remote_session_cases(void)
     uint32_t kept=r.key;   /* round 3 decision 2: held across both switches below */
     rb_disconnect(&broker,remote);
     /* Bob's mount becomes the primary hive in place (round 2: unmounted, his
-     * handles closed); Alice's hive, with nobody on it, becomes a mount. */
+     * handles closed); Alice's hive, with nobody on it, becomes a mount and,
+     * unused, is committed and unloaded with that request (round 4). */
     r=w32_call(other,W32R_CREATE,W32R_HKCU,"Software\\Bob",0xf003f,NULL,0);assert(!r.error&&r.disposition==2);uint32_t bob=r.key;
     assert(broker.links[other].win32&&!strcmp(s.user_branch,"S-1-5-21-1-2-3-1001")&&s.subject.uid==1001);
-    assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1001")<0&&wr_mount_find(&s,"S-1-5-21-1-2-3-1000")>=0);
+    assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1001")<0&&wr_mount_find(&s,"S-1-5-21-1-2-3-1000")<0);
     r=w32_call(other,W32R_QUERY,kept,"",0,NULL,0);assert(!r.error);   /* the handle opened on the mount still works */
     r=w32_call(other,W32R_CLOSE,bob,"",0,NULL,0);assert(!r.error);
     r=w32_call(other,W32R_OPEN,W32R_HKCU,"Software\\Bob",0x20019,NULL,0);assert(!r.error);bob=r.key;
@@ -540,7 +609,7 @@ static void remote_session_cases(void)
     /* A console logon (interactive) takes the primary hive; round 3 decision
      * 2: Bob's hive becomes a mount in place, every handle of his stays
      * open (round 2: they closed, error 6), his link continues in its own
-     * scope, and Alice's cached hive is promoted back in place. */
+     * scope, and Alice's hive is loaded again from her own file. */
     f.peer[0].session=2;assert(!rb_connect(&broker,1,&console));
     r=w32_call(console,W32R_OPEN,W32R_HKCU,"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0x20019,NULL,0);assert(!r.error);
     assert(!strcmp(s.user_branch,"S-1-5-21-1-2-3-1000")&&s.subject.uid==1000&&s.subject.session==2);
@@ -592,9 +661,8 @@ static void remote_session_cases(void)
         assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1002")<0);
     }
     r=w32_call(other,W32R_CLOSE,bob,"",0,NULL,0);assert(!r.error);
-    rb_disconnect(&broker,other);assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1001")>=0);   /* unused: cached */
-    broker.idle_hive_text=0;unsigned trigger;assert(!rb_connect(&broker,2,&trigger));rb_disconnect(&broker,trigger);
-    assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1001")<0);   /* no session, no handle: unloaded when the room is needed */
+    rb_disconnect(&broker,other);
+    assert(wr_mount_find(&s,"S-1-5-21-1-2-3-1001")<0);   /* round 4: no session, no handle: unloaded at once (no cache) */
     rb_disconnect(&broker,console);rb_destroy(&broker);wr_destroy(&s);
     memcpy(f.peer,saved,sizeof(saved));
     for(unsigned i=0;i<HIVE_FILES;i++)free(hive_files[i].bytes);
@@ -654,7 +722,7 @@ int main(void){
     for(unsigned i=0;i<3;i++){f.live[i]=1;f.peer[i]=(struct rb_identity){.uid=1000+i,.session=1+i,.groups={545},.group_count=1,.process_generation=1,.machine_sid={1,2,3},.volume=42,.account_generation=1};}
     for(unsigned i=0;i<2;i++){struct rt *t=reg_tree_new(i?"Programs":"System");assert(t);f.roots[i]=reg_serialise(t,NULL,&f.lengths[i]);assert(f.roots[i]);reg_tree_free(t);}
     struct rb_authority a=authority();struct rb_storage s={.context=&f,.read=storage_read,.write=storage_write};
-    assert(!rb_init(&broker,&a,&s,NULL));native_cases();win32_cases();rb_destroy(&broker);native_profile_cases();remote_session_cases();admin_load_cases();restart_cases();
+    assert(!rb_init(&broker,&a,&s,NULL));native_cases();win32_cases();rb_destroy(&broker);native_profile_cases();remote_session_cases();stash_delete_cases();admin_load_cases();restart_cases();
     free(f.user_file);
     for(unsigned i=0;i<2;i++)free(f.roots[i]);for(unsigned i=0;i<3;i++)assert(!f.refs[i]);
     puts("H07 broker production: PASS");return 0;

@@ -142,6 +142,39 @@ Sources (round 3):
   every shell view (folders, Find, the desktop, which is a shell folder view) applies —
   <https://learn.microsoft.com/windows/win32/api/shlobj_core/ns-shlobj_core-shellstatea>.
 
+## Round 4 (the lead's decisions on round 3, 2026-11-21 21:01)
+
+| # | Decision | Round 3 | After (host-verified) |
+| --- | --- | --- | --- |
+| 1 | no cache of unused hives | unused mounts kept up to 512 KiB of hive text (`idle_hive_text`) | `trim_mounts` commits and unloads every mount that no link of its user and no handle uses, least recently used first, after each Win32 registry request (`rb_exchange`), when a link ends (`rb_disconnect`) and on memory exhaustion (then retry); a mount in use is never unloaded. A mount whose commit fails stays loaded (nothing is lost) and is retried one second later (`retry_at`), not on every request. `idle_hive_text` and `RB_IDLE_HIVE_TEXT` are gone. |
+| 2 | ciuki-screenshot anywhere the kernel allows | — | accepted as is. |
+| 3 | DIR /Q /X column order | short name (13) then owner (23, padded, never cut), as Wine | owner first, exactly 23 columns, cut when longer and followed directly by the name (Windows: `NT SERVICE\TrustedInsta.`), then the 13-column short name right before the long name, as Microsoft's `/x` text says ("the short name is inserted before the long name"). |
+| 4 | `.DEFAULT` handles closing before the first logon | — | accepted as is. |
+| 5a | Open/Save As and Browse For Folder follow Folder Options | every entry the lister returned was shown (the Open dialog listed `dev`, `mnt`, `tmp`, `RECYCLED` and hidden files) | `du_folder_view_read` reads the user's `files.view` (the session's, else the machine copy an earlier release wrote; defaults as Files: hidden items hidden, system items shown) when the dialog opens; `du_folder_view_filter` drops what such a view hides (hidden attribute without "Show hidden files", system attribute with "Hide protected operating system files", the internal folders as hidden+system through `apps/desktop/system_folders.h`, which Files' `fm_hidden` now also uses). `du_file_entry.attributes` (Windows bits, `DU_FILE_ATTR_KNOWN` when the lister filled them) carries them; unknown ones are read from the native file information only when the view would hide something. `DU_FILE_FORCE_SHOW_HIDDEN` is OFN_FORCESHOWHIDDEN (hidden and system shown, hidden+system never). A hidden name typed in full is still found (the existence check lists the folder again when the view hid entries). |
+| 5b | deleted key across a logon | a key reached through a handle held across the logon that demoted its hive: its subkeys in the mount's stash stayed live and were written back | the stash is a second list for the keys of a demoted file outside its HKU branch (`stash_of`): `wr_child`, ENUM_KEY and INFO see the stash subkeys, DELETE_KEY marks every descendant deleted in both lists (the hive text accounted), so the user's own file is written without them; the branch top is a hive root (`predefined`) and is never deleted. |
+
+Sources (round 4):
+- Microsoft Learn, OPENFILENAMEA, `Flags`: "OFN_FORCESHOWHIDDEN Forces the showing of system and
+  hidden files, thus overriding the user setting to show or not show hidden files. However, a file
+  that is marked both system and hidden is not shown." —
+  <https://learn.microsoft.com/windows/win32/api/commdlg/ns-commdlg-openfilenamea>. Without the
+  flag the common dialog follows the user's Explorer setting (SHELLFLAGSTATE `fShowAllObjects`,
+  `fShowSysFiles`, <https://learn.microsoft.com/windows/win32/api/shlobj_core/ns-shlobj_core-shellflagstate>),
+  the setting CiukiOS keeps in `files.view`.
+- Windows `dir /q` output, Windows 10 (Lithuanian and Russian locales), quoted in MSYS2-packages
+  issue 3734 (<https://github.com/msys2/MSYS2-packages/issues/3734>):
+  `2023-08-17  20:17    <DIR>          NT SERVICE\TrustedInsta.` and
+  `2022-06-29  19:10             1 229 BUILTIN\Administrators hosts.default`: the owner field is
+  23 columns, cut, with no separator before the name (22-character owner: one space; 19: four).
+- Microsoft Learn, "dir", `/x`: "the short name is inserted before the long name" (cited in round 3):
+  with `/q` too, the short name stays next to the long name, after the owner.
+- ReactOS `base/shell/cmd/dir.c` (<https://github.com/reactos/reactos/blob/master/base/shell/cmd/dir.c>):
+  parses `/Q` (`bUser`) but prints no owner; `/X` prints `" %-12s"` before the long name in
+  `DirPrintNewList`. Wine prints the short name before the owner (round 3). No source shows native
+  cmd with both switches; the order follows Microsoft's text and the measured owner width.
+- Windows 98 Resource Kit ch. 31 (round 3) and RegUnLoadKey (round 3): a hive nothing uses is
+  unloaded; Windows keeps no cache of unused user hives (lead decision 1).
+
 ## What the lead checks over SSH (after the package)
 
 1. `startup` and `startup list` exit 0 and list the Run/StartUp entries (Control Panel Startup tab
@@ -210,3 +243,20 @@ Round 3 (same package):
 19. Over SSH under an Italian account: `dir C:\` dates `dd/MM/yyyy` and 24-hour times; switch that
     account's Regional Settings to English (United States): `M/d/yyyy` four-digit, `hh:mm AM/PM`.
 
+Round 4 (same package):
+
+20. Six accounts as in check 13, then close the session: the SSH log shows `user hive unloaded` for
+    each user right after the request that closed their last key (round 3: kept until 512 KiB of
+    unused hives); `reg query HKU` lists only the logged-on users' SIDs and `.DEFAULT`.
+21. `dir /q /x "C:\Program Files"`: `<computer>\<account>` (or `NT AUTHORITY\SYSTEM`) in a
+    23-column field, then the `PROGRA~1`-style alias, then the long name; an owner longer than 23
+    characters (an account with a long name) is cut and touches the alias column.
+22. Notepad (CiukNote) File > Open at `C:\`: no `dev`, `mnt`, `tmp`, `RECYCLED`; a file given the
+    hidden attribute (`attrib +h C:\Documents\x.txt`) is not listed in `C:\Documents` but opens when
+    `x.txt` is typed in File name. Folder Options > Show hidden files on, Hide protected operating
+    system files off: the next Open dialog lists them; Files' Copy To Folder tree follows the same
+    setting.
+23. The deleted-key case needs a handle held across a console logon by a running program; it is
+    covered on the host only (`stash_delete_cases` in `tests/host/security/win32_broker_test.c`).
+    Over SSH: after any logon switch, `reg query HKU\S-1-5-21-…-<rid>` of the demoted user still
+    answers, and nothing deleted before the switch reappears after that user's next logon.

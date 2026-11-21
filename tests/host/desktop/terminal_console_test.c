@@ -383,10 +383,11 @@ static int dir_short_name(void *ctx, const char *path, char out[16])
     if (strstr(path, "report.txt")) { snprintf(out, 16, "REPORT.TXT"); return 0; }   /* already 8.3: no short name shown */
     return -ENOENT;
 }
+static int dir_long_owner;   /* round 4: an account name that makes the owner longer than 23 columns */
 static int dir_accounts(void *ctx, struct cpa_request *q, struct cpa_view *v)
 {
     (void)ctx; assert(q->action == CPA_READ); memset(v, 0, sizeof(*v));
-    v->count = 2; v->records[0].uid = 1000; snprintf(v->records[0].name, CPA_NAME, "CiukiUser");
+    v->count = 2; v->records[0].uid = 1000; snprintf(v->records[0].name, CPA_NAME, dir_long_owner == 2 ? "Niccol\xc3\xb2" : dir_long_owner == 3 ? "Administrat\xc3\xb2reBis" : dir_long_owner ? "AdministratorePrincipale" : "CiukiUser");
     v->records[1].uid = 1001; snprintf(v->records[1].name, CPA_NAME, "Guest"); v->valid = 1;
     return 0;
 }
@@ -439,7 +440,21 @@ static void dir_round3(void)
     assert(single("DIR /X /B", &o) == 0); LACKS(o, "PROGRA~1"); free(o);   /* /B drops /X */
     assert(single("DIR /X /W", &o) == 0); HAS(o, "PROGRA~1     Program Files\n"); LACKS(o, "[Program Files]"); free(o);   /* /X drops /W */
     session_users = &dir_users;
-    assert(single("DIR /X /Q Progress.txt", &o) == 0); HAS(o, "               123 PROGRE~1.TXT CIUKI-T23\\CiukiUser    Progress.txt\n"); free(o);
+    /* round 4 decision 3: the owner (23 columns, cut) first, the short name right before the long name, as Windows */
+    assert(single("DIR /X /Q Progress.txt", &o) == 0); HAS(o, "               123 CIUKI-T23\\CiukiUser    PROGRE~1.TXT Progress.txt\n"); free(o);
+    assert(single("DIR /Q /X", &o) == 0);
+    HAS(o, "    <DIR>                                 PROGRA~1     Program Files\n");   /* unknown owner: 23 blank columns */
+    HAS(o, "                12 NT AUTHORITY\\SYSTEM                 report.txt\n");   /* already 8.3: 13 blank columns */
+    free(o);
+    dir_long_owner = 1;   /* an owner longer than 23 columns is cut, the name follows with no separator */
+    assert(single("DIR /Q Progress.txt", &o) == 0); HAS(o, "               123 CIUKI-T23\\AdministratorProgress.txt\n"); free(o);
+    assert(single("DIR /Q /X Progress.txt", &o) == 0); HAS(o, "               123 CIUKI-T23\\AdministratorPROGRE~1.TXT Progress.txt\n"); free(o);
+    /* UTF-8 owners: padded and cut by characters, never inside one */
+    dir_long_owner = 2;
+    assert(single("DIR /Q Progress.txt", &o) == 0); HAS(o, "               123 CIUKI-T23\\Niccol\xc3\xb2      Progress.txt\n"); free(o);
+    dir_long_owner = 3;
+    assert(single("DIR /Q Progress.txt", &o) == 0); HAS(o, "               123 CIUKI-T23\\Administrat\xc3\xb2rProgress.txt\n"); free(o);
+    dir_long_owner = 0;
     session_users = NULL;
     unsetenv("CIUKI_PROFILE_SETTINGS"); unsetenv("LC_ALL"); remove(cfg);
 }

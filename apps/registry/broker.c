@@ -111,7 +111,6 @@ int rb_init(struct rb_broker *b,const struct rb_authority *a,const struct rb_sto
        !s||!s->read||!s->write)return -EINVAL;
     int e=a->registry_role(a->context);if(e)return e;
     memset(b,0,sizeof(*b));b->authority=*a;b->storage=*s;b->win32=w;b->active_link=-1;
-    b->idle_hive_text=RB_IDLE_HIVE_TEXT;
     if(w){b->raw_io=w->io;w->io=(struct wr_io){b,scoped_read,scoped_write,scoped_patch,scoped_sync,scoped_log};
           w->mount_prepare=prepare_profile;w->mount_context=b;}
     return 0;
@@ -126,25 +125,30 @@ static int mount_in_use(const struct rb_broker *b,unsigned m)
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(b->links[i].retained&&b->links[i].identity.uid==s->mounts[m].uid)return 1;
     return wr_mount_held(s,m);
 }
-/* Unused mounts are committed and stay loaded as a cache of at most
- * idle_hive_text bytes of hive text; beyond it, or for every unused mount
- * when `all` (memory ran out), the least recently used goes first. A mount
- * in use is never unloaded; one that cannot be written stays loaded. The
- * number unloaded. */
-static unsigned trim_mounts(struct rb_broker *b,int all)
+/* Round 4 decision 1: Windows unloads a user's hive as soon as no session
+ * and no handle uses it (logoff, RegUnLoadKey), with no cache of unused
+ * hives. Every unused mount is committed and unloaded, least recently used
+ * first; a mount in use is never unloaded. One whose commit fails stays
+ * loaded (its data is not lost) and is retried RB_UNLOAD_RETRY_MS later,
+ * not on every request (each attempt is a write and two fsyncs). The number
+ * unloaded. */
+#define RB_UNLOAD_RETRY_MS 1000u
+static unsigned trim_mounts(struct rb_broker *b)
 {
     struct wr_server *s=b->win32;unsigned unloaded=0;
     if(!s||b->faulted)return 0;
     for(;;){
-        size_t idle=0;int lru=-1;
+        int lru=-1;
         for(unsigned m=0;s->mounts&&m<s->mount_count;m++){
-            if(!s->mounts[m].used||mount_in_use(b,m))continue;
-            idle+=wr_mount_size(s,m);
+            if(!s->mounts[m].used||s->now<s->mounts[m].retry_at||mount_in_use(b,m))continue;
             if(lru<0||s->mounts[m].used_at<s->mounts[lru].used_at)lru=(int)m;
         }
-        if(lru<0||(!all&&idle<=b->idle_hive_text))return unloaded;
+        if(lru<0)return unloaded;
         int k=b->maintenance;b->maintenance=1;uint32_t e=wr_unmount_profile(s,(unsigned)lru);b->maintenance=k;
-        if(e){fprintf(stderr,"[registry] user hive unload uid=%u error=%u\n",s->mounts[lru].uid,e);return unloaded;}
+        if(e){
+            fprintf(stderr,"[registry] user hive unload uid=%u error=%u\n",s->mounts[lru].uid,e);
+            s->mounts[lru].retry_at=s->now+RB_UNLOAD_RETRY_MS;continue;
+        }
         fprintf(stderr,"[registry] user hive unloaded slot=%d\n",lru);
         unloaded++;
     }
@@ -159,7 +163,7 @@ void rb_disconnect(struct rb_broker *b,unsigned slot)
         b->authority.release(b->authority.context,l->retained);
     }
     l->retained=0;
-    if(had)(void)trim_mounts(b,0);
+    if(had)(void)trim_mounts(b);
     discard(l);snapshot_drop(l);free(l->reply);memset(l,0,sizeof(*l));
 }
 /* fx-acc4: the hives commit lazily, the w32srv-era rule (apps/w32srv/registry.c
@@ -224,7 +228,7 @@ int rb_bind_hive(struct rb_broker *b,const struct rb_identity *c)
         int k=b->maintenance;b->maintenance=1;
         e=wr_switch_profile(s,label,c->profile,sid,s->subject.uid,s->user_branch);
         b->maintenance=k;
-        if(e!=8||!trim_mounts(b,1))break;   /* memory: unload unused mounts, least recently used first, and retry */
+        if(e!=8||!trim_mounts(b))break;   /* memory: unload unused mounts, least recently used first, and retry */
     }
     if(e==183)return -EBUSY;   /* a branch of the profile's file is another user's loaded hive: served in scope */
     if(e)return e==8?-ENOMEM:-EIO;
@@ -351,13 +355,12 @@ static uint32_t mount_user(struct rb_broker *b,const struct rb_identity *who)
         int k=b->maintenance;b->maintenance=1;
         e=wr_mount_profile(s,who->uid,sid,who->profile,&slot);
         b->maintenance=k;
-        if(e!=8||!trim_mounts(b,1))break;   /* memory: unload unused mounts, least recently used first, and retry */
+        if(e!=8||!trim_mounts(b))break;   /* memory: unload unused mounts, least recently used first, and retry */
     }
     if(e==183)return 0;
     if(e){fprintf(stderr,"[registry] user hive mount uid=%u error=%u\n",who->uid,e);return e==8?8:1016;}
     fprintf(stderr,"[registry] user hive mounted uid=%u slot=%u\n",who->uid,slot);
-    (void)trim_mounts(b,0);
-    return 0;
+    return 0;   /* in use from the request's handle on; rb_exchange trims after it */
 }
 static int caller_admin(const struct rb_identity *c)
 {
@@ -533,5 +536,9 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
     }else if(!e&&l->snapshot)e=-EBUSY;
     else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
     if(e){*used=0;if(e==-ESRCH||e==-EACCES){snapshot_drop(l);discard(l);free(l->reply);l->reply=NULL;l->reply_bytes=0;}}
+    /* round 4 decision 1: a hive this request left unused (its last handle
+     * closed, a failed open, a logon that demoted a user with no session) is
+     * unloaded now, still in this live request's scope */
+    if(op>=RB_WIN32&&b->win32&&b->win32->mount_count)(void)trim_mounts(b);
     b->active_link=-1;b->busy=0;return e;
 }

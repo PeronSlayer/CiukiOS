@@ -67,10 +67,22 @@ static size_t key_path_size(struct wr_key *k)
     while (k->parent) { k = k->parent; n += 4 + escaped(k->name); }
     return n;
 }
+/* fx-sshchk round 4 decision 5: a mounted hive's keys outside its HKU
+ * branch (a demoted user's HKU root and .DEFAULT) live in the mount's stash,
+ * still reachable through a handle opened before the logon that demoted
+ * them; their subkeys are there or, created since, in s->keys. The second
+ * list that can hold k's subkeys, NULL for any other key. */
+static struct wr_key *stash_of(const struct wr_server *s, const struct wr_key *k)
+{
+    if (!k || k->hive < WR_HIVE_MOUNT || !s->mounts) return NULL;
+    unsigned m = k->hive - WR_HIVE_MOUNT;
+    return m < s->mount_count && s->mounts[m].used ? s->mounts[m].stash : NULL;
+}
 struct wr_key *wr_child(struct wr_server *s, struct wr_key *parent, const char *name)
 {
-    for (struct wr_key *k = s->keys; k; k = k->next)
-        if (!k->deleted && k->parent == parent && wr_equal(k->name, name)) return k;
+    for (unsigned l = 0; l < 2; l++)
+        for (struct wr_key *k = l ? stash_of(s, parent) : s->keys; k; k = k->next)
+            if (!k->deleted && k->parent == parent && wr_equal(k->name, name)) return k;
     return NULL;
 }
 static void dirty(struct wr_server *s, unsigned h)
@@ -362,6 +374,7 @@ static int predefined(struct wr_server *s, struct wr_key *k)
            k == wr_child(s, s->roots[1], ".DEFAULT") ||
            (s->secured&&k==wr_child(s,s->roots[1],s->user_branch)) ||
            (s->secured&&k->parent&&k->parent==s->roots[1]) ||   /* fx-sshchk decision 3: every loaded user hive's root */
+           (k->hive>=WR_HIVE_MOUNT&&k->parent&&!k->parent->parent) ||   /* round 4: a demoted file's .DEFAULT in its stash */
            (software && k == wr_child(s, software, "Classes"));
 }
 static int compat_protected(struct wr_server *s,struct wr_key *k,const char *path,int ancestor)
@@ -577,7 +590,12 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         if ((!*path && ((a.key & 0x80000000u) || predefined(s, k))) || !WR_PERSISTENT(k->hive)) { r.error = 5; goto done; }
         uint32_t d; r.error = walk(s, k, path, 0, &k, &d); if (r.error) goto done;
         if(s->secured&&predefined(s,k)){r.error=5;goto done;}
-        for (struct wr_key *x = s->keys; x; x = x->next) if (!x->deleted && descendant(x, k)) {
+        /* round 4 decision 5: a key in a mount's stash (reached through a
+         * handle held across a logon) takes its stash subkeys with it; they
+         * stay there marked deleted (never written) until the hive unloads. */
+        struct wr_key *stash = stash_of(s, k);
+        for (unsigned l = 0; l < 2; l++)
+        for (struct wr_key *x = l ? stash : s->keys; x; x = x->next) if (!x->deleted && descendant(x, k)) {
             struct wr_hive *state = wr_hive_at(s, x->hive);
             if (state) {
                 state->text -= key_path_size(x) + 3;
@@ -588,7 +606,8 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         dirty(s, k->hive); collect_deleted(s);
     } else if (a.op == W32R_ENUM_KEY) {
         struct wr_key *found = NULL; uint32_t i = 0;
-        for (struct wr_key *x = s->keys; x; x = x->next) if (!x->deleted && x->parent == k && !wr_key_policy(s,x,0) && i++ == a.index) { found = x; break; }
+        for (unsigned l = 0; l < 2 && !found; l++)
+            for (struct wr_key *x = l ? stash_of(s, k) : s->keys; x; x = x->next) if (!x->deleted && x->parent == k && !wr_key_policy(s,x,0) && i++ == a.index) { found = x; break; }
         if (!found) r.error = 259;
         else { r.name_bytes = strlen(found->name); if (cap < sizeof(r) + r.name_bytes + 1) r.error = 87; else memcpy(bytes, found->name, r.name_bytes + 1); }
     } else if (a.op == W32R_ENUM_VALUE) {
@@ -600,7 +619,8 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
             else { memcpy(bytes, v->name, r.name_bytes + 1); if (v->bytes) memcpy(bytes + r.name_bytes + 1, v->data, v->bytes); }
         }
     } else if (a.op == W32R_INFO) {
-        for (struct wr_key *x = s->keys; x; x = x->next) if (!x->deleted && x->parent == k && !wr_key_policy(s,x,0)) { r.count++; uint32_t len = characters(x->name, a.flags != 0); if (len > r.max_name) r.max_name = len; }
+        for (unsigned l = 0; l < 2; l++)
+        for (struct wr_key *x = l ? stash_of(s, k) : s->keys; x; x = x->next) if (!x->deleted && x->parent == k && !wr_key_policy(s,x,0)) { r.count++; uint32_t len = characters(x->name, a.flags != 0); if (len > r.max_name) r.max_name = len; }
         for (struct wr_value *v = k->values; v; v = v->next) {
             r.disposition++; uint32_t len = characters(v->name, a.flags != 0); if (len > r.name_bytes) r.name_bytes = len;
             uint32_t bytes = !a.flags && (v->type == 1 || v->type == 2 || v->type == 7) ? (v->bytes + 1) / 2 : v->bytes;

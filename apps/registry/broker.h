@@ -68,11 +68,7 @@ struct rb_broker {
     struct rb_checker *checker;
     /* fx-bc-st2: System Recovery capture (recovery.h); NULL refuses it. */
     struct rb_recovery *recovery;
-    /* fx-sshchk round 3 decision 1: hive text of unused user-hive mounts
-     * kept loaded (RB_IDLE_HIVE_TEXT by rb_init); see trim_mounts. */
-    size_t idle_hive_text;
 };
-#define RB_IDLE_HIVE_TEXT (512u * 1024u)
 void rb_storage_posix(struct rb_storage *);
 int rb_init(struct rb_broker *,const struct rb_authority *,const struct rb_storage *,struct wr_server *);
 void rb_destroy(struct rb_broker *);
@@ -93,10 +89,11 @@ int rb_stop_step(struct rb_broker *,struct rb_stop *,uint64_t now);
  * user's (or the first user's); every other user's own hive is mounted
  * beside it under HKU\<SID> (wr_mount_profile), and an administrator's
  * HKU\<SID> access loads a user who is not logged on. A mount stays while a
- * link of its user or an open handle uses it; unused ones are cached up to
- * idle_hive_text and unloaded least recently used first, also when memory
- * runs out (then 8, never "not found"). A console logon demotes the previous
- * primary user's hive to a mount in place: no handle closes. */
+ * link of its user or an open handle uses it; round 4 decision 1 (Windows:
+ * no cache) commits and unloads it after the request, link exit or logon
+ * that left it unused. Memory exhaustion answers 8, never "not found". A
+ * console logon demotes the previous primary user's hive to a mount in
+ * place: no handle closes. */
 /* Single active interactive session, as frozen by the security contract.
  * The caller provides an already broker-loaded private hive. No path or uid
  * can be chosen by request bytes. Bind only while no client links exist. */

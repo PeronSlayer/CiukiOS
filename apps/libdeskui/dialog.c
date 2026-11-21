@@ -8,6 +8,8 @@
 #include "l10n.h"
 #include "../desktop/documents.h"
 #include "../desktop/sounds.h"
+#include "../desktop/personal_dir.h"
+#include "../desktop/system_folders.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -18,6 +20,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 int ciuki_devctl(int, uint32_t, void *, uint32_t);
+#endif
+#if defined(__ciuki__) || defined(__i386__)
+#include <ciuki/fileinfo.h>
+#define DU_NATIVE_ATTRIBUTES 1
 #endif
 
 #define TITLE_H (DESK_FRAME_TITLE - 3)   /* the window frame: body at box.y + 24 */
@@ -501,9 +507,83 @@ int du_posix_lister(void *ctx, const char *path, struct du_file_entry *out, unsi
         struct du_file_entry *f = &out[(*count)++];
         snprintf(f->name, sizeof(f->name), "%s", e->d_name);
         f->directory = S_ISDIR(st.st_mode); f->size = (uint64_t)st.st_size;
+        f->attributes = 0;   /* round 4: read by du_folder_view_filter only when the view hides something */
     }
     closedir(dir);
     return 0;
+}
+
+/* fx-sshchk round 4 decision 5: the dialogs follow Folder Options.
+ * Microsoft, OPENFILENAMEA (commdlg.h), Flags: "OFN_FORCESHOWHIDDEN Forces
+ * the showing of system and hidden files, thus overriding the user setting
+ * to show or not show hidden files. However, a file that is marked both
+ * system and hidden is not shown." (https://learn.microsoft.com/en-us/
+ * windows/win32/api/commdlg/ns-commdlg-openfilenamea): without it Open and
+ * Save As list a folder by the user's Explorer settings, the
+ * SHELLFLAGSTATE fShowAllObjects / fShowSysFiles pair that Folder Options
+ * writes (https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/
+ * ns-shlobj_core-shellflagstate). CiukiOS keeps that pair in the user's
+ * files.view (apps/files/transfer.c view_read: "CiukiFilesView1\n" then
+ * show_hidden, hide_system, ... as digits), read here at each dialog's
+ * start as the shell view reads the settings when it is created. */
+static const char du_view_header[] = "CiukiFilesView1\n";
+/* 0 read, 1 absent or not a Folder Options file. */
+static int view_file(const char *path, struct du_folder_view *v)
+{
+    if (!path) return 1;
+    FILE *file = fopen(path, "rb");
+    if (!file) return 1;
+    char text[64]; size_t used = fread(text, 1, sizeof(text), file);
+    fclose(file);
+    size_t at = sizeof(du_view_header) - 1;
+    if ((used != at + 5 && used != at + 7) || memcmp(text, du_view_header, at) || text[used - 1] != '\n') return 1;
+    for (size_t k = at; k < used - 1; k++) if (text[k] != '0' && text[k] != '1') return 1;
+    v->show_hidden = text[at] - '0'; v->hide_system = text[at + 1] - '0';
+    return 0;
+}
+void du_folder_view_read(struct du_folder_view *v)
+{
+    v->show_hidden = v->hide_system = 0;   /* Files' defaults (fm_init) */
+    char path[DU_TEXT_MAX];
+    if (!view_file(desk_session_path(path, sizeof(path), "files.view"), v)) return;
+    (void)view_file(desk_session_legacy(path, sizeof(path), "files.view"), v);   /* the copy an earlier release wrote */
+}
+/* The Windows attribute bits of a native path, DU_FILE_ATTR_KNOWN set; 0
+ * when it cannot be read (then nothing is hidden on its account). */
+static uint32_t native_attributes(const char *path)
+{
+#ifdef DU_NATIVE_ATTRIBUTES
+    struct ciuki_file_info info;
+    if (!ciuki_file_info_get(path, &info)) return info.attributes | DU_FILE_ATTR_KNOWN;
+    return 0;
+#else
+    struct stat st;   /* the host build's mapping (apps/files/vfs.c): read-only only */
+    return stat(path, &st) ? 0 : ((st.st_mode & 0200) ? 0u : DU_FILE_ATTR_READONLY) | DU_FILE_ATTR_KNOWN;
+#endif
+}
+unsigned du_folder_view_filter(const struct du_folder_view *v, int force, const char *folder,
+                               struct du_file_entry *entries, unsigned count)
+{
+    int show_hidden = force || v->show_hidden, hide_system = !force && v->hide_system;
+    if (!folder || !entries || (show_hidden && !hide_system && !force)) return count;   /* such a view hides nothing */
+    unsigned kept = 0;
+    for (unsigned i = 0; i < count; i++) {
+        uint32_t a = entries[i].attributes;
+        if (!(a & DU_FILE_ATTR_KNOWN) && folder[0] == '/') {
+            char full[DU_TEXT_MAX];
+            size_t n = strlen(folder);
+            if (snprintf(full, sizeof(full), "%s%s%s", folder, n && folder[n - 1] == '/' ? "" : "/", entries[i].name) < (int)sizeof(full))
+                a = native_attributes(full);
+            entries[i].attributes = a;   /* asked once per listing */
+        }
+        if (desk_system_folder(folder, entries[i].name)) a |= DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM;
+        int hidden = force ? (a & (DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM)) == (DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM)
+                           : (!show_hidden && (a & DU_FILE_ATTR_HIDDEN)) || (hide_system && (a & DU_FILE_ATTR_SYSTEM));
+        if (hidden) continue;
+        if (kept != i) entries[kept] = entries[i];
+        kept++;
+    }
+    return kept;
 }
 
 static int posix_mkdir(void *ctx, const char *path)
@@ -568,6 +648,8 @@ struct file_state {
     unsigned drive_place[26];              /* My Computer list row -> live Places entry */
     unsigned look_count;
     int panel_dx, panel_dy, panel_w, panel_h;
+    struct du_folder_view view;            /* fx-sshchk round 4: the user's Folder Options at the dialog's start */
+    unsigned view_hid;                     /* entries of the current folder they hide */
     char title[96];
     /* fx-owned-dialogs-2: a prompt or message waiting to open as a dialog
      * owned by the file dialog (the Save As overwrite prompt, OFN_*PROMPT
@@ -711,8 +793,13 @@ static int navigate(struct du_ui *u, const char *path)
     struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d);
     unsigned count = 0;
     /* An empty private location identifies the virtual My Computer view. */
+    /* round 4: a lister that does not set attributes leaves them unknown, never the previous folder's */
+    for (unsigned i = 0; path[0] && i < DU_FILE_ENTRIES; i++) d->entries[i].attributes = 0;
     int r = path[0] ? d->lister(d->lister_ctx, path, d->entries, DU_FILE_ENTRIES, &count) : 0;
     if (r) return r;
+    unsigned listed = count;
+    if (path[0]) count = du_folder_view_filter(&f->view, (f->flags & DU_FILE_FORCE_SHOW_HIDDEN) != 0, path, d->entries, count);   /* round 4: Folder Options */
+    f->view_hid = listed - count;
     /* Insertion sort: deterministic order independent of enumeration. */
     for (unsigned i = 1; i < count; i++) {
         struct du_file_entry key = d->entries[i]; unsigned j = i;
@@ -826,6 +913,7 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     f->rename_item = o->rename_item ? o->rename_item : posix_rename;
     f->remove_item = o->remove_item ? o->remove_item : posix_remove;
     f->operation_ctx = o->operation_ctx;
+    du_folder_view_read(&f->view);
     f->flags = o->flags; f->result = o->result; f->anchor = -1; f->make_dir = o->make_dir ? o->make_dir : posix_mkdir; f->make_dir_ctx = o->make_dir ? o->make_dir_ctx : NULL;
     snprintf(f->title, sizeof(f->title), "%s", title);
     const char *ext = o->default_ext;
@@ -1211,7 +1299,10 @@ static int lookup(struct du_ui *u, const char *path)
     if (!parent[0]) strcpy(parent, "/");
     const struct du_file_entry *list = d->entries; unsigned count = d->entry_count;
     struct du_file_entry *scratch = NULL;
-    if (strcmp(parent, d->folder)) {
+    /* round 4: the shown entries omit what Folder Options hide; a name typed
+     * in full is looked up among all of them, as Windows opens a hidden file
+     * named in the box */
+    if (strcmp(parent, d->folder) || FILE_STATE(d)->view_hid) {
         scratch = calloc(DU_FILE_ENTRIES, sizeof(*scratch));
         if (!scratch) return -ENOMEM;
         unsigned c = 0; int r = d->lister(d->lister_ctx, parent, scratch, DU_FILE_ENTRIES, &c);
