@@ -28,7 +28,11 @@ struct mesa_drm_config {
 /* fx-q3perf4: vertex_checks/target_checks count the CiukiOS preflight's
  * per-vertex and per-target validations (each unique vertex and layout once
  * per command buffer; targets once per state change). */
-struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks; };
+/* fx-q3cpu round 3: copied_bytes is the single copy of the command
+ * buffers (stage_copy), recopied_bytes what upstream copied again because a
+ * buffer was not where its own allocation landed (0 by construction),
+ * flushes the fake-DMA flushes handed to host.submit. */
+struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes; };
 struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *,const struct mesa_drm_config *);
 void mesa_drm_destroy(struct mesa_drm *);
 /* Private UAPI command argument after the outer transport has copied it and
@@ -36,5 +40,11 @@ void mesa_drm_destroy(struct mesa_drm *);
 int mesa_drm_ioctl(struct mesa_drm *,unsigned,void *,size_t);
 int mesa_drm_start(struct mesa_drm *);
 int mesa_drm_wire_control(struct mesa_drm *,unsigned,unsigned,void *,uint32_t,uint32_t *);
+/* fx-q3cpu round 3: CIUKI_DRM_CONTROL_REF. For DRM_SAVAGE_BCI_CMDBUF the
+ * record's ranges are read through read(ctx,dst,address,bytes), once each
+ * (0 or an error); the other commands take a NULL record. */
+struct ciuki_drm_cmdbuf_ref;
+int mesa_drm_wire_control_ref(struct mesa_drm *,unsigned,unsigned,const struct ciuki_drm_cmdbuf_ref *,
+    int (*)(void *,void *,uintptr_t,uint32_t),void *,uint32_t *);
 void mesa_drm_get_stats(const struct mesa_drm *,struct mesa_drm_stats *);
 #endif

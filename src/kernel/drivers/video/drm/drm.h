@@ -9,6 +9,19 @@
 struct render3d_service;
 struct fb_device;
 struct render3d_window;
+/* fx-q3cpu round 3: CIUKI_DRM_CONTROL_REF runs in the calling thread (Linux
+ * v6.1.100 drm_ioctl runs a driver ioctl in the caller's process context).
+ * read copies `bytes` of the calling process's memory at `address` into
+ * dst, as Linux copy_from_user: 0 or -EFAULT. The transport builds this
+ * record per call; `ref` is valid only when the call's bytes are its size. */
+struct drm_user_copy {
+    void *ctx;
+    int (*read)(void *ctx,void *dst,uint32_t address,uint32_t bytes);
+};
+struct drm_control_ref {
+    struct ciuki_drm_cmdbuf_ref ref;
+    const struct drm_user_copy *user;
+};
 struct drm_driver {
     uint32_t id;
     /* QUERY fills info without creating a hardware client. On error, open
@@ -23,6 +36,8 @@ struct drm_driver {
     /* fx-glwindow, optional: the plane's copy into a window's boxes (the
      * DRI1 swap of Linux v6.1 savage_dispatch_swap, per clip box). */
     int (*present_window)(void *,const struct fb_device *,uint32_t,const struct render3d_window *);
+    /* fx-q3cpu round 3, optional: CONTROL_REF (absent: EOPNOTSUPP). */
+    int (*control_ref)(void *,struct ciuki_w32_render3d_args *,const struct drm_control_ref *);
 };
 /* fx-glwindow: PRESENT_WINDOW of the caller's client, boxes already placed
  * and clipped to the screen by the caller (core/display_drawable.c). */

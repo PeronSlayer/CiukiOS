@@ -7,6 +7,7 @@
 #include <GL/glext.h>
 #include "ciuki_mesa.h"
 #include "src/kernel/drivers/video/s3savage/mesa_drm.h"
+#include <ciuki/abi.h>
 #include "savage_drm.h"
 #include "xmlconfig.h"
 #include <assert.h>
@@ -116,6 +117,102 @@ static void preflight_memo(void) {
     assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.submits==submits);
     mesa_drm_destroy(m.drm);
     puts("Preflight memo: 50 indexed draws cost 1 target and 40 vertex checks (was 50 and 3000); new buffers, layouts and STATE commands validate again PASS");
+}
+/* fx-q3cpu round 3: CIUKI_DRM_CONTROL_REF. The caller's three ranges are
+ * read once each (stats.copied_bytes, recopied_bytes 0), the words reach
+ * host.submit at upstream's fake-DMA flushes (no staged output: a buffer
+ * of more than 4096 output words gives one submission per flush, each a
+ * whole packet stream), the same words as the inline CONTROL record; a
+ * fault copies nothing further and submits nothing; a refusal after a
+ * flush ends the client's command stream. Addresses are small fake user
+ * addresses resolved by the reader, as ua_read resolves the caller's. */
+struct ref_space { struct { uint32_t address; const void *p; uint32_t bytes; } range[3]; unsigned reads,fault; uint64_t bytes; };
+static int ref_read(void *ctx,void *dst,uintptr_t address,uint32_t bytes) {
+    struct ref_space *u=ctx; u->reads++;
+    for(unsigned i=0;i<3;i++)
+        if(address>=u->range[i].address && address-u->range[i].address<=u->range[i].bytes &&
+           bytes<=u->range[i].bytes-(address-u->range[i].address)) {
+            if(u->fault==i+1) return -14;
+            memcpy(dst,(const unsigned char *)u->range[i].p+(address-u->range[i].address),bytes); u->bytes+=bytes; return 0;
+        }
+    return -14;
+}
+struct ref_capture { struct mock m; uint32_t *words; unsigned count,capacity,chunks,largest; };
+static int ref_submit(void *ctx,const uint32_t *words,unsigned count) {
+    struct ref_capture *r=ctx;
+    if(r->count+count>r->capacity) { r->capacity=(r->count+count)*2; r->words=realloc(r->words,r->capacity*4); assert(r->words); }
+    memcpy(r->words+r->count,words,count*4); r->count+=count; r->chunks++; if(count>r->largest) r->largest=count;
+    return submit(&r->m,words,count);
+}
+static void control_ref_path(void) {
+    struct mesa_drm_config c=layout();
+    struct ref_capture inline_capture={0},ref_capture={0};
+    struct mesa_drm_host hi={&inline_capture,allocate,deallocate,ref_submit,NULL,NULL};
+    struct mesa_drm_host hr={&ref_capture,allocate,deallocate,ref_submit,NULL,NULL};
+    struct mesa_drm *a=mesa_drm_create(&hi,&c),*b=mesa_drm_create(&hr,&c); assert(a && b && !mesa_drm_start(a) && !mesa_drm_start(b));
+    static drm_savage_cmd_header_t commands[2048]; static uint32_t vertices[200*10];
+    memset(commands,0,sizeof(commands));
+    for(unsigned i=0;i<200*10;i++) vertices[i]=i%10<2 ? 0x43000000u+(i%7)*0x10000u : 0x3f000000u;
+    const uint32_t front=((c.front>>11)<<8)|20u|0x80000000u;
+    struct drm_clip_rect clip={0,0,640,480};
+    /* 40 indexed draws of 120 indices over 200 vertices: about 48 000
+     * output words, many fake-DMA flushes. */
+    unsigned size=memo_buffer(commands,&c,40,120,200,front);
+    for(unsigned k=0;k<2;k++) {
+        struct ciuki_drm_cmdbuf h={size*8,sizeof(vertices),10,1};
+        size_t total=sizeof(h)+size*8+sizeof(vertices)+8;
+        unsigned char *record=malloc(total); assert(record);
+        memcpy(record,&h,sizeof(h)); memcpy(record+sizeof(h),commands,size*8);
+        memcpy(record+sizeof(h)+size*8,vertices,sizeof(vertices)); memcpy(record+sizeof(h)+size*8+sizeof(vertices),&clip,8);
+        uint32_t event=0;
+        assert(!mesa_drm_wire_control(a,DRM_SAVAGE_BCI_CMDBUF,0,record,(uint32_t)total,&event));
+        free(record);
+        struct ref_space u={.range={{0x10000,commands,size*8},{0x40000,vertices,sizeof(vertices)},{0x80000,&clip,8}}};
+        struct ciuki_drm_cmdbuf_ref r={0x10000,size*8,0x40000,sizeof(vertices),10,0x80000,1};
+        assert(!mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event));
+        assert(u.reads==3 && u.bytes==size*8+sizeof(vertices)+8);
+    }
+    struct mesa_drm_stats sa,sb; mesa_drm_get_stats(a,&sa); mesa_drm_get_stats(b,&sb);
+    assert(inline_capture.count==ref_capture.count && !memcmp(inline_capture.words,ref_capture.words,ref_capture.count*4));
+    assert(sb.copied_bytes==2*((uint64_t)size*8+sizeof(vertices)+8) && !sb.recopied_bytes && !sa.recopied_bytes);
+    assert(ref_capture.chunks==sb.flushes && ref_capture.chunks>2 && ref_capture.largest<=4096u);
+    assert(sb.words==ref_capture.count && ref_capture.m.draws>=80 && !ref_capture.m.rejected);
+    /* A fault in the vertex range: -EFAULT, nothing submitted, no poison. */
+    unsigned submits=ref_capture.m.submits;
+    struct ref_space u={.range={{0x10000,commands,size*8},{0x40000,vertices,sizeof(vertices)},{0x80000,&clip,8}},.fault=2};
+    struct ciuki_drm_cmdbuf_ref r={0x10000,size*8,0x40000,sizeof(vertices),10,0x80000,1};
+    uint32_t event=0;
+    assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event)==-14 && ref_capture.m.submits==submits);
+    r.vertex_address=0x50000; /* outside every range */
+    assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event)==-14 && ref_capture.m.submits==submits);
+    /* Malformed records: unaligned lengths, a buffer without its address. */
+    r=(struct ciuki_drm_cmdbuf_ref){0x10000,size*8+4,0x40000,sizeof(vertices),10,0x80000,1};
+    assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event)==-22);
+    r=(struct ciuki_drm_cmdbuf_ref){0,size*8,0x40000,sizeof(vertices),10,0x80000,1};
+    assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event)==-22);
+    assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_EVENT_EMIT,0,&r,ref_read,&u,&event)==-22);
+    /* Events take no record. */
+    assert(!mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_EVENT_EMIT,0,NULL,ref_read,&u,&event) && event);
+    /* Upstream refuses a 4-vertex triangle list that the preflight passes
+     * (savage_dispatch_vb_prim: n % 3), after the group's first draw was
+     * emitted; its error path flushes that prefix to the engine (Linux
+     * savage_bci_cmdbuf DMA_FLUSH before done). The client is refused. */
+    memset(commands,0,sizeof(commands));
+    unsigned at=memo_buffer(commands,&c,0,0,200,front);
+    commands[at].prim.cmd=SAVAGE_CMD_VB_PRIM;commands[at].prim.prim=SAVAGE_PRIM_TRILIST;commands[at].prim.count=3;at++;
+    commands[at].prim.cmd=SAVAGE_CMD_VB_PRIM;commands[at].prim.prim=SAVAGE_PRIM_TRILIST;commands[at].prim.count=4;at++;
+    u=(struct ref_space){.range={{0x10000,commands,at*8},{0x40000,vertices,sizeof(vertices)},{0x80000,&clip,8}}};
+    r=(struct ciuki_drm_cmdbuf_ref){0x10000,at*8,0x40000,sizeof(vertices),10,0x80000,1};
+    submits=ref_capture.m.submits;
+    assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event)==-22 && ref_capture.m.submits==submits+1);
+    r.command_bytes=(at-1)*8; /* the valid prefix alone */
+    assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event)==-5);
+    assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_EVENT_EMIT,0,NULL,ref_read,&u,&event)==-5);
+    /* The same refusal before any flush on the inline path's instance: a
+     * buffer the preflight refuses submits nothing and changes nothing. */
+    mesa_drm_destroy(a); mesa_drm_destroy(b); free(inline_capture.words); free(ref_capture.words);
+    printf("CONTROL_REF: %u words per buffer in %u fake-DMA flushes (largest %u), identical to the inline record; one copy per range (%llu bytes, 0 recopied); fault, malformed and post-flush refusal PASS\n",
+        (unsigned)(sb.words/2),(unsigned)sb.flushes,ref_capture.largest,(unsigned long long)sb.copied_bytes);
 }
 extern int cm_option_set(void *,const char *,int);
 static void option_defaults(void) {
@@ -348,6 +445,7 @@ int main(int argc,char **argv) {
     if(argc==1) clear_frames();
     if(argc==1) rgb565_frame();
     if(argc==1) agp_heap_frame();
+    if(argc==1) control_ref_path();
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
     struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};

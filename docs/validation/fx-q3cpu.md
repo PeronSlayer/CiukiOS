@@ -677,3 +677,219 @@ less, and the remaining levers are:
 4. If a title misbehaves with the new heap, the evidence to collect is the
    `[win32]` crash record and any `heap` error lines (`w32_diag` ERR, at most
    8 per process).
+
+## 9. Round 3 (lead decisions 2026-11-21 18:30)
+
+Implementer date 2026-11-21 19:00 CET. Host evidence only: no QEMU, no image
+build, no hardware run. Commands and exit codes: `build/codex/q3cpu-report.md`.
+
+### 9.1 Render3D submit as the Linux DRM ioctl (decision 2)
+
+**Sources.** Linux v6.1.100 `drivers/gpu/drm/drm_ioctl.c` (read from the
+gregkh/linux v6.1.100 mirror; git.kernel.org refuses automated fetches):
+`drm_ioctl` copies the argument (`copy_from_user` into `kdata`) and calls
+`drm_ioctl_kernel` synchronously in the calling task; `drm_ioctl_kernel` runs
+the ioctl of a `DRIVER_LEGACY` driver without `DRM_UNLOCKED` under
+`drm_global_mutex`. `third_party/linux-savage-drm/savage_drv.c` 51-52
+(`DRIVER_LEGACY`), `savage_bci.c` 1091-1095 (`SAVAGE_BCI_CMDBUF` is
+`DRM_AUTH`), `savage_state.c` 997-1192 `savage_bci_cmdbuf` (one
+`copy_from_user`/`memdup_user` of the commands, the client vertex buffer and
+the boxes; verification and emission into the DMA pages; `DMA_FLUSH` at the
+end and before returning an error), `savage_bci.c` 523-551
+`savage_fake_dma_flush` (pages first..current written into the BCI).
+Mesa 7.11.2 `savageioctl.c` 542-631: any refused command buffer is fatal
+(`exit(1)`).
+
+**What changed.**
+
+| Step | Round 2 (worker job) | Round 3 (`CIUKI_DRM_CONTROL_REF`) | Linux |
+| --- | --- | --- | --- |
+| user side | `savage_wire.c` copies header, commands, used vertices and boxes into a retained staging record | the 28-byte `ciuki_drm_cmdbuf_ref` names Mesa's own three ranges | `drm_savage_cmdbuf_t` with the three pointers |
+| system call | lease check, arena, `ua_read` of the whole record, job published, worker woken, caller sleeps | lease check, `ua_read` of the 28-byte record, **the control runs in the calling thread** | `drm_ioctl` copies the argument, calls the driver |
+| serialization | the single display worker | the service reservation (below), held by the caller | `drm_global_mutex` |
+| copy | arena → verifier temp (`memdup`) | user ranges → verifier temp, **once**, at upstream's own `kmalloc_array`/`memdup_user` slots (`stage_copy`); upstream's copies find source = destination (`mesa_drm_copy`) | `copy_from_user`/`memdup_user` |
+| verification | CiukiOS preflight, then upstream `savage_bci_cmdbuf` | the same, on the single copy | upstream only |
+| emission | fake-DMA flush → `BCI_WRITE` per word into a 512-KiB staged output → owner's PIO after the ioctl | **each fake-DMA flush goes straight to the owner's bounded PIO** (`ciuki_fake_dma_flush` → `host.submit`); no staged output | fake-DMA flush → BCI |
+| completion | worker sets done, wakes the caller | returns | returns |
+
+- ABI: `CIUKI_DRM_CONTROL_REF` = 10 (the next DRM kind after
+  `CIUKI_DRM_PRESENT_WINDOW` 9; no branch had used 10) and
+  `struct ciuki_drm_cmdbuf_ref` (28 bytes, 7 `uint32_t`), rows in
+  `tests/host/abi_layout_test.c`. `CIUKI_DRM_CONTROL` with the inline
+  `ciuki_drm_cmdbuf` record stays accepted (worker path, now also with the
+  direct flush), for an older user DLL or SDK program. `render3d_wire_valid`
+  accepts `CONTROL_REF` with 0 or 28 bytes.
+- `drm.h`: `struct drm_user_copy` (the transport's `copy_from_user`) and
+  `struct drm_control_ref`; optional driver op `control_ref` (absent:
+  `EOPNOTSUPP`). Only Savage implements it; the other families keep
+  `CONTROL` on the worker (their positional `drm_driver` initializers gain a
+  `NULL`).
+- Transport (`core/render3d_transport.c`): the **service reservation**
+  (`service_enter`/`service_leave`): the display worker holds it around its
+  whole poll, a `CONTROL_REF` caller around its control. A `kwait` owner,
+  not a kmutex: every kmutex holds preemption off (`sync.c mutex_acquire`
+  `kpreempt_hold`), Linux's sleeping mutex does not; a waiter lends the
+  holder its priority, and a holder that dies releases it (`owner_died`).
+  The cached-caps `QUERY` treats the service as busy while anyone holds it
+  (it treated the worker's poll so).
+- Savage (`savage3d_owner.c`): `mesa_control_ref`, same client checks and
+  `[3d] control` accounting as `mesa_control`; its reader is the transport's.
+- Verifier glue (`mesa_drm.c`): the 512-KiB staged output is gone (8 words
+  remain for the event's direct BCI words, which the owner replaces with its
+  own fence as before); the per-ioctl bound of 131 072 emitted words is kept
+  in the flush. **Transactionality:** the preflight still validates the whole
+  copied buffer before the first word; if the upstream verifier still refuses
+  a later command (Linux then flushes the valid prefix too), the words already
+  flushed are on the engine and the client is refused from then on (`-EIO`
+  for every later ioctl; Mesa has exited on the first refusal anyway). A
+  refusal before any flush changes nothing, as before.
+- User side (`sdk/mesa/drivers/savage/savage_wire.c`): every Savage command is
+  `CONTROL_REF` in a 32-bit address space (CiukiOS, i686 host builds); a
+  64-bit host model cannot name its buffers in 32-bit fields and keeps the
+  inline record.
+- `[3d] submit` keeps its fields and appends `direct=N lock_us=L
+  max_lock_us=M`: `jobs` counts both paths, `direct` the controls run in the
+  caller; for them `copy` is entry to the service request, `lock` the wait
+  for the service, `dispatch` the control in it (copy, verifier, PIO,
+  fences), and wake/housekeeping/resume are 0.
+
+**Per control after the change** (T23 figures of section 8.1, 21-fps second):
+the hand-off CPU (~58 us), the user staging and arena copies (2 x ~11.5 KiB)
+and the staged-output pass (~3 100 words through a function call each, then
+read again by the PIO) disappear; the wake and resume latencies of the
+worker hand-off disappear with them; the verifier (~156 us) and the PIO
+(~219 us) move from the worker into the game thread. A control larger than
+the 16-KiB fake DMA now reaches the engine in several PIO windows, one per
+flush (each with the owner's own fence), where it was one window before.
+
+**Host evidence.**
+- `mesa_savage_test.c control_ref_path`: 40 indexed draws (48 047 output
+  words) per buffer in 14 fake-DMA flushes of at most 4 096 words, every
+  flush a whole packet stream, words identical to the inline record;
+  `copied_bytes` = commands + vertices + boxes, `recopied_bytes` 0; a fault
+  in a range → `-EFAULT`, nothing submitted, client usable; malformed
+  records → `-EINVAL`; a TRILIST of 4 vertices (passes the preflight,
+  refused by upstream `savage_dispatch_vb_prim`) after a valid draw → the
+  prefix reaches the engine (1 submission), `-EINVAL`, then `-EIO`.
+- `render3d_completion_test.c` (production transport): `CONTROL_REF` with no
+  job, arena, allocation or poll; service held during the control and free
+  after; waits for a poll that holds it; `EFAULT`/`EINVAL`/`EACCES`; the
+  submit record counts it as direct.
+- `mesa_wgl_test.c` i686 (`test_mesa_x86asm`, SSE / `MESA_NO_ASM` /
+  `MESA_NO_SSE`): the Quake III, Half-Life and vid_restart replays send all
+  1 055 Savage commands as `CONTROL_REF` and pass their pixel and state
+  assertions (including no draw relying on state of an earlier submission);
+  the 64-bit run sends them inline.
+
+### 9.2 Heap exports (decision 3)
+
+Wine 10.0 `dlls/ntdll/ntdll.spec` 543, 765, 777, 937, 1014, 1040, 1041 and
+`dlls/kernelbase/memory.c` 716-769, `dlls/kernel32/kernel32.spec` 801/951/955,
+`kernelbase.spec` 658:
+- ntdll exports `RtlGetProcessHeaps`, `RtlQueryHeapInformation`,
+  `RtlSetHeapInformation`, `RtlGetUserInfoHeap`, `RtlSetUserValueHeap`,
+  `RtlSetUserFlagsHeap` over Wine's functions, and `RtlCompactHeap`
+  (`ntdll.def`, prototypes in `w32/ntdll.h`).
+- `RtlCompactHeap` is the one export that does not call Wine's function:
+  Wine 10.0's is a FIXME stub returning 0 (heap.c 2279); the export returns
+  the largest committed free block, as Windows documents for HeapCompact, by
+  Wine's own walk (the computation kernel32 `HeapCompact` made in round 2),
+  and sets `ERROR_INVALID_HANDLE` for an invalid heap.
+- kernel32: `GetProcessHeaps` → `RtlGetProcessHeaps` (Windows/Wine
+  semantics: nothing stored when the array is too small; it used to store a
+  prefix from kernel32's own list); `HeapQueryInformation`/
+  `HeapSetInformation` → the Rtl functions with the status as last error
+  (new kernel32 exports, as on XP and Wine); `HeapCompact` →
+  `RtlCompactHeap` after `SetLastError(0)`. kernel32's own heap list stays
+  for the Toolhelp snapshot.
+- `win98_exports_test.c` (links `win98.c` without ntdll) models
+  `RtlGetProcessHeaps` for its single default heap and checks the short-array
+  case.
+- Host evidence: `heap_wine_test.c` (x86-64 ASan/UBSan and i686 UBSan): the
+  main heap first, all heaps listed, none stored in a short array; the
+  compatibility class 0 → 2 (LFH) and its errors; user value/flags of a
+  `HEAP_SETTABLE_USER_VALUE` block; `RtlCompactHeap` ≥ the freed block and
+  `ERROR_INVALID_HANDLE`. PE link: the seven names are exported.
+
+### 9.3 SList page-fault guard (decision 4)
+
+The core had structured exception handling (TEB chain, `w32_dispatch_exception`,
+`w32_unwind` = RtlUnwind, `KiUserExceptionDispatcher`; the contract delivers
+`#PF` as `0xC0000005`) but not Wine's `__TRY/__EXCEPT_PAGE_FAULT`. Added:
+- `w32/seh_try.h`: Wine 10.0 `include/wine/exception.h` 142-192 (i386) with
+  the core's frame; `__wine_setjmpex`/`__wine_longjmp` (winecrt0
+  `setjmp.c` 30-51) are `__builtin_setjmp`/`__builtin_longjmp` (frame and
+  stack pointers and resume address kept, every other register treated as
+  clobbered; no hand-written assembly).
+- `ntdll/seh_try.c`: Wine's `__wine_exception_handler_page_fault`,
+  `unwind_frame` and `unwind_target` (winecrt0 `exception.c` 67-152): only an
+  access violation, not an unwind or nested call; `w32_unwind` to the frame
+  (`RtlRaiseStatus` if that fails, as RtlUnwind raises), pop, jump.
+- The glue's i386 SList pop is Wine 10.0 `sync.c` 1131-1147: the read of
+  `entry->Next` inside the guard; after a fault the compare-exchange fails on
+  the changed header and the pop retries.
+- Host evidence (`seh_try_test.c`, i686 -O0 and -O2, UBSan, the real core
+  dispatcher, a SIGSEGV handler standing in for the kernel's delivery): the
+  no-fault path; 101 access violations caught with a frame above unwound
+  (dispatched once, unwound once) and the chain restored; other codes,
+  unwinds and nested calls passed on; the SList race reproduced with a
+  `PROT_NONE` page (the reader's entry popped and released by "another
+  thread" before its read faults) → the pop returns the new head. The
+  i686 heap build runs its 4-thread LFH stress through the guarded pop.
+
+### 9.4 Contract (decision 1)
+
+`docs/design/win32-personality-contract.md`, "Sections, heaps and file
+mappings": the precision of what a freed block keeps under Wine's heap
+(links in the first 8 bytes and a back pointer in the last 4 of an ordinary
+block; LFH blocks keep their data; large blocks and emptied subheaps are
+returned to the system and fault when read, as on NT).
+
+### 9.5 Projection after round 3
+
+Calibration: the round-1 image measured 27.1 fps in the timedemo where
+section 5 modelled 22-25 (the model under-estimated by 8-23 %). A typical
+second of that run: 29 frames (34.5 ms), game threads 18.1 ms, display
+worker 10.1 ms, desktop 1.5 ms per frame, 4.8 ms of other wall time.
+
+| Change | ms/frame | Basis |
+| --- | ---: | --- |
+| Wine heap (round 2) vs round-1 heap | -0.5 to -1.0 | round 1 left 1.1-2.3 ms of heap per frame (section 5); Wine 1.8x faster per pair on the host (8.2) |
+| hand-off CPU of 26.5 controls | -1.5 | 58 us per control (8.1) |
+| two payload copies and the staged-output pass | -0.7 to -1.1 | ~23 KiB copied and ~3 100 per-word calls per control |
+| wake and resume latency of the hand-off | -0.8 to -2.7 | 30-100 us per control; to be measured by `[3d] submit` on the next run |
+| verifier and PIO | 0 (moved) | 7-8 ms/frame leave `display_us` and join `game_us` |
+
+Frame 28.2-31.0 ms: **32-35 fps** by the model; with round 1's measured
+under-estimate, up to about 38 fps. **40 fps is not shown.** What remains
+between that and 25 ms per frame:
+
+| Lever | Size (ms/frame) | Status |
+| --- | ---: | --- |
+| PIO of ~82 000 words | 5.4-5.8 | upstream-equivalent: no command DMA on SuperSavage (fx-savageagp) |
+| upstream verifier and the CiukiOS preflight | ~4 | the preflight's share is CiukiOS-only; to be split by the next profile |
+| full register state per command buffer (`ctxOwner = 0`) | 0.2-0.3 | needs the "state lost" reply (section 8.1) |
+| Quake III and Mesa TNL in the game thread | ~13-16 | `[3d] prof64` names the functions on the next run |
+
+### 9.6 Hardware procedure (round 3)
+
+1. Canonical image from the integrated tree (`make build-full` under the
+   usual scope). `opengl32.dll`'s Savage wire sends `CONTROL_REF` (32-bit);
+   no build variant exists or is needed.
+2. `acc-t23` first (fx-accept), then `games.q3.timedemo`; the timedemo's fps
+   against 27.1 (round 1) and 20.0 (before).
+3. Records over the timedemo seconds of the Quake III pid:
+   - `[3d] submit`: `direct` ≈ controls per second (all Savage commands),
+     `jobs - direct` ≈ the frames' PRESENT jobs; `lock_us`/`max_lock_us` the
+     waits for a worker poll; `dispatch_us / direct` the per-control cost now
+     in the game thread; `wake_us`, `housekeeping_us`, `resume_us` only from
+     the remaining worker jobs;
+   - `[3d] cpu`: `display_us` from ~10 ms per frame to the presents and polls
+     only; `game_us` up by about the verifier and PIO;
+   - `[3d] control`: `controls` and `verify_us` per frame as before;
+   - `[3d] prof` / `[3d] prof64`: the hot functions (resolve with the link
+     maps);
+   - `[3d] mesa ... control_errors`: must stay 0 (a refusal after a flush now
+     ends the client with `-EIO`).
+4. A Quake III that stops at its first frame with `[3d] mesa control_error
+   ... command=1` names a `CONTROL_REF` refusal (error and record in the log).

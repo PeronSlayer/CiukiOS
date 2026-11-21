@@ -60,3 +60,23 @@ second: `[3d] cpu game_us=524024 desktop_us=42846 display_us=293265`, `[3d] seco
 max_us=53309`, `[3d] gpu busy_us=511354 bound=cpu`, `[3d] calls syscalls=1893 user_ms=484 kernel_ms=74`. The display
 worker (Render3D submits) costs ~10 ms per frame on the hardware too: item 2 of round 2 is confirmed as the main
 fixed cost. Calibrate the cost model on these figures.
+
+## Lead decisions on round 2 (2026-11-21 18:30) — round 3
+
+Round 2 committed on wt/q3cpu (d8555cbd1). Trial machine measured round 1 at 27.1 fps where the model said 22-25:
+the model is pessimistic; keep calibrating it on the hardware figures.
+1. Heap port as delivered: accepted (Wine 10.0 + dd22c706, top-down regions, HEAP_GENERATE_EXCEPTIONS as Windows).
+   Behaviour changes matching Wine/NT accepted; write the freed-block precision into the contract.
+2. **Render3D submit like Linux (driver rule 2):** run the control in the caller's thread as the Linux savage DRM ioctl
+   does (savage_bci_cmdbuf in the process context), copy the user command buffer once (ABI change allowed: new ABI
+   rows in tests/host/abi_layout_test.c, keep the old record working for one release if an older user DLL can call
+   it), verify and emit to the hardware without the staged copy, no display-worker hand-off on the submit path.
+   Keep the [3d] submit record so the next hardware run attributes what remains.
+3. Export the other NT heap functions now compiled (RtlGetProcessHeaps, RtlSetHeapInformation, RtlQueryHeapInformation,
+   RtlWalkHeap, ...) exactly as Windows' ntdll does, with kernel32's GetProcessHeaps / HeapSetInformation /
+   HeapQueryInformation forwarding as on Windows.
+4. Wine's page-fault guard in the small-block allocator: implement it with the Win32 core's own structured exception
+   handling (the __TRY/__EXCEPT_PAGE_FAULT Wine uses) so the cross-thread race is tolerated as on Wine; if the core
+   lacks the primitive, implement the primitive.
+5. Suites green (render3d all cases, kernel32, loader, gdi32, registry, installers, Mesa savage, ABI, test_teb_layout
+   reported pre-existing: say which commit broke it), updated projection, report build/codex/fx-q3cpu-report.md.

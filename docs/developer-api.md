@@ -9523,7 +9523,8 @@ struct ciuki_w32_header {
 ```
 
 F7 copied render3d records. Addresses name bounded user RAM, never VRAM.
-All dispatch runs on the existing display worker. State enum ordinals follow
+Dispatch runs on the existing display worker, except CIUKI_DRM_CONTROL_REF
+(fx-q3cpu round 3), which runs in the calling thread. State enum ordinals follow
 the native render3d contract; unknown state is rejected before submission.
 
 ```c
@@ -9576,6 +9577,19 @@ copied, ordinal_lo=the drawable stamp, width/height=its size now.
 
 ```c
 #define CIUKI_DRM_PRESENT_WINDOW 9u
+```
+
+fx-q3cpu round 3: CONTROL with the Linux ioctl's own argument shape.
+resource and format are CONTROL's (the family's DRM command and flags);
+for a command buffer address/bytes name one ciuki_drm_cmdbuf_ref whose
+ranges are the caller's own memory, which the kernel copies once (Linux
+copy_from_user in savage_bci_cmdbuf); commands without a buffer carry
+bytes 0. It runs in the calling thread, as a Linux DRM ioctl, not as a
+display-worker job. Families without it answer EOPNOTSUPP; CONTROL with
+the inline ciuki_drm_cmdbuf record stays accepted.
+
+```c
+#define CIUKI_DRM_CONTROL_REF 10u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u
@@ -9641,6 +9655,23 @@ struct ciuki_drm_cmdbuf {
     uint32_t command_bytes;
     uint32_t vertex_bytes;
     uint32_t vertex_stride;
+    uint32_t box_count;
+};
+```
+
+CONTROL_REF command buffer (drm_savage_cmdbuf_t without dma_idx/discard):
+command_bytes (8-byte headers and data), vertex_bytes (the used part of
+the client vertex buffer) and box_count 8-byte clip rectangles, each at
+its address in the calling process. Lengths are checked before any copy.
+
+```c
+struct ciuki_drm_cmdbuf_ref {
+    uint32_t command_address;
+    uint32_t command_bytes;
+    uint32_t vertex_address;
+    uint32_t vertex_bytes;
+    uint32_t vertex_stride;
+    uint32_t box_address;
     uint32_t box_count;
 };
 #define CIUKI_R3D_D16 1u

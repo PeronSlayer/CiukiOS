@@ -117,4 +117,4 @@ static int present(void *ctx,const struct fb_device *fb) {
     if(e)quarantine(c);
     unsection(c->owner);return e;
 }
-const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */};
+const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */};

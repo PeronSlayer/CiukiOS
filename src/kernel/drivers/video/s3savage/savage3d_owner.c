@@ -2140,9 +2140,18 @@ static int mesa_close(void *ctx)
     if(m->agp_marker && !m->agp_handle) (void)savage_agp_marker(m,true,0);
     s->host.free(s->host.ctx,m); return 0;
 }
-static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
+/* fx-q3cpu round 3: CONTROL_REF's reader, the transport's copy_from_user. */
+static int mesa_user_read(void *ctx,void *dst,uintptr_t address,uint32_t bytes)
 {
-    struct savage_mesa_client *m=ctx;
+    const struct drm_user_copy *u=ctx;
+    return address>UINT32_MAX ? -EFAULT : u->read(u->ctx,dst,(uint32_t)address,bytes);
+}
+/* CONTROL (the inline record, kept for one release) and CONTROL_REF (the
+ * caller's own ranges, in the caller's thread) share the client's checks
+ * and the [3d] control accounting. */
+static int mesa_control_run(struct savage_mesa_client *m,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,
+                            const struct drm_control_ref *ref)
+{
     uint64_t start=mesa_clock(m),submitted=m->submit_us;
     int e=0;
     if(a->resource==0 /* DRM_SAVAGE_BCI_INIT */)e=xddx_dri1_resume(&m->dri1,m->service->generation);
@@ -2156,7 +2165,9 @@ static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,u
             e=-EIO;
         }
     }
-    if(!e)e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+    if(!e && ref) e=mesa_drm_wire_control_ref(m->drm,a->resource,a->format,a->bytes ? &ref->ref : NULL,
+                                              mesa_user_read,(void *)ref->user,&a->sequence_lo);
+    else if(!e) e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
     m->control_us+=mesa_clock(m)-start;
     m->control_submit_us+=m->submit_us-submitted; m->controls++;
     if(e) {
@@ -2169,6 +2180,10 @@ static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,u
     }
     return e;
 }
+static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
+{ return mesa_control_run(ctx,a,data,bytes,NULL); }
+static int mesa_control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *ref)
+{ return mesa_control_run(ctx,a,NULL,a->bytes,ref); }
 static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write)
 {
     struct savage_mesa_client *m=ctx;
@@ -2241,4 +2256,5 @@ static int mesa_present_window(void *ctx,const struct fb_device *fb,uint32_t pla
 { return w ? mesa_present_source(ctx,fb,plane,true,w) : -EINVAL; }
 const struct drm_driver savage_mesa_drm_driver={.id=1,.open=mesa_open,.close=mesa_close,
     .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present,
-    .present_plane=mesa_present_plane,.poll=mesa_poll,.present_window=mesa_present_window};
+    .present_plane=mesa_present_plane,.poll=mesa_poll,.present_window=mesa_present_window,
+    .control_ref=mesa_control_ref};

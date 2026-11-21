@@ -74,6 +74,15 @@ void W32API RtlRaiseStatus(NTSTATUS s) {
     printf("FAIL unexpected raise %lx\n", (unsigned long)s);
     exit(1);
 }
+/* fx-q3cpu round 3: the i386 SList pop's page-fault frame (ntdll/seh_try.c)
+ * unwinds with the core's RtlUnwind. These heap models raise no access
+ * violation, so it is never called here; seh_try_test.c runs the real one
+ * (ntdll/exception.c). */
+NTSTATUS w32_unwind(struct w32_seh *target, struct w32_exception *r, struct w32_context *c) {
+    (void)target; (void)r; (void)c;
+    printf("FAIL unexpected unwind\n");
+    exit(1);
+}
 /* The calling thread's TEB (zeroed, as the kernel maps it). */
 static inline void host_thread_begin(void) {
     struct w32_teb *teb = calloc(1, sizeof(*teb));

@@ -1,7 +1,15 @@
 /* SPDX-License-Identifier: MIT
- * Pinned Linux Savage command verifier and PIO fake-DMA engine. Submission
- * is transactional: all upstream output is staged before the owner's bounded
- * PIO transport sees a word. An invalid tail can never submit a valid prefix. */
+ * Pinned Linux Savage command verifier and PIO fake-DMA engine.
+ * fx-q3cpu round 3 (lead decision 2026-11-21 18:30 item 2): as Linux v6.1.100
+ * savage_bci_cmdbuf, a command buffer is copied once into kernel memory, then
+ * verified and emitted into the fake-DMA pages, and every fake-DMA flush
+ * writes those words straight to the owner's bounded PIO transport (Linux
+ * savage_fake_dma_flush), with no staged copy of the whole output. The
+ * CiukiOS preflight validates the complete copied buffer before the first
+ * word is emitted. If the upstream verifier still refuses a later command
+ * after a flush (Linux submits that prefix too), the client is refused from
+ * then on: Mesa ends the process on any refused command buffer
+ * (savageioctl.c savageFlushCmdBufLocked, exit(1)). */
 #include <ciuki/abi.h>
 #include "mesa_drm.h"
 #define CIUKI_DRM_PORT 1
@@ -10,9 +18,15 @@
 #define CM_COMMAND_BYTES 65536u
 #define CM_VERTEX_BYTES 262144u
 #define CM_BOXES 64u
+/* Words one ioctl may emit (the bound of the former staged output). */
 #define CM_OUTPUT_WORDS 131072u
 #define CM_VERTICES (CM_VERTEX_BYTES/8u) /* vb_stride >= 2 dwords */
 #define CM_TEMP_BYTES (CM_COMMAND_BYTES+CM_VERTEX_BYTES+CM_BOXES*8u+32u)
+/* Upstream BCI words outside the fake DMA: savage_bci_emit_event writes at
+ * most two (WAIT, then the tag), which the owner replaces with its own
+ * physical fence (EVENT_EMIT below). Any other direct BCI write is refused:
+ * the DMA vertex paths that also write the BCI are refused by the preflight. */
+#define CM_BCI_WORDS 8u
 struct mesa_drm {
     struct mesa_drm_host host;
     struct mesa_drm_config config;
@@ -21,8 +35,15 @@ struct mesa_drm {
     drm_savage_dma_page_t pages[4];
     drm_local_map_t agp_map;  /* fx-agpport: savage_do_init_bci's agp_textures */
     uint32_t fake[SAVAGE_FAKE_DMA_SIZE/4];
-    uint32_t *output;
-    unsigned output_count,temp_used;
+    uint32_t bci[CM_BCI_WORDS];
+    unsigned bci_count,temp_used;
+    /* fx-q3cpu round 3: words this ioctl handed to host.submit, and a client
+     * refused after a command buffer failed with words already submitted. */
+    unsigned submitted,poisoned;
+    /* The single copy's source: read(ctx,dst,address,bytes) for a
+     * CONTROL_REF (the caller's memory), NULL for kernel buffers. */
+    int (*read)(void *,void *,uintptr_t,uint32_t);
+    void *read_ctx;
     unsigned char *temp;
     uint32_t registers[0x40];
     unsigned error,initialized;
@@ -35,7 +56,7 @@ struct mesa_drm {
     unsigned event_head,event_count;
 };
 void mesa_drm_bci_write(struct mesa_drm *m,uint32_t word) {
-    if (m->output_count<CM_OUTPUT_WORDS) m->output[m->output_count++]=word;
+    if (m->bci_count<CM_BCI_WORDS) m->bci[m->bci_count++]=word;
     else m->error=EINVAL;
 }
 void *mesa_drm_tmp_alloc(struct mesa_drm *m,size_t n,size_t size) {
@@ -44,9 +65,18 @@ void *mesa_drm_tmp_alloc(struct mesa_drm *m,size_t n,size_t size) {
     if (bytes>CM_TEMP_BYTES-m->temp_used) return NULL;
     void *p=m->temp+m->temp_used; m->temp_used+=(unsigned)bytes; return p;
 }
+/* fx-q3cpu round 3: upstream's memdup_user/copy_from_user find the buffer
+ * already copied at the very slot their kmalloc takes (stage_copy below
+ * lays the copies out in upstream's own allocation order and sizes), so the
+ * copy is not made twice. Any other source is copied, and counted. */
+void mesa_drm_copy(struct mesa_drm *m,void *d,const void *s,size_t bytes) {
+    if (d==s || !bytes) return;
+    memcpy(d,s,bytes); m->stats.recopied_bytes+=bytes;
+}
 void *mesa_drm_memdup(struct mesa_drm *m,const void *p,size_t bytes) {
     void *d=mesa_drm_tmp_alloc(m,bytes,1);
-    return d ? memcpy(d,p,bytes) : (void *)(intptr_t)-ENOMEM;
+    if (!d) return (void *)(intptr_t)-ENOMEM;
+    mesa_drm_copy(m,d,p,bytes); return d;
 }
 uint32_t mesa_drm_read(struct mesa_drm *m,uint32_t reg) {
     /* Only used by the original verifier's synchronous adapter. Async
@@ -60,6 +90,32 @@ uint32_t mesa_drm_read(struct mesa_drm *m,uint32_t reg) {
 #include "../../../../../third_party/linux-savage-drm/savage_bci.c"
 #include "../../../../../third_party/linux-savage-drm/savage_state.c"
 #pragma clang diagnostic pop
+
+/* fx-q3cpu round 3: upstream's fake-DMA flush (savage_bci.c
+ * savage_fake_dma_flush) writes pages first..current of the fake buffer
+ * into the BCI, every page but the last full. The same words are
+ * contiguous in m->fake and go to the owner's bounded PIO transport in one
+ * call (its FIFO credit waits are upstream's BEGIN_BCI); the pages are
+ * reset as upstream resets them. After a failed submission nothing more is
+ * written; the ioctl returns that error. */
+static void ciuki_fake_dma_flush(drm_savage_private_t *dev_priv)
+{
+    struct mesa_drm *m=dev_priv->port;
+    unsigned first=dev_priv->first_dma_page,current=dev_priv->current_dma_page,count=0;
+    if (first==current && !dev_priv->dma_pages[current].used) return;
+    for (unsigned i=first;i<=current && dev_priv->dma_pages[i].used;i++) {
+        if (i<current && dev_priv->dma_pages[i].used!=SAVAGE_DMA_PAGE_SIZE) m->error=EINVAL;
+        count+=dev_priv->dma_pages[i].used;
+        dev_priv->dma_pages[i].used=0;
+    }
+    const uint32_t *words=(const uint32_t *)dev_priv->cmd_dma->handle+first*SAVAGE_DMA_PAGE_SIZE;
+    dev_priv->first_dma_page=dev_priv->current_dma_page=0;
+    if (m->error || !count) return;
+    if (count>CM_OUTPUT_WORDS-m->submitted) { m->error=EINVAL; return; }
+    int e=m->host.submit(m->host.ctx,words,count);
+    if (e) m->error=(unsigned)-e;
+    else { m->submitted+=count; m->stats.flushes++; }
+}
 
 static int in_heap(const struct mesa_drm_config *c,uint32_t at,uint64_t bytes) {
     return bytes && at>=c->heap_first && (uint64_t)at+bytes<=(uint64_t)c->heap_first+c->heap_bytes;
@@ -240,9 +296,9 @@ struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa
     if(!h || !h->alloc || !h->free || !h->submit || (!!h->tail!=!!h->wait) || !c || !config_valid(c)) return NULL;
     struct mesa_drm *m=h->alloc(h->ctx,sizeof(*m)); if(!m) return NULL;
     memset(m,0,sizeof(*m)); m->host=*h; m->config=*c;
-    m->output=h->alloc(h->ctx,CM_OUTPUT_WORDS*4); m->temp=h->alloc(h->ctx,CM_TEMP_BYTES);
+    m->temp=h->alloc(h->ctx,CM_TEMP_BYTES);
     m->vertex_stamp=h->alloc(h->ctx,CM_VERTICES*sizeof(*m->vertex_stamp));
-    if(!m->output || !m->temp || !m->vertex_stamp) { mesa_drm_destroy(m); return NULL; }
+    if(!m->temp || !m->vertex_stamp) { mesa_drm_destroy(m); return NULL; }
     memset(m->vertex_stamp,0,CM_VERTICES*sizeof(*m->vertex_stamp));
     drm_savage_private_t *p=&m->upstream;
     p->port=m; p->chipset=c->chipset; p->fb_bpp=c->color_bits; p->depth_bpp=c->depth_bits==16?16:32;
@@ -265,7 +321,7 @@ struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa
     p->front_bd=p->back_bd=(c->color_pitch/(c->color_bits/8))|SAVAGE_BD_BW_DISABLE|(c->color_bits<<16)|(1u<<24);
     p->depth_bd=(c->depth_pitch/(p->depth_bpp/8))|SAVAGE_BD_BW_DISABLE|(p->depth_bpp<<16)|(1u<<24);
     p->fake_dma.handle=m->fake; p->fake_dma.size=sizeof(m->fake); p->cmd_dma=&p->fake_dma;
-    p->dma_pages=m->pages; p->nr_dma_pages=4; p->dma_flush=savage_fake_dma_flush;
+    p->dma_pages=m->pages; p->nr_dma_pages=4; p->dma_flush=ciuki_fake_dma_flush;
     p->emit_clip_rect=savage_emit_clip_rect_s4; p->wait_evnt=savage_bci_wait_event_reg;
     return m;
 }
@@ -274,7 +330,6 @@ void mesa_drm_destroy(struct mesa_drm *m) {
     struct mesa_drm_host h=m->host;
     if(m->temp) h.free(h.ctx,m->temp);
     if(m->vertex_stamp) h.free(h.ctx,m->vertex_stamp);
-    if(m->output) h.free(h.ctx,m->output);
     h.free(h.ctx,m);
 }
 static int wait_logical(struct mesa_drm *m,uint32_t count)
@@ -292,12 +347,50 @@ static int wait_logical(struct mesa_drm *m,uint32_t count)
     }
     return -EINVAL;
 }
+/* fx-q3cpu round 3: the one copy of a command buffer, made as upstream
+ * savage_bci_cmdbuf makes it (kmalloc_array of size*8 for the commands,
+ * memdup_user of vb_size, kmalloc_array of nbox clip rectangles, in that
+ * order, into the temporary arena) but before the CiukiOS preflight, which
+ * must see the bytes the engine will get. b then points at the copies;
+ * after the preflight the arena is rewound, upstream's allocations take
+ * the same slots and its copies find source == destination. */
+static int stage_read(struct mesa_drm *m,void *dst,const void *src,uint32_t bytes)
+{
+    if (!bytes) return 0;
+    if (!m->read) { memcpy(dst,src,bytes); m->stats.copied_bytes+=bytes; return 0; }
+    int e=m->read(m->read_ctx,dst,(uintptr_t)src,bytes);
+    if (!e) m->stats.copied_bytes+=bytes;
+    return e ? -EFAULT : 0;
+}
+static int stage_copy(struct mesa_drm *m,drm_savage_cmdbuf_t *b)
+{
+    if(b->size>CM_COMMAND_BYTES/8 || b->vb_size>CM_VERTEX_BYTES || b->nbox>CM_BOXES ||
+        (b->size && !b->cmd_addr) || (b->vb_size && !b->vb_addr) || (b->nbox && !b->box_addr)) return -EINVAL;
+    m->temp_used=0;
+    void *cmd=b->size ? mesa_drm_tmp_alloc(m,b->size,8) : NULL;
+    if (b->size && !cmd) return -ENOMEM;
+    int e=stage_read(m,cmd,b->cmd_addr,b->size*8);
+    void *vb=!e && b->vb_size ? mesa_drm_tmp_alloc(m,b->vb_size,1) : NULL;
+    if (!e && b->vb_size && !vb) e=-ENOMEM;
+    if (!e) e=stage_read(m,vb,b->vb_addr,b->vb_size);
+    void *box=!e && b->nbox ? mesa_drm_tmp_alloc(m,b->nbox,sizeof(struct drm_clip_rect)) : NULL;
+    if (!e && b->nbox && !box) e=-ENOMEM;
+    if (!e) e=stage_read(m,box,b->box_addr,b->nbox*(uint32_t)sizeof(struct drm_clip_rect));
+    if (e) return e;
+    if (b->size) b->cmd_addr=cmd;
+    if (b->vb_size) b->vb_addr=vb;
+    if (b->nbox) b->box_addr=box;
+    return 0;
+}
 int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) {
     if(!m || !data) return -EINVAL;
+    /* fx-q3cpu round 3: a command buffer refused after words reached the
+     * engine ends the client's command stream (see the file header). */
+    if(m->poisoned) return -EIO;
     int e=0; unsigned draws=0;
     drm_savage_private_t saved=m->upstream;
     uint32_t registers[0x40]; memcpy(registers,m->registers,sizeof(registers));
-    m->output_count=m->temp_used=m->error=0;
+    m->bci_count=m->temp_used=m->error=m->submitted=0;
     struct drm_device device={.dev_private=&m->upstream}; struct drm_file file={0};
     switch(command) {
     case DRM_SAVAGE_BCI_INIT: {
@@ -318,7 +411,9 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
     case DRM_SAVAGE_BCI_CMDBUF: {
         if(!m->initialized || bytes!=sizeof(drm_savage_cmdbuf_t)) { e=-EINVAL; break; }
         drm_savage_cmdbuf_t b=*(const drm_savage_cmdbuf_t *)data;
-        e=preflight(m,&b,&draws);
+        e=stage_copy(m,&b);
+        if(!e) e=preflight(m,&b,&draws);
+        m->temp_used=0; /* upstream's copies take the staged slots */
         /* CPU barriers or periodic retirement may return the engine to 2D
          * between controls. Without a retained-state epoch in this verifier,
          * conservatively invalidate its clip cache on every command buffer;
@@ -339,7 +434,7 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
             /* The owner fences every PIO window with its own physical tag.
              * Snapshot that tail, preserving the original logical wrap.
              * A logical tag must never overwrite the physical namespace. */
-            m->output_count=0;
+            m->bci_count=0;
             if (!e && m->host.tail) {
                 unsigned at=(m->event_head+m->event_count)%64;
                 m->events[at].count=((drm_savage_event_emit_t *)data)->count;
@@ -358,14 +453,20 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
     default: e=-EINVAL; break;
     }
     if(!e && m->error) e=-(int)m->error;
-    if(!e && m->output_count) e=m->host.submit(m->host.ctx,m->output,m->output_count);
+    /* Every emitted word went through the fake DMA; a direct BCI word
+     * (other than the event's, dropped above) has no place to go. */
+    if(!e && m->bci_count) e=-EINVAL;
     if(e) {
-        m->upstream=saved; memcpy(m->registers,registers,sizeof(registers));
+        /* Nothing reached the engine: the ioctl had no effect. Otherwise
+         * the prefix is on the engine (Linux keeps its shadow state too)
+         * and the client is refused from now on. */
+        if(m->submitted) { m->poisoned=1; m->stats.words+=m->submitted; }
+        else { m->upstream=saved; memcpy(m->registers,registers,sizeof(registers)); }
         m->stats.rejected++;
         memset(m->pages,0,sizeof(m->pages)); m->upstream.current_dma_page=m->upstream.first_dma_page=0;
     } else {
         if (!m->host.wait) m->completed_event=(m->upstream.event_wrap<<16)|m->upstream.event_counter;
-        m->stats.submissions++; m->stats.words+=m->output_count; m->stats.draws+=draws;
+        m->stats.submissions++; m->stats.words+=m->submitted; m->stats.draws+=draws;
     }
     return e;
 }
@@ -407,4 +508,24 @@ int mesa_drm_wire_control(struct mesa_drm *m,unsigned command,unsigned flags,voi
         return error;
     }
     return -EINVAL;
+}
+
+/* fx-q3cpu round 3: CONTROL_REF. A command buffer names its three ranges
+ * in the caller's memory; read() copies each once, as Linux copy_from_user
+ * (stage_copy). The other commands carry no buffer. */
+int mesa_drm_wire_control_ref(struct mesa_drm *m,unsigned command,unsigned flags,
+    const struct ciuki_drm_cmdbuf_ref *r,int (*read)(void *,void *,uintptr_t,uint32_t),void *ctx,uint32_t *event)
+{
+    if(command!=DRM_SAVAGE_BCI_CMDBUF) return r ? -EINVAL : mesa_drm_wire_control(m,command,flags,NULL,0,event);
+    if(!r || !read || flags || (r->command_bytes&7u) || (r->vertex_bytes&3u) || r->box_count>CM_BOXES ||
+        r->command_bytes>CM_COMMAND_BYTES || r->vertex_bytes>CM_VERTEX_BYTES ||
+        (r->command_bytes && !r->command_address) || (r->vertex_bytes && !r->vertex_address) ||
+        (r->box_count && !r->box_address)) return -EINVAL;
+    drm_savage_cmdbuf_t b={.cmd_addr=(void *)(uintptr_t)r->command_address,.size=r->command_bytes/8,
+        .vb_addr=(void *)(uintptr_t)r->vertex_address,.vb_size=r->vertex_bytes,.vb_stride=r->vertex_stride,
+        .box_addr=(void *)(uintptr_t)r->box_address,.nbox=r->box_count};
+    m->read=read; m->read_ctx=ctx;
+    int e=mesa_drm_ioctl(m,command,&b,sizeof(b));
+    m->read=NULL; m->read_ctx=NULL;
+    return e;
 }

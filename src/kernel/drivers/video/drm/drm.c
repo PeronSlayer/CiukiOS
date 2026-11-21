@@ -68,6 +68,12 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
     switch(a->kind) {
     case CIUKI_DRM_CLOSE: return bytes ? -EINVAL : drm_close_service(s);
     case CIUKI_DRM_CONTROL: return c->driver->control(c->private,a,data,bytes);
+    /* fx-q3cpu round 3: data is the transport's drm_control_ref, never the
+     * caller's bytes; the record it holds is valid when bytes is its size. */
+    case CIUKI_DRM_CONTROL_REF:
+        if(bytes && bytes!=sizeof(struct ciuki_drm_cmdbuf_ref)) return -EINVAL;
+        if(!data || !((const struct drm_control_ref *)data)->user) return -EINVAL;
+        return c->driver->control_ref ? c->driver->control_ref(c->private,a,data) : -EOPNOTSUPP;
     case CIUKI_DRM_UPLOAD: case CIUKI_DRM_READ:
         return c->driver->transfer(c->private,a->format,a->resource,data,bytes,a->kind==CIUKI_DRM_UPLOAD);
     case CIUKI_DRM_PRESENT: return bytes ? -EINVAL : c->driver->present(c->private,fb);

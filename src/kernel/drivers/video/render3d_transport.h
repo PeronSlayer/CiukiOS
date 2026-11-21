@@ -12,6 +12,8 @@ static inline bool render3d_wire_valid(const struct ciuki_w32_render3d_args *a)
         case CIUKI_DRM_QUERY: case CIUKI_DRM_OPEN: return a->bytes==sizeof(struct ciuki_drm_info);
         case CIUKI_DRM_CLOSE: case CIUKI_DRM_PRESENT: case CIUKI_DRM_PRESENT_WINDOW: return !a->bytes;
         case CIUKI_DRM_CONTROL: return a->bytes<=327680u;
+        /* fx-q3cpu round 3: one ciuki_drm_cmdbuf_ref, or none. */
+        case CIUKI_DRM_CONTROL_REF: return !a->bytes || a->bytes==sizeof(struct ciuki_drm_cmdbuf_ref);
         case CIUKI_DRM_UPLOAD: case CIUKI_DRM_READ: return a->bytes && a->bytes<=262144u;
         default: return false;
         }
