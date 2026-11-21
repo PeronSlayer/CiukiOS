@@ -87,7 +87,8 @@ class DeskAccelTests(unittest.TestCase):
                            "PASS fx-deskaccel drags", "PASS fx-deskaccel about drag", "PASS fx-deskaccel text repaint",
                            "PASS fx-deskaccel scroll hints", "PASS fx-deskaccel t23 profile",
                            "PASS fx-deskaccel measurements", "PASS fx-deskmotion2 markers",
-                           "PASS fx-deskopen held animations", "PASS fx-animhw calibrated T23 profile"):
+                           "PASS fx-deskopen held animations", "PASS fx-animhw calibrated T23 profile",
+                           "PASS fx-animfluid window image motions"):
                 self.assertIn(marker, result.stdout)
 
     def test_visible_frames_with_backend(self):

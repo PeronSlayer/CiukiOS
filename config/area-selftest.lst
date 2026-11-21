@@ -2,7 +2,7 @@
 # Read by /Programs/areatest and ciuki-areatest (apps/areatest/model.c) and checked against
 # docs/design/os-feature-inventory.md by scripts/test/area_selftest.py (every inventory row exactly once).
 # Area lanes add their runtime checks here (fx-areas.md); a row without a check stays UNCHECKED.
-# check <id> kind=<program|menu|frames|scroll|gl|win32|dos|installer|standby|keys|kernel|input|files|game|logon> area=<0-8>
+# check <id> kind=<program|menu|frames|scroll|gl|win32|dos|installer|standby|keys|kernel|input|files|game|logon|session> area=<0-8>
 #       bound=<ms> [program=<name|/path>] [arg="..."] [kernel=<SELFTEST.LOG id>]
 #       (input: arg="<code>+<code> ..." key chords, program= the window it must open;
 #        files: program=files arg=/<parent>/<child>, the folder changes of FM-39;
@@ -176,6 +176,13 @@ check kernel.security.lock_latency kind=kernel area=0 bound=1000 kernel=security
 # "[logon] transition" records in BOOT.LOG: 12-14 frames each, no frame interval of 20 ms or more
 # (docs/design/window-animations.md section 11). Evaluated by ciuki-areatest report, never run by the driver.
 check core.logon_motion kind=logon area=0 bound=1000 rows=SS-1
+# fx-animfluid: the session's own records of this boot, from BOOT.LOG: no "[desktop] stall stage=idle" record
+# with no input pending (an idle or concealed desktop owes no frame), no start blocked for 500 ms, the Registry
+# Checker request on its worker, the Start menu's first frame within 100 ms and the Files and Control Panel
+# windows within 1 s of the click (figures only for screens that were not opened). Evaluated by
+# ciuki-areatest report, never run by the driver; run it with the checks that open those screens
+# (only=shell.session_fluid,shell.menu,shell.files,...).
+check shell.session_fluid kind=session area=1 bound=1000 rows=WM-22,SM-1
 check kernel.optical.drive kind=kernel area=8 bound=1000 kernel=optical.drive rows=ST-2,ST-7
 check kernel.optical.disc kind=kernel area=8 bound=1000 kernel=optical.disc rows=ST-4
 check kernel.audio.device kind=kernel area=8 bound=1000 kernel=audio.device rows=MM-2

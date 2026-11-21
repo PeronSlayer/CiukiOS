@@ -61,3 +61,34 @@ desktop's first frame ready underneath, and the reverse for log off/lock/shut do
 machine with every frame ≤ 16.7 ms and immediate response to input, measured with new `[logon] transition ...
 frames= ms= frame_max_us=` records the self-test checks. Window animations (item 1) and the idle stalls (item 2)
 remain in scope after it.
+
+## Lead decisions on round 1 (2026-11-21 12:10) — round 2: finish items 1, 2 and 3
+
+Round 1 is committed and merged (f66a717ae on wt/beta-img53L c7a0faa45); logon suites 42 OK in the lead's tree
+including the i686 link.
+1. Logon → desktop hand-off: option (a) — the desktop reveals its ready first frame in strips over ~200 ms at 60 Hz,
+   rising like the logon's forward drift (no hard cut, no added logon time); the reverse (log off/lock) keeps the
+   session-end card continuity you implemented.
+2. Window animations (item 1): the window's own image is SCALED along the path by the 2D engine's stretch blit
+   where the adapter has one (Savage: copy the sequence from xf86-video-savage / the Linux savage DRM, AGENTS.md
+   driver rules 2-3; record the source lines), every frame at 60 Hz; the alpha fade is applied by the CPU only
+   once the remaining area makes it cheap (the window visibly shrinks and fades out at the end, gone at the last
+   frame); adapters without a stretch engine (VESA) scale a cached reduced snapshot on the CPU within the frame
+   budget. Open/restore/maximise are the same motion reversed. No outline bands left. Prove frame times with the
+   T23 cost model and self-test figures as you did for the logon.
+3. Then the rest of item 2 (the two session-start stalls, the render-cost audit 220 ms / 49 turns) and item 3
+   beyond the logon (Control Panel, Files, Start menu first frames, wallpaper/account picture decode records and
+   caching). Report when all three items are complete.
+
+## Trial-machine evidence (upd12m bc230d58, boot 52, 2026-11-21 16:20) — account for it before reporting
+
+- `core.logon_motion` FAIL `logon_frames_low`: `[logon] transition kind=show from=console to=loading/list frames=2
+  ms=172 frame_max_us=172000 cost_max_us=111000 damage_px_max=15048 first_us=755001` — one frame costs 111 ms on the
+  T23 for 15 k damaged pixels; the first frame arrives after 755 ms. The host cost model does not predict this:
+  find what the real first transition frame does (font/glyph load, decode, a full-screen compose or a blocking call)
+  and fix it so the hardware figures meet the thresholds.
+- Window animation open: `frames=12 ms=201 fps=59 frame_max_us=18000 present_us=26000 hold_us=52000` (better than
+  44000 before, still over 16.7 ms).
+- Idle stalls still present: `[desktop] stall stage=idle worker=idle/idle no_frame_ms=553|1085 work_pending=1
+  wallpaper_wait=mailbox-wait autoplay_wait=mailbox-wait folder_wait=mailbox-wait`.
+- `turn-cost window_ms=2088 turns=78 busy_ms=405 render=198ms/78`. AutoPlay first-frame process_ms=1364.

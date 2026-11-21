@@ -36,6 +36,7 @@ class DeskOpenTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
             for marker in ("launched window", "launch zoom", "About", "placeholder", "drag across a closing window"):
                 self.assertIn("PASS fx-deskopen " + marker, result.stdout)
+            self.assertIn("PASS fx-animfluid reveal", result.stdout)
 
     def test_area_selftest_window_figures(self):
         parent = ROOT / "build/host"

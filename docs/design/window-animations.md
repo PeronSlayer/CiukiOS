@@ -740,8 +740,205 @@ hardware figures come from the `[logon] transition` records of the trial machine
 
 ### 11.5 Limits
 
-- The logon-to-desktop hand-off is still a cut: LOGON_UI is concealed when LOGON activates the session, and
-  the desktop presents the first frame it composed while concealed. A continuous hand-off needs the desktop's
-  side (a decision recorded in docs/validation/fx-animfluid.md); a whole-screen alpha fade costs about 30 ms a frame on the T23
-  CPU path (3 MB per frame at 100 MB/s), so it cannot run at 60 Hz without an engine path.
+- The logon-to-desktop hand-off: round 2 (section 12.4) — the desktop rises out of LOGON's last frame in strips
+  (lead decision (a)); a whole-screen alpha fade costs about 30 ms a frame on the T23 CPU path (3 MB per frame at
+  100 MB/s), so it was not taken.
 - The dissolve blends on the CPU; LOGON_UI has no 2D engine ownership (render_hooks.c).
+
+## 12. The window's own image (fx-animfluid round 2, 2026-11-21)
+
+Directive `docs/directives/fx-animfluid.md`, lead decisions of 2026-11-21 12:10. Owner on the trial machine (image
+d44cde08): "quando chiudo la finestra non si smaterializza seguendo l'animazione". Until this change the close,
+minimise, open, restore, maximise and sheet animations were two caption bands (sections 3-10) over a window that
+stayed whole and then vanished in one frame. Evidence and before/after figures: `docs/validation/fx-animfluid.md`.
+
+### 12.1 Sources (researched 2026-11-21)
+
+- xf86-video-savage 2.3.9 (`third_party/xf86-video-savage-2.3.9/upstream`): `src/savage_bci.h` lines 52-61 list
+  the whole BCI 2D command set (NOP, RECT, SCANLINE, LINE, LINE_LAST_PIXEL, BYTE_TEXT, NT_BYTE_TEXT, BIT_TEXT):
+  **no stretch blit**; `src/savage_exa.c` line 174 "Composite not implemented yet". The chip's only scalers are
+  the Streams Processor's secondary stream (`src/savage_streams.c`, used by Xv in `src/savage_video.c`) and the 3D
+  engine (Mesa `savage` driver, Linux `savage` DRM). Round 1's report said the BCI had stretch blits: that was
+  wrong, corrected here.
+- The kernel's batch already carries an exact edge-sampled stretch (`CIUKI_CMD_SCALED` with
+  `CIUKI_FILTER_NEAREST_EDGE`, advertised by `CIUKI_CAP_STRETCH`, driver hook `accel_ops.stretch_rect`); no driver of
+  this tree implements `stretch_rect` today (`grep stretch_rect src/kernel/drivers`).
+- AnimateWindow (`AW_BLEND`, `AW_CENTER`, typically 200 ms) and the Windows UX animation guideline (under 200 ms,
+  never blocking input): sections 2 and 11.1. Material Design 1 *Duration & easing* (deceleration curve for
+  elements that enter or move into place) and Fluent *Timing and easing*: section 11.1.
+- Aqua HIG (June 2002) p.97, sheets emerge from the title bar; p.80, live window contents: section 2.
+- The T23's measured rates: the kernel's row present 6.33 ns a byte (fx-deskmotion section 1, `[display] present
+  … us=6078 bytes=960000`), composition 43 ns a pixel (drag exposures, upd12e) to 95 ns (menus, upd12j,
+  fx-animhw), host-data uploads 40 ns a byte (fx-animhw).
+
+### 12.2 Motion specification
+
+| Property | Value |
+| --- | --- |
+| What moves | The window's frame box as the screen shows it (title bar, frame, content; no shadow), never an outline. No bands remain. |
+| Close | The image shrinks from the frame into the window's centre (a rectangle of 1/8 its size), uncovering the scene behind it as it shrinks; opaque for the first half, then fades to nothing (smoothstep), gone at the last frame. |
+| Minimise | The same image shrinks into its taskbar button, fading over the second half. |
+| Open | The image grows out of the icon or menu row the launch was clicked on (the 32x32 box under the pointer; the window's centre when its first frame comes more than 5 s after the click, or without a click), fading in over the first 40 % of the time; at the last frame the real window takes its place (the hold's commit). |
+| Restore from the taskbar | Out of the taskbar button into the frame, fading in like an open. |
+| Maximise / restore from maximise | The image the screen showed (the old frame) stretches to the new frame, opaque; the window at its new size takes its place at the end. |
+| Sheet (owned dialog) | Its image slides out of the owner's title bar (clipped at the bar's bottom edge), unscaled, and slides back in when it closes. |
+| Easing | Open, restore, maximise: cubic ease-out `1-(1-t)^3` (the first frame after the click already shows the change, the motion settles into its end). Close, minimise, a sheet going back: smoothstep, so the first rings the image uncovers are thin (the scene behind them must be staged first) while the first refresh still shows the window smaller. Opacity: smoothstep. |
+| Duration | 200 ms (12-13 frames at 60 Hz) for program windows, 120 ms for dialogs and the shell's own windows (section 9.7). |
+| Scaling | Nearest sampling in 16.16 steps from the snapshot; below half size from a half-size box-filtered copy of it (the "reduced snapshot": a quarter of the reads, no aliasing of text). Blend (`out = under + (img - under)·a/256` per channel) only while the opacity is below 256, which is when the image is small. |
+| Input | Never held: the window's state, focus and hit tests change at once (section 3). |
+| Launch feedback | Before a launched program has a window there is nothing to move and no outline is drawn: the AppStarting pointer is the feedback, as on Windows 98. |
+
+### 12.3 Implementation
+
+- `client.c`: `animation_at` (place, size, opacity at an age; the part of the path drawn, `e_lo..e_hi`),
+  `animation_start_held` (the image: `desk_sprite_take_screen` for close, minimise, maximise; `desk_sprite_take`,
+  the window drawn alone over the frozen image, for open, restore, sheets), `desk_animate_launch` (remembers the
+  clicked box), `desk_animation_hold_back`.
+- `compositor.c`: `sprite_paint` (scaling and blend into the RAM frame, after the scene, as the bands were),
+  `desk_sprite_damage` (the image's old and new boxes, muted for the hold), `present_sprite` (the image's rows as the
+  kernel's row present instead of batch WRITE records the Savage's kernel replays on the CPU anyway).
+- Close and minimise run a **sprite hold** (`desk_hold_begin_sprite`): the frozen image of the window is kept, the
+  scene behind it is staged off screen (`next`), and `h->revealed` (a pixman region) is the part of the box the
+  screen shows as `next`. Each frame (`sprite_hold_frame`) first stages what the image uncovers now (the box less a
+  drag's released part less the opaque image), within the frame's budget (`sprite_fit`: 13/16 of a refresh less
+  the frame's other work, at the staging rate measured on this machine); when that does not fit, the image stays
+  where it was for this refresh (`desk_animation_hold_back`: the clock shifts by the refresh, `held_frames` and
+  `extend_ms` grow; the screen keeps the last frame, nothing is composed again under the opaque image) and only
+  what that place uncovers is staged; then what the next refresh uncovers, then the rest. The fade needs the
+  whole box staged, so the gate covers it. The hold commits when the motion ends (`hold_commit_sprite`): only the
+  last image's rows are presented, everything else is on the screen already. No off-screen rows are taken for a
+  sprite hold (their 40 ns-a-byte host-data upload was the T23's dearest step).
+- Open, restore and maximise keep the at-end hold of section 9 (the window is never on the screen before its
+  motion ends); the image is drawn over the frozen image.
+- **Frame budget** (`animation_cap`, `desk_sprite_budget_px`): on the CPU path an image costs about 40 ns a
+  drawn pixel on the T23 (nearest sampling into the RAM frame plus the 25.3 ns row present), then the rate measured
+  on the machine (`sprite_learned_ps`: the time of `sprite_paint` and its row present over the pixels drawn,
+  smoothed). An image may take `DESK_SPRITE_FRAME_NS` (15/16 of a refresh): 364,000 pixels at 40 ns, about 356,000
+  at the T23 model's 43.9 ns. A close or minimise repaints the window's whole box in its first moving frame (every
+  pixel is either the scaled image or the scene it uncovers), so a window whose frame is larger than the budget
+  draws no image (`desk_hold_plain`, the record's `cap=0`): it stays whole until the scene behind it is staged in
+  slices within the frame budget and then goes in one frame (fx-deskopen's order, without the bands), never one
+  long frame composing the exposure. An open, restore or maximise draws the part of its path whose image fits and
+  its real window takes the place of the image at the end (the record's `cap`, permille of the full-size end's
+  scale); with no drawable part (maximising a window whose frame is already above the budget) its hold alone runs
+  (120 ms, the window at its new size composed off screen and shown in one frame). The self-test's program windows (656x477, 608x455: frames of 334,000 and 288,000 pixels)
+  are within the budget at every size.
+- **Staging budget** (`sprite_fit`, `hold_fit`): beside an image frame, the scene is staged only in what the
+  frame's own work leaves of 13/16 of a refresh: the image's damage at the image's rate, other damage outside the
+  hold at twice the composition rate (it is composed and presented), measured rates of this hold (one minimal
+  slice a frame until measured: an earlier hold's rate may belong to another kind of scene). A motion whose
+  slices fall behind waits at its end (opening kinds) or holds its place for a refresh (closing kinds), at most
+  `DESK_ANIM_EXTEND_NS` (250 ms) in all; after that what the image uncovers is staged in the frame that needs it,
+  so the motion always ends (a replay at 300 ms a desktop turn, `test_desktop` `slow-desktop`, held a close
+  forever before this bound: damage inside the box every turn kept re-dirtying its staged rows).
+- **No off-screen rows for small boxes** (`desk_hold_begin_rows`): a hold whose commit fits a refresh of row
+  presents takes no off-screen video memory and presents its commit as rows (fx-animhw measured the host-data
+  upload into those rows at 40 ns a byte: 105 ms of the T23's CPU for a 656x477 open); a larger commit (a maximised
+  window) keeps them and commits by engine copies. A restore's hold covers its path from the taskbar button and
+  presents at the commit only what changed (`h->partial`, `h->changed`).
+- While an image is drawn, nothing reads RAM as the screen (`direct_settling`: no scroll plan, no direct present),
+  a window moved by engine copy across the image is composed as damage instead, the screen saver draws no image,
+  and an opening motion whose hold ends early (a drag across it, the magnifier, a whole repaint) ends with it.
+- Record: `[desktop] animate … duration_ms= sprite_px_max= cap= held_frames=` appended to the fields of
+  sections 3, 9 and 10.
+
+### 12.4 The desktop's rise out of LOGON's screen (item 1)
+
+Lead decision (a): when the console goes from LOGON_UI to the session (activation after logon, unlock after a lock
+the desktop asked for, the saver's password screen), the screen still shows LOGON_UI's last frame
+(`grants_console_activate` paints nothing; the neutral black frame belongs to a concealment). The desktop's frame,
+composed while concealed, is presented in strips that rise from the bottom over 216 ms (`DESK_REVEAL_NS`, the
+logon's dissolve time; smoothstep: 13 strips of 13, 36, 55, 70, 80, 86, 88, 86, 80, 70, 55, 36 and 13 rows at
+1024x768, the widest 90,600 pixels), one strip a refresh, the rows above it still LOGON's (`compositor.c
+reveal_begin/reveal_end`). The desktop's first frame cost the same composition and present before, in one frame
+(786,432 pixels: 34 ms at the T23's 43 ns composition alone); the reveal spreads it over 13 refreshes (the widest
+strip 3.9-8.6 ms of composition at 43-95 ns a pixel, plus its present). Nothing reads the
+screen meanwhile (`scanout_valid` stays 0, no engine move). The reverse (log off, lock, Shut Down) keeps the
+session-end card continuity of section 11. Record: `[desktop] reveal frames= ms= frame_max_us= interval_max_us=
+refused= screen=`; the self-test's `logon` kind fails `reveal_frames_low` (< 10) and `reveal_frame_slow` (a frame or
+an interval of 20 ms or more). Host: `test_deskopen` reveal case, `[desktop] reveal frames=13 ms=200
+interval_max_us=16666 refused=4 screen=800x600`: refused frames while concealed show nothing, every strip shows
+LOGON's frame above and the desktop's scene below, `scanout_valid` stays 0 until the last strip; with animations
+off (Safe Mode) the frame appears in one present. Arming: a LOGON session's first frames, a lock the desktop asked
+for (Start > Lock, the saver's password): `logon.inc`; a Ctrl+Alt+Del return is not armed (the desktop cannot
+tell it from a DOS full-screen session ending; it stays a cut).
+
+### 12.5 Measurements (host T23 models, every frame checked against the software scene)
+
+`tests/host/desktop/deskaccel_test.c` (`python3 -m unittest tests.host.desktop.test_deskaccel`, 4 tests OK). The
+`t23` profile is the fx-deskaccel/fx-deskmotion model (composition 43.2 ns a pixel, rows 6.33 ns a byte); `t23hw`
+is the fx-animhw calibration on trial upd12j (composition 95 ns, batch WRITE replay 32 ns a byte, host-data upload
+40 ns a byte plus 30 us a band). Before = this lane's base (bands, HEAD f66a717ae) on the same rows where they exist.
+
+`t23` (`DESKACCEL_ONLY=animations`): frames, span ms, worst frame ms (work), commit frame ms.
+
+| motion | frames | span | worst frame | commit |
+| --- | --- | --- | --- | --- |
+| minimise 656x477 | 15 | 250.0 | 15.29 | 2.86 |
+| restore 656x477 (from its button) | 15 | 230.5 | 14.51 | 14.24 |
+| maximise 400x300 (cap 700) | 17 | 266.7 | 15.61 | 12.92 |
+| restore from maximise 400x300 (cap 703) | 15 | 233.4 | 15.73 | 13.63 |
+| open 656x477 | 16 | 236.4 | 14.49 | 12.65 |
+| close 656x477 | 14 | 220.7 | 15.79 | 2.53 |
+| sheet 360x200 (120 ms) | 9 | 133.3 | 5.62 | 3.29 |
+| minimise while dragging 400x300 across it | 16 | 282.5 | 34.66 (work 22.17) | 4.53 |
+
+`t23hw` (`DESKACCEL_ONLY=animhw`, the self-test's windows gate; the `[desktop] animate` record and the self-test's
+verdict on it): before (bands) → after (window image).
+
+| motion | before: frames / fps / frame_max_us | after: frames / fps / frame_max_us / extend_ms | self-test |
+| --- | --- | --- | --- |
+| open 656x477 | 13 / 63 / 12,280 | 16 / 61 / 14,498 / 33 | pass |
+| close 656x477 | 14 / 61 / 15,539 | 15 / 62 / 15,789 / 16 | pass |
+| minimise 656x477 | 14 / 59 / 13,653 | 17 / 59 / 15,822 / 50 | pass |
+| restore 656x477 | 14 / 60 / 13,198 | 17 / 61 / 14,601 / 46 | pass |
+| open 608x455 | 13 / 64 / 12,246 | 15 / 61 / 12,868 / 16 | pass |
+| close 608x455 | 14 / 61 / 15,246 | 15 / 62 / 14,196 / 16 | pass |
+| open 800x600 (reported) | 14 / 59 / 18,949 | 23 / 59 / 18,949 / 150 | pass (commit frame) |
+| close, minimise 800x600 (reported) | 15 / 55 / 18,949; 18 / 57 / 13,454 | no image, hold only (see the record in 12.5a) | — |
+| restore 800x600 (reported) | 17 / 56 / 18,949 | 25 / 59 / 20,902 / 183 | anim_frame_slow (commit frame) |
+| maximise, restore from maximise 800x600 (reported) | 19 / 53 / 35,927; 20 / 55 / 30,504 | no image, hold only (see 12.5a) | — |
+
+12.5a. The 800x600 rows without an image (`t23hw`, `cap=0`, the hold alone): close 6 frames in 200 ms, commit
+19.0 ms; minimise 7 frames, commit 19.0 ms (the window goes in one frame once the 520,000 pixels behind it are
+staged: before, the bands ran over it and the same commit followed); maximise 18 frames, commit 35.9 ms; restore
+from maximise 18 frames, commit 30.5 ms (the maximised box's commit by engine copies: unchanged from fx-animhw).
+The self-test judges such records on their frame time only (`cap=0`: `apps/areatest/model.c`).
+
+Every frame of the self-test's windows stays within one refresh in both models (the strict asserts of
+`animations()` and `animations_hw` hold). The waits (`extend_ms` 16-50) are refreshes in which the scene behind a
+closing image or the off-screen slices of an opening one were not staged yet: the motion keeps 59-62 fps and
+stretches by one to three refreshes instead of dropping a frame.
+
+Host correctness (production desktop, fake display): `test_deskopen` (launched window, launch from the clicked
+icon, About open/close with the shrinking image, placeholder, drag across a closing window, the reveal of 12.4),
+`test_window_model` (every presenter, rows and 8 randomized sequences each identical to a full redraw),
+`test_interaction` (goldens `maximize-outline`, `minimize-outline`, `restore-outline` re-recorded and reviewed:
+the window's image instead of the bands), `test_deskurgent` (audit row `window_open_close_animation` re-recorded:
+the scenario now minimises and restores a real window), `test_v3` (owned Win32 dialogs as sheets), `test_taskbar`.
+
+### 12.6 Limits and decisions for the lead
+
+- **Large windows on the T23 CPU path.** An 800x600 window's frame (480,000 pixels, 520,000 with its shadow) is
+  above what one refresh can present on the T23 (about 650,000 pixels of row present with no other work), so its
+  close, minimise and maximise draw no image (the hold alone: the window goes or appears in one frame once the
+  scene is staged), and its open or restore ends with a commit frame of 19-21 ms (the window's first appearance;
+  without animation that frame is the same). The hardware ways to scale without CPU uploads are the Savage's Streams Processor
+  secondary stream (the overlay `src/savage_video.c` and `src/savage_streams.c` program for Xv: a hardware scaler
+  of an image in video memory, with a colour-key/blend control) or its 3D engine (Mesa `savage`, textured
+  quads). Either is a kernel display-driver feature (a new accelerator operation, ported from those sources per
+  driver rule 3) and needs a directive.
+- **Drag across a closing or minimising image.** Every motion of the drag is still its own frame and the dragged
+  window is whole, but four frames carry 20-22 ms of work in the T23 model (the released part of the box composed
+  live beside the image). Ending the image at the drag's start was measured worse (one 52 ms frame: the scene
+  behind was not staged yet).
+- **The image is drawn above every window** for its 120-200 ms (as the bands were): a closing window that was
+  below another one is seen over it while it shrinks.
+- **Maximise upscales** the old image with nearest sampling (title text is blocky for 200 ms); a filtered upscale
+  costs a read of four pixels a drawn pixel.
+- **Opening Files or Control Panel from the Start menu**: the image grows from the clicked row (32x32 box under
+  the pointer) only when the program's first frame comes within 5 s of the click.
+- Nothing of this has run on the trial machine: the T23 calibration of this section is the lead's run of
+  `ciuki-areatest` (record fields `duration_ms`, `sprite_px_max`, `cap`, `held_frames`; checks `anim_frames_low`,
+  `anim_fps_low`, `anim_frame_slow`).
+

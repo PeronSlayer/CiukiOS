@@ -10,7 +10,9 @@
 #include "../sysrecovery/recovery.h"
 #include "update_notice.h"
 #include <ciuki/recovery.h>
+#include "worker_role.h"
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -67,6 +69,10 @@ static void scandisk_notice(const struct ciuki_scandisk *r)
            (r->flags & CIUKI_SCANDISK_ERRORS) != 0);
 }
 
+/* fx-animfluid: the backup of the day (daily_tick below). */
+#define DESK_DAILY_DELAY_NS 5000000000ull
+static int daily_wanted;
+static uint64_t daily_due_ns;
 void desk_recovery_start(struct desktop *d)
 {
     struct ciuki_recovery_status s;
@@ -127,13 +133,53 @@ void desk_recovery_start(struct desktop *d)
             snprintf(text, sizeof(text), _("Registry Checker restored the registry from the backup %s."), st.applied);
             notice(_("Registry Checker"), text, DU_DLG_ICON_INFO, 0);
         }
-        int made = 0, offset = 0;
-        time_t now = time(NULL);
-        struct tm local, utc;
-        if (localtime_r(&now, &local) && gmtime_r(&now, &utc))
-            offset = (int)((mktime(&local) - mktime(&utc)) / 60);
-        (void)rc_daily("", (int64_t)now, offset, &made);
+        /* fx-animfluid: the backup of the day is asked for by a worker once
+         * the desktop is on screen (daily_tick). The request copies the
+         * registry inside the broker and answered after 1005 ms on the trial
+         * machine (boot 47, "[registry] slow-request op=36 ms=1005"), on the
+         * desktop thread, before its first turn and first frame. */
+        daily_wanted = 1;
     }
+}
+/* Registry Checker's backup of the day. Windows 98 makes it "each day
+ * following a successful Windows 98 system startup" (Resource Kit chapter
+ * 27, "Registry Checker"; ScanRegW /autorun is a Run-key program started
+ * by the running shell), so it never delays the desktop's own thread. One detached worker a
+ * session, DESK_DAILY_DELAY_NS after the first presented frame; a lease
+ * (full-screen program) postpones it. Each checker call owns its endpoint
+ * (apps/sysrecovery/regcheck.c ask), so it shares nothing with this thread. */
+static void *daily_run(void *unused)
+{
+    (void)unused;
+    desk_worker_role("registry-daily");
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int made = 0, offset = 0;
+    time_t now = time(NULL);
+    struct tm local, utc;
+    if (localtime_r(&now, &local) && gmtime_r(&now, &utc))
+        offset = (int)((mktime(&local) - mktime(&utc)) / 60);
+    int e = rc_daily("", (int64_t)now, offset, &made);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long long ms = (long long)(t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+    fprintf(stderr, "[desktop] registry-daily ms=%lld made=%d result=%d thread=worker\n", ms, made, e);
+    return NULL;
+}
+/* 1: the worker was started on this turn. */
+static int daily_tick(struct desktop *d)
+{
+    if (!daily_wanted || !d->presents || d->v3_lease_state || d->power.state) return 0;
+    if (!daily_due_ns) { daily_due_ns = d->now_ns + DESK_DAILY_DELAY_NS; return 0; }
+    if (d->now_ns < daily_due_ns) return 0;
+    daily_wanted = 0;
+    pthread_attr_t attr; pthread_t thread;
+    int e = pthread_attr_init(&attr);
+    if (e) return 0;
+    (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    e = pthread_create(&thread, &attr, daily_run, NULL);
+    pthread_attr_destroy(&attr);
+    if (e) fprintf(stderr, "[desktop] registry-daily ms=0 made=0 result=%d thread=none\n", -e);
+    return !e;
 }
 
 static int terminal_client(const struct desktop *d)
@@ -184,6 +230,7 @@ void desk_recovery_tick(struct desktop *d)
         desk_shell_notify_system(d, SH_NOTIFY_UPDATE, update_notice.urgency, update_notice.title, update_notice.text,
                                  update_notice.key, update_notice.label);
     }
+    (void)daily_tick(d);
     if (shown < queued) {
         int busy = d->sh.notification.active;
         for (int i = 0; i < DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].internal == DESK_INTERNAL_MESSAGE) busy = 1;

@@ -20,8 +20,8 @@
   "double-title": "9715fcf43a1777768788da6cd9c94ec72c04e8520b396f780ce5ad210bfcd7bc",
   "drag-reachable": "09ec48795e09ea02baa1358b0bdf83a174dfa224024d7eb64a87a54ca207edd7",
   "keyboard-size": "05a75bbb236ef2aa42657f1a0a75b77b7d55657bb2f8c6acc7864f166b0a40ac",
-  "maximize-outline": "8b2f5d35344cc946fa132d91048fbbdadd134d5df5fa3fa52cb3ce2e54dc08dd",
-  "minimize-outline": "e321b3209325707d4d2744c8ab6531fc1885ae489497666882fa77bafd9292ac",
+  "maximize-outline": "94e1a59d12cecf08a467f997447f95aea267e2511df18595fe9bf9152d187242",
+  "minimize-outline": "981fa7ddb0da6fb4d39b2eb181503616960b46ae05ff93a5c62b334f6e26196f",
   "modal-owner": "25e1cb5650031c70e94bf0c3e7084d3caed3ee387ae90131f068a76fe5aeef37",
   "resize-bottom": "76d7a6efbd2ffccdf1e69960e634b6d6fddf4870d03757a74545d4be546fbdc7",
   "resize-left": "b1bcc475c206d58964571ae45db2ffa555970e0e12573aa57291324e6056ce61",
@@ -32,7 +32,7 @@
   "resize-se": "94104cf27f49f4c1623cd98ff3f78a4f04ebe34a7b554dde6ecbb576c3666c9c",
   "resize-sw": "dae00bf13b1dd026f2a3aa2c514cdc03f631a88bcc8f8227aa8ca5c5451079c2",
   "resize-top": "283ea3ecd72a05ca2e5180d831ec7ba125e1a33b1cb117102eded4c94eab59b9",
-  "restore-outline": "d4649bbe4d6aa35f7af4b10ff3f9ee8de5ace9d1fadb3ea39de5661073ac1c2f",
+  "restore-outline": "da36c297e8c61f2dc18a38feea0ae6806281ac989a5611b89ea1e4fdaca1225e",
   "secondary-activation": "d84a71df6db6986343d45742249ca1cc2b0f24a9d7f791c47d51763b914d298e",
   "system-menu": "9c22021123cc1920c50335b4d095a84f6f35118a4389d50a203639cea6835ba2"
 }

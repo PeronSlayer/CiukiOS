@@ -123,6 +123,30 @@ static inline int custom_prepare(struct desktop *d)
     if (e) { pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->lock);return -e; }
     w->started=1;d->sh.custom_refresh=1;desk_snapshot_pending=custom_snapshot_pending;return 0;
 }
+/* fx-animfluid: the answer shows what is already on screen. Both snapshots
+ * are zero-filled before the scan fills them (sh_snapshot_load_user), so
+ * equal folders give equal bytes; anything else counts as a change and is
+ * drawn as before. An edit's answer and a failed one are always adopted. */
+static int custom_snapshot_same(const struct sh_folder_snapshot *old,const struct sh_folder_snapshot *fresh,int error,int operation)
+{
+    return old && fresh && !error && (operation==SH_EDIT_NONE || operation==SH_EDIT_REFRESH) &&
+           !memcmp(old,fresh,sizeof(*old));
+}
+static int custom_recent_same(const struct ciuki_settings *shown,const struct ciuki_settings *merged)
+{ return shown->recent_count==merged->recent_count && !memcmp(shown->recent,merged->recent,sizeof(shown->recent)); }
+static unsigned custom_adopt_count[2];   /* answers drawn / answers identical to the screen (host tests) */
+/* The next request, with the worker's lock held. */
+static void custom_request_locked(struct desktop *d)
+{
+    struct custom_worker *w=&custom_worker;struct desk_shell *s=&d->sh;
+    if ((!d->power.state || s->edit.operation) && !w->busy && !w->pending && (s->custom_refresh || s->edit.operation || s->custom_open[0])) {
+        w->cfg=s->cfg;w->recent_serial=s->recent_serial;w->edit=s->edit;strcpy(w->open,s->custom_open);
+        snprintf(w->user_programs,sizeof(w->user_programs),"%s",s->profile.programs);
+        w->gen=s->custom_gen_want;
+        s->custom_refresh=0;s->edit.operation=0;s->custom_open[0]=0;w->pending=1;
+        pthread_cond_signal(&w->changed);
+    }
+}
 static void custom_service(struct desktop *d)
 {
     struct custom_worker *w=&custom_worker;struct desk_shell *s=&d->sh;
@@ -147,6 +171,18 @@ static void custom_service(struct desktop *d)
     }
     if (w->ready) {
         struct sh_folder_snapshot *old=s->custom;
+        /* fx-animfluid: every Start or folder menu asks for a scan when it
+         * opens (the menu shows the file system as of its opening), and each
+         * answer rebuilt the open menus and repainted the whole screen, also
+         * when nothing had changed: 786,432 pixels composed and uploaded
+         * about half a second into every Start menu session (the trial
+         * machine's "interact kind=menu ... frame_max_us=130000"). An answer
+         * identical to the snapshot on screen changes nothing that is drawn:
+         * it only satisfies the menu's wait (fx-menuhold). */
+        int same=custom_snapshot_same(old,w->result,w->error,w->operation) &&
+                 (w->recent_serial!=s->recent_serial || custom_recent_same(&s->cfg,&w->cfg));
+        if (same) { free(w->result);w->result=old;old=NULL; }
+        custom_adopt_count[same ? 1 : 0]++;
         s->custom=w->result;w->result=NULL;w->ready=0;
         if (old && s->custom) for (int l=0;l<s->levels;l++) if (sh_menu_folder(s->menus[l].kind)>=0) {
             unsigned root=(unsigned)sh_menu_folder(s->menus[l].kind),found=SH_FOLDERS;
@@ -157,7 +193,14 @@ static void custom_service(struct desktop *d)
         }
         /* fx-menuhold: a scan older than the open menu leaves the refresh asked for. */
         s->custom_gen_have=w->result_gen;s->custom_scan_start=w->result_start;s->custom_scan_end=w->result_end;s->custom_entries=w->result_entries;
-        free(old);s->custom_refresh=(int)(s->custom_gen_have-s->custom_gen_want)<0;desk_shell_custom_updated(d);
+        free(old);s->custom_refresh=(int)(s->custom_gen_have-s->custom_gen_want)<0;
+        if (same) {
+            if (w->recent_serial!=s->recent_serial) s->custom_refresh=1;
+            custom_request_locked(d);
+            pthread_mutex_unlock(&w->lock);
+            return;
+        }
+        desk_shell_custom_updated(d);
         if (w->error) desk_shell_notify_error(d,_("Taskbar and Start Menu settings"),w->error);   /* fx-l10n: no "&" (accelerator rule) */
         else {
             if (w->operation==SH_EDIT_TOOLBAR) {
@@ -175,13 +218,7 @@ static void custom_service(struct desktop *d)
         }
         desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
     }
-    if ((!d->power.state || s->edit.operation) && !w->busy && !w->pending && (s->custom_refresh || s->edit.operation || s->custom_open[0])) {
-        w->cfg=s->cfg;w->recent_serial=s->recent_serial;w->edit=s->edit;strcpy(w->open,s->custom_open);
-        snprintf(w->user_programs,sizeof(w->user_programs),"%s",s->profile.programs);
-        w->gen=s->custom_gen_want;
-        s->custom_refresh=0;s->edit.operation=0;s->custom_open[0]=0;w->pending=1;
-        pthread_cond_signal(&w->changed);
-    }
+    custom_request_locked(d);
     pthread_mutex_unlock(&w->lock);
 }
 static int custom_busy(void)

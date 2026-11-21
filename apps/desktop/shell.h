@@ -352,6 +352,7 @@ struct desk_shell {
      * deliver it in order at once. */
     struct ciuki_input_event held[SH_HELD_MAX];
     unsigned held_count; uint64_t held_since; int replaying;
+    uint64_t start_open_ns;   /* fx-animfluid: the Start menu opened on this turn's clock; cleared by its first-frame record */
     int snap_active; uint64_t snap_start; unsigned snap_held, snap_replayed, snap_passed; int snap_capped;   /* one [desktop] menu snapshot record per open */
     /* fx-menuhold: Start-menu snapshot generations. Each Start or folder menu
      * open asks for a scan newer than itself (menu_gen); a scan that started

@@ -1583,6 +1583,7 @@ void desk_menu_open(struct desktop *d, int kind, int32_t x, int32_t y)
     build(d, &d->sh.menus[0], kind);
     d->sh.menus[0].opened=desk_appearance_active && (desk_appearance.effects&AP_MENU_ANIMATION) ? d->now_ns : 0;
     if (kind == SH_MENU_START) {
+        d->sh.start_open_ns = d->now_ns ? d->now_ns : 1;   /* fx-animfluid: "[desktop] start-menu first-frame" */
         desk_taskbar_raise(d);
         /* Drops from the Ciuki button at the left end of the top bar. */
         /* fx-startbar: the menu hangs from the Start tab's bottom edge, flush

@@ -48,6 +48,7 @@ void desk_session_lock(struct desktop *d)
 {
     if (d->logon_session) {
         int r=d->session_lock ? d->session_lock(d) : -ENOSYS;
+        if (!r) desk_reveal_arm(d);   /* fx-animfluid: back from the lock screen, the desktop rises out of it */
         if (r==LGN_STATUS_NO_PASSWORD) logon_set_password_guidance(d);
         else if (r<0) desk_shell_notify_error(d,_("The computer could not be locked"),-r);
         return;
@@ -58,6 +59,7 @@ void desk_session_return_lock(struct desktop *d)
 {
     if (d->logon_session) {
         int r=d->session_lock ? d->session_lock(d) : -ENOSYS;
+        if (!r) desk_reveal_arm(d);   /* fx-animfluid */
         if (r<0 && r!=LGN_STATUS_NO_PASSWORD) desk_shell_notify_error(d,_("The computer could not be locked"),-r);
         return;
     }
@@ -83,6 +85,7 @@ int desk_session_saver_lock(struct desktop *d)
     if (!d->logon_session || !desk_secure_pref(d->sh.cfg.extra,DESK_SECURE_SAVER)) return 0;
     unsigned flags=0;
     int e=d->session_secure ? d->session_secure(d,LGN_NOTICE_SAVER,&flags) : -ENOSYS;
+    if (!e) desk_reveal_arm(d);   /* fx-animfluid: back from the unlock screen */
     return e;   /* a failure keeps the saver: fail closed, the next input retries */
 }
 int desk_session_arm_resume(struct desktop *d)

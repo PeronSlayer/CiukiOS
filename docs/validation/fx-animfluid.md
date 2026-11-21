@@ -66,3 +66,83 @@ through the Welcome tiles (a key and a click on a tile, Esc back), then over SSH
 `ciuki-areatest start only=core.logon_motion` followed by `ciuki-areatest report`, and
 `grep "\[logon\] transition" BOOT.LOG`. Pass: every complete record `frames=12..14`, `frame_max_us<20000`,
 screen changes `first_us<50000`; no `[desktop] stall` record while a full-screen game holds the display.
+
+## 6. Round 2 (lead decisions 2026-11-21 12:10): items 1, 2 and 3 completed (2026-11-21 14:20)
+
+Design: `docs/design/window-animations.md` section 12 (sources, motion specification, implementation, figures,
+limits). Host evidence only; nothing has run on the trial machine or in QEMU.
+
+### 6.1 Item 1 — window animations carry the window
+
+| Item | Before (f66a717ae) | After |
+| --- | --- | --- |
+| Close, minimise | two caption bands zoom; the window stays whole, then vanishes in one frame | the window's image (as the screen shows it) shrinks into its centre / taskbar button over the scene behind it, uncovered as it shrinks, fading over the second half, gone at the last frame |
+| Open, restore, maximise | bands, then the window appears | the window's image grows out of the clicked icon (or its centre) / the taskbar button / the old frame, fading in over the first 40 %; the real window takes its place at the end |
+| Sheets | bands unroll | the dialog's image slides out of the owner's title bar and back |
+| Launch feedback | bands from the pointer before the window exists | none drawn (no image yet; the AppStarting pointer); the window grows out of the clicked box |
+| Savage 2D stretch | assumed in round 1 | absent: xf86-video-savage 2.3.9 `savage_bci.h` 52-61 (no stretch command), `savage_exa.c` 174 (no Composite); no driver implements `stretch_rect`; CPU path everywhere |
+| T23 model, self-test windows (t23hw) | bands: 12.3-15.5 ms worst frames | image: 12.9-15.8 ms worst frames, 59-62 fps, 15-17 frames (1-3 refreshes waiting for staging) |
+| 800x600 windows (t23hw) | bands: close 18.9 ms, maximise 35.9 ms | close, minimise, maximise: no image (above the frame budget), the hold alone composes in slices and shows the change in one frame; open/restore 19-21 ms commit frame |
+
+Sources: section 12.1 of the design (Savage DDX, kernel batch stretch, AnimateWindow, Material/Fluent easing,
+Aqua HIG). T23 rates: fx-deskmotion row present 6.33 ns a byte; fx-animhw calibration (95 ns composition, 32 ns a
+byte batch replay, 40 ns a byte host-data upload).
+
+### 6.2 Item 1 of the lead's list — logon → desktop hand-off
+
+Option (a): the desktop rises out of LOGON_UI's last frame in 13 strips over 216 ms (section 12.4). Host:
+`[desktop] reveal frames=13 ms=200 interval_max_us=16666 refused=4 screen=800x600`; animations off: one frame.
+The kernel paints nothing at activation (`src/kernel/proc/grants.c` grants_console_activate; the neutral black
+frame belongs to a concealment), so LOGON's last frame is what the rows above the strip show.
+
+### 6.3 Item 2 — idle stalls and render cost (implemented by a parallel Claude lane, notes merged here)
+
+- **The two session-start stall records** (boot 47 lines 927-928, `stage=idle wait=unknown no_frame_ms=549/1098`):
+  the desktop thread had not reached its first turn; it was inside `desk_recovery_start()` in a synchronous
+  `rc_daily("")`, the Registry Checker daily backup (registry operation 36, `RB_CHECKER_DAILY`), answered after
+  1005 ms (line 929 `[registry] slow-request op=36 ms=1005`). Windows 98 Resource Kit chapter 27
+  (`build/rskt/wrkc27_2.htm`): "Registry Checker backs up the registry each day following a successful Windows 98
+  system startup" — after the start. Fix (`apps/desktop/recovery.c`): a detached worker 5 s after the first
+  presented frame (`[desktop] registry-daily ms= made= result= thread=worker`); a blocked start is reported as
+  `stage=startup wait=<step>` (`apps/desktop/desktop.c`). Host: `recovery_daily_test.c` 300 ms inside
+  `desk_recovery_start` before, 0 ms after.
+- **Render cost** (`turn-cost ... render=220ms/49`, line 1461 and others): no redundant recompose on idle, hover or
+  clock turns (host interaction benchmark). Proven redundancy fixed: every Start or folder menu opening asked for a
+  scan and each answer repainted the whole screen even when unchanged (786,432 px, 136 ms in the T23 model, the
+  trial's `interact kind=menu ... frame_max_us=130000`): an identical answer now draws nothing
+  (`apps/desktop/customize_runtime.inc`; deskstall2 case `menu-rescan`: 76,800 px → 0 at 320x240). `turn-cost`
+  gains `frames= scene_px= lfb_bytes= composite_ms= present_ms= frame_max_us=`. The `render=220ms/49` sample itself
+  is 4.5 ms a frame while a game's windows appear (not redundancy).
+- Found, not changed (decision): `desk_taskbar_raise()` (client.c) and `desk_focus()` (input.c line 235) damage the
+  whole taskbar (32,768 px) on every Start menu open and close; `desk_stack_damage()` already covers the overlap.
+
+### 6.4 Item 3 — screens beyond the logon (parallel lane, notes merged)
+
+- New records: `[desktop] startup entry_ms= shell_ms= services_ms= display_ms= recovery_ms= total_ms=`,
+  `[desktop] session first-frame ms= concealed=`, `[desktop] wallpaper source=preload|miss|cache|decode ms= bytes=`,
+  `[desktop] start-menu first-frame ms= items= scene_px= composite_us= present_us= scan_pending=`,
+  `[files] startup-detail`, `[control] startup`, `[deskui] account-picture name= size= source= decode_us=`.
+- Wallpaper: already decoded once and cached on disk (path, size, mtime, geometry, mode, colour); a preload hit
+  cancels the worker: no second decode. Account pictures: per-process cache of small stored conversions; the
+  repeated `account picture query` records are account-service queries, not decodes; no cross-process cache
+  without a figure (the decode record supplies it).
+- Self-test kind `session`, check `shell.session_fluid` (`idle_stall`, `startup_blocked`, `daily_on_desktop`,
+  `start_menu_slow` >= 100 ms, `files_slow`/`control_slow` >= 1000 ms); `animate` gains `anim_frames_low`
+  (`duration_ms`), `anim_cap`; kind `logon` gains `reveal_frames_low`/`reveal_frame_slow`.
+- Not done: Files' 362 ms widget phase, the first Start-menu scan (2.6 s on boot 47: fx-menuhold waits for a scan
+  requested at the opening, by design), progressive drawing.
+
+### 6.5 What the lead runs on the trial machine
+
+1. Boot (automatic logon): the desktop rises out of the logon screen. Lock (Start > Lock) and unlock: the same.
+2. Open, minimise, restore, maximise (a small window), close CiukNote and Files; open About and a message box
+   (sheets from an owned dialog where available); close an 800x600 window (no image: it goes in one frame once the scene behind is composed).
+3. Open the Start menu twice and Control Panel once by hand.
+4. `ciuki-areatest start only=core.logon_motion,shell.session_fluid,shell.menu,shell.files,shell.about` then
+   `ciuki-areatest report`.
+5. Netlog: `\[desktop\] animate` (pass: `fps>=55`, `frame_max_us<16700` for the self-test windows, `frames` >=
+   `duration_ms*60/1000-1`, `held_frames` small, `sprite_px_max` under about 356,000), `\[desktop\] reveal` (13
+   frames, `frame_max_us`/`interval_max_us` < 20000), `\[logon\] transition` (round 1), `\[desktop\] stall` (none
+   with `stage=idle input_pending=0`; no `stage=startup`), `\[desktop\] registry-daily .* thread=worker`,
+   `\[desktop\] startup`, `\[desktop\] start-menu first-frame` (< 100 ms), `\[desktop\] wallpaper source=preload`.
+   Record the T23 figures in window-animations.md section 12.5.

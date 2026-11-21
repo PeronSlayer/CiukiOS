@@ -172,6 +172,7 @@ static const struct du_icon *ap_load(const char *name, unsigned size, unsigned f
     snprintf(e->name, sizeof(e->name), "%s", name); e->size = size; e->flags = flags;
     char path[160 + AP_NAME + 8]; unsigned have = 0; int ok = -1;
     size_t n = strlen(name);
+    struct timespec ap_t0, ap_t1; clock_gettime(CLOCK_MONOTONIC, &ap_t0);
     /* A stored conversion of the same original: the exact size, else the
      * smallest stored size above it (Pillow's Lanczos filter beats the
      * runtime area filter), else the master. */
@@ -191,6 +192,12 @@ static const struct du_icon *ap_load(const char *name, unsigned size, unsigned f
         e->icon.size = size; e->icon.argb = e->pixels;
     }
     free(source);
+    /* fx-animfluid: one record per picture and size a process decodes (the
+     * logon screen, the Start menu, User Accounts); a cached one costs and
+     * logs nothing. */
+    clock_gettime(CLOCK_MONOTONIC, &ap_t1);
+    fprintf(stderr, "[deskui] account-picture name=%s size=%u source=%u decode_us=%lld ok=%d cached=%u\n", name, size, have,
+            (long long)(ap_t1.tv_sec - ap_t0.tv_sec) * 1000000ll + (ap_t1.tv_nsec - ap_t0.tv_nsec) / 1000, !ok, AP.count);
     AP.entries[AP.count++] = e;   /* a failure is cached too: no repeated I/O */
     return ok ? NULL : &e->icon;
 }

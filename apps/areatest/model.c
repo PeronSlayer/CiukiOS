@@ -6,7 +6,7 @@
 #include <string.h>
 
 static const char *const kind_names[AT_KIND_COUNT] = {
-    "none", "program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files", "game", "logon"
+    "none", "program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files", "game", "logon", "session"
 };
 static const char *const status_names[AT_STATUS_COUNT] = {"PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL"};
 
@@ -751,6 +751,52 @@ static void slice_game_line(struct at_slice *s, const struct at_check *c, uint32
     }
     (void)c;
 }
+/* fx-animfluid: the session records of the boot, before and outside every slice. */
+static uint32_t token_u32(const char *text, const char *key)
+{
+    char v[24];
+    return token_value(text, key, v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0;
+}
+static void count16(uint16_t *n) { if (*n < 65535u) ++*n; }
+static void slice_session_line(struct at_slice *s, const char *line, size_t n)
+{
+    const char *at = find_bytes(line, n, "[desktop] ");
+    if (!at) return;
+    struct at_session_slice *x = &s->session;
+    char text[AT_LINE_MAX], v[24];
+    record_text(text, sizeof(text), line, n, at);
+    const char *body = text + 10;
+    if (!strncmp(body, "stall stage=", 12)) {
+        uint32_t ms = token_u32(text, "no_frame_ms");
+        if (ms > x->stall_max_ms) x->stall_max_ms = ms;
+        if (!token_value(text, "stage", v, sizeof(v))) return;
+        if (!strcmp(v, "startup")) count16(&x->stalls_startup);
+        /* An idle desktop that owes a frame nobody asked for: no input
+         * pending and the display its own (a refused display is a
+         * full-screen VM's, and that record says so). */
+        else if (!strcmp(v, "idle") && !token_u32(text, "input_pending") && !strstr(text, " display=refused")) count16(&x->stalls_idle);
+        else count16(&x->stalls_other);
+    } else if (!strncmp(body, "startup entry_ms=", 17)) {
+        count16(&x->starts); x->start_ms = token_u32(text, "total_ms");
+    } else if (!strncmp(body, "session first-frame ms=", 23)) {
+        count16(&x->first_frames); x->first_frame_ms = token_u32(text, "ms");
+    } else if (!strncmp(body, "wallpaper source=", 17)) {
+        uint32_t ms = token_u32(text, "ms");
+        count16(&x->wallpapers); if (ms > x->wallpaper_ms_max) x->wallpaper_ms_max = ms;
+        if (!token_value(text, "source", x->wallpaper, sizeof(x->wallpaper))) x->wallpaper[0] = 0;
+    } else if (!strncmp(body, "registry-daily ms=", 18)) {
+        uint32_t ms = token_u32(text, "ms");
+        count16(&x->dailies); if (ms > x->daily_ms_max) x->daily_ms_max = ms;
+        if (!token_value(text, "thread", v, sizeof(v)) || strcmp(v, "worker")) count16(&x->dailies_blocking);
+    } else if (!strncmp(body, "start-menu first-frame ms=", 26)) {
+        uint32_t ms = token_u32(text, "ms");
+        count16(&x->menus); if (ms > x->menu_ms_max) x->menu_ms_max = ms;
+    } else if (!strncmp(body, "first-frame name=", 17) && token_value(text, "name", v, sizeof(v))) {
+        uint32_t ms = token_u32(text, "total_ms");
+        if (!strcmp(v, "files")) { count16(&x->files); if (ms > x->files_ms_max) x->files_ms_max = ms; }
+        else if (!strcmp(v, "control")) { count16(&x->controls); if (ms > x->control_ms_max) x->control_ms_max = ms; }
+    }
+}
 void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *line, size_t n)
 {
     const char *mark = find_bytes(line, n, AT_MARK_PREFIX);
@@ -800,6 +846,21 @@ void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *
             }
         }
     }
+    /* fx-animfluid: the desktop's reveal after the logon's screen (kind logon). */
+    const char *reveal = find_bytes(line, n, "[desktop] reveal frames=");
+    if (reveal) {
+        char text[AT_LINE_MAX];
+        record_text(text, sizeof(text), line, n, reveal);
+        uint32_t frames = token_u32(text, "frames"), ms = token_u32(text, "ms");
+        uint32_t frame = token_u32(text, "frame_max_us"), interval = token_u32(text, "interval_max_us");
+        uint16_t f = (uint16_t)(frames > 65535u ? 65535u : frames);
+        if (!s->reveals || f < s->reveal_frames_min) s->reveal_frames_min = f;
+        if (ms > s->reveal_ms_max) s->reveal_ms_max = ms;
+        if (frame > s->reveal_worst_us) s->reveal_worst_us = frame;
+        if (interval > s->reveal_worst_us) s->reveal_worst_us = interval;
+        if (s->reveals < 65535u) s->reveals++;
+    }
+    slice_session_line(s, line, n);
     if (s->current < 0) return;
     const struct at_check *c = &m->checks[s->current];
     uint32_t pid = s->pid[s->current] ? s->pid[s->current] : c->pid;
@@ -825,6 +886,18 @@ void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *
         if (anim && token_value(text, "fps", v, sizeof(v))) {
             unsigned fps = (unsigned)strtoul(v, NULL, 10);
             uint32_t max = token_value(text, "frame_max_us", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0;
+            /* fx-animfluid round 2: cap=0 is a change without a moving image (a window
+             * larger than the frame budget: its hold alone); its few frames are slices,
+             * not a motion, so only its frame time is judged. */
+            char capv[16];
+            int imageless = token_value(text, "cap", capv, sizeof(capv)) && strtoul(capv, NULL, 10) == 0;
+            if (imageless) {
+                if (max > s->anim_frame_max_us[i]) s->anim_frame_max_us[i] = max;
+                if (!s->anims[i]) s->anim_fps_min[i] = 65535u;
+                if (s->anims[i] < 65535u) s->anims[i]++;
+                if (!s->anim_cap_min[i] || s->anim_cap_min[i] > 1) s->anim_cap_min[i] = 1;
+                goto anim_done;
+            }
             if (!s->anims[i] || fps < s->anim_fps_min[i]) s->anim_fps_min[i] = (uint16_t)(fps > 65535u ? 65535u : fps);
             if (max > s->anim_frame_max_us[i]) s->anim_frame_max_us[i] = max;
             if (s->anims[i] < 65535u) s->anims[i]++;
@@ -832,7 +905,22 @@ void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *
             int opening = token_value(text, "kind", kind, sizeof(kind)) &&
                 (!strcmp(kind, "open") || !strcmp(kind, "sheet") || !strcmp(kind, "restore") || !strcmp(kind, "maximise"));
             if (opening && token_value(text, "over_window", v, sizeof(v)) && strcmp(v, "0") && s->anims_unheld[i] < 65535u) s->anims_unheld[i]++;
+            /* fx-animfluid: the planned duration, when the record names it. */
+            if (token_value(text, "duration_ms", v, sizeof(v))) {
+                unsigned long duration = strtoul(v, NULL, 10);
+                unsigned long frames = token_value(text, "frames", v, sizeof(v)) ? strtoul(v, NULL, 10) : 0;
+                uint16_t f = (uint16_t)(frames > 65535u ? 65535u : frames);
+                if (!s->anims_timed[i] || f < s->anim_frames_min[i]) s->anim_frames_min[i] = f;
+                if (s->anims_timed[i] < 65535u) s->anims_timed[i]++;
+                if (duration <= 60000u && frames < AT_ANIM_FRAMES_MIN((unsigned)duration) && s->anims_short[i] < 65535u) s->anims_short[i]++;
+            }
+            if (token_value(text, "cap", v, sizeof(v))) {
+                unsigned long cap = strtoul(v, NULL, 10);
+                uint16_t k = (uint16_t)(cap > 1000u ? 1000u : cap);
+                if (!s->anim_cap_min[i] || k < s->anim_cap_min[i]) s->anim_cap_min[i] = k ? k : 1;
+            }
         }
+    anim_done:;
     }
     for (unsigned k = 0; k < AT_PREDICATES; k++) {
         if (c->expect[k][0] && at_match(c->expect[k], line, n, pid)) s->expect_hit[s->current] |= (uint8_t)(1u << k);
@@ -862,11 +950,14 @@ static int slice_windows(const struct at_slice *s, struct at_check *c, unsigned 
     }
     if (s->anims[i]) {
         at_figure_u(c->figures, sizeof(c->figures), "anim", s->anims[i]);
-        at_figure_u(c->figures, sizeof(c->figures), "anim_fps", s->anim_fps_min[i]);
+        if (s->anim_fps_min[i] != 65535u) at_figure_u(c->figures, sizeof(c->figures), "anim_fps", s->anim_fps_min[i]);   /* 65535: only image-less records */
         at_figure_u(c->figures, sizeof(c->figures), "anim_frame_max_us", s->anim_frame_max_us[i]);
+        if (s->anims_timed[i]) at_figure_u(c->figures, sizeof(c->figures), "anim_frames", s->anim_frames_min[i]);
+        at_figure_u(c->figures, sizeof(c->figures), "anim_cap", s->anim_cap_min[i] ? s->anim_cap_min[i] : 1000u);
         if (s->anims_unheld[i]) { c->status = AT_FAIL; at_set_reason(c, "zoom_over_window"); }
         else if (s->anim_fps_min[i] < AT_OPEN_FPS_MIN) { c->status = AT_FAIL; at_set_reason(c, "anim_fps_low"); }
         else if (s->anim_frame_max_us[i] >= AT_OPEN_FRAME_MAX_US) { c->status = AT_FAIL; at_set_reason(c, "anim_frame_slow"); }
+        else if (s->anims_short[i]) { c->status = AT_FAIL; at_set_reason(c, "anim_frames_low"); }
     }
     if (was && c->status == AT_FAIL) changed = 1;
     return changed;
@@ -931,6 +1022,10 @@ static int slice_logon(const struct at_slice *s, struct at_check *c)
     int was = c->status == AT_PASS;
     c->figures[0] = 0; c->reason[0] = 0;
     at_figure_u(c->figures, sizeof(c->figures), "transitions", s->logon_transitions);
+    if (s->reveals) {
+        at_figure_u(c->figures, sizeof(c->figures), "reveal_frames", s->reveal_frames_min);
+        at_figure_u(c->figures, sizeof(c->figures), "reveal_ms", s->reveal_ms_max);
+    }
     if (!s->logon_transitions) { c->status = AT_FAIL; at_set_reason(c, "no_transitions"); return was; }
     at_figure_u(c->figures, sizeof(c->figures), "frames_min", s->logon_frames_min);
     at_figure_u(c->figures, sizeof(c->figures), "frame_max_us", s->logon_frame_max_us);
@@ -940,12 +1035,46 @@ static int slice_logon(const struct at_slice *s, struct at_check *c)
     if (s->logon_short) { c->status = AT_FAIL; at_set_reason(c, "logon_frames_low"); }
     else if (s->logon_frame_max_us >= AT_LOGON_FRAME_MAX_US) { c->status = AT_FAIL; at_set_reason(c, "logon_frame_slow"); }
     else if (s->logon_response_us_max >= AT_LOGON_RESPONSE_US) { c->status = AT_FAIL; at_set_reason(c, "logon_response_slow"); }
+    else if (s->reveals && s->reveal_frames_min < AT_REVEAL_FRAMES_MIN) { c->status = AT_FAIL; at_set_reason(c, "reveal_frames_low"); }
+    else if (s->reveals && s->reveal_worst_us >= AT_REVEAL_FRAME_MAX_US) { c->status = AT_FAIL; at_set_reason(c, "reveal_frame_slow"); }
+    return was != (c->status == AT_PASS);
+}
+/* fx-animfluid: a session check, from the boot's desktop records. */
+static int slice_session(const struct at_slice *s, struct at_check *c)
+{
+    if (c->kind != AT_KIND_SESSION || c->status == AT_SKIP) return 0;   /* filtered out by only= */
+    const struct at_session_slice *x = &s->session;
+    int was = c->status == AT_PASS;
+    c->figures[0] = 0; c->reason[0] = 0;
+    at_figure_u(c->figures, sizeof(c->figures), "stalls", x->stalls_idle);
+    if (x->stalls_startup) at_figure_u(c->figures, sizeof(c->figures), "stalls_startup", x->stalls_startup);
+    if (x->stalls_other) at_figure_u(c->figures, sizeof(c->figures), "stalls_other", x->stalls_other);
+    if (x->stall_max_ms) at_figure_u(c->figures, sizeof(c->figures), "stall_max_ms", x->stall_max_ms);
+    if (x->starts) at_figure_u(c->figures, sizeof(c->figures), "start_ms", x->start_ms);
+    if (x->first_frames) at_figure_u(c->figures, sizeof(c->figures), "first_frame_ms", x->first_frame_ms);
+    if (x->wallpapers) {
+        at_figure(c->figures, sizeof(c->figures), "wallpaper", x->wallpaper[0] ? x->wallpaper : "-");
+        at_figure_u(c->figures, sizeof(c->figures), "wallpaper_ms", x->wallpaper_ms_max);
+    }
+    if (x->dailies) at_figure_u(c->figures, sizeof(c->figures), "daily_ms", x->daily_ms_max);
+    if (x->menus) at_figure_u(c->figures, sizeof(c->figures), "menu_ms", x->menu_ms_max);
+    if (x->files) at_figure_u(c->figures, sizeof(c->figures), "files_ms", x->files_ms_max);
+    if (x->controls) at_figure_u(c->figures, sizeof(c->figures), "control_ms", x->control_ms_max);
+    c->status = AT_PASS;
+    if (!x->starts) { c->status = AT_FAIL; at_set_reason(c, "no_session_records"); }
+    else if (x->stalls_idle) { c->status = AT_FAIL; at_set_reason(c, "idle_stall"); }
+    else if (x->stalls_startup) { c->status = AT_FAIL; at_set_reason(c, "startup_blocked"); }
+    else if (x->dailies_blocking) { c->status = AT_FAIL; at_set_reason(c, "daily_on_desktop"); }
+    else if (x->menus && x->menu_ms_max >= AT_SESSION_MENU_MS) { c->status = AT_FAIL; at_set_reason(c, "start_menu_slow"); }
+    else if (x->files && x->files_ms_max >= AT_SESSION_WINDOW_MS) { c->status = AT_FAIL; at_set_reason(c, "files_slow"); }
+    else if (x->controls && x->control_ms_max >= AT_SESSION_WINDOW_MS) { c->status = AT_FAIL; at_set_reason(c, "control_slow"); }
     return was != (c->status == AT_PASS);
 }
 int at_slice_apply(const struct at_slice *s, struct at_manifest *m)
 {
     int changed = 0;
     for (unsigned i = 0; i < m->check_count; i++) changed += slice_logon(s, &m->checks[i]);
+    for (unsigned i = 0; i < m->check_count; i++) changed += slice_session(s, &m->checks[i]);
     for (unsigned i = 0; i < m->check_count; i++) changed += slice_windows(s, &m->checks[i], i);
     for (unsigned i = 0; i < m->check_count; i++) changed += slice_game(s, &m->checks[i], i);
     for (unsigned i = 0; i < m->check_count; i++) {

@@ -173,6 +173,21 @@ struct desk_vram_entry {
  * hold (compositor.c hold_fit) before the rest is composed at once. */
 #define DESK_ANIM_EXTEND_NS 250000000ull
 #define DESK_ANIM_TRAIL 2
+/* fx-animfluid round 2 (docs/design/window-animations.md section 12): the
+ * window image's cost a drawn pixel on the CPU path, before the frames of this
+ * machine are measured: nearest sampling into the RAM frame (about 10 ns on the
+ * T23's Pentium III-M at PC133) plus the kernel's row present (6.33 ns a byte
+ * measured on the T23, fx-deskmotion: 25.3 ns a pixel at 32 bpp), rounded up.
+ * DESK_SPRITE_FRAME_NS: the part of a refresh the image may take; a larger
+ * image is capped (its full-size end is not drawn: desk_sprite_cap). */
+#define DESK_SPRITE_RATE_PS 40000ull
+#define DESK_SPRITE_FRAME_NS (DESK_FRAME_NS*15u/16u)
+/* The opacity of the image along the motion (1/4096 of its time): a close or
+ * minimise is opaque until DESK_SPRITE_FADE_OUT, then fades to nothing at its
+ * end; an open or restore from the taskbar is fully opaque from
+ * DESK_SPRITE_FADE_IN. */
+#define DESK_SPRITE_FADE_OUT 2048
+#define DESK_SPRITE_FADE_IN 1638
 #define DESK_TIP_GHOSTS 2
 enum { DESK_ANIM_ZOOM=1, DESK_ANIM_OPEN, DESK_ANIM_CLOSE, DESK_ANIM_SHEET, DESK_ANIM_MINIMISE, DESK_ANIM_RESTORE, DESK_ANIM_MAXIMISE };
 #define DESK_SMALL_FRAME_NS 33333333ull  /* f2-95: 30 fps for continuous small damage */
@@ -306,6 +321,10 @@ struct desk_client {
      * area). shown_ns: when its first complete frame reached the screen;
      * partial: a frame of it was presented before its first DAMAGE. */
     int placeholder, launch_zoomed;   /* launch_zoomed: its launch zoomed from the click (desk_animate_launch) */
+    /* fx-animfluid round 2: where its launch was clicked (the icon or menu row under the
+     * pointer) and when: its first window grows out of that box (desk_animate_open). */
+    struct desk_box launch_source;
+    uint64_t launch_source_ns;
     uint64_t shown_ns, zoom_end_ns;   /* zoom_end_ns: its open or launch zoom ended (or 0) */
     unsigned partial;
     int v3_shown;                 /* fx-deskmotion2: a Win32 window shown since its last hide (v3_place) */
@@ -843,7 +862,11 @@ struct desktop {
                   * scheduled, or not due), cpu_ns (the process's CPU time
                   * over the record, 0 without CLOCK_PROCESS_CPUTIME_ID),
                   * extend_ns (the zoom held at its end for the last slices). */
-                 uint64_t hold_ns, gap_max_ns, cpu_ns, cpu_start_ns, extend_ns; } stats;
+                 uint64_t hold_ns, gap_max_ns, cpu_ns, cpu_start_ns, extend_ns;
+                 /* fx-animfluid round 2: the planned duration, the largest image drawn in
+                  * one frame (pixels), the scale cap (permille of the full-size end, 1000:
+                  * none) and the refreshes the image waited for its staging. */
+                 uint64_t duration_ns, sprite_px_max; unsigned cap_permille, held_frames; } stats;
         /* fx-deskopen (docs/design/window-animations.md section 9): the
          * hold. While it is active the screen keeps, inside box, the pixels
          * it showed when the hold began (under) with the bands over them;
@@ -858,6 +881,15 @@ struct desktop {
          * or an open belongs to (-1). */
         struct desk_hold {
             int active, at_end, mute;
+            /* fx-animfluid round 2: a close or minimise whose window image
+             * (the sprite) shrinks over the scene after it: inside box the
+             * scene shows `next` wherever it is staged and the frozen image
+             * only where it is not (always under the opaque sprite: the
+             * animation waits for the staging, compositor.c sprite_gate);
+             * committed when the animation ends, not as soon as staged. */
+            int sprite;
+            void *revealed;         /* fx-animfluid: pixman region of box the screen shows as `next` */
+            int rows_commit;        /* fx-animfluid: an image motion's hold: no off-screen rows, the commit as row presents */
             int committed;          /* on the screen this frame; released after its present */
             int vram_slot;          /* > 0: d->vram[vram_slot] is DESK_VRAM_HOLD */
             uint8_t *clean;         /* per box row: video memory equals next */
@@ -870,6 +902,12 @@ struct desktop {
             struct desk_box live;
             uint32_t *under, *next;
             struct desk_damage todo, bands;
+            /* fx-animfluid round 2: with partial (a restore whose hold covers the path
+             * from the taskbar button) only these boxes and the damage noted during the
+             * hold are presented at the commit: elsewhere the screen shows the frozen
+             * image, which is the scene after it there. */
+            struct desk_damage changed;
+            int partial;
             uint64_t began_ns, staged_px, frozen_px, commits;
             /* fx-animhw: the time the slices take on this machine (wall
              * clock: preemption included), and the rest of an animation
@@ -880,10 +918,48 @@ struct desktop {
             uint64_t stage_ns, rate_px, frame_stage_ns, other_ns;
         } hold;
         int client, launch;   /* launch: a launch zoom (desk_animate_launch) waiting for its window */
+        /* fx-animfluid round 2 (lead decision 2026-11-21, docs/design/window-animations.md
+         * section 12): the window's own image replaces the caption bands. img is the
+         * window's frame box (img_w x img_h, no shadow) as the screen shows it at the
+         * full-size end of the motion; half the same box filtered to half size (built
+         * when the motion first draws it under half scale). box (above) is where the
+         * image is drawn now, alpha its opacity (0..256); shown is the box composed with
+         * the last frame (its pixels are damaged when the image moves). slide: a sheet,
+         * whose image slides out of the owner's title bar (clipped at edge.y), unscaled.
+         * prev_box/prev_alpha/prev_started: the last frame's place, kept so that a frame
+         * whose reveal is not staged yet stays there (compositor.c sprite_gate). cap: the
+         * largest scale (1/4096) whose image fits the frame budget (4096: none). */
+        struct desk_sprite {
+            uint32_t *img, *half;
+            int img_w, img_h, half_w, half_h, slide, alpha, prev_alpha;
+            int32_t edge_y;
+            struct desk_box shown, prev_box, prev_shown;
+            uint64_t prev_age;
+            uint64_t px, px_max;
+        } sprite;
+        /* fx-animfluid round 2: the part of the path drawn (e_lo..e_hi in 1/4096,
+         * desk_sprite_budget_px), the age of the last placement, a sheet's frame and
+         * direction, a restore that starts at the taskbar button (it fades in). */
+        int e_lo, e_hi, sheet_out, from_button;
+        uint64_t last_age;
+        struct desk_box sheet_frame;
     } animation;
     /* fx-followups1: tooltips fade out (docs/design/window-animations.md section 8): the pixels a
      * tooltip left, blended away over the new screen, from the RAM frame at the moment it goes. */
     struct desk_tip_ghost { struct desk_box box; uint32_t *pixels; uint64_t start_ns; unsigned step; } tip_ghost[DESK_TIP_GHOSTS];
+    /* fx-animfluid round 2 (lead decision 2026-11-21, item 1): the hand-off from LOGON's
+     * screen. A LOGON session's desktop composes its first frame concealed; when the console
+     * comes to it (activation, unlock) the screen still shows LOGON_UI's last frame, and the
+     * desktop presents its frame in rising strips over DESK_REVEAL_NS (rows top..height are the
+     * desktop, the rows above still LOGON's) instead of in one cut. armed: the next frames are
+     * a reveal (desk_reveal_arm: session start, a lock or secure screen this desktop asked
+     * for); start_ns: its first frame on the screen; withheld: the damage above the strip,
+     * presented by the later frames. The record "[desktop] reveal" (desk_reveal_line). */
+    struct desk_reveal {
+        int armed, ready, top;
+        uint64_t start_ns, last_ns, end_ns, frames, frame_max_ns, interval_max_ns, refused;
+        struct desk_damage withheld;
+    } reveal;
     uint8_t keys[513];
     /* fx-gamekeys: autorepeats folded into an unread one, unread key records
      * a full transport gave up for a key edge, RESYNCs owed for a lost edge,
@@ -1597,6 +1673,31 @@ unsigned desk_tip_ghost_alpha(const struct desktop *, unsigned slot);
 uint64_t desk_tip_deadline(const struct desktop *);
 int desk_tip_active(const struct desktop *);
 void desk_animation_finish(struct desktop *);   /* fx-deskmotion2: end the running animation at once */
+/* fx-animfluid round 2: the window image (compositor.c). desk_sprite_take: the image of
+ * window i (from_screen: the pixels the screen shows; else the window drawn alone);
+ * desk_sprite_damage: its old and new places after a move; desk_sprite_cover: the box an
+ * opaque image covers now; desk_hold_begin_sprite: the hold of a close or minimise with
+ * its image. client.c: desk_animation_hold_back keeps the last frame's place for this
+ * refresh (the staging was late); desk_animation_place_next: the place at the next
+ * refresh (0 when the motion ends before). */
+int desk_sprite_take(struct desktop *, int index, int from_screen);
+int desk_sprite_take_screen(struct desktop *, struct desk_box);
+void desk_sprite_damage_clear(struct desktop *);
+void desk_damage_cut_box(struct desktop *, struct desk_box);
+void desk_sprite_drop(struct desktop *);
+void desk_sprite_damage(struct desktop *);
+int desk_sprite_active(const struct desktop *);
+int desk_sprite_cover(const struct desktop *, struct desk_box *);
+int desk_hold_begin_sprite(struct desktop *, struct desk_box box);
+int desk_hold_begin_rows(struct desktop *, struct desk_box box, uint64_t commit_px);
+void desk_hold_plain(struct desktop *);
+/* fx-animfluid round 2: the reveal of the desktop's frame after LOGON's screen (compositor.c). */
+#define DESK_REVEAL_NS 216666667ull
+void desk_reveal_arm(struct desktop *);
+int desk_reveal_line(struct desktop *, char *line, size_t size);
+void desk_animation_hold_back(struct desktop *);
+int desk_animation_place_next(const struct desktop *, struct desk_box *box, int *alpha);
+uint64_t desk_sprite_budget_px(const struct desktop *);
 /* fx-deskmotion2 (kept for the oracles): copy the rows an animation still
  * holds from `shown` into `frame`. fx-deskopen: the hold is part of the
  * scene (desk_composite composes it), so nothing is held apart; returns 0. */
