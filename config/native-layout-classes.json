@@ -252,7 +252,6 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["31f6360793db95620fec90eb2d8d3905749ba862210634305ec184d56aab0e55", [893]],
          ["58a265a4dbb54a20dbe36bef826f0e91e1518f8ff571b78d6526f977ee0319d5", [892]],
-         ["bda0f8679088c64fc6454602cf20b09c4531d95585fc13a6b79617983ed8d0f7", [159]],
          ["d1f999369427728599b56992795b4c4393f9fbe150796840116b997434629bbc", [894]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -396,12 +395,13 @@
     "apps/accessories/mixer.h": [
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["7dc5d64ad8e72ea5a3f26ba9e86d183f7acdb4e58a49c88763bb9ad002131157", [5]]
+         ["fa3ce8ff9d52758f6f09057660fb11c4654c855e19f6def98786b5e05f8369c5", [6]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["0ffc1b91e39a089822eeef87838cd1161e571541314d371b5b30a0a53ab577ce", [4]],
-         ["f814f3ee852cec316410cf324987ccd3d5c0f8ad0a1624cd8de43e524eb408b2", [37]]
+         ["f814f3ee852cec316410cf324987ccd3d5c0f8ad0a1624cd8de43e524eb408b2", [37]],
+         ["18963158091834fdb8bc75638474fcb62826d757cdcdc401a8f6226848870a65", [30]]
        ]}
     ],
     "apps/accessories/mixer_main.c": [
@@ -423,7 +423,10 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["2052478d7d2b14b8988d9a63a4fab25a8f278da4dbce11acb66868db138153e8", [109]],
          ["5f9f1142c6607f2ca1d429fa9fa7a7026c37aa22314335ee7075480b36ac8913", [141]],
-         ["a542e0042ade1e83dde1ed6290be8a7943231692dbc5d4b9d23ba8e1fe19cd46", [140]]
+         ["a542e0042ade1e83dde1ed6290be8a7943231692dbc5d4b9d23ba8e1fe19cd46", [140]],
+         ["7b03746dd6c1ff3b821a6bec72496de96f60c0352c44fffbfd90800e75ea7276", [117]],
+         ["5a681cf76568de23c21de20b03c55ee70be85ebc77a701e02ac656c732101466", [118]],
+         ["c8a543a9bea8b8ffdf281630d9642e9092f9a43e036b5a4d4bb0b7bb34cc3a26", [154]]
        ]}
     ],
     "apps/accessories/msconfig.h": [
@@ -546,7 +549,6 @@
          ["79d1dea47dcd7cc21d63f1aebb19d9515820e35a2d04887e8d247ca6e1165fc5", [4513]],
          ["7d7cc57a9921288c1642c8193ee226b0f87ffecfe9b5126bf11155397ddcad18", [2786]],
          ["7fa209c64c8be166295e0a03a7d4e0dd3f840e85e6122bea2f464fb60aa7c90a", [1940]],
-         ["80a680e6de5a5395df6a822398aba2a39815ef203159cf5375d47c01448b84a9", [1708]],
          ["823193a11ec6eda1c75aa18b01875758cef0ac2d694f67a5257f477cedae5bb3", [3455]],
          ["8467cbae7afbb445980c144b94affc6608889fd168a93c68fdbfd45bf3fcded5", [4392]],
          ["8677b90bcd4ff5d21c03753fd21abead39db3303447db727a3b9fdcf4af1e1a6", [3280]],
@@ -557,7 +559,6 @@
          ["9596a0b35e7e8ab297bc215133ea33a06142b0b961267a4db7124738e4927f71", [2189]],
          ["9616a84cc0a279e45c2874c4308a6fc33bd69b9929df98984f9dfd690f55f3e5", [3516]],
          ["96909b2d1e153eed5b5f273ef15d28f95b6936f04f8cd5d1746506eac7371097", [3454]],
-         ["9fdc9293ddfddcfef0e86551fdc6dae99ace38d89c3839140fe064731409d9c8", [1707]],
          ["a08d9706bd80621b4293f50fe6c8502b02e63929cb8c2b2fd63333f66e2f43a0", [1776]],
          ["a592b8e467aa6dbae5b160f2898fc3adb5f34018bc08b470f6754da5640c4ac5", [3275]],
          ["ab1a90429ec7287f7b7a3056e8363b73e98c9583c6023451173de781ebeafec7", [1540]],
@@ -1313,7 +1314,9 @@
          ["d8ead89c315a72c01c718f90d1fbadf1f827d29ed2e806746916a219f54ac258", [735]],
          ["d9f99ffc51d2597896087a6e1ca30090f2d204e4f541d7afb765f0f772f322b8", [532]],
          ["e28a8ba388941e3667da68db30d245f268efd371bd640290efd987ddb88a6d73", [13]],
-         ["e38ccb423b2c99d3a574149d06190334e3b2718e2b5322ea2e112ab88596091f", [720]]
+         ["e38ccb423b2c99d3a574149d06190334e3b2718e2b5322ea2e112ab88596091f", [720]],
+         ["a26c73d38f552280f2a152811c50e58ceecb2f1cfc30c6a46cebdbb8fd79c962", [491]],
+         ["c08412fdb0f23d1828230d8dc03108367d618d04dd232c8bb429beed235d2c61", [500]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -1337,13 +1340,14 @@
          ["24d727a39c97b7ace514af70c9bcbbc3a786e6ede6ce3f217c07e39f76dbcdb6", [255]],
          ["cd47306e00ea39b8e9f8e6f6351dc55434be8ce8512399eb17272ef2575cfcd8", [383]],
          ["198e15e1dc8e9ec475930c725d997dce2355d59fec4151d78b09925c396fff28", [439]],
-         ["3606f47d12905468520193448f2525b70f1fab4225701c5ceed8af894031ded6", [446]],
          ["254ddb2e63b2e1f1a8877b15738802a490d92561e58bb3cdaf1a350ca819d0e9", [463]],
          ["0e54c8d68899101b52ebe6965ea815acdf791c3569bf194ce250fd678c574005", [464]],
          ["52ccb8316e75bf0f40e4d7ab09cf648b01244e4a734bba0718a9c14f27fae874", [470]],
          ["ee3194fb79b415c3a75ffe055325c300343274c44f99cabc3db908cb66639b6f", [823]],
          ["854502fe17f367919d7deada2ef3fa69b71c64b3ec6915d8fb76a966ea1af695", [881]],
-         ["2956c626af5dc584e41efb8c9000b3e9bec5ca795c0960118371b1110428eca5", [900]]
+         ["2956c626af5dc584e41efb8c9000b3e9bec5ca795c0960118371b1110428eca5", [900]],
+         ["0b610dccaccf12a0edee9c2956ee5940a847a9e0b8fafe9fd91c2170f599034c", [27]],
+         ["731e3433149ec2e7ac351b5fa144698b3e6cd98aeb27c1a8f7fd120c46d2d2af", [28]]
        ]},
       {"action": "move", "folders": ["WIN32"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -1384,7 +1388,9 @@
          ["b5747de8f5f72163257320e0e61cea2df2f37cbe3dabe359f4324ce7e41097c8", [48]],
          ["da72a79d9e201d0a3095b664fa5e0dbacffe0b2f4267fc534d843169759dd3cd", [3]],
          ["ddbb96142dfd8a72f829682ede8834da38d3afc166a9f5b95c0f73def3bbb652", [144]],
-         ["e43dca4428046031cd20d8700a62b3b43efb0667b6db5977f5b998c66053481d", [55]]
+         ["e43dca4428046031cd20d8700a62b3b43efb0667b6db5977f5b998c66053481d", [55]],
+         ["a63e39cfd8aad78d5790bc9229e527c50fa1a449cd3c867ffe32c7999140916e", [60]],
+         ["fba61b73a26a84632a056c156624cbe3dd649290f73e704f3789d43e3aa2c4b5", [187]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -1627,11 +1633,9 @@
          ["336f4756774715ad4c89ba147ce17a09812065345497042926b0e59969f8f706", [1829]],
          ["3b6061a7902cf992268b7d7fe96ec78c19ac737b8a7f25893b270b2636d327da", [2494]],
          ["3d8b76d218551adadb38bbfddf7e7d949344f7041558aeb5b6eb6386cfecd316", [696]],
-         ["3dc72e41bf2127a2f499de453f03f134d6eb3278634be19da831746c23d0f61c", [1255]],
          ["3e13f89e28c66cb7640cb9cceb923d2d921cdc2880d2b8da0f19d147939413ad", [3421]],
          ["4103b32bafdeb3e1496d138ad094daa949b1d3c224795b5837e4f3c4a859d6a9", [3017]],
          ["4473ec9e32f3107d1404230aacac472230e6cf0bca0accdb0a7dc54113b67cd1", [774]],
-         ["4cb47c8fc7d58eaf91f56a8a1d55a23192517eb688bc758318a5dc1eb84da691", [1266]],
          ["4db006dbb84706cdce1e73f7090bf89483c45308ad3d91aac60fd7c1773721ba", [1008]],
          ["5336e44417966d4e47b61db516eb2b90a4fdafbdecef92030414f941a1989084", [1021]],
          ["53c4d5e976f5e3bd6c3a1305e71f8c99890d0464f5e9cde604a50be9c905e88d", [2855]],
@@ -1686,7 +1690,13 @@
          ["f7da2b187a4c513c1d22c51a622a054054d107ba95f5a38921e91e01acaa7add", [521]],
          ["fa24dc51cd4cefa0525b5e5ce14368ad26bed23a4e0bf46d8a634ce3822e2379", [1901]],
          ["fc88ed618fd081da17223149ef9b445dd194b537cdaee6429a0d5b60eea787d3", [1106]],
-         ["fc970ce50c5d34b9dacb2d22a2301277d78db318423deecde34bb5dec829bc45", [1009]]
+         ["fc970ce50c5d34b9dacb2d22a2301277d78db318423deecde34bb5dec829bc45", [1009]],
+         ["4eaad6b273dd984df66c7c5ff6e3449bb49534af2872ba27f62992737f4dba2e", [1330]],
+         ["6cbd82430cdd137363e8207ef55bb733899c7090b20b8f310cc411da8fdc2f88", [1332]],
+         ["9006ecb8972c31769a8f6dc1dcf0380a471ddf4e284b3849fc7137d6fc019cb3", [1374]],
+         ["90a7642d9a1d9de659eb5c7731f7a925f62e83c6d709120875ed9ced6442fc8a", [1384]],
+         ["9f4bd1995ade58608d4a1d16117940091d2257c6088a6478ea6967a07b2fb86e", [1385]],
+         ["32ea438fc6f60ee42e278813d4d2d19f88aedb785fabcf3bb0aa03de0e703e61", [1400]]
        ]},
       {"action": "view", "folders": ["PROFILE", "USER_PROGRAMS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -1699,7 +1709,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["d0e393faf7b9e8e2c21e025dfef3d6729d6b0a0cea36dbb72bc4ae094ca0c857", [40]]
+         ["d0e393faf7b9e8e2c21e025dfef3d6729d6b0a0cea36dbb72bc4ae094ca0c857", [40]],
+         ["8a24ed44f9530dc7ed5767efd950b05e2e2677d7a175570be6ba9667f4e5beae", [11]]
        ]}
     ],
     "apps/control/certificates.inc": [
@@ -1827,7 +1838,8 @@
          ["dbd963618151ebb67ddb713d0f8b32df4b0e8e16296132bd841074a78c385c4b", [230]],
          ["e111dbe58e55e0870cd9ae75dfd19a236eb53f414d0691ee51d55422624c47dc", [274]],
          ["eb03d37d631306cd8190b65495527c9828df8d5381a7614320f17bf3d22d698c", [584]],
-         ["fd30b772990d45408f08307bdabe2b0318b435d4cde37333a2560ed52423f5a8", [27]]
+         ["fd30b772990d45408f08307bdabe2b0318b435d4cde37333a2560ed52423f5a8", [27]],
+         ["74ff4ea39f5859dcd1d5b9183cfcb757ca754abb3d78909d32def0110ccba54e", [332]]
        ]}
     ],
     "apps/control/datetime.inc": [
@@ -2224,7 +2236,6 @@
          ["601cacedad47c169823b5950544c20ce94d760aa770437edadc3f7384f2af721", [545]],
          ["60c39f754a251b96a744f151a2d17aa979e1ca4eebb4fca9313c6d83c0301ee0", [4144]],
          ["6134a5b8c25c385f0677ba5a9bec249479f5e3100266211d185b2bdca7d00fdb", [5231]],
-         ["647787e1df5b218ffc0694716d5fffa1f501cedf5dffe93660846918d9a9a98d", [1642]],
          ["64ac06df3f157144c71f5a3b5746dc6ad4a707fbe6ac65d08b904c6a9b3d9fc8", [1518]],
          ["65ec3c670344cce14b2e990a7463e284fcf9b9282831f1508a548081a5202535", [6467]],
          ["66338313f80f84354abf91c146ec2f7930f0f1df52d0754088281a962e2cf260", [1450]],
@@ -2250,7 +2261,6 @@
          ["a8140d3a89940645a185bba9cb7c31497b9040dadd76495e1a4079c1cba8043d", [5639]],
          ["aad01eed3c84cf75263ec943855e7da72a2a2845aeb417f7cc8ac98a5015d9ee", [1491]],
          ["adfcd0846547bd5428cf9c2e501ccccb8a9d2b88e86d7346e75c36373f2d01a4", [6671]],
-         ["b2aeda07293d8a1fe84f06c61ff3c7eb1594bff7630e3fb1ecc9cd4033563f24", [1641]],
          ["b36301bc2e3908b376898053e64011bc5d7ba178740ebf7105aa1a4f2800b8fb", [8476]],
          ["b4586a6ed19d25db3f692fe1b8ab44b3ee0e5d946c8082e232334a812897892a", [1454]],
          ["b45f6632a9fe21679c422ab18219eaa55ce4b2252f65abe27385cebbcf86c9e3", [6141]],
@@ -2270,8 +2280,6 @@
          ["cd4447743f3781573a162e74e861dcc58bbe55cb0b95e077f744cec70fcb2f49", [2933]],
          ["cf6b2810d5e8f6652cc2f2c3554589c93dd5be60c1fb32d784c97478c98ff799", [1169]],
          ["d2cfd81d8e032f4566913a91f423c1a6ef5eb96a6a219bca61b3be3e4292e70e", [1132]],
-         ["d2fbfa1a4557eb2ab2888df56a37c165ceaa8512e0c39617a080fb598f6ede2c", [1618]],
-         ["d398a6c7edacc77e2b4767eb9043a29593772038b6de8a8fc21b0c01ce837e38", [1617]],
          ["d3bacb3972dedb02cbcf88807bc13223b68c00ea397bdf7d2e263d51a824c8c6", [6490]],
          ["d45a469fa9b3d3ccdfbc987f580d8f0840f6b290f758c46a3cef820491e5499e", [2932]],
          ["d54d6cac6db6a36f99280d05454ef124ddd020b2ab8fc7fd3d667fe4e07e9001", [2023]],
@@ -2307,7 +2315,14 @@
          ["754d25ecadc0e5d2800bf1fc29d424f37826ef4ee02f58f8af22109b8d132d1d", [8931]],
          ["ace3a52bd75d7f9e777acd7c1bf0b2cce304b4cae1739cf1af07070e27e95a28", [8934]],
          ["c4c6c2c1144ed232cdc6ac87e20100724ffb86daeac60212f7f980efd1745fb7", [8938]],
-         ["74e7e3030666c4894b492fdabf9ad90824de5f0501b91d556d5920586ab1fb70", [8939]]
+         ["74e7e3030666c4894b492fdabf9ad90824de5f0501b91d556d5920586ab1fb70", [8939]],
+         ["43e73c48f58bc697f0236840ae22d40819674c99f69a0d78bfa54ce5a0921f22", [1737]],
+         ["30436022749fba46fbd447b8777cc2e9a7415ce79af2f2acc8d9bcc382a540ea", [1738]],
+         ["0fbb5b3719d8d1b8b6995349ec56928bd5b64a7555dac30da224085b7ce6a66d", [1761]],
+         ["c87fbc1344b0cd195b9c27967c31a8e362ccdbab3ab66aefe29888ab916b17c8", [1762]],
+         ["808e83e6f106d8647c84703cb0f9dfa515b4c9536ce113cb091c2e7a4e10f6ef", [1765]],
+         ["ea2992de3abd9d85334c4ae936d450685bea4311df64acbc42a1b99fa6e44e2c", [1777]],
+         ["3c1d0b6c0a719f7e79eb4ae48852153897aaf54be429ae684cc077617b9b5242", [1778]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -2599,7 +2614,6 @@
          ["7a55d3449f5709c82b41b9b2e62e29a087a58f9c2c968cb495006c3fc656852a", [437]],
          ["7fefb60a97492a0f8e86e0008513c4f2a7f3484635cc5a088815292516155d56", [2043]],
          ["80c83aa3cd01405a478457628a848394275991a17050105d50166d5ab3e435f1", [1802]],
-         ["817b4d392976f7430ccca7535d75fa9a970e0c4f100f341ee981d48e02f66cfc", [582]],
          ["872554244d46869b4dcb8fd701f3b7caeeccdb9170b322e06be1ff153bcee08c", [1856]],
          ["897ca27c4579056aea8ad93e2fb800b22b12e0e9d42df037ab9e92ed9fb08cc8", [2030]],
          ["8ea961e2d2fe217d8e29093387fc9138012c84158c3b22cc974ca738ecf23893", [390]],
@@ -2609,7 +2623,6 @@
          ["9dd3a67a73609aff4c192292024a23012b25f73b425a4b5dfcbf6b3a3129ee1d", [1711]],
          ["9f30d8a6ebf2289d24412dc2fe3cbef73a137b80b612e6fb6f959cfa5dd0cc6c", [2075]],
          ["9fa7caabfa4390d5b16b48e922989aab652ac8817a775013fcb957a23c5dccd4", [629]],
-         ["a4078d7fb86db25340b69a1bc1faf9e8dc56cc8964829ba95608645db93cb7f6", [574]],
          ["a601ccf4471c06a3e5c98c871518b44adcabb44beb74e02703fe7ef9f674eeef", [628]],
          ["ac36fac1ee7ba6b554f647db16163dc883bd009c8af903facbd3b8ad1f169908", [824]],
          ["b08fe8938f4760cbfb5abbec257eb9a117e9a2a1a097f316028010961c55a742", [1281]],
@@ -2633,7 +2646,11 @@
          ["4c91264ac145a6f559de3fa32ab8b7c9a52e514b072dd8321f94e8b221c8fcaa", [2053]],
          ["354c66d475cee5d32a89d43044a765730a8eed2d91cae65ca855ddb6afa32d6b", [2054]],
          ["cf38c0007269f0a6f25d050cb216eb1a66d294fde54bb963aecdda5793714cea", [2134]],
-         ["7601f8382ea3026178ee9d09108a81f1dac2c0cda9433bfddc77f201b61a9112", [2139]]
+         ["7601f8382ea3026178ee9d09108a81f1dac2c0cda9433bfddc77f201b61a9112", [2139]],
+         ["2a2bd248ad24d4cd0575c18a8e1dcf8825a286af304c2849d14b774de3b6cd77", [457]],
+         ["b1559814bf854323ad16e351d883f37a0f96db0127e3f2dc0aa409e8f5f7123e", [463]],
+         ["a48db875e34d6da546061d5c4abb556200e7446eed3785a7bf43f33ef24c89e6", [466]],
+         ["7b5911fb5a779fc7e80c9fcca520a28baf6350776377aa26dce18c9ff734cb2f", [469]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -3083,7 +3100,9 @@
          ["b4ad932e194ca2de4613d9ae43a59aad78f31bdd6a60b2ba1afe73b7d742084a", [111]],
          ["d29e961101a30fc930789c4a36bee077f80dd0da9954eff6e9fd59f8365ad8c6", [9]],
          ["dbdaad59fa527733593012f7af26189b51c97c9b459fb9320fe33cbd75d88baa", [195]],
-         ["d5ae7e91306b85450f16e2c4c7bfb86ddbfe49c1fa981ecd024f68cdbbb08cf7", [125]]
+         ["d5ae7e91306b85450f16e2c4c7bfb86ddbfe49c1fa981ecd024f68cdbbb08cf7", [125]],
+         ["249fa5767a11c677d8344c6efeed2af780ed476e963ec4ca5add8e46fce5f14e", [147]],
+         ["61840d4bc1176016b93c12cf35f33a79420c0b2e00b90c9c4e2a4bfd6c2645b0", [164]]
        ]},
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -3656,7 +3675,6 @@
          ["c2a776fec0010000f4b0636867151bb3b6f2821c61cc01d83fbaf2f01e0e78dd", [2651]],
          ["c2dabca1d6ecb38127a60cb4c4561cce47e828819f6f42d27595dd8d17247377", [3072]],
          ["c2f36de83ca6022e76f33b2a371f4a2e093c0dc783ff58a333222032b71fd5f4", [4301]],
-         ["c2f841efe1d277009e21fa0764edb945444e1823cc93d7e927cd6041cb42db01", [4027]],
          ["c32545241dbb5841739a17682482338d5554e80996af039a6b3d667bcf52fa54", [3303]],
          ["c3be830c48063a2e16db37994161ca7ee460dbf0d436441c15a107fc89a858ba", [883]],
          ["c428bc18a8be900e09df1fe76fb57e7ab4f607eaa1178548fe64e056dc59dde8", [779]],
@@ -3778,7 +3796,11 @@
          ["4a101904ed8e15e7661442bfc9d262d1c070a405ba8ef382bddb729cc56bd61b", [2754]],
          ["3f98104c1fd4a6633f81ad085040bea1088e4d59de49f72eb4b1e41a4abec8a4", [2768]],
          ["8bda36edf27074c01d950817f160fbf4bed073428a59b4632e6b5b348c08a3fe", [3482]],
-         ["1a78776355ab0c0dc08232fd6d4eed87f86ad87d6f4dad8506691a1f916f1327", [3504]]
+         ["1a78776355ab0c0dc08232fd6d4eed87f86ad87d6f4dad8506691a1f916f1327", [3504]],
+         ["b2d84843e9eb8762b4ee8abb1229d1611aaca0ab09f04de8f7049a61353b3b1d", [729]],
+         ["4b3538fc21b6e2269536fa5937d22f87cbd2aececc8ffe54838b73923a5b4f3f", [746]],
+         ["4e40f767110e9a4a5fb83dc00e2ff4c73c1c18f072f0dd30575d88a61d533fed", [751]],
+         ["84425bf1d6a2761c1781aa072f7d980e6fca609258c542bc1d51ea0f7546686c", [5216]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -4168,7 +4190,12 @@
          ["b736edb4cb568774d734bfae753309ef261ccf4f08004cf8b79cd6993f25e4a8", [5160]],
          ["4f1a645d75a18a2fe2a1e090776053e2a9236e6a30bd4fc260b3780395f56bcf", [5201]],
          ["b227465b66b6bcf226ae3bc86ffab56b4c13a629c3fd8bb461fb7b676b309036", [5216]],
-         ["94955a447de97462e01cf322e8e1d76e24fb2351a455ebb36c93705a44991d68", [5243]]
+         ["94955a447de97462e01cf322e8e1d76e24fb2351a455ebb36c93705a44991d68", [5243]],
+         ["68c52ac760008a8141eff22b9d35dda00035034c78b7f605c85bdfd1d22c2915", [4822]],
+         ["65d9b00c3c0048b4383bc568b237a48b5b3a2e5556722daadb27b21f02f90c6c", [4823]],
+         ["b7d6a58c83e6a23bd93adf45d93acd659b3d1fe30c7374b6668fa89a86b33bdb", [4825]],
+         ["f84d6c51cd8f69eced807bc29af02c28fa0bc6a00e17c4c4056a6405cad06a73", [4967]],
+         ["76169f0e233d80fdb1be966bfc630878eaccf91c5039f7debff2c0480980c5d8", [4981]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -4864,7 +4891,8 @@
          ["6a8e05f15bbbd1a1affa72d37df076d4dca1a8db1d1c136b684912b0b295719c", [4287]],
          ["d5a82e132a64bc3cb7b00405325b0a9229e461c3448d85c7a65b774920a89f9c", [4294]],
          ["81f3cd8238243498031975f72b083335d2fe84fcc04e67476f7aaaea72fb3d0b", [4312]],
-         ["6a9720d451964249eb25490454cda330e6fd173817a728e1f3080411b0f7415a", [4319]]
+         ["6a9720d451964249eb25490454cda330e6fd173817a728e1f3080411b0f7415a", [4319]],
+         ["0d795d3c4305e0e78cd28718a9c20b2c8095a274a3b6984a9c02c95bb3104f10", [106]]
        ]},
       {"action": "view", "folders": ["COMMON_DOCUMENTS", "PROFILE"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -5265,7 +5293,10 @@
          ["7fe612f92fb61e183d6425e7021bfaa12cf008e919114e527b7d96bbc9bd1fe6", [1645]],
          ["2f0148238c028e0abaa6ce1ac965eaf16f22ad520b9d15945b54a8d36980100c", [1646]],
          ["92296c84aa964ac43a1fdba35bf8df8422ee065c1752151f7c82195c1ca9907d", [1651]],
-         ["e4633755cc39ff834c99493f98cc00b3669d1089194b9f4cc33115a26585b829", [1653]]
+         ["e4633755cc39ff834c99493f98cc00b3669d1089194b9f4cc33115a26585b829", [1653]],
+         ["b781cdc7e76ad30b3df91ab0da50188b7da5e84c5b03f722110db829ae1998b4", [833]],
+         ["852491e0ba6a289ccffe2dda48ad84be0451ba6651d40e25b9a233101d8b8cb9", [950]],
+         ["93ba2df1b6c44c372234eb37ae1960304ccd1e2b9500807a02090fb70bf86ea6", [1596]]
        ]},
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -7431,7 +7462,6 @@
          ["0f5b1db82c4dd6e5fd810627ebd8692cb311e13dbf54066df6d1c091c9d70fdb", [1418]],
          ["0fc11394fb8e4cbb6946c5a045f1c2aa1d0f79a340e70b74f13756f1da9cc52c", [3820]],
          ["10c0860f85f59083251f4a8f802dbd8b05922a4d1b6407838ab148499497efaa", [2945]],
-         ["10cae65188e31a5de8de73218466892e2483bdc7bde72ce385ec74367d2359b6", [7563]],
          ["10d435ce59ae9e1c1c4d6bd03b945743c29a9931f40810bf17769d59da09b39d", [7666]],
          ["10fb168a647d498d58996efc013fd992b9611d72f2bf59470732f67621b9cb34", [2162]],
          ["113073982b12c5c7c3930fa4fa885471e8121d134b63477b7f1054828e2365f8", [4794]],
@@ -7949,7 +7979,10 @@
          ["4356783a5e9240c0a66c393e5371718bd099f00ec8a681843febcc4382106e8d", [2838]],
          ["0d352317def79858754a6deddbf7d66b81e5f78b36677cf59944eaa90a2a3f9d", [2857]],
          ["ddda7219c4f853a4ae518a3800c59bbfd2d573ef454fdb932a5fa4807d493884", [2868]],
-         ["e5325251bc0809dbb3fce76a7c769a65570785ee4d86228178a0caf3174b206e", [8504]]
+         ["e5325251bc0809dbb3fce76a7c769a65570785ee4d86228178a0caf3174b206e", [8504]],
+         ["43352e20202f47965524bfbf175470f785464f7204cd7bc5d84b8ae31ea4466b", [8294]],
+         ["0e9a46c4bd6f7e9a2ab00dea5acd9039e19ccbe9f17ddf98896c16e26ce8c131", [8296]],
+         ["871672e9bc2b5df853436bb9da818e4c414b65f94d66aef3e80028d359e2ae9b", [8297]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -7993,7 +8026,8 @@
          ["88c24ece4f219c3cbcd28571544dcd97636a6f569b800a95b81195b7b844bf54", [8462]],
          ["421b1b1a182a7ca34a5153a6dfdc903ab567db725321c7221ef8508ba4a80772", [8496]],
          ["180e3bc4534d0117537f4e66c286a081a01255be3f8a2ddf659c9e2474f6d657", [8497]],
-         ["a8f76f08323f48e9a181faa2dc3ba46c1959cf1d4bba31fea90ccf56c71718da", [8499]]
+         ["a8f76f08323f48e9a181faa2dc3ba46c1959cf1d4bba31fea90ccf56c71718da", [8499]],
+         ["417e5481faac850db6f80e07bb3ba3c635b3064ba9dc6619240ce1da7d7851a8", [53]]
        ]},
       {"action": "retain", "folders": ["COMPAT_WINDOWS"],
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID.", "hits": [
@@ -8159,7 +8193,8 @@
          ["f4badfe480dcb8f300f3be3baa01ae5a8f3cdbb7733ee236496287513183119a", [450]],
          ["594e8745a37e7bcb82f582a68753332258592e723d5bdb95970bff582d2d36fa", [494]],
          ["27191d9059f9c75d2b6f65a5d8920d73beb539b63594d19ff93a91a40f9e5d42", [495]],
-         ["9a4ab58d6a6419b611f43dc42434459df544038009265af3f75d0945f055088e", [496]]
+         ["9a4ab58d6a6419b611f43dc42434459df544038009265af3f75d0945f055088e", [496]],
+         ["b9e4eb671f56e2dee7017535089a6afcbfd62a99ce24f6a00415922a91bad46a", [111]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Shell API declarations use the desktop type; no physical path is selected.", "hits": [
@@ -8213,7 +8248,11 @@
          ["debe45517ec08f07f184f4f8c5935828461d63f0264b6e4be6a10a7a5b646217", [187]],
          ["e3d7f993279cf5f73904bc10bc507b384f8c49afccaa9212a33250c9b5c1538d", [20]],
          ["eedb3b303d6d1a890387cff7e7417a21b04bff7554e0cd07245c85d9606bccb5", [315]],
-         ["fc0938f46f843b96f631a74f83f47c2d4ae351449ea182fedbcf1433edff191a", [334]]
+         ["fc0938f46f843b96f631a74f83f47c2d4ae351449ea182fedbcf1433edff191a", [334]],
+         ["4193ac4e7826c4893addfa4456b608d3e55c1344a8739192a608384e0f421903", [7]],
+         ["c1a2081466e202f5a064bd406283d82f7570f226d98340daee3387db099e7260", [443]],
+         ["5d4d3d882ad7d8d82c7ec3181b8b01c4cf9a7ef8fbebfdb59ddcb10fdf89c2d4", [444]],
+         ["c12111ffcfdba92668390dfdbd4bf955740414e5b99c809bad1d3afe9693b3ff", [448]]
        ]}
     ],
     "apps/desktop/shell_icons.h": [
@@ -8521,7 +8560,8 @@
          ["7a96b7a5aea35ae805329a431df9bc11a429bb230c9a5db3078eea7efb747054", [2]],
          ["935c6e61be817dc2f4c68f4838b4665c565fd27cd38fc4a6581977f63c0c85a7", [11]],
          ["93a33fcebcde86aafb405d3c45bdd86dcbf3393bc02284077edf871630d26290", [98]],
-         ["b6ce58222cf28c392752306859f1e9f0b080d3d0e423fbd17e4fcd0ba87e517b", [94]]
+         ["b6ce58222cf28c392752306859f1e9f0b080d3d0e423fbd17e4fcd0ba87e517b", [94]],
+         ["84116d60d074d28a95541e76680929cfe7a7fae20970400c8b4e9cb550b1c440", [110]]
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -8530,7 +8570,8 @@
        ]},
       {"action": "move", "folders": ["SYSTEM", "UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["b7835b21e89c596edff1454a54995ed45e110593505b8730b8bde6cb04df16ab", [29]]
+         ["b7835b21e89c596edff1454a54995ed45e110593505b8730b8bde6cb04df16ab", [29]],
+         ["f91f580e369703aee2e226ec5817fcf0646384ba1c901a4237a66ad567e25bd0", [129]]
        ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
@@ -8539,7 +8580,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["dbcdbd8d9f9c740aacb1dd772c044b1027a95e08601818fbd60b5bdf19825e12", [78]],
-         ["6cb9208e391de91ec982c4f1394171b6e438c627bb2d8cfde410f8f859122670", [81]]
+         ["6cb9208e391de91ec982c4f1394171b6e438c627bb2d8cfde410f8f859122670", [81]],
+         ["2546c741f86e8d916cd660a7dfc262adf7c19668208bdb8470b8dc64a183c7db", [105]],
+         ["919607a3356e06dd18e4e968af4eae7d0216314f821f7c7caa3b38989fd768e0", [107]],
+         ["6bd3df1475b52fc8db5531a398de6b2b2cf6fc0c683f0abc2cf9b4194525da3f", [108]]
        ]}
     ],
     "apps/desktop/startup.c": [
@@ -15081,13 +15125,21 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["07de2e9c59b2a1ca66aab9d2c5ea8b0ef2839a42d47c062252dd7704522994db", [984]],
-         ["3ba62921fe6eb6121e088099584a5b860ae43f02d46210e536aa14df540881a1", [928]],
-         ["734a117639770a4e89702b2c205a37a291a1dc7f58c57b79645d7d5e640ba07f", [926]],
          ["73e23184e4c9c276d5d4ccba58c19dc0caa20b9d322803a80e5d5119868387ec", [936]],
-         ["8185870a1ac30fa9bb3560e500b688bd181541c79b511f2de153215558ac4e41", [938]],
          ["9439ef946dfcbc06ab91b3fb23dbb66263f187f766f7b6ea7eea48e1a11302d7", [1002]],
-         ["a895c735f22fa967997d6aa84df0c26a525c162364c35c27f1aeb240c06634f1", [979]],
-         ["dd54ef4d820d9ab925f527bfbbcb90cc6dc72789e1c4b410067cf17b98a2dff1", [933]]
+         ["9c068818082605e3e9b36587e91785a3dc1bbeee3afae4182071663b8b4d7622", [2952]],
+         ["4d341844d98ddc1e316faaac8215a7bd37348475a488d88373f47ea7d6712935", [2953]],
+         ["e5da0288dd520fdca4aa53b1ee907d1f74792641da33a6f73a824b334d37d721", [2954]],
+         ["f1067fc17678070c74e656483beca9c498c3e0289620ca177c8b5d35b126cb10", [3068]],
+         ["7bf145177e61dd94e0356144eebc6786dc349a8633500830ab5d3605e7198c9c", [3074]],
+         ["15b0a477863e28ed33e002248b173f87c027ef374c20dea35927a1bf0850beb6", [3075]],
+         ["893ce9961c1bf79dac65b76a5d2de10dd9a7ffd62fbc0a086604e2e3eb428bb9", [3076]],
+         ["ba6de086d30cdbab10a98bf8e3a3d9a7582813f75e2d3cfd4a7f05ee4bb11839", [3077]],
+         ["edf704eea6dd03696f33b5df5f9437f4e4f10ffb1b104842160d0c7d39705731", [3078]],
+         ["4fc4842b85e8e6833f4215b7574e10a693328c04da662ce50530c710330d1af4", [3079]],
+         ["2f47dae8f93f8753b366647a8e32fce38e0510122c07317a51f7c3b9ea5d391b", [3080]],
+         ["406c00c35568fa807f32ec334730bb4f04a661d18054ab47e2e9d1f943d1b4f0", [3081]],
+         ["92e6b737812b4d1e7f371d294c6b0f60c1937db608336aab290163074ecb546c", [3082]]
        ]}
     ],
     "assets/icons/README.md": [
@@ -15228,7 +15280,7 @@
          ["654d15e86f8544b327f4b15615ffa56023b911912625d1841e7bd5dd76ff5ae2", [1240]],
          ["69d3396f294ba01b6a8283dbf3195af684c5683ba110f68432310a83c41b597f", [2771]],
          ["6b3c44166ef17588b810ac5380c2204f2ee769b6167f11400291f8083e142f72", [5114]],
-         ["6c8aff950ede676dd95cb0f5c5e67973ceab8261f93f3c5f139f80f1a99ff7cf", [1796, 1807, 1818, 1829, 1840, 1851, 1862, 1873, 1884, 1895, 1906, 1917, 1928, 1939, 1950, 1961, 1970, 1979, 1990, 2001, 2012, 2023, 2034, 2045, 2056, 2067, 2078, 2089, 2100, 2111, 2122, 2133, 2144, 2155, 2166, 2177, 2188, 2199, 2210, 2221, 2232, 2241, 2250, 2259, 2268, 2277, 2286, 2295, 2304, 2315, 2326, 2337, 2348, 2359, 2370, 2381, 2392, 2403, 2414, 2425, 2436, 2447, 2458, 2469, 2480, 2491, 2502, 2513, 2524, 2535, 2546, 2557, 2568, 2579, 2590, 2601, 2612, 2623, 2634, 2645, 2656, 2667, 2678, 2689, 2700, 2711, 2722, 2733, 2744, 2755, 2766, 2777, 2788, 2799, 2810, 3012, 3021, 3030, 3039, 3040, 3048, 3057, 3068, 3079, 3090, 3101, 3112, 3123, 3134, 3145, 3156, 3167, 3178, 3171, 3182, 3193, 3204]],
+         ["6c8aff950ede676dd95cb0f5c5e67973ceab8261f93f3c5f139f80f1a99ff7cf", [1796, 1807, 1818, 1829, 1840, 1851, 1862, 1873, 1884, 1895, 1906, 1917, 1928, 1939, 1950, 1961, 1970, 1979, 1990, 2001, 2012, 2023, 2034, 2045, 2056, 2067, 2078, 2089, 2100, 2111, 2122, 2133, 2144, 2155, 2166, 2177, 2188, 2199, 2210, 2221, 2232, 2241, 2250, 2259, 2268, 2277, 2286, 2295, 2304, 2315, 2326, 2337, 2348, 2359, 2370, 2381, 2392, 2403, 2414, 2425, 2436, 2447, 2458, 2469, 2480, 2491, 2502, 2513, 2524, 2535, 2546, 2557, 2568, 2579, 2590, 2601, 2612, 2623, 2634, 2645, 2656, 2667, 2678, 2689, 2700, 2711, 2722, 2733, 2744, 2755, 2766, 2777, 2788, 2799, 2810, 3012, 3021, 3030, 3039, 3040, 3048, 3057, 3068, 3079, 3090, 3101, 3112, 3123, 3134, 3145, 3156, 3167, 3171, 3178, 3182, 3193, 3204, 3215, 3226, 3237]],
          ["6cc79283d0b94f2404015ef2eeaa7b7355e30f6bbac9760aab20557ad0740c84", [2204]],
          ["6d56dffed0f35c9d2cf8e5418745219d04eb166cb9e4bd09a6d4bf3640c8c085", [2981]],
          ["6e0d4e9f6c80809f0b14f61dd051c7c1c595ed8076615cbd4c2a85397b5edba1", [2936]],
@@ -15368,7 +15420,10 @@
          ["7121c3c9891d00fcfa199a7bde2ffbca0ef09617017a4acb07cdee20dd115fe3", [2854]],
          ["90cb7a847414524ff1c20172660583c3fd1bf9e98796f9d8276810db9e6b913b", [2863]],
          ["e72513f210a87ed71eb343c4215fdf9584bd0ebaf829eaa8d6a4dada1b9bdcb1", [2872]],
-         ["dc9baf614696fc4c3d2df237290538222ce8ebed48e8c14a80dd1e9e23ff27c0", [2953]]
+         ["dc9baf614696fc4c3d2df237290538222ce8ebed48e8c14a80dd1e9e23ff27c0", [2953]],
+         ["beddb712f56eb0015ad124542882f7ce09e3950624686f263a0066450b790f89", [2154]],
+         ["0194361d34a87802f9105827b65f7b005089f9c17f772971f3b1865ce7933dd0", [3187]],
+         ["c5a7d3fc2dfbc75e1cbe0da657c0487dbd3afd917bbdc37a2982767933d8e2f5", [3231]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
@@ -15503,7 +15558,10 @@
     "config/area-selftest.lst": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["0ec8acb43a7a17de574d557073dd521057b6a35fe408660e4b491a97f89465cd", [2]]
+         ["0ec8acb43a7a17de574d557073dd521057b6a35fe408660e4b491a97f89465cd", [2]],
+         ["791e8f9c0a484e57d478590833ee859d0cb764d5414e93d1216756c1e6b3e2a5", [140]],
+         ["37f96eb040c686359c6031d838484eae0cc5ba321bffeb3923bedf90d29f70f6", [141]],
+         ["a18ce3576a83126b11fdebb4bab46ea638275f9ba1aac73a934bca9f6b9696e6", [142]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -15541,7 +15599,8 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["08d5463f4b2179ad27c6e24669ffc952d148f5611c1dbd87970fb900935b95a2", [32]],
          ["e5bfab089ac0e6787021690e08c5e10da8828d50f0aed840bd2f1062959d8bdc", [109]],
-         ["a8005e5c50e931f8db78ed00fea1e2cc4393b7567b0560c5095088c72e0cc71c", [130]]
+         ["a8005e5c50e931f8db78ed00fea1e2cc4393b7567b0560c5095088c72e0cc71c", [130]],
+         ["83c406c9134a90492a39890e9b1ee76586be8b13b3668e611c348b6eeafb3fc3", [136]]
        ]}
     ],
     "config/cd-components.json": [
@@ -25557,6 +25616,11 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["005294caefa013a14e887f22659acece776f54e7c209063dcb7c12c9596f83e7", [173]],
          ["be11a4563b99e68c7a100e054ea4d8e5da516cca69e6a8b3ceea8c9ad5d6f368", [174]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["48f357ccfb1b9fa9948853f12f3053219848ed73118e09b2c44c20630be247b8", [779]],
+         ["be4afc90f2f12e5a8bded99307c88c32153d6fecf220b2196cf2bc6d89c9cceb", [781]]
        ]}
     ],
     "src/kernel/drivers/video/s3savage/mesa_drm.c": [
@@ -31802,6 +31866,58 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["eced970b3c45ea49ba47be5edd50d9756c82a22705082f6657c1cdf1410646e9", [256]]
+       ]}
+    ],
+    "apps/areatest/games.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["05c128cc59f2d7c2bbb2719a36e9e9cdad981deb57faf7642de1f13724bd399f", [4]],
+         ["611080efeffbceaf12cf8bc5d97f306b623cc18cc7cb4b03f7953d01a85c008f", [6]],
+         ["1b0afd55789c5d8f1cb301e201ccdc77f3213895ea345c830319262d75ddb7c0", [8]],
+         ["42be2eeb7c5aa59acf6f30815740d411be0344e0e83401abf04bd9584c41814c", [9]],
+         ["0a618b988112da15f20e020f3a0556db3aca314d21cdccec14a897ab2d13909b", [12]],
+         ["7eb46c846513a419403dbf408b5f5f75e2add08d9d942b3dcc6ed2e31c7d3840", [57]],
+         ["ae8aaa5cba19cdabbdcd70a28165f374e6b62e95139fe3d5b39adda9703eeb57", [84]],
+         ["f66b16fb5ef66e17408706430fabc4d11d5d224151ed3b7cfb3a77c5cf17012c", [85]],
+         ["e0e2baffb422626a4d0727b474c811ba2c164959d76c2f36eb4e3c3d63e8b83a", [86]]
+       ]},
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
+         ["ac4c35112b824653e978abe5e4ccb94b942d0d9a8ae9193636e18d002e59c923", [10]],
+         ["ac01a40a16510121d4822056d2fa2aed98af7ed13520395333bb2c37f6ea48b3", [23]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ddf6df45721f0b8b59e29486a75c8d7ad7153301d0220b2fe444180d29a927f8", [28]],
+         ["0a9d7574cfe111ee89e7edbedb1ca9a3a0dea7f2739a9b2b79a7c26c9662a592", [108]],
+         ["2606d842c8519545f1dbab67244368bebaafb41e153e065a1ed72c8a11d9d2cc", [175]],
+         ["46b43813203b3a01dd749eae7b8b1d6b29997e2e5cc663453604c22f50a67b9c", [266]],
+         ["024fedd896d5e7aee63889b6faf4e276dd7cfcc670745ba6c80099ab0a9a0381", [267]],
+         ["f48fe46b6708214a6045c2fd845eb446175d1ffc496ed33eeda0a33dd8007181", [275]],
+         ["cf09c760973a611a6e7adfb6a9336de725854e1b7006563dd9b7cd65d9a0a7b6", [477]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM", "UPDATE"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["0f39b8a23e055654c9be532ff5ae4a5789448e42b3fea77b6cad82d3049f4d3e", [71]]
+       ]},
+      {"action": "move", "folders": ["PROFILE"],
+       "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
+         ["5bfa5afe04648b077cd561aecf18f59494bf21638ed048fff0ed51e16502c744", [90]]
+       ]}
+    ],
+    "scripts/test/t23_games.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["adfb3c15b7228cdfeebd01e40d8e28f6eea9e7c8fb23e0ae8e1d60e74851cf5e", [7]],
+         ["3c995f8a808beddc2f4e2e09977183e823b47b98bb3050d1316621537f4f793f", [36]],
+         ["15ea38f4431969d07fdeeda9891ea92d9ed171cc57a1d6c11700daae919eea50", [47]],
+         ["3592d4124e9c5b04f83facb8b40e7570963e8563f23cc22ce10154b4694da691", [139]],
+         ["52fc14a5d85329a98d3ce43d640fd7349d16db5bc6ff381fa163d5de95b403c2", [140]],
+         ["dd001308174f177568fb4785c6b8368997278f3e8a0e11893b4fb84f97fd6e75", [145]]
+       ]},
+      {"action": "view", "folders": ["DOCUMENTS"],
+       "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
+         ["d7ce89b2a7f1df271c795651f864961a29b92f263c1c1b939e26a9c3a028aee1", [29]]
        ]}
     ]
   }
