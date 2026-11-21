@@ -99,9 +99,23 @@ class ProgramsInventoryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             # The same listing as the previous engine, entry by entry.
             entries = lambda text: sorted(l for l in text.splitlines() if l.startswith('ENTRY '))
-            self.assertEqual(entries(result.stdout), entries(old.stdout))
-            self.assertEqual(len(entries(result.stdout)), 116)
-            print('PASS cpaudit Add/Remove: the indexed inventory lists exactly what the previous engine listed (116 entries, icons and sizes)')
+            # fx-sshchk (supersedes fx-accuninst's protected rows): the image's
+            # in-box /Programs entries are Windows Setup components, not rows;
+            # everything else is listed exactly as before.
+            def inbox(line):
+                fields = line[len('ENTRY '):].split('|')
+                return fields[2].startswith('/Programs/') and fields[5] == '1'
+            # fx-sshchk decision 1: the CiukiDOS kernel, Windows service and system fonts rows
+            # moved to the CiukiOS Setup tab
+            def system_part(line):
+                fields = line[len('ENTRY '):].split('|')
+                return fields[2].startswith('/System/') and fields[5] == '1'
+            previous = [l for l in entries(old.stdout) if not inbox(l) and not system_part(l)]
+            self.assertEqual(len([l for l in entries(old.stdout) if inbox(l)]), 35)
+            self.assertEqual(len([l for l in entries(old.stdout) if system_part(l)]), 3)
+            self.assertEqual(entries(result.stdout), previous)
+            self.assertEqual(len(entries(result.stdout)), 78)
+            print('PASS cpaudit Add/Remove: the indexed inventory lists exactly what the previous engine listed, less the 35 in-box programs and the 3 CiukiOS system parts (78 entries, icons and sizes)')
 
 
 class ControlAuditTests(unittest.TestCase):

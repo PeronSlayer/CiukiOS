@@ -3335,8 +3335,13 @@ static void build(struct cp_app *a)
             a->uninstall_items[k].text[0]=r->name;
             a->uninstall_items[k].text[1]=r->version;
             a->uninstall_items[k].text[2]=r->publisher;
-            snprintf(a->uninstall_sizes[k],sizeof(a->uninstall_sizes[k]),"%llu KB%s",
-                (unsigned long long)((r->disk_bytes+1023)/1024),r->no_remove || r->system_component ? _(" (protected)") : "");
+            /* fx-sshchk: Windows units (StrFormatByteSize, fx-winunits), as the
+             * PROGRAMS command prints them; EstimatedSize, else the folder. */
+            char size[32]="";uint64_t bytes=r->estimated_kb ? (uint64_t)r->estimated_kb*1024u : r->disk_bytes;
+            if(bytes)ciuki_format_size_as(size,sizeof(size),bytes,_("%llu bytes"));
+            const char *tag=r->no_remove || r->system_component ? _(" (protected)") : "";
+            if(!size[0] && *tag==' ')tag++;   /* no size: the note alone, without its separator */
+            snprintf(a->uninstall_sizes[k],sizeof(a->uninstall_sizes[k]),"%s%s",size,tag);
             a->uninstall_items[k].text[3]=a->uninstall_sizes[k];
         }
         add(a,DU_LABEL,981,24,48,508,16,_("Install/Uninstall: select a program to remove."));
@@ -3363,9 +3368,11 @@ static void build(struct cp_app *a)
         w=add(a,DU_BUTTON,990,444,316,76,24,_("Next"));w->anchors=DU_ANCHOR_BOTTOM;
         w->disabled=!a->host.programs_page || a->remove_busy || scanning || !a->uninstall_count || !a->uninstall[0].inventory_more;
         int dos_busy=a->host.dos_programs_state && a->host.dos_programs_state(a->host.ctx)==-EBUSY;
+        int windows_missing=a->host.windows_programs_state && a->host.windows_programs_state(a->host.ctx)<0;
         w=add(a,DU_LABEL,985,24,350,508,16,a->remove_busy ? _("A program is being removed. The list refreshes when it is done.") :
             scanning ? _("Reading the installed programs...") :
             a->uninstall_count && a->uninstall[0].inventory_more ? _("More programs exist. Select Next to continue.") :
+            windows_missing ? _("The installed Windows programs could not be read. Select Refresh to try again.") :
             dos_busy ? _("Close every DOS window to list the programs installed in your DOS Box.") :
             a->uninstall_count && uninstall_locked(a,&a->uninstall[0]) ? _("You must be an administrator to change this setting.") :
             _("Protected components cannot be removed."));   /* sec-user-04, fx-accuninst */

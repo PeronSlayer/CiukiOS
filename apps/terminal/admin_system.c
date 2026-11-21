@@ -115,6 +115,7 @@ struct xcopy {
     char *exclude[64]; unsigned excludes;
     unsigned files, folders, failed;
     int all, stop, error;
+    char failed_dir[FM_PATH];      /* fx-sshchk item 8: the folder that could not be created */
 };
 struct xentry { char *name; struct fm_meta meta; };
 struct xlist { struct xentry *items; unsigned count, cap; };
@@ -183,6 +184,31 @@ static int parse_us_date(const char *s, int64_t *out)
     time_t at = mktime(&tm); if (at == (time_t)-1) return -EINVAL;
     *out = (int64_t)at; return 0;
 }
+/* fx-sshchk item 8: creates `path` and every missing folder above it, as
+ * Windows XCOPY does for a destination whose parents do not exist
+ * (xcopy C:\SIERRA C:\...\Documents\T23Backup\SIERRA /E /I with no
+ * T23Backup failed with "Unable to create directory"). 0 or -errno; the
+ * folder that failed is kept for the message. */
+static int xmkdirs(struct xcopy *x, const char *path)
+{
+    struct terminal *t = x->t;
+    struct fm_meta m;
+    int e = t->host.fs.stat_path(t->host.fs.ctx, path, &m);
+    if (!e) return m.type == FM_DIR ? 0 : -ENOTDIR;
+    if (e != -ENOENT) { snprintf(x->failed_dir, sizeof(x->failed_dir), "%s", path); return e; }
+    char *parent = malloc(FM_PATH);
+    if (!parent) return -ENOMEM;
+    if (!fm_parent(parent, path) && strcmp(parent, path) && parent[0]) e = xmkdirs(x, parent);
+    else e = 0;
+    free(parent);
+    if (e) return e;
+    if (x->flags & X_L) return 0;
+    e = t->host.fs.mkdir(t->host.fs.ctx, path);
+    if (e == -EEXIST) e = 0;
+    if (e) snprintf(x->failed_dir, sizeof(x->failed_dir), "%s", path);
+    else x->folders++;
+    return e;
+}
 /* Copies one file; dst is the destination path (folder + name) or, for a
  * single file named on the command line, the new name. */
 static int xfile(struct xcopy *x, const char *src, const struct fm_meta *meta, const char *dst_dir, const char *dst)
@@ -233,7 +259,12 @@ static int xfile(struct xcopy *x, const char *src, const struct fm_meta *meta, c
         (void)t->host.attributes(t->host.ctx, dst, keep | 0x20);
         if (x->flags & X_M) (void)t->host.attributes(t->host.ctx, src, meta->attributes & ~0x20u);
     }
-    if (r) { x->failed++; term_printf(t, _("File creation error - %s.\n"), term_strerror(-r)); if (!(x->flags & X_C)) x->stop = 1; }
+    if (r) {   /* fx-sshchk item 8: the message names the file */
+        char *named = malloc(FM_PATH);
+        if (named) display(named, dst);
+        x->failed++; term_printf(t, _("File creation error - %s: %s.\n"), named ? named : dst, term_strerror(-r)); free(named);
+        if (!(x->flags & X_C)) x->stop = 1;
+    }
     else x->files++;
     return r;
 }
@@ -243,12 +274,8 @@ static int xtree(struct xcopy *x, const char *src, const char *dst, unsigned dep
     if (depth > 32) return -ENAMETOOLONG;   /* deeper than any FAT path */
     struct xlist l; int r = xlist(t, src, &l); if (r) return r;
     int made = 0;
-    struct fm_meta m;
     if ((x->flags & (X_E | X_T)) || top) {
-        if (t->host.fs.stat_path(t->host.fs.ctx, dst, &m)) {
-            if (!(x->flags & X_L)) r = t->host.fs.mkdir(t->host.fs.ctx, dst);
-            if (!r) x->folders++;
-        }
+        r = xmkdirs(x, dst);
         made = 1;
     }
     char *child = malloc(2 * FM_PATH); if (!child) { xfree(&l); return -ENOMEM; }
@@ -268,10 +295,7 @@ static int xtree(struct xcopy *x, const char *src, const char *dst, unsigned dep
         if (e->meta.type != FM_FILE || (x->flags & X_T)) continue;
         if (!term_wildcard(x->pattern, e->name)) continue;
         if (!made) {
-            if (t->host.fs.stat_path(t->host.fs.ctx, dst, &m)) {
-                if (!(x->flags & X_L)) r = t->host.fs.mkdir(t->host.fs.ctx, dst);
-                if (!r) x->folders++;
-            }
+            r = xmkdirs(x, dst);
             made = 1;
             if (r) break;
         }
@@ -351,12 +375,15 @@ static int cmd_xcopy(struct terminal *t, int n, char **a)
             if (!(x->flags & X_T)) r = xfile(x, source, &sm, NULL, destination);
             if (r > 0) r = 0;
         } else {
-            if (!(x->flags & X_L) && !(x->flags & X_E) && !(x->flags & X_T) && t->host.fs.stat_path(t->host.fs.ctx, destination, &dm)) {
-                r = t->host.fs.mkdir(t->host.fs.ctx, destination); if (!r) x->folders++;
-            }
+            if (!(x->flags & X_L) && !(x->flags & X_E) && !(x->flags & X_T)) r = xmkdirs(x, destination);
             if (!r) r = xtree(x, base, destination, 0, 1);
         }
         if (r == -EINTR || t->interrupted) { term_write(t, _("^C\n")); r = 2; }
+        else if (r < 0 && x->failed_dir[0]) {   /* fx-sshchk item 8: the folder and the reason */
+            char *named = malloc(FM_PATH);
+            if (named) display(named, x->failed_dir);
+            term_printf(t, _("Unable to create directory - %s: %s\n"), named ? named : x->failed_dir, term_strerror(-r)); free(named); r = 4;
+        }
         else if (r < 0) { term_printf(t, _("Unable to create directory - %s\n"), term_strerror(-r)); r = 4; }
     }
     if (!r || r == 2) {
@@ -528,7 +555,9 @@ static int cmd_startup(struct terminal *t, int n, char **a)
     if (!list && !enable && !disable) return -EINVAL;
     struct term_startup *e = calloc(TERM_STARTUP_MAX, sizeof(*e)); if (!e) return -ENOMEM;
     int count = h->startup_list(h->ctx, e, TERM_STARTUP_MAX), r = 0;
-    if (count < 0) { free(e); return count; }
+    /* fx-sshchk: say what could not be read (an SSH session printed only
+     * "startup: Broken pipe (error 32)"). */
+    if (count < 0) { term_printf(t, _("The programs that start with Windows could not be read: %s\n"), term_strerror(-count)); free(e); return 1; }
     if (list) {
         for (int i = 0; i < count; i++)
             term_printf(t, "%s %-24.24s %-18s %s\n", e[i].enabled ? "[x]" : "[ ]", e[i].name,

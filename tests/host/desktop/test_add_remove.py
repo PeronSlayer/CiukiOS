@@ -38,7 +38,8 @@ class AddRemoveTests(unittest.TestCase):
                          'Windows/Profiles/u000003e8/Start Menu/Programs','Windows/Profiles/u000003e8/Documents/Desktop'):  # sec-user-04
                 (folder/name).mkdir(parents=True,exist_ok=True)
             (folder/'Games/Test/Sub/data').write_bytes(b'fixture')
-            (folder/'Programs/UserDirectory/file').write_bytes(b'fixture')
+            # fx-sshchk: a native program's folder holds its ELF image; a folder of data is not a program.
+            (folder/'Programs/UserDirectory/file').write_bytes(b'\x7fELF fixture')
             (folder/'system/settings/dos-game-3.cfg').write_text('kernel=0\n')
             for package in ('wolf3d-shareware','doom-shareware','quake-shareware','war2-demo','duke3d-shareware'):
                 shutil.copyfile(ROOT/f'third_party/games/{package}/UPSTREAM.json',folder/f'system/licenses/{package}-UPSTREAM.json')
@@ -50,6 +51,25 @@ class AddRemoveTests(unittest.TestCase):
                      str(ROOT/'tests/host/desktop/programs_test.c'),'-o',str(folder/'programs-test')]
             subprocess.run(command,check=True,env=env)
             subprocess.run([folder/'programs-test',folder],check=True,env=env)
+
+    def test_sshchk_machine_layout(self):
+        """fx-sshchk: the inventory on the trial machine's layout, for both front-ends."""
+        work=ROOT/'build/host/f2-87';work.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as temporary:
+            folder=Path(temporary);tree=folder/'root';tree.mkdir()
+            for name in ('Programs','Games','Windows/Start Menu/Programs','Windows/Desktop','Documents/Desktop','system/licenses','System'):
+                (tree/name).mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(ROOT/'third_party/games/doom-shareware/UPSTREAM.json',tree/'system/licenses/doom-shareware-UPSTREAM.json')
+            env=dict(os.environ,TMPDIR=temporary)
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-D_POSIX_C_SOURCE=200809L',
+                            '-include',str(ROOT/'tests/host/desktop/replay_base.h'),'-fsanitize=address,undefined',
+                            '-fno-sanitize-recover=undefined','-I'+str(ROOT/'src/kernel/include'),
+                            str(ROOT/'apps/control/programs.c'),str(ROOT/'apps/desktop/protocol.c'),
+                            str(ROOT/'tests/host/desktop/sshchk_programs_test.c'),'-o',str(folder/'sshchk-programs')],check=True,env=env)
+            result=subprocess.run([folder/'sshchk-programs',tree],capture_output=True,text=True,env=env)
+            print(result.stdout,end='')
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS fx-sshchk an unreachable Uninstall registry is reported',result.stdout)
 
     def test_fixture_fat_removal(self):
         work=ROOT/'build/host/f2-87';work.mkdir(parents=True,exist_ok=True)

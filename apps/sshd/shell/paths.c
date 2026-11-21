@@ -14,7 +14,9 @@
  *   boot_input()), the update lane's staging and rollback folders, and any
  *   8.3 alias component ("NAME~1") under /System, /Windows or /Programs;
  *   writes (scp -t, screenshot) only under /Documents/ or inside a profile;
- *   recursive scp only under /Documents or the profiles.
+ *   (fx-sshchk item 8) downloads, recursive ones included, anywhere the
+ *   administrator may read (Windows' administrative share C$): the kernel
+ *   still refuses SECRET paths.
  *
  * Paths are normalised first ("\" to "/", repeated "/", no ".." or ".")
  * and a native-layout spelling (/CiukiOS/...) is checked as its logical
@@ -22,6 +24,8 @@
  * No SDK dependency: tests/host/sshd compiles this file. SPDX-License-Identifier: MIT */
 #include "shell.h"
 #include "l10n.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The kernel's SECRET/SEALED defaults (security_policy.c) and the update lane's
@@ -234,13 +238,89 @@ int shell_scp_allowed(int argc, char *argv[], const char **path, const char **wh
     if (to == from || !*path) { *why = N_("scp needs -t or -f and a path"); return 0; }
     if (to && !shell_path_writable(*path)) { *why = N_("destination outside /Documents or a profile, or protected"); return 0; }
     if (from && !shell_path_readable(*path)) { *why = N_("protected source"); return 0; }
-    if (recursive) {
-        /* a recursive download walks the tree: only /Documents and profiles */
-        char norm[512];
-        if (shell_path_logical(*path, norm, sizeof(norm)) ||
-            !(prefix_match(norm, "/Documents") || prefix_match(norm, "/Windows/Profiles"))) {
-            *why = N_("recursive transfer outside /Documents or a profile"); return 0;
-        }
-    }
+    /* fx-sshchk item 8 (owner rule: everything over SSH): an administrator
+     * downloads any folder the kernel lets them read, recursively too, as
+     * through Windows' administrative share C$; SECRET files stay refused by
+     * the kernel (and by shell_path_readable above). A recursive upload
+     * writes only where any upload may (shell_path_writable). */
+    (void)recursive;
     return 1;
+}
+
+/* fx-sshchk item 8: scp's path namespace is cmd's. A drive letter path
+ * (C:\Games, C:/Games, D:\x: C: is "/", D:..Z: and A:, B: are /mnt/<x>, as
+ * the Terminal's fm_posix_path), '\' as a separator, "~" or a relative path
+ * from the account's home folder (HOME, as OpenSSH starts a session there),
+ * then the POSIX rules above (no "..", no "."). So C:\Documents and
+ * /Documents are the same folder (the shared Documents, C:\CiukiOS\Shared\
+ * Documents on the native layout), and a user's own Documents is
+ * C:\CiukiOS\Users\<name>\Documents or ~/Documents. 0 or -1. */
+int shell_scp_path(const char *in, char *out, size_t capacity)
+{
+    char work[512];
+    size_t n = 0;
+    if (!in || !*in || capacity < 2) return -1;
+    const char *rest = in;
+    if (((in[0] >= 'A' && in[0] <= 'Z') || (in[0] >= 'a' && in[0] <= 'z')) && in[1] == ':' &&
+        (!in[2] || in[2] == '/' || in[2] == '\\')) {
+        int drive = lower((unsigned char)in[0]);
+        int k = drive == 'c' ? snprintf(work, sizeof(work), "/") : snprintf(work, sizeof(work), "/mnt/%c/", drive);
+        if (k < 0 || (size_t)k >= sizeof(work)) return -1;
+        n = (size_t)k; rest = in + 2;
+    } else if (in[0] != '/' && in[0] != '\\') {
+        const char *home = getenv("HOME");
+        if (!home || home[0] != '/') return -1;   /* no home folder: absolute paths only */
+        int k = snprintf(work, sizeof(work), "%s/", home);
+        if (k < 0 || (size_t)k >= sizeof(work)) return -1;
+        n = (size_t)k;
+        rest = in[0] == '~' && (!in[1] || in[1] == '/' || in[1] == '\\') ? in + 1 : in;
+        if (!strcmp(rest, ".")) rest = "";
+    }
+    for (; *rest; rest++) {
+        if (n + 2 >= sizeof(work)) return -1;
+        work[n++] = *rest == '\\' ? '/' : *rest;
+    }
+    work[n] = 0;
+    return shell_path_normalize(work, out, capacity);
+}
+
+/* fx-sshchk item 8: the command line an scp client sends (`scp [options] -f
+ * <path>`): OpenSSH's legacy protocol (scp -O) passes the path as typed after
+ * "host:", for the remote shell to read, one path per command. The words
+ * after "scp" that start with '-' are options ("--" ends them); the rest of
+ * the line is the path, spaces included ("/Program Files"), without the
+ * quotes around it ('...' or "...") and with "\ " read as a space; any
+ * other '\' stays a path separator (C:\Games). argv[0] is "scp"; returns
+ * the word count, the path last, or -1. Rewrites `line`. */
+int shell_scp_split(char *line, char *argv[], int capacity)
+{
+    int argc = 0;
+    char *p = line;
+    while (*p == ' ' || *p == '\t') p++;
+    if (capacity < 3) return -1;
+    argv[argc++] = p;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    if (*p) *p++ = 0;
+    for (;;) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p != '-' || !p[1]) break;
+        char *word = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        if (*p) *p++ = 0;
+        if (!strcmp(word, "--")) { while (*p == ' ' || *p == '\t') p++; break; }
+        if (argc >= capacity - 2) return -1;
+        argv[argc++] = word;
+    }
+    size_t n = strlen(p);
+    while (n && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '\r' || p[n - 1] == '\n')) p[--n] = 0;
+    if (!n) { argv[argc] = NULL; return argc; }
+    if (n >= 2 && (p[0] == '"' || p[0] == '\'') && p[n - 1] == p[0]) { p[n - 1] = 0; p++; }
+    else {
+        char *out = p;
+        for (char *q = p; *q; q++) { if (*q == '\\' && q[1] == ' ') q++; *out++ = *q; }
+        *out = 0;
+    }
+    argv[argc++] = p;
+    argv[argc] = NULL;
+    return argc;
 }

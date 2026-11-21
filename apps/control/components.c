@@ -1,6 +1,8 @@
 /* Manifest-backed optional files. SPDX-License-Identifier: MIT */
 #include "components.h"
+#include "l10n.h"
 #include <ciuki/sha256.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -221,6 +223,75 @@ static int retry_write(struct cp_component_store *s,struct component_retry *r)
     if (e) unlink(temp);
     return e;
 }
+/* fx-sshchk lead decision 1: the CiukiOS parts that are not programs (they
+ * were the three protected rows of Install/Uninstall, fx-accuninst) are
+ * listed on the CiukiOS Setup tab with the other system components, as
+ * Windows 98 lists its own components on the Windows Setup tab (Resource Kit
+ * ch. 25, "Add/Remove Programs": Install/Uninstall is for programs that
+ * registered an uninstaller). The Setup CD's catalogue already has the
+ * CiukiDOS kernel in its "dos" component (/system/dos/UNIFIED.IMG) and the
+ * Windows service in "windows" (/System/Win32/), which Setup adds and
+ * removes; a row below is listed only when no catalogue file lies in its
+ * location, so on a CD-built image only the system fonts are a row of their
+ * own. Such a row is required: always installed, its check box cannot be
+ * cleared and cp_components_change refuses its removal. It appears when its
+ * location exists; size and file count from that location. */
+static const struct { const char *id,*title,*description,*location; } system_rows[]={
+    {"system.ciukidos",N_("CiukiDOS kernel"),N_("The DOS kernel that runs CiukiDOS mode and DOS programs. Required by CiukiOS; it cannot be removed."),"/System/DOS/UNIFIED.IMG"},
+    {"system.win32",N_("Windows service"),N_("The service that runs Windows programs. Required by CiukiOS; it cannot be removed."),"/System/Win32/w32srv"},
+    {"system.fonts",N_("System fonts"),N_("The fonts CiukiOS and its programs use to display text. Required by CiukiOS; they cannot be removed."),"/System/fonts"},
+};
+#define SYSTEM_ROWS (sizeof(system_rows)/sizeof(*system_rows))
+#define SYSTEM_WALK 4096u
+static int system_size(const char *path,unsigned depth,unsigned *budget,uint64_t *bytes,unsigned *files)
+{
+    struct stat st;
+    if (stat(path,&st)) return -errno;
+    if (!S_ISDIR(st.st_mode)) { *bytes+=(uint64_t)st.st_size; (*files)++; return 0; }
+    if (depth>8) return 0;
+    DIR *d=opendir(path); if (!d) return -errno;
+    struct dirent *ent; char *child=malloc(1024); int e=child ? 0 : -ENOMEM;
+    while (!e && (ent=readdir(d))) {
+        if (!strcmp(ent->d_name,".") || !strcmp(ent->d_name,"..")) continue;
+        if (!(*budget)--) break;
+        int n=snprintf(child,1024,"%s/%s",path,ent->d_name);
+        if (n<0 || n>=1024) continue;
+        int r=system_size(child,depth+1,budget,bytes,files);
+        if (r && r!=-ENOENT && r!=-EACCES) e=r;
+    }
+    closedir(d); free(child);
+    return e;
+}
+/* A catalogue file at or under `location` (case-insensitive, FAT). */
+static int catalogue_owns(const struct catalogue *c,const char *location)
+{
+    size_t n=strlen(location);
+    for (unsigned i=0;i<c->used;i++)
+        if (!strncasecmp(c->files[i].path,location,n) && (!c->files[i].path[n] || c->files[i].path[n]=='/')) return 1;
+    return 0;
+}
+static unsigned system_components(struct cp_component_store *s,const struct catalogue *c,struct cp_component *out,unsigned room)
+{
+    unsigned n=0; char full[1024];
+    for (unsigned i=0;i<SYSTEM_ROWS && n<room;i++) {
+        if (catalogue_owns(c,system_rows[i].location)) continue;
+        int k=snprintf(full,sizeof(full),"%s%s",s->root ? s->root : "",system_rows[i].location);
+        uint64_t bytes=0; unsigned files=0,budget=SYSTEM_WALK;
+        if (k<0 || k>=(int)sizeof(full) || system_size(full,0,&budget,&bytes,&files)) continue;
+        struct cp_component *r=&out[n++];
+        memset(r,0,sizeof(*r));
+        snprintf(r->id,sizeof(r->id),"%s",system_rows[i].id);
+        snprintf(r->title,sizeof(r->title),"%s",_(system_rows[i].title));
+        snprintf(r->description,sizeof(r->description),"%s",_(system_rows[i].description));
+        r->bytes=bytes; r->files=r->present=files ? files : 1; r->required=1;
+    }
+    return n;
+}
+static int system_component(const char *id)
+{
+    for (unsigned i=0;i<SYSTEM_ROWS;i++) if (!strcmp(system_rows[i].id,id)) return 1;
+    return 0;
+}
 int cp_components_list(struct cp_component_store *s,struct cp_component *out,unsigned cap)
 {
     if (!s || !out) return -EINVAL;
@@ -247,7 +318,11 @@ int cp_components_list(struct cp_component_store *s,struct cp_component *out,uns
         c->rows[i].retry_action=retry.action[i];
     }
     int result=e ? e : (int)c->count;
-    if (!e) memcpy(out,c->rows,c->count*sizeof(*out));
+    if (!e) {
+        memcpy(out,c->rows,c->count*sizeof(*out));
+        unsigned room=cap<CP_COMPONENT_MAX ? cap : CP_COMPONENT_MAX;
+        result+=(int)system_components(s,c,out+c->count,room>c->count ? room-c->count : 0);
+    }
     free(c->files); free(c); return result;
 }
 static int source_path(struct cp_component_store *s,const struct component_file *f,char out[1024])
@@ -323,6 +398,7 @@ int cp_components_change(struct cp_component_store *s,const char *id,int install
 {
     if (!s || !id || (install!=0 && install!=1)) return -EINVAL;
     if (!s->admin || !s->admin(s->ctx)) return -EPERM;
+    if (system_component(id)) return install ? 0 : -EPERM;   /* fx-sshchk decision 1: required */
     struct catalogue *c=calloc(1,sizeof(*c)); if (!c) return -ENOMEM;
     int e=load(s,c); unsigned group=0;
     while (!e && group<c->count && strcmp(c->rows[group].id,id)) group++;

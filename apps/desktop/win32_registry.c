@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 static pthread_mutex_t registry_lock=PTHREAD_MUTEX_INITIALIZER;
 static const char uninstall[]="Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
 struct response { struct w32r_reply header; uint8_t bytes[W32R_MAX-sizeof(struct w32r_reply)]; };
@@ -177,7 +178,11 @@ static int uninstall_list(struct desk_uninstall_entry *out, unsigned cap,const s
             uint32_t closed=call(r,W32R_CLOSE,key,NULL,NULL,0);
             if(closed){error=closed;break;}
             if(e==1062){error=e;break;}
-            if(!e && entry.name[0]){
+            /* fx-sshchk: a page never carries a SystemComponent=1 entry (not
+             * displayed by Add/Remove Programs), so a page and its cursor stay
+             * in order; the complete list keeps them for programs.c, which
+             * hides them and still knows their folders. */
+            if(!e && entry.name[0] && !(paged && entry.system_component)){
                 if(paged){unsigned more=(unsigned)overflow;desk_program_offer(out,cap,&count,&more,after,&entry);overflow=(int)more;}
                 else if(count<cap){out[count++]=entry;if(hive)user_count++;}
                 else {
@@ -338,6 +343,81 @@ int ciuki_win32_uninstall_forget(const char *key)
 { return uninstall_forget(key,1); }
 int ciuki_win32_uninstall_manageable(const char *key)
 { return uninstall_forget(key,0); }
+/* fx-sshchk decision 5: Windows' ARPCache, HKLM\Software\Microsoft\Windows\
+ * CurrentVersion\App Management\ARPCache\<Uninstall key>, value
+ * "SlowInfoCache" (REG_BINARY): Windows XP's record starts with cbSize,
+ * HasName, InstallSize (bytes, INT64) and LastUsed (FILETIME); CiukiOS
+ * writes that 24-byte head and keeps the install folder's stamp in
+ * "CiukiFolderStamp" (REG_BINARY, INT64), so a changed folder is sized
+ * again. Reading needs no rights; writing HKLM needs an administrator. */
+static const char arp_cache[]="Software\\Microsoft\\Windows\\CurrentVersion\\App Management\\ARPCache";
+static uint32_t call_data(struct response *r,unsigned op,uint32_t key,const char *path,const char *name,uint32_t type,const void *data,uint32_t bytes,uint32_t access)
+{
+    if (!path) path="";
+    if (!name) name="";
+    size_t p=strlen(path)+1,n=strlen(name)+1;
+    if (p>W32R_PATH || n>W32R_NAME || bytes>W32R_DATA) return 87;
+    size_t size=sizeof(struct w32r_request)+p+n+bytes;
+    uint8_t *wire=malloc(size); if (!wire) return 8;
+    struct w32r_request a={.version=W32R_VERSION,.op=op,.key=key,.type=type,.access=access,
+        .path_bytes=(uint32_t)p,.name_bytes=(uint32_t)n,.data_bytes=bytes};
+    memcpy(wire,&a,sizeof(a)); memcpy(wire+sizeof(a),path,p); memcpy(wire+sizeof(a)+p,name,n);
+    if (bytes) memcpy(wire+sizeof(a)+p+n,data,bytes);
+    uint32_t used=0, error=desk_w32_exchange(wire,(uint32_t)size,r,sizeof(*r),&used);
+    free(wire);
+    if (error) return error;
+    if (used<sizeof(r->header) || r->header.version!=W32R_VERSION) return 13;
+    return r->header.error;
+}
+static int arp_key(const char *key,char *path,size_t cap)
+{
+    if (!key || !*key || !strncmp(key,"HKCU/",5) || strlen(key)>=200 || strchr(key,'\\') || strchr(key,'/')) return -EINVAL;
+    int n=snprintf(path,cap,"%s\\%s",arp_cache,key);
+    return n<0 || (size_t)n>=cap ? -ENAMETOOLONG : 0;
+}
+static void put64le(uint8_t *p,uint64_t v) { for (unsigned i=0;i<8;i++) p[i]=(uint8_t)(v>>(8*i)); }
+static uint64_t get64le(const uint8_t *p) { uint64_t v=0; for (unsigned i=0;i<8;i++) v|=(uint64_t)p[i]<<(8*i); return v; }
+int ciuki_win32_arp_cache_get(const char *key,int64_t stamp,uint64_t *bytes)
+{
+    char path[512]; int e=arp_key(key,path,sizeof(path)); if (e) return e;
+    struct response *r=malloc(sizeof(*r)); if (!r) return -ENOMEM;
+    pthread_mutex_lock(&registry_lock);
+    uint32_t error=call(r,W32R_OPEN,W32R_HKLM,path,NULL,0),handle=0;
+    uint64_t size=0; int hit=0;
+    if (!error) {
+        handle=r->header.key;
+        error=call(r,W32R_QUERY,handle,NULL,"CiukiFolderStamp",0);
+        if (!error && r->header.type==3 && r->header.data_bytes==8 && (int64_t)get64le(r->bytes+(r->header.name_bytes ? r->header.name_bytes+1 : 0))==stamp) {
+            error=call(r,W32R_QUERY,handle,NULL,"SlowInfoCache",0);
+            if (!error && r->header.type==3 && r->header.data_bytes>=24) { size=get64le(r->bytes+(r->header.name_bytes ? r->header.name_bytes+1 : 0)+8); hit=1; }
+        }
+        (void)call(r,W32R_CLOSE,handle,NULL,NULL,0);
+    }
+    pthread_mutex_unlock(&registry_lock); free(r);
+    if (!hit) return error ? native_error(error) : -ESTALE;
+    *bytes=size; return 0;
+}
+int ciuki_win32_arp_cache_put(const char *key,int64_t stamp,uint64_t bytes)
+{
+    char path[512]; int e=arp_key(key,path,sizeof(path)); if (e) return e;
+    struct response *r=malloc(sizeof(*r)); if (!r) return -ENOMEM;
+    uint8_t slow[24]={0},mark[8];
+    slow[0]=24; put64le(slow+8,bytes);
+    /* LastUsed: FILETIME of now (100 ns since 1601) */
+    struct timespec now; uint64_t filetime=0;
+    if (!clock_gettime(CLOCK_REALTIME,&now) && now.tv_sec>0) filetime=((uint64_t)now.tv_sec+11644473600ull)*10000000ull;
+    put64le(slow+16,filetime); put64le(mark,(uint64_t)stamp);
+    pthread_mutex_lock(&registry_lock);
+    uint32_t error=call_data(r,W32R_CREATE,W32R_HKLM,path,NULL,0,NULL,0,0xf003f),handle=0;
+    if (!error) {
+        handle=r->header.key;
+        error=call_data(r,W32R_SET,handle,NULL,"SlowInfoCache",3,slow,sizeof(slow),0);
+        if (!error) error=call_data(r,W32R_SET,handle,NULL,"CiukiFolderStamp",3,mark,sizeof(mark),0);
+        uint32_t closed=call(r,W32R_CLOSE,handle,NULL,NULL,0); if (!error) error=closed;
+    }
+    pthread_mutex_unlock(&registry_lock); free(r);
+    return native_error(error);
+}
 int desk_w32_flush(void)
 {
     struct response *r=malloc(sizeof(*r));if(!r)return -ENOMEM;

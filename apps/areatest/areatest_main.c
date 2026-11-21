@@ -136,10 +136,25 @@ typedef int (*done_fn)(struct app *);
 static int got_reply(struct app *a) { return a->got; }
 static int got_list(struct app *a) { return a->list_done; }
 static int got_frames(struct app *a) { return a->frames_got; }
+/* fx-sshchk item 6: `ciuki-areatest cancel` of this run (AT_CANCEL_PATH),
+ * checked once a second: the run stops as if its window were closed. */
+static int cancelled(struct app *a, uint64_t now)
+{
+    static uint64_t next;
+    if (now < next || !a->request.id[0]) return 0;
+    next = now + 1000 * MS;
+    char text[AT_LINE_MAX], id[16];
+    int fd = open(AT_CANCEL_PATH, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    return n > 0 && !at_cancel_parse(text, (size_t)n, id) && !strcmp(id, a->request.id);
+}
 /* Runs the window glue until done() or the deadline; 0 when the window closed. */
 static int pump(struct app *a, uint64_t deadline, done_fn done)
 {
     for (;;) {
+        if (!a->closed && cancelled(a, du_now())) { a->closed = 1; status(a, ID_STATUS, _("Cancelled over SSH.")); }
         if (a->closed) return 0;
         if (done && done(a)) return 1;
         uint64_t now = du_now();

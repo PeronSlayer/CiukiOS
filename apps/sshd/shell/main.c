@@ -93,6 +93,13 @@ static int run_interpreter(struct shell *s, const char *line)
 static int run_line(struct shell *s, char *line)
 {
     char *argv[SHELL_ARGS_MAX];
+    /* fx-sshchk item 8: an scp client's line keeps its path whole ("/Program Files", C:\Games) */
+    const char *w = line; while (*w == ' ' || *w == '\t') w++;
+    if ((w[0] | 0x20) == 's' && (w[1] | 0x20) == 'c' && (w[2] | 0x20) == 'p' && (w[3] == ' ' || w[3] == '\t')) {
+        int n = shell_scp_split(line, argv, SHELL_ARGS_MAX);
+        if (n < 0) { shell_write(s, _("ciuki-shell: too many arguments\n")); return 2; }
+        return shell_scp_command(s, n, argv);
+    }
     int argc = shell_split(line, argv, SHELL_ARGS_MAX);
     if (argc < 0) { shell_write(s, _("ciuki-shell: too many arguments\n")); return 2; }
     if (!argc) return 0;

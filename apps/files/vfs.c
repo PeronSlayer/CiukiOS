@@ -50,6 +50,7 @@ static int metadata_stat(void *ctx, const char *path, struct fm_meta *m)
 #else
     m->attributes = (s.st_mode & 0200 ? 0u : 1u) | (S_ISDIR(s.st_mode) ? 16u : 0u);
 #endif
+    m->attributes |= fm_internal_attributes(path);   /* fx-sshchk item 7: /dev, /mnt, /tmp are hidden+system */
     return 0;
 }
 
@@ -97,6 +98,7 @@ static int list(void *ctx, const char *path, unsigned flags, fm_emit emit, void 
 #if defined(CIUKI_DIRENT_METADATA)
         if (entry->d_flags & CIUKI_DIRENT_VIEW) meta.attributes |= FM_ATTR_VIEW;
 #endif
+        if (fm_hidden(path, entry->d_name)) meta.attributes |= FM_ATTR_INTERNAL;   /* fx-sshchk item 7 */
         if (!r && (flags & FM_LIST_SNIFF) && meta.type == FM_FILE && meta.size >= 52 && !strchr(entry->d_name, '.') && sniffed < 128) {
             sniffed++; meta.exec = (uint32_t)sniff(full);
         }

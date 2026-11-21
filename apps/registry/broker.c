@@ -105,14 +105,29 @@ int rb_init(struct rb_broker *b,const struct rb_authority *a,const struct rb_sto
     if(w){b->raw_io=w->io;w->io=(struct wr_io){b,scoped_read,scoped_write,scoped_patch,scoped_sync,scoped_log};}
     return 0;
 }
+/* fx-sshchk decision 3: a mount no remaining link holds is committed and
+ * removed (Windows unloads a user's hive when the user's last process ends). */
+static void unmount_unheld(struct rb_broker *b,unsigned bits)
+{
+    for(unsigned m=0;b->win32&&m<WR_MOUNTS;m++){
+        if(!(bits&(1u<<m)))continue;
+        int held=0;for(unsigned i=0;i<RB_LINK_MAX;i++)if(b->links[i].retained&&(b->links[i].mounts&(1u<<m)))held=1;
+        if(held)continue;
+        int k=b->maintenance;b->maintenance=1;uint32_t e=wr_unmount_profile(b->win32,m);b->maintenance=k;
+        if(e)fprintf(stderr,"[registry] user hive unmount slot=%u error=%u\n",m,e);
+    }
+}
 void rb_disconnect(struct rb_broker *b,unsigned slot)
 {
     if(slot>=RB_LINK_MAX)return;struct rb_link *l=b->links+slot;
+    unsigned mounts=l->mounts;
     if(l->retained){
         /* fx-acc4: a client's exit commits the lazily held hives (wr_exit). */
         if(b->win32&&!b->faulted){int m=b->maintenance;b->maintenance=1;wr_exit(b->win32,l->id);b->maintenance=m;}
         b->authority.release(b->authority.context,l->retained);
     }
+    l->mounts=0;l->retained=0;
+    if(mounts&&!b->faulted)unmount_unheld(b,mounts);
     discard(l);snapshot_drop(l);free(l->reply);memset(l,0,sizeof(*l));
 }
 /* fx-acc4: the hives commit lazily, the w32srv-era rule (apps/w32srv/registry.c
@@ -155,10 +170,32 @@ int rb_bind_hive(struct rb_broker *b,const struct rb_identity *c)
 {
     if(!b->win32||!c||!c->uid||!c->session||!memchr(c->profile,0,sizeof(c->profile))||
        (strncmp(c->profile,"/Windows/Profiles/",18)&&!nl_location_native_path(c->profile)))return -EINVAL; /* fx-layout L5: either layout's committed root */
-    for(unsigned i=0;i<RB_LINK_MAX;i++)if(b->links[i].retained&&b->links[i].win32&&
-        (b->links[i].identity.uid!=c->uid||b->links[i].identity.session!=c->session))return -EBUSY;
+    /* fx-sshchk: HKEY_CURRENT_USER is the user's hive (HKEY_USERS\<SID>),
+     * one per user and shared by all of that user's sessions (Microsoft
+     * Learn "Predefined Keys": the mapping is established from the security
+     * context, not the session). Only another user's live links keep the
+     * loaded hive. One hive is loaded at a time, so the console wins: an
+     * interactive caller takes the hive from non-interactive links of
+     * another user (REMOTE sessions, services), whose handles close as at
+     * their exit; they continue in win32_dispatch's caller scope. */
+    for(unsigned i=0;i<RB_LINK_MAX;i++)if(b->links[i].retained&&b->links[i].win32&&b->links[i].identity.uid!=c->uid&&
+        (b->links[i].identity.interactive||!c->interactive))return -EBUSY;
     struct wr_server *s=b->win32;if(!s->secured)return -EACCES;
+    for(unsigned i=0;i<RB_LINK_MAX;i++)if(b->links[i].retained&&b->links[i].win32&&b->links[i].identity.uid!=c->uid){
+        int m=b->maintenance;b->maintenance=1;uint32_t e=wr_exit(s,b->links[i].id);b->maintenance=m;
+        if(e)return -EIO;
+        b->links[i].win32=0;
+    }
     if(b->storage.profile){int e=b->storage.profile(b->storage.context,c);if(e)return e;}
+    {   /* fx-sshchk decision 3: a user mounted beside the previous primary becomes the primary: unmount first */
+        char own[96];int k=snprintf(own,sizeof(own),"S-1-5-21-%u-%u-%u-%u",c->machine_sid[0],c->machine_sid[1],c->machine_sid[2],c->uid);
+        int m=k>0&&(size_t)k<sizeof(own)?wr_mount_find(s,own):-1;
+        if(m>=0){
+            int k2=b->maintenance;b->maintenance=1;uint32_t e=wr_unmount_profile(s,(unsigned)m);b->maintenance=k2;
+            if(e)return -EIO;
+            for(unsigned i=0;i<RB_LINK_MAX;i++)b->links[i].mounts&=~(1u<<m);
+        }
+    }
     char label[16];snprintf(label,sizeof(label),"u%08x",c->uid);
     uint32_t e=wr_select_profile(s,label,c->profile);if(e)return -EIO;
     if(!memchr(c->name,0,sizeof(c->name)))return -EINVAL;
@@ -263,24 +300,110 @@ static int native(struct rb_broker *b,struct rb_link *l,const struct rb_identity
     }
     reg_tree_free(tree);free(text);return e;
 }
+/* fx-sshchk decision 3: loads `who`'s own hive beside the primary one and
+ * records it on link l. 0, or negative errno (the caller then keeps the
+ * round-1 behaviour: HKCU answers not found). */
+static int mount_user(struct rb_broker *b,struct rb_link *l,const struct rb_identity *who)
+{
+    char sid[96];int n=snprintf(sid,sizeof(sid),"S-1-5-21-%u-%u-%u-%u",who->machine_sid[0],who->machine_sid[1],who->machine_sid[2],who->uid);
+    if(n<0||(size_t)n>=sizeof(sid)||!who->uid||!memchr(who->profile,0,sizeof(who->profile))||
+       (strncmp(who->profile,"/Windows/Profiles/",18)&&!nl_location_native_path(who->profile)))return -EINVAL;
+    int m=wr_mount_find(b->win32,sid);
+    if(m>=0){l->mounts|=1u<<m;return 0;}
+    if(wr_child(b->win32,b->win32->roots[1],sid))return 0;   /* the primary user's */
+    if(b->storage.profile){int e=b->storage.profile(b->storage.context,who);if(e)return e;}
+    unsigned slot=WR_MOUNTS;int k=b->maintenance;b->maintenance=1;
+    uint32_t e=wr_mount_profile(b->win32,who->uid,sid,who->profile,&slot);b->maintenance=k;
+    if(e==183){if(slot<WR_MOUNTS)l->mounts|=1u<<slot;return 0;}
+    if(e){fprintf(stderr,"[registry] user hive mount uid=%u error=%u\n",who->uid,e);return e==8?-ENOSPC:-EIO;}
+    l->mounts|=1u<<slot;
+    fprintf(stderr,"[registry] user hive mounted uid=%u slot=%u\n",who->uid,slot);
+    return 0;
+}
+static int caller_admin(const struct rb_identity *c)
+{
+    if(!c->uid)return 1;
+    for(unsigned i=0;i<c->group_count&&i<8;i++)if(c->groups[i]==544)return 1;
+    return 0;
+}
+/* fx-sshchk decision 3: an administrator's OPEN/CREATE of HKU\<SID>\...
+ * for an account of this machine whose hive is not loaded loads it, as REG
+ * LOAD HKU\<SID> <profile>\NTUSER.DAT does on Windows ("written to that
+ * user's profile and apply at the next logon", the fx-sshcmd decision). The
+ * account comes from the account store by the SID's RID, never from the
+ * request; the kernel's file policy still decides the profile access. */
+static void load_for_admin(struct rb_broker *b,struct rb_link *l,const struct rb_identity *c,const struct w32r_request *r,const void *p,size_t n)
+{
+    if((r->op!=W32R_OPEN&&r->op!=W32R_CREATE)||r->key!=W32R_HKU||!caller_admin(c)||!b->authority.account)return;
+    if(!r->path_bytes||n<sizeof(*r)+r->path_bytes)return;
+    const char *path=(const char *)p+sizeof(*r);
+    if(path[r->path_bytes-1])return;
+    while(*path=='\\')path++;
+    char first[96];size_t k=strcspn(path,"\\");if(!k||k>=sizeof(first))return;
+    memcpy(first,path,k);first[k]=0;
+    unsigned m1,m2,m3,uid;char tail;
+    if(sscanf(first,"S-1-5-21-%u-%u-%u-%u%c",&m1,&m2,&m3,&uid,&tail)!=4||!uid)return;
+    if(m1!=c->machine_sid[0]||m2!=c->machine_sid[1]||m3!=c->machine_sid[2])return;
+    if(wr_child(b->win32,b->win32->roots[1],first))return;
+    struct rb_identity who={0};int enabled=0;
+    if(b->authority.account(b->authority.context,uid,&who,&enabled)||who.uid!=uid)return;
+    memcpy(who.machine_sid,c->machine_sid,sizeof(who.machine_sid));
+    (void)enabled;   /* a disabled account keeps its settings */
+    (void)mount_user(b,l,&who);
+}
 static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_identity *c,
                           const void *p,size_t n,void *out,size_t cap,size_t *used)
 {
     if(!b->win32||!b->win32->secured)return -EACCES;
-    if(c->session!=b->win32->subject.session||c->uid!=b->win32->subject.uid){
-        int e=rb_bind_hive(b,c);if(e)return e;
-    }
-    l->win32=1;
     if(n<sizeof(struct w32r_request)||n>W32R_MAX)return -EINVAL;
     struct w32r_request request;memcpy(&request,p,sizeof(request));
     if(request.op>W32R_FLUSH&&request.op!=W32R_COMPAT)return -EOPNOTSUPP;
-    b->win32->subject.group_count=c->group_count;memcpy(b->win32->subject.groups,c->groups,sizeof(c->groups));
+    /* fx-sshchk: the hive follows the user, never the session (rb_bind_hive).
+     * A caller whose own hive cannot be loaded now (SYSTEM, whose HKCU is
+     * HKEY_USERS\.DEFAULT; or a REMOTE/service link while another user's
+     * hive is held) is served in its own scope: its uid, groups and HKCU
+     * branch for this request only, so HKLM, HKCR and its HKCU as far as it
+     * is loaded answer as for any caller, and another user's HKCU is never
+     * reached through HKEY_CURRENT_USER. Before this an SSH session of the
+     * console's own user got EBUSY here (startup: Broken pipe, error 32). */
+    struct wr_server *s=b->win32;int scoped=0;
+    /* A new console logon of the same user still re-selects its profile
+     * (the committed root may have moved, fx-layout); a REMOTE session of
+     * that user shares the loaded hive as it is. */
+    if(c->uid!=s->subject.uid||(c->interactive&&c->session!=s->subject.session)){
+        int e=rb_bind_hive(b,c);
+        if(e==-EBUSY||(e==-EINVAL&&!c->uid))scoped=1;
+        else if(e)return e;
+    }
+    if(!scoped)l->win32=1;
+    /* fx-sshchk decision 3: a caller served in its own scope uses its own
+     * hive, loaded beside the primary user's (HKEY_USERS holds every
+     * logged-on user's profile); SYSTEM keeps .DEFAULT. An administrator's
+     * HKU\<SID> access loads a user who is not logged on. */
+    if(scoped&&c->uid)(void)mount_user(b,l,c);
+    load_for_admin(b,l,c,&request,p,n);
+    uint32_t saved_uid=s->subject.uid,saved_session=s->subject.session;char saved_branch[sizeof(s->user_branch)];
+    memcpy(saved_branch,s->user_branch,sizeof(saved_branch));
+    if(scoped){
+        s->subject.uid=c->uid;s->subject.session=c->session;
+        if(!c->uid)strcpy(s->user_branch,".DEFAULT");
+        else{
+            int k=snprintf(s->user_branch,sizeof(s->user_branch),"S-1-5-21-%u-%u-%u-%u",
+                           c->machine_sid[0],c->machine_sid[1],c->machine_sid[2],c->uid);
+            if(k<0||(size_t)k>=sizeof(s->user_branch)){memcpy(s->user_branch,saved_branch,sizeof(saved_branch));
+                s->subject.uid=saved_uid;s->subject.session=saved_session;return -EINVAL;}
+        }
+    }
+    s->subject.group_count=c->group_count;memcpy(s->subject.groups,c->groups,sizeof(c->groups));
     int mutation=request.op==W32R_CREATE || request.op==W32R_SET ||
         request.op==W32R_DELETE_KEY || request.op==W32R_DELETE_VALUE;
-    int e=mutation ? cache_barrier(1) : 0;
-    if(e)return e;
-    e=wr_dispatch(b->win32,l->id,p,n,out,cap,used)?-EINVAL:0;
-    if(mutation) { int finished=cache_barrier(0); if(finished) { b->faulted=1; e=finished; } }
+    int e=mutation ? cache_barrier(1) : 0,barrier=e;
+    if(!e){
+        e=wr_dispatch(s,l->id,p,n,out,cap,used)?-EINVAL:0;
+        if(mutation) { int finished=cache_barrier(0); if(finished) { b->faulted=1; e=finished; } }
+    }
+    if(scoped){s->subject.uid=saved_uid;s->subject.session=saved_session;memcpy(s->user_branch,saved_branch,sizeof(saved_branch));}
+    if(barrier)return barrier;
     struct rb_identity fresh={0};if(!e)e=current(b,l,&fresh);
     if(e){b->faulted=1;return e;}
     /* fx-acc4: no commit here. W32R_FLUSH commits inside wr_dispatch and

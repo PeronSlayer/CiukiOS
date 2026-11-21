@@ -121,6 +121,7 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     unsigned program_has_after,program_has_focus,next_program_has_after,program_navigation;
     uint32_t program_digest; /* fx-accuninst: last inventory listed on the serial log */
     int program_dos_state,next_dos_state; /* fx-accuninst G1: DOS Box programs listed, or -errno */
+    int program_registry_state,next_registry_state; /* fx-sshchk: Uninstall registry answer, 0 or -errno */
     /* fx-accuninst G9: one removal at a time on its own worker. */
     struct cp_job registration_job;char registration_path[260];int registration_result;
     struct cp_job remove_job; struct desk_uninstall_entry remove_entry; int remove_result;
@@ -1419,6 +1420,15 @@ static int registry_manageable(void *ctx,const char *key)
 {(void)ctx;return ciuki_win32_uninstall_manageable(key);}
 static int registry_forget(void *ctx,const char *key)
 {(void)ctx;return ciuki_win32_uninstall_forget(key);}
+/* fx-sshchk decision 5: the ARPCache size cache (win32_registry.c). */
+__attribute__((weak)) int ciuki_win32_arp_cache_get(const char *key,int64_t stamp,uint64_t *bytes)
+{(void)key;(void)stamp;(void)bytes;return -ENOSYS;}
+__attribute__((weak)) int ciuki_win32_arp_cache_put(const char *key,int64_t stamp,uint64_t bytes)
+{(void)key;(void)stamp;(void)bytes;return -ENOSYS;}
+static int size_cache_get(void *ctx,const char *key,int64_t stamp,uint64_t *bytes)
+{(void)ctx;return ciuki_win32_arp_cache_get(key,stamp,bytes);}
+static void size_cache_put(void *ctx,const char *key,int64_t stamp,uint64_t bytes)
+{(void)ctx;(void)ciuki_win32_arp_cache_put(key,stamp,bytes);}
 /* cpaudit: the enumeration stops between keys once the panel closes. */
 __attribute__((weak)) int ciuki_win32_uninstall_list_cancel(struct desk_uninstall_entry *out,unsigned cap,const volatile int *cancel)
 { (void)cancel; return ciuki_win32_uninstall_list(out,cap); }
@@ -1570,7 +1580,7 @@ static int dos_remove(void *ctx,const char *name,uint32_t *kib)
 }
 static void settle_pause(void *ctx)
 {(void)ctx;struct timespec t={.tv_sec=0,.tv_nsec=250000000};while(nanosleep(&t,&t) && errno==EINTR){}}
-static struct cp_program_store programs={.root="",.registry_list=registry_list,.registry_page=registry_page,.registry_run=registry_run,.registry_check=registry_check,.registry_forget=registry_forget,.registry_manageable=registry_manageable,.game=game_program,.forget_icon=forget_icon,.persist=program_save,
+static struct cp_program_store programs={.root="",.size_cache_get=size_cache_get,.size_cache_put=size_cache_put,.registry_list=registry_list,.registry_page=registry_page,.registry_run=registry_run,.registry_check=registry_check,.registry_forget=registry_forget,.registry_manageable=registry_manageable,.game=game_program,.forget_icon=forget_icon,.persist=program_save,
     .unregister_game=unregister_game,.epoch=process_epoch,.newer=process_newer,.pause=settle_pause,
     .trace=program_log,.dos_titles=dos_titles,.dos_page=dos_page,.dos_remove=dos_remove};
 static void scan_programs(void *ctx)
@@ -1584,13 +1594,13 @@ static void scan_programs(void *ctx)
      * of it. A larger inventory keeps the bounded paged path. */
     int loaded=cp_program_inventory_load(&store);
     if(loaded<0 && loaded!=-ENOMEM){
-        m->next_program_count=loaded;m->next_dos_state=store.dos_state;
+        m->next_program_count=loaded;m->next_dos_state=store.dos_state;m->next_registry_state=store.registry_state;
         m->next_program_after=m->program_after;m->next_program_has_after=m->program_has_after;
         m->program_registry_reads=store.registry_reads;m->program_scan_ms=(unsigned)((du_now()-started)/1000000u);
         cp_program_inventory_release(&store);return;
     }
     m->next_program_count=cp_program_page(&store,m->program_next,CP_PROGRAM_MAX,m->program_has_after ? &m->program_after : NULL);
-    m->next_dos_state=store.dos_state;
+    m->next_dos_state=store.dos_state;m->next_registry_state=store.registry_state;
     m->next_program_after=m->program_after;m->next_program_has_after=m->program_has_after;
     int found=0;
     for(int i=0;m->program_has_focus && i<m->next_program_count;i++)
@@ -1630,7 +1640,7 @@ static void programs_poll(struct cp_main *m)
         if (m->program_count>0) memcpy(m->program_cache,m->program_next,(unsigned)m->program_count*sizeof(*m->program_next));
         /* fx-accuninst: what the list now shows, once per adopted scan
          * (open, Refresh, after a removal); entries only when they changed. */
-        m->program_dos_state=m->next_dos_state;
+        m->program_dos_state=m->next_dos_state;m->program_registry_state=m->next_registry_state;
         struct cp_program_store recorder=programs;recorder.log=program_log;recorder.dos_state=m->program_dos_state;
         cp_program_report(&recorder,m->program_cache,m->program_count,&m->program_digest);
         {   /* cpaudit: the scan's cost, one record per adopted scan */
@@ -1751,6 +1761,7 @@ static void removal_poll(struct cp_main *m)
     cp_program_removed(&m->app,result);
 }
 static int dos_programs_state(void *ctx) { return ((struct cp_main *)ctx)->program_dos_state; }
+static int windows_programs_state(void *ctx) { return ((struct cp_main *)ctx)->program_registry_state; }
 /* cpaudit: Refresh re-reads the inventory and keeps the shown list meanwhile. */
 static int programs_refresh(void *ctx)
 { struct cp_main *m=ctx; if(m->program_scan.started)return -EBUSY; m->programs_requested=1; return 0; }
@@ -1961,7 +1972,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->pack_install=pack_install; h->pack_remove=pack_remove;
     h->startup_list=startup_list; h->startup_enable=startup_enable;
     h->programs_page=programs_page; h->programs_refresh=programs_refresh; h->programs_scanning=programs_scanning; h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;
-    h->dos_programs_state=dos_programs_state;
+    h->dos_programs_state=dos_programs_state;h->windows_programs_state=windows_programs_state;
     h->program_install=program_install;h->programs_changed=programs_changed;
     h->setup_begin=setup_begin_io; h->setup_poll=setup_poll_io;
     h->sound_validate=sound_validate; h->sound_schemes=sound_schemes; h->sound_scheme=sound_scheme;

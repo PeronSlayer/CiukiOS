@@ -43,14 +43,15 @@ static void audit(struct terminal *t, const char *format, ...)
 
 /* ---- /? help: one row per command (struct term_usage_row: terminal.h) ---- */
 static const struct term_usage_row usages[] = {
-    {"DIR", N_("Lists the files and folders of a folder.\n\nDIR [drive:][path][filename]\n")},
+    {"DIR", N_("Lists the files and folders of a folder.\n\nDIR [drive:][path][filename] [/A[[:]attributes]] [/B] [/L] [/O[[:]sortorder]]\n    [/P] [/S] [/W] [/-C]\n\n  /A  D folders  H hidden  S system  R read-only  A archive  - prefix means not\n  /B  names only          /O  N name  E extension  G folders first  S size  D date\n  /S  every subfolder     /W  wide list   /P  one screen at a time   /-C  no separators\n")},
     {"CD", N_("Shows or changes the current folder.\n\nCD [drive:][path]\nCD ..\n")},
     {"COPY", N_("Copies files to another place.\n\nCOPY source destination\n")},
     {"MOVE", N_("Moves files and renames folders.\n\nMOVE source destination\n")},
     {"REN", N_("Renames a file or folder.\n\nREN [drive:][path]name newname\n")},
     {"DEL", N_("Deletes files.\n\nDEL [drive:][path]names\n")},
     {"MD", N_("Creates a folder.\n\nMD [drive:]path\n")},
-    {"RD", N_("Removes an empty folder.\n\nRD [drive:]path\n")},
+    {"RD", N_("Removes a folder.\n\nRD [/S] [/Q] [drive:]path\n\n  /S  Removes the folder with all its files and subfolders.\n  /Q  Quiet mode: does not ask before removing a tree with /S.\n")},
+    {"DELTREE", N_("Deletes a directory and all the subdirectories and files in it.\n\nDELTREE [/Y] [drive:]path [[drive:]path[...]]\n\n  /Y  Suppresses prompting to confirm you want to delete the subdirectory.\n")},
     {"TYPE", N_("Shows the contents of text files.\n\nTYPE [drive:][path]filename\n")},
     {"CLS", N_("Clears the screen.\n\nCLS\n")},
     {"ECHO", N_("Shows a message, or turns command echoing on or off.\n\nECHO [ON | OFF]\nECHO [message]\n")},
@@ -301,6 +302,23 @@ static int system_info(struct terminal *t, struct term_system_info *s)
     return t->host.system_info ? t->host.system_info(t->host.ctx, s) : -ENOSYS;
 }
 static const char *or_na(const char *s) { return s && *s ? s : _("Not available"); }
+/* fx-sshchk: one display line per field, as Windows' SYSTEMINFO prints
+ * them: control bytes (the kernel's boot options carried a line break
+ * before "hwprofile=0") become spaces, runs of spaces (the CPUID brand
+ * string pads with them) one space, no leading or trailing space. */
+static void one_line(char *s, size_t cap)
+{
+    if (!s || !cap) return;
+    size_t w = 0; int space = 1;
+    for (size_t r = 0; r < cap && s[r]; r++) {
+        unsigned char c = (unsigned char)s[r];
+        if (c < 0x20 || c == 0x7f) c = ' ';
+        if (c == ' ') { if (space) continue; space = 1; } else space = 0;
+        s[w++] = (char)c;
+    }
+    while (w && s[w - 1] == ' ') w--;
+    s[w < cap ? w : cap - 1] = 0;
+}
 static void megabytes(char *out, size_t cap, uint64_t kb)
 {
     char grouped[32]; tm_format_k(grouped, sizeof(grouped), kb / 1024);   /* "1,234 K" */
@@ -315,6 +333,17 @@ static int cmd_systeminfo(struct terminal *t, int n, char **a)
     if (!s) return -ENOMEM;
     int r = system_info(t, s);
     if (r) { free(s); return r; }
+    char *fields[] = {s->host_name, s->os_name, s->os_version, s->build, s->manufacturer, s->cpu_vendor, s->cpu_brand,
+                      s->boot_options, s->time_zone, s->user};
+    const size_t caps[] = {sizeof(s->host_name), sizeof(s->os_name), sizeof(s->os_version), sizeof(s->build), sizeof(s->manufacturer),
+                           sizeof(s->cpu_vendor), sizeof(s->cpu_brand), sizeof(s->boot_options), sizeof(s->time_zone), sizeof(s->user)};
+    for (unsigned k = 0; k < sizeof(fields) / sizeof(*fields); k++) one_line(fields[k], caps[k]);
+    s->net_driver[sizeof(s->net_driver) - 1] = 0; one_line(s->net_driver, sizeof(s->net_driver));
+    /* Windows: "OS Version: 5.1.2600 Service Pack 3 Build 2600"; here the
+     * product version and the build identity (ciuki-status build=). */
+    char version[160];
+    if (s->os_version[0] && s->build[0]) snprintf(version, sizeof(version), _("%s Build %s"), s->os_version, s->build);
+    else snprintf(version, sizeof(version), "%s", s->os_version);
     int e; struct tm_model *m = process_list(t, &e);
     if (m) { s->total_kb = (uint64_t)m->system.usable_pages * 4; s->free_kb = (uint64_t)m->system.free_pages * 4; free(m); }
     char boot[64] = "", up[64], total[32], available[32];
@@ -323,7 +352,7 @@ static int cmd_systeminfo(struct terminal *t, int n, char **a)
     snprintf(up, sizeof(up), "%llu h %02llu min %02llu s", sec / 3600, (sec / 60) % 60, sec % 60);
     megabytes(total, sizeof(total), s->total_kb); megabytes(available, sizeof(available), s->free_kb);
     term_printf(t, _("Host Name:                 %s\nOS Name:                   %s\nOS Version:                %s\nOS Build:                  %s\nOS Manufacturer:           %s\n"),
-                or_na(s->host_name), or_na(s->os_name), or_na(s->os_version), or_na(s->build), or_na(s->manufacturer));
+                or_na(s->host_name), or_na(s->os_name), or_na(version), or_na(s->build), or_na(s->manufacturer));
     term_printf(t, _("System Boot Time:          %s\nSystem Up Time:            %s\n"), or_na(boot), up);
     term_printf(t, _("Processor(s):              1 Processor(s) Installed.\n                           [01]: %s Family %u Model %u Stepping %u %s\n"),
                 or_na(s->cpu_vendor), s->cpu_family, s->cpu_model, s->cpu_stepping, s->cpu_brand);

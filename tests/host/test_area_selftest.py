@@ -509,7 +509,16 @@ class Wiring(unittest.TestCase):
         """The driver's powers exist only for the launch the trial watcher started."""
         desk = (ROOT / "apps/desktop/areatest_desk.c").read_text()
         self.assertIn("at_trial_ssh_enabled", desk)
-        self.assertIn("at_request_should_launch", desk)
+        self.assertIn("at_watch_decide", desk)   # fx-sshchk item 6: at_request_should_launch + the run record
+        # fx-sshchk item 6: the run record is on disk before the launch, a refused or cancelled request is consumed
+        self.assertLess(desk.index("int e = run_store(&next);"), desk.index("int pid = desk_areatest_start(d, &q);"))
+        self.assertIn("at_run_adopt(&watch.run, now)", desk)
+        self.assertIn("if (action == AT_WATCH_REFUSE)", desk)
+        shell = (ROOT / "apps/sshd/shell/areatest.c").read_text()
+        self.assertIn('if (!strcmp(sub, "cancel")) return cancel(s, argc > 2 ? argv[2] : NULL);', shell)
+        self.assertIn("if (run.state == AT_RUN_RUNNING) {", shell)
+        driver = (ROOT / "apps/areatest/areatest_main.c").read_text()
+        self.assertIn("cancelled(a, du_now())", driver)
         self.assertIn('desk_task_launch_args(d, "areatest", args, AT_REQUEST_ARGC)', desk)
         self.assertIn("if (!c->selftest) { reply(d, i, p->serial, p->request, -EPERM, NULL, 0); return; }", desk)
         desktop = (ROOT / "apps/desktop/desktop.c").read_text()
@@ -523,7 +532,9 @@ class Wiring(unittest.TestCase):
 
     def test_ssh_command(self):
         builtins = (ROOT / "apps/sshd/shell/builtins.c").read_text()
-        before_admin, after_admin = builtins.split('if (!s->admin)', 1)
+        # fx-sshchk item 8: shell_scp_command has its own administrator check; the dispatcher's is in shell_execute
+        before_admin, after_admin = builtins.split('int shell_execute', 1)[1].split('if (!s->admin)', 1)
+        before_admin = 'shell_execute' + before_admin
         self.assertNotIn("shell_areatest", before_admin.split("shell_execute", 1)[1])   # administrators only
         self.assertIn('if (IS("ciuki-areatest")) return shell_areatest(s, argc, argv);', after_admin)
         self.assertIn("ciuki-areatest run|start|wait|report|status|shots", builtins)

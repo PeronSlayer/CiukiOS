@@ -161,6 +161,53 @@ int at_trial_ssh_enabled(const char *text, size_t length);
 int at_request_should_launch(const char *trial, size_t trial_length, const char *request, size_t request_length,
                              uint64_t now, const char *last_id, struct at_request *out);
 
+/* fx-sshchk item 6: a request runs exactly once, one run at a time.
+ * The run record (AT_RUN_PATH) is written by the desktop watcher, made
+ * durable (fsync) BEFORE it starts /Programs/areatest and again when the run
+ * ends; a request whose id is the record's run or refused id is consumed,
+ * across desktop restarts, crashes and reboots within the request's
+ * freshness window. ciuki-areatest reads it for `start` (refuses while a run
+ * is running), `status` and `cancel`; `cancel` writes AT_CANCEL_PATH, which
+ * the desktop (and the driver itself, between its waits) honour.
+ *   "areatest-run format=1 id=<id|-> state=<s> pid=<n> started=<unix>
+ *    changed=<unix> refused=<id|-> refused_time=<unix>"
+ *   "areatest-cancel format=1 id=<id> time=<unix>" */
+#define AT_RUN_PATH AT_REPORT_DIR "/AREATEST.RUN"
+#define AT_CANCEL_PATH "/System/Settings/areatest.cancel"
+#define AT_CANCEL_GRACE_S 60u   /* a cancelled driver that has not closed by then is terminated */
+enum at_run_state {
+    AT_RUN_NONE = 0,     /* no run recorded */
+    AT_RUN_RUNNING,      /* started by the desktop instance that wrote it */
+    AT_RUN_ENDED,        /* the driver exited */
+    AT_RUN_CANCELLED,    /* cancelled before it started, or stopped by `cancel` */
+    AT_RUN_INTERRUPTED,  /* the desktop that started it went away (restart, crash, reboot) */
+    AT_RUN_FAILED,       /* the launch failed */
+    AT_RUN_STATES
+};
+struct at_run {
+    char id[16]; unsigned state; uint32_t pid; uint64_t started, changed;
+    char refused[16]; uint64_t refused_time;
+};
+const char *at_run_state_name(unsigned state);
+size_t at_run_format(char *out, size_t cap, const struct at_run *);
+/* 0 and *run filled; -1 (and *run zeroed: no run) for anything else. */
+int at_run_parse(struct at_run *, const char *text, size_t length);
+size_t at_cancel_format(char *out, size_t cap, const char *id, uint64_t time);
+/* 0 and the id (8 hex digits) of a cancel line; -1 otherwise. */
+int at_cancel_parse(const char *text, size_t length, char id[16]);
+/* 1 when `id` is the record's run or its last refused request. */
+int at_run_consumed(const struct at_run *, const char *id);
+/* Desktop start-up: a RUNNING record written by an earlier desktop instance
+ * becomes INTERRUPTED (its driver lost that desktop). 1 when changed. */
+int at_run_adopt(struct at_run *, uint64_t now);
+/* What the watcher does with the request file's content (NULL: none):
+ * IDLE nothing (no, stale, consumed request or SSH not enabled), LAUNCH,
+ * REFUSE (a run is still running: record the id as refused) or CANCEL (the
+ * request was cancelled before it started: record it as cancelled). */
+enum at_watch_action { AT_WATCH_IDLE = 0, AT_WATCH_LAUNCH, AT_WATCH_REFUSE, AT_WATCH_CANCEL };
+int at_watch_decide(const struct at_run *, int running, const char *trial, size_t trial_length, const char *request,
+                    size_t request_length, const char *cancel_id, uint64_t now, struct at_request *out);
+
 /* Kernel-log slice evaluation. Feed BOOT.LOG lines in order; the evaluator
  * follows "[areatest] begin <id> run=<run>", "[areatest] pid <id> <pid>" and
  * "[areatest] end <id> run=<run>" marks of the given run (the kernel prefixes

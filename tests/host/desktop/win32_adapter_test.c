@@ -114,8 +114,11 @@ static void registry(const char *dir)
         }
         if(!page[0].inventory_more)break;
     }while(1);
-    assert(traversed==43);
-    puts("PASS fx-beta-uninstall: registry cursor reaches all 43 mixed HKLM/HKCU/protected entries");
+    /* fx-sshchk: HKCU/fixture is SystemComponent=1 (above): the complete list
+     * keeps it for programs.c, a page leaves it out (never displayed). */
+    assert(traversed==42);
+    for(unsigned j=0;j<traversed;j++)assert(strcmp(visited[j],"HKCU/fixture"));
+    puts("PASS fx-beta-uninstall: registry cursor reaches all 42 displayed HKLM/HKCU/protected entries (SystemComponent left out of pages)");
     assert((unsigned char)list[32].key[0]==0xa5);
     assert(ciuki_win32_uninstall_manageable("fixture")==-EACCES);
     assert(ciuki_win32_uninstall_forget("fixture")==-EACCES); /* command wins */

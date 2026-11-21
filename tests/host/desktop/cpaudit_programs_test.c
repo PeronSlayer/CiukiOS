@@ -114,6 +114,8 @@ static void fixture(void)
     file("/Windows/Desktop/.keep","",0);file("/Documents/Desktop/.keep","",0);file("/System/fonts/a.ttf","f",1);
     file("/Windows/Profiles/u000003e8/Start Menu/Programs/.keep","",0);file("/Windows/Profiles/u000003e8/Documents/Desktop/.keep","",0);
 }
+/* fx-sshchk: 64 rows, so the 81-row inventory still takes two pages. */
+#define PAGE 64
 static unsigned find(const struct desk_uninstall_entry *e,int n,const char *name)
 { for(int i=0;i<n;i++)if(!strcmp(e[i].name,name))return 1;return 0; }
 int main(int argc,char **argv)
@@ -133,7 +135,13 @@ int main(int argc,char **argv)
     if(getenv("CPAUDIT_DUMP"))for(int i=0;i<n;i++)printf("ENTRY %s|%s|%s|%u|%u|%u|%llu|%s\n",all[i].name,all[i].key,all[i].location,all[i].kind,
         all[i].no_remove,all[i].system_component,(unsigned long long)all[i].disk_bytes,all[i].icon);
     if(enumerations!=1 || elapsed>=1000){fprintf(stderr,"CPAUDIT-1 registry enumerated %u times in one listing (%llu ms)\n",enumerations,(unsigned long long)elapsed);return 1;}
+    /* fx-sshchk: the 35 in-box /Programs entries are Windows Setup components, not rows. */
+    for(int i=0;i<n;i++)assert(strncmp(all[i].location,"/Programs/",10) || !all[i].system_component);
+#ifdef CPAUDIT_BASELINE
     assert(n==KEYS+5+3+35+12+10+3);
+#else
+    assert(n==KEYS+5+3+12+10);   /* fx-sshchk decision 1: the 3 protected CiukiOS rows are CiukiOS Setup components */
+#endif
     for(unsigned i=0;i<KEYS;i++)assert(find(all,n,registry_keys[i].name));
     assert(find(all,n,"DOOM (shareware)") && find(all,n,"KEEN (MS-DOS program)") && find(all,n,"TETRIS (MS-DOS program)"));
     assert(find(all,n,"DOS Game 03"));
@@ -142,14 +150,14 @@ int main(int argc,char **argv)
     for(int i=0;i<n;i++)if(!strcmp(all[i].name,"Installed Windows Installer 01"))
         assert(!strcmp(all[i].icon,"/Windows/Start Menu/Programs/Windows Installer/App01.lnk"));
     for(int i=0;i<n;i++)if(!strcmp(all[i].name,"Installed InstallShield 00"))assert(!strcmp(all[i].icon,"/Program Files/App00/app.exe|0"));
-    puts("PASS cpaudit Add/Remove: one registry enumeration per listing on a populated system (48 keys, 116 entries), under 1 s");
+    puts("PASS cpaudit Add/Remove: one registry enumeration per listing on a populated system (48 keys, 81 entries), under 1 s");
     /* CPAUDIT-2: the first page reads the registry once as well. */
     struct desk_uninstall_entry *page=calloc(96,sizeof(*page));assert(page);
     enumerations=0;start=now_ms();
-    int first=cp_program_page(&store,page,96,NULL);
+    int first=cp_program_page(&store,page,PAGE,NULL);
     elapsed=now_ms()-start;
     if(enumerations!=1){fprintf(stderr,"CPAUDIT-2 first page enumerated the registry %u times\n",enumerations);return 1;}
-    assert(first==96 && page[0].inventory_more);
+    assert(first==PAGE && page[0].inventory_more);
     puts("PASS cpaudit Add/Remove: the first page reads the registry once");
 #ifndef CPAUDIT_BASELINE
     /* The scan's inventory: one enumeration, then every page and the focus
@@ -163,10 +171,10 @@ int main(int argc,char **argv)
     unsigned pages=0,total=0;int have=0;
     for(;;){
         unsigned before=enumerations;
-        int a=cp_program_page(&scan,page,96,have ? cursor : NULL);
+        int a=cp_program_page(&scan,page,PAGE,have ? cursor : NULL);
         assert(enumerations==before);   /* a slice of the inventory */
         before=enumerations;
-        int b=cp_program_page(&store,legacy,96,have ? cursor : NULL);
+        int b=cp_program_page(&store,legacy,PAGE,have ? cursor : NULL);
         /* The bounded paged path: its page, and on a later page one paged
          * pass for the claimed directories (never one per folder). */
         assert(enumerations-before==(have ? 1u+2u : 1u));

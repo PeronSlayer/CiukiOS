@@ -155,44 +155,7 @@ static int expand(struct terminal *t, const char *arg, struct matches *m)
     r=t->host.fs.list(t->host.fs.ctx,parent,FM_LIST_SNIFF,collect,m);
     return r ? r : m->count ? 0 : -ENOENT;
 }
-struct listing { struct terminal *t; const char *pattern; uint64_t files, dirs, bytes; };
-/* Directory formatting uses separate calls: variadic arguments must match. */
-static int directory_entry(const char *name, const struct fm_meta *m, void *ctx)
-{
-    struct listing *l=ctx;
-    if (!strcmp(name,".") || !strcmp(name,"..") || !wildcard(l->pattern,name)) return 0;
-    if (m->type==FM_DIR) { term_printf(l->t,"<DIR>          %s\n",name); l->dirs++; }
-    else { term_printf(l->t,"%10llu     %s\n",(unsigned long long)m->size,name); l->files++; l->bytes+=m->size; }
-    return 0;
-}
-/* fx-sshdisk: cmd.exe's DIR footer, "N File(s) X bytes" / "N Dir(s) Y bytes free". */
-static void number_text(uint64_t v,char *out,size_t cap)
-{ if(term_group)term_group(v,out,cap); else snprintf(out,cap,"%llu",(unsigned long long)v); }
-static void directory_footer(struct terminal *t,const char *path,const struct listing *l)
-{
-    char a[32],b[32]; number_text(l->files,a,sizeof(a)); number_text(l->bytes,b,sizeof(b));
-    term_printf(t,_("%16s File(s) %14s bytes\n"),a,b);
-    unsigned drive=!strncmp(path,"/mnt/",5) && path[5] && (!path[6] || path[6]=='/') ? (unsigned)(lower((unsigned char)path[5])-'a') : 2;
-    uint64_t total=0,free_bytes=0; number_text(l->dirs,a,sizeof(a));
-    if(drive<26 && t->host.space && !t->host.space(t->host.ctx,drive,&total,&free_bytes)) {
-        number_text(free_bytes,b,sizeof(b)); term_printf(t,_("%16s Dir(s) %15s bytes free\n"),a,b);
-    } else term_printf(t,_("%16s Dir(s)\n"),a);
-}
-static int directory(struct terminal *t,const char *arg)
-{
-    char path[FM_PATH], parent[FM_PATH]; int r=term_path(t,arg,path); if(r)return r;
-    struct listing l={t,"*",0,0,0};
-    if (!path[0]) return fm_volumes(&t->host.fs,directory_entry,&l);
-    if (strpbrk(path,"*?")) { fm_parent(parent,path); l.pattern=fm_basename(path); if(strpbrk(parent,"*?"))return -EINVAL; }
-    else {
-        struct fm_meta m; if ((r=t->host.fs.stat_path(t->host.fs.ctx,path,&m)))return r;
-        if(m.type!=FM_DIR) { r=directory_entry(fm_basename(path),&m,&l); if(!r)directory_footer(t,path,&l); return r; }
-        strcpy(parent,path);
-    }
-    r=t->host.fs.list(t->host.fs.ctx,parent,FM_LIST_SNIFF,directory_entry,&l);
-    if(!r)directory_footer(t,parent,&l);
-    return r;
-}
+#include "dir.inc"   /* fx-sshchk item 7: DIR as cmd.exe */
 static __attribute__((noinline)) int type_file(struct terminal *t,const char *path)
 {
     struct fm_meta m; int r=t->host.fs.stat_path(t->host.fs.ctx,path,&m); if(r)return r;
@@ -215,6 +178,78 @@ static int cleanup_stage(struct terminal *t,const char *path)
     while(!r && j->state==FM_RUNNING)fm_job_step(j);
     if(!r && j->state!=FM_DONE)r=j->error ? -j->error : -EIO;
     fm_job_destroy(j); free(j); return r;
+}
+/* fx-sshchk item 8: a folder tree is removed from the command line.
+ * RD /S [/Q] (Windows 2000 and later cmd; Microsoft, "rd", Windows Commands
+ * reference: "/s Deletes a directory tree (the specified directory and all
+ * its subdirectories, including all files)", "/q ... Does not prompt for
+ * confirmation when deleting a directory tree. The /q parameter works only
+ * if /s is also specified") and DELTREE [/Y] path... (Windows 98
+ * COMMAND\DELTREE.EXE, Resource Kit ch. 5: "deltree windows"; its own help:
+ * "Deletes a directory and all the subdirectories and files in it", "/Y
+ * Suppresses prompting to confirm you want to delete the subdirectory", a
+ * path may name a file or carry wildcards). Both run Files' delete job
+ * (fm_job FM_DELETE, the job Files' Delete runs, cleanup_stage above) with no
+ * Recycle Bin, as the Windows command line deletes permanently; the kernel's
+ * file policy decides what this user may remove. Each tree removed is
+ * audited (SSH administrators). A drive root is refused. */
+static int rd_tree_form(int n,char **a)
+{ for(int i=1;i<n;i++)if(equal(a[i],"/S"))return 1; return 0; }
+static int remove_tree_command(struct terminal *t,int n,char **a,int deltree)
+{
+    int quiet=0,count=0,r=0;
+    for(int i=1;i<n;i++) {
+        if(deltree ? equal(a[i],"/Y") : (equal(a[i],"/S") || equal(a[i],"/Q"))) { if(equal(a[i],"/Y") || equal(a[i],"/Q"))quiet=1; continue; }
+        if(a[i][0]=='/' && a[i][1] && (!a[i][2] || a[i][2]==':')) { term_printf(t,_("Invalid switch - %s\n"),a[i]); return -EINVAL; }
+        count++;
+    }
+    if(!count) { term_write(t,_("The syntax of the command is incorrect.\n")); return -EINVAL; }
+    char *shown=malloc(FM_PATH); if(!shown)return -ENOMEM;
+    for(int i=1;i<n && r!=-EINTR;i++) {
+        if((deltree ? equal(a[i],"/Y") : (equal(a[i],"/S") || equal(a[i],"/Q"))))continue;
+        struct matches m={0}; int e=deltree ? expand(t,a[i],&m) : 0;
+        if(!deltree) {   /* RD takes no wildcards: the folder itself */
+            char *path=malloc(FM_PATH); if(!path) { r=-ENOMEM; break; }
+            e=term_path(t,a[i],path); struct fm_meta meta;
+            if(!e && !path[0])e=-EPERM;
+            if(!e)e=t->host.fs.stat_path(t->host.fs.ctx,path,&meta);
+            if(!e && meta.type!=FM_DIR)e=-ENOTDIR;
+            if(!e) { m.paths=malloc(sizeof(*m.paths)); if(m.paths) { m.paths[0]=path; m.count=1; path=NULL; } else e=-ENOMEM; }
+            free(path);
+        }
+        if(e) {   /* cmd's messages, ERRORLEVEL 2 (not found) or 1; any other error through the engine's line */
+            if(e==-ENOENT) { term_write(t,deltree ? _("File not found\n") : _("The system cannot find the file specified.\n")); e=2; }
+            else if(e==-ENOTDIR) { term_write(t,_("The directory name is invalid.\n")); e=1; }
+            if(!r || r>0)r=e; release(&m); continue;
+        }
+        for(unsigned k=0;k<m.count;k++) {
+            const char *path=m.paths[k]; struct fm_meta meta;
+            if(fm_drive_root(path) || !strcmp(path,"/")) { r=-EPERM; continue; }
+            if(t->cwd[0] && (fm_beneath(t->cwd,path) || fm_same_path(t->cwd,path))) { term_write(t,_("The process cannot access the file because it is being used by another process.\n")); if(!r)r=1; continue; }
+            if((e=t->host.fs.stat_path(t->host.fs.ctx,path,&meta))) { r=e; continue; }
+            if(fm_display_path(shown,path))snprintf(shown,FM_PATH,"%s",path);
+            if(!quiet) {
+                char *prompt=malloc(FM_PATH+96); if(!prompt) { r=-ENOMEM; break; }
+                if(!deltree)snprintf(prompt,FM_PATH+96,_("%s, Are you sure (Y/N)? "),shown);
+                else if(meta.type==FM_DIR)snprintf(prompt,FM_PATH+96,_("Delete directory \"%s\" and all its subdirectories? [yn] "),fm_basename(path));
+                else snprintf(prompt,FM_PATH+96,_("Delete file \"%s\"? [yn] "),fm_basename(path));
+                int key=term_ask(t,prompt,'n'); free(prompt);
+                if(key<0) { r=key==-EINTR ? -EINTR : key; break; }
+                term_write(t,"\n");
+                if(key!='y' && key!='Y' && key!='s' && key!='S')continue;   /* s: Italian Si */
+            }
+            if(deltree)term_printf(t,_("Deleting %s...\n"),fm_basename(path));
+            e=meta.type==FM_DIR ? cleanup_stage(t,path) : t->host.fs.unlink(t->host.fs.ctx,path);
+            if(t->host.audit) {
+                char *line=malloc(FM_PATH+64);
+                if(line) { snprintf(line,FM_PATH+64,"%s %s result=%d",deltree ? "deltree" : "rd /s",shown,e); t->host.audit(t->host.ctx,line); free(line); }  /* l10n-ignore: audit grammar */
+            }
+            if(e) { term_printf(t,"%s: %s\n",shown,term_strerror(-e)); r=e==-EACCES || e==-EPERM ? e : 1; }   /* a refusal keeps its exit status (126) */
+        }
+        release(&m);
+    }
+    free(shown);
+    return r;
 }
 static int transfer(struct terminal *t,int move,struct matches *m,const char *arg)
 {
@@ -446,7 +481,7 @@ int term_command(struct terminal *t,const char *line)
     else if(equal(a[0],"BACKUP") || equal(a[0],"RESTORE") || equal(a[0],"FDISK"))r=t->host.disktool ? t->host.disktool(t->host.ctx,n,a) : -ENOSYS;
     else if(equal(a[0],"REG"))r=t->host.registry ? t->host.registry(t,n,a) : -ENOSYS;
     else if(equal(a[0],"FORMAT"))r=term_format_command(t,n,a);
-    else if(equal(a[0],"DIR") || equal(a[0],"ls"))r=n>2 ? -EINVAL : directory(t,n==2 ? a[1] : t->cwd[0] ? t->cwd : "Computer"); /* l10n-ignore */
+    else if(equal(a[0],"DIR") || equal(a[0],"ls"))r=directory_command(t,n,a);
     else if(equal(a[0],"CD") || (n==1 && strlen(a[0])==2 && a[0][1]==':')) {
         if(equal(a[0],"CD") && n==1) { char display[FM_PATH]; if(fm_display_path(display,t->cwd))snprintf(display,sizeof(display),"%s",t->cwd); term_printf(t,"%s\n",display); }
         else if(n>2)r=-EINVAL;
@@ -456,6 +491,8 @@ int term_command(struct terminal *t,const char *line)
             if(!r)strcpy(t->cwd,path);
         }
     }
+    else if((equal(a[0],"RD") || equal(a[0],"rmdir")) && rd_tree_form(n,a))r=remove_tree_command(t,n,a,0);   /* fx-sshchk item 8: RD /S [/Q] */
+    else if(equal(a[0],"DELTREE"))r=remove_tree_command(t,n,a,1);
     else if(equal(a[0],"MD") || equal(a[0],"mkdir") || equal(a[0],"RD") || equal(a[0],"rmdir")) {
         if(n!=2)r=-EINVAL; else { char path[FM_PATH]; r=term_path(t,a[1],path); if(!r && (!path[0] || fm_drive_root(path)))r=-EPERM;
             if(!r)r=(equal(a[0],"MD") || equal(a[0],"mkdir")) ? t->host.fs.mkdir(t->host.fs.ctx,path) : t->host.fs.rmdir(t->host.fs.ctx,path);

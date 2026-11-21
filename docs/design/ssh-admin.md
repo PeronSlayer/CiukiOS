@@ -368,9 +368,18 @@ command shows the broker's record), and Date/Time has no separate SETTINGS keys
 
 - **cmd**: unchanged code. With a session id, PING, FTP, NET USE and IPCONFIG /RENEW start
   working. `START` stays refused: there is no desktop in the session.
-- **scp**: unchanged path rule (`paths.c`: destinations under `/Documents` or a profile; `-r`
-  only there). With the profile committed it may write the profile's own folders as at the
-  console.
+- **scp**: uploads (`-t`) only under `/Documents` or a profile (`paths.c`). With the profile
+  committed it may write the profile's own folders as at the console.
+  fx-sshchk item 8 (owner rule: everything over SSH): an administrator downloads (`-f`, `-r`
+  too) any folder the kernel lets them read, as through Windows' administrative share `C$`;
+  SECRET/SEALED stay refused by the kernel (and early by `shell_path_readable`). The path is the
+  rest of the scp line, spaces included (OpenSSH's legacy protocol, `scp -O`, sends the path as
+  typed after `host:`, one path per command): `host:"/Program Files"` works, and quotes or `\ `
+  around it are read as a shell would. The path namespace is cmd's: `C:\Games`, `C:/Games` (C: is
+  `/`, D:..Z: `/mnt/<x>`), `~` or a relative path from the account's home folder (HOME). So
+  `/Documents` and `C:\Documents` are the shared Documents (`C:\CiukiOS\Shared\Documents` on the
+  native layout), and a user's own Documents is `C:\CiukiOS\Users\<name>\Documents` or
+  `~/Documents`.
 - **ciuki-run / programs**: they start with the session's credential, so a windowed program
   still finds no desktop. A later step may let the console desktop host a remote session's
   window (Windows has no counterpart before Terminal Services).

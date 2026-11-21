@@ -85,6 +85,10 @@ static struct storage *start(unsigned drive)
     CHECK(s->vfs.volumes[drive]);
     return s;
 }
+/* fx-sshchk: FORMAT's serial from the date and time (2026-11-21 16:45:30.27). */
+static bool fixed_clock(uint16_t *date, uint16_t *time, uint8_t *tenths)
+{ *date=(uint16_t)((46u<<9)|(11u<<5)|21u); *time=(uint16_t)((16u<<11)|(45u<<5)|15u); *tenths=27; return true; }
+#define FORMAT_SERIAL 0x18172930u /* (11<<8|21)+(30<<8|27), (16<<8|45)+2026 */
 static void stop(struct storage *s)
 {
     storage_destroy(s);
@@ -112,6 +116,9 @@ static void success(unsigned family, unsigned drive, bool quick)
     uint8_t boot[512], root[512], mirror[512], first[512];
     OK(fake_raw_read(&media,0,boot));
     CHECK(fs_rd16(boot+510)==0xaa55 && fs_rd16(boot+11)==512);
+    /* fx-sshchk: FORMAT's date/time serial (each case starts from the mkfs
+     * medium again: fake_reset); main checks the same-hundredth reformat. */
+    CHECK(fs_rd32(boot+(family==32 ? 67 : 39))==FORMAT_SERIAL);
     CHECK(!memcmp(boot+(family==32 ? 71 : 43),"TEST LABEL ",11));
     struct fat_volume *v=&s->volumes[drive].fat;
     OK(fake_raw_read(&media,v->reserved,first));
@@ -449,12 +456,15 @@ static void fixed_generation_zero(void)
     struct ciuki_disk_format r={.filesystem=16,.flags=CIUKI_FORMAT_QUICK,.label="FIXED"};
     vfs_lock(&s->vfs,0); int e=storage_format_partition(s,0,&p,&r); vfs_unlock(&s->vfs); OK(e);
     uint8_t boot[512]; OK(fake_raw_read(&media,0,boot)); CHECK(fs_rd16(boot+510)==0xaa55 && !memcmp(boot+43,"FIXED      ",11));
+    CHECK(fs_rd32(boot+39)==FORMAT_SERIAL);   /* fx-sshchk: was 1 for every partition (previous serial 0 + 1) */
     media.dev.media_generation=generation; stop(s);
     puts("PASS shared formatter: fixed partition with generation zero bypasses removable-only cancellation state");
 }
 int main(int argc, char **argv)
 {
     CHECK(argc==4);
+    fs_set_timestamp_clock(fixed_clock);
+    CHECK(storage_format_serial(0)==FORMAT_SERIAL && storage_format_serial(FORMAT_SERIAL)==FORMAT_SERIAL+1u);
     for (unsigned i=0;i<3;i++) {
         OK(fake_open(&media,argv[i+1])); media.undo_enabled=true; media.dev.media_generation=19+i;
         unsigned family=i==0 ? 12 : i==1 ? 16 : 32;

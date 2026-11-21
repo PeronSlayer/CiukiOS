@@ -29,6 +29,37 @@ lua = load("lua_payload_build", ROOT / "apps/lua/build_lua.py")
 
 
 class ImagePayloadTests(unittest.TestCase):
+    def test_volume_serial_from_build_clock(self):
+        """fx-sshchk: FORMAT's date/time serial from the build clock; mkfs.fat takes -i after --invariant."""
+        # 2026-11-21 16:45:30 UTC: (11<<8|21)+(30<<8) = 0x2915, (16<<8|45)+2026 = 0x1817
+        epoch = 1795279530
+        self.assertEqual(image.format_serial(epoch), 0x18172915)
+        self.assertNotEqual(image.format_serial(epoch), image.format_serial(epoch + 1))
+        self.assertNotEqual(image.format_serial(epoch), 0x1234ABCD)
+        # fx-sshchk decision 5: the MBR disk signature is per build, reproducible, never the Setup CD's
+        self.assertEqual(image.disk_signature(epoch), image.disk_signature(epoch))
+        self.assertNotEqual(image.disk_signature(epoch), image.disk_signature(epoch + 1))
+        self.assertNotIn(image.disk_signature(epoch), (0, 0x4B554943))
+        source = (ROOT / 'scripts/build_image.py').read_text()
+        self.assertIn('struct.pack_into("<I", mbr, 440, disk_signature(build_clock["utc_epoch"]))', source)
+        self.assertNotIn('struct.pack_into("<I", mbr, 440, 0x4B554943)', source)
+        if not shutil.which('mkfs.fat'):
+            self.skipTest('mkfs.fat missing')
+        out = ROOT / 'build/host/image-serial'
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out) as temporary:
+            volume = Path(temporary) / 'volume.fat'
+            images = []
+            for _ in range(2):
+                with volume.open('wb') as stream:
+                    stream.truncate(40 * 1024 * 1024)
+                subprocess.run(['mkfs.fat', '--invariant', '-i', f'{image.format_serial(epoch):08x}', '-F', '32', '-n', 'CIUKIOS', str(volume)],
+                               check=True, stdout=subprocess.DEVNULL)
+                images.append(volume.read_bytes())
+            self.assertEqual(images[0], images[1])   # reproducible
+            self.assertEqual(struct.unpack_from('<I', images[0], 67)[0], 0x18172915)
+            self.assertEqual(image.volume_identity(volume) & 0xFFFFFFFF, 0x18172915)
+
     def test_fresh_clock_region(self):
         sources = image.default_settings_payloads()
         self.assertEqual(set(sources), {"/system/settings/desktop.cfg"})

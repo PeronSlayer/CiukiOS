@@ -89,14 +89,20 @@ int main(int argc,char **argv)
     file("/Programs/sectest","\177ELF",4);
     struct desk_uninstall_entry limited[4];
     assert(cp_program_list(&store,limited,4)==4 && limited[0].inventory_more);
-    for(unsigned j=0;j<4;j++)assert(limited[j].system_component);
+    /* fx-sshchk decision 1: no CiukiOS system part is a row (they are CiukiOS
+     * Setup components); in-box /Programs entries are not rows at all. */
+    unsigned protected_rows=0;for(unsigned j=0;j<4;j++)protected_rows+=limited[j].system_component;assert(protected_rows==0);
     unsigned i=find("External DOS launch");assert(entries[i].kind==DESK_PROGRAM_DOS && entries[i].disk_bytes);
     int n=cp_program_list(&store,entries,96);assert(n>=10);
     for(int j=0;j<n;j++)assert(strcasecmp(entries[j].name,"sectest"));
     assert(exists("/Programs/sectest"));
     for(int j=1;j<n;j++)assert(strcasecmp(entries[j-1].name,entries[j].name)<=0);
-    i=find("hwreport");assert(entries[i].system_component && cp_program_remove(&store,&entries[i])==-EPERM && exists("/Programs/hwreport"));
-    i=find("control");assert(entries[i].system_component && cp_program_remove(&store,&entries[i])==-EPERM && exists("/Programs/control"));
+    /* fx-sshchk: in-box programs are Windows Setup components, never rows;
+     * a forged row for one is still refused. */
+    for(int j=0;j<n;j++)assert(strcmp(entries[j].name,"hwreport") && strcmp(entries[j].name,"control"));
+    {struct desk_uninstall_entry forged={.name="hwreport",.kind=DESK_PROGRAM_NATIVE,.location="/Programs/hwreport"};
+     assert(cp_program_remove(&store,&forged)==-EPERM && exists("/Programs/hwreport"));
+     strcpy(forged.location,"/Programs/control");assert(cp_program_remove(&store,&forged)==-EPERM && exists("/Programs/control"));}
     i=find("DOOM (shareware)");assert(!strcmp(entries[i].version,"1.9") && !strcmp(entries[i].publisher,"id Software") && strstr(entries[i].licence,"/system/licenses/"));
     /* fx-exeicons: DisplayIcon names the icon; without it, the Start menu
      * shortcut whose target lies in the program's folder (Win.lnk), never
@@ -185,12 +191,15 @@ int main(int argc,char **argv)
     snprintf(dir,sizeof(dir),"%s/Programs/Installers",store.root);assert(!mkdir(dir,0700));
     file("/Programs/Installers/Q3ADemo.exe","MZ",2);
     static const char *const inbox[]={"scandisk","printers","mines","netsurf","tcc","Installers"};
+    n=cp_program_list(&store,entries,96);assert(n>0);
     for(unsigned k=0;k<sizeof(inbox)/sizeof(*inbox);k++){
         char where[64];snprintf(where,sizeof(where),"/Programs/%s",inbox[k]);
-        i=find(inbox[k]);assert(entries[i].system_component && entries[i].no_remove);
-        assert(cp_program_remove(&store,&entries[i])==-EPERM && exists(where));
+        for(int j=0;j<n;j++)assert(strcasecmp(entries[j].name,inbox[k]) && strcasecmp(entries[j].location,where));
+        struct desk_uninstall_entry forged={.kind=DESK_PROGRAM_NATIVE};
+        snprintf(forged.name,sizeof(forged.name),"%s",inbox[k]);snprintf(forged.location,sizeof(forged.location),"%s",where);
+        assert(cp_program_remove(&store,&forged)==-EPERM && exists(where));
     }
-    puts("PASS fx-accuninst in-box programs are protected system components, never deleted by Remove");
+    puts("PASS fx-accuninst/fx-sshchk in-box programs are Windows Setup components: not listed, never deleted by Remove");
     /* fx-accuninst 3: a DOS/native removal whose files cannot all be opened
      * for writing (in use, read-only, refused) deletes nothing. */
     snprintf(dir,sizeof(dir),"%s/Games/Locked",store.root);assert(!mkdir(dir,0700));
@@ -272,7 +281,8 @@ int main(int argc,char **argv)
     cp_program_report(&recorder,entries,count,&digest);
     char expect[160];snprintf(expect,sizeof(expect),"[control] programs count=%d more=0 removable=",count);
     assert(!strncmp(captured,expect,strlen(expect)) && strstr(captured," result=0\n") && captured_lines==(unsigned)count+1);
-    assert(strstr(captured,"[control] program index=0 kind=") && strstr(captured," protected=1 size_kb=") && strstr(captured," name=scandisk\n"));
+    /* fx-sshchk decision 1: the CiukiOS system parts are CiukiOS Setup components, never rows here */
+    assert(strstr(captured,"[control] program index=0 kind=") && !strstr(captured," name=System fonts\n") && !strstr(captured," name=CiukiDOS kernel\n"));
     assert(strstr(captured,"kind=win32 protected=0 size_kb=5 name=Zulu Win32\n"));
     captured[0]=0;captured_lines=0;cp_program_report(&recorder,entries,count,&digest);assert(captured_lines==1);
     registered=0;count=cp_program_list(&store,entries,96);
@@ -306,9 +316,11 @@ int main(int argc,char **argv)
     struct desk_uninstall_entry forged=entries[find("SECOND (MS-DOS program)")];strcpy(forged.key,"DOSC/");
     assert(cp_program_remove(&store,&forged)==-EINVAL && dos_removes==1);
     /* A DOS window holding the DOS Box C: hides its programs; the rest stays. */
+    file("/Programs/StayNative","\177ELF",4);   /* fx-sshchk decision 1: the protected rows no longer keep the list non-empty */
     dos_state=-EBUSY;listed=cp_program_list(&store,entries,96);
     assert(listed>0 && store.dos_state==-EBUSY);
-    for(int k=0;k<listed;k++)assert(entries[k].kind!=DESK_PROGRAM_DOSC);
+    int stayed=0;for(int k=0;k<listed;k++){assert(entries[k].kind!=DESK_PROGRAM_DOSC);stayed+=!strcmp(entries[k].name,"StayNative");}
+    assert(stayed==1);
     assert(!strcmp(cp_program_kind(DESK_PROGRAM_DOSC),"dos-c"));
     puts("PASS fx-accuninst DOS Box programs: listed, removed by the kernel transaction with their DOS Box shortcuts, hidden while a DOS window holds C:");
     /* fx-layout L5: a native session. The shortcut folders are the native

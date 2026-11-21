@@ -356,6 +356,13 @@ int main(void)
     memset(&snapshot, 0xa5, sizeof(snapshot)); devices_snapshot(&snapshot);
     assert(snapshot.version == CIUKI_DEVICES_VERSION && snapshot.size == sizeof(snapshot) && snapshot.generation == 5 && snapshot.lease_count == 3);
     assert(snapshot.boot_flags == CBI_F_SERIAL_LOG && snapshot.uptime_ms == 123456);
+    assert(!strcmp(snapshot.boot_options, "safe=0 serial=1 input=firmware"));
+    /* fx-sshchk: the option file's line break, tabs and padding never reach the record (one display line). */
+    strcpy(g_boot.options, "  safe=0\tserial=1  3d=probe\r\nnetlog=192.168.1.210\n");
+    devices_snapshot(&snapshot); assert(!strcmp(snapshot.boot_options, "safe=0 serial=1 3d=probe netlog=192.168.1.210"));
+    assert(!strcmp(g_boot.options, "  safe=0\tserial=1  3d=probe\r\nnetlog=192.168.1.210\n"));   /* the kernel's own copy is untouched */
+    strcpy(g_boot.options, "safe=0 serial=1 input=firmware");
+    cpu_calls = 0; memset(&snapshot, 0xa5, sizeof(snapshot)); devices_snapshot(&snapshot);
     assert(!strcmp(snapshot.cpu_vendor, "GenuineIntel") && !snapshot.cpu_brand[0]);
     assert(snapshot.cpu_family == 6 && snapshot.cpu_model == 11 && snapshot.cpu_stepping == 1 && cpu_calls == 3);
     assert(snapshot.cpu_signature == 0x6b1 && snapshot.cpu_brand_index == 0 && snapshot.cpu_extended_max == 0x80000000u && snapshot.build_number == 0);

@@ -121,6 +121,11 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
     if (a->setup_tab!=1) return 0;
     if (e->id>=CP_SETUP_CHECK && e->id<CP_SETUP_CHECK+(int)CP_COMPONENT_MAX && e->type==DU_EV_CHANGE) {
         unsigned i=(unsigned)(e->id-CP_SETUP_CHECK);
+        if (i<(unsigned)a->setup.count && a->setup.rows[i].required) {   /* fx-sshchk decision 1 */
+            du_get(a->ui,CP_SETUP_CHECK+(int)i)->value=1;
+            text(a,C_STATUS,_("Protected components cannot be removed."));
+            return 1;
+        }
         if (i<(unsigned)a->setup.count && setup_admin(a)) {
             unsigned next=e->index ? a->setup_wanted|(1u<<i) : a->setup_wanted&~(1u<<i);
             for (unsigned pass=0;pass<(unsigned)a->setup.count;pass++)
@@ -211,7 +216,7 @@ static void setup_build(struct cp_app *a)
     for (unsigned i=a->setup_page*6;i<(unsigned)a->setup.count && i<(a->setup_page+1)*6;i++) {
         struct cp_component *r=&a->setup.rows[i]; int y=76+(int)(i%6)*36;
         struct du_widget *w=add(a,DU_CHECKBOX,CP_SETUP_CHECK+(int)i,24,y,300,26,r->title);
-        w->value=!!(a->setup_wanted&(1u<<i)); w->disabled=!admin || a->setup_busy;
+        w->value=!!(a->setup_wanted&(1u<<i)); w->disabled=!admin || a->setup_busy || r->required;
         char size[64]; snprintf(size,sizeof(size),"%llu KB%s",(unsigned long long)((r->bytes+1023)/1024),r->present && r->present<r->files ? _(" (partial)") : "");
         add(a,DU_LABEL,8450+(int)i,316,y+4,126,22,size);
         add(a,DU_BUTTON,CP_SETUP_DETAILS+(int)i,446,y,86,26,_("Details..."))->disabled=a->setup_busy;

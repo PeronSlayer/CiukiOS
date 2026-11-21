@@ -287,6 +287,7 @@ struct cp_host {
      * the host calls cp_program_removed with its result (fx-accuninst G9). */
     int (*program_remove)(void *,const struct desk_uninstall_entry *);
     int (*dos_programs_state)(void *); /* fx-accuninst G1: DOS Box programs listed, or -errno (-EBUSY) */
+    int (*windows_programs_state)(void *); /* fx-sshchk: 0, or the -errno that left the Windows programs out */
     int (*program_install)(void *,const char *);
     void (*programs_changed)(void *);
     int (*setup_begin)(void *, int action, const char *id); /* -1 list, 0 remove, 1 add */

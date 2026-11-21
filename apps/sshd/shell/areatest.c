@@ -14,7 +14,11 @@
  *       /Documents/SelfTest/AREAREPORT.TXT (one ROW line per inventory row, one
  *       SHOT line per screenshot the run took, in /Documents/SelfTest/shots)
  *   ciuki-areatest run [only=...] [standby]   start, wait, report
- *   ciuki-areatest status             the driver's last line
+ *   ciuki-areatest status             the run record (running, ended, cancelled,
+ *       interrupted, refused), a pending request and the driver's last line
+ *   ciuki-areatest cancel [id]        cancels the pending or running request
+ *       (fx-sshchk item 6: a request runs once, one run at a time; model.h
+ *       AT_RUN_PATH, AT_CANCEL_PATH)
  * The logs are read through the administrator log service (call 99
  * CIUKI_RECOVERY_LOG, as ciuki-logs); the report files are under /Documents
  * so `scp` fetches them.
@@ -98,6 +102,29 @@ static int load_manifest(struct shell *s)
     return 0;
 }
 
+/* fx-sshchk item 6: the desktop's run record (none when absent or invalid). */
+static void run_record(struct at_run *r)
+{
+    char *text = NULL; size_t n = 0;
+    if (read_file(AT_RUN_PATH, &text, &n) || at_run_parse(r, text, n)) memset(r, 0, sizeof(*r));
+    free(text);
+}
+/* The request file's request when it is fresh and the desktop has not consumed it yet. */
+static int pending_request(const struct at_run *run, struct at_request *q)
+{
+    char *text = NULL; size_t n = 0;
+    int e = read_file(AT_REQUEST_PATH, &text, &n);
+    if (!e) e = at_request_parse(q, text, n);
+    free(text);
+    return !e && at_request_fresh(q, (uint64_t)time(NULL)) && !at_run_consumed(run, q->id);
+}
+static void pause_ms(unsigned ms)
+{
+    struct timespec pause = {.tv_sec = (time_t)(ms / 1000u), .tv_nsec = (long)(ms % 1000u) * 1000000L};
+    nanosleep(&pause, NULL);
+}
+#define VERDICT_WAIT_MS 8000u   /* the desktop polls every two seconds */
+
 static void shots_clear(void);
 static int start(struct shell *s, int argc, char *argv[], char id_out[16])
 {
@@ -116,12 +143,84 @@ static int start(struct shell *s, int argc, char *argv[], char id_out[16])
     size_t n = at_request_format(text, sizeof(text), &r);
     struct at_request check;
     if (!n || at_request_parse(&check, text, n)) { shell_write(s, _("ciuki-areatest: invalid only= list (letters, digits, . _ - and commas)\n")); return 2; }
+    /* fx-sshchk item 6: one run at a time; a second request is refused here,
+     * and by the desktop when two requests race */
+    struct at_run run; struct at_request pending;
+    run_record(&run);
+    if (run.state == AT_RUN_RUNNING) {
+        shell_printf(s, _("ciuki-areatest: self-test %s is still running (pid %u); `ciuki-areatest cancel` stops it\n"), run.id, (unsigned)run.pid);
+        return 1;
+    }
+    if (pending_request(&run, &pending)) {
+        shell_printf(s, _("ciuki-areatest: self-test request %s is still pending; `ciuki-areatest cancel` withdraws it\n"), pending.id);
+        return 1;
+    }
     shots_clear();   /* fx-areashots: the previous run's pictures are not this run's */
     int e = write_file(AT_REQUEST_PATH, text, n);
     if (e) { shell_printf(s, _("ciuki-areatest: %s: %s\n"), AT_REQUEST_PATH, strerror(-e)); return 1; }
     shell_audit(s, "areatest request id=%s only=%s standby=%d", r.id, r.only[0] ? r.only : "-", r.standby);  /* l10n-ignore */
-    shell_printf(s, _("Self-test requested (id %s). The desktop starts it within a few seconds if trial.cfg has ssh=1.\n"), r.id);
     if (id_out) snprintf(id_out, 16, "%s", r.id);
+    for (unsigned waited = 0; waited < VERDICT_WAIT_MS; waited += 250) {
+        pause_ms(250);
+        run_record(&run);
+        if (!strcmp(run.refused, r.id)) {
+            shell_printf(s, _("ciuki-areatest: request %s refused: self-test %s is running\n"), r.id, run.id);
+            return 1;
+        }
+        if (!strcmp(run.id, r.id)) {
+            if (run.state == AT_RUN_FAILED) { shell_printf(s, _("ciuki-areatest: the desktop could not start self-test %s\n"), r.id); return 1; }
+            shell_printf(s, _("Self-test %s started (%s).\n"), r.id, at_run_state_name(run.state));
+            return run.state == AT_RUN_RUNNING || run.state == AT_RUN_ENDED ? 0 : 1;
+        }
+    }
+    shell_printf(s, _("Self-test requested (id %s). The desktop starts it within a few seconds if trial.cfg has ssh=1.\n"), r.id);
+    return 0;
+}
+
+static int cancel(struct shell *s, const char *wanted)
+{
+    struct at_run run; struct at_request pending;
+    run_record(&run);
+    int has_pending = pending_request(&run, &pending);
+    const char *id = wanted && wanted[0] ? wanted : has_pending ? pending.id : run.state == AT_RUN_RUNNING ? run.id : NULL;
+    if (!id) { shell_write(s, _("ciuki-areatest: no pending or running self-test\n")); return 1; }
+    char text[AT_LINE_MAX];
+    size_t n = at_cancel_format(text, sizeof(text), id, (uint64_t)time(NULL));
+    if (!n) { shell_printf(s, _("ciuki-areatest: invalid request id %s\n"), id); return 2; }
+    int is_pending = has_pending && !strcmp(pending.id, id), is_running = run.state == AT_RUN_RUNNING && !strcmp(run.id, id);
+    if (!is_pending && !is_running) { shell_printf(s, _("ciuki-areatest: self-test %s is neither pending nor running\n"), id); return 1; }
+    int e = write_file(AT_CANCEL_PATH, text, n);
+    if (e) { shell_printf(s, _("ciuki-areatest: %s: %s\n"), AT_CANCEL_PATH, strerror(-e)); return 1; }
+    if (is_pending) (void)unlink(AT_REQUEST_PATH);   /* withdrawn before the desktop saw it */
+    shell_audit(s, "areatest cancel id=%s %s", id, is_pending ? "pending" : "running");  /* l10n-ignore */
+    if (is_pending) { shell_printf(s, _("Self-test request %s withdrawn.\n"), id); return 0; }
+    /* the desktop asks the driver to close; the driver also stops by itself within a second */
+    for (unsigned waited = 0; waited < 4 * VERDICT_WAIT_MS; waited += 250) {
+        pause_ms(250);
+        run_record(&run);
+        if (strcmp(run.id, id) || run.state != AT_RUN_RUNNING) {
+            shell_printf(s, _("Self-test %s stopped (%s).\n"), id, at_run_state_name(run.state));
+            return 0;
+        }
+    }
+    shell_printf(s, _("Cancel of self-test %s requested; it stops after its current step.\n"), id);
+    return 0;
+}
+
+static int report_state(char *request, size_t request_size, char *last, size_t last_size, int *complete);
+static int status_command(struct shell *s)
+{
+    struct at_run run; struct at_request pending;
+    run_record(&run);
+    if (run.state != AT_RUN_NONE)
+        shell_printf(s, "run=%s state=%s pid=%u started=%llu changed=%llu\n", run.id, at_run_state_name(run.state), (unsigned)run.pid,  /* l10n-ignore: report grammar */
+                     (unsigned long long)run.started, (unsigned long long)run.changed);
+    else shell_write(s, "run=- state=none\n");  /* l10n-ignore: report grammar */
+    if (run.refused[0]) shell_printf(s, "refused=%s refused_time=%llu\n", run.refused, (unsigned long long)run.refused_time);  /* l10n-ignore */
+    if (pending_request(&run, &pending)) shell_printf(s, "pending=%s time=%llu only=%s\n", pending.id, (unsigned long long)pending.time, pending.only[0] ? pending.only : "-");  /* l10n-ignore */
+    char request[16], last[AT_LINE_MAX]; int complete = 0;
+    if (report_state(request, sizeof(request), last, sizeof(last), &complete)) { shell_write(s, _("ciuki-areatest: no report yet\n")); return run.state == AT_RUN_NONE ? 1 : 0; }
+    shell_printf(s, "request=%s complete=%d\n%s\n", request, complete, last);  /* l10n-ignore */
     return 0;
 }
 
@@ -249,6 +348,15 @@ static int wait_run(struct shell *s, const char *id, unsigned seconds, int shots
                 return 0;
             }
         }
+        /* fx-sshchk item 6: a refused, cancelled, failed or interrupted request ends the wait */
+        struct at_run run;
+        run_record(&run);
+        if (id && !strcmp(run.refused, id)) { shell_printf(s, _("ciuki-areatest: request %s refused: self-test %s is running\n"), id, run.id); return 1; }
+        if (id && !strcmp(run.id, id) && (run.state == AT_RUN_CANCELLED || run.state == AT_RUN_FAILED || run.state == AT_RUN_INTERRUPTED) &&
+            !(complete && !strcmp(request, id))) {
+            shell_printf(s, _("ciuki-areatest: self-test %s %s\n"), id, at_run_state_name(run.state));
+            return 1;
+        }
         for (unsigned k = 0; k < polls_per_second; k++) { (void)serve_shot(s, &srv); shot_pause(); }
     }
     if (shots_only) { shell_printf(s, "shots served=%u failed=%u\n", srv.served, srv.failed); return 0; }  /* l10n-ignore: report grammar */
@@ -321,12 +429,8 @@ int shell_areatest(struct shell *s, int argc, char *argv[])
         return wait_run(s, id[0] ? id : NULL, argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 1800u, sub[0] == 's');
     }
     if (!strcmp(sub, "report")) return report(s);
-    if (!strcmp(sub, "status")) {
-        char request[16], last[AT_LINE_MAX]; int complete = 0;
-        if (report_state(request, sizeof(request), last, sizeof(last), &complete)) { shell_write(s, _("ciuki-areatest: no report yet\n")); return 1; }
-        shell_printf(s, "request=%s complete=%d\n%s\n", request, complete, last);  /* l10n-ignore */
-        return 0;
-    }
+    if (!strcmp(sub, "status")) return status_command(s);
+    if (!strcmp(sub, "cancel")) return cancel(s, argc > 2 ? argv[2] : NULL);
     if (!strcmp(sub, "run")) {
         char id[16];
         int e = start(s, argc - 2, argv + 2, id);
@@ -334,6 +438,6 @@ int shell_areatest(struct shell *s, int argc, char *argv[])
         if (wait_run(s, id, 1800, 0)) return 1;
         return report(s);
     }
-    shell_write(s, _("usage: ciuki-areatest start [only=<prefixes>] [standby] | wait [seconds] | shots [seconds] | report | run [...] | status\n"));
+    shell_write(s, _("usage: ciuki-areatest start [only=<prefixes>] [standby] | wait [seconds] | shots [seconds] | report | run [...] | status | cancel [id]\n"));
     return 2;
 }

@@ -180,6 +180,8 @@ struct ciuki_floppy_image;
 typedef int (*storage_floppy_copy_fn)(void *, uint32_t offset, void *, uint32_t bytes, bool output);
 int storage_floppy_copy(struct storage *, struct ciuki_floppy_image *, storage_floppy_copy_fn, void *, bool write);
 int storage_format_removable(struct storage *, struct ciuki_media_format *, bool execute);
+/* fx-sshchk: FORMAT's volume serial from the date and time (mount.c). */
+uint32_t storage_format_serial(uint32_t previous);
 struct ciuki_media_format_status;
 int storage_format_status(struct storage *, struct ciuki_media_format_status *, bool cancel);
 struct ciuki_disk_format;

@@ -229,6 +229,16 @@ int fm_display_path(char *out, const char *posix);
 int fm_posix_path(char *out, const char *display);
 int fm_drive_root(const char *);
 int fm_hidden(const char *parent, const char *name);
+/* fx-sshchk item 7: the system's internal folders (fm_hidden: /dev, /mnt,
+ * /tmp at the root of C:, the Recycle Bin's folder at a volume root) carry
+ * the hidden and system attributes, as Windows' own system folders do: DIR
+ * lists them only with /A, Files only with "Show hidden files" on and "Hide
+ * protected operating system files" off. fm_internal_attributes(path) is
+ * FM_ATTR_INTERNAL for such a path, else 0; fm_internal_shown says whether a
+ * view with these two settings shows them. */
+#define FM_ATTR_INTERNAL 0x06u   /* CIUKI_ATTR_HIDDEN | CIUKI_ATTR_SYSTEM */
+uint32_t fm_internal_attributes(const char *path);
+int fm_internal_shown(int show_hidden, int hide_system);
 int fm_volumes(const struct fm_vfs *, fm_emit, void *);
 int fm_volumes_slots(const struct fm_vfs *, uint32_t slots, fm_emit, void *);
 const char *fm_computer_program(const struct fm_model *, unsigned);

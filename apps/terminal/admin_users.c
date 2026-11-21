@@ -26,6 +26,7 @@
 #include "l10n.h"
 #include "admin_users.h"
 #include "../tasks/model.h"
+#include "../../sdk/sysroot-overlay/include/ciuki/sizefmt.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -142,17 +143,11 @@ static int confirm(struct terminal *t, const char *question)
     int r = read_line(t, question, 0, answer, sizeof(answer));
     return !r && (same(answer, "Y") || same(answer, "YES") || same(answer, "S") || same(answer, "SI"));
 }
-/* Windows sizes: KB below 10 MB, MB below 10 GB, then GB; thousands separators. */
+/* fx-sshchk: Windows sizes from the one shared formatter (fx-winunits,
+ * StrFormatByteSize), the same text the Control Panel's list shows. */
 static void size_text(char *out, size_t cap, uint64_t kb)
 {
-    const char *unit = "KB"; uint64_t v = kb;
-    if (kb >= 10u * 1024u * 1024u) { unit = "GB"; v = kb / (1024u * 1024u); }
-    else if (kb >= 10u * 1024u) { unit = "MB"; v = kb / 1024u; }
-    char digits[32], grouped[48]; snprintf(digits, sizeof(digits), "%llu", (unsigned long long)v);
-    size_t n = strlen(digits), at = 0;
-    for (size_t i = 0; i < n; i++) { if (i && (n - i) % 3 == 0) grouped[at++] = ','; grouped[at++] = digits[i]; }
-    grouped[at] = 0;
-    snprintf(out, cap, "%s %s", grouped, unit);
+    ciuki_format_size_as(out, cap, kb * 1024ull, _("%llu bytes"));
 }
 
 /* ======================= NET USER, NET LOCALGROUP ======================= */
@@ -733,6 +728,11 @@ static void component_error(struct terminal *t, int e)
     else if (e == -ENOSYS) term_write(t, _("Windows Setup is not available.\n"));
     else term_printf(t, _("The component could not be changed: %s\n"), term_strerror(e < 0 ? -e : e));
 }
+static int u_programs_state(struct terminal *t)
+{
+    const struct term_users_host *u = users(t);
+    return u && u->programs_state ? u->programs_state(t->host.ctx) : 0;
+}
 static int program_list(struct terminal *t)
 {
     struct desk_uninstall_entry *list; int more;
@@ -745,9 +745,12 @@ static int program_list(struct terminal *t)
         char size[32] = ""; if (kb) size_text(size, sizeof(size), kb);
         term_printf(t, "%4d %-40.40s %-17s %12s%s\n", i + 1, e->name, kind_text(e->kind), size, e->no_remove ? _("  (cannot be removed)") : "");
     }
-    if (!count) term_write(t, _("No programs are installed.\n"));
+    int windows = u_programs_state(t);
+    if (!count && !windows) term_write(t, _("No programs are installed.\n"));
     if (more) term_write(t, _("More programs are installed than this list shows.\n"));
     free(list);
+    /* fx-sshchk: never a list that silently lacks the Windows programs. */
+    if (windows) { term_printf(t, _("The installed Windows programs could not be read: %s\n"), term_strerror(-windows)); return 1; }
     return 0;
 }
 static int program_uninstall(struct terminal *t, const char *what, int yes)
@@ -823,6 +826,12 @@ static int cmd_setup(struct terminal *t, int n, char **a)
         else if (n == 4 && (same(a[2], "INSTALL") || same(a[2], "ADD"))) { action = CP_COMPONENT_ADD; id = a[3]; }
         else if (n == 4 && same(a[2], "REMOVE")) { action = CP_COMPONENT_REMOVE; id = a[3]; }
         else return -EINVAL;
+        if (action == CP_COMPONENT_REMOVE) {   /* fx-sshchk decision 1: a required CiukiOS part stays */
+            int listed = components_call(t, -1, NULL, &rows, &change), required = 0;
+            for (int i = 0; listed > 0 && i < listed; i++) if (same(rows[i].id, id) && rows[i].required) required = 1;
+            if (listed >= 0) free(rows);
+            if (required) { term_printf(t, _("%s is required by CiukiOS and cannot be removed.\n"), id); return 1; }
+        }
         if (action >= 0) term_printf(t, action ? _("Adding %s...\n") : _("Removing %s...\n"), id);
         int count = components_call(t, action, id, &rows, &change);
         if (action >= 0) audit(t, "setup component %s %s result=%d", action ? "add" : "remove", id, count < 0 ? count : change);   /* l10n-ignore */
@@ -836,7 +845,7 @@ static int cmd_setup(struct terminal *t, int n, char **a)
         term_write(t, _("Id                   Installed  Size        Component\n-------------------- ---------- ----------- ------------------------------\n"));
         for (int i = 0; i < count; i++) {
             char size[32]; size_text(size, sizeof(size), (rows[i].bytes + 1023) / 1024);
-            term_printf(t, "%-20.20s %-10s %11s %s\n", rows[i].id, rows[i].pending ? _("Pending") : rows[i].present ? _("Yes") : _("No"), size, rows[i].title);
+            term_printf(t, "%-20.20s %-10s %11s %s\n", rows[i].id, rows[i].pending ? _("Pending") : rows[i].required ? _("Required") : rows[i].present ? _("Yes") : _("No"), size, rows[i].title);
         }
         free(rows);
         return 0;

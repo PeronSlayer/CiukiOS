@@ -190,6 +190,59 @@ static int read_record(const char *file,struct desk_launch_record *out)
     int result=!bad && desk_link_decode(bytes,(unsigned)n,out) ? 0 : -EINVAL;
     free(bytes);return result;
 }
+/* fx-sshchk: what a launch record starts. Windows 98 lists the programs that
+ * registered an uninstaller (Install/Uninstall); CiukiOS adds its own DOS
+ * and native programs, which have no uninstaller of their own. A shortcut to
+ * a document (Readme.htm, a .txt) neither makes nor names a program, and an
+ * unregistered Windows (PE or NE) image is a Windows program that did not
+ * register: Windows does not list it either. Rank: -1 nothing, 0 document,
+ * 1 Windows image, 2 DOS or native program. */
+static int program_target(const struct desk_launch_record *r)
+{
+    if(!r->target[0])return 0;
+    const char *base=r->target;for(const char *p=r->target;*p;p++)if(*p=='\\' || *p=='/')base=p+1;
+    const char *ext=strrchr(base,'.');
+    if(!ext)return 1; /* native programs have no extension */
+    static const char *const programs[]={".exe",".com",".bat",".pif"}; /* l10n-ignore: file extensions */
+    for(unsigned k=0;k<sizeof(programs)/sizeof(*programs);k++)if(!strcasecmp(ext,programs[k]))return 1;
+    return 0;
+}
+static int windows_image(struct cp_program_store *s,const char *target)
+{
+    char native[260],full[1024];if(!normal(target,native) || path(s,native,full,sizeof(full)))return 0;
+    FILE *f=fopen(full,"rb");if(!f)return 0;
+    unsigned char h[64];int windows=0;
+    if(fread(h,1,sizeof(h),f)==sizeof(h) && h[0]=='M' && h[1]=='Z'){
+        /* IMAGE_DOS_HEADER.e_lfanew names the new header: "PE\0\0" (Win32)
+         * or "NE" (Win16); a DOS program has neither there. */
+        uint32_t at=h[60]|(uint32_t)h[61]<<8|(uint32_t)h[62]<<16|(uint32_t)h[63]<<24;unsigned char sig[4];
+        if(at>=sizeof(h) && at<(1u<<20) && !fseek(f,(long)at,SEEK_SET) && fread(sig,1,4,f)==4)
+            windows=!memcmp(sig,"PE\0\0",4) || (sig[0]=='N' && sig[1]=='E');
+    }
+    fclose(f);return windows;
+}
+static int launch_rank(struct cp_program_store *s,const struct desk_launch_record *r)
+{
+    if(!r->target[0])return -1;
+    if(!program_target(r))return 0;
+    return windows_image(s,r->target) ? 1 : 2;
+}
+/* A folder of the native programs' kind: an ELF image at its top level. */
+static int native_folder(const char *full)
+{
+    DIR *d=opendir(full);if(!d)return 0;
+    int found=0;unsigned budget=256;struct dirent *e;
+    while(!found && budget-- && (e=readdir(d))){
+        if(ciuki_walk_entry_view(e) || e->d_name[0]=='.')continue;
+        char child[1024];int n=snprintf(child,sizeof(child),"%s/%s",full,e->d_name);
+        if(n<0 || n>=(int)sizeof(child))continue;
+        struct stat st;if(program_stat(child,&st) || !S_ISREG(st.st_mode))continue;
+        FILE *f=fopen(child,"rb");char magic[4];
+        found=f && fread(magic,1,4,f)==4 && !memcmp(magic,"\177ELF",4);
+        if(f)fclose(f);
+    }
+    closedir(d);return found;
+}
 /* A DOS Box record belongs to a game when one of its argument tokens names the
  * game's executable inside the location (kept out of records()' recursive frame). */
 static __attribute__((noinline)) int dosbox_game(const struct desk_launch_record *r,const char *location)
@@ -313,7 +366,7 @@ static int records(struct cp_program_store *s,const char *dir,const char *locati
             int belongs=dosc ? dosbox_token(&r,location+sizeof(DOSC_PREFIX)-1) : cp_program_contains(location,r.target);
             if(!belongs && !dosc)belongs=dosbox_game(&r,location);
             if(!belongs)continue;
-            if(found)*found=r;
+            if(found && launch_rank(s,&r)>=launch_rank(s,found))*found=r;
             if(remove==1 && unlink(full)){error=-errno;break;}
             if(remove==2 && s->forget_icon)s->forget_icon(s->ctx,r.label);
             matched++;
@@ -381,7 +434,7 @@ static int launch_record(struct cp_program_store *s,const char *location,struct 
         for(unsigned k=x->root[i].first;k<x->root[i].first+x->root[i].count;k++){
             const struct cp_launch_item *item=&x->items[k];
             if(strncasecmp(item->rel,location,n) || item->rel[n]!='/')continue;
-            if(launch_belongs(&item->record,location)){*r=item->record;found=1;}
+            if(launch_belongs(&item->record,location) && launch_rank(s,&item->record)>=launch_rank(s,r)){*r=item->record;found=1;}
         }
         break;
     }
@@ -393,7 +446,7 @@ static int launch_record(struct cp_program_store *s,const char *location,struct 
     for(unsigned i=0;i<x->roots;i++){
         if(x->root[i].error && x->root[i].error!=-ENOTDIR)return x->root[i].error;
         for(unsigned k=x->root[i].first;k<x->root[i].first+x->root[i].count;k++)
-            if(launch_belongs(&x->items[k].record,location)){*r=x->items[k].record;found=1;}
+            if(launch_belongs(&x->items[k].record,location) && launch_rank(s,&x->items[k].record)>=launch_rank(s,r)){*r=x->items[k].record;found=1;}
         if(found)return 1;
     }
     return 0;
@@ -441,6 +494,51 @@ static __attribute__((noinline)) int game_metadata(struct cp_program_store *s,un
     if(lic && json_string(lic,"name",file,sizeof(file)))snprintf(r->licence,sizeof(r->licence),"/system/licenses/%s-%s",packages[game-1],file);
     free(json);return ok ? 0 : -EINVAL;
 }
+/* A folder that may be one program's own: never the system, the volume root,
+ * a programs root or the shared Common Files (CSIDL_PROGRAM_FILES_COMMON). */
+static int shared_folder(const char *name)
+{ return !strcasecmp(name,"Common Files"); } /* l10n-ignore: the Windows shell folder name */
+static int install_folder(const char *directory)
+{
+    if(!directory[0] || !strcmp(directory,"/") || system_path(directory))return 0;
+    static const char *const roots[]={"/Programs","/Games","/Program Files"};
+    for(unsigned k=0;k<sizeof(roots)/sizeof(*roots);k++){
+        size_t n=strlen(roots[k]);
+        if(!strcasecmp(directory,roots[k]))return 0;
+        if(!strncasecmp(directory,roots[k],n) && directory[n]=='/' && shared_folder(directory+n+1))return 0;
+        if(!strncasecmp(directory,roots[k],n) && directory[n]=='/' && !strncasecmp(directory+n+1,"Common Files/",13))return 0;
+    }
+    return 1;
+}
+/* fx-sshchk: an uninstaller kept in the Windows directory names its log in
+ * the installation folder: InstallShield 5 "C:\WINDOWS\IsUninst.exe
+ * -f"<folder>\Uninst.isu"" (Half-Life, Worms Armageddon), Wise "UNWISE.EXE
+ * <folder>\INSTALL.LOG", VISE "uninstal.exe <folder>\INSTALL.LOG" (the
+ * Quake III Arena demo). That log's folder is the program's. */
+static int uninstall_log_folder(const char *arguments,char out[260])
+{
+    const char *p=arguments;
+    while(*p){
+        while(*p==' ' || *p=='\t')p++;
+        if(!*p)break;
+        char token[260];unsigned n=0;int quoted=0,over=0;
+        while(*p && (quoted || (*p!=' ' && *p!='\t'))){
+            if(*p=='"'){quoted=!quoted;p++;continue;}
+            if(n+1<sizeof(token))token[n++]=*p;else over=1;
+            p++;
+        }
+        token[n]=0;if(over)continue;
+        const char *file=token;
+        if((file[0]=='-' || file[0]=='/') && (file[1]=='f' || file[1]=='F') && file[2] && file[3]==':')file+=2;
+        size_t len=strlen(file);
+        if(len<5 || (strcasecmp(file+len-4,".isu") && strcasecmp(file+len-4,".log")))continue;
+        char native[260];if(!normal(file,native))continue;
+        char *slash=strrchr(native,'/');if(!slash || slash==native)continue;*slash=0;
+        if(!install_folder(native))continue;
+        memcpy(out,native,strlen(native)+1);return 1;
+    }
+    return 0;
+}
 /* Older uninstall keys often omit InstallLocation. A private uninstaller's
  * containing directory can identify its shortcuts; never infer a shared or
  * system directory, and never use this inference for deleting files. */
@@ -453,8 +551,54 @@ static __attribute__((noinline)) void uninstall_location(struct desk_uninstall_e
     struct desk_launch_record record;char directory[260];
     if(!desk_uninstall_command(entry->command,&record) || !normal(record.target,directory))return;
     char *slash=strrchr(directory,'/');if(!slash || slash==directory)return;*slash=0;
-    if(system_path(directory) || !strcasecmp(directory,"/Programs") || !strcasecmp(directory,"/Games") || !strcasecmp(directory,"/Program Files"))return;
+    if(!install_folder(directory)){
+        if(uninstall_log_folder(record.arguments,directory))snprintf(entry->location,sizeof(entry->location),"%s",directory);
+        return;
+    }
     snprintf(entry->location,sizeof(entry->location),"%s",directory);
+}
+/* fx-sshchk: Windows XP's Add or Remove Programs shows EstimatedSize, else
+ * the size of the program's folder (R. Chen, The Old New Thing, 2004-07-09);
+ * the same bounded walk sizes the DOS and native programs. */
+int cp_program_folder_stamp(const char *full,int64_t *stamp)
+{
+    struct stat st;if(stat(full,&st))return -errno;
+    if(!S_ISDIR(st.st_mode))return -ENOTDIR;
+    uint64_t h=1469598103934665603ull;
+#define STAMP_MIX(v) do{uint64_t x_=(uint64_t)(v);for(unsigned b_=0;b_<8;b_++){h^=(x_>>(8*b_))&0xffu;h*=1099511628211ull;}}while(0)
+    STAMP_MIX(st.st_mtime);
+    DIR *d=opendir(full);if(!d)return -errno;
+    struct dirent *e;unsigned count=0;char child[1024];
+    while((e=readdir(d)) && count<WALK_ENTRIES){
+        if(!strcmp(e->d_name,".") || !strcmp(e->d_name,".."))continue;
+        int n=snprintf(child,sizeof(child),"%s/%s",full,e->d_name);if(n<0 || n>=(int)sizeof(child))continue;
+        struct stat c;if(stat(child,&c))continue;
+        count++;for(const char *p=e->d_name;*p;p++)STAMP_MIX((unsigned char)*p);
+        STAMP_MIX(c.st_mtime);STAMP_MIX(c.st_size);
+    }
+    closedir(d);STAMP_MIX(count);
+#undef STAMP_MIX
+    *stamp=(int64_t)(h>>1);return 0;
+}
+/* fx-sshchk decision 5: Windows keeps the size it computed for a program in
+ * the ARPCache (HKLM\...\App Management\ARPCache\<Uninstall key>,
+ * "SlowInfoCache": size, last used) and computes it again only when the
+ * cached data is stale (R. Chen, "How does Add/Remove Programs get the size
+ * and other information?", The Old New Thing, 2004-07-09). Here the cache
+ * holds the size with the install folder's stamp; a changed folder (an
+ * update, a partial uninstall) walks again. */
+static void folder_size(struct cp_program_store *s,struct desk_uninstall_entry *entry)
+{
+    if(entry->estimated_kb || !install_folder(entry->location))return;
+    char full[1024];if(path(s,entry->location,full,sizeof(full)))return;
+    uint64_t bytes=0;unsigned budget=WALK_ENTRIES;
+    int64_t stamp=0;int cacheable=entry->key[0] && strncmp(entry->key,"HKCU/",5) && !cp_program_folder_stamp(full,&stamp);
+    if(cacheable && s->size_cache_get && !s->size_cache_get(s->ctx,entry->key,stamp,&bytes)){entry->disk_bytes=bytes;return;}
+    s->size_walks++;
+    if(!walk(full,WALK_DEPTH,&budget,0,&bytes)){
+        entry->disk_bytes=bytes;
+        if(cacheable && s->size_cache_put)s->size_cache_put(s->ctx,entry->key,stamp,bytes);
+    }
 }
 /* fx-exeicons: the icon of a Windows program's entry, as a libdeskui file
  * icon key. DisplayIcon names it ("file[,index]": Windows Installer's
@@ -635,13 +779,20 @@ static __attribute__((noinline)) int user_program(struct cp_program_store *s,
     if(!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))return 0;
     int owned=own_attach(s,r);if(owned)return owned;if(r->ownership[0])return 0;
     owned=own_blocks_inferred(s,r->location);if(owned)return owned<0 ? owned : 0;
-    r->no_remove=r->system_component=system_path(r->location);
-    struct desk_launch_record record={0};int have=0;
-    if(!r->no_remove){
-        have=launch_record(s,r->location,&record);if(have<0){e=have;return e;}
-        if(!root && !have)return 0;
-    }
-    if(!r->no_remove && !S_ISDIR(st.st_mode)){
+    /* fx-sshchk (supersedes fx-accuninst's protected rows): the image's own
+     * programs are Windows Setup components, never Install/Uninstall rows
+     * (Resource Kit ch. 25); Common Files is the folder programs share.
+     * A row is a DOS or native program: a shortcut that starts one (never a
+     * document, never an unregistered Windows image), or for /Programs a
+     * native ELF file or folder. Loose documents are never programs. */
+    if(system_path(r->location) || (root && shared_folder(name)))return 0;
+    struct desk_launch_record record={0};
+    int have=launch_record(s,r->location,&record);if(have<0){e=have;return e;}
+    if(have && launch_rank(s,&record)<2)have=0;
+    if(!root && !have)return 0;
+    if(S_ISDIR(st.st_mode)){
+        if(!have && !native_folder(full))return 0;
+    }else{
         FILE *f=fopen(full,"rb");char magic[4];int elf=f && fread(magic,1,4,f)==4 && !memcmp(magic,"\177ELF",4);if(f)fclose(f);if(!elf && !have)return 0;
     }
     /* Registry entries already own their installation directory. */
@@ -727,27 +878,43 @@ static int program_list(struct cp_program_store *s,struct desk_uninstall_entry *
     int n=s->paged && s->registry_page ? s->registry_page(s->ctx,out,cap,s->after) :
         s->registry_list ? s->registry_list(s->ctx,out,cap) : 0;
     if(s->paged && !s->registry_page && n>0 && out[0].inventory_more)return -EOVERFLOW;
-    /* Registry service absence must not hide DOS/native programs. */
-    if(n==-EPIPE || n==-ENOSYS || n==-EAGAIN)n=0;
+    /* Registry service absence must not hide DOS/native programs.
+     * fx-sshchk: nor may it pass for "no Windows programs": the state goes
+     * to both front-ends, which say the Windows programs could not be read
+     * (an SSH session got EPIPE here and listed none of them). */
+    s->registry_state=0;
+    if(n==-EPIPE || n==-ENOSYS || n==-EAGAIN){s->registry_state=n;n=0;}
     if(n<0 || (unsigned)n>cap)return n<0 ? n : -EIO;
     if(n && out[0].inventory_more)s->overflow=1;
+    /* cpaudit: a complete answer (every key, not a later page) is what
+     * registry_contains needs; keep its locations for this listing (hidden
+     * system components' folders included). */
+    int complete=!(n && out[0].inventory_more) && !(s->paged && s->registry_page && s->after);
+    if(complete){
+        s->registry_known=malloc((n ? (unsigned)n : 1u)*sizeof(*s->registry_known));
+        if(!s->registry_known)return -ENOMEM;
+        s->registry_known_count=0;
+    }
+    int kept=0;
     for(int i=0;i<n;i++){
         if(scan_cancelled(s))return -ECANCELED;
         uninstall_location(&out[i]);
-        program_icon(s,&out[i]);
-        out[i].kind=DESK_PROGRAM_WIN32;out[i].disk_bytes=(uint64_t)out[i].estimated_kb*1024;
-        int owned=own_attach(s,&out[i]);if(owned)return owned;
-        if(out[i].system_component || (out[i].ownership[0] ? !own_root_allowed(s,out[i].location) : system_path(out[i].location)))out[i].no_remove=1;
-        if(!out[i].command[0] && !out[i].ownership[0])out[i].no_remove=1;
+        if(complete)memcpy(s->registry_known[s->registry_known_count++],out[i].location,sizeof(s->registry_known[0]));
+        /* fx-sshchk: SystemComponent=1 "prevents display of the application
+         * in the Programs List of Add/Remove Programs" (Microsoft Learn,
+         * Uninstall Registry Key). A paged provider leaves them out itself
+         * (win32_registry.c), so its pages keep their order and cursor. */
+        if(out[i].system_component && !(s->paged && s->registry_page))continue;
+        if(kept!=i)out[kept]=out[i];
+        struct desk_uninstall_entry *e=&out[kept++];
+        program_icon(s,e);
+        e->kind=DESK_PROGRAM_WIN32;e->disk_bytes=(uint64_t)e->estimated_kb*1024;
+        int owned=own_attach(s,e);if(owned)return owned;
+        if(e->ownership[0] ? !own_root_allowed(s,e->location) : system_path(e->location))e->no_remove=1;
+        if(!e->command[0] && !e->ownership[0])e->no_remove=1;
+        folder_size(s,e);
     }
-    /* cpaudit: a complete answer (every key, not a later page) is what
-     * registry_contains needs; keep its locations for this listing. */
-    if(!(n && out[0].inventory_more) && !(s->paged && s->registry_page && s->after)){
-        s->registry_known=malloc((n ? (unsigned)n : 1u)*sizeof(*s->registry_known));
-        if(!s->registry_known)return -ENOMEM;
-        for(int i=0;i<n;i++)memcpy(s->registry_known[i],out[i].location,sizeof(s->registry_known[i]));
-        s->registry_known_count=n;
-    }
+    n=kept;
     if(s->paged && !s->registry_page && n){
         struct desk_uninstall_entry *snapshot=malloc((unsigned)n*sizeof(*snapshot));if(!snapshot)return -ENOMEM;
         unsigned count=(unsigned)n;memcpy(snapshot,out,count*sizeof(*snapshot));n=0;
@@ -817,18 +984,9 @@ static int program_list(struct cp_program_store *s,struct desk_uninstall_entry *
         }
         if(closedir(d) && !e)e=-errno;if(e)return e;
     }
-    static const struct {const char *name,*location;} protected[]={
-        {N_("CiukiDOS kernel"),"/System/DOS/UNIFIED.IMG"},{N_("Windows service"),"/System/Win32/w32srv"},{N_("System fonts"),"/System/fonts"}};
-    for(unsigned i=0;i<sizeof(protected)/sizeof(*protected);i++){
-        struct desk_uninstall_entry candidate;
-        struct desk_uninstall_entry *r=&candidate;
-        *r=(struct desk_uninstall_entry){.kind=DESK_PROGRAM_NATIVE,.no_remove=1,.system_component=1};
-        snprintf(r->name,sizeof(r->name),"%s",_(protected[i].name));snprintf(r->location,sizeof(r->location),"%s",protected[i].location);
-        char full[1024];unsigned budget=WALK_ENTRIES;
-        int e=path(s,r->location,full,sizeof(full));if(e)return e;
-        e=walk(full,WALK_DEPTH,&budget,0,&r->disk_bytes);if(e && e!=-ENOENT)return e;
-        offer(s,out,cap,&n,r);
-    }
+    /* fx-sshchk lead decision 1: the CiukiDOS kernel, the Windows service and
+     * the system fonts are CiukiOS Setup components (components.c
+     * system_rows), not Install/Uninstall rows. */
     int owned=own_scan(s,out,cap,&n);if(owned)return owned;
     if(!s->paged)qsort(out,(unsigned)n,sizeof(*out),compare);
     if(n)out[0].inventory_more=s->overflow;

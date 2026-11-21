@@ -256,8 +256,12 @@ class DropbearPin(unittest.TestCase):
         self.assertNotIn('opendir("/System/Logs")', logs)
         self.assertNotIn("open(path, O_RDONLY)", logs.split("static int print_log")[1])
         builtins = (ROOT / "apps/sshd/shell/builtins.c").read_text()
-        self.assertIn('if (IS("scp")) return cmd_scp(s, argc, argv);', builtins)
-        self.assertIn('if (shell_name_equal(argv[1], "scp")) return cmd_scp(s, argc - 1, argv + 1);', builtins)
+        # fx-sshchk item 8: scp is dispatched before the generic argument check (its path may be C:\x);
+        # shell_scp_command converts it and applies the scp rules
+        self.assertIn('if (IS("scp")) return shell_scp_command(s, argc, argv);', builtins)
+        self.assertIn('if (IS("ciuki-run") && argc > 1 && shell_name_equal(argv[1], "scp")) return shell_scp_command(s, argc - 1, argv + 1);', builtins)
+        self.assertIn("if (!s->admin) { shell_printf(s, _(\"%s: administrator account required\\n\"), argv[0]); return 126; }", builtins)
+        self.assertIn("return shell_scp_command(s, n, argv);", (ROOT / "apps/sshd/shell/main.c").read_text())
         run = (ROOT / "apps/sshd/shell/run.c").read_text()
         self.assertIn("ciuki_security_process((uint32_t)pid, &cred) != 0 || cred.uid == CIUKI_UID_SYSTEM", run)
 

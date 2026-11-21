@@ -100,6 +100,12 @@ struct term_host {
      * (admin_system.c term_power_extra). */
     int (*power_system)(void *, struct ciuki_power_system *);
 };
+/* fx-sshchk item 7: cmd's completion list between two presses of Tab (core.c). */
+struct term_completion_state {
+    int active, computer, dirs_only;
+    size_t start, end, cursor;
+    char parent[FM_PATH], pattern[FM_NAME], folder[FM_PATH], current[FM_NAME], tail[DU_TEXT_MAX], line[DU_TEXT_MAX];
+};
 struct terminal {
     struct term_host host;
     struct du_ui *ui;
@@ -137,6 +143,7 @@ struct terminal {
     void (*grid_write)(struct terminal *, const char *);
     void (*refresh)(struct terminal *);
     int console;
+    struct term_completion_state completion;   /* fx-sshchk item 7 */
     /* The folders searched for a program typed without one when %PATH% is not
      * set in the interpreter (cmd: "C:\\WINDOWS\\COMMAND;C:\\Programs"). Kept
      * out of the environment: children keep the process PATH they inherit. */
@@ -160,6 +167,10 @@ int term_disktool(struct terminal *, int, char **);
 int term_diskcmd(struct terminal *, int, char **, int *result);
 uint32_t term_disk_serial(unsigned drive);
 void term_group(uint64_t value, char *out, size_t cap);
+/* fx-sshchk item 7: DIR's date and time column from the regional short-date
+ * and time pictures (strftime forms): "21/11/2026  15:16", "11/21/2026  03:16 PM". */
+struct tm;
+size_t term_dir_stamp(const char *date_fmt, const char *time_fmt, const char *am, const char *pm, const struct tm *, char *out, size_t cap);
 int term_attach(struct terminal *, struct du_ui *, const struct term_host *);
 void term_detach(struct terminal *);
 void term_write(struct terminal *, const char *);
@@ -185,6 +196,7 @@ unsigned term_visual_rows(const struct terminal *);
 void term_row(const struct terminal *, unsigned, char *, size_t);
 void term_submit(struct terminal *);
 void term_complete(struct terminal *);
+void term_complete_cycle(struct terminal *, int backward);   /* fx-sshchk item 7: Tab / Shift+Tab */
 void term_event(struct du_ui *, const struct du_event *, void *);
 int term_foreground_begin(struct terminal *, enum term_foreground);
 void term_foreground_end(struct terminal *);

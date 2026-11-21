@@ -351,7 +351,7 @@ int main(int argc,char **argv)
         if(wr_tick(&s,time)){
             fprintf(stderr,"[win32] registry periodic-commit-failed\n");
             /* A failed write retries at the commit interval, never a zero-time loop. */
-            for(unsigned h=0;h<2;h++)if(s.hive[h].dirty)s.hive[h].dirty_since=time;
+            for(unsigned h=0;h<WR_HIVES;h++)if(WR_PERSISTENT(h)&&s.hive[h].dirty)s.hive[h].dirty_since=time;
         }
         if(busy){
             static struct ciuki_display_info active;   /* fx-edid: large record, off the stack */

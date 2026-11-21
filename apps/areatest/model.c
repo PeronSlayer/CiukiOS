@@ -520,6 +520,89 @@ int at_request_should_launch(const char *trial, size_t trial_length, const char 
     return 1;
 }
 
+/* ---- fx-sshchk item 6: run record and cancel -------------------------- */
+static const char *const run_states[AT_RUN_STATES] = {"none", "running", "ended", "cancelled", "interrupted", "failed"};
+const char *at_run_state_name(unsigned state) { return state < AT_RUN_STATES ? run_states[state] : "none"; }
+static int hex_id(const char *v) { return strlen(v) == 8 && strspn(v, "0123456789abcdef") == 8; }
+static int decimal(const char *v, uint64_t *out)
+{
+    if (!*v || strspn(v, "0123456789") != strlen(v) || strlen(v) > 19) return 0;
+    *out = strtoull(v, NULL, 10);
+    return 1;
+}
+size_t at_run_format(char *out, size_t cap, const struct at_run *r)
+{
+    return fit(out, cap, snprintf(out, cap, "areatest-run format=1 id=%s state=%s pid=%lu started=%llu changed=%llu refused=%s refused_time=%llu\n",
+                                  r->id[0] ? r->id : "-", at_run_state_name(r->state), (unsigned long)r->pid,
+                                  (unsigned long long)r->started, (unsigned long long)r->changed,
+                                  r->refused[0] ? r->refused : "-", (unsigned long long)r->refused_time));
+}
+int at_run_parse(struct at_run *r, const char *text, size_t length)
+{
+    memset(r, 0, sizeof(*r));
+    char line[AT_LINE_MAX], v[AT_TEXT_MAX];
+    size_t n = 0;
+    while (text && n < length && n + 1 < sizeof(line) && text[n] != '\n') { line[n] = text[n]; n++; }
+    line[n] = 0;
+    struct at_run p; memset(&p, 0, sizeof(p));
+    uint64_t pid = 0;
+    if (strncmp(line, "areatest-run ", 13) || !token_value(line, "format", v, sizeof(v)) || strcmp(v, "1")) return -1;
+    if (!token_value(line, "id", v, sizeof(v)) || (strcmp(v, "-") && !hex_id(v))) return -1;
+    if (strcmp(v, "-")) strcpy(p.id, v);
+    if (!token_value(line, "state", v, sizeof(v))) return -1;
+    for (p.state = 0; p.state < AT_RUN_STATES && strcmp(v, run_states[p.state]); p.state++) {}
+    if (p.state >= AT_RUN_STATES || (p.state != AT_RUN_NONE && !p.id[0])) return -1;
+    if (!token_value(line, "pid", v, sizeof(v)) || !decimal(v, &pid) || pid > UINT32_MAX) return -1;
+    p.pid = (uint32_t)pid;
+    if (!token_value(line, "started", v, sizeof(v)) || !decimal(v, &p.started)) return -1;
+    if (!token_value(line, "changed", v, sizeof(v)) || !decimal(v, &p.changed)) return -1;
+    if (token_value(line, "refused", v, sizeof(v)) && strcmp(v, "-")) {
+        if (!hex_id(v)) return -1;
+        strcpy(p.refused, v);
+        if (!token_value(line, "refused_time", v, sizeof(v)) || !decimal(v, &p.refused_time)) return -1;
+    }
+    *r = p;
+    return 0;
+}
+size_t at_cancel_format(char *out, size_t cap, const char *id, uint64_t time)
+{
+    if (!id || !hex_id(id)) return fit(out, cap, -1);
+    return fit(out, cap, snprintf(out, cap, "areatest-cancel format=1 id=%s time=%llu\n", id, (unsigned long long)time));
+}
+int at_cancel_parse(const char *text, size_t length, char id[16])
+{
+    char line[AT_LINE_MAX], v[AT_TEXT_MAX];
+    size_t n = 0;
+    id[0] = 0;
+    while (text && n < length && n + 1 < sizeof(line) && text[n] != '\n') { line[n] = text[n]; n++; }
+    line[n] = 0;
+    if (strncmp(line, "areatest-cancel ", 16) || !token_value(line, "format", v, sizeof(v)) || strcmp(v, "1")) return -1;
+    if (!token_value(line, "id", v, sizeof(v)) || !hex_id(v)) return -1;
+    strcpy(id, v);
+    return 0;
+}
+int at_run_consumed(const struct at_run *r, const char *id)
+{
+    return id && id[0] && ((r->state != AT_RUN_NONE && !strcmp(r->id, id)) || !strcmp(r->refused, id));
+}
+int at_run_adopt(struct at_run *r, uint64_t now)
+{
+    if (r->state != AT_RUN_RUNNING) return 0;
+    r->state = AT_RUN_INTERRUPTED; r->changed = now;
+    return 1;
+}
+int at_watch_decide(const struct at_run *run, int running, const char *trial, size_t trial_length, const char *request,
+                    size_t request_length, const char *cancel_id, uint64_t now, struct at_request *out)
+{
+    struct at_request r;
+    if (!at_request_should_launch(trial, trial_length, request, request_length, now, NULL, &r)) return AT_WATCH_IDLE;
+    if (at_run_consumed(run, r.id)) return AT_WATCH_IDLE;
+    if (out) *out = r;
+    if (cancel_id && !strcmp(cancel_id, r.id)) return AT_WATCH_CANCEL;
+    if (running) return AT_WATCH_REFUSE;
+    return AT_WATCH_LAUNCH;
+}
+
 /* ---- log slices -------------------------------------------------------- */
 static int match_at(const char *pat, const char *s, size_t n, const char *pid, size_t pidn)
 {

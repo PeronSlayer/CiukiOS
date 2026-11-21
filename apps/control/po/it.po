@@ -2021,7 +2021,7 @@ msgstr "La periferica chiederà ogni volta."
 msgid "You must be an administrator to change this setting."
 msgstr "Per modificare questa impostazione è necessario essere amministratori."
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/setup_ui.inc
 msgid "Protected components cannot be removed."
 msgstr "Impossibile rimuovere i componenti protetti."
 
@@ -3410,6 +3410,11 @@ msgid "Assigned sound"
 msgstr "Suono assegnato"
 
 #: apps/control/app.c
+#, c-format
+msgid "%llu bytes"
+msgstr "%llu byte"
+
+#: apps/control/app.c
 msgid " (protected)"
 msgstr " (protetto)"
 
@@ -3460,6 +3465,10 @@ msgstr "Lettura dei programmi installati in corso..."
 #: apps/control/app.c
 msgid "More programs exist. Select Next to continue."
 msgstr "Esistono altri programmi. Scegliere Successivo per continuare."
+
+#: apps/control/app.c
+msgid "The installed Windows programs could not be read. Select Refresh to try again."
+msgstr "Impossibile leggere i programmi Windows installati. Scegliere Aggiorna per riprovare."
 
 #: apps/control/app.c
 msgid "Close every DOS window to list the programs installed in your DOS Box."
@@ -3889,6 +3898,30 @@ msgstr "Rimuovi codec"
 #: apps/control/codecs_ui.inc
 msgid "Remove this codec's Windows registration? Its module file will be kept. Applications already using it must be restarted."
 msgstr "Rimuovere la registrazione di Windows del codec? Il file del modulo verrà conservato. Le applicazioni che lo usano devono essere riavviate."
+
+#: apps/control/components.c
+msgid "CiukiDOS kernel"
+msgstr "Kernel di CiukiDOS"
+
+#: apps/control/components.c
+msgid "The DOS kernel that runs CiukiDOS mode and DOS programs. Required by CiukiOS; it cannot be removed."
+msgstr "Il kernel DOS che esegue la modalità CiukiDOS e i programmi DOS. Richiesto da CiukiOS; non può essere rimosso."
+
+#: apps/control/components.c
+msgid "Windows service"
+msgstr "Servizio Windows"
+
+#: apps/control/components.c
+msgid "The service that runs Windows programs. Required by CiukiOS; it cannot be removed."
+msgstr "Il servizio che esegue i programmi Windows. Richiesto da CiukiOS; non può essere rimosso."
+
+#: apps/control/components.c
+msgid "System fonts"
+msgstr "Caratteri di sistema"
+
+#: apps/control/components.c
+msgid "The fonts CiukiOS and its programs use to display text. Required by CiukiOS; they cannot be removed."
+msgstr "I caratteri che CiukiOS e i suoi programmi usano per visualizzare il testo. Richiesti da CiukiOS; non possono essere rimossi."
 
 #: apps/control/datetime.inc
 msgctxt "ordinal"
@@ -8090,18 +8123,6 @@ msgstr "Impossibile salvare le impostazioni audio. Riprovare con Applica."
 #, c-format
 msgid "%s (MS-DOS program)"
 msgstr "%s (programma MS-DOS)"
-
-#: apps/control/programs.c
-msgid "CiukiDOS kernel"
-msgstr "Kernel di CiukiDOS"
-
-#: apps/control/programs.c
-msgid "Windows service"
-msgstr "Servizio Windows"
-
-#: apps/control/programs.c
-msgid "System fonts"
-msgstr "Caratteri di sistema"
 
 #: apps/control/provider.c
 #, c-format

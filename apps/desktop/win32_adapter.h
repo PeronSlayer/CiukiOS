@@ -32,6 +32,11 @@ int ciuki_win32_uninstall_registered(const char *); /* exact key: 1 present, 0 a
 int ciuki_win32_uninstall_run(const char *);
 int ciuki_win32_uninstall_forget(const char *);
 int ciuki_win32_uninstall_manageable(const char *);
+/* fx-sshchk decision 5: Add/Remove Programs' size cache (ARPCache) of an
+ * Uninstall key: get 0 and *bytes when cached for this folder stamp, else
+ * -errno; put records it (an administrator's process; others get -EACCES). */
+int ciuki_win32_arp_cache_get(const char *key, int64_t stamp, uint64_t *bytes);
+int ciuki_win32_arp_cache_put(const char *key, int64_t stamp, uint64_t bytes);
 int ciuki_win32_shell_launch(const struct desk_launch_record *);
 int ciuki_win32_shell_launch_origin(const struct desk_launch_record *, unsigned origin);
 int ciuki_win32_shell_launch_wait(const struct desk_launch_record *);

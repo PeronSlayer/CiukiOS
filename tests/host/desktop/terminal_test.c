@@ -301,7 +301,7 @@ static void lua_and_ui(void)
     file("/Documents/loop.lua","while true do end"); cancel_after=3; pumps=0; submit("loop.lua"); cancel_after=0; assert(app.interrupted);
     assert(app.history_count>0 && fake_lookup("/Documents/.terminal_history")>=0);
     strcpy(app.input,"TYPE spa"); app.cursor=strlen(app.input); at_tap(&ui,DU_KEY_TAB); assert(!strcmp(app.input,"TYPE \"space name.txt\""));
-    strcpy(app.input,"CD su"); app.cursor=strlen(app.input); at_tap(&ui,DU_KEY_TAB); assert(!strcmp(app.input,"CD sub/"));
+    strcpy(app.input,"CD su"); app.cursor=strlen(app.input); at_tap(&ui,DU_KEY_TAB); assert(!strcmp(app.input,"CD sub"));   /* fx-sshchk item 7: cmd adds no separator */
     submit("ECHO recalled"); at_tap(&ui,DU_KEY_UP); assert(!strcmp(app.input,"ECHO recalled")); at_tap(&ui,DU_KEY_DOWN); assert(!app.input[0]);
     /* Actual pointer capture and Ctrl+C use production toolkit dispatch. */
     term_execute(&app,"CLS"); term_write(&app,"selection\n");
@@ -443,7 +443,14 @@ int main(int argc,char **argv)
     assert(!strcmp(du_clipboard_get(),"C:\\Documents\\caffè> "));
     command("CD /Documents",0,NULL);
     file("/Documents/caffé","coffee");strcpy(app.input,"TYPE caf");app.anchor=app.cursor=strlen(app.input);
-    term_complete(&app);assert(!strcmp(app.input,"TYPE caff"));
+    /* fx-sshchk item 7: cmd shows the first full match, then the next one (name order), wrapping; Shift+Tab goes back */
+    term_complete(&app);assert(!strcmp(app.input,"TYPE caffè"));
+    term_complete(&app);assert(!strcmp(app.input,"TYPE caffé"));
+    term_complete(&app);assert(!strcmp(app.input,"TYPE caffè"));
+    term_complete_cycle(&app,1);assert(!strcmp(app.input,"TYPE caffé"));
+    strcpy(app.input,"CD caf x");app.anchor=app.cursor=6;   /* folders only after CD; the text after the word stays */
+    term_complete(&app);assert(!strcmp(app.input,"CD caffè x") && app.cursor==9);
+    term_complete(&app);assert(!strcmp(app.input,"CD caffè x"));
     /* Deterministic review scene: the production fixed-cell painter, accents,
      * descenders, cursor and selection. Independent of previous command output. */
     term_execute(&app,"CLS"); term_write(&app,"CiukiOS Terminal\nClassic computing, one woof at a time.\nAVATAR To Wa 0123456789 gjpqy\n");

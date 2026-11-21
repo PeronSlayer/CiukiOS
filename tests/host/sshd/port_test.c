@@ -3,6 +3,7 @@
  * peer rule (port/ciuki_peer.c), scp's fnmatch (port/ciuki_scp_compat.c)
  * and the kernel's trial.cfg `ssh=1` parser (ciuki/system_settings.h).
  * Built and run by tests/host/test_sshd.py. SPDX-License-Identifier: MIT */
+#define _POSIX_C_SOURCE 200809L   /* setenv (fx-sshchk item 8) */
 #include "../../../apps/sshd/shell/shell.h"
 #include <ciuki/system_settings.h>
 #include <fnmatch.h>
@@ -181,19 +182,53 @@ static void test_review_b(void)
     /* Dispatch is case-insensitive like the /Programs lookup: SCP is scp. */
     CHECK(shell_name_equal("SCP", "scp") && shell_name_equal("Ciuki-Run", "ciuki-run") && !shell_name_equal("scpx", "scp"));
     CHECK(!shell_name_equal("sc", "scp") && shell_name_equal("", ""));
-    /* scp -r -f /System: a recursive transfer walks the tree; only /Documents and the profiles. */
+    /* fx-sshchk item 8 (supersedes review B's /Documents-only rule for -r): an administrator downloads
+     * any folder the kernel lets them read, recursively too (Windows' C$); protected paths stay refused. */
     char *rsys[] = {"-r", "-f", "/System"};
-    CHECK(!shell_scp_allowed(3, rsys, &path, &why));
+    CHECK(shell_scp_allowed(3, rsys, &path, &why));
     char *rprog[] = {"-rf", "/Programs"};
-    CHECK(!shell_scp_allowed(2, rprog, &path, &why));
+    CHECK(shell_scp_allowed(2, rprog, &path, &why));
+    char *rsierra[] = {"-r", "-f", "/SIERRA"};
+    CHECK(shell_scp_allowed(3, rsierra, &path, &why));
+    char *rsecret[] = {"-r", "-f", "/System/Security"};
+    CHECK(!shell_scp_allowed(3, rsecret, &path, &why));
+    char *rup[] = {"-r", "-t", "/SIERRA"};   /* uploads keep their rule */
+    CHECK(!shell_scp_allowed(3, rup, &path, &why));
     char *rdoc[] = {"-r", "-f", "/Documents/shots"};
     CHECK(shell_scp_allowed(3, rdoc, &path, &why));
     char *rprof[] = {"-r", "-t", "/Windows/Profiles/u000001f4/Documents"};
     CHECK(shell_scp_allowed(3, rprof, &path, &why));
     char *rnative[] = {"-r", "-t", "/CiukiOS/Users/CiukiUser/Documents"}; /* img53L */
     CHECK(shell_scp_allowed(3, rnative, &path, &why));
-    char *rnsys[] = {"-r", "-f", "/CiukiOS/System"};
+    char *rnsys[] = {"-r", "-f", "/CiukiOS/System/Security"};
     CHECK(!shell_scp_allowed(3, rnsys, &path, &why));
+    /* fx-sshchk item 8: the legacy scp line keeps a path with spaces whole; quotes and "\ " as a shell reads them */
+    {
+        char line1[] = "scp -r -f /Program Files", line2[] = "scp -f \"/Program Files/a b.txt\"", line3[] = "scp -p -t -- /Program\\ Files/x";
+        char line4[] = "scp -f C:\\CiukiOS\\Users\\CiukiUser\\Documents\\T23Backup", line5[] = "scp -f '/x y' ", line6[] = "scp -t";
+        char *v[8];
+        CHECK(shell_scp_split(line1, v, 8) == 4 && !strcmp(v[0], "scp") && !strcmp(v[1], "-r") && !strcmp(v[2], "-f") && !strcmp(v[3], "/Program Files"));
+        CHECK(shell_scp_split(line2, v, 8) == 3 && !strcmp(v[2], "/Program Files/a b.txt"));
+        CHECK(shell_scp_split(line3, v, 8) == 4 && !strcmp(v[2], "-t") && !strcmp(v[3], "/Program Files/x"));
+        CHECK(shell_scp_split(line4, v, 8) == 3 && !strcmp(v[2], "C:\\CiukiOS\\Users\\CiukiUser\\Documents\\T23Backup"));
+        CHECK(shell_scp_split(line5, v, 8) == 3 && !strcmp(v[2], "/x y"));
+        CHECK(shell_scp_split(line6, v, 8) == 2);
+        char out[512];
+        CHECK(!shell_scp_path("C:\\CiukiOS\\Users\\CiukiUser\\Documents\\T23Backup", out, sizeof(out)) && !strcmp(out, "/CiukiOS/Users/CiukiUser/Documents/T23Backup"));
+        CHECK(!shell_scp_path("C:/SIERRA", out, sizeof(out)) && !strcmp(out, "/SIERRA"));
+        CHECK(!shell_scp_path("c:", out, sizeof(out)) && !strcmp(out, "/"));
+        CHECK(!shell_scp_path("D:\\Games\\a.txt", out, sizeof(out)) && !strcmp(out, "/mnt/d/Games/a.txt"));
+        CHECK(!shell_scp_path("/Program Files", out, sizeof(out)) && !strcmp(out, "/Program Files"));
+        CHECK(shell_scp_path("C:\\x\\..\\System", out, sizeof(out)) == -1);
+        setenv("HOME", "/CiukiOS/Users/CiukiUser", 1);
+        CHECK(!shell_scp_path("~/Documents", out, sizeof(out)) && !strcmp(out, "/CiukiOS/Users/CiukiUser/Documents"));
+        CHECK(!shell_scp_path(".", out, sizeof(out)) && !strcmp(out, "/CiukiOS/Users/CiukiUser"));
+        CHECK(!shell_scp_path("Documents/T23Backup", out, sizeof(out)) && !strcmp(out, "/CiukiOS/Users/CiukiUser/Documents/T23Backup"));
+        unsetenv("HOME");
+        CHECK(shell_scp_path("Documents", out, sizeof(out)) == -1 && shell_scp_path("~", out, sizeof(out)) == -1);
+        char *rprofile[] = {"-r", "-f", out};
+        CHECK(!shell_scp_path("C:\\CiukiOS\\Users\\CiukiUser\\Documents\\T23Backup", out, sizeof(out)) && shell_scp_allowed(3, rprofile, &path, &why));
+    }
     char *tnative[] = {"-t", "/CiukiOS/Shared/Documents/pkg.cup"};
     CHECK(shell_scp_allowed(2, tnative, &path, &why));
     /* No '\\', ':' or '..' component in any argument. */

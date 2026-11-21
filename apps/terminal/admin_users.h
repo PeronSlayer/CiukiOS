@@ -48,6 +48,9 @@ struct term_users_host {
      * the removal of one entry (0 or -errno). */
     int (*programs_list)(void *, struct desk_uninstall_entry *, unsigned cap, int *more);
     int (*program_remove)(void *, const struct desk_uninstall_entry *);
+    /* fx-sshchk: the last listing's Uninstall registry answer: 0, or the
+     * -errno that left the Windows programs out (NULL: always 0). */
+    int (*programs_state)(void *);
     /* action -1 lists only; CP_COMPONENT_ADD/REMOVE change id first. The
      * rows are always listed after; returns the count, *change the result
      * of the change (0 or -errno, CP_COMPONENT_NO_CD/WRONG_CD). */

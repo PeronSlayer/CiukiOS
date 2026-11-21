@@ -46,14 +46,24 @@ static int inspect(void *p,uintptr_t lease,struct rb_identity *out)
     struct rb_identity current={0};int enabled=0;
     if(!k->account)return -EIO;e=k->account(k->context,c.uid,&current,&enabled);if(e)return e;
     if(!enabled||current.uid!=c.uid)return -EACCES;
-    *out=current;out->session=c.session_id;out->group_count=c.group_count;memcpy(out->groups,c.groups,sizeof(c.groups));
+    *out=current;out->session=c.session_id;out->interactive=c.session_id&&(c.flags&CIUKI_CRED_INTERACTIVE)?1u:0u;out->group_count=c.group_count;memcpy(out->groups,c.groups,sizeof(c.groups));
     out->role=l->wire.peer_role;out->process_generation=l->wire.peer_process_generation;
     return peer(l,&c); /* account query may yield; lease must still name this peer */
+}
+/* fx-sshchk decision 3: the account store's record of uid (profile, name),
+ * for an administrator's load of a user who is not logged on. */
+static int account(void *p,uint32_t uid,struct rb_identity *out,int *enabled)
+{
+    struct rb_kernel *k=p;if(!k->account)return -EIO;
+    struct rb_identity current={0};int e=k->account(k->context,uid,&current,enabled);if(e)return e;
+    if(current.uid!=uid)return -EACCES;
+    *out=current;out->session=0;out->interactive=0;out->group_count=0;memset(out->groups,0,sizeof(out->groups));
+    return 0;
 }
 int rb_kernel_init(struct rb_kernel *k,struct rb_authority *a)
 {
     if(!k||!a)return -EINVAL;memset(k,0,sizeof(*k));
-    *a=(struct rb_authority){k,role,retain,release,inspect};return 0;
+    *a=(struct rb_authority){k,role,retain,release,inspect,account};return 0;
 }
 int rb_kernel_accept(struct rb_kernel *k,uintptr_t *lease,int *fd,uint32_t *generation)
 {
