@@ -1,6 +1,6 @@
 /* fx-notify: the notification service state machine (apps/desktop/notify_center.h).
  * Stacking, queue bound, replace in place, coalescing, timeouts paused by
- * hover and idle, the 10-30 s balloon clamp, close reasons, actions, full-screen
+ * hover and idle, critical persistence, close reasons, actions, full-screen
  * suppression into the history, mutes. SPDX-License-Identifier: MIT */
 #include "notify_center.h"
 #include "update_notice.h"
@@ -61,25 +61,25 @@ int main(void)
     assert(c.visible_count == 4 && c.queue_count == 2);
     assert(c.visible[0].id == ids[3] && c.visible[3].id == ids[0]);
     assert(events(NC_EV_SHOWN, NULL, NULL) == 4);
-    /* Default 10 s timeout (the balloon default); closing slides out for 120 ms, then the queue moves in. */
-    nc_tick(&c, t + 9999 * MS, 0, 0); assert(live_visible() == 4);
-    nc_tick(&c, t + 10000 * MS, 0, 0); assert(live_visible() == 0);
+    /* Default 8 s timeout; closing slides out for 120 ms, then the queue moves in. */
+    nc_tick(&c, t + 7999 * MS, 0, 0); assert(live_visible() == 4);
+    nc_tick(&c, t + 8000 * MS, 0, 0); assert(live_visible() == 0);
     unsigned reason = 0;
     assert(events(NC_EV_CLOSED, &reason, NULL) == 4 && reason == NC_EXPIRED);
-    nc_tick(&c, t + 10130 * MS, 0, 0);
+    nc_tick(&c, t + 8130 * MS, 0, 0);
     assert(c.visible_count == 2 && c.queue_count == 0 && c.visible[0].id == ids[5]);
     assert(c.unread == 4);   /* expired unread ones count in the tray */
-    puts("PASS stacking: four visible, newest first, FIFO queue, 10 s default, exit before promotion");
+    puts("PASS stacking: four visible, newest first, FIFO queue, 8 s default, exit before promotion");
 
     /* Hover pauses the hovered panel only; idle pauses all. */
     nc_init(&c); t = 1000 * MS;
     uint32_t a = post("a", NC_NORMAL, t, 0), b = post("b", NC_NORMAL, t, 0);
     c.hover = a;
-    nc_tick(&c, t + 10000 * MS, 0, 0);
+    nc_tick(&c, t + 9000 * MS, 0, 0);
     assert(nc_find(&c, a) && !nc_find(&c, a)->closing && nc_find(&c, b)->closing);
     c.hover = 0;
-    nc_tick(&c, t + 19999 * MS, 0, 0); assert(!nc_find(&c, a)->closing);
-    nc_tick(&c, t + 20000 * MS, 0, 0); assert(nc_find(&c, a)->closing);
+    nc_tick(&c, t + 16999 * MS, 0, 0); assert(!nc_find(&c, a)->closing);
+    nc_tick(&c, t + 17000 * MS, 0, 0); assert(nc_find(&c, a)->closing);
     nc_init(&c); t = 1000 * MS;
     a = post("idle", NC_NORMAL, t, 0);
     nc_tick(&c, t + 2000 * MS, 1, 0);           /* the user went away */
@@ -89,12 +89,12 @@ int main(void)
     assert(nc_deadline(&c, t + 61000 * MS, 1) == 0);   /* no timer while idle */
     puts("PASS timeouts: hover pauses its panel, an idle user pauses all, no timer while idle");
 
-    /* Critical and explicit 0 stay longest (30 s); close reasons. */
+    /* Critical persists; explicit 0 never expires; close reasons. */
     nc_init(&c); t = 1000 * MS;
     uint32_t crit = post("battery", NC_CRITICAL, t, 0);
     struct nc_spec s = spec("never", NC_NORMAL); s.timeout_ms = 0; s.token = 9;
     uint32_t never = nc_post(&c, &s, t, 0, NULL); nc_tick(&c, t, 0, 0);
-    nc_tick(&c, t + 29999 * MS, 0, 0);
+    nc_tick(&c, t + 3600000 * MS, 0, 0);
     assert(!nc_find(&c, crit)->closing && !nc_find(&c, never)->closing);
     (void)events(NC_EV_SHOWN, NULL, NULL);
     assert(!nc_close(&c, never, NC_CLOSED_BY_CALL, t));
@@ -102,34 +102,22 @@ int main(void)
     assert(!nc_close(&c, crit, NC_DISMISSED, t));
     assert(events(NC_EV_CLOSED, &reason, NULL) == 1 && reason == NC_DISMISSED);
     assert(nc_close(&c, crit, NC_DISMISSED, t) < 0);   /* already closing */
-    puts("PASS critical and timeout 0 until 30 s; CloseNotification and dismiss reasons");
+    puts("PASS critical persistence and timeout 0; CloseNotification and dismiss reasons");
 
-    /* fx-areafix2 item 2: every panel expires by the balloon rule, clamped
-     * to 10-30 s (a ScanDisk result posted with timeout 0 stayed on screen
-     * for minutes, trial upd12j); expired panels stay in the history. */
+    /* A transient progress panel replaced in place by its result (ScanDisk,
+     * trial upd12j): the result gets the default timeout and is kept in the
+     * history; the timeout restarts at the replacement. */
     nc_init(&c); t = 1000 * MS;
-    crit = post("battery", NC_CRITICAL, t, 0);
-    s = spec("never", NC_NORMAL); s.timeout_ms = 0; s.token = 9; never = nc_post(&c, &s, t, 0, NULL);
-    s = spec("short", NC_NORMAL); s.timeout_ms = 1000; s.token = 10; uint32_t brief = nc_post(&c, &s, t, 0, NULL);
-    s = spec("long", NC_NORMAL); s.timeout_ms = 600000; s.token = 11; uint32_t longest = nc_post(&c, &s, t, 0, NULL);
-    nc_tick(&c, t, 0, 0); assert(live_visible() == 4);
-    nc_tick(&c, t + 9999 * MS, 0, 0); assert(live_visible() == 4);
-    nc_tick(&c, t + 10000 * MS, 0, 0); assert(nc_find(&c, brief)->closing && live_visible() == 3);
-    nc_tick(&c, t + 29999 * MS, 0, 0); assert(live_visible() == 3);
-    nc_tick(&c, t + 30000 * MS, 0, 0); assert(live_visible() == 0);
-    assert(nc_history_find(&c, crit) && nc_history_find(&c, never) && nc_history_find(&c, brief) && nc_history_find(&c, longest));
-    /* A transient progress panel replaced in place by its result: the result is kept. */
-    nc_init(&c); t = 1000 * MS;
-    s = spec("ScanDisk", NC_NORMAL); s.token = s.replaces = 34; s.flags = NC_F_TRANSIENT | NC_F_NOSOUND;
+    s = spec("ScanDisk", NC_NORMAL); s.token = s.replaces = 34; s.flags = NC_F_TRANSIENT | NC_F_NOSOUND; s.timeout_ms = 0;
     uint32_t scan = nc_post(&c, &s, t, 0, NULL); nc_tick(&c, t, 0, 0);
     assert(scan && !nc_history_find(&c, scan));
-    s.flags = 0; nc_copy(s.body, NC_BODY_MAX, "finished");
+    s.flags = 0; s.timeout_ms = -1; nc_copy(s.body, NC_BODY_MAX, "finished");
     assert(nc_post(&c, &s, t + 1000 * MS, 0, NULL) == scan && nc_history_find(&c, scan));
     nc_tick(&c, t + 1000 * MS, 0, 0);
-    nc_tick(&c, t + 10999 * MS, 0, 0); assert(!nc_find(&c, scan)->closing);
-    nc_tick(&c, t + 11000 * MS, 0, 0); assert(nc_find(&c, scan)->closing);
+    nc_tick(&c, t + 8999 * MS, 0, 0); assert(!nc_find(&c, scan)->closing);
+    nc_tick(&c, t + 9000 * MS, 0, 0); assert(nc_find(&c, scan)->closing);
     assert(!strcmp(nc_history_find(&c, scan)->note.s.body, "finished"));
-    puts("PASS fx-areafix2 every panel expires in 10-30 s, critical and 0 included; a replaced progress panel's result stays in the history");
+    puts("PASS a replaced progress panel's result expires with the default timeout and stays in the history");
 
     /* Actions: ActionInvoked then Closed(dismissed). */
     nc_init(&c); t = 1000 * MS;

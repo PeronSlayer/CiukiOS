@@ -538,8 +538,7 @@ void desk_shell_notify_system(struct desktop *d, int kind, int urgency, const ch
     if (kind==SH_NOTIFY_POWER) s.token=s.replaces=NC_TAG_POWER;
     if (kind==SH_NOTIFY_SCANDISK && action_key) {
         /* One panel per drive: the progress ("skip:", "start:") updates it
-         * quietly, stays the longest a panel may (timeout 0, 30 s since its
-         * last update) and is not kept; the result ("open:", the finished,
+         * quietly, stays until its result (timeout 0) and is not kept; the result ("open:", the finished,
          * failed or skipped check) replaces it with the default timeout and
          * stays in the history (fx-areafix2 item 2: the result kept the
          * progress's timeout 0 and stayed on screen for minutes). */
