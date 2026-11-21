@@ -9,12 +9,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-int reg_file_read(const char *path, char **out, size_t *size)
+int reg_file_read(const char *path, char **out, size_t *size) { return reg_file_read_limit(path, REG_TEXT_MAX, out, size); }
+int reg_file_read_limit(const char *path, size_t limit, char **out, size_t *size)
 {
     FILE *f = fopen(path, "rb"); if (!f) return -1;
-    char *text = malloc(REG_TEXT_MAX + 2); if (!text) { fclose(f); return -1; }
-    size_t n = fread(text, 1, REG_TEXT_MAX + 1, f);
-    int error = ferror(f) ? (errno ? errno : EIO) : n > REG_TEXT_MAX ? E2BIG : 0;
+    char *text = malloc(limit + 2); if (!text) { fclose(f); return -1; }
+    size_t n = fread(text, 1, limit + 1, f);
+    int error = ferror(f) ? (errno ? errno : EIO) : n > limit ? E2BIG : 0;
     if (fclose(f) && !error) error = errno;
     if (error) { free(text); return reg_fail(error); }
     text[n] = 0; *out = text; *size = n; return 0;

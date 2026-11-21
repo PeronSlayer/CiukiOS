@@ -14,6 +14,7 @@
 #define reg_import_creg desktop_master_reg_import_creg
 #define reg_fail desktop_master_reg_fail
 #define reg_file_read desktop_master_reg_file_read
+#define reg_file_read_limit desktop_master_reg_file_read_limit
 #define reg_file_write desktop_master_reg_file_write
 #define reg_generation desktop_master_reg_generation
 #define reg_get_binary desktop_master_reg_get_binary

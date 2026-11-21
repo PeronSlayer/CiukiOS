@@ -38,10 +38,12 @@ int reg_registry_rpc(struct reg_remote *r,unsigned op,const void *p,size_t n,voi
     return e?reg_fail(-e):0;
 }
 /* No machine file read/write is reachable through libreg in this build. */
-int reg_file_read(const char *p,char **out,size_t *n){
+int reg_file_read_limit(const char *p,size_t limit,char **out,size_t *n){
     if(strcmp(p,"/user/import.reg")||!f.live[0]||!f.user_file)return reg_fail(EACCES);
+    if(f.user_bytes>limit)return reg_fail(E2BIG);
     *out=malloc(f.user_bytes+1);assert(*out);memcpy(*out,f.user_file,f.user_bytes);(*out)[f.user_bytes]=0;*n=f.user_bytes;f.user_reads++;return 0;
 }
+int reg_file_read(const char *p,char **out,size_t *n){return reg_file_read_limit(p,REG_TEXT_MAX,out,n);}
 int reg_file_write(const char *p,const char *r,const char *s,size_t n,uint64_t g){
     (void)r;(void)g;if(strcmp(p,"/user/export.reg")||!f.live[0])return reg_fail(EACCES);
     char *copy=malloc(n+1);assert(copy);memcpy(copy,s,n);copy[n]=0;free(f.user_file);f.user_file=copy;f.user_bytes=n;f.user_writes++;return 0;

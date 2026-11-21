@@ -595,16 +595,21 @@ int reg_export(struct reg_root *r, const char *key, const char *path)
     int e = errno; free(text); errno = e; return result;
 }
 static int import_windows(struct reg_root *, const char *, const char *, int);
+static int import_windows_bytes(struct reg_root *, const char *, uint8_t *, size_t, int);
+#define REG_IMPORT_FILE_MAX (4u << 20)   /* WINREG_FILE_MAX (winreg.h, included below) */
+static int bytes_kind(const uint8_t *, size_t);
 int reg_import(struct reg_root *r, const char *path)
 {
     if (!r || !path || *path != '/') return reg_fail(EINVAL);
     if (writable(r, r->name)) return -1;
-    int kind = reg_file_kind(path);
-    if (kind < 0) return -1;
-    if (kind == REG_FILE_CREG) return import_windows(r, r->name, path, 1);
-    if (kind != REG_FILE_NATIVE) return import_windows(r, r->name, path, 0);
-    uint64_t g = r->tree->generation; free(r->snapshot); r->snapshot = NULL; char *text; size_t n;
-    if (reg_file_read(path, &text, &n)) return -1;
+    /* One read through the file seam (the broker build's user-file reader), then the
+     * format from the bytes: reg_file_kind's own fopen would bypass that seam. */
+    char *text; size_t n;
+    if (reg_file_read_limit(path, REG_IMPORT_FILE_MAX, &text, &n)) return -1;
+    int kind = bytes_kind((const uint8_t *)text, n);
+    if (kind == REG_FILE_CREG || kind != REG_FILE_NATIVE) return import_windows_bytes(r, r->name, (uint8_t *)text, n, kind == REG_FILE_CREG);
+    if (n > REG_TEXT_MAX) { free(text); return reg_fail(E2BIG); }
+    uint64_t g = r->tree->generation; free(r->snapshot); r->snapshot = NULL;
     struct rt *imported = reg_parse(r->name, text, n); free(text); if (!imported) return -1;
     int result = 0;
     for (struct rk *k = imported->keys; k && !result; k = k->next) {
@@ -621,6 +626,7 @@ int reg_import(struct reg_root *r, const char *path)
 
 #define WINREG_API static
 #include "winreg.h"
+_Static_assert(REG_IMPORT_FILE_MAX == WINREG_FILE_MAX, "import limit");
 #include "winreg.inc"
 /* ---- Windows interchange (XF-5): REGEDIT4/5 text and CREG hives ------------------------------
  * Windows keys keep their HKEY_* first component below the open root
@@ -690,13 +696,15 @@ static int import_event(void *ctx, const struct winreg_event *e)
 }
 static int read_all(const char *path, uint8_t **out, size_t *n)
 {
-    FILE *f = fopen(path, "rb"); if (!f) return -1;
-    uint8_t *b = malloc(WINREG_FILE_MAX + 2); if (!b) { fclose(f); return -1; }
-    size_t got = fread(b, 1, WINREG_FILE_MAX + 1, f);
-    int error = ferror(f) ? (errno ? errno : EIO) : got > WINREG_FILE_MAX ? E2BIG : 0;
-    if (fclose(f) && !error) error = errno;
-    if (error) { free(b); return reg_fail(error); }
-    b[got] = 0; *out = b; *n = got; return 0;
+    char *b; if (reg_file_read_limit(path, WINREG_FILE_MAX, &b, n)) return -1;   /* the file seam */
+    *out = (uint8_t *)b; return 0;
+}
+static int bytes_kind(const uint8_t *head, size_t n)
+{
+    if (n > 64) n = 64;
+    if (creg_signature(head, n)) return REG_FILE_CREG;
+    int kind = winreg_text_kind(head, n);
+    return kind == 4 ? REG_FILE_REGEDIT4 : kind == 5 ? REG_FILE_REGEDIT5 : REG_FILE_NATIVE;
 }
 int reg_file_kind(const char *path)
 {
@@ -711,6 +719,10 @@ static int import_windows(struct reg_root *r, const char *key, const char *path,
 {
     uint8_t *bytes; size_t n;
     if (read_all(path, &bytes, &n)) return -1;
+    return import_windows_bytes(r, key, bytes, n, creg);
+}
+static int import_windows_bytes(struct reg_root *r, const char *key, uint8_t *bytes, size_t n, int creg)
+{
     uint64_t g = r->tree->generation; free(r->snapshot); r->snapshot = NULL;
     struct wimport w = {r, creg ? key : NULL, creg, malloc(REG_PATH_MAX + 1)};
     if (!w.path) { free(bytes); return -1; }
