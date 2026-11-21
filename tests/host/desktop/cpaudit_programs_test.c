@@ -140,7 +140,7 @@ int main(int argc,char **argv)
 #ifdef CPAUDIT_BASELINE
     assert(n==KEYS+5+3+35+12+10+3);
 #else
-    assert(n==KEYS+5+3+12+10+3);
+    assert(n==KEYS+5+3+12+10);   /* fx-sshchk decision 1: the 3 protected CiukiOS rows are CiukiOS Setup components */
 #endif
     for(unsigned i=0;i<KEYS;i++)assert(find(all,n,registry_keys[i].name));
     assert(find(all,n,"DOOM (shareware)") && find(all,n,"KEEN (MS-DOS program)") && find(all,n,"TETRIS (MS-DOS program)"));

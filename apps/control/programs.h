@@ -62,7 +62,20 @@ struct cp_program_store {
     char (*registry_known)[260]; int registry_known_count; /* -1: incomplete */
     struct cp_program_shortcut_index *shortcut_index;
     struct desk_uninstall_entry *inventory; int inventory_count; /* cp_program_inventory_load */
+    /* fx-sshchk decision 5, optional: the size cache of a registered
+     * program (Windows' ARPCache, HKLM\Software\Microsoft\Windows\
+     * CurrentVersion\App Management\ARPCache\<key>). get: 0 and *bytes
+     * when the cache holds `key` for this folder stamp, else -errno; put
+     * records a fresh walk (failures ignored: a user who may not write HKLM
+     * walks every time, as on Windows). */
+    int (*size_cache_get)(void *,const char *key,int64_t stamp,uint64_t *bytes);
+    void (*size_cache_put)(void *,const char *key,int64_t stamp,uint64_t bytes);
+    unsigned size_walks; /* folder walks this store made (diagnostic, host tests) */
 };
+/* fx-sshchk decision 5: the stamp of an install folder: its own and its
+ * entries' modification times, sizes and count (top level only). An
+ * installer, update or uninstaller changes it; 0 or -errno. */
+int cp_program_folder_stamp(const char *full_path,int64_t *stamp);
 /* cpaudit: the complete inventory of one scan, read once (one registry
  * enumeration, one Start menu index) and kept sorted in the store, so every
  * cp_program_page of the scan is a slice of it. Returns the count, 0 when it

@@ -86,9 +86,25 @@ That boundary is deliberate and is not widened here. Instead:
    `/System/Settings` is PROGRAM class (`src/kernel/fs/security_policy.c`): administrators and SYSTEM
    write it, every account reads it, so a standard account cannot forge a request.
 2. The desktop reads `trial.cfg` once at start. Only with `ssh=1` (`at_trial_ssh_enabled`, the rule
-   of `system_ssh_parse`) it looks at the request file every two seconds (one `stat`; the file is
-   read only when its time or size changed). A request is honoured once per id and only when it is
-   at most ten minutes old (`at_request_should_launch`). On any other machine nothing is polled.
+   of `system_ssh_parse`) it reads the request file every two seconds. A request is honoured only
+   when it is at most ten minutes old (`at_request_should_launch`). On any other machine nothing is
+   polled.
+   fx-sshchk item 6 (trial upd12m: a desktop restart within the ten minutes ran the same request
+   again, and a second request started a second run beside the first): a request runs **exactly
+   once** and **one run at a time**. The desktop keeps a durable run record,
+   `/Documents/SelfTest/AREATEST.RUN` (`areatest-run format=1 id= state= pid= started= changed=
+   refused= refused_time=`, written with fsync and rename): the record naming the request is on
+   disk before the driver starts (no record, no start), so a restart, a crash or a reboot never
+   starts it again (an earlier desktop's `running` record becomes `interrupted`,
+   `at_run_adopt`). While this desktop's driver lives, a new request is not started: it is
+   recorded as `refused` (consumed) and `ciuki-areatest start` reports the running id; `start`
+   itself refuses while a run is running or a request is pending. `ciuki-areatest cancel [id]`
+   writes `/System/Settings/areatest.cancel` (`areatest-cancel format=1 id= time=`): a pending
+   request is withdrawn (consumed as `cancelled`); a running driver stops after its current step
+   (it reads the cancel file once a second, and the desktop asks its window to close; after 60 s
+   the desktop terminates it). `ciuki-areatest status` prints the record, a pending request and
+   the report's last line. Model: `apps/areatest/model.c` (`at_watch_decide`, `at_run_*`,
+   `at_cancel_*`), host tests `tests/host/areatest/model_test.c` (`test_run_record`).
 3. The desktop starts `/Programs/areatest --request=<id> --time=<unix> --only=<csv|-> --standby=<0|1>`
    (`desk_areatest_start`, the vector launcher: the single-argument launcher drops a word for a program
    that takes neither a file nor a page, which is how the first trial run saw "No self-test request")

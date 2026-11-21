@@ -133,6 +133,9 @@ static int registry_page(void *ctx, struct desk_uninstall_entry *out, unsigned c
 { (void)ctx; return ciuki_win32_uninstall_page(out, cap, after); }
 static int registry_manageable(void *ctx, const char *key) { (void)ctx; return ciuki_win32_uninstall_manageable(key); }
 static int registry_forget(void *ctx, const char *key) { (void)ctx; return ciuki_win32_uninstall_forget(key); }
+/* fx-sshchk decision 5: the same ARPCache size cache as the Control Panel. */
+static int size_cache_get(void *ctx, const char *key, int64_t stamp, uint64_t *bytes) { (void)ctx; return ciuki_win32_arp_cache_get(key, stamp, bytes); }
+static void size_cache_put(void *ctx, const char *key, int64_t stamp, uint64_t bytes) { (void)ctx; (void)ciuki_win32_arp_cache_put(key, stamp, bytes); }
 static int registry_list(void *ctx, struct desk_uninstall_entry *out, unsigned cap) { (void)ctx; return ciuki_win32_uninstall_list(out, cap); }
 static int registry_check(void *ctx, const char *key) { (void)ctx; return ciuki_win32_uninstall_registered(key); }
 /* A member of an interactive (console) logon session: its Windows programs
@@ -230,6 +233,7 @@ static void program_store(struct cp_program_store *s)
     s->game = game_program; s->unregister_game = unregister_game; s->epoch = process_epoch; s->newer = process_newer;
     s->pause = settle_pause; s->trace = program_log; s->log = program_log;
     s->dos_titles = dos_titles; s->dos_page = dos_page; s->dos_remove = dos_remove;
+    s->size_cache_get = size_cache_get; s->size_cache_put = size_cache_put;
     s->profile = profile_root_path();
 }
 static int programs_registry_state;

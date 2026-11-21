@@ -182,6 +182,14 @@ int fm_hidden(const char *parent, const char *name)
     return 0;
 }
 
+uint32_t fm_internal_attributes(const char *path)
+{
+    char parent[FM_PATH];
+    if (!path || path[0] != '/' || !path[1] || fm_parent(parent, path)) return 0;
+    return fm_hidden(parent, fm_basename(path)) ? FM_ATTR_INTERNAL : 0;
+}
+int fm_internal_shown(int show_hidden, int hide_system) { return show_hidden && !hide_system; }
+
 /* Presentation conversion only: no filesystem calls or case folding of names.
  * Drive-relative paths (C:folder) are unsupported; C: alone denotes its root. */
 int fm_posix_path(char *out, const char *in)
@@ -590,7 +598,7 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
         if (r) { listing_free(&files); listing_free(l); return r; }
         for (unsigned i = 0; !r && i < files.count; i++) {
             const struct fm_entry *e = &files.entries[i];
-            if (fm_hidden(path, e->name) || (!show_hidden && (e->meta.attributes & 2u)) || (hide_system && (e->meta.attributes & 4u))) continue;
+            if ((fm_hidden(path, e->name) && !fm_internal_shown(show_hidden, hide_system)) || (!show_hidden && (e->meta.attributes & 2u)) || (hide_system && (e->meta.attributes & 4u))) continue;
             int duplicate = 0;
             for (unsigned j = 0; j < l->count; j++) if (!compare(l->entries[j].name, e->name)) duplicate = 1;
             if (!duplicate) r = collect(e->name, &e->meta, l);
@@ -620,7 +628,7 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
     if (!r) {
         unsigned count = 0;
         for (unsigned i = 0; i < l->count; i++)
-            if (!fm_hidden(path, l->entries[i].name) &&
+            if ((!fm_hidden(path, l->entries[i].name) || fm_internal_shown(show_hidden, hide_system)) &&
                 (show_hidden || !(l->entries[i].meta.attributes & 2u)) &&
                 (!hide_system || !(l->entries[i].meta.attributes & 4u))) {
                 if (count != i) l->entries[count] = l->entries[i];   /* filesperf: no 1,192-byte self copy per kept entry */

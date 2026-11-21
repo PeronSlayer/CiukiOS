@@ -8,8 +8,12 @@ struct desktop;
 struct desk_packet;
 /* Main loop, about every two seconds: on a machine whose trial.cfg enables
  * the SSH service only, a fresh /System/Settings/areatest.req (written by an
- * administrator's ciuki-areatest) starts /Programs/areatest once per request
- * id. Elsewhere it reads trial.cfg once and does nothing more. */
+ * administrator's ciuki-areatest) starts /Programs/areatest exactly once per
+ * request id, one run at a time (fx-sshchk item 6: the durable run record
+ * AT_RUN_PATH consumes the id before the launch; a request that arrives
+ * while a run is running is recorded as refused; AT_CANCEL_PATH cancels a
+ * pending or running request). Elsewhere it reads trial.cfg once and does
+ * nothing more. */
 void desk_areatest_poll(struct desktop *);
 /* launch_bind: 1 exactly once for the areatest launch the watcher started
  * (that client becomes `selftest`), else 0. */

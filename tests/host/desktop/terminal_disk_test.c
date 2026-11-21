@@ -271,8 +271,11 @@ static void defrag_and_space(void)
     HAS("FSUTIL VOLUME DISKFREE D:", 0, "still being counted");
     HAS("FSUTIL VOLUME DISKFREE", -EINVAL, "Usage: FSUTIL VOLUME DISKFREE drive:");
     HAS("FSUTIL FSINFO DRIVES", -EINVAL, "Invalid parameter - FSINFO");
-    HAS("DIR /Documents", 0, "     6     one.txt", "  14 File(s)            671 bytes", "   0 Dir(s)       1,234,567 bytes free");
+    /* fx-sshchk item 7: cmd's header (label, serial), size column with separators, summary */
+    HAS("DIR /Documents", 0, " Volume in drive C is CIUKIOS\n Volume Serial Number is 1234-ABCD\n\n Directory of C:\\Documents\n\n",
+        "                 6 one.txt\n", "  14 File(s)            671 bytes", "   0 Dir(s)       1,234,567 bytes free");
     HAS("DIR /Documents/one.txt", 0, "   1 File(s)              6 bytes");
+    HAS("DIR /-C /Documents", 0, "   0 Dir(s)         1234567 bytes free", "  14 File(s)            671 bytes");
     HAS("VOL", 0, " Volume in drive C is CIUKIOS", " Volume Serial Number is 1234-ABCD");
     lacks("VOL D:", 0, "Serial Number");
     puts("terminal-disk DEFRAG/FSUTIL/DIR/VOL: PASS analyze/run/progress/ALL, diskfree exact and counting, DIR footer, VOL serial");

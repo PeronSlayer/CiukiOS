@@ -192,11 +192,12 @@ static void history(struct term_console *c, int up)
     else return;
     set_line(c, t->history_at < t->history_count ? t->history[t->history_at] : c->draft);
 }
-static void complete(struct term_console *c)
+/* fx-sshchk item 7: Tab shows the next match, Shift+Tab (ESC [ Z) the previous one, as cmd. */
+static void complete(struct term_console *c, int backward)
 {
     struct terminal *t = &c->t;
     snprintf(t->input, sizeof(t->input), "%s", c->line); t->cursor = t->anchor = c->cursor;
-    term_complete(t);
+    term_complete_cycle(t, backward);
     snprintf(c->line, sizeof(c->line), "%s", t->input); c->length = strlen(c->line); c->cursor = t->cursor <= c->length ? t->cursor : c->length;
     t->input[0] = 0; t->cursor = t->anchor = 0;
     redraw(c);
@@ -215,6 +216,7 @@ static void escape(struct term_console *c)
         break;
     }
     switch (b) {
+    case 'Z': complete(c, 1); return;   /* back-tab: Shift+Tab */
     case 'A': history(c, 1); return;
     case 'B': history(c, 0); return;
     case 'C': right(c); break;
@@ -259,7 +261,7 @@ int term_console_read_line(struct term_console *c)
         case 0x0b: c->line[c->cursor] = 0; c->length = c->cursor; redraw(c); break;
         case 0x15: erase(c, 0, c->cursor); redraw(c); break;
         case 0x0c: puts_raw(c, "\x1b[2J\x1b[H"); redraw(c); break;
-        case 0x09: complete(c); break;
+        case 0x09: complete(c, 0); break;
         case 0x0e: history(c, 0); break;
         case 0x10: history(c, 1); break;
         case 0x1b: escape(c); break;

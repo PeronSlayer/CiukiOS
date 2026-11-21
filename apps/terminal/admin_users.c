@@ -826,6 +826,12 @@ static int cmd_setup(struct terminal *t, int n, char **a)
         else if (n == 4 && (same(a[2], "INSTALL") || same(a[2], "ADD"))) { action = CP_COMPONENT_ADD; id = a[3]; }
         else if (n == 4 && same(a[2], "REMOVE")) { action = CP_COMPONENT_REMOVE; id = a[3]; }
         else return -EINVAL;
+        if (action == CP_COMPONENT_REMOVE) {   /* fx-sshchk decision 1: a required CiukiOS part stays */
+            int listed = components_call(t, -1, NULL, &rows, &change), required = 0;
+            for (int i = 0; listed > 0 && i < listed; i++) if (same(rows[i].id, id) && rows[i].required) required = 1;
+            if (listed >= 0) free(rows);
+            if (required) { term_printf(t, _("%s is required by CiukiOS and cannot be removed.\n"), id); return 1; }
+        }
         if (action >= 0) term_printf(t, action ? _("Adding %s...\n") : _("Removing %s...\n"), id);
         int count = components_call(t, action, id, &rows, &change);
         if (action >= 0) audit(t, "setup component %s %s result=%d", action ? "add" : "remove", id, count < 0 ? count : change);   /* l10n-ignore */
@@ -839,7 +845,7 @@ static int cmd_setup(struct terminal *t, int n, char **a)
         term_write(t, _("Id                   Installed  Size        Component\n-------------------- ---------- ----------- ------------------------------\n"));
         for (int i = 0; i < count; i++) {
             char size[32]; size_text(size, sizeof(size), (rows[i].bytes + 1023) / 1024);
-            term_printf(t, "%-20.20s %-10s %11s %s\n", rows[i].id, rows[i].pending ? _("Pending") : rows[i].present ? _("Yes") : _("No"), size, rows[i].title);
+            term_printf(t, "%-20.20s %-10s %11s %s\n", rows[i].id, rows[i].pending ? _("Pending") : rows[i].required ? _("Required") : rows[i].present ? _("Yes") : _("No"), size, rows[i].title);
         }
         free(rows);
         return 0;

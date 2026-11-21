@@ -371,6 +371,106 @@ static void test_remote_session_registry(void)
     assert(single("PROGRAMS", &o) == 1); HAS(o, "DOOM (shareware)"); HAS(o, "The installed Windows programs could not be read"); LACKS(o, "No programs are installed"); free(o);
     remote_registry = 0; session_users = NULL; session_system = NULL;
 }
+/* fx-sshchk item 7: cmd's completion (first full match, quoted, Tab cycles, Shift+Tab = ESC [ Z
+ * goes back, folders only after CD/MD/RD) and cmd's DIR (header, dates, switches, internal folders). */
+static void test_completion_and_dir(void)
+{
+    char *o, stamp[48];
+    /* the date and time column: regional order and separator, dd/MM and yyyy as cmd, 12/24-hour clock */
+    struct tm tm; memset(&tm, 0, sizeof(tm)); tm.tm_year = 126; tm.tm_mon = 10; tm.tm_mday = 21; tm.tm_hour = 15; tm.tm_min = 16;
+    term_dir_stamp("%d/%m/%Y", "%H:%M:%S", "", "", &tm, stamp, sizeof(stamp)); HAS(stamp, "21/11/2026  15:16");          /* it_IT dd/MM/yyyy HH:mm:ss */
+    term_dir_stamp("%-m/%-d/%y", "%-I:%M:%S %p", "AM", "PM", &tm, stamp, sizeof(stamp)); HAS(stamp, "11/21/2026  03:16 PM");  /* en_US M/d/yy h:mm:ss tt */
+    term_dir_stamp("%Y-%m-%d", "%H:%M", "", "", &tm, stamp, sizeof(stamp)); HAS(stamp, "2026-11-21  15:16");
+    tm.tm_hour = 0; term_dir_stamp("%D", "%r", "AM", "PM", &tm, stamp, sizeof(stamp)); HAS(stamp, "11/21/2026  12:16 AM");
+    assert(fake_create("/Documents/Program Files", FM_DIR) >= 0 && fake_create("/Documents/Programs", FM_DIR) >= 0);
+    int f = fake_create("/Documents/Progress.txt", FM_FILE); assert(f >= 0);
+    fake_nodes[f].meta.size = 123; fake_nodes[f].meta.modified = 1795270560;   /* 2026-11-21 14:16 UTC */
+    /* the first full match (not the common prefix "Program"), quoted because of the space */
+    assert(interactive(1, "ECHO Prog\t\r", &o) == 0); HAS(o, "ECHO \"Program Files\""); free(o);
+    assert(interactive(1, "ECHO Prog\t\t\r", &o) == 0); HAS(o, "\r\nPrograms\r\n"); free(o);
+    assert(interactive(1, "ECHO Prog\t\t\t\r", &o) == 0); HAS(o, "\r\nProgress.txt\r\n"); free(o);
+    assert(interactive(1, "ECHO Prog\t\t\t\t\r", &o) == 0); HAS(o, "\r\nProgram Files\r\n"); LACKS(o, "\r\nPrograms\r\n"); free(o);   /* wraps */
+    assert(interactive(1, "ECHO Prog\t\t\x1b[Z\r", &o) == 0); HAS(o, "\r\nProgram Files\r\n"); free(o);   /* Shift+Tab */
+    assert(interactive(1, "ECHO Prog\x1b[Z\r", &o) == 0); HAS(o, "\r\nProgress.txt\r\n"); free(o);   /* Shift+Tab first: the last match */
+    /* editing the line starts a new list */
+    assert(interactive(1, "ECHO Prog\t\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f" "rep\t\r", &o) == 0); HAS(o, "\r\nreport.txt\r\n"); free(o);
+    /* CD: folders only (Progress.txt is skipped) */
+    assert(interactive(1, "CD Prog\t\t\t\rCD\r", &o) == 0); HAS(o, "C:\\Documents\\Program Files\r\n"); free(o);
+    assert(interactive(1, "CD Programs\rCD ..\rCD Prog\t\t\rCD\r", &o) == 0); HAS(o, "C:\\Documents\\Programs\r\n"); free(o);
+    /* DIR: cmd's header, date and time columns, sizes with separators, summary */
+    assert(single("DIR", &o) == 0);
+    HAS(o, " Volume in drive C has no label.\n"); HAS(o, " Directory of C:\\Documents\n\n");
+    HAS(o, "    <DIR>          Program Files\n"); HAS(o, "               123 Progress.txt\n");   /* thousands separators: terminal_disk_test.c */
+    HAS(o, "                12 report.txt\n"); HAS(o, " File(s) "); HAS(o, "               2 Dir(s)");
+    free(o);
+    assert(single("DIR /-C Progress.txt", &o) == 0); HAS(o, "               123 Progress.txt\n"); HAS(o, "               1 File(s)            123 bytes\n"); free(o);
+    assert(single("DIR /B", &o) == 0); HAS(o, "report.txt\nProgram Files\n"); LACKS(o, "Volume"); free(o);   /* no /O: the folder's own order, as FAT */
+    assert(single("DIR /B /ON", &o) == 0); HAS(o, "Program Files\nPrograms\nProgress.txt\nreport.txt\n"); free(o);
+    assert(single("DIR /B /O", &o) == 0); HAS(o, "Program Files\nPrograms\n.terminal_history\nProgress.txt\nreport.txt\n"); free(o);   /* folders first */
+    assert(single("DIR /B /O-N", &o) == 0); HAS(o, "report.txt\nProgress.txt\nPrograms\nProgram Files\n"); free(o);
+    assert(single("DIR /B /OS /A-D", &o) == 0); HAS(o, "report.txt\nProgress.txt\n"); free(o);
+    assert(single("DIR /B /A-D /ON", &o) == 0); HAS(o, "Progress.txt\nreport.txt\n"); LACKS(o, "Programs"); free(o);
+    assert(single("DIR /B /AD /ON", &o) == 0); HAS(o, "Program Files\nPrograms\n"); LACKS(o, "report"); free(o);
+    assert(single("DIR /W", &o) == 0); HAS(o, "[Program Files]"); HAS(o, "[Programs]"); free(o);
+    assert(single("DIR /Z", &o) == 1); HAS(o, "Invalid switch - \"Z\"."); free(o);
+    assert(single("DIR nosuch.zzz", &o) == 1); HAS(o, "File Not Found"); free(o);
+    /* DIR /S (round 1: "Invalid argument (error 22)"): every folder with matches, then the totals */
+    int g = fake_create("/Documents/Programs/deep.txt", FM_FILE); assert(g >= 0); fake_nodes[g].meta.size = 5;
+    assert(single("DIR /S *.txt", &o) == 0);
+    HAS(o, " Directory of C:\\Documents\\Programs\n\n"); HAS(o, " deep.txt\n"); HAS(o, "     Total Files Listed:\n");
+    HAS(o, "               3 File(s)            140 bytes\n");
+    free(o);
+    assert(single("DIR /S /B *.txt", &o) == 0); HAS(o, "C:\\Documents\\Programs\\deep.txt\n"); HAS(o, "C:\\Documents\\report.txt\n"); free(o);
+    /* the internal POSIX folders at the root of C: are hidden+system: only with /A, never walked by /S */
+    assert(fake_create("/dev", FM_DIR) >= 0 && fake_create("/mnt", FM_DIR) >= 0 && fake_create("/mnt/d", FM_DIR) >= 0);
+    assert(fake_create("/Games", FM_DIR) >= 0);
+    assert(single("DIR /B C:\\", &o) == 0); HAS(o, "Games\n"); LACKS(o, "dev\n"); LACKS(o, "mnt\n"); free(o);
+    assert(single("DIR /B /A C:\\", &o) == 0); HAS(o, "dev\n"); HAS(o, "mnt\n"); HAS(o, "Games\n"); free(o);
+    assert(single("DIR /B /AHS C:\\", &o) == 0); HAS(o, "dev\n"); LACKS(o, "Games"); free(o);
+    assert(single("DIR /S /B /A C:\\", &o) == 0); LACKS(o, "C:\\mnt\\d"); HAS(o, "C:\\Documents\\Programs\\deep.txt"); free(o);
+}
+
+/* fx-sshchk item 8: RD /S [/Q] and DELTREE [/Y] remove a tree (Files' delete job, permanent), audited. */
+static void make_tree(const char *root)
+{
+    char p[FM_PATH];
+    assert(fake_create(root, FM_DIR) >= 0);
+    snprintf(p, sizeof(p), "%s/sub", root); assert(fake_create(p, FM_DIR) >= 0);
+    snprintf(p, sizeof(p), "%s/sub/deep.txt", root); assert(fake_create(p, FM_FILE) >= 0);
+    snprintf(p, sizeof(p), "%s/top.txt", root); assert(fake_create(p, FM_FILE) >= 0);
+}
+static void test_tree_removal(void)
+{
+    char *o;
+    make_tree("/Documents/Tree");
+    assert(single("RD /Documents/Tree", &o) != 0); assert(fake_lookup("/Documents/Tree/top.txt") >= 0); free(o);   /* not empty */
+    audit_log[0] = 0;
+    assert(single("RD /S /Q /Documents/Tree", &o) == 0); free(o);
+    assert(fake_lookup("/Documents/Tree") < 0 && fake_lookup("/Documents/Tree/sub/deep.txt") < 0);
+    HAS(audit_log, "rd /s C:\\Documents\\Tree result=0");
+    /* without /Q: cmd's question; No keeps the tree, Yes removes it */
+    make_tree("/Documents/Tree");
+    assert(interactive(0, "RD /S Tree\nn\n", &o) == 0); HAS(o, "C:\\Documents\\Tree, Are you sure (Y/N)? "); free(o);
+    assert(fake_lookup("/Documents/Tree/sub/deep.txt") >= 0);
+    assert(interactive(0, "rmdir /s Tree\ny\n", &o) == 0); free(o);
+    assert(fake_lookup("/Documents/Tree") < 0);
+    assert(single("RD /S /Q /Documents/NoSuch", &o) == 2); HAS(o, "The system cannot find the file specified."); free(o);
+    assert(single("RD /S /Q C:\\", &o) != 0); free(o);   /* never a drive root */
+    /* DELTREE: Windows 98's question, /Y, files and wildcards */
+    make_tree("/Documents/Old1"); make_tree("/Documents/Old2");
+    assert(interactive(0, "DELTREE Old1\nn\n", &o) == 0); HAS(o, "Delete directory \"Old1\" and all its subdirectories? [yn] "); free(o);
+    assert(fake_lookup("/Documents/Old1/top.txt") >= 0);
+    audit_log[0] = 0;
+    assert(single("DELTREE /Y /Documents/Old*", &o) == 0); HAS(o, "Deleting Old1..."); HAS(o, "Deleting Old2..."); free(o);
+    assert(fake_lookup("/Documents/Old1") < 0 && fake_lookup("/Documents/Old2") < 0);
+    HAS(audit_log, "deltree C:\\Documents\\Old1 result=0"); HAS(audit_log, "deltree C:\\Documents\\Old2 result=0");
+    assert(fake_create("/Documents/loose.tmp", FM_FILE) >= 0);
+    assert(single("DELTREE /Y C:\\Documents\\loose.tmp", &o) == 0); free(o); assert(fake_lookup("/Documents/loose.tmp") < 0);
+    assert(single("DELTREE", &o) != 0); HAS(o, "The syntax of the command is incorrect."); free(o);
+    assert(single("DELTREE /?", &o) == 0); HAS(o, "DELTREE [/Y]"); free(o);
+    assert(single("RD /?", &o) == 0); HAS(o, "RD [/S] [/Q]"); free(o);
+}
+
 int main(void)
 {
     const char *tmp = getenv("TMPDIR");
@@ -383,6 +483,8 @@ int main(void)
     test_audit();
     test_remote_list();
     test_remote_session_registry();
+    test_completion_and_dir();
+    test_tree_removal();
     console_test_unlink(output_path);
     puts("terminal-console: PASS");
     return 0;

@@ -560,12 +560,45 @@ static __attribute__((noinline)) void uninstall_location(struct desk_uninstall_e
 /* fx-sshchk: Windows XP's Add or Remove Programs shows EstimatedSize, else
  * the size of the program's folder (R. Chen, The Old New Thing, 2004-07-09);
  * the same bounded walk sizes the DOS and native programs. */
+int cp_program_folder_stamp(const char *full,int64_t *stamp)
+{
+    struct stat st;if(stat(full,&st))return -errno;
+    if(!S_ISDIR(st.st_mode))return -ENOTDIR;
+    uint64_t h=1469598103934665603ull;
+#define STAMP_MIX(v) do{uint64_t x_=(uint64_t)(v);for(unsigned b_=0;b_<8;b_++){h^=(x_>>(8*b_))&0xffu;h*=1099511628211ull;}}while(0)
+    STAMP_MIX(st.st_mtime);
+    DIR *d=opendir(full);if(!d)return -errno;
+    struct dirent *e;unsigned count=0;char child[1024];
+    while((e=readdir(d)) && count<WALK_ENTRIES){
+        if(!strcmp(e->d_name,".") || !strcmp(e->d_name,".."))continue;
+        int n=snprintf(child,sizeof(child),"%s/%s",full,e->d_name);if(n<0 || n>=(int)sizeof(child))continue;
+        struct stat c;if(stat(child,&c))continue;
+        count++;for(const char *p=e->d_name;*p;p++)STAMP_MIX((unsigned char)*p);
+        STAMP_MIX(c.st_mtime);STAMP_MIX(c.st_size);
+    }
+    closedir(d);STAMP_MIX(count);
+#undef STAMP_MIX
+    *stamp=(int64_t)(h>>1);return 0;
+}
+/* fx-sshchk decision 5: Windows keeps the size it computed for a program in
+ * the ARPCache (HKLM\...\App Management\ARPCache\<Uninstall key>,
+ * "SlowInfoCache": size, last used) and computes it again only when the
+ * cached data is stale (R. Chen, "How does Add/Remove Programs get the size
+ * and other information?", The Old New Thing, 2004-07-09). Here the cache
+ * holds the size with the install folder's stamp; a changed folder (an
+ * update, a partial uninstall) walks again. */
 static void folder_size(struct cp_program_store *s,struct desk_uninstall_entry *entry)
 {
     if(entry->estimated_kb || !install_folder(entry->location))return;
     char full[1024];if(path(s,entry->location,full,sizeof(full)))return;
     uint64_t bytes=0;unsigned budget=WALK_ENTRIES;
-    if(!walk(full,WALK_DEPTH,&budget,0,&bytes))entry->disk_bytes=bytes;
+    int64_t stamp=0;int cacheable=entry->key[0] && strncmp(entry->key,"HKCU/",5) && !cp_program_folder_stamp(full,&stamp);
+    if(cacheable && s->size_cache_get && !s->size_cache_get(s->ctx,entry->key,stamp,&bytes)){entry->disk_bytes=bytes;return;}
+    s->size_walks++;
+    if(!walk(full,WALK_DEPTH,&budget,0,&bytes)){
+        entry->disk_bytes=bytes;
+        if(cacheable && s->size_cache_put)s->size_cache_put(s->ctx,entry->key,stamp,bytes);
+    }
 }
 /* fx-exeicons: the icon of a Windows program's entry, as a libdeskui file
  * icon key. DisplayIcon names it ("file[,index]": Windows Installer's
@@ -951,18 +984,9 @@ static int program_list(struct cp_program_store *s,struct desk_uninstall_entry *
         }
         if(closedir(d) && !e)e=-errno;if(e)return e;
     }
-    static const struct {const char *name,*location;} protected[]={
-        {N_("CiukiDOS kernel"),"/System/DOS/UNIFIED.IMG"},{N_("Windows service"),"/System/Win32/w32srv"},{N_("System fonts"),"/System/fonts"}};
-    for(unsigned i=0;i<sizeof(protected)/sizeof(*protected);i++){
-        struct desk_uninstall_entry candidate;
-        struct desk_uninstall_entry *r=&candidate;
-        *r=(struct desk_uninstall_entry){.kind=DESK_PROGRAM_NATIVE,.no_remove=1,.system_component=1};
-        snprintf(r->name,sizeof(r->name),"%s",_(protected[i].name));snprintf(r->location,sizeof(r->location),"%s",protected[i].location);
-        char full[1024];unsigned budget=WALK_ENTRIES;
-        int e=path(s,r->location,full,sizeof(full));if(e)return e;
-        e=walk(full,WALK_DEPTH,&budget,0,&r->disk_bytes);if(e && e!=-ENOENT)return e;
-        offer(s,out,cap,&n,r);
-    }
+    /* fx-sshchk lead decision 1: the CiukiDOS kernel, the Windows service and
+     * the system fonts are CiukiOS Setup components (components.c
+     * system_rows), not Install/Uninstall rows. */
     int owned=own_scan(s,out,cap,&n);if(owned)return owned;
     if(!s->paged)qsort(out,(unsigned)n,sizeof(*out),compare);
     if(n)out[0].inventory_more=s->overflow;

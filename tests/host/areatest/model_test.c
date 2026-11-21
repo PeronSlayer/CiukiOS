@@ -160,6 +160,62 @@ static void test_request(void)
     CHECK(!at_request_should_launch(NULL, 0, text, n, 1010, "", &got));                              /* no trial.cfg */
 }
 
+/* fx-sshchk item 6: a request runs exactly once, one run at a time, cancel. */
+static void test_run_record(void)
+{
+    const char *trial = "ssh=1\n";
+    struct at_request q1 = {.id = "635b6e89", .time = 1000}, q2 = {.id = "bfa280ed", .time = 1100}, out;
+    char r1[256], r2[256], text[AT_LINE_MAX];
+    size_t n1 = at_request_format(r1, sizeof(r1), &q1), n2 = at_request_format(r2, sizeof(r2), &q2);
+    struct at_run run, back;
+    memset(&run, 0, sizeof(run));
+    /* no record: the fresh request launches */
+    CHECK(at_watch_decide(&run, 0, trial, strlen(trial), r1, n1, NULL, 1010, &out) == AT_WATCH_LAUNCH && !strcmp(out.id, q1.id));
+    CHECK(at_watch_decide(&run, 0, "ssh=0\n", 6, r1, n1, NULL, 1010, &out) == AT_WATCH_IDLE);
+    CHECK(at_watch_decide(&run, 0, trial, strlen(trial), r1, n1, NULL, 1000 + AT_REQUEST_MAX_AGE_S + 1, &out) == AT_WATCH_IDLE);
+    /* the desktop records it (durably) before the launch */
+    strcpy(run.id, q1.id); run.state = AT_RUN_RUNNING; run.pid = 77; run.started = run.changed = 1010;
+    size_t n = at_run_format(text, sizeof(text), &run);
+    CHECK(n && !strcmp(text, "areatest-run format=1 id=635b6e89 state=running pid=77 started=1010 changed=1010 refused=- refused_time=0\n"));
+    CHECK(at_run_parse(&back, text, n) == 0 && !strcmp(back.id, q1.id) && back.state == AT_RUN_RUNNING && back.pid == 77 && !back.refused[0]);
+    /* restart within the freshness window (boot 53 re-ran 635b6e89 of boot 52):
+     * the new desktop adopts the record as interrupted and the id stays consumed */
+    CHECK(at_run_adopt(&back, 1200) == 1 && back.state == AT_RUN_INTERRUPTED && back.changed == 1200);
+    CHECK(at_run_adopt(&back, 1300) == 0);
+    CHECK(at_watch_decide(&back, 0, trial, strlen(trial), r1, n1, NULL, 1210, &out) == AT_WATCH_IDLE);
+    for (unsigned st = AT_RUN_RUNNING; st < AT_RUN_STATES; st++) {   /* any recorded state consumes the id */
+        back.state = st;
+        CHECK(at_run_consumed(&back, q1.id) && at_watch_decide(&back, 0, trial, strlen(trial), r1, n1, NULL, 1210, &out) == AT_WATCH_IDLE);
+    }
+    /* concurrent request: refused while the run is running, then consumed as refused */
+    run.state = AT_RUN_RUNNING;
+    CHECK(at_watch_decide(&run, 1, trial, strlen(trial), r2, n2, NULL, 1110, &out) == AT_WATCH_REFUSE && !strcmp(out.id, q2.id));
+    strcpy(run.refused, q2.id); run.refused_time = 1110;
+    n = at_run_format(text, sizeof(text), &run);
+    CHECK(at_run_parse(&back, text, n) == 0 && !strcmp(back.refused, q2.id) && back.refused_time == 1110);
+    CHECK(at_watch_decide(&back, 1, trial, strlen(trial), r2, n2, NULL, 1112, &out) == AT_WATCH_IDLE);
+    CHECK(at_watch_decide(&back, 0, trial, strlen(trial), r2, n2, NULL, 1300, &out) == AT_WATCH_IDLE);   /* not even after the run ended */
+    /* a record whose driver is gone does not block a new request */
+    memset(&run, 0, sizeof(run)); strcpy(run.id, q1.id); run.state = AT_RUN_ENDED;
+    CHECK(at_watch_decide(&run, 0, trial, strlen(trial), r2, n2, NULL, 1110, &out) == AT_WATCH_LAUNCH);
+    /* cancel: a pending request is consumed as cancelled, never launched */
+    CHECK(at_cancel_format(text, sizeof(text), q2.id, 1105) && !strcmp(text, "areatest-cancel format=1 id=bfa280ed time=1105\n"));
+    char cid[16];
+    CHECK(at_cancel_parse(text, strlen(text), cid) == 0 && !strcmp(cid, q2.id));
+    CHECK(at_watch_decide(&run, 0, trial, strlen(trial), r2, n2, cid, 1110, &out) == AT_WATCH_CANCEL);
+    CHECK(at_watch_decide(&run, 1, trial, strlen(trial), r2, n2, cid, 1110, &out) == AT_WATCH_CANCEL);
+    CHECK(!at_cancel_format(text, sizeof(text), "nothex!!", 1) && at_cancel_parse("areatest-cancel format=1 id=XYZ\n", 31, cid) == -1);
+    /* invalid records are no record */
+    static const char *const bad[] = {"areatest-run format=2 id=635b6e89 state=running pid=1 started=1 changed=1\n",
+        "areatest-run format=1 id=635b6e89 state=walking pid=1 started=1 changed=1\n",
+        "areatest-run format=1 id=- state=running pid=1 started=1 changed=1\n",
+        "areatest-run format=1 id=635b6e89 state=running pid=x started=1 changed=1\n",
+        "areatest-run format=1 id=635b6e89 state=running pid=1 started=1 changed=1 refused=zz\n", "garbage\n"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) CHECK(at_run_parse(&back, bad[i], strlen(bad[i])) == -1 && back.state == AT_RUN_NONE);
+    const char *none = "areatest-run format=1 id=- state=none pid=0 started=0 changed=0 refused=- refused_time=0\n";
+    CHECK(at_run_parse(&back, none, strlen(none)) == 0 && !at_run_consumed(&back, q1.id));
+}
+
 static void feed(struct at_slice *s, const char *line) { at_slice_line(s, &m, line, strlen(line)); }
 static void test_slice(void)
 {
@@ -630,6 +686,7 @@ int main(void)
     test_rows_and_report();
     test_deadline();
     test_request();
+    test_run_record();
     test_slice();
     test_windows();
     test_kernel();

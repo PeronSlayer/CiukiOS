@@ -36,6 +36,13 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertEqual(image.format_serial(epoch), 0x18172915)
         self.assertNotEqual(image.format_serial(epoch), image.format_serial(epoch + 1))
         self.assertNotEqual(image.format_serial(epoch), 0x1234ABCD)
+        # fx-sshchk decision 5: the MBR disk signature is per build, reproducible, never the Setup CD's
+        self.assertEqual(image.disk_signature(epoch), image.disk_signature(epoch))
+        self.assertNotEqual(image.disk_signature(epoch), image.disk_signature(epoch + 1))
+        self.assertNotIn(image.disk_signature(epoch), (0, 0x4B554943))
+        source = (ROOT / 'scripts/build_image.py').read_text()
+        self.assertIn('struct.pack_into("<I", mbr, 440, disk_signature(build_clock["utc_epoch"]))', source)
+        self.assertNotIn('struct.pack_into("<I", mbr, 440, 0x4B554943)', source)
         if not shutil.which('mkfs.fat'):
             self.skipTest('mkfs.fat missing')
         out = ROOT / 'build/host/image-serial'

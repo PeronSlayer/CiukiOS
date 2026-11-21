@@ -43,14 +43,15 @@ static void audit(struct terminal *t, const char *format, ...)
 
 /* ---- /? help: one row per command (struct term_usage_row: terminal.h) ---- */
 static const struct term_usage_row usages[] = {
-    {"DIR", N_("Lists the files and folders of a folder.\n\nDIR [drive:][path][filename]\n")},
+    {"DIR", N_("Lists the files and folders of a folder.\n\nDIR [drive:][path][filename] [/A[[:]attributes]] [/B] [/L] [/O[[:]sortorder]]\n    [/P] [/S] [/W] [/-C]\n\n  /A  D folders  H hidden  S system  R read-only  A archive  - prefix means not\n  /B  names only          /O  N name  E extension  G folders first  S size  D date\n  /S  every subfolder     /W  wide list   /P  one screen at a time   /-C  no separators\n")},
     {"CD", N_("Shows or changes the current folder.\n\nCD [drive:][path]\nCD ..\n")},
     {"COPY", N_("Copies files to another place.\n\nCOPY source destination\n")},
     {"MOVE", N_("Moves files and renames folders.\n\nMOVE source destination\n")},
     {"REN", N_("Renames a file or folder.\n\nREN [drive:][path]name newname\n")},
     {"DEL", N_("Deletes files.\n\nDEL [drive:][path]names\n")},
     {"MD", N_("Creates a folder.\n\nMD [drive:]path\n")},
-    {"RD", N_("Removes an empty folder.\n\nRD [drive:]path\n")},
+    {"RD", N_("Removes a folder.\n\nRD [/S] [/Q] [drive:]path\n\n  /S  Removes the folder with all its files and subfolders.\n  /Q  Quiet mode: does not ask before removing a tree with /S.\n")},
+    {"DELTREE", N_("Deletes a directory and all the subdirectories and files in it.\n\nDELTREE [/Y] [drive:]path [[drive:]path[...]]\n\n  /Y  Suppresses prompting to confirm you want to delete the subdirectory.\n")},
     {"TYPE", N_("Shows the contents of text files.\n\nTYPE [drive:][path]filename\n")},
     {"CLS", N_("Clears the screen.\n\nCLS\n")},
     {"ECHO", N_("Shows a message, or turns command echoing on or off.\n\nECHO [ON | OFF]\nECHO [message]\n")},

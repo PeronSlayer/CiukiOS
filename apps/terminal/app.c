@@ -366,7 +366,7 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
     if(child && t->child_eof)return;
     if(t->output_focus && (e->key==DU_KEY_DELETE || e->key==DU_KEY_BACKSPACE))return;
     if(e->key==DU_KEY_ENTER) { if(child)child_submit(t); else term_submit(t); return; }
-    if(e->key==DU_KEY_TAB) { if(!child)term_complete(t); return; }
+    if(e->key==DU_KEY_TAB) { if(!child)term_complete_cycle(t,(e->modifiers&DU_SHIFT)!=0); return; }   /* fx-sshchk item 7: Shift+Tab cycles back */
     if(e->key==DU_KEY_PGUP || e->key==DU_KEY_PGDN) {
         if(e->key==DU_KEY_PGUP)t->top=t->top>t->rows ? t->top-t->rows : 0; else t->top+=t->rows;
         t->follow=0; update(t); return;

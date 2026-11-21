@@ -10,10 +10,6 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
 #: apps/terminal/admin.c
-msgid "Lists the files and folders of a folder.\n\nDIR [drive:][path][filename]\n"
-msgstr "Elenca i file e le cartelle di una cartella.\n\nDIR [unità:][percorso][nomefile]\n"
-
-#: apps/terminal/admin.c
 msgid "Shows or changes the current folder.\n\nCD [drive:][path]\nCD ..\n"
 msgstr "Visualizza o cambia la cartella corrente.\n\nCD [unità:][percorso]\nCD ..\n"
 
@@ -36,10 +32,6 @@ msgstr "Elimina file.\n\nDEL [unità:][percorso]nomi\n"
 #: apps/terminal/admin.c
 msgid "Creates a folder.\n\nMD [drive:]path\n"
 msgstr "Crea una cartella.\n\nMD [unità:]percorso\n"
-
-#: apps/terminal/admin.c
-msgid "Removes an empty folder.\n\nRD [drive:]path\n"
-msgstr "Rimuove una cartella vuota.\n\nRD [unità:]percorso\n"
 
 #: apps/terminal/admin.c
 msgid "Shows the contents of text files.\n\nTYPE [drive:][path]filename\n"
@@ -2049,11 +2041,6 @@ msgstr "Accesso negato: %s è di sola lettura (usare /R).\n"
 
 #: apps/terminal/admin_system.c
 #, c-format
-msgid "File creation error - %s.\n"
-msgstr "Errore di creazione del file - %s.\n"
-
-#: apps/terminal/admin_system.c
-#, c-format
 msgid "Invalid switch - %s\n"
 msgstr "Opzione non valida - %s\n"
 
@@ -3394,3 +3381,87 @@ msgstr "%llu byte"
 #, c-format
 msgid "The installed Windows programs could not be read: %s\n"
 msgstr "Impossibile leggere i programmi Windows installati: %s\n"
+
+#: apps/terminal/commands.c
+msgid "Lists the files and folders of a folder.\n\nDIR [drive:][path][filename] [/A[[:]attributes]] [/B] [/L] [/O[[:]sortorder]]\n    [/P] [/S] [/W] [/-C]\n\n  /A  D folders  H hidden  S system  R read-only  A archive  - prefix means not\n  /B  names only          /O  N name  E extension  G folders first  S size  D date\n  /S  every subfolder     /W  wide list   /P  one screen at a time   /-C  no separators\n"
+msgstr "Elenca i file e le cartelle di una cartella.\n\nDIR [unità:][percorso][nomefile] [/A[[:]attributi]] [/B] [/L] [/O[[:]ordinamento]]\n    [/P] [/S] [/W] [/-C]\n\n  /A  D cartelle  H nascosti  S di sistema  R sola lettura  A archivio  - davanti significa no\n  /B  solo i nomi         /O  N nome  E estensione  G prima le cartelle  S dimensione  D data\n  /S  tutte le sottocartelle  /W  elenco su colonne  /P  una schermata alla volta  /-C  senza separatori\n"
+
+#: apps/terminal/commands.c
+msgid "Removes a folder.\n\nRD [/S] [/Q] [drive:]path\n\n  /S  Removes the folder with all its files and subfolders.\n  /Q  Quiet mode: does not ask before removing a tree with /S.\n"
+msgstr "Rimuove una cartella.\n\nRD [/S] [/Q] [unità:]percorso\n\n  /S  Rimuove la cartella con tutti i suoi file e le sottocartelle.\n  /Q  Modalità silenziosa: non chiede conferma prima di rimuovere un albero con /S.\n"
+
+#: apps/terminal/commands.c
+msgid "Deletes a directory and all the subdirectories and files in it.\n\nDELTREE [/Y] [drive:]path [[drive:]path[...]]\n\n  /Y  Suppresses prompting to confirm you want to delete the subdirectory.\n"
+msgstr "Elimina una directory con tutte le sottodirectory e i file in essa contenuti.\n\nDELTREE [/Y] [unità:]percorso [[unità:]percorso[...]]\n\n  /Y  Non chiede conferma prima di eliminare la sottodirectory.\n"
+
+#: apps/terminal/commands.c
+msgid "File creation error - %s: %s.\n"
+msgstr "Errore durante la creazione del file - %s: %s.\n"
+
+#: apps/terminal/commands.c
+msgid "Unable to create directory - %s: %s\n"
+msgstr "Impossibile creare la directory - %s: %s\n"
+
+#: apps/terminal/commands.c
+msgid "%s is required by CiukiOS and cannot be removed.\n"
+msgstr "%s è richiesto da CiukiOS e non può essere rimosso.\n"
+
+#: apps/terminal/commands.c
+msgid "Required"
+msgstr "Richiesto"
+
+#: apps/terminal/commands.c
+msgid "The syntax of the command is incorrect.\n"
+msgstr "Sintassi del comando errata.\n"
+
+#: apps/terminal/commands.c
+msgid "File not found\n"
+msgstr "File non trovato\n"
+
+#: apps/terminal/commands.c
+msgid "The system cannot find the file specified.\n"
+msgstr "Impossibile trovare il file specificato.\n"
+
+#: apps/terminal/commands.c
+msgid "The directory name is invalid.\n"
+msgstr "Nome di directory non valido.\n"
+
+#: apps/terminal/commands.c
+msgid "The process cannot access the file because it is being used by another process.\n"
+msgstr "Impossibile accedere al file. Il file è utilizzato da un altro processo.\n"
+
+#: apps/terminal/commands.c
+msgid "%s, Are you sure (Y/N)? "
+msgstr "%s, Procedere? (S/N) "
+
+#: apps/terminal/commands.c
+msgid "Delete directory \"%s\" and all its subdirectories? [yn] "
+msgstr "Eliminare la directory \"%s\" e tutte le sue sottodirectory? [sn] "
+
+#: apps/terminal/commands.c
+msgid "Delete file \"%s\"? [yn] "
+msgstr "Eliminare il file \"%s\"? [sn] "
+
+#: apps/terminal/commands.c
+msgid "Deleting %s...\n"
+msgstr "Eliminazione di %s in corso...\n"
+
+#: apps/terminal/commands.c
+msgid " Directory of %s\n\n"
+msgstr " Directory di %s\n\n"
+
+#: apps/terminal/commands.c
+msgid " Volume in drive %c has no label.\n"
+msgstr " Il volume nell'unità %c non ha etichetta.\n"
+
+#: apps/terminal/commands.c
+msgid "     Total Files Listed:\n"
+msgstr "     Totale file elencati:\n"
+
+#: apps/terminal/commands.c
+msgid "Invalid switch - \"%s\".\n"
+msgstr "Opzione non valida - \"%s\".\n"
+
+#: apps/terminal/commands.c
+msgid "File Not Found\n"
+msgstr "File non trovato\n"

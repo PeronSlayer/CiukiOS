@@ -57,6 +57,21 @@ static void link_file(const char *rel,const char *name,const char *target)
     struct desk_launch_record r={.show=1};strcpy(r.label,name);strcpy(r.target,target);
     uint8_t b[4096];unsigned n=desk_link_encode(&r,b,sizeof(b));assert(n);file(rel,b,n);
 }
+/* fx-sshchk decision 5: an in-memory ARPCache. */
+static struct { char key[260]; int64_t stamp; uint64_t bytes; } cache[8];
+static unsigned cached; static int cache_refuse;
+static int cache_get(void *ctx,const char *key,int64_t stamp,uint64_t *bytes)
+{
+    (void)ctx;for(unsigned i=0;i<8;i++)if(cache[i].key[0] && !strcmp(cache[i].key,key)){if(cache[i].stamp!=stamp)return -ESTALE;*bytes=cache[i].bytes;return 0;}
+    return -ENOENT;
+}
+static void cache_put(void *ctx,const char *key,int64_t stamp,uint64_t bytes)
+{
+    (void)ctx;if(cache_refuse)return;
+    for(unsigned i=0;i<8;i++)if(!cache[i].key[0] || !strcmp(cache[i].key,key)){
+        if(!cache[i].key[0])cached++;
+        snprintf(cache[i].key,sizeof(cache[i].key),"%s",key);cache[i].stamp=stamp;cache[i].bytes=bytes;return;}
+}
 static struct desk_uninstall_entry entries[64];
 static int inventory(void)
 {
@@ -96,7 +111,7 @@ int main(int argc,char **argv)
         for(unsigned k=0;k<sizeof(never)/sizeof(*never);k++)
             if(named(n,never[k])){fprintf(stderr,"unexpected row: %s\n",never[k]);assert(0);}
         const struct desk_uninstall_entry *hl=named(n,"Half-Life"),*worms=named(n,"Worms Armageddon"),*q3=named(n,"Quake III Arena Demo");
-        assert(hl && worms && q3 && named(n,"MyTool") && named(n,"DOOM (shareware)") && named(n,"System fonts"));
+        assert(hl && worms && q3 && named(n,"MyTool") && named(n,"DOOM (shareware)") && !named(n,"System fonts") && !named(n,"CiukiDOS kernel"));   /* decision 1 */
         assert(hl->kind==DESK_PROGRAM_WIN32 && !strcmp(hl->location,"/SIERRA/Half-Life") && hl->disk_bytes>=200000 && !hl->no_remove);
         assert(!strcmp(worms->location,"/Team17/Worms Armageddon") && worms->disk_bytes>=150000);
         assert(!strcmp(q3->location,"/Q3Ademo") && q3->disk_bytes>=300000);
@@ -109,5 +124,19 @@ int main(int argc,char **argv)
     int n=inventory();assert(n>0 && store.registry_state==-EPIPE && !named(n,"Half-Life") && named(n,"MyTool"));
     registry_error=0;n=inventory();assert(store.registry_state==0 && named(n,"Half-Life"));
     puts("PASS fx-sshchk an unreachable Uninstall registry is reported (registry_state), never passed off as no Windows programs");
+    /* fx-sshchk decision 5: the ARPCache. A second scan reads the sizes from the cache;
+     * a changed install folder is walked again; an unwritable cache (a standard user) still sizes. */
+    store.size_cache_get=cache_get;store.size_cache_put=cache_put;
+    store.size_walks=0;n=inventory();
+    unsigned first=store.size_walks;assert(first>=3 && cached>=3);
+    const struct desk_uninstall_entry *hl=named(n,"Half-Life");assert(hl);uint64_t hl_bytes=hl->disk_bytes;assert(hl_bytes>=200000);
+    store.size_walks=0;n=inventory();assert(store.size_walks==0);
+    hl=named(n,"Half-Life");assert(hl && hl->disk_bytes==hl_bytes);
+    sized("/SIERRA/Half-Life/update.pak",50000);   /* an update writes into the folder */
+    store.size_walks=0;n=inventory();assert(store.size_walks==1);
+    hl=named(n,"Half-Life");assert(hl && hl->disk_bytes>=hl_bytes+50000);
+    cache_refuse=1;cached=0;for(unsigned i=0;i<sizeof(cache)/sizeof(*cache);i++)cache[i].key[0]=0;
+    store.size_walks=0;n=inventory();assert(store.size_walks>=3 && !cached && named(n,"Worms Armageddon")->disk_bytes>=150000);
+    puts("PASS fx-sshchk decision 5: program sizes cached (ARPCache) and walked again when the install folder changes");
     return 0;
 }

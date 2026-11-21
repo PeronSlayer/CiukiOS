@@ -206,6 +206,17 @@ static void test_xcopy(void)
     SINGLE("XCOPY", 4); HAS(o, "Invalid number of parameters"); free(o);
     SINGLE("XCOPY /Src /Dst7 /Q:x", 4); HAS(o, "Invalid switch - /Q:x"); free(o);
     SINGLE("XCOPY /?", 0); HAS(o, "/EXCLUDE"); free(o);
+    /* fx-sshchk item 8: /I creates the whole destination path, as Windows (T23Backup did not exist) */
+    SINGLE("XCOPY /Src /Documents/T23Backup/Deep/SRC /E /I /H /Y", 0);
+    HAS(o, "4 File(s) copied"); assert(fake_lookup("/Documents/T23Backup/Deep/SRC/sub/c.txt") >= 0 && fake_lookup("/Documents/T23Backup/Deep/SRC/empty") >= 0);
+    free(o);
+    SINGLE("XCOPY /Src/a.txt /Documents/New1/New2/ /I /Y", 0);   /* a single file into a new folder chain */
+    HAS(o, "1 File(s) copied"); assert(fake_lookup("/Documents/New1/New2/a.txt") >= 0); free(o);
+    /* the errors name the folder or the file */
+    assert(fake_create("/RO", FM_DIR) >= 0); snprintf(fake_readonly, sizeof(fake_readonly), "/RO");
+    SINGLE("XCOPY /Src /RO/x/y /E /I /Y", 4); HAS(o, "Unable to create directory - C:\\RO\\x: "); free(o);
+    SINGLE("XCOPY /Src/a.txt C:\\RO /Y", 5); HAS(o, "File creation error - C:\\RO\\a.txt: "); free(o);
+    fake_readonly[0] = 0;
 }
 static void test_cleanmgr(void)
 {

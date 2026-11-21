@@ -27,7 +27,7 @@ static const char help_text[] =
     "  ciuki-run --list          the tools and programs; ciuki-ps lists the running processes\n"
     "  ciuki-stop <pid|name>     end a process\n"
     "  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n"
-    "  ciuki-areatest run|start|wait|report|status|shots   the area self-test (trial machines;\n"
+    "  ciuki-areatest run|start|wait|report|status|shots|cancel   the area self-test (trial machines;\n"
     "                            report and screenshots in /Documents/SelfTest)\n"
     "  reboot (ciuki-reboot)     restart the machine now  shutdown   power off now\n"
     "Every other command is the CiukiOS command prompt's (HELP, DIR, COPY, TASKLIST, SHUTDOWN /R /T 60,\n"
@@ -94,11 +94,25 @@ static int cmd_type(struct shell *s, const char *path)
 /* The client's scp server side: `scp -t <dir>` (upload) or `-f <path>`
  * (download). scp runs under the administrator's credential, so the kernel
  * refuses protected paths; paths.c refuses them first with a message
- * (destinations /Documents or a profile, -r only there). Every spelling
- * reaches this check: SCP, ciuki-run scp, ciuki-run SCP. */
-static int cmd_scp(struct shell *s, int argc, char *argv[])
+ * (uploads under /Documents or a profile; fx-sshchk item 8: downloads,
+ * recursive ones too, wherever the administrator may read). Every spelling
+ * reaches this check: SCP, ciuki-run scp, ciuki-run SCP. The path is the
+ * last word (shell_scp_split keeps "/Program Files" whole) in cmd's
+ * namespace (shell_scp_path: C:\Games, ~/Documents); scp gets its POSIX
+ * form. */
+int shell_scp_command(struct shell *s, int argc, char *argv[])
 {
     const char *path, *why;
+    char converted[512];
+    if (!s->admin) { shell_printf(s, _("%s: administrator account required\n"), argv[0]); return 126; }
+    if (argc >= 2 && argv[argc - 1][0] != '-') {
+        if (shell_scp_path(argv[argc - 1], converted, sizeof(converted))) {
+            shell_printf(s, _("scp: refused: %s\n"), _("invalid path (.. or no home folder)"));
+            shell_audit(s, "refused scp invalid path");  /* l10n-ignore */
+            return 126;
+        }
+        argv[argc - 1] = converted;
+    }
     if (!shell_scp_allowed(argc - 1, argv + 1, &path, &why)) {
         shell_printf(s, _("scp: refused: %s\n"), _(why));
         shell_audit(s, "refused scp %s", why);  /* l10n-ignore */
@@ -123,6 +137,9 @@ static int power(struct shell *s, uint32_t action, const char *what)
 int shell_execute(struct shell *s, int argc, char *argv[])
 {
     const char *c = argv[0];
+    /* fx-sshchk item 8: scp's path may be a drive letter path (C:\\x); its own checks follow the conversion */
+    if (IS("scp")) return shell_scp_command(s, argc, argv);
+    if (IS("ciuki-run") && argc > 1 && shell_name_equal(argv[1], "scp")) return shell_scp_command(s, argc - 1, argv + 1);
     /* Defence in depth: no '\\', ':' or '..' in any argument (the kernel's
      * policy under the administrator credential is the real boundary). */
     for (int i = 1; i < argc; i++)
@@ -154,7 +171,6 @@ int shell_execute(struct shell *s, int argc, char *argv[])
         if (!shell_path_writable(argv[1])) return protected_path(s, "ciuki-screenshot", argv[1]);
         return shell_screenshot(s, argv[1]);
     }
-    if (IS("scp")) return cmd_scp(s, argc, argv);
     if (IS("ciuki-stop")) {
         if (argc < 2) { shell_write(s, _("usage: ciuki-stop <pid|name>\n")); return 2; }
         return shell_stop(s, argv[1]);
@@ -164,7 +180,6 @@ int shell_execute(struct shell *s, int argc, char *argv[])
     if (IS("ciuki-run")) {
         if (argc < 2) { shell_write(s, _("usage: ciuki-run <program> [args] | ciuki-run --list\n")); return 2; }
         if (!strcmp(argv[1], "--list")) { int e = cmd_dir(s, SHELL_COMMAND_DIR); return cmd_dir(s, "/Programs") | e; }
-        if (shell_name_equal(argv[1], "scp")) return cmd_scp(s, argc - 1, argv + 1);
         return shell_run_program(s, argv[1], argc - 2, argv + 2, true);
     }
     if (IS("ciuki-update")) return shell_run_program(s, "ciuki-update", argc - 1, argv + 1, s->pty);

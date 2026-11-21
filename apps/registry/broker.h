@@ -23,6 +23,10 @@ struct rb_authority {
     int (*retain)(void *,uintptr_t);
     void (*release)(void *,uintptr_t);
     int (*inspect)(void *,uintptr_t,struct rb_identity *);
+    /* fx-sshchk decision 3, optional: the committed account record of `uid`
+     * (profile root, name), for an administrator's REG LOAD of a user who is
+     * not logged on. 0 or negative errno; NULL refuses such loads. */
+    int (*account)(void *,uint32_t uid,struct rb_identity *,int *enabled);
 };
 struct rb_storage {
     void *context;
@@ -46,6 +50,7 @@ struct rb_link {
     uint64_t snapshot_token;
     struct rb_identity snapshot_identity;
     struct rb_identity identity;
+    unsigned mounts;   /* fx-sshchk decision 3: the w32srv user-hive mounts (bits) this link holds */
 };
 struct rb_checker;
 struct rb_recovery;
@@ -81,6 +86,10 @@ uint32_t rb_flush(struct rb_broker *);
  * after 5 s, and retain the broker until a later attempt succeeds. */
 struct rb_stop { uint64_t started, next_try; unsigned begun; uint32_t error; };
 int rb_stop_step(struct rb_broker *,struct rb_stop *,uint64_t now);
+/* fx-sshchk decision 3: the primary hive is the console user's (or the
+ * first user's); every other user's own hive is mounted beside it under
+ * HKU\<SID> while one of their links lives (wr_mount_profile), and an
+ * administrator's HKU\<SID> access loads a user who is not logged on. */
 /* Single active interactive session, as frozen by the security contract.
  * The caller provides an already broker-loaded private hive. No path or uid
  * can be chosen by request bytes. Bind only while no client links exist. */

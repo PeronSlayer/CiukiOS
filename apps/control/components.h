@@ -19,6 +19,7 @@ struct cp_component {
     uint64_t bytes;
     unsigned files, present, pending; /* file/verification state disagreement */
     unsigned retry_action; /* 0: none, 1: remove, 2: add; private durable callback intent */
+    unsigned required; /* fx-sshchk decision 1: a CiukiOS system part, always installed, never removed */
 };
 struct cp_component_store {
     const char *root; /* empty natively; host fixture prefix */

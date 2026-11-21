@@ -91,7 +91,7 @@ int main(int argc,char **argv)
         }
         if(!page[0].inventory_more)break;
     }while(1);
-    assert(total==count+3+45 && explicit_dos==1); /* registry-owned directory never leaks onto a later native page */
+    assert(total==count+45 && explicit_dos==1); /* registry-owned directory never leaks onto a later native page; fx-sshchk decision 1: no protected system rows */
     /* A successful uninstaller has already removed the whole custom root. */
     char directory[1024];full("/Custom/Gone",directory);assert(!mkdir(directory,0700));
     write_file("/Custom/Gone/APP.EXE","removed by uninstaller");

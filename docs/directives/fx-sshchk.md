@@ -80,3 +80,26 @@ Same engine as the desktop Terminal window, so fix both front-ends:
   Implement RD /S [/Q] (Windows 2000+/XP semantics, confirmation prompt without /Q) and DELTREE [/Y] (Windows 98
   COMMAND.COM), both on the same delete path as Files (Recycle Bin rules as Windows: the command line deletes
   permanently), audited for administrators over SSH.
+
+## Lead decisions on round 1 (2026-11-21 17:33) — round 2: items 6, 7, 8 and the gaps
+
+Round 1 (items 1-4) is committed on wt/sshchk (b5d10c9a0); the lead merges it after the full-suite run on the
+integration tree. Items 6, 7 and 8 above were appended while round 1 ran and are not done: implement them completely
+(self-test request run once/one at a time/status+cancel; Windows Tab completion and DIR format, mnt/dev hidden+system;
+scp recursive for administrators anywhere the kernel allows and paths with spaces, scp/cmd path namespace; XCOPY
+intermediate folders and named errors; DIR /S; RD /S [/Q] and DELTREE [/Y]).
+Decisions:
+1. Built-in programs out of Add/Remove: accepted. The three protected CiukiOS entries move to the Windows Setup
+   (CiukiOS Setup) tab with the other system components, as Windows 98 lists its components there.
+2. No serial change at first boot: accepted (Windows never renumbers an imaged disk; Setup CD installs keep their own).
+3. Another user's per-user settings over SSH must not answer "not found": read and write that user's own hive the way
+   Windows does with REG LOAD of the user's NTUSER.DAT (the fx-sshcmd decision: "written to that user's profile and
+   apply at the next logon"), and the default profile only for users who never logged on. Close the related gap: the
+   registry service keeps every logged-on user's profile loaded at once (Windows HKEY_USERS), so a second user
+   logged on (console + SSH, or two SSH users) uses their own settings.
+4. SYSTEM requests served with full rights: accepted only when the identity comes from the kernel credential (not a
+   claim in the request); add a test that a non-SYSTEM caller cannot obtain it.
+5. Gaps: cache program sizes (Windows' ARP cache, HKLM\...\App Management\ARPCache: size and last-used, refreshed when
+   the install folder changes); unique MBR disk signature per build (same reproducible rule as the serial) and a
+   random one written by Setup CD installs (Windows Setup), existing installations unchanged.
+6. Suites green, classification pass, report build/codex/fx-sshchk-report.md with the SSH re-checks.

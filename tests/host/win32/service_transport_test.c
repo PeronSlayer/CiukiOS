@@ -275,7 +275,7 @@ int main(int argc,char **argv)
     RTL_CRITICAL_SECTION lock={0};struct w32_peb peb={.FastPebLock=&lock};struct w32_teb teb={.ProcessEnvironmentBlock=&peb};w32_model_teb=&teb;
     struct wr_io io;wr_posix_io(&io,argv[1]);assert(wr_init(&server,&io,0));disk_io=io;
     server.io=(struct wr_io){NULL,mapped_read,mapped_write,mapped_patch,mapped_sync,mapped_log};server.secured=1;server.subject.uid=1000;server.subject.session=1;
-    struct rb_authority authority={NULL,role,retain,release,inspect};struct rb_storage storage={.read=read_root,.write=write_root};
+    struct rb_authority authority={NULL,role,retain,release,inspect,NULL};struct rb_storage storage={.read=read_root,.write=write_root};
     assert(!rb_init(&broker,&authority,&storage,&server));
     installer_fixture();cache_fixture();unsigned initial_requests=requests;
     for(unsigned i=0;i<12;i++)assert(!request());assert(requests==initial_requests+12&&connections==1&&!locked);

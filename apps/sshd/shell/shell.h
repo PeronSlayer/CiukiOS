@@ -73,6 +73,11 @@ int shell_path_protected(const char *path);
 int shell_path_readable(const char *path);
 int shell_path_writable(const char *path);
 int shell_scp_allowed(int argc, char *argv[], const char **path, const char **why);
+/* fx-sshchk item 8: scp's command line (the path is the rest of the line,
+ * spaces included) and its path namespace (drive letters, '\\', ~, home). */
+int shell_scp_split(char *line, char *argv[], int capacity);
+int shell_scp_path(const char *in, char *out, size_t capacity);
+int shell_scp_command(struct shell *s, int argc, char *argv[]);
 int shell_name_equal(const char *a, const char *b);
 /* Where the command-line tools live (C:\WINDOWS\COMMAND, the image's spelling). */
 #define SHELL_COMMAND_DIR "/WINDOWS/COMMAND"

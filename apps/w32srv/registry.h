@@ -35,11 +35,29 @@ struct wr_io {
     void (*log)(void *, const char *);
 };
 #define WR_LIVE 64u
+/* fx-sshchk lead decision 3: HKEY_USERS holds every logged-on user's hive at
+ * once (Microsoft Learn, "HKEY_USERS": "the default user profile and the
+ * user profiles of users who are currently logged on"), and an
+ * administrator reads and writes another user's settings in that user's own
+ * hive as REG LOAD of the user's NTUSER.DAT does. Hive 1 stays the primary
+ * (console) user's; hives WR_HIVE_MOUNT.. hold the other users' (secondary
+ * mounts, wr_mount_profile): the user's HKU\<SID> branch is linked under
+ * HKU and the rest of that file is kept aside (`stash`) so that the file is
+ * written back whole. Hives 2 and 3 are HKCC and HKDD (volatile). */
+#define WR_MOUNTS 4u
+#define WR_HIVE_MOUNT 4u
+#define WR_HIVES (WR_HIVE_MOUNT + WR_MOUNTS)
+#define WR_PERSISTENT(h) ((h) < 2u || ((h) >= WR_HIVE_MOUNT && (h) < WR_HIVES))
+struct wr_mount {
+    uint32_t uid; int used, created;
+    char path[128], branch[96];
+    struct wr_key *stash;      /* the file's other keys, never linked into the tree */
+};
 struct wr_end;
 struct wr_server {
     struct wr_key *keys, *roots[4];
     struct wr_handle *handles;
-    struct wr_hive hive[2];
+    struct wr_hive hive[WR_HIVES];
     struct wr_io io;
     char user_path[128], user_name[32];
     uint32_t next_id, reserved_id, profile_owner;
@@ -85,6 +103,7 @@ struct wr_server {
     struct wr_end *ending;
     struct wr_power *power_query;
     struct wr_power *power;   /* G11: the WM_POWERBROADCAST in progress */
+    struct wr_mount *mounts;  /* fx-sshchk decision 3: WR_MOUNTS records, allocated on first mount */
 };
 int wr_init(struct wr_server *, const struct wr_io *, uint64_t now);
 int wr_user_start(struct wr_server *,struct wr_io *,char directory[160],uint64_t now);
@@ -116,6 +135,18 @@ void wr_identity_sync(struct wr_server *);
 int wr_load(struct wr_server *);
 int wr_load_hive(struct wr_server *, unsigned);
 uint32_t wr_select_profile(struct wr_server *, const char *, const char *);
+/* fx-sshchk decision 3: loads the profile hive at `root` (secured servers
+ * only) and links its HKU\<branch> beside the primary user's; a profile
+ * with no hive yet (a user who never logged on) gets the default user
+ * profile, written to the profile only when something changes in it.
+ * 0 and *slot, 183 when the branch is already loaded (primary or mounted;
+ * *slot is the mount or WR_MOUNTS for the primary), 8 when every mount is
+ * in use, 87 for invalid arguments, 1016 for an unreadable hive. */
+uint32_t wr_mount_profile(struct wr_server *, uint32_t uid, const char *branch, const char *root, unsigned *slot);
+/* Commits the mount, closes every handle into its keys and removes it. */
+uint32_t wr_unmount_profile(struct wr_server *, unsigned slot);
+/* The mount that holds `branch` (an HKU child name), or -1. */
+int wr_mount_find(const struct wr_server *, const char *branch);
 uint32_t wr_commit(struct wr_server *, unsigned);
 int wr_directory_init(struct wr_server *);
 void wr_directory_free(struct wr_server *);

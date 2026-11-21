@@ -18,6 +18,7 @@
 #include "../areatest/model.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -31,8 +32,12 @@ _Static_assert(SH_ACT_SUBMENU == AT_MENU_ACT_SUBMENU && SH_ITEM_SEPARATOR == AT_
 static struct {
     int checked, enabled, claim;
     uint64_t next_ns;
-    long long mtime; long long size;
-    char last_id[16];
+    /* fx-sshchk item 6: the durable run record (model.h AT_RUN_PATH), loaded
+     * once per desktop instance; `mine` while the run it names was started by
+     * this instance, `cancel_ns` when a cancel for it was honoured. */
+    int loaded, mine;
+    struct at_run run;
+    uint64_t cancel_ns, launch_ns;
     int frames_client;
     uint32_t frames_serial, frames_pid;
 } watch = {.frames_client = -1};
@@ -53,6 +58,64 @@ static ssize_t read_small(const char *path, char *buffer, size_t cap)
     return (ssize_t)done;
 }
 
+/* Writes the run record durably (temporary file, fsync, rename): 0 or -errno.
+ * A request is started only after its record is on disk, so a restart or a
+ * crash right after the launch never starts it again. */
+static int run_store(const struct at_run *r)
+{
+    char text[AT_LINE_MAX];
+    size_t n = at_run_format(text, sizeof(text), r);
+    if (!n) return -EINVAL;
+    (void)mkdir(AT_REPORT_DIR, 0777);
+    int fd = open(AT_RUN_PATH ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) return -errno;
+    size_t done = 0; int e = 0;
+    while (done < n) {
+        ssize_t w = write(fd, text + done, n - done);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) { e = w < 0 ? -errno : -EIO; break; }
+        done += (size_t)w;
+    }
+    if (!e && fsync(fd)) e = -errno;
+    if (close(fd) && !e) e = -errno;
+    if (!e && rename(AT_RUN_PATH ".tmp", AT_RUN_PATH)) e = -errno;
+    if (e) (void)unlink(AT_RUN_PATH ".tmp");
+    return e;
+}
+static int pid_alive(uint32_t pid) { return pid && (!kill((pid_t)pid, 0) || errno != ESRCH); }
+#define LAUNCH_WAIT_NS 60000000000ull   /* a queued launch (PID 0) has this long to connect */
+/* Whether this desktop's driver still runs. A queued launch returns PID 0;
+ * its PID is the `selftest` client's once it connects. */
+static int driver_alive(struct desktop *d)
+{
+    if (!watch.mine || watch.run.state != AT_RUN_RUNNING) return 0;
+    for (int i = 0; !watch.run.pid && i < DESK_CLIENTS; i++)
+        if (d->clients[i].channel >= 0 && d->clients[i].selftest && d->clients[i].pid) watch.run.pid = d->clients[i].pid;
+    if (watch.run.pid) return pid_alive(watch.run.pid);
+    return d->now_ns - watch.launch_ns < LAUNCH_WAIT_NS;
+}
+static void run_set(unsigned state, uint64_t now)
+{
+    watch.run.state = state; watch.run.changed = now;
+    int e = run_store(&watch.run);
+    fprintf(stderr, "[desktop] areatest run id=%s state=%s pid=%u store=%d\n", watch.run.id, at_run_state_name(state), (unsigned)watch.run.pid, e);
+}
+/* The driver of the running request: ask its window to close (the driver stops
+ * after the current step and writes its report), terminate it after the grace. */
+static void run_cancel(struct desktop *d, uint64_t now)
+{
+    if (!watch.cancel_ns) {
+        watch.cancel_ns = d->now_ns ? d->now_ns : 1;
+        for (int i = 0; i < DESK_CLIENTS; i++)
+            if (d->clients[i].channel >= 0 && d->clients[i].selftest && d->clients[i].window) desk_request_close(d, i);
+        fprintf(stderr, "[desktop] areatest cancel id=%s pid=%u\n", watch.run.id, (unsigned)watch.run.pid);
+        return;
+    }
+    if (watch.run.pid && d->now_ns - watch.cancel_ns >= (uint64_t)AT_CANCEL_GRACE_S * 1000000000ull && kill((pid_t)watch.run.pid, SIGTERM) == 0)
+        fprintf(stderr, "[desktop] areatest cancel id=%s terminated after %u s\n", watch.run.id, AT_CANCEL_GRACE_S);
+    (void)now;
+}
+
 void desk_areatest_poll(struct desktop *d)
 {
     if (!watch.checked) {
@@ -64,18 +127,56 @@ void desk_areatest_poll(struct desktop *d)
     }
     if (!watch.enabled || d->now_ns < watch.next_ns) return;
     watch.next_ns = d->now_ns + POLL_NS;
-    struct stat st;
-    if (stat(AT_REQUEST_PATH, &st)) return;
-    if ((long long)st.st_mtime == watch.mtime && (long long)st.st_size == watch.size) return;
-    watch.mtime = (long long)st.st_mtime; watch.size = (long long)st.st_size;
-    char request[AT_LINE_MAX], trial[1024];
+    uint64_t now = (uint64_t)time(NULL);
+    char request[AT_LINE_MAX], trial[1024], text[AT_LINE_MAX], cancel[16] = "";
+    if (!watch.loaded) {
+        /* fx-sshchk item 6: the record survives this desktop; a run an earlier
+         * instance started has lost its desktop (restart, crash, reboot) */
+        ssize_t k = read_small(AT_RUN_PATH, text, sizeof(text));
+        if (k <= 0 || at_run_parse(&watch.run, text, (size_t)k)) memset(&watch.run, 0, sizeof(watch.run));
+        watch.loaded = 1;
+        if (at_run_adopt(&watch.run, now)) run_set(AT_RUN_INTERRUPTED, now);
+    }
+    ssize_t c = read_small(AT_CANCEL_PATH, text, sizeof(text));
+    if (c <= 0 || at_cancel_parse(text, (size_t)c, cancel)) cancel[0] = 0;
+    if (watch.mine && watch.run.state == AT_RUN_RUNNING) {
+        if (!driver_alive(d)) { run_set(watch.cancel_ns ? AT_RUN_CANCELLED : AT_RUN_ENDED, now); watch.mine = 0; watch.cancel_ns = 0; }
+        else if (cancel[0] && !strcmp(cancel, watch.run.id)) run_cancel(d, now);
+    }
     ssize_t r = read_small(AT_REQUEST_PATH, request, sizeof(request));
     ssize_t t = read_small("/System/Settings/trial.cfg", trial, sizeof(trial));
+    if (r <= 0 || t <= 0) return;
     struct at_request q;
-    if (r <= 0 || t <= 0 || !at_request_should_launch(trial, (size_t)t, request, (size_t)r, (uint64_t)time(NULL), watch.last_id, &q)) return;
-    snprintf(watch.last_id, sizeof(watch.last_id), "%s", q.id);
+    int action = at_watch_decide(&watch.run, driver_alive(d), trial, (size_t)t, request, (size_t)r, cancel, now, &q);
+    if (action == AT_WATCH_IDLE) return;
+    if (action == AT_WATCH_REFUSE) {
+        /* one run at a time: the running one stays, the new one is consumed
+         * as refused and ciuki-areatest reports it with the running id */
+        snprintf(watch.run.refused, sizeof(watch.run.refused), "%s", q.id);
+        watch.run.refused_time = now;
+        int e = run_store(&watch.run);
+        fprintf(stderr, "[desktop] areatest request id=%s refused running=%s store=%d\n", q.id, watch.run.id, e);
+        return;
+    }
+    struct at_run next;
+    memset(&next, 0, sizeof(next));
+    snprintf(next.id, sizeof(next.id), "%s", q.id);
+    next.started = next.changed = now;
+    snprintf(next.refused, sizeof(next.refused), "%s", watch.run.refused);
+    next.refused_time = watch.run.refused_time;
+    next.state = action == AT_WATCH_CANCEL ? AT_RUN_CANCELLED : AT_RUN_RUNNING;
+    int e = run_store(&next);
+    if (e) {   /* not recorded, not started: a request runs at most once */
+        fprintf(stderr, "[desktop] areatest request id=%s not started: run record %s: %d\n", q.id, AT_RUN_PATH, e);
+        return;
+    }
+    watch.run = next; watch.mine = 0; watch.cancel_ns = 0;
+    if (action == AT_WATCH_CANCEL) { fprintf(stderr, "[desktop] areatest request id=%s cancelled before start\n", q.id); return; }
     int pid = desk_areatest_start(d, &q);
     fprintf(stderr, "[desktop] areatest request id=%s only=%s standby=%d launch=%d\n", q.id, q.only[0] ? q.only : "-", q.standby, pid);
+    if (pid < 0) { run_set(AT_RUN_FAILED, now); return; }
+    watch.run.pid = (uint32_t)pid; watch.mine = 1; watch.launch_ns = d->now_ns;
+    run_set(AT_RUN_RUNNING, now);
 }
 
 /* Starts /Programs/areatest for a request this desktop honours and hands it

@@ -1372,6 +1372,28 @@ def format_serial(epoch):
     return (high << 16 | low) or 1
 
 
+SETUP_CD_SIGNATURE = 0x4B554943  # reserved for the Setup CD's boot image (scripts/build_cd.py, lead decision O4)
+
+
+def disk_signature(epoch):
+    """fx-sshchk lead decision 5: the MBR disk signature (offset 0x1B8) of
+    this build's image. Windows gives every disk its own signature when it
+    initializes it (Disk Management, Setup: a random 32-bit value; Microsoft
+    Learn, "Master Boot Record": the disk signature identifies the disk to the
+    operating system); the image is reproducible, so the value comes from the
+    build clock (build-clock.json utc_epoch, the volume serial's input):
+    every build its own signature, the same build the same one. Never 0 and
+    never the Setup CD's reserved value (the CD probe, src/kernel/fs/cdview.c,
+    qualifies a medium by it). Setup CD installs keep libdisk's random one
+    (sdk/libdisk/disk.c disk_plan_whole); installed disks are never changed."""
+    import hashlib
+    digest = hashlib.sha256(b"CiukiOS disk signature\0" + str(int(epoch)).encode()).digest()
+    value = int.from_bytes(digest[:4], "little")
+    while value in (0, SETUP_CD_SIGNATURE):
+        value = (value + 1) & 0xFFFFFFFF
+    return value
+
+
 def volume_identity(volume):
     """ciuki_provision_volume_id (sdk/private/provision.h): partition LBA << 32 | FAT32 BPB serial."""
     with Path(volume).open("rb") as stream:
@@ -1565,7 +1587,7 @@ def build_with_stage(kernel, out, boot_cfg, stage):
         directories.add("/system/boot")
         mbr = bytearray(mbr_path.read_bytes())
         require(len(mbr) == 512 and mbr[510:] == b"\x55\xaa", "MBR signature")
-        struct.pack_into("<I", mbr, 440, 0x4B554943)  # Stable "CIUK" disk signature.
+        struct.pack_into("<I", mbr, 440, disk_signature(build_clock["utc_epoch"]))  # fx-sshchk: per-build disk signature
         # CHS values are conventional saturated markers; boot uses LBA.
         struct.pack_into("<B3sB3sII", mbr, 446, 0x80, b"\x20\x21\0", 0x0C,
                          b"\xfe\xff\xff", PART_LBA,

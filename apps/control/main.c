@@ -1420,6 +1420,15 @@ static int registry_manageable(void *ctx,const char *key)
 {(void)ctx;return ciuki_win32_uninstall_manageable(key);}
 static int registry_forget(void *ctx,const char *key)
 {(void)ctx;return ciuki_win32_uninstall_forget(key);}
+/* fx-sshchk decision 5: the ARPCache size cache (win32_registry.c). */
+__attribute__((weak)) int ciuki_win32_arp_cache_get(const char *key,int64_t stamp,uint64_t *bytes)
+{(void)key;(void)stamp;(void)bytes;return -ENOSYS;}
+__attribute__((weak)) int ciuki_win32_arp_cache_put(const char *key,int64_t stamp,uint64_t bytes)
+{(void)key;(void)stamp;(void)bytes;return -ENOSYS;}
+static int size_cache_get(void *ctx,const char *key,int64_t stamp,uint64_t *bytes)
+{(void)ctx;return ciuki_win32_arp_cache_get(key,stamp,bytes);}
+static void size_cache_put(void *ctx,const char *key,int64_t stamp,uint64_t bytes)
+{(void)ctx;(void)ciuki_win32_arp_cache_put(key,stamp,bytes);}
 /* cpaudit: the enumeration stops between keys once the panel closes. */
 __attribute__((weak)) int ciuki_win32_uninstall_list_cancel(struct desk_uninstall_entry *out,unsigned cap,const volatile int *cancel)
 { (void)cancel; return ciuki_win32_uninstall_list(out,cap); }
@@ -1571,7 +1580,7 @@ static int dos_remove(void *ctx,const char *name,uint32_t *kib)
 }
 static void settle_pause(void *ctx)
 {(void)ctx;struct timespec t={.tv_sec=0,.tv_nsec=250000000};while(nanosleep(&t,&t) && errno==EINTR){}}
-static struct cp_program_store programs={.root="",.registry_list=registry_list,.registry_page=registry_page,.registry_run=registry_run,.registry_check=registry_check,.registry_forget=registry_forget,.registry_manageable=registry_manageable,.game=game_program,.forget_icon=forget_icon,.persist=program_save,
+static struct cp_program_store programs={.root="",.size_cache_get=size_cache_get,.size_cache_put=size_cache_put,.registry_list=registry_list,.registry_page=registry_page,.registry_run=registry_run,.registry_check=registry_check,.registry_forget=registry_forget,.registry_manageable=registry_manageable,.game=game_program,.forget_icon=forget_icon,.persist=program_save,
     .unregister_game=unregister_game,.epoch=process_epoch,.newer=process_newer,.pause=settle_pause,
     .trace=program_log,.dos_titles=dos_titles,.dos_page=dos_page,.dos_remove=dos_remove};
 static void scan_programs(void *ctx)

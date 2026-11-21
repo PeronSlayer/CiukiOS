@@ -48,7 +48,11 @@ static uint8_t *serialise(struct wr_server *s, unsigned h, size_t *bytes)
     if(expected>W32R_TEXT) return NULL;
     uint8_t *buffer=calloc(1,HEADER+expected);if(!buffer)return NULL;
     char *p=(char *)buffer+HEADER;
-    for(struct wr_key *k=s->keys;k;k=k->next) if(k->hive==h && !k->deleted) {
+    /* fx-sshchk decision 3: a mounted user hive is its linked keys plus the
+     * keys of its file kept aside (stash), written as a user hive (kind 1). */
+    struct wr_key *lists[2]={s->keys,h>=WR_HIVE_MOUNT&&h<WR_HIVES&&s->mounts ? s->mounts[h-WR_HIVE_MOUNT].stash : NULL};
+    for(unsigned l=0;l<2;l++)
+    for(struct wr_key *k=lists[l];k;k=k->next) if((l || k->hive==h) && !k->deleted) {
         *p++='[';p=path_text(p,k);if(!p){free(buffer);return NULL;}*p++=']';*p++='\n';
         for(struct wr_value *v=k->values;v;v=v->next) {
             p=encode(p,v->name);*p++='=';
@@ -57,7 +61,7 @@ static uint8_t *serialise(struct wr_server *s, unsigned h, size_t *bytes)
         }
     }
     if((size_t)(p-(char *)buffer)!=HEADER+expected){free(buffer);return NULL;}
-    memcpy(buffer,"CRG1",4);put32(buffer+4,1);put32(buffer+8,h);
+    memcpy(buffer,"CRG1",4);put32(buffer+4,1);put32(buffer+8,h>=WR_HIVE_MOUNT ? 1u : h);
     uint64_t sequence=s->hive[h].sequence+1;put32(buffer+12,(uint32_t)sequence);put32(buffer+16,(uint32_t)(sequence>>32));
     put32(buffer+20,(uint32_t)expected);put32(buffer+24,wr_crc(buffer+HEADER,expected));put32(buffer+28,wr_crc(buffer,28));
     *bytes=HEADER+expected;return buffer;
@@ -113,6 +117,10 @@ static int parse(struct wr_server *s,unsigned h,const uint8_t *text,size_t n)
 }
 static void filename(struct wr_server *s,char *out,size_t cap,unsigned h,unsigned slot)
 {
+    if(h>=WR_HIVE_MOUNT&&h<WR_HIVES&&s->mounts){   /* fx-sshchk decision 3: the mounted profile's own file */
+        snprintf(out,cap,"%s/Settings/Registry/USER.CRG.%u",s->mounts[h-WR_HIVE_MOUNT].path,slot);
+        return;
+    }
     if(s->secured){
         if(h&&s->user_path[0])snprintf(out,cap,"%s/Settings/Registry/USER.CRG.%u",s->user_path,slot);
         else snprintf(out,cap,"/System/Security/Registry/Machine/%s.CRG.%u",h?"USER":"SYSTEM",slot);
@@ -375,7 +383,10 @@ uint32_t wr_select_profile(struct wr_server *s,const char *name,const char *root
         }
     }
     if (!strcmp(s->user_name,name) && !strcmp(s->user_path,root)) return 0;
-    if (s->live_count || s->handles || s->profile_owner) return 170;
+    /* fx-sshchk decision 3: handles into other users' mounted hives stay */
+    int primary_handles=0;
+    for (struct wr_handle *h=s->handles;h;h=h->next) if (!(h->key->hive>=WR_HIVE_MOUNT && h->key->hive<WR_HIVES)) primary_handles=1;
+    if (s->live_count || primary_handles || s->profile_owner) return 170;
     /* fx-layout L5: the session's committed root names the machine's layout;
      * a profile-less selection (logoff, bootstrap) projects nothing. */
     bool native_session=false;
@@ -389,6 +400,8 @@ uint32_t wr_select_profile(struct wr_server *s,const char *name,const char *root
     c->io=s->io; c->now=s->now; c->secured=s->secured; strcpy(c->user_path,root);
     if (!wr_load_hive(c,1)) { wr_destroy(c); free(c); return 1016; }
     int created=!c->hive[1].sequence;
+    for (unsigned m=0; s->mounts && m<WR_MOUNTS; m++)   /* fx-sshchk decision 3: the broker unmounts a user before selecting it */
+        if (s->mounts[m].used && wr_child(c,c->roots[1],s->mounts[m].branch)) { wr_destroy(c); free(c); return 183; }
     if (*root && created) {
         /* No profile slots: discard its empty root and copy the default hive.
          * Corrupt existing slots fail above and are never replaced by defaults. */
@@ -401,6 +414,10 @@ uint32_t wr_select_profile(struct wr_server *s,const char *name,const char *root
     if(!e)e=created ? profile_folders(c,root) : *root ? project_personal(c,root,native_session) : 0;
     if (!e) e=wr_commit(c,1);
     if (e) { wr_destroy(c); free(c); return e; }
+    /* fx-sshchk decision 3: the mounted users' branches hang from the new HKU
+     * (re-linked before the old HKU root is freed) */
+    for (struct wr_key *k=s->keys;k;k=k->next)
+        if (k->hive>=WR_HIVE_MOUNT && k->hive<WR_HIVES && k->parent==s->roots[1]) k->parent=c->roots[1];
     struct wr_key **at=&s->keys;
     while (*at) {
         struct wr_key *k=*at;
@@ -414,5 +431,111 @@ uint32_t wr_select_profile(struct wr_server *s,const char *name,const char *root
     strcpy(s->user_path,root); strcpy(s->user_name,name);
     free(c);
     if (s->shell_profile) s->shell_profile(s->shell,root);
+    return 0;
+}
+
+/* ---- fx-sshchk lead decision 3: other users' hives beside the primary ----
+ * A mounted hive is the profile's USER.CRG pair (the same slots, header and
+ * commit protocol as the primary's), loaded with the rules wr_select_profile
+ * applies to a profile: a profile without a hive starts from the default
+ * user hive (the machine USER.CRG template, its startup queues cleared, the
+ * profile's shell folders), the template's .DEFAULT branch named after the
+ * account's SID as rb_bind_hive names it, and an existing hive gets the
+ * layout projection of its shell folders. Only that SID branch is linked
+ * under HKU; the file's other keys stay in the mount's stash and are written
+ * back with it. A hive started from the default is written to the profile
+ * only once something in it changes (the default user profile answers until
+ * then, Windows' rule for a user who never logged on). */
+int wr_mount_find(const struct wr_server *s,const char *branch)
+{
+    if (!s->mounts || !branch) return -1;
+    for (unsigned m=0;m<WR_MOUNTS;m++) if (s->mounts[m].used && wr_equal(s->mounts[m].branch,branch)) return (int)m;
+    return -1;
+}
+static int under(const struct wr_key *k,const struct wr_key *top)
+{
+    for (;k;k=k->parent) if (k==top) return 1;
+    return 0;
+}
+uint32_t wr_mount_profile(struct wr_server *s,uint32_t uid,const char *branch,const char *root,unsigned *slot)
+{
+    if (!s || !slot || !s->secured || !uid || !branch || !root || !*root || strlen(branch)>=sizeof(s->mounts[0].branch) ||
+        strlen(root)>=sizeof(s->mounts[0].path) || !wr_name(branch) || strchr(branch,'\\') || wr_equal(branch,".DEFAULT") || !s->roots[1]) return 87;
+    int found=wr_mount_find(s,branch);
+    if (found>=0) { *slot=(unsigned)found; return 183; }
+    if (wr_child(s,s->roots[1],branch)) { *slot=WR_MOUNTS; return 183; }
+    if (!s->mounts && !(s->mounts=calloc(WR_MOUNTS,sizeof(*s->mounts)))) return 8;
+    unsigned m=0; while (m<WR_MOUNTS && s->mounts[m].used) m++;
+    if (m==WR_MOUNTS) return 8;
+    struct wr_server *c=calloc(1,sizeof(*c)); if (!c) return 8;
+    c->io=s->io; c->now=s->now; c->secured=1; strcpy(c->user_path,root);
+    if (!wr_load_hive(c,1)) { wr_destroy(c); free(c); return 1016; }
+    int created=!c->hive[1].sequence;
+    char padded[64]={0}; memcpy(padded,root,strlen(root)<sizeof(padded)?strlen(root):0);
+    bool native=nl_location_native_root(padded);
+    uint32_t e=0;
+    if (created) {
+        wr_destroy(c); c->io=s->io; c->now=s->now; c->secured=1;
+        if (!wr_load_hive(c,1)) { wr_destroy(c); free(c); return 1016; }
+        strcpy(c->user_path,root);
+        e=clear_template_startup(c);
+        if (!e) e=profile_folders(c,root);
+    } else e=project_personal(c,root,native);
+    struct wr_key *own=e ? NULL : wr_child(c,c->roots[1],branch);
+    int renamed=0;
+    if (!e && !own) {
+        own=wr_child(c,c->roots[1],".DEFAULT");
+        if (!own) e=2;
+        else {   /* the template's branch becomes the account's, as rb_bind_hive does */
+            char *name=strdup(branch); if (!name) e=8;
+            else {
+                size_t count=0,old=strlen(own->name),now=strlen(branch);
+                for (struct wr_key *k=c->keys;k;k=k->next) if (under(k,own)) count++;
+                free(own->name); own->name=name;
+                c->hive[1].text=c->hive[1].text+count*now-count*old;
+                renamed=1;
+            }
+        }
+    }
+    if (!e && c->hive[1].text>W32R_TEXT) e=8;
+    if (e) { wr_destroy(c); free(c); return e; }
+    unsigned h=WR_HIVE_MOUNT+m;
+    struct wr_key *linked=NULL,**linked_tail=&linked,*stash=NULL,**stash_tail=&stash;
+    while (c->keys) {
+        struct wr_key *k=c->keys; c->keys=k->next; k->next=NULL; k->hive=h;
+        if (under(k,own)) { *linked_tail=k; linked_tail=&k->next; }
+        else { *stash_tail=k; stash_tail=&k->next; }
+    }
+    own->parent=s->roots[1];
+    struct wr_key **tail=&s->keys; while (*tail) tail=&(*tail)->next; *tail=linked;
+    s->hive[h]=c->hive[1];
+    if (created) { s->hive[h].sequence=0; s->hive[h].slot=0; s->hive[h].dirty=0; }
+    else if (renamed || s->hive[h].dirty) { s->hive[h].dirty=1; s->hive[h].dirty_since=s->now; }
+    s->mounts[m]=(struct wr_mount){.uid=uid,.used=1,.created=created,.stash=stash};
+    strcpy(s->mounts[m].path,root); strcpy(s->mounts[m].branch,branch);
+    free(c);
+    *slot=m; return 0;
+}
+uint32_t wr_unmount_profile(struct wr_server *s,unsigned m)
+{
+    if (!s || !s->mounts || m>=WR_MOUNTS || !s->mounts[m].used) return 87;
+    unsigned h=WR_HIVE_MOUNT+m;
+    uint32_t e=wr_commit(s,h); if (e) return e;   /* a hive that cannot be written stays loaded */
+    struct wr_handle **at=&s->handles;
+    while (*at) { struct wr_handle *x=*at; if (x->key->hive==h) { *at=x->next; free(x); } else at=&x->next; }
+    struct wr_key **k=&s->keys;
+    while (*k) {
+        struct wr_key *x=*k;
+        if (x->hive!=h) { k=&x->next; continue; }
+        *k=x->next;
+        while (x->values) { struct wr_value *v=x->values; x->values=v->next; free(v->name); free(v->data); free(v); }
+        free(x->name); free(x);
+    }
+    while (s->mounts[m].stash) {
+        struct wr_key *x=s->mounts[m].stash; s->mounts[m].stash=x->next;
+        while (x->values) { struct wr_value *v=x->values; x->values=v->next; free(v->name); free(v->data); free(v); }
+        free(x->name); free(x);
+    }
+    memset(&s->mounts[m],0,sizeof(s->mounts[m])); memset(&s->hive[h],0,sizeof(s->hive[h]));
     return 0;
 }

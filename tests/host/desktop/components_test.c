@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 static int administrator=1;
 static unsigned progress;
 static unsigned admin_checks, revoke_after;
@@ -91,6 +92,30 @@ int main(int argc,char **argv)
     assert(n==11); unsigned games=CP_COMPONENT_MAX;
     for (int i=0;i<n;i++) { assert(rows[i].present==rows[i].files && rows[i].bytes); if (!strcmp(rows[i].id,"games-native")) games=(unsigned)i; }
     assert(games<CP_COMPONENT_MAX && rows[games].files==2);
+    {   /* fx-sshchk decision 1: the CiukiOS system parts (formerly protected Install/Uninstall rows) are
+         * required CiukiOS Setup rows when present: always installed, never removed */
+        char p[1024]; FILE *f;
+        fixture_path(p,"/System"); int made_system=!mkdir(p,0777); assert(made_system || errno==EEXIST);
+        fixture_path(p,"/System/DOS"); assert(!mkdir(p,0777));
+        fixture_path(p,"/System/fonts"); assert(!mkdir(p,0777));
+        fixture_path(p,"/System/DOS/UNIFIED.IMG"); static const char zeros[4096]; f=fopen(p,"wb"); assert(f && fwrite(zeros,1,sizeof(zeros),f)==sizeof(zeros) && !fclose(f));
+        fixture_path(p,"/System/fonts/a.fnt"); f=fopen(p,"wb"); assert(f && fputs("0123456789",f)>=0 && !fclose(f));
+        fixture_path(p,"/System/fonts/b.fnt"); f=fopen(p,"wb"); assert(f && fputs("01234",f)>=0 && !fclose(f));
+        struct cp_component sys[CP_COMPONENT_MAX]; int m=cp_components_list(&s,sys,CP_COMPONENT_MAX);
+        /* the kernel image and the Windows service belong to the "dos" and "windows" components: no rows of their own */
+        assert(m==12);
+        assert(!strcmp(sys[11].id,"system.fonts") && sys[11].required && sys[11].files==2 && sys[11].present==2 && sys[11].bytes==15 && !sys[11].pending);
+        assert(!strcmp(sys[11].title,"System fonts"));
+        for (int i=0;i<11;i++) assert(!sys[i].required && strcmp(sys[i].id,"system.ciukidos") && strcmp(sys[i].id,"system.win32"));
+        assert(cp_components_change(&s,"system.fonts",0)==-EPERM);
+        assert(!cp_components_change(&s,"system.fonts",1));
+        assert(cp_components_list(&s,sys,11)==11);   /* no room: the catalogue's rows only */
+        fixture_path(p,"/System/fonts/a.fnt"); assert(!unlink(p)); fixture_path(p,"/System/fonts/b.fnt"); assert(!unlink(p));
+        fixture_path(p,"/System/DOS/UNIFIED.IMG"); assert(!unlink(p));
+        fixture_path(p,"/System/fonts"); assert(!rmdir(p)); fixture_path(p,"/System/DOS"); assert(!rmdir(p)); fixture_path(p,"/System"); assert(!made_system || !rmdir(p));
+        assert(cp_components_list(&s,sys,CP_COMPONENT_MAX)==11);
+        puts("PASS fx-sshchk decision 1: the system fonts a required CiukiOS Setup row; the kernel image and the Windows service stay in their catalogue components");
+    }
     unsigned win=CP_COMPONENT_MAX,q3=CP_COMPONENT_MAX;
     for (int i=0;i<n;i++) {
         assert(!strstr(rows[i].warning,"OPL synthesis"));
