@@ -9,6 +9,7 @@
  */
 #include "ui.h"
 #include "frame.h"
+#include "motion.h"
 #include "../desktop/pointer_position.h"
 #include "sys_ciuki.h"
 #include "../desktop/theme.h"
@@ -133,9 +134,13 @@ static int surface_open(void)
     screen.lfb_bytes_per_pixel=(fb.bpp+7)/8;
     du_screen_invalidate(&screen);
     desk_accel_reset(&screen,fb.generation);
-    /* fx-logon-latency: a new mode rebuilds the sampling tables and, by the
-     * cache contract, the static layer. */
-    lui_frame_invalidate(&frame); lui_static_invalidate();
+    /* fx-logon-latency: a new mode rebuilds the sampling tables.
+     * fx-animfluid: not the static layer: it is design-sized and keyed by
+     * theme, appearance, scale and portrait (layer_current), none of which a
+     * mode changes. Invalidating it here threw away the layer main() builds
+     * before the first frame (T23 boot 48: builds=2, static_us=1073000 on
+     * the first logon frame). */
+    lui_frame_invalidate(&frame);
     return 0;
 }
 static uint64_t monotonic_ns(void) { return now_ms(NULL)*1000000ull; }
@@ -209,6 +214,83 @@ static void frame_record(void)
     rec.reason=NULL; rec.attempts=0; rec.redraw_us=0;
     memset(&rec.cost,0,sizeof(rec.cost)); memset(&rec.fs,0,sizeof(rec.fs));
 }
+/* fx-animfluid: one "[logon] transition" record per screen-change dissolve
+ * (motion.h): what changed, the frames presented, the largest interval
+ * between two frames (the first counted from the trigger), the largest
+ * per-frame cost and damage. The area self-test reads these (logon kind). */
+static struct {
+    uint32_t key; int key_valid, show, open, kind;
+    unsigned started;
+    uint64_t first_us;   /* trigger to the first frame of the change on the screen */
+    char shown[32], from[32], to[32];   /* shown: the last presented screen */
+    struct lui_motion_stats st;
+} motion;
+/* The view's microsecond clock (the TSC clock natively, a scripted one in
+ * the host tests); 0 without one, and then nothing dissolves. */
+static uint64_t motion_us(void) { return ui.host && ui.host->now_us ? ui.host->now_us(ui.host->ctx) : 0; }
+static uint32_t screen_key(void)
+{
+    uint32_t mode=ui.state_valid ? ui.state.mode : 0;
+    return (mode&0xffu)|((uint32_t)(ui.view&0xff)<<8)|((uint32_t)(ui.se.action&0xff)<<16);
+}
+static void screen_name(char *out, size_t n)
+{ snprintf(out,n,"%s/%s",lui_mode_name(ui.state_valid ? ui.state.mode : 0),lui_view_name(ui.view)); }
+static void motion_record(int interrupted)
+{
+    if (!motion.open) return;
+    motion.open=0;
+    char line[232];
+    uint64_t ms=(motion.st.end_us>motion.st.start_us ? motion.st.end_us-motion.st.start_us : 0)/1000;
+    snprintf(line,sizeof(line),"[logon] transition kind=%s from=%s to=%s frames=%u ms=%u frame_max_us=%u cost_max_us=%u "
+             "damage_px_max=%u first_us=%u interrupted=%d screen=%ux%u",
+             motion.kind==LUI_MOTION_SHOW ? "show" : "screen",motion.from,motion.to,motion.st.frames,clip_us(ms),
+             motion.st.frame_max_us,motion.st.cost_max_us,motion.st.damage_px_max,clip_us(motion.first_us),interrupted,
+             screen.width,screen.height);
+    lgn_log_ciuki(line);
+}
+/* Before a full repaint: dissolve when the screen changed (or the console
+ * just came back), unless it continues the desktop's session-end card
+ * (ENDING/POWER after a domain switch show the same card). */
+static void motion_request(void)
+{
+    uint32_t key=screen_key(), mode=ui.state_valid ? ui.state.mode : 0;
+    int kind=LUI_MOTION_NONE;
+    if (motion.show) {
+        motion.show=0;
+        if (mode!=LGN_MODE_ENDING && mode!=LGN_MODE_POWER && mode!=LGN_MODE_HIDDEN) kind=LUI_MOTION_SHOW;
+    } else if (motion.key_valid && key!=motion.key) kind=LUI_MOTION_SCREEN;
+    int direction=ui.motion_dir ? ui.motion_dir : 1;
+    ui.motion_dir=0;
+    if (!kind) return;
+    if (motion.open) motion_record(1);   /* a new screen restarts the dissolve from the shown image */
+    snprintf(motion.from,sizeof(motion.from),"%s",kind==LUI_MOTION_SHOW ? "console" : motion.shown);
+    screen_name(motion.to,sizeof(motion.to));
+    motion.kind=kind; motion.started=frame.tr_started; motion.first_us=0;
+    lui_motion_begin(&motion.st,motion_us());
+    motion.open=1;
+    lui_frame_transition(&frame,kind,direction);
+}
+/* After a successful present: count the frame; close the record when the
+ * dissolve landed (or never started: nothing differed). */
+static void motion_presented(uint64_t cost_us, uint64_t damage_px)
+{
+    motion.key=screen_key(); motion.key_valid=1;
+    screen_name(motion.shown,sizeof(motion.shown));
+    if (!motion.open) return;
+    if (frame.tr_started==motion.started) { motion.open=0; return; }   /* no dissolve: immediate change */
+    uint64_t now=motion_us();
+    if (!motion.first_us) {
+        /* The first frame of the change is on the screen (a SHOW: the bare
+         * card over the whole screen; a SCREEN: the first dissolve step,
+         * built with the new screen's layout): first_us is the response to
+         * the trigger, and the dissolve's frames are timed from here. */
+        motion.first_us=now>motion.st.start_us ? now-motion.st.start_us : 1;
+        lui_motion_begin(&motion.st,now);
+        motion.st.frames=1;   /* frames counts every frame; frame_max_us the intervals after the first */
+    }
+    else lui_motion_frame(&motion.st,now,cost_us,damage_px);
+    if (!lui_frame_animating(&frame)) motion_record(0);
+}
 static int present(void)
 {
     rec.attempts++;
@@ -216,7 +298,7 @@ static int present(void)
     int e=desk_pointer_sync(&screen);
     if (e) return e;
     lui_frame_pointer(&screen,&ui);
-    if (ui.dirty || !screen.frame_valid) lui_frame_bind(&screen,&frame,&ui);
+    if (ui.dirty || !screen.frame_valid || lui_frame_animating(&frame)) lui_frame_bind(&screen,&frame,&ui);
     screen.now_ns=monotonic_ns();
     errno=0;
     uint64_t begin=now_us(NULL);
@@ -284,6 +366,7 @@ static int step(const struct ciuki_input_event *events,int n,int owed)
         struct ciuki_input_event e=events[i];
         if (e.type==CIUKI_INPUT_RESYNC || e.type==CIUKI_INPUT_ATTENTION) {
             arm(e.type==CIUKI_INPUT_RESYNC ? "resync" : "attention");
+            motion.show=1;   /* fx-animfluid: the console was elsewhere */
             du_screen_resync(&screen);
             /* A hidden session can change modes. Restore/apply motion only
              * after surface_open has refreshed the physical clamp bounds. */
@@ -313,16 +396,35 @@ static int step(const struct ciuki_input_event *events,int n,int owed)
     }
     /* RESYNC already restored the hotspot before this batch's motion.
      * Rebuild the frame without requesting that old position a second time. */
-    if (ui.visible && !was_visible) { du_screen_invalidate(&screen); owed=1; arm("show"); }
-    if (ui.visible && (ui.dirty || owed || screen.cursor_dirty || screen.pointer_next)) {
+    if (ui.visible && !was_visible) { du_screen_invalidate(&screen); owed=1; arm("show"); motion.show=1; }
+    if (!ui.visible && motion.open) { lui_frame_transition_cancel(&frame); motion_record(1); }
+    int animating=lui_frame_animating(&frame);
+    if (ui.visible && (ui.dirty || owed || animating || screen.cursor_dirty || screen.pointer_next)) {
         int view_change=ui.dirty || owed;
+        if (ui.dirty==1 || owed) motion_request();
+        uint64_t begin=motion_us(), damage=frame.stats.damage_px;
         int e=present();
+        uint64_t cost=motion_us()-begin;
         lui_presented(&ui,e);
         owed=e!=0;
+        if (!e) motion_presented(cost,frame.stats.damage_px>=damage ? frame.stats.damage_px-damage : 0);
         if (!e && view_change) frame_record();
         else if (!e && !rec.reason) drop();   /* pointer-only frame */
     }
     return owed;
+}
+/* fx-animfluid: the loop's pause. While a dissolve or a marquee runs, the
+ * next frame starts one 60 Hz period after the previous one began; otherwise
+ * input is read every 8 ms (half a frame) instead of every 20 ms. */
+static unsigned pause_ms(int owed, uint64_t step_began_us)
+{
+    if (!ui.visible) return now_ms(NULL)<ui.settle_until ? 10u : 20u;
+    if (lui_frame_animating(&frame) || lui_animating(&ui)) {
+        uint64_t now=motion_us(), next=step_began_us+LUI_MOTION_FRAME_US;
+        if (now+1000u>=next) return 1u;
+        return (unsigned)((next-now)/1000u);
+    }
+    return owed ? 10u : 8u;
 }
 
 #ifndef LUI_ACCOUNT_PICTURE_SOURCE
@@ -364,12 +466,14 @@ int main(void)
     }
     lgn_log_ciuki("[logon-ui] trusted logon screen starting");
     int owed=1;
+    motion.show=1;   /* fx-animfluid: the first screen dissolves in over the bare card */
     for (;;) {
         struct ciuki_input_event events[32];
+        uint64_t began=motion_us();
         int n=ciuki_input_read(N.input,events,32);
         owed=step(events,n,owed);
         /* fx-logon-latency: a hidden UI looks for the RESYNC of a domain
          * switch every 20 ms (was 100 ms), every 10 ms while one settles. */
-        sleep_ms(ui.visible ? (owed ? 10u : 20u) : now_ms(NULL)<ui.settle_until ? 10u : 20u);
+        sleep_ms(pause_ms(owed,began));
     }
 }

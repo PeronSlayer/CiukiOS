@@ -673,3 +673,75 @@ That work ran during the self-test, at the hardware's rates and under the self-t
 - The host model has a calibrated `t23hw` profile (`deskaccel_test.c`). It fails on HEAD 27dbd0c44 and
   passes for the self-test's windows. Boxes taller than the free off-screen rows (800x600 windows,
   maximise) still have a 19-36 ms commit frame; that and the desktop's scheduling are open decisions.
+
+## 11. Logon motion (fx-animfluid, 2026-11-21)
+
+Directive `docs/directives/fx-animfluid.md`, owner clarification 11:08 ("animazioni e cambio schermata nel
+login"). Until this change LOGON_UI had no motion: every change of its screens (Welcome, account selected,
+password, Please wait / preparing the desktop, lock, Ctrl+Alt+Del menu, the session-end screens and back) was
+an abrupt redraw. Evidence and figures: `docs/validation/fx-animfluid.md`.
+
+### 11.1 Sources (researched 2026-11-21)
+
+- Microsoft, *AnimateWindow function* (winuser.h): `AW_BLEND` "uses a fade effect"; `dwTime` "typically
+  200 milliseconds" (<https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-animatewindow>). The
+  Windows fade is the duration reference, as for the window zoom (section 3).
+- Material Design 1, *Duration & easing* and *Movement*: entering elements use the deceleration curve
+  ("ease out": they enter at full velocity and slow to rest), about 225 ms for an element entering on its own
+  (<https://m1.material.io/motion/duration-easing.html>, <https://m1.material.io/motion/movement.html>).
+  Microsoft's Fluent *Timing and easing* gives the same rule for entrances
+  (<https://learn.microsoft.com/en-us/windows/uwp/design/motion/timing-and-easing>).
+- Windows 98 Resource Kit (build/rskt, `wrkc09_4.htm`, `wrkc18_2.htm`): the logon dialog box appears at the
+  start of the session and on every logon; there is no animation, so behaviour only (an immediate, always
+  responsive dialog) is taken from Windows 98, and the motion follows the CiukiOS design language.
+
+### 11.2 Motion specification
+
+| Property | Value |
+| --- | --- |
+| What moves | Only the card's content (medallion, titles, tiles, fields, buttons, status, the top bar's buttons and clock where they change). The background, the bars, the card and its shadow are the same pixels on both screens and never move. |
+| Screen change (`screen`) | Cross-dissolve from the image on the screen to the new screen. The outgoing content rises 8 px while it fades; the incoming content rises 8 px into place while it appears. Back, Cancel and Esc descend instead. |
+| Console comes back (`show`) | Boot, lock, Ctrl+Alt+Del, log off: the first frame shows the bare card over the whole screen at once (no blank, no waiting for the content); the content then dissolves in, rising 8 px. A logging-off or shutting-down screen that continues the desktop's session-end card (identical pixels) does not dissolve. |
+| Duration | 216 ms: 13 frames at 60 Hz (`LUI_MOTION_US`). |
+| Easing | Cubic ease-out, `e = 1-(1-t)^3` (`lui_motion_ease`, 0..256). The opacity of the new screen is `e`; the drift is `8·(1-e)` px for the incoming and `8·e` px for the outgoing content. |
+| First frame | Already one step in: the response to a key or click is visible in the next frame. |
+| Input | Never held. Keys and clicks are processed during a dissolve; a new screen restarts the dissolve from the blended image that is on the screen, so nothing jumps. |
+| Progress (`starting`, `loading`) | An indeterminate bar under the text: 240x6 track in `field_line`, a 72 px segment in `accent`, rounded; the segment glides end to end and back in 1.6 s with smoothstep velocity (`lui_marquee_offset`), at most 6 px a frame. Only its track is repainted. The session-end screens keep the desktop card's determinate bar. |
+| Bands | The logon has no window bands: the window zoom's outline bands (sections 3-10) are unchanged by this section. |
+
+### 11.3 Implementation
+
+- `apps/logon/motion.h`: the motion model (ease, drift offsets, blend, marquee, frame statistics).
+- `apps/logon/frame.c`: the dissolve. The compositor samples `shown`, the image on the screen. At a screen
+  change the new design is painted, the difference with `shown` is boxed, and the rows of each run of
+  differing rows (widened by the drift, as wide as their differences) are blended per frame and damaged only
+  where the blended pixel changed. The drift moves a row only inside a plain run of the static layer (the card
+  body), so the card's edges and corners stay still. A screen change repaints and compares only the old and new
+  content bounds (`lui_content_bounds`), no longer the whole 640x480 design.
+- `apps/logon/ui_main.c`: requests (`screen` when mode/view/session card change, `show` after RESYNC,
+  ATTENTION, becoming visible and at start), 60 Hz pacing while a dissolve or the marquee runs (the next frame
+  starts one 16.7 ms period after the previous one), input read every 8 ms otherwise (was 20 ms), and one record
+  per dissolve: `[logon] transition kind=<show|screen> from=<mode/view|console> to=<mode/view> frames=<n> ms=<ms>
+  frame_max_us=<us> cost_max_us=<us> damage_px_max=<px> first_us=<us> interrupted=<0|1> screen=<WxH>`.
+  `frames` counts every frame; `first_us` is the trigger to the first frame on the screen (the response);
+  `frame_max_us` the largest interval between the following frames.
+- The static layer built before the first frame is no longer thrown away when the first surface opens
+  (T23 d44cde08 boot 48: `builds=2 static_us=1073000` on the first logon frame).
+- Self-test: check `core.logon_motion` (kind `logon`, `area-selftest.md`): 12-14 frames, no interval of 20 ms or
+  more, a screen change's first frame within 50 ms.
+
+### 11.4 Cost on the T23 (host model)
+
+`tests/host/security/logon_motion_test.c` applies the counted-work model of `logon_latency_test.c` (Pentium
+III-M 1.13 GHz, PC133, Savage IX AGP, 1024x768x32: blend 12 bytes and compare 8 bytes per recomputed design
+pixel at 300/400 MB/s, compose 8 cycles and upload 4 bytes per damaged pixel at 100 MB/s) to every dissolve
+frame: the largest frame (Welcome to password, 60,483 damaged px) is 9.2 ms of the 16.7 ms refresh. The
+hardware figures come from the `[logon] transition` records of the trial machine.
+
+### 11.5 Limits
+
+- The logon-to-desktop hand-off is still a cut: LOGON_UI is concealed when LOGON activates the session, and
+  the desktop presents the first frame it composed while concealed. A continuous hand-off needs the desktop's
+  side (a decision recorded in docs/validation/fx-animfluid.md); a whole-screen alpha fade costs about 30 ms a frame on the T23
+  CPU path (3 MB per frame at 100 MB/s), so it cannot run at 60 Hz without an engine path.
+- The dissolve blends on the CPU; LOGON_UI has no 2D engine ownership (render_hooks.c).

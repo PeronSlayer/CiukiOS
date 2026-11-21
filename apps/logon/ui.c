@@ -277,9 +277,22 @@ static int query(struct lui *u, uint32_t command)
     return 0;
 }
 void lui_wake(struct lui *u) { u->next_query=0; u->dirty=1; }
+static const struct lui_text *marquee(const struct lui *u)
+{
+    if (!u->laid) return NULL;
+    for (unsigned i=0;i<u->text_count;i++)
+        if (u->texts[i].role==LUI_TEXT_PROGRESS && !strcmp(u->texts[i].text,"busy")) return &u->texts[i];
+    return NULL;
+}
+int lui_animating(const struct lui *u) { return u->visible && marquee(u)!=NULL; }
 void lui_tick(struct lui *u)
 {
     uint64_t now=now_of(u);
+    /* fx-animfluid: the marquee moves only its own track's pixels. */
+    const struct lui_text *bar=u->visible ? marquee(u) : NULL;
+    if (bar && lui_marquee_offset(now,bar->box.w,LUI_MARQUEE_SEG)!=lui_marquee_offset(u->marquee_ms,bar->box.w,LUI_MARQUEE_SEG))
+        invalidate(u,bar->box);
+    u->marquee_ms=now;
     struct du_rect caret=lui_caret_rect(u);
     if(du_caret_step(now*1000000,u->caret_blink_ms,u->visible && !u->busy && caret.w>0,
                      &u->caret_on,&u->caret_next))invalidate(u,caret);   /* fx-logonui: the caret's pixels only */
@@ -496,6 +509,9 @@ static void command(struct lui *u, uint32_t c)
 static void activate(struct lui *u, const struct lui_item *it)
 {
     if (!it) return;
+    /* fx-animfluid: Back, Cancel and Dismiss dissolve downwards, every other
+     * change upwards (motion.h). */
+    u->motion_dir=it->action==LUI_BACK || it->action==LUI_CANCEL || it->action==LUI_DISMISS ? -1 : 1;
     switch (it->action) {
     case LUI_TILE:
         if (it->index<0 || (unsigned)it->index>=u->count) break;
@@ -830,10 +846,24 @@ static int session_top(struct lui *u, const char *head, int content, int limit)
 }
 static int session_mode(const struct lui *u)
 { return u->se.action || (u->state_valid && (u->state.mode==LGN_MODE_ENDING || u->state.mode==LGN_MODE_POWER)); }
+/* fx-animfluid: the logon's own progress screens (Please wait while CiukiOS
+ * starts, preparing the desktop) show an indeterminate bar under their text:
+ * the segment glides along the track at 60 Hz (motion.h lui_marquee_offset),
+ * so the screen visibly works while LOGON waits. Logging off and shutting
+ * down continue the desktop's session-end card pixel for pixel
+ * (sessionend_screens.c handover), which carries its own determinate bar, so
+ * they show none. Text "busy" marks it. */
+static int marquee_shown(const struct lui *u)
+{
+    uint32_t mode=u->state_valid ? u->state.mode : LGN_MODE_STARTING;
+    return !u->se.action && (mode==LGN_MODE_STARTING || mode==LGN_MODE_LOADING);
+}
 static void waiting(struct lui *u, const char *head, const char *body, int foot)
 {
     int h=MEDAL+16+(wrap(u,CX,0,CW,LUI_TEXT_TITLE,1,head,1));
     if (body && *body) h=wrap(u,CX,h+8,CW,LUI_TEXT_BODY,1,body,1);
+    int busy=marquee_shown(u);
+    if (busy) h+=16+LUI_MARQUEE_H;
     int bottom=foot ? FOOT_Y-8 : FOOT_Y+CTRL_H, y=CT+(bottom-CT-h)/2;
     if (session_mode(u)) y=session_top(u,head,h,bottom);
     if (y<CT) y=CT;
@@ -841,6 +871,11 @@ static void waiting(struct lui *u, const char *head, const char *body, int foot)
     if (t) { t->box=(struct du_rect){CX+(CW-MEDAL)/2,y,MEDAL,MEDAL}; t->uid=0; }
     y=title(u,y+MEDAL+16,head);
     if (body && *body) y=wrap(u,CX,y+8,CW,LUI_TEXT_BODY,1,body,0);
+    if (busy) {
+        struct lui_text *t=put(u,0,0,LUI_TEXT_PROGRESS,"busy",4);
+        if (t) t->box=(struct du_rect){CX+(CW-LUI_MARQUEE_W)/2,y+16,LUI_MARQUEE_W,LUI_MARQUEE_H};
+        y+=16+LUI_MARQUEE_H;
+    }
     status_text(u,y+12);
 }
 /* fx-sessionend: the desktop's session-end card: the medallion and the
@@ -1531,17 +1566,41 @@ static int layer_current(const struct lui *u)
 }
 /* Copies the static layer under the canvas clip, building it first when
  * stale. A partial repaint copies only its rectangle. */
+static struct du_rect hull(struct du_rect, struct du_rect);
+static void static_build(struct lui *u)
+{
+    if (layer_current(u)) return;
+    struct du_canvas own={layer.pixels,LUI_W,LUI_H,{0,0,LUI_W,LUI_H}};
+    static_layer(u,&own);
+    layer.valid=1; layer.built=layer.generation; layer.portrait=u->portrait; layer.identity=desk_theme;
+    layer.active=desk_appearance_active; layer.scale=desk_scale(1000); layer.theme=*desk_theme; layer.palette=palette_index;
+    if (desk_appearance_active) layer.appearance=desk_appearance;
+    u->cost.static_builds++;
+}
+const uint32_t *lui_static_pixels(struct lui *u) { static_build(u); return layer.pixels; }
+int lui_static_current(const struct lui *u) { return layer_current(u); }
+/* fx-animfluid: everything lui_paint draws over the static layer (the clock,
+ * every text, control and top bar button, with the 3 px margin the partial
+ * repaints use), laid out first for a pending full repaint. */
+static void bound(struct du_rect out[2], struct du_rect b)
+{
+    struct du_rect *r=&out[b.y<LUI_TOP ? 0 : 1];
+    *r=r->w>0 ? hull(*r,b) : b;
+}
+void lui_content_bounds(struct lui *u, struct du_rect out[2])
+{
+    if (!u->laid || u->dirty==1) layout(u);
+    out[0]=lui_clock_rect(); out[1]=(struct du_rect){0,0,0,0};
+    for (unsigned i=0;i<u->text_count;i++) bound(out,u->texts[i].box);
+    for (unsigned i=0;i<u->item_count;i++) bound(out,u->items[i].box);
+    for (unsigned i=0;i<u->chrome_count;i++) bound(out,u->chrome[i].box);
+    for (int k=0;k<2;k++) if (out[k].w>0)
+        out[k]=du_intersection((struct du_rect){out[k].x-3,out[k].y-3,out[k].w+6,out[k].h+6},(struct du_rect){0,0,LUI_W,LUI_H});
+}
 static void static_paint(struct lui *u, struct du_canvas *c)
 {
     if (c->pixels==layer.pixels || c->width!=LUI_W || c->height!=LUI_H) { static_layer(u,c); return; }
-    if (!layer_current(u)) {
-        struct du_canvas own={layer.pixels,LUI_W,LUI_H,{0,0,LUI_W,LUI_H}};
-        static_layer(u,&own);
-        layer.valid=1; layer.built=layer.generation; layer.portrait=u->portrait; layer.identity=desk_theme;
-        layer.active=desk_appearance_active; layer.scale=desk_scale(1000); layer.theme=*desk_theme; layer.palette=palette_index;
-        if (desk_appearance_active) layer.appearance=desk_appearance;
-        u->cost.static_builds++;
-    }
+    static_build(u);
     struct du_rect r=du_intersection(c->clip,(struct du_rect){0,0,LUI_W,LUI_H});
     for (int y=r.y;y<r.y+r.h;y++) memcpy(c->pixels+(size_t)y*LUI_W+r.x,layer.pixels+(size_t)y*LUI_W+r.x,(size_t)r.w*4);
 }
@@ -1628,6 +1687,12 @@ void lui_paint(struct lui *u, struct du_canvas *c)
         const struct lui_text *t=&u->texts[i];
         if (!look_meets(c,(struct du_rect){t->box.x-3,t->box.y-3,t->box.w+6,t->box.h+6})) continue;
         if (t->role==LUI_TEXT_AVATAR) { avatar_paint(u,c,t); continue; }
+        if (t->role==LUI_TEXT_PROGRESS && !strcmp(t->text,"busy")) {   /* fx-animfluid: the marquee */
+            look_rrect(c,t->box,t->box.h/2,p->field_line);
+            int x=t->box.x+lui_marquee_offset(u->marquee_ms,t->box.w,LUI_MARQUEE_SEG);
+            look_rrect(c,(struct du_rect){x,t->box.y,LUI_MARQUEE_SEG,t->box.h},t->box.h/2,p->accent);
+            continue;
+        }
         if (t->role==LUI_TEXT_PROGRESS) {   /* fx-sessionend: track and accent fill, rounded */
             unsigned done=0, total=0;
             if (sscanf(t->text,"%u/%u",&done,&total)!=2 || !total) continue;

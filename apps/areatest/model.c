@@ -6,7 +6,7 @@
 #include <string.h>
 
 static const char *const kind_names[AT_KIND_COUNT] = {
-    "none", "program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files", "game"
+    "none", "program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files", "game", "logon"
 };
 static const char *const status_names[AT_STATUS_COUNT] = {"PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL"};
 
@@ -777,6 +777,29 @@ void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *
             if (!token_value(text, "reason", s->probe_reason, sizeof(s->probe_reason))) s->probe_reason[0] = 0;
         }
     }
+    /* fx-animfluid: the logon's transitions, before and outside every slice. */
+    const char *logon = find_bytes(line, n, "[logon] transition ");
+    if (logon) {
+        char text[AT_LINE_MAX], v[24];
+        record_text(text, sizeof(text), line, n, logon);
+        if (token_value(text, "frames", v, sizeof(v))) {
+            unsigned long frames = strtoul(v, NULL, 10);
+            uint32_t max = token_value(text, "frame_max_us", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0;
+            uint32_t first = token_value(text, "first_us", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0;
+            int interrupted = token_value(text, "interrupted", v, sizeof(v)) && strcmp(v, "0");
+            if (s->logon_transitions < 65535u) s->logon_transitions++;
+            if (max > s->logon_frame_max_us) s->logon_frame_max_us = max;
+            char kind[8];
+            int screen = token_value(text, "kind", kind, sizeof(kind)) && !strcmp(kind, "screen");
+            if (screen && first > s->logon_response_us_max) s->logon_response_us_max = first;
+            if (!screen && first > s->logon_first_us_max) s->logon_first_us_max = first;
+            if (!interrupted) {
+                uint16_t f = (uint16_t)(frames > 65535u ? 65535u : frames);
+                if (!s->logon_frames_min || f < s->logon_frames_min) s->logon_frames_min = f;
+                if (frames < AT_LOGON_FRAMES_MIN && s->logon_short < 65535u) s->logon_short++;
+            }
+        }
+    }
     if (s->current < 0) return;
     const struct at_check *c = &m->checks[s->current];
     uint32_t pid = s->pid[s->current] ? s->pid[s->current] : c->pid;
@@ -901,9 +924,28 @@ static int slice_game(const struct at_slice *s, struct at_check *c, unsigned i)
     }
     return was && c->status == AT_FAIL;
 }
+/* fx-animfluid: a logon check, from the boot's transition records. */
+static int slice_logon(const struct at_slice *s, struct at_check *c)
+{
+    if (c->kind != AT_KIND_LOGON || c->status == AT_SKIP) return 0;   /* filtered out by only= */
+    int was = c->status == AT_PASS;
+    c->figures[0] = 0; c->reason[0] = 0;
+    at_figure_u(c->figures, sizeof(c->figures), "transitions", s->logon_transitions);
+    if (!s->logon_transitions) { c->status = AT_FAIL; at_set_reason(c, "no_transitions"); return was; }
+    at_figure_u(c->figures, sizeof(c->figures), "frames_min", s->logon_frames_min);
+    at_figure_u(c->figures, sizeof(c->figures), "frame_max_us", s->logon_frame_max_us);
+    at_figure_u(c->figures, sizeof(c->figures), "response_ms", s->logon_response_us_max / 1000u);
+    at_figure_u(c->figures, sizeof(c->figures), "show_ms", s->logon_first_us_max / 1000u);
+    c->status = AT_PASS;
+    if (s->logon_short) { c->status = AT_FAIL; at_set_reason(c, "logon_frames_low"); }
+    else if (s->logon_frame_max_us >= AT_LOGON_FRAME_MAX_US) { c->status = AT_FAIL; at_set_reason(c, "logon_frame_slow"); }
+    else if (s->logon_response_us_max >= AT_LOGON_RESPONSE_US) { c->status = AT_FAIL; at_set_reason(c, "logon_response_slow"); }
+    return was != (c->status == AT_PASS);
+}
 int at_slice_apply(const struct at_slice *s, struct at_manifest *m)
 {
     int changed = 0;
+    for (unsigned i = 0; i < m->check_count; i++) changed += slice_logon(s, &m->checks[i]);
     for (unsigned i = 0; i < m->check_count; i++) changed += slice_windows(s, &m->checks[i], i);
     for (unsigned i = 0; i < m->check_count; i++) changed += slice_game(s, &m->checks[i], i);
     for (unsigned i = 0; i < m->check_count; i++) {

@@ -58,6 +58,7 @@ enum at_kind {
     AT_KIND_INPUT,     /* a key chord through the desktop's input path, then the window it opens */
     AT_KIND_FILES,     /* Files folder changes: open the parent, enter the folder by type-ahead, Up, Back (filesperf4) */
     AT_KIND_GAME,      /* fx-gamecheck: an installed game from its Start menu shortcut, driven by a recipe (arg=) */
+    AT_KIND_LOGON,     /* fx-animfluid: the logon screen's transitions of this boot, from BOOT.LOG */
     AT_KIND_COUNT
 };
 enum at_status {
@@ -262,7 +263,19 @@ struct at_slice {
     unsigned games;
     int probe_blocked;
     char probe_reason[24];
+    /* fx-animfluid: every "[logon] transition" record of the boot (outside
+     * the slices: the logon's screens precede the run). */
+    uint16_t logon_transitions, logon_short, logon_frames_min;
+    uint32_t logon_frame_max_us, logon_first_us_max, logon_response_us_max;
 };
+/* fx-animfluid (docs/design/window-animations.md section 11): the logon's
+ * screen-change dissolves on the trial machine. A complete dissolve has
+ * 12-14 frames; a frame interval of 20 ms or more is a visible stall. */
+#define AT_LOGON_FRAMES_MIN 12u
+#define AT_LOGON_FRAME_MAX_US 20000u
+/* A screen change's first frame (the response to the key or click) within
+ * three 60 Hz refreshes. */
+#define AT_LOGON_RESPONSE_US 50000u
 void at_slice_begin(struct at_slice *, const char *run);
 void at_slice_line(struct at_slice *, const struct at_manifest *, const char *line, size_t length);
 /* Applies the slice to the checks: a PASS check with an unmatched expect or a
@@ -289,6 +302,19 @@ void at_slice_line(struct at_slice *, const struct at_manifest *, const char *li
  * Worms' "Please insert the Worms Armageddon CD" box: the CD is a missing
  * fixture, the check is SKIP cd_absent (fx-testsgreen). */
 int at_slice_apply(const struct at_slice *, struct at_manifest *);
+/* fx-animfluid: a logon check (kind logon) gets the figures transitions,
+ * frames_min, frame_max_us, response_ms (the slowest first frame of a screen
+ * change after its key or click) and show_ms (the slowest first frame of a
+ * screen shown when the console came back: boot, lock, log off) from every
+ * "[logon] transition kind=<show|screen> ... frames=<n> ... frame_max_us=<us>
+ * ... first_us=<us> interrupted=<0|1>" record of BOOT.LOG. It fails with
+ * no_transitions (none recorded: the logon screen never animated),
+ * logon_frames_low (a complete dissolve under AT_LOGON_FRAMES_MIN frames),
+ * logon_frame_slow (a frame interval of AT_LOGON_FRAME_MAX_US or more) or
+ * logon_response_slow (a screen change's first frame AT_LOGON_RESPONSE_US or
+ * later); an interrupted dissolve counts only for the frame interval and the
+ * response. show_ms is a figure only: the boot's first screen shares the CPU
+ * with the services starting. */
 /* Pattern match used by the slice ('*' wildcard, %PID% substitution). */
 int at_match(const char *pattern, const char *line, size_t length, uint32_t pid);
 

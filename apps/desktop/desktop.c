@@ -1324,6 +1324,14 @@ static void desktop_watchdog_work(const struct desktop *d)
         work=c->channel>=0 && (c->gl_present_request || c->gfx_pending ||
             (c->awaiting_frame && !c->launch_feedback_remote) || c->launch_frame_pending);
     }
+    /* fx-animfluid: while a program holds the full-screen present lease the
+     * desktop composes nothing by design and keeps its damage for the lease's
+     * return (desk_redraw returns 0 with the damage retained; the loop turns
+     * every DESK_LEASE_TURN_NS), as Windows 98's GDI draws nothing under an
+     * exclusive DirectDraw owner. That retained damage is no frame debt: the
+     * T23 trial d44cde08 (boot 47) logged 41 of its 43 "stall stage=idle
+     * work_pending=1" records during Worms Armageddon's lease. */
+    if (d->v3_lease_state==1) work=0;
     if (work && !__atomic_load_n(&desktop_watchdog.work,__ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&desktop_watchdog.pending,__ATOMIC_ACQUIRE))
         __atomic_store_n(&desktop_watchdog.frame_ms,desktop_watchdog_now(),__ATOMIC_RELEASE);

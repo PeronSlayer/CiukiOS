@@ -15,6 +15,7 @@
 #define CIUKI_LOGON_UI_H
 #include "logon_proto.h"
 #include "../libdeskui/deskui.h"
+#include "motion.h"
 /* fx-acctpics: account picture source (du_account_picture in libdeskui), set by the native entry point;
  * NULL in host harnesses, which then show the coloured letter. */
 extern const struct du_icon *(*lui_account_picture)(const char *, uint32_t, unsigned, unsigned);
@@ -164,6 +165,11 @@ struct lui {
     int64_t clock_minute;
     int64_t (*wall_s)(void *);
     struct lui_session se;   /* fx-sessionend: action LUI_SE_NONE in LOGON_UI */
+    /* fx-animfluid: the direction of the last user-driven screen change (+1
+     * forward, -1 Back/Cancel; 0 none, read and cleared by the native loop)
+     * and the clock of the progress marquee (motion.h). */
+    int motion_dir;
+    uint64_t marquee_ms;
 };
 
 void lui_init(struct lui *, const struct lui_host *, const uint32_t *portrait, int layout);
@@ -200,6 +206,9 @@ struct lui_palette;   /* look.h */
 const struct lui_palette *lui_palette_get(int index);
 /* Periodic work: state queries and account list. now in ms. */
 void lui_tick(struct lui *);
+/* fx-animfluid: a progress marquee is on the screen: the native loop paces
+ * its frames at 60 Hz while it is. */
+int lui_animating(const struct lui *);
 struct du_rect lui_caret_rect(struct lui *);
 /* One input event from the trusted grant (MOTION already in design pixels). */
 void lui_input(struct lui *, const struct ciuki_input_event *);
@@ -219,6 +228,18 @@ void lui_wipe(struct lui *);
  * flag and portrait; lui_static_invalidate forces a rebuild (mode or theme
  * change). Output is byte-identical to painting the layer directly. */
 void lui_static_invalidate(void);
+/* fx-animfluid: the static layer itself (the bare card a SHOW dissolve starts
+ * from), built first when stale. Call with desk_theme_logical(1) set, as
+ * lui_paint runs. */
+const uint32_t *lui_static_pixels(struct lui *);
+/* fx-animfluid: the static layer is built and current (same flag rule). */
+int lui_static_current(const struct lui *);
+/* fx-animfluid: the design rectangles holding everything drawn over the
+ * static layer (clock, texts, controls, top bar buttons, 3 px margin): [0]
+ * what starts in the top bar, [1] the rest (empty: w 0); a pending full
+ * repaint is laid out first. Outside them the design is the static layer,
+ * so a screen change repaints and compares only the old and new bounds. */
+void lui_content_bounds(struct lui *, struct du_rect out[2]);
 /* Bit i set: item i is drawn hot (tile, row or link under the pointer). */
 uint32_t lui_hot(const struct lui *);
 void lui_cost_take(struct lui *, struct lui_cost *);
