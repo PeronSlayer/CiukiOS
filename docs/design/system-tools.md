@@ -137,8 +137,9 @@ Files: `apps/systools/schedtask_main.c` (window, file, clock, `/Programs` listin
 - Add Scheduled Task wizard (pages built into the window: a toolkit dialog holds only six caller controls and the
   wizard needs up to twelve): Welcome; Program (the sorted `/Programs` list with catalogue labels and icons, plus a
   text box for an absolute path with optional arguments, which wins over the list); Name and frequency (Daily,
-  Weekly, Monthly, One time only, When my computer starts); Time and date (HH:MM 24-hour, YYYY-MM-DD, weekday
-  check boxes, day of month; skipped for "When my computer starts"); Finish (summary and "Open advanced properties").
+  Weekly, Monthly, One time only, When my computer starts, When I log on, When the computer is idle); Time and date
+  (HH:MM 24-hour, YYYY-MM-DD, weekday check boxes, day of month; skipped for the two session events, the idle minutes
+  for "When the computer is idle"); Finish (summary and "Open advanced properties").
   Messages: bad time/date, no weekday, day not 1..31, one-time start already past, empty/long/`=` names, duplicate
   name (-EEXIST, also checked on the name page), full folder (-ST_MAX tasks, -ENOSPC), unreadable or unwritable file.
 - Properties: Task (Run command line, Enabled), Schedule (kind, time, start date, weekdays, day of month, next run),
@@ -153,6 +154,56 @@ Files: `apps/systools/schedtask_main.c` (window, file, clock, `/Programs` listin
   rename, EEXIST fallback unlink+rename), so a run the scheduler service recorded in between is kept; a real read
   error (not -ENOENT) cancels the edit and the file is not rewritten. Lines `st_load` cannot parse are dropped by the
   rewrite. Time source: libc `localtime_r` (system zone); `--test=schedtask` fixes it at 2026-10-11 09:41.
+
+### Event triggers: At system startup, At logon, When idle (fx-schtasks, 2026-11-21)
+
+Sources: Windows 98 Resource Kit `wrkc10_5.htm` (tasks "can be scheduled to run based on several criteria, such as
+time and date, or a range of times, or whether the computer is idle"), `wrkc23_4.htm` (Scheduling Tasks: tasks run by
+the account's Task Scheduler, Technical Notes) and `wrkc26_1.htm`; the Resource Kit has no page text for the three
+triggers themselves, so the definitions follow Microsoft's `schtasks create`
+(<https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/schtasks-create>, source
+<https://raw.githubusercontent.com/MicrosoftDocs/windowsserverdocs/main/WindowsServerDocs/administration/windows-commands/schtasks-create.md>,
+read 2026-11-21): ONSTART "runs every time the system starts", ONLOGON "whenever a user logs on", ONIDLE "whenever
+there is no user activity during the time specified by /I" (a whole number of minutes, 1 to 999, required and valid
+only with ONIDLE); /ST is valid only with the calendar schedules, /SD is the date the schedule starts and is allowed
+for the three event types.
+
+- Store: `enum st_kind` gains `ST_AT_LOGON` (5) and `ST_WHEN_IDLE` (6) after `ST_AT_START` (4); `struct st_task`
+  gains `idle_trigger` (1..999, the When idle minutes; 0 for every other kind). In the schedule file the When idle
+  minutes are written in the time-of-day column of the `task=` line (`task=name|6|1|15|0|0|1970-01-01|...`), so
+  an old reader drops the unknown kind and nothing else changes; `st_add` requires 1..999 for the kind and clears the
+  field for the others. Event kinds have no next occurrence (`st_next` is -1); `start` is the first day the trigger
+  is in force (1970-01-01 or unset: always; `/SD` sets it; `st_in_force`).
+- Service (`ss_poll`, hosted by `apps/desktop/schedsvc.c` in the user's own desktop session, so a per-user task runs
+  as its owner with the owner's rights): the event tasks wait until the desktop is ready (`ss_events.ready`: first
+  frame presented and, on a logon session, LOGON has the readiness).
+  - **At logon**: once per session, at the session's start. Only the tasks the file held at the session's first read
+    run (name and creation minute are recorded); a task added later waits for the next logon.
+  - **At system startup**: the same rule, and once per boot: the task runs when it existed at the boot and has not
+    run since it (`created` and `last_run` before the boot's local time, `ss_events.boot_minutes` = UTC now less the
+    kernel's monotonic clock, in the session's zone). The second session of a boot does not run it again; a crash and
+    restart of the desktop within a boot does not either. Tasks run in the user's console session, so the task of a
+    user starts at that user's first session of the boot (there is no service session for it to run in otherwise).
+  - **When idle**: when the session has been idle for the task's minutes, once per idle period: a fall of the idle
+    time (input) ends the period. The idle time is the later of the two sources the power timers and the screen
+    saver keep (`last_input_ns`, and the saver's idle clock that also restarts while the saver is suppressed by media
+    playback or a full-screen program), and never starts before the desktop became ready
+    (`desk_schedsvc_idle_minutes`). The task's other start conditions (AC only, idle deadline) still apply and "Stop the
+    task if the computer ceases to be idle" uses the trigger's minutes.
+  - A first read that fails with an error other than "no file" is retried at the next step (before, it counted as an
+    empty list), so the session does not lose its event tasks to one failed read.
+- GUI: the wizard's frequency page and the Properties Schedule page have seven choices (Daily, Weekly, Monthly, One
+  time only, When my computer starts, When I log on, When the computer is idle); the first two skip the time page, the
+  idle choice asks for its minutes (1..999) in place of time and date; the folder shows "At logon" and "When idle for
+  N minutes" in Schedule and "At logon", "When idle" in Next Run Time. Applying a sheet keeps a first day set by
+  `SCHTASKS /SD`.
+- SCHTASKS: `/SC ONSTART|ONLOGON|ONIDLE`, `/I minutes` (required for ONIDLE, refused elsewhere), `/SD` for the three,
+  `/ST` refused for them; `/QUERY` lists "At system start up", "At logon time" and "When idle" in Next Run Time and
+  "When idle for N min" as the Schedule Type; `/CHANGE` keeps the idle minutes and refuses `/ST` on an event task.
+- Limits: a task runs only in a console desktop session; an SSH session has no desktop, so it neither fires At logon
+  nor owns an idle period. After a clock correction within a boot the boot minute shifts with it (a task that ran at
+  the old time may run again at the next session); the idle period is counted in whole minutes at the service's 30 s
+  poll.
 
 ### Decisions needed / gaps
 

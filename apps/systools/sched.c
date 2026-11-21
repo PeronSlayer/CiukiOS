@@ -35,6 +35,13 @@ int64_t st_minutes(struct st_date d, unsigned minute) { return days_from_civil(d
 int st_weekday(struct st_date d) { int64_t z = days_from_civil(d.year, d.month, d.day); return (int)((z % 7 + 11) % 7); }  /* 1970-01-01 was Thursday */
 
 void st_init(struct st_store *s) { memset(s, 0, sizeof(*s)); }
+int st_is_event(int kind) { return kind == ST_AT_START || kind == ST_AT_LOGON || kind == ST_WHEN_IDLE; }
+int st_in_force(const struct st_task *t, int64_t now)
+{
+    if (!date_ok(t->start)) return 1;                 /* unset or 1970-01-01: always */
+    int64_t day = now / 1440 - (now < 0 && now % 1440 ? 1 : 0);
+    return day >= days_from_civil(t->start.year, t->start.month, t->start.day);
+}
 static int matches(const struct st_task *t, int64_t day)
 {
     int y, m, d;
@@ -49,7 +56,7 @@ static int matches(const struct st_task *t, int64_t day)
 }
 int64_t st_next(const struct st_task *t, int64_t after)
 {
-    if (!t->enabled || t->kind == ST_AT_START || !date_ok(t->start)) return -1;
+    if (!t->enabled || st_is_event(t->kind) || !date_ok(t->start)) return -1;
     int64_t first = days_from_civil(t->start.year, t->start.month, t->start.day);
     int64_t day = after / 1440 - (after < 0 && after % 1440 ? 1 : 0);
     if (day < first) day = first;
@@ -67,7 +74,7 @@ unsigned st_due(const struct st_store *s, int64_t now, int startup, unsigned *ou
     for (unsigned i = 0; i < s->count && n < cap; i++) {
         const struct st_task *t = &s->t[i];
         if (!t->enabled) continue;
-        if (t->kind == ST_AT_START) { if (startup) out[n++] = i; continue; }
+        if (st_is_event(t->kind)) { if (startup && t->kind != ST_WHEN_IDLE && st_in_force(t, now)) out[n++] = i; continue; }
         int64_t base = t->last_run >= 0 ? t->last_run : t->created, next = st_next(t, base);
         if (next >= 0 && next <= now) out[n++] = i;      /* a missed run happens once, not once per missed day */
     }
@@ -85,8 +92,9 @@ static int valid(const struct st_task *t)
     for (const char *p = t->name; *p; p++) if (*p == '\n' || *p == '\r' || *p == '=' || *p == '|') return 0;
     for (const char *p = t->command; *p; p++) if (*p == '\n' || *p == '\r') return 0;
     if (t->conditions & ~(ST_IDLE | ST_AC_ONLY | ST_STOP_IDLE | ST_STOP_BATTERY) || (t->idle_minutes > 999 || t->idle_deadline > 999)) return 0;
-    if (t->kind < ST_DAILY || t->kind > ST_AT_START || t->minute_of_day > 1439) return 0;
-    if (t->kind != ST_AT_START && !date_ok(t->start)) return 0;
+    if (t->kind < ST_DAILY || t->kind > ST_WHEN_IDLE || t->minute_of_day > 1439) return 0;
+    if (t->kind == ST_WHEN_IDLE && (t->idle_trigger < 1 || t->idle_trigger > 999)) return 0;
+    if (!st_is_event(t->kind) && !date_ok(t->start)) return 0;
     if (t->kind == ST_WEEKLY && !(t->weekday_mask & 0x7f)) return 0;
     if (t->kind == ST_MONTHLY && (t->day_of_month < 1 || t->day_of_month > 31)) return 0;
     return 1;
@@ -97,6 +105,7 @@ int st_add(struct st_store *s, const struct st_task *t)
     for (unsigned i = 0; i < s->count; i++) if (!strcmp(s->t[i].name, t->name)) return -EEXIST;
     if (s->count >= ST_MAX) return -ENOSPC;
     s->t[s->count] = *t;
+    if (t->kind != ST_WHEN_IDLE) s->t[s->count].idle_trigger = 0;
     s->t[s->count].enabled = 1;
     if (!t->last_run) s->t[s->count].last_run = -1;
     s->count++;
@@ -116,7 +125,8 @@ int st_save(const struct st_store *s, char *out, size_t cap)
     at = (size_t)w;
     for (unsigned i = 0; i < s->count; i++) {
         const struct st_task *t = &s->t[i];
-        w = snprintf(out + at, cap - at, "task=%s|%d|%d|%u|%u|%u|%04d-%02d-%02d|%lld|%lld|%d|%s\n", t->name, t->kind, t->enabled, t->minute_of_day,
+        w = snprintf(out + at, cap - at, "task=%s|%d|%d|%u|%u|%u|%04d-%02d-%02d|%lld|%lld|%d|%s\n", t->name, t->kind, t->enabled,
+                     t->kind == ST_WHEN_IDLE ? t->idle_trigger : t->minute_of_day,      /* the When idle trigger's minutes take the time-of-day column */
                      t->weekday_mask, t->day_of_month, t->start.year, t->start.month, t->start.day, (long long)t->created, (long long)t->last_run,
                      t->last_result, t->command);
         if (w < 0 || (size_t)w >= cap - at) return -ENOSPC;
@@ -145,11 +155,12 @@ int st_load(struct st_store *s, const char *text)
                     strcpy(t.name, f[0]); strcpy(t.command, f[10]);
                     t.kind = atoi(f[1]); t.enabled = atoi(f[2]) != 0; t.minute_of_day = (unsigned)atoi(f[3]);
                     t.weekday_mask = (unsigned)atoi(f[4]); t.day_of_month = (unsigned)atoi(f[5]);
+                    if (t.kind == ST_WHEN_IDLE) { t.idle_trigger = t.minute_of_day; t.minute_of_day = 0; }
                     if (sscanf(f[6], "%d-%d-%d", &t.start.year, &t.start.month, &t.start.day) == 3) {
                         t.created = atoll(f[7]); t.last_run = atoll(f[8]); t.last_result = atoi(f[9]);
                         int enabled = t.enabled;
                         if (st_add(s, &t) == 0) { s->t[s->count - 1].enabled = enabled; s->t[s->count - 1].last_run = t.last_run; }
-                    } else if (t.kind == ST_AT_START) {
+                    } else if (st_is_event(t.kind)) {
                         t.start = (struct st_date){ 1970, 1, 1 }; t.created = atoll(f[7]); t.last_run = atoll(f[8]);
                         if (st_add(s, &t) == 0) s->t[s->count - 1].last_run = t.last_run;
                     }

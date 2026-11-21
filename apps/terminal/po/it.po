@@ -2581,8 +2581,8 @@ msgid "Shows and controls the CiukiOS services.\n\nSC QUERY [servicename | state
 msgstr "Mostra e controlla i servizi di CiukiOS.\n\nSC QUERY [nomeservizio | state= all]\nSC QC nomeservizio\nSC START nomeservizio\nSC STOP nomeservizio\nSC CONFIG nomeservizio start= {auto | demand | disabled}\n"
 
 #: apps/terminal/admin_users.c
-msgid "Shows and changes the scheduled tasks.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V]\nSCHTASKS /CREATE /TN taskname /TR program /SC {ONCE | DAILY | WEEKLY | MONTHLY | ONSTART}\n         [/ST hh:mm] [/SD date] [/D days] [/F]\nSCHTASKS /DELETE /TN taskname [/F]\nSCHTASKS /RUN /TN taskname\nSCHTASKS /CHANGE /TN taskname [/TR program] [/ST hh:mm] [/ENABLE | /DISABLE]\n"
-msgstr "Mostra e modifica le operazioni pianificate.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V]\nSCHTASKS /CREATE /TN nomeoperazione /TR programma /SC {ONCE | DAILY | WEEKLY | MONTHLY | ONSTART}\n         [/ST hh:mm] [/SD data] [/D giorni] [/F]\nSCHTASKS /DELETE /TN nomeoperazione [/F]\nSCHTASKS /RUN /TN nomeoperazione\nSCHTASKS /CHANGE /TN nomeoperazione [/TR programma] [/ST hh:mm] [/ENABLE | /DISABLE]\n"
+msgid "Shows and changes the scheduled tasks.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V]\nSCHTASKS /CREATE /TN taskname /TR program /SC {ONCE | DAILY | WEEKLY | MONTHLY | ONSTART | ONLOGON | ONIDLE}\n         [/ST hh:mm] [/I minutes] [/SD date] [/D days] [/F]\nSCHTASKS /DELETE /TN taskname [/F]\nSCHTASKS /RUN /TN taskname\nSCHTASKS /CHANGE /TN taskname [/TR program] [/ST hh:mm] [/ENABLE | /DISABLE]\n"
+msgstr "Mostra e modifica le operazioni pianificate.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V]\nSCHTASKS /CREATE /TN nomeoperazione /TR programma /SC {ONCE | DAILY | WEEKLY | MONTHLY | ONSTART | ONLOGON | ONIDLE}\n         [/ST hh:mm] [/I minuti] [/SD data] [/D giorni] [/F]\nSCHTASKS /DELETE /TN nomeoperazione [/F]\nSCHTASKS /RUN /TN nomeoperazione\nSCHTASKS /CHANGE /TN nomeoperazione [/TR programma] [/ST hh:mm] [/ENABLE | /DISABLE]\n"
 
 #: apps/terminal/admin_users.c
 msgid "The command completed successfully.\n\n"
@@ -3184,6 +3184,19 @@ msgid "At system start up"
 msgstr "All'avvio del sistema"
 
 #: apps/terminal/admin_users.c
+msgid "At logon time"
+msgstr "All'accesso"
+
+#: apps/terminal/admin_users.c
+msgid "When idle"
+msgstr "Quando inattivo"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "When idle for %u min"
+msgstr "Inattivo per %u min"
+
+#: apps/terminal/admin_users.c
 msgid "Disabled"
 msgstr "Disattivata"
 
@@ -3271,8 +3284,24 @@ msgid "Invalid value for /TR option."
 msgstr "Valore non valido per l'opzione /TR."
 
 #: apps/terminal/admin_users.c
-msgid "Invalid value for /SC option. Use ONCE, DAILY, WEEKLY, MONTHLY or ONSTART."
-msgstr "Valore non valido per l'opzione /SC. Usare ONCE, DAILY, WEEKLY, MONTHLY o ONSTART."
+msgid "Invalid value for /SC option. Use ONCE, DAILY, WEEKLY, MONTHLY, ONSTART, ONLOGON or ONIDLE."
+msgstr "Valore non valido per l'opzione /SC. Usare ONCE, DAILY, WEEKLY, MONTHLY, ONSTART, ONLOGON o ONIDLE."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid syntax. Mandatory option '/I' is needed with /SC ONIDLE."
+msgstr "Sintassi non valida. L'opzione '/I' è obbligatoria con /SC ONIDLE."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /I option: a whole number of minutes from 1 to 999."
+msgstr "Valore non valido per l'opzione /I: un numero intero di minuti da 1 a 999."
+
+#: apps/terminal/admin_users.c
+msgid "The /I option is used with /SC ONIDLE."
+msgstr "L'opzione /I si usa con /SC ONIDLE."
+
+#: apps/terminal/admin_users.c
+msgid "The /ST option is used with /SC ONCE, DAILY, WEEKLY or MONTHLY."
+msgstr "L'opzione /ST si usa con /SC ONCE, DAILY, WEEKLY o MONTHLY."
 
 #: apps/terminal/admin_users.c
 msgid "Invalid value for /ST option."

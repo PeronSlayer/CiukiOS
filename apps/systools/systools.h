@@ -131,7 +131,12 @@ const char *aw_title(enum aw_page page);
 /* ---- SY-7 Scheduled Tasks and Maintenance Wizard ---- */
 #define ST_MAX 24
 #define ST_COMMAND 96
-enum st_kind { ST_DAILY, ST_WEEKLY, ST_MONTHLY, ST_ONCE, ST_AT_START };
+/* Calendar kinds run at a time of day; the event kinds (fx-schtasks) run on an event of the user's session:
+ * ST_AT_START once per boot and ST_AT_LOGON once per session start, both after the desktop is ready, and
+ * ST_WHEN_IDLE each time the session has been idle for `idle_trigger` minutes (Windows 98/2000 Task Scheduler
+ * "At System Startup", "At Logon" and "When idle"; schtasks /SC ONSTART, ONLOGON, ONIDLE /I). The stored
+ * kind numbers are part of the schedule file and never change. */
+enum st_kind { ST_DAILY, ST_WEEKLY, ST_MONTHLY, ST_ONCE, ST_AT_START, ST_AT_LOGON, ST_WHEN_IDLE };
 struct st_date { int year, month, day; };      /* proleptic Gregorian */
 struct st_task {
     char name[32], command[ST_COMMAND];
@@ -139,10 +144,11 @@ struct st_task {
     unsigned minute_of_day;           /* 0..1439 */
     unsigned weekday_mask;            /* bit 0 Sunday .. bit 6 Saturday */
     unsigned day_of_month;            /* 1..31; clipped to the month's length */
-    struct st_date start;             /* first day the schedule is in force */
+    struct st_date start;             /* first day the schedule is in force (event kinds: 1970-01-01 or unset is always) */
     int64_t created, last_run;        /* minutes since 1970-01-01; last_run -1 never */
     int last_result;
     unsigned conditions, idle_minutes, idle_deadline;
+    unsigned idle_trigger;            /* ST_WHEN_IDLE only: minutes without input before it runs, 1..999 (0 for every other kind) */
 };
 #define ST_IDLE 1u
 #define ST_AC_ONLY 2u
@@ -151,13 +157,17 @@ struct st_task {
 #define ST_RUNNING (-2147483647)
 struct st_conditions { unsigned idle_minutes; int ac; }; /* ac: 0 battery, 1 AC, 2 unknown */
 int st_allowed(const struct st_task *, const struct st_conditions *);
+int st_is_event(int kind);                                       /* ST_AT_START, ST_AT_LOGON, ST_WHEN_IDLE */
+int st_in_force(const struct st_task *, int64_t now);            /* the day of `now` (local minutes) is on or after the start day */
 struct st_store { struct st_task t[ST_MAX]; unsigned count; };
 void st_init(struct st_store *s);
 int64_t st_minutes(struct st_date d, unsigned minute_of_day);   /* since 1970-01-01 00:00 */
 int st_weekday(struct st_date d);                                /* 0 Sunday */
-/* Next occurrence strictly after `after` (minutes), or -1 (never / at start / finished once). */
+/* Next occurrence strictly after `after` (minutes), or -1 (never / event kinds / finished once). */
 int64_t st_next(const struct st_task *t, int64_t after);
-/* Tasks to launch at `now`: due occurrences since last_run (a missed one runs once), plus At Start tasks when `startup`. Returns count, indexes in out. */
+/* Tasks to launch at `now`: due occurrences since last_run (a missed one runs once), plus the At Start and At Logon
+ * tasks in force when `startup` (the session-start event). When idle tasks are never returned here: the service
+ * fires them from the idle time (ss_poll). Returns count, indexes in out. */
 unsigned st_due(const struct st_store *s, int64_t now, int startup, unsigned *out, unsigned cap);
 void st_mark_run(struct st_store *s, unsigned index, int64_t now, int result);
 int st_add(struct st_store *s, const struct st_task *t);       /* -EINVAL, -EEXIST name, -ENOSPC; created must be set */
@@ -241,7 +251,16 @@ struct ss_host {
     void (*stop)(void *, int token);
     int (*manual)(void *, char name[32]); /* pop one explicit Run request, bypass start conditions */
 };
+/* fx-schtasks: the session facts the event triggers need (all optional; ss_service.events NULL means ready, boot unknown).
+ * boot_minutes: local time of this boot in minutes since 1970-01-01, or < 0 when unknown (At Start then runs once per service
+ * lifetime). ready: 1 once the session's desktop is ready; At Start, At Logon and When idle wait for it. */
+struct ss_events {
+    void *ctx;
+    int64_t (*boot_minutes)(void *);
+    int (*ready)(void *);
+};
 struct ss_service {
+    const struct ss_events *events;
     struct st_store store;
     char text[SS_TEXT], saved[SS_TEXT];
     size_t saved_length;
@@ -250,10 +269,16 @@ struct ss_service {
     struct { char name[32], command[ST_COMMAND]; int token; int64_t when; unsigned conditions, idle_minutes; int stopping, was_idle, was_ac; } running[ST_MAX];
     char startup_done[ST_MAX][32]; unsigned startup_count;
     struct { char name[32]; int64_t since, last_run; } waiting[ST_MAX];
+    /* fx-schtasks: the At Start and At Logon tasks present when the session's file was first read (name and creation
+     * minute); a task added later waits for the next boot or logon. */
+    struct { char name[32]; int64_t created; } session[ST_MAX]; unsigned session_count; int session_taken;
+    /* When idle tasks started in the current idle period (cleared when the idle time falls) and the last idle time seen. */
+    char idle_done[ST_MAX][32]; unsigned idle_done_count, idle_prev;
 };
 /* Splits "/Programs/name arg..." into program and argument; 0, or -EINVAL for empty or oversize pieces. */
 int ss_split(const char *command, char *program, size_t program_cap, char *argument, size_t argument_cap);
-/* One service step: reloads the file when it changed, launches due tasks (At Start tasks on the first step),
+/* One service step: reloads the file when it changed, launches due tasks (At Start and At Logon tasks of the session's
+ * first read, once the desktop is ready; When idle tasks after their idle minutes),
  * records the results and writes the file back when a run was recorded. A launcher answer of -EAGAIN (busy)
  * leaves the task due for the next step. Returns tasks launched, or -errno. */
 int ss_poll(struct ss_service *s, const struct ss_host *h);

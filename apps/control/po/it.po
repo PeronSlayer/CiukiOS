@@ -1742,8 +1742,24 @@ msgid "Web page (http://, https:// or file:///):"
 msgstr "Pagina Web (http://, https:// o file:///):"
 
 #: apps/control/app.c
-msgid "Left                 Top                  Width                Height"
-msgstr "Sinistra             Alto                 Larghezza            Altezza"
+msgctxt "dialog:control web"
+msgid "&Left:"
+msgstr "&Sinistra:"
+
+#: apps/control/app.c
+msgctxt "dialog:control web"
+msgid "&Top:"
+msgstr "&Alto:"
+
+#: apps/control/app.c
+msgctxt "dialog:control web"
+msgid "&Width:"
+msgstr "&Larghezza:"
+
+#: apps/control/app.c
+msgctxt "dialog:control web"
+msgid "&Height:"
+msgstr "Al&tezza:"
 
 #: apps/control/app.c apps/control/midicustom.inc
 msgid "New..."

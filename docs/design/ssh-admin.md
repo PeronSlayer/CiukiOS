@@ -845,7 +845,9 @@ Open points after round 3 (2026-11-21):
 - **6.6** SCHTASKS `/SC` accepts ONCE, DAILY, WEEKLY, MONTHLY and ONSTART, the schedules of
   the Scheduled Tasks store. MINUTE, HOURLY, ONLOGON, ONIDLE and ONEVENT need new schedule
   kinds in `apps/systools/sched.c` and in the scheduler service first. They are a feature of
-  the store, not of the command.
+  the store, not of the command. (fx-schtasks, 2026-11-21: ONLOGON and ONIDLE `/I minutes` are
+  in the store, the service, the GUI and the command, and ONSTART runs once per boot; see
+  `system-tools.md`, "Event triggers". MINUTE, HOURLY and ONEVENT remain open.)
 - **6.7** After the merge with wt/beta-img53L, `SCANDISK`, `CHKDSK`, `DEFRAG`, `DISKPART`
   and `FSUTIL` print their own `/?` text (fx-sshdisk). `admin.c` no longer has a SCANDISK row,
   so the table and the command cannot disagree.

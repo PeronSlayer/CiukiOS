@@ -98,6 +98,12 @@ static void select_program(int row)
     at_click(&ui, r.x + 40, r.y + r.h / 2);
 }
 static const char *cell(int row, int col) { return du_get(&ui, 1)->items[row].text[col]; }
+static int row_of(const char *name)
+{
+    struct du_widget *w = du_get(&ui, 1); assert(w);
+    for (unsigned r = 1; r < w->count; r++) if (!strcmp(cell((int)r, 0), name)) return (int)r;
+    assert(!"task row not found"); return -1;
+}
 static struct st_store read_file(void)
 {
     static struct st_store st; st_init(&st);
@@ -332,6 +338,54 @@ int main(int argc, char **argv)
     expect_dialog("created 1 scheduled task."); dismiss(0);
     st = read_file(); assert(st.count == 8 && task(&st, "ScanDisk")->minute_of_day == 720 && task(&st, "Disk Cleanup")->minute_of_day == 1260);
     menu_pick(ADVANCED_MENU, 0); click(12); assert(s.mode == STUI_FOLDER);        /* Cancel */
+
+    /* fx-schtasks: When I log on has no time page; When the computer is idle asks for its minutes (1 to 999). */
+    open_wizard(); next();
+    put(22, "/bin/backup"); next(); assert(s.wiz.page == WP_NAME);
+    put(24, "Logon task"); click(35); assert(s.wiz.kind == ST_AT_LOGON && du_get(&ui, 36)->value == 0);
+    next(); assert(s.wiz.page == WP_FINISH);
+    next(); assert(s.mode == STUI_FOLDER);
+    st = read_file(); t = task(&st, "Logon task");
+    assert(t && t->kind == ST_AT_LOGON && t->minute_of_day == 0 && t->idle_trigger == 0 && t->start.year == 1970 && !strcmp(t->command, "/bin/backup"));
+    assert(!strcmp(cell(row_of("Logon task"), 1), "At logon") && !strcmp(cell(row_of("Logon task"), 2), "At logon"));
+    open_wizard(); next();
+    put(22, "/bin/sweep"); next(); put(24, "Idle task"); click(36); assert(s.wiz.kind == ST_WHEN_IDLE);
+    snap("wizard-name-kinds");
+    next(); assert(s.wiz.page == WP_WHEN && du_get(&ui, 48) && !du_get(&ui, 41) && !strcmp(text_of(48), "10"));
+    snap("wizard-when-idle");
+    put(48, "0"); next(); warned("1 to 999"); assert(s.wiz.page == WP_WHEN);
+    put(48, "1000"); next(); warned("1 to 999");
+    put(48, "5x"); next(); warned("1 to 999");
+    put(48, ""); next(); warned("1 to 999");
+    put(48, "20"); next(); assert(s.wiz.page == WP_FINISH);
+    click(10); assert(s.wiz.page == WP_WHEN && !strcmp(text_of(48), "20"));
+    click(10); assert(s.wiz.page == WP_NAME); click(34); next(); assert(s.wiz.page == WP_FINISH);   /* At startup again: no minutes page */
+    click(10); click(36); next(); assert(s.wiz.page == WP_WHEN && !strcmp(text_of(48), "20")); next(); next();
+    assert(s.mode == STUI_FOLDER);
+    st = read_file(); t = task(&st, "Idle task");
+    assert(t && t->kind == ST_WHEN_IDLE && t->idle_trigger == 20 && t->minute_of_day == 0 && t->start.year == 1970);
+    assert(!strcmp(cell(row_of("Idle task"), 1), "When idle for 20 minutes") && !strcmp(cell(row_of("Idle task"), 2), "When idle"));
+    /* Properties: the idle minutes and the kind radios; changing the kind away and back. */
+    select_row(row_of("Idle task")); at_tap(&ui, DU_KEY_ENTER); assert(s.mode == STUI_PROPS);
+    at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB); assert(s.props.tab == 1);
+    assert(du_get(&ui, 127)->value == 1 && !du_get(&ui, 148)->hidden && du_get(&ui, 131)->hidden && du_get(&ui, 133)->hidden && !strcmp(text_of(148), "20"));
+    snap("props-schedule-idle");
+    put(148, "0"); click(103); warned("1 to 999"); st = read_file(); assert(task(&st, "Idle task")->idle_trigger == 20);
+    put(148, "45"); click(103); st = read_file(); assert(task(&st, "Idle task")->idle_trigger == 45 && task(&st, "Idle task")->kind == ST_WHEN_IDLE);
+    click(121); assert(du_get(&ui, 148)->hidden && !du_get(&ui, 131)->hidden);
+    put(131, "07:15"); put(133, "2026-10-12"); click(103);
+    st = read_file(); t = task(&st, "Idle task"); assert(t->kind == ST_DAILY && t->idle_trigger == 0 && t->minute_of_day == 435);
+    click(127); assert(!du_get(&ui, 148)->hidden && du_get(&ui, 131)->hidden); click(103);
+    st = read_file(); t = task(&st, "Idle task"); assert(t->kind == ST_WHEN_IDLE && t->idle_trigger == 45 && t->minute_of_day == 0 && t->start.year == 1970);
+    click(126); assert(du_get(&ui, 148)->hidden && du_get(&ui, 131)->hidden); click(101); assert(s.mode == STUI_FOLDER);
+    st = read_file(); t = task(&st, "Idle task"); assert(t->kind == ST_AT_LOGON && t->idle_trigger == 0);
+    assert(!strcmp(cell(row_of("Idle task"), 1), "At logon"));
+    /* A first day set by SCHTASKS /SD stays when the sheet is applied; the page has no date for these kinds. */
+    st = read_file(); for (unsigned i = 0; i < st.count; i++) if (!strcmp(st.t[i].name, "Logon task")) st.t[i].start = (struct st_date){ 2031, 5, 6 };
+    write_store(&st); stui_refresh(&s);
+    select_row(row_of("Logon task")); at_tap(&ui, DU_KEY_ENTER); click(103); click(101);
+    st = read_file(); t = task(&st, "Logon task"); assert(t->kind == ST_AT_LOGON && t->start.year == 2031 && t->start.month == 5 && t->start.day == 6);
+    st = read_file(); st_remove(&st, "Logon task"); st_remove(&st, "Idle task"); write_store(&st); stui_refresh(&s);
 
     /* A full folder: Finish says so, nothing is written. */
     st_init(&st);

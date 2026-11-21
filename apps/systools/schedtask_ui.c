@@ -16,22 +16,27 @@ enum {
     A_LIST = 1, A_STATUS,
     B_BACK = 10, B_NEXT, B_CANCEL, B_RULE,
     W_PROGRAMS = 20, W_BROWSE_LABEL, W_BROWSE, W_NAME_LABEL, W_NAME, W_FREQ_LABEL,
-    W_FREQ0 = 30,                                  /* 30..34 */
-    W_TIME_LABEL = 40, W_TIME, W_DATE_LABEL, W_DATE, W_DAY_LABEL, W_DAY, W_HINT,
+    W_FREQ0 = 30,                                  /* 30..36, one per st_kind */
+    W_TIME_LABEL = 40, W_TIME, W_DATE_LABEL, W_DATE, W_DAY_LABEL, W_DAY, W_HINT, W_IDLE_LABEL, W_IDLE,
     W_DAYS0 = 50,                                  /* 50..56 */
     W_ADVANCED = 60,
     M_EXPRESS = 70, M_CUSTOM, M_DESC1, M_DESC2, M_SLOT0 = 74 /* 74..76 */, M_TOOL0 = 80 /* 80..82 */, M_LABEL,
     P_TABS = 100, P_OK, P_CANCEL, P_APPLY,
     P_RUN_LABEL = 110, P_RUN, P_INFO_NAME, P_ENABLED, P_INFO_CREATED,
-    P_KIND_LABEL = 120, P_KIND0 = 121 /* 121..125 */, P_TIME_LABEL = 130, P_TIME, P_DATE_LABEL, P_DATE, P_DAY_LABEL, P_DAY,
-    P_DAYS0 = 140 /* 140..146 */, P_NEXT = 150,
+    P_KIND_LABEL = 120, P_KIND0 = 121 /* 121..127, one per st_kind */, P_TIME_LABEL = 130, P_TIME, P_DATE_LABEL, P_DATE, P_DAY_LABEL, P_DAY,
+    P_DAYS0 = 140 /* 140..146 */, P_IDLE_TRIG_LABEL = 147, P_IDLE_TRIG, P_NEXT = 150,
     P_LAST = 160, P_RESULT, P_STATE, P_NOTE, P_IDLE, P_IDLE_MIN, P_AC, P_STOP_IDLE, P_STOP_BATTERY, P_IDLE_DEADLINE,
     C_OPEN = 200, C_RUN, C_DELETE, C_PROPS, C_EXIT, C_MAINT, C_LOG, C_ABOUT,
     D_INFO = 300, D_DELETE,
     T_REFRESH = 1
 };
 static const char *const day_names[7] = { N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday") };
-static const char *const kind_names[5] = { NC_("dialog:schedtask kinds", "&Daily"), NC_("dialog:schedtask kinds", "&Weekly"), NC_("dialog:schedtask kinds", "&Monthly"), NC_("dialog:schedtask kinds", "&One time only"), NC_("dialog:schedtask kinds", "When my &computer starts") };
+/* One radio per st_kind, in the enum's order: the Windows 98 wizard's six choices and the "When idle" of Task Scheduler's Schedule page. */
+#define KIND_COUNT 7
+static const char *const kind_names[KIND_COUNT] = { NC_("dialog:schedtask kinds", "&Daily"), NC_("dialog:schedtask kinds", "&Weekly"), NC_("dialog:schedtask kinds", "&Monthly"), NC_("dialog:schedtask kinds", "&One time only"), NC_("dialog:schedtask kinds", "When my &computer starts"),
+    NC_("dialog:schedtask kinds", "When I &log on"), NC_("dialog:schedtask kinds", "When the computer is &idle") };
+/* The kinds the wizard asks no time for: they run on the session's start, not at a time of day. */
+static int starts_with_session(int kind) { return kind == ST_AT_START || kind == ST_AT_LOGON; }
 static const struct du_column folder_columns[5] = {
     { N_("Name"), 152, 0 }, { N_("Schedule"), 168, 0 }, { N_("Next Run Time"), 118, 0 }, { N_("Last Run Time"), 118, 0 }, { N_("Status"), 84, 0 } };
 
@@ -90,13 +95,15 @@ void stui_describe(const struct st_task *t, char *out, size_t cap)
     }
     case ST_MONTHLY: snprintf(out, cap, _("Monthly on day %u at %s"), t->day_of_month, at); break;
     case ST_ONCE: snprintf(out, cap, _("Once on %04d-%02d-%02d at %s"), t->start.year, t->start.month, t->start.day, at); break;
+    case ST_AT_LOGON: snprintf(out, cap, _("At logon")); break;
+    case ST_WHEN_IDLE: snprintf(out, cap, P_("When idle for %u minute", "When idle for %u minutes", t->idle_trigger), t->idle_trigger); break;
     default: snprintf(out, cap, _("At system startup")); break;
     }
 }
 void stui_next_text(const struct st_task *t, int64_t now, char *out, size_t cap)
 {
     if (!t->enabled) { snprintf(out, cap, _("Never")); return; }
-    if (t->kind == ST_AT_START) { snprintf(out, cap, _("At system startup")); return; }
+    if (st_is_event(t->kind)) { snprintf(out, cap, "%s", t->kind == ST_AT_LOGON ? _("At logon") : t->kind == ST_WHEN_IDLE ? _("When idle") : _("At system startup")); return; }
     int64_t next = st_next(t, t->last_run >= 0 ? t->last_run : t->created);
     if (next < 0) snprintf(out, cap, _("Never"));
     else if (next <= now) snprintf(out, cap, _("Due now"));
@@ -382,11 +389,16 @@ static void do_delete(struct stui *s)
 
 /* ---- shared schedule fields ---- */
 /* Fills the schedule of `t` from edit texts; shows the reason and returns -1 when a rule is broken. */
-static int fill_schedule(struct stui *s, struct st_task *t, int kind, const char *time, const char *date, const char *day, unsigned mask, int check_past)
+static int fill_schedule(struct stui *s, struct st_task *t, int kind, const char *time, const char *date, const char *day, const char *idle, unsigned mask, int check_past)
 {
-    t->kind = kind; t->weekday_mask = 0; t->day_of_month = 0; t->minute_of_day = 0;
+    t->kind = kind; t->weekday_mask = 0; t->day_of_month = 0; t->minute_of_day = 0; t->idle_trigger = 0;
     t->start = (struct st_date){ 1970, 1, 1 };
-    if (kind == ST_AT_START) return 0;
+    if (kind == ST_WHEN_IDLE) {
+        char *end; long v = strtol(idle, &end, 10);
+        if (!*idle || *end || v < 1 || v > 999) { warn(s, _("The idle time must be a number of minutes from 1 to 999.")); return -1; }
+        t->idle_trigger = (unsigned)v;
+    }
+    if (st_is_event(kind)) return 0;
     if (stui_parse_time(time, &t->minute_of_day)) { warn(s, _("The time must be typed as HH:MM on the 24-hour clock, from 00:00 to 23:59.")); return -1; }
     if (stui_parse_date(date, &t->start)) {
         warn(s, _("The date must be typed as YYYY-MM-DD, for example 2026-10-24, and must exist in the calendar (years 1970 to 2999).")); return -1;
@@ -418,7 +430,8 @@ static const char *wizard_body(struct stui *s)
     case WP_WELCOME: return _("This wizard helps you schedule a program to run automatically, at the time and as often as you choose.\n\nScheduled tasks start while CiukiOS is running. A task that was due while the computer was off runs once at the next check.\n\nClick Next to continue.");
     case WP_PROGRAM: return _("Choose a program installed in /Programs, or type the full path of another program below the list.");
     case WP_NAME: return _("Type a name for this task, then choose how often it should be performed.");
-    case WP_WHEN: return s->wiz.kind == ST_WEEKLY ? _("Choose the time, the first day, and the days of the week.") :
+    case WP_WHEN: return s->wiz.kind == ST_WHEN_IDLE ? _("Type how many minutes the computer must be idle, without keyboard or mouse input, before the task runs. It runs once each time the computer becomes idle for that long.") :
+                         s->wiz.kind == ST_WEEKLY ? _("Choose the time, the first day, and the days of the week.") :
                          s->wiz.kind == ST_MONTHLY ? _("Choose the time, the first day, and the day of the month.") :
                          s->wiz.kind == ST_ONCE ? _("Choose the time and the date on which the task runs.") : _("Choose the time and the first day.");
     default: return "";
@@ -435,7 +448,8 @@ static void wizard_task(struct stui *s, struct st_task *t)
     if (stui_parse_date(s->wiz.date, &t->start)) t->start = (struct st_date){ 1970, 1, 1 };
     t->weekday_mask = s->wiz.weekdays;
     t->day_of_month = (unsigned)atoi(s->wiz.day);
-    if (t->kind == ST_AT_START) { t->minute_of_day = 0; t->start = (struct st_date){ 1970, 1, 1 }; t->weekday_mask = 0; t->day_of_month = 0; }
+    if (st_is_event(t->kind)) { t->minute_of_day = 0; t->start = (struct st_date){ 1970, 1, 1 }; t->weekday_mask = 0; t->day_of_month = 0; }
+    t->idle_trigger = t->kind == ST_WHEN_IDLE ? (unsigned)atoi(s->wiz.idle) : 0;
     if (t->kind != ST_WEEKLY) t->weekday_mask = 0;
     if (t->kind != ST_MONTHLY) t->day_of_month = 0;
 }
@@ -444,10 +458,10 @@ static void wizard_summary(struct stui *s, char *out, size_t cap)
     struct st_task t; wizard_task(s, &t);
     char when[64], next[40];
     stui_describe(&t, when, sizeof(when));
-    if (t.kind == ST_AT_START) snprintf(next, sizeof(next), _("At system startup"));
+    if (st_is_event(t.kind)) stui_next_text(&t, t.created, next, sizeof(next));
     else { int64_t n = st_next(&t, t.created); if (n < 0) snprintf(next, sizeof(next), _("Never")); else stui_format_minutes(next, sizeof(next), n); }
     snprintf(out, cap, _("Name: %s\nProgram: %s\nSchedule: %s\n%s%s\nNext run: %s"), t.name, t.command, when,
-             t.kind == ST_AT_START ? "" : _("Starting: "), t.kind == ST_AT_START ? "" : s->wiz.date, next);
+             st_is_event(t.kind) ? "" : _("Starting: "), st_is_event(t.kind) ? "" : s->wiz.date, next);
 }
 static void build_buttons(struct stui *s, const char *next, int back_enabled)
 {
@@ -484,13 +498,20 @@ static void build_wizard(struct stui *s)
         add(s, DU_LABEL, W_NAME_LABEL, x, 100, 200, 16, C_("dialog:schedtask wizard", "&Name:"));
         add(s, DU_EDIT, W_NAME, x, 118, 300, 22, w->name);
         add(s, DU_LABEL, W_FREQ_LABEL, x, 156, 300, 16, _("Perform this task:"));
-        for (int k = 0; k < 5; k++) {
-            struct du_widget *r = add(s, DU_RADIO, W_FREQ0 + k, x, 178 + k * 24, 300, 20, C_("dialog:schedtask kinds", kind_names[k]));
+        for (int k = 0; k < KIND_COUNT; k++) {
+            struct du_widget *r = add(s, DU_RADIO, W_FREQ0 + k, x, 178 + k * 20, 300, 18, C_("dialog:schedtask kinds", kind_names[k]));
             r->total = 1; r->value = k == w->kind;
         }
         du_focus(s->ui, W_NAME);
         break;
     case WP_WHEN:
+        if (w->kind == ST_WHEN_IDLE) {
+            add(s, DU_LABEL, W_IDLE_LABEL, x, 108, 150, 16, C_("dialog:schedtask wizard", "&Idle minutes:"));
+            add(s, DU_EDIT, W_IDLE, x + 160, 104, 60, 22, w->idle);
+            add(s, DU_LABEL, W_HINT, x, 290, 392, 16, _("Whole minutes from 1 to 999."));
+            du_focus(s->ui, W_IDLE);
+            break;
+        }
         add(s, DU_LABEL, W_TIME_LABEL, x, 108, 110, 16, C_("dialog:schedtask wizard", "Start &time:"));
         add(s, DU_EDIT, W_TIME, x + 120, 104, 90, 22, w->time);
         add(s, DU_LABEL, W_DATE_LABEL, x, 140, 110, 16, w->kind == ST_ONCE ? C_("schedtask run date", "Run &date:") : C_("dialog:schedtask wizard", "Start &date:"));
@@ -519,7 +540,7 @@ static void wizard_start(struct stui *s)
     struct stui_wizard *w = &s->wiz;
     memset(w, 0, sizeof(*w));
     w->program = -1; w->kind = ST_DAILY;
-    snprintf(w->time, sizeof(w->time), "09:00");
+    snprintf(w->time, sizeof(w->time), "09:00"); snprintf(w->idle, sizeof(w->idle), "10");
     struct st_date d; unsigned m; civil(now_of(s), &d, &m); put_date(w->date, d);
     snprintf(w->day, sizeof(w->day), "%d", d.day);
     w->weekdays = 1u << st_weekday(d);
@@ -533,6 +554,7 @@ static void wizard_collect(struct stui *s)
     case WP_PROGRAM: snprintf(w->browse, sizeof(w->browse), "%s", widget_text(s, W_BROWSE)); trim(w->browse); break;
     case WP_NAME: snprintf(w->name, sizeof(w->name), "%s", widget_text(s, W_NAME)); break;   /* validated below */
     case WP_WHEN:
+        if (w->kind == ST_WHEN_IDLE) { snprintf(w->idle, sizeof(w->idle), "%s", widget_text(s, W_IDLE)); break; }
         snprintf(w->time, sizeof(w->time), "%s", widget_text(s, W_TIME)); snprintf(w->date, sizeof(w->date), "%s", widget_text(s, W_DATE));
         if (w->kind == ST_WEEKLY) { w->weekdays = 0; for (int d = 0; d < 7; d++) if (widget_value(s, W_DAYS0 + d)) w->weekdays |= 1u << d; }
         if (w->kind == ST_MONTHLY) snprintf(w->day, sizeof(w->day), "%s", widget_text(s, W_DAY));
@@ -576,7 +598,7 @@ static int wizard_validate(struct stui *s)
         snprintf(w->name, sizeof(w->name), "%s", name);
     } else if (w->page == WP_WHEN) {
         struct st_task t; memset(&t, 0, sizeof(t));
-        if (fill_schedule(s, &t, w->kind, w->time, w->date, w->day, w->weekdays, 1)) return -1;
+        if (fill_schedule(s, &t, w->kind, w->time, w->date, w->day, w->idle, w->weekdays, 1)) return -1;
     }
     return 0;
 }
@@ -605,7 +627,7 @@ static void wizard_next(struct stui *s)
     if (wizard_validate(s)) return;
     if (w->page == WP_FINISH) { wizard_finish(s); return; }
     w->page++;
-    if (w->page == WP_WHEN && w->kind == ST_AT_START) w->page = WP_FINISH;
+    if (w->page == WP_WHEN && starts_with_session(w->kind)) w->page = WP_FINISH;
     build_wizard(s);
 }
 static void wizard_back(struct stui *s)
@@ -614,7 +636,7 @@ static void wizard_back(struct stui *s)
     if (w->page == WP_WELCOME) return;
     wizard_collect(s);
     w->page--;
-    if (w->page == WP_WHEN && w->kind == ST_AT_START) w->page = WP_NAME;
+    if (w->page == WP_WHEN && starts_with_session(w->kind)) w->page = WP_NAME;
     build_wizard(s);
 }
 
@@ -629,7 +651,8 @@ static void props_visibility(struct stui *s)
     }
     int k = p->task.kind;
     struct { int id, show; } rules[] = {
-        { P_TIME_LABEL, k != ST_AT_START }, { P_TIME, k != ST_AT_START }, { P_DATE_LABEL, k != ST_AT_START }, { P_DATE, k != ST_AT_START },
+        { P_TIME_LABEL, !st_is_event(k) }, { P_TIME, !st_is_event(k) }, { P_DATE_LABEL, !st_is_event(k) }, { P_DATE, !st_is_event(k) },
+        { P_IDLE_TRIG_LABEL, k == ST_WHEN_IDLE }, { P_IDLE_TRIG, k == ST_WHEN_IDLE },
         { P_DAY_LABEL, k == ST_MONTHLY }, { P_DAY, k == ST_MONTHLY } };
     for (unsigned i = 0; i < sizeof(rules) / sizeof(rules[0]); i++) { struct du_widget *w = du_get(s->ui, rules[i].id); if (w && p->tab == 1) w->hidden = !rules[i].show; }
     for (int d = 0; d < 7; d++) { struct du_widget *w = du_get(s->ui, P_DAYS0 + d); if (w && p->tab == 1) w->hidden = k != ST_WEEKLY; }
@@ -673,7 +696,7 @@ static void build_props(struct stui *s)
     add(s, DU_CHECKBOX, P_ENABLED, 24, 134, 512, 20, C_("dialog:schedtask properties", "&Enabled (the task runs at its scheduled times)"))->value = p->task.enabled;
     add(s, DU_LABEL, P_INFO_CREATED, 24, 166, 512, 16, "");
     add(s, DU_LABEL, P_KIND_LABEL, 24, 48, 200, 16, _("Schedule task:"));
-    for (int k = 0; k < 5; k++) {
+    for (int k = 0; k < KIND_COUNT; k++) {
         struct du_widget *r = add(s, DU_RADIO, P_KIND0 + k, 24, 70 + k * 24, 210, 20, C_("dialog:schedtask kinds", kind_names[k]));
         r->total = 1; r->value = k == p->task.kind;
     }
@@ -681,6 +704,8 @@ static void build_props(struct stui *s)
     add(s, DU_EDIT, P_TIME, 370, 70, 90, 22, p->time);
     add(s, DU_LABEL, P_DATE_LABEL, 260, 106, 100, 16, C_("dialog:schedtask properties", "Start &date:"));
     add(s, DU_EDIT, P_DATE, 370, 102, 110, 22, p->date);
+    add(s, DU_LABEL, P_IDLE_TRIG_LABEL, 260, 74, 110, 16, C_("dialog:schedtask properties", "&Idle minutes:"));
+    add(s, DU_EDIT, P_IDLE_TRIG, 370, 70, 60, 22, p->idle);
     add(s, DU_LABEL, P_DAY_LABEL, 260, 138, 110, 16, C_("dialog:schedtask properties", "Day of the &month:"));
     add(s, DU_EDIT, P_DAY, 370, 134, 50, 22, p->day);
     for (int d = 0; d < 7; d++) {
@@ -715,6 +740,7 @@ void stui_open_props(struct stui *s, const char *name)
     p->task = *t;
     put_hhmm(p->time, t->minute_of_day); put_date(p->date, t->start);
     snprintf(p->day, sizeof(p->day), "%u", t->day_of_month ? t->day_of_month : 1);
+    snprintf(p->idle, sizeof(p->idle), "%u", t->idle_trigger ? t->idle_trigger : 10);
     build_props(s);
 }
 static void props_collect(struct stui *s)
@@ -725,6 +751,7 @@ static void props_collect(struct stui *s)
         p->task.enabled = widget_value(s, P_ENABLED);
         snprintf(p->time, sizeof(p->time), "%s", widget_text(s, P_TIME)); snprintf(p->date, sizeof(p->date), "%s", widget_text(s, P_DATE));
         snprintf(p->day, sizeof(p->day), "%s", widget_text(s, P_DAY));
+        snprintf(p->idle, sizeof(p->idle), "%s", widget_text(s, P_IDLE_TRIG));
         p->task.weekday_mask = 0;
         for (int d = 0; d < 7; d++) if (widget_value(s, P_DAYS0 + d)) p->task.weekday_mask |= 1u << d;
     }
@@ -750,12 +777,13 @@ static int props_apply(struct stui *s)
         warn(s, _("The Run box needs a program: an absolute path or a name in /Programs, with optional arguments on one line.")); return 0;
     }
     for (const char *c = t.command; *c; c++) if ((unsigned char)*c < 0x20) { warn(s, _("The command line must fit on one line.")); return 0; }
-    if (fill_schedule(s, &t, p->task.kind, p->time, p->date, p->day, p->task.weekday_mask, t.enabled && t.last_run < 0)) return 0;
+    if (fill_schedule(s, &t, p->task.kind, p->time, p->date, p->day, p->idle, p->task.weekday_mask, t.enabled && t.last_run < 0)) return 0;
     if (begin_edit(s)) return 0;
     struct st_task *old = find_task(s, p->original);
     if (!old) { warn(s, _("That task no longer exists.")); build_folder(s); return 0; }
+    if (st_is_event(t.kind) && st_is_event(old->kind)) t.start = old->start;   /* a first day set by SCHTASKS /SD is kept: the page has no date for these */
     int changed = old->kind != t.kind || old->minute_of_day != t.minute_of_day || old->weekday_mask != t.weekday_mask ||
-                  old->day_of_month != t.day_of_month || memcmp(&old->start, &t.start, sizeof(t.start));
+                  old->day_of_month != t.day_of_month || old->idle_trigger != t.idle_trigger || memcmp(&old->start, &t.start, sizeof(t.start));
     t.created = changed ? now_of(s) : old->created;
     s->trial = s->store;
     st_remove(&s->trial, p->original);
@@ -1003,7 +1031,7 @@ static void wizard_event(struct stui *s, const struct du_event *e)
         w->program = -1;
         for (unsigned i = 0; i < s->program_count; i++) s->program_rows[i].selected = 0;
         du_get(s->ui, W_PROGRAMS)->selection_active = 0; du_invalidate_widget(s->ui, W_PROGRAMS);
-    } else if (e->type == DU_EV_CHANGE && e->id >= W_FREQ0 && e->id < W_FREQ0 + 5) w->kind = e->id - W_FREQ0;
+    } else if (e->type == DU_EV_CHANGE && e->id >= W_FREQ0 && e->id < W_FREQ0 + KIND_COUNT) w->kind = e->id - W_FREQ0;
     else if (e->type == DU_EV_ACTIVATE && e->id == B_NEXT) wizard_next(s);
     else if (e->type == DU_EV_ACTIVATE && e->id == B_BACK) wizard_back(s);
     else if ((e->type == DU_EV_ACTIVATE && e->id == B_CANCEL) || e->type == DU_EV_CANCEL || (e->type == DU_EV_KEY && e->key == DU_KEY_ESC)) build_folder(s);
@@ -1013,7 +1041,7 @@ static void props_event(struct stui *s, const struct du_event *e)
 {
     struct stui_props *p = &s->props;
     if (e->type == DU_EV_SELECT && e->id == P_TABS) { props_collect(s); p->tab = e->index; props_visibility(s); }
-    else if (e->type == DU_EV_CHANGE && e->id >= P_KIND0 && e->id < P_KIND0 + 5) { props_collect(s); p->task.kind = e->id - P_KIND0; props_visibility(s); }
+    else if (e->type == DU_EV_CHANGE && e->id >= P_KIND0 && e->id < P_KIND0 + KIND_COUNT) { props_collect(s); p->task.kind = e->id - P_KIND0; props_visibility(s); }
     else if (e->type == DU_EV_ACTIVATE && e->id == P_OK) { if (props_apply(s)) props_close(s); }
     else if (e->type == DU_EV_ACTIVATE && e->id == P_APPLY) { if (props_apply(s)) { props_texts(s); s->ui->dirty = 1; } }
     else if ((e->type == DU_EV_ACTIVATE && e->id == P_CANCEL) || e->type == DU_EV_CANCEL || (e->type == DU_EV_KEY && e->key == DU_KEY_ESC)) props_close(s);

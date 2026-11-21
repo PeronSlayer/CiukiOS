@@ -446,6 +446,46 @@ static void test_schtasks(void)
     RUN("SCHTASKS /DELETE", 1);
     HAS(o, "Mandatory option '/TN' is missing.");
     HAS(audit_log, "schtasks create Backup command=/Programs/backup /Documents result=0");
+    /* fx-schtasks: ONLOGON, ONSTART and ONIDLE /I are the owner's session events, listed with their kind */
+    schedule_length = 0;
+    RUN("SCHTASKS /CREATE /TN Login /TR calc /SC ONLOGON", 0);
+    HAS(o, "SUCCESS: The scheduled task \"Login\" has successfully been created.");
+    HAS(schedule_text, "task=Login|5|1|0|0|0|1970-01-01|");
+    RUN("SCHTASKS /CREATE /TN Away /TR \"C:\\Programs\\diskmaint --defrag\" /SC ONIDLE /I 15", 0);
+    HAS(schedule_text, "task=Away|6|1|15|0|0|1970-01-01|");           /* the idle minutes take the time-of-day column */
+    RUN("SCHTASKS /CREATE /TN Boot /TR calc /SC ONSTART /SD 2030-01-02", 0);
+    HAS(schedule_text, "task=Boot|4|1|0|0|0|2030-01-02|");            /* /SD: the first day the trigger is in force */
+    RUN("SCHTASKS /QUERY", 0);
+    HAS(o, "Login                                    At logon time          Ready");
+    HAS(o, "Away                                     When idle              Ready");
+    HAS(o, "Boot                                     At system start up     Ready");
+    RUN("SCHTASKS /QUERY /FO LIST /V", 0);
+    HAS(o, "Schedule Type: At logon time"); HAS(o, "Schedule Type: When idle for 15 min"); HAS(o, "Schedule Type: At system start up");
+    RUN("SCHTASKS /QUERY /FO CSV /V /NH", 0);
+    HAS(o, "\"Away\",\"When idle\",\"Ready\",\"N/A\",\"0\",\"/Programs/diskmaint --defrag\",\"When idle for 15 min\"");
+    RUN("SCHTASKS /CREATE /TN Away /TR calc /SC ONIDLE /I 1 /F", 0);
+    HAS(schedule_text, "task=Away|6|1|1|");
+    RUN("SCHTASKS /CHANGE /TN Away /DISABLE", 0);
+    HAS(schedule_text, "task=Away|6|0|1|");                           /* a change keeps the idle minutes */
+    RUN("SCHTASKS /CHANGE /TN Login /SD 2031-05-06", 0);
+    HAS(schedule_text, "task=Login|5|1|0|0|0|2031-05-06|");
+    RUN("SCHTASKS /CHANGE /TN Login /ST 10:00", 1);
+    HAS(o, "The /ST option is used with /SC ONCE, DAILY, WEEKLY or MONTHLY.");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONIDLE", 1);
+    HAS(o, "Mandatory option '/I' is needed with /SC ONIDLE.");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONIDLE /I 0", 1);
+    HAS(o, "Invalid value for /I option");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONIDLE /I 1000", 1);
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONIDLE /I 5x", 1);
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /I 5", 1);
+    HAS(o, "The /I option is used with /SC ONIDLE.");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONLOGON /ST 09:00", 1);
+    HAS(o, "The /ST option is used with /SC ONCE, DAILY, WEEKLY or MONTHLY.");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONSTART /D MON", 1);
+    RUN("SCHTASKS /DELETE /TN Login /I 5", 1);
+    LACKS(schedule_text, "task=X|");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC HOURLY", 1);
+    HAS(o, "Use ONCE, DAILY, WEEKLY, MONTHLY, ONSTART, ONLOGON or ONIDLE.");
     free(o);
 }
 static void test_usage(void)
@@ -453,7 +493,7 @@ static void test_usage(void)
     char *o = NULL;
     RUN("PROGRAMS /?", 0); HAS(o, "PROGRAMS UNINSTALL {name | number} [/Y]");
     RUN("SC /?", 0); HAS(o, "SC CONFIG servicename start=");
-    RUN("SCHTASKS /?", 0); HAS(o, "SCHTASKS /CREATE /TN taskname");
+    RUN("SCHTASKS /?", 0); HAS(o, "SCHTASKS /CREATE /TN taskname"); HAS(o, "ONSTART | ONLOGON | ONIDLE"); HAS(o, "[/I minutes]");
     RUN("SETUP /?", 0); HAS(o, "SETUP STARTDISK");
     for (const struct term_usage_row *r = term_users_usage; r->name; r++) assert(r->text && strlen(r->text) > 20);
     free(o);

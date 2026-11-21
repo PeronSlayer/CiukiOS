@@ -1374,9 +1374,18 @@ static void web_build(struct cp_app *a)
     du_set_text(list,_("No desktop items. Choose New to add a Web page."));
     add(a,DU_LABEL,6210,24,184,510,18,_("Web page (http://, https:// or file:///):"));
     add(a,DU_EDIT,CP_WEB_URL,24,206,510,24,item->url);
-    add(a,DU_LABEL,6211,24,238,510,18,_("Left                 Top                  Width                Height"));
+    /* fx-schtasks: one caption over each rectangle field, 4 px above it and on its left edge (ciukios-design-language.md,
+     * section 4), each with its own mnemonic; the former single label padded with spaces never lined up (Italian
+     * least of all). The caption box is the field's width: the longest Italian caption ("Larghezza:") is about 70 px. */
+    static const char *const rectangle_captions[4]={NC_("dialog:control web","&Left:"),NC_("dialog:control web","&Top:"),
+        NC_("dialog:control web","&Width:"),NC_("dialog:control web","&Height:")};
     int values[]={item->x,item->y,item->width,item->height};
-    for(unsigned i=0;i<4;i++) { char value[16];snprintf(value,sizeof(value),"%d",values[i]);add(a,DU_EDIT,CP_WEB_X+(int)i,24+(int)i*130,260,112,24,value); }
+    for(unsigned i=0;i<4;i++) {
+        char value[16];snprintf(value,sizeof(value),"%d",values[i]);
+        struct du_widget *caption=add(a,DU_LABEL,6211+(int)i,24+(int)i*130,238,112,18,C_("dialog:control web",rectangle_captions[i]));
+        if(caption) caption->buddy=CP_WEB_X+(int)i;
+        add(a,DU_EDIT,CP_WEB_X+(int)i,24+(int)i*130,260,112,24,value);
+    }
     add(a,DU_BUTTON,CP_WEB_NEW,24,300,160,24,_("New..."));
     add(a,DU_BUTTON,CP_WEB_REMOVE,199,300,160,24,_("Remove item"));
     add(a,DU_BUTTON,CP_WEB_REFRESH,374,300,160,24,_("Refresh Web items"));

@@ -135,6 +135,69 @@ static void test_conditions_and_results(void)
     desk_schedsvc_destroy(svc);
     puts("PASS G30B scheduler queue: conditions, deferred spawn, exit result and failed manual launch");
 }
+static struct st_task event_task(const char *name, int kind, unsigned idle_trigger, int64_t created)
+{
+    struct st_task t = task(name, name, kind, 0, (struct st_date){ 1970, 1, 1 }, created);
+    t.idle_trigger = idle_trigger;
+    return t;
+}
+/* fx-schtasks: the desktop binding of the event triggers: readiness, boot time and the idle clock. */
+static void test_events(void)
+{
+    const uint64_t minute = 60000000000ull;
+    assert(desk_schedsvc_idle_minutes(10 * minute, 0, 0, 0) == 10);
+    assert(desk_schedsvc_idle_minutes(10 * minute, 7 * minute, 9 * minute, 0) == 1);           /* the later of input and the saver clock */
+    assert(desk_schedsvc_idle_minutes(10 * minute, 9 * minute, 3 * minute, 0) == 1);
+    assert(desk_schedsvc_idle_minutes(10 * minute, 0, 0, 8 * minute) == 2);                    /* not before the desktop was ready */
+    assert(desk_schedsvc_idle_minutes(10 * minute, 12 * minute, 0, 0) == 0 && desk_schedsvc_idle_minutes(10 * minute, 0, 0, 12 * minute) == 0);
+    assert(desk_schedsvc_idle_minutes(10 * minute + minute - 1, 0, 0, 10 * minute) == 0);
+    struct st_date day = { 2026, 10, 24 };
+    int64_t base = st_minutes(day, 8 * 60);
+    struct st_store s; st_init(&s);
+    struct st_task login = event_task("login", ST_AT_LOGON, 0, base - 500), boot = event_task("boot", ST_AT_START, 0, base - 500), away = event_task("away", ST_WHEN_IDLE, 5, base - 500);
+    assert(st_add(&s, &login) == 0 && st_add(&s, &boot) == 0 && st_add(&s, &away) == 0);
+    static struct fake f; memset(&f, 0, sizeof(f));
+    assert(st_save(&s, f.file, sizeof(f.file)) > 0); f.have = 1; f.now = base + 1;
+    struct desk_schedsvc_io io = { &f, fl, fs, fn, fk, ff };
+    struct desk_schedsvc *svc = desk_schedsvc_create(&io);
+    assert(svc);
+    desk_schedsvc_conditions(svc, 30, 2);
+    desk_schedsvc_session(svc, 0, -1);                                                       /* the desktop is not ready: nothing starts */
+    assert(desk_schedsvc_step(svc) == 0);
+    desk_schedsvc_session(svc, 1, base - 10);                                                /* ready; booted 10 minutes ago */
+    unsigned before = launched_count;
+    assert(desk_schedsvc_step(svc) == 3 && desk_schedsvc_drain(svc) == 3 && launched_count == before + 3);
+    assert(!strcmp(launched[before % 16], "login|") && !strcmp(launched[(before + 1) % 16], "boot|") && !strcmp(launched[(before + 2) % 16], "away|"));
+    desk_schedsvc_destroy(svc);
+    /* the second session of the same boot: At Start already ran since the boot; At Logon runs again, the idle period starts over */
+    svc = desk_schedsvc_create(&io); desk_schedsvc_conditions(svc, 0, 2); desk_schedsvc_session(svc, 1, base - 10);
+    before = launched_count; f.now = base + 20;
+    assert(desk_schedsvc_step(svc) == 1 && desk_schedsvc_drain(svc) == 1 && !strcmp(launched[before % 16], "login|"));
+    desk_schedsvc_destroy(svc);
+    /* the desktop's own tick: held until the first frame is presented, idle counted from then, not from the boot */
+    svc = desk_schedsvc_create(&io);
+    static struct desktop d; memset(&d, 0, sizeof(d)); d.schedsvc = svc; desk_schedsvc_bind(svc, &d);
+    st_init(&s); struct st_task late = event_task("late", ST_AT_LOGON, 0, base - 500), idle = event_task("away", ST_WHEN_IDLE, 5, base - 500);
+    assert(st_add(&s, &late) == 0 && st_add(&s, &idle) == 0);
+    memset(&f, 0, sizeof(f)); assert(st_save(&s, f.file, sizeof(f.file)) > 0); f.have = 1; f.now = base + 1;
+    desk_schedsvc_session(svc, 0, -1);                                                       /* what desk_schedsvc_start does */
+    d.now_ns = 600 * minute; d.shell = 1;                                                    /* up for 10 minutes, no frame yet */
+    desk_schedsvc_tick(&d);
+    assert(desk_schedsvc_step(svc) == 0);
+    d.presents = 1; d.sh.gate = 0; d.now_ns += minute;
+    desk_schedsvc_tick(&d);                                                                  /* ready: the logon event, idle 0 minutes */
+    before = launched_count;
+    assert(desk_schedsvc_step(svc) == 1 && launched_count == before);
+    assert(desk_schedsvc_drain(svc) == 1 && !strcmp(launched[before % 16], "late|"));
+    d.now_ns += 4 * minute; desk_schedsvc_tick(&d); assert(desk_schedsvc_step(svc) == 0);   /* 4 idle minutes */
+    d.now_ns += minute; desk_schedsvc_tick(&d);
+    assert(desk_schedsvc_step(svc) == 1 && desk_schedsvc_drain(svc) == 1 && !strcmp(launched[(before + 1) % 16], "away|"));
+    d.last_input_ns = d.now_ns; d.now_ns += 2 * minute; desk_schedsvc_tick(&d);              /* input restarts the idle period */
+    assert(desk_schedsvc_step(svc) == 0);
+    d.sh.gate = 1; desk_schedsvc_session(svc, 0, -1);
+    desk_schedsvc_destroy(svc);
+    puts("PASS fx-schtasks desktop binding: readiness, boot time, idle clock");
+}
 static struct desktop desktop;
 static void test_thread_binding(void)
 {
@@ -158,6 +221,7 @@ int main(void)
 {
     test_step_and_drain();
     test_conditions_and_results();
+    test_events();
     test_thread_binding();
     puts("PASS G30 desktop scheduler service");
     return 0;

@@ -44,7 +44,7 @@ const struct term_usage_row term_users_usage[] = {
     {"PROGRAMS", N_("Lists, removes and repairs the installed programs (Add/Remove Programs).\n\nPROGRAMS [LIST]\nPROGRAMS UNINSTALL {name | number} [/Y]\nPROGRAMS REPAIR {name | number}\n  number  the program's number in PROGRAMS LIST\n  /Y      removes without asking\n")},
     {"SETUP", N_("Adds or removes Windows components and makes a startup disk.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n")},
     {"SC", N_("Shows and controls the CiukiOS services.\n\nSC QUERY [servicename | state= all]\nSC QC servicename\nSC START servicename\nSC STOP servicename\nSC CONFIG servicename start= {auto | demand | disabled}\n")},
-    {"SCHTASKS", N_("Shows and changes the scheduled tasks.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V]\nSCHTASKS /CREATE /TN taskname /TR program /SC {ONCE | DAILY | WEEKLY | MONTHLY | ONSTART}\n         [/ST hh:mm] [/SD date] [/D days] [/F]\nSCHTASKS /DELETE /TN taskname [/F]\nSCHTASKS /RUN /TN taskname\nSCHTASKS /CHANGE /TN taskname [/TR program] [/ST hh:mm] [/ENABLE | /DISABLE]\n")},
+    {"SCHTASKS", N_("Shows and changes the scheduled tasks.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V]\nSCHTASKS /CREATE /TN taskname /TR program /SC {ONCE | DAILY | WEEKLY | MONTHLY | ONSTART | ONLOGON | ONIDLE}\n         [/ST hh:mm] [/I minutes] [/SD date] [/D days] [/F]\nSCHTASKS /DELETE /TN taskname [/F]\nSCHTASKS /RUN /TN taskname\nSCHTASKS /CHANGE /TN taskname [/TR program] [/ST hh:mm] [/ENABLE | /DISABLE]\n")},
     {NULL, NULL},
 };
 
@@ -1052,10 +1052,19 @@ static int sched_find(const struct st_store *s, const char *name)
     for (unsigned i = 0; i < s->count; i++) if (!strcasecmp(s->t[i].name, name)) return (int)i;
     return -1;
 }
+/* The event kinds (ONSTART, ONLOGON, ONIDLE) have no time of day: they run on an event of the owner's session. */
+static int event_kind(int kind) { return kind >= ST_AT_START && kind <= ST_WHEN_IDLE; }
 static const char *kind_name(int kind)
 {
-    static const char *const kinds[] = {N_("Daily"), N_("Weekly"), N_("Monthly"), N_("One Time Only"), N_("At system start up")};
-    return kind >= 0 && kind <= ST_AT_START ? _(kinds[kind]) : "?";
+    static const char *const kinds[] = {N_("Daily"), N_("Weekly"), N_("Monthly"), N_("One Time Only"), N_("At system start up"), N_("At logon time"), N_("When idle")};
+    return kind >= 0 && kind <= ST_WHEN_IDLE ? _(kinds[kind]) : "?";
+}
+/* The Schedule Type column: the kind, with the idle minutes of a When idle task. */
+static const char *schedule_type(const struct st_task *k, char *out, size_t cap)
+{
+    if (k->kind == ST_WHEN_IDLE) snprintf(out, cap, _("When idle for %u min"), k->idle_trigger);
+    else snprintf(out, cap, "%s", kind_name(k->kind));
+    return out;
 }
 static void task_status(const struct st_task *k, char *out, size_t cap)
 {
@@ -1113,7 +1122,7 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
 {
     const struct term_users_host *u = users(t);
     int query = n == 1, create = 0, del = 0, run = 0, change = 0, force = 0, header = 1, verbose = 0, enable = -1, format = 0;
-    const char *name = NULL, *program = NULL, *schedule = NULL, *start_time = NULL, *start_day = NULL, *days = NULL;
+    const char *name = NULL, *program = NULL, *schedule = NULL, *start_time = NULL, *start_day = NULL, *days = NULL, *idle_text = NULL;
     for (int i = 1; i < n; i++) {
         const char *s = a[i]; int more = i + 1 < n;
         if (same(s, "/QUERY")) query = 1;
@@ -1132,6 +1141,7 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
         else if (same(s, "/SC") && more) schedule = a[++i];
         else if (same(s, "/ST") && more) start_time = a[++i];
         else if (same(s, "/SD") && more) start_day = a[++i];
+        else if (same(s, "/I") && more) idle_text = a[++i];
         else if (same(s, "/D") && more) days = a[++i];
         else if (same(s, "/MO") && more) { if (strcmp(a[++i], "1")) return sched_error(t, _("Only a modifier of 1 is supported: one run per day, week or month.")); }
         else if ((same(s, "/RU") || same(s, "/RP") || same(s, "/S") || same(s, "/U") || same(s, "/P")) ) return sched_error(t, _("Scheduled tasks run on this computer under the account of the user whose task list holds them."));
@@ -1139,6 +1149,7 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
     }
     if (query + create + del + run + change != 1) return sched_error(t, _("Invalid syntax. Type \"SCHTASKS /?\" for usage."));
     if (!query && !name) return sched_error(t, _("Invalid syntax. Mandatory option '/TN' is missing."));
+    if (idle_text && !create) return sched_error(t, _("The /I option is used with /SC ONIDLE."));
     if (!sched_ready(u)) return sched_error(t, _("Scheduled Tasks is not available."));
     struct st_store *s = calloc(1, sizeof(*s)); char *text = malloc(SS_TEXT);
     int r = 0, e;
@@ -1151,19 +1162,19 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
         if (format == 0 && header) term_write(t, _("\nTaskName                                 Next Run Time          Status\n======================================== ====================== ===============\n"));
         if (format == 2 && header) term_write(t, verbose ? _("\"TaskName\",\"Next Run Time\",\"Status\",\"Last Run Time\",\"Last Result\",\"Task To Run\",\"Schedule Type\"\n") : _("\"TaskName\",\"Next Run Time\",\"Status\"\n"));
         for (unsigned i = 0; i < s->count; i++) {
-            const struct st_task *k = &s->t[i]; char next[40], last[40], status[32];
-            if (k->kind == ST_AT_START) snprintf(next, sizeof(next), "%s", _("At system start up")); else minutes_text(k->enabled ? u->st_next(k, now) : -1, next, sizeof(next));
-            minutes_text(k->last_run, last, sizeof(last)); task_status(k, status, sizeof(status));
+            const struct st_task *k = &s->t[i]; char next[40], last[40], status[32], type[48];
+            if (event_kind(k->kind)) snprintf(next, sizeof(next), "%s", kind_name(k->kind)); else minutes_text(k->enabled ? u->st_next(k, now) : -1, next, sizeof(next));
+            minutes_text(k->last_run, last, sizeof(last)); task_status(k, status, sizeof(status)); schedule_type(k, type, sizeof(type));
             if (format == 0) {
                 term_printf(t, "%-40.40s %-22s %s\n", k->name, next, status);
-                if (verbose) term_printf(t, _("    Last Run Time: %s  Last Result: %d  Schedule: %s\n    Task To Run: %s\n"), last, k->last_run < 0 ? 0 : k->last_result == ST_RUNNING ? 0 : k->last_result, kind_name(k->kind), k->command);
+                if (verbose) term_printf(t, _("    Last Run Time: %s  Last Result: %d  Schedule: %s\n    Task To Run: %s\n"), last, k->last_run < 0 ? 0 : k->last_result == ST_RUNNING ? 0 : k->last_result, type, k->command);
             } else if (format == 2) {
                 term_printf(t, "\"%s\",\"%s\",\"%s\"", k->name, next, status);
-                if (verbose) term_printf(t, ",\"%s\",\"%d\",\"%s\",\"%s\"", last, k->last_run < 0 ? 0 : k->last_result, k->command, kind_name(k->kind));
+                if (verbose) term_printf(t, ",\"%s\",\"%d\",\"%s\",\"%s\"", last, k->last_run < 0 ? 0 : k->last_result, k->command, type);
                 term_write(t, "\n");
             } else {
                 term_printf(t, _("\nTaskName:      %s\nNext Run Time: %s\nStatus:        %s\n"), k->name, next, status);
-                if (verbose) term_printf(t, _("Last Run Time: %s\nLast Result:   %d\nTask To Run:   %s\nSchedule Type: %s\n"), last, k->last_run < 0 ? 0 : k->last_result, k->command, kind_name(k->kind));
+                if (verbose) term_printf(t, _("Last Run Time: %s\nLast Result:   %d\nTask To Run:   %s\nSchedule Type: %s\n"), last, k->last_run < 0 ? 0 : k->last_result, k->command, type);
             }
         }
         if (!s->count) term_write(t, _("INFO: There are no scheduled tasks present in the system.\n"));
@@ -1176,14 +1187,22 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
         snprintf(k.name, sizeof(k.name), "%s", name);
         if (task_command(t, program, k.command, sizeof(k.command))) { r = sched_error(t, _("Invalid value for /TR option.")); goto done; }
         k.kind = same(schedule, "DAILY") ? ST_DAILY : same(schedule, "WEEKLY") ? ST_WEEKLY : same(schedule, "MONTHLY") ? ST_MONTHLY :
-                 same(schedule, "ONCE") ? ST_ONCE : same(schedule, "ONSTART") ? ST_AT_START : -1;
-        if (k.kind < 0) { r = sched_error(t, _("Invalid value for /SC option. Use ONCE, DAILY, WEEKLY, MONTHLY or ONSTART.")); goto done; }
+                 same(schedule, "ONCE") ? ST_ONCE : same(schedule, "ONSTART") ? ST_AT_START : same(schedule, "ONLOGON") ? ST_AT_LOGON :
+                 same(schedule, "ONIDLE") ? ST_WHEN_IDLE : -1;
+        if (k.kind < 0) { r = sched_error(t, _("Invalid value for /SC option. Use ONCE, DAILY, WEEKLY, MONTHLY, ONSTART, ONLOGON or ONIDLE.")); goto done; }
+        if (k.kind == ST_WHEN_IDLE) {
+            char *end = NULL; unsigned long v = idle_text ? strtoul(idle_text, &end, 10) : 0;
+            if (!idle_text) { r = sched_error(t, _("Invalid syntax. Mandatory option '/I' is needed with /SC ONIDLE.")); goto done; }
+            if (!*idle_text || *end || v < 1 || v > 999) { r = sched_error(t, _("Invalid value for /I option: a whole number of minutes from 1 to 999.")); goto done; }
+            k.idle_trigger = (unsigned)v;
+        } else if (idle_text) { r = sched_error(t, _("The /I option is used with /SC ONIDLE.")); goto done; }
+        if (start_time && event_kind(k.kind)) { r = sched_error(t, _("The /ST option is used with /SC ONCE, DAILY, WEEKLY or MONTHLY.")); goto done; }
         int y, m, d; civil(now / 1440, &y, &m, &d);
         k.start = (struct st_date){y, m, d};
         k.minute_of_day = (unsigned)(now % 1440);
         if (start_time && parse_hhmm(start_time, &k.minute_of_day)) { r = sched_error(t, _("Invalid value for /ST option.")); goto done; }
         if (start_day && parse_day(start_day, &k.start)) { r = sched_error(t, _("Invalid value for /SD option.")); goto done; }
-        if (k.kind == ST_AT_START) k.start = (struct st_date){1970, 1, 1};
+        if (event_kind(k.kind)) { if (!start_day) k.start = (struct st_date){1970, 1, 1}; k.minute_of_day = 0; }   /* /SD: the first day the trigger is in force */
         if (k.kind == ST_WEEKLY) {
             if (days) { if (parse_day_names(days, &k.weekday_mask)) { r = sched_error(t, _("Invalid value for /D option: MON,TUE,WED,THU,FRI,SAT,SUN or *.")); goto done; } }
             else { int64_t day = now / 1440; k.weekday_mask = 1u << (unsigned)((day % 7 + 11) % 7); }
@@ -1237,6 +1256,7 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
     /* /CHANGE */
     if (enable < 0 && !program && !start_time && !start_day) { r = sched_error(t, _("Invalid syntax. Specify at least one of /TR, /ST, /SD, /ENABLE or /DISABLE.")); goto done; }
     struct st_task k = s->t[index];
+    if (start_time && event_kind(k.kind)) { r = sched_error(t, _("The /ST option is used with /SC ONCE, DAILY, WEEKLY or MONTHLY.")); goto done; }
     if (program && task_command(t, program, k.command, sizeof(k.command))) { r = sched_error(t, _("Invalid value for /TR option.")); goto done; }
     if (start_time && parse_hhmm(start_time, &k.minute_of_day)) { r = sched_error(t, _("Invalid value for /ST option.")); goto done; }
     if (start_day && parse_day(start_day, &k.start)) { r = sched_error(t, _("Invalid value for /SD option.")); goto done; }

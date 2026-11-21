@@ -406,10 +406,128 @@ static void test_service(void)
     assert(ss_poll(&empty, &hn) == 0 && empty.store.count == 0 && none.saves == 0);
     puts("PASS G30 scheduler service");
 }
+/* ---- fx-schtasks: At Logon, At Start (once per boot) and When idle ---- */
+struct evfake { int64_t now; char file[SS_TEXT]; int have, load_error, saves; char launched[16][96]; unsigned count; unsigned idle; int ready; int64_t boot; };
+static int ef_load(void *c, char *t, size_t cap, size_t *n)
+{ struct evfake *f = c; if (f->load_error) return f->load_error; if (!f->have) return -ENOENT; *n = strlen(f->file); assert(*n < cap); memcpy(t, f->file, *n); return 0; }
+static int ef_save(void *c, const char *t, size_t n) { struct evfake *f = c; f->saves++; memcpy(f->file, t, n); f->file[n] = 0; f->have = 1; return 0; }
+static int ef_launch(void *c, const char *p, const char *a)
+{ struct evfake *f = c; snprintf(f->launched[f->count++ % 16], 96, "%s|%s", p, a); return (int)(100 + f->count); }
+static int64_t ef_now(void *c) { return ((struct evfake *)c)->now; }
+static void ef_conditions(void *c, struct st_conditions *v) { struct evfake *f = c; v->idle_minutes = f->idle; v->ac = 2; }
+static int ef_ready(void *c) { return ((struct evfake *)c)->ready; }
+static int64_t ef_boot(void *c) { return ((struct evfake *)c)->boot; }
+static struct st_task event_task(const char *name, int kind, unsigned idle_trigger, int64_t created)
+{
+    struct st_task t = task(name, kind, 0, (struct st_date){ 1970, 1, 1 }, created);
+    t.idle_trigger = idle_trigger; snprintf(t.command, sizeof(t.command), "/Programs/%s", name);
+    return t;
+}
+static void test_event_store(void)
+{
+    struct st_store s; st_init(&s);
+    struct st_date epoch = { 1970, 1, 1 };
+    struct st_task logon = event_task("login", ST_AT_LOGON, 0, 100), idle = event_task("away", ST_WHEN_IDLE, 15, 100), boot = event_task("boot", ST_AT_START, 0, 100);
+    assert(st_is_event(ST_AT_START) && st_is_event(ST_AT_LOGON) && st_is_event(ST_WHEN_IDLE) && !st_is_event(ST_ONCE) && !st_is_event(ST_DAILY) && !st_is_event(7));
+    assert(st_add(&s, &logon) == 0 && st_add(&s, &idle) == 0 && st_add(&s, &boot) == 0);
+    struct st_task bad = idle; snprintf(bad.name, sizeof(bad.name), "bad"); bad.idle_trigger = 0; assert(st_add(&s, &bad) == -EINVAL);   /* the idle minutes are required, 1 to 999 */
+    bad.idle_trigger = 1000; assert(st_add(&s, &bad) == -EINVAL); bad.idle_trigger = 999; assert(st_add(&s, &bad) == 0 && st_remove(&s, "bad") == 0);
+    bad = logon; snprintf(bad.name, sizeof(bad.name), "stray"); bad.idle_trigger = 30; assert(st_add(&s, &bad) == 0 && s.t[s.count - 1].idle_trigger == 0); st_remove(&s, "stray");
+    bad = idle; snprintf(bad.name, sizeof(bad.name), "kind"); bad.kind = 7; assert(st_add(&s, &bad) == -EINVAL);
+    bad = logon; snprintf(bad.name, sizeof(bad.name), "nodate"); bad.start = (struct st_date){ 0, 0, 0 }; assert(st_add(&s, &bad) == 0); st_remove(&s, "nodate");   /* an event task has no calendar date to keep */
+    for (unsigned i = 0; i < s.count; i++) assert(st_next(&s.t[i], 0) == -1 && st_next(&s.t[i], 1000000) == -1);
+    unsigned due[ST_MAX];
+    assert(st_due(&s, 5000, 0, due, ST_MAX) == 0);                                   /* no session-start event */
+    assert(st_due(&s, 5000, 1, due, ST_MAX) == 2 && due[0] == 0 && due[1] == 2);     /* At Logon and At Start; When idle is the service's */
+    s.t[0].start = (struct st_date){ 2999, 1, 1 };                                   /* /SD: the trigger is not in force yet */
+    assert(!st_in_force(&s.t[0], 5000) && st_in_force(&s.t[0], st_minutes((struct st_date){ 2999, 1, 1 }, 0)) && st_in_force(&s.t[2], 0));
+    assert(st_due(&s, 5000, 1, due, ST_MAX) == 1 && due[0] == 2);
+    s.t[0].start = epoch; s.t[0].enabled = 0; assert(st_due(&s, 5000, 1, due, ST_MAX) == 1);
+    s.t[0].enabled = 1;
+    char text[SS_TEXT]; assert(st_save(&s, text, sizeof(text)) > 0);
+    assert(strstr(text, "task=login|5|1|0|") && strstr(text, "task=away|6|1|15|") && strstr(text, "task=boot|4|1|0|"));   /* the idle minutes take the time-of-day column */
+    struct st_store again; assert(st_load(&again, text) == 3);
+    assert(again.t[0].kind == ST_AT_LOGON && again.t[1].kind == ST_WHEN_IDLE && again.t[1].idle_trigger == 15 && again.t[1].minute_of_day == 0 && again.t[2].kind == ST_AT_START);
+    assert(st_load(&again, "task=x|6|1|0|0|0|1970-01-01|1|-1|0|/bin/x\n") == 0);   /* a When idle task without minutes is dropped */
+    assert(st_load(&again, "task=x|6|1|1000|0|0|1970-01-01|1|-1|0|/bin/x\ntask=y|8|1|0|0|0|1970-01-01|1|-1|0|/bin/y\n") == 0);
+    puts("PASS fx-schtasks event kinds: store, validation, file format, due rules");
+}
+static void test_event_service(void)
+{
+    struct evfake f; memset(&f, 0, sizeof(f)); f.now = 100000; f.ready = 0; f.boot = -1;
+    struct st_store s; st_init(&s);
+    struct st_task a = event_task("login", ST_AT_LOGON, 0, f.now - 500), b = event_task("boot", ST_AT_START, 0, f.now - 500), c = event_task("away", ST_WHEN_IDLE, 10, f.now - 500);
+    assert(st_add(&s, &a) == 0 && st_add(&s, &b) == 0 && st_add(&s, &c) == 0 && st_save(&s, f.file, sizeof(f.file)) > 0); f.have = 1;
+    struct ss_events ev = { &f, ef_boot, ef_ready };
+    struct ss_host h = { &f, ef_now, ef_load, ef_save, ef_launch, ef_conditions, NULL, NULL, NULL };
+    struct ss_service svc; memset(&svc, 0, sizeof(svc)); svc.events = &ev;
+    /* held until the desktop is ready; the idle task also waits, and needs its minutes */
+    f.idle = 30; assert(ss_poll(&svc, &h) == 0 && f.count == 0);
+    f.ready = 1; f.idle = 9;
+    assert(ss_poll(&svc, &h) == 2 && f.count == 2 && !strcmp(f.launched[0], "login|") && !strcmp(f.launched[1], "boot|"));   /* the session-start event, once */
+    assert(ss_poll(&svc, &h) == 0 && f.count == 2);
+    f.idle = 10; assert(ss_poll(&svc, &h) == 1 && !strcmp(f.launched[2], "away|"));                                               /* idle for its minutes */
+    f.idle = 25; assert(ss_poll(&svc, &h) == 0 && f.count == 3);                                                                  /* once per idle period */
+    f.idle = 3; assert(ss_poll(&svc, &h) == 0);                                                                                   /* input: the next period */
+    f.idle = 9; assert(ss_poll(&svc, &h) == 0 && f.count == 3);
+    f.idle = 12; assert(ss_poll(&svc, &h) == 1 && f.count == 4 && !strcmp(f.launched[3], "away|"));
+    struct st_store check; assert(st_load(&check, f.file) == 3 && check.t[0].last_run == f.now && check.t[2].last_run == f.now && check.t[2].idle_trigger == 10);
+    /* a disabled When idle task and a not-yet-in-force one stay quiet */
+    f.idle = 0; assert(ss_poll(&svc, &h) == 0); f.idle = 30;
+    svc.store.t[2].enabled = 0; assert(ss_poll(&svc, &h) == 0 && f.count == 4);
+    svc.store.t[2].enabled = 1;
+    /* the idle trigger still obeys the task's other start conditions */
+    struct st_store cs; st_init(&cs); struct st_task ac = event_task("battery", ST_WHEN_IDLE, 1, 5); ac.conditions = ST_AC_ONLY;
+    assert(st_add(&cs, &ac) == 0); struct evfake g; memset(&g, 0, sizeof(g)); g.now = 700; g.ready = 1; g.boot = -1; g.idle = 5; assert(st_save(&cs, g.file, sizeof(g.file)) > 0); g.have = 1;
+    struct ss_host hg = { &g, ef_now, ef_load, ef_save, ef_launch, ef_conditions, NULL, NULL, NULL };
+    struct ss_events eg = { &g, ef_boot, ef_ready }; struct ss_service sg; memset(&sg, 0, sizeof(sg)); sg.events = &eg;
+    assert(ss_poll(&sg, &hg) == 0 && g.count == 0);                                  /* AC only is not met while the power source is unknown */
+    puts("PASS fx-schtasks service: logon and startup events once the desktop is ready, idle period rule");
+    /* once per boot: the second session of the same boot runs At Logon again but not At Start */
+    f.boot = f.now - 300;                                                            /* booted 300 minutes ago; the tasks were created 500 ago */
+    struct ss_service second; memset(&second, 0, sizeof(second)); second.events = &ev;
+    f.idle = 0; f.count = 0;
+    assert(ss_poll(&second, &h) == 1 && f.count == 1 && !strcmp(f.launched[0], "login|"));   /* boot ran at f.now, after this boot began */
+    assert(ss_poll(&second, &h) == 0);
+    /* a new boot runs At Start again */
+    f.now += 1000; f.boot = f.now - 5; f.count = 0;
+    struct ss_service third; memset(&third, 0, sizeof(third)); third.events = &ev;
+    assert(ss_poll(&third, &h) == 2 && f.count == 2 && !strcmp(f.launched[0], "login|") && !strcmp(f.launched[1], "boot|"));
+    /* a task created after the boot waits for the next one, At Logon does not care */
+    f.now += 100; f.boot = f.now - 50; struct st_store late; st_load(&late, f.file);
+    late.t[0].created = f.now - 10; late.t[1].created = f.now - 10; late.t[0].last_run = late.t[1].last_run = -1;
+    assert(st_save(&late, f.file, sizeof(f.file)) > 0); f.count = 0;
+    struct ss_service fourth; memset(&fourth, 0, sizeof(fourth)); fourth.events = &ev;
+    assert(ss_poll(&fourth, &h) == 1 && f.count == 1 && !strcmp(f.launched[0], "login|"));
+    /* a task added during the session waits for the next logon, one whose start date is ahead waits for it */
+    struct evfake n; memset(&n, 0, sizeof(n)); n.now = 5000; n.ready = 1; n.boot = -1;
+    struct ss_events en = { &n, ef_boot, ef_ready }; struct ss_host hn = { &n, ef_now, ef_load, ef_save, ef_launch, ef_conditions, NULL, NULL, NULL };
+    struct ss_service sn; memset(&sn, 0, sizeof(sn)); sn.events = &en;
+    assert(ss_poll(&sn, &hn) == 0);                                                  /* no file: an empty session */
+    struct st_store added; st_init(&added); struct st_task fresh = event_task("later", ST_AT_LOGON, 0, 4990);
+    assert(st_add(&added, &fresh) == 0 && st_save(&added, n.file, sizeof(n.file)) > 0); n.have = 1; n.now += 1;
+    assert(ss_poll(&sn, &hn) == 0 && n.count == 0);
+    struct ss_service next_logon; memset(&next_logon, 0, sizeof(next_logon)); next_logon.events = &en;
+    assert(ss_poll(&next_logon, &hn) == 1 && n.count == 1);
+    struct st_store future; st_init(&future); struct st_task ahead = event_task("ahead", ST_AT_LOGON, 0, 100); ahead.start = (struct st_date){ 2030, 1, 1 };
+    struct st_task idle_ahead = event_task("idle-ahead", ST_WHEN_IDLE, 1, 100); idle_ahead.start = ahead.start;
+    assert(st_add(&future, &ahead) == 0 && st_add(&future, &idle_ahead) == 0 && st_save(&future, n.file, sizeof(n.file)) > 0);
+    n.count = 0; n.idle = 50; memset(&sn, 0, sizeof(sn)); sn.events = &en;
+    assert(ss_poll(&sn, &hn) == 0 && n.count == 0);
+    n.now = st_minutes((struct st_date){ 2030, 1, 1 }, 60); assert(ss_poll(&sn, &hn) == 2 && n.count == 2);   /* in force from that day */
+    /* a read that fails once does not cost the session its event tasks */
+    struct evfake r; memset(&r, 0, sizeof(r)); r.now = 5000; r.ready = 1; r.boot = -1; r.load_error = -EIO;
+    struct st_store keep; st_init(&keep); struct st_task once = event_task("once", ST_AT_LOGON, 0, 100); assert(st_add(&keep, &once) == 0 && st_save(&keep, r.file, sizeof(r.file)) > 0); r.have = 1;
+    struct ss_events er = { &r, ef_boot, ef_ready }; struct ss_host hr = { &r, ef_now, ef_load, ef_save, ef_launch, ef_conditions, NULL, NULL, NULL };
+    struct ss_service sr; memset(&sr, 0, sizeof(sr)); sr.events = &er;
+    assert(ss_poll(&sr, &hr) == 0 && r.count == 0 && r.saves == 0);                  /* nothing written over an unreadable list */
+    r.load_error = 0; assert(ss_poll(&sr, &hr) == 1 && r.count == 1);
+    puts("PASS fx-schtasks service: At Start once per boot, At Logon each session, session snapshot, start date, retried read");
+}
 int main(void)
 {
     test_sysinfo(); test_meter(); test_monitor(); test_devices(); test_wizard(); test_scheduler(); test_maintenance();
-    test_sources(); test_profiles(); test_performance(); test_service();
+    test_sources(); test_profiles(); test_performance(); test_service(); test_event_store(); test_event_service();
     puts("PASS G30 system tools");
     return 0;
 }

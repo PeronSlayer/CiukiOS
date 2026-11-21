@@ -38,7 +38,7 @@ struct stui_wizard {
     char browse[ST_COMMAND];           /* typed absolute path (and arguments); wins over the list */
     char name[STUI_NAME], name_default[STUI_NAME];
     int kind;
-    char time[8], date[12], day[4];
+    char time[8], date[12], day[4], idle[12];   /* idle: the When idle minutes */
     unsigned weekdays;
     int open_advanced;
     char command[ST_COMMAND];          /* command resolved by the program page */
@@ -48,7 +48,7 @@ struct stui_props {
     int tab;
     char original[STUI_NAME];          /* the stored task being edited, by name */
     struct st_task task;               /* values being edited (applied by OK/Apply) */
-    char time[8], date[12], day[4];
+    char time[8], date[12], day[4], idle[12];
 };
 
 struct stui_maint { int page; struct mw_choice choice; };

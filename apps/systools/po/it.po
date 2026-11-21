@@ -700,6 +700,16 @@ msgid "When my &computer starts"
 msgstr "All'avvio del &computer"
 
 #: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask kinds"
+msgid "When I &log on"
+msgstr "Quando si &accede"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask kinds"
+msgid "When the computer is &idle"
+msgstr "Quando il computer è &inattivo"
+
+#: apps/systools/schedtask_ui.c
 msgid "Name"
 msgstr "Nome"
 
@@ -736,12 +746,27 @@ msgid "Once on %04d-%02d-%02d at %s"
 msgstr "Una volta il %04d-%02d-%02d alle %s"
 
 #: apps/systools/schedtask_ui.c
+msgid "At logon"
+msgstr "All'accesso"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "When idle for %u minute"
+msgid_plural "When idle for %u minutes"
+msgstr[0] "Quando inattivo per %u minuto"
+msgstr[1] "Quando inattivo per %u minuti"
+
+#: apps/systools/schedtask_ui.c
 msgid "At system startup"
 msgstr "All'avvio del sistema"
 
 #: apps/systools/schedtask_ui.c
 msgid "Never"
 msgstr "Mai"
+
+#: apps/systools/schedtask_ui.c
+msgid "When idle"
+msgstr "Quando inattivo"
 
 #: apps/systools/schedtask_ui.c
 msgid "Due now"
@@ -874,6 +899,10 @@ msgid "Deleted \"%.31s\"."
 msgstr "\"%.31s\" eliminata."
 
 #: apps/systools/schedtask_ui.c
+msgid "The idle time must be a number of minutes from 1 to 999."
+msgstr "Il tempo di inattività deve essere un numero di minuti da 1 a 999."
+
+#: apps/systools/schedtask_ui.c
 msgid "The time must be typed as HH:MM on the 24-hour clock, from 00:00 to 23:59."
 msgstr "L'ora deve essere digitata nel formato HH:MM a 24 ore, da 00:00 a 23:59."
 
@@ -920,6 +949,10 @@ msgstr "Scegliere un programma installato in /Programs oppure digitare sotto l'e
 #: apps/systools/schedtask_ui.c
 msgid "Type a name for this task, then choose how often it should be performed."
 msgstr "Digitare un nome per l'operazione, quindi scegliere la frequenza di esecuzione."
+
+#: apps/systools/schedtask_ui.c
+msgid "Type how many minutes the computer must be idle, without keyboard or mouse input, before the task runs. It runs once each time the computer becomes idle for that long."
+msgstr "Digitare per quanti minuti il computer deve restare inattivo, senza input da tastiera o mouse, prima che l'operazione venga eseguita. Viene eseguita una volta ogni volta che il computer resta inattivo per tanto tempo."
 
 #: apps/systools/schedtask_ui.c
 msgid "Choose the time, the first day, and the days of the week."
@@ -982,6 +1015,15 @@ msgstr "&Nome:"
 #: apps/systools/schedtask_ui.c
 msgid "Perform this task:"
 msgstr "Esegui l'operazione:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask wizard"
+msgid "&Idle minutes:"
+msgstr "&Minuti di inattività:"
+
+#: apps/systools/schedtask_ui.c
+msgid "Whole minutes from 1 to 999."
+msgstr "Minuti interi da 1 a 999."
 
 #: apps/systools/schedtask_ui.c
 msgctxt "dialog:schedtask wizard"
@@ -1139,6 +1181,11 @@ msgstr "&Ora di inizio:"
 msgctxt "dialog:schedtask properties"
 msgid "Start &date:"
 msgstr "&Data di inizio:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask properties"
+msgid "&Idle minutes:"
+msgstr "&Minuti di inattività:"
 
 #: apps/systools/schedtask_ui.c
 msgctxt "dialog:schedtask properties"
