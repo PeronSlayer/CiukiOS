@@ -73,6 +73,8 @@ int cfg_writer_result(struct cfg_writer *w,int *error)
 {(void)w;(void)error;assert(0);return -1;}
 void cp_settings_saved(struct cp_app *a,int error)
 {(void)a;(void)error;assert(0);}
+void cp_settings_reload_result(struct cp_app *a,int error)
+{(void)a;(void)error;assert(0);}
 void cp_settings_message(struct ciuki_message *m,uint32_t serial,unsigned request,int value,int flag)
 {(void)m;(void)serial;(void)request;(void)value;(void)flag;assert(0);}
 int du_window_queue(struct du_window *w,struct ciuki_message *m)

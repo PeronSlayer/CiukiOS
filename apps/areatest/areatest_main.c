@@ -346,11 +346,18 @@ static int take_shot(struct app *a, struct at_check *c, const char *label, const
     if (!n) result = -EINVAL;
     else if (write_small(AT_SHOT_REQUEST_PATH, text, n)) result = -EIO;
     else {
-        while (!a->closed && du_now() - began < (uint64_t)AT_SHOT_WAIT_MS * MS) {
+        /* fx-testsgreen: a claim (the waiter is capturing and writing) extends the wait to AT_SHOT_SERVE_MS, so
+         * the picture is complete before the next window opens and never shares the CPU with a measured
+         * animation; without a claim the waiter is given up on after AT_SHOT_WAIT_MS. */
+        uint64_t limit = (uint64_t)AT_SHOT_WAIT_MS * MS;
+        while (!a->closed && du_now() - began < limit) {
             sleep_ms(a, 100);
             char ack_text[AT_SHOT_LINE_MAX]; struct at_shot_ack ack;
             int got = read_small(AT_SHOT_ACK_PATH, ack_text, sizeof(ack_text));
-            if (got > 0 && !at_shot_ack_parse(&ack, ack_text, (size_t)got) && ack.serial == r.serial) { result = ack.result; break; }
+            if (got > 0 && !at_shot_ack_parse(&ack, ack_text, (size_t)got) && ack.serial == r.serial) {
+                if (ack.result == AT_SHOT_CLAIMED) { limit = (uint64_t)AT_SHOT_SERVE_MS * MS; continue; }
+                result = ack.result; break;
+            }
         }
     }
     shots.spent_ms += (du_now() - began) / MS;

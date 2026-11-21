@@ -56,6 +56,9 @@ gen_t gen_alloc(void) { return ++worker_generation; }
 bool gen_matches(gen_t a,gen_t b) { return a && a==b; }
 void display_driver_software(const char *reason) { worker_reason=reason; }
 void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes<=PAGE_ALIGN_UP(sizeof(worker_pixels)+PAGE_SIZE)); return worker_pixels; }
+/* fbdev.c's lease capture window (lsc_map, since gamecursor2) references it; the marker worker never leases. */
+void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
+{ (void)window; (void)capacity; (void)phys; (void)bytes; abort(); }
 void *vmm_replace_framebuffer(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
 { assert(p==worker_pixels && phys==device.phys && bytes<=capacity); return p; }
 void console_framebuffer_revoke(void) { }

@@ -275,7 +275,9 @@ void at_slice_line(struct at_slice *, const struct at_manifest *, const char *li
  * 2 fps or more), presents, shims and dialog; a Quake III recipe fails with
  * probe_blocked, no_3d_frames or fps_low (median under AT_GAME_FPS_FLOOR),
  * Worms with no_presents (fewer than two presented frames: a black lease)
- * and any game with error_dialog when it showed a MessageBox. */
+ * and any game with error_dialog when it showed a MessageBox, except
+ * Worms' "Please insert the Worms Armageddon CD" box: the CD is a missing
+ * fixture, the check is SKIP cd_absent (fx-testsgreen). */
 int at_slice_apply(const struct at_slice *, struct at_manifest *);
 /* Pattern match used by the slice ('*' wildcard, %PID% substitution). */
 int at_match(const char *pattern, const char *line, size_t length, uint32_t pid);

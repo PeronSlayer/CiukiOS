@@ -62,7 +62,9 @@ int main(int argc,char **argv)
     fixture.adapters[1]=*n;strcpy(fixture.adapters[1].name,"en1");strcpy(fixture.adapters[1].driver,"ne2000");fixture.adapters[1].index=1;fixture.adapters[1].media_caps=1;
     click(1415);cp_tick(&app);assert(app.network.count==2);frame(argv[1],"network-adapter");
     click(1412);assert(!app.network_edit.enabled);click(1412);assert(app.network_edit.enabled);
-    click(1413);assert(app.network_edit.speed==10 && app.network_edit.duplex==1);
+    /* fx-cpfunc: the media type is a drop-down (N_MEDIA); the list entry 1 is "10 Mb/s, half duplex". */
+    assert(app.network_edit.speed==0 && app.network_edit.duplex==0);   /* Auto negotiation */
+    du_post(&ui,DU_EV_SELECT,1413,1);assert(app.network_edit.speed==10 && app.network_edit.duplex==1);
     click(1414);assert(operation==CIUKI_NETCTL_SET && submitted.config.speed==10);cp_tick(&app);
     tab(1);frame(argv[1],"network-dhcp");
     click(1403);assert(!app.network_edit.dhcp && !du_get(&ui,1404)->disabled);

@@ -27,8 +27,10 @@ int fx_t26_folder_polls(struct desktop *d) {
 void fx_t26_folder_result(struct desktop *d) {
     struct folder_worker *w=d->sh.folder->worker;
     pthread_mutex_lock(&w->lock);
-    w->result.entries=calloc(1,sizeof(*w->result.entries)); assert(w->result.entries);
-    strcpy(w->result.entries[0].name,"from-worker.txt");
+    /* filesperf4: listings are fm_entries_resize arrays whose names live in the array's own pool. */
+    w->result.entries=fm_entries_resize(NULL,1); assert(w->result.entries);
+    memset(w->result.entries,0,sizeof(*w->result.entries));
+    w->result.entries[0].name=fm_entries_name(w->result.entries,"from-worker.txt"); assert(w->result.entries[0].name);
     w->result.entries[0].meta.type=FM_FILE;
     w->result.count=w->result.capacity=1;
     w->revision=d->sh.folder->revision; w->ready=w->different=1;

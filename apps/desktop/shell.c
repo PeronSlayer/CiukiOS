@@ -8291,7 +8291,12 @@ void desk_shell_prepare_icons(struct desktop *d)
      * bounded shell/menu/window variants now, including the generic icon
      * used by crash victims whose title differs from the survivor's. */
     static const unsigned sizes[]={16,22,32,48};
-    static const char *const extra[]={"system-search","go-jump","drive-removable-media","media-optical","user-trash-full","system-log-out","system-lock-screen","system-users","dialog-password","emblem-symbolic-link","network-workgroup","user-desktop"};
+    static const char *const extra[]={"system-search","go-jump","drive-removable-media","media-optical","user-trash-full","system-log-out","system-lock-screen","system-users","dialog-password","emblem-symbolic-link","network-workgroup","user-desktop",
+        /* fx-testsgreen: fx-iconaudit gave the catalog programs their own tango-* icons, so the catalog loop above
+         * no longer warms the generic ones the desktop still draws before its first frame: the file-type icons of a
+         * data file on the desktop (a .wav: audio-x-generic; pictures, video, documents, folders) and the message
+         * icon (notification indicator, dialogs). Their first use would be an asynchronous miss. */
+        "audio-x-generic","video-x-generic","image-x-generic","x-office-document","folder","dialog-information"};
     for (unsigned s=0;s<sizeof(sizes)/sizeof(*sizes);s++) {
         for (unsigned i=0;i<sizeof(icon_table)/sizeof(*icon_table);i++)
             (void)store_icon(icon_table[i].name,sizes[s]);

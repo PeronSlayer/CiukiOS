@@ -294,13 +294,13 @@ void klog(const char *f,...) {(void)f;}
         self.assertIn('first-stats pid=42 window=7 window_tick_ms=1200 frame_tick_ms=1600',timing.stderr)
         self.assertIn('composite_us=20000 adapter_us=40000 presents=3 lfb_bytes=100000',timing.stderr)
         records=timing.stderr.splitlines()
-        self.assertEqual(len(records),6,timing.stderr)
+        self.assertEqual(len(records),9,timing.stderr)   # three records a window: first-frame, first-stats and (fx-deskopen) first-show
         self.assertTrue(all(len(line.encode())<=240 for line in records),timing.stderr)
-        self.assertEqual(len(records[-1].encode()),234)  # all counter/ID widths
+        self.assertEqual(max(len(line.encode()) for line in records),234)  # the widest record (first-stats), all counter/ID widths
         # klog's 256-byte buffer also holds '[user UINT32_MAX] ' and newline/NUL.
         self.assertTrue(all(len('[user 4294967295] '+line+'\n\0')<=256 for line in records))
         for pid,window in ((42,7),(43,8),(4294967295,4294967295)):
-            for kind in ('first-frame name=','first-stats pid='):
+            for kind in ('first-frame name=','first-stats pid=','first-show pid='):
                 self.assertEqual(sum(kind in line and f'pid={pid} window={window} ' in line for line in records),1)
         self.assertIn('name='+'n'*40+' pid=43 window=8 ',timing.stderr)
         self.assertIn('presents=18446744073709551615 lfb_bytes=18446744073709551615',timing.stderr)

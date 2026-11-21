@@ -21,6 +21,7 @@ void w32_diagnostic_cleanup(struct process *p) { (void)p; }
 void w32_services_cleanup(struct process *p) { (void)p; }
 void w32_views_cleanup(struct process *p) { (void)p; }
 void w32_changed_wake(void) {}
+void w32_timer_changed(void) {}
 void w32_wait_pump(void) { CHECK(false); }
 uint64_t w32_system_time(void) { CHECK(false);return 0; }
 static bool inject_close;
