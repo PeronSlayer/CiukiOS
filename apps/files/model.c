@@ -189,6 +189,11 @@ uint32_t fm_internal_attributes(const char *path)
     return fm_hidden(parent, fm_basename(path)) ? FM_ATTR_INTERNAL : 0;
 }
 int fm_internal_shown(int show_hidden, int hide_system) { return show_hidden && !hide_system; }
+int fm_listing_hides(const char *parent, const char *name, uint32_t attributes, int show_hidden, int hide_system)
+{
+    if (parent && fm_hidden(parent, name)) attributes |= FM_ATTR_INTERNAL;
+    return (!show_hidden && (attributes & 2u)) || (hide_system && (attributes & 4u));
+}
 
 /* Presentation conversion only: no filesystem calls or case folding of names.
  * Drive-relative paths (C:folder) are unsupported; C: alone denotes its root. */
@@ -598,7 +603,7 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
         if (r) { listing_free(&files); listing_free(l); return r; }
         for (unsigned i = 0; !r && i < files.count; i++) {
             const struct fm_entry *e = &files.entries[i];
-            if ((fm_hidden(path, e->name) && !fm_internal_shown(show_hidden, hide_system)) || (!show_hidden && (e->meta.attributes & 2u)) || (hide_system && (e->meta.attributes & 4u))) continue;
+            if (fm_listing_hides(path, e->name, e->meta.attributes, show_hidden, hide_system)) continue;
             int duplicate = 0;
             for (unsigned j = 0; j < l->count; j++) if (!compare(l->entries[j].name, e->name)) duplicate = 1;
             if (!duplicate) r = collect(e->name, &e->meta, l);
@@ -628,9 +633,7 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
     if (!r) {
         unsigned count = 0;
         for (unsigned i = 0; i < l->count; i++)
-            if ((!fm_hidden(path, l->entries[i].name) || fm_internal_shown(show_hidden, hide_system)) &&
-                (show_hidden || !(l->entries[i].meta.attributes & 2u)) &&
-                (!hide_system || !(l->entries[i].meta.attributes & 4u))) {
+            if (!fm_listing_hides(path, l->entries[i].name, l->entries[i].meta.attributes, show_hidden, hide_system)) {
                 if (count != i) l->entries[count] = l->entries[i];   /* filesperf: no 1,192-byte self copy per kept entry */
                 count++;
             }

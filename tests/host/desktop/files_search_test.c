@@ -120,6 +120,28 @@ static void model_tests(void)
     fake_nodes[fake_lookup("/one/same.txt")].meta.attributes=0;
     fake_nodes[fake_lookup("/one/sub")].meta.attributes=0;
     m->show_hidden=0; assert(!fm_search(m,q) && m->count==4);
+    /* fx-sshchk round 3 decision 6: the internal folders (/dev, /mnt, /tmp) follow the same two settings as the
+     * folder views (round 2 hid them always), and Search never walks into them (/mnt holds the other volumes) */
+    {   fake_create("/mnt",FM_DIR); fake_create("/mnt/d",FM_DIR); fake_file("/mnt/d/other.txt",3,'o');
+        fake_create("/tmp",FM_DIR); fake_file("/tmp/scratch.txt",3,'t');
+        struct fm_search_query *any=calloc(1,sizeof(*any)); assert(any); strcpy(any->look_in,"C:\\"); any->recursive=1; strcpy(any->named,"*");
+        assert(!fm_search(m,any));
+        for (unsigned i=0;i<m->count;i++) { char p[FM_PATH]; assert(!fm_entry_path(m,i,p)); assert(strcmp(p,"/mnt") && strcmp(p,"/tmp") && !strstr(p,"other.txt")); }
+        m->show_hidden=1; m->hide_system=1; assert(!fm_search(m,any));
+        for (unsigned i=0;i<m->count;i++) { char p[FM_PATH]; assert(!fm_entry_path(m,i,p)); assert(strcmp(p,"/mnt") && strcmp(p,"/tmp")); }
+        m->hide_system=0; assert(!fm_search(m,any));
+        unsigned internal=0;
+        for (unsigned i=0;i<m->count;i++) {
+            char p[FM_PATH]; assert(!fm_entry_path(m,i,p));
+            internal+=!strcmp(p,"/mnt")||!strcmp(p,"/tmp");                       /* found ... */
+            assert(!strstr(p,"other.txt") && !strstr(p,"scratch.txt") && strcmp(p,"/mnt/d"));   /* ... never walked */
+        }
+        assert(internal==2);
+        m->show_hidden=0; free(any);
+        const char *made[]={"/mnt/d/other.txt","/mnt/d","/mnt","/tmp/scratch.txt","/tmp"};
+        for (unsigned i=0;i<5;i++) fake_nodes[fake_lookup(made[i])].live=0;
+        assert(!fm_search(m,q) && m->count==4);
+    }
     char p[FM_PATH]; assert(!fm_entry_path(m,0,p)); assert(strstr(p,"/one/") || strstr(p,"/two/"));
     strcpy(q->look_in,"C:\\one"); q->recursive=0; assert(!fm_search(m,q) && m->count==2);
     q->recursive=1; strcpy(q->containing,"hello needle"); assert(!fm_search(m,q) && m->count==1);

@@ -239,6 +239,12 @@ int fm_hidden(const char *parent, const char *name);
 #define FM_ATTR_INTERNAL 0x06u   /* CIUKI_ATTR_HIDDEN | CIUKI_ATTR_SYSTEM */
 uint32_t fm_internal_attributes(const char *path);
 int fm_internal_shown(int show_hidden, int hide_system);
+/* fx-sshchk round 3 decision 6: the one rule of every view (folder
+ * listings, Search, address-bar completion, the desktop's icons): an item
+ * with the hidden attribute is shown only with "Show hidden files", one with
+ * the system attribute is hidden by "Hide protected operating system
+ * files", and the internal folders count as hidden+system. 1 when hidden. */
+int fm_listing_hides(const char *parent, const char *name, uint32_t attributes, int show_hidden, int hide_system);
 int fm_volumes(const struct fm_vfs *, fm_emit, void *);
 int fm_volumes_slots(const struct fm_vfs *, uint32_t slots, fm_emit, void *);
 const char *fm_computer_program(const struct fm_model *, unsigned);

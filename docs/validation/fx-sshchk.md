@@ -93,6 +93,55 @@ Sources (round 2):
   identifies the disk to the operating system); Windows writes a new random one when it initializes
   a disk; `docs/design/cd-setup-plan.md` (0x4B554943 is reserved for the Setup CD).
 
+## Round 3 (the lead's decisions on round 2, 2026-11-21 19:30)
+
+| # | Decision | Round 2 | After (host-verified) |
+| --- | --- | --- | --- |
+| 1 | user hives without a cap | at most four mounts beside the primary hive; a fifth user got HKCU "not found" | `struct wr_mount` records grow on demand (`mount_slot`, doubling); each keeps its own hive state (`wr_hive_at`), the lazy commit and its deadline cover every loaded hive (`wr_hive_deadline`, `wr_hive_retry`: w32srv, the registry service's wait bound and retry). A mount is **in use** while a link of its user lives (a session) or a handle names one of its keys (`mount_in_use`, `wr_mount_held`); only an unused one is unloaded (`wr_unmount_profile` refuses 170 while a handle is open), committed first, least recently used first (`used_at`), when the unused ones exceed `idle_hive_text` (512 KiB of hive text, kept as a cache) or when memory runs out (an allocation of 8 unloads every unused mount and retries). With every hive in use and no memory the request answers 8 (ERROR_NOT_ENOUGH_MEMORY), an unreadable hive 1016 — never "not found" (a request for a user that does not exist still answers 2). |
+| 2 | console logon and another user's handles | the console took the primary hive: the other user's handles closed (error 6) | `wr_switch_profile`: the previous primary user's branch becomes a mount **in place** (keys retagged, the file's other keys — its HKU root, `.DEFAULT` — kept in the mount's stash), so every open handle keeps working and writes reach that user's own `USER.CRG`; a user already mounted becomes the primary in place (their handles too). Nobody's links are ended (no `wr_exit`); their requests continue in their own scope on their mount. A profile file holding a branch another mount owns is not selected (183): that caller is served in its own scope. |
+| 3 | scp uploads | `/Documents` or a profile only | anywhere the kernel lets the administrator write (`shell_path_uploadable`; `ciuki-screenshot` too); protected paths refused ("protected destination"), SECRET/SEALED by the kernel; audited. |
+| 4 | reading a never-logged-on user | `storage.profile` created `<profile>/Settings` and `Settings/Registry` on the load | the load creates nothing; `wr_commit` calls `mount_prepare` (the broker's `storage.profile`) before the first write of a mount whose folders may not exist (`prepared`). |
+| 5 | ARPCache writes | — | accepted as is. |
+| 6a | Search, address-bar completion, desktop icons | `/dev`, `/mnt`, `/tmp` always hidden; the desktop ignored Folder Options | one rule, `fm_listing_hides` (hidden attribute: "Show hidden files"; system: "Hide protected operating system files"; the internal folders count as hidden+system) in the folder listings, Search (which finds `C:\mnt` when shown but never walks into it: other volumes), the address bar's completion and the desktop (its model reads the user's `files.view` at start and again whenever that file changes, and its change poll counts with the same rule). |
+| 6b | DIR /Q, /X, /T | accepted, ignored | `/Q`: owner column (23 wide) from the OWNER store's uid (`st_uid`): `NT AUTHORITY\SYSTEM` for uid 0, `<COMPUTER>\<account>` for an account (User Accounts' store, one snapshot per DIR), empty when unknown. `/X`: the 8.3 alias (`ciuki_file_info_get` short_name) in 13 columns before the name, empty for a name that is already 8.3. `/T:C`/`/T:A`/`/T:W` (and `/T`): the time shown and the one `/O:D` sorts by; the last write time when the volume keeps no such time. `/B` drops `/X`, `/B` or `/X` drop `/W`, `/W` drops `/Q`. |
+| 6c | DIR's regional format | `setlocale(LC_TIME,"")`, which spawn's `LC_ALL=C` turns into the C locale in every session | the pictures of the session user's own Regional Settings (`reg_session_region`: the session's `desktop.cfg` named by `CIUKI_PROFILE_SETTINGS` over the machine's), which the kernel names for SSH sessions too; `term_dir_stamp` reads the Windows pictures (`dd/MM/yyyy`, `h:mm:ss tt`). |
+
+Sources (round 3):
+- Windows 98 Resource Kit ch. 31 (`build/rskt/wrkc31_5.htm`): "HKEY_USERS contains the profile
+  configuration information for a default user and the user defined with a user profile that is
+  currently logged on" and "HKEY_USERS contains all current user information (the Default subkey),
+  plus all previously loaded user profiles for users who have logged on in the past": loaded user
+  hives stay (here: while used, then cached), and nothing in Windows closes one user's keys when
+  another logs on.
+- Microsoft Learn, `reg unload` ("Removes a section of the registry that was loaded using the reg
+  load operation") and RegUnLoadKey (a hive loaded by RegLoadKey is removed; the file is not
+  modified) — <https://learn.microsoft.com/windows-server/administration/windows-commands/reg-unload>,
+  <https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regunloadkeyw>. Neither page states
+  what happens with open keys; refusing to unload a hive with open handles (170) is this lane's
+  rule, from the lead's decision ("unload a hive only when no session and no open handle uses it").
+- Microsoft Learn, "dir": `/q` "Displays file ownership information"; `/x` "Displays the short names
+  generated for non-8dot3 file names. The display is the same as the display for /n, but the short
+  name is inserted before the long name"; `/t` "Specifies which time field to display or to use for
+  sorting": c creation, a last accessed, w last written —
+  <https://learn.microsoft.com/windows-server/administration/windows-commands/dir>.
+- Wine, `programs/cmd/directory.c` (LGPL-2.1; column layout only, no code copied):
+  `WCMD_list_directory` prints the short name `%-13s` and the owner `%-23s` before the name; the
+  owner is `domain\name` from `LookupAccountSidW`, empty when it fails; `/T` selects
+  `ftLastWriteTime`/`ftLastAccessTime`/`ftCreationTime`, which `/O:D` also sorts by; bare/shortname
+  turn wide off, bare turns shortname off, wide turns usernames off —
+  <https://github.com/wine-mirror/wine/blob/master/programs/cmd/directory.c>. Native cmd's order of
+  the two optional columns with `/Q /X` together was not verified on Windows.
+- Microsoft Learn, "How to remove administrative shares": "By default, Windows Server automatically
+  creates special hidden administrative shares that administrators, programs, and services can use
+  to manage the computer environment", `<DriveLetter>$` "a shared root partition or volume" —
+  <https://learn.microsoft.com/troubleshoot/windows-server/networking/remove-administrative-shares>.
+  The page does not state the share's permissions; uploads anywhere are the lead's decision 3, the
+  kernel's policy decides each write.
+- Microsoft Learn, SHELLSTATE: `fShowAllObjects` "TRUE to show all objects, including hidden files
+  and folders", `fShowSuperHidden` "TRUE to show operating system files" — one shell setting, which
+  every shell view (folders, Find, the desktop, which is a shell folder view) applies —
+  <https://learn.microsoft.com/windows/win32/api/shlobj_core/ns-shlobj_core-shellstatea>.
+
 ## What the lead checks over SSH (after the package)
 
 1. `startup` and `startup list` exit 0 and list the Run/StartUp entries (Control Panel Startup tab
@@ -137,3 +186,27 @@ Round 2 (same package):
     lists the registered programs).
 12. A new image: `fdisk`/Disk Management shows a disk signature other than `4B554943`, different
     per build.
+
+Round 3 (same package):
+
+13. Six or more accounts: as an administrator `reg query HKU\S-1-5-21-…-<rid>` for each of them in
+    one session: every one answers (round 2: the fifth answered "not found"). The SSH log shows
+    `user hive mounted` once per user and `user hive unloaded` only after their handles close.
+14. `ssh admin2@host` running `reg add HKCU\Software\Y /v a /d 1` in a loop while CiukiUser logs on at
+    the console: no error in admin2's loop (round 2: error 6 on the handles held at the logon);
+    `reg query HKCU\Software\Y` in admin2's session still finds it; CiukiUser's HKCU has no Y.
+15. `reg query HKU\S-1-5-21-…-<rid of a user who never logged on>`: answers; that user's
+    `C:\CiukiOS\Users\<name>\Settings` is not created by the query (`dir /a` before and after);
+    `reg add` there creates it.
+16. `scp -O file host:'C:\Games\file'` and `scp -O -r dir host:/SIERRA2` succeed (round 2: refused);
+    `scp -O file host:/System/VMM.ELF` refused ("protected destination"), audit lines for both.
+17. Files: Folder Options > View > Show hidden files on, Hide protected operating system files off:
+    the desktop shows a hidden file placed on it within a second; Find "*" in C:\ lists `mnt` but no
+    file under it; typing `C:\m` in the address bar offers `C:\mnt`. Back to the defaults: all three
+    hide them again.
+18. `dir /q C:\CiukiOS\Users\CiukiUser` shows `<computer>\CiukiUser` beside the owner's folders
+    and `NT AUTHORITY\SYSTEM` beside the system ones; `dir /x "C:\Program Files"` shows
+    `PROGRA~1`-style aliases before the long names; `dir /t:c /o:d` orders by creation time.
+19. Over SSH under an Italian account: `dir C:\` dates `dd/MM/yyyy` and 24-hour times; switch that
+    account's Regional Settings to English (United States): `M/d/yyyy` four-digit, `hh:mm AM/PM`.
+

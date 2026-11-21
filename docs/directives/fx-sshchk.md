@@ -103,3 +103,21 @@ Decisions:
    the install folder changes); unique MBR disk signature per build (same reproducible rule as the serial) and a
    random one written by Setup CD installs (Windows Setup), existing installations unchanged.
 6. Suites green, classification pass, report build/codex/fx-sshchk-report.md with the SSH re-checks.
+
+## Lead decisions on round 2 (2026-11-21 19:30) — round 3
+
+Round 2 committed on wt/sshchk. Owner rule: nothing half-done.
+1. Hives: no fixed cap of four. Keep every logged-on user's hive loaded (Windows HKEY_USERS) and load others on
+   demand; unload a hive only when no session and no open handle uses it (least recently used first); answer a clear
+   error, never "not found", only if memory truly runs out.
+2. A console logon must not close another user's open registry handles (Windows keeps each user's hive and handles
+   alive): fix it.
+3. scp uploads: administrators may also upload anywhere the kernel lets them write (SECRET/SEALED refused by the kernel,
+   audited), like downloads.
+4. Reading a never-logged-on user's hive must not create folders; create them only when something is written.
+5. Size-cache writes needing an administrator: accepted (Windows' ARPCache write also fails silently for limited users).
+6. Remaining items in scope: Search, type-ahead and desktop icons follow the same "show hidden and protected files"
+   setting as Files and DIR /A (not always hidden); DIR /Q (owner from the OWNER store), /X (8.3 short names), /T:C|A|W
+   (time field) implemented as Windows; DIR over SSH uses the session user's own regional settings now that the hive
+   loads.
+7. Suites green, classification pass, report with the SSH re-checks.

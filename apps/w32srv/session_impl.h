@@ -205,10 +205,10 @@ void wr_session_wake(struct wr_server *s)
 uint64_t wr_deadline(struct wr_server *s)
 {
     uint64_t deadline=wr_directory_deadline(s);   /* fx-acc4: the lazy window checkpoint, every mode */
-    if (!s->session_only)
-        for (unsigned h=0;h<2;h++)
-            if (s->hive[h].dirty && s->hive[h].dirty_since+2000<deadline)
-                deadline=s->hive[h].dirty_since+2000;
+    if (!s->session_only) {   /* fx-sshchk round 3: mounted user hives too */
+        uint64_t hives=wr_hive_deadline(s);
+        if (hives<deadline) deadline=hives;
+    }
     struct wr_end *e=s->ending;
     if (e && e->stage<2 && e->at<e->count && e->deadline<deadline) deadline=e->deadline;
     struct wr_power *p=s->power;

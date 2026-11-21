@@ -43,6 +43,7 @@ class Win32BrokerTests(unittest.TestCase):
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                         '-DCIUKI_REG_REMOTE','-DCIUKI_REG_TRANSPORT_FAKE','-Wno-misleading-indentation',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                        '-Wl,--wrap=realloc',   # fx-sshchk round 3: memory exhaustion growing the hive mounts
                         '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
                         *[str(ROOT/s) for s in sources],'-o',str(program)],check=True,env=env)
         result=subprocess.run([str(program)],capture_output=True,text=True,env=env,timeout=120)

@@ -13,10 +13,10 @@
  *   a profile's Settings/Registry and Settings/Restart, the boot inputs of
  *   boot_input()), the update lane's staging and rollback folders, and any
  *   8.3 alias component ("NAME~1") under /System, /Windows or /Programs;
- *   writes (scp -t, screenshot) only under /Documents/ or inside a profile;
- *   (fx-sshchk item 8) downloads, recursive ones included, anywhere the
- *   administrator may read (Windows' administrative share C$): the kernel
- *   still refuses SECRET paths.
+ *   (fx-sshchk item 8 and round 3 decision 3) downloads and uploads,
+ *   recursive ones included, anywhere the administrator may read or write
+ *   (Windows' administrative share C$): the kernel still refuses SECRET
+ *   paths and writes to SEALED ones.
  *
  * Paths are normalised first ("\" to "/", repeated "/", no ".." or ".")
  * and a native-layout spelling (/CiukiOS/...) is checked as its logical
@@ -175,6 +175,17 @@ int shell_path_readable(const char *path)
     return !shell_path_protected(path);
 }
 
+/* fx-sshchk round 3 decision 3: an administrator's scp upload (and
+ * ciuki-screenshot) writes anywhere the kernel lets that administrator
+ * write, as through Windows' administrative share C$, which is read/write
+ * for Administrators; the protected paths above are refused here and the
+ * kernel refuses SECRET and SEALED ones in any spelling. Both are audited. */
+int shell_path_uploadable(const char *path)
+{
+    char norm[512];
+    return !shell_path_logical(path, norm, sizeof(norm)) && !shell_path_protected(norm);
+}
+
 int shell_path_writable(const char *path)
 {
     char norm[512];
@@ -236,13 +247,14 @@ int shell_scp_allowed(int argc, char *argv[], const char **path, const char **wh
         }
     }
     if (to == from || !*path) { *why = N_("scp needs -t or -f and a path"); return 0; }
-    if (to && !shell_path_writable(*path)) { *why = N_("destination outside /Documents or a profile, or protected"); return 0; }
+    if (to && !shell_path_uploadable(*path)) { *why = N_("protected destination"); return 0; }
     if (from && !shell_path_readable(*path)) { *why = N_("protected source"); return 0; }
     /* fx-sshchk item 8 (owner rule: everything over SSH): an administrator
      * downloads any folder the kernel lets them read, recursively too, as
      * through Windows' administrative share C$; SECRET files stay refused by
-     * the kernel (and by shell_path_readable above). A recursive upload
-     * writes only where any upload may (shell_path_writable). */
+     * the kernel (and by shell_path_readable above). Round 3 decision 3:
+     * uploads, recursive too, likewise wherever the kernel lets them write
+     * (shell_path_uploadable). */
     (void)recursive;
     return 1;
 }

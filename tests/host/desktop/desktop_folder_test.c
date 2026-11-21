@@ -459,6 +459,23 @@ int main(int argc,char **argv)
     d.now_ns+=1000000000ull; poll_folder(&d);
     assert(d.sh.folder->model.entries==original && named("Retry.txt")==-1);
     d.now_ns+=1000000000ull; poll_folder(&d); assert(named("Retry.txt")>=3);
+    /* fx-sshchk round 3 decision 6: the desktop's icons follow the user's Folder Options (files.view) as
+     * Files and DIR /A do: hidden items only with "Show hidden files", system ones hidden by "Hide protected
+     * operating system files"; a change made in Files (or over SSH) reaches the desktop at its next poll. */
+    {
+        int secret=fake_file(DESK_FOLDER "/Secret.txt",3,0),boot=fake_file(DESK_FOLDER "/Boot.sys",3,0);
+        assert(secret>=0 && boot>=0);
+        fake_nodes[secret].meta.attributes=CIUKI_ATTR_HIDDEN; fake_nodes[boot].meta.attributes=CIUKI_ATTR_SYSTEM;
+        d.now_ns+=1000000000ull; poll_folder(&d); assert(named("Secret.txt")==-1 && named("Boot.sys")>=3);
+        struct fm_model view; fm_init(&view,&fs); view.show_hidden=1; view.hide_system=1; assert(!fm_view_save(&view,0));
+        d.now_ns+=1000000000ull; poll_folder(&d); assert(named("Secret.txt")>=3 && named("Boot.sys")==-1);
+        assert(d.sh.folder->model.show_hidden==1 && d.sh.folder->model.hide_system==1);
+        view.show_hidden=0; view.hide_system=0; assert(!fm_view_save(&view,1)); fm_destroy(&view);
+        d.now_ns+=1000000000ull; poll_folder(&d); assert(named("Secret.txt")==-1 && named("Boot.sys")>=3);
+        fake_nodes[secret].live=0; fake_nodes[boot].live=0;
+        d.now_ns+=1000000000ull; poll_folder(&d); assert(named("Boot.sys")==-1);
+        puts("PASS desktop folder: icons follow Folder Options (hidden and protected files) like Files, re-read when files.view changes");
+    }
     /* A completed old poll must not overwrite a newer explicit command. */
     fake_file(DESK_FOLDER "/Stale.txt",1,0);
     pthread_mutex_lock(&poll_lock); poll_hold=1; poll_release=poll_entered=0; pthread_mutex_unlock(&poll_lock);

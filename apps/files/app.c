@@ -995,8 +995,7 @@ static int collect_dir(const char *name, const struct fm_meta *meta, void *ctx)
 {
     struct names *n = ctx;
     if (meta->type != FM_DIR || !strcmp(name, ".") || !strcmp(name, "..") ||
-        (n->parent && fm_hidden(n->parent, name) && !fm_internal_shown(n->show_hidden, n->hide_system)) || (!n->show_hidden && (meta->attributes & CIUKI_ATTR_HIDDEN)) ||
-        (n->hide_system && (meta->attributes & CIUKI_ATTR_SYSTEM))) return 0;
+        fm_listing_hides(n->parent, name, meta->attributes, n->show_hidden, n->hide_system)) return 0;
     if (n->count>=65530) return -E2BIG;
     if (n->count == n->capacity) {
         unsigned cap = n->capacity ? n->capacity * 2 : 16;
@@ -2287,9 +2286,7 @@ static unsigned scan_bucket(const char *name)
 static int scan_entry(const char *name, const struct fm_meta *meta, void *arg)
 {
     struct files_scan *s=arg; struct fm_model *m=&s->state.model;
-    if (!strcmp(name,".") || !strcmp(name,"..") || (fm_hidden(m->path,name) && !fm_internal_shown(m->show_hidden,m->hide_system)) ||
-        (!m->show_hidden && (meta->attributes & CIUKI_ATTR_HIDDEN)) ||
-        (m->hide_system && (meta->attributes & CIUKI_ATTR_SYSTEM))) return 0;
+    if (!strcmp(name,".") || !strcmp(name,"..") || fm_listing_hides(m->path,name,meta->attributes,m->show_hidden,m->hide_system)) return 0;
     if (!*name || strlen(name)>=FM_NAME || strchr(name,'/')) return -EIO;
     if (s->listed++>=FM_ENTRIES) return -E2BIG;
     unsigned slot=scan_bucket(name);

@@ -40,16 +40,20 @@ struct wr_io {
  * user profiles of users who are currently logged on"), and an
  * administrator reads and writes another user's settings in that user's own
  * hive as REG LOAD of the user's NTUSER.DAT does. Hive 1 stays the primary
- * (console) user's; hives WR_HIVE_MOUNT.. hold the other users' (secondary
+ * (console) user's; hives WR_HIVE_MOUNT+m hold the other users' (secondary
  * mounts, wr_mount_profile): the user's HKU\<SID> branch is linked under
  * HKU and the rest of that file is kept aside (`stash`) so that the file is
- * written back whole. Hives 2 and 3 are HKCC and HKDD (volatile). */
-#define WR_MOUNTS 4u
+ * written back whole. Hives 2 and 3 are HKCC and HKDD (volatile).
+ * Round 3 (lead decision 1): no fixed number of mounts. The records grow on
+ * demand; the broker unloads a mount only when no session of its user and
+ * no open handle uses it, least recently used first (wr_mount_lru). */
 #define WR_HIVE_MOUNT 4u
-#define WR_HIVES (WR_HIVE_MOUNT + WR_MOUNTS)
-#define WR_PERSISTENT(h) ((h) < 2u || ((h) >= WR_HIVE_MOUNT && (h) < WR_HIVES))
+#define WR_PERSISTENT(h) ((h) < 2u || (h) >= WR_HIVE_MOUNT)
 struct wr_mount {
     uint32_t uid; int used, created;
+    int prepared;              /* profile folders exist (the hive was read from them or written once) */
+    uint64_t used_at;          /* server clock of the last request that reached it (LRU) */
+    struct wr_hive state;      /* hive WR_HIVE_MOUNT+m: sequence, slot, dirty, text */
     char path[128], branch[96];
     struct wr_key *stash;      /* the file's other keys, never linked into the tree */
 };
@@ -57,7 +61,7 @@ struct wr_end;
 struct wr_server {
     struct wr_key *keys, *roots[4];
     struct wr_handle *handles;
-    struct wr_hive hive[WR_HIVES];
+    struct wr_hive hive[WR_HIVE_MOUNT];   /* 0 HKLM, 1 primary HKU, 2 HKCC, 3 HKDD; mounts keep their own */
     struct wr_io io;
     char user_path[128], user_name[32];
     uint32_t next_id, reserved_id, profile_owner;
@@ -103,8 +107,24 @@ struct wr_server {
     struct wr_end *ending;
     struct wr_power *power_query;
     struct wr_power *power;   /* G11: the WM_POWERBROADCAST in progress */
-    struct wr_mount *mounts;  /* fx-sshchk decision 3: WR_MOUNTS records, allocated on first mount */
+    struct wr_mount *mounts;  /* fx-sshchk decision 3: mount_count records, grown on demand */
+    unsigned mount_count;
+    /* fx-sshchk round 3 decision 4: called before the first write of a
+     * mounted hive whose profile folders may not exist yet (a user who
+     * never logged on), with the profile root; 0 or an error. NULL: none. */
+    int (*mount_prepare)(void *, const char *root);
+    void *mount_context;
 };
+/* The state of persistent or volatile hive h (h < WR_HIVE_MOUNT, or a
+ * loaded mount); wr_hive_end bounds the indices in use. */
+struct wr_hive *wr_hive_at(struct wr_server *, unsigned h);
+unsigned wr_hive_end(const struct wr_server *);
+int wr_hive_loaded(const struct wr_server *, unsigned h);
+/* The earliest lazy commit due (dirty_since + 2000) of the loaded
+ * persistent hives, UINT64_MAX when none is dirty; and a failed commit's
+ * retry: every dirty hive waits the interval again from now. */
+uint64_t wr_hive_deadline(struct wr_server *);
+void wr_hive_retry(struct wr_server *, uint64_t now);
 int wr_init(struct wr_server *, const struct wr_io *, uint64_t now);
 int wr_user_start(struct wr_server *,struct wr_io *,char directory[160],uint64_t now);
 int wr_init_secure(struct wr_server *, const struct wr_io *, uint64_t now);
@@ -138,15 +158,35 @@ uint32_t wr_select_profile(struct wr_server *, const char *, const char *);
 /* fx-sshchk decision 3: loads the profile hive at `root` (secured servers
  * only) and links its HKU\<branch> beside the primary user's; a profile
  * with no hive yet (a user who never logged on) gets the default user
- * profile, written to the profile only when something changes in it.
- * 0 and *slot, 183 when the branch is already loaded (primary or mounted;
- * *slot is the mount or WR_MOUNTS for the primary), 8 when every mount is
- * in use, 87 for invalid arguments, 1016 for an unreadable hive. */
+ * profile, written to the profile only when something changes in it (and
+ * only then are its folders created, mount_prepare). 0 and *slot, 183 when
+ * the branch is already loaded (primary or mounted; *slot is the mount or
+ * UINT_MAX for the primary), 8 when memory runs out (the caller may unload
+ * an idle mount and retry), 87 for invalid arguments, 1016 for an
+ * unreadable hive. */
 uint32_t wr_mount_profile(struct wr_server *, uint32_t uid, const char *branch, const char *root, unsigned *slot);
-/* Commits the mount, closes every handle into its keys and removes it. */
+/* Commits the mount and removes it: 170 while a handle into it is open
+ * (Windows refuses RegUnLoadKey on a hive in use), 87 for no such mount,
+ * the commit error when it cannot be written (it stays loaded). */
 uint32_t wr_unmount_profile(struct wr_server *, unsigned slot);
 /* The mount that holds `branch` (an HKU child name), or -1. */
 int wr_mount_find(const struct wr_server *, const char *branch);
+/* 1 when an open handle names a key of mount m (its branch or its stash). */
+int wr_mount_held(const struct wr_server *, unsigned m);
+/* Serialized text of mount m (its memory cost), 0 when unused. */
+size_t wr_mount_size(const struct wr_server *, unsigned m);
+/* fx-sshchk round 3 decision 2: makes `name`/`root` the primary profile
+ * the way wr_select_profile does, without closing anyone's handles: the
+ * previous primary user's hive (branch `old_branch`, account `old_uid`)
+ * becomes a mount in place, keys and open handles unchanged, and a user
+ * already mounted (`new_branch`) becomes the primary in place. With no
+ * user branch to demote (the machine template before the first logon, or
+ * the same user's moved profile) the handles into the replaced keys close
+ * as at their owner's exit; all others stay. 0, 183 when
+ * the new profile's file holds a branch another mount owns, 8 (memory) or
+ * the load/commit error; on failure nothing changed. */
+uint32_t wr_switch_profile(struct wr_server *, const char *name, const char *root,
+                           const char *new_branch, uint32_t old_uid, const char *old_branch);
 uint32_t wr_commit(struct wr_server *, unsigned);
 int wr_directory_init(struct wr_server *);
 void wr_directory_free(struct wr_server *);

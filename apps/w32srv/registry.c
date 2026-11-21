@@ -76,8 +76,10 @@ struct wr_key *wr_child(struct wr_server *s, struct wr_key *parent, const char *
 static void dirty(struct wr_server *s, unsigned h)
 {
     if (!WR_PERSISTENT(h)) return;
-    if (!s->hive[h].dirty) s->hive[h].dirty_since = s->now;
-    s->hive[h].dirty = 1;
+    struct wr_hive *v = wr_hive_at(s, h);
+    if (!v) return;
+    if (!v->dirty) v->dirty_since = s->now;
+    v->dirty = 1;
 }
 struct wr_key *wr_add_key(struct wr_server *s, struct wr_key *parent, const char *name, unsigned h)
 {
@@ -88,14 +90,15 @@ struct wr_key *wr_add_key(struct wr_server *s, struct wr_key *parent, const char
         if (++depth > 255 || length >= W32R_PATH) return NULL;
     }
     size_t cost = escaped(name) + (parent ? key_path_size(parent) + 4 : 0) + 3;
-    if (WR_PERSISTENT(h) && s->hive[h].text + cost > W32R_TEXT) return NULL;
+    struct wr_hive *state = WR_PERSISTENT(h) ? wr_hive_at(s, h) : NULL;
+    if (state && state->text + cost > W32R_TEXT) return NULL;
     struct wr_key *k = calloc(1, sizeof(*k));
     if (!k) return NULL;
     k->name = strdup(name);
     if (!k->name) { free(k); return NULL; }
     k->parent = parent; k->hive = h;
     struct wr_key **tail = &s->keys; while (*tail) tail = &(*tail)->next; *tail = k;
-    if (WR_PERSISTENT(h)) s->hive[h].text += cost;
+    if (state) state->text += cost;
     dirty(s, h); return k;
 }
 static struct wr_value *value(struct wr_key *k, const char *name)
@@ -117,7 +120,8 @@ uint32_t wr_put(struct wr_server *s, struct wr_key *k, const char *name, uint32_
     if (type == 4 && n != 4) return 87;
     struct wr_value *v = value(k, name);
     size_t cost = escaped(name) + 11 + (size_t)n * 2, old = v ? value_cost(v) : 0;
-    if (WR_PERSISTENT(k->hive) && s->hive[k->hive].text - old + cost > W32R_TEXT) return 8;
+    struct wr_hive *state = WR_PERSISTENT(k->hive) ? wr_hive_at(s, k->hive) : NULL;
+    if (state && state->text - old + cost > W32R_TEXT) return 8;
     /* fx-netshare-io: rewriting a value with the same type and data is not a
      * change; it must not mark the hive dirty (a 2 s commit with syncs). */
     if (v && v->type == type && v->bytes == n && (!n || !memcmp(v->data, data, n))) return 0;
@@ -132,7 +136,7 @@ uint32_t wr_put(struct wr_server *s, struct wr_key *k, const char *name, uint32_
         struct wr_value **tail = &k->values; while (*tail) tail = &(*tail)->next; *tail = v;
     }
     free(v->data); v->data = copy; v->type = type; v->bytes = n;
-    if (WR_PERSISTENT(k->hive)) s->hive[k->hive].text = s->hive[k->hive].text - old + cost;
+    if (state) state->text = state->text - old + cost;
     dirty(s, k->hive); return 0;
 }
 static void free_values(struct wr_value *v)
@@ -144,7 +148,7 @@ uint32_t wr_remove_value(struct wr_server *s, struct wr_key *k, const char *name
     if (!WR_PERSISTENT(k->hive)) return 5;
     struct wr_value **at = &k->values; while (*at && !wr_equal((*at)->name, name)) at = &(*at)->next;
     if (!*at) return 2;
-    struct wr_value *v = *at; *at = v->next; s->hive[k->hive].text -= value_cost(v); v->next = NULL; free_values(v); dirty(s, k->hive);
+    struct wr_value *v = *at; *at = v->next; struct wr_hive *state = wr_hive_at(s, k->hive); if (state) state->text -= value_cost(v); v->next = NULL; free_values(v); dirty(s, k->hive);
     return 0;
 }
 struct wr_key *wr_walk(struct wr_server *s, unsigned hive, const char *path)
@@ -178,7 +182,7 @@ void wr_destroy(struct wr_server *s)
     free(s->ending); free(s->power); free(s->power_query);
     while (s->handles) { struct wr_handle *h = s->handles; s->handles = h->next; free(h); }
     while (s->keys) { struct wr_key *k = s->keys; s->keys = k->next; free_values(k->values); free(k->name); free(k); }
-    for (unsigned m = 0; s->mounts && m < WR_MOUNTS; m++)   /* fx-sshchk decision 3 */
+    for (unsigned m = 0; s->mounts && m < s->mount_count; m++)   /* fx-sshchk decision 3 */
         while (s->mounts[m].stash) { struct wr_key *k = s->mounts[m].stash; s->mounts[m].stash = k->next; free_values(k->values); free(k->name); free(k); }
     free(s->mounts);
     wr_directory_free(s); memset(s, 0, sizeof(*s));
@@ -196,6 +200,34 @@ int wr_init_secure(struct wr_server *s,const struct wr_io *io,uint64_t now)
     if(!wr_load(s)){wr_destroy(s);return 0;}
     return 1;
 }
+/* fx-sshchk round 3: hive state by index; mounts keep theirs in the record. */
+unsigned wr_hive_end(const struct wr_server *s) { return WR_HIVE_MOUNT + (s->mounts ? s->mount_count : 0); }
+int wr_hive_loaded(const struct wr_server *s, unsigned h)
+{
+    if (h < WR_HIVE_MOUNT) return 1;
+    return s->mounts && h - WR_HIVE_MOUNT < s->mount_count && s->mounts[h - WR_HIVE_MOUNT].used;
+}
+struct wr_hive *wr_hive_at(struct wr_server *s, unsigned h)
+{
+    if (h < WR_HIVE_MOUNT) return &s->hive[h];
+    return wr_hive_loaded(s, h) ? &s->mounts[h - WR_HIVE_MOUNT].state : NULL;
+}
+uint64_t wr_hive_deadline(struct wr_server *s)
+{
+    uint64_t due = UINT64_MAX;
+    for (unsigned h = 0; h < wr_hive_end(s); h++) {
+        struct wr_hive *v = WR_PERSISTENT(h) ? wr_hive_at(s, h) : NULL;
+        if (v && v->dirty && v->dirty_since + 2000 < due) due = v->dirty_since + 2000;
+    }
+    return due;
+}
+void wr_hive_retry(struct wr_server *s, uint64_t now)
+{
+    for (unsigned h = 0; h < wr_hive_end(s); h++) {
+        struct wr_hive *v = WR_PERSISTENT(h) ? wr_hive_at(s, h) : NULL;
+        if (v && v->dirty) v->dirty_since = now;
+    }
+}
 /* fx-acc4: the lazily checkpointed window directory (directory.c) commits
  * here in every mode, session_only too, so wr_exit, the orderly exit, a
  * profile switch and RegFlushKey persist it; a directory failure does not
@@ -204,7 +236,7 @@ uint32_t wr_flush(struct wr_server *s)
 {
     uint32_t d = wr_directory_commit(s, 1);
     if(s->session_only)return d;
-    for (unsigned h = 0; h < WR_HIVES; h++) if (WR_PERSISTENT(h)) { uint32_t e = wr_commit(s, h); if (e) return e; }
+    for (unsigned h = 0; h < wr_hive_end(s); h++) if (WR_PERSISTENT(h) && wr_hive_loaded(s, h)) { uint32_t e = wr_commit(s, h); if (e) return e; }
     return d;
 }
 uint32_t wr_tick(struct wr_server *s, uint64_t now)
@@ -212,8 +244,9 @@ uint32_t wr_tick(struct wr_server *s, uint64_t now)
     s->now = now;
     uint32_t d = wr_directory_commit(s, 0); /* fx-acc4: after 2000 ms dirty, also in session_only */
     if(s->session_only)return d;
-    for (unsigned h = 0; h < WR_HIVES; h++) if (WR_PERSISTENT(h) && s->hive[h].dirty && now >= s->hive[h].dirty_since && now - s->hive[h].dirty_since >= 2000) {
-        uint32_t e = wr_commit(s, h); if (e) return e;
+    for (unsigned h = 0; h < wr_hive_end(s); h++) {
+        struct wr_hive *v = WR_PERSISTENT(h) && wr_hive_loaded(s, h) ? wr_hive_at(s, h) : NULL;
+        if (v && v->dirty && now >= v->dirty_since && now - v->dirty_since >= 2000) { uint32_t e = wr_commit(s, h); if (e) return e; }
     }
     return d;
 }
@@ -545,8 +578,11 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         uint32_t d; r.error = walk(s, k, path, 0, &k, &d); if (r.error) goto done;
         if(s->secured&&predefined(s,k)){r.error=5;goto done;}
         for (struct wr_key *x = s->keys; x; x = x->next) if (!x->deleted && descendant(x, k)) {
-            s->hive[x->hive].text -= key_path_size(x) + 3;
-            for (struct wr_value *v = x->values; v; v = v->next) s->hive[x->hive].text -= value_cost(v);
+            struct wr_hive *state = wr_hive_at(s, x->hive);
+            if (state) {
+                state->text -= key_path_size(x) + 3;
+                for (struct wr_value *v = x->values; v; v = v->next) state->text -= value_cost(v);
+            }
             x->deleted = 1;
         }
         dirty(s, k->hive); collect_deleted(s);
