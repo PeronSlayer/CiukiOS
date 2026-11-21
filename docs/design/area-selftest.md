@@ -456,8 +456,10 @@ then records `shot_err=<errno>` (or `shot=none` without a waiter) and is not fai
   them. If the loop does not start, `qconsole.log` shows `Unknown command` and the check fails `no_timedemo`, with
   the log on the machine for the lead.
 - The check cannot force-kill a game that ignores WM_CLOSE (a second End Task opens "This program is not
-  responding", `client.c` `desk_task_end`): `quit_timeout` leaves it running and the next game check then likely
-  fails; the lead ends it by hand.
+  responding", `client.c` `desk_task_end`, whose End Task is the process's termination): `quit_timeout` leaves it
+  running; the lead ends it by hand. fx-q3stab: a game check whose executable still has a running instance (process
+  list name, `at_game_process_is`) is not started again: it fails `previous_instance_running` with figure
+  `running_pid` (trial d44cde08: four Quake III instances, the two leaked ones kept the display lease from the next).
 
 **Sources.** id Software, Quake III Arena GPL source (github.com/id-Software/Quake-III-Arena):
 `code/win32/win_wndproc.c` (WM_CLOSE appends `quit`), `code/qcommon/common.c` (`Com_ParseCommandLine` splits on

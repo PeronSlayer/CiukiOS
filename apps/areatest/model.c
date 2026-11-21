@@ -607,6 +607,18 @@ int at_game_same_executable(const char *a, const char *b)
     for (; *p && *q; p++, q++) if (lower_ascii(*p) != lower_ascii(*q)) return 0;
     return !*p && !*q;
 }
+int at_game_process_is(const char *program, const char *process_name)
+{
+    char x[260];
+    if (!process_name || !*process_name || at_game_posix_path(program, x, sizeof(x))) return 0;
+    const char *p = strrchr(x, '/'), *q = process_name, *slash;
+    p = p ? p + 1 : x;
+    for (slash = process_name; *slash; slash++) if (*slash == '/' || *slash == '\\') q = slash + 1;
+    if (!*p || !*q) return 0;
+    size_t n = 0;
+    for (; p[n] && q[n]; n++) if (lower_ascii(p[n]) != lower_ascii(q[n])) return 0;
+    return !q[n] && (!p[n] || n >= 31);
+}
 uint64_t at_counter_delta(uint64_t before, uint64_t after, int *went_back)
 {
     if (after >= before) return after - before;

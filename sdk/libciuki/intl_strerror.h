@@ -232,4 +232,19 @@ static inline const char *cim_errno_text_it(int number)
         if (cim_errno_it[i].number == number) return cim_errno_it[i].text;
     return NULL;
 }
+/* fx-q3stab: English texts where the C library's wording names the wrong
+ * cause. newlib's EAGAIN text is the historical fork() "No more processes";
+ * POSIX <errno.h> defines EAGAIN as "Resource unavailable, try again" (a busy
+ * display, a full queue), and "No more processes" sent two investigations
+ * after a process table that was not full (fx-desk-threads, trial d44cde08's
+ * screenshot "capture: No more processes"). The Italian text above already
+ * says "Risorsa temporaneamente non disponibile". */
+static inline const char *cim_errno_text_en(int number)
+{
+#ifdef EAGAIN
+    if (number == EAGAIN) return "Resource temporarily unavailable";
+#endif
+    (void)number;
+    return NULL;
+}
 #endif

@@ -219,7 +219,8 @@ CIUKI_INTL_WEAK const char *ciuki_dstrerror(const char *domain, int number)
         const char *text = cim_errno_text_it(number);
         if (text) return text;
     }
-    return strerror(number);
+    const char *english = cim_errno_text_en(number);
+    return english ? english : strerror(number);
 }
 CIUKI_INTL_WEAK size_t ciuki_intl_accel(const char *label, char *out, size_t size, unsigned *mark)
 { return cim_accel(label, out, size, mark); }

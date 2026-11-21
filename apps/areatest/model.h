@@ -216,6 +216,12 @@ int at_game_path_equal(const char *a, const char *b);
  * install path is absent (Worms in "C:\Team17\Worms Armageddon", the list
  * said Worms_Armageddon). 0 for a path without a file name. */
 int at_game_same_executable(const char *a, const char *b);
+/* fx-q3stab (trial d44cde08: four Quake III instances, two leaked by the
+ * old quit): a process list entry (ciuki_proc_record.name, the image's file
+ * name as proc_set_name keeps it, at most 31 characters) is an instance of the
+ * game's executable `program` (DOS or POSIX path): the file names are equal,
+ * case ignored, or the entry is the executable's name cut at 31 characters. */
+int at_game_process_is(const char *program, const char *process_name);
 /* fx-endtask: a figure computed as the difference of two reads of a counter
  * that must not go backwards. Returns after - before, or 0 with *went_back
  * set when after < before (an unsigned difference would read 2^64-n: trial

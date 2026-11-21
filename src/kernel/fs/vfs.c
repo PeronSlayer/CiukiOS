@@ -155,7 +155,15 @@ static void diagnostics_publish(struct vfs *v,const struct hold_record *holds,un
         if(hold_allowed[i] && hold_logged[i]){v->hold_log_valid=true;v->hold_log_time=now;}
     }
     for (unsigned i=0;i<pending->count;i++) wait_allowed[i]=budget_allow(&v->diagnostic_budget[budget_drive(pending->records[i].drive)],pending->records[i].ms,false);
+    /* fx-q3stab: a broken description publication is always kept. */
+    uint32_t faults=v->slot_faults, fault_refs=v->slot_fault_refs; unsigned fault_index=v->slot_fault_index;
+    char fault_site[12],fault_op[12]; memcpy(fault_site,v->slot_fault_site,sizeof(fault_site)); fault_site[11]=0;
+    memcpy(fault_op,v->slot_fault_op,sizeof(fault_op)); fault_op[11]=0;
+    struct fs_task_identity fault_task=v->slot_fault_task; fault_task.name[15]=0;
+    bool fault_new=faults!=v->slot_faults_logged; v->slot_faults_logged=faults;
     fs_lock_drop(&v->identity_lock);
+    if (fault_new) DIAG_LOG(klog_periodic,"[storage] vfs_description fault count=%u slot=%u refs=%u site=%s task=%s#%u op=%s",
+        faults,fault_index,fault_refs,fault_site,fault_task.name[0] ? fault_task.name : "none",fault_task.id,fault_op[0] ? fault_op : "-");
     for (unsigned d=0;d<27;d++) if (summary[d].valid) {
         DIAG_LOG(klog_periodic,"[storage] vfs_contention drive=%c hold_suppressed=%u wait_suppressed=%u hold_max_ms=%u wait_max_ms=%u",
             d<26 ? 'A'+d : '-',summary[d].hold_suppressed,summary[d].wait_suppressed,summary[d].hold_max_ms,summary[d].wait_max_ms);
@@ -848,12 +856,60 @@ void vfs_page_put(struct vfs *v, struct vfs_page_identity *page) {
     if (page->refs && !--page->refs) { page->file->pages--; memset(page,0,sizeof(*page)); }
     fs_lock_drop(&v->identity_lock);
 }
+/* fx-q3stab (trial d44cde08 panic: identity_change on the storage writer read
+ * d->node->volume of a slot with refs != 0 and node == NULL). Slot rule, see
+ * struct vfs: a description goes free -> live and live -> free only here,
+ * under identity_lock, and the caller holds namespace (so no other opener can
+ * take the slot between its field set-up and this publication). */
+static void slot_fault_locked(struct vfs *v,unsigned index,unsigned refs,const char *site) {
+    v->slot_faults++; v->slot_fault_index=(uint16_t)index; v->slot_fault_refs=refs; tag_copy(v->slot_fault_site,site);
+    /* The faulting task and its tagged operation name the path in the log. */
+    v->slot_fault_task=fs_request_identity(fs_request_current());
+    struct vfs_hold_info owner=holder_snapshot(&v->namespace_owner);
+    memcpy(v->slot_fault_op,owner.op,sizeof(v->slot_fault_op)); v->slot_fault_op[11]=0;
+}
+static void description_publish(struct vfs *v,struct vfs_description *d,struct vfs_node *node) {
+    fs_lock_take(&v->identity_lock); d->node=node; d->refs=1; fs_lock_drop(&v->identity_lock);
+}
+/* The slot (and its node, when this was the node's last description) is
+ * cleared in one identity_lock section: a walker sees it live with its node
+ * or free, never half-cleared. */
+static void description_retire(struct vfs *v,struct vfs_description *d,struct vfs_node *node) {
+    fs_lock_take(&v->identity_lock);
+    if (node) memset(node,0,sizeof(*node));
+    memset(d,0,sizeof(*d));
+    if (d>=v->descriptions && d<v->descriptions+VFS_DESCRIPTIONS) {
+        unsigned i=(unsigned)(d-v->descriptions);
+        v->slot_fault_seen[i/32]&=~(1u<<(i%32));
+    }
+    fs_lock_drop(&v->identity_lock);
+}
+/* identity_lock held. The node of a live slot, or 0 for a free slot and for
+ * a live slot without a node: that broken publication is counted (reported
+ * at the next unlocked boundary) and skipped, never dereferenced. */
+static struct vfs_node *description_node_locked(struct vfs *v,unsigned i,const char *site) {
+    struct vfs_description *d=&v->descriptions[i];
+    if (!d->refs) return 0;
+    if (!d->node && !(v->slot_fault_seen[i/32]&(1u<<(i%32)))) {
+        v->slot_fault_seen[i/32]|=1u<<(i%32);   /* once per slot: every log write walks the table */
+        slot_fault_locked(v,i,d->refs,site);
+    }
+    return d->node;
+}
+/* Cancel the speculative streams of every live description on `vol` (and,
+ * when `entry`, on that owning entry). Safe with namespace released. */
+static void descriptions_cancel(struct vfs *v,struct fat_volume *vol,const struct fat_entry *entry,const char *site) {
+    fs_lock_take(&v->identity_lock);
+    for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) {
+        struct vfs_node *node=description_node_locked(v,i,site);
+        if (node && node->volume==vol && (!entry || (node->entry.parent==entry->parent && node->entry.index==entry->index)))
+            cache_stream_cancel(&v->descriptions[i].stream);
+    }
+    fs_lock_drop(&v->identity_lock);
+}
 void vfs_identity_expire(struct vfs *v, struct fat_volume *vol) {
     vfs_chain_forget(v,vol); /* fx-chainwalk round 2 */
-    for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) {
-        struct vfs_description *d=&v->descriptions[i];
-        if (d->refs && d->node->volume==vol) cache_stream_cancel(&d->stream);
-    }
+    descriptions_cancel(v,vol,0,"expire");
     fs_lock_take(&v->identity_lock);
     for (unsigned i=0;i<VFS_IDENTITIES;i++) if (v->identities[i].volume==vol) {
         v->identities[i].valid=false; invalidate_pages(v,&v->identities[i]);
@@ -1397,13 +1453,11 @@ static void identity_change(void *ctx, struct fat_volume *vol, const struct fat_
      * namespace lock before any detached cluster can be reclaimed. */
     bool repair=why==FAT_ID_REPAIR && entry;
     if (repair) fs_lock_take(&v->lock);
-    /* The caller reserves this volume through publication. Description
-     * slots on it cannot close/reopen until this callback has returned. */
-    for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) {
-        struct vfs_description *d=&v->descriptions[i];
-        if (d->refs && d->node->volume==vol && d->node->entry.parent==old->parent &&
-            d->node->entry.index==old->index) cache_stream_cancel(&d->stream);
-    }
+    /* fx-q3stab: this callback may run with namespace released (a VFS_IO
+     * window of the storage writer). Slots of every drive, and on this one a
+     * private reader's final release (no reservation), change meanwhile;
+     * the walk takes identity_lock, under which slots are published. */
+    descriptions_cancel(v,vol,old,"identity");
     if (repair) for (unsigned i=0;i<VFS_NODES;i++) {
         struct vfs_node *node=&v->nodes[i];
         if (node->refs && node->volume==vol && node->entry.parent==old->parent && node->entry.index==old->index)
@@ -1712,8 +1766,10 @@ static __attribute__((noinline)) int ro_open(struct vfs_table *t, const char *pa
         node->ro = ro; node->ro_id = ent.id; node->ro_size = ent.size;
         node->drive = drive; node->generation = v->generation[drive]; ro_entry(&ent, &node->entry);
     } else if (flags & VFS_TRUNCATE) ro_node_refresh(v, node);
-    node->refs++; *desc = (struct vfs_description){ .node = node, .refs = 1, .access = flags & 3, .deny = deny,
+    /* fx-q3stab: fields first while the slot is still free, then publish. */
+    node->refs++; *desc = (struct vfs_description){ .access = flags & 3, .deny = deny,
         .owner=t->owner, .owner_type=t->owner_type, .dos_mode=mode, .granted=grant.granted };
+    description_publish(v, desc, node);
     t->handles[h] = desc; if (status) *status = create ? 2 : flags & VFS_TRUNCATE ? 3 : 1; e = h;
 out: vfs_unlock(v); return e;
 }
@@ -1772,14 +1828,29 @@ int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned d) {
     for (unsigned i=0;i<26;i++) { t->cwd[i][0]='/'; t->cwd[i][1]=0; }
     v->tables[slot]=t; vfs_unlock(v); return 0;
 }
+static unsigned description_index(const struct vfs *v,const struct vfs_description *d) {
+    return d>=v->descriptions && d<v->descriptions+VFS_DESCRIPTIONS ? (unsigned)(d-v->descriptions) : 0xffffu;
+}
 static int release_description(struct vfs *v,struct vfs_description *d) {
     if (!d) return 0;
     int e=0;
+    if (!d->refs || !d->node) {
+        /* fx-q3stab: releasing a free slot (a second release, or a holder that
+         * kept the pointer without its own reference) decremented refs to
+         * UINT_MAX with node NULL: a slot no opener reused and every walker
+         * dereferenced. Count it and change nothing; a live slot without a
+         * node (never published that way any more) is reclaimed. */
+        fs_lock_take(&v->identity_lock);
+        slot_fault_locked(v,description_index(v,d),d->refs,"release");
+        fs_lock_drop(&v->identity_lock);
+        if (d->refs==1) description_retire(v,d,0); else if (d->refs) d->refs--;
+        return -FS_EBADF;
+    }
     if (d->refs==1) {
         if(d->network) {
             struct vfs_network_file *f=d->network;
             int e=VFS_PROVIDER_IO(v,np_close(v->network,f->id,f->token));
-            fs_contig_free(f,sizeof(*f)); memset(d->node,0,sizeof(*d->node)); memset(d,0,sizeof(*d)); return e;
+            fs_contig_free(f,sizeof(*f)); description_retire(v,d,d->node); return e;
         }
         if(d->owner_type==VFS_OWNER_DOS && d->node && !d->node->ro)
             vfs_startup_finish_locked(v,d,d->node->volume,&d->node->entry);
@@ -1805,14 +1876,15 @@ static int release_description(struct vfs *v,struct vfs_description *d) {
         for (unsigned i=0;i<VFS_RANGE_LOCKS;i++) if (v->range_locks[i].description==d)
             memset(&v->range_locks[i],0,sizeof(v->range_locks[i]));
         /* Retain the slots until final-close callbacks finish their I/O. */
+        struct vfs_node *last=0;
         if (d->node->refs==1) {
             if (px_legacy_closed) e=px_legacy_closed(v,d->node);
             if (d->node->volume && d->node->generation==v->generation[d->node->drive])
                 d->node->volume->capacity_reserved-=d->node->journal_reserved;
             vfs_identity_put(v,d->node->identity);
-            memset(d->node,0,sizeof(*d->node));
+            last=d->node;
         } else d->node->refs--;
-        memset(d,0,sizeof(*d));
+        description_retire(v,d,last);
     } else d->refs--;
     return e;
 }
@@ -2793,10 +2865,19 @@ static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enu
         node->entry.parent=node->entry.index=UINT32_MAX;
     }
     if (create && (attr&FAT_ATTR_DIR)) { e=-FS_EISDIR; goto out; }
-    node->refs++; d->refs=1; d->node=node; t->handles[h]=d;
+    /* fx-q3stab: the open owns the description's one reference until it has
+     * completed; the handle is published only then. Before, the handle went
+     * into the table here, across the create/truncate transactions that drop
+     * namespace, and the undo below cleared the slot outright whatever other
+     * reference existed (a teardown's close, another task's transaction pin):
+     * that holder's later release took refs from 0 to UINT_MAX with node NULL,
+     * the state of the slot the storage writer's identity_change dereferenced
+     * on trial d44cde08. */
+    node->refs++;
+    if (node->refs==1) { node->volume=vol; node->drive=r.drive; node->generation=v->generation[r.drive]; }
     d->access=flags&3; d->deny=(unsigned)deny; d->dos_mode=mode; d->owner=t->owner; d->owner_type=t->owner_type;
     d->granted=grant.granted; /* sec-k03 */
-    if (node->refs==1) { node->volume=vol; node->drive=r.drive; node->generation=v->generation[r.drive]; }
+    description_publish(v,d,node);
     if (create) {
         if ((e=vfs_fat_transaction_locked(v,vol,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent,.name=r.name,.attr=attr,.alias_hint=(uint16_t)hint,.entry=&node->entry}))) goto undo;
         ent=node->entry;
@@ -2820,11 +2901,17 @@ static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enu
             if (e) goto undo;
         }
     }
-    d->node=node; d->position=0; d->cursor=(struct fat_cursor){0}; d->access=flags&3; d->deny=(unsigned)deny; t->handles[h]=d; d->dos_mode=mode; d->owner=t->owner; d->owner_type=t->owner_type;
-    d->granted=grant.granted;
+    d->position=0; d->cursor=(struct fat_cursor){0};
+    /* The table is one operation at a time; still, publish into the lowest
+     * free handle now and never over one that appeared meanwhile. */
+    if (t->vfs!=v) { e=-FS_EBADF; goto undo; }
+    if (t->handles[h] && (h=handle_free(t))<0) { e=h; goto undo; }
+    t->handles[h]=d;
     if (status) *status=create ? 2 : flags&VFS_TRUNCATE ? 3 : 1; e=h;
     goto out;
-undo: t->handles[h]=0; if (!--node->refs) { vfs_identity_put(v,node->identity); memset(node,0,sizeof(*node)); } memset(d,0,sizeof(*d));
+    /* A failed open drops only its own reference, as a close would: a pin
+     * still held by another transaction finishes the release itself. */
+undo: (void)release_description(v,d);
 out: writer_unlock(v,turn); return e;
 }
 int vfs_open_claim(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,

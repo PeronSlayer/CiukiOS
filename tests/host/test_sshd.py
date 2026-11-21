@@ -95,6 +95,11 @@ class DropbearPin(unittest.TestCase):
             self.assertIn("fsync(fd)", text)
             self.assertIn("#ifndef MAX_CHANNELS", text)
             self.assertIn("ciuki_ssh_authorized_keys_path(ses.authstate.pw_uid", text)
+            # fx-q3stab: a shell that cannot be started is reported to the client
+            # (reason on stderr, exit status 127), not a bare channel failure.
+            self.assertIn("return ciuki_command_failed(channel, chansess, error);", text)
+            self.assertIn("chansess->exit.exitstatus = 127;", text)
+            self.assertIn("channel->errfd = fds[0];", text)
 
     def test_child_path_is_generated_by_kernel(self):
         patch = (ROOT / "apps/sshd/patches/0001-ciukios-port.patch").read_text()

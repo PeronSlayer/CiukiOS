@@ -1140,6 +1140,7 @@ static int capture(struct proc_thread *t, struct ciuki_w32_display_args *a)
  * The same native-byte capture as the desktop's W32_DISPLAY_CAPTURE, without a
  * present lease: it reads what the panel shows (desktop, fullscreen program or
  * DOS session) at that instant. Authorization is the caller's (file_dispatch). */
+#define CAPTURE_BUSY_MS 500u
 int display_capture_system(struct process *p, uint32_t record)
 {
     struct ciuki_display_capture q;
@@ -1175,10 +1176,20 @@ int display_capture_system(struct process *p, uint32_t record)
         if (!op.base) e=-ENOMEM;
         else op.pages=band_pages;
     }
+    /* fx-q3stab (trial d44cde08, shot_err=11 "No more processes"): a band
+     * meets the presenter busy (a full-screen game's frame or 3D job in
+     * flight) and fbdev answers -EAGAIN; the capture waits for a gap between
+     * two frames, at most CAPTURE_BUSY_MS for the whole capture, instead of
+     * failing the screenshot. */
+    uint64_t busy_since=g_ticks; unsigned busy_waits=0;
     for (unsigned y=0;!e && y<f.height;y+=band_rows) {
         unsigned rows=y+band_rows<=f.height ? band_rows : f.height-y;
         uint8_t *raw=P2V(op.base);
         e=fbdev_capture_rows(f.generation,y,rows,raw,band_bytes);
+        while (e==-EAGAIN && g_ticks-busy_since<CAPTURE_BUSY_MS) {
+            busy_waits++; task_sleep_ms(1);
+            e=fbdev_capture_rows(f.generation,y,rows,raw,band_bytes);
+        }
         if (e) break;
         /* Expand the native rows in place, backwards (RGB565 grows). */
         capture_expand(&f,raw,f.width*rows,false);
@@ -1186,6 +1197,8 @@ int display_capture_system(struct process *p, uint32_t record)
         e=ua_write(op.memory,q.address+y*f.width*4,raw,f.width*rows*4);
     }
     t->cleanup=0; t->operation=0; capture_cleanup(&op);
+    if (busy_waits) klog("[display] capture presenter_waits=%u ms=%llu result=%d",
+        busy_waits,(unsigned long long)(g_ticks-busy_since),e);
     return e ? e : copy_to_user(record,&q,sizeof(q));
 }
 #pragma weak display_drawable_call

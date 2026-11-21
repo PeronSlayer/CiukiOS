@@ -673,6 +673,11 @@ void u32_dispatch_after(const MSG *m) {
       static const uint8_t declined[4];
       w->desktop_close = 0;
       u32_wire(w, DESK_CLOSE_ACK, declined, sizeof(declined), -1);
+      extern int wsprintfA(char *, const char *, ...);
+      char line[160];   /* fx-q3stab: the program handled the close and lives on */
+      wsprintfA(line, "[user32] close phase=declined-by-program hwnd=%u message=%u lease=%u",
+                U32_PTR(m->hwnd), m->message, (UINT)(w->lease.active != 0));
+      u32_debug_line(line);
     }
   }
   u32_flush();

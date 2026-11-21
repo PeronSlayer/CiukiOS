@@ -159,6 +159,37 @@ static void check_capture(unsigned width, unsigned height, unsigned bpp, unsigne
         }
     free(user_pixels); user_pixels = 0; user_bytes = 0; contig_calls = contig_pages_max = 0;
 }
+/* fx-q3stab (trial d44cde08, shot_err=11): a full-screen game holds the
+ * presenter for its frames; the capture waits for a gap (bounded) instead of
+ * answering -EAGAIN at the first busy band. The presenter is modelled busy
+ * through batch_owner (present_begin refuses) until the Nth 1 ms sleep. */
+static unsigned busy_capture_sleeps, busy_capture_until;
+static void busy_capture_sleep(void) { if (++busy_capture_sleeps == busy_capture_until) batch_owner = 0; }
+static void check_busy_capture(unsigned until, int expect)
+{
+    static struct display_batch *busy_job;
+    scanout(640, 480, 32, 4112);
+    struct ciuki_display_capture q = { .version = CIUKI_DISPLAY_CAPTURE_VERSION, .size = sizeof(q) };
+    assert(!snapshot(&q));
+    user_bytes = q.bytes; user_pixels = malloc(user_bytes); assert(user_pixels);
+    q.address = USER_BASE; q.capacity = user_bytes; q.bytes = 0;
+    busy_job = (struct display_batch *)&busy_capture_sleeps;   /* any non-null owner: never dereferenced here */
+    batch_owner = busy_job; busy_capture_sleeps = 0; busy_capture_until = until;
+    probe_sleep = busy_capture_sleep;
+    uint64_t start = g_ticks;
+    int e = snapshot(&q);
+    probe_sleep = 0; batch_owner = 0;
+    if (e != expect) { printf("FAIL busy capture until=%u: result %d expected %d\n", until, e, expect); exit(1); }
+    if (!expect) {
+        assert(busy_capture_sleeps == until && g_ticks - start == until);
+        for (unsigned y = 0; y < 480; y += 97) for (unsigned x = 0; x < 640; x += 101) {
+            uint32_t got; memcpy(&got, user_pixels + ((size_t)y * 640 + x) * 4, 4);
+            assert(got == (pattern(x, y) & 0xffffff));
+        }
+    } else assert(g_ticks - start == CAPTURE_BUSY_MS);
+    assert(!pins_live && blocks_free());
+    free(user_pixels); user_pixels = 0; user_bytes = 0; contig_calls = contig_pages_max = 0;
+}
 int main(void)
 {
     check_capture(1024, 768, 16, 2048);   /* the review's case: 64 KiB band, 128 KiB of output on 853cc0aec */
@@ -169,6 +200,9 @@ int main(void)
     check_capture(640,480,8,640);
     x555 = true; check_capture(640, 480, 16, 1280); x555 = false;
     check_capture(1000,37,8,1024);
+    check_busy_capture(7, 0);                           /* a game's frame in flight: the capture waits 7 ms */
+    check_busy_capture(CAPTURE_BUSY_MS + 100, -EAGAIN);  /* never free: bounded, still -EAGAIN */
+    puts("fx-q3stab capture: a busy presenter (a full-screen game's frame) is waited for, bounded to CAPTURE_BUSY_MS PASS");
     puts("fx-ota ssh capture: banded XRGB8888 output at 8, 16 (565 and x1r5g5b5) and 32 bpp inside exact band and user buffers, reserved bits masked (X byte 0) PASS");
     return 0;
 }

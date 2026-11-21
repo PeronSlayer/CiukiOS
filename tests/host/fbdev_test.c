@@ -33,6 +33,7 @@ volatile uint64_t g_ticks;
 static unsigned drains, stamps, present_logs, last_stamp_drains;
 static uint64_t fake_cycles, copy_cycles;
 static char last_present[240];
+static char inflight_log[160];
 void framebuffer_write_drain(void) { drains++; }
 uint64_t framebuffer_cycles(void)
 {
@@ -72,6 +73,9 @@ void klog(const char *fmt, ...)
         vsnprintf(step_log[step_count++ % ACCEL_LOG_CAP], sizeof(step_log[0]), fmt, ap);
         va_end(ap); return;
     }
+    if (!strncmp(fmt, "[display] mode_inflight_wait ", 29)) { /* fx-q3stab */
+        va_list ap; va_start(ap, fmt); vsnprintf(inflight_log, sizeof(inflight_log), fmt, ap); va_end(ap); return;
+    }
     if (strncmp(fmt, "[display] present full ", 23)) return;
     va_list ap; va_start(ap, fmt);
     vsnprintf(last_present, sizeof(last_present), fmt, ap);
@@ -96,7 +100,8 @@ bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d
 void kwait_wake_all(struct kwait *q) { (void)q; }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
 #ifndef FBDEV_FIXTURE_SLEEP
-void task_sleep_ms(uint32_t ms) { CHECK(ms==1); g_ticks+=ms; }
+static void (*sleep_hook)(void); /* fx-q3stab: a job in flight ends while a mode change waits */
+void task_sleep_ms(uint32_t ms) { CHECK(ms==1); g_ticks+=ms; if (sleep_hook) sleep_hook(); }
 #endif
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
 {
@@ -782,6 +787,69 @@ static void finished_owner_tests(void)
 }
 #endif
 
+/* fx-q3stab (trial d44cde08): the lease revoke's mode change met the
+ * rendering game's entered 3D job and was refused with -EBUSY, retried until
+ * a gap. Now it waits for the job in flight (bounded), refusing new 3D jobs
+ * and preparation pins and interrupting Mesa waits meanwhile. */
+#ifndef FBDEV_FIXTURE_SLEEP
+static unsigned drain_sleeps, drain_end_at, drain_refused, drain_interrupted, drain_pin_refused;
+static void drain_hook(void)
+{
+    drain_sleeps++;
+    if (drain_sleeps==10) {
+        drain_refused+=fbdev_render3d_enter(7)==-EBUSY;     /* the program's next frame */
+        drain_pin_refused+=fbdev_render3d_prepare(7)==-EBUSY;
+        drain_interrupted+=fbdev_render3d_interrupted();
+        CHECK(!locks);
+    }
+    if (drain_end_at && drain_sleeps==drain_end_at) { accel_inflight=false; inflight_owner=0; drawing=0; } /* fbdev_render3d_leave */
+}
+static void render3d_drain_tests(void)
+{
+    struct fb_device d = {.present = true, .width = 16, .height = 12, .pitch = 64, .bpp = 32};
+    device = d; device.handle = 0; device.generation = 7; initialized = true;
+    reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
+    struct accel_ops ops = {.stop = power_stop_op, .sync = copy_sync, .cpu_ready = copy_cpu_ready};
+    acceleration = &ops; changing = false; power_stop_result = 0;
+    /* 1. Another task's job in flight ends 30 ms into the wait: the change is admitted. */
+    accel_inflight = true; inflight_owner = &marker_worker; drawing = PRESENT_BUSY; drain_sleeps = 0; drain_end_at = 30;
+    drain_refused = drain_interrupted = drain_pin_refused = 0; inflight_log[0] = 0;
+    sleep_hook = drain_hook; uint64_t start = g_ticks;
+    int e = fbdev_change_begin();
+    sleep_hook = 0;
+    CHECK(e != -EBUSY && g_ticks - start == 30 && !render3d_draining && !locks);
+    CHECK(drain_refused == 1 && drain_pin_refused == 1 && drain_interrupted == 1);
+    CHECK(strstr(inflight_log, "waited_ms=30 ") && strstr(inflight_log, "result=drained"));
+    CHECK(!fbdev_render3d_interrupted());
+    if (!e) CHECK(changing);
+    changing = false; device = d; device.handle = 0; device.generation = 7; device.present = true;
+    reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
+    acceleration = &ops; drawing = 0;
+    /* 2. A job that never ends: bounded, refused, nothing left latched. */
+    accel_inflight = true; inflight_owner = &marker_worker; drawing = PRESENT_BUSY; drain_sleeps = 0; drain_end_at = 0; inflight_log[0] = 0;
+    sleep_hook = drain_hook; start = g_ticks;
+    e = fbdev_change_begin();
+    sleep_hook = 0;
+    CHECK(e == -EBUSY && g_ticks - start == FBDEV_INFLIGHT_BOUND_MS && !render3d_draining && !changing && !locks);
+    CHECK(strstr(inflight_log, "result=timeout"));
+    accel_inflight = false; inflight_owner = 0; drawing = 0;
+    CHECK(!fbdev_render3d_enter(7)); fbdev_render3d_leave();      /* the job may run again */
+    CHECK(!inflight_owner);
+    /* 2b. The claim's own task asks (from inside its yield): refused at once. */
+    accel_inflight = true; inflight_owner = g_current; drawing = PRESENT_BUSY; inflight_log[0] = 0; start = g_ticks;
+    CHECK(fbdev_change_begin() == -EBUSY && g_ticks == start && !inflight_log[0] && !render3d_draining && !locks);
+    accel_inflight = false; inflight_owner = 0; drawing = 0;
+    CHECK(!locks && !accel_inflight && !drawing);
+    /* 3. Nothing in flight: no wait, no record. */
+    inflight_log[0] = 0; start = g_ticks;
+    e = fbdev_change_begin();
+    CHECK(g_ticks == start && !inflight_log[0] && !render3d_draining && !locks);
+    acceleration = 0; initialized = changing = false; drawing = 0;
+    memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
+    printf("fx-q3stab: a mode change waits for the 3D job in flight (new jobs and pins refused), bounded %u ms: %s\n",
+           FBDEV_INFLIGHT_BOUND_MS, failures ? "FAIL" : "PASS");
+}
+#endif
 int main(void)
 {
     for (unsigned bpp = 24; bpp <= 32; bpp += 8)
@@ -801,6 +869,9 @@ int main(void)
                         fast_row_tests(format, pads[p], pads[sp], offset, format == 1 ? 2 : 0, zero_x != 0);
     copy_fallback_tests();
     power_stop_tests();
+#ifndef FBDEV_FIXTURE_SLEEP
+    render3d_drain_tests();
+#endif
     boot_tests();
     timing_tests();
 #ifndef DISPLAY_REGISTRY_FIXTURE_REAL
