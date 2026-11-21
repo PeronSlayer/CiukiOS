@@ -76,12 +76,6 @@ static time_t now(void *ctx) { (void)ctx; return time(NULL); }
 static int disktool(void *ctx,int n,char **a) { return term_disktool((struct terminal *)ctx,n,a); }
 /* fx-sshcmd: Date/Time Properties' provider (system call 97); the caller fills the record. */
 static int time_zone(void *ctx,struct ciuki_time_zone *q,uint32_t operation) { (void)ctx; return ciuki_time_zone(q,operation) ? -errno : 0; }
-static void first_line(const char *path,char *out,size_t cap)
-{
-    FILE *f=fopen(path,"r"); if(!f)return;
-    if(fgets(out,(int)cap,f)) { size_t n=strlen(out); while(n && (out[n-1]=='\n' || out[n-1]=='\r'))out[--n]=0; }
-    fclose(f);
-}
 /* SYSTEMINFO: the facts System Information shows (uname, the device record's
  * CPU and uptime, BUILD.TXT, the time zone, the network state, the account). */
 static int system_info(void *ctx,struct term_system_info *s)
@@ -93,8 +87,18 @@ static int system_info(void *ctx,struct term_system_info *s)
         snprintf(s->os_version,sizeof(s->os_version),"%s",u.version); snprintf(s->build,sizeof(s->build),"%s",u.release);
     }
     snprintf(s->manufacturer,sizeof(s->manufacturer),"%s","CiukiOS");   /* l10n-ignore */
-    char version[64]=""; first_line("/System/BUILD.TXT",version,sizeof(version));
-    if(version[0])snprintf(s->os_version,sizeof(s->os_version),"%s",version);
+    /* fx-sshchk: the version and build are the running kernel's identity
+     * (uname: CIUKI_VERSION from config/version.json, CIUKI_BUILD_ID, the
+     * build= of ciuki-status). BUILD.TXT is key=value lines since
+     * scripts/build_identity.py (its first line is "schema=1", which
+     * SYSTEMINFO printed as the OS Version); its source_commit only stands
+     * in when uname fails. */
+    if(!s->build[0]) {
+        char line[96]="";FILE *f=fopen("/System/BUILD.TXT","r");
+        while(f && fgets(line,(int)sizeof(line),f))
+            if(!strncmp(line,"source_commit=",14)) { snprintf(s->build,sizeof(s->build),"%.12s",line+14); break; }
+        if(f)fclose(f);
+    }
     struct ciuki_devices_info *d=calloc(1,sizeof(*d));
     if(d) {
         d->version=CIUKI_DEVICES_VERSION; d->size=sizeof(*d);

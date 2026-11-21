@@ -109,6 +109,8 @@ static void programs_reset(void)
 static int programs_list(void *ctx, struct desk_uninstall_entry *out, unsigned cap, int *more)
 { (void)ctx; assert(cap >= programs_count); memcpy(out, programs_rows, programs_count * sizeof(*out)); *more = 0; return (int)programs_count; }
 static int program_remove(void *ctx, const struct desk_uninstall_entry *e) { (void)ctx; snprintf(removed, sizeof(removed), "%s", e->name); return e->kind == 0 ? -ENOTSUP : 0; }
+/* fx-sshchk: the provider's Uninstall registry answer of the last listing. */
+static int programs_registry; static int programs_state(void *ctx) { (void)ctx; return programs_registry; }
 static struct cp_component components_rows[2]; static char component_change[64];
 static int components(void *ctx, int action, const char *id, struct cp_component *rows, unsigned cap, int *change)
 {
@@ -133,7 +135,7 @@ static int64_t now_minutes(void *ctx) { (void)ctx; return 29920320 + 720; }   /*
 
 static const struct term_users_host fake_users = {
     .accounts = accounts, .name_trim = cpa_name_trim, .name_check = cpa_name_check, .share_load = share_load, .share_save = share_save, .share_valid = share_valid, .lm_hash = lm_hash,
-    .provider = provider, .programs_list = programs_list, .program_remove = program_remove, .components = components,
+    .provider = provider, .programs_list = programs_list, .program_remove = program_remove, .programs_state = programs_state, .components = components,
     .startup_disk = startup_disk, .schedule_load = schedule_load, .schedule_save = schedule_save, .now_minutes = now_minutes,
     .st_load = st_load, .st_save = st_save, .st_add = st_add, .st_remove = st_remove, .st_next = st_next, .st_minutes = st_minutes,
 };
@@ -331,7 +333,14 @@ static void test_programs_setup(void)
     snprintf(components_rows[0].id, 32, "cdplayer"); snprintf(components_rows[0].title, 96, "CD Player"); components_rows[0].bytes = 200 * 1024;
     snprintf(components_rows[1].id, 32, "games"); snprintf(components_rows[1].title, 96, "Games"); components_rows[1].present = 1; components_rows[1].bytes = 50u * 1024 * 1024;
     RUN("PROGRAMS", 0);
-    HAS(o, "   1 Paint Shop"); HAS(o, "Windows"); HAS(o, "1,234 KB"); HAS(o, "30 MB"); HAS(o, "(cannot be removed)");
+    /* fx-sshchk: the shared Windows formatter (fx-winunits), as the Control Panel shows them. */
+    HAS(o, "   1 Paint Shop"); HAS(o, "Windows"); HAS(o, "1.20 MB"); HAS(o, "30.0 MB"); HAS(o, "(cannot be removed)");
+    LACKS(o, "could not be read");
+    /* An unreachable Uninstall registry is said, with exit 1, never a short list. */
+    programs_registry = -EPIPE;
+    RUN("PROGRAMS LIST", 1);
+    HAS(o, "   2 Doom"); HAS(o, "The installed Windows programs could not be read: Broken pipe");
+    programs_registry = 0;
     RUN("PROGRAMS UNINSTALL 3 /Y", 1);
     HAS(o, "Calculator cannot be removed."); HAS(audit_log, "refused programs uninstall Calculator");
     RUN("PROGRAMS UNINSTALL doom /Y", 0);
@@ -347,7 +356,7 @@ static void test_programs_setup(void)
     RUN("PROGRAMS REPAIR Doom", 1);
     HAS(o, "running its setup program again");
     RUN("SETUP COMPONENTS", 0);
-    HAS(o, "cdplayer             Yes"); HAS(o, "games                Yes              50 MB Games");
+    HAS(o, "cdplayer             Yes"); HAS(o, "games                Yes            50.0 MB Games");
     RUN("SETUP COMPONENTS REMOVE cdplayer", 0);
     HAS(o, "The component was removed."); HAS(audit_log, "setup component remove cdplayer result=0");
     RUN("SETUP COMPONENTS INSTALL games", 1);

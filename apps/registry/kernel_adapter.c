@@ -46,7 +46,7 @@ static int inspect(void *p,uintptr_t lease,struct rb_identity *out)
     struct rb_identity current={0};int enabled=0;
     if(!k->account)return -EIO;e=k->account(k->context,c.uid,&current,&enabled);if(e)return e;
     if(!enabled||current.uid!=c.uid)return -EACCES;
-    *out=current;out->session=c.session_id;out->group_count=c.group_count;memcpy(out->groups,c.groups,sizeof(c.groups));
+    *out=current;out->session=c.session_id;out->interactive=c.session_id&&(c.flags&CIUKI_CRED_INTERACTIVE)?1u:0u;out->group_count=c.group_count;memcpy(out->groups,c.groups,sizeof(c.groups));
     out->role=l->wire.peer_role;out->process_generation=l->wire.peer_process_generation;
     return peer(l,&c); /* account query may yield; lease must still name this peer */
 }

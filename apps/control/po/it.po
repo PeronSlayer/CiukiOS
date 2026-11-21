@@ -3410,6 +3410,11 @@ msgid "Assigned sound"
 msgstr "Suono assegnato"
 
 #: apps/control/app.c
+#, c-format
+msgid "%llu bytes"
+msgstr "%llu byte"
+
+#: apps/control/app.c
 msgid " (protected)"
 msgstr " (protetto)"
 
@@ -3460,6 +3465,10 @@ msgstr "Lettura dei programmi installati in corso..."
 #: apps/control/app.c
 msgid "More programs exist. Select Next to continue."
 msgstr "Esistono altri programmi. Scegliere Successivo per continuare."
+
+#: apps/control/app.c
+msgid "The installed Windows programs could not be read. Select Refresh to try again."
+msgstr "Impossibile leggere i programmi Windows installati. Scegliere Aggiorna per riprovare."
 
 #: apps/control/app.c
 msgid "Close every DOS window to list the programs installed in your DOS Box."

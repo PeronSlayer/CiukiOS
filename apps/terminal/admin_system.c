@@ -527,7 +527,9 @@ static int cmd_startup(struct terminal *t, int n, char **a)
     if (!list && !enable && !disable) return -EINVAL;
     struct term_startup *e = calloc(TERM_STARTUP_MAX, sizeof(*e)); if (!e) return -ENOMEM;
     int count = h->startup_list(h->ctx, e, TERM_STARTUP_MAX), r = 0;
-    if (count < 0) { free(e); return count; }
+    /* fx-sshchk: say what could not be read (an SSH session printed only
+     * "startup: Broken pipe (error 32)"). */
+    if (count < 0) { term_printf(t, _("The programs that start with Windows could not be read: %s\n"), term_strerror(-count)); free(e); return 1; }
     if (list) {
         for (int i = 0; i < count; i++)
             term_printf(t, "%s %-24.24s %-18s %s\n", e[i].enabled ? "[x]" : "[ ]", e[i].name,

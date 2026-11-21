@@ -6,6 +6,9 @@
 #include "../w32srv/registry.h"
 struct rb_identity {
     uint32_t uid, session, groups[8], group_count, process_generation, role;
+    /* fx-sshchk: 1 for a member of an interactive (console) logon session
+     * (CIUKI_CRED_INTERACTIVE); 0 for SYSTEM services and REMOTE sessions. */
+    uint32_t interactive;
     uint32_t machine_sid[3];
     uint64_t volume, account_generation;
     char profile[64], name[32];

@@ -175,4 +175,5 @@ class DesktopV3Tests(unittest.TestCase):
             record[name] = hashlib.sha256(data).hexdigest()
             capture('f5-09-' + name, data, 560, 436)
         # fx-integ18: reviewed both themes with the merged First/Next inventory controls.
+        # fx-sshchk: re-reviewed; an unknown size is an empty Size cell (no "0 KB").
         self.assertEqual(record, json.loads((ROOT / 'tests/host/desktop/v3-control-goldens.json').read_text()))

@@ -65,6 +65,23 @@ static void string(char *out, unsigned size, const char *in)
     if (in) for (; i + 1 < size && in[i]; i++) out[i] = in[i];
     out[i] = 0;
 }
+/* fx-sshchk: the boot options as one display line. The loader's copy may
+ * end with the option file's line break; the diagnostic record (SYSTEMINFO,
+ * ciuki-status boot_options=, the Control Panel) printed it, and the
+ * appended " hwprofile=" started a new line. Control bytes become spaces,
+ * runs of spaces one, no trailing space. The kernel's options are untouched. */
+static void one_line(char *out, unsigned size, const char *in)
+{
+    unsigned w = 0; bool space = true;
+    if (in) for (unsigned r = 0; in[r] && w + 1 < size; r++) {
+        char c = in[r];
+        if ((unsigned char)c < 0x20 || c == 0x7f) c = ' ';
+        if (c == ' ') { if (space) continue; space = true; } else space = false;
+        out[w++] = c;
+    }
+    while (w && out[w - 1] == ' ') w--;
+    out[w] = 0;
+}
 static bool equal(const char *a, const char *b)
 { return a && b && !strncmp(a, b, strlen(b) + 1); }
 /* f9-01: "Setup mode; writes=<n>" for the zero-write assertion on request. */
@@ -410,7 +427,7 @@ void devices_snapshot(struct ciuki_devices_info *out)
     out->generation = inventory.generation;
     if (inventory.truncated) out->flags |= CIUKI_DEVICES_TRUNCATED;
     out->boot_flags = g_boot.flags; out->input_policy = g_boot.input_policy;
-    string(out->boot_options, sizeof(out->boot_options), g_boot.options);
+    one_line(out->boot_options, sizeof(out->boot_options), g_boot.options);
     if (system_profile_index) {
         size_t n = strlen(out->boot_options);
         /* Diagnostic copy only: never truncate the actual kernel options. */

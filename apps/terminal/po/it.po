@@ -316,6 +316,11 @@ msgstr "Non disponibile"
 
 #: apps/terminal/admin.c
 #, c-format
+msgid "%s Build %s"
+msgstr "%s Build %s"
+
+#: apps/terminal/admin.c
+#, c-format
 msgid "Host Name:                 %s\nOS Name:                   %s\nOS Version:                %s\nOS Build:                  %s\nOS Manufacturer:           %s\n"
 msgstr "Nome host:                 %s\nNome SO:                   %s\nVersione SO:               %s\nBuild SO:                  %s\nProduttore SO:             %s\n"
 
@@ -3374,3 +3379,18 @@ msgstr "La console è bloccata o mostra la schermata di accesso: sbloccarla per 
 #, c-format
 msgid "The setting is saved; the console is locked, so it applies the next time %s logs on.\n"
 msgstr "L'impostazione è salvata; la console è bloccata, quindi verrà applicata al prossimo accesso di %s.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The programs that start with Windows could not be read: %s\n"
+msgstr "Impossibile leggere i programmi avviati con Windows: %s\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "%llu bytes"
+msgstr "%llu byte"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "The installed Windows programs could not be read: %s\n"
+msgstr "Impossibile leggere i programmi Windows installati: %s\n"

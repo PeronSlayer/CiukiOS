@@ -10,6 +10,8 @@
  * ciuki-shell (apps/sshd/shell/remote_commands.h). */
 #include "../../../apps/terminal/console.h"
 #include "../../../apps/sshd/shell/remote_commands.h"
+#include "../../../apps/terminal/admin_users.h"
+#include "../../../apps/terminal/admin_system.h"
 #include "fake_vfs.h"
 #include <assert.h>
 #include <errno.h>
@@ -79,7 +81,8 @@ static int system_info(void *ctx, struct term_system_info *s)
 {
     (void)ctx;
     strcpy(s->host_name, "CIUKI-T23"); strcpy(s->os_name, "CiukiOS"); strcpy(s->os_version, "1.0 Beta"); strcpy(s->build, "b53");
-    strcpy(s->cpu_vendor, "GenuineIntel"); strcpy(s->cpu_brand, "Pentium III"); s->cpu_family = 6; s->cpu_model = 11;
+    strcpy(s->cpu_vendor, "GenuineIntel"); strcpy(s->cpu_brand, "  Intel(R) Pentium(R) III Mobile CPU      1000MHz"); s->cpu_family = 6; s->cpu_model = 11;
+    strcpy(s->boot_options, "safe=0 serial=1 3d=probe netlog=192.168.1.210\n hwprofile=0");   /* fx-sshchk: upd12m's record */
     s->uptime_ms = 3723000; strcpy(s->time_zone, "(GMT+01:00) Rome"); strcpy(s->user, "CiukiUser");
     s->net_present = 1; s->net_link = 1; strcpy(s->net_driver, "e100"); s->ipv4[0] = 192; s->ipv4[1] = 168; s->ipv4[2] = 1; s->ipv4[3] = 23;
     return 0;
@@ -111,6 +114,40 @@ static void setup_tree(void)
     int f = fake_create("/Documents/report.txt", FM_FILE); assert(f >= 0);
     memcpy(fake_nodes[f].data, "report body\n", 12); fake_nodes[f].meta.size = 12;
 }
+/* fx-sshchk: the Add/Remove Programs and Startup providers as an SSH REMOTE
+ * session reaches them (the production ones are admin_users_native.c and
+ * admin_system_native.c, which host tests do not link). registry: 0 as the
+ * fixed broker answers a REMOTE session of any user (win32_broker_test.c
+ * remote_session_cases), or -EPIPE as the broker answered before
+ * (ERROR_SERVICE_NOT_ACTIVE 1062 mapped to EPIPE). A Win32 program's own
+ * uninstaller answers -ENOTSUP outside an interactive session. */
+static const struct term_users_host *session_users;
+static const struct term_system_host *session_system;
+static int remote_registry, remote_removes;
+static int remote_programs(void *ctx, struct desk_uninstall_entry *out, unsigned cap, int *more)
+{
+    (void)ctx; assert(cap >= 2); memset(out, 0, 2 * sizeof(*out)); *more = 0;
+    snprintf(out[0].name, sizeof(out[0].name), "DOOM (shareware)"); out[0].kind = DESK_PROGRAM_GAME; out[0].disk_bytes = 5u * 1024 * 1024;
+    if (remote_registry) return 1;   /* the provider keeps its native rows and reports the registry (programs_state) */
+    snprintf(out[1].name, sizeof(out[1].name), "Half-Life"); out[1].kind = DESK_PROGRAM_WIN32; out[1].disk_bytes = 48u * 1024 * 1024;
+    snprintf(out[1].key, sizeof(out[1].key), "Half-Life");
+    return 2;
+}
+static int remote_state(void *ctx) { (void)ctx; return remote_registry; }
+static int remote_remove(void *ctx, const struct desk_uninstall_entry *e)
+{ (void)ctx; remote_removes++; return e->kind == DESK_PROGRAM_WIN32 ? -ENOTSUP : 0; }
+static const struct term_users_host remote_users = {.programs_list = remote_programs, .program_remove = remote_remove, .programs_state = remote_state};
+static int remote_startup(void *ctx, struct term_startup *out, unsigned cap)
+{
+    (void)ctx; assert(cap >= 1);
+    if (remote_registry) return remote_registry;
+    memset(out, 0, sizeof(*out)); snprintf(out->name, sizeof(out->name), "Tray"); snprintf(out->command, sizeof(out->command), "C:\\Programs\\tray.exe");
+    out->source = 4; out->enabled = 1; return 1;
+}
+static int remote_startup_enable(void *ctx, const struct term_startup *e, int enabled) { (void)ctx; (void)e; (void)enabled; return 0; }
+static const char *remote_source(void *ctx, unsigned source) { (void)ctx; return source == 4 ? "HKLM Run" : "?"; }
+static const struct term_system_host remote_system = {.startup_list = remote_startup, .startup_enable = remote_startup_enable, .startup_source = remote_source};
+
 /* Runs cmd with argv on `input`; returns the exit status and the output in *out (malloc'd). */
 static int session(int pty, const char *input, size_t input_length, int argc, char **argv, char **out)
 {
@@ -120,6 +157,7 @@ static int session(int pty, const char *input, size_t input_length, int argc, ch
     struct term_host h = {0};
     h.fs = fake_vfs; h.processes = processes; h.kill = kill_process; h.power = power; h.now = now; h.cwd = cwd;
     h.audit = audit; h.time_zone = time_zone; h.system_info = system_info; h.run = run;
+    h.users = session_users; h.system = session_system;   /* fx-sshchk: NULL unless a test installs them */
     memset(&console, 0, sizeof(console));
     assert(!term_console_open(&console, &h, in[0], o, pty));
     int status = term_console_main(&console, argc, argv);
@@ -251,7 +289,12 @@ static void test_admin_commands(void)
     /* SYSTEMINFO, HOSTNAME, WHOAMI */
     assert(single("SYSTEMINFO", &o) == 0);
     HAS(o, "Host Name:                 CIUKI-T23\n"); HAS(o, "Total Physical Memory:     128 MB\n"); HAS(o, "Available Physical Memory: 64 MB\n");
-    HAS(o, "System Up Time:            1 h 02 min 03 s\n"); HAS(o, "192.168.1.23"); free(o);
+    HAS(o, "System Up Time:            1 h 02 min 03 s\n"); HAS(o, "192.168.1.23");
+    /* fx-sshchk: version and build (never BUILD.TXT's "schema=1"), every field one line */
+    HAS(o, "OS Version:                1.0 Beta Build b53\n"); LACKS(o, "schema=");
+    HAS(o, "Boot Options:              safe=0 serial=1 3d=probe netlog=192.168.1.210 hwprofile=0\n");
+    HAS(o, "Stepping 0 Intel(R) Pentium(R) III Mobile CPU 1000MHz\n");
+    free(o);
     assert(single("HOSTNAME", &o) == 0 && !strcmp(o, "CIUKI-T23\n")); free(o);
     assert(single("HOSTNAME x", &o) == 1); free(o);
     assert(single("WHOAMI", &o) == 0 && !strcmp(o, "ciuki-t23\\CiukiUser\n")); free(o);
@@ -299,6 +342,35 @@ static void test_remote_list(void)
     static const char *const prompt[] = {"dir", "type", "cd", "help", "exit", "TASKLIST", "md", "copy", ""};
     for (size_t i = 0; i < sizeof(prompt) / sizeof(*prompt); i++) assert(!ssh_remote_command(prompt[i], 1));
 }
+/* fx-sshchk: STARTUP and PROGRAMS, the commands whose providers reach the
+ * Win32 registry broker or the window station, in single-command mode and
+ * interactively (pty and stream), as the SSH session runs them. */
+static void test_remote_session_registry(void)
+{
+    char *o;
+    session_users = &remote_users; session_system = &remote_system; remote_registry = 0;
+    static const char *const lines[] = {"STARTUP", "STARTUP LIST", "PROGRAMS", "PROGRAMS LIST"};
+    for (unsigned k = 0; k < sizeof(lines) / sizeof(*lines); k++) {
+        assert(single(lines[k], &o) == 0); LACKS(o, "Broken pipe"); LACKS(o, "error 32");
+        HAS(o, k < 2 ? "[x] Tray" : "Half-Life"); free(o);
+        char line[64]; snprintf(line, sizeof(line), "%s\r", lines[k]);
+        assert(interactive(1, line, &o) == 0); LACKS(o, "Broken pipe"); HAS(o, k < 2 ? "HKLM Run" : "DOOM (shareware)"); free(o);
+        snprintf(line, sizeof(line), "%s\nECHO %%ERRORLEVEL%%\n", lines[k]);
+        assert(interactive(0, line, &o) == 0); HAS(o, "> 0\n"); LACKS(o, "Broken pipe"); free(o);
+    }
+    assert(single("STARTUP DISABLE Tray", &o) == 0); HAS(o, "Tray will not start with Windows."); free(o);
+    /* A Windows program's own uninstaller needs the console desktop. */
+    remote_removes = 0;
+    assert(single("PROGRAMS UNINSTALL Half-Life /Y", &o) == 1); HAS(o, "runs on the CiukiOS desktop"); free(o);
+    assert(single("PROGRAMS UNINSTALL DOOM* /Y", &o) == 0); HAS(o, "was removed."); free(o);
+    assert(remote_removes == 2);
+    /* The registry unreachable: STARTUP fails with the error, PROGRAMS keeps
+     * its native rows and says the Windows ones are missing (exit 1). */
+    remote_registry = -EPIPE;
+    assert(single("STARTUP", &o) == 1); HAS(o, "The programs that start with Windows could not be read: Broken pipe"); free(o);
+    assert(single("PROGRAMS", &o) == 1); HAS(o, "DOOM (shareware)"); HAS(o, "The installed Windows programs could not be read"); LACKS(o, "No programs are installed"); free(o);
+    remote_registry = 0; session_users = NULL; session_system = NULL;
+}
 int main(void)
 {
     const char *tmp = getenv("TMPDIR");
@@ -310,6 +382,7 @@ int main(void)
     test_admin_commands();
     test_audit();
     test_remote_list();
+    test_remote_session_registry();
     console_test_unlink(output_path);
     puts("terminal-console: PASS");
     return 0;

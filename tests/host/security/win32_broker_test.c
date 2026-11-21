@@ -94,6 +94,7 @@ static int hive_read(void *p,const char *name,uint8_t **out,size_t *n){(void)p;u
     *n=hive_files[i].size;*out=malloc(*n);assert(*out);memcpy(*out,hive_files[i].bytes,*n);return 1;}
 static int hive_write(void *p,const char *name,const void *v,size_t n){(void)p;if(hive_fail)return -EIO;
     assert(!strncmp(name,"/System/Security/Registry/Machine/",34)||!strncmp(name,"/Windows/Profiles/u000003e8/Settings/Registry/",45)||
+           !strncmp(name,"/Windows/Profiles/u000003e9/Settings/Registry/",45)||
            !strncmp(name,"/CiukiOS/Users/Original-000003e8/Settings/Registry/",
                     sizeof("/CiukiOS/Users/Original-000003e8/Settings/Registry/")-1));
     unsigned i=hive_file(name,1);assert(i<8);uint8_t *copy=malloc(n);assert(copy);memcpy(copy,v,n);free(hive_files[i].bytes);
@@ -323,6 +324,69 @@ static void native_profile_cases(void)
     memset(hive_files,0,sizeof(hive_files));
     puts("L5 native broker: retained root, renamed login, SID hive, personal/common projections, persistence and isolation PASS");
 }
+/* fx-sshchk: HKEY_CURRENT_USER follows the user, not the session. The
+ * console (interactive, session 1) of uid 1000 holds the hive; an SSH REMOTE
+ * session of the same user (session 5, not interactive) shares it, another
+ * user's REMOTE session and SYSTEM are served in their own scope (HKLM yes,
+ * no foreign HKCU), and a console logon takes the hive from REMOTE links. */
+static void remote_session_cases(void)
+{
+    struct rb_identity saved[3];memcpy(saved,f.peer,sizeof(saved));
+    for(unsigned i=0;i<3;i++){f.peer[i].groups[0]=545;f.peer[i].group_count=1;}
+    f.peer[0].uid=1000;f.peer[0].session=1;f.peer[0].interactive=1;strcpy(f.peer[0].profile,"/Windows/Profiles/u000003e8");strcpy(f.peer[0].name,"Alice");
+    f.peer[1].uid=1000;f.peer[1].session=5;f.peer[1].interactive=0;strcpy(f.peer[1].profile,"/Windows/Profiles/u000003e8");strcpy(f.peer[1].name,"Alice");
+    f.peer[2].uid=1001;f.peer[2].session=6;f.peer[2].interactive=0;strcpy(f.peer[2].profile,"/Windows/Profiles/u000003e9");strcpy(f.peer[2].name,"Bob");
+    struct wr_server s;struct wr_io io={NULL,hive_read,hive_write,hive_patch,hive_sync,hive_log};assert(wr_init_secure(&s,&io,0));
+    struct rb_authority a=authority();struct rb_storage storage={.context=&f,.read=storage_read,.write=storage_write};
+    assert(!rb_init(&broker,&a,&storage,&s));
+    unsigned console,remote,other;assert(!rb_connect(&broker,1,&console));
+    struct w32r_reply r=w32_call(console,W32R_CREATE,W32R_HKCU,"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0xf003f,NULL,0);
+    assert(!r.error);r=w32_call(console,W32R_SET,r.key,"",0,"tray",5);assert(!r.error);
+    assert(!strcmp(s.user_branch,"S-1-5-21-1-2-3-1000")&&s.subject.uid==1000&&s.subject.session==1);
+    /* The field defect: this request was refused with EBUSY (startup: Broken pipe). */
+    assert(!rb_connect(&broker,2,&remote));
+    r=w32_call(remote,W32R_OPEN,W32R_HKCU,"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0x20019,NULL,0);assert(!r.error);
+    r=w32_call(remote,W32R_OPEN,W32R_HKLM,"",0x20019,NULL,0);assert(!r.error);
+    assert(broker.links[remote].win32&&s.subject.uid==1000&&s.subject.session==1);
+    /* Another user's REMOTE session: machine keys yes, no HKCU, no rebind. */
+    assert(!rb_connect(&broker,3,&other));
+    r=w32_call(other,W32R_CREATE,W32R_HKLM,"Software\\Shared",0xf003f,NULL,0);assert(r.error==5);
+    r=w32_call(other,W32R_OPEN,W32R_HKLM,"Software",0x20019,NULL,0);assert(!r.error);uint32_t machine=r.key;
+    r=w32_call(other,W32R_OPEN,W32R_HKCU,"",0x20019,NULL,0);assert(r.error==2);
+    r=w32_call(other,W32R_OPEN,W32R_HKU,"S-1-5-21-1-2-3-1000",0x20019,NULL,0);assert(r.error==5);
+    assert(!broker.links[other].win32&&!strcmp(s.user_branch,"S-1-5-21-1-2-3-1000")&&s.subject.uid==1000&&s.subject.session==1);
+    r=w32_call(other,W32R_CLOSE,machine,"",0,NULL,0);assert(!r.error);
+    /* SYSTEM (uid 0, no session): its own scope, HKLM readable. */
+    struct rb_identity alice=f.peer[0];f.peer[0]=(struct rb_identity){.uid=0,.process_generation=1,.machine_sid={1,2,3},.volume=42,.account_generation=1};
+    unsigned system;assert(!rb_connect(&broker,1,&system));
+    r=w32_call(system,W32R_OPEN,W32R_HKLM,"Software",0x20019,NULL,0);assert(!r.error);
+    r=w32_call(system,W32R_CLOSE,r.key,"",0,NULL,0);assert(!r.error);
+    assert(!broker.links[system].win32&&s.subject.uid==1000);
+    rb_disconnect(&broker,system);f.peer[0]=alice;
+    /* The console user logs off; the REMOTE links stay. Bob's REMOTE link
+     * cannot take Alice's REMOTE hive; once Alice's REMOTE ends it binds. */
+    rb_disconnect(&broker,console);
+    r=w32_call(other,W32R_OPEN,W32R_HKCU,"",0x20019,NULL,0);assert(r.error==2&&s.subject.uid==1000);
+    rb_disconnect(&broker,remote);
+    r=w32_call(other,W32R_CREATE,W32R_HKCU,"Software\\Bob",0xf003f,NULL,0);assert(!r.error);uint32_t bob=r.key;
+    assert(broker.links[other].win32&&!strcmp(s.user_branch,"S-1-5-21-1-2-3-1001")&&s.subject.uid==1001);
+    r=w32_call(other,W32R_CLOSE,bob,"",0,NULL,0);assert(!r.error);
+    r=w32_call(other,W32R_OPEN,W32R_HKCU,"Software\\Bob",0x20019,NULL,0);assert(!r.error);bob=r.key;
+    /* A console logon (interactive) takes the hive: Bob's handles close as
+     * at an exit, his link continues in its own scope. */
+    f.peer[0].session=2;assert(!rb_connect(&broker,1,&console));
+    r=w32_call(console,W32R_OPEN,W32R_HKCU,"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0x20019,NULL,0);assert(!r.error);
+    assert(!strcmp(s.user_branch,"S-1-5-21-1-2-3-1000")&&s.subject.uid==1000&&s.subject.session==2);
+    assert(!broker.links[other].win32);
+    r=w32_call(other,W32R_QUERY,bob,"",0,NULL,0);assert(r.error==6);
+    r=w32_call(other,W32R_OPEN,W32R_HKCU,"Software\\Bob",0x20019,NULL,0);assert(r.error==2);
+    r=w32_call(other,W32R_OPEN,W32R_HKLM,"Software",0x20019,NULL,0);assert(!r.error);
+    rb_disconnect(&broker,other);rb_disconnect(&broker,console);rb_destroy(&broker);wr_destroy(&s);
+    memcpy(f.peer,saved,sizeof(saved));
+    for(unsigned i=0;i<8;i++)free(hive_files[i].bytes);
+    memset(hive_files,0,sizeof(hive_files));
+    puts("fx-sshchk broker: HKCU per user shared by its REMOTE session, foreign REMOTE/SYSTEM in own scope, console takes the hive PASS");
+}
 static int jr_read(void *p,unsigned s,uint32_t uid,uint8_t **out,size_t *n){struct boundary *b=p;(void)s;(void)uid;if(!b->journal)return -ENOENT;*out=malloc(b->journal_size);assert(*out);memcpy(*out,b->journal,b->journal_size);*n=b->journal_size;return 0;}
 static int jr_write(void *p,unsigned s,uint32_t uid,const void *v,size_t n){struct boundary *b=p;(void)s;(void)uid;if(++b->step==b->cut)return -EIO;uint8_t *data=malloc(n);assert(data);memcpy(data,v,n);free(b->journal);b->journal=data;b->journal_size=n;return 0;}
 static int account(void *p,uint32_t uid,struct rb_identity *c,int *enabled){struct boundary *b=p;*c=b->peer[0];c->uid=uid;c->account_generation=7;if(b->demoted){c->groups[0]=545;c->group_count=1;}*enabled=!b->deleted;return 0;}
@@ -376,7 +440,7 @@ int main(void){
     for(unsigned i=0;i<3;i++){f.live[i]=1;f.peer[i]=(struct rb_identity){.uid=1000+i,.session=1+i,.groups={545},.group_count=1,.process_generation=1,.machine_sid={1,2,3},.volume=42,.account_generation=1};}
     for(unsigned i=0;i<2;i++){struct rt *t=reg_tree_new(i?"Programs":"System");assert(t);f.roots[i]=reg_serialise(t,NULL,&f.lengths[i]);assert(f.roots[i]);reg_tree_free(t);}
     struct rb_authority a=authority();struct rb_storage s={.context=&f,.read=storage_read,.write=storage_write};
-    assert(!rb_init(&broker,&a,&s,NULL));native_cases();win32_cases();rb_destroy(&broker);native_profile_cases();restart_cases();
+    assert(!rb_init(&broker,&a,&s,NULL));native_cases();win32_cases();rb_destroy(&broker);native_profile_cases();remote_session_cases();restart_cases();
     free(f.user_file);
     for(unsigned i=0;i<2;i++)free(f.roots[i]);for(unsigned i=0;i<3;i++)assert(!f.refs[i]);
     puts("H07 broker production: PASS");return 0;

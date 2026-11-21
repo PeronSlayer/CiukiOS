@@ -177,7 +177,11 @@ static int uninstall_list(struct desk_uninstall_entry *out, unsigned cap,const s
             uint32_t closed=call(r,W32R_CLOSE,key,NULL,NULL,0);
             if(closed){error=closed;break;}
             if(e==1062){error=e;break;}
-            if(!e && entry.name[0]){
+            /* fx-sshchk: a page never carries a SystemComponent=1 entry (not
+             * displayed by Add/Remove Programs), so a page and its cursor stay
+             * in order; the complete list keeps them for programs.c, which
+             * hides them and still knows their folders. */
+            if(!e && entry.name[0] && !(paged && entry.system_component)){
                 if(paged){unsigned more=(unsigned)overflow;desk_program_offer(out,cap,&count,&more,after,&entry);overflow=(int)more;}
                 else if(count<cap){out[count++]=entry;if(hive)user_count++;}
                 else {

@@ -47,6 +47,9 @@ struct cp_program_store {
     int (*dos_page)(void *,char *,unsigned,const char *after,unsigned *more);
     int (*dos_remove)(void *,const char *,uint32_t *);
     int dos_state; /* last listing: count, or -errno (summary record) */
+    /* fx-sshchk: the last listing's Uninstall registry answer: 0, or the
+     * -errno that left its Windows programs out (-EPIPE: no service). */
+    int registry_state;
     /* cpaudit: a scan reads the Uninstall registry once. Each listing used to
      * enumerate the whole registry again for every /Games and /Programs entry
      * without an uninstall key (registry_contains, 13 registry round trips per

@@ -20,8 +20,11 @@
  *   schedule_*    Scheduled Tasks' file (schedtask_main.c load/save on
  *                 ss_session_path) and apps/systools/sched.c
  * A Win32 program's own uninstaller is a windowed Windows program: it needs
- * the console desktop (the console bridge, settings.c), so a command line
- * session answers ENOTSUP for it (ciuki_win32_shell_launch_wait below). */
+ * the console desktop (the console bridge, settings.c), so a session without
+ * one (an SSH REMOTE session, SYSTEM) answers ENOTSUP for it (registry_run
+ * below). fx-sshchk: the weak ciuki_win32_shell_launch_wait never decided
+ * this: both programs link win32_launch.c (STARTUP), whose definition
+ * started the uninstaller's helper with no window station to show it. */
 #include "terminal.h"
 #include "admin_users.h"
 #include "../control/programs.h"
@@ -132,7 +135,15 @@ static int registry_manageable(void *ctx, const char *key) { (void)ctx; return c
 static int registry_forget(void *ctx, const char *key) { (void)ctx; return ciuki_win32_uninstall_forget(key); }
 static int registry_list(void *ctx, struct desk_uninstall_entry *out, unsigned cap) { (void)ctx; return ciuki_win32_uninstall_list(out, cap); }
 static int registry_check(void *ctx, const char *key) { (void)ctx; return ciuki_win32_uninstall_registered(key); }
-static int registry_run(void *ctx, const char *key) { (void)ctx; return ciuki_win32_uninstall_run(key); }
+/* A member of an interactive (console) logon session: its Windows programs
+ * have a desktop to show their windows on (CIUKI_CRED_INTERACTIVE; a REMOTE
+ * session's credential never carries it, ssh-admin.md 5.2). */
+static int interactive_session(void)
+{
+    struct ciuki_credential c; memset(&c, 0, sizeof(c));
+    return !ciuki_security_self(&c) && c.session_id && (c.flags & CIUKI_CRED_INTERACTIVE);
+}
+static int registry_run(void *ctx, const char *key) { (void)ctx; return interactive_session() ? ciuki_win32_uninstall_run(key) : -ENOTSUP; }
 static void settle_pause(void *ctx) { (void)ctx; struct timespec t = {.tv_sec = 0, .tv_nsec = 250000000}; while (nanosleep(&t, &t) && errno == EINTR) {} }
 static int game_program(void *ctx, unsigned game, int remove, uint32_t *size)
 {
@@ -221,6 +232,8 @@ static void program_store(struct cp_program_store *s)
     s->dos_titles = dos_titles; s->dos_page = dos_page; s->dos_remove = dos_remove;
     s->profile = profile_root_path();
 }
+static int programs_registry_state;
+static int programs_state(void *ctx) { (void)ctx; return programs_registry_state; }
 static int programs_list(void *ctx, struct desk_uninstall_entry *out, unsigned cap, int *more)
 {
     (void)ctx;
@@ -228,6 +241,7 @@ static int programs_list(void *ctx, struct desk_uninstall_entry *out, unsigned c
     *more = 0;
     int loaded = cp_program_inventory_load(&s);
     int count = loaded < 0 && loaded != -ENOMEM ? loaded : cp_program_page(&s, out, cap, NULL);
+    programs_registry_state = s.registry_state;
     if (count > 0 && out[count - 1].inventory_more) *more = 1;
     cp_program_inventory_release(&s);
     return count;
@@ -371,7 +385,7 @@ static const struct term_users_host native = {
     .accounts = accounts, .name_trim = cpa_name_trim, .name_check = cpa_name_check,
     .share_load = share_load, .share_save = share_save, .share_valid = ns_config_valid, .share_defaults = ns_defaults,
     .lm_hash = lm_hash, .provider = provider,
-    .programs_list = programs_list, .program_remove = program_remove,
+    .programs_list = programs_list, .program_remove = program_remove, .programs_state = programs_state,
     .components = components, .startup_disk = startup_disk,
     .schedule_load = schedule_load, .schedule_save = schedule_save, .now_minutes = now_minutes,
     .st_load = st_load, .st_save = st_save, .st_add = st_add, .st_remove = st_remove, .st_next = st_next, .st_minutes = st_minutes,
