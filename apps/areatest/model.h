@@ -25,7 +25,7 @@
 #define AT_CHECKS_MAX 192u
 #define AT_ROWS_MAX 448u
 #define AT_CHECK_ROWS 12u
-#define AT_PREDICATES 3u
+#define AT_PREDICATES 4u          /* fx-endtask: 4 (the games' "not responding" reject was the fourth) */
 #define AT_ID_MAX 32u
 #define AT_ROW_ID_MAX 12u
 #define AT_TEXT_MAX 160u
@@ -211,6 +211,16 @@ const char *at_game_recipe_name(unsigned recipe);
  * shortcut's target. at_game_posix_path returns 0 or -1 (not a path). */
 int at_game_posix_path(const char *path, char *out, size_t cap);
 int at_game_path_equal(const char *a, const char *b);
+/* fx-endtask: the same executable file name in two paths (last component,
+ * case ignored): a Start menu shortcut found by name when the manifest's
+ * install path is absent (Worms in "C:\Team17\Worms Armageddon", the list
+ * said Worms_Armageddon). 0 for a path without a file name. */
+int at_game_same_executable(const char *a, const char *b);
+/* fx-endtask: a figure computed as the difference of two reads of a counter
+ * that must not go backwards. Returns after - before, or 0 with *went_back
+ * set when after < before (an unsigned difference would read 2^64-n: trial
+ * d44cde08 "desk_frames=18446744073709551598"). */
+uint64_t at_counter_delta(uint64_t before, uint64_t after, int *went_back);
 /* Quake III's console log (qconsole.log with +set logfile 2): the timedemo
  * result lines ("%i frames, %3.1f seconds: %3.1f fps", cl_main.c
  * CL_DemoCompleted), the UI and cgame VMs loaded, and the first ERROR line. */

@@ -5973,6 +5973,15 @@ static void service_notice_next(struct desktop *d)
 {
     if (!d->sh.notice_count || internal_find(d,DESK_INTERNAL_MESSAGE)>=0 ||
         d->sh.confirm || d->v3_dialog_kind || d->power.state) return;
+    /* fx-endtask: a queued Win32 crash dialog whose held process was ended
+     * meanwhile (End Task) has nothing left to close: never shown. */
+    while (d->sh.notice_count && (d->sh.notices[d->sh.notice_head].flags&DESK_FAULT_HELD) &&
+           d->sh.notices[d->sh.notice_head].dialog_kind==1 && d->power_alive &&
+           d->power_alive(d,d->sh.notices[d->sh.notice_head].pid)==0) {
+        fprintf(stderr,"[desktop] crash dialog skipped pid=%u reason=process-exited\n",d->sh.notices[d->sh.notice_head].pid);
+        d->sh.notice_head=(d->sh.notice_head+1)%SH_NOTICE_QUEUE; d->sh.notice_count--;
+    }
+    if (!d->sh.notice_count) return;
     const struct sh_service_notice *n=&d->sh.notices[d->sh.notice_head];
     snprintf(d->sh.message_title,sizeof(d->sh.message_title),"%s",n->title);
     snprintf(d->sh.message_text,sizeof(d->sh.message_text),"%s",n->text);

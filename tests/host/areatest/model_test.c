@@ -434,6 +434,19 @@ static void test_games(void)
     CHECK(at_game_path_equal("c:/Team17/Worms_Armageddon/WA.exe", "/Team17/Worms_Armageddon/wa.exe"));
     CHECK(!at_game_path_equal("C:\\Programs\\Q3DEMO\\quake3.exe", "/Programs/Q3DEMO/quake3.ex"));
     CHECK(!at_game_path_equal("D:\\Q3DEMO\\quake3.exe", "/Q3DEMO/quake3.exe") && !at_game_path_equal("https://x/y.exe", "/y.exe"));
+    /* fx-endtask: the Start menu shortcut found by the executable's name when the install path is absent */
+    CHECK(at_game_same_executable("C:\\Team17\\Worms Armageddon\\WA.EXE", "/Team17/Worms_Armageddon/wa.exe"));
+    CHECK(at_game_same_executable("D:\\GAMES\\HL\\hl.exe", "/SIERRA/Half-Life/HL.EXE"));
+    CHECK(!at_game_same_executable("C:\\Team17\\Worms Armageddon\\wa.exe", "/Team17/Worms Armageddon/wa2.exe"));
+    CHECK(!at_game_same_executable("C:\\Team17\\wa.exe.lnk", "/Team17/wa.exe") && !at_game_same_executable("C:\\", "/wa.exe"));
+    CHECK(!at_game_same_executable("wa.exe", "/wa.exe") && !at_game_same_executable(NULL, "/wa.exe"));
+    /* fx-endtask: a difference of counter reads never underflows (d44cde08 desk_frames=18446744073709551598) */
+    { int back = 0;
+      CHECK(at_counter_delta(100, 118, &back) == 18 && !back);
+      CHECK(at_counter_delta(118, 118, &back) == 0 && !back);
+      CHECK(at_counter_delta(118, 100, &back) == 0 && back);
+      back = 0; CHECK(at_counter_delta(UINT64_MAX - 1, UINT64_MAX, &back) == 1 && !back);
+      CHECK(at_counter_delta(5, 3, NULL) == 0); }
     /* Quake III's timedemo line (cl_main.c CL_DemoCompleted: "%i frames, %3.1f seconds: %3.1f fps") */
     unsigned frames = 0, tenths = 0, fps10 = 0;
     const char *line = "1346 frames, 57.8 seconds: 23.3 fps";

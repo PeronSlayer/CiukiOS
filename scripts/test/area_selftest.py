@@ -139,8 +139,8 @@ def parse_manifest(text: str) -> Manifest:
                     setattr(c, key, value)
                 elif key in ("expect", "reject"):
                     getattr(c, key).append(value)
-                    if len(getattr(c, key)) > 3:
-                        raise ManifestError(f"line {number}: more than three {key} predicates")
+                    if len(getattr(c, key)) > 4:   # apps/areatest/model.h AT_PREDICATES
+                        raise ManifestError(f"line {number}: more than four {key} predicates")
                 elif key == "rows":
                     c.rows = [r for r in value.split(",") if r]
                     if len(c.rows) > 12 or len(set(c.rows)) != len(c.rows) or not all(ROW_ID.match(r) for r in c.rows):

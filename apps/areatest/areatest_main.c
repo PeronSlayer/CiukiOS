@@ -1087,14 +1087,20 @@ static unsigned check_scroll(struct app *a, struct at_check *c)
     }
     sleep_ms(a, 100);
     if (read_stats(a, &after)) { fail(c, &status, "stats_refused", 0); return status; }
-    uint64_t frames = after.frames - before.frames;
-    uint64_t per = frames ? (after.composite_ns - before.composite_ns + after.present_ns - before.present_ns) / frames / 1000u : 0;
+    /* fx-endtask: differences of counters that must not go backwards
+     * (at_counter_delta); a backward step is reported, never underflowed. */
+    int back = 0;
+    uint64_t frames = at_counter_delta(before.frames, after.frames, &back);
+    uint64_t spent = at_counter_delta(before.composite_ns, after.composite_ns, &back) + at_counter_delta(before.present_ns, after.present_ns, &back);
+    uint64_t per = frames ? spent / frames / 1000u : 0;
+    uint64_t copies = at_counter_delta(before.copies, after.copies, &back), bytes = at_counter_delta(before.bytes, after.bytes, &back);
     at_figure_u(c->figures, sizeof(c->figures), "steps", steps);
     at_figure_u(c->figures, sizeof(c->figures), "frames", frames);
     at_figure_u(c->figures, sizeof(c->figures), "frame_us", per);
-    at_figure_u(c->figures, sizeof(c->figures), "copies", after.copies - before.copies);
-    at_figure_u(c->figures, sizeof(c->figures), "bytes", after.bytes - before.bytes);
-    if (!frames) fail(c, &status, "no_frames", 0);
+    at_figure_u(c->figures, sizeof(c->figures), "copies", copies);
+    at_figure_u(c->figures, sizeof(c->figures), "bytes", bytes);
+    if (back) fail(c, &status, "stats_went_back", 0);
+    else if (!frames) fail(c, &status, "no_frames", 0);
     else if (per > 16667) fail(c, &status, "scroll_frame_slow", 0);
     return status;
 }

@@ -85,7 +85,9 @@ static void exa_xfree(void *);
 #define DESK_ACCEL_ANCHOR_WAIT_NS 1500000ull
 #define DESK_ACCEL_RATE_GUESS 16384ull
 struct desk_accel_state {
-    /* fx-deskaccel round 4: d->stats.flip_batch/_refused at the last record. */
+    /* fx-deskaccel round 4: flip_batch/_refused at the last record. fx-endtask:
+     * read from desk_stats_total; d->stats restarts every 2 s sample, so a
+     * difference with it underflowed across a sample boundary. */
     uint64_t flip_batch_reported, flip_refused_reported;
     struct desk_box stale[DESK_ACCEL_STALE_MAX];
     unsigned stale_count;
@@ -142,9 +144,10 @@ static struct desk_accel_state *state(struct desktop *d)
     if (!d->accel_state) {
         d->accel_state=calloc(1,sizeof(struct desk_accel_state));
         if (d->accel_state) {
+            struct desk_frame_stats total; desk_stats_total(d,&total);
             d->accel_state->desktop=d;
-            d->accel_state->flip_batch_reported=d->stats.flip_batch;
-            d->accel_state->flip_refused_reported=d->stats.flip_batch_refused;
+            d->accel_state->flip_batch_reported=total.flip_batch;
+            d->accel_state->flip_refused_reported=total.flip_batch_refused;
         }
     }
     return d->accel_state;
@@ -367,6 +370,7 @@ int desk_accel_record_line(struct desktop *d, char *line, size_t size)
     struct desk_accel_state *s=d->accel_state;
     if (!s) return 0;
     const struct desk_accel_stats *a=&s->stats, *b=&s->reported;
+    struct desk_frame_stats total; desk_stats_total(d,&total);   /* fx-endtask */
     int n=snprintf(line,size,"[desktop] deskaccel be=%s moves=%llu saved_kib=%llu settled_px=%llu idle_px=%llu stale=%u "
         "vbl=%s waits=%llu late=%llu wait_us=%llu verr=%llu refresh_us=%llu areas=%llu evicted=%llu nofit=%llu "
         "bands=%llu band_steps=%llu band_nofit=%llu flips=%llu fwait_us=%llu fsync_kpx=%llu ferr=%llu page=%u rate_ns_kpx=%llu "
@@ -383,14 +387,14 @@ int desk_accel_record_line(struct desktop *d, char *line, size_t size)
         (unsigned long long)(a->band_nofit-b->band_nofit),(unsigned long long)(a->flips-b->flips),
         (unsigned long long)(a->flip_wait_us-b->flip_wait_us),(unsigned long long)((a->flip_sync_px-b->flip_sync_px)/1024),
         (unsigned long long)(a->flip_errors-b->flip_errors),s->page ? (unsigned)(s->page->offset/s->row_bytes) : 0u,
-        (unsigned long long)s->rate_ns_kpx,(unsigned long long)(d->stats.flip_batch-s->flip_batch_reported),
-        (unsigned long long)(d->stats.flip_batch_refused-s->flip_refused_reported),
+        (unsigned long long)s->rate_ns_kpx,(unsigned long long)(total.flip_batch-s->flip_batch_reported),
+        (unsigned long long)(total.flip_batch_refused-s->flip_refused_reported),
         s->timing_source==1 ? "kernel" : s->timing_source==2 ? "blanks" : "none",s->vtotal,s->vsync,
         (unsigned long long)(a->beam_now-b->beam_now),(unsigned long long)((a->beam_spin_ns-b->beam_spin_ns)/1000),
         (unsigned long long)(a->anchor_waits-b->anchor_waits),(unsigned long long)(a->beam_single-b->beam_single),
         (unsigned long long)(a->band_split-b->band_split),(unsigned long long)(a->band_late-b->band_late));
     s->reported=s->stats;
-    s->flip_batch_reported=d->stats.flip_batch; s->flip_refused_reported=d->stats.flip_batch_refused;
+    s->flip_batch_reported=total.flip_batch; s->flip_refused_reported=total.flip_batch_refused;
     return n>0 && (size_t)n<size ? n : 0;
 }
 unsigned desk_accel_stale_boxes(const struct desktop *d, struct desk_box *out, unsigned max)

@@ -597,6 +597,22 @@ int at_game_path_equal(const char *a, const char *b)
     for (; x[i] && y[i]; i++) if (lower_ascii(x[i]) != lower_ascii(y[i])) return 0;
     return !x[i] && !y[i];
 }
+int at_game_same_executable(const char *a, const char *b)
+{
+    char x[260], y[260];
+    if (at_game_posix_path(a, x, sizeof(x)) || at_game_posix_path(b, y, sizeof(y))) return 0;
+    const char *p = strrchr(x, '/'), *q = strrchr(y, '/');
+    p = p ? p + 1 : x; q = q ? q + 1 : y;
+    if (!*p || !*q) return 0;
+    for (; *p && *q; p++, q++) if (lower_ascii(*p) != lower_ascii(*q)) return 0;
+    return !*p && !*q;
+}
+uint64_t at_counter_delta(uint64_t before, uint64_t after, int *went_back)
+{
+    if (after >= before) return after - before;
+    if (went_back) *went_back = 1;
+    return 0;
+}
 /* "%i frames, %3.1f seconds: %3.1f fps" (Quake III cl_main.c CL_DemoCompleted). */
 static int decimal_tenths(const char **p, const char *end, unsigned *out)
 {

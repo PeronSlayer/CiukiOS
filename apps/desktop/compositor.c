@@ -4347,8 +4347,27 @@ static void latency_record(struct desktop *d, uint64_t latency)
         }
     }
 }
+/* All fields are uint64_t counters (desktop.h): summed as an array, the two
+ * maxima kept as maxima. */
+static void stats_add(struct desk_frame_stats *sum, const struct desk_frame_stats *s)
+{
+    _Static_assert(sizeof(struct desk_frame_stats)%sizeof(uint64_t)==0,"frame stats are uint64_t counters");
+    uint64_t p95=sum->frame_p95_ns>s->frame_p95_ns ? sum->frame_p95_ns : s->frame_p95_ns;
+    uint64_t max=sum->frame_max_ns>s->frame_max_ns ? sum->frame_max_ns : s->frame_max_ns;
+    uint64_t a[sizeof(*sum)/sizeof(uint64_t)], b[sizeof(*s)/sizeof(uint64_t)];
+    memcpy(a,sum,sizeof(a)); memcpy(b,s,sizeof(b));
+    for (size_t k=0;k<sizeof(a)/sizeof(a[0]);k++) a[k]+=b[k];
+    memcpy(sum,a,sizeof(a));
+    sum->frame_p95_ns=p95; sum->frame_max_ns=max;
+}
+void desk_stats_total(const struct desktop *d, struct desk_frame_stats *out)
+{
+    *out=d->stats_sum;
+    stats_add(out,&d->stats);
+}
 void desk_stats_sample(struct desktop *d)
 {
+    stats_add(&d->stats_sum,&d->stats);   /* fx-endtask: the totals never go backwards */
     d->sample=d->stats;
     memset(&d->stats,0,sizeof(d->stats));
     memset(d->latency_buckets,0,sizeof(d->latency_buckets));

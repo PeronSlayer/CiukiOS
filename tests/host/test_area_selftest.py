@@ -563,6 +563,7 @@ class GameCheck(unittest.TestCase):
             self.assertTrue(cid.startswith("games."), cid)                      # `only=games` selects them all, alone
             self.assertIn("W32-11", c.rows)
             self.assertIn("[win32] crash pid=%PID% ", c.reject, cid)            # a crash of the game fails it
+            self.assertIn("[desktop] end task dialog kind=not-responding pid=%PID% ", c.reject, cid)   # fx-endtask: Not Responding for the game fails it
         self.assertGreaterEqual(self.games["games.q3.timedemo"].bound, 60000 + 120000 + 90000)   # launch, two minutes of play, quit
         hl = self.games["games.hl"]
         self.assertIn("[desktop] client_drop ", hl.reject)                       # fx-ghl: upd12j's dropped connection
@@ -588,6 +589,7 @@ class GameCheck(unittest.TestCase):
             "[desktop] window pid=%PID% *title=Half-Life": ("apps/desktop/input.c", "[desktop] window pid=%u window=%u owner=%u modal=%u state=%s title=%s"),
             "[desktop] client_drop ": ("apps/desktop/client.c", "[desktop] client_drop window=%u pending=%u"),
             "desktop-connection-lost": ("sdk/win32/user32/desktop.c", '"desktop-connection-lost"'),
+            "[desktop] end task dialog kind=not-responding pid=%PID% ": ("apps/desktop/client.c", '"[desktop] end task dialog kind=%s pid=%u session=%d\\n",kind==DESK_HANG_DOS ? "dos" : "not-responding"'),
         }
         for cid, c in self.games.items():
             for pattern in c.expect + c.reject:
@@ -627,6 +629,22 @@ class GameCheck(unittest.TestCase):
         self.assertIn("profile_location(12, user, sizeof(user)), profile_machine_folder(35,", games)
         self.assertIn('at_set_reason(c, "not_installed"); return AT_SKIP;', games)
         self.assertIn("game_desktop_back(a, c)", games)
+        # fx-endtask: quit as a user (Alt+F4 to the focused game, End Task only after GAME_QUIT_KEYS_MS or when the
+        # keys cannot reach it), the path recorded; desktop frames as a non-underflowing delta of the desktop's totals
+        quit = games.split("static int game_quit(", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(quit.index("game_close_keys(a, o)"), quit.index("end_task(a, o->window, o->pid)"))
+        self.assertIn('at_figure(c->figures, sizeof(c->figures), "quit_via", via);', quit)
+        self.assertIn('#define KEY_ALT_F4 "56+62"', games)
+        close = games.split("static int game_close_keys(", 1)[1].split("\n}\n", 1)[0]
+        self.assertLess(close.index("DESK_AT_WINDOW_FOCUSED"), close.index("send_chords(a, KEY_ALT_F4, &n)"))   # never Alt+F4 on the desktop (Shut Down)
+        back = games.split("static int game_desktop_back(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("at_counter_delta(before.frames, after.frames, &back)", back)
+        self.assertNotIn("after.frames - before.frames", games + driver)
+        self.assertIn('"stats_went_back"', games)
+        self.assertIn("desk_stats_total(d, &total);", (ROOT / "apps/desktop/areatest_desk.c").read_text())
+        # fx-endtask: the install path absent, the game is found from its Start menu shortcut by executable name
+        self.assertIn("if (stat(c->program, &st) && game_find_installed(c))", games)
+        self.assertIn("at_game_same_executable(game_scratch.target, f->program)", games)
         model = (ROOT / "apps/areatest/model.h").read_text()
         self.assertIn("#define AT_GAME_FPS_FLOOR 12u", model)
         self.assertIn("#define AT_GAME_HEARTBEAT_MS 5000u", model)

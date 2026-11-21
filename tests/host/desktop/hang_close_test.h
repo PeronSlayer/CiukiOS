@@ -801,3 +801,147 @@ static void test_t23_hang_close(void)
     shutdown_cleanup();
     puts("PASS T23 escalation lifetime: the dialog ends with its participant (broker abandonment), a stale answer is dismissed");
 }
+/* fx-endtask (trial d44cde08, docs/validation/fx-endtask.md): Worms
+ * Armageddon exited normally 3.5 s after End Task, but its hidden OLE window
+ * (OleMainThreadWndClass) still existed when the HungAppTimeout expired:
+ * "This program is not responding" opened for a process in ExitProcess and
+ * stayed on screen after it had gone (the desktop is not the parent of a
+ * program the shell started, so no child exit dismissed it). The dialogs
+ * opened on behalf of a process are bound to it, as Wine's end-task dialog
+ * is destroyed when the process handle is signalled (programs/wineboot/
+ * shutdown.c), and Task Manager considers only visible top-level windows
+ * (programs/taskmgr/applpage.c). */
+#include <ciuki/w32_diagnostics.h>
+static uint32_t et_gone_pid;
+static int et_internal(const struct desktop *d, int kind)
+{ for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window && d->clients[k].internal==kind) return k; return -1; }
+static int et_alive(struct desktop *d, uint32_t pid) { (void)d; return pid && pid==et_gone_pid ? 0 : 1; }
+static unsigned et_fault_closes;
+static int et_fault_close(uint32_t pid) { (void)pid; et_fault_closes++; return 0; }
+static void test_endtask_lifetime(void)
+{
+    struct desktop *d=&shutdown_desktop;
+    /* 1. The trial: End Task on the game's window; the game destroys its
+     * visible window while it ends; only the hidden OLE window is left when
+     * the 5 s expire: no dialog, no termination. */
+    es_setup(); d->terminate=hc_terminate; hc_terms=0;
+    int game=es_v3_window(27,"WAGame"), ole=es_v3_owned(game,0,DESK_V3_OVERLAPPED,"");
+    assert(ole>=0); d->clients[ole].minimized=2;          /* state=hidden */
+    assert(!desk_task_end(d,d->clients[game].window_id,27));
+    assert(d->clients[game].end_task_ns && d->clients[ole].end_task_ns && !d->end_task.kind);
+    shutdown_at(2000000000ull);
+    desk_drop_client(d,game);                            /* DestroyWindow during ExitProcess */
+    shutdown_at(6000000000ull); shutdown_at(6500000000ull);
+    assert(!d->end_task.kind && !hc_terms && !d->clients[ole].end_task_ns);
+    assert(et_internal(d,DESK_INTERNAL_END_TASK)<0);
+    desk_drop_client(d,ole); shutdown_at(7000000000ull);
+    assert(!d->end_task.kind && !hc_terms);
+    shutdown_cleanup();
+    puts("PASS fx-endtask d44cde08: End Task, the visible window destroyed while ending, only a hidden window left at 5 s: no Not Responding");
+
+    /* 2. The dialog is open for a busy program (answers, declines the
+     * close); the program then exits: its connection closes and its window
+     * goes. The dialog closes with it, nothing is terminated. */
+    es_setup(); d->terminate=hc_terminate; hc_terms=0;
+    int busy=hc_client(511,"Quake III Arena Demo");
+    assert(!desk_task_end(d,d->clients[busy].window_id,511));
+    es_send(busy,511,DESK_CLOSE_ACK,8,DESK_CLOSE_DECLINED,0);
+    { int s[]={busy}; uint32_t p[]={511,0}; es_run(1250000000ull,6250000000ull,s,p); }
+    assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.pid==511 && d->end_task.window>=0);
+    int dialog=d->end_task.window; assert(d->clients[dialog].internal==DESK_INTERNAL_END_TASK);
+    desk_drop_client(d,busy);
+    assert(!d->end_task.kind && et_internal(d,DESK_INTERNAL_END_TASK)<0 && !hc_terms);
+    shutdown_at(7000000000ull); assert(!d->end_task.kind && !hc_terms);
+    shutdown_cleanup();
+    puts("PASS fx-endtask: Not Responding closes when its process exits (window gone), nothing terminated");
+
+    /* 3. The process list says the process has exited while its window
+     * record is still on the desktop: the next check closes the dialog. */
+    es_setup(); d->terminate=hc_terminate; hc_terms=0; d->power_alive=et_alive; et_gone_pid=0;
+    busy=hc_client(512,"Installer");
+    assert(!desk_task_end(d,d->clients[busy].window_id,512));
+    es_send(busy,512,DESK_CLOSE_ACK,8,DESK_CLOSE_DECLINED,0);
+    { int s[]={busy}; uint32_t p[]={512,0}; es_run(1250000000ull,6250000000ull,s,p); }
+    assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.pid==512);
+    assert(desk_session_deadline(d) && desk_session_deadline(d)<=d->now_ns+DESK_OWNER_CHECK_NS);   /* the loop wakes for the check */
+    et_gone_pid=512;
+    shutdown_at(d->now_ns+DESK_OWNER_CHECK_NS);
+    assert(!d->end_task.kind && et_internal(d,DESK_INTERNAL_END_TASK)<0 && !hc_terms);
+    shutdown_cleanup(); d->power_alive=NULL; et_gone_pid=0;
+    puts("PASS fx-endtask: Not Responding closes within 0.5 s when the process list no longer has the process");
+
+    /* 4. The program hides its last visible window (it is ending): the
+     * dialog closes at the next check. A DOS warning without its window and
+     * a Not Responding for a process with no visible window never open. */
+    es_setup(); d->terminate=hc_terminate; hc_terms=0;
+    busy=hc_client(513,"Setup");
+    assert(!desk_task_end(d,d->clients[busy].window_id,513));
+    es_send(busy,513,DESK_CLOSE_ACK,8,DESK_CLOSE_DECLINED,0);
+    { int s[]={busy}; uint32_t p[]={513,0}; es_run(1250000000ull,6250000000ull,s,p); }
+    assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.pid==513);
+    d->clients[busy].minimized=2;
+    shutdown_at(d->now_ns+DESK_OWNER_CHECK_NS);
+    assert(!d->end_task.kind && !hc_terms);
+    desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,513,0,"Setup");     /* only a hidden window */
+    assert(!d->end_task.kind);
+    desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,999,0,"Gone");      /* exit already reported */
+    assert(!d->end_task.kind);
+    desk_end_task_open(d,DESK_HANG_DOS,0,513,0x7fffffffu,"MS-DOS Prompt"); /* its window is gone */
+    assert(!d->end_task.kind && et_internal(d,DESK_INTERNAL_END_TASK)<0);
+    d->clients[busy].minimized=1;                         /* minimized is visible (a task button) */
+    desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,513,d->clients[busy].window_id,"Setup");
+    assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING);
+    desk_end_task_choice(d,0);
+    shutdown_cleanup();
+    puts("PASS fx-endtask: hiding the last window closes Not Responding; no dialog for a hidden-only or exited process or a gone DOS window");
+
+    /* 5. A Win32 crash dialog: the kernel holds the process at the fault
+     * until Close (diagnostics.c diag_crash_closed). Ended otherwise (Task
+     * Manager), its dialog closes without a Close request; a queued one is
+     * never shown. A native program's fault reports an ended program: it
+     * stays until the user closes it. */
+    es_setup(); d->power_alive=et_alive; et_gone_pid=0; d->v3_fault_close=et_fault_close; et_fault_closes=0;
+    struct ciuki_w32_fault f={.kind=W32_REPORT_CRASH,.pid=77}; strcpy(f.exe,"WA.EXE"); strcpy(f.module,"WA.EXE");
+    desk_w32_fault_dialog(d,&f);
+    assert(d->v3_dialog_kind==1 && d->v3_dialog_pid==77 && (d->v3_restart_flags&DESK_FAULT_HELD));
+    assert(et_internal(d,DESK_INTERNAL_MESSAGE)>=0);
+    struct ciuki_w32_fault g=f; g.pid=78; desk_w32_fault_dialog(d,&g);   /* queued behind the first */
+    assert(d->sh.notice_count==1);
+    et_gone_pid=77; shutdown_at(d->now_ns+1);
+    assert(!(d->v3_dialog_kind==1 && d->v3_dialog_pid==77) && !et_fault_closes);
+    desk_shell_tick(d);                                     /* the queued one is shown now */
+    assert(d->v3_dialog_kind==1 && d->v3_dialog_pid==78);
+    assert(!desk_v3_dialog_accept(d) && et_fault_closes==1);
+    { int m=et_internal(d,DESK_INTERNAL_MESSAGE); if (m>=0) desk_drop_client(d,m); }
+    struct ciuki_w32_fault q=g; q.pid=79; desk_w32_fault_dialog(d,&q);
+    struct ciuki_w32_fault r=g; r.pid=80; desk_w32_fault_dialog(d,&r);
+    if (et_internal(d,DESK_INTERNAL_MESSAGE)<0) desk_shell_tick(d);
+    assert(d->v3_dialog_pid==79 && d->sh.notice_count==1);
+    et_gone_pid=80;                                       /* ended while queued */
+    d->v3_dialog_kind=0; d->v3_dialog_pid=0;
+    { int m=et_internal(d,DESK_INTERNAL_MESSAGE); if (m>=0) desk_drop_client(d,m); }
+    desk_shell_tick(d);
+    assert(!d->sh.notice_count && d->v3_dialog_pid!=80);
+    struct ciuki_w32_fault nf={.kind=W32_REPORT_NATIVE_FAULT,.pid=81}; strcpy(nf.exe,"crasher");
+    et_gone_pid=81; desk_w32_fault_dialog(d,&nf);
+    if (et_internal(d,DESK_INTERNAL_MESSAGE)<0) desk_shell_tick(d);
+    assert(d->v3_dialog_kind==1 && d->v3_dialog_pid==81 && !(d->v3_restart_flags&DESK_FAULT_HELD));
+    shutdown_at(d->now_ns+DESK_OWNER_CHECK_NS); shutdown_at(d->now_ns+DESK_OWNER_CHECK_NS);
+    assert(d->v3_dialog_kind==1 && d->v3_dialog_pid==81);   /* the report of an ended program stays */
+    d->v3_dialog_kind=0; d->v3_dialog_pid=0;
+    shutdown_cleanup(); d->power_alive=NULL; d->v3_fault_close=NULL; et_gone_pid=0;
+    puts("PASS fx-endtask: a held Win32 crash dialog closes when its process is ended otherwise, a queued one is skipped, a native fault report stays");
+
+    /* 6. The frame counters the self-test subtracts never go backwards
+     * across the 2 s sample (performance_sample zeroes d->stats). */
+    struct desk_frame_stats t;
+    memset(&d->stats,0,sizeof(d->stats)); memset(&d->stats_sum,0,sizeof(d->stats_sum));
+    d->stats.frames=10; d->stats.composite_ns=500; d->stats.frame_max_ns=9;
+    desk_stats_total(d,&t); uint64_t before=t.frames;
+    desk_stats_sample(d); assert(!d->stats.frames);
+    d->stats.frames=3; d->stats.frame_max_ns=4;
+    desk_stats_total(d,&t);
+    assert(before==10 && t.frames==13 && t.composite_ns==500 && t.frame_max_ns==9 && t.frames>=before);
+    memset(&d->stats,0,sizeof(d->stats)); memset(&d->stats_sum,0,sizeof(d->stats_sum));
+    puts("PASS fx-endtask: desk_stats_total keeps counting across the 2 s stats sample (d44cde08 desk_frames underflow)");
+}

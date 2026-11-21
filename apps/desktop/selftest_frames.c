@@ -21,17 +21,22 @@ static struct {
 } script;
 
 int desk_selftest_kind(void) { return script.kind; }
+/* fx-endtask: the counters since the desktop started; d->stats restarts every
+ * 2 s sample (desk_stats_sample), so a difference of two d->stats reads can
+ * go backwards across a sample boundary. */
+static struct desk_frame_stats totals(const struct desktop *d)
+{ struct desk_frame_stats t; desk_stats_total(d, &t); return t; }
 void desk_selftest_begin(struct desktop *d, int kind, uint64_t now)
 {
     memset(&script, 0, sizeof(script));
     script.kind = kind; script.stage = STAGE_FULL; script.window = -1;
     script.target = kind == DESK_SELFTEST_ACCEL ? DESK_SELFTEST_ACCEL_FRAMES : DESK_SELFTEST_FULL_FRAMES;
     script.deadline = now + DESK_SELFTEST_LIMIT_NS;
-    script.base = d->stats; script.frames_at = d->stats.frames;
+    script.base = totals(d); script.frames_at = script.base.frames;
 }
 static void part_end(const struct desktop *d, struct part *p)
 {
-    const struct desk_frame_stats *s = &d->stats, *b = &script.base;
+    const struct desk_frame_stats now = totals(d), *s = &now, *b = &script.base;
     p->frames = s->frames - b->frames; p->composite_ns = s->composite_ns - b->composite_ns;
     p->present_ns = s->present_ns - b->present_ns; p->copies = s->accel_copies - b->accel_copies;
     p->bytes = s->lfb_bytes - b->lfb_bytes;
@@ -100,7 +105,7 @@ int desk_selftest_turn(struct desktop *d, uint64_t now, char *out, size_t size)
         script.complete = 0;
         return answer(d, out, size);
     }
-    if (script.issued && d->stats.frames == script.frames_at) return 0; /* its frame is still owed */
+    if (script.issued && totals(d).frames == script.frames_at) return 0; /* its frame is still owed */
     switch (script.stage) {
     case STAGE_FULL:
         if (script.issued < script.target) {
@@ -112,7 +117,7 @@ int desk_selftest_turn(struct desktop *d, uint64_t now, char *out, size_t size)
         script.window = movable_window(d);
         script.target = script.window >= 0 ? move_plan(d, script.window) : 0;
         if (script.target < 2) { script.complete = 1; return answer(d, out, size); }
-        script.stage = STAGE_MOVE; script.issued = 0; script.base = d->stats;
+        script.stage = STAGE_MOVE; script.issued = 0; script.base = totals(d);
         desk_move(d, script.window, script.x0 + script.dx, script.y0); /* the first step */
         break;
     case STAGE_MOVE:
@@ -129,6 +134,6 @@ int desk_selftest_turn(struct desktop *d, uint64_t now, char *out, size_t size)
         script.complete = 1;
         return answer(d, out, size);
     }
-    script.issued++; script.frames_at = d->stats.frames;
+    script.issued++; script.frames_at = totals(d).frames;
     return 0;
 }

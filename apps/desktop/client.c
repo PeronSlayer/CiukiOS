@@ -359,10 +359,40 @@ static int gpu_window_request(struct desktop *d, int i, const struct desk_packet
     if (e) fprintf(stderr,"[desktop] gpu_window=refused pid=%u result=%d\n",c->pid,e);
     return e;
 }
+/* fx-endtask: a program window the user can see (shown or minimized, not a
+ * hidden window such as OLE's OleMainThreadWndClass or a message window).
+ * Task Manager lists only visible top-level windows (Wine 10.0
+ * programs/taskmgr/applpage.c EnumWindowsProc: !IsWindowVisible skips), so
+ * End Task's deadline and "This program is not responding" consider only
+ * these; a process whose last visible window is gone is exiting, not hung. */
+int desk_pid_visible_window(const struct desktop *d, uint32_t pid)
+{
+    for (int k=0; pid && k<DESK_CLIENTS; k++) {
+        const struct desk_client *c=&d->clients[k];
+        if (c->window && !c->internal && c->pid==pid && c->minimized!=2) return 1;
+    }
+    return 0;
+}
+/* fx-endtask: "This program is not responding" (and the MS-DOS "cannot shut
+ * down automatically" warning) belongs to its process and window, as Wine's
+ * end-task dialog closes when the process exits (programs/wineboot/
+ * shutdown.c send_messages_with_timeout_dialog: WAIT_OBJECT_0 on the process
+ * handle -> DestroyWindow(hwnd_endtask)). A window of that process closing
+ * dismisses it when it was the dialog's window or the process has no visible
+ * window left. Session dialogs follow the session's own participant rules. */
+static void end_task_window_gone(struct desktop *d, uint32_t pid, uint32_t id)
+{
+    if (!pid || !d->end_task.kind || d->end_task.session || d->end_task.pid!=pid) return;
+    int named=d->end_task.target && d->end_task.target==id;
+    if (!named && desk_pid_visible_window(d,pid)) return;
+    fprintf(stderr,"[desktop] end task dialog closed pid=%u reason=%s\n",pid,named ? "window-closed" : "no-window");
+    desk_end_task_choice(d,-1);
+}
 void desk_drop_client(struct desktop *d, int i)
 {
     struct desk_client *c = &d->clients[i];
     if (c->channel < 0 && !c->internal) return;
+    int program_window=c->window && !c->internal;   /* fx-endtask */
     if (c->gpu_state || c->gpu_published) desk_gpu_release(d,i,"closed");
     if (!strcmp(c->application,"help")) { d->help_starting=0; d->help_pending[0]=0; memset(d->help_users,0,sizeof(d->help_users)); }
     if (c->version==DESK_V3_VERSION && !c->v3_peer)
@@ -468,6 +498,7 @@ void desk_drop_client(struct desktop *d, int i)
     }
     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
     desk_cursor_update(d);
+    if (program_window) end_task_window_gone(d,pid,id);   /* fx-endtask */
 }
 /* fx-accept: a window entering or leaving the "Not responding" state, also in
  * quiet boots (the state was only drawn on the caption and the task button):
@@ -3615,8 +3646,43 @@ static int close_prompt_foreground(const struct desktop *d, const struct desk_cl
     return !c->minimized && !d->sh.levels && !d->sh.switcher && d->focus>=0 &&
            d->clients[d->focus].window && d->clients[d->focus].pid==c->pid;
 }
+/* fx-endtask: the dialogs opened on behalf of a process close with it.
+ * "This program is not responding" (not a session's: the session has its own
+ * participant rules) closes when its process has exited or has no visible
+ * window left (it hid its last one while ending); a Win32 crash dialog ("has
+ * performed an illegal operation", the process held at the fault until
+ * Close) closes when the process was ended otherwise (Task Manager's End
+ * Task). The desktop is not the parent of a program the shell or the Win32
+ * server started, so no child exit reaches it: the process list is read,
+ * at most every DESK_OWNER_CHECK_NS while such a dialog is open. */
+static int window_slot(const struct desktop *d, uint32_t id);
+static void owner_dialogs_check(struct desktop *d)
+{
+    int hung=d->end_task.kind && !d->end_task.session && d->end_task.pid;
+    int crash=d->v3_dialog_kind==1 && d->v3_dialog_pid && (d->v3_restart_flags&DESK_FAULT_HELD);
+    if (!hung && !crash) { d->owner_check_ns=0; return; }
+    if (d->owner_check_ns && d->now_ns<d->owner_check_ns) return;
+    d->owner_check_ns=(d->now_ns ? d->now_ns : 1)+DESK_OWNER_CHECK_NS;
+    if (hung) {
+        uint32_t pid=d->end_task.pid;
+        int gone=d->power_alive && d->power_alive(d,pid)==0;
+        int target=d->end_task.target ? window_slot(d,d->end_task.target) : -1;
+        int shown=d->end_task.kind==DESK_HANG_DOS ? target>=0 : desk_pid_visible_window(d,pid);
+        if (gone || !shown) {
+            fprintf(stderr,"[desktop] end task dialog closed pid=%u reason=%s\n",pid,gone ? "process-exited" : "no-window");
+            desk_end_task_choice(d,-1);
+        }
+    }
+    if (crash && d->power_alive && d->power_alive(d,d->v3_dialog_pid)==0) {
+        uint32_t pid=d->v3_dialog_pid;
+        d->v3_dialog_kind=0; d->v3_dialog_pid=0;   /* nothing left to close: no accept action */
+        for (int k=0; k<DESK_CLIENTS; k++) if (d->clients[k].internal==DESK_INTERNAL_MESSAGE) desk_drop_client(d,k);
+        fprintf(stderr,"[desktop] crash dialog closed pid=%u reason=process-exited\n",pid);
+    }
+}
 void desk_close_timeouts(struct desktop *d)
 {
+    owner_dialogs_check(d);   /* fx-endtask */
     if (d->power.state) return; /* shutdown owns its three-second deadline */
     for (int i=0; i<DESK_CLIENTS; i++) {
         struct desk_child *c=&d->children[i];
@@ -3650,12 +3716,18 @@ void desk_close_timeouts(struct desktop *d)
         struct desk_client *c=&d->clients[i];
         if (!c->window || c->internal || !c->end_task_ns || d->now_ns<c->end_task_ns || d->now_ns<c->hang_retry_ns) continue;
         uint32_t pid=c->pid;
-        int shown=i;   /* the program's front window names the dialog */
+        /* The program's front visible window names the dialog. fx-endtask
+         * (trial d44cde08, Worms Armageddon): only hidden windows left (OLE's
+         * OleMainThreadWndClass while ExitProcess ran) is a program ending,
+         * not one that does not close: no dialog. */
+        int shown=-1;
         for (int k=0; k<DESK_CLIENTS; k++) if (d->clients[k].window && !d->clients[k].internal && d->clients[k].pid==pid) {
             d->clients[k].end_task_ns=0;
-            if (d->clients[k].title[0] && (!d->clients[shown].title[0] || d->clients[k].order>d->clients[shown].order)) shown=k;
+            if (d->clients[k].minimized==2) continue;
+            if (shown<0 || (d->clients[k].title[0] && (!d->clients[shown].title[0] || d->clients[k].order>d->clients[shown].order))) shown=k;
         }
         if (!pid || pid==d->self_pid || !d->terminate) continue;
+        if (shown<0) { fprintf(stderr,"[desktop] end task timeout pid=%u visible=0: ending, no dialog\n",pid); continue; }
         fprintf(stderr,"[desktop] end task timeout pid=%u window=%u\n",pid,d->clients[shown].window_id);
         desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,pid,d->clients[shown].window_id,d->clients[shown].title);
         return;
@@ -5015,6 +5087,7 @@ uint64_t desk_session_deadline(const struct desktop *d)
         }
         if (c->window && !c->internal && c->end_task_ns && (!next || c->end_task_ns<next)) next=c->end_task_ns;
     }
+    if (d->owner_check_ns && (!next || d->owner_check_ns<next)) next=d->owner_check_ns;   /* fx-endtask */
     return next;
 }
 static void session_answer(struct desktop *d, int i, uint32_t serial, uint32_t answer)
@@ -5055,6 +5128,13 @@ static void session_ping_sent(struct desktop *d, int i)
 void desk_end_task_open(struct desktop *d, int kind, int session, uint32_t pid, uint32_t target, const char *name)
 {
     if (kind!=DESK_HANG_NOT_RESPONDING && kind!=DESK_HANG_DOS) return;
+    /* fx-endtask: a program's own dialog never opens for a process whose
+     * windows are gone (its exit was reported, or it is ending): the DOS
+     * warning needs its window, "not responding" a visible window. */
+    if (!session && (kind==DESK_HANG_DOS ? !target || window_slot(d,target)<0 : !desk_pid_visible_window(d,pid))) {
+        fprintf(stderr,"[desktop] end task dialog skipped kind=%s pid=%u reason=no-window\n",kind==DESK_HANG_DOS ? "dos" : "not-responding",pid);
+        return;
+    }
     if (d->end_task.kind) {
         if (!session || d->end_task.session) return;   /* one at a time; the session's takes over */
         desk_end_task_choice(d,-1);
@@ -5607,7 +5687,7 @@ void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
             int k=f->valid&(1u<<i)?snprintf(details+n,sizeof(details)-(unsigned)n,"%s%08x",i%4?" ":"\n",f->stack[i]):
                 snprintf(details+n,sizeof(details)-(unsigned)n,"%s????????",i%4?" ":"\n");n+=k;
         }
-        desk_shell_notice_dialog(d,_("Windows program error"),text,DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
+        desk_shell_notice_dialog(d,_("Windows program error"),text,DU_DLG_ICON_ERROR,1,f->pid,DESK_FAULT_HELD,details);return;
     }
     if(f->kind==W32_REPORT_WIN16_FAULT){
         /* f5-19b: a 16-bit Windows program; Windows 3.1/9x wording, 16-bit registers in Details. */

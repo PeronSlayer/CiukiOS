@@ -145,7 +145,7 @@ Areas: 0 core (boot, sessions and the other rows outside the eight lanes), then 
 `fx-areas.md`. Every row of sections 1-29 and the external-format gaps of the inventory appears
 exactly once, in inventory order (`area_selftest.py check-manifest`, host test). A row without a
 check carries `gap=` and is reported `UNCHECKED`. Predicates are substrings of BOOT.LOG lines with
-`*` matching any bytes, `%PID%` the check's process id and (filesperf4) `{<=N}`, `{>=N}`, `{<N}`, `{>N}` matching a run of decimal digits whose value satisfies the bound (a number must be present; more than 18 digits never match; a `{` that is not a bound is a literal), at most three of each, 95 bytes. The bound predicates are how a timing that a program writes to the log (Files' `click_to_rows_us`) becomes a pass/fail figure.
+`*` matching any bytes, `%PID%` the check's process id and (filesperf4) `{<=N}`, `{>=N}`, `{<N}`, `{>N}` matching a run of decimal digits whose value satisfies the bound (a number must be present; more than 18 digits never match; a `{` that is not a bound is a literal), at most four of each (fx-endtask; three before), 95 bytes. The bound predicates are how a timing that a program writes to the log (Files' `click_to_rows_us`) becomes a pass/fail figure.
 **Area lanes add their checks here** (fx-areas.md rule 3) and remove the row's `gap=`; the host
 test then requires the new rows to exist and the C and Python parsers to agree.
 
@@ -401,18 +401,31 @@ kernel log every `AT_GAME_HEARTBEAT_MS` (5 s, from the window loop, so every wai
 `desktop`, `done`): after a hard hang, the netlog copy names the game and phase that ran last. Liveness while
 watching: every process of the launch gone is `exited_<phase>`; the desktop's PING unanswered five polls in a row
 (about 5 s; the window's `not responding` flag or a PING older than 3 s) is `not_responding_<phase>`.
-**Quit** is End Task on the game's window: WM_CLOSE, which Quake III turns into its own `quit`
-(`win32/win_wndproc.c`), as Alt+F4 does; a window the game opens then (a confirmation) gets Enter, its default
-button, every 4 s; every process must end within 30 s (`quit_ms`, `quit_timeout`). **Desktop restored**: after the
-end the driver changes its own label and the desktop must compose at least one frame (AREATEST STATS,
-`desk_frames`); a lease never released or a desktop that never took the screen back composes nothing.
+**Quit** is the user's (fx-endtask): Alt+F4 to the game's focused window (the driver gives it the focus with Switch
+To first and never sends Alt+F4 while no window of the game holds it: on the desktop Alt+F4 opens Shut Down). The
+desktop's Alt+F4 is `desk_user_close`, WM_CLOSE through SC_CLOSE, which Quake III turns into its own `quit`
+(`win32/win_wndproc.c`); a window the game opens then (a confirmation) gets Enter, its default button, every 4 s.
+A game not ended 15 s after Alt+F4 gets Close Program's End Task, as a user does next; End Task alone when the keys
+cannot reach it (figure `keys_error`). Figure `quit_via` = `alt_f4`, `alt_f4,end_task` or `end_task`. Every process
+must end within 30 s (`quit_ms`, `quit_timeout`). Before fx-endtask the driver used End Task first, which armed the
+desktop's HungAppTimeout on every window of the game: on trial d44cde08 Worms' hidden OLE window, still present
+while ExitProcess ran, brought "This program is not responding", left on screen after the exit. **Desktop
+restored**: after the end the driver changes its own label and the desktop must compose at least one frame
+(AREATEST STATS, `desk_frames`); a lease never released or a desktop that never took the screen back composes
+nothing. The counters are the desktop's totals since it started (`desk_stats_total`); before fx-endtask they were
+the 2 s sample window `performance_sample` zeroes, so a read across a sample boundary underflowed
+(`desk_frames=18446744073709551598` on d44cde08). A count that goes backwards is `stats_went_back`, never a figure.
+**Install path.** When the manifest's path is absent, the game is found from its Start menu shortcut: a shortcut
+whose target has the same executable file name and exists (`at_game_same_executable`, figure `installed=start_menu`);
+`SKIP not_installed` only without one. App Paths is in the Win32 registry store, not read by the native driver.
 
 **Records (`ciuki-areatest report`).** The manifest predicates (each named emitter is pinned by
 `tests/host/test_area_selftest.py`): Quake III and Worms need the lease grant (`result=0`), its first presented frame
 and its release (`[win32] display lease=revoke pid=<pid>`, `win32_presenter.c`); Quake III rejects
 `[gl] provider=software reason=` (the software fallback) and any `present_lease=holder-fault`; Half-Life needs the
 intro's `CiukiAVIWindow`, the menu's `&New Game` button shown and the desktop's `Half-Life` window, and rejects
-`[desktop] client_drop` and `desktop-connection-lost`; every game rejects `[win32] crash pid=<pid>`. `model.c`
+`[desktop] client_drop` and `desktop-connection-lost`; every game rejects `[win32] crash pid=<pid>` and (fx-endtask)
+`[desktop] end task dialog kind=not-responding pid=<pid>`: "This program is not responding" opened for the game. `model.c`
 `slice_game` adds, per game check: `gl_s` (seconds with a `[3d] second pid=<pid>` record of the Savage DRM),
 `gl_fps`/`gl_p10` (median and 10th percentile of whole frames per second over the seconds at 2 fps or more:
 loading seconds do not count), `presents` (the highest `frames=` of the 2D lease's `[display] present at=` records,

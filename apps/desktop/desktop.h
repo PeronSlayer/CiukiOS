@@ -536,6 +536,15 @@ struct desk_arrange_undo {
  * Cancel ends the session with every program still running; only when all
  * agreed does desk_power_begin run the fx-5 power sequence. */
 #define DESK_HUNG_NS 5000000000ull
+/* fx-endtask: while a dialog opened on behalf of a process is shown (not
+ * responding, MS-DOS warning, Win32 crash), how often the desktop checks that
+ * the process still exists and still has a visible window. */
+#define DESK_OWNER_CHECK_NS 500000000ull
+/* fx-endtask: notice flag of a Win32 crash dialog whose process the kernel
+ * holds at the fault until Close (diagnostics.c w32_report_call: the faulting
+ * thread waits for diag_crash_closed); the dialog closes if that process is
+ * ended otherwise. Native and Win16 fault notices report an ended program. */
+#define DESK_FAULT_HELD 0x80000000u
 #define DESK_SESSION_POLL_NS 20000000ull  /* Win32 broker status cadence */
 enum { DESK_SESSION_IDLE, DESK_SESSION_QUERY };
 #define DESK_DIALOG_DISPLAY_RECOVERY 4
@@ -950,6 +959,11 @@ struct desktop {
     uint64_t (*cpu_ns)(void);   /* fx-animhw: the process's CPU time (desktop.c), NULL in host models */
     struct desk_frame_stats frame_stats, stats;
     struct desk_frame_stats sample; uint64_t sample_ns, sample_begin_ns;
+    /* fx-endtask: d->stats is the current 2 s sample window (desk_stats_sample
+     * zeroes it); stats_sum adds every finished window, so desk_stats_total
+     * gives counters that never go backwards (trial d44cde08: a difference of
+     * two d->stats reads across a sample boundary read 2^64-18 frames). */
+    struct desk_frame_stats stats_sum;
     /* fx-t23desk: one window drag or menu session, from its first frame to
      * its end (desk_interaction_line publishes it once, for trial logs). */
     struct desk_interaction {
@@ -1061,6 +1075,7 @@ struct desktop {
     int dosmode_restricted;
     int (*dosmode_cancel)(struct desktop *);
     struct desk_end_task end_task;
+    uint64_t owner_check_ns;   /* fx-endtask: next process check for end_task / the crash dialog (0: none due) */
     unsigned slots_refused;   /* T23 c42f556e: client/window requests refused to keep DESK_SYSTEM_SLOTS */
     /* G3: the Win32 end-session broker; NULL or an error: no Win32 programs to ask. */
     int (*w32_session)(struct desktop *, unsigned action, uint32_t flags, struct desk_w32_status *);
@@ -1363,6 +1378,7 @@ int desk_session_busy(const struct desktop *);             /* a session query or
 int desk_power_progress(struct desktop *, unsigned *done, const char **waiting);
 int desk_session_progress(struct desktop *, unsigned *at, unsigned *count, const char **name, int *prompt);
 void desk_end_task_open(struct desktop *, int kind, int session, uint32_t pid, uint32_t target, const char *name);
+int desk_pid_visible_window(const struct desktop *, uint32_t pid);   /* fx-endtask */
 void desk_end_task_choice(struct desktop *, int end);       /* 1 End Task / Yes, 0 Cancel / No */
 void desk_power_begin(struct desktop *, int action);
 void desk_power_tick(struct desktop *);
@@ -1675,6 +1691,10 @@ void desk_gpu_window_regenerated(struct desktop *, int index);
 int desk_drawable_kernel(struct desktop *, struct ciuki_w32_display_args *, struct ciuki_present_drawable *);
 void desk_direct_settle(struct desktop *) __attribute__((weak));
 void desk_stats_sample(struct desktop *);
+/* fx-endtask: the counters since the desktop started (finished sample windows
+ * plus the current one); frame_p95_ns and frame_max_ns are the largest seen.
+ * Every difference of two frame-counter reads uses this, never d->stats. */
+void desk_stats_total(const struct desktop *, struct desk_frame_stats *);
 void desk_display_reply(struct desktop *, int result);
 void desk_mixer_reply(struct desktop *, int result);
 uint64_t desk_launch_wait(const struct desktop *, uint64_t now); /* ns; short startup polling only */

@@ -185,7 +185,12 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
     if (!c->selftest) { reply(d, i, p->serial, p->request, -EPERM, NULL, 0); return; }
     switch (p->request) {
     case DESK_AT_STATS: {
-        const struct desk_frame_stats *s = &d->stats;
+        /* fx-endtask: totals since the desktop started (desk_stats_total),
+         * not the 2 s sample window that performance_sample zeroes: the
+         * driver subtracts two reads (game_desktop_back, check_scroll). */
+        struct desk_frame_stats total;
+        desk_stats_total(d, &total);
+        const struct desk_frame_stats *s = &total;
         uint64_t v[7] = {s->frames, s->composite_ns, s->present_ns, s->accel_copies, s->lfb_bytes, s->damage_px, s->copy_bytes};
         for (unsigned k = 0; k < 7; k++) put64(payload + k * 8, v[k]);
         reply(d, i, p->serial, p->request, 0, payload, sizeof(v));

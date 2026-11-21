@@ -22,7 +22,9 @@
 
 #define GAME_LINK_PATH AT_REPORT_DIR "/gamecheck.lnk"
 #define GAME_OPEN_MS 90000u        /* launch to the game's first window */
-#define GAME_QUIT_MS 30000u        /* End Task to the end of every process of the game */
+#define GAME_QUIT_MS 30000u        /* the quit request to the end of every process of the game */
+#define GAME_QUIT_KEYS_MS 15000u   /* fx-endtask: Alt+F4 unanswered this long: Close Program's End Task, as a user does next */
+#define KEY_ALT_F4 "56+62"         /* Alt (0x38) + F4 (0x3E), PC/AT set 1 */
 #define GAME_SCAN_DEPTH 4u
 #define GAME_SCAN_ENTRIES 3000u
 #define GAME_UNRESPONSIVE_POLLS 5u /* about five seconds without an answer to the desktop's PING */
@@ -45,7 +47,14 @@
 static struct desk_launch_record game_found, game_scratch;   /* 2 KiB each: static, not on the stack */
 static uint8_t game_bytes[DESK_LINK_BYTES];
 
-struct game_find { const char *program; int found; unsigned seen, links; char path[260]; };
+/* by_name (fx-endtask): match the shortcut target's file name, not the whole
+ * path, and only a target that exists (the configured install path is absent). */
+struct game_find { const char *program; int found, by_name; unsigned seen, links; char path[260]; };
+static int game_target_exists(const char *target)
+{
+    char posix[260]; struct stat st;
+    return !at_game_posix_path(target, posix, sizeof(posix)) && !stat(posix, &st) && S_ISREG(st.st_mode);
+}
 static int game_link_read(const char *path, struct desk_launch_record *out)
 {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -70,7 +79,9 @@ static void game_scan(struct game_find *f, const char *dir, unsigned depth)
         size_t n = strlen(e->d_name);
         if (n > 4 && !strcasecmp(e->d_name + n - 4, ".lnk")) {
             f->links++;
-            if (game_link_read(path, &game_scratch) || !at_game_path_equal(game_scratch.target, f->program)) continue;
+            if (game_link_read(path, &game_scratch)) continue;
+            if (f->by_name ? !at_game_same_executable(game_scratch.target, f->program) || !game_target_exists(game_scratch.target)
+                           : !at_game_path_equal(game_scratch.target, f->program)) continue;
             if (f->found && strlen(game_scratch.arguments) >= strlen(game_found.arguments)) continue;
             game_found = game_scratch; f->found = 1;
             snprintf(f->path, sizeof(f->path), "%s", path);
@@ -84,14 +95,32 @@ static void game_scan(struct game_find *f, const char *dir, unsigned depth)
 /* The user's Start Menu (contract folder 12, CSIDL_STARTMENU) and the common
  * one (35, CSIDL_COMMON_STARTMENU; /Windows/Start Menu on layout 0), as the
  * Start menu shows both (customize_io.h sh_snapshot_load_user). */
-static int game_find_shortcut(const char *program, struct game_find *f)
+static int game_find_shortcut_as(const char *program, struct game_find *f, int by_name)
 {
     char user[260];
     const char *roots[2] = {profile_location(12, user, sizeof(user)), profile_machine_folder(35, "/Windows/Start Menu")};
     memset(f, 0, sizeof(*f));
-    f->program = program;
+    f->program = program; f->by_name = by_name;
     for (unsigned k = 0; k < 2; k++) if (roots[k] && (!k || !roots[0] || strcasecmp(roots[0], roots[k]))) game_scan(f, roots[k], 0);
     return f->found;
+}
+static int game_find_shortcut(const char *program, struct game_find *f) { return game_find_shortcut_as(program, f, 0); }
+/* fx-endtask: the manifest's install path is absent (the game was installed
+ * elsewhere: Worms in "C:\Team17\Worms Armageddon", the list once said
+ * Worms_Armageddon). The game is found as a user finds it, from its Start
+ * menu shortcut: a shortcut whose target has the same executable file name
+ * and exists. The check then plays that executable (figure installed=). App
+ * Paths (HKLM\...\CurrentVersion\App Paths) lives in the Win32 registry
+ * store, which this native driver does not read: not consulted. */
+static int game_find_installed(struct at_check *c)
+{
+    static struct game_find f;
+    char posix[260];
+    if (!game_find_shortcut_as(c->program, &f, 1) || at_game_posix_path(game_found.target, posix, sizeof(posix)) ||
+        strlen(posix) >= sizeof(c->program)) return -ENOENT;
+    snprintf(c->program, sizeof(c->program), "%s", posix);
+    at_figure(c->figures, sizeof(c->figures), "installed", "start_menu");
+    return 0;
 }
 /* The path to open: the shortcut itself, or a copy of it (or of the
  * executable's double-click) with `extra` appended to its arguments. */
@@ -234,18 +263,57 @@ static void game_shot(struct app *a, struct at_check *c, const char *label)
     int e = take_shot(a, c, label, NULL);
     if (e && e != -ETIMEDOUT && !strstr(c->figures, "shot_err=")) at_figure_u(c->figures, sizeof(c->figures), "shot_err", (unsigned long long)(e < 0 ? -e : e));
 }
-/* End Task on the game's window (WM_CLOSE, as Alt+F4 and the Close button
- * send it), Enter on a window the game opens to confirm (its default button),
- * until every process of the launch has ended. */
+/* fx-endtask: Alt+F4 to the game's focused window, as a user closes it (the
+ * desktop's Alt+F4 is desk_user_close: WM_CLOSE through SC_CLOSE, the title
+ * button's path). Never sent while no window of the game holds the focus:
+ * Alt+F4 on the desktop opens Shut Down. -EACCES when the focus cannot be
+ * given to the game, -ENOENT when it has no window. */
+static int game_close_keys(struct app *a, struct opened *o)
+{
+    if (game_window(a, o)) return -ENOENT;
+    for (unsigned attempt = 0;; attempt++) {
+        int focused = 0;
+        struct winstate s = {0};
+        if (!window_state(a, o->window, &s) && (s.flags & DESK_AT_WINDOW_FOCUSED)) focused = 1;
+        for (unsigned i = 0; i < a->list_count && !focused; i++) {
+            struct winstate w = {0};
+            if (family_has(a, a->rows[i].pid) && !window_state(a, a->rows[i].id, &w) && (w.flags & DESK_AT_WINDOW_FOCUSED)) focused = 1;
+        }
+        if (focused) break;
+        if (attempt) return -EACCES;
+        (void)switch_to(a, o->window); sleep_ms(a, 300);
+        if (game_window(a, o)) return -ENOENT;
+    }
+    unsigned n = 0;
+    return send_chords(a, KEY_ALT_F4, &n);
+}
+/* The game is quit the way a user quits it (fx-endtask, trial d44cde08: the
+ * driver's End Task armed the desktop's HungAppTimeout and a hidden window of
+ * the ending process brought "This program is not responding"): Alt+F4 to
+ * its focused window, Enter on a window the game opens to confirm (its
+ * default button), until every process of the launch has ended. A game that
+ * has not ended GAME_QUIT_KEYS_MS after Alt+F4 gets Close Program's End Task
+ * (what a user does next); End Task alone when the keys cannot reach it.
+ * Figure quit_via names the path taken. */
 static int game_quit(struct app *a, struct at_check *c, struct opened *o)
 {
     uint64_t t = du_now();
     take_snapshot(a);
-    int e = game_window(a, o) ? -ESRCH : end_task(a, o->window, o->pid);
+    char via[32] = "alt_f4";
+    int e = game_window(a, o) ? -ESRCH : game_close_keys(a, o), escalated = 0;
+    if (e && e != -ESRCH) {
+        at_figure_u(c->figures, sizeof(c->figures), "keys_error", (unsigned long long)-e);
+        snprintf(via, sizeof(via), "end_task");
+        e = end_task(a, o->window, o->pid); escalated = 1;
+    }
     unsigned next_enter = 4000, enters = 0;
     int result = -ETIMEDOUT;
     while (elapsed_ms(t) < GAME_QUIT_MS && !a->closed) {
         if (family_refresh(a) == 0) { result = 0; break; }
+        if (!escalated && elapsed_ms(t) >= GAME_QUIT_KEYS_MS) {
+            escalated = 1; snprintf(via, sizeof(via), "alt_f4,end_task");
+            e = game_window(a, o) ? -ESRCH : end_task(a, o->window, o->pid);
+        }
         if (elapsed_ms(t) >= next_enter) {
             next_enter += 4000;
             if (windows(a) > 0)
@@ -259,13 +327,17 @@ static int game_quit(struct app *a, struct at_check *c, struct opened *o)
         sleep_ms(a, 250);
     }
     at_figure_u(c->figures, sizeof(c->figures), "quit_ms", elapsed_ms(t));
+    at_figure(c->figures, sizeof(c->figures), "quit_via", via);
     if (enters) at_figure_u(c->figures, sizeof(c->figures), "quit_keys", enters);
     if (e && e != -ESRCH && result) at_figure_u(c->figures, sizeof(c->figures), "end_task_error", (unsigned long long)-e);
     return result;
 }
 /* The desktop shows itself again after the game: it composes a frame for a
  * change of this program's window (a lease never released, or a desktop that
- * never took the screen back, composes nothing). */
+ * never took the screen back, composes nothing). fx-endtask: the counters are
+ * the desktop's totals since it started (DESK_AT_STATS, desk_stats_total);
+ * a count that goes backwards is no evidence either way and is reported as
+ * stats_went_back, never as an underflowed figure. */
 static int game_desktop_back(struct app *a, struct at_check *c)
 {
     static unsigned serial;
@@ -276,8 +348,11 @@ static int game_desktop_back(struct app *a, struct at_check *c)
     status(a, ID_COUNTS, text);
     sleep_ms(a, 1500);
     if (read_stats(a, &after)) return -EIO;
-    at_figure_u(c->figures, sizeof(c->figures), "desk_frames", after.frames - before.frames);
-    return after.frames > before.frames ? 0 : -EAGAIN;
+    int back = 0;
+    uint64_t frames = at_counter_delta(before.frames, after.frames, &back);
+    if (back) { at_figure(c->figures, sizeof(c->figures), "desk_frames", "went_back"); return -ERANGE; }
+    at_figure_u(c->figures, sizeof(c->figures), "desk_frames", frames);
+    return frames ? 0 : -EAGAIN;
 }
 
 /* ---- Quake III's console log ----------------------------------------------- */
@@ -341,7 +416,7 @@ static unsigned check_game(struct app *a, struct at_check *c, uint64_t t0)
 {
     unsigned status = AT_PASS, recipe = at_game_recipe(c->arg), keys = 0;
     struct stat st;
-    if (stat(c->program, &st)) { at_set_reason(c, "not_installed"); return AT_SKIP; }
+    if (stat(c->program, &st) && game_find_installed(c)) { at_set_reason(c, "not_installed"); return AT_SKIP; }
     int q3 = recipe == AT_GAME_Q3MENU || recipe == AT_GAME_Q3DEMO;
     char path[300], directory[260];
     int e = 0;
@@ -476,7 +551,8 @@ static unsigned check_game(struct app *a, struct at_check *c, uint64_t t0)
     }
     game_phase(a, c, "desktop");
     beat.active = 0;
-    if (game_desktop_back(a, c) && status == AT_PASS) fail(c, &status, "desktop_not_restored", 0);
+    int back = game_desktop_back(a, c);
+    if (back && status == AT_PASS) fail(c, &status, back == -ERANGE ? "stats_went_back" : back == -EIO ? "stats_refused" : "desktop_not_restored", 0);
     mark("phase", c->id, "done");
     return status;
 }

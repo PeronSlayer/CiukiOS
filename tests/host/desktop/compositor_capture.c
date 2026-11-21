@@ -248,6 +248,7 @@ int main(int argc,char **argv)
             }
         } else if (!strcmp(mode,"endtask")) {
             fake_window(d,1,"CiukNote",360,220,0xffffffu,DESK_APP_NOTE);
+            d->clients[1].pid=4242;   /* fx-endtask: the dialog opens only for a process with a visible window */
             desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,d->clients[1].pid,0,"CiukNote");
         } else if (!strcmp(mode,"icon-menu")) {
             hover(d,40,DESK_TOPBAR+40); press(d,CIUKI_BUTTON_RIGHT);

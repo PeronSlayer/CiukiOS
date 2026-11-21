@@ -2881,6 +2881,7 @@ int main(int argc,char **argv)
     test_t23_hang_close();
     test_end_task_modal_owner();
     test_close_run_focus();
+    test_endtask_lifetime();   /* fx-endtask */
     test_thread_capacity(); /* last: it leaves the launcher worker started */
     return 0;
 }
