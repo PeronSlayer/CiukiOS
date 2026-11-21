@@ -11496,8 +11496,10 @@ WINDOW: a = window id; payload u32 pid, first-frame ms after launch
   coordinates (desk_outer), the rectangle of its screenshot (36 bytes),
   then (fx-areafix1) ms since the last frame that was not a caret blink
   (caret_damage.h), caret blinks received, and ms the latest PING has
-  waited for its PONG (0 when answered): 48 bytes (a reader of the first
-  20 or 36 still works).
+  waited for its PONG (0 when answered): 48 bytes, then (fx-areafix2)
+  the number of unrelated windows shown above it that overlap it (not
+  its process's, nor in its owner chain), the topmost one's window id and
+  process: 60 bytes (a reader of the first 20, 36 or 48 still works).
 KEY: a = CIUKI_CONSUMER_* volume/brightness action, pressed and released
   through the desktop's own handler; payload u32 volume, muted,
   brightness index before, the same after, mixer state; result 0 or -errno.
