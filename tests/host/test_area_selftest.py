@@ -557,7 +557,7 @@ class GameCheck(unittest.TestCase):
             "games.q3.menu": ("/Programs/Q3DEMO/quake3.exe", "q3menu"),          # C:\Programs\Q3DEMO\quake3.exe
             "games.q3.timedemo": ("/Programs/Q3DEMO/quake3.exe", "q3demo"),
             "games.hl": ("/SIERRA/Half-Life/hl.exe", "hl"),                     # C:\SIERRA\Half-Life\hl.exe
-            "games.worms": ("/Team17/Worms_Armageddon/wa.exe", "worms"),        # C:\Team17\Worms_Armageddon\wa.exe
+            "games.worms": ("/Team17/Worms Armageddon/wa.exe", "worms"),        # C:\Team17\Worms Armageddon\wa.exe (default install folder, trial machine 2026-11-21)
         })
         for cid, c in self.games.items():
             self.assertTrue(cid.startswith("games."), cid)                      # `only=games` selects them all, alone
