@@ -267,7 +267,7 @@ reason.
 | Backup | back up / restore | `BACKUP`, `RESTORE` | existing | `apps/files/backup.c` |
 | Task Manager | list processes, end task | `TASKLIST`, `TASKKILL`; `TASKS`, `MEM`; `ciuki-ps`, `ciuki-stop` | fx-sshcmd; existing | process list, End Task |
 | Shut Down dialog | shut down, restart, delayed, abort | `SHUTDOWN /S /R /T /A`, `REBOOT`; `ciuki-reboot`, `shutdown`, `reboot` | fx-sshcmd; existing | `ciuki_power` / desktop TERMINAL_POWER |
-| Shut Down dialog | stand by, hibernate | `SHUTDOWN /H`, `SHUTDOWN /STANDBY` | fx-sshcmd | the console desktop's Stand by/Hibernate through the bridge (it saves the session first); nobody logged on: `ciuki_power(CIUKI_POWER_STANDBY/HIBERNATE)` |
+| Shut Down dialog | stand by, hibernate | `SHUTDOWN /H`, `SHUTDOWN /STANDBY` | fx-sshcmd, fx-sshfix round 2 | an administrator: the system power request (call 73 SYSTEM, 5.9) in every console state, the console desktop's own Stand by sequence or, with nobody logged on, the kernel's; anyone else: the same-user bridge (same desktop code), refused otherwise |
 | Shut Down dialog | log off | `LOGOFF` (this session), `LOGOFF CONSOLE`, `SHUTDOWN /L` | fx-sshcmd | the SSH session ends itself; the console session's Log Off through the bridge (same user only) |
 | System Information | summary | `SYSTEMINFO`, `HOSTNAME`, `VER`, `ciuki-status` | fx-sshcmd; existing | §3 |
 | Date/Time | date, time, time zone, automatic DST | `DATE`, `TIME`, `TZUTIL` | fx-sshcmd | call 97 |
@@ -611,6 +611,103 @@ ABI (next free values on the base: none needed beyond these): `CIUKI_PROC_LIST_S
 `ciuki_security_remote.console_state` (offset 96; `reserved` now 7 words at 100). No new
 system call, security operation, service or message number.
 
+### 5.9 fx-sshfix round 2: Stand by and Hibernate over SSH in every console state (2026-11-21)
+
+Lead decision 2 on round 1 (`docs/directives/fx-sshfix.md`, closes 6.10): an administrator's
+stand-by and hibernate over SSH work whatever the console shows, as on Windows, where a power
+transition belongs to the system power manager, not to the interactive desktop. Sources read on
+2026-11-21:
+
+- System power states, <https://learn.microsoft.com/en-us/windows/win32/power/system-power-states>:
+  "Before the system enters sleep, it determines the appropriate sleep state, notifies
+  applications and drivers of the pending transition"; for hibernation "Apps and services are
+  notified"; "To programmatically initiate a hibernate transition, call the SetSuspendState
+  function"; a critical transition notifies nobody.
+- WM_POWERBROADCAST, <https://learn.microsoft.com/en-us/windows/win32/power/wm-powerbroadcast>:
+  "Notifies applications that a power-management event has occurred"; "The system always sends a
+  PBT_APMRESUMEAUTOMATIC message whenever the system resumes."
+- PBT_APMQUERYSUSPEND, <https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmquerysuspend>:
+  "If bit 0 is 1, the application can prompt the user for directions on how to prepare for the
+  suspension; otherwise, the application must prepare without user interaction"; "To deny the
+  request, return BROADCAST_QUERY_DENY"; about 20 seconds to remove the message; "Support for
+  this event was removed in Windows Vista" (CiukiOS follows Windows 98/XP, power-policy.md 22).
+- PBT_APMSUSPEND, <https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmsuspend>:
+  "Notifies applications that the computer is about to enter a suspended state", "typically
+  broadcast when all applications and installable drivers have returned TRUE to a previous
+  PBT_APMQUERYSUSPEND event". (This page says about two seconds to handle it, the
+  QUERYSUSPEND page says 20; the desktop's existing timing, power-policy.md 22, is unchanged.)
+- SetSuspendState, <https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-setsuspendstate>:
+  bHibernate "If this parameter is TRUE, the system hibernates"; "The calling process must have
+  the SE_SHUTDOWN_NAME privilege"; bForce "This parameter has no effect".
+- shutdown, <https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown>:
+  /h "Puts the local computer into hibernation, if hibernation is enabled"; "Users must be
+  assigned the Shut down the system user right".
+- Power Policy CSP, <https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-power>,
+  RequirePasswordWhenComputerWakesPluggedIn/OnBattery: "If you enable or don't configure this
+  policy setting, the user is prompted for a password when the system resumes from sleep."
+- Windows 98 Resource Kit (`build/rskt`): `wrkc30_4.htm` "Prompt for password when computer goes
+  off standby (the password is the same as the screen saver password)"; `wrkc30_5.htm` "An open
+  application is keeping the computer from going on standby to protect data."
+
+**The system power request (call 73 `CIUKI_POWER_SYSTEM`, 16, the next free call-73 action after
+BRIGHTNESS_SET 15; `struct ciuki_power_system`, 64 bytes; `proc/power_system.c`).**
+
+| Console state | What happens | Resume |
+| --- | --- | --- |
+| Nobody logged on | REQUEST: the kernel sleeps itself (`power_sleep_now`, the body of STANDBY/HIBERNATE); the call returns after the resume (route DIRECT, ENDED, `result`) | the logon screen (LOGON_UI keeps the console) |
+| The requester's own session, unlocked | REQUEST posts it (route DESKTOP, POSTED) and moves the /dev/session power serial; the desktop's next power poll CLAIMs it and runs its own Stand by sequence (`desk_shell_remote_sleep`, power-policy.md 22): PBT_APMQUERYSUSPEND with lParam 0 (a program prepares without asking, may refuse), PBT_APMSUSPEND, the trusted resume gate (LOGON `SESSION_EVENT` STANDBY, SECURE_ENTER RESUME), call 73 STANDBY or HIBERNATE, PBT_APMRESUMEAUTOMATIC; then DONE with the outcome | the lock screen |
+| The requester's own session, locked (or at the unlock or Ctrl+Alt+Del screen) | as above; the desktop runs while the gate is up and serves no console-bridge request (L5 unchanged); LOGON answers LOCKED at once | the lock screen |
+| Another user's session, unlocked or locked | as above, on that user's desktop | the lock screen |
+| A console session starting (no desktop yet) or ending (CLOSING) | EBUSY: "try again" | — |
+
+- The resume lock is armed for every remote request whatever the user's "prompt for password
+  when computer resumes from standby" preference (nobody at the console asked for the sleep;
+  Windows' default prompts). An owner without a password has nothing to unlock with: LOGON answers
+  `LGN_EVENT_BLANK` and the desktop returns unlocked, as before (contract 4.3, no false lock). A
+  gate that cannot be raised refuses the sleep (fail closed). The interim desktop of an image
+  without LOGON draws its G32 gate before the sleep whatever `power_password`.
+- Outcomes (`result`): 0 slept and resumed; ECANCELED a program refused (BROADCAST_QUERY_DENY or
+  a native veto); EBUSY a sequence, a session end or the shutdown runs; ENOTSUP not available;
+  the error of the gate or of call 73 STANDBY/HIBERNATE. A POSTED request the desktop does not
+  claim within `CIUKI_POWER_SYSTEM_CLAIM_MS` (10 s) ends ETIMEDOUT; a desktop that ends ends it
+  EPIPE; a claimed request is given up after 120 s awake (ETIMEDOUT), or 30 s after the desktop's
+  own STANDBY/HIBERNATE returned without a report (the sleep's result, `power_system_slept`).
+- Authority: REQUEST, STATUS and CANCEL need the SSH service's lineage with an administrator at
+  every hop (`security_sshd_lineage`, the REBOOT/OFF route of power.c; a REMOTE member whose
+  session is closing is not live, L1); STATUS and CANCEL also the requester's uid; CLAIM and DONE
+  the console session's desktop only. One request at a time. QUERY's CAN_STANDBY/CAN_HIBERNATE
+  decide ENOTSUP before anything starts.
+- The same-user console bridge (`DESK_BRIDGE_POWER` STANDBY/HIBERNATE, used by a non-administrator
+  at an unlocked console of his own) now calls the same `desk_shell_remote_sleep`: same code
+  underneath, without a kernel report. Refusals for non-administrators are unchanged (another
+  user, locked, nobody: refused as in round 1; `cmd` gets the system request only when the SSH
+  service marked the account an administrator, `CIUKI_SSH_ADMIN`, and the kernel checks again).
+- `SHUTDOWN /H` and `SHUTDOWN /STANDBY` (cmd) first check the administrator's own "Enable
+  hibernation" (`POWERCFG /HIBERNATE`, Windows shutdown /h "if hibernation is enabled"), send the
+  request, say what the console does ("The console is locked: its desktop prepares the computer
+  to stand by; its programs are asked first."), wait for the outcome (100 ms STATUS polls, at most
+  180 s; the SSH connection may not survive the sleep) and report it. Ctrl+C withdraws a request
+  the desktop has not taken (CANCEL); once taken it continues (EBUSY); one that has already ended
+  (EALREADY) is reported with its outcome. A kernel without the operation
+  (EINVAL) or EPERM falls back to the round-1 path. POWERCFG needs no console: per-user schemes
+  are saved for the next logon when the console is locked or another user's, the button and lid
+  settings are the machine's (call 99), in every state.
+- Audit (kernel log, `[power] system ...`): every request with requester, console session, user,
+  lock state and route; the claim (`taken by the console desktop pid=…`); the desktop's own sleep;
+  every outcome with its reason; every refusal (`system request refused: op=… uid=… pid=…
+  error=…: why`), rate limited as the security audit (10 lines per 5 s, then `N lines suppressed`).
+  cmd adds its SSH audit lines (`system standby request=N route=desktop console=locked session=…
+  uid=…`, `result=…`, `withdrawn`, `refused hibernate: hibernation is disabled`).
+
+Host evidence: `tests/host/security/credentials_test.c` `test_power_system` (every console state,
+authority, timeouts, withdrawal, desktop end, unreported sleep, audit, rate limit);
+`tests/host/power_runtime_test.c` (G11: the desktop's sleep recorded, `power_sleep_now`,
+capabilities, busy guard); `tests/host/desktop/desktop_test.c` `test_system_power` (claim, lParam 0,
+resume lock in every gate answer, outcomes, bridge on the same code, interim gate);
+`tests/host/desktop/terminal_system_test.c` (cmd in every console state, administrator and not);
+`tests/host/power_sdk_test.c` (`ciuki_power_system`, SDK power version 4). No QEMU or hardware
+evidence in this lane.
+
 ## 6. Decisions needed and open points
 
 - **7.1** Compatibility vs Windows names for `dir`, `type`, `cd`, `help` and `exit`. In a
@@ -648,11 +745,13 @@ Open points after round 3 (2026-11-21):
   one defect on this path: after Ctrl+C, the bytes that follow were handed to the interrupted
   command. They now go back to the prompt's type-ahead, as a Windows console keeps the input
   after a cancelled ReadConsole. A pty host case covers it (`terminal_users_test.c`).
-- **6.9** (fx-sshfix) TASKLIST and Task Manager name the processes outside every logon session
-  (SYSTEM services, sessionless programs) `Services`. The pages read in 5.8 show `console` and
-  `rdp-tcp#n` but do not state that name; the lead confirms the label or picks another.
-- **6.10** (fx-sshfix) While the console is locked, every console-bridge request is refused,
-  so `SHUTDOWN /H` and the stand-by of SHUTDOWN over SSH are refused too (the console desktop
-  saves the session before stand-by and cannot act while locked). The lead decides whether the
-  kernel's own stand-by path (used when nobody is logged on) should also serve a locked
-  console.
+- **6.9** (fx-sshfix, closed) TASKLIST and Task Manager name the processes outside every logon
+  session (SYSTEM services, sessionless programs) `Services`. Lead decision 2026-11-21 (round 2):
+  accepted, `Services` is the session name Windows has used for session 0 since Vista.
+- **6.10** (fx-sshfix, closed) While the console is locked, every console-bridge request is
+  refused, so `SHUTDOWN /H` and the stand-by of SHUTDOWN over SSH were refused too. Lead decision
+  2026-11-21 (round 2): an administrator's stand-by and hibernate work in every console state
+  through the system power path; implemented as 5.9.
+- Lead decisions 2026-11-21 (round 2) on the other round-1 points: TASKLIST without the PPID
+  column (`TASKS` keeps it) accepted; the L3 SSH-level refusal message (one stderr
+  extended-data line, then the channel failure; no helper process as SYSTEM) accepted.

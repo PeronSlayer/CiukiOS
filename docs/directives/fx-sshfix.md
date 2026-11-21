@@ -37,3 +37,21 @@ you meet the same code.
   with a credential carrying a session id, the sshd fallback and race, kernel admission of console-session members
   to service 7. Suites green (tests/host/security, test_sshd, desktop/test_terminal, abi layout). Report
   build/codex/fx-sshfix-report.md.
+
+## Lead decisions on round 1 (2026-11-21 15:10) — round 2
+
+Round 1 is committed (855a7c12d) and merged in wt/beta-img53L (ee9210bcf).
+1. 6.9 accepted: `Services` is the session name Windows has used for session 0 since Vista; keep it.
+2. 6.10: an administrator's stand-by and hibernate over SSH (SHUTDOWN /H, standby, POWERCFG actions) must work in
+   EVERY console state — same user unlocked, locked, another user logged on, nobody logged on — as on Windows, where
+   power transitions belong to the system power manager, not to the interactive desktop. Implement the system power
+   path: the kernel (or the logon service) broadcasts the suspend to the running console desktop whatever its user
+   and lock state (Windows WM_POWERBROADCAST PBT_APMQUERYSUSPEND/PBT_APMSUSPEND; record the Microsoft links), the
+   desktop prepares exactly as for its own Stand By (session save, 3D/display leases, audio) without serving any
+   other bridge request while locked, the machine suspends, and it resumes to the lock screen when a session exists
+   (Windows "prompt for password when computer resumes from standby"), to the logon screen otherwise. The
+   same-user unlocked case keeps the bridge path only if it is the same code underneath. Audit every action,
+   refusals for non-administrators unchanged. Host tests for each console state.
+3. 6.3/TASKLIST without PPID accepted; L3 SSH-level refusal message accepted (no helper process as SYSTEM).
+4. Update ssh-admin.md (close 6.9/6.10), run the classification pass for the files you touch, suites green
+   (tests/host/security, test_sshd, desktop/test_terminal, test_tasks, abi). Report build/codex/fx-sshfix-report.md.

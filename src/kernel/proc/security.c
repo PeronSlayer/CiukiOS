@@ -4,6 +4,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/security.h>
+#include <ciuki/power_system.h>   /* fx-sshfix round 2: security_power_console */
 #include <ciuki/boot_info.h>
 #include <ciuki/signal.h>
 #include <ciuki/setup_mode.h>
@@ -424,6 +425,22 @@ static uint32_t console_session_state(const struct security_session *s)
     if (!s) return 0;
     return s->bootstrap || s->console.state == CIUKI_SECURITY_CONSOLE_USER ? CIUKI_SECURITY_CONSOLE_USER :
         CIUKI_SECURITY_CONSOLE_TRUSTED;
+}
+/* fx-sshfix round 2 (power_system.c): the console session for the system
+ * power manager, whatever its user and console state: its role desktop
+ * (power_system.c finds the interim desktop of a bootstrap session, which
+ * has no role) and whether any console session is ending. */
+void security_power_console(struct power_console *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->uid = CIUKI_UID_INVALID;
+    for (unsigned i = 0; i < CIUKI_SECURITY_SESSION_MAX; i++)
+        if (security_sessions[i].state == CIUKI_SECURITY_SESSION_CLOSING) out->changing = true;
+    struct security_session *s = console_session_record();
+    if (!s) return;
+    out->session = s->credential.session_id; out->uid = s->credential.uid; out->state = console_session_state(s);
+    out->bootstrap = s->bootstrap;
+    out->desktop = security_session_desktop(out->session);
 }
 unsigned security_session_members(uint32_t id);
 static unsigned remote_leftovers;

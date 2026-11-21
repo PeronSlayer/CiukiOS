@@ -39,6 +39,7 @@ struct term_system_info {
     uint32_t cpu_family, cpu_model, cpu_stepping;
     char net_driver[17]; uint8_t ipv4[4]; int net_present, net_link;
 };
+struct ciuki_power_system;
 /* Providers return 0 or -errno, except processes (record count). Requests
  * return queue acceptance; desktop results are delivered separately. */
 struct term_host {
@@ -93,6 +94,11 @@ struct term_host {
     const struct term_users_host *users;       /* admin_users.h */
     const struct term_system_host *system;     /* admin_system.h */
     const struct term_settings_host *settings; /* settings.h */
+    /* fx-sshfix round 2 (docs/design/ssh-admin.md 5.9), an administrator's
+     * SSH session only (NULL elsewhere): call 73 SYSTEM, the system power
+     * manager's Stand by / Hibernate request, valid in every console state
+     * (admin_system.c term_power_extra). */
+    int (*power_system)(void *, struct ciuki_power_system *);
 };
 struct terminal {
     struct term_host host;

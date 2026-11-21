@@ -11,8 +11,9 @@
  *   SOUND_RELOAD  d->sound_request(DESK_SETTINGS_SOUND_RELOAD)
  *   DISPLAY       d->display_set, persisted like the Control Panel's Apply
  *   VOLUME        DESK_SETTINGS_MASTER (mixer_set or the shell's volume)
- *   POWER         Shut Down dialog Stand by (want_standby 1), Hibernate
- *                 (want_standby 3) and Log Off's Yes (want_power 3)
+ *   POWER         Stand by and Hibernate: desk_shell_remote_sleep, the same
+ *                 sequence as the system power request (fx-sshfix round 2:
+ *                 lParam 0, resume lock); Log Off's Yes (want_power 3)
  *   FONTS         the Control Panel's Fonts folder service (fonts_service.c)
  *                 with the desktop's own registry exchange; worker thread
  *   JOYSTICK      d->joystick_control, the Game Controllers broker
@@ -151,8 +152,7 @@ static void apply(void *ctx, const struct desk_bridge_request *q, struct desk_br
     case DESK_BRIDGE_POWER:
         if (d->power.state || d->sh.want_standby || desk_session_busy(d)) { r->result = -EBUSY; break; }
         if (q->values[0] == DESK_BRIDGE_POWER_LOGOFF) { d->sh.want_power = 3; r->result = 0; }
-        else if (q->values[0] == DESK_BRIDGE_POWER_STANDBY) r->result = d->sh.power_can_standby ? (d->sh.want_standby = 1, 0) : -ENOTSUP;
-        else r->result = d->sh.power_can_hibernate && d->sh.power_cfg.hibernate ? (d->sh.want_standby = 3, 0) : -ENOTSUP;
+        else r->result = desk_shell_remote_sleep(d, q->values[0] != DESK_BRIDGE_POWER_STANDBY, 0);
         break;
     case DESK_BRIDGE_QUERY:
         r->values[0] = d->width; r->values[1] = d->height; r->values[2] = d->display_mode;

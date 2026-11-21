@@ -511,6 +511,14 @@ uint64_t desk_idle_wake(const struct desktop *, uint64_t now, int display_refuse
  * bits (negative when unavailable): alarms, BIOS sleep requests,
  * PBT_APMPOWERSTATUSCHANGE, the monitor timeout. */
 void desk_shell_power_events(struct desktop *, const struct ciuki_power_events *, int query);
+/* fx-sshfix round 2 (docs/design/ssh-admin.md 5.9): Stand by (hibernate 0)
+ * or Hibernate asked from outside the console, by the system power
+ * manager's request `serial` (call 73 SYSTEM) or the same-user console
+ * bridge (serial 0): the desktop's own Stand by sequence with lParam 0 and
+ * the resume lock. 0 accepted, -EBUSY, -ENOTSUP. desk_shell_power_system,
+ * after each power poll, claims a posted system request and runs it. */
+int desk_shell_remote_sleep(struct desktop *, int hibernate, uint32_t serial);
+void desk_shell_power_system(struct desktop *);
 /* fx-powerdisp: one reading of the call-73 BRIGHTNESS record (desktop.c polls
  * it every 200 ms while a method exists, else every second). Runs the
  * per-source policy (power_policy.h), shows the OSD for firmware/Fn-key

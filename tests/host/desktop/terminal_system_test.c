@@ -94,11 +94,54 @@ static const struct term_system_host system_host = {
     .setting_read = setting_read, .setting_write = setting_write, .boot_get = boot_get, .boot_set = boot_set, .boot_class = boot_class,
     .power_caps = power_caps,
 };
-/* ---- the settings module's providers: nobody is logged on at the console ---- */
+/* ---- the settings module's providers: nobody is logged on at the console
+ * (fx-sshfix round 2: or this user, another user, locked) ---- */
 static char profile_cfg[8192]; static size_t profile_length; static unsigned profile_writes;
+enum { WHO_NOBODY, WHO_SAME, WHO_OTHER };
+static int console_who = WHO_NOBODY; static uint32_t console_lock = 0;
 static int console_state(void *ctx, struct term_console_state *s)
 {
-    (void)ctx; memset(s, 0, sizeof(*s)); s->self_uid = 1000; s->console_uid = 0xffffffffu; strcpy(s->user, "CiukiUser"); return 0;
+    (void)ctx; memset(s, 0, sizeof(*s)); s->self_uid = 1000; s->console_uid = 0xffffffffu; strcpy(s->user, "CiukiUser");
+    if (console_who != WHO_NOBODY) {
+        s->console_session_id = 3; s->console_uid = console_who == WHO_SAME ? 1000 : 1001;
+        s->console_state = console_lock ? CIUKI_SECURITY_CONSOLE_TRUSTED : CIUKI_SECURITY_CONSOLE_USER;
+    }
+    return 0;
+}
+/* ---- fx-sshfix round 2: the kernel's system power request (call 73 SYSTEM)
+ * as an administrator's SSH session sees it. psys_request answers REQUEST;
+ * STATUS answers RUNNING psys_running times, then ENDED with psys_result. ---- */
+static int psys_admin, psys_request = 0, psys_running, psys_interrupt, psys_cancel_error;
+static int32_t psys_result;
+static unsigned psys_requests, psys_statuses, psys_cancels;
+static uint32_t psys_action;
+static int power_system(void *ctx, struct ciuki_power_system *r)
+{
+    (void)ctx;
+    uint32_t state = console_who == WHO_NOBODY ? 0 : console_lock ? CIUKI_SECURITY_CONSOLE_TRUSTED : CIUKI_SECURITY_CONSOLE_USER;
+    if (r->op == CIUKI_POWER_SYSTEM_REQUEST) {
+        psys_requests++; psys_action = r->action;
+        if (psys_request) return psys_request;
+        r->serial = 40 + psys_requests; r->console_state = state;
+        r->console_session = console_who == WHO_NOBODY ? 0 : 3; r->console_uid = console_who == WHO_NOBODY ? 0xffffffffu : console_who == WHO_SAME ? 1000 : 1001;
+        r->route = console_who == WHO_NOBODY ? CIUKI_POWER_SYSTEM_DIRECT : CIUKI_POWER_SYSTEM_DESKTOP;
+        r->state = console_who == WHO_NOBODY ? CIUKI_POWER_SYSTEM_ENDED : CIUKI_POWER_SYSTEM_POSTED;
+        r->result = console_who == WHO_NOBODY ? psys_result : 0;
+        return 0;
+    }
+    if (r->op == CIUKI_POWER_SYSTEM_STATUS) {
+        psys_statuses++; assert(r->serial == 40 + psys_requests);
+        if (psys_interrupt) { console.t.interrupted = 1; psys_interrupt = 0; }
+        r->state = psys_running ? (psys_running--, CIUKI_POWER_SYSTEM_RUNNING) : CIUKI_POWER_SYSTEM_ENDED;
+        r->result = r->state == CIUKI_POWER_SYSTEM_ENDED ? psys_result : 0;
+        return 0;
+    }
+    if (r->op == CIUKI_POWER_SYSTEM_CANCEL) {
+        psys_cancels++;
+        if (psys_cancel_error) return psys_cancel_error;
+        r->state = CIUKI_POWER_SYSTEM_ENDED; r->result = -ECANCELED; return 0;
+    }
+    return -EINVAL;
 }
 static const char *profile_settings(void *ctx) { (void)ctx; return "/Profile/Settings/desktop.cfg"; }
 static int read_file(void *ctx, const char *path, char *out, size_t cap, size_t *length)
@@ -136,6 +179,7 @@ static int session(const char *input, int argc, char **argv, char **out)
     struct term_host h = {0};
     h.fs = fake_vfs; h.power = power; h.now = now; h.cwd = cwd; h.audit = audit; h.attributes = attributes;
     h.system = &system_host; h.settings = &settings_host;
+    if (psys_admin) h.power_system = power_system;   /* console_main.c: an administrator's SSH session */
     memset(&console, 0, sizeof(console));
     assert(!term_console_open(&console, &h, in[0], o, 0));
     int status = term_console_main(&console, argc, argv);
@@ -307,6 +351,84 @@ static void test_powercfg_and_power(void)
     SINGLE("SHUTDOWN /?", 0); HAS(o, "/L  log off this session"); free(o);
     SINGLE("POWERCFG /?", 0); HAS(o, "/BATTERYALARM"); free(o);
 }
+/* fx-sshfix round 2 (docs/design/ssh-admin.md 5.9): an administrator's
+ * SHUTDOWN /STANDBY and /H go to the system power manager in every console
+ * state; anyone else keeps the same-user console path and its refusals. */
+static void test_system_power(void)
+{
+    char *o; unsigned before;
+    psys_admin = 1; psys_request = 0; psys_running = 0; psys_result = 0; psys_requests = psys_statuses = psys_cancels = 0;
+    profile_length = 0; caps = 0x30;
+    /* Nobody logged on: the kernel sleeps itself; the request returns after the resume. */
+    console_who = WHO_NOBODY; powers = 0; audit_log[0] = 0;
+    SINGLE("SHUTDOWN /STANDBY", 0); HAS(o, "The computer has resumed from stand by."); free(o);
+    assert(psys_requests == 1 && psys_action == 5u && !psys_statuses && !powers);
+    HAS(audit_log, "system standby request=41 route=kernel console=nobody session=0"); HAS(audit_log, "system standby request=41 result=0");
+    /* The console locked (another user's session): its desktop prepares, the command waits for the outcome. */
+    console_who = WHO_OTHER; console_lock = 1; psys_running = 2; psys_statuses = 0;
+    SINGLE("SHUTDOWN /H", 0); HAS(o, "The console is locked: its desktop prepares the computer to hibernate");
+    HAS(o, "The computer has resumed from hibernation."); free(o);
+    assert(psys_requests == 2 && psys_action == 11u && psys_statuses == 3 && !powers);
+    HAS(audit_log, "system hibernate request=42 route=desktop console=locked session=3 uid=1001");
+    /* This user's own session, locked: the same path (no bridge request). */
+    console_who = WHO_SAME; psys_running = 0;
+    SINGLE("SHUTDOWN /STANDBY", 0); HAS(o, "The console is locked: its desktop prepares the computer to stand by"); free(o);
+    HAS(audit_log, "route=desktop console=locked session=3 uid=1000");
+    /* This user's own session, unlocked: a program refuses. */
+    console_lock = 0; psys_result = -ECANCELED;
+    SINGLE("SHUTDOWN /STANDBY", 1); HAS(o, "The console desktop prepares the computer to stand by");
+    HAS(o, "A program on the console desktop refused stand by"); free(o);
+    HAS(audit_log, "route=desktop console=unlocked session=3 uid=1000"); HAS(audit_log, "result=-125");
+    /* Another user's session, unlocked: the desktop did not answer. */
+    console_who = WHO_OTHER; psys_result = -ETIMEDOUT;
+    SINGLE("SHUTDOWN /H", 1); HAS(o, "The console desktop did not answer the request."); free(o);
+    psys_result = -EPIPE; SINGLE("SHUTDOWN /H", 1); HAS(o, "ended before the computer could sleep"); free(o);
+    psys_result = -EBUSY; SINGLE("SHUTDOWN /STANDBY", 1); HAS(o, "The console desktop is busy"); free(o);
+    psys_result = -EIO; SINGLE("SHUTDOWN /STANDBY", 1); HAS(o, "Stand by failed:"); HAS(o, "(error 5)"); free(o);
+    psys_result = 0;
+    /* Refused by the kernel before anything starts. */
+    psys_request = -ENOTSUP; SINGLE("SHUTDOWN /H", 1); HAS(o, "Hibernation is not supported by this computer."); free(o);
+    psys_request = -EBUSY; SINGLE("SHUTDOWN /STANDBY", 1); HAS(o, "The computer is busy"); free(o);
+    HAS(audit_log, "system standby refused error=-16");
+    psys_request = 0;
+    /* Ctrl+C while the desktop has not taken it: withdrawn. */
+    psys_running = 3; psys_interrupt = 1; before = psys_cancels;
+    SINGLE("SHUTDOWN /STANDBY", 1); HAS(o, "The request was withdrawn."); free(o);
+    assert(psys_cancels == before + 1); HAS(audit_log, "withdrawn"); psys_running = 0;
+    /* Ctrl+C after the desktop took it: it continues; after it ended: its outcome. */
+    psys_running = 1; psys_interrupt = 1; psys_cancel_error = -EBUSY;
+    SINGLE("SHUTDOWN /STANDBY", 1); HAS(o, "already preparing the computer: the request continues"); free(o);
+    psys_running = 1; psys_interrupt = 1; psys_cancel_error = -EALREADY;
+    SINGLE("SHUTDOWN /STANDBY", 0); HAS(o, "The computer has resumed from stand by."); LACKS(o, "withdrawn"); free(o);
+    psys_cancel_error = 0; psys_running = 0;
+    /* The administrator's own "Enable hibernation" off: refused before any request (Windows shutdown /h). */
+    SINGLE("POWERCFG /HIBERNATE OFF", 0); free(o);
+    before = psys_requests;
+    SINGLE("SHUTDOWN /H", 1); HAS(o, "Hibernation is not enabled. POWERCFG /HIBERNATE ON enables it."); free(o);
+    assert(psys_requests == before); HAS(audit_log, "refused hibernate: hibernation is disabled");
+    SINGLE("POWERCFG /HIBERNATE ON", 0); free(o);
+    /* A kernel without the request (EINVAL) or an account the kernel does not
+     * take as an administrator (EPERM): the same-user console path, unchanged. */
+    console_who = WHO_NOBODY; psys_request = -EINVAL; powers = 0;
+    SINGLE("SHUTDOWN /STANDBY", 0); assert(powers == 1 && powered == 5u); free(o);
+    psys_request = -EPERM; console_who = WHO_OTHER; console_lock = 1;
+    SINGLE("SHUTDOWN /STANDBY", 126); HAS(o, "Another user is logged on at the console"); free(o);
+    psys_request = 0;
+    /* Not an administrator (no system request in the session): the refusals stay as they were. */
+    psys_admin = 0; before = psys_requests;
+    console_who = WHO_OTHER; console_lock = 0;
+    SINGLE("SHUTDOWN /H", 126); HAS(o, "Another user is logged on at the console"); free(o);
+    console_who = WHO_SAME; console_lock = 1;
+    SINGLE("SHUTDOWN /STANDBY", 126); HAS(o, "The console is locked or shows the logon screen"); free(o);
+    HAS(audit_log, "refused console power 1: console locked");
+    console_who = WHO_NOBODY; console_lock = 0; powers = 0;
+    SINGLE("SHUTDOWN /STANDBY", 0); assert(powers == 1 && powered == 5u); free(o);
+    assert(psys_requests == before);
+    /* POWERCFG works in every console state (settings, and button/lid for every user). */
+    console_who = WHO_SAME; console_lock = 1;
+    SINGLE("POWERCFG /BUTTON STANDBY", 0); HAS(o, "saved for every user"); free(o);
+    console_who = WHO_NOBODY; console_lock = 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -316,6 +438,7 @@ int main(int argc, char **argv)
     test_printers(); puts("terminal-system: PRINTERS PASS");
     test_startup_display3d_bootcfg(); puts("terminal-system: STARTUP DISPLAY3D BOOTCFG PASS");
     test_powercfg_and_power(); puts("terminal-system: POWERCFG SHUTDOWN LOGOFF PASS");
+    test_system_power(); puts("terminal-system: fx-sshfix round 2 system power request in every console state PASS");
     puts("terminal-system: PASS");
     return 0;
 }

@@ -3066,19 +3066,73 @@ static void broadcast_service(struct desktop *d)
 }
 static int broadcast_finished(const struct desktop *d, uint32_t event)
 { return d->pbt.sequence_done == event + 1; }
+/* fx-sshfix round 2 (docs/design/ssh-admin.md 5.9): the end of a remote
+ * request's sequence; the system power request learns its outcome (call 73
+ * SYSTEM DONE: 0 slept and resumed, or the refusal). */
+static void standby_remote_end(struct desktop *d, int result)
+{
+    struct desk_power_broadcast *b=&d->pbt;
+    if (!b->remote) return;
+    uint32_t serial=b->system_serial;
+    b->remote=0; b->system_serial=0;
+    if (!serial) return;
+    fprintf(stderr,"[desktop] system power request=%u result=%d\n",serial,result);
+    if (!d->power_system) return;
+    struct ciuki_power_system r; memset(&r,0,sizeof(r));
+    r.op=CIUKI_POWER_SYSTEM_DONE; r.serial=serial; r.result=result;
+    int e=d->power_system(d,&r);
+    if (e) fprintf(stderr,"[desktop] system power request=%u report error=%d\n",serial,e);
+}
+/* fx-sshfix round 2: Stand by or Hibernate asked from outside the console:
+ * the system power manager's request (serial: call 73 SYSTEM) or the
+ * same-user console bridge (serial 0). Both run this desktop's own Stand by
+ * sequence below, whatever the console's lock state; only lParam 0 (a
+ * program must prepare without asking the user, PBT_APMQUERYSUSPEND) and
+ * the resume lock (armed whatever the user's "prompt for password"
+ * preference: nobody at the console asked for the sleep) differ from the
+ * Shut Down dialog's. The requester checked its own hibernation setting.
+ * 0 accepted, -EBUSY (a sequence, a session end or the shutdown runs),
+ * -ENOTSUP (not available on this computer). */
+int desk_shell_remote_sleep(struct desktop *d, int hibernate, uint32_t serial)
+{
+    if (!d->shell || d->sh.gate || d->sh.want_standby || d->pbt.standby!=DESK_STANDBY_IDLE || d->pbt.remote || desk_session_busy(d))
+        return -EBUSY;
+    if (!(hibernate ? d->sh.power_can_hibernate : d->sh.power_can_standby)) return -ENOTSUP;
+    d->pbt.remote=1; d->pbt.system_serial=serial;
+    d->sh.want_standby=hibernate ? 6 : 5;
+    return 0;
+}
+/* After each power poll (desktop.c): take the system power manager's
+ * posted request, if any (ENOENT: none; EINVAL: a kernel without it). */
+void desk_shell_power_system(struct desktop *d)
+{
+    if (!d->power_system || d->pbt.remote) return;
+    struct ciuki_power_system r; memset(&r,0,sizeof(r));
+    r.op=CIUKI_POWER_SYSTEM_CLAIM;
+    if (d->power_system(d,&r)) return;
+    int hibernate=r.action==CIUKI_POWER_HIBERNATE;
+    fprintf(stderr,"[desktop] system power request=%u %s by uid=%u\n",r.serial,hibernate ? "hibernate" : "standby",r.requester_uid);
+    int e=desk_shell_remote_sleep(d,hibernate,r.serial);
+    if (e) { d->pbt.remote=1; d->pbt.system_serial=r.serial; standby_remote_end(d,e); }
+}
 /* The Windows 98 Stand by sequence (power-policy.md 22): query, suspend,
- * call 73 STANDBY, resume. Native queries share the same veto policy. */
+ * call 73 STANDBY, resume. Native queries share the same veto policy.
+ * want_standby: 1 the Shut Down dialog's Stand by, 2 a timer, button, lid
+ * or alarm, 3 the dialog's Hibernate, 4 a forced hibernate, 5 and 6 a
+ * remote Stand by and Hibernate (desk_shell_remote_sleep). */
 static void standby_service(struct desktop *d)
 {
     struct desk_power_broadcast *b = &d->pbt;
     switch (b->standby) {
-    case DESK_STANDBY_IDLE:
+    case DESK_STANDBY_IDLE: {
         if (!d->sh.want_standby) return;
-        b->hibernate=d->sh.want_standby>=3;
-        b->standby_lparam = d->sh.want_standby != 2 && d->sh.want_standby!=4;
+        int want=d->sh.want_standby;
+        b->hibernate=want==3 || want==4 || want==6;
+        b->standby_lparam = want==1 || want==3;
         d->sh.want_standby = 0;
-        if (!(b->hibernate ? d->sh.power_can_hibernate && d->sh.power_cfg.hibernate : d->sh.power_can_standby) || desk_session_busy(d) || d->sh.gate) return;
-        fprintf(stderr,"[desktop] standby begin user=%d\n",b->standby_lparam);
+        int can=b->hibernate ? d->sh.power_can_hibernate && (d->sh.power_cfg.hibernate || b->remote) : d->sh.power_can_standby;
+        if (!can || desk_session_busy(d) || d->sh.gate) { standby_remote_end(d,can ? -EBUSY : -ENOTSUP); return; }
+        fprintf(stderr,"[desktop] standby begin user=%d remote=%d\n",b->standby_lparam,b->remote);
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].dosbox && d->clients[i].channel>=0) {
             desk_shell_notify(d,_("Stand by"),_("DOS sessions will pause while the computer is in Stand by."),DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
             break;
@@ -3087,13 +3141,16 @@ static void standby_service(struct desktop *d)
         b->done = (struct desk_pbt){0}; b->standby = DESK_STANDBY_QUERY;
         desk_power_broadcast(d, PP_PBT_QUERYSUSPEND, (uint32_t)b->standby_lparam);
         return;
+    }
     case DESK_STANDBY_QUERY:
         if (!broadcast_finished(d, PP_PBT_QUERYSUSPEND)) return;
         if (b->sequence_denied || desk_session_busy(d) || d->sh.gate) {
             fprintf(stderr,"[desktop] standby denied by a program\n");
             if (d->power_cancel_standby) (void)d->power_cancel_standby();
             desk_power_broadcast(d, PP_PBT_QUERYSUSPENDFAILED, 0);
-            b->standby = DESK_STANDBY_IDLE; return;
+            b->standby = DESK_STANDBY_IDLE;
+            standby_remote_end(d,b->sequence_denied ? -ECANCELED : -EBUSY);
+            return;
         }
         b->sequence_done=0;
         b->done = (struct desk_pbt){0}; b->standby = DESK_STANDBY_SUSPEND;
@@ -3110,7 +3167,7 @@ static void standby_service(struct desktop *d)
         if (!arm) return;
         errno = 0;
         int prepared=0,paint_error=0;
-        if (!d->logon_session && d->sh.power_cfg.password && d->sh.profile.name[0] && !d->sh.user_gate) {
+        if (!d->logon_session && (d->sh.power_cfg.password || b->remote) && d->sh.profile.name[0] && !d->sh.user_gate) {
             /* Firmware may wake scanout before returning to us. Conceal the
              * framebuffer before sleeping, after every program has agreed. */
             desk_logon_open(d,2); prepared=1;
@@ -3144,10 +3201,11 @@ static void standby_service(struct desktop *d)
         d->last_input_ns = d->now_ns;   /* the idle timer restarts at resume */
         b->resume_input_ns=d->last_input_ns;
         b->standby = DESK_STANDBY_IDLE;
+        standby_remote_end(d,r ? -b->standby_error : 0);
         if (r) desk_shell_notify_error(d, _("Stand by failed"), b->standby_error);
         return;
     }
-    default: b->standby = DESK_STANDBY_IDLE; return;
+    default: b->standby = DESK_STANDBY_IDLE; standby_remote_end(d,-EIO); return;
     }
 }
 void desk_power_policy_tick(struct desktop *d)

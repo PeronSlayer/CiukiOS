@@ -5,7 +5,9 @@
  * pair of descriptors. The providers are the Terminal window's (providers.c)
  * except the desktop requests, which a session without the console desktop
  * makes directly to the kernel, as the remote shell always did:
- *   power   ciuki_power (SHUTDOWN, REBOOT)
+ *   power   ciuki_power (SHUTDOWN, REBOOT); an administrator's Stand by
+ *           and Hibernate: ciuki_power_system, the system power request
+ *           (fx-sshfix round 2), in every console state
  *   kill    ciuki_proc_terminate, refused for a SYSTEM process that this
  *           session did not start (ciuki-stop's rule), audited
  *   volume and START go to the console desktop through the same-user
@@ -50,6 +52,9 @@ static void audit(void *ctx, const char *text)
     if (s->remote) audit_text(s, text);
 }
 static int power(void *ctx, unsigned action) { (void)ctx; return ciuki_power(action) ? -errno : 0; }
+/* fx-sshfix round 2: an administrator's Stand by and Hibernate go to the
+ * system power manager (call 73 SYSTEM), whatever the console's state. */
+static int power_system(void *ctx, struct ciuki_power_system *r) { (void)ctx; return ciuki_power_system(r) ? -errno : 0; }
 
 /* True when pid descends from this interpreter (at most 8 parents). */
 static int descendant(uint32_t pid)
@@ -155,6 +160,7 @@ int main(int argc, char **argv)
     struct term_host h = {0};
     term_native_providers(&h);
     h.power = power; h.kill = kill_process; h.launch = launch; h.volume = volume; h.audit = audit; h.remote = remote;
+    if (s.remote && s.admin) h.power_system = power_system;   /* the kernel checks the authority again */
     int pty = s.remote ? (int)env_flag("CIUKI_PTY") : term_io_terminal(0);
     if (term_console_open(c, &h, 0, 1, pty)) { free(c); return 1; }
     c->banner = !s.remote;   /* the SSH session's ciuki-shell has greeted the user */

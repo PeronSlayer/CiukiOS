@@ -25,7 +25,8 @@
  *   SOUND_RELOAD  DESK_SETTINGS_SOUND_RELOAD (sound scheme saved by the client)
  *   DISPLAY       DESK_SETTINGS_DISPLAY: a VBE mode id, persisted after the frame
  *   VOLUME        DESK_SETTINGS_MASTER: master volume left, right, mute
- *   POWER         the Shut Down dialog's Stand by, Hibernate and Log Off
+ *   POWER         Stand by and Hibernate (the system power request's own
+ *                 desktop sequence, fx-sshfix round 2) and Log Off's Yes
  *   QUERY         the live display mode and master volume
  *   FONTS         the Fonts folder service (list, install, remove)
  *   JOYSTICK      the Game Controllers broker (DESK_JOYSTICK record)

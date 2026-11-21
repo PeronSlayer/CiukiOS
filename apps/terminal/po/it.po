@@ -3374,3 +3374,77 @@ msgstr "La console è bloccata o mostra la schermata di accesso: sbloccarla per 
 #, c-format
 msgid "The setting is saved; the console is locked, so it applies the next time %s logs on.\n"
 msgstr "L'impostazione è salvata; la console è bloccata, quindi verrà applicata al prossimo accesso di %s.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The computer has resumed from hibernation.\n"
+msgstr "Il computer ha ripreso dalla sospensione su disco.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The computer has resumed from stand by.\n"
+msgstr "Il computer ha ripreso dallo standby.\n"
+
+#: apps/terminal/admin_system.c
+msgid "A program on the console desktop refused hibernation (it may have unsaved work).\n"
+msgstr "Un programma del desktop della console ha rifiutato la sospensione su disco (potrebbe avere lavoro non salvato).\n"
+
+#: apps/terminal/admin_system.c
+msgid "A program on the console desktop refused stand by (it may have unsaved work).\n"
+msgstr "Un programma del desktop della console ha rifiutato lo standby (potrebbe avere lavoro non salvato).\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console desktop is busy (a stand-by, log-off or shut-down is in progress). Try again later.\n"
+msgstr "Il desktop della console è occupato (è in corso uno standby, una disconnessione o un arresto). Riprovare più tardi.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console desktop did not answer the request.\n"
+msgstr "Il desktop della console non ha risposto alla richiesta.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console desktop ended before the computer could sleep.\n"
+msgstr "Il desktop della console è terminato prima che il computer potesse sospendersi.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Hibernation failed: %s (error %d).\n"
+msgstr "Sospensione su disco non riuscita: %s (errore %d).\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Stand by failed: %s (error %d).\n"
+msgstr "Standby non riuscito: %s (errore %d).\n"
+
+#: apps/terminal/admin_system.c
+msgid "Hibernation is not enabled. POWERCFG /HIBERNATE ON enables it.\n"
+msgstr "La sospensione su disco non è attivata. POWERCFG /HIBERNATE ON la attiva.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The computer is busy: another stand-by or shut-down is running, or the console session is starting or ending. Try again later.\n"
+msgstr "Il computer è occupato: è in corso un altro standby o un arresto, oppure la sessione della console si sta avviando o chiudendo. Riprovare più tardi.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console desktop prepares the computer to hibernate; its programs are asked first.\n"
+msgstr "Il desktop della console prepara il computer alla sospensione su disco; prima vengono interpellati i suoi programmi.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console desktop prepares the computer to stand by; its programs are asked first.\n"
+msgstr "Il desktop della console prepara il computer allo standby; prima vengono interpellati i suoi programmi.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console is locked: its desktop prepares the computer to hibernate; its programs are asked first.\n"
+msgstr "La console è bloccata: il suo desktop prepara il computer alla sospensione su disco; prima vengono interpellati i suoi programmi.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console is locked: its desktop prepares the computer to stand by; its programs are asked first.\n"
+msgstr "La console è bloccata: il suo desktop prepara il computer allo standby; prima vengono interpellati i suoi programmi.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The request was withdrawn.\n"
+msgstr "La richiesta è stata ritirata.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console desktop is already preparing the computer: the request continues.\n"
+msgstr "Il desktop della console sta già preparando il computer: la richiesta prosegue.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console desktop has not finished yet; the request continues.\n"
+msgstr "Il desktop della console non ha ancora terminato; la richiesta prosegue.\n"

@@ -4805,6 +4805,122 @@ uint32_t reserved;
 };
 ```
 
+fx-sshfix round 2 (docs/design/ssh-admin.md 5.9): the system power
+manager's sleep request. Call 73 B=SYSTEM, C=record, D=sizeof. As on
+Windows, a power transition belongs to the system, which broadcasts
+WM_POWERBROADCAST PBT_APMQUERYSUSPEND/PBT_APMSUSPEND to the interactive
+session whatever its user and lock state (proc/power_system.c):
+  REQUEST  an administrator of the SSH service's lineage asks for
+           `action` STANDBY or HIBERNATE. With a console session whose
+           desktop runs (any user, locked or not) the request is posted
+           to that desktop (route DESKTOP, state POSTED) and the call
+           returns at once; with nobody logged on the kernel sleeps
+           itself (route DIRECT) and returns after the resume (ENDED,
+           `result`). EPERM for any other caller; ENOTSUP when QUERY lacks
+           the capability; EBUSY while a request or a power sequence runs
+           or the console session is starting or ending.
+  STATUS   the requester's uid: request `serial`. A POSTED request not
+           claimed within CIUKI_POWER_SYSTEM_CLAIM_MS ends ETIMEDOUT; a
+           RUNNING one whose desktop is gone ends EPIPE.
+  CANCEL   the requester's uid: a POSTED request ends ECANCELED; EBUSY
+           once the desktop runs it; EALREADY once it has ended.
+  CLAIM    the console session's desktop: takes the POSTED request
+           (RUNNING; out `action`, `serial`, `requester_uid`); ENOENT
+           when none is posted for it.
+  DONE     the desktop that claimed `serial`: its Stand by sequence
+           ended with `result` (0 slept and resumed; ECANCELED a program
+           refused; EBUSY; ENOTSUP; the STANDBY/HIBERNATE error).
+`reserved` must be zero; every other field is ignored on input except
+those named above.
+
+```c
+#define CIUKI_POWER_SYSTEM 16u
+#define CIUKI_POWER_SYSTEM_VERSION 1u
+#define CIUKI_POWER_SYSTEM_REQUEST 1u
+#define CIUKI_POWER_SYSTEM_STATUS 2u
+#define CIUKI_POWER_SYSTEM_CANCEL 3u
+#define CIUKI_POWER_SYSTEM_CLAIM 4u
+#define CIUKI_POWER_SYSTEM_DONE 5u
+#define CIUKI_POWER_SYSTEM_IDLE 0u
+#define CIUKI_POWER_SYSTEM_POSTED 1u
+#define CIUKI_POWER_SYSTEM_RUNNING 2u
+#define CIUKI_POWER_SYSTEM_ENDED 3u
+#define CIUKI_POWER_SYSTEM_DIRECT 1u
+#define CIUKI_POWER_SYSTEM_DESKTOP 2u
+#define CIUKI_POWER_SYSTEM_CLAIM_MS 10000u
+struct ciuki_power_system {
+    uint32_t version;
+    uint32_t size;
+    uint32_t op;
+```
+
+CIUKI_POWER_SYSTEM_REQUEST..DONE
+
+```c
+uint32_t action;
+```
+
+REQUEST in, CLAIM/STATUS out: CIUKI_POWER_STANDBY or CIUKI_POWER_HIBERNATE
+
+```c
+uint32_t serial;
+```
+
+REQUEST/CLAIM out; STATUS/CANCEL/DONE in
+
+```c
+uint32_t state;
+```
+
+out: CIUKI_POWER_SYSTEM_IDLE..ENDED
+
+```c
+uint32_t route;
+```
+
+out: CIUKI_POWER_SYSTEM_DIRECT or DESKTOP
+
+```c
+int32_t result;
+```
+
+DONE in; out once ENDED: 0 or a negative errno
+
+```c
+uint32_t console_session;
+```
+
+out: the console session id, 0 nobody logged on
+
+```c
+uint32_t console_uid;
+```
+
+out: its user, CIUKI_UID_INVALID when none
+
+```c
+uint32_t console_state;
+```
+
+out: 0, CIUKI_SECURITY_CONSOLE_TRUSTED or CIUKI_SECURITY_CONSOLE_USER
+
+```c
+uint32_t requester_uid;
+```
+
+out
+
+```c
+uint32_t requester_pid;
+```
+
+out
+
+```c
+uint32_t reserved[3];
+};
+```
+
 fx-idlework2: session state change readiness, /dev/session (read-only,
 any native client). poll() reports POLLIN while the description has not
 read the current serials (the fx-26 model of /dev/mixer and /dev/media).
@@ -12927,7 +13043,7 @@ SPDX-License-Identifier: MIT
 #ifndef CIUKI_USER_POWER_H
 #define CIUKI_USER_POWER_H
 #include <ciuki/abi.h>
-#define __CIUKI_POWER_VERSION__ 3
+#define __CIUKI_POWER_VERSION__ 4
 ```
 
 action: CIUKI_POWER_REBOOT, CIUKI_POWER_OFF, CIUKI_POWER_QUERY,
@@ -13004,6 +13120,18 @@ version/size.
 ```c
 int ciuki_backlight_get(struct ciuki_backlight *backlight);
 int ciuki_backlight_set(struct ciuki_backlight *backlight, uint32_t level);
+```
+
+fx-sshfix round 2 (version 4): the system power manager's sleep request
+(call 73 CIUKI_POWER_SYSTEM, abi.h): `request->op` REQUEST, STATUS,
+CANCEL (an administrator of the SSH service's lineage) or CLAIM, DONE
+(the console session's desktop). Sets version/size and clears `reserved`;
+the record holds the request's state on return. -1 with errno EPERM,
+EINVAL, ENOTSUP, EBUSY, ENOENT, or EINVAL from a kernel without the
+operation.
+
+```c
+int ciuki_power_system(struct ciuki_power_system *request);
 #endif
 ```
 

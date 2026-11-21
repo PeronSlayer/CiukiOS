@@ -12,9 +12,16 @@ static char remote_record[256];
 static unsigned bridge_records;
 static char bridge_record[256];
 static unsigned reclaim_records;   /* fx-sshfix: "slot reclaimed for a new logon" */
+static unsigned power_records;     /* fx-sshfix round 2: "[power] system ..." */
+static char power_record[256];
 void klog(const char *format, ...)
 {
     if (strstr(format,"slot reclaimed for a new logon")) reclaim_records++;
+    if (!strncmp(format,"[power] system",14)) {
+        va_list args;va_start(args,format);
+        vsnprintf(power_record,sizeof(power_record),format,args);
+        va_end(args);power_records++;return;
+    }
     if (!strncmp(format,"[security] console bridge refused",33)) { /* fx-sshcmd */
         va_list args;va_start(args,format);
         vsnprintf(bridge_record,sizeof(bridge_record),format,args);
@@ -1918,6 +1925,223 @@ static void test_security_remote_sshfix(struct proc_thread *logon)
     proc_set_file_ops(0);
     puts("fx-sshfix H01 remote session review: membership at spawn, ESRCH for a session ended before the spawn, no rights during the grace, STOPPING member re-interrupted at the grace and forced 5 s later as a contained leftover re-interrupted every 5 s, an ending session never refuses a logon (grace reconnect, four stuck sessions, full table reclaimed), LOGON's own end reason, audited operation-20 refusals, rate-limited audit lines, session of each process in call 70 PASS");
 }
+/* fx-sshfix round 2 (docs/design/ssh-admin.md 5.9): the system power
+ * manager's sleep request (call 73 SYSTEM, proc/power_system.c) in every
+ * console state: nobody logged on (the kernel sleeps), the requester's own
+ * console session unlocked and locked, another user's session unlocked and
+ * locked (its desktop claims, runs the sequence and reports), a console
+ * session starting or ending (EBUSY); authority (EPERM for every process
+ * outside the SSH service's administrators, rate limited), one request at a
+ * time, capability, claim timeout, withdrawal, the desktop's end, the sleep
+ * recorded without a report, every action in the kernel log. */
+#include "../../../src/kernel/proc/power_system.c"
+static unsigned psys_signals, psys_sleeps;
+static uint32_t psys_caps=CIUKI_POWER_CAN_STANDBY|CIUKI_POWER_CAN_HIBERNATE, psys_slept_action;
+static int32_t psys_sleep_result;
+void session_event_signal(enum session_source source) { if (source==SESSION_POWER) psys_signals++; }
+uint32_t power_sleep_capabilities(void) { return psys_caps; }
+int32_t power_sleep_now(uint32_t action) { psys_sleeps++; psys_slept_action=action; return psys_sleep_result; }
+#define PSYS_RECORD (SEC_ARGS + 0x900)
+static int psys_call(struct proc_thread *t, uint32_t op, uint32_t action, uint32_t serial, int32_t result, struct ciuki_power_system *out)
+{
+    struct ciuki_power_system r={.version=1,.size=64,.op=op,.action=action,.serial=serial,.result=result};
+    desktop_select(t);
+    CHECK(!ua_write(t->process->memory,PSYS_RECORD,&r,sizeof(r)));
+    int e=power_system_call(PSYS_RECORD,sizeof(r));
+    if (!e && out) CHECK(!ua_read(t->process->memory,out,PSYS_RECORD,sizeof(*out)));
+    return e;
+}
+/* A console session of `uid` with its w32srv and desktop; `state` its console. */
+static uint32_t psys_session(struct proc_thread *logon, uint32_t uid, uint32_t state, struct process **desktop, struct process **server)
+{
+    expected_uid=uid;
+    struct ciuki_credential c=standard(uid); struct ciuki_security_profile p=profile_for(uid);
+    uint32_t cid; CHECK(!security_session_create(&c,&p,&cid));
+    struct ciuki_security_launch w,d;
+    CHECK(!launch_call(logon,cid,2,&w) && !launch_call(logon,cid,1,&d));
+    *desktop=proc_find(d.pid); *server=proc_find(w.pid); CHECK(*desktop && *server);
+    session_find(cid)->console.state=state;
+    return cid;
+}
+static void test_power_system(struct proc_thread *logon)
+{
+    struct process *sshd; (void)role_fixture(CIUKI_SECURITY_ROLE_SSHD,&sshd);
+    sshd->actions[SIGCHLD].handler=SIG_IGN;
+    const struct ciuki_file_ops ops={.open=security_image_open};proc_set_file_ops(&ops);
+    struct ciuki_credential admin=remote_admin(1000);
+    struct ciuki_security_remote record=remote_record_for("192.0.2.10");
+    struct process *connection=ssh_connection(sshd); struct proc_thread *ct=process_thread(connection);
+    int id=remote_create_call(ct,&admin,&record); CHECK(id>0);
+    struct process *member=remote_member(ct,1000,(uint32_t)id); struct proc_thread *mt=process_thread(member);
+    struct ciuki_power_system r; char expected[256]; unsigned records;
+    g_ticks+=PSYS_LIMIT_MS; psys_limit.lines=0;
+
+    /* The record: version, size, reserved, operation. */
+    { struct ciuki_power_system bad={.version=2,.size=64,.op=1,.action=CIUKI_POWER_STANDBY};
+      desktop_select(mt); CHECK(!ua_write(member->memory,PSYS_RECORD,&bad,64)); CHECK(power_system_call(PSYS_RECORD,64)==-EINVAL);
+      bad.version=1; bad.reserved[2]=1; CHECK(!ua_write(member->memory,PSYS_RECORD,&bad,64)); CHECK(power_system_call(PSYS_RECORD,64)==-EINVAL);
+      CHECK(power_system_call(PSYS_RECORD,60)==-EINVAL); }
+    CHECK(psys_call(mt,9,CIUKI_POWER_STANDBY,0,0,&r)==-EINVAL);
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_OFF,0,0,&r)==-EINVAL && strstr(power_record,"neither stand by nor hibernate"));
+
+    /* Authority: only the SSH service's administrators (LOGON, a console
+     * desktop, the console's w32srv refused), every refusal audited. */
+    records=power_records;
+    CHECK(psys_call(logon,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EPERM && power_records==records+1);
+    snprintf(expected,sizeof(expected),"[power] system request refused: op=1 uid=0 pid=%u error=%d: not an administrator of the SSH service",
+             logon->process->pid,-EPERM);
+    CHECK(!strcmp(power_record,expected) && !psys_sleeps);
+
+    /* 1. Nobody logged on: the kernel sleeps itself and the call returns after the resume. */
+    records=power_records;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r));
+    CHECK(r.route==CIUKI_POWER_SYSTEM_DIRECT && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result && r.serial && !r.console_session &&
+          r.console_uid==CIUKI_UID_INVALID && !r.console_state && r.requester_uid==1000 && r.requester_pid==member->pid);
+    CHECK(psys_sleeps==1 && psys_slept_action==CIUKI_POWER_STANDBY && power_records==records+2 && !psys_signals);
+    snprintf(expected,sizeof(expected),"[power] system standby request %u result=0",r.serial);
+    CHECK(!strcmp(power_record,expected));
+    uint32_t serial=r.serial;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result && r.serial==serial);
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial+7,0,&r)==-ENOENT);
+    psys_sleep_result=-EIO;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_HIBERNATE,0,0,&r) && r.route==CIUKI_POWER_SYSTEM_DIRECT &&
+          r.result==-EIO && psys_slept_action==CIUKI_POWER_HIBERNATE && r.serial==serial+1);
+    psys_sleep_result=0;
+    /* Capability: QUERY's bit, before any state changes. */
+    psys_caps=CIUKI_POWER_CAN_STANDBY;
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_HIBERNATE,0,0,&r)==-ENOTSUP && strstr(power_record,"hibernation is not supported"));
+    psys_caps=0; CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-ENOTSUP);
+    psys_caps=CIUKI_POWER_CAN_STANDBY|CIUKI_POWER_CAN_HIBERNATE; CHECK(psys_sleeps==2);
+
+    /* 2. The requester's own console session, locked (or at the logon,
+     * unlock or Ctrl+Alt+Del screen): posted to its desktop. */
+    security_set_grant_ops(&fake_grants);
+    struct process *desktop,*server;
+    uint32_t cid=psys_session(logon,1000,CIUKI_SECURITY_CONSOLE_TRUSTED,&desktop,&server);
+    struct proc_thread *dt=process_thread(desktop), *wt=process_thread(server);
+    CHECK(security_device_desktop(desktop) && !security_device_desktop(server));
+    unsigned signals=psys_signals; records=power_records;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r));
+    CHECK(r.route==CIUKI_POWER_SYSTEM_DESKTOP && r.state==CIUKI_POWER_SYSTEM_POSTED && r.console_session==cid && r.console_uid==1000 &&
+          r.console_state==CIUKI_SECURITY_CONSOLE_TRUSTED && psys_signals==signals+1 && psys_sleeps==2 && power_records==records+1);
+    serial=r.serial;
+    snprintf(expected,sizeof(expected),"[power] system standby request %u by uid=1000 pid=%u: console session=%u uid=1000 locked, asked the console desktop pid=%u",
+             serial,member->pid,cid,desktop->pid);
+    CHECK(!strcmp(power_record,expected));
+    /* One request at a time. */
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_HIBERNATE,0,0,&r)==-EBUSY && strstr(power_record,"another system power request is running"));
+    /* Only the console session's desktop claims it. */
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r)==-EPERM && strstr(power_record,"not the console session's desktop"));
+    CHECK(psys_call(wt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r)==-EPERM);
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EPERM);   /* the desktop is not a requester */
+    records=power_records;
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r) && r.state==CIUKI_POWER_SYSTEM_RUNNING && r.serial==serial &&
+          r.action==CIUKI_POWER_STANDBY && r.requester_uid==1000 && power_records==records+1);
+    snprintf(expected,sizeof(expected),"[power] system standby request %u taken by the console desktop pid=%u",serial,desktop->pid);
+    CHECK(!strcmp(power_record,expected));
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r)==-ENOENT);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_RUNNING);
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_CANCEL,0,serial,0,&r)==-EBUSY);   /* the desktop runs it */
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r)==-EPERM);
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial+1,0,&r)==-ENOENT && psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,5,&r)==-EINVAL);
+    /* The desktop's own call 73 STANDBY is recorded, then its report ends it. */
+    records=power_records;
+    power_system_slept(server,CIUKI_POWER_STANDBY,0); CHECK(power_records==records);
+    power_system_slept(desktop,CIUKI_POWER_STANDBY,0); CHECK(power_records==records+1 && strstr(power_record,"called standby result=0"));
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result);
+    snprintf(expected,sizeof(expected),"[power] system standby request %u result=0: reported by the console desktop",serial);
+    CHECK(!strcmp(power_record,expected));
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result);
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r)==-ENOENT);
+
+    /* 3. The same session unlocked: Hibernate; a program refused. */
+    session_find(cid)->console.state=CIUKI_SECURITY_CONSOLE_USER;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_HIBERNATE,0,0,&r) && r.console_state==CIUKI_SECURITY_CONSOLE_USER &&
+          r.state==CIUKI_POWER_SYSTEM_POSTED && strstr(power_record,"uid=1000 unlocked, asked the console desktop"));
+    serial=r.serial;
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r) && r.action==CIUKI_POWER_HIBERNATE);
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,-ECANCELED,&r) && r.result==-ECANCELED);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.result==-ECANCELED);
+    /* Not claimed within CLAIM_MS: ETIMEDOUT at the requester's next look. */
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)); serial=r.serial;
+    g_ticks+=CIUKI_POWER_SYSTEM_CLAIM_MS-1;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_POSTED);
+    g_ticks+=1;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && r.result==-ETIMEDOUT &&
+          strstr(power_record,"did not take the request"));
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r)==-ENOENT);
+    /* Withdrawn before the claim (Ctrl+C). */
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)); serial=r.serial;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_CANCEL,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && r.result==-ECANCELED &&
+          strstr(power_record,"cancelled by the requester"));
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r)==-ENOENT);
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_CANCEL,0,serial,0,&r)==-EALREADY);   /* ended: STATUS tells how */
+    /* Claimed, slept, never reported: the sleep's result after 30 s awake;
+     * claimed and neither slept nor reported: ETIMEDOUT after 120 s. */
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)); serial=r.serial;
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r));
+    power_system_slept(desktop,CIUKI_POWER_STANDBY,-EIO);
+    g_ticks+=PSYS_SLEPT_MS-1; CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_RUNNING);
+    g_ticks+=1; CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && r.result==-EIO);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)); serial=r.serial;
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r));
+    g_ticks+=PSYS_RUNNING_MS; CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.result==-ETIMEDOUT &&
+                                   strstr(power_record,"did not finish its sequence"));
+    /* Another administrator's REMOTE session cannot read or withdraw it. */
+    struct process *other_connection=ssh_connection(sshd); struct proc_thread *oct=process_thread(other_connection);
+    struct ciuki_credential other_admin=remote_admin(1010);
+    int other=remote_create_call(oct,&other_admin,&record); CHECK(other>0);
+    struct process *other_member=remote_member(oct,1010,(uint32_t)other); struct proc_thread *omt=process_thread(other_member);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)); serial=r.serial;
+    CHECK(psys_call(omt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r)==-EPERM && strstr(power_record,"not the requester"));
+    CHECK(psys_call(omt,CIUKI_POWER_SYSTEM_CANCEL,0,serial,0,&r)==-EPERM);
+    /* The desktop ends before it takes the request: EPIPE. */
+    g_current=&controller; proc_stop(desktop,0,0);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && r.result==-EPIPE);
+    /* 4. The console session ending (CLOSING): EBUSY until it is gone. */
+    CHECK(session_find(cid)->state==CIUKI_SECURITY_SESSION_CLOSING);
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EBUSY && strstr(power_record,"starting or ending"));
+    retire(cid); proc_collect();
+
+    /* 5. Another user's console session (uid 1001), unlocked and locked:
+     * its desktop claims and reports; the requester stays uid 1000. */
+    for (unsigned locked=0;locked<2;locked++) {
+        cid=psys_session(logon,1001,locked ? CIUKI_SECURITY_CONSOLE_TRUSTED : CIUKI_SECURITY_CONSOLE_USER,&desktop,&server);
+        dt=process_thread(desktop);
+        CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r) && r.state==CIUKI_POWER_SYSTEM_POSTED &&
+              r.console_session==cid && r.console_uid==1001 && r.console_state==(locked ? CIUKI_SECURITY_CONSOLE_TRUSTED : CIUKI_SECURITY_CONSOLE_USER));
+        snprintf(expected,sizeof(expected),"console session=%u uid=1001 %s, asked the console desktop pid=%u",cid,locked ? "locked" : "unlocked",desktop->pid);
+        CHECK(strstr(power_record,expected));
+        serial=r.serial;
+        CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r) && r.requester_uid==1000 && r.serial==serial);
+        power_system_slept(desktop,CIUKI_POWER_STANDBY,0);
+        CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r));
+        CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result);
+        retire(cid); proc_collect();
+    }
+    CHECK(psys_sleeps==2);   /* the desktops slept, never the kernel's own path */
+    /* 6. A console session starting (LOGON has not launched its desktop): EBUSY. */
+    { expected_uid=1000; struct ciuki_credential c=standard(1000); struct ciuki_security_profile p=profile_for(1000);
+      CHECK(!security_session_create(&c,&p,&cid));
+      CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EBUSY && strstr(power_record,"starting or ending"));
+      retire(cid); }
+    /* Nobody again: the kernel's own path. */
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r) && r.route==CIUKI_POWER_SYSTEM_DIRECT && psys_sleeps==3);
+
+    /* Refusals anyone can cause are rate limited: 10 per 5 s, then one line. */
+    g_ticks+=PSYS_LIMIT_MS; CHECK(psys_call(logon,CIUKI_POWER_SYSTEM_STATUS,0,1,0,&r)==-EPERM);
+    records=power_records;
+    for (unsigned i=0;i<15;i++) CHECK(psys_call(logon,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EPERM);
+    CHECK(power_records==records+PSYS_LIMIT_BURST-1);
+    g_ticks+=PSYS_LIMIT_MS; CHECK(psys_call(logon,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EPERM);
+    CHECK(power_records==records+PSYS_LIMIT_BURST+1 && strstr(power_record,"not an administrator of the SSH service"));
+
+    security_set_grant_ops(0);
+    stop_collect(other_member); stop_collect(member); remote_poll(); CHECK(!remote_find((uint32_t)id) && !remote_find((uint32_t)other));
+    stop_collect(other_connection); stop_collect(connection); stop_collect(sshd);
+    proc_set_file_ops(0);
+    puts("fx-sshfix round 2 H01 system power request: nobody logged on (the kernel sleeps), own session locked and unlocked, another user's session unlocked and locked (the console desktop claims, sleeps, reports), session starting or ending EBUSY, authority, one at a time, capability, claim timeout, withdrawal, desktop end, unreported sleep, audit and rate limit PASS");
+}
 static void test_critical_role_exit(struct proc_thread *logon)
 {
     security_set_grant_ops(&fake_grants);expected_uid=1460;
@@ -1961,7 +2185,7 @@ int main(void)
     test_security_records(system);test_security_templates(system);test_security_inheritance(system);
     test_security_channels(system);test_security_failure(system);test_security_handoff(system);
     test_security_inherited_close(system);
-    test_security_spawn(system);test_security_remote_spawn(system);test_security_remote_session(system);test_security_remote_sshfix(system);test_security_retention(system);
+    test_security_spawn(system);test_security_remote_spawn(system);test_security_remote_session(system);test_security_remote_sshfix(system);test_power_system(system);test_security_retention(system);
     test_security_boot_service(system);
     test_amendment_environment(system); test_amendment_launch(system); test_amendment_service(system);
     test_amendment_restart_matrix(&system); system_process=system->process;

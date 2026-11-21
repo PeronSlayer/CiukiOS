@@ -20,6 +20,7 @@ extern int32_t display_syscall(struct trap_frame *) __attribute__((weak));
 extern int32_t power_syscall(uint32_t action) __attribute__((weak));
 extern int32_t power_status_query(uint32_t address, uint32_t bytes) __attribute__((weak));
 extern int32_t power_record_call(uint32_t action, uint32_t address, uint32_t bytes) __attribute__((weak));
+extern int32_t power_system_call(uint32_t address, uint32_t bytes) __attribute__((weak)); /* fx-sshfix round 2 */
 /* fx-powerdisp: the panel backlight record (core/backlight.c). */
 extern int32_t backlight_record_call(uint32_t action, uint32_t address, uint32_t bytes) __attribute__((weak));
 extern int32_t dosvm_client_syscall(struct trap_frame *) __attribute__((weak));
@@ -204,6 +205,8 @@ static void syscall_dispatch_inner(struct trap_frame *tf)
             /* fx-powerdisp: any native client reads and sets the backlight */
             tf->ebx == CIUKI_POWER_BRIGHTNESS || tf->ebx == CIUKI_POWER_BRIGHTNESS_SET ?
             (backlight_record_call ? backlight_record_call(tf->ebx, tf->ecx, tf->edx) : -ENOSYS) :
+            /* fx-sshfix round 2: the system power manager's sleep request */
+            tf->ebx == CIUKI_POWER_SYSTEM ? (power_system_call ? power_system_call(tf->ecx, tf->edx) : -ENOSYS) :
             (power_syscall ? power_syscall(tf->ebx) : -ENOSYS);
         break;
     case CIUKI_SYS_UNAME:

@@ -40,5 +40,11 @@ int main(void)
     assert(!ciuki_power(CIUKI_POWER_CANCEL_END_SESSION) && called==73 && action==13 && !address && !bytes);
     result=(uint32_t)-EBUSY;
     assert(ciuki_power(CIUKI_POWER_CANCEL_END_SESSION)==-1 && errors._errno==EBUSY);
-    puts("PASS power SDK: exact call/extent/header, errno and capability query; G11 EVENTS, POLICY, STANDBY"); return 0;
+    /* fx-sshfix round 2: the system power request record. */
+    struct ciuki_power_system s={.op=CIUKI_POWER_SYSTEM_REQUEST,.action=CIUKI_POWER_HIBERNATE,.reserved={1,2,3}}; result=0;
+    assert(!ciuki_power_system(&s) && called==73 && action==16 && bytes==64 && address==CU_PTR(&s));
+    assert(s.version==1 && s.size==64 && !s.reserved[0] && !s.reserved[1] && !s.reserved[2] && s.op==1 && s.action==11);
+    result=(uint32_t)-EPERM; assert(ciuki_power_system(&s)==-1 && errors._errno==EPERM);
+    errors._errno=0; assert(ciuki_power_system(NULL)==-1 && errors._errno==EINVAL);
+    puts("PASS power SDK: exact call/extent/header, errno and capability query; G11 EVENTS, POLICY, STANDBY; fx-sshfix SYSTEM"); return 0;
 }

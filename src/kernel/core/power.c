@@ -864,6 +864,7 @@ static int power_force(bool off, uint32_t pid)
 /* Session desktop coordinates local actions, including Guest. SYSTEM Setup
  * and the fixed logon roles have their separate, bounded power routes. */
 extern bool security_sshd_lineage(const struct process *) __attribute__((weak)); /* fx-ota ssh */
+#include <ciuki/power_system.h>   /* fx-sshfix round 2: power_sleep_now, power_system_slept */
 static bool power_authorized(const struct process *caller)
 {
     /* fx-ota ssh: the SSH service lineage (reboot/shutdown commands of the
@@ -989,6 +990,29 @@ int32_t power_record_call(uint32_t action, uint32_t address, uint32_t bytes)
     return copy_to_user(address, &p, sizeof(p));
 }
 #endif
+/* The body of call 73 STANDBY, CANCEL_STANDBY and HIBERNATE: one power
+ * transition at a time, never after the stop latch. fx-sshfix round 2: also
+ * the system power manager's own sleep when nobody is logged on
+ * (proc/power_system.c), with QUERY's sleep capability bits. */
+static int32_t power_sleep_run(uint32_t action, bool *ran)
+{
+    if (action != CIUKI_POWER_STANDBY && action != CIUKI_POWER_CANCEL_STANDBY && action != CIUKI_POWER_HIBERNATE) return -EINVAL;
+    uint32_t f=irq_save(); bool busy=power_running || power_progress;
+    if (!busy) power_running=true;
+    irq_restore(f);
+    if (busy) return -EBUSY;
+    if (ran) *ran=true;
+    int e=action==CIUKI_POWER_CANCEL_STANDBY ? power_source_cancel_standby() :
+        action==CIUKI_POWER_HIBERNATE ? power_source_hibernate() : power_standby();
+    f=irq_save(); power_running=false; irq_restore(f);
+    return e;
+}
+int32_t power_sleep_now(uint32_t action) { return power_sleep_run(action, 0); }
+int32_t power_syscall(uint32_t action);
+uint32_t power_sleep_capabilities(void)
+{
+    return (uint32_t)power_syscall(CIUKI_POWER_QUERY) & (CIUKI_POWER_CAN_STANDBY | CIUKI_POWER_CAN_HIBERNATE);
+}
 int32_t power_syscall(uint32_t action)
 {
     struct process *caller = proc_current();
@@ -1017,13 +1041,11 @@ int32_t power_syscall(uint32_t action)
         return busy ? -EBUSY : 0;
     }
     if (action == CIUKI_POWER_STANDBY || action == CIUKI_POWER_CANCEL_STANDBY || action == CIUKI_POWER_HIBERNATE) {
-        uint32_t f=irq_save(); bool busy=power_running || power_progress;
-        if (!busy) power_running=true;
-        irq_restore(f);
-        if (busy) return -EBUSY;
-        int e=action==CIUKI_POWER_CANCEL_STANDBY ? power_source_cancel_standby() :
-            action==CIUKI_POWER_HIBERNATE ? power_source_hibernate() : power_standby();
-        f=irq_save(); power_running=false; irq_restore(f);
+        bool ran = false;
+        int32_t e = power_sleep_run(action, &ran);
+        /* fx-sshfix round 2: the system power request this desktop claimed
+         * (proc/power_system.c) learns that its sleep ran and how it ended. */
+        if (ran && action != CIUKI_POWER_CANCEL_STANDBY && power_system_slept) power_system_slept(caller, action, e);
         return e;
     }
     /* fx-reboot-busy (Windows XP SeShutdownPrivilege): Guest never, a remote
