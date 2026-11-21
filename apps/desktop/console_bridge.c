@@ -30,9 +30,16 @@ int desk_bridge_validate(const struct desk_bridge_request *q)
     switch (q->op) {
     case DESK_BRIDGE_LAUNCH: {
         const char *name = q->program;
+        for (const unsigned char *p = (const unsigned char *)q->argument; *p; p++) if (*p < 32 || *p == 127) return -EINVAL;
+        /* fx-sshfix L6: the shell's open of one absolute path or URL (the
+         * desktop's shell_open_path rules: '/', a drive letter, http(s)). */
+        if (!strcmp(name, DESK_BRIDGE_SHELL_OPEN)) {
+            const char *a = q->argument;
+            int drive = ((a[0] >= 'A' && a[0] <= 'Z') || (a[0] >= 'a' && a[0] <= 'z')) && a[1] == ':' && (a[2] == '\\' || a[2] == '/');
+            return a[0] == '/' || drive || !strncmp(a, "http://", 7) || !strncmp(a, "https://", 8) ? 0 : -EINVAL;
+        }
         if (!strncmp(name, "/Programs/", 10)) name += 10;
         if (!*name || strpbrk(name, "/\\ \t")) return -EINVAL;
-        for (const unsigned char *p = (const unsigned char *)q->argument; *p; p++) if (*p < 32 || *p == 127) return -EINVAL;
         return 0;
     }
     case DESK_BRIDGE_DISPLAY: return q->values[0] && q->values[0] <= 0xffffu ? 0 : -EINVAL;
@@ -46,11 +53,22 @@ int desk_bridge_validate(const struct desk_bridge_request *q)
 /* A connection and its CSC1 request frame being reassembled (the kernel
  * delivers a service body in fragments of CIUKI_SECURITY_SERVICE_FRAGMENT_MAX). */
 struct bridge_client { int fd; uint32_t pid, uid, generation; int busy; uint8_t header[64]; uint8_t body[sizeof(struct desk_bridge_request)]; uint32_t got; };
-struct bridge_item { int state; unsigned client; int fd; uint32_t pid, uid; uint8_t header[64]; struct desk_bridge_request q; struct desk_bridge_reply r; };
+struct bridge_item {
+    int state; unsigned client; int fd; uint32_t pid, uid; uint8_t header[64];
+    struct desk_bridge_request q; struct desk_bridge_reply r;
+    uint32_t token;                        /* fx-sshfix L6: deferred LAUNCH */
+    int deferred, early; int32_t early_result;
+    uint64_t waiting_since;
+};
 #define CSC1 0x31435343u   /* the call-101 service frame (apps/logon/logon_proto.c) */
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void wr32(uint8_t *p, uint32_t v) { for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
-enum { ITEM_FREE, ITEM_QUEUED, ITEM_APPLYING, ITEM_DONE };
+enum { ITEM_FREE, ITEM_QUEUED, ITEM_APPLYING, ITEM_DONE, ITEM_WAITING };
+static uint64_t now_ms(void)
+{
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
 struct desk_bridge {
     struct desk_bridge_io io;
     pthread_mutex_t lock;
@@ -59,6 +77,8 @@ struct desk_bridge {
     uint32_t uid;
     struct bridge_client clients[DESK_BRIDGE_CLIENTS];
     struct bridge_item items[DESK_BRIDGE_QUEUE];
+    int applying;          /* fx-sshfix L6: the item apply() is running for, -1 */
+    uint32_t tokens;
 };
 
 static void note(struct desk_bridge *b, const char *format, ...) __attribute__((format(printf, 2, 3)));
@@ -79,7 +99,7 @@ struct desk_bridge *desk_bridge_create(const struct desk_bridge_io *io)
     if (!io || !io->sys || !io->apply) return NULL;
     struct desk_bridge *b = calloc(1, sizeof(*b));
     if (!b) return NULL;
-    b->io = *io; b->listener = -1; b->uid = CIUKI_UID_INVALID;
+    b->io = *io; b->listener = -1; b->uid = CIUKI_UID_INVALID; b->applying = -1;
     pthread_mutex_init(&b->lock, NULL);
     for (unsigned i = 0; i < DESK_BRIDGE_CLIENTS; i++) b->clients[i].fd = -1;
     return b;
@@ -187,6 +207,9 @@ static int read_one(struct desk_bridge *b, unsigned index)
     c->got = 0;
     struct desk_bridge_request q; memcpy(&q, c->body, sizeof(q));
     int e = rd32(c->header + 16) == q.op ? desk_bridge_validate(&q) : -EINVAL;
+    /* fx-sshfix L5: nothing while the console is locked or at the logon
+     * screen, the worker's own operations (FONTS) included. */
+    if (!e && b->io.available) e = b->io.available(b->io.ctx);
     if (e) { refuse(b, c, &q, e); return 1; }
     if (b->io.worker_ops & (1u << q.op)) {
         struct desk_bridge_reply reply; memset(&reply, 0, sizeof(reply));
@@ -202,6 +225,8 @@ static int read_one(struct desk_bridge *b, unsigned index)
     if (it) {
         memset(it, 0, sizeof(*it));
         it->state = ITEM_QUEUED; it->client = index; it->fd = c->fd; it->pid = c->pid; it->uid = c->uid; it->q = q;
+        if (!++b->tokens) b->tokens = 1;
+        it->token = b->tokens;
         memcpy(it->header, c->header, 64);
         c->busy = 1;
     }
@@ -213,9 +238,12 @@ static int read_one(struct desk_bridge *b, unsigned index)
 static int reply_done(struct desk_bridge *b)
 {
     int done = 0;
+    uint64_t now = now_ms();
     pthread_mutex_lock(&b->lock);
     for (unsigned i = 0; i < DESK_BRIDGE_QUEUE; i++) {
         struct bridge_item *it = &b->items[i];
+        /* fx-sshfix L6: a deferred launch that never completed. */
+        if (it->state == ITEM_WAITING && now - it->waiting_since >= DESK_BRIDGE_DEFER_MS) { it->r.result = -ETIMEDOUT; it->state = ITEM_DONE; }
         if (it->state != ITEM_DONE) continue;
         struct bridge_client *c = &b->clients[it->client];
         if (c->fd == it->fd && c->pid == it->pid) { send_reply(b, c->fd, it->header, &it->r); c->busy = 0; }
@@ -254,23 +282,66 @@ unsigned desk_bridge_drain(struct desk_bridge *b)
         if (!take) continue;
         struct desk_bridge_reply r; memset(&r, 0, sizeof(r));
         r.magic = DESK_BRIDGE_MAGIC; r.version = DESK_BRIDGE_VERSION; r.op = q.op; r.serial = q.serial;
-        b->io.apply(b->io.ctx, &q, &r);
+        /* fx-sshfix L5: the console may have been locked since the worker
+         * read the request. */
+        int refused = b->io.available ? b->io.available(b->io.ctx) : 0;
+        if (refused) r.result = refused;
+        else { b->applying = (int)i; b->io.apply(b->io.ctx, &q, &r); b->applying = -1; }
         r.magic = DESK_BRIDGE_MAGIC; r.version = DESK_BRIDGE_VERSION; r.op = q.op; r.serial = q.serial;
         pthread_mutex_lock(&b->lock);
-        it->r = r; it->state = ITEM_DONE;
+        if (it->early) r.result = it->early_result;
+        it->r = r;
+        it->state = it->deferred && !it->early ? ITEM_WAITING : ITEM_DONE;
+        if (it->state == ITEM_WAITING) it->waiting_since = now_ms();
         pthread_mutex_unlock(&b->lock);
         applied++;
     }
     return applied;
 }
-/* True while a request waits for the frame thread or for its reply. */
+uint32_t desk_bridge_token(struct desk_bridge *b)
+{
+    if (!b || b->applying < 0) return 0;
+    pthread_mutex_lock(&b->lock);
+    uint32_t token = b->items[b->applying].token;
+    pthread_mutex_unlock(&b->lock);
+    return token;
+}
+void desk_bridge_defer(struct desk_bridge *b)
+{
+    if (!b || b->applying < 0) return;
+    pthread_mutex_lock(&b->lock);
+    b->items[b->applying].deferred = 1;
+    pthread_mutex_unlock(&b->lock);
+}
+void desk_bridge_complete(struct desk_bridge *b, uint32_t token, int32_t result)
+{
+    if (!b || !token) return;
+    /* The worker sends the reply at its next step (it polls every 100 ms
+     * while a deferred launch waits, pending()). */
+    pthread_mutex_lock(&b->lock);
+    for (unsigned i = 0; i < DESK_BRIDGE_QUEUE; i++) {
+        struct bridge_item *it = &b->items[i];
+        if (it->token != token) continue;
+        if (it->state == ITEM_WAITING) { it->r.result = result; it->state = ITEM_DONE; }
+        else if (it->state == ITEM_APPLYING) { it->early = 1; it->early_result = result; }
+        break;
+    }
+    pthread_mutex_unlock(&b->lock);
+}
+/* The worker's poll interval: 15 ms while a request waits for the frame
+ * thread or its reply is ready, 100 ms while only a deferred launch waits,
+ * 1 s when idle. */
 static int pending(struct desk_bridge *b)
 {
-    int any = 0;
+    int ms = 1000;
     pthread_mutex_lock(&b->lock);
-    for (unsigned i = 0; i < DESK_BRIDGE_QUEUE; i++) any |= b->items[i].state != ITEM_FREE;
+    for (unsigned i = 0; i < DESK_BRIDGE_QUEUE; i++) {
+        int state = b->items[i].state;
+        if (state == ITEM_WAITING && ms > 100) ms = 100;
+        else if (state != ITEM_FREE && state != ITEM_WAITING) ms = 15;
+    }
     pthread_mutex_unlock(&b->lock);
-    return any;
+    return ms;
 }
 static void *worker(void *arg)
 {
@@ -281,7 +352,7 @@ static void *worker(void *arg)
         for (unsigned i = 0; i < n; i++) { set[i].fd = fds[i]; set[i].events = POLLIN; set[i].revents = 0; }
         /* A queued request is answered within a frame or two of its drain;
          * idle, the worker sleeps on its descriptors. */
-        if (poll(set, n, pending(b) ? 15 : 1000) < 0 && errno != EINTR) { struct timespec t; t.tv_sec = 0; t.tv_nsec = 100000000; nanosleep(&t, NULL); }
+        if (poll(set, n, pending(b)) < 0 && errno != EINTR) { struct timespec t; t.tv_sec = 0; t.tv_nsec = 100000000; nanosleep(&t, NULL); }
         (void)desk_bridge_step(b);
     }
     return NULL;

@@ -7,7 +7,8 @@ static const char *const tab_labels[TV_PAGES] = { N_("Applications"), N_("Proces
 static const struct du_column app_columns[] = { { N_("Task"), TV_WIDTH-150, 0 }, { N_("Status"), 106, 0 } };
 static const struct du_column proc_columns[TM_COLUMNS] = {
     { N_("Image Name"), 90, 0 }, { "PID", 36, 1 }, { "PPID", 42, 1 },
-    { N_("Threads"), 62, 1 }, { N_("Mem Usage"), 84, 1 }, { "CPU", 40, 1 } };
+    { N_("Threads"), 62, 1 }, { N_("Mem Usage"), 84, 1 }, { "CPU", 40, 1 },
+    { N_("Session"), 70, 0 } };   /* fx-sshfix M2: Console, SSH#n, Services */
 static const int page_widgets[TV_PAGES][18] = {
     { A_APPS, A_END_TASK, A_SWITCH, A_NEW, 0 },
     { A_PROCS, A_END_PROCESS, 0 },

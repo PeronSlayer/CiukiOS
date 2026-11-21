@@ -26,6 +26,7 @@
 #include "../fs/network_runtime.h"
 #pragma weak network_session_restore
 #pragma weak network_session_end
+#pragma weak network_sessions_reap /* fx-sshfix: REMOTE sessions end without this drain */
 
 extern int files_session_console(struct process *, int32_t *) __attribute__((weak));
 extern unsigned dosvm_session_revoke(uint32_t) __attribute__((weak));
@@ -362,4 +363,5 @@ void secure_console_poll(void)
         if (!retained) klog("[security] session drained session=%u passes=%llu", session, drain_passes);
     }
     leftovers_poll();
+    if (network_sessions_reap) network_sessions_reap();
 }

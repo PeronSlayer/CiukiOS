@@ -709,6 +709,7 @@ int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint3
     }
     proc_publish(op->child, a.flags);
     *pid = op->child->pid;
+    if (session) security_remote_member_started(session);   /* fx-sshfix L7 */
     if (klog && session)
         klog("[security] remote session: uid=%u program=%s pid=%u by pid=%u session=%u", cred->uid, op->path, op->child->pid, parent->pid, session);
     else if (klog) klog("[security] remote session: uid=%u program=%s pid=%u by pid=%u", cred->uid, op->path, op->child->pid, parent->pid);

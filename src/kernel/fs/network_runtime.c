@@ -14,7 +14,27 @@ static struct vfs *system_vfs;
 static int policy_load(struct vfs *);
 static fs_lock sessions_lock;
 struct restored_session { struct np_identity id; char profile[64]; };
-static struct restored_session restored[CIUKI_SECURITY_SESSION_MAX];
+/* fx-sshfix: console sessions and the REMOTE logon sessions of SSH (ACTIVE
+ * and ending, security.c REMOTE_SLOTS) each restore their own identity. */
+static struct restored_session restored[CIUKI_SECURITY_SESSION_MAX + 2u * CIUKI_SECURITY_REMOTE_SESSION_MAX];
+#pragma weak security_session_query /* harnesses without security.c reap nothing */
+#pragma weak proc_supervisor
+/* fx-sshfix: releases the identity of every session that has ended. A
+ * console session is released by PID 1's drain when it starts closing
+ * (secure_console.c); a REMOTE session has no drain, so its identity (its
+ * drive mappings and unlocked password list) is released here once the
+ * kernel reports the session DEAD. Called with sessions_lock held. */
+static unsigned reap_locked(void)
+{
+    unsigned released=0;
+    if(!security_session_query || !proc_supervisor || !system_vfs) return 0;
+    for(unsigned i=0;i<ARRAY_SIZE(restored);i++) {
+        uint32_t state=0,id=restored[i].id.session;
+        if(!id || (!security_session_query(proc_supervisor(),id,&state) && state!=CIUKI_SECURITY_SESSION_DEAD)) continue;
+        np_logoff(system_vfs->network,restored[i].id); memset(&restored[i],0,sizeof(restored[i])); released++;
+    }
+    return released;
+}
 struct profile_file { uint32_t magic, version, count; struct np_mapping maps[NP_CONNECTIONS]; };
 static void erase(void *p,size_t n) { volatile uint8_t *s=p; while(n--) *s++=0; }
 static bool terminated(const char *p,size_t n) { while(n--) if(!*p++) return true; return false; }
@@ -185,6 +205,7 @@ int network_session_restore(struct vfs *v,const struct security_subject *subject
        profile.path[0]!='/' || profile.path[1]=='/' || profile.path[profile.path_bytes-1] ||
        strlen(profile.path)+1!=profile.path_bytes)) e=-EACCES;
     unsigned slot=0; while(slot<ARRAY_SIZE(restored) && restored[slot].id.session) slot++;
+    if(!e && slot==ARRAY_SIZE(restored) && reap_locked()) { slot=0; while(slot<ARRAY_SIZE(restored) && restored[slot].id.session) slot++; }
     if(!e && slot==ARRAY_SIZE(restored)) e=-ENFILE;
     if(e) { fs_lock_drop(&sessions_lock); return e; }
     /* The profile comes from the verified session, never from a caller path. */
@@ -236,6 +257,22 @@ void network_session_end(uint32_t session)
         np_logoff(system_vfs->network,restored[i].id); memset(&restored[i],0,sizeof(restored[i]));
     }
     fs_lock_drop(&sessions_lock);
+}
+/* PID 1 (secure_console_poll): the lock is taken only when an entry names a
+ * session that has ended. */
+void network_sessions_reap(void)
+{
+    if(!system_vfs || !security_session_query || !proc_supervisor) return;
+    bool any=false;
+    for(unsigned i=0;i<ARRAY_SIZE(restored) && !any;i++) {
+        uint32_t state=0,id=restored[i].id.session;
+        any=id && (security_session_query(proc_supervisor(),id,&state) || state==CIUKI_SECURITY_SESSION_DEAD);
+    }
+    if(!any) return;
+    fs_lock_take(&sessions_lock);
+    unsigned n=reap_locked();
+    fs_lock_drop(&sessions_lock);
+    if(n) klog("[network] ended session identities released=%u",n);
 }
 struct browse_result { struct ciuki_network_mapping *q;char server[256];unsigned skip;bool found; };
 static int browse_emit(void *ctx,const char *name,const struct np_info *info)

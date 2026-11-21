@@ -91,7 +91,10 @@ static void cfg_key(const struct applet *a, const char *key, char *out, size_t c
 }
 
 /* ---- who is at the console ---- */
-enum { CONSOLE_SAME, CONSOLE_NOBODY, CONSOLE_OTHER };
+/* fx-sshfix L5: CONSOLE_LOCKED, this user's console session behind the
+ * trusted gate (locked, the logon, unlock or Ctrl+Alt+Del screen): the
+ * console bridge acts on nothing then. */
+enum { CONSOLE_SAME, CONSOLE_NOBODY, CONSOLE_OTHER, CONSOLE_LOCKED };
 static int console_state(struct terminal *t, struct term_console_state *c)
 {
     memset(c, 0, sizeof(*c));
@@ -101,8 +104,11 @@ static int console_state(struct terminal *t, struct term_console_state *c)
     if (!c->user[0]) { const char *u = term_getenv(t, "USER"); if (!u) u = getenv("USER"); snprintf(c->user, sizeof(c->user), "%s", u && *u ? u : _("this user")); }
     if (e) { c->console_session_id = 0; return CONSOLE_NOBODY; }
     if (!c->console_session_id || c->console_uid == CIUKI_UID_INVALID) return CONSOLE_NOBODY;
-    return c->console_uid == c->self_uid ? CONSOLE_SAME : CONSOLE_OTHER;
+    if (c->console_uid != c->self_uid) return CONSOLE_OTHER;
+    return c->console_state == CIUKI_SECURITY_CONSOLE_TRUSTED ? CONSOLE_LOCKED : CONSOLE_SAME;
 }
+/* The error of a refused console action: -ENOENT nobody logged on, else -EACCES. */
+static int refusal_error(int who) { return who == CONSOLE_NOBODY ? -ENOENT : -EACCES; }
 static int bridge(struct terminal *t, const struct term_console_state *c, uint32_t op, struct desk_bridge_request *q, struct desk_bridge_reply *r)
 {
     static uint32_t serial;
@@ -110,9 +116,12 @@ static int bridge(struct terminal *t, const struct term_console_state *c, uint32
     q->magic = DESK_BRIDGE_MAGIC; q->version = DESK_BRIDGE_VERSION; q->op = op; q->serial = ++serial;
     memset(r, 0, sizeof(*r));
     int e = h && h->bridge ? h->bridge(h->ctx, c->console_session_id, q, r) : -ENOSYS;
-    if (e) return e;
-    if (r->magic != DESK_BRIDGE_MAGIC || r->op != op || r->serial != q->serial) return -EIO;
-    return r->result;
+    if (!e && (r->magic != DESK_BRIDGE_MAGIC || r->op != op || r->serial != q->serial)) e = -EIO;
+    if (!e) e = r->result;
+    /* fx-sshfix L5: the kernel (CONNECT) or the desktop refused: the console
+     * was locked after this session looked. */
+    if (e == -EACCES) term_write(t, _("The console desktop refused the request: the console is locked or shows the logon screen.\n"));
+    return e;
 }
 static void audit(struct terminal *t, const char *format, ...) __attribute__((format(printf, 2, 3)));
 static void audit(struct terminal *t, const char *format, ...)
@@ -124,6 +133,7 @@ static void audit(struct terminal *t, const char *format, ...)
 static void console_refusal(struct terminal *t, int who, const struct term_console_state *c)
 {
     if (who == CONSOLE_NOBODY) term_write(t, _("Nobody is logged on at the console: there is no desktop to act on.\n"));
+    else if (who == CONSOLE_LOCKED) term_write(t, _("The console is locked or shows the logon screen: unlock it to act on the console desktop.\n"));
     else term_printf(t, _("Another user is logged on at the console: only that user's own remote session can act on the console desktop (%s is not that user).\n"), c->user);
 }
 
@@ -331,6 +341,11 @@ static int deliver(struct terminal *t, uint32_t op, const struct desk_bridge_req
         if (!quiet) term_printf(t, _("The setting is saved; the desktop could not apply it now (%s). It applies the next time %s logs on.\n"), term_strerror(e < 0 ? -e : e), c.user);
         return 1;
     }
+    if (who == CONSOLE_LOCKED) {   /* fx-sshfix L5 */
+        audit(t, "settings %s saved: console locked", desk_bridge_op_name(op));   /* l10n-ignore */
+        if (!quiet) term_printf(t, _("The setting is saved; the console is locked, so it applies the next time %s logs on.\n"), c.user);
+        return 1;
+    }
     if (!quiet) term_printf(t, _("The setting is saved and applies the next time %s logs on.\n"), c.user);
     return 1;
 }
@@ -395,7 +410,7 @@ static int set_cfg(struct terminal *t, const struct applet *a, const char *key, 
 static int volume_set(struct terminal *t, const char *key, const char *value)
 {
     struct term_console_state c; int who = console_state(t, &c);
-    if (who != CONSOLE_SAME) { console_refusal(t, who, &c); return who == CONSOLE_NOBODY ? -ENOENT : -EACCES; }
+    if (who != CONSOLE_SAME) { console_refusal(t, who, &c); return refusal_error(who); }
     struct desk_bridge_request q; struct desk_bridge_reply r; memset(&q, 0, sizeof(q));
     int e = bridge(t, &c, DESK_BRIDGE_QUERY, &q, &r);
     if (e) return e;
@@ -529,9 +544,10 @@ int term_console_power(struct terminal *t, unsigned action)
 {
     if (action < TERM_CONSOLE_STANDBY || action > TERM_CONSOLE_LOGOFF) return -EINVAL;
     struct term_console_state c; int who = console_state(t, &c);
-    if (who == CONSOLE_OTHER || (who == CONSOLE_NOBODY && action == TERM_CONSOLE_LOGOFF)) {
-        console_refusal(t, who, &c); audit(t, "refused console power %u: %s", action, who == CONSOLE_OTHER ? "another user" : "nobody logged on");   /* l10n-ignore */
-        return who == CONSOLE_OTHER ? -EACCES : -ENOENT;
+    if (who == CONSOLE_OTHER || who == CONSOLE_LOCKED || (who == CONSOLE_NOBODY && action == TERM_CONSOLE_LOGOFF)) {
+        console_refusal(t, who, &c);
+        audit(t, "refused console power %u: %s", action, who == CONSOLE_OTHER ? "another user" : who == CONSOLE_LOCKED ? "console locked" : "nobody logged on");   /* l10n-ignore */
+        return refusal_error(who);
     }
     if (who == CONSOLE_NOBODY) return -ENOENT;   /* SHUTDOWN then uses the kernel path */
     struct desk_bridge_request q; struct desk_bridge_reply r; memset(&q, 0, sizeof(q)); q.values[0] = action;
@@ -547,8 +563,9 @@ int term_console_launch(struct terminal *t, const char *program, const char *arg
     struct term_console_state c; int who = console_state(t, &c);
     if (who != CONSOLE_SAME) {
         console_refusal(t, who, &c);
-        audit(t, "refused console launch %s: %s", program, who == CONSOLE_OTHER ? "another user" : "nobody logged on");   /* l10n-ignore */
-        return who == CONSOLE_OTHER ? -EACCES : -ENOENT;
+        audit(t, "refused console launch %s%s%s: %s", program, argument ? " " : "", argument ? argument : "",   /* l10n-ignore */
+              who == CONSOLE_OTHER ? "another user" : who == CONSOLE_LOCKED ? "console locked" : "nobody logged on");
+        return refusal_error(who);
     }
     struct desk_bridge_request q; struct desk_bridge_reply r; memset(&q, 0, sizeof(q));
     if (strlen(program) >= sizeof(q.program) || (argument && strlen(argument) >= sizeof(q.argument))) return -ENAMETOOLONG;
@@ -561,7 +578,7 @@ int term_console_launch(struct terminal *t, const char *program, const char *arg
 int term_console_volume(struct terminal *t, uint32_t left, uint32_t right, uint32_t mute)
 {
     struct term_console_state c; int who = console_state(t, &c);
-    if (who != CONSOLE_SAME) { console_refusal(t, who, &c); return who == CONSOLE_OTHER ? -EACCES : -ENOENT; }
+    if (who != CONSOLE_SAME) { console_refusal(t, who, &c); return refusal_error(who); }
     struct desk_bridge_request q; struct desk_bridge_reply r; memset(&q, 0, sizeof(q));
     q.values[0] = left; q.values[1] = right; q.values[2] = mute;
     int e = bridge(t, &c, DESK_BRIDGE_VOLUME, &q, &r);
@@ -575,7 +592,7 @@ static int fonts_command(struct terminal *t, int n, char **a)
     struct term_console_state c; int who = console_state(t, &c);
     if (who != CONSOLE_SAME) {
         term_write(t, _("Fonts are registered through the console desktop's Fonts folder service.\n"));
-        console_refusal(t, who, &c); return who == CONSOLE_OTHER ? -EACCES : -ENOENT;
+        console_refusal(t, who, &c); return refusal_error(who);
     }
     struct desk_bridge_request q; struct desk_bridge_reply r; memset(&q, 0, sizeof(q));
     if (n <= 3 || same(a[2], "LIST")) {
@@ -607,7 +624,7 @@ static int joystick_command(struct terminal *t, int n, char **a)
     long device = 0;
     if (n == 4 && parse_number(a[3], 0, 15, &device)) return -EINVAL;
     struct term_console_state c; int who = console_state(t, &c);
-    if (who != CONSOLE_SAME) { console_refusal(t, who, &c); return who == CONSOLE_OTHER ? -EACCES : -ENOENT; }
+    if (who != CONSOLE_SAME) { console_refusal(t, who, &c); return refusal_error(who); }
     struct desk_bridge_request q; struct desk_bridge_reply r; memset(&q, 0, sizeof(q));
     struct ciuki_joystick_control j; memset(&j, 0, sizeof(j));
     j.version = 1; j.size = sizeof(j); j.device = (uint32_t)device; j.operation = CIUKI_JOY_QUERY;

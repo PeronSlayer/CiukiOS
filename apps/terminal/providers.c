@@ -49,7 +49,8 @@ static int format(void *ctx,int write,struct ciuki_media_format *r)
 }
 static int net(void *ctx,struct ciuki_net_state *s) { (void)ctx; return device("/dev/net",NET_GET_STATE,s,sizeof(*s)); }
 static int mixer(void *ctx,struct ciuki_mixer_master *s) { (void)ctx; return device("/dev/mixer",MIXER_GET_MASTER,s,sizeof(*s)); }
-static int processes(void *ctx,void *s,unsigned bytes) { (void)ctx; int n=ciuki_proc_list(s,bytes); return n<0 ? -errno : n; }
+/* fx-sshfix M2: with the session of each process (TASKLIST's Session Name/Session#). */
+static int processes(void *ctx,void *s,unsigned bytes) { (void)ctx; int n=ciuki_proc_list_sessions(s,bytes); return n<0 ? -errno : n; }
 static int display(void *ctx,struct ciuki_display_info *s) { (void)ctx; return ciuki_display_query(s); }
 /* G27: ATTRIB, LABEL, VOL and CHKDSK use the same calls as Files (syscall 98 and /dev/media). */
 static int attributes(void *ctx,const char *path,uint32_t value) { (void)ctx; return ciuki_set_attributes(path,value) ? -errno : 0; }

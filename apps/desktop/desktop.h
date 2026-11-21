@@ -426,7 +426,11 @@ int desk_program_insert(struct desk_program *, unsigned *, const char *, const u
 /* fx-8: who asked for a launch, so that a launch completing on the launcher
  * worker reports its result the way the synchronous call did (Windows 9x
  * shell: ShellExecute returns at once, a failure is reported later). */
-enum { DESK_LAUNCH_SHELL, DESK_LAUNCH_RUN, DESK_LAUNCH_GAME, DESK_LAUNCH_AUTOPLAY, DESK_LAUNCH_CLIENT, DESK_LAUNCH_SCHEDULE, DESK_LAUNCH_STARTUP };
+/* fx-sshfix L6: DESK_LAUNCH_BRIDGE, a LAUNCH of the same-user console bridge
+ * (console_bridge_desktop.c); serial is the bridge's token, the outcome goes
+ * back to the SSH client (desk_console_bridge_completed). */
+enum { DESK_LAUNCH_SHELL, DESK_LAUNCH_RUN, DESK_LAUNCH_GAME, DESK_LAUNCH_AUTOPLAY, DESK_LAUNCH_CLIENT, DESK_LAUNCH_SCHEDULE, DESK_LAUNCH_STARTUP,
+       DESK_LAUNCH_BRIDGE };
 struct desk_launch_request {
     unsigned origin;
     char label[48];

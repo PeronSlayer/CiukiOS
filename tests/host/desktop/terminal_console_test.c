@@ -33,18 +33,24 @@ static char audit_log[4096], run_path[FM_PATH], run_line[256];
 static struct ciuki_time_zone zone_state;
 static int64_t local_set_value;
 
+/* fx-sshfix M2: session records (CIUKI_PROC_LIST_SESSIONS) unless
+ * old_records: the version-1 records of a kernel before fx-sshfix. */
+static int old_records;
 static int processes(void *ctx, void *buffer, unsigned size)
 {
-    (void)ctx; assert(size >= sizeof(struct ciuki_proc_system) + 3 * sizeof(struct ciuki_proc_record));
+    (void)ctx; assert(size >= sizeof(struct ciuki_proc_system) + 3 * sizeof(struct ciuki_proc_session_record));
     struct ciuki_proc_system s = {.version = 1, .size = sizeof(s), .records = 3, .processes = 3, .usable_pages = 32768, .free_pages = 16384};
     memcpy(buffer, &s, sizeof(s));
-    static const struct { uint32_t pid, ppid, pages; const char *name; } rows[] = {
-        {42, 2, 77, "/Programs/ciuknote"}, {43, 42, 10, "/Programs/calc"}, {50, 2, 300, "/Programs/desktop"}};
+    static const struct { uint32_t pid, ppid, pages, session, kind; const char *name; } rows[] = {
+        {42, 2, 77, 9, CIUKI_SECURITY_SESSION_KIND_REMOTE, "/Programs/ciuknote"}, {43, 42, 10, 3, CIUKI_SECURITY_SESSION_KIND_CONSOLE, "/Programs/calc"},
+        {50, 2, 300, 0, 0, "/Programs/desktop"}};
     for (unsigned i = 0; i < 3; i++) {
-        struct ciuki_proc_record r = {.version = 1, .size = sizeof(r), .pid = rows[i].pid, .ppid = rows[i].ppid,
-                                      .state = CIUKI_PROC_LIVE, .resident_pages = rows[i].pages};
+        struct ciuki_proc_session_record r = {.version = old_records ? 1 : CIUKI_PROC_SESSION_VERSION,
+                                              .size = old_records ? (uint32_t)sizeof(struct ciuki_proc_record) : (uint32_t)sizeof(r),
+                                              .pid = rows[i].pid, .ppid = rows[i].ppid, .state = CIUKI_PROC_LIVE, .resident_pages = rows[i].pages,
+                                              .session_id = old_records ? 0 : rows[i].session, .session_kind = old_records ? 0 : rows[i].kind};
         snprintf(r.name, sizeof(r.name), "%s", rows[i].name);
-        memcpy((char *)buffer + sizeof(s) + i * sizeof(r), &r, sizeof(r));
+        memcpy((char *)buffer + sizeof(s) + i * r.size, &r, r.size);
     }
     return 3;
 }
@@ -201,10 +207,26 @@ static void test_admin_commands(void)
 {
     char *o;
     assert(single("TASKLIST", &o) == 0);
-    HAS(o, "Image Name"); HAS(o, "ciuknote"); HAS(o, "      42 "); HAS(o, "308 K"); HAS(o, "1,200 K"); free(o);
+    HAS(o, "Image Name                     PID Session Name        Session#    Mem Usage\n"
+           "========================= ======== ================ =========== ============\n");
+    HAS(o, "ciuknote                        42 SSH#9                      9        308 K\n");
+    HAS(o, "calc                            43 Console                    3         40 K\n");
+    HAS(o, "desktop                         50 Services                   0      1,200 K\n");
+    HAS(o, "System Idle Process              0 Services                   0"); free(o);
     assert(single("TASKLIST /FO CSV /NH /FI \"IMAGENAME eq calc\"", &o) == 0);
-    assert(!strcmp(o, "\"calc\",\"43\",\"42\",\"40 K\"\n")); free(o);
-    assert(single("TASKLIST /FO LIST /FI \"PID eq 50\"", &o) == 0); HAS(o, "Image Name:   desktop\nPID:          50\n"); free(o);
+    assert(!strcmp(o, "\"calc\",\"43\",\"Console\",\"3\",\"40 K\"\n")); free(o);
+    assert(single("TASKLIST /FO CSV /FI \"SESSIONNAME eq SSH#9\"", &o) == 0);
+    assert(!strcmp(o, "\"Image Name\",\"PID\",\"Session Name\",\"Session#\",\"Mem Usage\"\n\"ciuknote\",\"42\",\"SSH#9\",\"9\",\"308 K\"\n")); free(o);
+    assert(single("TASKLIST /FO CSV /NH /FI \"SESSION eq 3\"", &o) == 0); assert(!strcmp(o, "\"calc\",\"43\",\"Console\",\"3\",\"40 K\"\n")); free(o);
+    assert(single("TASKLIST /FO CSV /NH /FI \"SESSION ne 0\"", &o) == 0); HAS(o, "\"ciuknote\""); HAS(o, "\"calc\""); assert(!strstr(o, "desktop")); free(o);
+    assert(single("TASKLIST /FI \"SESSION eq x\"", &o) != 0); HAS(o, "ERROR: The search filter cannot be recognized."); free(o);
+    assert(single("TASKLIST /FO LIST /FI \"PID eq 50\"", &o) == 0);
+    HAS(o, "Image Name:   desktop\nPID:          50\nSession Name: Services\nSession#:     0\nMem Usage:    1,200 K\n"); free(o);
+    /* A kernel before fx-sshfix reports no session: both columns empty. */
+    old_records = 1;
+    assert(single("TASKLIST /FO CSV /NH /FI \"IMAGENAME eq calc\"", &o) == 0);
+    assert(!strcmp(o, "\"calc\",\"43\",\"\",\"\",\"40 K\"\n")); free(o);
+    old_records = 0;
     assert(single("TASKLIST /FI \"PID eq 999\"", &o) == 0); HAS(o, "INFO: No tasks"); free(o);
     kills = 0;
     assert(single("TASKKILL /PID 42 /T", &o) == 0);

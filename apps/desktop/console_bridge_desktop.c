@@ -2,7 +2,11 @@
  * fx-sshcmd round 2: the console desktop's side of the same-user console
  * bridge (console_bridge.h). Each request runs the code the desktop already
  * runs for the same action from its own clients and menus:
- *   LAUNCH        desk_task_launch (Start menu, Run, Task Scheduler)
+ *   LAUNCH        desk_task_launch (Start menu, Run, Task Scheduler), or
+ *                 "shell-open": d->open_path, the double-click's shell open
+ *                 (fm_launch_resolve: shortcuts, Win32/DOS programs, PIF,
+ *                 documents by association); the reply carries the outcome
+ *                 (DESK_LAUNCH_BRIDGE, desk_console_bridge_completed)
  *   RELOAD        the Control Panel's DESK_SETTINGS_RELOAD (want_reload)
  *   SOUND_RELOAD  d->sound_request(DESK_SETTINGS_SOUND_RELOAD)
  *   DISPLAY       d->display_set, persisted like the Control Panel's Apply
@@ -28,6 +32,28 @@
 #include <strings.h>
 
 static struct desk_bridge *bridge;
+/* fx-sshfix L5: set by the frame thread (desk_console_bridge_tick): the
+ * user's desktop is up and no desktop gate (the G32 logon or lock screen of
+ * an image without LOGON, a gate scenario) covers it. */
+static int bridge_open;
+/* 0 while requests may run; EACCES while the console is locked or at the
+ * logon screen. Worker and frame thread: the desktop's own state through
+ * bridge_open, the kernel's trusted gate (LOCK, the unlock and Ctrl+Alt+Del
+ * screens, not yet activated) through call 101 REMOTE_SESSION_QUERY of
+ * this console session (console_state, fx-sshfix). A kernel without the
+ * field (0) or the operation leaves the desktop's own state. */
+static int available(void *ctx)
+{
+    (void)ctx;
+    if (!__atomic_load_n(&bridge_open, __ATOMIC_ACQUIRE)) return -EACCES;
+    struct ciuki_security_args a; struct ciuki_security_remote q;
+    memset(&a, 0, sizeof(a)); memset(&q, 0, sizeof(q));
+    a.version = 1; a.size = 64; a.operation = CIUKI_SECURITY_REMOTE_SESSION_QUERY;
+    q.version = 1; q.size = sizeof(q);
+    if (!lgn_client_ciuki.security(lgn_client_ciuki.ctx, &a, NULL, 0, &q, sizeof(q)) &&
+        q.console_state == CIUKI_SECURITY_CONSOLE_TRUSTED) return -EACCES;
+    return 0;
+}
 
 static int font_system(void *ctx, struct ciuki_system_font *r)
 {
@@ -70,11 +96,27 @@ static void apply(void *ctx, const struct desk_bridge_request *q, struct desk_br
 {
     struct desktop *d = ctx;
     if (q->op == DESK_BRIDGE_FONTS) { fonts(q, r); return; }
-    if (!d->shell || d->sh.gate) { r->result = -EAGAIN; return; }   /* logon screen or locked: no user desktop to act on */
+    /* fx-sshfix L5: also checked by available() before every request. */
+    if (!d->shell || d->sh.gate || d->sh.user_gate) { r->result = -EACCES; return; }   /* logon screen or locked */
     switch (q->op) {
-    case DESK_BRIDGE_LAUNCH:
-        r->result = desk_task_launch(d, q->program, q->argument[0] ? q->argument : NULL);
+    case DESK_BRIDGE_LAUNCH: {
+        /* fx-sshfix L6: a registered program by the Start menu's path, or
+         * any path by the double-click's shell open; the reply waits for
+         * the outcome of a launch that is still running. */
+        if (d->power.state) { r->result = -EBUSY; break; }
+        desk_launch_origin(d, DESK_LAUNCH_BRIDGE, NULL);
+        d->launch_request.serial = desk_bridge_token(bridge);
+        d->launch_request.opcode = DESK_LAUNCH;
+        snprintf(d->launch_request.argument, sizeof(d->launch_request.argument), "%s", q->argument);
+        d->launch_deferred = 0;
+        int open = !strcmp(q->program, DESK_BRIDGE_SHELL_OPEN);
+        int result = open ? (d->open_path ? d->open_path(d, q->argument) : -ENOSYS) :
+            desk_task_launch(d, q->program, q->argument[0] ? q->argument : NULL);
+        if (!result && d->launch_deferred) desk_bridge_defer(bridge);
+        memset(&d->launch_request, 0, sizeof(d->launch_request)); d->launch_deferred = 0;
+        r->result = result;
         break;
+    }
     case DESK_BRIDGE_RELOAD:
         if (desk_session_busy(d)) { r->result = -EBUSY; break; }
         d->sh.want_reload |= 1; d->sh.user_reload = 1; r->result = 0;
@@ -132,7 +174,7 @@ int desk_console_bridge_start(struct desktop *d)
 {
     if (bridge) return 0;
     struct desk_bridge_io io = {.ctx = d, .sys = &lgn_client_ciuki, .apply = apply, .log = log_line, .wake = wake,
-                                .worker_ops = 1u << DESK_BRIDGE_FONTS};
+                                .worker_ops = 1u << DESK_BRIDGE_FONTS, .available = available};
     struct desk_bridge *b = desk_bridge_create(&io);
     if (!b) return -ENOMEM;
     int e = desk_bridge_listen(b);
@@ -143,6 +185,11 @@ int desk_console_bridge_start(struct desktop *d)
 }
 void desk_console_bridge_tick(struct desktop *d)
 {
-    (void)d;
+    __atomic_store_n(&bridge_open, d->shell && !d->sh.gate && !d->sh.user_gate, __ATOMIC_RELEASE);   /* fx-sshfix L5 */
     if (bridge) (void)desk_bridge_drain(bridge);
+}
+void desk_console_bridge_completed(struct desktop *d, uint32_t token, int result)
+{
+    (void)d;
+    if (bridge) desk_bridge_complete(bridge, token, result);
 }

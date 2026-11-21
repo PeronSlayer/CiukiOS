@@ -3,6 +3,10 @@
 #pragma weak desk_schedsvc_run
 #pragma weak desk_schedsvc_completed
 #pragma weak desk_schedsvc_exited
+/* fx-sshfix L6: console_bridge_desktop.c; host builds of client.c without it see NULL. */
+struct desktop;
+void desk_console_bridge_completed(struct desktop *, uint32_t token, int result);
+#pragma weak desk_console_bridge_completed
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
 #include <ciuki/present_abi.h>   /* fx-glwindow */
@@ -2439,7 +2443,11 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
              /* fx-bc-fm1: Tools > Find > People... */
              (!strcmp(p.title,"files") && !strcmp(p.argument,"people:")) ||
              desk_files_network_launch(p.title,p.argument));
-        int shell_open = p.opcode==DESK_LAUNCH && (c->program==DESK_APP_FILES || !strcmp(c->application,"printers")) && !c->taskman &&
+        /* fx-sshfix L6: the Terminal's START of a file opens it as a
+         * double-click does (cmd.exe's start uses ShellExecute), the same
+         * path as START over SSH (the console bridge). */
+        int shell_open = p.opcode==DESK_LAUNCH && (c->program==DESK_APP_FILES || c->program==DESK_APP_TERMINAL ||
+                         !strcmp(c->application,"printers")) && !c->taskman &&
                          !strcmp(p.title,"shell-open") && p.argument[0]=='/';
         /* fx-pif: Files' Properties of an MS-DOS program opens its PIF pages
          * (the DOS Box sheet alone, "--settings=<absolute path>"). */
@@ -4196,6 +4204,9 @@ void desk_launch_completed(struct desktop *d, const struct desk_launch_request *
             snprintf(text,sizeof(text),_("'%s' could not be started (error %d)."),r->label[0] ? r->label : name,-result);
             desk_shell_notice(d,_("Games"),text,1);
         }
+        return;
+    case DESK_LAUNCH_BRIDGE:   /* fx-sshfix L6: the SSH client learns the outcome; no notice at the console */
+        if (desk_console_bridge_completed) desk_console_bridge_completed(d, r->serial, result);
         return;
     case DESK_LAUNCH_SCHEDULE:
         if (desk_schedsvc_completed) desk_schedsvc_completed(d, r->serial, result);

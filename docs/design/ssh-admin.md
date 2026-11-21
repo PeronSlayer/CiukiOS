@@ -1,7 +1,7 @@
 # Remote administration over SSH: the command prompt in the session (fx-sshcmd)
 
-Status: implemented on host (fx-sshcmd, 2026-11-21). Section 5 is a contract for the
-lead's review: it changes no kernel code until the lead approves it.
+Status: implemented on host (fx-sshcmd, 2026-11-21). Section 5 is the approved contract
+(5.7); the review findings of fx-sshfix (2026-11-21) change it as recorded in 5.8.
 
 Owner, 2026-11-21: "Via ssh bisogna poter fare tutto sennò che cazzo di senso ha il
 terminale". Before this lane an SSH session ran only `ciuki-shell`'s fifteen remote
@@ -350,7 +350,8 @@ command shows the broker's record), and Date/Time has no separate SETTINGS keys
     creating SSHD pid and start time;
   - launch records for each process the session starts, in the same `launch` list as the
     console. Task Manager and `TASKLIST` can then tell a remote session's processes apart
-    (Windows' Session Name column);
+    (Windows' Session Name column). Built by fx-sshfix as the session of each process in the
+    process list (5.8, M2);
   - no console record.
 - End: the session ends when its last process exits or when the SSHD session child exits.
   The kernel then ends its remaining processes (SIGTERM, then SIGKILL after the grace).
@@ -415,30 +416,37 @@ session id); `session_id` 0 keeps the sessionless round-1 behaviour.
 `session_id`, `kind`, `uid`, `state` (ACTIVE/CLOSING/DEAD), `creator_pid`, `members`,
 `console_session_id` (0: nobody logged on at the console), `console_uid`
 (`CIUKI_UID_INVALID` when nobody), `started_ms_lo`, `started_ms_hi`, `peer[48]`,
-`reserved[8]`. The exact validation rules are in `src/kernel/proc/security.c` and the ABI rows
-in `tests/host/abi_layout_test.c`.
+`console_state` (fx-sshfix, formerly `reserved[0]`, 5.8 L5), `reserved[7]`. The exact
+validation rules are in `src/kernel/proc/security.c` and the ABI rows in
+`tests/host/abi_layout_test.c`.
 
-Rules as implemented (round 2):
+Rules as implemented (round 2; where fx-sshfix changed a rule the item says so and 5.8 has the
+whole rule):
 
 - `CIUKI_SECURITY_REMOTE_SESSION_MAX` (4) mirrors the Dropbear guard `CIUKI_SSH_SESSIONS_MAX`.
-  CREATE refuses a second ACTIVE session of the same connection (`EBUSY`) and a full table
-  (`EAGAIN`). The peer text must be NUL-terminated; characters outside printable ASCII and
+  CREATE refuses a second ACTIVE session of the same connection (`EBUSY`) and, since
+  fx-sshfix, only a fifth ACTIVE session (`EAGAIN`): an ending session never refuses a logon
+  (5.8 M1). The peer text must be NUL-terminated; characters outside printable ASCII and
   spaces become `.` in the log.
 - END is accepted from the creating connection, from LOGON or from PID 1. A console session
-  id answers `EINVAL`.
+  id answers `EINVAL`. Every refusal is audited (fx-sshfix, 5.8 L4).
 - QUERY needs `output_bytes` 128. `session_id` 0 answers the caller's own session (kind 0 and
   its uid for a sessionless caller). Another id needs an administrator, SYSTEM or a member.
   A console session id answers with kind CONSOLE.
 - SPAWN_REMOTE with a `session_id` needs a REMOTE session created by the caller's connection
-  (or its SYSTEM lineage) and the same uid; its audit line gains ` session=N`.
+  (or its SYSTEM lineage) and the same uid; its audit line gains ` session=N`. A session that
+  has just ended answers `ESRCH` (fx-sshfix, 5.8 L2).
 - The session ends when its creator exits (`connection closed`), when its last member exits
   (`last process exited`), at shut down (`system shut down`) or at END (`ended by the SSH
-  service` / `ended by the system`). The kernel then sends SIGTERM to its members and SIGKILL
-  after `CIUKI_SECURITY_REMOTE_END_GRACE_MS` (5000), logging `end overdue` if it must.
+  service` / `ended by the logon service` / `ended by the system`). The kernel then sends
+  SIGTERM to its members and SIGKILL after `CIUKI_SECURITY_REMOTE_END_GRACE_MS` (5000),
+  logging `end overdue` if it must; fx-sshfix adds the forced end (5.8 M1) and counts a
+  member from its start (5.8 L7).
 - Audit: `[security] remote session start: uid=… session=… peer=… by pid=…`,
   `[security] remote session end: uid=… session=… reason=…`,
   `[security] remote session start refused: uid=… by pid=… error=…: why`,
-  `[security] console bridge refused: uid=… session=… pid=…: why`.
+  `[security] console bridge refused: uid=… session=… pid=…: why`; fx-sshfix adds the lines
+  of 5.8 L4 and M1 and rate-limits those any process can cause.
 - A REMOTE member's credential carries the session id with flags 0 (never interactive) and no
   `subject->session`. Every kernel user of the session id was checked: the console-only paths
   (DOS identity and printing, joystick store, secure-console launches, the desktop role,
@@ -447,8 +455,9 @@ Rules as implemented (round 2):
   terminates its programs directly and ends the remote sessions at shut down.
 - **SERVICE_DESKTOP connect.** The client names no session: the kernel maps a REMOTE member to
   the ACTIVE console session of the same uid (members of that console session are admitted
-  too). It answers `EACCES` (audited) when nobody is logged on, when another user is, or when
-  the caller is sessionless. This is the one addition to the approved text. A service-7 channel
+  too). It answers `EACCES` (audited) when nobody is logged on, when another user is, when
+  the caller is sessionless or (fx-sshfix, 5.8 L5) while the console is locked or at the
+  logon screen. This is the one addition to the approved text. A service-7 channel
   may join two different credentials of the **same uid** (`channel_connect_as`); the general
   rule (same credential or SYSTEM) would refuse the bridge, because the remote member and the
   console desktop differ in session, groups and interactive flag.
@@ -456,9 +465,151 @@ Rules as implemented (round 2):
   REMOTE-session administrator can list and manage accounts and a standard REMOTE subject
   cannot (host case `remote-session-admin`).
 - The SSH service creates one REMOTE session per authenticated connection and starts the shell
-  in it. With an older kernel (CREATE answers `EINVAL`, `ENOSYS` or `EOPNOTSUPP`) it logs one
-  line and starts the sessionless shell of round 1. ciuki-shell's gate accepts a sessionless
-  administrator or a member of its REMOTE session.
+  in it. With an older kernel (CREATE answers `EINVAL`, `ENOSYS` or `EOPNOTSUPP` **and** QUERY
+  is unknown too, fx-sshfix 5.8 L3) it logs one line and starts the sessionless shell of
+  round 1. ciuki-shell's gate accepts a sessionless administrator or a member of its REMOTE
+  session.
+
+### 5.8 fx-sshfix: review findings on the REMOTE session and the console bridge (2026-11-21)
+
+The lead's review of fx-sshcmd (`docs/directives/fx-sshfix.md`) found no blocking defect and
+no privilege escalation. Every finding is fixed as below; host cases are named in brackets.
+Sources read on 2026-11-21:
+
+- `start`, <https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/start>:
+  "You can run non-executable files through their file association by typing the name of
+  the file as a command"; documents "are opened in their associated application".
+- `ShellExecuteW`, <https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecutew>:
+  "open" "Opens the item specified by the lpFile parameter. The item can be a file or
+  folder"; "If lpFile specifies a document file, lpParameters should be NULL".
+- Windows 98 Resource Kit (`build/rskt`): Start.exe is one of the MS-DOS-prompt commands of
+  the Command folder (`wrkc05_5.htm`); "Start opens Windows 98 Setup as a separate process
+  and then terminates" (`wrkc04_4.htm`).
+- `tasklist`, <https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist>:
+  filters "SESSION | eq, ne, gt, lt, ge, le | Session number" and "SESSIONNAME | eq, ne |
+  Session name". The page does not list the table's columns; the column layout below is
+  the one tasklist prints (Image Name, PID, Session Name, Session#, Mem Usage).
+- `query session`, <https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/query-session>:
+  "SESSIONNAME specifies the name assigned to the session"; its example shows `console` and
+  `rdp-tcp#1`. CiukiOS names a REMOTE session `SSH#<session id>` in the same style. Processes
+  outside every logon session (SYSTEM services, a sessionless program) show `Services`; no
+  page read here states that name, so it is CiukiOS's label (open point 6.9).
+- `WTSINFOEX_LEVEL1_W`, <https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ns-wtsapi32-wtsinfoex_level1_w>:
+  `WTS_SESSIONSTATE_LOCK` "The session is locked": the lock state is part of a session's
+  record, which is why QUERY now reports it (`console_state`).
+- RFC 4254, <https://www.rfc-editor.org/rfc/rfc4254>: 5.2 extended data
+  (`SSH_MSG_CHANNEL_EXTENDED_DATA`, `SSH_EXTENDED_DATA_STDERR` = 1); 5.4 a request that is
+  not supported is answered with `SSH_MSG_CHANNEL_FAILURE`; 6.5 exec "request that the
+  server start the execution of the given command".
+- Linux `include/linux/ratelimit_types.h`,
+  <https://github.com/torvalds/linux/blob/master/include/linux/ratelimit_types.h>:
+  `DEFAULT_RATELIMIT_INTERVAL (5 * HZ)`, `DEFAULT_RATELIMIT_BURST 10`, a `missed` counter.
+- The console path the REMOTE end now mirrors is `session_overdue` (security.c, fx-sessionr2/r3:
+  ExitWindowsEx's WaitToKillAppTimeout and HungAppTimeout, `docs/validation/fx-reboot-busy.md`).
+
+**M1. Escalation and admission.**
+- End of a REMOTE session: SIGTERM to every LIVE member when the end begins; at
+  `CIUKI_SECURITY_REMOTE_END_GRACE_MS` (5 s) SIGKILL to every member still LIVE or PREPARING
+  and a new interruption of every thread of a STOPPING member that is still inside a kernel
+  call (`proc_stop_reinterrupt`), one `end overdue` line per member; 5 s later
+  (`REMOTE_END_HUNG_MS`) the end is forced: `[security] remote session N end forced ms=…
+  processes=…`, the session goes DEAD and frees its slot, and a member still STOPPING is a
+  contained leftover (`ended with leftovers processes=…`): its subject is revoked, it never
+  returns to user mode, PID 1 interrupts it again every 5 s (one line a minute) until its
+  call unwinds (`leftovers released`); a leftover of a session older than the last 64 REMOTE
+  ends stays contained but is no longer interrupted again. Before, a STOPPING member kept the session CLOSING
+  forever. [credentials `fx-sshfix H01`: STOPPING member blocked in a call]
+- Admission: the table has `CIUKI_SECURITY_REMOTE_SESSION_MAX` ACTIVE slots (the SSH
+  service's cap) and as many for ending sessions. Only ACTIVE sessions count against the cap.
+  With every slot taken, the oldest ending session is forced at once (`slot reclaimed for a
+  new logon`): an ending session never refuses a logon, as a disconnected Windows session
+  never blocks a new one. [four stuck sessions; a reconnect during the grace; a full table]
+- The network identities (drive mappings, unlocked password list) of an ended session are
+  released by PID 1 (`network_sessions_reap`, secure_console_poll). A REMOTE session had no
+  drain, and the table (`network_runtime.c restored[]`) had only the console's four slots:
+  four SSH sessions that used the network would have kept every later restore at `ENFILE`,
+  the console's included. The table now holds the console's four and the REMOTE eight. This
+  defect was found while fixing M1; it was not in the review list.
+
+**M2. Session of each process.** Call 70 takes flags in `edx`: `CIUKI_PROC_LIST_SESSIONS`
+(1) answers `struct ciuki_proc_session_record` (96 bytes, version 2: the 80-byte record,
+`session_id`, `session_kind` 0 none / CONSOLE / REMOTE, `reserved[2]`); `edx` 0 keeps the
+80-byte records, other bits are `EINVAL`. A kernel before fx-sshfix ignores `edx`: callers
+read the first record's version and size. SDK: `ciuki_proc_list_sessions`. The contract's
+"launch list" is this per-process record: the console's `launches[]` stays the two session
+programs (desktop, w32srv). TASKLIST prints `Session Name` and `Session#` (TABLE, LIST,
+CSV) and filters `SESSION` and `SESSIONNAME`; Task Manager has a Session column (Console,
+SSH#n, Services; sortable). TASKLIST no longer prints the PPID column, which tasklist does
+not have (`TASKS` keeps it). [credentials M2 case, tasks model, terminal console]
+
+**L1. Rights during the grace.** `security_subject_live` treats a REMOTE member (a
+credential with a session id and the remote template's flags, never `CIUKI_CRED_INTERACTIVE`,
+with no console session record; endpoint leases follow their origin) as not live while its
+REMOTE record is CLOSING. Once the record is gone every member is already STOPPING, its
+subject revoked by `proc_stop`. A console credential is always interactive
+(`credential_template`), so console members are unaffected. During the grace the member's
+SIGTERM handler runs, but every call that checks the subject (files, spawn, service links,
+QUERY) is refused. [credentials L1; file enforcement `fx-sshfix H04`; device fixtures]
+
+**L2. Race between check and spawn.** SPAWN_REMOTE into a session that ended since the
+service's QUERY answers `ESRCH` (a ring of the last 64 ended REMOTE ids tells it from an id
+that never was a REMOTE session, still `EINVAL`). The SSH service then forgets the session
+and tries once more in a fresh one; a second `ESRCH` is reported. [sshd `spawn_test.c`]
+
+**L3. Fallback and reporting.** The SSH service falls back to the round-1 sessionless shell
+only when the kernel does not know the operations: CREATE answers `EINVAL`, `ENOSYS` or
+`EOPNOTSUPP` and QUERY (21) of its own session is unknown as well (an old kernel answers
+`EINVAL` for both). Any other refusal fails the start and reaches the client: the Dropbear
+port sends one `SSH_MSG_CHANNEL_EXTENDED_DATA` (stderr) line, `CiukiOS: the remote logon
+session was refused: <reason> (error n).` or `CiukiOS: the remote shell could not start: …`,
+then the request fails (`SSH_MSG_CHANNEL_FAILURE`). No process is started for it: the SSH
+service's SYSTEM lineage never runs a program for the client (review B). [sshd
+`spawn_test.c`; the port patch still applies to the pristine 2026.94 sources]
+
+**L4. Audit.**
+- LOGON's operation 6 on a REMOTE id ends it with `reason=ended by the logon service`
+  (power_end.c keeps `system shut down`); END (20) by LOGON says the same.
+- Every refusal of END (20) is audited: `[security] remote session end refused: session=…
+  uid=… by pid=… error=…: why`.
+- Rate limit (Linux `___ratelimit` defaults): at most 10 lines per 5 s, then one
+  `[security] remote session audit: N lines suppressed in 5000 ms` (or `console bridge
+  refused: …`) line, for the lines any process can cause: CREATE refusals of a caller that is
+  not the SSH service, every END refusal and every service-7 refusal. The SSH service's own
+  CREATE refusals (one per refused authenticated logon) are not limited.
+
+**L5. Locked console.** The kernel admits a service-7 client only while the console session's
+console is USER (its desktop shows; a bootstrap session has no kernel gate): locked, the
+logon, unlock or Ctrl+Alt+Del screen and a session not yet activated answer `EACCES`
+(`the console is locked or at the logon screen`, audited). The desktop's listener and server
+lookup are unaffected. QUERY reports `console_state` (0 nobody, `CIUKI_SECURITY_CONSOLE_TRUSTED`
+1, `CIUKI_SECURITY_CONSOLE_USER` 2). The desktop refuses every request, the worker thread's
+FONTS included, while its own gate is up or the kernel reports TRUSTED (`io.available`,
+checked by the worker before any request and by the frame thread again before apply). The
+command prompt reports a locked console before it connects, saves per-user settings for the
+next logon, and explains a refusal that arrives later. [bridge, terminal settings, credentials]
+
+**L6. START opens anything the shell opens.** The bridge LAUNCH accepts program `shell-open`
+with an absolute path (`/…`, `X:\…`) or an http(s) URL, carried out by the desktop's
+`open_path` (Files' double-click and the self-test's `shell-open`: `fm_launch_resolve`,
+CiukiOS and Microsoft `.lnk` files, Win32 and DOS programs, PIF files, documents by
+association, Open With). The reply waits for the outcome (`DESK_LAUNCH_BRIDGE`,
+`desk_bridge_defer`/`desk_bridge_complete`): the pid, or the error of a missing target or a
+failed start; `ETIMEDOUT` after `DESK_BRIDGE_DEFER_MS` (14 s, inside the client's 15 s).
+`START` (window and cmd) sends a path, a URL, or a name that is a file in the current folder
+to `shell-open`, and a Start menu program name with its optional file as before. A file takes
+no parameters (ShellExecute: a document's lpParameters is NULL); the command says so. The
+Terminal window may now ask the desktop for `shell-open` too. The same-user and
+ACTIVE-console rules and the audit lines are unchanged.
+
+**L7. Membership at spawn.** `proc_spawn_remote` marks the session as having had a member when
+it publishes the child (`security_remote_member_started`); a spawn that fails before
+publication marks nothing. A command that ends before PID 1's next poll ends the session at
+that poll (`last process exited`).
+
+ABI (next free values on the base: none needed beyond these): `CIUKI_PROC_LIST_SESSIONS` 1
+(call 70 `edx`), `CIUKI_PROC_SESSION_VERSION` 2, `struct ciuki_proc_session_record`,
+`ciuki_security_remote.console_state` (offset 96; `reserved` now 7 words at 100). No new
+system call, security operation, service or message number.
 
 ## 6. Decisions needed and open points
 
@@ -497,3 +648,11 @@ Open points after round 3 (2026-11-21):
   one defect on this path: after Ctrl+C, the bytes that follow were handed to the interrupted
   command. They now go back to the prompt's type-ahead, as a Windows console keeps the input
   after a cancelled ReadConsole. A pty host case covers it (`terminal_users_test.c`).
+- **6.9** (fx-sshfix) TASKLIST and Task Manager name the processes outside every logon session
+  (SYSTEM services, sessionless programs) `Services`. The pages read in 5.8 show `console` and
+  `rdp-tcp#n` but do not state that name; the lead confirms the label or picks another.
+- **6.10** (fx-sshfix) While the console is locked, every console-bridge request is refused,
+  so `SHUTDOWN /H` and the stand-by of SHUTDOWN over SSH are refused too (the console desktop
+  saves the session before stand-by and cannot act while locked). The lead decides whether the
+  kernel's own stand-by path (used when nobody is logged on) should also serve a locked
+  console.

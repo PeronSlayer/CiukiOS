@@ -251,7 +251,11 @@ static void builtins(void)
     command("TYPE missing",-ENOENT,NULL); command("COPY one.txt",-EINVAL,NULL); command("ECHO \"bad",-EINVAL,NULL);
     command("RUN hello",-ENOSYS,NULL); command("REG",-ENOSYS,NULL); command("mystery",-ENOSYS,NULL);
     command("START ciuknote \"space name.txt\"",0,"Launch requested"); assert(launches==1 && !strcmp(launched,"ciuknote") && !strcmp(argument,"/Documents/space name.txt"));
-    command("START /Programs/tasks",0,NULL); command("START ../tasks",-EINVAL,NULL);
+    command("START /Programs/tasks",0,NULL); assert(!strcmp(launched,"tasks") && !argument[0]);
+    /* fx-sshfix L6: a path opens as a double-click opens it (cmd.exe's start, ShellExecute). */
+    command("START ../tasks",0,"Launch requested"); assert(!strcmp(launched,"shell-open") && !strcmp(argument,"/tasks"));
+    command("START C:\\Games\\DOOM.EXE",0,NULL); assert(!strcmp(launched,"shell-open") && !strcmp(argument,"/Games/DOOM.EXE"));
+    command("START C:\\Games\\DOOM.EXE -warp",-EINVAL,"takes no parameters");
     command("clear",0,NULL); assert(app.count>0); /* captures do not clear the visible grid */
     assert(!term_execute(&app,"CLS") && !app.count); term_write(&app,"a\n"); assert(!term_execute(&app,"clear") && !app.count);
     fake_short_io=1; command("COPY one.txt short.txt",0,NULL); command("TYPE short.txt",0,"first\n"); fake_short_io=0;

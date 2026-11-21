@@ -603,6 +603,9 @@ int ciuki_proc_list(void *buffer, uint32_t bytes)
     uint32_t r = proc_records(buffer, bytes);
     return r == (uint32_t)-1 ? -1 : (int)r;
 }
+/* fx-sshfix M2: the replayed kernel predates the session records (version-1
+ * records, as a kernel before fx-sshfix answers call 70 with edx set). */
+int ciuki_proc_list_sessions(void *buffer, uint32_t bytes) { return ciuki_proc_list(buffer, bytes); }
 int ciuki_proc_terminate(ciuki_pid_t pid, int signo, int authority_fd)
 {
     struct obj *a = authority_fd >= 0 ? fd_obj(cur, authority_fd) : NULL;

@@ -46,6 +46,30 @@ class PortLayer(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS SSH log UTF-8", result.stdout)
 
+    def test_spawn_session_refusals(self):
+        """fx-sshfix L2/L3: ciuki_spawn.c against a scripted kernel: sessionless
+        only on an old kernel, refusals reported, ESRCH retried in a fresh
+        session, no process for a refusal, no descriptor leak."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        include = OUT / "sshd-spawn-include"
+        (include / "ciuki").mkdir(parents=True, exist_ok=True)
+        for name in ("security.h", "spawn.h"):
+            shutil.copyfile(ROOT / "sdk/sysroot-overlay/include/ciuki" / name, include / "ciuki" / name)
+        (include / "ciuki/runtime.h").write_text("#ifndef CIUKI_RUNTIME_H\n#define CIUKI_RUNTIME_H\n"
+                                                 "#include <ciuki/abi.h>\n#include <stdint.h>\n#endif\n")
+        binary = OUT / "sshd_spawn_test"
+        # The port passes 32-bit record addresses: a non-PIE binary whose
+        # test thread runs on a MAP_32BIT stack (spawn_test.c). CiukiOS's
+        # O_* values in abi.h differ from the host's: the port uses none.
+        subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-macro-redefined",
+                        "-D_GNU_SOURCE", "-fno-pie", "-no-pie", "-fsanitize=undefined", "-fno-sanitize-recover=all",
+                        "-I", str(include), "-I", str(ROOT / "src/kernel/include"),
+                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                        str(ROOT / "tests/host/sshd/spawn_test.c"), "-o", str(binary), "-lpthread"], check=True)
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS sshd spawn:", result.stdout)
+
     def test_port_unit_tests(self):
         OUT.mkdir(parents=True, exist_ok=True)
         binary = OUT / "sshd_port_test"
@@ -210,7 +234,9 @@ class DropbearPin(unittest.TestCase):
         # fx-sshcmd: each connection's REMOTE logon session (ssh-admin.md 5.7), sessionless fallback on an older kernel
         self.assertIn("a.operation = CIUKI_SECURITY_REMOTE_SESSION_CREATE;", spawn)
         self.assertIn("a.session_id = (uint32_t)session;", spawn)
-        self.assertIn("if (errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) {", spawn)
+        # fx-sshfix L3: the sessionless fallback only when the kernel lacks the operations (QUERY probe)
+        self.assertIn("if ((error == EINVAL || error == ENOSYS || error == EOPNOTSUPP) && !remote_sessions_known()) {", spawn)
+        self.assertIn("ciuki_refusal_to_client(channel, error, pty);", (ROOT / "apps/sshd/patches/0001-ciukios-port.patch").read_text())
         shell = (ROOT / "apps/sshd/shell/main.c").read_text()
         self.assertIn("(!self.session_id || remote_session_member(&self))", shell)
         self.assertNotIn("ciuki_spawn(shell,", spawn)

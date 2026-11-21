@@ -4489,7 +4489,8 @@ static int shell_open_path(struct desktop *d,const char *path)
     if (w->launch_requested || w->launch_busy || w->completed) e=-EBUSY;
     else {
         d->launch_link_until=d->now_ns+5000000000ull; desk_cursor_update(d); strcpy(w->source,path); w->launch_requested=4;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE);
-        w->open_requested=d->launch_request.origin==DESK_LAUNCH_CLIENT && d->launch_request.opcode==DESK_LAUNCH;
+        w->open_requested=(d->launch_request.origin==DESK_LAUNCH_CLIENT && d->launch_request.opcode==DESK_LAUNCH) ||
+                          d->launch_request.origin==DESK_LAUNCH_BRIDGE;   /* fx-sshfix L6: the bridge's reply waits */
         if (w->open_requested) { w->open_request=d->launch_request; d->launch_deferred=1; }   /* filesperf3: TASK_RESULT at completion */
         w->open_missing=0;
         pthread_cond_signal(&w->changed);
@@ -4651,7 +4652,11 @@ static void links_service(struct desktop *d)
     /* fx-autorun: AutoPlay reports its own Windows launch (and keeps quiet
      * where the Win32 personality already showed the refusal). */
     /* filesperf3: the requester of a shell-open learns the item is gone and says so itself. */
-    if (open_owed) desk_launch_completed(d,&open_request,"shell-open",open_missing ? -ENOENT : result>0 ? result : 0);
+    /* fx-sshfix L6: the bridge's requester gets the launch's own error (its
+     * SSH client has no notice to read); a client of this desktop gets 0
+     * and the notice below, as before. */
+    if (open_owed) desk_launch_completed(d,&open_request,"shell-open",open_missing ? -ENOENT :
+                                         open_request.origin==DESK_LAUNCH_BRIDGE ? result : result>0 ? result : 0);
     if (completed && origin==DESK_LAUNCH_AUTOPLAY) desk_autoplay_completed(d,result);
     else if (completed && result<0 && result!=-ECANCELED && !open_missing) desk_shell_notice(d,_("Programs"),_("This shortcut is unavailable or its target could not be started."),1);
     if (run_done) desk_run_result(d,command,run_result<0 ? run_result : 0);

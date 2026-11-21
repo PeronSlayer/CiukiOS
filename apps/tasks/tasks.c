@@ -68,7 +68,7 @@ static void status_text(struct tasks_app *a, const char *text)
 }
 static void refresh(struct tasks_app *a)
 {
-    int n = ciuki_proc_list(a->buffer, sizeof(a->buffer));
+    int n = ciuki_proc_list_sessions(a->buffer, sizeof(a->buffer));
     if (n < 0 || tm_update(&a->model, a->buffer, sizeof(a->buffer), n)) {
         char text[64]; snprintf(text, sizeof(text), _("Process list unavailable (error %d)"), n < 0 ? errno : EIO);
         status_text(a, text);
