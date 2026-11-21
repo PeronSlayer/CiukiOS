@@ -100,6 +100,82 @@ static void async_fifo(void)
     finish();
     puts("Async PIO: reset-zero, dead/unrecorded event, frozen-clock poll bound, invalidated tickets and quarantine no-write PASS");
 }
+/* fx-gq3 (T23 dc333585): a hung engine under the retained Mesa ring is
+ * named before the CR66 reset touches it, with the presenter released and
+ * a flush sleep, and a ring event that is half its bound late is named
+ * while the wait still runs. Before fx-gq3 render3d_hang reset the chip
+ * first and its fault record waited for the presenter: a reset that never
+ * returned (the T23's frozen first match frame) left no line. */
+static char notices[4][256];
+static unsigned notice_count,notice_flush[4],notice_reset_phase[4],notice_cr_writes[4];
+static void record_notice(void *ctx,const char *line,unsigned flush_ms)
+{
+    CHECK(ctx==&m && notice_count<4);
+    snprintf(notices[notice_count],sizeof(notices[0]),"%s",line);
+    notice_flush[notice_count]=flush_ms;
+    notice_reset_phase[notice_count]=m.reset_phase;   /* 0: no CR66 pulse yet */
+    notice_cr_writes[notice_count]=m.cr_writes;
+    notice_count++;
+}
+static unsigned notice_locks_seen,notice_lines_seen;
+static bool notice_claim_kept;
+static void notice_log_cost(const char *line)
+{
+    if (!strstr(line,"3d-hang probe")) return;
+    notice_lines_seen++; notice_locks_seen=locks;
+    notice_claim_kept=accel_inflight && drawing==PRESENT_BUSY;
+}
+static void hang_notice(void)
+{
+    prepare(32);m.exact_clock=true;test_engine.render3d_qualified=true;
+    struct savage2d *s=&test_engine;s->io.write32=mesa_write;s->io.delay_us=async_delay;
+    hold_events=true;tag_count=tag_next=0;advance_events=release_fifo=false;
+    notice_count=0;memset(notices,0,sizeof(notices));
+    s->stream_notice=record_notice;s->stream_notice_arg=&m;
+    const uint32_t command[]={0x9601001eu,0};unsigned done=0;
+    m.reg[SAVAGE_EVENT_STATUS/4]=40;
+    CHECK(!savage2d_drm_queue(s,command,2,&done,true) && s->drm_count==1);
+    CHECK(!notice_count);   /* a queued batch is no notice */
+    m.reset_phase=0;        /* the start's own CR66 pulse is not this hang's */
+    /* The tag never arrives: event-late at half the 500 ms bound, then the
+     * hang named before the first CR66 write, then the reset. */
+    CHECK(savage2d_drm_wait(s,s->drm_tail)==-EIO && s->quarantined);
+    if (notice_count!=2) for (unsigned i=0;i<notice_count;i++) fprintf(stderr,"notice %u: %s\n",i,notices[i]);
+    CHECK(notice_count==2 && s->late_notices==1 && s->hang_notices==1);
+    CHECK(!strncmp(notices[0],"[accel] savage event-late ticket=1 done=0 tail=1 ring=1 observed=0028 ",70) && !notice_flush[0]);
+    unsigned long long waited=0;
+    const char *w=strstr(notices[0]," waited_us="); CHECK(w && sscanf(w," waited_us=%llu",&waited)==1);
+    CHECK(waited>=250000 && waited<500000 && strstr(notices[0]," bound_us=500000"));
+    CHECK(!strncmp(notices[1],"[accel] savage 3d-hang reason=event_timeout ",44) && strstr(notices[1]," expected=0029 ring=1 done=0 tail=1 ") &&
+          strstr(notices[1]," reset=next") && notice_flush[1]==100);
+    CHECK(!notice_reset_phase[0] && !notice_reset_phase[1]);
+    CHECK(m.reset_phase && m.cr_writes>notice_cr_writes[1]);   /* the reset came after the notice */
+    unsigned before=emitted;CHECK(savage2d_drm_queue(s,command,2,&done,true)==-EIO && emitted==before);
+    hold_events=false;finish();
+    /* Without the hook (qualification, probes, synchronous jobs) nothing is
+     * said and the containment is unchanged. */
+    prepare(32);m.exact_clock=true;test_engine.render3d_qualified=true;
+    s=&test_engine;s->io.write32=mesa_write;s->io.delay_us=async_delay;
+    hold_events=true;tag_count=tag_next=0;notice_count=0;
+    m.reg[SAVAGE_EVENT_STATUS/4]=7;
+    CHECK(!savage2d_drm_queue(s,command,2,&done,true));
+    m.reset_phase=0;
+    CHECK(savage2d_drm_wait(s,s->drm_tail)==-EIO && s->quarantined && !notice_count && !s->late_notices && !s->hang_notices && m.reset_phase);
+    hold_events=false;finish();
+    /* The production notice (fbdev_render3d_notice): logged with the
+     * presenter free and the job's claim kept, then flush_ms scheduler
+     * ticks, then the presenter retaken. */
+    prepare(32);
+    CHECK(!fbdev_render3d_enter(42) && locks==1 && accel_inflight && drawing==PRESENT_BUSY);
+    uint64_t ticks=g_ticks; notice_lines_seen=0; notice_locks_seen=99; accel_log_cost=notice_log_cost;
+    fbdev_render3d_notice("[accel] savage 3d-hang probe reason=test",100);
+    accel_log_cost=NULL;
+    CHECK(notice_lines_seen==1 && !notice_locks_seen && notice_claim_kept && log_matches("3d-hang probe reason=test")==1);
+    CHECK(g_ticks==ticks+100 && locks==1 && accel_inflight && drawing==PRESENT_BUSY);
+    fbdev_render3d_leave();CHECK(!locks && !accel_inflight && !drawing);
+    finish();
+    puts("fx-gq3 hang notice: late ring event named at half the bound, hung engine named (presenter free, claim kept, 100 ms flush) before the CR66 reset, nothing without the runtime hook PASS");
+}
 int main(void)
 {
     prepare(32);struct savage2d *s=&test_engine;s->io.write32=mesa_write;
@@ -126,6 +202,7 @@ int main(void)
     CHECK(savage2d_drm_stream(s,words,n-3,&consumed)==-EINVAL && !consumed && emitted==before);
     finish();
     async_fifo();
+    hang_notice();
     puts("Mesa owner FIFO: qualification gate, state/triangle/clear/private swap, event completion and invalid-tail no-write PASS");
     return failures ? 1 : 0;
 }

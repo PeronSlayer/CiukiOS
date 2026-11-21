@@ -2054,6 +2054,20 @@ int fbdev_render3d_sleep(void)
     kmutex_lock(&presenter);
     return 0;
 }
+/* fx-gq3: a runtime 3D job's notice before it touches a hung engine again
+ * (owner.c render3d_hang: the CR66 reset; a late ring event). The line is
+ * logged with the presenter and its preemption hold released and the job's
+ * claim (drawing, accel_inflight) kept, so no other writer reaches the
+ * engine meanwhile; the sleep lets netlog's thread and the boot-log writer
+ * send it, one scheduler tick at a time, before the presenter is retaken.
+ * T23 dc333585: a reset under the hold that never returned left no line. */
+void fbdev_render3d_notice(const char *line, unsigned flush_ms)
+{
+    framebuffer_write_drain(); presenter_unlock();
+    if (line) klog("%s", line);
+    for (unsigned i = 0; i < flush_ms; i++) task_sleep_ms(1);
+    kmutex_lock(&presenter);
+}
 
 /* Batch ownership is deliberately stronger than presenter ownership. begin
  * claims the entire drawing domain even on a software-only boot; that claim

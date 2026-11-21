@@ -1243,6 +1243,9 @@ static void stream_yield_hook(void *ctx)
 /* fx-q3disp: the runtime job's sleep (engine->stream_sleep). */
 static int stream_sleep_hook(void *ctx)
 { struct savage3d_device *d=ctx; return d->job_sleep(d->memory.ctx); }
+/* fx-gq3: the runtime job's notice (engine->stream_notice). */
+static void stream_notice_hook(void *ctx,const char *line,unsigned flush_ms)
+{ struct savage3d_device *d=ctx; d->job_notice(d->memory.ctx,line,flush_ms); }
 static int draw_stream(struct savage3d_device *d,unsigned total)
 {
     unsigned done=0;
@@ -1258,6 +1261,8 @@ static int draw_stream(struct savage3d_device *d,unsigned total)
     d->engine->stream_yield_arg=d;
     d->engine->stream_sleep=runtime && d->job_sleep ? stream_sleep_hook : 0;
     d->engine->stream_sleep_arg=d;
+    d->engine->stream_notice=runtime && d->job_notice ? stream_notice_hook : 0;   /* fx-gq3 */
+    d->engine->stream_notice_arg=d;
     while (!e && done<total) {
         if (now_us(d)-d->slice_started>=20000) { e=-ETIMEDOUT; break; }
         if (d->stream_windows>=SAVAGE3D_STREAM_WINDOWS) { e=-ETIMEDOUT; break; }
@@ -1274,6 +1279,7 @@ static int draw_stream(struct savage3d_device *d,unsigned total)
     }
     d->engine->stream_yield=0; d->engine->stream_yield_arg=0;
     d->engine->stream_sleep=0; d->engine->stream_sleep_arg=0;
+    d->engine->stream_notice=0; d->engine->stream_notice_arg=0;   /* fx-gq3 */
     /* The failing window, else the first one that closed early. */
     stream_note(d,e || !closed.stage ? &d->engine->stream : &closed,e!=0);
     if (!e) d->packets++;
@@ -2867,6 +2873,7 @@ static int release_state(struct savage3d_device *d,int e)
         savage2d_render3d_contained(d->engine)) {
         d->engine->stream_yield=0; d->engine->stream_yield_arg=0;
         d->engine->stream_sleep=0; d->engine->stream_sleep_arg=0;
+        d->engine->stream_notice=0; d->engine->stream_notice_arg=0;   /* fx-gq3 */
         hook_job(d,0,0); d->mesa_active=false; d->native_ring=false;
     }
     return e ? e : d->dirty ? -EIO : 0;
@@ -2931,6 +2938,8 @@ int savage3d_mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *
         d->engine->stream_yield_arg=d;
         d->engine->stream_sleep=d->job_yield && d->job_sleep ? stream_sleep_hook : 0;
         d->engine->stream_sleep_arg=d;
+        d->engine->stream_notice=d->job_yield && d->job_notice ? stream_notice_hook : 0;   /* fx-gq3 */
+        d->engine->stream_notice_arg=d;
         hook_job(d,&d->mesa_saved,0);
         d->engine->render3d_first=c->heap_first; d->engine->render3d_end=c->heap_first+c->heap_bytes;
         e=power_on(d,&d->mesa_saved);
@@ -3296,6 +3305,8 @@ static int native_queue(struct savage3d_device *d,const uint32_t *p,unsigned n)
         d->engine->stream_yield_arg=d;
         d->engine->stream_sleep=d->job_yield && d->job_sleep ? stream_sleep_hook : 0;
         d->engine->stream_sleep_arg=d;
+        d->engine->stream_notice=d->job_yield && d->job_notice ? stream_notice_hook : 0;   /* fx-gq3 */
+        d->engine->stream_notice_arg=d;
         hook_job(d,&d->mesa_saved,0);
         d->engine->render3d_first=d->heap.first; d->engine->render3d_end=d->heap.first+d->heap.bytes;
         e=power_on(d,&d->mesa_saved);

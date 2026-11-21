@@ -251,6 +251,9 @@ struct savage3d_device {
     /* fx-q3disp, optional: the same release, sleeping one scheduler tick
      * (engine->stream_sleep). Returns 0 when it slept. */
     int (*job_sleep)(void *);
+    /* fx-gq3, optional: the same release, the line logged and flush_ms
+     * scheduler ticks slept (engine->stream_notice). */
+    void (*job_notice)(void *, const char *, unsigned);
     struct render3d_extent heap;
     uint32_t generation;
     uint32_t texture_bytes;

@@ -523,6 +523,30 @@ static bool lockup_fallback(const struct savage2d *s)
 static bool stop_releasing;
 static bool lease_quiet(void)
 { return !(engine.submitted && !engine.cpu_safe) || (stop_releasing && ge_contained(&engine)); }
+/* fx-gq3 (T23 dc333585, 2026-11-20, docs/validation/fx-gq3.md): Quake III's
+ * first match frame (a 12 MB texture burst on the Mesa ring) and the whole
+ * machine stopped; the network log simply ended, with no fault, panic or
+ * watchdog record. Every wait on that path is bounded (TSC deadline and
+ * poll count), and the one step that touches a hung chip without a bound
+ * the CPU controls is the CR66 reset below (X.Org SavageGEReset with
+ * from_timeout, the same pulses): it runs while the presenter's preemption
+ * hold keeps every other task, netlog's included, off the CPU, and the
+ * fault record waited for the presenter to be released. If the engine
+ * held the bus, the reset or the idle check after it never returned and
+ * nothing said why. A runtime job now names the late event and the hang
+ * before the reset, and sleeps HANG_NOTICE_FLUSH_MS (presenter released,
+ * the claim kept, as every backpressure sleep does) so the log writers
+ * send the line first. Qualification and probes have no notice hook. */
+#define HANG_NOTICE_FLUSH_MS 100u
+#define EVENT_LATE_US (RENDER3D_WAIT_US / 2u)
+static bool stream_notice(struct savage2d *s, unsigned flush_ms, const char *fmt, ...)
+{
+    if (!s->stream_notice || initializing || probing) return false;
+    char line[256];
+    va_list ap; va_start(ap, fmt); kvsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
+    s->stream_notice(s->stream_notice_arg, line, flush_ms);
+    return true;
+}
 static int render3d_hang(struct savage2d *s)
 {
     if (s->quarantined) return -EIO;
@@ -542,6 +566,14 @@ static int render3d_hang(struct savage2d *s)
     }
     s->hang_offscreen = hang_target_offscreen(s);
     const char *why = s->reason ? s->reason : "idle_timeout";
+    /* fx-gq3: the cause leaves before the chip is touched again. */
+    if (stream_notice(s, HANG_NOTICE_FLUSH_MS,
+            "[accel] savage 3d-hang reason=%s status=%08x event=%08x expected=%04x ring=%u done=%llu tail=%llu stage=%s target=%08x-%08x scanout_pending=%u reset=next",
+            why, s->hang_status, s->event_status, s->event_tag, s->drm_count,
+            (unsigned long long)s->drm_done, (unsigned long long)s->drm_tail,
+            s->stream.stage ? s->stream.stage : "-", s->hang_first, s->hang_end,
+            s->drm_visible > s->drm_done ? 1u : 0u))
+        s->hang_notices++;
     int e = -ENODEV;
     if (s->touched && s->io.read_port && s->io.write_port) {
         s->reason = 0;
@@ -899,10 +931,23 @@ int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
     struct bci_budget budget={.untimed=true,.deadline=deadline,.yield_after=start+WAIT_US};
     const bool may_sleep=wait_may_sleep(s,&budget);
     int e=0;
+    bool late=false;
     for (unsigned i=0;i<RENDER3D_POLLS;i++) {
         e=savage2d_drm_poll(s);
         if (e || s->drm_done>=ticket) break;
         uint64_t now=s->io.now_us(s->io.ctx);
+        /* fx-gq3: half the bound without the ticket: said once per wait,
+         * while the log writers can still run (no flush sleep: the wait's
+         * own sleeps follow). */
+        if (!late && now-start>=EVENT_LATE_US) {
+            late=true;
+            if (stream_notice(s,0,"[accel] savage event-late ticket=%llu done=%llu tail=%llu ring=%u observed=%04x event=%08x status=%08x waited_us=%llu bound_us=%u",
+                    (unsigned long long)ticket,(unsigned long long)s->drm_done,(unsigned long long)s->drm_tail,
+                    s->drm_count,s->drm_observed,s->event_status,s->last_raw,
+                    (unsigned long long)(now-start),RENDER3D_WAIT_US))
+                s->late_notices++;
+            now=s->io.now_us(s->io.ctx);
+        }
         /* fx-q3disp: past the short spin, the event wait sleeps a tick. */
         if (may_sleep && now-start>=SLEEP_SPIN_US && wait_sleep(s,&s->fence_sleeps)) {
             yielded=s->io.now_us(s->io.ctx); continue;
