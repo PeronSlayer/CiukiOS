@@ -162,7 +162,14 @@ void cp_engine_refresh(struct cp_app *a)
         engine.version==CIUKI_DISPLAY_ENGINE_VERSION && engine.size==sizeof(engine);
     if (!available) memset(&engine,0,sizeof(engine));
     a->devices.version=CIUKI_DEVICES_VERSION; a->devices.size=sizeof(a->devices);
+    unsigned sub_vendor=0, sub_device=0;   /* fx-areafix2: the adapter's subsystem, for its subsystem name */
     if (a->host.devices && !a->host.devices(a->host.ctx,&a->devices) && cp_snapshot_valid(&a->devices)) {
+        for (unsigned i=0;i<a->devices.count;i++) {
+            const struct ciuki_device_record *r=&a->devices.devices[i];
+            if (r->bus_type==CIUKI_BUS_PCI && r->vendor==a->display.pci_vendor && r->device==a->display.pci_device && a->display.pci_vendor) {
+                sub_vendor=r->sub_vendor; sub_device=r->sub_device; break;
+            }
+        }
         for (unsigned i=0;i<a->devices.count;i++) {
             const struct ciuki_device_record *record=&a->devices.devices[i];
             if (record->id!=CIUKI_DEVICE_ACCELERATOR_ID) continue;
@@ -199,9 +206,9 @@ void cp_engine_refresh(struct cp_app *a)
     cp_adapter_name(a->display.pci_vendor,a->display.pci_device,resolved,sizeof(resolved));
     if (a->engine_bound) snprintf(resolved,sizeof(resolved),"%s",a->chip_name);
     else if (a->display.product[0]) snprintf(resolved,sizeof(resolved),"%s",a->display.product);
-    if (a->host.hwid_name) {
+    {
         char name[128]={0};
-        if (!a->host.hwid_name(a->host.ctx,a->display.pci_vendor,a->display.pci_device,name,sizeof(name)) && name[0])
+        if (!cp_pci_name(a,a->display.pci_vendor,a->display.pci_device,sub_vendor,sub_device,name,sizeof(name)))
             snprintf(resolved,sizeof(resolved),"%s",name);
     }
     snprintf(a->adapter_name,sizeof(a->adapter_name),"%s",resolved);

@@ -193,13 +193,72 @@ static void devices(const char *db)
     display.pci_vendor = 0x5333; display.pci_device = 0x8c2e; display.bpp = 16; strcpy(display.product, "SuperSavage/IXC");
     add(&info, CIUKI_DEVICE_DISPLAY, CIUKI_DEVICE_READY, CIUKI_BUS_LEGACY, 0, 0, "VBE framebuffer");
     about_facts_devices(&f, &info, "i686", db); assert(!strcmp(f.adapter, "VBE framebuffer") && f.devices_read);
-    about_facts_display(&f, &display, db); assert(!strcmp(f.adapter, "S3 Graphics SuperSavage/IXC 1014") && f.bpp == 16);
+    about_facts_display(&f, &display, db); assert(!strcmp(f.adapter, "S3 Graphics SuperSavage IX/C SDR") && f.bpp == 16);
     display.pci_device = 0xffff; about_facts_display(&f, &display, db); assert(!strcmp(f.adapter, "SuperSavage/IXC"));
     about_facts_display(&f, NULL, db); assert(f.bpp == 32 && !strcmp(f.adapter, "SuperSavage/IXC"));               /* failed query: the record stays */
     /* The table lookup itself: lower-case keys, the ASCII name, no match on a prefix. */
-    assert(!about_hwid_name(db, 0x8086, 0x2485, out, sizeof(out)) && !strcmp(out, "Realtek AC97 Audio"));
+    assert(!about_hwid_name(db, 0x8086, 0x2485, out, sizeof(out)) && !strcmp(out, "Intel 82801CA/CAM AC97 Audio Controller"));
+    /* fx-areafix2 (trial upd12j): an ICH3 PRO/100 VE is named by its device, not by one OEM's
+     * subsystem-qualified INF row (IBM's "iSeries 2892 10/100 Ethernet Port", SUBSYS_022D1014). */
+    assert(!about_hwid_name(db, 0x8086, 0x1031, out, sizeof(out)) && !strcmp(out, "Intel PRO/100 VE Network Connection"));
+    /* The subsystem entry only when both subsystem ids match (Windows' most specific hardware ID). */
+    assert(!about_hwid_name_subsys(db, 0x8086, 0x1031, 0x1014, 0x022d, out, sizeof(out)) && !strcmp(out, "iSeries 2892 10/100 Ethernet Port"));
+    assert(!about_hwid_name_subsys(db, 0x8086, 0x1031, 0x1014, 0x0209, out, sizeof(out)) && !strcmp(out, "Intel PRO/100 VE Network Connection"));
+    assert(!about_hwid_name_subsys(db, 0x8086, 0x1031, 0x107b, 0x5350, out, sizeof(out)) && !strcmp(out, "Intel PRO/100 VE Network Connection"));
+    assert(!about_hwid_name_subsys(db, 0x8086, 0x1031, 0x022d, 0x1014, out, sizeof(out)) && !strcmp(out, "Intel PRO/100 VE Network Connection"));   /* swapped */
+    assert(!about_hwid_name_subsys(db, 0x5333, 0x8c2e, 0x1014, 0x01fc, out, sizeof(out)) && !strcmp(out, "S3 Graphics SuperSavage/IXC 1014"));   /* ThinkPad T23 */
+    assert(!about_hwid_name_subsys(db, 0x5333, 0x8c2e, 0x1179, 0x0001, out, sizeof(out)) && !strcmp(out, "S3 Graphics SuperSavage/IXC 1179"));
+    assert(!about_hwid_name_subsys(db, 0x5333, 0x8c2e, 0x1028, 0x0001, out, sizeof(out)) && !strcmp(out, "S3 Graphics SuperSavage IX/C SDR"));
+    /* An inventory network record of the trial machine (subsystem not IBM's) and of an IBM iSeries port. */
+    {
+        static struct ciuki_devices_info nic; char name[96];
+        memset(&nic, 0, sizeof(nic)); nic.version = CIUKI_DEVICES_VERSION; nic.size = sizeof(nic);
+        add(&nic, CIUKI_DEVICE_NETWORK, CIUKI_DEVICE_READY, CIUKI_BUS_PCI, 0x8086, 0x1031, "PCI Ethernet controller");
+        nic.devices[0].sub_vendor = 0x8086; nic.devices[0].sub_device = 0x3013;
+        about_device_text(name, sizeof(name), &nic, CIUKI_DEVICE_NETWORK, db); assert(!strcmp(name, "Intel PRO/100 VE Network Connection"));
+        nic.devices[0].sub_vendor = 0x1014; nic.devices[0].sub_device = 0x022d;
+        about_device_text(name, sizeof(name), &nic, CIUKI_DEVICE_NETWORK, db); assert(!strcmp(name, "iSeries 2892 10/100 Ethernet Port"));
+    }
+    /* The display query carries no subsystem: the inventory's PCI display record supplies it (T23). */
+    {
+        static struct ciuki_devices_info t23; static struct ciuki_display_info v; struct about_facts g;
+        memset(&t23, 0, sizeof(t23)); memset(&v, 0, sizeof(v)); memset(&g, 0, sizeof(g));
+        t23.version = CIUKI_DEVICES_VERSION; t23.size = sizeof(t23);
+        add(&t23, CIUKI_DEVICE_DISPLAY, CIUKI_DEVICE_READY, CIUKI_BUS_PCI, 0x5333, 0x8c2e, "VBE framebuffer");
+        t23.devices[0].sub_vendor = 0x1014; t23.devices[0].sub_device = 0x01fc;
+        v.pci_vendor = 0x5333; v.pci_device = 0x8c2e; strcpy(v.product, "SuperSavage/IXC");
+        about_facts_devices(&g, &t23, "i686", db); assert(!strcmp(g.adapter, "S3 Graphics SuperSavage/IXC 1014"));
+        about_facts_display(&g, &v, db); assert(!strcmp(g.adapter, "S3 Graphics SuperSavage/IXC 1014"));
+        t23.devices[0].sub_vendor = 0x1028;   /* another board: the device's name */
+        about_facts_devices(&g, &t23, "i686", db); about_facts_display(&g, &v, db); assert(!strcmp(g.adapter, "S3 Graphics SuperSavage IX/C SDR"));
+        v.pci_device = 0x8c22;                /* a display that is not the record's: no subsystem borrowed */
+        t23.devices[0].sub_vendor = 0x1014; about_facts_devices(&g, &t23, "i686", db); about_facts_display(&g, &v, db);
+        assert(!strstr(g.adapter, "IXC 1014"));
+    }
+    /* The device key never matches inside a subsystem key, nor a subsystem key the device lookup. */
+    assert(about_hwid_name(" {\"8086:1031:1014:022d\": \"iSeries\"}", 0x8086, 0x1031, out, sizeof(out)));
+    assert(!about_hwid_name(db, 0x8086, 0x1009, out, sizeof(out)) && !strstr(out, "iSeries"));
+    assert(!about_hwid_name(db, 0x8086, 0x1011, out, sizeof(out)) && !strstr(out, "iSeries"));
     assert(about_hwid_name(db, 0x8086, 0x248, out, sizeof(out)) && about_hwid_name(NULL, 1, 2, out, sizeof(out)) && about_hwid_name(db, 0, 0, out, sizeof(out)));
     char small[6]; assert(about_hwid_name(db, 0x8086, 0x2485, small, sizeof(small)));                              /* a name that does not fit is refused */
+}
+/* fx-areafix2 (trial upd12j: System Properties 510 MB, About 511 MB on a 512 MB machine): one RAM figure,
+ * Windows 95/98 System Properties' rule, the managed memory rounded up to a multiple of 4 MB. */
+static void ram_figure(void)
+{
+    assert(desk_ram_figure_kb(0) == 0 && desk_ram_figure_kb(1) == 4096 && desk_ram_figure_kb(4096) == 4096);
+    assert(desk_ram_figure_kb(130815ull * 4) == 512ull * 1024);              /* the trial's usable_pages=130815 */
+    assert(desk_ram_figure_kb(511ull * 1024) == 512ull * 1024 && desk_ram_figure_kb(512ull * 1024) == 512ull * 1024);
+    assert(desk_ram_figure_kb(512ull * 1024 + 1) == 516ull * 1024);
+    assert(desk_ram_figure_kb(63ull * 1024 + 600) == 64ull * 1024);
+    assert(desk_ram_figure_kb(UINT64_MAX) == UINT64_MAX);
+    /* About's page and its support report show the same figure as System Properties ("RAM 512 MB"). */
+    struct about_facts f; memset(&f, 0, sizeof(f));
+    f.memory_valid = 1; f.memory_total_k = 130815ull * 4; f.memory_free_k = 411ull * 1024;
+    static char report[4096];
+    about_report(report, sizeof(report), &f, "CiukiOS", "host", 1024, 768, 0, NULL);
+    assert(strstr(report, "Memory: 512 MB, 411 MB free\n"));
+    printf("PASS RAM figure\n");
 }
 static void numbers_gb(void)
 {
@@ -253,7 +312,7 @@ int main(int argc, char **argv)
 {
     assert(argc == 2);
     char *db = slurp(argv[1]);
-    tidy(); processor(); program_requests(); devices(db); numbers_gb(); report();
+    tidy(); processor(); program_requests(); devices(db); ram_figure(); numbers_gb(); report();
     free(db);
     puts("PASS About facts: names, processor, device ranking, id table, units, uptime, support report");
     return 0;

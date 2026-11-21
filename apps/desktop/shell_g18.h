@@ -3,8 +3,8 @@
 #ifndef CIUKI_SHELL_G18_H
 #define CIUKI_SHELL_G18_H
 #include "desk_tr.h"   /* fx-l10n */
-#define SH_LINK_MENU_BASE 128
-#define SH_LINK_MENU_DEPTH 16
+/* SH_LINK_MENU_BASE/DEPTH: shell.h (fx-areafix2). Menu kinds travel in sh_item.arg (int16_t). */
+_Static_assert(SH_LINK_MENU_BASE>=SH_MENU_FOLDER_BASE+SH_FOLDERS && SH_LINK_MENU_BASE+DESK_LINKS*SH_LINK_MENU_DEPTH<=32767,"Start menu kind ranges"); /* l10n-ignore: build check */
 #include "input_vk.h"
 static unsigned shortcut_vk(const struct desktop *d,int code)
 { return ciuki_input_vk((unsigned)d->sh.cfg.keyboard,(unsigned)code); }
@@ -439,6 +439,15 @@ static int shortcut_target_same(const char *a,const char *b)
     char x[FM_PATH],y[FM_PATH];
     if (!a || !b || fm_posix_path(x,a) || fm_posix_path(y,b)) return 0;
     return !strcasecmp(x,y);
+}
+/* fx-areafix2: an installed Programs shortcut (not a desktop one) starts this program with no arguments. */
+static int shortcut_lists_program(const struct desktop *d,const char *path)
+{
+    for (unsigned k=0;k<d->v3_link_count;k++) {
+        const struct desk_link_entry *e=&d->v3_links[k];
+        if (!e->desktop && !e->launch.arguments[0] && shortcut_target_same(path,e->launch.target)) return 1;
+    }
+    return 0;
 }
 static int shortcut_builtin_item(const struct desktop *d,const struct sh_menu *m,unsigned first,
                                  const struct desk_launch_record *r,const char *label,int folder)

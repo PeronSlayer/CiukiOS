@@ -437,6 +437,7 @@ class ShotsTool(unittest.TestCase):
         for function in ("check_launch", "check_frames", "check_input", "check_files"):
             body = driver.split(f"static unsigned {function}(", 1)[1].split("\nstatic ", 1)[0]
             self.assertIn("shoot_window(", body, function)                           # a shot per window check, after its measurements
+            self.assertIn("c->program, &status);", body, function)                     # fx-areafix2: and the overlap check
         self.assertIn("menu_shots(a, c, menu_tree.nk, menu_tree.kinds, menu_tree.parent, menu_tree.parent_index, menu_tree.label);", driver)   # the levels of the census's last pass
         launch = driver.split("static unsigned check_launch(", 1)[1].split("\nstatic ", 1)[0]
         self.assertLess(launch.index('"settled_ms"'), launch.index("shoot_window("))      # after the settle figure
@@ -466,6 +467,11 @@ class ShotsTool(unittest.TestCase):
         self.assertIn("if (!security_sshd_lineage(p)) return -EPERM;", kernel)           # the kernel check is not widened
         protocol = (ROOT / "apps/desktop/protocol.h").read_text()
         self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_LAST = DESK_AT_MENU_SHOW", protocol)
+        # fx-areafix2 item 1: the covering windows follow fx-areafix1's words; a covered window fails "overlapped"
+        self.assertIn("s->have_cover = a->payload_n >= 60;", driver)
+        self.assertIn('at_set_reason(c, "overlapped");', driver)
+        desk = (ROOT / "apps/desktop/areatest_desk.c").read_text()
+        self.assertIn("content, w->caret_damages, ping, over, over_id, over_pid};", desk)
 
     def test_documented(self):
         text = (ROOT / "docs/design/area-selftest.md").read_text()

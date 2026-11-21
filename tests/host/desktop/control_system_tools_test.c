@@ -364,12 +364,19 @@ static void display_acceleration(void)
     at_click(&ui,driver->box.x+driver->box.w/2,driver->box.y+driver->box.h/2);
     assert(app.page==CP_DEVICES && !du_dialog_id(&ui));
 }
+static int saved_load(void *c, char *t, size_t cap, size_t *n)
+{ return file_exists ? hw_load(c, t, cap, n) : settings_load(c, t, cap, n); }
 static void web_properties(void)
 {
-    reset_file();attach(CP_DESKTOP_WEB);app.host.save=hw_save;
+    reset_file();attach(CP_DESKTOP_WEB);app.host.save=hw_save;app.host.load=saved_load;   /* a reload after Apply reads what was saved */
     assert(du_get(&ui,CP_WEB_LIST) && du_get(&ui,CP_WEB_URL));
+    /* fx-areafix2 (upd12j cp.desktop-web): no desktop items, no rows; the
+     * four free settings slots were listed as "(empty desktop item)". */
+    assert(du_get(&ui,CP_WEB_LIST)->count==0 && !du_get(&ui,CP_WEB_NEW)->disabled && du_get(&ui,CP_WEB_REMOVE)->disabled);
     du_post(&ui,DU_EV_ACTIVATE,CP_WEB_ENABLE,0);assert(app.cfg.web_enabled);
     du_set_text(du_get(&ui,CP_WEB_URL),"file:///Documents/Desktop.html");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+    assert(du_get(&ui,CP_WEB_LIST)->count==1 && !strcmp(du_get(&ui,CP_WEB_LIST)->items[0].text[0],"file:///Documents/Desktop.html"));
+    assert(!du_get(&ui,CP_WEB_REMOVE)->disabled);
     du_set_text(du_get(&ui,CP_WEB_WIDTH),"400");du_post(&ui,DU_EV_CHANGE,CP_WEB_WIDTH,0);
     render("g30-display-web");
     assert(!cp_display_store(&app) && strstr(file,"web0_url=file:///Documents/Desktop.html"));
@@ -389,7 +396,61 @@ static void web_properties(void)
     du_set_text(du_get(&ui,CP_WEB_URL),"https://example.org/");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);assert(!cp_display_store(&app));
     unsigned revision=app.cfg.web_revision;click("Refresh Web items");assert(app.cfg.web_revision==revision+1);
     click("Remove item");assert(!app.cfg.web[0].url[0]);assert(!cp_display_store(&app));
-    puts("PASS Web Display: add/edit, per-user serialization, invalid URL refusal, refresh, remove");
+    assert(du_get(&ui,CP_WEB_LIST)->count==0);
+    /* New adds an item in a free slot; rows are the configured items only,
+     * in slot order, and New is refused once every slot is in use. */
+    static const char *const pages[]={"https://a.example/","https://b.example/","https://c.example/","https://d.example/"};
+    for (unsigned k=0;k<4;k++) {
+        click("New...");assert(app.web_selected==k && !du_get(&ui,CP_WEB_URL)->text[0]);
+        assert(du_get(&ui,CP_WEB_LIST)->count==k && !du_get(&ui,CP_WEB_LIST)->selection_active);
+        du_set_text(du_get(&ui,CP_WEB_URL),pages[k]);du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+        assert(du_get(&ui,CP_WEB_LIST)->count==k+1 && du_get(&ui,CP_WEB_LIST)->active==k);
+    }
+    assert(du_get(&ui,CP_WEB_NEW)->disabled);
+    du_post(&ui,DU_EV_SELECT,CP_WEB_LIST,1);assert(app.web_selected==1 && !strcmp(du_get(&ui,CP_WEB_URL)->text,pages[1]));
+    click("Remove item");assert(!app.cfg.web[1].url[0] && app.web_selected==0);
+    struct du_widget *rows=du_get(&ui,CP_WEB_LIST);
+    assert(rows->count==3 && !strcmp(rows->items[1].text[0],pages[2]) && !strcmp(rows->items[2].text[0],pages[3]));
+    for (unsigned k=0;k<rows->count;k++) assert(strcmp(rows->items[k].text[0],"(empty desktop item)"));
+    du_post(&ui,DU_EV_SELECT,CP_WEB_LIST,2);assert(app.web_selected==3);
+    click("New...");assert(app.web_selected==1);
+    puts("PASS Web Display: add/edit, per-user serialization, invalid URL refusal, refresh, remove, rows are configured items only");
+}
+/* fx-areafix2 (upd12j cp.programs): a list or tree that grows with the
+ * window never covers the controls laid out below it. For every page, each
+ * visible control entirely below a GROW_Y widget (and overlapping it
+ * horizontally) is still below it after the window grows; before the fix
+ * Add/Remove Programs' Remove...Next buttons and note and Device Manager's
+ * Print... stayed put while the list grew over them. */
+static uint32_t grown[(CP_WIDTH + 160) * (CP_HEIGHT + 120)];
+static void anchor_audit(void)
+{
+    struct saved { int id; enum du_kind kind; struct du_rect box; } *before=calloc(DU_WIDGETS,sizeof(*before));
+    assert(before);
+    unsigned failures=0;
+    for (int page=0;page<CP_PAGES;page++) {
+        device_fixture(&sample);reset_file();attach(page);
+        unsigned n=ui.count;
+        for (unsigned i=0;i<n;i++) before[i]=(struct saved){ui.widgets[i].id,ui.widgets[i].kind,ui.widgets[i].box};
+        du_resize(&ui,grown,CP_WIDTH+160,CP_HEIGHT+120);
+        assert(ui.count==n);
+        for (unsigned g=0;g<n;g++) {
+            const struct du_widget *grow=&ui.widgets[g];
+            if (grow->hidden || (grow->anchors&DU_ANCHOR_GROW_Y)!=DU_ANCHOR_GROW_Y || grow->kind==DU_TABS) continue;
+            struct du_rect gb=before[g].box;
+            for (unsigned k=0;k<n;k++) {
+                const struct du_widget *w=&ui.widgets[k]; struct du_rect b=before[k].box;
+                if (k==g || w->hidden || w->kind==DU_TABS || b.y<gb.y+gb.h || b.x>=gb.x+gb.w || gb.x>=b.x+b.w) continue;
+                if (w->box.y>=grow->box.y+grow->box.h) continue;
+                fprintf(stderr,"page %d: widget %d (kind %d, \"%s\") is covered by grown widget %d\n",page,w->id,(int)w->kind,w->text,grow->id);
+                failures++;
+            }
+        }
+        cp_detach(&app);
+    }
+    free(before);
+    assert(!failures);
+    puts("PASS fx-areafix2 control anchors: no control is covered by a list that grows with the window");
 }
 static void reboot_state(void)
 {
@@ -411,6 +472,7 @@ static void reboot_state(void)
 int main(int argc, char **argv)
 {
     assert(argc == 2); renders = argv[1];
+    anchor_audit();
     device_actions(); update_driver(); add_hardware(); add_hardware_more(); performance(); profiles(); reboot_state(); display_acceleration(); web_properties(); hibernate_properties();
     device_fixture(&sample);reset_file();attach(CP_SYSTEM);
     render("g30-disk-management");click("Disk Management...");assert(disk_launches==1);

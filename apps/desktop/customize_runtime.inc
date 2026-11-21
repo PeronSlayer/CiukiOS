@@ -26,6 +26,7 @@ static int custom_seed(struct custom_worker *w)
     sh_join(marker,sizeof(marker),sh_start_folder(),".g20-seeded");
     sh_join(layout,sizeof(layout),sh_start_folder(),".fx-iconaudit-layout");
     sh_join(names,sizeof(names),sh_start_folder(),".fx-areafix1-names");
+    char owned[CFG_PATH_MAX]; sh_join(owned,sizeof(owned),sh_start_folder(),".fx-areafix2-owned");
     /* fx-layout L5: the session's All Users Programs folder (contract 36). */
     const char *programs=sh_programs_folder(); char quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
     struct stat st; int previously_seeded=!stat(marker,&st);
@@ -47,6 +48,10 @@ static int custom_seed(struct custom_worker *w)
             r=sh_layout_migrate_names(programs,w->seed_programs,w->seed_count);
             if (!r) r=sh_write_atomic(names,"1\n",2);
         }
+        if (!r && stat(owned,&st)) {   /* fx-areafix2: a program's own shortcut replaces the Developer one */
+            r=sh_layout_migrate_owned(programs,w->seed_programs,w->seed_count);
+            if (!r) r=sh_write_atomic(owned,"1\n",2);
+        }
         return r;
     }
     int error=sh_layout_seed(programs,w->seed_programs,w->seed_count);
@@ -54,6 +59,7 @@ static int custom_seed(struct custom_worker *w)
     if (!error) error=sh_mkdirs(sh_links_folder(links,sizeof(links)));
     if (!error) error=sh_write_atomic(layout,"1\n",2);
     if (!error) error=sh_write_atomic(names,"1\n",2);
+    if (!error) error=sh_write_atomic(owned,"1\n",2);
     if (!error) error=sh_write_atomic(marker,"1\n",2);
     return error;
 }
@@ -142,8 +148,8 @@ static void custom_service(struct desktop *d)
     if (w->ready) {
         struct sh_folder_snapshot *old=s->custom;
         s->custom=w->result;w->result=NULL;w->ready=0;
-        if (old && s->custom) for (int l=0;l<s->levels;l++) if (s->menus[l].kind>=SH_MENU_FOLDER_BASE) {
-            unsigned root=(unsigned)(s->menus[l].kind-SH_MENU_FOLDER_BASE),found=SH_FOLDERS;
+        if (old && s->custom) for (int l=0;l<s->levels;l++) if (sh_menu_folder(s->menus[l].kind)>=0) {
+            unsigned root=(unsigned)sh_menu_folder(s->menus[l].kind),found=SH_FOLDERS;
             if (root<old->folders_count) for (unsigned k=0;k<s->custom->folders_count;k++)
                 if (!strcmp(old->folders[root],s->custom->folders[k])) { found=k;break; }
             if (found==SH_FOLDERS) { desk_menu_close(d);break; }

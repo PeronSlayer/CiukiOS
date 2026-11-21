@@ -122,6 +122,12 @@ int at_shot_request_fresh(const struct at_shot_request *r, uint64_t now)
     if (r->time > now) return r->time - now <= 60;
     return now - r->time <= AT_SHOT_MAX_AGE_S;
 }
+int at_shot_request_current(const struct at_shot_request *served, const char *text, size_t length)
+{
+    struct at_shot_request now;
+    if (!text || at_shot_request_parse(&now, text, length)) return 0;
+    return now.serial == served->serial && !strcmp(now.run, served->run) && !strcmp(now.name, served->name);
+}
 
 size_t at_shot_name(char *out, size_t cap, const char *check, const char *label)
 {

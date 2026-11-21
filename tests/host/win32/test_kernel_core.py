@@ -13,6 +13,15 @@ if str(ROOT) not in sys.path:
 from scripts.win32 import fixtures, core_fixtures
 
 
+def last_enumerator(header, enum):
+    """fx-areafix2: the last member of `enum <name> {...}` in a kernel header, so the
+    copied-record test covers every action the header declares (records.c bounds)."""
+    import re
+    text = re.sub(r'/\*.*?\*/', '', (ROOT/header).read_text(), flags=re.S)
+    body = re.search(r'enum\s+' + enum + r'\s*\{(.*?)\}', text, re.S).group(1)
+    return re.findall(r'\b(W32_[A-Z0-9_]+)\b(?:\s*=[^,]*)?\s*,?', body)[-1]
+
+
 class KernelCoreTests(unittest.TestCase):
     def test_unaligned_pe_header_is_readable(self):
         from scripts.win32.census import PE, PEError
@@ -46,6 +55,8 @@ class KernelCoreTests(unittest.TestCase):
                         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         '-I',str(ROOT/'src/kernel/include'),
+                        '-DW32_TEST_LAST_FILE='+last_enumerator('src/kernel/include/ciuki/w32_core.h','w32_file_action'),
+                        '-DW32_TEST_LAST_SYSTEM='+last_enumerator('src/kernel/include/ciuki/w32_core.h','w32_system_action'),
                         str(ROOT/'tests/host/win32/kernel_core_test.c'),
                         str(ROOT/'src/kernel/fs/path.c'),
                         str(ROOT/'tests/host/proc/signal_legacy.c'),
@@ -58,6 +69,7 @@ class KernelCoreTests(unittest.TestCase):
         result = subprocess.run([str(self.program)],capture_output=True,text=True,env=self.env,timeout=30)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('w32 core: checks=',result.stdout)
+        self.assertIn('PASS fx-areafix2 copied-record bounds',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
         self.assertIn('w32 queue status page: read-only mapping, post/select/quit/send/session/idle publication, thread record reuse, release PASS',result.stdout)   # fx-q3msg

@@ -63,6 +63,27 @@ int main(int argc, char **argv)
     assert(sets == 1 && last_l == 63 && last_r == 70 && !last_mute && app.waiting);
     desktop_applies(&app);
     assert(!app.waiting && strstr(app.status, "Saved") && app.volume == 70 && app.balance == 10);
+    /* fx-areafix2 item 7 (upd12j acc.mixer): in a user session the kernel
+     * applies the master for the session only (save_error -EOPNOTSUPP, sec-k04)
+     * and the desktop saves it in the user's profile; that is not an error. */
+    device.save_state = CIUKI_MIXER_UNSAVED; device.save_error = -EOPNOTSUPP;
+    mixer_refresh(&app);
+    assert(strstr(app.status, "Saved in your user profile") && !strstr(app.status, "error"));
+    at_tap(&ui, DU_KEY_PGDN); du_tick(&ui, ui.now + 200000000ull);
+    assert(app.waiting && last_l == 54 && last_r == 60);
+    device.left = last_l; device.right = last_r;                 /* applied for the session */
+    mixer_result(&app, -EROFS);                                  /* ... the profile save failed */
+    assert(strstr(app.status, "error"));
+    char unsaved[64]; snprintf(unsaved, sizeof(unsaved), "Applied, not saved (error %d)", -EROFS);
+    mixer_refresh(&app);                                         /* the next poll keeps the truth */
+    assert(strstr(app.status, unsaved));
+    at_tap(&ui, DU_KEY_PGUP); du_tick(&ui, ui.now + 200000000ull);
+    device.left = last_l; device.right = last_r; mixer_result(&app, 0);
+    assert(strstr(app.status, "Saved in your user profile"));
+    device.save_state = CIUKI_MIXER_UNSAVED; device.save_error = -EROFS;   /* a machine-default save failure */
+    mixer_refresh(&app); assert(strstr(app.status, unsaved));
+    device.save_error = 0; device.save_state = CIUKI_MIXER_SAVED;
+    sets = 1;
     /* Mute applies at once. */
     at_click_widget(&ui, MX_MUTE);
     assert(sets == 2 && last_mute == 1);

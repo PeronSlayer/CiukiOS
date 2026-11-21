@@ -176,7 +176,11 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     }
     case W32_FILE: {
         const struct ciuki_w32_file_args *a=record;
-        return a->result||a->error||a->action<1||a->action>W32_F_COMM?-EINVAL:0;
+        /* fx-areafix2: every action of enum w32_file_action. The bound stopped
+         * at W32_F_COMM when fx-gap61 w32r3 added WATCH/WATCH_NEXT, so
+         * FindFirstChangeNotification failed with ERROR_INVALID_PARAMETER
+         * before reaching the service (trial upd12j, W32CORE exit 0x408). */
+        return a->result||a->error||a->action<1||a->action>W32_F_WATCH_NEXT?-EINVAL:0;
     }
     case W32_SYSTEM: {
         const struct ciuki_w32_system_args *a=record;
@@ -194,6 +198,17 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
             return a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_EXIT_THREADS)
             return a->handle||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
+        /* fx-areafix2: the time-zone record (low = struct ciuki_time_zone *,
+         * extra = its size; GetTimeZoneInformation, SetTimeZoneInformation,
+         * GetLocalTime) and GetSystemPowerStatus (outputs only) were refused
+         * by the generic rule below (action past W32_S_WRITE_MEMORY, low set):
+         * every Win32 program read UTC with no daylight time and an unknown
+         * power source, and SetTimeZoneInformation failed with 87. */
+        if (a->action==W32_S_TIME_ZONE)
+            return a->handle||a->value||!a->low||a->high||a->extra!=sizeof(struct ciuki_time_zone)||
+                a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_POWER)
+            return a->handle||a->value||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
         return a->result||a->error||a->low||a->high||(a->extra&&(a->action!=W32_S_TERMINATE_THREAD||a->handle))||a->action<1||a->action>W32_S_WRITE_MEMORY?-EINVAL:0;
     }
     case W32_LOADER: {

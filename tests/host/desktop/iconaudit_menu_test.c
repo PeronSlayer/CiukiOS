@@ -160,6 +160,82 @@ static void migrate_names(const char *seed)
     assert(!sh_join(path,sizeof(path),developer,"netshare.lnk") && !stat(path,&st));
     puts("PASS fx-areafix1 G20 shortcut names migrated");
 }
+/* fx-areafix2: a Start Menu folder past the 28th snapshot folder is still that folder's
+ * menu (its kind was read as an installed-shortcut group: trial upd12j, Quake 3 Arena
+ * Demo\Extras\Help listed quake3.exe, Readme.htm and unvise32.exe). */
+static void deep_folders(const char *seed)
+{
+    char start[CFG_PATH_MAX],programs[CFG_PATH_MAX],group[CFG_PATH_MAX],name[16],row[DESK_AT_PAYLOAD_MAX+1];
+    assert(!sh_join(group,sizeof(group),seed,"deep") && !sh_join(start,sizeof(start),group,"Start Menu") &&
+           !sh_join(programs,sizeof(programs),start,"Programs"));
+    for (unsigned k=SH_ROOTS;k<SH_FOLDERS;k++) {
+        snprintf(name,sizeof(name),"Group %02u",k);
+        assert(!sh_join(group,sizeof(group),programs,name) && !sh_mkdirs(group));
+        snprintf(name,sizeof(name),"Tool %02u",k);
+        assert(!sh_shortcut_add(group,"/Programs/terminal",name,NULL));
+    }
+    struct sh_folder_snapshot *s=calloc(1,sizeof(*s)),*saved=d.sh.custom; assert(s);
+    s->native_seeded=1; s->folders_count=SH_ROOTS;
+    strcpy(s->folders[SH_ROOT_START],start); strcpy(s->folders[SH_ROOT_PROGRAMS],programs);
+    for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k);
+    assert(s->folders_count==SH_FOLDERS && SH_MENU_FOLDER_BASE+SH_FOLDERS-1>=128);   /* the trial's collision range */
+    d.sh.custom=s;
+    for (unsigned f=SH_ROOTS;f<SH_FOLDERS;f++) {
+        int count=desk_shell_areatest_menu(&d,SH_MENU_FOLDER_BASE+(int)f,0,row,sizeof(row));
+        if (count!=1 || strncmp(row,"Tool ",5)) fprintf(stderr,"folder %u kind %d: count %d row '%s'\n",f,SH_MENU_FOLDER_BASE+(int)f,count,row);
+        assert(count==1 && !strncmp(row,"Tool ",5));
+    }
+    d.sh.custom=saved; free(s);
+    puts("PASS fx-areafix2 every Start Menu folder is its own menu");
+}
+/* fx-areafix2: a program that brought its own Programs shortcut (a payload's "CiukiGram
+ * Messaging" to /Programs/telegram) is not seeded again as Developer\telegram, and an
+ * existing profile loses that seeded duplicate once; anything else stays. */
+static void owned_shortcuts(const char *seed)
+{
+    char programs[CFG_PATH_MAX],developer[CFG_PATH_MAX],path[CFG_PATH_MAX];struct stat st;
+    struct desk_program list[2]={{.name="telegram",.path="/Programs/telegram"},{.name="orphan",.path="/Programs/orphan"}};
+    assert(!sh_join(programs,sizeof(programs),seed,"owned") && !sh_mkdirs(programs));
+    assert(!sh_join(developer,sizeof(developer),programs,"Developer"));
+    assert(!sh_shortcut_add(programs,"/Programs/telegram","CiukiGram Messaging",NULL));
+    assert(!sh_layout_seed(programs,list,2));
+    assert(!sh_join(path,sizeof(path),developer,"telegram.lnk") && stat(path,&st));
+    assert(!sh_join(path,sizeof(path),developer,"orphan.lnk") && !stat(path,&st));
+    /* A profile the earlier seed gave both shortcuts. */
+    assert(!sh_join(programs,sizeof(programs),seed,"owned-old") && !sh_join(developer,sizeof(developer),programs,"Developer"));
+    assert(!sh_mkdirs(developer));
+    assert(!sh_shortcut_add(programs,"/Programs/telegram","CiukiGram Messaging",NULL));
+    assert(!sh_shortcut_add(developer,"/Programs/telegram","telegram",NULL));
+    assert(!sh_shortcut_add(developer,"/Programs/orphan","orphan",NULL));
+    assert(!sh_layout_migrate_owned(programs,list,2));
+    assert(!sh_join(path,sizeof(path),developer,"telegram.lnk") && stat(path,&st));
+    assert(!sh_join(path,sizeof(path),developer,"orphan.lnk") && !stat(path,&st));
+    /* A user's own shortcut with arguments is not the seed's. */
+    assert(!sh_shortcut_add(developer,"/Programs/telegram","telegram","--profile=work"));
+    assert(!sh_layout_migrate_owned(programs,list,2));
+    assert(!sh_join(path,sizeof(path),developer,"telegram.lnk") && !stat(path,&st));
+    /* The built-in Developer menu (a profile without the seeded tree) leaves it to the shortcut too. */
+    assert(d.program_count<DESK_MENU_MAX);
+    struct desk_program *p=&d.programs[d.program_count++]; *p=list[0];
+    struct desk_link_entry *links=d.v3_links; unsigned link_count=d.v3_link_count;
+    d.v3_links=calloc(DESK_LINKS,sizeof(*d.v3_links)); assert(d.v3_links);
+    strcpy(d.v3_links[0].launch.target,"/Programs/telegram"); strcpy(d.v3_links[0].launch.label,"CiukiGram Messaging");
+    strcpy(d.v3_links[0].source,"/WINDOWS/Start Menu/Programs/CiukiGram Messaging.lnk"); d.v3_link_count=1;
+    char row[DESK_AT_PAYLOAD_MAX+1];
+    int count=desk_shell_areatest_menu(&d,SH_MENU_DEVELOPER,0,row,sizeof(row));
+    assert(count>0);
+    for (int i=0;i<count;i++) {
+        assert(desk_shell_areatest_menu(&d,SH_MENU_DEVELOPER,(unsigned)i,row,sizeof(row))==count);
+        assert(strncmp(row,"telegram\t",9));
+    }
+    d.v3_link_count=0;
+    count=desk_shell_areatest_menu(&d,SH_MENU_DEVELOPER,0,row,sizeof(row));
+    int listed=0;
+    for (int i=0;i<count;i++) { desk_shell_areatest_menu(&d,SH_MENU_DEVELOPER,(unsigned)i,row,sizeof(row)); listed|=!strncmp(row,"telegram\t",9); }
+    assert(listed);   /* without a shortcut of its own it stays listed */
+    free(d.v3_links); d.v3_links=links; d.v3_link_count=link_count; d.program_count--;
+    puts("PASS fx-areafix2 a program's own shortcut is its only Start menu entry");
+}
 /* shell.menu as the trial self-test runs it: Start, then every SUBMENU a row names. */
 static void census(void)
 {
@@ -235,6 +311,8 @@ int main(int argc, char **argv)
     }
     census();
     migrate_names(argv[3]);
+    deep_folders(argv[3]);
+    owned_shortcuts(argv[3]);
     free(d.sh.custom); d.sh.custom=NULL; free(d.pixels);
     puts("PASS fx-iconaudit menus");
     return 0;

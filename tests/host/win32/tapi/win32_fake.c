@@ -294,8 +294,12 @@ unsigned fake_pump(unsigned ms)
     }
 }
 LRESULT W32API SendMessageA(HWND w, UINT m, WPARAM wp, LPARAM lp) { (void)w; (void)m; (void)wp; (void)lp; return 0; }
-intptr_t W32API DialogBoxIndirectParamA(HANDLE i, const DLGTEMPLATE *t, HWND o, DLGPROC p, LPARAM l) { (void)i; (void)t; (void)o; (void)p; (void)l; return -1; }
-intptr_t W32API PropertySheetA(const PROPSHEETHEADERA *h) { (void)h; return -1; }
+/* Modal dialogs end at once as cancelled (-1: never created); the counts let
+ * tests see which top-level windows a Control Panel entry opened. */
+static unsigned dialog_boxes, property_sheets;
+void fake_ui_counts(unsigned *dialogs, unsigned *sheets) { *dialogs = dialog_boxes; *sheets = property_sheets; }
+intptr_t W32API DialogBoxIndirectParamA(HANDLE i, const DLGTEMPLATE *t, HWND o, DLGPROC p, LPARAM l) { (void)i; (void)t; (void)o; (void)p; (void)l; dialog_boxes++; return -1; }
+intptr_t W32API PropertySheetA(const PROPSHEETHEADERA *h) { (void)h; property_sheets++; return -1; }
 BOOL W32API EndDialog(HWND w, intptr_t r) { (void)w; (void)r; return 1; }
 HWND W32API GetDlgItem(HWND w, int id) { (void)w; (void)id; return 0; }
 BOOL W32API SetDlgItemTextA(HWND w, int id, const char *s) { (void)w; (void)id; (void)s; return 1; }

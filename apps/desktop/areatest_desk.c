@@ -141,6 +141,42 @@ static void reply(struct desktop *d, int i, uint32_t serial, uint32_t op, int32_
     desk_queue(d, i, &m);
 }
 static void put64(uint8_t *p, uint64_t v) { desk_put32(p, (uint32_t)v); desk_put32(p + 4, (uint32_t)(v >> 32)); }
+/* fx-areafix2 item 1: whether window j belongs with window k: the same
+ * process (its other windows, dialogs, menus and tooltips), or a window in
+ * k's owner chain or owned by k (the shell's own dialogs have no process). */
+static int related(const struct desktop *d, int k, int j)
+{
+    const struct desk_client *a = &d->clients[k], *b = &d->clients[j];
+    if (a->pid && a->pid == b->pid && !a->internal == !b->internal) return 1;
+    for (int x = j, n = 0; x >= 0 && n < DESK_CLIENTS && d->clients[x].owner_id; n++) {
+        x = desk_window_slot(d, d->clients[x].owner_id);
+        if (x == k) return 1;
+    }
+    for (int x = k, n = 0; x >= 0 && n < DESK_CLIENTS && d->clients[x].owner_id; n++) {
+        x = desk_window_slot(d, d->clients[x].owner_id);
+        if (x == j) return 1;
+    }
+    return 0;
+}
+/* The unrelated windows shown above window k that overlap it (what a user
+ * would see covering the window the check opened, trial upd12j's AutoPlay
+ * prompt): their count, and the topmost one's window id and process. */
+static uint32_t covering(const struct desktop *d, int k, uint32_t *top_id, uint32_t *top_pid)
+{
+    const struct desk_client *c = &d->clients[k];
+    uint32_t count = 0; int top = -1; struct desk_box overlap;
+    *top_id = *top_pid = 0;
+    if (!desk_scene_visible(d, c)) return 0;
+    for (int j = 0; j < DESK_CLIENTS; j++) {
+        const struct desk_client *o = &d->clients[j];
+        if (j == k || !desk_scene_visible(d, o) || o->selftest || !desk_layer_above(o, c) || related(d, k, j) ||
+            !desk_intersect(desk_outer(o), desk_outer(c), &overlap)) continue;
+        count++;
+        if (top < 0 || desk_layer_above(o, &d->clients[top])) top = j;
+    }
+    if (top >= 0) { *top_id = d->clients[top].window_id; *top_pid = d->clients[top].internal ? d->self_pid : d->clients[top].pid; }
+    return count;
+}
 
 void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p)
 {
@@ -184,10 +220,12 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
             uint32_t content = w->content_damage_ns ? since_ms(d, w->content_damage_ns) : idle;
             uint32_t ping = w->ping_pending ? since_ms(d, w->ping_sent_ns) : 0;
             if (ping == UINT32_MAX) ping = 0;
-            uint32_t v[12] = {w->internal ? d->self_pid : w->pid, first, idle, w->damages, flags,
+            /* fx-areafix2: then the unrelated windows covering it (count, topmost id and process). */
+            uint32_t over_id, over_pid, over = covering(d, k, &over_id, &over_pid);
+            uint32_t v[15] = {w->internal ? d->self_pid : w->pid, first, idle, w->damages, flags,
                               (uint32_t)shot.x, (uint32_t)shot.y, (uint32_t)shot.w, (uint32_t)shot.h,
-                              content, w->caret_damages, ping};
-            for (unsigned n = 0; n < 12; n++) desk_put32(payload + n * 4, v[n]);
+                              content, w->caret_damages, ping, over, over_id, over_pid};
+            for (unsigned n = 0; n < 15; n++) desk_put32(payload + n * 4, v[n]);
             reply(d, i, p->serial, p->request, 0, payload, sizeof(v));
             return;
         }

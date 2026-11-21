@@ -367,7 +367,7 @@ static void about_general_page(struct desktop *d, struct du_canvas *c, const str
         case 0: text = f->cpu[0] ? f->cpu : none; break;
         case 1:
             if (!f->memory_valid) { text = _("Unknown"); ink = DU_GRAY; break; }
-            about_size_value(size_a, sizeof(size_a), f->memory_total_k * 1024); about_size_value(size_b, sizeof(size_b), f->memory_free_k * 1024);
+            about_size_value(size_a, sizeof(size_a), desk_ram_figure_kb(f->memory_total_k) * 1024); about_size_value(size_b, sizeof(size_b), f->memory_free_k * 1024);
             snprintf(value, sizeof(value), _("%s RAM, %s free"), size_a, size_b);
             break;
         case 2: text = f->adapter[0] ? f->adapter : none; break;

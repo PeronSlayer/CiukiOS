@@ -537,10 +537,16 @@ void desk_shell_notify_system(struct desktop *d, int kind, int urgency, const ch
     if (kind==SH_NOTIFY_UPDATE) { s.token=s.replaces=NC_TAG_UPDATE; if (urgency!=NC_CRITICAL) s.dlg_icon=DU_DLG_ICON_NONE; }
     if (kind==SH_NOTIFY_POWER) s.token=s.replaces=NC_TAG_POWER;
     if (kind==SH_NOTIFY_SCANDISK && action_key) {
+        /* One panel per drive: the progress ("skip:", "start:") updates it
+         * quietly, stays the longest a panel may (timeout 0, 30 s since its
+         * last update) and is not kept; the result ("open:", the finished,
+         * failed or skipped check) replaces it with the default timeout and
+         * stays in the history (fx-areafix2 item 2: the result kept the
+         * progress's timeout 0 and stayed on screen for minutes). */
         const char *colon=strchr(action_key,':');
         if (colon && colon[1]>='C' && colon[1]<='Z') {
             s.token=s.replaces=32u+(unsigned)(colon[1]-'A');
-            s.timeout_ms=0;s.flags|=NC_F_NOSOUND|NC_F_TRANSIENT;
+            if (strncmp(action_key,"open:",5)) { s.timeout_ms=0; s.flags|=NC_F_NOSOUND|NC_F_TRANSIENT; }
         }
     }
     desk_shell_notify_post(d,&s);

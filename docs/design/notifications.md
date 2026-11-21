@@ -81,12 +81,18 @@ I/O, no allocation, no clock reads), host-tested on its own.
 - Identical consecutive notifications (same sender, app, summary, body,
   icon, urgency) coalesce: the newest one counts the repeat and shows
   "Title (N)".
-- Timeouts: -1 is 8 s (the previous CiukiOS value and the freedesktop
-  servers' usual default), 0 never, otherwise 1 s - 600 s. Critical never
-  expires. Each panel counts its own time; the time does not run while
-  the pointer is over that panel, nor while the user is idle (no input for
-  30 s, as Windows does not count an absent user's time). Win32 balloons
-  keep their 10-30 s timeout.
+- Timeouts (fx-areafix2 item 2, 2026-11-20, superseding the N1 values
+  8 s / never / 1-600 s): every panel follows the Windows balloon rule
+  (`NOTIFYICONDATA` `uTimeout`, Wine `BALLOON_SHOW_MIN_TIMEOUT` /
+  `BALLOON_SHOW_MAX_TIMEOUT`): -1 is 10 s, any requested time is clamped
+  to 10-30 s, and a "never" (0) or critical notification stays the
+  longest, 30 s. A ScanDisk result posted with timeout 0 stayed on screen
+  for minutes on the trial machine (upd12j). Each panel counts its own
+  time; the time does not run while the pointer is over that panel, nor
+  while the user is idle (no input for 30 s, as Windows does not count an
+  absent user's time). An expired panel stays in the history; a
+  transient progress panel replaced by its result (ScanDisk) puts the
+  result in the history.
 - Close reasons are the freedesktop ones. Expired and dismissed
   notifications stay in the history (expired ones unread), as Windows 10
   keeps a closed toast in its notification centre; notifications withdrawn

@@ -50,6 +50,7 @@ static void task_system_menu(struct desktop *d,int i,int x,int y)
 }
 
 static void shortcut_programs_menu(struct desktop *,struct sh_menu *,int);
+static int shortcut_lists_program(const struct desktop *,const char *path);   /* fx-areafix2 */
 
 /* G25 accessibility glue (access_desktop.c); weak so hosts that omit it keep working. */
 extern void desk_access_confirmed(struct desktop *, int feature, int yes) __attribute__((weak));
@@ -896,8 +897,8 @@ static int custom_index(const struct desktop *d,const struct sh_item *it)
 {
     if (!d->sh.custom) return -1;
     if (it->action==SH_ACT_SHELL_ITEM && it->arg>=0 && (unsigned)it->arg<d->sh.custom->count) return it->arg;
-    if (it->action==SH_ACT_SUBMENU && it->arg>=SH_MENU_FOLDER_BASE) {
-        for (unsigned k=0;k<d->sh.custom->count;k++) if (d->sh.custom->entries[k].folder==it->arg-SH_MENU_FOLDER_BASE) return (int)k;
+    if (it->action==SH_ACT_SUBMENU && sh_menu_folder(it->arg)>=0) {
+        for (unsigned k=0;k<d->sh.custom->count;k++) if (d->sh.custom->entries[k].folder==sh_menu_folder(it->arg)) return (int)k;
     }
     return -1;
 }
@@ -994,7 +995,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
     /* fx-themes: the skin's own rows unless the scheme sets a menu height. */
     m->row_h = !desk_item_native(AP_MENU,DESK_NATIVE_SIZE) ? desk_metric(AP_MENU,SH_SUB_ROW)+desk_scale(10) : desk_scale(kind == SH_MENU_START ? desk_menu_row(d) : SH_SUB_ROW);
     m->icon = 16;   /* every menu: the Tango 16 px artwork */
-    if (kind>=128) { shortcut_programs_menu(d,m,kind); return; }
+    if (kind>=SH_LINK_MENU_BASE) { shortcut_programs_menu(d,m,kind); return; }
     m->icon = kind==SH_MENU_START && !d->sh.cfg.start_small ? 32 : 16;   /* G20: the Start menu's large icons */
     switch (kind) {
     case SH_MENU_START:
@@ -1152,6 +1153,8 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         for (unsigned k = 0; k < d->program_count && m->count < SH_ITEMS; k++) {
             const struct program_info *p = program_find(d->programs[k].name);
             if (p && strcmp(p->category, "developer")) continue;   /* Programs and Accessories list theirs */
+            /* fx-areafix2: a program with its own Programs shortcut is listed there, not again by its binary's name. */
+            if (!p && shortcut_lists_program(d, d->programs[k].path)) continue;
             item(m, p ? _(p->label) : d->programs[k].name, p ? p->icon : d->programs[k].path, SH_ACT_LAUNCH, (int)k, 0);
         }
         shortcut_programs_menu(d,m,kind);
@@ -4542,13 +4545,13 @@ static void dnd_evaluate(struct desktop *d)
     else g->start_hover_ns=0;
     for (int l=d->sh.levels-1;l>=0;l--) if (desk_contains(d->sh.menus[l].box,x,y)) {
         int mk=d->sh.menus[l].kind;
-        menu_folder=mk==SH_MENU_START ? SH_ROOT_START : mk==SH_MENU_PROGRAMS ? SH_ROOT_PROGRAMS : mk>=SH_MENU_FOLDER_BASE ? mk-SH_MENU_FOLDER_BASE : -1;
+        menu_folder=mk==SH_MENU_START ? SH_ROOT_START : mk==SH_MENU_PROGRAMS ? SH_ROOT_PROGRAMS : sh_menu_folder(mk);
         int hit=menu_hit(&d->sh.menus[l],x,y);
         if (hit>=0) {
             menu_highlight(d,&d->sh.menus[l],hit);
             const struct sh_item *it=&d->sh.menus[l].items[hit];
-            if (it->action==SH_ACT_SUBMENU && (it->arg==SH_MENU_PROGRAMS || it->arg>=SH_MENU_FOLDER_BASE)) {
-                menu_folder=it->arg==SH_MENU_PROGRAMS ? SH_ROOT_PROGRAMS : it->arg-SH_MENU_FOLDER_BASE;
+            if (it->action==SH_ACT_SUBMENU && (it->arg==SH_MENU_PROGRAMS || sh_menu_folder(it->arg)>=0)) {
+                menu_folder=it->arg==SH_MENU_PROGRAMS ? SH_ROOT_PROGRAMS : sh_menu_folder(it->arg);
                 submenu(d,l,hit);
             }
         }

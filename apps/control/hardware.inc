@@ -38,7 +38,7 @@ static int dm_report_text(struct cp_app *a, char *out, size_t cap, size_t *bytes
            a->devices.flags & CIUKI_DEVICES_TRUNCATED ? _(" (truncated inventory)") : "");
     if (a->dm_report_kind != 1) {
         char ram_total[32], ram_free[32];
-        ciuki_format_size_kb(ram_total, sizeof(ram_total), a->host.mem_total_k); ciuki_format_size_kb(ram_free, sizeof(ram_free), a->host.mem_free_k);
+        ciuki_format_size_kb(ram_total, sizeof(ram_total), desk_ram_figure_kb(a->host.mem_total_k)); ciuki_format_size_kb(ram_free, sizeof(ram_free), a->host.mem_free_k);
         REPORT(_("System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\n"
                "Family %u, model %u, stepping %u\nRAM: %s   Available at applet start: %s\n"
                "Devices: %u   Drivers: %u   Retained resource leases: %u\n\n"),

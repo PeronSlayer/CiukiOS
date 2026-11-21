@@ -8,6 +8,7 @@
 #include "../desktop/profile.h"
 #include "../desktop/saver.h"
 #include "../desktop/pointer_image.h"
+#include "../desktop/memory_figure.h"   /* fx-areafix2: the RAM figure About shows */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1326,31 +1327,78 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
     if(changed) du_invalidate(a->ui,(struct du_rect){0,0,a->ui->canvas.width,a->ui->canvas.height});
     return 1;
 }
+/* fx-areafix2: Windows 98's Web tab lists the Active Desktop items that exist
+ * and adds one with New (Resource Kit ch. 6, "Click the Web tab, and then
+ * click New"); a fixed slot is never shown as an "(empty desktop item)" row. */
+static int web_free_slot(const struct cp_app *a)
+{
+    for (unsigned i=0;i<CFG_WEB_ITEMS;i++) if (!a->cfg.web[i].url[0]) return (int)i;
+    return -1;
+}
+static void web_rows(struct cp_app *a)
+{
+    unsigned n=0; int active=-1;
+    for (unsigned i=0;i<CFG_WEB_ITEMS;i++) if (a->cfg.web[i].url[0]) {
+        if (i==a->web_selected) active=(int)n;
+        a->web_rows[n]=(uint8_t)i;
+        a->web_items[n]=(struct du_item){.text={a->cfg.web[i].url}};
+        n++;
+    }
+    a->web_row_count=n;
+    struct du_widget *list=a->ui ? du_get(a->ui,CP_WEB_LIST) : NULL;
+    if (list) {
+        /* The edited item is the highlighted row; a new item being typed
+         * (a free slot) highlights none. */
+        list->items=a->web_items; list->count=n; list->active=active>=0 ? (unsigned)active : 0;
+        list->selection_active=active>=0;
+    }
+    struct du_widget *add_button=a->ui ? du_get(a->ui,CP_WEB_NEW) : NULL;
+    if (add_button) add_button->disabled=web_free_slot(a)<0;
+    struct du_widget *remove=a->ui ? du_get(a->ui,CP_WEB_REMOVE) : NULL;
+    if (remove) remove->disabled=active<0;
+}
+/* The slot the tab edits when it opens: the first item, else a free slot
+ * (typing a page address there adds the first item). */
+static void web_select_first(struct cp_app *a)
+{
+    a->web_selected=0;
+    for (unsigned i=0;i<CFG_WEB_ITEMS;i++) if (a->cfg.web[i].url[0]) { a->web_selected=i; return; }
+}
 static void web_build(struct cp_app *a)
 {
+    if (a->web_selected>=CFG_WEB_ITEMS) web_select_first(a);
     struct cfg_web_item *item=&a->cfg.web[a->web_selected];
     add(a,DU_CHECKBOX,CP_WEB_ENABLE,24,48,510,24,_("View Web content on the desktop"))->value=a->cfg.web_enabled;
-    for (unsigned i=0;i<CFG_WEB_ITEMS;i++) a->web_items[i]=(struct du_item){.text={a->cfg.web[i].url[0] ? a->cfg.web[i].url : _("(empty desktop item)")}};
     struct du_widget *list=add(a,DU_LISTVIEW,CP_WEB_LIST,24,80,510,96,"");
-    list->items=a->web_items;list->count=CFG_WEB_ITEMS;list->active=a->web_selected;
     list_style(list,_("Web page"));
+    du_set_text(list,_("No desktop items. Choose New to add a Web page."));
     add(a,DU_LABEL,6210,24,184,510,18,_("Web page (http://, https:// or file:///):"));
     add(a,DU_EDIT,CP_WEB_URL,24,206,510,24,item->url);
     add(a,DU_LABEL,6211,24,238,510,18,_("Left                 Top                  Width                Height"));
     int values[]={item->x,item->y,item->width,item->height};
     for(unsigned i=0;i<4;i++) { char value[16];snprintf(value,sizeof(value),"%d",values[i]);add(a,DU_EDIT,CP_WEB_X+(int)i,24+(int)i*130,260,112,24,value); }
-    add(a,DU_BUTTON,CP_WEB_REMOVE,24,300,160,24,_("Remove item"));
-    add(a,DU_BUTTON,CP_WEB_REFRESH,200,300,160,24,_("Refresh Web items"));
-    snprintf(a->status,sizeof(a->status),_("Select an empty row to add a page. Apply saves the desktop items."));
+    add(a,DU_BUTTON,CP_WEB_NEW,24,300,160,24,_("New..."));
+    add(a,DU_BUTTON,CP_WEB_REMOVE,199,300,160,24,_("Remove item"));
+    add(a,DU_BUTTON,CP_WEB_REFRESH,374,300,160,24,_("Refresh Web items"));
+    web_rows(a);
+    snprintf(a->status,sizeof(a->status),"%s",item->url[0] ? _("Apply saves the desktop items.") :
+        _("Type a Web page address to add a desktop item."));
 }
 static int web_event(struct cp_app *a,const struct du_event *e)
 {
     if(!cp_display_page(a->page) || a->display_tab!=CP_WEB) return 0;
     struct cfg_web_item *item=&a->cfg.web[a->web_selected]; int changed=0;
     if(e->id==CP_WEB_ENABLE && e->type==DU_EV_ACTIVATE) { a->cfg.web_enabled=!a->cfg.web_enabled;du_get(a->ui,CP_WEB_ENABLE)->value=a->cfg.web_enabled;changed=1; }
-    else if(e->id==CP_WEB_LIST && e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_WEB_ITEMS) {
-        if(a->web_invalid) { text(a,C_STATUS,_("Correct the Web item before selecting another row."));return 1; }
-        a->web_selected=(unsigned)e->index;build(a);return 1;
+    else if(e->id==CP_WEB_LIST && e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->web_row_count) {
+        if(a->web_rows[e->index]==a->web_selected) return 1;
+        if(a->web_invalid) { text(a,C_STATUS,_("Correct the Web item before selecting another row."));web_rows(a);return 1; }
+        a->web_selected=a->web_rows[e->index];build(a);return 1;
+    }
+    else if(e->id==CP_WEB_NEW && e->type==DU_EV_ACTIVATE) {
+        if(a->web_invalid) { text(a,C_STATUS,_("Correct the Web item before adding another one."));return 1; }
+        int slot=web_free_slot(a);
+        if(slot<0) { text(a,C_STATUS,_("Every desktop item is in use. Remove one to add another."));return 1; }
+        a->web_selected=(unsigned)slot;build(a);du_focus(a->ui,CP_WEB_URL);return 1;
     }
     else if(e->id==CP_WEB_URL && e->type==DU_EV_CHANGE) {
         const char *value=du_get(a->ui,CP_WEB_URL)->text;
@@ -1363,10 +1411,10 @@ static int web_event(struct cp_app *a,const struct du_event *e)
         if(valid) { int *fields[]={&item->x,&item->y,&item->width,&item->height};*fields[field]=(int)value;changed=1; }
     } else if((e->id==CP_WEB_REMOVE || e->id==CP_WEB_REFRESH) && e->type==DU_EV_ACTIVATE) {
         if(e->id==CP_WEB_REFRESH && a->web_invalid) { text(a,C_STATUS,_("Correct the Web item before refreshing."));return 1; }
-        if(e->id==CP_WEB_REMOVE) { item->url[0]=0;a->web_invalid=0; }
+        if(e->id==CP_WEB_REMOVE) { item->url[0]=0;a->web_invalid=0;web_select_first(a); }
         a->cfg.web_revision=(a->cfg.web_revision+1)&0x7fffffffu;changed=1;build(a);
     } else return 0;
-    if(changed) { a->display_dirty=1;du_invalidate_widget(a->ui,CP_WEB_LIST); }
+    if(changed) { a->display_dirty=1;web_rows(a);du_invalidate_widget(a->ui,CP_WEB_LIST);du_invalidate_widget(a->ui,CP_WEB_NEW);du_invalidate_widget(a->ui,CP_WEB_REMOVE); }
     if(a->web_invalid) text(a,C_STATUS,_("Enter a valid page URL and rectangle (width 300..1024, height 200..768)."));
     return 1;
 }
@@ -2336,10 +2384,11 @@ static const char *class_icon(unsigned k)
         "device:harddisk", "device:cdrom", "device:sound-card", "device:network", "utilities-terminal"};
     return k < CIUKI_DEVICE_CLASSES ? names[k] : "settings:system";
 }
-int cp_hwid_lookup_json(const char *json, unsigned vendor, unsigned device, char *out, size_t size)
+/* One entry by its exact quoted key: the closing quote keeps "vvvv:dddd" from matching inside a
+ * subsystem key "vvvv:dddd:ssss:SSSS" (fx-areafix2). */
+static int hwid_lookup_key(const char *json, const char *key, char *out, size_t size)
 {
     if (!json || !out || size < 2) return -1;
-    char key[16]; snprintf(key, sizeof(key), "\"%04x:%04x\"", vendor & 0xffffu, device & 0xffffu);
     const char *entry = strstr(json, key);
     if (!entry || !(entry = strchr(entry + strlen(key), ':'))) return -1;
     while (*++entry == ' ' || *entry == '\t' || *entry == '\r' || *entry == '\n') {}
@@ -2350,11 +2399,30 @@ int cp_hwid_lookup_json(const char *json, unsigned vendor, unsigned device, char
     out[n] = 0;
     return 0;
 }
+int cp_hwid_lookup_json(const char *json, unsigned vendor, unsigned device, char *out, size_t size)
+{
+    char key[16]; snprintf(key, sizeof(key), "\"%04x:%04x\"", vendor & 0xffffu, device & 0xffffu);
+    return hwid_lookup_key(json, key, out, size);
+}
+int cp_hwid_lookup_json_subsys(const char *json, unsigned vendor, unsigned device, unsigned sub_vendor, unsigned sub_device,
+                               char *out, size_t size)
+{
+    if (!sub_vendor && !sub_device) return -1;
+    char key[32]; snprintf(key, sizeof(key), "\"%04x:%04x:%04x:%04x\"", vendor & 0xffffu, device & 0xffffu,
+                           sub_vendor & 0xffffu, sub_device & 0xffffu);
+    return hwid_lookup_key(json, key, out, size);
+}
+int cp_pci_name(struct cp_app *a, unsigned vendor, unsigned device, unsigned sub_vendor, unsigned sub_device, char *out, size_t size)
+{
+    if ((sub_vendor || sub_device) && a->host.hwid_subsys_name &&
+        !a->host.hwid_subsys_name(a->host.ctx, vendor, device, sub_vendor, sub_device, out, size) && out[0]) return 0;
+    if (a->host.hwid_name && !a->host.hwid_name(a->host.ctx, vendor, device, out, size) && out[0]) return 0;
+    return -1;
+}
 static const char *product(struct cp_app *a, const struct ciuki_device_record *d, char *resolved, size_t size)
 {
     if (d->bus_type == CIUKI_BUS_PCI) {
-        if (a->host.hwid_name && !a->host.hwid_name(a->host.ctx, d->vendor, d->device, resolved, size) && resolved[0])
-            return resolved;
+        if (!cp_pci_name(a, d->vendor, d->device, d->sub_vendor, d->sub_device, resolved, size)) return resolved;
         if (d->pci_class == 1 && d->subclass == 1) return _("PCI IDE controller");
         if (d->pci_class == 6) return _("PCI bridge");
         if (d->pci_class == 0x0c && d->subclass == 3) return _("USB controller");
@@ -2600,7 +2668,8 @@ static void system_pages(struct cp_app *a)
         add(a, DU_BUTTON, H_DM_REMOVE, 360, 256, 116, 24, _("Remove"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
         add(a, DU_BUTTON, C_FIRMWARE, 24, 288, 104, 24, _("Firmware..."))->anchors = DU_ANCHOR_BOTTOM;
         add(a, DU_BUTTON, H_DM_UPDATE, 136, 288, 140, 24, _("Update Driver..."))->anchors = DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, H_DM_PRINT, 282, 288, 76, 24, _("Print..."))->disabled = !a->devices_ok || !a->host.print_text;
+        w = add(a, DU_BUTTON, H_DM_PRINT, 282, 288, 76, 24, _("Print..."));
+        w->disabled = !a->devices_ok || !a->host.print_text; w->anchors = DU_ANCHOR_BOTTOM;   /* fx-areafix2: below the grown tree */
         cp_tree_build(a);
         add(a, DU_BUTTON, C_REFRESH, 366, 288, 110, 24, _("Refresh"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
         add(a, DU_BUTTON, CP_PACK_INSTALL, 24, 320, 250, 24, _("Install driver from pack..."))->anchors = DU_ANCHOR_BOTTOM;
@@ -2680,8 +2749,8 @@ static void system_pages(struct cp_app *a)
             add(a, DU_LABEL, C_CPU, 24, 190, 452, 14, line);
             snprintf(line, sizeof(line), _("Family %u, model %u, stepping %u"), a->devices.cpu_family, a->devices.cpu_model, a->devices.cpu_stepping);
             add(a, DU_LABEL, C_SYS2, 24, 210, 452, 14, a->devices_ok ? line : _("CPU details unavailable."));
-            snprintf(line, sizeof(line), _("RAM %llu MB, %llu MB available, %u processes"), (unsigned long long)(a->host.mem_total_k / 1024),
-                     (unsigned long long)(a->host.mem_free_k / 1024), a->host.processes);
+            snprintf(line, sizeof(line), _("RAM %llu MB, %llu MB available, %u processes"), (unsigned long long)(desk_ram_figure_kb(a->host.mem_total_k) / 1024),
+                     (unsigned long long)((a->host.mem_free_k + 512) / 1024), a->host.processes);
             add(a, DU_LABEL, C_SYS3, 24, 240, 452, 14, line);
             add(a, DU_LABEL, C_UPTIME, 24, 266, 452, 14, _("Uptime unavailable."));
             add(a, DU_LABEL, CP_SUMMARY, 24, 296, CP_WIDTH - 48, 14, "");
@@ -3281,20 +3350,26 @@ static void build(struct cp_app *a)
         w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
         du_set_text(w,loading ? _("Please wait while the list is being created...") :
             count<0 ? _("Program inventory unavailable. Refresh to try again.") : _("No programs are registered."));
-        add(a,DU_BUTTON,983,24,316,100,24,_("Remove"))->disabled=!a->uninstall_count || a->remove_busy ||
+        /* fx-areafix2: the list grows with the window; the buttons and the
+         * note below it follow the bottom edge (Windows 98 appwiz.cpl keeps
+         * Add/Remove... under its list), never covered by the grown list. */
+        w=add(a,DU_BUTTON,983,24,316,100,24,_("Remove"));w->anchors=DU_ANCHOR_BOTTOM;
+        w->disabled=!a->uninstall_count || a->remove_busy ||
             (!a->host.program_remove && !a->host.uninstall_run) || a->uninstall[a->uninstall_selected].no_remove || a->uninstall[a->uninstall_selected].system_component ||
             uninstall_locked(a,&a->uninstall[a->uninstall_selected]);   /* sec-user-04 */
-        add(a,DU_BUTTON,984,136,316,96,24,_("Refresh"))->disabled=a->remove_busy || scanning;
-        add(a,DU_BUTTON,986,244,316,100,24,_("Install"))->disabled=!a->host.program_install || a->remove_busy;
-        add(a,DU_BUTTON,989,356,316,76,24,_("First"))->disabled=!a->host.programs_page || a->remove_busy || scanning;
-        add(a,DU_BUTTON,990,444,316,76,24,_("Next"))->disabled=!a->host.programs_page || a->remove_busy || scanning || !a->uninstall_count || !a->uninstall[0].inventory_more;
+        w=add(a,DU_BUTTON,984,136,316,96,24,_("Refresh"));w->anchors=DU_ANCHOR_BOTTOM;w->disabled=a->remove_busy || scanning;
+        w=add(a,DU_BUTTON,986,244,316,100,24,_("Install"));w->anchors=DU_ANCHOR_BOTTOM;w->disabled=!a->host.program_install || a->remove_busy;
+        w=add(a,DU_BUTTON,989,356,316,76,24,_("First"));w->anchors=DU_ANCHOR_BOTTOM;w->disabled=!a->host.programs_page || a->remove_busy || scanning;
+        w=add(a,DU_BUTTON,990,444,316,76,24,_("Next"));w->anchors=DU_ANCHOR_BOTTOM;
+        w->disabled=!a->host.programs_page || a->remove_busy || scanning || !a->uninstall_count || !a->uninstall[0].inventory_more;
         int dos_busy=a->host.dos_programs_state && a->host.dos_programs_state(a->host.ctx)==-EBUSY;
-        add(a,DU_LABEL,985,24,350,508,16,a->remove_busy ? _("A program is being removed. The list refreshes when it is done.") :
+        w=add(a,DU_LABEL,985,24,350,508,16,a->remove_busy ? _("A program is being removed. The list refreshes when it is done.") :
             scanning ? _("Reading the installed programs...") :
             a->uninstall_count && a->uninstall[0].inventory_more ? _("More programs exist. Select Next to continue.") :
             dos_busy ? _("Close every DOS window to list the programs installed in your DOS Box.") :
             a->uninstall_count && uninstall_locked(a,&a->uninstall[0]) ? _("You must be an administrator to change this setting.") :
             _("Protected components cannot be removed."));   /* sec-user-04, fx-accuninst */
+        w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_BOTTOM;
         }
     } else if (a->page==CP_AUTOPLAY) {
         const char *const actions[]={_("Open folder to view files"),_("Play music"),_("View pictures"),_("Run program"),_("Do nothing")};
@@ -3428,7 +3503,7 @@ void cp_open(struct cp_app *a, int page)
     aw_stop(a);
     if (cp_display_page(page) && !a->display_session) {
         a->web_invalid=0;
-        load(a,&a->cfg); a->display_original=a->cfg; a->display_original_sounds=a->sounds; a->display_sounds_dirty=0; a->theme_previous_saved=0; a->display_session=1; a->display_original_mode=0;
+        load(a,&a->cfg); web_select_first(a); a->display_original=a->cfg; a->display_original_sounds=a->sounds; a->display_sounds_dirty=0; a->theme_previous_saved=0; a->display_session=1; a->display_original_mode=0;
         cp_display_refresh(a);
         a->display_original_refresh=a->host.active_refresh_request;
         for (unsigned i=0;i<a->display.mode_count;i++) if (a->display.modes[i].current) a->display_original_mode=a->display.modes[i].id;

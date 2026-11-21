@@ -311,6 +311,44 @@ static void test_records(void)
         h->version=2;CHECK(w32_record_validate(record,h->size,true)==-EINVAL);h->version=1;
     }
     *h=(struct ciuki_w32_header){1,16,0xffff,0};CHECK(w32_record_validate(record,16,true)==-ENOSYS);
+    /* fx-areafix2 (trial upd12j, W32CORE exit 0x408): every action of the
+     * file and system enumerations passes the copied-record check in its
+     * minimal well-formed shape, and the next value is refused. The last
+     * enumerators come from w32_core.h (test_kernel_core.py parses them), so
+     * an action added later without its validator rule fails here: the
+     * bounds had stopped at W32_F_COMM and W32_S_WRITE_MEMORY, refusing
+     * FindFirst/NextChangeNotification, the time-zone record and
+     * GetSystemPowerStatus with ERROR_INVALID_PARAMETER. */
+#ifndef W32_TEST_LAST_FILE
+#define W32_TEST_LAST_FILE W32_F_WATCH_NEXT
+#endif
+#ifndef W32_TEST_LAST_SYSTEM
+#define W32_TEST_LAST_SYSTEM W32_S_EXIT_THREADS
+#endif
+    for(unsigned action=W32_F_OPEN;action<=(unsigned)W32_TEST_LAST_FILE+1;action++){
+        struct ciuki_w32_file_args f={.header={1,sizeof(f),W32_FILE,0},.action=action};
+        CHECK(w32_record_validate(&f,sizeof(f),true)==(action<=(unsigned)W32_TEST_LAST_FILE?0:-EINVAL));
+    }
+    for(unsigned action=W32_S_TIME;action<=(unsigned)W32_TEST_LAST_SYSTEM+1;action++){
+        struct ciuki_w32_system_args s={.header={1,sizeof(s),W32_SYSTEM,0},.action=action};
+        if(action==W32_S_JOYSTICK){s.low=0x10000;s.extra=sizeof(struct ciuki_joystick_control);}
+        if(action==W32_S_TIME_ZONE){s.low=0x10000;s.extra=sizeof(struct ciuki_time_zone);}
+        CHECK(w32_record_validate(&s,sizeof(s),true)==(action<=(unsigned)W32_TEST_LAST_SYSTEM?0:-EINVAL));
+    }
+    {   /* The time-zone record as kernel32's k32_zone sends it, and its malformed shapes. */
+        struct ciuki_w32_system_args s={.header={1,sizeof(s),W32_SYSTEM,0},.action=W32_S_TIME_ZONE,
+                                        .low=0x10000,.extra=sizeof(struct ciuki_time_zone)};
+        CHECK(!w32_record_validate(&s,sizeof(s),true));
+        CHECK(w32_record_validate(&s,sizeof(s),false)==-EPERM);
+        s.low=0;CHECK(w32_record_validate(&s,sizeof(s),true)==-EINVAL);s.low=0x10000;
+        s.extra--;CHECK(w32_record_validate(&s,sizeof(s),true)==-EINVAL);s.extra++;
+        s.high=1;CHECK(w32_record_validate(&s,sizeof(s),true)==-EINVAL);s.high=0;
+        s.result=1;CHECK(w32_record_validate(&s,sizeof(s),true)==-EINVAL);s.result=0;
+        s.action=W32_S_POWER;CHECK(w32_record_validate(&s,sizeof(s),true)==-EINVAL);   /* GetSystemPowerStatus sends outputs only */
+        s.low=0;s.extra=0;CHECK(!w32_record_validate(&s,sizeof(s),true));
+        s.value=1;CHECK(w32_record_validate(&s,sizeof(s),true)==-EINVAL);
+    }
+    puts("PASS fx-areafix2 copied-record bounds: every file and system action, time zone and power records");
     CHECK(w32_status(-EEXIST)==W32_STATUS_CONFLICTING_ADDRESSES && w32_last_error(w32_status(-EEXIST))==487);
     CHECK(w32_last_error(w32_status(-ENOEXEC))==193 && w32_last_error(w32_status(-EFAULT))==998);
     for(unsigned p=1;p<=128;p<<=1){uint32_t native;CHECK(!w32_protection(p,&native));CHECK(!w32_protection(p|W32_PAGE_NOCACHE,&native));}

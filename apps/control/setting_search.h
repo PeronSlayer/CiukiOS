@@ -454,15 +454,19 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DESKTOP_THEMES, "Yellow on black, green selection | Giallo su nero, selezione verde"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Yellow on black, large fonts | Giallo su nero, caratteri grandi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "screen saver and icon sizes. Save As captures current choices. | screen saver e dimensioni delle icone. Salva con nome registra le scelte attuali."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_WEB, "(empty desktop item) | (elemento del desktop vuoto)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_WEB, "Apply saves the desktop items. | Applica salva gli elementi del desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_WEB, "Correct the Web item before adding another one. | Correggere l'elemento Web prima di aggiungerne un altro."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Correct the Web item before refreshing. | Correggere l'elemento Web prima di aggiornare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Correct the Web item before selecting another row. | Correggere l'elemento Web prima di selezionare un'altra riga."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Desktop Web | Web sul desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Enter a valid page URL and rectangle (width 300..1024, height 200..768). | Immettere un URL di pagina e un rettangolo validi (larghezza 300..1024, altezza 200..768)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_WEB, "Every desktop item is in use. Remove one to add another. | Tutti gli elementi del desktop sono in uso. Rimuoverne uno per aggiungerne un altro."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Left                 Top                  Width                Height | Sinistra             Alto                 Larghezza            Altezza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_WEB, "New... | Nuovo..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_WEB, "No desktop items. Choose New to add a Web page. | Nessun elemento del desktop. Scegliere Nuovo per aggiungere una pagina Web."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Refresh Web items | Aggiorna elementi Web"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Remove item | Rimuovi elemento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DESKTOP_WEB, "Select an empty row to add a page. Apply saves the desktop items. | Selezionare una riga vuota per aggiungere una pagina. Applica salva gli elementi del desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DESKTOP_WEB, "Type a Web page address to add a desktop item. | Digitare l'indirizzo di una pagina Web per aggiungere un elemento."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "View Web content on the desktop | Visualizza contenuto Web sul desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Web page (http://, https:// or file:///): | Pagina Web (http://, https:// o file:///):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Web page | Pagina Web"}, /* l10n-ignore: bilingual index from marked source text; never displayed */

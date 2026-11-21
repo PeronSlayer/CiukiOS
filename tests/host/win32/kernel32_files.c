@@ -605,6 +605,34 @@ static void change_notification(void) {
   CHECK(vfs_watch_count()==0);
   puts("PASS fx-gap61 change notification: Win32, native and DOS mutations signal; filters, subtree, re-arm, bounds, close");
 }
+/* fx-areafix2 item 10: the exact sequence of W32CORE.EXE's w32.change_notify
+ * (tests/host/win32/fixtures/w32core_probe.c) on the production service: a
+ * fresh directory under the temporary folder, stale names removed, a names
+ * watch that is quiet at first, CREATE_NEW signals it and it stays signalled
+ * until re-armed, a delete signals again, a second create signals once more. */
+static void probe_change_notification(void) {
+  const uint32_t names=VFS_NOTIFY_FILE_NAME|VFS_NOTIFY_DIR_NAME;
+  uint32_t e=path_request("C:\\WINDOWS\\TEMP",W32_F_MKDIR);CHECK(!e||e==183);
+  e=path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP",W32_F_MKDIR);CHECK(!e||e==183);
+  path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\A.TMP",W32_F_DELETE);
+  path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\B.TMP",W32_F_DELETE);
+  uint32_t h=0;
+  CHECK(!watch_request("C:\\WINDOWS\\TEMP\\W32CN.TMP",names,false,&h)&&h);
+  CHECK(!watch_signalled(h));                                          /* step 4 */
+  struct ciuki_w32_file_args f=open_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\A.TMP",0x40000000u,0,1);
+  CHECK(!f.error&&f.result);close_handle(f.result);                    /* step 5 */
+  CHECK(watch_signalled(h));                                           /* steps 6, 7 */
+  CHECK(!watch_next(h)&&!watch_signalled(h));                          /* step 8 */
+  CHECK(!path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\A.TMP",W32_F_DELETE)&&watch_signalled(h));   /* step 9 */
+  CHECK(!watch_next(h));                                               /* step 10 */
+  f=open_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\B.TMP",0x40000000u,0,1);
+  CHECK(!f.error&&f.result);close_handle(f.result);CHECK(watch_signalled(h));   /* steps 11, 12 */
+  CHECK(!watch_next(h));                                               /* step 13 */
+  close_handle(h);
+  CHECK(!path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\B.TMP",W32_F_DELETE));
+  CHECK(!path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP",W32_F_RMDIR));
+  puts("PASS fx-areafix2 W32CORE change-notification sequence");
+}
 #ifdef CHAINCACHE_PATHS
 #define main kernel32_fixture_main
 #endif
@@ -687,6 +715,7 @@ int main(int argc, char **argv) {
   empty_drives_by_identity();
   amendment_files();
   change_notification();
+  probe_change_notification();
   delete_attr_race();
   sequential_win32_reads();
   struct ciuki_w32_file_args a =

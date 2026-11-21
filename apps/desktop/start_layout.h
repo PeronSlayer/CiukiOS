@@ -102,6 +102,56 @@ static inline int sh_layout_migrate_names(const char *programs,const struct desk
     free(r);
     return error;
 }
+/* fx-areafix2: a /Programs program the catalogue does not know is seeded as
+ * Developer\<program name> (desk_program_start_group). A program that ships
+ * its own Start menu shortcut (a private payload: "CiukiGram Messaging.lnk"
+ * to /Programs/telegram) then showed twice, once under the binary's name, on
+ * the same picture (trial upd12j shell.menu same_icon=CiukiGram Messaging=
+ * telegram). The Windows 98 Start menu is the Start Menu folder's contents
+ * (Resource Kit wrkc07_3.htm); the shell adds no entry of its own for a
+ * program its installer already listed. */
+static inline int sh_layout_named_after_binary(const char *name)
+{
+    const char *group=desk_program_start_group(name);
+    return group && !strcmp(group,"Developer") && !strcmp(desk_program_menu_label(name),name); /* l10n-ignore: folder path */
+}
+/* Whether a shortcut under folder (other than skip, at most depth levels down)
+ * starts target with no arguments. r is scratch space for one record. */
+static inline int sh_layout_target_listed(const char *folder,const char *target,const char *skip,unsigned depth,struct desk_launch_record *r)
+{
+    DIR *dir=opendir(folder);
+    if (!dir) return 0;
+    int found=0; struct dirent *de; char path[CFG_PATH_MAX]; struct stat st;
+    while (!found && (de=readdir(dir))) {
+        if (de->d_name[0]=='.' || sh_join(path,sizeof(path),folder,de->d_name) || stat(path,&st)) continue;
+        if (S_ISDIR(st.st_mode)) { if (depth) found=sh_layout_target_listed(path,target,skip,depth-1,r); continue; }
+        size_t n=strlen(de->d_name);
+        if (n<5 || strcasecmp(de->d_name+n-4,".lnk") || (skip && !strcmp(path,skip))) continue;
+        memset(r,0,sizeof(*r));
+        found=!sh_shortcut_read(path,r) && !strcmp(r->target,target) && !r->arguments[0];
+    }
+    closedir(dir);
+    return found;
+}
+#define SH_LAYOUT_LISTED_DEPTH 4u
+/* Once per profile: the Developer shortcut a seed named after such a program
+ * goes when another shortcut in the Programs tree starts the same program;
+ * a user's own shortcut (another target or arguments) stays. */
+static inline int sh_layout_migrate_owned(const char *programs,const struct desk_program *list,unsigned count)
+{
+    char from[CFG_PATH_MAX];struct stat st;
+    struct desk_launch_record *r=calloc(1,sizeof(*r));
+    if (!r) return -ENOMEM;
+    int error=0;
+    for (unsigned k=0;k<count && !error;k++) {
+        if (!sh_layout_named_after_binary(list[k].name) || sh_layout_path(from,programs,"Developer",list[k].name) || stat(from,&st)) continue; /* l10n-ignore: folder path */
+        memset(r,0,sizeof(*r));
+        if (sh_shortcut_read(from,r) || strcmp(r->target,list[k].path) || r->arguments[0]) continue;
+        if (sh_layout_target_listed(programs,list[k].path,from,SH_LAYOUT_LISTED_DEPTH,r) && unlink(from)) error=-errno;
+    }
+    free(r);
+    return error;
+}
 /* fx-iconaudit: the first seed of the All Users Programs folder in the Windows 98
  * layout (programs[] group; Windows 98 Resource Kit: Programs > Accessories >
  * Communications, Entertainment, System Tools), for the installed programs. */
@@ -109,11 +159,16 @@ static inline int sh_layout_seed(const char *programs,const struct desk_program 
 {
     char group_path[CFG_PATH_MAX];
     int error=sh_mkdirs(programs);
+    struct desk_launch_record *r=calloc(1,sizeof(*r));
+    if (!error && !r) error=-ENOMEM;
     for (unsigned k=0;k<count && !error;k++) {
         const char *group=desk_program_start_group(list[k].name);
         if (!group) continue;   /* Settings, Start or Run only (U6-4: no default sectest shortcut) */
+        /* fx-areafix2: a program that brought its own shortcut gets no Developer one named after its binary. */
+        if (sh_layout_named_after_binary(list[k].name) && sh_layout_target_listed(programs,list[k].path,NULL,SH_LAYOUT_LISTED_DEPTH,r)) continue;
         error=sh_layout_add(programs,group,list[k].path,desk_program_menu_label(list[k].name),NULL);
     }
+    free(r);
     /* The bundled Windows programs: CD Player (Entertainment), Phone Dialer (Communications). */
     for (unsigned k=0;k<desk_program_win32_count() && !error;k++) {
         const char *label,*group,*target=desk_program_win32(k,&label,&group);

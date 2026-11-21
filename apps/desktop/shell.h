@@ -108,6 +108,17 @@ enum sh_menu_kind { SH_MENU_NONE, SH_MENU_START, SH_MENU_PROGRAMS, SH_MENU_DEVEL
                     SH_MENU_POWER /* G11: tray scheme choice */, SH_MENU_POWER_METER /* G11: tray right click */,
                     SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_LINK_ITEM, SH_MENU_WIN32_ITEM, SH_MENU_BUILTIN_ITEM, SH_MENU_GAME_ITEM, SH_MENU_START_BUTTON /* fx-w98audit: right click on Start: Open, Explore, Find */, SH_MENU_TRAY_VOLUME /* fx-w98audit: Open Volume Controls, Adjust Audio Properties */,
                     SH_MENU_START_FCTX /* deskicons: a Start menu folder's context menu */, SH_MENU_START_SENDTO /* deskicons: Send To of a Start menu item */, SH_MENU_FOLDER_BASE=100 };
+/* fx-areafix2: a Start menu folder's menu is SH_MENU_FOLDER_BASE + its snapshot
+ * folder (0..SH_FOLDERS-1); an installed-shortcut group menu (shell_g18.h) is
+ * SH_LINK_MENU_BASE + link * SH_LINK_MENU_DEPTH + depth. The two ranges must
+ * not overlap: with the link base at 128 the folders 28..31 (a deep group such
+ * as Quake 3 Arena Demo\Extras\Help on the trial machine) were built as link
+ * menus and listed the shortcut targets' file names (quake3.exe, unvise32.exe). */
+#define SH_LINK_MENU_BASE (SH_MENU_FOLDER_BASE+SH_FOLDERS)
+#define SH_LINK_MENU_DEPTH 16
+/* The snapshot folder a menu kind shows, or -1 for any other menu. */
+static inline int sh_menu_folder(int kind)
+{ return kind>=SH_MENU_FOLDER_BASE && kind<SH_MENU_FOLDER_BASE+SH_FOLDERS ? kind-SH_MENU_FOLDER_BASE : -1; }
 enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_ACT_RUN, SH_ACT_SHUTDOWN,
                  SH_ACT_DOCUMENT, SH_ACT_CONTROL, SH_ACT_KEYS, SH_ACT_ARRANGE, SH_ACT_ICON_OPEN,
                  SH_ACT_ICON_PROPERTIES, SH_ACT_REFRESH, SH_ACT_TASK_RESTORE, SH_ACT_TASK_MINIMIZE,

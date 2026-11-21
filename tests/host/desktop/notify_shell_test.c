@@ -200,7 +200,7 @@ int main(int argc, char **argv)
     settle(); composite(); frame("notify-four");
     assert(panels(b)==4 && d.sh.notify.queue_count==2 && !strcmp(d.sh.notification.title,"Notice 4"));
     for (int k=1;k<4;k++) assert(b[k].y==b[k-1].y+b[k-1].h+8);
-    tick(8100*MS); settle();
+    tick(10100*MS); settle();
     assert(panels(b)==2 && !strcmp(d.sh.notification.title,"Notice 6"));
     puts("PASS stacking: four panels 8 px apart, newest on top, two queued then shown after the timeout");
     clear_all();
@@ -208,13 +208,16 @@ int main(int argc, char **argv)
     /* Idle: the timeout does not run while the user is away. */
     d.last_input_ns=d.now_ns; desk_shell_notify(&d,"Idle","Waiting for the user.",DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
     settle(); tick(40000*MS); tick(60000*MS); assert(panels(b)==1);
-    d.last_input_ns=d.now_ns; tick(1*MS); tick(8100*MS); settle(); assert(!panels(b));
+    d.last_input_ns=d.now_ns; tick(1*MS); tick(10100*MS); settle(); assert(!panels(b));
     d.last_input_ns=0;
-    /* Critical stays until dismissed; the close cross dismisses it. */
+    /* Critical stays the longest (30 s, fx-areafix2); the close cross dismisses it earlier. */
     desk_shell_notify_system(&d,SH_NOTIFY_POWER,NC_CRITICAL,"Battery critical","Save your work now.",NULL,NULL);
-    settle(); tick(3600000*MS); settle(); assert(panels(b)==1);
+    settle(); tick(29000*MS); settle(); assert(panels(b)==1);
     pointer(b[0].x+b[0].w-13,b[0].y+12); press(1); press(0); settle(); assert(!panels(b));
-    puts("PASS timeouts: no countdown while idle; critical persists until its close cross");
+    desk_shell_notify_system(&d,SH_NOTIFY_POWER,NC_CRITICAL,"Battery critical","Save your work now.",NULL,NULL);
+    pointer(0,400); settle(); tick(29000*MS); settle(); assert(panels(b)==1);
+    tick(1100*MS); settle(); assert(!panels(b));
+    puts("PASS timeouts: no countdown while idle; critical stays 30 s or until its close cross");
     clear_all();
 
     /* Native channel: actions and close reasons back to the sender. */
@@ -253,7 +256,7 @@ int main(int argc, char **argv)
     pointer(b[0].x+150,b[0].y+30); press(1);   /* the body: "default" */
     assert(next_event(&kind,&value,key,&serial) && kind==DESK_NOTIFY_ACTION_INVOKED && value==255 && !strcmp(key,"default"));
     press(0); settle();
-    r.serial=9; native(i,&r); settle(); pointer(0,400); tick(8100*MS); settle();
+    r.serial=9; native(i,&r); settle(); pointer(0,400); tick(10100*MS); settle();
     while (next_event(&kind,&value,key,&serial) && (kind!=DESK_NOTIFY_CLOSED || serial!=9)) {}
     assert(kind==DESK_NOTIFY_CLOSED && value==NC_EXPIRED && serial==9);
     r.serial=10; r.timeout_ms=0; native(i,&r); settle();
@@ -325,7 +328,7 @@ int main(int argc, char **argv)
     d.sh.lowres.memory.fullscreen=0;
     pointer(b[0].x+b[0].w-13,b[0].y+12); press(1); press(0); settle();
     desk_shell_notify(&d,"Settings not saved","Read-only file system (30)",DU_DLG_ICON_ERROR,SH_NOTIFY_DETAILS);
-    settle(); tick(8100*MS); settle();
+    settle(); tick(10100*MS); settle();
     composite(); frame("notify-badge");
     struct desk_box tray=desk_shell_tray_icon_box(&d,SH_TRAY_NOTIFICATION);
     pointer(tray.x+3,tray.y+3); press(1); (void)desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
@@ -399,6 +402,20 @@ int main(int argc, char **argv)
     desk_shell_notify_system(&d,SH_NOTIFY_SCANDISK,NC_NORMAL,"ScanDisk","Checking E: - 10%","skip:E","Skip");
     settle();assert(panels(b)==2 && sounds==before_scan_sounds);
     assert(d.sh.notify.visible[0].s.token==36 && !strcmp(d.sh.notify.visible[0].s.actions[0].label,"Skip"));
-    clear_all();assert(!d.sh.notify.history_count);
+    assert(!d.sh.notify.history_count);
+    /* fx-areafix2 item 2: the result replaces the progress card, expires
+     * after the default 10 s and stays in the history (trial upd12j: the
+     * "finished checking" card stayed for minutes). */
+    pointer(0,400);
+    desk_shell_notify_system(&d,SH_NOTIFY_SCANDISK,NC_NORMAL,"ScanDisk","ScanDisk has finished checking drive D:.","open:D","Open");
+    settle();assert(panels(b)==2);
+    int finished=-1; for (unsigned k=0;k<d.sh.notify.visible_count;k++) if (d.sh.notify.visible[k].id==scan_id) finished=(int)k;
+    assert(finished>=0 && d.sh.notify.visible[finished].s.timeout_ms==-1 && !(d.sh.notify.visible[finished].s.flags&NC_F_TRANSIENT));
+    assert(d.sh.notify.history_count==1 && d.sh.notify.history[0].note.id==scan_id);
+    d.last_input_ns=d.now_ns; tick(10100*MS); settle();
+    for (unsigned k=0;k<d.sh.notify.visible_count;k++) assert(d.sh.notify.visible[k].id!=scan_id);
+    assert(d.sh.notify.history_count==1 && strstr(d.sh.notify.history[0].note.s.body,"finished checking"));
+    d.last_input_ns=0;
+    clear_all();
     return 0;
 }

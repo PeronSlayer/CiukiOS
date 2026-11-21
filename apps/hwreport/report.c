@@ -214,7 +214,7 @@ int hr_format(const struct hr_source *s, char *out, size_t cap, size_t *length)
             count++; add(&t,"id=%u %02x:%02x.%u %04x:%04x class=%02x:%02x:%02x state=%u flags=0x%x\n",
                 r->id,r->bus,r->slot,r->function,r->vendor,r->device,r->pci_class,r->subclass,r->prog_if,r->state,r->flags);
             char name[128]={0};
-            if (s->device_name && !s->device_name(s->ctx,bus,r->vendor,r->device,name,sizeof(name))) value(&t,_("Name: "),name,sizeof(name));
+            if (s->device_name && !s->device_name(s->ctx,bus,r->vendor,r->device,r->sub_vendor,r->sub_device,name,sizeof(name))) value(&t,_("Name: "),name,sizeof(name));
             else value(&t,_("Name: "),r->name,sizeof(r->name));
             value(&t,_("Driver: "),r->driver,sizeof(r->driver)); binding(&t,r);
             resources(&t,r->resources,r->resource_count);

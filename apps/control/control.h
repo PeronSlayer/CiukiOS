@@ -212,6 +212,9 @@ struct cp_host {
     int (*firmware)(void *, struct ciuki_firmware_page *);
     int (*hwid_name)(void *, unsigned vendor, unsigned device, char *out, size_t size);
     int (*usb_hwid_name)(void *, unsigned vendor, unsigned device, char *out, size_t size);
+    /* fx-areafix2: the PCI table's subsystem entry "vvvv:dddd:ssss:SSSS" only (exact match of both subsystem
+     * ids); callers fall back to hwid_name. NULL: no subsystem names. */
+    int (*hwid_subsys_name)(void *, unsigned vendor, unsigned device, unsigned sub_vendor, unsigned sub_device, char *out, size_t size);
     int (*boot_load)(void *, char *, size_t, size_t *);
     int (*boot_save)(void *, const char *, size_t);
     int (*load_sounds)(void *, char *, size_t, size_t *);
@@ -318,7 +321,7 @@ struct cp_host {
     int (*font_install)(void *, const char *, int copy);
     int (*font_remove)(void *, const struct cp_font_entry *);
 };
-enum { CP_WEB_ENABLE=6200, CP_WEB_LIST, CP_WEB_URL, CP_WEB_X, CP_WEB_Y, CP_WEB_WIDTH, CP_WEB_HEIGHT, CP_WEB_REMOVE, CP_WEB_REFRESH };
+enum { CP_WEB_ENABLE=6200, CP_WEB_LIST, CP_WEB_URL, CP_WEB_X, CP_WEB_Y, CP_WEB_WIDTH, CP_WEB_HEIGHT, CP_WEB_REMOVE, CP_WEB_REFRESH, CP_WEB_NEW };
 struct cp_app {
     struct cp_preferences *preferences; /* private applet edit/Apply baseline */
     struct cp_cert_view certificates;
@@ -326,7 +329,12 @@ struct cp_app {
     struct du_item cert_items[CP_CERT_MAX],cert_stores[CP_CERT_STORES];
     unsigned cert_selected,cert_busy;
     unsigned web_selected, web_invalid;
+    /* fx-areafix2: the Web tab lists only the configured desktop items
+     * (Windows 98 Display Properties > Web); web_rows maps a list row to its
+     * settings slot. An empty slot is never a row: New picks a free one. */
     struct du_item web_items[CFG_WEB_ITEMS];
+    uint8_t web_rows[CFG_WEB_ITEMS];
+    unsigned web_row_count;
     struct ciuki_network_admin2 np_record;
     unsigned np_active,np_password,np_busy,np_selected;
     /* fx-bc-nw6: Network > Configuration component list */
@@ -673,6 +681,10 @@ void cp_soundfont_install(struct cp_app *, const char *path);
 void cp_uninstall_icons(struct cp_app *);   /* fx-exeicons: refresh Add/Remove icons after the icon worker published */
 int cp_snapshot_valid(const struct ciuki_devices_info *);
 int cp_hwid_lookup_json(const char *json, unsigned vendor, unsigned device, char *out, size_t size);
+int cp_hwid_lookup_json_subsys(const char *json, unsigned vendor, unsigned device, unsigned sub_vendor, unsigned sub_device,
+                               char *out, size_t size);
+/* fx-areafix2: a PCI device's name as Windows chooses it, the subsystem entry first, then the device's. */
+int cp_pci_name(struct cp_app *, unsigned vendor, unsigned device, unsigned sub_vendor, unsigned sub_device, char *out, size_t size);
 void cp_tree_build(struct cp_app *);
 const char *cp_device_class(unsigned);
 const char *cp_device_state(unsigned);

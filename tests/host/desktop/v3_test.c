@@ -2356,6 +2356,36 @@ static void display_recovery_ui(void)
     cleanup();
     puts("PASS fx-displayfallback desktop: English notice and Retry, scaled retained window placement, bounded queries, text scanout exclusion, F5 failure/recovery, session retained");
 }
+/* fx-areafix2 item 1 (trial upd12j): an AutoPlay prompt raised behind the
+ * foreground Win32 window, later activated when that window closed, stayed
+ * above every window opened after it: built-in windows formed a band above
+ * every other window while any Win32 window existed. Windows 9x bands only
+ * topmost windows; the shell's windows are ordinary overlapped windows, and
+ * only the system dialogs (Close Program/End Task, Shut Down) stay above. */
+static void shell_window_band(void)
+{
+    setup(); int root=peer(10,42); int a=create(root,20,1,1,0,0); flush();
+    assert(d.focus==a);
+    int ap=desk_internal_notice(&d,DESK_INTERNAL_AUTOPLAY);
+    assert(ap>=0 && d.focus==a && d.clients[a].order>d.clients[ap].order);   /* foreground lock */
+    desk_focus(&d,ap);                                                         /* e.g. a closed, AutoPlay is next */
+    assert(d.focus==ap && d.clients[ap].order>d.clients[a].order);
+    int b=create(root,21,2,1,0,0); flush();                                    /* a newly started program */
+    assert(d.focus==b && d.clients[b].order>d.clients[ap].order);
+    desk_move(&d,b,d.clients[ap].frame.x,d.clients[ap].frame.y);
+    struct desk_box f=d.clients[b].frame;
+    assert(desk_hit(&d,f.x+f.w/2,f.y+f.h/2)==b);                                /* AutoPlay never covers it */
+    desk_focus(&d,a);
+    assert(d.clients[a].order>d.clients[ap].order && d.clients[a].order>d.clients[b].order);
+    int run=desk_internal_open(&d,DESK_INTERNAL_RUN); assert(run>=0 && d.focus==run);
+    desk_focus(&d,b);
+    assert(d.clients[b].order>d.clients[run].order);                           /* Run is ordinary too */
+    int sd=desk_internal_open(&d,DESK_INTERNAL_SHUTDOWN); assert(sd>=0 && d.focus==sd);
+    desk_focus(&d,a);
+    assert(d.clients[sd].order>d.clients[a].order && d.clients[sd].order>d.clients[b].order); /* system dialog band */
+    flush(); cleanup();
+    puts("PASS fx-areafix2 shell windows are ordinary overlapped windows above Win32 ones only by activation; system dialogs stay above");
+}
 static void frames(const char *folder)
 {
     const char *themes[]={"ciuki-blue","platinum"};
@@ -2684,6 +2714,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    win32_tooltip_fade(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

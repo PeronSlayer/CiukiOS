@@ -1816,7 +1816,7 @@ static void test_media_removal_service(void)
     assert(!media_read(&d) && d.sh.media.removable_mask==(1u<<4));
     media_query_error=0;d.sh.want_remove=4;d.sh.remove_generation=77;media_remove(&d);media_read(&d);
     assert(d.sh.media.removable_mask && strstr(d.sh.notification.text,"ciuknote (42)"));
-    assert(d.sh.notification.expires==monotonic()+8000000000ull);
+    assert(d.sh.notification.expires==monotonic()+10000000000ull);
     media_error=0;d.sh.want_remove=4;media_remove(&d);media_read(&d);
     assert(!d.sh.media.removable_mask && strstr(d.sh.notification.text,"safe to unplug"));
     assert(!d.sh.notification.balloon && d.sh.notification.started==monotonic());
