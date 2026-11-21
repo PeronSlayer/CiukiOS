@@ -40,3 +40,17 @@ the next start resized in about 80 s (`[resize] start-up result=0 held=119750 jo
 `records owner_proofs=6 dos_stamp=1`), boot 55 reached the desktop, DISKPART shows C: 59 GB, FSUTIL 62,392,942,592
 free of 63,897,198,592, CHKDSK clean (15,599,902 clusters of 4 KB, 7,345 files, 703 folders). Mirror these figures in
 the case's expectations; keep item 3's audit (limits at this size) and report it.
+
+## Lead decisions on round 1 (2026-11-21 17:38) — round 2
+
+Round 1 committed on wt/accextend (merged by the lead after the integration full-suite run).
+1. One suite with `--case`: accepted. 64 GiB disk: accepted. Memory: nothing now.
+2. **Shrink minimum: fix it.** A FAT32 volume with fewer than 65,525 clusters is FAT16 by the specification's own
+   determination rule (FAT spec 1.03, "FAT Type Determination"), so a shrink to 65,520 clusters produces a volume
+   every other implementation misreads. Refuse (and never compute) a FAT32 result below 65,525 clusters, in the
+   resizer and in DISKPART SHRINK QUERYMAX / Disk Management's minimum size; host tests at the boundary.
+3. **Loader replay: fix it.** Replace the one-sector INT 13h calls of the loader's journal replay with the multi-sector
+   extended reads/writes the loader already uses elsewhere (INT 13h AH=42h/43h, the BIOS's sector-count limit,
+   EDD 3.0 / Phoenix spec), keeping the old-or-new guarantee; measure the replay time in the host model before/after.
+4. Suites green (`host_fs_tests.sh --diskresize`, `--storage`, test_loader_resize, test_disk_resize), report
+   build/codex/fx-accextend-report.md. The lead runs the QEMU case.

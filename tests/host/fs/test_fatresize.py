@@ -374,6 +374,74 @@ class FatResizeTests(unittest.TestCase):
         print(f"PASS shrink with data at the end relocated ({r['direct']} direct writes, journal {r['journal']})")
         disk.unlink()
 
+    @staticmethod
+    def fat32_clusters(length, align, spc, reserved):
+        """libparted calc.c calc_sizes (FAT32 branch), written out again from the algorithm: clusters of a
+        FAT32 volume of `length` sectors (no FAT32 result is valid below 65525 clusters)."""
+        space = length - reserved - align
+        fat = 0
+        for _ in range(2):
+            count = (space - fat) // spc
+            fat = -(-(count + 2) // 128)
+        return (space - 2 * fat) // spc
+
+    def shrink_floor(self, align, reserved):
+        """The smallest length that keeps >= 65525 clusters at the volume's own cluster size or a halved one
+        (libparted fat_calc_resize_sizes tries them downwards to 4 KiB)."""
+        length = 65525 * 8 + reserved
+        while True:
+            c = align
+            while c >= 8:
+                if self.fat32_clusters(length, align, c, reserved) >= 65525:
+                    return length
+                c //= 2
+            length += 1
+
+    def test_fat32_shrink_never_below_65525_clusters(self):
+        """fx-accextend round 2: FAT specification 1.03 ("FAT Type Determination") reads a volume with fewer than
+        65525 clusters as FAT16, so a FAT32 shrink to 65520..65524 clusters (libparted's own 0xfff0) produced a volume
+        every other implementation misreads. The resizer refuses it, and the query's minimum never goes below it
+        (before port notes C10/C11 the FAT16 layouts that fit a 1 GiB volume's data lowered it to ~half)."""
+        for spc, sectors in ((8, 1 << 21), (16, 1 << 22)):
+            disk = Disk(f'floor{spc}', sectors)
+            disk.set_entry(0, 0, 2048, sectors - 2048)
+            disk.format(2048, sectors - 2048, fat=32, spc=spc, label='FLOOR')
+            hashes = fill(disk, 2048, [('/A/', 0)] + [(f'/A/F{i:02d}.BIN', 30000 + 7 * i) for i in range(20)])
+            reserved = disk.bpb(2048)['reserved']
+            floor = self.shrink_floor(spc, reserved)
+            # The boundary itself: floor-1 would be 65524 clusters (or fewer), floor is the first valid length.
+            self.assertLess(max(self.fat32_clusters(floor - 1, spc, c, reserved) for c in (spc, spc // 2, spc // 4)
+                                if c >= 8), 65525)
+            q = tool(disk.path, 'query', 2048, sectors - 2048)
+            self.assertEqual((q['fat_type'], q['cluster_bytes']), ('32', str(spc * 512)))
+            self.assertGreaterEqual(int(q['min_sectors']), floor, q['_text'])
+            least = int(q['min_sectors'])
+            before = disk.digest()
+            for refused in (floor - 1, floor):      # libparted adds 64 sectors of leeway above its computed minimum
+                r = tool(disk.path, 'run', 0, 0, 2048, sectors - 2048, 2048, refused)
+                self.assertNotEqual(r['result'], '0', r['_text'])
+                self.assertEqual(disk.digest(), before)
+            self.assertIn('65525 clusters', tool(disk.path, 'run', 0, 0, 2048, sectors - 2048, 2048, floor - 1)['reason'])
+            r = tool(disk.path, 'run', 0, 0, 2048, sectors - 2048, 2048, least)
+            self.assertEqual(r['result'], '0', r['_text'])
+            b = disk.bpb(2048)
+            fat_sectors = struct.unpack_from('<I', disk.read(2048), 36)[0]
+            clusters = (b['total'] - b['reserved'] - 2 * fat_sectors) // b['spc']
+            self.assertEqual(b['total'], least)
+            self.assertGreaterEqual(clusters, 65525, (spc, b))
+            self.assertLess(clusters, 65525 + 64, (spc, b))     # right at the limit, not far above it
+            disk.fsck(2048, least)
+            self.assertEqual(disk.hashes(2048, list(hashes)), hashes)
+            # The shrunk volume (its cluster size may have been halved) has its own floor and minimum.
+            again = tool(disk.path, 'query', 2048, least)
+            self.assertGreaterEqual(int(again['min_sectors']), self.shrink_floor(b['spc'], reserved))
+            r = tool(disk.path, 'run', 0, 0, 2048, least, 2048, self.shrink_floor(b['spc'], reserved) - 1)
+            self.assertNotEqual(r['result'], '0', r['_text'])
+            self.assertIn('65525 clusters', r['reason'], r['_text'])
+            print(f'PASS FAT32 floor: {b["spc"] * 512} byte clusters: floor {floor}, minimum {least} sectors = '
+                  f'{clusters} clusters (everything below refused)')
+            disk.unlink()
+
     def test_fat16_extend_and_move(self):
         sectors = 1 << 20
         disk = Disk('fat16', sectors)

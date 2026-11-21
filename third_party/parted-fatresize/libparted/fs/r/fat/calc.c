@@ -77,7 +77,12 @@ fat_min_cluster_count (FatType fat_type) {
 		case FAT_TYPE_FAT16:
 			return fat_max_cluster_count (fat_type) / 2;
 
-		case FAT_TYPE_FAT32: return 0xfff0;
+		/* CiukiOS port note C10: Microsoft's FAT specification 1.03
+		 * ("FAT Type Determination") calls a volume FAT16 below 65525
+		 * clusters whatever its BPB says, so a FAT32 volume with 65520 to
+		 * 65524 clusters (upstream's 0xfff0) is misread by every other
+		 * implementation. Such a size is never computed. */
+		case FAT_TYPE_FAT32: return 65525;
 	}
 	return 0;
 }

@@ -551,13 +551,40 @@ static int validate(struct blkdev *d, const struct fatresize_request *q, uint8_t
     return e;
 }
 
+/* Port note C1: a FAT32 volume keeps its reserved area, never below 32. */
+static uint32_t fat32_kept_reserved(uint32_t bpb_reserved) { return bpb_reserved > 32 ? bpb_reserved : 32; }
+
+/* fx-accextend: the smallest length libparted's fat_calc_resize_sizes() accepts for a FAT32 volume, found by
+ * running the same fixed-point sizing (calc.c calc_sizes, FAT32 branch, alignment = the old cluster size) upward
+ * from the arithmetic lower bound. Microsoft FAT specification 1.03 ("FAT Type Determination") makes any volume
+ * below 65525 clusters FAT16, so port note C10 never computes one. Cluster sizes below 4 KiB are never produced. */
+static bool fat32_sizes_ok(uint64_t length, uint32_t align, uint32_t cluster_sectors, uint32_t reserved)
+{
+    if (length <= (uint64_t)reserved + align) return false;
+    uint64_t space = length - reserved - align, fat = 0, count = 0;
+    for (int i = 0; i < 2; i++) { count = (space - (fat < space ? fat : space)) / cluster_sectors; fat = (count + 2 + 127) / 128; }
+    if (space < 2 * fat) return false;
+    count = (space - 2 * fat) / cluster_sectors;
+    return count >= FATRESIZE_FAT32_MIN_CLUSTERS && count <= 0x0ffffff0u;
+}
+
+uint64_t fatresize_fat32_floor(uint32_t cluster_sectors, uint32_t bpb_reserved)
+{
+    uint32_t reserved = fat32_kept_reserved(bpb_reserved);
+    if (cluster_sectors < 8 || cluster_sectors > 128) return UINT64_MAX; /* libparted refuses these volumes */
+    uint64_t length = (uint64_t)FATRESIZE_FAT32_MIN_CLUSTERS * 8 + reserved;
+    for (unsigned step = 0; step < (1u << 17); step++, length++)
+        for (uint32_t c = cluster_sectors; c >= 8; c /= 2)
+            if (fat32_sizes_ok(length, cluster_sectors, c, reserved)) return length;
+    return UINT64_MAX;
+}
+
 static int open_volume(struct fr_io *io, uint8_t *sector)
 {
-    /* Port note C1: keep the FAT32 reserved area of this volume. */
     int e = dev_read(io->disk, io->old_start, 1, sector);
     if (e) return e;
     uint16_t reserved = rd16(sector + 14);
-    ciuki_fat32_reserved_sectors = rd16(sector + 17) == 0 && reserved > 32 ? reserved : 32;
+    ciuki_fat32_reserved_sectors = rd16(sector + 17) == 0 ? fat32_kept_reserved(reserved) : 32;
     return frp_open(io, io->old_start, io->old_count, &io->old);
 }
 
@@ -573,7 +600,12 @@ int fatresize_query(struct blkdev *disk, uint64_t start, uint64_t count, struct 
     if (!e) {
         out->fat_type = io.old.fat_type;
         out->cluster_bytes = io.old.cluster_sectors * 512;
-        out->min_sectors = io.old.min_sectors > count ? count : io.old.min_sectors;
+        out->min_sectors = io.old.min_sectors;
+        if (io.old.fat_type == 32) {
+            uint64_t floor = fatresize_fat32_floor(io.old.cluster_sectors, (uint32_t)ciuki_fat32_reserved_sectors);
+            if (out->min_sectors < floor) out->min_sectors = floor;
+        }
+        if (out->min_sectors > count) out->min_sectors = count;
         out->used_sectors = (io.old.used_clusters + io.old.dir_clusters) * io.old.cluster_sectors + io.old.cluster_offset;
         out->clean = io.old.clean;
         out->max_sectors = count;
@@ -700,6 +732,10 @@ int fatresize_run(struct blkdev *disk, const struct fatresize_request *req,
     if (!e) e = open_volume(&io, sector);
     if (!e && !io.old.clean) { reason(r, "the drive was not shut down cleanly: run ScanDisk first"); e = -FS_EUCLEAN; }
     if (!e && io.old.sectors > req->old_count) { reason(r, "the file system is bigger than its partition"); e = -FS_EUCLEAN; }
+    if (!e && io.old.fat_type == 32 &&
+        req->new_count < fatresize_fat32_floor(io.old.cluster_sectors, (uint32_t)ciuki_fat32_reserved_sectors)) {
+        reason(r, "a FAT32 drive cannot shrink below 65525 clusters"); e = -FS_ENOSPC;
+    }
     if (!e && req->new_count < io.old.min_sectors) { reason(r, "not enough free space to shrink the drive this much"); e = -FS_ENOSPC; }
     report(&io, 10, "moving data");
     struct fr_layout nl;

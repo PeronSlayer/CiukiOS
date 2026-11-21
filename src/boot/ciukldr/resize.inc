@@ -8,9 +8,27 @@
 ; slot 28, new entry 48, records 96, journal sectors 104, journal crc 108,
 ; run count 112, runs 120 (LBA u32, count u32). Journal record (16 bytes,
 ; 32 per sector, first sectors of the journal): target, count, offset.
+; fx-accextend: the journal is read for its CRC and copied to the targets in
+; chunks of up to RZ_BATCH sectors, each one INT 13h extended read (AH=42h)
+; or write (AH=43h, AL=0): IBM/MS INT 13 Extensions with the Phoenix EDD
+; limit of 7Fh blocks per packet (RZ_BATCH is below it and fits the 62
+; sectors left in the cluster buffer after the header and record sectors).
+; A chunk never crosses the end of a journal run. A packet the BIOS refuses
+; halves the chunk size and is repeated; at one sector, and without EDD, the
+; former path (disk_read: 3 tries, then L:DISK on a read, a failed write
+; leaves the committed journal for the next start) takes over. The header
+; is cleared only after every chunk, so the redo journal keeps its meaning
+; however the replay is cut: a torn chunk is rewritten whole by the next one.
 %define RZ_HDR cluster
 %define RZ_REC cluster+512
 %define RZ_DAT cluster+1024
+%define RZ_BATCH 62
+%if RZ_BATCH * 512 > 32768 - 1024      ; the cluster buffer less RZ_HDR and RZ_REC
+%error resize replay chunk exceeds the cluster buffer
+%endif
+%if RZ_BATCH > 0x7f
+%error resize replay chunk exceeds the Phoenix EDD packet limit
+%endif
 resize_replay:
     mov eax, 2047
     mov bx, RZ_HDR
@@ -33,21 +51,30 @@ resize_replay:
     call cv_crc
     cmp eax, [rz_crc]
     jne .done
+    mov word [rz_batch], 1
+    cmp byte [disk_edd], 0
+    je .batch
+    mov word [rz_batch], RZ_BATCH
+.batch:
     mov dword [rz_crc], -1
     xor ebp, ebp
 .crc:
-    cmp ebp, [RZ_HDR+104]
-    jae .crc_end
+    mov ecx, [RZ_HDR+104]
+    sub ecx, ebp
+    jbe .crc_end
     mov eax, ebp
-    mov bx, RZ_DAT
-    call rz_journal
+    call rz_map
     jc .done
+    call rz_clamp
+    mov bx, RZ_DAT
+    call rz_read_n
+    movzx ecx, cx
+    add ebp, ecx
+    shl cx, 9
     mov eax, [rz_crc]
     mov si, RZ_DAT
-    mov cx, 512
     call rz_crc_step
     mov [rz_crc], eax
-    inc ebp
     jmp .crc
 .crc_end:
     mov eax, [rz_crc]
@@ -68,22 +95,35 @@ resize_replay:
     mov bx, di
     and bx, 31
     shl bx, 4
-    mov edx, [RZ_REC+bx]
-    mov ecx, [RZ_REC+bx+4]
+    mov eax, [RZ_REC+bx]
+    mov [rz_target], eax
+    mov eax, [RZ_REC+bx+4]
+    mov [rz_left], eax
     mov ebp, [RZ_REC+bx+8]
 .copy:
+    mov ecx, [rz_left]
     test ecx, ecx
     jz .next
     mov eax, ebp
+    call rz_map
+    jc .done
+    call rz_clamp
     mov bx, RZ_DAT
-    call rz_journal
+    call rz_read_n
+    movzx ecx, cx
+    push ecx
+    mov eax, [rz_target]
+    mov bx, RZ_DAT
+    call rz_put
+    pop ecx
     jc .done
-    mov eax, edx
-    call rz_write
-    jc .done
-    inc ebp
-    inc edx
-    dec ecx
+    add ebp, ecx
+    mov eax, [rz_target]
+    add eax, ecx
+    mov [rz_target], eax
+    mov eax, [rz_left]
+    sub eax, ecx
+    mov [rz_left], eax
     jmp .copy
 .next:
     inc edi
@@ -128,8 +168,9 @@ resize_replay:
 .done:
     ret
 
-; EAX=journal sector, ES:BX=buffer; CF when outside the runs.
-rz_journal:
+; EAX=journal sector -> EAX=LBA, EDX=sectors left in its run (>= 1); CF when
+; outside the runs.
+rz_map:
     push ecx
     push si
     xor ecx, ecx
@@ -144,14 +185,122 @@ rz_journal:
     inc ecx
     jmp .run
 .found:
+    mov edx, [si+4]
+    sub edx, eax
     add eax, [si]
-    call disk_read
     pop si
     pop ecx
     clc
     ret
 .outside:
     pop si
+    pop ecx
+    stc
+    ret
+
+; EAX=journal sector, ES:BX=buffer; CF when outside the runs.
+rz_journal:
+    push edx
+    call rz_map
+    jc .out
+    call disk_read
+    clc
+.out:
+    pop edx
+    ret
+
+; ECX=sectors wanted, EDX=sectors left in the run -> CX=min(ECX, EDX, RZ_BATCH).
+rz_clamp:
+    cmp ecx, edx
+    jbe .run
+    mov ecx, edx
+.run:
+    cmp ecx, RZ_BATCH
+    jbe .done
+    mov ecx, RZ_BATCH
+.done:
+    ret
+
+rz_read_n:
+    mov byte [rz_op], 0
+    jmp rz_xfer
+rz_write_n:
+    mov byte [rz_op], 1
+    jmp rz_xfer
+
+; EAX=LBA, ES:BX=buffer, CX=sectors wanted, [rz_op] 0 read / 1 write -> CX=sectors
+; done (1..CX), CF on a failed write. One extended packet carries up to
+; rz_batch sectors; a refused packet resets the drive, halves rz_batch and
+; goes round again. One sector: disk_read / rz_write as before.
+rz_xfer:
+    cmp cx, [rz_batch]
+    jbe .count
+    mov cx, [rz_batch]
+.count:
+    cmp cx, 1
+    je .single
+    pushad
+    mov [rz_dap+2], cx
+    mov [rz_dap+4], bx
+    mov [rz_dap+6], es
+    mov [rz_dap+8], eax
+    mov si, rz_dap
+    mov dl, [B(boot_drive)]
+    mov ax, 0x4200
+    cmp byte [rz_op], 0
+    je .packet
+    mov ax, 0x4300
+.packet:
+    stc
+    int 0x13
+    jc .refused
+    popad
+    clc
+    ret
+.refused:
+    mov dl, [B(boot_drive)]
+    xor ah, ah
+    int 0x13
+    popad
+    mov dx, [rz_batch]
+    shr dx, 1
+    mov [rz_batch], dx
+    jmp rz_xfer
+.single:
+    cmp byte [rz_op], 0
+    jne .write
+    call disk_read
+    clc
+    ret
+.write:
+    call rz_write
+    mov cx, 1
+    ret
+
+; EAX=LBA, ES:BX=buffer, CX=sectors: writes them all; CF on a failed write.
+rz_put:
+    push ecx
+    push edx
+    movzx edx, cx
+.more:
+    test edx, edx
+    jz .ok
+    mov cx, dx
+    call rz_write_n
+    jc .bad
+    movzx ecx, cx
+    sub edx, ecx
+    add eax, ecx
+    shl cx, 9
+    add bx, cx
+    jmp .more
+.ok:
+    pop edx
+    pop ecx
+    clc
+    ret
+.bad:
+    pop edx
     pop ecx
     stc
     ret
@@ -188,4 +337,12 @@ rz_crc_step:
     ret
 
 rz_crc dd 0
+rz_target dd 0
+rz_left dd 0
+rz_batch dw 1
+rz_op db 0
+align 4, db 0
+rz_dap db 16,0
+    dw 1,0,0
+    dq 0
 rz_message db 'Completing an interrupted disk resize...',13,10,0
