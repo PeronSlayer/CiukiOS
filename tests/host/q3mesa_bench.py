@@ -6,8 +6,11 @@ built for i686 without sanitizers in two code generations:
   ciukios: the opengl32/Mesa PE flags (-march=pentiumpro, x87, -fno-builtin,
            -fno-jump-tables, no SSE/MMX), as sdk/mesa/build.py builds the DLL;
   upstream: the same i686 target with the compiler's builtins and jump tables
-           (the GCC -O2 -march=i686 default of a Linux distribution build;
-           Mesa's optional x86/SSE assembly is not part of either).
+           (the GCC -O2 -march=i686 default of a Linux distribution build);
+  x86asm:  the ciukios flags plus Mesa 7.11.2's x86 assembly and runtime CPU
+           dispatch (fx-q3cpu; USE_X86/MMX/3DNOW/SSE_ASM, X86_SOURCES,
+           X86_API), assembled for i386 ELF as upstream builds it on Linux.
+           On this host CPUID selects the SSE paths.
 
 Host nanoseconds only; the report converts nothing into PIII frame rates."""
 from pathlib import Path
@@ -30,7 +33,9 @@ mesa = module('mesa_build', 'sdk/mesa/build.py')
 from scripts.win32 import gdi32  # noqa: E402
 
 COMMON = ['-m32', '-march=pentiumpro', '-mno-sse', '-mno-sse2', '-mno-mmx', '-mfpmath=387', '-O2']
-VARIANTS = {'ciukios': COMMON + ['-fno-builtin', '-fno-jump-tables'], 'upstream': COMMON}
+VARIANTS = {'ciukios': COMMON + ['-fno-builtin', '-fno-jump-tables'], 'upstream': COMMON,
+            'x86asm': COMMON + ['-fno-builtin', '-fno-jump-tables']}
+ASM_VARIANTS = {'x86asm'}
 # Explicit only (`q3mesa_bench.py gprof`): the ciukios variant with -pg, for a
 # call-graph profile of the same replay (gprof build/host/q3mesa-bench-gprof/bench).
 PROFILE = {'gprof': VARIANTS['ciukios'] + ['-pg', '-fno-omit-frame-pointer', '-fno-inline-functions']}
@@ -39,7 +44,7 @@ PROFILE = {'gprof': VARIANTS['ciukios'] + ['-pg', '-fno-omit-frame-pointer', '-f
 def run(name, extra):
     out = ROOT / 'build/host' / ('q3mesa-bench-' + name)
     out.mkdir(parents=True, exist_ok=True)
-    lib = mesa.build(out / 'mesa', extra_flags=extra)
+    lib = mesa.build(out / 'mesa', extra_flags=extra, x86_asm=name in ASM_VARIANTS)
     flags = ['-std=c17', '-g', '-D_GNU_SOURCE', '-D__user=', '-DW32_HOST_MODEL', '-DCIUKI_MESA_HOST',
              '-Wall', '-Wextra', '-Wno-unused-function', *extra,
              '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'), '-I' + str(ROOT / 'sdk/win32/include'),

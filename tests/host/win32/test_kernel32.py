@@ -95,6 +95,39 @@ class Kernel32Files(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-q3mesa heap keeps free growth segments',result.stdout)
 
+    def test_heap_segment_index(self):
+        """fx-q3cpu: sorted segment index, same decisions as the previous heap (heap_scale_test.c)."""
+        out=ROOT/'build/host/win32/heap-scale';out.mkdir(parents=True,exist_ok=True)
+        sources=[str(ROOT/'tests/host/win32/heap_scale_test.c'),str(ROOT/'tests/host/win32/heap_oracle_unit.c'),
+                 str(ROOT/'sdk/win32/services/bytes.c')]
+        common=['-std=c17','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL',
+                '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include')]
+        program=out/'heap'
+        subprocess.run(['clang',*common,'-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            *sources,'-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-q3cpu heap matches the previous heap',result.stdout)
+        timing=out/'heap-timing'
+        subprocess.run(['clang',*common,'-m32','-march=pentiumpro','-mno-sse','-O2',*sources,'-o',str(timing)],check=True)
+        result=subprocess.run([timing,'timing'],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        print(result.stdout,end='')
+
+    def test_bytes_word_copy(self):
+        """fx-q3cpu: word-wise w32_copy/w32_fill equal the byte loops (bytes_equivalence_test.c)."""
+        out=ROOT/'build/host/win32/heap-scale';out.mkdir(parents=True,exist_ok=True)
+        for arch in ([],['-m32']):
+            program=out/('bytes'+''.join(arch))
+            subprocess.run(['clang','-std=c17','-O2','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL',*arch,
+                '-fsanitize=undefined' if arch else '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+                str(ROOT/'tests/host/win32/bytes_equivalence_test.c'),str(ROOT/'sdk/win32/services/bytes.c'),
+                '-o',str(program)],check=True)
+            result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS fx-q3cpu w32_copy/w32_fill',result.stdout)
+
     def test_lock_wake_without_waiters(self):
         """fx-q3mesa: production lock bodies issue no W32_WORD wake without a waiter."""
         out=ROOT/'build/host/win32/lock-wake';out.mkdir(parents=True,exist_ok=True)
