@@ -2800,6 +2800,7 @@ void desk_shell_power_config(struct desktop *d)
     int width = desk_shell_tray_box(d).w;
     struct desk_box tip = d->sh.tooltip == 6 ? tooltip_box(d) : (struct desk_box){0};
     (void)pp_load(&d->sh.power_cfg, d->sh.cfg.extra);
+    d->sh.power_own_hibernate = d->sh.power_cfg.hibernate;   /* fx-sshfix round 3 */
     if (d->sh.power_machine_set) pp_machine_apply(&d->sh.power_cfg, &d->sh.power_machine);   /* sec-k08 (U4-6) */
     d->sh.power_meter_hidden = !d->sh.power_cfg.show_meter;
     if (d->sh.tooltip == 6 && !desk_shell_power_shown(d)) tooltip_hide(d);
@@ -2976,6 +2977,9 @@ void desk_shell_power_events(struct desktop *d, const struct ciuki_power_events 
             }
         }
         if (sh->power_events_valid && e->resumes!=sh->power_events.resumes) desk_session_resume(d);
+        /* fx-sshfix round 3: power.cfg was saved (the machine's buttons, lid
+         * and hibernation): desktop.c reads it again. */
+        if (sh->power_events_valid && e->settings!=sh->power_events.settings) sh->want_power_machine=1;
         sh->power_events = *e; sh->power_events_valid = 1;
     }
     sh->power_monitor_seconds = pp_timer(&sh->power_cfg, &sh->power_summary, PP_MONITOR);
@@ -3075,7 +3079,7 @@ static void standby_remote_end(struct desktop *d, int result)
     struct desk_power_broadcast *b=&d->pbt;
     if (!b->remote) return;
     uint32_t serial=b->system_serial;
-    b->remote=0; b->system_serial=0;
+    b->remote=0; b->forced=0; b->system_serial=0;
     if (!serial) return;
     fprintf(stderr,"[desktop] system power request=%u result=%d\n",serial,result);
     if (!d->power_system) return;
@@ -3091,15 +3095,19 @@ static void standby_remote_end(struct desktop *d, int result)
  * program must prepare without asking the user, PBT_APMQUERYSUSPEND) and
  * the resume lock (armed whatever the user's "prompt for password"
  * preference: nobody at the console asked for the sleep) differ from the
- * Shut Down dialog's. The requester checked its own hibernation setting.
+ * Shut Down dialog's. The requester read the machine's "Enable
+ * hibernation" (power.cfg, fx-sshfix round 3) when it asked; this
+ * desktop's copy may be older, so it is not consulted again.
+ * fx-sshfix round 3: `forced` (SHUTDOWN /H /F) skips PBT_APMQUERYSUSPEND:
+ * no program is asked or can refuse; all still get PBT_APMSUSPEND.
  * 0 accepted, -EBUSY (a sequence, a session end or the shutdown runs),
  * -ENOTSUP (not available on this computer). */
-int desk_shell_remote_sleep(struct desktop *d, int hibernate, uint32_t serial)
+int desk_shell_remote_sleep(struct desktop *d, int hibernate, uint32_t serial, int forced)
 {
     if (!d->shell || d->sh.gate || d->sh.want_standby || d->pbt.standby!=DESK_STANDBY_IDLE || d->pbt.remote || desk_session_busy(d))
         return -EBUSY;
     if (!(hibernate ? d->sh.power_can_hibernate : d->sh.power_can_standby)) return -ENOTSUP;
-    d->pbt.remote=1; d->pbt.system_serial=serial;
+    d->pbt.remote=1; d->pbt.forced=!!forced; d->pbt.system_serial=serial;
     d->sh.want_standby=hibernate ? 6 : 5;
     return 0;
 }
@@ -3111,16 +3119,18 @@ void desk_shell_power_system(struct desktop *d)
     struct ciuki_power_system r; memset(&r,0,sizeof(r));
     r.op=CIUKI_POWER_SYSTEM_CLAIM;
     if (d->power_system(d,&r)) return;
-    int hibernate=r.action==CIUKI_POWER_HIBERNATE;
-    fprintf(stderr,"[desktop] system power request=%u %s by uid=%u\n",r.serial,hibernate ? "hibernate" : "standby",r.requester_uid);
-    int e=desk_shell_remote_sleep(d,hibernate,r.serial);
+    int hibernate=r.action==CIUKI_POWER_HIBERNATE, forced=!!(r.flags&CIUKI_POWER_SYSTEM_FORCE);
+    fprintf(stderr,"[desktop] system power request=%u %s by uid=%u%s\n",r.serial,hibernate ? "hibernate" : "standby",r.requester_uid,
+            forced ? " forced" : "");
+    int e=desk_shell_remote_sleep(d,hibernate,r.serial,forced);
     if (e) { d->pbt.remote=1; d->pbt.system_serial=r.serial; standby_remote_end(d,e); }
 }
 /* The Windows 98 Stand by sequence (power-policy.md 22): query, suspend,
  * call 73 STANDBY, resume. Native queries share the same veto policy.
  * want_standby: 1 the Shut Down dialog's Stand by, 2 a timer, button, lid
  * or alarm, 3 the dialog's Hibernate, 4 a forced hibernate, 5 and 6 a
- * remote Stand by and Hibernate (desk_shell_remote_sleep). */
+ * remote Stand by and Hibernate (desk_shell_remote_sleep; pbt.forced:
+ * straight to PBT_APMSUSPEND, fx-sshfix round 3). */
 static void standby_service(struct desktop *d)
 {
     struct desk_power_broadcast *b = &d->pbt;
@@ -3133,13 +3143,23 @@ static void standby_service(struct desktop *d)
         d->sh.want_standby = 0;
         int can=b->hibernate ? d->sh.power_can_hibernate && (d->sh.power_cfg.hibernate || b->remote) : d->sh.power_can_standby;
         if (!can || desk_session_busy(d) || d->sh.gate) { standby_remote_end(d,can ? -EBUSY : -ENOTSUP); return; }
-        fprintf(stderr,"[desktop] standby begin user=%d remote=%d\n",b->standby_lparam,b->remote);
+        int forced=b->remote && b->forced;
+        fprintf(stderr,"[desktop] standby begin user=%d remote=%d forced=%d\n",b->standby_lparam,b->remote,forced);
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].dosbox && d->clients[i].channel>=0) {
             desk_shell_notify(d,_("Stand by"),_("DOS sessions will pause while the computer is in Stand by."),DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
             break;
         }
         b->sequence_done=0; b->sequence_denied=0;
-        b->done = (struct desk_pbt){0}; b->standby = DESK_STANDBY_QUERY;
+        b->done = (struct desk_pbt){0};
+        if (forced) {
+            /* fx-sshfix round 3: SHUTDOWN /H /F: Windows' forced suspend
+             * ("suspends operation immediately" instead of requesting
+             * permission): no PBT_APMQUERYSUSPEND, nobody can refuse. */
+            b->standby = DESK_STANDBY_SUSPEND;
+            desk_power_broadcast(d, PP_PBT_SUSPEND, 0);
+            return;
+        }
+        b->standby = DESK_STANDBY_QUERY;
         desk_power_broadcast(d, PP_PBT_QUERYSUSPEND, (uint32_t)b->standby_lparam);
         return;
     }

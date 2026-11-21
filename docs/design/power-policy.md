@@ -338,7 +338,14 @@ inhibition until input, native devices and the desktop scanout are restored.
 The Hibernate preference, shutdown choice, button/lid/alarm actions and
 trusted resume gate use that provider capability. ABI action 11 requests
 hibernate; capability bit 32 reports it. Unsupported firmware hides it. See
-[fx-bc pwst validation](../validation/fx-bc-pwst.md).
+[fx-bc pwst validation](../validation/fx-bc-pwst.md). Amendment fx-sshfix
+round 3 (2026-11-21, `docs/design/ssh-admin.md` 5.10): the Hibernate
+preference ("Enable hibernation") is the computer's, not the user's, as
+Windows 98's Hibernate tab and Windows' `powercfg /hibernate` (one
+hibernation file for the boot volume): `power_hibernate=0|1` in the machine's
+`power.cfg` (sec-k08, administrators through call 99 SETTING POWER), applied
+over every user's own line; a power.cfg without it keeps each user's own
+value until the first administrator migrates theirs once.
 Both ACPI sleep-button forms publish the existing sleep-request counter.
 
 Native toolkit windows receive the same power query/event sequence over
@@ -402,12 +409,22 @@ STANDBY/HIBERNATE while it runs a claimed request is recorded
 (`test_power_system`), `tests/host/power_runtime_test.c` (G11),
 `tests/host/desktop/desktop_test.c` (`test_system_power`).
 
+Amendment fx-sshfix round 3 (2026-11-21, `docs/design/ssh-admin.md` 5.10):
+`ciuki_power_system.flags` `CIUKI_POWER_SYSTEM_FORCE` (SHUTDOWN /H /F,
+/STANDBY /F): the desktop runs item 22 without PBT_APMQUERYSUSPEND (no
+program can refuse) and sends PBT_APMSUSPEND, as Windows' forced suspend
+(SetSystemPowerState's ForceFlag "suspends operation immediately" instead of
+requesting permission). `ciuki_power_events.settings` (the former
+`reserved`) counts the saves of the machine's power.cfg; each also moves the
+/dev/session power serial, and the desktop re-reads power.cfg.
+
 `struct ciuki_power_events` (version 1, 40 bytes): `version`, `size`,
 `sleep_requests` (APM 0001h, 0002h, 0009h, 000Ah; ACPI sleep button), `battery_low` (0005h),
 `critical` (0008h), `resumes` (0003h, 0004h, 000Bh), `status_changes`
 (0006h, 000Ch), `standby_reason` (`CIUKI_POWER_STANDBY_*`: AVAILABLE 0,
 NO_PROVIDER 1, NO_FIRMWARE 2, NO_RESUME 3), `disk_seconds` (the last
-programmed time, `CIUKI_POWER_UNKNOWN` before any), `reserved`. Counters are
+programmed time, `CIUKI_POWER_UNKNOWN` before any), `settings` (fx-sshfix
+round 3: saves of the machine's power.cfg; `reserved` before). Counters are
 monotonic for the boot; the desktop acts on changes.
 
 ### Win32 broker (no new op)

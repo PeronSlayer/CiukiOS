@@ -72,9 +72,12 @@ static int setting_read(void *ctx, unsigned which, char *text, size_t cap)
     (void)ctx; if (!setting_text[which][0]) return -ENOENT;
     snprintf(text, cap, "%s", setting_text[which]); return (int)strlen(text);
 }
+static int setting_write_error;   /* fx-sshfix round 3: -EPERM, the kernel's answer to a non-administrator */
+static unsigned setting_writes;
 static int setting_write(void *ctx, unsigned which, const char *text, size_t length)
 {
-    (void)ctx; snprintf(setting_text[which], sizeof(setting_text[which]), "%.*s", (int)length, text); return 0;
+    (void)ctx; if (setting_write_error) return setting_write_error;
+    setting_writes++; snprintf(setting_text[which], sizeof(setting_text[which]), "%.*s", (int)length, text); return 0;
 }
 /* ---- boot ---- */
 static struct term_boot boot_state = {.mode = 0, .enabled = 0x7f, .menu = 0, .autoscan = 1, .serial = 0, .status = 1};
@@ -114,13 +117,13 @@ static int console_state(void *ctx, struct term_console_state *s)
 static int psys_admin, psys_request = 0, psys_running, psys_interrupt, psys_cancel_error;
 static int32_t psys_result;
 static unsigned psys_requests, psys_statuses, psys_cancels;
-static uint32_t psys_action;
+static uint32_t psys_action, psys_flags;
 static int power_system(void *ctx, struct ciuki_power_system *r)
 {
     (void)ctx;
     uint32_t state = console_who == WHO_NOBODY ? 0 : console_lock ? CIUKI_SECURITY_CONSOLE_TRUSTED : CIUKI_SECURITY_CONSOLE_USER;
     if (r->op == CIUKI_POWER_SYSTEM_REQUEST) {
-        psys_requests++; psys_action = r->action;
+        psys_requests++; psys_action = r->action; psys_flags = r->flags;
         if (psys_request) return psys_request;
         r->serial = 40 + psys_requests; r->console_state = state;
         r->console_session = console_who == WHO_NOBODY ? 0 : 3; r->console_uid = console_who == WHO_NOBODY ? 0xffffffffu : console_who == WHO_SAME ? 1000 : 1001;
@@ -412,12 +415,14 @@ static void test_system_power(void)
     psys_running = 1; psys_interrupt = 1; psys_cancel_error = -EALREADY;
     SINGLE("SHUTDOWN /STANDBY", 0); HAS(o, "The computer has resumed from stand by."); LACKS(o, "withdrawn"); free(o);
     psys_cancel_error = 0; psys_running = 0;
-    /* The administrator's own "Enable hibernation" off: refused before any request (Windows shutdown /h). */
-    SINGLE("POWERCFG /HIBERNATE OFF", 0); free(o);
+    /* The computer's "Enable hibernation" off (fx-sshfix round 3: power.cfg):
+     * refused before any request (Windows shutdown /h). */
+    SINGLE("POWERCFG /HIBERNATE OFF", 0); HAS(o, "Hibernation is disabled for every user of this computer."); free(o);
+    HAS(setting_text[TERM_SETTING_POWER], "power_hibernate=0\n");
     before = psys_requests;
-    SINGLE("SHUTDOWN /H", 1); HAS(o, "Hibernation is not enabled. POWERCFG /HIBERNATE ON enables it."); free(o);
-    assert(psys_requests == before); HAS(audit_log, "refused hibernate: hibernation is disabled");
-    SINGLE("POWERCFG /HIBERNATE ON", 0); free(o);
+    SINGLE("SHUTDOWN /H", 1); HAS(o, "Hibernation is not enabled on this computer. An administrator enables it with POWERCFG /HIBERNATE ON."); free(o);
+    assert(psys_requests == before); HAS(audit_log, "refused hibernate: hibernation is disabled on this computer");
+    SINGLE("POWERCFG /HIBERNATE ON", 0); free(o); HAS(setting_text[TERM_SETTING_POWER], "power_hibernate=1\n");
     /* A kernel without the request (EINVAL) or an account the kernel does not
      * take as an administrator (EPERM): the same-user console path, unchanged. */
     console_who = WHO_NOBODY; psys_request = -EINVAL; powers = 0;
@@ -440,6 +445,68 @@ static void test_system_power(void)
     SINGLE("POWERCFG /BUTTON STANDBY", 0); HAS(o, "saved for every user"); free(o);
     console_who = WHO_NOBODY; console_lock = 0;
 }
+/* fx-sshfix round 3 (lead decisions 2 and 3): SHUTDOWN /F with /H or
+ * /STANDBY asks for CIUKI_POWER_SYSTEM_FORCE (programs are not asked); the
+ * computer's "Enable hibernation" lives in power.cfg, migrated once from
+ * the administrator who first writes a record without it, and POWERCFG,
+ * SETTINGS power and SHUTDOWN /H read and write that one value. */
+static void test_round3(void)
+{
+    char *o; unsigned before;
+    psys_admin = 1; psys_request = 0; psys_running = 0; psys_result = 0; caps = 0x30; setting_write_error = 0;
+    /* A power.cfg written before the change, and the administrator's own value off. */
+    strcpy(setting_text[TERM_SETTING_POWER], "power_button=standby\npower_lid=shutdown\n");
+    strcpy(profile_cfg, "power_hibernate=0\n"); profile_length = strlen(profile_cfg); profile_writes = 0;
+    console_who = WHO_OTHER; console_lock = 1;
+    before = psys_requests;
+    SINGLE("SHUTDOWN /H", 1); HAS(o, "Hibernation is not enabled on this computer"); free(o);   /* own value until migrated */
+    assert(psys_requests == before);
+    SINGLE("SETTINGS power GET hibernate", 0); HAS(o, "hibernate=0"); free(o);
+    /* The first machine write migrates that value; the buttons are kept. */
+    SINGLE("POWERCFG /BUTTON SHUTDOWN", 0); free(o);
+    assert(!strcmp(setting_text[TERM_SETTING_POWER], "power_button=shutdown\npower_lid=shutdown\npower_hibernate=0\n"));
+    /* From now on the machine's value wins over the user's own. */
+    strcpy(profile_cfg, "power_hibernate=1\n"); profile_length = strlen(profile_cfg);
+    SINGLE("SHUTDOWN /H", 1); HAS(o, "Hibernation is not enabled on this computer"); free(o);
+    SINGLE("SETTINGS power GET hibernate", 0); HAS(o, "hibernate=0"); free(o);
+    SINGLE("SETTINGS power", 0); HAS(o, "power_hibernate=0"); free(o);
+    /* POWERCFG /HIBERNATE and SETTINGS power hibernate write the machine's value, not the profile. */
+    SINGLE("POWERCFG /HIBERNATE ON", 0); HAS(o, "Hibernation is enabled for every user of this computer."); free(o);
+    assert(!strcmp(setting_text[TERM_SETTING_POWER], "power_button=shutdown\npower_lid=shutdown\npower_hibernate=1\n") && !profile_writes);
+    SINGLE("SETTINGS power SET hibernate=0", 0); HAS(o, "disabled for every user"); free(o);
+    HAS(setting_text[TERM_SETTING_POWER], "power_hibernate=0\n"); assert(!profile_writes);
+    SINGLE("SETTINGS power SET hibernate=maybe", 2); free(o);   /* EINVAL */
+    SINGLE("SETTINGS power SET hibernate=1", 0); free(o); HAS(audit_log, "power hibernate=1 machine result=0");
+    /* Someone the kernel does not take as an administrator: refused, nothing changes. */
+    setting_write_error = -EPERM; before = setting_writes;
+    SINGLE("POWERCFG /HIBERNATE OFF", 1); HAS(o, "Only an administrator can enable or disable hibernation"); free(o);
+    SINGLE("SETTINGS power SET hibernate=0", 1); HAS(o, "Only an administrator"); free(o);
+    assert(setting_writes == before); HAS(setting_text[TERM_SETTING_POWER], "power_hibernate=1\n"); setting_write_error = 0;
+    /* /F: the request carries FORCE; the console desktop does not ask its programs. */
+    psys_flags = 0xff;
+    SINGLE("SHUTDOWN /H /F", 0); HAS(o, "The console is locked: its desktop prepares the computer to hibernate without asking its programs (/F)."); free(o);
+    assert(psys_action == 11u && psys_flags == CIUKI_POWER_SYSTEM_FORCE);
+    HAS(audit_log, "route=desktop console=locked session=3 uid=1001 forced");
+    console_who = WHO_SAME; console_lock = 0;
+    SINGLE("SHUTDOWN /STANDBY /F", 0); HAS(o, "The console desktop prepares the computer to stand by without asking its programs (/F)."); free(o);
+    assert(psys_action == 5u && psys_flags == CIUKI_POWER_SYSTEM_FORCE);
+    SINGLE("SHUTDOWN /F /STANDBY", 0); free(o); assert(psys_flags == CIUKI_POWER_SYSTEM_FORCE);   /* any order */
+    SINGLE("SHUTDOWN /STANDBY", 0); HAS(o, "its programs are asked first"); free(o); assert(!psys_flags);
+    SINGLE("SHUTDOWN /H /F /T 5", 2); free(o);   /* still no time-out with /H */
+    SINGLE("SHUTDOWN /?", 0); HAS(o, "/F  with /H or /STANDBY: programs are not asked first"); free(o);
+    /* Not an administrator: the same-user bridge and the kernel's own path
+     * (nobody logged on) check the computer's setting too, before anything. */
+    psys_admin = 0; powers = 0;
+    strcpy(setting_text[TERM_SETTING_POWER], "power_hibernate=0\n");
+    console_who = WHO_SAME; console_lock = 0; audit_log[0] = 0;
+    SINGLE("SHUTDOWN /H /F", 1); HAS(o, "Hibernation is not enabled on this computer"); free(o);
+    LACKS(audit_log, "console power"); assert(!powers);
+    console_who = WHO_NOBODY;
+    SINGLE("SHUTDOWN /H", 1); HAS(o, "Hibernation is not enabled on this computer"); free(o); assert(!powers);
+    strcpy(setting_text[TERM_SETTING_POWER], "power_hibernate=1\n");
+    SINGLE("SHUTDOWN /H", 0); free(o); assert(powers == 1 && powered == 11u);
+    profile_length = 0; console_who = WHO_NOBODY; console_lock = 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -450,6 +517,7 @@ int main(int argc, char **argv)
     test_startup_display3d_bootcfg(); puts("terminal-system: STARTUP DISPLAY3D BOOTCFG PASS");
     test_powercfg_and_power(); puts("terminal-system: POWERCFG SHUTDOWN LOGOFF PASS");
     test_system_power(); puts("terminal-system: fx-sshfix round 2 system power request in every console state PASS");
+    test_round3(); puts("terminal-system: fx-sshfix round 3 SHUTDOWN /F and the computer's hibernation setting PASS");
     puts("terminal-system: PASS");
     return 0;
 }

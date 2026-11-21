@@ -4,7 +4,7 @@
 #ifndef CIUKI_USER_POWER_H
 #define CIUKI_USER_POWER_H
 #include <ciuki/abi.h>
-#define __CIUKI_POWER_VERSION__ 4
+#define __CIUKI_POWER_VERSION__ 5
 /* action: CIUKI_POWER_REBOOT, CIUKI_POWER_OFF, CIUKI_POWER_QUERY,
  * CIUKI_POWER_STANDBY or CIUKI_POWER_CANCEL_STANDBY.
  * QUERY returns CIUKI_POWER_CAN_* and CIUKI_POWER_STOPPED/UNCERTAIN bits.
@@ -41,7 +41,9 @@ int ciuki_power_status(struct ciuki_power_status *status);
 /* G11 (version 2): cached boot-monotonic power events (APM standby/suspend
  * requests, battery low, critical, resumes, status changes), the first unmet
  * standby qualification and the programmed drive timer; initializes
- * version/size. Any native client; no firmware call. */
+ * version/size. Any native client; no firmware call. Version 5: `settings`
+ * counts the saves of the machine's power.cfg (call 99 SETTING POWER), so a
+ * desktop re-reads the machine's power buttons, lid and hibernation. */
 int ciuki_power_events(struct ciuki_power_events *events);
 /* Desktop only (EPERM otherwise): queues `disk_seconds` (0 = never, at most
  * 5 h 30 min) as the standby timer of every ATA fixed disk and returns at
@@ -64,6 +66,8 @@ int ciuki_backlight_set(struct ciuki_backlight *backlight, uint32_t level);
  * (the console session's desktop). Sets version/size and clears `reserved`;
  * the record holds the request's state on return. -1 with errno EPERM,
  * EINVAL, ENOTSUP, EBUSY, ENOENT, or EINVAL from a kernel without the
- * operation. */
+ * operation. Version 5: `flags` CIUKI_POWER_SYSTEM_FORCE on REQUEST
+ * (SHUTDOWN /H /F): programs are not asked, they get PBT_APMSUSPEND only;
+ * CLAIM and STATUS report it. */
 int ciuki_power_system(struct ciuki_power_system *request);
 #endif

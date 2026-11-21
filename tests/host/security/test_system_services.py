@@ -47,6 +47,7 @@ class SystemServicesTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('H16 sec-sysvc SYSTEM services', result.stdout)
         self.assertIn('fx-ota ssh H16 hold folder:', result.stdout)
+        self.assertIn('fx-sshfix round 3 H16 power.cfg power_hibernate:', result.stdout)
 
 
 if __name__ == '__main__':

@@ -8083,6 +8083,14 @@ msgid "You must be an administrator to change the power buttons."
 msgstr "Per modificare i pulsanti di alimentazione è necessario essere amministratori."
 
 #: apps/control/power.inc
+msgid "You must be an administrator to change hibernation."
+msgstr "Per modificare la sospensione su disco è necessario essere amministratori."
+
+#: apps/control/power.inc
+msgid "This setting applies to every user of this computer."
+msgstr "Questa impostazione vale per tutti gli utenti di questo computer."
+
+#: apps/control/power.inc
 msgid "Shut Down..."
 msgstr "Chiudi sessione..."
 

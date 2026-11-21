@@ -44,7 +44,9 @@ int desk_bridge_validate(const struct desk_bridge_request *q)
     }
     case DESK_BRIDGE_DISPLAY: return q->values[0] && q->values[0] <= 0xffffu ? 0 : -EINVAL;
     case DESK_BRIDGE_VOLUME: return q->values[0] <= 100 && q->values[1] <= 100 && q->values[2] <= 1 ? 0 : -EINVAL;
-    case DESK_BRIDGE_POWER: return q->values[0] >= DESK_BRIDGE_POWER_STANDBY && q->values[0] <= DESK_BRIDGE_POWER_LOGOFF ? 0 : -EINVAL;
+    case DESK_BRIDGE_POWER:   /* fx-sshfix round 3: FORCE only with Stand by or Hibernate */
+        return q->values[0] >= DESK_BRIDGE_POWER_STANDBY && q->values[0] <= DESK_BRIDGE_POWER_LOGOFF &&
+               !(q->values[1] & ~DESK_BRIDGE_POWER_FORCE) && !(q->values[0] == DESK_BRIDGE_POWER_LOGOFF && q->values[1]) ? 0 : -EINVAL;
     case DESK_BRIDGE_FONTS: return q->values[0] <= DESK_BRIDGE_FONTS_REMOVE && (q->values[0] == DESK_BRIDGE_FONTS_LIST || q->argument[0]) ? 0 : -EINVAL;
     default: return 0;
     }

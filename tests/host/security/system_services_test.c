@@ -207,6 +207,9 @@ static void test_boot_config(void)
 
 static unsigned font_notifications;
 void w32_fonts_changed(void) { font_notifications++; }
+/* fx-sshfix round 3: SETTING POWER tells core/power.c (EVENTS.settings). */
+static unsigned power_settings_saves;
+void power_settings_changed(void) { power_settings_saves++; }
 static int font_call(struct actor *a,unsigned action,const char *source,const char *leaf)
 {
     struct ciuki_system_font r={.version=1,.size=sizeof(r),.action=action};
@@ -934,6 +937,22 @@ static void test_k08_settings(void)
     CHECK(setting(&admin,65,"x\n",2)==-EINVAL); /* fx-census: 6 is IPX_FRAME (f6-27); an unassigned id */
     CHECK(!kernel_read("C:/System/Settings/clock.cfg",text,sizeof(text),&n) && n==sizeof(clock)-1);
     CHECK(!kernel_read("C:/System/Settings/power.cfg",text,sizeof(text),&n) && n==15);
+    /* fx-sshfix round 3: "Enable hibernation" is the machine's: power_hibernate=0|1
+     * at most once; every saved POWER (and only that) tells core/power.c. */
+    unsigned saves=power_settings_saves;
+    static const char hib[]="power_button=standby\npower_lid=none\npower_hibernate=0\n";
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_POWER,hib,sizeof(hib)-1) && power_settings_saves==saves+1);
+    CHECK(!kernel_read("C:/System/Settings/power.cfg",text,sizeof(text),&n) && n==sizeof(hib)-1 && !memcmp(text,hib,n));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_POWER,"power_hibernate=1\n",18) && power_settings_saves==saves+2);
+    static const char *const bad_hib[]={"power_hibernate=2\n","power_hibernate=1\npower_hibernate=1\n","power_hibernate=yes\n",
+        "power_hibernate=\n","power_hibernate=1"};
+    for(unsigned i=0;i<sizeof(bad_hib)/sizeof(*bad_hib);i++)
+        CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_POWER,bad_hib[i],(uint32_t)strlen(bad_hib[i]))==-EINVAL);
+    for(unsigned i=0;i<4;i++) CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_POWER,"power_hibernate=0\n",18)==-EPERM);
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_CLOCK,clock,sizeof(clock)-1) && power_settings_saves==saves+2);
+    CHECK(!kernel_read("C:/System/Settings/power.cfg",text,sizeof(text),&n) && n==18 && !memcmp(text,"power_hibernate=1\n",18));
+    puts("fx-sshfix round 3 H16 power.cfg power_hibernate: accepted once with 0/1, malformed EINVAL, non-administrators EPERM, "
+         "only saved POWER records move EVENTS.settings PASS");
     puts("H16 sec-k08 sealed clock.cfg and power.cfg: every direct writer refused (administrators and the interim session too), everyone reads; SETTING CLOCK/POWER for administrators, interim and SYSTEM with the time zone service's and the desktop's own validation; standard users, Guest and a no-session subject EPERM PASS");
 }
 #ifdef CIUKI_POLICY_COVERAGE

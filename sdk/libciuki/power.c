@@ -23,7 +23,7 @@ int ciuki_power_status(struct ciuki_power_status *status)
 int ciuki_power_events(struct ciuki_power_events *events)
 {
     if (!events) { __getreent()->_errno = EINVAL; return -1; }
-    events->version = CIUKI_POWER_EVENTS_VERSION; events->size = sizeof(*events); events->reserved = 0;
+    events->version = CIUKI_POWER_EVENTS_VERSION; events->size = sizeof(*events); events->settings = 0;
     uint32_t result = CU_CALL(POWER, CIUKI_POWER_EVENTS, CU_PTR(events), sizeof(*events), 0, 0, 0);
     int error = ciuki_error(result);
     if (error) { __getreent()->_errno = error; return -1; }
@@ -59,7 +59,7 @@ int ciuki_power_system(struct ciuki_power_system *request)
 {
     if (!request) { __getreent()->_errno = EINVAL; return -1; }
     request->version = CIUKI_POWER_SYSTEM_VERSION; request->size = sizeof(*request);
-    request->reserved[0] = request->reserved[1] = request->reserved[2] = 0;
+    request->reserved[0] = request->reserved[1] = 0;   /* `flags` is the caller's (fx-sshfix round 3) */
     uint32_t result = CU_CALL(POWER, CIUKI_POWER_SYSTEM, CU_PTR(request), sizeof(*request), 0, 0, 0);
     int error = ciuki_error(result);
     if (error) { __getreent()->_errno = error; return -1; }

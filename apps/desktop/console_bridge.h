@@ -66,7 +66,7 @@ enum desk_bridge_op {
     DESK_BRIDGE_SOUND_RELOAD = 3,
     DESK_BRIDGE_DISPLAY = 4,      /* values[0] VBE mode id, values[1] refresh (mHz, 0 default) */
     DESK_BRIDGE_VOLUME = 5,       /* values[0] left, [1] right (0..100), [2] mute */
-    DESK_BRIDGE_POWER = 6,        /* values[0] DESK_BRIDGE_POWER_* */
+    DESK_BRIDGE_POWER = 6,        /* values[0] DESK_BRIDGE_POWER_*, values[1] 0 or DESK_BRIDGE_POWER_FORCE */
     DESK_BRIDGE_QUERY = 7,        /* reply values: width, height, bpp, volume, muted, mode id */
     DESK_BRIDGE_FONTS = 8,        /* values[0] DESK_BRIDGE_FONTS_*, values[1] list start; argument path/name */
     DESK_BRIDGE_JOYSTICK = 9,     /* argument: struct ciuki_joystick_control; reply text: the record */
@@ -75,6 +75,9 @@ enum desk_bridge_op {
 #define DESK_BRIDGE_POWER_STANDBY 1u
 #define DESK_BRIDGE_POWER_HIBERNATE 2u
 #define DESK_BRIDGE_POWER_LOGOFF 3u
+/* fx-sshfix round 3: Stand by or Hibernate without asking programs
+ * (SHUTDOWN /H /F): PBT_APMSUSPEND only; not with LOGOFF. */
+#define DESK_BRIDGE_POWER_FORCE 1u
 #define DESK_BRIDGE_FONTS_LIST 0u      /* reply: text lines, values[0] next start (0 = end), values[1] total */
 #define DESK_BRIDGE_FONTS_INSTALL 1u
 #define DESK_BRIDGE_FONTS_REMOVE 2u

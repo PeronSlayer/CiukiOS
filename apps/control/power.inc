@@ -52,7 +52,10 @@ static int pw_refresh(struct cp_app *a)
 /* --- sec-k08 (lead decision U4-6): in a LOGON session the power-button
  * and lid actions are the machine's, read from power.cfg and saved through
  * the SYSTEM setting service; the page shows the machine's values to
- * everyone and the service refuses Standard users and Guest. */
+ * everyone and the service refuses Standard users and Guest. fx-sshfix
+ * round 3: "Enable hibernation" too (Windows 98's Hibernate tab, powercfg
+ * /hibernate: a feature of the computer); until an administrator saves
+ * power.cfg with it, each user's own value shows. */
 static void pw_machine_load(struct cp_app *a)
 {
     if (!a->host.power_machine_load) return;
@@ -180,9 +183,12 @@ static void pw_build(struct cp_app *a)
     const struct pp_config *c = &a->pw_cfg;
     int scheme = pw_active(a), battery = a->pw_summary.bays != 0, standby = pw_standby(a);
     if(a->pw_tab==4) {
-        w=add(a,DU_CHECKBOX,PW_HIBERNATE,24,54,480,24,_("Enable hibernation"));w->value=c->hibernate;
+        int locked=a->machine_locked && a->host.power_machine_save;   /* fx-sshfix round 3: a machine setting */
+        w=add(a,DU_CHECKBOX,PW_HIBERNATE,24,54,480,24,_("Enable hibernation"));w->value=c->hibernate;w->disabled=locked;
         add(a,DU_LABEL,PW_NOTE,24,96,500,24,_("Firmware saves memory to disk and restores it on power-on."));
-        add(a,DU_LABEL,PW_ADV_NOTE,24,128,500,24,_("Choose Hibernate in Shut Down or in the power button options."));
+        add(a,DU_LABEL,PW_ADV_NOTE,24,128,500,24,locked ? _("You must be an administrator to change hibernation.") :
+            a->host.power_machine_save ? _("This setting applies to every user of this computer.") :
+            _("Choose Hibernate in Shut Down or in the power button options."));
     } else if (a->pw_tab == 0) {
         add(a, DU_LABEL, PW_SCHEME_L, 24, 44, 200, 16, C_("dialog:power schemes", "Power &schemes:"));
         for (unsigned k=0;k<c->count;k++) a->pw_scheme_items[k]=(struct du_item){.text={k<PP_BUILTIN ? D_("desktop",c->schemes[k].name) : c->schemes[k].name}};
@@ -317,8 +323,10 @@ static int pw_event(struct cp_app *a, const struct du_event *e)
                              e->id > PW_CRIT_GROUP && e->id <= PW_CRIT_FORCE ? &c->critical : NULL;
     int field = alarm ? e->id - (alarm == &c->low ? PW_LOW_GROUP : PW_CRIT_GROUP) : 0;
     switch (e->id) {
-    case PW_HIBERNATE:
-        if(e->type==DU_EV_CHANGE) {c->hibernate=e->index!=0;pw_save(a);build(a);}return 1;
+    case PW_HIBERNATE:   /* fx-sshfix round 3: refused (disabled) for a Standard user or Guest */
+        if(e->type==DU_EV_CHANGE && !(a->machine_locked && a->host.power_machine_save)) {c->hibernate=e->index!=0;pw_save(a);}
+        if(e->type==DU_EV_CHANGE) build(a);
+        return 1;
     case PW_TABS:
         if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < a->pw_tab_count && a->pw_tabs_map[e->index] != a->pw_tab) {
             a->pw_tab = a->pw_tabs_map[e->index]; build(a); du_focus(u, PW_TABS);

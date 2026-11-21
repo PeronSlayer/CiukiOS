@@ -208,6 +208,9 @@ int term_transfer_file(struct terminal *, int move, const char *source, const ch
 #define TERM_POWER_LOGOFF_CONSOLE 2
 #define TERM_POWER_STANDBY 3
 #define TERM_POWER_HIBERNATE 4
+/* fx-sshfix round 3: OR'ed into STANDBY/HIBERNATE by SHUTDOWN /F: programs
+ * are not asked first (no PBT_APMQUERYSUSPEND), as Windows' shutdown /f. */
+#define TERM_POWER_FORCE 0x100
 int term_power_extra(struct terminal *, int action);
 int term_history_load(struct terminal *);
 void term_history_add(struct terminal *, const char *line);

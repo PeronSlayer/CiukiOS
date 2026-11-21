@@ -86,7 +86,7 @@ static const struct term_usage_row usages[] = {
      * that table and command never disagree. */
     {"TASKLIST", N_("Lists the running processes and the session of each (Console, SSH#n for a remote session, Services).\n\nTASKLIST [/FO TABLE|LIST|CSV] [/NH] [/FI \"IMAGENAME eq name\" | \"PID eq n\" | \"SESSION eq n\" | \"SESSIONNAME eq name\"]\n")},
     {"TASKKILL", N_("Ends one or more processes.\n\nTASKKILL {/PID pid | /IM imagename} [/T] [/F]\n  /T  also ends the processes it started\n  /F  ends the process without asking it to close\n")},
-    {"SHUTDOWN", N_("Shuts down or restarts the computer.\n\nSHUTDOWN [/S | /R | /A] [/T seconds] [/F] [/C \"comment\"]\nSHUTDOWN /L | /H | /STANDBY\n  /S  shut down       /R  restart\n  /T  wait the given seconds first (0 to 315360000; Ctrl+C cancels)\n  /A  abort a shutdown that is waiting\n  /L  log off this session   /H  hibernate   /STANDBY  stand by\n")},
+    {"SHUTDOWN", N_("Shuts down or restarts the computer.\n\nSHUTDOWN [/S | /R | /A] [/T seconds] [/F] [/C \"comment\"]\nSHUTDOWN /L | /H [/F] | /STANDBY [/F]\n  /S  shut down       /R  restart\n  /T  wait the given seconds first (0 to 315360000; Ctrl+C cancels)\n  /A  abort a shutdown that is waiting\n  /L  log off this session   /H  hibernate   /STANDBY  stand by\n  /F  with /H or /STANDBY: programs are not asked first and cannot refuse\n")},
     {"REBOOT", N_("Restarts the computer (SHUTDOWN /R /T 0).\n\nREBOOT\n")},
     {"SYSTEMINFO", N_("Shows the computer's configuration.\n\nSYSTEMINFO\n")},
     {"HOSTNAME", N_("Shows the computer name.\n\nHOSTNAME\n")},
@@ -244,13 +244,13 @@ static int cmd_taskkill(struct terminal *t, int n, char **a)
 /* ---- SHUTDOWN ---- */
 static int cmd_shutdown(struct terminal *t, int n, char **a)
 {
-    unsigned action = 0; int abort = 0, delay_set = 0, extra = 0; unsigned long delay = 0;
+    unsigned action = 0; int abort = 0, delay_set = 0, extra = 0, force = 0; unsigned long delay = 0;
     if (same(a[0], "REBOOT")) { if (n != 1) return -EINVAL; action = CIUKI_POWER_REBOOT; delay_set = 1; }
     for (int i = 1; i < n; i++) {
         if (same(a[i], "/S") || same(a[i], "-S") || same(a[i], "/P")) action = CIUKI_POWER_OFF;
         else if (same(a[i], "/R") || same(a[i], "-R")) action = CIUKI_POWER_REBOOT;
         else if (same(a[i], "/A") || same(a[i], "-A")) abort = 1;
-        else if (same(a[i], "/F") || same(a[i], "-F")) {}
+        else if (same(a[i], "/F") || same(a[i], "-F")) force = 1;   /* fx-sshfix round 3: honoured with /H and /STANDBY */
         else if ((same(a[i], "/T") || same(a[i], "-T")) && i + 1 < n) {
             char *end; delay = strtoul(a[++i], &end, 10);
             if (*end || !*a[i] || delay > 315360000ul) { term_write(t, _("The time-out is 0 to 315360000 seconds.\n")); return -EINVAL; }
@@ -267,7 +267,11 @@ static int cmd_shutdown(struct terminal *t, int n, char **a)
     }
     if (extra) {
         if (action || abort || delay_set) return -EINVAL;   /* Windows: /l and /h take no time-out */
-        return term_power_extra ? term_power_extra(t, extra) : -ENOTSUP;
+        /* fx-sshfix round 3: Windows "The /f switch can be used with the /h
+         * switch": forces running applications "to close without warning
+         * users" - for a sleep, no PBT_APMQUERYSUSPEND (admin_system.c).
+         * term_power_extra is weak (fixtures without admin_system.c). */
+        return term_power_extra ? term_power_extra(t, extra | (force && extra != TERM_POWER_LOGOFF_SELF ? TERM_POWER_FORCE : 0)) : -ENOTSUP;
     }
     if (abort) {
         if (action) return -EINVAL;

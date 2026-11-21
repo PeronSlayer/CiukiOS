@@ -482,6 +482,7 @@ class DesktopTests(unittest.TestCase):
                                     check=False, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn("PASS control display", result.stdout)
+            self.assertIn("PASS fx-sshfix round 3 machine hibernation: the Hibernate tab", result.stdout)
             names = sorted(p.stem for p in renders.glob("*.xrgb"))
             self.assertEqual(names, ["control-display-fill", "control-display-fit", "control-display-migrated-fill", "control-home", "control-keyboard", "control-mouse", "control-mouse-pointers", "control-taskbar"])
             # Retain every frame before a pin mismatch stops the comparison.
@@ -854,6 +855,7 @@ class DesktopTests(unittest.TestCase):
             result = subprocess.run([str(out)], capture_output=True, text=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS power policy: PBT_APMPOWERSTATUSCHANGE", result.stdout)
+            self.assertIn("PASS fx-sshfix round 3 machine hibernation", result.stdout)
 
     def test_native_production_model(self):
         parent = ROOT / "build/host"
@@ -898,6 +900,7 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("PASS fx-powerdisp shell", result.stdout)
             self.assertIn("(8 cases)", result.stdout)
             self.assertIn("PASS fx-powerdisp DPMS", result.stdout)
+            self.assertIn("PASS fx-sshfix round 3 desktop forced sleep and machine settings", result.stdout)
 
     def test_rclick_input_path(self):
         """fx-rclick: right/middle/wheel through desk_input on the production shell (background, icon at

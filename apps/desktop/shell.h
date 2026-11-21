@@ -270,6 +270,13 @@ struct desk_shell {
      * applied over power_cfg whenever it is (re)loaded; set by desktop.c. */
     struct pp_machine power_machine;
     int power_machine_set;
+    /* fx-sshfix round 3: call 73 EVENTS.settings moved (an administrator
+     * saved power.cfg: POWERCFG over SSH, another session's Control Panel):
+     * desktop.c re-reads the machine's power settings. */
+    int want_power_machine;
+    /* fx-sshfix round 3: the user's own desktop.cfg power_hibernate, the
+     * value an administrator's session migrates to power.cfg once. */
+    int power_own_hibernate;
     struct pp_summary power_summary;
     struct pp_alarm_state power_alarm;
     struct pp_broadcast_state power_broadcast;
@@ -519,8 +526,11 @@ void desk_shell_power_events(struct desktop *, const struct ciuki_power_events *
  * manager's request `serial` (call 73 SYSTEM) or the same-user console
  * bridge (serial 0): the desktop's own Stand by sequence with lParam 0 and
  * the resume lock. 0 accepted, -EBUSY, -ENOTSUP. desk_shell_power_system,
- * after each power poll, claims a posted system request and runs it. */
-int desk_shell_remote_sleep(struct desktop *, int hibernate, uint32_t serial);
+ * after each power poll, claims a posted system request and runs it.
+ * fx-sshfix round 3: `forced` (SHUTDOWN /H /F, /STANDBY /F; the request's
+ * CIUKI_POWER_SYSTEM_FORCE or the bridge's DESK_BRIDGE_POWER_FORCE) skips
+ * PBT_APMQUERYSUSPEND: programs get PBT_APMSUSPEND only. */
+int desk_shell_remote_sleep(struct desktop *, int hibernate, uint32_t serial, int forced);
 void desk_shell_power_system(struct desktop *);
 /* fx-powerdisp: one reading of the call-73 BRIGHTNESS record (desktop.c polls
  * it every 200 ms while a method exists, else every second). Runs the

@@ -596,6 +596,8 @@ int ciuki_power_events(struct ciuki_power_events *out) { (void)out; errno=ENOSYS
 int ciuki_power_policy(struct ciuki_power_policy *out) { (void)out; errno=ENOSYS; return -1; }
 int ciuki_backlight_get(struct ciuki_backlight *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-powerdisp */
 int ciuki_backlight_set(struct ciuki_backlight *out, uint32_t level) { (void)out; (void)level; errno=ENOSYS; return -1; }
+/* fx-sshfix round 2/3: the system power request (call 73 SYSTEM); no kernel here: EINVAL, as an old kernel. */
+int ciuki_power_system(struct ciuki_power_system *r) { (void)r; errno=EINVAL; return -1; }
 int ciuki_launch_mark(uint32_t event, ciuki_pid_t pid, uint64_t click_us)
 { (void)event; (void)pid; (void)click_us; return 0; } /* quiet replay */
 int ciuki_proc_list(void *buffer, uint32_t bytes)

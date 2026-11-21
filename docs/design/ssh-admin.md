@@ -691,8 +691,9 @@ BRIGHTNESS_SET 15; `struct ciuki_power_system`, 64 bytes; `proc/power_system.c`)
   underneath, without a kernel report. Refusals for non-administrators are unchanged (another
   user, locked, nobody: refused as in round 1; `cmd` gets the system request only when the SSH
   service marked the account an administrator, `CIUKI_SSH_ADMIN`, and the kernel checks again).
-- `SHUTDOWN /H` and `SHUTDOWN /STANDBY` (cmd) first check the administrator's own "Enable
-  hibernation" (`POWERCFG /HIBERNATE`, Windows shutdown /h "if hibernation is enabled"), send the
+- `SHUTDOWN /H` and `SHUTDOWN /STANDBY` (cmd) first check "Enable hibernation" (`POWERCFG
+  /HIBERNATE`, Windows shutdown /h "if hibernation is enabled"; since round 3 the computer's
+  setting in power.cfg, 5.10, no longer the administrator's own), send the
   request, say what the console does ("The console is locked: its desktop prepares the computer
   to stand by; its programs are asked first."), wait for the outcome (100 ms STATUS polls, at most
   180 s; the SSH connection may not survive the sleep) and report it. Ctrl+C withdraws a request
@@ -716,6 +717,105 @@ resume lock in every gate answer, outcomes, bridge on the same code, interim gat
 `tests/host/desktop/terminal_system_test.c` (cmd in every console state, administrator and not);
 `tests/host/power_sdk_test.c` (`ciuki_power_system`, SDK power version 4). No QEMU or hardware
 evidence in this lane.
+
+### 5.10 fx-sshfix round 3: `/F` and the computer's hibernation setting (2026-11-21)
+
+Lead decisions on round 2 (`docs/directives/fx-sshfix.md`, 17:29): (1) the resume lock for every
+remote request whatever the preference, (4) no settings save before Stand by and (5) "busy, try
+again" while a session starts or ends are accepted as implemented in 5.9; (2) and (3) below.
+Sources read on 2026-11-21:
+
+- shutdown, <https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/shutdown>:
+  /f "Forces running applications to close without warning users."; /h "Puts the local computer
+  into hibernation, if hibernation is enabled. The /f switch can be used with the /h switch.";
+  /l "can't be combined with any other parameters".
+- SetSystemPowerState, <https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setsystempowerstate>:
+  "Depending on the ForceFlag parameter, the function either suspends operation immediately or
+  requests permission from all applications and device drivers before doing so"; "If any
+  application or driver denies permission to suspend operation, the function broadcasts a
+  PBT_APMQUERYSUSPENDFAILED event". (Today's page says fForce "has no effect": the forced suspend
+  is the Windows 98/2000/XP model CiukiOS follows, power-policy.md 22.)
+- PBT_APMSUSPEND, <https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmsuspend>: "This
+  event is typically broadcast when all applications and installable drivers have returned TRUE
+  to a previous PBT_APMQUERYSUSPEND event" (typically: a forced suspend sends it without a query);
+  "approximately two seconds" to handle it.
+- powercfg, <https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options>:
+  /hibernate "Enables or disables the hibernate feature; also, sets the hiberfile size";
+  "HiberFileSizePercent is set in the registry in HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Power".
+- CallNtPowerInformation, <https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-callntpowerinformation>,
+  SystemReserveHiberFile: "If lpInBuffer is not NULL and the current user has sufficient
+  privileges, the function commits or decommits the storage required to hold the hibernation
+  image on the boot volume"; SYSTEM_POWER_CAPABILITIES
+  (<https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-system_power_capabilities>)
+  HiberFilePresent "the system hibernation file is present" - one file for the computer.
+- GLOBAL_MACHINE_POWER_POLICY, <https://learn.microsoft.com/en-us/windows/win32/api/powrprof/ns-powrprof-global_machine_power_policy>:
+  "global computer power policy settings that apply to all power schemes for all users", beside
+  GLOBAL_USER_POWER_POLICY "for a user"; Power policy settings
+  (<https://learn.microsoft.com/en-us/windows/win32/power/power-policy-settings>): "Each computer
+  has a single, active power plan."
+- Windows 98 Resource Kit (`build/rskt/wrkc30_4.htm`): Power Management is "A simplified,
+  single-user interface"; "Some ACPI computers support a feature called Hibernate, which saves
+  everything in your computer memory to your hard disk"; "If the Hibernate tab is not displayed
+  in Power Management, your computer does not support this feature"; "Click the Hibernate tab,
+  select the check box". `wrkc10_2.htm`: systems that hibernate "through the APM BIOS or through
+  the ... ACPI S4/BIOS state" keep one hibernate file or partition on the disk.
+
+**Decision 2, `/F`.** `SHUTDOWN /H /F` and `SHUTDOWN /STANDBY /F` (any order) ask for the
+forced suspend: call 73 SYSTEM REQUEST carries `flags` = `CIUKI_POWER_SYSTEM_FORCE` (1; the
+former `reserved[0]` at offset 52, `reserved` is now two words; any other bit EINVAL). The kernel
+logs it (`... asked the console desktop pid=N (forced: programs are not asked)`, `the kernel
+sleeps (forced)`) and returns it in CLAIM and STATUS. The console desktop then skips
+PBT_APMQUERYSUSPEND: no program is asked, so none can refuse (a veto has no effect); every
+program, native and Win32, still gets PBT_APMSUSPEND, then the same resume lock, sleep,
+PBT_APMRESUMEAUTOMATIC and report as without /F. The same-user console bridge carries the same
+flag (`DESK_BRIDGE_POWER` `values[1]` = `DESK_BRIDGE_POWER_FORCE`, refused with LOGOFF), so a
+non-administrator's `SHUTDOWN /STANDBY /F` at an unlocked console of their own is forced too.
+With nobody logged on there is no program to ask. `/F` with `/L` changes nothing (Windows: /l is
+not combined). cmd says "... without asking its programs (/F)" and audits `forced`.
+
+**Decision 3, the computer's "Enable hibernation".** CiukiOS stored it per user
+(`power_hibernate=` in each desktop.cfg). It is now `power_hibernate=0|1` in the machine's
+`C:\SYSTEM\SETTINGS\power.cfg` (HKLM-equivalent, sealed, written as SYSTEM by call 99 SETTING
+POWER for administrators only; sec-k08), beside the power button and lid:
+
+- The kernel validator (`fs/sysvc_jobs.c`) accepts the line at most once with 0 or 1; every saved
+  POWER record moves call 73 EVENTS `settings` (the former `reserved` at offset 36) and the
+  /dev/session power serial, so the running console desktop, whoever its user and locked or not,
+  re-reads power.cfg (its Shut Down dialog, power button, lid and alarms follow at once).
+- Every reader applies the machine value over the user's own (`pp_machine_apply`): the desktop,
+  the Control Panel's Hibernate tab, `SETTINGS power`, `POWERCFG`, `SHUTDOWN /H` (checked once,
+  first, for every route: the system request, the same-user bridge, whose desktop trusts the
+  requester, and the kernel's own path with nobody logged on). Writers: the Control Panel (an administrator's
+  checkbox; disabled for a Standard user or Guest, "You must be an administrator to change
+  hibernation."), `POWERCFG /HIBERNATE ON|OFF` and `SETTINGS power SET hibernate=0|1` (the
+  kernel answers EPERM to anyone else: "Only an administrator can enable or disable
+  hibernation ..."). None writes desktop.cfg for it any more.
+- One-time migration: a power.cfg without the line (written before this change) or no power.cfg
+  keeps each user's own value until an administrator writes the record: the first administrator
+  LOGON session's desktop (its storage worker, after QUERY_SELF; a damaged file is left alone), or
+  the first machine write by an administrator (Control Panel, POWERCFG /BUTTON, /LID or
+  /HIBERNATE, SETTINGS) adds that administrator's own value. From then on the machine value
+  decides for everyone (`pp_machine_migrate`).
+- The interim desktop of an image without LOGON (G32) keeps desktop.cfg's value, as for the power
+  buttons (sec-k08).
+- The remote request's desktop does not re-check its copy: the requester read power.cfg when it
+  asked; the desktop's copy may be a moment older.
+
+ABI: call 73 `CIUKI_POWER_SYSTEM_FORCE` 1, `ciuki_power_system.flags` (offset 52),
+`ciuki_power_events.settings` (offset 36); SDK power version 5. No new system call, call-73
+action, call-99 setting, security operation, service or message number.
+
+Host evidence: `tests/host/security/credentials_test.c` (FORCE to CLAIM/STATUS, log, other bits
+EINVAL); `tests/host/security/system_services_test.c` (H16: power_hibernate accepted once with
+0/1, malformed EINVAL, non-administrators EPERM, only saved POWER records move EVENTS.settings);
+`tests/host/power_runtime_test.c` (EVENTS.settings and the session signal);
+`tests/host/desktop/power_policy_test.c` (parse/format/apply/take/migrate);
+`tests/host/desktop/desktop_test.c` (forced: no PBT_APMQUERYSUSPEND, PBT_APMSUSPEND only, a veto
+ignored, the bridge's flag; EVENTS.settings asks for power.cfg); `console_bridge_test.c` and
+`terminal_settings_test.c` (the bridge flag); `terminal_system_test.c` (SHUTDOWN /F, the
+migration, the machine value over the own one, EPERM, the kernel path); `control_test.c`
+(Hibernate tab: machine value, administrator save, Standard user disabled, forged change ignored);
+`power_sdk_test.c`, `abi_layout_test.c`. No QEMU or hardware evidence in this lane.
 
 ## 6. Decisions needed and open points
 
@@ -764,3 +864,6 @@ Open points after round 3 (2026-11-21):
 - Lead decisions 2026-11-21 (round 2) on the other round-1 points: TASKLIST without the PPID
   column (`TASKS` keeps it) accepted; the L3 SSH-level refusal message (one stderr
   extended-data line, then the channel failure; no helper process as SYSTEM) accepted.
+- Lead decisions 2026-11-21 17:29 on round 2: the resume lock for every remote request, no
+  settings save before Stand by and EBUSY while a session starts or ends accepted; `/F` and the
+  computer's hibernation setting implemented as 5.10.

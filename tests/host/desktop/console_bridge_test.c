@@ -166,6 +166,12 @@ int main(void)
     assert(desk_bridge_validate(&bad) == -EINVAL);
     bad.op = DESK_BRIDGE_POWER; bad.values[0] = 9; assert(desk_bridge_validate(&bad) == -EINVAL);
     bad.values[0] = DESK_BRIDGE_POWER_HIBERNATE; assert(!desk_bridge_validate(&bad));
+    /* fx-sshfix round 3: FORCE (SHUTDOWN /F) with Stand by or Hibernate only. */
+    bad.values[1] = DESK_BRIDGE_POWER_FORCE; assert(!desk_bridge_validate(&bad));
+    bad.values[0] = DESK_BRIDGE_POWER_STANDBY; assert(!desk_bridge_validate(&bad));
+    bad.values[0] = DESK_BRIDGE_POWER_LOGOFF; assert(desk_bridge_validate(&bad) == -EINVAL);
+    bad.values[0] = DESK_BRIDGE_POWER_STANDBY; bad.values[1] = 2; assert(desk_bridge_validate(&bad) == -EINVAL);
+    bad.values[1] = 0;
 
     /* A worker-thread op (FONTS) is answered at once, without the frame thread. */
     mine->out_count = 0;

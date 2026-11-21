@@ -3266,7 +3266,7 @@ struct ciuki_power_events {
     uint32_t status_changes; /* APM 0006h, 000Ch */
     uint32_t standby_reason; /* CIUKI_POWER_STANDBY_* */
     uint32_t disk_seconds; /* last programmed drive timer, UNKNOWN before */
-    uint32_t reserved;
+    uint32_t settings; /* fx-sshfix round 3: machine power.cfg saves (call 99 SETTING POWER) since boot */
 };
 /* fx-powerdisp: panel backlight (call 73, docs/design/power-display.md).
  * BRIGHTNESS (any native client): C=record, D=sizeof; the cached state of
@@ -3323,11 +3323,18 @@ struct ciuki_backlight {
  *   CANCEL   the requester's uid: a POSTED request ends ECANCELED; EBUSY
  *            once the desktop runs it; EALREADY once it has ended.
  *   CLAIM    the console session's desktop: takes the POSTED request
- *            (RUNNING; out `action`, `serial`, `requester_uid`); ENOENT
- *            when none is posted for it.
+ *            (RUNNING; out `action`, `flags`, `serial`, `requester_uid`);
+ *            ENOENT when none is posted for it.
  *   DONE     the desktop that claimed `serial`: its Stand by sequence
  *            ended with `result` (0 slept and resumed; ECANCELED a program
  *            refused; EBUSY; ENOTSUP; the STANDBY/HIBERNATE error).
+ * `flags` (fx-sshfix round 3): REQUEST in, CLAIM/STATUS out.
+ *   CIUKI_POWER_SYSTEM_FORCE  SHUTDOWN /H /F, /STANDBY /F: programs are not
+ *            asked (no PBT_APMQUERYSUSPEND, so none can refuse); they get
+ *            PBT_APMSUSPEND only, as with Windows' forced suspend
+ *            (SetSystemPowerState ForceFlag: "suspends operation
+ *            immediately" instead of requesting permission). Any other bit:
+ *            EINVAL.
  * `reserved` must be zero; every other field is ignored on input except
  * those named above. */
 #define CIUKI_POWER_SYSTEM 16u
@@ -3344,6 +3351,7 @@ struct ciuki_backlight {
 #define CIUKI_POWER_SYSTEM_DIRECT 1u
 #define CIUKI_POWER_SYSTEM_DESKTOP 2u
 #define CIUKI_POWER_SYSTEM_CLAIM_MS 10000u
+#define CIUKI_POWER_SYSTEM_FORCE 1u
 struct ciuki_power_system {
     uint32_t version;
     uint32_t size;
@@ -3358,7 +3366,8 @@ struct ciuki_power_system {
     uint32_t console_state; /* out: 0, CIUKI_SECURITY_CONSOLE_TRUSTED or CIUKI_SECURITY_CONSOLE_USER */
     uint32_t requester_uid; /* out */
     uint32_t requester_pid; /* out */
-    uint32_t reserved[3];
+    uint32_t flags; /* REQUEST in, CLAIM/STATUS out: CIUKI_POWER_SYSTEM_FORCE */
+    uint32_t reserved[2];
 };
 _Static_assert(sizeof(struct ciuki_power_system) == 64, "power system request");
 /* fx-idlework2: session state change readiness, /dev/session (read-only,
@@ -4038,7 +4047,11 @@ _Static_assert(sizeof(struct ciuki_system_setting) == 32, "system setting ABI");
  * power buttons, read by every session's desktop (the power_button= and
  * power_lid= lines of apps/desktop/power_policy.h, at most 127 bytes);
  * per-user power schemes, alarms and the meter stay in the user's own
- * settings. */
+ * settings. fx-sshfix round 3: also power_hibernate=0|1, the computer's
+ * "Enable hibernation" (Windows 98 Power Management's Hibernate tab,
+ * powercfg /hibernate); each line at most once. A saved POWER moves
+ * call 73 EVENTS.settings and the /dev/session power serial, so the
+ * running console desktop re-reads it. */
 #define CIUKI_SYSTEM_SETTING_CLOCK 4u
 #define CIUKI_SYSTEM_SETTING_POWER 5u
 /* ---- end sec-k08 ---- */

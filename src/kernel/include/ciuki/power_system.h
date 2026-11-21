@@ -32,6 +32,12 @@ int32_t power_sleep_now(uint32_t action) __attribute__((weak));
  * STANDBY/HIBERNATE returned: records the sleep of the request that desktop
  * claimed. Weak: core/power.c host harnesses have no power_system.c. */
 void power_system_slept(const struct process *caller, uint32_t action, int32_t result) __attribute__((weak));
+/* fx-sshfix round 3: core/power.c, called by the SYSTEM setting service
+ * (fs/sysvc_jobs.c) after it saved C:\SYSTEM\SETTINGS\power.cfg: moves
+ * call 73 EVENTS.settings and the /dev/session power serial, so the running
+ * console desktop re-reads the machine's power settings (buttons, lid,
+ * hibernation). Weak: host harnesses of the service have no power.c. */
+void power_settings_changed(void) __attribute__((weak));
 /* Call 73 B=SYSTEM (core/syscall.c): C=record, D=sizeof. */
 int32_t power_system_call(uint32_t address, uint32_t bytes) __attribute__((weak));
 /* The operation on a validated record, for `caller` (host tests). */

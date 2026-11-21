@@ -18,6 +18,14 @@
  *    gate, call 73 STANDBY/HIBERNATE, resume) and reports the outcome;
  *  - nobody logged on: the kernel sleeps itself (the logon screen stays);
  *  - a console session starting or ending: EBUSY, try again.
+ * fx-sshfix round 3: CIUKI_POWER_SYSTEM_FORCE (SHUTDOWN /H /F, /STANDBY /F;
+ * Windows shutdown /f "Forces running applications to close without
+ * warning users") makes the desktop skip PBT_APMQUERYSUSPEND: no program is
+ * asked or can refuse, every one still gets PBT_APMSUSPEND (Windows'
+ * forced suspend, SetSystemPowerState's ForceFlag: the system "suspends
+ * operation immediately" rather than "requests permission from all
+ * applications and device drivers"; PBT_APMSUSPEND is "typically" sent
+ * after the query). The kernel carries and logs the flag.
  * One request at a time; every request, claim, outcome and refusal is in
  * the kernel log ("[power] system ..."); the refusals any process can cause
  * are rate limited as the security audit is (10 lines per 5 s). */
@@ -37,7 +45,7 @@
 #define PSYS_LIMIT_BURST 10u
 
 static struct {
-    uint32_t serial, state, route, action;
+    uint32_t serial, state, route, action, flags;
     int32_t result;
     uint32_t requester_uid, requester_pid;
     uint32_t console_session, console_uid, console_state;
@@ -111,6 +119,7 @@ static void psys_fill(struct ciuki_power_system *r)
     r->action = psys.action; r->serial = psys.serial; r->state = psys.state; r->route = psys.route; r->result = psys.result;
     r->console_session = psys.console_session; r->console_uid = psys.console_uid; r->console_state = psys.console_state;
     r->requester_uid = psys.requester_uid; r->requester_pid = psys.requester_pid;
+    r->flags = psys.flags;
 }
 /* The SSH service's lineage: every hop a live administrator or SYSTEM
  * process reaching the service (security_sshd_lineage, power.c's
@@ -126,6 +135,7 @@ static int psys_request(struct process *p, struct ciuki_power_system *r)
     if (!psys_requester(p)) return psys_refused(p, r->op, -EPERM, "not an administrator of the SSH service");
     if (r->action != CIUKI_POWER_STANDBY && r->action != CIUKI_POWER_HIBERNATE)
         return psys_refused(p, r->op, -EINVAL, "the action is neither stand by nor hibernate");
+    if (r->flags & ~CIUKI_POWER_SYSTEM_FORCE) return psys_refused(p, r->op, -EINVAL, "unknown request flags");
     psys_settle();
     if (psys.state == CIUKI_POWER_SYSTEM_POSTED || psys.state == CIUKI_POWER_SYSTEM_RUNNING)
         return psys_refused(p, r->op, -EBUSY, "another system power request is running");
@@ -141,7 +151,7 @@ static int psys_request(struct process *p, struct ciuki_power_system *r)
         return psys_refused(p, r->op, -EBUSY, "another system power request is running");
     }
     if (!++psys_serial) ++psys_serial;
-    psys.serial = psys_serial; psys.action = r->action; psys.result = 0; psys.slept = false; psys.sleep_result = 0;
+    psys.serial = psys_serial; psys.action = r->action; psys.flags = r->flags; psys.result = 0; psys.slept = false; psys.sleep_result = 0;
     psys.requester_uid = psys_caller_uid(p); psys.requester_pid = p->pid;
     psys.console_session = c.session; psys.console_uid = c.uid; psys.console_state = c.state;
     psys.since = g_ticks;
@@ -150,12 +160,14 @@ static int psys_request(struct process *p, struct ciuki_power_system *r)
     psys.desktop_pid = c.desktop ? c.desktop->pid : 0;
     irq_restore(flags);
     if (c.desktop) {
-        klog("[power] system %s request %u by uid=%u pid=%u: console session=%u uid=%u %s, asked the console desktop pid=%u",
-             psys_action_name(psys.action), psys.serial, psys.requester_uid, p->pid, c.session, c.uid, psys_console_name(c.state), psys.desktop_pid);
+        klog("[power] system %s request %u by uid=%u pid=%u: console session=%u uid=%u %s, asked the console desktop pid=%u%s",
+             psys_action_name(psys.action), psys.serial, psys.requester_uid, p->pid, c.session, c.uid, psys_console_name(c.state), psys.desktop_pid,
+             (psys.flags & CIUKI_POWER_SYSTEM_FORCE) ? " (forced: programs are not asked)" : "");
         if (session_event_signal) session_event_signal(SESSION_POWER);   /* the desktop's power poll runs now */
     } else {
-        klog("[power] system %s request %u by uid=%u pid=%u: nobody is logged on at the console, the kernel sleeps",
-             psys_action_name(psys.action), psys.serial, psys.requester_uid, p->pid);
+        klog("[power] system %s request %u by uid=%u pid=%u: nobody is logged on at the console, the kernel sleeps%s",
+             psys_action_name(psys.action), psys.serial, psys.requester_uid, p->pid,
+             (psys.flags & CIUKI_POWER_SYSTEM_FORCE) ? " (forced)" : "");
         psys_end(power_sleep_now ? power_sleep_now(psys.action) : -ENOSYS, 0);
     }
     psys_fill(r);
@@ -223,7 +235,7 @@ int32_t power_system_call(uint32_t address, uint32_t bytes)
     if (bytes != sizeof(r)) return -EINVAL;
     int e = copy_from_user(&r, address, sizeof(r));
     if (e) return e;
-    if (r.version != CIUKI_POWER_SYSTEM_VERSION || r.size != sizeof(r) || r.reserved[0] || r.reserved[1] || r.reserved[2]) return -EINVAL;
+    if (r.version != CIUKI_POWER_SYSTEM_VERSION || r.size != sizeof(r) || r.reserved[0] || r.reserved[1]) return -EINVAL;
     e = power_system_op(proc_current(), &r);
     return e ? e : copy_to_user(address, &r, sizeof(r));
 }

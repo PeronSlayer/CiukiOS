@@ -188,11 +188,13 @@ int pp_store(const struct pp_config *c, char *extra, size_t size)
     return 0;
 }
 /* ---- sec-k08 (U4-6): the machine's power buttons (power_policy.h). */
-void pp_machine_defaults(struct pp_machine *m) { m->power_button = PP_BUTTON_SHUTDOWN; m->lid = PP_LID_NONE; }
+void pp_machine_defaults(struct pp_machine *m)
+{ m->power_button = PP_BUTTON_SHUTDOWN; m->lid = PP_LID_NONE; m->hibernate = 1; m->hibernate_set = 0; }
 int pp_machine_parse(struct pp_machine *m, const char *text, size_t n)
 {
     pp_machine_defaults(m);
     int rejected = 0, seen_button = 0, seen_lid = 0;
+    unsigned long enabled;
     char line[48];
     for (size_t at = 0; at < n;) {
         const char *end = memchr(text + at, '\n', n - at);
@@ -204,7 +206,9 @@ int pp_machine_parse(struct pp_machine *m, const char *text, size_t n)
             if (eq) *eq++ = 0;
             if (eq && !seen_button && !strcmp(line, "power_button") && named(eq, button_names, 3, &m->power_button)) seen_button = 1;
             else if (eq && !seen_lid && !strcmp(line, "power_lid") && named(eq, lid_names, 4, &m->lid)) seen_lid = 1;
-            else rejected++;
+            else if (eq && !m->hibernate_set && !strcmp(line, "power_hibernate") && number(eq, 1, &enabled)) {   /* fx-sshfix round 3 */
+                m->hibernate = (int)enabled; m->hibernate_set = 1;
+            } else rejected++;
         }
         at += len + (end ? 1 : 0);
     }
@@ -212,12 +216,24 @@ int pp_machine_parse(struct pp_machine *m, const char *text, size_t n)
 }
 size_t pp_machine_format(const struct pp_machine *m, char *out, size_t cap)
 {
-    int n = snprintf(out, cap, "power_button=%s\npower_lid=%s\n", button_names[m->power_button>=0 && m->power_button<=PP_BUTTON_HIBERNATE ? m->power_button : 0],
-                     lid_names[m->lid >= 0 && m->lid <= PP_LID_HIBERNATE ? m->lid : 0]);
+    int n = snprintf(out, cap, "power_button=%s\npower_lid=%s\n%s", button_names[m->power_button>=0 && m->power_button<=PP_BUTTON_HIBERNATE ? m->power_button : 0],
+                     lid_names[m->lid >= 0 && m->lid <= PP_LID_HIBERNATE ? m->lid : 0],
+                     !m->hibernate_set ? "" : m->hibernate ? "power_hibernate=1\n" : "power_hibernate=0\n");
     return n < 0 || (size_t)n >= cap ? 0 : (size_t)n;
 }
-void pp_machine_apply(struct pp_config *c, const struct pp_machine *m) { c->power_button = m->power_button; c->lid = m->lid; }
-void pp_machine_take(struct pp_machine *m, const struct pp_config *c) { m->power_button = c->power_button; m->lid = c->lid; }
+void pp_machine_apply(struct pp_config *c, const struct pp_machine *m)
+{
+    c->power_button = m->power_button; c->lid = m->lid;
+    if (m->hibernate_set) c->hibernate = !!m->hibernate;   /* fx-sshfix round 3 */
+}
+void pp_machine_take(struct pp_machine *m, const struct pp_config *c)
+{ m->power_button = c->power_button; m->lid = c->lid; m->hibernate = !!c->hibernate; m->hibernate_set = 1; }
+int pp_machine_migrate(struct pp_machine *m, const struct pp_config *own)
+{
+    if (m->hibernate_set) return 0;
+    m->hibernate = own ? !!own->hibernate : 1; m->hibernate_set = 1;
+    return 1;
+}
 /* ---- end sec-k08 ---- */
 int pp_active(const struct pp_config *c, const struct pp_summary *s)
 {

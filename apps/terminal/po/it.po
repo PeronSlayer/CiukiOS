@@ -158,8 +158,8 @@ msgid "Ends one or more processes.\n\nTASKKILL {/PID pid | /IM imagename} [/T] [
 msgstr "Termina uno o più processi.\n\nTASKKILL {/PID pid | /IM nomeimmagine} [/T] [/F]\n  /T  termina anche i processi che ha avviato\n  /F  termina il processo senza chiedergli di chiudersi\n"
 
 #: apps/terminal/admin.c
-msgid "Shuts down or restarts the computer.\n\nSHUTDOWN [/S | /R | /A] [/T seconds] [/F] [/C \"comment\"]\nSHUTDOWN /L | /H | /STANDBY\n  /S  shut down       /R  restart\n  /T  wait the given seconds first (0 to 315360000; Ctrl+C cancels)\n  /A  abort a shutdown that is waiting\n  /L  log off this session   /H  hibernate   /STANDBY  stand by\n"
-msgstr "Arresta o riavvia il computer.\n\nSHUTDOWN [/S | /R | /A] [/T secondi] [/F] [/C \"commento\"]\nSHUTDOWN /L | /H | /STANDBY\n  /S  arresta         /R  riavvia\n  /T  attende prima i secondi indicati (da 0 a 315360000; Ctrl+C annulla)\n  /A  annulla un arresto in attesa\n  /L  disconnette questa sessione   /H  sospende su disco   /STANDBY  standby\n"
+msgid "Shuts down or restarts the computer.\n\nSHUTDOWN [/S | /R | /A] [/T seconds] [/F] [/C \"comment\"]\nSHUTDOWN /L | /H [/F] | /STANDBY [/F]\n  /S  shut down       /R  restart\n  /T  wait the given seconds first (0 to 315360000; Ctrl+C cancels)\n  /A  abort a shutdown that is waiting\n  /L  log off this session   /H  hibernate   /STANDBY  stand by\n  /F  with /H or /STANDBY: programs are not asked first and cannot refuse\n"
+msgstr "Arresta o riavvia il computer.\n\nSHUTDOWN [/S | /R | /A] [/T secondi] [/F] [/C \"commento\"]\nSHUTDOWN /L | /H [/F] | /STANDBY [/F]\n  /S  arresta         /R  riavvia\n  /T  attende prima i secondi indicati (da 0 a 315360000; Ctrl+C annulla)\n  /A  annulla un arresto in attesa\n  /L  disconnette questa sessione   /H  sospende su disco   /STANDBY  standby\n  /F  con /H o /STANDBY: i programmi non vengono interpellati e non possono rifiutare\n"
 
 #: apps/terminal/admin.c
 msgid "Restarts the computer (SHUTDOWN /R /T 0).\n\nREBOOT\n"
@@ -2007,8 +2007,8 @@ msgid "Startup options of the next start (System Configuration).\n\nBOOTCFG [/QU
 msgstr "Opzioni del prossimo avvio (Configurazione di sistema).\n\nBOOTCFG [/QUERY]\nBOOTCFG /STARTUP NORMAL | DIAGNOSTIC | SELECTIVE [+classe | -classe ...]\nBOOTCFG /MENU ON|OFF    mostra il menu di avvio\nBOOTCFG /SCAN ASK|ON|OFF   ScanDisk dopo un arresto non corretto\nBOOTCFG /SERIAL ON|OFF  il registro di avvio sulla porta seriale\n  classi: DISPLAY SOUND NETWORK USB PORTS POWER STARTUP\n"
 
 #: apps/terminal/admin_system.c
-msgid "Power Management.\n\nPOWERCFG /LIST | /QUERY [scheme] | /SETACTIVE scheme\nPOWERCFG /CREATE scheme | /DELETE scheme\nPOWERCFG /CHANGE scheme /MONITOR-TIMEOUT-AC m /MONITOR-TIMEOUT-DC m\n         /DISK-TIMEOUT-AC m /DISK-TIMEOUT-DC m /STANDBY-TIMEOUT-AC m /STANDBY-TIMEOUT-DC m\nPOWERCFG /HIBERNATE ON|OFF\nPOWERCFG /BATTERYALARM LOW|CRITICAL [/ACTIVATE ON|OFF] [/LEVEL n] [/TEXT ON|OFF]\n         [/SOUND ON|OFF] [/ACTION NONE|STANDBY|HIBERNATE|SHUTDOWN]\nPOWERCFG /GLOBALPOWERFLAG ON|OFF /OPTION BATTERYICON|RESUMEPASSWORD\nPOWERCFG /BUTTON SHUTDOWN|STANDBY|HIBERNATE    power button (all users)\nPOWERCFG /LID NONE|STANDBY|SHUTDOWN|HIBERNATE   closing the lid (all users)\n  times are minutes, 0 is Never\n"
-msgstr "Risparmio energia.\n\nPOWERCFG /LIST | /QUERY [combinazione] | /SETACTIVE combinazione\nPOWERCFG /CREATE combinazione | /DELETE combinazione\nPOWERCFG /CHANGE combinazione /MONITOR-TIMEOUT-AC m /MONITOR-TIMEOUT-DC m\n         /DISK-TIMEOUT-AC m /DISK-TIMEOUT-DC m /STANDBY-TIMEOUT-AC m /STANDBY-TIMEOUT-DC m\nPOWERCFG /HIBERNATE ON|OFF\nPOWERCFG /BATTERYALARM LOW|CRITICAL [/ACTIVATE ON|OFF] [/LEVEL n] [/TEXT ON|OFF]\n         [/SOUND ON|OFF] [/ACTION NONE|STANDBY|HIBERNATE|SHUTDOWN]\nPOWERCFG /GLOBALPOWERFLAG ON|OFF /OPTION BATTERYICON|RESUMEPASSWORD\nPOWERCFG /BUTTON SHUTDOWN|STANDBY|HIBERNATE    pulsante di accensione (tutti gli utenti)\nPOWERCFG /LID NONE|STANDBY|SHUTDOWN|HIBERNATE   chiusura del coperchio (tutti gli utenti)\n  i tempi sono in minuti, 0 è Mai\n"
+msgid "Power Management.\n\nPOWERCFG /LIST | /QUERY [scheme] | /SETACTIVE scheme\nPOWERCFG /CREATE scheme | /DELETE scheme\nPOWERCFG /CHANGE scheme /MONITOR-TIMEOUT-AC m /MONITOR-TIMEOUT-DC m\n         /DISK-TIMEOUT-AC m /DISK-TIMEOUT-DC m /STANDBY-TIMEOUT-AC m /STANDBY-TIMEOUT-DC m\nPOWERCFG /HIBERNATE ON|OFF                       hibernation (all users)\nPOWERCFG /BATTERYALARM LOW|CRITICAL [/ACTIVATE ON|OFF] [/LEVEL n] [/TEXT ON|OFF]\n         [/SOUND ON|OFF] [/ACTION NONE|STANDBY|HIBERNATE|SHUTDOWN]\nPOWERCFG /GLOBALPOWERFLAG ON|OFF /OPTION BATTERYICON|RESUMEPASSWORD\nPOWERCFG /BUTTON SHUTDOWN|STANDBY|HIBERNATE    power button (all users)\nPOWERCFG /LID NONE|STANDBY|SHUTDOWN|HIBERNATE   closing the lid (all users)\n  times are minutes, 0 is Never\n"
+msgstr "Risparmio energia.\n\nPOWERCFG /LIST | /QUERY [combinazione] | /SETACTIVE combinazione\nPOWERCFG /CREATE combinazione | /DELETE combinazione\nPOWERCFG /CHANGE combinazione /MONITOR-TIMEOUT-AC m /MONITOR-TIMEOUT-DC m\n         /DISK-TIMEOUT-AC m /DISK-TIMEOUT-DC m /STANDBY-TIMEOUT-AC m /STANDBY-TIMEOUT-DC m\nPOWERCFG /HIBERNATE ON|OFF                       sospensione su disco (tutti gli utenti)\nPOWERCFG /BATTERYALARM LOW|CRITICAL [/ACTIVATE ON|OFF] [/LEVEL n] [/TEXT ON|OFF]\n         [/SOUND ON|OFF] [/ACTION NONE|STANDBY|HIBERNATE|SHUTDOWN]\nPOWERCFG /GLOBALPOWERFLAG ON|OFF /OPTION BATTERYICON|RESUMEPASSWORD\nPOWERCFG /BUTTON SHUTDOWN|STANDBY|HIBERNATE    pulsante di accensione (tutti gli utenti)\nPOWERCFG /LID NONE|STANDBY|SHUTDOWN|HIBERNATE   chiusura del coperchio (tutti gli utenti)\n  i tempi sono in minuti, 0 è Mai\n"
 
 #: apps/terminal/admin_system.c
 msgid "Ends a session.\n\nLOGOFF [CONSOLE] [/V]\n  without CONSOLE: this session\n  CONSOLE: the console session of the same user\n"
@@ -3406,8 +3406,36 @@ msgid "Stand by failed: %s (error %d).\n"
 msgstr "Standby non riuscito: %s (errore %d).\n"
 
 #: apps/terminal/admin_system.c
-msgid "Hibernation is not enabled. POWERCFG /HIBERNATE ON enables it.\n"
-msgstr "La sospensione su disco non è attivata. POWERCFG /HIBERNATE ON la attiva.\n"
+msgid "Hibernation is not enabled on this computer. An administrator enables it with POWERCFG /HIBERNATE ON.\n"
+msgstr "La sospensione su disco non è attivata su questo computer. Un amministratore la attiva con POWERCFG /HIBERNATE ON.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console desktop prepares the computer to hibernate without asking its programs (/F).\n"
+msgstr "Il desktop della console prepara il computer alla sospensione su disco senza interpellare i suoi programmi (/F).\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console desktop prepares the computer to stand by without asking its programs (/F).\n"
+msgstr "Il desktop della console prepara il computer allo standby senza interpellare i suoi programmi (/F).\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console is locked: its desktop prepares the computer to hibernate without asking its programs (/F).\n"
+msgstr "La console è bloccata: il suo desktop prepara il computer alla sospensione su disco senza interpellare i suoi programmi (/F).\n"
+
+#: apps/terminal/admin_system.c
+msgid "The console is locked: its desktop prepares the computer to stand by without asking its programs (/F).\n"
+msgstr "La console è bloccata: il suo desktop prepara il computer allo standby senza interpellare i suoi programmi (/F).\n"
+
+#: apps/terminal/settings.c
+msgid "Only an administrator can enable or disable hibernation: it is a setting of this computer for every user.\n"
+msgstr "Solo un amministratore può attivare o disattivare la sospensione su disco: è un'impostazione di questo computer per tutti gli utenti.\n"
+
+#: apps/terminal/settings.c
+msgid "Hibernation is enabled for every user of this computer.\n"
+msgstr "La sospensione su disco è attivata per tutti gli utenti di questo computer.\n"
+
+#: apps/terminal/settings.c
+msgid "Hibernation is disabled for every user of this computer.\n"
+msgstr "La sospensione su disco è disattivata per tutti gli utenti di questo computer.\n"
 
 #: apps/terminal/admin_system.c
 msgid "The computer is busy: another stand-by or shut-down is running, or the console session is starting or ending. Try again later.\n"
