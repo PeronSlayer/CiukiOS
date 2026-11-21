@@ -11,6 +11,15 @@
  * whoami). Every command answers /? (term_usage, one table: a lane adding a
  * command adds its row). */
 #include "terminal.h"
+/* The command modules (admin_users.c, admin_system.c, settings.c) are linked in the Terminal
+ * and cmd; host fixtures may link the commands alone (as commands.c does for recovery/disk). */
+#pragma weak term_admin_users
+#pragma weak term_admin_system
+#pragma weak term_settings
+#pragma weak term_power_extra
+#pragma weak term_users_usage
+#pragma weak term_system_usage
+#pragma weak term_settings_usage
 #include "l10n.h"
 #include "../tasks/model.h"
 #include <ciuki/tzdata.h>
@@ -104,7 +113,7 @@ int term_usage(struct terminal *t, const char *name)
     /* fx-sshcmd round 2: the command modules' own tables. */
     static const struct term_usage_row *const modules[] = {term_users_usage, term_system_usage, term_settings_usage};
     for (size_t m = 0; m < sizeof(modules) / sizeof(*modules); m++)
-        for (const struct term_usage_row *row = modules[m]; row->name; row++)
+        for (const struct term_usage_row *row = modules[m]; row && row->name; row++)
             if (same(name, row->name)) { term_write(t, _(row->text)); return 1; }
     return 0;
 }
@@ -245,7 +254,7 @@ static int cmd_shutdown(struct terminal *t, int n, char **a)
     }
     if (extra) {
         if (action || abort || delay_set) return -EINVAL;   /* Windows: /l and /h take no time-out */
-        return term_power_extra(t, extra);
+        return term_power_extra ? term_power_extra(t, extra) : -ENOTSUP;
     }
     if (abort) {
         if (action) return -EINVAL;
@@ -454,7 +463,8 @@ int term_admin(struct terminal *t, int n, char **a, int *result)
     const char *c = a[0];
     /* fx-sshcmd round 2: the command modules first (NET USER before NET's
      * network commands, SHUTDOWN stays here). */
-    if (term_admin_users(t, n, a, result) || term_admin_system(t, n, a, result) || term_settings(t, n, a, result)) return 1;
+    if ((term_admin_users && term_admin_users(t, n, a, result)) || (term_admin_system && term_admin_system(t, n, a, result)) ||
+        (term_settings && term_settings(t, n, a, result))) return 1;
     if (same(c, "TASKLIST")) *result = cmd_tasklist(t, n, a);
     else if (same(c, "TASKKILL")) *result = cmd_taskkill(t, n, a);
     /* The window keeps its confirmation dialog for a bare SHUTDOWN/REBOOT (system_cmd). */
