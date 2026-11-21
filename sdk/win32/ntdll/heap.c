@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. Original Win32 heap implementation.
  *
- * Segregated free lists with boundary headers. A block pointer is validated in
- * O(segments) from its own header (magic, owning segment and physical-neighbour
- * links) instead of walking every block. Freed payload bytes are preserved
+ * Segregated free lists with boundary headers. A block pointer is validated
+ * from its own header (magic, owning segment and physical-neighbour links)
+ * instead of walking every block; the owning segment is found by binary
+ * search in an address-sorted segment index (fx-q3cpu: the former list walk
+ * touched one header page per segment, several times per free, and Quake III
+ * with Mesa's textures holds hundreds of segments). Freed payload bytes are preserved
  * unless HEAP_FREE_CHECKING_ENABLED asks for the debug fill: titles of the era
  * read freed blocks (contract, "Sections, heaps and file mappings"). */
 #include <w32/ntdll.h>
@@ -43,6 +46,17 @@ struct heap {
     struct segment *segments;
     struct block *bins[BINS];
     ULONG map[(BINS + 31) / 32];
+    /* fx-q3cpu: the initial commit (the oldest segment, never returned), the
+     * bytes of the other wholly free growth segments that are kept, and the
+     * segments sorted by address (owner()). */
+    struct segment *initial;
+    ULONG kept;
+    /* Upper bound of the capacities in each bin: a bin that cannot hold a
+     * request is skipped without walking it; a walk that finds nothing
+     * makes the bound exact. The block chosen is the same. */
+    ULONG binmax[BINS];
+    struct segment **index;
+    ULONG count, slots;
 };
 _Static_assert(sizeof(struct block) % 8 == 0 && sizeof(struct segment) % 8 == 0,
                "8-byte heap alignment");
@@ -62,6 +76,8 @@ static void bin_insert(struct heap *h, struct block *b) {
         b->free_next->free_prev = b;
     h->bins[i] = b;
     h->map[i / 32] |= 1u << (i % 32);
+    if (b->capacity > h->binmax[i])
+        h->binmax[i] = b->capacity;
 }
 static void bin_remove(struct heap *h, struct block *b) {
     ULONG i = bin_of(b->capacity);
@@ -72,8 +88,10 @@ static void bin_remove(struct heap *h, struct block *b) {
     if (b->free_next)
         b->free_next->free_prev = b->free_prev;
     b->free_next = b->free_prev = 0;
-    if (!h->bins[i])
+    if (!h->bins[i]) {
         h->map[i / 32] &= ~(1u << (i % 32));
+        h->binmax[i] = 0;
+    }
 }
 static struct block *bin_take(struct heap *h, ULONG cap) {
     for (ULONG i = bin_of(cap); i < BINS; i++) {
@@ -82,11 +100,18 @@ static struct block *bin_take(struct heap *h, ULONG cap) {
                 i += 31;
             continue;
         }
-        for (struct block *b = h->bins[i]; b; b = b->free_next)
+        if (h->binmax[i] < cap)
+            continue;
+        ULONG most = 0;
+        for (struct block *b = h->bins[i]; b; b = b->free_next) {
             if (b->capacity >= cap) {
                 bin_remove(h, b);
                 return b;
             }
+            if (b->capacity > most)
+                most = b->capacity;
+        }
+        h->binmax[i] = most;
     }
     return 0;
 }
@@ -99,28 +124,75 @@ static void unlock_heap(struct heap *h, ULONG flags) {
     if (!((h->flags | flags) & HEAP_NO_SERIALIZE))
         RtlLeaveCriticalSection(&h->lock);
 }
-static struct segment *owner(struct heap *h, const struct block *b) {
-    for (struct segment *s = h->segments; s; s = s->next) {
-        uintptr_t lo = (uintptr_t)(s + 1), hi = (uintptr_t)s + s->bytes;
-        if ((uintptr_t)b >= lo && (uintptr_t)b < hi && hi - (uintptr_t)b >= sizeof(*b))
-            return s;
+/* A block header at b lies in s (segments never overlap, so this is the
+ * former "owner(b) == s"). */
+static int within(const struct segment *s, const struct block *b) {
+    uintptr_t lo = (uintptr_t)(s + 1), hi = (uintptr_t)s + s->bytes;
+    return (uintptr_t)b >= lo && (uintptr_t)b < hi && hi - (uintptr_t)b >= sizeof(*b);
+}
+/* Index slot of the last segment whose base is at or below a, or count. */
+static ULONG index_slot(const struct heap *h, uintptr_t a) {
+    ULONG lo = 0, hi = h->count;
+    while (lo < hi) {
+        ULONG mid = lo + (hi - lo) / 2;
+        if ((uintptr_t)h->index[mid] <= a)
+            lo = mid + 1;
+        else
+            hi = mid;
     }
-    return 0;
+    return lo ? lo - 1 : h->count;
+}
+static struct segment *owner(struct heap *h, const struct block *b) {
+    ULONG i = index_slot(h, (uintptr_t)b);
+    return i < h->count && within(h->index[i], b) ? h->index[i] : 0;
+}
+static int index_insert(struct heap *h, struct segment *s) {
+    const struct w32_services *v = w32_get_services();
+    if (h->count == h->slots) {
+        ULONG slots = h->slots ? h->slots * 2 : 1024;
+        struct segment **index = v->alloc(v->opaque, slots * sizeof(*index));
+        if (!index)
+            return 0;
+        for (ULONG i = 0; i < h->count; i++)
+            index[i] = h->index[i];
+        if (h->index)
+            v->free(v->opaque, h->index, h->slots * sizeof(*index));
+        h->index = index;
+        h->slots = slots;
+    }
+    ULONG at = h->count;
+    while (at && (uintptr_t)h->index[at - 1] > (uintptr_t)s) {
+        h->index[at] = h->index[at - 1];
+        at--;
+    }
+    h->index[at] = s;
+    h->count++;
+    return 1;
+}
+static void index_remove(struct heap *h, struct segment *s) {
+    ULONG i = index_slot(h, (uintptr_t)s);
+    if (i >= h->count || h->index[i] != s)
+        return;
+    for (h->count--; i < h->count; i++)
+        h->index[i] = h->index[i + 1];
 }
 /* Header-based lookup; rejects interior and foreign pointers. */
-static struct block *find(struct heap *h, const void *p) {
+static struct block *find_in(struct heap *h, const void *p, struct segment **in) {
     if (!p || ((uintptr_t)p & 7))
         return 0;
     struct block *b = (struct block *)p - 1;
     struct segment *s = owner(h, b);
     if (!s || b->magic != BLOCK_MAGIC)
         return 0;
-    if (b->prev ? (owner(h, b->prev) != s || b->prev->next != b) : b != s->first)
+    if (b->prev ? (!within(s, b->prev) || b->prev->next != b) : b != s->first)
         return 0;
-    if (b->next && (owner(h, b->next) != s || b->next->prev != b))
+    if (b->next && (!within(s, b->next) || b->next->prev != b))
         return 0;
+    if (in)
+        *in = s;
     return b;
 }
+static struct block *find(struct heap *h, const void *p) { return find_in(h, p, 0); }
 static int tail_ok(struct heap *h, struct block *b) {
     if (!(h->flags & HEAP_TAIL_CHECKING_ENABLED) || !b->used)
         return 1;
@@ -140,6 +212,10 @@ static struct segment *grow(struct heap *h, ULONG capacity) {
     struct segment *s = v->alloc(v->opaque, bytes);
     if (!s)
         return 0;
+    if (!index_insert(h, s)) {
+        v->free(v->opaque, s, bytes);
+        return 0;
+    }
     w32_fill(s, 0, sizeof(*s));
     s->bytes = bytes;
     s->next = h->segments;
@@ -148,6 +224,8 @@ static struct segment *grow(struct heap *h, ULONG capacity) {
     s->first->magic = BLOCK_MAGIC;
     s->first->capacity = bytes - sizeof(*s) - sizeof(struct block);
     h->segments = s;
+    if (!h->initial)
+        h->initial = s;
     h->total += bytes;
     bin_insert(h, s->first);
     return s;
@@ -160,6 +238,7 @@ static void release_segment(struct heap *h, struct segment *s) {
     if (!*link)
         return;
     *link = s->next;
+    index_remove(h, s);
     h->total -= s->bytes;
     v->free(v->opaque, s, s->bytes);
 }
@@ -239,6 +318,8 @@ void *W32API RtlCreateHeap(ULONG flags, void *base, uint32_t reserve, uint32_t c
     if (!grow(h, first > sizeof(struct segment) + sizeof(struct block)
                      ? first - sizeof(struct segment) - sizeof(struct block)
                      : 8)) {
+        if (h->index)
+            v->free(v->opaque, h->index, h->slots * sizeof(*h->index));
         v->free(v->opaque, h, sizeof(*h));
         return 0;
     }
@@ -257,15 +338,15 @@ void *W32API RtlDestroyHeap(void *p) {
         v->free(v->opaque, s, s->bytes);
         s = next;
     }
+    if (h->index)
+        v->free(v->opaque, h->index, h->slots * sizeof(*h->index));
     v->free(v->opaque, h, sizeof(*h));
     return 0;
 }
 /* Return every kept wholly free growth segment (a full maximum-size heap or
  * a refused mapping must not fail while kept memory could serve it). */
 static int release_kept(struct heap *h) {
-    struct segment *initial = h->segments;
-    while (initial && initial->next)
-        initial = initial->next;
+    struct segment *initial = h->initial;
     int released = 0;
     for (struct segment *o = h->segments, *next; o; o = next) {
         next = o->next;
@@ -275,6 +356,7 @@ static int release_kept(struct heap *h) {
             released = 1;
         }
     }
+    h->kept = 0;
     return released;
 }
 static void *allocate_locked(struct heap *h, ULONG flags, uint32_t size) {
@@ -283,6 +365,10 @@ static void *allocate_locked(struct heap *h, ULONG flags, uint32_t size) {
         return 0;
     ULONG cap = capacity_for(h, size);
     struct block *b = cap >= LARGE_BLOCK ? 0 : bin_take(h, cap);
+    /* The only block of a segment (no physical neighbours) is a wholly free
+     * segment; a kept one (any but the initial commit) stops being kept. */
+    if (b && !b->prev && !b->next && (struct segment *)b - 1 != h->initial)
+        h->kept -= ((struct segment *)b - 1)->bytes;
     if (!b) {
         ULONG want = cap > 65536 - 64 ? cap : 65536 - 64;
         struct segment *s = grow(h, want);
@@ -307,7 +393,7 @@ static void *allocate_locked(struct heap *h, ULONG flags, uint32_t size) {
     stamp(h, b);
     return b + 1;
 }
-static void free_locked(struct heap *h, struct block *b) {
+static void free_locked(struct heap *h, struct block *b, struct segment *s) {
     if (h->flags & HEAP_FREE_CHECKING_ENABLED) {
         uint8_t *d = (void *)(b + 1);
         static const uint8_t fill[] = {0xee, 0xfe, 0xee, 0xfe};
@@ -327,19 +413,18 @@ static void free_locked(struct heap *h, struct block *b) {
         b->magic = 0;
         b = p;
     }
-    struct segment *s = owner(h, b), *initial = h->segments;
-    while (initial && initial->next)
-        initial = initial->next;
+    struct segment *initial = h->initial;
     /* Return wholly free large-block segments at once. Keep a wholly free
      * growth segment, the most recently used, and return the smallest other
      * wholly free ones while the kept total would exceed RETAINED_FREE; keep
-     * the initial commit, which is the oldest segment. */
+     * the initial commit, which is the oldest segment. h->kept is the total
+     * of the others, so the scan runs only when something must go. */
     if (s && s != initial && b == s->first && !b->next) {
         if (b->capacity >= LARGE_BLOCK || s->bytes > RETAINED_FREE) {
             release_segment(h, s);
             return;
         }
-        for (;;) {
+        while (h->kept > RETAINED_FREE - s->bytes) {
             ULONG kept = 0;
             struct segment *smallest = 0;
             for (struct segment *o = h->segments; o; o = o->next)
@@ -348,11 +433,15 @@ static void free_locked(struct heap *h, struct block *b) {
                     if (!smallest || o->bytes < smallest->bytes)
                         smallest = o;
                 }
+            h->kept = kept;
             if (!smallest || kept <= RETAINED_FREE - s->bytes)
                 break;
+            ULONG bytes = smallest->bytes;
             bin_remove(h, smallest->first);
             release_segment(h, smallest);
+            h->kept -= bytes;
         }
+        h->kept += s->bytes;
     }
     bin_insert(h, b);
 }
@@ -373,12 +462,13 @@ BOOLEAN W32API RtlFreeHeap(void *p, ULONG flags, void *data) {
         unlock_heap(h, flags);
         return 1;
     }
-    struct block *b = find(h, data);
+    struct segment *s;
+    struct block *b = find_in(h, data, &s);
     if (!b || !b->used || !tail_ok(h, b)) {
         unlock_heap(h, flags);
         return 0;
     }
-    free_locked(h, b);
+    free_locked(h, b, s);
     unlock_heap(h, flags);
     return 1;
 }
@@ -386,7 +476,8 @@ void *W32API RtlReAllocateHeap(void *p, ULONG flags, void *data, uint32_t size) 
     struct heap *h = p;
     if (!data || !lock_heap(h, flags))
         return 0;
-    struct block *b = find(h, data);
+    struct segment *s = 0;
+    struct block *b = find_in(h, data, &s);
     ULONG combined = h->flags | flags | ((w32_shims.mask&W32_SHIM_BIT(W32_SH_HEAP_ZERO))?HEAP_ZERO_MEMORY:0);
     if (!b || !b->used || !tail_ok(h, b) || size > MAX_HEAP_SIZE - 16 - w32_shims.heap_pad) {
         unlock_heap(h, flags);
@@ -416,7 +507,7 @@ void *W32API RtlReAllocateHeap(void *p, ULONG flags, void *data, uint32_t size) 
         w32_copy(q, data, old < size ? old : size);
         if (size > old && (combined & HEAP_ZERO_MEMORY))
             w32_fill(q + old, 0, size - old);
-        free_locked(h, b);
+        free_locked(h, b, s);
     }
     unlock_heap(h, flags);
     return q ? q : failure(combined);

@@ -26,7 +26,24 @@ X87_OPS=set('f2xm1 fabs fadd faddl faddp fadds fbld fbstp fchs fclex fcmovb fcmo
 MMX_OPS=set('movd movq packsswb packssdw packuswb paddb paddw paddd paddsb paddsw paddusb paddusw pand pandn pcmpeqb pcmpeqw pcmpeqd pcmpgtb pcmpgtw pcmpgtd pmaddwd pmulhw pmullw por psllw pslld psllq psraw psrad psrlw psrld psrlq psubb psubw psubd psubsb psubsw psubusb psubusw punpckhbw punpckhwd punpckhdq punpcklbw punpcklwd punpckldq pxor pavgb pavgw pextrw pinsrw pmaxsw pmaxub pminsw pminub pmovmskb pmulhuw psadbw pshufw maskmovq movntq'.split())
 XMM_OPS=set('xorps movaps movups movlps movhps'.split())
 SSE_CONTROL=set('emms sfence prefetchnta prefetcht0 prefetcht1 prefetcht2'.split())
-def audit_object(disassembly,packed=False,linked=False):
+# fx-q3cpu: Mesa 7.11.2's x86 assembly (sdk/mesa/build.py x86_sources()).
+# Its entry points run only after _mesa_get_x86_features (common_x86.c) has
+# seen the CPUID feature, so SIMD is allowed in those objects and nowhere
+# else in Mesa. Sets: Intel SDM vol. 1 ch. 9 (MMX), 10 (SSE), 11 (the SSE2
+# integer moves/shifts of read_rgba_span_x86.S's SSE2 reader, entered only
+# on CPUID SSE2), AMD 3DNow! Technology Manual 21928 (3DNow!, FEMMS,
+# PREFETCH/PREFETCHW) and the CPUID probe (EFLAGS.ID through PUSHFL/POPFL).
+MESA_ASM_SIMD=MMX_OPS|SSE_CONTROL|set('''pmulhrw pavgusb pf2id pi2fd pfacc pfadd pfcmpeq pfcmpge pfcmpgt pfmax pfmin
+ pfmul pfrcp pfrcpit1 pfrcpit2 pfrsqit1 pfrsqrt pfsub pfsubr femms prefetch prefetchw pf2iw pi2fw pfnacc pfpnacc pswapd
+ movss movaps movups movlps movhps movhlps movlhps addps addss subps subss mulps mulss divps divss sqrtps sqrtss rcpps rcpss
+ rsqrtps rsqrtss maxps maxss minps minss andps andnps orps xorps cmpps cmpss comiss ucomiss shufps unpcklps unpckhps
+ cvtpi2ps cvtps2pi cvttps2pi cvtsi2ss cvtss2si cvttss2si movmskps movntps ldmxcsr stmxcsr
+ movdqa movdqu psrldq pslldq'''.split())
+MESA_ASM_BASE=set('pushfl popfl'.split())
+UNREFERENCED_SIMD={'_via_sse_memcpy'}
+def simd_candidate(op,operands):
+ return bool(re.search(r'%(?:x?mm)[0-7]\b',operands)) or op in MESA_ASM_SIMD
+def audit_object(disassembly,packed=False,linked=False,mesa_asm=False):
  function='';instructions=[];ends=0;pending_lock=False
  for line in disassembly.splitlines():
   label=re.match(r'^[0-9a-fA-F]+ <([^>]+)>:',line)
@@ -46,7 +63,20 @@ def audit_object(disassembly,packed=False,linked=False):
   xmm=bool(re.search(r'%xmm[0-7]\b',operands))
   if re.search(r'%(?:[yz]mm[0-9]+|xmm(?:[89]|[1-9][0-9]+))\b',operands):
    raise ValueError('OpenGL unexpected vector register: '+line)
-  simd=mm or xmm or op in SSE_CONTROL
+  simd=mm or xmm or op in SSE_CONTROL or op in MESA_ASM_SIMD
+  if mesa_asm or (linked and (op in MESA_ASM_SIMD or op in MESA_ASM_BASE)):
+   if op not in BASE_OPS and op not in X87_OPS and op not in MESA_ASM_SIMD and op not in MESA_ASM_BASE:
+    raise ValueError('Mesa x86 assembly opcode outside MMX/SSE/SSE2/3DNow! policy: '+line)
+   if simd:instructions.append(line.strip())
+   continue
+  # Upstream spantmp2.h (459-463) ends its MMX/SSE span readers with an
+  # inline EMMS; those functions are installed only on CPUID MMX/SSE.
+  if op=='emms' and not mm and not xmm and re.search(r'_(?:MMX|SSE2?)$',function):
+   instructions.append(line.strip());continue
+  # Upstream SSE code that nothing calls (via_tex.c 928 and via_tris.c 58
+  # are #if 0); build() checks in the link map that it is not in the DLL.
+  if function in UNREFERENCED_SIMD and simd_candidate(op,operands):
+   instructions.append(line.strip());continue
   if simd:
    if not linked and (not packed or function!='_triangle_packed'):
     raise ValueError('OpenGL SIMD outside dispatched worker: '+line)
@@ -97,19 +127,22 @@ def build(out,base=0x76000000,flags=None):
  crt=imports(objdir,'msvcrt',crt_names)
  objects.append(str(mesa_lib))
  for obj in sorted((objdir/'mesa').glob('*.o')):
-  try:audit_object(subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(obj)],text=True))
+  try:audit_object(subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(obj)],text=True),mesa_asm=obj.name.endswith('.S.o'))
   except ValueError as e:raise ValueError(f'Mesa ISA {obj.name}: {e}') from e
  libraries=[imports(objdir,'kernel32',['GetModuleHandleA@4','GetProcAddress@8','GetTickCount@0','Sleep@4']),imports(objdir,'ntdll',['w32_get_services','w32_strcmp','w32_shim_current','w32_diag']),imports(objdir,'gdi32',['ChoosePixelFormat@8','SetPixelFormat@12','GetPixelFormat@4','DescribePixelFormat@16','w32_gdi_gl_size@12','StretchDIBits@52','CreateDIBSection@24','DeleteObject@4','w32_gdi_gl_glyph@24'])]
  libraries.append(crt)
  definition=out/'opengl32.def';definition.write_text('LIBRARY opengl32.dll\nEXPORTS\n'+''.join(f' {name}={value}\n' for name,value in sorted(exports.items())))
  from scripts.win32 import win98_versions  # fx-inst-sysfacts
  rc=objdir/'version.rc';rc.write_text(win98_versions.apply('opengl32.dll','1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904E4"\nBEGIN\nVALUE "FileDescription", "CiukiOS OpenGL (Mesa and TinyGL)\\0"\nEND\nEND\nEND\n'));res=rc.with_suffix('.res');subprocess.run(['llvm-rc','/fo',str(res),str(rc)],check=True)
- image=out/'opengl32.dll';subprocess.run(['lld-link','/machine:x86','/dll','/entry:GlDllMain@12','/nodefaultlib','/safeseh:no','/timestamp:0','/incremental:no','/base:'+hex(base),'/subsystem:windows,4.0','/osversion:4.0','/def:'+str(definition),'/out:'+str(image),*objects,str(res),*libraries],check=True)
+ image=out/'opengl32.dll';subprocess.run(['lld-link','/machine:x86','/dll','/entry:GlDllMain@12','/nodefaultlib','/safeseh:no','/timestamp:0','/incremental:no','/base:'+hex(base),'/subsystem:windows,4.0','/osversion:4.0','/def:'+str(definition),'/out:'+str(image),'/map:'+str(objdir/'opengl32.map'),*objects,str(res),*libraries],check=True)
+ linked_map=(objdir/'opengl32.map').read_text()
+ kept=[n for n in UNREFERENCED_SIMD if re.search(r'\s'+re.escape(n)+r'\s',linked_map)]
+ if kept:raise ValueError('OpenGL unreferenced upstream SIMD code was linked: '+str(kept))
  dis=subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(image)],text=True)
  audit_object(dis,linked=True)
  bad=[]
  raw=image.read_bytes();digest=hashlib.sha256(raw).hexdigest();pe=int.from_bytes(raw[60:64],'little')
- (out/'opengl32-audit.json').write_text(json.dumps({'flags':FLAGS,'simd_instructions':bad,'packed_worker':packed_instructions,'dispatch':'CPUID CMOV/MMX/FXSR/SSE and OS availability; native scalar','x87':'existing user-process transform ABI; packed worker ends in EMMS','exports':sorted(exports),'sha256':digest},indent=2)+'\n')
+ (out/'opengl32-audit.json').write_text(json.dumps({'flags':FLAGS,'simd_instructions':bad,'packed_worker':packed_instructions,'dispatch':'CPUID CMOV/MMX/FXSR/SSE and OS availability; native scalar; Mesa x86 assembly through _mesa_get_x86_features (x87, MMX, 3DNow!, SSE)','x87':'existing user-process transform ABI; packed worker ends in EMMS','exports':sorted(exports),'sha256':digest},indent=2)+'\n')
  return {'name':'opengl32.dll','path':'opengl32.dll','base':base,'size':int.from_bytes(raw[pe+80:pe+84],'little'),'sha256':digest,'version':stubs.image_version(raw)}
 def build_exercise(out,dlls=None):
  out=Path(out);out.mkdir(parents=True,exist_ok=True);source=ROOT/'src/probes/win32_gl'
