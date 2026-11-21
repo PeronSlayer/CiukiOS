@@ -530,7 +530,11 @@ _test_resize_size (const PedFileSystem* fs,
 
 	ped_geometry_init (&geom, fs->geom->dev, fs->geom->start, length);
 
-	if (fat_calc_resize_sizes (
+	/* CiukiOS port note C11: the resizer never converts the FAT type
+	 * (fatresize.c refuses it), so only the volume's own type bounds the
+	 * minimum size: a FAT16 layout does not shorten a FAT32 volume. */
+	if (fs_info->fat_type == FAT_TYPE_FAT16
+	    && fat_calc_resize_sizes (
 				&geom,
 				fs_info->cluster_sectors,
 				FAT_TYPE_FAT16,
@@ -544,7 +548,8 @@ _test_resize_size (const PedFileSystem* fs,
 	    		>= min_data_size)
 		return 1;
 
-	if (fat_calc_resize_sizes (
+	if (fs_info->fat_type == FAT_TYPE_FAT32
+	    && fat_calc_resize_sizes (
 				&geom,
 				fs_info->cluster_sectors,
 				FAT_TYPE_FAT32,

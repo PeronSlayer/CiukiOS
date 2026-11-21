@@ -38,19 +38,42 @@ from loader_parser_machine import LoaderParserMachine, SYMBOLS
 import test_fatresize as fr
 import zlib
 
-NAMES = (*SYMBOLS, 'resize_replay', 'disk_read', 'print', 'cluster', 'disk_op', 'disk_status')
+NAMES = (*SYMBOLS, 'resize_replay', 'disk_read', 'print', 'cluster', 'disk_op', 'disk_status', 'disk_edd', 'rz_batch',
+         'rz_crc_step')
+
+
+class PowerCut(Exception):
+    pass
 
 
 class Machine(LoaderParserMachine):
     def __init__(self, binary):
         super().__init__(binary, NAMES)
 
-    def setup(self, disk):
+    def setup(self, disk, edd=False, limit=127, cut_after=None, native_crc=False):
+        """edd: the BIOS offers INT 13h extensions (AH=42h/43h); limit: the most blocks one packet may carry
+        (a larger one fails with CF=1, AH=1 and a zero block count, as a BIOS with a lower limit does);
+        cut_after: the power fails after that many sector writes, in the middle of a packet if need be."""
         self.reset()
         self.budget = 40_000_000
         self.disk, self.writes, self.out = dict(disk), [], []
+        self.calls, self.refused, self.limit, self.cut_after = [], 0, limit, cut_after
         self.hooks[self.symbols['print']] = self.print_hook
         self.hooks[self.symbols['disk_read']] = self.disk_hook
+        if native_crc:      # big journals only: the executor would spend its budget on 8 shifts per byte
+            self.hooks[self.symbols['rz_crc_step']] = self.crc_hook
+        self.interrupts[0x13] = self.bios13
+        self.var('disk_edd', int(edd), 8)
+
+    def crc_hook(self):
+        crc, begin, count = self.read('eax'), self.read('ds') * 16 + self.read('si'), self.read('cx')
+        for byte in self.mem[begin:begin + count]:
+            crc ^= byte
+            for _ in range(8):
+                crc = (crc >> 1) ^ 0xedb88320 if crc & 1 else crc >> 1
+        self.write('eax', crc, 32)
+        self.write('si', self.read('si') + count)
+        self.write('cx', 0)
 
     def print_hook(self):
         address = 0x20000 + self.read('si')
@@ -58,14 +81,51 @@ class Machine(LoaderParserMachine):
         self.out.append(self.mem[address:end].decode('ascii'))
         self.write('si', end + 1 - 0x20000)
 
+    def put(self, lba, data):
+        if self.cut_after is not None and len(self.writes) >= self.cut_after:
+            raise PowerCut(lba)
+        self.writes.append((lba, bytes(data)))
+        self.disk[lba] = bytes(data)
+
     def disk_hook(self):
+        """The one-sector path: the loader's disk_read (also used for writes with disk_op = 1)."""
         lba = self.read('eax')
         address = self.regs['es'] * 16 + self.read('bx')
         if self.var('disk_op', bits=8):
-            self.writes.append((lba, bytes(self.mem[address:address + 512])))
-            self.disk[lba] = bytes(self.mem[address:address + 512])
+            self.put(lba, self.mem[address:address + 512])
         else:
+            self.calls.append(('disk_read', lba, 1))
             self.mem[address:address + 512] = self.disk.get(lba, bytes(512))
+
+    def bios13(self):
+        ah = self.read('ah')
+        if ah == 0:
+            self.carry = False
+            return
+        assert ah in (0x42, 0x43), f'INT 13h AH={ah:02x}'
+        assert self.read('dl') == 0, 'the packet must name the boot drive'
+        dap = self.read('ds') * 16 + self.read('si')
+        size, _, count, offset, segment, lba = struct.unpack_from('<BBHHHQ', self.mem, dap)
+        assert size == 16 and count, (size, count)
+        self.calls.append(('write' if ah == 0x43 else 'read', lba, count))
+        if ah == 0x43:
+            assert self.read('al') == 0, 'extended write without verify'
+        if count > self.limit:
+            self.refused += 1
+            struct.pack_into('<H', self.mem, dap + 2, 0)
+            self.write('ah', 1)
+            self.carry = True
+            return
+        address = segment * 16 + offset
+        assert 0x20000 <= address and address + count * 512 <= 0x30000, 'inside the loader segment'
+        assert address >> 16 == (address + count * 512 - 1) >> 16, 'a packet must not cross a 64 KiB boundary'
+        for i in range(count):
+            if ah == 0x42:
+                self.mem[address + 512 * i:address + 512 * i + 512] = self.disk.get(lba + i, bytes(512))
+            else:
+                self.put(lba + i, self.mem[address + 512 * i:address + 512 * i + 512])
+        self.write('ah', 0)
+        self.carry = False
 
 
 def header_runs(sector):
@@ -157,6 +217,191 @@ class LoaderResizeTests(unittest.TestCase):
         kernel.unlink()
         disk.unlink()
 
+    def spread_journal(self, disk):
+        """The committed journal of committed_disk() cut into three out-of-order runs in the unpartitioned tail."""
+        header = bytearray(disk.read(2047))
+        runs = header_runs(header)
+        self.assertEqual(len(runs), 1)
+        lba, count = runs[0]
+        self.assertGreaterEqual(count, 6)
+        journal = [disk.read(lba + i) for i in range(count)]
+        sizes = [count // 3, count // 3 + 1, count - 2 * (count // 3) - 1]
+        bases = [(120 << 11) + 5, (100 << 11) + 3, (140 << 11) + 11]     # out of order, in the unpartitioned tail
+        at, spread = 0, []
+        for size, base in zip(sizes, bases):
+            for i in range(size):
+                disk.write(base + i, journal[at + i])
+            spread.append((base, size))
+            at += size
+        for i in range(count):
+            disk.write(lba + i, bytes(512))                                  # the loader must not read the old place
+        struct.pack_into('<I', header, 112, len(spread))
+        header[120:120 + 8 * 46] = bytes(8 * 46)
+        for i, (base, size) in enumerate(spread):
+            struct.pack_into('<II', header, 120 + 8 * i, base, size)
+        struct.pack_into('<I', header, 12, 0)
+        struct.pack_into('<I', header, 12, zlib.crc32(bytes(header)) & 0xffffffff)
+        disk.write(2047, bytes(header))
+        return spread
+
+    def replay(self, disk, **mode):
+        """The production resize_replay over the disk, then its writes applied to the file. Returns the machine."""
+        m = self.m
+        m.setup(self.loader_view(disk), **mode)
+        m.mem[0x7be:0x7ce] = disk.read(0)[446:462]
+        self.assertTrue(m.run('resize_replay'))
+        self.assertIn('Completing an interrupted disk resize', ''.join(m.out))
+        for written, data in m.writes:
+            disk.write(written, data)
+        return m
+
+    def kernel_replay_matches(self, disk_before, m, name):
+        """The kernel's replay (fatresize_boot) of the same journal writes the same sectors."""
+        kernel = fr.OUT / name
+        shutil.copyfile(disk_before, kernel)
+        boot = fr.run(fr.TOOL, kernel, 'boot')
+        self.assertEqual(boot.returncode, 0, boot.stdout)
+        self.assertIn('replayed=1', boot.stdout)
+        with kernel.open('rb') as k:
+            for written, data in m.writes:
+                k.seek(written * 512)
+                self.assertEqual(k.read(512), data, written)
+        kernel.unlink()
+
+    def test_loader_replays_a_journal_spread_over_several_runs(self):
+        """fx-accextend: the journal of a volume with many holes is placed in several runs (the longest
+        free runs, fs/fatresize.c journal_place); the loader's run walk and the kernel's replay agree,
+        with one-sector reads (no EDD) and with multi-sector extended packets."""
+        for edd in (False, True):
+            disk, hashes, old, new = self.committed_disk()
+            spread = self.spread_journal(disk)
+            before = fr.OUT / 'loader-before-runs.img'
+            shutil.copyfile(disk.path, before)
+            m = self.replay(disk, edd=edd)
+            self.assertEqual(disk.read(2047), bytes(512))
+            self.assertEqual(disk.entry(0, 0), (2048, new))
+            disk.fsck(2048, new)
+            self.assertEqual(disk.hashes(2048, list(hashes)), hashes)
+            self.kernel_replay_matches(before, m, 'loader-kernel-runs.img')
+            if edd:
+                inside = [(lba, n) for (kind, lba, n) in m.calls if kind == 'read' and n > 1]
+                self.assertTrue(inside)
+                for lba, n in inside:    # no packet reaches over the end of a journal run
+                    self.assertTrue(any(b <= lba and lba + n <= b + size for b, size in spread), (lba, n))
+            print(f'PASS loader replay over {len(spread)} out-of-order journal runs (edd={edd}): {len(m.writes)} sector '
+                  f'writes identical to the kernel replay, fsck clean, {len(m.calls)} reads+packets')
+            before.unlink()
+            disk.unlink()
+
+    def test_loader_replay_chunks_under_every_bios_packet_limit(self):
+        """fx-accextend: the replay carries up to 62 sectors per INT 13h packet (Phoenix EDD: at most 7Fh). A BIOS
+        with a lower limit refuses the packet, the loader halves the chunk and goes on; one that takes only one
+        sector at a time ends on the former single-sector path. Every case ends on the same disk."""
+        disk, hashes, old, new = self.committed_disk()
+        spread = self.spread_journal(disk)
+        template = fr.OUT / 'loader-limit.img'
+        shutil.copyfile(disk.path, template)
+        result = None
+        for limit in (127, 62, 31, 16, 5, 2, 1):
+            shutil.copyfile(template, disk.path)
+            m = self.replay(disk, edd=True, limit=limit)
+            self.assertEqual(disk.read(2047), bytes(512), limit)
+            self.assertEqual(disk.entry(0, 0), (2048, new), limit)
+            self.assertEqual(disk.hashes(2048, list(hashes)), hashes, limit)
+            image = disk.digest()
+            self.assertEqual(image, result or image, limit)     # the same final disk whatever the BIOS limit is
+            result = image
+            biggest = max(n for _, _, n in m.calls)
+            self.assertLessEqual(biggest, 62)
+            self.assertLessEqual(m.refused, 5, limit)             # 62 -> 31 -> 15 -> 7 -> 3 -> 1: five refusals at the very worst
+            if limit >= 62:
+                self.assertEqual((m.refused, biggest > 1), (0, True), limit)
+        disk.fsck(2048, new)
+        template.unlink()
+        disk.unlink()
+        print('PASS loader replay under BIOS packet limits 127, 62, 31, 16, 5, 2 and 1: identical final disk, '
+              'at most five refused packets')
+
+    def test_loader_replay_cut_by_a_power_loss_completes_next_start(self):
+        """fx-accextend (old-or-new): the replay is cut after k sector writes, in the middle of a packet too; the
+        header is still committed and the next start's replay finishes the same layout."""
+        disk, hashes, old, new = self.committed_disk()
+        self.spread_journal(disk)
+        template = fr.OUT / 'loader-cut.img'
+        shutil.copyfile(disk.path, template)
+        reference = self.replay(disk, edd=True)
+        total, final = len(reference.writes), disk.digest()
+        self.assertGreater(total, 20)
+        cuts = sorted({1, 2, 3, total // 4, total // 2, total - 3, total - 2, total - 1})
+        for k in cuts:
+            shutil.copyfile(template, disk.path)
+            m = self.m
+            m.setup(self.loader_view(disk), edd=True, cut_after=k)
+            m.mem[0x7be:0x7ce] = disk.read(0)[446:462]
+            with self.assertRaises(PowerCut):
+                m.run('resize_replay')
+            for written, data in m.writes:
+                disk.write(written, data)
+            self.assertEqual(len(m.writes), k)
+            header = disk.read(2047)
+            self.assertEqual(struct.unpack_from('<I', header, 8)[0], 2, 'the header stays committed until every chunk is in')
+            self.replay(disk, edd=True)           # the next start
+            self.assertEqual(disk.digest(), final, k)
+        disk.fsck(2048, new)
+        self.assertEqual(disk.hashes(2048, list(hashes)), hashes)
+        template.unlink()
+        disk.unlink()
+        print(f'PASS loader replay cut after {cuts} of {total} sector writes: the next start completes the same disk')
+
+    @staticmethod
+    def synthetic_journal(data_sectors, per_record=4096):
+        """A committed journal of random data in one run, copied to LBA 1000000+: (disk, target data)."""
+        import random
+        rnd = random.Random(data_sectors)
+        data = [rnd.randbytes(512) for _ in range(data_sectors)]
+        records = -(-data_sectors // per_record)
+        table = bytearray(512 * -(-records // 32))
+        for i in range(records):
+            at = i * per_record
+            struct.pack_into('<III', table, 16 * i, 1000000 + at, min(per_record, data_sectors - at), len(table) // 512 + at)
+        journal = bytes(table) + b''.join(data)
+        sectors = len(journal) // 512
+        disk = {100000 + i: journal[512 * i:512 * i + 512] for i in range(sectors)}
+        header = bytearray(512)
+        struct.pack_into('<IIII', header, 0, 0x5a535243, 1, 2, 0)
+        header[48:64] = bytes([0x80, 0xfe, 0xff, 0xff, 0x0c, 0xfe, 0xff, 0xff]) + struct.pack('<II', 2048, 1 << 20)
+        struct.pack_into('<I', header, 96, records)
+        struct.pack_into('<II', header, 104, sectors, zlib.crc32(journal))
+        struct.pack_into('<I', header, 112, 1)
+        struct.pack_into('<II', header, 120, 100000, sectors)
+        struct.pack_into('<I', header, 12, zlib.crc32(bytes(header)) & 0xffffffff)
+        disk[2047] = bytes(header)
+        return disk, data, sectors
+
+    def test_loader_replay_int13_operations_with_and_without_extensions(self):
+        """fx-accextend, host model of the replay cost: a 3,000-sector journal is read for its CRC, read again
+        and written to the targets. One-sector INT 13h calls: 3 per journal sector; extended packets of up to 62
+        sectors: about 3/62. The copied data and the cleared header are identical either way."""
+        disk, data, journal = self.synthetic_journal(3000)
+        figures = {}
+        for edd in (False, True):
+            m = self.m
+            m.setup(disk, edd=edd, native_crc=True)
+            m.budget = 100_000_000
+            m.mem[0x7be:0x7ce] = bytes(16)
+            self.assertTrue(m.run('resize_replay'))
+            packets = [c for c in m.calls if c[0] in ('read', 'write')]
+            singles = [c for c in m.calls if c[0] == 'disk_read']
+            written = sum(c[2] for c in packets if c[0] == 'write')
+            operations = len(singles) + len(packets) + len(m.writes) - written
+            self.assertEqual([m.disk[1000000 + i] for i in range(3000)], data)
+            self.assertEqual(m.disk[2047], bytes(512))
+            figures[edd] = (operations, m.executed)
+        self.assertGreaterEqual(figures[False][0], 3 * journal)
+        self.assertLessEqual(figures[True][0], 3 * journal // 50)
+        print(f'PASS loader replay INT 13h operations for {journal} journal sectors: {figures[False][0]} one-sector '
+              f'calls vs {figures[True][0]} with EDD packets ({figures[False][1]} vs {figures[True][1]} instructions)')
+
     def test_damaged_or_uncommitted_journal_is_left_alone(self):
         disk, hashes, old, new = self.committed_disk()
         view = self.loader_view(disk)
@@ -164,9 +409,11 @@ class LoaderResizeTests(unittest.TestCase):
         lba, count = header_runs(header)[0]
         damaged = dict(view)
         damaged[lba + count - 1] = bytes(b ^ 0x55 for b in view[lba + count - 1])
-        self.m.setup(damaged)
-        self.assertTrue(self.m.run('resize_replay'))
-        self.assertEqual(self.m.writes, [])
+        for edd in (False, True):      # the CRC pass reads the journal one sector or one packet at a time
+            self.m.setup(damaged, edd=edd)
+            self.assertTrue(self.m.run('resize_replay'))
+            self.assertEqual(self.m.writes, [])
+            self.assertEqual(self.m.out, [])
         scheduled = bytearray(header)
         struct.pack_into('<I', scheduled, 8, 1)
         self.m.setup({**view, 2047: bytes(scheduled)})
@@ -195,7 +442,8 @@ KIB = 2                                  # sectors
 GIB = 1 << 21                            # sectors
 BASE = 1046528                           # the canonical C: (scripts: PART_LBA 2048, 512 MiB image)
 TARGETS = (('1GiB', 2095104), ('4GiB', 4 * GIB - 2048), ('9.8GiB', 20527104),
-           ('32GiB', 32 * GIB - 2048), ('60GiB', 60 * GIB - 2048))
+           ('32GiB', 32 * GIB - 2048), ('60GiB', 60 * GIB - 2048),
+           ('64GiB', 64 * GIB - 2048))      # fx-accextend: the whole 64 GiB disk acc-disk-extend-big extends C: to
 KERNEL = 65539                           # 17 clusters of 4 KiB, the last one partial
 PLAN = ([('/SYSTEM/', 0), ('/FILLER.BIN', 24 << 20), ('/SYSTEM/VMM.ELF', KERNEL), ('/SYSTEM/BOOT.CFG', 46)] +
         [(f'/SYSTEM/F{i:03d}.DAT', 700 + 13 * i) for i in range(140)])   # SYSTEM spans two clusters

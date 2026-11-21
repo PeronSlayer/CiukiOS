@@ -89,9 +89,19 @@ struct fatresize_result {
     int error;                    /* 0 or negative FS_* code */
     char reason[96];              /* first refusal/exception text (English, diagnostic) */
     uint32_t deferred_sectors, journal_sectors, direct_writes, records, runs;
+    uint32_t elapsed_ms;          /* fatresize_run: wall time of the whole operation */
+    uint32_t peak_kib;            /* memory the operation held at its peak (tables, held sectors) */
+    uint32_t low_free_kib;        /* lowest free physical memory seen after one of its large allocations */
     uint32_t state;               /* header state found by fatresize_boot */
     bool replayed, ran;
 };
+
+/* A volume with fewer clusters is FAT16 by Microsoft's FAT specification 1.03 ("FAT Type Determination"). */
+#define FATRESIZE_FAT32_MIN_CLUSTERS 65525u
+/* The smallest length in sectors a FAT32 volume of this cluster size (sectors) and BPB reserved-sector count can be
+ * resized to: the resizer refuses, and never computes, a FAT32 result below FATRESIZE_FAT32_MIN_CLUSTERS clusters.
+ * UINT64_MAX when libparted cannot resize such a volume at all (clusters below 4 KiB or above 64 KiB). */
+uint64_t fatresize_fat32_floor(uint32_t cluster_sectors, uint32_t bpb_reserved);
 
 /* Geometry query of the FAT file system in [start, start+count). */
 int fatresize_query(struct blkdev *disk, uint64_t start, uint64_t count, struct fatresize_info *out,

@@ -46,7 +46,7 @@ class RecipeTests(unittest.TestCase):
 
     def test_suite_file_equals_the_recipe(self):
         suite = json.loads((ROOT / dr.SUITE).read_text())
-        self.assertEqual(suite['cases'], [dr.case_recipe()])
+        self.assertEqual(suite['cases'], [dr.case_recipe(), dr.extend_recipe()])
         self.assertTrue(suite['acceptance'])
 
     def test_case_validates_and_refuses_edits(self):
@@ -233,6 +233,368 @@ class VerifyTests(unittest.TestCase):
     def test_failed_row(self):
         row = dr.failed('boom')
         self.assertEqual((row['status'], row['check']), ('fail', dr.CHECK))
+
+
+# ---- fx-accextend: acc-disk-extend-big ---------------------------------------------------------
+
+class ExtendRecipeTests(unittest.TestCase):
+    def test_geometry_is_the_trial_machine(self):
+        self.assertEqual(dr.EXT_C_SECTORS, 20527104)                       # DISKPART: 10023 MB at 1 MiB
+        self.assertEqual(dr.EXT_C_SECTORS // dr.MIB, 10023)
+        self.assertEqual(dr.EXT_DISK_SECTORS, 134217728)                   # 64 GiB
+        self.assertEqual(dr.EXT_C_NEW_SECTORS, dr.EXT_DISK_SECTORS - dr.C_START)
+        self.assertGreater(dr.EXT_DISK_SECTORS, dr.EXT_C_NEW_SECTORS)
+        self.assertGreater(dr.C_START, 2047)                               # the resize header stays in the MBR gap
+        self.assertLess(dr.EXT_DISK_SECTORS, 0x10000000)                   # under the LBA28 bound the resizer enforces
+        # the canonical C: (2048+1046528) grows to 2048+20527104: the same extent as the machine's
+        self.assertLess(dr.C_SECTORS, dr.EXT_C_SECTORS)
+
+    def test_suite_has_both_cases_and_validates(self):
+        suite = json.loads((ROOT / dr.SUITE).read_text())
+        self.assertEqual([c['id'] for c in suite['cases']], [dr.CASE_ID, dr.EXT_CASE_ID])
+        case = dr.extend_recipe()
+        self.assertEqual(acceptance.validate_case(case, ROOT), acceptance.KIND)
+        self.assertEqual((case['profile'], case['resets'], case['item']), ('qemu-t23', 2, 18))
+        for key, value in (('disk_resize', False), ('timeout', 600), ('profile', 'qemu-e500'), ('resets', 1),
+                           ('steps', case['steps'][:-1]), ('forbid', []), ('id', 'acc-disk-extend-small')):
+            changed = copy.deepcopy(case)
+            changed[key] = value
+            with self.subTest(key=key), self.assertRaises(res.Refusal):
+                acceptance.validate_case(changed, ROOT)
+        extra = copy.deepcopy(case)
+        extra['disk'] = {'files': [{'path': 'C:\\X'}]}
+        with self.assertRaises(res.Refusal):
+            acceptance.validate_case(extra, ROOT)
+        # the two recipes never accept each other's id
+        mixed = dr.case_recipe()
+        mixed['id'] = dr.EXT_CASE_ID
+        with self.assertRaises(res.Refusal):
+            acceptance.validate_case(mixed, ROOT)
+
+    def test_the_operation_is_the_machines_diskpart_sequence(self):
+        steps = {s['name']: s for s in dr.extend_recipe()['steps'] if 'name' in s}
+        texts = lambda name: [a['text'] for a in steps[name]['actions'] if 'text' in a]
+        self.assertEqual(texts('x1-type'), ['terminal'])
+        self.assertEqual(texts('x1-diskpart'), ['diskpart'])
+        self.assertEqual(texts('x1-select'), ['select volume c'])
+        self.assertEqual(texts('x1-extend'), ['extend'])
+        self.assertEqual(texts('x1-exit'), ['exit'])
+        self.assertEqual(texts('x2-diskfree'), ['fsutil volume diskfree c:', 'diskpart', 'list volume', 'exit'])
+        names = [s['name'] for s in acceptance.expand_steps(dr.extend_recipe()['steps'])]
+        order = ['b1-desktop', 'x1-window', 'x1-diskpart', 'x1-select', 'x1-extend', 'x1-scheduled', 'x1-exit',
+                 'x1-restart', 'x1-reset', 'b2-desktop', 'b2-startup', 'b2-restart', 'b2-reset', 'b3-loader',
+                 'b3-kernel', 'b3-desktop', 'b3-volume', 'b3-quiet', 'x2-window', 'x2-diskfree', 'b3-shutdown', 'b3-off']
+        positions = [names.index(n) for n in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(len(set(names)), len(names))
+
+    def test_patterns_match_the_kernel_records(self):
+        steps = {s['name']: s for s in acceptance.expand_steps(dr.extend_recipe()['steps'])}
+        scheduled = '[resize] scheduled disk=0 2048+20527104 -> 2048+134215680 result=0'
+        self.assertRegex(scheduled, steps['x1-scheduled']['wait'])
+        self.assertTrue(re.search(steps['x1-scheduled']['fail'], '[resize] scheduled disk=0 2048+20527104 -> 2048+134215680 result=-28'))
+        # The record of storage_resize.c log_result (fx-accextend): the fields precede the reason.
+        source = (ROOT / 'src/kernel/fs/storage_resize.c').read_text()
+        self.assertIn('runs=%u "\n                   "elapsed_ms=%u peak_kib=%u low_free_kib=%u reason=%s"', source)
+        startup = ['[resize] start-up disk=0 state=1: running the scheduled resize',
+                   '[resize] start-up disk=0 result=0 state=1 replayed=0 held=218628 journal=218721 records=2952 runs=1 '
+                   'elapsed_ms=106743 peak_kib=216831 low_free_kib=299696 reason=none']
+        for pattern, line in zip(steps['b2-startup']['wait'], startup):
+            self.assertRegex(line, pattern)
+        match = re.search(steps['b2-startup']['wait'][1], startup[1])
+        self.assertEqual((match['x_held'], match['x_journal'], match['x_runs'], match['x_resize_ms'], match['x_peak_kib'],
+                          match['x_low_kib']), ('218628', '218721', '1', '106743', '216831', '299696'))
+        self.assertTrue(re.search(steps['b2-startup']['fail'], '[resize] start-up disk=0 result=-28 state=1 replayed=0 held=0 '
+                                  'journal=0 records=0 runs=0 elapsed_ms=3 peak_kib=0 low_free_kib=0 reason=not enough free space'))
+        census = '[storage] free_count clusters=16744203 free=16503672 elapsed_ms=21000 source=background'
+        self.assertRegex(census, steps['b3-volume']['wait'])
+        self.assertRegex(census, steps['b1-census']['wait'])
+        self.assertEqual(re.search(steps['b3-volume']['wait'], census)['b3_census_ms'], '21000')
+        forbid = dr.extend_recipe()['forbid']
+        for bad in ('[owner] store unavailable volume=0000 fresh=0 error=-5; volume stays unmanaged', 'L:FAT32',
+                    '[resize] start-up disk=0 result=-12 state=1'):
+            self.assertTrue(any(re.search(p, bad) for p in forbid), bad)
+        self.assertFalse(any(re.search(p, startup[1]) for p in forbid))
+
+    def test_kernel_records_the_guest_parser_reads(self):
+        text = '\n'.join(['[mm] usable RAM 523260 KiB, free DMA 2203 pages, free NORMAL 126816 pages',
+                          '[resize] start-up disk=0 result=0 state=1 replayed=0 held=1 journal=2 records=3 runs=1 elapsed_ms=4 peak_kib=5 low_free_kib=6 reason=none',
+                          '[storage] system volume settle drive=C pending=0 mode=rw steps=40 ms=9000 log_dir=0',
+                          '[storage] free_count clusters=16744203 free=16503672 elapsed_ms=21000 source=background'])
+        with tempfile.TemporaryDirectory(dir=SCRATCH if SCRATCH.is_dir() else None) as temp:
+            (Path(temp) / 'serial.log').write_text(text + '\n')
+            records = dr.guest_records(temp)
+            self.assertEqual(records['startup'], [('0', '0', '1', '2', '3', '1', '4', '5', '6')])
+            self.assertEqual(records['census'], [('16744203', '16503672', '21000')])
+            self.assertEqual(records['settle'], [('0', 'rw', '40', '9000')])
+            self.assertEqual(records['memory'], [('523260', '2203', '126816')])
+            self.assertEqual(dr.guest_records(Path(temp) / 'absent'), {})
+
+
+class ExtendPlanTests(unittest.TestCase):
+    def test_plan_is_deterministic_and_the_machines_size(self):
+        plan = dr.extend_plan()
+        self.assertEqual(plan, dr.extend_plan())
+        kinds = {}
+        for f in plan['files']:
+            kinds[f['kind']] = kinds.get(f['kind'], 0) + 1
+        self.assertEqual((kinds['anchor'], kinds['frag'], kinds['bulk']), (600, 120, 1900))
+        self.assertEqual(len(plan['kept']), 2620)
+        self.assertEqual(len(plan['dirs']), 380)
+        mib = sum(f['size'] for f in plan['kept']) >> 20
+        self.assertTrue(500 <= mib <= 650, mib)       # on top of the image's ~370 MiB: ~930 MB in all
+        self.assertGreaterEqual(sum(f['size'] for f in plan['files'] if f['kind'] == 'spacer'),
+                                1.2 * sum(f['size'] for f in plan['files'] if f['kind'] == 'frag'))
+        # one tree: unique paths, folders before their children, a 15-level chain, the fragmented files at its end
+        paths = [f['path'].casefold() for f in plan['files']]
+        self.assertEqual(len(set(paths)), len(paths))
+        seen = set()
+        for d in plan['dirs']:
+            self.assertTrue('/' not in d or d.rsplit('/', 1)[0] in seen, d)
+            seen.add(d)
+        self.assertEqual(max(d.count('/') for d in plan['dirs']), 14)
+        self.assertEqual(dr.EXT_LEAF.count('/'), 14)
+        self.assertTrue(all(f['path'].startswith(dr.EXT_LEAF + '/') for f in plan['files'] if f['kind'] == 'frag'))
+        for f in plan['files']:
+            parent = f['path'].rsplit('/', 1)[0]
+            self.assertIn(parent, plan['dirs'])
+        # spacers and anchors interleave in the copy order
+        order = [f['kind'] for f in plan['anchor_order']]
+        self.assertEqual(order[0], 'anchor')
+        self.assertEqual(sorted(set(order)), ['anchor', 'spacer'])
+        self.assertLess(max(len(list(g)) for g in _runs(order)), 12)
+        # the content generator is pinned: a change would orphan every recorded hash
+        self.assertEqual(hashlib_sha(dr.ext_content('ext:ANCHOR/A0000.BIN', 5000)),
+                         '6d533acd1f9a0fc0f8410d6f0649741bd608b22427271ecc53992cceefbdddae')
+        self.assertEqual(dr.ext_content('x', 0), b'')
+
+    def test_scale_shrinks_the_plan(self):
+        small = dr.extend_plan(0.05)
+        self.assertLess(len(small['kept']), 200)
+        self.assertGreaterEqual(len(small['dirs']), 16)
+        self.assertEqual(small, dr.extend_plan(0.05))
+
+
+def _runs(items):
+    import itertools
+    return (g for _, g in itertools.groupby(items))
+
+
+def hashlib_sha(data):
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+TOOLS = ('mkfs.fat', 'fsck.fat', 'mcopy', 'mdel', 'mmd', 'mdir')
+
+
+@unittest.skipUnless(all(shutil.which(t) for t in TOOLS), 'mtools/dosfstools absent')
+class ExtendVolumeTests(unittest.TestCase):
+    """The plant, the walk and the verification on a real 300 MiB FAT32 volume (4 KiB clusters,
+    160 reserved sectors) at a twentieth of the machine's size."""
+
+    START = 2048
+    SECTORS = 300 * dr.MIB
+
+    @classmethod
+    def setUpClass(cls):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        cls.temp = tempfile.TemporaryDirectory(dir=SCRATCH)
+        cls.dir = Path(cls.temp.name)
+        cls.volume = cls.dir / 'c.img'
+        subprocess.run(['truncate', '-s', str(cls.SECTORS * 512), str(cls.volume)], check=True)
+        subprocess.run(['mkfs.fat', '--invariant', '-F', '32', '-s', '8', '-R', '160', '-h', str(cls.START), '-n', 'CIUKIOS',
+                        str(cls.volume)], check=True, capture_output=True)
+        cls.plan = dr.extend_plan(0.05)
+        dr.write_extend_sources(cls.dir, cls.plan)
+        cls.expected = dr.extend_expected(cls.plan)
+        cls.planted = dr.plant_extend(str(cls.volume), cls.dir, cls.plan, dr.EXT_ROOT)
+        for tree in ('ext-anchor', 'ext-frag', 'ext-bulk'):
+            shutil.rmtree(cls.dir / tree)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def walk(self):
+        with self.volume.open('rb') as stream:
+            return dr.walk_planted(stream, dr.EXT_ROOT)
+
+    def test_planted_tree_is_clean_complete_and_fragmented(self):
+        subprocess.run(['fsck.fat', '-n', str(self.volume)], check=True, capture_output=True)
+        found = self.walk()
+        self.assertEqual(dr.compare_planted(found, self.expected), [])
+        self.assertEqual(self.planted['files'], len(self.plan['kept']))
+        self.assertEqual(sum(1 for r in found.values() if r[3]), len(self.plan['dirs']))
+        self.assertGreaterEqual(dr.fragmented(found), len([f for f in self.plan['kept'] if f['kind'] == 'frag']) // 2)
+        frag = [found[f['path']] for f in self.plan['kept'] if f['kind'] == 'frag']
+        self.assertTrue(any(r[2] > 1 for r in frag))
+        deleted = [f for f in self.plan['files'] if f['kind'] == 'spacer']
+        self.assertFalse(any(f['path'] in found for f in deleted), 'spacers are deleted again')
+
+    def test_free_space_keeps_holes(self):
+        with self.volume.open('rb') as stream:
+            runs = dr.free_runs(stream)
+            census = dr.fat_census(stream)
+        self.assertEqual(sum(length for _, length in runs), census['free'])
+        self.assertGreaterEqual(len(runs), 1)
+        self.assertEqual((census['cluster_sectors'], census['reserved'], census['hidden']), (8, 160, self.START))
+
+    def test_the_comparison_names_what_differs(self):
+        found = self.walk()
+        wrong = list(self.expected)
+        wrong[0] = (wrong[0][0], wrong[0][1], '0' * 64)
+        self.assertEqual(dr.compare_planted(found, wrong), ['differs ' + wrong[0][0][len(dr.EXT_ROOT) + 1:]])
+        self.assertEqual(dr.compare_planted(found, self.expected[1:])[0][:20], '1 unplanned files, e')
+        missing = self.expected + [(dr.EXT_ROOT + '/NOPE.TXT', 1, '0' * 64)]
+        self.assertEqual(dr.compare_planted(found, missing), ['missing NOPE.TXT'])
+
+    def test_reset_free_hint_forgets_the_next_free_cluster(self):
+        copy = self.dir / 'hint.img'
+        shutil.copyfile(self.volume, copy)
+        with copy.open('rb') as stream:
+            stream.seek(512 + 492)
+            before = struct.unpack('<I', stream.read(4))[0]
+        dr.reset_free_hint(str(copy))
+        with copy.open('rb') as stream:
+            stream.seek(512 + 492)
+            self.assertEqual(struct.unpack('<I', stream.read(4))[0], 0xffffffff)
+        self.assertNotEqual(before, 0xffffffff)
+        blank = self.dir / 'zero.img'
+        blank.write_bytes(bytes(4096))
+        with self.assertRaises(ValueError):
+            dr.reset_free_hint(str(blank))                   # a file that does not hold a FSInfo sector
+        copy.unlink()
+
+    # -- verify_extend on this volume behind a stub host ----------------------------------------
+    def stub(self, table=None, header=bytes(512), fsck=0):
+        total = struct.unpack_from('<I', self.volume.read_bytes()[:512], 32)[0]
+        host = MagicMock()
+        mbr_bytes = table or mbr([(self.START, total)])
+
+        def read(overlay, offset, length):
+            return header if offset == 2047 * 512 else mbr_bytes
+        host.overlay_read.side_effect = read
+
+        @contextlib.contextmanager
+        def export(overlay, directory, offset, size):
+            yield self.volume
+        host.export_readonly.side_effect = export
+        host.checker.return_value = {'returncode': fsck, 'output': 'fsck output'}
+        return host, total
+
+    def fixture(self, total):
+        return {'expected_after': {'c': {'start': self.START, 'sectors': total}}, 'root_physical': dr.EXT_ROOT,
+                'files': {'C': self.expected}, 'fragmented': dr.fragmented(self.walk())}
+
+    def serial(self, directory, clusters=None, free=None, startup=True, mode='rw'):
+        with self.volume.open('rb') as stream:
+            c = dr.fat_census(stream)
+        lines = ['[mm] usable RAM 523260 KiB, free DMA 2203 pages, free NORMAL 126816 pages']
+        if startup:
+            lines.append('[resize] start-up disk=0 result=0 state=1 replayed=0 held=10 journal=11 records=2 runs=1 '
+                         'elapsed_ms=900 peak_kib=2048 low_free_kib=300000 reason=none')
+        lines.append('[storage] system volume settle drive=C pending=0 mode=%s steps=5 ms=1000 log_dir=0' % mode)
+        lines.append('[storage] free_count clusters=%d free=%d elapsed_ms=777 source=background' % (
+            c['clusters'] if clusters is None else clusters, c['free'] + 50 if free is None else free))
+        (Path(directory) / 'serial.log').write_text('\n'.join(lines) + '\n')
+
+    def run_verify(self, host, total, **serial):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
+            if serial is not None:
+                self.serial(directory, **serial)
+            return dr.verify(host, dr.extend_recipe(), self.dir / 'run.qcow2', directory, self.fixture(total))
+
+    def test_a_good_overlay_passes_and_reports_the_guest_figures(self):
+        host, total = self.stub()
+        row = self.run_verify(host, total)
+        self.assertEqual(row['status'], 'pass', row.get('error'))
+        self.assertEqual(len(row['files']), 3)           # fsck, BPB, the planted files
+        self.assertTrue(all(f['match'] for f in row['files']))
+        detail = row['resize']
+        self.assertEqual((detail['resize']['elapsed_ms'], detail['resize']['peak_kib'], detail['census']['elapsed_ms'],
+                          detail['settle']['ms'], detail['memory']['free_normal_pages']), (900, 2048, 777, 1000, 126816))
+        self.assertEqual(detail['C']['cluster_sectors'], 8)
+        host.checker.assert_called_once()
+        self.assertEqual(host.checker.call_args.args[2], 1800)     # fsck.fat gets 30 minutes on a 64 GiB volume
+
+    def test_the_expected_rows_may_live_in_the_run_directory(self):
+        host, total = self.stub()
+        fixture = self.fixture(total)
+        fixture['files'] = {'C': len(self.expected)}
+        fixture['expected_file'] = dr.EXT_EXPECTED
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
+            self.serial(directory)
+            (Path(directory) / dr.EXT_EXPECTED).write_text(json.dumps(self.expected))
+            row = dr.verify(host, dr.extend_recipe(), self.dir / 'run.qcow2', directory, fixture)
+            self.assertEqual(row['status'], 'pass', row.get('error'))
+            self.assertEqual(dr.expected_rows(directory, fixture), [tuple(r) for r in self.expected])
+
+    def test_every_check_can_fail(self):
+        host, total = self.stub()
+        cases = {
+            'extent': (dict(table=mbr([(self.START, total - 4096)])), {}),
+            'extra entry': (dict(table=mbr([(self.START, total), (total + 4096, 4096)])), {}),
+            'header left': (dict(header=b'CRSZ' + bytes(508)), {}),
+            'fsck': (dict(fsck=1), {}),
+            'no resize record': ({}, dict(startup=False)),
+            'census size': ({}, dict(clusters=16744203)),
+            'census free': ({}, dict(free=0)),
+            'read only': ({}, dict(mode='ro')),
+        }
+        for name, (stub_args, serial_args) in cases.items():
+            host, total = self.stub(**stub_args)
+            with self.subTest(name):
+                row = self.run_verify(host, total, **serial_args)
+                self.assertEqual(row['status'], 'fail')
+        # a changed byte, a missing file and a foreign file
+        found = self.walk()
+        bad = [(self.expected[0][0], self.expected[0][1], '0' * 64)] + list(self.expected[1:])
+        host, total = self.stub()
+        fixture = self.fixture(total)
+        fixture['files'] = {'C': bad}
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
+            self.serial(directory)
+            row = dr.verify(host, dr.extend_recipe(), self.dir / 'run.qcow2', directory, fixture)
+        self.assertEqual(row['status'], 'fail')
+        self.assertIn('c-files', row['error'])
+        self.assertTrue(found)
+
+
+class ExtendStagingTests(unittest.TestCase):
+    def test_staging_refuses_a_foreign_overlay_and_a_changed_canonical_c(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as temp:
+            run = Path(temp) / 'run'
+            run.mkdir()
+            other = Path(temp) / 'other.qcow2'
+            other.write_bytes(b'x')
+            with self.assertRaises(res.Refusal):
+                dr.stage(MagicMock(), dr.extend_recipe(), Path(temp) / 'img', other, run, ROOT)
+            # the canonical image is a 512 MiB raw disk with C: at 2048+1046528
+            image = Path(temp) / 'img'
+            changed = bytearray(mbr([(2048, 1000000)]))
+            changed[450] = 0x0c
+            with image.open('wb') as stream:
+                stream.write(bytes(changed))
+                stream.truncate(600 * 1024 * 1024)
+            overlay = run / 'run.qcow2'
+            overlay.write_bytes(b'x')
+            with self.assertRaises(res.Refusal):
+                dr.stage(MagicMock(), dr.extend_recipe(), image, overlay, run, ROOT)
+
+    def test_the_production_resizer_builds_and_refuses_what_it_should(self):
+        if not shutil.which('clang'):
+            self.skipTest('clang absent')
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as temp:
+            tool = dr.build_resizer(Path(temp) / 'resizer')
+            self.assertTrue(tool.is_file())
+            disk = Path(temp) / 'blank.img'
+            subprocess.run(['truncate', '-s', str(64 * 1024 * 1024), str(disk)], check=True)
+            result = dr.run_resizer(tool, disk, 2048, 100000, 2048, 120000)
+            self.assertNotEqual(result.get('result'), '0')       # no partition table: refused, nothing written
+            self.assertIn('error', result)
 
 
 if __name__ == '__main__':

@@ -194,6 +194,9 @@ static inline void fs_panic(const char *s) { (void)s; abort(); }
 extern unsigned fs_host_contig_fail, fs_host_contig_live;
 void *fs_contig_alloc(size_t n);
 void fs_contig_free(void *, size_t n);
+/* Free physical pages of the host model (fs_host_memory_configure's pools). */
+unsigned fs_host_memory_free_pages(void);
+static inline uint32_t fs_free_pages(void) { return fs_host_memory_free_pages(); }
 uint32_t fs_host_clock_ms(void) __attribute__((weak)); /* deterministic fixture boundary */
 static inline uint32_t fs_now_ms(void) {
     if (fs_host_clock_ms) return fs_host_clock_ms();
@@ -338,6 +341,7 @@ static inline void fs_contig_free(void *v, size_t n) {
     uint32_t p = V2P(v);
     for (uint32_t i = 0; i < pages; i++) pmm_free(p + (i << 12));
 }
+static inline uint32_t fs_free_pages(void) { return pmm_free_count(); }
 static inline uint32_t fs_now_ms(void) { return ticks_lo(); }
 #endif
 /* fx-q3io: the calling task's cost probe. The kernel reads the task field

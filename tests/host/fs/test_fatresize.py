@@ -26,6 +26,7 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'scripts/test'))
 OUT = ROOT / 'build/host/fatresize'
 TOOL = OUT / 'fatresize_tool'
 ENV = dict(os.environ, MTOOLS_SKIP_CHECK='1', MTOOLS_NO_VFAT='0', LC_ALL='C.UTF-8', TZ='UTC')
@@ -96,12 +97,12 @@ def build_stack():
     return binary
 
 
-def run(*args, **kw):
-    return subprocess.run([str(a) for a in args], env=ENV, capture_output=True, text=True, **kw)
+def run(*args, env=None, **kw):
+    return subprocess.run([str(a) for a in args], env=env or ENV, capture_output=True, text=True, **kw)
 
 
-def tool(image, *args):
-    result = run(TOOL, image, *args, timeout=900)
+def tool(image, *args, env=None):
+    result = run(TOOL, image, *args, timeout=900, env=env)
     assert result.returncode == 0, (args, result.stdout, result.stderr)
     out = {}
     for line in result.stdout.splitlines():
@@ -373,6 +374,74 @@ class FatResizeTests(unittest.TestCase):
         print(f"PASS shrink with data at the end relocated ({r['direct']} direct writes, journal {r['journal']})")
         disk.unlink()
 
+    @staticmethod
+    def fat32_clusters(length, align, spc, reserved):
+        """libparted calc.c calc_sizes (FAT32 branch), written out again from the algorithm: clusters of a
+        FAT32 volume of `length` sectors (no FAT32 result is valid below 65525 clusters)."""
+        space = length - reserved - align
+        fat = 0
+        for _ in range(2):
+            count = (space - fat) // spc
+            fat = -(-(count + 2) // 128)
+        return (space - 2 * fat) // spc
+
+    def shrink_floor(self, align, reserved):
+        """The smallest length that keeps >= 65525 clusters at the volume's own cluster size or a halved one
+        (libparted fat_calc_resize_sizes tries them downwards to 4 KiB)."""
+        length = 65525 * 8 + reserved
+        while True:
+            c = align
+            while c >= 8:
+                if self.fat32_clusters(length, align, c, reserved) >= 65525:
+                    return length
+                c //= 2
+            length += 1
+
+    def test_fat32_shrink_never_below_65525_clusters(self):
+        """fx-accextend round 2: FAT specification 1.03 ("FAT Type Determination") reads a volume with fewer than
+        65525 clusters as FAT16, so a FAT32 shrink to 65520..65524 clusters (libparted's own 0xfff0) produced a volume
+        every other implementation misreads. The resizer refuses it, and the query's minimum never goes below it
+        (before port notes C10/C11 the FAT16 layouts that fit a 1 GiB volume's data lowered it to ~half)."""
+        for spc, sectors in ((8, 1 << 21), (16, 1 << 22)):
+            disk = Disk(f'floor{spc}', sectors)
+            disk.set_entry(0, 0, 2048, sectors - 2048)
+            disk.format(2048, sectors - 2048, fat=32, spc=spc, label='FLOOR')
+            hashes = fill(disk, 2048, [('/A/', 0)] + [(f'/A/F{i:02d}.BIN', 30000 + 7 * i) for i in range(20)])
+            reserved = disk.bpb(2048)['reserved']
+            floor = self.shrink_floor(spc, reserved)
+            # The boundary itself: floor-1 would be 65524 clusters (or fewer), floor is the first valid length.
+            self.assertLess(max(self.fat32_clusters(floor - 1, spc, c, reserved) for c in (spc, spc // 2, spc // 4)
+                                if c >= 8), 65525)
+            q = tool(disk.path, 'query', 2048, sectors - 2048)
+            self.assertEqual((q['fat_type'], q['cluster_bytes']), ('32', str(spc * 512)))
+            self.assertGreaterEqual(int(q['min_sectors']), floor, q['_text'])
+            least = int(q['min_sectors'])
+            before = disk.digest()
+            for refused in (floor - 1, floor):      # libparted adds 64 sectors of leeway above its computed minimum
+                r = tool(disk.path, 'run', 0, 0, 2048, sectors - 2048, 2048, refused)
+                self.assertNotEqual(r['result'], '0', r['_text'])
+                self.assertEqual(disk.digest(), before)
+            self.assertIn('65525 clusters', tool(disk.path, 'run', 0, 0, 2048, sectors - 2048, 2048, floor - 1)['reason'])
+            r = tool(disk.path, 'run', 0, 0, 2048, sectors - 2048, 2048, least)
+            self.assertEqual(r['result'], '0', r['_text'])
+            b = disk.bpb(2048)
+            fat_sectors = struct.unpack_from('<I', disk.read(2048), 36)[0]
+            clusters = (b['total'] - b['reserved'] - 2 * fat_sectors) // b['spc']
+            self.assertEqual(b['total'], least)
+            self.assertGreaterEqual(clusters, 65525, (spc, b))
+            self.assertLess(clusters, 65525 + 64, (spc, b))     # right at the limit, not far above it
+            disk.fsck(2048, least)
+            self.assertEqual(disk.hashes(2048, list(hashes)), hashes)
+            # The shrunk volume (its cluster size may have been halved) has its own floor and minimum.
+            again = tool(disk.path, 'query', 2048, least)
+            self.assertGreaterEqual(int(again['min_sectors']), self.shrink_floor(b['spc'], reserved))
+            r = tool(disk.path, 'run', 0, 0, 2048, least, 2048, self.shrink_floor(b['spc'], reserved) - 1)
+            self.assertNotEqual(r['result'], '0', r['_text'])
+            self.assertIn('65525 clusters', r['reason'], r['_text'])
+            print(f'PASS FAT32 floor: {b["spc"] * 512} byte clusters: floor {floor}, minimum {least} sectors = '
+                  f'{clusters} clusters (everything below refused)')
+            disk.unlink()
+
     def test_fat16_extend_and_move(self):
         sectors = 1 << 20
         disk = Disk('fat16', sectors)
@@ -549,6 +618,124 @@ class FatResizeTests(unittest.TestCase):
             'cuts', lambda sectors, c_end: [(0, 0, 2048, c_end - 2048, 2048, (270 << 11) - 2048)])
         self.assertTrue(outcomes['old'] and outcomes['new'], outcomes)
         print(f'PASS power cut after each of {total} writes shrinking C: (cache lost/kept/torn command): {outcomes}')
+
+    def trial_disk(self, name):
+        """fx-accextend: the owner's C: (10023 MB at 1 MiB, 4 KiB clusters, ~930 MB in ~5,500 files and
+        ~500 folders, deep and fragmented files) on a 64 GiB sparse disk, with the free holes a used
+        machine's deleted files leave. Returns (disk, expected rows, holes, census)."""
+        import disk_resize as dr
+        disk = Disk(name, dr.EXT_DISK_SECTORS)
+        disk.set_entry(0, 0, dr.C_START, dr.EXT_C_SECTORS, active=True)
+        disk.format(dr.C_START, dr.EXT_C_SECTORS, fat=32, spc=8, reserved=160, label='CIUKIOS')
+        volume = disk.mt(dr.C_START)
+        # Ballast for the canonical image's own ~2,900 files (in 125 folders, ~370 MiB), planted first.
+        ballast = OUT / 'ballast'
+        shutil.rmtree(ballast, ignore_errors=True)
+        for k in range(2900):
+            folder = ballast / ('B%03d' % (k % 125))
+            folder.mkdir(parents=True, exist_ok=True)
+            size = int((dr._rand('bal-%d' % k, 0, 1000) / 1000) ** 3 * 350000) if k % 97 else 4 << 20
+            (folder / ('FILE%04d.DAT' % k)).write_bytes(dr.ext_content('bal%d' % k, size))
+        dr._mtools(['mcopy', '-s', '-i', volume, *sorted(ballast.iterdir()), '::/'])
+        shutil.rmtree(ballast)
+        plan = dr.extend_plan()
+        dr.write_extend_sources(OUT, plan)
+        dr.plant_extend(volume, OUT, plan, dr.EXT_ROOT)
+        expected = dr.extend_expected(plan)
+        for tree in ('ext-anchor', 'ext-frag', 'ext-bulk'):
+            shutil.rmtree(OUT / tree)
+        # A used machine's free space is full of holes: delete a third of the bulk files.
+        doomed = [f for f in plan['files'] if f['kind'] == 'bulk' and ('readme' in f['path'] or 'Photo_' in f['path'])]
+        for chunk in dr._chunks(['::' + dr.EXT_ROOT + '/' + f['path'] for f in doomed], 300):
+            dr._mtools(['mdel', '-i', volume, *chunk])
+        gone = {dr.EXT_ROOT + '/' + f['path'] for f in doomed}
+        expected = [row for row in expected if row[0] not in gone]
+        with disk.path.open('rb') as stream:
+            census = dr.fat_census(stream, dr.C_START * 512)
+            holes = [r for r in dr.free_runs(stream, dr.C_START * 512) if r[1] < 4000]
+        return disk, expected, holes, census
+
+    def test_trial_machine_extend_to_the_end_of_the_disk(self):
+        """fx-accextend: the trial machine's C: extended by one resize to the end of a 64 GiB disk, with
+        the guest's physical memory (qemu-t23: 126816 free NORMAL pages). Before the longest-runs
+        journal placement the 484 holes (below 4000 clusters) left by 950 deleted files made it
+        refuse with "not enough free space for the resize journal"."""
+        import disk_resize as dr
+        disk, expected, holes, census = self.trial_disk('trial')
+        with disk.path.open('rb') as stream:
+            before = dr.walk_planted(stream, dr.EXT_ROOT, dr.C_START * 512)
+        self.assertEqual(dr.compare_planted(before, expected), [])
+        self.assertGreater(len(holes), 3 * 46, 'the fixture must leave far more holes than the journal has runs')
+        self.assertGreater(dr.fragmented(before), 100)
+        self.assertEqual((census['clusters'], census['fat_sectors'], census['cluster_sectors']), (2560865, 20008, 8))
+        used_mib = (census['clusters'] - census['free']) * 4096 >> 20
+        self.assertTrue(700 <= used_mib <= 1100, used_mib)   # ~920 MiB planted, ~160 MiB deleted again
+        guest = dict(ENV, FATRESIZE_NORMAL_PAGES='126816', FATRESIZE_DMA_PAGES='2200')
+        r = tool(disk.path, 'run', 0, 0, dr.C_START, dr.EXT_C_SECTORS, dr.C_START, dr.EXT_C_NEW_SECTORS, env=guest)
+        self.assertEqual(r['result'], '0', r['_text'])
+        self.assertEqual(disk.entry(0, 0), (dr.C_START, dr.EXT_C_NEW_SECTORS))
+        self.assertEqual(disk.read(2047), bytes(512))
+        b = disk.bpb(dr.C_START)
+        self.assertEqual((b['reserved'], b['spc'], b['hidden'], b['total']), (160, 8, dr.C_START, dr.EXT_C_NEW_SECTORS))
+        disk.fsck(dr.C_START, dr.EXT_C_NEW_SECTORS)
+        with disk.path.open('rb') as stream:
+            after = dr.walk_planted(stream, dr.EXT_ROOT, dr.C_START * 512)
+            grown = dr.fat_census(stream, dr.C_START * 512)
+        self.assertEqual(dr.compare_planted(after, expected), [])
+        self.assertEqual(dr.fragmented(after), dr.fragmented(before))   # the resizer moves clusters, it never defragments
+        self.assertGreaterEqual(grown['clusters'], 16700000)
+        self.assertEqual(grown['clusters'] - grown['free'], census['clusters'] - census['free'])
+        self.assertLess(int(r['peak_kib']), 300 * 1024, r['_text'])
+        self.assertGreater(int(r['low_free_kib']), 64 * 1024, r['_text'])
+        self.assertGreater(int(r['elapsed_ms']), 0)
+        print(f"PASS trial machine: C: {census['clusters']} -> {grown['clusters']} clusters (FAT {census['fat_sectors']} -> "
+              f"{grown['fat_sectors']} sectors), {len(holes)} holes, journal {r['journal']} sectors in {r['runs']} run(s), "
+              f"held {r['deferred']}, peak {int(r['peak_kib']) >> 10} MiB, lowest free {int(r['low_free_kib']) >> 10} MiB, "
+              f"{r['elapsed_ms']} ms, {dr.fragmented(after)} fragmented files kept")
+        disk.unlink()
+
+    def test_trial_machine_extend_survives_power_cuts(self):
+        """fx-accextend: the same extension cut by a power loss early, in the middle, at the commit
+        and during the apply of its ~108 MiB journal (cache lost / kept): the next start leaves the old
+        layout or completes the new one, fsck clean, every planted file intact."""
+        import disk_resize as dr
+        disk, expected, holes, census = self.trial_disk('trialcut')
+        template = OUT / 'trialcut-template.img'
+        shutil.copyfile(disk.path, template)
+        guest = dict(ENV, FATRESIZE_NORMAL_PAGES='126816', FATRESIZE_DMA_PAGES='2200')
+        target = (0, 0, dr.C_START, dr.EXT_C_SECTORS, dr.C_START, dr.EXT_C_NEW_SECTORS)
+        clean = tool(disk.path, 'run', *target, env=guest)
+        self.assertEqual(clean['result'], '0', clean['_text'])
+        total = int(clean['writes'])
+        # The journal is written in 128-sector commands after libparted's own writes, then applied in place:
+        # the last ~2 x (journal / 128) writes are the journal and the apply.
+        span = 2 * (int(clean['journal']) // 128 + 8)
+        cuts = [1, 40, total // 3, total * 2 // 3, total - span, total - span // 2 - 40, total - span // 2 + 40,
+                total - span // 4, total - 3]
+        cuts = [c for c in cuts if 1 <= c <= total] if not FAST else [1, total // 2, total - span // 2, total - 3]
+        outcomes = {'old': 0, 'new': 0}
+        for mode in ('drop', 'keep'):
+            for cut in cuts:
+                shutil.copyfile(template, disk.path)
+                r = tool(disk.path, 'run', *target, f'cut={cut}', mode, env=guest)
+                self.assertEqual(r['power_cut'], '1', (cut, mode))
+                boot = tool(disk.path, 'boot')
+                self.assertEqual(boot['result'], '0', (cut, mode, boot['_text']))
+                self.assertEqual(disk.read(2047), bytes(512), (cut, mode))
+                entry = disk.entry(0, 0)
+                self.assertIn(entry, [(dr.C_START, dr.EXT_C_SECTORS), (dr.C_START, dr.EXT_C_NEW_SECTORS)], (cut, mode))
+                outcomes['new' if entry[1] == dr.EXT_C_NEW_SECTORS else 'old'] += 1
+                disk.fsck(entry[0], entry[1])
+                with disk.path.open('rb') as stream:
+                    found = dr.walk_planted(stream, dr.EXT_ROOT, dr.C_START * 512)
+                self.assertEqual(dr.compare_planted(found, expected), [], (cut, mode))
+                if entry[1] != dr.EXT_C_NEW_SECTORS:     # the old layout: the operation can simply be repeated
+                    again = tool(disk.path, 'run', *target, env=guest)
+                    self.assertEqual(again['result'], '0', (cut, mode, again['_text']))
+        self.assertTrue(outcomes['old'] and outcomes['new'], outcomes)
+        template.unlink()
+        disk.unlink()
+        print(f'PASS trial machine extension cut after {len(cuts)} of {total} writes (cache lost/kept): {outcomes}')
 
     def test_production_stack_owner_layout(self):
         """Disk Management model -> libdisk -> editor lease -> storage_resize

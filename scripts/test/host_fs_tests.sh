@@ -144,11 +144,23 @@ if [[ ${1:-} == --scandiskboot ]]; then
     python3 -B tests/host/fs/test_scandiskboot.py "${@:2}"
     exit 0
 fi
+# fx-accextend: the journal's placement over free runs and its replay over several runs
+# (fs/fatresize.c included whole over a stub libparted seam).
+run_journal_place_tests() {
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror -Wno-macro-redefined \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c tests/host/fs/test_journal_place.c \
+        -o build/host/fs/test_journal_place
+    build/host/fs/test_journal_place
+    rm -f build/host/fs/test_journal_place
+}
 if [[ ${1:-} == --diskresize ]]; then
     ((missing == 0)) || exit 1
+    run_journal_place_tests
     python3 -B tests/host/fs/test_fatresize.py
     python3 -B tests/host/test_loader_resize.py
     python3 -B tests/host/security/test_resize_owner.py
+    python3 -B tests/host/test_disk_resize.py
     exit 0
 fi
 if [[ ${1:-} == --scandisk-skip ]]; then
@@ -973,11 +985,14 @@ group_diskresize() {
 # fx-diskresize: GNU parted 3.6's FAT resizer with the CiukiOS journal on
 # mkfs.fat images (fsck.fat -n, mtools), power cuts, the production stack
 # with a restart, and the loader's replay of a committed journal.
+run_journal_place_tests
 python3 -B tests/host/fs/test_fatresize.py
 python3 -B tests/host/test_loader_resize.py
 # fx-resizeowner: a provisioned C: (production ACCOUNT/OWNER) resized,
 # power-cut and defragmented keeps its OWNER store and accounts.
 python3 -B tests/host/security/test_resize_owner.py
+# fx-accresize, fx-accextend: the acceptance cases acc-disk-resize and acc-disk-extend-big.
+python3 -B tests/host/test_disk_resize.py
 }
 host_run_group diskresize group_diskresize
 group_defrag() {

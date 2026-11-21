@@ -87,9 +87,13 @@ static const struct fatresize_services services = { 0, precheck, report, cancell
 
 static void log_result(const char *what, unsigned disk, const struct fatresize_result *r)
 {
-    if (klog) klog("[resize] %s disk=%u result=%d state=%u replayed=%u held=%u journal=%u records=%u runs=%u reason=%s",
+    /* fx-accextend: elapsed_ms, peak_kib (memory held at the peak) and low_free_kib (lowest free
+     * physical memory after a large allocation) precede the reason, whose text may hold spaces. */
+    if (klog) klog("[resize] %s disk=%u result=%d state=%u replayed=%u held=%u journal=%u records=%u runs=%u "
+                   "elapsed_ms=%u peak_kib=%u low_free_kib=%u reason=%s",
                    what, disk, r->error, r->state, r->replayed, r->deferred_sectors, r->journal_sectors,
-                   r->records, r->runs, r->reason[0] ? r->reason : "none");
+                   r->records, r->runs, r->elapsed_ms, r->peak_kib, r->low_free_kib,
+                   r->reason[0] ? r->reason : "none");
 }
 
 /* Called by storage_add_disks for every fixed disk, before its partition
@@ -200,9 +204,12 @@ int storage_resize_locked(struct storage *s, unsigned disk, struct ciuki_disk_re
             uint64_t used = (uint64_t)(v->fat.clusters - (known && free <= v->fat.clusters ? free : 0)) * v->fat.spc;
             info.fat_type = v->fat.type; info.cluster_bytes = v->fat.spc * 512u;
             info.min_sectors = used + used / 8 + v->fat.data_sector + 65536; /* estimate; APPLY rechecks exactly */
-            /* libparted keeps the cluster size: FAT32 needs 65525 of them. */
-            uint64_t fat32_floor = (uint64_t)65525 * v->fat.spc + v->fat.data_sector;
-            if (v->fat.type == 32 && info.min_sectors < fat32_floor) info.min_sectors = fat32_floor;
+            /* fx-accextend: a FAT32 volume below 65525 clusters is FAT16 by Microsoft's FAT specification 1.03; the
+             * resizer never computes one, so neither does the limit shown to DISKPART and Disk Management. */
+            if (v->fat.type == 32) {
+                uint64_t fat32_floor = fatresize_fat32_floor(v->fat.spc, v->fat.reserved);
+                if (info.min_sectors < fat32_floor) info.min_sectors = fat32_floor;
+            }
             if (info.min_sectors > r->sectors) info.min_sectors = r->sectors;
             info.clean = !(v->fat.ro_reasons & (FAT_RO_DIRTY | FAT_RO_IO_FLAG));
             e = 0;
