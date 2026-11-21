@@ -726,14 +726,69 @@ msgid "Last Run Time"
 msgstr "Ultima esecuzione"
 
 #: apps/systools/schedtask_ui.c
+msgid "first"
+msgstr "prima"
+
+#: apps/systools/schedtask_ui.c
+msgid "second"
+msgstr "seconda"
+
+#: apps/systools/schedtask_ui.c
+msgid "third"
+msgstr "terza"
+
+#: apps/systools/schedtask_ui.c
+msgid "fourth"
+msgstr "quarta"
+
+#: apps/systools/schedtask_ui.c
+msgid "last"
+msgstr "ultima"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Every %u days at %s"
+msgstr "Ogni %u giorni alle %s"
+
+#: apps/systools/schedtask_ui.c
 #, c-format
 msgid "Daily at %s"
 msgstr "Ogni giorno alle %s"
 
 #: apps/systools/schedtask_ui.c
 #, c-format
+msgid "Every %u weeks on %s at %s"
+msgstr "Ogni %u settimane, %s alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
 msgid "Weekly on %s at %s"
 msgstr "Settimanale (%s) alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "The %s %s of every %u months at %s"
+msgstr "%s occorrenza di %s, ogni %u mesi, alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "The %s %s of every month at %s"
+msgstr "Ogni mese, %s occorrenza di %s alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "The last day of every %u months at %s"
+msgstr "L'ultimo giorno di ogni %u mesi alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "The last day of every month at %s"
+msgstr "L'ultimo giorno di ogni mese alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Day %u of every %u months at %s"
+msgstr "Giorno %u di ogni %u mesi alle %s"
 
 #: apps/systools/schedtask_ui.c
 #, c-format
@@ -759,6 +814,16 @@ msgstr[1] "Quando inattivo per %u minuti"
 #: apps/systools/schedtask_ui.c
 msgid "At system startup"
 msgstr "All'avvio del sistema"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid ", repeating every %u minutes for %u minutes"
+msgstr ", ripetuta ogni %u minuti per %u minuti"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid ", until %04d-%02d-%02d"
+msgstr ", fino al %04d-%02d-%02d"
 
 #: apps/systools/schedtask_ui.c
 msgid "Never"
@@ -913,6 +978,10 @@ msgstr "La data deve essere digitata nel formato AAAA-MM-GG, ad esempio 2026-10-
 #: apps/systools/schedtask_ui.c
 msgid "Select at least one day of the week."
 msgstr "Selezionare almeno un giorno della settimana."
+
+#: apps/systools/schedtask_ui.c
+msgid "Choose one weekday on the Advanced page."
+msgstr "Scegliere un solo giorno della settimana nella pagina Avanzate."
 
 #: apps/systools/schedtask_ui.c
 msgid "The day of the month must be a number from 1 to 31. Months with fewer days run on their last day."
@@ -1193,6 +1262,11 @@ msgid "Day of the &month:"
 msgstr "Gio&rno del mese:"
 
 #: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask properties"
+msgid "Ad&vanced..."
+msgstr "Avan&zate..."
+
+#: apps/systools/schedtask_ui.c
 msgid "Only start if idle for this many minutes:"
 msgstr "Avvia solo se inattivo da questo numero di minuti:"
 
@@ -1215,6 +1289,113 @@ msgstr "Attendi l'inattività per un massimo di minuti:"
 #: apps/systools/schedtask_ui.c
 msgid "One time only tasks are disabled after starting; the exit result is retained."
 msgstr "Le operazioni da eseguire una sola volta vengono disattivate dopo l'avvio; il risultato viene conservato."
+
+#: apps/systools/schedtask_ui.c
+msgid "First"
+msgstr "Primo"
+
+#: apps/systools/schedtask_ui.c
+msgid "Second"
+msgstr "Secondo"
+
+#: apps/systools/schedtask_ui.c
+msgid "Third"
+msgstr "Terzo"
+
+#: apps/systools/schedtask_ui.c
+msgid "Fourth"
+msgstr "Quarto"
+
+#: apps/systools/schedtask_ui.c
+msgid "Last"
+msgstr "Ultimo"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "Advanced Schedule Options"
+msgstr "Opzioni avanzate di pianificazione"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "&End date (YYYY-MM-DD, empty for none):"
+msgstr "&Data di fine (AAAA-MM-GG, vuota per nessuna):"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "Run ev&ery:"
+msgstr "Esegui o&gni:"
+
+#: apps/systools/schedtask_ui.c
+msgid "days"
+msgstr "giorni"
+
+#: apps/systools/schedtask_ui.c
+msgid "weeks"
+msgstr "settimane"
+
+#: apps/systools/schedtask_ui.c
+msgid "months"
+msgstr "mesi"
+
+#: apps/systools/schedtask_ui.c
+msgid "On the day of the month on the Schedule page"
+msgstr "Nel giorno del mese indicato nella pagina Pianificazione"
+
+#: apps/systools/schedtask_ui.c
+msgid "On the weekday at right"
+msgstr "Nel giorno della settimana a destra"
+
+#: apps/systools/schedtask_ui.c
+msgid "On the last day of the month"
+msgstr "Nell'ultimo giorno del mese"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "&Repeat task"
+msgstr "&Ripeti operazione"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "every"
+msgstr "ogni"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "minutes, for (hh:mm):"
+msgstr "minuti, per (hh:mm):"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "&Stop the task when the repetition ends"
+msgstr "&Arresta l'operazione al termine della ripetizione"
+
+#: apps/systools/schedtask_ui.c
+msgid "The end date cannot be before the start date."
+msgstr "La data di fine non può precedere la data di inizio."
+
+#: apps/systools/schedtask_ui.c
+msgid "Run every needs a number of days from 1 to 365."
+msgstr "Esegui ogni richiede un numero di giorni da 1 a 365."
+
+#: apps/systools/schedtask_ui.c
+msgid "Run every needs a number of weeks from 1 to 52."
+msgstr "Esegui ogni richiede un numero di settimane da 1 a 52."
+
+#: apps/systools/schedtask_ui.c
+msgid "Run every needs a number of months from 1 to 12."
+msgstr "Esegui ogni richiede un numero di mesi da 1 a 12."
+
+#: apps/systools/schedtask_ui.c
+msgid "Repeat every needs a number of minutes from 1 to 599940."
+msgstr "Ripeti ogni richiede un numero di minuti da 1 a 599940."
+
+#: apps/systools/schedtask_ui.c
+msgid "The duration must be typed as hours and minutes, HH:MM, from 0:01 to 9999:59."
+msgstr "La durata va digitata come ore e minuti, HH:MM, da 0:01 a 9999:59."
+
+#: apps/systools/schedtask_ui.c
+msgid "The duration must be longer than the repeat interval."
+msgstr "La durata deve essere maggiore dell'intervallo di ripetizione."
 
 #: apps/systools/schedtask_ui.c
 msgid "That task no longer exists."

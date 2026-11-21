@@ -59,6 +59,13 @@ struct term_users_host {
     int (*schedule_load)(void *, char *text, size_t cap, size_t *length);
     int (*schedule_save)(void *, const char *text, size_t length);
     int64_t (*now_minutes)(void *);   /* local time, minutes since 1970-01-01 */
+    /* fx-schtasks round 2 (optional): the task list of another user, for SCHTASKS /RU by an administrator. The account is named by
+     * its uid; the provider finds its profile through the accounts service and the kernel checks the file access (0 or -errno,
+     * -ENOENT for an absent file on load). NULL: /RU works on the caller's own list only. */
+    int (*schedule_load_user)(void *, uint32_t uid, char *text, size_t cap, size_t *length);
+    int (*schedule_save_user)(void *, uint32_t uid, const char *text, size_t length);
+    /* The identity of this boot for a task created with ONSTART (st_boot_identity); NULL leaves it unknown. */
+    int (*boot_identity)(char out[ST_BOOT]);
     /* apps/systools/sched.c */
     int (*st_load)(struct st_store *, const char *);
     int (*st_save)(const struct st_store *, char *, size_t);

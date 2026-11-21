@@ -26,6 +26,7 @@ static char output_path[512], audit_log[16384], launched[256], last_password[64]
 /* ---- accounts ---- */
 static struct cpa_record accounts_rows[CPA_MAX];
 static unsigned accounts_count, self_uid = 1000;
+static int self_admin_flag = 1;
 static void accounts_reset(void)
 {
     memset(accounts_rows, 0, sizeof(accounts_rows));
@@ -59,7 +60,7 @@ static int accounts(void *ctx, struct cpa_request *q, struct cpa_view *v)
     case CPA_ENABLE: if (!r) e = -ENOENT; else r->flags = q->enable ? (r->flags | CPA_ENABLED) : (r->flags & ~CPA_ENABLED); break;
     default: e = -EINVAL;
     }
-    memset(v, 0, sizeof(*v)); v->valid = 1; v->self_uid = self_uid; v->self_admin = 1; v->count = accounts_count;
+    memset(v, 0, sizeof(*v)); v->valid = 1; v->self_uid = self_uid; v->self_admin = self_admin_flag; v->count = accounts_count;
     memcpy(v->records, accounts_rows, sizeof(accounts_rows));
     return e;
 }
@@ -132,11 +133,26 @@ static int schedule_load(void *ctx, char *text, size_t cap, size_t *length)
 static int schedule_save(void *ctx, const char *text, size_t length)
 { (void)ctx; assert(length < sizeof(schedule_text)); memcpy(schedule_text, text, length); schedule_text[length] = 0; schedule_length = length; return 0; }
 static int64_t now_minutes(void *ctx) { (void)ctx; return 29920320 + 720; }   /* 2026-11-21 12:00, a Saturday */
+/* fx-schtasks round 2: another user's list (SCHTASKS /RU), keyed by uid, with the kernel's refusal simulated */
+static char user_text[2][SS_TEXT]; static size_t user_length[2]; static int user_error;
+static int user_slot(uint32_t uid) { return uid == 1001 ? 0 : uid == 1000 ? 1 : -1; }
+static int schedule_load_user(void *ctx, uint32_t uid, char *text, size_t cap, size_t *length)
+{
+    (void)ctx; int k = user_slot(uid); if (k < 0) return -ENOENT; if (user_error) return user_error;
+    if (!user_length[k]) return -ENOENT; assert(user_length[k] <= cap); memcpy(text, user_text[k], user_length[k]); *length = user_length[k]; return 0;
+}
+static int schedule_save_user(void *ctx, uint32_t uid, const char *text, size_t length)
+{
+    (void)ctx; int k = user_slot(uid); if (k < 0) return -ENOENT; if (user_error) return user_error;
+    assert(length < sizeof(user_text[k])); memcpy(user_text[k], text, length); user_text[k][length] = 0; user_length[k] = length; return 0;
+}
+static int boot_identity(char out[ST_BOOT]) { strcpy(out, "boot-9"); return 0; }
 
 static const struct term_users_host fake_users = {
     .accounts = accounts, .name_trim = cpa_name_trim, .name_check = cpa_name_check, .share_load = share_load, .share_save = share_save, .share_valid = share_valid, .lm_hash = lm_hash,
     .provider = provider, .programs_list = programs_list, .program_remove = program_remove, .programs_state = programs_state, .components = components,
     .startup_disk = startup_disk, .schedule_load = schedule_load, .schedule_save = schedule_save, .now_minutes = now_minutes,
+    .schedule_load_user = schedule_load_user, .schedule_save_user = schedule_save_user, .boot_identity = boot_identity,
     .st_load = st_load, .st_save = st_save, .st_add = st_add, .st_remove = st_remove, .st_next = st_next, .st_minutes = st_minutes,
 };
 static int processes(void *ctx, void *buffer, unsigned size)
@@ -439,9 +455,10 @@ static void test_schtasks(void)
     HAS(o, "Are you sure you want to remove the task \"Boot\""); HAS(schedule_text, "Boot");
     RUN("SCHTASKS /DELETE /TN Nothing /F", 1);
     HAS(o, "ERROR: The system cannot find the file specified."); HAS(audit_log, "refused schtasks Nothing");
-    RUN("SCHTASKS /CREATE /TN X /TR calc /SC HOURLY", 1);
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC WEEKDAYS", 1);
     HAS(o, "Invalid value for /SC option.");
-    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /RU Bob", 1);
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /RP secret", 1);
+    HAS(o, "no password or remote computer is used");
     RUN("SCHTASKS /CREATE /TN X /SC DAILY", 1);
     RUN("SCHTASKS /DELETE", 1);
     HAS(o, "Mandatory option '/TN' is missing.");
@@ -484,8 +501,119 @@ static void test_schtasks(void)
     RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONSTART /D MON", 1);
     RUN("SCHTASKS /DELETE /TN Login /I 5", 1);
     LACKS(schedule_text, "task=X|");
-    RUN("SCHTASKS /CREATE /TN X /TR calc /SC HOURLY", 1);
-    HAS(o, "Use ONCE, DAILY, WEEKLY, MONTHLY, ONSTART, ONLOGON or ONIDLE.");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC NEVER", 1);
+    HAS(o, "Use MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY, ONCE, ONSTART, ONLOGON or ONIDLE.");
+    free(o);
+}
+/* fx-schtasks round 2: /MO, /M, /RI, /ET, /DU, /K, /ED, ONEVENT, the boot stamp, /RU */
+#define NOHAS(cmd, text) do { RUN(cmd, 1); HAS(o, text); LACKS(schedule_text, "task=X|"); } while (0)
+static void test_schtasks_options(void)
+{
+    char *o = NULL;
+    schedule_length = 0;
+    /* MINUTE and HOURLY are a daily series: /MO is the interval, the duration is a day unless /ET or /DU says otherwise */
+    RUN("SCHTASKS /CREATE /TN Hour /TR calc /SC HOURLY /ST 08:00", 0);
+    HAS(schedule_text, "task=Hour|0|1|480|"); HAS(schedule_text, "ext=Hour|0|0|0|60|1440|0|-|\n");
+    RUN("SCHTASKS /CREATE /TN Min /TR calc /SC MINUTE /MO 20 /ST 17:00 /ET 08:00 /K", 0);
+    HAS(schedule_text, "ext=Min|0|0|0|20|900|1|-|\n");                                          /* 17:00 to 08:00, stopped at the end */
+    RUN("SCHTASKS /CREATE /TN Hours3 /TR calc /SC HOURLY /MO 3 /DU 0012:30 /ST 06:00", 0);
+    HAS(schedule_text, "ext=Hours3|0|0|0|180|750|0|-|\n");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MINUTE /MO 0", 1); HAS(o, "MINUTE takes 1 to 1439");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MINUTE /MO 1440", 1);
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC HOURLY /MO 24", 1); HAS(o, "HOURLY takes 1 to 23");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MINUTE /MO 5x", 1);
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MINUTE /RI 5", 1); HAS(o, "/MO is the interval");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MINUTE /MO 50 /DU 00:40", 1); HAS(o, "must be longer than the repeat interval");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MINUTE /ET 18:00 /DU 05:00", 1); HAS(o, "/ET and /DU options cannot be used together");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MINUTE /ET 25:00", 1); HAS(o, "Invalid value for /ET option");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MINUTE /DU 0:00", 1); HAS(o, "Invalid value for /DU option");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MINUTE /DU 10000:00", 1);
+    /* a repetition of the other calendar schedules: /ET or /DU alone repeat every 10 minutes, /RI needs one of them */
+    RUN("SCHTASKS /CREATE /TN RepA /TR calc /SC DAILY /ST 08:00 /ET 12:00", 0); HAS(schedule_text, "ext=RepA|0|0|0|10|240|0|-|\n");
+    RUN("SCHTASKS /CREATE /TN RepB /TR calc /SC ONCE /ST 08:00 /SD 2030-05-06 /RI 30 /DU 02:00 /K", 0); HAS(schedule_text, "ext=RepB|0|0|0|30|120|1|-|\n");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /RI 30", 1); HAS(o, "The /RI option needs /ET or /DU");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /K", 1); HAS(o, "The /K option needs a repetition");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /RI 200 /DU 01:00", 1); HAS(o, "must be longer");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /RI 0 /DU 01:00", 1); HAS(o, "Invalid value for /RI option");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONSTART /RI 5 /DU 01:00", 1); HAS(o, "calendar schedules");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONLOGON /MO 2", 1); RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONIDLE /I 5 /ED 2031-01-01", 1);
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONCE /ST 08:00 /MO 2", 1); HAS(o, "The /MO option is used with /SC MINUTE, HOURLY, DAILY, WEEKLY or MONTHLY");
+    /* /MO of DAILY, WEEKLY and MONTHLY */
+    RUN("SCHTASKS /CREATE /TN D3 /TR calc /SC DAILY /MO 3 /ST 08:00", 0); HAS(schedule_text, "ext=D3|3|0|0|0|0|0|-|\n");
+    RUN("SCHTASKS /CREATE /TN D1 /TR calc /SC DAILY /MO 1 /ST 08:00", 0); LACKS(schedule_text, "ext=D1|");   /* every day is the default */
+    RUN("SCHTASKS /CREATE /TN W2 /TR calc /SC WEEKLY /MO 2 /D MON,FRI /ST 08:00", 0); HAS(schedule_text, "task=W2|1|1|480|34|"); HAS(schedule_text, "ext=W2|2|0|0|0|0|0|-|\n");
+    RUN("SCHTASKS /CREATE /TN M3 /TR calc /SC MONTHLY /MO 3 /D 15 /M MAR,SEP /ST 01:00", 0);
+    HAS(schedule_text, "task=M3|2|1|60|0|15|"); HAS(schedule_text, "ext=M3|3|0|260|0|0|0|-|\n");
+    RUN("SCHTASKS /CREATE /TN Nth /TR calc /SC MONTHLY /MO SECOND /D SUN /ST 09:00", 0); HAS(schedule_text, "task=Nth|2|1|540|1|0|"); HAS(schedule_text, "ext=Nth|0|2|0|0|0|0|-|\n");
+    RUN("SCHTASKS /CREATE /TN Lst /TR calc /SC MONTHLY /MO last /D fri /M *", 0); HAS(schedule_text, "ext=Lst|0|5|0|0|0|0|-|\n");
+    RUN("SCHTASKS /CREATE /TN Ld /TR calc /SC MONTHLY /MO LASTDAY /M FEB,DEC", 0); HAS(schedule_text, "ext=Ld|0|6|2050|0|0|0|-|\n");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /MO 366", 1); HAS(o, "DAILY takes 1 to 365 days");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC WEEKLY /MO 53", 1); HAS(o, "WEEKLY takes 1 to 52 weeks");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MONTHLY /MO 13", 1); HAS(o, "MONTHLY takes 1 to 12 months");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MONTHLY /MO LAST /D MON,TUE", 1); HAS(o, "one day");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MONTHLY /MO FIRST", 1); RUN("SCHTASKS /CREATE /TN X /TR calc /SC MONTHLY /MO FIRST /D 5", 1);
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MONTHLY /MO LASTDAY", 1); HAS(o, "The /M option is needed with /MO LASTDAY");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MONTHLY /MO LASTDAY /M FEB /D 5", 1); HAS(o, "The /D option is not used with /MO LASTDAY");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MONTHLY /M XYZ", 1); HAS(o, "Invalid value for /M option");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /M JAN", 1); HAS(o, "The /M option is used with /SC MONTHLY");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC MONTHLY /D 32", 1);
+    /* /ED, ONEVENT */
+    RUN("SCHTASKS /CREATE /TN Endy /TR calc /SC DAILY /SD 2030-01-01 /ED 2030-02-01 /ST 08:00", 0); HAS(schedule_text, "ext=Endy|0|0|0|0|0|0|2030-02-01|\n");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /SD 2030-01-02 /ED 2030-01-01", 1); HAS(o, "The schedule is not valid");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONCE /ST 08:00 /ED 2031-01-01", 1); HAS(o, "The /ED option is used with");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /ED nope", 1); HAS(o, "Invalid value for /ED option");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC ONEVENT /EC System", 1); HAS(o, "ONEVENT is a Windows Vista event-log trigger and is not offered");
+    LACKS(schedule_text, "task=X|");
+    /* At startup: created in this boot, so it runs at the next one */
+    RUN("SCHTASKS /CREATE /TN Boot /TR calc /SC ONSTART", 0); HAS(schedule_text, "ext=Boot|0|0|0|0|0|0|-|boot-9\n");
+    RUN("SCHTASKS /CREATE /TN Login /TR calc /SC ONLOGON", 0); LACKS(schedule_text, "ext=Login|");
+    /* /QUERY says what is not the default */
+    RUN("SCHTASKS /QUERY /FO LIST /V", 0);
+    HAS(o, "Schedule Type: Daily, repeat every 60 min for 1440 min"); HAS(o, "Schedule Type: Daily, repeat every 20 min for 900 min, stop at the end");
+    HAS(o, "Schedule Type: Daily, every 3 days"); HAS(o, "Schedule Type: Weekly, every 2 weeks"); HAS(o, "Schedule Type: Monthly, every 3 months, MAR,SEP");
+    HAS(o, "Schedule Type: Monthly, second SUN"); HAS(o, "Schedule Type: Monthly, last FRI"); HAS(o, "Schedule Type: Monthly, last day, FEB,DEC");
+    HAS(o, "Schedule Type: Daily, until 2030-02-01");
+    RUN("SCHTASKS /QUERY", 0); HAS(o, "Hour                                     2026-11-21 13:00");   /* the next slot after 12:00 on a 08:00 hourly series */
+    /* /CHANGE of a series and of the end date */
+    RUN("SCHTASKS /CHANGE /TN Hour /RI 30 /DU 06:00 /K", 0); HAS(schedule_text, "ext=Hour|0|0|0|30|360|1|-|\n");
+    RUN("SCHTASKS /CHANGE /TN Hour /RI 45", 0); HAS(schedule_text, "ext=Hour|0|0|0|45|360|1|-|\n");                 /* the duration is kept */
+    RUN("SCHTASKS /CHANGE /TN Hour /RI 400", 1); HAS(o, "must be longer");
+    RUN("SCHTASKS /CHANGE /TN D3 /ED 2031-01-01", 0); HAS(schedule_text, "ext=D3|3|0|0|0|0|0|2031-01-01|\n");
+    RUN("SCHTASKS /CHANGE /TN D3 /K", 1); HAS(o, "The /K option needs a repetition");
+    RUN("SCHTASKS /CHANGE /TN Boot /RI 5", 1); HAS(o, "calendar schedules");
+    RUN("SCHTASKS /CHANGE /TN Boot /DISABLE", 0); HAS(schedule_text, "ext=Boot|0|0|0|0|0|0|-|boot-9\n");               /* the boot stamp survives a change */
+    free(o);
+}
+static void test_schtasks_owner(void)
+{
+    char *o = NULL;
+    memset(user_text, 0, sizeof(user_text)); memset(user_length, 0, sizeof(user_length)); user_error = 0; self_admin_flag = 1; schedule_length = 0;
+    /* an administrator works on Bob's list; the audit says whose; the administrator's own list is untouched */
+    RUN("SCHTASKS /CREATE /TN BobTask /TR calc /SC DAILY /ST 08:00 /RU Bob", 0);
+    HAS(o, "has successfully been created"); HAS(user_text[0], "task=BobTask|0|1|480|"); assert(!schedule_length);
+    HAS(audit_log, "schtasks create BobTask command=/Programs/calc result=0 for=Bob");
+    RUN("SCHTASKS /CREATE /TN OnBoot /TR calc /SC ONSTART /RU bob", 0); HAS(user_text[0], "ext=OnBoot|0|0|0|0|0|0|-|boot-9\n");   /* case-insensitive; the stamp is this boot's */
+    RUN("SCHTASKS /QUERY /RU Bob", 0); HAS(o, "BobTask"); HAS(o, "OnBoot"); HAS(audit_log, "schtasks query for=Bob");
+    RUN("SCHTASKS /QUERY", 0); LACKS(o, "BobTask");
+    RUN("SCHTASKS /CHANGE /TN BobTask /DISABLE /RU .\\Bob", 0); HAS(user_text[0], "task=BobTask|0|0|"); HAS(audit_log, "schtasks change BobTask enabled=0 result=0 for=Bob");
+    RUN("SCHTASKS /DELETE /TN BobTask /F /RU Bob", 0); LACKS(user_text[0], "BobTask"); HAS(audit_log, "schtasks delete BobTask result=0 for=Bob");
+    RUN("SCHTASKS /CREATE /TN Mine /TR calc /SC DAILY /ST 08:00 /RU Owner", 0); HAS(schedule_text, "task=Mine|"); LACKS(user_text[0], "Mine");   /* oneself: the own list, not Bob's */
+    RUN("SCHTASKS /DELETE /TN Mine /F /RU Owner", 0);
+    /* refusals */
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /RU Nobody", 1); HAS(o, "No mapping between account names and security IDs was done"); HAS(audit_log, "refused schtasks /RU Nobody: no such account");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /RU SYSTEM", 1); HAS(o, "SYSTEM is not a user account");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /RU CIUKI-T23\\Bob", 1); HAS(o, "Only accounts of this computer");
+    RUN("SCHTASKS /RUN /TN OnBoot /RU Bob", 1); HAS(o, "not used with /RUN");
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /RU Bob /RP secret", 1);
+    LACKS(user_text[0], "task=X|");
+    self_admin_flag = 0;                                                      /* a standard user may not touch another's list */
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /RU Bob", 1); HAS(o, "managed by an administrator"); HAS(audit_log, "refused schtasks /RU Bob: not an administrator");
+    RUN("SCHTASKS /QUERY /RU Bob", 1);
+    RUN("SCHTASKS /CREATE /TN Own /TR calc /SC DAILY /ST 08:00 /RU Owner", 0);          /* but may name themselves */
+    self_admin_flag = 1;
+    user_error = -EACCES;                                                     /* the kernel refuses the file */
+    RUN("SCHTASKS /CREATE /TN X /TR calc /SC DAILY /RU Bob", 1); HAS(o, "Access is denied.");
+    user_error = 0;
     free(o);
 }
 static void test_usage(void)
@@ -493,7 +621,7 @@ static void test_usage(void)
     char *o = NULL;
     RUN("PROGRAMS /?", 0); HAS(o, "PROGRAMS UNINSTALL {name | number} [/Y]");
     RUN("SC /?", 0); HAS(o, "SC CONFIG servicename start=");
-    RUN("SCHTASKS /?", 0); HAS(o, "SCHTASKS /CREATE /TN taskname"); HAS(o, "ONSTART | ONLOGON | ONIDLE"); HAS(o, "[/I minutes]");
+    RUN("SCHTASKS /?", 0); HAS(o, "SCHTASKS /CREATE /TN taskname"); HAS(o, "ONSTART | ONLOGON | ONIDLE"); HAS(o, "[/I minutes]"); HAS(o, "/RI minutes"); HAS(o, "/MO  MINUTE 1-1439"); HAS(o, "[/RU user]");
     RUN("SETUP /?", 0); HAS(o, "SETUP STARTDISK");
     for (const struct term_usage_row *r = term_users_usage; r->name; r++) assert(r->text && strlen(r->text) > 20);
     free(o);
@@ -510,6 +638,8 @@ int main(void)
     test_programs_setup();
     test_sc();
     test_schtasks();
+    test_schtasks_options();
+    test_schtasks_owner();
     test_usage();
     console_test_unlink(output_path);
     puts("terminal-users: PASS");

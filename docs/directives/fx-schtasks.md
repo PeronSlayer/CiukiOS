@@ -15,3 +15,17 @@ Model claude-sonnet-5-5, effort high. Base wt/beta-img53L (dc66d4e46). Worktree 
 No commits, no QEMU, no image builds. Sibling lanes: fx-sshchk (terminal/registry), fx-animfluid (desktop). Suites
 green (terminal, schedtask, control/desktop tests touched, l10n), classification pass, report
 build/codex/fx-schtasks-report.md.
+
+## Lead decisions on round 1 (2026-11-21 22:22) — round 2
+
+Round 1 committed on wt/schtasks.
+1. At startup once per boot, /ST refused with ONSTART, ONLOGON not fired for SSH sessions (a network logon, not an
+   interactive one), ONSTART at the first console session of the boot (Windows 98 runs "When my computer starts" after
+   Windows starts): accepted; document them in system-tools.md.
+2. Boot identity: use an exact per-boot identifier instead of the clock (the kernel already has a boot id — the netlog
+   index carries one; find the API or add the smallest one with its ABI row), store it in the task file.
+3. Complete the Windows 98 schedule options: the Advanced "Repeat task every N minutes/hours until a time or for a
+   duration" (SCHTASKS /SC MINUTE|HOURLY, /MO, /RI, /DU, /ET), /MO modifiers for DAILY/WEEKLY/MONTHLY, and /RU for an
+   administrator creating a task for another user (kernel-checked, audited). ONEVENT is a Vista event-log trigger:
+   refuse it with a clear message. Host tests for each.
+4. Suites green, classification pass, report build/codex/fx-schtasks-report.md.

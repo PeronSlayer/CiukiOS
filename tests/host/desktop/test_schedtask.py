@@ -28,6 +28,8 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fixd: visually reviewed combined G11/G19/G23/G30 integration frames (2026-10-24).
 # fx-deskdebt: folder-tasks and wizard-program re-pinned after fx-icons (4358d62b5) gave Clock, Registry Editor and
 # System Information their Haiku icons (reviewed as a zoomed old/new comparison 2026-10-27; no other pixel changed).
+# fx-schtasks round 2: props-schedule re-pinned for the Advanced... button; props-schedule-nth and props-advanced-monthly are new
+# (reviewed as rendered frames 2026-11-21). folder-tasks and wizard-program keep their baseline pins (the icon lane's).
 # fx-schtasks: wizard-name and props-schedule re-pinned for the seven kind radios (When I log on, When the computer is
 # idle; reviewed as rendered frames 2026-11-21); wizard-name-kinds, wizard-when-idle and props-schedule-idle are new.
 RENDERS = {
@@ -36,8 +38,10 @@ RENDERS = {
     "maint-finish": "9f66c0d90b5735082b0cb946aa3b50c879450bd497e38dec1767290b2b4ab7bc",
     "maint-slot": "763a3111e12b071a046057a868838e6adaac58f227ebaabbba76580eb7c47966",
     "maint-welcome": "b297aa940dbddda220ee23e49866478c08946f6a741352af25742655233f59e9",
-    "props-schedule": "7da12bf273eabfb064a98003f621585d6f91baa6f86727d0b391f39d9724a54e",
+    "props-advanced-monthly": "5c2e4f50ed1020b35f4deff1419e1fc61ee64f993faed23cec3615d2369fcafc",
+    "props-schedule": "6d73e27a839912b37fb766212946282ffd03584c3b6c5cb008c438dc6176e597",
     "props-schedule-idle": "1bfd2ab6e263961571c19b17496b6501c3eed1d272375129f9e9c5b8843a3f9b",
+    "props-schedule-nth": "aa553d8959c5a09bdb37ec3cd01c35bd58d7c058cd1575992251b5cd5ab9093a",
     "props-settings": "e7be053eca1ae67708908d955821857d71547182f927d655021f4420747f8c8e",
     "props-task": "20b3a86de1d2166f56ef1e2fe794774b612ab8e0f762f8fbc5e85c74e597c879",
     "wizard-finish": "373e0da66c10c02f24abd210062cc1376d50071adad9063ba5a759bf66c3622e",

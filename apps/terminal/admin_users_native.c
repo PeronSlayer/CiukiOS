@@ -332,11 +332,9 @@ static int startup_disk(void *ctx, unsigned drive)
 }
 
 /* ---- Scheduled Tasks (schedtask_main.c load/save) ---- */
-static int schedule_load(void *ctx, char *text, size_t cap, size_t *length)
+static int read_path(const char *path, char *text, size_t cap, size_t *length)
 {
-    (void)ctx;
-    char path[320];
-    int fd = open(ss_session_path(path, sizeof(path)), O_RDONLY | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -errno;
     size_t done = 0; int e = 0;
     while (done < cap) {
@@ -350,11 +348,10 @@ static int schedule_load(void *ctx, char *text, size_t cap, size_t *length)
     if (e) return e;
     *length = done; return 0;
 }
-static int schedule_save(void *ctx, const char *text, size_t length)
+static int write_path(const char *path, const char *text, size_t length)
 {
-    (void)ctx;
-    char path[320], temp[336];
-    snprintf(temp, sizeof(temp), "%s.tmp", ss_session_path(path, sizeof(path)));
+    char temp[336];
+    snprintf(temp, sizeof(temp), "%s.tmp", path);
     int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
     if (fd < 0) return -errno;
     int e = 0; size_t done = 0;
@@ -372,6 +369,57 @@ static int schedule_save(void *ctx, const char *text, size_t length)
     }
     if (e) unlink(temp);
     return e;
+}
+static int schedule_load(void *ctx, char *text, size_t cap, size_t *length)
+{
+    (void)ctx;
+    char path[320];
+    return read_path(ss_session_path(path, sizeof(path)), text, cap, length);
+}
+static int schedule_save(void *ctx, const char *text, size_t length)
+{
+    (void)ctx;
+    char path[320];
+    return write_path(ss_session_path(path, sizeof(path)), text, length);
+}
+/* fx-schtasks round 2, SCHTASKS /RU: another user's Scheduled Tasks file, <profile root>/Settings/schedule.cfg (the directory
+ * of the profile's desktop.cfg, desktop/personal_dir.h). The profile root comes from the ACCOUNTS service's PROFILE operation
+ * (op 8, generation 0, a version 1 body naming the uid), which the service answers for an administrator caller only; the file
+ * itself is then opened as this caller, so the kernel's access check decides again. */
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static int user_settings_dir(void *ctx, uint32_t uid, char *out, size_t cap)
+{
+    uint8_t body[312], reply[272]; size_t used = 0; int status = 0;
+    memset(body, 0, sizeof(body)); memset(reply, 0, sizeof(reply));
+    body[0] = 1; for (unsigned i = 0; i < 4; i++) body[36 + i] = (uint8_t)(uid >> (8 * i));
+    int e = accounts_call(ctx, 8, 0, body, sizeof(body), reply, sizeof(reply), &used, &status);
+    if (e) return e < 0 ? e : -EIO;
+    if (status) return status < 0 ? status : -status;
+    if (used != sizeof(reply) || rd32(reply) != 1 || rd32(reply + 4) != sizeof(reply) || rd32(reply + 8) != uid || reply[32] != '/') return -EIO;
+    const char *root = (const char *)reply + 32;
+    size_t n = strnlen(root, 64);
+    if (n == 64 || !n) return -EIO;
+    const char *tail = profile_path_tail(root);
+    if (!tail || *tail) return -EIO;                    /* exactly a profile root of either layout */
+    int w = snprintf(out, cap, "%s/Settings", root);
+    return w < 0 || (size_t)w >= cap ? -ENAMETOOLONG : 0;
+}
+static int schedule_load_user(void *ctx, uint32_t uid, char *text, size_t cap, size_t *length)
+{
+    char dir[96], path[128];
+    int e = user_settings_dir(ctx, uid, dir, sizeof(dir));
+    if (e) return e;
+    snprintf(path, sizeof(path), "%s/schedule.cfg", dir);
+    return read_path(path, text, cap, length);
+}
+static int schedule_save_user(void *ctx, uint32_t uid, const char *text, size_t length)
+{
+    char dir[96], path[128];
+    int e = user_settings_dir(ctx, uid, dir, sizeof(dir));
+    if (e) return e;
+    if (mkdir(dir, 0700) && errno != EEXIST) return -errno;       /* a user who never logged on has no Settings folder yet */
+    snprintf(path, sizeof(path), "%s/schedule.cfg", dir);
+    return write_path(path, text, length);
 }
 static int64_t now_minutes(void *ctx)
 {
@@ -392,6 +440,7 @@ static const struct term_users_host native = {
     .programs_list = programs_list, .program_remove = program_remove, .programs_state = programs_state,
     .components = components, .startup_disk = startup_disk,
     .schedule_load = schedule_load, .schedule_save = schedule_save, .now_minutes = now_minutes,
+    .schedule_load_user = schedule_load_user, .schedule_save_user = schedule_save_user, .boot_identity = st_boot_identity,
     .st_load = st_load, .st_save = st_save, .st_add = st_add, .st_remove = st_remove, .st_next = st_next, .st_minutes = st_minutes,
 };
 void term_users_providers(struct term_host *h)

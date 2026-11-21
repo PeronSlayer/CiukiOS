@@ -131,6 +131,8 @@ const char *aw_title(enum aw_page page);
 /* ---- SY-7 Scheduled Tasks and Maintenance Wizard ---- */
 #define ST_MAX 24
 #define ST_COMMAND 96
+#define ST_BOOT 40                 /* boot identity text, with the terminator */
+#define ST_REPEAT_MAX 599940u       /* schtasks /RI and /DU: 9999 hours */
 /* Calendar kinds run at a time of day; the event kinds (fx-schtasks) run on an event of the user's session:
  * ST_AT_START once per boot and ST_AT_LOGON once per session start, both after the desktop is ready, and
  * ST_WHEN_IDLE each time the session has been idle for `idle_trigger` minutes (Windows 98/2000 Task Scheduler
@@ -149,7 +151,20 @@ struct st_task {
     int last_result;
     unsigned conditions, idle_minutes, idle_deadline;
     unsigned idle_trigger;            /* ST_WHEN_IDLE only: minutes without input before it runs, 1..999 (0 for every other kind) */
+    /* fx-schtasks round 2: the rest of the Windows 98 Task Scheduler schedule (Task Scheduler 1.0 TASK_TRIGGER:
+     * DaysInterval, WeeksInterval, MONTHLYDATE/MONTHLYDOW, MinutesInterval, MinutesDuration, KILL_AT_DURATION_END,
+     * end date) and schtasks /MO, /M, /RI, /ET, /DU, /K, /ED. Zero is the default of every field, so a task written
+     * by round 1 reads unchanged. */
+    unsigned interval;                /* DAILY every N days 1..365, WEEKLY every N weeks 1..52, MONTHLY every N months 1..12; 0 reads as 1 */
+    unsigned month_week;              /* MONTHLY: enum st_month_week */
+    unsigned month_mask;              /* MONTHLY: bit 0 January .. bit 11 December; 0 reads as every month */
+    unsigned repeat_minutes;          /* ONCE/DAILY/WEEKLY/MONTHLY: 0 no repetition, else run again every N minutes (1..ST_REPEAT_MAX) */
+    unsigned repeat_duration;         /* minutes the series lasts from its start time, repeat_minutes..ST_REPEAT_MAX (end exclusive) */
+    unsigned repeat_kill;             /* stop the program still running when the series ends */
+    struct st_date end;               /* last day the schedule is in force; year 0 none (calendar kinds other than ONCE) */
+    char boot[ST_BOOT];               /* ST_AT_START: identity of the boot the task was created in or last ran at (st_boot_identity) */
 };
+enum st_month_week { ST_BY_DAY, ST_FIRST, ST_SECOND, ST_THIRD, ST_FOURTH, ST_LAST, ST_LASTDAY };
 #define ST_IDLE 1u
 #define ST_AC_ONLY 2u
 #define ST_STOP_IDLE 4u
@@ -158,12 +173,20 @@ struct st_task {
 struct st_conditions { unsigned idle_minutes; int ac; }; /* ac: 0 battery, 1 AC, 2 unknown */
 int st_allowed(const struct st_task *, const struct st_conditions *);
 int st_is_event(int kind);                                       /* ST_AT_START, ST_AT_LOGON, ST_WHEN_IDLE */
-int st_in_force(const struct st_task *, int64_t now);            /* the day of `now` (local minutes) is on or after the start day */
+int st_in_force(const struct st_task *, int64_t now);            /* the day of `now` (local minutes) is on or after the start day and not after the end day */
+/* The boot's exact identity: CiukiOS's persistent boot counter ("boot-N", the kernel's recovery status as the account
+ * lock and the print spooler use it), a Linux host's boot_id. 0, or -errno when unknown. st_boot_source replaces it in tests. */
+int st_boot_identity(char out[ST_BOOT]);
+extern int (*st_boot_source)(char out[ST_BOOT]);
+/* Newest occurrence at or before `upto` and the end of the repetition series holding `at`, or -1. */
+int64_t st_prev(const struct st_task *t, int64_t upto);
+int64_t st_series_end(const struct st_task *t, int64_t at);
 struct st_store { struct st_task t[ST_MAX]; unsigned count; };
 void st_init(struct st_store *s);
 int64_t st_minutes(struct st_date d, unsigned minute_of_day);   /* since 1970-01-01 00:00 */
 int st_weekday(struct st_date d);                                /* 0 Sunday */
-/* Next occurrence strictly after `after` (minutes), or -1 (never / event kinds / finished once). */
+/* Next occurrence strictly after `after` (minutes), or -1 (never / event kinds / finished once or past its end date). With a
+ * repetition the series of a start day runs from its time, every repeat_minutes while the offset is below repeat_duration. */
 int64_t st_next(const struct st_task *t, int64_t after);
 /* Tasks to launch at `now`: due occurrences since last_run (a missed one runs once), plus the At Start and At Logon
  * tasks in force when `startup` (the session-start event). When idle tasks are never returned here: the service
@@ -252,11 +275,11 @@ struct ss_host {
     int (*manual)(void *, char name[32]); /* pop one explicit Run request, bypass start conditions */
 };
 /* fx-schtasks: the session facts the event triggers need (all optional; ss_service.events NULL means ready, boot unknown).
- * boot_minutes: local time of this boot in minutes since 1970-01-01, or < 0 when unknown (At Start then runs once per service
+ * boot_id: the exact identity of this boot (st_boot_identity), 0, or < 0 when unknown (At Start then runs once per service
  * lifetime). ready: 1 once the session's desktop is ready; At Start, At Logon and When idle wait for it. */
 struct ss_events {
     void *ctx;
-    int64_t (*boot_minutes)(void *);
+    int (*boot_id)(void *, char out[ST_BOOT]);
     int (*ready)(void *);
 };
 struct ss_service {
@@ -266,7 +289,7 @@ struct ss_service {
     size_t saved_length;
     int started, loaded;
     unsigned launched, failed, deferred;
-    struct { char name[32], command[ST_COMMAND]; int token; int64_t when; unsigned conditions, idle_minutes; int stopping, was_idle, was_ac; } running[ST_MAX];
+    struct { char name[32], command[ST_COMMAND]; int token; int64_t when, kill_at; unsigned conditions, idle_minutes; int stopping, was_idle, was_ac; } running[ST_MAX];
     char startup_done[ST_MAX][32]; unsigned startup_count;
     struct { char name[32]; int64_t since, last_run; } waiting[ST_MAX];
     /* fx-schtasks: the At Start and At Logon tasks present when the session's file was first read (name and creation

@@ -28,3 +28,25 @@ Written 2026-11-21 (host evidence only: no QEMU, no image; the guest check is th
 Guest behaviour (the worker thread against the real clock, a real logoff/logon cycle, a reboot), SSH sessions (they
 own no desktop, so no trigger fires for them), and the failures that exist before this change, listed in
 `build/codex/schtasks-report.md` of the lane worktree.
+
+## Round 2 (2026-11-21): boot identity, schedule options, /RU, ONEVENT
+
+Scope: the exact per-boot identity of At startup (`st_boot_identity`, the boot counter of the kernel's recovery status, no new
+ABI), the Windows 98 schedule options (every N days/weeks/months, the Nth weekday, last day, months, repeat every N minutes
+for a duration, stop at the end, end date; SCHTASKS `/SC MINUTE|HOURLY`, `/MO`, `/M`, `/RI`, `/ET`, `/DU`, `/K`, `/ED`), `/RU`
+for an administrator, ONEVENT refused. Design and sources: `docs/design/system-tools.md`, "Event triggers" and "Schedule
+options" (Task Scheduler 1.0 `TASK_TRIGGER`, `schtasks create`).
+
+| Behaviour | Test |
+| --- | --- |
+| every N days/weeks/months from the start date, the Nth and last weekday, last day, months allowed, end date, the repeat series (across midnight, exclusive end, no late slots, series end), validation of every field, `ext=` file lines (only non-default, round trip, damaged lines ignored), boot identity seam | `systools_test.c` `test_schedule_options` |
+| repeat slots through the service, no overlap, stop at the end of the series, no late slot, next day's series | `systools_test.c` `test_repeat_service` |
+| At Start once per boot by the boot stamp (second session, new boot, the same boot after a counter change, clock set back, unknown boot, task created in the boot, stamp written by the run) | `systools_test.c` `test_event_service`, `schedsvc_test.c` `test_events` |
+| `/SC MINUTE\|HOURLY` (default and `/MO`, `/ET` across midnight, `/DU`, `/K`), `/RI` with `/ET`/`/DU`, `/MO` of DAILY, WEEKLY, MONTHLY (numbers, FIRST..LAST with `/D`, LASTDAY with `/M`), `/M`, `/ED`, every refusal, ONEVENT, the boot stamp, `/QUERY` Schedule Type, `/CHANGE` of the series and end date | `terminal_users_test.c` `test_schtasks_options` |
+| `/RU`: an administrator's create, query, change, delete on another user's list, case and `.\user`, oneself, unknown account, SYSTEM, another computer, standard user refused, kernel refusal (`EACCES`), audit lines (`for=`) | `terminal_users_test.c` `test_schtasks_owner` |
+| Advanced Schedule Options page (monthly weekday, last day, every N, end date, repeat, stop, validation, Cancel, kind changes drop foreign options, boot stamp on a change to At startup and in the wizard) | `schedtask_test.c`; frames `props-schedule-nth`, `props-advanced-monthly`, `props-schedule` (re-pinned) |
+| Italian catalogs | `scripts/l10n.py check` |
+
+Not covered: the guest (real boot counter after a reboot, a real series against the clock, a real `/RU` write into another
+profile under the kernel's access check, the accounts service's PROFILE answer over the LOGON link); the Advanced page
+has no months list (a SCHTASKS option with no Windows 98 control).

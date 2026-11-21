@@ -407,7 +407,7 @@ static void test_service(void)
     puts("PASS G30 scheduler service");
 }
 /* ---- fx-schtasks: At Logon, At Start (once per boot) and When idle ---- */
-struct evfake { int64_t now; char file[SS_TEXT]; int have, load_error, saves; char launched[16][96]; unsigned count; unsigned idle; int ready; int64_t boot; };
+struct evfake { int64_t now; char file[SS_TEXT]; int have, load_error, saves; char launched[16][96]; unsigned count; unsigned idle; int ready; char boot[ST_BOOT]; };
 static int ef_load(void *c, char *t, size_t cap, size_t *n)
 { struct evfake *f = c; if (f->load_error) return f->load_error; if (!f->have) return -ENOENT; *n = strlen(f->file); assert(*n < cap); memcpy(t, f->file, *n); return 0; }
 static int ef_save(void *c, const char *t, size_t n) { struct evfake *f = c; f->saves++; memcpy(f->file, t, n); f->file[n] = 0; f->have = 1; return 0; }
@@ -416,7 +416,7 @@ static int ef_launch(void *c, const char *p, const char *a)
 static int64_t ef_now(void *c) { return ((struct evfake *)c)->now; }
 static void ef_conditions(void *c, struct st_conditions *v) { struct evfake *f = c; v->idle_minutes = f->idle; v->ac = 2; }
 static int ef_ready(void *c) { return ((struct evfake *)c)->ready; }
-static int64_t ef_boot(void *c) { return ((struct evfake *)c)->boot; }
+static int ef_boot(void *c, char out[ST_BOOT]) { struct evfake *f = c; if (!f->boot[0]) return -ENOENT; strcpy(out, f->boot); return 0; }
 static struct st_task event_task(const char *name, int kind, unsigned idle_trigger, int64_t created)
 {
     struct st_task t = task(name, kind, 0, (struct st_date){ 1970, 1, 1 }, created);
@@ -454,7 +454,7 @@ static void test_event_store(void)
 }
 static void test_event_service(void)
 {
-    struct evfake f; memset(&f, 0, sizeof(f)); f.now = 100000; f.ready = 0; f.boot = -1;
+    struct evfake f; memset(&f, 0, sizeof(f)); f.now = 100000; f.ready = 0;
     struct st_store s; st_init(&s);
     struct st_task a = event_task("login", ST_AT_LOGON, 0, f.now - 500), b = event_task("boot", ST_AT_START, 0, f.now - 500), c = event_task("away", ST_WHEN_IDLE, 10, f.now - 500);
     assert(st_add(&s, &a) == 0 && st_add(&s, &b) == 0 && st_add(&s, &c) == 0 && st_save(&s, f.file, sizeof(f.file)) > 0); f.have = 1;
@@ -478,29 +478,40 @@ static void test_event_service(void)
     svc.store.t[2].enabled = 1;
     /* the idle trigger still obeys the task's other start conditions */
     struct st_store cs; st_init(&cs); struct st_task ac = event_task("battery", ST_WHEN_IDLE, 1, 5); ac.conditions = ST_AC_ONLY;
-    assert(st_add(&cs, &ac) == 0); struct evfake g; memset(&g, 0, sizeof(g)); g.now = 700; g.ready = 1; g.boot = -1; g.idle = 5; assert(st_save(&cs, g.file, sizeof(g.file)) > 0); g.have = 1;
+    assert(st_add(&cs, &ac) == 0); struct evfake g; memset(&g, 0, sizeof(g)); g.now = 700; g.ready = 1; g.idle = 5; assert(st_save(&cs, g.file, sizeof(g.file)) > 0); g.have = 1;
     struct ss_host hg = { &g, ef_now, ef_load, ef_save, ef_launch, ef_conditions, NULL, NULL, NULL };
     struct ss_events eg = { &g, ef_boot, ef_ready }; struct ss_service sg; memset(&sg, 0, sizeof(sg)); sg.events = &eg;
     assert(ss_poll(&sg, &hg) == 0 && g.count == 0);                                  /* AC only is not met while the power source is unknown */
     puts("PASS fx-schtasks service: logon and startup events once the desktop is ready, idle period rule");
-    /* once per boot: the second session of the same boot runs At Logon again but not At Start */
-    f.boot = f.now - 300;                                                            /* booted 300 minutes ago; the tasks were created 500 ago */
+    /* once per boot: the task carries the identity of the boot it last ran at (or was created in) */
+    struct st_store stamped; st_load(&stamped, f.file);
+    assert(!stamped.t[1].boot[0] && stamped.t[1].last_run == f.now);                 /* the unknown-boot session stamped nothing */
+    snprintf(stamped.t[1].boot, ST_BOOT, "boot-A"); assert(st_save(&stamped, f.file, sizeof(f.file)) > 0);
+    strcpy(f.boot, "boot-A");
     struct ss_service second; memset(&second, 0, sizeof(second)); second.events = &ev;
     f.idle = 0; f.count = 0;
-    assert(ss_poll(&second, &h) == 1 && f.count == 1 && !strcmp(f.launched[0], "login|"));   /* boot ran at f.now, after this boot began */
+    assert(ss_poll(&second, &h) == 1 && f.count == 1 && !strcmp(f.launched[0], "login|"));   /* the second session of boot A: At Start ran in it */
     assert(ss_poll(&second, &h) == 0);
-    /* a new boot runs At Start again */
-    f.now += 1000; f.boot = f.now - 5; f.count = 0;
+    /* a new boot runs At Start again, and the file records the boot */
+    f.now += 1000; strcpy(f.boot, "boot-B"); f.count = 0;
     struct ss_service third; memset(&third, 0, sizeof(third)); third.events = &ev;
     assert(ss_poll(&third, &h) == 2 && f.count == 2 && !strcmp(f.launched[0], "login|") && !strcmp(f.launched[1], "boot|"));
-    /* a task created after the boot waits for the next one, At Logon does not care */
-    f.now += 100; f.boot = f.now - 50; struct st_store late; st_load(&late, f.file);
-    late.t[0].created = f.now - 10; late.t[1].created = f.now - 10; late.t[0].last_run = late.t[1].last_run = -1;
-    assert(st_save(&late, f.file, sizeof(f.file)) > 0); f.count = 0;
+    assert(st_load(&stamped, f.file) == 3 && !strcmp(stamped.t[1].boot, "boot-B") && stamped.t[1].last_run == f.now);
+    struct ss_service again; memset(&again, 0, sizeof(again)); again.events = &ev; f.count = 0;
+    assert(ss_poll(&again, &h) == 1 && f.count == 1 && !strcmp(f.launched[0], "login|"));   /* a session later in boot B */
+    /* a task created in this boot (its stamp is the boot's) waits for the next one, At Logon does not care; the clock plays no part */
+    f.now -= 5000; f.count = 0;                                                      /* a clock set back inside the boot */
+    st_load(&stamped, f.file); stamped.t[0].last_run = stamped.t[1].last_run = -1; assert(st_save(&stamped, f.file, sizeof(f.file)) > 0);
     struct ss_service fourth; memset(&fourth, 0, sizeof(fourth)); fourth.events = &ev;
     assert(ss_poll(&fourth, &h) == 1 && f.count == 1 && !strcmp(f.launched[0], "login|"));
+    /* the exact identity, not a clock: boot A again after B (a counter that went back) is a different boot from the task's */
+    strcpy(f.boot, "boot-A"); f.count = 0; struct ss_service fifth; memset(&fifth, 0, sizeof(fifth)); fifth.events = &ev;
+    assert(ss_poll(&fifth, &h) == 2 && f.count == 2);
+    /* a boot that cannot be identified runs At Start once per session and stamps nothing new */
+    f.boot[0] = 0; f.count = 0; struct ss_service unknown; memset(&unknown, 0, sizeof(unknown)); unknown.events = &ev;
+    assert(ss_poll(&unknown, &h) == 2 && f.count == 2);      /* login and boot: nothing says boot A already had its run */
     /* a task added during the session waits for the next logon, one whose start date is ahead waits for it */
-    struct evfake n; memset(&n, 0, sizeof(n)); n.now = 5000; n.ready = 1; n.boot = -1;
+    struct evfake n; memset(&n, 0, sizeof(n)); n.now = 5000; n.ready = 1;
     struct ss_events en = { &n, ef_boot, ef_ready }; struct ss_host hn = { &n, ef_now, ef_load, ef_save, ef_launch, ef_conditions, NULL, NULL, NULL };
     struct ss_service sn; memset(&sn, 0, sizeof(sn)); sn.events = &en;
     assert(ss_poll(&sn, &hn) == 0);                                                  /* no file: an empty session */
@@ -516,7 +527,7 @@ static void test_event_service(void)
     assert(ss_poll(&sn, &hn) == 0 && n.count == 0);
     n.now = st_minutes((struct st_date){ 2030, 1, 1 }, 60); assert(ss_poll(&sn, &hn) == 2 && n.count == 2);   /* in force from that day */
     /* a read that fails once does not cost the session its event tasks */
-    struct evfake r; memset(&r, 0, sizeof(r)); r.now = 5000; r.ready = 1; r.boot = -1; r.load_error = -EIO;
+    struct evfake r; memset(&r, 0, sizeof(r)); r.now = 5000; r.ready = 1; r.load_error = -EIO;
     struct st_store keep; st_init(&keep); struct st_task once = event_task("once", ST_AT_LOGON, 0, 100); assert(st_add(&keep, &once) == 0 && st_save(&keep, r.file, sizeof(r.file)) > 0); r.have = 1;
     struct ss_events er = { &r, ef_boot, ef_ready }; struct ss_host hr = { &r, ef_now, ef_load, ef_save, ef_launch, ef_conditions, NULL, NULL, NULL };
     struct ss_service sr; memset(&sr, 0, sizeof(sr)); sr.events = &er;
@@ -524,10 +535,155 @@ static void test_event_service(void)
     r.load_error = 0; assert(ss_poll(&sr, &hr) == 1 && r.count == 1);
     puts("PASS fx-schtasks service: At Start once per boot, At Logon each session, session snapshot, start date, retried read");
 }
+static struct st_task ktask(const char *name, int kind, unsigned minute, struct st_date start, int64_t created)
+{ struct st_task t = task(name, kind, minute, start, created); t.enabled = 1; return t; }
+static int valid_check(const struct st_task *t) { struct st_store s; st_init(&s); return st_add(&s, t); }
+static int fake_boot(char out[ST_BOOT]) { strcpy(out, "boot-test"); return 0; }
+static int ks_load(void *c, char *t, size_t cap, size_t *n) { return fh_load(c, t, cap, n); }
+static int ks_save(void *c, const char *t, size_t n) { return fh_save(c, t, n); }
+static int64_t ks_now(void *c) { return fh_now(c); }
+static int ks_launch(void *c, const char *p, const char *a) { return fh_launch(c, p, a); }
+struct ksvc { struct fake_host f; int stopped, finished; };
+static int ks_result(void *c, int token, int *r) { (void)token; *r = 0; return ((struct ksvc *)c)->finished; }
+static void ks_stop(void *c, int token) { (void)token; ((struct ksvc *)c)->stopped++; }
+/* ---- fx-schtasks round 2: the Windows 98 schedule options (every N, nth weekday, repeat, end date), boot identity ---- */
+static int64_t at(int y, int m, int d, unsigned hh, unsigned mm) { return st_minutes((struct st_date){ y, m, d }, hh * 60 + mm); }
+static void test_schedule_options(void)
+{
+    struct st_date d23 = { 2026, 10, 23 }, oct1 = { 2026, 10, 1 };       /* a Friday and a Thursday */
+    int64_t t0 = at(2026, 10, 23, 9, 0);
+    /* every N days, counted from the start date */
+    struct st_task three = ktask("three", ST_DAILY, 8 * 60, d23, t0); three.interval = 3;
+    assert(valid_check(&three) == 0 && st_next(&three, t0) == at(2026, 10, 26, 8, 0) && st_next(&three, at(2026, 10, 26, 8, 0)) == at(2026, 10, 29, 8, 0));
+    assert(st_next(&three, t0 - 600) == at(2026, 10, 23, 8, 0));
+    /* every N weeks on chosen days: weeks start on Sunday and count from the start date's week */
+    struct st_task fortnight = ktask("fortnight", ST_WEEKLY, 8 * 60, d23, t0); fortnight.interval = 2; fortnight.weekday_mask = 2 | 32;   /* Monday, Friday */
+    assert(st_next(&fortnight, t0) == at(2026, 11, 2, 8, 0));                                        /* Oct 26 is next week: skipped */
+    assert(st_next(&fortnight, at(2026, 11, 2, 8, 0)) == at(2026, 11, 6, 8, 0));
+    assert(st_next(&fortnight, t0 - 600) == at(2026, 10, 23, 8, 0));                                  /* the start day itself, Friday of week 0 */
+    /* every N months, a day of the month, in the allowed months */
+    struct st_task bimonthly = ktask("bimonthly", ST_MONTHLY, 60, d23, t0); bimonthly.interval = 2; bimonthly.day_of_month = 15;
+    assert(st_next(&bimonthly, t0) == at(2026, 12, 15, 1, 0) && st_next(&bimonthly, at(2026, 12, 15, 1, 0)) == at(2027, 2, 15, 1, 0));
+    struct st_task monthsel = ktask("monthsel", ST_MONTHLY, 0, d23, t0); monthsel.day_of_month = 5; monthsel.month_mask = (1u << 2) | (1u << 8);   /* March, September */
+    assert(st_next(&monthsel, t0) == at(2027, 3, 5, 0, 0) && st_next(&monthsel, at(2027, 3, 5, 0, 0)) == at(2027, 9, 5, 0, 0));
+    /* the first..fourth and the last weekday of the month, and the last day */
+    struct st_task second_sun = ktask("second", ST_MONTHLY, 0, oct1, 0); second_sun.month_week = ST_SECOND; second_sun.weekday_mask = 1;
+    assert(st_next(&second_sun, at(2026, 10, 1, 0, 0) - 1) == at(2026, 10, 11, 0, 0) && st_next(&second_sun, at(2026, 10, 11, 0, 0)) == at(2026, 11, 8, 0, 0));
+    struct st_task fourth_sun = second_sun; fourth_sun.month_week = ST_FOURTH;
+    assert(st_next(&fourth_sun, at(2026, 10, 1, 0, 0) - 1) == at(2026, 10, 25, 0, 0));
+    struct st_task last_fri = second_sun; last_fri.month_week = ST_LAST; last_fri.weekday_mask = 32;
+    assert(st_next(&last_fri, at(2026, 10, 1, 0, 0) - 1) == at(2026, 10, 30, 0, 0) && st_next(&last_fri, at(2026, 10, 30, 0, 0)) == at(2026, 11, 27, 0, 0));
+    struct st_task first_mon = ktask("firstmon", ST_MONTHLY, 0, d23, 0); first_mon.month_week = ST_FIRST; first_mon.weekday_mask = 2; first_mon.month_mask = (1u << 2) | (1u << 8);
+    assert(st_next(&first_mon, t0) == at(2027, 3, 1, 0, 0));
+    struct st_task last_day = ktask("lastday", ST_MONTHLY, 0, oct1, 0); last_day.month_week = ST_LASTDAY; last_day.month_mask = 1u << 1;   /* February */
+    assert(st_next(&last_day, at(2026, 10, 1, 0, 0)) == at(2027, 2, 28, 0, 0) && st_next(&last_day, at(2027, 2, 28, 0, 0)) == at(2028, 2, 29, 0, 0));
+    struct st_task every_last = last_day; every_last.month_mask = 0; every_last.interval = 3;     /* every third month from October: Oct, Jan, Apr */
+    assert(st_next(&every_last, at(2026, 10, 1, 0, 0)) == at(2026, 10, 31, 0, 0) && st_next(&every_last, at(2026, 10, 31, 0, 0)) == at(2027, 1, 31, 0, 0));
+    /* the end date: the last day the schedule is in force */
+    struct st_task ending = ktask("ending", ST_DAILY, 8 * 60, d23, t0); ending.end = (struct st_date){ 2026, 10, 25 };
+    assert(st_next(&ending, at(2026, 10, 24, 9, 0)) == at(2026, 10, 25, 8, 0) && st_next(&ending, at(2026, 10, 25, 9, 0)) == -1);
+    /* a series: 17:00 every 100 minutes for 15 hours (to 08:00, exclusive), each day */
+    int64_t s0 = at(2026, 10, 24, 17, 0);
+    struct st_task series = ktask("series", ST_DAILY, 17 * 60, (struct st_date){ 2026, 10, 24 }, at(2026, 10, 24, 12, 0)); series.repeat_minutes = 100; series.repeat_duration = 900;
+    assert(st_next(&series, at(2026, 10, 24, 12, 0)) == s0 && st_next(&series, s0) == at(2026, 10, 24, 18, 40));
+    assert(st_next(&series, at(2026, 10, 24, 23, 40)) == at(2026, 10, 25, 1, 20));                       /* across midnight */
+    assert(st_next(&series, at(2026, 10, 25, 6, 20)) == at(2026, 10, 25, 17, 0));                        /* 06:20 is the last slot: 08:00 is excluded */
+    assert(st_prev(&series, at(2026, 10, 25, 5, 0)) == at(2026, 10, 25, 4, 40) && st_prev(&series, at(2026, 10, 25, 12, 0)) == at(2026, 10, 25, 6, 20));
+    assert(st_prev(&series, at(2026, 10, 24, 16, 59)) == -1 && st_prev(&series, s0) == s0);
+    assert(st_series_end(&series, at(2026, 10, 25, 1, 20)) == at(2026, 10, 25, 8, 0) && st_series_end(&series, s0) == at(2026, 10, 25, 8, 0));
+    assert(st_series_end(&series, at(2026, 10, 25, 1, 21)) == -1);                                        /* not an occurrence */
+    struct st_store ss; st_init(&ss); assert(st_add(&ss, &series) == 0);
+    unsigned due[ST_MAX];
+    ss.t[0].last_run = s0;
+    assert(st_due(&ss, at(2026, 10, 24, 18, 45), 0, due, ST_MAX) == 1);                                    /* the 18:40 slot, 5 minutes late */
+    ss.t[0].last_run = at(2026, 10, 24, 18, 45);
+    assert(st_due(&ss, at(2026, 10, 24, 18, 50), 0, due, ST_MAX) == 0);                                    /* that slot ran */
+    ss.t[0].last_run = at(2026, 10, 24, 23, 40);
+    assert(st_due(&ss, at(2026, 10, 25, 10, 0), 0, due, ST_MAX) == 0);                                     /* the window is over: the missed 06:20 slot is not run late */
+    assert(st_due(&ss, at(2026, 10, 25, 1, 21), 0, due, ST_MAX) == 1);
+    /* repeat on a one-time task, and the start time's own run is not repeated early */
+    struct st_task once = ktask("once", ST_ONCE, 600, (struct st_date){ 2026, 10, 24 }, t0); once.repeat_minutes = 30; once.repeat_duration = 90;
+    assert(st_next(&once, t0) == at(2026, 10, 24, 10, 0) && st_next(&once, at(2026, 10, 24, 10, 0)) == at(2026, 10, 24, 10, 30) &&
+           st_next(&once, at(2026, 10, 24, 10, 30)) == at(2026, 10, 24, 11, 0) && st_next(&once, at(2026, 10, 24, 11, 0)) == -1);   /* 11:30 is the series' end, excluded */
+    /* validation */
+    struct st_task bad;
+    bad = three; snprintf(bad.name, sizeof(bad.name), "b1"); bad.interval = 366; assert(valid_check(&bad) == -EINVAL);
+    bad = three; snprintf(bad.name, sizeof(bad.name), "b2"); bad.kind = ST_ONCE; assert(valid_check(&bad) == -EINVAL);                 /* every N days is not a one-time schedule */
+    bad = fortnight; snprintf(bad.name, sizeof(bad.name), "b3"); bad.interval = 53; assert(valid_check(&bad) == -EINVAL);
+    bad = bimonthly; snprintf(bad.name, sizeof(bad.name), "b4"); bad.interval = 13; assert(valid_check(&bad) == -EINVAL);
+    bad = three; snprintf(bad.name, sizeof(bad.name), "b5"); bad.month_mask = 1; assert(valid_check(&bad) == -EINVAL);
+    bad = second_sun; snprintf(bad.name, sizeof(bad.name), "b6"); bad.weekday_mask = 3; assert(valid_check(&bad) == -EINVAL);             /* the Nth weekday is one weekday */
+    bad = second_sun; snprintf(bad.name, sizeof(bad.name), "b7"); bad.month_week = 7; assert(valid_check(&bad) == -EINVAL);
+    bad = second_sun; snprintf(bad.name, sizeof(bad.name), "b8"); bad.month_mask = 0x1000; assert(valid_check(&bad) == -EINVAL);
+    bad = series; snprintf(bad.name, sizeof(bad.name), "b9"); bad.repeat_duration = 99; assert(valid_check(&bad) == -EINVAL);              /* the series must be longer than its interval */
+    bad = series; snprintf(bad.name, sizeof(bad.name), "b10"); bad.repeat_minutes = 0; assert(valid_check(&bad) == -EINVAL);             /* a duration needs an interval */
+    bad = three; snprintf(bad.name, sizeof(bad.name), "b11"); bad.repeat_kill = 1; assert(valid_check(&bad) == -EINVAL);                  /* stop at the end needs a series */
+    bad = series; snprintf(bad.name, sizeof(bad.name), "b12"); bad.repeat_minutes = ST_REPEAT_MAX + 1; bad.repeat_duration = ST_REPEAT_MAX + 1; assert(valid_check(&bad) == -EINVAL);
+    bad = event_task("e1", ST_AT_LOGON, 0, 100); bad.repeat_minutes = 10; bad.repeat_duration = 20; assert(valid_check(&bad) == -EINVAL);   /* events do not repeat */
+    bad = event_task("e2", ST_AT_LOGON, 0, 100); bad.end = (struct st_date){ 2030, 1, 1 }; assert(valid_check(&bad) == -EINVAL);
+    bad = event_task("e3", ST_AT_LOGON, 0, 100); snprintf(bad.boot, sizeof(bad.boot), "boot-1"); assert(valid_check(&bad) == -EINVAL);       /* only At Start carries a boot */
+    bad = event_task("e4", ST_AT_START, 0, 100); snprintf(bad.boot, sizeof(bad.boot), "a|b"); assert(valid_check(&bad) == -EINVAL);
+    bad = event_task("e5", ST_AT_START, 0, 100); snprintf(bad.boot, sizeof(bad.boot), "boot-1"); assert(valid_check(&bad) == 0);
+    bad = ending; snprintf(bad.name, sizeof(bad.name), "b13"); bad.end = (struct st_date){ 2026, 10, 22 }; assert(valid_check(&bad) == -EINVAL);   /* ends before it starts */
+    bad = once; snprintf(bad.name, sizeof(bad.name), "b14"); bad.end = (struct st_date){ 2026, 10, 30 }; assert(valid_check(&bad) == -EINVAL);
+    bad = ending; snprintf(bad.name, sizeof(bad.name), "b15"); bad.end = (struct st_date){ 2026, 2, 30 }; assert(valid_check(&bad) == -EINVAL);
+    /* the defaults have one spelling */
+    struct st_store norm; st_init(&norm); bad = three; bad.interval = 1; snprintf(bad.name, sizeof(bad.name), "n1"); bad.kind = ST_DAILY; assert(st_add(&norm, &bad) == 0 && norm.t[0].interval == 0);
+    bad = second_sun; snprintf(bad.name, sizeof(bad.name), "n2"); bad.month_mask = 0xfff; assert(st_add(&norm, &bad) == 0 && norm.t[1].month_mask == 0);
+    /* file format: ext= only for what is not default, round trip, damaged lines ignored */
+    struct st_store all; st_init(&all);
+    struct st_task plain = ktask("plain", ST_DAILY, 60, d23, t0), stamped = event_task("boot", ST_AT_START, 0, 100); snprintf(stamped.boot, sizeof(stamped.boot), "boot-42");
+    ending.repeat_minutes = 15; ending.repeat_duration = 60; ending.repeat_kill = 1; second_sun.month_mask = 1u << 5;
+    assert(st_add(&all, &plain) == 0 && st_add(&all, &three) == 0 && st_add(&all, &second_sun) == 0 && st_add(&all, &ending) == 0 && st_add(&all, &stamped) == 0);
+    char text2[SS_TEXT]; assert(st_save(&all, text2, sizeof(text2)) > 0);
+    assert(!strstr(text2, "ext=plain|") && strstr(text2, "ext=three|3|0|0|0|0|0|-|\n") && strstr(text2, "ext=second|0|2|32|0|0|0|-|\n") &&
+           strstr(text2, "ext=ending|0|0|0|15|60|1|2026-10-25|\n") && strstr(text2, "ext=boot|0|0|0|0|0|0|-|boot-42\n"));
+    struct st_store back; assert(st_load(&back, text2) == 5);
+    for (unsigned i = 0; i < 5; i++) {
+        assert(!strcmp(back.t[i].name, all.t[i].name) && back.t[i].interval == all.t[i].interval && back.t[i].month_week == all.t[i].month_week && back.t[i].month_mask == all.t[i].month_mask);
+        assert(back.t[i].repeat_minutes == all.t[i].repeat_minutes && back.t[i].repeat_duration == all.t[i].repeat_duration && back.t[i].repeat_kill == all.t[i].repeat_kill);
+        assert(back.t[i].end.year == all.t[i].end.year && !strcmp(back.t[i].boot, all.t[i].boot) && st_next(&back.t[i], t0) == st_next(&all.t[i], t0));
+    }
+    char damaged[SS_TEXT]; snprintf(damaged, sizeof(damaged), "task=three|0|1|480|0|0|2026-10-23|%lld|-1|0|/bin/x\next=three|999|0|0|0|0|0|-|\n", (long long)t0);
+    assert(st_load(&back, damaged) == 1 && back.t[0].interval == 0);                                      /* an invalid ext line leaves the task a plain daily one */
+    snprintf(damaged, sizeof(damaged), "task=three|0|1|480|0|0|2026-10-23|%lld|-1|0|/bin/x\next=three|3|0|0\next=ghost|3|0|0|0|0|0|-|\next=three|3x|0|0|0|0|0|-|\n", (long long)t0);
+    assert(st_load(&back, damaged) == 1 && back.t[0].interval == 0);                                      /* short, orphan and non-numeric lines are skipped */
+    /* the boot identity: the test seam, the host's own id */
+    char id[ST_BOOT]; int (*saved_source)(char *) = st_boot_source;
+    st_boot_source = fake_boot; assert(st_boot_identity(id) == 0 && !strcmp(id, "boot-test") && saved_source == NULL);
+    st_boot_source = NULL;
+    int e = st_boot_identity(id); assert((e == 0 && id[0] && strlen(id) < ST_BOOT) || (e < 0 && !id[0]));
+    puts("PASS fx-schtasks round 2: every N days/weeks/months, nth weekday, last day, months, end date, repeat series, boot identity, file format");
+}
+static void test_repeat_service(void)
+{
+    struct st_date day = { 2026, 10, 24 };
+    int64_t base = at(2026, 10, 24, 7, 0);
+    struct st_store s; st_init(&s);
+    struct st_task rep = ktask("every10", ST_DAILY, 8 * 60, day, base); rep.repeat_minutes = 10; rep.repeat_duration = 60; rep.repeat_kill = 1;
+    assert(st_add(&s, &rep) == 0);
+    struct ksvc k; memset(&k, 0, sizeof(k)); k.f.now = at(2026, 10, 24, 8, 0);
+    assert(st_save(&s, k.f.file, sizeof(k.f.file)) > 0); k.f.have_file = 1;
+    struct ss_host h = { &k, ks_now, ks_load, ks_save, ks_launch, NULL, ks_result, ks_stop, NULL };
+    struct ss_service svc; memset(&svc, 0, sizeof(svc));
+    assert(ss_poll(&svc, &h) == 1 && k.f.launch_count == 1);                                              /* 08:00: the series starts */
+    k.finished = 1; k.f.now = at(2026, 10, 24, 8, 3); assert(ss_poll(&svc, &h) == 0 && k.f.launch_count == 1);   /* nothing before 08:10 */
+    k.finished = 0; k.f.now = at(2026, 10, 24, 8, 10); assert(ss_poll(&svc, &h) == 1 && k.f.launch_count == 2);
+    k.f.now = at(2026, 10, 24, 8, 20); assert(ss_poll(&svc, &h) == 0 && k.f.launch_count == 2);          /* still running: no overlap */
+    assert(k.stopped == 0);
+    k.f.now = at(2026, 10, 24, 8, 59); assert(ss_poll(&svc, &h) == 0 && k.stopped == 0);
+    k.f.now = at(2026, 10, 24, 9, 0); assert(ss_poll(&svc, &h) == 0 && k.stopped == 1);                   /* the series' end stops the program */
+    k.f.now = at(2026, 10, 24, 9, 1); assert(ss_poll(&svc, &h) == 0 && k.stopped == 1);                   /* once */
+    /* a slot missed for longer than its interval is not run late, and no stop is asked without the flag */
+    k.finished = 1; k.f.now = at(2026, 10, 24, 12, 0); assert(ss_poll(&svc, &h) == 0 && k.f.launch_count == 2);
+    k.f.now = at(2026, 10, 25, 8, 4); assert(ss_poll(&svc, &h) == 1 && k.f.launch_count == 3);          /* the next day's series */
+    puts("PASS fx-schtasks round 2 service: repeat slots, no overlap, stop at the end of the series, no late slots");
+}
 int main(void)
 {
     test_sysinfo(); test_meter(); test_monitor(); test_devices(); test_wizard(); test_scheduler(); test_maintenance();
     test_sources(); test_profiles(); test_performance(); test_service(); test_event_store(); test_event_service();
+    test_schedule_options(); test_repeat_service();
     puts("PASS G30 system tools");
     return 0;
 }

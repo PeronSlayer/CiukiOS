@@ -293,7 +293,7 @@ reason.
 | Windows Setup / Startup Disk | components, startup disk | `SETUP COMPONENTS [LIST \| INSTALL id \| REMOVE id]`, `SETUP STARTDISK [A:] [/Y]` | fx-sshcmd | `components.c` (CD check included), `cp_startup_disk` |
 | Update | stage, status, confirm, cancel, rollback, trial | `ciuki-update …` | existing | update lane (call 99) |
 | Services | list, configuration, start, stop, start type | `SC QUERY [name \| state= all]`, `SC QC`, `SC START`, `SC STOP`, `SC CONFIG name start= …` | fx-sshcmd | process list and the SYSTEM service records; Server service through the Network applet's provider |
-| Scheduled Tasks | list, create, delete, run, change | `SCHTASKS [/QUERY] \| /CREATE \| /DELETE \| /RUN \| /CHANGE` | fx-sshcmd | Scheduled Tasks' file and the task store of `apps/systools/sched.c` |
+| Scheduled Tasks | list, create, delete, run, change, another user's list (`/RU`) | `SCHTASKS [/QUERY] \| /CREATE \| /DELETE \| /RUN \| /CHANGE` | fx-sshcmd | Scheduled Tasks' file and the task store of `apps/systools/sched.c` |
 | Event / boot logs | view logs | `ciuki-logs [list\|boot\|boot1\|boot2\|ssh\|name]` | existing | Event Viewer service (call 99 `CIUKI_RECOVERY_LOG`) |
 | Registry Editor | query, add, delete, import, export | `REG` | existing | `sdk/libreg` |
 | Registry Checker, System File Checker | backup/restore registry, verify files | `SCANREG`, `SFC` | existing | `apps/sysrecovery` |
@@ -847,7 +847,10 @@ Open points after round 3 (2026-11-21):
   kinds in `apps/systools/sched.c` and in the scheduler service first. They are a feature of
   the store, not of the command. (fx-schtasks, 2026-11-21: ONLOGON and ONIDLE `/I minutes` are
   in the store, the service, the GUI and the command, and ONSTART runs once per boot; see
-  `system-tools.md`, "Event triggers". MINUTE, HOURLY and ONEVENT remain open.)
+  `system-tools.md`, "Event triggers". Round 2, same day: MINUTE and HOURLY (a daily series, `/MO`, `/RI`, `/ET`,
+  `/DU`, `/K`), `/MO` for DAILY, WEEKLY and MONTHLY, `/M`, `/ED` and `/RU` for an administrator are in the store, the
+  service and the command; ONEVENT is a Windows Vista event-log trigger with no Windows 98 counterpart and is refused
+  with a message; see "Schedule options".)
 - **6.7** After the merge with wt/beta-img53L, `SCANDISK`, `CHKDSK`, `DEFRAG`, `DISKPART`
   and `FSUTIL` print their own `/?` text (fx-sshdisk). `admin.c` no longer has a SCANDISK row,
   so the table and the command cannot disagree.

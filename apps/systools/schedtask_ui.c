@@ -26,6 +26,9 @@ enum {
     P_KIND_LABEL = 120, P_KIND0 = 121 /* 121..127, one per st_kind */, P_TIME_LABEL = 130, P_TIME, P_DATE_LABEL, P_DATE, P_DAY_LABEL, P_DAY,
     P_DAYS0 = 140 /* 140..146 */, P_IDLE_TRIG_LABEL = 147, P_IDLE_TRIG, P_NEXT = 150,
     P_LAST = 160, P_RESULT, P_STATE, P_NOTE, P_IDLE, P_IDLE_MIN, P_AC, P_STOP_IDLE, P_STOP_BATTERY, P_IDLE_DEADLINE,
+    P_ADVANCED = 149,
+    PA_TITLE = 400, PA_END_LABEL, PA_END, PA_EVERY_LABEL, PA_EVERY, PA_UNIT, PA_REPEAT, PA_RI_LABEL, PA_RI, PA_FOR_LABEL, PA_FOR, PA_KILL, PA_OK, PA_CANCEL, PA_HINT,
+    PA_MODE0 = 440 /* 440..442 */, PA_NTH0 = 450 /* 450..454 */, PA_WDAY0 = 460 /* 460..466 */,
     C_OPEN = 200, C_RUN, C_DELETE, C_PROPS, C_EXIT, C_MAINT, C_LOG, C_ABOUT,
     D_INFO = 300, D_DELETE,
     T_REFRESH = 1
@@ -82,23 +85,41 @@ int stui_parse_date(const char *text, struct st_date *date)
     if (y < 1970 || y > 2999 || m < 1 || m > 12 || d < 1 || d > mdays(y, m)) return -EINVAL;
     *date = (struct st_date){ y, m, d }; return 0;
 }
+/* "Every 3 days at 09:00", "The second Sunday of every month at 09:00", "Daily at 09:00, repeating every 20 minutes for 900 minutes" */
 void stui_describe(const struct st_task *t, char *out, size_t cap)
 {
+    static const char *const nth[] = { "", N_("first"), N_("second"), N_("third"), N_("fourth"), N_("last") };
     char at[16]; snprintf(at, sizeof(at), "%02u:%02u", t->minute_of_day / 60, t->minute_of_day % 60);
     switch (t->kind) {
-    case ST_DAILY: snprintf(out, cap, _("Daily at %s"), at); break;
+    case ST_DAILY:
+        if (t->interval > 1) snprintf(out, cap, _("Every %u days at %s"), t->interval, at); else snprintf(out, cap, _("Daily at %s"), at);
+        break;
     case ST_WEEKLY: {
         char days[48] = ""; size_t n = 0;
         for (int i = 0; i < 7; i++) if (t->weekday_mask & (1u << i))
             n += (size_t)snprintf(days + n, sizeof(days) - n, "%s%.3s", n ? ", " : "", _(day_names[i]));
-        snprintf(out, cap, _("Weekly on %s at %s"), days, at); break;
+        if (t->interval > 1) snprintf(out, cap, _("Every %u weeks on %s at %s"), t->interval, days, at); else snprintf(out, cap, _("Weekly on %s at %s"), days, at);
+        break;
     }
-    case ST_MONTHLY: snprintf(out, cap, _("Monthly on day %u at %s"), t->day_of_month, at); break;
+    case ST_MONTHLY:
+        if (t->month_week >= ST_FIRST && t->month_week <= ST_LAST) {
+            int d = 0; while (d < 6 && !(t->weekday_mask & (1u << d))) d++;
+            if (t->interval > 1) snprintf(out, cap, _("The %s %s of every %u months at %s"), _(nth[t->month_week]), _(day_names[d]), t->interval, at);
+            else snprintf(out, cap, _("The %s %s of every month at %s"), _(nth[t->month_week]), _(day_names[d]), at);
+        } else if (t->month_week == ST_LASTDAY) {
+            if (t->interval > 1) snprintf(out, cap, _("The last day of every %u months at %s"), t->interval, at); else snprintf(out, cap, _("The last day of every month at %s"), at);
+        } else if (t->interval > 1) snprintf(out, cap, _("Day %u of every %u months at %s"), t->day_of_month, t->interval, at);
+        else snprintf(out, cap, _("Monthly on day %u at %s"), t->day_of_month, at);
+        break;
     case ST_ONCE: snprintf(out, cap, _("Once on %04d-%02d-%02d at %s"), t->start.year, t->start.month, t->start.day, at); break;
     case ST_AT_LOGON: snprintf(out, cap, _("At logon")); break;
     case ST_WHEN_IDLE: snprintf(out, cap, P_("When idle for %u minute", "When idle for %u minutes", t->idle_trigger), t->idle_trigger); break;
     default: snprintf(out, cap, _("At system startup")); break;
     }
+    size_t used = strlen(out);
+    if (t->repeat_minutes && used < cap) snprintf(out + used, cap - used, _(", repeating every %u minutes for %u minutes"), t->repeat_minutes, t->repeat_duration);
+    used = strlen(out);
+    if (t->end.year && used < cap) snprintf(out + used, cap - used, _(", until %04d-%02d-%02d"), t->end.year, t->end.month, t->end.day);
 }
 void stui_next_text(const struct st_task *t, int64_t now, char *out, size_t cap)
 {
@@ -257,10 +278,10 @@ static void fill_rows(struct stui *s)
     s->rows[0].icon16 = du_icon_argb(du_icon_name("action:add"), 16);
     for (unsigned i = 0; i < s->store.count; i++) {
         const struct st_task *t = &s->store.t[i];
-        char (*c)[48] = s->cells[i + 1];
+        char (*c)[STUI_CELL] = s->cells[i + 1];
         char program[48], argument[161], when[24];
         snprintf(c[0], 48, "%s", t->name);
-        stui_describe(t, c[1], 48);
+        stui_describe(t, c[1], STUI_CELL);
         stui_next_text(t, s->now, c[2], 48);
         if (t->last_run >= 0) { stui_format_minutes(when, sizeof(when), t->last_run); snprintf(c[3], 48, "%s", when); }
         else snprintf(c[3], 48, _("Never"));
@@ -393,6 +414,12 @@ static int fill_schedule(struct stui *s, struct st_task *t, int kind, const char
 {
     t->kind = kind; t->weekday_mask = 0; t->day_of_month = 0; t->minute_of_day = 0; t->idle_trigger = 0;
     t->start = (struct st_date){ 1970, 1, 1 };
+    /* The options of Advanced Schedule Options belong to the calendar kinds they were set for. */
+    if (kind != ST_DAILY && kind != ST_WEEKLY && kind != ST_MONTHLY) t->interval = 0;
+    if (kind != ST_MONTHLY) { t->month_week = 0; t->month_mask = 0; }
+    if (st_is_event(kind)) { t->repeat_minutes = t->repeat_duration = t->repeat_kill = 0; }
+    if (st_is_event(kind) || kind == ST_ONCE) memset(&t->end, 0, sizeof(t->end));
+    if (kind != ST_AT_START) memset(t->boot, 0, sizeof(t->boot));
     if (kind == ST_WHEN_IDLE) {
         char *end; long v = strtol(idle, &end, 10);
         if (!*idle || *end || v < 1 || v > 999) { warn(s, _("The idle time must be a number of minutes from 1 to 999.")); return -1; }
@@ -407,7 +434,11 @@ static int fill_schedule(struct stui *s, struct st_task *t, int kind, const char
         t->weekday_mask = mask & 0x7f;
         if (!t->weekday_mask) { warn(s, _("Select at least one day of the week.")); return -1; }
     }
-    if (kind == ST_MONTHLY) {
+    if (kind == ST_MONTHLY && t->month_week >= ST_FIRST && t->month_week <= ST_LAST) {
+        t->weekday_mask = mask & 0x7f;                 /* the Nth weekday: the weekday set on the Advanced page */
+        if (__builtin_popcount(t->weekday_mask) != 1) { warn(s, _("Choose one weekday on the Advanced page.")); return -1; }
+    } else if (kind == ST_MONTHLY && t->month_week == ST_LASTDAY) t->day_of_month = 0;
+    else if (kind == ST_MONTHLY) {
         char *end; long v = strtol(day, &end, 10);
         if (!*day || *end || v < 1 || v > 31) { warn(s, _("The day of the month must be a number from 1 to 31. Months with fewer days run on their last day.")); return -1; }
         t->day_of_month = (unsigned)v;
@@ -452,6 +483,7 @@ static void wizard_task(struct stui *s, struct st_task *t)
     t->idle_trigger = t->kind == ST_WHEN_IDLE ? (unsigned)atoi(s->wiz.idle) : 0;
     if (t->kind != ST_WEEKLY) t->weekday_mask = 0;
     if (t->kind != ST_MONTHLY) t->day_of_month = 0;
+    if (t->kind == ST_AT_START) (void)st_boot_identity(t->boot);   /* created in this boot: it first runs at the next one */
 }
 static void wizard_summary(struct stui *s, char *out, size_t cap)
 {
@@ -653,7 +685,8 @@ static void props_visibility(struct stui *s)
     struct { int id, show; } rules[] = {
         { P_TIME_LABEL, !st_is_event(k) }, { P_TIME, !st_is_event(k) }, { P_DATE_LABEL, !st_is_event(k) }, { P_DATE, !st_is_event(k) },
         { P_IDLE_TRIG_LABEL, k == ST_WHEN_IDLE }, { P_IDLE_TRIG, k == ST_WHEN_IDLE },
-        { P_DAY_LABEL, k == ST_MONTHLY }, { P_DAY, k == ST_MONTHLY } };
+        { P_DAY_LABEL, k == ST_MONTHLY && p->task.month_week == ST_BY_DAY }, { P_DAY, k == ST_MONTHLY && p->task.month_week == ST_BY_DAY },
+        { P_ADVANCED, !st_is_event(k) } };
     for (unsigned i = 0; i < sizeof(rules) / sizeof(rules[0]); i++) { struct du_widget *w = du_get(s->ui, rules[i].id); if (w && p->tab == 1) w->hidden = !rules[i].show; }
     for (int d = 0; d < 7; d++) { struct du_widget *w = du_get(s->ui, P_DAYS0 + d); if (w && p->tab == 1) w->hidden = k != ST_WEEKLY; }
     struct du_widget *dl = du_get(s->ui, P_DATE_LABEL);
@@ -680,10 +713,13 @@ static void props_texts(struct stui *s)
     char status[48]; stui_status_text(t, status, sizeof(status));
     snprintf(text, sizeof(text), _("Status: %s"), status); sysui_text(s->ui, P_STATE, text);
 }
+static void build_advanced(struct stui *s);
+static void props_collect(struct stui *s);
 static void build_props(struct stui *s)
 {
     struct stui_props *p = &s->props;
     reset(s, 0); s->mode = STUI_PROPS;
+    if (p->advanced) { build_advanced(s); return; }
     memcpy(s->tab_items, (struct du_item[3]){ { .text = { _("Task") } }, { .text = { _("Schedule") } }, { .text = { _("Settings") } } }, sizeof(s->tab_items));
     struct du_widget *tabs = add(s, DU_TABS, P_TABS, 6, 6, STUI_W - 12, 326, "");
     tabs->items = s->tab_items; tabs->count = 3; tabs->active = (unsigned)p->tab;
@@ -712,6 +748,7 @@ static void build_props(struct stui *s)
         struct du_widget *c = add(s, DU_CHECKBOX, P_DAYS0 + d, 260 + (d % 2) * 140, 138 + (d / 2) * 24, 130, 20, _(day_names[d]));
         c->value = (p->task.weekday_mask >> d) & 1;
     }
+    add(s, DU_BUTTON, P_ADVANCED, 24, 284, 110, 24, C_("dialog:schedtask properties", "Ad&vanced..."));
     add(s, DU_LABEL, P_NEXT, 24, 250, 512, 16, "");
     add(s, DU_LABEL, P_LAST, 24, 52, 512, 16, "");
     add(s, DU_LABEL, P_RESULT, 24, 76, 512, 16, "");
@@ -728,6 +765,116 @@ static void build_props(struct stui *s)
     add(s, DU_LABEL, P_NOTE + 20, 24, 294, 540, 16, _("One time only tasks are disabled after starting; the exit result is retained."));
     props_texts(s); props_visibility(s);
     du_focus(s->ui, p->tab == 0 ? P_RUN : p->tab == 1 ? P_KIND0 + p->task.kind : P_TABS);
+}
+/* ---- Advanced Schedule Options (Windows 98 Task Scheduler: Start/End date, repeat task, every N, the Nth weekday) ---- */
+static unsigned every_limit(int kind) { return kind == ST_DAILY ? 365 : kind == ST_WEEKLY ? 52 : kind == ST_MONTHLY ? 12 : 0; }
+static void advanced_fill(struct stui *s)
+{
+    struct stui_props *p = &s->props; const struct st_task *t = &p->task;
+    snprintf(p->every, sizeof(p->every), "%u", t->interval ? t->interval : 1);
+    if (t->end.year) put_date(p->end, t->end); else p->end[0] = 0;
+    snprintf(p->repeat_every, sizeof(p->repeat_every), "%u", t->repeat_minutes ? t->repeat_minutes : 10);
+    unsigned d = t->repeat_duration ? t->repeat_duration : 60;
+    snprintf(p->repeat_for, sizeof(p->repeat_for), "%u:%02u", d / 60, d % 60);
+}
+static void advanced_enable(struct stui *s)
+{
+    int mode = widget_value(s, PA_MODE0) ? 0 : widget_value(s, PA_MODE0 + 1) ? 1 : 2, on = widget_value(s, PA_REPEAT);
+    for (int i = 0; i < 5; i++) { struct du_widget *w = du_get(s->ui, PA_NTH0 + i); if (w) w->disabled = mode != 1; }
+    for (int i = 0; i < 7; i++) { struct du_widget *w = du_get(s->ui, PA_WDAY0 + i); if (w) w->disabled = mode != 1; }
+    static const int ids[] = { PA_RI_LABEL, PA_RI, PA_FOR_LABEL, PA_FOR, PA_KILL };
+    for (unsigned i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) { struct du_widget *w = du_get(s->ui, ids[i]); if (w) w->disabled = !on; }
+    s->ui->dirty = 1;
+}
+static void build_advanced(struct stui *s)
+{
+    struct stui_props *p = &s->props; const struct st_task *t = &p->task;
+    static const char *const nth[5] = { N_("First"), N_("Second"), N_("Third"), N_("Fourth"), N_("Last") };
+    char text[96];
+    add(s, DU_LABEL, PA_TITLE, 24, 14, 580, 16, C_("dialog:schedtask advanced", "Advanced Schedule Options"));
+    add(s, DU_LABEL, PA_END_LABEL, 24, 52, 300, 16, C_("dialog:schedtask advanced", "&End date (YYYY-MM-DD, empty for none):"));
+    add(s, DU_EDIT, PA_END, 330, 48, 110, 22, p->end);
+    if (every_limit(t->kind)) {
+        add(s, DU_LABEL, PA_EVERY_LABEL, 24, 84, 120, 16, C_("dialog:schedtask advanced", "Run ev&ery:"));
+        add(s, DU_EDIT, PA_EVERY, 150, 80, 50, 22, p->every);
+        add(s, DU_LABEL, PA_UNIT, 208, 84, 120, 16, t->kind == ST_DAILY ? _("days") : t->kind == ST_WEEKLY ? _("weeks") : _("months"));
+    }
+    if (t->kind == ST_MONTHLY) {
+        int mode = t->month_week == ST_BY_DAY ? 0 : t->month_week == ST_LASTDAY ? 2 : 1;
+        static const char *const modes[3] = { N_("On the day of the month on the Schedule page"), N_("On the weekday at right"), N_("On the last day of the month") };
+        for (int i = 0; i < 3; i++) { struct du_widget *r = add(s, DU_RADIO, PA_MODE0 + i, 24, 116 + i * 24, 270, 20, C_("dialog:schedtask advanced", modes[i])); r->total = 1; r->value = i == mode; }
+        int chosen = t->month_week >= ST_FIRST && t->month_week <= ST_LAST ? (int)t->month_week - 1 : 0, day = 0;
+        while (day < 6 && !(t->weekday_mask & (1u << day))) day++;
+        for (int i = 0; i < 5; i++) { struct du_widget *r = add(s, DU_RADIO, PA_NTH0 + i, 320, 116 + i * 22, 90, 20, C_("dialog:schedtask advanced", nth[i])); r->total = 2; r->value = i == chosen; }
+        for (int i = 0; i < 7; i++) { struct du_widget *r = add(s, DU_RADIO, PA_WDAY0 + i, 430, 116 + i * 22, 130, 20, _(day_names[i])); r->total = 3; r->value = i == day; }
+    }
+    add(s, DU_CHECKBOX, PA_REPEAT, 24, 276, 130, 20, C_("dialog:schedtask advanced", "&Repeat task"))->value = t->repeat_minutes != 0;
+    add(s, DU_LABEL, PA_RI_LABEL, 162, 280, 46, 16, C_("dialog:schedtask advanced", "every"));
+    add(s, DU_EDIT, PA_RI, 210, 276, 64, 22, p->repeat_every);
+    add(s, DU_LABEL, PA_FOR_LABEL, 282, 280, 190, 16, C_("dialog:schedtask advanced", "minutes, for (hh:mm):"));
+    add(s, DU_EDIT, PA_FOR, 478, 276, 80, 22, p->repeat_for);
+    add(s, DU_CHECKBOX, PA_KILL, 24, 306, 520, 20, C_("dialog:schedtask advanced", "&Stop the task when the repetition ends"))->value = t->repeat_kill;
+    snprintf(text, sizeof(text), _("Task: %s"), t->name);
+    add(s, DU_LABEL, PA_HINT, 24, 346, 380, 16, text);
+    add(s, DU_BUTTON, PA_OK, STUI_W - 176, 346, 80, 24, "OK");
+    add(s, DU_BUTTON, PA_CANCEL, STUI_W - 88, 346, 80, 24, _("Cancel"));
+    advanced_enable(s);
+    du_focus(s->ui, PA_END);
+}
+/* 1 applied, 0 refused (message shown). */
+static int advanced_apply(struct stui *s)
+{
+    struct stui_props *p = &s->props; struct st_task t = p->task;
+    char *end; unsigned long v;
+    snprintf(p->end, sizeof(p->end), "%s", widget_text(s, PA_END)); trim(p->end);
+    if (!p->end[0]) memset(&t.end, 0, sizeof(t.end));
+    else {
+        struct st_date start;
+        if (stui_parse_date(p->end, &t.end)) { warn(s, _("The date must be typed as YYYY-MM-DD, for example 2026-10-24, and must exist in the calendar (years 1970 to 2999).")); return 0; }
+        if (!stui_parse_date(p->date, &start) && st_minutes(t.end, 0) < st_minutes(start, 0)) { warn(s, _("The end date cannot be before the start date.")); return 0; }
+    }
+    if (every_limit(t.kind)) {
+        const char *text = widget_text(s, PA_EVERY);
+        v = strtoul(text, &end, 10);
+        if (!*text || *end || v < 1 || v > every_limit(t.kind)) { warn(s, t.kind == ST_DAILY ? _("Run every needs a number of days from 1 to 365.") : t.kind == ST_WEEKLY ? _("Run every needs a number of weeks from 1 to 52.") : _("Run every needs a number of months from 1 to 12.")); return 0; }
+        t.interval = (unsigned)v; snprintf(p->every, sizeof(p->every), "%s", text);
+    }
+    if (t.kind == ST_MONTHLY) {
+        if (widget_value(s, PA_MODE0)) t.month_week = ST_BY_DAY;
+        else if (widget_value(s, PA_MODE0 + 2)) t.month_week = ST_LASTDAY;
+        else {
+            int nth = 0, day = 0;
+            for (int i = 0; i < 5; i++) if (widget_value(s, PA_NTH0 + i)) nth = i;
+            for (int i = 0; i < 7; i++) if (widget_value(s, PA_WDAY0 + i)) day = i;
+            t.month_week = (unsigned)nth + ST_FIRST; t.weekday_mask = 1u << day;
+        }
+    }
+    if (widget_value(s, PA_REPEAT)) {
+        const char *every = widget_text(s, PA_RI), *length = widget_text(s, PA_FOR); unsigned h, m; char tail;
+        v = strtoul(every, &end, 10);
+        if (!*every || *end || v < 1 || v > ST_REPEAT_MAX) { warn(s, _("Repeat every needs a number of minutes from 1 to 599940.")); return 0; }
+        t.repeat_minutes = (unsigned)v;
+        if (sscanf(length, "%u:%u%c", &h, &m, &tail) != 2 || h > 9999 || m > 59 || (unsigned long)h * 60 + m > ST_REPEAT_MAX || (unsigned long)h * 60 + m < 1) {
+            warn(s, _("The duration must be typed as hours and minutes, HH:MM, from 0:01 to 9999:59.")); return 0;
+        }
+        t.repeat_duration = h * 60 + m;
+        if (t.repeat_duration < t.repeat_minutes) { warn(s, _("The duration must be longer than the repeat interval.")); return 0; }
+        t.repeat_kill = widget_value(s, PA_KILL) ? 1 : 0;
+        snprintf(p->repeat_every, sizeof(p->repeat_every), "%s", every); snprintf(p->repeat_for, sizeof(p->repeat_for), "%s", length);
+    } else { t.repeat_minutes = t.repeat_duration = t.repeat_kill = 0; }
+    p->task = t;
+    return 1;
+}
+static void advanced_open(struct stui *s)
+{
+    props_collect(s);
+    s->props.advanced = 1; advanced_fill(s);
+    build_props(s);
+}
+static void advanced_close(struct stui *s)
+{
+    s->props.advanced = 0; s->props.tab = 1;
+    build_props(s);
 }
 void stui_open_props(struct stui *s, const char *name)
 {
@@ -752,8 +899,10 @@ static void props_collect(struct stui *s)
         snprintf(p->time, sizeof(p->time), "%s", widget_text(s, P_TIME)); snprintf(p->date, sizeof(p->date), "%s", widget_text(s, P_DATE));
         snprintf(p->day, sizeof(p->day), "%s", widget_text(s, P_DAY));
         snprintf(p->idle, sizeof(p->idle), "%s", widget_text(s, P_IDLE_TRIG));
-        p->task.weekday_mask = 0;
-        for (int d = 0; d < 7; d++) if (widget_value(s, P_DAYS0 + d)) p->task.weekday_mask |= 1u << d;
+        if (p->task.kind == ST_WEEKLY) {               /* a monthly "Nth weekday" keeps its weekday in the same mask */
+            p->task.weekday_mask = 0;
+            for (int d = 0; d < 7; d++) if (widget_value(s, P_DAYS0 + d)) p->task.weekday_mask |= 1u << d;
+        }
     }
 }
 /* 1 applied, 0 refused (message shown or task gone). */
@@ -782,8 +931,12 @@ static int props_apply(struct stui *s)
     struct st_task *old = find_task(s, p->original);
     if (!old) { warn(s, _("That task no longer exists.")); build_folder(s); return 0; }
     if (st_is_event(t.kind) && st_is_event(old->kind)) t.start = old->start;   /* a first day set by SCHTASKS /SD is kept: the page has no date for these */
+    if (t.kind == ST_AT_START) { if (old->kind == ST_AT_START) memcpy(t.boot, old->boot, sizeof(t.boot)); else (void)st_boot_identity(t.boot); }   /* a task made At startup now first runs at the next boot */
     int changed = old->kind != t.kind || old->minute_of_day != t.minute_of_day || old->weekday_mask != t.weekday_mask ||
-                  old->day_of_month != t.day_of_month || old->idle_trigger != t.idle_trigger || memcmp(&old->start, &t.start, sizeof(t.start));
+                  old->day_of_month != t.day_of_month || old->idle_trigger != t.idle_trigger || memcmp(&old->start, &t.start, sizeof(t.start)) ||
+                  old->interval != t.interval || old->month_week != t.month_week || old->month_mask != t.month_mask ||
+                  old->repeat_minutes != t.repeat_minutes || old->repeat_duration != t.repeat_duration || old->repeat_kill != t.repeat_kill ||
+                  memcmp(&old->end, &t.end, sizeof(t.end));
     t.created = changed ? now_of(s) : old->created;
     s->trial = s->store;
     st_remove(&s->trial, p->original);
@@ -1037,10 +1190,19 @@ static void wizard_event(struct stui *s, const struct du_event *e)
     else if ((e->type == DU_EV_ACTIVATE && e->id == B_CANCEL) || e->type == DU_EV_CANCEL || (e->type == DU_EV_KEY && e->key == DU_KEY_ESC)) build_folder(s);
     else if (e->type == DU_EV_COMMIT) wizard_next(s);
 }
+static void advanced_event(struct stui *s, const struct du_event *e)
+{
+    if (e->type == DU_EV_CHANGE && (e->id >= PA_MODE0 && e->id < PA_MODE0 + 3)) advanced_enable(s);
+    else if (e->type == DU_EV_CHANGE && e->id == PA_REPEAT) advanced_enable(s);
+    else if ((e->type == DU_EV_ACTIVATE && e->id == PA_OK) || e->type == DU_EV_COMMIT) { if (advanced_apply(s)) advanced_close(s); }
+    else if ((e->type == DU_EV_ACTIVATE && e->id == PA_CANCEL) || e->type == DU_EV_CANCEL || (e->type == DU_EV_KEY && e->key == DU_KEY_ESC)) advanced_close(s);
+}
 static void props_event(struct stui *s, const struct du_event *e)
 {
     struct stui_props *p = &s->props;
-    if (e->type == DU_EV_SELECT && e->id == P_TABS) { props_collect(s); p->tab = e->index; props_visibility(s); }
+    if (p->advanced) { advanced_event(s, e); return; }
+    if (e->type == DU_EV_ACTIVATE && e->id == P_ADVANCED) advanced_open(s);
+    else if (e->type == DU_EV_SELECT && e->id == P_TABS) { props_collect(s); p->tab = e->index; props_visibility(s); }
     else if (e->type == DU_EV_CHANGE && e->id >= P_KIND0 && e->id < P_KIND0 + KIND_COUNT) { props_collect(s); p->task.kind = e->id - P_KIND0; props_visibility(s); }
     else if (e->type == DU_EV_ACTIVATE && e->id == P_OK) { if (props_apply(s)) props_close(s); }
     else if (e->type == DU_EV_ACTIVATE && e->id == P_APPLY) { if (props_apply(s)) { props_texts(s); s->ui->dirty = 1; } }

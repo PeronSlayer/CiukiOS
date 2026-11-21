@@ -44,7 +44,7 @@ const struct term_usage_row term_users_usage[] = {
     {"PROGRAMS", N_("Lists, removes and repairs the installed programs (Add/Remove Programs).\n\nPROGRAMS [LIST]\nPROGRAMS UNINSTALL {name | number} [/Y]\nPROGRAMS REPAIR {name | number}\n  number  the program's number in PROGRAMS LIST\n  /Y      removes without asking\n")},
     {"SETUP", N_("Adds or removes Windows components and makes a startup disk.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n")},
     {"SC", N_("Shows and controls the CiukiOS services.\n\nSC QUERY [servicename | state= all]\nSC QC servicename\nSC START servicename\nSC STOP servicename\nSC CONFIG servicename start= {auto | demand | disabled}\n")},
-    {"SCHTASKS", N_("Shows and changes the scheduled tasks.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V]\nSCHTASKS /CREATE /TN taskname /TR program /SC {ONCE | DAILY | WEEKLY | MONTHLY | ONSTART | ONLOGON | ONIDLE}\n         [/ST hh:mm] [/I minutes] [/SD date] [/D days] [/F]\nSCHTASKS /DELETE /TN taskname [/F]\nSCHTASKS /RUN /TN taskname\nSCHTASKS /CHANGE /TN taskname [/TR program] [/ST hh:mm] [/ENABLE | /DISABLE]\n")},
+    {"SCHTASKS", N_("Shows and changes the scheduled tasks.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V] [/RU user]\nSCHTASKS /CREATE /TN taskname /TR program /SC {MINUTE | HOURLY | DAILY | WEEKLY | MONTHLY | ONCE |\n         ONSTART | ONLOGON | ONIDLE} [/MO modifier] [/D days] [/M months] [/ST hh:mm] [/I minutes]\n         [/RI minutes] [/ET hh:mm | /DU hhhh:mm] [/K] [/SD date] [/ED date] [/RU user] [/F]\nSCHTASKS /DELETE /TN taskname [/RU user] [/F]\nSCHTASKS /RUN /TN taskname\nSCHTASKS /CHANGE /TN taskname [/TR program] [/ST hh:mm] [/SD date] [/ED date] [/RI minutes]\n         [/ET hh:mm | /DU hhhh:mm] [/K] [/ENABLE | /DISABLE] [/RU user]\n  /MO  MINUTE 1-1439, HOURLY 1-23, DAILY 1-365 days, WEEKLY 1-52 weeks, MONTHLY 1-12 months or\n       FIRST | SECOND | THIRD | FOURTH | LAST (with /D weekday) or LASTDAY (with /M)\n  /RU  an administrator works on the task list of another user\n")},
     {NULL, NULL},
 };
 
@@ -1029,23 +1029,28 @@ static void minutes_text(int64_t minutes, char *out, size_t cap)
     int y, m, d; civil(minutes / 1440, &y, &m, &d);
     snprintf(out, cap, "%04d-%02d-%02d %02u:%02u", y, m, d, (unsigned)(minutes % 1440 / 60), (unsigned)(minutes % 60));
 }
+/* The task list a command works on: the caller's own, or (/RU, an administrator) another user's. */
+struct sched_owner { int other; uint32_t uid; char name[CPA_NAME]; };
 static int sched_ready(const struct term_users_host *u)
 {
     return u && u->schedule_load && u->schedule_save && u->now_minutes && u->st_load && u->st_save && u->st_add && u->st_remove && u->st_next && u->st_minutes;
 }
-static int sched_load(struct terminal *t, struct st_store *s, char *text)
+static int sched_load(struct terminal *t, const struct sched_owner *o, struct st_store *s, char *text)
 {
     const struct term_users_host *u = users(t); size_t length = 0;
-    int e = u->schedule_load(t->host.ctx, text, SS_TEXT - 1, &length);
+    int e = o->other ? (u->schedule_load_user ? u->schedule_load_user(t->host.ctx, o->uid, text, SS_TEXT - 1, &length) : -ENOSYS)
+                     : u->schedule_load(t->host.ctx, text, SS_TEXT - 1, &length);
     if (e == -ENOENT) { u->st_load(s, ""); return 0; }
     if (e) return e;
     text[length] = 0; u->st_load(s, text); return 0;
 }
-static int sched_save(struct terminal *t, const struct st_store *s, char *text)
+static int sched_save(struct terminal *t, const struct sched_owner *o, const struct st_store *s, char *text)
 {
     const struct term_users_host *u = users(t);
     int k = u->st_save(s, text, SS_TEXT);
-    return k < 0 ? k : u->schedule_save(t->host.ctx, text, (size_t)k);
+    if (k < 0) return k;
+    if (o->other) return u->schedule_save_user ? u->schedule_save_user(t->host.ctx, o->uid, text, (size_t)k) : -ENOSYS;
+    return u->schedule_save(t->host.ctx, text, (size_t)k);
 }
 static int sched_find(const struct st_store *s, const char *name)
 {
@@ -1059,11 +1064,23 @@ static const char *kind_name(int kind)
     static const char *const kinds[] = {N_("Daily"), N_("Weekly"), N_("Monthly"), N_("One Time Only"), N_("At system start up"), N_("At logon time"), N_("When idle")};
     return kind >= 0 && kind <= ST_WHEN_IDLE ? _(kinds[kind]) : "?";
 }
-/* The Schedule Type column: the kind, with the idle minutes of a When idle task. */
+/* The Schedule Type column: the kind, then what is not the default of its schedule (every N, the Nth weekday, months, repeat,
+ * end date) or, for a When idle task, its minutes. The day and month names are the /D and /M tokens. */
 static const char *schedule_type(const struct st_task *k, char *out, size_t cap)
 {
-    if (k->kind == ST_WHEN_IDLE) snprintf(out, cap, _("When idle for %u min"), k->idle_trigger);
-    else snprintf(out, cap, "%s", kind_name(k->kind));
+    static const char *const days[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"}, *const months[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+    static const char *const nth[] = {"", N_("first"), N_("second"), N_("third"), N_("fourth"), N_("last")};
+    if (k->kind == ST_WHEN_IDLE) { snprintf(out, cap, _("When idle for %u min"), k->idle_trigger); return out; }
+    size_t at = (size_t)snprintf(out, cap, "%s", kind_name(k->kind));
+#define ADD(...) do { if (at < cap) at += (size_t)snprintf(out + at, cap - at, __VA_ARGS__); } while (0)
+    if (k->interval > 1) ADD(k->kind == ST_DAILY ? _(", every %u days") : k->kind == ST_WEEKLY ? _(", every %u weeks") : _(", every %u months"), k->interval);
+    if (k->kind == ST_MONTHLY && k->month_week >= ST_FIRST && k->month_week <= ST_LAST) {
+        for (unsigned d = 0; d < 7; d++) if (k->weekday_mask & (1u << d)) ADD(", %s %s", _(nth[k->month_week]), days[d]);   /* l10n-ignore: the /D token */
+    } else if (k->kind == ST_MONTHLY && k->month_week == ST_LASTDAY) ADD(_(", last day"));
+    if (k->month_mask) { ADD(", "); const char *sep = ""; for (unsigned m = 0; m < 12; m++) if (k->month_mask & (1u << m)) { ADD("%s%s", sep, months[m]); sep = ","; } }   /* l10n-ignore */
+    if (k->repeat_minutes) ADD(_(", repeat every %u min for %u min%s"), k->repeat_minutes, k->repeat_duration, k->repeat_kill ? _(", stop at the end") : "");
+    if (k->end.year) ADD(_(", until %04d-%02d-%02d"), k->end.year, k->end.month, k->end.day);
+#undef ADD
     return out;
 }
 static void task_status(const struct st_task *k, char *out, size_t cap)
@@ -1113,16 +1130,100 @@ static int parse_day(const char *s, struct st_date *d)
     if (a >= 1000) { d->year = (int)a; d->month = (int)b; d->day = (int)c; } else { d->day = (int)a; d->month = (int)b; d->year = (int)c; }
     return d->month >= 1 && d->month <= 12 && d->day >= 1 && d->day <= 31 && d->year >= 1970 && d->year < 3000 ? 0 : -EINVAL;
 }
+static int parse_number(const char *s, unsigned lo, unsigned hi, unsigned *out)
+{
+    char *end = NULL;
+    if (!*s || *s < '0' || *s > '9') return -EINVAL;
+    unsigned long v = strtoul(s, &end, 10);
+    if (*end || v < lo || v > hi) return -EINVAL;
+    *out = (unsigned)v; return 0;
+}
+/* /DU: hhhh:mm, at least one minute and at most 9999 hours. */
+static int parse_duration(const char *s, unsigned *minutes)
+{
+    unsigned h, m; char tail;
+    if (sscanf(s, "%u:%u%c", &h, &m, &tail) != 2 || h > 9999 || m > 59 || (unsigned long)h * 60 + m < 1 || (unsigned long)h * 60 + m > ST_REPEAT_MAX) return -EINVAL;
+    *minutes = h * 60 + m; return 0;
+}
+/* /M: JAN..DEC separated by commas, or * for every month. */
+static int parse_months(const char *s, unsigned *mask)
+{
+    static const char *const names[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+    *mask = 0;
+    if (!strcmp(s, "*")) return 0;
+    char copy[64]; snprintf(copy, sizeof(copy), "%s", s);
+    for (char *save = NULL, *w = strtok_r(copy, ",", &save); w; w = strtok_r(NULL, ",", &save)) {
+        int hit = -1; for (int i = 0; i < 12; i++) if (same(w, names[i])) hit = i;
+        if (hit < 0) return -EINVAL;
+        *mask |= 1u << hit;
+    }
+    return *mask ? 0 : -EINVAL;
+}
+/* The repetition options of a calendar task (Windows 98 Advanced Schedule Options: repeat every N minutes until a time or for a
+ * duration, stop the program at the end). `minutely`: /SC MINUTE or HOURLY, whose interval /MO already set and which repeat for a
+ * day unless /ET or /DU says otherwise. Otherwise /RI needs /ET or /DU (or an existing duration, for /CHANGE) and /ET or /DU alone
+ * repeat every 10 minutes (schtasks). The end time is an exclusive time of day after the start time, kept as a duration. Returns
+ * an error text, or NULL. */
+static const char *repeat_options(struct st_task *k, int minutely, const char *ri, const char *et, const char *du, int kill)
+{
+    if (et && du) return _("The /ET and /DU options cannot be used together.");
+    if (!minutely && !ri && !et && !du && !kill) return NULL;
+    if (minutely && ri) return _("The /RI option is not used with /SC MINUTE or HOURLY: /MO is the interval.");
+    unsigned interval = k->repeat_minutes, duration = k->repeat_duration;
+    if (ri && parse_number(ri, 1, ST_REPEAT_MAX, &interval)) return _("Invalid value for /RI option: a whole number of minutes from 1 to 599940.");
+    if (!ri && !minutely && !k->repeat_minutes) interval = 10;
+    if (et) {
+        unsigned end;
+        if (parse_hhmm(et, &end)) return _("Invalid value for /ET option.");
+        duration = (end + 1440 - k->minute_of_day) % 1440; if (!duration) duration = 1440;
+    } else if (du) {
+        if (parse_duration(du, &duration)) return _("Invalid value for /DU option: hhhh:mm, from one minute to 9999 hours.");
+    } else if (minutely) duration = 1440;
+    else if (!k->repeat_duration) return !ri ? _("The /K option needs a repetition: use /RI with /ET or /DU.") : _("The /RI option needs /ET or /DU.");
+    if (duration < interval) return _("The end time or duration must be longer than the repeat interval.");
+    k->repeat_minutes = interval; k->repeat_duration = duration;
+    if (kill) k->repeat_kill = 1;
+    return NULL;
+}
 static int sched_error(struct terminal *t, const char *text)
 {
     term_printf(t, "ERROR: %s\n", text);   /* l10n-ignore: the prefix schtasks prints */
     return 1;
 }
+/* /RU: the account whose task list the command works on. An administrator names another user's (the accounts service and the
+ * kernel check the file again at every access); anyone may name themselves. Prints the error and returns 1, or 0. */
+static int sched_resolve(struct terminal *t, const char *given, struct sched_owner *o)
+{
+    const struct term_users_host *u = users(t);
+    const char *name = given;
+    if (!strncmp(name, ".\\", 2)) name += 2;                  /* the local computer's account */
+    if (!*name || strchr(name, '\\')) return sched_error(t, _("Only accounts of this computer are used: type the user name, or .\\user."));
+    if (same(name, "SYSTEM")) return sched_error(t, _("Scheduled tasks run in the session of a user: SYSTEM is not a user account."));
+    struct cpa_request *q = calloc(1, sizeof(*q)); struct cpa_view *v = calloc(1, sizeof(*v));
+    if (!q || !v) { free(q); free(v); return sched_error(t, term_strerror(ENOMEM)); }
+    int r = 0, e;
+    q->action = CPA_READ;
+    const struct cpa_record *rec = NULL;
+    if ((e = account_call(t, q, v))) r = sched_error(t, e == -ENOSYS ? _("The account service is not available.") : term_strerror(-e));
+    else if (!(rec = account_named(v, name))) { audit(t, "refused schtasks /RU %s: no such account", name); r = sched_error(t, _("No mapping between account names and security IDs was done.")); }   /* l10n-ignore */
+    else if (rec->uid != v->self_uid && !v->self_admin) { audit(t, "refused schtasks /RU %s: not an administrator", rec->name); r = sched_error(t, _("Access is denied: the tasks of another user are managed by an administrator.")); }   /* l10n-ignore */
+    else if (rec->uid != v->self_uid && !(u->schedule_load_user && u->schedule_save_user)) r = sched_error(t, _("Scheduled Tasks is not available."));
+    if (!r) { o->other = rec->uid != v->self_uid; o->uid = rec->uid; snprintf(o->name, sizeof(o->name), "%s", rec->name); }
+    free(q); free(v);
+    return r;
+}
+/* Audit text for a command on another user's list. */
+static const char *owner_note(const struct sched_owner *o, char *out, size_t cap)
+{
+    if (o->other) snprintf(out, cap, " for=%s", o->name); else out[0] = 0;   /* l10n-ignore */
+    return out;
+}
 static int cmd_schtasks(struct terminal *t, int n, char **a)
 {
     const struct term_users_host *u = users(t);
-    int query = n == 1, create = 0, del = 0, run = 0, change = 0, force = 0, header = 1, verbose = 0, enable = -1, format = 0;
+    int query = n == 1, create = 0, del = 0, run = 0, change = 0, force = 0, header = 1, verbose = 0, enable = -1, format = 0, kill = 0;
     const char *name = NULL, *program = NULL, *schedule = NULL, *start_time = NULL, *start_day = NULL, *days = NULL, *idle_text = NULL;
+    const char *channel = NULL, *modifier = NULL, *months_text = NULL, *repeat_text = NULL, *end_time = NULL, *duration_text = NULL, *end_day = NULL, *run_as = NULL;
     for (int i = 1; i < n; i++) {
         const char *s = a[i]; int more = i + 1 < n;
         if (same(s, "/QUERY")) query = 1;
@@ -1133,6 +1234,7 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
         else if (same(s, "/F")) force = 1;
         else if (same(s, "/NH")) header = 0;
         else if (same(s, "/V")) verbose = 1;
+        else if (same(s, "/K")) kill = 1;
         else if (same(s, "/ENABLE")) enable = 1;
         else if (same(s, "/DISABLE")) enable = 0;
         else if (same(s, "/FO") && more) { i++; format = same(a[i], "TABLE") ? 0 : same(a[i], "LIST") ? 1 : same(a[i], "CSV") ? 2 : -1; if (format < 0) return sched_error(t, _("Invalid value for /FO option.")); }
@@ -1141,20 +1243,33 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
         else if (same(s, "/SC") && more) schedule = a[++i];
         else if (same(s, "/ST") && more) start_time = a[++i];
         else if (same(s, "/SD") && more) start_day = a[++i];
+        else if (same(s, "/ED") && more) end_day = a[++i];
         else if (same(s, "/I") && more) idle_text = a[++i];
         else if (same(s, "/D") && more) days = a[++i];
-        else if (same(s, "/MO") && more) { if (strcmp(a[++i], "1")) return sched_error(t, _("Only a modifier of 1 is supported: one run per day, week or month.")); }
-        else if ((same(s, "/RU") || same(s, "/RP") || same(s, "/S") || same(s, "/U") || same(s, "/P")) ) return sched_error(t, _("Scheduled tasks run on this computer under the account of the user whose task list holds them."));
+        else if (same(s, "/M") && more) months_text = a[++i];
+        else if (same(s, "/MO") && more) modifier = a[++i];
+        else if (same(s, "/RI") && more) repeat_text = a[++i];
+        else if (same(s, "/ET") && more) end_time = a[++i];
+        else if (same(s, "/DU") && more) duration_text = a[++i];
+        else if (same(s, "/RU") && more) run_as = a[++i];
+        else if (same(s, "/EC") && more) channel = a[++i];          /* only ONEVENT takes an event channel, and ONEVENT is refused */
+        else if (same(s, "/RP") || same(s, "/S") || same(s, "/U") || same(s, "/P")) return sched_error(t, _("Scheduled tasks run on this computer in the session of the user whose task list holds them: no password or remote computer is used."));
         else return sched_error(t, _("Invalid argument/option."));
     }
     if (query + create + del + run + change != 1) return sched_error(t, _("Invalid syntax. Type \"SCHTASKS /?\" for usage."));
     if (!query && !name) return sched_error(t, _("Invalid syntax. Mandatory option '/TN' is missing."));
+    if (channel && !create) return sched_error(t, _("Invalid argument/option."));
     if (idle_text && !create) return sched_error(t, _("The /I option is used with /SC ONIDLE."));
+    if (run && run_as) return sched_error(t, _("The /RU option is not used with /RUN: a task starts in the session of its owner."));
     if (!sched_ready(u)) return sched_error(t, _("Scheduled Tasks is not available."));
+    struct sched_owner owner = {0};
+    if (run_as && sched_resolve(t, run_as, &owner)) return 1;
+    char who[CPA_NAME + 8];
+    owner_note(&owner, who, sizeof(who));
     struct st_store *s = calloc(1, sizeof(*s)); char *text = malloc(SS_TEXT);
     int r = 0, e;
     if (!s || !text) { free(s); free(text); return -ENOMEM; }
-    if ((e = sched_load(t, s, text))) { r = sched_error(t, term_strerror(-e)); goto done; }
+    if ((e = sched_load(t, &owner, s, text))) { if (owner.other) audit(t, "refused schtasks%s: result=%d", who, e); r = sched_error(t, e == -EACCES || e == -EPERM ? _("Access is denied.") : term_strerror(-e)); goto done; }   /* l10n-ignore */
     int64_t now = u->now_minutes(t->host.ctx);
     int index = name ? sched_find(s, name) : -1;
     if (query) {
@@ -1162,7 +1277,7 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
         if (format == 0 && header) term_write(t, _("\nTaskName                                 Next Run Time          Status\n======================================== ====================== ===============\n"));
         if (format == 2 && header) term_write(t, verbose ? _("\"TaskName\",\"Next Run Time\",\"Status\",\"Last Run Time\",\"Last Result\",\"Task To Run\",\"Schedule Type\"\n") : _("\"TaskName\",\"Next Run Time\",\"Status\"\n"));
         for (unsigned i = 0; i < s->count; i++) {
-            const struct st_task *k = &s->t[i]; char next[40], last[40], status[32], type[48];
+            const struct st_task *k = &s->t[i]; char next[40], last[40], status[32], type[200];
             if (event_kind(k->kind)) snprintf(next, sizeof(next), "%s", kind_name(k->kind)); else minutes_text(k->enabled ? u->st_next(k, now) : -1, next, sizeof(next));
             minutes_text(k->last_run, last, sizeof(last)); task_status(k, status, sizeof(status)); schedule_type(k, type, sizeof(type));
             if (format == 0) {
@@ -1178,6 +1293,7 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
             }
         }
         if (!s->count) term_write(t, _("INFO: There are no scheduled tasks present in the system.\n"));
+        if (owner.other) audit(t, "schtasks query%s", who);   /* l10n-ignore */
         goto done;
     }
     if (create) {
@@ -1186,10 +1302,13 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
         if (strlen(name) >= sizeof(k.name)) { r = sched_error(t, _("The task name has up to 31 characters.")); goto done; }
         snprintf(k.name, sizeof(k.name), "%s", name);
         if (task_command(t, program, k.command, sizeof(k.command))) { r = sched_error(t, _("Invalid value for /TR option.")); goto done; }
-        k.kind = same(schedule, "DAILY") ? ST_DAILY : same(schedule, "WEEKLY") ? ST_WEEKLY : same(schedule, "MONTHLY") ? ST_MONTHLY :
+        int minutely = same(schedule, "MINUTE"), hourly = same(schedule, "HOURLY");
+        if (channel && !same(schedule, "ONEVENT")) { r = sched_error(t, _("Invalid argument/option.")); goto done; }
+        if (same(schedule, "ONEVENT")) { r = sched_error(t, _("ONEVENT is a Windows Vista event-log trigger and is not offered. Scheduled Tasks has the Windows 98 schedules MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY, ONCE, ONSTART, ONLOGON and ONIDLE.")); goto done; }
+        k.kind = same(schedule, "DAILY") || minutely || hourly ? ST_DAILY : same(schedule, "WEEKLY") ? ST_WEEKLY : same(schedule, "MONTHLY") ? ST_MONTHLY :
                  same(schedule, "ONCE") ? ST_ONCE : same(schedule, "ONSTART") ? ST_AT_START : same(schedule, "ONLOGON") ? ST_AT_LOGON :
                  same(schedule, "ONIDLE") ? ST_WHEN_IDLE : -1;
-        if (k.kind < 0) { r = sched_error(t, _("Invalid value for /SC option. Use ONCE, DAILY, WEEKLY, MONTHLY, ONSTART, ONLOGON or ONIDLE.")); goto done; }
+        if (k.kind < 0) { r = sched_error(t, _("Invalid value for /SC option. Use MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY, ONCE, ONSTART, ONLOGON or ONIDLE.")); goto done; }
         if (k.kind == ST_WHEN_IDLE) {
             char *end = NULL; unsigned long v = idle_text ? strtoul(idle_text, &end, 10) : 0;
             if (!idle_text) { r = sched_error(t, _("Invalid syntax. Mandatory option '/I' is needed with /SC ONIDLE.")); goto done; }
@@ -1197,20 +1316,57 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
             k.idle_trigger = (unsigned)v;
         } else if (idle_text) { r = sched_error(t, _("The /I option is used with /SC ONIDLE.")); goto done; }
         if (start_time && event_kind(k.kind)) { r = sched_error(t, _("The /ST option is used with /SC ONCE, DAILY, WEEKLY or MONTHLY.")); goto done; }
+        if (event_kind(k.kind) && (modifier || months_text || repeat_text || end_time || duration_text || kill || end_day)) {
+            r = sched_error(t, _("The /MO, /M, /RI, /ET, /DU, /K and /ED options are used with the calendar schedules, not with ONSTART, ONLOGON or ONIDLE.")); goto done;
+        }
         int y, m, d; civil(now / 1440, &y, &m, &d);
         k.start = (struct st_date){y, m, d};
         k.minute_of_day = (unsigned)(now % 1440);
         if (start_time && parse_hhmm(start_time, &k.minute_of_day)) { r = sched_error(t, _("Invalid value for /ST option.")); goto done; }
         if (start_day && parse_day(start_day, &k.start)) { r = sched_error(t, _("Invalid value for /SD option.")); goto done; }
         if (event_kind(k.kind)) { if (!start_day) k.start = (struct st_date){1970, 1, 1}; k.minute_of_day = 0; }   /* /SD: the first day the trigger is in force */
+        /* /MO: how often within the schedule type */
+        unsigned v = 0;
+        if (modifier) {
+            if (minutely) { if (parse_number(modifier, 1, 1439, &v)) { r = sched_error(t, _("Invalid value for /MO option: MINUTE takes 1 to 1439 minutes.")); goto done; } k.repeat_minutes = v; }
+            else if (hourly) { if (parse_number(modifier, 1, 23, &v)) { r = sched_error(t, _("Invalid value for /MO option: HOURLY takes 1 to 23 hours.")); goto done; } k.repeat_minutes = v * 60; }
+            else if (k.kind == ST_DAILY) { if (parse_number(modifier, 1, 365, &k.interval)) { r = sched_error(t, _("Invalid value for /MO option: DAILY takes 1 to 365 days.")); goto done; } }
+            else if (k.kind == ST_WEEKLY) { if (parse_number(modifier, 1, 52, &k.interval)) { r = sched_error(t, _("Invalid value for /MO option: WEEKLY takes 1 to 52 weeks.")); goto done; } }
+            else if (k.kind == ST_MONTHLY) {
+                static const char *const words[] = {"FIRST", "SECOND", "THIRD", "FOURTH", "LAST"};
+                for (unsigned w = 0; w < 5; w++) if (same(modifier, words[w])) k.month_week = w + 1;
+                if (same(modifier, "LASTDAY")) k.month_week = ST_LASTDAY;
+                if (!k.month_week && parse_number(modifier, 1, 12, &k.interval)) { r = sched_error(t, _("Invalid value for /MO option: MONTHLY takes 1 to 12 months, FIRST, SECOND, THIRD, FOURTH, LAST or LASTDAY.")); goto done; }
+            } else { r = sched_error(t, _("The /MO option is used with /SC MINUTE, HOURLY, DAILY, WEEKLY or MONTHLY.")); goto done; }
+        } else if (minutely || hourly) k.repeat_minutes = hourly ? 60 : 1;
+        if (months_text) {
+            if (k.kind != ST_MONTHLY) { r = sched_error(t, _("The /M option is used with /SC MONTHLY.")); goto done; }
+            if (parse_months(months_text, &k.month_mask)) { r = sched_error(t, _("Invalid value for /M option: JAN, FEB, MAR, APR, MAY, JUN, JUL, AUG, SEP, OCT, NOV, DEC or *.")); goto done; }
+        }
         if (k.kind == ST_WEEKLY) {
             if (days) { if (parse_day_names(days, &k.weekday_mask)) { r = sched_error(t, _("Invalid value for /D option: MON,TUE,WED,THU,FRI,SAT,SUN or *.")); goto done; } }
             else { int64_t day = now / 1440; k.weekday_mask = 1u << (unsigned)((day % 7 + 11) % 7); }
+        } else if (k.kind == ST_MONTHLY && k.month_week == ST_LASTDAY) {
+            if (days) { r = sched_error(t, _("The /D option is not used with /MO LASTDAY.")); goto done; }
+            if (!months_text) { r = sched_error(t, _("The /M option is needed with /MO LASTDAY: the months, or * for every month.")); goto done; }
+        } else if (k.kind == ST_MONTHLY && k.month_week) {
+            if (!days || parse_day_names(days, &k.weekday_mask) || strchr(days, ',') || !strcmp(days, "*")) {
+                r = sched_error(t, _("Invalid value for /D option: one day, MON, TUE, WED, THU, FRI, SAT or SUN, with /MO FIRST, SECOND, THIRD, FOURTH or LAST.")); goto done;
+            }
         } else if (k.kind == ST_MONTHLY) {
             k.day_of_month = (unsigned)d;
-            if (days) { char *end; unsigned long v = strtoul(days, &end, 10); if (*end || v < 1 || v > 31) { r = sched_error(t, _("Invalid value for /D option: a day of the month, 1 to 31.")); goto done; } k.day_of_month = (unsigned)v; }
+            if (days && parse_number(days, 1, 31, &k.day_of_month)) { r = sched_error(t, _("Invalid value for /D option: a day of the month, 1 to 31.")); goto done; }
         } else if (days) { r = sched_error(t, _("The /D option is used with /SC WEEKLY or MONTHLY.")); goto done; }
+        if (end_day) {
+            if (k.kind == ST_ONCE) { r = sched_error(t, _("The /ED option is used with /SC MINUTE, HOURLY, DAILY, WEEKLY or MONTHLY.")); goto done; }
+            if (parse_day(end_day, &k.end)) { r = sched_error(t, _("Invalid value for /ED option.")); goto done; }
+        }
+        if (!event_kind(k.kind)) {
+            const char *bad = repeat_options(&k, minutely || hourly, repeat_text, end_time, duration_text, kill);
+            if (bad) { r = sched_error(t, bad); goto done; }
+        }
         k.created = now; k.last_run = -1;
+        if (k.kind == ST_AT_START && u->boot_identity) (void)u->boot_identity(k.boot);   /* created in this boot: it runs at the next one */
         if (index >= 0) {
             if (!force) {
                 char question[160]; snprintf(question, sizeof(question), _("WARNING: The task name \"%s\" already exists. Do you want to replace it (Y/N)? "), name);
@@ -1219,14 +1375,16 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
             u->st_remove(s, s->t[index].name);
         }
         e = u->st_add(s, &k);
-        if (!e) e = sched_save(t, s, text);
-        audit(t, "schtasks create %s command=%s result=%d", name, k.command, e);   /* l10n-ignore */
+        if (e == -EINVAL) { r = sched_error(t, _("The schedule is not valid.")); goto done; }
+        if (!e) e = sched_save(t, &owner, s, text);
+        audit(t, "schtasks create %s command=%s result=%d%s", name, k.command, e, who);   /* l10n-ignore */
         if (e == -ENOSPC) r = sched_error(t, _("The task list is full."));
+        else if (e == -EACCES || e == -EPERM) r = sched_error(t, _("Access is denied."));
         else if (e) r = sched_error(t, term_strerror(-e));
         else term_printf(t, _("SUCCESS: The scheduled task \"%s\" has successfully been created.\n"), name);
         goto done;
     }
-    if (index < 0) { audit(t, "refused schtasks %s: no such task", name); r = sched_error(t, _("The system cannot find the file specified.")); goto done; }   /* l10n-ignore */
+    if (index < 0) { audit(t, "refused schtasks %s: no such task%s", name, who); r = sched_error(t, _("The system cannot find the file specified.")); goto done; }   /* l10n-ignore */
     char shown[32]; snprintf(shown, sizeof(shown), "%s", s->t[index].name);
     if (del) {
         if (!force) {
@@ -1234,9 +1392,10 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
             if (!confirm(t, question)) { term_printf(t, _("SUCCESS: The scheduled task \"%s\" was not deleted.\n"), shown); goto done; }
         }
         e = u->st_remove(s, shown);
-        if (!e) e = sched_save(t, s, text);
-        audit(t, "schtasks delete %s result=%d", shown, e);   /* l10n-ignore */
-        if (e) r = sched_error(t, term_strerror(-e)); else term_printf(t, _("SUCCESS: The scheduled task \"%s\" was successfully deleted.\n"), shown);
+        if (!e) e = sched_save(t, &owner, s, text);
+        audit(t, "schtasks delete %s result=%d%s", shown, e, who);   /* l10n-ignore */
+        if (e == -EACCES || e == -EPERM) r = sched_error(t, _("Access is denied."));
+        else if (e) r = sched_error(t, term_strerror(-e)); else term_printf(t, _("SUCCESS: The scheduled task \"%s\" was successfully deleted.\n"), shown);
         goto done;
     }
     if (run) {
@@ -1254,12 +1413,21 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
         goto done;
     }
     /* /CHANGE */
-    if (enable < 0 && !program && !start_time && !start_day) { r = sched_error(t, _("Invalid syntax. Specify at least one of /TR, /ST, /SD, /ENABLE or /DISABLE.")); goto done; }
+    if (enable < 0 && !program && !start_time && !start_day && !end_day && !repeat_text && !end_time && !duration_text && !kill)
+        { r = sched_error(t, _("Invalid syntax. Specify at least one of /TR, /ST, /SD, /ED, /RI, /ET, /DU, /K, /ENABLE or /DISABLE.")); goto done; }
     struct st_task k = s->t[index];
     if (start_time && event_kind(k.kind)) { r = sched_error(t, _("The /ST option is used with /SC ONCE, DAILY, WEEKLY or MONTHLY.")); goto done; }
+    if (event_kind(k.kind) && (end_day || repeat_text || end_time || duration_text || kill)) {
+        r = sched_error(t, _("The /MO, /M, /RI, /ET, /DU, /K and /ED options are used with the calendar schedules, not with ONSTART, ONLOGON or ONIDLE.")); goto done;
+    }
     if (program && task_command(t, program, k.command, sizeof(k.command))) { r = sched_error(t, _("Invalid value for /TR option.")); goto done; }
     if (start_time && parse_hhmm(start_time, &k.minute_of_day)) { r = sched_error(t, _("Invalid value for /ST option.")); goto done; }
     if (start_day && parse_day(start_day, &k.start)) { r = sched_error(t, _("Invalid value for /SD option.")); goto done; }
+    if (end_day && parse_day(end_day, &k.end)) { r = sched_error(t, _("Invalid value for /ED option.")); goto done; }
+    if (!event_kind(k.kind)) {
+        const char *bad = repeat_options(&k, 0, repeat_text, end_time, duration_text, kill);
+        if (bad) { r = sched_error(t, bad); goto done; }
+    }
     if (enable >= 0) k.enabled = enable;
     struct st_store *copy = malloc(sizeof(*copy));
     if (!copy) { r = -ENOMEM; goto done; }
@@ -1267,10 +1435,11 @@ static int cmd_schtasks(struct terminal *t, int n, char **a)
     u->st_remove(copy, shown);
     int64_t last = k.last_run; int keep = k.enabled, result = k.last_result;
     e = u->st_add(copy, &k);
-    if (!e) { copy->t[copy->count - 1].enabled = keep; copy->t[copy->count - 1].last_run = last; copy->t[copy->count - 1].last_result = result; e = sched_save(t, copy, text); }
+    if (!e) { copy->t[copy->count - 1].enabled = keep; copy->t[copy->count - 1].last_run = last; copy->t[copy->count - 1].last_result = result; e = sched_save(t, &owner, copy, text); }
     free(copy);
-    audit(t, "schtasks change %s enabled=%d result=%d", shown, keep, e);   /* l10n-ignore */
+    audit(t, "schtasks change %s enabled=%d result=%d%s", shown, keep, e, who);   /* l10n-ignore */
     if (e == -EINVAL) r = sched_error(t, _("The task's new schedule is not valid."));
+    else if (e == -EACCES || e == -EPERM) r = sched_error(t, _("Access is denied."));
     else if (e) r = sched_error(t, term_strerror(-e));
     else term_printf(t, _("SUCCESS: The parameters of scheduled task \"%s\" have been changed.\n"), shown);
 done:

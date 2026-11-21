@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "l10n.h"
+#if defined(__i386__)
+#include <ciuki/recovery.h>
+#endif
 
 static int64_t days_from_civil(int y, int m, int d)
 {
@@ -42,29 +45,82 @@ int st_in_force(const struct st_task *t, int64_t now)
     int64_t day = now / 1440 - (now < 0 && now % 1440 ? 1 : 0);
     return day >= days_from_civil(t->start.year, t->start.month, t->start.day);
 }
+static int64_t floor_day(int64_t minutes) { return minutes / 1440 - (minutes < 0 && minutes % 1440 ? 1 : 0); }
+static int64_t week_of(int64_t day) { return (day + 4) / 7; }   /* weeks start on Sunday; 1970-01-01 (day 0) was a Thursday, days are never negative here */
+static int64_t start_day(const struct st_task *t) { return days_from_civil(t->start.year, t->start.month, t->start.day); }
+/* Does a schedule series start on `day`? The day rules of Task Scheduler 1.0 triggers: every N days / weeks / months counted
+ * from the start date, weekdays, a day of the month, the Nth weekday of the month, the last day, and the months allowed. */
 static int matches(const struct st_task *t, int64_t day)
 {
+    int64_t first = start_day(t);
+    if (day < first || (t->end.year && day > days_from_civil(t->end.year, t->end.month, t->end.day))) return 0;
+    unsigned n = t->interval ? t->interval : 1;
     int y, m, d;
     civil_from_days(day, &y, &m, &d);
     switch (t->kind) {
-    case ST_DAILY: return 1;
-    case ST_WEEKLY: return (t->weekday_mask >> ((day % 7 + 11) % 7)) & 1;
-    case ST_MONTHLY: { int dm = month_days(y, m); return d == (int)(t->day_of_month > (unsigned)dm ? (unsigned)dm : t->day_of_month); }
-    case ST_ONCE: return day == days_from_civil(t->start.year, t->start.month, t->start.day);
+    case ST_DAILY: return (day - first) % n == 0;
+    case ST_WEEKLY: return ((t->weekday_mask >> ((day % 7 + 11) % 7)) & 1) && (week_of(day) - week_of(first)) % n == 0;
+    case ST_MONTHLY: {
+        int fy, fm, fd, dm = month_days(y, m), weekday = (int)((day % 7 + 11) % 7);
+        civil_from_days(first, &fy, &fm, &fd);
+        if (t->month_mask && !((t->month_mask >> (m - 1)) & 1)) return 0;
+        if (((int64_t)y * 12 + m - ((int64_t)fy * 12 + fm)) % n) return 0;
+        switch (t->month_week) {
+        case ST_BY_DAY: return d == (int)(t->day_of_month > (unsigned)dm ? (unsigned)dm : t->day_of_month);
+        case ST_LAST: return ((t->weekday_mask >> weekday) & 1) && d + 7 > dm;
+        case ST_LASTDAY: return d == dm;
+        default: return ((t->weekday_mask >> weekday) & 1) && (d - 1) / 7 + 1 == (int)t->month_week;
+        }
+    }
+    case ST_ONCE: return day == first;
     }
     return 0;
+}
+/* The occurrence after `after` in the series that starts at `s`: the start itself, then every repeat_minutes while the offset
+ * stays below repeat_duration. */
+static int64_t series_next(const struct st_task *t, int64_t s, int64_t after)
+{
+    if (!t->repeat_minutes) return s > after ? s : -1;
+    if (after < s) return s;
+    int64_t at = s + ((after - s) / t->repeat_minutes + 1) * t->repeat_minutes;
+    return at - s < (int64_t)t->repeat_duration ? at : -1;
 }
 int64_t st_next(const struct st_task *t, int64_t after)
 {
     if (!t->enabled || st_is_event(t->kind) || !date_ok(t->start)) return -1;
-    int64_t first = days_from_civil(t->start.year, t->start.month, t->start.day);
-    int64_t day = after / 1440 - (after < 0 && after % 1440 ? 1 : 0);
+    int64_t first = start_day(t), span = t->repeat_minutes ? t->repeat_duration / 1440 + 1 : 0, day = floor_day(after) - span, best = -1;
     if (day < first) day = first;
-    for (int i = 0; i < 800; i++, day++) {
+    for (int i = 0; i < 800 + (int)span; i++, day++) {
+        if (best >= 0 && day * 1440 > best) break;
         if (!matches(t, day)) continue;
-        int64_t at = day * 1440 + t->minute_of_day;
-        if (at > after) return at;
-        if (t->kind == ST_ONCE) return -1;
+        int64_t at = series_next(t, day * 1440 + t->minute_of_day, after);
+        if (at >= 0 && (best < 0 || at < best)) best = at;
+        if (!t->repeat_minutes && best >= 0) break;
+    }
+    return best;
+}
+int64_t st_prev(const struct st_task *t, int64_t upto)
+{
+    if (!t->enabled || st_is_event(t->kind) || !date_ok(t->start)) return -1;
+    int64_t first = start_day(t), span = t->repeat_minutes ? t->repeat_duration / 1440 + 1 : 1, day = floor_day(upto), best = -1;
+    for (int64_t d = day; d >= first && d >= day - span; d--) {
+        int64_t s = d * 1440 + t->minute_of_day, at = s;
+        if (!matches(t, d) || s > upto) continue;
+        if (t->repeat_minutes) {
+            int64_t k = (upto - s) / t->repeat_minutes, last = ((int64_t)t->repeat_duration - 1) / t->repeat_minutes;
+            at = s + (k < last ? k : last) * t->repeat_minutes;
+        }
+        if (at > best) best = at;
+    }
+    return best;
+}
+int64_t st_series_end(const struct st_task *t, int64_t at)
+{
+    if (!t->repeat_minutes || st_is_event(t->kind) || !date_ok(t->start)) return -1;
+    int64_t first = start_day(t), day = floor_day(at);
+    for (int64_t d = day; d >= first && d >= day - (int64_t)t->repeat_duration / 1440 - 1; d--) {
+        int64_t s = d * 1440 + t->minute_of_day;
+        if (matches(t, d) && s <= at && at - s < (int64_t)t->repeat_duration && (at - s) % t->repeat_minutes == 0) return s + t->repeat_duration;
     }
     return -1;
 }
@@ -75,7 +131,15 @@ unsigned st_due(const struct st_store *s, int64_t now, int startup, unsigned *ou
         const struct st_task *t = &s->t[i];
         if (!t->enabled) continue;
         if (st_is_event(t->kind)) { if (startup && t->kind != ST_WHEN_IDLE && st_in_force(t, now)) out[n++] = i; continue; }
-        int64_t base = t->last_run >= 0 ? t->last_run : t->created, next = st_next(t, base);
+        int64_t base = t->last_run >= 0 ? t->last_run : t->created;
+        if (t->repeat_minutes) {
+            /* A series runs the newest slot that has not run, and only while that slot is current: a slot missed for
+             * longer than the interval is not run late (Task Scheduler repeats only while the computer is running). */
+            int64_t slot = st_prev(t, now);
+            if (slot > base && now - slot < (int64_t)t->repeat_minutes) out[n++] = i;
+            continue;
+        }
+        int64_t next = st_next(t, base);
         if (next >= 0 && next <= now) out[n++] = i;      /* a missed run happens once, not once per missed day */
     }
     return n;
@@ -86,6 +150,14 @@ void st_mark_run(struct st_store *s, unsigned i, int64_t now, int result)
     s->t[i].last_run = now; s->t[i].last_result = result;
     if (s->t[i].kind == ST_ONCE) s->t[i].enabled = 0;
 }
+static int popcount7(unsigned mask) { int n = 0; for (unsigned b = 0; b < 7; b++) n += (mask >> b) & 1; return n; }
+static int boot_ok(const char *boot)
+{
+    size_t n = 0;
+    while (n < ST_BOOT && boot[n]) { if ((unsigned char)boot[n] < 0x21 || boot[n] == '|' || boot[n] == '=' || (unsigned char)boot[n] > 0x7e) return 0; n++; }
+    return n < ST_BOOT;
+}
+/* The schedule rules of a task: kind, the day rule of the kind, the repetition and the end date. */
 static int valid(const struct st_task *t)
 {
     if (!t->name[0] || !t->command[0] || memchr(t->name, 0, sizeof(t->name)) == NULL || memchr(t->command, 0, sizeof(t->command)) == NULL) return 0;
@@ -96,8 +168,28 @@ static int valid(const struct st_task *t)
     if (t->kind == ST_WHEN_IDLE && (t->idle_trigger < 1 || t->idle_trigger > 999)) return 0;
     if (!st_is_event(t->kind) && !date_ok(t->start)) return 0;
     if (t->kind == ST_WEEKLY && !(t->weekday_mask & 0x7f)) return 0;
-    if (t->kind == ST_MONTHLY && (t->day_of_month < 1 || t->day_of_month > 31)) return 0;
+    if (t->kind == ST_MONTHLY) {
+        if (t->month_week > ST_LASTDAY || t->month_mask > 0xfff) return 0;
+        if (t->month_week == ST_BY_DAY && (t->day_of_month < 1 || t->day_of_month > 31)) return 0;
+        if (t->month_week >= ST_FIRST && t->month_week <= ST_LAST && popcount7(t->weekday_mask & 0x7f) != 1) return 0;
+    } else if (t->month_week || t->month_mask) return 0;
+    unsigned limit = t->kind == ST_DAILY ? 365 : t->kind == ST_WEEKLY ? 52 : t->kind == ST_MONTHLY ? 12 : 0;
+    if (t->interval > limit) return 0;
+    int calendar = !st_is_event(t->kind);
+    if (t->repeat_minutes) {
+        if (!calendar || t->repeat_minutes > ST_REPEAT_MAX || t->repeat_duration < t->repeat_minutes || t->repeat_duration > ST_REPEAT_MAX) return 0;
+    } else if (t->repeat_duration || t->repeat_kill) return 0;
+    if (t->repeat_kill > 1) return 0;
+    if (t->end.year) {
+        if (!calendar || t->kind == ST_ONCE || !date_ok(t->end) || days_from_civil(t->end.year, t->end.month, t->end.day) < start_day(t)) return 0;
+    } else if (t->end.month || t->end.day) return 0;
+    if (!boot_ok(t->boot) || (t->boot[0] && t->kind != ST_AT_START)) return 0;
     return 1;
+}
+static void normalise(struct st_task *t)
+{
+    if (t->interval == 1) t->interval = 0;                 /* every day, week or month has one spelling: zero */
+    if (t->month_mask == 0xfff) t->month_mask = 0;
 }
 int st_add(struct st_store *s, const struct st_task *t)
 {
@@ -106,6 +198,7 @@ int st_add(struct st_store *s, const struct st_task *t)
     if (s->count >= ST_MAX) return -ENOSPC;
     s->t[s->count] = *t;
     if (t->kind != ST_WHEN_IDLE) s->t[s->count].idle_trigger = 0;
+    normalise(&s->t[s->count]);
     s->t[s->count].enabled = 1;
     if (!t->last_run) s->t[s->count].last_run = -1;
     s->count++;
@@ -134,11 +227,29 @@ int st_save(const struct st_store *s, char *out, size_t cap)
         w = snprintf(out + at, cap - at, "settings=%s|%u|%u|%u\n", t->name, t->conditions, t->idle_minutes, t->idle_deadline);
         if (w < 0 || (size_t)w >= cap - at) return -ENOSPC;
         at += (size_t)w;
+        if (t->interval || t->month_week || t->month_mask || t->repeat_minutes || t->end.year || t->boot[0]) {
+            /* fx-schtasks round 2: the fields a round 1 reader does not know sit on a line of their own, which it skips. */
+            char end[16] = "-";
+            if (t->end.year) snprintf(end, sizeof(end), "%04d-%02d-%02d", t->end.year, t->end.month, t->end.day);
+            w = snprintf(out + at, cap - at, "ext=%s|%u|%u|%u|%u|%u|%u|%s|%s\n", t->name, t->interval, t->month_week, t->month_mask,
+                         t->repeat_minutes, t->repeat_duration, t->repeat_kill, end, t->boot);
+            if (w < 0 || (size_t)w >= cap - at) return -ENOSPC;
+            at += (size_t)w;
+        }
     }
     return (int)at;
 }
+/* Does the file carry an ext= line for this task? */
+static int has_ext(const char *all, const char *name)
+{
+    size_t n = strlen(name);
+    for (const char *p = all; (p = strstr(p, "ext=")); p += 4)
+        if ((p == all || p[-1] == '\n') && !strncmp(p + 4, name, n) && p[4 + n] == '|') return 1;
+    return 0;
+}
 int st_load(struct st_store *s, const char *text)
 {
+    const char *all = text;
     st_init(s);
     while (*text) {
         const char *eol = strchr(text, '\n');
@@ -156,6 +267,8 @@ int st_load(struct st_store *s, const char *text)
                     t.kind = atoi(f[1]); t.enabled = atoi(f[2]) != 0; t.minute_of_day = (unsigned)atoi(f[3]);
                     t.weekday_mask = (unsigned)atoi(f[4]); t.day_of_month = (unsigned)atoi(f[5]);
                     if (t.kind == ST_WHEN_IDLE) { t.idle_trigger = t.minute_of_day; t.minute_of_day = 0; }
+                    /* "The Nth weekday of the month" has no day number: a placeholder keeps the line valid until its ext= line says so. */
+                    if (t.kind == ST_MONTHLY && !t.day_of_month && has_ext(all, t.name)) t.day_of_month = 1;
                     if (sscanf(f[6], "%d-%d-%d", &t.start.year, &t.start.month, &t.start.day) == 3) {
                         t.created = atoll(f[7]); t.last_run = atoll(f[8]); t.last_result = atoi(f[9]);
                         int enabled = t.enabled;
@@ -179,6 +292,28 @@ int st_load(struct st_store *s, const char *text)
                     for (unsigned i = 0; i < s->count; i++) if (!strcmp(s->t[i].name, line)) {
                         s->t[i].conditions = flags; s->t[i].idle_minutes = idle; s->t[i].idle_deadline = deadline;
                     }
+            }
+        }
+        if (len < sizeof(line) && !strncmp(text, "ext=", 4)) {
+            memcpy(line, text + 4, len - 4); line[len - 4] = 0;
+            char *f[9], *p = line; unsigned n = 0;
+            while (n < 8) { f[n++] = p; p = strchr(p, '|'); if (!p) break; *p++ = 0; }
+            if (n == 8 && p) {
+                f[8] = p;
+                for (unsigned i = 0; i < s->count; i++) if (!strcmp(s->t[i].name, f[0])) {
+                    struct st_task x = s->t[i]; char *end;
+                    x.interval = (unsigned)strtoul(f[1], &end, 10); int ok = !*end && f[1][0];
+                    x.month_week = (unsigned)strtoul(f[2], &end, 10); ok = ok && !*end && f[2][0];
+                    x.month_mask = (unsigned)strtoul(f[3], &end, 10); ok = ok && !*end && f[3][0];
+                    x.repeat_minutes = (unsigned)strtoul(f[4], &end, 10); ok = ok && !*end && f[4][0];
+                    x.repeat_duration = (unsigned)strtoul(f[5], &end, 10); ok = ok && !*end && f[5][0];
+                    x.repeat_kill = (unsigned)strtoul(f[6], &end, 10); ok = ok && !*end && f[6][0];
+                    memset(&x.end, 0, sizeof(x.end));
+                    if (strcmp(f[7], "-") && sscanf(f[7], "%d-%d-%d", &x.end.year, &x.end.month, &x.end.day) != 3) ok = 0;
+                    if (strlen(f[8]) >= ST_BOOT) ok = 0; else { memset(x.boot, 0, sizeof(x.boot)); strcpy(x.boot, f[8]); }
+                    if (x.kind == ST_MONTHLY && x.month_week) x.day_of_month = 0;     /* the placeholder day of the task= line */
+                    normalise(&x); if (ok && valid(&x)) s->t[i] = x;     /* a damaged line leaves the task as the task= line made it */
+                }
             }
         }
         text += len + (eol ? 1 : 0);
@@ -221,4 +356,28 @@ int st_allowed(const struct st_task *t, const struct st_conditions *c)
     if ((t->conditions & ST_IDLE) && c->idle_minutes < (t->idle_minutes ? t->idle_minutes : 1)) return 0;
     if ((t->conditions & ST_AC_ONLY) && c->ac != 1) return 0;
     return 1;
+}
+
+int (*st_boot_source)(char out[ST_BOOT]);
+int st_boot_identity(char out[ST_BOOT])
+{
+    out[0] = 0;
+    if (st_boot_source) return st_boot_source(out);
+#if defined(__i386__)
+    /* The kernel's boot counter: bumped once per start, persistent, the identity apps/desktop/users_io.c and the spooler use. */
+    struct ciuki_recovery_status r;
+    if (ciuki_recovery_status(&r) || !(r.flags & CIUKI_RECOVERY_VALID) || !r.boots) return -EIO;
+    snprintf(out, ST_BOOT, "boot-%u", r.boots);
+    return 0;
+#else
+    FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+    if (!f) return -(errno ? errno : ENOENT);
+    char id[64];
+    if (!fgets(id, sizeof(id), f)) { fclose(f); return -EIO; }
+    fclose(f);
+    id[strcspn(id, "\r\n")] = 0;
+    if (!id[0] || strlen(id) >= ST_BOOT || !boot_ok(id)) return -EIO;
+    strcpy(out, id);
+    return 0;
+#endif
 }

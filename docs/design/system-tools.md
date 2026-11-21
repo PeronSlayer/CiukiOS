@@ -179,11 +179,15 @@ for the three event types.
   frame presented and, on a logon session, LOGON has the readiness).
   - **At logon**: once per session, at the session's start. Only the tasks the file held at the session's first read
     run (name and creation minute are recorded); a task added later waits for the next logon.
-  - **At system startup**: the same rule, and once per boot: the task runs when it existed at the boot and has not
-    run since it (`created` and `last_run` before the boot's local time, `ss_events.boot_minutes` = UTC now less the
-    kernel's monotonic clock, in the session's zone). The second session of a boot does not run it again; a crash and
-    restart of the desktop within a boot does not either. Tasks run in the user's console session, so the task of a
-    user starts at that user's first session of the boot (there is no service session for it to run in otherwise).
+  - **At system startup**: the same rule, and once per boot. The task carries the exact identity of the boot it was
+    created in or last ran at (`struct st_task.boot`, from `st_boot_identity`: CiukiOS's persistent boot counter,
+    `ciuki_recovery_status().boots`, as `boot-N`, the identity the account lock and the print spooler already use; a
+    Linux host's `boot_id`), and runs when that is not this boot's; the run stamps this boot. The second session of a
+    boot, a restart of the desktop within a boot, a clock correction and a task created during the boot do not run it
+    again or early: the clock plays no part. A boot that cannot be identified runs it once per session. A task from an
+    older file has no stamp and runs once at the first session after the update. Tasks run in the user's console
+    session, so a user's task starts at that user's first console session of the boot (Windows 98 runs "When my
+    computer starts" after Windows has started; there is no service session to run it in earlier).
   - **When idle**: when the session has been idle for the task's minutes, once per idle period: a fall of the idle
     time (input) ends the period. The idle time is the later of the two sources the power timers and the screen
     saver keep (`last_input_ns`, and the saver's idle clock that also restarts while the saver is suppressed by media
@@ -200,10 +204,63 @@ for the three event types.
 - SCHTASKS: `/SC ONSTART|ONLOGON|ONIDLE`, `/I minutes` (required for ONIDLE, refused elsewhere), `/SD` for the three,
   `/ST` refused for them; `/QUERY` lists "At system start up", "At logon time" and "When idle" in Next Run Time and
   "When idle for N min" as the Schedule Type; `/CHANGE` keeps the idle minutes and refuses `/ST` on an event task.
-- Limits: a task runs only in a console desktop session; an SSH session has no desktop, so it neither fires At logon
-  nor owns an idle period. After a clock correction within a boot the boot minute shifts with it (a task that ran at
-  the old time may run again at the next session); the idle period is counted in whole minutes at the service's 30 s
-  poll.
+- Limits and decisions (owner, 2026-11-21 round 2): a task runs only in a console desktop session. An SSH session is a
+  network logon, not an interactive one: it owns no desktop, so it neither fires At logon nor counts an idle period.
+  At startup runs at the first console session of the boot, once per boot. `/ST` is refused with ONSTART and ONLOGON
+  (schtasks allows it only with the calendar schedules). The idle period is counted in whole minutes at the service's
+  30 s poll.
+
+### Schedule options: every N, the Nth weekday, repeat, end date, /RU (fx-schtasks round 2, 2026-11-21)
+
+Sources: Task Scheduler 1.0 (the Windows 98 scheduler, `mstask.h`): `TASK_TRIGGER`
+(<https://learn.microsoft.com/en-us/windows/win32/api/mstask/ns-mstask-task_trigger>: `MinutesDuration` "number of
+minutes after the task starts that the trigger will remain active", at least `MinutesInterval`; `MinutesInterval` the
+minutes between executions counted from the start of the previous one; `TASK_TRIGGER_FLAG_KILL_AT_DURATION_END`;
+`TASK_TRIGGER_FLAG_HAS_END_DATE`), `DAILY.DaysInterval`, `WEEKLY.WeeksInterval` with `rgfDaysOfTheWeek`,
+`MONTHLYDATE.rgfDays` with `rgfMonths`, `MONTHLYDOW.wWhichWeek` (`TASK_FIRST_WEEK` .. `TASK_FOURTH_WEEK`,
+`TASK_LAST_WEEK`) with `rgfDaysOfTheWeek` and `rgfMonths` (`.../mstask/ns-mstask-daily`, `-weekly`, `-monthlydate`,
+`-monthlydow`; sources read from <https://github.com/MicrosoftDocs/sdk-api> `sdk-api-src/content/mstask/` on
+2026-11-21). The Resource Kit (`wrkc23_4.htm`) says only that the Schedule page "provides options to configure the
+frequency, date, and time" and the Windows 98 Advanced button holds the repeat and the end date; the options and limits
+follow the Task Scheduler structures and `schtasks create` (`/MO` 1-1439 minutes, 1-23 hours, 1-365 days, 1-52 weeks,
+1-12 months or FIRST..LAST/LASTDAY, `/RI` 1-599940, `/ET`, `/DU` hhhh:mm, `/K`, `/ED`, `/M`, `/RU`). ONEVENT is a
+Windows Vista event-log trigger (Task Scheduler 2.0) with no counterpart in Windows 98 and is refused with a message.
+
+- Store (`apps/systools`): `struct st_task` gains `interval` (every N days 1..365, weeks 1..52, months 1..12; 0 reads as
+  1), `month_week` (`enum st_month_week`: by day number, first..fourth and last weekday, last day) with the weekday in
+  `weekday_mask`, `month_mask` (months allowed, 0 every month), `repeat_minutes`, `repeat_duration` (minutes from the
+  start time, at least the interval, at most 599940; the end time of `/ET` is kept as a duration, exclusive),
+  `repeat_kill`, `end` (last day in force, calendar kinds other than One time only) and `boot`. They are written on an
+  `ext=` line after the task's `settings=` line, only when not default (`ext=name|interval|month_week|month_mask|
+  repeat_minutes|repeat_duration|kill|end|boot`); an older reader ignores the line. A task whose rule has no day number
+  keeps a placeholder day on its `task=` line, which an older reader reads as day 1. An `ext=` line that is damaged or
+  invalid leaves the task as its `task=` line made it.
+- Rules (`st_next`, `st_prev`, `st_series_end`): every N days/weeks/months are counted from the start date (weeks start
+  on Sunday); a series starts on each matching day at the start time and runs at the start, then every
+  `repeat_minutes` while the offset is below `repeat_duration`, across midnight; a series may overlap the next day's.
+  A repeating task runs the newest slot that has not run, and only while it is current (less than one interval old): a
+  slot missed while the computer was off is not run late, and the start of a series missed by the downtime runs as its
+  current slot. A non-repeating task keeps "a missed run happens once". The service never starts a task twice at once
+  (the next slot waits) and, with `repeat_kill`, asks the running program to stop at the end of the series
+  (`ss_host.stop`).
+- GUI: the Schedule tab gains **Advanced...** (not for the event kinds): End date; "Run every N days/weeks/months";
+  for Monthly, the day number of the Schedule tab, "On the weekday at right" (First..Fourth, Last, and the weekday) or
+  the last day; **Repeat task** every N minutes for hh:mm and "Stop the task when the repetition ends". The folder's
+  Schedule column describes them ("Every 3 days at 17:00, repeating every 20 minutes for 900 minutes, until
+  2027-01-31"). The months list (`/M`) has no Windows 98 control and stays in SCHTASKS. Changing the kind drops the
+  options that do not belong to the new kind; a task made At startup in the GUI or SCHTASKS carries the boot it was
+  made in.
+- SCHTASKS: `/SC MINUTE|HOURLY` is a daily series with `/MO` as the interval (default 1; a day long unless `/ET` or
+  `/DU`), `/MO` for DAILY, WEEKLY, MONTHLY (a number, or FIRST..FOURTH and LAST with `/D` one weekday, or LASTDAY with
+  `/M`), `/M`, `/RI` (with `/ET` or `/DU`; `/ET` or `/DU` alone repeat every 10 minutes), `/K`, `/ED`; `/CHANGE`
+  accepts `/ED /RI /ET /DU /K`; `/QUERY` lists what is not default in the Schedule Type. `/RU user` (and `.\user`)
+  names the owner of the task list: an administrator works on another user's list with `/CREATE`, `/QUERY`, `/CHANGE`
+  and `/DELETE` (not `/RUN`: a task starts in its owner's session). The terminal asks the accounts service (`CPA_READ`
+  for the uid, the account's PROFILE operation for its profile root, which the service answers for an administrator
+  caller only) and opens `<profile root>/Settings/schedule.cfg` as the caller, so the kernel checks the file access
+  again; a standard user naming another user is refused before and after, SYSTEM and accounts of another computer are
+  refused, and each use is audited (`for=<account>`, and a refusal line). No password option exists (`/RP`, `/S`, `/U`,
+  `/P` are refused): the task runs in its owner's session.
 
 ### Decisions needed / gaps
 

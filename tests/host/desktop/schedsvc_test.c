@@ -162,15 +162,15 @@ static void test_events(void)
     struct desk_schedsvc *svc = desk_schedsvc_create(&io);
     assert(svc);
     desk_schedsvc_conditions(svc, 30, 2);
-    desk_schedsvc_session(svc, 0, -1);                                                       /* the desktop is not ready: nothing starts */
+    desk_schedsvc_session(svc, 0, NULL);                                                     /* the desktop is not ready: nothing starts */
     assert(desk_schedsvc_step(svc) == 0);
-    desk_schedsvc_session(svc, 1, base - 10);                                                /* ready; booted 10 minutes ago */
+    desk_schedsvc_session(svc, 1, "boot-7");                                                 /* ready; the boot's exact identity */
     unsigned before = launched_count;
     assert(desk_schedsvc_step(svc) == 3 && desk_schedsvc_drain(svc) == 3 && launched_count == before + 3);
     assert(!strcmp(launched[before % 16], "login|") && !strcmp(launched[(before + 1) % 16], "boot|") && !strcmp(launched[(before + 2) % 16], "away|"));
     desk_schedsvc_destroy(svc);
     /* the second session of the same boot: At Start already ran since the boot; At Logon runs again, the idle period starts over */
-    svc = desk_schedsvc_create(&io); desk_schedsvc_conditions(svc, 0, 2); desk_schedsvc_session(svc, 1, base - 10);
+    svc = desk_schedsvc_create(&io); desk_schedsvc_conditions(svc, 0, 2); desk_schedsvc_session(svc, 1, "boot-7");
     before = launched_count; f.now = base + 20;
     assert(desk_schedsvc_step(svc) == 1 && desk_schedsvc_drain(svc) == 1 && !strcmp(launched[before % 16], "login|"));
     desk_schedsvc_destroy(svc);
@@ -180,7 +180,7 @@ static void test_events(void)
     st_init(&s); struct st_task late = event_task("late", ST_AT_LOGON, 0, base - 500), idle = event_task("away", ST_WHEN_IDLE, 5, base - 500);
     assert(st_add(&s, &late) == 0 && st_add(&s, &idle) == 0);
     memset(&f, 0, sizeof(f)); assert(st_save(&s, f.file, sizeof(f.file)) > 0); f.have = 1; f.now = base + 1;
-    desk_schedsvc_session(svc, 0, -1);                                                       /* what desk_schedsvc_start does */
+    desk_schedsvc_session(svc, 0, NULL);                                                     /* what desk_schedsvc_start does */
     d.now_ns = 600 * minute; d.shell = 1;                                                    /* up for 10 minutes, no frame yet */
     desk_schedsvc_tick(&d);
     assert(desk_schedsvc_step(svc) == 0);
@@ -194,7 +194,7 @@ static void test_events(void)
     assert(desk_schedsvc_step(svc) == 1 && desk_schedsvc_drain(svc) == 1 && !strcmp(launched[(before + 1) % 16], "away|"));
     d.last_input_ns = d.now_ns; d.now_ns += 2 * minute; desk_schedsvc_tick(&d);              /* input restarts the idle period */
     assert(desk_schedsvc_step(svc) == 0);
-    d.sh.gate = 1; desk_schedsvc_session(svc, 0, -1);
+    d.sh.gate = 1; desk_schedsvc_session(svc, 0, NULL);
     desk_schedsvc_destroy(svc);
     puts("PASS fx-schtasks desktop binding: readiness, boot time, idle clock");
 }

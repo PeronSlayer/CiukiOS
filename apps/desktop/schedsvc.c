@@ -27,7 +27,7 @@ struct desk_schedsvc {
     char manual[DESK_SCHED_QUEUE][32]; unsigned manual_head, manual_count;
     unsigned next_token, launching_token, idle_minutes; int ac;
     struct ss_events events;            /* fx-schtasks: ready and boot time for the event triggers (read by the worker) */
-    int hold_events; int64_t boot_minutes;
+    int hold_events; char boot[ST_BOOT];   /* boot identity, empty unknown */
     uint64_t ready_ns;                  /* frame thread: when the desktop first became ready, 0 not yet */
 
     volatile int32_t local_offset;      /* seconds, set by the frame thread */
@@ -106,14 +106,20 @@ static int event_ready(void *ctx)
 {
     struct desk_schedsvc *s = ctx; pthread_mutex_lock(&s->lock); int r = !s->hold_events; pthread_mutex_unlock(&s->lock); return r;
 }
-static int64_t event_boot(void *ctx)
+static int event_boot(void *ctx, char out[ST_BOOT])
 {
-    struct desk_schedsvc *s = ctx; pthread_mutex_lock(&s->lock); int64_t b = s->boot_minutes; pthread_mutex_unlock(&s->lock); return b;
+    struct desk_schedsvc *s = ctx; pthread_mutex_lock(&s->lock);
+    int known = s->boot[0] != 0;
+    if (known) memcpy(out, s->boot, ST_BOOT);
+    pthread_mutex_unlock(&s->lock); return known ? 0 : -ENOENT;
 }
-void desk_schedsvc_session(struct desk_schedsvc *s, int ready, int64_t boot_minutes)
+void desk_schedsvc_session(struct desk_schedsvc *s, int ready, const char *boot_id)
 {
     if (!s) return;
-    pthread_mutex_lock(&s->lock); s->hold_events = !ready; s->boot_minutes = boot_minutes; pthread_mutex_unlock(&s->lock);
+    pthread_mutex_lock(&s->lock); s->hold_events = !ready;
+    memset(s->boot, 0, sizeof(s->boot));
+    if (boot_id && strlen(boot_id) < ST_BOOT) strcpy(s->boot, boot_id);
+    pthread_mutex_unlock(&s->lock);
 }
 unsigned desk_schedsvc_idle_minutes(uint64_t now_ns, uint64_t last_input_ns, uint64_t saver_idle_ns, uint64_t since_ns)
 {
@@ -227,7 +233,7 @@ struct desk_schedsvc *desk_schedsvc_create(const struct desk_schedsvc_io *io)
 {
     struct desk_schedsvc *s = calloc(1, sizeof(*s));
     if (!s) return NULL;
-    s->io = *io; s->ac = 2; s->boot_minutes = -1;
+    s->io = *io; s->ac = 2;
     s->events = (struct ss_events){ s, event_boot, event_ready }; s->service.events = &s->events;
     pthread_mutex_init(&s->lock, NULL); pthread_cond_init(&s->changed, NULL);
     return s;
@@ -294,21 +300,17 @@ static int desktop_ready(const struct desktop *d)
     if (!d->shell || d->sh.gate || !d->presents) return 0;
     return !d->logon_session || !desk_logon_ready_sent || desk_logon_ready_sent();
 }
-/* Local minutes of this boot: now (UTC) less the monotonic clock, which counts from the kernel's boot, in the session's zone. */
-static int64_t native_boot_minutes(const struct desktop *d)
-{
-    struct timespec real, mono;
-    if (clock_gettime(CLOCK_REALTIME, &real) || clock_gettime(CLOCK_MONOTONIC, &mono)) return -1;
-    return ((int64_t)real.tv_sec - (int64_t)mono.tv_sec + (int64_t)d->local_offset) / 60;
-}
 void desk_schedsvc_tick(struct desktop *d)
 {
     struct desk_schedsvc *s = d ? d->schedsvc : NULL;
     if (!s) return;
     __atomic_store_n(&s->local_offset, d->local_offset, __ATOMIC_RELAXED);
     int ready = desktop_ready(d);
-    if (ready && !s->ready_ns) { s->ready_ns = d->now_ns ? d->now_ns : 1; desk_schedsvc_session(s, 1, native_boot_minutes(d)); }
-    else if (!ready && !s->ready_ns) desk_schedsvc_session(s, 0, -1);
+    if (ready && !s->ready_ns) {
+        char boot[ST_BOOT];
+        s->ready_ns = d->now_ns ? d->now_ns : 1;
+        desk_schedsvc_session(s, 1, st_boot_identity(boot) == 0 ? boot : NULL);   /* the exact boot, not a clock */
+    } else if (!ready && !s->ready_ns) desk_schedsvc_session(s, 0, NULL);
     unsigned idle = desk_schedsvc_idle_minutes(d->now_ns, d->last_input_ns, d->saver_idle, s->ready_ns);
     desk_schedsvc_conditions(s, idle, d->sh.power_summary.valid ? d->sh.power_summary.ac : 2);
     if (d->power.state) return;        /* no new programs while shutting down */

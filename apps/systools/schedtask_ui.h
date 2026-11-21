@@ -11,6 +11,7 @@
 #define STUI_H 380
 #define STUI_PROGRAMS 48
 #define STUI_NAME 32
+#define STUI_CELL 112   /* the longest Schedule description: Advanced Schedule Options add repeat and end date */
 
 struct stui_host {
     void *ctx;
@@ -46,6 +47,8 @@ struct stui_wizard {
 
 struct stui_props {
     int tab;
+    int advanced;                      /* the Advanced Schedule Options page is shown instead of the tabs (fx-schtasks round 2) */
+    char every[8], end[12], repeat_every[10], repeat_for[12];   /* its edit boxes: every N days/weeks/months, end date, repeat minutes, repeat duration hh:mm */
     char original[STUI_NAME];          /* the stored task being edited, by name */
     struct st_task task;               /* values being edited (applied by OK/Apply) */
     char time[8], date[12], day[4], idle[12];
@@ -75,7 +78,7 @@ struct stui {
     int tip_count;
     /* Widget-owned item storage. */
     struct du_item rows[ST_MAX + 1], program_rows[STUI_PROGRAMS];
-    char cells[ST_MAX + 1][5][48];
+    char cells[ST_MAX + 1][5][STUI_CELL];
     char program_cells[STUI_PROGRAMS][2][48];
     struct du_menu_item file_items[8], advanced_items[3], help_items[1], popup_items[4];
     struct du_menu menus[3];

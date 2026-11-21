@@ -111,6 +111,10 @@ int ss_poll(struct ss_service *s, const struct ss_host *h)
             }
             s->running[k].token = 0;
         } else {
+            /* Repeat "stop the program at the end of the series" (Windows 98 Advanced Schedule Options). */
+            if (!s->running[k].stopping && h->stop && s->running[k].kill_at > 0 && now >= s->running[k].kill_at) {
+                h->stop(h->ctx, s->running[k].token); s->running[k].stopping = 1;
+            }
             int idle = c.idle_minutes >= (s->running[k].idle_minutes ? s->running[k].idle_minutes : 1);
             int stop_idle = (s->running[k].conditions & ST_STOP_IDLE) && s->running[k].was_idle && !idle;
             int stop_battery = (s->running[k].conditions & ST_STOP_BATTERY) && s->running[k].was_ac == 1 && c.ac == 0;
@@ -125,11 +129,12 @@ int ss_poll(struct ss_service *s, const struct ss_host *h)
     if (c.idle_minutes < s->idle_prev) s->idle_done_count = 0;
     s->idle_prev = c.idle_minutes;
     /* At Start and At Logon tasks remain eligible while blocked, but only once per service lifetime, only the ones present
-     * at the session's first read, and only once the desktop is ready. At Start also runs once per boot: the session's boot
-     * time says whether the task already ran, or was created, since then. */
+     * at the session's first read, and only once the desktop is ready. At Start also runs once per boot: the task carries the
+     * identity of the boot it was created in or last ran at, and waits while that is this boot's. */
     const struct ss_events *ev = s->events;
     int ready = !ev || !ev->ready || ev->ready(ev->ctx);
-    int64_t boot = ev && ev->boot_minutes ? ev->boot_minutes(ev->ctx) : -1;
+    char boot[ST_BOOT] = "";
+    int have_boot = ev && ev->boot_id && ev->boot_id(ev->ctx, boot) == 0 && boot[0];
     unsigned due[ST_MAX], n = 0;
     {
         unsigned all[ST_MAX], count = st_due(&s->store, now, 1, all, ST_MAX);
@@ -137,7 +142,7 @@ int ss_poll(struct ss_service *s, const struct ss_host *h)
             const struct st_task *t = &s->store.t[all[k]];
             if (st_is_event(t->kind)) {
                 if (!ready || !in_session(s, t)) continue;
-                if (t->kind == ST_AT_START && boot >= 0 && (t->created >= boot || t->last_run >= boot)) continue;
+                if (t->kind == ST_AT_START && have_boot && !strcmp(t->boot, boot)) continue;
             }
             due[n++] = all[k];
         }
@@ -192,6 +197,7 @@ int ss_poll(struct ss_service *s, const struct ss_host *h)
         if (!pid) pid = h->launch(h->ctx, program, argument);
         if (pid == -EAGAIN) { s->deferred++; continue; }
         event_done(s, t);
+        if (!force && t->kind == ST_AT_START && have_boot) { memset(t->boot, 0, sizeof(t->boot)); strcpy(t->boot, boot); }   /* this boot's run is taken, started or not */
         if (pid > 0) {
             launched++; s->launched++;
             st_mark_run(&s->store, due[i], now, h->result ? ST_RUNNING : 0);
@@ -199,6 +205,7 @@ int ss_poll(struct ss_service *s, const struct ss_host *h)
                 snprintf(s->running[slot].name, 32, "%s", t->name);
                 snprintf(s->running[slot].command, ST_COMMAND, "%s", t->command);
                 s->running[slot].token = pid; s->running[slot].when = now;
+                s->running[slot].kill_at = t->repeat_kill && !force ? st_series_end(t, st_prev(t, now)) : -1;
                 s->running[slot].conditions = t->conditions; s->running[slot].idle_minutes = t->kind == ST_WHEN_IDLE ? t->idle_trigger : t->idle_minutes; s->running[slot].stopping = 0;
                 s->running[slot].was_idle = c.idle_minutes >= idle_threshold(t);
                 s->running[slot].was_ac = c.ac;
