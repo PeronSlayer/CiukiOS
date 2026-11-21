@@ -182,6 +182,11 @@ struct desk_vram_entry {
  * image is capped (its full-size end is not drawn: desk_sprite_cap). */
 #define DESK_SPRITE_RATE_PS 40000ull
 #define DESK_SPRITE_FRAME_NS (DESK_FRAME_NS*15u/16u)
+/* fx-animfluid round 3: an image drawn larger than its snapshot is bilinear
+ * (compositor.c sprite_paint_bilinear): about 40 ns more a pixel than nearest
+ * sampling on the T23 (two blends a pixel, three loads, plus the vertical
+ * pass), measured like the plain rate once drawn (its own smoothed value). */
+#define DESK_SPRITE_FILTER_RATE_PS 72000ull
 /* The opacity of the image along the motion (1/4096 of its time): a close or
  * minimise is opaque until DESK_SPRITE_FADE_OUT, then fades to nothing at its
  * end; an open or restore from the taskbar is fully opaque from
@@ -1698,6 +1703,8 @@ int desk_reveal_line(struct desktop *, char *line, size_t size);
 void desk_animation_hold_back(struct desktop *);
 int desk_animation_place_next(const struct desktop *, struct desk_box *box, int *alpha);
 uint64_t desk_sprite_budget_px(const struct desktop *);
+/* fx-animfluid round 3: the same for a filtered (upscaled) image. */
+uint64_t desk_sprite_budget_filtered_px(const struct desktop *);
 /* fx-deskmotion2 (kept for the oracles): copy the rows an animation still
  * holds from `shown` into `frame`. fx-deskopen: the hold is part of the
  * scene (desk_composite composes it), so nothing is held apart; returns 0. */

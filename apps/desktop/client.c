@@ -1385,6 +1385,13 @@ static int animation_cap(struct desktop *d)
 {
     uint64_t budget=desk_sprite_budget_px(d);
     struct desk_box a=d->animation.from, b=d->animation.to;
+    /* fx-animfluid round 3: a motion that draws its image larger than the
+     * snapshot (a maximise) draws it filtered, at the filtered rate. */
+    const struct desk_sprite *sp=&d->animation.sprite;
+    if (!sp->slide && sp->img && (a.w>sp->img_w || a.h>sp->img_h || b.w>sp->img_w || b.h>sp->img_h)) {
+        uint64_t f=desk_sprite_budget_filtered_px(d);
+        if (f<budget) budget=f;
+    }
     uint64_t aa=(uint64_t)a.w*(uint64_t)a.h, ab=(uint64_t)b.w*(uint64_t)b.h, full=aa>ab ? aa : ab;
     d->animation.e_lo=0; d->animation.e_hi=4096; d->animation.stats.cap_permille=1000;
     if (d->animation.sprite.slide || full<=budget) return 1;
@@ -5522,10 +5529,16 @@ void desk_native_flags(struct desktop *d, int i, unsigned flags)
 }
 void desk_taskbar_raise(struct desktop *d)
 {
+    /* fx-animfluid round 3: raising the bar changes no pixel of the bar
+     * itself. What a new order against the windows uncovers is damaged by
+     * desk_stack_damage (the SetWindowPos rule: only the overlap of a
+     * pair whose order changed); the Start button, task buttons and
+     * popups are damaged by their own state changes (desk_menu_open,
+     * desk_shell_reconcile). Formerly the whole bar (32,768 px at
+     * 1024x768) was repainted on every Start menu opening. */
     d->sh.bar_raised=1;
     d->sh.bar_order=++d->order;
     desk_v3_restack(d);
-    desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
 }
 void desk_v3_pointer_release(struct desktop *d)
 {

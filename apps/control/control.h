@@ -489,6 +489,10 @@ struct cp_app {
     char pw_timeout_labels[16][24], pw_text[3][128];
     struct ciuki_settings cfg;
     int cfg_loaded; /* complete snapshot observed or a save submitted */
+    /* fx-animfluid round 3: what cp_attach spent before the first frame, in
+     * microseconds: settings, device inventory, hardware profiles, sound
+     * scheme, wallpaper list, mixer, the page itself ("[control] startup-detail"). */
+    uint32_t startup_us[7];
     struct ciuki_settings display_original;
     int icon_appearance;
     struct du_item icon_font_items[DESK_FONTS];

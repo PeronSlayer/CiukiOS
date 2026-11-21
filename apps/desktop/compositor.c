@@ -1922,6 +1922,12 @@ static int hold_staging;
 static uint64_t sprite_learned_ps;
 static uint64_t sprite_rate_ps(void)
 { return sprite_learned_ps>DESK_SPRITE_RATE_PS/4u ? sprite_learned_ps : DESK_SPRITE_RATE_PS; }
+/* fx-animfluid round 3: the filtered (upscaled) image's rate, learned apart:
+ * a maximise must not teach the plain rate a dearer pixel, nor the reverse. */
+static uint64_t sprite_filter_learned_ps;
+static int sprite_frame_filtered;   /* this frame's image was drawn filtered */
+static uint64_t sprite_filter_rate_ps(void)
+{ return sprite_filter_learned_ps>DESK_SPRITE_FILTER_RATE_PS/4u ? sprite_filter_learned_ps : DESK_SPRITE_FILTER_RATE_PS; }
 static void scene_body(struct desktop *d, struct desk_box clip);
 /* The pixels this frame composes and presents (its damage and moves). */
 static uint64_t frame_damage_px(const struct desktop *d)
@@ -2005,6 +2011,52 @@ __attribute__((weak)) int desk_animations_enabled(const struct desktop *d) { (vo
 static int64_t reveal_ease(int64_t t) { return t<=0 ? 0 : t>=4096 ? 4096 : (3*t*t*4096-2*t*t*t)/(4096ll*4096ll); }
 static uint64_t time_now(struct desktop *d);
 static uint64_t sprite_frame_ns;   /* this frame's image work: scaling and its row present */
+/* fx-animfluid round 3 (lead decision 3 on round 2): an image drawn larger than
+ * its snapshot (a maximise, a restore from maximise growing again) is
+ * filtered instead of nearest-sampled, so the title text is not blocky while
+ * it grows. Bilinear on pixel centres (src = (dst + 0.5) * src_w / dst_w -
+ * 0.5, edges clamped), 8-bit weights: each destination row blends its two
+ * source rows once into a row of the snapshot's width (the vertical pass,
+ * src_w pixels), then every destination pixel blends two neighbours of it
+ * (the horizontal pass). Opaque images only (a maximise never fades); the
+ * cost is measured by the same sprite rate that caps the motion
+ * (sprite_learned_ps), so a slower filter draws a shorter part of the path
+ * instead of a slower frame. 0: no memory for the row, nearest sampling. */
+static inline uint32_t sprite_lerp(uint32_t p, uint32_t q, unsigned w)
+{
+    uint32_t rb=((p&0xff00ffu)*(256u-w)+(q&0xff00ffu)*w)>>8&0xff00ffu;
+    uint32_t g=((p&0x00ff00u)*(256u-w)+(q&0x00ff00u)*w)>>8&0x00ff00u;
+    return (p&0xff000000u)|rb|g;
+}
+static int sprite_paint_bilinear(struct desktop *d, const uint32_t *src, int sw, int sh, struct desk_box b, struct desk_box a)
+{
+    uint32_t *mid=malloc((size_t)sw*4u);
+    if (!mid) return 0;
+    int64_t stepx=((int64_t)sw<<16)/b.w;
+    int64_t fx0=(((int64_t)(2*(a.x-b.x)+1)*sw<<16)/(2*b.w))-32768;
+    for (int y=a.y;y<a.y+a.h;y++) {
+        int64_t fy=(((int64_t)(2*(y-b.y)+1)*sh<<16)/(2*b.h))-32768;
+        if (fy<0) fy=0;
+        int y0=(int)(fy>>16), y1=y0+1<sh ? y0+1 : sh-1;
+        unsigned wy=(unsigned)(fy>>8&255);
+        const uint32_t *r0=src+(size_t)y0*(size_t)sw, *r1=src+(size_t)y1*(size_t)sw;
+        if (wy) for (int x=0;x<sw;x++) mid[x]=sprite_lerp(r0[x],r1[x],wy);
+        const uint32_t *row=wy ? mid : r0;
+        uint32_t *dst=d->pixels+(size_t)y*d->width+(size_t)a.x;
+        int64_t fx=fx0;
+        for (int x=0;x<a.w;x++,fx+=stepx) {
+            int64_t f=fx<0 ? 0 : fx;
+            int x0=(int)(f>>16); if (x0>=sw) x0=sw-1;
+            int x1=x0+1<sw ? x0+1 : sw-1;
+            dst[x]=sprite_lerp(row[x0],row[x1],(unsigned)(f>>8&255));
+        }
+    }
+    free(mid);
+    /* RAM traffic: two source reads and a write a pixel, plus the vertical
+     * pass (two reads and a write a snapshot pixel a row). */
+    d->frame_stats.copy_bytes+=(uint64_t)a.w*(uint64_t)a.h*12u+(uint64_t)sw*(uint64_t)a.h*12u;
+    return 1;
+}
 static void sprite_paint(struct desktop *d, struct desk_box clip)
 {
     struct desk_sprite *s=&d->animation.sprite;
@@ -2017,6 +2069,11 @@ static void sprite_paint(struct desktop *d, struct desk_box clip)
         if (s->half) { src=s->half; sw=s->half_w; sh=s->half_h; }
     }
     unsigned alpha=(unsigned)(s->alpha>256 ? 256 : s->alpha);
+    if (!s->slide && alpha>=256 && (b.w>sw || b.h>sh) && sprite_paint_bilinear(d,src,sw,sh,b,a)) {
+        s->px+=(uint64_t)a.w*(uint64_t)a.h; sprite_frame_filtered=1;
+        sprite_frame_ns+=time_now(d)-t0;
+        return;
+    }
     uint32_t step=s->slide ? 65536u : (uint32_t)(((uint64_t)sw<<16)/(uint64_t)b.w);
     uint32_t x0=s->slide ? (uint32_t)(a.x-b.x)<<16 : (uint32_t)(((uint64_t)(a.x-b.x)*(uint64_t)sw<<16)/(uint64_t)b.w);
     for (int y=a.y;y<a.y+a.h;y++) {
@@ -4232,6 +4289,33 @@ static int present_box_raw(struct desktop *d, struct desk_box b);
  * exactly the RAM rows it just copied: they reach the screen as one engine
  * copy, without the row comparisons a cache row needs. 1: b was presented
  * this way (with its other parts through the ordinary path). */
+/* fx-animfluid round 3: b (inside the hold's box) as the kernel's row
+ * present of the RAM frame (T23 6.33 ns a byte), not batch WRITE records the
+ * Savage's kernel replays on the CPU (32 ns a byte, fx-animhw). Not during a
+ * flip frame (its records name the page not shown). */
+static int present_rows(struct desktop *d, struct desk_box b)
+{
+    if (b.w<=0 || b.h<=0) return 0;
+    if (d->flip_frame) return present_box_raw(d,b);
+    if (frame_flush(d)) return engine_failed(d);
+    struct ciuki_rect r={b.x,b.y,b.x,b.y,(uint32_t)b.w,(uint32_t)b.h};
+    if (screen_present(d,&r)) return -1;
+    d->frame_stats.lfb_bytes+=(uint64_t)b.w*(uint64_t)b.h*(d->lfb_bytes_per_pixel ? d->lfb_bytes_per_pixel : 4);
+    d->presents++; d->frame_stats.presents++;
+    return 0;
+}
+/* The part of b inside the hold's box as rows (present_rows), the rest
+ * through the ordinary path. */
+static int present_rows_in(struct desktop *d, struct desk_box b, struct desk_box box)
+{
+    struct desk_box in;
+    if (!desk_intersect(b,box,&in)) return present_box_raw(d,b);
+    int e=present_rows(d,in);
+    struct desk_box rest[4]={{b.x,b.y,b.w,in.y-b.y},{b.x,in.y+in.h,b.w,b.y+b.h-in.y-in.h},
+                             {b.x,in.y,in.x-b.x,in.h},{in.x+in.w,in.y,b.x+b.w-in.x-in.w,in.h}};
+    for (unsigned k=0;k<4 && !e;k++) if (rest[k].w>0 && rest[k].h>0) e=present_box_raw(d,rest[k]);
+    return e;
+}
 static int present_hold(struct desktop *d, struct desk_box b, int *result)
 {
     const struct desk_hold *h=&d->animation.hold;
@@ -4265,12 +4349,12 @@ static int present_hold(struct desktop *d, struct desk_box b, int *result)
                     .rect={p.x-h->box.x,(int32_t)e->row+(y-h->box.y),p.x,y,(uint32_t)p.w,(uint32_t)(end-y)}};
                 if (frame_accel(d,&q)) { pixman_region32_fini(&rest); *result=engine_failed(d); return 1; }
                 d->frame_stats.accel_copies++; d->frame_stats.cache_rows+=(uint64_t)(end-y);
-            } else *result=present_box_raw(d,run);
+            } else *result=present_rows(d,run);   /* fx-animfluid round 3: rows, not CPU-replayed WRITE records */
             y=end;
         }
     }
     int m; const pixman_box32_t *r=pixman_region32_rectangles(&rest,&m);
-    for (int k=0;k<m && !*result;k++) *result=present_box_raw(d,box_region(r[k]));
+    for (int k=0;k<m && !*result;k++) *result=present_rows_in(d,box_region(r[k]),h->box);
     pixman_region32_fini(&rest);
     return 1;
 }
@@ -5167,6 +5251,20 @@ uint64_t desk_sprite_budget_px(const struct desktop *d)
     if (!d->time_ns) return UINT64_MAX;
     return DESK_SPRITE_FRAME_NS*1000ull/sprite_rate_ps();
 }
+/* The rate of this frame's image: filtered when it is drawn larger than its
+ * snapshot (sprite_paint), the plain rate otherwise. */
+static uint64_t sprite_frame_rate_ps(const struct desktop *d)
+{
+    const struct desk_sprite *s=&d->animation.sprite;
+    struct desk_box b=d->animation.box;
+    if (s->img && !s->slide && s->alpha>=256 && (b.w>s->img_w || b.h>s->img_h)) return sprite_filter_rate_ps();
+    return sprite_rate_ps();
+}
+uint64_t desk_sprite_budget_filtered_px(const struct desktop *d)
+{
+    if (!d->time_ns) return UINT64_MAX;
+    return DESK_SPRITE_FRAME_NS*1000ull/sprite_filter_rate_ps();
+}
 /* fx-deskmotion: an animation's frames (desk_animation_line). */
 static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
 {
@@ -5185,9 +5283,10 @@ static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
         if (px>a->sprite_px_max) a->sprite_px_max=px;
         if (px>=65536u && d->time_ns) {
             uint64_t sample=sprite_frame_ns*1000ull/px;
-            sprite_learned_ps=sprite_learned_ps ? (sprite_learned_ps*3u+sample)/4u : sample;
+            uint64_t *rate=sprite_frame_filtered ? &sprite_filter_learned_ps : &sprite_learned_ps;
+            *rate=*rate ? (*rate*3u+sample)/4u : sample;
         }
-        sprite_frame_ns=0;
+        sprite_frame_ns=0; sprite_frame_filtered=0;
     }
     a->frames++; a->end_ns=end; a->composite_ns+=s->composite_ns; a->present_ns+=s->present_ns;
     if (end-begin>a->frame_max_ns) a->frame_max_ns=end-begin;
@@ -5339,7 +5438,7 @@ static uint64_t hold_fit(const struct desktop *d)
     if (desk_sprite_active(d)) {
         /* (an image frame that fills the refresh stages nothing: the motion
          * waits at its end for the last slices, desk_animation_tick) */
-        other=frame_damage_px(d)*sprite_rate_ps()/1000ull+DESK_HOLD_OTHER_NS/4u;
+        other=frame_damage_px(d)*sprite_frame_rate_ps(d)/1000ull+DESK_HOLD_OTHER_NS/4u;
         return DESK_HOLD_FRAME_NS>other ? (DESK_HOLD_FRAME_NS-other)*1000ull/hold_rate(h) : 0;
     }
     uint64_t avail=DESK_HOLD_FRAME_NS>other+DESK_HOLD_MIN_NS ? DESK_HOLD_FRAME_NS-other : DESK_HOLD_MIN_NS;
@@ -5874,7 +5973,7 @@ static uint64_t sprite_fit(const struct desktop *d)
     /* other damage is composed and then presented (batch records the Savage's
      * kernel replays: about as dear again on the T23, fx-animhw): twice the
      * composition rate */
-    uint64_t other=img*sprite_rate_ps()/1000ull+rest*2u*sprite_stage_rate(h)/1000ull+DESK_HOLD_OTHER_NS/4u;
+    uint64_t other=img*sprite_frame_rate_ps(d)/1000ull+rest*2u*sprite_stage_rate(h)/1000ull+DESK_HOLD_OTHER_NS/4u;
     uint64_t avail=DESK_HOLD_FRAME_NS>other+DESK_HOLD_MIN_NS ? DESK_HOLD_FRAME_NS-other : DESK_HOLD_MIN_NS;
     uint64_t fit=avail*1000ull/sprite_stage_rate(h);
     /* Until this hold has measured its own staging, one minimal slice a frame:

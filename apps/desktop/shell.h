@@ -360,6 +360,10 @@ struct desk_shell {
      * scan that did (worker start/end, entries) for the snapshot record. */
     unsigned custom_gen_want, custom_gen_have, menu_gen, custom_entries;
     uint64_t custom_scan_start, custom_scan_end;
+    /* fx-animfluid round 3 (customize_runtime.inc): a watched folder changed
+     * and its background scan is due then; the last poll of the watches;
+     * menus opened on a snapshot known to be current since the last scan. */
+    uint64_t custom_watch_due, custom_watch_polled; unsigned custom_opens_current;
     struct sh_edit_request edit;
     int custom_refresh, custom_item, custom_menu_root, custom_drag, custom_dragging;
     int ctx_kind;   /* deskicons: the kind of the Start item context menu last opened (Send To / Create Shortcut subject) */
@@ -441,6 +445,10 @@ void desk_shell_custom_updated(struct desktop *);
 /* fx-verifyinput: set by the desktop; non-zero while the open menu still waits
  * for the folder snapshot it asked for (fx-menuhold: generation based). */
 extern int (*desk_snapshot_pending)(struct desktop *);
+/* fx-animfluid round 3: 1 when the folder snapshot on screen is known to be
+ * current (its change watches are silent): the menu needs no scan and holds
+ * no key. NULL without the Start menu worker (every opening scans). */
+extern int (*desk_snapshot_current)(struct desktop *);
 void desk_shell_menu_keys_service(struct desktop *);
 /* fx-menuhold: input.c offers each keyboard event first; 1 when it was queued. */
 int desk_shell_typeahead(struct desktop *, const struct ciuki_input_event *);

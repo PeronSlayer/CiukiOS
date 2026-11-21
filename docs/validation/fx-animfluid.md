@@ -146,3 +146,76 @@ frame belongs to a concealment), so LOGON's last frame is what the rows above th
    with `stage=idle input_pending=0`; no `stage=startup`), `\[desktop\] registry-daily .* thread=worker`,
    `\[desktop\] startup`, `\[desktop\] start-menu first-frame` (< 100 ms), `\[desktop\] wallpaper source=preload`.
    Record the T23 figures in window-animations.md section 12.5.
+
+## 7. Round 3 (lead decisions 2026-11-21 17:29)
+
+Design: `docs/design/window-animations.md` section 13. Host evidence only; nothing ran on the trial machine or in
+QEMU. Items 4 and 5 (Start menu, Files and Control Panel first frames, the first menu scan, the shared account-picture
+cache) were implemented by a parallel Claude lane in this worktree: section 7.4.
+
+### 7.1 Item 0: the logon's first transition on the trial machine (upd12m bc230d58, boot 52)
+
+| Figure | Trial (boot 52) | Host replay, LOGON_UI at 7 (reproduction) | Host replay, at 13 (after) |
+| --- | --- | --- | --- |
+| first frame after the trigger (`first_us`) | 755,001 | 546,496 | 46,496 |
+| largest frame cost (`cost_max_us`) | 111,000 | 101,909 | 1,909 |
+| frames of the dissolve | 2 | 2 with the pre-round-3 clock; 9 with the round-3 clock | 15 |
+| largest interval (`frame_max_us`) | 172,000 | 118,493 | 18,493 |
+
+Cause: LOGON_UI at level 7 (`[cpu] task=logon-ui#44 class=2 base=7`) beside the starting desktop's compositor at 9
+ran only on the 100 ms starvation boost; every stage of its first frame ran 20-25 times slower than its counted
+work (`compose_us=139000` for 786,432 pixels, `present_us=482001`). The SHOW clock started before that frame's
+present. Fixes: LOGON_UI in the high class (level 13, `supervisor.c`; Microsoft Learn: HIGH_PRIORITY_CLASS base 13,
+"must respond quickly when called by the user, regardless of the load"), the SHOW clock starts after its first frame
+is presented, a late frame advances the dissolve by at most two periods. Tests: `scheduler_priorities_test.c`
+`logon_ui_class_test` (level 7 waits 100 ms a turn, 4 frames in 2 s; level 13 waits 0 ms, 118 frames),
+`logon_motion_test.c` "T23 session start replay".
+
+Boot-52 records accounted for (they ran round 1 only: build 22b79d987 contains f66a717ae, not 81797d53d):
+- `[desktop] animate kind=open frames=12 ... frame_max_us=18000 present_us=26000 hold_us=52000`: round 1's caption
+  bands; round 2 replaced them (section 6.1); round 3's large-window figures: 7.2.
+- `[desktop] stall stage=idle ... no_frame_ms=553|1085 work_pending=1`: both precede `[registry] slow-request op=36
+  ms=1016`, the synchronous Registry Checker daily backup round 2 moved to a worker (section 6.3).
+- `turn-cost window_ms=2088 turns=78 busy_ms=405 render=198ms/78`: 2.5 ms a turn while windows open (round 2's audit,
+  section 6.3).
+- `[desktop] first-frame name=AutoPlay pid=0 window=1 process_ms=1364 ... present_ms=204`: the AutoPlay prompt of
+  drive D after its probe (`autoplay probe drive=D entries=22`) at session start; the 204 ms present ran in the
+  same start-up contention. Not changed in this round.
+
+### 7.2 Item 1: large windows (host T23 model `t23hw`)
+
+| motion | before (round 2) frames / fps / frame_max_us / commit_us | after |
+| --- | --- | --- |
+| open 800x600 | 23 / 59 / 18,949 / 18,949 | 23 / 61 / 15,280 / 8,525 |
+| restore 800x600 | 25 / 59 / 20,902 / 20,902 | 25 / 60 / 18,358 / 9,751 |
+| maximise 800x600 | 18 / 56 / 35,927 / 35,927 | 18 / 60 / 13,482 / 13,482 |
+| restore from maximise | 18 / 57 / 30,504 / 30,504 | 18 / 60 / 13,482 / 13,482 |
+| close, minimise 800x600 | 6-7 / 27-31 / 19,000 (no image) | unchanged |
+| self-test windows (656x477, 608x455) | unchanged | unchanged |
+
+Change: the rows of a hold's commit that video memory does not hold go as the kernel's row present instead of
+CPU-replayed batch WRITE records; maximise upscaling is bilinear. The large close/minimise analysis (no 2D path fits
+on this kernel: the first frame must present the whole box, 19.5 ms at the T23's rates; restoring the ring by BCI
+copies pays only with a write-combined CPU upload into off-screen rows and the RAM frame synchronised at the commit)
+and the 3D design for maximised windows: design sections 13.2 and 13.4. Sources: xf86-video-savage 2.3.9
+`src/savage_exa.c` 120 (EXA `memoryBase` = linear aperture), 181 (`DownloadFromScreen` under `#if 0`), 351-427
+(`SavagePrepareCopy`, `SavageCopy`: the kernel's COPY, `s3savage/ddx.c` `savage_ddx_copy`); Mesa 7.11.2
+`savage_xmesa.c` 428-438 (2048x2048 textures); Linux `savage_drm.h` 138-144 (command stream).
+
+### 7.3 Lead decisions 2 and 3
+
+Decision 2 (dragging across a closing window) and the image above all windows: accepted, unchanged. Maximise
+upscaling: bilinear (design 13.3), every frame within a refresh in the T23 model (maximise 400x300 worst frame 15.61 →
+14.27 ms; 17 → 19 frames, 266.7 → 300.0 ms: two refreshes more waiting for the slices). Interaction golden
+`maximize-outline` re-recorded after viewing the frame. Ctrl+Alt+Del return as a cut: accepted.
+
+### 7.4 Items 4 and 5 (parallel lane; notes `build/codex/animfluid-r3-lane-notes.md`)
+
+| Item | Result |
+| --- | --- |
+| Whole-taskbar repaint on Start menu open/close | removed (`desk_taskbar_raise`, `desk_focus`): 25,600 px less a step at 800x600, 32,768 at 1024x768; ten steps 962,184 → 770,248 composed px, every frame equal to a full redraw (`taskbar_test.c start_menu_damage`) |
+| Thresholds | Start menu 100 ms; Files and Control Panel 500 ms (`AT_SESSION_WINDOW_MS`); source fetched 2026-11-21: J. Nielsen, "Response Times: The 3 Important Limits", <https://www.nngroup.com/articles/response-times-3-important-limits/> ("0.1 second is about the limit for having the user feel that the system is reacting instantaneously"; "1.0 second is about the limit for the user's flow of thought to stay uninterrupted"); 500 ms is the lead's figure, not the article's |
+| Files first frame (937 ms on boot 47; widgets 362 ms) | the widget phase is ~20 ms of CPU, the rest file reads: the Places pane's Pictures/Music/Videos icons were outside the start-up atlas (5 extra reads + 3 QOI decodes a start); the atlas now holds them and five more first-window icons (`icon_reads` 10 → 5, decodes 3 → 0). 500 ms not provable on the host (no start-up cost model: ELF read, handshake and present are kernel/disk times) |
+| Control Panel first frame (median 644 ms) | ~300 ms constant in `cp_attach` before the first paint; new record `[control] startup-detail` (seven steps) to find which step; deferral not made blind (the first frame's status line depends on the inventory) |
+| First Start-menu scan (2.6 s) | directory watches on the snapshot's roots (`CIUKI_DIR_WATCH`, no ABI change): a menu whose watches are silent asks for no scan and holds no key; a change is scanned 1 s after its first sign; a changed answer repaints the menus and the bar, not the screen; record `[desktop] start-scan`; design `taskbar-start-customization.md` "Snapshot currency and the menu hold" (sources: FindFirstChangeNotification, SHChangeNotify) |
+| Shared account-picture cache logon → desktop | not built: LOGON_UI decodes 96 px pictures from the master `.qoi`, the desktop reads the stored 16-48 px conversions on its icon worker: no common key; host decode 12-270 us; a cache file would not save the read |

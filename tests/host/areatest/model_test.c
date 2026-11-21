@@ -342,8 +342,8 @@ static void test_session(void)
         "[user 60] [desktop] stall stage=launch worker=idle/idle no_frame_ms=3891 input_pending=1 work_pending=0 wait=launch wallpaper_wait=x autoplay_wait=x folder_wait=x",
         "[console] [desktop] start-menu first-frame ms=41 items=11 scene_px=132806 composite_us=11000 present_us=10000 scan_pending=1",
         "[console] [desktop] start-menu first-frame ms=58 items=11 scene_px=100038 composite_us=9000 present_us=8000 scan_pending=0",
-        "[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=1 window_ms=344 paint_ms=526 present_ms=66 total_ms=937",
-        "[user 48] [desktop] first-frame name=control pid=40 window=11 process_ms=1 window_ms=200 paint_ms=300 present_ms=40 total_ms=541",
+        "[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=1 window_ms=244 paint_ms=326 present_ms=66 total_ms=499",
+        "[user 48] [desktop] first-frame name=control pid=40 window=11 process_ms=1 window_ms=200 paint_ms=300 present_ms=40 total_ms=441",
         "[user 48] [desktop] first-frame name=WAGame pid=27 window=3 process_ms=0 window_ms=6595 paint_ms=7024 present_ms=48574 total_ms=62193",
     };
     m.checks[0].status = AT_KERNEL;
@@ -354,7 +354,7 @@ static void test_session(void)
     const char *g = m.checks[0].figures;
     CHECK(strstr(g, "stalls=0") && strstr(g, "stalls_other=3") && strstr(g, "stall_max_ms=3891") && strstr(g, "start_ms=723") &&
           strstr(g, "first_frame_ms=930") && strstr(g, "wallpaper=preload") && strstr(g, "wallpaper_ms=61") && strstr(g, "daily_ms=1005") &&
-          strstr(g, "menu_ms=58") && strstr(g, "files_ms=937") && strstr(g, "control_ms=541"));
+          strstr(g, "menu_ms=58") && strstr(g, "files_ms=499") && strstr(g, "control_ms=441"));
     /* Each failure, added to a good start. The first is the trial machine's own record (boot 47, session start). */
     static const struct { const char *line, *reason; } bad[] = {
         {"[user 60] [desktop] stall stage=idle worker=idle/idle no_frame_ms=549 input_pending=0 work_pending=1 wait=unknown "
@@ -362,9 +362,12 @@ static void test_session(void)
         {"[user 60] [desktop] stall stage=startup worker=idle/idle no_frame_ms=549 input_pending=0 work_pending=1 wait=recovery-start "
          "wallpaper_wait=mailbox-wait autoplay_wait=mailbox-wait folder_wait=mailbox-wait", "startup_blocked"},
         {"[console] [desktop] registry-daily ms=0 made=0 result=-11 thread=none", "daily_on_desktop"},
+        {"[console] [desktop] start-menu first-frame ms=100 items=11 scene_px=100038 composite_us=9000 present_us=8000 scan_pending=0", "start_menu_slow"},
         {"[console] [desktop] start-menu first-frame ms=130 items=11 scene_px=786432 composite_us=67000 present_us=63000 scan_pending=0", "start_menu_slow"},
-        {"[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=1 window_ms=344 paint_ms=526 present_ms=166 total_ms=1037", "files_slow"},
-        {"[user 48] [desktop] first-frame name=control pid=41 window=12 process_ms=1 window_ms=900 paint_ms=526 present_ms=66 total_ms=1493", "control_slow"},
+        /* fx-animfluid round 3: 500 ms. The trial machine's boot 47 record of Files (937 ms) fails; so does the limit itself. */
+        {"[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=1 window_ms=344 paint_ms=526 present_ms=66 total_ms=937", "files_slow"},
+        {"[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=1 window_ms=244 paint_ms=326 present_ms=66 total_ms=500", "files_slow"},
+        {"[user 48] [desktop] first-frame name=control pid=41 window=12 process_ms=1 window_ms=200 paint_ms=300 present_ms=40 total_ms=541", "control_slow"},
     };
     for (unsigned k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
         m.checks[0].status = AT_KERNEL; m.checks[0].figures[0] = 0; m.checks[0].reason[0] = 0;
@@ -373,7 +376,7 @@ static void test_session(void)
         (void)at_slice_apply(&s, &m);
         CHECK(m.checks[0].status == AT_FAIL && !strcmp(m.checks[0].reason, bad[k].reason));
     }
-    CHECK(strstr(m.checks[0].figures, "control_ms=1493") != NULL);
+    CHECK(strstr(m.checks[0].figures, "control_ms=541") != NULL);
     /* An image without these records (or a log that lost the start), and a start with nothing else opened. */
     m.checks[0].status = AT_KERNEL; at_slice_begin(&s, "0badc0de");
     feed(&s, good[9]);

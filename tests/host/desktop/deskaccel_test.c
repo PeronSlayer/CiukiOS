@@ -1340,6 +1340,12 @@ static void animations(const char *tag)
         if (!strict) continue;
         /* fx-deskopen round 2: a dialog (the owned sheet) moves in 120 ms. */
         if (i==6) assert(r[i].frames>=6 && r[i].frames<=10 && r[i].span_ms>=100.0 && r[i].span_ms<=160.0);
+        /* fx-animfluid round 3: the maximise draws its image filtered (bilinear,
+         * about 70 ns a pixel in this model against 40), which leaves less of each
+         * frame to stage the window at its new size: two more refreshes wait at
+         * the end (19-20 frames, a span of 300-320 ms); every frame stays within a
+         * refresh (the assert below). */
+        else if (i==2) assert(r[i].frames>=12 && r[i].frames<=20 && r[i].span_ms>=180.0 && r[i].span_ms<=320.0);
         else if (i<7) assert(r[i].frames>=12 && r[i].frames<=18 && r[i].span_ms>=180.0 && r[i].span_ms<=300.0);   /* + the commit frame, a wait for staging */
         /* fx-animfluid round 2 (directive target): every frame of the plain motions,
          * the first and the commit included, within one refresh on the T23 profile:

@@ -3573,24 +3573,41 @@ void cp_assets_ready(struct cp_app *a)
     if (a->wall_count>CP_WALLPAPERS) a->wall_count=0;
     if (cp_display_page(a->page) || a->page==CP_DEVICES || a->page==CP_DRIVERS || a->page==CP_SYSTEM) cp_open(a,a->page);
 }
+/* fx-animfluid round 3: the steps of cp_attach, timed (startup_us). */
+static uint64_t attach_clock(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
+    return (uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec;
+}
 int cp_attach(struct cp_app *a, struct du_ui *u, int page)
 {
     a->ui = u;
     a->page=CP_HOME;
+    uint64_t mark=attach_clock(), now;
+#define ATTACH_STEP(k) do { now=attach_clock(); a->startup_us[k]=(uint32_t)((now-mark)/1000u); mark=now; } while (0)
     if (!a->cfg_loaded) cfg_defaults(&a->cfg); /* UI fallback; saves still require load() */
     load(a, &a->cfg); du_theme_use(u, cfg_effective_theme(&a->cfg));
+    ATTACH_STEP(0);
     refresh(a); /* Boot-selected profile is part of the inventory snapshot. */
+    ATTACH_STEP(1);
     hw_load_state(a);
+    ATTACH_STEP(2);
     sound_defaults(&a->sounds);
     if (a->host.load_sounds) { size_t n = 0;
         if (!a->host.load_sounds(a->host.ctx, a->sound_text, sizeof(a->sound_text), &n))
             (void)sound_parse(&a->sounds, a->sound_text, n);
     }
+    ATTACH_STEP(3);
     a->wall_count = a->host.wallpapers ? (unsigned)a->host.wallpapers(a->host.ctx, a->wall_names, CP_WALLPAPERS) : 0;
     if (a->wall_count > CP_WALLPAPERS) a->wall_count = 0;
+    ATTACH_STEP(4);
     a->mixer_ok = a->host.mixer && !a->host.mixer(a->host.ctx, &a->volume, &a->muted);
+    ATTACH_STEP(5);
     u->event = event; u->paint = paint; u->user = a;
     cp_open(a, page);
+    ATTACH_STEP(6);
+#undef ATTACH_STEP
     return 0;
 }
 void cp_detach(struct cp_app *a) { accounts_wipe(a); certificates_secret_clear(a); ratings_close(a); cp_job_finish(&a->pointer_job); preferences_discard(a); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }

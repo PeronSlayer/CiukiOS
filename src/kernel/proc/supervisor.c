@@ -222,6 +222,18 @@ static int spawn_process(const char *path, const char *const argv[], const char 
             task_set_class(thread->task, P_INTERACTIVE);
             task_focus(thread->task);
         }
+        /* fx-animfluid round 3: the trusted logon screen runs in the high
+         * class (level 13, SCHED_HIGH), above the session desktop it shows
+         * "Please wait" for. At level 7 it ran only when the 100 ms
+         * starvation boost lifted it over the starting desktop (9) and the
+         * boot probes (9-10): T23 upd12m boot 52, "logon-ui#44 class=2
+         * base=7", first dissolve frame after 755 ms, a 15,048 px frame
+         * taking 111 ms, frames=2. Microsoft's SetPriorityClass names
+         * HIGH_PRIORITY_CLASS (base 13) for a UI that "must respond quickly
+         * when called by the user, regardless of the load". LOGON_UI is
+         * single-threaded, sleeps between 60 Hz frames and polls every
+         * 20 ms while hidden (5 per mille of the CPU on an idle desktop). */
+        if (role == CIUKI_SECURITY_ROLE_LOGON_UI) task_set_class(thread->task, P_HIGH);
     }
     if (file.close) file.close(file.cookie);
     proc_strings_free(strings);

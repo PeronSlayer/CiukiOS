@@ -2097,6 +2097,12 @@ int main(int argc, char **argv)
         fprintf(stderr,"[control] startup pid=%u page=%d init_us=%llu icon_reads=%llu icon_bytes=%llu icons_decoded=%u\n",
                 (unsigned)getpid(),page,(unsigned long long)((du_now()-init_begin)/1000u),
                 (unsigned long long)icons.read_requests,(unsigned long long)(icons.store_bytes+icons.portrait_bytes),(unsigned)icons.decoded);
+        /* fx-animfluid round 3: where cp_attach's time goes (the trial
+         * machine shows about 300 ms between the window and its first
+         * paint for every page, boots 38-40). */
+        const uint32_t *s=m->app.startup_us;
+        fprintf(stderr,"[control] startup-detail pid=%u page=%d settings_us=%u inventory_us=%u hardware_us=%u sounds_us=%u wallpapers_us=%u mixer_us=%u page_us=%u\n",
+                (unsigned)getpid(),page,(unsigned)s[0],(unsigned)s[1],(unsigned)s[2],(unsigned)s[3],(unsigned)s[4],(unsigned)s[5],(unsigned)s[6]);
     }
     if(install_soundfont)cp_soundfont_install(&m->app,install_soundfont);
     int r = control_run(m);

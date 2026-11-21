@@ -29,6 +29,11 @@ static void parity(void)
 {
     static unsigned step;
     step++;
+    /* fx-animfluid round 3: as the desktop's turn does before its frame
+     * decision (desktop.c): a change of stacking order (the taskbar raised
+     * above a window) is damaged by the reconciliation, where it overlaps,
+     * not by the call that reordered. */
+    desk_scene_reconcile(&d);
     assert(d.damage.count || d.move_damage.count || d.cursor_dirty);
     /* Exercise the production retained copy and exposed-region path too. */
     d.v3_cursor_hidden=1; fake_presents=0; assert(!desk_redraw(&d));
