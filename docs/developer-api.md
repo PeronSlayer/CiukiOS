@@ -4692,7 +4692,12 @@ uint32_t disk_seconds;
 last programmed drive timer, UNKNOWN before
 
 ```c
-uint32_t reserved;
+uint32_t settings;
+```
+
+fx-sshfix round 3: machine power.cfg saves (call 99 SETTING POWER) since boot
+
+```c
 };
 ```
 
@@ -4825,11 +4830,18 @@ session whatever its user and lock state (proc/power_system.c):
   CANCEL   the requester's uid: a POSTED request ends ECANCELED; EBUSY
            once the desktop runs it; EALREADY once it has ended.
   CLAIM    the console session's desktop: takes the POSTED request
-           (RUNNING; out `action`, `serial`, `requester_uid`); ENOENT
-           when none is posted for it.
+           (RUNNING; out `action`, `flags`, `serial`, `requester_uid`);
+           ENOENT when none is posted for it.
   DONE     the desktop that claimed `serial`: its Stand by sequence
            ended with `result` (0 slept and resumed; ECANCELED a program
            refused; EBUSY; ENOTSUP; the STANDBY/HIBERNATE error).
+`flags` (fx-sshfix round 3): REQUEST in, CLAIM/STATUS out.
+  CIUKI_POWER_SYSTEM_FORCE  SHUTDOWN /H /F, /STANDBY /F: programs are not
+           asked (no PBT_APMQUERYSUSPEND, so none can refuse); they get
+           PBT_APMSUSPEND only, as with Windows' forced suspend
+           (SetSystemPowerState ForceFlag: "suspends operation
+           immediately" instead of requesting permission). Any other bit:
+           EINVAL.
 `reserved` must be zero; every other field is ignored on input except
 those named above.
 
@@ -4848,6 +4860,7 @@ those named above.
 #define CIUKI_POWER_SYSTEM_DIRECT 1u
 #define CIUKI_POWER_SYSTEM_DESKTOP 2u
 #define CIUKI_POWER_SYSTEM_CLAIM_MS 10000u
+#define CIUKI_POWER_SYSTEM_FORCE 1u
 struct ciuki_power_system {
     uint32_t version;
     uint32_t size;
@@ -4917,7 +4930,13 @@ uint32_t requester_pid;
 out
 
 ```c
-uint32_t reserved[3];
+uint32_t flags;
+```
+
+REQUEST in, CLAIM/STATUS out: CIUKI_POWER_SYSTEM_FORCE
+
+```c
+uint32_t reserved[2];
 };
 ```
 
@@ -6645,7 +6664,11 @@ at most 511 bytes). POWER C:\SYSTEM\SETTINGS\power.cfg: the machine's
 power buttons, read by every session's desktop (the power_button= and
 power_lid= lines of apps/desktop/power_policy.h, at most 127 bytes);
 per-user power schemes, alarms and the meter stay in the user's own
-settings.
+settings. fx-sshfix round 3: also power_hibernate=0|1, the computer's
+"Enable hibernation" (Windows 98 Power Management's Hibernate tab,
+powercfg /hibernate); each line at most once. A saved POWER moves
+call 73 EVENTS.settings and the /dev/session power serial, so the
+running console desktop re-reads it.
 
 ```c
 #define CIUKI_SYSTEM_SETTING_CLOCK 4u
@@ -13043,7 +13066,7 @@ SPDX-License-Identifier: MIT
 #ifndef CIUKI_USER_POWER_H
 #define CIUKI_USER_POWER_H
 #include <ciuki/abi.h>
-#define __CIUKI_POWER_VERSION__ 4
+#define __CIUKI_POWER_VERSION__ 5
 ```
 
 action: CIUKI_POWER_REBOOT, CIUKI_POWER_OFF, CIUKI_POWER_QUERY,
@@ -13093,7 +13116,9 @@ int ciuki_power_status(struct ciuki_power_status *status);
 G11 (version 2): cached boot-monotonic power events (APM standby/suspend
 requests, battery low, critical, resumes, status changes), the first unmet
 standby qualification and the programmed drive timer; initializes
-version/size. Any native client; no firmware call.
+version/size. Any native client; no firmware call. Version 5: `settings`
+counts the saves of the machine's power.cfg (call 99 SETTING POWER), so a
+desktop re-reads the machine's power buttons, lid and hibernation.
 
 ```c
 int ciuki_power_events(struct ciuki_power_events *events);
@@ -13128,7 +13153,9 @@ CANCEL (an administrator of the SSH service's lineage) or CLAIM, DONE
 (the console session's desktop). Sets version/size and clears `reserved`;
 the record holds the request's state on return. -1 with errno EPERM,
 EINVAL, ENOTSUP, EBUSY, ENOENT, or EINVAL from a kernel without the
-operation.
+operation. Version 5: `flags` CIUKI_POWER_SYSTEM_FORCE on REQUEST
+(SHUTDOWN /H /F): programs are not asked, they get PBT_APMSUSPEND only;
+CLAIM and STATUS report it.
 
 ```c
 int ciuki_power_system(struct ciuki_power_system *request);

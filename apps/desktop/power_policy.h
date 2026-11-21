@@ -100,14 +100,30 @@ int pp_action_effective(int action, int standby_available);
  * user's. The G32 interim desktop keeps desktop.cfg's lines. */
 #define PP_MACHINE_FILE "/system/settings/power.cfg"
 #define PP_MACHINE_MAX 127u
-struct pp_machine { int power_button, lid; };
-void pp_machine_defaults(struct pp_machine *);              /* Shut down, lid: none */
-/* power_button= and power_lid= lines (what the kernel service accepts);
- * returns the number of rejected lines, which keep the defaults. */
+/* fx-sshfix round 3 (lead decision 3): "Enable hibernation" is the
+ * computer's, not the user's: Windows 98 Power Management's Hibernate tab
+ * (a feature of the computer, "If the Hibernate tab is not displayed in
+ * Power Management, your computer does not support this feature", Resource
+ * Kit) and Windows' powercfg /hibernate, which reserves or removes the one
+ * hibernation file of the boot volume. power_hibernate=0|1 in power.cfg;
+ * `hibernate_set` is 0 while the file has no such line (written before this
+ * change): every session then keeps its own desktop.cfg value until the
+ * first administrator migrates it (pp_machine_migrate). */
+struct pp_machine { int power_button, lid, hibernate, hibernate_set; };
+void pp_machine_defaults(struct pp_machine *);              /* Shut down, lid: none, hibernation enabled (not set) */
+/* power_button=, power_lid= and power_hibernate= lines, each at most once
+ * (what the kernel service accepts); returns the number of rejected lines,
+ * which keep the defaults. */
 int pp_machine_parse(struct pp_machine *, const char *text, size_t n);
+/* power_hibernate= only when hibernate_set (a record never invents it). */
 size_t pp_machine_format(const struct pp_machine *, char *out, size_t cap); /* 0: no room */
+/* Button, lid and (when set) hibernation over a user's configuration. */
 void pp_machine_apply(struct pp_config *, const struct pp_machine *);
-void pp_machine_take(struct pp_machine *, const struct pp_config *);
+void pp_machine_take(struct pp_machine *, const struct pp_config *);   /* all three; hibernate_set = 1 */
+/* The one-time migration: a record without power_hibernate takes `own`'s
+ * value (the administrator who writes it: kernel service rule). 1 when it
+ * filled the value (the record must then be saved), else 0. */
+int pp_machine_migrate(struct pp_machine *, const struct pp_config *own);
 /* ---- end sec-k08 ---- */
 
 void pp_summarize(const struct ciuki_power_status *, struct pp_summary *);

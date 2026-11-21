@@ -31,6 +31,7 @@
 #ifdef __i386__
 #include <ciuki/devices.h>
 #include <ciuki/recovery.h>
+#include "../logon/sys_ciuki.h"   /* fx-sshfix round 3: QUERY_SELF before the hibernation migration */
 #else
 /* fx-area-shell: host harnesses that compile this file (shell launch, replay,
  * gate) have no device inventory unless they provide ciuki_devices; About
@@ -1561,6 +1562,38 @@ static void power_machine_load(struct desktop *d)
     if (!cfg_read_at(PP_MACHINE_FILE,text,sizeof(text),&n) && pp_machine_parse(&d->sh.power_machine,text,n))
         pp_machine_defaults(&d->sh.power_machine);
 }
+/* fx-sshfix round 3 (lead decision 3): "Enable hibernation" became a
+ * machine setting (power.cfg power_hibernate=). A power.cfg written before
+ * has no such line, or there is none yet: the first administrator's LOGON
+ * session migrates its own desktop.cfg value once, through the SYSTEM
+ * setting service (administrators only, the kernel checks again); until
+ * then every session keeps its own value. A damaged file is left as it is
+ * (its defaults apply, as before). Worker thread (storage_reads.inc):
+ * 1 written, 0 nothing to do, or -errno (EPERM: not an administrator). */
+static int power_machine_migrate(int own_hibernate)
+{
+#ifdef __i386__
+    char text[PP_MACHINE_MAX+1]; size_t n=0; struct pp_machine m;
+    int e=cfg_read_at(PP_MACHINE_FILE,text,sizeof(text),&n);
+    if (e && e!=ENOENT) return -e;
+    if (e) n=0;
+    if (pp_machine_parse(&m,text,n) || m.hibernate_set) return 0;
+    struct ciuki_credential c; memset(&c,0,sizeof(c));
+    struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_QUERY_SELF};
+    if (lgn_client_ciuki.security(lgn_client_ciuki.ctx,&a,NULL,0,&c,sizeof(c))) return -EIO;
+    int admin=0;
+    for (unsigned i=0;i<c.group_count && i<8;i++) if (c.groups[i]==CIUKI_GID_ADMINISTRATORS) admin=c.uid!=CIUKI_UID_SYSTEM;
+    if (!admin) return -EPERM;
+    struct pp_config own; memset(&own,0,sizeof(own)); own.hibernate=own_hibernate;
+    (void)pp_machine_migrate(&m,&own);
+    n=pp_machine_format(&m,text,sizeof(text));
+    if (!n) return -EOVERFLOW;
+    if (ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_POWER,text,n)) return errno ? -errno : -EIO;
+    return 1;
+#else
+    (void)own_hibernate; return -ENOSYS;
+#endif
+}
 #include "storage_reads.inc"
 static void settings_save_failed(struct desktop *d,int error);
 static void settings_load(struct desktop *d)
@@ -1581,7 +1614,12 @@ static void settings_load(struct desktop *d)
     int rejected=user_worker.settings_rejected;
     if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
     (void)pp_load(&d->sh.power_cfg,d->sh.cfg.extra);   /* G11: the power_* lines */
+    d->sh.power_own_hibernate=d->sh.power_cfg.hibernate;   /* fx-sshfix round 3 */
     power_machine_load(d); if (d->sh.power_machine_set) pp_machine_apply(&d->sh.power_cfg,&d->sh.power_machine);   /* sec-k08 */
+    /* fx-sshfix round 3: power.cfg without power_hibernate: the worker
+     * migrates this administrator's value (storage_reads.inc); the job
+     * starts with the frame loop's first shell_reads_service. */
+    if (d->sh.power_machine_set && !d->sh.power_machine.hibernate_set) shell_reads_request(SHELL_READ_POWER);
     d->sh.power_meter_hidden=!d->sh.power_cfg.show_meter;
     d->sh.power_disk_sent=CIUKI_POWER_UNKNOWN;   /* the first poll programs the drive timer, Never included */
 
@@ -3427,6 +3465,13 @@ static void shell_service(struct desktop *d)
          * SSH, posted by the kernel to this console desktop whatever its
          * user and lock state (the post moves the /dev/session power serial). */
         desktop_wait("power-system"); desk_shell_power_system(d);
+        /* fx-sshfix round 3: EVENTS.settings moved: an administrator saved
+         * power.cfg (POWERCFG over SSH, another session's Control Panel). */
+        if (sh->want_power_machine) {
+            sh->want_power_machine=0;
+            if (d->wake) shell_reads_request(SHELL_READ_POWER);
+            else { power_machine_load(d); desk_shell_power_config(d); }
+        }
         uint32_t disks=pp_timer(&sh->power_cfg,&sh->power_summary,PP_DISKS);
         if (disks!=sh->power_disk_sent && !sh->gate) {
             struct ciuki_power_policy policy={.disk_seconds=disks};

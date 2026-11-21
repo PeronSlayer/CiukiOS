@@ -191,10 +191,11 @@ static int preferences_merge(struct cp_app *a,struct ciuki_settings *now)
         pp_load(&personal,now->extra);
         struct pp_config existing=personal;
         /* Button and lid are machine settings when the machine store exists
-         * (sec-k08); without it they stay in the user's file as before. */
+         * (sec-k08); without it they stay in the user's file as before.
+         * fx-sshfix round 3: so is "Enable hibernation". */
         const struct pp_config *old=&a->preferences->power, *edit=&a->pw_cfg;
 #define POWER(field) do { if(memcmp(&old->field,&edit->field,sizeof(old->field))) personal.field=edit->field; } while(0)
-        POWER(count); POWER(active); POWER(show_meter); POWER(password); POWER(hibernate);
+        POWER(count); POWER(active); POWER(show_meter); POWER(password);
         for(unsigned k=0;k<PP_SCHEMES_MAX;k++) {
             if(strcmp(old->schemes[k].name,edit->schemes[k].name))
                 memcpy(personal.schemes[k].name,edit->schemes[k].name,sizeof(personal.schemes[k].name));
@@ -203,7 +204,7 @@ static int preferences_merge(struct cp_app *a,struct ciuki_settings *now)
 #define ALARM(which) POWER(which.enabled); POWER(which.level); POWER(which.sound); POWER(which.message); POWER(which.action); POWER(which.force)
         ALARM(low); ALARM(critical);
 #undef ALARM
-        if(!a->host.power_machine_save) { POWER(power_button); POWER(lid); }
+        if(!a->host.power_machine_save) { POWER(power_button); POWER(lid); POWER(hibernate); }
         POWER(brightness[PP_AC]); POWER(brightness[PP_BATTERY]);   /* fx-powerdisp */
 #undef POWER
         if(memcmp(&personal,&existing,sizeof(personal)) && pp_store(&personal,now->extra,sizeof(now->extra))) return -1;
@@ -298,7 +299,8 @@ static int preferences_apply(struct cp_app *a,int accept)
         /* load() already said why (unreadable file, or the profile path is a folder); keep that
          * message instead of the generic disk-space advice below (fx-cpfunc). */
         int machine=a->page==CP_POWER && a->host.power_machine_save &&
-            (p->power.power_button!=a->pw_cfg.power_button || p->power.lid!=a->pw_cfg.lid);
+            (p->power.power_button!=a->pw_cfg.power_button || p->power.lid!=a->pw_cfg.lid ||
+             p->power.hibernate!=a->pw_cfg.hibernate);   /* fx-sshfix round 3 */
         if(a->host.settings_begin && a->host.settings_begin(a->host.ctx,machine)) {
             p->accept=0;
             text(a,C_STATUS,errno==EBUSY ? _("Waiting for settings to finish saving...") :
@@ -317,10 +319,15 @@ static int preferences_apply(struct cp_app *a,int accept)
             if(!error && pp_machine_parse(&m,buf,bytes)) goto failed;
             if(p->power.power_button!=a->pw_cfg.power_button) m.power_button=a->pw_cfg.power_button;
             if(p->power.lid!=a->pw_cfg.lid) m.lid=a->pw_cfg.lid;
+            /* fx-sshfix round 3: hibernation is the machine's; a power.cfg
+             * written before it was takes this administrator's value (the
+             * service refuses everyone else) - the one-time migration. */
+            if(p->power.hibernate!=a->pw_cfg.hibernate) { m.hibernate=!!a->pw_cfg.hibernate; m.hibernate_set=1; }
+            (void)pp_machine_migrate(&m,&a->pw_cfg);
             size_t n=pp_machine_format(&m,buf,sizeof(buf));
             if(!n || a->host.power_machine_save(a->host.ctx,buf,n)) goto failed;
             pp_machine_apply(&a->pw_cfg,&m);
-            p->power.power_button=m.power_button; p->power.lid=m.lid;
+            p->power.power_button=m.power_button; p->power.lid=m.lid; p->power.hibernate=a->pw_cfg.hibernate;
         }
         size_t n=cfg_changed ? cfg_format(&now,out,sizeof(out)) : 0;
         p->file_before_write=a->cfg_loaded;
@@ -329,9 +336,9 @@ static int preferences_apply(struct cp_app *a,int accept)
         p->pending=now; p->pending_power=a->pw_cfg;
         p->writing=1; p->settings_writing=cfg_changed;
         if(a->page==CP_POWER) {
-            int button=a->pw_cfg.power_button,lid=a->pw_cfg.lid;
+            int button=a->pw_cfg.power_button,lid=a->pw_cfg.lid,hibernate=a->pw_cfg.hibernate;
             pp_load(&p->pending_power,now.extra);
-            if(a->host.power_machine_save) { p->pending_power.power_button=button; p->pending_power.lid=lid; }
+            if(a->host.power_machine_save) { p->pending_power.power_button=button; p->pending_power.lid=lid; p->pending_power.hibernate=hibernate; }
         }
         if(!cfg_changed) { a->cfg=now; if(a->page==CP_POWER) a->pw_cfg=p->pending_power; }
         p->reload_error=!a->host.apply || a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0);

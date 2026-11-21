@@ -1951,6 +1951,16 @@ static int psys_call(struct proc_thread *t, uint32_t op, uint32_t action, uint32
     if (!e && out) CHECK(!ua_read(t->process->memory,out,PSYS_RECORD,sizeof(*out)));
     return e;
 }
+/* fx-sshfix round 3: a REQUEST with `flags` (CIUKI_POWER_SYSTEM_FORCE: SHUTDOWN /F). */
+static int psys_request_flags(struct proc_thread *t, uint32_t action, uint32_t flags, struct ciuki_power_system *out)
+{
+    struct ciuki_power_system r={.version=1,.size=64,.op=CIUKI_POWER_SYSTEM_REQUEST,.action=action,.flags=flags};
+    desktop_select(t);
+    CHECK(!ua_write(t->process->memory,PSYS_RECORD,&r,sizeof(r)));
+    int e=power_system_call(PSYS_RECORD,sizeof(r));
+    if (!e && out) CHECK(!ua_read(t->process->memory,out,PSYS_RECORD,sizeof(*out)));
+    return e;
+}
 /* A console session of `uid` with its w32srv and desktop; `state` its console. */
 static uint32_t psys_session(struct proc_thread *logon, uint32_t uid, uint32_t state, struct process **desktop, struct process **server)
 {
@@ -1979,7 +1989,7 @@ static void test_power_system(struct proc_thread *logon)
     /* The record: version, size, reserved, operation. */
     { struct ciuki_power_system bad={.version=2,.size=64,.op=1,.action=CIUKI_POWER_STANDBY};
       desktop_select(mt); CHECK(!ua_write(member->memory,PSYS_RECORD,&bad,64)); CHECK(power_system_call(PSYS_RECORD,64)==-EINVAL);
-      bad.version=1; bad.reserved[2]=1; CHECK(!ua_write(member->memory,PSYS_RECORD,&bad,64)); CHECK(power_system_call(PSYS_RECORD,64)==-EINVAL);
+      bad.version=1; bad.reserved[1]=1; CHECK(!ua_write(member->memory,PSYS_RECORD,&bad,64)); CHECK(power_system_call(PSYS_RECORD,64)==-EINVAL);
       CHECK(power_system_call(PSYS_RECORD,60)==-EINVAL); }
     CHECK(psys_call(mt,9,CIUKI_POWER_STANDBY,0,0,&r)==-EINVAL);
     CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_OFF,0,0,&r)==-EINVAL && strstr(power_record,"neither stand by nor hibernate"));
@@ -2053,6 +2063,27 @@ static void test_power_system(struct proc_thread *logon)
     CHECK(!strcmp(power_record,expected));
     CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result);
     CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r)==-ENOENT);
+
+    /* fx-sshfix round 3: /F. FORCE travels with the request to the desktop's
+     * claim and to STATUS, and is in the log; any other bit is refused; a
+     * request without it claims flags 0. */
+    CHECK(psys_request_flags(mt,CIUKI_POWER_STANDBY,2,&r)==-EINVAL && strstr(power_record,"unknown request flags"));
+    CHECK(psys_request_flags(mt,CIUKI_POWER_STANDBY,CIUKI_POWER_SYSTEM_FORCE|4,&r)==-EINVAL);
+    records=power_records;
+    CHECK(!psys_request_flags(mt,CIUKI_POWER_HIBERNATE,CIUKI_POWER_SYSTEM_FORCE,&r) && r.state==CIUKI_POWER_SYSTEM_POSTED &&
+          r.flags==CIUKI_POWER_SYSTEM_FORCE && power_records==records+1);
+    serial=r.serial;
+    snprintf(expected,sizeof(expected),"[power] system hibernate request %u by uid=1000 pid=%u: console session=%u uid=1000 locked, "
+             "asked the console desktop pid=%u (forced: programs are not asked)",serial,member->pid,cid,desktop->pid);
+    CHECK(!strcmp(power_record,expected));
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r) && r.serial==serial && r.action==CIUKI_POWER_HIBERNATE &&
+          r.flags==CIUKI_POWER_SYSTEM_FORCE);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.flags==CIUKI_POWER_SYSTEM_FORCE && r.state==CIUKI_POWER_SYSTEM_RUNNING);
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result);
+    CHECK(!psys_request_flags(mt,CIUKI_POWER_STANDBY,0,&r) && !r.flags); serial=r.serial;
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r) && r.serial==serial && !r.flags);
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED);
+    CHECK(!strstr(power_record,"forced"));
 
     /* 3. The same session unlocked: Hibernate; a program refused. */
     session_find(cid)->console.state=CIUKI_SECURITY_CONSOLE_USER;
@@ -2140,6 +2171,7 @@ static void test_power_system(struct proc_thread *logon)
     stop_collect(other_member); stop_collect(member); remote_poll(); CHECK(!remote_find((uint32_t)id) && !remote_find((uint32_t)other));
     stop_collect(other_connection); stop_collect(connection); stop_collect(sshd);
     proc_set_file_ops(0);
+    puts("fx-sshfix round 3 H01 system power request /F: CIUKI_POWER_SYSTEM_FORCE carried to CLAIM and STATUS and logged, other flag bits EINVAL PASS");
     puts("fx-sshfix round 2 H01 system power request: nobody logged on (the kernel sleeps), own session locked and unlocked, another user's session unlocked and locked (the console desktop claims, sleeps, reports), session starting or ending EBUSY, authority, one at a time, capability, claim timeout, withdrawal, desktop end, unreported sleep, audit and rate limit PASS");
 }
 static void test_critical_role_exit(struct proc_thread *logon)

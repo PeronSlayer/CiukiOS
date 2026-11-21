@@ -30,6 +30,7 @@
 #include <ciuki/tzrule.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/ipx_config.h>
+#include <ciuki/power_system.h> /* fx-sshfix round 3: power_settings_changed */
 #ifdef FS_HOST
 #include <stdio.h>
 #define SCANDISK_TEXT_VFORMAT vsnprintf
@@ -122,7 +123,10 @@ static bool retry_request(const char *t, size_t n)
 }
 /* ---- sec-k08: the machine power buttons (lead decision U4-6). Exactly
  * the power_button= and power_lid= lines of apps/desktop/power_policy.c,
- * each at most once, every line ending in LF, nothing else. */
+ * each at most once, every line ending in LF, nothing else. fx-sshfix
+ * round 3: and power_hibernate=0|1, the computer's "Enable hibernation"
+ * (a machine setting, as Windows 98's Hibernate tab and powercfg
+ * /hibernate), at most once. */
 static bool line_is(const char *t, size_t n, const char *key, const char *const *names, unsigned count)
 {
     size_t k = strlen(key);
@@ -133,8 +137,9 @@ static bool line_is(const char *t, size_t n, const char *key, const char *const 
 }
 static bool power_buttons(const char *t, size_t n)
 {
-    static const char *const button[] = {"shutdown", "standby", "hibernate"}, *const lid[] = {"none", "standby", "shutdown", "hibernate"};
-    bool seen_button = false, seen_lid = false;
+    static const char *const button[] = {"shutdown", "standby", "hibernate"}, *const lid[] = {"none", "standby", "shutdown", "hibernate"},
+                             *const enabled[] = {"0", "1"};
+    bool seen_button = false, seen_lid = false, seen_hibernate = false;
     size_t at = 0;
     if (!n || n > 127) return false;
     while (at < n) {
@@ -143,6 +148,7 @@ static bool power_buttons(const char *t, size_t n)
         if (end == n) return false;
         if (!seen_button && line_is(t + at, end - at, "power_button=", button, 3)) seen_button = true;
         else if (!seen_lid && line_is(t + at, end - at, "power_lid=", lid, 4)) seen_lid = true;
+        else if (!seen_hibernate && line_is(t + at, end - at, "power_hibernate=", enabled, 2)) seen_hibernate = true;
         else return false;
         at = end + 1;
     }
@@ -221,6 +227,8 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         if (!e) net_ipx_frame_publish(ipx);
         net_ipx_config_unlock();
     }
+    /* fx-sshfix round 3: the running console desktop re-reads power.cfg. */
+    if (!e && setting == CIUKI_SYSTEM_SETTING_POWER && power_settings_changed) power_settings_changed();
     job_log("[sysvc] setting saved uid=%u setting=%u bytes=%u result=%d", c ? c->uid : 0, setting, (unsigned)length, e);
     return e;
 }

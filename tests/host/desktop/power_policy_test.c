@@ -232,6 +232,46 @@ static void test_machine_buttons(void)
     c.power_button = PP_BUTTON_STANDBY; pp_machine_take(&m, &c); assert(m.power_button == PP_BUTTON_STANDBY);
     puts("PASS sec-k08 machine power buttons: power.cfg parse/format, rejected lines, applied over the user's own lines");
 }
+/* fx-sshfix round 3 (lead decision 3): "Enable hibernation" is the
+ * computer's (power.cfg power_hibernate=), migrated once from the
+ * administrator who first writes a record without it. */
+static void test_machine_hibernate(void)
+{
+    struct pp_machine m; char out[PP_MACHINE_MAX + 1];
+    /* A record written before: no power_hibernate, nothing invented on format. */
+    static const char old_file[] = "power_button=hibernate\npower_lid=standby\n";
+    assert(!pp_machine_parse(&m, old_file, sizeof(old_file) - 1) && !m.hibernate_set && m.hibernate == 1);
+    size_t n = pp_machine_format(&m, out, sizeof(out));
+    assert(n == sizeof(old_file) - 1 && !memcmp(out, old_file, n));
+    /* Until it is migrated each user keeps the own value. */
+    struct pp_config c; assert(!pp_load(&c, "power_hibernate=0\n")); pp_machine_apply(&c, &m);
+    assert(!c.hibernate && c.power_button == PP_BUTTON_HIBERNATE && c.lid == PP_LID_STANDBY);
+    /* The one-time migration takes the writer's own value, then never again. */
+    assert(pp_machine_migrate(&m, &c) == 1 && m.hibernate_set && !m.hibernate);
+    struct pp_config other; pp_defaults(&other); assert(other.hibernate);
+    assert(pp_machine_migrate(&m, &other) == 0 && !m.hibernate);
+    n = pp_machine_format(&m, out, sizeof(out));
+    static const char migrated[] = "power_button=hibernate\npower_lid=standby\npower_hibernate=0\n";
+    assert(n == sizeof(migrated) - 1 && !memcmp(out, migrated, n));
+    /* Once set, the machine's value wins over every user's own. */
+    assert(!pp_machine_parse(&m, migrated, sizeof(migrated) - 1) && m.hibernate_set && !m.hibernate);
+    pp_machine_apply(&other, &m); assert(!other.hibernate);
+    assert(!pp_machine_parse(&m, "power_hibernate=1\n", 18) && m.hibernate_set && m.hibernate &&
+           m.power_button == PP_BUTTON_SHUTDOWN && m.lid == PP_LID_NONE);
+    assert(!pp_load(&c, "power_hibernate=0\n")); pp_machine_apply(&c, &m); assert(c.hibernate);
+    /* take: all three, set. */
+    c.hibernate = 0; c.power_button = PP_BUTTON_STANDBY; pp_machine_defaults(&m); pp_machine_take(&m, &c);
+    assert(m.hibernate_set && !m.hibernate && m.power_button == PP_BUTTON_STANDBY);
+    /* Rejected: a second line, a value other than 0/1, no newline; the
+     * longest record fits in the kernel's 127 bytes. */
+    static const char *const bad[] = {"power_hibernate=1\npower_hibernate=0\n", "power_hibernate=2\n", "power_hibernate=on\n",
+                                      "power_hibernate=\n", "power_hibernate=1"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) assert(pp_machine_parse(&m, bad[i], strlen(bad[i])) > 0);
+    m = (struct pp_machine){PP_BUTTON_HIBERNATE, PP_LID_HIBERNATE, 1, 1};
+    n = pp_machine_format(&m, out, sizeof(out)); assert(n && n <= PP_MACHINE_MAX);
+    puts("PASS fx-sshfix round 3 machine hibernation: power_hibernate in power.cfg, old records unchanged, own value until the "
+         "one-time migration, then the machine's for everyone; rejected lines");
+}
 /* ---- end sec-k08 ---- */
 /* ---- fx-powerdisp: per-source brightness, restore, nearest index,
  * persistence round trip, unknown values; the flyout's battery lines. */
@@ -327,6 +367,7 @@ static void test_brightness(void)
 int main(void)
 {
     test_machine_buttons();   /* sec-k08 */
+    test_machine_hibernate();   /* fx-sshfix round 3 */
     test_schemes();
     test_persistence();
     test_summary_and_tooltip();

@@ -164,7 +164,12 @@ static void test_console_actions(void)
     reset(); bridge_result = -ENOENT; assert(run("START nosuch") == -ENOENT);
     reset(); out[0] = 0; assert(term_console_power(t, TERM_CONSOLE_STANDBY) == 0);
     assert(sent[0].op == DESK_BRIDGE_POWER && sent[0].values[0] == DESK_BRIDGE_POWER_STANDBY); HAS(out, "stand by");
+    assert(!sent[0].values[1]);
     reset(); assert(term_console_power(t, TERM_CONSOLE_LOGOFF) == 0 && sent[0].values[0] == DESK_BRIDGE_POWER_LOGOFF);
+    /* fx-sshfix round 3: SHUTDOWN /F through the bridge: DESK_BRIDGE_POWER_FORCE; never with LOGOFF. */
+    reset(); assert(term_console_power(t, TERM_CONSOLE_HIBERNATE | TERM_CONSOLE_FORCE) == 0);
+    assert(sent[0].values[0] == DESK_BRIDGE_POWER_HIBERNATE && sent[0].values[1] == DESK_BRIDGE_POWER_FORCE); HAS(audit_log, "console power 2 forced result=0");
+    reset(); assert(term_console_power(t, TERM_CONSOLE_LOGOFF | TERM_CONSOLE_FORCE) == -EINVAL && !sent_count);
     reset(); assert(run("SETTINGS sounds SET master_volume=25") == 0);
     assert(sent_count == 2 && sent[0].op == DESK_BRIDGE_QUERY && sent[1].op == DESK_BRIDGE_VOLUME && sent[1].values[0] == 25 && sent[1].values[1] == 25 && sent[1].values[2] == live_mute);
     reset(); assert(run("SETTINGS sounds SET mute=1") == 0 && sent[1].values[2] == 1 && sent[1].values[0] == live_volume);

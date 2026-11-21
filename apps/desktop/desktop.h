@@ -600,8 +600,10 @@ struct desk_power_broadcast {
     /* fx-sshfix round 2: a remote request runs the sequence (the system power
      * request or the same-user console bridge): lParam 0, the resume lock
      * whatever the preference; system_serial: the kernel's request to report
-     * (call 73 SYSTEM DONE), 0 for the bridge. */
-    int remote;
+     * (call 73 SYSTEM DONE), 0 for the bridge. fx-sshfix round 3: forced
+     * (SHUTDOWN /H /F, /STANDBY /F): no PBT_APMQUERYSUSPEND, programs get
+     * PBT_APMSUSPEND only (Windows' forced suspend). */
+    int remote, forced;
     uint32_t system_serial;
 };
 /* The broker may be stalled or busy (an ExitWindowsEx restart owns it): its

@@ -431,7 +431,7 @@ static int apm_t23_fixture(void *ctx, struct ciuki_power_status *p)
 enum { PW_TABS=1850, PW_SCHEME=1852, PW_SAVE_AS, PW_DELETE, PW_GROUP, PW_HEAD_AC, PW_HEAD_DC, PW_NOTE=1861, PW_SOURCE,
        PW_CELL=1870, PW_LOW=1881, PW_LOW_LEVEL, PW_LOW_VALUE, PW_LOW_ACTION=1887, PW_CRIT_LEVEL=1892, PW_CRIT_ACTION=1897,
        PW_METER_SOURCE=1900, PW_METER_TOTAL, PW_DETAILS, PW_SHOW_METER=1905, PW_PASSWORD, PW_BUTTON=1910, PW_LID=1912,
-       PW_ADV_NOTE, PW_SAVE_NAME=1915, PW_DELETE_CONFIRM, PW_ITEM=1920 };
+       PW_ADV_NOTE, PW_HIBERNATE=1914, PW_SAVE_NAME=1915, PW_DELETE_CONFIRM, PW_ITEM=1920 };   /* PW_HIBERNATE: fx-sshfix round 3 */
 static struct ciuki_power_events power_events_record;
 static int power_events_ok;
 static int power_events(void *ctx, struct ciuki_power_events *e)
@@ -877,6 +877,7 @@ static void accounts_controls(void)
  * setting service; the user's own desktop.cfg lines neither show nor change
  * them. The service itself is H16. --- */
 static char machine_text[160]; static size_t machine_n; static int machine_saves, machine_error;
+static int hibernate_caps(void *ctx) { (void)ctx; return CIUKI_POWER_CAN_STANDBY|CIUKI_POWER_CAN_HIBERNATE; }   /* fx-sshfix round 3 */
 static int machine_load(void *ctx,char *t,size_t cap,size_t *n)
 { (void)ctx; if (!machine_n) return -ENOENT; assert(machine_n<cap); memcpy(t,machine_text,machine_n); *n=machine_n; return 0; }
 static int machine_save(void *ctx,const char *t,size_t n)
@@ -895,9 +896,11 @@ static void machine_power_buttons(void)
     assert(!strcmp(du_get(&u,PW_BUTTON)->text,"Shut down") && !strcmp(du_get(&u,PW_LID)->text,"None"));
     /* An administrator: the choice goes to the SYSTEM service, not to desktop.cfg. */
     setting_click(PW_BUTTON); power_pick("Stand by");
-    assert(machine_saves==1 && !strcmp(machine_text,"power_button=standby\npower_lid=none\n") && !saves && applies==1);
+    /* fx-sshfix round 3: the first save of a record without power_hibernate
+     * migrates this administrator's own value (the default, enabled). */
+    assert(machine_saves==1 && !strcmp(machine_text,"power_button=standby\npower_lid=none\npower_hibernate=1\n") && !saves && applies==1);
     setting_click(PW_LID); power_pick("Shut down");
-    assert(machine_saves==2 && !strcmp(machine_text,"power_button=standby\npower_lid=shutdown\n") && !saves);
+    assert(machine_saves==2 && !strcmp(machine_text,"power_button=standby\npower_lid=shutdown\npower_hibernate=1\n") && !saves);
     assert(!strcmp(du_get(&u,PW_BUTTON)->text,"Stand by") && !strcmp(du_get(&u,PW_LID)->text,"Shut down"));
     cp_detach(&a);
     /* A Standard user: controls disabled; a forced change is refused by the
@@ -910,7 +913,7 @@ static void machine_power_buttons(void)
     assert(du_get(&u,PW_BUTTON)->disabled && du_get(&u,PW_LID)->disabled && !strcmp(du_get(&u,PW_BUTTON)->text,"Stand by"));
     setting_click(PW_BUTTON); assert(!u.popup_count);
     power_emit(DU_EV_ACTIVATE,PW_ITEM,PW_BUTTON,NULL);   /* a forged menu choice */
-    assert(machine_saves==2 && !saves && !strcmp(machine_text,"power_button=standby\npower_lid=shutdown\n"));
+    assert(machine_saves==2 && !saves && !strcmp(machine_text,"power_button=standby\npower_lid=shutdown\npower_hibernate=1\n"));
     cp_detach(&a);
     /* sec-k08b / K8-2: the page's only role input is self_admin, so Standard
      * and Guest share the non-admin branch. Both branches may edit every
@@ -944,6 +947,33 @@ static void machine_power_buttons(void)
         assert(!strcmp(du_get(&u,PW_BUTTON)->text,"Stand by") && !strcmp(du_get(&u,PW_LID)->text,"Shut down"));
         cp_detach(&a);
     }
+    /* fx-sshfix round 3 (lead decision 3): "Enable hibernation" is the
+     * computer's: the Hibernate tab shows power.cfg's value over the user's
+     * own, an administrator's change goes to the SYSTEM service (not to
+     * desktop.cfg), a Standard user sees it disabled and a forged change
+     * writes nothing. */
+    for (int admin=1; admin>=0; admin--) {
+        acct_admin=admin; machine_error=admin ? 0 : -EPERM;
+        strcpy(saved,"power_hibernate=1\n"); saved_n=strlen(saved); saves=0;
+        strcpy(machine_text,"power_button=standby\npower_lid=shutdown\npower_hibernate=0\n"); machine_n=strlen(machine_text);
+        unsigned writes=(unsigned)machine_saves;
+        attach(CP_HOME); a.host.power_status=apm_t23_fixture; a.host.power_events=power_events; a.host.power_capabilities=hibernate_caps;
+        a.host.accounts_begin=acct_begin; a.host.accounts_poll=acct_poll; a.host.self_admin=acct_self_admin; a.host.apply=acct_apply;
+        a.host.power_machine_load=machine_load; a.host.power_machine_save=machine_save;
+        cp_open(&a,CP_POWER);
+        int tab=-1; for (int k=0;k<a.pw_tab_count;k++) if (a.pw_tabs_map[k]==4) tab=k;
+        assert(tab>=0); power_emit(DU_EV_SELECT,PW_TABS,tab,NULL);
+        struct du_widget *w=du_get(&u,PW_HIBERNATE); assert(w && !w->value && w->disabled==!admin && !a.pw_cfg.hibernate);
+        assert(strstr(du_get(&u,PW_ADV_NOTE)->text,admin ? "applies to every user" : "administrator to change hibernation"));
+        power_emit(DU_EV_CHANGE,PW_HIBERNATE,1,NULL);
+        if (admin) assert((unsigned)machine_saves==writes+1 && !strcmp(machine_text,"power_button=standby\npower_lid=shutdown\npower_hibernate=1\n") &&
+                          !saves && a.pw_cfg.hibernate);
+        else assert((unsigned)machine_saves==writes && !saves && !a.pw_cfg.hibernate && du_get(&u,PW_HIBERNATE)->disabled &&
+                    !strcmp(machine_text,"power_button=standby\npower_lid=shutdown\npower_hibernate=0\n"));
+        cp_detach(&a);
+    }
+    puts("PASS fx-sshfix round 3 machine hibernation: the Hibernate tab shows power.cfg's value, administrators save it through the SYSTEM "
+         "setting service (migrating the own value into an older record), Standard users see it disabled and a forged change writes nothing");
     acct_admin=1; machine_error=0; saved_n=0; machine_n=0;
     puts("PASS sec-k08 machine power buttons: power.cfg shown over the user's own lines, administrators save through the SYSTEM "
          "setting service (desktop reloads), Standard users see them disabled and the service refusal keeps the machine's values");

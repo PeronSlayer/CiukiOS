@@ -865,6 +865,7 @@ static int power_force(bool off, uint32_t pid)
  * and the fixed logon roles have their separate, bounded power routes. */
 extern bool security_sshd_lineage(const struct process *) __attribute__((weak)); /* fx-ota ssh */
 #include <ciuki/power_system.h>   /* fx-sshfix round 2: power_sleep_now, power_system_slept */
+#include <ciuki/session_events.h> /* fx-sshfix round 3: power_settings_changed */
 static bool power_authorized(const struct process *caller)
 {
     /* fx-ota ssh: the SSH service lineage (reboot/shutdown commands of the
@@ -900,13 +901,20 @@ int power_policy_apply(struct ciuki_power_policy *p)
          p->disk_seconds, p->applied_seconds, p->disks, p->refused, p->error, e);
     return e;
 }
+/* fx-sshfix round 3: saves of the machine's power.cfg (power_system.h). */
+static uint32_t power_settings_saves;
+void power_settings_changed(void)
+{
+    uint32_t f = irq_save(); power_settings_saves++; irq_restore(f);
+    if (session_event_signal) session_event_signal(SESSION_POWER);
+}
 void power_events_fill(struct ciuki_power_events *out)
 {
     struct power_source_counters c; power_source_counters(&c);
     out->sleep_requests = c.sleep_requests; out->battery_low = c.battery_low; out->critical = c.critical;
     out->resumes = c.resumes; out->status_changes = c.status_changes;
     out->standby_reason = power_source_standby_reason();
-    out->disk_seconds = disk_seconds; out->reserved = 0;
+    out->disk_seconds = disk_seconds; out->settings = power_settings_saves;
 }
 /* Stand by only where the provider and every native DMA driver qualified
  * (power_source_standby_reason); the provider's standby owns the device

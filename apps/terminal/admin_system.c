@@ -90,7 +90,7 @@ const struct term_usage_row term_system_usage[] = {
                     "POWERCFG /CREATE scheme | /DELETE scheme\n"
                     "POWERCFG /CHANGE scheme /MONITOR-TIMEOUT-AC m /MONITOR-TIMEOUT-DC m\n"
                     "         /DISK-TIMEOUT-AC m /DISK-TIMEOUT-DC m /STANDBY-TIMEOUT-AC m /STANDBY-TIMEOUT-DC m\n"
-                    "POWERCFG /HIBERNATE ON|OFF\n"
+                    "POWERCFG /HIBERNATE ON|OFF                       hibernation (all users)\n"
                     "POWERCFG /BATTERYALARM LOW|CRITICAL [/ACTIVATE ON|OFF] [/LEVEL n] [/TEXT ON|OFF]\n"
                     "         [/SOUND ON|OFF] [/ACTION NONE|STANDBY|HIBERNATE|SHUTDOWN]\n"
                     "POWERCFG /GLOBALPOWERFLAG ON|OFF /OPTION BATTERYICON|RESUMEPASSWORD\n"
@@ -679,11 +679,11 @@ static int machine_power(struct terminal *t, const char *key, const char *value)
 {
     const struct term_system_host *h = host_of(t);
     if (!h || !h->setting_read || !h->setting_write) return unavailable(t, "POWERCFG");
-    char text[PP_MACHINE_MAX + 1] = "";
-    int r = h->setting_read(h->ctx, TERM_SETTING_POWER, text, sizeof(text));
-    if (r < 0 && r != -ENOENT) return r;
-    struct pp_machine m; pp_machine_defaults(&m);
-    (void)pp_machine_parse(&m, text, r > 0 ? (size_t)r : 0);
+    /* fx-sshfix round 3: the shared reader/writer (settings.c); a power.cfg
+     * without power_hibernate takes this administrator's value as well. */
+    struct pp_machine m;
+    int r = term_power_machine_load(t, &m);
+    if (r) return r;
     if (same(key, "BUTTON")) {
         m.power_button = same(value, "SHUTDOWN") ? PP_BUTTON_SHUTDOWN : same(value, "STANDBY") ? PP_BUTTON_STANDBY : same(value, "HIBERNATE") ? PP_BUTTON_HIBERNATE : -1;
         if (m.power_button < 0) return -EINVAL;
@@ -691,10 +691,8 @@ static int machine_power(struct terminal *t, const char *key, const char *value)
         m.lid = same(value, "NONE") ? PP_LID_NONE : same(value, "STANDBY") ? PP_LID_STANDBY : same(value, "SHUTDOWN") ? PP_LID_SHUTDOWN : same(value, "HIBERNATE") ? PP_LID_HIBERNATE : -1;
         if (m.lid < 0) return -EINVAL;
     }
-    char out[PP_MACHINE_MAX + 1]; size_t length = pp_machine_format(&m, out, sizeof(out));
-    if (!length) return -EOVERFLOW;
     audit(t, "powercfg %s=%s", key, value);   /* l10n-ignore */
-    r = h->setting_write(h->ctx, TERM_SETTING_POWER, out, length);
+    r = term_power_machine_save(t, &m);
     if (!r) term_write(t, _("The power button settings are saved for every user.\n"));
     return r;
 }
@@ -736,12 +734,15 @@ static int cmd_powercfg(struct terminal *t, int n, char **a)
         }
         if (!r && (n - 3) % 2) r = -EINVAL;
     } else if ((same(op, "/HIBERNATE") || same(op, "/H")) && n == 3) {
+        /* fx-sshfix round 3 (lead decision 3): a setting of the computer
+         * (Windows 98's Hibernate tab; powercfg /hibernate reserves or
+         * removes the one hibernation file): power.cfg, administrators. */
         int v; r = on_off(a[2], &v);
         uint32_t caps = 0;
         if (!r && v && h->power_caps && !h->power_caps(h->ctx, &caps) && !(caps & 32u /* CIUKI_POWER_CAN_HIBERNATE */)) {
             term_write(t, _("Hibernation is not supported by this computer.\n")); r = 1;
         }
-        if (!r) { c->hibernate = v; change = 1; }
+        if (!r) { audit(t, "powercfg %s %s", op, a[2]); r = term_power_hibernate_set(t, v); }   /* l10n-ignore */
     } else if ((same(op, "/BATTERYALARM") || same(op, "/B")) && n >= 3) {
         struct pp_alarm *al = same(a[2], "LOW") ? &c->low : same(a[2], "CRITICAL") ? &c->critical : NULL;
         if (!al) r = -EINVAL;
@@ -819,24 +820,17 @@ static int system_sleep_outcome(struct terminal *t, int hibernate, const struct 
     }
 }
 /* -EPERM, -EINVAL or -ENOSYS: not an administrator, or a kernel without the
- * request: the caller takes the same-user console path. */
-static int system_sleep(struct terminal *t, int action)
+ * request: the caller takes the same-user console path.
+ * fx-sshfix round 3: `force` (SHUTDOWN /F) asks for CIUKI_POWER_SYSTEM_FORCE:
+ * the console desktop does not ask its programs (Windows shutdown /f
+ * "Forces running applications to close without warning users"; the
+ * forced suspend sends PBT_APMSUSPEND only). */
+static int system_sleep(struct terminal *t, int action, int force)
 {
-    int hibernate = action == TERM_POWER_HIBERNATE;
-    if (hibernate) {
-        /* Windows shutdown /h: "if hibernation is enabled" (POWERCFG /HIBERNATE). */
-        struct pp_config *c = calloc(1, sizeof(*c));
-        if (!c) return -ENOMEM;
-        int enabled = term_settings_power_load(t, c) || c->hibernate;
-        free(c);
-        if (!enabled) {
-            term_write(t, _("Hibernation is not enabled. POWERCFG /HIBERNATE ON enables it.\n"));
-            audit(t, "refused hibernate: hibernation is disabled");   /* l10n-ignore */
-            return 1;
-        }
-    }
+    int hibernate = action == TERM_POWER_HIBERNATE;   /* "Enable hibernation": checked by term_power_extra */
     struct ciuki_power_system r; memset(&r, 0, sizeof(r));
     r.op = CIUKI_POWER_SYSTEM_REQUEST; r.action = hibernate ? CIUKI_POWER_HIBERNATE : CIUKI_POWER_STANDBY;
+    r.flags = force ? CIUKI_POWER_SYSTEM_FORCE : 0;
     int e = power_system(t, &r);
     if (e == -EPERM || e == -EINVAL || e == -ENOSYS) return e;
     if (e) {
@@ -851,10 +845,17 @@ static int system_sleep(struct terminal *t, int action)
         }
         return e;
     }
-    audit(t, "system %s request=%u route=%s console=%s session=%u uid=%u", hibernate ? "hibernate" : "standby", r.serial,   /* l10n-ignore */
-          r.route == CIUKI_POWER_SYSTEM_DIRECT ? "kernel" : "desktop", console_text(r.console_state), r.console_session, r.console_uid);   /* l10n-ignore */
+    audit(t, "system %s request=%u route=%s console=%s session=%u uid=%u%s", hibernate ? "hibernate" : "standby", r.serial,   /* l10n-ignore */
+          r.route == CIUKI_POWER_SYSTEM_DIRECT ? "kernel" : "desktop", console_text(r.console_state), r.console_session, r.console_uid,
+          force ? " forced" : "");   /* l10n-ignore */
     if (r.state == CIUKI_POWER_SYSTEM_ENDED) return system_sleep_outcome(t, hibernate, &r);
-    term_write(t, r.console_state == CIUKI_SECURITY_CONSOLE_USER ?
+    if (force)
+        term_write(t, r.console_state == CIUKI_SECURITY_CONSOLE_USER ?
+                   (hibernate ? _("The console desktop prepares the computer to hibernate without asking its programs (/F).\n") :
+                                _("The console desktop prepares the computer to stand by without asking its programs (/F).\n")) :
+                   (hibernate ? _("The console is locked: its desktop prepares the computer to hibernate without asking its programs (/F).\n") :
+                                _("The console is locked: its desktop prepares the computer to stand by without asking its programs (/F).\n")));
+    else term_write(t, r.console_state == CIUKI_SECURITY_CONSOLE_USER ?
                (hibernate ? _("The console desktop prepares the computer to hibernate; its programs are asked first.\n") :
                             _("The console desktop prepares the computer to stand by; its programs are asked first.\n")) :
                (hibernate ? _("The console is locked: its desktop prepares the computer to hibernate; its programs are asked first.\n") :
@@ -893,6 +894,9 @@ static int system_sleep(struct terminal *t, int action)
 }
 int term_power_extra(struct terminal *t, int action)
 {
+    /* fx-sshfix round 3: SHUTDOWN /F with /H or /STANDBY. */
+    int force = (action & TERM_POWER_FORCE) && (action & ~TERM_POWER_FORCE) >= TERM_POWER_STANDBY;
+    action &= ~TERM_POWER_FORCE;
     /* The Terminal window runs in the console session: its "current user's
      * session" is the desktop's (Windows shutdown /l in a console window). */
     if (action == TERM_POWER_LOGOFF_SELF && !t->console) action = TERM_POWER_LOGOFF_CONSOLE;
@@ -903,13 +907,24 @@ int term_power_extra(struct terminal *t, int action)
         if (t->host.quit) t->host.quit(t->host.ctx);
         return 0;
     }
+    if (action == TERM_POWER_HIBERNATE && !term_power_hibernate_enabled(t)) {
+        /* Windows shutdown /h: "if hibernation is enabled" - the computer's
+         * setting (power.cfg, fx-sshfix round 3; POWERCFG /HIBERNATE), checked
+         * here for every route: the system request, the same-user bridge
+         * (the console desktop trusts the requester's check) and the kernel's
+         * own path with nobody logged on. */
+        term_write(t, _("Hibernation is not enabled on this computer. An administrator enables it with POWERCFG /HIBERNATE ON.\n"));
+        audit(t, "refused hibernate: hibernation is disabled on this computer");   /* l10n-ignore */
+        return 1;
+    }
     if (action == TERM_POWER_STANDBY || action == TERM_POWER_HIBERNATE) {
         /* fx-sshfix round 2: an administrator's request works in every
          * console state; anyone else keeps the same-user console path. */
-        int r = system_sleep(t, action);
+        int r = system_sleep(t, action, force);
         if (r != -EPERM && r != -EINVAL && r != -ENOSYS) return r;
     }
-    int r = term_console_power(t, action == TERM_POWER_STANDBY ? TERM_CONSOLE_STANDBY : action == TERM_POWER_HIBERNATE ? TERM_CONSOLE_HIBERNATE : TERM_CONSOLE_LOGOFF);
+    int r = term_console_power(t, (action == TERM_POWER_STANDBY ? TERM_CONSOLE_STANDBY : action == TERM_POWER_HIBERNATE ? TERM_CONSOLE_HIBERNATE : TERM_CONSOLE_LOGOFF) |
+                                  (force ? TERM_CONSOLE_FORCE : 0));
     if (r != -ENOENT || action == TERM_POWER_LOGOFF_CONSOLE) return r;
     /* Nobody is logged on at the console: no program to ask, the kernel's own path (an administrator's right). */
     uint32_t caps = 0;

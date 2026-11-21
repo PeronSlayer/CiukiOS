@@ -7,6 +7,7 @@ static struct {
     struct cp_job job;
     unsigned pending, mask;
     int programs_error, pictures, logon;
+    int own_hibernate, migrate, migrated; /* fx-sshfix round 3 */
     char documents[USERS_PATH];
     struct pp_machine machine;
     struct desk_program programs[DESK_MENU_MAX];
@@ -20,6 +21,9 @@ static void shell_reads_work(void *unused)
         shell_reads.programs_error=scan_inventory(shell_reads.programs,&shell_reads.count);
     if (shell_reads.mask&SHELL_READ_POWER) {
         pp_machine_defaults(&shell_reads.machine);
+        /* fx-sshfix round 3: first the one-time hibernation migration (an
+         * administrator's session; nothing for anyone else), then the read. */
+        shell_reads.migrated=shell_reads.migrate ? power_machine_migrate(shell_reads.own_hibernate) : 0;
         if (shell_reads.logon) {
             char text[PP_MACHINE_MAX+1]; size_t n=0;
             if (!cfg_read_at(PP_MACHINE_FILE,text,sizeof(text),&n) &&
@@ -34,6 +38,9 @@ static void shell_reads_work(void *unused)
     fprintf(stderr,"[desktop] storage-result kind=shell mask=%u ms=%llu error=%d\n",
         shell_reads.mask,(unsigned long long)((monotonic()-begin)/1000000),
         shell_reads.mask&SHELL_READ_PROGRAMS ? shell_reads.programs_error : 0);
+    if ((shell_reads.mask&SHELL_READ_POWER) && shell_reads.migrated && shell_reads.migrated!=-EPERM && shell_reads.migrated!=-ENOSYS)
+        fprintf(stderr,"[desktop] power.cfg hibernation migrated from this administrator: power_hibernate=%d result=%d\n",
+            shell_reads.own_hibernate,shell_reads.migrated>0 ? 0 : shell_reads.migrated);
 }
 static void shell_reads_request(unsigned mask) { shell_reads.pending|=mask; }
 static void programs_reload(struct desktop *d)
@@ -68,6 +75,8 @@ static void shell_reads_service(struct desktop *d)
     }
     if (!shell_reads.job.started && shell_reads.pending && !d->power.state) {
         shell_reads.mask=shell_reads.pending; shell_reads.logon=d->logon_session;
+        shell_reads.own_hibernate=d->sh.power_own_hibernate;   /* fx-sshfix round 3 */
+        shell_reads.migrate=d->logon_session && !(d->sh.power_machine_set && d->sh.power_machine.hibernate_set);
         snprintf(shell_reads.documents,sizeof(shell_reads.documents),"%s",d->sh.profile.documents);
         int e=cp_job_start(&shell_reads.job,shell_reads_work,NULL,d->wake,d->wake_ctx);
         if (e) { shell_reads.pending=0; desk_shell_notify_error(d,_("The Start menu cannot be updated"),e); }

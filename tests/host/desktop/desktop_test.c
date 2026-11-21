@@ -1884,7 +1884,7 @@ static void test_power_policy(void)
     /* sec-k08 (U4-6): a LOGON session's buttons are the machine's power.cfg;
      * a reload keeps them over the user's own power_button/power_lid lines. */
     snprintf(d.sh.cfg.extra,sizeof(d.sh.cfg.extra),"power_button=shutdown\npower_lid=none\npower_scheme=0\npower_scheme0=Home/Office Desk,1500,1200,600,900,300,180\n");
-    d.sh.power_machine=(struct pp_machine){PP_BUTTON_STANDBY,PP_LID_SHUTDOWN}; d.sh.power_machine_set=1;
+    d.sh.power_machine=(struct pp_machine){.power_button=PP_BUTTON_STANDBY,.lid=PP_LID_SHUTDOWN}; d.sh.power_machine_set=1;
     desk_shell_power_config(&d); assert(d.sh.power_cfg.power_button==PP_BUTTON_STANDBY && d.sh.power_cfg.lid==PP_LID_SHUTDOWN);
     /* sec-k08b: applying machine actions preserves the user's AC/DC timers. */
     for (int src=0; src<PP_SOURCES; src++) {
@@ -2069,9 +2069,33 @@ static void test_system_power(void)
     power_poll(t23(80,1),caps); power_drain();
     /* The same-user console bridge: the same entry and sequence, no report. */
     n=sys_report_count; int slept=power_standbys;
-    assert(!desk_shell_remote_sleep(&d,0,0) && d.sh.want_standby==5 && d.pbt.remote && !d.pbt.system_serial);
-    assert(desk_shell_remote_sleep(&d,1,0)==-EBUSY);
+    assert(!desk_shell_remote_sleep(&d,0,0,0) && d.sh.want_standby==5 && d.pbt.remote && !d.pbt.system_serial && !d.pbt.forced);
+    assert(desk_shell_remote_sleep(&d,1,0,0)==-EBUSY);
     power_drain(); assert(power_standbys==slept+1 && sys_report_count==n && !d.pbt.remote);
+    /* fx-sshfix round 3: SHUTDOWN /H /F (the request's CIUKI_POWER_SYSTEM_FORCE):
+     * no PBT_APMQUERYSUSPEND, so a program that would refuse cannot; every
+     * program gets PBT_APMSUSPEND, then the same resume lock, sleep and report. */
+    sys_post(18,CIUKI_POWER_HIBERNATE); sys_posted.flags=CIUKI_POWER_SYSTEM_FORCE; power_call_count=0; sys_notice_count=0;
+    unsigned hibernated=power_hibernates;
+    desk_shell_power_system(&d); assert(d.sh.want_standby==6 && d.pbt.remote && d.pbt.forced && d.pbt.system_serial==18);
+    power_w32_state=DESK_W32_VETOED;   /* a program that would veto a query */
+    desk_power_policy_tick(&d); assert(d.pbt.standby==DESK_STANDBY_SUSPEND && last_begin()->event==PP_PBT_SUSPEND);
+    power_drain();
+    assert(!begins(PP_PBT_QUERYSUSPEND) && !begins(PP_PBT_QUERYSUSPENDFAILED) && begins(PP_PBT_SUSPEND)==1 && begins(PP_PBT_RESUMEAUTOMATIC)==1);
+    assert(power_hibernates==hibernated+1 && sys_last()->serial==18 && !sys_last()->result && !d.pbt.forced && !d.pbt.remote);
+    assert(sys_notice_count>=1 && sys_notices[0]==LGN_NOTICE_STANDBY);   /* the resume lock as without /F */
+    /* The same-user bridge's FORCE: the same; the next request is not forced. */
+    power_call_count=0; int before=power_standbys;
+    assert(!desk_shell_remote_sleep(&d,0,0,1) && d.pbt.forced); power_drain();
+    assert(power_standbys==before+1 && !begins(PP_PBT_QUERYSUSPEND) && begins(PP_PBT_SUSPEND)==1 && !d.pbt.forced);
+    power_call_count=0; sys_post(19,CIUKI_POWER_STANDBY); desk_shell_power_system(&d); assert(!d.pbt.forced); power_drain();
+    assert(begins(PP_PBT_QUERYSUSPEND)==1 && sys_last()->serial==19 && !sys_last()->result && power_standbys==before+2);
+    slept=power_standbys-1;   /* the interim case below counts from here */
+    /* fx-sshfix round 3: EVENTS.settings moved (power.cfg saved by an
+     * administrator elsewhere): desktop.c re-reads the machine's settings. */
+    d.sh.want_power_machine=0; power_poll(t23(80,1),caps); assert(!d.sh.want_power_machine);
+    power_ev.settings++; power_poll(t23(80,1),caps); assert(d.sh.want_power_machine);
+    d.sh.want_power_machine=0; power_poll(t23(80,1),caps); assert(!d.sh.want_power_machine); power_drain();
     /* The interim desktop of an image without LOGON (a named profile): its
      * G32 gate is up before the sleep whatever "power_password" (the monitor
      * is off here, so no frame is painted: this fixture has no scanout). */
@@ -2084,6 +2108,7 @@ static void test_system_power(void)
     d.power_system=NULL; desk_shell_power_system(&d); assert(!d.sh.want_standby);
     cleanup();
     puts("PASS fx-sshfix round 2 desktop system power request: claimed in any console state, lParam 0, resume lock whatever the preference (locked, unlocking, blank owner, gate failure), outcome reported (slept, refused, hibernate, firmware error, busy, unsupported), bridge on the same code, interim G32 gate");
+    puts("PASS fx-sshfix round 3 desktop forced sleep and machine settings: /F skips PBT_APMQUERYSUSPEND (PBT_APMSUSPEND only, a veto has no effect) for the system request and the bridge, EVENTS.settings asks for power.cfg again");
 }
 static void test_native_power(void)
 {

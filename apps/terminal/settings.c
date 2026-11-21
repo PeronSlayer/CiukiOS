@@ -25,6 +25,7 @@
 #include "../desktop/power_policy.h"
 #include "../desktop/sounds.h"
 #include "../desktop/console_bridge.h"
+#include "admin_system.h"   /* fx-sshfix round 3: the machine's power.cfg */
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -254,6 +255,68 @@ int term_settings_power_load(struct terminal *t, struct pp_config *c)
     cfg_close(&j);
     return 0;
 }
+/* ---- fx-sshfix round 3 (lead decision 3): the machine's power settings
+ * (settings.h). Windows 98's Hibernate tab and Windows' powercfg /hibernate
+ * set a feature of the computer, so "Enable hibernation" lives in power.cfg
+ * beside the power buttons; POWERCFG, SETTINGS power hibernate, SHUTDOWN /H
+ * and the Control Panel read and write that one value. ---- */
+int term_power_machine_load(struct terminal *t, struct pp_machine *m)
+{
+    const struct term_system_host *h = t->host.system;
+    pp_machine_defaults(m);
+    if (!h || !h->setting_read) return -ENOSYS;
+    char text[PP_MACHINE_MAX + 1] = "";
+    int r = h->setting_read(h->ctx, TERM_SETTING_POWER, text, sizeof(text));
+    if (r == -ENOENT) return 0;
+    if (r < 0) return r;
+    if (pp_machine_parse(m, text, (size_t)r)) pp_machine_defaults(m);   /* damaged: the defaults, as the desktop */
+    return 0;
+}
+int term_power_machine_save(struct terminal *t, struct pp_machine *m)
+{
+    const struct term_system_host *h = t->host.system;
+    if (!h || !h->setting_write) return -ENOSYS;
+    if (!m->hibernate_set) {
+        struct pp_config *c = malloc(sizeof(*c)); if (!c) return -ENOMEM;
+        if (term_settings_power_load(t, c)) pp_defaults(c);
+        (void)pp_machine_migrate(m, c);
+        free(c);
+    }
+    char out[PP_MACHINE_MAX + 1]; size_t n = pp_machine_format(m, out, sizeof(out));
+    if (!n) return -EOVERFLOW;
+    return h->setting_write(h->ctx, TERM_SETTING_POWER, out, n);
+}
+int term_power_hibernate_enabled(struct terminal *t)
+{
+    struct pp_machine m;
+    if (!term_power_machine_load(t, &m) && m.hibernate_set) return m.hibernate;
+    struct pp_config *c = malloc(sizeof(*c)); if (!c) return 1;
+    int enabled = term_settings_power_load(t, c) ? 1 : c->hibernate;
+    free(c);
+    return enabled;
+}
+int term_power_hibernate_set(struct terminal *t, int enabled)
+{
+    struct pp_machine m; int e = term_power_machine_load(t, &m);
+    if (e) return e;
+    m.hibernate = !!enabled; m.hibernate_set = 1;
+    e = term_power_machine_save(t, &m);
+    audit(t, "power hibernate=%d machine result=%d", !!enabled, e);   /* l10n-ignore */
+    if (e == -EPERM) {
+        term_write(t, _("Only an administrator can enable or disable hibernation: it is a setting of this computer for every user.\n"));
+        return 1;
+    }
+    if (!e) term_write(t, enabled ? _("Hibernation is enabled for every user of this computer.\n") :
+                       _("Hibernation is disabled for every user of this computer.\n"));
+    return e;
+}
+/* The machine's hibernation over a user's configuration (what the
+ * desktop applies, power_policy.h pp_machine_apply). */
+static void power_machine_overlay(struct terminal *t, struct pp_config *c)
+{
+    struct pp_machine m;
+    if (!term_power_machine_load(t, &m) && m.hibernate_set) c->hibernate = m.hibernate;
+}
 static int deliver(struct terminal *t, uint32_t op, const struct desk_bridge_request *in, int quiet);
 int term_settings_power_store(struct terminal *t, const struct pp_config *c)
 {
@@ -480,6 +543,7 @@ int term_settings_get(struct terminal *t, const char *applet, const char *key, c
     if (a->kind == K_POWER) {
         struct pp_config *c = malloc(sizeof(*c)); if (!c) return -ENOMEM;
         int e = term_settings_power_load(t, c);
+        if (!e) power_machine_overlay(t, c);   /* fx-sshfix round 3: hibernation is the machine's */
         struct pp_summary none; memset(&none, 0, sizeof(none));
         int active = pp_active(c, &none);
         static const char *const timers[] = {"standby_ac", "monitor_ac", "disks_ac", "standby_dc", "monitor_dc", "disks_dc"};
@@ -525,6 +589,11 @@ int term_settings_set(struct terminal *t, const char *applet, const char *key, c
     if (a->kind == K_CFG) return set_cfg(t, a, key, value);
     if (a->kind == K_SOUNDS) return set_sounds(t, key, value);
     if (a->kind == K_POWER) {
+        if (same(key, "hibernate")) {   /* fx-sshfix round 3: the machine's setting, administrators only */
+            int v;
+            if (same(value, "0") || same(value, "off")) v = 0; else if (same(value, "1") || same(value, "on")) v = 1; else return -EINVAL;
+            return term_power_hibernate_set(t, v);
+        }
         struct pp_config *c = malloc(sizeof(*c)); if (!c) return -ENOMEM;
         int e = term_settings_power_load(t, c);
         if (!e) e = power_set(c, key, value);
@@ -542,7 +611,9 @@ int term_settings_set(struct terminal *t, const char *applet, const char *key, c
 /* ---- console actions ---- */
 int term_console_power(struct terminal *t, unsigned action)
 {
-    if (action < TERM_CONSOLE_STANDBY || action > TERM_CONSOLE_LOGOFF) return -EINVAL;
+    /* fx-sshfix round 3: SHUTDOWN /F - Stand by or Hibernate without asking programs. */
+    unsigned force = action & TERM_CONSOLE_FORCE; action &= ~(unsigned)TERM_CONSOLE_FORCE;
+    if (action < TERM_CONSOLE_STANDBY || action > TERM_CONSOLE_LOGOFF || (force && action == TERM_CONSOLE_LOGOFF)) return -EINVAL;
     struct term_console_state c; int who = console_state(t, &c);
     if (who == CONSOLE_OTHER || who == CONSOLE_LOCKED || (who == CONSOLE_NOBODY && action == TERM_CONSOLE_LOGOFF)) {
         console_refusal(t, who, &c);
@@ -551,8 +622,9 @@ int term_console_power(struct terminal *t, unsigned action)
     }
     if (who == CONSOLE_NOBODY) return -ENOENT;   /* SHUTDOWN then uses the kernel path */
     struct desk_bridge_request q; struct desk_bridge_reply r; memset(&q, 0, sizeof(q)); q.values[0] = action;
+    q.values[1] = force ? DESK_BRIDGE_POWER_FORCE : 0;
     int e = bridge(t, &c, DESK_BRIDGE_POWER, &q, &r);
-    audit(t, "console power %u result=%d", action, e);   /* l10n-ignore */
+    audit(t, "console power %u%s result=%d", action, force ? " forced" : "", e);   /* l10n-ignore */
     if (!e) term_write(t, action == TERM_CONSOLE_LOGOFF ? _("The console desktop logs off.\n") : action == TERM_CONSOLE_STANDBY ?
                        _("The computer goes into stand by.\n") : _("The computer hibernates.\n"));
     return e;
@@ -660,6 +732,7 @@ static int show_applet(struct terminal *t, const struct applet *a, const char *o
         struct pp_config *c = malloc(sizeof(*c)); if (!c) return -ENOMEM;
         int e = term_settings_power_load(t, c);
         if (!e) {
+            power_machine_overlay(t, c);   /* fx-sshfix round 3 */
             if (only) { char v[96]; e = term_settings_get(t, a->name, only, v, sizeof(v)); if (!e) term_printf(t, "%s=%s\n", only, v); }
             else power_print(t, c, NULL);
         }

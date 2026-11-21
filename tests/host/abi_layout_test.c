@@ -489,7 +489,7 @@ _Static_assert(sizeof(((struct ciuki_security_remote *)0)->peer)==48,"ciuki_secu
 _Static_assert(sizeof(((struct ciuki_security_remote *)0)->reserved)==28,"ciuki_security_remote reserved extent");
 _Static_assert(sizeof(((struct ciuki_proc_session_record *)0)->name)==32,"ciuki_proc_session_record name extent");
 _Static_assert(sizeof(((struct ciuki_proc_session_record *)0)->reserved)==8,"ciuki_proc_session_record reserved extent");
-_Static_assert(sizeof(((struct ciuki_power_system *)0)->reserved)==12,"ciuki_power_system reserved extent");
+_Static_assert(sizeof(((struct ciuki_power_system *)0)->reserved)==8,"ciuki_power_system reserved extent");
 _Static_assert(sizeof(((struct ciuki_system_font *)0)->source)==260,"ciuki_system_font source extent");
 _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_font leaf extent");
 
@@ -3026,7 +3026,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_power_events.status_changes", __builtin_offsetof(struct ciuki_power_events, status_changes), 24u},
     {"offsetof.ciuki_power_events.standby_reason", __builtin_offsetof(struct ciuki_power_events, standby_reason), 28u},
     {"offsetof.ciuki_power_events.disk_seconds", __builtin_offsetof(struct ciuki_power_events, disk_seconds), 32u},
-    {"offsetof.ciuki_power_events.reserved", __builtin_offsetof(struct ciuki_power_events, reserved), 36u},
+    {"offsetof.ciuki_power_events.settings", __builtin_offsetof(struct ciuki_power_events, settings), 36u},
     {"sizeof.ciuki_backlight", sizeof(struct ciuki_backlight), 56u},
     {"alignof.ciuki_backlight", _Alignof(struct ciuki_backlight), 4u},
     {"offsetof.ciuki_backlight.version", __builtin_offsetof(struct ciuki_backlight, version), 0u},
@@ -3068,7 +3068,8 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_power_system.console_state", __builtin_offsetof(struct ciuki_power_system, console_state), 40u},
     {"offsetof.ciuki_power_system.requester_uid", __builtin_offsetof(struct ciuki_power_system, requester_uid), 44u},
     {"offsetof.ciuki_power_system.requester_pid", __builtin_offsetof(struct ciuki_power_system, requester_pid), 48u},
-    {"offsetof.ciuki_power_system.reserved", __builtin_offsetof(struct ciuki_power_system, reserved), 52u},
+    {"offsetof.ciuki_power_system.flags", __builtin_offsetof(struct ciuki_power_system, flags), 52u},
+    {"offsetof.ciuki_power_system.reserved", __builtin_offsetof(struct ciuki_power_system, reserved), 56u},
     {"constant.CIUKI_POWER_SYSTEM", CIUKI_POWER_SYSTEM, 16u},
     {"constant.CIUKI_POWER_SYSTEM_VERSION", CIUKI_POWER_SYSTEM_VERSION, 1u},
     {"constant.CIUKI_POWER_SYSTEM_REQUEST", CIUKI_POWER_SYSTEM_REQUEST, 1u},
@@ -3083,6 +3084,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_POWER_SYSTEM_DIRECT", CIUKI_POWER_SYSTEM_DIRECT, 1u},
     {"constant.CIUKI_POWER_SYSTEM_DESKTOP", CIUKI_POWER_SYSTEM_DESKTOP, 2u},
     {"constant.CIUKI_POWER_SYSTEM_CLAIM_MS", CIUKI_POWER_SYSTEM_CLAIM_MS, 10000u},
+    {"constant.CIUKI_POWER_SYSTEM_FORCE", CIUKI_POWER_SYSTEM_FORCE, 1u},
     /* fx-idlework2: /dev/session readiness and the native directory watch. */
     {"sizeof.ciuki_session_events", sizeof(struct ciuki_session_events), 32u},
     {"alignof.ciuki_session_events", _Alignof(struct ciuki_session_events), 4u},

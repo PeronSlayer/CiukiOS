@@ -27,6 +27,7 @@ struct term_console_state {
 };
 struct sound_scheme;   /* apps/desktop/sounds.h */
 struct pp_config;      /* apps/desktop/power_policy.h */
+struct pp_machine;     /* apps/desktop/power_policy.h */
 /* One bridge request/reply (wire: console_bridge.h). */
 struct desk_bridge_request;
 struct desk_bridge_reply;
@@ -67,6 +68,23 @@ int term_settings_get(struct terminal *, const char *applet, const char *key, ch
  * 0 applied live, 1 saved for the next logon, or -errno. */
 int term_settings_power_load(struct terminal *, struct pp_config *);
 int term_settings_power_store(struct terminal *, const struct pp_config *);
+/* fx-sshfix round 3 (lead decision 3): the machine's power settings,
+ * C:\SYSTEM\SETTINGS\power.cfg (power buttons, lid and "Enable
+ * hibernation"), through the SYSTEM setting service (admin_system.h
+ * setting_read/write; administrators write, the kernel refuses everyone else
+ * with EPERM). load: 0 (a missing or damaged file gives the defaults, as the
+ * desktop reads it) or -errno (-ENOSYS without the service). save: 0 or
+ * -errno; a record without power_hibernate first takes this user's own value
+ * (pp_machine_migrate: the one-time migration from the administrator who
+ * writes it). hibernate: the effective "Enable hibernation" - the machine's
+ * once power.cfg has it, else this user's own (before the migration). */
+int term_power_machine_load(struct terminal *, struct pp_machine *);
+int term_power_machine_save(struct terminal *, struct pp_machine *);
+int term_power_hibernate_enabled(struct terminal *);
+/* Saves the machine's "Enable hibernation" (POWERCFG /HIBERNATE, SETTINGS
+ * power SET hibernate=) and says so; 0, 1 (refused: not an administrator,
+ * the reason printed) or -errno. */
+int term_power_hibernate_set(struct terminal *, int enabled);
 /* A console desktop power action through the bridge (same user only):
  * 0, -ENOENT nobody logged on at the console (reason printed only for
  * LOGOFF: SHUTDOWN uses the kernel path for stand-by then), -EACCES another
@@ -74,6 +92,9 @@ int term_settings_power_store(struct terminal *, const struct pp_config *);
 #define TERM_CONSOLE_STANDBY 1
 #define TERM_CONSOLE_HIBERNATE 2
 #define TERM_CONSOLE_LOGOFF 3
+/* fx-sshfix round 3: OR'ed into STANDBY/HIBERNATE (SHUTDOWN /F): programs
+ * are not asked (console_bridge.h DESK_BRIDGE_POWER_FORCE). */
+#define TERM_CONSOLE_FORCE 0x100
 int term_console_power(struct terminal *, unsigned action);
 /* START program [file] and a windowed program through the bridge (console
  * session launch, the Start menu's path): the desktop's pid or -errno. */

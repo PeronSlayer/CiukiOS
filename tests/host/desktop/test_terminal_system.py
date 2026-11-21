@@ -25,6 +25,7 @@ class TerminalSystemTests(unittest.TestCase):
             result = subprocess.run([str(binary), temp], env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('terminal-system: PASS', result.stdout)
+            self.assertIn('terminal-system: fx-sshfix round 3 SHUTDOWN /F and the computer', result.stdout)
             print(result.stdout.strip())
 
 

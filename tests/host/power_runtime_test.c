@@ -150,6 +150,10 @@ static unsigned slept_calls; static uint32_t slept_action; static int32_t slept_
 #include <ciuki/power_system.h>
 void power_system_slept(const struct process *caller, uint32_t action, int32_t result)
 { slept_calls++; slept_caller=caller; slept_action=action; slept_result=result; }
+/* fx-sshfix round 3: a saved power.cfg moves the /dev/session power serial. */
+#include <ciuki/session_events.h>
+static unsigned session_power_signals;
+void session_event_signal(enum session_source source) { if (source == SESSION_POWER) session_power_signals++; }
 #include "../../src/kernel/core/power_source.c"
 #include "../../src/kernel/core/power.c"
 /* A REBOOT that resets returns through reboot_return: POWER_RESET. */
@@ -487,7 +491,12 @@ static void test_g11(void)
     disk_seconds = CIUKI_POWER_UNKNOWN; power_events_fill(&ev);
     assert(ev.sleep_requests == after.sleep_requests && ev.battery_low == after.battery_low && ev.critical == after.critical &&
            ev.resumes == after.resumes && ev.status_changes == after.status_changes &&
-           ev.standby_reason == CIUKI_POWER_STANDBY_NO_FIRMWARE && ev.disk_seconds == CIUKI_POWER_UNKNOWN && !ev.reserved);
+           ev.standby_reason == CIUKI_POWER_STANDBY_NO_FIRMWARE && ev.disk_seconds == CIUKI_POWER_UNKNOWN && !ev.settings);
+    /* fx-sshfix round 3: EVENTS.settings counts the machine's power.cfg saves
+     * (fs/sysvc_jobs.c), each also a /dev/session power change. */
+    unsigned signals = session_power_signals;
+    power_settings_changed(); power_settings_changed(); power_events_fill(&ev);
+    assert(ev.settings == 2 && session_power_signals == signals + 2);
     /* POLICY: validated record, every fixed disk, refusals counted. */
     struct ciuki_power_policy pol = {.version = CIUKI_POWER_POLICY_VERSION, .size = sizeof(pol), .disk_seconds = 1500};
     struct ciuki_power_policy bad = pol; bad.version = 2; assert(power_policy_apply(&bad) == -EINVAL);

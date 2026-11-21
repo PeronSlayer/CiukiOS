@@ -55,3 +55,27 @@ Round 1 is committed (855a7c12d) and merged in wt/beta-img53L (ee9210bcf).
 3. 6.3/TASKLIST without PPID accepted; L3 SSH-level refusal message accepted (no helper process as SYSTEM).
 4. Update ssh-admin.md (close 6.9/6.10), run the classification pass for the files you touch, suites green
    (tests/host/security, test_sshd, desktop/test_terminal, test_tasks, abi). Report build/codex/fx-sshfix-report.md.
+
+## Lead decisions on round 2 (2026-11-21 17:29) — round 3
+
+Round 2 is committed (d89371df8) and merged in wt/beta-img53L (ff9fc9ce0).
+1. Resume lock for remote requests regardless of the preference (password accounts): accepted.
+2. `SHUTDOWN /H /F` (and the stand-by form with /F): /F skips asking programs (no PBT_APMQUERYSUSPEND veto; they get
+   PBT_APMSUSPEND only), as Windows' /f "forces running applications to close without forewarning".
+3. Hibernation enablement is a computer setting, not a per-user one (Windows 98 Power Management "Hibernate" tab,
+   `powercfg /hibernate`): the request checks the machine-wide value. If CiukiOS stores it per user today, move it to
+   the machine scope (HKLM-equivalent) with a one-time migration from the administrator's value, and make the Control
+   Panel and POWERCFG read/write the same machine value. Record the sources.
+4. No settings save before Stand By (decision 4) and "busy, try again" while a session starts or ends (decision 5):
+   accepted.
+5. Host tests, suites green (security, test_sshd, terminal, tasks, power runtime/SDK, abi), classification pass for
+   your files. Report build/codex/fx-sshfix-report.md.
+
+## Round 2 breakage found on the integrated tree (2026-11-21 18:13) — fix in round 3
+
+Every desktop host fixture that links apps/desktop/desktop.c now fails to link:
+`apps/desktop/desktop.c:3230: undefined reference to 'ciuki_power_system'` (tests.host.desktop.test_event_latency,
+and likely test_mailbox_latency, test_memory_footprint, test_deskstall2, test_accessories, test_desktop and the other
+fixtures with desktop.c in their source lists). Add the SDK unit (sdk/libciuki/power.c) or the fixtures' existing
+host stub file to every such link set (find them all: grep the tests for desktop.c), run each of those modules, and
+list them in the report.
