@@ -2150,6 +2150,17 @@
     "status": "retained"
   },
   {
+    "icon": "audio-x-generic",
+    "object": "apps/desktop/shell.c:audio-x-generic",
+    "previous": "audio-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "battery",
     "object": "apps/desktop/shell.c:battery",
     "previous": "battery",
@@ -3172,6 +3183,17 @@
     "status": "retained"
   },
   {
+    "icon": "video-x-generic",
+    "object": "apps/desktop/shell.c:video-x-generic",
+    "previous": "video-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "view-refresh",
     "object": "apps/desktop/shell.c:view-refresh",
     "previous": "view-refresh",
@@ -3197,6 +3219,17 @@
     "icon": "x-office-calendar",
     "object": "apps/desktop/shell.c:x-office-calendar",
     "previous": "x-office-calendar",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "x-office-document",
+    "object": "apps/desktop/shell.c:x-office-document",
+    "previous": "x-office-document",
     "previous_derived_sizes": [
       48
     ],
