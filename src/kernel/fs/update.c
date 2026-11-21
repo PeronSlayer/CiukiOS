@@ -25,6 +25,18 @@ void (*update_progress_observer)(unsigned,unsigned,unsigned);
 void update_progress(unsigned phase,unsigned done,unsigned total)
 { if(update_progress_observer) update_progress_observer(phase,done,total); }
 extern int proc_update_holders(const char *,char names[256]) __attribute__((weak));
+extern void klog(const char *, ...) __attribute__((weak));
+/* fx-sshdisk Part B: every space decision is a klog record (formerly a
+ * compiled-out TRACE), so a refusal carries its numbers in the boot log:
+ * free = vfs_free_space (exact, or the bound while the FAT is counted),
+ * need = the bytes the decision required, known = the count was exact. */
+static void space_record(const char *phase, uint64_t free_bytes, bool known, uint64_t staged, uint64_t peak,
+                         uint64_t credit, uint64_t need, int result)
+{
+    if (klog) klog("[update] space %s free=%llu known=%u staged=%llu peak=%llu credit=%llu need=%llu result=%d",
+                   phase, (unsigned long long)free_bytes, known ? 1u : 0u, (unsigned long long)staged,
+                   (unsigned long long)peak, (unsigned long long)credit, (unsigned long long)need, result);
+}
 #include "vfs.h"
 #include "path.h"
 
@@ -602,9 +614,8 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
         if (!e) {
             plan.credit = rollback_set_bytes(t, drive, cluster);
             uint64_t need = plan.staged + room_needed(&plan) + 4u * 1024u * 1024u;
-            TRACE("stage: free=%llu staged=%llu peak=%llu credit=%llu\n", (unsigned long long)free_bytes, (unsigned long long)plan.staged,
-                  (unsigned long long)plan.peak, (unsigned long long)plan.credit);
             if (free_bytes < need) { say(reason, "not enough free space on the system volume for the staged files and the rollback set"); e = -FS_ENOSPC; }
+            space_record("stage", free_bytes, vfs_free_space_known(w->t, drive), plan.staged, plan.peak, plan.credit, need, e);
         }
     }
     if (!e) {
@@ -754,11 +765,9 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
         if (!vfs_free_space(w->t, drive, &free_bytes, &cluster)) {
             e = plan_space(w, same_set, cluster, &plan);
             if (!e && !same_set) plan.credit = rollback_set_bytes(t, drive, cluster);
-            if (!e && free_bytes < room_needed(&plan) + update_apply_margin_bytes) {
-                TRACE("apply: free=%llu peak=%llu credit=%llu\n", (unsigned long long)free_bytes, (unsigned long long)plan.peak,
-                      (unsigned long long)plan.credit);
-                e = -FS_ENOSPC;
-            }
+            if (!e && free_bytes < room_needed(&plan) + update_apply_margin_bytes) e = -FS_ENOSPC;
+            space_record("apply", free_bytes, vfs_free_space_known(w->t, drive), plan.staged, plan.peak, plan.credit,
+                         room_needed(&plan) + update_apply_margin_bytes, e);
         }
         /* nothing changed yet: cancel. A resumed run (same_set) has already
          * changed files: its failure takes the H2 path below and restores the set. */

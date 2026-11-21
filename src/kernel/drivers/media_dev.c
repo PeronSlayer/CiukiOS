@@ -86,8 +86,8 @@ static int media_label_locked_apply(struct vfs *vfs, struct ciuki_media_label *r
     }
     if (!e || (e==-EROFS && !padded)) {
         e=0;
-        memset(r->label,0,sizeof(r->label));
-        if (v) memcpy(r->label,v->volume_label,11);
+        memset(r->label,0,sizeof(r->label)); r->serial=0;
+        if (v) { memcpy(r->label,v->volume_label,11); r->serial=v->volume_serial; } /* fx-sshdisk: VOL */
         else if (ro) memcpy(r->label,ro->volume_label,11);
         r->flags=readonly ? CIUKI_MEDIA_LABEL_READ_ONLY : 0;
     }
@@ -101,7 +101,7 @@ static int media_label(struct process *p, const struct security_subject *subject
     if (bytes!=sizeof(r)) return -EINVAL;
     int e=copy_from_user(&r,address,sizeof(r)); if (e) return e;
     if (r.version!=CIUKI_MEDIA_VERSION) return -EOPNOTSUPP;
-    if (r.size!=sizeof(r) || r.drive>=26 || r.reserved || r.flags) return -EINVAL;
+    if (r.size!=sizeof(r) || r.drive>=26 || r.serial || r.flags) return -EINVAL;
     char padded[11];
     if (op==MEDIA_SET_LABEL) {
         bool terminated=false; for (unsigned k=0;k<sizeof(r.label);k++) if (!r.label[k]) terminated=true;

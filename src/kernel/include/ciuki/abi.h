@@ -2206,7 +2206,7 @@ struct ciuki_media_space {
  * Win32 SetVolumeLabel). Label: at most 11 bytes of printable ASCII, stored
  * upper case; * ? . , ; : / \ | + = < > [ ] " refused with EINVAL; "" removes
  * the label. EROFS on a read-only, write-protected or optical medium;
- * ENOENT without a mounted FAT volume. reserved must be zero. */
+ * ENOENT without a mounted FAT volume. serial must be zero on input. */
 /* Appended after MEDIA_CD_POSITION=0x4d17; existing values stay fixed. */
 #define MEDIA_GET_LABEL 0x4d18u
 #define MEDIA_SET_LABEL 0x4d19u
@@ -2218,7 +2218,7 @@ struct ciuki_media_label {
     uint32_t drive;
     uint32_t flags;
     char label[12];
-    uint32_t reserved;
+    uint32_t serial; /* fx-sshdisk (was reserved): zero on input; GET returns BS_VolID (VOL's serial number, 0 none) */
 };
 _Static_assert(sizeof(struct ciuki_media_label) == 32, "media label ABI");
 /* G29/G29c: mounted FAT or retained unformatted removable media; generation is the physical medium's

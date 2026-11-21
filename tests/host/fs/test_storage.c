@@ -43,9 +43,11 @@ static char writeback_progress_record[512];
 static char shutdown_record[256];
 static char busy_record[256];
 static char power_log[4096]; /* fx-reboot-busy: every "[power] " record (test_power_end.c) */
+static char update_space_record[256]; /* fx-sshdisk: the last "[update] space " record (test_update_apply.c) */
 void klog(const char *fmt, ...) {
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
     if (!strncmp(line,"[power] ",8) && strlen(power_log)+strlen(line)+2<sizeof(power_log)) { strcat(power_log,line); strcat(power_log,"\n"); }
+    if (!strncmp(line,"[update] space ",15)) snprintf(update_space_record,sizeof(update_space_record),"%s",line);
     if (!strncmp(line,"[storage] shutdown ",19)) memcpy(shutdown_record,line,sizeof(shutdown_record));
     if (!strncmp(line,"[storage] shutdown busy ",24)) memcpy(busy_record,line,sizeof(busy_record));
     if (!strncmp(line,"[storage] readonly ",19)) { readonly_reports++; memcpy(readonly_record,line,sizeof(readonly_record)); }

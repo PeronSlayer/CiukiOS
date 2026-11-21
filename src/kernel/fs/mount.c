@@ -32,6 +32,14 @@ bool native_migrate_hold(void) __attribute__((weak));
 #include <ciuki/bootstat.h>
 #ifndef FS_HOST
 #include "scandisk.h"
+#else
+/* fx-sshdisk: the offline repair is host-tested; fixtures without the
+ * engine link it as an absent weak symbol. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmacro-redefined"
+#include "scandisk.h"
+#pragma clang diagnostic pop
+#pragma weak scandisk_run
 #endif
 #pragma weak bootstat_bind
 #pragma weak bootstat_service
@@ -1443,23 +1451,6 @@ static int log_directory(struct fat_volume *fat)
     if (!e && !(directory.attr & FAT_ATTR_DIR)) e = -FS_ENOTDIR;
     return e;
 }
-#ifndef FS_HOST
-/* G14 ScanDisk at start (docs/design/startup-recovery.md 2.4): the reports
- * of this start, one per drive, for system call 99's REPORT. */
-static struct ciuki_scandisk scandisk_reports[26];
-static bool scandisk_ran[26], scandisk_busy;
-static bool boot_option(const char *token)
-{
-    size_t n = strlen(token);
-    for (unsigned i = 0; i < sizeof(g_boot.options) && g_boot.options[i];) {
-        unsigned first = i;
-        while (i < sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i] != ' ' &&
-               g_boot.options[i] != '\r' && g_boot.options[i] != '\n') i++;
-        if (i - first == n && !memcmp(g_boot.options + first, token, n)) return true;
-        if (i < sizeof(g_boot.options) && g_boot.options[i]) i++;
-    }
-    return false;
-}
 /* Reload a volume from disk after the engine wrote it (storage_boot_cfg's
  * pattern): the VFS keeps its mount, identity and publication epochs. */
 static int remount_from_disk(struct storage *s, struct storage_volume *v)
@@ -1489,6 +1480,76 @@ static int remount_from_disk(struct storage *s, struct storage_volume *v)
     v->read_gate = !(v->fat.ro_reasons & ~(FAT_RO_REQUEST | FAT_RO_DURABILITY | FAT_RO_DIRTY | FAT_RO_LOST | FAT_RO_IO_FLAG));
     if (v->read_gate && !v->read_sequence) v->read_sequence = ++s->sequence;
     return 0;
+}
+/* fx-sshdisk (CHKDSK /F, ScanDisk "Automatically fix errors"): a data
+ * volume is repaired now, taken offline as Windows XP CHKDSK /F dismounts
+ * a volume it can lock and Windows 98 ScanDisk locks the drive it fixes.
+ * Namespace and drive lock held (storage_scandisk). The volume must not be
+ * in use: an open file, a current folder, a transaction, the pagefile, a
+ * format or a running count answers EBUSY (the caller then schedules the
+ * check for the next start, as both systems do for a volume in use).
+ * Offline: vfs_detach_locked (clean unmount), the ScanDisk engine with FIX
+ * on the partition, the full remount (storage_publish_locked's gate: an
+ * exact free count, dirty recovery) and publication under the same letter.
+ * Never the system volume. *r: the engine's report of the repair. */
+static bool scandisk_in_use(struct storage *s, struct storage_volume *v, unsigned d)
+{
+    if (v->formatting || s->vfs.transaction_users[d] || vfs_identity_busy(&s->vfs,&v->fat) ||
+        storage_volume_pagefile(s,&v->fat) || v->fat.census || v->fat.mount_pending) return true;
+    for (unsigned i=0;i<VFS_TABLES;i++)
+        if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) return true; /* XP: "Cannot lock current drive" */
+    return false;
+}
+int storage_scandisk_offline_locked(struct storage *s, unsigned d, struct ciuki_scandisk *r)
+{
+    struct storage_volume *v = storage_volume(s, d);
+    if (!v || d==2 || d>=26 || !v->fat.mounted || v->error || v->optical || s->setup_mode || s->stopped)
+        return -FS_EINVAL;
+    if (!blkdev_durable(&v->io) && !blkdev_durable(blkpart_device(&v->part))) return -FS_EROFS;
+    if (scandisk_in_use(s, v, d)) return -FS_EBUSY;
+#ifdef FS_HOST
+    if (!&scandisk_run) return -FS_EOPNOTSUPP;
+#endif
+    bool writable = !v->fat.readonly;
+    int e = vfs_detach_locked(&s->vfs, d); /* open files refuse; clean unmount */
+    if (e) return e;
+    klog("[scandisk] offline drive=%c", 'A' + d);
+    refresh_volume(v);
+    cache_invalidate(&s->cache, &v->io, true);
+    uint32_t keep = r->flags & (CIUKI_SCANDISK_THOROUGH | CIUKI_SCANDISK_FREE_LOST | CIUKI_SCANDISK_NO_COPY);
+    r->drive = d; r->flags = keep | CIUKI_SCANDISK_FIX;
+    int checked = VFS_IO(&s->vfs, scandisk_run(&v->io, r)); /* drive reserved, namespace free */
+    e = remount_from_disk(s, v);
+    if (!e && writable && v->read_gate) {
+        v->fat.skip_recovery = false;
+        e = VFS_IO(&s->vfs, v->removable ? fat_enable_write_removable(&v->fat) : fat_enable_write(&v->fat));
+        if (!e && v->fat.free_unknown && !v->fat.census) (void)VFS_IO(&s->vfs, fat_census_start(&v->fat));
+    }
+    int attached = e ? e : vfs_attach_locked(&s->vfs, d, &v->fat);
+    if (e && v->fat.mounted) attached = vfs_attach_locked(&s->vfs, d, &v->fat); /* read-only, still present */
+    if (attached) v->error = attached;
+    bool known = false; uint32_t left = v->fat.mounted ? fat_free_estimate(&v->fat, &known) : 0;
+    klog("[scandisk] online drive=%c repair=%d remount=%d attach=%d mode=%s free=%u known=%u", 'A' + d, checked, e,
+         attached, v->fat.readonly ? "ro" : "rw", left, known ? 1u : 0u);
+    fs_event_wake(&s->vfs.volume_changed);
+    return checked ? checked : e ? e : attached;
+}
+#ifndef FS_HOST
+/* G14 ScanDisk at start (docs/design/startup-recovery.md 2.4): the reports
+ * of this start, one per drive, for system call 99's REPORT. */
+static struct ciuki_scandisk scandisk_reports[26];
+static bool scandisk_ran[26], scandisk_busy;
+static bool boot_option(const char *token)
+{
+    size_t n = strlen(token);
+    for (unsigned i = 0; i < sizeof(g_boot.options) && g_boot.options[i];) {
+        unsigned first = i;
+        while (i < sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i] != ' ' &&
+               g_boot.options[i] != '\r' && g_boot.options[i] != '\n') i++;
+        if (i - first == n && !memcmp(g_boot.options + first, token, n)) return true;
+        if (i < sizeof(g_boot.options) && g_boot.options[i]) i++;
+    }
+    return false;
 }
 /* Namespace and volume lock held, before the FAT write session opens. A
  * fixed volume marked unclean or with a hard error, or every fixed volume
@@ -1527,8 +1588,10 @@ int storage_scandisk_report(unsigned d, struct ciuki_scandisk *out)
     vfs_unlock(&system_storage.vfs);
     return 0;
 }
-/* On demand (ScanDisk, Check Now): a read-only check of a mounted FAT drive
- * after its writes are durable, the drive locked for the duration. A fix a
+/* On demand (ScanDisk, Check Now, CHKDSK): a read-only check of a mounted
+ * FAT drive after its writes are durable, the drive locked for the duration.
+ * fx-sshdisk: with FIX, errors on a data volume not in use are repaired now
+ * offline (storage_scandisk_offline_locked); the fix the system volume or a
  * fixed volume in use needs is scheduled for the next start. */
 int storage_scandisk(unsigned d, struct ciuki_scandisk *r, bool *schedule)
 {
@@ -1552,10 +1615,26 @@ int storage_scandisk(unsigned d, struct ciuki_scandisk *r, bool *schedule)
         r->flags = wanted & ~(uint32_t)CIUKI_SCANDISK_FIX;
         e = scandisk_run(&v->io, r);
     }
+    /* fx-sshdisk: errors on a data volume not in use are repaired now,
+     * offline; the system volume or a volume in use is scheduled. */
+    bool offline = false;
+    if (!e && (wanted & CIUKI_SCANDISK_FIX) && (r->flags & CIUKI_SCANDISK_ERRORS) && d != 2) {
+        struct ciuki_scandisk *fix = fs_page_alloc();
+        int o = fix ? 0 : -FS_ENOMEM;
+        if (fix) { memset(fix, 0, sizeof(*fix)); fix->version = r->version; fix->size = r->size; fix->flags = wanted; }
+        if (!o) o = storage_scandisk_offline_locked(s, d, fix);
+        if (o != -FS_EBUSY && o != -FS_EROFS && fix) {
+            /* System call 99 reports the check's outcome in r->result: a
+             * failed remount or publication after the repair shows there. */
+            *r = *fix; offline = true; e = o;
+            if (e && !r->result) r->result = e;
+        }
+        if (fix) fs_page_free(fix);
+    }
     vfs_unlock(&s->vfs);
     vfs_lock(&s->vfs,0); scandisk_busy = false; vfs_unlock(&s->vfs);
     fs_service();
-    if (!e && (wanted & CIUKI_SCANDISK_FIX) && (r->flags & CIUKI_SCANDISK_ERRORS) && !v->removable) *schedule = true;
+    if (!e && !offline && (wanted & CIUKI_SCANDISK_FIX) && (r->flags & CIUKI_SCANDISK_ERRORS) && !v->removable) *schedule = true;
     r->flags |= wanted & CIUKI_SCANDISK_FIX;
     return e;
 }
@@ -1695,6 +1774,10 @@ int storage_enable_write(struct storage *s, unsigned d)
     vfs_lock(&s->vfs,vfs_drive_mask(d)); vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
     refresh_volume(v);
     int e = VFS_IO(&s->vfs,fat_enable_write(&v->fat));
+    /* fx-sshdisk Part B: a writable fixed volume never keeps an unknown
+     * free count without a count in progress (as removable media, fx-17b):
+     * small FATs are counted now, a large FAT32 by the census worker. */
+    if (!e && v->fat.free_unknown && !v->fat.census) (void)VFS_IO(&s->vfs,fat_census_start(&v->fat));
     if (!e && !v->write_sequence) v->write_sequence = ++s->sequence;
     if (!e && d == 2) e = VFS_IO(&s->vfs,log_directory(&v->fat));
     if (skipped) {

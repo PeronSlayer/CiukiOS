@@ -2,7 +2,8 @@
  * Terminal scripting (G27, AX-17): %VARIABLES%, pipes and redirection
  * (cmd | cmd, > file, >> file, < file), batch files (.BAT/.CMD with the
  * Windows 98 COMMAND.COM control commands) and the commands the prompt was
- * missing: SET, ATTRIB, LABEL, VOL, CHKDSK, FIND, SORT, MORE, IPCONFIG.
+ * missing: SET, ATTRIB, LABEL, VOL, FIND, SORT, MORE, IPCONFIG (fx-sshdisk: CHKDSK
+ * moved to diskcmds.c, on the ScanDisk engine).
  * Windows 98 reference: the MS-DOS 7 command interpreter (batch syntax,
  * ERRORLEVEL, FOR %v IN (set) DO, standard stream redirection). */
 #include "terminal.h"
@@ -12,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#pragma weak term_disk_serial /* fx-sshdisk: diskcmds.c */
 
 #define LINE_MAX_EXPANDED (DU_TEXT_MAX * 2)
 #define STEP_LIMIT 100000u
@@ -686,66 +688,9 @@ static int cmd_label(struct terminal *t, int n, char **a, int show_only)
     if (r) return r;
     if (label[0]) term_printf(t, _(" Volume in drive %c is %s\n"), 'A' + drive, label);
     else term_printf(t, _(" Volume in drive %c has no label\n"), 'A' + drive);
-    return 0;
-}
-struct census { char **dirs; unsigned dir_count, dir_cap; uint64_t files, folders, bytes, hidden_files, hidden_bytes; int overflow; char parent[FM_PATH]; };
-static int census_entry(const char *name, const struct fm_meta *m, void *ctx)
-{
-    struct census *c = ctx;
-    if (!strcmp(name, ".") || !strcmp(name, "..")) return 0;
-    if (m->type == FM_DIR) {
-        c->folders++;
-        if (c->dir_count == c->dir_cap) {
-            unsigned cap = c->dir_cap ? c->dir_cap * 2 : 16; char **grown = realloc(c->dirs, cap * sizeof(*grown));
-            if (!grown) return -ENOMEM;
-            c->dirs = grown; c->dir_cap = cap;
-        }
-        char path[FM_PATH]; if (fm_join(path, c->parent, name)) { c->overflow = 1; return 0; }
-        char *copy = malloc(strlen(path) + 1); if (!copy) return -ENOMEM;
-        strcpy(copy, path); c->dirs[c->dir_count++] = copy;
-    } else {
-        c->files++; c->bytes += m->size;
-        if (m->attributes & 2) { c->hidden_files++; c->hidden_bytes += m->size; }
-    }
-    return 0;
-}
-static int cmd_chkdsk(struct terminal *t, int n, char **a)
-{
-    if (n > 2 || (n == 2 && a[1][0] == '/')) { if (n == 2 && a[1][0] == '/') { term_write(t, _("CHKDSK checks only: /F is not available, nothing is repaired.\n")); return -EINVAL; } return -EINVAL; }
-    int drive = drive_of(t, n == 2 ? a[1] : NULL);
-    if (drive < 0) return -EINVAL;
-    char root[16]; snprintf(root, sizeof(root), drive == 2 ? "/" : "/mnt/%c", 'a' + drive);
-    struct fm_meta meta;
-    int r = t->host.fs.stat_path(t->host.fs.ctx, root, &meta);
-    if (r) return r;
-    struct census c = {0};
-    unsigned head = 0;
-    c.dirs = malloc(16 * sizeof(*c.dirs)); c.dir_cap = 16;
-    if (!c.dirs) return -ENOMEM;
-    c.dirs[0] = malloc(strlen(root) + 1);
-    if (!c.dirs[0]) { free(c.dirs); return -ENOMEM; }
-    strcpy(c.dirs[0], root); c.dir_count = 1;
-    unsigned budget = 100000;
-    while (head < c.dir_count && !r && budget--) {
-        snprintf(c.parent, sizeof(c.parent), "%s", c.dirs[head]);
-        r = t->host.fs.list(t->host.fs.ctx, c.parent, FM_LIST_SNIFF, census_entry, &c);
-        if (t->host.pump && !(head % 16)) t->host.pump(t->host.ctx);
-        if (t->interrupted) r = -EINTR;
-        head++;
-    }
-    for (unsigned i = 0; i < c.dir_count; i++) free(c.dirs[i]);
-    free(c.dirs);
-    if (r) return r;
-    char label[33] = "";
-    if (t->host.label_get && !t->host.label_get(t->host.ctx, (unsigned)drive, label) && label[0]) term_printf(t, _(" Volume %s\n"), label);
-    uint64_t total = 0, free_bytes = 0;
-    int have_space = t->host.space && !t->host.space(t->host.ctx, (unsigned)drive, &total, &free_bytes);
-    if (have_space) term_printf(t, _("%14llu bytes total disk space\n"), (unsigned long long)total);
-    term_printf(t, _("%14llu bytes in %llu hidden files\n"), (unsigned long long)c.hidden_bytes, (unsigned long long)c.hidden_files);
-    term_printf(t, _("%14llu bytes in %llu folders\n"), 0ull, (unsigned long long)c.folders);
-    term_printf(t, _("%14llu bytes in %llu user files\n"), (unsigned long long)(c.bytes - c.hidden_bytes), (unsigned long long)(c.files - c.hidden_files));
-    if (have_space) term_printf(t, _("%14llu bytes available on disk\n"), (unsigned long long)free_bytes);
-    term_write(t, _("No errors are looked for in the file system: this is a read-only survey (use ScanDisk for repairs).\n"));
+    /* fx-sshdisk: cmd.exe's VOL second line (BS_VolID). */
+    uint32_t serial = show_only && term_disk_serial ? term_disk_serial((unsigned)drive) : 0;
+    if (serial) term_printf(t, _(" Volume Serial Number is %04X-%04X\n"), (unsigned)(serial >> 16), (unsigned)(serial & 0xffffu));
     return 0;
 }
 static int cmd_ipconfig(struct terminal *t, int n, char **a)
@@ -792,7 +737,6 @@ int term_extra(struct terminal *t, int n, char **a, int *result)
     else if (same(a[0], "ATTRIB")) r = cmd_attrib(t, n, a);
     else if (same(a[0], "LABEL")) r = cmd_label(t, n, a, 0);
     else if (same(a[0], "VOL")) r = cmd_label(t, n, a, 1);
-    else if (same(a[0], "CHKDSK")) r = cmd_chkdsk(t, n, a);
     else if (same(a[0], "FIND")) r = cmd_find(t, n, a);
     else if (same(a[0], "SORT")) r = cmd_sort(t, n, a);
     else if (same(a[0], "MORE")) r = cmd_more(t, n, a);

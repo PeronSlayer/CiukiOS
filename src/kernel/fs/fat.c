@@ -2730,6 +2730,15 @@ static int scan_census(struct fat_volume *v, bool repair, bool *agree) {
         /* Obvious malformed links are cheap to reject even on clean media. */
         if (a && !eoc(v,a) && a!=mask(v)-8 && (!valid(v,a) || a==c)) *agree=false;
     }
+    /* fx-sshdisk Part B: the pass above counted every free cluster of the
+     * active and mirror FATs (a repair pass: below the proved extent; every
+     * cluster from scan_extent up is zero in both copies), so the count is
+     * exact. FSInfo's "unknown" (0xFFFFFFFF, written by ScanDisk's repair or
+     * another system) is resolved here, as Windows 98 ScanDisk recomputes
+     * FSI_Free_Count (fatgen103: 0xFFFFFFFF "must be computed"). Before this
+     * a full mount after the boot-time repair kept free_unknown with no
+     * census, and fat_free_estimate answered 0 bytes (trial boot 42). */
+    v->free_unknown=false;
     return 0;
 }
 static int scan_check(struct fat_volume *v, struct fat_scan_state *s) {
@@ -2909,14 +2918,17 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
             v->active_fat=(uint8_t)(flags&15); if (v->active_fat>=v->fats) return reject(v,"active FAT index");
             v->ro_reasons|=FAT_RO_ACTIVE_ONLY;
         } else if (flags&15) mount_notice(v,"mirrored_active_bits",flags&15);
-        v->free_unknown=true; v->next_free=2;
+        v->free_unknown=true; v->free_clusters=v->clusters; v->next_free=2;
         if (v->fsinfo) {
             if ((e=readsec(v,v->fsinfo,other))) return e;
             if (fs_rd32(other)!=0x41615252 || fs_rd32(other+484)!=0x61417272 || fs_rd32(other+508)!=0xaa550000) {
                 mount_notice(v,"fsinfo_signatures",v->fsinfo); v->fsinfo=0;
             } else {
                 uint32_t free=fs_rd32(other+488), next=fs_rd32(other+492);
-                v->free_clusters=free<=v->clusters ? free : 0;
+                /* fx-sshdisk: while unknown, free_clusters is an upper
+                 * bound (every cluster), never 0: the allocator and
+                 * fat_free_estimate read it until a count replaces it. */
+                v->free_clusters=free<=v->clusters ? free : v->clusters;
                 v->free_unknown=free>v->clusters; /* FSI_Free_Count: unknown */
                 v->next_free=valid(v,next) ? next : 2;
             }
@@ -2965,7 +2977,7 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
     v->defrag_find_cluster=v->root;v->defrag_find_sector=0;v->defrag_find_clusters=0;
     e=v->defrag_find ? 0 : defrag_compact_recover(v,false);
     if(e){v->mounted=false;return e;}
-    if (v->scan_deferred && v->type!=32) v->free_unknown=true; /* FAT12/16 keep no free-count hint */
+    if (v->scan_deferred && v->type!=32) { v->free_unknown=true; v->free_clusters=v->clusters; } /* FAT12/16 keep no free-count hint; bound until counted */
     uint32_t scan_begin=fs_now_ms();
     e=v->scan_deferred ? 0 : scan_volume(v,false,false);
     if (!v->scan_deferred) v->scan_ms=fs_now_ms()-scan_begin;
@@ -3235,11 +3247,15 @@ int fat_census_step(struct fat_volume *v, unsigned budget) {
     }
     fat_census_end(v);return 1;
 }
+/* Free clusters: exact when *known, otherwise an upper bound (the census's
+ * counted sectors plus 128 per sector still pending, or the volume's bound
+ * when no census runs). fx-sshdisk Part B: "unknown" is never answered as
+ * 0 (that refused every update stage on the trial machine). */
 uint32_t fat_free_estimate(const struct fat_volume *v, bool *known) {
     const struct fat_census *c=v->census;
     if (known) *known=!v->free_unknown;
     if (!v->free_unknown) return v->free_clusters;
-    if (!c) return 0;
+    if (!c) return v->free_clusters<v->clusters ? v->free_clusters : v->clusters;
     uint64_t free=0;
     for (uint32_t i=0;i<c->sectors;i++) {
         bool pending=(__atomic_load_n(&c->dirty[i/32],__ATOMIC_ACQUIRE)>>(i%32))&1u;

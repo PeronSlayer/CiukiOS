@@ -216,6 +216,9 @@ int storage_scandisk_report(unsigned drive, struct ciuki_scandisk *);
 struct ciuki_scan_progress;
 int storage_scan_progress(struct storage *, unsigned drive, struct ciuki_scan_progress *);
 int storage_scandisk(unsigned drive, struct ciuki_scandisk *, bool *schedule);
+/* fx-sshdisk: repair a data volume now, offline (namespace and drive lock
+ * held). EBUSY: in use (schedule instead); EINVAL: the system volume. */
+int storage_scandisk_offline_locked(struct storage *, unsigned drive, struct ciuki_scandisk *);
 /* fx-17: after a removable device's volumes are published read-only, make
  * each writable one read-write (Windows 98 model, no ownership scan).
  * Returns the number of volumes made writable; records each outcome. */

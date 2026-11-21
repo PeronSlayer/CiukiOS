@@ -4665,6 +4665,17 @@ int vfs_free_space(struct vfs_table *t, unsigned d, uint64_t *bytes, uint32_t *c
     if (v) { *cb=(uint32_t)v->spc*512; *bytes=(uint64_t)fat_free_estimate(v,0) * *cb; } /* fx-17b: bound while counting */
     vfs_unlock(t->vfs); return e;
 }
+/* fx-sshdisk: whether vfs_free_space answered an exact count (false while a
+ * FAT volume's free clusters are still being counted: the answer is then an
+ * upper bound). Read-only/NTFS volumes report exact space. */
+bool vfs_free_space_known(struct vfs_table *t, unsigned d) {
+    if (d>=26) return false;
+    vfs_lock(t->vfs,vfs_drive_mask(d));
+    bool known=t->vfs->ro_volumes[d]!=0;
+    struct fat_volume *v=t->vfs->volumes[d];
+    if (v) { (void)fat_free_estimate(v,&known); }
+    vfs_unlock(t->vfs); return known;
+}
 
 /* G29d: program starts are queued here by exec (fdtable.c image_fat, the
  * namespace held) and written to CIUKIST.LOG later by the background flusher

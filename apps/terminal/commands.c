@@ -9,6 +9,8 @@
 #include <string.h>
 #include <limits.h>
 #pragma weak term_recovery /* recovery.c; host tests link the commands alone */
+#pragma weak term_diskcmd /* fx-sshdisk: diskcmds.c (fixtures may link the commands alone) */
+#pragma weak term_group
 static unsigned lower(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 static int equal(const char *a, const char *b) { return fm_same_path(a,b); }
 /* The C library's error text, translated through the catalog: the table lists
@@ -127,28 +129,43 @@ static int expand(struct terminal *t, const char *arg, struct matches *m)
     r=t->host.fs.list(t->host.fs.ctx,parent,FM_LIST_SNIFF,collect,m);
     return r ? r : m->count ? 0 : -ENOENT;
 }
-struct listing { struct terminal *t; const char *pattern; };
+struct listing { struct terminal *t; const char *pattern; uint64_t files, dirs, bytes; };
 /* Directory formatting uses separate calls: variadic arguments must match. */
 static int directory_entry(const char *name, const struct fm_meta *m, void *ctx)
 {
     struct listing *l=ctx;
     if (!strcmp(name,".") || !strcmp(name,"..") || !wildcard(l->pattern,name)) return 0;
-    if (m->type==FM_DIR) term_printf(l->t,"<DIR>          %s\n",name);
-    else term_printf(l->t,"%10llu     %s\n",(unsigned long long)m->size,name);
+    if (m->type==FM_DIR) { term_printf(l->t,"<DIR>          %s\n",name); l->dirs++; }
+    else { term_printf(l->t,"%10llu     %s\n",(unsigned long long)m->size,name); l->files++; l->bytes+=m->size; }
     return 0;
+}
+/* fx-sshdisk: cmd.exe's DIR footer, "N File(s) X bytes" / "N Dir(s) Y bytes free". */
+static void number_text(uint64_t v,char *out,size_t cap)
+{ if(term_group)term_group(v,out,cap); else snprintf(out,cap,"%llu",(unsigned long long)v); }
+static void directory_footer(struct terminal *t,const char *path,const struct listing *l)
+{
+    char a[32],b[32]; number_text(l->files,a,sizeof(a)); number_text(l->bytes,b,sizeof(b));
+    term_printf(t,_("%16s File(s) %14s bytes\n"),a,b);
+    unsigned drive=!strncmp(path,"/mnt/",5) && path[5] && (!path[6] || path[6]=='/') ? (unsigned)(lower((unsigned char)path[5])-'a') : 2;
+    uint64_t total=0,free_bytes=0; number_text(l->dirs,a,sizeof(a));
+    if(drive<26 && t->host.space && !t->host.space(t->host.ctx,drive,&total,&free_bytes)) {
+        number_text(free_bytes,b,sizeof(b)); term_printf(t,_("%16s Dir(s) %15s bytes free\n"),a,b);
+    } else term_printf(t,_("%16s Dir(s)\n"),a);
 }
 static int directory(struct terminal *t,const char *arg)
 {
     char path[FM_PATH], parent[FM_PATH]; int r=term_path(t,arg,path); if(r)return r;
-    struct listing l={t,"*"};
+    struct listing l={t,"*",0,0,0};
     if (!path[0]) return fm_volumes(&t->host.fs,directory_entry,&l);
     if (strpbrk(path,"*?")) { fm_parent(parent,path); l.pattern=fm_basename(path); if(strpbrk(parent,"*?"))return -EINVAL; }
     else {
         struct fm_meta m; if ((r=t->host.fs.stat_path(t->host.fs.ctx,path,&m)))return r;
-        if(m.type!=FM_DIR)return directory_entry(fm_basename(path),&m,&l);
+        if(m.type!=FM_DIR) { r=directory_entry(fm_basename(path),&m,&l); if(!r)directory_footer(t,path,&l); return r; }
         strcpy(parent,path);
     }
-    return t->host.fs.list(t->host.fs.ctx,parent,FM_LIST_SNIFF,directory_entry,&l);
+    r=t->host.fs.list(t->host.fs.ctx,parent,FM_LIST_SNIFF,directory_entry,&l);
+    if(!r)directory_footer(t,parent,&l);
+    return r;
 }
 static __attribute__((noinline)) int type_file(struct terminal *t,const char *path)
 {
@@ -312,9 +329,10 @@ N_("DIR/ls [path]          CD/cd [path|Computer]\n"
 "DATE  TIME            SHUTDOWN            REBOOT\n"
 "LUA [script.lua args]  script.lua [args]   RUN native-program [args]\n"
 "SCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\n"
-"SCANDISK [d:] [/A] [/THOROUGH] [/AUTOFIX]   WIN (after Command prompt only)\n"
+"SCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (after Command prompt only)\n"
 "SET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\n"
-"LABEL [d:] [text]      VOL [d:]            CHKDSK [d:]\n"
+"LABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\n"
+"DISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\n"
 "FIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\n"
 "IPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\n"
 "cmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\n"
@@ -322,7 +340,7 @@ N_("DIR/ls [path]          CD/cd [path|Computer]\n"
 "REG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\n"
 "Tab: complete path; Up/Down: history; PgUp/PgDn: scroll.\n"
 "Ctrl+C: copy selection or interrupt; Ctrl+V: paste.\n"
-"Disk tools: BACKUP, RESTORE, FDISK (type the command for help).\n"
+"Disk tools: BACKUP, RESTORE, FDISK (type the command for help); CHKDSK /?, DEFRAG /?, DISKPART /?.\n"
 "Interactive Lua: .exit returns to the command prompt.\n");
 /* fx-bc-ax8: COMMAND.COM runs NAME, NAME.EXE or NAME.COM from the current
  * folder (or the path typed) with the command line's own redirection; the
@@ -355,6 +373,7 @@ int term_command(struct terminal *t,const char *line)
     else if(equal(a[0],"CLS") || equal(a[0],"clear")) {
         if(n!=1)r=-EINVAL; else if(!t->capture) { for(unsigned i=0;i<t->count;i++)free(t->lines[(t->first+i)%TERM_SCROLLBACK]); t->first=t->count=t->used=t->top=0; t->output_utf8_used=t->output_utf8_need=0; t->pending[0]=0; t->selection_a=t->selection_b=0; }
     }
+    else if(term_diskcmd && term_diskcmd(t,n,a,&r)) { } /* fx-sshdisk: DISKPART, CHKDSK, DEFRAG, FSUTIL */
     else if(term_recovery && term_recovery(t,n,a,&r)) { } /* G14: SCANREG, SCANDISK, SFC, WIN */
     else if(equal(a[0],"RUN"))r=t->host.run ? t->host.run(t,n-1,a+1) : -ENOSYS;
     else if(equal(a[0],"BACKUP") || equal(a[0],"RESTORE") || equal(a[0],"FDISK"))r=t->host.disktool ? t->host.disktool(t->host.ctx,n,a) : -ENOSYS;

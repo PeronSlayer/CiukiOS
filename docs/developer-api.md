@@ -2847,7 +2847,7 @@ volume-ID entry and the boot sector BS_VolLab (FAT spec 1.03, pp. 9-12, 25;
 Win32 SetVolumeLabel). Label: at most 11 bytes of printable ASCII, stored
 upper case; * ? . , ; : / \ | + = < > [ ] " refused with EINVAL; "" removes
 the label. EROFS on a read-only, write-protected or optical medium;
-ENOENT without a mounted FAT volume. reserved must be zero.
+ENOENT without a mounted FAT volume. serial must be zero on input.
 
 Appended after MEDIA_CD_POSITION=0x4d17; existing values stay fixed.
 
@@ -2862,7 +2862,12 @@ struct ciuki_media_label {
     uint32_t drive;
     uint32_t flags;
     char label[12];
-    uint32_t reserved;
+    uint32_t serial;
+```
+
+fx-sshdisk (was reserved): zero on input; GET returns BS_VolID (VOL's serial number, 0 none)
+
+```c
 };
 ```
 

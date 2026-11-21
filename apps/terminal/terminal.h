@@ -101,6 +101,11 @@ int term_registry_at(struct terminal *, int, char **, const char *directory);
 int term_format_command(struct terminal *, int, char **);
 int term_network_command(struct terminal *, int, char **);
 int term_disktool(struct terminal *, int, char **);
+/* fx-sshdisk (diskcmds.c, diskpart.c): DISKPART, CHKDSK, DEFRAG, FSUTIL; 1 when
+ * argv[0] is one of them. term_group: "1,234,567" with the catalogued separator. */
+int term_diskcmd(struct terminal *, int, char **, int *result);
+uint32_t term_disk_serial(unsigned drive);
+void term_group(uint64_t value, char *out, size_t cap);
 int term_attach(struct terminal *, struct du_ui *, const struct term_host *);
 void term_detach(struct terminal *);
 void term_write(struct terminal *, const char *);

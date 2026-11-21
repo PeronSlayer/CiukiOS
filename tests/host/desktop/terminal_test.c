@@ -218,8 +218,7 @@ static void scripting(void)
     exact("VOL",0," Volume in drive C is CIUKI\n"); exact("VOL D:",0," Volume in drive D has no label\n");
     exact("LABEL D: DATA DISK",0,""); exact("VOL D:",0," Volume in drive D is DATA DISK\n"); assert(label_sets==1);
     exact("LABEL",0," Volume in drive C is CIUKI\n"); command("LABEL Z: x",0,NULL); command("VOL 1",-EINVAL,NULL);
-    contains("CHKDSK",0,"bytes total disk space",1); contains("CHKDSK",0,"user files",1); contains("CHKDSK",0,"400000 bytes available",1);
-    contains("CHKDSK D:",0,"Volume DATA DISK",1); contains("CHKDSK /F",-EINVAL,"nothing is repaired",1); command("CHKDSK X:",-ENOENT,NULL);
+    /* fx-sshdisk: CHKDSK runs the ScanDisk engine (diskcmds.c, terminal_disk_test.c). */
     contains("IPCONFIG",0,"IP Address. . . . . . . . . : 0.0.0.0",1); contains("IPCONFIG",0,"Connected",1); contains("IPCONFIG /ALL",0,"52-00-00-00-00-AB",1);
     contains("IPCONFIG /ALL",0,"rtl8139",1); command("IPCONFIG /X",-EINVAL,NULL);
     contains("PING 10.0.0.1",-ENOSYS,"error",1); contains("FORMAT A:",-ENOSYS,"error",1);
