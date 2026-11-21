@@ -14000,6 +14000,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["a92bed3bde5712991b1966bfcd3ba60d6a51383192c3a71aea4c0aab4ce988db", [2]],
+         ["41a40a0422b1377c5d84a713af82557bb9d429509d250256fea9f9090b2caeaa", [14]],
          ["2a601d22154889a69f1b39378ccff9a044e07f8b78332618643b633f29187e7a", [8]],
          ["bee1b680152c180c56ef2555fa5d445ccbbb73ec8083870849ff24c693e41891", [11]],
          ["17072a942564dd8d8977e889c9a77967a7d83fe832adc369ba60dc8e5b8c4502", [12]],
@@ -16285,7 +16286,7 @@
     "config/cd-components.json": [
       {"action": "move", "folders": ["APPLICATIONS", "ASSETS", "COMMANDS", "COMMON_DOCUMENTS", "COMPAT_COMMAND", "HARDWARE", "LOCALE", "PROGRAM_FILES", "REGISTRY", "SECURITY", "SERVICES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["5a22e3929ec7d1027c715843e39b3d758817e43785f1daa779fa0c4ddb0ca9fe", [45]]
+         ["1eca4f176af2eb44b97dfa6651cc7b1807b73ef3f6c9190e9ca0dbe030312de6", [45]]
        ]},
       {"action": "move", "folders": ["APPLICATIONS", "COMMON_DESKTOP", "COMMON_DOCUMENTS", "PROGRAM_FILES", "SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
