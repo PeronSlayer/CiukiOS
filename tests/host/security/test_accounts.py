@@ -44,6 +44,10 @@ class AccountTests(unittest.TestCase):
     def test_shared_manifest(self):
         self.run_case("round2-manifest")
 
+    def test_remote_session_admin(self):
+        """fx-sshcmd: ACCOUNTS accepts a REMOTE-session administrator as the console one."""
+        self.assertIn("PASS fx-sshcmd", self.run_case("remote-session-admin").stdout)
+
     def test_auth_wire_independent_oracle(self):
         path = Path(self.tmp.name) / "auth-wire.bin"
         result = self.run_case("round2-wire", path, check=False)

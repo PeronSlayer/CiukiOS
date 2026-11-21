@@ -2920,6 +2920,9 @@ static int launch_pending(struct desktop *d)
 /* G30: the scheduled-tasks service is linked by build_desktop.py (schedsvc.c); host replays run without it. */
 __attribute__((weak)) int desk_schedsvc_start(struct desktop *d) { (void)d; return 0; }
 __attribute__((weak)) void desk_schedsvc_tick(struct desktop *d) { (void)d; }
+/* fx-sshcmd round 2: the same-user console bridge (console_bridge_desktop.c); host replays run without it. */
+__attribute__((weak)) int desk_console_bridge_start(struct desktop *d) { (void)d; return 0; }
+__attribute__((weak)) void desk_console_bridge_tick(struct desktop *d) { (void)d; }
 __attribute__((weak)) void desk_schedsvc_exited(struct desktop *d, uint32_t pid, int status)
 { (void)d; (void)pid; (void)status; }
 __attribute__((weak)) void desk_resources_poll(struct desktop *d) { (void)d; }
@@ -3600,6 +3603,7 @@ static void shell_service(struct desktop *d)
     media_poll(d);
     desktop_wait("autoplay-service"); desk_autoplay_service(d);
     desk_schedsvc_tick(d);
+    desk_console_bridge_tick(d);   /* fx-sshcmd: requests of the same user's remote session */
     desk_resources_poll(d);
     desktop_wait("autoplay-done");
     sh->want_reload=0;
@@ -4764,6 +4768,7 @@ static void shell_setup(struct desktop *d, int gate)
         if (autoplay_error) desk_shell_notify_error(d,_("AutoPlay is not available"),autoplay_error);
         int schedule_error=desk_schedsvc_start(d);
         if (schedule_error) desk_shell_notify_error(d,_("Task Scheduler unavailable"),schedule_error);
+        (void)desk_console_bridge_start(d);   /* fx-sshcmd: logged by the bridge when unavailable */
         audio_shutdown_wait=d->sound_shutdown; d->sound_shutdown=shutdown_wait;
     }
     if (!gate) { startup_stage("fonts_icons_ready"); mixer_read(d); system_read(d); wallpaper_load(d); wallpaper_preload(d); wallpaper_worker_prepare(d); }

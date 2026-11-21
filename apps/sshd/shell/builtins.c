@@ -14,14 +14,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* fx-sshcmd: the commands this shell owns (remote_commands.h); every other
+ * command line runs in the command prompt (cmd), whose HELP ends with this list. */
 static const char help_text[] =
-    N_("CiukiOS remote shell commands\n"
-    "  help                      this list\n"
+    N_("CiukiOS remote session commands\n"
     "  whoami                    the account and its authority\n"
     "  ciuki-status              image/build identity, installed identity, uptime, network\n"
     "  ciuki-logs [list|boot|boot1|boot2|ssh|<name>]   BOOT*.LOG and the system logs\n"
-    "  dir [path]                list a folder            type <file>   print a file\n"
-    "  exit                      end the session\n"
     "  ciuki-update <args>       the CiukiOS Update command (stage|status|confirm|cancel|rollback|trial)\n"
     "  ciuki-run <program> [args]  start /WINDOWS/COMMAND/<program> or /Programs/<program> and relay\n"
     "                            its console (Ctrl-C stops it)\n"
@@ -30,8 +29,9 @@ static const char help_text[] =
     "  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n"
     "  ciuki-areatest run|start|wait|report|status|shots   the area self-test (trial machines;\n"
     "                            report and screenshots in /Documents/SelfTest)\n"
-    "  reboot (ciuki-reboot)     restart the machine        shutdown   power off\n"
-    "  <program> [args]          any other /WINDOWS/COMMAND or /Programs name runs as a program\n"
+    "  reboot (ciuki-reboot)     restart the machine now  shutdown   power off now\n"
+    "Every other command is the CiukiOS command prompt's (HELP, DIR, COPY, TASKLIST, SHUTDOWN /R /T 60,\n"
+    "SYSTEMINFO, TZUTIL, REG, ...; command /? for its help); exit ends the session.\n"
     "The session runs under your administrator account: the kernel refuses SECRET system paths and\n"
     "writes to SEALED ones, as at the console (system files change only through ciuki-update).\n"
     "scp and ciuki-screenshot write under /Documents or a profile only.\n"
@@ -131,7 +131,7 @@ int shell_execute(struct shell *s, int argc, char *argv[])
             shell_audit(s, "refused argument %s", c);  /* l10n-ignore */
             return 126;
         }
-    if (IS("help") || IS("?")) { shell_write(s, _(help_text)); return 0; }
+    if (IS("help") || IS("?") || IS("ciuki-help")) { shell_write(s, _(help_text)); return 0; }
     if (IS("exit") || IS("logout") || IS("quit")) { s->quit = true; return 0; }
     if (IS("whoami")) {
         shell_printf(s, _("%s (%s) from %s\n"), s->user, s->admin ? _("administrator") : _("standard account"), s->peer);

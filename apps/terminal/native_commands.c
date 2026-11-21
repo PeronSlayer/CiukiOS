@@ -230,7 +230,7 @@ int term_run_command(struct terminal *t,int n,char **a)
     if (!e && dos) e=killed ? -EINTR : dos_status<0 ? dos_status : dos_status&255;
     if (!e) e=killed ? -EINTR : (status & 0x7f) ? 128+(status & 0x7f) : (status>>8)&255;
     /* Positive child exit status is a shell result, not a native errno. */
-    if (e>0) { t->errorlevel=e;term_printf(t,_("Process exited with code %d.\n"),e); }
+    if (e>0) { t->errorlevel=e;if(!t->console)term_printf(t,_("Process exited with code %d.\n"),e); }   /* fx-sshcmd: cmd.exe prints nothing; the status is ERRORLEVEL */
  done:
     for (unsigned i=0;i<2;i++) { if(input[i]>=0)close(input[i]);if(output[i]>=0)close(output[i]); }
     free(env); free(command); return e;

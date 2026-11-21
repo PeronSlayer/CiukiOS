@@ -8,8 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-enum { GRID=1, SCROLL=2, COPY=3, CLEAR=4, HELP=5, PASTE=6, SELECTALL=7 };   /* fx-gap61 G3 (AX-17): the Windows 98 MS-DOS Prompt's Paste and Select All */
 static char *duplicate(const char *s) { char *p=malloc(strlen(s)+1); if(p)strcpy(p,s); return p; }
+enum { GRID=1, SCROLL=2, COPY=3, CLEAR=4, HELP=5, PASTE=6, SELECTALL=7 };   /* fx-gap61 G3 (AX-17): the Windows 98 MS-DOS Prompt's Paste and Select All */
 static unsigned wrapped(const struct terminal *t,const char *s)
 { size_t n=strlen(s); return n ? (unsigned)((n+t->columns-1)/t->columns) : 1; }
 unsigned term_visual_rows(const struct terminal *t)
@@ -41,11 +41,6 @@ static size_t input_offset(const struct terminal *t,size_t cells)
     size_t at=0;
     while(t->input[at] && cells--) { size_t n;desk_utf8_decode(t->input+at,&n);at+=n; }
     return at;
-}
-static int valid_input(const char *s)
-{
-    while(*s) { size_t n;if(desk_utf8_decode(s,&n)==0xfffd)return 0;s+=n; }
-    return 1;
 }
 static void prompt_utf8(struct terminal *t,char *out,size_t size)
 {
@@ -82,39 +77,6 @@ static void update(struct terminal *t)
     }
     du_invalidate(t->ui,s->box); t->view_top=t->top; t->updated_serial=t->output_serial;
 }
-int term_foreground_begin(struct terminal *t,enum term_foreground mode)
-{
-    if(t->foreground)return -EBUSY;
-    strcpy(t->saved_input,t->input); t->saved_cursor=t->cursor; t->saved_anchor=t->anchor; t->saved_busy=t->busy;
-    t->foreground=mode; t->busy=1; t->input[0]=0; t->cursor=t->anchor=0;
-    t->child_length=0; t->child_eof=t->child_eof_pending=t->pause_key=0;
-    t->selection_a=t->selection_b=0; t->output_focus=0; t->follow=1;
-    if(t->ui) { t->ui->key_wait=mode==TERM_FOREGROUND_PAUSE; update(t); }
-    return 0;
-}
-void term_foreground_end(struct terminal *t)
-{
-    t->foreground=TERM_FOREGROUND_NONE; t->busy=t->saved_busy;t->input_secret=0;
-    memset(t->child_input,0,sizeof(t->child_input));memset(t->input,0,sizeof(t->input));
-    strcpy(t->input,t->saved_input); t->cursor=t->saved_cursor; t->anchor=t->saved_anchor;
-    t->child_length=0; t->child_eof=t->child_eof_pending=t->pause_key=0;
-    t->selection_a=t->selection_b=0; t->output_focus=0;
-    if(t->ui) { t->ui->key_wait=0; update(t); }
-}
-int term_pause(struct terminal *t)
-{
-    if(!t->host.pump)return -ENOSYS;
-    int r=term_foreground_begin(t,TERM_FOREGROUND_PAUSE); if(r)return r;
-    term_write(t,_("Press any key to continue . . .\n"));
-    while(!t->pause_key && !t->interrupted && !t->quit) {
-        t->host.pump(t->host.ctx);
-        if(!t->pause_key && !t->interrupted && !t->quit) {
-            struct timespec delay={.tv_sec=0,.tv_nsec=10000000}; nanosleep(&delay,NULL);
-        }
-    }
-    r=t->interrupted || t->quit ? -EINTR : 0;
-    term_foreground_end(t); return r;
-}
 static int finish_line(struct terminal *t)
 {
     char *s=duplicate(t->pending); if(!s)return -ENOMEM;
@@ -145,12 +107,9 @@ static const char *cell_text(unsigned char cell,char *one)
     else { one[n++]=(char)(0xe0|(cp>>12)); one[n++]=(char)(0x80|((cp>>6)&63)); one[n++]=(char)(0x80|(cp&63)); }
     one[n]=0; return one;
 }
-void term_write(struct terminal *t,const char *s)
+/* The window's grid (term_write in core.c routes here when nothing captures). */
+static void grid_write(struct terminal *t,const char *s)
 {
-    if(t->capture) {
-        size_t n=strlen(s); if(n>TERM_CAPTURE-t->captured) { t->capture_error=-EOVERFLOW; return; }
-        memcpy(t->capture+t->captured,s,n+1); t->captured+=n; return;
-    }
     t->output_serial++;
     while(*s) {
         unsigned c=(unsigned char)*s++;
@@ -172,7 +131,7 @@ void term_write(struct terminal *t,const char *s)
         } else if(c>=0x7f)c='?';
         if(c=='\n') { if(finish_line(t))break; }
         else if(c=='\r')continue;
-        else if(c=='\t') { unsigned n=8-t->used%8; while(n--)term_write(t," "); }
+        else if(c=='\t') { unsigned n=8-t->used%8; while(n--)grid_write(t," "); }
         else {
             if(t->used==TERM_LINE && finish_line(t))break;
             t->pending[t->used++]=(char)(c<32 ? '?' : c); t->pending[t->used]=0;
@@ -180,66 +139,13 @@ void term_write(struct terminal *t,const char *s)
     }
     if(t->ui)update(t);
 }
-void term_printf(struct terminal *t,const char *fmt,...)
-{
-    char s[2048]; va_list a; va_start(a,fmt); vsnprintf(s,sizeof(s),fmt,a); va_end(a); term_write(t,s);
-}
-static int write_all(struct terminal *t,int fd,const char *p,unsigned size)
-{
-    while(size) { int n=t->host.fs.write(t->host.fs.ctx,fd,p,size); if(n<=0)return n ? n : -EIO; p+=n; size-=(unsigned)n; } return 0;
-}
-/* fx-layout L5: the command history is the user's own setting on a native
- * session (<profile>/Settings, contract folder 29); layout 0 keeps the
- * shared /Documents file unchanged. */
-static const char *history_file(char out[160])
-{
-    static const char legacy[]="/Documents/.terminal_history";
-    if(!profile_native(profile_root_path()) || !profile_location(29,out,160-24)) return legacy;
-    strcat(out,"/.terminal_history"); return out;
-}
-int term_history_save(struct terminal *t)
-{
-    char temporary[200],name[160]; int fd=-EEXIST; const char *history=history_file(name);
-    for(unsigned i=0;i<1000 && fd==-EEXIST;i++) {
-        snprintf(temporary,sizeof(temporary),"%s.%u.new",history,i); fd=t->host.fs.open(t->host.fs.ctx,temporary,1);
-    }
-    if(fd<0)return fd;
-    int r=0;
-    for(unsigned i=0;!r && i<t->history_count;i++) {
-        r=write_all(t,fd,t->history[i],(unsigned)strlen(t->history[i])); if(!r)r=write_all(t,fd,"\n",1);
-    }
-    if(!r)r=t->host.fs.sync(t->host.fs.ctx,fd);
-    int c=t->host.fs.close(t->host.fs.ctx,fd); if(!r)r=c;
-    if(!r)r=t->host.fs.rename(t->host.fs.ctx,temporary,history);
-    if(r)t->host.fs.unlink(t->host.fs.ctx,temporary); return r;
-}
-static void remember(struct terminal *t,const char *line)
-{
-    if(!*line || (t->history_count && !strcmp(t->history[t->history_count-1],line)))return;
-    char *s=duplicate(line); if(!s)return;
-    if(t->history_count==TERM_HISTORY) { free(t->history[0]); memmove(t->history,t->history+1,(TERM_HISTORY-1)*sizeof(*t->history)); t->history_count--; }
-    t->history[t->history_count++]=s;
-}
-int term_history_load(struct terminal *t)
-{
-    char name[160]; int fd=t->host.fs.open(t->host.fs.ctx,history_file(name),0); if(fd<0)return fd==-ENOENT ? 0 : fd;
-    char line[DU_TEXT_MAX], buf[512]; unsigned used=0; int overflow=0,r;
-    while((r=t->host.fs.read(t->host.fs.ctx,fd,buf,sizeof(buf)))>0)for(int i=0;i<r;i++) {
-        unsigned c=(unsigned char)buf[i];
-        if(c=='\n') { line[used]=0; if(!overflow && valid_input(line))remember(t,line); used=0; overflow=0; }
-        else if(c>=32 && c!=127) { if(used+1<sizeof(line))line[used++]=(char)c; else overflow=1; }
-        else if(c!='\r' && c!='\t')overflow=1;
-    }
-    if(used && !overflow) { line[used]=0; if(valid_input(line))remember(t,line); }
-    int c=t->host.fs.close(t->host.fs.ctx,fd); t->history_at=t->history_count; return r<0 ? r : c;
-}
 void term_submit(struct terminal *t)
 {
     if(t->busy)return;
     char line[DU_TEXT_MAX], *p=t->prompt_text; strcpy(line,t->input); prompt_utf8(t,p,sizeof(t->prompt_text));
     if(t->used)term_write(t,"\n"); term_write(t,p); term_write(t,"\n");
     t->input[0]=0; t->cursor=t->anchor=0; t->follow=1; t->selection_a=t->selection_b=0; t->output_focus=0;
-    remember(t,line); t->history_at=t->history_count; t->draft[0]=0;
+    term_history_add(t,line); t->history_at=t->history_count; t->draft[0]=0;
     t->history_error=term_history_save(t);
     if(t->history_error)term_printf(t,_("History: %s (error %d)\n"),term_strerror(-t->history_error),-t->history_error);
     t->busy=1; t->interrupted=0;
@@ -248,44 +154,6 @@ void term_submit(struct terminal *t)
         if(r && r!=-EINVAL && r!=-EINTR)term_printf(t,_("Lua: %s (error %d)\n"),term_strerror(-r),-r);
     } else term_execute(t,line);
     t->busy=0; if(t->used)term_write(t,"\n"); update(t);
-}
-struct completion { struct terminal *t; const char *prefix; char common[FM_NAME]; unsigned count; int directory; };
-static int completion_entry(const char *name,const struct fm_meta *meta,void *ctx)
-{
-    struct completion *c=ctx; size_t n=strlen(c->prefix);
-    if(strlen(name)<n || !strcmp(name,".") || !strcmp(name,".."))return 0;
-    for(size_t i=0;i<n;i++) { char a=c->prefix[i],b=name[i]; if(a>='A'&&a<='Z')a+=32; if(b>='A'&&b<='Z')b+=32; if(a!=b)return 0; }
-    if(!c->count) { snprintf(c->common,sizeof(c->common),"%s",name); c->directory=meta->type==FM_DIR; }
-    else { size_t i=0; while(c->common[i] && name[i]) { char a=c->common[i],b=name[i]; if(a>='A'&&a<='Z')a+=32; if(b>='A'&&b<='Z')b+=32; if(a!=b)break; i++; }
-        while(i && ((unsigned char)c->common[i]&0xc0)==0x80)i--;
-        c->common[i]=0; }
-    c->count++; return 0;
-}
-void term_complete(struct terminal *t)
-{
-    if(t->busy || t->lua_mode)return;
-    size_t start=0; int quote=0;
-    for(size_t i=0;i<t->cursor;i++) { if(t->input[i]=='"')quote=!quote; else if(!quote && (t->input[i]==' ' || t->input[i]=='\t'))start=i+1; }
-    char *token=t->scratch[0]; size_t used=0;
-    for(size_t i=start;i<t->cursor;i++)if(t->input[i]!='"')token[used++]=t->input[i]; token[used]=0;
-    char *slash=strrchr(token,'/'),*back=strrchr(token,'\\'); if(back && (!slash || back>slash))slash=back;
-    size_t prefix=slash ? (size_t)(slash-token)+1 : 0;
-    char *parent_arg=t->scratch[1], *path=t->scratch[2]; memcpy(parent_arg,token,prefix); parent_arg[prefix]=0;
-    struct completion c={.t=t,.prefix=token+prefix};
-    if(!prefix && !t->cwd[0]) { if(fm_volumes(&t->host.fs,completion_entry,&c))return; }
-    else if(term_path(t,prefix ? parent_arg : ".",path) || !path[0] || t->host.fs.list(t->host.fs.ctx,path,FM_LIST_SNIFF,completion_entry,&c))return;
-    if(!c.count)return;
-    char *replacement=t->scratch[3]; size_t n=prefix+strlen(c.common)+(c.count==1 && c.directory);
-    if(n+3>=DU_TEXT_MAX)return;
-    memcpy(replacement,token,prefix); strcpy(replacement+prefix,c.common);
-    if(c.count==1 && c.directory)strcat(replacement,back ? "\\" : "/");
-    if(strchr(replacement,' ') || quote || t->input[start]=='"') { memmove(replacement+1,replacement,n+1); replacement[0]='"'; replacement[n+1]='"'; replacement[n+2]=0; n+=2; } /* l10n-ignore */
-    size_t tail=strlen(t->input+t->cursor);
-    /* Consume a closing quote already to the right of the caret. */
-    if(t->input[t->cursor]=='"' && n && replacement[n-1]=='"') { t->cursor++; tail--; } /* l10n-ignore */
-    if(start+n+tail>=sizeof(t->input))return;
-    memmove(t->input+start+n,t->input+t->cursor,tail+1); memcpy(t->input+start,replacement,n); t->cursor=start+n;
-    t->anchor=t->cursor; t->selection_a=t->selection_b=0; t->output_focus=0; t->follow=1; update(t);
 }
 static void view_row(struct terminal *t,unsigned row,char *out,size_t size)
 {
@@ -467,7 +335,7 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
         if(e->key && e->key!=DU_KEY_LCTRL && e->key!=DU_KEY_RCTRL &&
            e->key!=DU_KEY_LSHIFT && e->key!=DU_KEY_RSHIFT &&
            e->key!=DU_KEY_LALT && e->key!=DU_KEY_RALT && e->key!=DU_KEY_CAPS &&
-           e->key!=0x45 && e->key!=0x46 && e->key!=0x15b && e->key!=0x15c)t->pause_key=1;
+           e->key!=0x45 && e->key!=0x46 && e->key!=0x15b && e->key!=0x15c)t->pause_key=e->ch>1 && e->ch<0x80 ? (int)e->ch : 1;   /* term_ask reads the character */
         return;
     }
     int child=t->foreground==TERM_FOREGROUND_CHILD;
@@ -521,7 +389,7 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
 }
 int term_attach(struct terminal *t,struct du_ui *u,const struct term_host *h)
 {
-    memset(t,0,sizeof(*t)); t->host=*h; t->ui=u; snprintf(t->cwd,sizeof(t->cwd),"%s",profile_home()); t->columns=80; t->rows=25; t->follow=1;
+    memset(t,0,sizeof(*t)); t->host=*h; t->ui=u; t->grid_write=grid_write; t->refresh=update; snprintf(t->cwd,sizeof(t->cwd),"%s",profile_home()); t->columns=80; t->rows=25; t->follow=1;
     u->event=term_event; u->paint=paint; u->text_caret=terminal_caret; u->layout=layout; u->user=t;
     struct du_widget *g=du_add(u,DU_CANVAS,GRID,(struct du_rect){0},""); if(!g)return -ENOMEM; g->accepts_tab=1; g->pointer_cursor=DESK_CURSOR_TEXT;
     struct du_widget *s=du_add(u,DU_SCROLLBAR,SCROLL,(struct du_rect){0},""); if(!s)return -ENOMEM; s->vertical=1;

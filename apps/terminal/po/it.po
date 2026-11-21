@@ -9,16 +9,380 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-#: apps/terminal/app.c
-msgid "Press any key to continue . . .\n"
-msgstr "Premere un tasto per continuare . . .\n"
+#: apps/terminal/admin.c
+msgid "Lists the files and folders of a folder.\n\nDIR [drive:][path][filename]\n"
+msgstr "Elenca i file e le cartelle di una cartella.\n\nDIR [unità:][percorso][nomefile]\n"
 
-#: apps/terminal/app.c
+#: apps/terminal/admin.c
+msgid "Shows or changes the current folder.\n\nCD [drive:][path]\nCD ..\n"
+msgstr "Visualizza o cambia la cartella corrente.\n\nCD [unità:][percorso]\nCD ..\n"
+
+#: apps/terminal/admin.c
+msgid "Copies files to another place.\n\nCOPY source destination\n"
+msgstr "Copia file in un altro percorso.\n\nCOPY origine destinazione\n"
+
+#: apps/terminal/admin.c
+msgid "Moves files and renames folders.\n\nMOVE source destination\n"
+msgstr "Sposta file e rinomina cartelle.\n\nMOVE origine destinazione\n"
+
+#: apps/terminal/admin.c
+msgid "Renames a file or folder.\n\nREN [drive:][path]name newname\n"
+msgstr "Rinomina un file o una cartella.\n\nREN [unità:][percorso]nome nuovonome\n"
+
+#: apps/terminal/admin.c
+msgid "Deletes files.\n\nDEL [drive:][path]names\n"
+msgstr "Elimina file.\n\nDEL [unità:][percorso]nomi\n"
+
+#: apps/terminal/admin.c
+msgid "Creates a folder.\n\nMD [drive:]path\n"
+msgstr "Crea una cartella.\n\nMD [unità:]percorso\n"
+
+#: apps/terminal/admin.c
+msgid "Removes an empty folder.\n\nRD [drive:]path\n"
+msgstr "Rimuove una cartella vuota.\n\nRD [unità:]percorso\n"
+
+#: apps/terminal/admin.c
+msgid "Shows the contents of text files.\n\nTYPE [drive:][path]filename\n"
+msgstr "Visualizza il contenuto di file di testo.\n\nTYPE [unità:][percorso]nomefile\n"
+
+#: apps/terminal/admin.c
+msgid "Clears the screen.\n\nCLS\n"
+msgstr "Cancella lo schermo.\n\nCLS\n"
+
+#: apps/terminal/admin.c
+msgid "Shows a message, or turns command echoing on or off.\n\nECHO [ON | OFF]\nECHO [message]\n"
+msgstr "Visualizza un messaggio o attiva e disattiva la visualizzazione dei comandi.\n\nECHO [ON | OFF]\nECHO [messaggio]\n"
+
+#: apps/terminal/admin.c
+msgid "Shows the CiukiOS version.\n\nVER\n"
+msgstr "Visualizza la versione di CiukiOS.\n\nVER\n"
+
+#: apps/terminal/admin.c
+msgid "Lists the commands. Type a command followed by /? for its help.\n\nHELP\n"
+msgstr "Elenca i comandi. Digitare un comando seguito da /? per la relativa guida.\n\nHELP\n"
+
+#: apps/terminal/admin.c
+msgid "Ends the command prompt or the current batch file.\n\nEXIT [/B] [exitcode]\n"
+msgstr "Chiude il prompt dei comandi o il file batch corrente.\n\nEXIT [/B] [codiceuscita]\n"
+
+#: apps/terminal/admin.c
+msgid "Starts a program of the Start menu in its own window.\n\nSTART program [file]\n"
+msgstr "Avvia un programma del menu Start in una propria finestra.\n\nSTART programma [file]\n"
+
+#: apps/terminal/admin.c
+msgid "Runs a native program with this command line as its console.\n\nRUN program [arguments]\n"
+msgstr "Esegue un programma nativo con questa riga di comando come console.\n\nRUN programma [argomenti]\n"
+
+#: apps/terminal/admin.c
+msgid "Shows, sets or removes environment variables.\n\nSET [variable=[string]]\n"
+msgstr "Visualizza, imposta o rimuove le variabili d'ambiente.\n\nSET [variabile=[stringa]]\n"
+
+#: apps/terminal/admin.c
+msgid "Shows or changes file attributes.\n\nATTRIB [+R | -R] [+A | -A] [+S | -S] [+H | -H] [drive:][path][filename]\n"
+msgstr "Visualizza o modifica gli attributi dei file.\n\nATTRIB [+R | -R] [+A | -A] [+S | -S] [+H | -H] [unità:][percorso][nomefile]\n"
+
+#: apps/terminal/admin.c
+msgid "Shows or changes the volume label of a disk.\n\nLABEL [drive:][label]\n"
+msgstr "Visualizza o modifica l'etichetta di volume di un disco.\n\nLABEL [unità:][etichetta]\n"
+
+#: apps/terminal/admin.c
+msgid "Shows the volume label of a disk.\n\nVOL [drive:]\n"
+msgstr "Visualizza l'etichetta di volume di un disco.\n\nVOL [unità:]\n"
+
+#: apps/terminal/admin.c
+msgid "Searches for a text string in files or in the input.\n\nFIND [/V] [/C] [/N] [/I] \"string\" [[drive:][path]filename...]\n"
+msgstr "Cerca una stringa di testo nei file o nell'input.\n\nFIND [/V] [/C] [/N] [/I] \"stringa\" [[unità:][percorso]nomefile...]\n"
+
+#: apps/terminal/admin.c
+msgid "Sorts the lines of the input.\n\nSORT [/R] [[drive:][path]filename]\n"
+msgstr "Ordina le righe dell'input.\n\nSORT [/R] [[unità:][percorso]nomefile]\n"
+
+#: apps/terminal/admin.c
+msgid "Shows the input one screen at a time.\n\nMORE [[drive:][path]filename]\n"
+msgstr "Visualizza l'input una schermata alla volta.\n\nMORE [[unità:][percorso]nomefile]\n"
+
+#: apps/terminal/admin.c
+msgid "Formats a disk.\n\nFORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\n"
+msgstr "Formatta un disco.\n\nFORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:etichetta] YES\n"
+
+#: apps/terminal/admin.c
+msgid "Reads and changes the registry.\n\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [value]]\n"
+msgstr "Legge e modifica il Registro di sistema.\n\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]\n"
+
+#: apps/terminal/admin.c
+msgid "Checks that another computer answers on the network.\n\nPING host\n"
+msgstr "Verifica che un altro computer risponda in rete.\n\nPING host\n"
+
+#: apps/terminal/admin.c
+msgid "Shows the route to another computer.\n\nTRACERT host\n"
+msgstr "Visualizza il percorso verso un altro computer.\n\nTRACERT host\n"
+
+#: apps/terminal/admin.c
+msgid "Shows the network configuration.\n\nIPCONFIG [/ALL | /RELEASE | /RENEW]\n"
+msgstr "Visualizza la configurazione di rete.\n\nIPCONFIG [/ALL | /RELEASE | /RENEW]\n"
+
+#: apps/terminal/admin.c
+msgid "Shows network connections and statistics.\n\nNETSTAT [-S]\n"
+msgstr "Visualizza le connessioni e le statistiche di rete.\n\nNETSTAT [-S]\n"
+
+#: apps/terminal/admin.c
+msgid "Network commands.\n\nNET [USE | LOGON | TIME]\n"
+msgstr "Comandi di rete.\n\nNET [USE | LOGON | TIME]\n"
+
+#: apps/terminal/admin.c
+msgid "Shows or changes the master volume.\n\nAUDIO [VOLUME 0..100 | MUTE | UNMUTE]\n"
+msgstr "Visualizza o modifica il volume principale.\n\nAUDIO [VOLUME 0..100 | MUTE | UNMUTE]\n"
+
+#: apps/terminal/admin.c
+msgid "Shows the memory in use and free.\n\nMEM\n"
+msgstr "Visualizza la memoria in uso e libera.\n\nMEM\n"
+
+#: apps/terminal/admin.c
+msgid "Lists the processes, or ends one.\n\nTASKS [KILL pid]\n"
+msgstr "Elenca i processi o ne termina uno.\n\nTASKS [KILL pid]\n"
+
+#: apps/terminal/admin.c
+msgid "Shows the screen mode and the available modes.\n\nDISPLAY\n"
+msgstr "Visualizza la modalità video e le modalità disponibili.\n\nDISPLAY\n"
+
+#: apps/terminal/admin.c
+msgid "Runs a Lua script, or the interactive Lua prompt.\n\nLUA [script.lua [arguments]]\n"
+msgstr "Esegue uno script Lua o il prompt interattivo di Lua.\n\nLUA [script.lua [argomenti]]\n"
+
+#: apps/terminal/admin.c
+msgid "Registry Checker.\n\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]\n"
+msgstr "Controllo Registro di sistema.\n\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]\n"
+
+#: apps/terminal/admin.c
+msgid "System File Checker.\n\nSFC [/UPDATE file | /RESTORE file source]\n"
+msgstr "Controllo file di sistema.\n\nSFC [/UPDATE file | /RESTORE file origine]\n"
+
+#: apps/terminal/admin.c
+msgid "Lists the running processes.\n\nTASKLIST [/FO TABLE|LIST|CSV] [/NH] [/FI \"IMAGENAME eq name\" | \"PID eq n\"]\n"
+msgstr "Elenca i processi in esecuzione.\n\nTASKLIST [/FO TABLE|LIST|CSV] [/NH] [/FI \"IMAGENAME eq nome\" | \"PID eq n\"]\n"
+
+#: apps/terminal/admin.c
+msgid "Ends one or more processes.\n\nTASKKILL {/PID pid | /IM imagename} [/T] [/F]\n  /T  also ends the processes it started\n  /F  ends the process without asking it to close\n"
+msgstr "Termina uno o più processi.\n\nTASKKILL {/PID pid | /IM nomeimmagine} [/T] [/F]\n  /T  termina anche i processi che ha avviato\n  /F  termina il processo senza chiedergli di chiudersi\n"
+
+#: apps/terminal/admin.c
+msgid "Shuts down or restarts the computer.\n\nSHUTDOWN [/S | /R | /A] [/T seconds] [/F] [/C \"comment\"]\nSHUTDOWN /L | /H | /STANDBY\n  /S  shut down       /R  restart\n  /T  wait the given seconds first (0 to 315360000; Ctrl+C cancels)\n  /A  abort a shutdown that is waiting\n  /L  log off this session   /H  hibernate   /STANDBY  stand by\n"
+msgstr "Arresta o riavvia il computer.\n\nSHUTDOWN [/S | /R | /A] [/T secondi] [/F] [/C \"commento\"]\nSHUTDOWN /L | /H | /STANDBY\n  /S  arresta         /R  riavvia\n  /T  attende prima i secondi indicati (da 0 a 315360000; Ctrl+C annulla)\n  /A  annulla un arresto in attesa\n  /L  disconnette questa sessione   /H  sospende su disco   /STANDBY  standby\n"
+
+#: apps/terminal/admin.c
+msgid "Restarts the computer (SHUTDOWN /R /T 0).\n\nREBOOT\n"
+msgstr "Riavvia il computer (SHUTDOWN /R /T 0).\n\nREBOOT\n"
+
+#: apps/terminal/admin.c
+msgid "Shows the computer's configuration.\n\nSYSTEMINFO\n"
+msgstr "Visualizza la configurazione del computer.\n\nSYSTEMINFO\n"
+
+#: apps/terminal/admin.c
+msgid "Shows the computer name.\n\nHOSTNAME\n"
+msgstr "Visualizza il nome del computer.\n\nHOSTNAME\n"
+
+#: apps/terminal/admin.c
+msgid "Shows the account of this session.\n\nWHOAMI\n"
+msgstr "Visualizza l'account di questa sessione.\n\nWHOAMI\n"
+
+#: apps/terminal/admin.c
+msgid "Shows or sets the time zone.\n\nTZUTIL /G\nTZUTIL /L\nTZUTIL /S \"time zone ID[_dstoff]\"\n"
+msgstr "Visualizza o imposta il fuso orario.\n\nTZUTIL /G\nTZUTIL /L\nTZUTIL /S \"ID fuso orario[_dstoff]\"\n"
+
+#: apps/terminal/admin.c
+msgid "Shows or sets the system time.\n\nTIME [/T | hh:mm[:ss]]\n"
+msgstr "Visualizza o imposta l'ora di sistema.\n\nTIME [/T | hh:mm[:ss]]\n"
+
+#: apps/terminal/admin.c
+msgid "Shows or sets the system date.\n\nDATE [/T | yyyy-mm-dd | dd/mm/yyyy]\n"
+msgstr "Visualizza o imposta la data di sistema.\n\nDATE [/T | aaaa-mm-gg | gg/mm/aaaa]\n"
+
+#: apps/terminal/admin.c
+msgid "Runs a batch file from another one.\n\nCALL [drive:][path]filename [arguments]\n"
+msgstr "Esegue un file batch da un altro.\n\nCALL [unità:][percorso]nomefile [argomenti]\n"
+
+#: apps/terminal/admin.c
+msgid "Continues a batch file at a label.\n\nGOTO label\n"
+msgstr "Prosegue un file batch da un'etichetta.\n\nGOTO etichetta\n"
+
+#: apps/terminal/admin.c
+msgid "Runs a command when a condition holds.\n\nIF [NOT] ERRORLEVEL number command\nIF [NOT] string1==string2 command\nIF [NOT] EXIST filename command\n"
+msgstr "Esegue un comando quando una condizione è vera.\n\nIF [NOT] ERRORLEVEL numero comando\nIF [NOT] stringa1==stringa2 comando\nIF [NOT] EXIST nomefile comando\n"
+
+#: apps/terminal/admin.c
+msgid "Runs a command for each item of a set.\n\nFOR %variable IN (set) DO command\n"
+msgstr "Esegue un comando per ogni elemento di un insieme.\n\nFOR %variabile IN (insieme) DO comando\n"
+
+#: apps/terminal/admin.c
+msgid "Shifts the batch file parameters.\n\nSHIFT\n"
+msgstr "Sposta i parametri del file batch.\n\nSHIFT\n"
+
+#: apps/terminal/admin.c
+msgid "Waits for a key.\n\nPAUSE\n"
+msgstr "Attende la pressione di un tasto.\n\nPAUSE\n"
+
+#: apps/terminal/admin.c
+msgid "A comment in a batch file.\n\nREM [comment]\n"
+msgstr "Un commento in un file batch.\n\nREM [commento]\n"
+
+#: apps/terminal/admin.c
+msgid "ERROR: The search filter cannot be recognized.\n"
+msgstr "ERRORE: impossibile riconoscere il filtro di ricerca.\n"
+
+#: apps/terminal/admin.c
+msgid "ERROR: /NH is valid only with the TABLE and CSV formats.\n"
+msgstr "ERRORE: /NH è valido solo con i formati TABLE e CSV.\n"
+
+#: apps/terminal/admin.c
+msgid "Image Name                     PID     PPID    Mem Usage\n========================= ======== ======== ============\n"
+msgstr "Nome immagine                  PID     PPID    Utilizzo memoria\n========================= ======== ======== ============\n"
+
+#: apps/terminal/admin.c
+msgid "\"Image Name\",\"PID\",\"PPID\",\"Mem Usage\"\n"
+msgstr "\"Nome immagine\",\"PID\",\"PPID\",\"Utilizzo memoria\"\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "%sImage Name:   %s\nPID:          %u\nPPID:         %u\nMem Usage:    %s\n"
+msgstr "%sNome immagine:    %s\nPID:              %u\nPPID:             %u\nUtilizzo memoria: %s\n"
+
+#: apps/terminal/admin.c
+msgid "INFO: No tasks are running which match the specified criteria.\n"
+msgstr "INFORMAZIONI: nessuna attività in esecuzione corrisponde ai criteri specificati.\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "ERROR: The process with PID %u could not be terminated.\nReason: %s\n"
+msgstr "ERRORE: impossibile terminare il processo con PID %u.\nMotivo: %s\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "SUCCESS: The process with PID %u has been terminated.\n"
+msgstr "OPERAZIONE RIUSCITA: il processo con PID %u è stato terminato.\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "SUCCESS: Sent termination signal to the process with PID %u.\n"
+msgstr "OPERAZIONE RIUSCITA: segnale di terminazione inviato al processo con PID %u.\n"
+
+#: apps/terminal/admin.c
+msgid "ERROR: Invalid syntax. Neither /PID nor /IM were specified.\n"
+msgstr "ERRORE: sintassi non valida. Non è stato specificato né /PID né /IM.\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "ERROR: The process \"%lu\" not found.\n"
+msgstr "ERRORE: processo \"%lu\" non trovato.\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "ERROR: The process \"%s\" not found.\n"
+msgstr "ERRORE: processo \"%s\" non trovato.\n"
+
+#: apps/terminal/admin.c
+msgid "The time-out is 0 to 315360000 seconds.\n"
+msgstr "Il timeout va da 0 a 315360000 secondi.\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "SHUTDOWN %s is not available on CiukiOS.\n"
+msgstr "SHUTDOWN %s non è disponibile in CiukiOS.\n"
+
+#: apps/terminal/admin.c
+msgid "Unable to abort the system shutdown because no shutdown was in progress.(1116)\n"
+msgstr "Impossibile annullare l'arresto del sistema perché non è in corso alcun arresto.(1116)\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "CiukiOS will restart in %lu seconds. Ctrl+C cancels.\n"
+msgstr "CiukiOS verrà riavviato tra %lu secondi. Ctrl+C annulla.\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "CiukiOS will shut down in %lu seconds. Ctrl+C cancels.\n"
+msgstr "CiukiOS verrà arrestato tra %lu secondi. Ctrl+C annulla.\n"
+
+#: apps/terminal/admin.c
+msgid "The shutdown was cancelled.\n"
+msgstr "L'arresto è stato annullato.\n"
+
+#: apps/terminal/admin.c apps/terminal/app.c
+msgid "Power request sent.\n"
+msgstr "Richiesta di alimentazione inviata.\n"
+
+#: apps/terminal/admin.c
+msgid "Not available"
+msgstr "Non disponibile"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "Host Name:                 %s\nOS Name:                   %s\nOS Version:                %s\nOS Build:                  %s\nOS Manufacturer:           %s\n"
+msgstr "Nome host:                 %s\nNome SO:                   %s\nVersione SO:               %s\nBuild SO:                  %s\nProduttore SO:             %s\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "System Boot Time:          %s\nSystem Up Time:            %s\n"
+msgstr "Ora avvio sistema:         %s\nTempo di attività:         %s\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "Processor(s):              1 Processor(s) Installed.\n                           [01]: %s Family %u Model %u Stepping %u %s\n"
+msgstr "Processore:                1 processore installato.\n                           [01]: %s Family %u Model %u Stepping %u %s\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "Total Physical Memory:     %s\nAvailable Physical Memory: %s\n"
+msgstr "Memoria fisica totale:     %s\nMemoria fisica disponibile: %s\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "Boot Options:              %s\nTime Zone:                 %s\nLogged On User:            %s\n"
+msgstr "Opzioni di avvio:          %s\nFuso orario:               %s\nUtente connesso:           %s\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "Network Card(s):           %s (%s), IP address %u.%u.%u.%u\n"
+msgstr "Schede di rete:            %s (%s), indirizzo IP %u.%u.%u.%u\n"
+
+#: apps/terminal/admin.c
+msgid "connected"
+msgstr "connessa"
+
+#: apps/terminal/admin.c
+msgid "not connected"
+msgstr "non connessa"
+
+#: apps/terminal/admin.c
+msgid "Network Card(s):           Not available\n"
+msgstr "Schede di rete:            Non disponibile\n"
+
+#: apps/terminal/admin.c
+msgid "sethostname: Use the Network Control Panel Applet to set hostname.\n"
+msgstr "sethostname: per impostare il nome host usare l'applet Rete del Pannello di controllo.\n"
+
+#: apps/terminal/admin.c
+#, c-format
+msgid "Invalid time zone ID: %s. TZUTIL /L lists them.\n"
+msgstr "ID fuso orario non valido: %s. TZUTIL /L li elenca.\n"
+
+#: apps/terminal/admin.c
+msgid "The system cannot accept the date entered.\n"
+msgstr "Il sistema non può accettare la data immessa.\n"
+
+#: apps/terminal/admin.c
+msgid "The system cannot accept the time entered.\n"
+msgstr "Il sistema non può accettare l'ora immessa.\n"
+
+#: apps/terminal/admin.c
+msgid "A required privilege is not held by the client.\n"
+msgstr "Il client non dispone di un privilegio richiesto.\n"
+
+#: apps/terminal/app.c apps/terminal/console.c
 #, c-format
 msgid "History: %s (error %d)\n"
 msgstr "Cronologia: %s (errore %d)\n"
 
-#: apps/terminal/app.c
+#: apps/terminal/app.c apps/terminal/console.c
 #, c-format
 msgid "Lua: %s (error %d)\n"
 msgstr "Lua: %s (errore %d)\n"
@@ -27,10 +391,6 @@ msgstr "Lua: %s (errore %d)\n"
 #, c-format
 msgid "Power: %s (error %d)\n"
 msgstr "Alimentazione: %s (errore %d)\n"
-
-#: apps/terminal/app.c
-msgid "Power request sent.\n"
-msgstr "Richiesta di alimentazione inviata.\n"
 
 #: apps/terminal/app.c
 msgctxt "menu:terminal"
@@ -326,6 +686,11 @@ msgstr "Avvio richiesto.\n"
 #: apps/terminal/commands.c
 msgid "Lua 5.4.8. Type .exit to return.\n"
 msgstr "Lua 5.4.8. Digitare .exit per tornare al prompt.\n"
+
+#: apps/terminal/commands.c
+#, c-format
+msgid "'%s' is not recognized as an internal or external command,\noperable program or batch file.\n"
+msgstr "'%s' non è riconosciuto come comando interno o esterno,\n un programma eseguibile o un file batch.\n"
 
 #: apps/terminal/commands.c apps/terminal/main.c apps/terminal/script.c
 #, c-format
@@ -660,9 +1025,9 @@ msgstr "Ridimensiona al riavvio"
 msgid "Partition"
 msgstr "Partizione"
 
-#: apps/terminal/diskpart.c
+#: apps/terminal/admin_system.c apps/terminal/diskpart.c
 msgid "Offline"
-msgstr "Offline"
+msgstr "Non in linea"
 
 #: apps/terminal/diskpart.c
 msgid "Unformatted"
@@ -1005,6 +1370,27 @@ msgstr "DiskPart ha fermato lo script a un errore (%d). Aggiungere NOERR a un co
 msgid "Leaving DiskPart...\n"
 msgstr "Uscita da DiskPart...\n"
 
+#: apps/terminal/console.c
+msgid "Starts the CiukiOS command interpreter.\n\nCMD [/Q] [/C | /K] command\n  /C  runs the command and then ends\n  /K  runs the command and then stays\n  /Q  turns echo off\n"
+msgstr "Avvia l'interprete dei comandi di CiukiOS.\n\nCMD [/Q] [/C | /K] comando\n  /C  esegue il comando e poi termina\n  /K  esegue il comando e poi rimane attivo\n  /Q  disattiva la visualizzazione dei comandi\n"
+
+#: apps/terminal/console.c
+#, c-format
+msgid "CMD: unknown option %s. CMD /? lists the options.\n"
+msgstr "CMD: opzione sconosciuta %s. CMD /? elenca le opzioni.\n"
+
+#: apps/terminal/console.c
+msgid "CiukiOS command prompt. Type HELP for the commands, EXIT to end.\n"
+msgstr "Prompt dei comandi di CiukiOS. Digitare HELP per i comandi, EXIT per terminare.\n"
+
+#: apps/terminal/console_main.c
+msgid "\nRemote session commands (ciuki-shell):\n"
+msgstr "\nComandi della sessione remota (ciuki-shell):\n"
+
+#: apps/terminal/core.c
+msgid "Press any key to continue . . .\n"
+msgstr "Premere un tasto per continuare . . .\n"
+
 #: apps/terminal/disktools.c
 #, c-format
 msgid "%u file, %llu bytes: %s\n"
@@ -1110,10 +1496,6 @@ msgstr "from indirizzo, to indirizzo, send file-messaggio, reset, quit\n"
 #: apps/terminal/mail.inc
 msgid "list, group name, article/head/body number file, next, last, auth user, post message-file, quit\n"
 msgstr "list, group nome, article/head/body numero file, next, last, auth utente, post file-messaggio, quit\n"
-
-#: apps/terminal/main.c
-msgid "Restart the computer to use the new drive\n"
-msgstr "Riavviare il computer per usare la nuova unità\n"
 
 #: apps/terminal/main.c
 #, c-format
@@ -1360,6 +1742,10 @@ msgstr "La connessione di rete è stata eliminata.\n"
 msgid "Drive %c: is connected to %s.\n"
 msgstr "L'unità %c: è connessa a %s.\n"
 
+#: apps/terminal/providers.c
+msgid "Restart the computer to use the new drive\n"
+msgstr "Riavviare il computer per usare la nuova unità\n"
+
 #: apps/terminal/recovery.c
 msgid "Registry Checker can be used by administrators only.\n"
 msgstr "Il Controllo del Registro di sistema è riservato agli amministratori.\n"
@@ -1593,3 +1979,1381 @@ msgstr "   Stato della scheda. . . . . : %s\n"
 #, c-format
 msgid "Environment variable %s not defined\n"
 msgstr "Variabile di ambiente %s non definita\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "%s is not available in this session.\n"
+msgstr "%s non è disponibile in questa sessione.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Copies files and folder trees.\n\nXCOPY source [destination] [/A | /M] [/D[:mm-dd-yyyy]] [/P] [/S [/E]] [/C] [/I]\n      [/Q] [/F] [/L] [/H] [/R] [/T] [/U] [/K] [/Y | /-Y] [/EXCLUDE:file1[+file2]...]\n  /A  only files with the archive attribute, kept     /M  the same, then cleared\n  /D  files changed on or after the date (no date: newer than the destination)\n  /P  asks before each file    /S  folders that are not empty    /E  every folder\n  /C  continues after errors   /I  a new destination is a folder /Q  no names\n  /F  full source and destination names   /L  lists what would be copied\n  /H  hidden and system files too   /R  overwrites read-only files\n  /T  folders only, no files   /U  only files that exist in the destination\n  /K  keeps the attributes     /Y  overwrites without asking   /-Y  asks\n  /EXCLUDE  files listing strings; a path containing one is not copied\n"
+msgstr "Copia file e alberi di cartelle.\n\nXCOPY origine [destinazione] [/A | /M] [/D[:mm-gg-aaaa]] [/P] [/S [/E]] [/C] [/I]\n      [/Q] [/F] [/L] [/H] [/R] [/T] [/U] [/K] [/Y | /-Y] [/EXCLUDE:file1[+file2]...]\n  /A  solo i file con l'attributo archivio, mantenuto  /M  lo stesso, poi tolto\n  /D  i file modificati dalla data in poi (senza data: più recenti della destinazione)\n  /P  chiede prima di ogni file  /S  le cartelle non vuote      /E  tutte le cartelle\n  /C  continua dopo gli errori   /I  una destinazione nuova è una cartella /Q  nessun nome\n  /F  nomi completi di origine e destinazione   /L  elenca cosa verrebbe copiato\n  /H  anche i file nascosti e di sistema   /R  sovrascrive i file di sola lettura\n  /T  solo le cartelle, nessun file   /U  solo i file presenti nella destinazione\n  /K  mantiene gli attributi     /Y  sovrascrive senza chiedere   /-Y  chiede\n  /EXCLUDE  file che elencano stringhe; un percorso che ne contiene una non viene copiato\n"
+
+#: apps/terminal/admin_system.c
+msgid "Disk Cleanup: frees space on a drive.\n\nCLEANMGR [/D drive:] [/TEMP] [/RECYCLE] [/INTERNET] [/LOWDISK | /VERYLOWDISK]\n  without a category: lists what Disk Cleanup can remove and its size\n  /TEMP      temporary files      /RECYCLE  the Recycle Bin\n  /INTERNET  temporary Internet files   /LOWDISK, /VERYLOWDISK  every category\n"
+msgstr "Pulitura disco: libera spazio su un'unità.\n\nCLEANMGR [/D unità:] [/TEMP] [/RECYCLE] [/INTERNET] [/LOWDISK | /VERYLOWDISK]\n  senza categoria: elenca cosa Pulitura disco può eliminare e quanto occupa\n  /TEMP      file temporanei      /RECYCLE  il Cestino\n  /INTERNET  file temporanei Internet   /LOWDISK, /VERYLOWDISK  tutte le categorie\n"
+
+#: apps/terminal/admin_system.c
+msgid "Printers: printers, default printer and print queues.\n\nPRINTERS [-L]                     lists the printers\nPRINTERS -G                       shows the default printer\nPRINTERS -T -P printer            sets the default printer\nPRINTERS -Z | -M | -X -P printer  pauses, resumes or purges a printer\nPRINTERS -OFFLINE | -ONLINE -P printer   uses a printer offline or online\nPRINTERS -Q [-P printer]          lists the print jobs\nPRINTERS -Z | -M | -X | -R -J id  pauses, resumes, cancels or restarts a job\n"
+msgstr "Stampanti: stampanti, stampante predefinita e code di stampa.\n\nPRINTERS [-L]                     elenca le stampanti\nPRINTERS -G                       mostra la stampante predefinita\nPRINTERS -T -P stampante          imposta la stampante predefinita\nPRINTERS -Z | -M | -X -P stampante  sospende, riprende o svuota una stampante\nPRINTERS -OFFLINE | -ONLINE -P stampante   usa una stampante non in linea o in linea\nPRINTERS -Q [-P stampante]        elenca le stampe\nPRINTERS -Z | -M | -X | -R -J id  sospende, riprende, annulla o riavvia una stampa\n"
+
+#: apps/terminal/admin_system.c
+msgid "Programs that start with Windows (System Configuration, Startup).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE name\n"
+msgstr "Programmi avviati con Windows (Configurazione di sistema, Avvio).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE nome\n"
+
+#: apps/terminal/admin_system.c
+msgid "3D display settings read at the next start (C:\\SYSTEM\\SETTINGS\\display3d.cfg).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1]\n"
+msgstr "Impostazioni dello schermo 3D lette al prossimo avvio (C:\\SYSTEM\\SETTINGS\\display3d.cfg).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1]\n"
+
+#: apps/terminal/admin_system.c
+msgid "Startup options of the next start (System Configuration).\n\nBOOTCFG [/QUERY]\nBOOTCFG /STARTUP NORMAL | DIAGNOSTIC | SELECTIVE [+class | -class ...]\nBOOTCFG /MENU ON|OFF    shows the Startup menu\nBOOTCFG /SCAN ASK|ON|OFF   ScanDisk after an improper shutdown\nBOOTCFG /SERIAL ON|OFF  the serial-port boot log\n  classes: DISPLAY SOUND NETWORK USB PORTS POWER STARTUP\n"
+msgstr "Opzioni del prossimo avvio (Configurazione di sistema).\n\nBOOTCFG [/QUERY]\nBOOTCFG /STARTUP NORMAL | DIAGNOSTIC | SELECTIVE [+classe | -classe ...]\nBOOTCFG /MENU ON|OFF    mostra il menu di avvio\nBOOTCFG /SCAN ASK|ON|OFF   ScanDisk dopo un arresto non corretto\nBOOTCFG /SERIAL ON|OFF  il registro di avvio sulla porta seriale\n  classi: DISPLAY SOUND NETWORK USB PORTS POWER STARTUP\n"
+
+#: apps/terminal/admin_system.c
+msgid "Power Management.\n\nPOWERCFG /LIST | /QUERY [scheme] | /SETACTIVE scheme\nPOWERCFG /CREATE scheme | /DELETE scheme\nPOWERCFG /CHANGE scheme /MONITOR-TIMEOUT-AC m /MONITOR-TIMEOUT-DC m\n         /DISK-TIMEOUT-AC m /DISK-TIMEOUT-DC m /STANDBY-TIMEOUT-AC m /STANDBY-TIMEOUT-DC m\nPOWERCFG /HIBERNATE ON|OFF\nPOWERCFG /BATTERYALARM LOW|CRITICAL [/ACTIVATE ON|OFF] [/LEVEL n] [/TEXT ON|OFF]\n         [/SOUND ON|OFF] [/ACTION NONE|STANDBY|HIBERNATE|SHUTDOWN]\nPOWERCFG /GLOBALPOWERFLAG ON|OFF /OPTION BATTERYICON|RESUMEPASSWORD\nPOWERCFG /BUTTON SHUTDOWN|STANDBY|HIBERNATE    power button (all users)\nPOWERCFG /LID NONE|STANDBY|SHUTDOWN|HIBERNATE   closing the lid (all users)\n  times are minutes, 0 is Never\n"
+msgstr "Risparmio energia.\n\nPOWERCFG /LIST | /QUERY [combinazione] | /SETACTIVE combinazione\nPOWERCFG /CREATE combinazione | /DELETE combinazione\nPOWERCFG /CHANGE combinazione /MONITOR-TIMEOUT-AC m /MONITOR-TIMEOUT-DC m\n         /DISK-TIMEOUT-AC m /DISK-TIMEOUT-DC m /STANDBY-TIMEOUT-AC m /STANDBY-TIMEOUT-DC m\nPOWERCFG /HIBERNATE ON|OFF\nPOWERCFG /BATTERYALARM LOW|CRITICAL [/ACTIVATE ON|OFF] [/LEVEL n] [/TEXT ON|OFF]\n         [/SOUND ON|OFF] [/ACTION NONE|STANDBY|HIBERNATE|SHUTDOWN]\nPOWERCFG /GLOBALPOWERFLAG ON|OFF /OPTION BATTERYICON|RESUMEPASSWORD\nPOWERCFG /BUTTON SHUTDOWN|STANDBY|HIBERNATE    pulsante di accensione (tutti gli utenti)\nPOWERCFG /LID NONE|STANDBY|SHUTDOWN|HIBERNATE   chiusura del coperchio (tutti gli utenti)\n  i tempi sono in minuti, 0 è Mai\n"
+
+#: apps/terminal/admin_system.c
+msgid "Ends a session.\n\nLOGOFF [CONSOLE] [/V]\n  without CONSOLE: this session\n  CONSOLE: the console session of the same user\n"
+msgstr "Termina una sessione.\n\nLOGOFF [CONSOLE] [/V]\n  senza CONSOLE: questa sessione\n  CONSOLE: la sessione della console dello stesso utente\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Can't read file: %s\n"
+msgstr "Impossibile leggere il file: %s\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "%s (Y/N)? "
+msgstr "%s (S/N)? "
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Cannot create %s: it is a folder.\n"
+msgstr "Impossibile creare %s: è una cartella.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Overwrite %s (Yes/No/All)? "
+msgstr "Sovrascrivere %s (Sì/No/Tutti)? "
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Access denied: %s is read-only (use /R).\n"
+msgstr "Accesso negato: %s è di sola lettura (usare /R).\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "File creation error - %s.\n"
+msgstr "Errore di creazione del file - %s.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Invalid switch - %s\n"
+msgstr "Opzione non valida - %s\n"
+
+#: apps/terminal/admin_system.c
+msgid "Invalid number of parameters\n"
+msgstr "Numero di parametri non valido\n"
+
+#: apps/terminal/admin_system.c
+msgid "Invalid parameter\n"
+msgstr "Parametro non valido\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Invalid path - %s\n"
+msgstr "Percorso non valido - %s\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "File not found - %s\n"
+msgstr "File non trovato - %s\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Does %s specify a file name\nor directory name on the target\n(F = file, D = directory)? "
+msgstr "%s indica un nome di file\no di cartella nella destinazione\n(F = file, D = cartella)? "
+
+#: apps/terminal/admin_system.c
+msgid "Press any key when ready to begin copying file(s)"
+msgstr "Premere un tasto per iniziare a copiare i file"
+
+#: apps/terminal/admin_system.c
+msgid "^C\n"
+msgstr "^C\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Unable to create directory - %s\n"
+msgstr "Impossibile creare la cartella - %s\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "%u File(s)\n"
+msgstr "%u file\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "%u File(s) copied\n"
+msgstr "%u file copiati\n"
+
+#: apps/terminal/admin_system.c
+msgid "Temporary files"
+msgstr "File temporanei"
+
+#: apps/terminal/admin_system.c
+msgid "Recycle Bin"
+msgstr "Cestino"
+
+#: apps/terminal/admin_system.c
+msgid "Temporary Internet Files"
+msgstr "File temporanei Internet"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Disk Cleanup could not check drive %c: %s\n"
+msgstr "Pulitura disco non ha potuto controllare l'unità %c: %s\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Disk Cleanup for drive %c: can free:\n"
+msgstr "Pulitura disco per l'unità %c: può liberare:\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "  %-26s %12s  (%u items)\n"
+msgstr "  %-26s %12s  (%u elementi)\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Disk Cleanup freed %s on drive %c: (%u items removed, %u skipped, %u errors).\n"
+msgstr "Pulitura disco ha liberato %s sull'unità %c: (%u elementi eliminati, %u saltati, %u errori).\n"
+
+#: apps/terminal/admin_system.c
+msgid "Generic / Text Only"
+msgstr "Generica / Solo testo"
+
+#: apps/terminal/admin_system.c
+msgid "Queued"
+msgstr "In coda"
+
+#: apps/terminal/admin_system.c
+msgid "Paused"
+msgstr "In pausa"
+
+#: apps/terminal/admin_system.c
+msgid "Printing"
+msgstr "In stampa"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The printer \"%s\" does not exist.\n"
+msgstr "La stampante \"%s\" non esiste.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "%sPrinter name %s\nPort name %s\nDriver name %s\nStatus %s\nDefault %s\n"
+msgstr "%sNome stampante %s\nNome porta %s\nNome driver %s\nStato %s\nPredefinita %s\n"
+
+#: apps/terminal/admin_system.c
+msgid "Idle"
+msgstr "Inattiva"
+
+#: apps/terminal/admin_system.c
+msgid "No printers are installed.\n"
+msgstr "Nessuna stampante installata.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Number of local printers and connections enumerated %u\n"
+msgstr "Numero di stampanti locali e connessioni elencate: %u\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The default printer is %s\n"
+msgstr "La stampante predefinita è %s\n"
+
+#: apps/terminal/admin_system.c
+msgid "No default printer is set.\n"
+msgstr "Nessuna stampante predefinita impostata.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Job  Printer                  Document                         Size       Status\n"
+msgstr "N.   Stampante                Documento                        Dim.       Stato\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Number of print jobs enumerated %d\n"
+msgstr "Numero di stampe elencate: %d\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Job %ld has been cancelled.\n"
+msgstr "La stampa %ld è stata annullata.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Job %ld has been paused.\n"
+msgstr "La stampa %ld è stata sospesa.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Job %ld has been resumed.\n"
+msgstr "La stampa %ld è stata ripresa.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Job %ld will print again.\n"
+msgstr "La stampa %ld verrà ristampata.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Name a printer with -P.\n"
+msgstr "Indicare una stampante con -P.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The default printer is now %s\n"
+msgstr "La stampante predefinita ora è %s\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Printer %s has been paused.\n"
+msgstr "La stampante %s è stata sospesa.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Printer %s has been resumed.\n"
+msgstr "La stampante %s è stata ripresa.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The documents of %s have been deleted.\n"
+msgstr "I documenti di %s sono stati eliminati.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "%s is used offline.\n"
+msgstr "%s viene usata non in linea.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "%s is used online.\n"
+msgstr "%s viene usata in linea.\n"
+
+#: apps/terminal/admin_system.c
+msgid "No program starts with Windows.\n"
+msgstr "Nessun programma viene avviato con Windows.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "No startup program is named %s.\n"
+msgstr "Nessun programma di avvio si chiama %s.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "%s will start with Windows.\n"
+msgstr "%s verrà avviato con Windows.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "%s will not start with Windows.\n"
+msgstr "%s non verrà avviato con Windows.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The 3D display settings could not be saved: %s\n"
+msgstr "Impossibile salvare le impostazioni dello schermo 3D: %s\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "%sThe settings apply at the next start.\n"
+msgstr "%sLe impostazioni valgono dal prossimo avvio.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Unknown class %s.\n"
+msgstr "Classe sconosciuta %s.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Selective and Diagnostic startup need the boot status record (reinstall from the Setup CD).\n"
+msgstr "L'avvio selettivo e diagnostico richiedono il record dello stato di avvio (reinstallare dal CD).\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The settings could not be saved: %s.\n"
+msgstr "Impossibile salvare le impostazioni: %s.\n"
+
+#: apps/terminal/admin_system.c
+msgid "You must restart your computer before the new settings will take effect.\n"
+msgstr "È necessario riavviare il computer prima che le nuove impostazioni diventino effettive.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Startup selection: %s\n"
+msgstr "Selezione dell'avvio: %s\n"
+
+#: apps/terminal/admin_system.c
+msgid "Normal startup"
+msgstr "Avvio normale"
+
+#: apps/terminal/admin_system.c
+msgid "Diagnostic startup"
+msgstr "Avvio diagnostico"
+
+#: apps/terminal/admin_system.c
+msgid "Selective startup"
+msgstr "Avvio selettivo"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Startup menu:            %s\nScanDisk after an improper shutdown: %s\nSerial-port boot log:    %s\n"
+msgstr "Menu di avvio:           %s\nScanDisk dopo un arresto non corretto: %s\nRegistro di avvio seriale: %s\n"
+
+#: apps/terminal/admin_system.c
+msgid "On"
+msgstr "Attivo"
+
+#: apps/terminal/admin_system.c
+msgid "Off"
+msgstr "Disattivo"
+
+#: apps/terminal/admin_system.c
+msgid "Ask"
+msgstr "Chiedi"
+
+#: apps/terminal/admin_system.c
+msgid "Never"
+msgstr "Mai"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "After %u mins"
+msgstr "Dopo %u min"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Name                    %s\nNumerical ID            %d\nTurn off monitor (AC)   %s\nTurn off monitor (DC)   %s\nTurn off hard disks (AC) %s\nTurn off hard disks (DC) %s\nSystem standby (AC)     %s\nSystem standby (DC)     %s\n"
+msgstr "Nome                    %s\nID numerico             %d\nSpegni monitor (rete)   %s\nSpegni monitor (batteria) %s\nSpegni dischi (rete)    %s\nSpegni dischi (batteria) %s\nStandby (rete)          %s\nStandby (batteria)      %s\n"
+
+#: apps/terminal/admin_system.c
+msgid "The power button settings are saved for every user.\n"
+msgstr "Le impostazioni dei pulsanti di alimentazione sono salvate per tutti gli utenti.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Existing Power Schemes (* Active)\n-----------------------------------\n"
+msgstr "Combinazioni per il risparmio di energia (* attiva)\n-----------------------------------\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The power scheme \"%s\" does not exist.\n"
+msgstr "La combinazione \"%s\" non esiste.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Field Description          Value\n-----------------          -----\n"
+msgstr "Campo                      Valore\n-----------------          -----\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The power scheme \"%s\" could not be created.\n"
+msgstr "Impossibile creare la combinazione \"%s\".\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "The power scheme \"%s\" could not be deleted.\n"
+msgstr "Impossibile eliminare la combinazione \"%s\".\n"
+
+#: apps/terminal/admin_system.c
+msgid "Hibernation is not supported by this computer.\n"
+msgstr "Questo computer non supporta la sospensione su disco.\n"
+
+#: apps/terminal/admin_system.c
+#, c-format
+msgid "Alarm %s: %s, level %d%%, text %s, sound %s\n"
+msgstr "Allarme %s: %s, livello %d%%, testo %s, suono %s\n"
+
+#: apps/terminal/admin_system.c
+msgid "The power settings are saved and apply the next time you log on.\n"
+msgstr "Le impostazioni di risparmio energia sono salvate e valgono dal prossimo accesso.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The power settings have been changed.\n"
+msgstr "Le impostazioni di risparmio energia sono state modificate.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Stand by is not supported by this computer.\n"
+msgstr "Questo computer non supporta lo standby.\n"
+
+#: apps/terminal/commands.c
+#, c-format
+msgid "A subdirectory or file %s already exists.\n"
+msgstr "Esiste già una sottodirectory o un file %s.\n"
+
+#: apps/terminal/settings.c
+msgid "Display: mode, dpi, theme, scheme, wallpaper, screen saver, icons"
+msgstr "Schermo: modalità, dpi, tema, combinazione, sfondo, screen saver, icone"
+
+#: apps/terminal/settings.c
+msgid "Regional Settings: locale (it_IT, en_US) and number, currency, time and date formats"
+msgstr "Impostazioni internazionali: impostazioni locali (it_IT, en_US) e formati di numeri, valuta, ora e data"
+
+#: apps/terminal/settings.c
+msgid "Mouse: speed, double-click, buttons, trails, wheel, pointers"
+msgstr "Mouse: velocità, doppio clic, pulsanti, scia, rotellina, puntatori"
+
+#: apps/terminal/settings.c
+msgid "Keyboard: layout, repeat delay and rate, cursor blink, layout switch"
+msgstr "Tastiera: layout, ritardo e velocità di ripetizione, intermittenza del cursore, cambio layout"
+
+#: apps/terminal/settings.c
+msgid "Accessibility Options: the access_* settings"
+msgstr "Opzioni di accesso facilitato: le impostazioni access_*"
+
+#: apps/terminal/settings.c
+msgid "Multimedia: preferred playback, recording and MIDI devices"
+msgstr "Multimedia: periferiche preferite di riproduzione, registrazione e MIDI"
+
+#: apps/terminal/settings.c
+msgid "Power Management: scheme, timers, alarms, meter, password, hibernate"
+msgstr "Risparmio energia: combinazione, timer, allarmi, indicatore, password, sospensione"
+
+#: apps/terminal/settings.c
+msgid "Sounds: scheme, events, volume of the sounds, master volume and mute"
+msgstr "Suoni: combinazione, eventi, volume dei suoni, volume principale e disattivazione audio"
+
+#: apps/terminal/settings.c
+msgid "Fonts: LIST, INSTALL file.ttf, REMOVE name"
+msgstr "Caratteri: LIST, INSTALL file.ttf, REMOVE nome"
+
+#: apps/terminal/settings.c
+msgid "Game Controllers: GET [device]"
+msgstr "Periferiche di gioco: GET [periferica]"
+
+#: apps/terminal/settings.c
+msgid "Date/Time: use DATE, TIME and TZUTIL"
+msgstr "Data/Ora: usare DATE, TIME e TZUTIL"
+
+#: apps/terminal/settings.c
+msgid "this user"
+msgstr "questo utente"
+
+#: apps/terminal/settings.c
+msgid "Nobody is logged on at the console: there is no desktop to act on.\n"
+msgstr "Nessun utente è connesso alla console: non c'è un desktop su cui agire.\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "Another user is logged on at the console: only that user's own remote session can act on the console desktop (%s is not that user).\n"
+msgstr "Alla console è connesso un altro utente: solo la sessione remota di quell'utente può agire sul desktop della console (%s non è quell'utente).\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "Active scheme: %s\n"
+msgstr "Combinazione attiva: %s\n"
+
+#: apps/terminal/settings.c
+msgid "The setting is applied.\n"
+msgstr "L'impostazione è stata applicata.\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "The setting is saved; the desktop could not apply it now (%s). It applies the next time %s logs on.\n"
+msgstr "L'impostazione è stata salvata; il desktop non ha potuto applicarla ora (%s). Si applicherà al prossimo accesso di %s.\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "The setting is saved and applies the next time %s logs on.\n"
+msgstr "L'impostazione è stata salvata e si applicherà al prossimo accesso di %s.\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "The display does not offer the mode %s. DISPLAY lists the modes.\n"
+msgstr "Lo schermo non offre la modalità %s. DISPLAY elenca le modalità.\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "%s has no setting named %s. SETTINGS %s lists them.\n"
+msgstr "%s non ha un'impostazione denominata %s. SETTINGS %s le elenca.\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "The display changes to %s.\n"
+msgstr "Lo schermo passa a %s.\n"
+
+#: apps/terminal/settings.c
+msgid "The console desktop logs off.\n"
+msgstr "Il desktop della console si disconnette.\n"
+
+#: apps/terminal/settings.c
+msgid "The computer goes into stand by.\n"
+msgstr "Il computer entra in standby.\n"
+
+#: apps/terminal/settings.c
+msgid "The computer hibernates.\n"
+msgstr "Il computer entra in sospensione.\n"
+
+#: apps/terminal/settings.c
+msgid "Fonts are registered through the console desktop's Fonts folder service.\n"
+msgstr "I caratteri vengono registrati tramite il servizio della cartella Caratteri del desktop della console.\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "%u fonts.\n"
+msgstr "%u caratteri.\n"
+
+#: apps/terminal/settings.c
+msgid "The font is installed.\n"
+msgstr "Il carattere è stato installato.\n"
+
+#: apps/terminal/settings.c
+msgid "The font is removed.\n"
+msgstr "Il carattere è stato rimosso.\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "Device %u: %s, %u axes, %u buttons, mode %s\n"
+msgstr "Periferica %u: %s, %u assi, %u pulsanti, modalità %s\n"
+
+#: apps/terminal/settings.c
+msgid "attached"
+msgstr "collegata"
+
+#: apps/terminal/settings.c
+msgid "not attached"
+msgstr "non collegata"
+
+#: apps/terminal/settings.c
+msgid "two sticks"
+msgstr "due leve"
+
+#: apps/terminal/settings.c
+msgid "disabled"
+msgstr "disattivata"
+
+#: apps/terminal/settings.c
+msgid "four axes"
+msgstr "quattro assi"
+
+#: apps/terminal/settings.c
+msgid "Applet         Settings\n"
+msgstr "Applet         Impostazioni\n"
+
+#: apps/terminal/settings.c
+msgid "\nSETTINGS applet shows its settings; SETTINGS applet SET key=value changes one.\n"
+msgstr "\nSETTINGS applet mostra le sue impostazioni; SETTINGS applet SET chiave=valore ne cambia una.\n"
+
+#: apps/terminal/settings.c
+msgid "Use DATE and TIME to set the date and time, and TZUTIL for the time zone.\n"
+msgstr "Usare DATE e TIME per impostare data e ora e TZUTIL per il fuso orario.\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "There is no settings applet named %s. SETTINGS LIST shows them.\n"
+msgstr "Non esiste un'applet di impostazioni denominata %s. SETTINGS LIST le mostra.\n"
+
+#: apps/terminal/settings.c
+#, c-format
+msgid "%s: the form is key=value.\n"
+msgstr "%s: la forma è chiave=valore.\n"
+
+#: apps/terminal/settings.c
+msgid "Shows or changes the Control Panel's settings of your account.\n\nSETTINGS [LIST]\nSETTINGS applet [GET [key]]\nSETTINGS applet SET key=value [key=value ...]\nSETTINGS fonts [LIST | INSTALL file.ttf | REMOVE name]\nSETTINGS joystick [GET [device]]\n\nApplets: display, regional, mouse, keyboard, accessibility, multimedia, power, sounds, fonts, joystick, datetime.\nWhen you are also the user logged on at the console, a change is applied to the desktop at once;\notherwise it is saved in your profile and applies the next time you log on.\n"
+msgstr "Mostra o cambia le impostazioni del Pannello di controllo del proprio account.\n\nSETTINGS [LIST]\nSETTINGS applet [GET [chiave]]\nSETTINGS applet SET chiave=valore [chiave=valore ...]\nSETTINGS fonts [LIST | INSTALL file.ttf | REMOVE nome]\nSETTINGS joystick [GET [periferica]]\n\nApplet: display, regional, mouse, keyboard, accessibility, multimedia, power, sounds, fonts, joystick, datetime.\nSe si è anche l'utente connesso alla console, la modifica viene applicata subito al desktop;\naltrimenti viene salvata nel proprio profilo e si applica al prossimo accesso.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Lists, adds, changes and deletes user accounts.\n\nNET USER\nNET USER username\nNET USER username {password | *} [/ACTIVE:{YES | NO}]\nNET USER username [password | *] /ADD [/ACTIVE:{YES | NO}]\nNET USER username /DELETE\n  *  asks for the password without showing it\n"
+msgstr "Elenca, aggiunge, modifica ed elimina gli account utente.\n\nNET USER\nNET USER nomeutente\nNET USER nomeutente {password | *} [/ACTIVE:{YES | NO}]\nNET USER nomeutente [password | *] /ADD [/ACTIVE:{YES | NO}]\nNET USER nomeutente /DELETE\n  *  chiede la password senza mostrarla\n"
+
+#: apps/terminal/admin_users.c
+msgid "Lists the groups and their members, and changes the account type.\n\nNET LOCALGROUP\nNET LOCALGROUP groupname\nNET LOCALGROUP Administrators username [...] {/ADD | /DELETE}\nNET LOCALGROUP Users username [...] /ADD\nOn CiukiOS the groups are fixed: Administrators, Users and Guests.\nAdding to or removing from Administrators changes the account type.\n"
+msgstr "Elenca i gruppi e i loro membri e cambia il tipo di account.\n\nNET LOCALGROUP\nNET LOCALGROUP nomegruppo\nNET LOCALGROUP Administrators nomeutente [...] {/ADD | /DELETE}\nNET LOCALGROUP Users nomeutente [...] /ADD\nIn CiukiOS i gruppi sono fissi: Administrators, Users e Guests.\nAggiungere o togliere un account da Administrators ne cambia il tipo.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Lists, creates, changes and stops the shared folders and printers.\n\nNET SHARE\nNET SHARE sharename\nNET SHARE sharename=drive:path [/REMARK:\"text\"] [/GRANT:EVERYONE,{READ | FULL}]\n          [/READPASSWORD:{password | *}] [/FULLPASSWORD:{password | *}] [/NOPASSWORD]\nNET SHARE sharename /PRINTER:n [/REMARK:\"text\"]\nNET SHARE sharename [switches]\nNET SHARE sharename /CHANGEPASSWORD:{READ | FULL}\nNET SHARE sharename /DELETE\nA password switch makes the access depend on the password (Windows 98 share-level access).\nA share name ending in $ is hidden when browsing.\n"
+msgstr "Elenca, crea, modifica e interrompe la condivisione di cartelle e stampanti.\n\nNET SHARE\nNET SHARE nomecondivisione\nNET SHARE nomecondivisione=unità:percorso [/REMARK:\"testo\"] [/GRANT:EVERYONE,{READ | FULL}]\n          [/READPASSWORD:{password | *}] [/FULLPASSWORD:{password | *}] [/NOPASSWORD]\nNET SHARE nomecondivisione /PRINTER:n [/REMARK:\"testo\"]\nNET SHARE nomecondivisione [opzioni]\nNET SHARE nomecondivisione /CHANGEPASSWORD:{READ | FULL}\nNET SHARE nomecondivisione /DELETE\nUn'opzione di password rende l'accesso dipendente dalla password (accesso a livello di condivisione di Windows 98).\nUn nome di condivisione che termina con $ è nascosto durante l'esplorazione.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Shows or changes the network identity and the sharing services.\n\nNET CONFIG [SERVER | WORKSTATION]\nNET CONFIG SERVER [/SRVCOMMENT:\"text\"] [/HIDDEN:{YES | NO}] [/FILES:{YES | NO}]\n                  [/PRINTERS:{YES | NO}] [/REMOTEADMIN:{YES | NO} [/PASSWORD:{password | *}]]\nNET CONFIG WORKSTATION [/NAME:computername] [/WORKGROUP:name] [/WINS:{address[,address] | NONE}]\n"
+msgstr "Mostra o cambia l'identità di rete e i servizi di condivisione.\n\nNET CONFIG [SERVER | WORKSTATION]\nNET CONFIG SERVER [/SRVCOMMENT:\"testo\"] [/HIDDEN:{YES | NO}] [/FILES:{YES | NO}]\n                  [/PRINTERS:{YES | NO}] [/REMOTEADMIN:{YES | NO} [/PASSWORD:{password | *}]]\nNET CONFIG WORKSTATION [/NAME:nomecomputer] [/WORKGROUP:nome] [/WINS:{indirizzo[,indirizzo] | NONE}]\n"
+
+#: apps/terminal/admin_users.c
+msgid "Lists, removes and repairs the installed programs (Add/Remove Programs).\n\nPROGRAMS [LIST]\nPROGRAMS UNINSTALL {name | number} [/Y]\nPROGRAMS REPAIR {name | number}\n  number  the program's number in PROGRAMS LIST\n  /Y      removes without asking\n"
+msgstr "Elenca, rimuove e ripara i programmi installati (Installazione applicazioni).\n\nPROGRAMS [LIST]\nPROGRAMS UNINSTALL {nome | numero} [/Y]\nPROGRAMS REPAIR {nome | numero}\n  numero  il numero del programma in PROGRAMS LIST\n  /Y      rimuove senza chiedere conferma\n"
+
+#: apps/terminal/admin_users.c
+msgid "Adds or removes Windows components and makes a startup disk.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n"
+msgstr "Aggiunge o rimuove componenti di Windows e crea un disco di ripristino.\n\nSETUP COMPONENTS [LIST]\nSETUP COMPONENTS {INSTALL | REMOVE} id\nSETUP STARTDISK [A:] [/Y]\n"
+
+#: apps/terminal/admin_users.c
+msgid "Shows and controls the CiukiOS services.\n\nSC QUERY [servicename | state= all]\nSC QC servicename\nSC START servicename\nSC STOP servicename\nSC CONFIG servicename start= {auto | demand | disabled}\n"
+msgstr "Mostra e controlla i servizi di CiukiOS.\n\nSC QUERY [nomeservizio | state= all]\nSC QC nomeservizio\nSC START nomeservizio\nSC STOP nomeservizio\nSC CONFIG nomeservizio start= {auto | demand | disabled}\n"
+
+#: apps/terminal/admin_users.c
+msgid "Shows and changes the scheduled tasks.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V]\nSCHTASKS /CREATE /TN taskname /TR program /SC {ONCE | DAILY | WEEKLY | MONTHLY | ONSTART}\n         [/ST hh:mm] [/SD date] [/D days] [/F]\nSCHTASKS /DELETE /TN taskname [/F]\nSCHTASKS /RUN /TN taskname\nSCHTASKS /CHANGE /TN taskname [/TR program] [/ST hh:mm] [/ENABLE | /DISABLE]\n"
+msgstr "Mostra e modifica le operazioni pianificate.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V]\nSCHTASKS /CREATE /TN nomeoperazione /TR programma /SC {ONCE | DAILY | WEEKLY | MONTHLY | ONSTART}\n         [/ST hh:mm] [/SD data] [/D giorni] [/F]\nSCHTASKS /DELETE /TN nomeoperazione [/F]\nSCHTASKS /RUN /TN nomeoperazione\nSCHTASKS /CHANGE /TN nomeoperazione [/TR programma] [/ST hh:mm] [/ENABLE | /DISABLE]\n"
+
+#: apps/terminal/admin_users.c
+msgid "The command completed successfully.\n\n"
+msgstr "Esecuzione comando riuscita.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "System error 5 has occurred.\n\nAccess is denied.\n\n"
+msgstr "Errore di sistema 5.\n\nAccesso negato.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "The user name could not be found.\n\nMore help is available by typing NET HELPMSG 2221.\n\n"
+msgstr "Impossibile trovare il nome utente.\n\nPer ulteriori informazioni, digitare NET HELPMSG 2221.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "The account already exists.\n\nMore help is available by typing NET HELPMSG 2224.\n\n"
+msgstr "L'account esiste già.\n\nPer ulteriori informazioni, digitare NET HELPMSG 2224.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "The account is in use by a logged-on session. Log it off first.\n\n"
+msgstr "L'account è in uso in una sessione connessa. Disconnetterla prima.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "The passwords do not match.\n\n"
+msgstr "Le password non corrispondono.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "The user name is not valid: up to 20 characters, without \" / \\ [ ] : | < > + = ; ? , *.\n\n"
+msgstr "Il nome utente non è valido: al massimo 20 caratteri, senza \" / \\ [ ] : | < > + = ; ? , *.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "No more accounts can be created.\n\n"
+msgstr "Impossibile creare altri account.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "The account service is not available.\n\n"
+msgstr "Il servizio account non è disponibile.\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "System error %d has occurred.\n\n%s\n\n"
+msgstr "Errore di sistema %d.\n\n%s\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "Type a password for the user: "
+msgstr "Digitare una password per l'utente: "
+
+#: apps/terminal/admin_users.c
+msgid "Retype the password to confirm: "
+msgstr "Digitare di nuovo la password per conferma: "
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "\nUser accounts for \\\\%s\n\n"
+msgstr "\nAccount utente per \\\\%s\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "User name                    %s\n"
+msgstr "Nome utente                  %s\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Account active               %s\n"
+msgstr "Account attivo               %s\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Account type                 %s\n"
+msgstr "Tipo di account              %s\n"
+
+#: apps/terminal/admin_users.c
+msgid "Administrator"
+msgstr "Amministratore"
+
+#: apps/terminal/admin_users.c
+msgid "Guest"
+msgstr "Guest"
+
+#: apps/terminal/admin_users.c
+msgid "Standard user"
+msgstr "Utente standard"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Password required            %s\n"
+msgstr "Password necessaria          %s\n"
+
+#: apps/terminal/admin_users.c
+msgid "Local Group Memberships      "
+msgstr "Appartenenze a gruppi locali "
+
+#: apps/terminal/admin_users.c
+msgid "\nGlobal Group memberships     *None\n"
+msgstr "\nAppartenenze a gruppi globali *Nessuno\n"
+
+#: apps/terminal/admin_users.c
+msgid "This computer is not a member of a domain.\n\n"
+msgstr "Questo computer non fa parte di un dominio.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "CiukiOS has the fixed groups Administrators, Users and Guests.\n\n"
+msgstr "CiukiOS ha i gruppi fissi Administrators, Users e Guests.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "The specified local group does not exist.\n\nMore help is available by typing NET HELPMSG 3780.\n\n"
+msgstr "Il gruppo locale specificato non esiste.\n\nPer ulteriori informazioni, digitare NET HELPMSG 3780.\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "\nAliases for \\\\%s\n\n"
+msgstr "\nAlias per \\\\%s\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "Administrators have complete and unrestricted access to the computer"
+msgstr "Gli amministratori hanno accesso completo e senza restrizioni al computer"
+
+#: apps/terminal/admin_users.c
+msgid "Users are prevented from making system-wide changes"
+msgstr "Agli utenti è impedito apportare modifiche a livello di sistema"
+
+#: apps/terminal/admin_users.c
+msgid "Guests have the same access as members of the Users group by default, except for the Guest account which is further restricted"
+msgstr "Gli utenti guest hanno per impostazione predefinita lo stesso accesso dei membri del gruppo Users, tranne l'account Guest, che è ulteriormente limitato"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Alias name     %s\nComment        %s\n\nMembers\n\n"
+msgstr "Nome alias     %s\nCommento       %s\n\nMembri\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "System error 1378 has occurred.\n\nThe specified account name is already a member of the group.\n\n"
+msgstr "Errore di sistema 1378.\n\nIl nome di account specificato è già membro del gruppo.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "On CiukiOS the group follows the account type: every account except Guest is in Users, Guest is the only guest account.\nChange the type with NET LOCALGROUP Administrators username /ADD or /DELETE.\n\n"
+msgstr "In CiukiOS il gruppo segue il tipo di account: ogni account tranne Guest è in Users, Guest è l'unico account guest.\nCambiare il tipo con NET LOCALGROUP Administrators nomeutente /ADD o /DELETE.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "System error 1387 has occurred.\n\nA member could not be added to or removed from the local group because the member does not exist.\n\n"
+msgstr "Errore di sistema 1387.\n\nImpossibile aggiungere o rimuovere un membro dal gruppo locale perché il membro non esiste.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "System error 1377 has occurred.\n\nThe specified account name is not a member of the group.\n\n"
+msgstr "Errore di sistema 1377.\n\nIl nome di account specificato non è membro del gruppo.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "File and printer sharing is not available.\n\n"
+msgstr "La condivisione di file e stampanti non è disponibile.\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Printer %u"
+msgstr "Stampante %u"
+
+#: apps/terminal/admin_users.c
+msgid "Read-only"
+msgstr "Sola lettura"
+
+#: apps/terminal/admin_users.c
+msgid "Full access"
+msgstr "Accesso completo"
+
+#: apps/terminal/admin_users.c
+msgid "Depends on password"
+msgstr "In base alla password"
+
+#: apps/terminal/admin_users.c
+msgid "Type the full-access password: "
+msgstr "Digitare la password per l'accesso completo: "
+
+#: apps/terminal/admin_users.c
+msgid "Type the read-only password: "
+msgstr "Digitare la password per la sola lettura: "
+
+#: apps/terminal/admin_users.c
+msgid "A share password has 1 to 14 characters.\n\n"
+msgstr "Una password di condivisione ha da 1 a 14 caratteri.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "Type the old password: "
+msgstr "Digitare la vecchia password: "
+
+#: apps/terminal/admin_users.c
+msgid "Type the new password: "
+msgstr "Digitare la nuova password: "
+
+#: apps/terminal/admin_users.c
+msgid "Retype the new password to confirm: "
+msgstr "Digitare di nuovo la nuova password per conferma: "
+
+#: apps/terminal/admin_users.c
+msgid "The old password is not correct.\n\n"
+msgstr "La vecchia password non è corretta.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "This share has no such saved password.\n\n"
+msgstr "Questa condivisione non ha una password salvata di quel tipo.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "Windows 98 share-level sharing has no user limit or caching option.\n\n"
+msgstr "La condivisione a livello di risorsa di Windows 98 non ha limiti di utenti né opzioni di memorizzazione nella cache.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "\nShare name   Resource                        Remark\n\n"
+msgstr "\nNome condiv. Risorsa                         Commento\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "The folder of a share is a folder on a drive, such as C:\\Documents.\n\n"
+msgstr "La cartella di una condivisione è una cartella di un'unità, ad esempio C:\\Documents.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "This shared resource does not exist.\n\nMore help is available by typing NET HELPMSG 2310.\n\n"
+msgstr "La risorsa condivisa non esiste.\n\nPer ulteriori informazioni, digitare NET HELPMSG 2310.\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "%s was deleted successfully.\n\n"
+msgstr "%s eliminata.\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Share name        %s\nPath              %s\nRemark            %s\nMaximum users     No limit\nPermission        Everyone, %s\n"
+msgstr "Nome condivisione %s\nPercorso          %s\nCommento          %s\nNumero max utenti Nessun limite\nAutorizzazione    Everyone, %s\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Passwords         read-only %s, full access %s\n"
+msgstr "Password          sola lettura %s, accesso completo %s\n"
+
+#: apps/terminal/admin_users.c
+msgid "set"
+msgstr "impostata"
+
+#: apps/terminal/admin_users.c
+msgid "not set"
+msgstr "non impostata"
+
+#: apps/terminal/admin_users.c
+msgid "The name has already been shared.\n\nMore help is available by typing NET HELPMSG 2118.\n\n"
+msgstr "Il nome è già condiviso.\n\nPer ulteriori informazioni, digitare NET HELPMSG 2118.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "All share slots are in use.\n\n"
+msgstr "Tutte le posizioni di condivisione sono occupate.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "A share name has up to 12 characters.\n\n"
+msgstr "Un nome di condivisione ha al massimo 12 caratteri.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "A remark has up to 42 characters.\n\n"
+msgstr "Un commento ha al massimo 42 caratteri.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "Windows 98 share-level access grants everyone the same access: /GRANT:EVERYONE,READ or /GRANT:EVERYONE,FULL.\n\n"
+msgstr "L'accesso a livello di condivisione di Windows 98 concede a tutti lo stesso accesso: /GRANT:EVERYONE,READ o /GRANT:EVERYONE,FULL.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "Enter a unique share name, an absolute folder and passwords for password-dependent access.\n\n"
+msgstr "Immettere un nome di condivisione univoco, una cartella assoluta e le password per l'accesso in base alla password.\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "%s was shared successfully.\n\n"
+msgstr "Condivisione di %s riuscita.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "The network settings changed meanwhile. Run the command again.\n\n"
+msgstr "Le impostazioni di rete sono cambiate nel frattempo. Eseguire di nuovo il comando.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "Remote Administration uses file sharing: turn it on first (NET CONFIG SERVER /FILES:YES).\n\n"
+msgstr "L'amministrazione remota usa la condivisione dei file: attivarla prima (NET CONFIG SERVER /FILES:YES).\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "Enter computer and workgroup names of 1 to 15 characters without spaces or punctuation, and passwords of 1 to 14 characters.\n\n"
+msgstr "Immettere nomi di computer e gruppo di lavoro da 1 a 15 caratteri senza spazi o punteggiatura e password da 1 a 14 caratteri.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "The following running services can be controlled:\n\n   Server\n   Workstation\n\n"
+msgstr "È possibile controllare i seguenti servizi in esecuzione:\n\n   Server\n   Workstation\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "Turning Remote Administration on needs its password: /REMOTEADMIN:YES /PASSWORD:password (or *).\n\n"
+msgstr "Per attivare l'amministrazione remota serve la sua password: /REMOTEADMIN:YES /PASSWORD:password (o *).\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "Enter a unicast IPv4 WINS address or NONE.\n\n"
+msgstr "Immettere un indirizzo IPv4 unicast del server WINS oppure NONE.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "Type the Remote Administration password: "
+msgstr "Digitare la password di amministrazione remota: "
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Server Name                           \\\\%s\nServer Comment                        %s\n\nSoftware version                      CiukiOS\nServer is active on                   NetBIOS over TCP/IP\n\nServer hidden                         %s\nFile sharing                          %s\nPrinter sharing                       %s\nRemote Administration                 %s\n"
+msgstr "Nome server                           \\\\%s\nCommento server                       %s\n\nVersione software                     CiukiOS\nServer attivo su                      NetBIOS su TCP/IP\n\nServer nascosto                       %s\nCondivisione file                     %s\nCondivisione stampanti                %s\nAmministrazione remota                %s\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Computer name                        \\\\%s\nUser name                            %s\n\nWorkstation active on                NetBIOS over TCP/IP\nSoftware version                     CiukiOS\n\nWorkstation domain                   %s\nWINS servers                         %s, %s\n"
+msgstr "Nome computer                        \\\\%s\nNome utente                          %s\n\nWorkstation attiva su                NetBIOS su TCP/IP\nVersione software                    CiukiOS\n\nDominio workstation                  %s\nServer WINS                          %s, %s\n"
+
+#: apps/terminal/admin_users.c
+msgid "Windows"
+msgstr "Windows"
+
+#: apps/terminal/admin_users.c
+msgid "MS-DOS (bundled)"
+msgstr "MS-DOS (incluso)"
+
+#: apps/terminal/admin_users.c
+msgid "MS-DOS"
+msgstr "MS-DOS"
+
+#: apps/terminal/admin_users.c
+msgid "CiukiOS"
+msgstr "CiukiOS"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "More than one program matches \"%s\": use its number from PROGRAMS LIST.\n"
+msgstr "Più programmi corrispondono a \"%s\": usare il numero indicato da PROGRAMS LIST.\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "No installed program is named \"%s\".\n"
+msgstr "Nessun programma installato si chiama \"%s\".\n"
+
+#: apps/terminal/admin_users.c
+msgid "Insert the CiukiOS CD that contains this component, then run the command again.\n"
+msgstr "Inserire il CD di CiukiOS che contiene questo componente, quindi eseguire di nuovo il comando.\n"
+
+#: apps/terminal/admin_users.c
+msgid "The CD in the drive is not the CiukiOS CD this component comes from.\n"
+msgstr "Il CD nell'unità non è il CD di CiukiOS da cui proviene questo componente.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Access is denied: Windows components are changed by an administrator.\n"
+msgstr "Accesso negato: i componenti di Windows vengono modificati da un amministratore.\n"
+
+#: apps/terminal/admin_users.c
+msgid "No Windows component has that id. SETUP COMPONENTS LIST shows them.\n"
+msgstr "Nessun componente di Windows ha quell'id. SETUP COMPONENTS LIST li mostra.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Windows Setup is not available.\n"
+msgstr "Installazione di Windows non è disponibile.\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "The component could not be changed: %s\n"
+msgstr "Impossibile modificare il componente: %s\n"
+
+#: apps/terminal/admin_users.c
+msgid "Add/Remove Programs is not available.\n"
+msgstr "Installazione applicazioni non è disponibile.\n"
+
+#: apps/terminal/admin_users.c
+msgid "  #  Name                                     Type              Size\n---- ---------------------------------------- ----------------- ------------\n"
+msgstr "  #  Nome                                     Tipo              Dimensione\n---- ---------------------------------------- ----------------- ------------\n"
+
+#: apps/terminal/admin_users.c
+msgid "  (cannot be removed)"
+msgstr "  (non rimovibile)"
+
+#: apps/terminal/admin_users.c
+msgid "No programs are installed.\n"
+msgstr "Nessun programma installato.\n"
+
+#: apps/terminal/admin_users.c
+msgid "More programs are installed than this list shows.\n"
+msgstr "Sono installati più programmi di quelli mostrati in questo elenco.\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "%s cannot be removed.\n"
+msgstr "Impossibile rimuovere %s.\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Are you sure you want to remove %s? (Y/N) "
+msgstr "Rimuovere %s? (S/N) "
+
+#: apps/terminal/admin_users.c
+msgid "Nothing was removed.\n"
+msgstr "Non è stato rimosso nulla.\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Removing %s...\n"
+msgstr "Rimozione di %s in corso...\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "%s was removed.\n"
+msgstr "%s è stato rimosso.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Access is denied: this program is removed by an administrator.\n"
+msgstr "Accesso negato: questo programma viene rimosso da un amministratore.\n"
+
+#: apps/terminal/admin_users.c
+msgid "The program is in use. Close it and try again.\n"
+msgstr "Il programma è in uso. Chiuderlo e riprovare.\n"
+
+#: apps/terminal/admin_users.c
+msgid "This program's own uninstaller is a Windows program: it runs on the CiukiOS desktop (Add/Remove Programs).\n"
+msgstr "Il programma di disinstallazione di questo programma è un programma Windows: viene eseguito sul desktop di CiukiOS (Installazione applicazioni).\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "%s is repaired by running its setup program again; only Windows components are repaired here.\n"
+msgstr "Per riparare %s eseguire di nuovo il suo programma di installazione; qui si riparano solo i componenti di Windows.\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Repairing %s...\n"
+msgstr "Riparazione di %s in corso...\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "%s was repaired.\n"
+msgstr "%s è stato riparato.\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Adding %s...\n"
+msgstr "Aggiunta di %s in corso...\n"
+
+#: apps/terminal/admin_users.c
+msgid "The component was added.\n"
+msgstr "Il componente è stato aggiunto.\n"
+
+#: apps/terminal/admin_users.c
+msgid "The component was removed.\n"
+msgstr "Il componente è stato rimosso.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Id                   Installed  Size        Component\n-------------------- ---------- ----------- ------------------------------\n"
+msgstr "Id                   Installato Dimensione  Componente\n-------------------- ---------- ----------- ------------------------------\n"
+
+#: apps/terminal/admin_users.c
+msgid "Pending"
+msgstr "In sospeso"
+
+#: apps/terminal/admin_users.c
+msgid "A startup disk is made in drive A:.\n"
+msgstr "Il disco di ripristino si crea nell'unità A:.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Insert a floppy disk in drive A:. All the data on it will be erased. Continue? (Y/N) "
+msgstr "Inserire un disco floppy nell'unità A:. Tutti i dati presenti verranno cancellati. Continuare? (S/N) "
+
+#: apps/terminal/admin_users.c
+msgid "No startup disk was made.\n"
+msgstr "Non è stato creato alcun disco di ripristino.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Making the startup disk...\n"
+msgstr "Creazione del disco di ripristino in corso...\n"
+
+#: apps/terminal/admin_users.c
+msgid "Access is denied: a startup disk is made by an administrator.\n"
+msgstr "Accesso negato: il disco di ripristino viene creato da un amministratore.\n"
+
+#: apps/terminal/admin_users.c
+msgid "There is no floppy disk in drive A:.\n"
+msgstr "Nell'unità A: non c'è alcun disco floppy.\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "The startup disk could not be made: %s\n"
+msgstr "Impossibile creare il disco di ripristino: %s\n"
+
+#: apps/terminal/admin_users.c
+msgid "The startup disk is ready.\n"
+msgstr "Il disco di ripristino è pronto.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Logon"
+msgstr "Accesso"
+
+#: apps/terminal/admin_users.c
+msgid "Logon User Interface"
+msgstr "Interfaccia utente di accesso"
+
+#: apps/terminal/admin_users.c
+msgid "User Accounts"
+msgstr "Account utente"
+
+#: apps/terminal/admin_users.c
+msgid "Registry"
+msgstr "Registro di sistema"
+
+#: apps/terminal/admin_users.c
+msgid "SSH Server"
+msgstr "Server SSH"
+
+#: apps/terminal/admin_users.c
+msgid "Win32 Window Server"
+msgstr "Server finestre Win32"
+
+#: apps/terminal/admin_users.c
+msgid "Task Scheduler"
+msgstr "Utilità di pianificazione"
+
+#: apps/terminal/admin_users.c
+msgid "Print Spooler"
+msgstr "Spooler di stampa"
+
+#: apps/terminal/admin_users.c
+msgid "File and Printer Sharing"
+msgstr "Condivisione file e stampanti"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "[SC] %s FAILED 1060:\n\nThe specified service does not exist as an installed service.\n\n"
+msgstr "[SC] %s - ERRORE 1060:\n\nIl servizio specificato non esiste come servizio installato.\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "[SC] %s FAILED 1058:\n\nThe service cannot be started, either because it is disabled or because it has no enabled devices associated with it.\n\n"
+msgstr "[SC] %s - ERRORE 1058:\n\nImpossibile avviare il servizio perché è disattivato o perché non ha periferiche attivate associate.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "[SC] StartService FAILED 1056:\n\nAn instance of the service is already running.\n\n"
+msgstr "[SC] StartService - ERRORE 1056:\n\nUn'istanza del servizio è già in esecuzione.\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "[SC] ControlService FAILED 1062:\n\nThe service has not been started.\n\n"
+msgstr "[SC] ControlService - ERRORE 1062:\n\nIl servizio non è stato avviato.\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "[SC] %s FAILED 5:\n\nAccess is denied.\n\n"
+msgstr "[SC] %s - ERRORE 5:\n\nAccesso negato.\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "[SC] %s FAILED %d:\n\n%s\n\n"
+msgstr "[SC] %s - ERRORE %d:\n\n%s\n\n"
+
+#: apps/terminal/admin_users.c
+msgid "[SC] ChangeServiceConfig SUCCESS\n"
+msgstr "[SC] ChangeServiceConfig - OPERAZIONE RIUSCITA\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "[SC] QueryServiceConfig SUCCESS\n\nSERVICE_NAME: %s\n        TYPE               : %s\n        START_TYPE         : %s\n        ERROR_CONTROL      : 1   NORMAL\n        BINARY_PATH_NAME   : %s\n        DISPLAY_NAME       : %s\n        SERVICE_START_NAME : %s\n"
+msgstr "[SC] QueryServiceConfig - OPERAZIONE RIUSCITA\n\nSERVICE_NAME: %s\n        TYPE               : %s\n        START_TYPE         : %s\n        ERROR_CONTROL      : 1   NORMAL\n        BINARY_PATH_NAME   : %s\n        DISPLAY_NAME       : %s\n        SERVICE_START_NAME : %s\n"
+
+#: apps/terminal/admin_users.c
+msgid "the logged-on user"
+msgstr "l'utente connesso"
+
+#: apps/terminal/admin_users.c
+msgid "[SC] ChangeServiceConfig FAILED 87:\n\nThe parameter is incorrect.\n\n"
+msgstr "[SC] ChangeServiceConfig - ERRORE 87:\n\nParametro non corretto.\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "[SC] %s FAILED 1052:\n\nThe requested control is not valid for this service.\n\n"
+msgstr "[SC] %s - ERRORE 1052:\n\nIl controllo richiesto non è valido per questo servizio.\n\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "%s is a CiukiOS system service: CiukiOS starts it at boot and keeps it running.\n"
+msgstr "%s è un servizio di sistema di CiukiOS: CiukiOS lo avvia all'avvio e lo mantiene in esecuzione.\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "%s belongs to the logged-on session's desktop: it starts and ends with the session.\n"
+msgstr "%s appartiene al desktop della sessione connessa: si avvia e termina con la sessione.\n"
+
+#: apps/terminal/admin_users.c
+msgid "N/A"
+msgstr "N/D"
+
+#: apps/terminal/admin_users.c
+msgid "Daily"
+msgstr "Giornaliera"
+
+#: apps/terminal/admin_users.c
+msgid "Weekly"
+msgstr "Settimanale"
+
+#: apps/terminal/admin_users.c
+msgid "Monthly"
+msgstr "Mensile"
+
+#: apps/terminal/admin_users.c
+msgid "One Time Only"
+msgstr "Una sola volta"
+
+#: apps/terminal/admin_users.c
+msgid "At system start up"
+msgstr "All'avvio del sistema"
+
+#: apps/terminal/admin_users.c
+msgid "Disabled"
+msgstr "Disattivata"
+
+#: apps/terminal/admin_users.c
+msgid "Running"
+msgstr "In esecuzione"
+
+#: apps/terminal/admin_users.c
+msgid "Ready"
+msgstr "Pronta"
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /FO option."
+msgstr "Valore non valido per l'opzione /FO."
+
+#: apps/terminal/admin_users.c
+msgid "Only a modifier of 1 is supported: one run per day, week or month."
+msgstr "È supportato solo il modificatore 1: un'esecuzione al giorno, alla settimana o al mese."
+
+#: apps/terminal/admin_users.c
+msgid "Scheduled tasks run on this computer under the account of the user whose task list holds them."
+msgstr "Le operazioni pianificate vengono eseguite su questo computer con l'account dell'utente nel cui elenco si trovano."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid argument/option."
+msgstr "Argomento/opzione non valido."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid syntax. Type \"SCHTASKS /?\" for usage."
+msgstr "Sintassi non valida. Digitare \"SCHTASKS /?\" per informazioni sull'uso."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid syntax. Mandatory option '/TN' is missing."
+msgstr "Sintassi non valida. Manca l'opzione obbligatoria '/TN'."
+
+#: apps/terminal/admin_users.c
+msgid "Scheduled Tasks is not available."
+msgstr "Operazioni pianificate non è disponibile."
+
+#: apps/terminal/admin_users.c
+msgid "/NH is valid only with the TABLE and CSV formats."
+msgstr "/NH è valida solo con i formati TABLE e CSV."
+
+#: apps/terminal/admin_users.c
+msgid "\nTaskName                                 Next Run Time          Status\n======================================== ====================== ===============\n"
+msgstr "\nNomeOperazione                           Prossima esecuzione    Stato\n======================================== ====================== ===============\n"
+
+#: apps/terminal/admin_users.c
+msgid "\"TaskName\",\"Next Run Time\",\"Status\",\"Last Run Time\",\"Last Result\",\"Task To Run\",\"Schedule Type\"\n"
+msgstr "\"NomeOperazione\",\"Prossima esecuzione\",\"Stato\",\"Ultima esecuzione\",\"Ultimo risultato\",\"Operazione da eseguire\",\"Tipo di pianificazione\"\n"
+
+#: apps/terminal/admin_users.c
+msgid "\"TaskName\",\"Next Run Time\",\"Status\"\n"
+msgstr "\"NomeOperazione\",\"Prossima esecuzione\",\"Stato\"\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "    Last Run Time: %s  Last Result: %d  Schedule: %s\n    Task To Run: %s\n"
+msgstr "    Ultima esecuzione: %s  Ultimo risultato: %d  Pianificazione: %s\n    Operazione da eseguire: %s\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "\nTaskName:      %s\nNext Run Time: %s\nStatus:        %s\n"
+msgstr "\nNomeOperazione:      %s\nProssima esecuzione: %s\nStato:               %s\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "Last Run Time: %s\nLast Result:   %d\nTask To Run:   %s\nSchedule Type: %s\n"
+msgstr "Ultima esecuzione:   %s\nUltimo risultato:    %d\nOperazione:          %s\nPianificazione:      %s\n"
+
+#: apps/terminal/admin_users.c
+msgid "INFO: There are no scheduled tasks present in the system.\n"
+msgstr "INFORMAZIONI: nel sistema non sono presenti operazioni pianificate.\n"
+
+#: apps/terminal/admin_users.c
+msgid "Invalid syntax. Mandatory options '/TR' and '/SC' are needed."
+msgstr "Sintassi non valida. Sono necessarie le opzioni obbligatorie '/TR' e '/SC'."
+
+#: apps/terminal/admin_users.c
+msgid "The task name has up to 31 characters."
+msgstr "Il nome dell'operazione ha al massimo 31 caratteri."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /TR option."
+msgstr "Valore non valido per l'opzione /TR."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /SC option. Use ONCE, DAILY, WEEKLY, MONTHLY or ONSTART."
+msgstr "Valore non valido per l'opzione /SC. Usare ONCE, DAILY, WEEKLY, MONTHLY o ONSTART."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /ST option."
+msgstr "Valore non valido per l'opzione /ST."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /SD option."
+msgstr "Valore non valido per l'opzione /SD."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /D option: MON,TUE,WED,THU,FRI,SAT,SUN or *."
+msgstr "Valore non valido per l'opzione /D: MON,TUE,WED,THU,FRI,SAT,SUN o *."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /D option: a day of the month, 1 to 31."
+msgstr "Valore non valido per l'opzione /D: un giorno del mese, da 1 a 31."
+
+#: apps/terminal/admin_users.c
+msgid "The /D option is used with /SC WEEKLY or MONTHLY."
+msgstr "L'opzione /D si usa con /SC WEEKLY o MONTHLY."
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "WARNING: The task name \"%s\" already exists. Do you want to replace it (Y/N)? "
+msgstr "AVVISO: l'operazione \"%s\" esiste già. Sostituirla (S/N)? "
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "SUCCESS: The scheduled task \"%s\" was not replaced.\n"
+msgstr "OPERAZIONE RIUSCITA: l'operazione pianificata \"%s\" non è stata sostituita.\n"
+
+#: apps/terminal/admin_users.c
+msgid "The task list is full."
+msgstr "L'elenco delle operazioni è pieno."
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "SUCCESS: The scheduled task \"%s\" has successfully been created.\n"
+msgstr "OPERAZIONE RIUSCITA: l'operazione pianificata \"%s\" è stata creata.\n"
+
+#: apps/terminal/admin_users.c
+msgid "The system cannot find the file specified."
+msgstr "Impossibile trovare il file specificato."
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "WARNING: Are you sure you want to remove the task \"%s\" (Y/N)? "
+msgstr "AVVISO: rimuovere l'operazione \"%s\" (S/N)? "
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "SUCCESS: The scheduled task \"%s\" was not deleted.\n"
+msgstr "OPERAZIONE RIUSCITA: l'operazione pianificata \"%s\" non è stata eliminata.\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "SUCCESS: The scheduled task \"%s\" was successfully deleted.\n"
+msgstr "OPERAZIONE RIUSCITA: l'operazione pianificata \"%s\" è stata eliminata.\n"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "SUCCESS: Attempted to run the scheduled task \"%s\".\n"
+msgstr "OPERAZIONE RIUSCITA: tentativo di eseguire l'operazione pianificata \"%s\".\n"
+
+#: apps/terminal/admin_users.c
+msgid "Invalid syntax. Specify at least one of /TR, /ST, /SD, /ENABLE or /DISABLE."
+msgstr "Sintassi non valida. Specificare almeno una tra /TR, /ST, /SD, /ENABLE o /DISABLE."
+
+#: apps/terminal/admin_users.c
+msgid "The task's new schedule is not valid."
+msgstr "La nuova pianificazione dell'operazione non è valida."
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "SUCCESS: The parameters of scheduled task \"%s\" have been changed.\n"
+msgstr "OPERAZIONE RIUSCITA: i parametri dell'operazione pianificata \"%s\" sono stati modificati.\n"

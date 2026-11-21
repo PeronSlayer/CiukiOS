@@ -390,6 +390,12 @@ static int exec_line(struct terminal *t, unsigned *pc, char *line)
     struct batch *b = t->batch;
     char *s = skip(line);
     if (!*s) return 0;
+    {   /* fx-sshcmd: "IF /?", "FOR /?", "GOTO /?" ... print their help before the control parsing sees them */
+        char word[16]; size_t k = 0;
+        while (s[k] && s[k] != ' ' && s[k] != '\t' && k + 1 < sizeof(word)) { word[k] = s[k]; k++; }
+        word[k] = 0;
+        if (!strcmp(skip(s + k), "/?") && term_usage(t, word)) return 0;
+    }
     if (word_is(s, "REM") || !strncmp(s, "::", 2)) return 0;
     if (word_is(s, "ECHO") && strncasecmp(s, "ECHO.", 5)) {
         char *p = skip(s + 4);

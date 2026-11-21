@@ -1113,12 +1113,17 @@ static void h13_native(void)
         H13_REFUSED(&alice, "unknown syscall", h13_proc(&alice, unknown_nr[i], USER, 64, 0), -ENOSYS, -ENOSYS);
     /* fx-census: probes stay unassigned (15 is SERVICE_LISTEN, call 99 op 13
      * UPDATE); policy_census.check_unknown_probes rejects a served number. */
-    static const uint32_t unknown_101[] = {0, 19, 64, 255, 0xffffffffu};
+    static const uint32_t unknown_101[] = {0, 22, 64, 255, 0xffffffffu};   /* 19..21: fx-sshcmd REMOTE session */
     for (unsigned i = 0; i < sizeof(unknown_101) / sizeof(*unknown_101); i++)
         H13_REFUSED(&alice, "unknown call-101 operation", h13_security(&alice, unknown_101[i], 0, 0), -EINVAL, -EINVAL);
     /* fx-ota ssh: 16 (SPAWN_REMOTE) is the SSH service lineage's alone. */
     H13_REFUSED(&alice, "remote session spawn", h13_security(&alice, CIUKI_SECURITY_SPAWN_REMOTE, 0, 0), -EPERM, -EPERM);
     H13_REFUSED(&admin, "remote session spawn", h13_security(&admin, CIUKI_SECURITY_SPAWN_REMOTE, 0, 0), -EPERM, -EPERM);
+    /* fx-sshcmd: 19 (REMOTE_SESSION_CREATE) is the SSH connection's alone; 20/21 need a session / their record. */
+    H13_REFUSED(&alice, "remote session create", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_CREATE, 0, 0), -EPERM, -EPERM);
+    H13_REFUSED(&admin, "remote session create", h13_security(&admin, CIUKI_SECURITY_REMOTE_SESSION_CREATE, 0, 0), -EPERM, -EPERM);
+    H13_REFUSED(&alice, "remote session end", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_END, 0, 0), -EINVAL, -EINVAL);
+    H13_REFUSED(&alice, "remote session query", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_QUERY, 0, 0), -EINVAL, -EINVAL);
     static const uint32_t unknown_99[] = {15, 64, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_99) / sizeof(*unknown_99); i++)
         H13_REFUSED(&admin, "unknown call-99 service", h13_recovery(&admin, unknown_99[i], 32), -ENOSYS, -ENOSYS);

@@ -14,6 +14,14 @@ _review = _review_util.module_from_spec(_review_spec); _review_spec.loader.exec_
 capture = _review.capture
 ROOT = Path(__file__).resolve().parents[3]
 
+# fx-sshcmd round 2: sources the command modules need beside the Terminal's
+# own (one line per module; host-compilable files only).
+TERMINAL_EXTRA = [
+    ROOT / 'apps/desktop/power_policy.c',   # admin_system.c POWERCFG, settings.c power applet
+    ROOT / 'apps/desktop/settings.c', ROOT / 'apps/desktop/sounds.c', ROOT / 'apps/desktop/console_bridge.c',   # settings.c: desktop.cfg (cfg_parse/cfg_format), sound schemes, bridge wire
+]
+
+
 class TerminalTests(unittest.TestCase):
     def test_pause_function_keys(self):
         parent = ROOT / 'build/host'; parent.mkdir(parents=True, exist_ok=True)
@@ -63,10 +71,12 @@ class TerminalTests(unittest.TestCase):
         upstream = sorted(p for p in source.glob('*.c') if p.name not in ('lua.c', 'luac.c'))
         toolkit = ['draw', 'widgets', 'list', 'menu', 'dialog', 'controls', 'commdlg', 'textarea', 'icons', 'icon_map', 'iconx', 'fileicon']
         sources = [*(ROOT / f'apps/libdeskui/{s}.c' for s in toolkit),
-                   *(ROOT / f'apps/terminal/{s}.c' for s in ('app', 'commands', 'format', 'script', 'lua')),
-                   ROOT / 'apps/tasks/model.c', ROOT / 'apps/files/model.c',
+                   *(ROOT / f'apps/terminal/{s}.c' for s in ('app', 'core', 'admin', 'admin_users', 'admin_system', 'settings', 'console', 'console_io', 'commands', 'format', 'script', 'lua')),
+                   ROOT / 'apps/tasks/model.c', ROOT / 'apps/files/model.c', *TERMINAL_EXTRA,
                    ROOT / 'apps/desktop/compositor.c', ROOT / 'apps/desktop/theme.c',
                    ROOT / 'tests/host/desktop/fake_vfs.c', ROOT / f'tests/host/desktop/{fixture}.c', *upstream]
+        if fixture in ('terminal_console_test', 'terminal_system_test'):
+            sources.append(ROOT / 'tests/host/desktop/console_pipes.c')
         binary = temp / 'terminal'
         env = dict(os.environ, TMPDIR=str(temp), TZ='UTC0')
         if fixture == 'terminal_test':
@@ -115,6 +125,26 @@ class TerminalTests(unittest.TestCase):
             print(result.stdout.strip())
         for name in ('diskcmds.c', 'diskpart.c', 'diskcmds_native.c'):
             self.assertIn(f'../terminal/{name}', (ROOT / 'apps/desktop/build_desktop.py').read_text())
+
+    def test_console(self):
+        """fx-sshcmd: cmd, the console front-end the SSH session runs (pty and stream, /C, new commands)."""
+        parent = ROOT / 'build/host'; parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='terminal-console-', dir=parent) as temp:
+            binary, env = self.build_fixture(Path(temp), 'terminal_console_test')
+            env['ASAN_OPTIONS'] = 'detect_leaks=1'
+            result = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('terminal-console: PASS', result.stdout)
+            print(result.stdout.strip())
+
+    def test_console_registration(self):
+        """fx-sshcmd: cmd is built from the Terminal's engine and installed in C:\\WINDOWS\\COMMAND."""
+        build = (ROOT / 'apps/desktop/build_desktop.py').read_text()
+        self.assertIn('sources["cmd"] = ["../terminal/console_main.c", "../terminal/console.c"', build)
+        self.assertIn('"/WINDOWS/COMMAND/cmd": DESKTOP / "cmd"', (ROOT / 'scripts/build_image.py').read_text())
+        shell = (ROOT / 'apps/sshd/shell/main.c').read_text()
+        self.assertIn('SSH_CMD_PATH', shell)
+        self.assertIn('#define SSH_CMD_PATH "/WINDOWS/COMMAND/cmd"', (ROOT / 'apps/sshd/shell/remote_commands.h').read_text())
 
     def test_registration(self):
         for path in ('apps/build_apps.py', 'scripts/build_image.py'):

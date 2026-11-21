@@ -164,6 +164,31 @@ class DropbearPin(unittest.TestCase):
                       (ROOT / "apps/sshd/shell/run.c").read_text())
         self.assertIn("No network access in a remote session", (ROOT / "apps/sshd/shell/builtins.c").read_text())
 
+    def test_session_runs_the_command_prompt(self):
+        """fx-sshcmd: ciuki-shell keeps the commands the trial scripts parse and
+        hands every other line to the command interpreter (/WINDOWS/COMMAND/cmd,
+        the Terminal's engine), one shared list in both directions."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / "sshd_remote_commands_test"
+        subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                        str(ROOT / "tests/host/sshd/remote_commands_test.c"), "-o", str(binary)], check=True)
+        result = subprocess.run([str(binary)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("remote commands: PASS", result.stdout)
+        main = (ROOT / "apps/sshd/shell/main.c").read_text()
+        self.assertIn("if (words && !ssh_remote_command(word, words)) {", main)
+        self.assertIn("run_interpreter(&s, NULL)", main)
+        self.assertIn("ciuki_spawn(SSH_CMD_PATH, argv, environ, fds, 3, 0)", main)
+        # the security gate still runs first, for the prompt as for the built-ins
+        self.assertLess(main.index("ciuki_security_self(&self)"), main.index("run_interpreter(&s, line)"))
+        self.assertIn('IS("ciuki-help")', (ROOT / "apps/sshd/shell/builtins.c").read_text())
+        console = (ROOT / "apps/terminal/console_main.c").read_text()
+        self.assertIn("ssh_remote_command(word, words)", console)
+        self.assertIn('"[sshd] shell user=%s peer=%s admin=%d %s"', console)
+        deploy = (ROOT / "scripts/ciuki_deploy.py").read_text()
+        for command in ("ciuki-update status", "ciuki-update confirm", 'default="ciuki-reboot"', 'default="ciuki-logs"', "ciuki-status"):
+            self.assertIn(command, deploy)
+
     def test_failed_spawn_keeps_only_owned_ends(self):
         """Second re-review item 4: after a failed SPAWN_REMOTE only the child
         ends still in our table are closed; after a success none are."""
@@ -181,7 +206,13 @@ class DropbearPin(unittest.TestCase):
         plain ciuki_spawn in the SYSTEM lineage; logs come from call 99."""
         spawn = (ROOT / "apps/sshd/port/ciuki_spawn.c").read_text()
         self.assertIn("a.operation = CIUKI_SECURITY_SPAWN_REMOTE;", spawn)
-        self.assertIn("cred.groups[0] = CIUKI_GID_ADMINISTRATORS; cred.groups[1] = CIUKI_GID_USERS;", spawn)
+        self.assertIn("cred->groups[0] = CIUKI_GID_ADMINISTRATORS; cred->groups[1] = CIUKI_GID_USERS;", spawn)
+        # fx-sshcmd: each connection's REMOTE logon session (ssh-admin.md 5.7), sessionless fallback on an older kernel
+        self.assertIn("a.operation = CIUKI_SECURITY_REMOTE_SESSION_CREATE;", spawn)
+        self.assertIn("a.session_id = (uint32_t)session;", spawn)
+        self.assertIn("if (errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) {", spawn)
+        shell = (ROOT / "apps/sshd/shell/main.c").read_text()
+        self.assertIn("(!self.session_id || remote_session_member(&self))", shell)
         self.assertNotIn("ciuki_spawn(shell,", spawn)
         patch = (ROOT / "apps/sshd/patches/0001-ciukios-port.patch").read_text()
         self.assertIn("ses.authstate.pw_uid, &child)", patch)

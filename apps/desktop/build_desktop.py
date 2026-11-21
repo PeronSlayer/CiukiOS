@@ -75,7 +75,7 @@ ACCESSORIES = {
 # G30 system tools (apps/systools): Start > Programs > Accessories > System Tools.
 SYSTOOLS = ("diskmgmt", "resmeter", "schedtask", "sysinfo", "sysmon")
 # sec-user-06: the runtime security probe of the acceptance and security suites (console only, no toolkit).
-PROGRAMS = ("desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "diskmaint", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, "sectest", "ciuki-update", *ACCESSORIES)
+PROGRAMS = ("desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "diskmaint", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, "sectest", "ciuki-update", *ACCESSORIES)
 # Desktop shell (shell.c and friends): shell, startup, users, files, scheduler and resource meter.
 SHELL = ["access.c", "access_desktop.c", "serialkeys.c", "serialkeys_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "resources.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
 
@@ -286,7 +286,22 @@ def build():
     sources["ciuknote"] = ["../ciuknote/main.c", "../ciuknote/app.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"]
     sources["ciukide"] = ["../ciukide/main.c", "../ciukide/app.c", "../ciukide/model.c", "../ciukide/job.c", "../ciukide/process.c",
                           "../ciuknote/doc.c", "../ciuknote/vfs.c"]
-    sources["terminal"] = ["../terminal/main.c", "../terminal/app.c", "../terminal/commands.c", "../terminal/script.c", "../terminal/native_commands.c", "../terminal/format.c", "../terminal/network.c", "../terminal/nettime.c", "../terminal/internet.c", "../terminal/disktools.c", "../terminal/diskcmds.c", "../terminal/diskpart.c", "../terminal/diskcmds_native.c", "../systools/diskmgmt_model.c", "../files/backup.c", "../terminal/lua.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c", "../tasks/model.c", "../terminal/recovery.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/scanreport.c", "../../src/kernel/lib/sha256.c"]
+    # fx-sshcmd: the engine is shared by the Terminal window and cmd, its console
+    # front-end (/WINDOWS/COMMAND/cmd, the SSH session's command prompt; no window).
+    # fx-sshcmd round 2: the command modules (terminal.h), one line each.
+    term_users = ["../terminal/admin_users.c", "../terminal/admin_users_native.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../control/provider.c", "../netshare/config.c", "../netshare/secrets.c", "../netshare/auth.c", *["../../third_party/bearssl/src/symcipher/"+n for n in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")], "../control/programs.c", "../desktop/win32_registry.c", "../control/components.c", "../systools/sched.c"]   # NET USER/LOCALGROUP/SHARE/CONFIG, PROGRAMS, SETUP, SC, SCHTASKS
+    term_system = ["../terminal/admin_system.c", "../terminal/admin_system_native.c",       # XCOPY, CLEANMGR, POWERCFG, PRINTERS, STARTUP, DISPLAY3D, BOOTCFG
+                   "../libprint/print.c", "../desktop/power_policy.c", "../accessories/msconfig_model.c", "../sysrecovery/bootcfg.c",
+                   "../desktop/startup.c", "../desktop/win32_syscall.c", "../desktop/win32_native.c", "../desktop/win32_registry.c",
+                   "../desktop/win32_service.c", "../desktop/win32_restart.c", "../desktop/win32_launch.c", "../desktop/autoplay_registry.c"]
+    term_settings = ["../terminal/settings.c", "../terminal/settings_native.c", "../desktop/settings.c", "../desktop/sounds.c", "../desktop/sound_storage.c", "../desktop/settings_io.c", "../desktop/power_policy.c", "../desktop/console_bridge.c", "../logon/client_ciuki.c", "../logon/logon_proto.c"]   # SETTINGS, console bridge
+    # fx-sshdisk (merged on wt/beta-img53L at edc78f6f5, not in this lane's base): DISKPART, CHKDSK, DEFRAG, FSUTIL.
+    # The Terminal and cmd both link them (cmd inherits this list and -ldisk); interactive DISKPART reads
+    # the typed lines through child_input and pump, which the console front-end feeds as the window does.
+    term_disk = ["../terminal/diskcmds.c", "../terminal/diskpart.c", "../terminal/diskcmds_native.c", "../systools/diskmgmt_model.c"]
+    sources["terminal"] = ["../terminal/main.c", "../terminal/app.c", "../terminal/core.c", "../terminal/admin.c", *term_users, *term_system, *term_settings, "../terminal/providers.c", "../terminal/commands.c", "../terminal/script.c", "../terminal/native_commands.c", "../terminal/format.c", "../terminal/network.c", "../terminal/nettime.c", "../terminal/internet.c", "../terminal/disktools.c", *term_disk, "../files/backup.c", "../terminal/lua.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c", "../tasks/model.c", "../terminal/recovery.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/scanreport.c", "../../src/kernel/lib/sha256.c"]
+    sources["terminal"] = list(dict.fromkeys(sources["terminal"]))   # the modules may share a source
+    sources["cmd"] = ["../terminal/console_main.c", "../terminal/console.c", "../terminal/console_io.c", *[p for p in sources["terminal"] if p not in ("../terminal/main.c", "../terminal/app.c")]]
     sources["hwreport"] = ["../hwreport/main.c", "../hwreport/native.c", "../hwreport/report.c", "../hwreport/archive.c", "../hwreport/textlink.c", "../accessories/acc.c"]
 
     systools = ["../systools/sysinfo.c", "../systools/resmeter.c", "../systools/monitor.c", "../systools/devctl.c", "../systools/sched.c", "../systools/profiles.c",
@@ -306,6 +321,7 @@ def build():
     sources["control"].append("../control/dialup.c")
     sources["control"] += ["../control/multimedia.c", "../../sdk/pe/pe.c", "soundfont.c"]
     sources["desktop"] += ["soundfont.c", "midi_synth.c", "midi_runtime.c"]
+    sources["desktop"] += ["console_bridge.c", "console_bridge_desktop.c", "../control/fonts_service.c"]   # fx-sshcmd: same-user console bridge (FONTS uses the Fonts folder service)
     sources["control"].append("../control/certificates.c")
     sources["control"] += ["../../"+n for n in runpy.run_path(str(ROOT / "apps/control/certificate_sources.py"))["CRYPTO"]]
     # nw2 owns these interfaces. Link its protected store when the service
@@ -332,14 +348,14 @@ def build():
         commands[name] = [str(SDK / "bin/ciuki-cc"), *CFLAGS, *(["-DDP_NATIVE_VFS"] if name == "control" else []), "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "sdk/win32/include"),
                           # G14 sfc.c and G32 users.c include the kernel's ciuki/sha256.h; the SDK headers win.
                           "-idirafter" + str(ROOT / "src/kernel/include"),  # joined: ciuki-cc forwards single "-" arguments
-                          *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="control" else []),
+                          *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name in ("control", "terminal", "cmd") else []),   # fx-sshcmd: NET SHARE's DES (term_users)
                           *(["-I",str(ROOT / "sdk/win32/lz32/mspack"),"-DHAVE_INTTYPES_H=1","-DSIZEOF_OFF_T=8"] if name=="help" else []),
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="netshare" else []),
                           *(mail_flags if name == "mail" else []),
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
-                          *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
-                          *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name == "terminal" else []),
-                          *( ["-ldisk"] if name in ("terminal", "diskmgmt") else []), *( ["-lm"] if name in (*ACCESSORIES,"desktop") else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
+                          *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
+                          *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name in ("terminal", "cmd") else []),
+                          *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( ["-lm"] if name in (*ACCESSORIES,"desktop") else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)
         evidence[name] = lua.checker().inspect(OUT / name)
     # Toolkit/compositor remain integer-only; TinyGL's scene uses the SDK x87 ABI.

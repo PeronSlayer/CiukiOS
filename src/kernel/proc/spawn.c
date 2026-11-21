@@ -620,8 +620,8 @@ static int remote_descriptors(struct process *parent, struct process *child,
     }
     return 0;
 }
-int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint32_t outer, uint32_t credential_va, uint32_t *pid,
-                      const char **why)
+int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint32_t outer, uint32_t credential_va, uint32_t session,
+                      uint32_t *pid, const char **why)
 {
     /* Every refusal names its reason in *why; security_syscall writes the
      * audit line for it (one line per refused call, whatever the step). */
@@ -648,19 +648,11 @@ int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint3
     /* The account itself, from the kernel's own reading of the ACCOUNT
      * store, never the service's lookup (security.c). */
     if ((err = security_remote_account(cred, why))) return err;
-    struct ciuki_security_profile profile = { .version = 1, .size = 112, .uid = cred->uid };
-    static const char root[] = "/Windows/Profiles/u";
-    memcpy(profile.path, root, sizeof(root) - 1);
-    for (unsigned i = 0; i < 8; i++) profile.path[sizeof(root) - 1 + i] = "0123456789abcdef"[(cred->uid >> (28 - 4 * i)) & 15];
-    profile.path_bytes = (uint32_t)strlen(profile.path) + 1;
     /* fx-layout R3-6: a layout-1 root is the account's allocated folder, not
-     * a function of the uid; take OWNER's committed record. */
-    extern bool native_layout_active(void) __attribute__((weak));
-    extern int owner_system_profile(uint32_t, struct ciuki_security_profile *) __attribute__((weak));
-    if (native_layout_active && native_layout_active()) {
-        *why = "profile not committed";
-        if (!owner_system_profile || owner_system_profile(cred->uid, &profile)) return -EACCES;
-    }
+     * a function of the uid; take OWNER's committed record (security.c, shared
+     * with the REMOTE session of fx-sshcmd). */
+    struct ciuki_security_profile profile;
+    if ((err = security_remote_profile(cred->uid, &profile, why))) return err;
     struct proc_thread *self = proc_thread_for(g_current);
     *why = "out of memory";
     struct spawn_operation *op = kzalloc(sizeof(*op));
@@ -686,8 +678,11 @@ int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint3
         (err = credential_vector(c, op->strings, a.envp, true))) goto out;
     *why = "process preparation, credential or environment";
     if ((err = proc_prepare(parent, &op->child)) ||
-        (err = security_credential_attach(op->child, cred)) ||
-        (err = credential_environment(&op->strings, c, &profile, op->child, true))) goto out;
+        (err = security_credential_attach(op->child, cred))) goto out;
+    /* fx-sshcmd: a member of this connection's REMOTE session (ssh-admin.md 5.7). */
+    if (session && (err = security_remote_join(op->child, parent, session, why))) goto out;
+    *why = "process preparation, credential or environment";
+    if ((err = credential_environment(&op->strings, c, &profile, op->child, true))) goto out;
     proc_set_name(op->child, op->path);
     *why = "working folder";
     if ((err = px_security_cwd(op->child, "/Documents"))) goto out;
@@ -714,7 +709,9 @@ int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint3
     }
     proc_publish(op->child, a.flags);
     *pid = op->child->pid;
-    if (klog) klog("[security] remote session: uid=%u program=%s pid=%u by pid=%u", cred->uid, op->path, op->child->pid, parent->pid);
+    if (klog && session)
+        klog("[security] remote session: uid=%u program=%s pid=%u by pid=%u session=%u", cred->uid, op->path, op->child->pid, parent->pid, session);
+    else if (klog) klog("[security] remote session: uid=%u program=%s pid=%u by pid=%u", cred->uid, op->path, op->child->pid, parent->pid);
     op->child = 0;
 out:
     proc_thread_cleanup(self);

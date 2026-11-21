@@ -485,6 +485,8 @@ _Static_assert(__builtin_offsetof(struct w32r_window,owner)==24,"w32r_window.own
 _Static_assert(sizeof(((struct ciuki_security_launch *)0)->reserved)==8,"ciuki_security_launch reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki_security_console reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");
+_Static_assert(sizeof(((struct ciuki_security_remote *)0)->peer)==48,"ciuki_security_remote peer extent");
+_Static_assert(sizeof(((struct ciuki_security_remote *)0)->reserved)==32,"ciuki_security_remote reserved extent");
 _Static_assert(sizeof(((struct ciuki_system_font *)0)->source)==260,"ciuki_system_font source extent");
 _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_font leaf extent");
 
@@ -3691,6 +3693,15 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SECURITY_SPAWN_REMOTE", CIUKI_SECURITY_SPAWN_REMOTE, 16u},
     {"constant.CIUKI_SECURITY_REGISTRY_CACHE_QUERY", CIUKI_SECURITY_REGISTRY_CACHE_QUERY, 17u},
     {"constant.CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH", CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH, 18u},
+    /* fx-sshcmd: the REMOTE logon session (ssh-admin.md 5.7). */
+    {"constant.CIUKI_SECURITY_REMOTE_SESSION_CREATE", CIUKI_SECURITY_REMOTE_SESSION_CREATE, 19u},
+    {"constant.CIUKI_SECURITY_REMOTE_SESSION_END", CIUKI_SECURITY_REMOTE_SESSION_END, 20u},
+    {"constant.CIUKI_SECURITY_REMOTE_SESSION_QUERY", CIUKI_SECURITY_REMOTE_SESSION_QUERY, 21u},
+    {"constant.CIUKI_SECURITY_SESSION_KIND_CONSOLE", CIUKI_SECURITY_SESSION_KIND_CONSOLE, 1u},
+    {"constant.CIUKI_SECURITY_SESSION_KIND_REMOTE", CIUKI_SECURITY_SESSION_KIND_REMOTE, 2u},
+    {"constant.CIUKI_SECURITY_REMOTE_PEER_MAX", CIUKI_SECURITY_REMOTE_PEER_MAX, 48u},
+    {"constant.CIUKI_SECURITY_REMOTE_END_GRACE_MS", CIUKI_SECURITY_REMOTE_END_GRACE_MS, 5000u},
+    {"constant.CIUKI_SECURITY_REMOTE_SESSION_MAX", CIUKI_SECURITY_REMOTE_SESSION_MAX, 4u},
     {"constant.CIUKI_SECURITY_LAUNCH_DESKTOP", CIUKI_SECURITY_LAUNCH_DESKTOP, 1u},
     {"constant.CIUKI_SECURITY_LAUNCH_W32SRV", CIUKI_SECURITY_LAUNCH_W32SRV, 2u},
     {"constant.CIUKI_SECURITY_LAUNCH_PREPARING", CIUKI_SECURITY_LAUNCH_PREPARING, 1u},
@@ -3719,6 +3730,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_SECURITY_SERVICE_REGISTRY", CIUKI_SECURITY_SERVICE_REGISTRY, 4u},
     {"constant.CIUKI_SECURITY_SERVICE_LOGON", CIUKI_SECURITY_SERVICE_LOGON, 5u},
     {"constant.CIUKI_SECURITY_SERVICE_W32SRV", CIUKI_SECURITY_SERVICE_W32SRV, 6u},
+    {"constant.CIUKI_SECURITY_SERVICE_DESKTOP", CIUKI_SECURITY_SERVICE_DESKTOP, 7u},
     {"constant.CIUKI_SECURITY_SERVICE_BODY_MAX", CIUKI_SECURITY_SERVICE_BODY_MAX, 8192u},
     {"constant.CIUKI_SECURITY_SERVICE_PENDING_MAX", CIUKI_SECURITY_SERVICE_PENDING_MAX, 8u},
     {"constant.CIUKI_SECURITY_SERVICE_FRAGMENT_MAX", CIUKI_SECURITY_SERVICE_FRAGMENT_MAX, 192u},
@@ -3765,6 +3777,22 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_security_console.console_epoch", __builtin_offsetof(struct ciuki_security_console, console_epoch), 44u},
     {"offsetof.ciuki_security_console.authentication_epoch", __builtin_offsetof(struct ciuki_security_console, authentication_epoch), 48u},
     {"offsetof.ciuki_security_console.reserved", __builtin_offsetof(struct ciuki_security_console, reserved), 52u},
+    {"sizeof.ciuki_security_remote", sizeof(struct ciuki_security_remote), 128u},
+    {"alignof.ciuki_security_remote", _Alignof(struct ciuki_security_remote), 4u},
+    {"offsetof.ciuki_security_remote.version", __builtin_offsetof(struct ciuki_security_remote, version), 0u},
+    {"offsetof.ciuki_security_remote.size", __builtin_offsetof(struct ciuki_security_remote, size), 4u},
+    {"offsetof.ciuki_security_remote.session_id", __builtin_offsetof(struct ciuki_security_remote, session_id), 8u},
+    {"offsetof.ciuki_security_remote.kind", __builtin_offsetof(struct ciuki_security_remote, kind), 12u},
+    {"offsetof.ciuki_security_remote.uid", __builtin_offsetof(struct ciuki_security_remote, uid), 16u},
+    {"offsetof.ciuki_security_remote.state", __builtin_offsetof(struct ciuki_security_remote, state), 20u},
+    {"offsetof.ciuki_security_remote.creator_pid", __builtin_offsetof(struct ciuki_security_remote, creator_pid), 24u},
+    {"offsetof.ciuki_security_remote.members", __builtin_offsetof(struct ciuki_security_remote, members), 28u},
+    {"offsetof.ciuki_security_remote.console_session_id", __builtin_offsetof(struct ciuki_security_remote, console_session_id), 32u},
+    {"offsetof.ciuki_security_remote.console_uid", __builtin_offsetof(struct ciuki_security_remote, console_uid), 36u},
+    {"offsetof.ciuki_security_remote.started_ms_lo", __builtin_offsetof(struct ciuki_security_remote, started_ms_lo), 40u},
+    {"offsetof.ciuki_security_remote.started_ms_hi", __builtin_offsetof(struct ciuki_security_remote, started_ms_hi), 44u},
+    {"offsetof.ciuki_security_remote.peer", __builtin_offsetof(struct ciuki_security_remote, peer), 48u},
+    {"offsetof.ciuki_security_remote.reserved", __builtin_offsetof(struct ciuki_security_remote, reserved), 96u},
     {"sizeof.ciuki_security_link", sizeof(struct ciuki_security_link), 64u},
     {"alignof.ciuki_security_link", _Alignof(struct ciuki_security_link), 4u},
     {"offsetof.ciuki_security_link.version", __builtin_offsetof(struct ciuki_security_link, version), 0u},

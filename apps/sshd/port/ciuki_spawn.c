@@ -18,8 +18,9 @@
  *    PATH, TERM, SSH_CONNECTION, ...) built by the patched chansession and
  *    extended here with the CiukiOS session facts the shell enforces:
  *    CIUKI_SSH_USER, CIUKI_SSH_ADMIN, CIUKI_PTY, COLUMNS, LINES.
- * The child keeps the service's SYSTEM credential (design D2); the shell
- * refuses administrator actions for non-administrator accounts.
+ * The child runs under the authenticated administrator's own credential
+ * (review item 2) as a member of this connection's REMOTE logon session
+ * (fx-sshcmd, docs/design/ssh-admin.md 5.7).
  * SPDX-License-Identifier: MIT */
 #include "ciuki_port.h"
 #include <ciuki/abi.h>
@@ -32,11 +33,26 @@
 #ifndef CIUKI_SECURITY_SPAWN_REMOTE
 #define CIUKI_SECURITY_SPAWN_REMOTE 16u
 #endif
+/* fx-sshcmd (docs/design/ssh-admin.md 5.7): the REMOTE logon session, frozen
+ * in the kernel header and tests/host/abi_layout_test.c; an older installed
+ * SDK header lacks both the numbers and the record. */
+#ifndef CIUKI_SECURITY_REMOTE_SESSION_CREATE
+#define CIUKI_SECURITY_REMOTE_SESSION_CREATE 19u
+#define CIUKI_SECURITY_REMOTE_SESSION_QUERY 21u
+#define CIUKI_SECURITY_SESSION_KIND_REMOTE 2u
+struct ciuki_security_remote {
+    uint32_t version, size, session_id, kind, uid, state, creator_pid, members;
+    uint32_t console_session_id, console_uid, started_ms_lo, started_ms_hi;
+    char peer[48];
+    uint32_t reserved[8];
+};
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <syslog.h>
 #include <unistd.h>
 
 pid_t ciuki_ssh_spawn_session(const char *self_path, int socket_fd, int childpipe_fd)
@@ -85,14 +101,66 @@ int ciuki_ssh_env_name_valid(const char *name)
  * System call 101 operation CIUKI_SECURITY_SPAWN_REMOTE (SSH lineage only)
  * takes the account credential (uid, Administrators+Users) and a pipe-only
  * descriptor map; the kernel audits the start. */
+/* fx-sshcmd: one REMOTE logon session per authenticated connection (this
+ * process), created before its first shell or command and reused by later
+ * channels while it is active. The kernel ends it when this connection
+ * exits, when its last process exits (a later channel then creates a new
+ * one) and at shut down. The peer is the client address of CIUKI_SSH_PEER. */
+static uint32_t remote_session_id;
+static const char *env_value(char *const envp[], const char *name)
+{
+    size_t n = strlen(name);
+    for (unsigned i = 0; envp && envp[i]; i++)
+        if (!strncmp(envp[i], name, n) && envp[i][n] == '=') return envp[i] + n + 1;
+    return NULL;
+}
+static void remote_template(struct ciuki_credential *cred, uint32_t uid)
+{
+    memset(cred, 0, sizeof(*cred));
+    cred->version = CIUKI_SECURITY_VERSION; cred->size = sizeof(*cred);
+    cred->uid = uid; cred->primary_gid = CIUKI_GID_USERS; cred->group_count = 2;
+    cred->groups[0] = CIUKI_GID_ADMINISTRATORS; cred->groups[1] = CIUKI_GID_USERS;
+}
+/* 0: no session (sessionless spawn), > 0 the session id, -1 refused (errno). */
+static long remote_session_for(uint32_t uid, char *const envp[])
+{
+    struct ciuki_security_args a;
+    if (remote_session_id) {
+        struct ciuki_security_remote q;
+        memset(&q, 0, sizeof(q)); memset(&a, 0, sizeof(a));
+        a.version = CIUKI_SECURITY_VERSION; a.size = sizeof(a); a.operation = CIUKI_SECURITY_REMOTE_SESSION_QUERY;
+        a.session_id = remote_session_id; a.output_address = (uint32_t)(uintptr_t)&q; a.output_bytes = sizeof(q);
+        if (ciuki_security(&a) >= 0 && q.kind == CIUKI_SECURITY_SESSION_KIND_REMOTE && q.uid == uid &&
+            q.state == CIUKI_SECURITY_SESSION_ACTIVE) return (long)remote_session_id;
+        remote_session_id = 0;   /* ended (its last process exited): a new one */
+    }
+    struct ciuki_credential cred; remote_template(&cred, uid);
+    struct ciuki_security_remote in;
+    memset(&in, 0, sizeof(in));
+    in.version = 1; in.size = sizeof(in);
+    const char *peer = env_value(envp, "CIUKI_SSH_PEER");
+    if (peer) snprintf(in.peer, sizeof(in.peer), "%s", peer);
+    memset(&a, 0, sizeof(a));
+    a.version = CIUKI_SECURITY_VERSION; a.size = sizeof(a); a.operation = CIUKI_SECURITY_REMOTE_SESSION_CREATE;
+    a.credential_address = (uint32_t)(uintptr_t)&cred; a.spawn_address = (uint32_t)(uintptr_t)&in;
+    if (ciuki_security(&a) >= 0 && a.result) { remote_session_id = a.result; return (long)a.result; }
+    if (errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) {
+        /* A kernel without operation 19 (before fx-sshcmd): the round-1
+         * sessionless remote credential, as before. */
+        char line[128];
+        snprintf(line, sizeof(line), "remote session not available (error %d): sessionless remote shell for uid=%u", errno, (unsigned)uid);
+        ciuki_ssh_log_line(LOG_WARNING, line);
+        return 0;
+    }
+    return -1;
+}
+
 static ciuki_pid_t spawn_as_administrator(uint32_t uid, const char *path, char *const argv[], char *const envp[],
                                           const struct ciuki_spawn_fd *fds, uint32_t count)
 {
-    struct ciuki_credential cred;
-    memset(&cred, 0, sizeof(cred));
-    cred.version = CIUKI_SECURITY_VERSION; cred.size = sizeof(cred);
-    cred.uid = uid; cred.primary_gid = CIUKI_GID_USERS; cred.group_count = 2;
-    cred.groups[0] = CIUKI_GID_ADMINISTRATORS; cred.groups[1] = CIUKI_GID_USERS;
+    long session = remote_session_for(uid, envp);
+    if (session < 0) return -1;
+    struct ciuki_credential cred; remote_template(&cred, uid);
     struct ciuki_spawn_args spawn;
     memset(&spawn, 0, sizeof(spawn));
     spawn.size = sizeof(spawn); spawn.path = (uint32_t)(uintptr_t)path; spawn.argv = (uint32_t)(uintptr_t)argv;
@@ -102,6 +170,7 @@ static ciuki_pid_t spawn_as_administrator(uint32_t uid, const char *path, char *
     memset(&a, 0, sizeof(a));
     a.version = CIUKI_SECURITY_VERSION; a.size = sizeof(a); a.operation = CIUKI_SECURITY_SPAWN_REMOTE;
     a.credential_address = (uint32_t)(uintptr_t)&cred; a.spawn_address = (uint32_t)(uintptr_t)&spawn;
+    a.session_id = (uint32_t)session;   /* a member of this connection's REMOTE session (0: sessionless) */
     if (ciuki_security(&a) < 0) return -1;
     return (ciuki_pid_t)a.result;
 }

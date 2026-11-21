@@ -1,13 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "terminal.h"
 #include "l10n.h"
-#include "../../sdk/libdisk/partition_tool.h"
 #include "../desktop/profile.h" /* sec-user-04: My Documents is per user */
-#include <ciuki/net.h>
-#include <ciuki/audio.h>
-#include <ciuki/proc.h>
-#include <ciuki/fileinfo.h>
-#include <ciuki/display.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -22,33 +16,6 @@ struct native_terminal {
     /* fx-bc-dospipe: the one DOS_PIPE request (0 none, 1 sent, 2 running, 3 ended). */
     struct { uint32_t serial, pid; int state, status; } dos;
 };
-static int device(const char *path,uint32_t op,void *record,unsigned bytes)
-{
-    int fd=open(path,O_RDONLY|O_CLOEXEC); if(fd<0)return -errno;
-    int r=ciuki_devctl(fd,op,record,bytes); int error=errno; close(fd); return r ? -error : 0;
-}
-static int format(void *ctx,int write,struct ciuki_media_format *r)
-{
-    /* An unmounted fixed partition retains its boot-assigned letter. The
-     * shared editor path refuses mounted/system volumes under its lease. */
-    if (r->drive>=3) {
-        int fixed=pt_format_drive(r->drive,write!=0,r);
-        if (fixed!=-ENOENT) {
-            if(fixed==1) { term_write(&((struct native_terminal *)ctx)->app,_("Restart the computer to use the new drive\n"));return 0; }
-            return fixed;
-        }
-    }
-    if (!write && !r->generation) {
-        struct ciuki_media_state state={.version=CIUKI_MEDIA_VERSION,.size=sizeof(state)};
-        int e=device("/dev/media",MEDIA_GET_STATE,&state,sizeof(state)); if(e)return e;
-        r->generation=state.generation[r->drive];
-    }
-    return device("/dev/media",write ? MEDIA_FORMAT : MEDIA_GET_FORMAT,r,sizeof(*r));
-}
-static int net(void *ctx,struct ciuki_net_state *s) { (void)ctx; return device("/dev/net",NET_GET_STATE,s,sizeof(*s)); }
-static int mixer(void *ctx,struct ciuki_mixer_master *s) { (void)ctx; return device("/dev/mixer",MIXER_GET_MASTER,s,sizeof(*s)); }
-static int processes(void *ctx,void *s,unsigned bytes) { (void)ctx; int n=ciuki_proc_list(s,bytes); return n<0 ? -errno : n; }
-static int display(void *ctx,struct ciuki_display_info *s) { (void)ctx; return ciuki_display_query(s); }
 static int send(struct native_terminal *x,struct ciuki_message *m)
 {
     unsigned i; for(i=0;i<16 && x->pending[i].serial;i++) {} if(i==16)return -EAGAIN;
@@ -97,28 +64,6 @@ static int kill(void *ctx,uint32_t pid)
 { struct ciuki_message m; desk_message(&m,DESK_END_TASK,16); desk_put32(m.data+12,pid); return send(ctx,&m); }
 static int power(void *ctx,unsigned action)
 { struct ciuki_message m; desk_message(&m,DESK_TERMINAL_POWER,12); desk_put32(m.data+8,action); return send(ctx,&m); }
-/* G27: ATTRIB, LABEL, VOL and CHKDSK use the same calls as Files (syscall 98 and /dev/media). */
-static int attributes(void *ctx,const char *path,uint32_t value) { (void)ctx; return ciuki_set_attributes(path,value) ? -errno : 0; }
-static int label_get(void *ctx,unsigned drive,char out[33])
-{
-    (void)ctx; struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
-    int e=device("/dev/media",MEDIA_GET_LABEL,&r,sizeof(r)); if(!e)snprintf(out,33,"%s",r.label); return e;
-}
-static int label_set(void *ctx,unsigned drive,const char *label)
-{
-    (void)ctx; struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
-    if(strlen(label)>CIUKI_MEDIA_LABEL_MAX)return -EINVAL; strcpy(r.label,label);
-    return device("/dev/media",MEDIA_SET_LABEL,&r,sizeof(r));
-}
-static int space(void *ctx,unsigned drive,uint64_t *total,uint64_t *free_bytes)
-{
-    (void)ctx; struct ciuki_media_space sp={.version=CIUKI_MEDIA_VERSION,.size=sizeof(sp),.drive=drive};
-    int e=device("/dev/media",MEDIA_GET_SPACE,&sp,sizeof(sp)); if(e)return e;
-    *total=(uint64_t)sp.cluster_bytes*sp.total_clusters; *free_bytes=(uint64_t)sp.cluster_bytes*sp.free_clusters; return 0;
-}
-static int cwd(void *ctx,const char *path) { (void)ctx; return chdir(path) ? -errno : 0; }
-static time_t now(void *ctx) { (void)ctx; return time(NULL); }
-static int disktool(void *ctx,int n,char **a) { struct native_terminal *x=ctx; return term_disktool(&x->app,n,a); }
 static void quit(void *ctx) { struct native_terminal *x=ctx; x->app.quit=1; x->app.interrupted=1; du_window_close(&x->window); }
 static int close_request(struct du_window *w,void *ctx) { (void)w; quit(ctx); return 1; }
 /* G3: agree without interrupting the running command; END_SESSION(1) closes. */
@@ -181,10 +126,11 @@ int main(int argc,char **argv)
     struct native_terminal *x=calloc(1,sizeof(*x)); if(!x)return 1;
     if(du_window_open_resizable(&x->window,&x->ui,channel,TERM_WIDTH,TERM_HEIGHT,_("Terminal"),304,168)) { free(x); return 1; }
     du_help_topic(&x->ui, "terminal"); /* G15 */
-    struct term_host h={.fs=*fm_native_vfs(),.ctx=x,.net=net,.network_command=term_network_command,.mixer=mixer,.volume=volume,.processes=processes,.display=display,
-        .run=term_run_command,.registry=term_registry_command,.format=format,.launch=launch,.kill=kill,.power=power,.cwd=cwd,.now=now,.pump=pump,.quit=quit,
-        .attributes=attributes,.label_get=label_get,.label_set=label_set,.space=space,.disktool=disktool,
+    /* fx-sshcmd: the window-independent providers are shared with cmd (providers.c);
+     * the window adds the desktop requests (volume, launch, End Task, power, DOS Box). */
+    struct term_host h={.ctx=x,.volume=volume,.launch=launch,.kill=kill,.power=power,.pump=pump,.quit=quit,
         .dos_run=dos_run,.dos_poll=dos_poll};
+    term_native_providers(&h);
     if(term_attach(&x->app,&x->ui,&h)) { du_window_destroy(&x->window); free(x); return 1; }
     x->window.user=x; x->window.message=message; x->window.close_request=close_request;
     x->window.query_end_session=query_end_session;

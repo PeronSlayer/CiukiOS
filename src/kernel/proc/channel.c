@@ -714,10 +714,15 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
 
 /* Internal service connection: reuse duplex queues and description limits;
  * move the peer into the server without exposing a cross-process F2 syscall. */
-int channel_connect(struct process *client, struct process *server, int32_t fds[2])
+/* fx-sshcmd: bridge admits the console bridge (SERVICE_DESKTOP) between a
+ * REMOTE-session member and the console desktop of the same user, whose
+ * credentials differ (session, groups, interactive flag); the caller has
+ * checked security_service_allowed and the server's identity. */
+static int channel_connect_as(struct process *client, struct process *server, int32_t fds[2], bool bridge)
 {
     if (!security_process_live(client) || !security_process_live(server)) return -EACCES;
-    if (!security_same(client, server) && !security_system(client) && !security_system(server)) return -EACCES;
+    if (!security_same(client, server) && !security_system(client) && !security_system(server) &&
+        !(bridge && security_credential(client)->uid == security_credential(server)->uid)) return -EACCES;
     int slot=desktop_fd_slot(server,0);
     if(slot<0)return -EMFILE;
     int err=channel_pair(client,fds);if(err)return err;
@@ -740,6 +745,8 @@ int channel_connect(struct process *client, struct process *server, int32_t fds[
     client->fds[fds[1]]=(struct proc_fd){0};
     fds[1]=slot;return 0;
 }
+int channel_connect(struct process *client, struct process *server, int32_t fds[2])
+{ return channel_connect_as(client, server, fds, false); }
 
 int channel_peer_get(struct process *p, int32_t fd, struct security_peer *out)
 {
@@ -1113,7 +1120,8 @@ static int channel_security_frame(struct channel *c, unsigned side, const struct
      * SESSION_EVENT=9 (same-session DESKTOP); LOGON authorizes each route.
      * sec-user-04: AUTH (service 1) adds ENROLL_SOURCE=8 (LOGON) and LOGON
      * adds its ENROLL_SOURCE=10 relay (LOGON_UI). */
-    static const uint32_t max_op[]={0,8,9,14,0xffffffffu,10,0xffffffffu};
+    /* fx-sshcmd: service 7, the console bridge, defines its own operations (apps/desktop). */
+    static const uint32_t max_op[]={0,8,9,14,0xffffffffu,10,0xffffffffu,0xffffffffu};
     if (!h[4] || h[4]>max_op[c->service]) return -EOPNOTSUPP;
     bool first=!c->exchange;
     if (first) {
@@ -1253,7 +1261,7 @@ int channel_security_link(struct process *p, uint32_t operation, const struct ci
     struct process *server=security_service_server(in->service,cred->session_id);
     if (!server) return -ESRCH;
     uint32_t generation=security_role_generation(server);
-    int32_t fds[2]; err=channel_connect(p,server,fds);
+    int32_t fds[2]; err=channel_connect_as(p,server,fds,in->service==CIUKI_SECURITY_SERVICE_DESKTOP);
     if (err) return err;
     if (security_service_server(in->service,cred->session_id)!=server ||
         security_role_generation(server)!=generation || security_service_allowed(p,in->service)) {

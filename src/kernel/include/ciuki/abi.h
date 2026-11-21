@@ -1248,6 +1248,29 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
  * old stamps; wrap permanently disables caching for this boot. */
 #define CIUKI_SECURITY_REGISTRY_CACHE_QUERY 17u
 #define CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH 18u
+/* fx-sshcmd (docs/design/ssh-admin.md 5.7): the remote logon session. CREATE:
+ * a SYSTEM process of the SSH service lineage, credential_address the
+ * sessionless remote template, spawn_address an input ciuki_security_remote
+ * (peer text), result the new session id; one per connection. END: the
+ * creating connection, LOGON or PID 1 begins the end of session_id (SIGTERM,
+ * then SIGKILL after the grace); state returns ACTIVE/CLOSING/DEAD. QUERY:
+ * output_address/output_bytes a ciuki_security_remote; session_id 0 is the
+ * caller's own session (kind 0 when sessionless), another id needs an
+ * administrator, SYSTEM or a member; the record also names the ACTIVE console
+ * session and its user. SPAWN_REMOTE with session_id set starts the child as
+ * a member of that REMOTE session of the calling connection. The session
+ * also ends when its connection or its last process exits. */
+#define CIUKI_SECURITY_REMOTE_SESSION_CREATE 19u
+#define CIUKI_SECURITY_REMOTE_SESSION_END 20u
+#define CIUKI_SECURITY_REMOTE_SESSION_QUERY 21u
+#define CIUKI_SECURITY_SESSION_KIND_CONSOLE 1u
+#define CIUKI_SECURITY_SESSION_KIND_REMOTE 2u
+#define CIUKI_SECURITY_REMOTE_PEER_MAX 48u
+#define CIUKI_SECURITY_REMOTE_END_GRACE_MS 5000u
+/* At most this many REMOTE sessions at a time: the SSH service's own cap of
+ * authenticated session processes (apps/sshd/port/ciuki_port.h
+ * CIUKI_SSH_SESSIONS_MAX). */
+#define CIUKI_SECURITY_REMOTE_SESSION_MAX 4u
 #define CIUKI_SECURITY_LAUNCH_DESKTOP 1u
 #define CIUKI_SECURITY_LAUNCH_W32SRV 2u
 #define CIUKI_SECURITY_LAUNCH_PREPARING 1u
@@ -1278,6 +1301,9 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
 #define CIUKI_SECURITY_SERVICE_REGISTRY 4u
 #define CIUKI_SECURITY_SERVICE_LOGON 5u
 #define CIUKI_SECURITY_SERVICE_W32SRV 6u
+/* fx-sshcmd: the console bridge, served by the DESKTOP role of a console
+ * session; admitted: a member of a REMOTE session with that session's uid. */
+#define CIUKI_SECURITY_SERVICE_DESKTOP 7u
 #define CIUKI_SECURITY_SERVICE_BODY_MAX 8192u
 #define CIUKI_SECURITY_SERVICE_PENDING_MAX 8u
 #define CIUKI_SECURITY_SERVICE_FRAGMENT_MAX 192u
@@ -1376,6 +1402,22 @@ struct ciuki_security_console {
 /* Output-only on ACCOUNT's accepted endpoint: the peer is a live SYSTEM
  * member of the SSH service lineage. Allows only eligible PROFILE reads. */
 #define CIUKI_SECURITY_LINK_SSH_PROFILE 1u
+struct ciuki_security_remote {
+    uint32_t version;
+    uint32_t size;
+    uint32_t session_id;
+    uint32_t kind;
+    uint32_t uid;
+    uint32_t state;
+    uint32_t creator_pid;
+    uint32_t members;
+    uint32_t console_session_id;
+    uint32_t console_uid;
+    uint32_t started_ms_lo;
+    uint32_t started_ms_hi;
+    char peer[48];
+    uint32_t reserved[8];
+};
 struct ciuki_security_link {
     uint32_t version;
     uint32_t size;

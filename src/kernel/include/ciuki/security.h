@@ -40,8 +40,18 @@ int security_bootstrap_desktop(struct process *child);
 int proc_spawn_credential(uint32_t spawn, uint32_t session, uint32_t outer, uint32_t *pid);
 /* fx-ota ssh (review): the remote administrator session. */
 int security_credential_attach(struct process *p, const struct ciuki_credential *c);
-int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *c, uint32_t outer, uint32_t credential_va, uint32_t *pid,
-                      const char **why);
+int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *c, uint32_t outer, uint32_t credential_va, uint32_t session,
+                      uint32_t *pid, const char **why);
+/* fx-sshcmd (docs/design/ssh-admin.md 5.7): the REMOTE logon session.
+ * security_remote_profile: the committed profile of a remote administrator
+ * (OWNER's record in the native layout, else /Windows/Profiles/u<hex>).
+ * security_remote_join: makes a PREPARING child (already attached with the
+ * remote template) a member of REMOTE session id; caller must be the
+ * session's creating connection or its SYSTEM lineage. */
+int security_remote_profile(uint32_t uid, struct ciuki_security_profile *out, const char **why);
+int security_remote_join(struct process *child, const struct process *caller, uint32_t id, const char **why);
+/* 1 when id names a live (ACTIVE or CLOSING) REMOTE session. */
+bool security_remote_session(uint32_t id);
 /* The kernel's own account lookup (fs/owner_system.c, the ACCOUNT store
  * accounts.db): the record's ACCT_* flags and type. */
 #define SECURITY_ACCOUNT_ENABLED 1u /* ACCT_ENABLED, apps/accounts/accounts.h */
