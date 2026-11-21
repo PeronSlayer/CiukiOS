@@ -37,9 +37,9 @@ static struct w32_dib desktop;
  * every CreateRectRgn, CombineRgn, GetClipBox (4), SaveDC, IntersectClipRect
  * (3) or visible-region update (12) was a W32_VM_ALLOC/W32_VM_FREE pair
  * with a demand-zero fault (upd12a, Half-Life pid 23: 100-550 of each per
- * second during play, 430-735 faults per second). The heap keeps freed
- * blocks and segments (ntdll/heap.c RETAINED_FREE) and maps blocks at or
- * above its VirtualAlloc threshold privately. A private heap also keeps
+ * second during play, 430-735 faults per second). The heap (Wine 10.0's,
+ * ntdll/heap.c since fx-q3cpu) reuses freed blocks inside committed subheaps
+ * and maps blocks of 512 KiB and more privately. A private heap also keeps
  * GDI's blocks out of the program's HeapWalk/HeapValidate and accounting.
  * The choice is made once per process, so a block is always freed by the
  * allocator that made it; a process without HeapCreate (host fixtures)

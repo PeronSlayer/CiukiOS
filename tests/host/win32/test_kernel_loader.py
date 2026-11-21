@@ -30,7 +30,9 @@ class KernelLoaderTests(unittest.TestCase):
         subprocess.run([*flags,'-c',str(ROOT/'tests/host/win32/kernel_loader_bridge.c'),'-o',str(cls.bridge)],check=True)
         sdk=ROOT/'sdk/win32';objects=[cls.bridge]
         common=[*flags,'-DW32_HOST_MODEL','-DW32_KERNEL_MODEL','-ffreestanding','-fno-builtin',
-            '-I'+str(sdk/'include'),'-I'+str(ROOT/'tests/host/win32/adapter')]
+            '-I'+str(sdk/'include'),'-I'+str(ROOT/'tests/host/win32/adapter'),
+            # fx-q3cpu: Wine 10.0 heap.c through its glue.
+            '-I'+str(sdk/'ntdll/wine_heap'),'-I'+str(ROOT/'third_party/wine/ntdll/include')]
         sources=sorted((sdk/'ldr').glob('*.c'))+sorted((sdk/'ntdll').glob('*.c'))+sorted((sdk/'kernel32').glob('*.c'))+[
             sdk/'services/ciuki.c',sdk/'services/start.c',ROOT/'tests/host/win32/adapter/model.c',
             ROOT/'tests/host/win32/adapter/main.c',ROOT/'tests/host/win32/kernel_loader_main.c',ROOT/'tests/host/win32/kernel32_runtime.c']

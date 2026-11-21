@@ -1,0 +1,27 @@
+From dd22c706cc31b10f3db4e9929a09cbd3393f205b Mon Sep 17 00:00:00 2001
+From: Yuxuan Shui <yshui@codeweavers.com>
+Date: Tue, 29 Jul 2025 12:05:03 +0100
+Subject: [PATCH] ntdll: Fix inconsistency in LFH block size calculation during
+ realloc.
+
+For allocation, the block size calculation is snapped to block bin sizes, but
+for reallocation it is not. So the tail_size calculation will be wrong if the
+block size is not one of the bin sizes.
+
+This commit fixes it by also rounding up the block_size to bin sizes in
+heap_resize_block_lfh.
+---
+ dlls/ntdll/heap.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/dlls/ntdll/heap.c b/dlls/ntdll/heap.c
+--- a/dlls/ntdll/heap.c
++++ b/dlls/ntdll/heap.c
+@@ -2177,6 +2177,7 @@ static NTSTATUS heap_resize_block_lfh( struct block *block, ULONG flags, SIZE_T
+     if (ROUND_SIZE( *old_size, BLOCK_ALIGN - 1) != ROUND_SIZE( size, BLOCK_ALIGN - 1)) return STATUS_NO_MEMORY;
+     if (size >= *old_size) return STATUS_NO_MEMORY;
+ 
++    block_size = BLOCK_BIN_SIZE( BLOCK_SIZE_BIN( block_size ) );
+     block_set_flags( block, BLOCK_FLAG_USER_MASK & ~BLOCK_FLAG_USER_INFO, BLOCK_USER_FLAGS( flags ) );
+     block->tail_size = block_size - sizeof(*block) - size;
+     initialize_block( block, *old_size, size, flags );

@@ -49,6 +49,10 @@ static int runtime(void) {
     CHECK(!RtlEnterCriticalSection(cs) && cs->RecursionCount == 2);
     CHECK(!RtlLeaveCriticalSection(cs) && !RtlLeaveCriticalSection(cs) && !cs->OwningThread);
     host.services.free(0, cs, sizeof(*cs));
+    /* fx-q3cpu: Wine 10.0's heap makes the first heap the main process heap,
+     * which is never destroyed; the loader creates it first in a process. */
+    if (!host.peb.ProcessHeap) host.peb.ProcessHeap = RtlCreateHeap(HEAP_GROWABLE, 0, 0x100000, 0x10000, 0, 0);
+    CHECK(host.peb.ProcessHeap);
     void *heap = RtlCreateHeap(HEAP_GROWABLE | HEAP_FREE_CHECKING_ENABLED, 0, 65536, 4096, 0, 0);
     CHECK(heap);
     unsigned char *block = RtlAllocateHeap(heap, HEAP_ZERO_MEMORY, 31);

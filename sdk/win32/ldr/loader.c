@@ -1037,6 +1037,7 @@ int w32_ldr_thread_attach(struct w32_loader *l, struct w32_teb *teb) {
     RtlLeaveCriticalSection(&l->lock);
     return ok;
 }
+extern void w32_heap_thread_detach(void) __attribute__((weak));
 void w32_ldr_thread_detach(struct w32_loader *l, struct w32_teb *teb) {
     if (RtlEnterCriticalSection(&l->lock))
         return;
@@ -1059,6 +1060,11 @@ void w32_ldr_thread_detach(struct w32_loader *l, struct w32_teb *teb) {
         teb->ThreadLocalStoragePointer = 0;
     }
     RtlLeaveCriticalSection(&l->lock);
+    /* fx-q3cpu: Wine 10.0 LdrShutdownThread ends with heap_thread_detach:
+     * the exiting thread's Low Fragmentation Heap groups go back to their
+     * bins. Weak for the loader fixtures that link no heap. */
+    if (w32_heap_thread_detach && teb == NtCurrentTeb())
+        w32_heap_thread_detach();
 }
 /* Full teardown of a loader (host fixtures): detach, unmap every module and
  * drop the thread records. A process exit uses w32_ldr_process_detach. Only

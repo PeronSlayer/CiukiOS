@@ -62,6 +62,33 @@ NTSTATUS W32API NtAllocateVirtualMemory(void *process, void **base, ULONG zero_b
     *size = (ULONG)(end - a.address);
     return 0;
 }
+/* MEM_DECOMMIT/MEM_RELEASE in the calling process (fx-q3cpu: Wine 10.0's
+ * heap decommits subheap tails and releases subheaps and large blocks).
+ * MEM_RELEASE frees the whole reservation from its base and requires a zero
+ * size, as NT does. The kernel reports no extent: a decommit returns the page
+ * span it covered, a release the base it was given and a zero size. */
+NTSTATUS W32API NtFreeVirtualMemory(void *process, void **base, ULONG *size, ULONG type) {
+    if (process != (void *)(intptr_t)-1)
+        return STATUS_INVALID_HANDLE;
+    if (!base || !size)
+        return STATUS_ACCESS_VIOLATION;
+    if (type != W32_MEM_DECOMMIT && type != W32_MEM_RELEASE)
+        return STATUS_INVALID_PARAMETER_4;
+    ULONG address = W32_PTR(*base), bytes = *size;
+    if (type == W32_MEM_RELEASE && bytes)
+        return STATUS_INVALID_PARAMETER;
+    struct ciuki_w32_vm a = {.header = {1, sizeof(a), W32_VM_FREE, 0},
+                             .address = address, .bytes = bytes, .flags = type};
+    NTSTATUS s = transport(w32_ciuki_call(&a, sizeof(a)));
+    if (s)
+        return s;
+    if (type == W32_MEM_DECOMMIT && bytes) {
+        uint64_t end = ((uint64_t)address + bytes + 4095) & ~(uint64_t)4095;
+        *base = (void *)(uintptr_t)(address & ~4095u);
+        *size = (ULONG)(end - (address & ~4095u));
+    }
+    return 0;
+}
 NTSTATUS W32API NtClose(void *handle) {
     if (w32_nt_key_close(handle))
         return 0;

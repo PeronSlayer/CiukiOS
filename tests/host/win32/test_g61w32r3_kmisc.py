@@ -26,8 +26,12 @@ class KernelMisc(unittest.TestCase):
         self.assertIn(marker, result.stdout)
 
     def test_toolhelp_heap_walk_over_the_ntdll_heap(self):
-        self.build_run('toolhelp', ['tests/host/win32/hlutils/toolhelp_test.c', 'sdk/win32/services/bytes.c'],
-                       'PASS Heap32ListFirst/Next and Heap32First/Next', ['-DW32_HOST_MODEL'])
+        # fx-q3cpu round 2: the ntdll heap is Wine 10.0's (glue include paths, host NT VM model).
+        self.build_run('toolhelp', ['tests/host/win32/hlutils/toolhelp_test.c', 'sdk/win32/services/bytes.c',
+                                    'tests/host/win32/heap_host_vm.c'],
+                       'PASS Heap32ListFirst/Next and Heap32First/Next',
+                       ['-DW32_HOST_MODEL', '-I' + str(ROOT / 'sdk/win32/ntdll/wine_heap'),
+                        '-I' + str(ROOT / 'third_party/wine/ntdll/include')])
 
     def test_computer_name_registry_values_and_rules(self):
         self.build_run('computername', ['tests/host/win32/computername_test.c', 'sdk/win32/kernel32/computername.c',

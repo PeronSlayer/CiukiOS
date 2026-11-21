@@ -294,11 +294,14 @@ class CoreAmendmentTests(unittest.TestCase):
         out.mkdir(parents=True, exist_ok=True)
         program = out / 'critical'
         sources = [Path(__file__).with_name('critical_debug_test.c')] + [
-            ROOT / 'sdk/win32/ntdll' / (n + '.c') for n in ('rtl', 'heap', 'critical')]
+            ROOT / 'sdk/win32/ntdll' / (n + '.c') for n in ('rtl', 'heap', 'critical')] + [
+            ROOT / 'tests/host/win32/heap_host_vm.c']  # fx-q3cpu: Wine heap over the host NT VM model
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-DW32_HOST_MODEL',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                         '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include'),
+                        '-I' + str(ROOT / 'sdk/win32/ntdll/wine_heap'),
+                        '-I' + str(ROOT / 'third_party/wine/ntdll/include'),
                         *map(str, sources), '-o', str(program)], check=True, timeout=120)
         result = subprocess.run([program], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -492,7 +495,9 @@ def build_h1_ntdll(out):
     objects = []
     for i, source in enumerate(sources):
         obj = out / f'{i:02d}-{source.stem}.o'
-        subprocess.run(['clang', *flags, '-c', str(source), '-o', str(obj)], check=True, timeout=120)
+        heap = ['-I' + str(core / 'ntdll/wine_heap'), '-I' + str(core / 'ntdll/wine_heap/pe'),
+                '-I' + str(ROOT / 'third_party/wine/ntdll/include')] if source == core / 'ntdll/heap.c' else []
+        subprocess.run(['clang', *flags, *heap, '-c', str(source), '-o', str(obj)], check=True, timeout=120)
         objects.append(str(obj))
     subprocess.run(['llvm-rc', '/fo', str(out / 'version.res'), str(core / 'ntdll/version.rc')], check=True)
     image = out / 'ntdll.dll'

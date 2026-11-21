@@ -8,14 +8,14 @@
 #include "../../src/kernel/drivers/video/drm/frame_perf.h"
 volatile uint64_t g_ticks;
 static unsigned records;
-static char lines[32][256];
+static char lines[40][256];
 static uint32_t irq_save(void) { return 0; }
 static void irq_restore(uint32_t f) { (void)f; }
 static uint64_t per_ms(void) { return 1000; }
 void cpu_account(void) { }
 void klog_periodic(const char *format,...)
 {
-    assert(records<32);
+    assert(records<40);
     va_list args; va_start(args,format);
     int n=vsnprintf(lines[records++],256,format,args);
     va_end(args); assert(n>0 && n<256);
@@ -61,32 +61,37 @@ int main(void)
     for (unsigned i=0;i<3;i++) lease_perf_syscall(53,0,W32_COUNTER,0);
     lease_perf_syscall(53,1,W32_OBJECT,7);
     lease_perf_poll();assert(!records);
-    g_ticks=1100;lease_perf_poll();assert(records==6);
+    g_ticks=1100;lease_perf_poll();assert(records==7);
     assert(strstr(lines[0],"game_us=600000 desktop_us=70000 display_us=110000"));
     assert(strstr(lines[1],"syscalls=6 wall_ms=171 user_ms=6 kernel_ms=4 faults=1 barriers=4"));
     assert(strstr(lines[1],"reads=1 writes=1 seeks=1 flushes=1"));
     assert(strstr(lines[2],"last_leaf=q3config.cfg_unsafe"));
     assert(strstr(lines[3],"[3d] prof pid=53 samples=10 user=6 kernel=4 replaced=0 top=76012000:5,c0400000:3,"));
     assert(strstr(lines[3],"00401000:1") && strstr(lines[3],"c0123000:1"));
-    assert(strstr(lines[4],"[3d] tasks pid=53 other=0 top=g:quake3.e#159:6/1,g:quake3_e#160:0/3,"));
-    assert(strstr(lines[4],"d:desktop#48:1/1") && strstr(lines[4],"k:display-#76:0/1"));
+    /* fx-q3cpu: the same samples in 64-byte buckets. */
+    assert(strstr(lines[4],"[3d] prof64 pid=53 replaced=0 top=76012000:5,c0400000:3,"));
+    assert(strstr(lines[4],"00401200:1") && strstr(lines[4],"c0123440:1"));
+    assert(strstr(lines[5],"[3d] tasks pid=53 other=0 top=g:quake3.e#159:6/1,g:quake3_e#160:0/3,"));
+    assert(strstr(lines[5],"d:desktop#48:1/1") && strstr(lines[5],"k:display-#76:0/1"));
     /* Ties keep slot order: Render3D was seen before SetEvent-class 256.7. */
-    assert(!strcmp(lines[5],"[3d] ops pid=53 other=0 top=2.0:4/50,514.0:1/120,256.7:1/1"));
+    assert(!strcmp(lines[6],"[3d] ops pid=53 other=0 top=2.0:4/50,514.0:1/120,256.7:1/1"));
     assert(!lease_cpu.game && !lease_cpu.calls && !lease_cpu.leaf[0] && !lease_prof.samples && !lease_prof.ops[0].count);
     /* Bounded tables: 70 distinct pages and 20 operations in one window. */
     for (unsigned i=0;i<70;i++) lease_perf_sample(&a,true,i<<12);
     for (unsigned i=0;i<20;i++) lease_perf_syscall(53,0,W32_FILE,i);
     for (unsigned i=0;i<30;i++) lease_perf_syscall(53,0,0x80000000u,27); /* native call 27 */
-    g_ticks=2100;lease_perf_poll();assert(records==11); /* idle game still reported */
-    assert(strstr(lines[8],"samples=70 user=70 kernel=0 replaced=6 top="));
-    assert(strstr(lines[10],"[3d] ops pid=53 other=5 top=65535.27:31/0,"));
-    for (unsigned i=0;i<11;i++) assert(strlen(lines[i])<240);
+    g_ticks=2100;lease_perf_poll();assert(records==13); /* idle game still reported */
+    assert(strstr(lines[9],"samples=70 user=70 kernel=0 replaced=6 top="));
+    assert(strstr(lines[10],"[3d] prof64 pid=53 replaced=0 top="));
+    assert(strstr(lines[12],"[3d] ops pid=53 other=5 top=65535.27:31/0,"));
+    for (unsigned i=0;i<13;i++) assert(strlen(lines[i])<240);
     lease_perf_end(76);assert(lease_cpu.active);
     lease_perf_fault(53);lease_perf_end(77);assert(!lease_cpu.active);
     lease_perf_fault(53);lease_perf_charge(&a,999);lease_perf_sample(&a,true,0x400000u);
-    g_ticks=2110;lease_perf_poll();assert(records==16 && strstr(lines[11],"ended=1"));
-    assert(strstr(lines[13],"samples=0 user=0 kernel=0 replaced=0 top=-"));
-    lease_perf_poll();assert(records==16);
+    g_ticks=2110;lease_perf_poll();assert(records==19 && strstr(lines[13],"ended=1"));
+    assert(strstr(lines[15],"samples=0 user=0 kernel=0 replaced=0 top=-"));
+    assert(!strcmp(lines[16],"[3d] prof64 pid=53 replaced=0 top=-"));
+    lease_perf_poll();assert(records==19);
     lease_perf_begin(54,9,78,43);assert(!lease_cpu.calls && !lease_cpu.faults);
     lease_perf_path(54,W32_F_OPEN,0,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
     assert(strlen(lease_cpu.leaf)==47);
@@ -102,9 +107,15 @@ int main(void)
     for (unsigned i=0;i<3;i++) lease_perf_vm(54,W32_VM_FREE,W32_MEM_RELEASE,0x00700000u,0,0);
     lease_perf_vm(54,W32_VM_ALLOC,rc,0,4096,(int32_t)0xc0000017u);
     lease_perf_vm(7,W32_VM_ALLOC,rc|W32_MEM_TOP_DOWN,0,4096,0); /* another process */
-    g_ticks=3200;lease_perf_poll();assert(records==23);
-    assert(!strcmp(lines[22],"[3d] vm pid=54 runtime=3 commit=2 reserve=1 app=2 release=3 decommit=2 failed=1 "
+    g_ticks=3200;lease_perf_poll();assert(records==27);
+    assert(!strcmp(lines[26],"[3d] vm pid=54 runtime=3 commit=2 reserve=1 app=2 release=3 decommit=2 failed=1 "
                               "page=6 small=1 large=1 alloc_kib=1112"));
-    g_ticks=4300;lease_perf_poll();assert(records==28 && strstr(lines[27],"[3d] ops pid=54")); /* no VM call: no vm record */
-    puts("Exclusive 3D: frame windows, zero-frame/stall intervals, CPU groups, syscall/PF/barrier attribution, revocation, page/task/operation profile and bounded records PASS");
+    g_ticks=4300;lease_perf_poll();assert(records==33 && strstr(lines[32],"[3d] ops pid=54")); /* no VM call: no vm record */
+    /* fx-q3cpu: one page, two 64-byte functions: one prof entry, two prof64 entries. */
+    struct task q={.id=161,.name="quake3.exe",.process=&(struct process){.pid=54}};
+    lease_perf_sample(&q,true,0x76013044u);lease_perf_sample(&q,true,0x7601307cu);lease_perf_sample(&q,true,0x76013080u);
+    g_ticks=5400;lease_perf_poll();assert(records==39);
+    assert(strstr(lines[35],"samples=3 user=3 kernel=0 replaced=0 top=76013000:3"));
+    assert(!strcmp(lines[36],"[3d] prof64 pid=54 replaced=0 top=76013040:2,76013080:1"));
+    puts("Exclusive 3D: frame windows, zero-frame/stall intervals, CPU groups, syscall/PF/barrier attribution, revocation, page/64-byte/task/operation profile and bounded records PASS");
 }

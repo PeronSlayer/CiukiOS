@@ -35,7 +35,10 @@ class StartupCostTests(unittest.TestCase):
             subprocess.run(['clang', '-std=c17', '-DW32_HOST_MODEL', '-ffreestanding', '-fno-builtin',
                             '-Wall', '-Wextra', '-Werror', '-pthread', *flags,
                             '-I' + str(sdk / 'include'), '-I' + str(ROOT / 'src/kernel/include'),
-                            '-I' + str(ROOT / 'tests/host/win32'), *map(str, sources),
+                            '-I' + str(ROOT / 'tests/host/win32'),
+                            # fx-q3cpu: Wine 10.0 heap.c through its glue.
+                            '-I' + str(sdk / 'ntdll/wine_heap'), '-I' + str(ROOT / 'third_party/wine/ntdll/include'),
+                            *map(str, sources),
                             '-Wl,--wrap=w32_pe_parse,--wrap=w32_pe_copy_image',
                             '-Wl,--wrap=w32_pe_validate,--wrap=w32_pe_relocate',
                             '-o', str(program)], check=True)

@@ -3,7 +3,11 @@
  * kernel snapshot service and the heap pages are faked.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "../../../../sdk/win32/ntdll/heap.c"
+#define heap_lock k32_heaplist_lock     /* Wine heap.c has static heap_lock/heap_unlock too */
+#define heap_unlock k32_heaplist_unlock
 #include "../../../../sdk/win32/kernel32/heaplist.c"
+#undef heap_lock
+#undef heap_unlock
 #define snapshot k32_toolhelp_snapshot
 #define entry k32_toolhelp_entry
 #define process k32_toolhelp_process
@@ -44,14 +48,16 @@ int32_t w32_ciuki_call(void *record, uint32_t size) {
   snapshots_open++;
   return 0;
 }
-static void *map_pages(void *o, uint32_t n) {
-  (void)o; uint32_t bytes = (n + 4095) & ~4095u; void *p = aligned_alloc(4096, bytes);
-  if (p) memset(p, 0, bytes); return p;
-}
-static void unmap_pages(void *o, void *p, uint32_t n) { (void)o; (void)n; free(p); }
-static struct w32_services services = {.alloc = map_pages, .free = unmap_pages};
+/* fx-q3cpu round 2: the heap is Wine 10.0's; its virtual memory comes from
+ * the host NT model (tests/host/win32/heap_host_vm.c), its lock is a single-
+ * threaded stand-in, its TEB a static one. */
+static struct w32_services services;
 const struct w32_services *w32_get_services(void) { return &services; }
-NTSTATUS W32API RtlInitializeCriticalSection(RTL_CRITICAL_SECTION *c) { (void)c; return 0; }
+_Thread_local struct w32_teb *w32_model_teb;
+NTSTATUS W32API RtlInitializeCriticalSectionAndSpinCount(RTL_CRITICAL_SECTION *c, ULONG s) {
+  memset(c, 0, sizeof(*c)); c->LockCount = -1; c->SpinCount = s; return 0;
+}
+NTSTATUS W32API RtlDeleteCriticalSection(RTL_CRITICAL_SECTION *c) { (void)c; return 0; }
 NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *c) { (void)c; return 0; }
 NTSTATUS W32API RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *c) { (void)c; return 0; }
 void W32API RtlRaiseStatus(NTSTATUS s) { printf("FAIL raise %lx\n", (unsigned long)s); exit(1); }
@@ -71,6 +77,8 @@ static int walk(HANDLE heap, unsigned *busy, unsigned *freed, const void *want, 
   return error == 18 ? found + 1 : -3;
 }
 int main(void) {
+  static struct w32_teb teb;
+  w32_model_teb = &teb;
   HANDLE def = GetProcessHeap();
   CHECK(def && GetProcessHeap() == def);
   HANDLE second = HeapCreate(0, 4096, 0), third = HeapCreate(HEAP_GROWABLE, 0, 0);
@@ -118,7 +126,10 @@ int main(void) {
   CHECK(busy < before_busy);
   struct w32_heap_entry w = {0};
   unsigned direct_busy = 0, direct_free = 0;
-  while (!RtlWalkHeap(def, &w)) { if (w.Flags & 2) continue; if (w.Flags & 1) direct_busy++; else direct_free++; }
+  while (!RtlWalkHeap(def, &w)) {
+    if (w.Flags & (W32_HEAP_ENTRY_REGION | W32_HEAP_ENTRY_UNCOMMITTED)) continue;
+    if (w.Flags & W32_HEAP_ENTRY_BUSY) direct_busy++; else direct_free++;
+  }
   CHECK(direct_busy == busy && direct_free == freed);
   /* Refusals: unknown or destroyed heap id, another pid, short entry, a block that went away. */
   struct heap_entry e = {.size = sizeof(e)};

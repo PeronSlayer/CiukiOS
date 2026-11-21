@@ -159,6 +159,8 @@ int main(int argc,char **argv){
     CHECK(mem.total_phys==64*1048576&&mem.avail_phys<=mem.total_phys&&mem.total_pagefile==mem.total_phys);
     MEMORYSTATUSEX mx={.length=sizeof(mx)};CHECK(GlobalMemoryStatusEx(&mx)&&mx.total_phys==mem.total_phys&&mx.avail_phys<=mx.total_phys);
     CHECK(w32_shim_list("heap-zero@1,heap-pad@1(16)",&w32_shims));
+    /* fx-q3cpu: Wine 10.0's heap keeps the first heap as the main process heap (never destroyed); the loader makes it first. */
+    CHECK(RtlCreateHeap(HEAP_GROWABLE,0,0x100000,0x10000,0,0));
     void *heap=RtlCreateHeap(HEAP_GROWABLE|HEAP_TAIL_CHECKING_ENABLED,0,0,0,0,0);CHECK(heap);
     unsigned char *p=RtlAllocateHeap(heap,0,8);CHECK(p&&RtlSizeHeap(heap,0,p)==8);for(unsigned i=0;i<8;i++)CHECK(!p[i]);
     memset(p,0x5a,24);CHECK(RtlValidateHeap(heap,0,p));CHECK(RtlFreeHeap(heap,0,p));

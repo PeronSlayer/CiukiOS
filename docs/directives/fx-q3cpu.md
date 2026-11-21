@@ -26,3 +26,37 @@ syscalls=` (~1300-1500/s), `[win32] activity` per thread.
 4. Model the result on the T23 cost model and in host tests (tests/host/test_mesa_savage.py, test_q3perf3,
    test_render3d, Win32 opengl tests); report the expected timedemo fps and the hardware procedure for the lead
    (games.q3 self-test; records to read). docs/validation/fx-q3cpu.md, report build/codex/fx-q3cpu-report.md.
+
+## Lead decisions on round 1 (2026-11-21 15:10) — round 2: reach the target
+
+Round 1 is committed (77a819016) and merged in wt/beta-img53L. The projection (22-25 fps) is below the >= 40 fps
+target; continue until the cost model reaches it (owner rule: nothing half-done).
+1. Heap: sdk/win32/ntdll/heap.c is an original reimplementation of an upstream component; owner rule (2026-11-16,
+   complete integration, no micro-fixes): port Wine's ntdll heap (heap.c of the Wine version the tree already pins
+   for its other Wine DLLs — say which) as a whole, with only the platform glue (virtual memory, locking, debug
+   flags), listing every change to the upstream file. Wine's own block choice replaces first-fit; keep the oracle
+   tests as diagnostics of behaviour (allocation success, alignment, HeapSize/HeapReAlloc/HeapWalk semantics), not of
+   identical block choice. Full win32 suites (kernel32, user32, gdi32, the Half-Life, Worms and installer replays
+   that exist) must stay green.
+2. Render3D submits (10.4 ms per frame, 28 submits): profile every step of one submit on the T23 cost model (user
+   copy, verifier, DRM savage cmdbuf emission, fences, system calls, display-worker wake-ups) against the Linux savage
+   DRM ioctl path (savage_bci_cmdbuf / savage_state.c, same verifier) and Mesa savage's flush policy
+   (savage_ioctl.c: why 28 flushes per frame; Linux's command buffer size and flush triggers). Copy upstream's
+   behaviour faithfully (driver rules 2-3): the same flush points, the same buffer size, no extra copies or
+   wake-ups in the CiukiOS glue. The shadow status page stays out of scope until the first agp=1 hardware run.
+3. Approved: 64-byte profile buckets in the kernel profiler (or a finer histogram for the hot pages) so the next
+   hardware run names the hot functions; record format in docs/validation/fx-q3cpu.md and the netlog line.
+4. Wine msvcrt memmove/memset: if the pinned Wine version has optimized versions upstream, nothing to do; if the
+   DLL is pinned to an older build, say which upstream version adds them (no hand-written replacement).
+5. Run the complete test_render3d.py (split it into cases if the tool limit stops it). Delete build/codex/q3cpu and
+   build/codex/mesa-sdk investigation files when you no longer need them. Native Mesa assembly stays off.
+6. Updated projection with figures, docs/validation/fx-q3cpu.md, report build/codex/fx-q3cpu-report.md with the
+   hardware procedure (timedemo before/after, the new profile lines).
+
+## Trial-machine measurement of round 1 (upd12m bc230d58, 2026-11-21 16:20, agp=0)
+
+timedemo `td_fps=27.1` (1346 frames; was 20.0 on d44cde08), menu 23 fps; `[3d] feed side=cpu` throughout. A typical
+second: `[3d] cpu game_us=524024 desktop_us=42846 display_us=293265`, `[3d] second frames=29 avg_us=35030
+max_us=53309`, `[3d] gpu busy_us=511354 bound=cpu`, `[3d] calls syscalls=1893 user_ms=484 kernel_ms=74`. The display
+worker (Render3D submits) costs ~10 ms per frame on the hardware too: item 2 of round 2 is confirmed as the main
+fixed cost. Calibrate the cost model on these figures.

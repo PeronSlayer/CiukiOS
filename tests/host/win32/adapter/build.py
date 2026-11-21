@@ -28,7 +28,10 @@ def build(out, main=None, windows=True, extra_sources=(), extra_flags=()):
         objects=[]
         for source in sources:
             obj=directory/(source.stem+'.o')
-            run(['clang','--target='+target,*common,'-fno-pic','-fno-pie','-c',source,'-o',obj]);objects.append(obj)
+            # fx-q3cpu: Wine 10.0 heap.c through its glue (scripts/win32/builtins.py).
+            heap=['-I'+str(CORE/'ntdll/wine_heap'),'-I'+str(CORE/'ntdll/wine_heap/pe'),
+                  '-I'+str(ROOT/'third_party/wine/ntdll/include')] if source==CORE/'ntdll/heap.c' else []
+            run(['clang','--target='+target,*common,*heap,'-fno-pic','-fno-pie','-c',source,'-o',obj]);objects.append(obj)
         run(['llvm-ar','rcs',directory/'libw32core.a',*objects])
         if target.endswith('linux-gnu'):
             for source in [ADAPTER/'linux.c',ADAPTER/'start.S',main or ADAPTER/'main.c', *extra_sources]:
@@ -40,7 +43,10 @@ def build(out, main=None, windows=True, extra_sources=(), extra_flags=()):
             run(['llvm-rc','/fo',directory/'version.res',CORE/'ntdll/version.rc'])
             run(['lld-link','/machine:x86','/dll','/noentry','/nodefaultlib','/safeseh:no','/base:0x70000000',
                  '/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no',
-                 '/def:'+str(exports),'/out:'+str(directory/'ntdll.dll'),*objects,directory/'version.res'])
+                 '/def:'+str(exports),
+                 # fx-q3cpu: test-only, the stub transport's live heap regions (adapter main.c).
+                 '/export:w32_stub_vm_regions',
+                 '/out:'+str(directory/'ntdll.dll'),*objects,directory/'version.res'])
             raw=(directory/'ntdll.dll').read_bytes();offset=int.from_bytes(raw[60:64],'little')
             manifest={'schema':1,'dlls':[{'name':'ntdll.dll','path':'ntdll.dll','base':0x70000000,
                 'size':int.from_bytes(raw[offset+80:offset+84],'little'),
@@ -66,11 +72,14 @@ def build_shim(directory):
 def build_model(out,main=None):
     out=Path(out);out.mkdir(parents=True,exist_ok=True)
     # The fail-closed transport stub: ntdll's NT native services (f5-20A)
-    # reach CIUKI_SYS_W32, which the H0 model answers with ENOSYS.
+    # reach CIUKI_SYS_W32, which the H0 model answers with ENOSYS, except
+    # the heap's W32_VM records (fx-q3cpu, over the model's page services).
     sources=sorted((CORE/'ldr').glob('*.c'))+sorted((CORE/'ntdll').glob('*.c'))+[CORE/'services/ciuki_stub.c']
     binary=out/'w32model'
     run(['clang','-DW32_HOST_MODEL','-ffreestanding','-fno-builtin','-fno-omit-frame-pointer',
          '-O1','-Wall','-Wextra','-Werror','-pthread','-I'+str(CORE/'include'),'-I'+str(ADAPTER),
+         # fx-q3cpu: Wine 10.0 heap.c through its glue (host libc headers).
+         '-I'+str(CORE/'ntdll/wine_heap'),'-I'+str(ROOT/'third_party/wine/ntdll/include'),
          '-I'+str(ROOT/'src/kernel/include'),
          *sources,ADAPTER/'model.c',main or ADAPTER/'main.c','-o',binary])
     return binary
@@ -98,7 +107,10 @@ def build_kernel32_runtime(out):
         CORE/'kernel32/apc.c',ADAPTER/'linux.c',ADAPTER/'start.S',ADAPTER/'kernel32_runtime.c']
     objects=[]
     for i,source in enumerate(sources):
-        obj=out/f'{i}.o';run(['clang',*flags,'-c',source,'-o',obj]);objects.append(obj)
+        # fx-q3cpu: Wine 10.0 heap.c through its glue (scripts/win32/builtins.py).
+        heap=['-I'+str(CORE/'ntdll/wine_heap'),'-I'+str(CORE/'ntdll/wine_heap/pe'),
+              '-I'+str(ROOT/'third_party/wine/ntdll/include')] if source==CORE/'ntdll/heap.c' else []
+        obj=out/f'{i}.o';run(['clang',*flags,*heap,'-c',source,'-o',obj]);objects.append(obj)
     program=out/'runtime'
     run(['ld.lld','-m','elf_i386','-static','--gc-sections','--entry=_start',
          '--image-base=0x60000000','-o',program,*objects])

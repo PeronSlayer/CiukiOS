@@ -1,27 +1,23 @@
-/* fx-q3cpu: the production ntdll heap finds a block's segment by binary
- * search in an address-sorted index (heap.c owner()), checks the physical
- * neighbours against that segment, and keeps the retained-free total as a
- * running sum. The allocation, coalescing and retention decisions must be
- * those of the previous heap (heap_oracle.c, commit cbe9ce787, list walk):
+/* fx-q3cpu round 2: the production heap (Wine 10.0 heap.c through
+ * sdk/win32/ntdll/heap.c) against the frozen previous CiukiOS heap
+ * (heap_oracle.c, commit cbe9ce787) as an oracle of behaviour, not of block
+ * choice (lead decision 2026-11-21 15:15, item 1):
  *
- *   differential: identical random operation streams on both heaps, with
- *     segments placed at random addresses (so index order differs from
- *     creation order); every result compared as (segment creation ordinal,
- *     offset in the segment), every map/unmap decision compared, foreign,
- *     interior and stale pointers rejected alike, RtlValidateHeap on both;
- *   scale: with hundreds of live segments (Quake III's process heap holds
- *     Mesa's texture images) the cost of a free no longer grows with the
- *     segment count ("timing" argument: non-sanitized build, ratio printed
- *     and bounded).
+ *   diagnostics: identical random streams of allocate, allocate-zeroed,
+ *     resize, resize-in-place-only and free on both heaps; for every live
+ *     block both heaps must agree on success, alignment (8 bytes or more),
+ *     HeapSize, the preserved prefix after a resize and zeroed bytes; a
+ *     foreign (zeroed) pointer is refused by both; every 4096 steps the walk
+ *     of each heap must report exactly the live blocks with their sizes and
+ *     RtlValidateHeap must pass;
+ *   timing ("timing" argument, i686 -O2, no sanitizer): ns per free+allocate
+ *     pair of small blocks while N 64-KiB-plus blocks are live (Quake III's
+ *     msvcrt heap holds Mesa's texture images; each was one segment of the
+ *     previous heap), printed for both heaps.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
-#define _DEFAULT_SOURCE
-#include "../../../sdk/win32/ntdll/heap.c"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/mman.h>
+#include "heap_host_vm.h"
+#include "heap_host_core.h"
 #include <time.h>
-struct ciuki_w32_compat w32_shims;
 void *W32API oracle_RtlCreateHeap(ULONG, void *, uint32_t, uint32_t, void *, void *);
 void *W32API oracle_RtlDestroyHeap(void *);
 void *W32API oracle_RtlAllocateHeap(void *, ULONG, uint32_t);
@@ -29,222 +25,232 @@ BOOLEAN W32API oracle_RtlFreeHeap(void *, ULONG, void *);
 void *W32API oracle_RtlReAllocateHeap(void *, ULONG, void *, uint32_t);
 uint32_t W32API oracle_RtlSizeHeap(void *, ULONG, const void *);
 BOOLEAN W32API oracle_RtlValidateHeap(void *, ULONG, const void *);
-NTSTATUS W32API RtlInitializeCriticalSection(RTL_CRITICAL_SECTION *c) { (void)c; return 0; }
-NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *c) { (void)c; return 0; }
-NTSTATUS W32API RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *c) { (void)c; return 0; }
-void W32API RtlRaiseStatus(NTSTATUS s) {
-  printf("FAIL raise %lx\n", (unsigned long)s);
-  exit(1);
-}
+NTSTATUS W32API oracle_RtlWalkHeap(void *, struct w32_heap_entry *);
 #define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
-
-/* An arena of fixed slots; a map takes a slot chosen by the arena's own
- * generator, so segment addresses are scattered and unordered. */
-#define SLOT (1u << 20)
-#define SLOTS 768u
-#define MAPS 8192u
-struct arena {
-  uint8_t *base;
-  uint8_t used[SLOTS];
-  uint64_t rng;
-  int scatter;
-  struct { uint8_t *p; uint32_t bytes; int live, excluded; } maps[MAPS];
-  unsigned nmaps, unmaps;
+static unsigned lcg(uint64_t *s) {
+    *s = *s * 6364136223846793005ull + 1442695040888963407ull;
+    return (unsigned)(*s >> 33);
+}
+#define LIVE 512u
+struct side {
+    void *heap;
+    uint8_t *p[LIVE];
+    void *(W32API *alloc)(void *, ULONG, uint32_t);
+    BOOLEAN(W32API *release)(void *, ULONG, void *);
+    void *(W32API *resize)(void *, ULONG, void *, uint32_t);
+    uint32_t(W32API *size)(void *, ULONG, const void *);
+    BOOLEAN(W32API *validate)(void *, ULONG, const void *);
+    NTSTATUS(W32API *walk)(void *, struct w32_heap_entry *);
 };
-static struct arena new_arena, old_arena;
-static unsigned lcg(uint64_t *s) { *s = *s * 6364136223846793005ull + 1442695040888963407ull; return (unsigned)(*s >> 33); }
-static void *arena_map(struct arena *a, uint32_t n) {
-  uint32_t bytes = (n + 4095) & ~4095u;
-  CHECK(bytes <= SLOT && a->nmaps < MAPS);
-  unsigned i = a->scatter ? lcg(&a->rng) % SLOTS : 0;
-  for (unsigned k = 0; k < SLOTS && a->used[i]; k++)
-    i = (i + 1) % SLOTS;
-  CHECK(!a->used[i]);
-  a->used[i] = 1;
-  uint8_t *p = a->base + (size_t)i * SLOT;
-  CHECK(!mprotect(p, SLOT, PROT_READ | PROT_WRITE));
-  memset(p, 0, bytes);
-  a->maps[a->nmaps].p = p; a->maps[a->nmaps].bytes = bytes; a->maps[a->nmaps].live = 1;
-  a->maps[a->nmaps].excluded = 0;
-  a->nmaps++;
-  return p;
-}
-static void arena_unmap(struct arena *a, void *p, uint32_t n) {
-  (void)n;
-  size_t i = ((uint8_t *)p - a->base) / SLOT;
-  CHECK((uint8_t *)p == a->base + i * SLOT && a->used[i]);
-  a->used[i] = 0;
-  for (unsigned k = a->nmaps; k--;)
-    if (a->maps[k].live && a->maps[k].p == p) { a->maps[k].live = 0; break; }
-  a->unmaps++;
-  /* Released memory faults on any later access (use after release). */
-  madvise(p, SLOT, MADV_DONTNEED);
-  CHECK(!mprotect(p, SLOT, PROT_NONE));
-}
-static void *new_map(void *o, uint32_t n) { (void)o; return arena_map(&new_arena, n); }
-static void new_unmap(void *o, void *p, uint32_t n) { (void)o; arena_unmap(&new_arena, p, n); }
-static void *old_map(void *o, uint32_t n) { (void)o; return arena_map(&old_arena, n); }
-static void old_unmap(void *o, void *p, uint32_t n) { (void)o; arena_unmap(&old_arena, p, n); }
-static struct w32_services new_services = {.alloc = new_map, .free = new_unmap};
-static struct w32_services old_services = {.alloc = old_map, .free = old_unmap};
-const struct w32_services *w32_get_services(void) { return &new_services; }
-const struct w32_services *oracle_get_services(void) { return &old_services; }
-
-/* (creation ordinal among segment maps, offset); the heap header map and the
- * new heap's index arrays are not segments. */
-static void mark_index(struct heap *h) {
-  for (unsigned k = 0; k < new_arena.nmaps; k++)
-    if (new_arena.maps[k].p == (uint8_t *)h->index && new_arena.maps[k].live)
-      new_arena.maps[k].excluded = 1;
-}
-static void locate(struct arena *a, const void *p, long *ordinal, long *offset) {
-  *ordinal = -1; *offset = 0;
-  if (!p) return;
-  long n = 0;
-  for (unsigned k = 1; k < a->nmaps; k++) {
-    if (a->maps[k].excluded) continue;
-    if (a->maps[k].live && (const uint8_t *)p >= a->maps[k].p &&
-        (const uint8_t *)p < a->maps[k].p + a->maps[k].bytes) {
-      *ordinal = n; *offset = (const uint8_t *)p - a->maps[k].p; return;
+static uint32_t sizes[LIVE];
+static uint8_t tags[LIVE];
+/* HeapSize is exact on both heaps on i386 (the Wine side carries commit
+ * dd22c706, third_party/wine/ntdll/patches); wine_lfh_shrunk notes LFH
+ * blocks shrunk in place. */
+static uint8_t wine_lfh_shrunk[LIVE];
+/* On 64-bit host models only, an in-place LFH shrink can change bins
+ * (BLOCK_ALIGN 16, 8-byte header): bounded and counted there, exact on i386. */
+static unsigned host64_deviations;
+static int size_matches(struct side *s, int wine, unsigned i, uint32_t reported) {
+    (void)s;
+    if (reported == sizes[i])
+        return 1;
+    if (sizeof(void *) == 8 && wine && wine_lfh_shrunk[i] && reported > sizes[i] && reported - sizes[i] < 256) {
+        host64_deviations++;
+        return 1;
     }
-    n++;
-  }
-  CHECK(!"pointer outside every segment");
+    return 0;
 }
-static unsigned segment_unmaps(struct arena *a) {
-  unsigned n = 0;
-  for (unsigned k = 1; k < a->nmaps; k++) n += !a->maps[k].live && !a->maps[k].excluded;
-  return n;
+static void pattern(uint8_t *p, uint32_t n, uint8_t tag) {
+    for (uint32_t i = 0; i < n; i++)
+        p[i] = (uint8_t)(tag ^ i);
 }
-static unsigned segment_maps(struct arena *a) {
-  unsigned n = 0;
-  for (unsigned k = 1; k < a->nmaps; k++) n += !a->maps[k].excluded;
-  return n;
+static int has_pattern(const uint8_t *p, uint32_t n, uint8_t tag) {
+    for (uint32_t i = 0; i < n; i++)
+        if (p[i] != (uint8_t)(tag ^ i))
+            return 0;
+    return 1;
 }
-static uint32_t pick_size(uint64_t *rng) {
-  unsigned r = lcg(rng) % 100;
-  if (r < 55) return 1 + lcg(rng) % 256;            /* Mesa state, strings */
-  if (r < 80) return 256 + lcg(rng) % 8192;         /* vertex/index staging */
-  if (r < 93) return 8192 + lcg(rng) % 70000;       /* TNL conversion space */
-  if (r < 98) return 70000 + lcg(rng) % 300000;     /* texture images */
-  return 0x7f000u + lcg(rng) % 200000;              /* VirtualAlloc threshold */
-}
-#define LIVE 2048u
-static void differential(unsigned seed, int scatter, ULONG flags, unsigned steps) {
-  memset(new_arena.used, 0, sizeof(new_arena.used)); memset(old_arena.used, 0, sizeof(old_arena.used));
-  new_arena.nmaps = old_arena.nmaps = new_arena.unmaps = old_arena.unmaps = 0;
-  new_arena.scatter = old_arena.scatter = scatter;
-  new_arena.rng = old_arena.rng = seed;
-  void *hn = RtlCreateHeap(flags, 0, 0, 4096, 0, 0), *ho = oracle_RtlCreateHeap(flags, 0, 0, 4096, 0, 0);
-  CHECK(hn && ho);
-  mark_index(hn);
-  static void *pn[LIVE], *po[LIVE];
-  static uint32_t sz[LIVE];
-  memset(pn, 0, sizeof(pn)); memset(po, 0, sizeof(po));
-  uint64_t rng = seed * 2654435761u + 1;
-  for (unsigned step = 0; step < steps; step++) {
-    unsigned i = lcg(&rng) % LIVE, op = lcg(&rng) % 16;
-    if (op < 7 && !pn[i]) {
-      sz[i] = pick_size(&rng);
-      ULONG f = lcg(&rng) % 8 == 0 ? 8u /* HEAP_ZERO_MEMORY */ : 0u;
-      pn[i] = RtlAllocateHeap(hn, f, sz[i]); po[i] = oracle_RtlAllocateHeap(ho, f, sz[i]);
-      CHECK(!pn[i] == !po[i]);
-      if (pn[i]) { memset(pn[i], (int)i, sz[i] < 64 ? sz[i] : 64); memset(po[i], (int)i, sz[i] < 64 ? sz[i] : 64); }
-    } else if (op < 12 && pn[i]) {
-      CHECK(RtlFreeHeap(hn, 0, pn[i]) == oracle_RtlFreeHeap(ho, 0, po[i]));
-      /* A stale pointer (double free) is refused by both. */
-      if (lcg(&rng) % 64 == 0) CHECK(!RtlFreeHeap(hn, 0, pn[i]) && !oracle_RtlFreeHeap(ho, 0, po[i]));
-      pn[i] = po[i] = 0;
-    } else if (op < 14 && pn[i]) {
-      uint32_t n = pick_size(&rng);
-      ULONG f = lcg(&rng) % 6 == 0 ? 0x10u /* HEAP_REALLOC_IN_PLACE_ONLY */ : 0u;
-      void *qn = RtlReAllocateHeap(hn, f, pn[i], n), *qo = oracle_RtlReAllocateHeap(ho, f, po[i], n);
-      CHECK(!qn == !qo);
-      if (qn) { pn[i] = qn; po[i] = qo; sz[i] = n; }
-    } else if (op == 14 && pn[i]) {
-      CHECK(RtlSizeHeap(hn, 0, pn[i]) == oracle_RtlSizeHeap(ho, 0, po[i]));
-      /* Interior pointers are not blocks. */
-      if (sz[i] > 24) CHECK(!RtlFreeHeap(hn, 0, (uint8_t *)pn[i] + 16) && !oracle_RtlFreeHeap(ho, 0, (uint8_t *)po[i] + 16));
-    } else if (op == 15) {
-      /* A pointer into no segment of this heap. */
-      static uint64_t foreign[8];
-      CHECK(!RtlFreeHeap(hn, 0, &foreign[2]) && !oracle_RtlFreeHeap(ho, 0, &foreign[2]));
-      CHECK(RtlSizeHeap(hn, 0, &foreign[2]) == 0xffffffffu && oracle_RtlSizeHeap(ho, 0, &foreign[2]) == 0xffffffffu);
+/* The walk reports each live block once, with its requested size. Wine
+ * 10.0's heap_walk lists an LFH group as one busy block and not the small
+ * blocks inside it: on the Wine side a live block the walk does not list
+ * must be an LFH block (BLOCK_FLAG_LFH in its header). */
+static unsigned lfh_unlisted;
+static void walk_live(struct side *s, int wine) {
+    struct w32_heap_entry e;
+    memset(&e, 0, sizeof(e));
+    unsigned found = 0, live = 0, lfh = 0;
+    for (unsigned i = 0; i < LIVE; i++) {
+        live += !!s->p[i];
+        lfh += wine && s->p[i] && (s->p[i][-1] & 0x80);
     }
-    mark_index(hn);
-    if (pn[i]) {
-      long a, b, c, d;
-      locate(&new_arena, pn[i], &a, &b); locate(&old_arena, po[i], &c, &d);
-      if (a != c || b != d) { printf("FAIL step %u slot %u: new (%ld,%ld) old (%ld,%ld)\n", step, i, a, b, c, d); exit(1); }
+    while (!s->walk(s->heap, &e)) {
+        if (!(e.Flags & W32_HEAP_ENTRY_BUSY) || (e.Flags & W32_HEAP_ENTRY_REGION))
+            continue;
+        for (unsigned i = 0; i < LIVE; i++)
+            if (s->p[i] == e.DataAddress) {
+                CHECK(size_matches(s, wine, i, (uint32_t)e.DataSize));
+                found++;
+            }
     }
-    CHECK(segment_unmaps(&new_arena) == segment_unmaps(&old_arena));
-    CHECK(segment_maps(&new_arena) == segment_maps(&old_arena));
-    if (step % 4096 == 0) CHECK(RtlValidateHeap(hn, 0, 0) && oracle_RtlValidateHeap(ho, 0, 0));
-  }
-  /* Every live block: same place, same size. */
-  for (unsigned i = 0; i < LIVE; i++) {
-    if (!pn[i]) continue;
-    long a, b, c, d;
-    locate(&new_arena, pn[i], &a, &b); locate(&old_arena, po[i], &c, &d);
-    CHECK(a == c && b == d && RtlSizeHeap(hn, 0, pn[i]) == oracle_RtlSizeHeap(ho, 0, po[i]));
-  }
-  struct heap *h = hn;
-  unsigned live = 0;
-  for (struct segment *s = h->segments; s; s = s->next) live++;
-  CHECK(live == h->count);
-  for (unsigned k = 1; k < h->count; k++) CHECK((uintptr_t)h->index[k - 1] < (uintptr_t)h->index[k]);
-  ULONG kept = 0;
-  for (struct segment *s = h->segments; s; s = s->next)
-    if (s != h->initial && !s->first->used && !s->first->next) kept += s->bytes;
-  CHECK(kept == h->kept);
-  CHECK(RtlValidateHeap(hn, 0, 0) && oracle_RtlValidateHeap(ho, 0, 0));
-  CHECK(!RtlDestroyHeap(hn) && !oracle_RtlDestroyHeap(ho));
-  for (unsigned k = 0; k < new_arena.nmaps; k++) CHECK(!new_arena.maps[k].live);
-  for (unsigned k = 0; k < old_arena.nmaps; k++) CHECK(!old_arena.maps[k].live);
+    CHECK(wine ? found + lfh == live : found == live);
+    lfh_unlisted += lfh;
 }
-static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
-/* Free/alloc pairs of small blocks while SEGMENTS growth segments are live. */
-static double timed(int oracle, unsigned segments, unsigned pairs) {
-  void *(W32API *create)(ULONG, void *, uint32_t, uint32_t, void *, void *) = oracle ? oracle_RtlCreateHeap : RtlCreateHeap;
-  void *(W32API *alloc)(void *, ULONG, uint32_t) = oracle ? oracle_RtlAllocateHeap : RtlAllocateHeap;
-  BOOLEAN (W32API *release)(void *, ULONG, void *) = oracle ? oracle_RtlFreeHeap : RtlFreeHeap;
-  void *(W32API *destroy)(void *) = oracle ? oracle_RtlDestroyHeap : RtlDestroyHeap;
-  struct arena *a = oracle ? &old_arena : &new_arena;
-  memset(a->used, 0, sizeof(a->used)); a->nmaps = a->unmaps = 0; a->scatter = 1; a->rng = 7;
-  void *h = create(2, 0, 0, 4096, 0, 0);
-  static void *big[SLOTS], *small[256];
-  for (unsigned i = 0; i < segments; i++) CHECK((big[i] = alloc(h, 0, 100000)) != 0);
-  for (unsigned i = 0; i < 256; i++) CHECK((small[i] = alloc(h, 0, 16 + i)) != 0);
-  uint64_t rng = 3;
-  double t0 = now();
-  for (unsigned k = 0; k < pairs; k++) {
-    unsigned i = lcg(&rng) % 256;
-    CHECK(release(h, 0, small[i]));
-    CHECK((small[i] = alloc(h, 0, 16 + (lcg(&rng) % 4096))) != 0);
-  }
-  double t = (now() - t0) / pairs * 1e9;
-  destroy(h);
-  return t;
+static void diagnostics(void) {
+    struct side wine = {RtlCreateHeap(0, 0, 0, 0, 0, 0), {0}, RtlAllocateHeap, RtlFreeHeap, RtlReAllocateHeap,
+                        RtlSizeHeap, RtlValidateHeap, RtlWalkHeap};
+    struct side old = {oracle_RtlCreateHeap(HEAP_GROWABLE, 0, 0, 4096, 0, 0), {0}, oracle_RtlAllocateHeap,
+                       oracle_RtlFreeHeap, oracle_RtlReAllocateHeap, oracle_RtlSizeHeap, oracle_RtlValidateHeap,
+                       oracle_RtlWalkHeap};
+    CHECK(wine.heap && old.heap);
+    struct side *both[2] = {&wine, &old};
+    uint64_t seed = 0xc1c105;
+    uint64_t foreign[16] = {0};
+    unsigned in_place_agree = 0, in_place_differ = 0;
+    for (unsigned step = 1; step <= 120000; step++) {
+        unsigned i = lcg(&seed) % LIVE, r = lcg(&seed);
+        uint32_t n = r % 7 == 0 ? 1 + lcg(&seed) % (300 * 1024) : 1 + lcg(&seed) % 2048;
+        if (!wine.p[i]) {
+            ULONG flags = r % 5 == 0 ? HEAP_ZERO_MEMORY : 0;
+            for (unsigned k = 0; k < 2; k++) {
+                struct side *s = both[k];
+                s->p[i] = s->alloc(s->heap, flags, n);
+                CHECK(s->p[i] && !((uintptr_t)s->p[i] & 7) && s->size(s->heap, 0, s->p[i]) == n);
+                if (flags)
+                    for (uint32_t b = 0; b < n; b++)
+                        CHECK(!s->p[i][b]);
+            }
+            sizes[i] = n;
+            tags[i] = (uint8_t)r;
+            wine_lfh_shrunk[i] = 0;
+            pattern(wine.p[i], n, tags[i]);
+            pattern(old.p[i], n, tags[i]);
+        } else if (r % 3 == 0) {
+            ULONG flags = r % 4 == 0 ? HEAP_REALLOC_IN_PLACE_ONLY : r % 4 == 1 ? HEAP_ZERO_MEMORY : 0;
+            uint8_t *q[2];
+            for (unsigned k = 0; k < 2; k++) {
+                struct side *s = both[k];
+                uint32_t prior = s->size(s->heap, 0, s->p[i]);
+                int was_shrunk = !k && wine_lfh_shrunk[i];
+                q[k] = s->resize(s->heap, flags, s->p[i], n);
+                if (flags == HEAP_REALLOC_IN_PLACE_ONLY) {
+                    /* Either heap may refuse to move; a success never moves. */
+                    CHECK(!q[k] || q[k] == s->p[i]);
+                    if (!q[k]) {
+                        CHECK(size_matches(s, !k, i, s->size(s->heap, 0, s->p[i])) &&
+                              has_pattern(s->p[i], sizes[i], tags[i]));
+                        continue;
+                    }
+                }
+                if (!k) /* BLOCK_FLAG_LFH; a moved block is a fresh, exact one */
+                    wine_lfh_shrunk[i] = q[k] == s->p[i] && (was_shrunk || (n < sizes[i] && (q[k][-1] & 0x80)));
+                uint32_t want = sizes[i];
+                sizes[i] = n;
+                CHECK(q[k] && !((uintptr_t)q[k] & 7) && size_matches(s, !k, i, s->size(s->heap, 0, q[k])));
+                sizes[i] = want;
+                uint32_t kept = n < sizes[i] ? n : sizes[i];
+                CHECK(has_pattern(q[k], kept, tags[i]));
+                if (flags == HEAP_ZERO_MEMORY) {
+                    uint32_t from = kept;
+                    if (sizeof(void *) == 8 && was_shrunk && prior > from) /* see size_matches */
+                        from = prior < n ? prior : n;
+                    for (uint32_t b = from; b < n; b++)
+                        CHECK(!q[k][b]);
+                }
+            }
+            if (flags == HEAP_REALLOC_IN_PLACE_ONLY && (!q[0] || !q[1])) {
+                /* Diverging in-place decisions are block choice, not
+                 * behaviour: free both so the streams stay comparable. */
+                in_place_differ += !q[0] != !q[1];
+                in_place_agree += !q[0] == !q[1];
+                for (unsigned k = 0; k < 2; k++) {
+                    struct side *s = both[k];
+                    CHECK(s->release(s->heap, 0, q[k] ? q[k] : s->p[i]));
+                    s->p[i] = 0;
+                }
+                continue;
+            }
+            in_place_agree += flags == HEAP_REALLOC_IN_PLACE_ONLY;
+            for (unsigned k = 0; k < 2; k++) {
+                both[k]->p[i] = q[k];
+                pattern(q[k], n, tags[i]);
+            }
+            sizes[i] = n;
+        } else {
+            for (unsigned k = 0; k < 2; k++) {
+                struct side *s = both[k];
+                CHECK(has_pattern(s->p[i], sizes[i], tags[i]) && s->release(s->heap, 0, s->p[i]));
+                s->p[i] = 0;
+            }
+        }
+        if (step % 4096 == 0)
+            for (unsigned k = 0; k < 2; k++) {
+                struct side *s = both[k];
+                CHECK(!s->release(s->heap, 0, &foreign[8]) && s->size(s->heap, 0, &foreign[8]) == 0xffffffffu);
+                CHECK(s->validate(s->heap, 0, 0));
+                walk_live(s, !k);
+            }
+    }
+    for (unsigned i = 0; i < LIVE; i++)
+        for (unsigned k = 0; k < 2; k++)
+            if (both[k]->p[i])
+                CHECK(both[k]->release(both[k]->heap, 0, both[k]->p[i]));
+    CHECK(!RtlDestroyHeap(wine.heap) && !oracle_RtlDestroyHeap(old.heap));
+    printf("PASS fx-q3cpu Wine heap behaves as the previous heap: 120000 steps, in-place resizes agreed %u, "
+           "differed %u (block choice); LFH blocks not listed by the walk %u; 64-bit host LFH shrink deviations %u\n",
+           in_place_agree, in_place_differ, lfh_unlisted, host64_deviations);
+}
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + t.tv_nsec;
+}
+/* ns per free+allocate pair of small blocks with `images` large blocks live. */
+static double pair_ns(int wine, unsigned images) {
+    void *heap = wine ? RtlCreateHeap(0, 0, 0, 0, 0, 0) : oracle_RtlCreateHeap(HEAP_GROWABLE, 0, 0, 4096, 0, 0);
+    void *(W32API *alloc)(void *, ULONG, uint32_t) = wine ? RtlAllocateHeap : oracle_RtlAllocateHeap;
+    BOOLEAN(W32API *release)(void *, ULONG, void *) = wine ? RtlFreeHeap : oracle_RtlFreeHeap;
+    static void *big[1024], *small[256];
+    uint64_t seed = 7;
+    for (unsigned i = 0; i < images; i++)
+        CHECK((big[i] = alloc(heap, 0, 65536 + 4096 * (lcg(&seed) % 16))));
+    for (unsigned i = 0; i < 256; i++)
+        CHECK((small[i] = alloc(heap, 0, 16 + lcg(&seed) % 2000)));
+    double best = 1e30;
+    for (unsigned round = 0; round < 5; round++) {
+        uint64_t start = now_ns();
+        for (unsigned k = 0; k < 200000; k++) {
+            unsigned i = lcg(&seed) % 256;
+            CHECK(release(heap, 0, small[i]));
+            CHECK((small[i] = alloc(heap, 0, 16 + lcg(&seed) % 2000)));
+        }
+        double ns = (double)(now_ns() - start) / 200000;
+        if (ns < best)
+            best = ns;
+    }
+    for (unsigned i = 0; i < 256; i++)
+        CHECK(release(heap, 0, small[i]));
+    for (unsigned i = 0; i < images; i++)
+        CHECK(release(heap, 0, big[i]));
+    if (wine)
+        CHECK(!RtlDestroyHeap(heap));
+    else
+        CHECK(!oracle_RtlDestroyHeap(heap));
+    return best;
 }
 int main(int argc, char **argv) {
-  new_arena.base = mmap(0, (size_t)SLOT * SLOTS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  old_arena.base = mmap(0, (size_t)SLOT * SLOTS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  CHECK(new_arena.base != MAP_FAILED && old_arena.base != MAP_FAILED);
-  if (argc > 1 && !strcmp(argv[1], "timing")) {
-    unsigned counts[] = {16, 128, 600};
-    for (unsigned c = 0; c < 3; c++) {
-      double n = timed(0, counts[c], 200000), o = timed(1, counts[c], 200000);
-      printf("HEAP_SCALE segments=%u new_ns_per_pair=%.1f old_ns_per_pair=%.1f ratio=%.1f\n", counts[c], n, o, o / n);
-      if (counts[c] == 600) CHECK(o / n >= 3.0);
+    host_thread_begin();
+    host_peb.ProcessHeap = RtlCreateHeap(HEAP_GROWABLE, 0, 0x100000, 0x10000, 0, 0);
+    CHECK(host_peb.ProcessHeap);
+    if (argc == 2 && !strcmp(argv[1], "timing")) {
+        static const unsigned counts[] = {16, 128, 600};
+        for (unsigned c = 0; c < 3; c++) {
+            double old = pair_ns(0, counts[c]), wine = pair_ns(1, counts[c]);
+            printf("HEAP_TIMING live_large=%u previous_ns=%.0f wine_ns=%.0f ratio=%.1f\n", counts[c], old, wine,
+                   old / wine);
+        }
+        return 0;
     }
-    printf("PASS fx-q3cpu heap free cost independent of segment count\n");
+    diagnostics();
     return 0;
-  }
-  for (unsigned seed = 1; seed <= 6; seed++) {
-    differential(seed, seed & 1, 2 /* HEAP_GROWABLE */, 60000);
-  }
-  differential(11, 1, 2 | 0x20 /* HEAP_TAIL_CHECKING_ENABLED */, 20000);
-  differential(12, 1, 2 | 0x40 /* HEAP_FREE_CHECKING_ENABLED */, 20000);
-  printf("PASS fx-q3cpu heap matches the previous heap's decisions with a sorted segment index\n");
-  return 0;
 }

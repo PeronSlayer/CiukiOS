@@ -120,8 +120,10 @@ static BOOL heap_list(HANDLE h, struct heap_list_entry *out, BOOL first) {
 }
 BOOL W32API Heap32ListFirst(HANDLE h, struct heap_list_entry *p) { return heap_list(h, p, 1); }
 BOOL W32API Heap32ListNext(HANDLE h, struct heap_list_entry *p) { return heap_list(h, p, 0); }
-/* One block of the heap after `after` (NULL: the first), segments skipped. */
-static BOOL heap_block(HANDLE heap, DWORD pid, void *after, struct heap_entry *out) {
+/* One block of the heap after `after` (NULL: the first), regions skipped.
+ * RtlWalkHeap (Wine 10.0 heap_walk) finds its place from the previous
+ * entry's address and kind: a busy block's data or a free block's. */
+static BOOL heap_block(HANDLE heap, DWORD pid, void *after, BOOL after_busy, struct heap_entry *out) {
   if (!out || out->size < sizeof(*out)) {
     SetLastError(24);
     return 0;
@@ -137,30 +139,33 @@ static BOOL heap_block(HANDLE heap, DWORD pid, void *after, struct heap_entry *o
   struct w32_heap_entry w;
   w32_fill(&w, 0, sizeof(w));
   w.DataAddress = after;
+  w.Flags = after && after_busy ? W32_HEAP_ENTRY_BUSY : 0;
   for (;;) {
     NTSTATUS status = RtlWalkHeap(heap, &w);
     if (status) {
       SetLastError((ULONG)status == 0x8000001a ? 18 : RtlNtStatusToDosError(status));
       return 0;
     }
-    if (!(w.Flags & 2))   /* a segment record opens its blocks; only blocks are entries */
+    /* Region records open a subheap and the uncommitted range ends it;
+     * only blocks are entries. */
+    if (!(w.Flags & (W32_HEAP_ENTRY_REGION | W32_HEAP_ENTRY_UNCOMMITTED)))
       break;
   }
   *out = (struct heap_entry){.size = sizeof(*out), .handle = w.DataAddress,
                              .address = (uintptr_t)w.DataAddress, .block_size = w.DataSize,
-                             .flags = (w.Flags & 1) ? K32_LF32_FIXED : K32_LF32_FREE,
+                             .flags = (w.Flags & W32_HEAP_ENTRY_BUSY) ? K32_LF32_FIXED : K32_LF32_FREE,
                              .pid = GetCurrentProcessId(), .heap = (uintptr_t)heap};
   return 1;
 }
 BOOL W32API Heap32First(struct heap_entry *e, DWORD pid, uintptr_t heap) {
-  return heap_block((HANDLE)heap, pid, 0, e);
+  return heap_block((HANDLE)heap, pid, 0, 0, e);
 }
 BOOL W32API Heap32Next(struct heap_entry *e) {
   if (!e || e->size < sizeof(*e)) {
     SetLastError(24);
     return 0;
   }
-  return heap_block((HANDLE)e->heap, e->pid, (void *)e->address, e);
+  return heap_block((HANDLE)e->heap, e->pid, (void *)e->address, e->flags == K32_LF32_FIXED, e);
 }
 static int entry(HANDLE h, DWORD kind, BOOL first,
                  struct ciuki_w32_snapshot_entry *e) {
