@@ -9,6 +9,12 @@
  * SPDX-License-Identifier: MIT */
 #include "shell.h"
 #include "l10n.h"
+/* console_program.h (the bundled console programs) uses only shell_link.h's
+ * DESK_LINK_CONSOLE_* values; the rest of shell_link.h is the desktop
+ * protocol, which this program does not link. */
+#define CIUKI_SHELL_LINK_H
+enum { DESK_LINK_CONSOLE_DEFAULT, DESK_LINK_CONSOLE_CLOSE, DESK_LINK_CONSOLE_KEEP };
+#include "../../desktop/console_program.h"
 #include <ciuki/abi.h>
 #include <ciuki/proc.h>
 #include <ciuki/spawn.h>
@@ -69,6 +75,23 @@ int shell_run_program(struct shell *s, const char *name, int argc, char *argv[],
     if (e) {
         shell_printf(s, "%s: %s\n", name, e == ENOENT ? _("no such program in /WINDOWS/COMMAND or /Programs") : _("invalid program name"));
         return 127;
+    }
+    /* fx-sshcmd round 2: a Start menu program with its own window opens on
+     * the console desktop, through cmd's START and the same-user console
+     * bridge (apps/terminal/settings.c): refused there, with the reason, when
+     * nobody or another user is logged on at the console. The bundled
+     * console programs (console_program.h) and the command-line tools keep
+     * running in this session. */
+    if (!strncmp(path, "/Programs/", 10) && !desk_console_program_find(name)) {
+        if (argc > 1) { shell_printf(s, _("%s opens a window: it takes at most one file argument.\n"), name); return 2; }
+        char *start[] = {(char *)"cmd", (char *)"/C", (char *)"START", (char *)name, argc ? argv[0] : NULL, NULL};
+        shell_audit(s, "run %s on the console desktop", path);  /* l10n-ignore */
+        struct ciuki_spawn_fd fds[] = {{0, 0}, {1, 1}, {2, 2}};
+        ciuki_pid_t pid = ciuki_spawn(SHELL_COMMAND_DIR "/cmd", start, environ, fds, 3, CIUKI_SPAWN_NEW_GROUP);
+        if (pid < 0) { shell_printf(s, _("%s: cannot start: %s\n"), "cmd", ciuki_strerror(errno)); return 1; }
+        int status = 0;
+        if (wait_status((pid_t)pid, &status)) return 1;
+        return WIFEXITED(status) ? (int)WEXITSTATUS(status) : 128 + (int)WTERMSIG(status);
     }
     char *child_argv[SHELL_ARGS_MAX + 2];
     child_argv[0] = (char *)name;

@@ -258,7 +258,8 @@ static void h13_channels(struct rb_server *s,struct proc_thread *server,struct p
         struct process *p=users[w];struct proc_thread *t=threads[w];acting=t;struct ciuki_security_link out;
         /* SYSTEM-only services and unknown services: refused at CONNECT. */
         static const struct {uint32_t service;int e;} refused[]={{CIUKI_SECURITY_SERVICE_AUTH,-EPERM},
-            {CIUKI_SECURITY_SERVICE_OWNER,-EPERM},{CIUKI_SECURITY_SERVICE_LOGON,-EPERM},{0,-EINVAL},{7,-EINVAL},{0xffffffffu,-EINVAL}};
+            {CIUKI_SECURITY_SERVICE_OWNER,-EPERM},{CIUKI_SECURITY_SERVICE_LOGON,-EPERM},{0,-EINVAL},
+            {CIUKI_SECURITY_SERVICE_DESKTOP,-EACCES} /* fx-sshcmd: no console session of this user */,{8,-EINVAL},{0xffffffffu,-EINVAL}};
         for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++){
             CHECK(h13_connect(refused[i].service,&out)==refused[i].e);
             struct h13_state b;h13_snapshot(p,&b);

@@ -780,6 +780,30 @@ static void audit_operations(void)
     acct_service_close(&s); fake_destroy(&f);
     printf("fx-acc10 audit operations: one-selector UPDATE named by its selector (password, enable, type, rename), compound UPDATE stays update PASS\n");
 }
+/* fx-sshcmd (ssh-admin.md 5.4): the ACCOUNTS service authorizes on the
+ * kernel-retained credential's groups, never on its session kind. A member of
+ * a REMOTE logon session (session id 42, no console) that is an administrator
+ * lists every account and creates one exactly as the console administrator;
+ * a standard account in a REMOTE session is refused like at the console. */
+static void remote_session_admin(void)
+{
+    struct fake f; fake_init(&f); struct acct_service s;
+    fake_boot(&f,&s);
+    f.peers[1].subject.session_id=42; f.peers[2].subject.session_id=43;   /* REMOTE sessions of uid 1000 (admin) and 1001 */
+    struct acct_request q; struct acct_response r;
+    password(&s,1000,"","newpass12");
+    fake_request(&q,ACCT_LIST,0,0,NULL,NULL); assert(!fake_run(&s,1,&q,&r) && r.count>=3);
+    create_user(&s,"Remote",1,ACCT_STANDARD);
+    unsigned created=0; for(unsigned i=0;i<s.db.count;++i) created+=!strcmp(s.db.records[i].name,"Remote");
+    assert(created==1);
+    fake_request(&q,ACCT_CREATE,s.db.generation,0,"Denied","password1"); q.flags=1; q.groups=ACCT_STANDARD;
+    assert(fake_run(&s,2,&q,&r)==-EPERM);
+    f.peers[1].subject.session_id=0;   /* the sessionless round-1 remote credential keeps working */
+    fake_request(&q,ACCT_LIST,0,0,NULL,NULL); assert(!fake_run(&s,1,&q,&r));
+    f.peers[1].subject.session_id=1; f.peers[2].subject.session_id=1;
+    acct_service_close(&s); fake_destroy(&f);
+    puts("PASS fx-sshcmd: a REMOTE-session administrator lists and creates accounts as at the console; a standard REMOTE subject is refused");
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -818,6 +842,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[1],"round3-intent-bounds")) round3_intent_bounds();
     else if(!strcmp(argv[1],"h13")) h13_accounts();   /* sec-k08 */
     else if(!strcmp(argv[1],"audit-operations")) audit_operations();   /* fx-acc10 */
+    else if(!strcmp(argv[1],"remote-session-admin")) remote_session_admin();   /* fx-sshcmd */
     else assert(0);
     return 0;
 }

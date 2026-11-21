@@ -230,6 +230,14 @@ static int transfer(struct terminal *t,int move,struct matches *m,const char *ar
     if(j->state==FM_REPLACE) { fm_job_cancel(j); while(j->state==FM_RUNNING || j->state==FM_REPLACE)fm_job_step(j); }
     fm_job_destroy(j); free(j); return r;
 }
+/* fx-sshcmd round 2: one file copied or moved to a path (a folder or a new
+ * name) through COPY's own path (Files' copy job), for XCOPY. */
+int term_transfer_file(struct terminal *t,int move,const char *source,const char *destination)
+{
+    char *path=strdup(source); if(!path)return -ENOMEM;
+    char *paths[]={path}; struct matches m={.paths=paths,.count=1};
+    int r=transfer(t,move,&m,destination); free(path); return r;
+}
 static int number(const char *s,unsigned long max,unsigned long *v)
 { char *end; if(!*s || *s=='-')return -EINVAL; errno=0; *v=strtoul(s,&end,10); return *end || errno || *v>max ? -EINVAL : 0; }
 static int system_cmd(struct terminal *t,int n,char **a)
@@ -295,7 +303,7 @@ static int system_cmd(struct terminal *t,int n,char **a)
         static const char *const buttons[]={NC_("dialog:terminal-power","&Yes"),NC_("dialog:terminal-power","&No")};
         du_message(t->ui,50,_("Terminal"),equal(c,"REBOOT") ? _("Close programs and reboot CiukiOS?") : _("Close programs and shut down CiukiOS?"),DU_DLG_ICON_QUESTION,(const char *const[]){C_("dialog:terminal-power",buttons[0]),C_("dialog:terminal-power",buttons[1])},2,1,1); return 0;
     }
-    return -ENOSYS;
+    return -TERM_NOT_RECOGNIZED;
 }
 static const char help[]=
 N_("DIR/ls [path]          CD/cd [path|Computer]\n"
@@ -327,31 +335,64 @@ N_("DIR/ls [path]          CD/cd [path|Computer]\n"
 /* fx-bc-ax8: COMMAND.COM runs NAME, NAME.EXE or NAME.COM from the current
  * folder (or the path typed) with the command line's own redirection; the
  * image decides the personality (term_run_command). Other names keep the
- * built-in error. */
+ * built-in error.
+ * fx-sshcmd: then each folder of %PATH% in order, as cmd.exe searches the
+ * path for a name typed without a folder; a native program there has no
+ * extension (C:\WINDOWS\COMMAND\ciuki-update, C:\Programs\calc), so the
+ * bare name is tried first in a PATH folder. Without a PATH variable the
+ * console searches t->search_path; the window searches nothing. */
+static int run_found(struct terminal *t,int n,char **a,const char *path)
+{
+    char *argv[TERM_ARGS];for(int k=0;k<n && k<TERM_ARGS;k++)argv[k]=a[k];
+    argv[0]=(char *)path;return t->host.run(t,n,argv);
+}
 static int program(struct terminal *t,int n,char **a,int unknown)
 {
     const char *dot=strrchr(fm_basename(a[0]),'.');
     if(dot && !equal(dot,".EXE") && !equal(dot,".COM"))return unknown;
     static const char *const suffix[]={"",".EXE",".COM"};
+    char name[FM_PATH],path[FM_PATH];struct fm_meta meta;
     for(unsigned i=dot ? 0 : 1;i<3;i++) {
-        char name[FM_PATH],path[FM_PATH];struct fm_meta meta;
         if(snprintf(name,sizeof(name),"%s%s",a[0],suffix[i])>=(int)sizeof(name))return -ENAMETOOLONG;
         if(term_path(t,name,path) || !path[0] || t->host.fs.stat_path(t->host.fs.ctx,path,&meta) || meta.type!=FM_FILE)continue;
-        char *argv[TERM_ARGS];for(int k=0;k<n && k<TERM_ARGS;k++)argv[k]=a[k];
-        argv[0]=path;return t->host.run(t,n,argv);
+        return run_found(t,n,a,path);
+    }
+    const char *list=term_getenv(t,"PATH");
+    if(!list)list=t->search_path;
+    if(!list || strpbrk(a[0],"/\\:"))return unknown;
+    while(*list) {
+        const char *end=strchr(list,';'); size_t length=end ? (size_t)(end-list) : strlen(list);
+        if(length && length<FM_PATH/2) {
+            char folder[FM_PATH]; memcpy(folder,list,length); folder[length]=0;
+            for(unsigned i=0;i<3;i++) {
+                if(snprintf(name,sizeof(name),"%s\\%s%s",folder,a[0],suffix[i])>=(int)sizeof(name))break;
+                if(term_path(t,name,path) || !path[0] || t->host.fs.stat_path(t->host.fs.ctx,path,&meta) || meta.type!=FM_FILE)continue;
+                return run_found(t,n,a,path);
+            }
+        }
+        list+=length; if(*list==';')list++;
     }
     return unknown;
 }
 int term_command(struct terminal *t,const char *line)
 {
     if(strlen(line)>=DU_TEXT_MAX) { term_write(t,_("Command too long.\n")); return -E2BIG; }
-    char text[DU_TEXT_MAX]; strcpy(text,line); char *a[TERM_ARGS]; int n=term_parse(text,a),r=0;
+    char text[DU_TEXT_MAX]; strcpy(text,line); char *a[TERM_ARGS]; int n=term_parse(text,a),r=0,status=0,usage=0;
+    for(int i=1;i<n;i++)if(!strcmp(a[i],"/?"))usage=1;
     if(n<0)r=n;
     else if(!n)return 0;
+    /* fx-sshcmd: a remote-session command (ciuki-status, ciuki-update, ...)
+     * runs through the SSH session's own shell, output and exit code unchanged. */
+    else if(t->host.remote && t->host.remote(t,line,&status))r=status;
+    else if(usage && term_usage(t,a[0]))r=0;   /* COMMAND /? prints the command's help, as cmd.exe */
     else if(equal(a[0],"HELP")) { if(n!=1)r=-EINVAL; else term_write(t,_(help)); }
     else if(equal(a[0],"ECHO")) { for(int i=1;i<n;i++) { if(i>1)term_write(t," "); term_write(t,a[i]); } term_write(t,"\n"); }
     else if(equal(a[0],"VER")) { if(n!=1)r=-EINVAL; else term_write(t,_("CiukiOS native Terminal\nClassic computing, one woof at a time.\n")); }
-    else if(equal(a[0],"EXIT")) { if(n!=1)r=-EINVAL; else if(t->capture)r=-EPERM; else { t->quit=1; if(t->host.quit)t->host.quit(t->host.ctx); } }
+    else if(equal(a[0],"EXIT")) {   /* EXIT [code]: the code is the session's exit status (cmd.exe) */
+        unsigned long code=0;
+        if(n>2 || (n==2 && number(a[1],INT_MAX,&code)))r=-EINVAL; else if(t->capture)r=-EPERM;
+        else { t->quit=1; if(n==2) { t->errorlevel=(int)code; r=(int)code; } if(t->host.quit)t->host.quit(t->host.ctx); }
+    }
     else if(equal(a[0],"CLS") || equal(a[0],"clear")) {
         if(n!=1)r=-EINVAL; else if(!t->capture) { for(unsigned i=0;i<t->count;i++)free(t->lines[(t->first+i)%TERM_SCROLLBACK]); t->first=t->count=t->used=t->top=0; t->output_utf8_used=t->output_utf8_need=0; t->pending[0]=0; t->selection_a=t->selection_b=0; }
     }
@@ -372,7 +413,9 @@ int term_command(struct terminal *t,const char *line)
     }
     else if(equal(a[0],"MD") || equal(a[0],"mkdir") || equal(a[0],"RD") || equal(a[0],"rmdir")) {
         if(n!=2)r=-EINVAL; else { char path[FM_PATH]; r=term_path(t,a[1],path); if(!r && (!path[0] || fm_drive_root(path)))r=-EPERM;
-            if(!r)r=(equal(a[0],"MD") || equal(a[0],"mkdir")) ? t->host.fs.mkdir(t->host.fs.ctx,path) : t->host.fs.rmdir(t->host.fs.ctx,path); }
+            if(!r)r=(equal(a[0],"MD") || equal(a[0],"mkdir")) ? t->host.fs.mkdir(t->host.fs.ctx,path) : t->host.fs.rmdir(t->host.fs.ctx,path);
+            /* fx-sshcmd 7.3: cmd.exe's text and ERRORLEVEL 1 for a folder that exists (scripts treat it as done). */
+            if(r==-EEXIST && (equal(a[0],"MD") || equal(a[0],"mkdir"))) { term_printf(t,_("A subdirectory or file %s already exists.\n"),a[1]); r=1; } }
     }
     else if(equal(a[0],"TYPE") || equal(a[0],"cat") || equal(a[0],"DEL") || equal(a[0],"rm")) {
         if(n<2 && n==1 && t->in_data && (equal(a[0],"TYPE") || equal(a[0],"cat")))term_write(t,t->in_data);   /* standard input: TYPE < file, cmd | TYPE */
@@ -401,7 +444,12 @@ int term_command(struct terminal *t,const char *line)
         else r=term_lua(t,equal(a[0],"LUA") ? a[1] : a[0],n-(equal(a[0],"LUA") ? 2 : 1),a+(equal(a[0],"LUA") ? 2 : 1));
     }
     else if(term_extra(t,n,a,&r)) {}
-    else if((r=system_cmd(t,n,a))==-ENOSYS && t->host.run)r=program(t,n,a,r);
+    else if(term_admin(t,n,a,&r)) {}   /* fx-sshcmd: TASKLIST, TASKKILL, SYSTEMINFO, TZUTIL, ... */
+    else if((r=system_cmd(t,n,a))==-TERM_NOT_RECOGNIZED)r=t->host.run ? program(t,n,a,r) : r;
+    if(r==-TERM_NOT_RECOGNIZED) {
+        if(t->console) { term_printf(t,_("'%s' is not recognized as an internal or external command,\noperable program or batch file.\n"),a[0]); r=TERM_NOT_RECOGNIZED; }
+        else r=-ENOSYS;   /* the window's established text */
+    }
     if(r<0)term_printf(t,_("%s: %s (error %d)\n"),n>0 ? a[0] : _("Syntax"),term_strerror(-r),-r);
     if(t->ui)du_invalidate(t->ui,(struct du_rect){4,4,t->ui->canvas.width-8,t->ui->canvas.height-8}); return r;
 }

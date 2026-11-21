@@ -83,6 +83,18 @@ class Deploy:
         cmd = ["ssh", *self.ssh_base(), f"{a.user}@{a.host}", command]
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=check)
 
+    def make_remote_dir(self, folder: str) -> bool:
+        """fx-sshcmd 7.3: the session runs cmd, so the folder is made with MD;
+        "already exists" (cmd's ERRORLEVEL 1 with its message) is success. The
+        old remote shell has no MD (127): it gets the former `mkdir -p`, whose
+        result was always ignored (the folder is created by the trial setup)."""
+        r = self.ssh(f'MD "{folder}"', check=False)
+        if r.returncode == 0 or "already exists" in (r.stdout + r.stderr):
+            return True
+        if r.returncode == 127:
+            self.ssh(f"mkdir -p {folder}", check=False)
+        return False
+
     def scp(self, local: Path, remote: str):
         a = self.args
         opts = [o if o != "-p" else "-P" for o in self.ssh_base()]
@@ -166,7 +178,7 @@ class Deploy:
         self.step("package", part=part, path=str(package), target=target, version=header.get("version", "?"), bytes=len(data))
         # 2. push and stage
         remote = f"{a.remote_dir.rstrip('/')}/{package.name}"
-        self.ssh(f"mkdir -p {a.remote_dir}", check=False)
+        self.make_remote_dir(a.remote_dir)
         self.scp(package, remote)
         self.step("scp", remote=remote)
         before = self.parse_status(self.ssh("ciuki-update status").stdout)

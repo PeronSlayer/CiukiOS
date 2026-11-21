@@ -39,7 +39,12 @@ def call101(root):
     sec = _read(root, 'src/kernel/proc/security.c')
     body = _block(sec, 'int security_syscall(struct trap_frame *tf)', '\ndone:')
     body = body[body.index('switch (a.operation)'):]
-    return sorted(set(re.findall(r'case (CIUKI_SECURITY_\w+)', body)))
+    ops = set(re.findall(r'case (CIUKI_SECURITY_\w+)', body))
+    # fx-sshcmd: operations 19..21 (the REMOTE session) have their own dispatcher.
+    remote = _block(sec, 'static int remote_session_call(', '\n}\n')
+    ops |= set(re.findall(r'a->operation == (CIUKI_SECURITY_\w+)', remote))
+    ops |= {'CIUKI_SECURITY_REMOTE_SESSION_QUERY'} if '/* QUERY */' in remote else set()
+    return sorted(ops)
 
 
 def call99(root):
@@ -70,7 +75,7 @@ def call99_actions(root):
 def channel(root):
     """(service, operation) pairs: max_op bounds; servers' names where published."""
     abi = _read(root, 'src/kernel/include/ciuki/abi.h')
-    services = {int(v): n for n, v in re.findall(r'#define CIUKI_SECURITY_SERVICE_(AUTH|ACCOUNTS|OWNER|REGISTRY|LOGON|W32SRV) (\d+)u', abi)}
+    services = {int(v): n for n, v in re.findall(r'#define CIUKI_SECURITY_SERVICE_(AUTH|ACCOUNTS|OWNER|REGISTRY|LOGON|W32SRV|DESKTOP) (\d+)u', abi)}
     ch = _read(root, 'src/kernel/proc/channel.c')
     bounds = re.search(r'static const uint32_t max_op\[\]=\{([^}]*)\}', ch).group(1).split(',')
     bounds = [int(b.strip().rstrip('uU'), 0) for b in bounds]
@@ -267,8 +272,15 @@ MAP = {
                                                 'tests/host/security/registry_adapter_test.c::CIUKI_SECURITY_REGISTRY_CACHE_QUERY'),
         'CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH': ('SYSTEM role with a registry cache bit only; begin/commit pair, EBUSY while writing (fx-regcache)',
                                                   'tests/host/security/registry_adapter_test.c::CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH'),
-        'CIUKI_SECURITY_SPAWN_REMOTE': ('SYSTEM hops of the SSH service lineage only; sessionless Administrators+Users template of the authenticated uid; pipe-only fd map; audited (fx-ota ssh)',
+        'CIUKI_SECURITY_SPAWN_REMOTE': ('SYSTEM hops of the SSH service lineage only; sessionless Administrators+Users template of the authenticated uid; pipe-only fd map; audited (fx-ota ssh); session_id: a REMOTE session of the calling connection only (fx-sshcmd)',
                                         CRED + '::test_security_remote_spawn'),
+        # fx-sshcmd (docs/design/ssh-admin.md 5.7): the REMOTE logon session.
+        'CIUKI_SECURITY_REMOTE_SESSION_CREATE': ('SYSTEM process of the SSH service lineage; sessionless Administrators+Users template, account checked in the store; one per connection, CIUKI_SECURITY_REMOTE_SESSION_MAX in all; audited',
+                                                 CRED + '::test_security_remote_session'),
+        'CIUKI_SECURITY_REMOTE_SESSION_END': ('the creating connection, LOGON or PID 1; SIGTERM then SIGKILL after the grace; audited',
+                                              CRED + '::remote_end_call'),
+        'CIUKI_SECURITY_REMOTE_SESSION_QUERY': ('own session, administrator or SYSTEM; reports the ACTIVE console session and its user',
+                                                CRED + '::remote_query_call'),
     },
     'call99': {
         'CIUKI_RECOVERY_STATUS': (ANY + '; authority bit from the credential', DEV),
@@ -387,6 +399,9 @@ MAP['channel'] = {
     'REGISTRY:RB_CHECKER_DAILY': ('any session (SYSTEM job, once a day)', 'tests/host/security/registry_checker_test.c::RB_CHECKER_DAILY'),
     'REGISTRY:RB_CHECKER_STATUS': ('any session', 'tests/host/security/registry_checker_test.c::RB_CHECKER_STATUS'),
     'W32SRV:framed': ('connect: own session only (same credential); no framed operation is served', H13C + '::CIUKI_SECURITY_SERVICE_W32SRV'),
+    # fx-sshcmd: the same-user console bridge; served by the console desktop.
+    'DESKTOP:framed': ('connect: a member of the console session or of a REMOTE session of the console user only; refusals audited; the desktop defines its operations',
+                       CRED + '::CIUKI_SECURITY_SERVICE_DESKTOP'),
 }
 
 # Device commands (call 69). Rights on the open device fd are always required.
@@ -599,8 +614,8 @@ def check_defaults(root):
         ('src/kernel/core/syscall.c', 'r = file_syscall(tf) ? (int32_t)tf->eax : desktop_fd_syscall(tf) ? (int32_t)tf->eax : proc_syscall(tf);',
          'native default routes file -> desktop fd -> process'),
         ('src/kernel/proc/syscalls_proc.c', 'default: return -ENOSYS;', 'proc_syscall default ENOSYS'),
-        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH) return -EINVAL;', 'call 101 range'),
-        ('src/kernel/proc/security.c', 'if (input.link.service<1 || input.link.service>6) return -EINVAL;', 'call 101 service range'),
+        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > CIUKI_SECURITY_REMOTE_SESSION_QUERY) return -EINVAL;', 'call 101 range'),
+        ('src/kernel/proc/security.c', 'if (input.link.service<1 || input.link.service>CIUKI_SECURITY_SERVICE_DESKTOP) return -EINVAL;', 'call 101 service range'),
         ('src/kernel/proc/syscalls_sysvc.c', 'default: return 0;', 'call 99 SYSTEM services: unknown op not serviced'),
         ('src/kernel/proc/syscalls_recovery.c', 'if (op != CIUKI_RECOVERY_SET && op != CIUKI_RECOVERY_ENABLE) return -EINVAL;', 'call 99 remaining ops EINVAL'),
         ('src/kernel/fs/sysvc_jobs.c', 'default: return -EINVAL;', 'SETTING unknown'),
@@ -632,9 +647,9 @@ def check_defaults(root):
         problems.append(f'channel.c max_op LOGON {bounds.get("LOGON")} differs from LGN_OP_ENROLL_SOURCE {lgn}')
     if bounds.get('OWNER') != 14 or not owner_last:
         problems.append('channel.c max_op OWNER differs from the OWNER query table (14)')
-    # The range check names the last operation, CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH (18).
-    if len(call101(root)) != 18:
-        problems.append(f'security_syscall serves {len(call101(root))} operations, its range check says 18')
+    # The range check names the last operation, CIUKI_SECURITY_REMOTE_SESSION_QUERY (21, fx-sshcmd).
+    if len(call101(root)) != 21:
+        problems.append(f'security_syscall serves {len(call101(root))} operations, its range check says 21')
     problems += check_unknown_probes(root)
     return problems
 
