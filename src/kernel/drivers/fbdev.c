@@ -831,9 +831,18 @@ static int accel_pause(void *arg)
     if (validate_cancel && validate_cancel(validate_context)) return -EINTR;
     return 0;
 }
+/* fx-gq3b: service_begin/end bracket one request's own engine claim. A
+ * claim taken while another request still holds it (a sliced request
+ * between two slices: accel_pause released the presenter, accel_inflight
+ * and the pause hook stay its own) would end that claim at service_end.
+ * Every caller checks first (admission, present_begin, or engine_claimed()
+ * on the flip paths); a borrow is counted and recorded once. */
+static uint32_t claim_borrows;
 static void service_begin(void)
 {
     framebuffer_write_drain();
+    if (accel_inflight && !claim_borrows++)
+        klog("[display] engine claim borrowed caller=%p", __builtin_return_address(0));
     accel_inflight = true;
     if (acceleration && acceleration->set_pause) acceleration->set_pause(acceleration->ctx, accel_pause, 0);
 }
@@ -2352,13 +2361,37 @@ static uint32_t edid_range_period_us(void)
     }
     return 0;
 }
+/* fx-gq3b: the flip paths (display start, retrace waits) are engine
+ * requests of their own: savage_ddx_flip first syncs the engine (SavageAccel
+ * Sync / EXA WaitMarker), as X.Org's AdjustFrame runs only while the X server
+ * holds the hardware (the DRI lock). They never borrow another request's
+ * claim: a sliced request between two slices (accel_pause: presenter free,
+ * accel_inflight and the pause hook its own), a batch, or the engine's
+ * initialisation. A parked or retained 3D claim is refused earlier
+ * (flip_engine_ready). Presenter held. */
+#define FLIP_CLAIM_WAIT_MS 100u
+static bool engine_claimed(void) { return accel_inflight || accel_initializing || batch_owner; }
+/* Wait, one scheduler tick at a time with the presenter released, for the
+ * holder to finish (its slices are bounded); 0, or -EBUSY after the bound.
+ * The caller re-validates its state: the presenter was released. */
+static int flip_claim_wait(void)
+{
+    for (unsigned i = 0; engine_claimed(); i++) {
+        if (i >= FLIP_CLAIM_WAIT_MS) return -EBUSY;
+        presenter_unlock();
+        task_sleep_ms(1);
+        kmutex_lock(&presenter);
+    }
+    return 0;
+}
 /* Two consecutive vertical-retrace starts of the running CRTC, timed with
  * the TSC: the engine's own wait (Savage VerticalRetraceWait: CR17 bit 7 and
  * the input status vertical retrace bit). Presenter held; at most two
- * refreshes, once per flipped lease. */
+ * refreshes, once per flipped lease. Not under another request's claim
+ * (fx-gq3b): the period then comes from the next source. */
 static uint32_t flip_retrace_period_us(const struct accel_ops *ops)
 {
-    if (!ops || !ops->wait_vblank || !g_tsc_per_ms) return 0;
+    if (!ops || !ops->wait_vblank || !g_tsc_per_ms || engine_claimed()) return 0;
     service_begin();
     int e=ops->wait_vblank(ops->ctx);
     uint64_t first=fb_read_tsc();
@@ -2585,7 +2618,8 @@ int fbdev_flip_settle(uint32_t generation)
     uint64_t shown_ms=lease_flip.shown_ms, since=g_ticks-shown_ms;
     uint32_t period_ms=flip_period_ms();
     bool waited=e || since>=period_ms || !shown_ms;
-    if (!waited && !lease_flip.mapped && lease_flip.ops->wait_vblank) {
+    /* fx-gq3b: not under another request's claim; the timed wait below. */
+    if (!waited && !lease_flip.mapped && lease_flip.ops->wait_vblank && !engine_claimed()) {
         /* The engine's own retrace wait (Savage VerticalRetraceWait): the
          * start written by the last flip is latched when it returns. */
         service_begin();
@@ -2611,6 +2645,9 @@ int fbdev_flip_show(uint32_t generation, uint32_t page)
 {
     kmutex_lock(&presenter);
     int e=flip_live(generation) ? 0 : -EIO;
+    /* fx-gq3b: an engine flip waits for another request's claim to end
+     * (bounded), then re-validates the lease; -EBUSY after the bound. */
+    if (!e && !lease_flip.mapped) e=flip_claim_wait() ? -EBUSY : flip_live(generation) ? 0 : -EIO;
     if (!e && page && page!=lease_flip.row) e=-EINVAL;
     if (!e) lsc_page_ready(page ? 1u : 0u);   /* fx-gamecursor2: the pointer is on the page before it is shown */
     if (!e && !lease_flip.mapped) {
@@ -2648,12 +2685,31 @@ int fbdev_flip_show(uint32_t generation, uint32_t page)
 void fbdev_flip_home(void)
 {
     kmutex_lock(&presenter);
+    /* fx-gq3b: an engine page waits (bounded) for another request's claim,
+     * when an engine flip is otherwise possible. */
+    bool claimed=lease_flip.row && lease_flip.shown && !lease_flip.mapped && flip_engine_ready(lease_flip.ops) &&
+                 flip_claim_wait();
     bool shown=lease_flip.row && lease_flip.shown, engine=shown && !lease_flip.mapped && flip_engine_ready(lease_flip.ops),
          firmware=shown && lease_flip.mapped && live() && lease_flip.generation==device.generation;
-    if (engine) {
+    if (engine && !claimed) {
         service_begin();
         (void)lease_flip.ops->flip(lease_flip.ops->ctx,0,false);
         service_end();
+    } else if (shown && !lease_flip.mapped && lease_flip.ops && lease_flip.ops==acceleration && !accel_initializing) {
+        /* The engine flip cannot run: a claim outlived the bound, or a 3D
+         * claim is pinned or parked (a lease that flipped, then opened a
+         * Mesa client: flip_engine_ready refuses, and the page stayed on
+         * screen while 3D presented to row 0). The display start alone,
+         * the register program of the panic path (accel_ops.panic_home: no
+         * engine access, no wait), with the presenter held, so no holder
+         * is inside a register sequence; its claim and pause hook stay its
+         * own. Without it, the next engine entry homes the page
+         * (scanout_home_locked). */
+        if (lease_flip.ops->panic_home) lease_flip.ops->panic_home(lease_flip.ops->ctx);
+        else { scanout_row=lease_flip.shown; scanout_ops=lease_flip.ops; scanout_generation=device.generation; }
+        klog("[display] flip home under a claim inflight=%u batch=%u render3d=%u method=%s",
+             (unsigned)accel_inflight,batch_owner ? 1u : 0u,render3d_parked || render3d_pin_acceleration ? 1u : 0u,
+             lease_flip.ops->panic_home ? "register" : "deferred");
     }
     int handle=-1; gen_t generation=0; void *mapped=0;
     flip_take(&handle,&generation,&mapped);

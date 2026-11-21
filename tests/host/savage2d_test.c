@@ -827,6 +827,8 @@ static __attribute__((unused)) uint64_t log_number(const char *line,const char *
     return at ? strtoull(at+strlen(field),NULL,10) : 0;
 }
 
+/* fx-gq3b: the pause hook of a sliced request between two slices. */
+static int held_pause(void *arg) { (void)arg; return 0; }
 int main(void)
 {
     CHECK(!framebuffer_regression_main());
@@ -1060,6 +1062,58 @@ int main(void)
         CHECK(!fbdev_flip_show(device.generation,lease_page) && engine.scanout_row==lease_page);
         if ((m.reg[start_reg]&0x7ffffff8u)!=lease_page*pitch) start_reg=0x81c0u/4u;
         CHECK((m.reg[start_reg]&0x7ffffff8u)==lease_page*pitch);
+        /* fx-gq3b: a sliced engine request between two slices (accel_pause:
+         * presenter free, accel_inflight and the owner's pause hook its own)
+         * is never borrowed by the flip paths. Before: fbdev_flip_show,
+         * fbdev_flip_settle, the retrace timing and fbdev_flip_home ran the
+         * engine under that claim and service_end cleared accel_inflight and
+         * the pause hook while the request was still in flight. */
+        {
+            uint64_t before_settle;
+            accel_inflight=true; engine.pause=held_pause; engine.pause_arg=&engine;
+            uint64_t t0=g_ticks;
+            CHECK(fbdev_flip_show(device.generation,0)==-EBUSY);
+            CHECK(g_ticks-t0==FLIP_CLAIM_WAIT_MS);                       /* bounded, presenter released per tick */
+            CHECK(accel_inflight && engine.pause==held_pause && engine.pause_arg==&engine);
+            CHECK(engine.scanout_row==lease_page && (m.reg[start_reg]&0x7ffffff8u)==lease_page*pitch);
+            CHECK(flip_retrace_period_us(acceleration)==0 && accel_inflight && engine.pause==held_pause);
+            lease_flip.shown_ms=g_ticks; before_settle=g_ticks;
+            CHECK(!fbdev_flip_settle(device.generation));               /* the timed wait, no engine wait */
+            CHECK(accel_inflight && engine.pause==held_pause && g_ticks>before_settle);
+            /* The claim ends within the bound: the flip runs, as before. */
+            accel_inflight=false; engine.pause=NULL; engine.pause_arg=NULL;
+            CHECK(!fbdev_flip_show(device.generation,0) && engine.scanout_row==0);
+            CHECK(!fbdev_flip_show(device.generation,lease_page) && engine.scanout_row==lease_page);
+            /* Lease end under a claim that outlives the bound: the display
+             * start alone (panic_home), claim and pause hook kept. */
+            accel_inflight=true; engine.pause=held_pause; engine.pause_arg=&engine;
+            t0=g_ticks;
+            fbdev_flip_home();
+            CHECK(g_ticks-t0==FLIP_CLAIM_WAIT_MS && !lease_flip.row);
+            CHECK(!(m.reg[start_reg]&0x7ffffff8u) && !engine.scanout_row);
+            CHECK(accel_inflight && engine.pause==held_pause && engine.pause_arg==&engine);
+            CHECK(!claim_borrows);
+            accel_inflight=false; engine.pause=NULL; engine.pause_arg=NULL;
+            /* A lease that flipped, then opened a 3D client (pinned claim:
+             * flip_engine_ready refuses): its end homes the display start
+             * with the register program at once, the claim untouched.
+             * Before: nothing homed the page while 3D presented to row 0. */
+            CHECK(fbdev_flip_page(device.generation,&how,&hidden)==lease_page);
+            CHECK(!fbdev_flip_show(device.generation,lease_page) && (m.reg[start_reg]&0x7ffffff8u)==lease_page*pitch);
+            const struct accel_ops *pinned3d=acceleration;
+            render3d_pin_acceleration=pinned3d; accel_inflight=true;
+            CHECK(fbdev_flip_show(device.generation,0)==-EIO);          /* refused at once, no wait */
+            t0=g_ticks;
+            fbdev_flip_home();
+            CHECK(g_ticks==t0 && !lease_flip.row && !(m.reg[start_reg]&0x7ffffff8u) && !engine.scanout_row);
+            CHECK(accel_inflight && render3d_pin_acceleration==pinned3d);
+            render3d_pin_acceleration=0; accel_inflight=false;
+            /* The lease's flip again, for the checks below. */
+            CHECK(fbdev_flip_page(device.generation,&how,&hidden)==lease_page);
+            CHECK(!fbdev_flip_show(device.generation,lease_page) && engine.scanout_row==lease_page);
+            CHECK((m.reg[start_reg]&0x7ffffff8u)==lease_page*pitch);
+            printf("fx-gq3b flip paths under another request's engine claim: bounded wait then -EBUSY, timed settle, register home (also under a pinned 3D claim), claim and pause hook kept PASS\n");
+        }
         /* Panic: lock-free home of every family that flips (fbdev). */
         fbdev_panic_scanout_home();
         CHECK(!engine.scanout_row && !(m.reg[start_reg]&0x7ffffff8u));

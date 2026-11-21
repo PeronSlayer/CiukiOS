@@ -145,6 +145,42 @@ int set_pages_array_wb(struct page **p, int n) { (void)p; (void)n; return 0; }
 void wbinvd(void) { plat->flush_caches(plat->ctx); stats.flushes++; ram_dirty = false; }
 void wbinvd_on_all_cpus(void) { wbinvd(); }
 static void publish(void) { if (ram_dirty) wbinvd(); }
+
+/* ---------------------------------------------------- device-read pins ---
+ * fx-gq3b: a page the device can fetch through the GART must not be freed,
+ * reclaimed or recycled while an entry or ATTBASE names it (a recycled page
+ * under an in-flight AGP fetch is a whole-bus hang class). The GATT and the
+ * scratch page are pinned from bring-up to shutdown; a client's pages from
+ * its bind to its unbind/free, which the owner issues only after its idle
+ * proof (savage3d_owner.c mesa_close). Linux keeps the same pages reserved
+ * (SetPageReserved, agp_generic_create_gatt_table / alloc_page) and frees
+ * them only in agp_generic_free_gatt_table / agp_generic_destroy_page. */
+static uint32_t pinned_gatt_phys, pinned_gatt_pages, pinned_scratch;
+static void pin_range(uint32_t phys, unsigned count, bool pin)
+{
+    if (!phys || !count) return;
+    if (pin && plat->pin_pages) plat->pin_pages(plat->ctx, phys, count);
+    else if (!pin && plat->unpin_pages) plat->unpin_pages(plat->ctx, phys, count);
+    else return;
+    if (pin) stats.pinned_pages += count; else stats.pinned_pages -= count;
+}
+static void pin_memory(const struct agp_memory *m, bool pin)
+{
+    if (!m || !m->pages) return;
+    for (size_t i = 0; i < m->page_count; i++)
+        if (m->pages[i]) pin_range((uint32_t)page_to_phys(m->pages[i]), 1, pin);
+}
+static void pin_bridge(bool pin)
+{
+    if (pin) {
+        pinned_gatt_phys = status.gatt_phys;
+        pinned_gatt_pages = (uint32_t)DIV_ROUND_UP((uint64_t)status.gatt_entries * 4u, PAGE_SIZE);
+        pinned_scratch = agp_bridge && agp_bridge->scratch_page_page ? (uint32_t)agp_bridge->scratch_page_dma : 0;
+    }
+    pin_range(pinned_gatt_phys, pinned_gatt_pages, pin);
+    pin_range(pinned_scratch, 1, pin);
+    if (!pin) pinned_gatt_phys = pinned_gatt_pages = pinned_scratch = 0;
+}
 void ciuki_agp_note_write(const volatile void *a)
 {
     for (unsigned i = 0; i < CIUKI_AGP_MAX_MAPS; i++)
@@ -528,6 +564,7 @@ int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_st
          status.vendor, status.device, status.chipset, status.aperture_base, status.aperture_bytes >> 20,
          status.gatt_phys, status.gatt_entries, status.mode, status.major, status.minor, status.max_pages,
          requester_dev->vendor, requester_dev->device);
+    pin_bridge(true);
     if (out) *out = status;
     return 0;
 }
@@ -544,6 +581,13 @@ void ciuki_agp_disable(const char *reason)
 void ciuki_agp_shutdown(void)
 {
     if (!drm_live) return;
+    /* fx-gq3b: drm_legacy_agp_clear unbinds and frees every entry, then
+     * modules_exit frees the GATT and the scratch page: unpin first. */
+    if (drm.agp) {
+        struct drm_agp_mem *e;
+        list_for_each_entry(e, &drm.agp->memory, head) if (e->bound) pin_memory(e->memory, false);
+    }
+    pin_bridge(false);
     drm_legacy_agp_clear(&drm);
     kfree(drm.agp); drm.agp = NULL; drm_live = false;
     modules_exit();
@@ -619,11 +663,13 @@ int ciuki_agp_drm_bind(uint32_t handle, uint32_t offset, uint32_t *bus)
     }
     if (e) return fail("bind", e);
     struct drm_agp_mem *m = entry(handle);
+    if (m) pin_memory(m->memory, true);   /* fx-gq3b: the GATT names these pages now */
     stats.binds++; stats.bound_pages += m ? (uint64_t)m->pages : 0;
     if (bus) *bus = m ? (uint32_t)m->bound : 0;
-    emit("[agp] bind handle=%u pg_start=%u pages=%d bus=%08x binds=%llu unbinds=%llu flushes=%llu",
+    emit("[agp] bind handle=%u pg_start=%u pages=%d bus=%08x binds=%llu unbinds=%llu flushes=%llu pinned=%u",
          handle, (unsigned)DIV_ROUND_UP(offset, PAGE_SIZE), m ? m->pages : 0, m ? (uint32_t)m->bound : 0,
-         (unsigned long long)stats.binds, (unsigned long long)stats.unbinds, (unsigned long long)stats.flushes);
+         (unsigned long long)stats.binds, (unsigned long long)stats.unbinds, (unsigned long long)stats.flushes,
+         stats.pinned_pages);
     return 0;
 }
 int ciuki_agp_drm_unbind(uint32_t handle)
@@ -635,22 +681,30 @@ int ciuki_agp_drm_unbind(uint32_t handle)
     int e = drm_legacy_agp_unbind(&drm, &b);
     publish();
     if (e) return fail("unbind", e);
+    if (m) pin_memory(m->memory, false);  /* fx-gq3b: entries back on the scratch page, TLB flushed */
     stats.unbinds++; stats.bound_pages -= (uint64_t)pages;
-    emit("[agp] unbind handle=%u pages=%d binds=%llu unbinds=%llu", handle, pages,
-         (unsigned long long)stats.binds, (unsigned long long)stats.unbinds);
+    emit("[agp] unbind handle=%u pages=%d binds=%llu unbinds=%llu pinned=%u", handle, pages,
+         (unsigned long long)stats.binds, (unsigned long long)stats.unbinds, stats.pinned_pages);
     return 0;
 }
 int ciuki_agp_drm_free(uint32_t handle)
 {
     if (!drm_live) return fail("free", -ENODEV);
     struct drm_agp_mem *m = entry(handle);
-    if (m && m->bound) { stats.unbinds++; stats.bound_pages -= (uint64_t)m->pages; }
+    bool was_bound = m && m->bound;
+    if (was_bound) { stats.unbinds++; stats.bound_pages -= (uint64_t)m->pages; }
+    /* fx-gq3b: drm_legacy_agp_free unbinds (scratch entries, TLB flush) and
+     * then frees the pages in one call: the pin goes first. The owner calls
+     * this only after its idle proof. */
+    if (was_bound) pin_memory(m->memory, false);
     struct drm_agp_buffer b = { .handle = handle };
     int e = drm_legacy_agp_free(&drm, &b);
+    if (e && was_bound && entry(handle) && entry(handle)->bound) pin_memory(m->memory, true);
     publish();
     if (e) return fail("free", e);
     stats.frees++;
-    emit("[agp] free handle=%u current_pages=%d", handle, atomic_read(&agp_bridge->current_memory_agp));
+    emit("[agp] free handle=%u current_pages=%d pinned=%u", handle, atomic_read(&agp_bridge->current_memory_agp),
+         stats.pinned_pages);
     return 0;
 }
 int ciuki_agp_set_master(void)

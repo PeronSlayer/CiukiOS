@@ -441,6 +441,10 @@ class RenderTests(unittest.TestCase):
             # recipe flags (scripts/build_kernel.py); tests/host/acpi/
             # compile_target.py compiles every one of them with those flags.
             if rel.startswith('src/kernel/acpi/'): continue
+            # fx-gq3b: the AGP port (src/kernel/drivers/agp/) builds only with
+            # its recipe's Linux include paths (drivers/agp/build.py);
+            # tests/host/test_agpgart.py test_kernel_objects compiles it so.
+            if rel.startswith('src/kernel/drivers/agp/'): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
                             '-c',str(ROOT/rel),'-o',str(obj)],check=True)
