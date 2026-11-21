@@ -29,6 +29,7 @@
 #include "../../../src/kernel/fs/resize_records.h"
 
 extern unsigned fs_host_contig_live; /* fs_port.c */
+void fs_host_memory_configure(unsigned normal_pages, unsigned dma_pages);
 static int fd;
 /* The kernel log of the record services (resize_records.c), one line each. */
 void klog(const char *format, ...)
@@ -107,11 +108,17 @@ static void print_result(const struct fatresize_result *r)
     printf("error=%d\nreason=%s\ndeferred=%u\njournal=%u\ndirect=%u\nrecords=%u\nruns=%u\nstate=%u\nreplayed=%u\nran=%u\n",
            r->error, r->reason, r->deferred_sectors, r->journal_sectors, r->direct_writes, r->records, r->runs,
            r->state, r->replayed, r->ran);
+    printf("elapsed_ms=%u\npeak_kib=%u\nlow_free_kib=%u\n", r->elapsed_ms, r->peak_kib, r->low_free_kib);
 }
 
 int main(int argc, char **argv)
 {
     if (argc < 3) return 2;
+    /* FATRESIZE_NORMAL_PAGES / FATRESIZE_DMA_PAGES: the physical memory model of the guest
+     * (qemu-t23: 126816 free NORMAL pages and about 2200 DMA pages after the kernel started). */
+    if (getenv("FATRESIZE_NORMAL_PAGES"))
+        fs_host_memory_configure((unsigned)strtoul(getenv("FATRESIZE_NORMAL_PAGES"), 0, 0),
+                                 getenv("FATRESIZE_DMA_PAGES") ? (unsigned)strtoul(getenv("FATRESIZE_DMA_PAGES"), 0, 0) : 0);
     fd = open(argv[1], O_RDWR);
     struct stat st;
     if (fd < 0 || fstat(fd, &st)) { perror(argv[1]); return 2; }

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""fx-accresize: acceptance case `acc-disk-resize` (Disk Management Resize/Move).
+"""fx-accresize: acceptance case `acc-disk-resize` (Disk Management Resize/Move);
+fx-accextend: acceptance case `acc-disk-extend-big` (the trial machine's C:
+extension, see the second half of this file and docs/validation/fx-accresize.md).
 
 Drives fx-diskresize part B (docs/validation/fx-diskresize.md) as a user would:
 a 4 GiB disk whose second partition D: (FAT32) starts right after C:; D: is
@@ -18,15 +20,20 @@ other fixture. Files with known hashes are planted on C: (a layout-aware path
 under C:\\TESTS\\RESIZE) and on D: (\\RESIZE).
 
 Run (lead only, one QEMU, see docs/validation/fx-accresize.md):
-    scripts/test/acceptance.sh --suite acc-disk-resize
-Regenerate the suite file after changing the recipe:
+    scripts/test/acceptance.sh --suite acc-disk-resize                           (both cases, one after the other)
+    scripts/test/acceptance.sh --suite acc-disk-resize --case acc-disk-extend-big   (fx-accextend only)
+Regenerate the suite file after changing a recipe (both cases are written):
     python3 scripts/test/disk_resize.py write-suite
 """
 import hashlib
 import json
+import os
+import re
+import shutil
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -247,14 +254,20 @@ def case_recipe():
     }
 
 
+def recipes():
+    """{case id: recipe} of this module's two cases."""
+    return {CASE_ID: case_recipe, EXT_CASE_ID: extend_recipe}
+
+
 def validate(case):
+    acceptance.refuse(case.get('id') in recipes(), 'disk_resize: unknown case id')
     actual = {k: v for k, v in case.items() if k not in ('_run_id', '_prune_keep')}
-    acceptance.refuse(actual == case_recipe(), 'disk_resize requires the complete pinned recipe (disk_resize.py write-suite)')
+    acceptance.refuse(actual == recipes()[case['id']](), 'disk_resize requires the complete pinned recipe (disk_resize.py write-suite)')
     acceptance.refuse('disk' not in case, 'disk_resize replaces the disk evidence block')
 
 
 def write_suite(root=ROOT):
-    suite = {'schema_version': 1, 'image': 'full', 'acceptance': True, 'cases': [case_recipe()]}
+    suite = {'schema_version': 1, 'image': 'full', 'acceptance': True, 'cases': [case_recipe(), extend_recipe()]}
     path = Path(root) / SUITE
     path.write_text(json.dumps(suite, indent=2) + '\n')
     return path
@@ -300,8 +313,11 @@ def _write_sources(directory, rows):
 
 
 def stage(host, case, image, overlay, directory, root, cancel_event=None):
-    """Overlay grown to 4 GiB, partition 2 (D:) created and filled, C: files planted."""
+    """Overlay grown to 4 GiB, partition 2 (D:) created and filled, C: files planted.
+    acc-disk-extend-big: stage_extend."""
     validate(case)
+    if case['id'] == EXT_CASE_ID:
+        return stage_extend(host, case, image, overlay, directory, root, cancel_event)
     directory = dos_fixtures.check_output(directory, root)
     overlay = Path(overlay)
     if overlay.resolve() != (directory / 'run.qcow2').resolve() or overlay.is_symlink():
@@ -365,6 +381,8 @@ def verify(host, case, overlay, directory, fixture):
     after QEMU stopped. Returns a disk-evidence row (acceptance.describe prints it)."""
     import native_paths
     rows, problems, detail = [], [], {}
+    if case['id'] == EXT_CASE_ID:
+        return verify_extend(host, case, overlay, directory, fixture)
     after = fixture['expected_after']
 
     def want(label, ok, text):
@@ -424,12 +442,665 @@ def failed(error):
             'menu_links': [], 'link_targets': [], 'menu_link_ok': False}
 
 
+# ======================================================================================
+# fx-accextend: acc-disk-extend-big, the trial machine's C: extension (DISKPART EXTEND)
+# ======================================================================================
+# The owner's disk (DISKPART over SSH): one 59 GB SSD, C: a single primary FAT32 partition of
+# 10023 MB at 1 MiB (4 KiB clusters, 2,560,860 clusters, FATSz32 20030, ~930 MB used in 5,576
+# files and 507 folders) and 49 GB unallocated after it. The operation planned there is DISKPART
+# `select volume C`, `extend`, restart: the scheduled libparted resize of fx-diskresize grows
+# the file system to the end of the disk and renumbers every cluster. This case reproduces the
+# geometry on the qemu-t23 profile (512 MB RAM) with a 64 GiB sparse disk and runs exactly that.
+#
+# Staging (run time only, no build variant, the canonical image is never copied): the run's
+# qcow2 overlay is grown to 64 GiB, the production resizer (src/kernel/fs/fatresize.c with GNU
+# parted's FAT resizer, built for the host exactly as tests/host/fs/test_fatresize.py builds it)
+# extends the canonical C: from 512 MiB to 10023 MiB through the runner's whole-disk FUSE slice
+# of the overlay (the machine's own C: came from that resizer: FATSz32 20030 is its signature),
+# then ~600 MB in ~2,600 files and ~380 folders with known hashes are planted through the
+# volume's FUSE slice, part of them in a 14-level deep folder chain and part fragmented
+# (spacer files interleaved with anchor files are deleted, the free-cluster hint is reset and
+# the "fragmented" files fill the holes), on top of the image's own ~370 MiB / ~2,900 files /
+# ~125 folders: ~970 MB in ~5,500 files and ~500 folders in all.
+
+EXT_CASE_ID = 'acc-disk-extend-big'
+EXT_DISK_SECTORS = 64 * 1024 * MIB               # 64 GiB sparse disk: 134217728 sectors
+EXT_C_SECTORS = 10023 * MIB                      # 20527104: the trial machine's C: (10023 MB at 1 MiB)
+EXT_C_NEW_SECTORS = EXT_DISK_SECTORS - C_START   # DISKPART EXTEND without SIZE: every sector after C:
+EXT_ROOT = '/TESTS/EXTEND'
+EXT_CLUSTER_SECTORS = 8                          # 4 KiB clusters, as the machine's C: and the canonical image
+EXT_CENSUS_SLACK = 16384                         # clusters the guest may write between its census and the shutdown
+EXT_EXPECTED = 'extend-expected.json'              # the planted files' sizes and SHA-256, beside result.json
+EXT_MTIME = 946684800                            # fixed host times of the planted tree (2000-01-01)
+EXT_SPACER_CLUSTERS = (1, 2, 3, 5, 8, 13, 21, 34)
+EXT_COUNTS = {'dirs': 380, 'anchors': 600, 'frag': 120, 'small': 1694, 'medium': 200, 'big': 6}
+EXT_LEAF = 'DEEP' + ''.join('/L%02d' % n for n in range(1, 15))     # a 15-level chain below EXT_ROOT
+
+
+def _rand(label, low, high):
+    """Deterministic integer in [low, high] (SHA-256, independent of the Python version)."""
+    return low + int.from_bytes(hashlib.sha256(label.encode()).digest()[:8], 'big') % (high - low + 1)
+
+
+def ext_content(seed, size):
+    """Deterministic file bytes (SHAKE-256: fast enough for hundreds of MB)."""
+    return hashlib.shake_256(seed.encode()).digest(size) if size else b''
+
+
+def extend_plan(scale=1.0):
+    """The planted tree, a pure function of `scale` (1.0: the trial machine's size). Relative paths
+    below EXT_ROOT. kind: anchor | spacer | frag | bulk (spacers are deleted before the run)."""
+    count = lambda name: max(1, round(EXT_COUNTS[name] * scale))
+    size = lambda low, high, label: round(_rand(label, low, high) * min(scale, 1.0))
+    dirs = ['ANCHOR', 'DEEP']
+    for level in range(1, 15):
+        dirs.append('DEEP' + ''.join('/L%02d' % n for n in range(1, level + 1)))
+    wanted = max(count('dirs'), len(dirs) + 1)
+    for k in range(wanted - len(dirs)):
+        parents = [''] + [d for d in dirs if d.count('/') < 8 and d != 'ANCHOR']
+        parent = parents[_rand('dir-parent-%d' % k, 0, len(parents) - 1)]
+        name = ('D%04d' % k, 'Long Folder Name %04d' % k, 'Misc (%04d)' % k)[k % 3]
+        dirs.append((parent + '/' if parent else '') + name)
+    files = []
+
+    def add(kind, path, nbytes):
+        files.append({'kind': kind, 'path': path, 'size': nbytes, 'seed': 'ext:' + path})
+
+    for k in range(count('anchors')):
+        add('anchor', 'ANCHOR/A%04d.BIN' % k, size(4096, 28672, 'anchor-%d' % k))
+    frag_bytes = 0
+    for k in range(count('frag')):
+        nbytes = size(262144, 1572864, 'frag-%d' % k)
+        frag_bytes += nbytes
+        add('frag', EXT_LEAF + '/Fragmented file %03d.dat' % k, nbytes)
+    spacer_bytes, k = 0, 0
+    while spacer_bytes < frag_bytes * 1.2:
+        nbytes = EXT_SPACER_CLUSTERS[_rand('spacer-%d' % k, 0, len(EXT_SPACER_CLUSTERS) - 1)] * 4096
+        add('spacer', 'ANCHOR/SP%04d.TMP' % k, nbytes)
+        spacer_bytes += nbytes
+        k += 1
+    bulk_dirs = [d for d in dirs if d != 'ANCHOR']
+    styles = ('F%07d.DAT', 'Document %05d (copy).txt', 'Photo_%05d.JPG', 'readme%05d.TXT')
+    index = 0
+    for group, low, high in (('big', 20971520, 50331648), ('medium', 131072, 1310720), ('small', 0, 98304)):
+        for k in range(count(group)):
+            where = bulk_dirs[_rand('bulk-dir-%d' % index, 0, len(bulk_dirs) - 1)]
+            add('bulk', where + '/' + styles[index % 4] % index, size(low, high, 'bulk-%s-%d' % (group, k)))
+            index += 1
+    # Copy order of the anchor folder: spacers interleaved with anchors, in proportion.
+    anchors = [f for f in files if f['kind'] == 'anchor']
+    spacers = [f for f in files if f['kind'] == 'spacer']
+    order, a, sp = [], 0, 0
+    while a < len(anchors) or sp < len(spacers):
+        if a < len(anchors) and (sp >= len(spacers) or a * len(spacers) <= sp * len(anchors)):
+            order.append(anchors[a]); a += 1
+        else:
+            order.append(spacers[sp]); sp += 1
+    return {'dirs': dirs, 'files': files, 'anchor_order': order,
+            'kept': [f for f in files if f['kind'] != 'spacer']}
+
+
+def extend_expected(plan):
+    """[(logical path, size, sha256)] of every file that stays (computed from the content)."""
+    return [(EXT_ROOT + '/' + f['path'], f['size'], hashlib.sha256(ext_content(f['seed'], f['size'])).hexdigest())
+            for f in plan['kept']]
+
+
+def write_extend_sources(directory, plan):
+    """The host trees: `ext-anchor` (anchor folder, spacers included), `ext-frag`, `ext-bulk`."""
+    top = Path(directory)
+    made = set()
+    for f in plan['files']:
+        tree = 'ext-anchor' if f['kind'] in ('anchor', 'spacer') else 'ext-frag' if f['kind'] == 'frag' else 'ext-bulk'
+        path = top / tree / f['path']
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'\x5a' * f['size'] if f['kind'] == 'spacer' else ext_content(f['seed'], f['size']))
+        os.utime(path, (EXT_MTIME, EXT_MTIME))
+        made.add(path.parent)
+    for d in plan['dirs']:
+        (top / 'ext-bulk' / d).mkdir(parents=True, exist_ok=True)
+        made.add(top / 'ext-bulk' / d)
+    for path in made:
+        for folder in (path, *path.parents):
+            if folder == top:
+                break
+            os.utime(folder, (EXT_MTIME, EXT_MTIME))
+
+
+def _mtools(args, timeout=3600):
+    p = subprocess.run([str(a) for a in args], capture_output=True, timeout=timeout,
+                       env=dict(os.environ, LC_ALL='C', TZ='UTC', MTOOLS_SKIP_CHECK='1'))
+    if p.returncode:
+        raise ValueError('fixture command failed: ' + ' '.join(map(str, args))[:300] + '\n' +
+                         p.stderr.decode(errors='replace')[-1500:])
+    return p
+
+
+def _chunks(items, n):
+    for i in range(0, len(items), n):
+        yield items[i:i + n]
+
+
+def reset_free_hint(volume):
+    """FSInfo FSI_Nxt_Free = 0xFFFFFFFF ("unknown"): mtools allocates from cluster 2 again, so the
+    next files fill the holes the deleted spacers left (Microsoft FAT specification 1.03)."""
+    path, _, offset = str(volume).partition('@@')       # mtools' image@@byte-offset form is accepted
+    base = int(offset or 0)
+    with Path(path).open('r+b') as stream:
+        stream.seek(base)
+        boot = stream.read(512)
+        info = struct.unpack_from('<H', boot, 48)[0]
+        stream.seek(base + info * 512)
+        sector = bytearray(stream.read(512))
+        if struct.unpack_from('<I', sector, 0)[0] != 0x41615252 or struct.unpack_from('<I', sector, 484)[0] != 0x61417272:
+            raise ValueError('no FSInfo sector')
+        struct.pack_into('<I', sector, 492, 0xffffffff)
+        stream.seek(base + info * 512)
+        stream.write(sector)
+
+
+def plant_extend(volume, directory, plan, root_physical, cancel_event=None):
+    """Plant `plan` below root_physical on the FAT32 volume (a file or FUSE slice); the host trees
+    were written by write_extend_sources. Returns {'files': .., 'dirs': .., 'spacers': ..}."""
+    top = Path(directory)
+    base = '::' + root_physical
+
+    def check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise EvidenceError('peer failed during fixture staging')
+
+    parent = ''
+    for part in root_physical.strip('/').split('/'):
+        parent += '/' + part
+        try:
+            _mtools(['mdir', '-i', volume, '::' + parent + '/'])
+        except ValueError:
+            _mtools(['mmd', '-i', volume, '::' + parent])
+    for chunk in _chunks(['::' + root_physical + '/' + d for d in sorted(plan['dirs'], key=lambda d: (d.count('/'), d))], 100):
+        check_cancel()
+        _mtools(['mmd', '-i', volume, *chunk])
+    # 1. anchors and spacers, interleaved on disk; 2. the spacers deleted: holes between the anchors.
+    ordered = [top / 'ext-anchor' / f['path'] for f in plan['anchor_order']]
+    for chunk in _chunks(ordered, 400):
+        check_cancel()
+        _mtools(['mcopy', '-i', volume, *chunk, base + '/ANCHOR/'])
+    spacers = [base + '/' + f['path'] for f in plan['files'] if f['kind'] == 'spacer']
+    for chunk in _chunks(spacers, 400):
+        _mtools(['mdel', '-i', volume, *chunk])
+    # 3. the free-cluster hint forgotten, the fragmented files fill the holes first-fit.
+    reset_free_hint(volume)
+    frag = [f for f in plan['files'] if f['kind'] == 'frag']
+    for chunk in _chunks([top / 'ext-frag' / f['path'] for f in frag], 120):
+        check_cancel()
+        _mtools(['mcopy', '-i', volume, *chunk, base + '/' + EXT_LEAF + '/'])
+    # 4. the rest, contiguous where room allows.
+    entries = sorted(p for p in (top / 'ext-bulk').iterdir())
+    for chunk in _chunks(entries, 64):
+        check_cancel()
+        _mtools(['mcopy', '-s', '-i', volume, *chunk, base + '/'])
+    return {'files': len(plan['kept']), 'dirs': len(plan['dirs']), 'spacers': len(spacers)}
+
+
+# ---- reading the volume back (no mtools: one pass over the FAT) ----------------------------
+
+def _lookup(fat, first, parts):
+    cluster = first
+    for part in parts:
+        for name, attr, nxt, size, _ in fat.entries(cluster):
+            if name.casefold() == part.casefold():
+                cluster = nxt
+                break
+        else:
+            raise ValueError('missing folder ' + part)
+    return cluster
+
+
+def walk_planted(stream, root_physical, offset=0):
+    """{relative path: (size, sha256, runs, directory?)} below root_physical, by one walk of the
+    directories and one read of every cluster chain (runs coalesced). Raises ValueError on a
+    broken chain or folder."""
+    from win32_inventory import FatVolume
+    fat = FatVolume(stream, offset)
+    start = _lookup(fat, 0, [p for p in root_physical.split('/') if p])
+    found, pending = {}, [('', start)]
+    visited = set()
+    while pending:
+        prefix, cluster = pending.pop()
+        if cluster in visited:
+            raise ValueError('folder cycle at ' + prefix)
+        visited.add(cluster)
+        for name, attr, nxt, size, _ in fat.entries(cluster):
+            path = prefix + name
+            if attr & 0x10:
+                found[path + '/'] = (0, None, 0, True)
+                pending.append((path + '/', nxt))
+                continue
+            digest, runs = hashlib.sha256(), 0
+            if size:
+                chain = fat.chain(nxt)
+                if len(chain) * fat.cluster_bytes < size or (len(chain) - 1) * fat.cluster_bytes >= size:
+                    raise ValueError('chain length of %s does not match its size' % path)
+                left, at = size, 0
+                while at < len(chain):
+                    end = at + 1
+                    while end < len(chain) and chain[end] == chain[end - 1] + 1 and end - at < 256:
+                        end += 1
+                    take = min(left, (end - at) * fat.cluster_bytes)
+                    digest.update(fat.read(fat.cluster_offset(chain[at]), take))
+                    left -= take
+                    runs += 1 if at == 0 or chain[at] != chain[at - 1] + 1 else 0
+                    at = end
+            found[path] = (size, digest.hexdigest(), max(runs, 1) if size else 0, False)
+    return found
+
+
+def fat_census(stream, offset=0):
+    """(clusters, free clusters, FAT sectors, sectors per cluster, reserved, total sectors, hidden) from the
+    boot sector and one pass over the first FAT."""
+    from win32_inventory import FatVolume
+    fat = FatVolume(stream, offset)
+    words = memoryview(fat.fat).cast('I')
+    free = sum(1 for i in range(2, fat.clusters + 2) if not words[i] & 0x0fffffff)
+    boot = fat.read(0, 512)
+    return {'clusters': fat.clusters, 'free': free, 'fat_sectors': struct.unpack_from('<I', boot, 36)[0],
+            'cluster_sectors': fat.spc, 'reserved': fat.reserved, 'total': struct.unpack_from('<I', boot, 32)[0],
+            'hidden': struct.unpack_from('<I', boot, 28)[0]}
+
+
+def free_runs(stream, offset=0):
+    """[(first cluster, length)] of the free clusters of a FAT32 volume, in order."""
+    from win32_inventory import FatVolume
+    fat = FatVolume(stream, offset)
+    words = memoryview(fat.fat).cast('I')
+    runs, first = [], None
+    for c in range(2, fat.clusters + 2):
+        if not words[c] & 0x0fffffff:
+            if first is None:
+                first = c
+        elif first is not None:
+            runs.append((first, c - first))
+            first = None
+    if first is not None:
+        runs.append((first, fat.clusters + 2 - first))
+    return runs
+
+
+def compare_planted(found, expected):
+    """Problems between walk_planted's result and extend_expected's rows (empty: identical)."""
+    problems, wanted = [], {}
+    for logical, size, sha in expected:
+        wanted[logical[len(EXT_ROOT) + 1:]] = (size, sha)
+    for path, (size, sha) in wanted.items():
+        got = found.get(path)
+        if got is None:
+            problems.append('missing ' + path)
+        elif got[0] != size or got[1] != sha:
+            problems.append('differs ' + path)
+    extra = [p for p, row in found.items() if not row[3] and p not in wanted]
+    if extra:
+        problems.append('%d unplanned files, e.g. %s' % (len(extra), extra[0]))
+    return problems
+
+
+def fragmented(found):
+    """Number of planted files with more than one cluster run."""
+    return sum(1 for row in found.values() if not row[3] and row[2] > 1)
+
+
+# ---- the production resizer on the host ------------------------------------------------------
+
+PARTED = ROOT / 'third_party/parted-fatresize/libparted/fs/r'
+RESIZER_RECORDS = ('resize_records', 'owner_relocate', 'fatview')
+
+
+def build_resizer(directory, sanitize=False):
+    """Build tests/host/fs/fatresize_tool.c (the production glue and the vendored resizer) into
+    `directory`; returns the executable. Same sources and flags as test_fatresize.build()."""
+    out = Path(directory)
+    out.mkdir(parents=True, exist_ok=True)
+    san = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if sanitize else []
+    opt = ['-O1', '-g'] if sanitize else ['-O2']
+    parted = sorted((PARTED / 'fat').glob('*.c')) + [PARTED / 'filesys.c', ROOT / 'src/kernel/fs/fatresize/ped_shim.c']
+    flags = ['-std=c17', *opt, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-sign-compare',
+             '-Wno-pointer-sign', '-Wno-format', '-ffreestanding', *san,
+             '-I', str(ROOT / 'src/kernel/fs/fatresize/libc'), '-I', str(ROOT / 'src/kernel/fs/fatresize/include'),
+             '-I', str(PARTED / 'fat')]
+    env = dict(os.environ, TMPDIR=str(out))
+    objects = []
+    for source in parted:
+        obj = out / ('p_' + source.stem + '.o')
+        subprocess.run(['clang', *flags, '-c', str(source), '-o', str(obj)], check=True, env=env, timeout=600)
+        objects.append(str(obj))
+    tool = out / 'fatresize_tool'
+    subprocess.run(['clang', '-std=c17', *opt, '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined', *san, '-DFS_HOST',
+                    '-D_POSIX_C_SOURCE=200809L', '-pthread', '-I', str(ROOT / 'src/kernel/include'),
+                    '-I', str(ROOT / 'src/kernel/fs'), str(ROOT / 'tests/host/fs/fatresize_tool.c'),
+                    str(ROOT / 'src/kernel/fs/fatresize.c'), str(ROOT / 'src/kernel/fs/scandisk.c'),
+                    *(str(ROOT / ('src/kernel/fs/%s.c' % n)) for n in RESIZER_RECORDS),
+                    str(ROOT / 'src/kernel/lib/sha256.c'), str(ROOT / 'src/kernel/fs/fs_port.c'),
+                    str(ROOT / 'src/kernel/lib/fmt.c'), *objects, '-o', str(tool)], check=True, env=env, timeout=600)
+    for obj in objects:
+        Path(obj).unlink()
+    return tool
+
+
+def run_resizer(tool, disk, old_start, old_count, new_start, new_count, extra=(), timeout=7200):
+    """fatresize_tool DISK run 0 0 OLD NEW; returns its key=value lines as a dict."""
+    p = subprocess.run([str(tool), str(disk), 'run', '0', '0', str(old_start), str(old_count), str(new_start),
+                        str(new_count), *extra], capture_output=True, text=True, timeout=timeout)
+    out = {'_text': p.stdout, '_stderr': p.stderr[-1500:], 'returncode': p.returncode}
+    for line in p.stdout.splitlines():
+        if '=' in line:
+            key, value = line.split('=', 1)
+            out.setdefault(key, value)
+    return out
+
+
+# ---- the case ----------------------------------------------------------------------------------
+
+def _terminal_open(tag):
+    """Win+R, `terminal`, the launch and focus records."""
+    return [
+        {'name': tag + '-run', 'check': 'ui', 'actions': [{'keys': 'meta_l+r', 'pause': 1}],
+         'screen_settle': {'changed': True, 'stable': 1.5, 'timeout': 30}, 'note': 'Win+R opens Run'},
+        {'name': tag + '-type', 'check': 'ui', 'actions': [{'text': 'terminal'}, {'keys': 'ret'}]},
+        {'name': tag + '-window', 'check': 'ui', 'timeout': 120, 'settle': 5,
+         'wait': [r'^\[user \d+\] \[desktop\] launch name=terminal pid=(?P<%s_pid>[1-9]\d*) error=0 ' % tag,
+                  r'^\[user \d+\] \[desktop\] focus pid=<<%s_pid>> window=\d+ titled=\d internal=0 app=terminal$' % tag],
+         'fail': [r'^\[user \d+\] \[desktop\] launch name=terminal pid=0 '],
+         'note': 'Terminal'},
+    ]
+
+
+def extend_recipe():
+    c_new = EXT_C_NEW_SECTORS
+    steps = [{'template': 'boot', 'prefix': 'b1', 'check': 'boot', 'settle': 10}]
+    steps.append({'name': 'b1-quiet', 'check': 'boot', 'settle': 20})
+    steps.append({'name': 'b1-census', 'check': 'ui', 'since': 'boot', 'timeout': 600, 'required': False,
+                  'wait': r'^\[storage\] free_count clusters=(?P<b1_clusters>\d+) free=(?P<b1_free>\d+) elapsed_ms=(?P<b1_census_ms>\d+) source=background$',
+                  'note': 'the 10 GB C: before the extension: the free-cluster census time of the machine as it is now'})
+    steps += _terminal_open('x1')
+    steps.append({'name': 'x1-diskpart', 'check': 'ui',
+                  'actions': [{'text': 'diskpart'}, {'keys': 'ret'}, {'sleep': 20}, {'screendump': 'extend-diskpart'}],
+                  'note': 'DISKPART> reads the disks'})
+    steps.append({'name': 'x1-select', 'check': 'ui',
+                  'actions': [{'text': 'select volume c'}, {'keys': 'ret'}, {'sleep': 5}, {'screendump': 'extend-select'}]})
+    steps.append({'name': 'x1-extend', 'check': 'ui',
+                  'actions': [{'text': 'extend'}, {'keys': 'ret'}, {'sleep': 5}, {'screendump': 'extend-extend'}],
+                  'note': 'C: is the system volume: scheduled for the next start'})
+    steps.append({'name': 'x1-scheduled', 'check': 'ui', 'timeout': 300,
+                  'wait': r'^\[resize\] scheduled disk=0 %d\+%d -> %d\+%d result=0$' % (C_START, EXT_C_SECTORS, C_START, c_new),
+                  'fail': r'^\[resize\] scheduled disk=\d+ \d+\+\d+ -> \d+\+\d+ result=-\d+$'})
+    steps.append({'name': 'x1-exit', 'check': 'ui',
+                  'actions': [{'text': 'exit'}, {'keys': 'ret'}, {'sleep': 3}, {'screendump': 'extend-scheduled'}],
+                  'note': 'DISKPART> exit; the Terminal stays for the screendump'})
+    steps.append({'name': 'x1-restart', 'check': 'restart', 'arm': 'reset', 'settle': 5,
+                  'actions': [{'keys': 'alt+f4'}, {'sleep': 3},
+                              {'keys': ['esc', 'esc', 'ctrl+esc', 'u'], 'pause': 1.0}, {'sleep': 2},
+                              {'keys': 'r', 'pause': 1.0}, {'keys': 'ret'}],
+                  'note': 'Start > Shut Down... > Restart (R) > Enter'})
+    steps.append({'name': 'x1-power', 'check': 'restart', 'timeout': 240,
+                  'wait': [r'^\[power\] reboot requested by pid \d+ attempt=\d+ progress=\d+ storage=\w+$',
+                           r'^\[storage\] completion drive=C kind=durable result=0 ',
+                           r'^\[power\] stage=reset fallback=8042-triple-fault$'],
+                  'fail': [r'^\[power\] native quiesce failed']})
+    steps.append({'name': 'x1-reset', 'check': 'restart', 'wait_event': 'RESET', 'timeout': 120})
+    # -- second boot: the scheduled resize runs before C: is mounted
+    steps.append({'template': 'boot', 'prefix': 'b2', 'check': 'boot', 'settle': 10, 'timeout': 3600})
+    steps.append({'name': 'b2-startup', 'check': 'resize-start', 'since': 'boot', 'timeout': 120,
+                  'wait': [r'^\[resize\] start-up disk=0 state=\d+: running the scheduled resize$',
+                           r'^\[resize\] start-up disk=0 result=0 state=\d+ replayed=\d+ held=(?P<x_held>\d+) '
+                           r'journal=(?P<x_journal>\d+) records=\d+ runs=(?P<x_runs>\d+) '
+                           r'elapsed_ms=(?P<x_resize_ms>\d+) peak_kib=(?P<x_peak_kib>\d+) low_free_kib=(?P<x_low_kib>\d+) '],
+                  'fail': r'^\[resize\] start-up disk=\d+ result=-\d+ '})
+    steps.append({'name': 'b2-screen', 'check': 'boot', 'screen': {'geometry': [1024, 768], 'desktop': True}})
+    steps.append({'name': 'b2-quiet', 'check': 'boot', 'settle': 20})
+    # -- restart again: the loader itself mounts the 59 GB C: (a third start)
+    steps.append({'name': 'b2-restart', 'check': 'restart', 'arm': 'reset', 'settle': 5,
+                  'actions': [{'keys': ['esc', 'esc', 'ctrl+esc', 'u'], 'pause': 1.0}, {'sleep': 2},
+                              {'keys': 'r', 'pause': 1.0}, {'keys': 'ret'}],
+                  'note': 'Start > Shut Down... > Restart (R) > Enter'})
+    steps.append({'name': 'b2-power', 'check': 'restart', 'timeout': 240,
+                  'wait': [r'^\[power\] reboot requested by pid \d+ attempt=\d+ progress=\d+ storage=\w+$',
+                           r'^\[storage\] completion drive=C kind=durable result=0 ',
+                           r'^\[power\] stage=reset fallback=8042-triple-fault$'],
+                  'fail': [r'^\[power\] native quiesce failed']})
+    steps.append({'name': 'b2-reset', 'check': 'restart', 'wait_event': 'RESET', 'timeout': 120})
+    steps.append({'template': 'boot', 'prefix': 'b3', 'check': 'resized-boot', 'settle': 10, 'timeout': 3600})
+    steps.append({'name': 'b3-volume', 'check': 'resized-boot', 'since': 'boot', 'timeout': 1800,
+                  'wait': r'^\[storage\] free_count clusters=(?P<b3_clusters>\d+) free=(?P<b3_free>\d+) elapsed_ms=(?P<b3_census_ms>\d+) source=background$',
+                  'fail': r'^\[resize\] start-up disk=\d+ state=\d+: running the scheduled resize$',
+                  'note': 'C: mounted at the full size; the census reads the whole ~64 MB FAT'})
+    steps.append({'name': 'b3-quiet', 'check': 'resized-boot', 'settle': 20})
+    steps += [dict(step, check='resized-boot') for step in _terminal_open('x2')]
+    steps.append({'name': 'x2-diskfree', 'check': 'resized-boot',
+                  'actions': [{'text': 'fsutil volume diskfree c:'}, {'keys': 'ret'}, {'sleep': 6}, {'screendump': 'extend-diskfree'},
+                              {'text': 'diskpart'}, {'keys': 'ret'}, {'sleep': 15},
+                              {'text': 'list volume'}, {'keys': 'ret'}, {'sleep': 4}, {'screendump': 'extend-listvolume'},
+                              {'text': 'exit'}, {'keys': 'ret'}, {'sleep': 2}, {'keys': 'alt+f4'}, {'sleep': 3}],
+                  'note': 'free space and the volume list as the machine would show them (reviewed by eye; the figures are '
+                          'also checked from the census record and the overlay)'})
+    steps.append({'name': 'b3-shutdown', 'check': 'shutdown', 'arm': 'shutdown', 'settle': 3,
+                  'actions': [{'keys': ['esc', 'esc', 'ctrl+esc', 'u'], 'pause': 1.0}, {'sleep': 2},
+                              {'keys': 's', 'pause': 1.0}, {'keys': 'ret'}],
+                  'note': 'Start > Shut Down... > Shut down (S) > Enter'})
+    steps.append({'name': 'b3-power', 'check': 'shutdown', 'timeout': 240,
+                  'wait': [r'^\[power\] power off requested by pid \d+ attempt=\d+ progress=\d+ storage=\w+$',
+                           r'^\[storage\] completion drive=C kind=durable result=0 ',
+                           r'^\[power\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )'],
+                  'fail': [r'^\[power\] no qualified soft-off provider', r'^\[power\] native quiesce failed']})
+    steps.append({'name': 'b3-off', 'check': 'shutdown', 'wait_event': 'SHUTDOWN', 'timeout': 120})
+    return {
+        'id': EXT_CASE_ID, 'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23',
+        'timeout': 7200, 'item': 18, 'resets': 2, 'disk_resize': True,
+        'title': 'C: extension of the trial machine: a 10023 MB FAT32 C: with about 970 MB in 5,500 files extended by DISKPART '
+                 'to the end of a 64 GiB disk at the next start, a third start whose loader mounts the grown C:, '
+                 'partition table, BPB, fsck.fat and every planted file checked on the overlay after shutdown',
+        'expected': {'evidence_kind': 'acceptance'},
+        'items': {'18': ['ui', 'resize-start', 'restart', 'resized-boot', 'shutdown', CHECK]},
+        'forbid': [r'^\[resize\] (?:online|start-up) disk=\d+ result=-\d+ ', r'^\[resize\] republish drive=\w result=-?\d+',
+                   r'^\[owner\] store unavailable', LOADER_FATAL],
+        'steps': steps,
+        'assertions': [
+            {'name': 'scheduled-c', 'check': 'ui', 'from': 'x1-extend', 'to': 'x1-scheduled', 'min': 1, 'max': 1,
+             'pattern': r'^\[resize\] scheduled disk=0 '},
+            {'name': 'startup-c', 'check': 'resize-start', 'from': 'b2-loader', 'to': 'b2-startup', 'min': 1, 'max': 1,
+             'pattern': r'^\[resize\] start-up disk=0 result=0 '},
+            {'name': 'precheck-c', 'check': 'resize-start', 'from': 'b2-loader', 'to': 'b2-startup', 'min': 1,
+             'pattern': r'^\[resize\] precheck start=%d result=0 ' % C_START},
+            {'name': 'no-resize-error', 'check': 'resize-start', 'from': 'start', 'to': 'end', 'max': 0,
+             'pattern': r'^\[resize\] (?:online|start-up) disk=\d+ result=-\d+ '},
+            {'name': 'no-owner-loss', 'check': 'resized-boot', 'from': 'b2-loader', 'to': 'b3-quiet', 'max': 0,
+             'pattern': r'^\[owner\] store unavailable'},
+            {'name': 'third-start-loader', 'check': 'resized-boot', 'from': 'b2-reset', 'to': 'b3-quiet', 'min': 1, 'max': 1,
+             'pattern': r'^\[loader\] stage=handoff completed=1 stalled=0 failed=0$'},
+            {'name': 'third-start-no-resize', 'check': 'resized-boot', 'from': 'b2-reset', 'to': 'b3-quiet', 'max': 0,
+             'pattern': r'^\[resize\] start-up disk=\d+ '},
+        ],
+    }
+
+
+# ---- staging and evidence of acc-disk-extend-big ----------------------------------------------
+
+def stage_extend(host, case, image, overlay, directory, root, cancel_event=None):
+    """The overlay grown to 64 GiB, the canonical C: extended to 10023 MiB by the production resizer
+    (through the whole-disk FUSE slice), the plan planted and read back (fsck.fat, hashes)."""
+    directory = dos_fixtures.check_output(directory, root)
+    overlay = Path(overlay)
+    if overlay.resolve() != (directory / 'run.qcow2').resolve() or overlay.is_symlink():
+        raise res.Refusal('disk extend staging requires the private run overlay')
+    if not shutil.which('clang'):
+        raise res.Refusal('disk extend staging builds the production resizer for the host: clang is missing')
+    start, size = dos_games.partition(image)
+    if (start // SECTOR, size // SECTOR) != (C_START, C_SECTORS):
+        raise res.Refusal('canonical C: geometry changed: %d+%d' % (start // SECTOR, size // SECTOR))
+    began = time.monotonic()
+    subprocess.run(['qemu-img', 'resize', '-f', 'qcow2', str(overlay), str(EXT_DISK_SECTORS * SECTOR)],
+                   check=True, stdout=subprocess.DEVNULL, timeout=60)
+    tool = build_resizer(directory / 'resizer')
+    with host.export_writable(overlay, directory, 0, EXT_DISK_SECTORS * SECTOR) as disk:
+        grown = run_resizer(tool, disk, C_START, C_SECTORS, C_START, EXT_C_SECTORS)
+    shutil.rmtree(directory / 'resizer')
+    if grown['returncode'] or grown.get('result') != '0' or grown.get('leak') != '0':
+        raise res.Refusal('staging resize of the canonical C: failed: %s' % (grown.get('reason') or grown['_stderr'] or grown['_text'][-200:]))
+    table = parse_table(host.overlay_read(overlay, 0, SECTOR))
+    if (table[0][2], table[0][3]) != (C_START, EXT_C_SECTORS) or any(t[1] or t[2] or t[3] for t in table[1:]):
+        raise res.Refusal('staged partition table: %r' % (table,))
+    if host.overlay_read(overlay, 2047 * SECTOR, SECTOR) != bytes(SECTOR):
+        raise res.Refusal('the staging resize left its header in sector 2047')
+    plan = extend_plan()
+    write_extend_sources(directory, plan)
+    expected = extend_expected(plan)
+    import native_paths
+    with host.export_writable(overlay, directory, C_START * SECTOR, EXT_C_SECTORS * SECTOR) as volume:
+        layout = native_paths.detect(volume)
+        root_physical = layout.physical(EXT_ROOT)
+        if layout.physical(EXT_ROOT + '/ANCHOR/A0000.BIN') != root_physical + '/ANCHOR/A0000.BIN':
+            raise res.Refusal('the planted tree does not map below one physical folder on this layout')
+        dos_fixtures.run(['fsck.fat', '-n', volume])
+        planted = plant_extend(volume, directory, plan, root_physical, cancel_event)
+        _run_long(['fsck.fat', '-n', volume])
+        with Path(volume).open('rb') as stream:
+            found = walk_planted(stream, root_physical)
+            census = fat_census(stream)
+    problems = compare_planted(found, expected)
+    if problems:
+        raise res.Refusal('planted tree differs on readback: ' + '; '.join(problems[:3]))
+    # The 2,620 rows stay in the run directory (result.json would carry them into every summary).
+    (Path(directory) / EXT_EXPECTED).write_text(json.dumps(expected) + '\n')
+    for tree in ('ext-anchor', 'ext-frag', 'ext-bulk'):
+        shutil.rmtree(Path(directory) / tree)
+    used = (census['clusters'] - census['free']) * census['cluster_sectors'] * SECTOR
+    return {'disk_sectors': EXT_DISK_SECTORS, 'c': {'start': C_START, 'sectors': EXT_C_SECTORS},
+            'expected_after': {'c': {'start': C_START, 'sectors': EXT_C_NEW_SECTORS}},
+            'grow': {k: grown.get(k) for k in ('journal', 'runs', 'deferred', 'records', 'elapsed_ms', 'peak_kib', 'writes')},
+            'before': dict(census, used_mib=used >> 20), 'planted': planted, 'fragmented': fragmented(found),
+            'root_physical': root_physical, 'files': {'C': len(expected)}, 'expected_file': EXT_EXPECTED,
+            'staging_seconds': round(time.monotonic() - began, 1)}
+
+
+def _run_long(args, timeout=1800):
+    p = subprocess.run([str(a) for a in args], capture_output=True, timeout=timeout)
+    if p.returncode:
+        raise ValueError('fixture command failed: ' + ' '.join(map(str, args)) + '\n' +
+                         (p.stdout + p.stderr).decode(errors='replace')[-1500:])
+    return p
+
+
+GUEST_RECORDS = {
+    'startup': re.compile(r'^\[resize\] start-up disk=0 result=(-?\d+) state=\d+ replayed=(\d+) held=(\d+) journal=(\d+) records=(\d+) '
+                          r'runs=(\d+) elapsed_ms=(\d+) peak_kib=(\d+) low_free_kib=(\d+) ', re.M),
+    'census': re.compile(r'^\[storage\] free_count clusters=(\d+) free=(\d+) elapsed_ms=(\d+) source=background$', re.M),
+    'settle': re.compile(r'^\[storage\] system volume settle drive=C pending=(\d) mode=(\w+) steps=(\d+) ms=(\d+) ', re.M),
+    'memory': re.compile(r'^\[mm\] usable RAM (\d+) KiB, free DMA (\d+) pages, free NORMAL (\d+) pages$', re.M),
+}
+
+
+def guest_records(directory):
+    """The kernel's own figures of the run, from its serial log: {} when there is no log."""
+    path = Path(directory) / 'serial.log'
+    if not path.is_file():
+        return {}
+    text = path.read_text(errors='replace')
+    out = {key: pattern.findall(text) for key, pattern in GUEST_RECORDS.items()}
+    return {key: rows for key, rows in out.items() if rows}
+
+
+def expected_rows(directory, fixture):
+    """The planted files [(logical path, size, sha256)]: inline in a fixture, else the run directory's file."""
+    rows = fixture['files']['C']
+    if isinstance(rows, list):
+        return [tuple(r) for r in rows]
+    return [tuple(r) for r in json.loads((Path(directory) / fixture['expected_file']).read_text())]
+
+
+def verify_extend(host, case, overlay, directory, fixture):
+    """Partition table, BPB and FAT size, fsck.fat -n, every planted file and the guest's own
+    figures, from the overlay after QEMU stopped (a disk-evidence row)."""
+    rows, problems, detail = [], [], {}
+    after = fixture['expected_after']['c']
+
+    def want(label, ok, text):
+        if not ok:
+            problems.append(label + ': ' + text)
+        return ok
+
+    table = parse_table(host.overlay_read(overlay, 0, SECTOR))
+    detail['table'] = [{'type': t[1], 'start': t[2], 'sectors': t[3]} for t in table[:3]]
+    _, ptype, start, sectors = table[0]
+    want('c-extent', (start, sectors) == (after['start'], after['sectors']),
+         'table has %d+%d, expected %d+%d' % (start, sectors, after['start'], after['sectors']))
+    want('c-type', ptype in (0x0b, 0x0c), 'type 0x%02x' % ptype)
+    want('table-extra', not any(t[1] or t[2] or t[3] for t in table[1:]), 'unexpected partition entries')
+    want('header-cleared', host.overlay_read(overlay, 2047 * SECTOR, SECTOR) == bytes(SECTOR), 'the resize header in sector 2047 is still there')
+    if start and sectors:
+        with host.export_readonly(overlay, directory, start * SECTOR, sectors * SECTOR) as volume:
+            checked = host.checker(['fsck.fat', '-n', str(volume)], directory, 1800)
+            ok = checked['returncode'] == 0
+            rows.append({'path': 'C: fsck.fat -n', 'present': True, 'size': None, 'match': ok})
+            want('c-fsck', ok, 'fsck.fat -n returned %d: %s' % (checked['returncode'], checked['output'][-300:]))
+            try:
+                with Path(volume).open('rb') as stream:
+                    census = fat_census(stream)
+                    found = walk_planted(stream, fixture['root_physical'])
+                detail['C'] = dict(census, size_mib=census['total'] // MIB, fat_mib=round(census['fat_sectors'] / MIB, 1),
+                                   fragmented=fragmented(found))
+                good = (census['hidden'] == start and census['cluster_sectors'] == EXT_CLUSTER_SECTORS and census['reserved'] == 160 and
+                        census['total'] <= sectors and sectors - census['total'] < 4096 and
+                        (census['total'] - census['reserved'] - 2 * census['fat_sectors']) // census['cluster_sectors'] == census['clusters'] and
+                        census['fat_sectors'] * 128 >= census['clusters'] + 2 and 65525 <= census['clusters'] < 0x0ffffff5)
+                rows.append({'path': 'C: BPB total=%d sectors (%d MiB), FAT %d sectors, %d clusters of %d KiB' % (
+                    census['total'], census['total'] // MIB, census['fat_sectors'], census['clusters'], census['cluster_sectors'] // 2),
+                    'present': True, 'size': census['total'] * SECTOR, 'match': good})
+                want('c-bpb', good, 'BPB %r in a %d+%d partition' % (census, start, sectors))
+                planted = expected_rows(directory, fixture)
+                differs = compare_planted(found, planted)
+                kept = [row for row in found.values() if not row[3]]
+                rows.append({'path': 'C:' + EXT_ROOT.replace('/', '\\') + ' (%d files, SHA-256 of each)' % len(planted),
+                             'present': True, 'size': sum(r[0] for r in kept), 'match': not differs})
+                want('c-files', not differs, '; '.join(differs[:3]))
+                want('c-fragmented', detail['C']['fragmented'] >= max(1, fixture['fragmented'] // 2),
+                     '%d fragmented files left of %d planted' % (detail['C']['fragmented'], fixture['fragmented']))
+            except (OSError, ValueError) as error:
+                rows.append({'path': 'C: BPB and files', 'present': False, 'size': None, 'match': False})
+                problems.append('c-read: ' + str(error))
+                census = None
+    else:
+        census = None
+    # The guest's own figures (serial log): the resize, the census it ran on the grown volume, memory.
+    guest = guest_records(directory)
+    startup = guest.get('startup', [])
+    want('guest-resize', len(startup) == 1 and startup[0][0] == '0', 'no single successful [resize] start-up record: %r' % (startup,))
+    if startup:
+        keys = ('result', 'replayed', 'held', 'journal', 'records', 'runs', 'elapsed_ms', 'peak_kib', 'low_free_kib')
+        detail['resize'] = dict(zip(keys, map(int, startup[0])))
+    censuses = guest.get('census', [])
+    if censuses and census:
+        clusters, free, ms = map(int, censuses[-1])
+        detail['census'] = {'clusters': clusters, 'free': free, 'elapsed_ms': ms}
+        want('guest-census-size', clusters == census['clusters'], 'the guest counted %d clusters, the BPB has %d' % (clusters, census['clusters']))
+        want('guest-census-free', 0 <= free - census['free'] <= EXT_CENSUS_SLACK,
+             'the guest counted %d free clusters, the FAT has %d now' % (free, census['free']))
+    else:
+        want('guest-census', False, 'no [storage] free_count record or no volume')
+    settle = guest.get('settle', [])
+    if settle:
+        pending, mode, steps, ms = settle[-1]
+        detail['settle'] = {'pending': int(pending), 'mode': mode, 'steps': int(steps), 'ms': int(ms)}
+        want('guest-settle', pending == '0' and mode == 'rw', 'C: settled pending=%s mode=%s' % (pending, mode))
+    if guest.get('memory'):
+        detail['memory'] = dict(zip(('usable_kib', 'free_dma_pages', 'free_normal_pages'), map(int, guest['memory'][-1])))
+    return {'check': CHECK, 'required': True, 'status': 'fail' if problems else 'pass', 'files': rows,
+            'menu_links': [], 'link_targets': [], 'menu_link_ok': True, 'resize': detail,
+            **({'error': '; '.join(problems)[:400]} if problems else {})}
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['write-suite']:
         print(write_suite())
     elif sys.argv[1:] == ['check-suite']:
         suite = json.loads((ROOT / SUITE).read_text())
-        assert suite['cases'] == [case_recipe()], 'suite file differs from the recipe'
+        assert suite['cases'] == [case_recipe(), extend_recipe()], 'suite file differs from the recipe'
         print('ok')
     else:
         sys.exit('usage: disk_resize.py write-suite | check-suite')

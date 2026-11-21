@@ -179,15 +179,31 @@ struct fr_io {
     bool committed, cancel_seen;
 };
 
+/* fx-accextend: memory the operation holds (the libparted tables, the held
+ * sectors), its high-water mark and the lowest free-page count seen right
+ * after a page-sized allocation: the [resize] record reports both, so a run
+ * on a 512 MB machine shows how near the 60 MB FATs of a 59 GB volume came
+ * to the physical memory. One operation at a time (frp_open refuses a second). */
+static struct { size_t current, peak; uint32_t low_free_pages; } mem_account;
+static size_t mem_pages_bytes(size_t bytes) { return bytes <= KHEAP_MAX_REQUEST ? bytes : (bytes + 4095) & ~(size_t)4095; }
 void *fr_mem_alloc(size_t bytes)
 {
     void *p = bytes <= KHEAP_MAX_REQUEST ? fs_alloc(bytes) : fs_contig_alloc(bytes);
+    if (p) {
+        mem_account.current += mem_pages_bytes(bytes);
+        if (mem_account.current > mem_account.peak) mem_account.peak = mem_account.current;
+        if (bytes > KHEAP_MAX_REQUEST) {
+            uint32_t free_pages = fs_free_pages();
+            if (free_pages < mem_account.low_free_pages) mem_account.low_free_pages = free_pages;
+        }
+    }
     return p;
 }
 void fr_mem_free(void *p, size_t bytes)
 {
     if (!p) return;
     if (bytes <= KHEAP_MAX_REQUEST) fs_free(p); else fs_contig_free(p, bytes);
+    mem_account.current -= mem_pages_bytes(bytes);
 }
 uint64_t fr_io_disk_sectors(const struct fr_io *io) { return io->disk->capacity; }
 static void reason(struct fatresize_result *r, const char *text)
@@ -361,18 +377,37 @@ static bool journal_cluster(struct fr_io *io, const struct fr_layout *nl, uint32
     }
     return true;
 }
+/* The journal needs `need` sectors in at most FATRESIZE_RUNS runs. First-fit
+ * (the first free clusters from cluster 2) spends one run on every hole the
+ * deleted files of a used volume left in front of the large free area: 46
+ * holes refused a resize with 50 GB free (fx-accextend). The longest runs
+ * are used instead; a single run that is long enough ends the scan at once,
+ * so the common case reads no more of the FAT than first-fit did. */
+struct crun { uint32_t first, count; };
 static int journal_place(struct fr_io *io, const struct fr_layout *nl, uint32_t need, struct header *h)
 {
+    struct crun best[FATRESIZE_RUNS];
+    unsigned kept = 0;
+    uint64_t cs = nl->cluster_sectors, want = ((uint64_t)need + cs - 1) / cs;
     h->run_count = 0;
-    uint64_t found = 0;
-    for (uint32_t c = 2; c < nl->cluster_count + 2 && found < need;) {
+    for (uint32_t c = 2; c < nl->cluster_count + 2;) {
         if (!journal_cluster(io, nl, c)) { c++; continue; }
         uint32_t first = c;
-        while (c < nl->cluster_count + 2 && journal_cluster(io, nl, c) &&
-               (uint64_t)(c - first + 1) * nl->cluster_sectors < need - found + nl->cluster_sectors) c++;
-        if (h->run_count == FATRESIZE_RUNS) return -FS_ENOSPC;
-        uint64_t lba = io->new_start + nl->cluster_offset + (uint64_t)(first - 2) * nl->cluster_sectors;
-        uint64_t n = (uint64_t)(c - first) * nl->cluster_sectors;
+        while (c < nl->cluster_count + 2 && journal_cluster(io, nl, c) && (uint64_t)(c - first) < want) c++;
+        struct crun run = { first, c - first };
+        if (run.count >= want) { best[0] = run; kept = 1; break; }
+        /* Keep the FATRESIZE_RUNS longest, longest first. */
+        unsigned at = kept;
+        while (at && best[at - 1].count < run.count) at--;
+        if (at >= FATRESIZE_RUNS) continue;
+        if (kept < FATRESIZE_RUNS) kept++;
+        for (unsigned i = kept - 1; i > at; i--) best[i] = best[i - 1];
+        best[at] = run;
+    }
+    uint64_t found = 0;
+    for (unsigned i = 0; i < kept && found < need; i++) {
+        uint64_t lba = io->new_start + nl->cluster_offset + (uint64_t)(best[i].first - 2) * cs;
+        uint64_t n = (uint64_t)best[i].count * cs;
         if (n > need - found) n = need - found;
         h->runs[h->run_count++] = (struct run){ (uint32_t)lba, (uint32_t)n };
         found += n;
@@ -600,14 +635,14 @@ static int commit_and_apply(struct fr_io *io, struct header *h, const struct fr_
     report(io, 82, "journal");
     /* Records, then the held sectors in record order; CRC over all. */
     uint32_t crc = ~0u, offset = record_sectors;
+    uint32_t at = record_sectors;     /* journal sector of record i's data: a running sum, not a rescan */
     for (uint32_t s = 0; s < record_sectors; s++) {
         memset(sector, 0, 512);
         for (uint32_t i = s * 32; i < records && i < (s + 1) * 32; i++) {
             uint8_t *p = sector + (i % 32) * RECORD_BYTES;
             wr32(p, (uint32_t)io->held[i].lba); wr32(p + 4, io->held[i].count);
-            uint32_t at = record_sectors;
-            for (uint32_t k = 0; k < i; k++) at += io->held[k].count;
             wr32(p + 8, at);
+            at += io->held[i].count;
         }
         crc = crc32_step(crc, sector, 512);
         if ((e = journal_io(io->disk, h, s, 1, sector, true))) return e;
@@ -637,6 +672,9 @@ int fatresize_run(struct blkdev *disk, const struct fatresize_request *req,
     struct fatresize_result *r = result ? result : &scratch_result;
     memset(r, 0, sizeof(*r));
     r->ran = true;
+    uint32_t started = fs_now_ms();
+    mem_account.current = mem_account.peak = 0;
+    mem_account.low_free_pages = fs_free_pages();
     struct header h;
     uint8_t *sector = fs_page_alloc(); /* 512 used: a page keeps the stack small */
     struct fr_io io = { .disk = disk, .old_start = req->old_start, .old_count = req->old_count,
@@ -683,6 +721,9 @@ int fatresize_run(struct blkdev *disk, const struct fatresize_request *req,
     if (e == ECANCELED_FR || (e && io.cancel_seen)) { e = ECANCELED_FR; r->reason[0] = 0; }
     if (e && !r->reason[0]) reason(r, e == ECANCELED_FR ? "cancelled" : "the resize could not complete");
     r->error = e;
+    r->elapsed_ms = fs_now_ms() - started;
+    r->peak_kib = (uint32_t)(mem_account.peak >> 10);
+    r->low_free_kib = mem_account.low_free_pages << 2;
     return e;
 }
 

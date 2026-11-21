@@ -718,6 +718,543 @@
           "pattern": "^\\[resize\\] start-up disk=\\d+ "
         }
       ]
+    },
+    {
+      "id": "acc-disk-extend-big",
+      "kind": "acceptance",
+      "probe": "acceptance",
+      "profile": "qemu-t23",
+      "timeout": 7200,
+      "item": 18,
+      "resets": 2,
+      "disk_resize": true,
+      "title": "C: extension of the trial machine: a 10023 MB FAT32 C: with about 970 MB in 5,500 files extended by DISKPART to the end of a 64 GiB disk at the next start, a third start whose loader mounts the grown C:, partition table, BPB, fsck.fat and every planted file checked on the overlay after shutdown",
+      "expected": {
+        "evidence_kind": "acceptance"
+      },
+      "items": {
+        "18": [
+          "ui",
+          "resize-start",
+          "restart",
+          "resized-boot",
+          "shutdown",
+          "resize-disk"
+        ]
+      },
+      "forbid": [
+        "^\\[resize\\] (?:online|start-up) disk=\\d+ result=-\\d+ ",
+        "^\\[resize\\] republish drive=\\w result=-?\\d+",
+        "^\\[owner\\] store unavailable",
+        "^L:(?:A20|E820|DISK|FAT32|NO_VMM|ELF\\w*|LAYOUT_RECOVERY)$"
+      ],
+      "steps": [
+        {
+          "template": "boot",
+          "prefix": "b1",
+          "check": "boot",
+          "settle": 10
+        },
+        {
+          "name": "b1-quiet",
+          "check": "boot",
+          "settle": 20
+        },
+        {
+          "name": "b1-census",
+          "check": "ui",
+          "since": "boot",
+          "timeout": 600,
+          "required": false,
+          "wait": "^\\[storage\\] free_count clusters=(?P<b1_clusters>\\d+) free=(?P<b1_free>\\d+) elapsed_ms=(?P<b1_census_ms>\\d+) source=background$",
+          "note": "the 10 GB C: before the extension: the free-cluster census time of the machine as it is now"
+        },
+        {
+          "name": "x1-run",
+          "check": "ui",
+          "actions": [
+            {
+              "keys": "meta_l+r",
+              "pause": 1
+            }
+          ],
+          "screen_settle": {
+            "changed": true,
+            "stable": 1.5,
+            "timeout": 30
+          },
+          "note": "Win+R opens Run"
+        },
+        {
+          "name": "x1-type",
+          "check": "ui",
+          "actions": [
+            {
+              "text": "terminal"
+            },
+            {
+              "keys": "ret"
+            }
+          ]
+        },
+        {
+          "name": "x1-window",
+          "check": "ui",
+          "timeout": 120,
+          "settle": 5,
+          "wait": [
+            "^\\[user \\d+\\] \\[desktop\\] launch name=terminal pid=(?P<x1_pid>[1-9]\\d*) error=0 ",
+            "^\\[user \\d+\\] \\[desktop\\] focus pid=<<x1_pid>> window=\\d+ titled=\\d internal=0 app=terminal$"
+          ],
+          "fail": [
+            "^\\[user \\d+\\] \\[desktop\\] launch name=terminal pid=0 "
+          ],
+          "note": "Terminal"
+        },
+        {
+          "name": "x1-diskpart",
+          "check": "ui",
+          "actions": [
+            {
+              "text": "diskpart"
+            },
+            {
+              "keys": "ret"
+            },
+            {
+              "sleep": 20
+            },
+            {
+              "screendump": "extend-diskpart"
+            }
+          ],
+          "note": "DISKPART> reads the disks"
+        },
+        {
+          "name": "x1-select",
+          "check": "ui",
+          "actions": [
+            {
+              "text": "select volume c"
+            },
+            {
+              "keys": "ret"
+            },
+            {
+              "sleep": 5
+            },
+            {
+              "screendump": "extend-select"
+            }
+          ]
+        },
+        {
+          "name": "x1-extend",
+          "check": "ui",
+          "actions": [
+            {
+              "text": "extend"
+            },
+            {
+              "keys": "ret"
+            },
+            {
+              "sleep": 5
+            },
+            {
+              "screendump": "extend-extend"
+            }
+          ],
+          "note": "C: is the system volume: scheduled for the next start"
+        },
+        {
+          "name": "x1-scheduled",
+          "check": "ui",
+          "timeout": 300,
+          "wait": "^\\[resize\\] scheduled disk=0 2048\\+20527104 -> 2048\\+134215680 result=0$",
+          "fail": "^\\[resize\\] scheduled disk=\\d+ \\d+\\+\\d+ -> \\d+\\+\\d+ result=-\\d+$"
+        },
+        {
+          "name": "x1-exit",
+          "check": "ui",
+          "actions": [
+            {
+              "text": "exit"
+            },
+            {
+              "keys": "ret"
+            },
+            {
+              "sleep": 3
+            },
+            {
+              "screendump": "extend-scheduled"
+            }
+          ],
+          "note": "DISKPART> exit; the Terminal stays for the screendump"
+        },
+        {
+          "name": "x1-restart",
+          "check": "restart",
+          "arm": "reset",
+          "settle": 5,
+          "actions": [
+            {
+              "keys": "alt+f4"
+            },
+            {
+              "sleep": 3
+            },
+            {
+              "keys": [
+                "esc",
+                "esc",
+                "ctrl+esc",
+                "u"
+              ],
+              "pause": 1.0
+            },
+            {
+              "sleep": 2
+            },
+            {
+              "keys": "r",
+              "pause": 1.0
+            },
+            {
+              "keys": "ret"
+            }
+          ],
+          "note": "Start > Shut Down... > Restart (R) > Enter"
+        },
+        {
+          "name": "x1-power",
+          "check": "restart",
+          "timeout": 240,
+          "wait": [
+            "^\\[power\\] reboot requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+            "^\\[storage\\] completion drive=C kind=durable result=0 ",
+            "^\\[power\\] stage=reset fallback=8042-triple-fault$"
+          ],
+          "fail": [
+            "^\\[power\\] native quiesce failed"
+          ]
+        },
+        {
+          "name": "x1-reset",
+          "check": "restart",
+          "wait_event": "RESET",
+          "timeout": 120
+        },
+        {
+          "template": "boot",
+          "prefix": "b2",
+          "check": "boot",
+          "settle": 10,
+          "timeout": 3600
+        },
+        {
+          "name": "b2-startup",
+          "check": "resize-start",
+          "since": "boot",
+          "timeout": 120,
+          "wait": [
+            "^\\[resize\\] start-up disk=0 state=\\d+: running the scheduled resize$",
+            "^\\[resize\\] start-up disk=0 result=0 state=\\d+ replayed=\\d+ held=(?P<x_held>\\d+) journal=(?P<x_journal>\\d+) records=\\d+ runs=(?P<x_runs>\\d+) elapsed_ms=(?P<x_resize_ms>\\d+) peak_kib=(?P<x_peak_kib>\\d+) low_free_kib=(?P<x_low_kib>\\d+) "
+          ],
+          "fail": "^\\[resize\\] start-up disk=\\d+ result=-\\d+ "
+        },
+        {
+          "name": "b2-screen",
+          "check": "boot",
+          "screen": {
+            "geometry": [
+              1024,
+              768
+            ],
+            "desktop": true
+          }
+        },
+        {
+          "name": "b2-quiet",
+          "check": "boot",
+          "settle": 20
+        },
+        {
+          "name": "b2-restart",
+          "check": "restart",
+          "arm": "reset",
+          "settle": 5,
+          "actions": [
+            {
+              "keys": [
+                "esc",
+                "esc",
+                "ctrl+esc",
+                "u"
+              ],
+              "pause": 1.0
+            },
+            {
+              "sleep": 2
+            },
+            {
+              "keys": "r",
+              "pause": 1.0
+            },
+            {
+              "keys": "ret"
+            }
+          ],
+          "note": "Start > Shut Down... > Restart (R) > Enter"
+        },
+        {
+          "name": "b2-power",
+          "check": "restart",
+          "timeout": 240,
+          "wait": [
+            "^\\[power\\] reboot requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+            "^\\[storage\\] completion drive=C kind=durable result=0 ",
+            "^\\[power\\] stage=reset fallback=8042-triple-fault$"
+          ],
+          "fail": [
+            "^\\[power\\] native quiesce failed"
+          ]
+        },
+        {
+          "name": "b2-reset",
+          "check": "restart",
+          "wait_event": "RESET",
+          "timeout": 120
+        },
+        {
+          "template": "boot",
+          "prefix": "b3",
+          "check": "resized-boot",
+          "settle": 10,
+          "timeout": 3600
+        },
+        {
+          "name": "b3-volume",
+          "check": "resized-boot",
+          "since": "boot",
+          "timeout": 1800,
+          "wait": "^\\[storage\\] free_count clusters=(?P<b3_clusters>\\d+) free=(?P<b3_free>\\d+) elapsed_ms=(?P<b3_census_ms>\\d+) source=background$",
+          "fail": "^\\[resize\\] start-up disk=\\d+ state=\\d+: running the scheduled resize$",
+          "note": "C: mounted at the full size; the census reads the whole ~64 MB FAT"
+        },
+        {
+          "name": "b3-quiet",
+          "check": "resized-boot",
+          "settle": 20
+        },
+        {
+          "name": "x2-run",
+          "check": "resized-boot",
+          "actions": [
+            {
+              "keys": "meta_l+r",
+              "pause": 1
+            }
+          ],
+          "screen_settle": {
+            "changed": true,
+            "stable": 1.5,
+            "timeout": 30
+          },
+          "note": "Win+R opens Run"
+        },
+        {
+          "name": "x2-type",
+          "check": "resized-boot",
+          "actions": [
+            {
+              "text": "terminal"
+            },
+            {
+              "keys": "ret"
+            }
+          ]
+        },
+        {
+          "name": "x2-window",
+          "check": "resized-boot",
+          "timeout": 120,
+          "settle": 5,
+          "wait": [
+            "^\\[user \\d+\\] \\[desktop\\] launch name=terminal pid=(?P<x2_pid>[1-9]\\d*) error=0 ",
+            "^\\[user \\d+\\] \\[desktop\\] focus pid=<<x2_pid>> window=\\d+ titled=\\d internal=0 app=terminal$"
+          ],
+          "fail": [
+            "^\\[user \\d+\\] \\[desktop\\] launch name=terminal pid=0 "
+          ],
+          "note": "Terminal"
+        },
+        {
+          "name": "x2-diskfree",
+          "check": "resized-boot",
+          "actions": [
+            {
+              "text": "fsutil volume diskfree c:"
+            },
+            {
+              "keys": "ret"
+            },
+            {
+              "sleep": 6
+            },
+            {
+              "screendump": "extend-diskfree"
+            },
+            {
+              "text": "diskpart"
+            },
+            {
+              "keys": "ret"
+            },
+            {
+              "sleep": 15
+            },
+            {
+              "text": "list volume"
+            },
+            {
+              "keys": "ret"
+            },
+            {
+              "sleep": 4
+            },
+            {
+              "screendump": "extend-listvolume"
+            },
+            {
+              "text": "exit"
+            },
+            {
+              "keys": "ret"
+            },
+            {
+              "sleep": 2
+            },
+            {
+              "keys": "alt+f4"
+            },
+            {
+              "sleep": 3
+            }
+          ],
+          "note": "free space and the volume list as the machine would show them (reviewed by eye; the figures are also checked from the census record and the overlay)"
+        },
+        {
+          "name": "b3-shutdown",
+          "check": "shutdown",
+          "arm": "shutdown",
+          "settle": 3,
+          "actions": [
+            {
+              "keys": [
+                "esc",
+                "esc",
+                "ctrl+esc",
+                "u"
+              ],
+              "pause": 1.0
+            },
+            {
+              "sleep": 2
+            },
+            {
+              "keys": "s",
+              "pause": 1.0
+            },
+            {
+              "keys": "ret"
+            }
+          ],
+          "note": "Start > Shut Down... > Shut down (S) > Enter"
+        },
+        {
+          "name": "b3-power",
+          "check": "shutdown",
+          "timeout": 240,
+          "wait": [
+            "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+            "^\\[storage\\] completion drive=C kind=durable result=0 ",
+            "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+          ],
+          "fail": [
+            "^\\[power\\] no qualified soft-off provider",
+            "^\\[power\\] native quiesce failed"
+          ]
+        },
+        {
+          "name": "b3-off",
+          "check": "shutdown",
+          "wait_event": "SHUTDOWN",
+          "timeout": 120
+        }
+      ],
+      "assertions": [
+        {
+          "name": "scheduled-c",
+          "check": "ui",
+          "from": "x1-extend",
+          "to": "x1-scheduled",
+          "min": 1,
+          "max": 1,
+          "pattern": "^\\[resize\\] scheduled disk=0 "
+        },
+        {
+          "name": "startup-c",
+          "check": "resize-start",
+          "from": "b2-loader",
+          "to": "b2-startup",
+          "min": 1,
+          "max": 1,
+          "pattern": "^\\[resize\\] start-up disk=0 result=0 "
+        },
+        {
+          "name": "precheck-c",
+          "check": "resize-start",
+          "from": "b2-loader",
+          "to": "b2-startup",
+          "min": 1,
+          "pattern": "^\\[resize\\] precheck start=2048 result=0 "
+        },
+        {
+          "name": "no-resize-error",
+          "check": "resize-start",
+          "from": "start",
+          "to": "end",
+          "max": 0,
+          "pattern": "^\\[resize\\] (?:online|start-up) disk=\\d+ result=-\\d+ "
+        },
+        {
+          "name": "no-owner-loss",
+          "check": "resized-boot",
+          "from": "b2-loader",
+          "to": "b3-quiet",
+          "max": 0,
+          "pattern": "^\\[owner\\] store unavailable"
+        },
+        {
+          "name": "third-start-loader",
+          "check": "resized-boot",
+          "from": "b2-reset",
+          "to": "b3-quiet",
+          "min": 1,
+          "max": 1,
+          "pattern": "^\\[loader\\] stage=handoff completed=1 stalled=0 failed=0$"
+        },
+        {
+          "name": "third-start-no-resize",
+          "check": "resized-boot",
+          "from": "b2-reset",
+          "to": "b3-quiet",
+          "max": 0,
+          "pattern": "^\\[resize\\] start-up disk=\\d+ "
+        }
+      ]
     }
   ]
 }

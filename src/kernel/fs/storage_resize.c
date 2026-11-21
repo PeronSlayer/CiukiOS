@@ -87,9 +87,13 @@ static const struct fatresize_services services = { 0, precheck, report, cancell
 
 static void log_result(const char *what, unsigned disk, const struct fatresize_result *r)
 {
-    if (klog) klog("[resize] %s disk=%u result=%d state=%u replayed=%u held=%u journal=%u records=%u runs=%u reason=%s",
+    /* fx-accextend: elapsed_ms, peak_kib (memory held at the peak) and low_free_kib (lowest free
+     * physical memory after a large allocation) precede the reason, whose text may hold spaces. */
+    if (klog) klog("[resize] %s disk=%u result=%d state=%u replayed=%u held=%u journal=%u records=%u runs=%u "
+                   "elapsed_ms=%u peak_kib=%u low_free_kib=%u reason=%s",
                    what, disk, r->error, r->state, r->replayed, r->deferred_sectors, r->journal_sectors,
-                   r->records, r->runs, r->reason[0] ? r->reason : "none");
+                   r->records, r->runs, r->elapsed_ms, r->peak_kib, r->low_free_kib,
+                   r->reason[0] ? r->reason : "none");
 }
 
 /* Called by storage_add_disks for every fixed disk, before its partition

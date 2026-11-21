@@ -89,6 +89,9 @@ struct fatresize_result {
     int error;                    /* 0 or negative FS_* code */
     char reason[96];              /* first refusal/exception text (English, diagnostic) */
     uint32_t deferred_sectors, journal_sectors, direct_writes, records, runs;
+    uint32_t elapsed_ms;          /* fatresize_run: wall time of the whole operation */
+    uint32_t peak_kib;            /* memory the operation held at its peak (tables, held sectors) */
+    uint32_t low_free_kib;        /* lowest free physical memory seen after one of its large allocations */
     uint32_t state;               /* header state found by fatresize_boot */
     bool replayed, ran;
 };

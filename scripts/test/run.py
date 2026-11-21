@@ -1650,12 +1650,13 @@ class Host:
                 yield target
             finally:
                 stop_fuse_export(process,target,log)
-    def checker(self,args,directory):
+    def checker(self,args,directory,timeout=30):
         # Bound output on disk, using the same cap as the guest collector.
+        # fx-accextend: fsck.fat -n of a 64 GiB FAT32 volume needs more than the default 30 s.
         import resource
         def limits():resource.setrlimit(resource.RLIMIT_FSIZE,(res.LOG_CAP,res.LOG_CAP))
         with (directory/'checker.log').open('wb') as log:
-            checked=subprocess.run(args,stdout=log,stderr=subprocess.STDOUT,timeout=30,preexec_fn=limits)
+            checked=subprocess.run(args,stdout=log,stderr=subprocess.STDOUT,timeout=timeout,preexec_fn=limits)
         output=(directory/'checker.log').read_text(errors='replace')
         return {'arguments':args,'returncode':checked.returncode,'output':output,'output_sha256':sha(directory/'checker.log')}
 

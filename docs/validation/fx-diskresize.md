@@ -230,3 +230,58 @@ likewise extends and shrinks a volume only at its end.
 Tests: `tests/host/security/test_resize_owner.py` (run by `--diskresize` and the
 full run's `diskresize` group), with negative controls that reproduce the
 lock-out on the code without the record services.
+
+## Amendment 2 (fx-accextend, 2026-11-21): the resize path at 10 GB -> 59/64 GB
+
+The owner plans DISKPART `extend` on the trial machine's C: (10023 MB, 4 KiB clusters, ~930 MB in 5,576 files, 49 GB
+unallocated after it): the FAT grows from 20 K to 131 K sectors per copy and libparted renumbers 16.7 M clusters. The
+QEMU case is `acc-disk-extend-big` (`docs/validation/fx-accresize.md`). The path was read for limits that only show at
+this size and run at full size on the host (`tests/host/fs/test_fatresize.py`: production glue + parted 3.6 under
+ASan/UBSan, 64 GiB sparse disk, the case's own ~2,620-file plan on top of ~2,900 ballast files, guest memory model).
+
+### Sources
+
+- Microsoft FAT32 File System Specification 1.03 (fatgen103, <https://www.scs.stanford.edu/~zyedidia/docs/_other/fat.pdf>,
+  read pp. 13-16): FAT32 is decided solely by `CountofClusters >= 65525` (3.5); the maximum valid cluster number is
+  `CountofClusters + 1`; "No FAT32 volume should ever be configured containing cluster numbers available for allocation
+  >= 0xFFFFFF7"; "There is no limit on the size of the FAT on volumes formatted FAT32"; Microsoft's own FORMAT table
+  (`DskTableFAT32`, p. 13) picks 4 KiB clusters up to 8 GB, 8 KiB up to 16 GB, 16 KiB up to 32 GB, 32 KiB above.
+- Windows 98 Resource Kit, chapter 10 (`wrkc10_1.htm`, local copy): FAT32 "supports drives of up to 2 terabytes";
+  "a 2 GB drive has a 32 KB cluster size [FAT16]. The same drive under FAT32 has 4 KB clusters".
+- Microsoft Learn, DISKPART `extend` (<https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/extend>,
+  updated 2025-10-22): without `size` "all of the contiguous free space that is available on the disk is used", the free
+  space "must also immediately follow the volume or partition with focus"; a partition "formatted with a file system
+  other than NTFS" makes the command fail. CiukiOS's DISKPART deliberately goes further for FAT16/FAT32 (the libparted
+  resizer); it extends by `answer.max_sectors`, the sectors up to the next partition or the disk end
+  (`apps/terminal/diskpart.c` `extend`, `storage_resize.c` `free_after`).
+- GNU parted 3.6 `libparted/fs/r/fat/{calc,resize,context,table,fat}.c` (vendored), read for sizes and cluster rules.
+- (The Microsoft Learn page "Default cluster size for NTFS, FAT, and exFAT" answered HTTP 404 on 2026-11-21; the FORMAT
+  table above is the specification's own.)
+
+### Findings (each with file:line; D = defect fixed, L = limit that holds, N = note)
+
+| # | Where | Finding |
+| --- | --- | --- |
+| D1 | `fatresize.c` `journal_place` (387) | **Journal placement was first-fit** from cluster 2 and spent one of the header's 46 runs (`fatresize.h:36`, checked by the loader `resize.inc:24`) on every free hole in front of the large free area. A volume with 950 deleted files left 484 holes below 16 MiB and the resize was refused with "not enough free space for the resize journal" although 50 GB were free. On a machine that has been used for installs and updates this is the expected state, not a corner case. Fixed: the longest runs are used, longest first; a single long-enough run ends the scan at once. Tests: `tests/host/fs/test_journal_place.c` (fails on the old function), `test_fatresize.py test_trial_machine_extend_to_the_end_of_the_disk` (fails on the old code with -28), power cuts at the commit (`...survives_power_cuts`), `test_loader_resize.py` replay over three out-of-order runs. |
+| D2 | `fatresize.c` `commit_and_apply` (638) | The record table recomputed each record's journal offset by summing every earlier record: O(n^2) in the number of held extents (1.9 K here, 15 K for a volume with scattered used clusters, 10^10 steps at 120 K). A running sum now. |
+| D3 | `fatresize.c` `fr_mem_alloc` (189), `storage_resize.c` `log_result` | No record of how much memory the operation holds or how long it ran. `[resize]` now carries `elapsed_ms`, `peak_kib` and `low_free_kib` (lowest free physical memory after a large allocation; `fs_free_pages` in `fs_port.h`). |
+| L1 | `fs_port.h:331` `fs_contig_alloc`, `kheap_limits.h:9` | Every allocation above 2040 bytes (`KHEAP_MAX_REQUEST`) is a physically contiguous, zeroed page run from the PMM: the new FAT is one 64 MiB run, each held extent a 64 KiB run. At boot, before mounting, the PMM is unfragmented (126,816 free NORMAL pages on `qemu-t23` after the kernel started: `docs/validation/f1-70-fat-mount-budget.md`). A failure is a clean refusal (`ped_shim.c:44` "Out of memory.", state FAILED, old layout). |
+| L2 | `ped_shim.c:369`, `fat/table.c:42`, `fat/fat.c:68`, `fat/context.c:94-99` | Memory at 16.74 M new / 2.56 M old clusters: new FAT 64 MiB, new cluster flags 16 MiB, old FAT 10 MiB, old flags 2.5 MiB, remap 10 MiB, ownership bitmap 0.3 MiB, 0.5 MiB buffer; plus the held sectors = the new FAT's overlap with sectors the old file system uses (~108 MiB). Measured peak **213 MiB** (host, same code), lowest free 290 MiB of 495 MiB. The old figure in this document ("about 26 MB for a 60 GiB volume with 32 KiB clusters") holds for 32 KiB clusters only; 4 KiB clusters need 8x the table. About 40 % of the free memory of a 512 MB machine is a real budget: `x_low_kib` of the QEMU case measures it in the guest. |
+| L3 | `fatresize.c` `commit_and_apply` | The journal is as large as the held set (108 MiB here) and is written once and applied once: 216 MiB of device writes and two flushes. Bounded at 2^30 sectors (`fatresize.c:629`). |
+| L4 | `fatresize.c:509`, `storage_resize.c:130` | The partition end is capped at LBA28 (128 GiB): a 64 GiB disk is inside; a larger disk is extended only to 128 GiB. All sector fields in the header, the runs and `struct ciuki_disk_resize` are 32-bit: fine below 2 TiB (`FatFragment` is int32: 16.7 M < 2^31; `PedSector` is 64-bit; the host run under UBSan reported nothing). |
+| L5 | `fat/calc.c:80,91` | libparted keeps the cluster size ("can only reduce the cluster size", `fat_calc_resize_sizes`): C: stays at 4 KiB clusters, 16.74 M of them (< 0x0FFFFFF0, far below the specification's 0xFFFFFF7), FAT 64 MiB per copy. Microsoft's FORMAT would pick 32 KiB for this size (fatgen103 p. 13); a 4 KiB volume that large is valid (no FAT32 size limit) and what the existing 1 GiB / 9.8 GiB cases already produce. |
+| N1 | `fat/calc.c:80` | `fat_min_cluster_count(FAT32)` is 0xFFF0 (65,520): a *shrink* could produce a "FAT32" volume of 65,520-65,524 clusters, which fatgen103 3.5 classifies as FAT16 (the kernel's `fatview.c` agrees with the specification). Not reachable by an extend; `storage_resize.c` already floors the mounted-volume limit at 65,525 clusters. Left unchanged. |
+| N2 | `src/boot/ciukldr/resize.inc` | The loader's replay (power cut between commit and apply) reads each journal sector with one INT 13h call, three passes (CRC, copy read, write): ~650 K BIOS calls for this journal, minutes on a laptop, with only the one message "Completing an interrupted disk resize...". Correct (host replay test over three runs) and rare; not changed (the loader has ~1 KB free). |
+| N3 | `sched_watchdog.c`, `power_stage.c` | The scheduler stall watchdog only records (`[sched]` lines, a flush request); the restart watchdog applies after a reboot request. Nothing times out a long boot-time resize. The loader's `stalled=` field is the loader's own phase, over before the kernel runs. |
+| N4 | `mount.c:1921` `storage_system_volume_settle` | After the resize C: is mounted behind a bounded census and settled synchronously before logon: a 64 MiB FAT is read in two copies. The record `[storage] system volume settle ... ms=` and `[storage] free_count ... elapsed_ms=` give both times (captured by the case). The F1-70 budget tests already cover 32 GiB volumes with 512-byte clusters. |
+
+Everything else read (header encoding, `held_*` extents, replay, `validate`, `fatview.c`, `resize_records.c`,
+`owner_relocate.c`, `storage_resize.c` QUERY/SCHEDULE) uses 64-bit arithmetic or fixed-size workspaces at this size.
+
+### Results
+
+`scripts/test/host_fs_tests.sh --diskresize` (journal placement, `test_fatresize.py` incl. the 64 GiB
+extension and its power cuts, `test_loader_resize.py` 6 cases incl. a 64 GiB mount and a three-run replay,
+`test_resize_owner.py`, `tests/host/test_disk_resize.py` 30 cases) passes. The extension of the trial layout: 2,560,865 ->
+16,744,203 clusters in one resize, journal 221,512 sectors in one run, `fsck.fat -n` clean, all 1,670 surviving planted
+files identical, 124 fragmented files still fragmented, peak 213 MiB.

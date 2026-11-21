@@ -157,6 +157,58 @@ class LoaderResizeTests(unittest.TestCase):
         kernel.unlink()
         disk.unlink()
 
+    def test_loader_replays_a_journal_spread_over_several_runs(self):
+        """fx-accextend: the journal of a volume with many holes is placed in several runs (the longest
+        free runs, fs/fatresize.c journal_place); the loader's run walk and the kernel's replay agree."""
+        disk, hashes, old, new = self.committed_disk()
+        header = bytearray(disk.read(2047))
+        runs = header_runs(header)
+        self.assertEqual(len(runs), 1)
+        lba, count = runs[0]
+        self.assertGreaterEqual(count, 6)
+        journal = [disk.read(lba + i) for i in range(count)]
+        sizes = [count // 3, count // 3 + 1, count - 2 * (count // 3) - 1]
+        bases = [(120 << 11) + 5, (100 << 11) + 3, (140 << 11) + 11]     # out of order, in the unpartitioned tail
+        at, spread = 0, []
+        for size, base in zip(sizes, bases):
+            for i in range(size):
+                disk.write(base + i, journal[at + i])
+            spread.append((base, size))
+            at += size
+        for i in range(count):
+            disk.write(lba + i, bytes(512))                                  # the loader must not read the old place
+        struct.pack_into('<I', header, 112, len(spread))
+        header[120:120 + 8 * 46] = bytes(8 * 46)
+        for i, (base, size) in enumerate(spread):
+            struct.pack_into('<II', header, 120 + 8 * i, base, size)
+        struct.pack_into('<I', header, 12, 0)
+        struct.pack_into('<I', header, 12, zlib.crc32(bytes(header)) & 0xffffffff)
+        disk.write(2047, bytes(header))
+        kernel = fr.OUT / 'loader-kernel-runs.img'
+        shutil.copyfile(disk.path, kernel)
+        m = self.m
+        m.setup(self.loader_view(disk))
+        m.mem[0x7be:0x7ce] = disk.read(0)[446:462]
+        self.assertTrue(m.run('resize_replay'))
+        self.assertIn('Completing an interrupted disk resize', ''.join(m.out))
+        for written, data in m.writes:
+            disk.write(written, data)
+        self.assertEqual(disk.read(2047), bytes(512))
+        self.assertEqual(disk.entry(0, 0), (2048, new))
+        disk.fsck(2048, new)
+        self.assertEqual(disk.hashes(2048, list(hashes)), hashes)
+        boot = fr.run(fr.TOOL, kernel, 'boot')
+        self.assertEqual(boot.returncode, 0, boot.stdout)
+        self.assertIn('replayed=1', boot.stdout)
+        with kernel.open('rb') as k:
+            for written, data in m.writes:
+                k.seek(written * 512)
+                self.assertEqual(k.read(512), data, written)
+        print(f'PASS loader replay over {len(spread)} out-of-order journal runs: {len(m.writes)} sector writes identical '
+              f'to the kernel replay, fsck clean')
+        kernel.unlink()
+        disk.unlink()
+
     def test_damaged_or_uncommitted_journal_is_left_alone(self):
         disk, hashes, old, new = self.committed_disk()
         view = self.loader_view(disk)
@@ -195,7 +247,8 @@ KIB = 2                                  # sectors
 GIB = 1 << 21                            # sectors
 BASE = 1046528                           # the canonical C: (scripts: PART_LBA 2048, 512 MiB image)
 TARGETS = (('1GiB', 2095104), ('4GiB', 4 * GIB - 2048), ('9.8GiB', 20527104),
-           ('32GiB', 32 * GIB - 2048), ('60GiB', 60 * GIB - 2048))
+           ('32GiB', 32 * GIB - 2048), ('60GiB', 60 * GIB - 2048),
+           ('64GiB', 64 * GIB - 2048))      # fx-accextend: the whole 64 GiB disk acc-disk-extend-big extends C: to
 KERNEL = 65539                           # 17 clusters of 4 KiB, the last one partial
 PLAN = ([('/SYSTEM/', 0), ('/FILLER.BIN', 24 << 20), ('/SYSTEM/VMM.ELF', KERNEL), ('/SYSTEM/BOOT.CFG', 46)] +
         [(f'/SYSTEM/F{i:03d}.DAT', 700 + 13 * i) for i in range(140)])   # SYSTEM spans two clusters

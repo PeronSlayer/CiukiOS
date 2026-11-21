@@ -30,6 +30,10 @@ unsigned fs_host_memory_live(void) {
     pthread_mutex_lock(&memory_mutex); unsigned n=memory_live;
     pthread_mutex_unlock(&memory_mutex); return n;
 }
+unsigned fs_host_memory_free_pages(void) {
+    pthread_mutex_lock(&memory_mutex); unsigned n=memory_normal+memory_dma-memory_live;
+    pthread_mutex_unlock(&memory_mutex); return n;
+}
 unsigned fs_host_memory_pfn(const void *p) {
     pthread_mutex_lock(&memory_mutex); unsigned pfn=0;
     for (struct host_memory_run *r=memory_runs;r;r=r->next) if (r->pointer==p) { pfn=r->pfn; break; }
