@@ -178,6 +178,10 @@ struct folder_worker {
     struct fm_summary_job *summary_pending,*summary_done;
     uint16_t index[DESK_FOLDER_POLL_SLOTS];
     unsigned revision;
+    /* fx-testsgreen: the revision of the listing the snapshot copies; the copy (entries plus its own name pool) is
+     * made once per listing, not at every poll (the periodic services allocate nothing: footprint ledger). */
+    unsigned snap_revision;
+    int snap_valid;
     int pending, busy, ready, stopping, error, different, hide_infotips;
     int bin_full, migrated; uint32_t fixed;   /* G2: the Recycle Bin icon's state, read beside the folder */
     /* fx-w98audit: whether the shared Undo stack holds a step (Edit/desktop
@@ -910,7 +914,15 @@ static int poll_start(struct desk_folder *f,struct desktop *d)
     fm_init(&w->snapshot,&f->model.fs); fm_init(&w->result,&f->model.fs);
     snprintf(w->result.path,sizeof(w->result.path),"%s",f->model.path);
     snprintf(w->snapshot.path,sizeof(w->snapshot.path),"%s",f->model.path);
-    /* filesperf4: the worker's snapshot is a copy with its own name pool, taken at each poll (see poll below). */
+    /* filesperf4: the worker's snapshot is a copy with its own name pool (see poll_service). fx-testsgreen: the
+     * first copy is made here, with the listing the shell is about to adopt (folder_init: desk_folder_changed
+     * bumps f->revision once, right after), so the first poll of an unchanged folder allocates nothing either. */
+    if (f->model.count) {
+        w->snapshot.entries=fm_entries_dup(f->model.entries,f->model.count,f->model.count);
+        if (!w->snapshot.entries) { free(w); return -ENOMEM; }
+        w->snapshot.capacity=f->model.count;
+    }
+    w->snapshot.count=f->model.count; w->snap_revision=f->revision+1; w->snap_valid=1;
     folder_activity(w,"starting");
     int e=pthread_mutex_init(&w->lock,NULL);
     if (e) goto fail;
@@ -1002,9 +1014,15 @@ static void poll_service(struct desktop *d)
      * 19-31 ms/s listing the directory, a copy and a wake each second). */
     if (!w->ready && !w->pending && !w->busy && !d->sh.want_power && !desk_display_refused(d) &&
         d->v3_lease_state!=1 && d->now_ns-f->poll_ns>=1000000000ull) {
-        struct fm_entry *copy=m->count ? fm_entries_dup(m->entries,m->count,m->count) : NULL;   /* names in the copy's own pool */
-        if (m->count && !copy) { pthread_mutex_unlock(&w->lock); return; }
-        fm_entries_free(w->snapshot.entries); w->snapshot.entries=copy; w->snapshot.capacity=m->count;
+        /* filesperf4: the snapshot's names live in the copy's own pool (the shell may free the model's while the
+         * worker compares). fx-testsgreen: the copy is kept while the listing is the same one (a swapped or
+         * commanded listing bumps f->revision), so a poll of an unchanged folder allocates nothing. */
+        if (!w->snap_valid || w->snap_revision!=f->revision || w->snapshot.count!=m->count) {
+            struct fm_entry *copy=m->count ? fm_entries_dup(m->entries,m->count,m->count) : NULL;   /* names in the copy's own pool */
+            if (m->count && !copy) { pthread_mutex_unlock(&w->lock); return; }
+            fm_entries_free(w->snapshot.entries); w->snapshot.entries=copy; w->snapshot.capacity=m->count;
+            w->snap_revision=f->revision; w->snap_valid=1;
+        }
         w->snapshot.count=m->count; w->snapshot.sort=m->sort; w->snapshot.descending=m->descending;
         w->revision=f->revision; w->fixed=folder_fixed(d); w->pending=1; f->poll_ns=d->now_ns;
         pthread_cond_signal(&w->changed);

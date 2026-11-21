@@ -143,7 +143,7 @@ int main(int argc, char **argv)
     assert(app.page==CP_HOME && kind(DU_TREE)->count==CP_CATEGORIES);
     render(renders,"control-folder");
     unsigned seen[CP_PAGES]={0}, count=0;
-    static const char *const page_files[]={"display","mouse","keyboard","sounds","datetime","system","devices","drivers","network","power","adapter","fonts","autoplay","programs","joystick","multimedia","users","passwords","regional","internet","addhw","access","taskbar","modems","telephony","notifications","themes","effects","desktop-web","printers"};
+    static const char *const page_files[]={"display","mouse","keyboard","sounds","datetime","system","devices","drivers","network","power","adapter","fonts","autoplay","programs","joystick","multimedia","users","passwords","regional","internet","addhw","access","taskbar","modems","telephony","notifications","themes","effects","desktop-web","printers","performance","default-programs","accwiz"};
     _Static_assert(sizeof(page_files)/sizeof(*page_files)==CP_PAGES,"every applet has a render filename");
     for (int cat=0;cat<CP_CATEGORIES;cat++) {
         du_focus(&ui,CP_CATEGORY); at_tap(&ui,DU_KEY_HOME);
@@ -157,12 +157,15 @@ int main(int argc, char **argv)
             assert(app.applet_items[row].icon16);
             du_focus(&ui,kind(DU_LISTVIEW)->id); at_tap(&ui,DU_KEY_HOME);
             for (unsigned k=0;k<row;k++) at_tap(&ui,DU_KEY_DOWN);   /* Tiles form one vertical column. */
-            at_tap(&ui,DU_KEY_ENTER); assert(app.page==page);
+            at_tap(&ui,DU_KEY_ENTER);
+            /* settings_catalog.h: Performance and Accessibility Wizard are appended navigation routes; cp_open lands
+             * on the page that hosts them (System's Performance tab, Accessibility's wizard view). */
+            assert(app.page==(page==CP_PERFORMANCE?CP_SYSTEM:page==CP_ACCESS_WIZARD?CP_ACCESS:page));
             char name[64]; snprintf(name,sizeof(name),"control-%s",page_files[page]); render(renders,name);
             assert(ui.count<DU_WIDGETS); if(page==CP_DESKTOP_WEB)click("Internet Options"); click("Control Panel"); assert(app.page==CP_HOME);
         }
     }
-    assert(count==CP_APPLETS && !seen[CP_ADAPTER] && seen[CP_FONTS]==1 && !seen[CP_DEVICES] && !seen[CP_DRIVERS]);
+    assert(count==CP_APPLETS && !seen[CP_ADAPTER] && seen[CP_FONTS]==1 && seen[CP_DEVICES]==1 && seen[CP_DRIVERS]==1);   /* fx-cpia3: Device Manager and Drivers are Control Panel rows */
     const int inspectors[]={CP_DEVICES,CP_DRIVERS,CP_ADAPTER,CP_FONTS};
     for (unsigned k=0;k<4;k++) {
         cp_open(&app,inspectors[k]); char name[64]; snprintf(name,sizeof(name),"control-%s",page_files[inspectors[k]]); render(renders,name);

@@ -257,7 +257,15 @@ SSH lineage for the whole run and captures for it. They talk through two small f
   `cp.programs-control.bmp` (`shot=none`, the waiter wrote it during the next check). The driver removes
   `shot.req` when it stops waiting, and the waiter keeps the BMP and acknowledges only when, after the
   capture, `shot.req` still holds the request it served (`at_shot_request_current`: serial, run and name);
-  otherwise it deletes the picture.
+  otherwise it deletes the picture. **Claim (fx-testsgreen).** fx-animhw measured the waiter's own shell
+  (`ciuki-sh`, writing ~833 KB pictures) at 39-54 % of the CPU during the next window's animation on the
+  trial machine: a capture and write that outlast the driver's 3 s wait run while the next check opens its
+  window. The waiter therefore answers a fresh request *first* with a claim (`result=-4095`,
+  `AT_SHOT_CLAIMED`, `file=-`) and only then captures and writes; the driver, seeing the claim for its
+  serial, keeps waiting for the final ack for up to `AT_SHOT_SERVE_MS` (20 s) instead of 3 s, so the picture
+  is complete before the driver does anything else. The wait is in `shot_ms`, outside every check's `ms` and
+  every animation figure. A waiter that never claims is still given up on after `AT_SHOT_WAIT_MS`, and a
+  claimed capture that exceeds `AT_SHOT_SERVE_MS` is withdrawn and counted as `shot=none` like any other miss.
 - **What is photographed.** A window check: after the window has settled (it drew and has not drawn for
   700 ms) and its figures were taken, before End Task: `program`, `control` panels, `dos` and `installer`
   windows (a window that closed itself or is not there is not photographed), `frames` after the frame script,
@@ -385,7 +393,7 @@ directory).
 | `games.q3.menu` | `q3menu` | Quake III Arena demo (1.11) with `+set logfile 2` (a `set` line keeps the id logo); the console log (`demoq3/qconsole.log`, read every 3 s) must show the UI VM loaded within 60 s; 15 s more on the menu; screenshot `menu`; quit | `no_console_log`, `no_menu`, `exited_*`, `not_responding_*`, `quit_timeout`, `desktop_not_restored` |
 | `games.q3.timedemo` | `q3demo` | `+set logfile 2 +set timedemo 1 +set gc_a "demo demo001; set nextdemo vstr gc_b" +set gc_b "demo demo002; set nextdemo vstr gc_a" +vstr gc_a`: the demo's own `demo001` and `demo002` (`demoq3/pak0.pk3`, [f7 record](../validation/f7-quake3-demo-2026-10-25.md)) in turn as timedemos, at least `AT_GAME_RUN_MS` (2 minutes) and one result line; screenshot `ingame` after a minute; quit | figures `td_runs td_fps td_min td_frames`; `fps_low` when a run's average is under `AT_GAME_FPS_FLOOR`; `no_timedemo`, `q3_error` (an `ERROR:` line, figure `q3_error`), and the above |
 | `games.hl` | `hl` | Half-Life from its shortcut; the launcher plays `media\sierra.avi` and `media\valve.avi`: 96 presses of Z (no menu mnemonic) meanwhile, as fx-ghl/acc-hl (upd12j: `client_drop pending=128`, menu never shown); then its `Half-Life` window drawn and answering within 90 s; screenshot of that window; quit | `no_menu`, `exited_*`, `not_responding_*`, `quit_timeout`, `desktop_not_restored` |
-| `games.worms` | `worms` | Worms Armageddon from its shortcut; 20 s of intro (DirectDraw, full screen), screenshot `intro`, Escape twice, 15 s on the menu, screenshot `menu`; quit | `error_dialog` (a window titled `Error`: a missing CD and the like), and the above |
+| `games.worms` | `worms` | Worms Armageddon from its shortcut; 20 s of intro (DirectDraw, full screen), screenshot `intro`, Escape twice, 15 s on the menu, screenshot `menu`; quit | `error_dialog` (a window titled `Error`, other than the CD prompt), and the above; **SKIP** `cd_absent` when the box is Worms' own "Please insert the Worms Armageddon CD" prompt (the CD is a missing fixture, not a defect; figure `dialog` keeps the text) |
 
 While a game runs the driver writes `[areatest] heartbeat <check> phase=<p>,t=<s>,pid=<pid>,alive=<0|1>` to the
 kernel log every `AT_GAME_HEARTBEAT_MS` (5 s, from the window loop, so every wait keeps it) and
@@ -411,7 +419,7 @@ loading seconds do not count), `presents` (the highest `frames=` of the 2D lease
 DirectDraw), `shims`, `dialog` (the game's first MessageBox text, e.g. Worms' `Please insert the ... CD`). Quake III
 fails `probe_blocked` when the boot's last `[3d] probe ... result=` was `blocked` (anywhere in BOOT.LOG, before the
 slice), `no_3d_frames` without a `[3d] second` record, `fps_low` when the median is under the floor; Worms fails
-`no_presents` with fewer than two presented frames (a black lease); any game fails `error_dialog` with a MessageBox.
+`no_presents` with fewer than two presented frames (a black lease); any game fails `error_dialog` with a MessageBox, except that Worms' "Please insert the Worms Armageddon CD" box ends the check as SKIP `cd_absent` (fx-testsgreen), whether the driver already stopped at the window titled `Error` or the slice shows the box after a pass.
 
 **Frame-rate floor.** `AT_GAME_FPS_FLOOR` = 12 fps, from the best earlier T23 Quake III session in the netlog
 archive: `legacy/local/physical/unknown/net/boot-000030-da2b6d17-...log`, the longest in-game run (129 s between

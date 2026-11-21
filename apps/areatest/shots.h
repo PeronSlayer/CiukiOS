@@ -17,7 +17,15 @@
  * that stops waiting removes shot.req, and the waiter keeps a picture only
  * when, after the capture, shot.req still holds the request it served
  * (at_shot_request_current); whole-second ages alone let trial upd12j file
- * the screen after Add/Remove Programs closed as cp.programs-control.bmp. This file also holds the
+ * the screen after Add/Remove Programs closed as cp.programs-control.bmp.
+ * fx-testsgreen: the waiter answers a fresh request at once with a claim
+ * (ack result=AT_SHOT_CLAIMED) before it captures and writes the BMP, and the
+ * driver then waits for the final ack for up to AT_SHOT_SERVE_MS instead of
+ * AT_SHOT_WAIT_MS: the capture and the BMP write (about 833 KB of writes by the
+ * waiter's shell, 39-54 % of the CPU in the animhw records) end before the
+ * driver opens the next window, so no measured window animation shares the
+ * CPU with a picture. A waiter that never claims is given up on after
+ * AT_SHOT_WAIT_MS as before. This file also holds the
  * BMP writer both the waiter and ciuki-screenshot use, so the capture format
  * exists once. Design: docs/design/area-selftest.md section "Screenshots".
  * SPDX-License-Identifier: MIT */
@@ -31,7 +39,9 @@
 #define AT_SHOT_ACK_PATH "/Documents/SelfTest/shot.ack"
 #define AT_SHOT_NAME_MAX 72u        /* name without ".bmp", NUL included */
 #define AT_SHOT_FILE_MAX 80u        /* name plus ".bmp" */
-#define AT_SHOT_WAIT_MS 3000u       /* the driver waits this long for the ack */
+#define AT_SHOT_WAIT_MS 3000u       /* the driver waits this long for the waiter to claim or answer */
+#define AT_SHOT_SERVE_MS 20000u     /* ... and, once the waiter has claimed the request, this long for the answer */
+#define AT_SHOT_CLAIMED (-4095)     /* ack result of a claim: the capture and the BMP write are running */
 #define AT_SHOT_POLL_MS 150u        /* the waiter polls the request this often */
 #define AT_SHOT_MAX_AGE_S 4u        /* the waiter drops an older request */
 #define AT_SHOT_MISS_LIMIT 4u       /* consecutive unanswered requests after which the driver stops asking */

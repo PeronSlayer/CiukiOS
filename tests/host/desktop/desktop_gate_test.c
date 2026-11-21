@@ -73,6 +73,10 @@ __attribute__((unused)) static uint32_t gate_display_call(uintptr_t op,uintptr_t
 static unsigned game_queries;
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
 {if(op==CIUKI_DOSVM_GAME_QUERY){game_queries++;c->state=1;return 0;}errno=ENOSYS;return -1;}
+/* fx-glwindow: the gate has no Win32 display transport (win32_presenter.c); a GPU window region request is
+ * refused (ENOSYS) as in replay_desktop.c, and the client keeps presenting from RAM. */
+int desk_drawable_kernel(struct desktop *d,struct ciuki_w32_display_args *a,struct ciuki_present_drawable *r)
+{ (void)d;(void)a;(void)r;errno=ENOSYS;return -ENOSYS; }
 /* This host gate has no FAT metadata backend (same contract as app_replay).
  * The launcher now references the SDK metadata call even in a shell build. */
 int ciuki_file_info_get(const char *path,struct ciuki_file_info *out)
@@ -271,7 +275,9 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
 }
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
-    assert((flags & DONTWAIT) && !(flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT)) && fd>=3 && fd<256);
+    assert((flags & DONTWAIT) && !(flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT | CIUKI_CHANNEL_NOTIFY)) && fd>=3 && fd<256);
+    /* fx-nsresponsive round 4: the desktop marks its one-way sends (input, configure, close, frame and present
+     * acknowledgements) CIUKI_CHANNEL_NOTIFY (abi.h); it never sets the RPC REPLY hint, which is not in the mask. */
     if (burst && m->data[1]==DESK_CONFIGURE && configure_attempts++<4) {
         errno=EAGAIN; blocked_sends++; return -1;
     }
@@ -563,6 +569,10 @@ static void idle_policy_test(void)
     d->animation.active=1; d->animation.started=now-22000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==2*DESK_FRAME_NS-22000000ull); d->animation.active=0;
     struct desk_client *c=&d->clients[0]; c->channel=3; c->hello=1; c->next_ping_ns=now+4000000ull;
+    /* fx-idlework: a PING is only owed after traffic since the last one (client.c sets ping_owed); an idle,
+     * answering client gives the loop no deadline at all. */
+    assert(!c->ping_owed && desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
+    c->ping_owed=1;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==4000000ull);
     c->ping_pending=1; c->ping_sent_ns=now-4995000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==5000000ull);

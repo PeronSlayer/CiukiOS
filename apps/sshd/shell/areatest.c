@@ -176,6 +176,7 @@ static int serve_shot(struct shell *s, struct shot_server *srv)
         free(ack_text);
         if (done) return 0;
     }
+    shot_ack(&r, AT_SHOT_CLAIMED, NULL, 0, 0);   /* fx-testsgreen: the driver now waits for the capture and the write to end */
     struct shell_capture c;
     if (shell_capture_panel(s, "ciuki-areatest", &c)) { srv->failed++; shot_ack(&r, errno ? -errno : -EIO, NULL, 0, 0); return 1; }
     struct at_shot_rect rect;

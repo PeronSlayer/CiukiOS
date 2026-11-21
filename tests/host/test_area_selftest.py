@@ -459,6 +459,10 @@ class ShotsTool(unittest.TestCase):
         waiter = (ROOT / "apps/sshd/shell/areatest.c").read_text()
         self.assertIn("shell_capture_panel(s,", waiter)
         self.assertNotIn("ciuki_devctl", waiter)                                         # one capture implementation
+        # fx-testsgreen: the waiter claims the request before it captures; the driver then waits for the end of the
+        # write (AT_SHOT_SERVE_MS) so no picture is written while the next window's animation is measured
+        self.assertLess(waiter.index("shot_ack(&r, AT_SHOT_CLAIMED"), waiter.index("shell_capture_panel(s,"))
+        self.assertIn("if (ack.result == AT_SHOT_CLAIMED) { limit = (uint64_t)AT_SHOT_SERVE_MS * MS; continue; }", driver)
         screenshot = (ROOT / "apps/sshd/shell/screenshot.c").read_text()
         self.assertEqual(screenshot.count("DISPLAY_GET_CAPTURE, &q"), 2)
         self.assertIn("at_bmp_write(", screenshot)
@@ -475,7 +479,8 @@ class ShotsTool(unittest.TestCase):
 
     def test_documented(self):
         text = (ROOT / "docs/design/area-selftest.md").read_text()
-        for marker in ("## 7. Screenshots", "shot.req", "shot.ack", "shots-index", "DESK_AT_MENU_SHOW", "AT_SHOT_MISS_LIMIT"):
+        for marker in ("## 7. Screenshots", "shot.req", "shot.ack", "shots-index", "DESK_AT_MENU_SHOW", "AT_SHOT_MISS_LIMIT",
+                       "AT_SHOT_CLAIMED", "AT_SHOT_SERVE_MS", "cd_absent"):
             self.assertIn(marker, text, marker)
 
 

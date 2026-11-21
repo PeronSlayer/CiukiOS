@@ -77,6 +77,11 @@ static void test_ack_and_handshake(void)
     memset(&a, 0, sizeof(a)); a.serial = 42; a.result = -5;
     n = at_shot_ack_format(text, sizeof(text), &a);
     CHECK(n && strstr(text, "result=-5 file=- ") && at_shot_ack_parse(&q, text, n) == 0 && q.serial == 42 && q.result == -5 && !q.file[0]);
+    /* fx-testsgreen: the claim the waiter writes before it captures: result -4095, no file */
+    memset(&a, 0, sizeof(a)); a.serial = 43; a.result = AT_SHOT_CLAIMED;
+    n = at_shot_ack_format(text, sizeof(text), &a);
+    CHECK(n && strstr(text, "result=-4095 file=- ") && at_shot_ack_parse(&q, text, n) == 0 && q.serial == 43 && q.result == AT_SHOT_CLAIMED && !q.file[0]);
+    CHECK(AT_SHOT_SERVE_MS > AT_SHOT_WAIT_MS);
     /* refusals */
     memset(&a, 0, sizeof(a)); a.serial = 1; CHECK(!at_shot_ack_format(text, sizeof(text), &a));              /* success without a file */
     a.result = 3; CHECK(!at_shot_ack_format(text, sizeof(text), &a));                                       /* positive result */

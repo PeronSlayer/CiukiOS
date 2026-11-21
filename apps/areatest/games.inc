@@ -441,7 +441,7 @@ static unsigned check_game(struct app *a, struct at_check *c, uint64_t t0)
         game_phase(a, c, "menu");
         at_figure_u(c->figures, sizeof(c->figures), "menu_ms", elapsed_ms(t0));
         o = menu;
-        (void)shoot_window(a, c, menu.window, "menu");
+        (void)shoot_window(a, c, menu.window, "menu", NULL);   /* fx-testsgreen: the merge with fx-areafix2 left the old arity; no cover verdict for a game window */
         e = game_watch(a, c, &o, 5000, NULL, NULL);
         if (e < 0) { game_watch_fail(c, &status, e, "menu"); quit = e != -ESRCH; }
         break;

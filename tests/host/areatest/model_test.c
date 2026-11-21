@@ -531,7 +531,26 @@ static void test_games(void)
     feed(&s, "[user 9] [areatest] pid games.worms 86");
     feed(&s, "[win32] ui pid=86 hwnd=0000448a api=MessageBox title=\"Error\" text=\"Please insert the Worms Armageddon CD into your CD-ROM drive before starting the game.\" buttons=00000002 result=pending");
     feed(&s, "[user 9] [areatest] end games.worms run=0badc0de");
-    CHECK(at_slice_apply(&s, &m) == 1 && !strcmp(m.checks[w].reason, "error_dialog") && strstr(m.checks[w].figures, "dialog=Please_insert_the_Worms_Armageddon_CD"));
+    /* fx-testsgreen: the CD prompt is a missing fixture (SKIP cd_absent), not a failure, and it stays the dialog figure */
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[w].status == AT_SKIP && !strcmp(m.checks[w].reason, "cd_absent") &&
+          strstr(m.checks[w].figures, "dialog=Please_insert_the_Worms_Armageddon_CD"));
+    /* the driver ended the check at the box (FAIL error_dialog from the window titled "Error"): the same SKIP */
+    reset_check(&m.checks[w]);
+    m.checks[w].status = AT_FAIL; strcpy(m.checks[w].reason, "error_dialog");
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.worms run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.worms 86");
+    feed(&s, "[win32] ui pid=86 hwnd=0000448a api=MessageBox title=\"Error\" text=\"Please insert the Worms Armageddon CD into your CD-ROM drive before starting the game.\" buttons=00000002 result=pending");
+    feed(&s, "[user 9] [areatest] end games.worms run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[w].status == AT_SKIP && !strcmp(m.checks[w].reason, "cd_absent"));
+    /* any other Worms box is still a failure */
+    reset_check(&m.checks[w]);
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 9] [areatest] begin games.worms run=0badc0de");
+    feed(&s, "[user 9] [areatest] pid games.worms 86");
+    feed(&s, "[win32] ui pid=86 hwnd=0000448a api=MessageBox title=\"Error\" text=\"DirectDraw initialisation failed.\" buttons=00000002 result=pending");
+    feed(&s, "[user 9] [areatest] end games.worms run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 1 && m.checks[w].status == AT_FAIL && !strcmp(m.checks[w].reason, "error_dialog"));
     /* Half-Life: a dropped desktop connection inside the slice fails it (fx-ghl) */
     reset_check(&m.checks[h]);
     at_slice_begin(&s, "0badc0de");

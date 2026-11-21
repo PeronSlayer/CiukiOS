@@ -42,6 +42,7 @@ REASONS = {
     "q3_error": "Quake III printed an ERROR line (figure q3_error)",
     "fps_low": f"frame rate under the {FPS_FLOOR} fps floor (best earlier T23 session: median 19.7, 10th percentile 12.0)",
     "error_dialog": "the game showed an error message box (figure dialog)",
+    "cd_absent": "SKIP: Worms asked for its CD, which is not in the drive (figure dialog)",
     "quit_timeout": "the game did not end within 30 s of End Task",
     "desktop_not_restored": "the desktop composed no frame after the game ended",
     "probe_blocked": "the hardware 3D probe was blocked at boot (figure probe)",
