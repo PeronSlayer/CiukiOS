@@ -334,12 +334,23 @@ Set them over SSH as an administrator. `ciuki-update display3d` goes
 through the SYSTEM setting service. A key you do not name keeps its value.
 Both changes take effect at the next boot.
 
+AGP fallback (fx-savageagp, `docs/validation/fx-savageagp.md`). Every
+`agp=1` Quake III/Mesa client runs under a durable attempt
+(`C:/system/settings/accel-agp-<vendor>-<device>.cfg`, `[agp] attempt
+begin|end`). It is cleared only by the client's clean close. If a freeze,
+an engine reset or a refused close leaves the attempt behind, the next agp=1
+client turns AGP off: it plays on the card heap and rewrites `display3d.cfg`
+with `agp=0` and a comment line. It logs `[agp] fallback agp=0
+reason=previous_attempt ...`. Later boots read `[settings] display3d agp=0
+source=display3d.cfg`. To try AGP again, run `ciuki-update display3d agp=1`
+and reboot.
+
 ```bash
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=1'
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d present_overlap=1'
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=0 present_overlap=0'   # both off
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 reboot
-ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' | grep -a 'display3d\|\[agp\]\|mesa heaps'
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' | grep -a 'display3d\|\[agp\]\|mesa heaps\|\[3d\] feed\|feed-stop'
 ```
 
 Shell built-ins: `help`, `whoami`, `ciuki-status` (build id, installed

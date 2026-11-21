@@ -157,7 +157,8 @@ static void stream_yield_slice(struct savage2d *s, const struct bci_budget *budg
  * audio on one CPU. Linux's guidance for waits of milliseconds is to sleep
  * (Documentation/timers/delay_sleep_functions.rst; i915's wait_for() spins
  * a few microseconds, then sleeps with usleep_range). So a runtime job
- * (stream_sleep set) sleeps through backpressure that queued work covers:
+ * (stream_sleep set) slept through backpressure (the two rules below were
+ * replaced by fx-savageagp's feed rule, next comment):
  *   - FIFO credit: once the queue holds more than half of the 32 + COB
  *     entries (Linux savage_bci_wait_fifo_s4 admits n words at used <=
  *     cob_size + 32 - n), sleep until it has drained to half, then refill
@@ -169,10 +170,96 @@ static void stream_yield_slice(struct savage2d *s, const struct bci_budget *budg
  *     about to finish is not delayed), then one sleep per tick.
  * Every bound is unchanged: the same deadlines, read caps, final
  * observation and render3d_hang. Qualification and 2D waits never sleep. */
-#define SLEEP_SPIN_US 200u
-#define FIFO_LOW_WATER_MAX_US 50000u
+/* fx-savageagp (owner 2026-11-21; docs/validation/fx-savageagp.md): the
+ * fx-q3disp sleeps above were not proven harmless. The FIFO wait slept
+ * until the queue had drained to half (a CiukiOS low-water mark, not an
+ * upstream rule), and the event and idle waits slept a tick after 200 us
+ * whatever the engine still held: a batch that completes 0.2 ms into a
+ * 1 ms tick leaves the engine idle for the rest of it while the CPU sleeps
+ * (Mesa's texture uploads wait for idle before every upload,
+ * savagetex.c 1036-1048). Linux v6.1 savage_bci.c polls the status word
+ * every microsecond (savage_bci_wait_fifo_s4, savage_bci_wait_event_reg)
+ * and writes as soon as there is room. Now:
+ *   - the FIFO wait returns as soon as the credit fits (no low-water mark);
+ *   - a runtime job sleeps a tick only while the words still queued cover
+ *     two ticks at the fastest drain rate measured (feed_covers_sleep), so
+ *     the engine cannot run dry while the CPU sleeps; otherwise it polls
+ *     every POLL_US as Linux does (with the stream_yield slices);
+ *   - every status read of a runtime 3D wait is classified from the
+ *     hardware status word (engines busy / queued with idle engines /
+ *     idle and empty), and every sleep is audited by the read that follows
+ *     it: words still queued prove the engine was fed for the whole sleep
+ *     (only this CPU adds words, and it was asleep); an idle, empty engine
+ *     after a sleep is a starved sleep, charged with the sleep's length
+ *     (an upper bound). Records: [3d] feed (savage3d_owner.c). */
+#define FEED_TICK_US 1000u        /* one scheduler tick until a sleep is measured */
+#define FEED_RATE_WINDOW_US 1000000u
+#define FEED_SAMPLE_US 500u       /* drain-rate samples span at least half a tick */
+#define FEED_ENGINE_BITS(s) ((s)->idle_mask & ~0x0001ffffu)
+static uint32_t feed_est;         /* entries queued by our accounting: last count read plus words written since */
+static uint64_t feed_at;          /* time of that read (0: none in this job) */
+static uint64_t feed_win_at;      /* start of the current drain-rate sample (0: none) */
+static uint32_t feed_win_words;   /* words consumed in it */
+static bool feed_slept;           /* a sleep since the last read */
+static bool feed_dirty;           /* words written since the last read */
+static uint64_t feed_slept_us;
 static bool wait_may_sleep(const struct savage2d *s, const struct bci_budget *budget)
 { return s->stream_sleep && budget && budget->untimed && !initializing && !probing; }
+/* The fastest drain rate (status-word entries per ms) seen in this or the
+ * previous rate window; 0 until one has been measured. */
+static uint32_t feed_rate(const struct savage2d *s)
+{ return s->drain_peak_wpms > s->drain_prev_wpms ? s->drain_peak_wpms : s->drain_prev_wpms; }
+/* True when `used` queued entries take at least two ticks at that rate. */
+static bool feed_covers_sleep(const struct savage2d *s, uint32_t used)
+{
+    uint64_t rate = feed_rate(s);
+    if (!rate || !used) return false;
+    uint64_t tick = s->sleep_tick_us > FEED_TICK_US ? s->sleep_tick_us : FEED_TICK_US;
+    return (uint64_t)used * 1000u >= 2u * rate * tick;
+}
+/* A new runtime submission or wait sequence: the next read starts fresh. */
+static void feed_restart(void)
+{ feed_at = 0; feed_win_at = 0; feed_win_words = 0; feed_slept = false; feed_slept_us = 0; feed_dirty = false; }
+/* Words this CPU has just written into the BCI. */
+static void feed_wrote(unsigned words) { if (feed_at) { feed_est += words; feed_dirty = true; } }
+/* Every status-word read of a runtime 3D wait (fx-savageagp). */
+static void feed_observe(struct savage2d *s, uint32_t raw, uint64_t now)
+{
+    /* A read outside a runtime job (2D, qualification) ends the accounting:
+     * words may have been queued and drained unobserved. */
+    if (!s->stream_sleep || raw == UINT32_MAX) { feed_restart(); return; }
+    (void)savage2d_status_idle(s, raw);   /* sets idle_mask/idle_value for this chip */
+    const uint32_t used = raw & s->fifo_mask, bits = FEED_ENGINE_BITS(s);
+    const bool engines_idle = (raw & bits) == (s->idle_value & bits);
+    if (!engines_idle) s->feed_busy++;
+    else if (used) s->feed_queued++;
+    else s->feed_idle++;
+    if (raw != s->feed_raw) { s->feed_raw = raw; s->feed_raw_since = now; }
+    if (feed_slept) {
+        if (used || !engines_idle) s->fed_sleeps++;
+        else { s->starved_sleeps++; s->starve_sleep_us += feed_slept_us; }
+        feed_slept = false; feed_slept_us = 0;
+    }
+    if (feed_at && now > feed_at) {
+        uint32_t consumed = feed_est > used ? feed_est - used : 0;
+        if (consumed) s->last_consumed_us = now;
+        /* Drain-rate samples only over pure drain: the queue seen non-empty
+         * at both reads and no word written in between, so the rate is the
+         * engine's own, never the CPU's write rate. */
+        if (!used || feed_dirty) { feed_win_at = used ? now : 0; feed_win_words = 0; }
+        else if (!feed_win_at) { feed_win_at = feed_at; feed_win_words = consumed; }
+        else feed_win_words += consumed;
+        if (feed_win_at && now - feed_win_at >= FEED_SAMPLE_US) {
+            uint64_t wpms = (uint64_t)feed_win_words * 1000u / (now - feed_win_at);
+            if (now - s->drain_window_start >= FEED_RATE_WINDOW_US) {
+                s->drain_prev_wpms = s->drain_peak_wpms; s->drain_peak_wpms = 0; s->drain_window_start = now;
+            }
+            if (wpms > s->drain_peak_wpms) s->drain_peak_wpms = wpms > UINT32_MAX ? UINT32_MAX : (uint32_t)wpms;
+            feed_win_at = now; feed_win_words = 0;
+        }
+    }
+    feed_at = now; feed_est = used; feed_dirty = false;
+}
 /* One sleep. False when the hook refused or the clock did not move by a
  * poll interval (a clock only a delay advances): the caller then paces
  * with POLL_US exactly as before. */
@@ -183,6 +270,11 @@ static bool wait_sleep(struct savage2d *s, uint64_t *counter)
     uint64_t after = s->io.now_us(s->io.ctx);
     (*counter)++;
     s->sleep_us += after - before;
+    /* fx-savageagp: the read that follows audits this sleep; the tick
+     * length used by feed_covers_sleep follows the measured sleeps. */
+    feed_slept = true; feed_slept_us += after - before;
+    s->sleep_tick_us = s->sleep_tick_us ? (uint32_t)((3u * (uint64_t)s->sleep_tick_us + (after - before)) / 4u)
+                                        : (uint32_t)(after - before);
     return after - before >= POLL_US;
 }
 static uint64_t deadline_left(const struct bci_budget *budget, uint64_t now)
@@ -326,8 +418,10 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
             uint32_t delay = interval;
             uint64_t left = untimed ? deadline_left(budget, now) : bound - elapsed;
             if (!final && delay > left) delay = (uint32_t)left;
-            /* fx-q3disp: past the short spin, a runtime idle wait sleeps. */
-            if (!final && may_sleep && elapsed >= SLEEP_SPIN_US && wait_sleep(s, &s->idle_sleeps))
+            /* fx-savageagp: a runtime idle wait sleeps only while the words
+             * the last read still found queued cover two ticks. */
+            if (!final && may_sleep && feed_covers_sleep(s, s->last_raw & s->fifo_mask) &&
+                wait_sleep(s, &s->idle_sleeps))
                 yielded = s->io.now_us(s->io.ctx);
             else if (s->io.delay_us(s->io.ctx, delay)) { s->reason = "delay_failed"; break; }
         }
@@ -335,6 +429,7 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
         uint32_t status = s->io.read32(s->io.ctx, s->status_reg);
         s->last_raw = status;
         uint64_t elapsed = s->io.now_us(s->io.ctx) - start;
+        feed_observe(s, status, start + elapsed);
         if (first && count < STATUS_SAMPLES) {
             samples[count].us = elapsed; samples[count].value = status; count++;
         }
@@ -411,6 +506,7 @@ static int reset_engine(struct savage2d *s)
     int e=s->ddx ? savage_ddx_reset(s->ddx) : -ENODEV;
     s->reset_us+=s->io.now_us(s->io.ctx)-start;
     s->event_pending=false; /* the reset invalidated the old completion tag */
+    feed_restart();          /* fx-savageagp: the queue was emptied by the reset */
     if (e) {s->reason="upstream_reset";s->cpu_safe=false;}
     return e;
 }
@@ -566,6 +662,23 @@ static int render3d_hang(struct savage2d *s)
     }
     s->hang_offscreen = hang_target_offscreen(s);
     const char *why = s->reason ? s->reason : "idle_timeout";
+    /* fx-savageagp: whether the engine stopped consuming (the status word
+     * frozen with entries queued or an engine busy) and whether the AGP
+     * texture heap was bound: the class of the freeze, said before the
+     * reset like the 3d-hang line below. */
+    if (s->stream_notice && s->feed_raw_since) {
+        uint64_t now = s->io.now_us(s->io.ctx);
+        uint32_t raw = s->feed_raw, bits = FEED_ENGINE_BITS(s);
+        uint64_t unchanged = now - s->feed_raw_since;
+        bool frozen = raw != UINT32_MAX && ((raw & s->fifo_mask) || (raw & bits) != (s->idle_value & bits)) &&
+            unchanged >= RENDER3D_WAIT_US / 5u;
+        if (frozen) s->frozen_stops++;
+        if (stream_notice(s, 0,
+                "[accel] savage feed-stop status=%08x queued=%u frozen=%u unchanged_us=%llu consumed_ago_us=%llu drain_wpms=%u agp=%u",
+                raw, raw & s->fifo_mask, frozen ? 1u : 0u, (unsigned long long)unchanged,
+                (unsigned long long)(s->last_consumed_us ? now - s->last_consumed_us : 0), feed_rate(s), s->agp_heap ? 1u : 0u))
+            s->hang_notices++;
+    }
     /* fx-gq3: the cause leaves before the chip is touched again. */
     if (stream_notice(s, HANG_NOTICE_FLUSH_MS,
             "[accel] savage 3d-hang reason=%s status=%08x event=%08x expected=%04x ring=%u done=%llu tail=%llu stage=%s target=%08x-%08x scanout_pending=%u reset=next",
@@ -606,6 +719,7 @@ static int send_bci_domain(struct savage2d *s, const uint32_t *words, unsigned n
 {
     if (n > BCI_FIFO_WORDS - (s->supersavage ? 2u : 0u)) return -EINVAL;
     if (sync_engine(s)) return -EIO;
+    feed_restart();   /* fx-savageagp: words outside the feed accounting */
     if (s->supersavage) {
         s->event_before = s->io.read32(s->io.ctx, SAVAGE_EVENT_STATUS);
         if (s->event_before == UINT32_MAX) return fail(s, "dead_event_mmio");
@@ -709,8 +823,8 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
             }
             stream_yield_slice(s, budget, now, &yielded);
         }
-        /* Busy reads keep the completion wait's pacing; a deep queue sleeps
-         * (fx-q3disp). */
+        /* Busy reads keep the completion wait's pacing; a queue that covers
+         * two ticks of engine work sleeps (fx-q3disp, fx-savageagp). */
         if (i && sleeping && !final && wait_sleep(s, &s->fifo_sleeps)) yielded = s->io.now_us(s->io.ctx);
         else if ((i || fifo_busy) && s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; goto failed; }
         if (!budget_read(s,budget)) goto failed;
@@ -718,23 +832,24 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
         s->last_raw = status;
         if (status == UINT32_MAX) { s->reason = "dead_mmio"; goto failed; }
         uint32_t used = status & s->fifo_mask;
-        if (s->gpu_proof_open) gpu_queue_read(s, used, s->io.now_us(s->io.ctx));
+        uint64_t read_at = s->io.now_us(s->io.ctx);
+        feed_observe(s, status, read_at);
+        if (s->gpu_proof_open) gpu_queue_read(s, used, read_at);
         s->fifo_used_last=used; s->fifo_used_sum+=used; s->fifo_samples++;
         if (used>s->fifo_used_max) s->fifo_used_max=used;
         fifo_busy = used != 0;
         const unsigned capacity = BCI_FIFO_WORDS + s->cob_entries;
         fifo_free = used < capacity ? capacity - used : 0;
-        /* fx-q3disp low-water mark: a sleeping wait refills from half. */
-        const unsigned low = capacity / 2u;
-        bool refill = !sleeping || used <= low || final ||
-            s->io.now_us(s->io.ctx) - start >= FIFO_LOW_WATER_MAX_US;
-        if (fifo_free >= need && refill) {
+        /* fx-savageagp: Linux savage_bci_wait_fifo_s4 returns as soon as
+         * the words fit (used <= cob_size + 32 - n); the fx-q3disp
+         * low-water mark (refill only from half) is gone. */
+        if (fifo_free >= need) {
             if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx)-start);
             return 0;
         }
         s->fifo_waits++;
         waited=true;
-        if (!sleeping && may_sleep && s->cob_entries && used > low) sleeping = true;
+        sleeping = may_sleep && feed_covers_sleep(s, used);
         if (final) break;
     }
     s->reason = "fifo_timeout";
@@ -756,6 +871,7 @@ static int fifo_send_budget(struct savage2d *s, const uint32_t *words, unsigned 
         if (chunk > page) chunk = page;
         for (unsigned i = 0; i < chunk; i++) s->io.write32(s->io.ctx, SAVAGE_BCI + i * 4, words[i]);
         fifo_free -= chunk; words += chunk; n -= chunk;
+        feed_wrote(chunk);
     }
     return 0;
 }
@@ -948,9 +1064,20 @@ int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
                 s->late_notices++;
             now=s->io.now_us(s->io.ctx);
         }
-        /* fx-q3disp: past the short spin, the event wait sleeps a tick. */
-        if (may_sleep && now-start>=SLEEP_SPIN_US && wait_sleep(s,&s->fence_sleeps)) {
-            yielded=s->io.now_us(s->io.ctx); continue;
+        /* fx-savageagp: the event wait sleeps a tick only while the words
+         * still queued (one status-word read; every entry ahead of and
+         * behind the awaited tag) cover two ticks of engine work, so the
+         * engine never idles because this CPU sleeps; otherwise it polls
+         * every POLL_US as Linux savage_bci_wait_event_reg does. */
+        if (may_sleep) {
+            uint32_t raw=s->io.read32(s->io.ctx,s->status_reg);
+            if (raw!=UINT32_MAX) {
+                s->last_raw=raw; now=s->io.now_us(s->io.ctx);
+                feed_observe(s,raw,now);
+                if (feed_covers_sleep(s,raw&s->fifo_mask) && wait_sleep(s,&s->fence_sleeps)) {
+                    yielded=s->io.now_us(s->io.ctx); continue;
+                }
+            }
         }
         stream_yield_slice(s,&budget,now,&yielded);
         if (s->io.delay_us(s->io.ctx,POLL_US)) { s->reason="delay_failed"; e=render3d_hang(s); break; }

@@ -254,8 +254,9 @@ class RenderTests(unittest.TestCase):
         # activation (client waits for the display pin, bounded timeout).
         # fx-agpport: 73 runs with both display3d.cfg switches off (no agpgart
         # call); 74 with agp=1 and present_overlap=1 (AGP heap); 75 with agp=1
-        # and no bridge.
-        for variant in range(1,76):
+        # and no bridge. fx-savageagp: 76 with an AGP attempt an earlier boot
+        # left (fallback to agp=0, display3d.cfg rewritten).
+        for variant in range(1,77):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

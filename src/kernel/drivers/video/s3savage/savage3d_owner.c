@@ -1681,11 +1681,17 @@ struct savage_mesa_client {
     uint64_t event_wait_us,controls,control_submit_us,busy_base,pending_base;
     /* fx-q3disp: the engine's sleep counters at the window start. */
     uint64_t fifo_sleep_base,fence_sleep_base,idle_sleep_base,sleep_us_base;
+    /* fx-savageagp: the engine's feed counters at the window start. */
+    uint64_t feed_busy_base,feed_queued_base,feed_idle_base,fed_base,starved_base,starve_us_base,frozen_base;
     /* fx-agpport: the client's AGP texture heap (drm_agpsupport handle,
      * 0 = none) and why it has none. */
     uint32_t agp_handle;
     const char *agp_reason;
     uint64_t agp_upload_bytes;
+    /* fx-savageagp: this client began the durable AGP attempt (cleared only
+     * by its clean close), and the fetch gate's refusals. */
+    bool agp_marker;
+    uint64_t agp_refused;
 };
 static uint64_t mesa_clock(const struct savage_mesa_client *m)
 { return m->device->engine->io.now_us(m->device->engine->io.ctx); }
@@ -1730,8 +1736,14 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
     klog_periodic("[3d] control pid=%u controls=%llu control_us=%llu submit_us=%llu event_wait_us=%llu verify_us=%llu",
         pid,m->controls,m->control_us,m->control_submit_us,m->event_wait_us,m->control_us>own ? m->control_us-own : 0);
     /* fx-savagecob: cob_entries is the overflow buffer the PIO credit
-     * includes (Linux cob_size; 0 = the 32 on-chip entries only). */
-    klog_periodic("[3d] queue pid=%u transport=pio ring=%u ring_max=%u fifo_last=%u fifo_avg=%llu fifo_max=%u fifo_samples=%llu stalls=%llu dma=0 upload_bytes=%llu read_bytes=%llu cob_entries=%u",
+     * includes (Linux cob_size; 0 = the 32 on-chip entries only).
+     * fx-savageagp: transport=fake-dma names what it is, Linux
+     * savage_bci.c savage_fake_dma_flush (the DMA pages written into the
+     * BCI by the CPU); command and vertex DMA stay off on SuperSavage
+     * (xf86-video-savage savage_driver.c 1598-1602, commit 4629f97: "both
+     * command and vertex DMA on SuperSavages lock up the engine"; Mesa
+     * savage_xmesa.c 506-507), so dma=0. */
+    klog_periodic("[3d] queue pid=%u transport=fake-dma ring=%u ring_max=%u fifo_last=%u fifo_avg=%llu fifo_max=%u fifo_samples=%llu stalls=%llu dma=0 upload_bytes=%llu read_bytes=%llu cob_entries=%u",
         pid,s->drm_count,s->drm_high_water,s->fifo_used_last,
         s->fifo_samples ? s->fifo_used_sum/s->fifo_samples : 0,s->fifo_used_max,
         s->fifo_samples,s->fifo_waits-m->stall_base,m->upload_bytes,m->read_bytes,s->cob_entries);
@@ -1759,6 +1771,28 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
     klog_periodic("[3d] sleep pid=%u fifo_sleeps=%llu fence_sleeps=%llu idle_sleeps=%llu sleep_us=%llu",
         pid,s->fifo_sleeps-m->fifo_sleep_base,s->fence_sleeps-m->fence_sleep_base,
         s->idle_sleeps-m->idle_sleep_base,s->sleep_us-m->sleep_us_base);
+    /* fx-savageagp: the GPU feed from the hardware status word, not from
+     * "work pending" (owner.c feed_observe). busy/queued/idle: status
+     * reads of the runtime waits with an engine busy, with entries queued
+     * but every engine idle, idle and empty. fed/starved: sleeps the next
+     * read proved fed, or found the engine idle and empty after;
+     * starve_us bounds the idle time those sleeps caused. side: sleep when
+     * the sleeps may have idled the engine for 5 % of the window or more;
+     * stall when most reads saw queued work with every engine idle (the
+     * engine stopped consuming); else gpu/cpu/mixed as the [3d] gpu bound. */
+    uint64_t f_busy=s->feed_busy-m->feed_busy_base,f_queued=s->feed_queued-m->feed_queued_base,
+        f_idle=s->feed_idle-m->feed_idle_base,f_fed=s->fed_sleeps-m->fed_base,
+        f_starved=s->starved_sleeps-m->starved_base,f_starve_us=s->starve_sleep_us-m->starve_us_base;
+    uint64_t f_reads=f_busy+f_queued+f_idle;
+    const char *side=f_starve_us*20>=window ? "sleep" : f_reads && f_queued*2>f_reads ? "stall" :
+        busy*10>=window*8 ? "gpu" : wait*5<window ? "cpu" : "mixed";
+    klog_periodic("[3d] feed pid=%u busy=%llu queued=%llu idle=%llu fed_sleeps=%llu starved_sleeps=%llu starve_us=%llu drain_wpms=%u tick_us=%u frozen=%llu side=%s",
+        pid,f_busy,f_queued,f_idle,f_fed,f_starved,f_starve_us,
+        s->drain_peak_wpms>s->drain_prev_wpms ? s->drain_peak_wpms : s->drain_prev_wpms,s->sleep_tick_us,
+        s->frozen_stops-m->frozen_base,side);
+    m->feed_busy_base=s->feed_busy; m->feed_queued_base=s->feed_queued; m->feed_idle_base=s->feed_idle;
+    m->fed_base=s->fed_sleeps; m->starved_base=s->starved_sleeps; m->starve_us_base=s->starve_sleep_us;
+    m->frozen_base=s->frozen_stops;
     m->fifo_sleep_base=s->fifo_sleeps; m->fence_sleep_base=s->fence_sleeps;
     m->idle_sleep_base=s->idle_sleeps; m->sleep_us_base=s->sleep_us;
     m->busy_base=s->gpu_busy_us; m->pending_base=s->gpu_pending_us;
@@ -1835,7 +1869,8 @@ static const char *savage_agp_screen(void)
     klog("[agp] switch agp=%u (C:\\SYSTEM\\SETTINGS\\display3d.cfg)",system_agp_switch() ? 1u : 0u);
     if (!system_agp_switch()) return savage_agp.reason="switch_off";
     if (!ciuki_agp_bringup || !ciuki_agp_drm_acquire || !ciuki_agp_drm_info || !ciuki_agp_drm_enable ||
-        !ciuki_agp_drm_alloc || !ciuki_agp_drm_bind || !ciuki_agp_drm_free || !ciuki_agp_write) return savage_agp.reason;
+        !ciuki_agp_drm_alloc || !ciuki_agp_drm_bind || !ciuki_agp_drm_free || !ciuki_agp_write ||
+        !ciuki_agp_ready) return savage_agp.reason;
     const struct pci_func *pci=display_driver_owner();
     if (!pci) return savage_agp.reason="no_device";
     struct ciuki_agp_pci requester={.bus=pci->bus,.dev=pci->dev,.fn=pci->fn,.header_type=pci->header_type,
@@ -1858,18 +1893,96 @@ static const char *savage_agp_screen(void)
     savage_agp.up=true; savage_agp.reason="on";
     return NULL;
 }
+/* fx-savageagp: the agp=1 freeze of T23 image dc333585 (fx-gq3) stopped
+ * the whole machine with no record, so it could not even switch AGP off
+ * for the next boot. Windows 98 turns display hardware acceleration
+ * features off "so that the computer can still be used if there is a
+ * problem with the display adapter" (Resource Kit chapter 26, Setting
+ * Graphics Compatibility Options), and CiukiOS already keeps durable
+ * display attempts (attempt.c: the 2D and 3D markers), so every AGP client
+ * now runs under a durable attempt, key "agp" and the display's PCI id
+ * (C:/system/settings/accel-agp-<vendor>-<device>.cfg): begun before the
+ * first bridge or GART access of the client, cleared only by the client's
+ * clean close (idle proof, heap freed). A marker an earlier client left
+ * (a freeze, a reset, a refused close) turns AGP off: this boot keeps the
+ * card heap, display3d.cfg is rewritten with agp=0 (present_overlap kept,
+ * a comment says why), the marker is cleared (the decision now lives in
+ * display3d.cfg) and [agp] fallback says so. `ciuki-update display3d agp=1`
+ * re-enables it. Marker I/O runs here in the display worker with no
+ * presenter held (VFS locks never nest under the presenter, fbdev.c),
+ * bounded like the 3D probe's marker. A marker that cannot be written
+ * keeps AGP off for that client (fail closed, as the 2D attempt). */
+#define SAVAGE_AGP_MARKER_US 2000000u
+extern int sysvc_system_rewrite(const char *,const char *,size_t,size_t) __attribute__((weak));
+static bool savage_agp_fallen;   /* this boot found an unfinished attempt */
+static uint64_t agp_marker_now(void *ctx) { struct savage2d *e=ctx; return e->io.now_us(e->io.ctx); }
+static void agp_marker_pause(void *ctx) { (void)ctx; task_sleep_ms(1); }
+static int savage_agp_marker(struct savage_mesa_client *m,bool clear,bool *previous)
+{
+    const struct pci_func *pci=display_driver_owner();
+    if (!marker_vfs || !pci) return -ENODEV;
+    struct savage2d *engine=m->device->engine;
+    struct vfs_request request={.arg=engine,.deadline=agp_marker_now(engine)+SAVAGE_AGP_MARKER_US,
+        .now=agp_marker_now,.pause=agp_marker_pause,.operation="agp-marker",.site="native",.background=true};
+    struct fs_request_scope scope;
+    fs_request_enter(&scope,&request);
+    int e=display_attempt_marker(marker_vfs,"agp",pci->vendor,pci->device,0,clear,previous,0);
+    fs_request_leave(&scope);
+    klog("[agp] attempt %s pci=%04x:%04x marker=C:/system/settings/accel-agp-%04x-%04x.cfg previous=%u error=%d",
+        clear ? "end" : "begin",pci->vendor,pci->device,pci->vendor,pci->device,previous && *previous ? 1u : 0u,e);
+    return e;
+}
+/* The fallback: AGP off now, display3d.cfg agp=0 for the next boots. */
+static const char *savage_agp_fallback(struct savage_mesa_client *m)
+{
+    savage_agp_fallen=true;
+    const bool overlap=system_present_overlap_switch();
+    const char *text=overlap ?
+        "# agp=0 written by CiukiOS: an AGP attempt did not finish (fx-savageagp)\r\nagp=0\r\npresent_overlap=1\r\n" :
+        "# agp=0 written by CiukiOS: an AGP attempt did not finish (fx-savageagp)\r\nagp=0\r\npresent_overlap=0\r\n";
+    struct system_display3d check;
+    int written=-ENODEV;
+    if (system_display3d_parse(text,strlen(text),&check) && !check.agp && check.present_overlap==overlap && sysvc_system_rewrite) {
+        struct savage2d *engine=m->device->engine;
+        struct vfs_request request={.arg=engine,.deadline=agp_marker_now(engine)+SAVAGE_AGP_MARKER_US,
+            .now=agp_marker_now,.pause=agp_marker_pause,.operation="agp-fallback",.site="native",.background=true};
+        struct fs_request_scope scope;
+        fs_request_enter(&scope,&request);
+        written=sysvc_system_rewrite("/System/Settings/" SYSTEM_DISPLAY3D_FILE,text,strlen(text),127);
+        fs_request_leave(&scope);
+    }
+    /* The marker is cleared only once display3d.cfg carries the decision. */
+    int cleared=written ? -EAGAIN : savage_agp_marker(m,true,0);
+    klog("[agp] fallback agp=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u present_overlap=%u retry=\"ciuki-update display3d agp=1\"",
+        written ? "unchanged" : "agp=0",written,cleared ? 0u : 1u,overlap ? 1u : 0u);
+    return "previous_attempt";
+}
 static void savage_agp_client(struct savage_mesa_client *m)
 {
     struct mesa_drm_config *c=&m->config;
+    /* agp=0: no marker I/O and no agpgart call (fx-agpport variant 73). */
+    if (!system_agp_switch()) { m->agp_reason=savage_agp_screen(); return; }
+    if (savage_agp_fallen) { m->agp_reason="previous_attempt"; return; }
+    bool previous=false;
+    int marker=savage_agp_marker(m,false,&previous);
+    if (!marker && previous) { m->agp_reason=savage_agp_fallback(m); return; }
+    if (marker) { m->agp_reason="marker_unavailable"; return; }
+    m->agp_marker=true;
     m->agp_reason=savage_agp_screen();
-    if (m->agp_reason) return;
-    uint32_t handle=0,bus=0;
-    if (ciuki_agp_drm_alloc(SAVAGE_AGP_BYTES,&handle)) { m->agp_reason="alloc"; return; }
-    if (ciuki_agp_drm_bind(handle,0,&bus) || !bus) {
-        (void)ciuki_agp_drm_free(handle); m->agp_reason="bind"; return;
+    if (!m->agp_reason) {
+        uint32_t handle=0,bus=0;
+        if (ciuki_agp_drm_alloc(SAVAGE_AGP_BYTES,&handle)) m->agp_reason="alloc";
+        else if (ciuki_agp_drm_bind(handle,0,&bus) || !bus) { (void)ciuki_agp_drm_free(handle); m->agp_reason="bind"; }
+        else {
+            m->agp_handle=handle; m->agp_reason="on";
+            c->agp_texture=bus; c->agp_texture_bytes=SAVAGE_AGP_BYTES;
+            m->device->engine->agp_heap=true;
+            return;
+        }
     }
-    m->agp_handle=handle; m->agp_reason="on";
-    c->agp_texture=bus; c->agp_texture_bytes=SAVAGE_AGP_BYTES;
+    /* No heap after all (no bridge, refused bring-up, alloc/bind): this
+     * client never fetches from AGP; its attempt ends now. */
+    if (!savage_agp_marker(m,true,0)) m->agp_marker=false;
 }
 static int savage_agp_release(struct savage_mesa_client *m)
 {
@@ -1943,6 +2056,7 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         if(m->dri1.state)(void)xddx_dri1_close_screen(&m->dri1);
         /* No AGP fetch was ever queued: only the heap clear and guards ran. */
         if(savage_agp_release(m)) { klog("[3d] mesa agp release_failed handle=%u",m->agp_handle); }
+        else { d->engine->agp_heap=false; if(m->agp_marker) (void)savage_agp_marker(m,true,0); }
         s->host.free(s->host.ctx,m); return e;
     }
     m->async_ready=true;
@@ -1956,6 +2070,10 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     m->busy_base=d->engine->gpu_busy_us; m->pending_base=d->engine->gpu_pending_us;
     m->fifo_sleep_base=d->engine->fifo_sleeps; m->fence_sleep_base=d->engine->fence_sleeps;
     m->idle_sleep_base=d->engine->idle_sleeps; m->sleep_us_base=d->engine->sleep_us;
+    m->feed_busy_base=d->engine->feed_busy; m->feed_queued_base=d->engine->feed_queued;
+    m->feed_idle_base=d->engine->feed_idle; m->fed_base=d->engine->fed_sleeps;
+    m->starved_base=d->engine->starved_sleeps; m->starve_us_base=d->engine->starve_sleep_us;
+    m->frozen_base=d->engine->frozen_stops;
     d->engine->drm_high_water=d->engine->drm_count;
     d->engine->fifo_samples=d->engine->fifo_used_sum=0; d->engine->fifo_used_max=0;
     /* fx-savage16: cpp/zpp are Mesa's savageScreen->cpp/zpp (bytes per
@@ -1978,7 +2096,7 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
     klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d vertex_checks=%llu target_checks=%llu",
         state,m->frames,t.submissions,t.words,t.draws,t.rejected,m->control_errors,m->last_command,m->last_error,
         m->device->scanouts-m->scanouts_at_open,error,t.vertex_checks,t.target_checks);
-    klog("[3d] mesa cost transport=pio submit_us=%llu transfer_us=%llu present_us=%llu idle_waits=%llu poll_us=%llu submit_jobs=%llu",
+    klog("[3d] mesa cost transport=fake-dma submit_us=%llu transfer_us=%llu present_us=%llu idle_waits=%llu poll_us=%llu submit_jobs=%llu",
         m->submit_us,m->transfer_us,m->present_us,m->device->engine->idle_waits-m->idle_at_open,
         m->device->engine->poll_us-m->poll_at_open,m->submit_jobs);
 }
@@ -1995,8 +2113,14 @@ static int mesa_close(void *ctx)
         /* fx-agpport: the engine faulted with this client's AGP heap bound:
          * no later client starts on AGP this boot. The heap stays bound
          * until a later close proves the engine idle. */
-        if(m->agp_handle && (m->device->lost || m->device->engine->quarantined) && ciuki_agp_disable)
+        if(m->agp_handle && (m->device->lost || m->device->engine->quarantined) && ciuki_agp_disable) {
             ciuki_agp_disable("savage_fault");
+            /* fx-savageagp: the attempt marker stays: the next client or
+             * boot falls back to agp=0 (savage_agp_fallback). */
+            klog("[agp] fault reason=%s status=%08x frozen_stops=%llu marker=retained next=agp_off",
+                m->device->engine->reason ? m->device->engine->reason : "engine_fault",
+                m->device->engine->hang_status,(unsigned long long)m->device->engine->frozen_stops);
+        }
         return e;
     }
     mesa_totals(m,"close",0);
@@ -2009,8 +2133,11 @@ static int mesa_close(void *ctx)
         int agp=savage_agp_release(m);
         /* A refused free (never expected after bringup) leaves the pages
          * bound behind the scratch-backed GART; the client still closes. */
-        klog("[3d] mesa agp close handle=%u upload_bytes=%llu error=%d",handle,m->agp_upload_bytes,agp);
+        klog("[3d] mesa agp close handle=%u upload_bytes=%llu error=%d refused=%llu",handle,m->agp_upload_bytes,agp,m->agp_refused);
+        if(!agp) m->device->engine->agp_heap=false;
     }
+    /* fx-savageagp: a clean close (idle proof, heap freed) ends the attempt. */
+    if(m->agp_marker && !m->agp_handle) (void)savage_agp_marker(m,true,0);
     s->host.free(s->host.ctx,m); return 0;
 }
 static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
@@ -2019,6 +2146,16 @@ static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,u
     uint64_t start=mesa_clock(m),submitted=m->submit_us;
     int e=0;
     if(a->resource==0 /* DRM_SAVAGE_BCI_INIT */)e=xddx_dri1_resume(&m->dri1,m->service->generation);
+    /* fx-savageagp: no command buffer of a client with an AGP heap reaches
+     * the engine unless that heap is bound, pinned and written back
+     * (ciuki_agp_ready); a refusal ends the client with a record. */
+    if(!e && m->agp_handle) {
+        int ready=ciuki_agp_ready ? ciuki_agp_ready(m->agp_handle) : -ENODEV;
+        if(ready) {
+            if(!m->agp_refused++) klog("[agp] fetch refused handle=%u command=%u error=%d",m->agp_handle,a->resource,ready);
+            e=-EIO;
+        }
+    }
     if(!e)e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
     m->control_us+=mesa_clock(m)-start;
     m->control_submit_us+=m->submit_us-submitted; m->controls++;
