@@ -760,23 +760,26 @@ static void undo_finish(struct fm_job *j)
     undo_publish(j);
     undo_unlock(j);
 }
-static int rename_undo(struct fm_model *m,unsigned index,const char *name)
+/* A rename with its Undo level: of the listed item index, or (fx-renameedit round 2) of the folder at path, a
+ * node of the Explorer tree that this folder need not list. */
+static int rename_undo(struct fm_model *m,unsigned index,const char *path,const char *name)
 {
-    if (index>=m->count) return -ENOENT;
+    if (!path && index>=m->count) return -ENOENT;
+    if (path && strlen(path)>=FM_PATH) return -ENAMETOOLONG;
     int valid=fm_valid_name(name);if (valid) return valid;
-    if (!strcmp(m->entries[index].name,name)) return 0;
-    if (!fm_undo_supported(&m->fs)) return rename_item(m,index,name);
+    if (!strcmp(path ? fm_basename(path) : m->entries[index].name,name)) return 0;
+    if (!fm_undo_supported(&m->fs)) return path ? rename_source(m,path,name) : rename_item(m,index,name);
     struct fm_undo_log log={.kind=FM_MOVE,.count=1,.flags=FM_UNDO_RENAME}; log.entries=calloc(1,sizeof(*log.entries));
     char *source=malloc(FM_PATH),*target=malloc(FM_PATH);
     if (!log.entries || !source || !target) { free(source); free(target); fm_undo_free(&log); return -ENOMEM; }
     log.entries[0].source=source; log.entries[0].target=target;
     int e=undo_lock(&m->fs);
     if (e) { free(source); free(target); fm_undo_free(&log); return e==-EEXIST ? -EBUSY : e; }
-    e=fm_entry_path(m,index,source);
+    if (path) strcpy(source,path); else e=fm_entry_path(m,index,source);
     if (!e) e=fm_parent(target,source);
     if (!e) e=fm_join(target,target,name);
     int same=!e && !strcmp(source,target);
-    if (!e) e=rename_item(m,index,name);
+    if (!e) e=path ? rename_source(m,path,name) : rename_item(m,index,name);
     if (!e && !same) {
         int journal=op_stamp(&m->fs,target,&log.entries[0].stamp,0);
         if (!journal) journal=undo_save(&m->fs,&log);
@@ -789,7 +792,12 @@ int fm_rename_undo(struct fm_model *m,unsigned index,const char *name)
 {
     m->mutation_done=0;
     char path[FM_PATH];if (fm_entry_path(m,index,path)) snprintf(path,sizeof(path),"%s",m->path);
-    return fm_operation_result("rename",path,rename_undo(m,index,name));
+    return fm_operation_result("rename",path,rename_undo(m,index,NULL,name));
+}
+int fm_rename_path_undo(struct fm_model *m,const char *path,const char *name)
+{
+    m->mutation_done=0;
+    return fm_operation_result("rename",path,rename_undo(m,0,path,name));
 }
 static int undo_start_locked(struct fm_job *j,const struct fm_vfs *fs)
 {

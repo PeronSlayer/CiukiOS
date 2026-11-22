@@ -1153,12 +1153,12 @@ static void folder_rename_begin(struct du_ui *u)
     struct folder_state *s = folder_of(u); struct du_dialog *d = &u->dialog;
     if (!s->selected || s->nodes[s->selected].special) return; /* the caller's root cannot be renamed */
     struct du_widget *tree = &d->items[BF_TREE], *edit = &d->items[BF_RENAME];
-    du_list_ensure(tree, tree->active);
-    edit->box = du_list_label(tree, tree->active);
-    edit->box.w = tree->box.x + tree->box.w - 20 - edit->box.x;
-    if (edit->box.w < 32) return;
-    edit->box.h = 22;
-    du_set_text(edit, s->nodes[s->selected].name); edit->anchor = 0;
+    /* fx-renameedit: the toolkit's label editor over the tree item (the label hidden under it), sized to the
+     * name and growing while typing; a folder name is selected whole. */
+    du_set_text(edit, s->nodes[s->selected].name); edit->anchor = 0; edit->cursor = strlen(edit->text); edit->offset = 0;
+    edit->box = (struct du_rect){0, 0, 0, 0};
+    du_list_label_edit(tree, (int)tree->active, edit);
+    if (edit->box.w < 16) { du_list_label_edit(tree, -1, NULL); return; }
     edit->hidden = 0; s->renaming = 1; d->focus = BF_RENAME;
     du_invalidate(u, tree->box);
 }
@@ -1193,6 +1193,8 @@ static int folder_rename_end(struct du_ui *u, int commit)
         if (error) { d->focus = BF_RENAME; folder_rebuild(u); du_set_text(&d->items[BF_STATUS], error); du_invalidate(u, d->box); return 1; }
     }
     s->renaming = 0; edit->hidden = 1; d->focus = BF_TREE;
+    du_list_label_edit(&d->items[BF_TREE], -1, NULL);
+    du_invalidate(u, d->items[BF_TREE].box);
     du_set_text(&d->items[BF_STATUS], ""); folder_rebuild(u);
     return 0;
 }
@@ -1271,6 +1273,10 @@ static int folder_event(struct du_ui *u, const struct du_event *e)
     if (e->id == BID_PATH && e->type == DU_EV_COMMIT) { s->path_edited = 1; return folder_accept(u, 0, NULL); }
     if (e->id == BID_RENAME && e->type == DU_EV_COMMIT) { (void)folder_rename_end(u, 1); return 1; }
     if (e->id == BID_RENAME && e->type == DU_EV_CANCEL) { (void)folder_rename_end(u, 0); return 1; }
+    if (e->id == BID_RENAME && e->type == DU_EV_CHANGE && s->renaming) {   /* fx-renameedit: EN_UPDATE resizes the editor */
+        struct du_widget *tree = &u->dialog.items[BF_TREE];
+        du_invalidate(u, du_list_label_edit(tree, (int)tree->active, &u->dialog.items[BF_RENAME]));
+    }
     if (s->renaming && e->type != DU_EV_CHANGE && folder_rename_end(u, 1)) return 1;
     if (e->id == BID_TREE && e->index >= 0 && (unsigned)e->index < s->shown) {
         int node = (int)s->visible[e->index];

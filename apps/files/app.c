@@ -78,7 +78,7 @@ enum {
     C_GO_HOME=910, C_NEW_MENU=950,
     C_TREE_MENU_OPEN=840, C_TREE_MENU_EXPLORE, C_TREE_CUT, C_TREE_COPY, C_TREE_PASTE, C_TREE_DELETE, C_TREE_RENAME, C_TREE_PROPERTIES, C_TREE_FORMAT,
     C_HISTORY_BASE = 600, /* 400..491 belong to Send To / New templates */
-    T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH, T_SAVE
+    T_JOB = 1, T_MEDIA, T_BROWSER, T_DRAG_REFRESH, T_SAVE, T_TREE_EDIT
 };
 #define STATUS_H 20
 /* fx-bc-fm1 round 2: Favorites cascade and Links popup item ids (slot, entry). */
@@ -759,16 +759,25 @@ static const struct { int id; const char *label; const char *icon; int width; } 
     {C_DELETE, N_("Delete"), "action:delete", 48}, {C_PROPERTIES, N_("Properties"), "action:properties", 70},
     {C_VIEWS, N_("Views"), "action:views", 56}};
 
-static struct du_rect rename_box(struct du_widget *list, unsigned index)
+/* fx-renameedit: the inline rename is the toolkit's label editor (du_list_label_edit): sized to the typed
+ * text, wrapped and centred in Large Icons and Thumbnails, the item's label hidden under it. The union of
+ * its old and new box is repainted whenever it is refitted. Round 2: the same editor over a folder of the
+ * tree; a rebuilt tree finds its row again by path and branch (gone: the edit ends). */
+static void rename_hide(struct files_app *a);
+static void rename_fit(struct files_app *a)
 {
-    du_list_ensure(list, index);
-    struct du_rect label = du_list_label(list, index), body = du_list_body(list);
-    int width = label.w + 30; if (width < 110) width = 110;
-    int x = label.x - 1;
-    if (list->view == DU_ICONS || list->view == DU_THUMBS) { width = 96; x = label.x + label.w / 2 - width / 2; }
-    if (x + width > body.x + body.w) width = body.x + body.w - x;
-    if (x < body.x) x = body.x;
-    return (struct du_rect){x, label.y - 2, width, 19};
+    if (a->rename_index < 0) return;
+    struct du_widget *view = W(a, W_LIST);
+    if (a->rename_tree) {
+        unsigned row = (unsigned)a->rename_index;
+        if (row >= a->tree_count || a->tree[row].branch != a->rename_branch || strcmp(a->tree[row].path, a->rename_path))
+            for (row = 0; row < a->tree_count; row++)
+                if (a->tree[row].branch == a->rename_branch && !strcmp(a->tree[row].path, a->rename_path)) break;
+        if (row >= a->tree_count || row >= W(a, W_TREE)->count) { rename_hide(a); return; }
+        a->rename_index = (int)row; view = W(a, W_TREE);
+    }
+    struct du_rect r = du_list_label_edit(view, a->rename_index, W(a, W_RENAME));
+    if (r.w > 0 && r.h > 0) du_invalidate(a->ui, r);
 }
 
 /* filesperf: FNV-1a (row text inputs, layout and tree signatures). */
@@ -966,9 +975,7 @@ void files_layout(struct files_app *a)
     if (intranet > zone) zone = intranet;
     zone += 12; if (zone < 120) zone = 120;
     status->panels[0] = w - 230 - zone; status->panels[1] = 90; status->panels[2] = 140; status->panels[3] = 0;
-    if (a->rename_index >= 0) {
-        W(a, W_RENAME)->box = rename_box(list, (unsigned)a->rename_index);
-    }
+    if (a->rename_index >= 0 && !W(a, W_RENAME)->hidden) rename_fit(a);
     if (a->menus[4].items) favorites_menu(a);
     uint64_t signature = layout_signature(a);
     if (!a->update_depth || signature != a->layout_sig) a->ui->dirty = 1;   /* a move repaints all; a content update is invalidated by files_update */
@@ -1439,6 +1446,7 @@ static void tree_items(struct files_app *a)
     w->items = a->tree_items; w->count = a->tree_count;
     if (current >= 0) { w->active = (unsigned)current; du_list_ensure(w, w->active); }
     else if (w->active >= w->count) w->active = 0;
+    if (a->rename_tree && a->rename_index >= 0) rename_fit(a);   /* fx-renameedit round 2: the edited row may have moved */
 }
 
 /* ---- model to widgets ---- */
@@ -2410,8 +2418,11 @@ void files_update(struct files_app *a)
 /* ---- inline rename ---- */
 static void rename_hide(struct files_app *a)
 {
-    W(a, W_RENAME)->hidden = 1; a->rename_index = -1; a->rename_new = 0; a->rename_confirmed=0;
-    du_focus(a->ui, W_LIST); a->ui->dirty = 1;
+    int tree = a->rename_tree;
+    struct du_rect was = du_list_label_edit(W(a, tree ? W_TREE : W_LIST), -1, NULL);
+    if (was.w > 0 && was.h > 0) du_invalidate(a->ui, was);
+    W(a, W_RENAME)->hidden = 1; a->rename_index = -1; a->rename_new = 0; a->rename_confirmed=0; a->rename_tree = 0;
+    du_focus(a->ui, tree ? W_TREE : W_LIST); a->ui->dirty = 1;
 }
 
 static void rename_start(struct files_app *a, unsigned index, int is_new)
@@ -2419,15 +2430,95 @@ static void rename_start(struct files_app *a, unsigned index, int is_new)
     if (index >= a->model.count) return;
     struct du_widget *list = W(a, W_LIST), *edit = W(a, W_RENAME);
     list->active = index;
-    edit->box = rename_box(list, index);
     edit->def = 1; edit->hidden = 0;
     du_set_text(edit, a->model.entries[index].name);
-    if (fm_hidden_extension(&a->model,&a->model.entries[index])) { char *dot=strrchr(edit->text,'.'); if (dot) *dot=0; edit->cursor=strlen(edit->text); }
-    edit->anchor = 0;
+    int hidden = fm_hidden_extension(&a->model,&a->model.entries[index]);
+    if (hidden) { char *dot=strrchr(edit->text,'.'); if (dot) *dot=0; }
+    /* fx-renameedit: the name is selected without its extension (a folder, or a name whose extension is hidden, whole). */
+    edit->cursor = du_label_edit_base(edit->text, hidden || a->model.entries[index].meta.type == FM_DIR);
+    edit->anchor = 0; edit->offset = 0;
+    edit->box = (struct du_rect){0, 0, 0, 0};
+    a->rename_index = (int)index;
+    rename_fit(a);
     snprintf(a->rename_original, sizeof(a->rename_original), "%s", a->model.entries[index].name);
     a->rename_index = (int)index; a->rename_new = is_new;
     du_focus(a->ui, W_RENAME);
     a->ui->dirty = 1;
+}
+
+/* fx-renameedit round 2: F2, Rename or a slow second click on a folder of the tree edits its name in the tree, as
+ * Windows 98 Explorer does (comctl32 TVS_EDITLABELS; Wine dlls/comctl32/treeview.c TREEVIEW_EditLabel: the
+ * whole name selected), with the same label editor as the list. A drive, a namespace node or a folder shown
+ * under another name (a profile folder's display name) cannot be edited here: 0 is returned and the caller
+ * keeps the former route (the folder selected in its parent and renamed in the list). */
+static int tree_rename_start(struct files_app *a, unsigned row)
+{
+    if (row >= a->tree_count || row >= W(a, W_TREE)->count || a->loading || a->job_active || du_dialog_id(a->ui)) return 0;
+    const struct files_node *n = &a->tree[row];
+    if (n->kind != FILES_NODE_FOLDER || n->path[0] != '/' || fm_drive_root(n->path) || fm_is_recycle(n->path) ||
+        strcmp(n->name, fm_basename(n->path))) return 0;
+    if (a->rename_index >= 0) rename_hide(a);
+    du_timer_stop(a->ui, T_TREE_EDIT); a->tree_edit_armed = 0;
+    struct du_widget *edit = W(a, W_RENAME);
+    edit->def = 1; edit->hidden = 0;
+    du_set_text(edit, n->name);
+    edit->anchor = 0; edit->cursor = strlen(edit->text); edit->offset = 0;   /* a folder: the whole name */
+    edit->box = (struct du_rect){0, 0, 0, 0};
+    snprintf(a->rename_original, sizeof(a->rename_original), "%s", n->name);
+    snprintf(a->rename_path, sizeof(a->rename_path), "%s", n->path);
+    a->rename_branch = n->branch; a->rename_tree = 1;
+    a->rename_index = (int)row; a->rename_new = 0; a->rename_confirmed = 0;
+    rename_fit(a);
+    if (a->rename_index < 0) return 1;
+    du_focus(a->ui, W_RENAME);
+    a->ui->dirty = 1;
+    return 1;
+}
+/* A path list entry at or beneath from moves with it to to (the tree's expanded and collapsed folders). */
+static void paths_moved(char (*set)[FM_PATH], unsigned count, const char *from, const char *to)
+{
+    size_t n = strlen(from);
+    for (unsigned i = 0; i < count; i++) {
+        if (!fm_beneath(set[i], from)) continue;
+        char moved[FM_PATH];
+        if ((size_t)snprintf(moved, sizeof(moved), "%s%s", to, set[i] + n) < sizeof(moved)) strcpy(set[i], moved);
+    }
+}
+/* The renamed folder: the tree's expanded folders, its focus and an open folder inside it follow the new name; a
+ * listing of its parent is read again. rename_path is still the old path (rename_hide keeps it). */
+static __attribute__((noinline)) void tree_rename_done(struct files_app *a, const char *name)
+{
+    const char *source = a->rename_path;
+    char target[FM_PATH], parent[FM_PATH], moved[FM_PATH];
+    a->tree_dirty = 1;
+    if (fm_parent(parent, source) || fm_join(target, parent, name)) { files_update(a); return; }
+    paths_moved(a->expanded, a->expanded_count, source, target);
+    paths_moved(a->collapsed, a->collapsed_count, source, target);
+    if (fm_beneath(a->tree_focus, source) && (size_t)snprintf(moved, sizeof(moved), "%s%s", target, a->tree_focus + strlen(source)) < sizeof(moved))
+        strcpy(a->tree_focus, moved);
+    if (!a->model.searching && fm_beneath(a->model.path, source)) {   /* the open folder (or one inside it) moved: follow it */
+        if ((size_t)snprintf(moved, sizeof(moved), "%s%s", target, a->model.path + strlen(source)) < sizeof(moved)) { files_navigate(a, moved); return; }
+    } else if (!a->model.searching && fm_same_path(a->model.path, parent)) (void)fm_refresh(&a->model);
+    files_update(a);
+}
+static __attribute__((noinline)) void tree_rename_failed(struct files_app *a, int error)
+{
+    char what[FM_NAME + 40]; snprintf(what, sizeof(what), _("Cannot rename %s:"), a->rename_original);
+    error_box(a, _("Error Renaming File or Folder"), what, error);
+    files_update(a);
+}
+static __attribute__((noinline)) void tree_rename_commit(struct files_app *a)
+{
+    struct du_widget *editor = W(a, W_RENAME);
+    for (size_t n = strlen(editor->text); n && (editor->text[n-1] == ' ' || editor->text[n-1] == '.'); n--) editor->text[n-1] = 0;
+    char name[FM_NAME];
+    snprintf(name, sizeof(name), "%s", editor->text);
+    int empty = !name[0], validation = strlen(editor->text) >= sizeof(name) ? -ENAMETOOLONG : fm_valid_name(name);
+    rename_hide(a);   /* rename_path and rename_original stay */
+    if (empty) { du_message(a->ui, D_ERROR, _("Rename"), _("You must type a filename."), DU_DLG_ICON_ERROR, NULL, 0, 0, 0); files_update(a); return; }
+    if (!validation && !strcmp(name, a->rename_original)) { files_update(a); return; }
+    int r = validation ? fm_operation_result("rename", a->rename_path, validation) : fm_rename_path_undo(&a->model, a->rename_path, name);
+    if (r) tree_rename_failed(a, r); else tree_rename_done(a, name);
 }
 
 static int operation_retry(struct files_app *a,int action,const char *name,unsigned index,int error)
@@ -2442,6 +2533,7 @@ static int operation_retry(struct files_app *a,int action,const char *name,unsig
 static void rename_commit(struct files_app *a)
 {
     if (a->rename_index < 0) return;
+    if (a->rename_tree) { tree_rename_commit(a); return; }
     /* fx-w98audit: Windows 98 drops trailing spaces and periods from a typed
      * name (Win32 name normalisation) and answers an empty name with "You
      * must type a filename." instead of the invalid-characters message. */
@@ -2467,6 +2559,8 @@ static void rename_commit(struct files_app *a)
     if (!a->rename_confirmed && strcmp(name,original) && !validation && fm_extension_changes(&a->model,index,name)) {
         snprintf(a->rename_pending,sizeof(a->rename_pending),"%s",name);
         W(a,W_RENAME)->hidden=1;
+        struct du_rect was = du_list_label_edit(W(a, W_LIST), -1, NULL);   /* the label shows while the question is asked */
+        if (was.w > 0 && was.h > 0) du_invalidate(a->ui, was);
         du_message(a->ui,D_EXTENSION,_("Rename"),
             _("If you change a file name extension, the file may become unusable.\n\nAre you sure you want to change it?"),
             DU_DLG_ICON_WARNING,yes_no,2,0,1);
@@ -5583,6 +5677,7 @@ static void command(struct files_app *a, int id)
     if (focused_object(a)==W_TREE && (id==C_CUT || id==C_COPY || id==C_RENAME || id==C_DELETE || id==C_DELETE_NOW)) {
         unsigned index=W(a,W_TREE)->active;
         if (index>=a->tree_count || a->tree[index].kind!=FILES_NODE_FOLDER || fm_drive_root(a->tree[index].path)) return;
+        if (id==C_RENAME && tree_rename_start(a,index)) return;   /* fx-renameedit round 2: F2 edits the tree's name in place */
         char target[FM_PATH]; strcpy(target,a->tree[index].path);
         if (id==C_CUT || id==C_COPY) tree_clipboard(a,target,id==C_CUT);
         else if (!files_select_target(a,target)) a->tree_pending=id;
@@ -5622,6 +5717,12 @@ static void command(struct files_app *a, int id)
         else if (id==C_TREE_FORMAT) {
             int drive=fm_volume(target); if (kind==FILES_NODE_DRIVE && fm_drive_root(target) && drive>='A' && drive<='Z') (void)files_disk_open(a,(unsigned)(drive-'A'),1);
         } else if (kind==FILES_NODE_FOLDER && target[0]=='/' && !fm_drive_root(target)) {
+            if (id==C_TREE_RENAME) {   /* fx-renameedit round 2: the node right-clicked is edited in the tree */
+                unsigned row=W(a,W_TREE)->active;
+                if (row>=a->tree_count || strcmp(a->tree[row].path,target))
+                    for (row=0;row<a->tree_count && strcmp(a->tree[row].path,target);row++) {}
+                if (tree_rename_start(a,row)) return;
+            }
             int r=files_select_target(a,target);
             if (!r) a->tree_pending=id==C_TREE_CUT?C_CUT:id==C_TREE_COPY?C_COPY:id==C_TREE_DELETE?C_DELETE:C_RENAME;
         }
@@ -6458,13 +6559,18 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     if (du_dialog_id(a->ui) && e->type != DU_EV_TICK && e->type != DU_EV_DIALOG && e->type != DU_EV_FOCUS) return;
     if (find_panel_event(a,e)) return;
     switch (e->type) {
-    case DU_EV_DRAG: drag_start(a, e); break;
+    case DU_EV_DRAG: if (a->tree_edit_armed) { a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT); } drag_start(a, e); break;
     case DU_EV_MARQUEE: if (e->id == W_LIST) marquee(a, e); break;
     case DU_EV_TICK:
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
         else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); }
         else if (e->id == T_SAVE) { loading_grace(a); navigation_flush(a); }   /* filesperf: the deferred history save; filesperf2: the Loading grace */
+        else if (e->id == T_TREE_EDIT) {   /* fx-renameedit round 2: the slow second click's double-click time ran out */
+            unsigned row = (unsigned)a->tree_edit_armed - 1u; a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT);
+            if (row < a->tree_count && row == W(a, W_TREE)->active && du_focused(a->ui) == W_TREE && a->rename_index < 0)
+                (void)tree_rename_start(a, row);
+        }
         else if (e->id == T_MEDIA && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui)) {
             struct files_worker *w = a->worker;
             if (w && !pthread_mutex_trylock(&w->lock)) {
@@ -6489,6 +6595,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         else if (e->id == W_ADDRESS) { a->address_completing=0; du_combo_drop(a->ui,W(a,W_ADDRESS),0); du_focus(a->ui, W_LIST); files_update(a); }
         break;
     case DU_EV_CHANGE:
+        if (e->id==W_RENAME) rename_fit(a);   /* fx-renameedit: EN_UPDATE resizes the label editor */
         if (e->id==W_ADDRESS) {
             if (e->index==1) address_history(a);
             else if (!a->loading && !a->job_active) {
@@ -6536,6 +6643,13 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         else if (e->id == W_BAR && e->index >= 0 && !e->keyboard) { bar_open_row(a, (unsigned)e->index, 0); if (!W(a,W_BAR)->hidden) du_focus(a->ui, W_BAR); }
         else if (e->id == W_TREE && e->index >= 0 && (unsigned)e->index < a->tree_count) {
             char p[FM_PATH]; strcpy(p,a->tree[e->index].path); int branch=a->tree[e->index].branch;
+            /* fx-renameedit round 2: a click on the name of the folder already selected edits it once the
+             * double-click time has passed without a second click (comctl32 TREEVIEW_LButtonDown, TV_EDIT_TIMER). */
+            int again = !e->keyboard && !a->model.searching && a->tree_focus_branch == branch && fm_same_path(p, a->tree_focus) &&
+                        fm_same_path(p, a->model.path) && du_contains(du_list_label(W(a, W_TREE), (unsigned)e->index), e->x, e->y);
+            a->tree_edit_armed = again ? e->index + 1 : 0;
+            if (again) du_timer_start(a->ui, T_TREE_EDIT, (uint64_t)a->ui->input_double_ms * 1000000ull, 0);
+            else du_timer_stop(a->ui, T_TREE_EDIT);
             if (a->model.searching || !fm_same_path(p,a->model.path)) files_navigate(a,p);
             strcpy(a->tree_focus,p); a->tree_focus_branch=branch;
             du_focus(a->ui, W_TREE); files_update(a);
@@ -6545,6 +6659,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         }
         break;
     case DU_EV_OPEN:
+        if (e->id == W_TREE && a->tree_edit_armed) { a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT); }   /* a double click */
         /* RK Appendix G: Alt+double-click inspects the object. It takes
          * precedence over Explore, separate windows and drive AutoPlay. */
         if (e->id==W_LIST && e->index>=0 && !a->loading &&

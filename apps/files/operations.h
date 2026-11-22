@@ -39,6 +39,9 @@ int fm_undo_session_start(const struct fm_vfs *);
 extern int (*fm_undo_owner_hook)(uint32_t, uint32_t *, uint64_t *);
 extern int (*fm_transaction_guard_hook)(unsigned);
 int fm_rename_undo(struct fm_model *, unsigned, const char *);
+/* fx-renameedit round 2: the folder at path (an Explorer tree node) renamed in place, with its Undo level. The
+ * listing is not refreshed: the caller lists the folder again when it showed path, its parent or a descendant. */
+int fm_rename_path_undo(struct fm_model *, const char *path, const char *name);
 int fm_write_new(const struct fm_vfs *, const char *, const void *, unsigned);
 int fm_bitmap(struct fm_model *, const char *);
 int fm_shortcut(struct fm_model *, const struct desk_launch_record *, char out[FM_PATH]);

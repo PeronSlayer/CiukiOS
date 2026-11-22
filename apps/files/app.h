@@ -175,6 +175,11 @@ struct files_app {
     int rename_confirmed, command_focus, retry_action; unsigned retry_index;
     char retry_name[FM_NAME];
     char rename_pending[FM_NAME];
+    /* fx-renameedit round 2: the inline rename edits a folder of the tree (Windows 98 Explorer's TVM_EDITLABEL):
+     * rename_index is then the tree row, rename_path its folder and rename_branch its branch; tree_edit_armed
+     * is the row + 1 a slow second click on the selected folder's name will edit (T_TREE_EDIT). */
+    int rename_tree, rename_branch, tree_edit_armed;
+    char rename_path[FM_PATH];
     unsigned job_publication;
     unsigned icon_generation;   /* fx-exeicons: du_file_icons_generation() the rows show */
     struct files_type_icon type_icons[FILES_TYPE_ICONS];   /* filesperf: by extension */

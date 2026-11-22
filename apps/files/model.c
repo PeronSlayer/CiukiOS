@@ -1299,18 +1299,18 @@ int fm_create(struct fm_model *m,const char *name,int directory)
     return fm_operation_result(directory?"new-folder":"new-file",path,create_item(m,name,directory));
 }
 
-static int rename_item(struct fm_model *m, unsigned index, const char *name)
+/* fx-renameedit round 2: the rename of source (a path) to name in the same folder, shared by the list
+ * (rename_item) and the Explorer tree, whose folders need not be listed in this folder. */
+static int rename_source(struct fm_model *m, const char *source, const char *name)
 {
     m->mutation_done=0;
-    if (!m->path[0] || fm_is_recycle(m->path)) return -EPERM;
-    if (index >= m->count) return -ENOENT;
-    char source[FM_PATH], target[FM_PATH];
+    char target[FM_PATH], parent[FM_PATH];
     int r = fm_valid_name(name);
-    if (!r) r = fm_entry_path(m, index, source);
-    if (!r) r = fm_parent(target, source);
-    if (!r) r = fm_join(target, target, name);
+    if (!r) r = fm_parent(parent, source);
+    if (!r && fm_is_recycle(parent)) r = -EPERM;   /* the bin keeps its items as stored (G2) */
+    if (!r) r = fm_join(target, parent, name);
     if (r) return r;
-    if (!strcmp(m->entries[index].name, name)) return 0;
+    if (!strcmp(fm_basename(source), name)) return 0;
     struct fm_meta meta;
     r = m->fs.stat_path(m->fs.ctx, target, &meta);
     if (!r) {
@@ -1324,6 +1324,19 @@ static int rename_item(struct fm_model *m, unsigned index, const char *name)
     if (r && r != -ENOENT) return r;
     r = m->fs.rename(m->fs.ctx, source, target);
     if (!r) m->mutation_done=1;
+    return r;
+}
+static int rename_item(struct fm_model *m, unsigned index, const char *name)
+{
+    m->mutation_done=0;
+    if (!m->path[0] || fm_is_recycle(m->path)) return -EPERM;
+    if (index >= m->count) return -ENOENT;
+    char source[FM_PATH];
+    int r = fm_valid_name(name);
+    if (!r) r = fm_entry_path(m, index, source);
+    if (r) return r;
+    if (!strcmp(m->entries[index].name, name)) return 0;
+    r = rename_source(m, source, name);
     if (!r && !m->searching) { r = fm_refresh(m); if (!r) fm_select_name(m, name, 0); }
     return r;
 }

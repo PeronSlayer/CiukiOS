@@ -4138,6 +4138,7 @@ static void desktop_icon_rename_begin(struct desktop *d, int index)
     d->sh.icon_edit_cursor=(unsigned)snprintf(d->sh.icon_edit,sizeof(d->sh.icon_edit),"%s",d->sh.icons[index].label);
     d->sh.background_valid=0; d->shell_caret_next=0; d->shell_caret_hidden=0;
     desk_focus(d,-1); damage(d,desk_shell_icon_extent(d,index));
+    desk_shell_label_edit_refit(d);
 }
 #define LABEL_MAX_LINES 6   /* as DU_LABEL_LINES in libdeskui/list.c */
 /* fx-themes: a scheme's own icon spacing (75 px in the Windows 98 schemes) leaves the label the cell less a pixel each side. */
@@ -4194,6 +4195,25 @@ static int icon_px(void)
     return desk_scale(size);
 }
 static int label_pitch(const struct desktop *d) { return !SH_LABEL_NATIVE ? desk_font_line(SH_LABEL_FONT)+desk_scale(2) : LABEL_PITCH; }
+/* The first label line's baseline below the label's top (draw_icons). */
+static int label_baseline(const struct desktop *d) { return !SH_LABEL_NATIVE ? desk_font_cap(SH_LABEL_FONT)+desk_scale(4) : LABEL_BASE; }
+/* fx-renameedit: the inline label editor of icon k (the shared toolkit label editor, du_label_edit_fit): the
+ * label's lines, centred under the icon from the label's top, growing downward, inside the work area, in the
+ * label's own font, pitch and first baseline (round 2: the text keeps its size and place when the edit starts;
+ * the box starts one pixel above the label's top). A changed box repaints the union of the old and the new one. */
+static void icon_edit_fit(struct desktop *d, int k, struct du_widget *w)
+{
+    const struct sh_icon *ic=&d->sh.icons[k];
+    int top=ic->box.y+(!SH_LABEL_NATIVE ? icon_px()+desk_scale(6) : LABEL_TOP);
+    struct desk_box work=desk_work_area(d);
+    du_label_edit_font(w,SH_LABEL_FONT,label_pitch(d),label_baseline(d)-desk_font_cap(SH_LABEL_FONT)+1);
+    du_label_edit_fit(w,(struct du_rect){ic->box.x,top,ic->box.w,label_pitch(d)},ic->box.w-LABEL_INSET,R(work));
+    struct desk_box now={w->box.x,w->box.y,w->box.w,w->box.h}, was=d->sh.label_edit_box;
+    if (now.x!=was.x || now.y!=was.y || now.w!=was.w || now.h!=was.h) {
+        if (was.w>0) damage(d,was);
+        damage(d,now); d->sh.label_edit_box=now;
+    }
+}
 /* Lines icon k's whole label needs (at most LABEL_MAX_LINES). */
 static int icon_lines_full(const struct desktop *d, int k)
 {
@@ -4329,10 +4349,13 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
         for (int l = 0; l < count; l++) { int w = desk_text_measure(SH_LABEL_FONT, lines[l]); if (w > widest) widest = w; }
         int cell_width=ic->box.w;
         int native=SH_LABEL_NATIVE;
-        int pitch=!native ? desk_font_line(SH_LABEL_FONT)+desk_scale(2) : LABEL_PITCH;
-        int baseline=!native ? desk_font_cap(SH_LABEL_FONT)+desk_scale(4) : LABEL_BASE;
+        int pitch=label_pitch(d);
+        int baseline=label_baseline(d);
         int32_t top = ic->box.y + (!native ? icon_size+desk_scale(6) : LABEL_TOP);
         struct desk_box sel = {ic->box.x + (cell_width - widest) / 2 - 5, top + 1, widest + 10, count * pitch + 4};
+        /* fx-renameedit: a label being edited is not drawn (comctl32 LISTVIEW_DrawItemPart skips the item being
+         * edited); the opaque editor drawn after every icon takes its place. */
+        if (d->sh.icon_editing==k || (d->sh.folder && k>=3 && d->sh.folder->editing==k-3)) continue;
         if (selected)   /* rounded, translucent: a light tint of the selection colour, the wallpaper shows through */
             desk_paint_round_blend(&p, sel.x, sel.y, sel.w, sel.h, 4, desk_mix(0xffffffu, SH_HOT, 80), 130,
                                    desk_mix(0xffffffu, SH_HOT, 170), 235);
@@ -4358,15 +4381,19 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
         for (int l = 0; l < count; l++)
             desk_paint_text(&p, SH_LABEL_FONT, ic->box.x + (cell_width - desk_text_measure(SH_LABEL_FONT, lines[l])) / 2,
                             top + baseline + l * pitch, lines[l], label_ink);
-        if (d->sh.icon_editing==k) {
-            struct du_rect box={ic->box.x+2,top,cell_width-4,desk_scale(24)};
-            shell_edit_draw(d,2,&c,box,1);
-        }
-        if (d->sh.folder && d->sh.folder->editing==k-3 && k>=3) {
-            struct du_rect box={ic->box.x+2,top,cell_width-4,desk_scale(24)};
-            shell_edit_draw(d,3,&c,box,1);
-        }
         if (k == d->sh.icon_selected && d->focus < 0 && !d->sh.levels) du_dotted(&c, (struct du_rect){sel.x + 2, sel.y + 2, sel.w - 4, sel.h - 4});
+    }
+    /* fx-renameedit: the label editor over every icon (it may reach the cells below its own), clipped to this repaint. */
+    int mode = d->sh.icon_editing>=0 && d->sh.icon_editing<d->sh.icon_count ? 2 :
+        d->sh.folder && d->sh.folder->editing>=0 && d->sh.folder->editing+3<d->sh.icon_count ? 3 : 0;
+    struct du_ui *editor = mode ? shell_edit_ui(d,mode) : NULL;
+    struct desk_box area;
+    if (editor) {
+        struct du_rect e = editor->widgets[0].box;
+        if (desk_intersect((struct desk_box){e.x,e.y,e.w,e.h},clip,&area)) {
+            struct du_canvas c = canvas(d, area);
+            shell_edit_draw(d,mode,&c,e,1);
+        }
     }
 }
 unsigned desk_shell_cursor(const struct desktop *d)
@@ -4385,14 +4412,9 @@ unsigned desk_shell_cursor(const struct desktop *d)
         struct desk_box b=desk_content(&d->clients[i]);
         if (desk_contains((struct desk_box){b.x+56,b.y+52,b.w-68,22},d->mouse_x,d->mouse_y)) return DESK_CURSOR_TEXT;
     }
-    if (i<0 && d->focus<0 && d->sh.cfg.desktop_icons && d->sh.folder && d->sh.folder->editing>=0) {
-        int k=d->sh.folder->editing+3;
-        if (k<d->sh.icon_count) {
-            struct desk_box b=d->sh.icons[k].box;
-            b.x+=2; b.y+=LABEL_TOP; b.w=ICON_CELL_W-4; b.h=24;
-            if (desk_contains(b,d->mouse_x,d->mouse_y)) return DESK_CURSOR_TEXT;
-        }
-    }
+    /* fx-renameedit: the I-beam over the inline label editor, for system icons and folder items alike. */
+    if (i<0 && d->focus<0 && d->sh.cfg.desktop_icons && (d->sh.icon_editing>=0 || (d->sh.folder && d->sh.folder->editing>=0)) &&
+        d->sh.label_edit_box.w>0 && desk_contains(d->sh.label_edit_box,d->mouse_x,d->mouse_y)) return DESK_CURSOR_TEXT;
     return DESK_CURSOR_ARROW;
 }
 
@@ -6861,18 +6883,16 @@ int desk_shell_button(struct desktop *d, int button, int down)
         int slot=toolbar_hit(d,x,y);struct desk_toolbar_slot slots[DESK_TOOLBAR_SLOTS];int n=desk_toolbar_slots(d,slots);
         if (slot<0 || slot>=n || slots[slot].kind!=DESK_TOOLBAR_ADDRESS) { d->sh.address_focus=0;damage(d,desk_taskbar(d)); }
     }
+    /* fx-renameedit: a press outside the fitted editor box commits (Windows: the edit loses the focus). */
     if (!d->sh.levels && down && d->focus<0 && d->sh.icon_editing>=0 && d->sh.icon_editing<d->sh.icon_count) {
-        struct desk_box b=d->sh.icons[d->sh.icon_editing].box;
-        b.y+=LABEL_TOP; b.h=24;
-        if (desk_contains(b,x,y)) return 1;
+        desk_shell_label_edit_refit(d);
+        if (desk_contains(d->sh.label_edit_box,x,y)) return 1;
         (void)desk_shell_key(d,DU_KEY_ENTER,1); return 1;
     }
     if (!d->sh.levels && down && d->focus<0 && d->sh.folder && d->sh.folder->editing>=0) {
-        struct desk_folder *f=d->sh.folder;
-        struct desk_box b=d->sh.icons[f->editing+3].box;
-        b.y+=LABEL_TOP; b.h=24;
-        if (desk_contains(b,x,y)) return 1;
-        desk_folder_rename_commit(d); return 1;
+        desk_shell_label_edit_refit(d);
+        if (desk_contains(d->sh.label_edit_box,x,y)) return 1;
+        desk_folder_rename_commit(d); desk_shell_label_edit_refit(d); return 1;
     }
     if (!down) {
         if (button == CIUKI_BUTTON_LEFT && d->sh.band) { band_end(d); return 1; }
@@ -7347,6 +7367,7 @@ void desk_shell_tick(struct desktop *d)
     for (int i=0;i<DESK_CLIENTS;i++) desk_notice_attention_tick(d,i);   /* fx-instfocus: taskbar button only, bounded */
     band_scroll(d);
     slow_rename_tick(d);
+    desk_shell_label_edit_refit(d);   /* fx-renameedit: an edit ended on any path repaints where its box was */
     int run=-1,edited=d->sh.icon_editing>=0 ? d->sh.icon_editing :
         d->sh.folder && d->sh.folder->editing>=0 ? d->sh.folder->editing+3 : -1;
     int editing=edited>=0;
@@ -7756,6 +7777,15 @@ static unsigned shell_text(struct desktop *d, unsigned code, char text[9])
     text[n]=0;return n;
 }
 #include "shell_text_controls.inc"
+void desk_shell_label_edit_refit(struct desktop *d)
+{
+    int mode=d->sh.icon_editing>=0 && d->sh.icon_editing<d->sh.icon_count ? 2 :
+        d->sh.folder && d->sh.folder->editing>=0 && d->sh.folder->editing+3<d->sh.icon_count ? 3 : 0;
+    if (mode) { (void)shell_edit_ui(d,mode); return; }
+    if (d->sh.label_edit_box.w>0) {
+        damage(d,d->sh.label_edit_box); d->sh.label_edit_box=(struct desk_box){0,0,0,0}; d->sh.background_valid=0;
+    }
+}
 static int internal_key(struct desktop *d, int index, int code, int value)
 {
     if(d->clients[index].internal==DESK_INTERNAL_CONSOLE)return dc_key(d,index,code,value);
@@ -8402,7 +8432,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
             } else desk_shell_message(d,_("Desktop"),_("Cannot save the label in desktop.cfg (limit: 63 characters)."),1);
             d->sh.icon_editing=-1;
         } else shell_edit_key(d,2,code,value);
-        d->sh.background_valid=0; damage(d,desk_shell_icon_extent(d,edited)); return 1;
+        d->sh.background_valid=0; damage(d,desk_shell_icon_extent(d,edited)); desk_shell_label_edit_refit(d); return 1;
     }
     if (d->focus<0 && d->sh.folder && d->sh.folder->editing>=0) {
         struct desk_folder *f=d->sh.folder;
@@ -8411,7 +8441,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (code==DU_KEY_ESC) f->editing=-1;
         else if (code==DU_KEY_ENTER) desk_folder_rename_commit(d);
         else shell_edit_key(d,3,code,value);
-        damage_all(d); return 1;
+        damage_all(d); desk_shell_label_edit_refit(d); return 1;
     }
     if (d->sh.levels) {
         if (!value) return 1;

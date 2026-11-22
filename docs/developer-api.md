@@ -15707,13 +15707,18 @@ tick-mark interval (0: none); buddy is the id of the edit an up-down
 drives (a label/group may also name its mnemonic target with buddy);
 wrap makes an up-down wrap at the ends; editable turns a combo
 box into an edit field with a list. tip is the tooltip text.
+fx-renameedit: on a DU_LISTVIEW or DU_TREE, tick is the item whose
+label is being edited in place, index + 1 (0: none; the list leaves
+that label undrawn, see du_list_label_edit); on a DU_EDIT, wrap
+selects the in-place label editor (DU_EDIT_LABEL, DU_EDIT_LABEL_WRAP)
+and lo, line and big hold its label font (du_label_edit_font).
 
 ```c
 int lo, hi, line, big, tick, buddy;
     uint8_t wrap, editable;
 ```
 
-wrap: up-down cycles; icons fit captions in two lines
+wrap: up-down cycles; icons fit captions in two lines; DU_EDIT label editor
 
 ```c
 char tip[96];
@@ -16545,6 +16550,39 @@ Full item cell clipped to the visible viewport; empty for an offscreen item.
 ```c
 struct du_rect du_list_row(const struct du_widget *, unsigned index);
 void du_list_ensure(struct du_widget *, unsigned index);
+```
+
+fx-renameedit: the in-place label editor of lists, trees and the shell icons
+(comctl32 LVM_EDITLABEL; Wine dlls/comctl32/listview.c). A DU_EDIT whose
+wrap is DU_EDIT_LABEL is one line, opaque, with a 1 px frame, as wide as
+its text plus two wide characters and growing to the right while typing
+(EN_UPDATE); DU_EDIT_LABEL_WRAP breaks the text like an icon label (at
+spaces, a long word inside), centres every line and grows downward.
+du_label_edit_fit sizes edit->box from the text: label is the item's
+label rectangle (its top and, wrapped, its horizontal centre), wrap_width
+the label's line width (0: one line) and area the rectangle the editor
+stays inside (work area, list body). It sets edit->wrap and returns the
+union of the previous and the new box, the area to repaint.
+du_list_label_edit fits edit over item index of a list or tree (wrapped in
+Large Icons and Thumbnails) and hides that item's label while it edits;
+index < 0 ends the edit (the label returns). It returns the area to
+repaint. du_label_edit_base is the byte length of the part of name an edit
+initially selects: the name without its extension for a file (folder 0),
+the whole name for a folder or a name without one. du_label_edit_font
+makes the editor use its label's own font (a desk font id), line pitch
+and first-line capital top below the box's top, so the text keeps its
+size and place when the edit starts (round 2; the shell icon title
+font); font < 0, pitch <= 0 or text_top <= 0 keeps that default.
+It uses the edit's lo, line and big, which only up-downs and trackbars
+use otherwise. Lists and trees edit in their own font, the UI font.
+
+```c
+#define DU_EDIT_LABEL 1
+#define DU_EDIT_LABEL_WRAP 2
+struct du_rect du_label_edit_fit(struct du_widget *edit, struct du_rect label, int wrap_width, struct du_rect area);
+struct du_rect du_list_label_edit(struct du_widget *list, int index, struct du_widget *edit);
+size_t du_label_edit_base(const char *name, int folder);
+void du_label_edit_font(struct du_widget *edit, int font, int pitch, int text_top);
 int du_list_page(const struct du_widget *);
 int du_list_text_width(const struct du_widget *, unsigned column);
 ```

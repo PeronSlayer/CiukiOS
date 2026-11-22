@@ -84,6 +84,8 @@ void desk_folder_rename(struct desktop *, int);
  * unchanged name just closes the edit, an empty one asks for a name, a
  * changed extension asks first (SH_CONFIRM_EXTENSION), then DF_RENAME. */
 void desk_folder_rename_commit(struct desktop *);
+/* fx-renameedit (shell.c): refit the inline label editor to its text, or repaint where it was once it has ended. */
+void desk_shell_label_edit_refit(struct desktop *);
 void desk_folder_drop(struct desktop *, int source, int copy);
 /* G2: Delete, Shift+Delete (flags RB_PERMANENT) and drops on the Recycle Bin icon. Asks first unless the
  * policy turned the confirmation off; desk_folder_confirmed starts the job. Empty Recycle Bin likewise. */
