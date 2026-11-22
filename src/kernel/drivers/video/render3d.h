@@ -291,6 +291,11 @@ struct render3d_service {
     void *device;
     uint32_t generation, next_handle, ram_bytes, heap_first, heap_end;
     uint32_t texture_first;
+    /* fx-anim3d round 5: during a DRM OPEN with CIUKI_DRM_DESKTOP_TOKEN, the
+     * off-screen rows the desktop's 2D cache keeps (abi.h, the OPEN's
+     * resource): the backend's reserve leaves them to the 2D owner and
+     * claims only the rest of the heap. 0 otherwise. */
+    uint32_t keep_rows;
     uint64_t sequence;
     bool admission, quarantined, busy;
     unsigned head, queued;

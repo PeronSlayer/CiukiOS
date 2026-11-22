@@ -41,7 +41,26 @@ struct cm_comp_config {
     uint32_t width, height;      /* the screen (the client's size) */
     uint32_t generation;         /* framebuffer generation */
     uint32_t token;              /* CIUKI_DRM_DESKTOP_TOKEN */
+    /* fx-anim3d round 5: the off-screen rows the desktop's 2D cache keeps
+     * beside the client (abi.h: the desktop's QUERY/OPEN resource); its heap
+     * starts after them. 0: none (the whole heap). */
+    uint32_t keep_rows;
 };
+/* fx-anim3d round 5: the smallest card texture heap whose context still
+ * offers the strips' CM_COMP_TILE_W texels. Mesa 7.11.2 savage_xmesa.c
+ * 428-438 calls driCalculateMaxTextureLevels (dri/common/texmem.c 975-1035,
+ * fill_in_maximums and get_max_size) with 4 bytes a texel, mipmaps_at_once
+ * 12 and two texture units: a size is offered when two full mip chains of it
+ * fit the heap, each (4^(log2+1) - 1) / 3 texels of 4 bytes rounded up to the
+ * heap's granularity, the heap's size rounded down to it. That granularity is
+ * driCreateTextureHeap's (texmem.c 683-710, savage_xmesa.c 394-403:
+ * 2^driLog2((size - 1) / SAVAGE_NR_TEX_REGIONS), 16 regions, at least 2^11),
+ * not the loader's logTextureGranularity: 2^18 for heaps of 2-4 MiB, 2^19 up
+ * to 8 MiB. For 512 texels: 2 x 1,572,864 bytes (a chain of 1,398,100 bytes
+ * in 256 KiB units), and no smaller heap reaches it (below 2 MiB two chains
+ * need 2,883,584 bytes). A heap a page smaller makes cm_comp_open refuse
+ * (-95; tests/host/mesa_anim3d_test.c checks both sides with the real Mesa). */
+#define CM_COMP_HEAP_MIN (2u*(((4u*((1u<<20)-1u)/3u)+262143u)&~262143u))
 struct cm_comp_stats {
     uint64_t upload_bytes;       /* texture bytes Mesa uploaded */
     uint64_t submissions, command_bytes, vertex_bytes, draws;

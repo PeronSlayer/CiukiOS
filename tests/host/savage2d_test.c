@@ -1091,6 +1091,55 @@ int main(void)
         engine.offscreen_ok=saved_ok; engine.write_state=saved_write;
         puts("fx-animfluid Savage off-screen WC alias: mapped under the extended MTRR range, gated, CPU WRITE without BCI upload, revoked for the 3D owner PASS");
     }
+    {
+        /* fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 1): a take
+         * that keeps the first rows of the off-screen area for the 2D cache
+         * (the desktop's animation client): the 2D claim shrinks to them,
+         * their proof and contents stay, OFFSCREEN and the WC alias end at
+         * them, an engine copy beyond them is refused; the return grows the
+         * claim back without proving the kept rows again. */
+        bool saved_ok=engine.offscreen_ok; int saved_write=engine.write_state;
+        engine.offscreen_ok=true; if (engine.write_state<=0) engine.write_state=1;
+        const int write_state=engine.write_state;
+        const uint32_t pitch=engine.fb->pitch, total=offscreen_end_row-offscreen_first_row, keep=total/4u;
+        CHECK(offscreen_claim==4 && offscreen_alias && total>8);
+        /* Nothing would be left to the 3D owner: refused, nothing changed. */
+        engine.cache_keep_rows=total;
+        CHECK(savage2d_cache_transfer(&engine,true)==-EINVAL && !engine.cache_keep_rows && offscreen_claim==4 &&
+              engine.rows==offscreen_end_row && offscreen_alias);
+        engine.cache_keep_rows=keep;
+        CHECK(!savage2d_cache_transfer(&engine,true) && !engine.cache_keep_rows);
+        CHECK(offscreen_claim==4 && binding_resources[4].state==RS_ACTIVE &&
+              binding_resources[4].start==device.phys+offscreen_first_row*pitch &&
+              binding_resources[4].end==device.phys+(offscreen_first_row+keep)*pitch);
+        CHECK(engine.rows==offscreen_first_row+keep && engine.offscreen_ok && engine.write_state==write_state);
+        uint32_t f=0,e=0,p=0;
+        CHECK(offscreen_rows(&engine,&f)==offscreen_first_row+keep && f==offscreen_first_row);
+        CHECK(offscreen_cpu(&engine,&f,&e,&p)==binding_wc_rows && e==offscreen_first_row+keep &&
+              binding_wc_bytes==keep*pitch && binding_wc_phys==device.phys+offscreen_first_row*pitch);
+        struct ciuki_accel_request q=request(CIUKI_ACCEL_OFFSCREEN);
+        int rows=fbdev_accel_request(&q);
+        CHECK(rows>0 && ((uint32_t)rows&0xffffu)==offscreen_first_row && ((uint32_t)rows>>16)==offscreen_first_row+keep);
+        q=request(CIUKI_ACCEL_COPY); q.background=video_cache_epoch;
+        q.rect=(struct ciuki_rect){0,(int32_t)(offscreen_first_row+keep),0,0,16,4};   /* from the 3D owner's rows */
+        CHECK(fbdev_accel_request(&q)==-EINVAL);
+        q.rect=(struct ciuki_rect){0,0,0,(int32_t)(offscreen_first_row+keep-4u),16,8};   /* across the kept end */
+        CHECK(fbdev_accel_request(&q)==-EINVAL);
+        /* Only a whole claim is split. */
+        engine.cache_keep_rows=keep;
+        CHECK(savage2d_cache_transfer(&engine,true)==-EINVAL && !engine.cache_keep_rows && engine.rows==offscreen_first_row+keep);
+        CHECK(!savage2d_cache_transfer(&engine,false));
+        CHECK(offscreen_claim==4 && binding_resources[4].state==RS_ACTIVE &&
+              binding_resources[4].end==device.phys+offscreen_end_row*pitch && engine.rows==offscreen_end_row &&
+              engine.offscreen_ok && engine.write_state==write_state && offscreen_alias==binding_wc_rows &&
+              binding_wc_bytes==total*pitch);
+        CHECK(offscreen_cpu(&engine,&f,&e,&p)==binding_wc_rows && e==offscreen_end_row);
+        /* A whole take and its return are as before (proved again). */
+        CHECK(!savage2d_cache_transfer(&engine,true) && engine.rows==engine.height && !offscreen_alias && offscreen_claim<0);
+        CHECK(!savage2d_cache_transfer(&engine,false) && engine.rows==offscreen_end_row && !engine.offscreen_ok && offscreen_alias);
+        engine.offscreen_ok=saved_ok; engine.write_state=saved_write;
+        puts("fx-anim3d round 5 Savage partial take: kept rows claimed alone with their proof, OFFSCREEN/WC alias/engine bounds at the kept end, return grows the claim back PASS");
+    }
     CHECK(!acceleration->stop(acceleration->ctx));
     for(unsigned i=1;i<=5;i++)CHECK(binding_resources[i].state==RS_RELEASED);
     CHECK(!engine.active && !engine.ddx && !offscreen_alias);finish();

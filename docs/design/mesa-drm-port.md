@@ -313,3 +313,46 @@ Lead decisions of 2026-11-22 17:40 (directive `docs/directives/fx-anim3d.md`, it
   presenter lock they hold keeps the client from resuming (or from its own CPU transfers) meanwhile. Resume
   and leave forget the proof; engine requests and batches are refused as before (the engine is the
   client's). `tests/host/fbdev_test.c parked_present_tests`.
+
+## fx-anim3d round 5 amendment (2026-11-22): the desktop's client beside the 2D cache, one colour plane
+
+Lead decision of 2026-11-22 21:25 (directive `docs/directives/fx-anim3d.md`, item 1); design in
+[window animations, 16.13](window-animations.md#1613-round-5-lead-decisions-of-2026-11-22-2125). As X.Org's
+savage driver gives EXA the video memory below its DRI buffers (xf86-video-savage 2.3.9 `savage_accel.c`
+`SavageInitAccel`: `EXAendfb = backOffset`), the desktop's animation client now leaves the 2D cache the rows it
+needs.
+
+- **ABI (no new record or constant).** On `CIUKI_DRM_DESKTOP_TOKEN`'s QUERY and OPEN, `resource` is the number
+  of off-screen rows (scanlines of the screen's pitch, from the first row after the screen) the 2D cache keeps;
+  0 keeps none. Other tokens ignore it (abi.h comment at `CIUKI_DRM_PRESENT_BOXES`).
+- **The partial hand-over.** `drm.c` passes the rows to the backend's reserve through
+  `render3d_service.keep_rows` (only during that OPEN). `savage3d_owner.c keep_base` computes the client's first
+  heap byte (the heap's first byte plus rows x pitch, page aligned); `reserve_heap` asks the 2D owner to keep the
+  rows (`savage2d.h cache_keep_rows`, consumed by `savage2d_cache_transfer`), checks that the free run is exactly
+  the claimed part, claims and maps only `[heap_base, heap end)` (`claim_heap`; `linear`, the write-combined
+  alias `heap_wc`, `memory_read/write`, `memory_write_block` and `lazy_zero` are relative to `heap_base`), and
+  logs `[3d] runtime state=reserve ... keep_rows= claimed_first=`. A borrowed cache with another split is given
+  back first (refused while it cannot be). `mesa_open` lays the desktop's client out from that byte (QUERY
+  answers the same layout; ENOMEM when the planes and `SAVAGE3D_TEXTURE_MIN` no longer fit; an OPEN whose layout
+  is not the claimed one is EAGAIN).
+- **The 2D side.** `owner.c savage2d_cache_transfer` with `cache_keep_rows`: the whole off-screen claim is
+  released and the kept rows claimed again alone (`offscreen_reclaim`), `s->rows` and the DDX's rows end at them,
+  the write-combined alias maps only them (`offscreen_live_end`), their contents and write proof (`write_state`,
+  `offscreen_ok`) stay. `fbdev_render3d_cache` still advances the cache epoch for the take (the desktop places its
+  caches anew in the kept rows); every engine request beyond them is refused by the existing bounds
+  (`offscreen_end`/`row_band`, batch snapshots of the target size). The return releases the kept claim and claims
+  the whole area again without a new proof: the kept rows were never the 3D owner's, and the desktop placed no
+  cache beyond them in that epoch. A keep that would leave the 3D owner nothing, or a split of a split, is EINVAL.
+  `tests/host/savage2d_test.c` (the partial take, its bounds through fbdev, the return, a whole take after it).
+- **One colour plane for the desktop's client.** The desktop draws into its front plane only (a single-buffered
+  visual, `sdk/mesa/compositor.c`; Mesa 7.11.2 `savageCreateBuffer` creates no back renderbuffer for it) and
+  presents boxes of it (PRESENT_BOXES), so `mesa_open` gives `CIUKI_DRM_DESKTOP_TOKEN` no back plane: `back =
+  front`, the depth plane after the front plane's guard gap; its card texture heap is a colour plane (and 8 KiB)
+  larger. `mesa_drm.c config_valid` accepts exactly that alias (every other pair of regions stays disjoint),
+  `draw_planes` names the front plane first (identical for every other client), and `mesa_plane_use` treats the
+  alias's BACK as the front plane, so the lazy zeroing stays exact (a SWAP reads the back plane first, which
+  zeroes the stale pages, before its covered front write marks tiles clean). Linux v6.1 `savage_do_init_bci`
+  takes the offsets as given. Every other client keeps three planes. Owner test variant 83 (the layout, QUERY
+  and OPEN with 429 rows kept, the claim and the transfers after them, ENOMEM when nothing fits) and the
+  real-Mesa replay (`tests/host/mesa_anim3d_test.c`: 24 strips drawn and presented by a single-buffered context
+  from the heap after 429 kept rows, the verifier accepting every buffer, only front-plane footprints).

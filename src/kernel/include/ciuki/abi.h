@@ -5823,7 +5823,16 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
  * and returns levels = boxes copied once the copies completed (round 3: or
  * queued, CIUKI_DRM_PRESENT_ASYNC below). Any other
  * process's OPEN, or a hardware render3d context, closes the desktop's
- * client first: it yields, the game's lease rules are unchanged. */
+ * client first: it yields, the game's lease rules are unchanged.
+ * fx-anim3d round 5: on the desktop's QUERY and OPEN, resource is the number
+ * of off-screen rows (scanlines of the screen's pitch, from the first row
+ * after the screen) its 2D cache keeps while the client is open, as X.Org
+ * shares video memory between the DRI buffers and EXA; 0 keeps none (the
+ * client takes the whole heap). The client's heap (heap_first in the reply)
+ * starts after them, page aligned; QUERY answers that layout (ENOMEM when
+ * its planes and the minimum texture heap do not fit), OPEN claims exactly
+ * it and leaves the kept rows, and their contents, to the 2D owner (the
+ * cache epoch still advances). Other tokens ignore resource on QUERY/OPEN. */
 #define CIUKI_DRM_PRESENT_BOXES 11u
 #define CIUKI_DRM_DESKTOP_TOKEN 0xDE5C3D01u
 /* fx-anim3d round 3 (section 16.9): PRESENT_BOXES' format. With
