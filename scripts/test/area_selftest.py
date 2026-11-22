@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "config/area-selftest.lst"
 INVENTORY = ROOT / "docs/design/os-feature-inventory.md"
 KINDS = ("program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files", "game",
-         "logon", "session")
+         "logon", "session", "ui")
 GAME_RECIPES = ("q3menu", "q3demo", "hl", "worms")   # fx-gamecheck: model.h AT_GAME_NAMES
 STATUSES = ("PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL")
 ROW_ID = re.compile(r"^[A-Z][A-Z0-9]*-[0-9]+[a-z]?$")
@@ -66,6 +66,7 @@ class Check:
     program: str = ""
     arg: str = ""
     kernel: str = ""
+    steps: str = ""   # fx-rtfm: kind ui
     expect: list = field(default_factory=list)
     reject: list = field(default_factory=list)
     rows: list = field(default_factory=list)
@@ -88,6 +89,124 @@ class Manifest:
     areas: dict
     checks: dict
     rows: dict
+
+
+# fx-rtfm: mirror of at_ui_parse (apps/areatest/model.c), the steps= of a ui check.
+UI_VERBS = ("mkdir", "mkfile", "mktext", "binpolicy", "open", "settle", "close", "keys", "type", "alt", "letter", "dialog",
+            "gone", "title", "shot", "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs", "link", "alias",
+            "wait")
+UI_KEYS = {"ctrl", "shift", "alt", "enter", "esc", "tab", "space", "backspace", "del", "delete", "ins", "home", "end", "pgup",
+           "pgdn", "up", "down", "left", "right", "apps", "win", "f11", "f12", "dot", *(f"f{n}" for n in range(1, 11))}
+UI_WINDOW = {"settle", "close", "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot"}
+UI_TYPEABLE = re.compile(r"^[A-Za-z0-9. ]+$")
+UI_REL = re.compile(r"^[A-Za-z0-9 ._/-]+$")
+UI_DOMAIN = re.compile(r"^[a-z0-9_-]{1,31}$")
+
+
+def _ui_translated(text: str) -> bool:
+    parts = text.split("|")
+    return len(parts) == 3 and bool(UI_DOMAIN.match(parts[0])) and bool(parts[2])
+
+
+def _ui_mnemonic(label: str) -> str:
+    i = 0
+    while i < len(label) - 1:
+        if label[i] == "&":
+            if label[i + 1] == "&":
+                i += 2
+                continue
+            return label[i + 1].lower()
+        i += 1
+    return ""
+
+
+def parse_steps(text: str) -> list:
+    """Mirror of at_ui_parse: [(verb, operand)], ManifestError on what the C model refuses."""
+    if not text:
+        raise ManifestError("no steps")
+    steps, session, dialog, opened = [], False, False, False
+    raw = text.split(";")
+    if raw and raw[-1].strip() == "" and len(raw) > 1 and text.rstrip().endswith(";"):
+        raw = raw[:-1]
+    for number, item in enumerate(raw, 1):
+        item = item.strip(" ")
+        if not item:
+            raise ManifestError(f"step {number}: empty")
+        verb, _, operand = item.partition(":")
+        if verb not in UI_VERBS:
+            raise ManifestError(f"step {number}: unknown verb {verb}")
+        if len(operand) >= 112:
+            raise ManifestError(f"step {number}: operand too long")
+        path, eq, value = operand.partition("=")
+        if verb in ("binpolicy", "settle", "close", "gone", "shot") and operand:
+            raise ManifestError(f"step {number}: {verb} takes no operand")
+        if verb in ("mkfile", "mktext", "size", "text", "count", "dirs", "mkdir", "exists", "absent", "readonly", "writable",
+                    "link", "alias"):
+            if verb in ("mkfile", "mktext", "size", "text", "count", "dirs"):
+                if not eq and verb != "mkfile":
+                    raise ManifestError(f"step {number}: {verb} needs <path>=<value>")
+                if eq and verb in ("mkfile", "size", "count", "dirs") and not value.isdigit():
+                    raise ManifestError(f"step {number}: bad number")
+                if eq and verb in ("mkfile", "size") and int(value) > 64 * 1024 * 1024:
+                    raise ManifestError(f"step {number}: bad size")
+                if eq and verb in ("count", "dirs") and int(value) > 100000:
+                    raise ManifestError(f"step {number}: bad count")
+                if verb in ("mktext", "text") and (not value or '"' in value):
+                    raise ManifestError(f"step {number}: bad text")
+            else:
+                path = operand
+            if (not UI_REL.match(path) or path.startswith("/") or path.endswith("/") or ".." in path or "//" in path):
+                raise ManifestError(f"step {number}: bad path {path}")
+            if path == "." and verb not in ("count", "dirs", "link"):
+                raise ManifestError(f"step {number}: {verb} needs a name")
+        elif verb == "open":
+            if session:
+                raise ManifestError(f"step {number}: open while a session is open")
+            if not UI_DOMAIN.match(operand.split(" ", 1)[0]):
+                raise ManifestError(f"step {number}: open needs a program name")
+            session = opened = True
+        elif verb == "keys":
+            chords = operand.split()
+            if not chords:
+                raise ManifestError(f"step {number}: bad chords")
+            for chord in chords:
+                parts = chord.split("+")
+                if len(parts) > 6 or not all(p in UI_KEYS or (len(p) == 1 and UI_TYPEABLE.match(p) and p != " ") for p in parts):
+                    raise ManifestError(f"step {number}: bad chord {chord}")
+        elif verb == "type":
+            if not UI_TYPEABLE.match(operand):
+                raise ManifestError(f"step {number}: cannot type {operand}")
+        elif verb in ("alt", "letter"):
+            if not _ui_translated(operand) or not _ui_mnemonic(operand.split("|")[2]):
+                raise ManifestError(f"step {number}: {verb} needs <domain>|<context>|<label with &>")
+        elif verb == "dialog":
+            if dialog:
+                raise ManifestError(f"step {number}: dialog while another dialog is open")
+            if operand and not ((operand[0] == "~" and len(operand) > 1) or (operand[0] == "@" and _ui_translated(operand[1:]))):
+                raise ManifestError(f"step {number}: bad dialog title")
+            dialog = True
+        elif verb == "title":
+            if not operand or (not _ui_translated(operand[1:]) if operand.startswith("@") else "/" in operand):
+                raise ManifestError(f"step {number}: bad title")
+        elif verb == "wait":
+            if not operand.isdigit() or not 1 <= int(operand) <= 60000:
+                raise ManifestError(f"step {number}: wait needs 1..60000 ms")
+        if verb in UI_WINDOW and not session:
+            raise ManifestError(f"step {number}: {verb} needs an open session")
+        if verb == "gone":
+            if not dialog:
+                raise ManifestError(f"step {number}: gone without a dialog")
+            dialog = False
+        if verb == "close":
+            if dialog:
+                raise ManifestError(f"step {number}: close while a dialog is open")
+            session = False
+        steps.append((verb, operand))
+    if len(steps) > 48:
+        raise ManifestError("more than 48 steps")
+    if not opened:
+        raise ManifestError("no open step")
+    return steps
 
 
 def parse_manifest(text: str) -> Manifest:
@@ -136,7 +255,9 @@ def parse_manifest(text: str) -> Manifest:
                     c.bound = int(value)
                     if not 100 <= c.bound <= 900000:
                         raise ManifestError(f"line {number}: bad bound")
-                elif key in ("program", "arg", "kernel"):
+                elif key in ("program", "arg", "kernel", "steps"):
+                    if not value and key == "steps":
+                        raise ManifestError(f"line {number}: bad steps")
                     setattr(c, key, value)
                 elif key in ("expect", "reject"):
                     getattr(c, key).append(value)
@@ -167,6 +288,15 @@ def parse_manifest(text: str) -> Manifest:
                     raise ManifestError(f"line {number}: {c.id} needs an absolute program=")
                 if c.arg.split(" ", 1)[0] not in GAME_RECIPES:
                     raise ManifestError(f"line {number}: {c.id} needs arg=<recipe>")
+            if (c.kind == "ui") != bool(c.steps):
+                raise ManifestError(f"line {number}: steps= belongs to a ui check, which needs it")
+            if c.kind == "ui":
+                if len(c.steps) >= 640:
+                    raise ManifestError(f"line {number}: {c.id} steps too long")
+                try:
+                    parse_steps(c.steps)
+                except ManifestError as error:
+                    raise ManifestError(f"line {number}: {error} {c.id}")
             if len(c.arg) >= 160 or len(c.program) >= 96:
                 raise ManifestError(f"line {number}: {c.id} program or arg too long")
             checks[c.id] = c
