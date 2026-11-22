@@ -3330,10 +3330,25 @@ extern int desk_w32_flush(void) __attribute__((weak));
 static pthread_mutex_t session_flush_lock=PTHREAD_MUTEX_INITIALIZER;
 static int session_flush_running, session_flush_done, session_flush_result;
 static uint32_t session_flush_serial;
+/* fx-bigfolders round 3: the Undo history (journal and spill files) ends with
+ * the session, as in Windows (operations.inc undo_session_reset); the next
+ * session start clears what a forced power-off or a crash left. Guest only,
+ * like links_start's session start: host builds never touch the host's real
+ * session directory. An Undo failure is logged and never blocks the end. */
+#ifdef __i386__
+enum { SESSION_UNDO_END=1 };
+#else
+enum { SESSION_UNDO_END=0 };
+#endif
+enum { SESSION_FLUSH_W32=1, SESSION_FLUSH_UNDO=2 };
 static void *session_flush_worker(void *arg)
 {
-    (void)arg;
-    int result=desk_w32_flush ? desk_w32_flush() : 0;
+    unsigned work=(unsigned)(uintptr_t)arg;
+    int result=(work&SESSION_FLUSH_W32) && desk_w32_flush ? desk_w32_flush() : 0;
+    if (work&SESSION_FLUSH_UNDO) {
+        int undo_reset=fm_undo_session_end(fm_native_vfs());
+        if (undo_reset) fprintf(stderr,"[desktop] Undo session reset failed error=%d\n",undo_reset);
+    }
     pthread_mutex_lock(&session_flush_lock);
     session_flush_result=result;session_flush_done=1;session_flush_running=0;
     pthread_mutex_unlock(&session_flush_lock);
@@ -3344,8 +3359,8 @@ static void *session_flush_worker(void *arg)
 static int session_flush(struct desktop *d)
 {
     if (!run_history_drain(d)) return -EAGAIN;
-    if (!d->logon_session) return 0;
-    if (settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
+    if (!d->logon_session && !SESSION_UNDO_END) return 0;
+    if (d->logon_session && settings_writer_started && cfg_writer_busy(&settings_writer)) return -EAGAIN;
     if (du_mailbox_trylock(&session_flush_lock,&d->mailbox_retry)) return -EAGAIN;
     if (session_flush_done) {
         int result=session_flush_result,stale=session_flush_serial!=d->power.serial;
@@ -3357,9 +3372,14 @@ static int session_flush(struct desktop *d)
     if (session_flush_running) {pthread_mutex_unlock(&session_flush_lock);return -EAGAIN;}
     session_flush_running=1;session_flush_serial=d->power.serial;
     pthread_mutex_unlock(&session_flush_lock);
-    int error=power_worker_start(session_flush_worker,NULL);
+    unsigned work=(d->logon_session ? SESSION_FLUSH_W32 : 0u)|(SESSION_UNDO_END ? SESSION_FLUSH_UNDO : 0u);
+    int error=power_worker_start(session_flush_worker,(void *)(uintptr_t)work);
     if (error) {
         pthread_mutex_lock(&session_flush_lock);session_flush_running=0;pthread_mutex_unlock(&session_flush_lock);
+        if (!d->logon_session) {   /* only the Undo reset was pending: never block the end on it */
+            fprintf(stderr,"[desktop] Undo session reset failed error=%d\n",-error);
+            return 0;
+        }
         return -error;
     }
     return -EAGAIN;

@@ -346,7 +346,36 @@ static void rb_tree_bytes(struct rb_walk *w, const char *path, unsigned depth)
     }
     fm_job_destroy(job); free(job);
 }
-static int rb_load_at(const struct fm_vfs *fs, char drive, const char *directory, int legacy, struct rb_bin *b)
+/* fx-bigfolders round 3: one INFO2 record into the bin (rb_load_at). */
+static int rb_load_record(const struct fm_vfs *fs, struct rb_bin *b, struct rb_dirs *dirs, const unsigned char *rec, int legacy)
+{
+    if (!rec[0]) return 0;                                      /* a freed record */
+    struct rb_item item; memset(&item, 0, sizeof(item)); item.legacy=(uint8_t)legacy;
+    memcpy(item.original, rec, RB_PATH - 1);
+    item.index = rb_get32(rec + 260);
+    item.drive = b->drive;
+    uint64_t ft = (uint64_t)rb_get32(rec + 268) | (uint64_t)rb_get32(rec + 272) << 32;
+    item.deleted_filetime = ft;
+    item.deleted = (int64_t)(ft / 10000000ull) - RB_EPOCH;
+    item.size = rb_get32(rec + 276);
+    rb_stored_name(b->drive, item.index, item.original, item.stored);
+    struct rb_dirent *e = rb_dirent_find(dirs, item.stored);
+    if (!e || e->used) { b->dirty = 1; return 0; }              /* emptied behind our back, or a duplicate number */
+    e->used = 1; item.directory = e->meta.type == FM_DIR; item.modified = e->meta.modified;
+    if (!item.directory) item.size = e->meta.size; /* INFO2 saturates at 4 GiB */
+    else { char path[FM_PATH]; if (!rb_join(path,b->dir,item.stored)) {
+        struct rb_walk w={fs,0,0}; rb_tree_bytes(&w,path,0);
+        if (w.error) return w.error;
+        item.size=w.bytes;
+    } }
+    if (item.index >= b->next) b->next = item.index + 1;
+    return rb_add(b, &item);
+}
+/* Reads INFO2 a chunk at a time (records are added as they are read: fx-bigfolders round 3, so a listing can show
+ * a large bin's first items while the rest is read; emit, when given, is called after each item added, nonzero
+ * stops the load with that error). */
+static int rb_load_at_emit(const struct fm_vfs *fs, char drive, const char *directory, int legacy, struct rb_bin *b,
+                           int (*emit)(void *, const struct rb_bin *), void *ctx)
 {
     memset(b, 0, sizeof(*b)); b->drive = rb_upper(drive);
     int r=0;
@@ -358,38 +387,44 @@ static int rb_load_at(const struct fm_vfs *fs, char drive, const char *directory
     if (r == -ENOENT) return 0;                                 /* no bin yet: empty */
     if (r) { free(dirs.v); return r; }
     if (dirs.count) qsort(dirs.v, dirs.count, sizeof(*dirs.v), rb_dirent_order);
-    char path[FM_PATH]; unsigned char *data = NULL; size_t size = 0;
+    char path[FM_PATH];
     r = rb_join(path, b->dir, RB_INFO);
-    if (!r) r = rb_read_file(fs, path, &data, &size, (size_t)RB_HEADER + (size_t)RB_RECORD * FM_LISTING_MAX, 65536);
-    if (r == -ENOENT) r = 0;
-    if (r) { free(dirs.v); return r; }
-    if (size >= RB_HEADER && rb_get32(data + 12) == RB_RECORD) {
-        b->next = rb_get32(data + 4);
-        for (size_t at = RB_HEADER; at + RB_RECORD <= size && b->count < FM_LISTING_MAX; at += RB_RECORD) {
-            const unsigned char *rec = data + at;
-            if (!rec[0]) continue;                              /* a freed record */
-            struct rb_item item; memset(&item, 0, sizeof(item)); item.legacy=(uint8_t)legacy;
-            memcpy(item.original, rec, RB_PATH - 1);
-            item.index = rb_get32(rec + 260);
-            item.drive = b->drive;
-            uint64_t ft = (uint64_t)rb_get32(rec + 268) | (uint64_t)rb_get32(rec + 272) << 32;
-            item.deleted_filetime = ft;
-            item.deleted = (int64_t)(ft / 10000000ull) - RB_EPOCH;
-            item.size = rb_get32(rec + 276);
-            rb_stored_name(b->drive, item.index, item.original, item.stored);
-            struct rb_dirent *e = rb_dirent_find(&dirs, item.stored);
-            if (!e || e->used) { b->dirty = 1; continue; }      /* emptied behind our back, or a duplicate number */
-            e->used = 1; item.directory = e->meta.type == FM_DIR; item.modified = e->meta.modified;
-            if (!item.directory) item.size = e->meta.size; /* INFO2 saturates at 4 GiB */
-            else { if (!rb_join(path,b->dir,item.stored)) {
-                struct rb_walk w={fs,0,0}; rb_tree_bytes(&w,path,0);
-                if (w.error) { free(data); free(dirs.v); return w.error; } item.size=w.bytes;
-            } }
-            if (item.index >= b->next) b->next = item.index + 1;
-            if ((r = rb_add(b, &item))) { free(data); free(dirs.v); return r; }
+    int fd = r ? r : fs->open(fs->ctx, path, 0);
+    if (fd == -ENOENT) { fd = -1; r = 0; }
+    else if (fd < 0) { free(dirs.v); return fd; }
+    if (fd >= 0) {
+        enum { CHUNK = 65536 };
+        unsigned char *buffer = malloc(CHUNK + RB_RECORD);
+        size_t held = 0, total = 0; int header = 0, valid = 0;
+        if (!buffer) r = -ENOMEM;
+        while (!r) {
+            int got = fs->read(fs->ctx, fd, buffer + held, (unsigned)(CHUNK + RB_RECORD - held));
+            if (got == -EINTR) continue;
+            if (got < 0) { r = got; break; }
+            if (!got) break;
+            held += (size_t)got; total += (size_t)got;
+            if (total > (size_t)RB_HEADER + (size_t)RB_RECORD * FM_LISTING_MAX) { r = -EFBIG; break; }
+            size_t at = 0;
+            if (!header) {
+                if (held < RB_HEADER) continue;
+                header = 1; valid = rb_get32(buffer + 12) == RB_RECORD;
+                if (valid) b->next = rb_get32(buffer + 4);
+                at = RB_HEADER;
+            }
+            for (; valid && !r && at + RB_RECORD <= held && b->count < FM_LISTING_MAX; at += RB_RECORD) {
+                unsigned before = b->count;
+                r = rb_load_record(fs, b, &dirs, buffer + at, legacy);
+                if (!r && emit && b->count != before) r = emit(ctx, b);
+            }
+            if (!valid) at = held;   /* an unreadable header: rebuilt on the next save; the size is only checked */
+            memmove(buffer, buffer + at, held - at); held -= at;
         }
-    } else if (size) b->dirty = 1;                              /* unreadable header: rebuilt on the next save */
-    free(data);
+        free(buffer);
+        int closed = fs->close(fs->ctx, fd);
+        if (!r) r = closed;
+        if (r) { free(dirs.v); return r; }
+        if (total && !valid) b->dirty = 1;
+    }
     for (unsigned i = 0; i < dirs.count; i++) if (!dirs.v[i].used && b->count < FM_LISTING_MAX) {
         struct rb_item item; memset(&item, 0, sizeof(item)); item.legacy=(uint8_t)legacy;
         uint32_t index = rb_parse_stored(dirs.v[i].name, b->drive);
@@ -404,13 +439,14 @@ static int rb_load_at(const struct fm_vfs *fs, char drive, const char *directory
         item.index = index != UINT32_MAX ? index : 0xffff0000u + i;
         if (index != UINT32_MAX && index >= b->next) b->next = index + 1;
         if ((r = rb_add(b, &item))) { free(dirs.v); return r; }
+        if (emit && (r = emit(ctx, b))) { free(dirs.v); return r; }
     }
     free(dirs.v);
     if (!b->next) b->next = 1;
     return 0;
 }
-static int rb_load(const struct fm_vfs *fs, char drive, struct rb_bin *b)
-{ return rb_load_at(fs,drive,NULL,0,b); }
+static int rb_load_at(const struct fm_vfs *fs, char drive, const char *directory, int legacy, struct rb_bin *b)
+{ return rb_load_at_emit(fs, drive, directory, legacy, b, NULL, NULL); }
 static int rb_save(const struct fm_vfs *fs, struct rb_bin *b)
 {
     unsigned live = 0;
@@ -644,6 +680,8 @@ static int rb_visible_legacy(char drive)
     uint32_t uid; int admin; int r=rb_context(drive,&uid,&admin);
     return r>0 && admin;
 }
+int rb_legacy_visible_dir(char drive, char out[RB_DIRLEN])
+{ return rb_visible_legacy(drive) ? rb_legacy_dir(drive,out) : -EACCES; }
 static int rb_source_legacy(const char *path)
 {
     char dir[RB_DIRLEN]; char drive=fm_drive_letter(path);
@@ -708,7 +746,9 @@ static int rb_migrate_recycled(const struct fm_vfs *fs, char drive)
     free(scratch); return r?r:closed;
 }
 /* Listing: take the legacy items in first, under the lock. */
-static int rb_peek(const struct fm_vfs *fs, char drive, struct rb_bin *b)
+static int rb_peek_emit(const struct fm_vfs *fs, char drive, struct rb_bin *b, int (*emit)(void *, const struct rb_bin *), void *ctx);
+static int rb_peek(const struct fm_vfs *fs, char drive, struct rb_bin *b) { return rb_peek_emit(fs, drive, b, NULL, NULL); }
+static int rb_peek_emit(const struct fm_vfs *fs, char drive, struct rb_bin *b, int (*emit)(void *, const struct rb_bin *), void *ctx)
 {
     int migrated=rb_migrate_recycled(fs,drive); if(migrated) return migrated;
     if (rb_upper(drive) == 'C' && rb_legacy_count(fs)) {
@@ -718,7 +758,7 @@ static int rb_peek(const struct fm_vfs *fs, char drive, struct rb_bin *b)
         r = rb_close(fs, &w, 1);
         if (r) return r;
     }
-    int r=rb_load(fs, drive, b);
+    int r=rb_load_at_emit(fs, drive, NULL, 0, b, emit, ctx);
     if (r) rb_bin_free(b);
     return r;
 }
@@ -795,43 +835,59 @@ int rb_full(const struct fm_vfs *fs, uint32_t fixed)
 }
 
 /* ---- the bin as a folder view ---- */
+/* fx-bigfolders round 3: the bin's items become listing entries as they are read (rb_load_at_emit), and the
+ * listing's progress (fm_model.progress, as a folder's) shows a large bin's first items while the rest is read. */
+struct rb_listing { struct listing *l; unsigned capacity, converted; };
+static int rb_list_emit(void *ctx, const struct rb_bin *b)
+{
+    struct rb_listing *x = ctx; struct listing *l = x->l; int r = 0;
+    for (; x->converted < b->count && !r; x->converted++) {
+        if (l->count >= FM_LISTING_MAX) { x->converted = b->count; break; }
+        if (l->count == x->capacity) {
+            unsigned capacity = x->capacity ? x->capacity * 2 : 32; if (capacity > FM_LISTING_MAX) capacity = FM_LISTING_MAX;
+            struct fm_entry *pe = fm_entries_resize(l->entries, capacity);
+            if (pe) l->entries = pe;
+            struct rb_item *pb = pe ? realloc(l->bin, capacity * sizeof(*pb)) : NULL;
+            if (!pe || !pb) return -ENOMEM;
+            l->bin = pb; l->capacity = x->capacity = capacity;
+        }
+        const struct rb_item *item = &b->items[x->converted];
+        struct fm_entry *e = &l->entries[l->count];
+        memset(e, 0, sizeof(*e));
+        char stored_name[FM_NAME + 8]; snprintf(stored_name, sizeof(stored_name), "%s%s", item->legacy?"legacy:":"", item->stored);
+        if (!(e->name = fm_entries_name(l->entries, stored_name))) return -ENOMEM;
+        e->meta = (struct fm_meta){.type=item->directory ? FM_DIR : FM_FILE, .size=item->size,
+            .ino=item->index, .dev=(uint32_t)item->drive, .mode=item->directory ? 0040777u : 0100666u,
+            .modified=item->modified ? item->modified : item->deleted};
+        l->bin[l->count] = *item;
+        e->bin = ++l->count;
+        l->bin_count = l->count;
+        if (l->progress && l->count >= l->next_progress) {
+            l->next_progress = l->count > FM_LISTING_MAX / FM_PROGRESS_GROWTH ? FM_LISTING_MAX : l->count * FM_PROGRESS_GROWTH;
+            r = l->progress(l->progress_ctx, l->path, l->entries, l->count, l->bin);
+        }
+    }
+    return r;
+}
 static int rb_list_into(const struct fm_vfs *fs, uint32_t fixed, struct listing *l)
 {
     char drives[26]; unsigned nd = rb_drives(fs, fixed, drives);
-    unsigned capacity = 0; int r = 0;
+    struct rb_listing x = {l, 0, 0}; int r = 0;
     for (unsigned d = 0; d < nd*2 && !r; d++) {
         struct rb_bin b;
+        x.converted = 0;
         if(d>=nd) {
             if(!rb_visible_legacy(drives[d%nd])) continue;
             char legacy[RB_DIRLEN]; rb_legacy_dir(drives[d%nd],legacy);
-            r=rb_load_at(fs,drives[d%nd],legacy,1,&b);
-        } else r = rb_peek(fs, drives[d], &b);
+            r=rb_load_at_emit(fs,drives[d%nd],legacy,1,&b,rb_list_emit,&x);
+            if (r) rb_bin_free(&b);
+        } else r = rb_peek_emit(fs, drives[d], &b, rb_list_emit, &x);
         if (r == -ENOENT) { r = 0; continue; }
         if (r) break;
-        for (unsigned i = 0; i < b.count && !r; i++) {
-            if (l->count >= FM_LISTING_MAX) break;
-            if (l->count == capacity) {
-                capacity = capacity ? capacity * 2 : 32; if (capacity > FM_LISTING_MAX) capacity = FM_LISTING_MAX;
-                struct fm_entry *pe = fm_entries_resize(l->entries, capacity);
-                struct rb_item *pb = pe ? realloc(l->bin, capacity * sizeof(*pb)) : NULL;
-                if (pe) l->entries = pe;
-                if (!pe || !pb) { r = -ENOMEM; break; }
-                l->bin = pb; l->capacity = capacity;
-            }
-            const struct rb_item *item = &b.items[i];
-            struct fm_entry *e = &l->entries[l->count];
-            memset(e, 0, sizeof(*e));
-            char stored_name[FM_NAME + 8]; snprintf(stored_name, sizeof(stored_name), "%s%s", item->legacy?"legacy:":"", item->stored);
-            if (!(e->name = fm_entries_name(l->entries, stored_name))) { r = -ENOMEM; break; }
-            e->meta = (struct fm_meta){.type=item->directory ? FM_DIR : FM_FILE, .size=item->size,
-                .ino=item->index, .dev=(uint32_t)item->drive, .mode=item->directory ? 0040777u : 0100666u,
-                .modified=item->modified ? item->modified : item->deleted};
-            l->bin[l->count] = *item;
-            e->bin = ++l->count;
-            l->bin_count = l->count;
-        }
+        r = rb_list_emit(&x, &b);   /* items the load added without a call (none today) */
         rb_bin_free(&b);
     }
+    l->progress = NULL;
     if (r) { fm_entries_free(l->entries); free(l->bin); memset(l, 0, sizeof(*l)); }
     return r;
 }

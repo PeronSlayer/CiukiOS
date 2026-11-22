@@ -28,3 +28,17 @@ Round 1 committed on wt/bigfolders.
 8. Check the Win32 side: FindFirstFile/FindNextFile and Wine's common dialog (shell32 enumeration) list a 50,000-entry
    folder completely, host test.
 9. Suites green, report with the 50,000-entry figures on the T23 model.
+
+## Lead decisions on round 2 (2026-11-22 18:40) — round 3, last
+
+Rounds 1-2 committed (8109c752b) and merged into the integration line (b28b080bd, clean). The test_file_enforcement
+census change is accepted (every find entry point still goes through find_first_scan, which authorizes).
+1. Recycle Bin: same bound as folders (text only for visible rows, streaming fill, watch-driven relist).
+2. Undo storage: follow Windows — Undo history is per session; it is cleared at logoff/restart and its spill files are
+   deleted then (and at the next logon if a crash left them).
+3. Single-step delays at 50,000 entries (final merge 243-261 ms, sort by Size 0.33-0.50 s, view switches, type-ahead):
+   split across idle steps or a worker like the fill, so no single UI step exceeds one frame budget on the T23 model;
+   the view stays responsive (scroll, Esc) while sorting, and shows the sort result when complete.
+4. test_memory_footprint fails on the base too: find its cause and fix it if it is in the areas you touched; otherwise
+   report what it measures and why it fails, for the lead.
+5. Rerun the desktop/accessory/Files suites (with ASan for Files), fs suite, the dialogs; report.

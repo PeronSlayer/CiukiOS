@@ -432,7 +432,9 @@ struct du_widget {
     /* fx-area-shell filesperf3: an optional virtual list view (Windows' LVN_GETDISPINFO: the list asks for an item's
      * texts and icons only when it needs them). When set, DU_LISTVIEW calls item_shown(widget, index, item_ctx) before
      * it draws an item or measures its texts (column auto-fit, Tiles sizing); the owner then completes items[index].
-     * Text 0 (the label) and icon16 of every item stay filled by the owner (type-ahead, List view widths, gutter). */
+     * Text 0 (the label) and icon16 of every item stay filled by the owner (type-ahead, List view widths, gutter), except
+ * in a list whose owner gives its widest label (du_list_labels_widest, fx-bigfolders round 3): the list then reads an
+ * item's texts only after item_shown (drawing, hit tests, auto-fit) and the owner may leave the others unfilled. */
     void (*item_shown)(struct du_widget *, unsigned index, void *ctx);
     void *item_ctx;
 };
@@ -924,6 +926,15 @@ unsigned du_list_labels_export(const struct du_widget *, uint64_t *key,
                                void (*store)(void *ctx, unsigned index, const char *text, unsigned width), void *ctx);
 int du_list_labels_seed(const struct du_widget *, uint64_t key,
                         int (*width)(void *ctx, unsigned index, const char *text), void *ctx);
+/* fx-bigfolders round 3: a virtual list's owner (item_shown) that keeps only the shown items complete gives the widest
+ * label (du_text_width of text 0, in pixels) of all its items, so the List and Small Icons layouts never read the
+ * label of an item they do not show (they measured every label at each layout: 50,000 per frame). Wine 10.0
+ * comctl32 listview.c measures every item's label too for those views (LISTVIEW_CalculateItemWidth, asking an
+ * owner-data list's owner for each item), and LVM_SETCOLUMNWIDTH sets the List view's width directly
+ * (LISTVIEW_SetColumnWidth: nItemWidth = cx); here the owner measures its labels a batch per turn and gives the
+ * result. The value stands while the list's items pointer and count are those of the call (also across a font
+ * change, until the owner gives the new one); widest < 0 withdraws it (the list measures its labels again). */
+void du_list_labels_widest(const struct du_widget *, int widest);
 int du_list_target(const struct du_widget *, unsigned code);
 /* fx-19: item i intersects the rubber band (icon and label bounds), and the
  * band itself in client coordinates (zero size when none). */

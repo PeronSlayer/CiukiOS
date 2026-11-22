@@ -68,7 +68,9 @@ struct fm_meta {
  * it; a name pointer is valid while the array it came from is alive, and a record copied into another array
  * must take its name with fm_entries_name. A stand-alone record (a temporary on the stack) may name any string
  * that outlives it. */
-struct fm_entry { const char *name; struct fm_meta meta; unsigned selected; uint32_t bin; unsigned result, registered; const char *registered_type; int icon_x, icon_y, icon_placed;
+/* fx-bigfolders round 3: `selected` sits beside the name and the type and size (one cache line read per entry for
+ * the selection's count and size, two before). */
+struct fm_entry { const char *name; unsigned selected; struct fm_meta meta; uint32_t bin; unsigned result, registered; const char *registered_type; int icon_x, icon_y, icon_placed;
     uint64_t volume_total, volume_free; unsigned volume_known;
     uint32_t shell; /* fx-explorer: 0, or index + 1 of its fm_model.shell namespace item */
     int small_x, small_y, small_placed; /* fx-explorer: Small Icons position, separate from Large Icons */ };
@@ -179,8 +181,9 @@ struct fm_model {
      * once FM_PROGRESS_FIRST entries are read and again each time the count has grown FM_PROGRESS_GROWTH times,
      * with the entries read so far (directory order, hidden items included, valid during the call only). Files'
      * worker shows a large folder's first rows from it while the rest is read (fill progressively); nonzero
-     * stops the listing with that error. NULL: none (fm_init). */
-    int (*progress)(void *ctx, const char *path, const struct fm_entry *entries, unsigned count);
+     * stops the listing with that error. NULL: none (fm_init). Round 3: the Recycle Bin's listing too; bin is then its
+     * records (entries[i].bin - 1 indexes it; NULL for a folder). */
+    int (*progress)(void *ctx, const char *path, const struct fm_entry *entries, unsigned count, const struct rb_item *bin);
     void *progress_ctx;
 };
 #define FM_PROGRESS_FIRST 2048u
@@ -305,6 +308,8 @@ struct fm_name_index { uint32_t *slots; unsigned mask, count; };
 uint32_t fm_name_hash(const char *name);
 int fm_name_index_build(struct fm_name_index *, const struct fm_entry *entries, unsigned count);
 int fm_name_index_add(struct fm_name_index *, const struct fm_entry *entries, unsigned i);
+/* fx-bigfolders round 3: an empty index sized for count entries (adding them never grows it): 0 or -ENOMEM/-E2BIG */
+int fm_name_index_reserve(struct fm_name_index *, unsigned count);
 int fm_name_index_find(const struct fm_name_index *, const struct fm_entry *entries, const char *name);
 void fm_name_index_free(struct fm_name_index *);
 const char *fm_type_intern(const char *name);   /* filesperf3: the shared immutable copy of a type name ("" for NULL/empty; NULL: no memory) */
@@ -314,6 +319,9 @@ int fm_navigate(struct fm_model *, const char *);
 /* filesperf, the folder cache: the model adopts a kept listing (see model.c). */
 int fm_navigate_adopt(struct fm_model *, const char *canonical, struct fm_entry *entries, unsigned count, int sorted);
 int fm_history_adopt(struct fm_model *, int delta, struct fm_entry *entries, unsigned count, int sorted);
+/* fx-bigfolders round 3: the Recycle Bin's first records while the rest is read (Files' partial listing): the model
+ * shows FM_RECYCLE with these entries and records (both taken: freed by the model), sorted by the model's column. */
+int fm_navigate_adopt_bin(struct fm_model *, struct fm_entry *entries, unsigned count, struct rb_item *bin, unsigned bin_count);
 int fm_refresh(struct fm_model *);
 int fm_search(struct fm_model *, const struct fm_search_query *);
 int fm_search_name(const char *pattern, const char *name);
@@ -327,6 +335,24 @@ void fm_sort(struct fm_model *, unsigned, int);
  * position the index its entry had before, so a caller's per-row records can follow their entries. 0, or -ENOMEM
  * (nothing moved; order is the identity). */
 int fm_sort_order(struct fm_model *, unsigned column, int descending, unsigned *order);
+/* fx-bigfolders round 3: the same order computed a bounded amount at a time, so a window sorts 50,000 entries over
+ * several turns and stays responsive (scroll, Esc) meanwhile; the model is not changed. start: 0 or -ENOMEM (the
+ * column is normalised as fm_sort_order does; job->column and job->descending are what the order is for). step: does
+ * about `budget` units of work (one unit: one key built or one merged element) and returns 0 while more remains, 1
+ * when job->order (m->count elements: for each new position the entry's current index) is complete; the caller must
+ * not change the model's entries in between (a changed array or count makes step return -ESTALE). The order equals
+ * fm_sort_order's. free: releases everything (also a job never started: zero it first). */
+struct fm_sort_key;
+struct fm_sort_job {
+    unsigned *order, *temp; struct fm_sort_key *keys; const struct fm_entry *entries;
+    unsigned count, column, built, span, start, at, left, right, middle, end; int descending, phase;
+};
+int fm_sort_job_start(struct fm_sort_job *, const struct fm_model *, unsigned column, int descending);
+int fm_sort_job_step(struct fm_sort_job *, const struct fm_model *, unsigned budget);
+void fm_sort_job_free(struct fm_sort_job *);
+/* Moves the name pool of `from` (an fm_entries_resize array) to `to` (another, with no names of its own yet), so
+ * records copied from `from` into `to` keep valid names once `from` is freed. 0, or -EINVAL. */
+int fm_entries_take_names(struct fm_entry *to, struct fm_entry *from);
 void fm_select(struct fm_model *, unsigned, unsigned modifiers); /* 1 Shift range, 2 Ctrl toggle */
 void fm_focus(struct fm_model *, unsigned);
 void fm_select_all(struct fm_model *, int invert);
@@ -336,6 +362,12 @@ unsigned fm_selected(const struct fm_model *, uint64_t *bytes);
 int fm_find(struct fm_model *, unsigned, uint64_t now);
 int fm_find_display(struct fm_model *, unsigned, uint64_t,
                     const char *(*)(void *, unsigned), void *);
+/* fx-bigfolders round 3: the same type-ahead over a bounded number of rows at a time. begin adds the character to
+ * the run (0, or -EINVAL); scan tests up to `budget` rows: the matching row's index (selected, as fm_find_display),
+ * -EAGAIN when rows remain, -ENOENT when none matches. A new character begins a new scan. */
+struct fm_find_scan { unsigned start, done, need; };
+int fm_find_begin(struct fm_model *, unsigned ch, uint64_t now, struct fm_find_scan *);
+int fm_find_scan(struct fm_model *, struct fm_find_scan *, unsigned budget, const char *(*display)(void *, unsigned), void *ctx);
 int fm_clipboard(struct fm_model *, int cut);
 void fm_clipboard_clear(struct fm_model *);
 int fm_clipboard_consume(struct fm_model *);
@@ -485,6 +517,9 @@ const char *rb_policy_file(void);
 uint64_t rb_capacity(char drive);
 uint64_t rb_limit(const struct rb_policy *, char drive);
 int rb_dir(char drive, char out[RB_DIRLEN]);
+/* fx-bigfolders round 3: the drive's legacy RECYCLED folder when this user sees it in the bin (an administrator), 0;
+ * else nonzero. */
+int rb_legacy_visible_dir(char drive, char out[RB_DIRLEN]);
 int rb_item_dir(const struct rb_item *, char out[RB_DIRLEN]);
 /* A non-metadata item directly inside a fixed drive's RECYCLED folder. */
 int rb_stored_path(const char *);

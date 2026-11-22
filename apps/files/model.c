@@ -510,7 +510,7 @@ const char *fm_type_name(const struct fm_entry *e, char *buffer, size_t size)
 struct listing { struct fm_entry *entries; unsigned count, capacity; struct rb_item *bin; unsigned bin_count;
                  struct fm_shell_item *shell; unsigned shell_count, shell_capacity;
                  /* fx-bigfolders: fm_model.progress of a plain folder listing; next_progress: the count of the next call */
-                 int (*progress)(void *, const char *, const struct fm_entry *, unsigned); void *progress_ctx;
+                 int (*progress)(void *, const char *, const struct fm_entry *, unsigned, const struct rb_item *); void *progress_ctx;
                  const char *path; unsigned next_progress; };
 static int rb_list_into(const struct fm_vfs *fs, uint32_t fixed, struct listing *l);
 static int collect(const char *name, const struct fm_meta *meta, void *ctx)
@@ -531,7 +531,7 @@ static int collect(const char *name, const struct fm_meta *meta, void *ctx)
     if (!(e->name = fm_entries_name(l->entries, name))) { l->count--; return -ENOMEM; }
     if (l->progress && l->count >= l->next_progress) {
         l->next_progress = l->count > FM_LISTING_MAX / FM_PROGRESS_GROWTH ? FM_LISTING_MAX : l->count * FM_PROGRESS_GROWTH;
-        return l->progress(l->progress_ctx, l->path, l->entries, l->count);
+        return l->progress(l->progress_ctx, l->path, l->entries, l->count, NULL);
     }
     return 0;
 }
@@ -626,6 +626,8 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
     if (fm_is_namespace(path)) { memset(l, 0, sizeof(*l)); return -ENOENT; }
     if (fm_is_recycle(path)) {
         memset(l, 0, sizeof(*l));
+        /* fx-bigfolders round 3: a large bin shows its first items while the rest is read, as a folder */
+        if (m && m->progress) { l->progress = m->progress; l->progress_ctx = m->progress_ctx; l->path = path; l->next_progress = FM_PROGRESS_FIRST; }
         return rb_list_into(fs, fixed, l);   /* its entries are never hidden */
     }
     if (!path[0]) {
@@ -821,6 +823,11 @@ int fm_name_index_build(struct fm_name_index *x, const struct fm_entry *entries,
     for (unsigned i = 0; i < count; i++) name_index_put(x, entries, i);
     return 0;
 }
+int fm_name_index_reserve(struct fm_name_index *x, unsigned count)
+{
+    memset(x, 0, sizeof(*x));
+    return count > FM_LISTING_MAX ? -E2BIG : name_index_size(x, count);
+}
 int fm_name_index_add(struct fm_name_index *x, const struct fm_entry *entries, unsigned i)
 {
     if (i >= FM_LISTING_MAX) return -E2BIG;
@@ -917,7 +924,8 @@ static int entry_order(const void *a, const void *b, const void *context)
  * column's value and the name's first 16 bytes ASCII-folded (strcasecmp's order, big-endian, NUL-padded); only keys that
  * are equal fall back to the full order(). The merge then reads a 32-byte key array instead of chasing every comparison
  * into the 156-byte entries (a Name sort of 50,000 entries: 400 ms of T23 time before). */
-struct sort_key { uint64_t value, prefix0, prefix1; uint32_t rank; };
+struct fm_sort_key { uint64_t value, prefix0, prefix1; uint32_t rank; };
+#define sort_key fm_sort_key
 static uint64_t fold_word(const char *name, size_t *at)
 {
     uint64_t w = 0;
@@ -1016,6 +1024,90 @@ int fm_sort_order(struct fm_model *m, unsigned column, int descending, unsigned 
     return 0;
 }
 void fm_sort(struct fm_model *m, unsigned column, int descending) { (void)fm_sort_order(m, column, descending, NULL); }
+/* fx-bigfolders round 3: sort_entries_indexed's merge, resumable (struct fm_sort_job, model.h). Phase 0 builds the
+ * compact keys (when the column has them), phase 1 merges runs of `span` from order into temp a slice at a time;
+ * each finished pass swaps the two arrays, as the one-shot sort copies temp back. */
+static unsigned sort_job_column(const struct fm_model *m, unsigned column)
+{
+    if ((column == 5 && !fm_is_recycle(m->path)) || (column == FM_SORT_LOCATION && !m->searching)) column = 0;
+    return column;
+}
+int fm_sort_job_start(struct fm_sort_job *j, const struct fm_model *m, unsigned column, int descending)
+{
+    memset(j, 0, sizeof(*j));
+    j->column = column > FM_SORT_LOCATION ? m->sort : sort_job_column(m, column); j->descending = descending;
+    j->entries = m->entries; j->count = m->count;
+    if (j->count > UINT_MAX / (2 * sizeof(unsigned))) return -ENOMEM;
+    j->order = malloc(((size_t)j->count + 1) * 2 * sizeof(*j->order));
+    if (!j->order) return -ENOMEM;
+    j->temp = j->order + j->count + 1;
+    for (unsigned i = 0; i < j->count; i++) j->order[i] = i;
+    if ((j->column == 0 || j->column == 1 || j->column == 3) && m->path[0] && !m->shell_count && !m->bin_count && j->count > 1) {
+        j->keys = malloc((size_t)j->count * sizeof(*j->keys));   /* NULL: compared through order() only */
+    }
+    j->phase = j->keys ? 0 : 1; j->span = 1;
+    return 0;
+}
+int fm_sort_job_step(struct fm_sort_job *j, const struct fm_model *m, unsigned budget)
+{
+    if (!j->order) return -EINVAL;
+    if (m->entries != j->entries || m->count != j->count) return -ESTALE;
+    if (j->phase == 2) return 1;
+    const struct fm_entry *entries = m->entries; unsigned count = j->count;
+    struct sort_context context = {m, j->column, j->descending};
+    unsigned work = 0;
+    while (j->phase == 0 && work < budget) {   /* the keys, as sort_keys */
+        if (j->built >= count) { j->phase = 1; break; }
+        const struct fm_entry *e = &entries[j->built]; size_t at = 0;
+        if (e->shell || e->bin) { free(j->keys); j->keys = NULL; j->phase = 1; break; }
+        struct sort_key *k = &j->keys[j->built++];
+        k->rank = e->meta.type == FM_DIR ? 0u : 1u;
+        k->value = j->column == 1 ? e->meta.size : j->column == 3 ? (uint64_t)e->meta.modified ^ (1ull << 63) : 0;
+        k->prefix0 = fold_word(e->name, &at); k->prefix1 = fold_word(e->name, &at);
+        work += 6;   /* a key reads its entry and name (two cache misses on the T23): about six merged elements */
+    }
+    while (j->phase == 1 && work < budget) {
+        if (count < 2 || j->span >= count) { j->phase = 2; break; }
+        if (j->at == j->end) {   /* the next pair of runs */
+            if (j->start >= count) {   /* a pass is complete: what was merged is the order */
+                unsigned *t = j->order; j->order = j->temp; j->temp = t;
+                if (j->span > count / 2) { j->phase = 2; break; }
+                j->span *= 2; j->start = 0; j->at = j->end = 0;
+                continue;
+            }
+            j->middle = j->start + (j->span < count - j->start ? j->span : count - j->start);
+            j->end = j->middle + (j->span < count - j->middle ? j->span : count - j->middle);
+            j->left = j->start; j->right = j->middle; j->at = j->start;
+            j->start = j->end;
+            continue;
+        }
+        unsigned *index = j->order, *temp = j->temp;
+        /* without compact keys a comparison is the full order() (names, a bin record's path): four units */
+        unsigned weight = j->keys ? 1u : 4u, room = (budget - work + weight - 1) / weight;
+        unsigned n = j->end - j->at; if (n > room) n = room;
+        unsigned stop = j->at + n;
+        if (j->keys) for (; j->at < stop; j->at++)
+            temp[j->at] = j->left < j->middle && (j->right == j->end || key_order(j->keys + index[j->left], j->keys + index[j->right], entries + index[j->left], entries + index[j->right], &context) <= 0) ? index[j->left++] : index[j->right++];
+        else for (; j->at < stop; j->at++)
+            temp[j->at] = j->left < j->middle && (j->right == j->end || entry_order(entries + index[j->left], entries + index[j->right], &context) <= 0) ? index[j->left++] : index[j->right++];
+        work += n * weight;
+    }
+    return j->phase == 2;
+}
+void fm_sort_job_free(struct fm_sort_job *j)
+{
+    if (!j) return;
+    void *block = j->order && j->temp ? (j->order < j->temp ? (void *)j->order : (void *)j->temp) : j->order;
+    free(block); free(j->keys); memset(j, 0, sizeof(*j));
+}
+int fm_entries_take_names(struct fm_entry *to, struct fm_entry *from)
+{
+    if (!to || !from || to == from) return -EINVAL;
+    struct fm_entries_head *t = head_of(to), *f = head_of(from);
+    if (t->chunks) return -EINVAL;
+    t->chunks = f->chunks; t->total = f->total; f->chunks = NULL; f->total = 0;
+    return 0;
+}
 
 #include "search.inc"
 
@@ -1098,6 +1190,15 @@ int fm_navigate_adopt(struct fm_model *m, const char *canonical, struct fm_entry
     adopt_entries(m, canonical, entries, count, sorted);
     select_left_folder(m, previous, canonical);
     history_push(m, canonical);
+    return 0;
+}
+int fm_navigate_adopt_bin(struct fm_model *m, struct fm_entry *entries, unsigned count, struct rb_item *bin, unsigned bin_count)
+{
+    if (!entries || !bin) return -EINVAL;
+    struct listing l = {.entries = entries, .count = count, .capacity = count, .bin = bin, .bin_count = bin_count};
+    for (unsigned i = 0; i < count; i++) { entries[i].selected = 0; entries[i].result = 0; }
+    install_listing(m, FM_RECYCLE, &l, 1);
+    history_push(m, FM_RECYCLE);
     return 0;
 }
 int fm_history_adopt(struct fm_model *m, int delta, struct fm_entry *entries, unsigned count, int sorted)
@@ -1213,8 +1314,7 @@ unsigned fm_selected(const struct fm_model *m, uint64_t *bytes)
     return n;
 }
 
-int fm_find_display(struct fm_model *m, unsigned ch, uint64_t now,
-                    const char *(*display)(void *,unsigned), void *ctx)
+int fm_find_begin(struct fm_model *m, unsigned ch, uint64_t now, struct fm_find_scan *f)
 {
     if (ch<32 || ch==127 || ch>0x10ffff || (ch>=0xd800 && ch<=0xdfff) || !m->count) return -EINVAL;
     char encoded[5];unsigned bytes=ciuki_input_utf8(ch,encoded);if(!bytes)return -EINVAL;
@@ -1225,14 +1325,27 @@ int fm_find_display(struct fm_model *m, unsigned ch, uint64_t now,
     /* One shared Latin type-ahead (apps/desktop/utf8_match.h): case pairs
      * including accented letters; a repeated letter cycles its matches. */
     size_t need=ciuki_match_repeated(m->find,m->find_length);
-    unsigned start=fresh || need<m->find_length ? m->active+1 : m->active;
-    for(unsigned k=0;k<m->count;k++) {
-        unsigned i=(start+k)%m->count;
+    f->start=fresh || need<m->find_length ? m->active+1 : m->active;
+    f->need=(unsigned)need; f->done=0;
+    return 0;
+}
+int fm_find_scan(struct fm_model *m, struct fm_find_scan *f, unsigned budget, const char *(*display)(void *, unsigned), void *ctx)
+{
+    if (!m->count) return -ENOENT;
+    for (unsigned n=0;f->done<m->count && n<budget;f->done++,n++) {
+        unsigned i=(f->start+f->done)%m->count;
         const struct rb_item *bin=rb_entry_item(m,&m->entries[i]);
         const char *name=display ? display(ctx,i) : bin ? rb_item_leaf(bin) : m->entries[i].name;
-        if(ciuki_match_prefix(name,m->find,need)) {fm_select(m,i,0);return (int)i;}
+        if(ciuki_match_prefix(name,m->find,f->need)) {fm_select(m,i,0);return (int)i;}
     }
-    return -ENOENT;
+    return f->done<m->count ? -EAGAIN : -ENOENT;
+}
+int fm_find_display(struct fm_model *m, unsigned ch, uint64_t now,
+                    const char *(*display)(void *,unsigned), void *ctx)
+{
+    struct fm_find_scan f;
+    int r=fm_find_begin(m,ch,now,&f);
+    return r ? r : fm_find_scan(m,&f,UINT_MAX,display,ctx);
 }
 int fm_find(struct fm_model *m, unsigned ch, uint64_t now)
 { return fm_find_display(m,ch,now,NULL,NULL); }

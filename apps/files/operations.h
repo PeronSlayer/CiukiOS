@@ -28,8 +28,10 @@ int fm_undo_supported(const struct fm_vfs *);
 void fm_undo_free(struct fm_undo_log *);
 int fm_undo_load(const struct fm_vfs *, struct fm_undo_log *);
 int fm_undo_start(struct fm_job *, const struct fm_vfs *);
-/* Session bootstrap on a worker: discard history only without a live owner. */
+/* The Undo history lasts one session (fx-bigfolders round 3). Session start and end, on a worker: discard the
+ * journal and its spill files only without a live owner (a live owner's are left for the next boundary). */
 int fm_undo_session_start(const struct fm_vfs *);
+int fm_undo_session_end(const struct fm_vfs *);
 /* Private host seam shared with Recycle Bin: pid 0 queries self; -ESRCH means dead, other errors
  * refuse recovery. A successful query returns the current start identity. */
 extern int (*fm_undo_owner_hook)(uint32_t, uint32_t *, uint64_t *);

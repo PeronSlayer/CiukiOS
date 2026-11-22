@@ -65,9 +65,11 @@ struct layout {
  * under the column header caption instead of 20 px to its right. */
 #define LIST_ICON_GUTTER 20
 #define LIST_TEXT_GUTTER 4
+static int owner_widest(const struct du_widget *w);
 static int list_gutter(const struct du_widget *w)
 {
     if (w->kind != DU_LISTVIEW) return LIST_ICON_GUTTER;
+    if (owner_widest(w) >= 0) return LIST_ICON_GUTTER;   /* fx-bigfolders round 3: a virtual list's items are not all filled; its rows have icons */
     for (unsigned i = 0; i < w->count; i++) if (w->items[i].icon16) return LIST_ICON_GUTTER;
     return LIST_TEXT_GUTTER;
 }
@@ -142,8 +144,36 @@ static struct label_cache *label_cache_ready(const struct du_widget *w)
     c->tick = ++label_tick;
     return c;
 }
+/* fx-bigfolders round 3: the widest label an owner gave (du_list_labels_widest), per list; kept apart from the label
+ * caches (two per thread, reused by other lists), so it is never lost while its list shows the same items. */
+#define OWNER_WIDEST_SLOTS 8
+struct owner_widest { const struct du_widget *widget; const struct du_item *items; unsigned count; int widest; uint64_t tick; };
+static DU_PROCESS_LOCAL struct owner_widest owner_widths[OWNER_WIDEST_SLOTS];
+void du_list_labels_widest(const struct du_widget *w, int widest)
+{
+    struct owner_widest *slot = NULL, *oldest = &owner_widths[0];
+    for (unsigned i = 0; i < OWNER_WIDEST_SLOTS && !slot; i++) if (owner_widths[i].widget == w) slot = &owner_widths[i];
+    if (widest < 0) { if (slot) memset(slot, 0, sizeof(*slot)); return; }
+    for (unsigned i = 0; i < OWNER_WIDEST_SLOTS && !slot; i++) if (!owner_widths[i].widget) slot = &owner_widths[i];
+    for (unsigned i = 0; i < OWNER_WIDEST_SLOTS; i++) if (owner_widths[i].tick < oldest->tick) oldest = &owner_widths[i];
+    if (!slot) slot = oldest;
+    *slot = (struct owner_widest){w, w->items, w->count, widest > 4000 ? 4000 : widest, ++label_tick};
+}
+/* Another font keeps the owner's value until it gives the new one: measuring instead would read labels the owner has
+ * not completed. */
+static int owner_widest(const struct du_widget *w)
+{
+    if (w->kind != DU_LISTVIEW) return -1;
+    for (unsigned i = 0; i < OWNER_WIDEST_SLOTS; i++) {
+        const struct owner_widest *o = &owner_widths[i];
+        if (o->widget == w) return o->items == w->items && o->count == w->count ? o->widest : -1;
+    }
+    return -1;
+}
 static int widest_label(const struct du_widget *w)
 {
+    int owner = owner_widest(w);
+    if (owner >= 0) return owner;
     struct label_cache *c = label_cache_ready(w);
     if (!c) return widest_uncached(w);
     int widest = 0;
@@ -204,7 +234,7 @@ int du_list_text_width(const struct du_widget *w, unsigned column)
 {
     int widest = 0;
     for (unsigned i = 0; i < w->count && column < DU_COLUMNS; i++) {
-        if (column) shown((struct du_widget *)w, i);
+        shown((struct du_widget *)w, i);   /* fx-bigfolders round 3: the label too (a virtual list completes items it shows) */
         int t = w->items[i].text[column] ? du_text_width(w->items[i].text[column]) : 0;
         if (t > widest) widest = t;
     }
@@ -511,6 +541,7 @@ static int label_full(const struct du_widget *w, unsigned i)
 
 static struct du_rect label_rect(const struct du_widget *w, const struct layout *l, unsigned i)
 {
+    shown((struct du_widget *)w, i);   /* fx-bigfolders round 3: a virtual list completes an item before its label is read */
     struct du_rect r = cell(w, l, i);
     const char *name = w->items[i].text[0] ? w->items[i].text[0] : "";
     int tw = du_text_width(name);
@@ -995,7 +1026,7 @@ int du_list_press(struct du_ui *u, struct du_widget *w, int button, int x, int y
                 if (dbl) {
                     int width=24;
                     for (unsigned i=0;i<w->count;i++) {
-                        if (c) shown(w,i);
+                        shown(w,i);   /* fx-bigfolders round 3: also before the label (column 0) */
                         int n=du_text_width(w->items[i].text[c]?w->items[i].text[c]:"")+(c?12:30);
                         if (n>width) width=n;
                     }
