@@ -11,6 +11,7 @@ Wine's "[name]").
   nice -n 19 python3 -B -m unittest tests.host.win32.wine.test_fd31_tree
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
+import json
 from pathlib import Path
 import re
 import shutil
@@ -91,17 +92,22 @@ def build(name, patches, sanitizer='undefined'):
     return binary
 
 
-# fx-dlgdir's 0039 (initial destination paths, uncreated paths, drive labels) is held out of the image
-# recipe (58b59fd2c) until config/wine-upper.json is re-recorded and comdlg32 requalified; as 0023 was
-# while deferred (cd77b8030), it is applied here on top of the recipe so its behaviour stays tested.
+# fx-dlgdir's 0039 (initial destination paths, uncreated paths, drive labels) was held out of the image
+# recipe (58b59fd2c) and applied here on top of it; fx-sshchk round 6 restored it to wu.PATCHES and
+# fx-winerecord re-recorded config/wine-upper.json and requalified comdlg32 with it, so the unit is built
+# from the recipe itself (test_recipe_draws_the_windows_folder_tree asserts 0039 is part of it).
 HELD = ('0039-comdlg32-destination-browse.patch',)
-RECIPE = tuple(wu.PATCHES) + tuple(p for p in HELD if p not in wu.PATCHES)
+RECIPE = tuple(wu.PATCHES)
 
 
 @unittest.skipUnless(wu.ARCHIVE.exists(), 'pinned Wine 10.0 archive absent: ' + str(wu.ARCHIVE))
 class FolderTreeTests(unittest.TestCase):
     def test_recipe_draws_the_windows_folder_tree(self):
         self.assertIn('0023-comdlg32-fd31-folder-tree.patch', wu.PATCHES)
+        recorded = json.loads(wu.RECORD.read_text())['recipe']['patches']
+        for patch in HELD:   # part of the recorded recipe (config/wine-upper.json), not added by the test
+            self.assertIn(patch, wu.PATCHES)
+            self.assertIn(patch, recorded)
         result = subprocess.run([build('recipe', RECIPE)], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS fd31 folder tree', result.stdout)

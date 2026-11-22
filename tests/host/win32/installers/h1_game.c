@@ -1705,11 +1705,121 @@ static struct h1_send *find_h1_send(uint32_t token) {
             return &sends[i];
     return 0;
 }
+/* fx-winerecord: a send to a thread of another process of the run. The kernel finds a send's receiver among
+ * every process's threads (src/kernel/proc/win32/message.c thread_id; Wine 10.0 server/queue.c send_message:
+ * get_thread_from_id) and queues the record with QS_SENDMESSAGE; the sender polls for the reply and serves
+ * sends to itself meanwhile (Microsoft, SendMessage remarks; USER32 messages.c send()). This adapter knows only
+ * its own threads, so such a send goes to the run's host (host_services.py SendRelay, request kind 7): START
+ * leaves the record there, the receiver's process sees it through PENDING and takes it with GET, REPLY returns
+ * the result and the sender's POLL collects it (CANCEL: SendMessageTimeout gave up). Relayed tokens have the top
+ * bit set. Without a host (no service descriptor) a foreign thread stays ERROR_INVALID_THREAD_ID (1444). */
+#define RELAY_KIND 7
+#define RELAY_TOKEN 0x80000000u
+enum { RELAY_START = 1, RELAY_POLL, RELAY_CANCEL, RELAY_PENDING, RELAY_GET, RELAY_REPLY };
+enum { RELAY_NOTIFY = 1, RELAY_OUTPUT = 2, RELAY_REPLIED = 4 };
+struct relay_record {        /* host_services.py RELAY '<8I7I' */
+    uint32_t op, tid, peer, token, flags, bytes, value, error;
+    struct ciuki_w32_message message;
+};
+_Static_assert(sizeof(struct relay_record) == 60, "relay record layout (host_services.py RELAY)");
+static uint8_t relay_out[sizeof(struct relay_record) + SEND_BYTES], relay_in[sizeof(struct relay_record) + SEND_BYTES];
+static int relay_absent;     /* the first request found no host */
+static uint32_t relay_quiet_tid, relay_quiet_ms, relay_quiet;
+/* One request: R in and out, DATA after it, the reply's bytes into OUT (at most CAP). 0, or -5 without a host. */
+static int32_t relay(struct relay_record *r, const void *data, uint32_t bytes, void *out, uint32_t cap) {
+    if (relay_absent || bytes > SEND_BYTES || cap > SEND_BYTES)
+        return -5;
+    w32_copy(relay_out, r, sizeof(*r));
+    if (bytes)
+        w32_copy(relay_out + sizeof(*r), data, bytes);
+    uint32_t used = 0;
+    int32_t status = h1_installer_rpc(RELAY_KIND, relay_out, (uint32_t)sizeof(*r) + bytes, relay_in,
+                                      (uint32_t)sizeof(*r) + cap, &used);
+    if (status == -5 && !used) {
+        relay_absent = 1;
+        return -5;
+    }
+    if (status || used < sizeof(*r))
+        return status ? status : -5;
+    w32_copy(r, relay_in, sizeof(*r));
+    if (out && used > sizeof(*r))
+        w32_copy(out, relay_in + sizeof(*r), used - (uint32_t)sizeof(*r));
+    return 0;
+}
+/* Sends from other processes waiting for TID. A "none" is trusted for 4 ms, so a polling wait does not
+ * ask the host on every slice; the wait then sees the send at its next check. A send not seen before is
+ * new input: QS_SENDMESSAGE joins the changed bits, as the kernel's enqueue sets them, so a
+ * MsgWaitForMultipleObjects without MWMO_INPUTAVAILABLE (W32_WAIT_NEW_INPUT) ends for it. Inno Setup's
+ * uninstaller waits so in its first phase (MsgWaitForMultipleObjects(1, process, FALSE, INFINITE,
+ * QS_ALLINPUT)) for the second phase's WM_USER+333. */
+static uint32_t relay_newest;
+static int relay_pending(uint32_t tid) {
+    uint32_t now = now_ms();
+    if (relay_absent || (relay_quiet && relay_quiet_tid == tid && now - relay_quiet_ms < 4))
+        return 0;
+    struct relay_record r = {.op = RELAY_PENDING, .tid = tid};
+    int pending = !relay(&r, 0, 0, 0, 0) && !r.error && r.value;
+    relay_quiet = !pending; relay_quiet_tid = tid; relay_quiet_ms = now;
+    if (pending && r.token != relay_newest) {
+        relay_newest = r.token;
+        changed |= W32_QS_SENDMESSAGE;
+    }
+    return pending;
+}
 static int sends_waiting_for(uint32_t tid) {
     for (unsigned i = 0; i < SENDS; i++)
         if (sends[i].used && !sends[i].delivered && sends[i].receiver == tid)
             return 1;
-    return 0;
+    return relay_pending(tid);
+}
+/* GET of a relayed send for this thread: 1 when A holds one (or its buffer is too small, error 122). */
+static int relay_get(struct ciuki_w32_message_args *a, uint32_t me) {
+    if (!relay_pending(me))
+        return 0;
+    struct relay_record r = {.op = RELAY_GET, .tid = me, .bytes = a->buffer ? a->bytes : 0};
+    if (relay(&r, 0, 0, a->buffer ? (void *)(uintptr_t)a->buffer : 0, r.bytes))
+        return 0;
+    relay_quiet = 0;
+    if (r.error == 122) { a->bytes = r.bytes; a->error = 122; return 1; }
+    if (r.error || !r.token)
+        return 0;
+    a->token = r.token; a->bytes = r.bytes; a->message = r.message;
+    if (r.bytes)
+        a->message.lparam = a->buffer;
+    a->result = 1;
+    return 1;
+}
+static int32_t relay_sender(struct ciuki_w32_message_args *a, uint32_t me);
+/* START/NOTIFY to a thread of another process; 0 with A's error set when the host refuses or is absent. */
+static int32_t relay_start(struct ciuki_w32_message_args *a, uint32_t me) {
+    int output = a->message.message == 0xd; /* WM_GETTEXT: the receiver fills the buffer */
+    struct relay_record r = {.op = RELAY_START, .tid = me, .peer = a->tid, .bytes = a->bytes,
+                             .flags = (a->action == W32_MSG_NOTIFY ? RELAY_NOTIFY : 0) | (output ? RELAY_OUTPUT : 0),
+                             .message = a->message};
+    if (relay(&r, output ? 0 : (const void *)(uintptr_t)a->buffer, output ? 0 : a->bytes, 0, 0)) {
+        a->error = 1444;
+        return 0;
+    }
+    if (r.error || !r.token) { a->error = r.error ? r.error : 1444; return 0; }
+    if (a->action == W32_MSG_NOTIFY) { a->token = 0; a->result = 1; return 0; }
+    a->token = r.token;
+    if (a->action == W32_MSG_START) { a->result = W32_WAIT_PENDING; return 0; }
+    return relay_sender(a, me);    /* W32_MSG_SEND: wait for the reply */
+}
+/* POLL_REPLY, SEND (waits, as the kernel's SEND does) or CANCEL of a relayed send of this thread. */
+static int32_t relay_sender(struct ciuki_w32_message_args *a, uint32_t me) {
+    for (;;) {
+        struct relay_record r = {.op = a->action == W32_MSG_CANCEL ? RELAY_CANCEL : RELAY_POLL, .tid = me,
+                                 .token = a->token, .bytes = a->buffer ? a->bytes : 0};
+        if (relay(&r, 0, 0, a->buffer ? (void *)(uintptr_t)a->buffer : 0, r.bytes) || r.error == 6) {
+            a->error = 6;
+            return 0;
+        }
+        if (a->action == W32_MSG_CANCEL) { a->token = 0; a->result = 1; return 0; }
+        if (r.flags & RELAY_REPLIED) { a->error = r.error; a->result = r.value; a->token = 0; return 0; }
+        if (a->action == W32_MSG_POLL_REPLY) { a->result = W32_WAIT_PENDING; return 0; }
+        sleep_ms(1);   /* W32_MSG_SEND: the receiver is another process; the lock is free meanwhile */
+    }
 }
 static int sends_waiting(void) { return sends_waiting_for(current_tid()); }
 /* a worker's posted message, or a wake bit its USER published (MARK: QS_TIMER, QS_PAINT) in the wait's mask */
@@ -1737,6 +1847,16 @@ static int32_t sent_message(struct ciuki_w32_message_args *a) {
             return 0;
         }
         a->token = 0;
+        relay_get(a, me);   /* fx-winerecord: a send from another process */
+        return 0;
+    }
+    if (a->action == W32_MSG_REPLY && (a->token & RELAY_TOKEN)) {   /* fx-winerecord */
+        int output = a->bytes && a->buffer;
+        struct relay_record r = {.op = RELAY_REPLY, .tid = me, .token = a->token, .value = a->message.lparam,
+                                 .bytes = output ? a->bytes : 0};
+        if (relay(&r, output ? (const void *)(uintptr_t)a->buffer : 0, r.bytes, 0, 0)) { a->error = 6; return 0; }
+        if (r.error) { a->error = r.error; return 0; }
+        a->result = 1;
         return 0;
     }
     if (a->action == W32_MSG_REPLY) {
@@ -1755,6 +1875,12 @@ static int32_t sent_message(struct ciuki_w32_message_args *a) {
         return 0;
     }
     /* a send, notify or poll by this thread */
+    if (a->token & RELAY_TOKEN) {   /* fx-winerecord: a relayed send of this thread */
+        if (a->action == W32_MSG_CANCEL || a->action == W32_MSG_POLL_REPLY || a->action == W32_MSG_SEND)
+            return relay_sender(a, me);
+        a->error = 6;
+        return 0;
+    }
     struct h1_send *s = find_h1_send(a->token);
     if (a->action == W32_MSG_CANCEL) {   /* fx-gap61 G7: the sender gives up a pending send */
         if (!s || s->sender != me) { a->error = 6; return 0; }
@@ -1765,7 +1891,9 @@ static int32_t sent_message(struct ciuki_w32_message_args *a) {
     if (s && s->sender != me) { a->error = 6; return 0; }
     if (!s) {
         if (a->action == W32_MSG_POLL_REPLY) { a->error = 6; return 0; }
-        if (a->tid == me || (a->tid != main_thread_id() && thread_slot(a->tid) < 0)) { a->error = 1444; return 0; }
+        if (a->tid == me) { a->error = 1444; return 0; }
+        if (a->tid != main_thread_id() && thread_slot(a->tid) < 0)
+            return relay_start(a, me);   /* fx-winerecord: a thread of another process */
         if (a->bytes > SEND_BYTES) { a->error = 87; return 0; }
         for (unsigned i = 0; i < SENDS && !s; i++)
             if (!sends[i].used)
