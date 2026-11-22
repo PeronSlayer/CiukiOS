@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "vmwaresvga_fixture.h"
 #include "../../src/kernel/drivers/video/vmwaresvga/driver.c"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 /* The 2D lifecycle fixture does not exercise the independent 3D owner
  * (tests/host/vmwaresvga3d_owner_test.c does). */
 static unsigned stops3d;
@@ -73,9 +74,9 @@ int vfs_table_init(struct vfs *vfs,struct vfs_table *table,unsigned drive)
 { CHECK(vfs==&fs && table==marker_table && drive==2); return disk(); }
 void vfs_table_destroy(struct vfs_table *table) { CHECK(table==marker_table && !in_probe); }
 int vfs_stat(struct vfs_table *table,const char *path,struct fat_entry *entry)
-{ CHECK(table==marker_table && !strcmp(path,MARKER)); int e=disk(); entry->size=marker_size; return e; }
+{ CHECK(table==marker_table && !strcmp(path,fixture_settings(MARKER_LEAF))); int e=disk(); entry->size=marker_size; return e; }
 int vfs_open(struct vfs_table *table,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
-{ CHECK(table==marker_table && !strcmp(path,MARKER) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); int e=disk(); return e ? e : 1; }
+{ CHECK(table==marker_table && !strcmp(path,fixture_settings(MARKER_LEAF)) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); int e=disk(); return e ? e : 1; }
 int vfs_write(struct vfs_table *table,int fd,const void *data,size_t bytes,size_t *done)
 {
     CHECK(table==marker_table && fd==1 && bytes && strstr(data,"driver=vmwaresvga\npci=15ad:0405"));
@@ -205,7 +206,7 @@ static void charged_loss(void)
 int main(void)
 {
     CHECK(vmwaresvga_driver.render3d->status==R3D_UNQUALIFIED && vmwaresvga_driver.render3d->backend==vmsvga3d_backend);
-    CHECK(!strcmp(vmwaresvga_driver.attempt_files[1],"C:/system/settings/accel-3d-vmwaresvga-15ad-%04x.cfg"));
+    CHECK(!strcmp(vmwaresvga_driver.attempt_files[1],"accel-3d-vmwaresvga-15ad-%04x.cfg"));
     lifecycle(); refusal(); failures(); charged_loss();
     CHECK(stops3d); /* every runtime stop first stops the 3D owner */
     puts("vmwaresvga registry/lifecycle: PASS (identity, claims, markers, activation, quarantine)"); return 0;

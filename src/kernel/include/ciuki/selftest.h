@@ -19,7 +19,8 @@
 #define SELFTEST_RECORD_FIELDS 168u
 #define SELFTEST_LOG_BYTES 32768u
 #define SELFTEST_DETAIL_BYTES 12288u
-#define SELFTEST_LOG_PATH "C:/SYSTEM/LOGS/SELFTEST.LOG"
+/* The report is SELFTEST.LOG in the LOGS folder (ID 64; folder_path.h). */
+#define SELFTEST_LOG_LEAF "SELFTEST.LOG"
 
 enum selftest_status { SELFTEST_PASS, SELFTEST_FAIL, SELFTEST_SKIP };
 struct selftest_result {

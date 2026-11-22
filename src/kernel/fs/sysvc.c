@@ -15,6 +15,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/abi.h> /* before the C library headers (FS_HOST): its macros win */
 #include "sysvc.h"
+#include <ciuki/folder_path.h>
 #include "vfs.h"
 #include "fat.h"
 #include <ciuki/security.h>
@@ -83,6 +84,12 @@ int sysvc_path(char out[FS_PATH_BYTES], unsigned drive, const char *a, const cha
     }
     out[at] = 0;
     return 0;
+}
+
+int sysvc_folder_path(char out[FS_PATH_BYTES], unsigned drive, uint32_t folder_id, const char *b, const char *c)
+{
+    const char *folder = folder_machine_path(folder_id);
+    return folder ? sysvc_path(out, drive, folder, b, c) : -ENOENT;
 }
 
 /* ---- names ---- */
@@ -159,8 +166,8 @@ static int user_folder(struct security_subject *s, unsigned drive, struct log_fo
     if (!sysvc_admin(s) || !security_session_bootstrap || !security_session_bootstrap(c->session_id)) return -EACCES;
     char hold[10] = "u";
     for (unsigned i = 0; i < 8; i++) hold[1 + i] = "0123456789abcdef"[(c->uid >> (28 - 4 * i)) & 15];
-    int e = sysvc_path(out->path, drive, SYSVC_HOLD, hold, 0);
-    out->existing = 2 + strlen(SYSVC_LOGS); out->as_caller = false;
+    int e = sysvc_folder_path(out->path, drive, FOLDER_ID_LOGS, SYSVC_HOLD_DIR, hold);
+    out->existing = 2 + strlen(folder_machine_path(FOLDER_ID_LOGS)); out->as_caller = false;
     return e;
 }
 static int folder(struct security_subject *s, unsigned scope, unsigned drive, struct log_folder *out)
@@ -169,7 +176,7 @@ static int folder(struct security_subject *s, unsigned scope, unsigned drive, st
     if (scope != CIUKI_SYSTEM_LOG_MACHINE) return -EINVAL;
     if (!sysvc_admin(s)) return -EPERM;
     out->existing = 0; out->as_caller = false;
-    return sysvc_path(out->path, drive, SYSVC_LOGS, 0, 0);
+    return sysvc_folder_path(out->path, drive, FOLDER_ID_LOGS, 0, 0);
 }
 static int make_folders(struct vfs_table *t, char *path, size_t existing)
 {
@@ -341,7 +348,7 @@ int sysvc_log_list(struct security_subject *s, unsigned scope, unsigned index, c
     if (!e) e = walk_files(w, &w->outer, "", index, &seen, name, total);
     if (e == -ENOENT && scope == CIUKI_SYSTEM_LOG_MACHINE) {
         /* Then the held logs of profile-less sessions: Users/u<uid>/NAME. */
-        e = sysvc_path(w->sub, w->t.drive, SYSVC_HOLD, 0, 0);
+        e = sysvc_folder_path(w->sub, w->t.drive, FOLDER_ID_LOGS, SYSVC_HOLD_DIR, 0);
         if (!e) e = pattern_of(w->pattern, w->sub);
         int r = e ? e : vfs_find_first(&w->t, w->pattern, FAT_ATTR_DIR | FAT_ATTR_HIDDEN | FAT_ATTR_SYSTEM, &w->inner, &w->entry);
         e = -ENOENT;
@@ -433,7 +440,7 @@ int sysvc_log_write(struct security_subject *s, unsigned scope, const char *name
     if (!e && scope == CIUKI_SYSTEM_LOG_MACHINE) stream_system_log(name, data, bytes);
     return e;
 }
-/* sec-sysvc2: SYSTEM's own append to C:\SYSTEM\LOGS, for the kernel's SYSTEM
+/* sec-sysvc2: SYSTEM's own append to the LOGS folder (C:\SYSTEM\LOGS), for the kernel's SYSTEM
  * jobs (sysvc_jobs.c); no subject, the caller decides what is written. */
 int sysvc_log_system_append(const char *name, const void *data, size_t bytes, uint32_t limit, uint32_t *total)
 {
@@ -446,7 +453,7 @@ int sysvc_log_system_append(const char *name, const void *data, size_t bytes, ui
     if (!w) return -ENOMEM;
     unsigned drive;
     int e = sysvc_table(&w->t, 0, &drive);
-    if (!e) { w->table = true; w->f.existing = 0; w->f.as_caller = false; e = sysvc_path(w->f.path, drive, SYSVC_LOGS, 0, 0); }
+    if (!e) { w->table = true; w->f.existing = 0; w->f.as_caller = false; e = sysvc_folder_path(w->f.path, drive, FOLDER_ID_LOGS, 0, 0); }
     if (!e) e = write_log(w, name, false, limit, data, bytes, total);
     work_free(w);
     if (!e) stream_system_log(name, data, bytes);

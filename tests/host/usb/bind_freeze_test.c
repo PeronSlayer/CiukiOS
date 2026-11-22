@@ -19,6 +19,7 @@ void ktimer_arm(struct ktimer *t,uint64_t deadline,unsigned kind,void *owner,
 { (void)t;(void)deadline;(void)kind;(void)owner;(void)generation;assert(callback==task_timer_event); }
 bool ktimer_cancel(struct ktimer *t) { (void)t;return true; }
 #include "usb_bind_queues.inc"
+#include "../bootlog_paths.h" /* fx-folderids */
 
 static struct task desktop_task, writer_task, other_usb_task;
 static unsigned desktop_turns, writer_turns, other_turns, durable_flushes;

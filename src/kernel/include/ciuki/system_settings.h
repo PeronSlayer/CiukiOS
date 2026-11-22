@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include "../../../shared/native_locations.h"
+#include "folder_path.h"
 #define SYSTEM_HW_PATH "/system/HWPROF.CFG"
 #define SYSTEM_PERF_PATH "/system/settings/performance.cfg"
 struct system_perf {
@@ -200,30 +201,16 @@ static inline unsigned system_shadow_switch(void)
 { return system_shadow_setting ? system_shadow_setting() : SYSTEM_SHADOW_AUTO; }
 /* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 3): a machine
  * settings file by the SETTINGS folder ID (config/native-layout-folders.json
- * id 50; src/shared/native_machine_locations.inc: /CiukiOS/System/Settings
- * on a native layout, the compatibility folder /System/Settings otherwise),
- * the folder system_settings.c reads display3d.cfg, performance.cfg and
- * trial.cfg from. The native path is a fixed point of the layout view (no
- * view's source is a prefix of it, fs/native_namespace.inc), so it names the
- * same physical file through any table. Kernel only: the layout is the
- * kernel's (fs/native_namespace.c native_layout_active; weak, a fixture
- * without the namespace gets the compatibility folder). drive: "C:" or ""
- * (for a caller that prefixes the drive itself). false, with out empty, if
- * it does not fit. */
-#define SYSTEM_SETTINGS_FOLDER_ID 50u
-bool native_layout_active(void) __attribute__((weak));
+ * id 50: /CiukiOS/System/Settings on a native layout, the compatibility
+ * folder /System/Settings otherwise), the folder system_settings.c reads
+ * display3d.cfg, performance.cfg and trial.cfg from. fx-folderids: the
+ * resolution is the kernel's general folder_path (ciuki/folder_path.h),
+ * which every machine folder uses; this is its SETTINGS shorthand.
+ * drive: "C:" or "" (for a caller that prefixes the drive itself). false,
+ * with out empty, if it does not fit. */
+#define SYSTEM_SETTINGS_FOLDER_ID FOLDER_ID_SETTINGS
 static inline bool system_settings_path(char *out, size_t size, const char *drive, const char *leaf)
-{
-    const char *folder = nl_name_machine_path(SYSTEM_SETTINGS_FOLDER_ID, native_layout_active && native_layout_active());
-    const char *parts[] = {drive ? drive : "", folder ? folder : "", "/", leaf ? leaf : ""};
-    size_t at = 0;
-    if (!size) return false;
-    out[0] = 0;
-    if (!folder || !leaf || !*leaf) return false;
-    for (size_t i = 0; i < 4; i++)
-        for (const char *c = parts[i]; *c; c++) { if (at + 1 >= size) { out[0] = 0; return false; } out[at++] = *c; }
-    out[at] = 0; return true;
-}
+{ return folder_path(out, size, drive, SYSTEM_SETTINGS_FOLDER_ID, leaf); }
 static inline bool system_admit(uint32_t id, const char *driver)
 { return !system_device_allowed || system_device_allowed(id, driver); }
 static inline uint32_t system_pci_id(unsigned bus, unsigned dev, unsigned fn)

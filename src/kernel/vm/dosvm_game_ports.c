@@ -6,6 +6,7 @@
 #include <ciuki/lpt.h>
 #include <ciuki/files.h>
 #include <ciuki/game_ports_settings.h>
+#include <ciuki/system_settings.h>
 #include "dosvm_internal.h"
 
 static void read_settings(struct dosvm *v,struct game_ports_settings *out)
@@ -13,8 +14,10 @@ static void read_settings(struct dosvm *v,struct game_ports_settings *out)
     game_ports_defaults(out);
     for (unsigned slot=0;slot<2;slot++) {
         char path[96],text[GAME_PORTS_TEXT_MAX];struct game_ports_settings p;
-        ksnprintf(path,sizeof(path),"C:\\SYSTEM\\SETTINGS\\dos-game-%u-ports.%u.ini",v->game,slot);
-        int fd=vfs_open(&v->disk_table,path,VFS_READ,VFS_DENY_WRITE,0);
+        /* fx-folderids: the per-game files are in the SETTINGS folder (ID 50). */
+        char leaf[48];
+        ksnprintf(leaf,sizeof(leaf),"dos-game-%u-ports.%u.ini",v->game,slot);
+        int fd=system_settings_path(path,sizeof(path),"C:",leaf) ? vfs_open(&v->disk_table,path,VFS_READ,VFS_DENY_WRITE,0) : -FS_EINVAL;
         if (fd==-FS_ENOENT) continue;
         size_t n=0;int e=fd<0 ? fd : vfs_read(&v->disk_table,fd,text,sizeof(text),&n);
         if (fd>=0) { int closed=vfs_close(&v->disk_table,fd);if (!e) e=closed; }

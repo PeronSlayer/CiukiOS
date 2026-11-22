@@ -184,7 +184,7 @@ int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
 void vfs_table_destroy(struct vfs_table *t)
 { CHECK(t==attempt_table && table_open && !marker_open); table_open=false; }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *e)
-{ CHECK(t==attempt_table); if (!strcmp(path,LEGACY_ATTEMPT_PATH)) return -FS_ENOENT; CHECK(strstr(path,"accel-s3savage-5333-")); if (marker_fault==2) return -FS_EIO; e->size=disk_size; return marker_exists ? 0 : -FS_ENOENT; }
+{ CHECK(t==attempt_table); if (!strcmp(path,"C:/System/Settings/" LEGACY_ATTEMPT_LEAF)) return -FS_ENOENT; /* fx-folderids: layout 0 here; display_attempt_test.c runs both */ CHECK(strstr(path,"accel-s3savage-5333-")); if (marker_fault==2) return -FS_EIO; e->size=disk_size; return marker_exists ? 0 : -FS_ENOENT; }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,uint8_t attr)
 {
     /* fx-q3cpu round 6: attempt.c names the marker through the SETTINGS

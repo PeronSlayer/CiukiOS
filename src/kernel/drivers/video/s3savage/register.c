@@ -58,8 +58,8 @@ const struct display_driver s3savage_driver = {
     .desktop_presented=savage3d_desktop_presented,
     .render3d=&render_family,
     .claim_prefix="savage", .claim_alias="savage2d",   /* fx-regrelease leak report */
-    .id="s3savage", .attempt_files={"C:/system/settings/accel.cfg",
-        "C:/system/settings/accel-3d-s3savage-5333-%04x.cfg"},
+    .id="s3savage", .attempt_files={"accel.cfg",
+        "accel-3d-s3savage-5333-%04x.cfg"},
     /* fx-q3lease3: the 3D owner's marker guards 3D only (fx-3dgate). Without
      * this bit a BEGIN left by a storage timeout vetoed every later 2D
      * activation, so no mode set after the boot probe had 2D or Mesa. */

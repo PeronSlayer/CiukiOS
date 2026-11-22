@@ -33,6 +33,7 @@
 #undef vmm_reserve_mmio
 #include "../../src/kernel/drivers/video/radeon2d/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver={0};
 
 static bool charged3d;
@@ -133,9 +134,9 @@ int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
 { CHECK(!locks && v==&test_vfs && drive==2); t->vfs=v; marker_ios++; return marker_error==1 ? -EIO : 0; }
 void vfs_table_destroy(struct vfs_table *t) { CHECK(!locks && t==marker_table); destroyed++; }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *entry)
-{ CHECK(!locks && t==marker_table && !strcmp(path,ATTEMPT_PATH)); entry->size=marker_size; return marker_error==2 ? -EIO : 0; }
+{ CHECK(!locks && t==marker_table && !strcmp(path,fixture_settings(ATTEMPT_LEAF))); entry->size=marker_size; return marker_error==2 ? -EIO : 0; }
 int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
-{ (void)flags; (void)share; (void)attr; CHECK(!locks && t==marker_table && !strcmp(path,ATTEMPT_PATH)); return marker_error==3 ? -EIO : 0; }
+{ (void)flags; (void)share; (void)attr; CHECK(!locks && t==marker_table && !strcmp(path,fixture_settings(ATTEMPT_LEAF))); return marker_error==3 ? -EIO : 0; }
 int vfs_write(struct vfs_table *t, int fd, const void *data, size_t n, size_t *done)
 {
     CHECK(!locks && t==marker_table && fd==0 && n==14 && !memcmp(data,"accel=attempt\n",n));

@@ -90,11 +90,10 @@ static bool attempt_match(const char *pattern, const char *leaf)
 }
 bool display_attempt_file(const char *leaf)
 {
-    static const char prefix[] = DISPLAY_ATTEMPT_DECLARED;
     for (unsigned d = 0; leaf && d < sizeof(drivers) / sizeof(*drivers); d++)
         for (unsigned i = 0; i < DISPLAY_ATTEMPT_FILES; i++) {
             const char *f = drivers[d]->attempt_files[i];
-            if (f && !strncmp(f, prefix, sizeof(prefix) - 1) && attempt_match(f + sizeof(prefix) - 1, leaf)) return true;
+            if (f && attempt_match(f, leaf)) return true;
         }
     return false;
 }

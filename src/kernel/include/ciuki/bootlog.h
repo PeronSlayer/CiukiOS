@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_BOOTLOG_H
 #define CIUKI_BOOTLOG_H
+#include "folder_path.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -39,12 +40,18 @@
 #define BOOTLOG_DUMP_FULL 8u
 #define BOOTLOG_DUMP_INTERVAL_MS 60000u
 #define BOOTLOG_STATISTIC_RESERVE 32u
-#define BOOTLOG_PATH "C:/SYSTEM/LOGS/BOOT.LOG"
-#define BOOTLOG_PREVIOUS "C:/SYSTEM/LOGS/BOOT1.LOG"
-#define BOOTLOG_OLDEST "C:/SYSTEM/LOGS/BOOT2.LOG"
+/* fx-folderids: the three boot logs are leaves of the LOGS folder (ID 64),
+ * placed by bootlog_path (ciuki/folder_path.h): C:/CiukiOS/System/Logs/BOOT.LOG
+ * on a native layout, C:/System/Logs/BOOT.LOG otherwise. */
+#define BOOTLOG_LEAF "BOOT.LOG"
+#define BOOTLOG_PREVIOUS_LEAF "BOOT1.LOG"
+#define BOOTLOG_OLDEST_LEAF "BOOT2.LOG"
+#define BOOTLOG_PATH_BYTES 48u
 #define BOOTLOG_SYNC_TIMEOUT_MS 2000u
 /* Mount-crash's runner deadline is 300 seconds, including the cut workload. */
 #define BOOTLOG_PAUSE_MAX_MS 300000u
+static inline bool bootlog_path(char out[BOOTLOG_PATH_BYTES], const char *leaf)
+{ return folder_path(out, BOOTLOG_PATH_BYTES, "C:", FOLDER_ID_LOGS, leaf); }
 struct vfs;
 struct block_cache;
 struct bootlog_stats {

@@ -103,13 +103,20 @@ int storage_file_digest(struct vfs_table *table, const char *path, uint8_t diges
     int close = vfs_close(table, h);
     return e ? e : close;
 }
+/* fx-folderids: the boot log by the LOGS folder ID (a static buffer; the probes run one at a time). */
+static const char *boot_log_path(void)
+{
+    static char path[BOOTLOG_PATH_BYTES];
+    return bootlog_path(path, BOOTLOG_LEAF) ? path : "";
+}
 static int digest_record(const char *probe, unsigned id, struct vfs_table *table, const char *path)
 {
     uint8_t digest[32]; uint32_t size; char hex[65];
     int e = storage_file_digest(table, path, digest, &size);
     if (e) return e;
     sha256_hex(digest, hex);
-    if (path_equal(path, BOOTLOG_PATH))
+    char boot_log[BOOTLOG_PATH_BYTES];
+    if (bootlog_path(boot_log, BOOTLOG_LEAF) && path_equal(path, boot_log))
         rec_emit(probe, "DATA", "case=file id=%u name_hex=2f53595354454d2f4c4f47532f424f4f542e4c4f47 size=%u sha256=%s", id, size, hex);
     else rec_emit(probe, "DATA", "case=file id=%u size=%u sha256=%s", id, size, hex);
     return 0;
@@ -703,7 +710,9 @@ int probe_mount_crash(void)
 static int log_marker(struct vfs_table *t, bool write)
 {
     uint8_t bytes[44] = { 'F','1','0','9','L','O','G','1' }; uint32_t size;
-    int e = storage_file_digest(t, BOOTLOG_PATH, bytes + 12, &size); if (e) return e;
+    char boot_log[BOOTLOG_PATH_BYTES];
+    if (!bootlog_path(boot_log, BOOTLOG_LEAF)) return -FS_EINVAL;
+    int e = storage_file_digest(t, boot_log, bytes + 12, &size); if (e) return e;
     fs_wr32(bytes + 8, size);
     int h = vfs_open(t, "C:/F109LOG.OK", write ? VFS_WRITE | VFS_CREATE | VFS_EXCLUSIVE : VFS_READ, VFS_DENY_NONE, 0);
     if (h < 0) return h;
@@ -753,7 +762,7 @@ int probe_bootlog(void)
         /* The runner compares the exact prior log digest, not a regenerated
          * expected log containing a different boot's activation records. */
         e = log_marker(&probe_table, false);
-        if (!e) e = digest_record(probe, 0, &probe_table, BOOTLOG_PATH);
+        if (!e) e = digest_record(probe, 0, &probe_table, boot_log_path());
     } else {
         e = storage_enable_write(s, 2);
         if (!e) e = bootlog_activate(&s->vfs, true, s->sequence);
@@ -762,13 +771,13 @@ int probe_bootlog(void)
             klog("[bootlog] klog qualification record");
             e = bootlog_shutdown();
         }
-        if (!e) e = digest_record(probe, 0, &probe_table, BOOTLOG_PATH);
+        if (!e) e = digest_record(probe, 0, &probe_table, boot_log_path());
         if (!e) e = log_marker(&probe_table, true);
     }
     bootlog_snapshot(&after);
     uint32_t log_bytes = after.size;
     if (!e && reboot) {
-        e = vfs_stat(&probe_table, BOOTLOG_PATH, &entry);
+        e = vfs_stat(&probe_table, boot_log_path(), &entry);
         if (!e) log_bytes = entry.size;
     }
     vfs_table_destroy(&probe_table);

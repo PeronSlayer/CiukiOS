@@ -1915,8 +1915,10 @@ void storage_boot_services_service(struct storage *s)
         klog("[storage] disk_log=%s error=%d",e ? "unavailable" : "available",e);
     }
     if (paging && (!perf || perf->vm!=2)) {
-        if (paging_drive==2) memcpy(system_pagefile_path,"C:/SYSTEM/PAGEFILE.SWP",sizeof("C:/SYSTEM/PAGEFILE.SWP"));
-        else { memcpy(system_pagefile_path,"D:/PAGEFILE.SWP",sizeof("D:/PAGEFILE.SWP")); system_pagefile_path[0]=(char)('A'+paging_drive); }
+        /* fx-folderids: the system volume's page file is in the SYSTEM folder (ID 45). */
+        if (paging_drive==2) {
+            if (!folder_path(system_pagefile_path,sizeof(system_pagefile_path),"C:",FOLDER_ID_SYSTEM,"PAGEFILE.SWP")) system_pagefile_path[0]=0;
+        } else { memcpy(system_pagefile_path,"D:/PAGEFILE.SWP",sizeof("D:/PAGEFILE.SWP")); system_pagefile_path[0]=(char)('A'+paging_drive); }
         int e=storage_pagefile_bind(s,paging_drive,system_pagefile_path);
         klog("[storage] pagefile drive=%c result=%d",'A'+paging_drive,e);
     }

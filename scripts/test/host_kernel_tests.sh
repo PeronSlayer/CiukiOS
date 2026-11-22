@@ -30,6 +30,8 @@ fi
 group_native_layout() {
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
+    # fx-folderids: the kernel names its machine folders by folder ID (helper on both layouts, no stray literals).
+    nice -n 19 python3 -B "$root/tests/host/test_folder_ids.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
     nice -n 19 python3 -B "$root/tests/host/test_native_layout_matrix_runner.py"
     # fx-layout-exec: the kernel executor on the installed-system fixture.

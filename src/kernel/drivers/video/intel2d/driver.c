@@ -4,6 +4,7 @@
  * Linux v6.7 intel-gtt.c / gt/intel_engine_regs.h. No upstream C inclusion.
  */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/desktop.h>
@@ -454,8 +455,9 @@ static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_
 static int marker(struct vfs *vfs, bool clear)
 {
     if (!chip || !vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -EIO;
-    char path[64];
-    ksnprintf(path,sizeof(path),"C:/system/settings/intel2d-%04x.cfg",chip->device);
+    char path[80], leaf[24];
+    ksnprintf(leaf,sizeof(leaf),"intel2d-%04x.cfg",chip->device);
+    if (!system_settings_path(path,sizeof(path),"C:",leaf)) return -EINVAL;
     int e=vfs_table_open(vfs,&marker_table,2);
     struct vfs_table *table=marker_table;
     if (e) return e;
@@ -522,7 +524,7 @@ static const struct display_match gen2_matches[]={
 static const struct display_match gen3_matches[]={{0x8086,0x2582,3,255}};
 #define ADAPTER(table,bar,family) \
     .render3d=&family,.id="intel2d",.name="Intel integrated graphics",.matches=table, \
-    .attempt_files={"C:/system/settings/intel2d-%04x.cfg","C:/system/settings/accel-intel3d-8086-%04x.cfg"}, \
+    .attempt_files={"intel2d-%04x.cfg","accel-intel3d-8086-%04x.cfg"}, \
     .attempt_3d_mask=1u<<1, /* fx-q3lease3: intel3d owner marker guards 3D only */ \
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=bar,.probe=probe,.eligible=eligible, \
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end, \

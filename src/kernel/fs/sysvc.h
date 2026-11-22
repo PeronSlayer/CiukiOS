@@ -16,11 +16,16 @@ struct ndp_manifest;
 struct ndp_device;
 struct ciuki_file;
 
-#define SYSVC_LOGS "/System/Logs"
-#define SYSVC_HOLD "/System/Logs/Users"
+/* fx-folderids: the machine folders are named by their folder IDs
+ * (ciuki/folder_path.h; sysvc_folder_path below): the machine logs are the
+ * LOGS folder (ID 64), their hold folder for profile-less sessions its
+ * "Users" child (SYSVC_HOLD_DIR), the driver packs the DRIVERS folder (ID
+ * 49), the sealed settings files below the SETTINGS folder (ID 50) and the
+ * DOS configuration below the DOS folder (ID 70). BOOT.CFG and HWPROF.CFG
+ * are the loader's pinned inputs: they keep their physical spelling. */
+#define SYSVC_HOLD_DIR "Users"
 #define SYSVC_USER_LOGS "/Local Settings/Application Data/CiukiOS/Logs"
 #define SYSVC_BOOT_CONFIG "/System/BOOT.CFG"
-#define SYSVC_DRIVERS "/System/drivers"
 #define SYSVC_REASON 160u
 
 /* The system volume. Host harnesses attach their VFS; the kernel uses the
@@ -59,8 +64,8 @@ int sysvc_pack_remove(struct security_subject *, const struct sysvc_pack_ops *, 
 /* ---- sec-sysvc2 (sysvc_jobs.c, abi.h "sec-sysvc2"): the SYSTEM jobs and
  * the sealed boot settings of call 99, and the sysvc.c pieces they share. */
 #define SYSVC_HWPROFILES "/System/HWPROF.CFG"
-#define SYSVC_PERFORMANCE "/System/Settings/performance.cfg"
-#define SYSVC_ACCEL_RETRY "/System/Settings/accel-retry.cfg"
+#define SYSVC_PERFORMANCE_LEAF "performance.cfg"
+#define SYSVC_ACCEL_RETRY_LEAF "accel-retry.cfg"
 /* Any live session subject, or SYSTEM: *done counts the work this call did. */
 int sysvc_job_run(struct security_subject *, unsigned job, uint32_t *done);
 /* Administrators or SYSTEM: CIUKI_SYSTEM_SETTING_* becomes text (validated). */
@@ -74,8 +79,8 @@ int sysvc_system_rewrite(const char *path, const char *text, size_t length, size
 int sysvc_log_system_append(const char *name, const void *data, size_t bytes, uint32_t limit, uint32_t *total);
 /* ---- end sec-sysvc2 ---- */
 /* ---- sec-k08: sealed clock.cfg (S2-5) and machine power buttons (U4-6). */
-#define SYSVC_CLOCK "/System/Settings/clock.cfg"
-#define SYSVC_POWER "/System/Settings/power.cfg"
+#define SYSVC_CLOCK_LEAF "clock.cfg"
+#define SYSVC_POWER_LEAF "power.cfg"
 /* ---- end sec-k08 ---- */
 
 /* Shared by sysvc.c and sysvc_drivers.c. */
@@ -83,4 +88,7 @@ struct vfs_table;
 int sysvc_table(struct vfs_table *, struct security_subject *bound, unsigned *drive);
 int sysvc_path(char out[FS_PATH_BYTES], unsigned drive, const char *a, const char *b, const char *c);
 int sysvc_error(int);
+/* "X:" + the machine folder of the ID (ciuki/folder_path.h) + b + c, as
+ * sysvc_path: -ENOENT for an ID without a machine location. */
+int sysvc_folder_path(char out[FS_PATH_BYTES], unsigned drive, uint32_t folder_id, const char *b, const char *c);
 #endif

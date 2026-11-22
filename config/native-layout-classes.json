@@ -25202,21 +25202,16 @@
        ]}
     ],
     "src/kernel/audio/audio_dev.c": [
-      {"action": "move", "folders": ["SYSTEM"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["38ff2716acf23d03e346720c240e94acc1bc606720bd5a52ccf4cb1f190ce45f", [172]],
-         ["c8f4137675fc99cd8c3aa7f2ec25ae30c541516a9678178c6de19d82d3c3f225", [149]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["0f71fbf55016aaddb25ae5d7f8d0b5771349fca7760183bf921ad6824f0d1472", [1280]],
-         ["2bad0056f0fcf971a903d0089a19796ebe1b916405fa7edbdc88e27c1b72d411", [243]],
-         ["3f749f05f5769e9466ef930db1bc53474b489843ab74e8c5fe00093b6f3ec481", [776]],
-         ["6015494fb255ad5109c206aca37958cf726fdd0bd5697ed1597e984608515878", [244]],
-         ["9123bef7c07d4d4451d39043964285c0f0a00ddd404fad8199bd96a4ee23218b", [70]],
-         ["98b8b1c62628ce04b5e5e62eefbdee40f286c39e66662e1f8bc9d958007e668f", [239]],
-         ["a29b43fc0f45b53b42bdb6221dc88dcec06979eb1eb1d1e37f3ca782f2b741bb", [255]],
-         ["d187a32ec40da6855d19b4710a4330be0203e39c8d5beccfd6b0df1dd6201df1", [235]]
+         ["0f71fbf55016aaddb25ae5d7f8d0b5771349fca7760183bf921ad6824f0d1472", [1286]],
+         ["2bad0056f0fcf971a903d0089a19796ebe1b916405fa7edbdc88e27c1b72d411", [249]],
+         ["3f749f05f5769e9466ef930db1bc53474b489843ab74e8c5fe00093b6f3ec481", [782]],
+         ["6015494fb255ad5109c206aca37958cf726fdd0bd5697ed1597e984608515878", [250]],
+         ["9123bef7c07d4d4451d39043964285c0f0a00ddd404fad8199bd96a4ee23218b", [71]],
+         ["98b8b1c62628ce04b5e5e62eefbdee40f286c39e66662e1f8bc9d958007e668f", [245]],
+         ["a29b43fc0f45b53b42bdb6221dc88dcec06979eb1eb1d1e37f3ca782f2b741bb", [261]],
+         ["d187a32ec40da6855d19b4710a4330be0203e39c8d5beccfd6b0df1dd6201df1", [241]]
        ]}
     ],
     "src/kernel/audio/backend.c": [
@@ -25249,15 +25244,13 @@
        ]}
     ],
     "src/kernel/audio/registry_master.c": [
-      {"action": "move", "folders": ["REGISTRY"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["41a1552bd094981290d4986751f88285cd027d06e9fb27198ed7e2da09d04d97", [107]],
-         ["eafa1823189d34581efcfae994ff96d19b4295cbc6bc8548184800dd417f8efd", [101]],
-         ["f52f7e4db91df0dfb8f23ca36429fef498614ccfc9bc6924874a60fd21312f9e", [104]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [8]]
+         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [9]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["7b148ac3c5027436f71423930b1468d979cdf7d4d43526204d67fa576240922a", [100]]
        ]}
     ],
     "src/kernel/audio/sound_events.h": [
@@ -25489,12 +25482,6 @@
          ["26cbfcbe7fa2897ec458f37de697d0a891e785200b69195c79e1e4f676073e53", [15]]
        ]}
     ],
-    "src/kernel/core/hardware_check_storage.c": [
-      {"action": "move", "folders": ["LOGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["7c4b83b0c2d1055b7325ff7dbef387af5fec978317494e982b75009af6638644", [7]]
-       ]}
-    ],
     "src/kernel/core/init.c": [
       {"action": "move", "folders": ["SYSTEM", "UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -25707,23 +25694,21 @@
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["b1a938583108041693d57e2e2dfd50cd99ffde90fd98b459a7ccd9bdea3ae73b", [114]]
+         ["b1a938583108041693d57e2e2dfd50cd99ffde90fd98b459a7ccd9bdea3ae73b", [129]]
        ]},
       {"action": "reference", "folders": ["SETTINGS", "BOOT", "UPDATE"],
        "reason": "Boot settings comment explains native backing selection, sealed marker and retained loader inputs.", "hits": [
-         ["471b547fb36f67d00217fd6a1311469c48d24368a07d0b4febc005f017b293c2", [89]],
-         ["805c0487ca959cc6caa35fd508223a67884fdfbacda9a99bb2aac326748fa9f6", [95]],
-         ["c1f2a2d6d0e04682ecf0ef7c0af9e4788b4c6ac4880add8dbc530e7dbef0232e", [93]],
-         ["fff1f95a48dbd9f86df3af9f263c9827c06f78b0726b412dbc1cf04b2c938aba", [91]]
+         ["c1f2a2d6d0e04682ecf0ef7c0af9e4788b4c6ac4880add8dbc530e7dbef0232e", [97]]
        ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Early boot settings reader uses selected physical backing before namespace views bind; its bounded path is part of that consumer.", "hits": [
-         ["6a60d0ff8febd8866c14b79ce2efabf254e8364c12cdb9e03c4891caf4614fdd", [98]],
-         ["b1e487e18432d462980806d0f206c8855ef01acb730a23503c94a5c65dcb6e01", [102]]
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["1c9db44a5cd230e13691ef292ee7bf803906ef2d30fe25fbd105ff2582742b67", [95]],
+         ["82b06d72c76fc09dda111c04de7199001c46ebfc40996960fb5d257fe5f60b1d", [93]]
        ]},
-      {"action": "retain", "folders": ["UPDATE"],
-       "reason": "Early boot probes the sealed native marker at the pinned System/Update anchor.", "hits": [
-         ["a243af331ff37c5413601827645894efa51a6656464cfb8f483beca8bc2504ba", [99]]
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["41f52160baa761122b452547743a5615ac76d8ba92d62df3e25edb4338288c09", [99]],
+         ["8abb1040c5a5e349bc562a3b3411942db3c58e69a5e568508556e95b6071373a", [115]]
        ]}
     ],
     "src/kernel/core/task.c": [
@@ -26056,23 +26041,18 @@
     "src/kernel/drivers/joystick_storage.c": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["54cd65a075fda4794e79d6f61fdbffd37a2580cdcee7b18475d858d5caae9212", [133]],
-         ["76741a5cb4c0c67528cf815289722b9f8b2886a894cd274705f7f3a5d91f9708", [132]],
-         ["d0a9396d7de5f688d085502a8f8e2087d3d211c3b6df73c8052bbfa57a7a357e", [138]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["25c3c2b18d5675f5de0a504fea542fcbd0331470a7187de7c8e073757c3cca88", [32]],
-         ["379cb9ef282c39caf1a115dbed0587d0aa7bf4d9a4e679e66b70b12159d4b0dd", [18, 34]]
+         ["54cd65a075fda4794e79d6f61fdbffd37a2580cdcee7b18475d858d5caae9212", [136]],
+         ["76741a5cb4c0c67528cf815289722b9f8b2886a894cd274705f7f3a5d91f9708", [135]],
+         ["d0a9396d7de5f688d085502a8f8e2087d3d211c3b6df73c8052bbfa57a7a357e", [141]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["0f79f7df97662d4980b508b3121f8f156df1a9f1f92d9d11cc241d588c70a237", [174]],
-         ["2e6b11979f12495b782c9deb75382ad03ac2f4f82af79f77827fc78797cb2cef", [44]],
-         ["7c348a54b6989963006eb5ea6557c32130f3a33468a13cfc1b83b5313901430a", [168]],
-         ["9948d224b821ba4844e24271c80b31226fed305ea0a1fe67eb5b959f97ab76d8", [173]],
-         ["e8afcb11c652e61e9a834cfc1443eb76e0dfeeabc8be56182839f7f3a3118292", [175]],
-         ["fccf6b8ccbaa1ab314cbafb7054df4fc3e3d148648cbf30b01abc5eb83834bcc", [172]]
+         ["0f79f7df97662d4980b508b3121f8f156df1a9f1f92d9d11cc241d588c70a237", [177]],
+         ["2e6b11979f12495b782c9deb75382ad03ac2f4f82af79f77827fc78797cb2cef", [47]],
+         ["7c348a54b6989963006eb5ea6557c32130f3a33468a13cfc1b83b5313901430a", [171]],
+         ["9948d224b821ba4844e24271c80b31226fed305ea0a1fe67eb5b959f97ab76d8", [176]],
+         ["e8afcb11c652e61e9a834cfc1443eb76e0dfeeabc8be56182839f7f3a3118292", [178]],
+         ["fccf6b8ccbaa1ab314cbafb7054df4fc3e3d148648cbf30b01abc5eb83834bcc", [175]]
        ]}
     ],
     "src/kernel/drivers/lease_cursor_core.h": [
@@ -26249,43 +26229,29 @@
        ]}
     ],
     "src/kernel/drivers/video/attempt.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["1a54fd170f791aecd1f517e286f40f774af5e35c3c67832dc0202c9cac352d85", [128]],
-         ["3f12b83ecdbe14702bcd4c6ea97a52a07de8f830741f0af5a0690fe0fbede25a", [60]]
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["60bf4cdc3c347c590726aec3ddbc6d6e61e4f86f382a585c9b51aa814b64ef73", [57]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Folder-ID helper (src/kernel/include/ciuki/folder_path.h, fx-folderids): the line names the machine folder by its ID or is vocabulary around the helper call, not a literal location.", "hits": [
+         ["54ad866a4f80d270c8a526dcfe1ff7ffa2708c8e248ba23f196aabbc4f5e4bea", [56]]
        ]}
     ],
     "src/kernel/drivers/video/chipshiqv/chipshiqv.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["03bf3b9b80c92592dd1cc3104376249d545b97fc933116bbd73c181f03dd07a8", [277]],
-         ["91e04b24f81af8da8e9db01252e17432c5c52193baf57080f042c678560c5e98", [273]],
-         ["f37dd74e8b73255d07d417a456ce96994175002b71be6a084bc652d113c54882", [330]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["e8d27d27d3b9b7c8d5d33b77aa69ab4bed88fbeb1a99bbdbcacb177a595476e4", [95]]
+         ["e8d27d27d3b9b7c8d5d33b77aa69ab4bed88fbeb1a99bbdbcacb177a595476e4", [97]]
        ]}
     ],
     "src/kernel/drivers/video/cirrus/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["03bf3b9b80c92592dd1cc3104376249d545b97fc933116bbd73c181f03dd07a8", [209]],
-         ["91e04b24f81af8da8e9db01252e17432c5c52193baf57080f042c678560c5e98", [204]],
-         ["f0907151be4314c3e5b87d796a48abde9b660b62aab5eebb0c38cc90f4760204", [263]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["3e8861445c715abf881d14c45b95502400d87c39cfe707b55d77d33ba53085cf", [26]],
-         ["6904111f4ba90ada4aa7fd81e2db87675b282fee9146dc92fa38ac4e1edd2f87", [167]]
+         ["3e8861445c715abf881d14c45b95502400d87c39cfe707b55d77d33ba53085cf", [29]],
+         ["6904111f4ba90ada4aa7fd81e2db87675b282fee9146dc92fa38ac4e1edd2f87", [170]]
        ]}
     ],
     "src/kernel/drivers/video/i740/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["25529076a3af90df2a70ba19fac037f9281ced467e47026aa649c1cbcf19647b", [286]],
-         ["bba608f36580a56b90a964f3a7da0dad37e2faac4a956a813f672c42ee50b02c", [288]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["699ad0ab3f0822e637ad63d93ad9f48f82c1dbb6a535e44d828f9f41f2e0dfa5", [230]],
@@ -26299,16 +26265,11 @@
        ]}
     ],
     "src/kernel/drivers/video/i810/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["b868007fcd7c75f94015bc198d971727557aa5d037014b7828e77287353151e1", [467]],
-         ["d073c725cc935e4f5795f9ff0c798c5967b3028504856b9a7233fefb993eebea", [465]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["226719dde2f509a37462c2f875a302b14dbce4bbb1dd3f7569eaa5379b88c1ba", [376]],
-         ["5027095247923e27f2b9c0f3d5a8d9e1a68823f7df4e6777268c09007d37184d", [364]],
-         ["619a270f34ae34ee955e751a5c470a46cb905c4b573425ea623156e87a04c535", [392]]
+         ["226719dde2f509a37462c2f875a302b14dbce4bbb1dd3f7569eaa5379b88c1ba", [409]],
+         ["5027095247923e27f2b9c0f3d5a8d9e1a68823f7df4e6777268c09007d37184d", [397]],
+         ["619a270f34ae34ee955e751a5c470a46cb905c4b573425ea623156e87a04c535", [425]]
        ]}
     ],
     "src/kernel/drivers/video/i810/i8103d_owner.c": [
@@ -26336,19 +26297,10 @@
        ]}
     ],
     "src/kernel/drivers/video/intel2d/driver.c": [
-      {"action": "move", "folders": ["PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["e2df3be76aaf77fce860afae796c0d5d3720c8802ebc86cbbabcd9c675906af1", [456]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["a3783a57941514cfbbb78bc44e09f64403e8e8fe98c9f87cc4e2b67c4d4ff6ce", [457]],
-         ["e6dd463b59fe7908a31aef06b04908942a91e4b10d5dc44690c7e47b2f4a42dd", [524]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["2ed5d95823ad97deb7c54da7435be3f9d2d5704ee86ff4511556bfe3c9ceecb2", [57]],
-         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [9]]
+         ["2ed5d95823ad97deb7c54da7435be3f9d2d5704ee86ff4511556bfe3c9ceecb2", [59]],
+         ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [10]]
        ]}
     ],
     "src/kernel/drivers/video/intel2d/engine.c": [
@@ -26373,15 +26325,10 @@
        ]}
     ],
     "src/kernel/drivers/video/mach64/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["142fc5cc210dc6c5c3a732d95fffbcea4d93a5b842440d8217ddbe2d634e003c", [875]],
-         ["438866fffb8014498e4bba6b81bc29ae21a36ea1b90ba2508392647a953c759a", [107]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["250165352ee7884cdbc7f4c8b8ffe2dfbd01115d81ed0815235b44da8768fd26", [66]],
-         ["e45385fac0242b02844ec63d3141fed4a3f53e860e84e6223d765e1a7e5fbece", [145]]
+         ["250165352ee7884cdbc7f4c8b8ffe2dfbd01115d81ed0815235b44da8768fd26", [139]],
+         ["e45385fac0242b02844ec63d3141fed4a3f53e860e84e6223d765e1a7e5fbece", [147]]
        ]}
     ],
     "src/kernel/drivers/video/mach64/mach64_3d_owner.c": [
@@ -26408,19 +26355,13 @@
        ]}
     ],
     "src/kernel/drivers/video/matrox/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["66ac64a974d8fda9cfa390e234ee8dc0eed7f4d0551f300ffd1897adf951cac4", [362]],
-         ["7d457eccba9f5033290e6bbd3e18d737d3220df0a08da057ac891a4ca7e63629", [33]],
-         ["9ae31b74f811f376c82925394a812390c0feded19dd78cde198fcc9e673a06cf", [34]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
-         ["3ce629f594598b2159023f01db06fdf69f614d789170aeabc872037f84a196b0", [370]],
-         ["3f0884c0888f2f800bb1fa8cbb96c0d32244bb286f231574a41100b045f1bf62", [377]],
-         ["5e0e975560d2f711b228595482bb1f6660c6f88332323bff490f1ebcaea80d2e", [382]],
-         ["9222b115e7fa91a0aca1ad7aa3fcc0fc45cdb61fbb2e976a4ce344b6737ee142", [381]],
-         ["923726102748b0f9d3e7b55f1eca7e985266ac092fb8e8ee12136675553a517f", [379]]
+         ["3ce629f594598b2159023f01db06fdf69f614d789170aeabc872037f84a196b0", [377]],
+         ["3f0884c0888f2f800bb1fa8cbb96c0d32244bb286f231574a41100b045f1bf62", [384]],
+         ["5e0e975560d2f711b228595482bb1f6660c6f88332323bff490f1ebcaea80d2e", [389]],
+         ["9222b115e7fa91a0aca1ad7aa3fcc0fc45cdb61fbb2e976a4ce344b6737ee142", [388]],
+         ["923726102748b0f9d3e7b55f1eca7e985266ac092fb8e8ee12136675553a517f", [386]]
        ]}
     ],
     "src/kernel/drivers/video/matrox/engine.c": [
@@ -26455,21 +26396,11 @@
          ["6f6437947a1d11d9f8911a19f3547a84bc0775c11378e4520a3325564922f075", [41]]
        ]}
     ],
-    "src/kernel/drivers/video/native.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["44afd82b10de836b526b358cbe8be7b1521bd61f01e27279e901b2b71e78c35b", [212]]
-       ]}
-    ],
     "src/kernel/drivers/video/neomagic/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["438866fffb8014498e4bba6b81bc29ae21a36ea1b90ba2508392647a953c759a", [240]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["596eed2c472424060dfdb6227ee65810e49a4a696f88e8b0185fdb721fdb131e", [41]],
-         ["63f89115c569673b168a1dd2c8aebf1ca211807bbc97b9d90c7d0c069609d6b5", [103]]
+         ["596eed2c472424060dfdb6227ee65810e49a4a696f88e8b0185fdb721fdb131e", [43]],
+         ["63f89115c569673b168a1dd2c8aebf1ca211807bbc97b9d90c7d0c069609d6b5", [105]]
        ]}
     ],
     "src/kernel/drivers/video/neomagic/engine.c": [
@@ -26487,18 +26418,9 @@
        ]}
     ],
     "src/kernel/drivers/video/nv2d/adapter.c": [
-      {"action": "move", "folders": ["PROFILE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["5db4fa7d59409217f467a332203dc2332f7910130e81b4396686e70bada3a80c", [245]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["28005ba0325f170dd2c46cc4262be22f40cbdffc1c42010ea9109bbb7865f483", [246]],
-         ["796b39e5cd4fc4b381d8c96e8a30173f5732c0d0d0ddc52dbfdfa70f0cf68f86", [338]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["f9e8892b0cdbef3d18d86cf516b2de5708a505783738e42f4aa217fad1c4e33c", [42]]
+         ["f9e8892b0cdbef3d18d86cf516b2de5708a505783738e42f4aa217fad1c4e33c", [48]]
        ]}
     ],
     "src/kernel/drivers/video/nv2d/engine.c": [
@@ -26576,14 +26498,9 @@
        ]}
     ],
     "src/kernel/drivers/video/radeon2d/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["438866fffb8014498e4bba6b81bc29ae21a36ea1b90ba2508392647a953c759a", [347]],
-         ["7d81b7edccf274424b2c2f93010e655c2edbb2001ed86764f526339e19a9a85c", [465]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["27c318030702b4d64ee6b266d7be0e0e59280926990c14a8c027a829ade01d09", [197]]
+         ["27c318030702b4d64ee6b266d7be0e0e59280926990c14a8c027a829ade01d09", [200]]
        ]}
     ],
     "src/kernel/drivers/video/radeon2d/engine.c": [
@@ -26629,14 +26546,17 @@
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [13]],
          ["655565bb81f9a1c84227e0cd3869dd25502e81358f1b8666773d0c492d7a740f", [6]]
        ]},
-      {"action": "move", "folders": ["FIRMWARE"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["c816cf81785ce8fbbf59d4a7ba01580408c221ba62d152f69be593594b10e5a7", [309]],
-         ["ccb094797d0926364767bb7f9af10f5096d799aa40df611df605dec1afa6f7d7", [9]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["78cc69bc3d84dc0cd2455114f65038ca9f91f625a70d3aac624cfbbc03f915a8", [287]]
+         ["78cc69bc3d84dc0cd2455114f65038ca9f91f625a70d3aac624cfbbc03f915a8", [295]]
+       ]},
+      {"action": "reference", "folders": ["FIRMWARE"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["9f1292eb06c66031ea8aa95ec5d4151eb904427a828869b99c92a2f072ab18ae", [9]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["e2df3be76aaf77fce860afae796c0d5d3720c8802ebc86cbbabcd9c675906af1", [335]]
        ]}
     ],
     "src/kernel/drivers/video/radeon2d/radeon3d_owner.c": [
@@ -26648,13 +26568,9 @@
        ]}
     ],
     "src/kernel/drivers/video/rage128/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["cef90836acd445e2f88c521f9807f2cf3c8c55d90eee96f35d65b723ae9839a1", [57]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["250165352ee7884cdbc7f4c8b8ffe2dfbd01115d81ed0815235b44da8768fd26", [62]]
+         ["250165352ee7884cdbc7f4c8b8ffe2dfbd01115d81ed0815235b44da8768fd26", [64]]
        ]}
     ],
     "src/kernel/drivers/video/rage128/mesa_cce.c": [
@@ -26680,13 +26596,13 @@
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [7]]
        ]},
-      {"action": "view", "folders": ["FIRMWARE"],
-       "reason": "Pinned legacy firmware consumer needs the committed System compatibility view after native activation.", "hits": [
-         ["41c4bbaef64bde9194874a5d07f5a3a5ca7f024081dab87036f9b76a92fb18d9", [247]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["571a3896fe852eb3e9ea5315f405d07beb1d8bf88714aa8ce2e1fa62c04ff10b", [186]]
+         ["571a3896fe852eb3e9ea5315f405d07beb1d8bf88714aa8ce2e1fa62c04ff10b", [187]]
+       ]},
+      {"action": "reference", "folders": ["FIRMWARE"],
+       "reason": "Folder-ID helper (src/kernel/include/ciuki/folder_path.h, fx-folderids): the line names the machine folder by its ID or is vocabulary around the helper call, not a literal location.", "hits": [
+         ["a7682181609b02c39451eb6b670c7b786a07b89db38e1421e677f0acc8c1f541", [290]]
        ]}
     ],
     "src/kernel/drivers/video/rage128/rage3d.h": [
@@ -26698,8 +26614,7 @@
     "src/kernel/drivers/video/registry.c": [
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["0c4aa108c4be1b4ed70fae8e54223cf22992d809faa472cecf456ec1741745b7", [69]],
-         ["9129f7933b66be8e771806bde6a72c0dcbf6078ab9cdc783a966d1f918c56006", [93]]
+         ["0c4aa108c4be1b4ed70fae8e54223cf22992d809faa472cecf456ec1741745b7", [69]]
        ]},
       {"action": "move", "folders": ["SYSTEM", "USERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -26707,8 +26622,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["ab1a93034ea8d9c8f549a18060d1421abc786f256f6b85f7ca8d77a748a5d8c1", [107]],
-         ["c477f94d23dd1b584e79d80cd41a90b6e47d17553dd7dcf47fb6038c5cdca31b", [139]]
+         ["ab1a93034ea8d9c8f549a18060d1421abc786f256f6b85f7ca8d77a748a5d8c1", [106]],
+         ["c477f94d23dd1b584e79d80cd41a90b6e47d17553dd7dcf47fb6038c5cdca31b", [138]]
        ]}
     ],
     "src/kernel/drivers/video/render3d.c": [
@@ -26743,34 +26658,16 @@
        ]}
     ],
     "src/kernel/drivers/video/riva128/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["3e7633b138dd99902cbecb3491a41a8799a9271fafb8b2bfc46f0bf5b94a98a0", [282]],
-         ["6b4254a47670a39d6b77a4889e0659971ffe68fdbf92f2c2659805a1efb556c1", [283]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["29f34af755804bf35fc8b06d529019d38f29702614b00fdb6d96a653f4e05cb2", [67]],
-         ["ed6e88f44cddede3e196517ce7af505b4ad2017b5a9c7df6f60124e037b5d63c", [68]]
-       ]}
-    ],
-    "src/kernel/drivers/video/s3legacy/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["2666b1f09922efdb634d86809f3b63d7bd3b771fcd011850904e58bb8ea83841", [40]],
-         ["899819e4c6eb637f2e2f14ee680605ea3cf5a55b892ecd377d1f34e593499b8c", [45]]
+         ["29f34af755804bf35fc8b06d529019d38f29702614b00fdb6d96a653f4e05cb2", [70]],
+         ["ed6e88f44cddede3e196517ce7af505b4ad2017b5a9c7df6f60124e037b5d63c", [71]]
        ]}
     ],
     "src/kernel/drivers/video/s3legacy/platform.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["893d639a9e6e9d2855570cb6fd6c3f1f0a423f89982939e47af2fa76f9fd79a3", [81]]
-       ]}
-    ],
-    "src/kernel/drivers/video/s3legacy/private.h": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["7a2ea7ea3067da88aaa6544664b1036478d870f9535182ddf4aea2959873b32b", [105]]
        ]}
     ],
     "src/kernel/drivers/video/s3savage/ddx.c": [
@@ -26818,42 +26715,44 @@
     "src/kernel/drivers/video/s3savage/owner.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["06851df3b66a9557d9845fa727abfbfa8c7176f40fd0dbd3235f6a7bf6bd894d", [660]],
-         ["0b5a6f301b3fcc7dd8723eb6f331d818e716f4ddae5a30c4730a2acf58894821", [1327]],
-         ["0b7475837749ea0d8e9d32ef741f0c2d2b5bdeae51a2a65d50a544530b9ffd3b", [1765]],
-         ["23591df5eafb50d887d8bab7687dc71983149cfc83204c2d68cb29d81cedf9f5", [206]],
-         ["3368c197578291118c8b9a5f1f263cd6c5edd5a7ba1d1060984e83967b66f013", [180]],
-         ["522c4feffb1b6d9c2164ca897cb8f6c39b0ba57cc3ce1a110cea44c216f06e94", [155]],
-         ["52c1ecb0b9a5a34e8d48a6dc973330d89fd11b5860e4bc9b870fcff4782ece1a", [364]],
-         ["56702e340c20f4c16f445e128ad980e7cbbde82b48fd5f57719397b80b0fb16f", [1936]],
-         ["5dd1a541d2c55215d58bdec27e6a0c9e050abc74adc1f728077f3aa8ac614d04", [340]],
-         ["6386c90b1e3a628f24d2b66d27b23fadc7f6347dc8ac4aa9b94dad7c9f0dc0f6", [1763]],
-         ["9a8cd75f6d85eb3e702b84601b21e73c6586747f2c7ea7dadf7e9cfaf91f8586", [1937]],
-         ["9fb194063095d4190f5cadcbe756c471c77fa1741d79d6ce2d3ae826a198864a", [372]],
-         ["a03deeef17fabe50148a44d119624b08ab936fb9ad7c66fbb59f54cd16947231", [178]],
-         ["aeb5581cc464f335599b6e9b087e18742e23499d7639b4416d4850b79889ce1f", [663]],
-         ["af14d74048f926788602cbece6cf45d792a80812fa84736012ad0976da1f4637", [1313]],
-         ["af50393f2c8ae1418efcd55f60fba24fd299fecdbb9357eeb2d3c4f1a2472ed6", [579]],
-         ["b04500383e390b65dd5a120ffd18b9729ca8d6dfcb471d7a27c92d32479d1327", [578]],
-         ["b18214a1e2ab1349a8a78ceb3f1a41f0384b6acad5c908ce83266f93591b81a7", [177]],
-         ["b88e1642dbca46ad14704224c108f49b128f5314ee2d26b4e5be96cb05838a1e", [664]],
-         ["bad85ed4b553d27a8d89370a6c95b08f36c4954c660ea45b9c6033aa9827e052", [2175]],
-         ["c86a8b2cc404e4afe2f6a668e1961ddcb2cbf6b02017be6f13443988925dd2b2", [475]],
-         ["c901bbc55cf81ad5828309c325e529314fbee135b01a897743a14fa4e1a6a197", [460]],
-         ["d169e82104fe84f7ef56343837a4518374a091635f0840daca8a297d54044507", [348]],
-         ["d4bc08a50448d3df46ebf837ed260cb354b1d558670c5dbc7be95e43fbdeed86", [124]],
-         ["d60cd543ddb0f38fc6c6ee291c713b5085dab1ce1ae966a33c0b3ebd5c1cbd65", [1761]],
-         ["dd84ad62e607c5cb767b683d35be65c860d59673af74a01f947f848085898bdd", [665]],
-         ["e15aa9ef3adcf9706b7701347a2af8592c398315b4fcd0fc4ec45e03d3dcbf16", [1760]],
-         ["e2800386c13f50755afc327a36d84dd9f6143a7d797837cb610cbea646eb2448", [2001]],
-         ["ecb403f212c037633028e6b319146e138ffcba4c553e68b01b54c9916d44be5c", [927]],
-         ["ef76208e96951037bc041d4a99bb9af94f51e1a10b530d871b8508fbf5b271e9", [1506]],
-         ["f60f0b948c90989fab3b0b014127c85856e00431779b2b28827cf03fc36c4283", [1783]],
-         ["f728ec7ecfb0e03566b6668e0a1c1a19ef0d52fbb53f9633d9bb1377cc5736a7", [2100]]
+         ["06851df3b66a9557d9845fa727abfbfa8c7176f40fd0dbd3235f6a7bf6bd894d", [1055]],
+         ["0b5a6f301b3fcc7dd8723eb6f331d818e716f4ddae5a30c4730a2acf58894821", [1836]],
+         ["0b7475837749ea0d8e9d32ef741f0c2d2b5bdeae51a2a65d50a544530b9ffd3b", [2597]],
+         ["23591df5eafb50d887d8bab7687dc71983149cfc83204c2d68cb29d81cedf9f5", [345]],
+         ["3368c197578291118c8b9a5f1f263cd6c5edd5a7ba1d1060984e83967b66f013", [325]],
+         ["522c4feffb1b6d9c2164ca897cb8f6c39b0ba57cc3ce1a110cea44c216f06e94", [161]],
+         ["52c1ecb0b9a5a34e8d48a6dc973330d89fd11b5860e4bc9b870fcff4782ece1a", [596]],
+         ["56702e340c20f4c16f445e128ad980e7cbbde82b48fd5f57719397b80b0fb16f", [2768]],
+         ["5dd1a541d2c55215d58bdec27e6a0c9e050abc74adc1f728077f3aa8ac614d04", [572]],
+         ["6386c90b1e3a628f24d2b66d27b23fadc7f6347dc8ac4aa9b94dad7c9f0dc0f6", [2595]],
+         ["9a8cd75f6d85eb3e702b84601b21e73c6586747f2c7ea7dadf7e9cfaf91f8586", [2769]],
+         ["9fb194063095d4190f5cadcbe756c471c77fa1741d79d6ce2d3ae826a198864a", [604]],
+         ["a03deeef17fabe50148a44d119624b08ab936fb9ad7c66fbb59f54cd16947231", [323]],
+         ["aeb5581cc464f335599b6e9b087e18742e23499d7639b4416d4850b79889ce1f", [1058]],
+         ["af14d74048f926788602cbece6cf45d792a80812fa84736012ad0976da1f4637", [2138]],
+         ["af50393f2c8ae1418efcd55f60fba24fd299fecdbb9357eeb2d3c4f1a2472ed6", [797]],
+         ["b04500383e390b65dd5a120ffd18b9729ca8d6dfcb471d7a27c92d32479d1327", [973]],
+         ["b18214a1e2ab1349a8a78ceb3f1a41f0384b6acad5c908ce83266f93591b81a7", [322]],
+         ["b88e1642dbca46ad14704224c108f49b128f5314ee2d26b4e5be96cb05838a1e", [1059]],
+         ["bad85ed4b553d27a8d89370a6c95b08f36c4954c660ea45b9c6033aa9827e052", [3044]],
+         ["c86a8b2cc404e4afe2f6a668e1961ddcb2cbf6b02017be6f13443988925dd2b2", [666]],
+         ["c901bbc55cf81ad5828309c325e529314fbee135b01a897743a14fa4e1a6a197", [752]],
+         ["d169e82104fe84f7ef56343837a4518374a091635f0840daca8a297d54044507", [580]],
+         ["d4bc08a50448d3df46ebf837ed260cb354b1d558670c5dbc7be95e43fbdeed86", [136]],
+         ["d60cd543ddb0f38fc6c6ee291c713b5085dab1ce1ae966a33c0b3ebd5c1cbd65", [2593]],
+         ["dd84ad62e607c5cb767b683d35be65c860d59673af74a01f947f848085898bdd", [1060]],
+         ["e15aa9ef3adcf9706b7701347a2af8592c398315b4fcd0fc4ec45e03d3dcbf16", [2592]],
+         ["e2800386c13f50755afc327a36d84dd9f6143a7d797837cb610cbea646eb2448", [2848]],
+         ["ecb403f212c037633028e6b319146e138ffcba4c553e68b01b54c9916d44be5c", [1556]],
+         ["ef76208e96951037bc041d4a99bb9af94f51e1a10b530d871b8508fbf5b271e9", [2336]],
+         ["f60f0b948c90989fab3b0b014127c85856e00431779b2b28827cf03fc36c4283", [2615]],
+         ["f728ec7ecfb0e03566b6668e0a1c1a19ef0d52fbb53f9633d9bb1377cc5736a7", [2969]]
        ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["a5e1eb04ac5faf9136d11fac3b623dbdc1a837d6e49b0faf84f6f9d974469aff", [1670]]
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["42475a3d5775acc343033e87db25d789be1147c3677a238d4f3a31dd44686645", [819]],
+         ["caec18af61676943413f11597032a031319d41e0e9e0ca81a9b94833e16652a0", [1281]],
+         ["d017d8f23748a961783ebd41a8b3c6b74af34cba5f436a930767089655916d16", [1286]]
        ]}
     ],
     "src/kernel/drivers/video/s3savage/platform.c": [
@@ -26893,13 +26792,6 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
          ["eb276a523724fc57cbbdf74116ffe152ea50ff819b874cfe80a379e542b37d8d", [153]]
-       ]}
-    ],
-    "src/kernel/drivers/video/s3savage/register.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["12269452a51d3d0503a2f050fd2592a905834a8d93807985dde7e0f250cd734b", [59]],
-         ["f83b104a45142f991cfa906ba8705fac89123745c951134551b0cbe284abdfe6", [60]]
        ]}
     ],
     "src/kernel/drivers/video/s3savage/savage2d.h": [
@@ -26997,14 +26889,9 @@
        ]}
     ],
     "src/kernel/drivers/video/s3virge/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["6a0c8311be7325ff8d4c8cd5758114430771b4f9152f1844f7738a3297532a79", [43]],
-         ["fdc81ea34155b799022624c80fa095b4e808ce91f2fd7323d66132d7e4c8951a", [595]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["f586315788f389426673e8e7433bc1c4de7b9fa7a535183c2fa181a39b735578", [205]]
+         ["f586315788f389426673e8e7433bc1c4de7b9fa7a535183c2fa181a39b735578", [223]]
        ]}
     ],
     "src/kernel/drivers/video/sis/engine.c": [
@@ -27025,18 +26912,10 @@
        ]}
     ],
     "src/kernel/drivers/video/sis/register.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["244a0b29ca7fca8d20dde521ae909fcfe50923a6dc7650c2e46cf980532829cd", [414]],
-         ["250f26ac234ab0caaf567f8a7fab34dd57760861a48d07d40ffef56c947b6e7d", [296]],
-         ["2c3e86a91328cfe5b6d60aab490bb08aae65b76431b4346100cbcda64a5bd762", [415]],
-         ["439afe494bfd0b6189e577f9a289e549086394923a2fb304b95430b8c2317018", [303]],
-         ["d946d110da52469d6528f3125c90571d34259cb10e98f44eefcc015ce5d8bc2c", [410]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["47fe9074fbb400b71e667e33b111308696dc390da08041a8ac055715aa497da7", [107]],
-         ["ca37a1eb66f1cf34eade0ecd809b820ee007fd9ce0faf6f3c5fd82f2a302953a", [38]]
+         ["47fe9074fbb400b71e667e33b111308696dc390da08041a8ac055715aa497da7", [111]],
+         ["ca37a1eb66f1cf34eade0ecd809b820ee007fd9ce0faf6f3c5fd82f2a302953a", [41]]
        ]}
     ],
     "src/kernel/drivers/video/sis/sis3d.h": [
@@ -27068,20 +26947,15 @@
     "src/kernel/drivers/video/tdfx/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["dee73650e42ccd7434d48fa7545601ea06922cdaf69355ace860008913d78ac5", [330]],
-         ["ef96a8baad99aeb51ddf04696c4e53785e9e7bf288044a4178ab9bcfc0f1470f", [361]]
+         ["dee73650e42ccd7434d48fa7545601ea06922cdaf69355ace860008913d78ac5", [332]],
+         ["ef96a8baad99aeb51ddf04696c4e53785e9e7bf288044a4178ab9bcfc0f1470f", [697]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["489fc6de71e751583d2d57bfc1523fb47311774be23cc0864339a6ea74b97d43", [444]],
-         ["89442cd8178590b9d786fd3e5bfbce80cc6a10fb228f17b4c3a99586942d0b43", [216]],
-         ["aa506e64ffdbbc761dd8e1eb43f2ca13d52037cb3b2b4b9e1bca8af6df0df148", [181]],
+         ["489fc6de71e751583d2d57bfc1523fb47311774be23cc0864339a6ea74b97d43", [446]],
+         ["89442cd8178590b9d786fd3e5bfbce80cc6a10fb228f17b4c3a99586942d0b43", [218]],
+         ["aa506e64ffdbbc761dd8e1eb43f2ca13d52037cb3b2b4b9e1bca8af6df0df148", [183]],
          ["bad356a6f2d973d1b634e8559df9c737b8488a13e1c8d9929b82b7e2d65aeda9", [14]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["29a4c73d096ae3aeb03e1e567c350282cfd5c9f1a3093319d6068ff9fe01c39c", [589]],
-         ["f008fcdff0cf8b1dc4ce53fc5c7bb1439545afaa0e383489b6962189a5ad7408", [876]]
        ]}
     ],
     "src/kernel/drivers/video/tdfx/engine.h": [
@@ -27192,14 +27066,10 @@
        ]}
     ],
     "src/kernel/drivers/video/trident/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["b51daafb2181238634a3ee4266e22218ebe213123cfc0856f873c5357e12cefd", [35]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["67259033c0a1526c67999e2e6dab754218eb45a177ddffe031639b99d877f6a8", [273]],
-         ["cfb9e64536609e6e04412a18dd2b2a84dc3b197be796e69fd50ae2625e6daf1d", [40]]
+         ["67259033c0a1526c67999e2e6dab754218eb45a177ddffe031639b99d877f6a8", [276]],
+         ["cfb9e64536609e6e04412a18dd2b2a84dc3b197be796e69fd50ae2625e6daf1d", [43]]
        ]}
     ],
     "src/kernel/drivers/video/trident/engine.c": [
@@ -27209,15 +27079,9 @@
        ]}
     ],
     "src/kernel/drivers/video/unichrome/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["09590b8930fcbfe61992634c4a3093c77260a869a22339be9e0b0426a777cb2d", [450]],
-         ["824b5a9f2835dad864e2b71e3f38ac91d86fb6e67aeaf226b543dd9ebc129144", [42]],
-         ["9ae31b74f811f376c82925394a812390c0feded19dd78cde198fcc9e673a06cf", [43]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["db529ba74ade13ab116139210383cdd9131bb4579b3ba3ea257fd076da53ee95", [48]]
+         ["db529ba74ade13ab116139210383cdd9131bb4579b3ba3ea257fd076da53ee95", [51]]
        ]}
     ],
     "src/kernel/drivers/video/unichrome/engine.c": [
@@ -27304,14 +27168,9 @@
        ]}
     ],
     "src/kernel/drivers/video/vmwaresvga/driver.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["45f23a4edd97137ef2a50ce1fad1068af2755ca0ecdeff541fb4f72e4eadb19c", [29]],
-         ["bcfba4ae26524fab28faaddea8578e6f7b398bb018e987964bdd1cb6a4e292d0", [30]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["ff5bfe90892275a5e5cf558b35219e114a64f1fd4789f1d473b96558c6c987f3", [35]]
+         ["ff5bfe90892275a5e5cf558b35219e114a64f1fd4789f1d473b96558c6c987f3", [39]]
        ]}
     ],
     "src/kernel/drivers/video/vmwaresvga/svga_reg.h": [
@@ -27504,29 +27363,25 @@
        ]}
     ],
     "src/kernel/fs/mount.c": [
-      {"action": "move", "folders": ["SYSTEM"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["406771e14a54f36e9505b8a97138985574e8237c2ad884cce877bf7ced3b58be", [1760]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["011893036976834794b9ac57baa602ef0ba1f56b885016caba43b1c58d085139", [2169]],
-         ["112c7a10fc6ea202d4be2e48bfc7c6f0ee3d2addb3d02cc215e56ee545107ebb", [1073]],
-         ["12ffe48c39ca0ca0a7ac846331221167d01959d467e363d3454a0993b13c247f", [2671]],
-         ["1a05249b124ec997bd226a21f683167cb1840f889db289bd28c15ef1c4189300", [2512]],
-         ["5b806460f5a2b7aaa8755cea798ead534cfd02f06112e3e43fcd3f4b7cd63e69", [2515]],
-         ["6fb7065028da62ad2360920745faffd69b40c38b98ddf0331d9e6c36dfedd848", [2494]],
-         ["81394888b8bbe00547b67e0cca15dc936c16e22c8b1633d151b1bb26f0a36fb3", [2579]],
-         ["fcb225651ca3336ec8aa9e9e4304c95faad497003a05ae17cf4b5d54402a87d7", [1443]]
+         ["011893036976834794b9ac57baa602ef0ba1f56b885016caba43b1c58d085139", [2333]],
+         ["112c7a10fc6ea202d4be2e48bfc7c6f0ee3d2addb3d02cc215e56ee545107ebb", [1104]],
+         ["12ffe48c39ca0ca0a7ac846331221167d01959d467e363d3454a0993b13c247f", [2884]],
+         ["1a05249b124ec997bd226a21f683167cb1840f889db289bd28c15ef1c4189300", [2699]],
+         ["5b806460f5a2b7aaa8755cea798ead534cfd02f06112e3e43fcd3f4b7cd63e69", [2717]],
+         ["6fb7065028da62ad2360920745faffd69b40c38b98ddf0331d9e6c36dfedd848", [2694]],
+         ["81394888b8bbe00547b67e0cca15dc936c16e22c8b1633d151b1bb26f0a36fb3", [2783]],
+         ["fcb225651ca3336ec8aa9e9e4304c95faad497003a05ae17cf4b5d54402a87d7", [1558]]
        ]},
       {"action": "view", "folders": ["SYSTEM"],
        "reason": "Kernel resolver, policy or update-rule code that serves a compatibility spelling through the layout-1 view table, or recognises its backing directory by resolved object (fx-layout R3-2, R3-8); layout 0 keeps the literal.", "hits": [
-         ["6aaa7d54f2a50484e42f702e46ee275458fbda57f47a51f8b3c9f13808b1d344", [1427]],
-         ["e27b7a5893ea32dc2c33d0219141c7f3a18fa40a784a2acdaa067f1c403985b5", [1426]]
+         ["6aaa7d54f2a50484e42f702e46ee275458fbda57f47a51f8b3c9f13808b1d344", [1459]],
+         ["e27b7a5893ea32dc2c33d0219141c7f3a18fa40a784a2acdaa067f1c403985b5", [1458]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Storage-writer scheduling comment describes startup admission, not a Startup folder path.", "hits": [
-         ["eccbf7b81050df719f6f57a929d5eae95869d5a6a1632101d9f5dedcc71399a3", [2563]]
+         ["eccbf7b81050df719f6f57a929d5eae95869d5a6a1632101d9f5dedcc71399a3", [2767]]
        ]}
     ],
     "src/kernel/fs/native_activation.c": [
@@ -28377,24 +28232,16 @@
     "src/kernel/fs/network_runtime.c": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["1082a79047f91fc11904fe0e1b39904a388fc3cb7222f7cc1252fe57002d8fab", [63]],
-         ["3aff46ac4c1c7b6c9a8f74bc89ff39a98beefe6b48fe7f7360a7eb201413e23e", [62]],
-         ["63a26c97f71a4951abd2e6928de550d7bcb3e15aa1bfe00cbe1e5fd351f0ce45", [41]],
-         ["73a4a13acdc02acf8ee68bbeb5879145cefe223e182856754b8bf04d760eb775", [125]],
-         ["d3991fa3cef89dbab9efa7dbb0edd97d636a5c7fdbb6939caf41c6c20106c3d1", [178]],
-         ["e91918d8c46f9580cdb0cf43422272cdc702e4aa74e9d4fb9f4317c822f5a693", [16]]
+         ["1082a79047f91fc11904fe0e1b39904a388fc3cb7222f7cc1252fe57002d8fab", [84]],
+         ["3aff46ac4c1c7b6c9a8f74bc89ff39a98beefe6b48fe7f7360a7eb201413e23e", [83]],
+         ["63a26c97f71a4951abd2e6928de550d7bcb3e15aa1bfe00cbe1e5fd351f0ce45", [62]],
+         ["73a4a13acdc02acf8ee68bbeb5879145cefe223e182856754b8bf04d760eb775", [148]],
+         ["d3991fa3cef89dbab9efa7dbb0edd97d636a5c7fdbb6939caf41c6c20106c3d1", [220]],
+         ["e91918d8c46f9580cdb0cf43422272cdc702e4aa74e9d4fb9f4317c822f5a693", [17]]
        ]},
       {"action": "move", "folders": ["SECURITY"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["b7b79002724514e7ebe383bd612059412aa2a2c11288ca9147fcf46c4216f81b", [93]],
-         ["f511850bda814c94d6ec5a0ed01362f39d085efb598ed6b8fc2891a39de3f1b2", [88]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["13480c46032a7c17ba7940acb0373090b552576047cc88bff8826e05605b6f3b", [339]],
-         ["37e1649dca2c8c494696b5ee6ec31f54aaffcbe0935d9ad47ae9bce6de89d510", [355]],
-         ["424940d531fc3c66ddb9423290a60c72067009e6569edf48a204bfb3f8411101", [345]],
-         ["a552f5dd3efd976d27cac5f20d4ce063df322b7bdae68db7758cd0d61fad306e", [346]]
+         ["f511850bda814c94d6ec5a0ed01362f39d085efb598ed6b8fc2891a39de3f1b2", [109]]
        ]}
     ],
     "src/kernel/fs/owner.c": [
@@ -28717,33 +28564,28 @@
     "src/kernel/fs/shell_links.c": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["4a1b61bbaea2f622873e5d5340f5251d7f3ed70724ae096c792c8e9325ce89c1", [74]]
-       ]},
-      {"action": "move", "folders": ["ASSETS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["9701987f621087666af5d05f1554ee02abe63f23e28b1eab16b2c48313211080", [10]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["9ef36bb2663b078be1fe78bacaf02e9d15de0d80d63dce3aad15c3c7391bc615", [11]]
+         ["4a1b61bbaea2f622873e5d5340f5251d7f3ed70724ae096c792c8e9325ce89c1", [84]]
        ]},
       {"action": "move", "folders": ["SYSTEM", "UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["1ebeee150b7536ee35249cd3570706361c59eef1ea19b87c126377b85ad7c40f", [12]],
-         ["4747092327e917e279efe88fc60f55a7b2cf9e15696fb2258d3c54a3e4253791", [185]],
-         ["a738026464d3f3cdedd2aae9f8cb475ef3c596fc2d660e9a0bb88cf07cd96632", [72]],
+         ["4747092327e917e279efe88fc60f55a7b2cf9e15696fb2258d3c54a3e4253791", [195]],
+         ["a738026464d3f3cdedd2aae9f8cb475ef3c596fc2d660e9a0bb88cf07cd96632", [82]],
          ["a8de683f7b98a4be13f89d187b18c7bad577cbd6ff282beeba86fe8523d26994", [4]],
-         ["f7f6b315e684cd4faa95774e2be8491e94f241906ea209caf68818a83238ced7", [226]]
+         ["f7f6b315e684cd4faa95774e2be8491e94f241906ea209caf68818a83238ced7", [236]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["bff0935e7366d599108a119802cda322b5ab1a6993535fe3f25564c45c4597d3", [73]],
-         ["f83268402f29deadb61b7a858f20be73c6c0022d41e2a955e0226cac01886e0b", [68]]
+         ["bff0935e7366d599108a119802cda322b5ab1a6993535fe3f25564c45c4597d3", [83]],
+         ["f83268402f29deadb61b7a858f20be73c6c0022d41e2a955e0226cac01886e0b", [78]]
        ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["7a4a847b15ad2cfa0c7d2f40d1e6590d686d8f95bfa8f563410290d5d4d4cc3b", [169]],
-         ["ebcb47b88dc18c36cf333efb0e5ba46cab21f048932be5f7096659ab7fd8e752", [76]]
+         ["7a4a847b15ad2cfa0c7d2f40d1e6590d686d8f95bfa8f563410290d5d4d4cc3b", [179]],
+         ["ebcb47b88dc18c36cf333efb0e5ba46cab21f048932be5f7096659ab7fd8e752", [86]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["785d10569946e55b9db6093a46a62ce419f1fa5c7b97e21f602b434c91924a93", [267]]
        ]}
     ],
     "src/kernel/fs/shell_links.h": [
@@ -28782,50 +28624,40 @@
     "src/kernel/fs/sysvc.c": [
       {"action": "move", "folders": ["LOGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["268d62f9bce775fcd42af9d777a1b00c9311f639be6dc88d168e6374a007ba71", [31]],
-         ["64f5dd93891629a8c88494538bf17c18257d09ce5464e22d06bfa3ffddb838c1", [436]],
+         ["268d62f9bce775fcd42af9d777a1b00c9311f639be6dc88d168e6374a007ba71", [32]],
          ["6faa5bb3777a1ef80bc09051847a0ebfce766582695a1c1681db9ab5023557ec", [9]]
        ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["3be1ee8927f695f6e9def08b8592dfb127e648fcd8f5c5de2d23d87ce6d4e7b9", [115]],
-         ["bd1890f065ef89f0a15c09dcade525e9ef5c004d457618b6d8e76f52f0215b72", [343]]
+         ["3be1ee8927f695f6e9def08b8592dfb127e648fcd8f5c5de2d23d87ce6d4e7b9", [122]],
+         ["bd1890f065ef89f0a15c09dcade525e9ef5c004d457618b6d8e76f52f0215b72", [350]]
        ]},
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["679316bf93d82e000b86eccbffe09a617733855e58d93c410e35a79ddb4fb480", [275]]
+         ["679316bf93d82e000b86eccbffe09a617733855e58d93c410e35a79ddb4fb480", [282]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["f6c49a1c8af951e51e9140668e4cbac03837e0fc71b696c4ea2548672a48a679", [13]]
+       ]},
+      {"action": "reference", "folders": ["LOGS"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["d65fd407c50b7b1701652789f6ea9b9e82c9e0682d4b82d87b0cce74fe8338f4", [443]]
        ]}
     ],
     "src/kernel/fs/sysvc.h": [
-      {"action": "move", "folders": ["DRIVERS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["25aaf6ae413dfdacd7b5bddf6b718748444bab84d10850a0c1fcb54d6d5c1cfd", [23]]
-       ]},
       {"action": "move", "folders": ["LOGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["118a6ade2963ebb7bfc6b0469827ac230a09d593a81038a24c6f43fb688d080a", [73]],
-         ["2941f453f734d43c17bd019ece2473c0018e000c0fa9438b9c2ae6eb1df42dff", [20]],
-         ["45b1601b8232ce12e484ff5ea4a051ae03f6a1794a3afa638ffa78b2bc08ec8a", [19]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["30fb72e9f01b8a44373e575a7401291b1a0740f7174fc8c6f28740a1c6f7215f", [77]],
-         ["590645542ef5cc410646ae237977c68df14425c877a726afe7d91702a7bb74bf", [62]],
-         ["6630ab6cd3d3eec644c9dc08a1b8f1a5c7dbf33b3b87d6a324356e7d84733d0b", [63]],
-         ["c08d216e96b99206e78b0b1b09464f3604e31ece38781e286f134b58f9ebec01", [78]]
+         ["118a6ade2963ebb7bfc6b0469827ac230a09d593a81038a24c6f43fb688d080a", [78]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["848f52a6fc02d83b6d1e6cfefdb2342be379266b5e5f62cc011cd0e9ffae16c3", [22]],
-         ["b6997499be408bf340657f45faecfa95455387aa0d865c5c40c9863238addd23", [61]]
+         ["848f52a6fc02d83b6d1e6cfefdb2342be379266b5e5f62cc011cd0e9ffae16c3", [28]],
+         ["b6997499be408bf340657f45faecfa95455387aa0d865c5c40c9863238addd23", [66]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["8c363a5820bfe1e2edcf44d7f93cf8d4738e6f6ee1ab0307379a4d386a74c5c3", [21]]
+         ["8c363a5820bfe1e2edcf44d7f93cf8d4738e6f6ee1ab0307379a4d386a74c5c3", [27]]
        ]}
     ],
     "src/kernel/fs/sysvc_drivers.c": [
@@ -28835,27 +28667,21 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["a09cb5048415c64be504b8bad689c126624062dfb91b5b8e1f0699b483b9ffe1", [296]]
+         ["a09cb5048415c64be504b8bad689c126624062dfb91b5b8e1f0699b483b9ffe1", [297]]
        ]}
     ],
     "src/kernel/fs/sysvc_jobs.c": [
       {"action": "move", "folders": ["DOS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["4b24a9a07e7df94305a664eaa1cb897fe07ba0cf8d84fe56ffc810c69b66ed29", [164]],
-         ["cbd77eafcd7f843842ad9bd300738b3b093212456ef5b11515b341ae0f81478c", [170]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["abb64342b0b229e148ab548f4ae4beb66185566f08f0621c1a34f3f8e98364ee", [212]],
-         ["fdbe5fd8af6a21e1fc56ed45aed337f965ed92694be945868abc03fb8e4d5151", [198]]
+         ["cbd77eafcd7f843842ad9bd300738b3b093212456ef5b11515b341ae0f81478c", [179]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["32fd42cf4556da8259007ee1945e54c760457604e8a59518ebd899de7785e760", [92]],
+         ["32fd42cf4556da8259007ee1945e54c760457604e8a59518ebd899de7785e760", [93]],
          ["6f9cd4009fac58e7d0eb079a8ee8d313cb566766346b480f74ee86ce8e9fde4f", [7]],
-         ["ae31d48ebe080194039332a9871fc2ef8fd86229aa0b753c620847d340695e17", [97]],
-         ["cac8f0ff19b14cc8824b27bc72626fc241ac9aa0e62a3f4bf5c2dde402ad1227", [124]],
-         ["b5fbe85b5764c3b5dbabdc49a43273d0b94563e957bc5d9f1e39e5a47aefc39f", [230]]
+         ["ae31d48ebe080194039332a9871fc2ef8fd86229aa0b753c620847d340695e17", [98]],
+         ["cac8f0ff19b14cc8824b27bc72626fc241ac9aa0e62a3f4bf5c2dde402ad1227", [125]],
+         ["b5fbe85b5764c3b5dbabdc49a43273d0b94563e957bc5d9f1e39e5a47aefc39f", [243]]
        ]}
     ],
     "src/kernel/fs/update.c": [
@@ -28888,9 +28714,9 @@
     "src/kernel/fs/update_boot.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["8bf5e4e9e62191f9c61de60da3d4dd99cd4038d6a643fb1475e3aa1edbe75621", [238]],
-         ["ba6a232544274877016ecd574180bf0874255138c51d4855e67f235c58135394", [231]],
-         ["c3de7b17ff7bfb9e3b3d2fabfe3afdb6123f605367563ed7641e425f57ef3d6a", [243]]
+         ["8bf5e4e9e62191f9c61de60da3d4dd99cd4038d6a643fb1475e3aa1edbe75621", [268]],
+         ["ba6a232544274877016ecd574180bf0874255138c51d4855e67f235c58135394", [261]],
+         ["c3de7b17ff7bfb9e3b3d2fabfe3afdb6123f605367563ed7641e425f57ef3d6a", [273]]
        ]},
       {"action": "retain", "folders": ["COMPAT_WINDOWS"],
        "reason": "Format, bootstrap or identity spelling remains valid; physical backing may use the listed native folder ID.", "hits": [
@@ -28898,7 +28724,11 @@
        ]},
       {"action": "retain", "folders": ["SYSTEM"],
        "reason": "Migration executor and planner (fx-layout-exec): physical paths of the bootstrap anchor, of the plan map and of the run records, used only inside the exclusive maintenance window before any view is bound.", "hits": [
-         ["80fea272e1ed92546cf0106dd26888fa73525bfea16c297e01372ae75c807ead", [80]]
+         ["80fea272e1ed92546cf0106dd26888fa73525bfea16c297e01372ae75c807ead", [85]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["e2df3be76aaf77fce860afae796c0d5d3720c8802ebc86cbbabcd9c675906af1", [59]]
        ]}
     ],
     "src/kernel/fs/update_manifest.c": [
@@ -29235,15 +29065,17 @@
        ]}
     ],
     "src/kernel/include/ciuki/bootlog.h": [
-      {"action": "move", "folders": ["LOGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["3d1b3aa6b9538c98d924c56cd6cdd2b9fb454581ad9a0aa62dcd04ce985bcebd", [44]],
-         ["4765b7200244d3119dc7e0fd55687723473201609d30c26b5e76fe42872cf0b3", [42]],
-         ["aeae2b5bcffb992a4d6210697c23c42e97cda20539a9e44dfe01f92fbad03dec", [43]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["8edc3fc7b66ee9eeffd746e51e6a9157dc4166e46524da94378dd56be2e87b34", [33]]
+         ["8edc3fc7b66ee9eeffd746e51e6a9157dc4166e46524da94378dd56be2e87b34", [34]]
+       ]},
+      {"action": "reference", "folders": ["LOGS"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["b4a1971f6963535719165a01a2daec33999ec3f05dd55aa06b125399f15add82", [45]]
+       ]},
+      {"action": "reference", "folders": ["LOGS"],
+       "reason": "Folder-ID helper (src/kernel/include/ciuki/folder_path.h, fx-folderids): the line names the machine folder by its ID or is vocabulary around the helper call, not a literal location.", "hits": [
+         ["5ad400465a8949d5d0fd8028930d2f3eaf253b8737793c64553dd47c8b809801", [44]]
        ]}
     ],
     "src/kernel/include/ciuki/bootstat.h": [
@@ -29298,17 +29130,12 @@
        ]}
     ],
     "src/kernel/include/ciuki/display_driver.h": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["4ad8671350da663f087a7eb94e9b33b0469371c51ee9514aa013eae373c3c6ae", [111]],
-         ["b580a82023b966e04249a9d4118e5cfc315968363e623e685573c93890f7ea0b", [186]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["07858590c01c7b7a5bde58f9c3af4385c8c0718f9420eff8950ab94cefd4602f", [85]],
-         ["126d705acdfa29e26563f9d61fb140dec0c24c2bb34effc7dd3c214fb98ab119", [42]],
-         ["ee1f8d0a578a41a986c205325358d7ede621de0f57b66fbd0204697e86fb6fa5", [21]],
-         ["f2dc2b21c2b4fa6dfd1465ebe1865fb4c23a64ab44fbbe4ad1888a2415032e37", [35]]
+         ["07858590c01c7b7a5bde58f9c3af4385c8c0718f9420eff8950ab94cefd4602f", [110]],
+         ["126d705acdfa29e26563f9d61fb140dec0c24c2bb34effc7dd3c214fb98ab119", [45]],
+         ["ee1f8d0a578a41a986c205325358d7ede621de0f57b66fbd0204697e86fb6fa5", [24]],
+         ["f2dc2b21c2b4fa6dfd1465ebe1865fb4c23a64ab44fbbe4ad1888a2415032e37", [38]]
        ]}
     ],
     "src/kernel/include/ciuki/dos_video_modes.h": [
@@ -29428,12 +29255,6 @@
          ["e672bfbfa43824058b8dec2f15c49578c2644b30c59f39fe5b372b3be970ce9f", [59]]
        ]}
     ],
-    "src/kernel/include/ciuki/ipx_config.h": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["05f9b6a21afee023ddd58aa4d8e6e8ed67e658768988480206a3e13197979c93", [8]]
-       ]}
-    ],
     "src/kernel/include/ciuki/kernel.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -29451,16 +29272,12 @@
     "src/kernel/include/ciuki/netlog.h": [
       {"action": "move", "folders": ["LOGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["18e21f0ec0b8a4db4940d25fac390be7bd2c859473423b25061ad8d58d5054b1", [104]],
-         ["9178ef4ae66335fa534deac6a421d4513fbf71cf7b291ffc4d62eefd18e25ae6", [56]]
+         ["18e21f0ec0b8a4db4940d25fac390be7bd2c859473423b25061ad8d58d5054b1", [105]],
+         ["9178ef4ae66335fa534deac6a421d4513fbf71cf7b291ffc4d62eefd18e25ae6", [57]]
        ]},
       {"action": "move", "folders": ["LOGS", "SYSTEM", "USERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["c7be29a37341b073883d6045d33f164985114c800888a314ef09f8cadc935b85", [63]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["bdf1bca9ad12b65c724e6b343426b1088e75959a83170f85ca622d4aa87519f8", [32]]
+         ["c7be29a37341b073883d6045d33f164985114c800888a314ef09f8cadc935b85", [64]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -29577,28 +29394,24 @@
     "src/kernel/include/ciuki/selftest.h": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["8bc6d81c8d53196d44dc216de046dff3166c5320bcafc9d1cf8d837dc75526b0", [99]]
-       ]},
-      {"action": "move", "folders": ["LOGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["204ae1becebd23744083566cbd382ffe4a67dd6e22152cfe6e6d8175c676cf7f", [22]]
+         ["8bc6d81c8d53196d44dc216de046dff3166c5320bcafc9d1cf8d837dc75526b0", [100]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["098241455cb5ddaa2370662ee945dceb2f831a4a589182168c19ad03d64022d5", [189]],
-         ["113cf939b299a858699fb58ba6f76f2eb514787609d05d1cd95db5273c9aaf0f", [142]],
-         ["1a9e4fa55f87dcc076bbc3bda68fc39e5a3f52578caf27fdd8205d1d00a7b98a", [105]],
-         ["1ae1f7c2ac35cd36e0387237322c515f2e3be7c2d25f2aad88d90edbe884ea56", [104]],
-         ["53646db9f30bf1f79a269dc29c527c43028b1002259324ac2f7f733215e13e54", [190]],
-         ["5ef5ca3f37b976123686548e3d1810e250ac0a56d03180ab498a4da6b3f2422b", [98]],
-         ["73b13ecff4df9714d7ac24e7cfaff724132b1fb6419d3c2c01f0ba5534d01e19", [93]],
-         ["86860a2a77f56bb70e119ef5dc959daf888d719ec3270d51cd810348741afdde", [191]],
-         ["8a1d46f3cedc956047c3cb62f990f848b7b3409909ba951ca988813b3182ea88", [90]],
-         ["acf688f3f68889e54032fa8e96998b68fbf7bc3f38e053ababb56f224bc9eae7", [143]],
-         ["b34340a2a875425d93ffa9534eba4f14a98466e0f04a5cdcd3b61b24844bf09c", [108]],
-         ["b3f36b1834607b7020903e9b01b6d14a232917e00e0728d3fcb5aedd77096a04", [128]],
-         ["ba1d14b42ecf22d4e39eb83891e673a9d439b55c141c7ac35d9ff6d2c53c2cb3", [113]],
-         ["eb7ec7d83bef59009cb0e357fe05898548068b678b8c7e725a240cbd78b056cf", [106]]
+         ["098241455cb5ddaa2370662ee945dceb2f831a4a589182168c19ad03d64022d5", [209]],
+         ["113cf939b299a858699fb58ba6f76f2eb514787609d05d1cd95db5273c9aaf0f", [162]],
+         ["1a9e4fa55f87dcc076bbc3bda68fc39e5a3f52578caf27fdd8205d1d00a7b98a", [106]],
+         ["1ae1f7c2ac35cd36e0387237322c515f2e3be7c2d25f2aad88d90edbe884ea56", [105]],
+         ["53646db9f30bf1f79a269dc29c527c43028b1002259324ac2f7f733215e13e54", [210]],
+         ["5ef5ca3f37b976123686548e3d1810e250ac0a56d03180ab498a4da6b3f2422b", [99]],
+         ["73b13ecff4df9714d7ac24e7cfaff724132b1fb6419d3c2c01f0ba5534d01e19", [94]],
+         ["86860a2a77f56bb70e119ef5dc959daf888d719ec3270d51cd810348741afdde", [211]],
+         ["8a1d46f3cedc956047c3cb62f990f848b7b3409909ba951ca988813b3182ea88", [91]],
+         ["acf688f3f68889e54032fa8e96998b68fbf7bc3f38e053ababb56f224bc9eae7", [163]],
+         ["b34340a2a875425d93ffa9534eba4f14a98466e0f04a5cdcd3b61b24844bf09c", [109]],
+         ["b3f36b1834607b7020903e9b01b6d14a232917e00e0728d3fcb5aedd77096a04", [129]],
+         ["ba1d14b42ecf22d4e39eb83891e673a9d439b55c141c7ac35d9ff6d2c53c2cb3", [114]],
+         ["eb7ec7d83bef59009cb0e357fe05898548068b678b8c7e725a240cbd78b056cf", [107]]
        ]}
     ],
     "src/kernel/include/ciuki/setup_mode.h": [
@@ -29644,20 +29457,24 @@
     "src/kernel/include/ciuki/system_settings.h": [
       {"action": "move", "folders": ["SERVICES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["432ddd29176b153f4321d7ee9eaa0dd0bb32a900976c8b539a482f1ad58a70a5", [99]]
+         ["432ddd29176b153f4321d7ee9eaa0dd0bb32a900976c8b539a482f1ad58a70a5", [101]]
        ]},
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["b36a07f33e54cbd36543f41f8ad29e29b0aba1529bacce9783d8de090217e022", [117]],
-         ["d11e91d881ede2e20b49f0e13de5c45e1668830290b541c740d34dc7caa4a866", [9]]
+         ["d11e91d881ede2e20b49f0e13de5c45e1668830290b541c740d34dc7caa4a866", [11]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["f0f558f10b2d1c0ea5fc6cfa9442abf8d1eeae0a43c813d425f39c2ba7d1c10d", [8]]
+         ["f0f558f10b2d1c0ea5fc6cfa9442abf8d1eeae0a43c813d425f39c2ba7d1c10d", [10]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["2c69b64cf9191743e5b5f505d1f4e1ee53cebbfb3b48470254256b60bd9e7a5d", [11]]
+         ["2c69b64cf9191743e5b5f505d1f4e1ee53cebbfb3b48470254256b60bd9e7a5d", [13]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["77178168ef6f17872d24a2f7d0a2b389b944a56104e09745cf624cae508d0173", [204]],
+         ["b3cfede64cc0520946f86943e76976aa2985969fac77160062edce28538cd281", [205]]
        ]}
     ],
     "src/kernel/include/ciuki/task.h": [
@@ -29695,47 +29512,46 @@
     "src/kernel/include/ciuki/update.h": [
       {"action": "move", "folders": ["DOS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["380d1120b233eb07a5a0f71818114dfc7ad0d90cef6538da4b7c6c48591cdee0", [169]]
+         ["380d1120b233eb07a5a0f71818114dfc7ad0d90cef6538da4b7c6c48591cdee0", [185]]
        ]},
       {"action": "move", "folders": ["ROLLBACK"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["b187b18b58493029c05e9dfc633d970957875d39fa98e4f1ee347f4230ac61e0", [156]],
-         ["ede0f965a21764faa174bc76fc6bd370435dbdd12d833b8dd2a1893f7401f9b8", [131]]
+         ["b187b18b58493029c05e9dfc633d970957875d39fa98e4f1ee347f4230ac61e0", [165]],
+         ["ede0f965a21764faa174bc76fc6bd370435dbdd12d833b8dd2a1893f7401f9b8", [136]]
        ]},
       {"action": "move", "folders": ["ROLLBACK", "SYSTEM", "UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["8562cb3e744f1719dcf37c7731b1591d4b1f1a97611e73ad4c04a4d5d3961f52", [130]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["2dc6612aba949c5cf432594e55f480984256892037e4f63be48d4a6e00bedb2b", [177]],
-         ["a280ed1cf92e12de02ecffbe5c1d6bfb7bba50f83bc5d538d662cbb10d8fa2a1", [178]]
+         ["8562cb3e744f1719dcf37c7731b1591d4b1f1a97611e73ad4c04a4d5d3961f52", [135]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["08da162d4b8c21e5cc9abdd5e970518beb2258e93b04d568ca19ca8c3bfc3d9c", [51]],
-         ["155ba6e1746a0ff52bbeaccd9b7d24ee70379b72465d4205ce53d52352a8daeb", [132]],
-         ["c5bf5172bb298b780e124b54c4a92c62ca6ae39c329f0f661fb65ea0dc66dd04", [175]],
-         ["fb271866277a2f997c5c732e9f55c2034fc75a21dc99c49fecccacf6c6a99f06", [136]]
+         ["08da162d4b8c21e5cc9abdd5e970518beb2258e93b04d568ca19ca8c3bfc3d9c", [54]],
+         ["155ba6e1746a0ff52bbeaccd9b7d24ee70379b72465d4205ce53d52352a8daeb", [137]],
+         ["c5bf5172bb298b780e124b54c4a92c62ca6ae39c329f0f661fb65ea0dc66dd04", [191]],
+         ["fb271866277a2f997c5c732e9f55c2034fc75a21dc99c49fecccacf6c6a99f06", [141]]
        ]},
       {"action": "move", "folders": ["SYSTEM", "UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["00c8945c71256dc41aa516f8b9b442c4cf329267017007536f1021b55a4f2bfc", [124]],
+         ["00c8945c71256dc41aa516f8b9b442c4cf329267017007536f1021b55a4f2bfc", [128]],
          ["2336ea4f59223946d18835956b23e7a16298e9e4d3b554e7f411a6d4f8ea0180", [132]],
-         ["2a46b205e6c6032c9dcaa07eb4b1d1894a2baee65245420f12e953ea6cc521d0", [72]]
+         ["2a46b205e6c6032c9dcaa07eb4b1d1894a2baee65245420f12e953ea6cc521d0", [76]]
        ]},
       {"action": "move", "folders": ["UPDATE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["29af68d110f7e1ad5c9507637dc3c9bbd8071f0439f39b34332a752a3f8bc06c", [126]],
-         ["97df94e0e2fd308e4753152c9866bd3fbc65ebcd8927cb650a9ab855184d5cf9", [127]],
-         ["b39fa0fa3caf7f4be13463c77ff63b4e4d281337672e8acbbd802d1962b90f01", [129]],
-         ["cd3c27f8916dc63b95e358bcf4dc1d272b49e80b687ff49c96baf4e95124eff0", [128]],
-         ["e9633d2e2be5d97e5f2f0e0a091b24b9bcc63c5366e2f859077554fb6b00b9b8", [125]]
+         ["29af68d110f7e1ad5c9507637dc3c9bbd8071f0439f39b34332a752a3f8bc06c", [130]],
+         ["97df94e0e2fd308e4753152c9866bd3fbc65ebcd8927cb650a9ab855184d5cf9", [131]],
+         ["b39fa0fa3caf7f4be13463c77ff63b4e4d281337672e8acbbd802d1962b90f01", [134]],
+         ["cd3c27f8916dc63b95e358bcf4dc1d272b49e80b687ff49c96baf4e95124eff0", [133]],
+         ["e9633d2e2be5d97e5f2f0e0a091b24b9bcc63c5366e2f859077554fb6b00b9b8", [129]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["bbf89b41249f998233b5567d5cce6ce3ac10225943637959dd04da083dd35d68", [182]],
+         ["bbf89b41249f998233b5567d5cce6ce3ac10225943637959dd04da083dd35d68", [200]],
          ["c5707a30cc9dfe5986a0a1c979bb2b4c2ff0a098a77b48782b42744d2f321366", [161]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["0271b54c9a5b2cc39c6f044978e61741e64bfeb9b5fd75a9d90e472761578348", [195]]
        ]}
     ],
     "src/kernel/include/ciuki/usb.h": [
@@ -29851,10 +29667,6 @@
        ]}
     ],
     "src/kernel/ndis/package_kernel.c": [
-      {"action": "move", "folders": ["DRIVERS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["585b232226b53406c70eba5c4cbb3de4a4783835972f673d21c370359f913f97", [51]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [10]]
@@ -29868,13 +29680,6 @@
          ["ce8131744d4e740991099cde178fb32fc6267d4919b59aa02344fc63982237dc", [13]],
          ["db5fe47ab76da917cc90cc10662cbce34c8d9b0a7b11c1c02e8658e2d8d09124", [32]],
          ["f10563f2166557aab6992bed345dc9f14f78e476cec6ca30b01bd6c852f7f890", [7]]
-       ]}
-    ],
-    "src/kernel/net/bridge_identity.c": [
-      {"action": "move", "folders": ["SYSTEM"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["0d06e24429d93f12ad79520a2166ea1382a7822303d5d0a1c4818f949de04f1b", [8]],
-         ["3550c3fa30aafb7ac8e9c47381da56dbbe44ccd03c7f5dbc19fbf3dffbdd584e", [7]]
        ]}
     ],
     "src/kernel/net/lwip/README.md": [
@@ -29962,23 +29767,14 @@
          ["d358523c66d2e2dd0d56218d0f8ef9268adf9b7b6d1bb7ca3d188e94707a8057", [459]]
        ]}
     ],
-    "src/kernel/net/network_tcp.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["f65f6f1fdf44caf53d054580d7860b48c002a4b795a60968b50f85efc91f73b8", [92]],
-         ["f884dc4c0f6b6718680df8f3102cc4611e204211b6ec4abdab79bfd610d8b086", [89]]
-       ]}
-    ],
     "src/kernel/net/settings.c": [
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["ac9d64c7305d1b678598f046d6fa83d07b9267dc783a9e1fe04ff2b3beb286e1", [50]]
+         ["ac9d64c7305d1b678598f046d6fa83d07b9267dc783a9e1fe04ff2b3beb286e1", [51]]
        ]},
-      {"action": "move", "folders": ["SYSTEM"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["c14beed4d2949e321b00c7c028ef3ea42f9cc8403f63325a0bbecec277715f5b", [116]],
-         ["cbbfd3216b0837c8ad6f860a8f835b5917b34bdbbe1d8135203c41d9929fd0f4", [172]],
-         ["fecfaacec7794a6e96c62200ff29fbb365c5f2617cbcd845f537f0736edf7c53", [162]]
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["31cfafacc56034328b9502ca8c6b71bf39c4abb7f9234db29b99aac3a415a736", [169]]
        ]}
     ],
     "src/kernel/probes/dos_title_model.h": [
@@ -30344,15 +30140,15 @@
     "src/kernel/probes/fat_probes.c": [
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["656837bcc8a9936f3e7e2fcbda834be6528c76721ba8776e71c30bf8694c350f", [193]]
+         ["656837bcc8a9936f3e7e2fcbda834be6528c76721ba8776e71c30bf8694c350f", [200]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["2f8b3e1b9e5dc84bb66abf9cb0ee1428d0c2b13fc4b78416347c24a9eadea725", [650]],
-         ["6a07400f9230f286fe3deb73f06c716b729bcefd32e89fd78d0af02dd71d8fad", [356]],
-         ["8ddead89187bb161cb42637f7876f0579086645d358def8d0b3765dbe7b7dc56", [443]],
-         ["9527e38ab5ad4688ad8c16fa606622ad23c0a87dac75c85cbc68c1a70f6077f4", [464]],
-         ["a5cf4ab0068cd992910f8e34f9eebe82c3e0d0cf0f52c36be445f523ba5f4ebd", [473]]
+         ["2f8b3e1b9e5dc84bb66abf9cb0ee1428d0c2b13fc4b78416347c24a9eadea725", [657]],
+         ["6a07400f9230f286fe3deb73f06c716b729bcefd32e89fd78d0af02dd71d8fad", [363]],
+         ["8ddead89187bb161cb42637f7876f0579086645d358def8d0b3765dbe7b7dc56", [450]],
+         ["9527e38ab5ad4688ad8c16fa606622ad23c0a87dac75c85cbc68c1a70f6077f4", [471]],
+         ["a5cf4ab0068cd992910f8e34f9eebe82c3e0d0cf0f52c36be445f523ba5f4ebd", [480]]
        ]}
     ],
     "src/kernel/probes/installer_probe.inc": [
@@ -30436,13 +30232,12 @@
     "src/kernel/probes/selftest.c": [
       {"action": "move", "folders": ["LOGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["deaac53ae7833a344db9ce0da7181cb0f0164a9d18547f446236195ac2f26376", [211]],
          ["f0873fb31bf4d6f870a97076c1a2b2a7af688257bba3004b0640f4fe9b065409", [3]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["12cebc70fb29d4f3afa5948ed2cbc906531cfdcad1faaee997b98c4791446534", [259]],
-         ["6efb63b00ca7d3fc4d4dbd4ef806746b2141e8726860dca191ced6668e829346", [207]],
+         ["12cebc70fb29d4f3afa5948ed2cbc906531cfdcad1faaee997b98c4791446534", [265]],
+         ["6efb63b00ca7d3fc4d4dbd4ef806746b2141e8726860dca191ced6668e829346", [210]],
          ["b562316c02633dca039699256643271f5195fb4ddb1a10fe32f7c123a1b92ea2", [2]]
        ]}
     ],
@@ -30755,70 +30550,71 @@
        ]}
     ],
     "src/kernel/proc/setup_clock.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["0774cf0538e70584f0cfb9f38d5cedb0df3e4baac86a17d6899efb7c1c70fe4d", [115]],
-         ["33d82cad762152dd6f224fc7434502cef2c4fb5637c545ef0574c0913a55e527", [112]],
-         ["aeb98aaf0c5e7e7db733246b2b425a33f6e891b3eb38fdce947404201c77e8a2", [67]],
-         ["c9c3b3b00fcd7161abaf1210dbc43ca0b23a03d29bcb17cb6fa24c7d68c5168a", [122]],
-         ["de334d81d448375e0a720d53fdcfb924b753703fe509d8917a7e3c852e668a0e", [91]],
-         ["ea35f988c38c7899af71062e847986d763cccc19ee4ed1397cef541c48ff8c37", [39]]
-       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["154af958356a5f61ddc0f0d63b1dc1d31f95869c1e950bda0f885ef9dccd5ec8", [63]],
+         ["154af958356a5f61ddc0f0d63b1dc1d31f95869c1e950bda0f885ef9dccd5ec8", [69]],
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [5]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Folder-ID helper (src/kernel/include/ciuki/folder_path.h, fx-folderids): the line names the machine folder by its ID or is vocabulary around the helper call, not a literal location.", "hits": [
+         ["0745115b1798a5ad5ac874b130f65897d1510f8d5abf30e956ff6a900198a8e6", [72]],
+         ["a0b5db899872a012f2020adcc7498ef4c9b105baa54846bdf163f6e33989ace5", [56]],
+         ["b8607a391ba1c2e45316a70548b0fd0f6083b075bf49542425b666f46ea09134", [97]]
        ]}
     ],
     "src/kernel/proc/spawn.c": [
       {"action": "move", "folders": ["COMMANDS", "APPLICATIONS", "PROFILE", "TEMP", "DOCUMENTS"],
        "reason": "Credential-derived child locations use committed profile syntax and native folder suffixes; strings confer no authority.", "hits": [
-         ["310326167c75887f5c5b51903e14b33e59174e66075e4a1abe03d3c786bf86e8", [410]],
-         ["33132286bd2710b47513fb7016aaeff3d35d8bb7d47d8d473766ed07e9221a47", [462]],
-         ["5b3aec7fcdecd1425b8732a934c0cb967dd7209f12902578aea9113ef7d8a16b", [479]]
+         ["33132286bd2710b47513fb7016aaeff3d35d8bb7d47d8d473766ed07e9221a47", [497]],
+         ["5b3aec7fcdecd1425b8732a934c0cb967dd7209f12902578aea9113ef7d8a16b", [514]]
        ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["2e6adbc08c688a0aa6390c4b75db9e197d85397c32dbf5bd0a2494fda9d0ea0e", [565]]
+         ["2e6adbc08c688a0aa6390c4b75db9e197d85397c32dbf5bd0a2494fda9d0ea0e", [600]]
        ]},
       {"action": "move", "folders": ["PROFILE", "DOCUMENTS", "ROAMING", "LOCAL", "SHARED", "TEMP"],
        "reason": "Credential-bound native profile environment; canonical folder locations are generated after validating the committed profile, never accepted as caller authority.", "hits": [
-         ["bef46165be8a3bc5f64b2ee9b7be954aab80852a7139879fe43b5e0a226a6d06", [396]],
-         ["f76587785a569a3e07732b688f2df1528b64f3d913d91d23eb86f5519a567b42", [395]]
+         ["bef46165be8a3bc5f64b2ee9b7be954aab80852a7139879fe43b5e0a226a6d06", [431]],
+         ["f76587785a569a3e07732b688f2df1528b64f3d913d91d23eb86f5519a567b42", [430]]
        ]},
       {"action": "move", "folders": ["SYSTEM", "USERS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["1a0384b3b1d6afb1934a25e7dabc587ee8a579d9eb308cac29a8496fb52ec336", [747]],
-         ["5601799f43e14e1f2d6ba69408100f57e4200eda7ac199143396961a065c0781", [532]],
-         ["b55b3bfcf857ed8792ea8708a72cd3800f6c0f73d54c232c042ace9524b76aed", [392]],
-         ["94824997490396f6a19ba40e1ece5d2bc35e9c29ac77db6bc8b36847269433e4", [685]]
+         ["1a0384b3b1d6afb1934a25e7dabc587ee8a579d9eb308cac29a8496fb52ec336", [780]],
+         ["5601799f43e14e1f2d6ba69408100f57e4200eda7ac199143396961a065c0781", [567]],
+         ["b55b3bfcf857ed8792ea8708a72cd3800f6c0f73d54c232c042ace9524b76aed", [427]],
+         ["94824997490396f6a19ba40e1ece5d2bc35e9c29ac77db6bc8b36847269433e4", [702]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["1623ad5c1450968d8450218a08ae9fa38654918e1dab3ac72471afbde47bc2b4", [466]],
+         ["1623ad5c1450968d8450218a08ae9fa38654918e1dab3ac72471afbde47bc2b4", [501]],
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [9]],
-         ["6eaf89eb029dfd37f00a26c2c4aab356fce082163968802cd5f09ecedcfe8b7a", [483]],
-         ["b325f91c6739acf0cfbbe87bf15e5861ded19dcc2bbe7dc03aa1356d173b561c", [817]],
-         ["db15a8bb45ff541eeb034e8978ea3ac38529d9e1e7e73bd758fa8264afa38020", [816]],
-         ["e51e215c19153c9dfc5709609e043475465bf96b4b942778ef0bb802a895a9bb", [790]],
-         ["fb323a8c07854aff01b2e8ac56ce03d6aa6a66b6be44e6ff1cfc1f8fdb7ac95f", [794]]
+         ["6eaf89eb029dfd37f00a26c2c4aab356fce082163968802cd5f09ecedcfe8b7a", [518]],
+         ["b325f91c6739acf0cfbbe87bf15e5861ded19dcc2bbe7dc03aa1356d173b561c", [850]],
+         ["db15a8bb45ff541eeb034e8978ea3ac38529d9e1e7e73bd758fa8264afa38020", [849]],
+         ["e51e215c19153c9dfc5709609e043475465bf96b4b942778ef0bb802a895a9bb", [823]],
+         ["fb323a8c07854aff01b2e8ac56ce03d6aa6a66b6be44e6ff1cfc1f8fdb7ac95f", [827]]
        ]},
       {"action": "view", "folders": ["COMPAT_COMMAND"],
        "reason": "Native session compatibility environment retains a usable Windows directory and the unified DOS COMMAND.COM path.", "hits": [
-         ["1cf1545cfdaa206ddecf1f6eb907d22745c19991f4f1b41b41c87ca04f639c54", [488]],
-         ["40f717889663a32f46183ea65303aa1e9fd88201004721943889cc242ad1ab67", [471]]
+         ["1cf1545cfdaa206ddecf1f6eb907d22745c19991f4f1b41b41c87ca04f639c54", [523]],
+         ["40f717889663a32f46183ea65303aa1e9fd88201004721943889cc242ad1ab67", [506]]
        ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Native session compatibility environment retains a usable Windows directory and the unified DOS COMMAND.COM path.", "hits": [
-         ["3f845af5a3773d79c42f70ee03d38b92bae558637c7cf6e6eb140c069180b166", [470]],
-         ["ab400132a6512ec70a1a206637fe4cc497077d305ee23db9d168e710ecfecbee", [487]]
+         ["3f845af5a3773d79c42f70ee03d38b92bae558637c7cf6e6eb140c069180b166", [505]],
+         ["ab400132a6512ec70a1a206637fe4cc497077d305ee23db9d168e710ecfecbee", [522]]
        ]},
       {"action": "view", "folders": ["DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["231d7c370c0bc2979b682c5a777004879d2d25395ab17e11825592fc54fd8ff3", [753]],
-         ["8c082020d75e16cdd111a505e9333b79333b32a84be4a152aec20001751f15fa", [567]],
-         ["95e54fc2170c0a9a9730bfbed82cd8fb954394678c175b534aabfedd6043718f", [534]],
-         ["f1c01dea9885abc769c73a4789a1a49d22fef749de29618dbc65f6535f1f0c92", [675]]
+         ["231d7c370c0bc2979b682c5a777004879d2d25395ab17e11825592fc54fd8ff3", [786]],
+         ["8c082020d75e16cdd111a505e9333b79333b32a84be4a152aec20001751f15fa", [602]],
+         ["95e54fc2170c0a9a9730bfbed82cd8fb954394678c175b534aabfedd6043718f", [569]],
+         ["f1c01dea9885abc769c73a4789a1a49d22fef749de29618dbc65f6535f1f0c92", [705]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["1fe0554d1f81c34039c3e8440155f774443c4f139c02a945e5004ffa8a891a3a", [404]],
+         ["6a61325c9f8ae335f4fe990a6f92b8b2d61ae423292d1c54e423adf6b23221c6", [405]]
        ]}
     ],
     "src/kernel/proc/supervisor.c": [
@@ -30913,15 +30709,6 @@
          ["e18aac638e5991937d461e3c23919971250762c259d67f828db3afc493798437", [22]]
        ]}
     ],
-    "src/kernel/proc/syscalls_components.inc": [
-      {"action": "move", "folders": ["SYSTEM"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["0495d4de26432f017078e87d65bd89e2506ce9434656505b52273ef256f84674", [72]],
-         ["63d6de331e66348ad563d28ba82635f733c7d2d757d7a1795e4d034bb33e1faa", [279]],
-         ["aa00a37e7fef987fbc97f7fee4e6868175c42ee14ecf6bd88db16c8fa4d21505", [124]],
-         ["bfa09bf863499510a9f2fce0e868bf80d850465bd5661f3d4cfe60dfce9d1ce5", [43]]
-       ]}
-    ],
     "src/kernel/proc/syscalls_desktop.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -30965,20 +30752,17 @@
     "src/kernel/proc/syscalls_sysvc.c": [
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["04a6ce0d554f4077b59b1bd3888ce9f04393ac9c026e7c120069d3cae31d7364", [288]],
-         ["786b2a70ed5ce2fe36fbd82897c33701c404626443a8cc3f2df080b7d74f6676", [193]],
-         ["92f9377c73e9bedc158a3844de0a566de72c0ca073b6c34bf3c93ad5d58b1034", [265]],
-         ["f49bb43899b36c84e7d41424996be39dd07320ee563b7fa8f5488621a645865c", [293]]
+         ["92f9377c73e9bedc158a3844de0a566de72c0ca073b6c34bf3c93ad5d58b1034", [266]]
        ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["4b993cfce7fb8e49042e51bf526ce7299183af0d9beae625390fe8592983f764", [561]],
-         ["84b91f4fd343889b8bbe915a049543ee1909a4501b0bb42fc56583f203d98429", [559]],
-         ["a786cb10bc4adef594bc59536369a930e9dcca463c7a006c6aeaf420e7eb4459", [557]]
+         ["4b993cfce7fb8e49042e51bf526ce7299183af0d9beae625390fe8592983f764", [681]],
+         ["84b91f4fd343889b8bbe915a049543ee1909a4501b0bb42fc56583f203d98429", [679]],
+         ["a786cb10bc4adef594bc59536369a930e9dcca463c7a006c6aeaf420e7eb4459", [677]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["6a71c65a7ca4dda7001b77ee9efa300391ba304ad440771e4ad6c88ac8b3856e", [404]]
+         ["6a71c65a7ca4dda7001b77ee9efa300391ba304ad440771e4ad6c88ac8b3856e", [406]]
        ]}
     ],
     "src/kernel/proc/thread.c": [
@@ -31414,13 +31198,9 @@
        ]},
       {"action": "view", "folders": ["DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["19348caa02964a2ad9ee2bd549701e2f878ca1029db3a017444c26a5365dc664", [203]],
+         ["19348caa02964a2ad9ee2bd549701e2f878ca1029db3a017444c26a5365dc664", [210]],
          ["28cc3a366104d3493fba81042a115d2cbc7e03c2b0fba6944d1f1405e60b3acf", [42]],
-         ["43317e6103f9bca25c0121be29746cba7f48db0b46e7569a0c70dfd83df1147a", [179]],
-         ["7e915df00dd7938bd45c0d8508c55b8dd3637069744fa75069a42c02a2f9f64c", [217]],
-         ["9563653140805e91d07fe610ca474f147b590e599da6d849fa4ed09150c64981", [178]],
-         ["fc412817be62a36dff7a1e3418f9fa70434c10e58dfc892feb0785ba09115328", [191]],
-         ["ffd4f9a76ce856d8d42f5b9264aaa57e4ecf43d86b66ae17eef8f30a89572457", [177]]
+         ["fc412817be62a36dff7a1e3418f9fa70434c10e58dfc892feb0785ba09115328", [198]]
        ]}
     ],
     "src/kernel/vm/dos_identity.h": [
@@ -31633,11 +31413,7 @@
     "src/kernel/vm/dosvm_game_ports.c": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["62843257d00616730acb7dcd848b7e65f443899b96ee2b1b94b310c38c7df882", [15]]
-       ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["500436e4c27ce8303af9a5a8d365879c868b516dee67303373f0a6e2beb441a8", [16]]
+         ["62843257d00616730acb7dcd848b7e65f443899b96ee2b1b94b310c38c7df882", [16]]
        ]}
     ],
     "src/kernel/vm/dosvm_image.c": [
@@ -33042,6 +32818,16 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["e32aa3f220a607f37cdaa784c8a4d843dbaf2d2b32789601fde175a343989e56", [2]]
+       ]}
+    ],
+    "src/kernel/include/ciuki/folder_path.h": [
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["8ba3ce1aa0e3bdc7e899ca32b48278306c34109e246137a4b20e2a7282fead67", [42]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["d6a536c082063ee50ba1205759c214d5dd7dad471a6752c28f19c06bb236f28c", [4]]
        ]}
     ]
   }

@@ -189,8 +189,8 @@ int main(int argc,char **argv)
     }
     if (variant3==11) for (unsigned i=0;i<4096;i++) assert(m64m.vram[0x400000u+i]==0x6d);
     if (variant3==2) {
-        static const struct display_driver declaration={.id="mach64",.attempt_files={LEGACY,
-            "C:/system/settings/accel-3d-mach64-1002-%04x.cfg"}};
+        static const struct display_driver declaration={.id="mach64",.attempt_files={LEGACY_LEAF,
+            "accel-3d-mach64-1002-%04x.cfg"}};
         static const char other[]="C:/system/settings/accel-3d-mach64-1002-4742.cfg";
         put(other,"accel=attempt\n"); put(DISPLAY_RETRY_PATH,"driver=mach64\npci=1002:4c4d\n");
         retry_mode=true; bool retained=true;

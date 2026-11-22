@@ -3,6 +3,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
 #include <ciuki/security.h>
+#include <ciuki/system_settings.h>
 #include "network_runtime.h"
 #include "network_smb.h"
 extern struct np_smb_transport network_tcp_transport;
@@ -106,12 +107,14 @@ static int save(void *ctx,struct np_identity id,const struct np_mapping *m,unsig
  * the Windows folder, encrypted with the logon password; the CiukiOS logon
  * never gives the kernel that password, so the list lives under the
  * SYSTEM-only /System/Security tree (policy SECRET: no user, administrator
- * or program reads it), one file per account, written atomically. */
+ * or program reads it), one file per account, written atomically. The
+ * folder is the SECURITY folder by its folder ID (fx-folderids). */
 struct pwl_file { uint32_t magic, version, count; struct np_cached entries[NP_CACHE]; };
 static int pwl_path(uint32_t uid,char *out,unsigned size,bool temporary)
 {
-    int n=ksnprintf(out,size,"C:/System/Security/PWL%u.%s",(unsigned)uid,temporary ? "NEW" : "PWL");
-    return n<0 || (unsigned)n>=size ? -ENAMETOOLONG : 0;
+    char leaf[24];
+    int n=ksnprintf(leaf,sizeof(leaf),"PWL%u.%s",(unsigned)uid,temporary ? "NEW" : "PWL");
+    return n<0 || (unsigned)n>=sizeof(leaf) || !folder_path(out,size,"C:",FOLDER_ID_SECURITY,leaf) ? -ENAMETOOLONG : 0;
 }
 static int save_cache(void *ctx,struct np_identity id,const struct np_cached *list,unsigned count)
 {
@@ -402,21 +405,25 @@ static bool domain_valid(const char d[16],bool required)
     }
     return true;
 }
+/* fx-folderids: NETWORK.CFG and its temporary NETWORK.NEW, in the SETTINGS folder (ID 50). */
+static int policy_path(char out[64],bool temporary)
+{ return system_settings_path(out,64,"C:",temporary ? "NETWORK.NEW" : "NETWORK.CFG") ? 0 : -ENAMETOOLONG; }
 static int policy_store(void *ctx,uint32_t installed,uint32_t bindings,uint32_t generation)
 {
     struct policy_context *c=ctx;struct vfs *v=c->v;struct vfs_table *t=fs_contig_alloc(sizeof(*t));if(!t)return -ENOMEM;
-    int e=security_subject_live(c->subject) ? px_error(vfs_table_init(v,t,2)) : -EACCES;bool initialized=!e;
+    char temp[64],target[64];int pe=policy_path(temp,true);if(!pe)pe=policy_path(target,false);
+    int e=pe ? pe : security_subject_live(c->subject) ? px_error(vfs_table_init(v,t,2)) : -EACCES;bool initialized=!e;
     struct network_policy_file2 f={.v1={.magic=0x4e504332,.installed=installed,.bindings=bindings,.generation=generation,.wins_mode=c->q->head.wins_mode},
         .sharing=c->q->sharing_bindings,.primary_logon=c->q->primary_logon,.logon_flags=c->q->logon_flags};
     memcpy(f.v1.wins,c->q->head.wins,sizeof(f.v1.wins));memcpy(f.v1.scope,c->q->head.scope,sizeof(f.v1.scope));memcpy(f.logon_domain,c->q->logon_domain,16);
-    int h=e ? -1 : vfs_open(t,"C:/system/settings/NETWORK.NEW",VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
+    int h=e ? -1 : vfs_open(t,temp,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
     if(!e && h<0)e=px_error(h);
     if(h>=0) {size_t n=0;e=px_error(vfs_write(t,h,&f,sizeof(f),&n));if(!e && n!=sizeof(f))e=-EIO;
         if(!e)e=px_error(vfs_commit(t,h));int close=px_error(vfs_close(t,h));if(!e)e=close;}
     if(!e && !security_subject_live(c->subject))e=-EACCES;
     if(!e) {struct px_namespace *space=0;e=files_attach(v,&space);
-        if(!e) {vfs_lock(v,0);e=security_subject_live(c->subject) ? px_rename_locked(space,space->root,"C:/system/settings/NETWORK.NEW","C:/system/settings/NETWORK.CFG") : -EACCES;vfs_unlock(v);}}
-    if(initialized) {if(e)(void)vfs_delete(t,"C:/system/settings/NETWORK.NEW");vfs_table_destroy(t);}
+        if(!e) {vfs_lock(v,0);e=security_subject_live(c->subject) ? px_rename_locked(space,space->root,temp,target) : -EACCES;vfs_unlock(v);}}
+    if(initialized) {if(e)(void)vfs_delete(t,temp);vfs_table_destroy(t);}
     if(!e) {v->network->wins_mode=f.v1.wins_mode;memcpy(v->network->wins,f.v1.wins,sizeof(f.v1.wins));memcpy(v->network->scope,f.v1.scope,sizeof(f.v1.scope));
         v->network->sharing=f.sharing;v->network->primary_logon=f.primary_logon;v->network->logon_flags=f.logon_flags;memcpy(v->network->logon_domain,f.logon_domain,16);}
     fs_contig_free(t,sizeof(*t));return e;
@@ -424,8 +431,9 @@ static int policy_store(void *ctx,uint32_t installed,uint32_t bindings,uint32_t 
 static int policy_load(struct vfs *v)
 {
     struct vfs_table *t=fs_contig_alloc(sizeof(*t));if(!t)return -ENOMEM;
-    int e=px_error(vfs_table_init(v,t,2));bool initialized=!e;
-    int h=e ? -1 : vfs_open(t,"C:/system/settings/NETWORK.CFG",VFS_READ,VFS_DENY_NONE,0);
+    char target[64];int pe=policy_path(target,false);
+    int e=pe ? pe : px_error(vfs_table_init(v,t,2));bool initialized=!e;
+    int h=e ? -1 : vfs_open(t,target,VFS_READ,VFS_DENY_NONE,0);
     if(!e && h<0) {e=px_error(h);if(e==-ENOENT)e=0;}
     if(h>=0) {
         struct network_policy_file2 x={.sharing=3,.primary_logon=CIUKI_NETWORK_LOGON_CLIENT};struct network_policy_file *f=&x.v1;size_t n=0;

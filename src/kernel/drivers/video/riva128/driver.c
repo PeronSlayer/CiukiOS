@@ -28,6 +28,7 @@
  * Register-map origin: X.Org xf86-video-nv riva_setup.c, riva_driver.c,
  * 0b6619fec39fada995646fb95bb25e72d3c9a491. See README.md and nvidia-notice.h. */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
@@ -281,17 +282,21 @@ static const struct accel_ops *start(const struct fb_device *fb,struct vfs *unus
     reason="none";
     return &ops;
 }
-#define MARKER "C:/system/settings/riva128.cfg"
-#define LEGACY_MARKER "C:/system/settings/accel.cfg"
+/* leaves of the SETTINGS folder (system_settings_path) */
+#define MARKER_LEAF "riva128.cfg"
+#define LEGACY_MARKER_LEAF "accel.cfg"
 static int marker(struct vfs *vfs,bool clear,bool *previous)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
+    char marker_file[80], legacy_file[80];
+    if (!system_settings_path(marker_file,sizeof(marker_file),"C:",MARKER_LEAF) ||
+        !system_settings_path(legacy_file,sizeof(legacy_file),"C:",LEGACY_MARKER_LEAF)) return -EINVAL;
     static struct vfs_table *table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */ /* worker-only, too large for kernel stack */
     int e=vfs_table_open(vfs,&table,2);
     if (e) return e;
     struct fat_entry entry;
     if (!clear) {
-        const char *paths[]={LEGACY_MARKER,MARKER};
+        const char *paths[]={legacy_file,marker_file};
         for (unsigned i=0;i<ARRAY_SIZE(paths);i++) {
             e=vfs_stat(table,paths[i],&entry);
             if (!e && entry.size) { *previous=true; goto done; }
@@ -299,7 +304,7 @@ static int marker(struct vfs *vfs,bool clear,bool *previous)
         }
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto done; }
-    int fd=vfs_open(table,MARKER,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(table,marker_file,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto done; }
     if (clear) e=vfs_truncate(table,fd,0);
     else {
@@ -370,7 +375,7 @@ static int cursor_test(const struct accel_ops *selected,uint64_t deadline,bool (
 }
 const struct display_driver riva128_driver={
     .render3d=&render_family,
-    .id="riva128",.attempt_files={LEGACY_MARKER,MARKER},.name="NVIDIA Riva 128",.matches=matches,.match_count=ARRAY_SIZE(matches),
+    .id="riva128",.attempt_files={LEGACY_MARKER_LEAF,MARKER_LEAF},.name="NVIDIA Riva 128",.matches=matches,.match_count=ARRAY_SIZE(matches),
     .framebuffer_bar=1,.probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,
     .quarantine=quarantine,.summary=summary,.snapshot=snapshot,.record=record,.cursor_test=cursor_test

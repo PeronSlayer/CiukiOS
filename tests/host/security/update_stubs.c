@@ -24,7 +24,10 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
 { (void)t; (void)drive; (void)pkg; (void)current_identity; (void)armed; if (reason) reason[0] = 0; return -ENOSYS; }
 int update_cancel(struct vfs_table *t, unsigned drive) { (void)t; (void)drive; return -ENOSYS; }
 bool update_trial_parse(const char *text, size_t n, struct update_trial *out)
-{ (void)text; (void)n; if (out) memset(out, 0, sizeof(*out)); return false; }
+{   /* fx-folderids: accepts exactly one record, so the SETTING TRIAL path (the file's folder) can be exercised. */
+    if (out) memset(out, 0, sizeof(*out));
+    return n == 22 && !memcmp(text, "update_confirm=manual\n", 22);
+}
 
 void (*update_progress_observer)(unsigned,unsigned,unsigned);
 void (*update_metadata_observer)(const struct update_header *);

@@ -29,7 +29,8 @@
 #define NETLOG_APP_MAX 12u
 #define NETLOG_DATAGRAM_MAX 1472u
 #define NETLOG_DEFAULT_PORT 5514u
-#define NETLOG_SETTINGS_PATH "C:\\SYSTEM\\SETTINGS\\netlog.cfg"
+/* netlog.cfg sits in the SETTINGS folder (ID 50; system_settings_path). */
+#define NETLOG_SETTINGS_LEAF "netlog.cfg"
 #define NETLOG_SETTINGS_BYTES 1024u
 /* Core-thread pacing: datagrams per pass (the NIC hand-off queue holds 16
  * frames), periodic statistics record, ARP re-query, shutdown flush bound. */

@@ -382,14 +382,17 @@ int bootlog_activate(struct vfs *vfs, bool qualified, uint32_t sequence)
     if (!qualified || !vfs || !vfs->volumes[2] || vfs->volumes[2]->readonly) return -FS_EROFS;
     if (disabled || attached) return stats.error ? stats.error : -FS_EBUSY;
     stats.qualification_sequence = sequence;
+    char log_path[BOOTLOG_PATH_BYTES], previous_path[BOOTLOG_PATH_BYTES], oldest_path[BOOTLOG_PATH_BYTES];
+    if (!bootlog_path(log_path, BOOTLOG_LEAF) || !bootlog_path(previous_path, BOOTLOG_PREVIOUS_LEAF) ||
+        !bootlog_path(oldest_path, BOOTLOG_OLDEST_LEAF)) return failed(-FS_EINVAL);
     int e = vfs_table_init(vfs, &table, 2);
     if (e) return failed(e);
     attached = true;
     stats.storage_calls++;
-    e = vfs_log_rotate(&table, BOOTLOG_PATH, BOOTLOG_PREVIOUS, BOOTLOG_OLDEST, BOOTLOG_LIMIT);
+    e = vfs_log_rotate(&table, log_path, previous_path, oldest_path, BOOTLOG_LIMIT);
     if (e) return failed(e);
     stats.storage_calls++;
-    handle = vfs_open(&table, BOOTLOG_PATH, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_WRITE, 0);
+    handle = vfs_open(&table, log_path, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_WRITE, 0);
     if (handle < 0) { e = handle; handle = -1; return failed(e); }
     /* Previous boots now have separate names and finalized reservations. */
     stats.storage_calls++;

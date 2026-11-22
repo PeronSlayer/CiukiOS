@@ -11,6 +11,7 @@ static uint32_t model_now;
 static uint32_t model_now_ms(void) { return model_now; }
 #define fs_now_ms model_now_ms
 #include "../../src/kernel/core/bootlog.c"
+#include "folder_fixture.h" /* fx-folderids: both layouts */
 
 static struct block_cache writer_cache;
 static unsigned writer_notifications,writer_served;
@@ -55,11 +56,11 @@ int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
 { storage_call(); CHECK(v == &fs && drive == 2); t->vfs = v; return 0; }
 void vfs_table_destroy(struct vfs_table *t) { storage_call(); CHECK(t->vfs == &fs); }
 int vfs_open(struct vfs_table *t, const char *path, unsigned mode, enum vfs_share share, uint8_t attr)
-{ storage_call(); CHECK(t->vfs == &fs && !strcmp(path, BOOTLOG_PATH)); CHECK(mode == (VFS_READ|VFS_WRITE|VFS_CREATE) && share == VFS_DENY_WRITE && !attr); return 1; }
+{ storage_call(); CHECK(t->vfs == &fs && !strcmp(path, fixture_folder(FOLDER_ID_LOGS, BOOTLOG_LEAF))); CHECK(mode == (VFS_READ|VFS_WRITE|VFS_CREATE) && share == VFS_DENY_WRITE && !attr); return 1; }
 int vfs_log_rotate(struct vfs_table *t, const char *a, const char *b, const char *c, uint32_t capacity)
 {
-    storage_call(); CHECK(t->vfs==&fs && !strcmp(a,BOOTLOG_PATH) &&
-        !strcmp(b,BOOTLOG_PREVIOUS) && !strcmp(c,BOOTLOG_OLDEST) && capacity==BOOTLOG_LIMIT);
+    storage_call(); CHECK(t->vfs==&fs && !strcmp(a,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_LEAF)) &&
+        !strcmp(b,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_PREVIOUS_LEAF)) && !strcmp(c,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_OLDEST_LEAF)) && capacity==BOOTLOG_LIMIT);
     return 0; /* Names/chain recovery are tested against real FAT fixtures. */
 }
 int vfs_seek(struct vfs_table *t, int h, int64_t offset, enum vfs_whence whence, uint64_t *at)

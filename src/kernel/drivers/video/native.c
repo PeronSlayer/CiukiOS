@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "native.h"
 #include <ciuki/vga_ports.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
 #include <ciuki/swdib.h>
 #include "../../fs/vfs.h"
@@ -205,16 +206,20 @@ static int marker_io(struct video_native *s, struct vfs *vfs, bool clear)
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -EIO;
     /* fbdev's single marker worker serializes the one bound adapter. A VFS
      * descriptor table is larger than the kernel stack; never put it there. */
+    /* fx-folderids: s->marker is a leaf of the SETTINGS folder (ID 50). */
+    char legacy_file[80], marker_file[80];
+    if (!system_settings_path(legacy_file,sizeof(legacy_file),"C:","accel.cfg") ||
+        !system_settings_path(marker_file,sizeof(marker_file),"C:",s->marker)) return -EINVAL;
     static struct vfs_table *table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
     int e=vfs_table_open(vfs,&table,2);
     if (e) return e;
     if (!clear) {
-        e=marker_nonempty(table,"C:/system/settings/accel.cfg");
-        if (!e) e=marker_nonempty(table,s->marker);
+        e=marker_nonempty(table,legacy_file);
+        if (!e) e=marker_nonempty(table,marker_file);
     }
     if (!e && vfs->volumes[2]->readonly) e=-FS_EROFS;
     if (!e) {
-        int fd=vfs_open(table,s->marker,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+        int fd=vfs_open(table,marker_file,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
         if (fd<0) e=fd;
         else {
             if (clear) e=vfs_truncate(table,fd,0);

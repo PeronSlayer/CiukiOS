@@ -1840,7 +1840,7 @@ int main(int argc,char **argv)
         /* Same production descriptor policy: an explicit retry clears only
          * this device's 2D and 3D attempt files, retaining another key. */
         static const struct display_driver declaration={.id="s3savage",
-            .attempt_files={LEGACY,"C:/system/settings/accel-3d-s3savage-5333-%04x.cfg"}};
+            .attempt_files={LEGACY_LEAF,"accel-3d-s3savage-5333-%04x.cfg"}};
         static const char other[]="C:/system/settings/accel-3d-s3savage-5333-8a22.cfg";
         put(other,"accel=attempt\n"); put(DISPLAY_RETRY_PATH,savage_request);
         bool retained=true; retry_mode=true;

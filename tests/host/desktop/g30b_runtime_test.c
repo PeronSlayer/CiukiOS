@@ -34,20 +34,26 @@ void vfs_table_destroy(struct vfs_table *t)
         settings_hardware==1 && settings_fallback==fallback && settings_trial==1 && settings_display3d==1);
     settings_tables--;
 }
+/* FAT folds case and takes either separator: compare the way the volume would. */
+static int fold(int c) { return c=='\\' ? '/' : c>='A' && c<='Z' ? c+32 : c; }
+static bool same_prefix(const char *path, const char *want, size_t n)
+{ for (size_t i=0;i<n;i++) if (!path[i] || fold((unsigned char)path[i])!=fold((unsigned char)want[i])) return false; return true; }
+static bool same_path(const char *path, const char *want)
+{ size_t n=strlen(want); return strlen(path)==n && same_prefix(path,want,n); }
 int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
 {
     (void)t; assert(settings_tables == 1 && flags == VFS_READ && share == VFS_DENY_NONE && !attr && !settings_fd);
-    if (!strcmp(path, "C:\\SYSTEM\\UPDATE\\NATIVE.LAY")) {
+    if (same_path(path, "C:/System/Update/NATIVE.LAY")) { /* fx-folderids: the pinned anchor, its physical spelling */
         settings_markers++;
         if (!settings_native) return -FS_ENOENT;
         settings_fd=5; /* presence query only; always closed before file I/O */
-    } else if (!strcmp(path, "C:\\SYSTEM\\HWPROF.CFG")) {
+    } else if (same_path(path, "C:/System/HWPROF.CFG")) {
         settings_hardware++;
         if (!settings_hw || settings_legacy) return -FS_ENOENT;
         settings_fd=4;
     } else {
-        const char *folder=settings_native ? "C:\\CIUKIOS\\SYSTEM\\SETTINGS\\" : "C:\\SYSTEM\\SETTINGS\\";
-        size_t n=strlen(folder); assert(!strncmp(path,folder,n));
+        const char *folder=settings_native ? "C:/CiukiOS/System/Settings/" : "C:/System/Settings/";
+        size_t n=strlen(folder); assert(same_prefix(path,folder,n)); /* the SETTINGS folder by its ID */
         const char *leaf=path+n;
         if (!strcmp(leaf,"performance.cfg")) { settings_performance++; if (!settings_perf) return -FS_ENOENT; settings_fd=3; }
         else if (!strcmp(leaf,"trial.cfg")) { settings_trial++; return -FS_ENOENT; }
