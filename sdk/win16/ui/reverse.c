@@ -17,6 +17,17 @@ int w16ui_pack16(struct w16ui *c, const struct w16ui_call *a, struct w16ui_messa
      * A listed Win32-only message (DROP) is still not delivered: w16ui_deliverable16. */
     if (kind == W16UI_DROP && control == msg) return w16ui_fail(c,50,"win16-message-not-delivered");
     if(kind==W16UI_TRANSFER)return w16ui_dde16(c,a,m);
+    /* fx-syscolor: USER posts WM_SETTINGCHANGE (WM_WININICHANGE, 1Ah) with a NULL lParam
+     * and the SystemParametersInfo action in wParam to every top-level window when the
+     * appearance scheme or High Contrast changes (sdk/win32/user32/system.c
+     * appearance_notify; Microsoft Learn, WM_SETTINGCHANGE). A NULL section pointer needs
+     * no guest copy, so a Win16 program's GetMessage takes it as messages.c already lets
+     * its own PostMessage16 of it through; a section string still needs a scope. */
+    if (msg == 0x1a && !a->lparam) {
+        if (!handle(c,W16UI_WINDOW,(uintptr_t)a->hwnd,&h)) return 0;
+        *m = (struct w16ui_message){h,control,(uint16_t)a->wparam,0};
+        return 1;
+    }
     if (kind == W16UI_POINTER || kind == W16UI_RETAINED || kind == W16UI_TRANSFER)
         return w16ui_fail(c,50,"win16-reverse-message-needs-scope");
     if (!handle(c,W16UI_WINDOW,(uintptr_t)a->hwnd,&h)) return 0;

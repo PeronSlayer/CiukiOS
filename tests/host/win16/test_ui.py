@@ -204,6 +204,7 @@ class UiTests(unittest.TestCase):
         self.assertIn('16000 mutations',result.stdout)
         # win16fix: a nested WM_NCHITTEST burst runs to the 32-level bound, the rest is declined.
         self.assertIn('nesting burst: 32 levels entered, 1 declined',result.stdout)
+        self.assertIn('PASS fx-syscolor Win16 top-level windows receive WM_SYSCOLORCHANGE and WM_SETTINGCHANGE',result.stdout)
 
     def test_undefined_behavior_bridge(self):
         OUT.mkdir(parents=True,exist_ok=True)

@@ -5473,6 +5473,62 @@ static void test_g23_appearance(void) {
   CHECK(w32_u32(ncm+8)!=24); /* Rollback also drops cached scaled metrics. */
   puts("TRACE G23 shared palette, DPI metrics, NONCLIENTMETRICS fonts, Effects and failed-write rollback");
 }
+/* fx-syscolor: a scheme from the desktop answers all 29 COLOR_* indices of Windows 98
+ * (COLOR_HOTLIGHT and the two caption gradients included), and GetSysColorBrush gives one
+ * system-owned handle per index that follows every scheme change and survives DeleteObject
+ * (Microsoft Learn, GetSysColorBrush). Top-level windows hear WM_SYSCOLORCHANGE and
+ * WM_SETTINGCHANGE(SPI_SETNONCLIENTMETRICS). */
+/* GDI's LOGBRUSH (w32/gdi32.h), which USER's headers do not declare. */
+struct syscolor_brush { DWORD lbStyle, lbColor; uintptr_t lbHatch; };
+static void syscolor_drain(BOOL *colour, BOOL *setting, WPARAM *action) {
+  MSG notice; *colour=*setting=0;
+  for(unsigned i=0;i<64 && PeekMessageA(&notice,0,0,0,1);i++) {
+    if(notice.message==21) *colour=1;
+    if(notice.message==0x1a) { *setting=1; *action=notice.wParam; CHECK(!notice.lParam); }
+    DispatchMessageA(&notice);
+  }
+}
+static void test_syscolor_scheme(void) {
+  int(W32API *get_object)(DWORD,int,void *)=host_gdi_proc("GetObjectA");
+  BOOL(W32API *delete_object)(DWORD)=host_gdi_proc("DeleteObject");
+  CHECK(get_object && delete_object);
+  BOOL colour=0,setting=0; WPARAM action=0;
+  syscolor_drain(&colour,&setting,&action);
+  static struct appearance first,second; char encoded[AP_HEX_BYTES+1];
+  ap_default(&first,0); second=first;
+  for(int k=0;k<29;k++) { ap_set_colour(&first,k,0x102030u+(uint32_t)k*0x010305u); ap_set_colour(&second,k,0xf0e0d0u-(uint32_t)k*0x030201u); }
+  ap_encode(&first,encoded); u32_appearance_load(encoded);
+  syscolor_drain(&colour,&setting,&action);
+  CHECK(colour && setting && action==42);
+  HBRUSH brushes[29];
+  for(int k=0;k<29;k++) {
+    uint32_t rgb=ap_colour(&first,k); DWORD ref=((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16);
+    CHECK(GetSysColor(k)==ref);
+    brushes[k]=GetSysColorBrush(k); CHECK(brushes[k]);
+    struct syscolor_brush lb; memset(&lb,0,sizeof(lb));
+    CHECK(get_object(U32_PTR(brushes[k]),(int)sizeof(lb),&lb) && !lb.lbStyle && lb.lbColor==ref);
+    CHECK(GetSysColorBrush(k)==brushes[k]);
+    CHECK(delete_object(U32_PTR(brushes[k])));   /* "no harm occurs by calling DeleteObject" */
+  }
+  CHECK(!GetSysColorBrush(-1) && !GetSysColorBrush(29) && !GetSysColorBrush(30) && !GetSysColor(29));
+  ap_encode(&second,encoded); u32_appearance_load(encoded);
+  syscolor_drain(&colour,&setting,&action);
+  CHECK(colour && setting);
+  for(int k=0;k<29;k++) {
+    uint32_t rgb=ap_colour(&second,k); DWORD ref=((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16);
+    struct syscolor_brush lb; memset(&lb,0,sizeof(lb));
+    /* The kept handle has followed before the program asks for any brush again. */
+    CHECK(get_object(U32_PTR(brushes[k]),(int)sizeof(lb),&lb) && lb.lbColor==ref);
+    CHECK(GetSysColor(k)==ref && GetSysColorBrush(k)==brushes[k]);
+  }
+  struct syscolor_brush lb; memset(&lb,0,sizeof(lb));
+  u32_appearance_load("");
+  syscolor_drain(&colour,&setting,&action);
+  CHECK(colour && setting);
+  CHECK(GetSysColor(15)==0xc0c0c0 && GetSysColorBrush(15)==brushes[15]);
+  CHECK(get_object(U32_PTR(brushes[15]),(int)sizeof(lb),&lb) && lb.lbColor==0xc0c0c0);
+  puts("PASS fx-syscolor 29 COLOR_* indices from the scheme, one system brush per index follows every change and survives DeleteObject, notifications");
+}
 static void test_spi(void) {
   UINT timeout=0; BOOL active=1;
   CHECK(SystemParametersInfoA(14,0,&timeout,0) && timeout==600);
@@ -7627,6 +7683,7 @@ static void run(void) {
 #endif
   test_high_contrast();
   test_g23_appearance();
+  test_syscolor_scheme();
   if(getenv("CIUKI_REVFIX_CASE"))test_w98func2(); /* isolate review regressions before MDI */
   test_mdi();
   test_winpos();

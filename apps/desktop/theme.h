@@ -249,6 +249,16 @@ const struct desk_theme *desk_theme_named(const char *name); /* ASCII case-insen
  * logging once per process; does not make it a selectable theme. */
 const char *desk_theme_preference(const char *name);
 int desk_theme_use(const char *name);                         /* 0, or -1 (unchanged) */
+/* fx-syscolor: the scheme Win32 and Win16 programs see (GetSysColor, GetSysColorBrush, GetSystemMetrics,
+ * SPI_GETNONCLIENTMETRICS, SPI_GETICONMETRICS; HKCU\Control Panel\Colors and Desktop\WindowMetrics): the saved
+ * appearance, or the skin's own when none is saved (`set` 0), so a fresh profile's Ciuki Blue reaches them too.
+ * desktop: the Background colour, or NULL for the skin's. A High Contrast skin is its classic table. Where an item
+ * stands at the skin's own figure USER keeps the Windows value it always reported: SM_CXICON 32 and the 9 pt
+ * icon-title font for the 48 px Inter 13 desktop icons, SM_CYMENU 18 for the 19 px rows, and SM_CYCAPTION 21 for
+ * the 24 px title band, which holds the 3 px border (u32_frame: 3 + 21). Accessibility High Contrast is not
+ * applied here: USER applies it from its own contrast snapshot (DESK_V3_CONTRAST). */
+void desk_win32_appearance(struct appearance *out, const char *theme, const struct appearance *saved, int set,
+                           const uint32_t *desktop);
 
 /* ---- settings file (owned by the shell) ----
  * One file, one format: settings.c (cfg_parse/cfg_format, CFG_FILE) writes

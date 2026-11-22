@@ -20,6 +20,7 @@ static const struct appearance *effective_appearance(void) {
 }
 static void appearance_notify(UINT action) {
     appearance_reset_metrics();
+    u32_sys_brushes_refresh();   /* fx-syscolor: kept GetSysColorBrush handles follow */
     for(UINT i=0;i<U32_WINDOWS;i++) if(u32_windows[i].handle && !u32_windows[i].parent) {
       HWND h=u32_windows[i].handle;
       PostMessageA(h,21,0,0); u32_post_system(h,0x1a,action,0); InvalidateRect(h,0,1);
@@ -79,12 +80,11 @@ static int appearance_metric(int item,int fallback) {
 }
 static void appearance_font(uint8_t *out,int item) {
     const struct appearance *a=effective_appearance();
-    const struct ap_item *v=&a->item[item];
-    static const char *const names[]={"Inter","Inter","Inter","Inconsolata","Inconsolata","Inter","Inter"};
+    /* fx-syscolor: appearance.h ap_font_*, shared with HKCU WindowMetrics. */
     w32_fill(out,0,60);
-    w32_put32(out,(DWORD)-(int)((v->points*a->dpi+36)/72));
-    w32_put32(out+16,(v->style&1) ? 700 : 400); out[20]=!!(v->style&2); out[23]=1;
-    const char *name=names[v->font]; w32_copy(out+28,name,w32_strlen(name)+1);
+    w32_put32(out,(DWORD)ap_font_height(a,item));
+    w32_put32(out+16,ap_font_weight(a,item)); out[20]=(uint8_t)ap_font_italic(a,item); out[23]=1;
+    const char *name=ap_font_face(a->item[item].font); w32_copy(out+28,name,w32_strlen(name)+1);
 }
 static unsigned appearance_unscale(uint32_t pixels) {
     return (unsigned)((pixels*96+appearance.dpi/2)/appearance.dpi);
@@ -127,12 +127,6 @@ static BOOL appearance_set_ncm(const uint8_t *p) {
     if(!u32_appearance_commit(&next)) return 0;
     appearance=next; return 1;
 }
-static const DWORD colors[29] = {0xc0c0c0, 0x808000, 0x800000, 0x808080, 0xc0c0c0,
-                           0xffffff, 0,        0,        0,        0xffffff,
-                           0xc0c0c0, 0xc0c0c0, 0x808080, 0x800000, 0xffffff,
-                           0xc0c0c0, 0x808080, 0x808080, 0,        0xc0c0c0,
-                           0xffffff, 0x000000, 0xdfdfdf, 0x000000, 0xe1ffff,
-                           0x000000, 0x000000, 0xd0d0d0, 0x000000};
 /* fx-sshchk round 8: the session's SetSysColors overlay as the desktop keeps
  * it (DESK_SYSCOLORS): bit n of color_overrides = COLOR_* index n answers
  * color_overlay[n] (COLORREF). */
@@ -141,7 +135,20 @@ static DWORD settings[128];
 int u32_spi_metric(int, int);
 static uint8_t setting_written[128];
 /* The colour the session had before any SetSysColors: the desktop's
- * appearance record, or Windows' standard colours without one. */
+ * appearance record (fx-syscolor: always sent, the skin's own scheme
+ * included), or Windows' standard colours without a desktop (host fixtures,
+ * a process outside a session). fx-syscolor, open decision: this private
+ * table answers COLOR_HOTLIGHT 0, COLOR_GRADIENTACTIVECAPTION 0xd0d0d0 and
+ * COLOR_GRADIENTINACTIVECAPTION 0, unlike Windows 98 and the published
+ * "Windows Standard" table (classic_schemes_data.h scheme 0), which in turn
+ * answers COLOR_3DLIGHT 0xc0c0c0 where this table has 0xdfdfdf; replacing it
+ * re-pins every host golden drawn without a desktop. */
+static const DWORD colors[29] = {0xc0c0c0, 0x808000, 0x800000, 0x808080, 0xc0c0c0,
+                           0xffffff, 0,        0,        0,        0xffffff,
+                           0xc0c0c0, 0xc0c0c0, 0x808080, 0x800000, 0xffffff,
+                           0xc0c0c0, 0x808080, 0x808080, 0,        0xc0c0c0,
+                           0xffffff, 0x000000, 0xdfdfdf, 0x000000, 0xe1ffff,
+                           0x000000, 0x000000, 0xd0d0d0, 0x000000};
 static DWORD syscolor_durable(int n) {
   if(appearance_set) {
     uint32_t rgb=ap_colour(&appearance,n);
@@ -149,15 +156,20 @@ static DWORD syscolor_durable(int n) {
   }
   return colors[n];
 }
-DWORD W32API GetSysColor(int n) {
-  U32_GUARD;
-  u32_settings();
+/* fx-syscolor: the colour as it stands, without refreshing the desktop
+ * snapshot (u32_sys_brushes_refresh runs inside a colour change). */
+DWORD u32_syscolor_current(int n) {
   if((contrast_flags&1) && n>=0 && n<29) {
     uint32_t rgb=hc_colour(contrast_scheme,n);
     return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
   }
   if(n>=0 && n<29 && (color_overrides&(1u<<n))) return color_overlay[n];
   return n >= 0 && n < 29 ? syscolor_durable(n) : 0;
+}
+DWORD W32API GetSysColor(int n) {
+  U32_GUARD;
+  u32_settings();
+  return u32_syscolor_current(n);
 }
 /* fx-sshchk round 8: the session's colours changed (the desktop's overlay,
  * or this process's own SetSysColors): Windows sends WM_SYSCOLORCHANGE to
@@ -176,6 +188,7 @@ static BOOL syscolors_take(DWORD mask, const DWORD *values, BOOL own) {
   }
   color_overrides = mask;
   if (!changed) return 0;
+  u32_sys_brushes_refresh();   /* fx-syscolor: kept GetSysColorBrush handles follow */
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     HWND h = u32_windows[i].handle;
     if (!h || u32_windows[i].parent) continue;

@@ -11,6 +11,7 @@ struct fixture {
     unsigned guest_live, guest_next, enters;
     unsigned creation;
     unsigned nest, nest_max, nest_declined;   /* win16fix: WM_NCHITTEST burst through DefWindowProc */
+    struct w16ui_message last;                /* fx-syscolor: the last message the 16-bit procedure saw */
 };
 static struct w16ui bridge;
 static struct fixture fixture;
@@ -79,7 +80,7 @@ static void free_guest(void *opaque,uint32_t p) {
 }
 static int enter_guest(void *opaque,uint32_t procedure,uint16_t instance,const struct w16ui_message *m,uint32_t *result) {
     struct fixture *f=opaque;
-    assert(procedure==0x870020 && instance==7);f->enters++;
+    assert(procedure==0x870020 && instance==7);f->enters++;f->last=*m;
     unsigned off=m->lparam&65535;
     if(m->message==0x2c) {
         /* Modify the 16-bit MEASUREITEM width by its period-layout offset. */
@@ -461,7 +462,45 @@ static void unlisted_messages(void) {
     assert(!w16ui_deliverable16(0x10000) && w16ui_deliverable16(0x100) && w16ui_deliverable16(0xf0));
     assert(!bridge.depth && !bridge.copies && !fixture.live);
 }
+/* fx-syscolor: a scheme change reaches a Win16 program's top-level window as Windows 98's USER sends it
+ * (Microsoft Learn: WM_SYSCOLORCHANGE, both parameters unused; WM_SETTINGCHANGE == WM_WININICHANGE 1Ah,
+ * wParam the SystemParametersInfo action, here SPI_SETNONCLIENTMETRICS 42 and SPI_SETHIGHCONTRAST 67, with
+ * no section string): USER32 posts both to every top-level window of the process (sdk/win32/user32/system.c
+ * appearance_notify), the Win16 windows included, and the bridge hands them to the 16-bit procedure intact.
+ * A NULL lParam stays NULL (no guest string is made), so nothing is leaked. */
+static void scheme_notifications(void) {
+    setup();
+    uint16_t hwnd=handle(W16UI_WINDOW,0x4016);intptr_t result=-1;
+    assert(w16ui_deliverable16(0x15) && w16ui_deliverable16(0x1a));
+    struct w16ui_call call={(HWND)(uintptr_t)0x4016,0x15,0,0};
+    assert(w16ui_call16(&bridge,0x870020,7,&call,&result) && !result);
+    assert(fixture.last.message==0x15 && fixture.last.hwnd==hwnd && !fixture.last.wparam && !fixture.last.lparam);
+    const unsigned actions[]={42,67};
+    for(unsigned i=0;i<2;i++) {
+        call=(struct w16ui_call){(HWND)(uintptr_t)0x4016,0x1a,actions[i],0};
+        assert(w16ui_call16(&bridge,0x870020,7,&call,&result));
+        assert(fixture.last.message==0x1a && fixture.last.hwnd==hwnd && fixture.last.wparam==actions[i] && !fixture.last.lparam);
+    }
+    /* The posted copies appearance_notify queues reach the 16-bit GetMessage the same way
+     * (native.c w16ui_get_message packs them with w16ui_pack16, which refused the pointer-class
+     * 1Ah before fx-syscolor and failed the task's GetMessage); a section string still needs a scope. */
+    struct w16ui_message g;
+    struct w16ui_call native={(HWND)(uintptr_t)0x4016,0x1a,42,0};
+    assert(w16ui_pack16(&bridge,&native,&g) && g.hwnd==hwnd && g.message==0x1a && g.wparam==42 && !g.lparam);
+    char section[]="WindowMetrics";
+    native=(struct w16ui_call){(HWND)(uintptr_t)0x4016,0x1a,0,(LPARAM)section};
+    assert(!w16ui_pack16(&bridge,&native,&g));bridge.error=0;bridge.reason=0;
+    native=(struct w16ui_call){(HWND)(uintptr_t)0x4016,0x15,0,0};
+    assert(w16ui_pack16(&bridge,&native,&g) && g.hwnd==hwnd && g.message==0x15 && !g.wparam && !g.lparam);
+    /* A 16-bit program's own PostMessage of either translates to USER32 unchanged too. */
+    struct w16ui_message posted={hwnd,0x1a,42,0};struct w16ui_scope s;
+    assert(w16ui_begin(&bridge,&s,&posted,0,1) && !s.declined && s.call.message==0x1a && s.call.wparam==42 && !s.call.lparam);
+    w16ui_cancel(&bridge,&s);
+    assert(!fixture.guest_live && !fixture.live && !bridge.depth && !bridge.copies);
+    puts("PASS fx-syscolor Win16 top-level windows receive WM_SYSCOLORCHANGE and WM_SETTINGCHANGE");
+}
 int main(void) {
+    scheme_notifications();
     packing();records();pointers();containment();mutation();callback_scopes();nesting_burst();unlisted_messages();resource_templates();
     version_resources();
     setup();uint16_t shared=handle(W16UI_WINDOW,0x12345678);bridge.owner++;

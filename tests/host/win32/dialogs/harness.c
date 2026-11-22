@@ -674,6 +674,7 @@ static uint32_t rgb(DWORD colorref) {
 /* Emulates the desktop's frame and caption so reviewers see placement; the
  * personality never draws these pixels itself. */
 static struct u32_window *frame_active;
+static BOOL frame_scheme;   /* fx-syscolor (schemes.inc): the stand-in caption takes the scheme's colours */
 static void settle(void);
 static void desktop_frame(uint32_t *s, UINT sw, UINT sh, struct u32_window *w,
                           POINT o, UINT width, UINT height) {
@@ -685,19 +686,25 @@ static void desktop_frame(uint32_t *s, UINT sw, UINT sh, struct u32_window *w,
   box(s, sw, sh, r, rgb(GetSysColor(COLOR_BTNFACE)));
   box(s, sw, sh, (RECT){r.left, r.top, r.right, r.top + 1}, rgb(GetSysColor(22)));
   box(s, sw, sh, (RECT){r.left, r.top, r.left + 1, r.bottom}, rgb(GetSysColor(22)));
-  box(s, sw, sh, (RECT){r.left + 1, r.top + 1, r.right - 1, r.top + 2}, 0xffffff);
-  box(s, sw, sh, (RECT){r.left + 1, r.top + 1, r.left + 2, r.bottom - 1}, 0xffffff);
-  box(s, sw, sh, (RECT){r.left, r.bottom - 1, r.right, r.bottom}, 0);
-  box(s, sw, sh, (RECT){r.right - 1, r.top, r.right, r.bottom}, 0);
+  uint32_t hilite = frame_scheme ? rgb(GetSysColor(20)) : 0xffffff, dark = frame_scheme ? rgb(GetSysColor(21)) : 0,
+           shadow = frame_scheme ? rgb(GetSysColor(16)) : 0x808080;
+  box(s, sw, sh, (RECT){r.left + 1, r.top + 1, r.right - 1, r.top + 2}, hilite);
+  box(s, sw, sh, (RECT){r.left + 1, r.top + 1, r.left + 2, r.bottom - 1}, hilite);
+  box(s, sw, sh, (RECT){r.left, r.bottom - 1, r.right, r.bottom}, dark);
+  box(s, sw, sh, (RECT){r.right - 1, r.top, r.right, r.bottom}, dark);
   box(s, sw, sh, (RECT){r.left + 1, r.bottom - 2, r.right - 1, r.bottom - 1},
-      0x808080);
+      shadow);
   box(s, sw, sh, (RECT){r.right - 2, r.top + 1, r.right - 1, r.bottom - 1},
-      0x808080);
+      shadow);
   RECT caption = {r.left + 3, r.top + 3, r.right - 3, o.y - 1};
   BOOL active = w == frame_active;
   for (int x = caption.left; x < caption.right; x++) {
     int span = caption.right - caption.left, k = x - caption.left;
     uint32_t a = active ? 0x000080 : 0x808080, b = active ? 0x1084d0 : 0xc0c0c0;
+    if (frame_scheme) {
+      a = rgb(GetSysColor(active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION));
+      b = rgb(GetSysColor(active ? 27 : 28)); /* COLOR_GRADIENT(IN)ACTIVECAPTION */
+    }
     uint32_t c = 0;
     for (int ch = 0; ch < 3; ch++) {
       int ca = (a >> (ch * 8)) & 255, cb = (b >> (ch * 8)) & 255;
@@ -718,7 +725,8 @@ static void desktop_frame(uint32_t *s, UINT sw, UINT sh, struct u32_window *w,
     DWORD font = g->font_indirect(&lf);
     DWORD old = g->select(dc, font);
     g->bk_mode(dc, 1);
-    g->text_color(dc, active ? 0xffffff : 0xc0c0c0);
+    g->text_color(dc, frame_scheme ? GetSysColor(active ? COLOR_CAPTIONTEXT : 19 /* COLOR_INACTIVECAPTIONTEXT */)
+                                   : active ? 0xffffff : 0xc0c0c0);
     RECT t = caption;
     t.left += 4;
     g->draw_text(dc, w->title, -1, &t, 0x24u | 0x8000u, 0, 0);
@@ -930,6 +938,7 @@ static void menus_frames(HWND, const char *);
 #include "orbz.inc"
 #include "dlgdir.inc"
 #include "dlgkeys.inc"
+#include "schemes.inc"   /* fx-syscolor */
 
 static const char *mode;
 static void harness_run(void) {
@@ -1003,6 +1012,8 @@ static void harness_run(void) {
     test_rich_plain_format();
   else if (!strcmp(mode, "rich-print-bounds"))
     test_rich_print_bounds();
+  else if (!strcmp(mode, "schemes"))   /* fx-syscolor */
+    test_scheme_frames();
   else if (!strcmp(mode, "property-sheet"))
     test_native_property_sheet();
   else if (!strcmp(mode, "installer-contract"))

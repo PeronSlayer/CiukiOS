@@ -71,6 +71,7 @@ struct u32_graphics {
                                 const void *, UINT, DWORD);
   int(W32API *stretch_mode)(DWORD, int);
   DWORD(W32API *compatible_bitmap)(DWORD, int, int);
+  BOOL(W32API *system_brush)(DWORD, DWORD); /* fx-syscolor, optional: w32_gdi_system_brush */
 };
 const struct u32_graphics *u32_graphics(void);
 int u32_stricmp(const char *, const char *);

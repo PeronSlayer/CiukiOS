@@ -323,6 +323,12 @@ void W32API w32_gdi_palette_hook(void (*)(void *, HDC, unsigned), void *);
 /* fx-hlplay: USER's hook, run after a thread's outermost GDI call released
  * the GDI lock (a window DC's drawing reaches the screen from there). */
 void W32API w32_gdi_unlock_hook(void(W32API *)(void));
+/* fx-syscolor: USER's GetSysColorBrush brush. The first call makes a solid
+ * brush system-owned (DeleteObject succeeds and keeps it, as Microsoft Learn
+ * GetSysColorBrush says); every call sets its colour, so the handle a program
+ * kept follows the scheme ("System color brushes track changes in system
+ * colors"). FALSE for anything but a solid brush. */
+BOOL W32API w32_gdi_system_brush(HBRUSH, COLORREF);
 void W32API w32_gdi_process_exit(void);
 DWORD W32API w32_gdi_live_objects(void);
 DWORD W32API w32_gdi_surface_bytes(void);

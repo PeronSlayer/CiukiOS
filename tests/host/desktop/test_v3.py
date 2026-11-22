@@ -38,6 +38,7 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-sshchk round 6 SETTING_CHANGED from a Win32 broadcast', result.stdout)
         self.assertIn('PASS fx-sshchk round 7 SETTING_CHANGED topics', result.stdout)
         self.assertIn('PASS fx-sshchk round 8 SYSCOLORS', result.stdout)
+        self.assertIn('PASS fx-q3resp resident desktop snapshots', result.stdout)
         self.assertIn('PASS fx-ghl: a program that reads nothing', result.stdout)
         self.assertIn('PASS fx-t23logs X1 desktop:', result.stdout)
         (ROOT / 'build/codex/f5-09-v3.log').write_text(result.stdout + result.stderr)
