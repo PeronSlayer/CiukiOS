@@ -90,10 +90,12 @@ static int emit_counted(const char *name, const struct fm_meta *meta, void *arg)
 static int trace_io;   /* FILES_PERF_TRACE=1: print every worker VFS path operation */
 #define TRACE(kind, path) do { if (trace_io && !pthread_equal(pthread_self(), ui_thread)) fprintf(stderr, "  io %s %s\n", kind, path); } while (0)
 static _Atomic unsigned watched_lists;   /* fx-bigfolders round 2: listings of /Big (the watch test) */
+static _Atomic unsigned bin_lists;       /* fx-bigfolders round 3: listings of the Recycle Bin's directory */
 static int v_list(void *ctx, const char *path, unsigned flags, fm_emit emit, void *arg)
 {
     char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; COUNT(lists, 1); TRACE("list", path);
     if (!strcmp(path, "/Big")) atomic_fetch_add(&watched_lists, 1);
+    if (!strcmp(path, "/RECYCLED")) atomic_fetch_add(&bin_lists, 1);
     struct emit_count e = {emit, arg};
     listing_entries = 0;
     host_mark = thread_ns();
@@ -184,6 +186,13 @@ static int worker_busy(void)
     struct files_worker *w = app.worker; pthread_mutex_lock(&w->lock);
     int busy = w->busy || w->pending || w->thumb_pending || w->fav_pending; pthread_mutex_unlock(&w->lock); return busy;
 }
+/* fx-bigfolders round 3: work the window spreads over turns (a sort, a merge, a type-ahead scan, the widest label) */
+static int ui_busy(void)
+{
+    struct du_widget *list = W(&app, W_LIST);
+    return app.sort_task.active || app.merge || app.find_pending ||
+           (app.rows_lazy && app.widest_next < app.model.count && (list->view == DU_LIST || list->view == DU_SMALL));
+}
 static int icons_busy(void)
 { struct du_file_icon_stats s; du_file_icons_snapshot(&s); return s.queued > s.extracted + s.defaults + s.refused + s.stale; }
 static double t23_ui_us(const struct frame *f) { return f->cpu_ns / 1000.0 * factor + f->damage_px * 4.0 * T23_UPLOAD_NS_B / 1000.0; }
@@ -230,6 +239,7 @@ static struct result measure(const char *name, void (*op)(void *), void *arg, in
         int busy = worker_busy() || app.reading || app.navigation_dirty || app.loading_hold;   /* filesperf2: the history save follows the rows */
         if (busy) { struct timespec t = {0, 200000}; nanosleep(&t, NULL); }
         else if (!worker_wall) worker_wall = clock_ns(CLOCK_MONOTONIC) - wall;
+        busy |= ui_busy();   /* fx-bigfolders round 3: work spread over turns */
         struct frame f = turn();
         if (f.cpu_ns / 1000.0 * factor > r.max_turn_us) r.max_turn_us = f.cpu_ns / 1000.0 * factor;   /* fx-bigfolders: the longest UI stall */
         if (!shown) { add(&start, f); }
@@ -318,6 +328,7 @@ static void settle_quiet(void)
     for (unsigned i = 0, quiet = 0; i < 40000 && quiet < 3; i++) {
         int busy = worker_busy() || app.reading || app.navigation_dirty || app.loading_hold;
         if (busy || icons_busy()) { struct timespec t = {0, 200000}; nanosleep(&t, NULL); }
+        busy |= ui_busy();
         struct frame f = turn(); quiet = !busy && !icons_busy() && !f.renders && !f.damages ? quiet + 1 : 0;
     }
 }
@@ -364,10 +375,16 @@ static void op_scroll_end(void *unused)
     du_list_ensure(list, list->count - 1); du_list_scrolled(&ui, list, v, h);
 }
 static void op_select_all(void *unused) { (void)unused; command(&app, C_SELECT_ALL); }
+static uint64_t key_max_ns, key_turn_max_ns;   /* fx-bigfolders round 3: the longest key of op_type and turn between keys (UI steps) */
 static void op_type(void *text)
 {
-    du_focus(&ui, W_LIST);
-    for (const char *p = text; *p; p++) { struct du_event e = {.type = DU_EV_KEY, .ch = (unsigned char)*p}; key(&app, &e); }
+    du_focus(&ui, W_LIST); key_max_ns = key_turn_max_ns = 0;
+    for (const char *p = text; *p; p++) {
+        struct du_event e = {.type = DU_EV_KEY, .ch = (unsigned char)*p};
+        uint64_t c = clock_ns(CLOCK_THREAD_CPUTIME_ID); key(&app, &e); c = clock_ns(CLOCK_THREAD_CPUTIME_ID) - c;
+        if (c > key_max_ns) key_max_ns = c;
+        if (app.find_pending) { struct frame f = turn(); if (f.cpu_ns > key_turn_max_ns) key_turn_max_ns = f.cpu_ns; }   /* the scan goes on between keys */
+    }
 }
 static const char *status_left(void) { return W(&app, W_STATUS)->text; }
 static int listed(const char *name)
@@ -385,9 +402,19 @@ static void check_sorted_by_name(void)
     }
 }
 struct guard { char name[96]; double target_ms, guard_ms; double got_ms; };
-static struct guard guards[48]; static unsigned guard_count;
+static struct guard guards[128]; static unsigned guard_count;
 static void record(const char *name, double ms, double target_ms, double guard_ms)
 { struct guard *g = &guards[guard_count++]; snprintf(g->name, sizeof(g->name), "%s", name); g->target_ms = target_ms; g->guard_ms = guard_ms; g->got_ms = ms; }
+/* fx-bigfolders round 3: the longest single UI step of an operation on the T23 model (the input's own handling, or
+ * one turn of the window after it): the lead's target is one frame (16.7 ms). */
+static void record_step(const char *what, const char *label, const struct result *r, double extra_us)
+{
+    char name[160]; snprintf(name, sizeof(name), "step %s (%s)", what, label);
+    double us = r->start_us > r->max_turn_us ? r->start_us : r->max_turn_us;
+    if (extra_us > us) us = extra_us;
+    printf("STEP %s click_ms=%.2f max_turn_ms=%.2f step_ms=%.2f\n", name, r->start_us / 1000.0, r->max_turn_us / 1000.0, us / 1000.0);
+    record(name, us / 1000.0, 16.7, 0);
+}
 /* One folder: cold visit, the views, scrolling, sorting, Select All, type-ahead. */
 static void folder_suite(const char *path, unsigned want, const char *label, const char *typed, const char *expect_typed, double scale)
 {
@@ -413,11 +440,14 @@ static void folder_suite(const char *path, unsigned want, const char *label, con
     printf("PASS fx-bigfolders %s: %u entries listed completely, name order, status \"%s\", %u partial listing(s) shown first\n", label, want, status_left(), partials);
     record(name, r.first_us / 1000.0, 100.0 * scale, 0);
     snprintf(name, sizeof(name), "settled %s (cold)", label); record(name, r.settled_us / 1000.0, 0, 0);
+    record_step("navigate cold", label, &r, 0);
     /* scrolling: three rows, then to the very end (Details) */
     snprintf(name, sizeof(name), "scroll 3 rows (%s Details)", label);
     struct result s3 = measure(name, op_scroll, (void *)(intptr_t)-1, 0, NULL); record(name, s3.first_us / 1000.0, 16.7, 0);
+    record_step("scroll 3 rows", label, &s3, 0);
     snprintf(name, sizeof(name), "scroll to the end (%s Details)", label);
     struct result se = measure(name, op_scroll_end, NULL, 0, NULL); record(name, se.first_us / 1000.0, 16.7, 0);
+    record_step("scroll to the end Details", label, &se, 0);
     {   /* the last row is drawn with its texts */
         unsigned last = app.model.count - 1;
         assert(files_row_type(&app,last) && files_row_type(&app,last)[0] && !app.texts[last].pending);
@@ -428,14 +458,29 @@ static void folder_suite(const char *path, unsigned want, const char *label, con
     }
     /* sorting by Size (header click) and back by Name */
     snprintf(name, sizeof(name), "sort by Size (%s)", label);
-    struct result sz = measure(name, op_sort_size, NULL, 0, NULL); record(name, sz.first_us / 1000.0, 100.0 * scale, 0);
-    assert(app.model.sort == 1);
+    struct result sz = measure(name, op_sort_size, NULL, 0, NULL); record(name, sz.settled_us / 1000.0, 0, 0);
+    record_step("sort by Size", label, &sz, 0);
+    assert(app.model.sort == 1 && !app.sort_task.active);
     for (unsigned i = 1; i < app.model.count; i++) {
         const struct fm_entry *a = &app.model.entries[i - 1], *b = &app.model.entries[i];
         if (a->meta.type == FM_DIR || b->meta.type == FM_DIR) continue;
         assert(app.model.descending ? a->meta.size >= b->meta.size : a->meta.size <= b->meta.size);
     }
     fm_sort(&app.model, 0, 0); files_update(&app); settle_quiet();
+    if (want > FILES_LAZY_ROWS) {   /* fx-bigfolders round 3: the list scrolls while a sort runs, and Esc cancels it */
+        W(&app, W_LIST)->scroll = 0;
+        op_sort_size(NULL); (void)turn();
+        assert(app.sort_task.active && app.model.sort == 1);
+        int before = W(&app, W_LIST)->scroll;
+        op_scroll((void *)(intptr_t)-1); struct frame f = turn();
+        assert(W(&app, W_LIST)->scroll > before && f.renders && app.sort_task.active);
+        struct du_event esc = {.type = DU_EV_KEY, .key = DU_KEY_ESC}; key(&app, &esc);
+        assert(!app.sort_task.active && app.model.sort == 0 && !app.model.descending);
+        settle_quiet(); check_sorted_by_name();
+        printf("PASS fx-bigfolders %s: the list scrolls while a sort runs (scroll %d -> %d, frame drawn) and Esc cancels it (Name order kept)\n",
+               label, before, W(&app, W_LIST)->scroll);
+        W(&app, W_LIST)->scroll = 0; files_update(&app); settle_quiet();
+    }
     /* every view shows the folder: first frame of each */
     static const struct { enum du_view view; const char *name; } views[] = {
         {DU_ICONS, "Large Icons"}, {DU_SMALL, "Small Icons"}, {DU_LIST, "List"}, {DU_THUMBS, "Thumbnails"}, {DU_DETAILS, "Details"}};
@@ -443,10 +488,12 @@ static void folder_suite(const char *path, unsigned want, const char *label, con
         snprintf(name, sizeof(name), "view %s (%s)", views[v].name, label);
         struct result rv = measure(name, op_view, (void *)(intptr_t)views[v].view, 0, NULL);
         record(name, rv.first_us / 1000.0, 16.7 * scale, 0);
+        record_step(name, label, &rv, 0);
         assert(W(&app, W_LIST)->count == want && W(&app, W_LIST)->view == views[v].view);
         if (views[v].view != DU_DETAILS) {   /* the end of the folder in this view too */
             snprintf(name, sizeof(name), "scroll to the end (%s %s)", label, views[v].name);
             struct result e2 = measure(name, op_scroll_end, NULL, 0, NULL); record(name, e2.first_us / 1000.0, 16.7 * scale, 0);
+            record_step(name, label, &e2, 0);
             struct du_rect row = du_list_row(W(&app, W_LIST), want - 1); assert(row.w > 0 && row.h > 0);
             W(&app, W_LIST)->scroll = W(&app, W_LIST)->hscroll = 0;
         }
@@ -467,6 +514,7 @@ static void folder_suite(const char *path, unsigned want, const char *label, con
     /* Select All: every entry, the status bar counts them */
     snprintf(name, sizeof(name), "Select All (%s)", label);
     struct result sa = measure(name, op_select_all, NULL, 0, NULL); record(name, sa.first_us / 1000.0, 50.0 * scale, 0);
+    record_step("Select All", label, &sa, 0);
     uint64_t bytes = 0; assert(fm_selected(&app.model, &bytes) == want);
     snprintf(count_text, sizeof(count_text), "%u object(s) selected", want);
     assert(strstr(status_left(), count_text));
@@ -474,7 +522,8 @@ static void folder_suite(const char *path, unsigned want, const char *label, con
     /* type-ahead reaches a row deep in the folder */
     snprintf(name, sizeof(name), "type-ahead \"%s\" (%s)", typed, label);
     app.model.find_length = 0; app.model.find_deadline = 0;
-    struct result ta = measure(name, op_type, (void *)typed, 0, NULL); record(name, ta.first_us / 1000.0, 16.7 * scale, 0);
+    struct result ta = measure(name, op_type, (void *)typed, 0, NULL); record(name, ta.first_us / 1000.0, 0, 0);
+    { struct result k = ta; k.start_us = key_max_ns / 1000.0 * factor; record_step("type-ahead key", label, &k, key_turn_max_ns / 1000.0 * factor); }
     int at = listed(expect_typed); assert(at >= 0);
     if ((int)app.model.active != at) { fprintf(stderr, "type-ahead %s: row %u, want %d (%s)\n", typed, app.model.active, at, expect_typed); abort(); }
     struct du_rect shown = du_list_row(W(&app, W_LIST), (unsigned)at); assert(shown.w > 0 && shown.h > 0);
@@ -636,13 +685,25 @@ static void sort_equivalence(void)
         memcpy(reference, m->entries, n * sizeof(*reference));
         struct ref_context rc = {columns[c], d};
         assert(fm_stable_sort(reference, n, sizeof(*reference), ref_order, &rc));
+        /* fx-bigfolders round 3: the sort over several turns (fm_sort_job, odd budgets) gives the same order */
+        struct fm_sort_job job; assert(!fm_sort_job_start(&job, m, columns[c], d));
+        unsigned steps = 0; int r;
+        while (!(r = fm_sort_job_step(&job, m, 7u + steps % 13u))) steps++;
+        assert(r == 1 && job.column == columns[c]);
+        unsigned *order = malloc(n * sizeof(*order)); assert(order); memcpy(order, job.order, n * sizeof(*order));
+        fm_sort_job_free(&job);
+        const struct fm_entry **before = malloc(n * sizeof(*before)); assert(before);
+        for (unsigned i = 0; i < n; i++) before[i] = &m->entries[i];
+        const char **names = malloc(n * sizeof(*names)); assert(names);
+        for (unsigned i = 0; i < n; i++) names[i] = before[order[i]]->name;
         fm_sort(m, columns[c], d);
-        for (unsigned i = 0; i < n; i++) if (reference[i].name != m->entries[i].name) {
-            fprintf(stderr, "sort column %u descending %d differs at %u: %s / %s\n", columns[c], d, i, reference[i].name, m->entries[i].name); abort();
+        for (unsigned i = 0; i < n; i++) if (reference[i].name != m->entries[i].name || names[i] != m->entries[i].name) {
+            fprintf(stderr, "sort column %u descending %d differs at %u: %s / %s / job %s\n", columns[c], d, i, reference[i].name, m->entries[i].name, names[i]); abort();
         }
+        free(order); free(before); free(names);
     }
     free(reference); fm_destroy(m); free(m);
-    printf("PASS fx-bigfolders keyed sort: Name, Size and Modified, both directions, equal the reference order on %u mixed names\n", n);
+    printf("PASS fx-bigfolders keyed sort: Name, Size and Modified, both directions, equal the reference order on %u mixed names (also sorted over several turns, fm_sort_job)\n", n);
 }
 /* fx-bigfolders round 2: a folder of FILES_POLL_ENTRIES entries or more is listed again only when its directory-change
  * watch signals (files_poll_due), not on a timer growing with its size. A fake watch stands in for CIUKI_DIR_WATCH. */
@@ -690,6 +751,91 @@ static void watch_suite(void)
     printf("PASS fx-bigfolders round 2 watch: an unwatchable folder falls back to a listing every %u s\n", 1u + BIG_ENTRIES / FILES_POLL_ENTRIES);
     watch_fail = 0; app.watch_unavailable_set = 0;
     media_tick(); assert(app.watch_armed && watch_opens == 3);
+}
+/* ---- fx-bigfolders round 3: a Recycle Bin of 50,000 items ----
+ * The host's bin is C:'s legacy RECYCLED (no per-user context): INFO2 in the Windows 95/98/ME layout (recycle.inc
+ * rb_save: header version 4, next number, live count, record size 280; records of the original ANSI path, number,
+ * drive, FILETIME, size) and the stored items "Dc<number>.<ext>". */
+#define BIN_ENTRIES 50000u
+static void put32(unsigned char *p, uint32_t v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); p[2] = (unsigned char)(v >> 16); p[3] = (unsigned char)(v >> 24); }
+static void bin_fixture(void)
+{
+    make_dir("/RECYCLED");
+    size_t size = RB_HEADER + (size_t)BIN_ENTRIES * RB_RECORD;
+    unsigned char *info = calloc(1, size); assert(info);
+    put32(info, 4); put32(info + 4, BIN_ENTRIES + 1); put32(info + 8, BIN_ENTRIES); put32(info + 12, RB_RECORD);
+    for (unsigned i = 0; i < BIN_ENTRIES; i++) {
+        unsigned char *rec = info + RB_HEADER + (size_t)i * RB_RECORD;
+        snprintf((char *)rec, RB_PATH, "C:\\Old\\Folder%02u\\note%05u.%s", i % 37, i, i % 3 ? "txt" : "doc");
+        put32(rec + 260, i + 1); put32(rec + 264, 2);
+        uint64_t ft = (uint64_t)(1700000000 + (int64_t)(rnd() % 90000000) + 11644473600ll) * 10000000ull;
+        put32(rec + 268, (uint32_t)ft); put32(rec + 272, (uint32_t)(ft >> 32));
+        unsigned bytes = 100 + rnd() % 4000; put32(rec + 276, bytes);
+        char stored[64]; snprintf(stored, sizeof(stored), "/RECYCLED/Dc%u.%s", i + 1, i % 3 ? "txt" : "doc");
+        make_file(stored, bytes, 1700000000);
+    }
+    char p[FM_PATH + 64]; assert(!host("/RECYCLED/INFO2", p));
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644); assert(fd >= 0);
+    assert(write(fd, info, size) == (ssize_t)size); assert(!close(fd));
+    free(info);
+}
+static int bw_opens, bw_signal, bw_rearms;
+static int bw_open(void *c, const char *path) { (void)c; assert(!strcmp(path, "/RECYCLED")); bw_opens++; return 77; }
+static int bw_changed(void *c, int fd) { (void)c; assert(fd == 77); return bw_signal; }
+static int bw_rearm(void *c, int fd) { (void)c; assert(fd == 77); bw_signal = 0; bw_rearms++; return 0; }
+static void bw_close(void *c, int fd) { (void)c; assert(fd == 77); }
+static const struct files_watch_ops bin_watch = {NULL, bw_open, bw_changed, bw_rearm, bw_close};
+static void media_tick(void);
+static void op_media_poll(void *unused)   /* one media tick, measured (media_tick without its settling) */
+{
+    (void)unused; const uint64_t step = 1100000000ull;
+    if (app.media_poll_ns > step) app.media_poll_ns -= step;
+    if (app.folder_poll_ns > step) app.folder_poll_ns -= step;
+    app.media_polled = 0; struct du_event e = {.type = DU_EV_TICK, .id = T_MEDIA}; files_event(&ui, &e, &app);
+}
+static void bin_suite(void)
+{
+    uint64_t t0 = clock_ns(CLOCK_MONOTONIC);
+    bin_fixture();
+    printf("FIXTURES Recycle Bin %u items in %.1f s\n", BIN_ENTRIES, (clock_ns(CLOCK_MONOTONIC) - t0) / 1e9);
+    W(&app, W_LIST)->view = DU_DETAILS;
+    size_t heap0 = heap_used(); unsigned partials0 = app.partials_shown;
+    struct result r = measure("navigate Recycle Bin 50,000 (cold)", op_navigate, (void *)FM_RECYCLE, 1, FM_RECYCLE);
+    settle_quiet();
+    assert(fm_is_recycle(app.model.path) && app.model.count == BIN_ENTRIES && app.model.bin_count == BIN_ENTRIES && !app.filling);
+    record("navigate Recycle Bin 50,000 (cold)", r.first_us / 1000.0, 100.0, 0);
+    record_step("navigate cold", "Recycle Bin 50,000", &r, 0);
+    size_t heap1 = heap_used();
+    unsigned partials = app.partials_shown - partials0;
+    /* text only for shown rows: the ring is bounded and no row of the bin has a per-row record any more */
+    assert(app.rows_lazy && app.ring_capacity <= 1024u && app.ring_limit <= 1024u);
+    unsigned formatted = 0; for (unsigned i = 0; i < app.model.count; i++) formatted += app.texts[i].key != 0;
+    assert(formatted <= 1024u);
+    struct result se = measure("scroll to the end (Recycle Bin 50,000 Details)", op_scroll_end, NULL, 0, NULL);
+    record_step("scroll to the end Details", "Recycle Bin 50,000", &se, 0);
+    unsigned last = app.model.count - 1; const struct rb_item *item = rb_entry_item(&app.model, &app.model.entries[last]);
+    assert(item && !strcmp(app.rows[last].text[0], rb_item_leaf(item)) && !strncmp(app.rows[last].text[1], "C:\\Old\\Folder", 13) && app.rows[last].text[2][0]);
+    printf("MEM Recycle Bin 50,000 heap_kib=%zu bytes_per_item=%.0f partials=%u formatted_rows=%u\n", (heap1 - heap0) / 1024, (double)(heap1 - heap0) / BIN_ENTRIES, partials, formatted);
+    printf("PASS fx-bigfolders round 3 Recycle Bin: %u items listed (%u partial listing(s) shown first), texts for %u shown rows only, the last row \"%s\" from \"%s\"\n",
+           app.model.count, partials, formatted, app.rows[last].text[0], app.rows[last].text[1]);
+    /* sorted by a column over several turns, like a folder */
+    struct result so = measure("sort (Recycle Bin 50,000)", op_sort_size, NULL, 0, NULL);
+    record_step("sort by Original Location", "Recycle Bin 50,000", &so, 0);
+    assert(!app.sort_task.active && app.model.count == BIN_ENTRIES);
+    /* listed again only when a bin directory's watch signals */
+    files_watch_hook = &bin_watch; bw_opens = bw_signal = bw_rearms = 0; atomic_store(&bin_lists, 0);
+    media_tick();   /* armed, and listed once after arming */
+    assert(app.bin_watch_armed && bw_opens == 1 && atomic_load(&bin_lists) == 1 && app.model.count == BIN_ENTRIES);
+    for (unsigned k = 0; k < 5; k++) media_tick();
+    assert(atomic_load(&bin_lists) == 1);
+    char p[FM_PATH + 64]; assert(!host("/RECYCLED/Dc8.txt", p)); assert(!unlink(p));   /* emptied behind its back */
+    bw_signal = 1;
+    struct result rl = measure("relist Recycle Bin 50,000 (watch)", op_media_poll, NULL, 0, NULL);
+    record_step("relist after a watch signal", "Recycle Bin 50,000", &rl, 0);
+    assert(atomic_load(&bin_lists) == 2 && bw_rearms == 1 && app.model.count == BIN_ENTRIES - 1);
+    printf("PASS fx-bigfolders round 3 Recycle Bin watch: listed again only when its directory's watch signals (2 listings in 7 ticks, %u items after one went)\n", app.model.count);
+    files_watch_close(&app); files_watch_hook = NULL;
+    (void)measure("navigate Small", op_navigate, "/Small", 1, "/Small"); settle_quiet();
 }
 int main(int argc, char **argv)
 {
@@ -752,6 +898,7 @@ int main(int argc, char **argv)
         files_watch_hook = NULL;
         printf("PASS fx-bigfolders round 2: the watch closes when a small folder is shown\n");
     }
+    bin_suite();
     transfer_suite();
     int fail = 0;
     for (unsigned i = 0; i < guard_count; i++) {

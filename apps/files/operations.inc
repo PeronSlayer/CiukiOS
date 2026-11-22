@@ -211,17 +211,29 @@ static int undo_lock(const struct fm_vfs *fs)
     (void)undo_guard(0);
     return e;
 }
-int fm_undo_session_start(const struct fm_vfs *fs)
+/* fx-bigfolders round 3 (lead decision 2): the Undo history is per session,
+ * as in Windows, where Explorer's Undo (Ctrl+Z, Windows 98 Resource Kit
+ * appendix G, build/rskt wrkappg_1.htm; "the last 10 operations",
+ * Microsoft KB Q171296) belongs to the running shell: neither source
+ * describes an Undo list kept on disk across a logoff or restart. The
+ * journal and its spill files are therefore cleared when a session ends
+ * (fm_undo_session_end: Log Off, Restart, Shut Down) and again when the
+ * next one starts (fm_undo_session_start), which removes what a crash or a
+ * forced power-off left. Both share this body under the Undo guard. A
+ * journal whose lock a live process still holds is left alone (a desktop
+ * restart can leave clients alive), and so are incomplete records, which
+ * contender-side recovery handles; the next session boundary clears them. */
+static int undo_session_reset(const struct fm_vfs *fs)
 {
     if (!fm_undo_supported(fs)) return -ENOSYS;
     int e=undo_guard(1); if (e) return e;
-    /* Desktop restart can leave clients alive. Preserve their journal and
-     * lock, and leave incomplete records for contender-side recovery. */
     e=undo_recover(fs,1);
-    if (!e) e=undo_clear(fs);
+    if (!e) e=undo_clear(fs);   /* the journal and every spill file, ".tmp" ones included */
     if (e==-EEXIST) e=0;
     (void)undo_guard(0); return e;
 }
+int fm_undo_session_start(const struct fm_vfs *fs) { return undo_session_reset(fs); }
+int fm_undo_session_end(const struct fm_vfs *fs) { return undo_session_reset(fs); }
 static void undo_unlock(struct fm_job *j)
 {
     if (j->undo_locked) { j->fs.unlink(j->fs.ctx,FM_UNDO_LOCK_FILE); j->undo_locked=0; }
@@ -246,7 +258,9 @@ static void undo_unlock(struct fm_job *j)
  * are compact (the strings in the log's pool, about 120 bytes for a typical
  * item instead of 2.4 KB). Spill files no journal names any more (popped,
  * replaced, cleared, or left by a crash) are removed under the Undo lock
- * after each publication and at session start (undo_sweep). */
+ * after each publication (undo_sweep). The whole history, journal and spill
+ * files, lasts one session: it is deleted at session end and at the next
+ * session start (undo_session_reset). */
 #define UNDO_LIMIT (16u+FM_UNDO_ITEMS*(16u+RB_RECORD+2u*FM_PATH))
 #define UNDO_INLINE_BYTES 65536u
 #define UNDO_SPILL_MAGIC "CIUKUNL1"
