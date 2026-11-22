@@ -146,6 +146,9 @@ int px_share_locked(struct px_node *, uint32_t access, uint32_t deny);
 /* fx-hlacc3: the file is mapped now as a process's EXE or a loaded DLL
  * (w32_image_entry_mapped); px_share_locked refuses write and delete access. */
 bool px_image_in_use_locked(const struct px_node *);
+/* fx-hlacc3 round 3: px_share_locked access flag of a rename's source: a
+ * mapped image may be renamed (fastfat), only replacing it is refused. */
+#define PX_SHARE_RENAME_SOURCE 0x100u
 int px_range_locked(struct px_node *, uint64_t start, uint64_t length);
 int px_description_range_locked(struct file_description *, uint64_t, uint64_t, bool write);
 int px_delete_finish_locked(struct px_node *);
@@ -205,6 +208,7 @@ static inline bool px_write_denied(const struct px_node *n)
  * VFS uses weak imports so its standalone harness retains no proc dependency. */
 int px_legacy_share(struct vfs *, struct fat_volume *, const struct fat_entry *, unsigned, unsigned, unsigned, uint64_t);
 bool px_legacy_busy(struct vfs *, struct fat_volume *, const struct fat_entry *);
+bool px_legacy_image(struct vfs *, struct fat_volume *, const struct fat_entry *);
 /* Confirmed bytes require ctime notification even when FAT metadata is equal. */
 void px_legacy_changed(struct vfs *, struct fat_volume *, const struct fat_entry *, const struct fat_entry *, bool committed_write);
 int px_legacy_closed(struct vfs *, struct vfs_node *);

@@ -1,10 +1,13 @@
 """Production Win32 destination/copy fixtures; no PE execution or boot image."""
 # SPDX-License-Identifier: GPL-2.0-only
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))
+from scripts.test import iso_directory  # noqa: E402
 
 
 def main(shortcuts=None):
@@ -24,6 +27,7 @@ def main(shortcuts=None):
                     '-pthread', '-Isrc/kernel/include', '-Isrc/kernel/fs', *sources,
                     '-o', str(binary)], cwd=ROOT, check=True)
     images = [out / 'c.img', out / 'e.img']
+    cd_image = out / 'hlcd.iso'
     try:
         # Independently formatted sparse fixtures; neither shares a backing
         # file with the other partition or the filesystem runner's fixtures.
@@ -33,12 +37,24 @@ def main(shortcuts=None):
             subprocess.run(['mkfs.fat', '--invariant', '-F', '32', '-s', '1',
                             '-R', '160', '-i', f'00C1A00{index+1}', '-n', 'IS5_' + 'CE'[index],
                             str(image)], cwd=ROOT, check=True)
-        subprocess.run([binary, *images, *([shortcuts] if shortcuts else [])], cwd=ROOT, check=True, timeout=90)
+        # fx-hlacc3 round 3: an authored Joliet disc with the launcher's
+        # mixed-case layout (no game payload).
+        source = out / 'cd-src'
+        shutil.rmtree(source, ignore_errors=True)
+        (source / 'DirectX').mkdir(parents=True)
+        (source / 'Media/previews/media').mkdir(parents=True)
+        (source / 'valve.ico').write_bytes(bytes(range(256)) * 18 + bytes(102))
+        (source / 'DirectX/D3DRM.DLL').write_bytes(b'MZ' + bytes(8998))
+        (source / 'Media/previews/media/hw.mpg').write_bytes(bytes(3000))
+        iso_directory.build(source, cd_image)
+        subprocess.run([binary, *images, cd_image, *([shortcuts] if shortcuts else [])], cwd=ROOT, check=True,
+                       timeout=90)
         for image in images:
             subprocess.run(['fsck.fat', '-n', image], cwd=ROOT, check=True)
     finally:
-        for path in [binary, *images]:
+        for path in [binary, *images, cd_image]:
             path.unlink(missing_ok=True)
+        shutil.rmtree(out / 'cd-src', ignore_errors=True)
 
 
 if __name__ == '__main__':

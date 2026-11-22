@@ -637,8 +637,12 @@ def validate_case(case, root=ROOT):
     refuse(isinstance(media, dict) and len(media) <= 6, 'media: at most 6 generated images')
     for name, spec in media.items():
         refuse(re.fullmatch('[a-z0-9-]{1,16}', name) and isinstance(spec, dict), 'media names [a-z0-9-]')
-        refuse(spec.get('generator') == 'xorriso' and set(spec) <= {'generator', 'level', 'joliet', 'volume_sequence', 'label', 'seed', 'content', 'source', 'image'},
-               'media are xorriso images: level, joliet, volume_sequence, label, content, source, image')
+        refuse(spec.get('generator') == 'xorriso' and set(spec) <= {'generator', 'level', 'joliet', 'volume_sequence', 'label', 'seed', 'content', 'source', 'image', 'env'},
+               'media are xorriso images: level, joliet, volume_sequence, label, content, source, image, env')
+        # fx-hlacc3 round 3: an image may name an environment variable that
+        # replaces its path at run time (same legacy/local or build/lead-scratch rule).
+        refuse('env' not in spec or ('image' in spec and isinstance(spec['env'], str) and re.fullmatch('CIUKI_[A-Z0-9_]+', spec['env'])),
+               'media env (CIUKI_<NAME>) goes with image only')
         # fx-acc1: content "is5" is the InstallShield 5 test medium (iso_fixtures.is5_files).
         # fx-inst-acceptance: "installers" is the authored installer CD (iso_fixtures.installer_files);
         # "local" masters a directory of lawful or owner-supplied installers (source) at run time.

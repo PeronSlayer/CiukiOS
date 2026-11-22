@@ -298,6 +298,10 @@ def attach_image(spec, directory, media_name):
     # fx-hlacc: the owner's own disc image is attached in place (no copy, never
     # tracked): only an existing .iso under legacy/local/ or build/lead-scratch/.
     name = spec['image']
+    # fx-hlacc3 round 3: $<env> replaces the path (a raw dump of the owner's
+    # disc instead of the declared image), checked by the same rule.
+    if spec.get('env') and os.environ.get(spec['env']):
+        name = os.environ[spec['env']]
     if not isinstance(name, str) or '..' in name.split('/') or not name.endswith('.iso') or \
             not (name.startswith('legacy/local/') or name.startswith('build/lead-scratch/')) or \
             not all(c.isalnum() or c in '._-/' for c in name):
@@ -311,7 +315,7 @@ def attach_image(spec, directory, media_name):
     listing = command(['xorriso', '-indev', str(image), '-ls', '/']).stdout
     root = sorted('/' + l.strip().strip("'") for l in listing.splitlines() if l.startswith("'") and l.strip() not in ("'/':",))
     manifest = {'generator': 'xorriso', 'level': spec.get('level', 3), 'joliet': bool(spec.get('joliet')),
-                'content': 'local-image', 'seed': 1, 'path': str(image), 'size': image.stat().st_size,
+                'content': 'local-image', 'seed': 1, 'path': str(image), 'image': name, 'size': image.stat().st_size,
                 'declared_files': {}, 'entries': [], 'label': spec.get('label', 'LOCAL'), 'root_entries': root,
                 'sha256': sha(image)}
     (Path(directory) / f'media-{media_name}-manifest.json').write_text(json.dumps(

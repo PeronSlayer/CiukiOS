@@ -453,7 +453,7 @@
      "game"
     ]
    },
-   "title": "Half-Life installs, then plays from its Start-menu shortcut: registry-once OpenGL default, delayed wined3d, lease, window show, New Game",
+   "title": "Half-Life installs, then plays from its Start-menu shortcut: registry-once OpenGL default, delayed wined3d, lease, CD check, window show, New Game",
    "devices": {
     "optical": "empty"
    },
@@ -461,7 +461,8 @@
     "hl": {
      "generator": "xorriso",
      "label": "HALFLIFE",
-     "image": "build/lead-scratch/private-hl/hl.iso"
+     "image": "build/lead-scratch/private-hl/hl.iso",
+     "env": "CIUKI_ACC_HL_CD"
     }
    },
    "pending": {
@@ -1221,6 +1222,21 @@
      ]
     },
     {
+     "name": "hl-cd-check",
+     "check": "game",
+     "timeout": 120,
+     "wait": "^\\[win32\\] demand pid=<<hl>> op=library dll=(?P<engine>hw|sw)\\.dll symbol=- ok=1$",
+     "fail": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&Ok\" class=\"Button\"$",
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "requires": [
+      "hl-key-done",
+      "hl-skill-done"
+     ],
+     "note": "fx-hlacc3 round 3: after the skill choice the launcher checks its CD (hl.exe 0x42aa30 -> 0x4099e0) before it loads the engine DLL: a passed check loads hw.dll (OpenGL) or sw.dll (software), as on the T23 with the owner's disc (hl-upd6-1650: sw.dll, then the engine window). A refused check opens the 'insert the Half-Life CD' dialog (string 340 of hl.exe, '&Ok'/'&Cancel', 9850381e line 2383) and fails this step at once: the medium does not satisfy the launcher's check list (QEMU's ide-cd has no audio tracks; build/lead-scratch/private-hl/hl.iso is an xorriso rebuild whose list needs audio tracks 2-27). $CIUKI_ACC_HL_CD replaces the medium with a raw dump of the owner's disc."
+    },
+    {
      "name": "hl-window",
      "check": "game",
      "timeout": 180,
@@ -1231,9 +1247,10 @@
      ],
      "requires": [
       "hl-key-done",
-      "hl-skill-done"
+      "hl-skill-done",
+      "hl-cd-check"
      ],
-     "note": "fx-hlacc3 round 2: the engine's 'Half-Life' window (created hidden after the intro, 802cca85 hwnd 1061) is shown once New Game and a skill were chosen"
+     "note": "fx-hlacc3 round 2: the engine's 'Half-Life' window (created hidden after the intro, 802cca85 hwnd 1061) is shown once New Game and a skill were chosen; round 3: after the CD check loaded the engine DLL"
     },
     {
      "name": "hl-game-screen",
@@ -1252,7 +1269,8 @@
      },
      "note": "fx-hlacc3 round 2: the engine after New Game (map load, then the train ride of c1a0); diagnostic screen only",
      "requires": [
-      "hl-key-done"
+      "hl-key-done",
+      "hl-cd-check"
      ]
     },
     {
@@ -1270,7 +1288,8 @@
      "note": "60 s window after the engine window show for a [3d] cpu record; the other records are asserted over the whole launch",
      "requires": [
       "hl-key-done",
-      "hl-skill-done"
+      "hl-skill-done",
+      "hl-cd-check"
      ]
     },
     {
@@ -1493,6 +1512,13 @@
      "pattern": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> ",
      "reducer": "lines",
      "from": "hl-start"
+    },
+    {
+     "name": "hl-engine-dll",
+     "check": "game",
+     "pattern": "^\\[win32\\] demand pid=<<hl>> op=library dll=(?:hw|sw)\\.dll symbol=- ok=1$",
+     "reducer": "lines",
+     "from": "hl-start"
     }
    ],
    "disk": {
@@ -1533,7 +1559,7 @@
      "game"
     ]
    },
-   "title": "Half-Life already installed (base image with Half-Life), plays from its Start-menu shortcut or Run: CD key, intro, OpenGL default, lease, window show, New Game",
+   "title": "Half-Life already installed (base image with Half-Life), plays from its Start-menu shortcut or Run: CD key, intro, OpenGL default, lease, CD check, window show, New Game",
    "devices": {
     "optical": "empty"
    },
@@ -1541,7 +1567,8 @@
     "hl": {
      "generator": "xorriso",
      "label": "HALFLIFE",
-     "image": "build/lead-scratch/private-hl/hl.iso"
+     "image": "build/lead-scratch/private-hl/hl.iso",
+     "env": "CIUKI_ACC_HL_CD"
     }
    },
    "pending": {
@@ -2007,6 +2034,21 @@
      ]
     },
     {
+     "name": "hl-cd-check",
+     "check": "game",
+     "timeout": 120,
+     "wait": "^\\[win32\\] demand pid=<<hl>> op=library dll=(?P<engine>hw|sw)\\.dll symbol=- ok=1$",
+     "fail": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&Ok\" class=\"Button\"$",
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "requires": [
+      "hl-key-done",
+      "hl-skill-done"
+     ],
+     "note": "fx-hlacc3 round 3: after the skill choice the launcher checks its CD (hl.exe 0x42aa30 -> 0x4099e0) before it loads the engine DLL: a passed check loads hw.dll (OpenGL) or sw.dll (software), as on the T23 with the owner's disc (hl-upd6-1650: sw.dll, then the engine window). A refused check opens the 'insert the Half-Life CD' dialog (string 340 of hl.exe, '&Ok'/'&Cancel', 9850381e line 2383) and fails this step at once: the medium does not satisfy the launcher's check list (QEMU's ide-cd has no audio tracks; build/lead-scratch/private-hl/hl.iso is an xorriso rebuild whose list needs audio tracks 2-27). $CIUKI_ACC_HL_CD replaces the medium with a raw dump of the owner's disc."
+    },
+    {
      "name": "hl-window",
      "check": "game",
      "timeout": 180,
@@ -2017,9 +2059,10 @@
      ],
      "requires": [
       "hl-key-done",
-      "hl-skill-done"
+      "hl-skill-done",
+      "hl-cd-check"
      ],
-     "note": "fx-hlacc3 round 2: the engine's 'Half-Life' window (created hidden after the intro, 802cca85 hwnd 1061) is shown once New Game and a skill were chosen"
+     "note": "fx-hlacc3 round 2: the engine's 'Half-Life' window (created hidden after the intro, 802cca85 hwnd 1061) is shown once New Game and a skill were chosen; round 3: after the CD check loaded the engine DLL"
     },
     {
      "name": "hl-game-screen",
@@ -2038,7 +2081,8 @@
      },
      "note": "fx-hlacc3 round 2: the engine after New Game (map load, then the train ride of c1a0); diagnostic screen only",
      "requires": [
-      "hl-key-done"
+      "hl-key-done",
+      "hl-cd-check"
      ]
     },
     {
@@ -2056,7 +2100,8 @@
      "note": "60 s window after the engine window show for a [3d] cpu record; the other records are asserted over the whole launch",
      "requires": [
       "hl-key-done",
-      "hl-skill-done"
+      "hl-skill-done",
+      "hl-cd-check"
      ]
     },
     {
@@ -2277,6 +2322,13 @@
      "name": "hl-windows",
      "check": "game",
      "pattern": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> ",
+     "reducer": "lines",
+     "from": "hl-start"
+    },
+    {
+     "name": "hl-engine-dll",
+     "check": "game",
+     "pattern": "^\\[win32\\] demand pid=<<hl>> op=library dll=(?:hw|sw)\\.dll symbol=- ok=1$",
      "reducer": "lines",
      "from": "hl-start"
     }

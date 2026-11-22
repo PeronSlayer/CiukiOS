@@ -3250,6 +3250,7 @@ int storage_boot_cfg(struct storage *s, const char *request)
         if (n->refs && n->volume == &v->fat && n->entry.parent == file.parent && n->entry.index == file.index) e = -FS_EBUSY;
     }
     if (!e && px_legacy_busy && px_legacy_busy(&s->vfs, &v->fat, &file)) e = -FS_EBUSY;
+    if (!e && px_legacy_image && px_legacy_image(&s->vfs, &v->fat, &file)) e = -FS_EBUSY; /* fx-hlacc3 */
     struct fat_entry before = {0}; bool rewritten = false;
     if (!e && file.size) e = VFS_IO(&s->vfs,fat_read(&v->fat, &file, 0, original, file.size, &done));
     if (!e && done != file.size) e = -FS_EIO;

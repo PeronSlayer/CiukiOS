@@ -1676,7 +1676,7 @@ class PrivateInputTests(Base):
             names = [s.get('name') for s in c['steps']]
             step = {n: c['steps'][names.index(n)] for n in ('hl-menu-ready', 'hl-newgame', 'hl-skill-done', 'hl-window', 'hl-records')}
             self.assertEqual(names[names.index('hl-menu-ready'):names.index('hl-window') + 1],
-                             ['hl-menu-ready', 'hl-newgame', 'hl-skill-done', 'hl-window'])
+                             ['hl-menu-ready', 'hl-newgame', 'hl-skill-done', 'hl-cd-check', 'hl-window'])
             self.assertNotIn('hl-launcher-menu', names)
             waits = step['hl-menu-ready']['wait']
             self.assertEqual(len(waits), len(menu))
@@ -1705,6 +1705,71 @@ class PrivateInputTests(Base):
             self.assertRegex(closed % '2', sub(done['fail'][0]))
             self.assertIn('hl-skill-done', step['hl-window']['requires'])
             self.assertIn('hl-skill-done', step['hl-records']['requires'])
+
+    def test_acc_hl_cd_check_fails_fast_on_the_insert_cd_dialog(self):
+        """fx-hlacc3 round 3 (acc-hl-play 9850381e): after the skill choice
+        the launcher refused the medium and opened its 'insert the Half-Life
+        CD' dialog; the case waited 180 s for the engine window. hl-cd-check
+        now passes on the engine DLL load (T23 hl-upd6-1650, the owner's disc)
+        and fails at once on that dialog."""
+        suite = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        refused = '[win32] window pid=12 hwnd=00000431 event=show title="&Ok" class="Button"'   # 9850381e line 2383
+        loaded = {'sw': '[win32] demand pid=12 op=library dll=sw.dll symbol=- ok=1',              # hl-upd6-1650 (pid 24 there)
+                  'hw': '[win32] demand pid=12 op=library dll=hw.dll symbol=- ok=1'}
+        other = '[win32] demand pid=12 op=library dll=mciavi32.dll symbol=- ok=1'
+        for c in suite['cases']:
+            if c['id'] == 'acc-hl-install':
+                continue
+            acceptance.validate_case(c)
+            self.assertEqual(c['media']['hl']['env'], 'CIUKI_ACC_HL_CD')
+            names = [s.get('name') for s in c['steps']]
+            check = c['steps'][names.index('hl-cd-check')]
+            self.assertEqual(check['requires'], ['hl-key-done', 'hl-skill-done'])
+            sub = lambda pattern: pattern.replace('<<hl>>', '12')
+            for engine, line in loaded.items():
+                self.assertEqual(re.search(sub(check['wait']), line).group('engine'), engine)
+            self.assertIsNone(re.search(sub(check['wait']), other))
+            self.assertRegex(refused, sub(check['fail'][0]))
+            self.assertNotRegex(loaded['hw'], sub(check['fail'][0]))
+            for later in ('hl-window', 'hl-game-screen', 'hl-records'):
+                self.assertIn('hl-cd-check', c['steps'][names.index(later)]['requires'], later)
+            self.assertNotIn('known_failure', check)   # a refused medium blocks the case
+
+    def test_media_image_env_override(self):
+        """fx-hlacc3 round 3: $CIUKI_ACC_HL_CD replaces a case's local disc
+        image by the same legacy/local or build/lead-scratch rule."""
+        suite = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        base = copy.deepcopy(next(c for c in suite['cases'] if c['id'] == 'acc-hl-play'))
+        good = {**base, 'media': {'hl': {'generator': 'xorriso', 'image': 'build/lead-scratch/x/cd.iso', 'env': 'CIUKI_ACC_X_CD'}}}
+        acceptance.validate_case(good)
+        for spec in ({'generator': 'xorriso', 'env': 'CIUKI_ACC_X_CD'},
+                     {'generator': 'xorriso', 'image': 'build/lead-scratch/x/cd.iso', 'env': 'HOME'}):
+            with self.subTest(spec=spec), self.assertRaises(res.Refusal):
+                acceptance.validate_case({**base, 'media': {'hl': spec}})
+        def fake_command(argv):
+            listing = "'/':\n'DATA.TAG'\n" if argv[:2] == ['xorriso', '-indev'] else str(ROOT / '.git') + '\n'
+            return subprocess.CompletedProcess(argv, 0, listing, '')
+        lead = ROOT / 'build/lead-scratch'
+        created = not lead.exists()
+        lead.mkdir(parents=True, exist_ok=True)
+        try:
+            with tempfile.TemporaryDirectory(dir=lead) as private, tempfile.TemporaryDirectory(dir=ROOT / 'build') as run:
+                dump = Path(private) / 'disc.iso'
+                dump.write_bytes(bytes(4096))
+                name = dump.relative_to(ROOT).as_posix()
+                spec = {'image': 'build/lead-scratch/absent/cd.iso', 'env': 'CIUKI_ACC_X_CD', 'label': 'HALFLIFE'}
+                with patch.object(iso_fixtures, 'command', fake_command), patch.dict(os.environ, {'CIUKI_ACC_X_CD': name}):
+                    manifest = iso_fixtures.attach_image(spec, run, 'cd')
+                self.assertEqual((manifest['path'], manifest['image'], manifest['root_entries']), (str(dump), name, ['/DATA.TAG']))
+                with patch.object(iso_fixtures, 'command', fake_command), \
+                        patch.dict(os.environ, {'CIUKI_ACC_X_CD': '/etc/x.iso'}), self.assertRaises(ValueError):
+                    iso_fixtures.attach_image(spec, run, 'cd')
+                with patch.object(iso_fixtures, 'command', fake_command), patch.dict(os.environ, {'CIUKI_ACC_X_CD': ''}), \
+                        self.assertRaises(ValueError):   # unset: the declared image (absent here)
+                    iso_fixtures.attach_image(spec, run, 'cd')
+        finally:
+            if created:
+                shutil.rmtree(lead, ignore_errors=True)
 
 
 class DiskAndSummaryTests(unittest.TestCase):

@@ -82,3 +82,29 @@ hw.dll=missing, menu links 0: it inspected the --image path, not the case's base
    between retries in its code) and report the CPU share it would take on the T23.
 6. Rerun the runner self-tests, acceptance validate, fs/is5hl, win32 kernel_core and file-API suites; report the exact
    QEMU commands again.
+
+## Lead decisions on round 2 and QEMU evidence (2026-11-22 18:15) — round 3
+
+Round 2 committed (516bb0bf3, not yet merged). Decisions: follow the NT FAT driver (fastfat): delete of a running image
+ERROR_ACCESS_DENIED (5), open for write ERROR_SHARING_VIOLATION (32), rename of the running image itself allowed
+(refused only when it is the target being replaced); DOS/Win16/native codes follow the same three cases. Alt+N fallback
+counts as pass with a logged notice.
+
+QEMU acc-hl-play with your round-2 steps (run 9850381e, evidence in this worktree's build/test-runs/acc-hl/9850381e):
+key prompt, intro, launcher menu, "Nuovo gioco" and the difficulty page (screen-21-hl-difficulty) all work. After the
+difficulty choice Half-Life shows "Inserire il CD di Half-Life" (screen-23-fail) although the case inserted
+private-hl/hl.iso (QMP blockdev-change-medium) and the kernel mounted it as D: ([optical] bind ... drive=D
+reason=mounted; caps audio_play=1 cdda_read=0). So Half-Life's CD check fails on CiukiOS: the trial machine check
+(games.hl) only reaches the menu, so New Game may fail there too with the owner's real CD.
+1. Find exactly how this hl.exe/launcher (and hw.dll/sw.dll if they check) decides the CD is present: trace its calls
+   (GetLogicalDrives, GetDriveType, GetVolumeInformation label/serial, FindFirstFile/CreateFile of a CD file, MCI
+   cdaudio status/TOC, DeviceIoControl, registry CD path from the installer) in serial.log and with the host model,
+   disassembling only locally (never commit or copy the binaries). Compare with the original CD's metadata (label,
+   serial, file tree, audio tracks) and with how private-hl/hl.iso was generated (xorriso: label HALFLIFE, data only?).
+2. Fix the cause where it is: in CiukiOS (API result differing from Windows 98: drive type, label, serial, MCI TOC with
+   audio tracks, file paths/case) for every program that checks its CD the same way, and/or in the test medium
+   (generate it as the original disc: same label, serial if checked, the audio tracks as a mixed-mode CUE/BIN if the
+   check or the game's music needs them; private, never committed). Host tests for the OS part.
+3. Then the steps after the CD check up to the in-game frame (GL provider, lease, window show, New Game started),
+   based on records hl.exe really produces.
+4. Rerun runner self-tests, acceptance validate, fs/is5hl, win32 file/MCI suites; report the QEMU commands.
