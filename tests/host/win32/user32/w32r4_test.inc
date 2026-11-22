@@ -576,6 +576,88 @@ static void test_broadcast_processes(void) {
   bc_drain_all();
   CHECK(bc_count(a, 0x15) == 3 && bc_count(b, 0x15) == 3 && bc_topic(from, DESK_SETTING_COLORS, 0) == 3);
 
+  /* fx-sshchk round 8: SetSysColors applies to the whole session (Microsoft Learn, SetSysColors: "sends a
+   * WM_SYSCOLORCHANGE message to all windows ... affects only the current session"; Wine 10.0 NtUserSetSysColors).
+   * USER32 hands the change to the desktop (one DESK_SYSCOLORS request: the set and clear masks and the values;
+   * tests/host/desktop/v3_test.c covers the desktop's overlay, its two-process fan-out and that nothing is
+   * saved), answers GetSysColor from it at once and notifies the top-level windows once; the desktop's copy of
+   * the same overlay changes nothing. */
+  {
+    DWORD durable5 = GetSysColor(5), durable1 = GetSysColor(1), durable13 = GetSysColor(13);
+    int idx[3] = {5, 1, 5};
+    DWORD val[3] = {0x00ff00, 0x0000ff, 0x0000fe};   /* the last value for 5 wins */
+    DWORD red = val[2];
+    CHECK(durable5 != red && durable1 != 0x0000ff && durable13 != 0x445566);
+    bc_logged = 0;
+    from = outgoing_count;
+    CHECK(SetSysColors(3, idx, val));
+    CHECK(GetSysColor(5) == red && GetSysColor(1) == 0x0000ff && GetSysColor(13) == durable13);
+    UINT requests = 0;
+    for (UINT k = from; k < outgoing_count; k++)
+      if (outgoing[k].data[0] == DESK_V3_VERSION && outgoing[k].data[1] == DESK_SYSCOLORS) {
+        struct desk_packet q;
+        CHECK(desk_parse(&outgoing[k], 1, 0, &q) && q.request && !q.window_id);
+        CHECK(q.flags == ((1u << 5) | (1u << 1)) && !q.index && q.input_settings[5] == red && q.input_settings[1] == 0x0000ff);
+        requests++;
+      }
+    CHECK(requests == 1 && !bc_topic(from, 0, 0));
+    bc_drain_all();
+    CHECK(bc_count(a, 0x15) == 1 && !bc_count(ac, 0x15));
+    /* The desktop's event with the same overlay: nothing changes, nobody hears it twice. */
+    CHECK(in_tail - in_head < 256);
+    struct ciuki_message *e = &incoming[in_tail++ % 256];
+    desk_v3_message(e, DESK_SYSCOLORS, DESK_SYSCOLORS_BYTES, 0, 0, 0);
+    desk_put32(e->data + 16, (1u << 5) | (1u << 1));
+    desk_put32(e->data + 24 + 4 * 1, 0x0000ff);
+    desk_put32(e->data + 24 + 4 * 5, red);
+    bc_pump();
+    bc_drain_all();
+    CHECK(bc_count(a, 0x15) == 1 && GetSysColor(5) == red);
+    /* Another process changed COLOR_HIGHLIGHT and restored COLOR_WINDOW: the desktop's overlay reaches the
+     * top-level windows of both fixture processes (posted, once each, never a child), GetSysColor follows. */
+    bc_logged = 0;
+    e = &incoming[in_tail++ % 256];
+    desk_v3_message(e, DESK_SYSCOLORS, DESK_SYSCOLORS_BYTES, 0, 0, 0);
+    desk_put32(e->data + 16, (1u << 13) | (1u << 1));
+    desk_put32(e->data + 24 + 4 * 1, 0x0000ff);
+    desk_put32(e->data + 24 + 4 * 13, 0x445566);
+    bc_pump();
+    bc_drain_all();
+    CHECK(GetSysColor(13) == 0x445566 && GetSysColor(5) == durable5 && GetSysColor(1) == 0x0000ff);
+    CHECK(bc_count(a, 0x15) == 1 && bc_count(b, 0x15) == 1 && !bc_count(ac, 0x15) && !bc_count(bc, 0x15));
+    /* Restoring what it read: an index set back to the session's durable colour is cleared, not overlaid. */
+    int restore[2] = {13, 1};
+    DWORD old[2] = {durable13, durable1};
+    from = outgoing_count;
+    bc_logged = 0;
+    CHECK(SetSysColors(2, restore, old));
+    requests = 0;
+    for (UINT k = from; k < outgoing_count; k++)
+      if (outgoing[k].data[0] == DESK_V3_VERSION && outgoing[k].data[1] == DESK_SYSCOLORS) {
+        struct desk_packet q;
+        CHECK(desk_parse(&outgoing[k], 1, 0, &q) && !q.flags && q.index == ((1u << 13) | (1u << 1)));
+        for (UINT c = 0; c < DESK_SYSCOLORS_COUNT; c++) CHECK(!q.input_settings[c]);
+        requests++;
+      }
+    CHECK(requests == 1 && GetSysColor(13) == durable13 && GetSysColor(1) == durable1);
+    bc_drain_all();
+    CHECK(bc_count(a, 0x15) == 1);
+    /* Invalid arguments fail before anything is sent; n == 0 sends nothing; a refusal changes nothing. */
+    from = outgoing_count;
+    int wrong[1] = {29};
+    SetLastError(0);
+    CHECK(!SetSysColors(1, wrong, old) && GetLastError() == 87);
+    SetLastError(0);
+    CHECK(!SetSysColors(-1, idx, val) && GetLastError() == 87 && !SetSysColors(1, 0, val) && GetLastError() == 87);
+    CHECK(SetSysColors(0, 0, 0));
+    CHECK(outgoing_count == from);
+    reject_opcode = DESK_SYSCOLORS;
+    SetLastError(0);
+    CHECK(!SetSysColors(1, idx, val) && GetLastError() == 8);
+    CHECK(GetSysColor(5) == durable5 && !reject_opcode);
+    bc_drain_all();
+  }
+
   /* A registered message is broadcast and posted to B and to the directory-only window; a private one
    * (WM_USER..0xBFFF) goes nowhere (Wine is_message_broadcastable). */
   bc_logged = bc_kernel_count = 0;
@@ -673,6 +755,8 @@ static void test_broadcast_processes(void) {
        "never posted across processes, private messages not broadcast, native windows through the desktop");
   puts("TRACE fx-sshchk round 7 async pointer messages: ERROR_MESSAGE_SYNC_ONLY for Post/SendNotify/SendMessageCallback "
        "to any window; topics intl, Environment, Policy, WindowMetrics, colours, SPI forwarded to the native windows");
+  puts("TRACE fx-sshchk round 8 SetSysColors: one DESK_SYSCOLORS request (set/clear masks, last value wins), "
+       "GetSysColor at once, WM_SYSCOLORCHANGE once to top-level windows, desktop overlay to both processes, restore clears, bounds");
 }
 static void test_w32r4_setting_changed(HWND top) {
   MSG msg;

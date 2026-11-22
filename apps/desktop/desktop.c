@@ -1578,6 +1578,7 @@ static void settings_load(struct desktop *d)
     settings_snapshot_error=0;
     if (user_worker.settings_present) settings_snapshot_loaded=1;
     d->sh.cfg=user_worker.settings;
+    desk_syscolors_end(d);   /* fx-sshchk round 8: SetSysColors lasts one session (Microsoft Learn) */
     int rejected=user_worker.settings_rejected;
     if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
     (void)pp_load(&d->sh.power_cfg,d->sh.cfg.extra);   /* G11: the power_* lines */
@@ -1915,7 +1916,7 @@ static void wallpaper_load(struct desktop *d)
     wallpaper_request.top=DESK_TOPBAR; wallpaper_request.bottom=DESK_TASKBAR_H;
     wallpaper_request.mode=d->sh.cfg.wallpaper_mode;
     wallpaper_request.pattern=d->sh.cfg.wallpaper_pattern;
-    wallpaper_request.colour=d->sh.cfg.desktop_color==CFG_DESKTOP_COLOR ? desk_theme->desktop : d->sh.cfg.desktop_color;
+    wallpaper_request.colour=desk_background_colour(d);   /* fx-sshchk round 8: SetSysColors(COLOR_DESKTOP) */
     wallpaper_request.portrait=d->portrait;
     wallpaper_request.caption_font=desk_theme->font_large;
     wallpaper_request.caption_colour=desk_theme->desktop_label;
@@ -1941,7 +1942,7 @@ static void wallpaper_update(struct desktop *d)
     if (!d->shell) return;
 
     if (d->sh.gate) { desk_shell_wallpaper_update(d); return; }
-    uint32_t colour=d->sh.cfg.desktop_color==CFG_DESKTOP_COLOR ? desk_theme->desktop : d->sh.cfg.desktop_color;
+    uint32_t colour=desk_background_colour(d);
     if (strcmp(wallpaper_request.path,d->sh.cfg.wallpaper) || wallpaper_request.width!=d->width ||
         wallpaper_request.height!=d->height || wallpaper_request.mode!=d->sh.cfg.wallpaper_mode || wallpaper_request.pattern!=d->sh.cfg.wallpaper_pattern || wallpaper_request.colour!=colour ||
         (!strcmp(wallpaper_request.path,"ciuki") && (wallpaper_request.caption_font!=desk_theme->font_large ||
@@ -3575,6 +3576,7 @@ static void shell_service(struct desktop *d)
             sh->custom_refresh=1;
             desk_shell_tray_damage(d,old_tray_width);
             if (desk_access_settings_changed) desk_access_settings_changed(d);   /* G25: the filters and the pointer scheme follow the file */
+            desk_syscolors_check(d);   /* fx-sshchk round 8: a durable colour change ends the session's SetSysColors */
             settings_reload_wallpaper=0;
         }
     }

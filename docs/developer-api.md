@@ -11607,8 +11607,49 @@ Settings, the wallpaper) reaches the Win32 windows as WM_SETTINGCHANGE
 with the same topic. desk_setting_value_valid checks the value.
 
 ```c
-DESK_SETTING_CHANGED = 128
+DESK_SETTING_CHANGED = 128,
+```
+
+fx-sshchk round 8: SetSysColors for the whole session (Microsoft Learn,
+SetSysColors: "sends a WM_SYSCOLORCHANGE message to all windows" and
+"affects only the current session. The new colors are not saved when
+the system terminates"; Wine 10.0 win32u/sysparams.c NtUserSetSysColors
+writes them to the volatile registry key). v3, no window, no fds,
+DESK_SYSCOLORS_BYTES payload: u32 set mask, u32 clear mask (bit n =
+COLOR_* index n, 0..28; the masks are disjoint), then 29 u32 COLORREFs
+(0x00BBGGRR) in index order, zero for an index not in the set mask.
+Program to desktop: a request (V3_RESULT 0, or -EPERM without a shell,
+during a session gate or a power transition). USER32 sets an index whose
+new value differs from what the session showed before any SetSysColors
+and clears one that returns to it, so a program that restores the colours
+it read leaves no trace. The desktop keeps the resulting overlay for the
+session only (never in desktop.cfg): it draws with it (frames, captions,
+bars, the desktop colour), tells the native windows (DESK_SETTING_CHANGED
+COLORS) and sends the overlay to every v3 connection. Desktop to program
+(no request, clear mask 0): the whole overlay, sent after each change, to
+each new v3 connection after HELLO and with every theme change; USER32
+answers GetSysColor from it and, when it changed, sends WM_SYSCOLORCHANGE
+to the process's top-level windows and repaints them. A durable change of
+the appearance (Display Properties, a scheme, high contrast, a skin) or
+the next session's settings end the overlay, as Display Properties
+replaces every colour on Windows.
+
+```c
+DESK_SYSCOLORS = 129
 };
+#define DESK_SYSCOLORS_COUNT 29u
+```
+
+COLOR_SCROLLBAR (0) .. COLOR_GRADIENTINACTIVECAPTION (28)
+
+```c
+#define DESK_SYSCOLORS_MASK 0x1fffffffu
+#define DESK_SYSCOLORS_BYTES 124u
+```
+
+set mask, clear mask, 29 COLORREFs
+
+```c
 #define DESK_SETTING_SHELLSTATE 1u
 ```
 
@@ -11624,13 +11665,16 @@ fx-sshchk round 7: lParam "intl", the regional formats; value 0
 #define DESK_SETTING_ENVIRONMENT 3u
 ```
 
-lParam "Environment"; value 0
+lParam "Environment"; value 0. fx-sshchk round 8 (lead decision 2): a notification
+only, as on Windows 98, whose environment comes from AUTOEXEC.BAT at start; no
+registry environment store is re-read and new programs keep the session's block
 
 ```c
 #define DESK_SETTING_POLICY 4u
 ```
 
-lParam "Policy"; value wParam: 1 computer policy, 0 user policy
+lParam "Policy"; value wParam: 1 computer policy, 0 user policy. Round 8: a
+notification only; CiukiOS keeps no policy cache to refresh
 
 ```c
 #define DESK_SETTING_METRICS 5u
@@ -11642,7 +11686,7 @@ lParam "WindowMetrics" (Control Panel\Desktop\WindowMetrics); value 0
 #define DESK_SETTING_COLORS 6u
 ```
 
-WM_SYSCOLORCHANGE (SetSysColors, the appearance colours); value 0
+WM_SYSCOLORCHANGE (a broadcast, the session's SetSysColors: DESK_SYSCOLORS); value 0
 
 ```c
 #define DESK_SETTING_SPI 7u
@@ -15429,7 +15473,10 @@ them), "Environment", "Policy", "WindowMetrics", the system colours
 (WM_SYSCOLORCHANGE) and a SystemParametersInfo action (the wallpaper).
 The window's message hook also receives each DESK_SETTING_CHANGED
 (index the section, values[0] the value), as a Win32 window receives
-WM_SETTINGCHANGE.
+WM_SETTINGCHANGE. fx-sshchk round 8: "Environment" and "Policy" are
+notifications only (Windows 98 takes the environment from AUTOEXEC.BAT
+at start; there is no policy cache): nothing is re-read. COLORS also
+follows a Win32 program's SetSysColors, which applies to the session.
 
 ```c
 #define DU_SETTING_INTL 2u

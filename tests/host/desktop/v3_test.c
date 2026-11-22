@@ -589,6 +589,121 @@ static void setting_changed(void)
     puts("PASS fx-sshchk round 6 SETTING_CHANGED from a Win32 broadcast: native windows only, V3_RESULT, bounds");
     puts("PASS fx-sshchk round 7 SETTING_CHANGED topics: intl, Environment, Policy, WindowMetrics, colours, SPI both ways, per-topic values");
 }
+/* fx-sshchk round 8: SetSysColors for the whole session (DESK_SYSCOLORS). The last overlay event sent to
+ * channel since from: count, mask and values (COLORREF). */
+static unsigned syscolors_sent(unsigned from, int channel, uint32_t *mask, uint32_t values[DESK_SYSCOLORS_COUNT])
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==channel && fake_messages[k].data[1]==DESK_SYSCOLORS) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p) && !p.request && !p.index);
+        if (mask) *mask=p.flags;
+        if (values) for (unsigned i=0;i<DESK_SYSCOLORS_COUNT;i++) values[i]=p.input_settings[i];
+        n++;
+    }
+    return n;
+}
+static void syscolors_msg(struct ciuki_message *m, uint32_t set, uint32_t clear, const uint32_t *values, unsigned pid)
+{
+    msg(m,DESK_SYSCOLORS,DESK_SYSCOLORS_BYTES,0,0); m->sender_pid=pid;
+    desk_put32(m->data+16,set); desk_put32(m->data+20,clear);
+    for (unsigned k=0;k<DESK_SYSCOLORS_COUNT;k++) desk_put32(m->data+24+4*k,(set&(1u<<k)) ? values[k] : 0);
+}
+static unsigned syscolors_results(unsigned from, int channel, int expected)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==channel && fake_messages[k].data[1]==DESK_V3_RESULT) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.index==DESK_SYSCOLORS && p.result==expected); n++;
+    }
+    return n;
+}
+static uint32_t rgb_of(uint32_t colorref) { return ((colorref&255u)<<16)|(colorref&0xff00u)|((colorref>>16)&255u); }
+static void syscolors_session(void)
+{
+    /* The record: every COLOR_* index has its own slot (ap_set_colour changes that index only). */
+    for (int n=0;n<29;n++) {
+        struct appearance a; ap_default(&a,0); struct appearance before=a;
+        uint32_t fresh=0x123456u+(uint32_t)n; if (fresh==ap_colour(&a,n)) fresh^=0x010101u;
+        ap_set_colour(&a,n,fresh); assert(ap_colour(&a,n)==fresh);
+        for (int k=0;k<29;k++) if (k!=n) assert(ap_colour(&a,k)==ap_colour(&before,k));
+        ap_set_colour(&a,n,ap_colour(&before,n)); assert(!memcmp(&a,&before,sizeof(a)));
+    }
+    assert(!ap_colour(NULL,29) && !ap_colour(NULL,-1));
+    /* Bounds: masks within the 29 indices and disjoint, a value only for a set index and at most 0xffffff, a
+     * request from the program, an event (clear 0, no request) from the desktop, never a window. */
+    struct ciuki_message m, bad; struct desk_packet p;
+    uint32_t values[DESK_SYSCOLORS_COUNT]={0};
+    values[5]=0x0000ffu; values[1]=0x00ff00u;
+    syscolors_msg(&m,(1u<<5)|(1u<<1),1u<<15,values,42);
+    check_packet(&m,1,NULL);
+    assert(desk_parse(&m,1,NULL,&p) && p.request && p.flags==((1u<<5)|(1u<<1)) && p.index==(1u<<15) &&
+           p.input_settings[5]==0x0000ffu && p.input_settings[1]==0x00ff00u && !p.input_settings[15]);
+    bad=m; desk_put32(bad.data+16,1u<<29); assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; desk_put32(bad.data+20,1u<<5); assert(!desk_parse(&bad,1,NULL,&p));               /* set and clear */
+    bad=m; desk_put32(bad.data+24+4*15,1); assert(!desk_parse(&bad,1,NULL,&p));               /* value of a cleared index */
+    bad=m; desk_put32(bad.data+24+4*5,0x1000000u); assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; desk_put32(bad.data+4,0); assert(!desk_parse(&bad,1,NULL,&p));                     /* no request token */
+    bad=m; desk_put32(bad.data+8,3); desk_put32(bad.data+12,1); assert(!desk_parse(&bad,1,NULL,&p));   /* a window */
+    desk_v3_message(&bad,DESK_SYSCOLORS,DESK_SYSCOLORS_BYTES,0,0,0); memcpy(bad.data+16,m.data+16,DESK_SYSCOLORS_BYTES);
+    assert(!desk_parse(&bad,0,NULL,&p));                                                      /* an event clears nothing */
+    desk_put32(bad.data+20,0); check_packet(&bad,0,NULL);
+
+    setup();
+    int a=peer(10,42), b=peer(11,43), files=native_window(12,900,DESK_APP_FILES); (void)files;
+    flush();
+    /* A fresh profile: no appearance record, the skin draws, no overlay: HELLO sends none (USER32 starts empty). */
+    assert(!d.sh.cfg.appearance_set && !d.syscolor_mask && !syscolors_sent(0,10,NULL,NULL) && !syscolors_sent(0,11,NULL,NULL));
+    static struct ciuki_settings durable_before, durable_after; desk_preferences_persistent(&d,&durable_before);
+    uint32_t skin_window=desk_appearance_active ? desk_appearance.item[AP_WINDOW].colour : 0, skin_background=desk_background_colour(&d);
+    (void)skin_window;
+    /* Process A sets COLOR_WINDOW and COLOR_DESKTOP: the desktop draws them, every Win32 process hears the overlay
+     * (B included), the native windows hear COLORS, A gets its result, nothing is saved. */
+    unsigned from=fake_sent; d.sh.want_save=0;
+    syscolors_msg(&m,(1u<<5)|(1u<<1),0,values,42);
+    assert(!desk_v3_receive(&d,a,&m)); flush();
+    uint32_t mask=0, got[DESK_SYSCOLORS_COUNT];
+    assert(syscolors_results(from,10,0)==1);
+    assert(syscolors_sent(from,10,&mask,got)>=1 && mask==((1u<<5)|(1u<<1)) && got[5]==0x0000ffu && got[1]==0x00ff00u && !got[15]);
+    assert(syscolors_sent(from,11,&mask,got)>=1 && mask==((1u<<5)|(1u<<1)) && got[5]==0x0000ffu);
+    assert(!syscolors_sent(from,12,NULL,NULL));
+    assert(topic_sent(from,12,DESK_SETTING_COLORS,NULL)==1 && !topic_sent(from,10,DESK_SETTING_COLORS,NULL) && !topic_sent(from,11,DESK_SETTING_COLORS,NULL));
+    assert(desk_appearance_active && desk_appearance.item[AP_WINDOW].colour==rgb_of(0x0000ffu) && desk_theme->desktop==rgb_of(0x00ff00u));
+    assert(desk_background_colour(&d)==0x00ff00u && desk_background_colour(&d)!=skin_background);
+    assert(!d.sh.want_save && !d.sh.cfg.appearance_set);
+    desk_preferences_persistent(&d,&durable_after);
+    assert(!memcmp(&durable_before.appearance,&durable_after.appearance,sizeof(durable_after.appearance)) &&
+           durable_before.appearance_set==durable_after.appearance_set && durable_before.desktop_color==durable_after.desktop_color);
+    static char text[CFG_TEXT_MAX]; size_t n=cfg_format(&durable_after,text,sizeof(text)); assert(n && !strstr(text,"appearance="));
+    /* A program started later hears the session's overlay after its HELLO. */
+    from=fake_sent; int c=peer(14,44); flush();
+    assert(syscolors_sent(from,14,&mask,got)==1 && mask==((1u<<5)|(1u<<1)) && got[1]==0x00ff00u);
+    /* Process B restores COLOR_WINDOW (USER32 clears an index set back to the durable colour): the overlay keeps
+     * COLOR_DESKTOP only; everyone hears it; the window colour is the skin's again. */
+    from=fake_sent; syscolors_msg(&m,0,1u<<5,values,43);
+    assert(!desk_v3_receive(&d,b,&m)); flush();
+    assert(syscolors_results(from,11,0)==1 && d.syscolor_mask==(1u<<1) && !d.syscolor[5]);
+    assert(syscolors_sent(from,10,&mask,NULL)>=1 && mask==(1u<<1) && syscolors_sent(from,14,&mask,NULL)>=1 && mask==(1u<<1));
+    assert(desk_appearance.item[AP_WINDOW].colour!=rgb_of(0x0000ffu));
+    /* During a session gate or a power transition the request is refused and nothing changes. */
+    d.sh.gate=1; from=fake_sent; syscolors_msg(&m,1u<<13,0,(uint32_t[DESK_SYSCOLORS_COUNT]){[13]=0x112233u},42);
+    assert(desk_v3_receive(&d,a,&m)==-EPERM); flush();
+    assert(syscolors_results(from,10,-EPERM)==1 && d.syscolor_mask==(1u<<1) && !syscolors_sent(from,11,NULL,NULL));
+    d.sh.gate=0;
+    /* A durable change (Display Properties chose another desktop colour) ends the overlay for everyone. */
+    from=fake_sent; d.sh.cfg.desktop_color=0x336699u; desk_syscolors_check(&d); flush();
+    assert(!d.syscolor_mask && syscolors_sent(from,10,&mask,NULL)>=1 && !mask && syscolors_sent(from,11,&mask,NULL)>=1 && !mask);
+    assert(desk_background_colour(&d)==0x336699u);
+    /* So does high contrast, through the theme change that applies it. */
+    syscolors_msg(&m,1u<<5,0,values,42); assert(!desk_v3_receive(&d,a,&m)); flush(); assert(d.syscolor_mask==(1u<<5));
+    from=fake_sent; d.sh.cfg.access.contrast|=ACC_ON; desk_appearance_use(&d); desk_theme_changed(&d); flush();
+    assert(!d.syscolor_mask && syscolors_sent(from,14,&mask,NULL)>=1 && !mask);
+    d.sh.cfg.access.contrast&=~ACC_ON;
+    /* A new session (settings_load) starts without the overlay. */
+    syscolors_msg(&m,1u<<5,0,values,42); assert(!desk_v3_receive(&d,a,&m)); flush(); assert(d.syscolor_mask);
+    desk_syscolors_end(&d); assert(!d.syscolor_mask && !d.syscolor[5]);
+    (void)c;
+    cleanup();
+    puts("PASS fx-sshchk round 8 SYSCOLORS: bounds, session overlay drawn and sent to every Win32 process and new ones, natives hear COLORS, never saved, restore, gate, durable change, high contrast and new session end it");
+}
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }
 /* fx-gap61 w32r4: RegisterHotKey/UnregisterHotKey (DESK_HOTKEY, DESK_HOTKEY_PRESSED). */
@@ -2883,6 +2998,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

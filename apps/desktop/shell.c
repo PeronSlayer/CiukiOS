@@ -5160,10 +5160,81 @@ static void draw_switcher(struct desktop *d, struct desk_box clip)
 }
 
 /* ---- background and bars ----------------------------------------------- */
-/* The desktop colour: an unchanged default follows the theme's desktop. */
-static uint32_t desktop_colour(const struct desktop *d)
+/* The desktop colour: an unchanged default follows the theme's desktop.
+ * fx-sshchk round 8: a program's SetSysColors(COLOR_DESKTOP) for this session
+ * comes first (Windows paints the desktop with COLOR_BACKGROUND). */
+uint32_t desk_background_colour(const struct desktop *d)
 {
+    if (d->syscolor_mask & (1u<<1)) {
+        uint32_t c=d->syscolor[1];
+        return ((c&255u)<<16)|(c&0xff00u)|((c>>16)&255u);
+    }
     return d->sh.cfg.desktop_color == CFG_DESKTOP_COLOR ? desk_theme->desktop : d->sh.cfg.desktop_color;
+}
+static uint32_t desktop_colour(const struct desktop *d) { return desk_background_colour(d); }
+/* fx-sshchk round 8: the session's SetSysColors overlay (DESK_SYSCOLORS).
+ * The durable appearance it was made on: the record when one is set, the skin
+ * otherwise, the desktop colour and the high-contrast choice. Display
+ * Properties, a scheme, a skin or high contrast change it and end the overlay,
+ * as on Windows, where they set every colour again. */
+void desk_syscolors_base(const struct desktop *d, struct desk_syscolor_base *b)
+{
+    memset(b,0,sizeof(*b));
+    if (d->sh.cfg.appearance_set) b->appearance=d->sh.cfg.appearance;
+    b->appearance_set=d->sh.cfg.appearance_set; b->desktop_color=d->sh.cfg.desktop_color;
+    b->contrast=d->sh.cfg.access.contrast&ACC_ON;
+    snprintf(b->theme,sizeof(b->theme),"%s",d->sh.cfg.theme);
+    snprintf(b->scheme,sizeof(b->scheme),"%s",d->sh.cfg.access.scheme);
+}
+void desk_syscolors_end(struct desktop *d)
+{
+    if (d->syscolor_mask) d->syscolor_announce=1;
+    d->syscolor_mask=0; memset(d->syscolor,0,sizeof(d->syscolor));
+    memset(&d->syscolor_base,0,sizeof(d->syscolor_base));
+}
+/* A durable change (a Control Panel reload that left the appearance record
+ * alone but changed the desktop colour, a settings poll) ends the overlay:
+ * repaint without it and tell every Win32 process. */
+void desk_syscolors_check(struct desktop *d)
+{
+    if (!d->syscolor_mask) return;
+    static struct desk_syscolor_base now; desk_syscolors_base(d,&now);
+    if (!memcmp(&now,&d->syscolor_base,sizeof(now))) return;
+    desk_syscolors_end(d);
+    if (desk_theme_use(cfg_effective_theme(&d->sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);
+    desk_appearance_use(d);
+    desk_theme_changed(d);
+    d->sh.wall_valid=0;
+}
+/* Apply the durable appearance with the overlay (after desk_theme_use): the
+ * record, or the skin's own appearance when none is set, with each overlaid
+ * COLOR_* index in its slot (ap_set_colour). The caller then calls
+ * desk_theme_changed, which also sends the overlay to every Win32 process. */
+void desk_appearance_use(struct desktop *d)
+{
+    if (d->syscolor_mask) {
+        static struct desk_syscolor_base now; desk_syscolors_base(d,&now);
+        if (memcmp(&now,&d->syscolor_base,sizeof(now))) desk_syscolors_end(d);
+    }
+    if (!d->syscolor_mask) {
+        if (d->sh.cfg.appearance_set) desk_appearance_apply(&d->sh.cfg.appearance);
+        return;
+    }
+    static struct appearance a;   /* the desktop is one thread; keep the frame small */
+    if (d->sh.cfg.appearance_set) a=d->sh.cfg.appearance;
+    else {
+        const struct desk_theme *t=desk_theme_named(cfg_effective_theme(&d->sh.cfg));
+        if (!t) t=desk_theme_named(DESK_THEME_DEFAULT);
+        if (!t) return;
+        desk_skin_appearance(t,&a,d->sh.cfg.desktop_color==CFG_DESKTOP_COLOR ? t->desktop : d->sh.cfg.desktop_color);
+        a.dpi=d->sh.cfg.appearance.dpi; a.effects=d->sh.cfg.appearance.effects;
+        if (!ap_valid(&a)) { a.dpi=96; a.effects=AP_FULL_DRAG|AP_SMOOTH|AP_MENU_ANIMATION; }
+    }
+    for (unsigned k=0;k<DESK_SYSCOLORS_COUNT;k++) if (d->syscolor_mask&(1u<<k)) {
+        uint32_t c=d->syscolor[k];
+        ap_set_colour(&a,(int)k,((c&255u)<<16)|(c&0xff00u)|((c>>16)&255u));
+    }
+    desk_appearance_apply(&a);
 }
 int desk_web_icon_hit(const struct desktop *d,int x,int y)
 { return d->sh.cfg.desktop_icons && icon_hit(d,x,y)>=0; }
@@ -8339,7 +8410,7 @@ void desk_shell_apply(struct desktop *d)
     desk_pointer_reload(d);
     desk_shell_notify_settings(d);   /* fx-notify */
     if (desk_theme_use(cfg_effective_theme(&d->sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);   /* G25: high contrast names the scheme */
-    if(d->sh.cfg.appearance_set) desk_appearance_apply(&d->sh.cfg.appearance);
+    desk_appearance_use(d);   /* fx-sshchk round 8: with the session's SetSysColors overlay */
     desk_theme_changed(d); d->cursor_loaded=DESK_CURSOR_COUNT; d->cursor_dirty=1;
     if (!d->sh.cfg.desktop_icons) {
         if (d->sh.dnd.active || d->sh.dnd.loading) desk_shell_drag_cancel(d);

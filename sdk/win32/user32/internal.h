@@ -369,7 +369,8 @@ BOOL u32_is_broadcast(HWND);
 BOOL u32_broadcast(const struct u32_broadcast_call *);
 BOOL u32_broadcast_foreign_skip(UINT m, WPARAM wp);
 BOOL u32_sync_only_message(UINT m, WPARAM wp);   /* fx-sshchk round 7: ERROR_MESSAGE_SYNC_ONLY for the async calls */
-BOOL u32_post_system(HWND, UINT, WPARAM, LPARAM);   /* fx-sshchk round 7: USER's own notifications */
+BOOL u32_post_system(HWND, UINT, WPARAM, LPARAM);
+void u32_syscolors_load(const struct desk_packet *);   /* fx-sshchk round 8: the session's SetSysColors overlay */   /* fx-sshchk round 7: USER's own notifications */
 BOOL u32_notify_system(HWND, UINT, WPARAM, LPARAM);
 HWND *u32_broadcast_targets(UINT *count);   /* windows.c; free with u32_free */
 void u32_broadcast_native(UINT m, WPARAM wp, LPARAM lp, BOOL wide);   /* system.c */

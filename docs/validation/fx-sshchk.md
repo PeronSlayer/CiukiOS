@@ -253,6 +253,20 @@ Sources (round 7):
 - Microsoft Learn, WM_SETTINGCHANGE (<https://learn.microsoft.com/windows/win32/winmsg/wm-settingchange>): wParam the SPI action when SystemParametersInfo changed a setting; lParam "a string that indicates the area containing the system parameter that was changed ... when the string is a registry name, it typically indicates only the leaf node"; "intl" for the regional settings; to effect an environment change, broadcast with lParam "Environment"; send with SendMessageTimeout and HWND_BROADCAST. Microsoft Learn, Policy Events (<https://learn.microsoft.com/previous-versions/windows/desktop/Policy/policy-events>) and Receiving a Policy Refresh Message (<https://learn.microsoft.com/previous-versions/windows/desktop/Policy/receiving-a-policy-refresh-message>): lParam "Policy", wParam 1 for computer policy, 0 for user policy. Microsoft Learn, SetSysColors: "sends a WM_SYSCOLORCHANGE message to all windows".
 - Microsoft Learn, SendMessageTimeout (<https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendmessagetimeouta>): SMTO_ABORTIFHUNG; The Old New Thing, 2005-03-10 (<https://devblogs.microsoft.com/oldnewthing/20050310-00/?p=36233>): a SendMessage broadcast waits for every window, hence the timeout form.
 
+## Round 8 (the lead's decisions on round 7, 2026-11-22 06:23)
+
+| # | Decision | Round 7 | After (host-verified) |
+| --- | --- | --- | --- |
+| 1 | SetSysColors applies to the whole session: through the desktop, WM_SYSCOLORCHANGE to every process's windows and the native ones | process-local: the caller's `colors[]` and its own top-level windows only | New v3 opcode `DESK_SYSCOLORS` = 129 (`apps/desktop/protocol.h`; payload `DESK_SYSCOLORS_BYTES` 124: set mask, clear mask, 29 COLORREFs). USER32 `SetSysColors` validates (87 as before), sends one request and, on success, answers `GetSysColor` at once and sends WM_SYSCOLORCHANGE to its top-level windows and repaints them (RDW_INVALIDATE, RDW_ERASE, RDW_ALLCHILDREN, as Wine). The desktop keeps the session's overlay (`syscolor_mask`, `syscolor[]` in `struct desktop`), draws with it (frames, captions, bars through `desk_appearance_use`; the desktop colour through `desk_background_colour`), tells the native windows (`DESK_SETTING_CHANGED` COLORS, native only) and sends the overlay to every v3 connection (and to each new one after HELLO); every other process's USER32 (`u32_syscolors_load`) takes it and posts WM_SYSCOLORCHANGE to its top-level windows when it changed. An index set back to the colour the session had before any SetSysColors is cleared from the overlay, so a program that saves and restores the colours (games that blacken the static colours) leaves no trace. A durable appearance change (Display Properties, a scheme, a skin, high contrast, the desktop colour) or a new session ends the overlay (`desk_syscolors_check`, `desk_syscolors_end`), as on Windows, where Display Properties sets every colour again. Without a desktop connection the colours stay the process's (no session to share). **Not persisted** (see Decisions needed): Microsoft documents that the function "affects only the current session. The new colors are not saved when the system terminates", and Wine 10.0 `NtUserSetSysColors` writes them with flags 0, i.e. to the volatile key; the overlay is therefore never in desktop.cfg (`desk_preferences_persistent` never sees it). |
+| 2 | "Environment" and "Policy" as notifications only; documented | delivered, nothing re-read | documented in `apps/desktop/protocol.h` (`DESK_SETTING_ENVIRONMENT`, `DESK_SETTING_POLICY`), `apps/libdeskui/deskui.h` (`DU_SETTING_*`) and `docs/developer-api.md` (generated): Windows 98 takes the environment from AUTOEXEC.BAT at start, CiukiOS keeps no registry environment store and no policy cache; native programs hear the topics, nothing is re-read, new programs keep the session's environment block. |
+| 3 | Suites green, report | – | `build/codex/sshchk-report.md`. |
+
+Sources (round 8):
+- Microsoft Learn, SetSysColors (<https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setsyscolors>), Remarks: "The SetSysColors function sends a WM_SYSCOLORCHANGE message to all windows to inform them of the change in color. It also directs the system to repaint the affected portions of all currently visible windows." and "this function affects only the current session. The new colors are not saved when the system terminates."
+- Microsoft Learn, WM_SYSCOLORCHANGE (<https://learn.microsoft.com/windows/win32/gdi/wm-syscolorchange>): "sent to all top-level windows when a change is made to a system color setting"; "Top level windows that use common controls must forward the WM_SYSCOLORCHANGE message to the controls".
+- Wine 10.0 `dlls/win32u/sysparams.c` (pinned archive, `build/external/wine-10.0`): `NtUserSetSysColors` (line 6828) sets each entry with `set_entry(..., 0, 0)`, then `send_message_timeout(HWND_BROADCAST, WM_SYSCOLORCHANGE, 0, 0, SMTO_ABORTIFHUNG, 2000, FALSE)` and `NtUserRedrawWindow(0, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN)`; `set_rgb_entry` (line 4685) stores through `save_entry_string`, and `save_entry` (line 4389) writes the persistent key only with SPIF_UPDATEINIFILE, otherwise the volatile key.
+- Microsoft Learn, WM_SETTINGCHANGE (round 7 sources) for "Environment" and "Policy". Microsoft Windows 98 Resource Kit, chapter 5, "System Startup Files" (`build/rskt/wrkc05_4.htm`): "If the computer has an Autoexec.bat file, each line is processed in sequence during system startup" and "Windows 98 passes the initial environment to Command.com with the correct Windows and Windows Command directories already in the path and with the environment variables PROMPT, TMP, and TEMP already set": the Windows 98 environment is built at startup, not re-read from the registry on an "Environment" broadcast (the NT behaviour).
+
 ## What the lead checks over SSH (after the package)
 
 1. `startup` and `startup list` exit 0 and list the Run/StartUp entries (Control Panel Startup tab
@@ -396,3 +410,16 @@ Round 7 (same package):
     no crash, the desktop and Files stay
     responsive; after a WindowMetrics broadcast following a SystemParametersInfo(SPI_SETNONCLIENTMETRICS) the
     desktop's captions change within the next poll turn (no 2 s delay).
+
+Round 8 (same package):
+
+36. A Win32 program calls `SetSysColors(1, {COLOR_HIGHLIGHT}, {RGB(255,0,0)})` (the SDK fixture or a small
+    test program): Notepad (another Win32 program) and the program itself show red selections at once and each
+    logs WM_SYSCOLORCHANGE once; the desktop's own selections/captions follow; Files' window hears the change
+    (no crash). `SetSysColors(1, {COLOR_DESKTOP}, ...)` with no wallpaper repaints the desktop colour. A Win32
+    program started afterwards reads the same `GetSysColor(COLOR_HIGHLIGHT)`.
+37. The same program restores the value it read: everything is as before (Display Properties shows the old
+    scheme, no residue). Log off/on or reboot after a change without restoring: the colours are the saved
+    ones again (session only); desktop.cfg is unchanged by SetSysColors (`type` the file before and after).
+38. Display Properties > Appearance, Apply a scheme while a SetSysColors change is in force: the scheme's
+    colours win in every program.
