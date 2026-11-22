@@ -16,7 +16,7 @@ msgstr "&Apri"
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
-msgid "Open W&ith..."
+msgid "Open Wit&h..."
 msgstr "Apri c&on..."
 
 #: apps/files/app.c
@@ -416,7 +416,7 @@ msgstr "%llu byte"
 msgid "&Retry"
 msgstr "&Riprova"
 
-#: apps/files/app.c apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
+#: apps/files/app.c apps/files/compress.inc apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -598,23 +598,6 @@ msgstr "Giochi"
 msgid "Desktop"
 msgstr "Desktop"
 
-#: apps/files/app.c
-msgctxt "files removal"
-msgid "Safely r&emove"
-msgstr "Rimuovi in m&odo sicuro"
-
-#: apps/files/app.c
-#, c-format
-msgctxt "files removal"
-msgid "&Eject disc %.32s%s%c:"
-msgstr "&Espelli disco %.32s%s%c:"
-
-#: apps/files/app.c
-#, c-format
-msgctxt "files removal"
-msgid "Safely r&emove %.32s%s%c:"
-msgstr "Rimuovi in m&odo sicuro %.32s%s%c:"
-
 #: apps/files/app.c apps/files/network_ui.inc
 msgid "Disconnect Network Drive"
 msgstr "Disconnetti unità di rete"
@@ -642,10 +625,6 @@ msgstr "Applicazione"
 #: apps/files/app.c apps/files/model.c
 msgid "Folder Shortcut"
 msgstr "Collegamento a cartella"
-
-#: apps/files/app.c
-msgid "(path too long)"
-msgstr "(percorso troppo lungo)"
 
 #: apps/files/app.c
 msgid "3.5-Inch Floppy Disk"
@@ -688,6 +667,10 @@ msgstr "(sconosciuta)"
 #: apps/files/app.c apps/files/namespace.inc
 msgid "System Folder"
 msgstr "Cartella di sistema"
+
+#: apps/files/app.c
+msgid "(path too long)"
+msgstr "(percorso troppo lungo)"
 
 #: apps/files/app.c
 msgid "Loading..."
@@ -758,6 +741,18 @@ msgstr "Contenuto cartella"
 #: apps/files/app.c
 msgid "Select an item to see its details."
 msgstr "Seleziona un elemento per vederne i dettagli."
+
+#: apps/files/app.c
+#, c-format
+msgctxt "menu:files-file"
+msgid "Safely r&emove %.32s%s%c:"
+msgstr "Rimuovi in &modo sicuro %.32s%s%c:"
+
+#: apps/files/app.c
+#, c-format
+msgctxt "menu:files-file"
+msgid "&Eject disc %.32s%s%c:"
+msgstr "Espelli &disco %.32s%s%c:"
 
 #: apps/files/app.c
 msgid "Error Renaming File or Folder"
@@ -897,12 +892,12 @@ msgid "Cannot read the file:"
 msgstr "Impossibile leggere il file:"
 
 #: apps/files/app.c
-msgid "Cannot open the folder."
-msgstr "Impossibile aprire la cartella."
-
-#: apps/files/app.c
 msgid "Cannot search this location:"
 msgstr "Impossibile eseguire la ricerca in questo percorso:"
+
+#: apps/files/app.c
+msgid "Cannot open the folder."
+msgstr "Impossibile aprire la cartella."
 
 #: apps/files/app.c
 msgid "The target is not visible in this folder."
@@ -1148,6 +1143,10 @@ msgstr "%s (%llu byte)"
 msgid "%llu Files, %llu Folders"
 msgstr "%llu file, %llu cartelle"
 
+#: apps/files/app.c
+msgid "Program"
+msgstr "Programma"
+
 #: apps/files/app.c apps/files/model.c apps/files/operations_ui.inc
 msgid "Shortcut"
 msgstr "Collegamento"
@@ -1211,6 +1210,11 @@ msgstr "&Archivio"
 msgctxt "dialog:files-prop-file"
 msgid "&System"
 msgstr "&Sistema"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-file"
+msgid "&Compress contents to save disk space"
+msgstr "&Comprimi contenuto per risparmiare spazio su disco"
 
 #: apps/files/app.c
 msgctxt "dialog:files-prop-dos"
@@ -1502,6 +1506,11 @@ msgstr "Esecuzione a&utomatica"
 
 #: apps/files/app.c
 msgctxt "files popup item"
+msgid "Mer&ge"
+msgstr "&Unisci"
+
+#: apps/files/app.c
+msgctxt "files popup item"
 msgid "&Open"
 msgstr "&Apri"
 
@@ -1528,6 +1537,23 @@ msgstr "Cond&ivisione..."
 msgctxt "files popup item"
 msgid "Open Containing &Folder"
 msgstr "Apri cartella di ori&gine"
+
+#: apps/files/app.c
+msgctxt "files removal"
+msgid "Safely r&emove"
+msgstr "Rimuovi in m&odo sicuro"
+
+#: apps/files/app.c
+#, c-format
+msgctxt "files removal"
+msgid "Safely r&emove %.32s%s%c:"
+msgstr "Rimuovi in m&odo sicuro %.32s%s%c:"
+
+#: apps/files/app.c
+#, c-format
+msgctxt "files removal"
+msgid "&Eject disc %.32s%s%c:"
+msgstr "Espelli &disco %.32s%s%c:"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1884,6 +1910,10 @@ msgid "Recycle Bin settings saved"
 msgstr "Impostazioni del Cestino salvate"
 
 #: apps/files/app.c
+msgid "CiukiDOS is being updated. Files will close when the update has finished."
+msgstr "Aggiornamento di CiukiDOS in corso. Files verrà chiuso al termine dell'aggiornamento."
+
+#: apps/files/app.c
 msgid "Cancel Operation?"
 msgstr "Annullare l'operazione?"
 
@@ -1973,11 +2003,51 @@ msgstr "Informazioni"
 msgid "Cannot read the file clipboard:"
 msgstr "Impossibile leggere gli Appunti dei file:"
 
+#: apps/files/compress.inc
+#, c-format
+msgid "An error occurred applying attributes to %.200s"
+msgstr "Errore durante l'applicazione degli attributi a %.200s"
+
+#: apps/files/compress.inc
+msgid "Error Applying Attributes"
+msgstr "Errore durante l'applicazione degli attributi"
+
+#: apps/files/compress.inc
+#, c-format
+msgid "You have chosen to make the following attribute changes:\n\n        %s\n\nDo you want to apply this change to this folder only, or do you\nwant to apply it to all subfolders and files as well?"
+msgstr "Sono state scelte le seguenti modifiche agli attributi:\n\n        %s\n\nApplicare la modifica solo a questa cartella o anche a tutte\nle sottocartelle e a tutti i file?"
+
+#: apps/files/compress.inc
+msgid "compress"
+msgstr "comprimi"
+
+#: apps/files/compress.inc
+msgid "uncompress"
+msgstr "decomprimi"
+
+#: apps/files/compress.inc apps/files/folder_custom.inc apps/files/shortcut_page.inc
+msgid "OK"
+msgstr "OK"
+
+#: apps/files/compress.inc
+msgid "Confirm Attribute Changes"
+msgstr "Conferma modifiche attributi"
+
+#: apps/files/compress.inc
+msgctxt "dialog:files-confirm-attributes"
+msgid "Apply changes to this folder &only"
+msgstr "Applica le modifiche &solo a questa cartella"
+
+#: apps/files/compress.inc
+msgctxt "dialog:files-confirm-attributes"
+msgid "Apply changes to this folder, &subfolders and files"
+msgstr "Applica le modifiche a questa cartella, alle sotto&cartelle e ai file"
+
 #: apps/files/dialup_ppp.inc apps/files/network_objects.inc
 msgid "Connecting to the VPN server..."
 msgstr "Connessione al server VPN in corso..."
 
-#: apps/files/dialup_ppp.inc
+#: apps/files/dialup_ppp.inc apps/files/network_objects.inc
 msgid "Disconnecting..."
 msgstr "Disconnessione in corso..."
 
@@ -2753,10 +2823,6 @@ msgstr "Impossibile personalizzare la cartella: %s"
 msgid "Choose a background picture"
 msgstr "Scegliere un'immagine di sfondo"
 
-#: apps/files/folder_custom.inc apps/files/shortcut_page.inc
-msgid "OK"
-msgstr "OK"
-
 #: apps/files/folder_custom.inc
 msgid "&Remove Customization"
 msgstr "&Rimuovi personalizzazione"
@@ -3383,6 +3449,10 @@ msgid "Dial-Up &Server..."
 msgstr "&Server di Accesso remoto..."
 
 #: apps/files/network_objects.inc
+msgid "The connection stays active while this window is open."
+msgstr "La connessione resta attiva finché questa finestra è aperta."
+
+#: apps/files/network_objects.inc
 msgid "PPP connections use the native TCP/IP network."
 msgstr "Le connessioni PPP usano la rete TCP/IP nativa."
 
@@ -3411,6 +3481,24 @@ msgstr "Nessun trasporto modem disponibile."
 #, c-format
 msgid "Cannot start the connection: %s"
 msgstr "Impossibile avviare la connessione: %s"
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "You are connected to %s. Closing Dial-Up Networking disconnects it.\n\nDo you want to disconnect now?"
+msgstr "La connessione a %s è attiva. Chiudendo Accesso remoto la connessione viene interrotta.\n\nDisconnettersi ora?"
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "Dial-Up Networking is connecting to %s. Closing it cancels the call.\n\nDo you want to disconnect now?"
+msgstr "Accesso remoto sta effettuando la connessione a %s. Chiudendolo la chiamata viene annullata.\n\nDisconnettersi ora?"
+
+#: apps/files/network_objects.inc
+msgid "&Disconnect Now"
+msgstr "&Disconnetti ora"
+
+#: apps/files/network_objects.inc
+msgid "&Stay Connected"
+msgstr "&Resta connesso"
 
 #: apps/files/network_objects.inc
 msgid "Stopping the search..."
@@ -4416,6 +4504,14 @@ msgid "&Program settings..."
 msgstr "Impostazioni &programma..."
 
 #: apps/files/shortcut_page.inc
+msgid "Close on e&xit"
+msgstr "Chiudi all'&uscita"
+
+#: apps/files/shortcut_page.inc
+msgid "Closes the program's window when the program ends. Clear it to keep the window and the program's last output open."
+msgstr "Chiude la finestra del programma quando il programma termina. Deselezionare per lasciare aperta la finestra con l'ultimo output del programma."
+
+#: apps/files/shortcut_page.inc
 msgid "Enter a valid icon path and signed icon index."
 msgstr "Immettere un percorso icona valido e un indice con segno."
 
@@ -4702,82 +4798,3 @@ msgstr "Seleziona un tipo per modificarne azioni e icona."
 #: apps/files/types_catalog.inc
 msgid "Loading registered file types..."
 msgstr "Caricamento dei tipi di file registrati..."
-
-#: apps/files/app.c
-msgid "Program"
-msgstr "Programma"
-
-#: apps/files/network_objects.inc
-msgid "The connection stays active while this window is open."
-msgstr "La connessione resta attiva finché questa finestra è aperta."
-
-#: apps/files/network_objects.inc
-#, c-format
-msgid "You are connected to %s. Closing Dial-Up Networking disconnects it.\n\nDo you want to disconnect now?"
-msgstr "La connessione a %s è attiva. Chiudendo Accesso remoto la connessione viene interrotta.\n\nDisconnettersi ora?"
-
-#: apps/files/network_objects.inc
-#, c-format
-msgid "Dial-Up Networking is connecting to %s. Closing it cancels the call.\n\nDo you want to disconnect now?"
-msgstr "Accesso remoto sta effettuando la connessione a %s. Chiudendolo la chiamata viene annullata.\n\nDisconnettersi ora?"
-
-#: apps/files/network_objects.inc
-msgid "&Disconnect Now"
-msgstr "&Disconnetti ora"
-
-#: apps/files/network_objects.inc
-msgid "&Stay Connected"
-msgstr "&Resta connesso"
-
-#: apps/files/shortcut_page.inc
-msgid "Close on e&xit"
-msgstr "Chiudi all'&uscita"
-
-#: apps/files/shortcut_page.inc
-msgid "Closes the program's window when the program ends. Clear it to keep the window and the program's last output open."
-msgstr "Chiude la finestra del programma quando il programma termina. Deselezionare per lasciare aperta la finestra con l'ultimo output del programma."
-
-#: apps/files/app.c
-msgid "CiukiDOS is being updated. Files will close when the update has finished."
-msgstr "Aggiornamento di CiukiDOS in corso. Files verrà chiuso al termine dell'aggiornamento."
-
-#: apps/files/app.c
-msgctxt "dialog:files-prop-file"
-msgid "&Compress contents to save disk space"
-msgstr "&Comprimi contenuto per risparmiare spazio su disco"
-
-#: apps/files/compress.inc
-#, c-format
-msgid "You have chosen to make the following attribute changes:\n\n        %s\n\nDo you want to apply this change to this folder only, or do you\nwant to apply it to all subfolders and files as well?"
-msgstr "Sono state scelte le seguenti modifiche agli attributi:\n\n        %s\n\nApplicare la modifica solo a questa cartella o anche a tutte\nle sottocartelle e a tutti i file?"
-
-#: apps/files/compress.inc
-msgid "compress"
-msgstr "comprimi"
-
-#: apps/files/compress.inc
-msgid "uncompress"
-msgstr "decomprimi"
-
-#: apps/files/compress.inc
-msgid "Confirm Attribute Changes"
-msgstr "Conferma modifiche attributi"
-
-#: apps/files/compress.inc
-msgctxt "dialog:files-confirm-attributes"
-msgid "Apply changes to this folder &only"
-msgstr "Applica le modifiche &solo a questa cartella"
-
-#: apps/files/compress.inc
-msgctxt "dialog:files-confirm-attributes"
-msgid "Apply changes to this folder, &subfolders and files"
-msgstr "Applica le modifiche a questa cartella, alle sotto&cartelle e ai file"
-
-#: apps/files/compress.inc
-#, c-format
-msgid "An error occurred applying attributes to %.200s"
-msgstr "Errore durante l'applicazione degli attributi a %.200s"
-
-#: apps/files/compress.inc
-msgid "Error Applying Attributes"
-msgstr "Errore durante l'applicazione degli attributi"

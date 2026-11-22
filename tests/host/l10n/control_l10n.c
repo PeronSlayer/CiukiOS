@@ -7,6 +7,7 @@
 #include "control.h"
 #include "display_fixture.h"
 #include "layout_audit.h"
+#include "../../../apps/libdeskui/internal.h"   /* du_dir_reader_test */
 #include <ciuki/intl.h>   /* ciuki_intl_language for the optional fx-cpfunc control audit */
 #include <assert.h>
 #include <errno.h>
@@ -18,6 +19,27 @@ static int load(void *c, char *t, size_t s, size_t *n) { (void)c; if (!saved_n |
 static int save(void *c, const char *t, size_t n) { (void)c; if (n > sizeof(saved)) return -1; memcpy(saved, t, n); saved_n = n; return 0; }
 static int mixer(void *c, int *v, int *m) { (void)c; *v = 70; *m = 0; return 0; }
 static int apply(void *c, unsigned r, int v, int m) { (void)c; (void)r; (void)v; (void)m; return 0; }
+/* fx-rtfm round 4: the Open dialogs of the page actions (Browse..., Install..., Create Shortcut) read this fake root
+ * instead of the workstation's own "/", so their frames do not depend on the host: "/" holds CiukiOS's top folders
+ * and one file, every other folder is absent (as the guest paths /system/cursors, /System/Win32 and C:\Documents
+ * are on the host), so a dialog falls back to "/" as before. */
+static const struct du_file_entry fake_root[] = {
+    {"Documents", 1, 0, DU_FILE_ATTR_KNOWN}, {"Programs", 1, 0, DU_FILE_ATTR_KNOWN}, {"System", 1, 0, DU_FILE_ATTR_KNOWN},
+    {"Windows", 1, 0, DU_FILE_ATTR_KNOWN}, {"readme.txt", 0, 1024, DU_FILE_ATTR_KNOWN}};
+static unsigned fake_root_at;
+static void *fake_root_open(const char *path, int *error)
+{
+    if (strcmp(path, "/")) { *error = -ENOENT; return NULL; }
+    fake_root_at = 0; return &fake_root_at;
+}
+static int fake_root_next(void *dir, struct du_file_entry *out)
+{
+    unsigned *at = dir;
+    if (*at >= sizeof(fake_root) / sizeof(*fake_root)) return 0;
+    *out = fake_root[(*at)++]; return 1;
+}
+static void fake_root_close(void *dir) { (void)dir; }
+static const struct du_dir_reader fake_root_reader = {fake_root_open, fake_root_next, fake_root_close};
 static uint64_t now(void *c) { (void)c; return 1791763200ull + 20 * 3600 + 46 * 60 + 12; }
 static int display(void *c, struct ciuki_display_info *d) { (void)c; display_fixture(d); return 0; }
 static int midi_save_enabled,midi_save_pending;
@@ -193,6 +215,7 @@ int main(int argc, char **argv)
     assert(argc >= 2);
     const char *folder = argc > 2 ? argv[2] : NULL;
     FILE *f = fopen(argv[1], "rb"); assert(f && fread(portrait, 4, 256 * 256, f) == 256 * 256); fclose(f);
+    du_dir_reader_test = &fake_root_reader;
     unsigned frames = 0, issues = 0;
     for (unsigned p = 0; p < sizeof(pages) / sizeof(*pages); p++) {
         memset(&a, 0, sizeof(a)); memset(&u, 0, sizeof(u)); saved_n = 0;

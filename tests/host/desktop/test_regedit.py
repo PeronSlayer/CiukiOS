@@ -30,6 +30,7 @@ class RegeditTests(unittest.TestCase):
             result = subprocess.run([str(binary), str(directory)], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
             self.assertIn("PASS fx-rtfm round 3 REGEDIT command line:", result.stdout)
+            self.assertIn("PASS fx-rtfm round 4 REGEDIT message boxes:", result.stdout)
 
 if __name__ == "__main__":
     unittest.main()

@@ -208,7 +208,7 @@ static const struct du_menu_item *operations_submenu(struct files_app *,int,unsi
 static void arrange_build(struct files_app *);
 
 static const struct du_menu_item file_template[] = {
-    {NC_("menu:files-file", "&Open"), C_OPEN, 0, 0, DU_ITEM_DEFAULT}, {NC_("menu:files-file", "Open W&ith..."), FILES_OPEN_WITH, 0, 0, 0},
+    {NC_("menu:files-file", "&Open"), C_OPEN, 0, 0, DU_ITEM_DEFAULT}, {NC_("menu:files-file", "Open Wit&h..."), FILES_OPEN_WITH, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:files-file", "Ne&w"), C_NEW_MENU, 0, 0, DU_ITEM_SUBMENU},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
@@ -1711,12 +1711,16 @@ static const char *drive_label(const struct files_app *a,int drive)
         !a->drive_labels[drive].valid || a->drive_labels[drive].generation!=a->media.generation[drive]) return "";
     return a->drive_labels[drive].text;
 }
-static const char *removal_label(struct files_app *a,int drive)
+/* fx-rtfm round 4: the caller passes the three labels in the context of the menu that shows them (File menu or
+ * item popup), so the access-key lint checks each against that menu's other items: the File menu's item is
+ * replaced at run time and the Italian "m&odo"/"&Espelli" of the popup collided there with "Apri c&on..." and
+ * "&Elimina". plain: no drive; removable and optical: printf formats taking the drive name, " - " and the letter. */
+static const char *removal_label(struct files_app *a,int drive,const char *plain,const char *removable,const char *optical)
 {
-    if (drive<3) return C_("files removal", "Safely r&emove");
+    if (drive<3) return plain;
     const char *name=drive_label(a,drive);
     snprintf(a->removal_label,sizeof(a->removal_label),
-        drive>=3 && a->media.type[drive]==CIUKI_MEDIA_OPTICAL ? C_("files removal", "&Eject disc %.32s%s%c:") : C_("files removal", "Safely r&emove %.32s%s%c:"),
+        drive>=3 && a->media.type[drive]==CIUKI_MEDIA_OPTICAL ? optical : removable,
         name,name[0] ? " - " : "",drive>=3 ? 'A'+drive : '?');
     return a->removal_label;
 }
@@ -2730,7 +2734,8 @@ void files_update(struct files_app *a)
     int target=removal_target(a);
     set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_SAFE_REMOVE, DU_ITEM_DISABLED, target<3);
     for (unsigned i=0;i<sizeof(file_template)/sizeof(*file_template);i++) if (a->file_items[i].id==C_SAFE_REMOVE)
-        a->file_items[i].label=removal_label(a,target);
+        a->file_items[i].label=removal_label(a,target,C_("menu:files-file", "Safely r&emove"),
+            C_("menu:files-file", "Safely r&emove %.32s%s%c:"),C_("menu:files-file", "&Eject disc %.32s%s%c:"));
     set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_OPEN, DU_ITEM_DISABLED, !selected);
     set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), FILES_OPEN_WITH, DU_ITEM_DISABLED, computer || !selected);
     set_flag(a->file_items, sizeof(file_template)/sizeof(*file_template), C_DELETE, DU_ITEM_DISABLED, tree_focus ? !tree_file : computer || !selected);
@@ -6095,15 +6100,21 @@ static void context(struct files_app *a, const struct du_event *e)
         }
         int autoplay = n == 1 ? autoplay_drive(a, (unsigned)e->index) : -1;
         if (autoplay >= 0) popup_add(a, C_("files popup item", "&AutoPlay"), C_AUTOPLAY, DU_ITEM_DEFAULT);
-        popup_add(a, C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
-        if(n==1 && it->meta.type==FM_FILE && soundfont_file(it->name))popup_add(a,_("Install SoundFont"),C_INSTALL_SF,0);
-        if (it->meta.type==FM_DIR) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
         /* fx-explorer: the type's other registered actions (Print, Edit, verbs
          * added in File Types), each under its displayed name. */
         a->verb_menu_count=0; a->verb_path[0]=0;
+        int merge=0;
         if (n==1 && it->meta.type==FM_FILE && !fm_entry_path(m,(unsigned)e->index,a->verb_path)) {
             int verbs=fm_type_verbs(a->verb_path,a->verb_menu,FM_VERBS);
             a->verb_menu_count=verbs>0 ? (unsigned)verbs : 0;
+            /* fx-rtfm round 4: a registration file's default verb is shown as Windows 98 shows it (regfile
+             * open = "Mer&ge", w32srv defaults.c); it still runs the open command. */
+            for (unsigned k=0;k<a->verb_menu_count;k++) merge|=!strcasecmp(a->verb_menu[k].name,"open") && !strcmp(a->verb_menu[k].label,"Mer&ge");
+        }
+        popup_add(a, merge ? C_("files popup item", "Mer&ge") : C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
+        if(n==1 && it->meta.type==FM_FILE && soundfont_file(it->name))popup_add(a,_("Install SoundFont"),C_INSTALL_SF,0);
+        if (it->meta.type==FM_DIR) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
+        if (a->verb_menu_count) {
             for (unsigned k=0;k<a->verb_menu_count;k++) {
                 struct fm_verb_name *v=&a->verb_menu[k];
                 if (!strcasecmp(v->name,"open") || !strcasecmp(v->name,"printto") || !strcasecmp(v->name,"find")) continue;
@@ -6115,7 +6126,8 @@ static void context(struct files_app *a, const struct du_event *e)
         if (n==1 && it->meta.type==FM_DIR && !fm_is_recycle(m->path)) popup_add(a,C_("files popup item", "S&haring..."),C_SHARING,a->sharing?0:DU_ITEM_DISABLED);
         if (m->searching) popup_add(a, C_("files popup item", "Open Containing &Folder"), C_FIND_FOLDER, 0);
         int target=removal_target(a);
-        if (target>=3) popup_add(a, removal_label(a,target), C_SAFE_REMOVE, 0);
+        if (target>=3) popup_add(a, removal_label(a,target,C_("files removal", "Safely r&emove"),
+            C_("files removal", "Safely r&emove %.32s%s%c:"),C_("files removal", "&Eject disc %.32s%s%c:")), C_SAFE_REMOVE, 0);
         int drive=!m->path[0] ? disk_target(a) : -1;
         if (drive>=0) {
             popup_add(a,C_("files popup item", "Disk Defra&gmenter..."),C_DEFRAG,a->media_defrag && a->media.type[drive]!=CIUKI_MEDIA_OPTICAL ? 0 : DU_ITEM_DISABLED);

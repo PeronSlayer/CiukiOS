@@ -787,6 +787,14 @@ static __attribute__((noinline)) void association_tests(const char *directory)
     puts("PASS AX-14 native script associations: WScript, CScript, Edit and quoted paths");fflush(stdout);
     assert(!fm_association("/work/picture.bmp",NULL,&builtin) && !strcmp(builtin.target,"/Programs/viewer"));
     assert(!fm_association("/work/sound.wav",NULL,&builtin) && !strcmp(builtin.target,"/Programs/music"));
+    /* fx-rtfm round 4: a registration file merges through the Registry Editor (its default verb, shown Mer&ge, which
+     * asks first: apps/regedit/cmdline.c), and Edit opens it as text. */
+    assert(!fm_association("/work/merge.reg",NULL,&builtin) && !strcmp(builtin.target,"/Programs/regedit") &&
+           strstr(builtin.arguments,"\"/work/merge.reg\"")==builtin.arguments);
+    assert(!fm_association("/work/merge.reg","edit",&builtin) && !strcmp(builtin.target,"/Programs/ciuknote"));
+    struct fm_verb_name reg_verbs[8]; int reg_count=fm_type_verbs("/work/merge.reg",reg_verbs,8);
+    assert(reg_count==2 && !strcmp(reg_verbs[0].name,"open") && !strcmp(reg_verbs[0].label,"Mer&ge") && !strcmp(reg_verbs[1].name,"edit"));
+    puts("PASS fx-rtfm round 4 .reg association: open (Mer&ge) runs REGEDIT with the file, Edit runs Notepad");fflush(stdout);
     assert(!fm_registry_set(".only","","OnlyEdit"));
     assert(!fm_registry_set("OnlyEdit\\shell\\edit\\command","","\"/Programs/ciuknote\" \"%1\""));
     assert(!fm_association("/work/document.only",NULL,&builtin) && !strcmp(builtin.target,"/Programs/ciuknote"));

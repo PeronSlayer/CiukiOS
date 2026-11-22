@@ -42,7 +42,19 @@ void re_event(struct du_ui *, const struct du_event *, void *);
 /* fx-rtfm round 3 (XF-5): the Windows 98 command line, cmdline.c. RE_CMD_GUI: no command line, open the window. */
 enum { RE_CMD_GUI, RE_CMD_IMPORT, RE_CMD_EXPORT, RE_CMD_DELETE, RE_CMD_CREATE, RE_CMD_USAGE };
 #define RE_CMD_ITEMS 16u
-struct re_cmd { int action, silent, missing; unsigned count; const char *items[RE_CMD_ITEMS]; const char *key, *bad; };
+/* fx-rtfm round 4: inside a desktop session the messages are message boxes, as Windows 98's (Microsoft KB 310516):
+ * box(ctx, kind, text) shows one and returns 1 for Yes, 0 for No or a dismissed box, -1 when no box can be shown
+ * (then the messages go to standard output and error, and an import is not confirmed). NULL: never a box. */
+enum { RE_BOX_INFO, RE_BOX_ERROR, RE_BOX_QUESTION };
+struct re_cmd {
+    int action, silent, missing;
+    unsigned count;
+    const char *items[RE_CMD_ITEMS];
+    const char *key, *bad;
+    int channel;   /* --channel-fd=N of the launcher, else 3 (accessories' acc_args) */
+    int (*box)(void *ctx, int kind, const char *text);
+    void *box_ctx;
+};
 int re_cmd_parse(int argc, char **argv, struct re_cmd *);   /* 0, or -1 (action RE_CMD_USAGE) */
 int re_cmd_run(const struct re_cmd *, const char *directory);   /* the exit status: 0, 1 failed, 2 usage */
 int re_cmd_file_root(const char *path);   /* index into System, Desktop, Programs, Users, or -errno */

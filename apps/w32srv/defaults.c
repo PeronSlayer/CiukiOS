@@ -117,6 +117,22 @@ static const struct { const char *key, *name, *value; } ie_defaults[] = {
     {"Software\\Microsoft\\Internet Explorer", "Build", "52614.3500"},
     {"Software\\Microsoft\\Internet Explorer", "IVer", "103"}};
 COMPONENT_INSTALL_AT(ie_install,"Software\\CiukiOS\\Components\\IE",ie_defaults,"",1)
+/* fx-rtfm round 4: registration files (.reg). Windows 98 associates them
+ * with the Registry Editor ("You can also just double-click a filename.reg
+ * file. The extension is associated with Regedit", Windows 98 Resource Kit
+ * ch. 31); the default verb "open", displayed Mer&ge, runs REGEDIT "%1",
+ * which asks before merging (KB 310516); Edit opens the file as text. The
+ * keys are those of ReactOS boot/bootdata/hivecls.inf (.reg = regfile, open
+ * = MERGE "regedit.exe "%1"", edit = Notepad) with CiukiOS's own programs.
+ * Values a hive already has (a user's own association) are kept. */
+static const struct { const char *key, *name, *value; } regfile_defaults[] = {
+    {".reg", "", "regfile"},
+    {"regfile", "", "Registration Entries"},
+    {"regfile\\shell", "", "open"},
+    {"regfile\\shell\\open", "", "Mer&ge"},
+    {"regfile\\shell\\open\\command", "", "\"/Programs/regedit\" \"%1\""},
+    {"regfile\\shell\\edit\\command", "", "\"/Programs/ciuknote\" \"%1\""}};
+COMPONENT_INSTALL(regfile_install,"Software\\CiukiOS\\Components\\RegFile",regfile_defaults,1)
 /* fx-winhelp: install the original ITSS/HHCTRL COM classes and file verbs
  * once on fresh and existing hives; never overwrite a user's association. */
 COMPONENT_INSTALL(help_install,"Software\\CiukiOS\\Components\\Help",help_defaults,1)
@@ -296,7 +312,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!ie_install(s)||!facts_install(s)||!msi_install(s)||!crypto_install(s))return 0;
+    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!regfile_install(s)||!ie_install(s)||!facts_install(s)||!msi_install(s)||!crypto_install(s))return 0;
     static const char *const input_classes[]={
         "Software\\Classes\\CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
         "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};

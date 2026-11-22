@@ -58,3 +58,16 @@ spill files, per-session clearing in round 3) is now merged into this worktree a
 4. test_deskui.test_files_properties fails only in the full suite: find the order dependency and fix it.
 5. Rerun area self-test tests, fixtures, l10n check/lint, Files/desktop/deskui suites (full deskui run), Control Panel,
    NetSurf pinned-frame suites; report.
+
+## Lead decisions on round 3 (2026-11-22 22:50) — round 4 (small, last)
+
+Round 3 committed (merge after the running canonical build). REGEDIT /E without a key refused: accepted for now.
+1. Open With: use "Open Wit&h..." (the Windows XP English key) if it collides with nothing in that menu; Italian the
+   same rule against the Italian menu.
+2. .reg files: Files' double-click/Merge association runs the Registry Editor import with the Windows 98 confirmation
+   ("Are you sure you want to add the information in <file> to the registry?") and the completion/error message boxes;
+   without /S from the command line inside the desktop session the same message boxes, with /S silent.
+3. apps/terminal/admin_system.c:657 unmarked string (lint/test_apps): mark it or l10n-ignore it as appropriate.
+4. The 20 Control Panel frames that list the workstation's real "/" in an Open dialog: give that dialog a fake root in
+   the test fixture so the pins do not depend on the host; re-pin after review.
+5. Rerun l10n, area self-test, regedit, Files, Control Panel frame suites; report.
