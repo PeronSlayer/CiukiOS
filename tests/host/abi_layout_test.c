@@ -1244,34 +1244,34 @@ _Static_assert(sizeof(((struct du_ui *)0)->tip.text)==256,"object infotip text e
 _Static_assert(__builtin_offsetof(struct desk_packet,access_event)==1856u,"fx-gaps-a decoded event tuple offset");
 _Static_assert(sizeof(((struct du_ui *)0)->tip)==308u,"fx-gaps-a infotip state extent");
 _Static_assert(__builtin_offsetof(struct du_widget,text_limit)==1580u,"fx-gaps-a du_widget.text_limit");
-_Static_assert(__builtin_offsetof(struct du_ui,item_tip)==270508u,"fx-gaps-a du_ui.item_tip");
-_Static_assert(__builtin_offsetof(struct du_ui,tip.row)==270544u,"fx-gaps-a du_ui.tip.row");
-_Static_assert(__builtin_offsetof(struct du_ui,tip.text)==270564u,"fx-gaps-a du_ui.tip.text");
+_Static_assert(__builtin_offsetof(struct du_ui,item_tip)==270524u,"fx-gaps-a du_ui.item_tip");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.row)==270560u,"fx-gaps-a du_ui.tip.row");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.text)==270580u,"fx-gaps-a du_ui.tip.text");
 #endif
 /* fx-os-terminal2: temporary key wait is native toolkit state only. */
 _Static_assert(sizeof(((struct du_ui *)0)->key_wait)==4,"fx-os-terminal2 du_ui.key_wait width");
 #if defined(__i386__)
-_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==271900,"fx-os-terminal2 du_ui.key_wait offset");
+_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==271916,"fx-os-terminal2 du_ui.key_wait offset");
 _Static_assert(_Alignof(struct du_ui)==4,"fx-os-terminal2 du_ui alignment");
 /* fx-bc-fm1: cascading submenu state appended after key_wait (native toolkit
  * only); round 2: a stack of DU_SUBMENU_DEPTH cascades of 16-byte records. */
-_Static_assert(__builtin_offsetof(struct du_ui,submenu)==271904,"fx-bc-fm1 du_ui.submenu offset");
-_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==271908,"fx-bc-fm1 du_ui.submenu_ctx offset");
-_Static_assert(__builtin_offsetof(struct du_ui,cascade)==271912,"fx-bc-fm1 du_ui.cascade offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu)==271920,"fx-bc-fm1 du_ui.submenu offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==271924,"fx-bc-fm1 du_ui.submenu_ctx offset");
+_Static_assert(__builtin_offsetof(struct du_ui,cascade)==271928,"fx-bc-fm1 du_ui.cascade offset");
 _Static_assert(sizeof(struct du_cascade)==16 && __builtin_offsetof(struct du_cascade,items)==0 && __builtin_offsetof(struct du_cascade,count)==4 &&
                __builtin_offsetof(struct du_cascade,parent)==8 && __builtin_offsetof(struct du_cascade,item)==12,"fx-bc-fm1 du_cascade layout");
-_Static_assert(__builtin_offsetof(struct du_ui,cascades)==272168,"fx-bc-fm1 du_ui.cascades offset");
-_Static_assert(__builtin_offsetof(struct du_ui,about_open)==272492,"fx-aboutui du_ui.about_open appended last");
+_Static_assert(__builtin_offsetof(struct du_ui,cascades)==272184,"fx-bc-fm1 du_ui.cascades offset");
+_Static_assert(__builtin_offsetof(struct du_ui,about_open)==272508,"fx-aboutui du_ui.about_open appended last");
 /* fx-deskaccel round 3: du_scroll's translations, appended after about_open. */
-_Static_assert(__builtin_offsetof(struct du_ui,scroll_notes)==272496,"fx-deskaccel du_ui.scroll_notes offset");
-_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_count)==272592,"fx-deskaccel du_ui.scroll_note_count offset");
-_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_lost)==272596,"fx-deskaccel du_ui.scroll_note_lost offset");
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_notes)==272512,"fx-deskaccel du_ui.scroll_notes offset");
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_count)==272608,"fx-deskaccel du_ui.scroll_note_count offset");
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_lost)==272612,"fx-deskaccel du_ui.scroll_note_lost offset");
 /* fx-nestdlg: the in-window caption flash (round 1) and the parked current
  * dialog of a refused one (round 2), appended after the scroll notes. */
-_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash)==272600,"fx-nestdlg du_ui.dialog_flash offset");
-_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash_due)==272604,"fx-nestdlg du_ui.dialog_flash_due offset");
-_Static_assert(__builtin_offsetof(struct du_ui,dialog_parked)==272612,"fx-nestdlg round 2 du_ui.dialog_parked offset");
-_Static_assert(sizeof(struct du_ui)==272616,"fx-bc-fm1 du_ui size (filesperf3: +800, 100 embedded du_widget records gained item_shown/item_ctx; fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups; fx-aboutui; fx-deskaccel round 3: scroll notes; fx-nestdlg: caption flash, parked dialog)");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash)==272616,"fx-nestdlg du_ui.dialog_flash offset");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash_due)==272620,"fx-nestdlg du_ui.dialog_flash_due offset");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_parked)==272628,"fx-nestdlg round 2 du_ui.dialog_parked offset");
+_Static_assert(sizeof(struct du_ui)==272632,"fx-bc-fm1 du_ui size (filesperf3: +800, 100 embedded du_widget records gained item_shown/item_ctx; fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups; fx-aboutui; fx-deskaccel round 3: scroll notes; fx-nestdlg: caption flash, parked dialog)");
 #endif
 _Static_assert(sizeof(((struct du_ui *)0)->dialog_flash)==4 && sizeof(((struct du_ui *)0)->dialog_flash_due)==8,"fx-nestdlg caption flash state widths");
 _Static_assert(sizeof(((struct du_ui *)0)->dialog_parked)==sizeof(void *),"fx-nestdlg round 2 parked dialog pointer width");
@@ -1298,9 +1298,9 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==272616,"UI with canvas caret callback size (filesperf3 du_widget growth; fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state; fx-aboutui; fx-deskaccel scroll notes; fx-nestdlg caption flash and parked dialog)");
+_Static_assert(sizeof(struct du_ui)==272632,"UI with canvas caret callback size (filesperf3 du_widget growth; fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state; fx-aboutui; fx-deskaccel scroll notes; fx-nestdlg caption flash and parked dialog)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
-_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==271896,"canvas caret callback target offset");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==271912,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
 _Static_assert(_Alignof(struct du_ta_font)==4,"text font adapter alignment");
 _Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"text font ctx");
@@ -1510,7 +1510,7 @@ _Static_assert(__builtin_offsetof(struct du_file_entry,name)==0,"native file ent
 _Static_assert(__builtin_offsetof(struct du_file_entry,directory)==768,"native file entry kind");
 _Static_assert(__builtin_offsetof(struct du_file_entry,size)==772,"native file entry size field");
 _Static_assert(__builtin_offsetof(struct du_file_entry,attributes)==780,"fx-sshchk round 4 native file entry attributes");
-_Static_assert(sizeof(struct du_file_options)==64,"G16B du_file_options size");
+_Static_assert(sizeof(struct du_file_options)==68,"G16B du_file_options size (fx-bigfolders: list_each appended)");
 _Static_assert(__builtin_offsetof(struct du_file_options,flags)==0,"G16B du_file_options.flags");
 _Static_assert(__builtin_offsetof(struct du_file_options,title)==4,"G16B du_file_options.title");
 _Static_assert(__builtin_offsetof(struct du_file_options,folder)==8,"G16B du_file_options.folder");
@@ -1527,10 +1527,11 @@ _Static_assert(__builtin_offsetof(struct du_file_options,result)==48,"G16B du_fi
 _Static_assert(__builtin_offsetof(struct du_file_options,rename_item)==52,"fx-gaps-b D05/fx-rfix-gaps M02 du_file_options.rename_item");
 _Static_assert(__builtin_offsetof(struct du_file_options,remove_item)==56,"fx-gaps-b D05/fx-rfix-gaps M02 du_file_options.remove_item");
 _Static_assert(__builtin_offsetof(struct du_file_options,operation_ctx)==60,"fx-gaps-b D05/fx-rfix-gaps M02 du_file_options.operation_ctx");
+_Static_assert(__builtin_offsetof(struct du_file_options,list_each)==64,"fx-bigfolders du_file_options.list_each");
 /* fx-gaps-b single-click activation is fx-explorer's DU_LIST_SINGLE_CLICK bit of the one padding byte. */
 _Static_assert(__builtin_offsetof(struct du_widget,list_options)==1531,"fx-gaps-b/fx-explorer du_widget list options padding");
 _Static_assert(DU_FOLDER_EDITBOX==4096u,"fx-gaps-b DU_FOLDER_EDITBOX");
-_Static_assert(sizeof(struct du_folder_options)==44,"G16B du_folder_options size");
+_Static_assert(sizeof(struct du_folder_options)==48,"G16B du_folder_options size (fx-bigfolders: list_each appended)");
 _Static_assert(__builtin_offsetof(struct du_folder_options,title)==0,"G16B du_folder_options.title");
 _Static_assert(__builtin_offsetof(struct du_folder_options,prompt)==4,"G16B du_folder_options.prompt");
 _Static_assert(__builtin_offsetof(struct du_folder_options,root)==8,"G16B du_folder_options.root");
@@ -1538,6 +1539,7 @@ _Static_assert(__builtin_offsetof(struct du_folder_options,initial)==12,"G16B du
 _Static_assert(__builtin_offsetof(struct du_folder_options,flags)==16,"G16B du_folder_options.flags");
 _Static_assert(__builtin_offsetof(struct du_folder_options,lister)==20,"G16B du_folder_options.lister");
 _Static_assert(__builtin_offsetof(struct du_folder_options,lister_ctx)==24,"G16B du_folder_options.lister_ctx");
+_Static_assert(__builtin_offsetof(struct du_folder_options,list_each)==44,"fx-bigfolders du_folder_options.list_each");
 _Static_assert(__builtin_offsetof(struct du_folder_options,make_dir)==28,"G16B du_folder_options.make_dir");
 _Static_assert(__builtin_offsetof(struct du_folder_options,make_dir_ctx)==32,"G16B du_folder_options.make_dir_ctx");
 _Static_assert(__builtin_offsetof(struct du_folder_options,rename_dir)==36,"G16B du_folder_options.rename_dir");
