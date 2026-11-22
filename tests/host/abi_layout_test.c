@@ -1420,6 +1420,13 @@ _Static_assert(DESK_SETTING_SPI==7u,"fx-sshchk round 7 DESK_SETTING_SPI");
 _Static_assert(DESK_SPI_SETDESKWALLPAPER==20u,"fx-sshchk round 7 DESK_SPI_SETDESKWALLPAPER");
 _Static_assert(DESK_SPI_SETDESKPATTERN==21u,"fx-sshchk round 7 DESK_SPI_SETDESKPATTERN");
 _Static_assert(DESK_SETTING_NOTIFY==1u,"fx-sshchk round 5 DESK_SETTING_NOTIFY");
+/* fx-sshchk round 8: SetSysColors for the session (desktop opcode 129, after 128 SETTING_CHANGED). */
+_Static_assert(DESK_SYSCOLORS==129,"fx-sshchk round 8 DESK_SYSCOLORS");
+_Static_assert(DESK_SYSCOLORS_COUNT==29u,"fx-sshchk round 8 DESK_SYSCOLORS_COUNT");
+_Static_assert(DESK_SYSCOLORS_MASK==0x1fffffffu,"fx-sshchk round 8 DESK_SYSCOLORS_MASK");
+_Static_assert(DESK_SYSCOLORS_BYTES==124u,"fx-sshchk round 8 DESK_SYSCOLORS_BYTES");
+_Static_assert(DESK_SYSCOLORS_BYTES==8u+4u*DESK_SYSCOLORS_COUNT,"fx-sshchk round 8 DESK_SYSCOLORS payload");
+_Static_assert(16u+DESK_SYSCOLORS_BYTES<=256u,"fx-sshchk round 8 DESK_SYSCOLORS fits one channel message");
 _Static_assert(DESK_SHELLSTATE_SHOW_HIDDEN==0x01u,"fx-sshchk round 5 DESK_SHELLSTATE_SHOW_HIDDEN");
 _Static_assert(DESK_SHELLSTATE_HIDE_SYSTEM==0x02u,"fx-sshchk round 5 DESK_SHELLSTATE_HIDE_SYSTEM");
 _Static_assert(DESK_SHELLSTATE_HIDE_EXTENSIONS==0x04u,"fx-sshchk round 5 DESK_SHELLSTATE_HIDE_EXTENSIONS");

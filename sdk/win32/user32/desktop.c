@@ -121,7 +121,7 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * its result is matched by the connection request token, with both IDs zero. */
   if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH) ||
       (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL && op!=DESK_HOTKEY &&
-              op!=DESK_SETTING_CHANGED /* fx-sshchk round 6 */) ||
+              op!=DESK_SETTING_CHANGED /* fx-sshchk round 6 */ && op!=DESK_SYSCOLORS /* round 8 */) ||
       (w->wire && !w->generation) || (w->closing && op != DESK_CLOSE))) ||
       !u32_connect())
     return 0;
@@ -543,6 +543,7 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
   if(p->opcode==DESK_REGIONAL_CHANGED) { u32_regional_changed(); return; }
   if(p->opcode==DESK_SETTING_CHANGED) { u32_setting_changed(p->index,p->values[0]); return; } /* fx-sshchk round 5/7 */
+  if(p->opcode==DESK_SYSCOLORS) { u32_syscolors_load(p); return; } /* fx-sshchk round 8: the session's colours */
   if(p->opcode==DESK_HOTKEY_PRESSED) { u32_hotkey_pressed(p); return; } /* fx-gap61 w32r4 */
   if(p->opcode==DESK_V3_ABOUT_CLOSED) { about_closed_event(p->request); return; }
   if(p->opcode==DESK_INPUT_STATE) {

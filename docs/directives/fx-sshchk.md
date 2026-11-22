@@ -169,3 +169,12 @@ Round 2 committed on wt/sshchk. Owner rule: nothing half-done.
 4. Map the other WM_SETTINGCHANGE sections a Win32 program can broadcast ("intl", "Environment", "Policy", "WindowMetrics",
    colours, the desktop wallpaper/SPI ones) to the native windows' notifications as well, so both worlds hear them.
 5. Suites green, report.
+
+## Lead decisions on round 7 (2026-11-22 06:23) — round 8 (last)
+
+1. SetSysColors applies to the whole session as on Windows: write the colours through the desktop (the same path
+   SystemParametersInfo uses), persist them as the Display/Appearance settings do, and broadcast WM_SYSCOLORCHANGE to
+   every process's windows and the native ones; host tests across two processes.
+2. "Environment" and "Policy": accepted as notifications only (Windows 98 takes the environment from AUTOEXEC.BAT at
+   start; no policy cache in scope); document it.
+3. Suites green, report.

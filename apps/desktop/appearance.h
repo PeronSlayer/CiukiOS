@@ -83,21 +83,32 @@ static inline void ap_default(struct appearance *a,int scheme) {
     }
 }
 /* Win32 COLOR_* mapping: preserve distinct bevels rather than inventing them
- * from a six-colour approximation. All values here are native XRGB. */
-static inline uint32_t ap_colour(const struct appearance *a,int n) {
+ * from a six-colour approximation. All values here are native XRGB.
+ * fx-sshchk round 8: each of the 29 indices has its own slot in the record
+ * (ap_colour_slot), so SetSysColors can change one index without touching
+ * another (ap_set_colour; tests/host/desktop/v3_test.c checks the bijection). */
+static inline const uint32_t *ap_colour_slot(const struct appearance *a,int n) {
     static const uint8_t items[29]={AP_SCROLLBAR,AP_DESKTOP,AP_ACTIVE_TITLE,AP_INACTIVE_TITLE,AP_MENU,
         AP_WINDOW,AP_WINDOW,AP_MENU,AP_WINDOW,AP_ACTIVE_TITLE,AP_ACTIVE_BORDER,AP_INACTIVE_BORDER,
         AP_WORKSPACE,AP_SELECTED,AP_SELECTED,AP_3D,AP_3D,AP_DISABLED,AP_3D,AP_INACTIVE_TITLE,
         AP_3D,AP_3D,AP_3D,AP_TOOLTIP,AP_TOOLTIP,AP_WINDOW,AP_HOT,AP_ACTIVE_TITLE,AP_INACTIVE_TITLE};
     if(n<0 || n>=29) return 0;
     switch(n) {
-    case 6: return a->edge[AP_EDGE_FRAME]; case 16: return a->edge[AP_EDGE_SHADOW];
-    case 20: return a->edge[AP_EDGE_HILITE]; case 21: return a->edge[AP_EDGE_DARK];
-    case 22: return a->edge[AP_EDGE_LIGHT]; case 25: return a->edge[AP_EDGE_ALTERNATE];
+    case 6: return &a->edge[AP_EDGE_FRAME]; case 16: return &a->edge[AP_EDGE_SHADOW];
+    case 20: return &a->edge[AP_EDGE_HILITE]; case 21: return &a->edge[AP_EDGE_DARK];
+    case 22: return &a->edge[AP_EDGE_LIGHT]; case 25: return &a->edge[AP_EDGE_ALTERNATE];
     }
     const struct ap_item *v=&a->item[items[n]];
-    if(n==7 || n==8 || n==9 || n==14 || n==17 || n==18 || n==19 || n==23 || n==26) return v->text;
-    return n==27 || n==28 ? v->gradient : v->colour;
+    if(n==7 || n==8 || n==9 || n==14 || n==17 || n==18 || n==19 || n==23 || n==26) return &v->text;
+    return n==27 || n==28 ? &v->gradient : &v->colour;
+}
+static inline uint32_t ap_colour(const struct appearance *a,int n) {
+    const uint32_t *slot=ap_colour_slot(a,n);
+    return slot ? *slot : 0;
+}
+static inline void ap_set_colour(struct appearance *a,int n,uint32_t rgb) {
+    const uint32_t *slot=ap_colour_slot(a,n);
+    if(slot) *(uint32_t *)(uintptr_t)slot=rgb&0xffffffu;
 }
 static inline void ap_classic_colours(struct appearance *a,unsigned index) {
     const uint32_t *c=classic_schemes[index].colour;

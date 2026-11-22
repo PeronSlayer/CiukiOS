@@ -150,6 +150,17 @@ static void contrast_state(struct desktop *d,int i)
     desk_put32(m.data+20,scheme>=0 ? (unsigned)scheme : 0);
     desk_queue(d,i,&m);
 }
+/* fx-sshchk round 8: the session's SetSysColors overlay to one v3 connection
+ * (DESK_SYSCOLORS, protocol.h): set mask, clear mask 0, the 29 COLORREFs. */
+static void syscolors_state(struct desktop *d,int i)
+{
+    struct ciuki_message m;
+    desk_v3_message(&m,DESK_SYSCOLORS,DESK_SYSCOLORS_BYTES,0,0,0);
+    desk_put32(m.data+16,d->syscolor_mask); desk_put32(m.data+20,0);
+    for(unsigned k=0;k<DESK_SYSCOLORS_COUNT;k++)
+        desk_put32(m.data+24+4*k,(d->syscolor_mask&(1u<<k)) ? d->syscolor[k] : 0);
+    desk_queue(d,i,&m);
+}
 void desk_theme_changed(struct desktop *d)
 {
     desk_render_release(d); d->sh.background_valid=0;
@@ -158,8 +169,12 @@ void desk_theme_changed(struct desktop *d)
      * clients. The state is carried directly; saving desktop.cfg is deferred. */
     if(d->shell) for(int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
-        if(c->hello && c->version==DESK_V3_VERSION && c->channel>=0 && !c->v3_peer) contrast_state(d,i);
+        if(c->hello && c->version==DESK_V3_VERSION && c->channel>=0 && !c->v3_peer) {
+            contrast_state(d,i);
+            if(d->syscolor_mask || d->syscolor_announce) syscolors_state(d,i);   /* fx-sshchk round 8 */
+        }
     }
+    d->syscolor_announce=0;
 }
 int desk_free_slots(const struct desktop *d)
 {
@@ -6236,6 +6251,30 @@ static int regional_setting(struct desktop *d, const struct desk_packet *p)
     desk_setting_announce(d,DESK_SETTING_INTL,0,1);   /* fx-sshchk round 7: the native windows hear "intl" too */
     return 0;
 }
+/* fx-sshchk round 8: a Win32 program's SetSysColors (DESK_SYSCOLORS). Windows applies it to the whole
+ * session and sends WM_SYSCOLORCHANGE to all windows, without saving it (Microsoft Learn, SetSysColors;
+ * Wine 10.0 NtUserSetSysColors writes the volatile key): the desktop keeps the overlay in memory only
+ * (desk_preferences_persistent never sees it), draws with it, tells the native windows (COLORS, as for a
+ * broadcast WM_SYSCOLORCHANGE) and sends it to every v3 connection (desk_theme_changed), whose USER32
+ * notifies its top-level windows. */
+static int syscolors_set(struct desktop *d, const struct desk_packet *p)
+{
+    if(!d->shell || d->sh.gate || d->power.state) return -EPERM;
+    desk_syscolors_check(d);   /* a durable change since the last call ends the old overlay first */
+    uint32_t mask=(d->syscolor_mask|p->flags)&~p->index;
+    for(unsigned k=0;k<DESK_SYSCOLORS_COUNT;k++) {
+        if(p->flags&(1u<<k)) d->syscolor[k]=p->input_settings[k];
+        else if(!(mask&(1u<<k))) d->syscolor[k]=0;
+    }
+    if(!d->syscolor_mask) desk_syscolors_base(d,&d->syscolor_base);   /* the durable state the overlay is made on */
+    d->syscolor_mask=mask; d->syscolor_announce=1;
+    if (desk_theme_use(cfg_effective_theme(&d->sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);
+    desk_appearance_use(d);
+    desk_theme_changed(d);   /* repaint; the overlay to every Win32 process */
+    d->sh.wall_valid=0;      /* COLOR_DESKTOP */
+    desk_setting_announce(d,DESK_SETTING_COLORS,0,1);
+    return 0;
+}
 /* fx-gap61 w32r4: RegisterHotKey/UnregisterHotKey of a Win32 program (DESK_HOTKEY, protocol.h), after
  * Wine 10.0 server/queue.c register_hotkey and unregister_hotkey: one table for the whole desktop, a key
  * and modifier set held by any registration is refused, the same window, id and thread replace theirs. */
@@ -6454,7 +6493,9 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             struct ciuki_message ready; desk_v3_message(&ready,DESK_V3_SHELL_READY,0,0,0,0);
             desk_queue(d,peer,&ready);
         }
-        contrast_state(d,peer); return 0;
+        contrast_state(d,peer);
+        if(d->syscolor_mask) syscolors_state(d,peer);   /* fx-sshchk round 8: the session's colours */
+        return 0;
     }
     if (!id && !generation && p.opcode==DESK_ACCESS_SUBSCRIBE) {
         anchor->access_events=p.flags;
@@ -6481,6 +6522,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     if(p.opcode==DESK_REGIONAL && !id && !generation) {
         int error=regional_setting(d,&p);
+        if(p.request)v3_reply(d,peer,&p,error);
+        return error;
+    }
+    if(p.opcode==DESK_SYSCOLORS && !id && !generation) {   /* fx-sshchk round 8: SetSysColors */
+        int error=syscolors_set(d,&p);
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
     }

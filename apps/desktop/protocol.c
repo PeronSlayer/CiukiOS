@@ -415,7 +415,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
     }
     if(p->opcode==DESK_V3_ABOUT_CLOSED)   /* fx-aboutui round 4: server to client, the token of the request it closes */
         return !client && !n && !m->fd_count && !p->window_id && !p->generation && p->request;
-    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_REGIONAL || p->opcode==DESK_REGIONAL_CHANGED || p->opcode==DESK_SETTING_CHANGED || p->opcode==DESK_HOTKEY || p->opcode==DESK_HOTKEY_PRESSED || p->opcode==DESK_V3_RESULT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
+    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_REGIONAL || p->opcode==DESK_REGIONAL_CHANGED || p->opcode==DESK_SETTING_CHANGED || p->opcode==DESK_SYSCOLORS || p->opcode==DESK_HOTKEY || p->opcode==DESK_HOTKEY_PRESSED || p->opcode==DESK_V3_RESULT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
     switch (p->opcode) {
     case DESK_LAUNCH:
         /* v3 launch: byte count followed by one argument. G15B: Win32's
@@ -504,6 +504,18 @@ static int v3_parse(const struct ciuki_message *m, int client,
         if (p->index<1 || p->index>DESK_SETTING_LAST || p->flags!=DESK_SETTING_NOTIFY || !desk_setting_value_valid(p->index,p->values[0])) return 0;
         if (client && p->index==DESK_SETTING_SHELLSTATE && p->values[0]) return 0;   /* the desktop reads the store itself */
         expected=12; break;
+    case DESK_SYSCOLORS: {   /* fx-sshchk round 8: SetSysColors, session overlay (protocol.h) */
+        _Static_assert(DESK_SYSCOLORS_COUNT<=DESK_INPUT_VALUES,"overlay values fit input_settings");
+        if (n!=DESK_SYSCOLORS_BYTES || m->fd_count || (client ? !p->request : p->request) || p->window_id || p->generation) return 0;
+        p->flags=desk_get32(b); p->index=desk_get32(b+4);
+        if ((p->flags|p->index)&~DESK_SYSCOLORS_MASK || (p->flags&p->index) || (!client && p->index)) return 0;
+        for (unsigned k=0;k<DESK_SYSCOLORS_COUNT;k++) {
+            uint32_t value=desk_get32(b+8+4*k);
+            if (value>0xffffffu || (value && !(p->flags&(1u<<k)))) return 0;
+            p->input_settings[k]=value;
+        }
+        expected=DESK_SYSCOLORS_BYTES; break;
+    }
     case DESK_INPUT_STATE: {
         if(client || m->fd_count)return 0;
         unsigned values=(n==DESK_INPUT_LEGACY_VALUES*4+8 || n==DESK_INPUT_LEGACY_VALUES*4+16+DESK_APPEARANCE_PART_BYTES) ? DESK_INPUT_LEGACY_VALUES : DESK_INPUT_VALUES;
@@ -765,7 +777,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
         if (client || n!=8) return 0;
         p->index=desk_get32(b); p->result=(int32_t)desk_get32(b+4);
         if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_REGIONAL && p->index!=DESK_HOTKEY && p->index!=DESK_LAUNCH && p->index!=DESK_ACCESS_SUBSCRIBE &&
-             p->index!=DESK_SETTING_CHANGED) || !p->request || p->result>0 || p->result < -4095) return 0;
+             p->index!=DESK_SETTING_CHANGED && p->index!=DESK_SYSCOLORS) || !p->request || p->result>0 || p->result < -4095) return 0;
         expected=8; break;
     case DESK_V3_ACTIVATE:
         if (n!=8 && (!client && n!=12)) return 0;

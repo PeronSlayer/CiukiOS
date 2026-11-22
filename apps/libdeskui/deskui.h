@@ -547,7 +547,10 @@ extern uint32_t (*du_registry_exchange)(const void *, uint32_t, void *, uint32_t
  * (WM_SYSCOLORCHANGE) and a SystemParametersInfo action (the wallpaper).
  * The window's message hook also receives each DESK_SETTING_CHANGED
  * (index the section, values[0] the value), as a Win32 window receives
- * WM_SETTINGCHANGE. */
+ * WM_SETTINGCHANGE. fx-sshchk round 8: "Environment" and "Policy" are
+ * notifications only (Windows 98 takes the environment from AUTOEXEC.BAT
+ * at start; there is no policy cache): nothing is re-read. COLORS also
+ * follows a Win32 program's SetSysColors, which applies to the session. */
 #define DU_SETTING_INTL 2u
 #define DU_SETTING_ENVIRONMENT 3u
 #define DU_SETTING_POLICY 4u
