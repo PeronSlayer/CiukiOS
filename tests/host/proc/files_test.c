@@ -1880,6 +1880,9 @@ static void test_file_info_volume(const char *root, unsigned index)
     /* Refusals leave the entry unchanged. */
     unsigned writes = disk[index].writes;
     CHECK(info_set(file, CIUKI_FILE_INFO_ATTRIBUTES, (struct ciuki_file_info){.attributes = 0x08}) == -EINVAL);
+    /* fx-ntfswrite round 3: FAT has no compression; FORCE needs COMPRESSION. */
+    CHECK(info_set(file, CIUKI_FILE_INFO_COMPRESSION, (struct ciuki_file_info){.attributes = CIUKI_ATTR_COMPRESSED}) == -EOPNOTSUPP);
+    CHECK(info_set(file, CIUKI_FILE_INFO_COMPRESSION_FORCE, (struct ciuki_file_info){0}) == -EINVAL);
     CHECK(info_set(file, CIUKI_FILE_INFO_ATTRIBUTES, (struct ciuki_file_info){.attributes = CIUKI_ATTR_DIRECTORY}) == -EINVAL);
     CHECK(info_set(file, 0, (struct ciuki_file_info){0}) == -EINVAL);
     CHECK(info_set(file, CIUKI_FILE_INFO_SHORT_NAME, (struct ciuki_file_info){0}) == -EINVAL);

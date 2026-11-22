@@ -393,6 +393,7 @@ static void error_box(struct files_app *a, const char *title, const char *what, 
     snprintf(text, sizeof(text), "%s\n\n%s", what, reason(error));
     du_message(a->ui, D_ERROR, title, text, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
 }
+#include "compress.inc"   /* fx-ntfswrite round 3: the Compress attribute */
 
 /* fx-17b: Windows 98 asks for the diskette instead of failing the open. */
 static void insert_disk_prompt(struct files_app *a, int drive, const char *path)
@@ -3618,13 +3619,20 @@ static int property_prepare(void *ctx)
         unsigned drive=!strcmp(path,"/") ? 2u : (unsigned)fold_drive(path[5]);
         char name[16]; if (!a->media_filesystem(drive,name)) snprintf(a->property_filesystem,sizeof(a->property_filesystem),"%s",name);
     }
-    uint32_t common=info->attributes,either=info->attributes;
+    uint32_t common=info->attributes,either=info->attributes,every=info->flags;
     for (unsigned k=1;have && k<j->count;k++) {
         struct ciuki_file_info other;
         if (a->file_info(j->sources[k],&other)) { have=0; break; }
-        common&=other.attributes; either|=other.attributes; info->flags|=other.flags;
+        common&=other.attributes; either|=other.attributes; info->flags|=other.flags; every&=other.flags;
     }
     a->property_have_info=have; a->property_common=common; a->property_either=either;
+    /* fx-ntfswrite round 3: Compress only where every item can be compressed. */
+    a->property_compressible=have && (every & CIUKI_FILE_INFO_COMPRESSIBLE) && !(info->flags & CIUKI_FILE_INFO_READ_ONLY_MEDIUM);
+    a->property_compress_folders=have && (either & CIUKI_ATTR_DIRECTORY);
+    for (unsigned k=0;a->property_compressible && !a->property_compress_folders && k<j->count;k++) {
+        struct fm_meta m;
+        if (!a->model.fs.stat_path(a->model.fs.ctx,j->sources[k],&m) && m.type==FM_DIR) a->property_compress_folders=1;
+    }
     a->property_drive=j->count==1 && fm_drive_root(path) ? (!strcmp(path,"/") ? 2 : fold_drive(path[5])) : -1;
     a->property_have_space=0; a->property_have_version=0; a->property_label[0]=0;
     a->property_have_dos=0; a->property_dos_usage=0; a->property_have_script=0;
@@ -3948,6 +3956,17 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
                 }
                 if (!error) for (unsigned i=0;i<4;i++) a->property_attributes[i]=u->dialog.items[4+i].value;
             }
+            if (!error && a->property_compress>=0 && a->set_compression && u->dialog.count>PROPERTY_COMPRESS_SLOT &&
+                u->dialog.items[PROPERTY_COMPRESS_SLOT].id==PROPERTY_COMPRESS) {
+                /* fx-ntfswrite round 3: on the Compress worker (compress.inc). */
+                int value=u->dialog.items[PROPERTY_COMPRESS_SLOT].value;
+                int recurse=a->property_compress_folders && u->dialog.count>PROPERTY_COMPRESS_SLOT+1 &&
+                            u->dialog.items[PROPERTY_COMPRESS_SLOT+1].value==1;
+                if (value!=2 && value!=a->property_compress) {
+                    error=compress_start(a,value==1,recurse);
+                    if (!error) a->property_compress=value;
+                }
+            }
             if (!error && !a->property_dos && a->property_have_dos && a->set_dos_usage) {
                 unsigned usage=a->property_dos_usage;
                 for (unsigned k=0;k<4;k++) if (u->dialog.items[PROPERTY_USAGE_SLOT+1+k].value) usage=property_usages[k];
@@ -4064,7 +4083,10 @@ static void properties_dialog(struct files_app *a)
     }
     if (a->property_have_sharing) property_add_page(a,N_("Sharing"));
     if (a->property_have_owner) { a->property_owner_page=(int)a->property_page_count; property_add_page(a,N_("Permissions")); }
-    du_property_sheet(a->ui,D_PROPERTIES,title,a->property_drive>=0 ? 520 : 600,a->property_drive>=0 ? 362 : 454,
+    /* fx-ntfswrite round 3: one more row for Compress, two for a folder's choice. */
+    int compress=a->property_drive<0 && !a->property_dos && a->property_compressible && a->set_compression;
+    int extra=compress ? (a->property_compress_folders ? 48 : 24) : 0;
+    du_property_sheet(a->ui,D_PROPERTIES,title,a->property_drive>=0 ? 520 : 600,a->property_drive>=0 ? 362 : 454+extra,
                       a->property_pages,a->property_page_count);
     struct du_dialog *d=&a->ui->dialog;
     d->accept=property_accept; d->accept_ctx=a; d->changed=property_changed; d->paint=property_paint; d->sheet_ctx=a;
@@ -4097,6 +4119,21 @@ static void properties_dialog(struct files_app *a)
             a->property_attributes[i]=w->value;
             w->disabled=!have || !a->set_attributes || (info->flags & (CIUKI_FILE_INFO_READ_ONLY_MEDIUM | CIUKI_FILE_INFO_VOLUME_ROOT));
             if (w->disabled) { char plain[64]; unsigned n=0; for (const char *p=C_("dialog:files-prop-file", names[i]); *p && n+1<sizeof(plain); p++) if (*p!='&') plain[n++]=*p; plain[n]=0; du_set_text(w,plain); }
+        }
+        a->property_compress=-1;
+        if (compress) {
+            /* fx-ntfswrite round 3 (compress.inc): Windows XP's Advanced
+             * Attributes check box, and for a folder its Confirm Attribute
+             * Changes choice (subfolders and files too by default). */
+            struct du_widget *w=du_property_control(a->ui,PROPERTY_COMPRESS_SLOT,DU_CHECKBOX,PROPERTY_COMPRESS,
+                (struct du_rect){24,368,540,22},C_("dialog:files-prop-file", "&Compress contents to save disk space"));
+            w->value=(common & CIUKI_ATTR_COMPRESSED) ? 1 : (either & CIUKI_ATTR_COMPRESSED) ? 2 : 0;
+            a->property_compress=w->value;
+            if (a->property_compress_folders) {
+                w=du_property_control(a->ui,PROPERTY_COMPRESS_SLOT+1,DU_CHECKBOX,PROPERTY_COMPRESS+1,
+                    (struct du_rect){48,392,516,22},C_("dialog:files-prop-file", "Apply the change to subfolders and &files too"));
+                w->value=1;
+            }
         }
         if (dos && !a->property_dos) {
             /* Windows 98 Screen tab, Usage (Resource Kit ch. 25, "Running Games"). */
@@ -4318,7 +4355,7 @@ static void files_service(struct du_ui *u,void *ctx)
     (void)u; struct files_app *a=ctx;
     int previous_focus=a->command_focus;
     if (focused_object(a)!=previous_focus && !du_dialog_id(a->ui)) files_update(a);
-    scan_poll(a); loading_grace(a); job_tick(a); thumb_service(a); favorites_service(a); summary_service(a);
+    scan_poll(a); loading_grace(a); job_tick(a); compress_service(a); thumb_service(a); favorites_service(a); summary_service(a);
     /* fx-exeicons: icons the worker published since the rows were built. */
     unsigned icons=du_file_icons_generation();
     if (icons!=a->icon_generation && !a->loading) {
@@ -6184,7 +6221,7 @@ void files_destroy(struct files_app *a)
     du_timer_stop(a->ui,T_MEDIA);
     du_timer_stop(a->ui,T_BROWSER);
     du_timer_stop(a->ui,T_SAVE);
-    scan_stop(a);
+    compress_stop(a); scan_stop(a);
     free(a->shadow); a->shadow=NULL; a->shadow_count=0;
     favorites_free(a);
     types_free(a->type_catalog); a->type_catalog=NULL; free(a->type_rows); a->type_rows=NULL;

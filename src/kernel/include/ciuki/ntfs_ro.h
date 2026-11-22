@@ -24,6 +24,7 @@ struct ntfs_ro_node {
     uint32_t directory;
     uint32_t attributes;                           /* $STANDARD_INFORMATION flags (fx-bc-ntfsw) */
     uint64_t create_time, access_time, write_time; /* authoritative $STANDARD_INFORMATION */
+    uint64_t allocated;                            /* fx-ntfswrite round 3: bytes on disk of $DATA ("size on disk") */
 };
 struct ntfs_ro_entry {
     uint64_t reference, size;
@@ -45,11 +46,18 @@ typedef int (*ntfs_ro_emit)(void *, const struct ntfs_ro_entry *);
  * bytes) returns zeroed memory of 4096 bytes or a 16384-byte buffer (any
  * address the caller maps), release returns it. Allocation happens at mount
  * and on demand (a run list past 16 fragments, a resident value); all of it
- * is released by unmount, or by a failed mount. */
+ * is released by unmount, or by a failed mount. fx-ntfswrite round 3: run
+ * lists have no length limit on a paged mount; the pages a long run list
+ * takes beyond its first 1,036 runs are counted against budget(ctx) (the
+ * most such pages the mount may hold at once; null: none but the source's
+ * own) and refused past it with ENOMEM. They go back to the source at the
+ * next call once their stream is no longer needed. The classic workspace
+ * keeps its fixed budget (EOPNOTSUPP past 1,036 runs, 16 KiB lists). */
 struct ntfs_ro_pages {
     void *(*alloc)(void *ctx, size_t bytes);
     void (*release)(void *ctx, void *p, size_t bytes);
     void *ctx;
+    uint32_t (*budget)(void *ctx);
 };
 size_t ntfs_ro_workspace_size(void);
 size_t ntfs_ro_core_size(void);

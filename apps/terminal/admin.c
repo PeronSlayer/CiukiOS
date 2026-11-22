@@ -62,6 +62,7 @@ static const struct term_usage_row usages[] = {
     {"RUN", N_("Runs a native program with this command line as its console.\n\nRUN program [arguments]\n")},
     {"SET", N_("Shows, sets or removes environment variables.\n\nSET [variable=[string]]\n")},
     {"ATTRIB", N_("Shows or changes file attributes.\n\nATTRIB [+R | -R] [+A | -A] [+S | -S] [+H | -H] [drive:][path][filename]\n")},
+    {"COMPACT", N_("Displays or alters the compression of files on NTFS partitions.\n\nCOMPACT [/C | /U] [/S[:dir]] [/A] [/I] [/F] [/Q] [filename [...]]\n\n  /C  Compresses the specified files. Directories are marked so that files added afterwards are compressed.\n  /U  Uncompresses the specified files. Directories are marked so that files added afterwards are not compressed.\n  /S  Performs the operation on files in the given directory and all subdirectories (default: the current directory).\n  /A  Displays files with the hidden or system attributes.\n  /I  Continues the operation after errors.\n  /F  Forces the compression of files already compressed (finishes an interrupted one).\n  /Q  Reports only the most essential information.\n\nWithout parameters COMPACT shows the compression state of the current directory and its files.\n")},
     {"LABEL", N_("Shows or changes the volume label of a disk.\n\nLABEL [drive:][label]\n")},
     {"VOL", N_("Shows the volume label of a disk.\n\nVOL [drive:]\n")},
     {"FIND", N_("Searches for a text string in files or in the input.\n\nFIND [/V] [/C] [/N] [/I] \"string\" [[drive:][path]filename...]\n")},

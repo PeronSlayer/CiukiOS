@@ -3251,6 +3251,34 @@
           {
             "where": {
               "event": "DATA",
+              "case": "mutation",
+              "operation": "9"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": -30
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "mutation",
+              "operation": "10"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": -30
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
               "case": "ads"
             },
             "exact_count": 1,
@@ -3283,6 +3311,23 @@
             "exact_count": 1,
             "fields": {
               "result": {
+                "eq": 1
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "unmount",
+              "stage": "busy"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": -16
+              },
+              "mounted": {
                 "eq": 1
               }
             }
@@ -3332,23 +3377,6 @@
                 "ge": 3
               },
               "reason": "ntfs"
-            }
-          },
-          {
-            "where": {
-              "event": "DATA",
-              "case": "status"
-            },
-            "exact_count": 2,
-            "fields": {
-              "open": {
-                "encoding": "signed",
-                "eq": -95
-              },
-              "stat": {
-                "encoding": "signed",
-                "eq": -95
-              }
             }
           },
           {
@@ -4686,6 +4714,34 @@
           {
             "where": {
               "event": "DATA",
+              "case": "mutation",
+              "operation": "9"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": -30
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "mutation",
+              "operation": "10"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": -30
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
               "case": "ads"
             },
             "exact_count": 1,
@@ -4718,6 +4774,23 @@
             "exact_count": 1,
             "fields": {
               "result": {
+                "eq": 1
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "unmount",
+              "stage": "busy"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": -16
+              },
+              "mounted": {
                 "eq": 1
               }
             }
@@ -4767,23 +4840,6 @@
                 "ge": 3
               },
               "reason": "ntfs"
-            }
-          },
-          {
-            "where": {
-              "event": "DATA",
-              "case": "status"
-            },
-            "exact_count": 2,
-            "fields": {
-              "open": {
-                "encoding": "signed",
-                "eq": -95
-              },
-              "stat": {
-                "encoding": "signed",
-                "eq": -95
-              }
             }
           },
           {

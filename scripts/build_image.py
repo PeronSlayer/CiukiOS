@@ -393,6 +393,7 @@ def desktop_license_payloads():
         sources[f"/system/licenses/{name}"] = ROOT / "docs/licenses" / name
     sources["/system/licenses/lwip-2.2.1-import.json"] = ROOT / "src/kernel/net/lwip/import.json"
     sources["/system/licenses/mppc-freebsd-14.1.0-NOTICES.txt"] = ROOT / "docs/licenses/mppc-freebsd-14.1.0-NOTICES.txt"
+    sources["/system/licenses/linux-ntfs3-lznt-v6.12-NOTICES.txt"] = ROOT / "docs/licenses/linux-ntfs3-lznt-v6.12-NOTICES.txt"
     for name in ("jitterentropy-3.7.0-LICENSE.bsd", "jitterentropy-3.7.0-LICENSE.gplv2",
                  "jitterentropy-3.7.0-NOTICES.txt"):
         sources[f"/system/licenses/{name}"] = ROOT / "docs/licenses" / name

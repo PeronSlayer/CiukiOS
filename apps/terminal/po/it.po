@@ -665,10 +665,6 @@ msgid "Close programs and shut down CiukiOS?"
 msgstr "Chiudere i programmi e arrestare CiukiOS?"
 
 #: apps/terminal/commands.c
-msgid "DIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir       RD/rmdir dir\nTYPE/cat files         CLS/clear          ECHO text\nVER  HELP  EXIT        START program [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [port]       TELNET host [port]\nPOP3 host [port]      SMTP host [port]      NEWS host [port]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]   RUN native-program [args]\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (after Command prompt only)\nSET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\nLABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\nIPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\nBatch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\nTab: complete path; Up/Down: history; PgUp/PgDn: scroll.\nCtrl+C: copy selection or interrupt; Ctrl+V: paste.\nDisk tools: BACKUP, RESTORE, FDISK (type the command for help); CHKDSK /?, DEFRAG /?, DISKPART /?.\nInteractive Lua: .exit returns to the command prompt.\n"
-msgstr "DIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella  RD/rmdir cartella\nTYPE/cat file          CLS/clear          ECHO testo\nVER  HELP  EXIT        START programma [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [porta]      TELNET host [porta]\nPOP3 host [porta]     SMTP host [porta]     NEWS host [porta]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua arg]  script.lua [arg]   RUN programma-nativo [arg]\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f orig]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (solo dal prompt dei comandi)\nSET [nome=valore]      ATTRIB [+R -R +H -H +S -S +A -A] [file]\nLABEL [d:] [testo]     VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"testo\" [file]   SORT [/R]   MORE\nIPCONFIG [/ALL]  FORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:etichetta] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   nome.bat [arg]\nBatch: ECHO ON/OFF REM :etichetta GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]. Racchiudere tra virgolette i percorsi con spazi; * e ? corrispondono ai nomi.\nTab: completa il percorso; Su/Giù: cronologia; PgSu/PgGiù: scorrimento.\nCtrl+C: copia la selezione o interrompe; Ctrl+V: incolla.\nStrumenti disco: BACKUP, RESTORE, FDISK (digitare il comando per la Guida); CHKDSK /?, DEFRAG /?, DISKPART /?.\nLua interattivo: .exit torna al prompt dei comandi.\n"
-
-#: apps/terminal/commands.c
 msgid "Command too long.\n"
 msgstr "Comando troppo lungo.\n"
 
@@ -3783,3 +3779,79 @@ msgstr "Opzione non valida - \"%s\".\n"
 #: apps/terminal/commands.c
 msgid "File Not Found\n"
 msgstr "File non trovato\n"
+
+#: apps/terminal/admin.c
+msgid "Displays or alters the compression of files on NTFS partitions.\n\nCOMPACT [/C | /U] [/S[:dir]] [/A] [/I] [/F] [/Q] [filename [...]]\n\n  /C  Compresses the specified files. Directories are marked so that files added afterwards are compressed.\n  /U  Uncompresses the specified files. Directories are marked so that files added afterwards are not compressed.\n  /S  Performs the operation on files in the given directory and all subdirectories (default: the current directory).\n  /A  Displays files with the hidden or system attributes.\n  /I  Continues the operation after errors.\n  /F  Forces the compression of files already compressed (finishes an interrupted one).\n  /Q  Reports only the most essential information.\n\nWithout parameters COMPACT shows the compression state of the current directory and its files.\n"
+msgstr "Visualizza o modifica la compressione dei file nelle partizioni NTFS.\n\nCOMPACT [/C | /U] [/S[:cartella]] [/A] [/I] [/F] [/Q] [nomefile [...]]\n\n  /C  Comprime i file specificati. Le cartelle vengono contrassegnate in modo che i file aggiunti in seguito siano compressi.\n  /U  Decomprime i file specificati. Le cartelle vengono contrassegnate in modo che i file aggiunti in seguito non siano compressi.\n  /S  Esegue l'operazione sui file della cartella indicata e di tutte le sottocartelle (predefinita: la cartella corrente).\n  /A  Visualizza i file con attributo nascosto o di sistema.\n  /I  Continua l'operazione anche dopo gli errori.\n  /F  Forza la compressione dei file già compressi (completa una compressione interrotta).\n  /Q  Riporta solo le informazioni essenziali.\n\nSenza parametri COMPACT mostra lo stato di compressione della cartella corrente e dei suoi file.\n"
+
+#: apps/terminal/commands.c
+msgid "DIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir       RD/rmdir dir\nTYPE/cat files         CLS/clear          ECHO text\nVER  HELP  EXIT        START program [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [port]       TELNET host [port]\nPOP3 host [port]      SMTP host [port]      NEWS host [port]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]   RUN native-program [args]\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (after Command prompt only)\nSET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\nCOMPACT [/C | /U] [/S[:dir]] [/A] [/I] [/F] [/Q] [files]\nLABEL [d:] [text]      VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\nIPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\nBatch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\nTab: complete path; Up/Down: history; PgUp/PgDn: scroll.\nCtrl+C: copy selection or interrupt; Ctrl+V: paste.\nDisk tools: BACKUP, RESTORE, FDISK (type the command for help); CHKDSK /?, DEFRAG /?, DISKPART /?.\nInteractive Lua: .exit returns to the command prompt.\n"
+msgstr "DIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella  RD/rmdir cartella\nTYPE/cat file          CLS/clear          ECHO testo\nVER  HELP  EXIT        START programma [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\nFTP host [porta]      TELNET host [porta]\nPOP3 host [porta]     SMTP host [porta]     NEWS host [porta]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua arg]  script.lua [arg]   RUN programma-nativo [arg]\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f orig]\nSCANDISK [d:] [/A] [/CHECKONLY] [/AUTOFIX] [/SURFACE] [/NOSAVE]   WIN (solo dal prompt dei comandi)\nSET [nome=valore]      ATTRIB [+R -R +H -H +S -S +A -A] [file]\nCOMPACT [/C | /U] [/S[:cartella]] [/A] [/I] [/F] [/Q] [file]\nLABEL [d:] [testo]     VOL [d:]            CHKDSK [d:] [/F] [/R]\nDISKPART [/S script]   DEFRAG d: [-a] [-f] [-v]   FSUTIL VOLUME DISKFREE d:\nFIND [/I /V /C /N] \"testo\" [file]   SORT [/R]   MORE\nIPCONFIG [/ALL]  FORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:etichetta] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   nome.bat [arg]\nBatch: ECHO ON/OFF REM :etichetta GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]. Racchiudere tra virgolette i percorsi con spazi; * e ? corrispondono ai nomi.\nTab: completa il percorso; Su/Giù: cronologia; PgSu/PgGiù: scorrimento.\nCtrl+C: copia la selezione o interrompe; Ctrl+V: incolla.\nStrumenti disco: BACKUP, RESTORE, FDISK (digitare il comando per la Guida); CHKDSK /?, DEFRAG /?, DISKPART /?.\nLua interattivo: .exit torna al prompt dei comandi.\n"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid "%s [ERR]\n%s\n"
+msgstr "%s [ERR]\n%s\n"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid " Setting the directory %s to compress new files"
+msgstr " Impostazione della cartella %s per comprimere i nuovi file"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid " Setting the directory %s not to compress new files"
+msgstr " Impostazione della cartella %s per non comprimere i nuovi file"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid "%s [OK]\n"
+msgstr "%s [OK]\n"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid "\n Listing %s%s\n"
+msgstr "\n Elenco di %s%s\n"
+
+#: apps/terminal/compact.inc
+msgid " New files added to this directory will be compressed.\n\n"
+msgstr " I nuovi file aggiunti a questa cartella verranno compressi.\n\n"
+
+#: apps/terminal/compact.inc
+msgid " New files added to this directory will not be compressed.\n\n"
+msgstr " I nuovi file aggiunti a questa cartella non verranno compressi.\n\n"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid "\n Compressing files in %s%s\n\n"
+msgstr "\n Compressione dei file in %s%s\n\n"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid "\n Uncompressing files in %s%s\n\n"
+msgstr "\n Decompressione dei file in %s%s\n\n"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid "%-20s %9llu : %9llu = %s to 1 [OK]\n"
+msgstr "%-20s %9llu : %9llu = %s a 1 [OK]\n"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid "\nOf %llu files within %llu directories\n%llu are compressed and %llu are not compressed.\n"
+msgstr "\nDi %llu file in %llu cartelle\n%llu sono compressi e %llu non sono compressi.\n"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid "\n%llu files within %llu directories were compressed.\n"
+msgstr "\n%llu file in %llu cartelle sono stati compressi.\n"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid "\n%llu files within %llu directories were uncompressed.\n"
+msgstr "\n%llu file in %llu cartelle sono stati decompressi.\n"
+
+#: apps/terminal/compact.inc
+#, c-format
+msgid "%s total bytes of data are stored in %s bytes.\nThe compression ratio is %s to 1.\n"
+msgstr "%s byte totali di dati sono memorizzati in %s byte.\nIl rapporto di compressione è %s a 1.\n"

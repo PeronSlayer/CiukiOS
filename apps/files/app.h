@@ -281,6 +281,10 @@ struct files_app {
                        enum bk_replace, const struct bk_callbacks *, struct bk_result *);
     struct files_disk *disk;
     struct files_maintenance *maintenance;
+    /* fx-ntfswrite round 3 (compress.inc): the Compress attribute. */
+    struct files_compress *compress;
+    int (*set_compression)(const char *, int compressed, int force);
+    int property_compressible, property_compress, property_compress_folders;
     int (*media_defrag)(int step, struct ciuki_media_defrag *);
     int (*media_convert)(int execute, struct ciuki_media_convert *);
     const struct fm_vfs *cleanup_fs;

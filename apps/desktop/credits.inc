@@ -40,6 +40,7 @@ CREDIT(0, "SiS 2D (Thomas Winischhofer)", "Linux v6.12 / X.Org", "GPL-2.0-or-lat
 CREDIT(0, "Matrox native 2D donor (Linux fbdev)", "Linux v6.12", "GPL-2.0-only / GPL-2.0")
 CREDIT(0, "VMware SVGA protocol header", "8f0cf7c03597", "MIT")
 CREDIT(0, "Linux Trident Blade/XP engine", "v6.12", "GPL-2.0-only")
+CREDIT(0, "Linux ntfs3 LZNT1 codec", "v6.12.118", "GPL-2.0")
 CREDIT(0, "Haiku ATI Mach64 driver fragments", "r1beta5 (a1f00118db8b)", "MIT")
 CREDIT(0, "Haiku ATI 2D driver fragments", "r1beta5", "MIT")
 CREDIT(0, "Linux cirrusfb engine", "v6.12", "GPL-2.0")

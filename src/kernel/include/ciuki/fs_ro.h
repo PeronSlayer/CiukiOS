@@ -66,9 +66,16 @@ struct fs_ro_node {
     /* Provider UTC FILETIMEs; zero means unavailable. Internal VFS metadata. */
     uint64_t create_time, access_time, write_time;
     uint8_t attr;
+    /* fx-ntfswrite round 3: FS_RO_EXT_* (from metadata(); zero elsewhere). */
+    uint8_t ext;
     char name[FS_NAME_BYTES], alias[40];
     int32_t status; /* 0 or negative FS_E*: lookup fails with it (see above) */
+    uint64_t allocated; /* bytes on disk when ext has FS_RO_EXT_ALLOCATED */
 };
+/* FILE_ATTRIBUTE_COMPRESSED (NTFS), and a valid `allocated`. */
+#define FS_RO_EXT_COMPRESSED 1u
+#define FS_RO_EXT_ALLOCATED 2u
+#define FS_RO_EXT_COMPRESSIBLE 4u /* the provider compresses this object (set_compression) */
 struct fs_ro_volume;
 struct fs_ro_space {
     uint32_t cluster_bytes;
@@ -101,6 +108,9 @@ struct fs_ro_write_ops {
     int (*set_times)(struct fs_ro_volume *, uint64_t id, uint64_t create, uint64_t access, uint64_t write);
     int (*sync)(struct fs_ro_volume *);
     int (*free_space)(struct fs_ro_volume *, uint64_t *bytes, uint32_t *cluster_bytes);
+    /* fx-ntfswrite round 3: FSCTL_SET_COMPRESSION (NTFS); null elsewhere
+     * (EOPNOTSUPP). force compresses a file already flagged again. */
+    int (*set_compression)(struct fs_ro_volume *, uint64_t id, bool compressed, bool force);
 };
 struct fs_ro_ops {
     const char *name;
@@ -198,6 +208,7 @@ int fs_ro_remove(struct fs_ro_volume *, uint64_t dir, const char *name);
 int fs_ro_rename(struct fs_ro_volume *, uint64_t from_dir, const char *from, uint64_t to_dir, const char *to);
 int fs_ro_set_attr(struct fs_ro_volume *, uint64_t id, uint8_t attr);
 int fs_ro_set_times(struct fs_ro_volume *, uint64_t id, uint64_t create, uint64_t access, uint64_t write);
+int fs_ro_set_compression(struct fs_ro_volume *, uint64_t id, bool compressed, bool force);
 int fs_ro_sync(struct fs_ro_volume *);
 int fs_ro_free_space(struct fs_ro_volume *, uint64_t *bytes, uint32_t *cluster_bytes);
 /* Fresh metadata of id (size, times, attributes) for a changed open file. */

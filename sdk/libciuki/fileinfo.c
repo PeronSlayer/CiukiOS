@@ -43,3 +43,8 @@ int ciuki_set_attributes(const char *path, uint32_t attributes)
     struct ciuki_file_info record = {.attributes = attributes & CIUKI_ATTR_SETTABLE};
     return ciuki_file_info_set(path, CIUKI_FILE_INFO_ATTRIBUTES, &record);
 }
+int ciuki_set_compression(const char *path, int compressed, int force)
+{
+    struct ciuki_file_info record = {.attributes = compressed ? CIUKI_ATTR_COMPRESSED : 0};
+    return ciuki_file_info_set(path, CIUKI_FILE_INFO_COMPRESSION | (force ? CIUKI_FILE_INFO_COMPRESSION_FORCE : 0), &record);
+}

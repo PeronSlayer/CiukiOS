@@ -4740,3 +4740,22 @@ msgstr "Chiude la finestra del programma quando il programma termina. Deselezion
 #: apps/files/app.c
 msgid "CiukiDOS is being updated. Files will close when the update has finished."
 msgstr "Aggiornamento di CiukiDOS in corso. Files verrà chiuso al termine dell'aggiornamento."
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-file"
+msgid "&Compress contents to save disk space"
+msgstr "&Comprimi contenuto per risparmiare spazio su disco"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-file"
+msgid "Apply the change to subfolders and &files too"
+msgstr "Applica la modifica anche a sottocartelle e &file"
+
+#: apps/files/compress.inc
+#, c-format
+msgid "An error occurred applying attributes to %.200s"
+msgstr "Errore durante l'applicazione degli attributi a %.200s"
+
+#: apps/files/compress.inc
+msgid "Error Applying Attributes"
+msgstr "Errore durante l'applicazione degli attributi"
