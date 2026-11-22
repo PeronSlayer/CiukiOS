@@ -1209,6 +1209,9 @@ struct desktop {
      * made on (desk_appearance_use ends the overlay when that changes). */
     uint32_t syscolor_mask, syscolor[DESK_SYSCOLORS_COUNT];
     int syscolor_announce;   /* send the overlay at the next theme change even when empty (it changed or ended) */
+    /* fx-syscolor: the durable scheme may have changed (desk_theme_changed): the desktop's worker reflects it in
+     * HKCU\Control Panel\Colors and Desktop\WindowMetrics (scheme_registry.h) when it differs from the copy written. */
+    int scheme_registry_dirty;
     struct desk_syscolor_base {
         struct appearance appearance; uint32_t desktop_color, contrast; int appearance_set;
         char theme[32], scheme[ACC_SCHEME_MAX];

@@ -388,7 +388,7 @@ static void page_dialog(struct cp_ui *p,struct du_ui *u,int properties,int id)
     buddy(u,PG_WIDTH_L,C_("dialog:page setup", "&Width:"),12,156+oy,50,PG_WIDTH);length(u,PG_WIDTH,p->page.width,64,152+oy,70);
     buddy(u,PG_HEIGHT_L,C_("dialog:page setup", "&Height:"),150,156+oy,54,PG_HEIGHT);length(u,PG_HEIGHT,p->page.height,206,152+oy,70);
     field(u,PG_MARGIN_G,DU_GROUP,metric()?_("Margins (millimeters)"):_("Margins (inches)"),184+oy);position(u,PG_MARGIN_G,12,184+oy,284,86);
-    const char *const names[]={C_("dialog:page setup", "&Left:"),C_("dialog:page setup", "&Top:"),C_("dialog:page setup", "&Right:"),C_("dialog:page setup", "&Bottom:")};
+    const char *const names[]={C_("dialog:page setup", "Le&ft:"),C_("dialog:page setup", "&Top:"),C_("dialog:page setup", "&Right:"),C_("dialog:page setup", "&Bottom:")};
     const unsigned values[]={p->page.left,p->page.top,p->page.right,p->page.bottom};
     const unsigned edits[]={PG_LEFT,PG_TOP,PG_RIGHT,PG_BOTTOM},labels[]={PG_LEFT_L,PG_TOP_L,PG_RIGHT_L,PG_BOTTOM_L};
     for(unsigned i=0;i<4;i++){

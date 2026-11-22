@@ -8,7 +8,20 @@
 #include <stdio.h>
 #define FM_PATH 1040
 #define FM_NAME 766
-#define FM_ENTRIES 4096
+/* fx-bigfolders: a folder listing, a selection and a transfer's item list have no fixed size. Windows 98 has none
+ * either: a FAT32 folder holds up to 65,534 entries (2^16 - 2, Microsoft's file system limits table,
+ * learn.microsoft.com/previous-versions/aa365678; Windows 98 Resource Kit, chapter 10, wrkc10_6: "the limitation is
+ * now 65,535 root directory entries"), an exFAT folder 2,796,202 files (Microsoft exFAT file system specification,
+ * Stream Extension DataLength: 256 MB), an NTFS folder any number, and the shell view is a list view of up to
+ * 100,000,000 items (LVM_SETITEMCOUNT). FM_LISTING_MAX only keeps the 32-bit index tables and byte counts in range
+ * (above exFAT's limit); memory is the real bound (the listing ends with -ENOMEM).
+ * Records that are not folder listings keep their own bounds: the Briefcase's files (FM_BRIEFCASE_FILES).
+ * Round 2: an Undo level records any number of items (FM_UNDO_ITEMS only bounds the inline levels of the journal
+ * format; a larger level is spilled to its own file, operations.inc) and Find keeps any number of results. */
+#define FM_LISTING_MAX (1u << 22)
+#define FM_UNDO_ITEMS 4096u
+#define FM_BRIEFCASE_FILES 4096u
+#define FM_MAIL_ATTACHMENTS 4096u   /* Send To > Mail Recipient: one message's attachments */
 #define FM_HISTORY 32
 #define FM_DEPTH 32
 #define FM_CHUNK 65536
@@ -153,14 +166,25 @@ struct fm_model {
     struct fm_search_query query;
     int searching, search_incomplete, search_error;
     int mutation_done; /* last create/rename committed before a refresh/journal error */
-    char (*result_paths)[FM_PATH]; unsigned result_count;
+    /* fx-bigfolders round 2: Find keeps any number of results, each path its own allocation (not FM_PATH bytes):
+     * result_count slots, each NULL or owned; fm_result_paths_free releases them. */
+    char **result_paths; unsigned result_count;
     uint32_t clipboard_sequence;
     uint32_t drive_slots; /* fx-17b: drives listed in Computer without a medium (floppies) */
     /* fx-explorer: installed namespace providers (none in other programs
      * sharing this model) and the items behind the current listing. */
     struct fm_namespace namespaces[FM_NAMESPACES]; unsigned namespace_count;
     struct fm_shell_item *shell; unsigned shell_count;
+    /* fx-bigfolders: optional progress of a plain folder's listing (fm_navigate, fm_history, fm_refresh): called
+     * once FM_PROGRESS_FIRST entries are read and again each time the count has grown FM_PROGRESS_GROWTH times,
+     * with the entries read so far (directory order, hidden items included, valid during the call only). Files'
+     * worker shows a large folder's first rows from it while the rest is read (fill progressively); nonzero
+     * stops the listing with that error. NULL: none (fm_init). */
+    int (*progress)(void *ctx, const char *path, const struct fm_entry *entries, unsigned count);
+    void *progress_ctx;
 };
+#define FM_PROGRESS_FIRST 2048u
+#define FM_PROGRESS_GROWTH 8u
 enum fm_job_kind { FM_COPY, FM_MOVE, FM_DELETE, FM_PROPERTIES };
 enum fm_job_state { FM_IDLE, FM_RUNNING, FM_REPLACE, FM_DONE, FM_CANCELLED, FM_FAILED };
 enum fm_replace { FM_YES, FM_YES_ALL, FM_NO, FM_CANCEL };
@@ -251,6 +275,7 @@ int fm_listing_hides(const char *parent, const char *name, uint32_t attributes, 
 int fm_volumes(const struct fm_vfs *, fm_emit, void *);
 int fm_volumes_slots(const struct fm_vfs *, uint32_t slots, fm_emit, void *);
 const char *fm_computer_program(const struct fm_model *, unsigned);
+void fm_result_paths_free(char **, unsigned);
 int fm_entry_path(const struct fm_model *, unsigned, char *out);
 int fm_parent(char *out, const char *path);
 int fm_valid_name(const char *);
@@ -272,6 +297,16 @@ const char *fm_entries_name(struct fm_entry *entries, const char *name);
 struct fm_entry *fm_entries_dup(const struct fm_entry *entries, unsigned count, unsigned capacity);
 void fm_entries_free(struct fm_entry *entries);
 size_t fm_entries_pool_bytes(const struct fm_entry *entries);
+/* fx-bigfolders: an index of an entry array by exact name, for merging listings of any size by name (refresh,
+ * the scan worker, the desktop's poll). slots[k] is an entry index + 1 (0: empty), at most half full. build: 0 or
+ * -ENOMEM; add: puts entries[i] in (growing the table from the entries already in it; entries[0..i] must be the
+ * array the earlier indices name), 0, -ENOMEM or -E2BIG; find: the entry's index or -1. */
+struct fm_name_index { uint32_t *slots; unsigned mask, count; };
+uint32_t fm_name_hash(const char *name);
+int fm_name_index_build(struct fm_name_index *, const struct fm_entry *entries, unsigned count);
+int fm_name_index_add(struct fm_name_index *, const struct fm_entry *entries, unsigned i);
+int fm_name_index_find(const struct fm_name_index *, const struct fm_entry *entries, const char *name);
+void fm_name_index_free(struct fm_name_index *);
 const char *fm_type_intern(const char *name);   /* filesperf3: the shared immutable copy of a type name ("" for NULL/empty; NULL: no memory) */
 static inline const char *fm_entry_type(const struct fm_entry *e) { return e->registered_type ? e->registered_type : ""; }
 void fm_destroy(struct fm_model *);
@@ -288,6 +323,10 @@ int fm_history(struct fm_model *, int);
 int fm_up(struct fm_model *);
 int fm_up_path(const struct fm_model *, const char *from, char out[FM_PATH]); /* 0 and out, 1 at the top */
 void fm_sort(struct fm_model *, unsigned, int);
+/* fx-bigfolders: fm_sort that also reports the permutation: order (m->count elements, or NULL) receives for each new
+ * position the index its entry had before, so a caller's per-row records can follow their entries. 0, or -ENOMEM
+ * (nothing moved; order is the identity). */
+int fm_sort_order(struct fm_model *, unsigned column, int descending, unsigned *order);
 void fm_select(struct fm_model *, unsigned, unsigned modifiers); /* 1 Shift range, 2 Ctrl toggle */
 void fm_focus(struct fm_model *, unsigned);
 void fm_select_all(struct fm_model *, int invert);
@@ -382,12 +421,15 @@ void fm_drag_free(char **paths, char *types, unsigned count);
  * the environment, which does not change during a process. fx-recyclebin
  * includes each user's Recycle Bin preferences in this personal state. */
 #include "../desktop/personal_dir.h"
-enum { FM_SESSION_DIR, FM_SESSION_UNDO, FM_SESSION_UNDO_LOCK, FM_SESSION_VIEW, FM_SESSION_DRAG, FM_SESSION_CLIP, FM_SESSION_RECYCLE, FM_SESSION_FILES };
+/* fx-rtfm round 2: FM_SESSION_AREATEST_UNDO(_LOCK) are the private Undo context of a Files process the area
+ * self-test opens (operations.h fm_undo_private), beside the user's own journal. */
+enum { FM_SESSION_DIR, FM_SESSION_UNDO, FM_SESSION_UNDO_LOCK, FM_SESSION_VIEW, FM_SESSION_DRAG, FM_SESSION_CLIP, FM_SESSION_RECYCLE,
+       FM_SESSION_AREATEST_UNDO, FM_SESSION_AREATEST_UNDO_LOCK, FM_SESSION_FILES };
 static inline const char *fm_session_file(unsigned which)
 {
     static char paths[FM_SESSION_FILES][FM_PATH];
     static int ready;   /* 0 unresolved, 1 resolving, 2 ready */
-    static const char *const leaves[FM_SESSION_FILES]={NULL,"files.undo","files.undo.lck","files.view","files.drag","files.clip","recycle.cfg"};
+    static const char *const leaves[FM_SESSION_FILES]={NULL,"files.undo","files.undo.lck","files.view","files.drag","files.clip","recycle.cfg","areatest.undo","areatest.undo.lck"};
     if (__atomic_load_n(&ready,__ATOMIC_ACQUIRE)!=2) {
         int expected=0;
         if (__atomic_compare_exchange_n(&ready,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {

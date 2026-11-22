@@ -39,7 +39,7 @@ struct sh_program_balloon {
     uint32_t window, id, timeout, icon;
     char title[64], text[160];
 };
-#define SH_ICONS (FM_ENTRIES + 4 + (int)DESK_LINKS)
+#define SH_ICONS ((int)FM_LISTING_MAX + 4 + (int)DESK_LINKS)   /* fx-bigfolders: a desktop folder of any size */
 struct desktop;
 int desk_shell_program_icon(struct desktop *, int, const struct desk_packet *, const struct ciuki_surface_info *, int);
 int desk_shell_program_balloon(struct desktop *, int, const struct desk_packet *);
@@ -83,8 +83,10 @@ struct desk_run_ui {
     uint32_t *pixels;
     int browser_done, browser_accept, browse_pending, browse_ready, browse_error;
     char browse_path[260], browse_cached[260], browse_result[260];
-    struct du_file_entry *entries;
+    /* fx-bigfolders: the browsed folder's entries of any number (compact records, names in entry_names) */
+    struct du_file_item *entries;
     unsigned entry_count;
+    struct du_name_chunk *entry_names;
 };
 #define SH_START_ROW 36
 #define SH_SUB_ROW 22
@@ -157,7 +159,12 @@ struct sh_item { char label[44]; const char *icon; const char *file_icon; uint8_
 struct sh_menu { uint64_t opened; unsigned animation_step; int kind, count, hot, row_h, icon,scroll,scroll_max; int ctx /* a context menu opened over the Start menu, which stays open */; struct desk_box box; struct sh_item items[SH_ITEMS]; };
 /* Desktop shortcuts. action: SH_ACT_LAUNCH with a program name and an
  * optional argument (Files with a folder), or a built-in action. */
-struct sh_icon { char label[FM_NAME], program[24], argument[FM_PATH]; const char *icon; int action, ciuki, selected; struct desk_box box; };
+/* fx-bigfolders: label and argument are heap strings owned by the icon's slot (sh_icon_text; never NULL, "" at
+ * least): the 766- and 1,040-byte arrays made a desktop of 50,000 items 93 MB. A slot's strings are released when
+ * icon_add reuses it or the array goes (sh_icons_free), so a pointer to them lasts until the next rebuild. */
+struct sh_icon { char *label, program[24], *argument; const char *icon; int action, ciuki, selected; struct desk_box box; };
+void sh_icon_text(char **slot, const char *text);
+void sh_icons_free(struct desktop *);
 /* fx-19 shell drag session (DoDragDrop): the desktop owns the pointer from
  * the drag threshold until the drop, Esc or a right-drag menu choice. */
 enum { SH_DROP_NONE, SH_DROP_DESKTOP, SH_DROP_ICON, SH_DROP_TRASH, SH_DROP_FILES, SH_DROP_APP, SH_DROP_TASK, SH_DROP_START, SH_DROP_QUICK, SH_DROP_TOOLBAR, SH_DROP_PROGRAM /* G19: folder and program icons */ };
@@ -579,6 +586,8 @@ void desk_internal_paint(struct desktop *, int index, struct desk_box content, s
 void desk_internal_closed(struct desktop *, int index);
 void desk_run_history_ready(struct desktop *, const struct desk_run_history *);
 void desk_run_browse_ready(struct desktop *, const char *, const struct du_file_entry *, unsigned, int);
+/* fx-bigfolders: the worker's listing of any size; the Run dialog takes the entries and their names (both then NULL). */
+void desk_run_browse_ready_items(struct desktop *, const char *, struct du_file_item **entries, unsigned count, struct du_name_chunk **names, int);
 void desk_run_result(struct desktop *, const char *command, int error);
 void desk_run_remember(struct desktop *, const char *command);
 int desk_internal_open(struct desktop *, int kind);

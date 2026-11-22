@@ -298,7 +298,7 @@ static int rb_dirs_emit(const char *name, const struct fm_meta *meta, void *ctx)
 {
     struct rb_dirs *d = ctx;
     if (!strcmp(name, ".") || !strcmp(name, "..") || strlen(name) >= RB_NAME || rb_reserved(name)) return 0;
-    if (d->count >= FM_ENTRIES + 64) return 0;
+    if (d->count >= FM_LISTING_MAX) return -E2BIG;   /* fx-bigfolders: a bin of any size (was 4,160, the rest silently left out) */
     if (d->count == d->capacity) {
         unsigned cap = d->capacity ? d->capacity * 2 : 64;
         struct rb_dirent *p = realloc(d->v, cap * sizeof(*p));
@@ -360,12 +360,12 @@ static int rb_load_at(const struct fm_vfs *fs, char drive, const char *directory
     if (dirs.count) qsort(dirs.v, dirs.count, sizeof(*dirs.v), rb_dirent_order);
     char path[FM_PATH]; unsigned char *data = NULL; size_t size = 0;
     r = rb_join(path, b->dir, RB_INFO);
-    if (!r) r = rb_read_file(fs, path, &data, &size, (size_t)RB_HEADER + (size_t)RB_RECORD * (FM_ENTRIES + 64), 65536);
+    if (!r) r = rb_read_file(fs, path, &data, &size, (size_t)RB_HEADER + (size_t)RB_RECORD * FM_LISTING_MAX, 65536);
     if (r == -ENOENT) r = 0;
     if (r) { free(dirs.v); return r; }
     if (size >= RB_HEADER && rb_get32(data + 12) == RB_RECORD) {
         b->next = rb_get32(data + 4);
-        for (size_t at = RB_HEADER; at + RB_RECORD <= size && b->count < FM_ENTRIES; at += RB_RECORD) {
+        for (size_t at = RB_HEADER; at + RB_RECORD <= size && b->count < FM_LISTING_MAX; at += RB_RECORD) {
             const unsigned char *rec = data + at;
             if (!rec[0]) continue;                              /* a freed record */
             struct rb_item item; memset(&item, 0, sizeof(item)); item.legacy=(uint8_t)legacy;
@@ -390,7 +390,7 @@ static int rb_load_at(const struct fm_vfs *fs, char drive, const char *directory
         }
     } else if (size) b->dirty = 1;                              /* unreadable header: rebuilt on the next save */
     free(data);
-    for (unsigned i = 0; i < dirs.count; i++) if (!dirs.v[i].used && b->count < FM_ENTRIES) {
+    for (unsigned i = 0; i < dirs.count; i++) if (!dirs.v[i].used && b->count < FM_LISTING_MAX) {
         struct rb_item item; memset(&item, 0, sizeof(item)); item.legacy=(uint8_t)legacy;
         uint32_t index = rb_parse_stored(dirs.v[i].name, b->drive);
         item.drive = b->drive; item.directory = dirs.v[i].meta.type == FM_DIR; item.size = dirs.v[i].meta.size;
@@ -809,9 +809,9 @@ static int rb_list_into(const struct fm_vfs *fs, uint32_t fixed, struct listing 
         if (r == -ENOENT) { r = 0; continue; }
         if (r) break;
         for (unsigned i = 0; i < b.count && !r; i++) {
-            if (l->count >= FM_ENTRIES) break;
+            if (l->count >= FM_LISTING_MAX) break;
             if (l->count == capacity) {
-                capacity = capacity ? capacity * 2 : 32; if (capacity > FM_ENTRIES) capacity = FM_ENTRIES;
+                capacity = capacity ? capacity * 2 : 32; if (capacity > FM_LISTING_MAX) capacity = FM_LISTING_MAX;
                 struct fm_entry *pe = fm_entries_resize(l->entries, capacity);
                 struct rb_item *pb = pe ? realloc(l->bin, capacity * sizeof(*pb)) : NULL;
                 if (pe) l->entries = pe;
@@ -977,7 +977,7 @@ static int rb_names_emit(const char *name, const struct fm_meta *meta, void *ctx
 {
     struct rb_names *n = ctx; (void)meta;
     if (!strcmp(name, ".") || !strcmp(name, "..") || rb_reserved(name)) return 0;
-    if (n->count >= FM_ENTRIES) return -E2BIG;
+    if (n->count >= FM_LISTING_MAX) return -E2BIG;
     if (n->count == n->capacity) {
         unsigned cap = n->capacity ? n->capacity * 2 : 32;
         char **p = realloc(n->v, cap * sizeof(*p));

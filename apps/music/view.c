@@ -125,7 +125,7 @@ void music_attach(struct music_app *a, struct du_ui *u, const struct music_ui_ba
         {C_("menu:music-file","&Open..."),M_OPEN,0x18,DU_CTRL,0},{C_("menu:music-file","&Add Files..."),M_ADD,0,0,0},
         {C_("menu:music-file","Add &Folder..."),M_FOLDER,0,0,0},{C_("menu:music-file","&Save Playlist..."),M_SAVE,0x1f,DU_CTRL,0},
         {C_("menu:music-file","&Clear Playlist"),M_CLEAR,0,0,0},{C_("menu:music-file","E&xit"),M_EXIT,0,0,0}};
-    struct du_menu_item play[]={ {C_("menu:music-play","&Play"),M_PLAY,0,0,0},{C_("menu:music-play","&Pause"),M_PAUSE,0,0,0},
+    struct du_menu_item play[]={ {C_("menu:music-play","&Play"),M_PLAY,0,0,0},{C_("menu:music-play","Pa&use"),M_PAUSE,0,0,0},
         {C_("menu:music-play","&Stop"),M_STOP,0,0,0},{C_("menu:music-play","P&revious"),M_PREV,DU_KEY_PGUP,0,0},
         {C_("menu:music-play","&Next"),M_NEXT,DU_KEY_PGDN,0,0}};
     memcpy(a->file_items,file,sizeof(file)); memcpy(a->play_items,play,sizeof(play));
@@ -135,7 +135,7 @@ void music_attach(struct music_app *a, struct du_ui *u, const struct music_ui_ba
     struct du_rect zero={0};
     du_add(u,DU_LABEL,M_TITLE,zero,""); du_add(u,DU_LABEL,M_TIME,zero,"");
     struct du_widget *seek=du_add(u,DU_TRACKBAR,M_SEEK,zero,""); du_trackbar_set(seek,0,1000,0,10,100,0);
-    const char *labels[]={C_("dialog:music","< &Prev"),C_("dialog:music","&Play"),C_("dialog:music","Pa&use"),C_("dialog:music","&Stop"),C_("dialog:music","&Next >")}; int ids[]={M_PREV,M_PLAY,M_PAUSE,M_STOP,M_NEXT};
+    const char *labels[]={C_("dialog:music","< P&rev"),C_("dialog:music","&Play"),C_("dialog:music","Pa&use"),C_("dialog:music","&Stop"),C_("dialog:music","&Next >")}; int ids[]={M_PREV,M_PLAY,M_PAUSE,M_STOP,M_NEXT};
     for (unsigned i=0;i<5;i++) du_add(u,DU_BUTTON,ids[i],zero,labels[i]);
     du_add(u,DU_LABEL,M_LEVEL,zero,""); struct du_widget *v=du_add(u,DU_TRACKBAR,M_VOLUME,zero,""); du_trackbar_set(v,0,100,0,2,10,0);
     struct du_widget *list=du_add(u,DU_LISTVIEW,M_LIST,zero,""); list->view=DU_DETAILS; list->inactive_selection=1;

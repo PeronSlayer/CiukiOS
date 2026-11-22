@@ -1,6 +1,6 @@
 """fx-sshcmd round 2: the system commands of cmd (apps/terminal/admin_system.c).
 
-XCOPY, CLEANMGR, PRINTERS, STARTUP, DISPLAY3D, BOOTCFG, POWERCFG, SHUTDOWN /H /L
+XCOPY, CLEANMGR, PRINTERS, STARTUP, DISPLAY3D, WATCHDOG, BOOTCFG, POWERCFG, SHUTDOWN /H /L
 and LOGOFF through the console front-end on fake providers
 (tests/host/desktop/terminal_system_test.c). The fixture is built with the
 Terminal's own fixture builder (test_terminal.TerminalTests.build_fixture).
@@ -26,6 +26,7 @@ class TerminalSystemTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('terminal-system: PASS', result.stdout)
             self.assertIn('terminal-system: fx-sshfix round 3 SHUTDOWN /F and the computer', result.stdout)
+            self.assertIn('terminal-system: fx-hangdiag2 WATCHDOG PASS', result.stdout)
             print(result.stdout.strip())
 
 

@@ -24,6 +24,9 @@
   fx-gamecheck: `apps/areatest/games.inc` (kind `game`: the owner's installed games, section 9), the game
   helpers and slice figures of `model.c` (`at_game_*`, `at_timedemo_*`, `slice_game`), `scripts/test/t23_games.py`
   (the lead's per-game verdict over SSH).
+  fx-rtfm: `apps/areatest/ui.inc` (kind `ui`, section 10: scripted Files, common-dialog and interchange sessions in a
+  scratch folder), the step grammar and its helpers in `model.c` (`at_ui_parse`, `at_key_chords`, `at_type_chords`,
+  `at_label_mnemonic`, `at_bin_policy`, `at_text_equal`) and its Python mirror (`area_selftest.py parse_steps`).
 
 ## 1. Lead procedure
 
@@ -31,6 +34,7 @@
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@<ip> 'ciuki-areatest run'            # every check
 ssh ... 'ciuki-areatest run only=cp.,acc.calc'                                        # a subset (id prefixes)
 ssh ... 'ciuki-areatest run standby'                                                  # include Stand by: wake the machine by hand
+ssh ... 'ciuki-areatest run only=fm.,cd.,w32.dialogs'                                 # fx-rtfm: Files, dialogs (section 10)
 scp -i ... CiukiUser@<ip>:/Documents/SelfTest/AREAREPORT.TXT .
 python3 scripts/test/area_selftest.py summary AREAREPORT.TXT [--selftest SELFTEST.LOG]
 scp -r -i ... CiukiUser@<ip>:/Documents/SelfTest/shots shots            # the screenshots (section 7)
@@ -146,6 +150,7 @@ than its bound fails with `deadline_exceeded=1` (as the T-boot model).
 | `kernel` | none | the result of the named T-boot check in `C:\SYSTEM\LOGS\SELFTEST.LOG`; `KERNEL` (unresolved) when that log is absent |
 | `logon` | none (the boot's own logon screens) | fx-animfluid: every `[logon] transition kind=<show\|screen> ... frames= ... frame_max_us= ... first_us= interrupted=` record in `BOOT.LOG`, written by LOGON_UI for each screen dissolve (the first screen at boot, lock, log off, Welcome to password and back; [window-animations.md](window-animations.md) section 11). Never run by the driver (`KERNEL` until `ciuki-areatest report` reads the log). Figures `transitions frames_min frame_max_us response_ms show_ms`; fails `no_transitions`, `logon_frames_low` (a complete dissolve under 12 frames), `logon_frame_slow` (a frame interval of 20 ms or more) or `logon_response_slow` (a screen change's first frame 50 ms or more after its key or click). `show_ms` (first frame after the console came back) is a figure only The same check reads each `[desktop] reveal frames= ms= frame_max_us= interval_max_us= refused= screen= precomposed_px= precompose_ms=` record (the desktop revealed after LOGON's screen, about 13 frames over 216 ms; the last two fields since fx-animfluid round 5: what the frames refused while concealed composed): figures `reveal_frames` (fewest), `reveal_ms` (longest) and `reveal_precomposed_px` (the least; 0 on a record from before round 5 or a reveal composed after the activation, a figure only); fails `reveal_frames_low` (under 10 frames) or `reveal_frame_slow` (`frame_max_us` or `interval_max_us` of 20000 or more); without a record there is no verdict (animations may be off) |
 | `session` | none (the session's own start and screens) | fx-animfluid: the desktop's records of the whole `BOOT.LOG`, outside the slices. `[desktop] stall stage=<stage> ... input_pending=<n>` (figures `stalls` = records with `stage=idle`, no input pending and no `display=refused`; `stalls_startup`, `stalls_other`, `stall_max_ms`), `[desktop] startup entry_ms= shell_ms= services_ms= display_ms= recovery_ms= total_ms=` (`start_ms`), `[desktop] session first-frame ms= concealed=` (`first_frame_ms`), `[desktop] wallpaper source=<preload\|cache\|decode\|miss> ms=` (`wallpaper`, `wallpaper_ms`), `[desktop] registry-daily ms= made= result= thread=<worker\|none>` (`daily_ms`), `[desktop] start-menu first-frame ms= items= scene_px= ... scan_pending=` (`menu_ms`, the slowest) and `[desktop] first-frame name=<files\|control> ... total_ms=` (`files_ms`, `control_ms`, the slowest). Never run by the driver (`KERNEL` until `ciuki-areatest report` reads the log); run it together with the checks that open those screens (`only=shell.session_fluid,shell.menu,shell.files`). Fails `no_session_records` (no `[desktop] startup` record: an older image), `idle_stall` (an idle or concealed desktop owed a frame for 500 ms with no input: the stall observer of `apps/desktop/desktop.c`), `startup_blocked` (a `stage=startup` record: the start blocked for 500 ms with the first frame owed), `daily_on_desktop` (the Registry Checker request not on its worker), `start_menu_slow` (a first frame 100 ms or later), `files_slow` or `control_slow` (a window 500 ms or later after the click; fx-animfluid round 4, lead decision 5: judged on warm starts only: a start whose image the kernel read from the disk, `[launch-stage] name=<files\|control> pid= ... disk_bytes=` above 0 joined to the `first-frame` record by `pid`, gives the figures `files_cold_ms`, `control_cold_ms` and no verdict; boot 57's cold Files start read 2,383,872 bytes in 265 ms before the program ran). A screen that was not opened leaves no figure and no verdict. Thresholds: J. Nielsen, "Response Times: The 3 Important Limits" (1 January 1993, excerpt from *Usability Engineering* chapter 5, update added 2014; https://www.nngroup.com/articles/response-times-3-important-limits/, fetched 2026-11-21): "0.1 second is about the limit for having the user feel that the system is reacting instantaneously" (the Start menu's 100 ms) and "1.0 second is about the limit for the user's flow of thought to stay uninterrupted, even though the user will notice the delay"; the Files and Control Panel limit is half of that second (500 ms, lead decision 2026-11-21: the trial machine showed Files after 937 ms and the delay was reported); Windows 98 reference for the worker: Registry Checker backs up the registry "each day following a successful Windows 98 system startup" (Resource Kit chapter 27, `wrkc27_2.htm`), not inside it |
+| `ui` | a short scripted user session (fx-rtfm, section 10) | `steps=` runs in `/Documents/SelfTest/AreaTest`, created empty before the first step and removed after the last: files and folders made by the script, the program opened on it (`open:files %S`), keys through the desktop's input entry to the focused window, menu and dialog access keys looked up in the program's own catalogue, dialogs found in the desktop's window list, and each operation's effect read back from the file system (`exists`, `absent`, `size`, `count`, `readonly`, `alias`, ...). FAIL `step<N>_<verb>` at the first step that does not hold within 10 s (figures `steps=` done, `dialog_title=`/`title=` seen); SKIP `recycle_bin_deletes_at_once` or `delete_confirmation_off` when this user's Recycle Bin Properties would change what Delete and Undo mean (`binpolicy`). Not a window kind for the fx-deskopen figures: its verdict is the operation's |
 
 ## 4. Manifest
 
@@ -156,7 +161,7 @@ than its bound fails with `deadline_exceeded=1` (as the T-boot model).
 format 1
 area <0-8> <key> "<name>"
 check <id> kind=<kind> area=<0-8> bound=<ms> [program=<name|/path>] [arg="..."] [kernel=<id>]
-      [expect="<log text>"]... [reject="<log text>"]... rows=<ID,...>
+      [steps="<verb[:operand]>;..."] [expect="<log text>"]... [reject="<log text>"]... rows=<ID,...>
 row <ID> area=<0-8> [gap=<reason>]
 ```
 
@@ -165,6 +170,8 @@ Areas: 0 core (boot, sessions and the other rows outside the eight lanes), then 
 exactly once, in inventory order (`area_selftest.py check-manifest`, host test). A row without a
 check carries `gap=` and is reported `UNCHECKED`. Predicates are substrings of BOOT.LOG lines with
 `*` matching any bytes, `%PID%` the check's process id and (filesperf4) `{<=N}`, `{>=N}`, `{<N}`, `{>N}` matching a run of decimal digits whose value satisfies the bound (a number must be present; more than 18 digits never match; a `{` that is not a bound is a literal), at most four of each (fx-endtask; three before), 95 bytes. The bound predicates are how a timing that a program writes to the log (Files' `click_to_rows_us`) becomes a pass/fail figure.
+`steps=` (fx-rtfm) belongs to kind `ui` only and must parse (`at_ui_parse`, its Python mirror `parse_steps`): a
+script error stops the manifest on the host, not the run on the trial machine; a ui line may be 1023 bytes, `steps=` 639.
 **Area lanes add their checks here** (fx-areas.md rule 3) and remove the row's `gap=`; the host
 test then requires the new rows to exist and the C and Python parsers to agree.
 
@@ -538,3 +545,113 @@ class is defined by games), Ch. 25 "Technical Notes" (`wrkc25_5.htm`: Close Prog
 resources freed). The repository's own evidence: `tests/suites/acc-hl.json` (fx-ghl's intro key presses and menu
 records), the T23 netlog sessions above, `docs/validation/f7-quake3-demo-2026-10-25.md` (the demo ships
 `demo001.dm3` and `demo002.dm3`).
+
+## 10. Scripted sessions: Files, common dialogs, file interchange (fx-rtfm, 2026-11-22)
+
+**Why.** Beta item 10 (`build/codex/beta-gap-audit-2026-11-22.md`): the Files/Explorer (FM), common-dialog (CD) and
+file-interchange (XF) rows had host evidence only. Opening Files proves it starts; it does not prove that Delete
+reaches the Recycle Bin or that Undo brings a file back. Kind `ui` performs the operation as a user does and reads the
+result back.
+
+**Safety on the owner's machine.** Every file a script names is under `/Documents/SelfTest/AreaTest` (the self-test's
+own report folder; a leftover of an interrupted run is removed first), created by the script, and the folder is removed
+after the last step whatever the verdict (read-only files are made writable first; figure `scratch_left=1` if it could
+not be). A session is never driven in a window someone else has open (`open` refuses a reused window). After a failed
+step the driver presses Escape twice (a menu, an inline name editor or a dialog backs out) and ends the program with End
+Task. A Delete passes through this user's Recycle Bin and is taken back out (Undo, or Restore in
+`fm.recycle_restore`): that round trip is part of what the FM rows prove. The user's Undo history is not touched
+(round 2, lead decision 1): the driver starts every Files session with `--areatest-undo` before its argument
+(`at_ui_private_argument`), and that Files process journals its operations in a private Undo context
+(`apps/files/operations.h` `fm_undo_private`: `areatest.undo` and its lock beside the user's `files.undo` in the
+session's personal settings folder), which it empties when it starts and when it exits. No menu, shortcut, shell
+verb or other program passes the option (host test `UiSessions.test_files_sessions_use_a_private_undo`); the host
+test `private_undo_tests` (`tests/host/desktop/file_operations_test.c`) runs the checks' rename, Recycle Bin delete,
+copy, move and their Undo in the private context and finds the user's journal byte for byte unchanged and its levels
+still undoable. Ctrl+Z is pressed only right after the script's own rename or delete and only when `binpolicy` found
+the Recycle Bin route on (otherwise a Delete is permanent and the Recycle Bin rows cannot be shown: SKIP). Nothing
+needs media: no floppy, CD, USB stick, network server or printer is used.
+
+**Language.** `alt:` and `letter:` press the access key of `<domain>|<context>|<msgid>` as the program translates it
+(`ciuki_dpgettext`, the session's UI language), `dialog:@...` and `title:@...` compare translated titles: the same
+script runs in English and Italian. The host test `UiSessions.test_translated_labels_exist` requires every such msgid
+in the domain's catalogue with its context, used by the program's source, with an ASCII letter or digit access key in
+both languages. Typed text is limited to letters, digits, '.' and space, whose set-1 keys agree on the US, Italian and
+German layouts (as section 3's `files` kind assumes for type-ahead).
+
+**Checks** (bounds from the existing checks' trial timings: a program check 20 s, the folder-change check 60 s; each
+`type` step waits 1.1 s so a list's type-ahead run starts afresh, libdeskui `list.c list_find`):
+
+| Check | Rows | What it does and proves |
+| --- | --- | --- |
+| `fm.rename_undo` | FM-12, FM-17 | F2 on `alpha.abc`, types `bravo.xyz`: the extension warning (`Rename`) appears, Yes renames; Ctrl+Z (Undo Rename, a move job) brings `alpha.abc` back |
+| `fm.delete_undo` | FM-13, FM-17, CD-1 | Delete asks `Confirm File Delete` (a message box: an owned window of Files, record `[desktop] window ... owner=<id>`), Yes removes the file; Ctrl+Z restores it, which only a Recycle Bin delete allows; Shift+Delete asks again and removes it for good |
+| `fm.recycle_restore` | FM-23 | the file deleted to the bin is found in Go > Recycle Bin by its original name and the item's context menu (Application key) Restore puts it back in its original folder. Not File > Restore: in English the bin's File menu gave R&estore and &Empty Recycle Bin the same access key (E), so the key only highlighted (round 2: Empty Recycle &Bin, as Windows 98, and the access-key lint of `docs/design/localization.md`); the context-menu route is kept |
+| `fm.clipboard` | FM-14, FM-18, FM-21 | Ctrl+C / Ctrl+V into a folder holding a smaller `echo.txt`: `Confirm File Replace`, Yes replaces it (size 1000); Ctrl+X / Ctrl+V moves `foxtrot.txt`; Ctrl+A, Ctrl+C, paste into `tango` copies both |
+| `fm.paste_shortcut` | FM-15 | Edit > Paste Shortcut after Ctrl+C creates a CiukiOS shortcut (`CIUKLNK`) in the folder |
+| `fm.copy_to` | FM-16, CD-7 | Edit > Copy To Folder and Move To Folder open Browse for Folder (`du_folder_dialog`) on the current folder; Right, type-ahead `sub`, Tab Tab to OK, Enter: copied / moved |
+| `fm.copy_progress` | FM-20 | a 32 MiB copy shows the `Copying...` progress dialog (photographed) and completes; predicates `[files] job=copy start items=1 bytes=33554432` and `... done ... errors=0` |
+| `fm.attributes` | FM-24 | Alt+Enter opens the file's Properties, Alt+access key of Read-only, Enter (OK): the FAT read-only attribute is set (`ciuki_file_info_get`); again: cleared |
+| `fm.new_items` | FM-11 | File > New > Folder and New > Text Document create a folder and a file (counted, so the localized default names do not matter) |
+| `fm.lfn_alias` | FM-22 | a file with a long name has a FAT 8.3 alias other than its name (the file-info record Properties shows as MS-DOS name); its Properties sheet opens (photographed) |
+| `fm.drive_properties` | FM-29 | Alt+Enter in C:'s root opens `Drive Properties` (capacity pie, label, Tools; photographed) |
+| `fm.favorites` | FM-37 | Favorites > Organize Favorites opens its dialog (photographed) and closes; nothing is added to the user's Favorites |
+| `fm.quickview` | FM-32 | Quick View opens a scratch text file, settles and closes |
+| `cd.print_dialogs` | CD-3 | CiukNote's Ctrl+P opens `Print` and File > Page Setup opens `Page Setup` (libprint), each closed with Escape (nothing printed) |
+| `cd.edit_undo` | CD-10 | CiukNote: typed `xy`, Ctrl+Z (one level, the typing run), typed `q`, Ctrl+S: the file reads `baseq` |
+| `fm.arrange` | FM-3 | View > Large Icons, then View > Arrange Icons by Size, by Type and by Name, then Line Up Icons on three files whose name, size and type orders all differ; Files' record `[files] arrange pid=<p> action=sort\|lineup by=<key> descending=<0\|1> view=<view> auto=<0\|1> items=<n> order=<first names>` (round 2, `apps/files/app.c arrange_record`) must list them in each order. Auto Arrange is not driven (the steps are at the 640-byte script limit) |
+| `cd.filedlg` (kind `win32`) | CD-8 | `rtfm-filedlg.exe`: the Explorer-style GetOpenFileName and GetSaveFileName of COMDLG32 on the fixture's scratch folder; a hook at CDN_INITDONE checks the folder (CDM_GETFOLDERPATH) and the shell view's list (two `*.txt` files listed, `other.dat` filtered out), types a name (CDM_SETCONTROLTEXT, edt1) and presses OK; the returned path, nFileOffset and nFileExtension, and lpstrDefExt appended by Save As |
+| `xf.bitmaps` (kind `win32`) | XF-1 | `rtfm-bitmaps.exe`: LoadImage(IMAGE_BITMAP, LR_LOADFROMFILE) of BITMAPCOREHEADER 24 and 4 bpp, BI_RLE8 (encoded, absolute, delta, end of line), BI_RLE4 and a BITMAPINFOHEADER file whose bfOffBits leaves 20 bytes; size (GetObject) and every defined pixel (GetDIBits, within 8 per channel for a 15/16 bpp display) |
+| `xf.icons` (kind `win32`) | XF-2 | `rtfm-icons.exe`: RT_GROUP_ICON/RT_ICON images in 32 bpp BI_RGB with alpha, 16 bpp BI_BITFIELDS, BITMAPV5HEADER and PNG layouts (LoadImage(IMAGE_ICON)), a 1 bpp CUR file (LoadImage(IMAGE_CURSOR, LR_LOADFROMFILE)) and its RT_CURSOR twin: GetIconInfo kind and hotspot, the colour bitmap's opaque half and the mask's transparent half |
+| `xf.midi` (kind `win32`) | XF-3 | `rtfm-midi.exe`: a Standard MIDI File type 2 of two silent songs through the MCI sequencer command strings: number of tracks 2, length 750 ms, song lengths 250 and 500 ms (the tempo resets at song 2), song 2's position, `play from 0 wait` lasting the songs' length, `seek` into song 2 and its current track |
+| `xf.avi` (kind `win32`) | XF-4 | `rtfm-avi.exe`: four layouts of the host corpus generator (`tests/host/win32/codecs/avi_layouts.py`): `rec ` lists with idx1, RIFF AVI + RIFF AVIX (OpenDML), six streams with duplicate strh/strf, JUNK and an absolute idx1, a 48-byte strh with an odd final chunk and no idx1; AVIFile stream count, every stream's length and every chunk's bytes |
+| `w32.dialogs` (kind `win32`) | CD-9, CD-1 | `dialogs-exercise.exe` (src/probes/win32_dialogs): every standard control class in a DIALOGEX, its keyboard interface, a menu and a MessageBox through USER/GDI; exit code 0. First run outside QEMU: the fixture is "authored, unrun" in `tests/suites/f5-core.json` |
+
+**Win32 fixtures (round 2, lead decision 4).** `scripts/win32/rtfm_fixture.py` builds one authored source
+(`src/probes/win32_rtfm/exercise.c`, no CRT, GUI subsystem) five times; `builtins.py` stages the programs in
+`/System/Win32/Fixtures` like `w32core.exe`. Each writes its sample files into a folder it creates under the Win32
+temporary folder (`GetTempPath`, else `C:\WINDOWS\TEMP`; new files only, `CREATE_NEW`) and removes it whatever the
+result; its exit code is the mask of the failed sub-checks (bit 31: no scratch folder), so `[win32] exit pid=<p>
+code=<mask>` names them, and each failure also writes `[rtfm] FAIL <mode>.<n> step=<s>` to the inherited stderr. The
+sample bytes are generated at build time; `tests/host/win32/test_rtfm_fixtures.py` checks every import against the
+pinned Wine 10.0 spec widths and the production DLL sources, and reads the samples back with independent readers
+(Pillow for BMP/ICO/CUR/PNG, an SMF reader written from the MIDI Association specification, the production `avi.c`
+built natively). Finding: CiukiOS USER's `LoadImage(IMAGE_ICON, LR_LOADFROMFILE)` fails with
+ERROR_CALL_NOT_IMPLEMENTED (`sdk/win32/user32/dialog.c` LoadImageA: only bitmaps and cursors are read from files),
+while Microsoft's LoadImage reference loads a stand-alone icon file too; `xf.icons` therefore proves the icon layouts
+through resources and reports the file route to the lead instead of failing on it.
+
+**Rows without a runtime check** (manifest `gap=`): FM-19
+`needs_pointer_drag_input_is_keys_only` and FM-38 `needs_pointer_clicks_input_is_keys_only` (marquee, Shift+click on
+Close and Ctrl+double-click need the mouse; AREATEST INPUT takes keys only, section 2, deliberately); FM-31
+`destinations_outside_scratch_or_absent` (Send To writes into the user's Desktop or My Documents, or needs a floppy, a
+mail client or a Briefcase); FM-33 `erases_the_inserted_disk` and FM-34 `erases_the_inserted_disks` (Format and Copy
+Disk destroy the medium's contents: never on the owner's disks); FM-35 `ejects_media_a_person_must_reinsert`; FM-36
+`needs_an_smb_server_on_the_network`; XF-5 `reg_files_reached_only_by_typing_a_path` (Registry Editor imports and exports only
+through its file dialog, which starts in the user's folder; reaching the scratch folder means typing '/' or '\', whose
+keys differ between layouts); XF-6 `no_runtime_zip_consumer_on_image` (the inventory row: no runtime user of `libzip`).
+
+**Sources.** Windows 98 Resource Kit (`build/rskt`): Appendix G "Shortcuts for Objects, Folders, and Windows Explorer"
+(`wrkappg_1.htm`: CTRL+C, CTRL+X, CTRL+V, CTRL+Z Undo, CTRL+A Select All, F2 Rename, ALT+ENTER Display properties,
+SHIFT+DELETE "Delete file immediately without putting it in Recycle Bin", BACKSPACE parent folder); Ch. 10 "Managing the
+Recycle Bin to Free Disk Space" (`wrkc10_5.htm`: a deleted file is moved to the Recycle Bin; SHIFT avoids it) and
+"Issues with Disks and File Systems" (`wrkc10_4.htm`: 8.3 aliases of long file names). The repository's own code for what each step drives: `apps/files/app.c` (menus,
+`rename_commit`, `confirm_delete`, `properties`), `apps/files/recycle.inc` (`rb_delete_prompt`, `rb_policy_save`),
+`apps/files/transfer_ui.h` (`Copying...`, `Confirm File Replace`), `apps/files/operations_ui.inc` (Copy To / Move To,
+New), `apps/libdeskui/commdlg.c` (`du_folder_dialog`, tab order), `apps/libdeskui/menu.c` and `dialog.c` (access
+keys), `apps/libdeskui/list.c` (type-ahead), `apps/libdeskui/textarea.c` (one undo level per typing run),
+`apps/desktop/input.c` (`[desktop] window` record).
+Round 2 (fixtures): Microsoft Learn, LoadImageA (<https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-loadimagea>),
+GetIconInfo (<https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-geticoninfo>), GetDIBits
+(<https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getdibits>), bitmap header types and bitmap
+compression (<https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-header-types>,
+<https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-compression>), "Icons in Win32"
+(<https://learn.microsoft.com/en-us/previous-versions/ms997538(v=msdn.10)>: ICONDIR, the CUR hotspot in the entry),
+OPENFILENAMEA (<https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-openfilenamea>), CDN_INITDONE
+(<https://learn.microsoft.com/en-us/windows/win32/dlgbox/cdn-initdone>), CDM_SETCONTROLTEXT
+(<https://learn.microsoft.com/en-us/windows/win32/dlgbox/cdm-setcontroltext>), the MCI `status` command
+(<https://learn.microsoft.com/en-us/windows/win32/multimedia/status>), AVIStreamRead
+(<https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-avistreamread>); the MIDI Association Standard MIDI
+Files specification (<https://midi.org/standard-midi-files-specification>, format 2: independent single-track
+sequences); Wine 10.0 `dlls/comdlg32/filedlg.c` (CDN_INITDONE sent after the controls are filled; the file name is
+edt1) and `dlls/comdlg32/tests/filedlg.c` (hooks that answer the dialog themselves); the repository's validation records
+`docs/validation/fx-gap61-formats.md` and `fx-gap61-formats-xf3-xf4.md` for what the decoders accept.

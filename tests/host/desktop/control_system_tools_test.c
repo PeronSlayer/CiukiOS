@@ -9,6 +9,13 @@ static struct cp_app app;
 static struct du_ui ui;
 static uint32_t pixels[CP_WIDTH * CP_HEIGHT];
 static struct ciuki_devices_info sample;
+/* fx-nestdlg: an accept error is a message box owned by the dialog, which
+ * stays below it; close the box (1 when it was there with `needle`). */
+static int owned_error(const char *needle)
+{
+    if (ui.dialog.kind!=DU_DLG_MESSAGE || du_dialog_depth(&ui)!=1 || !strstr(ui.dialog.text,needle)) return 0;
+    du_dialog_close(&ui); return !du_dialog_depth(&ui) && ui.dialog.kind;
+}
 static const char *renders;
 static unsigned disk_launches,power_caps;
 static int capabilities(void *ctx){(void)ctx;return (int)power_caps;}
@@ -238,12 +245,12 @@ static void performance(void)
     du_set_text(&ui.dialog.items[11],"D");
     assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && perf_saved.vm == 1 && perf_saved.min_kib == 32768 && perf_saved.max_kib == 131072 && perf_saved.swap_drive==3);
     du_set_text(&ui.dialog.items[11],"A");
-    assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && perf_saved.swap_drive==3);
+    assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && owned_error("drive letter") && perf_saved.swap_drive==3);
     du_set_text(&ui.dialog.items[11],"D");
     strcpy(ui.dialog.items[7].text, "131073");
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && perf_saved.min_kib == 32768);
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && owned_error("minimum") && perf_saved.min_kib == 32768);
     strcpy(ui.dialog.items[7].text, "64"); fail_save = 1;
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && app.perf_settings.min_kib == 32768);
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && owned_error("performance settings") && app.perf_settings.min_kib == 32768);
     fail_save = 0; at_tap(&ui, DU_KEY_ESC);
 
     /* acceleration from the accelerator record, a CardBus bridge counts as a PC Card socket */
@@ -356,7 +363,9 @@ static void display_acceleration(void)
     assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && !perf_saved.graphics && !app.perf_settings.graphics);
     click("Advanced...");ui.dialog.items[11].value=1;fail_save=1;
     assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && !app.perf_settings.graphics);
-    assert(strstr(ui.dialog.items[9].text,"could not be saved"));
+    /* fx-nestdlg: the error is a message box owned by Advanced, which stays below it. */
+    assert(ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui)==1 && strstr(ui.dialog.text,"could not be saved") && du_dialog_level(&ui,0)->id==4134);
+    du_dialog_close(&ui); assert(du_dialog_id(&ui)==4134 && !du_dialog_depth(&ui));
     fail_save=0;assert(ui.dialog.accept(&ui,1,ui.dialog.accept_ctx)==1 && !app.perf_settings.graphics);
     reset_file();attach(CP_DISPLAY);tab(CP_SCREEN_SETTINGS);click("Advanced...");
     advanced_tab(1);

@@ -34,3 +34,27 @@ with frames reviewed by eye; CiukiOS design language (docs/design/ciukios-design
    Apply it to every inline rename listed above with one shared implementation where possible.
 3. Golden frames of every case reviewed by eye (attach the most important ones to the report as paths), desktop, Files,
    deskui and l10n suites green, classification of new files. Report build/codex/fx-renameedit-report.md with the cause.
+
+## Lead decisions on round 1 (2026-11-22 21:20) — round 2, last
+
+Round 1 committed (715bb81e1). The lead reviewed build/codex/renameedit/before-after.png: the fix is right.
+0. FIRST: the lead has started `git merge --no-commit wt/beta-img53L` in this worktree: tests/host/desktop/
+   files-explorer-goldens.json conflicts (fx-rtfm round 2 re-pinned Files frames for the access-key underline moves;
+   you re-pinned the editor frames). Regenerate the affected Files goldens on the merged tree, look at every changed
+   frame (only the editor and the underline moves may differ), pin them, and check that the other goldens of both sides
+   still pass on the merged tree. The integration line also has fx-nestdlg, fx-bigfolders, fx-syscolor: run the full
+   deskui suite there. Do not commit (the lead commits the merge).
+1. Selection without the extension: keep it (the desktop and Files show extensions; typing over the whole name would
+   drop the extension and trigger the change-extension prompt). Record it as a deliberate deviation from Windows 98 with
+   the reason.
+2. Editor at the bottom of the work area moving up over its icon: accepted. Elsewhere the box must start at the label's
+   top and grow downward, never covering the icon (check the frames: in some 'after' frames the box seems to overlap the
+   icon away from the bottom edge; if that is the test canvas edge, say so).
+3. One-line views growing over neighbouring columns as Wine: accepted.
+4. Use the label's font (desktop icon title font / the view's font), not the toolkit UI font, so the text does not
+   change size or position when editing starts.
+5. 1 px start offset: accepted.
+6. Files' folder tree: rename inside the tree as Windows 98 Explorer does (F2 or slow second click on the selected
+   node), with the same editor.
+7. Your pkill also killed a test of the fx-nestdlg lane: never kill processes by pattern; kill only the PIDs you started.
+8. Rerun desktop rename frames, Files frames, deskui (full), folder/taskbar/window model, l10n; report.

@@ -489,6 +489,10 @@ static uint32_t cd_command(struct mci_device *d, uint32_t msg, uint32_t flags, v
     case MCI_STATUS_LENGTH: {
       uint32_t n = c->toc.leadout_lba - c->toc.tracks[0].start_lba;
       if (flags & MCI_TRACK) n = (i + 1 < c->toc.count ? c->toc.tracks[i+1].start_lba : c->toc.leadout_lba) - c->toc.tracks[i].start_lba;
+      /* fx-hlacc3 round 3: Windows reports the last track, and the disc,
+       * one frame shorter than the TOC difference (Wine dlls/mcicda
+       * MCICDA_Status: "Verified on Win95OSR2"; CDDB HOWTO). */
+      if ((!(flags & MCI_TRACK) || i + 1 == c->toc.count) && n) n--;
       p->value = from_lba(c, n, 1, &kind); break;
     }
     case MCI_STATUS_POSITION:

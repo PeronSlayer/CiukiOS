@@ -147,12 +147,19 @@ class LoaderTests(unittest.TestCase):
                 ddraw[name:name+17]=b'DirectDrawCreate\0';(store/'wine-ddraw.dll').write_bytes(ddraw)
                 (store/'exe'/'hw.dll').write_bytes(fixtures.synthetic({'id':'hw','features':['import-name','dll'],
                                                                       'dll':'ddraw.dll','symbol':'DirectDrawCreate'}))
+                # fx-d3dsav: the same importer as a Direct3D client (IID_IDirect3D7, DWORD-aligned in the
+                # header page's zero padding) and as a DirectDraw-only module.
+                importer=bytearray((store/'exe'/'hw.dll').read_bytes())
+                (store/'exe'/'app2d.dll').write_bytes(importer)
+                iid=bytes.fromhex('779e04f56148d211a40700a0c90629a8');self.assertEqual(importer[0x300:0x310],bytes(16))
+                importer[0x300:0x310]=iid;(store/'exe'/'d3dapp.dll').write_bytes(importer)
                 expected=('exe','current','system','windows','path')[chosen]+'\\ordinary.dll'
                 result=self.command(self.units,'search',store,expected)
                 self.assertIn('PASS search-order-builtin',result)
                 self.assertIn('PASS fx-d3dinteg ddraw-wined3d alias',result)
                 self.assertIn('PASS fx-d3dinteg ddraw-wined3d(hw.dll)',result)
                 self.assertIn('PASS fx-hlplay-gl ddraw-wined3d(hw.dll) delay load',result)
+                self.assertIn('PASS fx-d3dsav automatic Direct3D client',result)
 
     def test_section_without_file_data_is_zero_filled(self):
         """fx-inst-engines round 3: PointerToRawData 0 means no file data (Wine 10.0 map_image_into_view); the

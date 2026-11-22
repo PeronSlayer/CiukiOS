@@ -27,6 +27,8 @@
 #include "profile.h" /* sec-user-05: session profile root and temp */
 #include "../control/internet_storage.h"
 #include "logon_session.h"   /* sec-user-03 */
+#include "scheme_registry.h"   /* fx-syscolor: HKCU Control Panel\Colors and WindowMetrics */
+extern uint32_t desk_w32_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *) __attribute__((weak));
 #include "../logon/logon_proto.h"
 #ifdef __i386__
 #include <ciuki/devices.h>
@@ -43,6 +45,7 @@ int ciuki_devices(struct ciuki_devices_info *info);
 #include "gate.h"
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/completion.h"
+#include "../libdeskui/internal.h"   /* fx-bigfolders: du_file_list (the Run dialog's Browse) */
 #include <poll.h>
 #include <ciuki/raw.h>
 #ifdef __i386__
@@ -4003,6 +4006,10 @@ struct links_worker {
     uint32_t icons[DESK_LINKS][DESK_SHORTCUT_PIXELS], scratch_icons[DESK_LINKS][DESK_SHORTCUT_PIXELS];
     char fallbacks[DESK_LINKS][48], scratch_fallbacks[DESK_LINKS][48];   /* fx-exeicons: target's type icon */
     int run_requested, run_busy, run_done, run_result;
+    /* fx-syscolor: the scheme to reflect in the registry (scheme_registry.h), the last one written. */
+    int scheme_requested, scheme_busy, scheme_done, scheme_result, scheme_written;
+    uint64_t scheme_retry_ns;
+    struct appearance scheme, scheme_last;
     char run_command[DESK_RUN_MAX];
     int history_requested, history_busy, history_done, history_error;
     uint64_t history_retry_ns, history_deadline_ns, history_drain_ns;
@@ -4011,8 +4018,7 @@ struct links_worker {
     struct desk_run_history history, history_work;
     int browse_requested, browse_busy, browse_done, browse_error;
     char browse_path[260];
-    struct du_file_entry browse_entries[DU_FILE_ENTRIES];
-    unsigned browse_count;
+    struct du_file_list browse_list;   /* fx-bigfolders: the Run dialog's Browse folder, any number of entries */
     struct desk_launch_record requested_record; /* G19: explicit target/argument launch */
     /* filesperf3: a program's shell-open (Files, Printers, the self-test) owes its requester the DESK_TASK_RESULT
      * of the open itself: -ENOENT when the item to open is gone (the requester then says Windows 98's "Cannot
@@ -4277,7 +4283,19 @@ static void *links_thread(void *arg)
     }
     for (;;) {
         pthread_mutex_lock(&w->mutex);
-        while (!w->scan_requested && !w->launch_requested && !w->save_requested && !w->edit_requested && !w->run_requested && !w->history_requested && !w->browse_requested) pthread_cond_wait(&w->changed,&w->mutex);
+        while (!w->scan_requested && !w->launch_requested && !w->save_requested && !w->edit_requested && !w->run_requested && !w->history_requested && !w->browse_requested && !w->scheme_requested) pthread_cond_wait(&w->changed,&w->mutex);
+        if (w->scheme_requested) {
+            /* fx-syscolor: the scheme's registry copy, off the event loop (one exchange per value). */
+            static struct appearance value;
+            value=w->scheme; w->scheme_requested=0; w->scheme_busy=1;
+            pthread_mutex_unlock(&w->mutex);
+            int result=desk_scheme_registry_write(desk_w32_exchange,&value);
+            pthread_mutex_lock(&w->mutex);
+            if (!result) { w->scheme_last=value; w->scheme_written=1; }
+            w->scheme_result=result; w->scheme_busy=0; w->scheme_done=1;
+            pthread_mutex_unlock(&w->mutex);
+            continue;
+        }
         int launch=w->launch_requested, games=0; char path[260];
         int history=w->history_requested;
         int run=!history && w->run_requested,browse=!history && !run && w->browse_requested;
@@ -4315,10 +4333,10 @@ static void *links_thread(void *arg)
         } else if (history) {
             links_history_once(w);
         } else if (browse) {
-            unsigned count=0; int error=du_posix_lister(NULL,w->browse_path,w->browse_entries,DU_FILE_ENTRIES,&count);
+            struct du_file_list list; int error=du_file_list_read(NULL,du_posix_list_each,NULL,w->browse_path,&list);
             if (error==-ENOTDIR) { struct stat st; if (!stat(w->browse_path,&st) && S_ISREG(st.st_mode)) error=1; }
             pthread_mutex_lock(&w->mutex);
-            w->browse_count=count; w->browse_error=error; w->browse_busy=0; w->browse_done=1;
+            du_file_list_free(&w->browse_list); w->browse_list=list; w->browse_error=error; w->browse_busy=0; w->browse_done=1;
             pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else if (launch==5) {
             /* fx-gap61 axr3: File > Send. The registered mail client gets the draft off the event loop; no client: CiukiOS Mail. */
@@ -4712,6 +4730,21 @@ static void links_service(struct desktop *d)
         return;
     }
     if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) return;
+    /* fx-syscolor: reflect a changed durable scheme in HKCU (scheme_registry.h). Before the Win32 service
+     * answers (early boot) the write fails with -EPIPE and is retried every 2 s; a refusal, or a build
+     * without the Win32 transport (-ENOSYS), waits for the next change. */
+    if (w->scheme_done) {
+        w->scheme_done=0;
+        if (w->scheme_result==-EPIPE) { d->scheme_registry_dirty=1; w->scheme_retry_ns=d->now_ns+2000000000ull; }
+    }
+    if (d->scheme_registry_dirty && !w->scheme_requested && !w->scheme_busy && d->now_ns>=w->scheme_retry_ns) {
+        static struct appearance want;   /* the desktop is one thread; keep the frame small */
+        cfg_win32_appearance(&d->sh.cfg,&want,1);
+        d->scheme_registry_dirty=0;
+        if (!w->scheme_written || memcmp(&want,&w->scheme_last,sizeof(want))) {
+            w->scheme=want; w->scheme_requested=1; pthread_cond_signal(&w->changed);
+        }
+    }
     if (w->repair_ui_answer) {
         if (w->repair_question) { w->repair_answer=w->repair_ui_answer; pthread_cond_signal(&w->changed); }
         w->repair_ui_answer=0;
@@ -4779,7 +4812,8 @@ static void links_service(struct desktop *d)
         pthread_cond_signal(&w->changed);
     }
     if (w->browse_done) {
-        desk_run_browse_ready(d,w->browse_path,w->browse_entries,w->browse_count,w->browse_error); w->browse_done=0;
+        desk_run_browse_ready_items(d,w->browse_path,&w->browse_list.v,w->browse_list.count,&w->browse_list.names,w->browse_error); w->browse_done=0;
+        du_file_list_free(&w->browse_list);   /* what the Run dialog did not take */
     }
     if (d->sh.run && d->sh.run->browse_pending && !w->browse_requested && !w->browse_busy) {
         strcpy(w->browse_path,d->sh.run->browse_path); w->browse_requested=1; d->sh.run->browse_pending=0; pthread_cond_signal(&w->changed);

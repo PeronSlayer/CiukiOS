@@ -248,7 +248,7 @@ int main(int argc,char **argv)
     a->file[0]=(struct du_menu_item){C_("menu:mplayer-file","&Open..."),OPEN,0x18,DU_CTRL,0};
     a->file[1]=(struct du_menu_item){C_("menu:mplayer-file","&Copy Object"),COPY,0x2e,DU_CTRL,0};a->file[2]=(struct du_menu_item){C_("menu:mplayer-file","E&xit"),EXIT,0,0,0};
     const char *devices[]={C_("menu:mplayer-device","&Wave Audio..."),C_("menu:mplayer-device","&MIDI Sequencer..."),C_("menu:mplayer-device","&AVI Video..."),C_("menu:mplayer-device","&CD Audio")};
-    const char *scales[]={C_("menu:mplayer-scale","&Time"),C_("menu:mplayer-scale","&Frames"),C_("menu:mplayer-scale","&Tracks")};
+    const char *scales[]={C_("menu:mplayer-scale","&Time"),C_("menu:mplayer-scale","&Frames"),C_("menu:mplayer-scale","T&racks")};
     for(unsigned i=0;i<4;i++)a->device[i]=(struct du_menu_item){devices[i],DEVICE_WAVE+(int)i,0,0,0};
     for(unsigned i=0;i<3;i++)a->scale[i]=(struct du_menu_item){scales[i],TIME+(int)i,0,0,0};
     a->options[0]=(struct du_menu_item){C_("menu:mplayer-options","Auto &rewind"),REWIND,0,0,0};a->options[1]=(struct du_menu_item){C_("menu:mplayer-options","Auto re&peat"),REPEAT,0,0,0};

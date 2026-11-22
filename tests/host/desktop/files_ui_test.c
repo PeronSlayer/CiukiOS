@@ -619,7 +619,7 @@ static void autoplay_verb_tests(void)
     int row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"Half-Life (D:)"));
     fm_select(&app.model,(unsigned)row,0); files_update(&app);
     struct du_event context={.type=DU_EV_CONTEXT,.id=107,.index=row,.x=300,.y=200}; files_event(&ui,&context,&app);
-    unsigned flags=0; int autoplay=popup_item("Auto&Play",&flags);
+    unsigned flags=0; int autoplay=popup_item("&AutoPlay",&flags);
     assert(autoplay && app.popup[0].id==autoplay && (flags & DU_ITEM_DEFAULT));
     int open=popup_item("&Open",&flags); assert(open && !(flags & DU_ITEM_DEFAULT));
     du_popup(&ui,NULL,0,0,0,0);
@@ -632,7 +632,7 @@ static void autoplay_verb_tests(void)
     assert(!files_navigate(&app,FM_COMPUTER)); files_test_wait(&app);
     row=list_find("E:"); assert(row>=0); fm_select(&app.model,(unsigned)row,0); files_update(&app);
     context.index=row; files_event(&ui,&context,&app);
-    assert(!popup_item("Auto&Play",NULL) && popup_item("&Open",&flags) && (flags & DU_ITEM_DEFAULT));
+    assert(!popup_item("&AutoPlay",NULL) && popup_item("&Open",&flags) && (flags & DU_ITEM_DEFAULT));
     du_popup(&ui,NULL,0,0,0,0);
     twice.index=row; files_event(&ui,&twice,&app); files_test_wait(&app);
     assert(autoplay_records==2 && !strcmp(app.model.path,"/mnt/e"));
@@ -1468,7 +1468,7 @@ int main(int argc, char **argv)
     struct du_event context={.type=DU_EV_CONTEXT,.id=107,.index=folder,.x=200,.y=200};
     files_event(&ui,&context,&app);
     int music_command=0;
-    for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && strstr(app.popup[i].label,"Music Player")) music_command=app.popup[i].id;
+    for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && strstr(app.popup[i].label,"usic Player")) music_command=app.popup[i].id;
     assert(music_command); du_popup(&ui,NULL,0,0,0,0);
     struct du_event play_folder={.type=DU_EV_ACTIVATE,.id=music_command}; files_event(&ui,&play_folder,&app);
     assert(!strcmp(launched,"/Programs/music") && !strcmp(launch_path,"/Documents/Music"));

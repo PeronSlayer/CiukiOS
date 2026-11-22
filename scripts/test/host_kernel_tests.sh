@@ -509,6 +509,13 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -I "$root/src/kernel/include" "$root/tests/host/sched_watchdog_test.c" -o "$out/sched_watchdog_test"
 "$out/sched_watchdog_test"
+# fx-hangdiag: NMI hard-lockup detector, soft-lockup push, ICH TCO reset of
+# last resort and the next boot's report, on a simulated T23 (ICH3-M, P6).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -DNETLOG_HOST -D_POSIX_C_SOURCE=200809L -D_ISOC11_SOURCE -pthread -I "$root/src/kernel/include" \
+    "$root/tests/host/hangdiag_test.c" "$root/src/kernel/core/hangdiag_model.c" "$root/src/kernel/core/netlog.c" \
+    -o "$out/hangdiag_test"
+"$out/hangdiag_test"
 # APM suspend-service owner: call-73 stop path as quiesce_dma, PIC/PIT/RTC resume.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_platform_test.c" \

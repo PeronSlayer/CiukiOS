@@ -44,7 +44,10 @@ int main(int argc,char **argv)
     ui.event=files_event; ui.user=app;
     files_documents_properties(app); assert(ui.dialog.id==248);
     du_set_text(&ui.dialog.items[4],"/does-not-exist-fx-gaps-b"); ui.dialog.focus=4; key(&ui,DU_KEY_ENTER);
-    assert(ui.dialog.id==248 && !strcmp(profile_documents((char[161]){0}),target));
+    /* fx-nestdlg: the error is a message box owned by My Documents Properties, which stays below it. */
+    assert(ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui)==1 && du_dialog_level(&ui,0)->id==248 && strstr(ui.dialog.text,"document folder"));
+    key(&ui,DU_KEY_ENTER);
+    assert(ui.dialog.id==248 && !du_dialog_depth(&ui) && ui.dialog.focus==4 && !strcmp(profile_documents((char[161]){0}),target));
     ui.dialog.focus=5; key(&ui,DU_KEY_ENTER); assert(ui.dialog.kind==DU_DLG_FOLDER);
     for (unsigned i=0;i<ui.dialog.count;i++) if (ui.dialog.items[i].id==-10603) {
         du_set_text(&ui.dialog.items[i],home); ui.dialog.focus=(int)i;

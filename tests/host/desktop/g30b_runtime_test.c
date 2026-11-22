@@ -16,6 +16,7 @@ static const char *settings_perf, *settings_hw;
 static int settings_fd, settings_tables, settings_fail, settings_legacy;
 static int settings_native;
 static unsigned settings_markers, settings_performance, settings_hardware, settings_fallback, settings_trial, settings_display3d;
+static unsigned settings_watchdog;   /* fx-hangdiag2 */
 void klog(const char *format, ...) { (void)format; }
 #include "../../../src/kernel/core/loader_progress.inc"
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
@@ -23,15 +24,18 @@ int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
     assert(v == &settings_volume && drive == 2 && !settings_tables);
     memset(t,0,sizeof(*t)); settings_tables++;
     settings_markers=settings_performance=settings_hardware=settings_fallback=settings_trial=settings_display3d=0;
+    settings_watchdog=0;
     return 0;
 }
 void vfs_table_destroy(struct vfs_table *t)
 {
     (void)t; assert(settings_tables == 1 && !settings_fd);
     unsigned fallback=settings_legacy || !settings_hw;
-    /* fx-agpport: display3d.cfg is the fourth machine setting read. */
-    assert(settings_markers>=1 && settings_markers<=3+fallback && settings_performance==1 &&
-        settings_hardware==1 && settings_fallback==fallback && settings_trial==1 && settings_display3d==1);
+    /* fx-agpport: display3d.cfg is the fourth machine setting read;
+     * fx-hangdiag2: watchdog.cfg the fifth (one more NATIVE.LAY probe). */
+    assert(settings_markers>=1 && settings_markers<=4+fallback && settings_performance==1 &&
+        settings_hardware==1 && settings_fallback==fallback && settings_trial==1 && settings_display3d==1 &&
+        settings_watchdog==1);
     settings_tables--;
 }
 /* FAT folds case and takes either separator: compare the way the volume would. */
@@ -58,6 +62,7 @@ int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_sha
         if (!strcmp(leaf,"performance.cfg")) { settings_performance++; if (!settings_perf) return -FS_ENOENT; settings_fd=3; }
         else if (!strcmp(leaf,"trial.cfg")) { settings_trial++; return -FS_ENOENT; }
         else if (!strcmp(leaf,"display3d.cfg")) { settings_display3d++; return -FS_ENOENT; }  /* fx-agpport switches: defaults off */
+        else if (!strcmp(leaf,"watchdog.cfg")) { settings_watchdog++; return -FS_ENOENT; }   /* fx-hangdiag2: detector defaults */
         else { assert(!strcmp(leaf,"hwprofiles.cfg")); settings_fallback++; if (!settings_hw) return -FS_ENOENT; settings_fd=4; }
     }
     return settings_fd;

@@ -2113,7 +2113,7 @@
        ]},
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["7a1008f0b62e10385ec2a4404fa6f29360ffcd477b0561524a74bea4251e19b7", [182]]
+         ["7c1f9201f83aa87bcfd7b4e38ad6f86417bbaa8e997a93994db4ddd6091d4b11", [182]]
        ]}
     ],
     "apps/control/internet_options.h": [
@@ -7793,6 +7793,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["87fad3d8622606b52bc0d94ffede8cc2c56cf40193845fc17e9c366752711d8a", [7693]],
+         ["6820dfd5af60a74497272714a1b443efe998a0b4fff2ef3b135b314d135f18f2", [4195]],
          ["c836f7521c2f5577f73b2e77cc1ea9c59c3c7e7426269dc5522dcb17894cd9de", [4130]],
          ["0077bbdd8813ead11cd5ae39edb0c2d2cccd21d8bb240d4fd0f56cf147a143d3", [6531]],
          ["0098fdea1674af4d9d03672c8cc4f29ca37d2264de10a5a9c33122e25b51cef3", [6332]],
@@ -10947,7 +10948,7 @@
          ["25e7afacd14d3cd0ba83aeb2054aee9877c63fcbf6e9b3f7948ad88ff289a835", [351]],
          ["31f83dae967bd073490c3e169b3f5a5582be48b28ba12567fcd70eb0a3be2b46", [233]],
          ["3aa634b7fd3ce581c850f732c7edda822fa5a6d701d35e3b0635956f73534e26", [585]],
-         ["54195c703af3bb5be5aa5d61fcc935c09a1c292e1337fc7eb65d138aa0f0efc5", [322]],
+         ["07666791d681a352923c628f3ce67ded0a4d39bff0f89598e2ae85f627ab35dd", [373]],
          ["580987c61cd595e2c4292425bebe1fc4531125f530fa33315df6c1a8fa7540fe", [586]],
          ["60c509e2b315876e68c6701dc7e6430fd72eb5e282ef7b0437313cb652b318b9", [97]],
          ["62d52582e807e070b564fdbc1d5d25e036d90fa68f25c7fe51b1adfa92fe30cd", [350]],
@@ -10965,7 +10966,7 @@
          ["a66f19cb3f960176a16b107c652ccdfb2d18821a5e954c96e7b1618d0e2ad62f", [373]],
          ["a9d874608a0e7013f58018f34c44f5e2bff3d05382dbcf42a2e4031ae8a033b8", [234]],
          ["a9e4ba9472c7d781d771fe501dfdb9c7ef9d4f4c359cf209a8101906c15f1290", [383]],
-         ["ac17c43b8b00adbeb5836f59e58d1e49038c719eddf24890f8803d786003e4fa", [323]],
+         ["b8e1a5b8dcbc4ac64a3a77b78c85a302a14beaf8f5f8584dc9e88a1595487393", [374]],
          ["b574535fde3c182a0e183807ada5e9d09cea04239b8e7df9cd621fbe54a1fd9a", [536]],
          ["c77ea11d569e3b239e145ba476c34a29438f2d40508c44b294ab7e9f39d742fd", [474]],
          ["c9d4ab8b57d5b51ed39f9f3bf43b7c2f98fb34a4b7280032563e379ae39b7ea0", [347]],
@@ -11486,6 +11487,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["000a8b1f07bb0188fb1d95c34af7a5a3c5feb1440fc802a2a261470616da68c5", [732]],
+         ["067e411c49616b0b67ee8ba40c1107314a96ef9d22d3668b57842fd22dc01d5f", [782]],
          ["0353a38b91652d79b32e3f6aa9a9da94b4e1fe9ba7d6230ca98d4b4cc5578b63", [989]],
          ["0b5a0b37a54370e665dfd998ecc00e7c11cf5629afed27373511b4b6ba4c5569", [177]],
          ["0bf20e9e84468740459d7e8cb7849054479e30d331fbb9e4c5f67c734a1e3b0c", [84]],
@@ -11537,6 +11539,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["01e8f2a115cf7657edc578c31708499a23b8ff179919f0483fc4102c2efc1f83", [565]],
+         ["448360b86c35ebb7e53c9d1766368480488a8416049110262c917e2a1924b034", [2230]],
          ["071dc436ee116d3d451388c144c32e8715e96dced216c76e898ad91cd0daae72", [2033]],
          ["09dcd23fb02f75f8aa3741e2effa0ff7f0073529ec555e797007d09881bddcf9", [97]],
          ["125c86e9b1cf94ba955c36647d8a62beb3905d3794db62ab263f781a05e09031", [796]],

@@ -101,7 +101,7 @@ static int briefcase_accept(struct du_ui *u,int button,void *ctx)
     char *native=malloc(FM_PATH);if(!native)return 1;
     int e=fm_posix_path(native,u->dialog.items[9].text);
     if(!e && !native[0])e=-EINVAL;
-    if(e) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Choose an absolute Briefcase folder."));free(native);return 1; }
+    if(e) { free(native);return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Choose an absolute Briefcase folder.")); }
     /* A changed folder must publish its own list before any action uses a
      * row index. The old sheet's row must never modify another Briefcase. */
     o->briefcase_button=fm_same_path(native,o->briefcase.root)?button:-1;

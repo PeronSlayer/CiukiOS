@@ -637,14 +637,24 @@ void du_edit_insert(struct du_widget *w, const char *s)
     }
 }
 
-static int text_x(const struct du_widget *w) { return w->box.x + 5 + (w->icon ? 20 : 0); }
+/* fx-renameedit round 2: a one-line label editor starts one pixel left of its label (du_label_edit_fit) and its
+ * text three pixels inside the frame, where the label's own text was (draw_label: label + 2). */
+static int text_x(const struct du_widget *w)
+{ return w->box.x + (w->kind == DU_EDIT && w->wrap == DU_EDIT_LABEL ? 3 : 5) + (w->icon ? 20 : 0); }
+/* fx-renameedit: a label editor draws in its label's own font when the owner set one (du_label_edit_font: big is
+ * the font + 1, line the line pitch, lo the first line's capital top below the box's top; 0: the defaults). Every
+ * other edit uses the toolkit UI font. */
+static int edit_font(const struct du_widget *w)
+{ return w->kind == DU_EDIT && w->wrap && w->big > 0 ? w->big - 1 : desk_theme->font_ui; }
+static int edit_cap(const struct du_widget *w)
+{ int f = edit_font(w); return f == desk_theme->font_ui ? DU_GLYPH_H : desk_font_cap(f); }
 static size_t char_at(const char *s, size_t chars)
 { size_t at = 0; for (size_t n = 0; n < chars && s[at]; n++) at = du_utf8_next(s, at); return at; }
 
 void du_edit_press(struct du_widget *w, int x, int extend)
 {
     /* The character boundary nearest to x, from the scrolled first character. */
-    int font = desk_theme->font_ui, pen = text_x(w);
+    int font = edit_font(w), pen = text_x(w);
     size_t at = char_at(w->text, w->offset);
     while (w->text[at]) {
         size_t used; int adv=desk_text_cluster_advance(font,w->text+at,&used);
@@ -748,7 +758,7 @@ int du_text_menu(struct du_ui *u, struct du_widget *w, int keyboard, int x, int 
             size_t start=char_at(w->text,w->offset),end=w->cursor;
             x=text_x(w);
             for (size_t at=start;at<end && w->text[at];) {
-                size_t used; x+=desk_text_cluster_advance(desk_theme->font_ui,w->text+at,&used); at+=used;
+                size_t used; x+=desk_text_cluster_advance(edit_font(w),w->text+at,&used); at+=used;
             }
             if (x>w->box.x+w->box.w-4) x=w->box.x+w->box.w-4;
             y=w->box.y+(w->box.h+DU_GLYPH_H)/2;
@@ -799,21 +809,28 @@ static int draw_caret_visible=1;
 #define LE_LINES 48
 #define LE_INSET 3    /* frame and gap on each side */
 #define LE_CARET 2    /* room for the caret after the widest line */
-static int le_pitch(void) { int p = DU_ROW - 4; return p > DU_GLYPH_H + 2 ? p : DU_GLYPH_H + 2; }
+static int le_pitch(const struct du_widget *w)
+{
+    if (w->line > 0) return w->line;
+    int p = DU_ROW - 4, cap = edit_cap(w);
+    return p > cap + 2 ? p : cap + 2;
+}
 static size_t le_cells(const char *s, size_t from, size_t to)
 { size_t n = 0; for (size_t i = from; i < to && s[i]; i = du_utf8_next(s, i)) n++; return n; }
-static int le_width(const char *s, size_t from, size_t to)
+static int le_width(const struct du_widget *w, size_t from, size_t to)
 {
+    const char *s = w->text;
     while (to > from && s[to - 1] == ' ') to--;   /* a line's breaking spaces take no width */
-    return desk_text_measure_n(desk_theme->font_ui, s + from, le_cells(s, from, to));
+    return desk_text_measure_n(edit_font(w), s + from, le_cells(s, from, to));
 }
-/* starts[0..n) begin the lines of s broken at room pixels, starts[n] is the end. */
-static unsigned le_break(const char *s, int room, size_t *starts)
+/* starts[0..n) begin the lines of the text broken at room pixels, starts[n] is the end. */
+static unsigned le_break(const struct du_widget *w, int room, size_t *starts)
 {
+    const char *s = w->text;
     size_t len = strlen(s), at = 0; unsigned n = 0;
     starts[n++] = 0;
     while (at < len && n < LE_LINES) {
-        size_t take = du_label_wrap_line(desk_theme->font_ui, s + at, room > 1 ? room : 1);
+        size_t take = du_label_wrap_line(edit_font(w), s + at, room > 1 ? room : 1);
         size_t next = take ? at + take : du_utf8_next(s, at);
         while (s[next] == ' ') next++;
         if (next >= len) break;
@@ -823,12 +840,17 @@ static unsigned le_break(const char *s, int room, size_t *starts)
     return n;
 }
 static int le_room(const struct du_widget *w) { int r = w->box.w - 2 * LE_INSET - LE_CARET; return r > 1 ? r : 1; }
-static int le_rows(const struct du_widget *w) { int r = (w->box.h - 4) / le_pitch(); return r > 0 ? r : 1; }
+/* The first line's top below the box's top: 2 (frame and gap), or where the label's own capital top puts it. */
+static int le_top(const struct du_widget *w)
+{ int t = w->lo > 0 ? w->lo - (le_pitch(w) - edit_cap(w)) / 2 : 2; return t > 1 ? t : 1; }
+static int le_rows(const struct du_widget *w) { int r = (w->box.h - le_top(w) - 2) / le_pitch(w); return r > 0 ? r : 1; }
 static unsigned le_line_of(const size_t *starts, unsigned n, size_t at)
 { unsigned i = 0; while (i + 1 < n && starts[i + 1] <= at) i++; return i; }
 static int le_line_x(const struct du_widget *w, const size_t *starts, unsigned i)
-{ return w->box.x + (w->box.w - le_width(w->text, starts[i], starts[i + 1])) / 2; }
-static int le_line_y(const struct du_widget *w, unsigned i) { return w->box.y + 2 + ((int)i - (int)w->offset) * le_pitch(); }
+{ return w->box.x + (w->box.w - le_width(w, starts[i], starts[i + 1])) / 2; }
+static int le_line_y(const struct du_widget *w, unsigned i) { return w->box.y + le_top(w) + ((int)i - (int)w->offset) * le_pitch(w); }
+/* The capital top of line i's text, centred in the line (at the label's own place when the owner gave it). */
+static int le_text_y(const struct du_widget *w, unsigned i) { return le_line_y(w, i) + (le_pitch(w) - edit_cap(w)) / 2; }
 /* The caret's line stays in view. */
 static void le_scroll(struct du_widget *w, const size_t *starts, unsigned n)
 {
@@ -840,7 +862,7 @@ static void le_scroll(struct du_widget *w, const size_t *starts, unsigned n)
 /* The byte boundary of line i nearest to x; a line that wraps ends before its last character. */
 static size_t le_hit(const struct du_widget *w, const size_t *starts, unsigned n, unsigned i, int x)
 {
-    int font = desk_theme->font_ui, pen = le_line_x(w, starts, i);
+    int font = edit_font(w), pen = le_line_x(w, starts, i);
     size_t at = starts[i], end = i + 1 < n ? du_utf8_prev(w->text, starts[i + 1]) : starts[i + 1];
     while (at < end) {
         size_t used; int adv = desk_text_cluster_advance(font, w->text + at, &used);
@@ -851,28 +873,28 @@ static size_t le_hit(const struct du_widget *w, const size_t *starts, unsigned n
 }
 static size_t le_key(struct du_widget *w, unsigned code)
 {
-    size_t starts[LE_LINES + 1]; unsigned n = le_break(w->text, le_room(w), starts), i = le_line_of(starts, n, w->cursor);
+    size_t starts[LE_LINES + 1]; unsigned n = le_break(w, le_room(w), starts), i = le_line_of(starts, n, w->cursor);
     if (code == DU_KEY_HOME) return starts[i];
     if (code == DU_KEY_END) return i + 1 < n ? du_utf8_prev(w->text, starts[i + 1]) : starts[n];
     if ((code == DU_KEY_UP && !i) || (code == DU_KEY_DOWN && i + 1 >= n)) return w->cursor;
-    int x = le_line_x(w, starts, i) + desk_text_measure_n(desk_theme->font_ui, w->text + starts[i], le_cells(w->text, starts[i], w->cursor));
+    int x = le_line_x(w, starts, i) + desk_text_measure_n(edit_font(w), w->text + starts[i], le_cells(w->text, starts[i], w->cursor));
     return le_hit(w, starts, n, code == DU_KEY_UP ? i - 1 : i + 1, x);
 }
 static struct du_rect le_caret(struct du_widget *w)
 {
-    size_t starts[LE_LINES + 1]; unsigned n = le_break(w->text, le_room(w), starts);
+    size_t starts[LE_LINES + 1]; unsigned n = le_break(w, le_room(w), starts);
     le_scroll(w, starts, n);
     unsigned i = le_line_of(starts, n, w->cursor);
-    int x = le_line_x(w, starts, i) + desk_text_measure_n(desk_theme->font_ui, w->text + starts[i], le_cells(w->text, starts[i], w->cursor)) - 1;
-    struct du_rect r = {x, le_line_y(w, i), 1, le_pitch()};
-    return du_intersection(r, (struct du_rect){w->box.x + 1, w->box.y + 1, w->box.w - 2, w->box.h - 2});
+    int x = le_line_x(w, starts, i) + desk_text_measure_n(edit_font(w), w->text + starts[i], le_cells(w->text, starts[i], w->cursor)) - 1;
+    struct du_rect r = {x, le_line_y(w, i), 1, le_pitch(w)};
+    return du_intersection(r, (struct du_rect){w->box.x + 2, w->box.y + 2, w->box.w - 4, w->box.h - 4});
 }
 void du_edit_press_at(struct du_widget *w, int x, int y, int extend)
 {
     if (w->kind != DU_EDIT || w->wrap != DU_EDIT_LABEL_WRAP) { du_edit_press(w, x, extend); return; }
-    size_t starts[LE_LINES + 1]; unsigned n = le_break(w->text, le_room(w), starts);
+    size_t starts[LE_LINES + 1]; unsigned n = le_break(w, le_room(w), starts);
     le_scroll(w, starts, n);
-    int dy = y - (w->box.y + 2), line = (int)w->offset + (dy < 0 ? -1 : dy / le_pitch());
+    int dy = y - (w->box.y + le_top(w)), line = (int)w->offset + (dy < 0 ? -1 : dy / le_pitch(w));
     if (line < 0) line = 0;
     if (line >= (int)n) line = (int)n - 1;
     w->cursor = le_hit(w, starts, n, (unsigned)line, x);
@@ -881,21 +903,23 @@ void du_edit_press_at(struct du_widget *w, int x, int y, int extend)
 struct du_rect du_label_edit_fit(struct du_widget *w, struct du_rect label, int wrap_width, struct du_rect area)
 {
     struct du_rect old = w->box, b;
-    int font = desk_theme->font_ui, wide = desk_text_measure(font, "W"), pitch = le_pitch();
-    if (wide < 4) wide = 4;
     int mode = wrap_width > 0 ? DU_EDIT_LABEL_WRAP : DU_EDIT_LABEL;
     if (w->wrap != mode) w->offset = 0;
-    w->wrap = (uint8_t)mode;
+    w->wrap = (uint8_t)mode;   /* first: the label font applies to a label editor only */
+    int font = edit_font(w), wide = desk_text_measure(font, "W"), pitch = le_pitch(w);
+    if (wide < 4) wide = 4;
     if (mode == DU_EDIT_LABEL_WRAP) {
         int room = wrap_width;
         if (area.w > 0 && room > area.w - 2 * LE_INSET - LE_CARET) room = area.w - 2 * LE_INSET - LE_CARET;
         if (room < wide) room = wide;
-        size_t starts[LE_LINES + 1]; unsigned n = le_break(w->text, room, starts);
+        size_t starts[LE_LINES + 1]; unsigned n = le_break(w, room, starts);
         int widest = wide;   /* an empty or one-letter name keeps room for the caret */
-        for (unsigned i = 0; i < n; i++) { int lw = le_width(w->text, starts[i], starts[i + 1]); if (lw > widest) widest = lw; }
+        for (unsigned i = 0; i < n; i++) { int lw = le_width(w, starts[i], starts[i + 1]); if (lw > widest) widest = lw; }
         if (widest > room) widest = room;
-        b.w = widest + 2 * LE_INSET + LE_CARET; b.h = (int)n * pitch + 4;
-        b.x = label.x + label.w / 2 - b.w / 2; b.y = label.y - 1;
+        b.w = widest + 2 * LE_INSET + LE_CARET; b.h = le_top(w) + (int)n * pitch + 2;
+        /* The label's width parity: every centred line then starts on the label's own pixel column. */
+        if ((b.w ^ label.w) & 1) b.w++;
+        b.x = label.x + (label.w - b.w) / 2; b.y = label.y - 1;
     } else {
         /* One pixel left of the label rectangle: the frame starts just past the item's icon (Wine's left - 2
          * would cross the icon of a tree or a small-icon row by a pixel); the text keeps text_x's inset. */
@@ -921,6 +945,11 @@ struct du_rect du_label_edit_fit(struct du_widget *w, struct du_rect label, int 
     int x1 = old.x + old.w > b.x + b.w ? old.x + old.w : b.x + b.w, y1 = old.y + old.h > b.y + b.h ? old.y + old.h : b.y + b.h;
     return (struct du_rect){x0, y0, x1 - x0, y1 - y0};
 }
+void du_label_edit_font(struct du_widget *w, int font, int pitch, int text_top)
+{
+    if (!w) return;
+    w->big = font >= 0 ? font + 1 : 0; w->line = pitch > 0 ? pitch : 0; w->lo = text_top > 0 ? text_top : 0;
+}
 size_t du_label_edit_base(const char *name, int folder)
 {
     const char *dot = folder ? NULL : strrchr(name, '.');
@@ -929,29 +958,28 @@ size_t du_label_edit_base(const char *name, int folder)
 static void draw_edit_wrapped(struct du_canvas *c, struct du_widget *w, int focused)
 {
     struct du_rect b = w->box;
-    int pitch = le_pitch(), cap = DU_GLYPH_H;
+    int pitch = le_pitch(w), font = edit_font(w);
     du_fill(c, b, DU_WINDOW); du_outline(c, b, DU_INK);
-    size_t starts[LE_LINES + 1]; unsigned n = le_break(w->text, le_room(w), starts);
+    size_t starts[LE_LINES + 1]; unsigned n = le_break(w, le_room(w), starts);
     le_scroll(w, starts, n);
-    struct du_rect old = c->clip;
-    c->clip = du_intersection(old, (struct du_rect){b.x + 1, b.y + 1, b.w - 2, b.h - 2});
+    struct du_rect old = c->clip;   /* a pixel of ground inside the frame: a full-pitch selection or caret stops there */
+    c->clip = du_intersection(old, (struct du_rect){b.x + 2, b.y + 2, b.w - 4, b.h - 4});
     size_t lo = sel_lo(w), hi = sel_hi(w);
     uint32_t ink = w->disabled ? DU_GRAY : DU_INK;
     for (unsigned i = (unsigned)w->offset; i < n; i++) {
         int top = le_line_y(w, i);
         if (top >= b.y + b.h - 1) break;
         size_t a = starts[i], e = starts[i + 1], cells = le_cells(w->text, a, e);
-        int x = le_line_x(w, starts, i), ty = top + (pitch - cap) / 2;
-        du_text_n(c, x, ty, w->text + a, cells, ink);
+        int x = le_line_x(w, starts, i), ty = le_text_y(w, i);
+        du_text_font_n(c, font, x, ty, w->text + a, cells, ink);
         size_t s0 = lo > a ? lo : a, s1 = hi < e ? hi : e;
         if (focused && s1 > s0) {
-            int font = desk_theme->font_ui;
             int x0 = x + desk_text_measure_n(font, w->text + a, le_cells(w->text, a, s0));
             int x1 = x + desk_text_measure_n(font, w->text + a, le_cells(w->text, a, s1));
             struct du_rect r = {x0, top, x1 - x0, pitch};
             du_fill(c, r, DU_SELECT);
             struct du_rect keep = c->clip; c->clip = du_intersection(keep, r);
-            du_text_n(c, x, ty, w->text + a, cells, DU_SELECT_INK);
+            du_text_font_n(c, font, x, ty, w->text + a, cells, DU_SELECT_INK);
             c->clip = keep;
         }
     }
@@ -961,7 +989,7 @@ static void draw_edit_wrapped(struct du_canvas *c, struct du_widget *w, int focu
 static void draw_edit_visible(struct du_canvas *c, struct du_widget *w, int focused)
 {
     struct du_rect b = w->box;
-    int font = desk_theme->font_ui, label = w->kind == DU_EDIT && w->wrap;
+    int font = edit_font(w), cap = edit_cap(w), label = w->kind == DU_EDIT && w->wrap;
     if (label && w->wrap == DU_EDIT_LABEL_WRAP) { draw_edit_wrapped(c, w, focused); return; }
     if (label) { du_fill(c, b, DU_WINDOW); du_outline(c, b, DU_INK); }   /* fx-renameedit: the label editor's WS_BORDER */
     else if (w->def) { du_fill(c, b, DU_WINDOW); du_outline(c, b, DU_DARK); }
@@ -970,13 +998,17 @@ static void draw_edit_visible(struct du_canvas *c, struct du_widget *w, int focu
     struct du_rect old = c->clip;
     c->clip = du_intersection(old, (struct du_rect){b.x + 2, b.y + 2, b.w - 4, b.h - 4});
     if (w->icon) du_icon_blit(c, b.x + 4, b.y + (b.h - 16) / 2, w->icon, 16, DU_ICON_NORMAL);
-    int x = text_x(w), y = b.y + (b.h - DU_GLYPH_H) / 2, room = b.x + b.w - 4 - x;
+    int x = text_x(w), y = b.y + (b.h - cap) / 2, room = b.x + b.w - 4 - x;
     if (room < 4) room = 4;
     size_t cursor_chars = 0, chars = du_cells(w->text);
     for (size_t i = 0; i < w->cursor && w->text[i]; i = du_utf8_next(w->text, i)) cursor_chars++;
     if (cursor_chars < w->offset) w->offset = cursor_chars;
     while (w->offset < cursor_chars &&
            desk_text_measure_n(font, w->text + char_at(w->text, w->offset), cursor_chars - w->offset) > room - 1) w->offset++;
+    /* fx-renameedit round 2: a label editor scrolls back once the text before the caret fits again (a shortened
+     * name never leaves the box empty but for the caret). */
+    while (label && w->offset > 0 &&
+           desk_text_measure_n(font, w->text + char_at(w->text, w->offset - 1), chars - (w->offset - 1)) <= room - 1) w->offset--;
     if (w->offset > chars) w->offset = chars;
     size_t start = char_at(w->text, w->offset);
     size_t lo = 0, hi = 0, cells = 0;
@@ -987,20 +1019,20 @@ static void draw_edit_visible(struct du_canvas *c, struct du_widget *w, int focu
     if (sel_lo(w) >= strlen(w->text)) lo = cells;
     if (sel_hi(w) >= strlen(w->text)) hi = cells;
     uint32_t ink = w->disabled ? DU_GRAY : DU_INK;
-    du_text(c, x, y, w->text + start, ink);
+    du_text_font_n(c, font, x, y, w->text + start, (size_t)-1, ink);
     if (focused && hi > lo) {
         size_t a = lo > w->offset ? lo : w->offset;
         if (hi > a) {
             int x0 = x + desk_text_measure_n(font, w->text + start, a - w->offset);
             int x1 = x + desk_text_measure_n(font, w->text + start, hi - w->offset);
-            struct du_rect r = {x0, y - 3, x1 - x0, DU_GLYPH_H + 6};
+            struct du_rect r = {x0, y - 3, x1 - x0, cap + 6};
             du_fill(c, r, DU_SELECT);
             struct du_rect keep = c->clip; c->clip = du_intersection(keep, r);
-            du_text(c, x, y, w->text + start, DU_SELECT_INK);
+            du_text_font_n(c, font, x, y, w->text + start, (size_t)-1, DU_SELECT_INK);
             c->clip = keep;
         }
     }
-    if (focused && draw_caret_visible && w->cursor == w->anchor) du_vline(c, x + desk_text_measure_n(font, w->text + start, cursor_chars - w->offset) - 1, y - 3, DU_GLYPH_H + 6, DU_INK);
+    if (focused && draw_caret_visible && w->cursor == w->anchor) du_vline(c, x + desk_text_measure_n(font, w->text + start, cursor_chars - w->offset) - 1, y - 3, cap + 6, DU_INK);
     c->clip = old;
 }
 void du_draw_edit(struct du_canvas *c, struct du_widget *w, int focused)
@@ -1046,10 +1078,10 @@ static struct du_rect caret_rect(struct du_ui *u,int owned)
     for (size_t p=start;p<w->cursor && w->text[p];p=du_utf8_next(w->text,p)) chars++;
     char stars[DU_TEXT_MAX];const char *shown=w->text+start;
     if(w->secret) {memset(stars,'*',chars);stars[chars]=0;shown=stars;}
-    int x=text_x(w)+desk_text_measure_n(desk_theme->font_ui,shown,chars)-1;
-    int y=w->box.y+(w->box.h-DU_GLYPH_H)/2-3;
+    int x=text_x(w)+desk_text_measure_n(edit_font(w),shown,chars)-1, cap=edit_cap(w);
+    int y=w->box.y+(w->box.h-cap)/2-3;
     return du_intersection((struct du_rect){w->box.x+2,w->box.y+2,w->box.w-4-(w->kind==DU_COMBO ? 17 : 0),w->box.h-4},
-        (struct du_rect){x,y,1,DU_GLYPH_H+6});
+        (struct du_rect){x,y,1,cap+6});
 }
 
 struct du_rect du_active_text_caret(struct du_ui *u)
@@ -1718,13 +1750,14 @@ void du_scroll(struct du_ui *u, struct du_rect r, int dx, int dy)
  * the window (no window glue, or the desktop refused their windows). */
 static void draw_parents(struct du_ui *u)
 {
-    int focused=u->focused_window; struct du_rect clip=u->canvas.clip;
+    int focused=u->focused_window; unsigned flash=u->dialog_flash; struct du_rect clip=u->canvas.clip;
+    u->dialog_flash=0;   /* fx-nestdlg: only the current dialog flashes */
     for (unsigned k=0;k<u->dialog_depth;k++) {
         du_dialog_level_swap(u,k);
         u->focused_window=0; u->canvas.clip=clip; du_draw_dialog(u);
         du_dialog_level_swap(u,k);
     }
-    u->focused_window=focused; u->canvas.clip=clip;
+    u->focused_window=focused; u->dialog_flash=flash; u->canvas.clip=clip;
 }
 
 /* ---- fx-l10nfit: controls sized from their measured label ----

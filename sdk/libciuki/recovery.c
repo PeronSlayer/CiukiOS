@@ -36,6 +36,16 @@ int ciuki_recovery_enable(uint8_t classes)
     s.skipped = classes;
     return status_call(CIUKI_RECOVERY_ENABLE, &s);
 }
+/* fx-hangdiag: how the previous boot ended (abi.h CIUKI_RECOVERY_HANG). */
+int ciuki_hang_report(struct ciuki_hang_report *report)
+{
+    if (!report) { errno = EINVAL; return -1; }
+    memset(report, 0, sizeof(*report));
+    report->version = CIUKI_HANG_VERSION; report->size = sizeof(*report);
+    return call(CIUKI_RECOVERY_HANG, report, sizeof(*report));
+}
+/* fx-hangdiag2: call 99 HANG_PROVOKE, EDX = kind (abi.h). */
+int ciuki_hang_provoke(unsigned kind) { return call(CIUKI_RECOVERY_HANG_PROVOKE, 0, kind); }
 static int scandisk_call(uint32_t op, unsigned drive, uint32_t flags, struct ciuki_scandisk *out)
 {
     if (!out) { errno = EINVAL; return -1; }

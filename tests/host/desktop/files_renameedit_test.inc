@@ -63,6 +63,74 @@ static void rename_view(const char *tag, int command)
     activate(25); settle();
     #undef RENAME_FRAME
 }
+/* Round 2: the folder tree edits a folder's name in place, as Windows 98 Explorer (TVS_EDITLABELS): F2 on the
+ * selected folder, a slow second click on its name (after the double-click time; a double click does not edit),
+ * and Rename on another folder's context menu. The edited row's label is hidden, the whole name is selected,
+ * the box starts one pixel left of the label and stays inside the tree; Enter renames the folder on disk and
+ * the open folder follows it; Esc leaves it. */
+static int tree_row(const char *name)
+{ for (unsigned i=0;i<app.tree_count;i++) if (!strcmp(app.tree[i].name,name)) return (int)i; return -1; }
+static void tree_box_checks(int row, const char *what)
+{
+    struct du_widget *tree=widget(TREE), *edit=widget(109);
+    struct du_rect b=edit->box, body=du_list_body(tree), label=du_list_label(tree,(unsigned)row);
+    if (tree->tick!=row+1 || edit->hidden || !app.rename_tree) fprintf(stderr,"%s: tick %d row %d hidden %d\n",what,tree->tick,row,edit->hidden);
+    assert(app.rename_tree && app.rename_index==row && tree->tick==row+1 && !edit->hidden && edit->wrap==DU_EDIT_LABEL);
+    assert(!widget(LIST)->tick);
+    if (!(b.x>=body.x && b.y>=body.y && b.x+b.w<=body.x+body.w && b.y+b.h<=body.y+body.h))
+        fprintf(stderr,"%s: editor %d,%d %dx%d outside the tree %d,%d %dx%d\n",what,b.x,b.y,b.w,b.h,body.x,body.y,body.w,body.h);
+    assert(b.x>=body.x && b.y>=body.y && b.x+b.w<=body.x+body.w && b.y+b.h<=body.y+body.h);
+    assert(b.x==label.x-1 && b.y<=label.y && b.y+b.h>=label.y+label.h);
+}
+static void slow_click(struct du_rect label)
+{
+    click(label.x+label.w/2,label.y+label.h/2); settle();
+    clock_ns+=(uint64_t)ui.input_double_ms*1000000ull+1000000ull; du_tick(&ui,clock_ns); settle();
+}
+static void rename_tree(const char *tag)
+{
+    char name[96];
+    #define TREE_FRAME(step) do { snprintf(name,sizeof(name),"files-rename-%s-tree-%s",tag,step); frame(name); } while (0)
+    struct du_widget *tree=widget(TREE), *edit=widget(109);
+    fake_create("/Documents/Old letters",FM_DIR); activate(REFRESH); settle();   /* after the list views: their frames keep their pins */
+    int row=tree_row("Games"); assert(row>=0);
+    struct du_rect label=du_list_label(tree,(unsigned)row);
+    click(label.x+label.w/2,label.y+label.h/2); settle();   /* a first click selects and opens the folder */
+    assert(!strcmp(app.model.path,"/Documents/Games") && app.rename_index<0);
+    clock_ns+=2000000000ull; du_tick(&ui,clock_ns); settle(); assert(app.rename_index<0);   /* no edit without a second click */
+    key(DU_KEY_F2); settle(); row=tree_row("Games");
+    assert(edit->anchor==0 && edit->cursor==strlen("Games"));   /* a folder: the whole name */
+    tree_box_checks(row,"tree begin"); TREE_FRAME("01-begin");
+    rename_text("Giochi e passatempi della domenica"); tree_box_checks(row,"tree typed"); TREE_FRAME("02-typed");
+    for (int i=0;i<20;i++) key(DU_KEY_BACKSPACE);
+    tree_box_checks(row,"tree deleted"); TREE_FRAME("03-deleted");
+    rename_text(" sì"); key(DU_KEY_ENTER); settle();
+    assert(app.rename_index<0 && !app.rename_tree && !tree->tick && edit->hidden);
+    assert(fake_lookup("/Documents/Giochi e passa sì")>=0 && fake_lookup("/Documents/Games")<0);
+    assert(!strcmp(app.model.path,"/Documents/Giochi e passa sì"));   /* the open folder follows its new name */
+    row=tree_row("Giochi e passa sì"); assert(row>=0 && (unsigned)row==tree->active); TREE_FRAME("04-committed");
+    /* A slow second click on the selected folder's name edits it; Esc leaves the name. */
+    label=du_list_label(tree,(unsigned)row); slow_click(label);
+    tree_box_checks(row,"tree slow click"); TREE_FRAME("05-slow-click");
+    key(DU_KEY_ESC); settle(); assert(app.rename_index<0 && !tree->tick && fake_lookup("/Documents/Giochi e passa sì")>=0);
+    assert(du_focused(&ui)==TREE); TREE_FRAME("06-cancelled");
+    /* A double click toggles the folder and never edits it. */
+    click(label.x+label.w/2,label.y+label.h/2); click(label.x+label.w/2,label.y+label.h/2); settle();
+    clock_ns+=2000000000ull; du_tick(&ui,clock_ns); settle(); assert(app.rename_index<0 && !tree->tick);
+    /* Rename on another folder's context menu edits that folder in the tree. */
+    int other=tree_row("Old letters"); assert(other>=0 && (unsigned)other!=tree->active);
+    struct du_rect r=du_list_label(tree,(unsigned)other);
+    motion(r.x+r.w/2,r.y+r.h/2); event(CIUKI_INPUT_BUTTON,2,1,0); event(CIUKI_INPUT_BUTTON,2,0,0); settle();
+    assert(ui.popup); key(DU_KEY_ESC); assert(!ui.popup);   /* the menu closes as its Rename item is chosen */
+    activate(846 /* C_TREE_RENAME */); settle(); other=tree_row("Old letters");
+    assert(!strcmp(app.rename_path,"/Documents/Old letters")); tree_box_checks(other,"tree context"); TREE_FRAME("07-context");
+    rename_text("Letters"); key(DU_KEY_ENTER); settle();
+    assert(fake_lookup("/Documents/Letters")>=0 && fake_lookup("/Documents/Old letters")<0 && app.rename_index<0);
+    assert(!fake_vfs.rename(fake_vfs.ctx,"/Documents/Letters","/Documents/Old letters"));
+    assert(!fake_vfs.rename(fake_vfs.ctx,"/Documents/Giochi e passa sì","/Documents/Games"));
+    files_navigate(&app,"/Documents"); settle();
+    #undef TREE_FRAME
+}
 static void renameedit_files_tests(void)
 {
     static const struct { const char *tag, *theme; } looks[]={{"ciuki-blue","Ciuki Blue"},{"hc-black","High Contrast Black"}};
@@ -74,8 +142,9 @@ static void renameedit_files_tests(void)
         start("/Documents");
         static const struct { const char *tag; int command; } views[]={{"icons",18},{"thumbnails",373},{"small",372},{"list",19},{"details",20}};
         for (unsigned v=0;v<5;v++) { char tag[64]; snprintf(tag,sizeof(tag),"%s-%s",looks[t].tag,views[v].tag); rename_view(tag,views[v].command); }
+        rename_tree(looks[t].tag);
         files_destroy(&app); fake_assert_clean();
     }
     assert(!desk_theme_use("Ciuki Blue"));
-    puts("PASS fx-renameedit Files: inline rename in Large Icons, Thumbnails, Small Icons, List and Details (label hidden, base name selected, box sized to the text, wrapped and centred in icon views, inside the list, no stale pixels)");
+    puts("PASS fx-renameedit Files: inline rename in Large Icons, Thumbnails, Small Icons, List and Details (label hidden, base name selected, box sized to the text, wrapped and centred in icon views, inside the list, no stale pixels); folder tree: F2, slow second click, context Rename, Enter renames and the open folder follows, Esc, a double click does not edit");
 }

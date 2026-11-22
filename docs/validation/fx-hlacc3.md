@@ -53,7 +53,7 @@ process exit). Reads stay allowed.
 - `src/kernel/proc/posixpath.c`: `px_share_locked` (Win32 DeleteFile, MoveFile,
   CreateFile for writing, native unlink/rename/open), `px_legacy_share` (legacy
   table opens for writing: DOS and Win16 DOS3Call) and `px_legacy_busy` (legacy
-  delete and rename, live update) refuse a mapped file: Win32 error 32, DOS
+  delete and rename, live update) refuse a mapped file: Win32 error 32 (5 since round 2), DOS
   -FS_EBUSY/-FS_EACCES, native EACCES.
 
 Decisions:
@@ -66,7 +66,7 @@ Decisions:
 - Win32 DeleteFile of a mapped file returns ERROR_SHARING_VIOLATION (32), the
   code CiukiOS already returns for every share conflict; NT returns
   ERROR_ACCESS_DENIED for a running image. Callers that retry (as `_ISDEL`
-  does) treat both as failure.
+  does) treat both as failure. (Superseded in round 2: ERROR_ACCESS_DENIED.)
 
 ## Start-menu locations
 
@@ -121,3 +121,235 @@ appears without a new logon. No change was needed there.
   already implemented by `apps/w32srv/progman.c`; not used by this engine on a
   version 4 system).
 - PKWARE DCL decoding: zlib 1.3.1 contrib/blast (as `sdk/win32/is5boot`).
+
+## Round 2 (2026-11-22): launcher New Game, final-disk check, error codes, `_ISDEL` pacing
+
+Lead decisions after round 1 and acc-hl-play 802cca85 (directive section
+"Lead decisions on round 1 and QEMU evidence").
+
+### What hl.exe does after the key prompt (802cca85 serial, hl.exe resources)
+
+- Key dialog #194 closes with OK; `CiukiAVIWindow` plays `valve.avi`; the
+  launcher (dialog #144, DIALOGEX of class `HalfLifeLauncher`, an MFC
+  CDialog in a 640x480x16 DirectDraw lease) creates the engine's
+  `Half-Life` window hidden (hwnd 1061), shows its owner-drawn buttons
+  (`[win32] window ... title="&New Game" class="Button"`, `ownerdraw ...
+  id=1016 ... at=50,180`) and logs its own `api=CreateDialog
+  title="Half-Life" ... result=pending` record. Nothing else happens until
+  the user chooses: the engine window is shown only after New Game.
+- Labels are drawn from `hl_res.dll` strings (Italian: 256 `&Nuovo Gioco`,
+  275-277 `&Facile`/`&Medio`/`&Difficile`); the window texts stay those of
+  the templates (`&New Game`, `&Easy`, `&Medium`, `&Difficult`, `&Quit`).
+- New Game opens dialog #199 (`&Easy` 26, `&Medium` 32, `&Difficult` 1157,
+  `&Cancel` 2), created as an MFC modal dialog (hl.exe imports
+  `CreateDialogIndirectParamA` only, so the record says `CreateDialog`).
+- hl.exe's loop calls `IsDialogMessageA` (MFC `CWnd::IsDialogMessage`,
+  0x4926d8, from `PreTranslateInput`). The dialog manager selects a button
+  by its mnemonic with or without Alt and sends it `BM_CLICK`; Enter sends
+  IDOK or the default button (Microsoft Learn, "Dialog Box Programming
+  Considerations",
+  https://learn.microsoft.com/windows/win32/dlgbox/dlgbox-programming-considerations).
+  Owner-drawn buttons answer `WM_GETDLGCODE` with `DLGC_BUTTON` (Wine 10.0
+  `dlls/user32/button.c`; CiukiOS `sdk/win32/user32/controls.c`), so `N`
+  presses New Game. Enter would press IDOK, the launcher's `&Quit` (id 1).
+  `M` is Medium's mnemonic in both languages.
+
+acc-hl-gl and acc-hl-play: `hl-menu-ready` waits for the three launcher
+records (capturing the launcher's hwnd), takes the menu screendump and
+presses `N`; `hl-newgame` waits for the `&Medium` button and the skill
+dialog's record (fallback Alt+N, recorded as `fallback_used`; the launcher's
+result record or hl.exe's exit fails it) and presses `M`; `hl-skill-done`
+waits for the skill dialog's result (Cancel, 2, fails); then `hl-window`
+(the engine window show), a diagnostic `hl-game-screen` and `hl-records`.
+The old `hl-launcher-menu`/`hl-newgame` (Enter) steps are gone.
+
+### Disk check of a base-image case
+
+802cca85 reported `hl.exe=missing, hw.dll=missing, menu links 0`. The runner
+did read the image the case ran on (`run_case` receives the base image; the
+overlay's backing file is that image), but the check is a delta: files and
+links already on the base image are not in it. A case with `base_image` now
+asks the inventory for the state of its final C: (`win32_inventory.probe`
+`state`: the named files with size and SHA-256, every Start-menu link with
+its target) and `acceptance.final_disk_check` judges that, naming each row's
+origin (`base` or `run`); the summary says `(final disk of the base image)`.
+A link in another format does not count there (on a whole disk it names no
+program). `link_target` also reads CIUKLNK4 links (the identity-bearing form
+`IPersistFile::Save` writes for an existing target, `sdk/win32/shell/link.c`),
+which were reported as foreign, and accepts show values 1, 3 and 7
+(`apps/desktop/shell_link.h desk_launch_valid`). A base-image case may not use
+`disk.installed` (a count of added files).
+
+### Error codes of a running image (lead decision, item 3)
+
+Win32 DeleteFile, MoveFile (source) and a CreateFile with write or delete
+access of a mapped EXE/DLL return ERROR_ACCESS_DENIED (5); a conflicting
+handle's share mode still returns ERROR_SHARING_VIOLATION (32)
+(`px_image_in_use_locked`, `src/kernel/proc/win32/files.c`). DOS/Win16 and
+native answers are unchanged (round 1). For the record, the NT FAT driver
+(Microsoft Windows-driver-samples `filesys/fastfat`) answers a write-data
+open of a mapped image with STATUS_SHARING_VIOLATION (`create.c`
+FatOpenExistingFcb: `DeleteOnClose ? STATUS_CANNOT_DELETE :
+STATUS_SHARING_VIOLATION`), a delete with STATUS_CANNOT_DELETE
+(`fileinfo.c` FatSetDispositionInfo, "Cannot delete user mapped image",
+Win32 5), and refuses a rename only when the mapped file is the replaced
+target (FatSetRenameInfo); see the report's decisions.
+
+### `_ISDEL.EXE` retry pacing (item 5)
+
+`_ISDEL.EXE` (8704 bytes, NE, KERNEL/USER only) creates its window, calls
+`SetTimer(hwnd, 1400, 3000, NULL)` on WM_CREATE and works only on WM_TIMER:
+each tick checks `c:\stopthis.now`, `_delis43.ini`, creates and later
+deletes its marker `_INS33IS._MP`, and for `[file0]..[file19]` tests the
+cached `main` file (OF_EXIST twice, then `OpenFile(OF_SHARE_EXCLUSIVE |
+OF_WRITE)`; a refused open is "busy"). The `alt<n>` files are deleted only
+once `main` is gone. Between ticks it sleeps in `GetMessage` (it imports no
+PeekMessage). On the production Win16 host model (scratch run, engine on a
+read-only medium so its write open is refused, as the kernel now refuses
+it): 4893 attempts in 20 s of host time, every one exactly 3000 ms apart on
+the USER model's clock (which jumps to the next timer deadline while the
+task waits), 2487-2520 x86 instructions and 64 OpenFile, 42 SetErrorMode,
+20 wsprintf and one `_lclose` per attempt; the alt DLLs stayed. Round 1's
+"46 a second" was host time on that jumping clock, not guest time. On the
+T23 that is one attempt every 3 s: about 70 file-name calls plus one
+create/delete of a 0-byte file; at well under 50 us per cached call that is
+a few milliseconds every 3 s, about 0.1 % CPU (under 0.5 % even at 200 us a
+call). Windows 98 runs the same loop with the same timer.
+
+## Round 3 (2026-11-22): Half-Life's CD check, fastfat codes for running images
+
+Lead decisions after round 2 and acc-hl-play 9850381e (directive section
+"Lead decisions on round 2 and QEMU evidence").
+
+### Codes of a running EXE or loaded DLL (lead decision: follow fastfat)
+
+The NT FAT driver (Microsoft Windows-driver-samples `filesys/fastfat`)
+answers three cases differently, and every CiukiOS frontend now follows it.
+
+| Request | Win32 | DOS / Win16 (legacy table) | Native |
+| --- | --- | --- | --- |
+| Delete (`fileinfo.c` FatSetDispositionInfo, STATUS_CANNOT_DELETE) | 5 | 5 (`-FS_EACCES`) | EACCES |
+| Open for writing or DELETE access (`create.c` FatOpenExistingFcb, STATUS_SHARING_VIOLATION) | 32 | 32 (`-FS_EBUSY`) | EACCES |
+| Open with FILE_FLAG_DELETE_ON_CLOSE (same, STATUS_CANNOT_DELETE) | 5 | — | — |
+| Rename of the running image itself (`fileinfo.c` FatSetRenameInfo) | allowed | allowed | allowed |
+| Rename replacing a running image | — (MoveFile refuses an existing target with 183; Windows 98 has no MoveFileEx) | — (DOS rename refuses an existing target) | EACCES |
+
+- `px_share_locked` takes `PX_SHARE_RENAME_SOURCE`, and the legacy table asks
+  `px_legacy_image` apart from `px_legacy_busy` (`posixpath.c`, `vfs.c`,
+  `mount.c`).
+- A rename moves the directory entry, not the data. `w32_image_entry_mapped`
+  (`imagecache.c`) therefore matches a non-empty file by its first cluster on
+  its volume, so a renamed engine stays protected under its new name. FAT has
+  no hard links, so a first cluster names one file.
+- A DELETE-access open without delete-on-close is refused with 32. fastfat
+  allows it and refuses the later delete. Windows 98 has no handle-based
+  delete for a program to reach this way.
+- Tests: `tests/host/fs/is5hl_paths.c` (fails on the round-2 code, first at
+  the write open expecting 32) and `tests/host/win32/kernel_core_test.c`
+  (production `w32_image_entry_mapped` across a rename).
+
+### How the 1998 launcher decides that its CD is present
+
+Source: hl.exe from the converted image, disassembled locally under the
+ignored `build/hlimg/x` and deleted afterwards. The check list is read from
+the disc. No binary or list content is tracked.
+
+1. After the skill choice the launcher calls its CD check before it loads the
+   engine DLL. It retries up to three times, opening its "insert the
+   Half-Life CD" dialog (string 340, `&Ok`/`&Cancel`) after each failure, then
+   gives up with string 338.
+2. It walks `GetLogicalDriveStrings`. For each `GetDriveType == DRIVE_CDROM`
+   root it requires all of the following:
+   - `GetDiskFreeSpace` with 0 free clusters and enough total bytes;
+   - a failing `CreateFile(<root>\n5.tmp, GENERIC_WRITE, CREATE_ALWAYS)`;
+   - a root `valve.ico` of the expected size.
+3. On that drive it reads a check list from a file of the disc. The list has
+   three kinds of entries:
+   - the free-space and write test again;
+   - files that must open with `GENERIC_READ`, `OPEN_EXISTING` and
+     `FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING | FILE_ATTRIBUTE_READONLY`,
+     by lower-case relative path, with an exact `GetFileSize`;
+   - audio tracks with an exact length.
+4. For the audio tracks it opens MCI `cdaudio` (`MCI_OPEN_TYPE |
+   MCI_OPEN_SHAREABLE`), sets `MCI_FORMAT_TMSF`, and asks `MCI_STATUS_READY`
+   and `MCI_STATUS_NUMBER_OF_TRACKS`. For tracks 1 to count-1 it asks
+   `MCI_CDA_STATUS_TYPE_TRACK`, and only an exact `MCI_CDA_TRACK_AUDIO` makes
+   it ask `MCI_STATUS_LENGTH` (MSF). A listed track whose length differs
+   fails the check.
+
+### Why 9850381e failed, and what the T23 shows
+
+- The medium `build/lead-scratch/private-hl/hl.iso` (xorriso rebuild from a
+  file tree, 189 823 sectors, 30 root entries, data only) carries a list
+  with 13 file entries and 26 audio-track entries (tracks 2-27, about 36.5
+  minutes of audio).
+  - Every file entry matches the image.
+  - QEMU's ide-cd reports one data track whatever the image holds (QEMU
+    `hw/block/cdrom.c` `cdrom_read_toc`: track 1, control 0x14, then the
+    lead-out). So the launcher queries no track, and every audio entry fails.
+- The CD dialog in 9850381e (line 2383) is that refusal. The kernel mounted
+  D:, and the file API answered as Windows 98 does.
+- The owner's physical disc read on the T23 is a different medium:
+  - single data track, 317 926 sectors (TOC 20 bytes; PVD volume space
+    317 926), 22 root entries;
+    `legacy/local/physical/hl-upd6-1650.log` and `t23-20261122/BOOT*.LOG`.
+  - In hl-upd6-1650 the launcher passed its check after the skill choice. It
+    did about 15 opens and 14 size queries on D:, opened no CD dialog, loaded
+    `sw.dll`, showed the engine window and ran in game.
+  - That disc's list therefore needs no audio track, and hl.iso is not an
+    image of it.
+- QEMU cannot present audio tracks at all. The repository already records
+  "standard QEMU ide-cd unsupported" for mixed-mode media
+  (`scripts/test/cdaudio_fixtures.py`).
+
+### CiukiOS conformance (host tests that replay the launcher's calls)
+
+- `tests/host/win32/media/hlcd_test.c`: the production MCI CD driver.
+  - Data-only TOC: one track, no audio entry.
+  - Mixed 28-track TOC: track 1 `MCI_CDA_TRACK_OTHER`, tracks 2-27
+    `MCI_CDA_TRACK_AUDIO`, each length exactly the packed MSF of its TOC
+    difference.
+  - The answers match Microsoft's MCI_STATUS contract and Wine's
+    `dlls/mcicda/mcicda.c` (`MCICDA_Status`: length in MSF under TMSF, type
+    from control bit 2) and `dlls/winmm/mci.c` (`MCI_CleanUp`: a resource
+    value reduced to its low word).
+- `tests/host/fs/is5hl_paths.c` `halflife_cd_check`: an authored Joliet disc
+  as D: through the production ISO 9660 driver and Win32 frontend. It checks:
+  - DRIVE_CDROM, CDFS, 0 free bytes, total bytes = the image size;
+  - the write probe refused;
+  - lower-case paths of mixed-case entries open with the launcher's flags,
+    with exact sizes.
+- One difference from Windows was found and fixed. Windows reports the last
+  track's length, and the whole disc's, one frame shorter than the TOC
+  difference (Wine `MCICDA_Status`, "Verified on Win95OSR2", CDDB HOWTO).
+  `sdk/win32/audio/mcicd.c` now does the same. Half-Life never asks the last
+  track, but CD-identity and copy checks of other programs do.
+
+### Acceptance steps after the skill choice
+
+- `hl-cd-check` (new, required, 120 s):
+  - passes on `[win32] demand pid=<hl> op=library dll=(hw|sw).dll symbol=-
+    ok=1` (the engine DLL load after a passed check, hl-upd6-1650) and
+    captures `engine`;
+  - fails at once on the CD dialog's `&Ok` button show, or on hl.exe's crash
+    or exit.
+- `hl-window`, `hl-game-screen` and `hl-records` also require
+  `hl-cd-check`.
+- The new figure `hl-engine-dll` records which engine DLL loaded: hw.dll
+  means OpenGL, the requirement checked by the gl-provider assertion.
+- The disc of acc-hl-gl and acc-hl-play can be replaced at run time with
+  `$CIUKI_ACC_HL_CD`, under the same `legacy/local/` or `build/lead-scratch/`
+  rule. The manifest records the image used and its SHA-256.
+
+### Sources (round 3)
+
+- Microsoft Windows-driver-samples, `filesys/fastfat/create.c`
+  (FatOpenExistingFcb), `fileinfo.c` (FatSetDispositionInfo,
+  FatSetRenameInfo): https://github.com/microsoft/Windows-driver-samples/tree/main/filesys/fastfat
+- QEMU `hw/block/cdrom.c`: https://gitlab.com/qemu-project/qemu/-/raw/master/hw/block/cdrom.c
+- Wine `dlls/mcicda/mcicda.c`: https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/mcicda/mcicda.c
+- Wine `dlls/winmm/mci.c`: https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/winmm/mci.c
+- Microsoft Learn, MCI_STATUS command:
+  https://learn.microsoft.com/windows/win32/multimedia/mci-status
+- MMC-3 r10g 5.23 READ TOC/PMA/ATIP (already cited by
+  `src/kernel/drivers/optical_cd.c`).

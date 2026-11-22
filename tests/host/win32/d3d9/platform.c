@@ -9,6 +9,10 @@ extern void *WINAPI d3d8_native_Direct3DCreate8(UINT);
 extern void *WINAPI d3d9_native_Direct3DCreate9(UINT);
 #include <ddraw.h>
 extern HRESULT WINAPI ddraw_native_DirectDrawCreateEx(GUID *, void **, REFIID, IUnknown *);
+extern HRESULT WINAPI ddraw_native_DirectDrawCreate(GUID *, IDirectDraw **, IUnknown *);
+extern HRESULT WINAPI ddraw_native_DirectDrawEnumerateA(LPDDENUMCALLBACKA, void *);
+extern HRESULT WINAPI ddraw_native_DirectDrawEnumerateExA(LPDDENUMCALLBACKEXA, void *, DWORD);
+extern HRESULT WINAPI ddraw_native_DirectDrawCreateClipper(DWORD, IDirectDrawClipper **, IUnknown *);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,14 +40,50 @@ HANDLE WINAPI GetStdHandle(DWORD which) { (void)which; return (HANDLE)1; }
 BOOL WINAPI d3d_native_WriteFile(HANDLE h, const void *data, DWORD n, DWORD *written, OVERLAPPED *o)
 { (void)h; (void)o; *written = fwrite(data, 1, n, stdout); return *written == n; }
 void WINAPI d3d_native_ExitProcess(UINT code) { exit(code); }
-HMODULE WINAPI d3d_native_LoadLibraryA(const char *name) { (void)name; return (HMODULE)1; }
+/* fx-d3dsav --gl-refused: the GL provider offers no nominated driver
+ * (opengl32 gl_caps_context absent), LoadLibraryA("ddraw.dll") is the
+ * authored DirectDraw (module 2, stub entry points counting their calls) and
+ * ntdll's w32_diag records Wine's choice. */
+int d3d_gl_refused;
+#define gl_refused d3d_gl_refused
+static unsigned authored_calls[5];
+static char fallback_records[256];
+#define AUTHORED_DDRAW ((HMODULE)2)
+#define AUTHORED_RESULT ((HRESULT)0x887600aa) /* distinct from every Wine result */
+static HRESULT WINAPI authored_create(GUID *g, IDirectDraw **out, IUnknown *o)
+{ (void)g;(void)o;authored_calls[0]++;*out=NULL;return AUTHORED_RESULT; }
+static HRESULT WINAPI authored_create_ex(GUID *g, void **out, REFIID iid, IUnknown *o)
+{ (void)g;(void)o;assert(IsEqualGUID(iid,&IID_IDirectDraw7));authored_calls[1]++;*out=NULL;return AUTHORED_RESULT; }
+static HRESULT WINAPI authored_enumerate(LPDDENUMCALLBACKA cb, void *c)
+{ (void)cb;(void)c;authored_calls[2]++;return AUTHORED_RESULT; }
+static HRESULT WINAPI authored_enumerate_ex(LPDDENUMCALLBACKEXA cb, void *c, DWORD f)
+{ (void)cb;(void)c;assert(f==DDENUM_ATTACHEDSECONDARYDEVICES);authored_calls[3]++;return AUTHORED_RESULT; }
+static HRESULT WINAPI authored_clipper(DWORD f, IDirectDrawClipper **out, IUnknown *o)
+{ (void)f;(void)o;authored_calls[4]++;*out=NULL;return AUTHORED_RESULT; }
+static void __cdecl fallback_diag(const char *event, const char *module, const char *detail)
+{
+    size_t n=strlen(fallback_records);
+    snprintf(fallback_records+n,sizeof(fallback_records)-n,"%s %s %s;",event,module,detail);
+}
+HMODULE WINAPI d3d_native_LoadLibraryA(const char *name)
+{ return gl_refused && !strcasecmp(name,"ddraw.dll") ? AUTHORED_DDRAW : (HMODULE)1; }
 HMODULE WINAPI d3d_native_LoadLibraryW(const WCHAR *name) { (void)name; return (HMODULE)1; }
 HMODULE WINAPI d3d_native_GetModuleHandleA(const char *name) { (void)name; return (HMODULE)1; }
 HMODULE WINAPI d3d_native_GetModuleHandleW(const WCHAR *name) { (void)name; return (HMODULE)1; }
 BOOL WINAPI d3d_native_FreeLibrary(HMODULE module) { (void)module; return TRUE; }
 FARPROC WINAPI d3d_native_GetProcAddress(HMODULE module, const char *name)
 {
-    (void)module;
+    if (module == AUTHORED_DDRAW)
+    {
+        if (!strcmp(name, "DirectDrawCreate")) return (FARPROC)authored_create;
+        if (!strcmp(name, "DirectDrawCreateEx")) return (FARPROC)authored_create_ex;
+        if (!strcmp(name, "DirectDrawEnumerateA")) return (FARPROC)authored_enumerate;
+        if (!strcmp(name, "DirectDrawEnumerateExA")) return (FARPROC)authored_enumerate_ex;
+        if (!strcmp(name, "DirectDrawCreateClipper")) return (FARPROC)authored_clipper;
+        return NULL;
+    }
+    if (gl_refused && !strcmp(name, "gl_caps_context")) return NULL;
+    if (gl_refused && !strcmp(name, "w32_diag")) return (FARPROC)fallback_diag;
     if (!strcmp(name, "Direct3DCreate8")) return (FARPROC)d3d8_native_Direct3DCreate8;
     if (!strcmp(name, "Direct3DCreate9")) return (FARPROC)d3d9_native_Direct3DCreate9;
     if (!strcmp(name, "DirectDrawCreateEx")) return (FARPROC)ddraw_native_DirectDrawCreateEx;
@@ -257,6 +297,24 @@ extern void scene7(void),scene8(void),scene9(void);
 extern void scene6(void); /* fx-d3dhl: Half-Life-class DirectX 6 sequence */
 extern void scene5(void); /* fx-d3dhl: its software renderer under the same DirectDraw */
 extern unsigned d3d_native_driver(void);
+/* fx-d3dsav: Wine's DirectDraw when the GL provider refuses WineD3D (the
+ * platform patch, dlls/ddraw/main.c ddraw_ciuki_authored): every DirectDraw
+ * entry point goes to the authored DirectDraw, decided once with one record;
+ * Wine's d3d8/d3d9 keep their upstream answer (no Direct3D object). */
+static void gl_refused_check(void) {
+    void *object=(void *)1;IDirectDraw *legacy=(IDirectDraw *)1;IDirectDrawClipper *clipper=(IDirectDrawClipper *)1;
+    assert(ddraw_native_DirectDrawEnumerateA((LPDDENUMCALLBACKA)1,NULL)==AUTHORED_RESULT);
+    assert(ddraw_native_DirectDrawEnumerateExA((LPDDENUMCALLBACKEXA)1,NULL,DDENUM_ATTACHEDSECONDARYDEVICES)==AUTHORED_RESULT);
+    assert(ddraw_native_DirectDrawCreateEx(NULL,&object,&IID_IDirectDraw7,NULL)==AUTHORED_RESULT && !object);
+    assert(ddraw_native_DirectDrawCreate(NULL,&legacy,NULL)==AUTHORED_RESULT && !legacy);
+    assert(ddraw_native_DirectDrawCreateClipper(0,&clipper,NULL)==AUTHORED_RESULT && !clipper);
+    for(unsigned i=0;i<5;i++)assert(authored_calls[i]==1);
+    printf("FALLBACK records: %s\n",fallback_records);
+    assert(!strcmp(fallback_records,"load wineddraw.dll direct3d:authored-fallback-gl-refused;"));
+    assert(!d3d8_native_Direct3DCreate8(220) && !d3d9_native_Direct3DCreate9(32));
+    printf("PASS fx-d3dsav GL provider refused: DirectDrawEnumerateA/ExA, DirectDrawCreate/Ex and "
+           "DirectDrawCreateClipper reach the authored DirectDraw, one record, no Direct3D8/9 object\n");
+}
 int main(int argc,char **argv) {
     assert(argc>=2);int version=atoi(argv[1]);setbuf(stdout,NULL);
     for(int i=2;i<argc;i++) {
@@ -266,6 +324,7 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--xyz"))d3d_xyz=1;
         else if(!strcmp(argv[i],"--readback"))d3d_readback=1;
         else if(!strcmp(argv[i],"--unbound-flip"))d3d_unbound_flip=1;
+        else if(!strcmp(argv[i],"--gl-refused"))gl_refused=1;
         else if(!strncmp(argv[i],"--texture=",10))d3d_texture_format=strtoul(argv[i]+10,NULL,0);
         else if(!strncmp(argv[i],"--depth=",8))d3d_depth_format=strtoul(argv[i]+8,NULL,0);
         else if(!strncmp(argv[i],"--mode=",7)) {
@@ -285,7 +344,8 @@ int main(int argc,char **argv) {
     d3d_native_surface_open(1);
     /* Only the Savage boundary models other modes (its kernel layout rule). */
     assert((d3d_mode_w==320 && d3d_mode_h==240) || d3d_native_driver()==1);
-    if(version==5)scene5();else if(version==6)scene6();else if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}
+    if(gl_refused)gl_refused_check();
+    else if(version==5)scene5();else if(version==6)scene6();else if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}
     d3d_native_surface_close(1);
     for(unsigned i=0;i<ARRAY_SIZE(locks);i++)if(locks[i].key)DeleteCriticalSection((void *)locks[i].key);
     return 0;

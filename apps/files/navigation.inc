@@ -286,7 +286,7 @@ int fm_positions_load(const struct fm_vfs *f,struct fm_position_cache *cache,con
         r=pos_read(f,&text,&used); if (r) return r;
         if (cache) { free(cache->text); *cache=(struct fm_position_cache){text,used,meta.size,meta.ino,meta.modified}; }
     }
-    const char *p=text+9; int in=0; unsigned applied=0;
+    const char *p=text+9; int in=0, indexed=0; unsigned applied=0; struct fm_name_index names={0};
     while (*p) {
         const char *e=strchr(p,'\n'); size_t n=e ? (size_t)(e-p) : strlen(p);
         if (n>=2 && p[0]=='F' && p[1]=='\t') { if (in) break; in=pos_folder_line(p,n,folder); }
@@ -297,7 +297,11 @@ int fm_positions_load(const struct fm_vfs *f,struct fm_position_cache *cache,con
                 memcpy(line,p,n); line[n]=0;
                 if (sscanf(line,"%u\t%d\t%d\t%d\t%d\t%n",&flags,&x,&y,&sx,&sy,&consumed)==5 && consumed>0) {
                     const char *name=line+consumed;
-                    for (unsigned i=0;i<count;i++) if (!strcmp(entries[i].name,name)) {
+                    /* fx-bigfolders: one name index for the folder's saved positions (a scan of every entry per saved
+                     * position was 2.5 x 10^9 comparisons for a lined-up folder of 50,000 icons) */
+                    if (!indexed) indexed=fm_name_index_build(&names,entries,count) ? -1 : 1;
+                    int at=indexed>0 ? fm_name_index_find(&names,entries,name) : -1;
+                    for (unsigned i=at>=0 ? (unsigned)at : indexed>0 ? count : 0;i<count;i++) if (!strcmp(entries[i].name,name)) {
                         if ((flags&FM_POSITION_LARGE) && x>=0 && y>=0 && x<=65536 && y<=65536) { entries[i].icon_x=x; entries[i].icon_y=y; entries[i].icon_placed=1; }
                         if ((flags&FM_POSITION_SMALL) && sx>=0 && sy>=0 && sx<=65536 && sy<=65536) { entries[i].small_x=sx; entries[i].small_y=sy; entries[i].small_placed=1; }
                         applied++; break;
@@ -307,6 +311,7 @@ int fm_positions_load(const struct fm_vfs *f,struct fm_position_cache *cache,con
         }
         p=e ? e+1 : p+n;
     }
+    fm_name_index_free(&names);
     if (!cache) free(text);
     return (int)applied;
 }

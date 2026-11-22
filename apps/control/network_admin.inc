@@ -12,7 +12,7 @@ static int np_wins_accept(struct du_ui *ui,int button,void *ctx)
 {
     if(button==1)return 0;struct cp_app *a=ctx;struct ciuki_network_admin2 next=a->np_record;
     next.head.wins_mode=ui->dialog.items[4].value ? 0u : ui->dialog.items[5].value ? 1u : 2u;
-    if(!network_parse(ui->dialog.items[7].text,&next.head.wins[0]) || !network_parse(ui->dialog.items[8].text,&next.head.wins[1]) || strlen(ui->dialog.items[9].text)>=sizeof(next.head.scope)) {du_set_text(&ui->dialog.items[10],_("Enter valid WINS addresses and a scope of at most 63 characters."));return 1;}
+    if(!network_parse(ui->dialog.items[7].text,&next.head.wins[0]) || !network_parse(ui->dialog.items[8].text,&next.head.wins[1]) || strlen(ui->dialog.items[9].text)>=sizeof(next.head.scope)) return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Enter valid WINS addresses and a scope of at most 63 characters."));
     const char *scope=ui->dialog.items[9].text;unsigned label=0;
     for(unsigned i=0;scope[i];i++) {
         if(scope[i]=='.') {if(!label || !scope[i+1])return 1;label=0;}
@@ -103,7 +103,7 @@ static int np_client_accept(struct du_ui *ui,int button,void *ctx)
     unsigned flags=(ui->dialog.items[4].value ? CIUKI_NETWORK_LOGON_DOMAIN : 0)|(ui->dialog.items[9].value ? CIUKI_NETWORK_LOGON_RESTORE : 0);
     size_t n=strlen(domain);int bad=n>15 || ((flags&CIUKI_NETWORK_LOGON_DOMAIN) && !n);
     for(size_t i=0;i<n;i++)if((unsigned char)domain[i]<=' ' || strchr("\\/:*?\"<>|,;=+[]",domain[i]))bad=1;
-    if(bad) {du_set_text(&ui->dialog.items[10],_("Type a Windows NT domain of 1 to 15 characters without spaces."));return 1;}
+    if(bad) return du_dialog_problem(ui,DU_DLG_ICON_WARNING,"%s",_("Type a Windows NT domain of 1 to 15 characters without spaces."));
     a->np_record.logon_flags=flags;snprintf(a->np_record.logon_domain,sizeof(a->np_record.logon_domain),"%s",domain);
     text(a,C_STATUS,_("Click Apply to save the network configuration."));return 0;
 }

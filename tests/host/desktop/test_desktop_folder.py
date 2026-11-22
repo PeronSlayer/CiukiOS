@@ -97,7 +97,7 @@ class DesktopFolderTests(unittest.TestCase):
             for raw in sorted(rename_frames.glob('*.xrgb')):
                 (rename_review / (raw.stem+'.png')).write_bytes(png(raw.read_bytes(),1024,768))
                 rename_pins[raw.stem]=hashlib.sha256(raw.read_bytes()).hexdigest()
-            self.assertEqual(len(rename_pins),126)
+            self.assertEqual(len(rename_pins),138)   # round 2: +2 selected-label frames per look
             pinned=json.loads((ROOT/'tests/host/desktop/renameedit-goldens.json').read_text())['desktop']
             if rename_pins!=pinned:
                 print('RENAMEEDIT_DESKTOP_FRAMES',json.dumps(rename_pins,indent=1,sort_keys=True))
@@ -105,6 +105,10 @@ class DesktopFolderTests(unittest.TestCase):
             result=subprocess.run([str(binary),str(frames),str(portrait)],capture_output=True,text=True,env=env,timeout=30)
             self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
             print(result.stdout.strip())
+            big=folder / 'bigdesktop'; big.mkdir()
+            result=subprocess.run([str(binary),'--bigdesktop',str(big)],capture_output=True,text=True,env=env,timeout=600)
+            self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr[-4000:])   # fx-bigfolders
+            self.assertIn('PASS fx-bigfolders desktop:',result.stdout); print(result.stdout.strip())
             result=subprocess.run([str(binary),'--storage-stall'],capture_output=True,text=True,env=env,timeout=60)
             self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
             self.assertEqual(result.stdout.count('bound_us=20000'),9,result.stdout)

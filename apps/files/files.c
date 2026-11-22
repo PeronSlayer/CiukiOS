@@ -528,6 +528,9 @@ int main(int argc, char **argv)
             presentation=files_presentation_argument(argv[i]);
         }
         else if (!strcmp(argv[i],"--folder-options")) folder_options=1;
+        /* fx-rtfm round 2: only /Programs/areatest passes this (apps/areatest/model.c at_ui_private_argument); no menu,
+         * shortcut or shell verb does. The process's operations go to a private Undo context (operations.h). */
+        else if (!strcmp(argv[i],"--areatest-undo")) fm_undo_private=1;
         else if (!strcmp(argv[i],"--documents-properties")) documents_properties=1;
         else if (!strcmp(argv[i],"--map-drive")) network_drive=1;          /* fx-bc-ux1: My Computer / Network Neighborhood menus */
         else if (!strcmp(argv[i],"--disconnect-drive")) network_drive=2;
@@ -624,6 +627,9 @@ int main(int argc, char **argv)
         a->file_info=native_info; a->set_attributes=NULL; a->set_compression=NULL; a->version_info=NULL;
         a->dos_profile_read=NULL; a->dos_usage=NULL; a->set_dos_usage=NULL;
     }
+    /* fx-rtfm round 2: the self-test's private Undo context starts empty (a run ended by End Task may have left
+     * levels) and is cleared again on exit; the user's own journal is a different file and is not touched. */
+    if (fm_undo_private) (void)fm_undo_session_start(fm_native_vfs());
     if (files_setup(a, &m->ui, browser_fs, path)) { du_window_destroy(&m->window); free(m); return 1; }
     /* fx-exeicons: own icons are extracted off the UI thread (a CD spinning
      * up never stalls the window); scripted gate runs extract in line. */
@@ -638,6 +644,7 @@ int main(int argc, char **argv)
     if (test) du_window_move(&m->window, 4, 36);
     int r = du_run(&m->window, idle, a);
     files_destroy(a);
+    if (fm_undo_private) (void)fm_undo_session_start(fm_native_vfs());
     fm_network_shutdown();
     du_file_icons_stop();
     du_window_destroy(&m->window);

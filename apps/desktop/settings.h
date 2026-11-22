@@ -197,6 +197,11 @@ void cfg_icon_label_forget(struct ciuki_settings *, const char *);
 int cfg_theme_index(const char *name);   /* -1 when unknown */
 /* G25: the theme in force: the high-contrast scheme while that mode is on, otherwise `theme`. */
 const char *cfg_effective_theme(const struct ciuki_settings *);
+/* fx-syscolor: the scheme Win32 and Win16 programs see (theme.c desk_win32_appearance on these settings).
+ * contrast: also apply accessibility High Contrast, as USER applies its contrast snapshot over it (the
+ * registry's copy); 0 for the snapshot itself, which USER completes. */
+struct appearance;
+void cfg_win32_appearance(const struct ciuki_settings *, struct appearance *, int contrast);
 /* Mouse speed as a rational multiplier num/8 applied to relative motion. */
 int cfg_mouse_numerator(int speed);
 #endif

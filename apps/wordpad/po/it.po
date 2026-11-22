@@ -206,7 +206,7 @@ msgstr "Colle&gamenti..."
 
 #: apps/wordpad/app.c
 msgctxt "menu:wordpad-edit"
-msgid "Object P&roperties"
+msgid "Object Propert&ies"
 msgstr "Propri&età oggetto"
 
 #: apps/wordpad/app.c
@@ -726,7 +726,7 @@ msgstr "Pun&ti"
 
 #: apps/wordpad/app.c
 msgctxt "dialog:wordpad-options"
-msgid "Pi&cas"
+msgid "Pic&as"
 msgstr "Pic&a"
 
 #: apps/wordpad/app.c
@@ -756,7 +756,7 @@ msgstr "Barra del for&mato"
 
 #: apps/wordpad/app.c
 msgctxt "dialog:wordpad-options"
-msgid "&Ruler"
+msgid "R&uler"
 msgstr "Rig&hello"
 
 #: apps/wordpad/app.c
@@ -1141,7 +1141,7 @@ msgstr "&Stile elenco puntato"
 
 #: apps/wordpad/app.c
 msgctxt "menu:wordpad-context"
-msgid "&Paragraph..."
+msgid "Pa&ragraph..."
 msgstr "&Paragrafo..."
 
 #: apps/wordpad/app.c

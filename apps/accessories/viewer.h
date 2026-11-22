@@ -12,7 +12,6 @@
 #define VIEWER_MAX_PIXELS (4096u * 4096u)
 #define VIEWER_MAX_FILE (32u << 20)
 #define VIEWER_PATH 512
-#define VIEWER_FOLDER 256
 struct viewer_image { uint32_t *pixels; int width, height; char format[8]; };
 /* Decodes a file's bytes; 0 or a negative errno-like code (-EINVAL unsupported, -EFBIG too large, -ENOMEM). */
 int viewer_decode(const uint8_t *data, size_t size, const char *name, struct viewer_image *);
@@ -48,6 +47,9 @@ struct viewer_fs {
     /* Reads a whole file (malloc'd); 0 or -errno. */
     int (*read)(void *ctx, const char *path, uint8_t **data, size_t *size, size_t limit);
     du_lister list; void *ctx;
+    /* fx-bigfolders round 2: the folder as a stream (deskui.h du_lister_each), preferred to list when set: Next and
+     * Previous cover every image of a folder of any size, and the Open and Save As dialogs list it the same way. */
+    du_lister_each list_each;
 };
 #define VIEWER_W 560
 #define VIEWER_H 420
@@ -110,7 +112,9 @@ struct viewer_app {
     struct viewer_image thumbs[256];uint8_t thumb_state[256];
     int thumbnails,annotate,dragging,mark_x,mark_y;uint32_t ink;
     char path[VIEWER_PATH], folder[VIEWER_PATH];
-    char names[VIEWER_FOLDER][96]; unsigned count; int index;
+    /* fx-bigfolders round 2: the images of the folder, for Next and Previous: any number of them (256 names of 95
+     * characters before), sorted by name; the names are in one block (name_text), names[i] points into it. */
+    char **names, *name_text; unsigned count; int index;
     int zoom;                 /* percent, 0 = best fit */
     int rotation;             /* quarter turns to the right of the file as stored (the view only; files are not rewritten) */
     enum viewer_export_format export_format;
@@ -118,7 +122,7 @@ struct viewer_app {
     /* G27 Set As Wallpaper: mode 0 centered, 1 tiled, 2 stretched; 0 or -errno. NULL disables the commands. */
     int (*wallpaper)(void *host, const char *path, int mode);
     int scroll_x, scroll_y;   /* image pixels at the top-left of the view */
-    struct du_file_entry *entries;
+    size_t name_bytes;                     /* the bytes of name_text in use */
     struct du_menu menus[4]; struct du_menu_item file_items[15], view_items[12], help_items[1],annotation_items[12];
 };
 enum { V_M_OPEN = 1, V_M_PREV, V_M_NEXT, V_M_EXIT, V_M_IN, V_M_OUT, V_M_ACTUAL, V_M_FIT, V_M_ABOUT, V_M_PAGESETUP, V_M_PRINT, V_M_RIGHT, V_M_LEFT, V_M_TURN, V_M_WALL_CENTER, V_M_WALL_TILE, V_M_WALL_STRETCH,

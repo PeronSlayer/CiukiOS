@@ -40,6 +40,14 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
 # fx-w98ui (2026-11-15): input, menu, message, popup, progress, view0 and view2 re-pinned after review for the
 # design-language list gutter (plain-text rows start under the column caption, no empty icon slot).
 # fx-cpia2: view0/view1/view2 reviewed; tree selection stays inside its column.
+# fx-nestdlg (2026-11-22): five stacked levels, the caption flash after a press on a disabled owner
+# (inverted, then active again) and a progress window below its error box, reviewed as PNG (800x600).
+NESTDLG_FRAMES = {
+    "nestdlg-five-levels.xrgb": "ce705b1708a5a925ab0ff4318412d06fb84455dc5bf06296a32b0a4bf8a864d8",
+    "nestdlg-flash-done.xrgb": "ce705b1708a5a925ab0ff4318412d06fb84455dc5bf06296a32b0a4bf8a864d8",
+    "nestdlg-flash-inverted.xrgb": "1b1519e717dc010d46415e3605d9d4447613bcc606efc0f1b9accc6793c3d300",
+    "nestdlg-progress-prompt.xrgb": "14b6ab59711625b41ab1af09c93e74029b62dd9572801b01f686cd83c6b17869",
+}
 TOOLKIT_FRAMES = {
     'deskui-input.xrgb': '833d4dbf7f61a84da24006e5bb644f203f63186de8553ac95539be5aa15d1f81',
     'deskui-menu.xrgb': 'b3cb2e3686ac688a699a0e95bd33936d545c0f0d0b7c29de95727161ccd104f4',
@@ -76,11 +84,11 @@ FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25
  'files-c-drive.xrgb': '49b1fd5a95ac40c606c03836021663795d835ccea59ebc51a556bc566632656f',
  'files-computer.xrgb': '933b8d77a83acf116e5d1cbb29cd2003852daa60006680c55f7bc68c26e5309a',
  'files-confirm-delete.xrgb': 'b74917f40b760987cce4b16e0fd043cd406688a5bc6d7560728fd97c108c9d58',
- 'files-context-background.xrgb': '7f680036f693bcbb9f1a73ebc35bc44ce5ffcbe40c80ee18d344012a8f6564c3',
- 'files-context-item.xrgb': '897b2f7d8533322fc3becb12d6cef7b65108d755fb07ad689f6d253815660073',
+ 'files-context-background.xrgb': '7eb92a0daafd74bfe3594c11d2cc9c90a2b6fb46619c64cf46a57b542ed1e1c5',
+ 'files-context-item.xrgb': '67c405817ad4e750200525da40cfe5ef2662a3ef516db8af199c663bf7d11aae',
  'files-copy-progress.xrgb': '5beb33957d0aca4fa899d076d6c2eba8726162226e5dc1b942abc0657f7f29d8',
  'files-cp1-system.xrgb': '5298e31dd743900922e67aeb6b7b8d8b7cd3e66b5480df53366a28a2b7ece1c6',
- 'files-cp2-new-folder.xrgb': 'e5f28f75ab29c4baab242050a53dc25e6824103cb1aee1bbbbfa6c11a9f2f710',   # fx-renameedit: the New Folder label editor (toolkit), reviewed
+ 'files-cp2-new-folder.xrgb': '70784dcf5e5bd2fa80b2d88c487e30c51a8a88d7c71937ba998f7d142833dc28',   # fx-renameedit: the New Folder label editor (toolkit), reviewed
  'files-cp3-renamed.xrgb': '1121a4e8841f73c0d892d1adeb5ea464ed801e5d19014814cb184607a4eb20ca',
  'files-cp4-copied.xrgb': 'c4866676fe1ee1c70cd3ddcba72d8e5f58ead17173aef1b5d6d9a9d50f5899e7',
  'files-cp5-deleted.xrgb': 'e1f9e19b799a7c46a10fb1f18b00207b0b6464edd4c41102e5d15b5dce9c8d2b',
@@ -88,13 +96,13 @@ FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25
  'files-empty-cd-computer.xrgb': '1c28e69c34809120dc35e4e0a533b1869701b3a2567a115a7fcbb0642a7dbd46',
  'files-empty-cd-insert.xrgb': 'fb91c051d8df578ce5bf1eb39b7d92789da15116f7cab8cfb61d94eab7afaf08',
  'files-help.xrgb': 'e51e7f0610ef23a0186fd0cfe91bb62bfcf3f710dbec74b4c82ff20614c41590',
- 'files-menu-file.xrgb': 'f85f342dcf92ad05687a6c4464f42c408211ecab29d6be30d11f97c0e4047ffa',
- 'files-menu-view.xrgb': '51dcfec4df687542087ab2626cd092d1d8e0adc1ca36cca8492a50ccdfe850da',
+ 'files-menu-file.xrgb': '76d8de0983721544794f342c2f3e60aa07eb128cbe944a6cbbd1e0fb137370b7',
+ 'files-menu-view.xrgb': '571d53807e3773c1c9a050efa1a9fb434dd58cd5694343869f3f9bada561f76f',
  'files-multi-select.xrgb': '21bc792cec61ed1eda9aaf22ba989e2ef29a463b4cadae155bc962ef3275d6fb',
  'files-programs-icons.xrgb': 'b883a25663ce76a85d9583888a1dc67de0f8b72c1a729f380ef06bf812ca9156',
  'files-properties.xrgb': '2f58c9f6282aa92244f5592de8b485c9149da912701238d3f58b741341527841',
  'files-rename-error.xrgb': '95ddb195e66ac67c750b20ff5be3f7aafa7acc26e965b6572876fc6342e2a911',
- 'files-replace-prompt.xrgb': '6e74c3c21dbaf6797e08db4dad0380207186195936e3247d1c4acc1ce83fad59',
+ 'files-replace-prompt.xrgb': '06c73036e66d54581b83cfab251ddf99586d7857ed8158c153ccb4ef0e7526e9',
  'files-root-details.xrgb': '36b88d583bd3b5be47dd199637728cebccb5f2354da27349239d4931fd42bcc5',
  'files-small-icons.xrgb': 'dcc18049e7f751688ade2fe33653c215f4e4ff2716373ca0557bfde644d80ef9',
  'files-sort-size-desc.xrgb': 'a85c884e7d21cdb179774530b4a7e2a61cefbed02f933a0086ce221e4f7e5933',
@@ -243,6 +251,15 @@ class DeskuiTests(unittest.TestCase):
             "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c", "tests/host/desktop/resize_client_test.c"], frames=True)
         self.assertEqual(len(digests), 9)
         self.check_frames(digests, TOOLKIT_FRAMES, "TOOLKIT")
+
+    def test_nested_dialogs(self):
+        """fx-nestdlg: nested modal dialogs inside the window (the owned-window path is owned_dialogs_test.c)."""
+        stdout, digests = self.run_harness("nested-dialogs", ["tests/host/desktop/nested_dialogs_test.c", *TOOLKIT], frames=True,
+                                           cflags=("-Wl,--wrap=malloc", "-Wl,--wrap=free"))
+        for line in ("PASS fx-nestdlg five levels", "PASS fx-nestdlg progress window owns its error box",
+                     "PASS fx-nestdlg on_result runs for the owner"):
+            self.assertIn(line, stdout)
+        self.check_frames(digests, NESTDLG_FRAMES, "NESTDLG")
 
     def test_office_object_summary(self):
         stdout, _ = self.run_harness("office-summary", ["tests/host/desktop/object_summary_test.c"])
@@ -449,7 +466,7 @@ class DeskuiTests(unittest.TestCase):
             "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c",
             "apps/files/transfer.c", "apps/desktop/settings.c", *TOOLKIT, "tests/host/l10n/fit/overlap_test.c"], "--renameedit", frames=True)
         self.assertIn("PASS fx-renameedit Files:", stdout)
-        self.assertEqual(len(digests), 80)
+        self.assertEqual(len(digests), 94)   # round 2: + 7 folder-tree frames per look
         self.check_frames(digests, json.loads((ROOT / "tests/host/desktop/renameedit-goldens.json").read_text())["files"], "RENAMEEDIT_FILES")
 
     def test_files_explorer_layout(self):

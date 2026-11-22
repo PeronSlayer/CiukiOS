@@ -34,7 +34,10 @@ int main(int argc, char **argv) {
   status("status c media present", "true"); status("status c ready", "true"); status("status c mode", "stopped");
   status("status c type track 1", "other"); status("status c type track 2", "audio");
   status("status c position start", "00:02:00"); status("status c position track 2", "00:02:08");
-  status("status c length track 2", "00:00:36"); status("status c length", "00:00:74");
+  /* fx-hlacc3 round 3: the disc length is one frame shorter than the TOC
+   * difference, as Windows reports it (Wine MCICDA_Status). */
+  status("status c length track 2", "00:00:36"); status("status c length", "00:00:73");
+  status("status c length track 3", "00:00:29"); /* last track: 74 - 44 - 1 */
   status("status c time format", "msf");
   command("info c product", 0); assert(!strcmp(result, "CiukiOS CD Audio"));
   /* Identity follows the refreshed complete TOC, not the device handle,

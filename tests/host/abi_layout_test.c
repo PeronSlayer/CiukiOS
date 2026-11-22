@@ -29,6 +29,10 @@ _Static_assert(DU_TILES==5,"deskui tile view appends to the existing view consta
 _Static_assert(DU_EDIT_LABEL==1,"deskui one-line label editor mode");
 _Static_assert(DU_EDIT_LABEL_WRAP==2,"deskui wrapped label editor mode");
 _Static_assert(sizeof(((struct du_widget *)0)->wrap)==1 && sizeof(((struct du_widget *)0)->tick)==4,"label editor state fits the existing fields");
+/* fx-renameedit round 2: du_label_edit_font keeps the label's font, line pitch and text top in a DU_EDIT's lo, line
+ * and big (up-down and trackbar fields an edit never uses): no layout change. */
+_Static_assert(sizeof(((struct du_widget *)0)->lo)==4 && sizeof(((struct du_widget *)0)->line)==4 &&
+               sizeof(((struct du_widget *)0)->big)==4,"label editor font state fits the existing fields");
 _Static_assert(DU_LIST_SINGLE_CLICK==1u,"deskui single-click option");
 _Static_assert(DU_LIST_SCROLL_COLUMNS==2u,"deskui horizontal column scrolling option");
 _Static_assert((DU_LIST_SINGLE_CLICK&DU_LIST_SCROLL_COLUMNS)==0u,"deskui list options are distinct");
@@ -2620,6 +2624,31 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_recovery_status.boots", __builtin_offsetof(struct ciuki_recovery_status, boots), 32u},
     {"offsetof.ciuki_recovery_status.completed", __builtin_offsetof(struct ciuki_recovery_status, completed), 36u},
     {"offsetof.ciuki_recovery_status.skipped_at", __builtin_offsetof(struct ciuki_recovery_status, skipped_at), 40u},
+    {"constant.CIUKI_RECOVERY_HANG", CIUKI_RECOVERY_HANG, 15u},
+    {"constant.CIUKI_RECOVERY_HANG_PROVOKE", CIUKI_RECOVERY_HANG_PROVOKE, 16u},
+    {"constant.CIUKI_HANG_PROVOKE_SOFT", CIUKI_HANG_PROVOKE_SOFT, 1u},
+    {"constant.CIUKI_HANG_PROVOKE_HARD", CIUKI_HANG_PROVOKE_HARD, 2u},
+    {"constant.CIUKI_HANG_VERSION", CIUKI_HANG_VERSION, 1u},
+    {"constant.CIUKI_HANG_VALID", CIUKI_HANG_VALID, 1u},
+    {"constant.CIUKI_HANG_TCO", CIUKI_HANG_TCO, 2u},
+    {"constant.CIUKI_HANG_NMI", CIUKI_HANG_NMI, 4u},
+    {"constant.CIUKI_HANG_BOOT_STS", CIUKI_HANG_BOOT_STS, 8u},
+    {"constant.CIUKI_HANG_END_UNKNOWN", CIUKI_HANG_END_UNKNOWN, 0u},
+    {"constant.CIUKI_HANG_END_CLEAN", CIUKI_HANG_END_CLEAN, 1u},
+    {"constant.CIUKI_HANG_END_WATCHDOG", CIUKI_HANG_END_WATCHDOG, 2u},
+    {"constant.CIUKI_HANG_END_UNCLEAN", CIUKI_HANG_END_UNCLEAN, 3u},
+    {"constant.CIUKI_HANG_TEXT_MAX", CIUKI_HANG_TEXT_MAX, 128u},
+    {"sizeof.ciuki_hang_report", sizeof(struct ciuki_hang_report), 160u},
+    {"alignof.ciuki_hang_report", _Alignof(struct ciuki_hang_report), 4u},
+    {"offsetof.ciuki_hang_report.version", __builtin_offsetof(struct ciuki_hang_report, version), 0u},
+    {"offsetof.ciuki_hang_report.size", __builtin_offsetof(struct ciuki_hang_report, size), 4u},
+    {"offsetof.ciuki_hang_report.flags", __builtin_offsetof(struct ciuki_hang_report, flags), 8u},
+    {"offsetof.ciuki_hang_report.end", __builtin_offsetof(struct ciuki_hang_report, end), 12u},
+    {"offsetof.ciuki_hang_report.phase", __builtin_offsetof(struct ciuki_hang_report, phase), 16u},
+    {"offsetof.ciuki_hang_report.event", __builtin_offsetof(struct ciuki_hang_report, event), 20u},
+    {"offsetof.ciuki_hang_report.lockups", __builtin_offsetof(struct ciuki_hang_report, lockups), 24u},
+    {"offsetof.ciuki_hang_report.stalls", __builtin_offsetof(struct ciuki_hang_report, stalls), 28u},
+    {"offsetof.ciuki_hang_report.text", __builtin_offsetof(struct ciuki_hang_report, text), 32u},
     {"sizeof.ciuki_scandisk", sizeof(struct ciuki_scandisk), 200u},
     {"alignof.ciuki_scandisk", _Alignof(struct ciuki_scandisk), 4u},
     {"offsetof.ciuki_scandisk.version", __builtin_offsetof(struct ciuki_scandisk, version), 0u},
@@ -2710,6 +2739,7 @@ static const struct expectation expectations[] = {
 
     {"constant.CIUKI_SYSTEM_SETTING_TRIAL", CIUKI_SYSTEM_SETTING_TRIAL, 10u},
     {"constant.CIUKI_SYSTEM_SETTING_DISPLAY3D", CIUKI_SYSTEM_SETTING_DISPLAY3D, 11u},
+    {"constant.CIUKI_SYSTEM_SETTING_WATCHDOG", CIUKI_SYSTEM_SETTING_WATCHDOG, 12u},
     {"constant.CIUKI_COMPONENT_VERSION", CIUKI_COMPONENT_VERSION, 1u},
     {"constant.CIUKI_COMPONENT_REMOVE", CIUKI_COMPONENT_REMOVE, 0u},
     {"constant.CIUKI_COMPONENT_ADD", CIUKI_COMPONENT_ADD, 1u},

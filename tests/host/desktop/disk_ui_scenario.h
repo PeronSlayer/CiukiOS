@@ -93,7 +93,9 @@ static void disk_ui_scenario(void (*present)(struct du_ui *,const char *,void *)
     assert(du_dialog_id(u)==216 && u->dialog.items[4].disabled && !u->dialog.items[5].disabled && u->dialog.items[6].disabled);
     disk_test_frame(present,"format choices",ctx);
     du_set_text(&u->dialog.items[8],"BAD:LABEL"); disk_test_accept(0);
-    assert(du_dialog_id(u)==216 && strstr(u->dialog.text,"invalid") && !disk_test_formats);
+    /* fx-nestdlg: the error is a message box owned by Format, which stays below it. */
+    assert(u->dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(u)==1 && du_dialog_level(u,0)->id==216 && strstr(u->dialog.text,"invalid") && !disk_test_formats);
+    du_dialog_close(u); assert(du_dialog_id(u)==216 && !du_dialog_depth(u));
     du_set_text(&u->dialog.items[8],"GAMES"); disk_test_accept(0);
     assert(du_dialog_id(u)==217 && !disk_test_formats); disk_test_frame(present,"format confirmation",ctx);
     disk_test_press(DU_KEY_ENTER); assert(!disk_test_formats && !du_dialog_id(u));
@@ -311,7 +313,10 @@ static void backup_ui_scenario(void (*present)(struct du_ui *,const char *,void 
         if(mode==0) { u->dialog.items[10].value=0; u->dialog.items[13].value=1; }   /* fx-bc-st2: System Recovery set */
         if(mode==1) u->dialog.items[12].value=1;   /* fx-bc-st2: compare after backing up */
         if(mode==4) { assert(u->dialog.items[11].value && !u->dialog.items[4].value); u->dialog.items[3].active=2; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[5],"/Documents/Restored"); }
-        if(mode==1) { disk_test_accept(0); assert(du_dialog_id(u)==223 && backup_ui_calls==1); u->dialog.items[3].active=1; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[7],"/Documents/Full.cbk"); }
+        if(mode==1) { disk_test_accept(0);
+            /* fx-nestdlg: "Differential needs the full backup's catalogue" is a message box owned by Backup. */
+            assert(u->dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(u)==1 && du_dialog_level(u,0)->id==223 && strstr(u->dialog.text,"catalogue"));
+            du_dialog_close(u); assert(du_dialog_id(u)==223 && backup_ui_calls==1); u->dialog.items[3].active=1; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[7],"/Documents/Full.cbk"); }
         if(mode==3) { u->dialog.items[3].active=2; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[5],"/Documents/Restored"); }
         if(mode==4) { u->dialog.items[3].active=0; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); assert(u->dialog.items[11].value); disk_test_frame(present,"backup compare job",ctx); }
         else disk_test_frame(present,mode==1 ? "backup differential options" : mode==3 ? "backup restore policies" : "backup full or verify options",ctx);

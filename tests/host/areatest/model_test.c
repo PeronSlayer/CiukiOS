@@ -916,6 +916,94 @@ static void test_games(void)
     CHECK(s.games <= AT_GAME_SLOTS);
 }
 
+/* fx-rtfm: the ui kind's step grammar, key and access-key translation, the
+ * Recycle Bin preferences and the saved-text comparison. */
+static void test_ui(void)
+{
+    static struct at_ui_step st[AT_UI_STEPS];
+    char error[96], d[160];
+    /* the shipped grammar: setup, session, input, windows, results */
+    int n = at_ui_parse("mkfile:alpha.abc;mkfile:big.bin=33554432;mktext:n.txt=base;mkdir:sub; binpolicy ;open:files %S;"
+                        "type:alpha;keys:f2;type:Bravo.xyz;keys:enter;dialog:@files||Rename;keys:enter;gone;"
+                        "alt:files|menu:files-bar|&Edit;letter:files|menu:files-edit|Paste &Shortcut;dialog;shot;keys:esc;gone;"
+                        "title:sub;title:@files||Recycle Bin;dialog:~C:;gone;exists:bravo.xyz;absent:alpha.abc;size:sub/x=10;"
+                        "text:n.txt=baseq;readonly:a;writable:a;count:.=2;dirs:.=1;link:sub;alias:Long name.txt;wait:800;settle;close",
+                        st, AT_UI_STEPS, error, sizeof(error));
+    CHECK(n == 36);
+    CHECK(st[0].verb == AT_UI_MKFILE && !strcmp(st[0].operand, "alpha.abc") && st[0].number == 64);
+    CHECK(st[1].number == 33554432 && st[2].verb == AT_UI_MKTEXT && !strcmp(st[2].value, "base"));
+    CHECK(st[4].verb == AT_UI_BINPOLICY && st[5].verb == AT_UI_OPEN && !strcmp(st[5].operand, "files %S"));
+    CHECK(st[10].verb == AT_UI_DIALOG && !strcmp(st[10].operand, "@files||Rename"));
+    CHECK(st[25].verb == AT_UI_SIZE && !strcmp(st[25].operand, "sub/x") && st[25].number == 10 && st[26].verb == AT_UI_TEXT);
+    CHECK(st[29].verb == AT_UI_COUNT && !strcmp(st[29].operand, ".") && st[29].number == 2);
+    CHECK(st[33].verb == AT_UI_WAIT && st[33].number == 800 && st[35].verb == AT_UI_CLOSE);
+    CHECK(!strcmp(at_ui_verb_name(AT_UI_ALIAS), "alias") && !strcmp(at_ui_verb_name(999), "none"));
+    /* refusals: what would only fail on the trial machine fails here */
+    static const char *const bad[] = {
+        "", "keys:enter", "open:files;open:files", "open:files;gone", "open:files;dialog;close",
+        "open:files;dialog;dialog", "open:Files", "open:files;frob:x", "open:files;keys:ctrl+", "open:files;keys:hyper+c",
+        "open:files;keys:a+b+c+d+e+f+g", "open:files;type:a-b", "open:files;alt:files|menu|Edit", "open:files;alt:files|Edit",
+        "open:files;alt:FILES|m|&Edit", "open:files;dialog:@files|Rename", "open:files;dialog:~", "open:files;title:a/b",
+        "open:files;title:", "mkfile:/etc/x;open:files", "mkfile:../x;open:files", "mkfile:a//b;open:files", "exists:.;open:files",
+        "mkfile:x=abc;open:files", "mkfile:x=67108865;open:files", "size:x;open:files", "text:x=;open:files", "count:.=x;open:files",
+        "open:files;wait:0", "open:files;wait:60001", "open:files;close;settle", "open:files;settle:now", "open:files;;close",
+        "mkdir:a*b;open:files", "open:files;close trailing",
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        int r = at_ui_parse(bad[i], st, AT_UI_STEPS, error, sizeof(error));
+        CHECK(r < 0 && error[0]);
+        if (r >= 0) fprintf(stderr, "accepted: %s\n", bad[i]);
+    }
+    char many[AT_UI_STEPS * 8 + 32] = "open:files";
+    for (unsigned i = 0; i < AT_UI_STEPS; i++) strcat(many, ";settle");
+    CHECK(at_ui_parse(many, st, AT_UI_STEPS, error, sizeof(error)) < 0);
+    CHECK(at_ui_parse("open:files;close;", st, AT_UI_STEPS, error, sizeof(error)) == 2);   /* a final ';' ends the list */
+    /* chords: PC/AT set 1 as the desktop's input entry takes them (0x100 marks E0 keys) */
+    CHECK(at_key_chords("ctrl+c shift+del alt+up f2 F2", d, sizeof(d)) < 0);   /* key names are lower case */
+    CHECK(at_key_chords("ctrl+c shift+del alt+up f2", d, sizeof(d)) > 0 && !strcmp(d, "29+46 42+339 56+328 60"));
+    CHECK(at_key_chords("alt+enter esc tab ctrl+z ctrl+a ctrl+end f10 apps", d, sizeof(d)) > 0 &&
+          !strcmp(d, "56+28 1 15 29+44 29+30 29+335 68 349"));
+    CHECK(at_key_chords("  right  ", d, sizeof(d)) > 0 && !strcmp(d, "333"));
+    CHECK(at_key_chords("", d, sizeof(d)) < 0 && at_key_chords("ctrl+c", d, 4) < 0);
+    CHECK(at_type_chords("Ab.9 0", d, sizeof(d)) > 0 && !strcmp(d, "42+30 48 52 10 57 11"));
+    CHECK(at_type_chords("a_b", d, sizeof(d)) < 0 && at_type_chords("", d, sizeof(d)) < 0);
+    CHECK(at_char_code('q') == 16 && at_char_code('Z') == 44 && at_char_code('1') == 2 && at_char_code('-') < 0 && at_char_code(0xe8) < 0);
+    /* access keys, as libdeskui menu.c mnemonic() reads them */
+    CHECK(at_label_mnemonic("Paste &Shortcut") == 's' && at_label_mnemonic("Incolla co&llegamento") == 'l');
+    CHECK(at_label_mnemonic("Tom && &Jerry") == 'j' && at_label_mnemonic("No key") == 0 && at_label_mnemonic("&") == 0);
+    char plain[64];
+    at_label_plain("Tom && &Jerry...", plain, sizeof(plain)); CHECK(!strcmp(plain, "Tom & Jerry..."));
+    at_label_plain("&Recycle Bin", plain, 5); CHECK(!strcmp(plain, "Recy"));
+    /* recycle.cfg (rb_policy_save): defaults, global and per-drive "do not move files" */
+    int confirm = -1, nuke = -1;
+    at_bin_policy("", 0, 'C', &confirm, &nuke); CHECK(confirm == 1 && nuke == 0);
+    const char *cfg = "# CiukiOS Recycle Bin\nconfirm=0\nindependent=0\nnuke=1\npercent=10\ndrive.c.nuke=0\n";
+    at_bin_policy(cfg, strlen(cfg), 'C', &confirm, &nuke); CHECK(confirm == 0 && nuke == 1);
+    cfg = "confirm=1\r\nindependent=1\r\nnuke=1\r\ndrive.c.nuke=0\r\ndrive.d.nuke=1\r\n";
+    at_bin_policy(cfg, strlen(cfg), 'C', &confirm, &nuke); CHECK(confirm == 1 && nuke == 0);
+    at_bin_policy(cfg, strlen(cfg), 'd', &confirm, &nuke); CHECK(nuke == 1);
+    /* a saved text file */
+    CHECK(at_text_equal("baseq", 5, "baseq") && at_text_equal("\xef\xbb\xbf" "baseq\r\n", 10, "baseq"));
+    CHECK(!at_text_equal("baseqx", 6, "baseq") && !at_text_equal("base", 4, "baseq") && !at_text_equal("", 0, "x"));
+    /* fx-rtfm round 2: Files sessions get the private Undo context, no other program an extra argument */
+    CHECK(at_ui_private_argument("files") && !strcmp(at_ui_private_argument("files"), "--areatest-undo"));
+    CHECK(!at_ui_private_argument("ciuknote") && !at_ui_private_argument("filesx") && !at_ui_private_argument(NULL));
+    /* the manifest: steps= belongs to ui and ui needs a valid one */
+    static struct at_manifest u;
+    const char *ok = "format 1\narea 1 s \"S\"\ncheck fm.x kind=ui area=1 bound=60000 steps=\"mkfile:a.txt;open:files %S;type:a;keys:del;"
+                     "dialog:@files||Confirm File Delete;keys:enter;gone;absent:a.txt;close\" rows=FM-13\nrow FM-13 area=1\n";
+    CHECK(at_manifest_parse(&u, ok, strlen(ok), error, sizeof(error)) == 0 && u.checks[0].kind == AT_KIND_UI &&
+          !strncmp(u.checks[0].steps, "mkfile:a.txt;open:files %S;", 27));
+    static const char *const refused[] = {
+        "format 1\narea 1 s \"S\"\ncheck fm.x kind=ui area=1 rows=FM-13\nrow FM-13 area=1\n",
+        "format 1\narea 1 s \"S\"\ncheck fm.x kind=program area=1 program=files steps=\"open:files\" rows=FM-13\nrow FM-13 area=1\n",
+        "format 1\narea 1 s \"S\"\ncheck fm.x kind=ui area=1 steps=\"keys:enter\" rows=FM-13\nrow FM-13 area=1\n",
+    };
+    for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+        CHECK(at_manifest_parse(&u, refused[i], strlen(refused[i]), error, sizeof(error)) < 0);
+    CHECK(at_kind_parse("ui") == AT_KIND_UI && !strcmp(at_kind_name(AT_KIND_UI), "ui"));
+}
+
 int main(void)
 {
     test_parse();
@@ -934,6 +1022,7 @@ int main(void)
     test_logon();
     test_animation_duration();
     test_session();
+    test_ui();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
     printf("PASS areatest model\n");
     return 0;

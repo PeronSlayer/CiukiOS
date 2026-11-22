@@ -149,21 +149,21 @@ static void undo_info2_failure_tests(void)
     assert(fake_lookup("/dest/a.txt")<0 && fake_lookup("/second/b.txt")<0 && fake_lookup("/third/a.txt")<0);free(j);fake_assert_clean();
     /* A dense valid legacy stack may grow past the merged byte bound.
      * Loading retains the newest fitting levels instead of losing all Undo. */
-    baseline();unsigned stride=16+FM_ENTRIES*20,bytes=16+FM_UNDO_LEVELS*stride;
+    baseline();unsigned stride=16+FM_UNDO_ITEMS*20,bytes=16+FM_UNDO_LEVELS*stride;
     stack=calloc(1,bytes);assert(stack);memcpy(stack,"CIUKUND2",8);desk_link_put32(stack+8,FM_UNDO_LEVELS);
     for(unsigned l=0;l<FM_UNDO_LEVELS;l++) {
-        unsigned at=16+l*stride;desk_link_put32(stack+at,FM_COPY);desk_link_put32(stack+at+8,FM_ENTRIES);at+=16;
-        for(unsigned i=0;i<FM_ENTRIES;i++,at+=20) {
+        unsigned at=16+l*stride;desk_link_put32(stack+at,FM_COPY);desk_link_put32(stack+at+8,FM_UNDO_ITEMS);at+=16;
+        for(unsigned i=0;i<FM_UNDO_ITEMS;i++,at+=20) {
             desk_link_put32(stack+at,2);desk_link_put32(stack+at+4,2);desk_link_put32(stack+at+8,l);
             memcpy(stack+at+16,"/s/t",4);
         }
     }
     struct undo_dense dense={.bytes=stack,.size=bytes};
     struct fm_vfs dense_fs={.ctx=&dense,.stat_path=undo_dense_stat,.open=undo_dense_open,.read=undo_dense_read,.close=undo_dense_close};
-    unsigned limit=16+FM_ENTRIES*(16+RB_RECORD+2*FM_PATH),level_bytes=16+FM_ENTRIES*(20+RB_RECORD);
+    unsigned limit=16+FM_UNDO_ITEMS*(16+RB_RECORD+2*FM_PATH),level_bytes=16+FM_UNDO_ITEMS*(20+RB_RECORD);
     unsigned fitting=(limit-16)/level_bytes;assert(fitting && fitting<FM_UNDO_LEVELS);
-    assert(!fm_undo_load(&dense_fs,&log) && log.levels==fitting && log.count==FM_ENTRIES);
-    assert(log.entries[0].stamp==FM_UNDO_LEVELS-1 && log.entries[FM_ENTRIES-1].stamp==FM_UNDO_LEVELS-1);fm_undo_free(&log);
+    assert(!fm_undo_load(&dense_fs,&log) && log.levels==fitting && log.count==FM_UNDO_ITEMS);
+    assert(log.entries[0].stamp==FM_UNDO_LEVELS-1 && log.entries[FM_UNDO_ITEMS-1].stamp==FM_UNDO_LEVELS-1);fm_undo_free(&log);
     assert(dense.at==bytes);free(stack);fake_assert_clean();
     puts("PASS integ27 Undo migration: CIUKUNDO, both CIUKUND2 layouts, append/pop of old stacks, newest levels retained at byte bound, older level retained after partial INFO2 inverse");
     puts("PASS metadata Undo: INFO2 open/write/sync/rename failures preserve named files/folders and exact metadata; same/cross-volume retry, cancellation and partial-batch journal pruning");

@@ -291,7 +291,8 @@ static void browse(struct upd_app *a)
     filter[1] = (struct du_file_filter){ _("All files (*.*)"), "*.*" };
     struct du_file_options o = { .flags = DU_FILE_FILE_MUST_EXIST | DU_FILE_NO_NEW_FOLDER, .title = _("Browse"),
                                  .folder = UPD_FOLDER, .filters = filter, .filter_count = 2,
-                                 .lister = a->host ? a->host->lister : NULL, .lister_ctx = a->host ? a->host->ctx : NULL };
+                                 .lister = a->host ? a->host->lister : NULL, .lister_ctx = a->host ? a->host->ctx : NULL,
+                                 .list_each = a->host ? a->host->list_each : NULL };
     if (du_file_open(a->ui, UPD_D_BROWSE, &o)) { o.folder = "/"; (void)du_file_open(a->ui, UPD_D_BROWSE, &o); }
 }
 void upd_event(struct du_ui *u, const struct du_event *e, void *user)

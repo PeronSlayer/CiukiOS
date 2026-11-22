@@ -279,17 +279,17 @@ static int disk_backup_accept(struct du_ui *u,int button,void *ctx)
 {
     if (button) return 0;
     struct files_app *a=ctx; struct files_disk *w=a->disk; disk_backup_capture(a);
-    if (w->backup_invalid) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("A path is too long.")); return 1; }
+    if (w->backup_invalid) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("A path is too long."));
     char *outputs[]={w->archive,w->backup_source,w->base,w->restore_root};
     for (unsigned i=0;i<4;i++) {
         if (!outputs[i][0] && i>1) continue;
         char path[FM_PATH];
         if (fm_posix_path(path,outputs[i]) || path[0]!='/') {
-            snprintf(u->dialog.text,sizeof(u->dialog.text),_("Enter absolute file or folder paths.")); return 1;
+            return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Enter absolute file or folder paths."));
         }
         memcpy(outputs[i],path,strlen(path)+1);
     }
-    if (w->backup_mode==1 && !w->base[0]) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Differential needs the full backup's catalogue.")); return 1; }
+    if (w->backup_mode==1 && !w->base[0]) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Differential needs the full backup's catalogue."));
     return 0;
 }
 int files_backup_open(struct files_app *a,const char *source,const char *archive,int mode)
@@ -346,7 +346,7 @@ static int disk_options_accept(struct du_ui *u,int button,void *ctx)
         unsigned mask=0;
         for (unsigned i=0;i<FM_CLEAN_CATEGORIES;i++)
             if (!u->dialog.items[4+i].disabled && u->dialog.items[4+i].value) mask|=FM_CLEAN_MASK(i);
-        if (!mask) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Select the file categories to remove.")); return 1; }
+        if (!mask) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Select the file categories to remove."));
         w->selected=mask;
     } else {
         unsigned family=0;
@@ -354,16 +354,16 @@ static int disk_options_accept(struct du_ui *u,int button,void *ctx)
         for (unsigned i=0;i<3;i++) if (u->dialog.items[4+i].value && !u->dialog.items[4+i].disabled) family=families[i];
         if (!family) return 1;
         const char *label=u->dialog.items[8].text; size_t n=strlen(label);
-        if (n>11) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("The label must be at most 11 characters.")); return 1; }
+        if (n>11) return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The label must be at most 11 characters."));
         for (unsigned i=0;i<n;i++) if ((unsigned char)label[i]<32 || (unsigned char)label[i]>126 || strchr("*?.,;:/\\|+=<>[]\"",label[i])) {
-            snprintf(u->dialog.text,sizeof(u->dialog.text),_("The volume label contains an invalid character.")); return 1;
+            return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The volume label contains an invalid character."));
         }
         w->format.filesystem=family;
         w->format.flags=u->dialog.items[9].value ? CIUKI_FORMAT_QUICK : w->drive<2 ? CIUKI_FORMAT_LOW_LEVEL : 0;
         w->system_only=!u->dialog.items[11].disabled && u->dialog.items[11].value;
         w->system_files=w->system_only || (!u->dialog.items[10].disabled && u->dialog.items[10].value);
         if (w->system_files && (family!=12 || w->drive>=2)) {
-            snprintf(u->dialog.text,sizeof(u->dialog.text),_("System disks require a FAT12 diskette.")); return 1;
+            return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("System disks require a FAT12 diskette."));
         }
         memcpy(w->format.label,label,n+1);
     }

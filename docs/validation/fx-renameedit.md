@@ -116,3 +116,70 @@ The frames of the code before the fix (`HEAD` sources with the same test) are in
   `files-cp2-new-folder` (New Folder in Details).
 - Digests: `tests/host/desktop/renameedit-goldens.json`. Review PNGs and contact sheets are in
   `build/codex/renameedit/`.
+
+## Round 2 (lead decisions of 2026-11-22 21:20)
+
+- Merge with the integration line (`wt/beta-img53L`): `files-explorer-goldens.json` conflicted on two
+  frames. On the merged tree `fm1-cascade-hover` gives the integration line's digest (fx-rtfm access-key
+  underlines) and `fm1-create-in` this branch's (the label editor in Create In); neither frame changed
+  again. Both were looked at and pinned.
+- Initial selection without the extension: kept, as a deliberate deviation from Windows 98. Windows 98
+  selected the whole shown name (Wine `EM_SETSEL 0, -1`), which had no extension under its default
+  "Hide file extensions for known file types". The CiukiOS desktop and Files show extensions, so typing
+  over a whole-name selection would drop the extension and raise the change-extension question on every
+  ordinary rename. Folders, names whose extension is hidden and `.lnk` shortcuts are still selected whole.
+- Box placement: away from the bottom of the work area the wrapped editor starts one pixel above the
+  label's top (the icon's size + 6 below the cell's top, as `draw_icons` places the label) and grows
+  downward; `renameedit_test.h` now asserts exactly that position. The "after" frames of round 1 whose box
+  covers the icon (`01-begin` to `06-caret`) are scenario A, whose icon is placed in the bottom-right
+  corner of the work area: the box moved up by the bottom edge, the case the lead accepted.
+- One-line views growing over the neighbouring columns (Wine `EN_UPDATE`) and the one-pixel start
+  offset: accepted, unchanged.
+- Font (decision 4): the editor uses its label's own font. `du_label_edit_font(edit, font, pitch,
+  text_top)` gives the editor the label's font, line pitch and first-line capital top; it uses the
+  edit's `lo`, `line` and `big` fields, which only up-downs and trackbars use, so `du_widget` keeps its
+  layout (`abi_layout_test.c` asserts the field widths). The desktop passes the icon title font
+  (`SH_LABEL_FONT`), `label_pitch` and `label_baseline` (now shared with `draw_icons`). Files' Large
+  Icons and Thumbnails pass the list's 13 px line pitch and its text top (label + 2); their font is the
+  toolkit UI font, the list's own. The wrapped box takes the label's width parity and is centred the
+  way the label's lines are, so every line starts on the label's own pixel column. A one-line label
+  editor's text starts three pixels inside its frame (the frame one pixel left of the label rectangle,
+  the label's text two pixels inside it), and a tile's editor sits on the tile's name line.
+- Files' folder tree (decision 6): the tree edits a folder's name in place, with the same editor.
+  - Sources: Wine 10.0 `dlls/comctl32/treeview.c` (local copy `build/external/wine-10.0`, upstream
+    the same file as <https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/comctl32/treeview.c>).
+    `TREEVIEW_LButtonDown` sets `bDoLabelEdit` when the click is on the label (`TVHT_ONITEMLABEL`) of
+    the item that is already selected, and then arms `TV_EDIT_TIMER` for `GetDoubleClickTime()`.
+    `TREEVIEW_LButtonDoubleClick` kills that timer. `TREEVIEW_HandleTimer` calls `TREEVIEW_EditLabel`
+    on the selected item. `TREEVIEW_EditLabel` places the edit at `textOffset - 2`, with the text
+    width plus `2 * tmMaxCharWidth`, and sends `EM_SETSEL 0, -1`. Windows 98 Resource Kit
+    `wrkappg_1.htm`, "Common shortcuts for a selected object": F2 renames. Microsoft documents the
+    same notifications for the tree view (TVN_BEGINLABELEDIT, TVN_ENDLABELEDIT,
+    <https://learn.microsoft.com/en-us/windows/win32/controls/tvn-beginlabeledit>).
+  - Files: F2 or Rename on a folder of the tree, Rename on its context menu, and a slow second click on
+    the selected folder's name (after the double-click time, cancelled by a double click, a drag or any
+    other selection) start the editor over the tree row. The row's label is hidden and the whole name is
+    selected. Enter or a click elsewhere commits, Esc cancels.
+  - The rename uses the new `fm_rename_path_undo` (the model's rename split into a path-based core,
+    `rename_source`, with the same Undo level as a list rename). Expanded and collapsed tree folders and
+    the tree focus follow the new name. An open folder inside the renamed one is reopened under its new
+    path, and a listing of its parent is read again.
+  - A drive, a namespace node or a folder shown under another name (a profile folder's display name)
+    keeps the former route: it is selected in its parent and renamed in the list.
+- Found while reviewing the round-2 frames and fixed:
+  - A one-line label editor clamped to a narrow pane (the tree) kept its horizontal scroll after the name
+    was shortened, so it showed only the caret. It now scrolls back while the text after the scroll
+    point fits.
+  - With the label's own line pitch, the wrapped editor's full-pitch selection band and caret reached the
+    row just inside the frame. Both are now clipped one pixel inside the frame, as the one-line edit
+    already was.
+- Round-2 host evidence (2026-11-22):
+  - `renameedit_test.h`: 138 frames (two "selected, before F2" frames added per look). 0 failed checks,
+    including the exact label-top position and the label's pixel column.
+  - Label against editor text: the white glyph pixels of the selected label (`11a`, `16a`) compared
+    with the editor's selected text (`11`, `17`) overlap best at a shift of 0,0 in all six looks.
+  - Files: 94 frames (7 folder-tree steps per look added). Of the 80 earlier frames, the 60 that show
+    an editor changed, and the 20 without one (cancelled, committed) kept their digests.
+  - Re-pinned after review: `folder-rename`, `folder-rename-begin`, `folder-rename-grown` (G16),
+    `fm1-create-in`, `files-cp2-new-folder`. In each, only the editor's text row moved, two pixels left,
+    into the column of the neighbouring labels.

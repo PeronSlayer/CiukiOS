@@ -336,9 +336,15 @@ struct du_rect du_list_label_edit(struct du_widget *w, int index, struct du_widg
     struct layout l = compute(w);
     struct du_rect label = label_rect(w, &l, (unsigned)index);
     int width = w->kind == DU_LISTVIEW && (w->view == DU_ICONS || w->view == DU_THUMBS) ? cell_w(w) - 2 /* LABEL_PAD */ : 0;
+    /* Round 2: the text stays where the label drew it (the list's font; in the icon views its 13 px lines from
+     * the label's top + 2, the editor's top being the label's top - 1). */
+    du_label_edit_font(edit, -1, width ? 13 : 0, width ? 3 : 0);
     if (width) {   /* the label's own block: its top and the cell's centre */
         struct du_rect r = cell(w, &l, (unsigned)index);
         label.x = r.x; label.w = cell_w(w);
+    } else if (w->kind == DU_LISTVIEW && w->view == DU_TILES) {   /* the name line of a tile (drawn at r + 40, r + 5) */
+        struct du_rect r = cell(w, &l, (unsigned)index);
+        label = (struct du_rect){r.x + 38, r.y + 5 - (DU_ROW - 2 - DU_GLYPH_H) / 2, r.w - 42, DU_ROW - 2};
     }
     return du_label_edit_fit(edit, label, width, l.area);
 }
@@ -412,6 +418,27 @@ static struct du_rect cell(const struct du_widget *w, const struct layout *l, un
     if (w->view == DU_SMALL)
         return (struct du_rect){l->area.x + (int)i % l->cols * l->colw, l->area.y + ((int)i / l->cols - w->scroll) * DU_ROW, l->colw, DU_ROW};
     return (struct du_rect){l->area.x + ((int)i / l->rows - w->hscroll) * l->colw, l->area.y + (int)i % l->rows * DU_ROW, l->colw, DU_ROW};
+}
+/* fx-bigfolders: the items whose cells can meet the list area, [first, end): the scroll position and the page give
+ * them for every flowed layout (rows of Details and the tree, rows of cells in the grids and Small Icons, columns of
+ * List), with one row or column of margin each side; freely positioned icons (icon_positions) may be anywhere, so all
+ * of them. Drawing and hit testing visit these instead of computing every cell: 50,000 cells per frame were most of a
+ * frame's time in a 50,000-item folder (a virtual list view asks only for the rows it shows: LVN_GETDISPINFO). */
+static void visible_range(const struct du_widget *w, const struct layout *l, unsigned *first, unsigned *end)
+{
+    unsigned count = w->count; long from = 0, to = (long)count;
+    if (w->kind == DU_TREE || w->view == DU_DETAILS) { from = (long)w->scroll - 1; to = (long)w->scroll + l->visible + 2; }
+    else if ((grid(w->view) && !(w->view == DU_ICONS && w->icon_positions)) || (w->view == DU_SMALL && !w->icon_positions)) {
+        long cols = l->cols > 0 ? l->cols : 1;
+        from = ((long)w->scroll - 1) * cols; to = ((long)w->scroll + l->visible + 2) * cols;
+    } else if (w->view == DU_LIST) {
+        long rows = l->rows > 0 ? l->rows : 1;
+        from = ((long)w->hscroll - 1) * rows; to = ((long)w->hscroll + l->visible + 2) * rows;
+    }
+    if (from < 0) from = 0;
+    if (to > (long)count) to = (long)count;
+    if (to < from) to = from;
+    *first = (unsigned)from; *end = (unsigned)to;
 }
 struct du_rect du_list_row(const struct du_widget *w, unsigned index)
 {
@@ -590,7 +617,8 @@ int du_list_hit(const struct du_widget *w, int x, int y)
 {
     struct layout l = compute(w);
     if (!du_contains(l.area, x, y)) return -1;
-    for (unsigned i = 0; i < w->count; i++) {
+    unsigned first, end; visible_range(w, &l, &first, &end);
+    for (unsigned i = first; i < end; i++) {
         struct du_rect r = cell(w, &l, i);
         if (r.y > l.area.y + l.area.h || r.x > l.area.x + l.area.w) continue;
         if (!du_contains(r, x, y)) continue;
@@ -611,8 +639,8 @@ int du_tree_toggle_hit(const struct du_widget *w, int x, int y)
 {
     if (w->kind != DU_TREE) return -1;
     struct layout l = compute(w);
-    int i = -1;
-    for (unsigned n = 0; n < w->count; n++) if (du_contains(cell(w, &l, n), x, y) && du_contains(l.area, x, y)) i = (int)n;
+    int i = -1; unsigned first, end; visible_range(w, &l, &first, &end);
+    for (unsigned n = first; n < end; n++) if (du_contains(cell(w, &l, n), x, y) && du_contains(l.area, x, y)) i = (int)n;
     if (i < 0 || !w->items[i].children) return -1;
     struct du_rect r = cell(w, &l, (unsigned)i);
     int cx = tree_x(w, &l, w->items[i].depth), cy = r.y + DU_ROW / 2;
@@ -762,7 +790,8 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
             }
     }
     if (!w->count && w->text[0]) du_text(c, l.area.x + (l.area.w - du_text_width(w->text)) / 2, l.area.y + 12, w->text, bg && bg->text_set ? bg->text : DU_GRAY);
-    for (unsigned i = 0; i < w->count; i++) {
+    unsigned first, end; visible_range(w, &l, &first, &end);
+    for (unsigned i = first; i < end; i++) {
         struct du_rect r = cell(w, &l, i);
         if (r.y + r.h <= l.area.y || r.y >= l.area.y + l.area.h || r.x + r.w <= l.area.x || r.x >= l.area.x + l.area.w) continue;
         struct du_rect visible=du_intersection(r,c->clip);
@@ -851,7 +880,8 @@ void du_draw_tree(struct du_canvas *c, struct du_widget *w, int focused, int win
     du_well(c, w->box, DU_WINDOW);
     struct du_rect old = c->clip;
     c->clip = du_intersection(old, l.area);
-    for (unsigned i = 0; i < w->count; i++) {
+    unsigned first, end; visible_range(w, &l, &first, &end);
+    for (unsigned i = first; i < end; i++) {
         struct du_rect r = cell(w, &l, i);
         if (r.y + r.h <= l.area.y || r.y >= l.area.y + l.area.h) continue;
         struct du_rect visible=du_intersection(r,c->clip);

@@ -212,6 +212,10 @@ def build(out=None):
     from scripts.win32 import indexed_ddraw
     indexed=indexed_ddraw.build(fixture_source)
     hashes[indexed.name]=hashlib.sha256(indexed.read_bytes()).hexdigest()
+    # fx-d3dsav: the authored Direct3D 7/8 acceptance program (acc-d3dsav).
+    from scripts.win32 import d3dsav_fixture
+    d3dsav=d3dsav_fixture.build(fixture_source)
+    hashes[d3dsav.name]=hashlib.sha256(d3dsav.read_bytes()).hexdigest()
     # f5-10C2: the w32-dialogs guest fixture, its imports checked against the
     # builtins just built.
     from scripts.win32 import dialogs_fixture
@@ -260,6 +264,12 @@ def build(out=None):
     w32core=w32core_fixture.build(ROOT/'build/host/win32/w32core')[0]
     shutil.copyfile(w32core,fixture_source/w32core.name)
     hashes[w32core.name]=hashlib.sha256((fixture_source/w32core.name).read_bytes()).hexdigest()
+    # fx-rtfm round 2: the file-interchange and common file dialog fixtures of the area self-test
+    # (checks xf.bitmaps, xf.icons, xf.midi, xf.avi, cd.filedlg; scripts/win32/rtfm_fixture.py).
+    from scripts.win32 import rtfm_fixture
+    for image in rtfm_fixture.build(ROOT/'build/host/win32/rtfm'):
+        shutil.copyfile(image,fixture_source/image.name)
+        hashes[image.name]=hashlib.sha256((fixture_source/image.name).read_bytes()).hexdigest()
     # Same authored PE bytes under a separate, explicitly shimmed identity.
     shutil.copyfile(fixture_source/'console.exe',fixture_source/'shim-fixture.exe')
     hashes['shim-fixture.exe']=hashlib.sha256((fixture_source/'shim-fixture.exe').read_bytes()).hexdigest()

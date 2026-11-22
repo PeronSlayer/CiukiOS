@@ -1,0 +1,161 @@
+{
+ "schema_version": 1,
+ "image": "full",
+ "acceptance": true,
+ "directive": "fx-d3dsav (beta item 11): authored Direct3D 7/8 program d3dsav.exe on qemu-t23 (GL provider refused: authored DirectDraw / no Direct3D 8 object). Run: scripts/test/acceptance.sh --suite acc-d3dsav. The Savage path runs on the trial machine (report build/codex/fx-d3dsav-report.md).",
+ "cases": [
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-d3dsav-d3d7",
+   "item": 11,
+   "timeout": 1200,
+   "title": "Authored Direct3D 7 program through the real loader: Direct3D client selection, GL provider choice or authored fallback, stage cases, frame timings",
+   "forbid": [
+    "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
+    "^\\[user \\d+\\] \\[gl\\] mesa error=",
+    "^\\[user \\d+\\] \\[desktop\\] notify icon=error "
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 10
+    },
+    {
+     "name": "run-open",
+     "check": "launch",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "settle": 1
+    },
+    {
+     "name": "run-command",
+     "check": "launch",
+     "actions": [
+      {
+       "text": "C:\\System\\Win32\\Fixtures\\d3dsav.exe 7 120"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "start",
+     "check": "launch",
+     "timeout": 60,
+     "wait": "^\\[win32\\] start pid=(?P<d3d_pid>\\d+) exe=\\S*[Dd]3[Dd][Ss][Aa][Vv]\\.[Ee][Xx][Ee] "
+    },
+    {
+     "name": "program",
+     "check": "launch",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] start api=7 frames=120$"
+    },
+    {
+     "name": "direct3d-client",
+     "check": "selection",
+     "timeout": 60,
+     "since": "case",
+     "wait": "^\\[win32\\] load check=ddraw\\.dll:direct3d-client module=\\S*[Dd]3[Dd][Ss][Aa][Vv]\\.[Ee][Xx][Ee] pid=<<d3d_pid>> ",
+     "note": "fx-d3dsav: the loader classified the program as a Direct3D client (IID_IDirect3D7) and bound its ddraw.dll imports to Wine's DirectDraw (wineddraw.dll)."
+    },
+    {
+     "name": "provider-choice",
+     "check": "selection",
+     "timeout": 120,
+     "wait": "^\\[win32\\] load check=direct3d:(?P<d3d_choice>wined3d-gl|authored-fallback-gl-refused) module=wineddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "Wine's DirectDraw decides once: WineD3D on the GL provider, or the authored DirectDraw when the provider refuses (QEMU: no nominated Mesa driver)."
+    },
+    {
+     "name": "outcome",
+     "check": "render",
+     "timeout": 600,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] RESULT pass path=(?P<d3d_path>hardware|fallback) api=7( cases=\\d+)?$",
+     "fail": [
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ],
+     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav)."
+    }
+   ]
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-d3dsav-d3d8",
+   "item": 11,
+   "timeout": 1200,
+   "title": "Authored Direct3D 8 program through the real loader: Direct3D client selection, GL provider choice or authored fallback, stage cases, frame timings",
+   "forbid": [
+    "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail ",
+    "^\\[user \\d+\\] \\[gl\\] mesa error=",
+    "^\\[user \\d+\\] \\[desktop\\] notify icon=error "
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 10
+    },
+    {
+     "name": "run-open",
+     "check": "launch",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "settle": 1
+    },
+    {
+     "name": "run-command",
+     "check": "launch",
+     "actions": [
+      {
+       "text": "C:\\System\\Win32\\Fixtures\\d3dsav.exe 8 120"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "start",
+     "check": "launch",
+     "timeout": 60,
+     "wait": "^\\[win32\\] start pid=(?P<d3d_pid>\\d+) exe=\\S*[Dd]3[Dd][Ss][Aa][Vv]\\.[Ee][Xx][Ee] "
+    },
+    {
+     "name": "program",
+     "check": "launch",
+     "timeout": 60,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] start api=8 frames=120$"
+    },
+    {
+     "name": "outcome",
+     "check": "render",
+     "timeout": 600,
+     "wait": "^\\[user \\d+\\] \\[d3dsav\\] RESULT pass path=(?P<d3d_path>hardware|fallback) api=8( cases=\\d+)?$",
+     "fail": [
+      "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
+     ],
+     "note": "QEMU (software path): path=fallback. The Savage machine: path=hardware with the case, frame and [gl] records (report fx-d3dsav)."
+    }
+   ]
+  }
+ ]
+}

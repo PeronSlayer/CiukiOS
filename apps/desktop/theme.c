@@ -243,6 +243,32 @@ int desk_theme_use(const char *name)
     return 0;
 }
 
+void desk_win32_appearance(struct appearance *out, const char *theme, const struct appearance *saved, int set,
+                           const uint32_t *desktop)
+{
+    const struct desk_theme *t=desk_theme_named(theme);
+    if(!t) t=desk_theme_named(DESK_THEME_DEFAULT);
+    int contrast=t ? hc_index(t->name) : -1;
+    if(set && saved && ap_valid(saved)) *out=*saved;
+    else {
+        if(contrast>=0 || !t) ap_default(out,0);
+        else desk_skin_appearance(t,out,desktop ? *desktop&0xffffffu : t->desktop);
+        /* Text size (dpi) and the effects are the user's even while no scheme item is changed. */
+        if(saved && saved->dpi>=48 && saved->dpi<=240 && !(saved->effects&~31u)) { out->dpi=saved->dpi; out->effects=saved->effects; }
+    }
+    if(contrast>=0) { hc_appearance(out,(unsigned)contrast); return; }   /* as desk_appearance_apply draws it */
+    if(!t) return;
+    struct appearance skin, windows;
+    desk_skin_appearance(t,&skin,out->item[AP_DESKTOP].colour); ap_default(&windows,0);
+    struct ap_item *v=out->item; const struct ap_item *s=skin.item, *w=windows.item;
+    if(v[AP_ICON].size==s[AP_ICON].size && v[AP_ICON].font==s[AP_ICON].font && v[AP_ICON].points==s[AP_ICON].points) {
+        v[AP_ICON].size=w[AP_ICON].size; v[AP_ICON].font=w[AP_ICON].font; v[AP_ICON].points=w[AP_ICON].points;
+    }
+    if(v[AP_MENU].size==s[AP_MENU].size) v[AP_MENU].size=w[AP_MENU].size;
+    for(int i=AP_ACTIVE_TITLE;i<=AP_INACTIVE_TITLE;i++)
+        if(v[i].size==s[i].size) v[i].size=(uint8_t)(s[i].size-s[AP_ACTIVE_BORDER].size);
+}
+
 const char *desk_theme_preference(const char *name)
 {
     static int logged;

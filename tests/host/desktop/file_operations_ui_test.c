@@ -205,7 +205,10 @@ int main(int argc,char **argv)
     key(DU_KEY_ENTER); assert(du_dialog_id(&ui)==241 && strstr(ui.dialog.items[4].text,"/work/b.txt"));
     du_set_text(&ui.dialog.items[4],"\"/work/b.txt\""); accept();
     assert(ui.dialog.kind && ui.dialog.items[5].hidden);
-    du_set_text(&ui.dialog.items[4],"bad/name"); accept(); assert(ui.dialog.kind);
+    du_set_text(&ui.dialog.items[4],"bad/name"); accept();
+    /* fx-nestdlg: the error is a message box owned by the wizard, which stays below it with the focus on the name. */
+    assert(ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui)==1 && du_dialog_level(&ui,0)->id==241 && strstr(ui.dialog.text,"Cannot create the shortcut"));
+    du_dialog_close(&ui); assert(du_dialog_id(&ui)==241 && !du_dialog_depth(&ui) && ui.dialog.focus==4);
     ui.dialog.focus=2; accept(); assert(!ui.dialog.items[5].hidden && strstr(ui.dialog.items[4].text,"b.txt"));
     ui.dialog.focus=0; accept();
     du_set_text(&ui.dialog.items[4],"Named shortcut"); accept(); settle(); assert(fake_lookup("/work/Named shortcut.lnk")>=0);
@@ -265,7 +268,10 @@ int main(int argc,char **argv)
     ui.dialog.focus=9; key(DU_KEY_ENTER); du_set_text(&ui.dialog.items[2],"&Compile"); du_set_text(&ui.dialog.items[3],"\"/Programs/tcc\" \"%1\"");
     ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==244);
     ui.dialog.focus=9; key(DU_KEY_ENTER); du_set_text(&ui.dialog.items[2],"Compile"); du_set_text(&ui.dialog.items[3],"x");
-    ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==245 && strstr(ui.dialog.text,"already exists")); cancel(); assert(du_dialog_id(&ui)==244);
+    /* fx-nestdlg: "already exists" is a message box owned by the action dialog, which stays below it. */
+    unsigned action_depth=du_dialog_depth(&ui);
+    ui.dialog.focus=0;accept();assert(ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui)==action_depth+1 && du_dialog_level(&ui,action_depth)->id==245 && strstr(ui.dialog.text,"already exists"));
+    accept(); assert(du_dialog_id(&ui)==245 && du_dialog_depth(&ui)==action_depth); cancel(); assert(du_dialog_id(&ui)==244);
     ui.dialog.focus=9; key(DU_KEY_ENTER); du_set_text(&ui.dialog.items[2],"&Print"); du_set_text(&ui.dialog.items[3],"\"/Programs/ciuknote\" /p \"%1\"");
     ui.dialog.focus=0;accept();assert(du_dialog_id(&ui)==244);
     ui.dialog.focus=0;accept();
@@ -445,7 +451,7 @@ int main(int argc,char **argv)
     assert(!fm_registry_set(".ciuki","","CiukiOS.explorer3") && !fm_registry_set("CiukiOS.explorer3","",description));
     action(25); settle();
     int created=fm_select_name(&app.model,fm_basename(new_path),0); assert(created>=0);
-    assert(!strcmp(app.model.entries[created].registered_type,description) && !strcmp(app.texts[created].type,description));
+    assert(!strcmp(app.model.entries[created].registered_type,description) && !strcmp(files_row_type(&app,created),description));
     files_destroy(&app); du_release(&ui); wr_destroy(&registry); fm_registry_exchange=NULL; fake_assert_clean(); fake_reset();
     free(pixels); free(reference);
     printf("PASS G8 UI: Copy To/Move To folder browser and cancellation, Undo, SendTo/user folder, create/paste/new shortcuts, Bitmap, Open With once/always, File Types and ShellNew; %u frames equal full redraw\n",frames);

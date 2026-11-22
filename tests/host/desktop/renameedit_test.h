@@ -76,19 +76,27 @@ static void re_box_checks(int k, const char *name)
     int inside=b.x>=work.x && b.y>=work.y && b.x+b.w<=work.x+work.w && b.y+b.h<=work.y+work.h;
     if (!inside) fprintf(stderr,"  %s: editor %d,%d %dx%d outside the work area %d,%d %dx%d\n",name,b.x,b.y,b.w,b.h,work.x,work.y,work.w,work.h);
     RE_CHECK(inside);
-    int centre=b.x+b.w/2, icon=cell.x+cell.w/2, edge=b.x==work.x || b.x+b.w==work.x+work.w;
-    if (!edge && (centre<icon-2 || centre>icon+2)) fprintf(stderr,"  %s: editor centre %d, icon centre %d\n",name,centre,icon);
-    RE_CHECK(edge || (centre>=icon-2 && centre<=icon+2));
+    int centre=b.x+b.w/2, middle=cell.x+cell.w/2, edge=b.x==work.x || b.x+b.w==work.x+work.w;
+    if (!edge && (centre<middle-2 || centre>middle+2)) fprintf(stderr,"  %s: editor centre %d, icon centre %d\n",name,centre,middle);
+    RE_CHECK(edge || (centre>=middle-2 && centre<=middle+2));
+    /* Round 2: the label's width parity and centring, so each line starts on the label's own pixel column. */
+    RE_CHECK(edge || (b.x==cell.x+(cell.w-b.w)/2 && !((b.w^cell.w)&1)));
     RE_CHECK(b.w<=cell.w+8);   /* the label's line width plus the frame, the gap and the caret */
-    int bottom=b.y+b.h==work.y+work.h;   /* moved up by the bottom of the work area */
-    if (!bottom && b.y<cell.y+desk_scale(4)+32) fprintf(stderr,"  %s: editor top %d over the icon (cell top %d)\n",name,b.y,cell.y);
-    RE_CHECK(bottom || b.y>=cell.y+desk_scale(4)+32);   /* below the icon image, never over it */
+    /* Round 2: the box starts one pixel above the label's top (the icon's size + 6 below the cell's top, as
+     * shell.c draws it) and grows downward; only the bottom of the work area moves it up, over its icon. */
+    int bottom=b.y+b.h==work.y+work.h;
+    int icon=!desk_appearance_active ? 48 : desk_appearance.item[AP_ICON].size;
+    if (desk_appearance_active && (desk_appearance.effects&AP_LARGE_ICONS)) icon=icon<48 ? 48 : icon*4/3;
+    int label_top=cell.y+desk_scale(icon)+desk_scale(6);
+    if (!bottom && b.y!=label_top-1) fprintf(stderr,"  %s: editor top %d, label top %d (cell top %d)\n",name,b.y,label_top,cell.y);
+    RE_CHECK(bottom || b.y==label_top-1);
     /* The whole text is shown: a box as tall as its wrapped lines (at most 255 bytes fit inside the work area). */
     RE_CHECK(w->offset==0 || b.h>=work.h/2);
     /* Opaque: the row just inside the top frame is one colour, the edit's ground (no wallpaper through it). */
     uint32_t ground=d.pixels[(size_t)(b.y+1)*d.width+(size_t)(b.x+1)]; int clean=1;
     for (int x=b.x+1;x<b.x+b.w-1;x++) if (d.pixels[(size_t)(b.y+1)*d.width+(size_t)x]!=ground) clean=0;
-    if (!clean) fprintf(stderr,"  %s: the editor's ground is not opaque\n",name);
+    if (!clean) fprintf(stderr,"  %s: the editor's ground is not opaque (box %d,%d %dx%d, text top %d, pitch %d, font %d)\n",
+                        name,b.x,b.y,b.w,b.h,w->lo,w->line,w->big-1);
     RE_CHECK(clean);
 }
 static void re_settle(void) { for (int i=0;i<4;i++) { desk_folder_service(&d); settle(); poll_folder(&d); } }
@@ -162,7 +170,7 @@ static void re_scenarios(const char *tag, const char *look)
     if (renamed>=3) { re_select(renamed); re_key(DU_KEY_F2); re_type("a"); re_key(DU_KEY_ENTER); re_settle(); }
     re_restore();
     /* C. Spaces and accents; a click elsewhere on the desktop commits (the name unchanged closes the edit). */
-    k=re_named("Città di Ciùki è bella.txt"); re_select(k); re_key(DU_KEY_F2); RE_FRAME("11-accents"); re_box_checks(k,"C begin");
+    k=re_named("Città di Ciùki è bella.txt"); re_select(k); RE_FRAME("11a-accents-selected"); re_key(DU_KEY_F2); RE_FRAME("11-accents"); re_box_checks(k,"C begin");
     re_type("ò"); re_key(DU_KEY_BACKSPACE); re_type("Città di Ciùki è bella"); RE_FRAME("12-accents-typed"); re_box_checks(k,"C typed");
     re_input(CIUKI_INPUT_MOTION,0,0); d.now_ns+=1000000000ull;
     { struct ciuki_input_event m={.type=CIUKI_INPUT_MOTION,.value=820-d.mouse_x,.value2=400-d.mouse_y,.monotonic_ns=d.now_ns}; desk_input(&d,&m); }
@@ -174,7 +182,7 @@ static void re_scenarios(const char *tag, const char *look)
     k=re_named("Games"); re_select(k); re_key(DU_KEY_F2); w=re_editor();
     RE_CHECK(w && w->anchor==0 && w->cursor==strlen("Games")); RE_FRAME("16-folder"); re_key(DU_KEY_ESC);
     /* E. A system icon (My Computer): the same editor; Enter keeps the new label. */
-    re_select(0); re_key(DU_KEY_F2); RE_CHECK(d.sh.icon_editing==0); RE_FRAME("17-system-begin"); re_box_checks(0,"E begin");
+    re_select(0); RE_FRAME("16a-system-selected"); re_key(DU_KEY_F2); RE_CHECK(d.sh.icon_editing==0); RE_FRAME("17-system-begin"); re_box_checks(0,"E begin");
     re_type("Ciuki's computer with a long label"); RE_FRAME("18-system-typed"); re_box_checks(0,"E typed");
     for (int i=0;i<20;i++) re_key(DU_KEY_BACKSPACE);
     RE_FRAME("19-system-deleted"); re_box_checks(0,"E deleted");

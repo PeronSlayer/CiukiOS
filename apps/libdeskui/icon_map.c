@@ -17,6 +17,7 @@
  * two Tango icons (system_icons.py COMPOSITES), not new artwork. */
 #include "deskui.h"
 #include <string.h>
+#include <stdint.h>
 
 const struct du_icon_map du_icon_map[] = {
     /* /Programs programs (the desktop menu lists /Programs) */
@@ -379,8 +380,37 @@ const struct du_icon_map du_icon_map[] = {
 };
 const unsigned du_icon_map_count = sizeof(du_icon_map) / sizeof(du_icon_map[0]);
 
+/* fx-bigfolders: every list row asks for its type icon (du_icon_file, du_icon_name); the linear strcmp over the
+ * whole map (about 400 entries, several lookups per row) was 60 % of the UI time of a 50,000-row folder. A hash index
+ * of the map (slot = entry index + 1, the first entry of a duplicated object kept, as the scan found it) is built
+ * once per process; a thread that finds it being built by another searches linearly meanwhile. */
+#define ICON_MAP_SLOTS 2048u
+static uint16_t icon_map_slots[ICON_MAP_SLOTS];
+static int icon_map_state;   /* 0 none, 1 being built, 2 ready */
+static unsigned icon_map_hash(const char *s)
+{
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) h = (h ^ *p) * 16777619u;
+    return h & (ICON_MAP_SLOTS - 1);
+}
 static const char *exact(const char *object)
 {
+    int state = __atomic_load_n(&icon_map_state, __ATOMIC_ACQUIRE);
+    if (state == 0 && du_icon_map_count < ICON_MAP_SLOTS / 2 &&
+        __atomic_compare_exchange_n(&icon_map_state, &state, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        for (unsigned i = 0; i < du_icon_map_count; i++) {
+            unsigned at = icon_map_hash(du_icon_map[i].object); int duplicate = 0;
+            for (; icon_map_slots[at]; at = (at + 1) & (ICON_MAP_SLOTS - 1))
+                if (!strcmp(du_icon_map[icon_map_slots[at] - 1].object, du_icon_map[i].object)) { duplicate = 1; break; }
+            if (!duplicate) icon_map_slots[at] = (uint16_t)(i + 1);
+        }
+        __atomic_store_n(&icon_map_state, 2, __ATOMIC_RELEASE); state = 2;
+    }
+    if (state == 2) {
+        for (unsigned at = icon_map_hash(object); icon_map_slots[at]; at = (at + 1) & (ICON_MAP_SLOTS - 1))
+            if (!strcmp(du_icon_map[icon_map_slots[at] - 1].object, object)) return du_icon_map[icon_map_slots[at] - 1].tango;
+        return NULL;
+    }
     for (unsigned i = 0; i < du_icon_map_count; i++)
         if (!strcmp(du_icon_map[i].object, object)) return du_icon_map[i].tango;
     return NULL;

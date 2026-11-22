@@ -30,7 +30,10 @@ def variables(path):
 
 def sources():
     mesa = variables(MESA / 'src/mesa/sources.mak')
-    result = [MESA / 'src/mesa' / p for key in ('MESA_SOURCES', 'MESA_CXX_SOURCES') for p in mesa(key)]
+    # fx-d3dsav: main/dlopen.c is replaced by dxtn.c, which links libtxc_dxtn
+    # (third_party/libtxc_dxtn) as the "libtxc_dxtn.so" texcompress_s3tc.c opens.
+    result = [MESA / 'src/mesa' / p for key in ('MESA_SOURCES', 'MESA_CXX_SOURCES') for p in mesa(key)
+              if p != 'main/dlopen.c']
     glsl = variables(MESA / 'src/glsl/Makefile')
     result += [MESA / 'src/glsl' / p for key in ('C_SOURCES', 'CXX_SOURCES') for p in glsl(key)]
     result += [MESA / 'src/glsl/builtin_function.cpp']
@@ -48,7 +51,7 @@ def sources():
     result += [MESA / 'src/mesa/drivers/dri/unichrome' / p for p in variables(MESA / 'src/mesa/drivers/dri/unichrome/Makefile')('DRIVER_SOURCES')]
     result += [HERE / 'drivers/unichrome/unichrome.c', HERE / 'drivers/unichrome/unichrome_wire.c']
     result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','texmem.c','drirenderbuffer.c')]
-    return result + [s for f in FAMILIES for s in f['sources'](ROOT, variables)] + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c", HERE / "compositor.c"]
+    return result + [s for f in FAMILIES for s in f['sources'](ROOT, variables)] + [HERE / "options.c", HERE / "dxtn.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c", HERE / "compositor.c"]
 
 
 # fx-q3cpu: Mesa 7.11.2's own x86 assembly, as its configure.ac (426-462)
@@ -232,7 +235,7 @@ def compile_flags(sdk=None, sanitize=False, pe=False, extra_flags=(), x86_asm=Fa
     flags = ['-O2','-g','-ffunction-sections','-fdata-sections','-fno-strict-aliasing',
              '-ffp-contract=off','-DIN_DRI_DRIVER','-D__user=','-DUSE_MGL_NAMESPACE','-DMAPI_MODE_UTIL','-D_POSIX_C_SOURCE=200809L',
              '-D_DEFAULT_SOURCE','-D_XOPEN_SOURCE=700',
-             '-DGLX_DIRECT_RENDERING','-DUSE_EXTERNAL_DXTN_LIB=0']
+             '-DGLX_DIRECT_RENDERING','-DUSE_EXTERNAL_DXTN_LIB=1']
     if pe:
         flags += ['--target=i686-pc-windows-msvc','-march=pentiumpro','-fgnuc-version=4.2.1',
                   '-ffreestanding','-fno-builtin','-fno-stack-protector','-mno-sse','-mno-sse2','-mno-mmx',
@@ -293,7 +296,7 @@ def asm_flags(pe, flags, extra_flags, matypes_dir):
 def _build(folder, sdk, sanitize, pe, extra_flags=(), x86_asm=False):
     cc, flags, env = compile_flags(sdk, sanitize, pe, extra_flags, x86_asm)
     objs = []
-    selected = [p for p in sources() if not (pe and p.name=="dlopen.c")]
+    selected = sources()
     if pe: selected.append(HERE / "pe_runtime.c")
     if x86_asm:
         assembler = asm_flags(pe, flags, extra_flags, matypes(folder, cc, flags + ['-std=gnu99'], env))

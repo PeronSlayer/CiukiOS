@@ -60,6 +60,7 @@ const struct u32_graphics *u32_graphics(void) {
   B(stretch_dib_bits, "StretchDIBits");
   B(stretch_mode, "SetStretchBltMode");
   B(compatible_bitmap, "CreateCompatibleBitmap");
+  B(system_brush, "w32_gdi_system_brush");
 #undef B
   if (!t.brush || !t.delete_object || !t.select || !t.patblt ||
       !t.text_color || !t.bk_mode || !t.bk_color || !t.draw_text)
@@ -233,23 +234,50 @@ void u32_mnemonic_text(HDC dc, RECT r, const char *s, HFONT font, DWORD color,
 }
 static HBRUSH sys_brushes[29];
 static DWORD sys_brush_colors[29];
+/* fx-syscolor: one brush per COLOR_* index for the life of the process. GDI
+ * makes it system-owned (DeleteObject succeeds and keeps it) and recolours
+ * it in place, so a handle a program kept follows the scheme: Microsoft
+ * Learn, GetSysColorBrush: "System color brushes track changes in system
+ * colors ... no harm occurs by calling DeleteObject". (Wine 10.0 win32u
+ * sysparams.c set_rgb_entry deletes and recreates it instead.) Without the
+ * GDI hook a changed colour gets a new brush and the superseded one stays
+ * valid. Indices past COLOR_GRADIENTINACTIVECAPTION (28), the Windows 2000
+ * menu colours included, are unsupported on Windows 98: NULL. */
 HBRUSH W32API GetSysColorBrush(int n) {
   U32_GUARD;
   const struct u32_graphics *g = u32_graphics();
   if (n < 0 || n >= 29 || !g)
     return 0;
   DWORD color = GetSysColor(n);
-  if (!sys_brushes[n] || sys_brush_colors[n] != color) {
-    DWORD b = g->brush(color);
-    if (!b)
-      return sys_brushes[n];
-    /* Superseded system brushes stay valid for callers that kept them. */
-    sys_brushes[n] = (HBRUSH)(uintptr_t)b;
+  if (sys_brushes[n] && sys_brush_colors[n] == color)
+    return sys_brushes[n];
+  if (sys_brushes[n] && g->system_brush &&
+      g->system_brush(U32_PTR(sys_brushes[n]), color)) {
     sys_brush_colors[n] = color;
+    return sys_brushes[n];
   }
+  DWORD b = g->brush(color);
+  if (!b)
+    return sys_brushes[n];
+  if (g->system_brush)
+    (void)g->system_brush(b, color);
+  sys_brushes[n] = (HBRUSH)(uintptr_t)b;
+  sys_brush_colors[n] = color;
   return sys_brushes[n];
 }
 HBRUSH u32_sys_brush(int n) { return GetSysColorBrush(n); }
+/* fx-syscolor: the colours changed (a scheme, High Contrast or SetSysColors):
+ * every system brush a program may hold takes its new colour now, not at the
+ * next GetSysColorBrush of its index. */
+void u32_sys_brushes_refresh(void) {
+  const struct u32_graphics *g = u32_graphics();
+  for (int n = 0; g && g->system_brush && n < 29; n++) {
+    DWORD color = u32_syscolor_current(n);
+    if (sys_brushes[n] && sys_brush_colors[n] != color &&
+        g->system_brush(U32_PTR(sys_brushes[n]), color))
+      sys_brush_colors[n] = color;
+  }
+}
 
 BOOL W32API DrawEdge(HDC dc, RECT *r, UINT edge, UINT flags) {
   U32_GUARD;

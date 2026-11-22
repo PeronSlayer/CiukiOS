@@ -257,7 +257,7 @@ msgstr "Seleziona tutt&o"
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-edit"
-msgid "Copy &To..."
+msgid "C&opy To..."
 msgstr "Copia &in..."
 
 #: apps/paint/paint.c
@@ -297,7 +297,7 @@ msgstr "&1x (dimensioni reali)"
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-view"
-msgid "&Custom Zoom..."
+msgid "C&ustom Zoom..."
 msgstr "Zoom &personalizzato..."
 
 #: apps/paint/paint.c

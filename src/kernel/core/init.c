@@ -29,6 +29,8 @@
 #include <ciuki/entropy.h>
 #include <ciuki/splash.h>
 #include <ciuki/smi.h>
+#include <ciuki/hangdiag.h>
+#pragma weak hangdiag_start
 #include <ciuki/com.h>
 #include <ciuki/joystick.h>
 #include <ciuki/joystick_settings.h>
@@ -345,6 +347,9 @@ void drivers_init(void)
     /* f1-94: after every UHCI handoff; SMI sampling and LEGACY_USB_EN. */
     if (smi_attribution_init) smi_attribution_init();
     splash_report(SPLASH_PHASE_DEVICES);
+    /* fx-hangdiag: the previous boot's end (TCO status, breadcrumb, black
+     * box), then the TCO reset of last resort and the NMI watchdog. */
+    if (hangdiag_start) hangdiag_start();
     /* fx-regrelease: claims still held by finished owners (logging only, after the phase report). */
     registry_check_leaks("panel-detect");
     registry_check_leaks("probes");

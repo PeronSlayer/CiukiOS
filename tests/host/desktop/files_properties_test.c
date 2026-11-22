@@ -146,8 +146,18 @@ static void apply(void) {
     ui.dialog.changed(&ui,&changed,ui.dialog.sheet_ctx);
     int id=du_dialog_id(&ui),options=app.property_options,disabled=ui.dialog.items[2].disabled;
     ui.dialog.focus=2; press(DU_KEY_ENTER);
-    if (!ui.dialog.sheet) fprintf(stderr,"Apply closed sheet: call=%u id=%d options=%d disabled=%d\n",calls,id,options,disabled);
-    assert(ui.dialog.sheet);
+    int alerted=ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui);   /* fx-nestdlg: an error box owned by the sheet */
+    if (!ui.dialog.sheet && !alerted) fprintf(stderr,"Apply closed sheet: call=%u id=%d options=%d disabled=%d\n",calls,id,options,disabled);
+    assert(ui.dialog.sheet || alerted);
+}
+/* fx-nestdlg: the sheet's error is a message box owned by it (depth 1, the
+ * sheet below with its state); Enter closes it and the sheet comes back. */
+static int alert(const char *needle)
+{
+    if (ui.dialog.kind!=DU_DLG_MESSAGE || du_dialog_depth(&ui)!=1 || !strstr(ui.dialog.text,needle)) return 0;
+    unsigned below=du_dialog_level(&ui,0)->serial;
+    press(DU_KEY_ENTER);
+    return ui.dialog.serial==below && !du_dialog_depth(&ui) && ui.dialog.sheet;
 }
 static void cancel(void) { press(DU_KEY_ESC); assert(!du_dialog_id(&ui)); }
 static void dump(const char *dir,const char *name)
@@ -496,7 +506,7 @@ int main(int argc,char **argv)
     assert(sets==1 && fake_nodes[n].meta.attributes==(CIUKI_ATTR_ARCHIVE|CIUKI_ATTR_READONLY));
     ui.dialog.focus=0; press(DU_KEY_ENTER); assert(!du_dialog_id(&ui) && sets==1);
     sheet("/Documents/Long name.txt"); refuse=1; ui.dialog.items[5].value=1; apply();
-    assert(sets==2 && strstr(ui.dialog.text,"Cannot apply changes:")); cancel();
+    assert(sets==2 && alert("Cannot apply changes:")); cancel();
     sheet("/Documents/Long name.txt"); assert(ui.dialog.items[4].disabled); cancel(); refuse=0;
     /* Mixed attributes change only the edited bit, preserving Archive. */
     files_test_wait(&app); assert(!files_navigate(&app,"/Documents"));
@@ -581,7 +591,7 @@ int main(int argc,char **argv)
     ui.dialog.items[3].active=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app);
     assert(ui.dialog.items[12].value==1 && !ui.dialog.items[9].value);
     refuse=1; ui.dialog.items[12].value=0; ui.dialog.items[10].value=1; apply();
-    assert(dos_sets==2 && dos_value==0 && app.property_dos_usage==0 && strstr(ui.dialog.text,"Cannot apply changes:")); cancel(); refuse=0;
+    assert(dos_sets==2 && dos_value==0 && app.property_dos_usage==0 && alert("Cannot apply changes:")); cancel(); refuse=0;
     /* fx-pif: General hides the button; on Screen it opens the sheet and closes this one. */
     sheet("/Documents/GAME.EXE"); assert(ui.dialog.items[13].hidden);
     ui.dialog.items[3].active=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app); assert(!ui.dialog.items[13].hidden);
@@ -591,7 +601,7 @@ int main(int argc,char **argv)
     int columns=0; assert(!fm_view_load(fresh,&columns) && fresh->show_hidden && fresh->hide_system && fresh->hide_extensions && columns);
     struct du_event failure_options={.type=DU_EV_ACTIVATE,.id=310}; files_event(&ui,&failure_options,&app);
     strcpy(fake_readonly,"/system/settings"); ui.dialog.items[4].value=0; apply();
-    assert(ui.dialog.sheet && app.model.show_hidden && strstr(ui.dialog.text,"Cannot save Folder Options"));
+    assert(app.model.show_hidden && alert("Cannot save Folder Options"));
     fake_readonly[0]=0; cancel();
     /* A second already-open window reloads global options on its idle poll. */
     struct files_app *other=calloc(1,sizeof(*other)); struct du_ui *other_ui=calloc(1,sizeof(*other_ui));
@@ -642,7 +652,7 @@ int main(int argc,char **argv)
     apply(); assert(fake_lookup("/Documents/hello.wsh")<0);
     ui.dialog.items[8].value=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_CHANGE,.id=440},&app);
     assert(!ui.dialog.items[10].disabled && !ui.dialog.items[2].disabled);
-    du_set_text(&ui.dialog.items[10],"0"); apply(); assert(strstr(ui.dialog.text,"Enter a number of seconds from 1 to 32767."));
+    du_set_text(&ui.dialog.items[10],"0"); apply(); assert(alert("Enter a number of seconds from 1 to 32767."));
     assert(fake_lookup("/Documents/hello.wsh")<0);
     du_set_text(&ui.dialog.items[10],"45"); ui.dialog.items[11].value=0; apply();
     int wsh=fake_lookup("/Documents/hello.wsh"); assert(wsh>=0);
@@ -661,7 +671,7 @@ int main(int argc,char **argv)
     static const char reset[]="[ScriptFile]\r\nPath=C:\\Documents\\hello.vbs\r\n[Options]\r\nTimeout=0\r\nDisplayLogo=1\r\nBatchMode=1\r\n[Custom]\r\nx=1\r\n";
     assert(fake_nodes[wsh].meta.size==sizeof(reset)-1 && !memcmp(fake_nodes[wsh].data,reset,sizeof(reset)-1));
     strcpy(fake_readonly,"/Documents"); ui.dialog.items[8].value=1; du_set_text(&ui.dialog.items[10],"5"); apply();
-    assert(strstr(ui.dialog.text,"Cannot apply changes:") && app.property_script_timeout==0); fake_readonly[0]=0; cancel();
+    assert(alert("Cannot apply changes:") && app.property_script_timeout==0); fake_readonly[0]=0; cancel();
     fx_props_cases(argv[1]);
     composed_cases();
     property_gestures();
@@ -681,10 +691,30 @@ int main(int argc,char **argv)
     ui.dialog.items[33].value=1; apply(); compress_wait(); cancel();
     assert(compressions==1 && (fake_nodes[cf].meta.attributes&CIUKI_ATTR_COMPRESSED));
     sheet("/Documents/Compress me.txt"); assert(ui.dialog.items[33].value==1); cancel();
-    sheet("/Documents/CSub"); assert(ui.dialog.items[34].kind==DU_CHECKBOX && ui.dialog.items[34].id==429 && ui.dialog.items[34].value==1);
-    ui.dialog.items[33].value=1; apply(); compress_wait(); cancel();
+    /* fx-nestdlg: a folder's choice is Confirm Attribute Changes, a dialog
+     * owned by the sheet (no second check box); Cancel returns to the sheet
+     * with nothing applied, OK applies the sheet with the choice. */
+    sheet("/Documents/CSub"); assert(ui.dialog.count<=34 || ui.dialog.items[34].id!=429);
+    unsigned sheet_serial=ui.dialog.serial;
+    ui.dialog.items[33].value=1; apply();
+    assert(du_dialog_id(&ui)==429 && du_dialog_depth(&ui)==1 && du_dialog_level(&ui,0)->serial==sheet_serial);
+    assert(!strcmp(ui.dialog.title,"Confirm Attribute Changes") && strstr(ui.dialog.text,"\n        compress\n"));
+    assert(ui.dialog.items[4].kind==DU_RADIO && !ui.dialog.items[4].value && ui.dialog.items[5].kind==DU_RADIO && ui.dialog.items[5].value==1 && ui.dialog.focus==5);
+    press(DU_KEY_ESC);
+    assert(du_dialog_id(&ui)==203 && !du_dialog_depth(&ui) && ui.dialog.serial==sheet_serial && !app.compress && compressions==1);
+    assert(ui.dialog.items[33].value==1 && !ui.dialog.items[2].disabled && ui.dialog.focus==2);   /* the sheet as it was, focus on Apply */
+    press(DU_KEY_ENTER); assert(du_dialog_id(&ui)==429 && du_dialog_depth(&ui)==1);
+    press(DU_KEY_ENTER);   /* OK: this folder, subfolders and files */
+    assert(du_dialog_id(&ui)==203 && !du_dialog_depth(&ui) && ui.dialog.items[2].disabled);   /* Apply: the sheet stays */
+    compress_wait(); cancel();
     assert(compressions==3 && (fake_nodes[child].meta.attributes&CIUKI_ATTR_COMPRESSED));   /* the folder, then its file */
-    sheet("/Documents/CSub"); ui.dialog.items[33].value=0; ui.dialog.items[34].value=0; apply(); compress_wait(); cancel();
+    sheet("/Documents/CSub"); ui.dialog.items[33].value=0;
+    struct du_event changed={.type=DU_EV_CHANGE,.id=ui.dialog.items[33].id}; ui.dialog.changed(&ui,&changed,ui.dialog.sheet_ctx);
+    ui.dialog.focus=0; press(DU_KEY_ENTER);   /* OK of the sheet */
+    assert(du_dialog_id(&ui)==429 && strstr(ui.dialog.text,"\n        uncompress\n"));
+    ui.dialog.items[4].value=1; ui.dialog.items[5].value=0; press(DU_KEY_ENTER);   /* OK: this folder only */
+    assert(!du_dialog_id(&ui) && !du_dialog_depth(&ui));   /* the sheet's OK closed it */
+    compress_wait();
     assert(compressions==4 && (fake_nodes[child].meta.attributes&CIUKI_ATTR_COMPRESSED));   /* this folder only */
     int locked=fake_file("/Documents/Locked.bin",5,1); assert(locked>=0);
     sheet("/Documents/Locked.bin"); ui.dialog.items[33].value=1; apply(); compress_wait();
@@ -694,6 +724,7 @@ int main(int argc,char **argv)
     assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Locked.bin") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/CSub/Child.txt") &&
            !fake_vfs.rmdir(fake_vfs.ctx,"/Documents/CSub") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/Compress me.txt"));
     puts("PASS fx-ntfswrite Compress attribute: shown only where the volume compresses, file and folder (with and without subfolders) on the worker, error reported");
+    puts("PASS fx-nestdlg Confirm Attribute Changes: owned by the sheet, Cancel back to the sheet unchanged, OK applies with the choice (Apply keeps the sheet, OK closes it)");
     files_destroy(&app); du_dialog_close(&ui); fake_assert_clean();
     puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals; script Script page and .wsh");
     return 0;

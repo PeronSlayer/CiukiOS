@@ -735,10 +735,10 @@ int w32_image_cache_builtin(struct process *p, const char *native, struct w32_im
 }
 /* fx-hlacc3: a FAT file some process maps now as its EXE or as a loaded
  * (non-builtin) DLL. Windows 98 keeps such a file open from the load to the
- * unload: DeleteFile, MoveFile and a write open of a running program or of
- * a loaded DLL fail (Microsoft KB Q140570: files in use are replaced through
- * WININIT.INI at the next start; Windows 98 Resource Kit ch. 28, the
- * executable's pages are loaded from its file). The InstallShield 5 deleter
+ * unload: DeleteFile and a write open of a running program or of a loaded
+ * DLL fail, a rename of it succeeds (fx-hlacc3 round 3, fastfat; Microsoft
+ * KB Q140570: files in use are replaced at the next start; Windows 98
+ * Resource Kit ch. 28, the executable's pages are loaded from its file). The InstallShield 5 deleter
  * (_ISDEL.EXE) relies on it: it deletes the engine first and its support
  * DLLs only after that delete succeeds, retrying while the engine runs.
  * Called by the namespace and legacy VFS share checks (posixpath.c) with
@@ -751,8 +751,12 @@ bool w32_image_entry_mapped(const void *vfs, const void *volume, uint32_t parent
     for (unsigned i = 0; i < CIUKI_PROCESS_MAX; i++) {
         struct process *p = proc_reserved_at_slot(i);
         for (struct w32_view *v = p && p->w32 ? p->w32->views : 0; v; v = v->next)
-            if (v->image && v->file.volume == volume && v->file.vfs == vfs && v->file.parent == parent &&
-                v->file.index == index && v->file.first == first)
+            /* fx-hlacc3 round 3: a rename (allowed, as fastfat allows it)
+             * moves the directory entry but not the data; the first
+             * cluster names the file on its FAT volume (no hard links).
+             * An empty file has none: its entry location decides. */
+            if (v->image && v->file.volume == volume && v->file.vfs == vfs && v->file.first == first &&
+                (first || (v->file.parent == parent && v->file.index == index)))
                 return true;
     }
     return false;
