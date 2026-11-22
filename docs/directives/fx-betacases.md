@@ -20,3 +20,14 @@ package: the lead merges this after upd12o.
    blocking, QEMU twins accepted as second PC, purpose-built LAN tests only, the 9 exclusions + BT-15 confirmed) in the
    inventory header. scripts/test/area_selftest.py must still validate (every row exactly once).
 4. Report build/codex/fx-betacases-report.md with the QEMU commands for the two cases.
+
+## Lead decisions on round 1 (2026-11-23 00:20) — round 2
+
+Round 1 committed; the lead merges it after the upd12o package (the runner must not change under tonight's chain).
+SY-14 done (host) with the exclusion covering only Microsoft's online service: confirmed. D4 (no mixed Windows/CiukiOS
+DirectPlay IPX): confirmed by the owner. PW-6 done (host) with its note: accepted.
+1. acc-installer-restart: make its waits match what the code writes ([user N] prefix, value=), with a regression test.
+2. acc-installer-win16-winexec-pe/-bat: put D:\WIN16\WINEXEC.EXE (and what it needs) on the installers CD.
+3. Audit every acceptance suite for waits that cannot match what the code writes (prefix, field names): a static check
+   that compares each wait pattern with the record formats in the source where possible, and fix what it finds.
+4. Rerun acceptance self-tests, validate, installer case tests; report.

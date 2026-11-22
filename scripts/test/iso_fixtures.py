@@ -205,7 +205,7 @@ def local_source(source, root=None):
     raise FileNotFoundError('local ISO source absent: ' + source)
 
 
-def installer_files(scratch):
+def installer_files(scratch, win16_required=True):
     r"""The authored installer CD: one folder per installer family whose engine
     is free to build (no commercial bytes anywhere).
 
@@ -223,7 +223,9 @@ def installer_files(scratch):
                             input idle, DOS .EXE/.BAT/COMMAND.COM from Win32 (children
                             SUB\*.EXE, CHILD2.EXE; EXIT3.EXE, SETUPB.BAT)
       WIN16\WINEXEC.EXE    authored Win16 setup (Open Watcom 1.9) that WinExecs
-                            CHILD16.EXE (a PE)
+                            CHILD16.EXE (a PE) or, with `bat`, SETUPW.BAT; required:
+                            without Open Watcom the CD is not mastered (FileNotFoundError;
+                            win16_required=False only for the H1 twins of the Win32 families)
       WIZARD\DLGTHREAD.EXE authored wizard whose worker thread ends it with cross-thread
                             SendMessage (the NSIS 2.x / Wise shape, fx-gap61 G7)
     """
@@ -243,7 +245,7 @@ def installer_files(scratch):
         files[folder + '/FIXTURE.CAB'] = (built / 'fixture.cab').read_bytes()
     files['INFCHAIN/CHAIN.INF'] = (built / 'chain.inf').read_bytes()
     files.update(msi_fixture.medium_files(Path(scratch) / 'msi'))
-    files.update(compat_fixture.medium_files(Path(scratch) / 'compat'))
+    files.update(compat_fixture.medium_files(Path(scratch) / 'compat', win16_required))
     files.update(dlgthread_fixture.medium_files(Path(scratch) / 'dlgthread'))
     return files
 

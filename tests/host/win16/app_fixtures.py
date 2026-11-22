@@ -5,13 +5,29 @@ OUT=ROOT/"build/host/win16/apps"
 def env():
     OUT.mkdir(parents=True,exist_ok=True)
     return dict(os.environ,TMPDIR=str(OUT))
-def main_tree():
+def main_tree(root=None):
     """The main working tree of a git worktree (its .git file names
     <main>/.git/worktrees/<name>): worktrees share its build/downloads."""
-    common = ROOT / '.git'
+    root = ROOT if root is None else Path(root)
+    common = root / '.git'
     if common.is_file():
         return Path(common.read_text().split(':', 1)[1].strip()).parents[2]
-    return ROOT
+    return root
+def installer(root=None):
+    """The pinned Open Watcom 1.9 installer (config/openwatcom.json): this
+    tree's build/downloads, then the main tree's (a worktree anywhere, e.g.
+    ~/Desktop/CiukiDEV/<name>, finds it through its .git file), then the
+    historical sibling checkout. None when absent.
+
+    fx-betacases round 2: the sibling `ROOT.parent / 'CiukiOS'` alone missed
+    the main tree of a worktree outside its parent folder, and the installer
+    CD (scripts/win32/compat_fixture.py) then left out WIN16/WINEXEC.EXE."""
+    root = ROOT if root is None else Path(root)
+    for base in (root, main_tree(root), root.parent / 'CiukiOS'):
+        candidate = base / 'build/downloads/openwatcom/open-watcom-c-linux-1.9'
+        if candidate.exists():
+            return candidate
+    return None
 def watcom():
     """Open Watcom 1.9 Win16 compiler pieces, extracted once from the pinned
     installer (build/downloads/openwatcom, or the main checkout's) into
@@ -19,14 +35,11 @@ def watcom():
     tools = ROOT / 'build/tools/ow19-win16'
     if (tools / 'binl/wcl').exists() and (tools / 'lib286/win/clibs.lib').exists():
         return tools
-    for base in (ROOT, ROOT.parent / 'CiukiOS'):
-        installer = base / 'build/downloads/openwatcom/open-watcom-c-linux-1.9'
-        if installer.exists():
-            break
-    else:
+    archive = installer()
+    if archive is None:
         return None
     tools.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(installer), 'binl/wcc', 'binl/wcl', 'binl/wlink',
+    subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(archive), 'binl/wcc', 'binl/wcl', 'binl/wlink',
                     'binl/wrc', 'binl/*.lnk', 'h/*', 'lib286/*', '-x', 'h/os2/*', 'h/nt/*', 'h/os21x/*',
                     'lib286/os2/*'], cwd=tools, check=True, timeout=300)
     for tool in (tools / 'binl').iterdir():
@@ -104,14 +117,11 @@ def watcom386():
        (tools / 'binw/w386dll.ext').exists() and (tools / 'samples/dll/dll32.c').exists() and \
        (tools / 'samples/win/generic/generic.c').exists():
         return tools
-    for base in (ROOT, ROOT.parent / 'CiukiOS'):
-        installer = base / 'build/downloads/openwatcom/open-watcom-c-linux-1.9'
-        if installer.exists():
-            break
-    else:
+    archive = installer()
+    if archive is None:
         return None
     tools.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(installer), 'binl/wcc386', 'binl/wlink', 'binl/wbind',
+    subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(archive), 'binl/wcc386', 'binl/wlink', 'binl/wbind',
                     'binl/wrc', 'binl/*.lnk', 'h/*', 'lib386/win/*', 'binw/win386.ext', 'binw/w386dll.ext',
                     'samples/win/generic/*', 'samples/dll/*',
                     '-x', 'h/os2/*', 'h/nt/*', 'h/os21x/*'], cwd=tools, check=True, timeout=300)
@@ -151,12 +161,10 @@ def build_thunk_dll(tools):
     Windows version (NE offset 3Eh) is 4.0, so KERNEL calls DllEntryPoint."""
     wasm = tools / 'binl/wasm'
     if not wasm.exists():
-        for base in (ROOT, ROOT.parent / 'CiukiOS'):
-            installer = base / 'build/downloads/openwatcom/open-watcom-c-linux-1.9'
-            if installer.exists():
-                subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(installer), 'binl/wasm'], cwd=tools,
-                               check=True, timeout=300)
-                break
+        archive = installer()
+        if archive is not None:
+            subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(archive), 'binl/wasm'], cwd=tools,
+                           check=True, timeout=300)
         wasm.chmod(0o755)
     out = OUT / 'apps'
     out.mkdir(parents=True, exist_ok=True)
