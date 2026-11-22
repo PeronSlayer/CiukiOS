@@ -264,6 +264,55 @@ static void multilevel_undo_tests(void)
     fm_destroy(m); free(m); free(j); fake_assert_clean();
     puts("PASS fx-bc-fm1 multi-level Undo: rename/copy/move/delete newest first, 10 levels, stale level dropped, skips keep and replacements/permanent deletes discard history");
 }
+/* fx-rtfm round 2: the Files process the area self-test opens (files --areatest-undo) journals its operations in a
+ * private Undo context. The checks' rename, Recycle Bin delete, copy, move and their Undo, and the private context's
+ * start and clear, leave the user's own journal byte for byte as it was, and the user's level still undoes after. */
+static void private_undo_tests(void)
+{
+    baseline(); struct fm_model *m=calloc(1,sizeof(*m)); struct fm_job *j=calloc(1,sizeof(*j)); assert(m && j);
+    assert(!fm_undo_private);
+    assert(strcmp(fm_session_file(FM_SESSION_UNDO),fm_session_file(FM_SESSION_AREATEST_UNDO)));
+    assert(strcmp(fm_session_file(FM_SESSION_UNDO_LOCK),fm_session_file(FM_SESSION_AREATEST_UNDO_LOCK)));
+    char user_journal[FM_PATH]; snprintf(user_journal,sizeof(user_journal),"%s",FM_UNDO_FILE);
+    /* The user's history: two levels (a copy, then a rename). */
+    fake_create("/user",FM_DIR); copy_recorded(j,"/work/b.txt","/user");
+    fm_init(m,&fake_vfs); assert(!fm_navigate(m,"/user")); assert(fm_select_name(m,"b.txt",0)>=0);
+    assert(!fm_rename_undo(m,m->active,"mine.txt")); top(2,FM_MOVE,FM_UNDO_RENAME); fm_destroy(m);
+    int node=fake_lookup(user_journal); assert(node>=0);
+    struct fake_node before=fake_nodes[node];
+    fm_undo_private=1;
+    assert(!strcmp(FM_UNDO_FILE,fm_session_file(FM_SESSION_AREATEST_UNDO)) && strcmp(FM_UNDO_FILE,user_journal));
+    /* The private context starts empty: Ctrl+Z has nothing to undo (never the user's level). */
+    assert(!fm_undo_session_start(&fake_vfs)); top(0,0,0); assert(fm_undo_start(j,&fake_vfs)==-ENOENT); fm_job_destroy(j);
+    /* fm.rename_undo: F2 + Ctrl+Z. */
+    fake_create("/Documents/SelfTest",FM_DIR); fake_create("/Documents/SelfTest/AreaTest",FM_DIR);
+    fake_file("/Documents/SelfTest/AreaTest/alpha.abc",5,3);
+    fm_init(m,&fake_vfs); assert(!fm_navigate(m,"/Documents/SelfTest/AreaTest")); assert(fm_select_name(m,"alpha.abc",0)>=0);
+    assert(!fm_rename_undo(m,m->active,"bravo.xyz")); top(1,FM_MOVE,FM_UNDO_RENAME);
+    undo_level(j); top(0,0,0); assert(fake_lookup("/Documents/SelfTest/AreaTest/alpha.abc")>=0); fm_destroy(m);
+    /* fm.delete_undo: Delete (to the Recycle Bin) + Ctrl+Z, then Shift+Delete. */
+    struct rb_policy policy; rb_policy_default(&policy); char *scratch[]={"/Documents/SelfTest/AreaTest/alpha.abc"};
+    assert(!rb_delete_job(j,&fake_vfs,scratch,1,&policy,0,0)); j->record_undo=1; finish(j); fm_job_destroy(j);
+    top(1,FM_DELETE,0); undo_level(j); top(0,0,0); assert(fake_lookup(scratch[0])>=0);
+    /* fm.clipboard / fm.copy_to: copy and move recorded, two private levels. */
+    fake_create("/Documents/SelfTest/AreaTest/sub",FM_DIR);
+    copy_recorded(j,scratch[0],"/Documents/SelfTest/AreaTest/sub"); top(1,FM_COPY,0);
+    char *moved[]={"/Documents/SelfTest/AreaTest/sub/alpha.abc"}; fake_create("/Documents/SelfTest/AreaTest/other",FM_DIR);
+    assert(!fm_job_start(j,&fake_vfs,FM_MOVE,moved,1,"/Documents/SelfTest/AreaTest/other")); j->record_undo=1; finish(j); fm_job_destroy(j);
+    top(2,FM_MOVE,0); assert(fake_lookup(FM_UNDO_FILE)>=0);
+    /* Files' exit clears the private context. */
+    assert(!fm_undo_session_start(&fake_vfs)); top(0,0,0);
+    assert(fake_lookup(fm_session_file(FM_SESSION_AREATEST_UNDO))<0 && fake_lookup(fm_session_file(FM_SESSION_AREATEST_UNDO_LOCK))<0);
+    fm_undo_private=0;
+    /* The user's journal is unchanged, byte for byte, and its newest level (the rename) still undoes, then the copy. */
+    node=fake_lookup(user_journal); assert(node>=0);
+    assert(fake_nodes[node].meta.size==before.meta.size && !memcmp(fake_nodes[node].data,before.data,sizeof(before.data)));
+    assert(fake_lookup(FM_UNDO_LOCK_FILE)<0);
+    top(2,FM_MOVE,FM_UNDO_RENAME); undo_level(j); assert(fake_lookup("/user/b.txt")>=0 && fake_lookup("/user/mine.txt")<0);
+    top(1,FM_COPY,0); undo_level(j); assert(fake_lookup("/user/b.txt")<0); top(0,0,0);
+    free(m); free(j); fake_assert_clean();
+    puts("PASS fx-rtfm private Undo: the self-test's rename/delete/copy/move and Undo leave the user's Undo journal byte-identical");
+}
 static uint32_t owner_self=41;
 static uint64_t owner_start=UINT64_C(0x123456789);
 static int owner_status;
@@ -884,4 +933,4 @@ static void creation_cleanup_audit_tests(void)
 #include "undo_info2_test.inc"
 int main(int argc,char **argv)
 {
-    recovery_tests(); setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); recycle_export_tests(); creation_cleanup_audit_tests(); undo_info2_failure_tests(); undo_tests(); multilevel_undo_tests(); partial_and_concurrent_undo_tests(); abandoned_undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); briefcase_publication_tests(); briefcase_folder_update_tests(); briefcase_creation_race_tests(); briefcase_selection_tests(); briefcase_tests(); mail_tests(argv[1]); fake_reset(); return 0; }
+    recovery_tests(); setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); recycle_export_tests(); creation_cleanup_audit_tests(); undo_info2_failure_tests(); undo_tests(); multilevel_undo_tests(); private_undo_tests(); partial_and_concurrent_undo_tests(); abandoned_undo_tests(); link_tests(); association_tests(argv[1]); launch_tests(); run_resolver_tests(); briefcase_publication_tests(); briefcase_folder_update_tests(); briefcase_creation_race_tests(); briefcase_selection_tests(); briefcase_tests(); mail_tests(argv[1]); fake_reset(); return 0; }

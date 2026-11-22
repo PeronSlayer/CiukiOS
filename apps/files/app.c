@@ -205,7 +205,7 @@ static const struct du_menu_item file_template[] = {
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:files-file", "&Delete"), C_DELETE, DU_KEY_DELETE, 0, 0}, {NC_("menu:files-file", "Rena&me"), C_RENAME, DU_KEY_F2, 0, 0},
     {NC_("menu:files-file", "P&roperties"), C_PROPERTIES, DU_KEY_ENTER, DU_ALT, 0},
-    {NC_("menu:files-file", "Safely &remove"), C_SAFE_REMOVE, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:files-file", "&Close"), C_CLOSE, DU_KEY_F4, DU_ALT, 0},
+    {NC_("menu:files-file", "Safely r&emove"), C_SAFE_REMOVE, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:files-file", "&Close"), C_CLOSE, DU_KEY_F4, DU_ALT, 0},
     {NC_("menu:files-file", "Create &Shortcut"),FILES_SHORTCUT,0,0,0},{NC_("menu:files-file", "Send &To..."),FILES_SEND_TO,0,0,DU_ITEM_SUBMENU},
     {NC_("menu:files-file", "&Briefcase Update Status..."),FILES_BRIEFCASE_STATUS,0,0,0},
     {NC_("menu:files-file", "&Find Files or Folders..."),C_FIND,FM_FIND_KEY,0,0}};
@@ -232,7 +232,7 @@ static const struct du_menu_item view_template[] = {
     {NC_("menu:files-view", "Li&ne Up Icons"), C_LINE_UP, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:files-view", "&Refresh"), C_REFRESH, DU_KEY_F5, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
-    {NC_("menu:files-view", "Folder &Options..."), C_OPTIONS, 0, 0, 0}, {NC_("menu:files-view", "&File Types..."),FILES_TYPES,0,0,0},
+    {NC_("menu:files-view", "Folder &Options..."), C_OPTIONS, 0, 0, 0}, {NC_("menu:files-view", "File T&ypes..."),FILES_TYPES,0,0,0},
     {NC_("menu:files-view", "&Attributes column"), C_ATTRIBUTES, 0, 0, 0},
     {NC_("menu:files-view", "Choose &Columns..."), C_COLUMNS, 0, 0, 0},
     /* fx-explorer: appended so the earlier items keep their places (QEMU scripts click them). */
@@ -260,12 +260,12 @@ static const struct du_menu_item go_template[] = {
     {NC_("menu:files-go", "&Up One Level"), C_UP, DU_KEY_UP, DU_ALT, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:files-go", "&Address Bar"), C_ADDRESS, 0x20, DU_ALT, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:files-go", "&Computer"), C_GO_ROOT, 0, 0, 0}, {NC_("menu:files-go", "&Programs"), C_GO_BIN, 0, 0, 0},
-    {NC_("menu:files-go", "&Documents"), C_GO_DOCUMENTS, 0, 0, 0}, {NC_("menu:files-go", "Des&ktop"), C_GO_DESKTOP, 0, 0, 0}, {NC_("menu:files-go", "&System"), C_GO_SYSTEM, 0, 0, 0}, {NC_("menu:files-go", "&Games"), C_GO_GAMES, 0, 0, 0}, {NC_("menu:files-go", "Control &Panel"), C_GO_CONTROL, 0, 0, 0},
+    {NC_("menu:files-go", "&Documents"), C_GO_DOCUMENTS, 0, 0, 0}, {NC_("menu:files-go", "Des&ktop"), C_GO_DESKTOP, 0, 0, 0}, {NC_("menu:files-go", "&System"), C_GO_SYSTEM, 0, 0, 0}, {NC_("menu:files-go", "&Games"), C_GO_GAMES, 0, 0, 0}, {NC_("menu:files-go", "C&ontrol Panel"), C_GO_CONTROL, 0, 0, 0},
     {NC_("menu:files-go", "&Recycle Bin"), C_GO_RECYCLE, 0, 0, 0},
     {NC_("menu:files-go", "&Home"), C_GO_HOME, DU_KEY_HOME, DU_ALT, 0}};
 /* G2: the File menu while the Recycle Bin is shown. */
 static const struct du_menu_item bin_template[] = {
-    {NC_("menu:files-bin", "R&estore"), C_RESTORE, 0, 0, DU_ITEM_DEFAULT}, {NC_("menu:files-bin", "&Empty Recycle Bin"), C_EMPTY_BIN, 0, 0, 0},
+    {NC_("menu:files-bin", "R&estore"), C_RESTORE, 0, 0, DU_ITEM_DEFAULT}, {NC_("menu:files-bin", "Empty Recycle &Bin"), C_EMPTY_BIN, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:files-bin", "&Delete"), C_DELETE, DU_KEY_DELETE, 0, 0}, {NC_("menu:files-bin", "P&roperties"), C_PROPERTIES, DU_KEY_ENTER, DU_ALT, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
@@ -1568,10 +1568,10 @@ static const char *drive_label(const struct files_app *a,int drive)
 }
 static const char *removal_label(struct files_app *a,int drive)
 {
-    if (drive<3) return C_("files removal", "Safely &remove");
+    if (drive<3) return C_("files removal", "Safely r&emove");
     const char *name=drive_label(a,drive);
     snprintf(a->removal_label,sizeof(a->removal_label),
-        drive>=3 && a->media.type[drive]==CIUKI_MEDIA_OPTICAL ? C_("files removal", "&Eject disc %.32s%s%c:") : C_("files removal", "Safely &remove %.32s%s%c:"),
+        drive>=3 && a->media.type[drive]==CIUKI_MEDIA_OPTICAL ? C_("files removal", "&Eject disc %.32s%s%c:") : C_("files removal", "Safely r&emove %.32s%s%c:"),
         name,name[0] ? " - " : "",drive>=3 ? 'A'+drive : '?');
     return a->removal_label;
 }
@@ -4738,6 +4738,25 @@ static void arrange_build(struct files_app *a)
         (folder_view(a)->auto_arrange?DU_ITEM_CHECKED:0)|(!positioned_view(a)?DU_ITEM_DISABLED:0)};
 }
 
+/* fx-rtfm round 2 (FM-3): Files' record of the arrangement after Arrange Icons by a column, Auto Arrange or Line Up
+ * Icons (the area self-test's fm.arrange reads it): the sort key and direction, the view, Auto Arrange, the number
+ * of items and the first names in display order (the order the list and the icon grid draw). */
+static void arrange_record(struct files_app *a, const char *action)
+{
+    static const char *const keys[]={"name","size","type","date","attributes","deleted","location"};
+    const struct du_widget *w=W(a,W_LIST);
+    const char *view=w->view==DU_ICONS?"icons":w->view==DU_SMALL?"small":w->view==DU_LIST?"list":w->view==DU_DETAILS?"details":
+                     w->view==DU_THUMBS?"thumbnails":"tiles";
+    char order[160]; size_t used=0; order[0]=0;
+    for (unsigned i=0;i<a->model.count && i<6 && used<sizeof(order)-1;i++) {
+        int n=snprintf(order+used,sizeof(order)-used,"%s%.24s",i?",":"",a->model.entries[i].name);
+        if (n<0) break;
+        used+=(size_t)n<sizeof(order)-used?(size_t)n:sizeof(order)-1-used;
+    }
+    fprintf(stderr,"[files] arrange pid=%u action=%s by=%s descending=%d view=%s auto=%d items=%u order=%s\n",(unsigned)getpid(),action,
+            a->model.sort<sizeof(keys)/sizeof(*keys)?keys[a->model.sort]:"other",a->model.descending,view,
+            positioned_view(a)?folder_view(a)->auto_arrange:0,a->model.count,order[0]?order:"-");
+}
 static void arrange_popup(struct files_app *a)
 {
     arrange_build(a);
@@ -4764,7 +4783,7 @@ static void context(struct files_app *a, const struct du_event *e)
             popup_add(a,C_("files popup program", "&Open"),C_OPEN,DU_ITEM_DEFAULT);
             if (shell->target[0] || shell->folder) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
             if (fm_is_recycle(shell->target)) {   /* fx-w98audit: Windows 98: Open, Explore, Empty Recycle Bin, Properties */
-                popup_add(a,C_("menu:files-popup-bin", "&Empty Recycle Bin"),C_EMPTY_BIN,0);
+                popup_add(a,C_("menu:files-popup-bin", "Empty Recycle &Bin"),C_EMPTY_BIN,0);
                 popup_add(a,NULL,0,DU_ITEM_SEPARATOR);
                 popup_add(a,C_("files popup item", "P&roperties"),C_PROPERTIES,0);
             }
@@ -4783,7 +4802,7 @@ static void context(struct files_app *a, const struct du_event *e)
             return;
         }
         int autoplay = n == 1 ? autoplay_drive(a, (unsigned)e->index) : -1;
-        if (autoplay >= 0) popup_add(a, C_("files popup item", "Auto&Play"), C_AUTOPLAY, DU_ITEM_DEFAULT);
+        if (autoplay >= 0) popup_add(a, C_("files popup item", "&AutoPlay"), C_AUTOPLAY, DU_ITEM_DEFAULT);
         popup_add(a, C_("files popup item", "&Open"), C_OPEN, autoplay >= 0 ? 0 : DU_ITEM_DEFAULT);
         if(n==1 && it->meta.type==FM_FILE && soundfont_file(it->name))popup_add(a,_("Install SoundFont"),C_INSTALL_SF,0);
         if (it->meta.type==FM_DIR) popup_add(a,C_("files popup item", "E&xplore"),C_EXPLORE_SELECTION,0);
@@ -4807,12 +4826,12 @@ static void context(struct files_app *a, const struct du_event *e)
         if (target>=3) popup_add(a, removal_label(a,target), C_SAFE_REMOVE, 0);
         int drive=!m->path[0] ? disk_target(a) : -1;
         if (drive>=0) {
-            popup_add(a,C_("files popup item", "Disk &Defragmenter..."),C_DEFRAG,a->media_defrag && a->media.type[drive]!=CIUKI_MEDIA_OPTICAL ? 0 : DU_ITEM_DISABLED);
+            popup_add(a,C_("files popup item", "Disk Defra&gmenter..."),C_DEFRAG,a->media_defrag && a->media.type[drive]!=CIUKI_MEDIA_OPTICAL ? 0 : DU_ITEM_DISABLED);
             if (drive>=2 && a->media.type[drive]!=CIUKI_MEDIA_USB && a->media.type[drive]!=CIUKI_MEDIA_FLOPPY)
-                popup_add(a,C_("files popup item", "Drive &Converter (FAT32)..."),C_CONVERT,a->media_convert && a->media.type[drive]!=CIUKI_MEDIA_OPTICAL ? 0 : DU_ITEM_DISABLED);
-            if (drive<2 && a->media.type[drive]==CIUKI_MEDIA_FLOPPY) popup_add(a,C_("files popup item", "&Copy Disk..."),C_COPY_DISK,a->media_image ? 0 : DU_ITEM_DISABLED);
+                popup_add(a,C_("files popup item", "Dri&ve Converter (FAT32)..."),C_CONVERT,a->media_convert && a->media.type[drive]!=CIUKI_MEDIA_OPTICAL ? 0 : DU_ITEM_DISABLED);
+            if (drive<2 && a->media.type[drive]==CIUKI_MEDIA_FLOPPY) popup_add(a,C_("files popup item", "Cop&y Disk..."),C_COPY_DISK,a->media_image ? 0 : DU_ITEM_DISABLED);
             if (a->backup_call) popup_add(a,C_("files popup item", "&Backup..."),C_BACKUP,0);
-            if (drive>=2) popup_add(a,C_("files popup item", "Disk &Cleanup..."),C_CLEANUP,a->media.type[drive]==CIUKI_MEDIA_OPTICAL ? DU_ITEM_DISABLED : 0);
+            if (drive>=2) popup_add(a,C_("files popup item", "Disk C&leanup..."),C_CLEANUP,a->media.type[drive]==CIUKI_MEDIA_OPTICAL ? DU_ITEM_DISABLED : 0);
             if (a->media.type[drive]==CIUKI_MEDIA_USB || a->media.type[drive]==CIUKI_MEDIA_FLOPPY)
                 popup_add(a,C_("files popup item", "&Format..."),C_FORMAT,a->media_format ? 0 : DU_ITEM_DISABLED);
         }
@@ -4825,11 +4844,11 @@ static void context(struct files_app *a, const struct du_event *e)
                 popup_add(a, C_("files popup item", "&Quick View"), C_QUICKVIEW, 0);
         }
         if (n == 1 && m->path[0] && (kind == FM_KIND_FOLDER || kind == FM_KIND_AUDIO))
-            popup_add(a, C_("files popup item", "Play in &Music Player"), C_MUSIC, 0);
-        if (a->backup_call && n==1) popup_add(a,C_("files popup item", "&Backup / Restore..."),C_BACKUP,0);
+            popup_add(a, C_("files popup item", "Play in M&usic Player"), C_MUSIC, 0);
+        if (a->backup_call && n==1) popup_add(a,C_("files popup item", "Bac&kup / Restore..."),C_BACKUP,0);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("files popup item", "Cu&t"), C_CUT, 0); popup_add(a, C_("files popup item", "&Copy"), C_COPY, 0);
-        popup_add(a,C_("files popup item", "Create &Shortcut"),FILES_SHORTCUT,0); popup_add(a,C_("files popup item", "Send &To..."),FILES_SEND_TO,0);
+        popup_add(a,C_("files popup item", "Create &Shortcut"),FILES_SHORTCUT,0); popup_add(a,C_("files popup item", "Se&nd To..."),FILES_SEND_TO,0);
         popup_add(a,C_("files popup item", "Copy To Folder..."),FILES_COPY_TO,0); popup_add(a,C_("files popup item", "Move To Folder..."),FILES_MOVE_TO,0);
         if (kind == FM_KIND_FOLDER && n == 1) popup_add(a, C_("files popup item", "&Paste"), C_PASTE_INTO, m->clipboard_count ? 0 : DU_ITEM_DISABLED);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
@@ -4840,13 +4859,13 @@ static void context(struct files_app *a, const struct du_event *e)
     } else if (e->id == W_LIST && fm_is_recycle(m->path)) {
         if (!(e->modifiers & (DU_CTRL | DU_SHIFT))) fm_select_none(m);
         struct du_widget *list = W(a, W_LIST);
-        popup_add(a, C_("menu:files-popup-bin", "&Empty Recycle Bin"), C_EMPTY_BIN, m->count ? 0 : DU_ITEM_DISABLED);
+        popup_add(a, C_("menu:files-popup-bin", "Empty Recycle &Bin"), C_EMPTY_BIN, m->count ? 0 : DU_ITEM_DISABLED);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bin", "Lar&ge Icons"), C_ICONS, DU_ITEM_RADIO | (list->view == DU_ICONS ? DU_ITEM_CHECKED : 0));
         popup_add(a, C_("menu:files-popup-bin", "S&mall Icons"), C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
         popup_add(a, C_("menu:files-popup-bin", "&List"), C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
         popup_add(a, C_("menu:files-popup-bin", "&Details"), C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
-        popup_add(a, C_("menu:files-popup-bin", "T&humbnails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, C_("menu:files-popup-bin", "Thumb&nails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bin", "Refres&h"), C_REFRESH, 0);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
@@ -4859,10 +4878,10 @@ static void context(struct files_app *a, const struct du_event *e)
         popup_add(a, C_("menu:files-popup-bg", "S&mall Icons"), C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
         popup_add(a, C_("menu:files-popup-bg", "&List"), C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
         popup_add(a, C_("menu:files-popup-bg", "&Details"), C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
-        popup_add(a, C_("menu:files-popup-bg", "T&humbnails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
+        popup_add(a, C_("menu:files-popup-bg", "Thumb&nails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bg", "Arrange &Icons"), C_ARRANGE, DU_ITEM_SUBMENU);   /* fx-w98audit: a cascading submenu beside the menu, as in Windows 98 */
-        popup_add(a, C_("menu:files-popup-bg", "&Line Up Icons"), C_LINE_UP, positioned_view(a)?0:DU_ITEM_DISABLED);
+        popup_add(a, C_("menu:files-popup-bg", "Lin&e Up Icons"), C_LINE_UP, positioned_view(a)?0:DU_ITEM_DISABLED);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bg", "Refres&h"), C_REFRESH, 0);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
@@ -4870,7 +4889,7 @@ static void context(struct files_app *a, const struct du_event *e)
         popup_add(a,C_("menu:files-popup-bg", "Paste &Shortcut"),FILES_PASTE_SHORTCUT,!m->searching && m->clipboard_count?0:DU_ITEM_DISABLED); popup_add(a,a->undo_available && a->undo_verb>=0 && a->undo_verb<4 ? C_("files undo", undo_labels[a->undo_verb]) : C_("menu:files-popup-bg", "&Undo"),FILES_UNDO,a->undo_available?0:DU_ITEM_DISABLED);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bg", "New &Folder"), C_NEW_FOLDER, m->searching ? DU_ITEM_DISABLED : 0); popup_add(a, C_("menu:files-popup-bg", "New &Text Document"), C_NEW_TEXT, m->searching ? DU_ITEM_DISABLED : 0);
-        popup_add(a,C_("menu:files-popup-bg", "New &Shortcut..."),FILES_NEW_SHORTCUT,m->searching ? DU_ITEM_DISABLED : 0); popup_add(a,C_("menu:files-popup-bg", "New &Bitmap Image"),FILES_NEW_BITMAP,m->searching ? DU_ITEM_DISABLED : 0); popup_add(a,C_("menu:files-popup-bg", "New &Document..."),FILES_NEW_REGISTERED,m->searching ? DU_ITEM_DISABLED : 0);
+        popup_add(a,C_("menu:files-popup-bg", "New Sh&ortcut..."),FILES_NEW_SHORTCUT,m->searching ? DU_ITEM_DISABLED : 0); popup_add(a,C_("menu:files-popup-bg", "New &Bitmap Image"),FILES_NEW_BITMAP,m->searching ? DU_ITEM_DISABLED : 0); popup_add(a,C_("menu:files-popup-bg", "New Do&cument..."),FILES_NEW_REGISTERED,m->searching ? DU_ITEM_DISABLED : 0);
         popup_add(a, NULL, 0, DU_ITEM_SEPARATOR);
         popup_add(a, C_("menu:files-popup-bg", "P&roperties"), C_PROPERTIES, m->searching ? DU_ITEM_DISABLED : 0);
         files_update(a);
@@ -5065,11 +5084,11 @@ static void command(struct files_app *a, int id)
     case C_AUTO_ARRANGE:
         if (positioned_view(a) && !a->loading) {
             struct fm_folder_view *v=folder_view(a); v->auto_arrange=!v->auto_arrange;
-            navigation_changed(a); icon_layout(a,v->auto_arrange,0); files_update(a);
+            navigation_changed(a); icon_layout(a,v->auto_arrange,0); files_update(a); arrange_record(a,"auto");
         }
         break;
     case C_LINE_UP:
-        if (positioned_view(a) && !a->loading) { icon_layout(a,0,1); files_update(a); }
+        if (positioned_view(a) && !a->loading) { icon_layout(a,0,1); files_update(a); arrange_record(a,"lineup"); }
         break;
     case C_FIND: files_find(a); break;
     case C_FIND_STOP: if (a->find_running) files_find(a); break;
@@ -5246,7 +5265,7 @@ static void command(struct files_app *a, int id)
     case C_LIST: set_view(a, DU_LIST); break;
     case C_DETAILS: set_view(a, DU_DETAILS); break;
     case C_SORT_NAME: case C_SORT_SIZE: case C_SORT_TYPE: case C_SORT_MODIFIED:
-        fm_sort(m, (unsigned)(id - C_SORT_NAME), 0); folder_remember(a); icon_layout(a,1,0); files_update(a); break;
+        fm_sort(m, (unsigned)(id - C_SORT_NAME), 0); folder_remember(a); icon_layout(a,1,0); files_update(a); arrange_record(a,"sort"); break;
     case C_REFRESH: {
         /* Keep fixed-label refresh pending even if this scan is replaced by
          * navigation or fails: unchanged media ticks must retry it. */
@@ -5944,7 +5963,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
             popup_add(a, C_("menu:files-popup-bg", "S&mall Icons"), C_SMALL_ICONS, DU_ITEM_RADIO | (list->view == DU_SMALL ? DU_ITEM_CHECKED : 0));
             popup_add(a, C_("menu:files-popup-bg", "&List"), C_LIST, DU_ITEM_RADIO | (list->view == DU_LIST ? DU_ITEM_CHECKED : 0));
             popup_add(a, C_("menu:files-popup-bg", "&Details"), C_DETAILS, DU_ITEM_RADIO | (list->view == DU_DETAILS ? DU_ITEM_CHECKED : 0));
-            popup_add(a, C_("menu:files-popup-bg", "T&humbnails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
+            popup_add(a, C_("menu:files-popup-bg", "Thumb&nails"), C_THUMBNAILS, DU_ITEM_RADIO | (list->view == DU_THUMBS ? DU_ITEM_CHECKED : 0));
             du_popup(a->ui, a->popup, a->popup_count, b->box.x, b->box.y + b->box.h, C_VIEWS);
         }
         break;

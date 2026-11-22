@@ -36,7 +36,7 @@ PIN = "PIN-FROM-FIRST-RUN"
 APP_SCREENS = {
     'wp-media-object.xrgb': '5d35dc63da3c5480a01e662b90716c5e6f88f35428114e30dacf680925c968ba',
     'wp-links.xrgb': '15b8ad216a5c27025fc44a3bbe1b35b4e0898f136fbababca5e333614ee6ba19',  # fx-bc-ax8 Edit > Links, reviewed as a screenshot 2026-11-11
-    'wp-context.xrgb': '8d679355113dd1c83cb1ced49026a6f4ef54ca2fc729844717116970af359d51',
+    'wp-context.xrgb': 'c6eadfc7023e5f4b347ea291d3784aee4ce47e3bd6e2c72d3d86735aa21ea89d',
     'wp-empty.xrgb': 'fdce3bee93d4f53fbab66c84826e5b97a8ae2a7b3af5cc6e7acdd9ef90daf486',
     'wp-find.xrgb': '139434c31bbebaa07dcbefe5a094a8d062b5a4c47665d84009714bbd7d9fd3b1',
     'wp-font-dialog.xrgb': '49f9faf655e120840704822c2adf4c585c71d4984bc44794632e4ca635e0dbde',
@@ -45,7 +45,7 @@ APP_SCREENS = {
     'wp-justified.xrgb': 'e2687a09b93d702efa9ca6316fcd4ff70ff1fd49c2ef11cfb1cd7b10c9f13647',
     'wp-nowrap-hscroll.xrgb': '1cc1efb16fa91e23eae9f3f04be99f3cd2f0596666646c0fca24ee4f4c552d6a',
     'wp-opened.xrgb': '9fb4e1acaf42647b6adb8d56f6c397393c285c60c87fed06ac7ae138e0654bbc',
-    'wp-options-dialog.xrgb': '89fc5367b6809f5e1fd8bfcc1d99c584a1898e1ef1d6cf5309b730be2d7cc353',
+    'wp-options-dialog.xrgb': '084b05786aa756a91b580065ec94762442453fb5affd9bc5ccf11d6db6fbefca',
     'wp-paragraphs.xrgb': '5b91037b3b711edb4ef8544f373af34f9f9e1c445d7e4364b11806889580816c',
     'wp-pictures-frame.xrgb': 'efa00753eaa370624faa8dc3a2de7688531cb7fd4bd011b969e502f10e48890d',
     'wp-pictures.xrgb': '0d81ec29be7abfc8eef2637076ab91f3dece54b7d7f3feaabd5920163cf4ae1d',

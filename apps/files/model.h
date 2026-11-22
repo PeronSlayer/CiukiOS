@@ -382,12 +382,15 @@ void fm_drag_free(char **paths, char *types, unsigned count);
  * the environment, which does not change during a process. fx-recyclebin
  * includes each user's Recycle Bin preferences in this personal state. */
 #include "../desktop/personal_dir.h"
-enum { FM_SESSION_DIR, FM_SESSION_UNDO, FM_SESSION_UNDO_LOCK, FM_SESSION_VIEW, FM_SESSION_DRAG, FM_SESSION_CLIP, FM_SESSION_RECYCLE, FM_SESSION_FILES };
+/* fx-rtfm round 2: FM_SESSION_AREATEST_UNDO(_LOCK) are the private Undo context of a Files process the area
+ * self-test opens (operations.h fm_undo_private), beside the user's own journal. */
+enum { FM_SESSION_DIR, FM_SESSION_UNDO, FM_SESSION_UNDO_LOCK, FM_SESSION_VIEW, FM_SESSION_DRAG, FM_SESSION_CLIP, FM_SESSION_RECYCLE,
+       FM_SESSION_AREATEST_UNDO, FM_SESSION_AREATEST_UNDO_LOCK, FM_SESSION_FILES };
 static inline const char *fm_session_file(unsigned which)
 {
     static char paths[FM_SESSION_FILES][FM_PATH];
     static int ready;   /* 0 unresolved, 1 resolving, 2 ready */
-    static const char *const leaves[FM_SESSION_FILES]={NULL,"files.undo","files.undo.lck","files.view","files.drag","files.clip","recycle.cfg"};
+    static const char *const leaves[FM_SESSION_FILES]={NULL,"files.undo","files.undo.lck","files.view","files.drag","files.clip","recycle.cfg","areatest.undo","areatest.undo.lck"};
     if (__atomic_load_n(&ready,__ATOMIC_ACQUIRE)!=2) {
         int expected=0;
         if (__atomic_compare_exchange_n(&ready,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {

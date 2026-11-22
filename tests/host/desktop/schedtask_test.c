@@ -283,7 +283,7 @@ int main(int argc, char **argv)
     struct ciuki_input_event e = { .type = CIUKI_INPUT_MOTION, .value = r1.x + 40, .value2 = r1.y + 4 }; du_input(&ui, &e);
     e = (struct ciuki_input_event){ .type = CIUKI_INPUT_BUTTON, .code = 2, .value = 1 }; du_input(&ui, &e);
     e.value = 0; du_input(&ui, &e);
-    assert(ui.popup && ui.popup_count == 3 && !strcmp(ui.popup[0].label, "&Run") && !strcmp(ui.popup[2].label, "P&roperties"));
+    assert(ui.popup && ui.popup_count == 3 && !strcmp(ui.popup[0].label, "R&un") && !strcmp(ui.popup[2].label, "P&roperties"));
     at_tap(&ui, DU_KEY_DOWN); at_tap(&ui, DU_KEY_DOWN); at_tap(&ui, DU_KEY_DOWN); at_tap(&ui, DU_KEY_ENTER);
     assert(s.mode == STUI_PROPS && !strcmp(s.props.original, "Calculator"));
     click(101);

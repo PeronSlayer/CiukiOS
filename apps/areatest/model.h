@@ -622,6 +622,12 @@ void at_bin_policy(const char *text, size_t length, char drive, int *confirm, in
  * CR/LF are ignored. */
 int at_text_equal(const char *data, size_t length, const char *expected);
 
+/* fx-rtfm round 2: the argument the driver puts before a session program's
+ * own (open:<program> ...): "--areatest-undo" for files, whose operations then
+ * go to a private Undo context (apps/files/operations.h fm_undo_private), so
+ * the user's Undo history is never changed by a check; NULL for any other. */
+const char *at_ui_private_argument(const char *program);
+
 /* FNV-1a 32-bit. */
 uint32_t at_fnv1a(const void *data, size_t length, uint32_t seed);
 #define AT_FNV_SEED 2166136261u

@@ -92,13 +92,13 @@ static const struct du_menu_item edit_template[] = {
 static const struct du_menu_item call_template[] = {
     {NC_("menu:serial-call", "&Connect"), SV_CONNECT, 0, 0, 0}, {NC_("menu:serial-call", "&Disconnect"), SV_DISCONNECT, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-call", "&Properties..."), SV_PROPERTIES, 0, 0, 0},
     {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:serial-call", "E&xit"), SV_EXIT, DU_KEY_F4, DU_ALT, 0},
-    {NC_("menu:serial-call", "&Dial..."),SV_DIAL,0,0,0},{NC_("menu:serial-call", "&Answer Call"),SV_ANSWER,0,0,0} };
+    {NC_("menu:serial-call", "D&ial..."),SV_DIAL,0,0,0},{NC_("menu:serial-call", "&Answer Call"),SV_ANSWER,0,0,0} };
 static const struct du_menu_item transfer_template[] = {
     {NC_("menu:serial-transfer", "Send &Text File..."), SV_SEND_TEXT, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Send File (&XMODEM)..."), SV_XM_SEND, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:serial-transfer", "Send File (XMODEM-&1K)..."), SV_XM_SEND_1K, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "&Capture Text..."), SV_CAPTURE, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:serial-transfer", "&Receive File (XMODEM)..."), SV_XM_RECEIVE, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:serial-transfer", "Capture to &Printer"), SV_CAPTURE_PRINTER, 0, 0, DU_ITEM_DISABLED},   /* fx-gap61 axr2: Windows 98 HyperTerminal's Capture to Printer */
-    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:serial-transfer", "Cancel &Transfer"), SV_XM_CANCEL, 0, 0, DU_ITEM_DISABLED},
+    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:serial-transfer", "Ca&ncel Transfer"), SV_XM_CANCEL, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:serial-transfer", "Send File (YMODEM)..."), SV_YM_SEND, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Receive File (YMODEM)..."), SV_YM_RECEIVE, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:serial-transfer", "Send File (YMODEM-G)..."), SV_YG_SEND, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Receive File (YMODEM-G)..."), SV_YG_RECEIVE, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:serial-transfer", "Send File (ZMODEM)..."), SV_ZM_SEND, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Receive File (ZMODEM)..."), SV_ZM_RECEIVE, 0, 0, DU_ITEM_DISABLED},
@@ -106,7 +106,7 @@ static const struct du_menu_item transfer_template[] = {
     {NC_("menu:serial-transfer", "Send File (Kermit)..."), SV_KERMIT_SEND, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Receive File (Kermit)..."), SV_KERMIT_RECEIVE, 0, 0, DU_ITEM_DISABLED} };
 static const struct du_menu_item view_template[] = {
     {NC_("menu:serial-view", "&Local echo"), SV_ECHO, 0, 0, 0}, {NC_("menu:serial-view", "&ANSI terminal"), SV_ANSI, 0, 0, DU_ITEM_CHECKED}, {NC_("menu:serial-view", "Send line &feed with return"), SV_SEND_LF, 0, 0, 0},
-    {NC_("menu:serial-view", "Add line feed to &incoming returns"), SV_RECEIVE_LF, 0, 0, 0}, {NC_("menu:serial-view", "C&lear screen"), SV_CLEAR, 0, 0, 0}, {NC_("menu:serial-view", "&DTR"), SV_DTR, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-view", "&RTS"), SV_RTS, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-view", "CTS/RTS &flow control"), SV_FLOW, 0, 0, 0}, {NC_("menu:serial-view", "Automatic &ZMODEM Receive..."), SV_AUTO_ZMODEM, 0, 0, 0} };
+    {NC_("menu:serial-view", "Add line feed to &incoming returns"), SV_RECEIVE_LF, 0, 0, 0}, {NC_("menu:serial-view", "&Clear screen"), SV_CLEAR, 0, 0, 0}, {NC_("menu:serial-view", "&DTR"), SV_DTR, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-view", "&RTS"), SV_RTS, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-view", "CTS/RTS flo&w control"), SV_FLOW, 0, 0, 0}, {NC_("menu:serial-view", "Automatic &ZMODEM Receive..."), SV_AUTO_ZMODEM, 0, 0, 0} };
 static const struct du_menu_item help_template[] = { {NC_("menu:serial-help", "&Help Topics"), SV_HELP, DU_KEY_F1, 0, 0}, {NC_("menu:serial-help", "&About Serial Terminal"), SV_ABOUT, 0, 0, 0} };
 
 int serial_open_profile(struct serial_app *a, const char *path)

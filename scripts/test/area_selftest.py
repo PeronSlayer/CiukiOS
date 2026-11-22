@@ -214,6 +214,8 @@ def parse_manifest(text: str) -> Manifest:
     areas, checks, rows = {}, {}, {}
     seen_format = False
     for number, raw in enumerate(text.splitlines(), 1):
+        if len(raw.rstrip("\r ").encode()) >= 1024:   # apps/areatest/model.h AT_MANIFEST_LINE_MAX, as the C parser refuses it
+            raise ManifestError(f"line {number}: line too long")
         line = raw.strip()
         if not line or line.startswith("#"):
             continue

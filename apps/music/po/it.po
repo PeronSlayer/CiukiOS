@@ -107,7 +107,7 @@ msgstr "Ri&produci"
 
 #: apps/music/view.c
 msgctxt "menu:music-play"
-msgid "&Pause"
+msgid "Pa&use"
 msgstr "P&ausa"
 
 #: apps/music/view.c
@@ -147,7 +147,7 @@ msgstr "&?"
 
 #: apps/music/view.c
 msgctxt "dialog:music"
-msgid "< &Prev"
+msgid "< P&rev"
 msgstr "< Pr&ec."
 
 #: apps/music/view.c

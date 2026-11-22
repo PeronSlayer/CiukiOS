@@ -701,18 +701,18 @@ int viewer_acquire(struct viewer_app *a)
     a->scanning=0;if(a->ui){status(a);du_invalidate(a->ui,viewer_area(a));}return e;
 }
 static const struct du_menu_item file_template[] = {
-    {NC_("menu:viewer-file", "&Open..."), V_M_OPEN, 0x18, DU_CTRL, 0}, {NC_("menu:viewer-file", "&Previous Image"), V_M_PREV, DU_KEY_PGUP, 0, DU_ITEM_DISABLED},
+    {NC_("menu:viewer-file", "&Open..."), V_M_OPEN, 0x18, DU_CTRL, 0}, {NC_("menu:viewer-file", "Pre&vious Image"), V_M_PREV, DU_KEY_PGUP, 0, DU_ITEM_DISABLED},
     {NC_("menu:viewer-file", "&Next Image"), V_M_NEXT, DU_KEY_PGDN, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:viewer-file", "Page Set&up..."), V_M_PAGESETUP, 0, 0, 0}, {NC_("menu:viewer-file", "&Print..."), V_M_PRINT, 0x19, DU_CTRL, 0},
     {NC_("menu:viewer-file", "Set As Wallpaper (&Centered)"), V_M_WALL_CENTER, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:viewer-file", "Set As Wallpaper (&Tiled)"), V_M_WALL_TILE, 0, 0, DU_ITEM_DISABLED},
-    {NC_("menu:viewer-file", "Set As Wallpaper (&Stretched)"), V_M_WALL_STRETCH, 0, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:viewer-file", "E&xit"), V_M_EXIT, 0, 0, 0}, {NC_("menu:viewer-file", "Save &As..."), V_M_SAVE_AS, 0x1f, DU_CTRL | DU_SHIFT, DU_ITEM_DISABLED}, {NC_("menu:viewer-file", "Save All Pages as &TIFF..."),V_M_SAVE_TIFF,0,0,DU_ITEM_DISABLED},
-    {NC_("menu:viewer-file", "Select &Source..."),V_M_SOURCE,0,0,0},{NC_("menu:viewer-file", "&Acquire"),V_M_ACQUIRE,0,0,0} };
+    {NC_("menu:viewer-file", "Set As Wallpaper (&Stretched)"), V_M_WALL_STRETCH, 0, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:viewer-file", "E&xit"), V_M_EXIT, 0, 0, 0}, {NC_("menu:viewer-file", "Save &As..."), V_M_SAVE_AS, 0x1f, DU_CTRL | DU_SHIFT, DU_ITEM_DISABLED}, {NC_("menu:viewer-file", "Save All Pages as T&IFF..."),V_M_SAVE_TIFF,0,0,DU_ITEM_DISABLED},
+    {NC_("menu:viewer-file", "Select Sou&rce..."),V_M_SOURCE,0,0,0},{NC_("menu:viewer-file", "Ac&quire"),V_M_ACQUIRE,0,0,0} };
 static const struct du_menu_item view_template[] = {
     {NC_("menu:viewer-view", "Zoom &In"), V_M_IN, 0, 0, 0}, {NC_("menu:viewer-view", "Zoom &Out"), V_M_OUT, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:viewer-view", "&Best Fit"), V_M_FIT, 0, 0, 0}, {NC_("menu:viewer-view", "&Actual Size"), V_M_ACTUAL, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:viewer-view", "Rotate &Right"), V_M_RIGHT, 0x13, DU_CTRL, DU_ITEM_DISABLED}, {NC_("menu:viewer-view", "Rotate &Left"), V_M_LEFT, 0x26, DU_CTRL, DU_ITEM_DISABLED},
     {NC_("menu:viewer-view", "Rotate &180 Degrees"), V_M_TURN, 0, 0, DU_ITEM_DISABLED},
-    {NC_("menu:viewer-view", "Previous &Page"),V_M_PPAGE,DU_KEY_PGUP,DU_CTRL,DU_ITEM_DISABLED},{NC_("menu:viewer-view", "Next P&age"),V_M_NPAGE,DU_KEY_PGDN,DU_CTRL,DU_ITEM_DISABLED},
+    {NC_("menu:viewer-view", "Previous &Page"),V_M_PPAGE,DU_KEY_PGUP,DU_CTRL,DU_ITEM_DISABLED},{NC_("menu:viewer-view", "&Next Page"),V_M_NPAGE,DU_KEY_PGDN,DU_CTRL,DU_ITEM_DISABLED},
     {NC_("menu:viewer-view", "Page &Thumbnails"),V_M_THUMBS,0,0,DU_ITEM_DISABLED} };
 /* The Imaging annotation tools (fx-bc-ax9 adds selection, freehand lines,
  * filled rectangles, Attach-a-Note, rubber stamps and deletion). */

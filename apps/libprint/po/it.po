@@ -155,7 +155,7 @@ msgstr "Margini (pollici)"
 
 #: apps/libprint/dialog.c
 msgctxt "dialog:page setup"
-msgid "&Left:"
+msgid "Le&ft:"
 msgstr "&Sinistro:"
 
 #: apps/libprint/dialog.c

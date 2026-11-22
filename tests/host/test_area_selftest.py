@@ -211,10 +211,11 @@ CHECK FAIL cp.display kind=program area=2 ms=20004 pid=41 rows=CP-5 reason=not_s
 class UiSessions(unittest.TestCase):
     """fx-rtfm: the scripted Files, common-dialog and interchange checks (kind ui, docs/design/area-selftest.md 10)."""
 
-    ROWS_CHECKED = ("FM-11", "FM-12", "FM-13", "FM-14", "FM-15", "FM-16", "FM-17", "FM-18", "FM-20", "FM-21", "FM-22",
-                    "FM-23", "FM-24", "FM-29", "FM-32", "FM-37", "CD-1", "CD-3", "CD-7", "CD-9", "CD-10")
-    ROWS_REASONED = ("FM-3", "FM-19", "FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "FM-38", "CD-8",
-                     "XF-1", "XF-2", "XF-3", "XF-4", "XF-5", "XF-6")
+    # round 2 (lead decision 4): FM-3 (Files' arrangement record), CD-8 and XF-1..XF-4 (Win32 fixtures) are checked
+    ROWS_CHECKED = ("FM-3", "FM-11", "FM-12", "FM-13", "FM-14", "FM-15", "FM-16", "FM-17", "FM-18", "FM-20", "FM-21", "FM-22",
+                    "FM-23", "FM-24", "FM-29", "FM-32", "FM-37", "CD-1", "CD-3", "CD-7", "CD-8", "CD-9", "CD-10",
+                    "XF-1", "XF-2", "XF-3", "XF-4")
+    ROWS_REASONED = ("FM-19", "FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "FM-38", "XF-5", "XF-6")
     BAD = ["", "keys:enter", "open:files;open:files", "open:files;gone", "open:files;dialog;close",
            "open:files;dialog;dialog", "open:Files", "open:files;frob:x", "open:files;keys:ctrl+", "open:files;keys:hyper+c",
            "open:files;keys:a+b+c+d+e+f+g", "open:files;type:a-b", "open:files;alt:files|menu|Edit", "open:files;alt:files|Edit",
@@ -314,6 +315,28 @@ class UiSessions(unittest.TestCase):
             self.assertLess(len(c.steps), 640)
         self.assertIn('#define AT_SCRATCH_DIR AT_REPORT_DIR "/AreaTest"', (ROOT / "apps/areatest/model.h").read_text())
 
+    def test_files_sessions_use_a_private_undo(self):
+        """Lead decision round 2, item 1: Files opened by a check journals in a private Undo context. The driver
+        puts --areatest-undo before every Files session's argument; Files is the only program that reads it, and no
+        other source (menus, shortcuts, shell verbs, the desktop) spells it, so the normal UI never reaches it."""
+        ui = (ROOT / "apps/areatest/ui.inc").read_text()
+        self.assertIn("at_ui_private_argument(program)", ui)
+        self.assertIn('return program && !strcmp(program, "files") ? "--areatest-undo" : NULL;',
+                      (ROOT / "apps/areatest/model.c").read_text())
+        files = (ROOT / "apps/files/files.c").read_text()
+        self.assertIn('else if (!strcmp(argv[i],"--areatest-undo")) fm_undo_private=1;', files)
+        self.assertEqual(files.count("if (fm_undo_private) (void)fm_undo_session_start(fm_native_vfs());"), 2)   # start and exit
+        operations = (ROOT / "apps/files/operations.h").read_text()
+        self.assertIn("#define FM_UNDO_FILE fm_session_file(fm_undo_private ? FM_SESSION_AREATEST_UNDO : FM_SESSION_UNDO)", operations)
+        self.assertIn("#define FM_UNDO_LOCK_FILE fm_session_file(fm_undo_private ? FM_SESSION_AREATEST_UNDO_LOCK : FM_SESSION_UNDO_LOCK)", operations)
+        spelled = sorted(str(path.relative_to(ROOT)) for top in ("apps", "sdk", "config", "scripts", "src")
+                         for path in (ROOT / top).rglob("*") if path.is_file() and path.suffix in (".c", ".h", ".inc", ".py", ".lst", ".json", ".ini", ".reg", ".lnk", ".cfg")
+                         and "--areatest-undo" in path.read_text(errors="replace"))
+        self.assertEqual(spelled, ["apps/areatest/model.c", "apps/areatest/model.h", "apps/files/files.c", "apps/files/operations.h",
+                                   "apps/files/operations.inc"])   # comments, the option and the one place that passes it
+        uses_files = [c.id for c in self.manifest.checks.values() if c.kind == "ui" and any(v == "open" and o.split(" ")[0] == "files" for v, o in TOOL.parse_steps(c.steps))]
+        self.assertGreaterEqual(len(uses_files), 10)
+
     def test_driver_hooks(self):
         driver = (ROOT / "apps/areatest/areatest_main.c").read_text()
         ui = (ROOT / "apps/areatest/ui.inc").read_text()
@@ -324,6 +347,9 @@ class UiSessions(unittest.TestCase):
                      "if (ui.o.reused) return -EBUSY;"):
             self.assertIn(hook, ui, hook)
         # Files' records the predicates name (apps/files/transfer.c job_record)
+        # fm.arrange (FM-3): Files' arrangement record (apps/files/app.c arrange_record)
+        self.assertIn('"[files] arrange pid=%u action=%s by=%s descending=%d view=%s auto=%d items=%u order=%s\\n"',
+                      (ROOT / "apps/files/app.c").read_text())
         transfer = (ROOT / "apps/files/transfer.c").read_text()
         self.assertIn('"[files] job=%s start items=%u bytes=%llu"', transfer)
         self.assertIn('"[files] job=%s done ms=%u bytes=%llu rate_kbs=%u errors=%u"', transfer)

@@ -260,6 +260,12 @@ def build(out=None):
     w32core=w32core_fixture.build(ROOT/'build/host/win32/w32core')[0]
     shutil.copyfile(w32core,fixture_source/w32core.name)
     hashes[w32core.name]=hashlib.sha256((fixture_source/w32core.name).read_bytes()).hexdigest()
+    # fx-rtfm round 2: the file-interchange and common file dialog fixtures of the area self-test
+    # (checks xf.bitmaps, xf.icons, xf.midi, xf.avi, cd.filedlg; scripts/win32/rtfm_fixture.py).
+    from scripts.win32 import rtfm_fixture
+    for image in rtfm_fixture.build(ROOT/'build/host/win32/rtfm'):
+        shutil.copyfile(image,fixture_source/image.name)
+        hashes[image.name]=hashlib.sha256((fixture_source/image.name).read_bytes()).hexdigest()
     # Same authored PE bytes under a separate, explicitly shimmed identity.
     shutil.copyfile(fixture_source/'console.exe',fixture_source/'shim-fixture.exe')
     hashes['shim-fixture.exe']=hashlib.sha256((fixture_source/'shim-fixture.exe').read_bytes()).hexdigest()

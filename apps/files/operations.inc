@@ -103,6 +103,7 @@ int fm_undo_supported(const struct fm_vfs *fs)
 { return fs && fs->stat_path && fs->list && fs->mkdir && fs->rename && fs->unlink && fs->rmdir && fs->open && fs->read && fs->write && fs->sync && fs->close; }
 void fm_undo_free(struct fm_undo_log *log) { free(log->entries); memset(log,0,sizeof(*log)); }
 int (*fm_undo_owner_hook)(uint32_t, uint32_t *, uint64_t *);
+int fm_undo_private;   /* fx-rtfm round 2: operations.h; set only by files --areatest-undo */
 static int undo_owner(uint32_t pid,uint32_t *actual,uint64_t *start)
 {
     if (fm_undo_owner_hook) return fm_undo_owner_hook(pid,actual,start);
