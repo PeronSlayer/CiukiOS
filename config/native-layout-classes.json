@@ -3945,7 +3945,10 @@
          ["9b52aa132f5822baaf634d4ffd358b3529c67d7c4bb3f0be96a6a1e6d5891b3f", [658]],
          ["eb14b81ffe6cfaeb3d2982eb333e3dd457c87903275e84247d54874c8e0afd20", [662]],
          ["0f8ae6fa5376fbe653c458f0c0e545ade4e5518371edd62472dc207e5acf1a11", [3971]],
-         ["424c4d6e67ae28ee92c56d5f06aafbcc28e724d4b07600294a2c6ded3967f11d", [3978]]
+         ["424c4d6e67ae28ee92c56d5f06aafbcc28e724d4b07600294a2c6ded3967f11d", [3978]],
+         ["ddc84c32c75e674300b0c1bfe4f9a79382934024f0ce18caa04e393541f93784", [167]],
+         ["d8e6bd3435e8b43146adc0136cc825e74920d2e4f1ab2f2a11481a42758f9603", [184]],
+         ["dcb78e5d483232d082fb9d252578a11205f23dd0fe2b783e03c207b2943f23ec", [194]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -5578,7 +5581,8 @@
          ["b6f9c00f2c0f5175490ff8c7f2472d092fa1398a731ec53a192cbb6b9ab92335", [1576]],
          ["109b2240e5264f6f7d66ff09fe87852e4aee3016c112a48bf45d42d70bcfb77b", [1578]],
          ["2a022d9cc8fb16a4e47815645dd4e214b23190530b80e8922918aa286987922b", [1601]],
-         ["bd774113bdc40a66a24e8d725adb58961af2d17882e00fbe3c5ddcdfafb39499", [1627]]
+         ["bd774113bdc40a66a24e8d725adb58961af2d17882e00fbe3c5ddcdfafb39499", [1627]],
+         ["03f5d505f48832d85d141c427cbce60570d557a824435d8f1c623bf7cf87ea8f", [1600]]
        ]}
     ],
     "apps/desktop/desktop_union.h": [
@@ -23750,7 +23754,8 @@
          ["ebab757fd32a8f3cf8858037b263a5813acd81ff329b79cca6c7a64497351b53", [121]],
          ["fabee78a70490d108f8df2884edb6fb9f544eb49687527ebb58d24a0996cb496", [192]],
          ["fae4b23d3ab516851d7f87a34c287724628c1b23492ec66a43d7859190c25714", [3]],
-         ["68f8fec2417a454ef2970e8c623846d9e56fefa6550ae0b6de76215e3a032b0c", [890]]
+         ["68f8fec2417a454ef2970e8c623846d9e56fefa6550ae0b6de76215e3a032b0c", [890]],
+         ["ad11c4c4164a0b3fb84834b0d041a7c44cd35514495ded7d283d1ff32466dd24", [847]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -24226,7 +24231,12 @@
     "sdk/win32/user32/winevent.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
-         ["12287f03847f51b2eedea3b75551450b3611bc5bec0aa60bf2f774693528429d", [8]]
+         ["12287f03847f51b2eedea3b75551450b3611bc5bec0aa60bf2f774693528429d", [8]],
+         ["0365d7a33c480fbb873ab9377ea01b45e3f1eb3ce0429b2771e8f815228daa30", [30]],
+         ["4e1ab2eb06691c27540864933cf47483fecf9c8830a36a42d48d86dcce256bad", [31]],
+         ["97241696ca5e6a92f33b2bca6a48d620f85cc4e1a92d77e351e82a183b69c569", [35]],
+         ["ea3f45042192bdc7b427b596287e18de6fb701f901126e08b759534502da3858", [163]],
+         ["8351601329ac004caaa0b5e67e08ef4cd3af59a6ded4e305f32a7dabd0281685", [180]]
        ]}
     ],
     "sdk/win32/version/install.c": [

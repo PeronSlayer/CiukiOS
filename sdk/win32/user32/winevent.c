@@ -27,6 +27,17 @@ struct event_delivery {
 };
 static struct event_delivery *pending, *pending_tail;
 static UINT pending_count;
+/* fx-t23logs X1: what the desktop last said about subscribers anywhere
+ * (DESK_ACCESS_LISTENERS, apps/desktop/protocol.h). Windows calls no WinEvent
+ * hook when none is installed (Wine 10.0 dlls/win32u/hook.c:
+ * NtUserNotifyWinEvent returns when is_hooked(WH_WINEVENT) is false, and
+ * is_hooked answers TRUE while the shared count cannot be read). A new
+ * connection publishes until the desktop has told it (UNKNOWN). */
+enum { LISTENERS_UNKNOWN, LISTENERS_NONE, LISTENERS_SOME };
+static UINT listeners;
+void u32_winevent_listeners(int listening) {
+  listeners = listening < 0 ? LISTENERS_UNKNOWN : listening ? LISTENERS_SOME : LISTENERS_NONE;
+}
 static BOOL subscribe(BOOL enabled) {
   uint8_t data[4]; desk_put32(data,enabled);
   return u32_wire(0,DESK_ACCESS_SUBSCRIBE,data,4,-1);
@@ -148,9 +159,16 @@ BOOL W32API UnhookWinEvent(HANDLE h) {
 }
 BOOL W32API IsWinEventHookInstalled(DWORD event) {
   /* Microsoft permits false positives, never false negatives. Subscribers
-   * live in other processes too; the local hook array cannot rule them out. */
+   * live in other processes too; the local hook array cannot rule them out,
+   * the desktop's DESK_ACCESS_LISTENERS can (fx-t23logs X1): FALSE only when
+   * it said nobody subscribes, exactly when NotifyWinEvent would reach no
+   * hook. The event number is not filtered: Wine 10.0 is_hooked counts hooks,
+   * not their ranges. */
+  U32_GUARD;
   (void)event;
-  return 1;
+  if (listeners != LISTENERS_NONE) return 1;
+  for (UINT i = 0; i < 32; i++) if (hooks[i].id) return 1;
+  return 0;
 }
 void W32API NotifyWinEvent(DWORD event, HWND h, LONG object, LONG child) {
   U32_GUARD;
@@ -159,9 +177,14 @@ void W32API NotifyWinEvent(DWORD event, HWND h, LONG object, LONG child) {
     return;
   DWORD pid=u32_pid(),tid=u32_tid();
   DWORD time = u32_ticks();
-  uint8_t data[28]; uint32_t values[]={event,U32_PTR(h),(DWORD)object,(DWORD)child,tid,time,0};
-  for(UINT i=0;i<7;i++)desk_put32(data+4*i,values[i]);
-  (void)u32_wire(0,DESK_ACCESS_PUBLISH,data,sizeof(data),-1);
+  /* fx-t23logs X1: no publication while the desktop says nobody subscribes
+   * (Wine 10.0 NtUserNotifyWinEvent: is_hooked(WH_WINEVENT) before the
+   * server request). This process's in-context hooks still run below. */
+  if (listeners != LISTENERS_NONE) {
+    uint8_t data[28]; uint32_t values[]={event,U32_PTR(h),(DWORD)object,(DWORD)child,tid,time,0};
+    for(UINT i=0;i<7;i++)desk_put32(data+4*i,values[i]);
+    (void)u32_wire(0,DESK_ACCESS_PUBLISH,data,sizeof(data),-1);
+  }
   thread->winevent_depth++;
   for (UINT i = 0; i < 32; i++) {
     struct winevent_hook k = hooks[i];

@@ -149,6 +149,50 @@ static void contrast_state(struct desktop *d,int i)
     desk_put32(m.data+20,scheme>=0 ? (unsigned)scheme : 0);
     desk_queue(d,i,&m);
 }
+/* ---- fx-t23logs X1: WinEvents only while somebody listens ----------------
+ * Windows calls WinEvent hooks only when one is installed: NotifyWinEvent
+ * returns at once otherwise (Microsoft Learn, NotifyWinEvent and
+ * IsWinEventHookInstalled; Wine 10.0 dlls/win32u/hook.c NtUserNotifyWinEvent
+ * tests is_hooked(WH_WINEVENT), the hook count the server keeps in each
+ * queue's shared memory, before any server request). Here the subscribers
+ * are the connections with access_events; every minor-1 v3 connection hears
+ * whether there is one (DESK_ACCESS_LISTENERS, protocol.h) and USER skips its
+ * DESK_ACCESS_PUBLISH while there is none. On the trial machine (upd12n,
+ * boot 58) no program subscribed and Half-Life still sent 83 publications
+ * every 2 s while it created its Configure page. */
+static int access_anchor(const struct desk_client *c)
+{
+    return c->hello && c->version==DESK_V3_VERSION && c->channel>=0 && !c->v3_peer;
+}
+static void access_state(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    struct ciuki_message m;
+    desk_v3_message(&m,DESK_ACCESS_LISTENERS,4,0,0,0);
+    desk_put32(m.data+16,d->access_listening);
+    c->access_owed=0;
+    if (!access_anchor(c) || c->minor<DESK_V3_SESSION_MINOR) return;
+    desk_queue(d,i,&m);
+    /* desk_queue keeps a control message at the tail of the transmit ring or
+     * of its overflow, or discards it behind an overflow of control messages
+     * only (v3_hold). A discarded state is owed: desk_flush sends the current
+     * one once the transport has drained, so no connection keeps a stale 0. */
+    const struct ciuki_message *tail=c->v3_over_count ? &c->v3_over[(c->v3_over_head+c->v3_over_count-1)%DESK_V3_OVER_MAX] :
+        c->tx_count ? &c->tx[(c->tx_head+c->tx_count-1)%DESK_TX_MAX] : NULL;
+    if (!tail || tail->data[1]!=DESK_ACCESS_LISTENERS || desk_get32(tail->data+16)!=d->access_listening) c->access_owed=1;
+}
+void desk_access_listeners(struct desktop *d)
+{
+    unsigned listening=0, subscriber=0;
+    for (int i=0;i<DESK_CLIENTS;i++)
+        if (access_anchor(&d->clients[i]) && d->clients[i].access_events) { listening=1; subscriber=d->clients[i].pid; break; }
+    if (listening==d->access_listening) return;
+    d->access_listening=listening;
+    unsigned told=0;
+    for (int i=0;i<DESK_CLIENTS;i++)
+        if (access_anchor(&d->clients[i]) && d->clients[i].minor>=DESK_V3_SESSION_MINOR) { access_state(d,i); told++; }
+    fprintf(stderr,"[desktop] access listeners=%u pid=%u connections=%u\n",listening,subscriber,told);
+}
 void desk_theme_changed(struct desktop *d)
 {
     desk_render_release(d); d->sh.background_valid=0;
@@ -479,8 +523,10 @@ void desk_drop_client(struct desktop *d, int i)
     if (c->channel >= 0 && !c->v3_peer && !c->channel_invalid) d->ops.close(c->channel);
     if (d->about == i) { d->about = -1; d->sh.about_app.active = 0; desk_about_closed(d); }   /* fx-aboutui: the next About is CiukiOS's own unless a program asks */
     if (c->internal) desk_internal_closed(d, i);
+    int subscriber=c->access_events && !c->v3_peer;   /* fx-t23logs X1 */
     memset(c, 0, sizeof(*c));
     c->channel = c->surface = -1;
+    if (subscriber) desk_access_listeners(d);
     if (d->animation.client==i) { d->animation.client=-1; d->animation.launch=0; }   /* fx-deskopen */
     for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].owner_id==id) d->clients[j].owner_id=0;
     /* fx-t31-ui review: while the Start menu is open the focus is parked at
@@ -1165,6 +1211,8 @@ void desk_flush(struct desktop *d, int i)
         }
         c->key_resync_others=left;
     }
+    /* fx-t23logs X1: a listener state the full transport could not keep. */
+    if (c->access_owed && !c->v3_over_count && c->tx_count<DESK_TX_MAX && c->channel>=0) access_state(d,i);
     while (c->channel >= 0 && c->tx_count && budget--) {
         struct ciuki_message *message = &c->tx[c->tx_head];
         unsigned flags = DONTWAIT;
@@ -6403,10 +6451,15 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             struct ciuki_message ready; desk_v3_message(&ready,DESK_V3_SHELL_READY,0,0,0,0);
             desk_queue(d,peer,&ready);
         }
-        contrast_state(d,peer); return 0;
+        contrast_state(d,peer);
+        access_state(d,peer);   /* fx-t23logs X1: minor 1 only */
+        return 0;
     }
     if (!id && !generation && p.opcode==DESK_ACCESS_SUBSCRIBE) {
         anchor->access_events=p.flags;
+        /* fx-t23logs X1: every connection hears a change before this RESULT,
+         * so it is ahead of any input or activation sent to them later. */
+        desk_access_listeners(d);
         if(p.request)v3_reply(d,peer,&p,0);
         return 0;
     }

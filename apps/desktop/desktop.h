@@ -223,6 +223,7 @@ struct desk_client {
     int v3_input_access;
     int v3_appearance; /* negotiated resident appearance snapshots */
     unsigned access_events; /* authenticated connection subscription */
+    unsigned access_owed;   /* fx-t23logs X1: DESK_ACCESS_LISTENERS not kept by a full transport; desk_flush sends it */
     uint32_t gl_present_request; /* result waits for completed compositor frame */
     unsigned play_dirty,play_drawn; /* selected observer only, no per-frame output */
     /* fx-deskaccel round 2: a DESK_SCROLL since the last frame (1), several
@@ -856,6 +857,7 @@ struct desktop {
     unsigned cascade;
     unsigned usb_wheel_records;
     unsigned v3_stale_updates;   /* q3exec2/3: stale per-window messages refused alone (first 8 logged) */
+    unsigned access_listening;   /* fx-t23logs X1: some v3 connection subscribes to WinEvents (last state told, DESK_ACCESS_LISTENERS) */
     /* fx-deskmotion: zoom rects (docs/design/window-animations.md): a
      * trail of DESK_ANIM_TRAIL outlines from `from` to `to` over
      * DESK_ANIM_NS, one position per frame. box is the leading outline. */
@@ -1595,6 +1597,7 @@ void desk_dos_pointer(struct desktop *);   /* fx-pif: a DOS window's exclusive m
 int desk_ignore_sigpipe(void);
 int desk_add_client(struct desktop *, int channel);
 void desk_drop_client(struct desktop *, int index);
+void desk_access_listeners(struct desktop *);   /* fx-t23logs X1: tell every v3 connection when the WinEvent subscribers come or go */
 int desk_program_last_window(const struct desktop *, int index); /* fx-w32first */
 void desk_receive(struct desktop *, int index, const struct ciuki_message *);
 /* fx-q3perf4: what the desktop serves while a full-screen present lease is

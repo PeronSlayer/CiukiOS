@@ -1433,7 +1433,9 @@ writable (fx-sshdisk Part B). A dirty or hard-error volume, FAT copies whose
 reserved entries differ, an active-FAT-only volume or a found redo log keep
 the read-only census and its ScanDisk progress; the loader's scheduled check
 (`CBI_F_SCANDISK`) still runs `boot_scandisk`. The census no longer compares
-the two FATs on a clean start, as Windows 98 does not; ScanDisk does.
+the two FATs on a clean start, as Windows 98 does not; ScanDisk does (trade-off
+accepted by the lead on 2026-11-22, directive fx-t23logs round 3, X3: no
+background mirror check is added).
 Record: `[storage] clean_mount clusters=<n> free=<n> source=fsinfo|counting`.
 Host evidence: `tests/host/fs/test_clean_mount.c` (via
 `tests/host/fs/test_scandisk_skip.py`).

@@ -415,7 +415,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
     }
     if(p->opcode==DESK_V3_ABOUT_CLOSED)   /* fx-aboutui round 4: server to client, the token of the request it closes */
         return !client && !n && !m->fd_count && !p->window_id && !p->generation && p->request;
-    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_REGIONAL || p->opcode==DESK_REGIONAL_CHANGED || p->opcode==DESK_HOTKEY || p->opcode==DESK_HOTKEY_PRESSED || p->opcode==DESK_V3_RESULT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
+    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_ACCESS_LISTENERS || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_REGIONAL || p->opcode==DESK_REGIONAL_CHANGED || p->opcode==DESK_HOTKEY || p->opcode==DESK_HOTKEY_PRESSED || p->opcode==DESK_V3_RESULT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
     switch (p->opcode) {
     case DESK_LAUNCH:
         /* v3 launch: byte count followed by one argument. G15B: Win32's
@@ -447,6 +447,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
             client!=(p->opcode==DESK_ACCESS_PUBLISH) || !desk_get32(b)) return 0;
         for (unsigned k=0;k<7;k++) p->access_event[k]=desk_get32(b+4*k);
         expected=28; break;
+    case DESK_ACCESS_LISTENERS:   /* fx-t23logs X1: server to client, listening 0/1 */
+        if (client || n!=4 || m->fd_count || p->window_id || p->generation || p->request || desk_get32(b)>1) return 0;
+        p->flags=desk_get32(b); expected=4; break;
     case DESK_INPUT_SETTINGS:
         if (!client || n<12 || n>28 || (n&3) || m->fd_count) return 0;
         p->index=desk_get32(b);p->values[0]=desk_get32(b+4);p->flags=desk_get32(b+8);

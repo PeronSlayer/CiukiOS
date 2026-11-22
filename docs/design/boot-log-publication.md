@@ -148,6 +148,10 @@ whole boot:
   verbose class). Calibrations, the acceptance suite and the conformance
   battery select a run and keep every window protected at the old cadence.
 
+The budget (12 segments per boot, the three kept boots' segments within 1/8
+of the free space) was accepted by the lead on 2026-11-22 (directive
+fx-t23logs, round 3, X2).
+
 Host evidence: `tests/host/bootlog_test.c` (segments),
 `tests/host/sshd/boot_segments_test.c`, `tests/host/record_runtime_test.c`,
 `tests/host/contention_budget_test.c`, `tests/host/dosvm_output_serial_test.c`;

@@ -2525,6 +2525,143 @@ static void gaps_access(void)
     assert(d.sh.cfg.access.filter_wait==1234);cleanup();
     puts("PASS fx-gaps-a cross-process event broker and atomic accessibility SPI policy/persistence");
 }
+/* ---- fx-t23logs X1: WinEvents reach the desktop only while somebody listens.
+ * Windows delivers WinEvents only to installed hooks (Microsoft Learn,
+ * SetWinEventHook, IsWinEventHookInstalled; Wine 10.0 dlls/win32u/hook.c
+ * NtUserNotifyWinEvent returns before the server request when
+ * is_hooked(WH_WINEVENT) is false). In boot 58 of the trial machine nobody
+ * subscribed and Half-Life still sent 83 DESK_ACCESS_PUBLISH every 2 s. */
+static int x1_peer(int fd, unsigned pid)   /* a minor-1 connection, as du3_connect */
+{
+    fake_channel(fd); int root=desk_add_client(&d,fd); assert(root>=0);
+    struct ciuki_message m; desk_v3_message(&m,DESK_HELLO,0,0,0,0); m.data[2]=DESK_V3_SESSION_MINOR; m.sender_pid=pid;
+    assert(!desk_v3_receive(&d,root,&m)); return root;
+}
+static void x1_subscribe(int root, unsigned on)
+{
+    struct ciuki_message m; msg(&m,DESK_ACCESS_SUBSCRIBE,4,0,0); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,on); assert(!desk_v3_receive(&d,root,&m));
+}
+/* The listener states sent to one channel since `from`, as digits ("" none). */
+static const char *x1_states(int fd, unsigned from)
+{
+    static char text[64]; unsigned n=0; struct desk_packet p;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==fd && fake_messages[k].data[1]==DESK_ACCESS_LISTENERS) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p) && !p.window_id && !p.generation && !p.request && p.flags<=1);
+        assert(n<sizeof(text)-1); text[n++]=(char)('0'+p.flags);
+    }
+    text[n]=0; return text;
+}
+static unsigned x1_events(int fd, unsigned from)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) n+=fake_destinations[k]==fd && fake_messages[k].data[1]==DESK_ACCESS_EVENT;
+    return n;
+}
+static unsigned x1_publish(int root, unsigned tid)   /* the ACCESS_EVENTs it causes, everywhere */
+{
+    flush(); unsigned before=fake_sent;
+    struct ciuki_message m; msg(&m,DESK_ACCESS_PUBLISH,28,0,0); m.sender_pid=d.clients[root].pid; m.sender_tid=tid;
+    const uint32_t values[]={0x8000,0x1234,0,0,tid,77,0};
+    for (unsigned k=0;k<7;k++) desk_put32(m.data+16+k*4,values[k]);
+    assert(!desk_v3_receive(&d,root,&m)); flush();   /* a late publication is accepted, never an error */
+    unsigned n=0;
+    for (unsigned k=before;k<fake_sent;k++) n+=fake_messages[k].data[1]==DESK_ACCESS_EVENT;
+    return n;
+}
+static void t23logs_access_listeners(void)
+{
+    /* The packet: server to client, connection scope, 0 or 1. */
+    struct ciuki_message m; struct desk_packet p;
+    for (unsigned v=0;v<2;v++) {
+        desk_v3_message(&m,DESK_ACCESS_LISTENERS,4,0,0,0); desk_put32(m.data+16,v); check_packet(&m,0,NULL);
+        assert(desk_parse(&m,0,NULL,&p) && p.opcode==DESK_ACCESS_LISTENERS && p.flags==v);
+    }
+    struct ciuki_message bad=m; desk_put32(bad.data+16,2); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+4,5); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+8,1); desk_put32(bad.data+12,1); assert(!desk_parse(&bad,0,NULL,&p));
+
+    /* 1. Nobody subscribes: each minor-1 connection hears 0 after HELLO (a
+     * minor-0 one nothing), and a publication reaches nobody. */
+    setup();
+    int observer=x1_peer(10,42), emitter=x1_peer(11,43), second=x1_peer(12,44), legacy=peer(13,45);
+    flush();
+    assert(!strcmp(x1_states(10,0),"0") && !strcmp(x1_states(11,0),"0") && !strcmp(x1_states(12,0),"0") && !*x1_states(13,0));
+    assert(!d.access_listening && !x1_publish(emitter,9001));
+    assert(d.clients[emitter].channel>=0);
+
+    /* 2. A subscriber: every minor-1 connection hears 1 once, and the
+     * subscriber hears it before its SUBSCRIBE's RESULT. */
+    unsigned from=fake_sent; x1_subscribe(observer,1); flush();
+    assert(d.access_listening && !strcmp(x1_states(10,from),"1") && !strcmp(x1_states(11,from),"1") &&
+        !strcmp(x1_states(12,from),"1") && !*x1_states(13,from));
+    int state_at=-1, result_at=-1;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==10) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if (p.opcode==DESK_ACCESS_LISTENERS) state_at=(int)k;
+        if (p.opcode==DESK_V3_RESULT && p.index==DESK_ACCESS_SUBSCRIBE) result_at=(int)k;
+    }
+    assert(state_at>=0 && result_at>state_at);
+    from=fake_sent; assert(x1_publish(emitter,9001)==1 && x1_events(10,from)==1);
+
+    /* 3. More subscriptions, a repeated one, and the first subscriber leaving
+     * while another remains change nothing. */
+    from=fake_sent;
+    x1_subscribe(second,1); x1_subscribe(observer,1); x1_subscribe(observer,0); flush();
+    assert(d.access_listening && !*x1_states(10,from) && !*x1_states(11,from) && !*x1_states(12,from));
+    from=fake_sent; assert(x1_publish(emitter,9001)==1 && x1_events(12,from)==1 && !x1_events(10,from));
+
+    /* 4. The last one leaves: everybody hears 0. A publication still in
+     * flight is accepted and reaches nobody; the connection stays. */
+    from=fake_sent; x1_subscribe(second,0); flush();
+    assert(!d.access_listening && !strcmp(x1_states(10,from),"0") && !strcmp(x1_states(11,from),"0") &&
+        !strcmp(x1_states(12,from),"0") && !*x1_states(13,from));
+    assert(!x1_publish(emitter,9001) && d.clients[emitter].channel>=0);
+
+    /* 5. Subscribe and unsubscribe in one turn: both states, in order. */
+    from=fake_sent; x1_subscribe(observer,1); x1_subscribe(observer,0); flush();
+    assert(!d.access_listening && !strcmp(x1_states(11,from),"10") && !strcmp(x1_states(10,from),"10"));
+
+    /* 6. A connection made while somebody subscribes hears 1 after HELLO. */
+    x1_subscribe(second,1); flush(); from=fake_sent;
+    int late=x1_peer(14,46); flush();
+    assert(!strcmp(x1_states(14,from),"1"));
+
+    /* 7. The only subscriber's connection ends (a crash, End Task): the
+     * others hear 0; another subscriber's end while one remains changes
+     * nothing. */
+    from=fake_sent; desk_drop_client(&d,second); flush();
+    assert(!d.access_listening && !strcmp(x1_states(10,from),"0") && !strcmp(x1_states(14,from),"0"));
+    x1_subscribe(observer,1); x1_subscribe(late,1); flush();
+    from=fake_sent; desk_drop_client(&d,late); flush();
+    assert(d.access_listening && !*x1_states(10,from) && !*x1_states(11,from));
+
+    /* 8. A connection whose transport is full of control messages misses
+     * the change (v3_hold discards it): it is owed, and once the transport
+     * drains it hears the current state, last. A change back while it is
+     * owed is not sent twice: the drained connection hears only the final 0. */
+    struct desk_client *e=&d.clients[emitter];
+    for (unsigned k=0;k<DESK_TX_MAX+DESK_V3_OVER_MAX;k++) {
+        struct ciuki_message busy; desk_v3_message(&busy,DESK_REGIONAL_CHANGED,4,0,0,0);
+        desk_put32(busy.data+16,0); desk_queue(&d,emitter,&busy);
+    }
+    assert(e->tx_count==DESK_TX_MAX && e->v3_over_count==DESK_V3_OVER_MAX);
+    from=fake_sent; x1_subscribe(observer,0);   /* listening -> 0 */
+    assert(!d.access_listening && e->access_owed);
+    x1_subscribe(observer,1); assert(d.access_listening && e->access_owed);
+    x1_subscribe(observer,0); assert(!d.access_listening && e->access_owed);
+    for (unsigned k=0;k<8 && (e->tx_count || e->v3_over_count || e->access_owed);k++) flush();
+    assert(!e->access_owed && !e->tx_count && !e->v3_over_count);
+    assert(!strcmp(x1_states(11,from),"0") && !strcmp(x1_states(10,from),"010"));
+    unsigned last=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==11) last=k;
+    assert(fake_messages[last].data[1]==DESK_ACCESS_LISTENERS && !desk_get32(fake_messages[last].data+16));
+    assert(e->channel>=0 && !e->v3_failed);
+    (void)legacy;
+    cleanup();
+    puts("PASS fx-t23logs X1 desktop: DESK_ACCESS_LISTENERS 0 after HELLO and no event without a subscriber; 1 to every connection before the SUBSCRIBE RESULT; "
+        "repeated/extra subscriptions silent; last unsubscribe, subscribe+unsubscribe in one turn, a new connection, a subscriber's end; a full transport owes the final state");
+}
 /* fx-t23tg: reject actions missing their required token without emitting
  * a RESULT that the protocol itself rejects. Keep the live window intact. */
 static void zero_token_requests(void)
@@ -2710,6 +2847,7 @@ int main(int argc,char **argv)
 {
     zero_token_requests();
     gaps_access();
+    t23logs_access_listeners();
     setvbuf(stdout,NULL,_IONBF,0);
     lease_event_native8();
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
