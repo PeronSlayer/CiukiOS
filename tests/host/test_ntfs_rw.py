@@ -26,6 +26,9 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "build/host/ntfsw"
 SPEC = importlib.util.spec_from_file_location("ntfs_fixtures", ROOT / "scripts/test/ntfs_fixtures.py")
 FIX = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(FIX)
+# fx-ntfswrite: the independent chkdsk-style checker (stages 1-3).
+SPEC_CHK = importlib.util.spec_from_file_location("ntfs_chkdsk", ROOT / "tests/host/ntfs_chkdsk.py")
+CHK = importlib.util.module_from_spec(SPEC_CHK); SPEC_CHK.loader.exec_module(CHK)
 TOOLS = ("mkntfs", "ntfscat", "ntfsls", "ntfsinfo", "ntfsfix", "ntfsresize")
 ENV = {**os.environ, "LC_ALL": "C.UTF-8", "TZ": "UTC"}
 FT_2023 = 116444736000000000 + 1700000000 * 10000000   # the harness clock
@@ -325,6 +328,171 @@ def mft_with_attribute_list(image, ext_number=16):
     finally: d.close()
 
 
+def _list_value(entries):
+    """$ATTRIBUTE_LIST value of [(type, utf-16 name, lowest VCN, reference, instance)]."""
+    value = b""
+    for t, name, low, ref, inst in sorted(entries, key=lambda e: (e[0], e[1], e[2])):
+        rl = (26 + len(name) + 7) & ~7
+        value += (t.to_bytes(4, "little") + rl.to_bytes(2, "little") + bytes([len(name) // 2, 26]) + low.to_bytes(8, "little")
+                  + ref.to_bytes(8, "little") + inst.to_bytes(2, "little") + name).ljust(rl, b"\0")
+    return value
+
+
+def move_to_extension(image, number, type_, name=""):
+    """Fixture (fx-ntfswrite): attribute (type_, name) of base record number
+    moves to a fresh extension record listed by the base's $ATTRIBUTE_LIST,
+    created when missing: the layout libntfs-3g 2026.9.28 leaves when
+    ntfs_attr_record_move_away (attrib.c) runs for index.c ntfs_ir_reparent
+    ($INDEX_ROOT) or inode.c ntfs_inode_free_space (any attribute after the
+    names). Written by the fixture, independent of the engine; callers check
+    it with ntfs-3g and the chkdsk-style checker before use. Returns the
+    extension record number."""
+    d = FullLayout(image)
+    try:
+        p = d.record(number); seq0 = FIX.get16(p, 16)
+        a = next(off for off in FIX.attributes(p) if FIX.get32(p, off) == type_ and FIX.attr_name(p, off) == name)
+        moved = bytearray(p[a:a + FIX.get32(p, a + 4)])
+        m = d.record(0)
+        bm = next(off for off in FIX.attributes(m) if FIX.get32(m, off) == 0xb0)
+        bits = _read_value(d, m, bm)
+        ext = next(n for n in range(24, d.records) if not bits[n >> 3] >> (n & 7) & 1)
+        try: seq = FIX.get16(d.record(ext), 16) or 1
+        except AssertionError: seq = 1
+        q = bytearray(d.record_size)
+        usa_count = d.record_size // 512 + 1; first_attr = (48 + usa_count * 2 + 7) & ~7
+        q[0:4] = b"FILE"; FIX.put16(q, 4, 48); FIX.put16(q, 6, usa_count); FIX.put16(q, 16, seq); FIX.put16(q, 18, 0)
+        FIX.put16(q, 20, first_attr); FIX.put16(q, 22, 1); FIX.put32(q, 28, d.record_size)
+        FIX.put64(q, 32, number | seq0 << 48); FIX.put16(q, 40, 1); FIX.put32(q, 44, ext); FIX.put16(q, 48, 1)
+        FIX.put16(moved, 14, 0)
+        q[first_attr:first_attr + len(moved)] = moved
+        FIX.put32(q, first_attr + len(moved), 0xffffffff); FIX.put32(q, 24, first_attr + len(moved) + 8)
+        utf = name.encode("utf-16le")
+        lst = next((off for off in FIX.attributes(p) if FIX.get32(p, off) == 0x20), None)
+        if lst is None:
+            entries = []
+            for off in FIX.attributes(p):
+                if off == a: continue
+                nm = bytes(p[off + FIX.get16(p, off + 10):off + FIX.get16(p, off + 10) + p[off + 9] * 2])
+                entries.append((FIX.get32(p, off), nm, FIX.get64(p, off + 16) if p[off + 8] else 0,
+                                number | seq0 << 48, FIX.get16(p, off + 14)))
+            entries.append((type_, utf, 0, ext | seq << 48, 0))
+            value = _list_value(entries)
+            inst = FIX.get16(p, 40); FIX.put16(p, 40, inst + 1)
+            alen = (24 + len(value) + 7) & ~7
+            attr = bytearray(alen); FIX.put32(attr, 0, 0x20); FIX.put32(attr, 4, alen); FIX.put16(attr, 14, inst)
+            FIX.put32(attr, 16, len(value)); FIX.put16(attr, 20, 24); attr[24:24 + len(value)] = value
+            at = next(off for off in FIX.attributes(p) if FIX.get32(p, off) > 0x20)
+            used = FIX.get32(p, 24); assert used + alen <= d.record_size, "no room for the list"
+            p[at + alen:used + alen] = p[at:used]; p[at:at + alen] = attr; FIX.put32(p, 24, used + alen)
+        else:
+            assert not p[lst + 8], "a resident list"
+            v = lst + FIX.get16(p, lst + 20); end = v + FIX.get32(p, lst + 16); off = v
+            while off < end:
+                nm = bytes(p[off + p[off + 7]:off + p[off + 7] + p[off + 6] * 2])
+                if FIX.get32(p, off) == type_ and nm == utf and not FIX.get64(p, off + 8):
+                    FIX.put64(p, off + 16, ext | seq << 48); FIX.put16(p, off + 24, 0)
+                off += FIX.get16(p, off + 4)
+        a = next(off for off in FIX.attributes(p) if FIX.get32(p, off) == type_ and FIX.attr_name(p, off) == name)
+        FIX.replace_attr(p, a, b"")
+        d.save_record(number, p); d.save_record(ext, q)
+        if m[bm + 8]:
+            phys = d.physical(FIX.runs(m, bm), ext // 8 // d.cluster * d.cluster) + (ext // 8) % d.cluster
+            d.f.seek(phys); byte = d.f.read(1)[0]; d.f.seek(phys); d.f.write(bytes([byte | 1 << (ext & 7)]))
+        else:
+            m[bm + FIX.get16(m, bm + 20) + ext // 8] |= 1 << (ext & 7); d.save_record(0, m)
+        return ext
+    finally: d.close()
+
+
+def holder(image, number, type_, name=""):
+    """The record that holds attribute (type_, name) of base record number."""
+    d = FullLayout(image)
+    try:
+        p = d.record(number)
+        if any(FIX.get32(p, a) == type_ and FIX.attr_name(p, a) == name for a in FIX.attributes(p)): return number
+        return next(e[3] for e in attribute_list(d, p) or () if e[0] == type_ and e[1] == name and not e[2])
+    finally: d.close()
+
+
+def full_record_folder(image, name):
+    """Fixture: an ntfs-3g folder whose 1024-byte base record is completely
+    full (a 255-character POSIX name plus a named stream sized to the last
+    byte), so its first entry cannot be inserted in the root there."""
+    host = FIX.HostNtfs(str(image))
+    try: host.directory(name)
+    finally: host.close()
+    d = FullLayout(image)
+    try: number = inode_of(image, "/" + name); used = FIX.get32(d.record(number), 24); size = d.record_size
+    finally: d.close()
+    host = FIX.HostNtfs(str(image))
+    try:
+        f = host.lib.ntfs_attr_add
+        f.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint8, C.c_void_p, C.c_int64]; f.restype = C.c_int
+        ni = host.inode("/" + name); nm = C.create_string_buffer("ab".encode("utf-16le"))
+        vsize = size - used - 32; val = C.create_string_buffer(b"s" * vsize)
+        assert f(ni, 0x80, nm, 2, val, vsize) == 0
+        assert host.lib.ntfs_inode_close(ni) == 0
+    finally: host.close()
+    d = FullLayout(image)
+    try: assert FIX.get32(d.record(number), 24) == size, "record not full"
+    finally: d.close()
+    return number
+
+
+def sid(*parts):
+    """A SID S-1-5-parts... (NT authority)."""
+    return bytes([1, len(parts), 0, 0, 0, 0, 0, 5]) + b"".join(FIX.struct.pack("<I", p) for p in parts)
+
+
+def descriptor(owner, aces):
+    """A self-relative descriptor: DACL of (flags, mask, sid) allow ACEs,
+    then owner and Administrators group (the order libntfs-3g's
+    mergesecurityattr writes and the engine's sd_inherit produces)."""
+    acl = bytearray(8)
+    for flags, mask, s in aces:
+        acl += bytes([0, flags]) + FIX.struct.pack("<HI", 8 + len(s), mask) + s
+    acl[0] = 2; FIX.put16(acl, 2, len(acl)); FIX.put16(acl, 4, len(aces))
+    group = sid(32, 544)
+    head = bytearray(20); head[0] = 1; FIX.put16(head, 2, 0x8004)
+    FIX.put32(head, 16, 20); FIX.put32(head, 4, 20 + len(acl)); FIX.put32(head, 8, 20 + len(acl) + len(owner))
+    return bytes(head) + bytes(acl) + owner + group
+
+
+class SecurityContext(C.Structure):
+    """struct SECURITY_CONTEXT (libntfs-3g security.h)."""
+    _fields_ = [("vol", C.c_void_p), ("mapping", C.c_void_p * 2), ("pseccache", C.c_void_p),
+                ("uid", C.c_uint32), ("gid", C.c_uint32), ("tid", C.c_int32), ("umask", C.c_uint32)]
+
+
+class SecurityApi:
+    """libntfs-3g ntfs_set_ntfs_acl (the system.ntfs_acl attribute): the
+    exact descriptor bytes go through update_secur_descr and setsecurityattr,
+    which enter a new descriptor in $Secure ($SDS, $SDH, $SII) or reuse the
+    id of an equal one."""
+    def __init__(self, image):
+        self.host = FIX.HostNtfs(str(image)); lib = self.host.lib
+        lib.ntfs_set_ntfs_acl.argtypes = [C.c_void_p, C.c_void_p, C.c_char_p, C.c_size_t, C.c_int]
+        lib.ntfs_set_ntfs_acl.restype = C.c_int
+        self.scx = SecurityContext(vol=self.host.volume)
+
+    def set(self, path, sd):
+        ni = self.host.inode(path)
+        try: assert self.host.lib.ntfs_set_ntfs_acl(C.byref(self.scx), ni, sd, len(sd), 0) == 0, path
+        finally: assert self.host.lib.ntfs_inode_close(ni) == 0
+
+    def close(self): self.host.close()
+
+
+def security_id(image, path):
+    """The security id in the $STANDARD_INFORMATION of path."""
+    d = FullLayout(image)
+    try:
+        p = d.record(inode_of(image, path))
+        a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x10)
+        return FIX.get32(p, a + FIX.get16(p, a + 20) + 52)
+    finally: d.close()
+
+
 class Model:
     def __init__(self): self.files = {}; self.dirs = {""}
     def children(self, d):
@@ -361,6 +529,7 @@ class NtfsRwTest(unittest.TestCase):
             self.assertEqual(cat(image, path), bytes(data), path)
         self.assertEqual(volume_flags(image) & 1, 0, "dirty flag left set after unmount")
         self.assertEqual(record_problems(image), [])
+        self.assertEqual(CHK.check(image), ([], []))
 
     # ---- operations ------------------------------------------------------
     def test_operations_read_back_by_ntfs3g(self):
@@ -907,17 +1076,20 @@ class NtfsRwTest(unittest.TestCase):
             if p.returncode or "rror" in p.stdout + p.stderr: problems.append(tool[0])
         if volume_flags(image) & 1: problems.append("dirty")
         problems += record_problems(image)
+        problems += CHK.check(image)[0]   # fx-ntfswrite: the chkdsk-style stages too
         return walk, self.free_bytes(image), problems, index_bytes(image)
 
-    def fault_sweep(self, name, setup, op):
+    def fault_sweep(self, name, setup, op, post=2):
         """Fails each write request of op once (--failwrite: a transient device
         error). The result is the state before op, or (op reported success)
         the state after it. Two outcomes are allowed besides: a failure after
         the index of the destination grew (names_prepare's splits stay, so free
         space is lower by exactly the index growth, nothing else differs), and,
         for the last two requests of an operation that frees a record or
-        cleans up extension records after its commit point, the completed
-        operation with the volume left dirty for chkdsk. Returns the counts."""
+        cleans up extension records after its commit point (post: the last
+        three for a file with extension records, which follow its base out
+        of use), the completed operation with the volume left dirty for
+        chkdsk and only leaks. Returns the counts."""
         base = OUT / f"{self._testMethodName}-{name}.img"; work = OUT / f"{self._testMethodName}-{name}-w.img"
         mkimg(base); setup(base)
         shutil.copyfile(base, work)
@@ -937,12 +1109,20 @@ class NtfsRwTest(unittest.TestCase):
             st = self.vol_state(work); where = f"{name}: request {n} failed, op {'OK' if done else 'ERR'}, {st}"
             if done: self.assertEqual(st, after, where); counts["after"] += 1
             elif st == before: counts["before"] += 1
-            elif st[0] == before[0] and st[2] == [] and st[1] is not None and before[1] - st[1] == st[3] - before[3] > 0:
+            elif (st[0] == before[0] and st[1] is not None and before[1] - st[1] == st[3] - before[3] > 0
+                  # fx-ntfswrite: a root in an extension record whose store
+                  # failed after the base's (bitmap, runs) leaves the new
+                  # block marked and unreferenced: index growth, a leak.
+                  and all(re.fullmatch(r"dir \d+: \$I30 block \d+ bit 1 reached 0", x) for x in st[2])):
                 counts["index"] += 1
             else:
-                self.assertGreaterEqual(n, last - 1, where)
+                self.assertGreaterEqual(n, last - (post - 1), where)
                 self.assertEqual(st[0], after[0], where)
-                self.assertTrue(st[2] and all(x == "dirty" or x.startswith("bitmap/in-use") for x in st[2]), where)
+                self.assertTrue(st[2] and all(x in ("dirty", "$Volume: dirty flag set") or x.startswith("bitmap/in-use")
+                                              or x.startswith("$MFT bitmap: record") and x.endswith("bit 1 in use 0")
+                                              or x.startswith("$Bitmap: cluster") and x.endswith("marked 1, owned 0")
+                                              or x.endswith("(leak)") or x.startswith("orphan extension record")
+                                              or x.endswith("(orphan extension record)") for x in st[2]), where)
                 counts["post"] += 1
         for p in (base, work): p.unlink()
         counts["requests"] = last - first
@@ -1050,6 +1230,17 @@ class NtfsRwTest(unittest.TestCase):
             for i in range(120): cmds += ["create", f"/big/File number {i:03d} with a long name.txt"]
             for i in list(range(1, 40)) + list(range(41, 80)): cmds += ["rm", f"/big/File number {i:03d} with a long name.txt"]
             Harness.ok(self, img, *cmds)
+        # fx-ntfswrite: a root and resident $DATA an attribute list keeps in
+        # extension records, and a folder record full to the last byte.
+        def moved(img):
+            Harness.ok(self, img, "create", "/A.TXT", "write", "/A.TXT", 0, 600, 1)
+            self.moved_root_folder(img)
+            Harness.ok(self, img, *[x for i in range(30) for x in ("create", f"/Moved Root/entry {i:02d} with a long name to fill blocks")])
+        def fullrec(img):
+            full_record_folder(img, "D" * 255)
+        def resext(img):
+            Harness.ok(self, img, "create", "/res.txt", "write", "/res.txt", 0, 300, 3)
+            move_to_extension(img, inode_of(img, "/res.txt"), 0x80, "")
         x60 = "x" * 60
         return {
             "rename": [("into a directory that splits", split, ["mv", "/A.TXT", "/d/" + "Z" * 204]),
@@ -1062,20 +1253,28 @@ class NtfsRwTest(unittest.TestCase):
                        ("names to an extension record", links, ["mv", "/A.TXT", "/" + "N" * 200]),
                        ("of an ntfs-3g link to another directory", links, ["mv", "/link0" + x60, "/Other Dir/moved name.dat"]),
                        ("case only of an ntfs-3g link", links, ["mv", "/link1" + x60, "/LINK1" + x60.upper()]),
-                       ("in a large directory", big, ["mv", "/big/File number 040 with a long name.txt", "/moved out of big.txt"])],
+                       ("in a large directory", big, ["mv", "/big/File number 040 with a long name.txt", "/moved out of big.txt"]),
+                       ("into a folder whose root is in an extension record", moved, ["mv", "/A.TXT", "/Moved Root/renamed into it.txt"]),
+                       ("out of a folder whose root is in an extension record", moved, ["mv", "/Moved Root/first.txt", "/out.txt"])],
             "other": [("delete with an alias", basic, ["rm", "/" + long]),
                       ("delete with an ntfs-3g alias", alias3g, ["rm", "/longername.text"]),
                       ("delete of a link held in an extension record", links, ["rm", "/link2" + x60]),
                       ("delete in a large directory", big, ["rm", "/big/File number 040 with a long name.txt"]),
                       ("create with an alias", basic, ["create", "/Brand New Long Name.txt"]),
                       ("mkdir with an alias", basic, ["mkdir", "/Brand New Directory"]),
-                      ("create in a large directory", big, ["create", "/big/File number 0405 inserted.txt"])]}
+                      ("create in a large directory", big, ["create", "/big/File number 0405 inserted.txt"]),
+                      ("create in a folder whose root is in an extension record", moved, ["create", "/Moved Root/entry 05b inserted.txt"]),
+                      ("delete in a folder whose root is in an extension record", moved, ["rm", "/Moved Root/entry 07 with a long name to fill blocks"]),
+                      ("first entry of a full folder record", fullrec, ["create", "/" + "D" * 255 + "/first.txt"]),
+                      ("rewrite of resident data in an extension record", resext, ["write", "/res.txt", 100, 50, 5]),
+                      ("resident data in an extension record made non-resident", resext, ["write", "/res.txt", 3000, 100, 6]),
+                      ("delete of resident data in an extension record", resext, ["rm", "/res.txt"], 3)]}
 
     def run_sweeps(self, kind):
         totals = {}
-        for name, setup, op in self.namespace_scenarios()[kind]:
+        for name, setup, op, *post in self.namespace_scenarios()[kind]:
             with self.subTest(name):
-                c = self.fault_sweep(name.replace(" ", "-"), setup, op)
+                c = self.fault_sweep(name.replace(" ", "-"), setup, op, *post)
                 for k, n in c.items(): totals[k] = totals.get(k, 0) + n
         print(f"\n{self._testMethodName}: {totals}")
         return totals
@@ -1379,6 +1578,32 @@ class NtfsRwTest(unittest.TestCase):
             self.assertIn(f"ERR {cmd[0]} -30", out)
         self.assertEqual(sha(img), digest)
         self.assertEqual(cat(img, "/compressed.bin"), b"compress me\n" * 10000)
+        # fx-ntfswrite: rename and delete stay allowed; the compressed runs
+        # (compression units with sparse tails) are freed by decoding their
+        # mapping pairs (libntfs-3g runlist.c ntfs_mapping_pairs_decompress).
+        Harness.ok(self, img, "mv", "/compressed.bin", "/Renamed Compressed.bin")
+        self.assertEqual(cat(img, "/Renamed Compressed.bin"), b"compress me\n" * 10000)
+        Harness.ok(self, img, "rm", "/Renamed Compressed.bin")
+        self.verify(img, Model())
+
+    def test_encrypted_files_refuse_data_writes_and_can_be_deleted(self):
+        """fx-ntfswrite: an encrypted $DATA (flag 0x4000, the fixture kind
+        of tests/host/test_ntfs_vfs.py) refuses writes and truncation with
+        EROFS and nothing changes (ntfs-3g refuses them without efs_raw);
+        rename and delete free everything."""
+        img = self.image(self._testMethodName + ".img")
+        Harness.ok(self, img, "create", "/secret.bin", "write", "/secret.bin", 0, 20000, 1)
+        number = inode_of(img, "/secret.bin")
+        d = FullLayout(img)
+        try: p, a = d.data_attr(number); FIX.put16(p, a + 12, 0x4000); d.save_record(number, p)
+        finally: d.close()
+        digest = sha(img)
+        for cmd in (("write", "/secret.bin", 0, 10, 1), ("truncate", "/secret.bin", 5)):
+            rc, out, _ = Harness.run(img, *cmd)
+            self.assertIn(f"ERR {cmd[0]} -30", out)
+        self.assertEqual(sha(img), digest)
+        Harness.ok(self, img, "mv", "/secret.bin", "/Moved Secret.bin", "rm", "/Moved Secret.bin")
+        self.verify(img, Model())
 
     def cut_sweep(self, base, seq, check, step=3):
         work = OUT / (self._testMethodName + "-work.img")
@@ -1431,6 +1656,216 @@ class NtfsRwTest(unittest.TestCase):
             self.assertIn(h[300000:300010], (bytes(10), pattern(300000, 10, 3)), where)
             self.assertEqual(h[:300000] + h[300010:], bytes((1 << 20) - 10), where)
         total = self.cut_sweep(base, seq, check, step=int(os.environ.get("NTFSW_CUT_STEP", "11")))
+        self.assertGreater(total, 100)
+
+    # ---- fx-ntfswrite: attributes an attribute list moved out of the base -
+    def moved_root_folder(self, img, folder="/Moved Root"):
+        """A folder with one file, whose $INDEX_ROOT the fixture then moves
+        to an extension record; checked by ntfs-3g and the checker."""
+        Harness.ok(self, img, "mkdir", folder, "create", folder + "/first.txt", "write", folder + "/first.txt", 0, 700, 1)
+        number = inode_of(img, folder)
+        ext = move_to_extension(img, number, 0x90, "$I30")
+        self.assertEqual(holder(img, number, 0x90, "$I30"), ext)
+        return number
+
+    def test_folder_whose_index_root_is_in_an_extension_record(self):
+        """fx-ntfswrite (fails on aa6d54f3e: every change refused with
+        EOPNOTSUPP): a folder whose $INDEX_ROOT an attribute list keeps in an
+        extension record (libntfs-3g ntfs_ir_reparent moves it there) takes
+        create, write, extend, truncate, renames in, out and within, delete
+        and rmdir, small and after it grew a multi-level index; ntfs-3g then
+        extends the tree the engine built, and every state checks clean."""
+        img = self.image(self._testMethodName + ".img", mib=64)
+        Harness.ok(self, img, "create", "/outside.bin", "write", "/outside.bin", 0, 9000, 2)
+        folder = "/Moved Root"; number = self.moved_root_folder(img, folder)
+        ext = holder(img, number, 0x90, "$I30")
+        m = Model(); m.dirs.add(folder)
+        m.files = {folder + "/first.txt": pattern(0, 700, 1), "/outside.bin": pattern(0, 9000, 2)}
+        self.verify(img, m)   # the fixture itself
+        Harness.ok(self, img, "create", folder + "/new.txt", "write", folder + "/new.txt", 0, 5000, 4,
+                   "write", folder + "/new.txt", 5000, 70000, 5, "truncate", folder + "/new.txt", 30000,
+                   "mv", folder + "/first.txt", folder + "/First Renamed With A Long Name.txt",
+                   "mv", "/outside.bin", folder + "/inside.bin", "mkdir", folder + "/Sub",
+                   "create", folder + "/gone.txt", "rm", folder + "/gone.txt")
+        new = (pattern(0, 5000, 4) + pattern(5000, 70000, 5))[:30000]
+        m.dirs.add(folder + "/Sub")
+        m.files = {folder + "/First Renamed With A Long Name.txt": pattern(0, 700, 1), folder + "/inside.bin": pattern(0, 9000, 2),
+                   folder + "/new.txt": new}
+        self.verify(img, m)
+        self.assertEqual(holder(img, number, 0x90, "$I30"), ext)   # edited where it is
+        names = [f"{folder}/entry {i:03d} with a long name to fill the index blocks" for i in range(160)]
+        Harness.ok(self, img, *[x for n in names for x in ("create", n)])
+        for n in names: m.files[n] = b""
+        self.verify(img, m)
+        self.assertNotEqual(holder(img, number, 0x90, "$I30"), number)
+        host = FIX.HostNtfs(str(img))
+        try:
+            for i in range(40): host.directory(f"ntfs-3g dir {i:02d}", folder)
+        finally: host.close()
+        m.dirs |= {f"{folder}/ntfs-3g dir {i:02d}" for i in range(40)}
+        self.verify(img, m)
+        cmds = []
+        for i, n in enumerate(names):
+            if i % 3: cmds += ["rm", n]; del m.files[n]
+            elif i % 2: cmds += ["mv", n, f"/moved out {i:03d}.txt"]; m.files[f"/moved out {i:03d}.txt"] = m.files.pop(n)
+        for i in range(0, 40, 2): cmds += ["rmdir", f"{folder}/ntfs-3g dir {i:02d}"]; m.dirs.discard(f"{folder}/ntfs-3g dir {i:02d}")
+        Harness.ok(self, img, *cmds)
+        self.verify(img, m)
+        cmds = [x for f in sorted(m.files) if f.startswith(folder + "/") for x in ("rm", f)]
+        cmds += [x for d in sorted(m.dirs, reverse=True) if d.startswith(folder + "/") for x in ("rmdir", d)] + ["rmdir", folder]
+        m.files = {f: b for f, b in m.files.items() if not f.startswith(folder + "/")}
+        m.dirs = {d for d in m.dirs if d != folder and not d.startswith(folder + "/")}
+        Harness.ok(self, img, *cmds)
+        self.verify(img, m)
+
+    def test_full_folder_record_moves_its_root_out(self):
+        """fx-ntfswrite: the first entry of an ntfs-3g folder whose base
+        record is full to the last byte has no room in the root there: the
+        root moves to an extension record (libntfs-3g index.c ntfs_ir_reparent:
+        ntfs_inode_add_attrlist, then ntfs_attr_record_move_away), and the
+        folder then grows, shrinks and empties with every state clean."""
+        img = self.image(self._testMethodName + ".img", mib=64)
+        name = "D" * 255; folder = "/" + name
+        number = full_record_folder(img, name)
+        self.assertEqual(holder(img, number, 0x90, "$I30"), number)
+        Harness.ok(self, img, "create", folder + "/first.txt", "write", folder + "/first.txt", 0, 3000, 1)
+        self.assertNotEqual(holder(img, number, 0x90, "$I30"), number)
+        m = Model(); m.dirs.add(folder); m.files[folder + "/first.txt"] = pattern(0, 3000, 1)
+        self.verify(img, m)
+        names = [f"{folder}/File number {i:03d} with a long name.txt" for i in range(120)]
+        Harness.ok(self, img, *[x for n in names for x in ("create", n)])
+        for n in names: m.files[n] = b""
+        self.verify(img, m)
+        cmds = [x for n in names[::2] for x in ("rm", n)] + ["mv", folder + "/first.txt", "/first out.txt"]
+        for n in names[::2]: del m.files[n]
+        m.files["/first out.txt"] = m.files.pop(folder + "/first.txt")
+        Harness.ok(self, img, *cmds)
+        self.verify(img, m)
+        cmds = [x for n in names[1::2] for x in ("rm", n)] + ["rmdir", folder]
+        for n in names[1::2]: del m.files[n]
+        m.dirs.discard(folder)
+        Harness.ok(self, img, *cmds)
+        self.verify(img, m)
+
+    def test_resident_data_in_an_extension_record(self):
+        """fx-ntfswrite (fails on aa6d54f3e: EOPNOTSUPP): resident $DATA an
+        attribute list keeps in an extension record (libntfs-3g inode.c
+        ntfs_inode_free_space moves attributes after the names out of a full
+        base) is rewritten and resized in that record (attrib.c
+        ntfs_resident_attr_resize edits ctx->mrec), made non-resident when it
+        outgrows it, then truncated, renamed and deleted."""
+        img = self.image(self._testMethodName + ".img")
+        Harness.ok(self, img, "create", "/small.txt", "write", "/small.txt", 0, 300, 3,
+                   "create", "/second.txt", "write", "/second.txt", 0, 200, 4)
+        number, other = inode_of(img, "/small.txt"), inode_of(img, "/second.txt")
+        ext = move_to_extension(img, number, 0x80, ""); move_to_extension(img, other, 0x80, "")
+        data = bytearray(pattern(0, 300, 3)); second = bytearray(pattern(0, 200, 4))
+        m = Model(); m.files = {"/small.txt": bytes(data), "/second.txt": bytes(second)}
+        self.verify(img, m)
+        Harness.ok(self, img, "write", "/small.txt", 100, 50, 5, "write", "/small.txt", 250, 400, 6, "truncate", "/second.txt", 120)
+        data[100:150] = pattern(100, 50, 5); data[250:] = pattern(250, 400, 6); second = second[:120]
+        m.files = {"/small.txt": bytes(data), "/second.txt": bytes(second)}
+        self.verify(img, m)
+        self.assertEqual(holder(img, number, 0x80, ""), ext)   # still resident, in place
+        d = FullLayout(img)
+        try: p, a = d.data_attr(ext); self.assertEqual(p[a + 8], 0)
+        finally: d.close()
+        Harness.ok(self, img, "write", "/small.txt", 2000, 9000, 7, "truncate", "/second.txt", 6000)
+        data += bytes(2000 - len(data)) + pattern(2000, 9000, 7); second += bytes(6000 - len(second))
+        m.files = {"/small.txt": bytes(data), "/second.txt": bytes(second)}
+        self.verify(img, m)
+        Harness.ok(self, img, "truncate", "/small.txt", 10, "mv", "/small.txt", "/Small Renamed Long.txt", "rm", "/second.txt")
+        m.files = {"/Small Renamed Long.txt": bytes(data[:10])}
+        self.verify(img, m)
+        Harness.ok(self, img, "rm", "/Small Renamed Long.txt")
+        m.files = {}
+        self.verify(img, m)
+
+    def test_descriptors_are_found_through_the_secure_indexes(self):
+        """fx-ntfswrite (fails on aa6d54f3e, whose linear $SDS scan gave up
+        after 4096 entries or 1 MiB and fell back to the default descriptor):
+        $Secure holds 4,200 descriptors entered by libntfs-3g
+        (ntfs_set_file_security); a folder's descriptor, the newest, is found
+        by its id in $SII and its inheritable ACE reaches the children the
+        engine creates; a child whose inherited descriptor is already in
+        $Secure gets that security id through $SDH (libntfs-3g security.c
+        setsecurityattr: hash, then a whole-descriptor compare)."""
+        img = self.image(self._testMethodName + ".img", mib=64)
+        Harness.ok(self, img, "mkdir", "/parent", "create", "/other.txt")
+        member = sid(21, 1, 2, 3, 4242)
+        api = SecurityApi(img)
+        try:
+            for i in range(4200): api.set("/other.txt", descriptor(sid(21, 1, 2, 3, 1000 + i), [(0, 0x1f01ff, sid(32, 544))]))
+            api.set("/parent", descriptor(sid(21, 1, 2, 3, 500), [(3, 0x1200a9, member), (0, 0x1f01ff, sid(32, 544))]))
+        finally: api.close()
+        self.assertGreater(security_id(img, "/parent"), 4200 + 256)
+        Harness.ok(self, img, "create", "/parent/a.txt")
+        d = FullLayout(img)
+        try:
+            p = d.record(inode_of(img, "/parent/a.txt"))
+            a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x50)
+            inherited = _read_value(d, p, a)
+        finally: d.close()
+        # The member's ACE, inherited (INHERITED_ACE), as Windows maps it for a file.
+        self.assertIn(bytes([0, 0x10]) + FIX.struct.pack("<HI", 8 + len(member), 0x1200a9) + member, inherited)
+        api = SecurityApi(img)
+        try: api.set("/other.txt", inherited)
+        finally: api.close()
+        shared = security_id(img, "/other.txt")
+        Harness.ok(self, img, "create", "/parent/b.txt")
+        d = FullLayout(img)
+        try:
+            p = d.record(inode_of(img, "/parent/b.txt"))
+            self.assertFalse(any(FIX.get32(p, a) == 0x50 for a in FIX.attributes(p)))
+            a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x10)
+            self.assertEqual(FIX.get32(p, a + FIX.get16(p, a + 20) + 52), shared)
+        finally: d.close()
+        m = Model(); m.dirs.add("/parent"); m.files = {"/other.txt": b"", "/parent/a.txt": b"", "/parent/b.txt": b""}
+        self.verify(img, m)
+
+    def test_power_cut_in_a_folder_whose_root_is_in_an_extension_record(self):
+        """fx-ntfswrite: power cuts at every write request (four loss modes)
+        of creates that split the index and move the root, renames, deletes
+        and resident-$DATA edits in extension records: each file is in its
+        old or new state, ntfs-3g reads the volume, the read-only walk passes,
+        and the chkdsk-style checker finds at most leaks (clusters, records or
+        index blocks marked in use that nothing references, names chkdsk
+        would recover) and the index keys a split cut short leaves twice
+        (fx-bc-ntfsw.md crash ordering: duplicates, never losses),
+        never a used cluster marked free or a damaged index (the FAT path's
+        guarantee: lost clusters, no cross-links)."""
+        base = self.image(self._testMethodName + "-base.img", mib=64)
+        Harness.ok(self, base, "create", "/keep.txt", "write", "/keep.txt", 0, 900, 7,
+                   "create", "/res.txt", "write", "/res.txt", 0, 300, 3)
+        folder = "/Moved Root"; self.moved_root_folder(base, folder)
+        move_to_extension(base, inode_of(base, "/res.txt"), 0x80, "")
+        old = [f"{folder}/old entry {i:02d} with a long name to fill blocks" for i in range(30)]
+        Harness.ok(self, base, *[x for n in old for x in ("create", n)])
+        full = "D" * 255; full_record_folder(base, full)
+        seq = ["create", "/" + full + "/first.txt", "write", "/res.txt", 100, 50, 5, "write", "/res.txt", 3000, 100, 6,
+               "mv", folder + "/first.txt", folder + "/Renamed First.txt", "mv", old[0], "/moved out.txt"]
+        seq += [x for i in range(12) for x in ("create", f"{folder}/new entry {i:02d} with a long name to fill blocks")]
+        seq += [x for n in old[1:9] for x in ("rm", n)]
+        res_old = pattern(0, 300, 3); res_mid = bytearray(res_old); res_mid[100:150] = pattern(100, 50, 5)
+        res_new = bytes(res_mid) + bytes(3000 - 300) + pattern(3000, 100, 6)
+        def leak(p):
+            return (p.startswith("$Bitmap: cluster") and p.endswith("marked 1, owned 0")
+                    or p.startswith("$MFT bitmap: record") and p.endswith("bit 1 in use 0")
+                    or p.endswith("indexed 0 times") or p.endswith("(leak)") or p == "$Volume: dirty flag set"
+                    or re.fullmatch(r"dir \d+: \$I30 block \d+ bit 1 reached 0", p)   # a block not yet linked
+                    # a split cut between its parent and the old block's
+                    # truncation (fx-bc-ntfsw.md: "duplicates, never losses")
+                    or re.fullmatch(r"dir \d+: duplicate index key .*", p) or p.endswith("indexed 2 times"))
+        def check(work, where):
+            self.assertIn(cat(work, "/res.txt"), (res_old, bytes(res_mid), res_new), where)
+            first = [cat(work, folder + "/first.txt"), cat(work, folder + "/Renamed First.txt")]
+            self.assertIn(pattern(0, 700, 1), first, where)
+            moved = [cat(work, old[0]), cat(work, "/moved out.txt")]
+            self.assertIn(b"", moved, where)
+            self.assertIsNotNone(listing(work, folder), where)
+            problems, _ = CHK.check(work)
+            for p in problems: self.assertTrue(leak(p), f"{where}: {p}")
+        total = self.cut_sweep(base, seq, check, step=int(os.environ.get("NTFSW_CUT_STEP", "7")))
         self.assertGreater(total, 100)
 
 

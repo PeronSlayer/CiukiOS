@@ -712,3 +712,13 @@ Results (counts are failed requests):
   generates the new alias while the old one still exists, so
   `Long name B.txt` gets `LONGNA~2.TXT` where Windows (unlink first) would
   reuse `~1`.
+
+## fx-ntfswrite (2026-11-22)
+
+Folders whose `$INDEX_ROOT` an attribute list keeps in an extension record,
+resident `$DATA` in an extension record, deletes of any attribute-list file,
+`$SII`/`$SDH` descriptor lookups, and the audit of the engine against
+ntfs-3g 2026.9.28 and Linux v6.12.118 `fs/ntfs3`:
+[fx-ntfswrite](fx-ntfswrite.md). Two residual crash windows join the list
+above there (a root store failing after its base: a leaked index block; an
+extension record whose release fails after its base: an unlisted record).

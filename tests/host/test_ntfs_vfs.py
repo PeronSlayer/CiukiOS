@@ -21,6 +21,9 @@ OUT = ROOT / "build/host/ntfs"
 WORK = ROOT / "build/host/ntfs-vfs"
 SPEC = importlib.util.spec_from_file_location("ntfs_fixtures", ROOT / "scripts/test/ntfs_fixtures.py")
 FIX = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(FIX)
+# fx-ntfswrite: the chkdsk-style checker of the NTFS write tests.
+SPEC_CHK = importlib.util.spec_from_file_location("ntfs_chkdsk", ROOT / "tests/host/ntfs_chkdsk.py")
+CHK = importlib.util.module_from_spec(SPEC_CHK); SPEC_CHK.loader.exec_module(CHK)
 
 SOURCES = ["tests/host/fs/test_ntfs.c", "src/kernel/fs/fs_port.c", "src/kernel/fs/blkreq.c", "src/kernel/fs/cache.c",
            "src/kernel/fs/partition.c", "src/kernel/fs/path.c", "src/kernel/fs/fat.c",
@@ -220,9 +223,16 @@ class NtfsVfs(unittest.TestCase):
         self.assertIn("PASS bigdir", result.stdout)
         self.assertIn("listed=70000 once=70000", result.stdout)
         # libntfs-3g moved this folder's $INDEX_ROOT to an extension record
-        # (attribute list); the write engine edits the root in the base
-        # record only, so changes there are refused as unsupported (never a
-        # wrong ENOENT), other folders stay writable, the volume stays clean.
+        # (attribute list). fx-ntfswrite: the write engine edits the root in
+        # the record that holds it (round 2 refused these changes with
+        # EOPNOTSUPP): create and delete there succeed, other folders stay
+        # writable, and the volume checks clean (ntfsfix, the checker).
+        d = CHK.Volume(str(volume))
+        try:
+            number = next(r["inode"] for r in FIX.listing(volume, "/") if r["name"] == "many")
+            base = d.raw_record(number)
+            self.assertFalse(d.attr(base, 0x90, "$I30"), "root still in the base record")
+        finally: d.close()
         harness = work / "ntfs_rw_harness"
         subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                         "-DFS_HOST", "-D_POSIX_C_SOURCE=200809L", "-I", str(ROOT / "src/kernel/include"),
@@ -231,10 +241,16 @@ class NtfsVfs(unittest.TestCase):
         run = subprocess.run([str(harness), str(volume), "create", "/many/zz new.txt",
                               "rm", "/many/" + files[1], "create", "/elsewhere.txt", "umount"],
                              capture_output=True, text=True, env=env)
-        self.assertIn("ERR create -95", run.stdout); self.assertIn("ERR rm -95", run.stdout)
-        self.assertIn("OK create 0", run.stdout); self.assertIn("OK umount 0", run.stdout)
+        self.assertEqual([l for l in run.stdout.splitlines() if l.startswith(("OK ", "ERR "))],
+                         ["OK create 0", "OK rm 0", "OK create 0", "OK umount 0"], run.stdout[-2000:] + run.stderr[-2000:])
         check = subprocess.run(["ntfsfix", "-n", str(volume)], capture_output=True, text=True)
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        listed = {r["name"] for r in FIX.listing(volume, "/many")} - {".", ".."}
+        self.assertEqual(listed, (set(files) - {files[1]}) | {"zz new.txt"})
+        # Problems only: DSC00000.JPG was written by ntfscp, and libntfs-3g
+        # (inode.c ntfs_inode_sync_file_name) refreshes the index copy of its
+        # duplicated information but only the allocated size of the record's.
+        self.assertEqual(CHK.check(str(volume))[0], [])
         shutil.rmtree(work)
 
     def test_behaviors(self):
