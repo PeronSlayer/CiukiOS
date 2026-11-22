@@ -5,6 +5,10 @@
  *   sync_file  : open O_RDWR, fsync, close
  *   patch_file : open O_WRONLY, lseek 32, write 4 bytes, close
  *   sync_file  : open O_RDWR, fsync, close
+ * (fx-w32fix: directory.c now rewrites an EXISTING slot in place with
+ * patch_file at offset 0 instead of write_file; that real sequence, with
+ * device flush counts, is tests/host/fs/test_w32srv_atoms.c. The O_TRUNC
+ * sequence below remains storage.c wr_commit's and a slot's first write.)
  * on SERVICE.CRS.<slot> alternating slots, in a /WINDOWS directory that
  * mtools populated like the image (SYSTEM.CRG.0, USER.CRG.0, SYSTEM, CRASH).
  * Two drivers: the legacy VFS API (vfs.c nodes are re-decoded at every open)

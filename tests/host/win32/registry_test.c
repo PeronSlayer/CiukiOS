@@ -17,7 +17,10 @@
 #define CHECK(x) do { checks++; if(!(x)){fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x);abort();} } while(0)
 static unsigned checks;
 struct file {char name[160];uint8_t *data;size_t n;};
-struct disk {struct file f[16];int event,fail;size_t cut;unsigned logs,whole_directory_writes,syncs;};
+/* truncations: write() calls that replace a non-empty file (O_TRUNC); on FAT
+ * each publishes with device barriers (tests/host/fs/test_w32srv_atoms.c).
+ * slot_truncations: those of a SERVICE.CRS.<slot>. */
+struct disk {struct file f[16];int event,fail;size_t cut;unsigned logs,whole_directory_writes,syncs,truncations,slot_truncations;};
 static struct file *file(struct disk *d,const char *name)
 {
     struct file *empty=NULL;for(unsigned i=0;i<16;i++){if(!strcmp(d->f[i].name,name))return &d->f[i];if(!d->f[i].name[0])empty=&d->f[i];}
@@ -39,13 +42,20 @@ static int read_memory(void *o,const char *name,uint8_t **out,size_t *n)
 }
 static int write_memory(void *o,const char *name,const void *data,size_t n)
 {
-    struct disk *d=o;d->whole_directory_writes+=!strncmp(name,"SERVICE.CRS.",12);int fail=++d->event==d->fail;struct file *f=file(d,name);free(f->data);if(fail&&n>d->cut)n=d->cut;
+    struct disk *d=o;d->whole_directory_writes+=!strncmp(name,"SERVICE.CRS.",12);int fail=++d->event==d->fail;struct file *f=file(d,name);d->truncations+=f->n>0;d->slot_truncations+=f->n>0&&!strncmp(name,"SERVICE.CRS.",12);free(f->data);if(fail&&n>d->cut)n=d->cut;
     f->data=malloc(n?n:1);CHECK(f->data);if(n)memcpy(f->data,data,n);f->n=n;return fail?-1:0;
 }
+/* fx-w32fix: an existing window-directory slot is rewritten in place from
+ * offset 0 (no truncating write): that patch is a whole-directory write and
+ * may extend the slot, as the journal append extends SERVICE.CRD. Patching
+ * a file that does not exist fails as posix_io.c's open(O_WRONLY) does. */
 static int patch_memory(void *o,const char *name,size_t off,const void *data,size_t n)
 {
-    struct disk *d=o;struct file *f=file(d,name);int fail=++d->event==d->fail;if(fail&&n>d->cut)n=d->cut;
-    if(off+n>f->n){CHECK(!strcmp(name,"SERVICE.CRD"));size_t old=f->n;f->data=realloc(f->data,off+n);CHECK(f->data);memset(f->data+old,0,off+n-old);f->n=off+n;}
+    struct disk *d=o;int slot=!strncmp(name,"SERVICE.CRS.",12);
+    unsigned i=0;while(i<16&&strcmp(d->f[i].name,name))i++;
+    if(i==16){++d->event;return -1;}
+    struct file *f=&d->f[i];d->whole_directory_writes+=slot&&!off;int fail=++d->event==d->fail;if(fail&&n>d->cut)n=d->cut;
+    if(off+n>f->n){CHECK(!strcmp(name,"SERVICE.CRD")||(slot&&!off));size_t old=f->n;f->data=realloc(f->data,off+n);CHECK(f->data);memset(f->data+old,0,off+n-old);f->n=off+n;}
     if(n)memcpy(f->data+off,data,n);return fail?-1:0;
 }
 static int sync_memory(void *o,const char *n){(void)n;struct disk *d=o;d->syncs++;return ++d->event==d->fail?-1:0;}
@@ -665,6 +675,26 @@ static void atom_journal(void)
     CHECK(wr_new_id(&s)>reserved_id);
     CHECK(!wr_tick(&s,1999) && d.syncs==syncs && d.whole_directory_writes==writes);
     CHECK(!wr_tick(&s,2000) && d.whole_directory_writes==writes+1);
+    /* fx-w32fix: acc-desktop-cd on a7530f8447db02dc. A program's first
+     * CreateWindow registers user32's predefined classes, one local atom
+     * each; with each add slower than 2 s the checkpoint ran between every
+     * pair and every add after it truncated SERVICE.CRD (and each checkpoint
+     * its slot). No add may replace a non-empty file, a checkpoint never
+     * truncates its slot (only the journal's rare compaction may truncate,
+     * inside a checkpoint), and a checkpoint is its two fsyncs. */
+    {
+        uint64_t now=4000; /* the first checkpoint below creates SERVICE.CRS.1 */
+        static const char *const classes[]={"Button","Edit","Static","ListBox","ScrollBar","ComboBox","ComboLBox","MDICLIENT"};
+        for(unsigned i=0;i<8;i++){
+            unsigned events=d.event,before=d.syncs,truncations=d.truncations;
+            CHECK(!rpc(&s,12,W32R_ATOM_ADD,0,"",classes[i],0,NULL,0,1)&&d.event==events+1&&d.syncs==before);
+            CHECK(d.truncations==truncations);
+            now+=2100;s.now=now;writes=d.whole_directory_writes;unsigned slot_truncations=d.slot_truncations;
+            CHECK(!wr_tick(&s,now)&&d.syncs==before+2&&d.whole_directory_writes==writes+1&&d.slot_truncations==slot_truncations);
+        }
+        wr_destroy(&s);start(&s,&d); /* crash: every class atom is still there */
+        for(unsigned i=0;i<8;i++)CHECK(!rpc(&s,12,W32R_ATOM_FIND,0,"",classes[i],0,NULL,0,1));
+    }
     /* Every failed checkpoint stage may leave a valid newer slot. Subsequent
      * deltas must still replay above that sequence, not disappear behind it. */
     for(unsigned phase=1;phase<=4;phase++){
