@@ -89,9 +89,11 @@ static int emit_counted(const char *name, const struct fm_meta *meta, void *arg)
 }
 static int trace_io;   /* FILES_PERF_TRACE=1: print every worker VFS path operation */
 #define TRACE(kind, path) do { if (trace_io && !pthread_equal(pthread_self(), ui_thread)) fprintf(stderr, "  io %s %s\n", kind, path); } while (0)
+static _Atomic unsigned watched_lists;   /* fx-bigfolders round 2: listings of /Big (the watch test) */
 static int v_list(void *ctx, const char *path, unsigned flags, fm_emit emit, void *arg)
 {
     char p[FM_PATH + 64]; int r = host(path, p); if (r) return r; COUNT(lists, 1); TRACE("list", path);
+    if (!strcmp(path, "/Big")) atomic_fetch_add(&watched_lists, 1);
     struct emit_count e = {emit, arg};
     listing_entries = 0;
     host_mark = thread_ns();
@@ -418,7 +420,10 @@ static void folder_suite(const char *path, unsigned want, const char *label, con
     struct result se = measure(name, op_scroll_end, NULL, 0, NULL); record(name, se.first_us / 1000.0, 16.7, 0);
     {   /* the last row is drawn with its texts */
         unsigned last = app.model.count - 1;
-        assert(app.texts[last].type && app.texts[last].type[0] && !app.texts[last].pending);
+        assert(files_row_type(&app,last) && files_row_type(&app,last)[0] && !app.texts[last].pending);
+        /* fx-bigfolders round 2 decision 5: formatted texts only for shown rows, a ring of at most 1,024 slots
+         * (FILES_TEXT_RING, app.c), whatever the folder's size */
+        assert(app.ring_capacity && app.ring_capacity <= 1024u && app.ring_limit <= 1024u);
         struct du_rect row = du_list_row(W(&app, W_LIST), last); assert(row.w > 0 && row.h > 0);
     }
     /* sorting by Size (header click) and back by Name */
@@ -476,6 +481,71 @@ static void folder_suite(const char *path, unsigned want, const char *label, con
     printf("PASS fx-bigfolders %s: every view, the end of the folder, Size order, Select All (%u selected), type-ahead to %s\n", label, want, expect_typed);
 }
 /* Copy, clipboard, drag data and the selection hand-off of every item of the 10,000-entry folder, then delete. */
+/* fx-bigfolders round 2: Undo of an operation on 10,000 items, with an earlier level kept. The level is too large for
+ * the journal's inline records, so it is spilled to its own file beside the journal; Undo reads it back, removes the
+ * 10,000 copies, and the earlier level is still there to undo. */
+/* spill files are "<journal leaf>.L<id>" beside the journal (operations.inc); remove: delete them (fixture reset) */
+static unsigned undo_spill_files_scan(int remove)
+{
+    char p[FM_PATH + 64]; assert(!host(fm_session_file(FM_SESSION_DIR), p));
+    DIR *dir = opendir(p); if (!dir) return 0;
+    char prefix[FM_PATH]; snprintf(prefix, sizeof(prefix), "%s.L", fm_basename(FM_UNDO_FILE));
+    unsigned n = 0; struct dirent *de;
+    while ((de = readdir(dir))) {
+        if (strncmp(de->d_name, prefix, strlen(prefix))) continue;
+        n++;
+        if (remove) { char f[FM_PATH * 2 + 64]; snprintf(f, sizeof(f), "%s/%s", p, de->d_name); (void)unlink(f); }
+    }
+    closedir(dir); return n;
+}
+static unsigned undo_spill_files(void) { return undo_spill_files_scan(0); }
+static uint64_t undo_file_size(const char *guest)
+{ char p[FM_PATH + 64]; struct stat st; assert(!host(guest, p)); return stat(p, &st) ? 0 : (uint64_t)st.st_size; }
+static void undo_big(char **paths, struct fm_job *job)
+{
+    /* the session directory and its parents in the fixture */
+    char dir[FM_PATH]; snprintf(dir, sizeof(dir), "%s", fm_session_file(FM_SESSION_DIR));
+    for (char *slash = dir + 1; (slash = strchr(slash, '/')); slash++) { *slash = 0; make_dir(dir); *slash = '/'; }
+    make_dir(dir);
+    (void)vfs.unlink(NULL, FM_UNDO_FILE); (void)undo_spill_files_scan(1);
+    make_dir("/UndoSmall"); make_dir("/UndoCopy");
+    char *first[] = {paths[0]};
+    assert(!fm_job_start(job, &vfs, FM_COPY, first, 1, "/UndoSmall")); job->record_undo = 1;
+    while (job->state == FM_RUNNING) (void)fm_job_step(job);
+    assert(job->state == FM_DONE); fm_job_destroy(job);
+    uint64_t t0 = clock_ns(CLOCK_MONOTONIC);
+    assert(!fm_job_start(job, &vfs, FM_COPY, paths, CAMERA_ENTRIES, "/UndoCopy")); job->record_undo = 1;
+    while (job->state == FM_RUNNING) (void)fm_job_step(job);
+    assert(job->state == FM_DONE && job->files == CAMERA_ENTRIES && !job->undo_error); fm_job_destroy(job);
+    double recorded = (clock_ns(CLOCK_MONOTONIC) - t0) / 1e9;
+    uint64_t journal = undo_file_size(FM_UNDO_FILE); unsigned spills = undo_spill_files();
+    char spill[FM_PATH]; snprintf(spill, sizeof(spill), "%s.L1", FM_UNDO_FILE); uint64_t spill_bytes = undo_file_size(spill);
+    assert(journal && journal < 65536 && spills == 1 && spill_bytes > (uint64_t)CAMERA_ENTRIES * 40);   /* the level is spilled */
+    size_t m0 = heap_used();
+    struct fm_undo_log log; assert(!fm_undo_load(&vfs, &log));
+    size_t m1 = heap_used();
+    assert(log.levels == 2 && log.kind == FM_COPY && log.count == CAMERA_ENTRIES);
+    char want[FM_PATH]; assert(!fm_join(want, "/UndoCopy", fm_basename(paths[CAMERA_ENTRIES - 1])));
+    assert(!strcmp(log.entries[CAMERA_ENTRIES - 1].target, want) && !strcmp(log.entries[CAMERA_ENTRIES - 1].source, paths[CAMERA_ENTRIES - 1]));
+    double per_item = (double)(m1 - m0) / CAMERA_ENTRIES;
+    fm_undo_free(&log);
+    t0 = clock_ns(CLOCK_MONOTONIC);
+    assert(!fm_undo_start(job, &vfs));
+    while (job->state == FM_RUNNING) (void)fm_job_step(job);
+    assert(job->state == FM_DONE); fm_job_destroy(job);
+    double undone = (clock_ns(CLOCK_MONOTONIC) - t0) / 1e9;
+    char p[FM_PATH + 64]; assert(!host("/UndoCopy", p)); DIR *d = opendir(p); assert(d);
+    unsigned left = 0; struct dirent *de; while ((de = readdir(d))) left += de->d_name[0] != '.';
+    closedir(d); assert(!left);
+    assert(!fm_undo_load(&vfs, &log) && log.levels == 1 && log.count == 1); fm_undo_free(&log);
+    assert(undo_spill_files() == 0);   /* the undone level's spill file is gone */
+    assert(!fm_undo_start(job, &vfs));
+    while (job->state == FM_RUNNING) (void)fm_job_step(job);
+    assert(job->state == FM_DONE); fm_job_destroy(job);
+    assert(fm_undo_load(&vfs, &log) == -ENOENT && undo_spill_files() == 0);
+    printf("PASS fx-bigfolders round 2 Undo of 10,000 items: recorded (journal %llu B, spill file %llu B, %.0f B/item in memory), undone, the earlier level kept and undone (host %.1f s + %.1f s)\n",
+           (unsigned long long)journal, (unsigned long long)spill_bytes, per_item, recorded, undone);
+}
 static void transfer_suite(void)
 {
     assert(!files_navigate(&app, "/Camera")); settle_quiet();
@@ -502,8 +572,9 @@ static void transfer_suite(void)
     assert(!fm_shell_selection_read(&vfs, handoff, &back, &back_count) && back_count == CAMERA_ENTRIES && !strcmp(back[9999], paths[9999]));
     for (unsigned i = 0; i < back_count; i++) free(back[i]); free(back);
     printf("PASS fx-bigfolders 10,000 items: clipboard (%u writes, %u reads), drag data object and selection hand-off carry every path\n", writes, reads);
-    /* copy every item, then delete the copies (the transfer engine; Undo is not recorded above FM_UNDO_ITEMS) */
     struct fm_job *job = calloc(1, sizeof(*job)); assert(job);
+    undo_big(paths, job);
+    /* copy every item, then delete the copies (the transfer engine) */
     uint64_t t0 = clock_ns(CLOCK_MONOTONIC);
     assert(!fm_job_start(job, &vfs, FM_COPY, paths, CAMERA_ENTRIES, "/Copy"));
     while (job->state == FM_RUNNING) (void)fm_job_step(job);
@@ -573,6 +644,53 @@ static void sort_equivalence(void)
     free(reference); fm_destroy(m); free(m);
     printf("PASS fx-bigfolders keyed sort: Name, Size and Modified, both directions, equal the reference order on %u mixed names\n", n);
 }
+/* fx-bigfolders round 2: a folder of FILES_POLL_ENTRIES entries or more is listed again only when its directory-change
+ * watch signals (files_poll_due), not on a timer growing with its size. A fake watch stands in for CIUKI_DIR_WATCH. */
+static int watch_opens, watch_signal, watch_rearms, watch_closes, watch_fail;
+static int w_open(void *c, const char *path) { (void)c; watch_opens++; assert(!strcmp(path, "/Big")); return watch_fail ? -EOPNOTSUPP : 42; }
+static int w_changed(void *c, int fd) { (void)c; assert(fd == 42); return watch_signal; }
+static int w_rearm(void *c, int fd) { (void)c; assert(fd == 42); watch_signal = 0; watch_rearms++; return 0; }
+static void w_close(void *c, int fd) { (void)c; assert(fd == 42); watch_closes++; }
+static const struct files_watch_ops fake_watch = {NULL, w_open, w_changed, w_rearm, w_close};
+/* 1.1 s pass for the media poll. Its timestamps move back instead of ui.now forward: the toolkit never moves ui.now
+ * back to the clock, so a ui.now 40 s ahead would hold every other timer of the window (the history save, ...) until
+ * the clock caught up, and the measurements after this suite would never settle. */
+static void media_tick(void)
+{
+    const uint64_t step = 1100000000ull;
+    if (app.media_poll_ns > step) app.media_poll_ns -= step;
+    if (app.folder_poll_ns > step) app.folder_poll_ns -= step;
+    app.media_polled = 0; struct du_event e = {.type = DU_EV_TICK, .id = T_MEDIA}; files_event(&ui, &e, &app); settle_quiet();
+}
+static void watch_suite(void)
+{
+    assert(app.model.count == BIG_ENTRIES && !strcmp(app.model.path, "/Big"));
+    files_watch_hook = &fake_watch; watch_opens = watch_signal = watch_rearms = watch_closes = 0;
+    atomic_store(&watched_lists, 0);
+    media_tick();   /* armed, then the folder is listed once more (a change before the watch is not lost) */
+    assert(app.watch_armed && watch_opens == 1 && atomic_load(&watched_lists) == 1);
+    for (unsigned k = 0; k < 20; k++) media_tick();   /* 22 s without a change: no listing (round 1: one every 13 s) */
+    assert(atomic_load(&watched_lists) == 1 && watch_opens == 1);
+    make_file("/Big/zz-added.txt", 10, 1700000000);
+    watch_signal = 1; media_tick();
+    assert(atomic_load(&watched_lists) == 2 && watch_rearms == 1 && app.model.count == BIG_ENTRIES + 1);
+    char p[FM_PATH + 64]; assert(!host("/Big/zz-added.txt", p)); assert(!unlink(p));
+    media_tick(); media_tick();
+    assert(atomic_load(&watched_lists) == 2 && app.model.count == BIG_ENTRIES + 1);   /* not signalled yet: not listed */
+    watch_signal = 1; media_tick();
+    assert(atomic_load(&watched_lists) == 3 && app.model.count == BIG_ENTRIES && watch_rearms == 2);
+    printf("PASS fx-bigfolders round 2 watch: a 50,000-entry folder is listed again only when its directory-change watch signals (3 listings in 26 s, 2 changes)\n");
+    /* a folder that cannot be watched falls back to the round-1 period (1 + n / 4,096 s) */
+    files_watch_close(&app); watch_closes = 0; watch_fail = 1; app.watch_unavailable_set = 0; atomic_store(&watched_lists, 0);
+    media_tick(); unsigned first = atomic_load(&watched_lists);
+    for (unsigned k = 0; k < 5; k++) media_tick();
+    assert(!app.watch_armed && app.watch_unavailable_set && first == 1 && atomic_load(&watched_lists) == 1);
+    for (unsigned k = 0; k < 10; k++) media_tick();
+    assert(atomic_load(&watched_lists) == 2);
+    printf("PASS fx-bigfolders round 2 watch: an unwatchable folder falls back to a listing every %u s\n", 1u + BIG_ENTRIES / FILES_POLL_ENTRIES);
+    watch_fail = 0; app.watch_unavailable_set = 0;
+    media_tick(); assert(app.watch_armed && watch_opens == 3);
+}
 int main(int argc, char **argv)
 {
     assert(argc >= 2);
@@ -627,7 +745,12 @@ int main(int argc, char **argv)
         }
         assert(!app.filling && app.model.count == BIG_ENTRIES);
         printf("PASS fx-bigfolders a cancelled filling scan (%s) completes on the next media tick: %u entries\n", was_filling ? "cancelled while filling" : "finished before the cancel", app.model.count);
+        watch_suite();
         (void)measure("navigate Small", op_navigate, "/Small", 1, "/Small"); settle_quiet();
+        media_tick();
+        assert(!app.watch_armed && watch_closes == 1);   /* a small folder shown: the watch is closed */
+        files_watch_hook = NULL;
+        printf("PASS fx-bigfolders round 2: the watch closes when a small folder is shown\n");
     }
     transfer_suite();
     int fail = 0;

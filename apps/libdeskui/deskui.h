@@ -531,7 +531,17 @@ int du_posix_lister(void *ctx, const char *path, struct du_file_entry *out, unsi
  * the rows they show, as a virtual list view asks its owner for the visible rows only (LVN_GETDISPINFO). A dialog
  * given only a du_lister asks it again with a larger array while it fills the one it was given (DU_FILE_ENTRIES
  * first, up to DU_FILE_LEGACY_MAX); du_posix_lister itself is replaced by du_posix_list_each. DU_FILE_LIST_MAX only
- * keeps the counts in range (above exFAT's 2,796,202 files in a folder). */
+ * keeps the counts in range (above exFAT's 2,796,202 files in a folder).
+ * fx-bigfolders round 2: the dialogs fill progressively. du_file_open (and a folder opened in it later) shows the
+ * rows of the folder's first 2,048 entries at once, sorted and filtered, and reads the rest in the window's next
+ * turns (du_tick; du_next_deadline is "now" meanwhile, so du_run and any loop that honours it keep going), with
+ * "Loading..." in the list's corner; selection, focus and the typed name are kept across the batches, and Cancel,
+ * another folder or a typed path end the read. du_folder_dialog does the same for the subfolders of a folder being
+ * opened ("Loading..." in its status line). A folder of up to 2,048 entries is complete when the call returns, as
+ * before. The toolkit's own listers (none given, du_posix_lister, du_posix_list_each) are read from the directory a
+ * batch at a time. A program's du_lister_each or du_lister is still one call, on the caller's thread, when the
+ * folder is opened (it is never called from another thread or re-entered), and only the sorting and the rows of what
+ * it gave are spread over the turns: the time of that one call is the program's. */
 #define DU_FILE_LEGACY_MAX 65536u
 #define DU_FILE_LIST_MAX (1u << 22)
 typedef int (*du_file_emit)(void *sink, const struct du_file_entry *entry);

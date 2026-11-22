@@ -15,11 +15,10 @@
  * Stream Extension DataLength: 256 MB), an NTFS folder any number, and the shell view is a list view of up to
  * 100,000,000 items (LVM_SETITEMCOUNT). FM_LISTING_MAX only keeps the 32-bit index tables and byte counts in range
  * (above exFAT's limit); memory is the real bound (the listing ends with -ENOMEM).
- * Records that are not folder listings keep their own bounds: Find results (FM_SEARCH_MAX, each keeps a full
- * path), the items one Undo level records (FM_UNDO_ITEMS: a larger operation is not undoable, see
- * operations.inc), the Briefcase's files (FM_BRIEFCASE_FILES). */
+ * Records that are not folder listings keep their own bounds: the Briefcase's files (FM_BRIEFCASE_FILES).
+ * Round 2: an Undo level records any number of items (FM_UNDO_ITEMS only bounds the inline levels of the journal
+ * format; a larger level is spilled to its own file, operations.inc) and Find keeps any number of results. */
 #define FM_LISTING_MAX (1u << 22)
-#define FM_SEARCH_MAX 4096u
 #define FM_UNDO_ITEMS 4096u
 #define FM_BRIEFCASE_FILES 4096u
 #define FM_MAIL_ATTACHMENTS 4096u   /* Send To > Mail Recipient: one message's attachments */
@@ -167,7 +166,9 @@ struct fm_model {
     struct fm_search_query query;
     int searching, search_incomplete, search_error;
     int mutation_done; /* last create/rename committed before a refresh/journal error */
-    char (*result_paths)[FM_PATH]; unsigned result_count;
+    /* fx-bigfolders round 2: Find keeps any number of results, each path its own allocation (not FM_PATH bytes):
+     * result_count slots, each NULL or owned; fm_result_paths_free releases them. */
+    char **result_paths; unsigned result_count;
     uint32_t clipboard_sequence;
     uint32_t drive_slots; /* fx-17b: drives listed in Computer without a medium (floppies) */
     /* fx-explorer: installed namespace providers (none in other programs
@@ -274,6 +275,7 @@ int fm_listing_hides(const char *parent, const char *name, uint32_t attributes, 
 int fm_volumes(const struct fm_vfs *, fm_emit, void *);
 int fm_volumes_slots(const struct fm_vfs *, uint32_t slots, fm_emit, void *);
 const char *fm_computer_program(const struct fm_model *, unsigned);
+void fm_result_paths_free(char **, unsigned);
 int fm_entry_path(const struct fm_model *, unsigned, char *out);
 int fm_parent(char *out, const char *path);
 int fm_valid_name(const char *);

@@ -157,7 +157,9 @@ static int search_accept(struct search_walk *w, const struct fm_entry *e)
 static int search_add(struct search_walk *w, const struct fm_entry *e)
 {
     struct fm_model *m = w->m;
-    if (m->count == FM_SEARCH_MAX) return -E2BIG;   /* fx-bigfolders: results keep a full path each (model.h) */
+    /* fx-bigfolders round 2: any number of results (Windows' Find lists every match); each keeps its path as its own
+     * allocation, about 60 bytes, not FM_PATH. */
+    if (m->count >= FM_LISTING_MAX) return -E2BIG;
     if (m->count == m->capacity) {
         unsigned cap = m->capacity ? m->capacity * 2 : 32;
         struct fm_entry *p = fm_entries_resize(m->entries, cap); if (!p) return -ENOMEM;
@@ -165,10 +167,10 @@ static int search_add(struct search_walk *w, const struct fm_entry *e)
     }
     if (m->result_count == w->path_capacity) {
         unsigned cap = w->path_capacity ? w->path_capacity * 2 : 32;
-        void *p = realloc(m->result_paths, cap * FM_PATH); if (!p) return -ENOMEM;
+        char **p = realloc(m->result_paths, cap * sizeof(*p)); if (!p) return -ENOMEM;
         m->result_paths = p; w->path_capacity = cap;
     }
-    strcpy(m->result_paths[m->result_count], w->full);
+    if (!(m->result_paths[m->result_count] = strdup(w->full))) return -ENOMEM;
     /* filesperf4: the walk's listing is freed as the walk leaves its folder: the result keeps its own copy of the name. */
     const char *name = fm_entries_name(m->entries, e->name); if (!name) return -ENOMEM;
     m->entries[m->count] = *e; m->entries[m->count].name = name; m->entries[m->count].result = ++m->result_count;
@@ -193,7 +195,8 @@ static int search_root(struct search_walk *w, const char *root)
         /* fx-sshchk round 3 decision 6: the internal folders follow Folder Options as in the views */
         if (e->meta.type == FM_OTHER ||
             fm_listing_hides(w->frames[top].path, e->name, e->meta.attributes, m->show_hidden, m->hide_system)) continue;
-        if (++w->visited > 65536) { r = -E2BIG; break; }
+        /* fx-bigfolders round 2: no bound on the entries a search visits (it was 65,536): the walk is cancellable */
+        w->visited++;
         r = fm_join(w->full, w->frames[top].path, e->name);
         if (r) { search_warning(w, r); continue; }
         r = search_accept(w, e);
@@ -253,7 +256,7 @@ int fm_search(struct fm_model *m, const struct fm_search_query *query)
     }
     if (r == -E2BIG) { search_warning(w, r); r = 0; }
     if (!r) {
-        fm_entries_free(m->entries); free(m->bin); free(m->result_paths); m->bin = NULL; m->bin_count = 0;
+        fm_entries_free(m->entries); free(m->bin); fm_result_paths_free(m->result_paths, m->result_count); m->bin = NULL; m->bin_count = 0;
         m->entries = out->entries; out->entries = NULL; m->count = out->count; m->capacity = out->capacity;
         m->result_paths = out->result_paths; out->result_paths = NULL; m->result_count = out->result_count;
         m->query = out->query; m->searching = 1; m->search_incomplete = out->search_incomplete; m->search_error = out->search_error;

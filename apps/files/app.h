@@ -53,8 +53,17 @@ enum { FILES_NET_MAP = 1, FILES_NET_DISCONNECT, FILES_NET_FIND_COMPUTER };
  * 260-byte copy in every row was two thirds of the record (384 -> 128 bytes on i686; 50,000 rows: 19 -> 6 MB). The
  * names live until the window closes, so a row kept in the folder cache keeps a valid pointer. */
 struct files_strings;
-struct files_row { char *label, *location; const char *type; char size[32], modified[32], attributes[8];
-                   const uint32_t *icon16, *icon32; uint64_t key, pending; unsigned icon_generation; uint8_t own;
+/* fx-bigfolders round 2: a row keeps what every row needs (the label that type-ahead, the List view's widths and the
+ * Large Icons layout read, the icons, the key) and its formatted Size, Type, Modified, Attributes and Location texts
+ * only while it is shown: those live in a bounded ring of struct files_row_text (FILES_TEXT_RING slots, all rows of a
+ * view that is never virtual: My Computer, the Recycle Bin), as the toolkit dialogs keep theirs and as a virtual
+ * list view's owner answers LVN_GETDISPINFO for the rows it draws only (learn.microsoft.com, List-View "Virtual
+ * List-View Style": "the owner receives the burden of managing item data"). slot: the ring slot + 1 holding the
+ * row's texts, 0 none; key: the texts in that slot are current for this key; pending: the key to format with when
+ * the list shows the row; unformatted: a row that is not kept (key 0: search results) waiting to be shown. */
+struct files_row_text { char size[32], modified[32], attributes[8]; const char *type; char *location; unsigned row; };
+struct files_row { char *label;
+                   const uint32_t *icon16, *icon32; uint64_t key, pending; unsigned icon_generation, slot; uint8_t own, unformatted;
                    /* filesperf5: the width of the label in the List and Small Icons views. label_key is the row key
                     * (the entry's name and data under the display epoch) the width was measured for, 0 for none;
                     * label_ok is set by every files_update: the row's key is still label_key, so the label text is
@@ -111,6 +120,7 @@ struct files_cached_folder {
     /* filesperf2: the folder's formatted rows (struct files_row, aligned with `entries`), kept with it so a
      * revisit formats nothing; `text_capacity` rows are allocated. NULL when the window had none to keep. */
     struct files_row *texts; unsigned text_capacity;
+    struct files_row_text *ring; unsigned ring_capacity, ring_next;   /* fx-bigfolders round 2: the shown rows' texts */
     uint64_t label_key;   /* filesperf5: the metrics key of the rows' label widths (files_app.label_key) */
 };
 struct files_app {
@@ -191,10 +201,15 @@ struct files_app {
     struct files_thumbnails *thumbnails;
     struct files_transfer *transfer;
     uint64_t media_poll_ns;
-    /* fx-bigfolders: when the media scan last listed the shown folder again (files_poll_due): a folder of n entries
-     * is re-read every 1 + n / FILES_POLL_ENTRIES seconds, so a 50,000-entry folder does not cost a full listing
-     * (100 ms of T23 I/O) and an 8 MB copy every second; drives are still polled every second. */
+    /* fx-bigfolders: when the media scan last listed the shown folder again (files_poll_due). Round 2: a folder of
+     * FILES_POLL_ENTRIES entries or more is listed again only when its directory-change watch signalled
+     * (watch_fd, armed on watch_path before the listing that follows it: FindFirstChangeNotification, the Start
+     * menu's CIUKI_DIR_WATCH since fx-animfluid), not every second (a 50,000-entry listing is 100 ms of T23 I/O and
+     * an 8 MB copy); only a folder that cannot be watched (watch_unavailable: the hash of its path) falls back to a
+     * re-read every 1 + n / FILES_POLL_ENTRIES seconds. Drives are still polled every second. */
     uint64_t folder_poll_ns;
+    int watch_fd, watch_armed, watch_unavailable_set; uint32_t watch_unavailable; char watch_path[FM_PATH];
+    unsigned watch_relists;   /* listings a signalled watch asked for (tests, diagnostics) */
     int media_polled, poll_clipboard;
     int loading, reading, games_available, select_created, refresh_checkpoint, pending_command;
     int listed;   /* fx-menuhold: a folder listing has been shown (the window never stands on an unread folder) */
@@ -203,6 +218,7 @@ struct files_app {
     struct fm_model model;
     struct fm_job job;
     struct du_item *rows; struct files_row *texts; unsigned capacity, text_capacity;   /* filesperf2: the texts move with the folder cache */
+    struct files_row_text *ring; unsigned ring_capacity, ring_next, ring_limit;   /* fx-bigfolders round 2: the shown rows' texts (struct files_row) */
     struct files_strings *type_texts;   /* fx-bigfolders: the rows' type names, one copy each (row_type_set) */
     uint8_t *cut_rows; unsigned cut_count, cut_capacity;   /* fx-bigfolders: rows of a Cut selection, marked per update (cut_marks) */
     char row_label[FM_PATH + 8], row_location[FM_PATH];   /* filesperf2: files_update's scratch for a row's label and search location */
@@ -414,6 +430,18 @@ void files_drag_end(struct files_app *, unsigned effect);
 int files_presentation_argument(const char *);
 int files_setup(struct files_app *, struct du_ui *, const struct fm_vfs *, const char *path);
 void files_destroy(struct files_app *);
+const char *files_row_type(const struct files_app *, unsigned row);   /* fx-bigfolders round 2: a shown row's Type text, "" when not formatted */
+/* fx-bigfolders round 2: the directory-change watch of a large shown folder (files_poll_due). open: a watch of the
+ * folder (an fd, or -errno: not watchable); changed: 1 signalled since armed, 0 not, <0 failed (never blocks);
+ * rearm: FindNextChangeNotification. NULL: CiukiOS's CIUKI_DIR_WATCH for the native file system, none on a host. */
+struct files_watch_ops {
+    void *ctx;
+    int (*open)(void *ctx, const char *path);
+    int (*changed)(void *ctx, int fd);
+    int (*rearm)(void *ctx, int fd);
+    void (*close)(void *ctx, int fd);
+};
+extern const struct files_watch_ops *files_watch_hook;
 void files_event(struct du_ui *, const struct du_event *, void *);
 int files_close_request(struct files_app *);
 /* The desktop refused or failed to start the program requested through LAUNCH (error is positive). */

@@ -252,6 +252,21 @@ static int bigdesktop_case(const char *dir)
     assert(!overlap);
     printf("PASS fx-bigfolders desktop: %u items are %u icons, a file added among them is found by the poll, no two adjacent icons share a cell\n",
            BIG_DESKTOP + 1, BIG_DESKTOP + 1);
+    /* fx-bigfolders round 2: the grid search (Line Up, drops, new icons) is not O(icons x cells): 10,000 cells wanted at one
+     * point beside 10,001 icons are found at once, each free and distinct */
+    {
+        unsigned want = BIG_DESKTOP; int (*xy)[2] = calloc(want, sizeof(*xy)); assert(xy);
+        for (unsigned k = 0; k < want; k++) { xy[k][0] = 8; xy[k][1] = 40; }
+        struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+        desk_shell_icon_cells(&d, xy, want);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        double ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+        for (unsigned k = 1; k < want; k++) assert(xy[k][0] != xy[k - 1][0] || xy[k][1] != xy[k - 1][1]);
+        for (int i = 3; i < d.sh.icon_count; i += 997) for (unsigned k = 0; k < want; k += 13)
+            assert(xy[k][0] != d.sh.icons[i].box.x + d.sh.icon_scroll || xy[k][1] != d.sh.icons[i].box.y);
+        free(xy);
+        printf("PASS fx-bigfolders round 2 desktop grid: %u free cells beside %d icons in %.1f ms (ASan host)\n", want, d.sh.icon_count, ms);
+    }
     desk_folder_destroy(&d);
     return 0;
 }

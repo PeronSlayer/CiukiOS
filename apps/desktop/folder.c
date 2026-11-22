@@ -158,14 +158,17 @@ static int folder_refresh(struct fm_model *m)
     m->fs=local->vfs;
     int r=fm_refresh(m);
     if (!r) {
-        free(m->result_paths); m->result_paths=calloc(m->count,sizeof(*m->result_paths)); m->result_count=0;
-        if (m->count && !m->result_paths) r=-ENOMEM;
+        fm_result_paths_free(m->result_paths,m->result_count); m->result_paths=calloc(m->count,sizeof(*m->result_paths)); m->result_count=0;
+        char *physical=malloc(FM_PATH);
+        if ((m->count && !m->result_paths) || !physical) r=-ENOMEM;
         for (unsigned i=0;!r && i<m->count;i++) {
             char logical[FM_PATH];
             r=fm_join(logical,m->path,m->entries[i].name);
-            if (!r) r=desk_union_physical(local,logical,m->result_paths[i]);
+            if (!r) r=desk_union_physical(local,logical,physical);
+            if (!r && !(m->result_paths[i]=strdup(physical))) r=-ENOMEM;
             if (!r) { m->entries[i].result=i+1; m->result_count++; }
         }
+        free(physical);
     }
     m->fs=view; desk_union_destroy(local); return r;
 }
@@ -276,7 +279,7 @@ static int command_bind(struct desktop *d)
         if (q->command==DF_REFRESH && k>=3 && (unsigned)(k-3)<q->model.count)
             q->model.entries[k-3].selected=(unsigned)desk_shell_icon_marked(d,k);
     }
-    free(q->model.result_paths); q->model.result_paths=NULL; q->model.result_count=0;
+    fm_result_paths_free(q->model.result_paths,q->model.result_count); q->model.result_paths=NULL; q->model.result_count=0;
     if (command_has_item(q->command) && !(q->command==DF_SHORTCUT && q->index<0)) {
         if (q->index<0 || (unsigned)q->index>=m->count) { command_free(q); return -ENOENT; }
         q->model.result_paths=calloc(m->count,sizeof(*q->model.result_paths));
@@ -288,7 +291,7 @@ static int command_bind(struct desktop *d)
         for (unsigned i=0;i<m->count;i++) {
             r=desk_folder_capture_entry(d,i,&q->items[i]);
             if (r) { command_free(q); return r; }
-            strcpy(q->model.result_paths[i],q->items[i].path);
+            if (!(q->model.result_paths[i]=strdup(q->items[i].path))) { command_free(q); return -ENOMEM; }
             q->model.entries[i].result=i+1;
             q->model.entries[i].selected=selected ? m->entries[i].selected : i==(unsigned)q->index;
         }
@@ -1052,7 +1055,7 @@ static void poll_service(struct desktop *d)
         if (w->undo_known && !f->busy) { f->undo_state=w->undo_available; f->undo_verb=w->undo_verb; }   /* fx-w98audit, fx-area-shell */
         if (!w->error && w->different && w->revision==f->revision) {
             f->container=w->container;
-            free(m->result_paths); m->result_paths=w->result.result_paths; m->result_count=w->result.result_count;
+            fm_result_paths_free(m->result_paths,m->result_count); m->result_paths=w->result.result_paths; m->result_count=w->result.result_count;
             w->result.result_paths=NULL; w->result.result_count=0;
             struct fm_entry *old=m->entries;
             m->entries=w->result.entries; m->count=w->result.count; m->capacity=w->result.capacity;
@@ -1123,7 +1126,7 @@ void desk_folder_service(struct desktop *d)
             if (f->bin_full_job!=f->bin_full) { f->bin_full=f->bin_full_job; desk_shell_bin_state(d,f->bin_full); }
             if (!f->result_error) {
                 f->container=f->result_container;
-                free(m->result_paths); m->result_paths=f->result.result_paths; m->result_count=f->result.result_count;
+                fm_result_paths_free(m->result_paths,m->result_count); m->result_paths=f->result.result_paths; m->result_count=f->result.result_count;
                 f->result.result_paths=NULL; f->result.result_count=0;
                 fm_entries_free(m->entries); m->entries=f->result.entries; m->count=f->result.count; m->capacity=f->result.capacity;
                 m->active=m->anchor=0; f->result.entries=NULL; f->result.count=f->result.capacity=0;

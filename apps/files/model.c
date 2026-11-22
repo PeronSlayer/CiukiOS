@@ -331,7 +331,7 @@ int fm_entry_path(const struct fm_model *m, unsigned index, char *out)
     if (fm_computer_program(m,index) || m->entries[index].shell) return -EPERM;
     if (m->entries[index].result) {
         unsigned n = m->entries[index].result - 1;
-        if (n >= m->result_count || !m->result_paths) return -ENOENT;
+        if (n >= m->result_count || !m->result_paths || !m->result_paths[n]) return -ENOENT;
         strcpy(out, m->result_paths[n]); return 0;
     }
     if (m->entries[index].bin) {   /* G2: a Recycle Bin item is addressed by its stored path */
@@ -841,7 +841,8 @@ int fm_name_index_find(const struct fm_name_index *x, const struct fm_entry *ent
     return -1;
 }
 void fm_name_index_free(struct fm_name_index *x) { free(x->slots); memset(x, 0, sizeof(*x)); }
-void fm_destroy(struct fm_model *m) { fm_entries_free(m->entries); free(m->bin); free(m->shell); free(m->result_paths); fm_clipboard_clear(m); memset(m, 0, sizeof(*m)); }
+void fm_result_paths_free(char **paths, unsigned count) { for (unsigned i = 0; paths && i < count; i++) free(paths[i]); free(paths); }
+void fm_destroy(struct fm_model *m) { fm_entries_free(m->entries); free(m->bin); free(m->shell); fm_result_paths_free(m->result_paths, m->result_count); fm_clipboard_clear(m); memset(m, 0, sizeof(*m)); }
 
 static int result_location_order(const char *a, const char *b)
 {
@@ -1022,7 +1023,7 @@ void fm_sort(struct fm_model *m, unsigned column, int descending) { (void)fm_sor
 static void install_listing(struct fm_model *m, const char *path, struct listing *l, int sorted)
 {
     fm_entries_free(m->entries); free(m->bin); free(m->shell);
-    free(m->result_paths); m->result_paths = NULL; m->result_count = 0; m->searching = 0;
+    fm_result_paths_free(m->result_paths, m->result_count); m->result_paths = NULL; m->result_count = 0; m->searching = 0;
     m->entries = l->entries; m->count = l->count; m->capacity = l->capacity; m->bin = l->bin; m->bin_count = l->bin_count;
     m->shell = l->shell; m->shell_count = l->shell_count;
     m->active = m->anchor = 0; m->find_length = 0; m->find[0] = 0;

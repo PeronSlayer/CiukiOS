@@ -14,13 +14,16 @@ enum { FILES_UNDO=340, FILES_COPY_TO, FILES_MOVE_TO, FILES_SEND_TO, FILES_SHORTC
  * KB Q171296). fm_undo_load returns the newest level; levels counts them. */
 #define FM_UNDO_LEVELS 10
 enum { FM_UNDO_RENAME = 1 };   /* fm_undo_log.flags: a FM_MOVE level made by Rename */
+/* fx-bigfolders round 2: compact entries, the strings and INFO2 records in the log's pool (struct fm_undo_chunk,
+ * freed by fm_undo_free); a level of any number of items (operations.inc, spill files). */
 struct fm_undo_entry {
-    char source[FM_PATH], target[FM_PATH];
+    const char *source, *target;
     uint64_t stamp;
-    uint8_t info2[RB_RECORD]; /* exact original record for Undo Restore/export */
+    const uint8_t *info2; /* NULL, or the exact original RB_RECORD for Undo Restore/export */
     unsigned applied; /* runtime inverse cursor; not serialized */
 };
-struct fm_undo_log { unsigned kind, count; struct fm_undo_entry *entries; unsigned flags, levels; };
+struct fm_undo_chunk;
+struct fm_undo_log { unsigned kind, count; struct fm_undo_entry *entries; unsigned flags, levels; struct fm_undo_chunk *pool; };
 int fm_undo_supported(const struct fm_vfs *);
 void fm_undo_free(struct fm_undo_log *);
 int fm_undo_load(const struct fm_vfs *, struct fm_undo_log *);

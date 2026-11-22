@@ -11,3 +11,20 @@ progressively. Measure with 10,000- and 50,000-entry fixture folders on the T23 
 Model claude-opus-5-5, effort high. Base wt/beta-img53L (head at launch). Worktree ~/Desktop/CiukiDEV/CiukiOS-wt-bigfolders.
 No commits, no QEMU, no image builds. Suites green (Files, toolkit dialogs, desktop, frame goldens re-pinned only after
 review), report build/codex/fx-bigfolders-report.md with the trial checks.
+
+## Lead decisions on round 1 (2026-11-22 13:16) — round 2
+
+Round 1 committed on wt/bigfolders.
+1. Undo for operations on any number of items (Windows keeps the whole list; spill it to a file if memory needs it), no
+   dropping of earlier levels.
+2. Find results without the 4,096 cap.
+3. Progressive fill with "Loading...": accepted.
+4. Large folders follow the directory-change watches (the same ones the Start menu uses since fx-animfluid) instead of a
+   polling interval that grows with the size.
+5. Files keeps formatted text only for visible rows, as the dialogs do.
+6. Briefcase, Update Centre and the Image Viewer move to the streaming lister; the Image Viewer's next/previous covers the
+   whole folder (no 256-name limit).
+7. The dialogs fill progressively too (no 0.5 s one-shot read at 50,000); Desktop Line Up not quadratic.
+8. Check the Win32 side: FindFirstFile/FindNextFile and Wine's common dialog (shell32 enumeration) list a 50,000-entry
+   folder completely, host test.
+9. Suites green, report with the 50,000-entry figures on the T23 model.

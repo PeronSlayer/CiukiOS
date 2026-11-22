@@ -9,6 +9,7 @@
 #include <time.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <strings.h>
 int setenv(const char *, const char *, int);
 int link(const char *, const char *);
 static void write_file(const char *, const char *, const void *, size_t);
@@ -184,7 +185,7 @@ static void retained(const struct viewer_app *a, const struct viewer_app *before
     assert(!memcmp(a->image.pixels, pixels, (size_t)a->image.width * a->image.height * 4));
     assert(!strcmp(a->path, before->path) && !strcmp(a->folder, before->folder) && !strcmp(a->image.format, before->image.format));
     assert(a->rotation == before->rotation && a->zoom == before->zoom && a->scroll_x == before->scroll_x && a->scroll_y == before->scroll_y);
-    assert(a->index == before->index && a->count == before->count && !memcmp(a->names, before->names, sizeof(a->names)));
+    assert(a->index == before->index && a->count == before->count && a->names == before->names && a->name_text == before->name_text);
 }
 static void export_tests(const char *scratch, const char *fixture, struct du_ui *u, struct viewer_app *a)
 {
@@ -553,6 +554,94 @@ static void imaging_tests(const char *scratch,const char *frames,struct viewer_a
     wang_tests(scratch,frames,app,ui);
     puts("TIFF imaging: PASS multipage, compression, orientation, annotations, undo, page isolation, toolkit");
 }
+/* fx-bigfolders round 2: Next and Previous over a folder of 50,000 entries (a camera card: pictures, text notes and
+ * folders mixed, listed in shuffled order) given as a stream: every picture is reached, past the 256 names and the
+ * 512 listed entries the viewer stopped at, in the viewer's order, with the names in one small block; the folder is
+ * listed once for the whole walk, in the synchronous and in the worker's path. */
+#define CARD 50000u
+static unsigned card_listings, card_reads; static char card_last_read[128];
+static unsigned card_shuffled(unsigned k) { return (unsigned)(((uint64_t)k * 7919u + 13u) % CARD); }   /* 7919 is prime to 50,000 */
+static void card_name(unsigned i, struct du_file_entry *e)
+{
+    memset(e, 0, sizeof(*e));
+    if (i % 50 == 0) { snprintf(e->name, sizeof(e->name), "Roll %05u", i); e->directory = 1; }
+    else if (i % 10 == 3) snprintf(e->name, sizeof(e->name), "note_%05u.txt", i);
+    else { snprintf(e->name, sizeof(e->name), i % 4 ? "IMG_%05u.bmp" : "img_%05u.BMP", i); e->size = 94; }
+}
+static int card_each(void *ctx, const char *path, du_file_emit emit, void *sink)
+{
+    (void)ctx; if (strcmp(path, "/card")) return -ENOENT;
+    card_listings++;
+    struct du_file_entry *e = malloc(sizeof(*e)); assert(e);
+    int r = 0;
+    for (unsigned k = 0; k < CARD && !r; k++) { card_name(card_shuffled(k), e); r = emit(sink, e); }
+    free(e); return r;
+}
+static int card_read(void *ctx, const char *path, uint8_t **data, size_t *size, size_t limit)
+{
+    (void)ctx; (void)limit;
+    if (strncmp(path, "/card/", 6)) return -ENOENT;
+    snprintf(card_last_read, sizeof(card_last_read), "%s", path + 6); card_reads++;
+    uint8_t bmp[128]; size_t n = make_bmp(bmp);
+    *data = malloc(n); assert(*data); memcpy(*data, bmp, n); *size = n; return 0;
+}
+static void bigfolder_test(void)
+{
+    static const struct viewer_fs card = { card_read, NULL, NULL, card_each };
+    static uint32_t pixels[VIEWER_W * VIEWER_H];
+    static struct du_ui ui; static struct viewer_app app;
+    du_init(&ui, pixels, VIEWER_W, VIEWER_H);
+    viewer_attach(&app, &ui, &card);
+    unsigned images = 0; char first[32] = "", last[32] = "";
+    for (unsigned i = 0; i < CARD; i++) {
+        struct du_file_entry e; card_name(i, &e);
+        if (e.directory || !viewer_is_image_name(e.name)) continue;
+        if (!images) snprintf(first, sizeof(first), "%s", e.name);
+        snprintf(last, sizeof(last), "%s", e.name); images++;   /* the numbers order the names whatever their case */
+    }
+    assert(images == 44000 && !strcmp(first, "IMG_00001.bmp") && !strcmp(last, "IMG_49999.bmp"));
+    assert(!viewer_open(&app, "/card/IMG_00001.bmp") && app.loaded);
+    if (app.count != images) { fprintf(stderr, "viewer: %u images of %u\n", app.count, images); exit(1); }
+    assert(card_listings == 1 && app.index == 0 && !strcmp(app.names[0], first) && !strcmp(app.names[images - 1], last));
+    for (unsigned i = 1; i < app.count; i++) assert(strcasecmp(app.names[i - 1], app.names[i]) < 0);
+    assert(app.name_bytes + (size_t)app.count * sizeof(*app.names) < (1u << 20));   /* 14 bytes of name and a pointer per image */
+    /* Previous from the first picture is the last one of the folder; Next from there the first again */
+    struct du_event previous = {.type = DU_EV_ACTIVATE, .id = V_PREV}, next = {.type = DU_EV_ACTIVATE, .id = V_NEXT};
+    viewer_event(&ui, &previous, &app);
+    assert(app.loaded && app.index == (int)images - 1 && !strcmp(card_last_read, last) && !strcmp(app.path, "/card/IMG_49999.bmp"));
+    du_render(&ui);
+    assert(strstr(du_get(&ui, V_STATUS)->text, "44000"));   /* "picture 44000 of 44000" in the status bar's form */
+    viewer_event(&ui, &next, &app);
+    assert(app.loaded && app.index == 0 && !strcmp(card_last_read, first));
+    /* forward past the old limits: picture 300 and picture 600 of the folder */
+    for (unsigned i = 0; i < 600; i++) {
+        viewer_event(&ui, &next, &app);
+        assert(app.loaded && app.index == (int)i + 1 && !strcmp(card_last_read, app.names[i + 1]));
+        if (i + 1 == 300) assert(!strcmp(app.names[300], "IMG_00341.bmp"));   /* the 301st picture: 341 entries less 6 folders and 34 notes */
+    }
+    assert(card_listings == 1 && card_reads == 603);
+    /* the worker's path: the same folder is not listed again, and the walk goes on */
+    app.asynchronous = 1;
+    viewer_event(&ui, &next, &app);
+    for (unsigned i = 0; i < 5000 && app.loading; i++) { viewer_poll(&app); if (app.loading) nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL); }
+    assert(!app.loading && app.loaded && app.index == 601 && app.count == images && card_listings == 1 && !strcmp(card_last_read, app.names[601]));
+    viewer_event(&ui, &previous, &app);
+    for (unsigned i = 0; i < 5000 && app.loading; i++) { viewer_poll(&app); if (app.loading) nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL); }
+    assert(!app.loading && app.index == 600 && card_listings == 1);
+    /* the Open dialog lists the folder through the same stream: its first rows at once, the rest in the next turns */
+    unsigned before = card_listings;
+    viewer_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = V_OPEN}, &app);
+    assert(ui.dialog.kind == DU_DLG_OPEN && card_listings == before + 1 && !strcmp(ui.dialog.folder, "/card"));
+    assert(ui.dialog.entry_count >= 2048);
+    for (unsigned i = 0; i < 1000 && du_next_deadline(&ui) <= ui.now; i++) du_tick(&ui, ui.now + 1000000);
+    assert(ui.dialog.entry_count == CARD && card_listings == before + 1);
+    du_dialog_close_all(&ui);
+    size_t kept = app.name_bytes + (size_t)images * sizeof(char *);
+    viewer_detach(&app);
+    assert(!app.names && !app.name_text && !app.count);
+    printf("PASS fx-bigfolders viewer: %u pictures of a %u-entry folder, Previous wraps to the last and Next walks past 600, one listing, names %zu KiB\n",
+           images, CARD, kept / 1024);
+}
 int main(int argc, char **argv)
 {
     assert(argc >= 5);   /* scratch, PNG wallpaper, render folder, independent export fixture */
@@ -748,6 +837,7 @@ int main(int argc, char **argv)
     viewer_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=V_M_SOURCE},&app);
     du_render(&ui);at_save(folder,"viewer-source",&ui);du_dialog_close(&ui);
     viewer_detach(&app); du_dialog_close(&ui);
+    bigfolder_test();
     puts("viewer: PASS");
     return 0;
 }

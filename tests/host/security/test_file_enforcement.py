@@ -133,11 +133,14 @@ class FileEnforcementTests(unittest.TestCase):
         for function in ('int vfs_rename(', 'int vfs_rename_relocate('):
             line = vfs[vfs.index(function):].split('\n', 1)[0]
             self.assertIn('return rename_entry(', line, function)
-        # fx-lfn: vfs_find_first delegates to vfs_find_first_scan(), which authorizes.
-        body = vfs[vfs.index('int vfs_find_first('):]
-        self.assertIn('return vfs_find_first_scan(', body[:body.index('\n}')])
+        # fx-lfn: vfs_find_first delegates to the scan, which authorizes. fx-bigfolders: vfs_find_first,
+        # vfs_find_first_at (a Win32 find handle's retained walk position) and vfs_find_first_scan all delegate to
+        # find_first_scan(), which authorizes.
+        for function in ('int vfs_find_first(', 'int vfs_find_first_at(', 'int vfs_find_first_scan('):
+            body = vfs[vfs.index(function):]
+            self.assertIn('return find_first_scan(', body[:body.index('}\n') + 1], function)
         for function in ('static int open_claim(', 'int vfs_stat(', 'static int metadata(',
-                         'int vfs_find_first_scan(', 'static int remove_path(', 'int vfs_mkdir(',
+                         'int find_first_scan(', 'static int remove_path(', 'int vfs_mkdir(',
                          'static int rename_entry(', 'int vfs_chdir('):
             body = vfs[vfs.index(function):]
             body = body[:body.index('\n}\n')]
