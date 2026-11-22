@@ -50,3 +50,14 @@ Round 1 committed on wt/gamesquit.
 3. Self-test HL intro: keep `Z`, movies count as content: accepted.
 4. Break down Half-Life's ~7 s from engine window to menu and fix what is CiukiOS's cost.
 5. Suites green, report with the trial-machine and QEMU checks (acc-hl-install, acc-worms, acc-indexed-ddraw-640).
+
+## Lead decisions on round 2 (2026-11-22 01:44) — round 3
+
+1. Symbol maps: yes — the canonical build writes a symbol map of every built-in DLL and native program next to the image
+   (build output, not inside the image), the deploy copies the map of the deployed identity into its log folder, and the
+   profile tools ([3d] prof/prof64, [win32] profiles) resolve addresses with it. Document it in docs/build-and-run.md.
+2. A client dying mid-request must never stop the registry service (Windows' registry is unaffected by a client's
+   death): drop that liveness stall and handle the dead link on its own; host test that kills a client mid-request.
+3. 6-bit DACs: the screenshot reports what the DAC shows (6-bit values expanded the way the DAC outputs them), and
+   8-bit DOS sessions' screenshots use their VGA DAC palette the same way; host tests for both.
+4. Suites green, report with the trial-machine and QEMU checks.

@@ -1702,8 +1702,29 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     image_sha = sha256(out)
     write_manifest(out, kernel, image_sha, payloads, metadata, directories=directories, boot_cfg=options,
                    **installed_record)
+    write_symbol_map(out, sources, kernel, image_sha)
     (out.parent/"dos-conformance.json").unlink(missing_ok=True)
     print(f"SHA256 {image_sha}  {out}")
+
+
+def write_symbol_map(image, sources, kernel, image_sha):
+    """fx-gamesquit round 3 (lead decision 1): symbol-map.json.gz beside the
+    image, never inside it: every built-in PE and native program of `sources`
+    and the complete kernel, keyed by the installed identity (the SHA-256 of
+    /System/SFC.LST, the deploy's log folder name). scripts/symbol_map.py
+    describes the format and resolves profile records with it."""
+    spec = importlib.util.spec_from_file_location("image_symbol_map", ROOT / "scripts/symbol_map.py")
+    symbols = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(symbols)
+    sfc = next((Path(v) for k, v in sources.items() if k.casefold() == "/system/sfc.lst"), None)
+    require(sfc is not None, "symbol map: the image has no /System/SFC.LST")
+    mapping = symbols.build_map(sources, kernel, sha256(sfc), image_sha)
+    target = symbols.write_map(Path(image).parent / symbols.NAME, mapping)
+    counts = {}
+    for module in mapping["modules"]:
+        counts[module["symbols_from"]] = counts.get(module["symbols_from"], 0) + 1
+    print(f"symbol map: {target} identity={mapping['identity'][:16]} modules={len(mapping['modules'])} "
+          + " ".join(f"{k}={v}" for k, v in sorted(counts.items())))
 
 
 def git_identity():

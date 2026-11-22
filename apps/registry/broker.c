@@ -89,8 +89,14 @@ static int io_live(struct rb_broker *b)
      * any request; they write only state a live, current caller had already
      * admitted (rb_tick, rb_flush, rb_disconnect). */
     if(b->maintenance)return 0;
-    if(b->active_link<0||b->active_link>=(int)RB_LINK_MAX)return -ESRCH;
-    struct rb_identity c;return current(b,b->links+b->active_link,&c);
+    /* fx-gamesquit round 3 (lead decision 2): inside a request the caller was
+     * admitted when the request began (rb_exchange: current()); its storage
+     * I/O completes even if the client dies meanwhile, as a Windows registry
+     * call completes in the kernel and the dead process's handles are closed
+     * at its rundown. No per-I/O peer query: a death mid-request must not
+     * leave a half-done commit behind. */
+    if(b->active_link<0||b->active_link>=(int)RB_LINK_MAX||!b->links[b->active_link].retained)return -ESRCH;
+    return 0;
 }
 static int scoped_read(void *p,const char *name,uint8_t **out,size_t *n)
 {struct rb_broker *b=p;if(io_live(b))return -1;return b->raw_io.read(b->raw_io.opaque,name,out,n);}
@@ -431,8 +437,16 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
     }
     if(scoped){s->subject.uid=saved_uid;s->subject.session=saved_session;memcpy(s->user_branch,saved_branch,sizeof(saved_branch));}
     if(barrier)return barrier;
-    struct rb_identity after={0};if(!e)e=current(b,l,&after);
-    if(e){b->faulted=1;return e;}
+    /* fx-gamesquit round 3 (lead decision 2): no liveness check after the
+     * operation. It faulted the whole broker when the client had died during
+     * the request (main.c then tore the service down and rebuilt it, every
+     * other link dropped and the dirty hives lost: b->faulted skips their
+     * commit). Windows' registry is unaffected by a client's death: the
+     * operation has run; the reply path (server.c answer) finds the dead
+     * lease and retires that link alone (close_client -> rb_disconnect:
+     * wr_exit closes its handles and commits the lazily held hives). Only
+     * a failed cache barrier (above) still faults the broker. */
+    if(e)return e;
     /* fx-acc4: no commit here. W32R_FLUSH commits inside wr_dispatch and
      * reports its error in the reply; other changes wait for rb_tick. */
     return 0;

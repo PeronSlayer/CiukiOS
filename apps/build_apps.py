@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -64,6 +65,14 @@ def main():
     parser.add_argument("--source-archive", type=Path, default=ROOT / "build/downloads/newlib/lua-5.4.8.tar.gz")
     parser.add_argument("--tests-archive", type=Path, default=ROOT / "build/downloads/newlib/lua-5.4.8-tests.tar.gz")
     args = parser.parse_args()
+    # fx-gamesquit round 3: every lld-link of this build also writes its
+    # linker map beside its output (<output stem>.map). lld-link prepends the
+    # LINK environment variable to its command line, as MSVC link.exe does, so
+    # a recipe's own /map:<file> (opengl32.py reads it) still wins. The image
+    # build's symbol map (scripts/symbol_map.py) takes the built-in PEs'
+    # symbols from these maps; the PE bytes do not change (a side file).
+    if "/map" not in os.environ.get("LINK", "").split():
+        os.environ["LINK"] = ("/map " + os.environ.get("LINK", "")).strip()
     subprocess.run([sys.executable, "-B", str(ROOT / "apps/lua/build_lua.py"), "--jobs", str(args.jobs),
                     "--source-archive", str(args.source_archive), "--tests-archive", str(args.tests_archive)], check=True)
     load("apps_desktop_build", ROOT / "apps/desktop/build_desktop.py").build()

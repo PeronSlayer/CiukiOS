@@ -842,6 +842,56 @@ static bool linear_palette(struct dosvm *v,bool force)
     fullscreen_palette=changes; fullscreen_guest_dac_bits=v->vga.dac_bits;
     return true;
 }
+/* fx-gamesquit round 3 (lead decision 3): what a full-screen DOS session's
+ * scanout shows, for the SSH screen read-back (display_present.c
+ * display_capture_system): its packed VBE mode, which the linear transport
+ * keeps in the display's framebuffer, and in an 8-bit mode the colour of
+ * every index as the DAC shows it. The table is the copy of what the last
+ * loads put on the DAC (fullscreen_dac at the guest's precision then,
+ * fullscreen_mask), converted as each load converted it (4F09h passes the
+ * bytes unchanged; the port path through dac_native) and expanded from a
+ * six-bit DAC by bit replication, as the window presenter expands the same
+ * guest DAC (vga_presenter.c pack, dosvm_vga.c rgb). 0, or:
+ * -EOPNOTSUPP: no linear full screen (a VGA mode's pixels are the adapter's
+ *   planes, held by the owner; nothing was loaded yet);
+ * -EBUSY: a transition is in flight, or the owner holds the DAC ports
+ *   (linear_stale: the adapter may hold colours this copy never saw; reading
+ *   them back disturbs a triplet the guest is writing, which only the
+ *   reclaim at a stopped guest does, linear_dac_capture). */
+int dosvm_fullscreen_capture_info(uint16_t *mode, uint32_t lut[256])
+{
+    uint32_t flags=irq_save();
+    struct dosvm *v=fullscreen_owner;
+    const struct dos_video_mode *m=v && v->fullscreen && fullscreen_linear ? dos_video_mode(v->vbe_mode) : 0;
+    int e=0;
+    if (!m) e=-EOPNOTSUPP;
+    else if (fullscreen_return || fullscreen_revoked || fullscreen_power || fullscreen_busy || v->fullscreen_hold ||
+             v->fullscreen_suspended) e=-EBUSY;
+    else if (m->bpp==8 && linear_stale) e=-EBUSY;
+    else if (m->bpp==8 && ((fullscreen_dac_bits!=6 && fullscreen_dac_bits!=8) ||
+             (fullscreen_guest_dac_bits!=6 && fullscreen_guest_dac_bits!=8))) e=-EOPNOTSUPP;
+    if (!e) {
+        *mode=v->vbe_mode;
+        if (m->bpp==8 && lut) {
+            unsigned hw=fullscreen_dac_bits, guest=fullscreen_guest_dac_bits;
+            for (unsigned i=0;i<256;i++) {
+                const uint8_t *c=fullscreen_dac[i&fullscreen_mask];
+                uint32_t colour=0;
+                for (unsigned k=0;k<3;k++) {
+                    unsigned loaded;
+                    if (v->vbe_hardware) loaded=c[k]&(hw==8 ? 255u : 63u);
+                    else if (guest==8) loaded=hw==8 ? c[k] : c[k]>>2;
+                    else loaded=hw==8 ? (unsigned)((c[k]<<2)|(c[k]>>4)) : c[k]&63u;
+                    unsigned shown=hw==8 ? loaded : (loaded<<2)|(loaded>>4);
+                    colour=colour<<8|shown;
+                }
+                lut[i]=colour;
+            }
+        }
+    }
+    irq_restore(flags);
+    return e;
+}
 /* fx-dosvesa: the model's DAC cursor onto the adapter before the owner takes
  * the DAC ports (vga_hardware.c indexes() order: the write index under a
  * read cursor, the cursor, then the components already transferred). */

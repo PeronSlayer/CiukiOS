@@ -97,6 +97,7 @@ class Win32BrokerTests(unittest.TestCase):
         self.assertIn('fx-acceptwake REGISTRY wait bound:',result.stdout)
         self.assertIn('fx-acc12 registry fairness:',result.stdout)
         self.assertIn('fx-gamesquit REGISTRY token:',result.stdout)
+        self.assertIn('fx-gamesquit REGISTRY dead client:',result.stdout)
 
     def test_durable_restart_storage_and_quarantine(self):
         out=ROOT/'build/host/security/restart-store'

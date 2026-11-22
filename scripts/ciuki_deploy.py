@@ -54,6 +54,7 @@ INSTALLED = DEPLOY_DIR / "installed-manifest.json"
 PHYSICAL = ROOT / "legacy/local/physical"
 sys.path.insert(0, str(ROOT / "scripts"))
 import make_update  # noqa: E402
+import symbol_map  # noqa: E402
 
 
 class Deploy:
@@ -260,9 +261,31 @@ class Deploy:
             for f in sorted(net.glob("*")):
                 if f.is_file() and f.stat().st_mtime >= self.start.timestamp() - 60:
                     shutil.copy2(f, folder / f.name)
+        self.copy_symbol_map(identity, folder)
         (folder / "deploy.json").write_text(json.dumps(self.record, indent=2, sort_keys=True) + "\n")
         self.step("collect", folder=str(folder))
         return folder
+
+    def copy_symbol_map(self, identity: str, folder: Path) -> None:
+        """fx-gamesquit round 3: the symbol map of the deployed identity
+        (build/f0/symbol-map.json.gz, scripts/symbol_map.py) beside its logs,
+        so the profile records of that boot resolve against its own binaries.
+        A map of another identity (an intermediate part, a newer build) is
+        not copied."""
+        source = Path(self.args.image).parent / symbol_map.NAME
+        if not source.is_file():
+            self.step("symbol-map", result="absent", path=str(source))
+            return
+        try:
+            mapped = symbol_map.load_map(source).get("identity", "")
+        except (OSError, ValueError, SystemExit) as error:
+            self.step("symbol-map", result="unreadable", reason=str(error)[:120])
+            return
+        if mapped != identity:
+            self.step("symbol-map", result="other-identity", map_identity=mapped)
+            return
+        shutil.copy2(source, folder / symbol_map.NAME)
+        self.step("symbol-map", result="copied", identity=identity)
 
 
 def main(argv=None):

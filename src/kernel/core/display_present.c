@@ -13,6 +13,8 @@
 #include "../vm/vga_presenter.h"
 #include "lease_perf.h"
 #include <ciuki/session_events.h>
+#include <ciuki/display_driver.h>
+#include <ciuki/dos_video_modes.h>
 extern bool w32_service_desktop_client(struct process *, uint32_t);
 extern bool channel_connected(const struct process *, const struct process *);
 /* f7-14: a Win32 client holds a desktop service link; a native client holds
@@ -84,10 +86,12 @@ static struct ciuki_present_gamma gamma;
 static uint32_t index_identity[256];
 static int palette_result=1; /* last DAC load result of this lease (1: none) */
 extern int biosvm_video_palette(unsigned, unsigned, const uint8_t *) __attribute__((weak));
+extern unsigned biosvm_video_dac_bits(void) __attribute__((weak));
 /* fx-ddraw8b: the route of the DAC load (display.c): the native provider's
  * registers for a lease it set, VBE 4F09h for a BIOS lease. Weak: the host
  * lease harnesses link no display.c and keep the VBE route. */
 #pragma weak display_present_palette
+#pragma weak display_present_dac_bits
 /* fx-ddraw8b: one DAC loader at a time. A SetEntries that arrives while a
  * load runs only widens the dirty range; the running loader takes it on its
  * next pass, from the current table. Loads therefore reach the DAC in
@@ -113,6 +117,25 @@ static unsigned capture_component(uint32_t value, unsigned bits)
     if (bits==5) return (value<<3)|(value>>2);
     if (bits==6) return (value<<2)|(value>>4);
     return value*255/((1u<<bits)-1);
+}
+/* fx-gamesquit round 3 (lead decision 3): an 8-bit component as a DAC of
+ * `bits` precision shows it. Both loaders scale it to the DAC's six
+ * significant bits with rounding, (c*63+127)/255 (s3savage platform.c
+ * load_indexed/dac_scale, vesa ddx.c vesa_ddx_palette); the VGA DAC turns a
+ * 6-bit value into one of 64 levels per gun (18-bit colour, 6 bits per
+ * channel), which the read-back reports as the 8-bit value of the same
+ * level by bit replication, (v<<2)|(v>>4) (0 -> 0, 63 -> 255; within one
+ * step of v*255/63: the expansion the VGA window presenter, vga_presenter.c
+ * pack, and the RGB565 read-back already use). 8 (or unknown) keeps the byte. */
+static unsigned dac_component_shown(unsigned c, unsigned bits)
+{
+    if (bits!=6) return c&255u;
+    return capture_component((c*63u+127u)/255u,6);
+}
+static uint32_t dac_entry_shown(const uint8_t *bgr0, unsigned bits)
+{
+    return (uint32_t)dac_component_shown(bgr0[2],bits)<<16 | (uint32_t)dac_component_shown(bgr0[1],bits)<<8 |
+        dac_component_shown(bgr0[0],bits);
 }
 /* A native pixel value through the mode's colour masks, as XRGB8888. */
 static uint32_t capture_masked(const struct fb_device *f, uint32_t v)
@@ -1175,6 +1198,110 @@ static int capture(struct proc_thread *t, struct ciuki_w32_display_args *a)
  * present lease: it reads what the panel shows (desktop, fullscreen program or
  * DOS session) at that instant. Authorization is the caller's (file_dispatch). */
 #define CAPTURE_BUSY_MS 500u
+/* fx-gamesquit round 3 (lead decision 3): a full-screen DOS session holds
+ * the display (display.c fullscreen_display) while the desktop's fbdev is
+ * stopped (fbdev_change_begin: every read-back answered -EIO). In a packed
+ * VBE mode the linear transport keeps the session's picture in the
+ * display's framebuffer (display_fullscreen_lfb, kernel mapping) and, at
+ * 8 bpp, its colours are what the session's DAC loads put on the adapter
+ * (dosvm_fullscreen_capture_info): the shot reads those, as the window
+ * presenter shows the same session. 1 when no DOS session holds the
+ * display; 0 with the source (and, when lut, the 8-bit table); or the
+ * refusal: -EOPNOTSUPP for a VGA mode (the adapter's planes, owned by the
+ * session) or a banked mode (no kernel mapping), -EBUSY during a transition
+ * or while the session holds the DAC ports. Weak: lease harnesses link
+ * neither display.c nor the DOS VM. */
+#pragma weak display_dos_fullscreen_active
+#pragma weak display_fullscreen_lfb
+extern int dosvm_fullscreen_capture_info(uint16_t *, uint32_t *) __attribute__((weak));
+static int dos_capture_source(struct display_lfb *lfb, uint16_t *mode, uint32_t *lut)
+{
+    if (!display_dos_fullscreen_active || !display_dos_fullscreen_active()) return 1;
+    if (!dosvm_fullscreen_capture_info || !display_fullscreen_lfb) return -EOPNOTSUPP;
+    int e=dosvm_fullscreen_capture_info(mode,lut);
+    if (e) return e;
+    const struct dos_video_mode *m=dos_video_mode(*mode);
+    if (!m) return -EOPNOTSUPP;
+    if (display_fullscreen_lfb(lfb)) return -EBUSY;
+    unsigned bytes=(lfb->bpp+7u)/8u;
+    if (!lfb->mapped) return -EOPNOTSUPP;
+    if (lfb->width!=m->width || lfb->height!=m->height || lfb->bpp!=m->bpp ||
+        (lfb->bpp!=8 && lfb->bpp!=15 && lfb->bpp!=16 && lfb->bpp!=32) || !lfb->width || !lfb->height ||
+        lfb->width>2048 || lfb->height>2048 || lfb->pitch<lfb->width*bytes ||
+        (uint64_t)lfb->pitch*lfb->height>lfb->bytes) return -EOPNOTSUPP;
+    return 0;
+}
+/* The session's pixel layout as an fbdev description for capture_expand
+ * (display.c fullscreen_rgb_layout admits only these: x1r5g5b5, r5g6b5,
+ * x8r8g8b8; 8 bpp reads through the table). */
+static struct fb_device dos_capture_format(const struct display_lfb *l)
+{
+    struct fb_device f={.present=true,.width=l->width,.height=l->height,.pitch=l->pitch,.bpp=l->bpp==15 ? 16 : l->bpp};
+    if (l->bpp==15) { f.red_size=f.green_size=f.blue_size=5; f.red_pos=10; f.green_pos=5; }
+    else if (l->bpp==16) { f.red_size=f.blue_size=5; f.green_size=6; f.red_pos=11; f.green_pos=5; }
+    else if (l->bpp==32) { f.red_size=f.green_size=f.blue_size=8; f.red_pos=16; f.green_pos=8; }
+    else { f.red_size=f.green_size=3; f.blue_size=2; f.red_pos=5; f.green_pos=2; }
+    return f;
+}
+static int dos_capture(struct process *p, uint32_t record, struct ciuki_display_capture *q,
+                       const struct display_lfb *first, uint16_t mode)
+{
+    uint32_t width=first->width, height=first->height, bytes=width*height*4;
+    q->width=width; q->height=height; q->pitch=width*4; q->format=CIUKI_DISPLAY_CAPTURE_XRGB8888; q->bytes=bytes;
+    if (!q->address) return copy_to_user(record,q,sizeof(*q));
+    if (q->capacity<bytes) return -ENOSPC;
+    struct proc_thread *t=proc_thread_for(g_current);
+    if (!t || t->process!=p) return -EPERM;
+    struct fb_device f=dos_capture_format(first);
+    unsigned native=f.bpp/8;
+    unsigned band_rows=65536u/(width*4);
+    if (!band_rows) band_rows=1;
+    unsigned band_bytes=band_rows*width*4, band_pages=(band_bytes+PAGE_SIZE-1)/PAGE_SIZE;
+    bool lut_page=first->bpp==8;
+    struct capture_operation op={.memory=p->memory};
+    t->cleanup=capture_cleanup; t->operation=&op;
+    int e=ua_pin(op.memory,&op.pin,q->address,bytes,true); op.pinned=!e;
+    if (!e) {
+        op.base=pmm_alloc_contig(band_pages+lut_page);
+        if (!op.base) e=-ENOMEM;
+        else op.pages=band_pages+lut_page;
+    }
+    uint32_t *lut=0;
+    if (!e && lut_page) {
+        lut=(uint32_t *)((uint8_t *)P2V(op.base)+band_pages*PAGE_SIZE);
+        struct display_lfb now; uint16_t again=0;
+        e=dos_capture_source(&now,&again,lut);
+        if (e>0 || (!e && (again!=mode || now.mapped!=first->mapped))) e=-EAGAIN;
+    }
+    for (unsigned y=0;!e && y<height;y+=band_rows) {
+        unsigned rows=y+band_rows<=height ? band_rows : height-y;
+        uint8_t *raw=P2V(op.base);
+        /* The mapping is valid until the session leaves; any earlier band's
+         * user copy or preemption point may have let it go: check again,
+         * then copy the rows without a yield. */
+        struct display_lfb now; uint16_t again=0;
+        e=dos_capture_source(&now,&again,0);
+        if (e>0 || (!e && (again!=mode || now.mapped!=first->mapped || now.pitch!=first->pitch ||
+            now.width!=width || now.height!=height || now.bpp!=first->bpp))) e=-EAGAIN;
+        if (e) break;
+        for (unsigned r=0;r<rows;r++) {
+            volatile const uint8_t *src=now.mapped+(size_t)(y+r)*now.pitch;
+            uint8_t *dst=raw+(size_t)r*width*native;
+            unsigned n=width*native, b=0;
+            if (!((uintptr_t)src&3u))
+                for (;b+4<=n;b+=4) {
+                    uint32_t v=*(volatile const uint32_t *)(src+b);
+                    dst[b]=(uint8_t)v; dst[b+1]=(uint8_t)(v>>8); dst[b+2]=(uint8_t)(v>>16); dst[b+3]=(uint8_t)(v>>24);
+                }
+            for (;b<n;b++) dst[b]=src[b];
+        }
+        capture_expand(&f,raw,width*rows,lut,false);
+        kpreempt_point();
+        e=ua_write(op.memory,q->address+y*width*4,raw,width*rows*4);
+    }
+    t->cleanup=0; t->operation=0; capture_cleanup(&op);
+    return e ? e : copy_to_user(record,q,sizeof(*q));
+}
 int display_capture_system(struct process *p, uint32_t record)
 {
     struct ciuki_display_capture q;
@@ -1182,6 +1309,12 @@ int display_capture_system(struct process *p, uint32_t record)
     if (e) return e;
     if (q.version!=CIUKI_DISPLAY_CAPTURE_VERSION || q.size!=sizeof(q) || q.bytes ||
         q.reserved[0] || q.reserved[1] || q.reserved[2]) return -EINVAL;
+    {   /* fx-gamesquit round 3: a full-screen DOS session (dos_capture_source). */
+        struct display_lfb dos; uint16_t dos_mode=0;
+        int source=dos_capture_source(&dos,&dos_mode,0);
+        if (source<0) return source;
+        if (!source) return dos_capture(p,record,&q,&dos,dos_mode);
+    }
     struct fb_device f=*fbdev_get();
     if (!f.present || !f.width || !f.height || f.width>2048 || f.height>2048 ||
         !f.red_size || f.red_size>8 || !f.green_size || f.green_size>8 || !f.blue_size || f.blue_size>8 ||
@@ -1325,13 +1458,16 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
             const char *route="vbe-4f09";
             int loaded=display_present_palette ? display_present_palette(dac_first,dac_count,dac,&route)
                 : biosvm_video_palette ? biosvm_video_palette(dac_first,dac_count,dac) : -ENOSYS;
+            /* fx-gamesquit round 3: the precision that load used. */
+            unsigned dac_bits=display_present_dac_bits ? display_present_dac_bits()
+                : biosvm_video_dac_bits ? biosvm_video_dac_bits() : 8;
             kmutex_lock(&lease_lock);
             bool report=token==lease_token && loaded!=palette_result;
             if (token==lease_token) dac_loads++;
-            /* fx-gamesquit item 5: what this load put on the DAC. */
+            /* fx-gamesquit item 5: what this load put on the DAC; round 3:
+             * as a six-bit DAC shows it. */
             if (token==lease_token && active && !loaded)
-                for (unsigned i=0;i<dac_count;i++)
-                    dac_shown[dac_first+i]=(uint32_t)dac[i*4+2]<<16 | (uint32_t)dac[i*4+1]<<8 | dac[i*4];
+                for (unsigned i=0;i<dac_count;i++) dac_shown[dac_first+i]=dac_entry_shown(dac+i*4,dac_bits);
             if (report) palette_result=loaded;
             if (report) {
                 /* One record per lease and outcome: first load, then changes. */

@@ -130,6 +130,7 @@ class PresenterTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('fx-ota ssh capture:',result.stdout)
         self.assertIn('fx-q3stab capture:',result.stdout)
+        self.assertIn('fx-gamesquit DOS full-screen capture:',result.stdout)
         print(result.stdout,end='')
     def test_copy_frame_cost(self):
         program,env=self.build('tests/host/display_present_frames_test.c',['-O2'])

@@ -986,6 +986,10 @@ static void nested_palette(unsigned first, unsigned count, uint32_t value)
     w32_display_call(&second_thread,&q);
     assert(!q.error && dac_calls==before); /* widened the dirty range, no load of its own */
 }
+/* fx-gamesquit round 3: the DAC precision the VESA driver reports (VBE
+ * route; this harness links no display.c). */
+static unsigned dac_bits_now=8;
+unsigned biosvm_video_dac_bits(void) { return dac_bits_now; }
 int biosvm_video_palette(unsigned first, unsigned count, const uint8_t *bgr0)
 {
     assert(first<256 && count && count<=256-first && bgr0);
@@ -1155,11 +1159,38 @@ static void indexed_capture(void)
     w32_display_call(&game_thread,&q); assert(!q.error);
     for (unsigned i=0;i<256;i++) shown[i]=~shown[i]&0xffffffu;
     captures_are(shown,"inverting gamma ramp");
+    /* fx-gamesquit round 3 (lead decision 3): a six-bit DAC (a VBE mode set
+     * restores six bits; the Savage lease accepts the six bits an S3 BIOS
+     * mode leaves). The load scales each byte to six bits with rounding
+     * (load_indexed, vesa_ddx_palette) and the DAC shows 64 levels: the shot
+     * reports each as its 8-bit level by bit replication, never the byte the
+     * program sent. */
+    for (unsigned i=0;i<256;i++) ramp.red[i]=ramp.green[i]=ramp.blue[i]=(uint16_t)(i*257);
+    memcpy(user,&ramp,sizeof(ramp)); dac_bits_now=6;
+    w32_display_call(&game_thread,&q); assert(!q.error);
+    static const struct { uint8_t sent, shown; } six[]={{0,0},{1,0},{2,0},{3,4},{127,125},{128,130},{252,251},{253,255},{255,255}};
+    for (unsigned k=0;k<sizeof(six)/sizeof(six[0]);k++) {
+        unsigned c=six[k].sent, d=(c*63+127)/255;
+        assert(((d<<2)|(d>>4))==six[k].shown);   /* the table itself: VGA 6-bit levels */
+    }
+    for (unsigned i=0;i<256;i++) {
+        uint32_t v=palette[i]; unsigned r=(v>>16)&255, g=(v>>8)&255, b=v&255;
+        unsigned dr=(r*63+127)/255, dg=(g*63+127)/255, db=(b*63+127)/255;
+        shown[i]=((dr<<2)|(dr>>4))<<16 | ((dg<<2)|(dg>>4))<<8 | ((db<<2)|(db>>4));
+    }
+    entries[7]=0x00fd8003; memcpy(user,&entries[7],4);   /* 253,128,3 -> 255,130,4 */
+    q=(struct ciuki_w32_display_args){.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=0,.first=7,.count=1};
+    w32_display_call(&game_thread,&q); assert(!q.error);
+    shown[7]=0x00ff8204;
+    captures_are(shown,"six-bit DAC");
+    dac_bits_now=8;
     unlease(); lease_extra=0;
     /* The desktop's own 8-bpp mode (no lease) still reads through the system palette. */
     free(capture_user); capture_user=0; capture_user_bytes=0;
     puts("PASS fx-gamesquit 8-bpp INDEX8 lease read-backs (SSH snapshot and desktop capture): system palette before "
-         "the first load, then the colours on the DAC (refused load not shown, fade step shown, gamma applied)");
+         "the first load, then the colours on the DAC (refused load not shown, fade step shown, gamma applied, "
+         "a six-bit DAC's 64 levels expanded as it shows them)");
 }
 
 /* --- fx-gamecursor2: the kernel's software pointer over a present lease ---

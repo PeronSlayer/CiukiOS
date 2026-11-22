@@ -253,6 +253,9 @@ static void test_fullscreen_service(void)
     uint64_t retry_tick=g_ticks;
     g_ticks+=50;
     CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && !v->fullscreen_error);
+    /* fx-gamesquit round 3: a VGA-mode full screen (mode 13h: the adapter's
+     * planes, held by the session) is no capture source. */
+    {uint16_t shot_mode=0;uint32_t shot_lut[256];CHECK(dosvm_fullscreen_capture_info(&shot_mode,shot_lut)==-EOPNOTSUPP && !shot_mode);}
     CHECK(g_ticks-retry_tick<100);
     CHECK(!dosvm_fullscreen_leave(key,false) && !v->fullscreen && !v->fullscreen_hold);
     CHECK(!v->fullscreen_error && !fs_ports);
@@ -702,6 +705,18 @@ static void test_fullscreen_vbe(void)
                 CHECK(fs_palette_bytes[k]==(fs_dac_bits==8 ? (c<<2)|(c>>4) : c));
             }
             CHECK(!linear_palette(v,false) && fs_palette_writes==sizeof(fs_palette_bytes));
+            /* fx-gamesquit round 3 (lead decision 3): the screen read-back's
+             * table is the colour the DAC shows: entry 0 is R 63, G 32, B 16
+             * (six-bit guest values), loaded as six bits (101h BIOS default)
+             * or converted to the eight-bit CLUT; both show 255,130,65 (six
+             * bits expanded by bit replication). The DAC mask selects the
+             * entry; while the owner holds the DAC ports the copy may lag. */
+            uint16_t shot_mode=0;uint32_t shot_lut[256];
+            CHECK(!dosvm_fullscreen_capture_info(&shot_mode,shot_lut) && shot_mode==m->number && shot_lut[0]==0xff8241u);
+            uint8_t shot_mask=fullscreen_mask;fullscreen_mask=0x0F;
+            CHECK(!dosvm_fullscreen_capture_info(&shot_mode,shot_lut) && shot_lut[0x10]==0xff8241u && shot_lut[0xF0]==0xff8241u);
+            fullscreen_mask=shot_mask;
+            linear_stale=true;CHECK(dosvm_fullscreen_capture_info(&shot_mode,shot_lut)==-EBUSY);linear_stale=false;
             palette[0]=63;palette[1]=1;palette[2]=32;
             CHECK(!dosvm_write(v,0x20000,palette,sizeof(palette)));
             f=vf(0x4F09,0,1,0);f.es=0x2000;
@@ -712,13 +727,19 @@ static void test_fullscreen_vbe(void)
                 unsigned c=palette[2-k];
                 CHECK(fs_palette_bytes[k]==(fs_dac_bits==8 ? (c<<2)|(c>>4) : c));
             }
-        } else CHECK(!fs_palette_writes);
+            /* fx-gamesquit round 3: the running update is what the shot shows (R 32, G 1, B 63). */
+            CHECK(!dosvm_fullscreen_capture_info(&shot_mode,shot_lut) && shot_lut[0]==0x8204ffu);
+        } else {
+            CHECK(!fs_palette_writes);
+            uint16_t shot_mode=0;CHECK(!dosvm_fullscreen_capture_info(&shot_mode,NULL) && shot_mode==m->number);
+        }
         dosvm_fullscreen_switch(v->task);CHECK(!fs_ports); /* VBE is always trapped */
         uint8_t physical=*(uint8_t *)P2V(0xB8000),virtual_byte=physical^0x80;
         CHECK(!dosvm_write(v,0xB8000,&virtual_byte,1) && *(uint8_t *)P2V(0xB8000)==physical);
         uint8_t pixel=0x42;CHECK(!dosvm_write(v,v->vbe_buffer.base,&pixel,1));
         *vbe_pte(v,0)|=0x40;dosvm_fullscreen_poll();CHECK(fullscreen_frame_seen && fs_linear[0]==pixel);
         CHECK(!dosvm_fullscreen_leave(key,false) && !fs_display && !v->fullscreen_hold);
+        {uint16_t shot_mode=0;CHECK(dosvm_fullscreen_capture_info(&shot_mode,NULL)==-EOPNOTSUPP);}
         for (unsigned p=0;p<pages;p++) {
             uint32_t pte;as_lookup(&v->as,v->vbe_buffer.base+p*PAGE_SIZE,&pte);CHECK((pte&~0x60u)==(saved[p]&~0x60u));
         }

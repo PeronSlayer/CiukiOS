@@ -9,6 +9,7 @@ int savage_display_prepare(const struct fb_device *,uint16_t);
 /* fx-ddraw8b: 8-bpp Win32 present lease (own qualification, DAC loads). */
 int savage_display_lease_prepare(const struct fb_device *,uint16_t);
 int savage_display_lease_palette(unsigned first,unsigned count,const uint8_t *bgr0);
+unsigned savage_display_lease_dac_bits(void);
 int savage_display_begin(uint16_t);
 int savage_display_set_mode(uint16_t);
 int savage_display_set_timing(uint16_t,const uint8_t crtc[59]);

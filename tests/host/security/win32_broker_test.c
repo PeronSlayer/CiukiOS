@@ -544,8 +544,11 @@ static void token_cases(void)
            "(%.2f QUERY_PEER/request, 0 ACCOUNTS)\n",before.requests,before.inspects,(double)before.inspects/before.requests,
            (double)before.inspects/before.requests,2.0*before.inspects/before.requests,after.inspects,after.lives,
            (double)after.lives/after.requests);
-    assert(before.requests==after.requests&&before.inspects>=2*before.requests&&!before.lives);
-    assert(after.inspects==1&&after.lives>=after.requests&&after.lives<=3*after.requests);
+    /* fx-gamesquit round 3 (lead decision 2): one check per request, when it
+     * begins; no re-check after the operation or per storage I/O (round 2
+     * measured 2.04 inspects per request here with them). */
+    assert(before.requests==after.requests&&before.inspects==before.requests+1&&!before.lives);
+    assert(after.inspects==1&&after.lives==after.requests);
     /* The token keeps the rights the link was opened with (an NT access
      * token is fixed for the process): Alice made an administrator after the
      * open still cannot write HKLM on that link; a new link can. */

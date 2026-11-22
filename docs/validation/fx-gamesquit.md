@@ -292,6 +292,107 @@ New Game, Hazard Course, and so on, owner-drawn), shown after `media\valve.avi`.
 - Round 1's estimate of the menu cost was 4–6 s of "engine". The measured span is 3.9 s from the
   end of the movie to a settled menu, of which 1.7 s is the dialog's construction.
 
+## Round 3 (lead decisions of 2026-11-22 01:44; written 02:17 CET)
+
+### 7. Symbol maps of a build (lead decision 1)
+
+- The canonical image build writes `symbol-map.json.gz` beside the image
+  (`scripts/build_image.py write_symbol_map`, format and resolver in
+  `scripts/symbol_map.py`, procedure in `docs/build-and-run.md` "Symbol map of a build").
+  Records: the kernel (`build/f0/VMM.ELF` `.symtab`, per-PT_LOAD ranges), every native ELF the
+  image installs (`.symtab`, kept by `--strip-debug`), every PE the build produced (lld-link map,
+  or the export table when no map of that link exists). Keyed by the installed identity (SHA-256
+  of `/System/SFC.LST`, `scripts/make_update.py identity_of`), the name of the deploy's log folder.
+- Linker maps: `make apps` sets `LINK=/map`. lld-link prepends the `LINK` environment variable
+  to its command line and appends `_LINK_`, as MSVC link.exe does (checked with LLD 23.1.4:
+  `LINK=/map` leaves `<stem>.map` beside the output; an explicit `/map:<file>` given later on the
+  command line wins, so `opengl32.py`, which reads its own `opengl32-objects/opengl32.map`, is
+  unchanged; `/lib` runs ignore it). With `/brepro` the PE linked with and without `/map` is
+  byte-identical (the image's recorded hashes do not move). A map is accepted only when it
+  describes the same link: preferred base, timestamp (lld writes `Timestamp is 00000000 (Repro
+  mode)` for `/brepro`; the built-ins link with `/timestamp:0`), and every exported address of the
+  PE present in the map.
+- Measured on the main checkout's existing build outputs (read-only, no maps there yet): 98
+  modules (kernel, 39 native programs, 58 PEs from exports), 54,943 symbols, 480 KB compressed,
+  0.1 s. Export-only resolution is misleading inside a PE (`0x704daac0` came out as
+  `UnregisterHotKey+0xab5c0`), so the resolver prints the module offset first and the export only
+  as a hint (`USER32.DLL+0xfaac0 ~UnregisterHotKey+0xab5c0`).
+- `scripts/ciuki_deploy.py` copies the map into the deploy log folder when its identity is the
+  deployed one (journal step `symbol-map`: `copied`, `other-identity`, `absent`).
+- Profile records resolved (`symbol_map.py profile`): `[3d] prof` (4 KiB pages), `[3d] prof64`
+  (64-byte lines) and `[fault] ... eip=`. All native programs are ET_EXEC at 0x400000, so an
+  address there resolves against the program the pid runs (`[launch-stage] name= pid=`, present in
+  the trial netlogs: `name=quake3.exe pid=28`).
+- Limits: the Wine "upper" DLLs (and the other cached Wine builds) come from cached builds whose
+  recipe strips the PEs; until that cache is rebuilt with maps they are export-only. No record
+  gives a DLL's actual load base, so a DLL relocated away from its preferred base does not
+  resolve. The round-2 bucket at `0x70020640` lies just past ntdll's range (0x70000000-0x7001d000
+  in the current layout); the trial build's own map decides whether it is a built-in.
+
+### 8. A client dying mid-request (lead decision 2)
+
+- Windows: terminating a process closes its handles; the objects stay valid for everyone else
+  ("All kernel objects are closed ... an object will remain valid after a process that is using it
+  terminates if another process has an open handle to it",
+  https://learn.microsoft.com/windows/win32/procthread/terminating-a-process). The registry is a
+  kernel component; a call that has entered it completes. Wine's server does the same for a dead
+  client: `process_killed` ("its last thread died") calls `close_process_handles` and nothing else
+  of the registry (Wine 10.0 `server/process.c`,
+  https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/server/process.c).
+- Before: `win32_dispatch` checked the link again after the operation and set `b->faulted` when
+  the peer had gone; `apps/registry/main.c` then destroyed the service and rebuilt it (every other
+  link dropped). The teardown skipped `wr_exit` because the broker was faulted, so the dirty hives
+  were never committed. During the operation, each storage I/O re-queried the peer (`io_live` →
+  `QUERY_PEER`), so a client dying inside a `W32R_FLUSH` refused the commit half-way.
+- Now (`apps/registry/broker.c`): the caller is checked once, when the request begins
+  (`rb_exchange` → `current`); the operation and its storage I/O complete; the reply path
+  (`server.c answer`) finds the dead lease, `frame` fails and `close_client` retires that link
+  alone (`rb_disconnect`: `wr_exit` closes its handles and commits the lazily held hives). Only a
+  failed cache barrier still faults the broker. One `QUERY_PEER` per request instead of one plus
+  one per I/O plus one after.
+- Host test (`tests/host/security/registry_adapter_test.c test_dead_client`, production server,
+  kernel adapter, kernel `QUERY_PEER` and w32srv registry): the client process is killed
+  (`stop_collect`) at the mutation's cache barrier (request admitted, operation not yet run) and
+  at the first hive write of its `W32R_FLUSH`. Each time the key exists, the broker is not faulted,
+  the hive was committed by the dead link's exit, all links and leases are released, and a new
+  client then opens both keys. The round-2 broker fails it at the first check
+  (`registry_adapter_test.c:344: !kill_armed&&!kill_victim&&!s->broker.faulted`).
+
+### 9. Six-bit DACs and DOS sessions in screenshots (lead decision 3)
+
+- Lease read-back (`display_present.c`): `dac_shown` now holds what the DAC shows. Each load
+  scales an 8-bit component to the DAC precision with rounding, `(c*63+127)/255` for six bits
+  (s3savage `load_indexed`/`dac_scale`, `vesa_ddx_palette`). The VGA DAC has 64 levels per gun
+  (18-bit colour, 6 bits per channel: https://en.wikipedia.org/wiki/Video_Graphics_Array), and the
+  read-back reports a level as `(v<<2)|(v>>4)` (0 → 0, 63 → 255), the expansion the VGA window
+  presenter and the RGB565 read-back already use. The precision is the one that load used:
+  `display_present_dac_bits()` (display.c), from the provider's new optional `lease_dac_bits` hook
+  (Savage: the SR1B precision verified at the lease's begin, `lease8_bits`) or its
+  `indexed_dac_bits`, else the VESA driver's DAC width after its last 4F02h/4F08h
+  (`biosvm_video_dac_bits`). Host test: `display_present_frames_test.c indexed_capture`, "six-bit
+  DAC" (253,128,3 → 255,130,4; 1 → 0; 127 → 125; 128 → 130).
+- DOS sessions in a window: the window presenter already expands the session's VGA DAC the same
+  way (`vga_presenter.c pack`, `dosvm_vga.c rgb`, `dosvm_vga_vbe.c`), and the desktop's read-back of
+  its direct-colour mode is exact; covered by the Mode X and Hocus VGA presenter tests
+  (`dosvm_modex_test.inc mx_rgb`, `dosvm_hocusvga_test.inc hvg_rgb`).
+- DOS sessions in full screen: the desktop's fbdev is stopped for the session
+  (`display_fullscreen_begin` → `fbdev_change_begin`), so every screenshot answered `-EIO`. Now
+  `display_capture_system` reads a packed VBE full screen (the linear transport keeps the
+  session's picture in the display's framebuffer, `display_fullscreen_lfb`) at its own geometry:
+  8 bpp through the colours the session's DAC loads put on the adapter
+  (`dosvm_fullscreen_capture_info`: the loaded copy `fullscreen_dac` with `fullscreen_mask`,
+  converted as each load converted it, 4F09h unchanged or `dac_native`, six-bit values expanded as
+  above), 15/16/32 bpp through their masks. Refused, explicitly: `-EOPNOTSUPP` for a VGA-mode
+  full screen (mode 13h, Mode X: the pixels are the adapter's planes, held by the session) and a
+  banked VBE mode (no kernel mapping); `-EBUSY` during a transition and while the session holds
+  the DAC ports (`linear_stale`: the adapter may hold colours the copy never saw; reading the
+  hardware DAC disturbs a triplet the guest is writing, which only the reclaim at a stopped guest
+  does). The mapping is checked again before every band (a user copy may yield). Host tests:
+  `display_capture_system_test.c check_dos_capture` (101h with pitch padding, 111h, 121h, 123h; a
+  session that leaves mid-capture; the refusals) and `dosvm_fullscreen_test.inc` (the table: entry
+  0 R63 G32 B16 shows 255,130,65 on the six-bit and the eight-bit CLUT; the DAC mask; a running
+  update; `linear_stale` → `-EBUSY`; mode 13h → `-EOPNOTSUPP`; after the return → `-EOPNOTSUPP`).
+
 ## Verification
 
 See `build/codex/fx-gamesquit-report.md` (commands, exit codes). QEMU and the trial machine were

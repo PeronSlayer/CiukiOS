@@ -36,7 +36,10 @@ struct rb_authority {
      * account is disabled, deleted or retyped only while it has no live
      * session (ACCOUNTS answers -EBUSY otherwise: apps/accounts/service.c
      * "destructive", kernel_adapter.c active_uid), so no link of such an
-     * account outlives the change. NULL keeps the full inspect per check. */
+     * account outlives the change. NULL keeps the full inspect per check.
+     * fx-gamesquit round 3: checked once when a request begins; a client
+     * that dies during its request does not fail it or the broker (the
+     * reply path retires that link alone). */
     int (*live)(void *,uintptr_t);
 };
 struct rb_storage {
