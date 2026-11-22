@@ -11,6 +11,7 @@
  *                   apps/sysrecovery/bootcfg.c, call 99 RECOVERY SET)
  *   power_caps      call 73's capabilities; the user's power schemes are the
  *                   settings module's (settings.h term_settings_power_load/store)
+ *   hang_*          fx-hangdiag2: call 99 CIUKI_RECOVERY_HANG and HANG_PROVOKE
  * Every provider returns 0 (or a count) or -errno. */
 #ifndef CIUKI_TERMINAL_ADMIN_SYSTEM_H
 #define CIUKI_TERMINAL_ADMIN_SYSTEM_H
@@ -37,7 +38,16 @@ struct term_boot {
     int status;                   /* 1 when the boot status record exists (selective/diagnostic possible) */
 };
 /* The machine setting files the SYSTEM setting service writes. */
-enum { TERM_SETTING_DISPLAY3D, TERM_SETTING_POWER };
+enum { TERM_SETTING_DISPLAY3D, TERM_SETTING_POWER, TERM_SETTING_WATCHDOG };
+/* fx-hangdiag2: the hang detectors as call 99 CIUKI_RECOVERY_HANG reports
+ * them: this start's state and how the previous start ended. */
+struct term_hang {
+    int valid;                    /* the previous start's end is known */
+    int tco, nmi;                 /* this start: TCO reset armed, NMI lockup detector active */
+    unsigned end, lockups, stalls;   /* CIUKI_HANG_END_*; this start's episodes */
+    char text[128];               /* the previous start (English summary) */
+};
+enum { TERM_HANG_SOFT = 1, TERM_HANG_HARD = 2 };   /* CIUKI_HANG_PROVOKE_SOFT/HARD */
 
 struct term_system_host {
     void *ctx;
@@ -60,5 +70,7 @@ struct term_system_host {
     int (*boot_set)(void *, const struct term_boot *old, const struct term_boot *edit);
     const char *(*boot_class)(void *, unsigned index);
     int (*power_caps)(void *, uint32_t *flags);   /* call 73 QUERY flags (CIUKI_POWER_CAN_*) */
+    int (*hang_report)(void *, struct term_hang *);   /* fx-hangdiag2 */
+    int (*hang_provoke)(void *, unsigned kind);       /* TERM_HANG_*; returns only when refused */
 };
 #endif

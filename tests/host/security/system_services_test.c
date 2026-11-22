@@ -829,6 +829,7 @@ static void test_settings(void)
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_BOOT,"1",1)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_TRIAL,"update_confirm=manual\n",22)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\n",6)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=0\n",6)==-EPERM);
     }
     /* fx-agpport: the 3D hardware-path switches, administrators only,
      * validated as the boot reader parses them. */
@@ -847,6 +848,14 @@ static void test_settings(void)
     CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==33 && !memcmp(text+24,"shadow=0\n",9));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=auto\n",36));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
+    /* fx-hangdiag2: the hang detectors' switches, administrators only,
+     * validated as the boot reader parses them. */
+    CHECK(!kernel_exists("C:/System/Settings/watchdog.cfg"));
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=2\n",6)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=0\nagp=1\n",12)==-EINVAL);
+    CHECK(!kernel_exists("C:/System/Settings/watchdog.cfg"));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=0\nnmi=0\nlapic=1\n",20));
+    CHECK(!kernel_read("C:/System/Settings/watchdog.cfg",text,sizeof(text),&n) && n==20 && !memcmp(text,"tco=0\nnmi=0\nlapic=1\n",20));
     test_system_edit();
     CHECK(!kernel_exists("C:/System/DOS/CONFIG.SYS") && !kernel_exists("C:/System/DOS/AUTOEXEC.BAT"));
     CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:/System/Settings/" UPDATE_TRIAL_LEAF));
@@ -1205,7 +1214,8 @@ static void h13_native(void)
     H13_REFUSED(&admin, "remote session create", h13_security(&admin, CIUKI_SECURITY_REMOTE_SESSION_CREATE, 0, 0), -EPERM, -EPERM);
     H13_REFUSED(&alice, "remote session end", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_END, 0, 0), -EINVAL, -EINVAL);
     H13_REFUSED(&alice, "remote session query", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_QUERY, 0, 0), -EINVAL, -EINVAL);
-    static const uint32_t unknown_99[] = {15, 64, 0x7fffffffu, 0xffffffffu};
+    /* fx-hangdiag2: 15 (HANG) and 16 (HANG_PROVOKE) are served now; the first unassigned operation is 17. */
+    static const uint32_t unknown_99[] = {17, 64, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_99) / sizeof(*unknown_99); i++)
         H13_REFUSED(&admin, "unknown call-99 service", h13_recovery(&admin, unknown_99[i], 32), -ENOSYS, -ENOSYS);
     H13_REFUSED(&admin, "unknown SETTING", setting(&admin, 99, "x\n", 2), -EINVAL, -EINVAL);

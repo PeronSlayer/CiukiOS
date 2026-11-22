@@ -5753,7 +5753,103 @@ uint32_t skipped_at[8];
 
 ```c
 };
+```
 
+fx-hangdiag: how the previous boot ended and what the lockup detectors
+saw in this one (call 99, op HANG, open to every process; EDX = exact
+size, version/size filled by the caller). end: CIUKI_HANG_END_*; phase:
+0 kernel start, 1 driver startup, 2 desktop, 3 3D, 4 full-screen DOS,
+5 sleep/resume, 6 shutdown, 7 restart; event: 0 none, 1 scheduler stall,
+2 hard lockup, 3 graphics engine hang, 4 fatal error. text is the
+English summary ("hardware watchdog reset after 3D (quake3.e), hard
+lockup (interrupts off)"). docs/validation/fx-hangdiag.md.
+
+```c
+#define CIUKI_RECOVERY_HANG 15u
+#define CIUKI_HANG_VERSION 1u
+#define CIUKI_HANG_VALID 0x0001u
+#define CIUKI_HANG_TCO 0x0002u
+#define CIUKI_HANG_NMI 0x0004u
+#define CIUKI_HANG_BOOT_STS 0x0008u
+#define CIUKI_HANG_END_UNKNOWN 0u
+#define CIUKI_HANG_END_CLEAN 1u
+#define CIUKI_HANG_END_WATCHDOG 2u
+#define CIUKI_HANG_END_UNCLEAN 3u
+#define CIUKI_HANG_TEXT_MAX 128u
+struct ciuki_hang_report {
+    uint32_t version;
+```
+
+0
+
+```c
+uint32_t size;
+```
+
+4
+
+```c
+uint32_t flags;
+```
+
+8: CIUKI_HANG_VALID/TCO/NMI/BOOT_STS
+
+```c
+uint32_t end;
+```
+
+12: CIUKI_HANG_END_* of the previous boot
+
+```c
+uint32_t phase;
+```
+
+16: what the previous boot was doing
+
+```c
+uint32_t event;
+```
+
+20: what the previous boot detected
+
+```c
+uint32_t lockups;
+```
+
+24: hard-lockup episodes of this boot
+
+```c
+uint32_t stalls;
+```
+
+28: scheduler stall episodes of this boot
+
+```c
+char text[128];
+```
+
+32: CIUKI_HANG_TEXT_MAX, NUL terminated
+
+```c
+};
+```
+
+fx-hangdiag2: a deliberate lockup that qualifies the hang detectors on the
+hardware (call 99, op HANG_PROVOKE, EDX = kind, ECX unused; administrator,
+EPERM otherwise). The kernel writes dirty data with the standby flush
+(mounts kept: the next start sees an improper shutdown) and flushes the
+network log, then never returns; ENODEV without an armed TCO reset
+(nothing would end the hang), EBUSY, ENOTSUP, ETIMEDOUT or EIO when the
+flush did not complete, EINVAL for an unknown kind, ENOSYS without the
+detectors. SOFT: interrupts on and no scheduling point (stall dump at
+10 s, TCO kicks withheld at 30 s, reset about 60 s); HARD: interrupts off
+(NMI report at 10 s where the detector runs, reset about 30 s after the
+last kick). docs/validation/fx-hangdiag.md.
+
+```c
+#define CIUKI_RECOVERY_HANG_PROVOKE 16u
+#define CIUKI_HANG_PROVOKE_SOFT 1u
+#define CIUKI_HANG_PROVOKE_HARD 2u
 #define CIUKI_SCANDISK_VERSION 1u
 #define CIUKI_SCANDISK_FIX 0x0001u
 #define CIUKI_SCANDISK_THOROUGH 0x0002u
@@ -6636,6 +6732,12 @@ fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value
 ```
 
 fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q3cpu round 6: shadow=auto|0|1
+
+```c
+#define CIUKI_SYSTEM_SETTING_WATCHDOG 12u
+```
+
+fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1
 
 ```c
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
@@ -13846,6 +13948,24 @@ CIUKI_RECOVERY_VALID when the system volume has none).
 
 ```c
 int ciuki_recovery_status(struct ciuki_recovery_status *status);
+```
+
+fx-hangdiag: how the previous boot ended (watchdog reset, unclean end,
+orderly), what it was doing, and this boot's lockup counts; report->text
+is the English summary. ENOSYS: a kernel without the detectors.
+
+```c
+int ciuki_hang_report(struct ciuki_hang_report *report);
+```
+
+fx-hangdiag2: a deliberate lockup (CIUKI_HANG_PROVOKE_SOFT or _HARD) that
+qualifies the detectors; administrators only. Dirty data is written first
+and the hardware watchdog restarts the computer, so it returns only when
+refused: EPERM, ENODEV (no armed hardware watchdog), EBUSY, ENOTSUP,
+ETIMEDOUT or EIO (the storage flush did not complete), EINVAL, ENOSYS.
+
+```c
+int ciuki_hang_provoke(unsigned kind);
 ```
 
 Selective startup classes and requests for the next start (EPERM

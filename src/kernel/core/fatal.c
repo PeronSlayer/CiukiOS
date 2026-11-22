@@ -15,6 +15,8 @@
 #include <ciuki/update.h> /* fx-ota: fatal_restart_seconds of the trial configuration */
 #include <ciuki/fbdev.h>  /* fx-hlplay round 5: fbdev_panic_mirror */
 #pragma weak fbdev_panic_mirror
+#include <ciuki/hangdiag.h> /* fx-hangdiag: the screen waits; no watchdog reset */
+#pragma weak hangdiag_stop
 #endif
 
 /* The kernel formatter has no precision: bounded copies stand in for %.Ns. */
@@ -140,6 +142,9 @@ static bool controller_translates(void)
 
 __attribute__((noreturn)) void fatal_screen(const struct fatal_report *r)
 {
+    /* fx-hangdiag: the fatal screen polls with interrupts off by design;
+     * the NMI watchdog and the TCO stop, the breadcrumb records "fatal". */
+    if (hangdiag_stop) hangdiag_stop("fatal");
     char text[FATAL_SCREEN_BYTES];
     size_t n = fatal_format(r, text, sizeof(text));
     /* Scrolls the log off, then draws the screen once. */
