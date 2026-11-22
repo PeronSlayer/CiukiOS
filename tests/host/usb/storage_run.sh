@@ -18,6 +18,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -DCIUKI_USB_HOST -DFS_HOST -D_POSIX_
     "$root/src/kernel/fs/fat.c" "$root/src/kernel/fs/vfs.c" \
     "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" \
     "$root/src/kernel/drivers/blkpart.c" "$root/src/kernel/fs/mount.c" \
+    "$root/tests/host/usb/media_changed_stub.c" \
+    -Wl,--wrap=storage_removable_media_changed,--wrap=storage_add_removable_bounded \
     -I "$out" -o "$out/$name"
 }
 build_test storage_test
@@ -67,3 +69,44 @@ PYTHON
 )
 build_test storage_linux_test "-DUNUSUAL_DEVS_ENTRIES=$entries"
 "$out/storage_linux_test" "$root/build/host/fs/fat16.img"
+# fx-usbstick round 2: end to end through the real storage layer (mount.c,
+# partition.c, fat.c, fs_ro.c, NTFS and the exFAT port), no --wrap: a card
+# reader (empty, FAT16 card, exFAT card swapped in, card out, Safely Remove)
+# and a 4 KiB-logical-block disk (GPT by sfdisk --sector-size 4096, exFAT by
+# mkfs.exfat -s 4096), checked afterwards by fsck.exfat -n. Images are made
+# by the real tools under build/host/usb-e2e/ and removed after a pass.
+e2e="$root/build/host/usb-e2e"
+for tool in mkfs.fat mcopy mkfs.exfat fsck.exfat sfdisk; do
+    command -v "$tool" >/dev/null || { echo "usb e2e: $tool missing" >&2; exit 1; }
+done
+rm -rf "$e2e"; mkdir -p "$e2e"
+printf 'hello from the card\n' >"$e2e/hello.txt"
+truncate -s 32M "$e2e/card16.img"; mkfs.fat -F 16 -n CARD16 "$e2e/card16.img" >/dev/null
+mcopy -i "$e2e/card16.img" "$e2e/hello.txt" ::HELLO.TXT
+truncate -s 64M "$e2e/cardex.img"; mkfs.exfat -q -L CARDEX "$e2e/cardex.img" >/dev/null
+truncate -s 64M "$e2e/exfat4k.part"; mkfs.exfat -q -s 4096 -L EX4K "$e2e/exfat4k.part" >/dev/null
+truncate -s $((20000 * 4096)) "$e2e/disk4k.img"
+sfdisk --sector-size 4096 -q "$e2e/disk4k.img" >/dev/null <<'T'
+label: gpt
+start=256, size=16384, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+T
+dd if="$e2e/exfat4k.part" of="$e2e/disk4k.img" bs=4096 seek=256 conv=notrunc,sparse status=none
+mapfile -t exfat_objects < <(bash "$root/src/kernel/fs/exfat/host_objects.sh")
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -DCIUKI_USB_HOST -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -DFX_EXFAT \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/usb/usb_e2e_test.c" \
+    "$root/src/kernel/usb/usb_core.c" "$root/src/kernel/usb/ehci.c" "$root/src/kernel/usb/usb_storage.c" \
+    "$root/src/kernel/usb/uhci.c" "$root/src/kernel/usb/usb_interrupt.c" "$root/src/kernel/lib/fmt.c" \
+    "$root/src/kernel/core/bootlog.c" "$root/src/kernel/fs/fs_port.c" "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" \
+    "$root/src/kernel/fs/partition.c" "$root/src/kernel/fs/path.c" \
+    "$root/src/kernel/fs/fat.c" "$root/src/kernel/fs/vfs.c" \
+    "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" \
+    "$root/src/kernel/fs/ntfs_fs.c" "$root/src/kernel/fs/ntfs_ro.c" \
+    "$root/src/kernel/drivers/blkpart.c" "$root/src/kernel/fs/mount.c" "${exfat_objects[@]}" \
+    -I "$out" -o "$out/usb_e2e_test"
+"$out/usb_e2e_test" "$e2e"
+dd if="$e2e/disk4k.img" of="$e2e/written.part" bs=4096 skip=256 count=16384 status=none
+fsck.exfat -n "$e2e/written.part"
+rm -rf "$e2e"
+echo "usb e2e: fsck.exfat -n clean"

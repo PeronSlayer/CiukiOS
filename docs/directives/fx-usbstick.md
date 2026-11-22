@@ -29,3 +29,19 @@ the SCSI layer) and record the source file and version.
 4. Host tests for each stage (a USB device model on the host for hot-plug and BOT), suites green (USB, storage, fs,
    desktop AutoPlay/Files touched), docs/validation/fx-usbstick.md, report build/codex/fx-usbstick-report.md with the
    trial-machine checks (insert at desktop, at boot, remove, copy a file each way, exFAT and FAT32 sticks).
+
+## Lead decisions on round 1 (2026-11-22 04:38) — round 2
+
+Round 1 committed on wt/usbstick (a0a4af520).
+1. Re-pin exFAT to the latest 6.12.y (the damaged-media hardening fixes), still whole and unmodified.
+2. Directories of any size must list (Windows has no 512-entry limit): fix the limit for exFAT and NTFS (and wherever
+   the VFS readdir path caps it), host tests with 10,000-entry folders.
+3. Removable volumes: write data back after a short quiet period (Windows XP's "Optimize for quick removal" default
+   for removable media), so a stick pulled without Safely Remove is clean in the common case; exFAT's dirty flag
+   cleared by that sync.
+4. Card readers with no card show their letter as Windows 98 does (removable drive with no media; "Please insert a disk").
+5. Port Linux's block-0 read before MODE SENSE and update the asserted command counts; port the setup functions the 86
+   quirk entries call; support 4 KiB-sector USB disks as Linux does.
+6. The hot-plug root cause stays open until the next trial; keep the records you added and make sure fx-hangdiag2's
+   soft-lockup report would name a USB worker stuck in a wait.
+7. Suites green, report with the trial checks.

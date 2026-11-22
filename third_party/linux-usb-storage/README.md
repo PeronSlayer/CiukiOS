@@ -39,7 +39,13 @@ them, `unusual_devs.h` defines `NO_SDDR09` itself, `CONFIG_USB_UAS` is off
 empty. The subdriver initialisation functions named by some entries
 (`usb_stor_huawei_e220_init`, `usb_stor_euscsi_init`, `option_ms_init`,
 `sierra_ms_init`, `usb_stor_ucr61s2b_init`: modem mode switching and SCM
-eUSCSI bridges) are recorded but not run. Entries whose overrides select a
+eUSCSI bridges) run before GET MAX LUN, where Linux v6.12
+`usb_stor_acquire_resources` runs `initFunction`: they are ported (not
+vendored) in `src/kernel/usb/usb_storage.c` from `initializers.c`,
+`option_ms.c` and `sierra_ms.c` (v6.12; `sierra_ms.c` with the 6.12.118
+fix "only a full transfer is valid"), command bytes copied verbatim; a probe
+failure (a modem switched away from mass storage) leaves the interface
+unbound (fx-usbstick round 2). Entries whose overrides select a
 transport other than bulk-only or a command set other than transparent SCSI
 or RBC leave the interface unbound, as Linux does without that transport.
 The flags honoured and ignored are listed in the driver comments and in the

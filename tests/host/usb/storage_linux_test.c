@@ -7,6 +7,8 @@
 #include "storage_test.c"
 #undef main
 #include <ciuki/usb_quirks.h>
+#include <pthread.h>
+#include <time.h>
 #ifndef UNUSUAL_DEVS_ENTRIES
 #error "storage_run.sh passes the entry count of the vendored unusual_devs.h"
 #endif
@@ -90,10 +92,13 @@ static void claim(void)
     /* Vendor-specific device class without a vendor entry. */
     setup(getenv("FAT16"),false);device_id(0x0781,0x5567,0x0100);device()->class_code=0xff;
     assert(usb_storage_attach(device())==-FS_ENXIO && !m.commands && strstr(records,"reason=no_id_match"));cleanup();
-    /* A subdriver init function is recorded and not run (Huawei E220). */
+    /* fx-usbstick round 2: the entry's init function runs before GET MAX
+     * LUN (usb_stor_acquire_resources), Huawei E220: SET_FEATURE(1). */
     setup(getenv("FAT16"),false);device_id(0x12d1,0x1001,0x0000);attach();
+    static const uint8_t feature[8]={0x00,0x03,0x01,0x00,0x00,0x00,0x00,0x00};
     assert(device()->storage.online && strstr(records,"init=usb_stor_huawei_e220_init") &&
-           strstr(records,"[usb-storage] unusual_dev addr=1 vendor=\"HUAWEI MOBILE\" product=\"Mass Storage\""));cleanup();
+           strstr(records,"[usb-storage] unusual_dev addr=1 vendor=\"HUAWEI MOBILE\" product=\"Mass Storage\""));
+    assert(m.setup_count==2 && !memcmp(m.setups[0],feature,8) && m.setups[1][0]==0xa1 && m.setups[1][1]==0xfe);cleanup();
     /* An ordinary stick: the USUAL_DEV(SCSI, BULK) entry, flags 0, GET MAX LUN sent. */
     setup(getenv("FAT16"),false);device_id(0x0781,0x5567,0x0100);attach();
     assert(m.max_lun_requests==1 && !device()->storage.quirks && strstr(records,"kind=usual_dev subclass=06 protocol=50 flags=00000000 init=none"));
@@ -104,7 +109,7 @@ static void claim(void)
     /* GO_SLOW is only kept at high speed (get_device_info). */
     setup(getenv("FAT16"),false);device_id(0x059f,0x0643,0x0000);attach();
     assert(device()->storage.online && !(device()->storage.quirks & US_FL_GO_SLOW) && strstr(records,"flags=00000100"));cleanup();
-    puts("PASS fx-usbstick claim (usb.c storage_probe/get_device_info): IGNORE_DEVICE and unsupported transports unbound without commands, vendor-class rule, init recorded, SINGLE_LUN skips GET MAX LUN, GO_SLOW dropped at full speed");
+    puts("PASS fx-usbstick claim (usb.c storage_probe/get_device_info): IGNORE_DEVICE and unsupported transports unbound without commands, vendor-class rule, init run before GET MAX LUN, SINGLE_LUN skips GET MAX LUN, GO_SLOW dropped at full speed");
 }
 
 static void capacity(void)
@@ -151,13 +156,16 @@ static void capacity(void)
     assert(!block()->write(block(),high+10,2,data) && m.writes==writes+1 && m.last_rw[0]==0x8a && m.last_rw_lba==high+10);
     assert(!memcmp(m.window+10*512,data,2*512));
     assert(!block()->read(block(),0,1,back) && m.last_rw[0]==0x88 && !memcmp(back,m.image,512));
-    assert(m.rw16_commands==3);cleanup();
+    assert(m.rw16_commands==4);cleanup(); /* and the bind's block-zero READ(16) */
     /* RC16 refused (ILLEGAL REQUEST 20h): "Using 0xffffffff as device size". */
     setup(path,false);m.rc10_lba=UINT32_MAX;attach();
     assert(block()->capacity==high && m.rc16_commands==1 && strstr(records,"source=rc10_max"));cleanup();
-    /* NO_READ_CAPACITY_16: RC10 0xffffffff means no medium; no RC16. */
-    setup(path,false);device_id(0x054c,0x02a5,0x0100);m.rc10_lba=UINT32_MAX;
-    assert(usb_storage_attach(device())<0 && !m.rc16_commands && block()->quarantined && strstr(records,"sectors=0 reported=0"));cleanup();
+    /* NO_READ_CAPACITY_16: RC10 0xffffffff means no medium ("they really
+     * mean no media is present"), no RC16; round 2 (I2): bound with an
+     * empty letter as sd keeps the zero-capacity disk. */
+    setup(path,false);device_id(0x054c,0x02a5,0x0100);m.rc10_lba=UINT32_MAX;attach();
+    assert(!m.rc16_commands && !block()->quarantined && !block()->capacity && device()->storage.online &&
+           !m.read_commands && !m.modes && strstr(records,"sectors=0 reported=0"));cleanup();
     /* NEEDS_CAP16: RC16 first only above SPC-2 (sd_try_rc16_first). */
     for(unsigned version=4;version<=6;version+=2) for(unsigned refuse=0;refuse<2;refuse++) {
         if(version==4 && refuse) continue;
@@ -183,10 +191,11 @@ static void capacity(void)
         setup(path,false);device_id(fixes[i].vendor,fixes[i].product,fixes[i].bcd);m.rc10_lba=fixes[i].lba;attach();
         assert(block()->capacity==fixes[i].expect);cleanup();
     }
-    /* Block sizes: 0 is taken as 512 (sd); 4096 is refused (512-byte
-     * block devices only). */
+    /* Block sizes: 0 is taken as 512 (sd); 4096 is accepted (round 2, I1;
+     * block4k below). */
     setup(path,false);m.sector_size=0;attach();assert(block()->capacity==m.bytes/512);cleanup();
-    setup(path,false);m.sector_size=4096;assert(usb_storage_attach(device())<0 && strstr(records,"block=4096"));cleanup();
+    setup(path,false);m.sector_size=4096;attach();
+    assert(block()->logical_block_size==4096 && block()->capacity==m.bytes/512 && strstr(records,"block=4096"));cleanup();
     puts("PASS fx-usbstick capacity (sd_read_capacity): 64 GB stick exact with READ(10) and the last-sector split, RC10 0xffffffff -> RC16 3 TiB with READ(16)/WRITE(16) above 2^32, RC16 refusal, NO_READ_CAPACITY_16, NEEDS_CAP16 by SCSI level, FIX_CAPACITY/heuristics, block sizes");
 }
 
@@ -285,9 +294,11 @@ static void sense_and_sectors(void)
     /* FIX_INQUIRY: no INQUIRY, the entry's names. */
     setup(path,false);device_id(0x054c,0x0058,0x0123);attach();
     assert(!m.inquiries && device()->storage.online && strstr(records,"vendor=\"Sony\" product=\"PEG N760c Memory\" rev=\"0123\" source=fix_inquiry"));cleanup();
-    /* INITIAL_READ10: the first READ(10) is issued twice. */
+    /* INITIAL_READ10: the first READ(10) of the binding is issued twice;
+     * since round 2 that is sd_read_block_zero's READ(10) at bind. */
     setup(path,false);device_id(0x090c,0x6000,0x0100);attach();uint8_t b[512];
-    reads=m.read_commands;assert(!block()->read(block(),0,1,b) && m.read_commands==reads+2 && strstr(records,"redo_read10 addr=1"));
+    assert(m.read_commands==2 && strstr(records,"redo_read10 addr=1 lba=0 sectors=1 result=0"));
+    reads=m.read_commands;assert(!block()->read(block(),0,1,b) && m.read_commands==reads+1);
     reads=m.read_commands;assert(!block()->read(block(),1,1,b) && m.read_commands==reads+1);cleanup();
     /* SENSE_AFTER_SYNC: REQUEST SENSE follows a good SYNCHRONIZE CACHE. */
     setup(path,false);device_id(0x1949,0x0004,0x0000);attach();
@@ -295,11 +306,271 @@ static void sense_and_sectors(void)
     puts("PASS fx-usbstick sense/limits: SANE_SENSE 96-byte REQUEST SENSE, BAD_SENSE, fallback, descriptor sense, MAX_SECTORS_64, FIX_INQUIRY, INITIAL_READ10, SENSE_AFTER_SYNC");
 }
 
+/* fx-usbstick round 2: sd_read_block_zero before MODE SENSE (Linux v6.12
+ * sd_revalidate_disk with read_before_ms, set by scsiglue.c). */
+static void block_zero(void)
+{
+    const char *path=getenv("FAT16");
+    setup(path,false);attach();
+    static const uint8_t ops[]={0x12,0x00,0x25,0x28,0x1a,0x35};
+    assert(m.op_count==6 && !memcmp(m.ops,ops,sizeof(ops)) && !m.last_rw_lba && m.last_rw_count==1 && m.last_rw[0]==0x28);
+    assert(strstr(records,"block_zero addr=1 cmd=28 block=512 result=0") && strstr(records,"stage=block_zero addr=1"));cleanup();
+    /* Above 2^32 blocks the read is a READ(16). */
+    setup(path,false);m.rc10_lba=UINT32_MAX;m.rc16_sectors=3ull<<32;attach();
+    static const uint8_t big[]={0x12,0x00,0x25,0x9e,0x88,0x1a,0x35};
+    assert(m.op_count==7 && !memcmp(m.ops,big,sizeof(big)) && m.rw16_commands==1 && strstr(records,"block_zero addr=1 cmd=88"));cleanup();
+    /* Its result is ignored (sd ignores scsi_execute_cmd's): a CHECK
+     * CONDITION, then MODE SENSE and the cache probe as usual. */
+    setup(path,false);m.fail_lba0=true;attach();
+    static const uint8_t failed_ops[]={0x12,0x00,0x25,0x28,0x03,0x1a,0x35};
+    assert(device()->storage.online && !block()->quarantined && m.op_count==7 && !memcmp(m.ops,failed_ops,sizeof(failed_ops)));
+    assert(strstr(records,"block_zero addr=1 cmd=28 block=512 result=-5") && blkdev_durable(block()));cleanup();
+    /* Without a medium nothing follows TEST UNIT READY ("Without media
+     * there is no reason to ask"). */
+    setup(path,false);m.no_medium=true;attach();
+    static const uint8_t empty[]={0x12,0x00,0x03};
+    assert(m.op_count==3 && !memcmp(m.ops,empty,sizeof(empty)) && device()->storage.online);cleanup();
+    puts("PASS fx-usbstick round 2 block zero (sd_read_block_zero, read_before_ms): READ(10)/READ(16) of one block after READ CAPACITY and before MODE SENSE, result ignored, none without a medium");
+}
+
+/* fx-usbstick round 2: the unusual_devs.h initialisation functions, byte
+ * for byte, before GET MAX LUN (usb.c usb_stor_acquire_resources). */
+static void init_functions(void)
+{
+    const char *path=getenv("FAT16");
+    /* usb_stor_euscsi_init (Shuttle eUSCSI 04e6:000f, SCM_MULT_TARG: no GET MAX LUN). */
+    setup(path,false);device_id(0x04e6,0x000f,0x0100);attach();
+    static const uint8_t euscsi[8]={0x41,0x0c,0x01,0x00,0x00,0x00,0x00,0x00};
+    assert(m.setup_count==1 && !memcmp(m.setups[0],euscsi,8) && !m.max_lun_requests && device()->storage.online);
+    assert(strstr(records,"init addr=1 function=usb_stor_euscsi_init result=0 action=bind"));cleanup();
+    /* usb_stor_huawei_e220_init (12d1:1003): SET_FEATURE, then GET MAX LUN and the bind. */
+    setup(path,false);device_id(0x12d1,0x1003,0x0000);attach();
+    static const uint8_t feature[8]={0x00,0x03,0x01,0x00,0x00,0x00,0x00,0x00};
+    assert(m.setup_count==2 && !memcmp(m.setups[0],feature,8) && m.setups[1][1]==0xfe && device()->storage.online);cleanup();
+    /* usb_stor_ucr61s2b_init (1019:0c55, bcdDevice <= 0110): its CBW and status. */
+    setup(path,false);device_id(0x1019,0x0c55,0x0100);attach();
+    static const uint8_t ucr[31]={0x55,0x53,0x42,0x43,0,0,0,0,0,0,0,0,0,0,12,
+        0xec,0x0a,0x06,0x00,'$','P','C','C','H','I','P','S',0,0,0,0};
+    assert(m.init_cbws==1 && !memcmp(m.init_cbw,ucr,31) && m.ops[0]==0xec && m.ops[1]==0x12 && device()->storage.online);cleanup();
+    /* A failed activation (stalled CBW) fails the probe: unbound, not quarantined. */
+    setup(path,false);device_id(0x1019,0x0c55,0x0100);m.cbw_stall=true;
+    assert(usb_storage_attach(device())==-FS_ENXIO && !device()->storage.bound && !device()->quarantined && !block()->quarantined);
+    assert(!m.inquiries && !strcmp(device()->reason,"storage_init_unbound") &&
+           strstr(records,"function=usb_stor_ucr61s2b_init result=-6 action=unbound"));cleanup();
+    /* option_ms_init (05c6:1000): its INQUIRY CBW; not an Option device: no action. */
+    static const uint8_t option_inquiry[31]={0x55,0x53,0x42,0x43,0x12,0x34,0x56,0x78,0x24,0x00,0x00,0x00,0x80,0x00,0x06,0x12,
+        0x00,0x00,0x00,0x24,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00};
+    setup(path,false);device_id(0x05c6,0x1000,0x0000);attach();
+    assert(m.init_cbws==1 && !memcmp(m.init_cbw,option_inquiry,31) && m.inquiries==2 && !m.rezeros && device()->storage.online);
+    assert(strstr(records,"function=option_ms_init inquiry=0 genuine=0"));cleanup();
+    /* A genuine Option device (0af0:6971, vendor "Option"): REZERO UNIT,
+     * response and CSW reads, then the probe fails (modem mode). */
+    static const uint8_t rezero[31]={0x55,0x53,0x42,0x43,0x78,0x56,0x34,0x12,0x01,0x00,0x00,0x00,0x80,0x00,0x06,0x01,
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00};
+    setup(path,false);device_id(0x0af0,0x6971,0x0000);m.inquiry_text="Option  GlobeTrotter    1.00";
+    assert(usb_storage_attach(device())==-FS_ENXIO && m.rezeros==1 && !memcmp(m.init_cbw,rezero,31) && m.inquiries==1);
+    assert(!device()->storage.bound && !device()->quarantined && m.stage==0 && strstr(records,"action=modem_mode rezero=0"));cleanup();
+    /* sierra_ms_init (1199:0fff): GetSwocInfo; a Linux package (SKU 2100h) keeps mass storage. */
+    static const uint8_t swoc[8]={0xc0,0x0a,0x00,0x00,0x00,0x00,60,0x00};
+    setup(path,false);device_id(0x1199,0x0fff,0x0000);m.swoc_bytes=60;m.swoc[10]=0x21;attach();
+    assert(m.swoc_requests==1 && !memcmp(m.setups[0],swoc,8) && device()->storage.online && strstr(records,"sku=2100 version=0000 action=mass_storage"));cleanup();
+    /* No Linux package: SetSwocMode(modem), the probe fails. */
+    static const uint8_t modem[8]={0x40,0x0b,0x01,0x00,0x00,0x00,0x00,0x00};
+    setup(path,false);device_id(0x1199,0x0fff,0x0000);m.swoc_bytes=60;
+    assert(usb_storage_attach(device())==-FS_ENXIO && m.setup_count==2 && !memcmp(m.setups[1],modem,8) && !m.inquiries && !device()->storage.bound);cleanup();
+    /* A short answer is a failure (6.12.118): three queries, 2 s apart. */
+    setup(path,false);device_id(0x1199,0x0fff,0x0000);m.swoc_bytes=20;uint64_t begin=m.now;
+    assert(usb_storage_attach(device())==-FS_ENXIO && m.swoc_requests==3 && m.now-begin>=6000 && !m.commands && !device()->storage.bound);cleanup();
+    puts("PASS fx-usbstick round 2 init functions (initializers.c, option_ms.c, sierra_ms.c): euscsi/huawei control requests, UCR-61S2B CBW, Option INQUIRY/REZERO mode switch, Sierra SWoC query and modem switch, failures unbound without quarantine");
+}
+
+/* fx-usbstick round 2 (I1): a 4096-byte logical block medium, as Linux sd
+ * drives it, under the 512-byte block layer: whole blocks straight, partial
+ * head/tail blocks through the bounce block (read-modify-write). */
+static void block4k(void)
+{
+    const char *path=getenv("FAT16");
+    setup(path,false);use_uhci();m.sector_size=4096;attach();
+    struct usb_storage *s=&device()->storage;uint64_t blocks=m.bytes/4096,cap=block()->capacity;
+    assert(block()->logical_block_size==4096 && block()->sector_size==512 && cap==blocks*8 && s->bounce && s->bounce_bytes==4096);
+    assert(strstr(records,"block=4096 source=rc10") && strstr(records,"block_zero addr=1 cmd=28 block=4096 result=0") && m.last_rw_count==1);
+    uint8_t *buf=malloc(128*512),*expect=malloc(24*512);assert(buf && expect);
+    unsigned reads=m.read_commands;
+    assert(!block()->read(block(),8,8,buf) && m.read_commands==reads+1 && m.last_rw_lba==1 && m.last_rw_count==1 && !memcmp(buf,m.image+8*512,8*512));
+    reads=m.read_commands;
+    assert(!block()->read(block(),0,128,buf) && m.read_commands==reads+1 && m.last_rw_count==16 && !memcmp(buf,m.image,128*512));
+    /* Partial head: sectors 3-4 of block 0. Head, whole and tail: 6-17. */
+    reads=m.read_commands;
+    assert(!block()->read(block(),3,2,buf) && m.read_commands==reads+1 && !m.last_rw_lba && !memcmp(buf,m.image+3*512,2*512));
+    reads=m.read_commands;
+    assert(!block()->read(block(),6,12,buf) && m.read_commands==reads+3 && !memcmp(buf,m.image+6*512,12*512));
+    /* One sector inside block 1: READ then WRITE of the block, neighbours kept. */
+    memcpy(expect,m.image+8*512,8*512);memset(buf,0xa5,512);memcpy(expect+512,buf,512);
+    unsigned writes=m.writes;reads=m.read_commands;
+    assert(!block()->write(block(),9,1,buf) && m.writes==writes+1 && m.read_commands==reads+1);
+    assert(m.last_rw[0]==0x2a && m.last_rw_lba==1 && m.last_rw_count==1 && !memcmp(m.image+8*512,expect,8*512));
+    /* Sectors 4-19: block 0 and 2 read-modify-write, block 1 written whole. */
+    for(unsigned i=0;i<16*512;i++) buf[i]=(uint8_t)(i*13+1);
+    memcpy(expect,m.image,24*512);memcpy(expect+4*512,buf,16*512);
+    writes=m.writes;reads=m.read_commands;
+    assert(!block()->write(block(),4,16,buf) && m.writes==writes+3 && m.read_commands==reads+2 && !memcmp(m.image,expect,24*512));
+    /* The read of a read-modify-write fails (MEDIUM ERROR): no write is issued. */
+    m.data_stall=true;writes=m.writes;memcpy(expect,m.image+8*512,8*512);
+    assert(block()->write(block(),9,1,buf)==-FS_EIO && m.writes==writes && !block()->quarantined && s->online);
+    assert(!memcmp(m.image+8*512,expect,8*512) && strstr(records,"command_error addr=1 cmd=28 lba=8 sectors=8 sense=03/11/00"));
+    /* The last block, and the last-sector rule counted in logical blocks:
+     * 16 blocks ending at the end are 8 up to capacity-8, then one each. */
+    reads=m.read_commands;
+    assert(!block()->read(block(),cap-1,1,buf) && m.read_commands==reads+1 && m.last_rw_lba==blocks-1 && !memcmp(buf,m.image+(cap-1)*512,512));
+    reads=m.read_commands;
+    assert(!block()->read(block(),cap-128,128,buf) && m.read_commands==reads+9 && !memcmp(buf,m.image+(cap-128)*512,128*512));
+    writes=m.writes;memset(buf,0x3c,512);
+    assert(!block()->write(block(),cap-2,1,buf) && m.writes==writes+1 && m.last_rw_lba==blocks-1 && m.last_rw_count==1);
+    assert(!memcmp(m.image+(cap-2)*512,buf,512) && block()->read(block(),cap,1,buf)==-FS_EINVAL);
+    free(buf);free(expect);cleanup();
+    /* 1024- and 2048-byte blocks. */
+    for(unsigned size=1024;size<=2048;size*=2) {
+        setup(path,false);m.sector_size=size;attach();uint8_t b[3*512];
+        assert(block()->logical_block_size==size && block()->capacity==m.bytes/512);
+        assert(!block()->read(block(),1,3,b) && !memcmp(b,m.image+512,3*512));
+        memset(b,0x77,512);assert(!block()->write(block(),1,1,b) && !memcmp(m.image+512,b,512));cleanup();
+    }
+    puts("PASS fx-usbstick round 2 4 KiB logical blocks (I1): capacity in 512-byte sectors, whole-block READ/WRITE, partial head/tail bounce reads, read-modify-write writes, failed read issues no write, last block and last-sector rule in logical blocks, 1024/2048");
+}
+
+/* fx-usbstick round 2 (I2): card readers and removable media. */
+static char letter_path[16];
+static const char *on_letter(const char *name) { snprintf(letter_path,sizeof(letter_path),"%c:/%s",'A'+usb_letter(),name); return letter_path; }
+static void read_short(void)
+{
+    struct vfs_table table;assert(usb_letter()>=4 && !vfs_table_init(&storage_get()->vfs,&table,(unsigned)usb_letter()));
+    int fd=vfs_open(&table,on_letter("SHORT.BIN"),VFS_READ,VFS_DENY_NONE,0);assert(fd>=0);
+    uint8_t data[64];size_t got;assert(!vfs_read(&table,fd,data,sizeof(data),&got) && got==sizeof(data));
+    assert(!vfs_close(&table,fd));vfs_table_destroy(&table);
+}
+static volatile bool worker_stop;
+static void *worker_main(void *arg)
+{
+    (void)arg;
+    struct timespec pause={0,500000};
+    while(!worker_stop) { usb_storage_service(&m.h); m.now++; nanosleep(&pause,NULL); }
+    return NULL;
+}
+static void card_reader(void)
+{
+    const char *path=getenv("FAT16");
+    char fat12[512];snprintf(fat12,sizeof(fat12),"%s",path);char *n=strstr(fat12,"fat16");assert(n);memcpy(n,"fat12",5);
+    /* An empty reader binds and publishes an empty letter. */
+    setup(path,false);m.no_medium=true;attach();usb_storage_service(&m.h);
+    struct usb_storage *s=&device()->storage;struct storage *st=storage_get();
+    assert(s->published && s->online && !s->medium_present && s->removable && !block()->capacity && stub_empty_letters==1);
+    assert(strstr(records,"[usb-storage] ready addr=1 sectors=0") && strstr(records,"mode=no_medium") && strstr(records,"volume addr=1 medium=0 letter=empty"));
+    /* mount.c (D2): the reader's letter, no volume, "not ready". */
+    assert(!st->volumes[4].present && st->volumes[4].no_media && vfs_drive_slot(&st->vfs,4)==VFS_SLOT_REMOVABLE);
+    assert(st->volumes[4].part.parent==block() && !st->vfs.volumes[4]);
+    /* Polled every 2 s (systemd events_dfl_poll_msecs); no change is reported. */
+    unsigned tur=m.ready_commands;usb_storage_service(&m.h);assert(m.ready_commands==tur+1);
+    m.now+=1000;usb_storage_service(&m.h);assert(m.ready_commands==tur+1);
+    m.now+=1000;usb_storage_service(&m.h);assert(m.ready_commands==tur+2 && !stub_media_changed_calls);
+    assert(usb_storage_media_poll(block(),1000)==-FS_ENXIO && !stub_media_changed_calls && m.ready_commands==tur+3);
+    /* A card inserted (UNIT ATTENTION 28h, then ready): revalidated, a new
+     * generation, storage_removable_media_changed with its capacity. */
+    uint32_t generation=block()->media_generation;m.no_medium=false;m.ua=true;m.op_count=0;m.now+=2000;
+    usb_storage_service(&m.h);
+    static const uint8_t insert[]={0x00,0x03,0x00,0x00,0x25,0x28,0x1a,0x35};
+    assert(!memcmp(m.ops,insert,sizeof(insert)) && stub_media_changed_calls==1 && stub_media_changed_capacity==m.bytes/512);
+    assert(block()->capacity==m.bytes/512 && block()->media_generation!=generation && stub_media_changed_generation==block()->media_generation);
+    assert(s->medium_present && !s->media_changed && !block()->quarantined && strstr(records,"media_change addr=1 present=1 was_present=0 sense=00/00/00 source=poll"));
+    read_short();
+    assert(!usb_storage_media_poll(block(),1000) && stub_media_changed_calls==1);
+    /* The card removed, reader attached (02/3A): capacity 0, new generation, empty letter. */
+    generation=block()->media_generation;m.no_medium=true;m.now+=1000;usb_storage_service(&m.h);
+    assert(stub_media_changed_calls==2 && !stub_media_changed_capacity && !block()->capacity && block()->media_generation!=generation);
+    assert(!s->medium_present && usb_letter()<0 && !block()->quarantined && s->published);
+    assert(st->volumes[4].no_media && vfs_drive_slot(&st->vfs,4)==VFS_SLOT_REMOVABLE);
+    assert(strstr(records,"media_change addr=1 present=0 was_present=1 sense=02/3a/00 source=poll"));
+    /* Inserted again and found by usb_storage_media_poll (Files' Retry). */
+    m.no_medium=false;m.ua=true;
+    assert(!usb_storage_media_poll(block(),5000) && stub_media_changed_calls==3 && block()->capacity && usb_letter()==4);
+    read_short();
+    /* Swapped while attached: UNIT ATTENTION on the next command, another
+     * medium (the FAT12 image): the READ fails, nothing reaches the medium
+     * until the check, then the new medium is mounted. */
+    int fd=open(fat12,O_RDONLY);assert(fd>=0);struct stat sb;assert(!fstat(fd,&sb));
+    uint8_t *other=mmap(NULL,(size_t)sb.st_size,PROT_READ|PROT_WRITE,MAP_PRIVATE,fd,0);assert(other!=MAP_FAILED);close(fd);
+    assert(!munmap(m.image,m.bytes));m.image=other;m.bytes=(size_t)sb.st_size;m.ua=true;
+    generation=block()->media_generation;uint8_t b[512];unsigned commands=m.commands;hook_arm();
+    assert(block()->read(block(),0,1,b)==-FS_EIO && s->media_changed && !block()->quarantined);
+    assert(block()->read(block(),0,1,b)==-FS_EIO && m.commands==commands+2); /* TUR and its REQUEST SENSE only */
+    assert(strstr(records,"media_change addr=1 cmd=00 sense=06/28/00 source=command"));
+    usb_storage_service(&m.h);
+    /* Two calls in order: the FAT16 volume retired (capacity 0) while
+     * READ/WRITE are refused, then the FAT12 medium mounted; no WRITE
+     * reached the device in between (between_calls). */
+    assert(stub_media_changed_calls==5 && !stub_media_changed_log[3] && stub_media_changed_log[4]==m.bytes/512 && hook_calls==2);
+    assert(block()->capacity==m.bytes/512 && block()->media_generation!=generation && strstr(records,"media_retired addr=1"));
+    stub_media_changed_hook=NULL;
+    assert(usb_letter()==4 && st->volumes[4].fat.type==12);read_short();
+    /* The medium gone under a READ (02/3A on its TEST UNIT READY). */
+    m.no_medium=true;assert(block()->read(block(),0,1,b)==-FS_EIO && s->media_changed);
+    usb_storage_service(&m.h);assert(stub_media_changed_calls==6 && !stub_media_changed_log[5] && !block()->capacity && usb_letter()<0);
+    /* usb_storage_media_poll through a worker task: the request is served
+     * by the worker's turn and the caller waits for it. */
+    m.no_medium=false;m.ua=true;m.h.rh_worker=&m;worker_stop=false;
+    pthread_t worker;assert(!pthread_create(&worker,NULL,worker_main,NULL));
+    int e=usb_storage_media_poll(block(),10000);
+    worker_stop=true;assert(!pthread_join(worker,NULL));
+    assert(!e && stub_media_changed_calls==7 && block()->capacity && s->media_poll_done==s->media_poll_requests);
+    /* Its bound: no worker turn, the caller gives up after timeout_ms. */
+    m.no_medium=true;m.now_step=100;uint64_t begin=m.now;
+    e=usb_storage_media_poll(block(),500);
+    assert(e==-VFS_ETIMEOUT && m.now-begin>=500 && m.now-begin<=1000 && s->media_poll_done!=s->media_poll_requests);
+    m.now_step=0;assert(strstr(records,"media_poll addr=1 result=timeout timeout_ms=500"));
+    /* The pending request is served by the next turn. */
+    m.now+=1000;usb_storage_service(&m.h);
+    assert(s->media_poll_done==s->media_poll_requests && s->media_poll_result==-FS_ENXIO && stub_media_changed_calls==8);
+    m.h.rh_worker=NULL;cleanup();
+    /* A reader unplugged entirely: storage_remove_removable as before. */
+    setup(path,false);m.no_medium=true;attach();usb_storage_service(&m.h);s=&device()->storage;st=storage_get();
+    assert(s->published && st->volumes[4].no_media && vfs_drive_slot(&st->vfs,4)==VFS_SLOT_REMOVABLE);
+    m.connected=false;device()->present=false;usb_storage_detach(device());usb_storage_service(&m.h);
+    assert(!s->published && !st->volumes[4].present && !vfs_drive_slot(&st->vfs,4) && strstr(records,"[usb-storage] detached addr=1"));
+    assert(usb_storage_media_poll(block(),100)==-FS_EIO);cleanup();
+    /* Safely Remove of an empty reader ejects it: no further commands. */
+    setup(path,false);m.no_medium=true;attach();usb_storage_service(&m.h);s=&device()->storage;st=storage_get();
+    commands=m.commands;
+    assert(usb_storage_eject(st,4,block()->media_generation+1)==-FS_EIO && s->online);
+    assert(!usb_storage_eject(st,4,block()->media_generation) && s->ejected && !s->online && !s->published && block()->quarantined);
+    assert(!st->volumes[4].present && !vfs_drive_slot(&st->vfs,4) && st->volumes[4].safely_removed);
+    assert(strstr(records,"safely_removed addr=1 drive=E") && strstr(records,"medium=0") && m.commands==commands);
+    m.now+=5000;usb_storage_service(&m.h);assert(m.commands==commands && usb_storage_media_poll(block(),100)==-FS_EIO);cleanup();
+    /* A fixed medium (RMB=0) keeps the f1-74 rule: a UNIT ATTENTION loses it. */
+    setup(path,false);m.not_removable=true;mount_device();m.ua=true;
+    assert(!device()->storage.removable && block()->read(block(),0,1,b)<0 && block()->quarantined && !strcmp(device()->reason,"media_changed"));
+    usb_storage_service(&m.h);assert(!storage_get()->vfs.volumes[4] && !stub_media_changed_calls);cleanup();
+    /* The old volumes cannot be retired (the storage layer refuses): I/O
+     * stays refused and the next turn retries the whole sequence. */
+    setup(path,false);mount_device();m.ua=true;stub_media_changed_force=-FS_EBUSY;
+    assert(block()->read(block(),0,1,b)==-FS_EIO);usb_storage_service(&m.h);
+    assert(stub_media_changed_calls==1 && !stub_media_changed_log[0] && device()->storage.media_changed && device()->storage.medium_present);
+    commands=m.commands;assert(block()->read(block(),0,1,b)<0 && m.commands==commands);
+    stub_media_changed_force=0;usb_storage_service(&m.h);
+    assert(stub_media_changed_calls==3 && !stub_media_changed_log[1] && stub_media_changed_log[2]==block()->capacity && !device()->storage.media_changed);
+    assert(usb_letter()>=4 && !block()->read(block(),0,1,b));cleanup();
+    /* A storage layer refusal of the new medium is returned to the poller. */
+    setup(path,false);m.no_medium=true;attach();usb_storage_service(&m.h);
+    m.no_medium=false;stub_media_changed_force=-FS_EBUSY;
+    assert(usb_storage_media_poll(block(),1000)==-FS_EBUSY && device()->storage.online && !block()->quarantined);cleanup();
+    puts("PASS fx-usbstick round 2 card reader (I2): empty reader bound with an empty letter, 2 s poll, card inserted/removed/swapped/gone under a READ: new generation, old volumes retired (capacity 0) with I/O refused before revalidation and the mount call, retire refusal retried, usb_storage_media_poll inline, through a worker and its bound, unplug and Safely Remove of an empty reader, fixed media unchanged");
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);
+    setvbuf(stdout,NULL,_IOLBF,0); /* PASS lines survive an abort */
     setenv("FAT16",argv[1],1);
     quirk_table();claim();capacity();residue();mode_sense();sense_and_sectors();
+    block_zero();init_functions();block4k();card_reader();
     puts("PASS USB storage Linux v6.12 behaviour suite (ASan/UBSan)");
     return 0;
 }

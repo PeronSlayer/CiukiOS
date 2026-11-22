@@ -24,14 +24,29 @@ static jmp_buf turn_done[3];
 static bool slow_binding, quiet_irq;
 static uint32_t irq_save(void) { return 0x200; }
 static void irq_restore(uint32_t f) { (void)f; }
-void klog(const char *fmt,...) { (void)fmt; }
+/* fx-usbstick round 2: records kept for the stuck-worker checks. */
+static char records[4096];
+void klog(const char *fmt,...)
+{
+    va_list a;va_start(a,fmt);size_t at=strlen(records);
+    if(at+256<sizeof(records)) { vsnprintf(records+at,sizeof(records)-at,fmt,a);strcat(records,"\n"); }
+    va_end(a);
+}
+static unsigned record_count(const char *prefix)
+{
+    unsigned n=0;
+    for(const char *p=records;(p=strstr(p,prefix));p++) n++;
+    return n;
+}
 struct task *task_create_kernel(const char *n,void (*fn)(void *),void *arg,enum task_prio p)
 {
     assert(created<3 && p==P_DEVICE && fn);
     unsigned i=created++;
-    assert(!strcmp(n,i==2?"usb-hid":"usb-host"));
+    /* fx-usbstick round 2: one worker name per controller's PCI function. */
+    assert(!strcmp(n,i==2?"usb-hid":i==0?"usb-00:1d.0":"usb-00:1d.1"));
     assert(arg==(i<2?&hosts[i]:NULL));
     workers[i].fn=fn;workers[i].arg=arg;workers[i].task.state=T_BLOCKED;
+    snprintf(workers[i].task.name,sizeof(workers[i].task.name),"%s",n);workers[i].task.id=10+i;
     return &workers[i].task;
 }
 void task_start(struct task *t) { assert(t->state==T_BLOCKED);t->state=T_READY;started++; }
@@ -49,6 +64,11 @@ static bool input_pending;
 static struct kwait input_changed;
 static bool hid_pending(void *arg) { (void)arg;return input_pending; }
 void usb_host_quarantine(struct usb_host *h,const char *why) { (void)h;(void)why;assert(0); }
+/* fx-usbstick round 2: worker phases, the stuck-worker check and the hang
+ * reporter are the real usb_core.c functions (extracted with the loops). */
+int ksnprintf(char *b,size_t n,const char *f,...) { va_list a;va_start(a,f);int r=vsnprintf(b,n,f,a);va_end(a);return r; }
+static int (*usb_reporter)(char *,size_t,bool);
+void hangdiag_usb_reporter(int (*r)(char *,size_t,bool)) { usb_reporter=r; }
 /* fx-usbstick: the root-hub poll timer, armed by start_services on the next
  * 250 ms boundary for every controller, re-armed by its callback. */
 static struct { struct ktimer *timer; uint64_t deadline; void *owner; const uint32_t *generation; ktimer_fn fn; } arms[8];
@@ -73,8 +93,10 @@ void usb_hid_service(struct usb_host *h)
 static void dispatch(unsigned i)
 {
     if(g_ticks<workers[i].due) return;
-    current_worker=i;
+    struct task *previous=g_current; /* a nested turn (host 1's bind) returns to its caller */
+    current_worker=i;g_current=&workers[i].task; /* the scheduler's current task */
     if(!setjmp(turn_done[i])) workers[i].fn(workers[i].arg);
+    g_current=previous;
 }
 void usb_step(struct usb_host *h)
 {
@@ -103,6 +125,7 @@ int main(void)
 {
     for(unsigned i=0;i<host_count;i++) {
         hosts[i].ready=true;hosts[i].io.now=worker_now;fs_lock_init(&hosts[i].transfer_lock);
+        hosts[i].pci.dev=0x1d;hosts[i].pci.fn=(uint8_t)i;
     }
     hosts[0].device_count=1;
     hosts[0].devices[0].present=hosts[0].devices[0].configured=true;
@@ -115,6 +138,9 @@ int main(void)
         start_services();assert(created==3 && started==3);dispatch(1);
         assert(scans==2 && polls==(mode==0 ? 125u:mode==1 ? 3u:1u) && g_ticks==500);
         assert(host_turns==(mode==1 ? 4u:2u));
+        /* Between turns each worker sleeps in phase "idle". */
+        assert(hosts[0].worker_phase && !strcmp(hosts[0].worker_phase,"idle"));
+        assert(hosts[1].worker_phase && !strcmp(hosts[1].worker_phase,"idle"));
     }
     /* fx-usbstick: every controller's poll timer is armed on a 250 ms boundary
      * by start_services; a poll that sees a pending root-port change wakes
@@ -136,8 +162,39 @@ int main(void)
     assert(rh_wakes==1 && hosts[0].irq_pending && deadline_task==&workers[0].task && deadline_tick==1250 && workers[0].due==1250);
     hosts[0].rh_generation++;unsigned before=rh_polls;
     arms[0].fn(arms[0].owner,*arms[0].generation-1,0);assert(rh_polls==before); /* stale generation */
+    /* fx-usbstick round 2: a worker that stays in one non-idle phase for
+     * USB_WORKER_STUCK_MS is named by the poll timer once, again every
+     * USB_WORKER_STUCK_REPEAT_MS while it lasts; an idle worker never. The
+     * hang reporter (registered with the hang diagnostics) spells out the
+     * waiting worker and counts the idle ones. */
+    assert(usb_reporter==usb_worker_report);
+    snprintf(hosts[0].owner,sizeof(hosts[0].owner),"usb-1");snprintf(hosts[1].owner,sizeof(hosts[1].owner),"usb-2");
+    hosts[0].rh_generation=1;arms[0].generation=&hosts[0].rh_generation;
+    records[0]=0;g_ticks=100000;
+    hosts[0].worker_phase="idle";hosts[0].worker_since=0;
+    arms[0].fn(arms[0].owner,hosts[0].rh_generation,0);assert(!record_count("[usb] worker stuck"));
+    hosts[0].worker_phase="reservation";hosts[0].worker_since=g_ticks;hosts[0].worker_wait_site=0x1234;
+    hosts[0].worker_stuck_reported=0;hosts[0].busy=true;hosts[0].busy_site=0x5678;
+    hosts[1].worker_phase="idle";hosts[1].busy=false;hosts[1].rh_pending=0;hosts[1].suspended=false;
+    g_ticks+=USB_WORKER_STUCK_MS-1;arms[0].fn(arms[0].owner,hosts[0].rh_generation,0);
+    assert(!record_count("[usb] worker stuck"));
+    g_ticks++;arms[0].fn(arms[0].owner,hosts[0].rh_generation,0);
+    assert(record_count("[usb] worker stuck")==1);
+    assert(strstr(records,"[usb] worker stuck controller=usb-1 task=usb-00:1d.0 id=10 state=") &&
+           strstr(records,"depends_on=none phase=reservation phase_ms=30000 wait_site=00001234 busy=1 busy_site=00005678 ") &&
+           strstr(records," count=1"));
+    g_ticks+=USB_WORKER_STUCK_REPEAT_MS-1;usb_worker_watch(&hosts[0]);assert(record_count("[usb] worker stuck")==1);
+    g_ticks++;usb_worker_watch(&hosts[0]);assert(record_count("[usb] worker stuck")==2 && strstr(records," count=2"));
+    char report[200];
+    int n=usb_reporter(report,sizeof(report),false);
+    assert(n==(int)strlen(report) && n<(int)sizeof(report));
+    assert(!strncmp(report,"usb-1 task=usb-00:1d.0 id=10 ",29) && strstr(report,"phase=reservation ms=150000 wait=00001234 busy=1 site=00005678 susp=0 pend=0; idle=1/2"));
+    char small[24];n=usb_reporter(small,sizeof(small),false);assert(n==(int)strlen(small) && n==23);
+    hosts[0].busy=false;hosts[0].worker_phase="idle";
+    assert(usb_reporter(report,sizeof(report),false)>0 && !strcmp(report,"idle=2/2"));
     for(unsigned i=0;i<host_count;i++) fs_lock_destroy(&hosts[i].transfer_lock);
     puts("USB workers fx-usbstick: root-hub poll timer per controller on 250 ms boundaries, change wakes its worker with a device deadline, quiet poll wakes nobody PASS");
+    puts("USB workers fx-usbstick round 2: per-controller worker names, idle phase between turns, stuck worker named by the poll timer after 30 s (repeat 120 s), hang reporter registered and bounded PASS");
     puts("USB workers: real tasks, 500 ms bind on host 1; host 0 has 2 scan turns + 2 completion turns; bounded 4 ms fallback only without IRQ PASS");
     puts("USB workers idle IRQ host: 4 topology scan deadlines/s, zero periodic HID wakes, zero interrupts PASS");
 }

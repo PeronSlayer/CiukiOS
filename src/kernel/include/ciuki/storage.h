@@ -8,6 +8,20 @@
 
 #define STORAGE_DISKS 16u
 #define STORAGE_NTFS 8u
+/* fx-usbstick round 2 (lead decision 3): quick removal of removable media.
+ * Microsoft FastFAT (Windows-driver-samples filesys/fastfat): a volume on
+ * hot-plug media gets VCB_STATE_FLAG_DEFERRED_FLUSH (strucsup.c
+ * FatInitializeVcb, unless the "Better performance" write-cache override);
+ * every metadata change re-arms its clean-volume timer to 1.5 s (8 s
+ * without the flag) at most once a second (cachesup.c FatSetDirtyBcb);
+ * verfysup.c FatCleanVolumeDpc re-arms 2 s while dirty data remains, else
+ * FatDeferredCleanVolume marks the volume clean (FatMarkVolume
+ * VolumeClean). Here the storage writer's pass (at most 250 ms apart)
+ * writes back a removable volume STORAGE_QUIET_MS after its last observed
+ * change and marks it clean; a busy drive is retried STORAGE_QUIET_RETRY_MS
+ * later. Fixed volumes are never touched. */
+#define STORAGE_QUIET_MS 1500u
+#define STORAGE_QUIET_RETRY_MS 2000u
 struct ata_device;
 struct optical_binding {
     struct ata_device *device;
@@ -43,6 +57,19 @@ struct storage_volume {
      * in this storage_ntfs slot (vfs.ro_volumes[drive] == &rofs->ro, no FAT
      * namespace); present/removable/part identify it as for FAT. */
     struct storage_ntfs *rofs;
+    /* fx-usbstick round 2: quick removal (STORAGE_QUIET_MS below), writer
+     * state under the namespace lock. quiet_seen is the volume's change
+     * signature at the last pass (FAT mutation and publication counters,
+     * fs_ro mutation wrappers), quiet_due when the pending clean may run. */
+    uint64_t quiet_seen;
+    uint32_t quiet_due, quiet_cleans;
+    int quiet_error;
+    bool quiet_armed, quiet_pending;
+    /* fx-usbstick round 2 (I2): a USB card reader owns this letter
+     * (vfs.slot_type[drive] == VFS_SLOT_REMOVABLE, part.parent the reader)
+     * and has no card: present stays false, the letter answers "not ready"
+     * like an empty floppy drive (Windows 98 "removable drive, no media"). */
+    bool no_media;
     /* Selected crash probe only; notification after synchronous completion.
      * No callback in ordinary boot, no controller fault/recovery backdoor. */
     void (*trace)(struct storage_volume *, char action, uint64_t lba, int result);
@@ -178,7 +205,28 @@ int storage_add_floppy(struct storage *, struct blkdev *, unsigned drive);
 int storage_add_removable_bounded(struct storage *, struct blkdev *,
                                   bool (*cancel)(void *), void (*pause)(void *), void *);
 int storage_remove_removable(struct storage *, struct blkdev *, bool surprise);
+/* fx-usbstick round 2 (I2): the medium of a removable device changed (card
+ * reader: card inserted, removed or swapped; the driver already revalidated
+ * the device and set capacity and a new media_generation). Surprise-removes
+ * the device's current volumes, keeps its drive letter, mounts the new medium
+ * onto it when capacity > 0 (AutoPlay, /dev/media, Computer as for a stick
+ * inserted now) and leaves an empty removable letter when capacity == 0
+ * (Windows 98: "removable drive, no media"). Task context, no namespace or
+ * storage lock held; cancel/pause as storage_add_removable_bounded. */
+int storage_removable_media_changed(struct storage *, struct blkdev *,
+                                    bool (*cancel)(void *), void (*pause)(void *), void *);
 int storage_remove_removable_locked(struct storage *, struct blkdev *, bool surprise);
+/* fx-usbstick round 2 (I2): the card reader whose letter d is empty (no
+ * card), or NULL. Namespace lock held; no I/O. usb_storage_eject uses it to
+ * eject an empty reader (Safely Remove), media_dev for Retry. */
+struct blkdev *storage_removable_empty_locked(struct storage *, unsigned drive);
+/* fx-usbstick round 2: quick removal, one storage-writer pass (see
+ * STORAGE_QUIET_MS): each writable removable volume unchanged for
+ * STORAGE_QUIET_MS is written back through the shared cache with the
+ * existing barriers and marked clean (FAT clean-shutdown bits, exFAT
+ * VolumeDirty through fs_ro_sync). Never waits for a busy drive. Returns
+ * the volumes whose clean is still pending. */
+unsigned storage_quiet_service(struct storage *, uint32_t now_ms);
 /* G29: query or exclusively reformat one mounted removable FAT volume.
  * Record is already copied, returns FS errors; physical generation required. */
 struct ciuki_media_format;

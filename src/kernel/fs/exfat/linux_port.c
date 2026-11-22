@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-usbstick: the Linux services under the unmodified Linux v6.12 exFAT
+ * fx-usbstick: the Linux services under the unmodified Linux v6.12.118 exFAT
  * driver (third_party/linux-exfat/fs/exfat) and the port operations of
- * exfat_bridge.h. Semantics follow the Linux v6.12 originals named in each
+ * exfat_bridge.h. Semantics follow the Linux v6.12.118 originals named in each
  * section (fs/buffer.c, fs/mpage.c, fs/inode.c, fs/attr.c, fs/super.c,
  * fs/libfs.c, fs/sync.c, mm/filemap.c, kernel/time); the differences are
  * listed in include/ciuki_exfat_linux.h and build/codex/usbstick-exfat-notes.md.
@@ -533,9 +533,10 @@ int blkdev_issue_flush(struct block_device *b)
 }
 
 /* ---- temporary folios (mm/filemap.c, fs/buffer.c, fs/mpage.c) ----------- */
-/* Zero-filled on every use, so a folio never carries stale bytes. Linux
- * v6.12's exfat_extend_valid_size relies on the gap being zero in the page
- * cache without zeroing it (fixed later in 6.12.y by folio_zero_new_buffers). */
+/* Zero-filled on every use, so a folio never carries stale bytes (Linux
+ * v6.12.118 zeroes new buffers and post-EOF bytes itself: stable commits
+ * "exfat: fix the new buffer was not zeroed before writing" and "exfat: zero
+ * out post-EOF page cache on file extension"; the port keeps zeroing). */
 static struct folio *folio_take(struct exfat_port *p, unsigned slot, pgoff_t index, struct address_space *mapping)
 {
     struct folio *f = &p->folios[slot];
@@ -544,7 +545,9 @@ static struct folio *folio_take(struct exfat_port *p, unsigned slot, pgoff_t ind
     f->index = index; f->mapping = mapping; f->flags = 0; f->nr_bhs = 0;
     return f;
 }
-static void folio_buffers(struct folio *f, struct inode *inode)
+/* fs/buffer.c folio_create_buffers (create_empty_buffers): one buffer per
+ * block, linked through b_this_page; folio_buffers() then finds them. */
+static void folio_create_buffers(struct folio *f, struct inode *inode)
 {
     unsigned bs = 1u << inode->i_blkbits, n = (unsigned)(PAGE_SIZE / bs);
     for (unsigned i = 0; i < n; i++) {
@@ -602,7 +605,7 @@ int block_write_begin(struct address_space *mapping, loff_t pos, unsigned len, s
     struct inode *inode = mapping->host;
     struct exfat_port *p = port_of(inode->i_sb);
     struct folio *f = folio_take(p, 0, (pgoff_t)(pos >> PAGE_SHIFT), mapping);
-    folio_buffers(f, inode);
+    folio_create_buffers(f, inode);
     unsigned bs = 1u << inode->i_blkbits, from = (unsigned)(pos & (PAGE_SIZE - 1)), to = from + len;
     sector_t block = (sector_t)f->index << (PAGE_SHIFT - inode->i_blkbits);
     int err = 0;
@@ -665,7 +668,7 @@ int block_truncate_page(struct address_space *mapping, loff_t from, get_block_t 
     if (!length) return 0;
     length = bs - length;
     struct folio *f = folio_take(p, 0, (pgoff_t)(from >> PAGE_SHIFT), mapping);
-    folio_buffers(f, inode);
+    folio_create_buffers(f, inode);
     struct buffer_head *bh = &f->bhs[offset >> inode->i_blkbits];
     int err = get_block(inode, (sector_t)(from >> inode->i_blkbits), bh, 0);
     if (err || !buffer_mapped(bh)) return err; /* a hole: nothing to do */
@@ -692,6 +695,38 @@ static int read_run(struct exfat_port *p, sector_t phys, unsigned n, char *dst)
 {
     return n ? block_io(p, false, phys, n, dst, false) : 0;
 }
+/* fs/buffer.c block_read_full_folio (Linux v6.12.118): the folio gets its
+ * buffers, get_block maps each unmapped one (exfat_get_block reads and
+ * zero-fills a partially valid block itself through the folio's buffer),
+ * holes and blocks past EOF are zeroed, the rest are read. */
+static int block_read_full_folio(struct folio *folio, get_block_t *get_block)
+{
+    struct inode *inode = folio->mapping->host;
+    unsigned bs = 1u << inode->i_blkbits;
+    sector_t block = (sector_t)folio->index << (PAGE_SHIFT - inode->i_blkbits);
+    sector_t last = (sector_t)((i_size_read(inode) + bs - 1) >> inode->i_blkbits);
+    bool page_error = false;
+    memset(folio->data, 0, PAGE_SIZE);
+    folio_create_buffers(folio, inode);
+    for (unsigned i = 0; i < folio->nr_bhs; i++, block++) {
+        struct buffer_head *bh = &folio->bhs[i];
+        if (buffer_uptodate(bh)) continue;
+        if (!buffer_mapped(bh)) {
+            int err = 0;
+            if (block < last) { err = get_block(inode, block, bh, 0); if (err) page_error = true; }
+            if (!buffer_mapped(bh)) {
+                folio_zero_range(folio, (size_t)i * bs, bs);
+                if (!err) set_buffer_uptodate(bh);
+                continue;
+            }
+            if (buffer_uptodate(bh)) continue; /* get_block read it synchronously */
+        }
+        if (bh_read(bh, 0) < 0) page_error = true;
+    }
+    if (page_error) return -EIO;
+    folio_mark_uptodate(folio);
+    return 0;
+}
 int mpage_read_folio(struct folio *folio, get_block_t *get_block)
 {
     struct inode *inode = folio->mapping->host;
@@ -705,8 +740,12 @@ int mpage_read_folio(struct folio *folio, get_block_t *get_block)
         struct buffer_head bh = { 0 };
         if (block < last) {
             bh.b_size = bs; bh.b_folio = folio; bh.b_data = b; bh.b_bdev = inode->i_sb->s_bdev;
-            int err = get_block(inode, block, &bh, 0);
-            if (err) return err;
+            /* fs/mpage.c do_mpage_readpage: a get_block failure (exfat's
+             * -EAGAIN for a partially valid block of a folio without
+             * buffers, 6.12.y "exfat: fix random stack corruption after
+             * get_block") is "confused": the whole folio is read again by
+             * block_read_full_folio. */
+            if (get_block(inode, block, &bh, 0)) return block_read_full_folio(folio, get_block);
         }
         if (buffer_mapped(&bh) && !buffer_uptodate(&bh)) {
             if (run && phys + run == bh.b_blocknr) { run++; continue; }
@@ -1317,7 +1356,7 @@ int exfat_port_label(struct exfat_port *p, char *out, unsigned capacity)
     return 0;
 }
 /* exFAT specification 7.3: the Volume Label entry (0x83) of the root, a
- * CharacterCount and up to 11 UTF-16 units. Linux v6.12 does not read it. */
+ * CharacterCount and up to 11 UTF-16 units. Linux v6.12.118 does not read it. */
 static void read_label(struct exfat_port *p)
 {
     struct super_block *sb = &p->sb;
@@ -1366,7 +1405,7 @@ int exfat_port_check_boot(const uint8_t *region, unsigned sector_bytes)
     return 0;
 }
 static bool module_ready;
-int exfat_port_mount(void *host, uint64_t sectors, bool read_only, struct exfat_port **out)
+int exfat_port_mount(void *host, uint64_t sectors, unsigned logical_block_size, bool read_only, struct exfat_port **out)
 {
     *out = NULL;
     if (!module_ready) { int e = exfat_lx_module_init(); if (e) return e; module_ready = true; }
@@ -1374,7 +1413,10 @@ int exfat_port_mount(void *host, uint64_t sectors, bool read_only, struct exfat_
     if (!p) return -ENOMEM;
     static dev_t next_dev;
     p->host = host; p->sectors = sectors; p->writable = !read_only; p->next_ino = EXFAT_ROOT_INO + 1;
-    p->bdev.bd_dev = ++next_dev; p->bdev.logical_block_size = SECTOR_SIZE; p->bdev.port = p;
+    if (logical_block_size < SECTOR_SIZE || logical_block_size > PAGE_SIZE || !is_power_of_2(logical_block_size)) {
+        kfree(p); return -EINVAL;
+    }
+    p->bdev.bd_dev = ++next_dev; p->bdev.logical_block_size = logical_block_size; p->bdev.port = p;
     p->sb.s_bdev = &p->bdev;
     INIT_LIST_HEAD(&p->bh_pages);
     INIT_LIST_HEAD(&p->released);
@@ -1383,7 +1425,8 @@ int exfat_port_mount(void *host, uint64_t sectors, bool read_only, struct exfat_
     p->arena = exfat_platform_alloc(RA_PAGES * PAGE_SIZE);
     if (!p->arena) { p->arena_pages = 1; p->arena = exfat_platform_page(); }
     if (!p->arena) { kfree(p); return -ENOMEM; }
-    p->fc.fs_type = registered; p->fc.sb_flags = read_only ? SB_RDONLY : 0; p->fc.bdev = &p->bdev;
+    p->fc.fs_type = registered; p->fc.purpose = FS_CONTEXT_FOR_MOUNT;
+    p->fc.sb_flags = read_only ? SB_RDONLY : 0; p->fc.bdev = &p->bdev;
     int e = registered->init_fs_context(&p->fc);
     if (!e) {
         e = p->fc.ops->get_tree(&p->fc);

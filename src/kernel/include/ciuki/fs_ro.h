@@ -37,8 +37,29 @@
 #include "../../fs/path.h"
 #define FS_RO_DIRECTORY 16u
 #define FS_RO_READONLY 1u
-#define FS_RO_ENTRIES 512u
-#define FS_RO_VIEWS 32u
+/* fx-usbstick round 2: no directory has an entry limit (Windows lists any
+ * size: FastFAT's FatQueryDirectory and Linux readdir read entries from an
+ * offset). A directory view, and a driver's enumeration snapshot, takes
+ * 4 KiB pages as the directory is read, up to fs_ro_page_budget() pages
+ * fixed when its build starts: a quarter of the free physical pages, never
+ * fewer than FS_RO_VIEW_MIN_PAGES. Past that the directory fails with
+ * -FS_ENOMEM, never a truncated listing. A volume keeps at most
+ * FS_RO_VIEW_CACHE views and, beyond its two most recently used ones, about
+ * an eighth of the free pages; the least recently used views are released
+ * first. Views are caches: a rebuilt view has the same order and aliases. */
+#define FS_RO_VIEW_MIN_PAGES 64u
+#define FS_RO_VIEW_CACHE 64u
+static inline uint32_t fs_ro_page_budget(void)
+{
+    uint32_t pages = fs_free_pages() / 4u;
+    return pages > FS_RO_VIEW_MIN_PAGES ? pages : FS_RO_VIEW_MIN_PAGES;
+}
+/* A growable table of zeroed NORMAL-zone pages (views, driver snapshots):
+ * fs_ro_pages_add appends one page (-FS_ENOMEM once count reaches limit or
+ * memory runs out); fs_ro_pages_free returns every page and the spine. */
+struct fs_ro_pages { void **page; uint32_t count, capacity; };
+int fs_ro_pages_add(struct fs_ro_pages *, uint32_t limit);
+void fs_ro_pages_free(struct fs_ro_pages *);
 struct fs_ro_cursor { uint64_t opaque[4]; };
 struct fs_ro_node {
     uint64_t id, parent, size;
@@ -149,6 +170,11 @@ struct fs_ro_volume {
      * cached view clears it (a stale pair could name the wrong directory). */
     struct { uint64_t id, dir; } parent_cache[FS_RO_PARENT_CACHE];
     unsigned parent_next;
+    /* fx-usbstick round 2: mutation wrapper calls that reached the driver,
+     * whatever their result (a failed call may have written). The storage
+     * writer's quick removal (storage.h STORAGE_QUIET_MS) syncs a removable
+     * volume once this count stops changing. Zeroed by fs_ro_mount. */
+    uint64_t mutations;
 };
 extern const struct fs_ro_ops iso9660_ops;
 extern const struct fs_ro_ops ntfs_ops;

@@ -1,4 +1,4 @@
-"""fx-usbstick: the Linux v6.12 exFAT port (build/codex/usbstick-exfat-notes.md).
+"""fx-usbstick: the Linux v6.12.118 exFAT port (build/codex/usbstick-exfat-notes.md).
 
 The upstream files in third_party/linux-exfat (fs/exfat and fs/nls/nls_base.c)
 are compiled unmodified against the Linux service headers of include/

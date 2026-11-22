@@ -112,6 +112,22 @@ def main():
     made.append(("exfat", exf, 2048))
     sf = OUT / "exfat_whole.img"; exfat_part(sf, 128 * 2048, "EXWHOLE")
     made.append(("exfat_whole", sf, 0))
+    # 6. fx-usbstick round 2 quick removal: one MBR stick per writable file
+    # system, partition at LBA 2048 (the test extracts it for fsck.fat,
+    # fsck.exfat, ntfsfix and ntfsinfo).
+    for name, mb, kind, maker in (("quiet_fat32", 72, 0x0C, lambda p, n: fat_part(p, n, 32, "QUIETFAT")),
+                                  ("quiet_exfat", 72, 0x07, lambda p, n: exfat_part(p, n, "QUIETEX")),
+                                  ("quiet_ntfs", 40, 0x07, lambda p, n: ntfs_part(p, n, "QUIETNTFS"))):
+        disk = OUT / f"{name}.img"
+        sparse(disk, mb * MiB)
+        run("sfdisk", "--no-reread", "--no-tell-kernel", "-q", str(disk),
+            input=f"label: dos\nstart=2048, type={kind:x}\n".encode())
+        part = OUT / f"{name}.part"; maker(part, mb * 2048 - 2048); splice(disk, part, 2048)
+        made.append((name, disk, 2048))
+    # 7. fx-usbstick round 2 card reader: a FAT16 card without a partition
+    # table (as cameras format SD cards up to 2 GB) with HELLO.TXT.
+    card = OUT / "card_fat16.img"; fat_part(card, 32 * 2048, 16, "CARD")
+    made.append(("card_fat16", card, 0))
     for name, path, start in made:
         print(f"fixture {name}: {path.name} start={start} bytes={path.stat().st_size}")
     return 0

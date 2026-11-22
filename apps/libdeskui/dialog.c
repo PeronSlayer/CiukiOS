@@ -126,6 +126,13 @@ void du_dialog_tick(struct du_ui *u)
                 place_add(p,label,path,"drive-optical");
                 continue;
             }
+            /* fx-usbstick round 2: a USB card reader without a card. */
+            if (state.type[drive]==CIUKI_MEDIA_USB && !(state.removable_mask&(1u<<drive))) {
+                char label[48],path[16];
+                snprintf(label,sizeof(label),_("Removable Disk (%c:)"),'A'+drive); snprintf(path,sizeof(path),"/mnt/%c",'a'+drive);
+                place_add(p,label,path,"drive-removable-media");
+                continue;
+            }
             if (!(state.removable_mask&(1u<<drive)) ||
                 (state.type[drive]!=CIUKI_MEDIA_USB && state.type[drive]!=CIUKI_MEDIA_OPTICAL)) continue;
             struct ciuki_media_volume v={.version=CIUKI_MEDIA_VERSION,.size=sizeof(v),.drive=drive};
@@ -1152,9 +1159,24 @@ static void sub_message(struct du_ui *u, int icon, const char *fmt, const char *
     sub_open(u, SUB_MESSAGE, text, icon, NULL);
 }
 
+#if defined(__i386__) || defined(DU_NATIVE_MEDIA)
+/* fx-usbstick round 2: the Place of drive is a removable disk (a USB card
+ * reader's empty letter lists as one; a CD-ROM drive reports its discs
+ * itself and is never asked). */
+static int removable_place(const struct du_dialog *d, unsigned drive)
+{
+    char path[16]; snprintf(path, sizeof(path), "/mnt/%c", 'a' + drive);
+    const uint32_t *icon = du_icon_argb(du_icon_name("drive-removable-media"), 16);
+    for (unsigned i = 0; d->places && i < d->places->count; i++)
+        if (!strcmp(d->places->entries[i].path, path)) return icon && d->places->rows[i].icon16 == icon;
+    return 0;
+}
+#endif
 /* fx-emptydrive: a drive letter without a medium (an empty CD-ROM or floppy
  * drive, ENXIO) asks for one, as Windows 98 does. A floppy is read on
- * access first (fx-17b MEDIA_FLOPPY_LOAD: there is no insertion event). */
+ * access first (fx-17b MEDIA_FLOPPY_LOAD: there is no insertion event);
+ * fx-usbstick round 2: so is a card reader's empty letter (the kernel polls
+ * the reader for a card). */
 static int open_folder(struct du_ui *u, const char *path)
 {
     int r = navigate(u, path);
@@ -1162,7 +1184,7 @@ static int open_folder(struct du_ui *u, const char *path)
     unsigned drive = (unsigned)(path[5] - 'a');
 #if defined(__i386__) || defined(DU_NATIVE_MEDIA)
     struct du_dialog *d = &u->dialog;
-    if (drive < 2 && d->places && d->places->fd >= 0) {
+    if ((drive < 2 || (drive >= 3 && removable_place(d, drive))) && d->places && d->places->fd >= 0) {
         struct ciuki_media_remove load = {CIUKI_MEDIA_VERSION, sizeof(load), drive, 0};
         if (!ciuki_devctl(d->places->fd, MEDIA_FLOPPY_LOAD, &load, sizeof(load)) && !(r = navigate(u, path))) return 0;
     }

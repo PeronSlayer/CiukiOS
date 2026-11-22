@@ -1,4 +1,4 @@
-Linux v6.12 exFAT file system driver (fs/exfat), the NLS base conversions (fs/nls/nls_base.c),
+Linux v6.12.118 exFAT file system driver (fs/exfat), the NLS base conversions (fs/nls/nls_base.c),
 include/linux/nls.h and include/uapi/linux/exfat.h, used unmodified by the CiukiOS exFAT port.
 Licensed under the GNU General Public License version 2 (COPYING.GPL-2); the fs/exfat files are
 GPL-2.0-or-later, include/uapi/linux/exfat.h is GPL-2.0 WITH Linux-syscall-note

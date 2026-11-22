@@ -1065,9 +1065,12 @@ PY
 # fx-usbstick: removable media through the production mount path (GPT,
 # MBR above LBA28, NTFS, exFAT when its port is linked); the 140 GiB sparse
 # fixture is removed by the script before the artifact budget below.
-# fx-usbstick: the Linux v6.12 exFAT port behind fs_ro (exfatprogs images,
+# fx-usbstick: the Linux v6.12.118 exFAT port behind fs_ro (exfatprogs images,
 # fsck.exfat -n after every write scenario).
 host_run_group exfat bash tests/host/fs/exfat/run.sh
 host_run_group removable-media bash tests/host/fs/removable_run.sh
+# fx-usbstick round 2: 4 KiB logical-block disks (sfdisk --sector-size 4096
+# tables; FAT, exFAT and NTFS with 4 KiB sectors; Linux refusal rules).
+host_run_group sector4k bash tests/host/fs/sector4k_run.sh
 host_run_group artifacts group_artifacts
 host_summary filesystem

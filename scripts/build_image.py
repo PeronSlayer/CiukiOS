@@ -307,7 +307,7 @@ def desktop_license_payloads():
     sources["/system/licenses/LinuxHID-GPL-2.txt"] = ROOT / "third_party/linux-hid/COPYING.GPL-2"
     sources["/system/licenses/LinuxHID-UPSTREAM.json"] = ROOT / "third_party/linux-hid/UPSTREAM.json"
     sources["/system/licenses/LinuxHID-SHA256SUMS.txt"] = ROOT / "third_party/linux-hid/SHA256SUMS"
-    # fx-usbstick: Linux v6.12 exFAT (fs/exfat, fs/nls/nls_base.c) and the
+    # fx-usbstick: Linux v6.12.118 exFAT (fs/exfat, fs/nls/nls_base.c) and the
     # usb-storage unusual-devices table (unusual_devs.h, usb_usual.h) in the kernel.
     for prefix, folder in (("LinuxExFAT", "linux-exfat"), ("LinuxUSBStorage", "linux-usb-storage")):
         sources[f"/system/licenses/{prefix}-NOTICE.txt"] = ROOT / f"third_party/{folder}/NOTICE.txt"

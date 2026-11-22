@@ -350,6 +350,13 @@ int fat_census_start(struct fat_volume *v); /* read-only volumes: count free spa
  * free so far plus every cluster not yet counted (*known=false). */
 uint32_t fat_free_estimate(const struct fat_volume *v, bool *known);
 int fat_unmount(struct fat_volume *);
+/* fx-usbstick round 2 (fat.c clean-bit code): the quick-removal clean of a
+ * removable writable FAT session, with the drive's writer turn and
+ * reservation held. 1: FAT[1] marked clean, 0: nothing to mark (FAT12,
+ * inherited dirty indication), -FS_EAGAIN: a transaction is in flight,
+ * other negative FS_E*: write-back failed. The next change marks the volume
+ * in use again first. */
+int fat_removable_quiet_clean(struct fat_volume *);
 int fat_commit(struct fat_volume *);
 /* Complete C2/mirror repair, without the logical provider's durable commit. */
 int fat_consistent(struct fat_volume *);

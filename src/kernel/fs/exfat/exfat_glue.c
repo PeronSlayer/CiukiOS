@@ -25,7 +25,7 @@
 
 #define VOLUME_DIRTY 0x0002u      /* VolumeFlags bit 1 (boot sector offset 106) */
 #define METADATA_AHEAD 16u        /* sectors of cache read-ahead per metadata miss */
-#define POOL_PAGES 8u             /* 32 KiB of UTF-8 names per directory snapshot */
+#define OMITTED_DIRS 32u          /* directories whose omitted names were counted */
 
 /* ---- platform services for linux_port.c ---------------------------------- */
 struct exfat_fs;
@@ -50,24 +50,34 @@ void exfat_platform_log(const char *line) { exfat_log("[exfat] %s", line); }
 void exfat_platform_service(void) { fs_service(); }
 void exfat_platform_panic(const char *line) { exfat_log("[exfat] %s", line); fs_panic(line); __builtin_unreachable(); }
 
+/* fx-usbstick round 2: a directory of any size. One snapshot per mount:
+ * exfat_port_list walks the directory once in on-disk order (Linux
+ * exfat_iterate); records and their UTF-8 names go to pages taken as
+ * needed, bounded by fs_ro_page_budget() (fs_ro.h) instead of an entry
+ * count, and given back when the listing reaches its end or fails, when a
+ * mutation makes it stale, at the next snapshot and at unmount. The fs_ro
+ * view reads it once per build. 48 bytes per entry plus its name. */
 struct snap { uint64_t id, size, create_time, access_time, write_time; uint32_t name; uint8_t attr; };
 #define SNAP_PER_PAGE (4096u / (uint32_t)sizeof(struct snap))
-#define SNAP_PAGES ((FS_RO_ENTRIES + SNAP_PER_PAGE - 1u) / SNAP_PER_PAGE)
 struct exfat_fs {
     struct fs_ro_volume *volume;
     struct exfat_port *port;
     /* One directory snapshot, rebuilt at cursor zero (as ntfs_fs.c). */
     uint64_t directory;
     bool valid;
-    uint32_t count, pool_used, omitted;
-    struct snap *snap[SNAP_PAGES];
-    char *pool[POOL_PAGES];
-    /* Directories already counted into volume->names_omitted. */
+    uint32_t count, pool_used, omitted, budget;
+    struct fs_ro_pages snap, pool;
+    /* Directories whose omitted names are counted in volume->names_omitted. */
     uint32_t counted_used;
-    uint64_t counted[FS_RO_VIEWS];
+    uint64_t counted[OMITTED_DIRS];
 };
-static struct snap *SNAP(struct exfat_fs *s, uint32_t i) { return &s->snap[i / SNAP_PER_PAGE][i % SNAP_PER_PAGE]; }
-static char *NAME(struct exfat_fs *s, uint32_t off) { return s->pool[off >> 12] + (off & 4095u); }
+static struct snap *SNAP(struct exfat_fs *s, uint32_t i) { return (struct snap *)s->snap.page[i / SNAP_PER_PAGE] + i % SNAP_PER_PAGE; }
+static char *NAME(struct exfat_fs *s, uint32_t off) { return (char *)s->pool.page[off >> 12] + (off & 4095u); }
+static void snap_release(struct exfat_fs *s)
+{
+    fs_ro_pages_free(&s->snap); fs_ro_pages_free(&s->pool);
+    s->valid = false; s->count = s->pool_used = 0;
+}
 
 int exfat_platform_read(void *host, uint64_t sector, uint32_t count, void *buf, bool metadata)
 {
@@ -139,8 +149,7 @@ static int probe(struct block_cache *cache, struct blkdev *dev, uint64_t start)
 }
 static void release_state(struct exfat_fs *s)
 {
-    for (uint32_t i = 0; i < SNAP_PAGES; i++) fs_page_free(s->snap[i]);
-    for (uint32_t i = 0; i < POOL_PAGES; i++) fs_page_free(s->pool[i]);
+    snap_release(s);
     fs_free(s);
 }
 static void unmount_exfat(struct fs_ro_volume *v)
@@ -163,11 +172,21 @@ static int mount_exfat(struct fs_ro_volume *v)
     uint8_t boot[512];
     int e = cache_read(v->cache, v->dev, v->start, boot);
     if (e) { release_state(s); v->state = 0; return e; }
+    /* fx-usbstick round 2 (I1): a volume sector smaller than the device's
+     * logical block is refused, as Linux v6.12.118 exfat_calibrate_blocksize
+     * ("logical sector size too small for device"); named here so it is not
+     * reported as the I/O error the driver returns for it. */
+    uint32_t lbs = blkdev_logical_block_size(v->dev);
+    unsigned shift = exfat_port_sector_shift(boot); /* 9-12 checked by the driver */
+    if (shift >= 9 && shift <= 12 && (1u << shift) < lbs) {
+        exfat_log("[exfat] mount: sector %u bytes below the device's logical block %u", 1u << shift, (unsigned)lbs);
+        v->diagnostic = "exfat_sector_below_device_block"; release_state(s); v->state = 0; return -FS_EINVAL;
+    }
     bool rw = false;
     if (fs_rd16(boot + 106) & VOLUME_DIRTY) v->ro_reason = "exfat_dirty";
     else if (!blkdev_durable(v->dev)) v->ro_reason = v->dev->write ? "exfat_device_flush_unqualified" : "exfat_device_read_only";
     else rw = true;
-    e = exfat_port_mount(s, v->sectors, !rw, &s->port);
+    e = exfat_port_mount(s, v->sectors, lbs, !rw, &s->port);
     if (e) {
         e = map(e); s->port = 0;
         if (e == -FS_ENOMEM) v->diagnostic = "exfat_workspace";
@@ -229,21 +248,25 @@ static int lookup_exfat(struct fs_ro_volume *v, uint64_t directory, const char *
 static bool counted(struct exfat_fs *s, uint64_t directory)
 {
     for (uint32_t i = 0; i < s->counted_used; i++) if (s->counted[i] == directory) return true;
-    if (s->counted_used < FS_RO_VIEWS) s->counted[s->counted_used++] = directory;
+    if (s->counted_used < OMITTED_DIRS) s->counted[s->counted_used++] = directory;
     return false;
+}
+/* Pages left to table t within the snapshot's budget. */
+static uint32_t room(const struct exfat_fs *s, const struct fs_ro_pages *t)
+{
+    uint32_t held = s->snap.count + s->pool.count;
+    return held >= s->budget ? t->count : t->count + (s->budget - held);
 }
 /* Names the VFS cannot hold (outside the BMP, characters it forbids, trailing
  * dot or space) are omitted and counted once per directory per mount. */
 static int emit(void *ctx, const char *name, const struct exfat_port_node *n)
 {
-    struct exfat_fs *s = ctx; uint16_t units[256]; unsigned length;
+    struct exfat_fs *s = ctx; uint16_t units[256]; unsigned length; int e;
     if (!name || path_validate_name(name, units, &length)) { s->omitted++; return 0; }
     size_t bytes = strlen(name) + 1;
-    if (s->count == FS_RO_ENTRIES) return -FS_ENOSPC;
     if ((s->pool_used & 4095u) + bytes > 4096) s->pool_used = (s->pool_used + 4095u) & ~4095u; /* never straddle pages */
-    if ((s->pool_used >> 12) >= POOL_PAGES) return -FS_ENOSPC;
-    if (!s->pool[s->pool_used >> 12] && !(s->pool[s->pool_used >> 12] = fs_normal_page_alloc())) return -FS_ENOMEM;
-    if (!s->snap[s->count / SNAP_PER_PAGE] && !(s->snap[s->count / SNAP_PER_PAGE] = fs_normal_page_alloc())) return -FS_ENOMEM;
+    if ((s->pool_used >> 12) >= s->pool.count && (e = fs_ro_pages_add(&s->pool, room(s, &s->pool)))) return e;
+    if (s->count / SNAP_PER_PAGE >= s->snap.count && (e = fs_ro_pages_add(&s->snap, room(s, &s->snap)))) return e;
     struct snap *r = SNAP(s, s->count++);
     r->id = n->id; r->size = n->size; r->attr = n->attr;
     r->create_time = n->create_time; r->access_time = n->access_time; r->write_time = n->write_time;
@@ -254,10 +277,10 @@ static int emit(void *ctx, const char *name, const struct exfat_port_node *n)
 static int snapshot(struct fs_ro_volume *v, uint64_t directory)
 {
     struct exfat_fs *s = v->state;
-    s->valid = false; s->count = s->pool_used = s->omitted = 0;
+    snap_release(s); s->omitted = 0; s->budget = fs_ro_page_budget();
     int e = map(exfat_port_list(s->port, directory, emit, s));
-    if (e) return e;
-    if (!counted(s, directory)) v->names_omitted += s->omitted;
+    if (e) { snap_release(s); return e; }
+    if (s->omitted && !counted(s, directory)) v->names_omitted += s->omitted;
     s->directory = directory; s->valid = true;
     return 0;
 }
@@ -268,7 +291,7 @@ static int readdir_exfat(struct fs_ro_volume *v, uint64_t directory, struct fs_r
     if (!index || !s->valid || s->directory != directory) {
         int e = snapshot(v, directory); if (e) return e;
     }
-    if (index >= s->count) { c->opaque[0] = s->count; return -FS_ENOENT; }
+    if (index >= s->count) { c->opaque[0] = s->count; snap_release(s); return -FS_ENOENT; } /* listed: pages back */
     struct snap *r = SNAP(s, (uint32_t)index);
     to_node(v, r->id, directory, r->size, r->attr, r->create_time, r->access_time, r->write_time, out);
     size_t bytes = strlen(NAME(s, r->name)) + 1;
@@ -296,7 +319,7 @@ static struct exfat_fs *rw_state(struct fs_ro_volume *v)
 {
     struct exfat_fs *s = v->state;
     if (!s || !s->port || !v->writable) return 0;
-    s->valid = false; /* the directory snapshot is stale */
+    snap_release(s); /* the directory snapshot is stale */
     return s;
 }
 /* errors=remount-ro: a volume error found by the driver ends writing. */

@@ -18,8 +18,7 @@
 #define ntfs_log klog
 #endif
 
-#define SNAP_RAW (2u * FS_RO_ENTRIES + 2u) /* every entry may carry a DOS alias entry */
-#define SNAP_POOL 32768u                   /* UTF-8 bytes of one directory's names */
+#define OMITTED_DIRS 32u                   /* directories whose omitted names were counted */
 #define NO_NAME UINT32_MAX
 #define METAFILES 24u                      /* MFT records 0-23 are NTFS system files */
 #define READ_CHUNK (1024u * 1024u)         /* ntfs_ro_pread limit */
@@ -40,26 +39,41 @@ struct raw {
  * in 4 KiB pages (NORMAL zone, never ISA DMA memory) or 16 KiB runs, taken on
  * demand and returned at unmount. */
 #define RAW_PER_PAGE (4096u / (uint32_t)sizeof(struct raw))
-#define RAW_PAGES ((SNAP_RAW + RAW_PER_PAGE - 1u) / RAW_PER_PAGE)
-#define POOL_PAGES (SNAP_POOL / 4096u)
 struct ntfs_fs {
     size_t bytes;
     struct ntfs_ro *lib;
     struct fs_ro_volume *volume;
     int io_error;
-    /* Directories already counted into volume->names_omitted. */
+    uint32_t units; /* fx-usbstick r2 (I1): 512-byte units per library sector */
+    /* Directories whose omitted names are counted in volume->names_omitted. */
     uint32_t counted_used;
-    uint64_t counted[FS_RO_VIEWS];
-    /* Snapshot of one directory, rebuilt at cursor zero. */
+    uint64_t counted[OMITTED_DIRS];
+    /* Snapshot of one directory, rebuilt at cursor zero. fx-usbstick round
+     * 2: any size. The index entries (64 bytes each), their UTF-8 names and
+     * the listed order (uint32 per entry) go to pages taken as needed,
+     * bounded by fs_ro_page_budget() (fs_ro.h) instead of an entry count,
+     * and given back when the listing reaches its end or fails, when a
+     * mutation makes it stale, at the next snapshot and at unmount. */
     uint64_t directory;
     bool valid;
-    uint32_t raw_used, order_used, pool_used;
-    uint32_t order[FS_RO_ENTRIES];
-    struct raw *raw[RAW_PAGES];
-    char *pool[POOL_PAGES];
+    uint32_t raw_used, order_used, pool_used, budget;
+    struct fs_ro_pages raw, pool, order;
 };
-static struct raw *RAW(struct ntfs_fs *s, uint32_t i) { return &s->raw[i / RAW_PER_PAGE][i % RAW_PER_PAGE]; }
-static char *NAME(struct ntfs_fs *s, uint32_t off) { return s->pool[off >> 12] + (off & 4095u); }
+static struct raw *RAW(struct ntfs_fs *s, uint32_t i) { return (struct raw *)s->raw.page[i / RAW_PER_PAGE] + i % RAW_PER_PAGE; }
+static char *NAME(struct ntfs_fs *s, uint32_t off) { return (char *)s->pool.page[off >> 12] + (off & 4095u); }
+static uint32_t *ORDER(struct ntfs_fs *s, uint32_t k) { return (uint32_t *)s->order.page[k >> 10] + (k & 1023u); }
+static void snap_release(struct ntfs_fs *s)
+{
+    fs_ro_pages_free(&s->raw); fs_ro_pages_free(&s->pool); fs_ro_pages_free(&s->order);
+    s->valid = false; s->raw_used = s->order_used = s->pool_used = 0;
+}
+/* Pages left to table t within the snapshot's budget (temp: a table that
+ * is not one of the snapshot's own). */
+static uint32_t room(const struct ntfs_fs *s, const struct fs_ro_pages *t, const struct fs_ro_pages *temp)
+{
+    uint32_t held = s->raw.count + s->pool.count + s->order.count + (temp ? temp->count : 0u);
+    return held >= s->budget ? t->count : t->count + (s->budget - held);
+}
 /* Library page source: 4 KiB pages from the NORMAL zone, 16 KiB buffers as
  * short contiguous runs (NORMAL first). */
 static void *pages_alloc(void *ctx, size_t bytes)
@@ -70,12 +84,14 @@ static const struct ntfs_ro_pages library_pages = { pages_alloc, pages_release, 
 
 static uint32_t workspace_offset(void) { return (uint32_t)((sizeof(struct ntfs_fs) + 63u) & ~63u); }
 
-/* Library block callback: whole 512-byte sectors, volume relative. The first
- * device error is remembered so it is reported as the device's error, never
+/* Library block callback: whole sectors of the volume (its BPB bytes per
+ * sector, s->units 512-byte units each), volume relative. The first device
+ * error is remembered so it is reported as the device's error, never
  * mistaken for damaged NTFS metadata. */
 static int lib_read(void *opaque, uint64_t lba, uint32_t count, void *buf)
 {
     struct ntfs_fs *s = opaque; struct fs_ro_volume *v = s->volume; uint8_t *p = buf;
+    lba *= s->units; count *= s->units;
     for (uint32_t i = 0; i < count; i++) {
         int e = cache_read(v->cache, v->dev, v->start + lba + i, p + ((size_t)i << 9));
         if (e) { if (!s->io_error) s->io_error = e; return -1; }
@@ -101,6 +117,7 @@ static int probe(struct block_cache *cache, struct blkdev *dev, uint64_t start)
 static int lib_write(void *opaque, uint64_t lba, uint32_t count, const void *buf)
 {
     struct ntfs_fs *s = opaque; struct fs_ro_volume *v = s->volume; const uint8_t *p = buf;
+    lba *= s->units; count *= s->units;
     for (uint32_t i = 0; i < count; i++) {
         int e = cache_write(v->cache, v->dev, v->start + lba + i, p + ((size_t)i << 9));
         if (e) { if (!s->io_error) s->io_error = e; return -1; }
@@ -116,8 +133,7 @@ static int lib_flush(void *opaque)
 }
 static void release_state(struct ntfs_fs *s)
 {
-    for (uint32_t i = 0; i < RAW_PAGES; i++) fs_page_free(s->raw[i]);
-    for (uint32_t i = 0; i < POOL_PAGES; i++) fs_page_free(s->pool[i]);
+    snap_release(s);
     fs_contig_free(s, s->bytes);
 }
 static void unmount_ntfs(struct fs_ro_volume *v)
@@ -143,16 +159,33 @@ static int mount_ntfs(struct fs_ro_volume *v)
 {
     v->diagnostic = "ntfs_malformed"; v->writable = false; v->ro_reason = 0;
     if (v->dev->sector_size != 512) { v->diagnostic = "ntfs_sector_size"; return -FS_EINVAL; }
+    /* fx-usbstick round 2 (I1): the library works in the volume's own
+     * sectors (BPB bytes per sector, 512 to 4096: ntfs_ro mount_impl), each
+     * s->units 512-byte units of the block cache. As Linux v6.12
+     * fs/ntfs3/super.c ntfs_init_from_boot, a boot sector size different
+     * from the device's logical block is accepted (a warning there) and a
+     * cluster smaller than the device's logical block is refused. */
+    uint8_t bpb[512];
+    int e = cache_read(v->cache, v->dev, v->start, bpb);
+    if (e) return e;
+    uint32_t bps = fs_rd16(bpb + 11);
+    if ((bps != 512 && bps != 1024 && bps != 2048 && bps != 4096) || v->sectors < bps / 512u) {
+        v->diagnostic = "ntfs_sector_size"; return -FS_EINVAL;
+    }
+    if (bpb[13] && bpb[13] < 128 && bps * bpb[13] < blkdev_logical_block_size(v->dev)) {
+        ntfs_log("[ntfs] mount: cluster %u bytes below the device's logical block %u", (unsigned)(bps * bpb[13]),
+                 (unsigned)blkdev_logical_block_size(v->dev));
+        v->diagnostic = "ntfs_cluster_below_device_block"; return -FS_EINVAL;
+    }
     size_t ws = ntfs_ro_core_size(), total = workspace_offset() + ws;
     struct ntfs_fs *s = fs_contig_alloc(total);
     if (!s) { v->diagnostic = "ntfs_workspace"; return -FS_ENOMEM; }
-    s->bytes = total; s->volume = v; v->state = s;
+    s->bytes = total; s->volume = v; v->state = s; s->units = bps / 512u;
     enum ntfs_ro_reason reason = NTFS_RO_INVALID;
     void *workspace = (uint8_t *)s + workspace_offset();
-    int e;
     bool durable = blkdev_durable(v->dev);
     if (durable) {
-        e = ntfs_rw_mount_paged(workspace, ws, &library_pages, lib_read, lib_write, lib_flush, s, 512, v->sectors,
+        e = ntfs_rw_mount_paged(workspace, ws, &library_pages, lib_read, lib_write, lib_flush, s, bps, v->sectors / s->units,
                                 fs_filetime_now(), &s->lib, &reason);
         if (!e) {
             v->writable = true;
@@ -173,7 +206,7 @@ static int mount_ntfs(struct fs_ro_volume *v)
             release_state(s); v->state = 0; return e;
         } else v->ro_reason = "ntfs_rw_refused";
     } else v->ro_reason = v->dev->write ? "ntfs_device_flush_unqualified" : "ntfs_device_read_only";
-    e = ntfs_ro_mount_paged(workspace, ws, &library_pages, lib_read, s, 512, v->sectors, &s->lib, &reason);
+    e = ntfs_ro_mount_paged(workspace, ws, &library_pages, lib_read, s, bps, v->sectors / s->units, &s->lib, &reason);
     if (!e) {
         uint8_t boot[512];
         e=cache_read(v->cache,v->dev,v->start,boot); if (e) return e;
@@ -233,14 +266,14 @@ static int metadata(struct fs_ro_volume *v, uint64_t id, struct fs_ro_node *out)
 
 static int emit_raw(void *opaque, const struct ntfs_ro_entry *e)
 {
-    struct ntfs_fs *s = opaque;
+    struct ntfs_fs *s = opaque; int err;
+    if (!(s->raw_used & 15u)) fs_service(); /* any number of index entries */
     size_t length = strlen(e->name) + 1;
-    if (s->raw_used == SNAP_RAW || length > 4096) return -FS_ENOSPC;
+    if (length > 4096) return -FS_EIO; /* cannot happen: 255 UTF-16 units */
     /* A name never straddles two pool pages. */
     if ((s->pool_used & 4095u) + length > 4096) s->pool_used = (s->pool_used + 4095u) & ~4095u;
-    if ((s->pool_used >> 12) >= POOL_PAGES) return -FS_ENOSPC;
-    if (!s->pool[s->pool_used >> 12] && !(s->pool[s->pool_used >> 12] = fs_normal_page_alloc())) return -FS_ENOMEM;
-    if (!s->raw[s->raw_used / RAW_PER_PAGE] && !(s->raw[s->raw_used / RAW_PER_PAGE] = fs_normal_page_alloc())) return -FS_ENOMEM;
+    if ((s->pool_used >> 12) >= s->pool.count && (err = fs_ro_pages_add(&s->pool, room(s, &s->pool, 0)))) return err;
+    if (s->raw_used / RAW_PER_PAGE >= s->raw.count && (err = fs_ro_pages_add(&s->raw, room(s, &s->raw, 0)))) return err;
     struct raw *r = RAW(s, s->raw_used++);
     memset(r, 0, sizeof(*r));
     r->ref = e->reference; r->size = e->size; r->alias = NO_NAME;
@@ -251,24 +284,55 @@ static int emit_raw(void *opaque, const struct ntfs_ro_entry *e)
 }
 /* Each DOS-namespace index entry is an alias of exactly one long name of the
  * same MFT reference. An orphan is damage; two candidates cannot be told
- * apart from the index alone (hard links in one directory) and fail closed. */
+ * apart from the index alone (hard links in one directory) and fail closed.
+ * fx-usbstick round 2: the long names are counted per reference in a
+ * temporary open-addressing table (load <= 1/2, pages of the snapshot's
+ * budget, released before returning): O(n) instead of the pairwise scan,
+ * with its pairs and its first error in index order. */
+struct pair { uint64_t ref; uint32_t partner, count; };
+#define PAIR_PER_PAGE (4096u / (uint32_t)sizeof(struct pair))
+static struct pair *pair_slot(struct fs_ro_pages *t, uint32_t mask, uint64_t ref)
+{
+    uint32_t h = ((uint32_t)ref ^ (uint32_t)(ref >> 32)) * 0x9e3779b1u; h ^= h >> 15;
+    for (uint32_t i = h & mask;; i = (i + 1u) & mask) {
+        struct pair *p = (struct pair *)t->page[i / PAIR_PER_PAGE] + i % PAIR_PER_PAGE;
+        if (!p->count || p->ref == ref) return p;
+    }
+}
 static int pair_aliases(struct ntfs_fs *s)
 {
+    uint32_t dos = 0, names = 0;
     for (uint32_t i = 0; i < s->raw_used; i++) {
-        if (RAW(s, i)->ns != NS_DOS) continue;
-        uint32_t partner = UINT32_MAX, count = 0;
-        for (uint32_t j = 0; j < s->raw_used; j++)
-            if (j != i && RAW(s, j)->ref == RAW(s, i)->ref && (RAW(s, j)->ns == NS_WIN32 || RAW(s, j)->ns == NS_POSIX)) { partner = j; count++; }
-        if (!count) return -FS_EIO;
-        if (count > 1) return -FS_EOPNOTSUPP;
-        RAW(s, partner)->alias = RAW(s, i)->name; RAW(s, i)->keep = 0;
+        uint8_t ns = RAW(s, i)->ns;
+        dos += ns == NS_DOS; names += ns == NS_WIN32 || ns == NS_POSIX;
     }
-    return 0;
+    if (!dos) return 0;
+    uint32_t slots = 16u; while (slots < 2u * names) slots *= 2u;
+    struct fs_ro_pages table = { 0 }; int e = 0;
+    while (!e && table.count * PAIR_PER_PAGE < slots) e = fs_ro_pages_add(&table, room(s, &table, &table));
+    for (uint32_t j = 0; !e && j < s->raw_used; j++) {
+        if (!(j & 255u)) fs_service();
+        struct raw *r = RAW(s, j);
+        if (r->ns != NS_WIN32 && r->ns != NS_POSIX) continue;
+        struct pair *p = pair_slot(&table, slots - 1u, r->ref);
+        p->ref = r->ref; p->partner = j; p->count++;
+    }
+    for (uint32_t i = 0; !e && i < s->raw_used; i++) {
+        if (!(i & 255u)) fs_service();
+        struct raw *r = RAW(s, i);
+        if (r->ns != NS_DOS) continue;
+        struct pair *p = pair_slot(&table, slots - 1u, r->ref);
+        if (!p->count) e = -FS_EIO;
+        else if (p->count > 1) e = -FS_EOPNOTSUPP;
+        else { RAW(s, p->partner)->alias = r->name; r->keep = 0; }
+    }
+    fs_ro_pages_free(&table);
+    return e;
 }
 static bool counted(struct ntfs_fs *s, uint64_t directory)
 {
     for (uint32_t i = 0; i < s->counted_used; i++) if (s->counted[i] == directory) return true;
-    if (s->counted_used < FS_RO_VIEWS) s->counted[s->counted_used++] = directory;
+    if (s->counted_used < OMITTED_DIRS) s->counted[s->counted_used++] = directory;
     return false;
 }
 /* Names the VFS cannot hold (outside the BMP, characters it forbids, trailing
@@ -281,6 +345,7 @@ static int select_entries(struct ntfs_fs *s, uint64_t directory)
     uint32_t omitted = 0; uint16_t units[256]; unsigned length;
     s->order_used = 0;
     for (uint32_t i = 0; i < s->raw_used; i++) {
+        if (!(i & 15u)) fs_service();
         struct raw *r = RAW(s, i);
         if (!r->keep || (r->ref & UINT64_C(0x0000ffffffffffff)) < METAFILES) continue;
         const char *name = NAME(s, r->name);
@@ -293,10 +358,12 @@ static int select_entries(struct ntfs_fs *s, uint64_t directory)
             r->name = r->alias; r->alias = NO_NAME;
         } else if (have_alias) memcpy(NAME(s, r->alias), alias, strlen(alias) + 1);
         else r->alias = NO_NAME;
-        if (s->order_used == FS_RO_ENTRIES) return -FS_ENOSPC;
-        s->order[s->order_used++] = i;
+        if (s->order_used >> 10 >= s->order.count) {
+            int e = fs_ro_pages_add(&s->order, room(s, &s->order, 0)); if (e) return e;
+        }
+        *ORDER(s, s->order_used++) = i;
     }
-    if (!counted(s, directory)) s->volume->names_omitted += omitted;
+    if (omitted && !counted(s, directory)) s->volume->names_omitted += omitted;
     return 0;
 }
 /* Authoritative sizes come from the node (the index copy may be stale). An
@@ -305,7 +372,8 @@ static int select_entries(struct ntfs_fs *s, uint64_t directory)
 static int resolve_nodes(struct ntfs_fs *s)
 {
     for (uint32_t k = 0; k < s->order_used; k++) {
-        struct raw *r = RAW(s, s->order[k]); struct ntfs_ro_node n;
+        fs_service(); /* one MFT record per entry, any number of entries */
+        struct raw *r = RAW(s, *ORDER(s, k)); struct ntfs_ro_node n;
         s->io_error = 0;
         int e = ntfs_ro_open(s->lib, r->ref, &n);
         if (s->io_error) return result(s, e);
@@ -322,12 +390,12 @@ static int snapshot(struct fs_ro_volume *v, uint64_t directory)
 {
     struct ntfs_fs *s = v->state; struct ntfs_ro_node dir = { .reference = directory, .directory = 1 };
     if (!s) return -FS_EIO;
-    s->valid = false; s->raw_used = s->order_used = s->pool_used = 0; s->io_error = 0;
+    snap_release(s); s->io_error = 0; s->budget = fs_ro_page_budget();
     int e = result(s, ntfs_ro_list(s->lib, &dir, emit_raw, s));
     if (!e) e = pair_aliases(s);
     if (!e) e = select_entries(s, directory);
     if (!e) e = resolve_nodes(s);
-    if (e) return e;
+    if (e) { snap_release(s); return e; }
     s->directory = directory; s->valid = true;
     return 0;
 }
@@ -340,8 +408,8 @@ static int readdir_ntfs(struct fs_ro_volume *v, uint64_t directory, struct fs_ro
     if (!index || !s->valid || s->directory != directory) {
         int e = snapshot(v, directory); if (e) return e;
     }
-    if (index >= s->order_used) { c->opaque[0] = s->order_used; return -FS_ENOENT; }
-    struct raw *r = RAW(s, s->order[index]);
+    if (index >= s->order_used) { c->opaque[0] = s->order_used; snap_release(s); return -FS_ENOENT; } /* listed: pages back */
+    struct raw *r = RAW(s, *ORDER(s, (uint32_t)index));
     fill_mode(out, r->ref, directory, r->size, r->directory, (uint8_t)r->attrs, writable(v));
     out->create_time=r->create_time; out->access_time=r->access_time; out->write_time=r->write_time;
     size_t length = strlen(NAME(s, r->name)) + 1;
@@ -387,7 +455,7 @@ static struct ntfs_fs *rw_state(struct fs_ro_volume *v)
 {
     struct ntfs_fs *s = v->state;
     if (!s || !s->lib || !v->writable) return 0;
-    s->io_error = 0; s->valid = false; /* the directory snapshot is stale */
+    s->io_error = 0; snap_release(s); /* the directory snapshot is stale */
     ntfs_rw_clock(s->lib, fs_filetime_now());
     return s;
 }
@@ -449,6 +517,13 @@ static int times_ntfs(struct fs_ro_volume *v, uint64_t id, uint64_t create, uint
 static int sync_ntfs(struct fs_ro_volume *v)
 {
     struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
+    /* fx-usbstick round 2: removable media (a nonzero media generation;
+     * blkdev.h: zero for fixed disks) are left clean by every sync, so the
+     * storage writer's quick-removal sync makes a pulled stick need no
+     * chkdsk (Linux ntfs_sync_fs). Fixed disks keep the per-file sync: the
+     * flag stays set until unmount, without two more ordered MFT writes and
+     * flushes per FlushFileBuffers/fsync cycle. */
+    if (v->dev->media_generation) return result(s, ntfs_rw_sync_volume(s->lib));
     return result(s, ntfs_rw_sync(s->lib));
 }
 static int free_ntfs(struct fs_ro_volume *v, uint64_t *bytes, uint32_t *cluster)

@@ -21,6 +21,12 @@ bool floppy_drive_present(unsigned drive) __attribute__((weak));
 int floppy_mount(unsigned drive) __attribute__((weak));
 /* fx-21b: absent from storage-only host builds without the USB core. */
 uint32_t usb_unrecognized_devices(void) __attribute__((weak));
+/* fx-usbstick round 2 (I2): Retry on an empty card-reader letter; weak for
+ * the same builds. The bound covers TEST UNIT READY, the revalidation and
+ * the mount of a new card (usb.h); a reader that does not answer by then
+ * reads as "no disk" and the user may retry. */
+#pragma weak usb_storage_media_poll
+#define MEDIA_USB_LOAD_MS 5000u
 static bool floppy_drive(unsigned d) { return d<2 && floppy_drive_present && floppy_drive_present(d); }
 /* f5-12B2: CD audio devctls (MEDIA_CD_*) live in media_cd.c. */
 int media_cd_devctl(struct process *p, struct storage *s, uint32_t op, uint32_t address, uint32_t bytes);
@@ -308,7 +314,23 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         if (bytes!=sizeof(r)) return -EINVAL;
         int e=copy_from_user(&r,address,sizeof(r)); if (e) return e;
         if (r.version!=CIUKI_MEDIA_VERSION) return -EOPNOTSUPP;
-        if (r.size!=sizeof(r) || r.drive>=2 || r.generation) return -EINVAL;
+        if (r.size!=sizeof(r) || r.drive>=26 || r.drive==2 || r.generation) return -EINVAL;
+        if (r.drive>=3) {
+            /* fx-usbstick round 2 (I2): the same Retry on a card reader's
+             * empty letter asks the reader to look for a card now (Linux
+             * sd_check_events: TEST UNIT READY) and waits for its
+             * publication; a card already mounted there answers at once. */
+            if (!s || !s->ready) return -ENODEV;
+            vfs_lock(&s->vfs,0);
+            bool reader=vfs_drive_slot(&s->vfs,r.drive)==VFS_SLOT_REMOVABLE;
+            bool mounted=reader && vfs_drive_present(&s->vfs,r.drive);
+            struct blkdev *dev=reader && !mounted ? storage_removable_empty_locked(s,r.drive) : 0;
+            vfs_unlock(&s->vfs);
+            if (mounted) return 0;
+            if (!dev || !usb_storage_media_poll) return -ENODEV;
+            e=usb_storage_media_poll(dev,MEDIA_USB_LOAD_MS);
+            return !e ? 0 : e==-FS_ENXIO ? -ENXIO : e==-FS_EBUSY ? -EBUSY : px_error(e);
+        }
         if (!floppy_drive(r.drive) || !floppy_mount) return -ENODEV;
         e=floppy_mount(r.drive);
         return !e ? 0 : e==-FS_EBUSY ? -EBUSY : -ENXIO;
@@ -471,6 +493,13 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
                 bool rofs=v->rofs && s->vfs.ro_volumes[d]==&v->rofs->ro; /* fx-usbstick: exFAT/NTFS stick */
                 if (v->present && v->removable && (s->vfs.volumes[d] || v->unformatted || rofs) && !v->part.parent->quarantined) {
                     state.removable_mask|=1u<<d; state.generation[d]=v->part.parent->media_generation;
+                    state.type[d]=CIUKI_MEDIA_USB;
+                } else if (storage_removable_empty_locked(s,d)) {
+                    /* fx-usbstick round 2 (I2): a card reader without a card
+                     * keeps its letter (Windows 98 My Computer), without the
+                     * medium bit, as an empty floppy or CD-ROM drive; the
+                     * generation names the reader for Safely Remove. */
+                    state.generation[d]=v->part.parent->media_generation;
                     state.type[d]=CIUKI_MEDIA_USB;
                 } else if (v->safely_removed && v->part.parent) {
                     state.generation[d]=v->part.parent->media_generation;

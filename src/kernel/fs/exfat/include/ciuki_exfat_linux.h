@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-usbstick: the Linux kernel services that the unmodified Linux v6.12
+ * fx-usbstick: the Linux kernel services that the unmodified Linux v6.12.118
  * exFAT driver (third_party/linux-exfat/fs/exfat) and fs/nls/nls_base.c
  * call. Every <linux/...>, <asm/...> header those files include resolves to
  * a one-line header in this directory that includes this file, except the
  * vendored upstream headers (linux/nls.h, uapi/linux/exfat.h).
  *
  * The implementations live in ../linux_port.c; the semantics are those of
- * the Linux v6.12 originals named next to each group. Differences from
+ * the Linux v6.12.118 originals named next to each group. Differences from
  * Linux, in short (build/codex/usbstick-exfat-notes.md has the full list):
  *  - no page cache and no dcache: a folio is a temporary page owned by one
  *    call (read_folio, write_begin..write_end, block_truncate_page), always
@@ -163,6 +163,7 @@ static inline int PTR_ERR_OR_ZERO(const void *ptr) { return IS_ERR(ptr) ? (int)P
 #define round_down(x, y) ((x) & ~__round_mask(x, y))
 #define ALIGN_DOWN(x, a) ((x) & ~((__typeof__(x))(a) - 1))
 #define ALIGN(x, a) (((x) + ((__typeof__(x))(a) - 1)) & ~((__typeof__(x))(a) - 1))
+#define IS_ALIGNED(x, a) (((x) & ((__typeof__(x))(a) - 1)) == 0)
 #define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
 #define ULONG_MAX_LINUX (~0UL)
 #define U32_MAX ((u32)~0U)
@@ -540,6 +541,8 @@ static inline void folio_zero_segment(struct folio *f, size_t start, size_t end)
 static inline void folio_zero_segments(struct folio *f, size_t s1, size_t e1, size_t s2, size_t e2)
 { folio_zero_segment(f, s1, e1); folio_zero_segment(f, s2, e2); }
 static inline void folio_zero_range(struct folio *f, size_t start, size_t len) { folio_zero_segment(f, start, start + len); }
+/* linux/pagemap.h folio_buffers: the folio's buffer list, NULL without. */
+static inline struct buffer_head *folio_buffers(struct folio *f) { return f->nr_bhs ? &f->bhs[0] : NULL; }
 static inline void folio_set_bh(struct buffer_head *bh, struct folio *folio, unsigned long offset)
 { bh->b_folio = folio; bh->b_data = folio_address(folio) + offset; }
 
@@ -631,6 +634,8 @@ struct inode {
     void *i_private;
 };
 static inline loff_t i_size_read(const struct inode *inode) { return inode->i_size; }
+/* linux/fs.h i_blocksize */
+static inline unsigned int i_blocksize(const struct inode *node) { return 1u << node->i_blkbits; }
 static inline void i_size_write(struct inode *inode, loff_t size) { inode->i_size = size; }
 static inline void set_nlink(struct inode *inode, unsigned int nlink) { inode->i_nlink = nlink; }
 static inline void inc_nlink(struct inode *inode) { inode->i_nlink++; }
@@ -810,12 +815,26 @@ static inline bool iocb_is_dsync(const struct kiocb *iocb) { return (iocb->ki_fl
 struct iov_iter { unsigned char data_source; char *base; size_t count; size_t done; };
 static inline size_t iov_iter_count(const struct iov_iter *i) { return i->count; }
 static inline int iov_iter_rw(const struct iov_iter *i) { return i->data_source ? WRITE : READ; }
+/* lib/iov_iter.c iov_iter_alignment (one kvec segment): address | length. */
+static inline unsigned long iov_iter_alignment(const struct iov_iter *i)
+{ return i->count ? (unsigned long)(uintptr_t)(i->base + i->done) | (unsigned long)i->count : 0; }
 void iov_iter_revert(struct iov_iter *, size_t bytes);
 size_t iov_iter_zero(size_t bytes, struct iov_iter *);
 ssize_t generic_write_checks(struct kiocb *, struct iov_iter *);
 ssize_t __generic_file_write_iter(struct kiocb *, struct iov_iter *);
 ssize_t generic_file_read_iter(struct kiocb *, struct iov_iter *);
 int vfs_fsync_range(struct file *, loff_t start, loff_t end, int datasync);
+/* linux/fs.h generic_write_sync (v6.12.118): a DSYNC/SYNC write is made
+ * durable over the bytes just written. */
+static inline ssize_t generic_write_sync(struct kiocb *iocb, ssize_t count)
+{
+    if (iocb_is_dsync(iocb)) {
+        int ret = vfs_fsync_range(iocb->ki_filp, iocb->ki_pos - count, iocb->ki_pos - 1,
+                                  (iocb->ki_flags & IOCB_SYNC) ? 0 : 1);
+        if (ret) return ret;
+    }
+    return count;
+}
 int __generic_file_fsync(struct file *, loff_t start, loff_t end, int datasync);
 loff_t generic_file_llseek(struct file *, loff_t offset, int whence);
 ssize_t generic_read_dir(struct file *, char *buf, size_t siz, loff_t *ppos);
@@ -946,8 +965,10 @@ struct fs_context_operations {
     int (*get_tree)(struct fs_context *fc);
     int (*reconfigure)(struct fs_context *fc);
 };
+enum fs_context_purpose { FS_CONTEXT_FOR_MOUNT, FS_CONTEXT_FOR_SUBMOUNT, FS_CONTEXT_FOR_RECONFIGURE };
 struct fs_context {
     const struct fs_context_operations *ops;
+    enum fs_context_purpose purpose;
     struct file_system_type *fs_type;
     void *fs_private;
     struct dentry *root;

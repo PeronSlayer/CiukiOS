@@ -1294,3 +1294,42 @@ Host evidence: `tests/host/usb/fx21_test.c` `hotplug_any_time` (production
 UHCI register/schedule model, receiver on port 1, stick inserted/removed on
 port 2 between scans) and `tests/host/usb/workers_test.c` (timer arming and
 wake on the native worker loop). Details: `docs/validation/fx-usbstick.md`.
+
+### Round 2 (2026-11-22): a worker stuck in a wait is named
+
+Lead decision 6 of fx-usbstick: the hot-plug root cause stays open until the
+next trial; the records stay and a topology worker stuck in a wait must be
+named, also by the hang diagnostics (fx-hangdiag2). Source: Linux v6.12
+`kernel/hung_task.c` (`check_hung_uninterruptible_tasks`, "INFO: task %s:%d
+blocked for more than %ld seconds", default timeout 120 s), which observes a
+blocked task from another thread instead of relying on the task itself.
+
+- Each controller's worker is a task named after its PCI function
+  (`usb-00:1d.1`), so `[sched] watchdog ... task=/oldest=` and the hang dump
+  tell the ICH3-M workers apart (formerly all three were `usb-host`).
+- The worker keeps its phase in `struct usb_host` (`worker_phase`,
+  `worker_since`, `worker_wait_site`): `idle` (sleeping between turns),
+  `offline`, `step`, `scan`, `enumerate`, `hub`, `devices`, `storage`
+  (mass-storage service: media checks, publication, mount), `reservation`
+  (waiting in `usb_host_take`/`usb_host_take_until` for a reservation another
+  task holds or for a suspended controller; `worker_wait_site` is the
+  waiting caller). Only the worker's own turns write it.
+- The poll timer (`rh_timer_event`, deferred-work thread) calls
+  `usb_worker_watch`: a worker in one non-idle phase for `USB_WORKER_STUCK_MS`
+  (30 s: above the 20 s bind deadline, below Linux's 120 s) is recorded as
+  `[usb] worker stuck controller= task= id= state= depends_on= phase=
+  phase_ms= wait_site= busy= busy_site= suspended= ready= quarantined=
+  pending= last_scan_ms= count=`, again every `USB_WORKER_STUCK_REPEAT_MS`
+  (120 s) while it lasts. `[usb] roothub stall` also carries `phase=
+  phase_ms= wait_site=`.
+- `usb_worker_report(out, cap, live)` formats the workers that are not idle
+  (busy, waiting, suspended, pending ports) and counts the idle ones, in one
+  line, without locks, allocation or I/O (callable from the PIT interrupt or
+  the NMI). `usb_init` registers it through the weak
+  `hangdiag_usb_reporter()` (same signature as fx-hangdiag2's display
+  reporter); the hang dump prints it as `[hangdiag] usb <report>` once the
+  two branches are integrated (the hook lives in fx-hangdiag2's
+  `hangdiag.c`).
+
+Host evidence: `tests/host/usb/workers_test.c` (real `usb_core.c` worker
+loop, phase, watch and report functions).

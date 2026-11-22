@@ -24,6 +24,13 @@
 #define USB_IRQ_GRACE_MS 2u /* exceeds EHCI's configured 1 ms ITC */
 #define USB_RH_POLL_MS 250u   /* fx-usbstick: Linux hcd.c rh_timer period (HZ/4) */
 #define USB_RH_STALL_MS 2000u /* a pending root-port change unserviced this long is recorded */
+/* fx-usbstick round 2: a topology worker that stays in one non-idle phase
+ * this long is named by `[usb] worker stuck` (repeated every
+ * USB_WORKER_STUCK_REPEAT_MS while it lasts). Longer than the 20 s bind
+ * deadline (USB_BIND_TIMEOUT_MS), shorter than Linux's 120 s hung-task
+ * timeout (kernel/hung_task.c CONFIG_DEFAULT_HUNG_TASK_TIMEOUT). */
+#define USB_WORKER_STUCK_MS 30000u
+#define USB_WORKER_STUCK_REPEAT_MS 120000u
 #define USB_HID_TRACE_LIMIT 16u
 #define USB_PORT_ACTION_TRACE_LIMIT 32u
 #define USB_BULK_TIMEOUT_MS 10000u
@@ -249,6 +256,24 @@ struct usb_storage {
     uint8_t subclass, protocol, max_lun, scsi_level, cbw_length;
     uint32_t csw_signature;
     bool use_16_for_rw, read10_worked, read10_redo;
+    /* fx-usbstick round 2: Linux v6.12 sd medium state (drivers/scsi/sd.c,
+     * scsi_lib.c). removable: sdev->removable (INQUIRY RMB), also set by a
+     * MEDIUM NOT PRESENT answer; medium_present: sdkp->media_present;
+     * media_changed: sdev->changed (a UNIT ATTENTION, or MEDIUM NOT PRESENT,
+     * on a published removable medium: READ/WRITE are refused until the
+     * worker's medium check revalidated it, sd_setup_read_write_cmnd);
+     * revalidating: that sd_revalidate_disk is running under a bind-like
+     * deadline. bounce: one logical block (bounce_bytes) for the partial
+     * blocks of a medium whose logical block exceeds 512 bytes (I1),
+     * allocated once and kept with the record. media_poll_*: the
+     * usb_storage_media_poll handshake with the worker, under
+     * requests.lock (requested and completed sequence, the last result);
+     * media_changes: storage_removable_media_changed calls made. */
+    bool removable, medium_present, media_changed, revalidating;
+    uint8_t *bounce;
+    uint32_t bounce_bytes;
+    uint32_t media_poll_requests, media_poll_done, media_changes;
+    int media_poll_result;
 };
 /* fx-usbstick: Linux SCSI levels (include/scsi/scsi.h) used by usb-storage. */
 #define USB_SCSI_LEVEL_SPC_2 5u
@@ -379,6 +404,18 @@ struct usb_host {
     bool rh_stall_reported;
     void *rh_worker;                  /* struct task * of the topology worker */
     uintptr_t busy_site;              /* return address of the reservation's taker */
+    /* fx-usbstick round 2: what the topology worker is doing, so a worker
+     * stuck in a wait is named: usb_worker_watch (`[usb] worker stuck`,
+     * from the poll timer, as Linux v6.12 kernel/hung_task.c names a task
+     * blocked too long), the roothub stall record and usb_worker_report
+     * (the hang diagnostics' dump). Written by the worker only (its own
+     * turns; any caller when no worker exists: host harnesses), read
+     * without locks: plain words, a static phase string. */
+    const char *worker_phase;         /* NULL before the first turn */
+    uint64_t worker_since;            /* ms when the phase began */
+    uintptr_t worker_wait_site;       /* caller waiting for the reservation, 0 otherwise */
+    uint64_t worker_stuck_reported;   /* ms of the last stuck record of this phase */
+    unsigned worker_stuck_records;
     fs_lock transfer_lock; /* short DMA/state mutex; always free across sleeps */
     struct usb_device devices[USB_DEVICE_MAX];
 };
@@ -473,6 +510,19 @@ void usb_step(struct usb_host *);
  * fixtures call it directly). True while a root-port change waits for the
  * topology worker, which the caller then wakes. Reads PORTSC only. */
 bool usb_rh_poll(struct usb_host *);
+/* fx-usbstick round 2: called by the poll timer with the poll; records a
+ * worker stuck in one phase (see USB_WORKER_STUCK_MS). */
+void usb_worker_watch(struct usb_host *);
+/* One line per controller worker (task, phase and its age, the wait site,
+ * the reservation and its taker, pending root ports), for the hang
+ * diagnostics' dump: no lock, no allocation, no I/O, callable with
+ * interrupts off. Returns the length written (snprintf rules). `live` is
+ * the hang reporter signature's flag; nothing here reads hardware. */
+int usb_worker_report(char *out, size_t cap, bool live);
+/* fx-hangdiag2 registration, same signature as its display reporter
+ * (hd_display_report). Weak: usb_init registers only when the image has the
+ * hang diagnostics; their dump then prints `[hangdiag] usb <report>`. */
+void hangdiag_usb_reporter(int (*)(char *, size_t, bool)) __attribute__((weak));
 void usb_host_take(struct usb_host *); /* reserves serialized general/BOT slot */
 bool usb_host_take_until(struct usb_host *, uint64_t deadline);
 void usb_host_drop(struct usb_host *);
@@ -508,6 +558,12 @@ void usb_storage_detach(struct usb_device *); /* host lock held, no namespace I/
 struct storage;
 int usb_storage_eject(struct storage *, unsigned drive, uint32_t generation);
 void usb_storage_service(struct usb_host *); /* host lock NOT held */
+/* fx-usbstick round 2 (I2): ask the worker of dev's USB reader to poll its
+ * medium now (TEST UNIT READY, Linux sd_check_events) and wait, bounded by
+ * timeout_ms, until that poll and any storage_removable_media_changed call
+ * it made completed. Task context, no VFS/storage lock held. 0: a medium is
+ * present and published; -FS_ENXIO: no medium; another negative FS_E*. */
+int usb_storage_media_poll(struct blkdev *, uint32_t timeout_ms);
 bool usb_mouse_wheel_layout(const uint8_t *, unsigned);
 bool usb_mouse_parse(struct usb_hid *, const uint8_t *, unsigned);
 /* 1 mouse report, 0 unrelated ID, negative malformed report. No state/log I/O. */

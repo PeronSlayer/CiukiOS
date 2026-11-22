@@ -677,6 +677,11 @@ msgid "Compact Disc (%s)"
 msgstr "Compact disc (%s)"
 
 #: apps/files/app.c
+#, c-format
+msgid "Removable Disk (%s)"
+msgstr "Disco rimovibile (%s)"
+
+#: apps/files/app.c
 msgid "(unknown)"
 msgstr "(sconosciuta)"
 

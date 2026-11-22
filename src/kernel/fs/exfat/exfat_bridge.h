@@ -1,6 +1,6 @@
 /* fx-usbstick: the seam between the CiukiOS fs_ro adapter (exfat_glue.c) and
  * the Linux side of the exFAT port (linux_port.c over the unmodified Linux
- * v6.12 fs/exfat in third_party/linux-exfat).
+ * v6.12.118 fs/exfat in third_party/linux-exfat).
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * Plain C only: the Linux side cannot see CiukiOS headers (fs_port.h pulls
@@ -59,7 +59,11 @@ void exfat_platform_panic(const char *line) __attribute__((noreturn));
 int exfat_port_check_boot(const uint8_t *region, unsigned sector_bytes);
 /* The BytesPerSectorShift of a boot sector that passed the first checks. */
 unsigned exfat_port_sector_shift(const uint8_t *boot);
-int exfat_port_mount(void *host, uint64_t sectors, bool read_only, struct exfat_port **out);
+/* logical_block_size: the device's logical block in bytes (512 to 4096,
+ * fx-usbstick round 2 I1), Linux bdev_logical_block_size: the driver's
+ * sb_min_blocksize starts from it and exfat_calibrate_blocksize refuses a
+ * volume whose sector is smaller. */
+int exfat_port_mount(void *host, uint64_t sectors, unsigned logical_block_size, bool read_only, struct exfat_port **out);
 void exfat_port_unmount(struct exfat_port *);
 bool exfat_port_read_only(struct exfat_port *);  /* mounted or since remounted read-only */
 uint32_t exfat_port_serial(struct exfat_port *);

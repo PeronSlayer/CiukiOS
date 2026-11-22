@@ -12,6 +12,12 @@
  * Resource Kit, ch. 10, "Assigning Drive Letters for Removable Media"). */
 #define VFS_SLOT_FLOPPY 1u
 #define VFS_SLOT_OPTICAL 2u
+/* fx-usbstick round 2 (I2): the empty letter of a USB card reader
+ * (storage_volume.no_media). Unlike the two above it is cleared when the
+ * reader is unplugged or safely removed. Every reader of vfs.slot_type
+ * treats it as "a removable drive without a medium": ENXIO, GetDriveType
+ * DRIVE_REMOVABLE. */
+#define VFS_SLOT_REMOVABLE 3u
 #include <ciuki/fs_ro.h>
 #define VFS_NODES 64u
 #define VFS_DESCRIPTIONS 128u
@@ -336,7 +342,7 @@ struct vfs {
     unsigned default_drive; /* operation's legacy path-resolution snapshot */
     struct fat_volume *volumes[26];
     uint32_t drive_flags[26];
-    uint8_t slot_type[26]; /* VFS_SLOT_*, namespace lock; set once, never cleared */
+    uint8_t slot_type[26]; /* VFS_SLOT_*, namespace lock; floppy/optical set once, VFS_SLOT_REMOVABLE cleared with its reader */
     struct fs_ro_volume *ro_volumes[26];
     uint32_t generation[26];
     struct vfs_node nodes[VFS_NODES];

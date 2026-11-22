@@ -32,6 +32,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-unused-function \
     "$root/src/kernel/fs/fat.c" "$root/src/kernel/fs/vfs.c" \
     "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" \
     "$root/src/kernel/drivers/blkpart.c" "$root/src/kernel/fs/mount.c" \
+    "$root/tests/host/usb/media_changed_stub.c" \
+    -Wl,--wrap=storage_removable_media_changed,--wrap=storage_add_removable_bounded \
     -o "$out/ehci_storage_test"
 "$out/ehci_storage_test" "$root/build/host/fs/fat16.img" || status=$?
 exit "$status"

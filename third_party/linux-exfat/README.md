@@ -1,7 +1,9 @@
 # Linux exFAT driver for CiukiOS
 
-These files come from Linux **v6.12** (the version the tree pins for its other
-Linux code, the HID core in `third_party/linux-hid`):
+These files come from Linux **v6.12.118**, the newest tag of the v6.12.y
+stable branch on 2026-11-22 (the tree pins v6.12 for its other Linux code,
+the HID core in `third_party/linux-hid`; the exFAT driver follows the stable
+branch for its fixes on damaged media, fx-usbstick round 2):
 
 - `fs/exfat/`: the whole exFAT driver: `super.c` (mount, VolumeDirty, statfs,
   sync), `inode.c` (inodes, block mapping, address space operations),
@@ -18,8 +20,8 @@ Linux code, the HID core in `third_party/linux-hid`):
   `exfat_fs.h` includes.
 
 `SHA256SUMS` and `UPSTREAM.json` record the original bytes, fetched from
-git.kernel.org (tag v6.12) and checked byte for byte against the GitHub
-mirror. **No upstream file is modified.** They compile against the Linux
+git.kernel.org stable (tag v6.12.118) and checked byte for byte against the
+GitHub mirror (gregkh/linux). **No upstream file is modified.** They compile against the Linux
 service headers in `src/kernel/fs/exfat/include/` (`ciuki_exfat_linux.h`);
 the services are `src/kernel/fs/exfat/linux_port.c` and the fs_ro adapter is
 `src/kernel/fs/exfat/exfat_glue.c` (`exfat_ops`). `src/kernel/fs/exfat/build.py`
@@ -31,11 +33,14 @@ fx-usbstick exFAT notes.
 options (the defaults are used: `iocharset=utf8`, `errors=remount-ro`), the
 Linux page cache and dcache (the port has neither; see the shim header).
 
-**Later upstream fixes:** the linux-6.12.y stable branch carries fixes to
-`balloc.c`, `dir.c`, `fatent.c`, `file.c`, `inode.c`, `namei.c`, `nls.c` and
-`super.c` (bitmap range validation, double-free detection, the zeroing of
-`exfat_extend_valid_size`). They are not taken here; the port zero-fills
-every temporary folio, which covers the last one.
+**Stable fixes included:** the 41 v6.12.y commits since v6.12 that touch
+these files (listed in the fx-usbstick round-2 report): bitmap range
+validation of the allocation bitmap, cluster-chain loop checks, the infinite
+loops of `exfat_readdir`, `__exfat_free_cluster` and
+`exfat_find_last_cluster`, out-of-bounds and uninitialised directory-entry
+reads, the double free in `delayed_free`, the damaged up-case table, the
+zeroing of new buffers and of post-EOF data on extension, rename/move entry
+ordering and checksums, and the UTF-16/UTF-8 conversions of `nls_base.c`.
 
 **Host gate:** `nice -n 19 bash tests/host/fs/exfat/run.sh` (exfatprogs
 images, `fsck.exfat -n` after every write scenario).

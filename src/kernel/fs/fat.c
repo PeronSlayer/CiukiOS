@@ -437,12 +437,14 @@ static int logical_hold(struct fat_volume *,unsigned *,unsigned);
 static void logical_retire(struct fat_volume *,unsigned *,unsigned);
 static int finish_delete(struct fat_volume *);
 static int finish_mirrors(struct fat_volume *v);
+static int quiet_redirty(struct fat_volume *v);
 static int writable(struct fat_volume *v) {
     if (v->layout_recovery || v->layout_probe_pending) return -FS_EUCLEAN;
     int e=v->dev->logical ? 0 : cache_error(v->cache,v->dev); if (e) return write_error(v,e);
     if (!v->mounted || v->readonly) return -FS_EROFS;
     if (!v->dev->write) return write_error(v,-FS_EROFS);
     if (!blkdev_durable(v->dev)) return write_error(v,-FS_EIO);
+    if ((e=quiet_redirty(v))) return e; /* fx-usbstick round 2: in use again before any change */
     e=finish_mirrors(v); return e ? e : finish_delete(v);
 }
 static int barrier(struct fat_volume *v);
@@ -714,6 +716,49 @@ static int set_clean(struct fat_volume *v, bool clean) {
         int e=set_clean_copy(v,f,clean); if (e) return e;
     }
     return 0;
+}
+/* fx-usbstick round 2: quick removal of removable media (storage.h
+ * STORAGE_QUIET_MS). Microsoft FastFAT, Windows-driver-samples
+ * filesys/fastfat: cachesup.c FatSetDirtyBcb marks the volume dirty
+ * (FatMarkVolume VolumeDirty) before the first metadata change after
+ * verfysup.c FatDeferredCleanVolume marked it clean, and re-arms the clean
+ * timer; FAT12 has no such bit. Here a removable writable session (Windows
+ * 98 VFAT model, fat_enable_write_removable) whose FAT[1] reads clean was
+ * cleaned by fat_removable_quiet_clean: the in-use mark goes back, durable
+ * (set_clean's per-copy barriers; inside a transaction, its own durable
+ * publication), before this change writes anything. A session keeping an
+ * inherited dirty indication (dirty_preserved, FastFAT
+ * VCB_STATE_FLAG_MOUNTED_DIRTY) is never cleaned. Data-only transactions
+ * change no metadata (FastFAT dirties on metadata pins only). The check is
+ * one cached FAT[1] read per change on removable media only. */
+static uint32_t flags_entry(struct fat_volume *v, int *error) {
+    uint8_t b[4]; unsigned n=v->type/8;
+    *error=fat_bytes(v,0,offset(v,1),b,n,false);
+    return n==4 ? fs_rd32(b) : fs_rd16(b);
+}
+static int quiet_redirty(struct fat_volume *v) {
+    if (!v->removable_trusted || v->dirty_preserved || !cleanbit(v) || v->dev->logical || v->preparing) return 0;
+    if (v->transaction && v->transaction->data_only) return 0;
+    int e; uint32_t x=flags_entry(v,&e);
+    if (e) return write_error(v,e);
+    return x&cleanbit(v) ? set_clean(v,false) : 0;
+}
+/* The storage writer's FatDeferredCleanVolume, called with the drive's
+ * writer turn and reservation held (storage_quiet_service). Everything
+ * accepted is made durable first (fat_consistent: the FAT_TX_COMMIT
+ * barrier, cache write-back and device flush), then FAT[1] gets its
+ * clean-shutdown bit in every copy (set_clean, as fat_unmount's). A
+ * transaction or an interrupted mirror/deletion still in flight postpones
+ * it (-FS_EAGAIN). Returns 1 when FAT[1] was marked clean, else 0. */
+int fat_removable_quiet_clean(struct fat_volume *v) {
+    if (!v || !v->mounted || v->readonly || !v->writable_session || !v->removable_trusted || v->dev->logical) return -FS_EINVAL;
+    if (v->transaction || v->transactions || v->mirror_pending || v->deletion || v->reclaim_shrink || v->link_shrink) return -FS_EAGAIN;
+    int e=fat_consistent(v); if (e) return e;
+    if (v->dirty_preserved || !cleanbit(v)) return 0;
+    uint32_t x=flags_entry(v,&e);
+    if (e) return write_error(v,e);
+    if (x&cleanbit(v)) return 0;
+    return (e=set_clean(v,true)) ? e : 1;
 }
 static uint32_t cluster_sector(struct fat_volume *v, uint32_t c) { return v->data_sector+(c-2)*v->spc; }
 /* fx-q3io: a chain walk decodes every link that lies in the FAT sector it
@@ -2873,17 +2918,28 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
     v->preparing=preparing; v->prepare_cache=private;
     if (!dev || dev->sector_size!=512 || !sectors || start>=dev->capacity || sectors>dev->capacity-start) return reject(v,"device/partition bounds");
     uint8_t b[512], other[512]; int e=readsec(v,0,b); if (e) return e;
-    if (fs_rd16(b+510)!=0xaa55 || fs_rd16(b+11)!=512) return reject(v,"BPB signature/sector size");
+    /* fx-usbstick round 2 (I1): logical sectors of 512 to 4096 bytes, as
+     * Linux v6.12 fs/fat/inode.c fat_fill_super (fat_read_bpb: a power of
+     * two from 512 to 4096; "logical sector size too small for device" below
+     * the device's logical block). The BPB counts logical sectors; the
+     * volume is kept in 512-byte units (the block cache's), so every BPB
+     * extent is scaled by bps/512 once here, and a cluster stays at most
+     * 64 KiB (128 units, Microsoft FAT specification BPB_SecPerClus). */
+    uint32_t bps=fs_rd16(b+11);
+    if (fs_rd16(b+510)!=0xaa55 || (bps!=512 && bps!=1024 && bps!=2048 && bps!=4096)) return reject(v,"BPB signature/sector size");
+    if (bps<blkdev_logical_block_size(dev)) return reject(v,"BPB sector size below the device's logical block");
+    uint32_t k=bps/512;
     if (b[0]!=0xe9 && !(b[0]==0xeb && b[2]==0x90)) mount_notice(v,"boot_jump",b[0]);
     v->spc=b[13]; v->reserved=fs_rd16(b+14); v->fats=b[16]; v->root_entries=fs_rd16(b+17); v->media=b[21];
     uint32_t total=fs_rd16(b+19); if (!total) total=fs_rd32(b+32);
     uint32_t fat16=fs_rd16(b+22); v->fat_sectors=fat16 ? fat16 : fs_rd32(b+36);
-    if (!v->spc || (v->spc&(v->spc-1)) || v->spc>128 || !v->reserved || !v->fats || v->fats>2 || !v->fat_sectors || !total || total>sectors || (v->media!=0xf0 && v->media<0xf8)) return reject(v,"BPB geometry");
-    uint64_t roots=((uint64_t)v->root_entries*32+511)/512;
+    if (!v->spc || (v->spc&(v->spc-1)) || v->spc>128/k || !v->reserved || !v->fats || v->fats>2 || !v->fat_sectors || !total || (uint64_t)total*k>sectors || (v->media!=0xf0 && v->media<0xf8)) return reject(v,"BPB geometry");
+    uint64_t roots=((uint64_t)v->root_entries*32+bps-1)/bps;
     uint64_t data=(uint64_t)v->reserved+(uint64_t)v->fats*v->fat_sectors+roots;
     if (data>=total) return reject(v,"BPB extent overflow");
-    v->sectors=total; v->root_sector=v->reserved+v->fats*v->fat_sectors; v->data_sector=(uint32_t)data;
-    v->clusters=(total-v->data_sector)/v->spc;
+    v->spc=(uint8_t)(v->spc*k); v->reserved*=k; v->fat_sectors*=k; data*=k;
+    v->sectors=(uint64_t)total*k; v->root_sector=v->reserved+v->fats*v->fat_sectors; v->data_sector=(uint32_t)data;
+    v->clusters=(uint32_t)((v->sectors-v->data_sector)/v->spc);
     v->type=v->clusters<4085 ? 12 : v->clusters<65525 ? 16 : 32;
     unsigned ext=v->type==32 ? 64 : 36;
     if (b[ext+2]==0x29) {
@@ -2902,6 +2958,12 @@ static int mount_volume(struct fat_volume *v, struct block_cache *cache, struct 
         v->ro_reasons|=FAT_RO_DMF;
     if (v->type==32) {
         v->root=fs_rd32(b+44); v->fsinfo=fs_rd16(b+48); v->backup=fs_rd16(b+50);
+        /* Logical sector numbers in 512-byte units (FSInfo's signatures
+         * and counts are in the first 512 bytes of its sector). */
+        if (k>1) {
+            v->fsinfo=(uint16_t)((uint32_t)v->fsinfo*k>0xffffu ? 0xffffu : v->fsinfo*k);
+            if (v->backup!=0xffff) v->backup=(uint16_t)((uint32_t)v->backup*k>0xfffeu ? 0xffffu : v->backup*k);
+        }
         uint16_t flags=fs_rd16(b+40);
         if (!valid(v,v->root)) return reject(v,"FAT32 root geometry");
         if (fs_rd16(b+42)) mount_notice(v,"version",fs_rd16(b+42));

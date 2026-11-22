@@ -27,4 +27,12 @@ nice -n 19 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefi
     -I "$root/src/kernel/include" -I "$root/src/kernel/fs" \
     "${sources[@]}" "${extra[@]}" "$root/tests/host/fs/test_removable_media.c" -o "$out/test_removable_media"
 "$out/test_removable_media" "$out/removable"
+# fx-usbstick round 2: quick removal (fsck.fat/fsck.exfat/ntfsfix/ntfsinfo on
+# the pulled sticks) and card readers without a card.
+nice -n 19 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread "${defines[@]}" \
+    -I "$root/src/kernel/include" -I "$root/src/kernel/fs" \
+    "${sources[@]}" "${extra[@]}" "$root/tests/host/fs/removable_r2_test.c" -o "$out/removable_r2_test"
+"$out/removable_r2_test" "$out/removable"
 rm -rf "$out/removable"

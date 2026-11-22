@@ -135,16 +135,13 @@ UPSTREAM.json, SHA256SUMS; the image ships the notices like LinuxHID's).
 | REQUEST SENSE | 18 bytes, fixed format | 18 or 96 bytes (SANE/BAD_SENSE), descriptor-format sense |
 | Transfer size | 128 sectors | MAX_SECTORS_64 / MAX_SECTORS_MIN honoured |
 
-Not ported (recorded): logical blocks other than 512 bytes (refused with a
-record; CiukiOS block devices are 512-byte), card readers without a medium
-(bind fails with `no_medium`; Linux keeps a zero-capacity disk, Windows 98
-shows the letter), subdriver init functions of 86 table entries (mode
-switches, eUSCSI; the entry still binds, the init is recorded), interface
+Round 2 (section 9.4) ported Linux's block-zero read before MODE SENSE, the
+subdriver init functions of the 86 entries, logical blocks of 1024 to 4096
+bytes and card readers without a medium. Still not ported: interface
 overrides for non-08/06/50 descriptors (would need `usb_parse_config` to ask
-the table), Linux's block-0 read before MODE SENSE. Details:
-`build/codex/usbstick-storage-notes.md`.
+the table). Details: round 1 `build/codex/usbstick-storage-notes.md`.
 
-## 7. exFAT port (Linux v6.12 fs/exfat)
+## 7. exFAT port (Linux v6.12 fs/exfat; re-pinned to v6.12.118 in round 2, section 9.1)
 
 - Upstream, unmodified: the 14 files of `fs/exfat` plus `fs/nls/nls_base.c`,
   `include/linux/nls.h`, `include/uapi/linux/exfat.h` at tag v6.12 (the
@@ -200,3 +197,265 @@ the table), Linux's block-0 read before MODE SENSE. Details:
    copy each way; then `fsck.exfat -n` on another machine reports clean.
 5. Boot with the stick inserted: mounted at boot as before.
 6. Optional: a GPT-formatted stick and an NTFS stick.
+
+## 9. Round 2 (lead decisions of 2026-11-22 04:38)
+
+### 9.1 exFAT re-pinned to Linux v6.12.118 (decision 1)
+
+- `third_party/linux-exfat` now holds the same 18 files at tag
+  **v6.12.118**, the newest v6.12.y tag (`git ls-remote --tags
+  https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git`,
+  2026-11-22), fetched from git.kernel.org stable and compared byte for byte
+  with two mirrors (raw.githubusercontent.com gregkh/linux re-checked for
+  `inode.c`, `super.c`, `nls_base.c`); still unmodified (`modified_files`
+  empty in `UPSTREAM.json`, `SHA256SUMS` regenerated). 41 stable commits
+  touch these files since v6.12 (bitmap range validation, cluster-chain loop
+  checks, the infinite loops of `exfat_readdir`, `__exfat_free_cluster` and
+  `exfat_find_last_cluster`, out-of-bounds and uninitialised entry reads,
+  the `delayed_free` double free, the damaged up-case table, zeroing of new
+  buffers and of post-EOF data, rename/move ordering and checksums, the
+  UTF-16/UTF-8 fixes of `nls_base.c`); the list is in the round-2 report.
+- Shim changes needed by the new code (`src/kernel/fs/exfat/`):
+  `folio_buffers()` (linux/pagemap.h) and the port's own buffer creation
+  renamed `folio_create_buffers` (fs/buffer.c); `mpage_read_folio` falls
+  back to a ported `block_read_full_folio` when `get_block` fails, as
+  `do_mpage_readpage` does ("confused"), because 6.12.y's
+  `exfat_get_block` returns `-EAGAIN` for a partially valid block of a folio
+  without buffers ("exfat: fix random stack corruption after get_block");
+  `enum fs_context_purpose`/`fc->purpose` (remount option inheritance);
+  `iov_iter_alignment`, `IS_ALIGNED`, `i_blocksize` and
+  `generic_write_sync` for the direct-write alignment check and the
+  `generic_write_sync` call of `exfat_file_write_iter`.
+- Evidence: `tests/host/fs/exfat/run.sh` exit 0 (all seven cases,
+  `fsck.exfat -n` clean after every write scenario; the ValidDataLength
+  checks of `small` read a partially valid block, which takes the new
+  fallback); kernel-flag compile of the 13 objects, one global symbol
+  `exfat_ops`, largest frame 748 bytes.
+
+### 9.2 4 KiB logical blocks (decision 5, I1)
+
+Linux v6.12 keeps 512-byte addressing (`sector_t`) and records the
+device's logical block (`bdev_logical_block_size`); CiukiOS does the same:
+`struct blkdev` gains `logical_block_size` (0 or 512 means 512;
+`blkdev_logical_block_size()`), `sector_size` stays 512 and `capacity` stays
+in 512-byte units. The USB driver emulates partial blocks (round-2 package
+B). Above the driver:
+
+- `partition.c`: MBR, EBR and GPT LBAs count logical blocks
+  (block/partitions/msdos.c `msdos_partition`/`parse_extended` multiply by
+  `queue_logical_block_size/512`; efi.c `read_lba`, `last_lba`, a header up
+  to the logical block size, `put_partition(start * ssz, size * ssz)`); the
+  returned extents are in 512-byte units. Sizes other than 512, 1024, 2048
+  and 4096 (the ones sd accepts) are refused.
+- `blkpart.c`: a partition view inherits its disk's logical block.
+- FAT (`fat.c` `mount_volume`): BPB sectors of 512 to 4096 bytes
+  (fs/fat/inode.c `fat_read_bpb`), refused below the device's logical block
+  ("logical sector size too small for device" in Linux; diagnostic `BPB
+  sector size below the device's logical block`); the BPB extents
+  (reserved, FATs, root directory, data, sectors per cluster, FSInfo, backup
+  boot sector) are scaled to 512-byte units once at mount, so the rest of
+  fat.c is unchanged; clusters stay at most 64 KiB.
+- exFAT (`exfat_glue.c`, `linux_port.c`): the device's logical block is the
+  port's `bdev_logical_block_size`, so the unmodified `sb_min_blocksize` and
+  `exfat_calibrate_blocksize` behave as in Linux; the glue names the refusal
+  (`exfat_sector_below_device_block`) instead of the driver's -EIO.
+- NTFS (`ntfs_fs.c`): the NTFS core works in the volume's own BPB sector
+  (512 to 4096, its `mount_impl` limits); the adapter converts its sectors to
+  512-byte units. As fs/ntfs3/super.c `ntfs_init_from_boot`, a sector size
+  different from the device's block is accepted and a cluster smaller than
+  the device's block is refused (`ntfs_cluster_below_device_block`).
+- Evidence: `tests/host/fs/sector4k_run.sh` exit 0, 154 checks: GPT and MBR
+  (with an extended partition) tables made by `sfdisk --sector-size 4096`;
+  FAT32 and FAT16 with 4096-byte sectors (`mkfs.fat -S 4096`), exFAT with
+  4096-byte sectors (`mkfs.exfat -s 4096`), NTFS with 4096-byte sectors
+  (`mkntfs -s 4096`) mounted read-write on a 4 KiB-block device, read,
+  written across partial blocks, then checked by `fsck.fat -n`, mtools,
+  `fsck.exfat -n` and `ntfscat`; the same bytes scanned as a 512-byte device
+  do not yield the extents; 512-byte FAT and exFAT and a 512-byte-cluster
+  NTFS refused on the 4 KiB device; a 512-byte-sector NTFS with 4 KiB
+  clusters accepted (Linux behaviour); 4 KiB-sector volumes also mount on a
+  512-byte device.
+
+### 9.3 A USB worker stuck in a wait is named (decision 6)
+
+The hot-plug root cause stays open until the next trial; the round-1
+records stay. Each controller's worker is now a task named after its PCI
+function (`usb-00:1d.1`), keeps its phase (`idle`, `offline`, `step`,
+`scan`, `enumerate`, `hub`, `devices`, `storage`, `reservation` with the
+waiting caller), and the 250 ms poll timer (another thread) records
+`[usb] worker stuck ... phase= phase_ms= wait_site= busy= busy_site= ...`
+after 30 s in one non-idle phase (repeated every 120 s), as Linux v6.12
+`kernel/hung_task.c` names a task blocked too long. `usb_worker_report()`
+formats the non-idle workers in one bounded line without locks, allocation
+or I/O, and `usb_init` registers it through the weak
+`hangdiag_usb_reporter()`; the hook lives in fx-hangdiag2's `hangdiag.c`
+(worktree `wt/hangdiag2`, not on this branch): the integration patch is in
+the round-2 report. Contract: `docs/design/usb-contract.md` "Round 2".
+Evidence: `tests/host/usb/workers_test.c` (in `tests/host/usb/run.sh`).
+
+### 9.4 usb-storage: block zero, init functions, 4 KiB blocks, card readers (decisions 4, 5)
+
+Sources (Linux v6.12 unless noted; file, function; blob ids in
+`build/codex/usbstick-r2-B-notes.md`): `drivers/scsi/sd.c`
+(`sd_revalidate_disk`, `sd_read_block_zero`, `sd_read_capacity`,
+`sd_check_events`, `media_not_present`, `sd_setup_read_write_cmnd`),
+`drivers/usb/storage/scsiglue.c` (`device_configure`: `read_before_ms = 1`,
+in Linux since v6.8, commit 321da3dc1f3c "Access media prior to querying
+device properties"), `drivers/usb/storage/initializers.c`, `option_ms.c`,
+`sierra_ms.c` (6.12.118's "only a full transfer is valid"), `usb.c`
+(`usb_stor_acquire_resources`), `drivers/scsi/scsi_lib.c`
+(`scsi_io_completion_action`: a UNIT ATTENTION on a removable device sets
+`changed` and refuses access), `block/disk-events.c` and systemd
+`rules.d/60-block.rules` (in-kernel media polling enabled at 2000 ms).
+
+- Bind order is now sd's: TEST UNIT READY / spin-up, READ CAPACITY, one READ
+  of logical block 0 (result ignored), MODE SENSE, then the fx-17b
+  SYNCHRONIZE CACHE probe (it ran before MODE SENSE). A normal bind is six
+  commands; the asserted sequences were updated.
+- The init functions of the 86 quirk entries (Huawei E220 66, eUSCSI 15,
+  Option 3, Sierra 1, UCR-61S2B 1) run before GET MAX LUN with Linux's bytes;
+  a Linux probe failure (a modem switched away from mass storage) leaves the
+  interface unbound, not quarantined.
+- Logical blocks of 512, 1024, 2048 and 4096 bytes (other sizes: capacity
+  0, as sd); whole blocks go straight to the device, partial head/tail
+  blocks through a 4 KiB bounce page, writes read-modify-write (no write
+  after a failed read); the last-sector rule counts logical blocks.
+- A reader with no medium binds online with capacity 0 and publishes an
+  empty letter; the worker polls the medium every 2 s (1 s with a medium).
+  A UNIT ATTENTION or MEDIUM NOT PRESENT on a published removable medium
+  no longer quarantines: READ/WRITE are refused, a new media generation is
+  assigned, `storage_removable_media_changed` is called with capacity 0 so
+  the old volumes are retired while I/O is still refused (FastFAT
+  `FatVerifyVcb`/`FatPerformVerify`: STATUS_VERIFY_REQUIRED until the
+  verify), then the medium is revalidated in sd order and announced with
+  its capacity. `usb_storage_media_poll` completes after the whole
+  sequence; Safely Remove of an empty reader ejects it. Fixed media
+  (RMB=0) keep the f1-74 behaviour.
+- Evidence: `tests/host/usb/storage_run.sh` exit 0 (73 PASS: block-zero
+  order, each init function's bytes, 4 KiB reads/writes with partial blocks
+  and the last block, empty reader, card in/out/swap with the two-call order
+  and the I/O fence asserted, media-poll timeout), `tests/host/usb/ehci_run.sh`
+  exit 0 (17 PASS).
+
+### 9.5 Quick removal and empty card-reader letters (decisions 3, 4)
+
+Sources: Microsoft FastFAT (Windows-driver-samples `filesys/fastfat`, copies
+and SHA-256 in `build/codex/usbstick-r2-D2-notes.md`): `FatInitializeVcb`
+(hot-plug media without the user's "Better performance" override get
+`VCB_STATE_FLAG_DEFERRED_FLUSH`), `FatSetDirtyBcb` (clean timer re-armed to
+1.5 s with deferred flush, 8 s without), `FatCleanVolumeDpc` (2 s re-arm
+while dirty data remains), `FatDeferredCleanVolume` (`FatMarkVolume
+(VolumeClean)`); Windows 98 Resource Kit ch. 26 "Optimizing Removable Disk
+Drive Performance" (write-behind on removable disks is an option); Linux
+v6.12.118 `exfat_sync_fs` (VolumeDirty cleared after `sync_blockdev`) and
+v6.12 `fs/ntfs3/super.c` `ntfs_sync_fs` (`NTFS_DIRTY_CLEAR`).
+
+- `storage_quiet_service` (mount.c, in the storage writer loop; no new
+  thread): a writable removable volume unchanged for `STORAGE_QUIET_MS`
+  (1500 ms) is written back through the shared cache with the existing
+  barriers and marked clean: FAT through `fat_removable_quiet_clean` (the
+  clean-shutdown bits by `set_clean`; the next change marks the volume in
+  use first), exFAT and NTFS through `fs_ro_sync` (exFAT VolumeDirty
+  cleared by the port; NTFS by the new `ntfs_rw_sync_volume`, used for
+  removable media only, so fixed NTFS disks keep the per-file sync without
+  extra ordered MFT writes per flush). Busy or failed: retried after 2 s.
+  Fixed disks are untouched.
+- Card readers: an empty reader owns a letter (`VFS_SLOT_REMOVABLE`,
+  `storage_volume.no_media`), access fails with ENXIO like an empty floppy
+  drive, `/dev/media` reports it as USB without its removable bit, Files and
+  the file dialogs show "Removable Disk (E:)" and "Please insert a disk into
+  drive E:" with Retry, which calls `usb_storage_media_poll` through
+  `MEDIA_FLOPPY_LOAD`; `storage_removable_media_changed` retires and mounts
+  media on the same letter (new mount generation, so AutoPlay fires).
+- Evidence: `tests/host/fs/removable_run.sh` exit 0 (new
+  `removable_r2_test.c`: FAT32, exFAT and NTFS sticks pulled after the quiet
+  period are clean for `fsck.fat -n`, the exFAT VolumeDirty byte and
+  `ntfsinfo -f -m`, the data reads back; a pull inside the quiet period
+  leaves the volume dirty; repeated writes postpone the clean; card in, out
+  and swap on one letter); the storage block of
+  `scripts/test/host_kernel_tests.sh` (namespace 2533 checks including the
+  empty letter, Retry and the AutoPlay key; powercuts 5,599,963 checks);
+  Files UI and dialog Places host tests with unchanged frame goldens.
+- Discrepancy recorded for the lead: Microsoft Learn ("Windows default media
+  removal policy", KB 4495263) states the default before Windows 10 1809 was
+  "Better performance"; FastFAT's code applies the quick-removal behaviour
+  to hot-plug media unless the user chose Better performance. The decision
+  was implemented as written.
+
+### 9.6 Directories of any size (decision 2)
+
+Sources: Microsoft FastFAT `dirctrl.c` (enumeration resumes from a byte
+offset, no entry count), Linux v6.12.118 `fs/exfat/dir.c` `exfat_iterate`
+and v6.12 `fs/ntfs3/dir.c` `ntfs_readdir` (position cursors), Linux
+`fs/isofs/dir.c`; details in `build/codex/usbstick-r2-C-notes.md`.
+
+- Caps removed: fs_ro's 512 entries per directory view and 32 cached views
+  per volume (the 33rd folder looked up on any CD, NTFS or exFAT volume
+  failed with ENOSPC), the exFAT and NTFS adapters' 512-entry/32 KiB
+  snapshots, and in the NTFS core (`ntfs_ro.c`) the 65,536-entry walk limit
+  and the 4,096-index-block bitmap (now up to 32 pages taken on demand,
+  1,048,576 index blocks). FAT, ISO 9660, `vfs.c` FindFirst, getdents and
+  the DOS DTA had no cap (offset cursors).
+- Views are records in 4 KiB pages with hash tables and a heap sort
+  (O(n log n); the build was O(n^3)), bounded by a page budget (a quarter of
+  free pages, at least 64, per view; the same for a driver snapshot);
+  past it a listing fails with ENOMEM, never truncated. Least recently used
+  views are released instead of failing. 10,000 typical camera names: 1.57
+  MiB for the view plus 0.64 MiB of transient snapshot.
+- NTFS core: an `$I30` bitmap initialized short of its data size (libntfs-3g
+  does this on a 70,000-entry folder) is read as NTFS defines it (zero past
+  the initialized size) and committed fully initialized when the writer
+  rewrites it. A directory whose `$INDEX_ROOT` an attribute list moved to an
+  extension record lists and reads, but the write engine (which edits the
+  root in the base record only) refuses changes there with EOPNOTSUPP
+  instead of a misleading ENOENT.
+- Evidence: `tests/host/fs/exfat/run.sh` exit 0 (cases `views`: 100,000
+  entries and 300 folders; `budget`: ENOMEM with every page returned;
+  `bigdir`: 10,000 files written by the port, listed once with unique
+  aliases, changes during enumeration, `fsck.exfat -n` clean, remount);
+  `python3 -m unittest tests.host.test_ntfs_vfs tests.host.test_ntfs_ro`
+  exit 0 (28 tests: the 2,048-entry fixture now lists fully; 10,000 files by
+  libntfs-3g with 50 stored DOS names, read and written; 70,000 files with
+  66-character names past both former NTFS limits, listed exactly once,
+  writes in that folder refused with EOPNOTSUPP, elsewhere accepted,
+  `ntfsfix -n` clean); the T23 latency model with 10,000 entries (longest
+  gap 128 µs between service points).
+- Not changed (decision for the lead): Files still caps a folder at 4,096
+  entries (`FM_ENTRIES`, E2BIG) and the common file dialog at 512
+  (`DU_FILE_ENTRIES`); `FM_ENTRIES` also sizes desktop icon arrays, folder
+  poll slots, the undo limit and a stack array of the thumbnail decoder.
+
+### 9.7 Trial-machine checks added by round 2 (lead)
+
+7. Copy a file to a FAT32 stick, wait 2 s, pull it without Safely Remove;
+   on another machine `fsck.fat -n` (or chkdsk) finds it clean. Same with
+   the exFAT stick (`fsck.exfat -n`, and its VolumeDirty byte clear) and an
+   NTFS stick (`ntfsinfo -m` shows no dirty flag).
+8. A USB card reader without a card: its letter appears in Computer as
+   "Removable Disk"; opening it asks "Please insert a disk into drive X:";
+   insert a card and press Retry: the card mounts on the same letter and
+   AutoPlay offers it; swap cards; remove the card; Safely Remove of the
+   empty reader ejects it.
+9. A folder with more than 512 files on the exFAT stick (a camera DCIM
+   folder) lists completely through the VFS (Files shows up to 4,096).
+10. If a 4 KiB-sector USB disk (some large USB HDD enclosures) is
+    available: its exFAT or NTFS partition mounts and copies both ways.
+11. If the hot-plug defect recurs: look for `[usb] worker stuck ... phase=`
+    (and, with fx-hangdiag2 integrated, `[hangdiag] usb ...` in a lockup
+    dump), besides `[usb] roothub change`/`roothub stall`.
+
+### 9.8 Round-2 suites (host only; commands and exit codes in the round-2 report)
+
+`tests/host/usb/run.sh` (162 PASS), `storage_run.sh` (76 PASS, including
+the end-to-end test through the real mount.c), `ehci_run.sh` (17 PASS),
+`tests/host/fs/exfat/run.sh`, `sector4k_run.sh` (154 checks),
+`removable_run.sh` (272 + 406 checks), `tests.host.test_ntfs_vfs` and
+`test_ntfs_ro` (28 tests), the desktop Files/Places tests,
+`scripts/test/host_abi_tests.sh`, and the storage block of
+`scripts/test/host_kernel_tests.sh` pass; `scripts/test/host_fs_tests.sh`
+passes 85 of 89 groups: the three libdisk groups fail as on the base (round
+1, "build_image.py drifted from the libdisk oracle") and `pwst` failed on a
+test-stub link clash fixed and re-run afterwards. Test fixes of round 2:
+`service_test.c` (new worker name), `files_test.c` (weak stub of
+`storage_removable_empty_locked` for the harnesses that include media_dev.c
+without mount.c). No QEMU or hardware evidence.
