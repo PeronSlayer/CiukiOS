@@ -1000,11 +1000,13 @@ static void first_frame_record(struct desktop *d, const struct desk_client *c, u
      * the click, or from its centre) ended before it appeared (1), or it
      * appeared without one (0); zoom_to_show_ms: from the end of the zoom
      * to the frame; partial_frames: frames that showed it before its first
-     * complete frame (its placeholder after 3 s); click_to_show_ms. */
+     * complete frame (its placeholder after 3 s); click_to_show_ms; image:
+     * fx-animfluid round 5, it was first shown as its open motion's image
+     * (the record ends at the motion's first frame, zoom=0). */
     uint64_t zoom=c->zoom_end_ns;
-    n=snprintf(line,sizeof(line),"[desktop] first-show pid=%u window=%u zoom=%d zoom_to_show_ms=%llu partial_frames=%u placeholder=%d click_to_show_ms=%llu",
+    n=snprintf(line,sizeof(line),"[desktop] first-show pid=%u window=%u zoom=%d zoom_to_show_ms=%llu partial_frames=%u placeholder=%d click_to_show_ms=%llu image=%d",
                (unsigned)(c->internal ? d->self_pid : c->pid),(unsigned)c->window_id,zoom && zoom<=presented ? 1 : 0,span_ms(zoom,presented),c->partial,c->placeholder,
-               span_ms(click,presented));
+               span_ms(click,presented),c->shown_image ? 1 : 0);
     if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
 }
 /* fx-accept: the desktop's display mode once startup applied (or kept) the

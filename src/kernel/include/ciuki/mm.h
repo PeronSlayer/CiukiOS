@@ -93,12 +93,6 @@ void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t 
 void *vmm_map_framebuffer(uint32_t phys, uint32_t bytes);
 /* All console/presenter aliases must be revoked before runtime replacement. */
 void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes);
-/* fx-animfluid round 4: as vmm_replace_framebuffer, mapping `bytes` while the
- * write-combining range covers `wc_bytes` (>= bytes) from phys: the scanout
- * plus the off-screen rows the display driver leases (Linux's savage DRM puts
- * the whole frame buffer under arch_phys_wc_add). */
-void *vmm_replace_framebuffer_extent(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes,
-                                     uint32_t wc_bytes);
 /* fx-animfluid round 4: a kernel-only alias of page-aligned video memory
  * inside the current framebuffer WC range, or 0 (nothing mapped) when the
  * range is not wholly write-combined. Revoke with vmm_revoke_mmio. */

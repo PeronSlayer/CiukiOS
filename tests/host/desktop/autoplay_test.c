@@ -180,14 +180,13 @@ static void test_session_launch_feedback(void)
         /* fx-animfluid round 4: the starting program holds the prompt, not
          * the worker's probe of the disc, which runs meanwhile. */
         assert(!d.sh.autoplay.waiting && d.sh.autoplay.phase==AP_PROBING && !d.sh.autoplay.open);
+        /* Actual input ownership still holds the prompt (a shell dialog). */
+        assert(desk_internal_open(&d,DESK_INTERNAL_RUN)>=0);
         autoplay_drain(&d); desk_autoplay_service(&d);
         assert(d.sh.autoplay.phase==AP_READY && !d.sh.autoplay.open && d.sh.autoplay.content.entries==3);
-        assert(d.sh.autoplay.held && !strcmp(d.sh.autoplay.held,"launching"));
-        d.now_ns++;
-        /* Actual input ownership still wins even after feedback expires. */
-        assert(desk_internal_open(&d,DESK_INTERNAL_RUN)>=0);
-        desk_autoplay_service(&d);
-        assert(d.sh.autoplay.phase==AP_READY && !d.sh.autoplay.open && !strcmp(d.sh.autoplay.held,"shell-window"));
+        assert(d.sh.autoplay.held && !strcmp(d.sh.autoplay.held,"shell-window"));
+        /* fx-animfluid round 5: the starting program (still inside its 5 s
+         * launch feedback) does not: the prompt opens once Run closes. */
         key(DU_KEY_ESC);
         autoplay_drain(&d);
         assert(!d.sh.autoplay.waiting && d.sh.autoplay.content.entries==3);
@@ -207,7 +206,7 @@ static void test_session_launch_feedback(void)
         assert(!fake_live()); fake_assert_clean();
     }
     registry_dir=base;
-    puts("PASS fx-acc-autoplay: expired remote/native launch flags, five-second boundary, Run retains input, logoff/new logon, per-user choices, CD probe entries=3");
+    puts("PASS fx-acc-autoplay: remote/native launch flags never hold the prompt (fx-animfluid round 5), Run retains input, logoff/new logon, per-user choices, CD probe entries=3");
 }
 /* e8ea717e: the first disc's Files window survives a late CD Player dialog.
  * A successful mount/eject/reinsert must still reach the real probe mailbox

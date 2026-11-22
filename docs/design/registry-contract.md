@@ -169,7 +169,17 @@ unheld reads can between each other: hold for a group of reads, never across
 a wait for the user. Users: the sound scheme (`sound_storage.c`), the saved
 mixer levels (`master_storage.c`), the StartUp selections (`startup.c`), the
 AutoPlay choices (`autoplay_registry.c`), the Control Panel's registered
-owner (`apps/control/main.c`).
+owner (`apps/control/main.c`), and since fx-animfluid round 5 the first-boot
+check of the bundled games (`apps/desktop/firstboot_games.c`: four values a
+game on the `Programs` root; the writes stay outside the hold) and the Welcome
+window's settings (`apps/accessories/welcome_main.c`: three values). The
+Registry Editor keeps reading unheld: refreshing on every read is its point.
+
+`reg_hold`/`reg_release` are part of the public SDK header
+`<ciuki/registry.h>` (lead decision 2026-11-22): any program that reads a
+group of values of one root may use them, under the rules above. A failed
+`reg_hold` (it returns -1 with errno, no hold taken) leaves the reads unheld,
+so a caller may simply read on.
 
 There is no interprocess lock: **one writer per root at a time** is mandatory,
 including the Registry Editor and the owning application. The generation check

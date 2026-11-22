@@ -1230,10 +1230,11 @@ static struct anim_result animation_run(int win, int what, int other)
             int held=d.animation.hold.active;
             double c=timed();
             if (getenv("ANIM_DEBUG"))
-                fprintf(stderr,"anim %d frame %u records=%llu cmp_kib=%llu compare_px=%llu held=%d->%d cost_ms=%.2f scene_px=%llu copy_kib=%llu replay_kib=%llu engine_ops=%llu engine_px=%llu waits_us=%llu\n",what,r.frames,
+                fprintf(stderr,"anim %d frame %u records=%llu cmp_kib=%llu compare_px=%llu held=%d->%d cost_ms=%.2f scene_px=%llu copy_kib=%llu replay_kib=%llu engine_ops=%llu engine_px=%llu waits_us=%llu lfb_kib=%llu entries=%llu wc_px=%llu\n",what,r.frames,
                         (unsigned long long)(k.records-recs),(unsigned long long)((memcmp_bytes-cmpb)/1024),(unsigned long long)d.frame_stats.compare_px,held,
                         d.animation.hold.active,c/1e6,(unsigned long long)d.frame_stats.scene_px,(unsigned long long)(d.frame_stats.copy_bytes/1024),
-                        (unsigned long long)((k.replay_bytes-rep)/1024),(unsigned long long)(k.engine_ops-ops),(unsigned long long)(k.engine_px-t0.engine_px),(unsigned long long)((k.vblank_ns+k.spin_ns+k.marker_ns-waits)/1000));
+                        (unsigned long long)((k.replay_bytes-rep)/1024),(unsigned long long)(k.engine_ops-ops),(unsigned long long)(k.engine_px-t0.engine_px),(unsigned long long)((k.vblank_ns+k.spin_ns+k.marker_ns-waits)/1000),
+                        (unsigned long long)(d.frame_stats.lfb_bytes/1024),(unsigned long long)(k.entries-t0.entries),(unsigned long long)(k.wc_px-t0.wc_px));
             double waited=(double)(k.vblank_ns+k.spin_ns+k.marker_ns-waits)/1e6;
             if (waited>r.wait_max_ms) r.wait_max_ms=waited;
             if (c/1e6-waited>r.work_max_ms) r.work_max_ms=c/1e6-waited;
@@ -1466,6 +1467,56 @@ static int animations_hw(const char *tag, int strict)
     teardown();
     return missed;
 }
+/* fx-animfluid round 5: the desktop's rise out of LOGON's screen on the
+ * calibrated T23 profile (trial boot 57, round-2 code: "[desktop] reveal frames=3
+ * ms=249 frame_max_us=137000"). A cold LOGON session desktop (no frame composed
+ * yet, its background cache empty) whose frames the kernel refuses at the pointer
+ * sync while LOGON's screen is up (EBUSY), then LOGON's activation (the RESYNC
+ * input event) and the strips at the refresh. Every strip is priced and the final
+ * scanout is checked against the software scene. Returns the strips over a refresh. */
+static int reveal_concealed_flag;
+static int reveal_pointer(struct desktop *dp, int publish)
+{ (void)dp; (void)publish; if (reveal_concealed_flag) { errno=EBUSY; return -EBUSY; } return 0; }
+static int reveal_hw(const char *tag)
+{
+    setup(1);
+    d.logon_session=1; d.reveal=(struct desk_reveal){.armed=-1};
+    d.pointer_position=reveal_pointer; d.pointer_resync=1; reveal_concealed_flag=1;
+    desk_damage_add(&d.damage,(struct desk_box){0,0,(int)d.width,(int)d.height},d.width,d.height);
+    double concealed_ms=0; unsigned refused=0;
+    for (uint64_t end=vnow+400000000ull;vnow<end;) {
+        d.now_ns=vnow;
+        if (!desk_frame_due(&d,vnow)) { vnow+=1000000ull; continue; }
+        memset(&d.frame_stats,0,sizeof(d.frame_stats)); f0=d.frame_stats; t0=k; cmp0=memcmp_bytes; timed_frame=1;
+        int e=desk_redraw(&d);
+        double c=frame_cost_ns(); timed_frame=0; vnow+=(uint64_t)c+1000000ull;
+        assert(e); refused++; concealed_ms+=c/1e6;
+    }
+    assert(refused && d.reveal.precomposed && d.frame_valid);
+    reveal_concealed_flag=0;
+    struct ciuki_input_event ev={.type=CIUKI_INPUT_RESYNC};
+    d.now_ns=vnow; desk_input(&d,&ev);
+    double max=0, first=0; unsigned frames=0, over=0;
+    uint64_t px=0;
+    while (!d.reveal.ready && frames<60) {
+        d.now_ns=vnow;
+        if (!desk_frame_due(&d,vnow)) { vnow+=1000000ull; continue; }
+        double c=timed();
+        if (!frames) first=c/1e6;
+        if (getenv("REVEAL_DEBUG")) fprintf(stderr,"reveal strip %u top=%d cost_ms=%.2f scene_px=%llu lfb_bytes=%llu copy_kib=%llu engine_ops=%llu waits_us=%llu\n",frames,d.reveal.top,c/1e6,
+            (unsigned long long)d.frame_stats.scene_px,(unsigned long long)d.frame_stats.lfb_bytes,(unsigned long long)(d.frame_stats.copy_bytes/1024),
+            (unsigned long long)(k.engine_ops-t0.engine_ops),(unsigned long long)((k.vblank_ns+k.spin_ns+k.marker_ns-t0.vblank_ns-t0.spin_ns-t0.marker_ns)/1000));
+        frames++; px+=d.frame_stats.scene_px;
+        if (c/1e6>max) max=c/1e6;
+        over+=c>(double)DESK_FRAME_NS;
+    }
+    char line[256]; int n=desk_reveal_line(&d,line,sizeof(line)); assert(n>0);
+    idle(300000000ull); check("reveal: the whole desktop after its rise");
+    printf("TABLE t23hw reveal %s strips=%u first_ms=%.2f strip_max_ms=%.2f composed_px_after_activation=%llu concealed_frames=%u concealed_work_ms=%.1f over_refresh=%u record: %s",
+           tag,frames,first,max,(unsigned long long)px,refused,concealed_ms,over,line);
+    teardown(); d.pointer_position=NULL;
+    return frames<12 ? (int)frames+100 : (int)over;
+}
 static void t23_profile(void)
 {
     const char *tag=getenv("DESKACCEL_TAG") ? getenv("DESKACCEL_TAG") : "deskmotion";
@@ -1543,6 +1594,10 @@ int main(void)
         uint32_t native=batch_native; t23hw_profile_begin(); int missed=animations_hw("animhw",0); t23hw_profile_end(native);
         offscreen_wc=0;
         printf("animhw missed=%d\n",missed); free(video); return 0;
+    }
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"reveal")) {   /* fx-animfluid round 5: the reveal row alone */
+        uint32_t native=batch_native; t23hw_profile_begin(); int bad=reveal_hw("t23hw"); t23hw_profile_end(native);
+        printf("reveal bad=%d\n",bad); free(video); return bad!=0;
     }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animations")) {   /* fx-deskopen: the animation rows alone */
         uint32_t native=batch_native; t23_profile_begin(); animations("deskopen"); t23_profile_end(native); free(video); return 0;
@@ -1691,6 +1746,9 @@ int main(void)
         offscreen_wc=0;
         assert(!missed);
         puts("PASS fx-animfluid round 4 T23 profile with write-combined off-screen writes: 800x600 close and minimise carry the window's image, every frame within one refresh");
+        t23hw_profile_begin(); int bad=reveal_hw("t23hw"); t23hw_profile_end(native);
+        assert(!bad);
+        puts("PASS fx-animfluid round 5 T23 reveal: composed while concealed, then at least 12 strips each within one refresh, nothing composed after the activation but the pointer");
     }
     puts("PASS fx-deskaccel measurements: drags, wallpaper exposure, Files thumbnails, scrolling");
     free(video);

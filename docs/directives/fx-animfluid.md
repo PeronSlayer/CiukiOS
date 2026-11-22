@@ -136,3 +136,21 @@ Round 3 committed (0ed6d7e58). Owner rule: nothing half-done; the owner's compla
 6. Account-picture cache not needed: confirmed.
 7. AutoPlay's first prompt at session start (1.36 s on boot 52): bring it under the same 500 ms rule.
 8. Suites green, report with the trial-machine checks.
+
+## Lead decisions on round 4 (2026-11-22 02:44) — round 5
+
+Round 4 committed (9d1c09aff) and merged in wt/beta-img53L; this worktree is fast-forwarded to it. A sibling lane
+fx-anim3d now builds the 3D-engine path for maximised windows (§13.4): keep the compositor's backend interface stable
+and coordinate through the report.
+1. Trial evidence on boot 57 not addressed yet — fix both now: the logon→desktop reveal ran only 3 frames of up to
+   137 ms (find what each reveal frame costs on the machine: the desktop's first frame not ready under it, a full
+   recompose per strip, the present path) and window opens hit the 250 ms wait limit then took commits of 75-111 ms
+   (find what a commit does on the machine that the model misses: the model under-counts RAM copies by half — correct
+   the model first). Then decide the 250 ms limit from the corrected model.
+2. Large closes starting at half size: accepted until the 3D path lands.
+3. First-frame records stop at the first presented frame of the window's content (the animation's first frame), not the
+   end of the ~200 ms animation. No AutoPlay hold beyond the shell being ready (Windows shows the prompt when the media
+   arrives). Per-page Control Panel loads only if the machine still shows a slow step. The two remaining multi-read
+   registry callers use the read-group too. reg_hold/reg_release stay in the public SDK header, documented.
+4. Remove vmm_replace_framebuffer_extent (no caller).
+5. Suites green (test_cpaudit's stale pin belongs to fx-suitereds), report with the trial checks.

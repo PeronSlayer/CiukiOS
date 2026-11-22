@@ -555,6 +555,9 @@ static void test_logon(void)
         {"[console] [desktop] reveal frames=9 ms=216 frame_max_us=9000 interval_max_us=16900 refused=0 screen=1024x768", AT_FAIL, "reveal_frames_low", "reveal_frames=9"},
         {"[console] [desktop] reveal frames=13 ms=230 frame_max_us=21000 interval_max_us=16900 refused=0 screen=1024x768", AT_FAIL, "reveal_frame_slow", "reveal_ms=230"},
         {"[console] [desktop] reveal frames=13 ms=240 frame_max_us=9000 interval_max_us=20000 refused=0 screen=1024x768", AT_FAIL, "reveal_frame_slow", "reveal_ms=240"},
+        /* fx-animfluid round 5: trial boot 57 (round-2 code), and the record of this round (the T23 model's figures). */
+        {"[console] [desktop] reveal frames=3 ms=249 frame_max_us=137000 interval_max_us=144000 refused=0 screen=1024x768", AT_FAIL, "reveal_frames_low", "reveal_precomposed_px=0"},
+        {"[console] [desktop] reveal frames=13 ms=202 frame_max_us=11509 interval_max_us=17413 refused=10 screen=1024x768 precomposed_px=786432 precompose_ms=74", AT_PASS, "", "reveal_precomposed_px=786432"},
         {NULL, AT_PASS, "", NULL},
     };
     for (unsigned k = 0; k < sizeof(reveal) / sizeof(reveal[0]); k++) {

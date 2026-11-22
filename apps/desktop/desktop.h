@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #ifndef CIUKI_APP_DESKTOP_H
 #define CIUKI_APP_DESKTOP_H
+/* fx-animfluid round 5: a RAM copy moves each 32-bit pixel twice (read and
+ * written): copy_bytes counts both, as the window image's copies always did
+ * (8 a pixel, 12 a blended one). Plain copies counted 4 until round 4, half
+ * of the T23's measured 13.4 ns a pixel (window-animations.md 13.2). */
+#define DESK_COPY_BYTES_PX 8u
 #include "protocol.h"
 #include "theme.h"
 struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
@@ -108,7 +113,7 @@ struct desk_frame_stats {
      * offscreen-cache copies, writes = cache uploads), engine requests that
      * fell back to software, and rows served from the offscreen caches. */
     uint64_t accel_fills, accel_copies, accel_writes, accel_fallback, cache_rows;
-    uint64_t copy_bytes, compare_px; /* clipped RAM copies and pixel equality proofs */
+    uint64_t copy_bytes, compare_px; /* clipped RAM copies (bytes read plus bytes written) and pixel equality proofs */
     uint64_t direct_px; /* fx-doswin3 round 3: presented straight from a DOS window's surface */
     uint64_t cache_check_px; /* fx-t23desk: client pixels the offscreen-cache check converted/compared */
     uint64_t scroll_hinted; /* fx-deskaccel: frames whose scroll copy came from a DESK_SCROLL hint */
@@ -337,6 +342,7 @@ struct desk_client {
     uint64_t launch_source_ns;
     uint64_t shown_ns, zoom_end_ns;   /* zoom_end_ns: its open or launch zoom ended (or 0) */
     unsigned partial;
+    int shown_image;              /* fx-animfluid round 5: first shown as its open motion's image (first-show image=1) */
     int v3_shown;                 /* fx-deskmotion2: a Win32 window shown since its last hide (v3_place) */
     uint64_t tip_in_ns;           /* fx-followups1: a tooltip window fading in since this time (0: opaque) */
     unsigned tip_step;            /* the last fade step damaged (client.c desk_tip_tick) */
@@ -993,6 +999,14 @@ struct desktop {
         int armed, ready, top;
         uint64_t start_ns, last_ns, end_ns, frames, frame_max_ns, interval_max_ns, refused;
         struct desk_damage withheld;
+        /* fx-animfluid round 5: frames refused while concealed compose their damage into
+         * the RAM frame (desk_reveal_concealed): precomposed, the RAM frame is the scene
+         * and the activation presents it (present_damage) instead of composing it again;
+         * withheld_present: that present damage above the strip. precompose_px/ns: the
+         * work done while concealed (the record's precomposed_px= and precompose_ms=). */
+        int precomposed;
+        struct desk_damage withheld_present;
+        uint64_t precompose_px, precompose_ns;
     } reveal;
     uint8_t keys[513];
     /* fx-gamekeys: autorepeats folded into an unread one, unread key records
@@ -1736,6 +1750,12 @@ void desk_hold_plain(struct desktop *);
 #define DESK_REVEAL_NS 216666667ull
 void desk_reveal_arm(struct desktop *);
 int desk_reveal_line(struct desktop *, char *line, size_t size);
+/* fx-animfluid round 5: a frame refused because the console is concealed (lock, secure
+ * screen, the session before LOGON activates it): arms the reveal and composes the
+ * damage into the RAM frame; 1 when the RAM frame is the scene (present it, do not
+ * compose it again, at the activation). */
+int desk_reveal_concealed(struct desktop *);
+int desk_reveal_presentable(const struct desktop *);
 void desk_animation_hold_back(struct desktop *);
 int desk_animation_place_next(const struct desktop *, struct desk_box *box, int *alpha);
 uint64_t desk_sprite_budget_px(const struct desktop *);

@@ -81,7 +81,18 @@ disc reads from them:
   a drag or a starting program owns the input. It waits only for a
   full-screen program or a display lease (`probe_deferred`).
 - The prompt, and a remembered action, wait for the first presented frame and
-  for the input (`input_owner`); the reason is kept (`held`).
+  for the input (`input_owner`); the reason is kept (`held`). Since
+  fx-animfluid round 5 (lead decision 2026-11-22) a starting program no longer
+  owns the input for AutoPlay: the 5 s launch-feedback hold (`launching`)
+  is gone, as Windows asks only the foreground window. The prompt opens as a
+  non-activating notice; the starting program's window still takes the focus
+  when it appears. Sources (fetched 2026-11-22): Microsoft Learn, "Enabling
+  and Disabling AutoRun"
+  (https://learn.microsoft.com/en-us/windows/win32/shell/autoplay-reg: the
+  "QueryCancelAutoPlay" message goes to the foreground window, which may
+  cancel) and "Creating an AutoRun-enabled CD-ROM Application"
+  (https://learn.microsoft.com/en-us/windows/win32/shell/autoplay). Nothing
+  there delays AutoRun for a program that is still starting.
 - The prompt's `[desktop] first-frame name=AutoPlay` record counts from the
   media event: the later of the volume's first observation and the desktop's
   first frame (before round 4 it counted from the last key or click, which
@@ -89,7 +100,7 @@ disc reads from them:
 - `[desktop] autoplay timing <prompt|saved> seen_ms= wait_ms= probe_ms=
   pref_ms= held_ms= held= event_ms=`: observation to now, observation to the
   probe's start, the worker's disc and registry reads, how long the ready
-  result waited and why (`first-frame`, `launching`, `menu`, `shell-window`,
+  result waited and why (`first-frame`, `menu`, `shell-window`,
   `dos-window`, `command`, `move`, `flyout`, `switcher`, `fullscreen`,
   `lease`, `window`, `none`), and the delay a user can perceive.
 
