@@ -56,7 +56,11 @@ def eager_imports(pe):
 class RecordAndFacade(unittest.TestCase):
     def test_modules_and_patches_are_appended_so_that_no_recorded_base_moves(self):
         self.assertEqual(wu.MODULES[-4:], NEW)
-        self.assertEqual(wu.PATCHES[-4:], PATCHES)
+        # The four patches stay one block in recipe order; later lanes append after it
+        # (fx-sshchk's 0047), which moves no base: bases follow MODULES, checked below.
+        at = wu.PATCHES.index(PATCHES[0])
+        self.assertEqual(wu.PATCHES[at:at + 4], PATCHES)
+        self.assertEqual(list(RECORD['recipe']['patches'])[at:at + 4], list(PATCHES))
         self.assertEqual(RECORD['modules'][-4:], list(NEW))
         old = [m + '.dll' for m in wu.MODULES[:-4]]
         top = max(RECORD['dlls'][n]['base'] + RECORD['dlls'][n]['size_of_image'] for n in old)
