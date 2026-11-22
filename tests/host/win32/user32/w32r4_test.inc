@@ -64,7 +64,16 @@ static void W32API r4_callback(HWND h, UINT m, uintptr_t data, LRESULT result) {
   r4_calls++; r4_hwnd = h; r4_msg = m; r4_data = data; r4_result = result;
 }
 static DWORD r4_flags_entry, r4_flags_replied;
+/* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" seen by each window. */
+static HWND r4_setting_window[8];
+static UINT r4_settings;
 static LRESULT W32API r4_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == 0x1a /* WM_SETTINGCHANGE */ && !wp && lp && !strcmp((const char *)(uintptr_t)lp, "ShellState")) {
+    if (r4_settings < 8)
+      r4_setting_window[r4_settings] = h;
+    r4_settings++;
+    return 0;
+  }
   if (m == WM_USER + 40) {
     r4_flags_entry = InSendMessageEx(0);
     if (wp) {
@@ -276,6 +285,41 @@ static void r4_hotkey_event(HWND window, UINT id, UINT lparam, DWORD tid) {
   desk_put32(m->data + 20, id);
   desk_put32(m->data + 24, lparam);
   desk_put32(m->data + 28, tid);
+}
+/* fx-sshchk round 5: Files' Folder Options changed; the desktop's
+ * SETTING_CHANGED(SHELLSTATE) becomes WM_SETTINGCHANGE(0, "ShellState") for
+ * every top-level window of the process (Wine's file dialog lists its folder
+ * again), once each, never for a child. desk_parse refuses a malformed
+ * record before USER32 sees it (tests/host/desktop/v3_test.c). */
+static void r4_setting_event(UINT section, UINT flags, UINT value) {
+  CHECK(in_tail - in_head < 256);
+  struct ciuki_message *m = &incoming[in_tail++ % 256];
+  desk_v3_message(m, DESK_SETTING_CHANGED, 12, 0, 0, 0);
+  desk_put32(m->data + 16, section);
+  desk_put32(m->data + 20, flags);
+  desk_put32(m->data + 24, value);
+}
+static void test_w32r4_setting_changed(HWND top) {
+  MSG msg;
+  HWND popup = CreateWindowExA(0, "w32r4 ports", "", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+  HWND child = CreateWindowExA(0, "w32r4 ports", "", WS_CHILD, 0, 0, 10, 10, top, 0, 0, 0);
+  CHECK(popup && child);
+  r4_settings = 0;
+  r4_setting_event(DESK_SETTING_SHELLSTATE, DESK_SETTING_NOTIFY,
+                   DESK_SHELLSTATE_KNOWN | DESK_SHELLSTATE_SHOW_HIDDEN);
+  for (UINT i = 0; i < 4; i++)
+    if (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE))
+      DispatchMessageA(&msg);
+  UINT saw_top = 0, saw_popup = 0, saw_child = 0;
+  CHECK(r4_settings <= 8);
+  for (UINT i = 0; i < r4_settings; i++) {
+    saw_top += r4_setting_window[i] == top;
+    saw_popup += r4_setting_window[i] == popup;
+    saw_child += r4_setting_window[i] == child;
+  }
+  CHECK(saw_top == 1 && saw_popup == 1 && !saw_child);
+  CHECK(DestroyWindow(child) && DestroyWindow(popup));
+  puts("TRACE fx-sshchk round 5 SETTING_CHANGED -> WM_SETTINGCHANGE \"ShellState\" to top-level windows only");
 }
 static void test_w32r4_hotkeys(HWND top) {
   MSG msg;
@@ -789,6 +833,7 @@ static void test_w32r4(void) {
   puts("TRACE fx-gap61 w32r4 EnumDisplaySettingsExA, ChangeDisplaySettingsExA, EnumDisplayDevicesA");
 
   test_w32r4_hotkeys(top);
+  test_w32r4_setting_changed(top);
   CHECK(DestroyWindow(top));
   ui_kernel_switch(1);
   CHECK(DestroyWindow(remote));

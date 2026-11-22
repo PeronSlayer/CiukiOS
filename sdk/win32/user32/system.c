@@ -412,6 +412,20 @@ void u32_regional_changed(void)
   for(UINT i=0;i<U32_WINDOWS;i++)
     if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,0,(LPARAM)(uintptr_t)intl);
 }
+/* fx-sshchk round 5: another program changed a shared setting (Files' Folder
+ * Options: DESK_SETTING_SHELLSTATE, the Explorer settings in the user's
+ * registry). Windows sends WM_SETTINGCHANGE to every top-level window with
+ * lParam the registry leaf ("ShellState", as ReactOS SHGetSetSettings
+ * broadcasts after it writes them; Microsoft: "When the string is a
+ * registry name, it typically indicates only the leaf node in the
+ * registry"), so a program's shell views re-read them. */
+void u32_setting_changed(UINT section)
+{
+  static const char shell_state[]="ShellState";
+  if(section!=DESK_SETTING_SHELLSTATE)return;
+  for(UINT i=0;i<U32_WINDOWS;i++)
+    if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,0,(LPARAM)(uintptr_t)shell_state);
+}
 void u32_input_refresh(void)
 {
   static BOOL busy,read;static DWORD last;

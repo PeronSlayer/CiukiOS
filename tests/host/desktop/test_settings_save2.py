@@ -79,6 +79,37 @@ class SettingsSave2Tests(unittest.TestCase):
             finally:
                 os.chmod(machine, 0o755)
 
+    def test_explorer_settings_store(self):
+        """fx-sshchk round 5: Folder Options in HKCU\\...\\Explorer\\Advanced (Files' store,
+        read by Wine's SHELL32 too), files.view migrated once, against the real w32srv model."""
+        scratch = ROOT / "build/host"; scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="explorer-settings", dir=scratch) as temp:
+            work = (Path(temp) / "work").resolve()
+            machine = work / "system/settings"; machine.mkdir(parents=True)
+            (machine / "files.view").write_text("CiukiFilesView1\n1001\n")
+            binary = Path(temp) / "explorer-settings"
+            sources = ["tests/host/desktop/explorer_settings_test.c", "apps/files/model.c", "apps/files/transfer.c"]
+            sources += ["apps/w32srv/" + n + ".c" for n in ("registry", "storage", "defaults", "directory", "protocol", "posix_io")]
+            subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L", "-Wno-macro-redefined",
+                            "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                            f'-DDESK_MACHINE_SETTINGS_DIR="{machine}"', "-I", str(ROOT / "src/kernel/include"),
+                            "-I", str(ROOT / "sdk/win32/include"), *(str(ROOT / s) for s in sources), "-pthread", "-o", str(binary)], check=True)
+            base = {k: v for k, v in os.environ.items() if not k.startswith("CIUKI_") and k != "USERPROFILE"}
+            base["ASAN_OPTIONS"] = "detect_leaks=0"
+            os.chmod(machine / "files.view", 0o444); os.chmod(machine, 0o555)
+            try:
+                for name in ("alice", "bob"):
+                    settings = work / "Windows/Profiles" / name / "Settings"; settings.mkdir(parents=True)
+                    (settings / "desktop.cfg").write_text("wallpaper=none\n")
+                    documents = work / "Windows/Profiles" / name / "Documents"; documents.mkdir()
+                    env = dict(base, CIUKI_SETTINGS=str(settings / "desktop.cfg"), HOME=str(documents))
+                    result = subprocess.run([str(binary), name, str(work)], env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, name + ": " + result.stdout + result.stderr)
+                    self.assertIn("explorer-settings " + name, result.stdout)
+                self.assertEqual((machine / "files.view").read_text(), "CiukiFilesView1\n1001\n")
+            finally:
+                os.chmod(machine, 0o755)
+
     def test_static_class_audit(self):
         """No per-user writer of a session names the machine settings folder."""
         def text(path): return (ROOT / path).read_text()

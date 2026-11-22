@@ -965,6 +965,87 @@ static void folder_options_dialogs(void)
     puts("PASS fx-sshchk round 4 Open/Save As and Browse For Folder follow Folder Options (hidden, protected system files, internal folders, OFN_FORCESHOWHIDDEN, typed hidden names)");
 }
 
+/* fx-sshchk round 5: the dialogs read Folder Options from the user's
+ * registry (HKCU\...\Explorer\Advanced) through the process's registry
+ * transport; without one, from the values the desktop sent the window
+ * (DESK_SETTING_CHANGED); files.view only before either has them. The fake
+ * transport answers the w32srv records explorer_settings.h sends. */
+#include "../../../sdk/win32/include/w32/server.h"
+void du_setting_note(unsigned section, unsigned flags, unsigned value);
+static int fake_registry_down, fake_key_exists;
+static int fake_hidden = 1, fake_super = 1;   /* -1: the value is absent */
+static unsigned fake_requests;
+static uint32_t fake_registry(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used)
+{
+    fake_requests++;
+    if (fake_registry_down) return 1062;   /* the service is not running */
+    struct w32r_request q; assert(n >= sizeof(q)); memcpy(&q, in, sizeof(q));
+    const char *path = (const char *)in + sizeof(q), *name = path + q.path_bytes;
+    assert(q.version == W32R_VERSION && n == sizeof(q) + q.path_bytes + q.name_bytes + q.data_bytes && cap >= sizeof(struct w32r_reply) + 4);
+    struct w32r_reply r = {.version = W32R_VERSION}; uint32_t value = 0;
+    if (q.op == W32R_OPEN) {
+        assert(q.key == W32R_HKCU && q.access == 0x20019u);   /* KEY_READ: the dialogs never write */
+        if (!strcmp(path, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced") && fake_key_exists) r.key = 77;
+        else r.error = 2;
+    } else if (q.op == W32R_QUERY) {
+        assert(q.key == 77);
+        if (!strcmp(name, "Hidden") && fake_hidden >= 0) value = (uint32_t)fake_hidden;
+        else if (!strcmp(name, "ShowSuperHidden") && fake_super >= 0) value = (uint32_t)fake_super;
+        else r.error = 2;
+        if (!r.error) { r.type = 4; r.data_bytes = 4; }
+    } else if (q.op != W32R_CLOSE) r.error = 1;
+    memcpy(out, &r, sizeof(r)); if (r.data_bytes) memcpy((uint8_t *)out + sizeof(r), &value, 4);
+    *used = (uint32_t)sizeof(r) + r.data_bytes;
+    return 0;
+}
+static int root_lists_internal(void)
+{
+    static const struct du_file_filter all[] = {{"All Files (*.*)", "*.*"}};
+    struct du_file_options root = {.folder = "/", .name = "", .filters = all, .filter_count = 1, .lister = fs_lister};
+    count = 0; assert(!du_file_open(&u, 306, &root)); struct du_widget *list = dlg(ID_LIST);
+    int shown = listed(list, "dev") && listed(list, "mnt");
+    assert(shown == (listed(list, "dev") || listed(list, "mnt")));
+    key(DU_KEY_ESC); return shown;
+}
+static void folder_options_store(void)
+{
+    char cfg[DU_TEXT_MAX + 16]; snprintf(cfg, sizeof(cfg), "%s/desktop.cfg", view_dir);
+    setenv("CIUKI_PROFILE_SETTINGS", cfg, 1);
+    fs_reset(); fs_add("/dev", 1, 0); fs_add("/mnt", 1, 0); fs_add("/Games", 1, 0);
+    folder_view(NULL);
+    /* The registry holds them: Hidden 1 (show) and ShowSuperHidden 1 (protected files shown). */
+    du_registry_exchange = fake_registry; fake_key_exists = 1; fake_hidden = 1; fake_super = 1;
+    fake_requests = 0; assert(root_lists_internal() && fake_requests);
+    /* Hidden 2 hides them; a stale files.view saying "show" is not read once the registry answers. */
+    fake_hidden = 2; folder_view("1000"); assert(!root_lists_internal());
+    /* Windows 98's Hidden 0 ("Do not show hidden or system files") with no ShowSuperHidden hides them too;
+     * Hidden 1 alone (no ShowSuperHidden) shows hidden and system files, as Windows 98's "Show all files". */
+    fake_hidden = 0; fake_super = -1; assert(!root_lists_internal());
+    fake_hidden = 1; assert(root_lists_internal());
+    /* An empty key (Wine's SHGetSettings creates it) holds nothing: the next source decides (files.view "1000" here). */
+    fake_hidden = fake_super = -1; folder_view("1000"); assert(root_lists_internal());
+    folder_view(NULL); assert(!root_lists_internal());
+    /* No key at all: the same. */
+    fake_key_exists = 0; folder_view("1000"); assert(root_lists_internal()); fake_key_exists = 1;
+    /* No registry reachable: the values the desktop sent the window decide, then files.view. */
+    fake_registry_down = 1;
+    du_setting_note(1u, 0u, 0x80000000u | 0x01u);            /* current value: show hidden, protected shown */
+    folder_view(NULL); assert(root_lists_internal());
+    du_setting_note(1u, 0u, 0x80000000u | 0x01u | 0x02u);    /* hide protected files */
+    folder_view("1000"); assert(!root_lists_internal());
+    /* Before any value (no KNOWN bit) and without a registry: files.view, as before the migration. */
+    du_setting_note(1u, 0u, 0u); assert(root_lists_internal());
+    du_registry_exchange = NULL; fake_registry_down = 0; assert(root_lists_internal());
+    /* WM_SETTINGCHANGE for native programs: a change counts, the current value a new window gets does not. */
+    unsigned generation = du_setting_generation(DU_SETTING_SHELLSTATE);
+    du_setting_note(1u, 0u, 0x80000000u); assert(du_setting_generation(DU_SETTING_SHELLSTATE) == generation);
+    du_setting_note(1u, 1u, 0x80000000u | 0x01u); assert(du_setting_generation(DU_SETTING_SHELLSTATE) == generation + 1);
+    du_setting_note(2u, 1u, 0u); du_setting_note(0u, 1u, 0u);   /* unknown sections: ignored */
+    assert(du_setting_generation(DU_SETTING_SHELLSTATE) == generation + 1 && !du_setting_generation(2u) && !du_setting_generation(0u));
+    du_setting_note(1u, 0u, 0u); folder_view(NULL); unsetenv("CIUKI_PROFILE_SETTINGS"); fs_reset();
+    puts("PASS fx-sshchk round 5 dialogs read Folder Options from the registry, else the desktop's values, else files.view; setting generations");
+}
+
 int main(int argc, char **argv)
 {
     out = argc > 1 ? argv[1] : NULL;
@@ -975,7 +1056,7 @@ int main(int argc, char **argv)
     file_dialog(); file_multiple(); create_prompt();
     dialogs(); folder_rename(); picker_actions();
     picker_context_actions();
-    folder_options_dialogs();
+    folder_options_dialogs(); folder_options_store();
     puts("PASS G16 common controls and dialogs");
     return 0;
 }

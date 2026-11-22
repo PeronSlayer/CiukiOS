@@ -524,10 +524,27 @@ struct du_file_entry {
 #define DU_FILE_ATTR_KNOWN 0x80000000u
 typedef int (*du_lister)(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
 int du_posix_lister(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
+/* fx-sshchk round 5: the Win32 registry transport of this process, as
+ * Files' fm_registry_exchange (w32srv records, sdk/win32/include/w32/
+ * server.h): a program that has one installs it before its first dialog,
+ * and the toolkit then reads the user's Folder Options from the registry
+ * (HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced).
+ * NULL: the toolkit uses the values the desktop read from there and sent to
+ * the window (DESK_SETTING_CHANGED), else the files.view copy an earlier
+ * release wrote (before its migration). */
+extern uint32_t (*du_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+/* fx-sshchk round 5: WM_SETTINGCHANGE for native programs. The desktop
+ * sends DESK_SETTING_CHANGED to every window when a shared setting changes;
+ * du_setting_generation counts these changes per section (0 before the
+ * first; the current value a new window receives is not one), so a
+ * program re-reads that setting when the count moved, from any thread.
+ * DU_SETTING_SHELLSTATE: the Folder Options ("ShellState"). */
+#define DU_SETTING_SHELLSTATE 1u
+unsigned du_setting_generation(unsigned section);
 /* fx-sshchk round 4 decision 5: the Open/Save As and Browse For Folder
  * dialogs list a folder as Files does, by the user's Folder Options
- * (files.view: "Show hidden files", "Hide protected operating system
- * files"), as Windows' common dialogs follow Explorer's settings unless
+ * ("Show hidden files", "Hide protected operating system files"; round 5:
+ * read from the registry store above), as Windows' common dialogs follow Explorer's settings unless
  * OFN_FORCESHOWHIDDEN is given. du_folder_view_read reads the two settings
  * (both 0 when the user never saved them, Files' defaults);
  * du_folder_view_filter drops, in place, the entries of folder such a view

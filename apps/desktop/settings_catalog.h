@@ -2,6 +2,7 @@
  * One settings hierarchy for the panel, Start and tray shortcuts. */
 #ifndef CIUKI_SETTINGS_CATALOG_H
 #define CIUKI_SETTINGS_CATALOG_H
+#define DESK_SETTINGS_SHELLSTATE 13u /* fx-sshchk round 5: values zero; Folder Options were written to the registry: announce DESK_SETTING_CHANGED(SHELLSTATE); Files only */
 #define DESK_SETTINGS_FOLDER_CLICK 12u /* fx-explorer: values[0] 1 single-click (Web style), 0 double-click; Files only */
 #define DESK_SETTINGS_PASSWORD_SET 11u /* sec-user-04: values zero; the owner set his password (LOGON notice) */
 #define DESK_SETTINGS_SAVER_PREVIEW 10u /* kind 0..2, full-screen until input */

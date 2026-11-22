@@ -2557,7 +2557,14 @@ static void *scan_run(void *arg)
             int error=fm_positions_save(&s->source,s->positions_folder,s->positions,s->position_count);
             if (error) fprintf(stderr,"[files] positions save error=%d\n",-error);
         }
-        if (!reuse) {
+        /* fx-sshchk round 5: with the registry as the store a periodic scan
+         * re-reads the Folder Options only after a WM_SETTINGCHANGE
+         * "ShellState" (du_setting_generation); the files.view fallback keeps
+         * the 1 s re-read that other windows' changes need. */
+        unsigned view_generation=du_setting_generation(DU_SETTING_SHELLSTATE);
+        int view_current=fm_registry_exchange && s->kind==SCAN_MEDIA && a->view_loaded && a->view_generation==view_generation;
+        if (!reuse && !view_current) {
+            a->view_generation=view_generation;
             int old_hidden=a->model.show_hidden, old_system=a->model.hide_system, old_extensions=a->model.hide_extensions;
             int old_single=a->model.single_click, old_separate=a->model.separate_windows, old_columns=a->attribute_column;
             struct fm_vfs adapter=a->model.fs; a->model.fs=s->source;
@@ -2883,7 +2890,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     b->ntfs_status=a->ntfs_status; b->ntfs_notified=a->ntfs_notified;
     memcpy(b->ntfs_notice,a->ntfs_notice,sizeof(b->ntfs_notice));
     b->media_load = a->media_load; b->model.drive_slots = a->model.drive_slots;
-    b->view_loaded=a->view_loaded; b->attribute_column=a->attribute_column;
+    b->view_loaded=a->view_loaded; b->attribute_column=a->attribute_column; b->view_generation=a->view_generation;
     b->model.show_hidden = a->model.show_hidden; b->model.hide_system = a->model.hide_system;
     b->model.hide_extensions = a->model.hide_extensions;
     namespaces_copy(b,a);
@@ -3023,7 +3030,7 @@ static void scan_poll(struct files_app *a)
      * the shared view record is another window's Folder Options. */
     if (b->view_loaded) {
         int first=!a->view_loaded, single_before=a->model.single_click;
-        a->view_loaded=1; a->attribute_column=b->attribute_column;
+        a->view_loaded=1; a->attribute_column=b->attribute_column; a->view_generation=b->view_generation;
         a->model.show_hidden=b->model.show_hidden; a->model.hide_system=b->model.hide_system;
         a->model.hide_extensions=b->model.hide_extensions;
         a->model.single_click=b->model.single_click; a->model.separate_windows=b->model.separate_windows;
@@ -5181,6 +5188,7 @@ static void command(struct files_app *a, int id)
         a->attribute_column=!a->attribute_column;
         int r=fm_view_save(&a->model,a->attribute_column);
         if (r) { a->attribute_column=!a->attribute_column; error_box(a,_("Folder Options"),_("Cannot save the Attributes column:"),r); }
+        else if (a->shell_state) a->shell_state(a);   /* fx-sshchk round 5: ShowAttribCol changed */
         files_layout(a); files_update(a); break;
     }
     /* Views: Large Icons, Small Icons, List, Details, Thumbnails. */

@@ -300,6 +300,11 @@ int fm_clipboard_consume(struct fm_model *);
 int fm_clipboard_save(struct fm_model *);
 int fm_clipboard_load(struct fm_model *);
 int fm_view_load(struct fm_model *, int *attributes);
+/* fx-sshchk round 5: fm_view_load that also says where the values came from:
+ * *registry 1 when the user's registry answered (it held them, or files.view
+ * was migrated into it), 0 when no registry was reachable or the process has
+ * none (files.view or the defaults). */
+int fm_view_load_store(struct fm_model *, int *attributes, int *registry);
 int fm_view_save(struct fm_model *, int attributes);
 int fm_unique(struct fm_model *, const char *base, const char *suffix, char *out);
 int fm_create(struct fm_model *, const char *, int directory);

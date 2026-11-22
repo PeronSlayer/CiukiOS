@@ -175,6 +175,51 @@ Sources (round 4):
 - Windows 98 Resource Kit ch. 31 (round 3) and RegUnLoadKey (round 3): a hive nothing uses is
   unloaded; Windows keeps no cache of unused user hives (lead decision 1).
 
+## Round 5 (the lead's decisions on round 4, 2026-11-21 22:49)
+
+| # | Decision | Round 4 | After (host-verified) |
+| --- | --- | --- | --- |
+| 1 | DIR /Q /X order per Microsoft's text | — | accepted as is. |
+| 2a | one Folder Options store, where Windows keeps it | Files kept them in `<personal directory>/files.view`; Win32 programs read `HKCU\...\Explorer\Advanced`, which nothing wrote | `apps/desktop/explorer_settings.h` reads and writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced` (`Hidden` 1/2, `ShowSuperHidden`, `HideFileExt`, `ShowAttribCol`, REG_DWORD; REG_BINARY of 4 bytes accepted on read, as 9x hives keep them), the click style in `Explorer\ShellState` (REGSHELLSTATE, `fDoubleClickInWebView`) and the window mode in `Explorer\CabinetState\Settings` (CABINETSTATE `fNewWindowMode`), keeping every other bit and byte of those two values. Files' `fm_view_load`/`fm_view_save` use it through `fm_registry_exchange`; the user's `files.view` is migrated once (the first read with no value in the key) and removed, the machine copy an earlier release wrote is adopted into the registry and left unchanged; a refusal is reported (`Cannot save Folder Options`) and nothing is written elsewhere; only a process with no registry service reachable (`-EPIPE`/`-ENOSYS`) keeps using `files.view`. The desktop's icon view, Find and type-ahead read the same store (they call `fm_view_load`). While the Win32 registry service does not answer yet (early boot), the desktop's folder poll uses what `files.view` or the defaults give, announces nothing, and reads again at the next poll (`fm_view_load_store` reports where the values came from). |
+| 2b | native dialogs read the same values | `du_folder_view_read` read `files.view` | a process with a registry transport (`du_registry_exchange`: Files, the desktop, Printers) reads the key; any other native program uses the values the desktop read and sent its window (`DESK_SETTING_CHANGED` without NOTIFY at window creation, with NOTIFY on a change); `files.view` only before either exists. The counters and the last value live in `dialog.c` beside their reader (`du_setting_note`, `du_setting_generation`), so every program and host test that links the dialogs links them. |
+| 2c | Win32 programs' dialogs (Wine comdlg32/shell32) | Wine 10.0 enumerates with `SHCONTF_NONFOLDERS \| SHCONTF_FOLDERS` and its Open dialog drops every `SFGAO_HIDDEN` item: hidden files never shown, whatever the setting | `third_party/wine/patches/0047-shell32-comdlg32-folder-options.patch`, as ReactOS: `SHGetSetSettings` answers `SSF_SHOWSUPERHIDDEN` (`ShowSuperHidden`), the shell view adds `SHCONTF_INCLUDEHIDDEN` for `fShowAllObjects` (or the dialog's `CDB2GVF_SHOWALLFILES`, i.e. OFN_FORCESHOWHIDDEN, through a new `ICommDlgBrowser2` on comdlg32's browser) and `SHCONTF_INCLUDESUPERHIDDEN` for `fShowSuperHidden`; the enumerator skips hidden items without the first and hidden system items without the second; Browse For Folder uses the same flags; the unique New Folder name sees every name; IncludeObject no longer drops hidden items itself; `SHGetSettings` no longer inverts `HideFileExt`; WM_SETTINGCHANGE "ShellState" refreshes an open Explorer-style Open/Save view. No new import (comdlg32 already imports `RegOpenKeyExW`, `RegQueryValueExW`, `RegCloseKey`, `lstrcmpiW`, `strcmp`). **Held out of the recipe** like 0039 (see "Decisions needed"); it applies with `--fuzz=0` after the 41 recorded text patches. |
+| 2d | the change reaches running programs (WM_SETTINGCHANGE) | Files' 1 s scan re-read `files.view`; nothing told other programs | after Folder Options (or the Attributes column) is saved, Files sends `DESK_SETTINGS` request `DESK_SETTINGS_SHELLSTATE` (13); the desktop re-reads the store in its folder poll and, when the values changed, sends `DESK_SETTING_CHANGED` (desktop opcode 128) with NOTIFY to every v3 Win32 process and every native window; USER32 turns it into `WM_SETTINGCHANGE(0, "ShellState")` for each top-level window of the process; libdeskui counts it (`du_setting_generation`), and Files' periodic scan re-reads Folder Options only when that count moved. Only Files may ask (`-EPERM` otherwise, the connection kept). |
+| 3 | test_ciuknote program list, desktop golden | — | left to fx-suitereds. |
+
+Sources (round 5):
+- Windows 98 Resource Kit, ch. 31 (`build/rskt/wrkc31_3.htm`): "user settings are put in the
+  HKEY_CURRENT_USER key" and each user's profile holds "their own copy of the HKEY_CURRENT_USER
+  registry key (User.dat)"; Folder Options' View tab "Show all files" is Windows 98's name for the
+  `Hidden`=1 choice.
+- Wine 10.0 `dlls/shell32/shellord.c` `SHGetSettings` ("the registry path are for win98 (tested)"):
+  `Explorer\Advanced` `Hidden` 0 (neither), 1 (`fShowAllObjects`), 2 (`fShowSysFiles`),
+  `HideFileExt`, `ShowAttribCol`; `dlls/shell32/shlview.c` `ShellView_FillList` and
+  `dlls/comdlg32/filedlgbrowser.c` `IncludeObject` (the behaviour 0047 changes).
+- ReactOS `dll/win32/shell32/CDefView.cpp` `CDefView::FillList`
+  (<https://github.com/reactos/reactos/blob/master/dll/win32/shell32/CDefView.cpp>):
+  `SHGetSetSettings(&shellstate, SSF_SHOWALLOBJECTS | SSF_SHOWSUPERHIDDEN, FALSE)`, then
+  `dFlags |= SHCONTF_INCLUDEHIDDEN` for `fShowAllObjects` (and for `CDB2GVF_SHOWALLFILES`) and
+  `SHCONTF_INCLUDESUPERHIDDEN` for `fShowSuperHidden`. `folders/CFSFolder.cpp`
+  `CFileSysEnum::_AddFindResult`: a hidden item is skipped without `SHCONTF_INCLUDEHIDDEN`, a
+  hidden+system one without `SHCONTF_INCLUDESUPERHIDDEN`. `wine/shellord.c` `SHGetSetSettings`
+  (write path): `SHGSS_WriteAdv(L"Hidden", lpss->fShowAllObjects ? 1 : 2, ...)`, `ShowSuperHidden`,
+  then `SHSendMessageBroadcastW(WM_SETTINGCHANGE, 0, (LPARAM)L"ShellState")`. ReactOS's
+  `brfolder.cpp` and comdlg32 `IncludeObject` do not follow the settings (Browse For Folder never
+  lists hidden folders, its Open dialog drops `SFGAO_HIDDEN`); 0047 follows the owner's rule (the
+  dialogs follow Folder Options) and CiukiOS's native Browse For Folder there.
+- Microsoft Learn, SHCONTF
+  (<https://learn.microsoft.com/windows/win32/api/shobjidl_core/ne-shobjidl_core-_shcontf>):
+  `SHCONTF_INCLUDEHIDDEN` 0x80 "Include hidden items in the enumeration. This does not include
+  hidden system items"; `SHCONTF_INCLUDESUPERHIDDEN` 0x10000 "Include hidden system items".
+  SHELLSTATEA `fShowSuperHidden`: "TRUE to show operating system files"
+  (<https://learn.microsoft.com/windows/win32/api/shlobj_core/ns-shlobj_core-shellstatea>).
+  OPENFILENAMEA `OFN_FORCESHOWHIDDEN` (round 4). SHELLFLAGSTATE `fShowExtensions`: nonzero when
+  "Hide extensions for known file types" is off (Wine's `SHGetSettings` had it inverted).
+- Microsoft Learn, WM_SETTINGCHANGE
+  (<https://learn.microsoft.com/windows/win32/winmsg/wm-settingchange>): "sent to all top-level
+  windows"; lParam "can be the name of a registry key ... When the string is a registry name, it
+  typically indicates only the leaf node in the registry, not the full path."
+
 ## What the lead checks over SSH (after the package)
 
 1. `startup` and `startup list` exit 0 and list the Run/StartUp entries (Control Panel Startup tab
@@ -260,3 +305,21 @@ Round 4 (same package):
     covered on the host only (`stash_delete_cases` in `tests/host/security/win32_broker_test.c`).
     Over SSH: after any logon switch, `reg query HKU\S-1-5-21-…-<rid>` of the demoted user still
     answers, and nothing deleted before the switch reappears after that user's next logon.
+
+Round 5 (a package with 0047 in the upper recipe for 26 and 27):
+
+24. Files > View > Folder Options > View: Show hidden files on, Hide protected operating system files
+    off, OK. Over SSH as that user: `reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"`
+    shows `Hidden REG_DWORD 0x1`, `ShowSuperHidden REG_DWORD 0x1`, `HideFileExt`, `ShowAttribCol`;
+    `dir /a C:\CiukiOS\Users\<user>\Settings` shows no `files.view` any more (migrated). Back to the
+    defaults: `Hidden 0x2`, `ShowSuperHidden 0x0`.
+25. With CiukNote's File > Open dialog open at `C:\`, change Folder Options in Files as in check 24:
+    the next Open dialog (and Files' other windows within a second) follow it without a restart;
+    `reg add ...\Advanced /v Hidden /t REG_DWORD /d 1 /f` over SSH, then open a new Files window:
+    hidden files shown.
+26. A Win32 program's Open dialog (WordPad from the Windows 98 media, or any program using
+    GetOpenFileName, Explorer style) at `C:\`: `dev`, `mnt`, `RECYCLED` and hidden files follow the
+    setting like CiukNote's; with the dialog open, changing Folder Options lists the folder again.
+27. The same program's Browse For Folder (SHBrowseForFolder, e.g. an installer's "Browse"): hidden
+    folders follow the setting at the next expansion.
+

@@ -178,6 +178,17 @@ static void click_style(struct files_app *a, int single)
     if (du_window_queue(&((struct files_main *)a->user)->window, &msg)) fprintf(stderr, "[files] click style not sent errno=%d\n", errno);
 }
 
+/* fx-sshchk round 5: Folder Options were written to the registry; the
+ * desktop re-reads them and announces the change to every program
+ * (DESK_SETTING_CHANGED, WM_SETTINGCHANGE "ShellState" in Win32 programs). */
+static void shell_state(struct files_app *a)
+{
+    static uint32_t serial; struct ciuki_message msg;
+    desk_message(&msg, DESK_SETTINGS, 24); msg.data[0] = DESK_SHELL_VERSION;
+    desk_put32(msg.data + 4, ++serial); desk_put32(msg.data + 8, DESK_SETTINGS_SHELLSTATE);
+    if (du_window_queue(&((struct files_main *)a->user)->window, &msg)) fprintf(stderr, "[files] setting change not sent errno=%d\n", errno);
+}
+
 /* Test-only milestones: a PING whose serial names the completed stage. It
  * is queued after the turn that rendered the stage and queued its DAMAGE,
  * so the desktop presents that frame before it reports the checkpoint. */
@@ -579,11 +590,12 @@ int main(int argc, char **argv)
     a->presentation=presentation;
     a->network_action=fm_network_action; a->network_targets=fm_network_drive_targets;
     fm_registry_exchange=files_registry_exchange;
+    du_registry_exchange=files_registry_exchange;   /* fx-sshchk round 5: the dialogs read Folder Options there */
     du_file_icon_registry=fm_registry_get;
     a->shell_open=shell_open; a->shell_record=shell_record; a->folder_open=open_folder;a->target_open=target_open; a->dos_settings=dos_settings;a->dos_command_settings=dos_command_settings;a->sharing=sharing;
     a->shell_paths=shell_paths; a->shell_count=shell_count;
     a->global_resource_warnings=!test;
-    a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->click_style=click_style;
+    a->user = m; a->test = test; a->spawn = launch; a->drop=drop; a->drag_begin=drag_begin; a->drag_status=drag_status; a->close = close_window; a->close_declined=close_declined; a->click_style=click_style; a->shell_state=shell_state;
     a->poll_clipboard=1; a->media_label_key=media_label_key; a->media_label=media_label; a->media_autoplay=media_autoplay; a->media_read=media_read; a->media_remove=media_remove; a->media_blockers=media_blockers;
     a->media_load=media_load; a->media_space=media_space; a->media_filesystem=media_filesystem; a->ntfs_status=ntfs_status;
     a->media_defrag=media_defrag; a->media_convert=media_convert; a->media_format=media_format; a->media_format_status=media_format_status; a->cleanup_fs=fm_native_cleanup_vfs();

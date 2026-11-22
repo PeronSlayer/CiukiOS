@@ -133,3 +133,13 @@ Round 2 committed on wt/sshchk. Owner rule: nothing half-done.
    the deleted-key-across-logon edge case marks its subkeys deleted. The desktop-bin-full.xrgb golden belongs to the
    suite-reds work: leave it.
 6. Suites green, report with the SSH checks.
+
+## Lead decisions on round 4 (2026-11-21 22:49) — round 5
+
+1. DIR /Q /X order per Microsoft's text: accepted.
+2. Windows programs' dialogs (Wine comdlg32/shell32) must follow Folder Options: do it in this lane. Windows keeps
+   these settings in HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced (Hidden, ShowSuperHidden,
+   HideFileExt, ...): make that key the store Folder Options writes and Files reads (migrating files.view once), so
+   native and Win32 programs read the same values, and the change notification reaches running programs
+   (WM_SETTINGCHANGE). Host tests on both front-ends.
+3. test_ciuknote's stale program list goes to fx-suitereds; the desktop golden stays there too.

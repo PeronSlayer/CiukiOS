@@ -61,6 +61,7 @@ static int folder_options_accept(struct files_app *a,int button)
         a->model.single_click=single; a->model.separate_windows=separate;
         snprintf(d->text,sizeof(d->text),_("Cannot save Folder Options: %s"),ciuki_strerror(-error)); return 1;
     }
+    if (a->shell_state) a->shell_state(a);   /* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" */
     unsigned options=(d->items[8].value?FM_FULL_TITLE:0) | (d->items[9].value?0:FM_FORGET_VIEWS) |
         (d->items[15].value?FM_SINGLE_CLICK:0) | (d->items[17].value?FM_WEB_VIEW:0);
     /* fx-explorer: Windows 98's click style also governs the desktop icons;

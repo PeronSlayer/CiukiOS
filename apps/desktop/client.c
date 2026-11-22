@@ -99,6 +99,7 @@ static void text_caret(struct desktop *d,int i,const struct desk_packet *p)
     c->text_caret=clipped;c->text_caret_stamp=++d->acc.tracking_serial;
 }
 static uint64_t client_clock(struct desktop *);
+static void shell_state_send(struct desktop *, int, int);   /* fx-sshchk round 5 */
 static int netsurf_wallpaper_request(const struct desk_client *c, const struct desk_packet *p)
 {
     static const char prefix[] = "--set-wallpaper=";
@@ -2173,6 +2174,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->step_width = p.step_width; c->step_height = p.step_height;
         if (!++d->next_window_id) ++d->next_window_id;
         c->window_id = d->next_window_id;
+        if (d->shell_state&DESK_SHELLSTATE_KNOWN) shell_state_send(d,i,0);   /* fx-sshchk round 5: the current Folder Options */
         c->task_order=++d->next_task_order;
         memcpy(c->title, p.title, sizeof(c->title));
         c->frame = desk_frame(s.width, s.height, 0, DESK_TOPBAR);
@@ -2664,9 +2666,11 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         /* G3: Task Manager may open the Shut Down dialog (its File > Shut Down). */
         int taskman_power = c->taskman && p.request == DESK_SETTINGS_OPEN_POWER;
         /* fx-explorer: Files' Folder Options set the desktop icons' click style. */
-        int files_click = c->program == DESK_APP_FILES && p.request == DESK_SETTINGS_FOLDER_CLICK;
+        int files_click = c->program == DESK_APP_FILES && (p.request == DESK_SETTINGS_FOLDER_CLICK ||
+                                                          p.request == DESK_SETTINGS_SHELLSTATE);   /* fx-sshchk round 5 */
         int32_t result = (c->program != DESK_APP_CONTROL && !taskman_power && !files_click) || !d->shell ? -EPERM : desk_session_busy(d) ? -EBUSY : 0;
         if (!result && p.request == DESK_SETTINGS_FOLDER_CLICK) result = desk_shell_folder_click(d, (int)p.values[0]);
+        if (!result && p.request == DESK_SETTINGS_SHELLSTATE) desk_setting_changed(d, DESK_SETTING_SHELLSTATE);
         if (!result && p.request == DESK_SETTINGS_OPEN_POWER && desk_internal_open(d,DESK_INTERNAL_SHUTDOWN)<0) result=-ENOMEM;
         if (!result && p.request==DESK_SETTINGS_SAVER_PREVIEW) result=desk_saver_start(d,p.values[0]);
         if (!result && p.request==DESK_SETTINGS_PASSWORD_SET) result=desk_session_password_set(d);   /* sec-user-04 */
@@ -5903,6 +5907,55 @@ void desk_preferences_changed(struct desktop *d)
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
     for(int i=0;i<DESK_CLIENTS;i++)if(d->clients[i].hello && (d->clients[i].version==DESK_V3_VERSION ?
         !d->clients[i].v3_peer : d->clients[i].window)) input_state(d,i,0);
+}
+/* fx-sshchk round 5: WM_SETTINGCHANGE. A shared setting changed (Files'
+ * Folder Options wrote HKCU\...\Explorer\Advanced): the desktop applies it
+ * to its own views (the desktop icons re-read their Folder Options at the
+ * next poll) and tells every program, native windows (libdeskui
+ * du_setting_generation) and Win32 processes (USER32 posts WM_SETTINGCHANGE
+ * "ShellState" to its top-level windows), as Windows broadcasts the message
+ * to all top-level windows (learn.microsoft.com/windows/win32/winmsg/
+ * wm-settingchange; ReactOS SHGetSetSettings sends it after the write). */
+/* One SETTING_CHANGED(SHELLSTATE) to client k (-1: every program). notify:
+ * a change, also to Win32 processes (USER32 posts WM_SETTINGCHANGE);
+ * otherwise the current value for native windows only. */
+static void shell_state_send(struct desktop *d, int target, int notify)
+{
+    for (int k=target<0 ? 0 : target;k<(target<0 ? DESK_CLIENTS : target+1);k++) {
+        struct desk_client *c=&d->clients[k];
+        struct ciuki_message event;
+        if (!c->hello || c->channel<0) continue;
+        if (c->version==DESK_V3_VERSION) {
+            if (c->v3_peer || !notify) continue;
+            desk_v3_message(&event,DESK_SETTING_CHANGED,12,0,0,0);
+            desk_put32(event.data+16,DESK_SETTING_SHELLSTATE); desk_put32(event.data+20,DESK_SETTING_NOTIFY);
+            desk_put32(event.data+24,d->shell_state);
+        } else {
+            /* libdeskui windows (resize minor); owned dialogs share their owner's process */
+            if (c->version!=DESK_SHELL_VERSION || c->minor!=DESK_RESIZE_MINOR || !c->window || c->owned_sub) continue;
+            desk_message(&event,DESK_SETTING_CHANGED,16);
+            desk_put32(event.data+4,DESK_SETTING_SHELLSTATE); desk_put32(event.data+8,notify ? DESK_SETTING_NOTIFY : 0u);
+            desk_put32(event.data+12,d->shell_state);
+        }
+        desk_queue(d,k,&event);
+    }
+}
+void desk_setting_changed(struct desktop *d, unsigned section)
+{
+    if (section!=DESK_SETTING_SHELLSTATE) return;
+    d->shell_state_announce=1;
+    if (!desk_folder_view_changed(d)) { d->shell_state_announce=0; shell_state_send(d,-1,1); }   /* no folder poll to re-read them */
+}
+/* The folder poll read the Folder Options (values | DESK_SHELLSTATE_KNOWN):
+ * the first reading goes to the open native windows; a later different one
+ * is a change, announced to every program. */
+void desk_shell_state_read(struct desktop *d, uint32_t values)
+{
+    uint32_t old=d->shell_state; int announce=d->shell_state_announce;
+    d->shell_state=values; d->shell_state_announce=0;
+    if (values==old) return;
+    if (old&DESK_SHELLSTATE_KNOWN || announce) shell_state_send(d,-1,1);
+    else shell_state_send(d,-1,0);
 }
 /* fx-gap61 w32r3: a Win32 program's SetLocaleInfo (DESK_REGIONAL). The value is checked, applied to the
  * resident settings and saved by the desktop that owns the profile's desktop.cfg, so no later save reverts

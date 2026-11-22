@@ -3,6 +3,7 @@
  * Shared file clipboard over the same VFS as Files. Text remains independent. */
 #include "model.h"
 #include "operations.h"
+#include "../desktop/explorer_settings.h"   /* fx-sshchk round 5: the Folder Options store */
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -355,21 +356,69 @@ void fm_transfer_submit(struct files_transfer *w)
 }
 
 /* G6 Folder Options: small, versioned shared settings, published with the
- * same exclusive/sync/rename discipline as the file clipboard. */
+ * same exclusive/sync/rename discipline as the file clipboard.
+ * fx-sshchk round 5: the store is the user's registry, where Windows keeps
+ * them (HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced,
+ * apps/desktop/explorer_settings.h), so native and Win32 programs read the
+ * same values. <personal directory>/files.view (fx-settings-save-2) is
+ * migrated into it once, the first time the registry holds no Folder
+ * Options, and then removed; it remains the store only where the registry
+ * cannot be reached (no Win32 registry transport in the process). */
 static const char view_header[]="CiukiFilesView1\n";
-/* fx-settings-save-2: Folder Options are per user (Windows keeps them in
- * HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced):
- * <personal directory>/files.view (model.h). The first read in a profile
- * adopts the machine copy an earlier release wrote. */
 static int view_read(struct fm_model *m,const char *path,int *attributes);
-int fm_view_load(struct fm_model *m,int *attributes)
+static int view_file_save(struct fm_model *m,int attributes);
+static int view_unreachable(int e) { return e==-EPIPE || e==-ENOSYS; }
+static void view_to(struct desk_explorer_view *v,const struct fm_model *m,int attributes)
 {
+    *v=(struct desk_explorer_view){!!m->show_hidden,!!m->hide_system,!!m->hide_extensions,!!attributes,!!m->single_click,!!m->separate_windows};
+}
+static void view_from(struct fm_model *m,int *attributes,const struct desk_explorer_view *v)
+{
+    m->show_hidden=v->show_hidden; m->hide_system=v->hide_system; m->hide_extensions=v->hide_extensions;
+    *attributes=v->attributes; m->single_click=v->single_click; m->separate_windows=v->separate_windows;
+}
+/* The files.view copies: the user's own, else the machine copy an earlier
+ * release wrote. *source: 0 none (defaults stay), 1 the user's, 2 the machine's. */
+static int view_file_load(struct fm_model *m,int *attributes,int *source)
+{
+    *source=0;
     int r=view_read(m,fm_session_file(FM_SESSION_VIEW),attributes);
+    if (!r) { *source=1; return 0; }
     char legacy[FM_PATH];
     if (r!=1 || !desk_session_legacy(legacy,sizeof(legacy),"files.view")) return r==1 ? 0 : r;
     r=view_read(m,legacy,attributes);
-    if (r==1) return 0;
-    if (!r) (void)fm_view_save(m,*attributes);   /* the adopted options become the user's own copy */
+    if (!r) *source=2;
+    return r==1 ? 0 : r;
+}
+/* The user's files.view once the registry holds its options (the machine
+ * copy stays for the profiles that have not adopted it yet). */
+static void view_file_retire(struct fm_model *m)
+{
+    const struct fm_vfs *f=&m->fs; struct fm_meta meta;
+    if (f->unlink && f->stat_path && !f->stat_path(f->ctx,fm_session_file(FM_SESSION_VIEW),&meta) && meta.type==FM_FILE)
+        (void)f->unlink(f->ctx,fm_session_file(FM_SESSION_VIEW));
+}
+int fm_view_load(struct fm_model *m,int *attributes) { return fm_view_load_store(m,attributes,NULL); }
+int fm_view_load_store(struct fm_model *m,int *attributes,int *registry)
+{
+    int source=0,r;
+    if (registry) *registry=0;
+    if (fm_registry_exchange) {
+        struct desk_explorer_view v; view_to(&v,m,*attributes);
+        r=desk_explorer_view_read(fm_registry_exchange,&v);
+        if (!r) { view_from(m,attributes,&v); if (registry) *registry=1; return 0; }
+        if (r<0 && !view_unreachable(r)) return r;
+        if (r==1) {   /* nothing in the registry yet: migrate files.view once */
+            if (registry) *registry=1;
+            r=view_file_load(m,attributes,&source);
+            if (r || !source) return r;
+            view_to(&v,m,*attributes);
+            if (!desk_explorer_view_write(fm_registry_exchange,&v) && source==1) view_file_retire(m);
+            return 0;
+        }
+    }
+    r=view_file_load(m,attributes,&source);
+    if (!r && source==2) (void)view_file_save(m,*attributes);   /* the adopted options become the user's own copy */
     return r;
 }
 /* 1: absent (defaults stay). */
@@ -401,6 +450,16 @@ static int view_read(struct fm_model *m,const char *path,int *attributes)
     return r;
 }
 int fm_view_save(struct fm_model *m,int attributes)
+{
+    if (fm_registry_exchange) {
+        struct desk_explorer_view v; view_to(&v,m,attributes);
+        int r=desk_explorer_view_write(fm_registry_exchange,&v);
+        if (!r) { view_file_retire(m); return 0; }
+        if (!view_unreachable(r)) return r;
+    }
+    return view_file_save(m,attributes);
+}
+static int view_file_save(struct fm_model *m,int attributes)
 {
     const struct fm_vfs *f=&m->fs;
     if (!f->mkdir || !f->open || !f->write || !f->sync || !f->close || !f->rename || !f->unlink) return -ENOSYS;

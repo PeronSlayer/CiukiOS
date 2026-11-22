@@ -420,6 +420,88 @@ static void regional_request(void)
     #undef REGIONAL_MSG
     cleanup(); puts("PASS fx-gap61 w32r3 DESK_REGIONAL: parse bounds, applied and saved by the desktop, result and change announcement");
 }
+/* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState". Files' Folder Options
+ * wrote HKCU\...\Explorer\Advanced and ask the desktop (DESK_SETTINGS
+ * SHELLSTATE) to announce it: every Win32 process hears SETTING_CHANGED
+ * (USER32 turns it into WM_SETTINGCHANGE) and every native window too
+ * (libdeskui counts it, keeps the value for its dialogs); the first reading
+ * of the store goes to the native windows as their current value only. */
+static int native_window(int fd, unsigned pid, unsigned program)
+{
+    fake_channel(fd); int i=desk_add_client(&d,fd); assert(i>=0);
+    struct desk_client *c=&d.clients[i];
+    c->pid=pid; c->hello=1; c->version=DESK_SHELL_VERSION; c->minor=DESK_RESIZE_MINOR; c->window=1; c->program=program;
+    return i;
+}
+/* SETTING_CHANGED records sent to channel since from: count, last flags and value. */
+static unsigned setting_sent(unsigned from, int channel, uint32_t *flags, uint32_t *value)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==channel && fake_messages[k].data[1]==DESK_SETTING_CHANGED) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.index==DESK_SETTING_SHELLSTATE);
+        if (flags) *flags=p.flags;
+        if (value) *value=p.values[0];
+        n++;
+    }
+    return n;
+}
+static void setting_changed(void)
+{
+    struct ciuki_message m; struct desk_packet p;
+    /* v3 (desktop to a Win32 process): changes only, no window, 12 bytes. */
+    desk_v3_message(&m,DESK_SETTING_CHANGED,12,0,0,0);
+    desk_put32(m.data+16,DESK_SETTING_SHELLSTATE); desk_put32(m.data+20,DESK_SETTING_NOTIFY);
+    desk_put32(m.data+24,DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_SHOW_HIDDEN);
+    check_packet(&m,0,NULL);
+    assert(desk_parse(&m,0,NULL,&p) && p.index==DESK_SETTING_SHELLSTATE && p.flags==DESK_SETTING_NOTIFY &&
+           p.values[0]==(DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_SHOW_HIDDEN));
+    struct ciuki_message bad=m; desk_put32(bad.data+20,0); assert(!desk_parse(&bad,0,NULL,&p));          /* v3 hears changes only */
+    bad=m; desk_put32(bad.data+16,0); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+16,DESK_SETTING_LAST+1); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+24,0x40); assert(!desk_parse(&bad,0,NULL,&p));                            /* unknown value bits */
+    desk_v3_message(&bad,DESK_SETTING_CHANGED,12,0,1,1); memcpy(bad.data+16,m.data+16,12); assert(!desk_parse(&bad,0,NULL,&p));   /* no window */
+    /* v2 (desktop to a native window): 16 bytes, flags NOTIFY or 0 (the current value). */
+    desk_message(&m,DESK_SETTING_CHANGED,16); m.data[0]=DESK_SHELL_VERSION;
+    desk_put32(m.data+4,DESK_SETTING_SHELLSTATE); desk_put32(m.data+8,0); desk_put32(m.data+12,DESK_SHELLSTATE_KNOWN|0x3fu);
+    assert(desk_parse(&m,0,NULL,&p) && p.index==DESK_SETTING_SHELLSTATE && !p.flags && p.values[0]==(DESK_SHELLSTATE_KNOWN|0x3fu));
+    assert(!desk_parse(&m,1,NULL,&p));                                                                      /* desktop to program only */
+    bad=m; bad.length=15; assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; bad.data[0]=DESK_VERSION; assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+8,2); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+4,2); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+12,0x100); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; bad.fd_count=1; bad.fds[0]=9; assert(!desk_parse(&bad,0,NULL,&p));
+
+    setup();
+    int win32=peer(10,42), files=native_window(12,900,DESK_APP_FILES), notepad=native_window(13,901,0);
+    flush(); unsigned from=fake_sent;
+    /* The folder poll's first reading: the native windows get it as their current value, Win32 hears nothing. */
+    uint32_t flags=9,value=0, known=DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_HIDE_SYSTEM;
+    desk_shell_state_read(&d,known); flush();
+    assert(setting_sent(from,12,&flags,&value)==1 && !flags && value==known);
+    assert(setting_sent(from,13,NULL,NULL)==1 && !setting_sent(from,10,NULL,NULL));
+    from=fake_sent; desk_shell_state_read(&d,known); flush();
+    assert(!setting_sent(from,12,NULL,NULL) && !setting_sent(from,13,NULL,NULL));                          /* the same reading: nothing */
+    /* A later different reading is a change: every program hears it. */
+    uint32_t shown=DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_SHOW_HIDDEN;
+    from=fake_sent; desk_shell_state_read(&d,shown); flush();
+    assert(setting_sent(from,10,&flags,&value)==1 && flags==DESK_SETTING_NOTIFY && value==shown);
+    assert(setting_sent(from,12,&flags,NULL)==1 && flags==DESK_SETTING_NOTIFY && setting_sent(from,13,NULL,NULL)==1);
+    /* Files' announcement request: no folder poll here, so the desktop announces at once. */
+    desk_message(&m,DESK_SETTINGS,24); m.data[0]=DESK_SHELL_VERSION; m.data[2]=DESK_RESIZE_MINOR; m.sender_pid=900;
+    desk_put32(m.data+4,7); desk_put32(m.data+8,DESK_SETTINGS_SHELLSTATE);
+    assert(desk_parse(&m,1,NULL,&p) && p.request==DESK_SETTINGS_SHELLSTATE);
+    bad=m; desk_put32(bad.data+12,1); assert(!desk_parse(&bad,1,NULL,&p));                                   /* values are zero */
+    from=fake_sent; desk_receive(&d,files,&m); flush();
+    assert(setting_sent(from,10,&flags,&value)==1 && flags==DESK_SETTING_NOTIFY && value==shown);
+    assert(setting_sent(from,13,&flags,NULL)==1 && flags==DESK_SETTING_NOTIFY);
+    /* Another program may not ask for it. */
+    from=fake_sent; m.sender_pid=901; desk_receive(&d,notepad,&m); flush();
+    assert(!setting_sent(from,10,NULL,NULL) && !setting_sent(from,12,NULL,NULL) && !setting_sent(from,13,NULL,NULL));
+    assert(d.clients[notepad].channel>=0 && d.clients[files].channel>=0);   /* refused, not dropped */
+    (void)win32; cleanup();
+    puts("PASS fx-sshchk round 5 SETTING_CHANGED: v2/v3 bounds, first reading to native windows, change to every program, Files only");
+}
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }
 /* fx-gap61 w32r4: RegisterHotKey/UnregisterHotKey (DESK_HOTKEY, DESK_HOTKEY_PRESSED). */
@@ -2714,6 +2796,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

@@ -606,8 +606,37 @@ enum desk_opcode {
      *   (handle, generation); the kernel copies each frame only into the
      *   region's visible boxes, which the desktop republishes whenever the
      *   window moves, is covered, uncovered, minimised or restored. */
-    DESK_GPU_WINDOW = 126, DESK_GPU_WINDOW_EVENT = 127
+    DESK_GPU_WINDOW = 126, DESK_GPU_WINDOW_EVENT = 127,
+    /* fx-sshchk round 5: WM_SETTINGCHANGE. SETTING_CHANGED (desktop to
+     * program, no window, no fds, 12-byte payload): u32 section
+     * (DESK_SETTING_*), u32 flags (DESK_SETTING_NOTIFY: a change, sent to
+     * every v2 native window and v3 Win32 process; without it, the current
+     * value, sent to each new native window), u32 value (SHELLSTATE: the
+     * DESK_SHELLSTATE_* bits of the user's Folder Options, as the desktop
+     * read them from HKCU\...\Explorer\Advanced, ShellState and
+     * CabinetState; DESK_SHELLSTATE_KNOWN set when it could read them).
+     * Files asks for the announcement with DESK_SETTINGS request
+     * DESK_SETTINGS_SHELLSTATE after its Folder Options write the registry;
+     * the desktop re-reads the store and, when the values changed, notifies.
+     * libdeskui keeps the value for its Open/Save As and Browse For Folder
+     * dialogs and counts the changes (du_setting_generation); USER32 posts
+     * WM_SETTINGCHANGE (wParam 0, lParam the registry leaf "ShellState") to
+     * the process's top-level windows, as ReactOS SHGetSetSettings
+     * broadcasts after it writes the Explorer settings and as Microsoft's
+     * WM_SETTINGCHANGE page describes ("the leaf node in the registry"). */
+    DESK_SETTING_CHANGED = 128
 };
+#define DESK_SETTING_SHELLSTATE 1u   /* Folder Options (Explorer\Advanced, ShellState, CabinetState) */
+#define DESK_SETTING_LAST 1u
+#define DESK_SETTING_NOTIFY 1u
+#define DESK_SHELLSTATE_SHOW_HIDDEN 0x01u
+#define DESK_SHELLSTATE_HIDE_SYSTEM 0x02u
+#define DESK_SHELLSTATE_HIDE_EXTENSIONS 0x04u
+#define DESK_SHELLSTATE_ATTRIBUTES 0x08u
+#define DESK_SHELLSTATE_SINGLE_CLICK 0x10u
+#define DESK_SHELLSTATE_SEPARATE_WINDOWS 0x20u
+#define DESK_SHELLSTATE_KNOWN 0x80000000u
+#define DESK_SHELLSTATE_VALUES 0x8000003fu
 #define DESK_HOTKEYS 64u
 #define DESK_REGIONAL_FIELDS 26u /* REG_FIELDS of sdk/libciuki/regional_model.h (checked in client.c) */
 /* AREATEST operations (areatest_desk.c):

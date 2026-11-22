@@ -7,6 +7,7 @@
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
+#include "../../apps/desktop/settings_catalog.h"   /* fx-sshchk round 5: DESK_SETTINGS_SHELLSTATE */
 /* fx-w98func2: appended edit state, independent per control and copied with dialogs. */
 _Static_assert(DESK_V3_SYSTEM_MENU==116u,"application-owned task-button system menu opcode");
 _Static_assert(__builtin_offsetof(struct du_edit_undo,kind)==0,"edit Undo kind");
@@ -1395,6 +1396,40 @@ _Static_assert(DU_FILE_ATTR_KNOWN==0x80000000u,"fx-sshchk round 4 DU_FILE_ATTR_K
 _Static_assert(sizeof(struct du_folder_view)==8,"fx-sshchk round 4 du_folder_view size");
 _Static_assert(__builtin_offsetof(struct du_folder_view,show_hidden)==0,"fx-sshchk round 4 du_folder_view.show_hidden");
 _Static_assert(__builtin_offsetof(struct du_folder_view,hide_system)==4,"fx-sshchk round 4 du_folder_view.hide_system");
+/* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" (desktop opcode 128, after 127 GPU_WINDOW_EVENT). */
+_Static_assert(DU_SETTING_SHELLSTATE==1u,"fx-sshchk round 5 DU_SETTING_SHELLSTATE");
+_Static_assert(DESK_SETTING_CHANGED==128,"fx-sshchk round 5 DESK_SETTING_CHANGED");
+_Static_assert(DESK_SETTING_SHELLSTATE==1u,"fx-sshchk round 5 DESK_SETTING_SHELLSTATE");
+_Static_assert(DESK_SETTING_LAST==1u,"fx-sshchk round 5 DESK_SETTING_LAST");
+_Static_assert(DESK_SETTING_NOTIFY==1u,"fx-sshchk round 5 DESK_SETTING_NOTIFY");
+_Static_assert(DESK_SHELLSTATE_SHOW_HIDDEN==0x01u,"fx-sshchk round 5 DESK_SHELLSTATE_SHOW_HIDDEN");
+_Static_assert(DESK_SHELLSTATE_HIDE_SYSTEM==0x02u,"fx-sshchk round 5 DESK_SHELLSTATE_HIDE_SYSTEM");
+_Static_assert(DESK_SHELLSTATE_HIDE_EXTENSIONS==0x04u,"fx-sshchk round 5 DESK_SHELLSTATE_HIDE_EXTENSIONS");
+_Static_assert(DESK_SHELLSTATE_ATTRIBUTES==0x08u,"fx-sshchk round 5 DESK_SHELLSTATE_ATTRIBUTES");
+_Static_assert(DESK_SHELLSTATE_SINGLE_CLICK==0x10u,"fx-sshchk round 5 DESK_SHELLSTATE_SINGLE_CLICK");
+_Static_assert(DESK_SHELLSTATE_SEPARATE_WINDOWS==0x20u,"fx-sshchk round 5 DESK_SHELLSTATE_SEPARATE_WINDOWS");
+_Static_assert(DESK_SHELLSTATE_KNOWN==0x80000000u,"fx-sshchk round 5 DESK_SHELLSTATE_KNOWN");
+_Static_assert(DESK_SHELLSTATE_VALUES==0x8000003fu,"fx-sshchk round 5 DESK_SHELLSTATE_VALUES");
+_Static_assert(DESK_SETTINGS_SHELLSTATE==13u,"fx-sshchk round 5 DESK_SETTINGS_SHELLSTATE (after 12 FOLDER_CLICK)");
+#include "../../apps/desktop/explorer_settings.h"
+/* fx-sshchk round 5: the Windows registry values of Folder Options (apps/desktop/explorer_settings.h):
+ * SHELLSTATE flag bits (Wine/Windows shlobj.h bit order), the REGSHELLSTATE and CABINETSTATE sizes. */
+_Static_assert(DESK_EXPLORER_SHELLSTATE_BYTES==36u,"fx-sshchk round 5 REGSHELLSTATE bytes");
+_Static_assert(DESK_EXPLORER_CABINET_BYTES==12u,"fx-sshchk round 5 CABINETSTATE bytes");
+_Static_assert(DESK_SS_SHOWALLOBJECTS==0x0001u,"fx-sshchk round 5 fShowAllObjects");
+_Static_assert(DESK_SS_SHOWEXTENSIONS==0x0002u,"fx-sshchk round 5 fShowExtensions");
+_Static_assert(DESK_SS_SHOWSYSFILES==0x0008u,"fx-sshchk round 5 fShowSysFiles");
+_Static_assert(DESK_SS_DOUBLECLICKINWEBVIEW==0x0020u,"fx-sshchk round 5 fDoubleClickInWebView");
+_Static_assert(DESK_SS_SHOWATTRIBCOL==0x0200u,"fx-sshchk round 5 fShowAttribCol");
+_Static_assert(DESK_SS_SHOWSUPERHIDDEN==0x8000u,"fx-sshchk round 5 fShowSuperHidden");
+_Static_assert(DESK_CS_NEWWINDOWMODE==0x0020u,"fx-sshchk round 5 CABINETSTATE fNewWindowMode");
+_Static_assert(sizeof(struct desk_explorer_view)==24,"fx-sshchk round 5 desk_explorer_view size");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,show_hidden)==0,"fx-sshchk round 5 desk_explorer_view.show_hidden");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,hide_system)==4,"fx-sshchk round 5 desk_explorer_view.hide_system");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,hide_extensions)==8,"fx-sshchk round 5 desk_explorer_view.hide_extensions");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,attributes)==12,"fx-sshchk round 5 desk_explorer_view.attributes");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,single_click)==16,"fx-sshchk round 5 desk_explorer_view.single_click");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,separate_windows)==20,"fx-sshchk round 5 desk_explorer_view.separate_windows");
 _Static_assert(DU_FONT_FIXED_CELL==2u,"G16B DU_FONT_FIXED_CELL");
 #if defined(__i386__)
 _Static_assert(sizeof(struct du_file_result)==20,"G16B du_file_result size");

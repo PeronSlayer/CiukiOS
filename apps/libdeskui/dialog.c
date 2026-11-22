@@ -10,6 +10,7 @@
 #include "../desktop/sounds.h"
 #include "../desktop/personal_dir.h"
 #include "../desktop/system_folders.h"
+#include "../desktop/explorer_settings.h"   /* fx-sshchk round 5: the Folder Options store */
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -522,10 +523,11 @@ int du_posix_lister(void *ctx, const char *path, struct du_file_entry *out, unsi
  * Save As list a folder by the user's Explorer settings, the
  * SHELLFLAGSTATE fShowAllObjects / fShowSysFiles pair that Folder Options
  * writes (https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/
- * ns-shlobj_core-shellflagstate). CiukiOS keeps that pair in the user's
- * files.view (apps/files/transfer.c view_read: "CiukiFilesView1\n" then
- * show_hidden, hide_system, ... as digits), read here at each dialog's
- * start as the shell view reads the settings when it is created. */
+ * ns-shlobj_core-shellflagstate), read here at each dialog's start as the
+ * shell view reads the settings when it is created. Round 5: from the
+ * registry, Explorer\Advanced Hidden/ShowSuperHidden; the files.view copy
+ * (apps/files/transfer.c view_read: "CiukiFilesView1\n" then show_hidden,
+ * hide_system, ... as digits) only before its migration. */
 static const char du_view_header[] = "CiukiFilesView1\n";
 /* 0 read, 1 absent or not a Folder Options file. */
 static int view_file(const char *path, struct du_folder_view *v)
@@ -541,9 +543,43 @@ static int view_file(const char *path, struct du_folder_view *v)
     v->show_hidden = text[at] - '0'; v->hide_system = text[at + 1] - '0';
     return 0;
 }
+uint32_t (*du_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+/* DESK_SETTING_CHANGED counts per section (protocol.h DESK_SETTING_*;
+ * desk_parse admits 1..DESK_SETTING_LAST only) and the last SHELLSTATE
+ * value. Kept here, beside their reader, so that every program and test
+ * linking the dialogs links them; client.c's window loop feeds them. */
+_Static_assert(DU_SETTING_SHELLSTATE == DESK_SETTING_SHELLSTATE, "setting sections");
+static unsigned du_settings_changed[DESK_SETTING_LAST + 1];
+static unsigned du_shell_state;   /* DESK_SHELLSTATE_* bits the desktop sent; 0 before the first */
+void du_setting_note(unsigned section, unsigned flags, unsigned value)
+{
+    if (!section || section > DESK_SETTING_LAST) return;
+    if (section == DESK_SETTING_SHELLSTATE) __atomic_store_n(&du_shell_state, value, __ATOMIC_RELEASE);
+    if (flags & DESK_SETTING_NOTIFY) __atomic_add_fetch(&du_settings_changed[section], 1u, __ATOMIC_RELEASE);
+}
+unsigned du_setting_generation(unsigned section)
+{ return section && section <= DESK_SETTING_LAST ? __atomic_load_n(&du_settings_changed[section], __ATOMIC_ACQUIRE) : 0; }
+unsigned du_shell_state_bits(void) { return __atomic_load_n(&du_shell_state, __ATOMIC_ACQUIRE); }
+/* fx-sshchk round 5: the registry is the store (apps/desktop/explorer_settings.h).
+ * A process with a registry transport reads it; any other gets the values
+ * the desktop read from it (DESK_SETTING_CHANGED, sent to every new window
+ * and after each change). files.view is read only while neither has them
+ * (before Files migrated it, or with no desktop). */
 void du_folder_view_read(struct du_folder_view *v)
 {
     v->show_hidden = v->hide_system = 0;   /* Files' defaults (fm_init) */
+    if (du_registry_exchange) {
+        struct desk_explorer_view view = {0};
+        if (!desk_explorer_view_read(du_registry_exchange, &view)) {
+            v->show_hidden = view.show_hidden; v->hide_system = view.hide_system;
+            return;
+        }
+    }
+    unsigned bits = du_shell_state_bits();
+    if (bits & DESK_SHELLSTATE_KNOWN) {
+        v->show_hidden = !!(bits & DESK_SHELLSTATE_SHOW_HIDDEN); v->hide_system = !!(bits & DESK_SHELLSTATE_HIDE_SYSTEM);
+        return;
+    }
     char path[DU_TEXT_MAX];
     if (!view_file(desk_session_path(path, sizeof(path), "files.view"), v)) return;
     (void)view_file(desk_session_legacy(path, sizeof(path), "files.view"), v);   /* the copy an earlier release wrote */
