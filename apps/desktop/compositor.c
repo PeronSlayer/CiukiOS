@@ -119,7 +119,9 @@ extern int desk_accel_band_plan(struct desktop *, const struct desk_box *, int, 
 extern uint64_t desk_accel_frame_deadline(struct desktop *, uint64_t, uint64_t, uint64_t) __attribute__((weak));
 extern uint32_t desk_accel_place(struct desktop *, int, uint32_t, int) __attribute__((weak));
 extern void desk_accel_offscreen_reset(struct desktop *) __attribute__((weak));
-extern void desk_accel_timing_due(struct desktop *) __attribute__((weak));   /* fx-animfluid round 5 */
+/* fx-animfluid round 5: accel_backend.c defines the real hook; programs that link libdeskui without the
+ * accelerated backend get this empty weak definition (the SDK checker refuses undefined weak symbols). */
+__attribute__((weak)) void desk_accel_timing_due(struct desktop *d) { (void)d; }
 extern void desk_accel_release(struct desktop *) __attribute__((weak));
 /* fx-deskaccel round 3: page flipping (accel_backend.h). */
 extern uint32_t desk_accel_page(struct desktop *, int) __attribute__((weak));
@@ -6643,7 +6645,7 @@ static void reveal_end(struct desktop *d, uint64_t begin, uint64_t end, int pres
         if (r->withheld.count || r->withheld_present.count) reveal_restore(d);
         if (presented) {
             r->precomposed=0;   /* animations off: the frame shown was the whole precomposed one */
-            if (desk_accel_timing_due) desk_accel_timing_due(d);
+            desk_accel_timing_due(d);
         }
         return;
     }
@@ -6654,7 +6656,7 @@ static void reveal_end(struct desktop *d, uint64_t begin, uint64_t end, int pres
     if (end-begin>r->frame_max_ns) r->frame_max_ns=end-begin;
     if (r->top>0 || r->withheld.count || r->withheld_present.count) { d->scanout_valid=0; reveal_restore(d); return; }
     r->armed=0; r->ready=1; r->precomposed=0;   /* the last strip: the whole frame is the desktop's */
-    if (desk_accel_timing_due) desk_accel_timing_due(d);   /* the refresh, deferred over the reveal */
+    desk_accel_timing_due(d);   /* the refresh, deferred over the reveal */
 }
 int desk_reveal_line(struct desktop *d, char *line, size_t size)
 {
