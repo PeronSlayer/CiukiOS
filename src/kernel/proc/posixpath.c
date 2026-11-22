@@ -1618,10 +1618,17 @@ static bool image_mapped(struct vfs *v, struct fat_volume *vol, const struct fat
     return w32_image_entry_mapped && v && vol && e && !(e->attr & FAT_ATTR_DIR) &&
            w32_image_entry_mapped(v, vol, e->parent, e->index, e->first);
 }
+/* fx-hlacc3 round 2: the Win32 frontend tells this refusal from a share-mode
+ * conflict: a running image answers ERROR_ACCESS_DENIED (5), a conflicting
+ * handle ERROR_SHARING_VIOLATION (32). */
+bool px_image_in_use_locked(const struct px_node *n)
+{
+    return n && !n->ro && n->volume && n->linked && n->kind == PX_FILE &&
+           image_mapped(n->space->vfs, n->volume, &n->entry);
+}
 int px_share_locked(struct px_node *n, uint32_t access, uint32_t deny)
 {
-    if ((access & (VFS_WRITE | 4u)) && !n->ro && n->volume && n->linked && n->kind == PX_FILE &&
-        image_mapped(n->space->vfs, n->volume, &n->entry))
+    if ((access & (VFS_WRITE | 4u)) && px_image_in_use_locked(n))
         return -EACCES;
     for (struct file_description *d = n->space->descriptions; d; d = d->next) {
         unsigned a = (d->flags & O_ACCMODE) == O_RDONLY ? VFS_READ :

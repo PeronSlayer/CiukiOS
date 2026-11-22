@@ -1148,14 +1148,74 @@
     {
      "name": "hl-menu-ready",
      "check": "game",
-     "timeout": 60,
-     "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&New Game\" class=\"Button\"$",
+     "timeout": 90,
+     "wait": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&New Game\" class=\"Button\"$",
+      "^\\[user \\d+\\] \\[user32\\] ownerdraw hwnd=\\d+ id=1016 parent=\\d+ item=\\d+x\\d+ at=\\d+,\\d+ ",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=(?P<launcher>[0-9a-f]+) api=CreateDialog title=\"Half-Life\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=pending$"
+     ],
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "settle": 3,
      "actions": [
       {
        "screendump": "hl-menu-after-intro-input"
+      },
+      {
+       "keys": "n"
       }
      ],
-     "note": "fx-ghl: the main menu's buttons are shown (upd12h photo hlmenu.png); the screendump must show the menu",
+     "note": "fx-hlacc3 round 2 (acc-hl-play 802cca85): after the intro the launcher (MFC dialog #144 of hl.exe, class HalfLifeLauncher, 640x480 DirectDraw lease) shows its owner-drawn buttons ('&New Game' id 1016 drawn at 50,180; Italian label 'Nuovo gioco' from hl_res.dll string 256 '&Nuovo Gioco'), then its CreateDialog record. The engine window ('Half-Life' class) is shown only after New Game. N is the button's mnemonic in both texts: hl.exe's message loop calls IsDialogMessageA (MFC CWnd::PreTranslateInput), whose mnemonic search sends BM_CLICK to the owner-drawn button (DLGC_BUTTON), as a user pressing N does. Enter would press the default IDOK button, which is '&Quit' (id 1).",
+     "requires": [
+      "hl-key-done"
+     ]
+    },
+    {
+     "name": "hl-newgame",
+     "check": "game",
+     "timeout": 60,
+     "wait": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&Me(?:dium|dio)\" class=\"Button\"$",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=(?P<skill>[0-9a-f]+) api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=pending$"
+     ],
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> ",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=<<launcher>> api=CreateDialog title=\"Half-Life\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=-?\\d+$"
+     ],
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+n"
+       }
+      ],
+      "timeout": 60,
+      "counts_as": "pass"
+     },
+     "settle": 2,
+     "actions": [
+      {
+       "screendump": "hl-difficulty"
+      },
+      {
+       "keys": "m"
+      }
+     ],
+     "note": "fx-hlacc3 round 2: New Game opens the skill dialog (#199 of hl.exe: '&Easy' 26, '&Medium' 32, '&Difficult' 1157, '&Cancel' 2; Italian labels '&Facile', '&Medio', '&Difficile'). Its buttons are created visible (show records) before its own CreateDialog record. M is Medium's mnemonic in both languages (Half-Life's default skill). Fallback: Alt+N (WM_SYSCHAR, the same mnemonic search), recorded as fallback_used; the launcher closing (its result record) or hl.exe's exit fails the step.",
+     "requires": [
+      "hl-key-done"
+     ]
+    },
+    {
+     "name": "hl-skill-done",
+     "check": "game",
+     "timeout": 60,
+     "wait": "^\\[win32\\] ui pid=<<hl>> hwnd=<<skill>> api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=(?!2$)-?\\d+$",
+     "fail": [
+      "^\\[win32\\] ui pid=<<hl>> hwnd=<<skill>> api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=2$",
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "note": "fx-hlacc3 round 2: the skill dialog closed with a choice (EndDialog with the button's result; Cancel, result 2, fails).",
      "requires": [
       "hl-key-done"
      ]
@@ -1170,16 +1230,19 @@
       "^\\[win32\\] exit pid=<<hl>> "
      ],
      "requires": [
-      "hl-key-done"
-     ]
+      "hl-key-done",
+      "hl-skill-done"
+     ],
+     "note": "fx-hlacc3 round 2: the engine's 'Half-Life' window (created hidden after the intro, 802cca85 hwnd 1061) is shown once New Game and a skill were chosen"
     },
     {
-     "name": "hl-launcher-menu",
+     "name": "hl-game-screen",
      "check": "game",
+     "required": false,
      "settle": 15,
      "actions": [
       {
-       "screendump": "hl-launcher-menu"
+       "screendump": "hl-after-new-game"
       }
      ],
      "screen_settle": {
@@ -1187,27 +1250,7 @@
       "stable": 5,
       "timeout": 60
      },
-     "note": "the launcher menu (owner-drawn buttons, no resource labels to key on): screen at the menu",
-     "requires": [
-      "hl-key-done"
-     ]
-    },
-    {
-     "name": "hl-newgame",
-     "check": "game",
-     "settle": 5,
-     "actions": [
-      {
-       "keys": "ret"
-      },
-      {
-       "sleep": 10
-      },
-      {
-       "screendump": "hl-after-new-game-10s"
-      }
-     ],
-     "note": "Enter: New Game is the launcher's default/first button (layout from the launcher dialog resources RT_DIALOG 144/221 is not documented; the 10 s screen confirms or names the focused button)",
+     "note": "fx-hlacc3 round 2: the engine after New Game (map load, then the train ride of c1a0); diagnostic screen only",
      "requires": [
       "hl-key-done"
      ]
@@ -1224,9 +1267,10 @@
        "screendump": "hl-after-new-game-40s"
       }
      ],
-     "note": "60 s window after New Game for the [3d] cpu record; the other records are asserted over the whole launch",
+     "note": "60 s window after the engine window show for a [3d] cpu record; the other records are asserted over the whole launch",
      "requires": [
-      "hl-key-done"
+      "hl-key-done",
+      "hl-skill-done"
      ]
     },
     {
@@ -1890,14 +1934,74 @@
     {
      "name": "hl-menu-ready",
      "check": "game",
-     "timeout": 60,
-     "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&New Game\" class=\"Button\"$",
+     "timeout": 90,
+     "wait": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&New Game\" class=\"Button\"$",
+      "^\\[user \\d+\\] \\[user32\\] ownerdraw hwnd=\\d+ id=1016 parent=\\d+ item=\\d+x\\d+ at=\\d+,\\d+ ",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=(?P<launcher>[0-9a-f]+) api=CreateDialog title=\"Half-Life\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=pending$"
+     ],
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "settle": 3,
      "actions": [
       {
        "screendump": "hl-menu-after-intro-input"
+      },
+      {
+       "keys": "n"
       }
      ],
-     "note": "fx-ghl: the main menu's buttons are shown (upd12h photo hlmenu.png); the screendump must show the menu",
+     "note": "fx-hlacc3 round 2 (acc-hl-play 802cca85): after the intro the launcher (MFC dialog #144 of hl.exe, class HalfLifeLauncher, 640x480 DirectDraw lease) shows its owner-drawn buttons ('&New Game' id 1016 drawn at 50,180; Italian label 'Nuovo gioco' from hl_res.dll string 256 '&Nuovo Gioco'), then its CreateDialog record. The engine window ('Half-Life' class) is shown only after New Game. N is the button's mnemonic in both texts: hl.exe's message loop calls IsDialogMessageA (MFC CWnd::PreTranslateInput), whose mnemonic search sends BM_CLICK to the owner-drawn button (DLGC_BUTTON), as a user pressing N does. Enter would press the default IDOK button, which is '&Quit' (id 1).",
+     "requires": [
+      "hl-key-done"
+     ]
+    },
+    {
+     "name": "hl-newgame",
+     "check": "game",
+     "timeout": 60,
+     "wait": [
+      "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"&Me(?:dium|dio)\" class=\"Button\"$",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=(?P<skill>[0-9a-f]+) api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=pending$"
+     ],
+     "fail": [
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> ",
+      "^\\[win32\\] ui pid=<<hl>> hwnd=<<launcher>> api=CreateDialog title=\"Half-Life\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=-?\\d+$"
+     ],
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+n"
+       }
+      ],
+      "timeout": 60,
+      "counts_as": "pass"
+     },
+     "settle": 2,
+     "actions": [
+      {
+       "screendump": "hl-difficulty"
+      },
+      {
+       "keys": "m"
+      }
+     ],
+     "note": "fx-hlacc3 round 2: New Game opens the skill dialog (#199 of hl.exe: '&Easy' 26, '&Medium' 32, '&Difficult' 1157, '&Cancel' 2; Italian labels '&Facile', '&Medio', '&Difficile'). Its buttons are created visible (show records) before its own CreateDialog record. M is Medium's mnemonic in both languages (Half-Life's default skill). Fallback: Alt+N (WM_SYSCHAR, the same mnemonic search), recorded as fallback_used; the launcher closing (its result record) or hl.exe's exit fails the step.",
+     "requires": [
+      "hl-key-done"
+     ]
+    },
+    {
+     "name": "hl-skill-done",
+     "check": "game",
+     "timeout": 60,
+     "wait": "^\\[win32\\] ui pid=<<hl>> hwnd=<<skill>> api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=(?!2$)-?\\d+$",
+     "fail": [
+      "^\\[win32\\] ui pid=<<hl>> hwnd=<<skill>> api=(?:CreateDialog|DialogBox) title=\"[^\"]*\" text=\"[^\"]*\" buttons=[0-9a-f]+ result=2$",
+      "^\\[win32\\] (?:crash|exit) pid=<<hl>> "
+     ],
+     "note": "fx-hlacc3 round 2: the skill dialog closed with a choice (EndDialog with the button's result; Cancel, result 2, fails).",
      "requires": [
       "hl-key-done"
      ]
@@ -1912,16 +2016,19 @@
       "^\\[win32\\] exit pid=<<hl>> "
      ],
      "requires": [
-      "hl-key-done"
-     ]
+      "hl-key-done",
+      "hl-skill-done"
+     ],
+     "note": "fx-hlacc3 round 2: the engine's 'Half-Life' window (created hidden after the intro, 802cca85 hwnd 1061) is shown once New Game and a skill were chosen"
     },
     {
-     "name": "hl-launcher-menu",
+     "name": "hl-game-screen",
      "check": "game",
+     "required": false,
      "settle": 15,
      "actions": [
       {
-       "screendump": "hl-launcher-menu"
+       "screendump": "hl-after-new-game"
       }
      ],
      "screen_settle": {
@@ -1929,27 +2036,7 @@
       "stable": 5,
       "timeout": 60
      },
-     "note": "the launcher menu (owner-drawn buttons, no resource labels to key on): screen at the menu",
-     "requires": [
-      "hl-key-done"
-     ]
-    },
-    {
-     "name": "hl-newgame",
-     "check": "game",
-     "settle": 5,
-     "actions": [
-      {
-       "keys": "ret"
-      },
-      {
-       "sleep": 10
-      },
-      {
-       "screendump": "hl-after-new-game-10s"
-      }
-     ],
-     "note": "Enter: New Game is the launcher's default/first button (layout from the launcher dialog resources RT_DIALOG 144/221 is not documented; the 10 s screen confirms or names the focused button)",
+     "note": "fx-hlacc3 round 2: the engine after New Game (map load, then the train ride of c1a0); diagnostic screen only",
      "requires": [
       "hl-key-done"
      ]
@@ -1966,9 +2053,10 @@
        "screendump": "hl-after-new-game-40s"
       }
      ],
-     "note": "60 s window after New Game for the [3d] cpu record; the other records are asserted over the whole launch",
+     "note": "60 s window after the engine window show for a [3d] cpu record; the other records are asserted over the whole launch",
      "requires": [
-      "hl-key-done"
+      "hl-key-done",
+      "hl-skill-done"
      ]
     },
     {

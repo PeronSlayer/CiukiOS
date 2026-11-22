@@ -92,6 +92,7 @@ static void afree(void *p) {
  * served as on Windows 3.x/9x, one task at a time. */
 void ui_kernel_switch(unsigned);
 unsigned ui_kernel_current(void);
+uint32_t ui_kernel_ticks(void);
 #define FIBERS 5
 struct fiber {int state;unsigned task;int started;};
 void gcpu_fpu_save(void *),gcpu_fpu_load(const void *),gcpu_fpu_reset(void);
@@ -226,7 +227,12 @@ static void trace(void *p, const char *module, unsigned ordinal, const char *nam
     static int live=-1;static uint32_t live_children;
     if(live<0){live=getenv("CIUKI_APP16_LIVETRACE")!=0;if(live && strchr(getenv("CIUKI_APP16_LIVETRACE"),':'))live_children=(uint32_t)strtoul(strchr(getenv("CIUKI_APP16_LIVETRACE"),':')+1,0,10);}
     /* CIUKI_APP16_LIVETRACE=1:N prints only once N started tasks have ended (the tail of a long run). */
-    if(live && children>=live_children)fprintf(stderr,"API%u %s.%u %s @%llu\n",ui_kernel_current(),module,ordinal,name?name:"",(unsigned long long)a->cpu.executed);
+    /* fx-hlacc3: CIUKI_APP16_LIVETICKS adds the USER model's clock (ms) to each line (a timer-paced retry loop). */
+    static int live_ticks=-1;if(live_ticks<0)live_ticks=getenv("CIUKI_APP16_LIVETICKS")!=0;
+    if(live && children>=live_children) {
+        if(live_ticks)fprintf(stderr,"API%u %s.%u %s @%llu t=%u\n",ui_kernel_current(),module,ordinal,name?name:"",(unsigned long long)a->cpu.executed,ui_kernel_ticks());
+        else fprintf(stderr,"API%u %s.%u %s @%llu\n",ui_kernel_current(),module,ordinal,name?name:"",(unsigned long long)a->cpu.executed);
+    }
     defaults_waits_t[ui_kernel_current()]=0;
     snprintf(last_api[ui_kernel_current()%FIBERS],sizeof last_api[0],"%s.%u",module,ordinal);
     /* CIUKI_APP16_FIBERS: the task table once in a while while a task polls GetModuleHandle (what a task waits for). */

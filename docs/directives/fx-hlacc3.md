@@ -52,3 +52,33 @@ where the installer wrote its shortcuts, its registry data (system/user hives) a
    native-layout classification of your files). Report build/codex/fx-hlacc3-report.md with: cause of the missing
    folder, fix, the exact commands the lead runs in QEMU (acc-hl-play on the converted image first, then acc-hl-gl
    complete), and what each new step expects.
+
+## Lead decisions on round 1 and QEMU evidence (2026-11-22 17:50) — round 2
+
+Round 1 committed (77bb8d1e8) and merged (cc56dc839). The canonical build of the integration is blocked by the kernel
+boot-map guard (separate lane fx-bootmap), so acc-hl-gl with the kernel fix has not run yet.
+
+QEMU acc-hl-play on build/hw/ciukios-test1024-hl.img (run 802cca85, runner from the integration tree, kernel of that
+image = before your fix): hl-start FAIL as expected (no shortcut on that image), Run fallback started hl.exe (pid 12);
+the CD-key dialog (#32770 with ODBorderlessEdit/Edit) appeared, was filled and closed; intro input passed; then the
+HalfLifeLauncher window (hwnd 1032, DirectDraw 640x480 menu: Nuovo gioco, Percorso addestramento, Configurazione, Carica
+gioco, Multigiocatore, Visualizza testo readme, Preview, Esci — screen-21-fail.ppm in
+/home/peronslayer/Desktop/CiukiOS-wt-beta-img53L/build/test-runs/acc-hl/802cca85) was on screen and correct, but the
+case waited for `[win32] window pid=<<hl>> ... event=show title="Half-Life" class="Half-Life"` without choosing
+"Nuovo gioco" first, and failed at hl-window after 180 s. The disk check of that run reported hl.exe=missing,
+hw.dll=missing, menu links 0: it inspected the --image path, not the case's base_image.
+1. acc-hl-gl and acc-hl-play: after the launcher menu appears (HalfLifeLauncher create/show record), choose "Nuovo gioco"
+   the way a user does (find what the launcher accepts: mouse click on the item at its position in the 640x480 lease,
+   or keyboard), then the difficulty choice if the launcher asks, then wait for the engine window and continue with
+   the GL/lease/New Game assertions. Base every step on records hl.exe really produces (read 802cca85/serial.log).
+2. The disk check reads the disk the case actually ran on (base_image when set).
+3. Deleting/renaming/writing a running EXE or loaded DLL through Win32 returns ERROR_ACCESS_DENIED (5), as Windows 98
+   ("Access is denied ... file may be in use") and NT both report it; ERROR_SHARING_VIOLATION (32) stays for real
+   share-mode conflicts. DOS/Win16/native codes as in round 1. Update tests.
+4. CiukiOS built-in system DLLs stay unprotected (updates and SSH copies replace them): accepted. Cancelling the
+   finish-page hl.exe at its key prompt: accepted.
+5. Measure _ISDEL's retry loop on the host model: if it spins without sleeping, make sure the kernel's answer to its
+   failing delete does not turn the loop into a CPU hog (Windows 98 returns at once too; check what _ISDEL itself does
+   between retries in its code) and report the CPU share it would take on the T23.
+6. Rerun the runner self-tests, acceptance validate, fs/is5hl, win32 kernel_core and file-API suites; report the exact
+   QEMU commands again.

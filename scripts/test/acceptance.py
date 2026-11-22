@@ -670,6 +670,9 @@ def validate_case(case, root=ROOT):
                and isinstance(base.get('reason'), str) and base['reason']
                and (base.get('env') is None or isinstance(base['env'], str) and re.fullmatch('CIUKI_[A-Z0-9_]{1,40}', base['env'])),
                'base_image: path build/<name>.img, optional env CIUKI_<NAME>, reason')
+        # fx-hlacc3 round 2: such a case is judged on its final disk; an
+        # `installed` count of files the run added has no meaning there.
+        refuse('installed' not in (case.get('disk') or {}), 'base_image: disk.installed counts added files; a base-image case checks disk.files')
     steps = expand_steps(case.get('steps', []))
     refuse(isinstance(case.get('steps', []), list) and (steps or pending), 'steps (or a pending declaration)')
     refuse('selftest' in case or all(not isinstance(s, dict) or s.get('template') != 'boot-selftest' for s in case.get('steps', [])),
@@ -865,11 +868,16 @@ def validate_disk_absence(disk):
                'disk.dos_c: absent/present lists of C:\\ paths on the DOS Box C:')
 
 
-def disk_probe(spec):
-    """The absence probes win32_inventory.overlay_delta runs on the run's C:."""
+def disk_probe(spec, case=None):
+    """The absence probes win32_inventory.overlay_delta runs on the run's C:.
+    fx-hlacc3 round 2: a case with a base_image also asks for the state of
+    the final disk (its files and every Start-menu link): what it needs was
+    installed before the run, so the run's delta cannot show it."""
     if not spec:
         return None
     probe = {k: spec[k] for k in ('absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'dos_c') if spec.get(k)}
+    if case is not None and case.get('base_image'):
+        probe['state'] = {'files': [f['path'] for f in spec.get('files', [])], 'menu_links': spec.get('menu_links', True)}
     return probe or None
 
 
@@ -2335,12 +2343,16 @@ REDUCER_FUNCTIONS = {
 
 # ---- disk check ------------------------------------------------------------------
 
-def disk_check(spec, delta):
+def disk_check(spec, delta, case=None):
     """Independent overlay evidence (win32_inventory.delta): installed files and
-    a Start-menu link, compared case-insensitively."""
+    a Start-menu link, compared case-insensitively. A case with a base_image
+    is judged on the final disk it ran on (disk_probe's `state`): files and
+    links that came with the base count, each row names its origin."""
     if delta.get('error'):
         return {'check': spec.get('check', 'disk'), 'required': spec.get('required', True), 'status': 'fail',
                 'error': delta['error'], 'files': [], 'menu_links': [], 'link_targets': [], 'menu_link_ok': False}
+    if case is not None and case.get('base_image'):
+        return final_disk_check(spec, delta)
     import native_paths
     layout = native_paths.Layout(delta.get('layout', 0),
                                  [(s, t) for s, t, scope in delta.get('path_views', []) if scope == native_paths.views().MACHINE])
@@ -2377,6 +2389,44 @@ def disk_check(spec, delta):
             **({'installed': installed} if installed is not None else {}),
             'link_targets': targets, 'menu_link_ok': link_ok, **({'absence': absence} if absence else {}),
             **({'unchanged': unchanged} if unchanged is not None else {})}
+
+
+def final_disk_check(spec, delta):
+    """fx-hlacc3 round 2 (acc-hl-play 802cca85 reported hl.exe and hw.dll
+    missing and no menu link: they were on its base image, not in the run's
+    delta). The files and Start-menu links of the run's final C:, with the
+    origin of each: `run` (written by this run) or `base` (on the image)."""
+    import native_paths
+    out = {'check': spec.get('check', 'disk'), 'required': spec.get('required', True), 'scope': 'final',
+           'files': [], 'menu_links': [], 'link_targets': [], 'menu_link_ok': False}
+    state = (delta.get('probe') or {}).get('state')
+    if not isinstance(state, dict) or len(state.get('files', [])) != len(spec.get('files', [])):
+        return {**out, 'status': 'fail', 'error': 'the final-disk probe did not run'}
+    layout = native_paths.Layout(delta.get('layout', 0),
+                                 [(s, t) for s, t, scope in delta.get('path_views', []) if scope == native_paths.views().MACHINE])
+    def key(path):
+        return native_paths.dos_physical(layout, path.replace('/', '\\')).casefold()
+    written = {key(r['path']) for r in [*delta.get('added', []), *delta.get('changed', [])]}
+    ok = True
+    for want, got in zip(spec.get('files', []), state['files']):
+        good = got['present'] and all(got.get(k) == want[k] for k in ('size', 'sha256') if k in want)
+        out['files'].append({'path': want['path'], 'present': got['present'], 'size': got.get('size'), 'match': good,
+                             'origin': ('run' if key(want['path']) in written else 'base') if got['present'] else None})
+        ok = ok and good
+    links = state.get('menu_links', [])
+    wanted = spec.get('menu_link_target')
+    # A link in another format names no target: on a whole disk it cannot
+    # stand for the wanted program (it does in a run's delta, disk_check).
+    found = [{**l, 'origin': 'run' if key(l['path']) in written else 'base'} for l in links
+             if not wanted or wanted.casefold() in (l.get('target') or '').casefold()]
+    link_ok = bool(found) or spec.get('menu_links') is False or not spec.get('files')
+    absence, absent_ok = absence_check(spec, delta)
+    unchanged, unchanged_ok = unchanged_check(spec, delta)
+    out.update(status='pass' if ok and link_ok and absent_ok and unchanged_ok else 'fail',
+               menu_links=[l['path'] for l in links], menu_link_count=len(links), menu_link_found=found,
+               link_targets=links, menu_link_ok=link_ok, written_menu_links=len(delta.get('menu_links', [])),
+               **({'absence': absence} if absence else {}), **({'unchanged': unchanged} if unchanged is not None else {}))
+    return out
 
 
 def absence_check(spec, delta):
@@ -2543,11 +2593,14 @@ def describe(row):
                            ' directive: ' + str(assertion['known_failure'].get('directive')) if assertion.get('known_failure') else ''))
         if acc.get('disk'):
             d = acc['disk']
-            out.append('disk %s: files %s, menu links %d%s' % (d['status'].upper(), ', '.join(
-                '%s=%s' % (Path(f['path'].replace('\\', '/')).name, 'ok' if f['match'] else 'missing' if not f['present'] else 'differs')
+            out.append('disk %s%s: files %s, menu links %d%s' % (
+                d['status'].upper(), ' (final disk of the base image)' if d.get('scope') == 'final' else '', ', '.join(
+                '%s=%s%s' % (Path(f['path'].replace('\\', '/')).name, 'ok' if f['match'] else 'missing' if not f['present'] else 'differs',
+                             '(%s)' % f['origin'] if f.get('origin') else '')
                 for f in d['files']), len(d.get('menu_links', [])), ' error: ' + d['error'][:80] if d.get('error') else ''))
             for link in (d.get('menu_link_found') or [])[:4]:   # fx-hlacc3: the shortcut the spec looked for
-                out.append('disk menu link: %s -> %s' % (link['path'], link.get('target') or '-'))
+                out.append('disk menu link: %s -> %s%s' % (link['path'], link.get('target') or '-',
+                                                          ' (%s)' % link['origin'] if link.get('origin') else ''))
             for row in d.get('unchanged') or []:
                 if not row['unchanged']:
                     out.append('disk unchanged: %s was changed or removed' % row['path'])

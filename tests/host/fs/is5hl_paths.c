@@ -230,13 +230,17 @@ static void running_image_in_use(uint32_t user) {
     write_file(user,engine,"MZ engine"); write_file(user,zdata,"MZ zdata"); write_file(user,wutl,"MZ wutl");
     /* The engine runs and has loaded ZDataI51.dll; _WUTL951.DLL is not loaded yet. */
     map_image("/IS5TEMP/_INS5176._MP"); map_image("/IS5TEMP/ZDataI51.dll");
-    /* Win32 DeleteFile, MoveFile and a write open: sharing violation. */
-    CHECK(path_request(engine,W32_F_DELETE)==32);
+    /* Win32 DeleteFile, MoveFile and a write open: ERROR_ACCESS_DENIED (round 2,
+     * lead decision: Windows 98 "Access is denied ... the file may be in use"). */
+    CHECK(path_request(engine,W32_F_DELETE)==5);
+    CHECK(path_request(zdata,W32_F_DELETE)==5);
     put_path(USER,engine); put_path(USER+512,"C:\\IS5TEMP\\OLD._MP");
     struct ciuki_w32_file_args move={.action=W32_F_MOVE,.path=USER,.path2=USER+512};
-    CHECK(!w32_file_call(client_thread,&move) && move.error==32);
-    CHECK(open_request(engine,0x40000000u,7,3).error==32);
-    CHECK(open_request(engine,0x40000000u,7,5).error==32); /* TRUNCATE_EXISTING */
+    CHECK(!w32_file_call(client_thread,&move) && move.error==5);
+    CHECK(open_request(engine,0x40000000u,7,3).error==5);
+    CHECK(open_request(engine,0x40000000u,7,5).error==5); /* TRUNCATE_EXISTING */
+    CHECK(open_request(engine,0xc0000000u,7,4).error==5); /* OPEN_ALWAYS, read/write */
+    CHECK(open_request(engine,0x00010000u,7,3).error==5); /* DELETE access */
     /* Reading the running image (its own resources, a checksum) stays allowed. */
     struct ciuki_w32_file_args reader=open_request(engine,0x80000000u,7,3); CHECK(!reader.error); close_handle(reader.result);
     /* The deleter's path: the shared DOS file personality (legacy table). */
@@ -252,14 +256,23 @@ static void running_image_in_use(uint32_t user) {
     CHECK(!found.error);
     /* The native namespace (unlink, rename) refuses too. */
     vfs_lock(&vfs,0); CHECK(px_remove_locked(space,client->cwd,"/IS5TEMP/_INS5176._MP",false)==-EACCES); vfs_unlock(&vfs);
-    /* A file that is not mapped is unaffected. */
+    /* A real share-mode conflict on a file that is not mapped stays
+     * ERROR_SHARING_VIOLATION: a reader that shares reading only. */
+    struct ciuki_w32_file_args holder=open_request(wutl,0x80000000u,1,3); CHECK(!holder.error);
+    CHECK(open_request(wutl,0x40000000u,7,3).error==32);
+    CHECK(path_request(wutl,W32_F_DELETE)==32);
+    put_path(USER,wutl); put_path(USER+512,"C:\\IS5TEMP\\OLD.DLL");
+    struct ciuki_w32_file_args held_move={.action=W32_F_MOVE,.path=USER,.path2=USER+512};
+    CHECK(!w32_file_call(client_thread,&held_move) && held_move.error==32);
+    close_handle(holder.result);
+    /* A file that is not mapped and not held is unaffected. */
     CHECK(!path_request(wutl,W32_F_DELETE));
     /* The engine exits (its views go): the deleter's deletes succeed. */
     mapped_count=0;
     CHECK(!vfs_delete(&t,"C:/IS5TEMP/_INS5176._MP") && !vfs_delete(&t,"C:/IS5TEMP/ZDataI51.dll"));
     vfs_table_destroy(&t);
     CHECK(!path_request("C:\\IS5TEMP",W32_F_RMDIR));
-    puts("PASS fx-hlacc3 running IS5 engine and loaded DLL: delete/move/write refused (Win32 32, DOS busy, native EACCES), read allowed, support DLL kept until the engine exits");
+    puts("PASS fx-hlacc3 running IS5 engine and loaded DLL: delete/move/write refused (Win32 5, a share-mode conflict still 32, DOS busy, native EACCES), read allowed, support DLL kept until the engine exits");
 }
 /* Import real DDE/COM producer bytes, then discard every cached namespace
  * and FAT object before reading them and their long/short targets again. */

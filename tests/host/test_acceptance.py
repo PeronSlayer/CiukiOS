@@ -1657,6 +1657,55 @@ class PrivateInputTests(Base):
         fails = gl['steps'][names.index('hl-key-done')]['fail']
         self.assertRegex(closed, fails[0].replace('<<hl>>', '14').replace('<<key_hwnd>>', '0000007e'))
 
+    def test_acc_hl_launcher_new_game_by_mnemonic_then_skill(self):
+        """fx-hlacc3 round 2 (acc-hl-play 802cca85): the launcher menu was on
+        screen, but the case waited for the engine window without choosing New
+        Game. The steps now wait for the launcher's records, press N (the
+        '&New Game' mnemonic; Enter would press IDOK, '&Quit'), wait for the
+        skill dialog, press M ('&Medium'/'&Medio') and only then wait for the
+        engine window."""
+        suite = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        # 802cca85 serial lines (pid 12), in their order.
+        menu = ['[win32] window pid=12 hwnd=0000040a event=show title="&New Game" class="Button"',
+                '[user 71] [user32] ownerdraw hwnd=1034 id=1016 parent=1032 item=196x26 at=50,180 clip=0,0-196,26 type=2',
+                '[win32] ui pid=12 hwnd=00000408 api=CreateDialog title="Half-Life" text="" buttons=80000002 result=pending']
+        for c in suite['cases']:
+            if c['id'] == 'acc-hl-install':
+                continue
+            acceptance.validate_case(c)
+            names = [s.get('name') for s in c['steps']]
+            step = {n: c['steps'][names.index(n)] for n in ('hl-menu-ready', 'hl-newgame', 'hl-skill-done', 'hl-window', 'hl-records')}
+            self.assertEqual(names[names.index('hl-menu-ready'):names.index('hl-window') + 1],
+                             ['hl-menu-ready', 'hl-newgame', 'hl-skill-done', 'hl-window'])
+            self.assertNotIn('hl-launcher-menu', names)
+            waits = step['hl-menu-ready']['wait']
+            self.assertEqual(len(waits), len(menu))
+            for pattern, line in zip(waits, menu):
+                self.assertRegex(line, pattern.replace('<<hl>>', '12'))
+            launcher = re.search(waits[-1].replace('<<hl>>', '12'), menu[-1]).group('launcher')
+            self.assertEqual(launcher, '00000408')
+            self.assertEqual(step['hl-menu-ready']['actions'][-1], {'keys': 'n'})
+            self.assertEqual(step['hl-newgame']['actions'][-1], {'keys': 'm'})
+            self.assertEqual(step['hl-newgame']['fallback']['actions'], [{'keys': 'alt+n'}])
+            for s in step.values():   # no Enter while the launcher or the skill dialog has the keyboard
+                self.assertNotIn({'keys': 'ret'}, s.get('actions', []))
+            for title in ('&Medium', '&Medio'):
+                self.assertRegex('[win32] window pid=12 hwnd=0000042b event=show title="%s" class="Button"' % title,
+                                 step['hl-newgame']['wait'][0].replace('<<hl>>', '12'))
+            opened = '[win32] ui pid=12 hwnd=0000042a api=CreateDialog title="" text="" buttons=84000004 result=pending'
+            self.assertEqual(re.search(step['hl-newgame']['wait'][1].replace('<<hl>>', '12'), opened).group('skill'), '0000042a')
+            quit_ = '[win32] ui pid=12 hwnd=00000408 api=CreateDialog title="Half-Life" text="" buttons=80000002 result=1'
+            self.assertTrue(any(re.search(f.replace('<<hl>>', '12').replace('<<launcher>>', launcher), quit_)
+                                for f in step['hl-newgame']['fail']))
+            done = step['hl-skill-done']
+            closed = '[win32] ui pid=12 hwnd=0000042a api=CreateDialog title="" text="" buttons=84000004 result=%s'
+            sub = lambda p: p.replace('<<hl>>', '12').replace('<<skill>>', '0000042a')
+            for result, chosen in (('32', True), ('1', True), ('2', False)):
+                self.assertEqual(bool(re.search(sub(done['wait']), closed % result)), chosen, result)
+            self.assertRegex(closed % '2', sub(done['fail'][0]))
+            self.assertIn('hl-skill-done', step['hl-window']['requires'])
+            self.assertIn('hl-skill-done', step['hl-records']['requires'])
+
 
 class DiskAndSummaryTests(unittest.TestCase):
     SPEC = {'check': 'disk', 'menu_link_target': 'quake3.exe',
@@ -1688,6 +1737,67 @@ class DiskAndSummaryTests(unittest.TestCase):
         self.assertEqual(out['menu_link_found'], [{'path': game, 'target': r'C:\SIERRA\Half-Life\hl.exe'}])
         missing = acceptance.disk_check(spec, {**delta, 'links': delta['links'][:-1], 'menu_links': sorted(system)})
         self.assertEqual((missing['status'], missing['menu_link_found'], missing['menu_link_count']), ('fail', [], 30))
+
+    def test_base_image_case_is_judged_on_its_final_disk(self):
+        """fx-hlacc3 round 2 (acc-hl-play 802cca85): the case started from an
+        image with Half-Life installed; hl.exe, hw.dll and the shortcut were on
+        that image, so the run's delta held none of them and the check said
+        'missing' and 'menu links 0'. A base-image case reads the final disk."""
+        link = r'C:\CiukiOS\Users\CiukiUser\Start Menu\Programs\Sierra\Half-Life\Half-Life.lnk'
+        target = r'C:\SIERRA\Half-Life\hl.exe'
+        fields = [b'Half-Life', target.encode(), b'', b'', b'']
+        # A v4 link (IPersistFile::Save of an existing target writes its 32-byte identity), as IS5's shortcut is.
+        raw_link = b'CIUKLNK4' + struct.pack('<8I', 1, 0, *map(len, fields), 0) + bytes(32) + b''.join(fields)
+        contents = {target.upper(): b'MZ hl', r'C:\SIERRA\HALF-LIFE\HW.DLL': b'MZ hw', link.upper(): raw_link,
+                    r'C:\WINDOWS\START MENU\PROGRAMS\ACCESSORIES\NOTEPAD.LNK': b'foreign'}
+        def record(path, first):
+            return {'path': path, 'directory': False, 'size': len(contents[path.upper()]), 'stamp': 1, 'first': first}
+        class Volume:
+            def __init__(self, records, data=None):
+                self.records, self.data = records, data or contents
+            def walk(self):
+                return self.records
+            def content(self, r):
+                return self.data[r['path'].upper()]
+        paths = [target, r'C:\SIERRA\Half-Life\hw.dll', link, r'C:\WINDOWS\Start Menu\Programs\Accessories\Notepad.lnk']
+        base = {p.upper(): record(p, i + 2) for i, p in enumerate(paths)}
+        spec = {'check': 'disk', 'required': False, 'menu_link_target': 'hl.exe',
+                'files': [{'path': target}, {'path': r'C:\SIERRA\Half-Life\hw.dll'}]}
+        case = {'base_image': {'path': 'build/hw/x.img', 'reason': 'r'}, 'disk': spec}
+        probe = acceptance.disk_probe(spec, case)
+        self.assertEqual(probe['state'], {'files': [target, r'C:\SIERRA\Half-Life\hw.dll'], 'menu_links': True})
+        self.assertNotIn('state', acceptance.disk_probe(spec) or {})
+        delta = win32_inventory.delta(Volume(base), Volume(dict(base)), probe)
+        self.assertEqual((delta['added'], delta['changed'], delta['menu_links']), ([], [], []))
+        old = acceptance.disk_check(spec, delta)   # the round-1 reading of 802cca85
+        self.assertEqual((old['status'], [f['present'] for f in old['files']], len(old['menu_links'])), ('fail', [False, False], 0))
+        out = acceptance.disk_check(spec, delta, case)
+        self.assertEqual((out['status'], out['scope'], [f['origin'] for f in out['files']], out['menu_link_count']),
+                         ('pass', 'final', ['base', 'base'], 2))
+        self.assertEqual(out['menu_link_found'], [{'path': link, 'target': target, 'origin': 'base'}])
+        text = '\n'.join(acceptance.describe({'outcome': 'pass', 'case': 'acc-hl-play', 'evidence': {'acceptance': {
+            'steps': [], 'assertions': [], 'figures': {}, 'disk': out}}}))
+        self.assertIn('(final disk of the base image)', text)
+        self.assertIn('hl.exe=ok(base)', text)
+        self.assertIn('disk menu link: %s -> %s (base)' % (link, target), text)
+        # The run rewrote the shortcut with other bytes (a new target): its origin is the run.
+        moved = r'C:\GAMES\Half-Life\hl.exe'
+        fields2 = [b'Half-Life', moved.encode(), b'', b'', b'']
+        raw2 = b'CIUKLNK3' + struct.pack('<8I', 7, 0, *map(len, fields2), 0) + b''.join(fields2)   # minimized
+        after = dict(base); after[link.upper()] = {**base[link.upper()], 'stamp': 2, 'size': len(raw2)}
+        rewritten = acceptance.disk_check(spec, win32_inventory.delta(Volume(base), Volume(after, {**contents, link.upper(): raw2}), probe), case)
+        self.assertEqual(rewritten['menu_link_found'], [{'path': link, 'target': moved, 'origin': 'run'}])
+        # hw.dll gone from the final disk, or no shortcut to hl.exe: fail.
+        gone = {k: v for k, v in base.items() if not k.endswith('HW.DLL')}
+        self.assertEqual(acceptance.disk_check(spec, win32_inventory.delta(Volume(base), Volume(gone), probe), case)['status'], 'fail')
+        nolink = {k: v for k, v in base.items() if k != link.upper()}
+        missing = acceptance.disk_check(spec, win32_inventory.delta(Volume(base), Volume(nolink), probe), case)
+        self.assertEqual((missing['status'], missing['menu_link_found'], missing['menu_link_count']), ('fail', [], 1))
+        # The probe never ran (an older runner): fail, never a silent pass.
+        self.assertEqual(acceptance.disk_check(spec, {**delta, 'probe': {}}, case)['status'], 'fail')
+        with self.assertRaises(res.Refusal):
+            acceptance.validate_case({**json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())['cases'][2],
+                                      'disk': {**spec, 'installed': {'min_files': 1}}})
 
     def test_native_shell_roots_and_layout_aware_disk_comparisons(self):
         import native_paths

@@ -143,6 +143,9 @@ int px_getdents_locked(struct file_description *, struct ciuki_dirent *);
 void px_changed_locked(struct px_node *);
 int px_drop_locked(struct px_node *);
 int px_share_locked(struct px_node *, uint32_t access, uint32_t deny);
+/* fx-hlacc3: the file is mapped now as a process's EXE or a loaded DLL
+ * (w32_image_entry_mapped); px_share_locked refuses write and delete access. */
+bool px_image_in_use_locked(const struct px_node *);
 int px_range_locked(struct px_node *, uint64_t start, uint64_t length);
 int px_description_range_locked(struct file_description *, uint64_t, uint64_t, bool write);
 int px_delete_finish_locked(struct px_node *);
