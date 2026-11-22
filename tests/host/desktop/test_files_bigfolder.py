@@ -49,7 +49,8 @@ class FilesBigFolderTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
         for check in ("PASS fx-bigfolders keyed sort:", "PASS fx-bigfolders Camera 10,000:", "PASS fx-bigfolders Big 50,000:",
                       "PASS fx-bigfolders a cancelled filling scan", "PASS fx-bigfolders 10,000 items: clipboard",
-                      "PASS fx-bigfolders 10,000 items: copied, moved and deleted"):
+                      "PASS fx-bigfolders 10,000 items: copied, moved and deleted",
+                      "PASS fx-rtfm round 3 private Undo with spill files:"):
             self.assertIn(check, result.stdout)
         self.assertNotIn("FAIL guard", result.stdout)
 

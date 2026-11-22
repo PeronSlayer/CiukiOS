@@ -204,7 +204,7 @@ msgstr "Finestra di dialogo dei file"
 msgid "Change failed"
 msgstr "Modifica non riuscita"
 
-#: apps/regedit/app.c
+#: apps/regedit/app.c apps/regedit/cmdline.c
 #, c-format
 msgid "Information in %.200s has been successfully entered into the registry."
 msgstr "Le informazioni contenute in %.200s sono state inserite correttamente nel Registro di sistema."
@@ -395,3 +395,58 @@ msgstr "Impossibile avviare il processo di lettura del Registro."
 #: apps/regedit/app.c
 msgid "Read registry"
 msgstr "Lettura del Registro"
+
+#: apps/regedit/cmdline.c
+#, c-format
+msgid "Cannot import %.200s: Error opening the file. There may be a disk or file system error."
+msgstr "Impossibile importare %.200s: errore durante l'apertura del file. Potrebbe essersi verificato un errore del disco o del file system."
+
+#: apps/regedit/cmdline.c
+#, c-format
+msgid "Cannot import %.200s: The specified file is not a registry script. You can only import binary registry files from within the registry editor."
+msgstr "Impossibile importare %.200s: il file specificato non è uno script del Registro. I file binari del Registro possono essere importati solo dall'Editor del Registro di sistema."
+
+#: apps/regedit/cmdline.c
+msgid "REGEDIT /C is not supported on CiukiOS: it would replace the whole registry."
+msgstr "REGEDIT /C non è supportato in CiukiOS: sostituirebbe l'intero Registro."
+
+#: apps/regedit/cmdline.c
+msgid "No registry key was specified."
+msgstr "Nessuna chiave del Registro specificata."
+
+#: apps/regedit/cmdline.c
+msgid "No file name was specified."
+msgstr "Nessun nome di file specificato."
+
+#: apps/regedit/cmdline.c
+#, c-format
+msgid "Invalid switch or argument: %.40s"
+msgstr "Opzione o argomento non valido: %.40s"
+
+#: apps/regedit/cmdline.c
+msgid "Imports and exports registry sections to and from text files.\n\nREGEDIT [/S] filename...\nREGEDIT [/S] /E filename regpath\nREGEDIT [/S] /D regpath...\n\n/S          Does not display messages.\nfilename    A registration file (REGEDIT4, Registry Editor 5.00 or CiukiOS text) to merge.\n/E filename Exports regpath to filename as a REGEDIT4 file.\nregpath     A key, its root first: System, Desktop, Programs or Users (Desktop\\Software\\X).\n/D regpath  Deletes the key and its subkeys."
+msgstr "Importa ed esporta sezioni del Registro da e verso file di testo.\n\nREGEDIT [/S] nomefile...\nREGEDIT [/S] /E nomefile percorso\nREGEDIT [/S] /D percorso...\n\n/S          Non visualizza messaggi.\nnomefile    Un file di registrazione (REGEDIT4, Editor del Registro 5.00 o testo CiukiOS) da unire.\n/E nomefile Esporta percorso in nomefile come file REGEDIT4.\npercorso    Una chiave, con la radice per prima: System, Desktop, Programs o Users (Desktop\\Software\\X).\n/D percorso Elimina la chiave e le relative sottochiavi."
+
+#: apps/regedit/cmdline.c
+#, c-format
+msgid "Cannot export %.200s: name the branch to export (System, Desktop, Programs or Users first)."
+msgstr "Impossibile esportare %.200s: indicare il ramo da esportare (prima System, Desktop, Programs o Users)."
+
+#: apps/regedit/cmdline.c
+#, c-format
+msgid "Cannot export %.200s: The specified registry key does not exist."
+msgstr "Impossibile esportare %.200s: la chiave del Registro specificata non esiste."
+
+#: apps/regedit/cmdline.c
+#, c-format
+msgid "Cannot export %.200s: Error creating or writing to the file."
+msgstr "Impossibile esportare %.200s: errore durante la creazione o la scrittura del file."
+
+#: apps/regedit/cmdline.c
+#, c-format
+msgid "Cannot delete %.200s: %s"
+msgstr "Impossibile eliminare %.200s: %s"
+
+#: apps/regedit/cmdline.c
+msgid "The specified registry key does not exist."
+msgstr "La chiave del Registro specificata non esiste."

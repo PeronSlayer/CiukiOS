@@ -16,12 +16,12 @@ msgstr "&Apri"
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
-msgid "Open &With..."
+msgid "Open W&ith..."
 msgstr "Apri c&on..."
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
-msgid "&New"
+msgid "Ne&w"
 msgstr "&Nuovo"
 
 #: apps/files/app.c
@@ -56,7 +56,7 @@ msgstr "Crea co&llegamento"
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
-msgid "Send &To..."
+msgid "Se&nd To..."
 msgstr "In&via a..."
 
 #: apps/files/app.c

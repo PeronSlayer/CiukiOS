@@ -207,8 +207,10 @@ static void run(void)
 }
 #elif RTFM_MODE == 2
 /* XF-2: RT_GROUP_ICON/RT_ICON layouts through LoadImage(IMAGE_ICON) and GetIconInfo, the CUR file through
- * LoadImage(IMAGE_CURSOR, LR_LOADFROMFILE) and its RT_CURSOR twin. Sub-check n < icons: icon resource n;
- * then the cursor file, then the cursor resource. Steps: 1 write, 2 load, 3 GetIconInfo (kind, hotspot),
+ * LoadImage(IMAGE_CURSOR, LR_LOADFROMFILE) and its RT_CURSOR twin, and (round 3) a stand-alone .ico of three sizes
+ * through LoadImage(IMAGE_ICON, LR_LOADFROMFILE) at each size of rtfm_icon_cases (the first entry for cx = cy = 0,
+ * else the closest size: Wine CURSORICON_FindBestIcon). Sub-check n < icons: icon resource n; then the cursor
+ * file, then the cursor resource, then one per icon-file case. Steps: 1 write, 2 load, 3 GetIconInfo (kind, hotspot),
  * 4 colour bitmap 32x32, 5 its pixels, 6 opaque left half colour, 7 mask bitmap pixels, 8 mask: left opaque,
  * right transparent. */
 typedef struct { BOOL fIcon; DWORD xHotspot, yHotspot; HANDLE hbmMask, hbmColor; } ICONINFO;
@@ -216,6 +218,7 @@ extern BOOL W32API GetIconInfo(HANDLE, ICONINFO *);
 extern BOOL W32API DestroyIcon(HANDLE);
 extern BOOL W32API DestroyCursor(HANDLE);
 struct rtfm_icon { unsigned id; DWORD rgb; };
+struct rtfm_icon_case { int cx, cy; DWORD rgb; };
 #include RTFM_SAMPLES
 static unsigned image_check(HANDLE h, int icon, DWORD hx, DWORD hy, DWORD rgb)
 {
@@ -254,6 +257,13 @@ static void run(void)
   HANDLE h = LoadImageA(self, (const char *)(uintptr_t)RTFM_CURSOR_RESOURCE, IMAGE_CURSOR, 32, 32, 0);
   report(n + 1, h ? image_check(h, 0, RTFM_HOTSPOT_X, RTFM_HOTSPOT_Y, 0xffffffu) : 2);
   if (h) DestroyCursor(h);
+  int written_icon = sample(RTFM_ICON_FILE_NAME, rtfm_icon_file, sizeof(rtfm_icon_file), path, sizeof(path));
+  for (unsigned i = 0; i < sizeof(rtfm_icon_cases) / sizeof(*rtfm_icon_cases); i++) {
+    const struct rtfm_icon_case *c = &rtfm_icon_cases[i];
+    HANDLE icon = written_icon ? LoadImageA(0, path, IMAGE_ICON, c->cx, c->cy, LR_LOADFROMFILE) : 0;
+    report(n + 2 + i, !written_icon ? 1 : icon ? image_check(icon, 1, 16, 16, c->rgb) : 2);
+    if (icon) DestroyIcon(icon);
+  }
 }
 #elif RTFM_MODE == 3
 /* XF-3: a type 2 SMF through the MCI sequencer (command strings, as a Windows 98 program or Media Player sends

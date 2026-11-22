@@ -6,7 +6,8 @@ One authored source, src/probes/win32_rtfm/exercise.c, built five times (RTFM_MO
   rtfm-bitmaps.exe  XF-1  LoadImage(IMAGE_BITMAP, LR_LOADFROMFILE) of BITMAPCOREHEADER 24/4 bpp, BI_RLE8 and BI_RLE4
                           files and a file whose bfOffBits leaves a gap after the colour table
   rtfm-icons.exe    XF-2  RT_ICON/RT_GROUP_ICON images (32 bpp BI_RGB alpha, 16 bpp BI_BITFIELDS, BITMAPV5HEADER,
-                          PNG) and a CUR file (LoadImage(IMAGE_CURSOR, LR_LOADFROMFILE)) and its RT_CURSOR twin
+                          PNG), a CUR file (LoadImage(IMAGE_CURSOR, LR_LOADFROMFILE)) and its RT_CURSOR twin, and a
+                          stand-alone three-size .ico (LoadImage(IMAGE_ICON, LR_LOADFROMFILE), round 3)
   rtfm-midi.exe     XF-3  a Standard MIDI File type 2 (two independent songs) through the MCI sequencer
   rtfm-avi.exe      XF-4  four AVI layouts of tests/host/win32/codecs/avi_layouts.py through AVIFile
   rtfm-filedlg.exe  CD-8  GetOpenFileName/GetSaveFileName (Explorer style, hook) on the fixture's scratch folder
@@ -186,6 +187,25 @@ def icons():
     return out, cursor
 
 
+ORANGE = (255, 128, 0)
+
+
+def _half_icon(size, rgb):
+    """A 32 bpp BI_RGB icon image with alpha: the left half opaque rgb, the right half transparent (AND 1 too)."""
+    px = b''.join(bytes((rgb[2], rgb[1], rgb[0], 255)) if x < size // 2 else bytes(4) for y in range(size) for x in range(size))
+    return struct.pack('<IiiHHIIiiII', 40, size, size * 2, 1, 32, 0, 0, 0, 0, 0, 0) + px + \
+        _and_mask(lambda x, y: x >= size // 2, size)
+
+
+def icon_file():
+    """fx-rtfm round 3, XF-2: a stand-alone .ico of three sizes (48, 16, 32 in that directory order) for
+    LoadImage(IMAGE_ICON, LR_LOADFROMFILE): (name, bytes, [(cx, cy, colour of the entry Wine's
+    CURSORICON_FindBestIcon picks)]). cx = cy = 0 without LR_DEFAULTSIZE takes the first entry."""
+    sizes = [(48, ORANGE), (16, MAGENTA), (32, CYAN)]
+    data = _ico(1, [(n, n, 32, _half_icon(n, rgb)) for n, rgb in sizes])
+    return 'multi.ico', data, [(0, 0, ORANGE), (32, 32, CYAN), (16, 16, MAGENTA), (20, 20, MAGENTA), (40, 40, ORANGE)]
+
+
 def smf_type2():
     """XF-3: a type 2 file of two songs without notes (silent): song 1 sets 250000 us per quarter note and lasts
     96 ticks (250 ms at 96 ticks per quarter note); song 2 has no tempo event, so the tempo resets to 500000 us
@@ -253,6 +273,10 @@ def header(mode):
         text += 'static const struct rtfm_icon rtfm_icons[] = {' + ','.join(rows) + '};\n'
         text += _array('rtfm_cursor_file', data) + f'#define RTFM_CURSOR_NAME "{name}"\n#define RTFM_HOTSPOT_X {hx}\n#define RTFM_HOTSPOT_Y {hy}\n'
         text += '#define RTFM_CURSOR_RESOURCE 200\n'
+        name, data, cases = icon_file()
+        text += _array('rtfm_icon_file', data) + f'#define RTFM_ICON_FILE_NAME "{name}"\n'
+        text += 'static const struct rtfm_icon_case rtfm_icon_cases[] = {' + \
+            ','.join(f'{{{cx},{cy},0x{r:02x}{g:02x}{b:02x}u}}' for cx, cy, (r, g, b) in cases) + '};\n'
     elif mode == 'midi':
         data, songs = smf_type2()
         text += _array('rtfm_smf', data) + f'#define RTFM_SONG1_MS {songs[0]}\n#define RTFM_SONG2_MS {songs[1]}\n'

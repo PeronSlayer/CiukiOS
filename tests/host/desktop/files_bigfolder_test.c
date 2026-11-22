@@ -501,6 +501,88 @@ static unsigned undo_spill_files_scan(int remove)
 static unsigned undo_spill_files(void) { return undo_spill_files_scan(0); }
 static uint64_t undo_file_size(const char *guest)
 { char p[FM_PATH + 64]; struct stat st; assert(!host(guest, p)); return stat(p, &st) ? 0 : (uint64_t)st.st_size; }
+/* The whole host file behind a guest path (malloc'd; *n its size), NULL when it does not exist. */
+static unsigned char *undo_file_bytes(const char *guest, size_t *n)
+{
+    char p[FM_PATH + 64]; assert(!host(guest, p)); FILE *f = fopen(p, "rb"); if (!f) return NULL;
+    assert(!fseek(f, 0, SEEK_END)); long size = ftell(f); assert(size >= 0); rewind(f);
+    unsigned char *b = malloc((size_t)size + 1); assert(b && fread(b, 1, (size_t)size, f) == (size_t)size);
+    fclose(f); *n = (size_t)size; return b;
+}
+static int undo_same_file(const char *guest, const unsigned char *bytes, size_t n)
+{
+    size_t m = 0; unsigned char *now = undo_file_bytes(guest, &m);
+    int same = now && m == n && !memcmp(now, bytes, n); free(now); return same;
+}
+#define PRIVATE_UNDO_ITEMS 2000u   /* 2,000 entries are above the journal's 64 KiB of inline records: a spilled level */
+/* fx-rtfm round 3, item 0: the area self-test's private Undo context (files --areatest-undo, operations.h
+ * fm_undo_private) with fx-bigfolders' rewritten journal. The user's journal holds a spilled level (user_spill,
+ * "files.undo.L1"); the private context's own spilled level goes to "areatest.undo.L<n>" in the same personal session
+ * folder, Undo reads it back from there, a user-side sweep never removes it, and the private start/exit clear removes
+ * the private journal and its spill files only: the user's journal and spill file stay byte-identical. */
+static void private_undo_spill(char **paths, struct fm_job *job, const char *user_spill)
+{
+    char user_journal[FM_PATH]; snprintf(user_journal, sizeof(user_journal), "%s", FM_UNDO_FILE);
+    size_t journal_n = 0, spill_n = 0;
+    unsigned char *journal = undo_file_bytes(user_journal, &journal_n), *spilled = undo_file_bytes(user_spill, &spill_n);
+    assert(journal && spilled && undo_spill_files() == 1);
+    fm_undo_private = 1;
+    char private_journal[FM_PATH]; snprintf(private_journal, sizeof(private_journal), "%s", FM_UNDO_FILE);
+    assert(!strcmp(private_journal, fm_session_file(FM_SESSION_AREATEST_UNDO)) && strcmp(private_journal, user_journal));
+    /* the private context starts empty (Files' start), never seeing or clearing the user's spill file */
+    assert(!fm_undo_session_start(&vfs) && undo_spill_files() == 0);
+    struct fm_undo_log log; assert(fm_undo_load(&vfs, &log) == -ENOENT);
+    assert(undo_same_file(user_journal, journal, journal_n) && undo_same_file(user_spill, spilled, spill_n));
+    make_dir("/UndoPrivate");
+    assert(!fm_job_start(job, &vfs, FM_COPY, paths, PRIVATE_UNDO_ITEMS, "/UndoPrivate")); job->record_undo = 1;
+    while (job->state == FM_RUNNING) (void)fm_job_step(job);
+    assert(job->state == FM_DONE && job->files == PRIVATE_UNDO_ITEMS && !job->undo_error); fm_job_destroy(job);
+    char private_spill[FM_PATH]; snprintf(private_spill, sizeof(private_spill), "%s.L1", private_journal);
+    assert(undo_spill_files() == 1 && undo_file_size(private_spill) > (uint64_t)PRIVATE_UNDO_ITEMS * 40);
+    assert(!fm_undo_load(&vfs, &log) && log.levels == 1 && log.kind == FM_COPY && log.count == PRIVATE_UNDO_ITEMS);
+    fm_undo_free(&log);
+    assert(undo_same_file(user_journal, journal, journal_n) && undo_same_file(user_spill, spilled, spill_n));
+    /* a second private level, so that the private Undo below leaves a spill file for the exit clear */
+    assert(!fm_job_start(job, &vfs, FM_COPY, paths + PRIVATE_UNDO_ITEMS, PRIVATE_UNDO_ITEMS, "/UndoPrivate")); job->record_undo = 1;
+    while (job->state == FM_RUNNING) (void)fm_job_step(job);
+    assert(job->state == FM_DONE && !job->undo_error); fm_job_destroy(job);
+    assert(undo_spill_files() == 2);
+    /* a user-side sweep (the user's Files records an operation while the self-test runs) keeps the private spill files */
+    fm_undo_private = 0;
+    make_dir("/UndoUserSide"); char *one[] = {paths[CAMERA_ENTRIES - 1]};
+    assert(!fm_job_start(job, &vfs, FM_COPY, one, 1, "/UndoUserSide")); job->record_undo = 1;
+    while (job->state == FM_RUNNING) (void)fm_job_step(job);
+    assert(job->state == FM_DONE); fm_job_destroy(job);
+    assert(undo_spill_files() == 1 && undo_same_file(user_spill, spilled, spill_n));
+    assert(!fm_undo_start(job, &vfs));   /* the user's newest level (that copy) undone: the user's journal is back */
+    while (job->state == FM_RUNNING) (void)fm_job_step(job);
+    assert(job->state == FM_DONE); fm_job_destroy(job);
+    assert(undo_same_file(user_journal, journal, journal_n) && undo_same_file(user_spill, spilled, spill_n));
+    fm_undo_private = 1;
+    assert(undo_spill_files() == 2 && undo_file_size(private_spill) > 0);
+    /* Ctrl+Z in the self-test's Files undoes the newest private level from its own spill file */
+    assert(!fm_undo_start(job, &vfs));
+    while (job->state == FM_RUNNING) (void)fm_job_step(job);
+    assert(job->state == FM_DONE); fm_job_destroy(job);
+    char last[FM_PATH]; assert(!fm_join(last, "/UndoPrivate", fm_basename(paths[2 * PRIVATE_UNDO_ITEMS - 1])));
+    char first[FM_PATH]; assert(!fm_join(first, "/UndoPrivate", fm_basename(paths[0])));
+    char hp[FM_PATH + 64]; struct stat st;
+    assert(!host(last, hp) && stat(hp, &st)); assert(!host(first, hp) && !stat(hp, &st));
+    assert(undo_spill_files() == 1 && !fm_undo_load(&vfs, &log) && log.levels == 1 && log.count == PRIVATE_UNDO_ITEMS);
+    fm_undo_free(&log);
+    /* Files' exit (and the next start) clears the private journal and every private spill file */
+    assert(!fm_undo_session_start(&vfs));
+    assert(undo_spill_files() == 0 && !undo_file_size(private_journal) && !undo_file_size(private_spill));
+    assert(!undo_file_size(fm_session_file(FM_SESSION_AREATEST_UNDO_LOCK)));
+    fm_undo_private = 0;
+    assert(undo_spill_files() == 1);
+    assert(undo_same_file(user_journal, journal, journal_n) && undo_same_file(user_spill, spilled, spill_n));
+    assert(!undo_file_size(FM_UNDO_LOCK_FILE));
+    free(journal); free(spilled);
+    printf("PASS fx-rtfm round 3 private Undo with spill files: the self-test's spilled levels in %s.L<n>, undone from there, "
+           "kept by a user-side sweep and cleared at exit; the user's journal and %s byte-identical\n",
+           fm_basename(private_journal), fm_basename(user_spill));
+}
 static void undo_big(char **paths, struct fm_job *job)
 {
     /* the session directory and its parents in the fixture */
@@ -529,6 +611,7 @@ static void undo_big(char **paths, struct fm_job *job)
     assert(!strcmp(log.entries[CAMERA_ENTRIES - 1].target, want) && !strcmp(log.entries[CAMERA_ENTRIES - 1].source, paths[CAMERA_ENTRIES - 1]));
     double per_item = (double)(m1 - m0) / CAMERA_ENTRIES;
     fm_undo_free(&log);
+    private_undo_spill(paths, job, spill);
     t0 = clock_ns(CLOCK_MONOTONIC);
     assert(!fm_undo_start(job, &vfs));
     while (job->state == FM_RUNNING) (void)fm_job_step(job);

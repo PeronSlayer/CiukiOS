@@ -1404,8 +1404,20 @@ static const char *const ui_verbs[AT_UI_VERBS] = {
     "none", "mkdir", "mkfile", "mktext", "binpolicy", "open", "settle", "close",
     "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot",
     "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs",
-    "link", "alias", "wait"
+    "link", "alias", "wait", "run", "contains", "same"
 };
+/* fx-rtfm round 3: mktext's escapes, decoded in place: "\n" a CR LF line break, "\\" one backslash; any other
+ * backslash stays (a registry path such as Desktop\AreaTest needs none). The text never grows. */
+static void ui_unescape(char *s)
+{
+    char *w = s;
+    for (const char *r = s; *r;) {
+        if (r[0] == '\\' && r[1] == 'n') { *w++ = '\r'; *w++ = '\n'; r += 2; }
+        else if (r[0] == '\\' && r[1] == '\\') { *w++ = '\\'; r += 2; }
+        else *w++ = *r++;
+    }
+    *w = 0;
+}
 const char *at_ui_verb_name(unsigned verb) { return verb < AT_UI_VERBS ? ui_verbs[verb] : "none"; }
 
 int at_char_code(int ch)
@@ -1603,24 +1615,32 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
         case AT_UI_BINPOLICY: case AT_UI_SETTLE: case AT_UI_CLOSE: case AT_UI_GONE: case AT_UI_SHOT:
             if (*operand) UI_FAIL("step %u: %s takes no operand", k, ui_verbs[verb]);
             break;
-        case AT_UI_MKFILE: case AT_UI_MKTEXT: case AT_UI_SIZE: case AT_UI_TEXT: case AT_UI_COUNT: case AT_UI_DIRS:
+        case AT_UI_SAME:
+            if (!eq) UI_FAIL("step %u: same needs <path>=<path>", k);
+            *eq = 0; snprintf(st->value, sizeof(st->value), "%s", eq + 1);
+            if (!rel_valid(st->value) || !strcmp(st->value, ".")) UI_FAIL("step %u: bad path %.40s", k, st->value);
+            /* fall through */
+        case AT_UI_MKFILE: case AT_UI_MKTEXT: case AT_UI_SIZE: case AT_UI_TEXT: case AT_UI_COUNT: case AT_UI_DIRS: case AT_UI_CONTAINS:
+            if (verb == AT_UI_SAME) goto ui_path_check;
             if (eq) { *eq = 0; snprintf(st->value, sizeof(st->value), "%s", eq + 1); }
             if (verb == AT_UI_MKFILE && !eq) st->number = 64;
             else if (!eq) UI_FAIL("step %u: %s needs <path>=<value>", k, ui_verbs[verb]);
             else if (verb == AT_UI_MKFILE || verb == AT_UI_SIZE) { if (!number_of(st->value, AT_UI_MKFILE_MAX, &st->number)) UI_FAIL("step %u: bad size", k); }
             else if (verb == AT_UI_COUNT || verb == AT_UI_DIRS) { if (!number_of(st->value, 100000, &st->number)) UI_FAIL("step %u: bad count", k); }
             else if (!st->value[0] || strchr(st->value, '"')) UI_FAIL("step %u: bad text", k);
+            if (verb == AT_UI_MKTEXT) ui_unescape(st->value);
             /* fall through */
         case AT_UI_MKDIR: case AT_UI_EXISTS: case AT_UI_ABSENT: case AT_UI_READONLY: case AT_UI_WRITABLE: case AT_UI_LINK: case AT_UI_ALIAS:
+        ui_path_check:
             if (!rel_valid(st->operand)) UI_FAIL("step %u: bad path %.40s", k, st->operand);
             if (!strcmp(st->operand, ".") && verb != AT_UI_COUNT && verb != AT_UI_DIRS && verb != AT_UI_LINK)
                 UI_FAIL("step %u: %s needs a name, not the folder", k, ui_verbs[verb]);
             break;
-        case AT_UI_OPEN: {
-            if (session) UI_FAIL("step %u: open while a session is open", k);
+        case AT_UI_OPEN: case AT_UI_RUN: {
+            if (session) UI_FAIL("step %u: %s while a session is open", k, ui_verbs[verb]);
             size_t name = strcspn(operand, " ");
-            if (!domain_valid(operand, name)) UI_FAIL("step %u: open needs a program name", k);
-            session = 1; opened = 1;
+            if (!domain_valid(operand, name)) UI_FAIL("step %u: %s needs a program name", k, ui_verbs[verb]);
+            session = verb == AT_UI_OPEN; opened = 1;
             break;
         }
         case AT_UI_KEYS:
@@ -1658,7 +1678,7 @@ int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *e
         if (*p == ';') p++;
         else if (*p) UI_FAIL("step %u: trailing text", k);
     }
-    if (!opened) UI_FAIL("no open step");
+    if (!opened) UI_FAIL("no open or run step");
     #undef UI_FAIL
     return (int)count;
 }

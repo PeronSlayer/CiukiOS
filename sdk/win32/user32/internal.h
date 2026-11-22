@@ -433,6 +433,8 @@ void u32_icons_cleanup(void);
 BOOL u32_tray_pixels(HICON,struct u32_surface *);
 /* WM-21: an owned cursor from a CUR/ANI file (LR_LOADFROMFILE), 0..64 px. */
 HCURSOR u32_cursor_file(const char *, int cx, int cy, UINT flags);
+/* fx-rtfm round 3: LoadImage(IMAGE_ICON/IMAGE_CURSOR, LR_LOADFROMFILE) of an .ico/.cur/.ani file (icons.c). */
+HANDLE u32_image_file(const char *, int cx, int cy, UINT flags, BOOL cursor);
 void u32_drop_files(struct u32_window *,int,int,int);
 int u32_startup_show(const struct u32_window *,int);
 void u32_startup_reset(void);

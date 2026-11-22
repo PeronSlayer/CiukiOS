@@ -38,3 +38,23 @@ Round 1 committed (fda83d291) and merged (ee65caef3).
    the check in its scratch folder where possible (.reg, .ini, .lnk, .zip as each row needs), a Win32 fixture that opens
    the common file dialog for CD-8, and a Files log record of the icon arrangement for FM-3.
 5. Rerun area self-test host tests, l10n lint/check, Files/desktop suites; report.
+
+## Lead decisions on round 2 (2026-11-22 21:05) — round 3, last
+
+Round 2 committed (baf3f77ba) and merged (695900089; apps/files/app.c sort conflict resolved: files_sort of the
+integration + your arrange_record). The integration line (with fx-bigfolders' rewritten Undo journal: unlimited levels,
+spill files, per-session clearing in round 3) is now merged into this worktree as well.
+0. FIRST: make sure the private self-test Undo works with the rewritten journal (spill files go to the private journal's
+   folder, cleared with it; the user's journal byte-identical); rerun private_undo_tests and the Files Undo suites.
+1. LoadImage(IMAGE_ICON/IMAGE_CURSOR/IMAGE_BITMAP, LR_LOADFROMFILE) from a stand-alone file: implement it in the Win32
+   user layer as Windows does (Wine user32 cursoricon.c as reference: .ico/.cur directories, best size/depth selection,
+   LR_DEFAULTSIZE), with tests; then the XF icon check also loads a stand-alone .ico.
+2. XF-5: if the Registry Editor supports REGEDIT /E and REGEDIT file.reg (/S) from the command line as Windows 98 does,
+   add a check that exports a scratch key and imports it back in a scratch key; if not, implement those switches
+   (Win98 regedit command line) and add the check. XF-6 keeps its reason.
+3. Access keys chosen from memory (Se&nd To, Cop&y Disk, Empty Recycle &Bin, Set as De&fault, any other): verify each
+   against Wine's shell32/explorer resources (and Windows 98 Resource Kit text in build/rskt/ where it shows menus);
+   correct those that differ.
+4. test_deskui.test_files_properties fails only in the full suite: find the order dependency and fix it.
+5. Rerun area self-test tests, fixtures, l10n check/lint, Files/desktop/deskui suites (full deskui run), Control Panel,
+   NetSurf pinned-frame suites; report.

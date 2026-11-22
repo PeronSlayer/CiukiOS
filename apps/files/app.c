@@ -203,14 +203,14 @@ static const struct du_menu_item *operations_submenu(struct files_app *,int,unsi
 static void arrange_build(struct files_app *);
 
 static const struct du_menu_item file_template[] = {
-    {NC_("menu:files-file", "&Open"), C_OPEN, 0, 0, DU_ITEM_DEFAULT}, {NC_("menu:files-file", "Open &With..."), FILES_OPEN_WITH, 0, 0, 0},
+    {NC_("menu:files-file", "&Open"), C_OPEN, 0, 0, DU_ITEM_DEFAULT}, {NC_("menu:files-file", "Open W&ith..."), FILES_OPEN_WITH, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
-    {NC_("menu:files-file", "&New"), C_NEW_MENU, 0, 0, DU_ITEM_SUBMENU},
+    {NC_("menu:files-file", "Ne&w"), C_NEW_MENU, 0, 0, DU_ITEM_SUBMENU},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:files-file", "&Delete"), C_DELETE, DU_KEY_DELETE, 0, 0}, {NC_("menu:files-file", "Rena&me"), C_RENAME, DU_KEY_F2, 0, 0},
     {NC_("menu:files-file", "P&roperties"), C_PROPERTIES, DU_KEY_ENTER, DU_ALT, 0},
     {NC_("menu:files-file", "Safely r&emove"), C_SAFE_REMOVE, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:files-file", "&Close"), C_CLOSE, DU_KEY_F4, DU_ALT, 0},
-    {NC_("menu:files-file", "Create &Shortcut"),FILES_SHORTCUT,0,0,0},{NC_("menu:files-file", "Send &To..."),FILES_SEND_TO,0,0,DU_ITEM_SUBMENU},
+    {NC_("menu:files-file", "Create &Shortcut"),FILES_SHORTCUT,0,0,0},{NC_("menu:files-file", "Se&nd To..."),FILES_SEND_TO,0,0,DU_ITEM_SUBMENU},
     {NC_("menu:files-file", "&Briefcase Update Status..."),FILES_BRIEFCASE_STATUS,0,0,0},
     {NC_("menu:files-file", "&Find Files or Folders..."),C_FIND,FM_FIND_KEY,0,0}};
 /* fx-bc-fm1: Windows 98 Explorer order: Undo (named after the operation it

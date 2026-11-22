@@ -39,4 +39,11 @@ int re_refresh(struct re_app *);
 int re_select(struct re_app *, const char *path);
 int re_find(struct re_app *, const char *text, int next);
 void re_event(struct du_ui *, const struct du_event *, void *);
+/* fx-rtfm round 3 (XF-5): the Windows 98 command line, cmdline.c. RE_CMD_GUI: no command line, open the window. */
+enum { RE_CMD_GUI, RE_CMD_IMPORT, RE_CMD_EXPORT, RE_CMD_DELETE, RE_CMD_CREATE, RE_CMD_USAGE };
+#define RE_CMD_ITEMS 16u
+struct re_cmd { int action, silent, missing; unsigned count; const char *items[RE_CMD_ITEMS]; const char *key, *bad; };
+int re_cmd_parse(int argc, char **argv, struct re_cmd *);   /* 0, or -1 (action RE_CMD_USAGE) */
+int re_cmd_run(const struct re_cmd *, const char *directory);   /* the exit status: 0, 1 failed, 2 usage */
+int re_cmd_file_root(const char *path);   /* index into System, Desktop, Programs, Users, or -errno */
 #endif

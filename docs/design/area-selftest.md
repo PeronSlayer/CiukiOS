@@ -567,7 +567,14 @@ session's personal settings folder), which it empties when it starts and when it
 verb or other program passes the option (host test `UiSessions.test_files_sessions_use_a_private_undo`); the host
 test `private_undo_tests` (`tests/host/desktop/file_operations_test.c`) runs the checks' rename, Recycle Bin delete,
 copy, move and their Undo in the private context and finds the user's journal byte for byte unchanged and its levels
-still undoable. Ctrl+Z is pressed only right after the script's own rename or delete and only when `binpolicy` found
+still undoable. Round 3 (item 0), with fx-bigfolders' rewritten journal (any number of items per level, a level
+above 64 KiB of inline records spilled to `"<journal>.L<n>"`): the private context's spill files are
+`areatest.undo.L<n>` in the same folder (the name follows `FM_UNDO_FILE`), its start and exit clear (`undo_clear`)
+remove them with the private journal, and the user's sweep never matches them; host test `private_undo_spill`
+(`tests/host/desktop/files_bigfolder_test.c`, real host files) records a 10,000-item user level (`files.undo.L1`), two
+spilled private levels of 2,000 items, a user-side operation and its Undo while the private spill files exist, the
+private Undo from its own spill file and the exit clear, and finds the user's journal and `files.undo.L1` byte for byte
+unchanged. Ctrl+Z is pressed only right after the script's own rename or delete and only when `binpolicy` found
 the Recycle Bin route on (otherwise a Delete is permanent and the Recycle Bin rows cannot be shown: SKIP). Nothing
 needs media: no floppy, CD, USB stick, network server or printer is used.
 
@@ -601,9 +608,10 @@ German layouts (as section 3's `files` kind assumes for type-ahead).
 | `fm.arrange` | FM-3 | View > Large Icons, then View > Arrange Icons by Size, by Type and by Name, then Line Up Icons on three files whose name, size and type orders all differ; Files' record `[files] arrange pid=<p> action=sort\|lineup by=<key> descending=<0\|1> view=<view> auto=<0\|1> items=<n> order=<first names>` (round 2, `apps/files/app.c arrange_record`) must list them in each order. Auto Arrange is not driven (the steps are at the 640-byte script limit) |
 | `cd.filedlg` (kind `win32`) | CD-8 | `rtfm-filedlg.exe`: the Explorer-style GetOpenFileName and GetSaveFileName of COMDLG32 on the fixture's scratch folder; a hook at CDN_INITDONE checks the folder (CDM_GETFOLDERPATH) and the shell view's list (two `*.txt` files listed, `other.dat` filtered out), types a name (CDM_SETCONTROLTEXT, edt1) and presses OK; the returned path, nFileOffset and nFileExtension, and lpstrDefExt appended by Save As |
 | `xf.bitmaps` (kind `win32`) | XF-1 | `rtfm-bitmaps.exe`: LoadImage(IMAGE_BITMAP, LR_LOADFROMFILE) of BITMAPCOREHEADER 24 and 4 bpp, BI_RLE8 (encoded, absolute, delta, end of line), BI_RLE4 and a BITMAPINFOHEADER file whose bfOffBits leaves 20 bytes; size (GetObject) and every defined pixel (GetDIBits, within 8 per channel for a 15/16 bpp display) |
-| `xf.icons` (kind `win32`) | XF-2 | `rtfm-icons.exe`: RT_GROUP_ICON/RT_ICON images in 32 bpp BI_RGB with alpha, 16 bpp BI_BITFIELDS, BITMAPV5HEADER and PNG layouts (LoadImage(IMAGE_ICON)), a 1 bpp CUR file (LoadImage(IMAGE_CURSOR, LR_LOADFROMFILE)) and its RT_CURSOR twin: GetIconInfo kind and hotspot, the colour bitmap's opaque half and the mask's transparent half |
+| `xf.icons` (kind `win32`) | XF-2 | `rtfm-icons.exe`: RT_GROUP_ICON/RT_ICON images in 32 bpp BI_RGB with alpha, 16 bpp BI_BITFIELDS, BITMAPV5HEADER and PNG layouts (LoadImage(IMAGE_ICON)), a 1 bpp CUR file (LoadImage(IMAGE_CURSOR, LR_LOADFROMFILE)) and its RT_CURSOR twin: GetIconInfo kind and hotspot, the colour bitmap's opaque half and the mask's transparent half; round 3: a stand-alone `multi.ico` (48, 16 and 32 px, in that order) through LoadImage(IMAGE_ICON, LR_LOADFROMFILE) at 0x0 (the first entry), 32, 16, 18 and 40 px (closest size, the first on a tie): the colour of the entry Wine's CURSORICON_FindBestIcon picks |
 | `xf.midi` (kind `win32`) | XF-3 | `rtfm-midi.exe`: a Standard MIDI File type 2 of two silent songs through the MCI sequencer command strings: number of tracks 2, length 750 ms, song lengths 250 and 500 ms (the tempo resets at song 2), song 2's position, `play from 0 wait` lasting the songs' length, `seek` into song 2 and its current track |
 | `xf.avi` (kind `win32`) | XF-4 | `rtfm-avi.exe`: four layouts of the host corpus generator (`tests/host/win32/codecs/avi_layouts.py`): `rec ` lists with idx1, RIFF AVI + RIFF AVIX (OpenDML), six streams with duplicate strh/strf, JUNK and an absolute idx1, a 48-byte strh with an odd final chunk and no idx1; AVIFile stream count, every stream's length and every chunk's bytes |
+| `xf.reg_cmdline` | XF-5 | round 3: the Windows 98 Registry Editor command line (`apps/regedit/cmdline.c`): a CiukiOS-text seed `[Desktop\AreaTestXF5\Source]` `probe = 1234` imported with `REGEDIT /S file`, exported with `REGEDIT /S /E file Desktop\AreaTestXF5` (the file holds `REGEDIT4` and `dword:000004d2`), deleted with `/D` (a second export finds no key: no file), imported back from the REGEDIT4 file and exported again byte-identical (`same:`); the scratch key (the user's own registry, Desktop root) is removed first and last |
 | `w32.dialogs` (kind `win32`) | CD-9, CD-1 | `dialogs-exercise.exe` (src/probes/win32_dialogs): every standard control class in a DIALOGEX, its keyboard interface, a menu and a MessageBox through USER/GDI; exit code 0. First run outside QEMU: the fixture is "authored, unrun" in `tests/suites/f5-core.json` |
 
 **Win32 fixtures (round 2, lead decision 4).** `scripts/win32/rtfm_fixture.py` builds one authored source
@@ -615,10 +623,13 @@ code=<mask>` names them, and each failure also writes `[rtfm] FAIL <mode>.<n> st
 sample bytes are generated at build time; `tests/host/win32/test_rtfm_fixtures.py` checks every import against the
 pinned Wine 10.0 spec widths and the production DLL sources, and reads the samples back with independent readers
 (Pillow for BMP/ICO/CUR/PNG, an SMF reader written from the MIDI Association specification, the production `avi.c`
-built natively). Finding: CiukiOS USER's `LoadImage(IMAGE_ICON, LR_LOADFROMFILE)` fails with
-ERROR_CALL_NOT_IMPLEMENTED (`sdk/win32/user32/dialog.c` LoadImageA: only bitmaps and cursors are read from files),
-while Microsoft's LoadImage reference loads a stand-alone icon file too; `xf.icons` therefore proves the icon layouts
-through resources and reports the file route to the lead instead of failing on it.
+built natively). Round 2's finding (USER's `LoadImage(IMAGE_ICON, LR_LOADFROMFILE)` failed with ERROR_CALL_NOT_IMPLEMENTED) is fixed in
+round 3: `sdk/win32/user32/icons.c` `u32_image_file` follows Wine 10.0 `dlls/user32/cursoricon.c`
+CURSORICON_LoadFromFile (RIFF: an .ani; otherwise the icon directory, idType not checked; CURSORICON_FindBestIcon /
+FindBestCursor over CURSORICON_GetFileEntry sizes, the depth closest to the display's or 1 with LR_MONOCHROME; cx = cy =
+0 without LR_DEFAULTSIZE: the first entry; with it SM_CXICON/SM_CXCURSOR; a cursor's hot spot from the entry, even for
+an .ico, as Wine's test_LoadImage expects of Windows), host test `test_icon_files` in `tests/host/win32/user32`, and
+`xf.icons` now loads a stand-alone .ico too.
 
 **Rows without a runtime check** (manifest `gap=`): FM-19
 `needs_pointer_drag_input_is_keys_only` and FM-38 `needs_pointer_clicks_input_is_keys_only` (marquee, Shift+click on
@@ -626,9 +637,7 @@ Close and Ctrl+double-click need the mouse; AREATEST INPUT takes keys only, sect
 `destinations_outside_scratch_or_absent` (Send To writes into the user's Desktop or My Documents, or needs a floppy, a
 mail client or a Briefcase); FM-33 `erases_the_inserted_disk` and FM-34 `erases_the_inserted_disks` (Format and Copy
 Disk destroy the medium's contents: never on the owner's disks); FM-35 `ejects_media_a_person_must_reinsert`; FM-36
-`needs_an_smb_server_on_the_network`; XF-5 `reg_files_reached_only_by_typing_a_path` (Registry Editor imports and exports only
-through its file dialog, which starts in the user's folder; reaching the scratch folder means typing '/' or '\', whose
-keys differ between layouts); XF-6 `no_runtime_zip_consumer_on_image` (the inventory row: no runtime user of `libzip`).
+`needs_an_smb_server_on_the_network`; XF-6 `no_runtime_zip_consumer_on_image` (the inventory row: no runtime user of `libzip`).
 
 **Sources.** Windows 98 Resource Kit (`build/rskt`): Appendix G "Shortcuts for Objects, Folders, and Windows Explorer"
 (`wrkappg_1.htm`: CTRL+C, CTRL+X, CTRL+V, CTRL+Z Undo, CTRL+A Select All, F2 Rename, ALT+ENTER Display properties,
@@ -655,3 +664,20 @@ Files specification (<https://midi.org/standard-midi-files-specification>, forma
 sequences); Wine 10.0 `dlls/comdlg32/filedlg.c` (CDN_INITDONE sent after the controls are filled; the file name is
 edt1) and `dlls/comdlg32/tests/filedlg.c` (hooks that answer the dialog themselves); the repository's validation records
 `docs/validation/fx-gap61-formats.md` and `fx-gap61-formats-xf3-xf4.md` for what the decoders accept.
+Round 3: Wine 10.0 `dlls/user32/cursoricon.c` (CURSORICON_LoadFromFile, CURSORICON_FindBestIcon/FindBestCursor,
+CURSORICON_GetFileEntry, get_png_info) and `dlls/user32/tests/cursoricon.c` (test_LoadImage: an .ico loaded as a cursor
+keeps the entry's hot spot fields); for the Registry Editor command line, the Windows 98 Resource Kit ch. 31
+"Importing and Exporting Registry Data" (`wrkc31_3.htm`: REGEDIT4 files, `REGEDIT /L:system /R:user filename`, the
+`/C` caution) and appendix D's Msbatch.inf (`wrkappd_3.htm`: `regedit.exe /s "FileName.reg"` from RunOnce); Microsoft
+TechNet "Reconstructing a Corrupted Registry" (<https://technet.microsoft.com/en-us/library/cc751047.aspx>: `/E filename
+[regpath]`, `/C filename`, `/D regpath`); Microsoft KB 310516 (<https://support.microsoft.com/kb/310516>: `/s` shows no
+messages); Wine 10.0 `programs/regedit/regedit.c` ProcessCmdLine (switch parsing).
+
+**Round 3 verbs.** `run:<program>[ <argument>]` launches a program without a window as `open:` does (catalogue name,
+`%S`) and waits up to 10 s for it to end (End Task and FAIL otherwise); it opens no session, so no window step may
+follow it, and a script may consist of `run:` steps only. `contains:<rel>=<text>` holds when the file's first 64 KiB
+contain the text; `same:<rel>=<rel>` when two files are equal byte for byte. In `mktext:` text, `\n` is a CR LF line
+break and `\\` one backslash (any other backslash is itself, so registry paths need no escape). The C parser and its
+Python mirror refuse the same malformed steps (`UiSessions.BAD`, `model_test.c test_ui`).
+`xf.reg_cmdline` leaves the registry as it was when it passes; if it fails halfway, the scratch key
+`Desktop\AreaTestXF5` can remain in the user's registry until the next run, whose first step deletes it.

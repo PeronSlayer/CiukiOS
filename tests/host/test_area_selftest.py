@@ -214,8 +214,8 @@ class UiSessions(unittest.TestCase):
     # round 2 (lead decision 4): FM-3 (Files' arrangement record), CD-8 and XF-1..XF-4 (Win32 fixtures) are checked
     ROWS_CHECKED = ("FM-3", "FM-11", "FM-12", "FM-13", "FM-14", "FM-15", "FM-16", "FM-17", "FM-18", "FM-20", "FM-21", "FM-22",
                     "FM-23", "FM-24", "FM-29", "FM-32", "FM-37", "CD-1", "CD-3", "CD-7", "CD-8", "CD-9", "CD-10",
-                    "XF-1", "XF-2", "XF-3", "XF-4")
-    ROWS_REASONED = ("FM-19", "FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "FM-38", "XF-5", "XF-6")
+                    "XF-1", "XF-2", "XF-3", "XF-4", "XF-5")   # round 3: XF-5 through REGEDIT's command line
+    ROWS_REASONED = ("FM-19", "FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "FM-38", "XF-6")
     BAD = ["", "keys:enter", "open:files;open:files", "open:files;gone", "open:files;dialog;close",
            "open:files;dialog;dialog", "open:Files", "open:files;frob:x", "open:files;keys:ctrl+", "open:files;keys:hyper+c",
            "open:files;keys:a+b+c+d+e+f+g", "open:files;type:a-b", "open:files;alt:files|menu|Edit", "open:files;alt:files|Edit",
@@ -223,7 +223,9 @@ class UiSessions(unittest.TestCase):
            "open:files;title:", "mkfile:/etc/x;open:files", "mkfile:../x;open:files", "mkfile:a//b;open:files", "exists:.;open:files",
            "mkfile:x=abc;open:files", "mkfile:x=67108865;open:files", "size:x;open:files", "text:x=;open:files", "count:.=x;open:files",
            "open:files;wait:0", "open:files;wait:60001", "open:files;close;settle", "open:files;settle:now", "open:files;;close",
-           "mkdir:a*b;open:files", "open:files;close trailing"]
+           "mkdir:a*b;open:files", "open:files;close trailing",
+           # round 3: run (no window: no window steps after it), contains, same
+           "run:Regedit", "run:regedit;settle", "open:files;run:regedit", "run:regedit;same:a.reg;", "run:regedit;same:a=../b", "run:regedit;same:a=.", "run:regedit;contains:a", "run:regedit;contains:a=", "keys:enter;run:regedit"]
 
     def setUp(self):
         self.manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
@@ -314,6 +316,35 @@ class UiSessions(unittest.TestCase):
                 self.assertTrue(any(v == "keys" and o in ("del", "f2") for v, o in steps), c.id)
             self.assertLess(len(c.steps), 640)
         self.assertIn('#define AT_SCRATCH_DIR AT_REPORT_DIR "/AreaTest"', (ROOT / "apps/areatest/model.h").read_text())
+
+    def test_round3_verbs_and_the_registry_check(self):
+        """Round 3: run (a windowless program that must end), contains, same, and mktext's \\n escapes; XF-5's check
+        drives only REGEDIT's command line on the scratch key Desktop\\AreaTestXF5 and files in the scratch folder,
+        removing the key first and last."""
+        steps = TOOL.parse_steps("run:regedit /S x;mktext:a.reg=[Desktop\\K]\\nv = 1\\n;contains:a.reg=v = 1;same:a.reg=b.reg")
+        self.assertEqual([v for v, _ in steps], ["run", "mktext", "contains", "same"])
+        check = self.manifest.checks["xf.reg_cmdline"]
+        self.assertEqual((check.kind, list(check.rows)), ("ui", ["XF-5"]))
+        steps = TOOL.parse_steps(check.steps)
+        runs = [o for v, o in steps if v == "run"]
+        self.assertEqual(runs[0], "run:regedit /S /D Desktop\\AreaTestXF5".partition(":")[2])
+        self.assertEqual(runs[-1].split()[:3], ["regedit", "/S", "/E"])
+        self.assertEqual(runs[-2], "regedit /S /D Desktop\\AreaTestXF5")
+        for operand in runs:
+            words = operand.split()
+            self.assertEqual(words[:2], ["regedit", "/S"], operand)   # silent: no message, no window
+            for word in words[2:]:
+                self.assertTrue(word in ("/D", "/E") or word.startswith("%S/") or word == "Desktop\\AreaTestXF5", operand)
+        self.assertIn(("same", "back.reg=out.reg"), steps)
+        self.assertIn(("contains", "out.reg=REGEDIT4"), steps)
+        self.assertIn(("absent", "gone.reg"), steps)
+        model = (ROOT / "apps/areatest/model.c").read_text()
+        for verb in ('"run"', '"contains"', '"same"'):
+            self.assertIn(verb, model)
+        ui = (ROOT / "apps/areatest/ui.inc").read_text()
+        self.assertIn("case AT_UI_RUN: return ui_run(a, c, st->operand);", ui)
+        main = (ROOT / "apps/regedit/main.c").read_text()
+        self.assertIn("re_cmd_parse(argc, argv, &command)", main)
 
     def test_files_sessions_use_a_private_undo(self):
         """Lead decision round 2, item 1: Files opened by a check journals in a private Undo context. The driver

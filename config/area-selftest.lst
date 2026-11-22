@@ -47,7 +47,7 @@ check fm.paste_shortcut kind=ui area=1 bound=60000 steps="mkfile:kilo.txt;mkdir:
 check fm.copy_to kind=ui area=1 bound=90000 steps="mkfile:golf.txt;mkfile:hotel.txt;mkdir:sub;open:files %S;type:golf;alt:files|menu:files-bar|&Edit;letter:files|menu:files-edit|Copy To &Folder...;dialog:@files||Copy To Folder;keys:right;wait:800;type:sub;keys:tab tab enter;gone;exists:sub/golf.txt;exists:golf.txt;type:hotel;alt:files|menu:files-bar|&Edit;letter:files|menu:files-edit|Move To F&older...;dialog:@files||Move To Folder;keys:right;wait:800;type:sub;keys:tab tab enter;gone;exists:sub/hotel.txt;absent:hotel.txt;close" rows=FM-16,CD-7
 check fm.copy_progress kind=ui area=1 bound=90000 steps="mkfile:india.bin=33554432;mkdir:sub;open:files %S;type:india;keys:ctrl+c;type:sub;keys:enter;title:sub;keys:ctrl+v;dialog:@files||Copying...;shot;gone;size:sub/india.bin=33554432;close" expect="[files] job=copy start items=1 bytes=33554432" expect="[files] job=copy done ms=* bytes=33554432 *errors=0" rows=FM-20
 check fm.attributes kind=ui area=1 bound=60000 steps="mkfile:juliet.txt;open:files %S;type:juliet;keys:alt+enter;dialog:~juliet;alt:files|dialog:files-prop-file|&Read-only;keys:enter;gone;readonly:juliet.txt;type:juliet;keys:alt+enter;dialog:~juliet;alt:files|dialog:files-prop-file|&Read-only;keys:enter;gone;writable:juliet.txt;close" rows=FM-24
-check fm.new_items kind=ui area=1 bound=60000 steps="open:files %S;alt:files|menu:files-bar|&File;letter:files|menu:files-file|&New;letter:files|menu:files-new|New &Folder;wait:800;keys:enter;dirs:.=1;count:.=1;alt:files|menu:files-bar|&File;letter:files|menu:files-file|&New;letter:files|menu:files-new|New &Text Document;wait:800;keys:enter;count:.=2;dirs:.=1;close" rows=FM-11
+check fm.new_items kind=ui area=1 bound=60000 steps="open:files %S;alt:files|menu:files-bar|&File;letter:files|menu:files-file|Ne&w;letter:files|menu:files-new|New &Folder;wait:800;keys:enter;dirs:.=1;count:.=1;alt:files|menu:files-bar|&File;letter:files|menu:files-file|Ne&w;letter:files|menu:files-new|New &Text Document;wait:800;keys:enter;count:.=2;dirs:.=1;close" rows=FM-11
 check fm.lfn_alias kind=ui area=1 bound=45000 steps="mkfile:Long file name check.txt;open:files %S;alias:Long file name check.txt;type:long;keys:alt+enter;dialog:~Long file name;shot;keys:esc;gone;close" rows=FM-22
 check fm.drive_properties kind=ui area=1 bound=45000 steps="open:files /;keys:alt+enter;dialog:@files||Drive Properties;shot;keys:esc;gone;close" rows=FM-29
 check fm.favorites kind=ui area=1 bound=45000 steps="open:files %S;alt:files|menu:files-bar|F&avorites;letter:files||&Organize Favorites...;dialog:@files||Organize Favorites;shot;keys:esc;gone;close" rows=FM-37
@@ -67,6 +67,10 @@ check xf.bitmaps kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rt
 check xf.icons kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-icons.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-2
 check xf.midi kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-midi.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-3
 check xf.avi kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-avi.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-4
+# fx-rtfm round 3: XF-5 through the Windows 98 Registry Editor command line (apps/regedit/cmdline.c): a CiukiOS-text seed
+# imported with REGEDIT /S, exported as REGEDIT4 with /E, deleted with /D, imported back from the REGEDIT4 file and exported
+# again byte-identical; the scratch key Desktop\AreaTestXF5 (the user's own registry) is removed first and last.
+check xf.reg_cmdline kind=ui area=0 bound=90000 steps="run:regedit /S /D Desktop\AreaTestXF5;mktext:seed.reg=[Desktop\AreaTestXF5\Source]\nprobe = 1234\n;run:regedit /S %S/seed.reg;run:regedit /S /E %S/out.reg Desktop\AreaTestXF5;contains:out.reg=REGEDIT4;contains:out.reg=dword:000004d2;run:regedit /S /D Desktop\AreaTestXF5;run:regedit /S /E %S/gone.reg Desktop\AreaTestXF5;absent:gone.reg;run:regedit /S %S/out.reg;run:regedit /S /E %S/back.reg Desktop\AreaTestXF5;same:back.reg=out.reg;run:regedit /S /D Desktop\AreaTestXF5;run:regedit /S /E %S/end.reg Desktop\AreaTestXF5;absent:end.reg" rows=XF-5
 check cp.home kind=program area=2 bound=20000 program=control rows=CP-5
 check cp.display kind=program area=2 bound=20000 program=control arg=--panel=display rows=CP-5,DS-1,DS-2,DS-3,DS-4,DS-5,DS-7,DS-8,DS-9
 check cp.mouse kind=program area=2 bound=20000 program=control arg=--panel=mouse rows=CP-11,IN-6,WM-20,WM-21
@@ -579,5 +583,5 @@ row XF-1 area=0
 row XF-2 area=0
 row XF-3 area=0
 row XF-4 area=0
-row XF-5 area=0 gap=reg_files_reached_only_by_typing_a_path
+row XF-5 area=0
 row XF-6 area=0 gap=no_runtime_zip_consumer_on_image

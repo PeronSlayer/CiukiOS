@@ -6,6 +6,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <time.h>
+#include <stdarg.h>
+#include <sys/stat.h>
 #include "../../../apps/regedit/regedit.h"
 #include <ciuki/devices.h>
 #include "acc_test.h"
@@ -34,6 +36,79 @@ static void pick_value(struct re_app *a, const char *name)
     assert(!"value not listed");
 }
 static void dismiss(struct re_app *a) { at_tap(a->ui, DU_KEY_ESC); assert(!du_dialog_id(a->ui)); }
+/* fx-rtfm round 3 (XF-5): the Windows 98 command line, as the area self-test's xf.reg_cmdline drives it. */
+static int cmd(const char *directory, int expect_action, ...)
+{
+    char *argv[12] = {"regedit"}; int argc = 1; va_list ap; va_start(ap, expect_action);
+    for (const char *s; (s = va_arg(ap, const char *));) argv[argc++] = (char *)s;
+    va_end(ap);
+    struct re_cmd c; int parsed = re_cmd_parse(argc, argv, &c);
+    assert(c.action == expect_action); (void)parsed;
+    return c.action == RE_CMD_GUI ? -100 : re_cmd_run(&c, directory);
+}
+static char *slurp(const char *path, size_t *n)
+{
+    FILE *f = fopen(path, "rb"); if (!f) return NULL;
+    char *b = malloc(65536); assert(b); *n = fread(b, 1, 65535, f); b[*n] = 0; fclose(f); return b;
+}
+static void spit(const char *path, const void *data, size_t n)
+{ FILE *f = fopen(path, "wb"); assert(f && fwrite(data, 1, n, f) == n && !fclose(f)); }
+static void cmdline_tests(const char *directory)
+{
+    char seed[600], out[600], back[600], gone[600], mixed[600], wide[600], files[560]; size_t n1, n2;
+    snprintf(files, sizeof(files), "%s-files", directory); assert(!mkdir(files, 0700));   /* libreg never writes into its own folder */
+    snprintf(seed, sizeof(seed), "%s/seed.reg", files); snprintf(out, sizeof(out), "%s/out.reg", files);
+    snprintf(back, sizeof(back), "%s/back.reg", files); snprintf(gone, sizeof(gone), "%s/gone.reg", files);
+    snprintf(mixed, sizeof(mixed), "%s/mixed.reg", files); snprintf(wide, sizeof(wide), "%s/wide.reg", files);
+    /* no command line (or only the launcher's own arguments): the window */
+    assert(cmd(directory, RE_CMD_GUI, NULL) == -100 && cmd(directory, RE_CMD_GUI, "--channel-fd=3", NULL) == -100);
+    assert(cmd(directory, RE_CMD_USAGE, "/?", NULL) == 0 && cmd(directory, RE_CMD_USAGE, "/Q", NULL) == 2);
+    assert(cmd(directory, RE_CMD_CREATE, "/C", seed, NULL) == 2);   /* never replaces the registry */
+    assert(cmd(directory, RE_CMD_USAGE, "/S", NULL) == 2 && cmd(directory, RE_CMD_USAGE, "/E", NULL) == 2);
+    assert(cmd(directory, RE_CMD_USAGE, "/E", out, "Desktop\\A", "extra", NULL) == 2);
+    /* the seed (CiukiOS text), imported silently; a native path beginning with '/' is a file, not a switch */
+    const char text[] = "[Desktop\\AreaTestXF5\\Source]\r\nprobe = 1234\r\n";
+    spit(seed, text, sizeof(text) - 1);
+    assert(re_cmd_file_root(seed) == 1);
+    assert(cmd(directory, RE_CMD_IMPORT, "/S", seed, NULL) == 0);
+    struct reg_root *r = reg_open_root_at("Desktop", directory); int32_t v = 0;
+    assert(r && !reg_get_int32(r, "Desktop\\AreaTestXF5\\Source", "probe", &v) && v == 1234);
+    /* export: REGEDIT4, the CiukiOS exchange prefix, the DWORD; then delete and import back to the same bytes */
+    assert(cmd(directory, RE_CMD_EXPORT, "/s", "/e", out, "Desktop\\AreaTestXF5", NULL) == 0);
+    char *a = slurp(out, &n1); assert(a && !strncmp(a, "REGEDIT4\r\n\r\n", 12));
+    assert(strstr(a, "[HKEY_LOCAL_MACHINE\\SOFTWARE\\CiukiOS\\Desktop\\AreaTestXF5\\Source]") && strstr(a, "\"probe\"=dword:000004d2"));
+    assert(re_cmd_file_root(out) == 1);
+    assert(cmd(directory, RE_CMD_DELETE, "/S", "/D", "Desktop\\AreaTestXF5", NULL) == 0);
+    assert(reg_get_int32(r, "Desktop\\AreaTestXF5\\Source", "probe", &v) && errno == ENOENT);
+    assert(cmd(directory, RE_CMD_EXPORT, "/S", "/E", gone, "Desktop\\AreaTestXF5", NULL) == 1 && access(gone, F_OK));
+    assert(cmd(directory, RE_CMD_DELETE, "/S", "/D", "Desktop\\AreaTestXF5", NULL) == 1);   /* already gone */
+    assert(cmd(directory, RE_CMD_IMPORT, "-s", out, NULL) == 0);
+    assert(!reg_get_int32(r, "Desktop\\AreaTestXF5\\Source", "probe", &v) && v == 1234);
+    assert(cmd(directory, RE_CMD_EXPORT, "/S", "/E", back, "Desktop\\AreaTestXF5", NULL) == 0);
+    char *b = slurp(back, &n2); assert(b && n1 == n2 && !memcmp(a, b, n1));
+    free(a); free(b);
+    /* refusals: a root, an unknown root, no regpath, a file naming two roots, a missing file, a CREG-less hive */
+    assert(cmd(directory, RE_CMD_DELETE, "/S", "/D", "Desktop", NULL) == 1);
+    assert(cmd(directory, RE_CMD_DELETE, "/S", "/D", "Nowhere\\X", NULL) == 1);
+    assert(cmd(directory, RE_CMD_EXPORT, "/S", "/E", gone, NULL) == 1 && access(gone, F_OK));
+    const char two[] = "REGEDIT4\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\CiukiOS\\Desktop\\X]\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\CiukiOS\\Programs\\Y]\r\n";
+    spit(mixed, two, sizeof(two) - 1);
+    assert(re_cmd_file_root(mixed) == -EINVAL && cmd(directory, RE_CMD_IMPORT, "/S", mixed, NULL) == 1);
+    assert(cmd(directory, RE_CMD_IMPORT, "/S", gone, NULL) == 1);
+    /* Registry Editor 5.00 (UTF-16LE): the root from its section headers; a Windows key goes to System */
+    const char five[] = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\AreaTestXF5]\r\n";
+    unsigned char utf16[256] = {0xff, 0xfe}; size_t w = 2;
+    for (size_t k = 0; k + 1 < sizeof(five); k++) { utf16[w++] = (unsigned char)five[k]; utf16[w++] = 0; }
+    spit(wide, utf16, w);
+    assert(re_cmd_file_root(wide) == 0);
+    assert(cmd(directory, RE_CMD_IMPORT, "/S", wide, NULL) == 0);
+    struct reg_root *system = reg_open_root_at("System", directory); char name[64];
+    assert(system && !reg_enum_keys(system, "System\\HKEY_CURRENT_USER\\Software", 0, name, sizeof(name)) && !strcmp(name, "AreaTestXF5"));
+    assert(cmd(directory, RE_CMD_DELETE, "/S", "/D", "System\\HKEY_CURRENT_USER", "Desktop\\AreaTestXF5", NULL) == 0);
+    reg_close_root(system); reg_close_root(r);
+    unlink(seed); unlink(out); unlink(back); unlink(mixed); unlink(wide); rmdir(files);
+    puts("PASS fx-rtfm round 3 REGEDIT command line: /S import, /E REGEDIT4 export, /D delete, the round trip byte-identical, /C and bad switches refused, roots from the file");
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2); struct re_app *a = calloc(1, sizeof(*a)); struct du_ui *u = calloc(1, sizeof(*u));
@@ -155,6 +230,7 @@ int main(int argc, char **argv)
     for(unsigned i=0;i<2000 && a->startup;i++) { re_startup_poll(a);if(a->startup)nanosleep(&(struct timespec){.tv_nsec=1000000},NULL); }
     assert(!a->startup && a->count>=5 && a->roots[0] && device_calls>calls);du_render(u);re_destroy(a);
     memset(a,0,sizeof(*a));du_init(u,pixels,RE_WIDTH,RE_HEIGHT);assert(!re_attach_lazy(a,u,argv[1]));du_render(u);re_startup_poll(a);re_destroy(a); /* close during load */
+    cmdline_tests(argv[1]);
     free(file); free(pixels); free(u); free(a);
     puts("PASS Registry Editor: real toolkit tree/list/input/confirmation, typed CRUD, search, import/export, generation polling, Hardware read-only"); return 0;
 }

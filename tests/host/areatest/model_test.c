@@ -948,12 +948,23 @@ static void test_ui(void)
         "mkfile:x=abc;open:files", "mkfile:x=67108865;open:files", "size:x;open:files", "text:x=;open:files", "count:.=x;open:files",
         "open:files;wait:0", "open:files;wait:60001", "open:files;close;settle", "open:files;settle:now", "open:files;;close",
         "mkdir:a*b;open:files", "open:files;close trailing",
+        /* round 3: run (no window: no window steps after it), contains, same */
+        "run:Regedit", "run:regedit;settle", "open:files;run:regedit", "run:regedit;same:a.reg;", "run:regedit;same:a=../b", "run:regedit;same:a=.", "run:regedit;contains:a", "run:regedit;contains:a=", "keys:enter;run:regedit",
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         int r = at_ui_parse(bad[i], st, AT_UI_STEPS, error, sizeof(error));
         CHECK(r < 0 && error[0]);
         if (r >= 0) fprintf(stderr, "accepted: %s\n", bad[i]);
     }
+    /* round 3: run (a windowless program), contains, same, mktext's escapes */
+    n = at_ui_parse("run:regedit /S /D Desktop\\AreaTestXF5;mktext:s.reg=[Desktop\\X\\Y]\\nprobe = 1\\n\\\\n;run:regedit /S %S/s.reg;"
+                    "contains:o.reg=dword:00000001;same:b.reg=o.reg;absent:g.reg", st, AT_UI_STEPS, error, sizeof(error));
+    CHECK(n == 6 && st[0].verb == AT_UI_RUN && !strcmp(st[0].operand, "regedit /S /D Desktop\\AreaTestXF5"));
+    CHECK(st[1].verb == AT_UI_MKTEXT && !strcmp(st[1].value, "[Desktop\\X\\Y]\r\nprobe = 1\r\n\\n"));
+    CHECK(st[3].verb == AT_UI_CONTAINS && !strcmp(st[3].operand, "o.reg") && !strcmp(st[3].value, "dword:00000001"));
+    CHECK(st[4].verb == AT_UI_SAME && !strcmp(st[4].operand, "b.reg") && !strcmp(st[4].value, "o.reg"));
+    CHECK(!strcmp(at_ui_verb_name(AT_UI_SAME), "same") && !strcmp(at_ui_verb_name(AT_UI_RUN), "run"));
+    CHECK(at_ui_parse("run:regedit", st, AT_UI_STEPS, error, sizeof(error)) == 1);   /* run alone is a script */
     char many[AT_UI_STEPS * 8 + 32] = "open:files";
     for (unsigned i = 0; i < AT_UI_STEPS; i++) strcat(many, ";settle");
     CHECK(at_ui_parse(many, st, AT_UI_STEPS, error, sizeof(error)) < 0);

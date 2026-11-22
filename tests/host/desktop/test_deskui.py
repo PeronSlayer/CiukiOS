@@ -96,7 +96,7 @@ FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25
  'files-empty-cd-computer.xrgb': '1c28e69c34809120dc35e4e0a533b1869701b3a2567a115a7fcbb0642a7dbd46',
  'files-empty-cd-insert.xrgb': 'fb91c051d8df578ce5bf1eb39b7d92789da15116f7cab8cfb61d94eab7afaf08',
  'files-help.xrgb': 'e51e7f0610ef23a0186fd0cfe91bb62bfcf3f710dbec74b4c82ff20614c41590',
- 'files-menu-file.xrgb': '76d8de0983721544794f342c2f3e60aa07eb128cbe944a6cbbd1e0fb137370b7',
+ 'files-menu-file.xrgb': 'f832296cef3439f0c30aaaa2a6d622e4e7913785da7b8abae980a62a27d9b336',
  'files-menu-view.xrgb': '571d53807e3773c1c9a050efa1a9fb434dd58cd5694343869f3f9bada561f76f',
  'files-multi-select.xrgb': '21bc792cec61ed1eda9aaf22ba989e2ef29a463b4cadae155bc962ef3275d6fb',
  'files-programs-icons.xrgb': 'b883a25663ce76a85d9583888a1dc67de0f8b72c1a729f380ef06bf812ca9156',
@@ -125,18 +125,20 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fx-props: aligned General, Shortcut, Permissions and shared game settings; rendered frames inspected.
 # fx-w98audit: files-tree re-pinned (the script now visits /system/Ciuki for the folder-into-itself case first; reviewed).
 # fx-w98audit: g6-file without the Contains: row (a file); files-context-background and files-menu-view show Arrange Icons as a cascade (reviewed).
-G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': 'c9cf859bc9c552ce8c25daf680b804f8502498054c4cfaf5d6a9c9e5f1bfb1a1',   # fx-areafix-life2: console shortcut Program page
-             'fx-props-duke.xrgb': 'f75f7dbe207e84552f0a152abf39ce16256c468dbe81cc8962a6c0dffd157464',
- 'fx-props-permissions.xrgb': '9db3126ec4773cf2f76849965b3afc11e1043141d9ecc904832c4505ece987a0',
- 'fx-props-shortcut.xrgb': 'abb10145f7b579719a405f4c1761b6e900637861562305757b2dcec9004b1b6d',
+# fx-rtfm round 3 (item 4): six frames re-pinned when files_properties_test kept Files' session records apart from the
+# fixtures' slots (fake_vfs.h fake_session_prefix): only the Modified times behind the dialogs moved.
+G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': '365a016afcb226164c201b082c0f4ce7d4bb845e04f73ad203da165b56c408a0',   # fx-areafix-life2: console shortcut Program page
+             'fx-props-duke.xrgb': '72149e338736f09c50809761b5e2946fa68755306ee7a37107da474a9ad465c9',
+ 'fx-props-permissions.xrgb': '95fb3ba90afa09bd52ccc25f5fd55c8374d6b68526a989751f4b67a4ec7c127b',
+ 'fx-props-shortcut.xrgb': '4555b4f4f619aff95e8c78058e0559c89aa24e270d0baa78f184453c22036502',
  'g6-attributes.xrgb': 'e8ed3a5c789635caa42fc621718be5eb8a5c1b5c2b5582d8543fba7aca31e99a',
  'g6-counting.xrgb': 'f32a6e741bb0cf3fab3cc5194f764dac4b3cbba78a22dd03461eaf65b39124d0',
  'g6-dos-screen.xrgb': 'b1c0ae3c2e7df28bdb2449931b127bf838ddda25451e56003a870399382a190c',
  'g6-drive.xrgb': 'da1eb634e4d04917a710991442d7e3a43e23932a0b7c122a5d9a7e4f36024c64',
  'g6-file.xrgb': '71e94d5c5447e852260da7b5074daf46558571e2c3ffdd3cf11ac9f01b616432',
  'g6-folder.xrgb': '5a843baf8d28575f3487071089842feb0890dff5a038323ca9312cfb90e25431',
- 'g6-script.xrgb': 'b50bcb4d4fae2f3d780cb116214ae1320bda94f7cff6ca72572fb78b52e0cccd',
- 'g6-sharing.xrgb': 'fcbe7df69336db49f605d578b41c66102ba3d285d073be845e5721fffde26eb6',
+ 'g6-script.xrgb': 'f2668da688e4bca0ae457212cde116c04274d76dd2ffb1b99b76e18caec282b7',
+ 'g6-sharing.xrgb': '47a0d22faf0190e64e90c1c5570ab15c43701ea41c1b443b5d61259c52277fd2',
  'g6-tools.xrgb': '23336316af4fcc9cebadb59c91b690ca5c7216ffa20c8ef3e57e9b845ce99329',
  'g6-version.xrgb': '2c9403c7368c4687d6aaddf081363a723cb4e2ccdad91c71032e77d1eae71095'}
 

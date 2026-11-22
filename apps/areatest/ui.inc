@@ -135,6 +135,33 @@ static int ui_has_link(const char *path)
     closedir(d);
     return found;
 }
+/* fx-rtfm round 3: contains: the first 64 KiB of the file hold the text; same: two files byte for byte. */
+static int ui_contains(const char *path, const char *text)
+{
+    static char data[65536 + 1];
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    size_t got = 0; ssize_t n;
+    while (got < sizeof(data) - 1 && (n = read(fd, data + got, sizeof(data) - 1 - got)) > 0) got += (size_t)n;
+    close(fd);
+    size_t want = strlen(text);
+    for (size_t i = 0; want && i + want <= got; i++) if (!memcmp(data + i, text, want)) return 1;
+    return 0;
+}
+static int ui_same(const char *a_path, const char *b_path)
+{
+    static char a[4096], b[4096];
+    int fa = open(a_path, O_RDONLY | O_CLOEXEC), fb = fa >= 0 ? open(b_path, O_RDONLY | O_CLOEXEC) : -1, same = fa >= 0 && fb >= 0;
+    while (same) {
+        ssize_t na = read(fa, a, sizeof(a)), nb = 0;
+        while (na > 0 && nb < na) { ssize_t m = read(fb, b + nb, (size_t)(na - nb)); if (m <= 0) break; nb += m; }
+        if (na < 0 || na != nb || memcmp(a, b, (size_t)na)) same = 0;
+        else if (!na) { same = read(fb, b, 1) == 0; break; }
+    }
+    if (fa >= 0) close(fa);
+    if (fb >= 0) close(fb);
+    return same;
+}
 /* One result step, once: 1 holds, 0 not (yet). */
 static int ui_holds(const struct at_ui_step *st)
 {
@@ -147,6 +174,8 @@ static int ui_holds(const struct at_ui_step *st)
     case AT_UI_COUNT: return ui_count(path, 0) == st->number;
     case AT_UI_DIRS: return ui_count(path, 1) == st->number;
     case AT_UI_LINK: return ui_has_link(path);
+    case AT_UI_CONTAINS: return ui_contains(path, st->value);
+    case AT_UI_SAME: { char other[192]; ui_path(st->value, other, sizeof(other)); return ui_same(path, other); }
     case AT_UI_TEXT: {
         char data[1024]; int fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0) return 0;
@@ -259,19 +288,44 @@ static int ui_title(struct app *a, struct at_check *c, const char *spec)
     int e = settle_within(a, c, ui.o.window, AT_UI_STEP_MS);
     return e == -ESRCH ? -ENOENT : e;
 }
-static int ui_open(struct app *a, struct at_check *c, const char *operand, uint64_t t0)
+/* open:/run: operand -> program and argument (%S: the scratch folder; Files' private Undo option first). */
+static int ui_command(const char *operand, char *program, size_t program_cap, char *argument, size_t argument_cap)
 {
-    char program[AT_ID_MAX], argument[AT_TEXT_MAX] = "";
     size_t name = strcspn(operand, " ");
-    snprintf(program, sizeof(program), "%.*s", (int)name, operand);
+    snprintf(program, program_cap, "%.*s", (int)name, operand);
+    argument[0] = 0;
     const char *private_argument = at_ui_private_argument(program);   /* fx-rtfm round 2: Files' private Undo */
-    if (private_argument) snprintf(argument, sizeof(argument), "%s%s", private_argument, operand[name] ? " " : "");
+    if (private_argument) snprintf(argument, argument_cap, "%s%s", private_argument, operand[name] ? " " : "");
     for (const char *p = operand[name] ? operand + name + 1 : ""; *p;) {   /* %S: the scratch folder */
         size_t used = strlen(argument);
-        if (p[0] == '%' && p[1] == 'S') { snprintf(argument + used, sizeof(argument) - used, "%s", AT_SCRATCH_DIR); p += 2; }
-        else if (used + 1 < sizeof(argument)) { argument[used] = *p++; argument[used + 1] = 0; }
+        if (p[0] == '%' && p[1] == 'S') { snprintf(argument + used, argument_cap - used, "%s", AT_SCRATCH_DIR); p += 2; }
+        else if (used + 1 < argument_cap) { argument[used] = *p++; argument[used + 1] = 0; }
         else return -ENAMETOOLONG;
     }
+    return 0;
+}
+/* fx-rtfm round 3: run: a program without a window (REGEDIT /S ...). It must end within the step time; one still
+ * running then is ended (End Task) and the step fails. Its effect is proved by the result steps that follow. */
+static int ui_run(struct app *a, struct at_check *c, const char *operand)
+{
+    char program[AT_ID_MAX], argument[AT_TEXT_MAX];
+    int e = ui_command(operand, program, sizeof(program), argument, sizeof(argument));
+    if (e) return e;
+    int pid = launch(a, program, argument);
+    if (pid <= 0) return pid < 0 ? pid : -ESRCH;
+    if (!c->pid) { char text[16]; c->pid = (uint32_t)pid; snprintf(text, sizeof(text), "%d", pid); mark("pid", c->id, text); }
+    uint64_t t = du_now();
+    while (process_alive((uint32_t)pid) == 1) {
+        if (elapsed_ms(t) >= AT_UI_STEP_MS || a->closed) { (void)end_task(a, 0, (uint32_t)pid); return -ETIMEDOUT; }
+        sleep_ms(a, 50);
+    }
+    return 0;
+}
+static int ui_open(struct app *a, struct at_check *c, const char *operand, uint64_t t0)
+{
+    char program[AT_ID_MAX], argument[AT_TEXT_MAX];
+    int command = ui_command(operand, program, sizeof(program), argument, sizeof(argument));
+    if (command) return command;
     take_snapshot(a);
     uint64_t t = du_now();
     int pid = launch(a, program, argument);
@@ -318,6 +372,7 @@ static int ui_step(struct app *a, struct at_check *c, const struct at_ui_step *s
     }
     case AT_UI_OPEN: return ui_open(a, c, st->operand, t0);
     case AT_UI_SETTLE: { int e = settle_within(a, c, ui.o.window, AT_UI_STEP_MS); return e == -ESRCH ? -ENOENT : e; }
+    case AT_UI_RUN: return ui_run(a, c, st->operand);
     case AT_UI_CLOSE: {
         int e = close_program(a, c, &ui.o, 8000);
         ui.open = 0; ui.dialog = 0;

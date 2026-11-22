@@ -6859,6 +6859,133 @@ static void test_loadimage_colors(void) {
   host_modules = saved;
   printf("PASS fx-followups1 LoadImage(LR_LOADTRANSPARENT|LR_LOADMAP3DCOLORS): Wine DIB_FixColorsToLoadflags on 8/4/1-bpp and core-header tables, COLOR_WINDOW/3DFACE/3DSHADOW/3DLIGHT, out-of-range first pixel, >8 bpp untouched\n");
 }
+/* fx-rtfm round 3: LoadImage(IMAGE_ICON/IMAGE_CURSOR, LR_LOADFROMFILE) of a stand-alone .ico (Wine 10.0
+ * cursoricon.c CURSORICON_LoadFromFile, CURSORICON_FindBestIcon/FindBestCursor, CURSORICON_GetFileEntry): first
+ * entry without LR_DEFAULTSIZE, SM_CXICON with it, closest size, depth closest to the display (LR_MONOCHROME: 1),
+ * PNG entries sized from IHDR, an .ico loaded as a cursor with the entry's wPlanes/wBitCount hot spot, an .ani as an
+ * icon, and malformed directories refused. Each entry is one solid colour, read back through GetIconInfo. */
+extern BOOL W32API GetIconInfo(HICON, ICONINFO *);
+extern HANDLE W32API LoadImageW(HINSTANCE, const WCHAR *, UINT, int, int, UINT);
+static const unsigned char rtfm_png24[] = {
+  0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0x00,0x00,0x00,0x0d,0x49,0x48,0x44,0x52,0x00,0x00,0x00,0x18,0x00,0x00,0x00,
+  0x18,0x08,0x06,0x00,0x00,0x00,0xe0,0x77,0x3d,0xf8,0x00,0x00,0x00,0x25,0x49,0x44,0x41,0x54,0x78,0xda,0x63,0x38,0xa0,
+  0xb0,0xe1,0x3f,0x2d,0x31,0xc3,0xa8,0x05,0xa3,0x16,0x8c,0x5a,0x30,0x6a,0xc1,0xa8,0x05,0xa3,0x16,0x8c,0x5a,0x30,0x6a,
+  0xc1,0xd0,0xb0,0x00,0x00,0x10,0x1b,0xc2,0x0c,0x59,0xa7,0x89,0x78,0x00,0x00,0x00,0x00,0x49,0x45,0x4e,0x44,0xae,0x42,
+  0x60,0x82};   /* 24x24 RGBA, every pixel 0xc020b0 opaque */
+struct rtfm_entry { unsigned w, h, bpp, rgb, planes, bitcount; };
+/* One solid-colour DIB image (XOR then an all-opaque AND mask) at the end of out. */
+static unsigned rtfm_dib(unsigned char *out, const struct rtfm_entry *e) {
+  unsigned pitch = ((e->w * e->bpp + 31) / 32) * 4, mask = ((e->w + 31) / 32) * 4, colours = e->bpp <= 8 ? 1u << e->bpp : 0;
+  unsigned char *p = out; memset(p, 0, 40);
+  w32_put32(p, 40); w32_put32(p + 4, e->w); w32_put32(p + 8, e->h * 2); p[12] = 1; p[14] = (unsigned char)e->bpp;
+  p += 40;
+  for (unsigned k = 0; k < colours; k++, p += 4) {
+    unsigned rgb = k == 1 ? e->rgb : 0; p[0] = (unsigned char)rgb; p[1] = (unsigned char)(rgb >> 8); p[2] = (unsigned char)(rgb >> 16); p[3] = 0;
+  }
+  for (unsigned y = 0; y < e->h; y++, p += pitch) {
+    memset(p, 0, pitch);
+    for (unsigned x = 0; x < e->w; x++)
+      if (e->bpp == 32 || e->bpp == 24) { unsigned char *q = p + x * (e->bpp / 8); q[0] = (unsigned char)e->rgb; q[1] = (unsigned char)(e->rgb >> 8); q[2] = (unsigned char)(e->rgb >> 16); }
+      else if (e->bpp == 8) p[x] = 1;
+      else if (e->bpp == 4) p[x / 2] |= (unsigned char)(x & 1 ? 0x01 : 0x10);
+  }
+  memset(p, 0, mask * e->h); p += mask * e->h;
+  return (unsigned)(p - out);
+}
+static unsigned rtfm_ico(unsigned char *out, unsigned type, const struct rtfm_entry *e, unsigned n, int png_last) {
+  memset(out, 0, 6); out[2] = (unsigned char)type; out[4] = (unsigned char)n;
+  unsigned at = 6 + 16 * n;
+  for (unsigned k = 0; k < n; k++) {
+    unsigned char *d = out + 6 + 16 * k;
+    unsigned size = png_last && k == n - 1 ? (memcpy(out + at, rtfm_png24, sizeof(rtfm_png24)), (unsigned)sizeof(rtfm_png24)) : rtfm_dib(out + at, &e[k]);
+    d[0] = (unsigned char)(e[k].w & 255); d[1] = (unsigned char)(e[k].h & 255); d[2] = 0; d[3] = 0;
+    d[4] = (unsigned char)e[k].planes; d[5] = 0; d[6] = (unsigned char)e[k].bitcount; d[7] = 0;
+    w32_put32(d + 8, size); w32_put32(d + 12, at); at += size;
+  }
+  return at;
+}
+/* The colour at the centre of the icon's 32x32 colour bitmap, and its kind and hot spot. */
+static unsigned rtfm_icon_rgb(HICON h, BOOL *icon, unsigned *hx, unsigned *hy) {
+  BOOL(W32API *delete_object)(DWORD) = host_gdi_proc("DeleteObject");
+  ICONINFO info; uint32_t pixels[64 * 64]; int w = 0, ht = 0, bpp = 0;
+  CHECK(h && delete_object && GetIconInfo(h, &info));
+  CHECK(host_bitmap(U32_PTR(info.hbmColor), &w, &ht, &bpp, pixels, 64 * 64) && w == 32 && ht == 32);
+  *icon = info.fIcon; *hx = info.xHotspot; *hy = info.yHotspot;
+  CHECK(delete_object(U32_PTR(info.hbmColor)) && delete_object(U32_PTR(info.hbmMask)));
+  return pixels[16 * 32 + 16] & 0xffffffu;
+}
+static void test_icon_files(void) {
+  static unsigned char file[40000];
+  enum { RED = 0xe01010, GREEN = 0x10c020, BLUE = 0x1020e0, YELLOW = 0xe0d010, CYAN = 0x10d0d0, MAGENTA = 0xc020b0 };
+  const struct rtfm_entry entries[] = {
+    {48, 48, 32, RED, 1, 32}, {16, 16, 8, GREEN, 1, 8}, {32, 32, 4, BLUE, 1, 4},
+    {32, 32, 32, YELLOW, 3, 5 /* the hot spot when loaded as a cursor */}, {32, 32, 8, CYAN, 1, 8}, {24, 24, 32, MAGENTA, 1, 32}};
+  unsigned bytes = rtfm_ico(file, 1, entries, 6, 1);
+  CHECK(bytes < sizeof(file));
+  cursor_fixture = file; cursor_fixture_bytes = bytes;
+  HDC dc = GetDC(0); const struct u32_graphics *g = u32_graphics();
+  int depth = dc && g && g->device_caps ? (int)g->device_caps(U32_PTR(dc), 12) : 32; if (dc) ReleaseDC(0, dc);
+  /* the 32x32 entries are 4, 32 and 8 bpp: the one closest to the display depth */
+  unsigned by_depth = abs(depth - 32) < abs(depth - 8) ? (abs(depth - 32) < abs(depth - 4) ? YELLOW : BLUE)
+                                                     : (abs(depth - 8) < abs(depth - 4) ? CYAN : BLUE);
+  BOOL icon; unsigned hx, hy; HANDLE h;
+  struct { int cx, cy; UINT flags; unsigned rgb; const char *what; } cases[] = {
+    {0, 0, 0x10, RED, "cx=cy=0 without LR_DEFAULTSIZE: the first entry"},
+    {16, 16, 0x10, GREEN, "16x16"},
+    {18, 18, 0x10, GREEN, "18x18: the closest size"},
+    {24, 24, 0x10, MAGENTA, "24x24: the PNG entry, sized from IHDR"},
+    {32, 32, 0x10, by_depth, "32x32: depth closest to the display"},
+    {32, 32, 0x11, BLUE, "32x32 LR_MONOCHROME: depth closest to 1"},
+    {48, 0, 0x10, RED, "48x0"},
+    {64, 64, 0x10, RED, "64x64: the closest is the largest"}};
+  for (unsigned k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+    h = LoadImageA(0, "a.ani", 1, cases[k].cx, cases[k].cy, cases[k].flags);
+    unsigned rgb = rtfm_icon_rgb(h, &icon, &hx, &hy);
+    if (rgb != cases[k].rgb) fprintf(stderr, "LoadImage icon %s: %06x, wanted %06x\n", cases[k].what, rgb, cases[k].rgb);
+    CHECK(rgb == cases[k].rgb && icon && hx == 16 && hy == 16);
+    CHECK(DestroyIcon(h) && !DestroyIcon(h));   /* LR_LOADFROMFILE: an owned handle, never shared */
+  }
+  /* LR_DEFAULTSIZE: SM_CXICON x SM_CYICON (32 or 48 with large icons), LR_SHARED ignored */
+  h = LoadImageA(0, "a.ani", 1, 0, 0, 0x8050);
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == (GetSystemMetrics(11) == 48 ? (unsigned)RED : by_depth) && DestroyIcon(h));
+  /* an .ico as a cursor: the largest entry not above the size, the deepest of those; hot spot wPlanes/wBitCount */
+  h = LoadImageA(0, "a.ani", 2, 32, 32, 0x10);
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == YELLOW && !icon && hx == 3 && hy == 5 && DestroyCursor(h));
+  h = LoadImageA(0, "a.ani", 2, 20, 20, 0x10);   /* nothing at or below 20 but 16x16 */
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == GREEN && !icon && DestroyCursor(h));
+  h = LoadImageA(0, "a.ani", 2, 0, 0, 0x10);     /* the first entry (48x48), hot spot (1,32) shown at 32x32 */
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == RED && !icon && hx == 1 * 32 / 48 && hy == 32 * 32 / 48 && DestroyCursor(h));
+  h = LoadImageA(0, "a.ani", 2, 0, 0, 0x50);     /* LR_DEFAULTSIZE: SM_CXCURSOR */
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == (GetSystemMetrics(13) >= 32 ? (unsigned)YELLOW : GREEN) && DestroyCursor(h));
+  /* a .cur (idType 2) of two images loads as an icon too (idType is not checked) */
+  const struct rtfm_entry cur[] = {{16, 16, 4, GREEN, 40 /* outside: clamped to 15 */, 3}, {32, 32, 32, CYAN, 7, 9}};
+  cursor_fixture_bytes = rtfm_ico(file, 2, cur, 2, 0);
+  h = LoadImageA(0, "a.ani", 1, 32, 32, 0x10);
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == CYAN && icon && DestroyIcon(h));
+  h = LoadImageA(0, "a.ani", 2, 32, 32, 0x10);
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == CYAN && !icon && hx == 7 && hy == 9 && DestroyCursor(h));
+  h = LoadImageA(0, "a.ani", 2, 16, 16, 0x10);
+  CHECK(rtfm_icon_rgb(h, &icon, &hx, &hy) == GREEN && !icon && hx == 15 * 32 / 16 && hy == 3 * 32 / 16 && DestroyCursor(h));
+  /* malformed: a directory longer than the file, an entry past the end, a nonzero idReserved, no entries */
+  cursor_fixture_bytes = 6 + 16 * 2 - 1; CHECK(!LoadImageA(0, "a.ani", 1, 0, 0, 0x10) && GetLastError() == 13);
+  cursor_fixture_bytes = rtfm_ico(file, 1, entries, 2, 0);
+  w32_put32(file + 6 + 12, cursor_fixture_bytes); CHECK(!LoadImageA(0, "a.ani", 1, 0, 0, 0x10));
+  cursor_fixture_bytes = rtfm_ico(file, 1, entries, 2, 0);
+  w32_put32(file + 6 + 8, cursor_fixture_bytes); CHECK(!LoadImageA(0, "a.ani", 1, 0, 0, 0x10));
+  cursor_fixture_bytes = rtfm_ico(file, 1, entries, 2, 0); file[0] = 1; CHECK(!LoadImageA(0, "a.ani", 1, 0, 0, 0x10));
+  cursor_fixture_bytes = rtfm_ico(file, 1, entries, 2, 0); file[4] = 0; CHECK(!LoadImageA(0, "a.ani", 1, 0, 0, 0x10));
+  SetLastError(0); CHECK(!LoadImageA(0, "absent.ico", 1, 0, 0, 0x10) && GetLastError() == 2);
+  CHECK(!LoadImageA(0, (const char *)(uintptr_t)5, 1, 0, 0, 0x10) && GetLastError() == 87);
+  /* an .ani as an icon: its first frame, a static icon */
+  cursor_fixture = desk_hourglass_ani; cursor_fixture_bytes = sizeof(desk_hourglass_ani);
+  h = LoadImageA(0, "a.ani", 1, 0, 0, 0x50);
+  (void)rtfm_icon_rgb(h, &icon, &hx, &hy); CHECK(icon && hx == 16 && hy == 16 && DestroyIcon(h));
+  /* the wide entry point */
+  WCHAR wide[] = {'a', '.', 'a', 'n', 'i', 0};
+  h = LoadImageW(0, wide, 1, 32, 32, 0x10); CHECK(h && DestroyIcon(h));
+  cursor_fixture = 0; cursor_fixture_bytes = 0;
+  printf("PASS fx-rtfm round 3 LoadImage(LR_LOADFROMFILE) icons: .ico/.cur directories, first entry, LR_DEFAULTSIZE, closest size, display depth, LR_MONOCHROME, PNG entry, .ico as cursor with its hot spot, .ani as icon, malformed files refused\n");
+}
 extern HICON W32API CopyIcon(HICON);
 static void test_cursor_files(void) {
   cursor_fixture=desk_hourglass_ani; cursor_fixture_bytes=sizeof(desk_hourglass_ani);
@@ -7661,6 +7788,7 @@ static void run(void) {
   test_orbz_cursor();
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_cursor_files();
+  test_icon_files();
   test_bitmap_sections();
 #endif
   test_order();

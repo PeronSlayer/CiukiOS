@@ -51,3 +51,14 @@ run). Per-row detail for XF-3/XF-4 and XF-6 is in
 ## Left for QEMU or hardware evidence
 
 See the report: `LoadImage` of a RLE .bmp and a PNG icon in the guest, regedit import of a .reg and a CREG file and export in the four formats, MIDI type 2 output, AVI playback of the new layouts.
+
+## fx-rtfm round 3 (2026-11-22): XF-5 from the command line
+
+Registry Editor now takes the Windows 98 command line without opening its window (`apps/regedit/cmdline.c`):
+`REGEDIT [/S] file...` merges files (the root is the one their sections name: native `[Root\...]`, or the
+`HKEY_LOCAL_MACHINE\SOFTWARE\CiukiOS\<Root>\` prefix of a CiukiOS export; other Windows keys go to System; two roots in
+one file are refused), `REGEDIT [/S] /E file regpath` exports a branch as REGEDIT4, `REGEDIT [/S] /D regpath` deletes a
+key. `/C` is refused (it would replace the whole registry), `/L:` and `/R:` are accepted and ignored, `/E` needs a
+regpath (an import is one root's transaction, so a whole-registry file could not be imported back), and without `/S`
+the messages go to standard output instead of message boxes. Host test: `tests.host.desktop.test_regedit`
+(`cmdline_tests`); runtime check: the area self-test's `xf.reg_cmdline` (`docs/design/area-selftest.md` section 10).
