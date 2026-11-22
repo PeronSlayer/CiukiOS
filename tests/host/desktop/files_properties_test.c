@@ -22,7 +22,7 @@ static struct files_app app;
 static struct du_ui ui;
 static uint32_t pixels[760*520];
 static unsigned sets, label_sets;
-static int refuse, counting, expect_worker;
+static int refuse, counting, expect_worker, compressible;
 static uint32_t volume_total=100,volume_free=75,volume_cluster=4096;
 static pthread_t main_thread;
 static char label[12]="CIUKIOS";
@@ -33,8 +33,29 @@ static int info(const char *path,struct ciuki_file_info *out)
     *out=(struct ciuki_file_info){.version=1,.size=sizeof(*out),.mask=63,
         .attributes=fake_nodes[i].meta.attributes,.created=1791700000,.accessed=1791676800,
         .modified=1791700000,.file_size=fake_nodes[i].meta.size,.allocated=fake_nodes[i].meta.allocated,
-        .flags=refuse ? CIUKI_FILE_INFO_READ_ONLY_MEDIUM : 0};
+        .flags=(refuse ? CIUKI_FILE_INFO_READ_ONLY_MEDIUM : 0) | (compressible ? CIUKI_FILE_INFO_COMPRESSIBLE : 0)};
     strcpy(out->short_name,"LONGNA~1.TXT"); return 0;
+}
+/* fx-ntfswrite round 3: the Compress attribute, applied on Files' worker
+ * (never the window's thread); "Locked" refuses. */
+static unsigned compressions;
+static int compression(const char *path,int on,int force)
+{
+    assert(!pthread_equal(main_thread,pthread_self()) && !force);
+    int i=fake_lookup(path); if (i<0) return -ENOENT;
+    if (strstr(path,"Locked")) return -EOPNOTSUPP;
+    __atomic_add_fetch(&compressions,1,__ATOMIC_SEQ_CST);
+    if (on) fake_nodes[i].meta.attributes|=CIUKI_ATTR_COMPRESSED; else fake_nodes[i].meta.attributes&=~CIUKI_ATTR_COMPRESSED;
+    return 0;
+}
+static void compress_wait(void)
+{
+    for (unsigned k=0;k<5000 && app.compress;k++) {
+        struct du_event tick={.type=DU_EV_TICK,.id=1}; files_event(&ui,&tick,&app);
+        if (ui.service) ui.service(&ui,ui.user);
+        struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
+    }
+    assert(!app.compress);
 }
 static int version_info(const char *path,char *out,size_t n)
 { if (!strstr(path,"Program.exe")) return -ENOENT; snprintf(out,n,"File version:\t1.2.3.4\nCompany:\tCiukiOS"); return 0; }
@@ -645,6 +666,34 @@ int main(int argc,char **argv)
     composed_cases();
     property_gestures();
     console_link_case(argv[1]);   /* fx-areafix-life2 */
+    /* fx-ntfswrite round 3: Compress, only where the volume compresses (last:
+     * the pinned frames above keep their folder view; own fixture files). */
+    du_dialog_close_all(&ui);
+    int (*saved_info)(const char *,struct ciuki_file_info *)=app.file_info; app.file_info=info;   /* the later cases set up a bare app */
+    if (fake_lookup("/Documents")<0) assert(fake_create("/Documents",FM_DIR)>=0);
+    int cf=fake_file("/Documents/Compress me.txt",10,1); assert(cf>=0);
+    assert(fake_create("/Documents/CSub",FM_DIR)>=0); int child=fake_file("/Documents/CSub/Child.txt",11,1); assert(child>=0);
+    sheet("/Documents/Compress me.txt"); assert(app.property_have_info && (ui.dialog.count<=33 || ui.dialog.items[33].id!=428)); cancel();
+    app.set_compression=compression; compressible=1;
+    sheet("/Documents/Compress me.txt");
+    assert(ui.dialog.count>33 && ui.dialog.items[33].kind==DU_CHECKBOX && ui.dialog.items[33].id==428 && !ui.dialog.items[33].value);
+    assert(ui.dialog.count<=34 || ui.dialog.items[34].id!=429);   /* no folder: no subfolder choice */
+    ui.dialog.items[33].value=1; apply(); compress_wait(); cancel();
+    assert(compressions==1 && (fake_nodes[cf].meta.attributes&CIUKI_ATTR_COMPRESSED));
+    sheet("/Documents/Compress me.txt"); assert(ui.dialog.items[33].value==1); cancel();
+    sheet("/Documents/CSub"); assert(ui.dialog.items[34].kind==DU_CHECKBOX && ui.dialog.items[34].id==429 && ui.dialog.items[34].value==1);
+    ui.dialog.items[33].value=1; apply(); compress_wait(); cancel();
+    assert(compressions==3 && (fake_nodes[child].meta.attributes&CIUKI_ATTR_COMPRESSED));   /* the folder, then its file */
+    sheet("/Documents/CSub"); ui.dialog.items[33].value=0; ui.dialog.items[34].value=0; apply(); compress_wait(); cancel();
+    assert(compressions==4 && (fake_nodes[child].meta.attributes&CIUKI_ATTR_COMPRESSED));   /* this folder only */
+    int locked=fake_file("/Documents/Locked.bin",5,1); assert(locked>=0);
+    sheet("/Documents/Locked.bin"); ui.dialog.items[33].value=1; apply(); compress_wait();
+    assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"Locked.bin")); du_dialog_close_all(&ui);
+    compressible=0; app.set_compression=NULL; app.file_info=saved_info;
+    files_test_wait(&app);
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Locked.bin") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/CSub/Child.txt") &&
+           !fake_vfs.rmdir(fake_vfs.ctx,"/Documents/CSub") && !fake_vfs.unlink(fake_vfs.ctx,"/Documents/Compress me.txt"));
+    puts("PASS fx-ntfswrite Compress attribute: shown only where the volume compresses, file and folder (with and without subfolders) on the worker, error reported");
     files_destroy(&app); du_dialog_close(&ui); fake_assert_clean();
     puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals; script Script page and .wsh");
     return 0;

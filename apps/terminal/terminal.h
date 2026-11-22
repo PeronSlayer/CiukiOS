@@ -102,6 +102,10 @@ struct term_host {
     /* fx-sshchk round 3 (DIR /X), optional: the 8.3 alias the file system
      * keeps for `path` (ciuki_file_info_get's short_name), 0 or -errno. */
     int (*short_name)(void *, const char *path, char out[16]);
+    /* fx-ntfswrite round 3 (COMPACT), optional: compress (nonzero) or
+     * uncompress a file or folder in place (ciuki_set_compression; force:
+     * compress a file already marked again), 0 or -errno. */
+    int (*compression)(void *, const char *path, int compressed, int force);
 };
 /* fx-sshchk item 7: cmd's completion list between two presses of Tab (core.c). */
 struct term_completion_state {

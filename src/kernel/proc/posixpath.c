@@ -1767,9 +1767,13 @@ int px_file_info_get_locked(struct px_node *n, struct ciuki_file_info *out)
         struct fs_ro_node fresh; int e = px_error(VFS_IO(n->space->vfs,fs_ro_refresh(n->ro,n->ro_id,&fresh)));
         if (e) return e;
         out->mask = CIUKI_FILE_INFO_ATTRIBUTES | CIUKI_FILE_INFO_ALLOCATED;
-        out->attributes = (fresh.attr & CIUKI_ATTR_SETTABLE) | (directory(n) ? CIUKI_ATTR_DIRECTORY : 0);
-        out->flags = n->mountpoint ? CIUKI_FILE_INFO_VOLUME_ROOT : 0;
-        out->allocated = (uint64_t)st.st_blocks * 512u;
+        out->attributes = (fresh.attr & CIUKI_ATTR_SETTABLE) | (directory(n) ? CIUKI_ATTR_DIRECTORY : 0) |
+                          (fresh.ext & FS_RO_EXT_COMPRESSED ? CIUKI_ATTR_COMPRESSED : 0);
+        out->flags = (n->mountpoint ? CIUKI_FILE_INFO_VOLUME_ROOT : 0) |
+                     (fresh.ext & FS_RO_EXT_COMPRESSIBLE && !n->mountpoint ? CIUKI_FILE_INFO_COMPRESSIBLE : 0);
+        /* fx-ntfswrite round 3: the provider's size on disk (a compressed
+         * or sparse file's real clusters, as Windows' Properties shows). */
+        out->allocated = fresh.ext & FS_RO_EXT_ALLOCATED ? fresh.allocated : (uint64_t)st.st_blocks * 512u;
         if (fresh.create_time) { out->created = ro_unix(fresh.create_time, &out->created_ms); out->mask |= CIUKI_FILE_INFO_CREATED; }
         if (fresh.access_time) { out->accessed = ro_unix(fresh.access_time, 0); out->mask |= CIUKI_FILE_INFO_ACCESSED; }
         if (fresh.write_time) { out->modified = ro_unix(fresh.write_time, 0); out->mask |= CIUKI_FILE_INFO_MODIFIED; }
@@ -1826,8 +1830,13 @@ int px_file_info_check(const struct ciuki_file_info *in)
         return memcmp(in,&valid,sizeof(valid)) ? -EINVAL : 0;
     }
     if (in->operation != CIUKI_FILE_INFO_SET) return -EINVAL;
-    if (!in->mask || (in->mask & ~CIUKI_FILE_INFO_SETTABLE)) return -EINVAL;
-    if ((in->mask & CIUKI_FILE_INFO_ATTRIBUTES) && (in->attributes & ~(CIUKI_ATTR_SETTABLE | CIUKI_ATTR_DIRECTORY))) return -EINVAL;
+    if (!in->mask || (in->mask & ~(CIUKI_FILE_INFO_SETTABLE | CIUKI_FILE_INFO_COMPRESSION | CIUKI_FILE_INFO_COMPRESSION_FORCE))) return -EINVAL;
+    /* fx-ntfswrite round 3: CIUKI_ATTR_COMPRESSED is accepted (and ignored
+     * by ATTRIBUTES, as SetFileAttributes ignores it): COMPRESSION changes
+     * it; FORCE only with COMPRESSION. */
+    if ((in->mask & (CIUKI_FILE_INFO_ATTRIBUTES | CIUKI_FILE_INFO_COMPRESSION)) &&
+        (in->attributes & ~(CIUKI_ATTR_SETTABLE | CIUKI_ATTR_DIRECTORY | CIUKI_ATTR_COMPRESSED))) return -EINVAL;
+    if ((in->mask & CIUKI_FILE_INFO_COMPRESSION_FORCE) && !(in->mask & CIUKI_FILE_INFO_COMPRESSION)) return -EINVAL;
     if ((in->mask & CIUKI_FILE_INFO_CREATED) && in->created_ms > 999) return -EINVAL;
     return 0;
 }
@@ -1843,6 +1852,15 @@ static int ro_info_set(struct px_node *n, const struct ciuki_file_info *in)
         err = px_error(VFS_IO(n->space->vfs,fs_ro_set_attr(n->ro,n->ro_id,(uint8_t)(in->attributes & CIUKI_ATTR_SETTABLE))));
         if (err) return err;
     }
+    if (in->mask & CIUKI_FILE_INFO_COMPRESSION) {
+        /* fx-ntfswrite round 3: FSCTL_SET_COMPRESSION (COMPACT, the Compress
+         * attribute): in place, safely; EOPNOTSUPP where the provider has
+         * no compression (exFAT) or cannot compress this object. */
+        err = px_error(VFS_IO(n->space->vfs,fs_ro_set_compression(n->ro,n->ro_id,(in->attributes & CIUKI_ATTR_COMPRESSED) != 0,
+                                                                   (in->mask & CIUKI_FILE_INFO_COMPRESSION_FORCE) != 0)));
+        vfs_ro_changed_locked(n->space->vfs, n->ro, n->ro_id);
+        if (err) return err;
+    }
     uint64_t c = in->mask & CIUKI_FILE_INFO_CREATED ? ro_filetime(in->created, in->created_ms) : 0;
     uint64_t a = in->mask & CIUKI_FILE_INFO_ACCESSED ? ro_filetime(in->accessed, 0) : 0;
     uint64_t w = in->mask & CIUKI_FILE_INFO_MODIFIED ? ro_filetime(in->modified, 0) : 0;
@@ -1855,6 +1873,7 @@ static int file_info_set_inner(struct px_node *n, const struct ciuki_file_info *
     if(n->network) {
         /* fx-bc-nw4: only the named fields reach the server (creation and
          * access times too, MS-CIFS SMB_SET_FILE_BASIC_INFO/SMB_INFO_STANDARD). */
+        if(in->mask&CIUKI_FILE_INFO_COMPRESSION) return -EOPNOTSUPP; /* fx-ntfswrite round 3 */
         struct np_info info=n->network->info; info.set=0;
         if(in->mask&CIUKI_FILE_INFO_ATTRIBUTES) { info.attributes=(info.attributes&16)|(in->attributes&CIUKI_ATTR_SETTABLE); info.set|=NP_SET_ATTRIBUTES; }
         if(in->mask&CIUKI_FILE_INFO_CREATED) {
@@ -1871,6 +1890,8 @@ static int file_info_set_inner(struct px_node *n, const struct ciuki_file_info *
     int err = px_ro_check_locked(n); if (err) return err;
     if (n->volume->readonly || px_write_denied(n)) return -EROFS;
     if (n->mountpoint) return -EINVAL;
+    /* fx-ntfswrite round 3: FAT has no compression (ERROR_INVALID_FUNCTION). */
+    if (in->mask & CIUKI_FILE_INFO_COMPRESSION) return -EOPNOTSUPP;
     bool dir = directory(n);
     uint8_t attr = n->entry.attr;
     if (in->mask & CIUKI_FILE_INFO_ATTRIBUTES) {
@@ -1911,6 +1932,10 @@ int px_file_info_set_as_locked(struct px_namespace *s, struct px_node *cwd, cons
     struct px_path r;
     if (!err) err = px_resolve_as_locked(s, cwd, path, false, subject, &r);
     if (!err && r.node->volume && !r.node->mountpoint) err = px_policy_check_locked(r.node, subject, POLICY_META);
+    /* fx-ntfswrite round 3: FSCTL_SET_COMPRESSION needs read and write data
+     * access on Windows; here the write right on the object. */
+    if (!err && (in->mask & CIUKI_FILE_INFO_COMPRESSION) && r.node->volume && !r.node->mountpoint)
+        err = px_policy_check_locked(r.node, subject, POLICY_WRITE);
     if (!err) err = file_info_set_inner(r.node, in);
     vfs_turn_drop_locked(s->vfs, turn);
     return err;

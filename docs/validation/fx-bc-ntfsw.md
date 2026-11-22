@@ -291,6 +291,9 @@ volumes are removed in the library (`src/kernel/fs/ntfs_ro.c`); the
 7. **RUN_MAX** raised from 256 to 1024 fragments per stream (fragmented XP
    files exceed 256); more is refused with EOPNOTSUPP. The workspace is
    ~836 KiB (host build) as a result.
+   (Superseded by fx-ntfswrite round 3, `fx-ntfswrite.md`: on the kernel's
+   paged mount a stream has no run limit, within the page budget; the
+   classic workspace keeps 1,036 runs.)
 8. **Reader (defect class found by the power-cut tests).** The strict walk
    tolerated no allocated-but-unreachable $I30 block; a cut between a split's
    bitmap update and its parent leaves exactly that. The reader now accepts it

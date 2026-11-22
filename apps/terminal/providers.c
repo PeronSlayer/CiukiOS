@@ -54,6 +54,8 @@ static int processes(void *ctx,void *s,unsigned bytes) { (void)ctx; int n=ciuki_
 static int display(void *ctx,struct ciuki_display_info *s) { (void)ctx; return ciuki_display_query(s); }
 /* G27: ATTRIB, LABEL, VOL and CHKDSK use the same calls as Files (syscall 98 and /dev/media). */
 static int attributes(void *ctx,const char *path,uint32_t value) { (void)ctx; return ciuki_set_attributes(path,value) ? -errno : 0; }
+/* fx-ntfswrite round 3: COMPACT (system call 98, CIUKI_FILE_INFO_COMPRESSION). */
+static int compression(void *ctx,const char *path,int on,int force) { (void)ctx; return ciuki_set_compression(path,on,force) ? -errno : 0; }
 /* fx-sshchk round 3: DIR /X */
 static int short_name(void *ctx,const char *path,char out[16])
 {
@@ -136,7 +138,7 @@ void term_native_providers(struct term_host *h)
 {
     h->fs=*fm_native_vfs(); h->net=net; h->network_command=term_network_command; h->mixer=mixer; h->processes=processes; h->display=display;
     h->run=term_run_command; h->registry=term_registry_command; h->format=format; h->cwd=cwd; h->now=now;
-    h->attributes=attributes; h->short_name=short_name; h->label_get=label_get; h->label_set=label_set; h->space=space; h->disktool=disktool;
+    h->attributes=attributes; h->short_name=short_name; h->compression=compression; h->label_get=label_get; h->label_set=label_set; h->space=space; h->disktool=disktool;
     h->time_zone=time_zone; h->system_info=system_info;
     term_users_providers(h); term_system_providers(h); term_settings_providers(h);   /* fx-sshcmd round 2 */
 }

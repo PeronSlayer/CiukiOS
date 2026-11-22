@@ -755,6 +755,19 @@ int fs_ro_set_times(struct fs_ro_volume *v, uint64_t id, uint64_t create, uint64
                                    (write ? FS_RO_CHANGE_LAST_WRITE : 0));
     return e ? e : fs_ro_check(v);
 }
+/* fx-ntfswrite round 3: compressing or uncompressing in place changes the
+ * attributes and, for a file, the data's layout (not its bytes). */
+int fs_ro_set_compression(struct fs_ro_volume *v, uint64_t id, bool compressed, bool force)
+{
+    int e = fs_ro_writable(v); if (e) return e;
+    if (!v->ops->write->set_compression) return -FS_EOPNOTSUPP;
+    e = v->ops->write->set_compression(v, id, compressed, force);
+    v->mutations++;
+    struct ro_parents p; parents(v, id, &p);
+    views_patch(v, id);
+    if (!e) report_data(v, &p, id, FS_RO_CHANGE_ATTRIBUTES);
+    return e ? e : fs_ro_check(v);
+}
 int fs_ro_sync(struct fs_ro_volume *v)
 {
     int e = fs_ro_check(v); if (e) return e;

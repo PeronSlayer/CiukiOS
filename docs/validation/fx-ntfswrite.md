@@ -330,3 +330,226 @@ freed, no unit is torn outside the bytes a write changes.
 - Compressing or decompressing an existing file in place (Windows'
   "Compress contents" on a file, `FSCTL_SET_COMPRESSION`) is not offered:
   the write API sets only read-only, hidden, system and archive.
+
+## Round 3 (lead decisions of 2026-11-22 13:38)
+
+### Sources (versions checked)
+
+- **Linux v6.12.118 `fs/ntfs3`** (the local copies of round 1): `record.c`
+  `mi_new_attt_id` (an attribute instance below 0x7fff from the counter,
+  else the lowest unused one), `file.c` `ntfs_fileattr_set` and
+  `frecord.c` `ni_set_compress`/`ni_new_attr_flags` (compression changed for
+  directories and for *empty* files only: "one can change sparsed/compressed
+  only for empty files"), `attrib.c`/`record.c` (`attr_set_size`,
+  `mi_pack_runs`: only the records whose runs changed are repacked).
+- **ntfs-3g 2026.9.28**: `libntfs-3g/attrib.c`
+  (`ntfs_attr_update_mapping_pairs` rewrites the extents from the first
+  changed VCN on and keeps those before it; `ntfs_mapping_pairs_build` cuts
+  an extent at its stop VCN, inside a run if needed; instance counters wrap
+  with `& 0xffff`), `security.c` `ntfs_set_ntfs_attrib` (a folder's
+  compression is its `FILE_ATTRIBUTE_COMPRESSED` and the `ATTR_IS_COMPRESSED`
+  flag of its `$I30` `$INDEX_ROOT`; no conversion of a file's data),
+  `ntfsprogs/ntfssecaudit.c` `audit_sds` (see "Observations").
+- **Microsoft**: "The Four Stages of NTFS File Growth, Part 2" (AskCore
+  blog, learn.microsoft.com/archive/blogs/askcore): an attribute list has a
+  hard-coded upper limit of 256 KB; Windows XP Command-line reference
+  "Compact" (TechNet bb490884, learn.microsoft.com/previous-versions/
+  windows/it-pro/windows-xp/bb490884): `compact [{/c|/u}] [/s[:dir]] [/a]
+  [/i] [/f] [/q] [FileName[...]]`, /c and /u "the specified directory or
+  file", /s every subdirectory, /a hidden or system files, /i ignores
+  errors, /f forces the compression of a file a crash left partly
+  compressed, /q only the essential information; the current Windows Server
+  "compact" page (learn.microsoft.com/windows-server/administration/
+  windows-commands/compact). No Microsoft page shows compact's output; the
+  lines follow a published sample (blogs.lessthandot.com, "compressing files
+  with NTFS compression", 2011): " Listing ...", " New files added to this
+  directory will [not] be compressed.", " Setting the directory ... to
+  compress new files [OK]", " Compressing files in ...",
+  "name  352256 :  143360 = 2.5 to 1 [OK]", "9 files within 2 directories
+  were compressed.", "1,833,822 total bytes of data are stored in 435,158
+  bytes.", "The compression ratio is 4.2 to 1.", "Of 8 files within 1
+  directories", "0 are compressed and 8 are not compressed.". The /U lines
+  and the per-file listing line (not in the sample) use the same layout.
+
+### Run lists of any length (lead decision 1)
+
+- **Streams.** The first 1,036 runs (the former `RUN_MAX` 1,024 and its
+  rounding) stay in the stream's own pages; further pages hang from a
+  directory of directory pages taken from the mount's page source. The
+  kernel's source (`ntfs_fs.c`) gives them a budget, `fs_ro_page_budget()`
+  (a quarter of the free pages, as directory snapshots): past it a call
+  fails with ENOMEM, never a truncated list. Scratch streams return their
+  far pages at the next public call; `$MFT`, `$Bitmap`, the read cache and
+  the `$I30` streams keep what their runs need. The classic workspace (fixed
+  arena, no page source) keeps its old limits: EOPNOTSUPP past 1,036 runs,
+  16 KiB lists.
+- **Attribute lists** are read through a sliding 16 KiB window (no list is
+  too long to read) and rebuilt in 16 KiB chunks, heap-sorted, written
+  resident or in fresh clusters, up to Windows' own 256 KB limit (EFBIG past
+  it, before anything is written). The tables of an operation (records it
+  wrote, list cleanups, journal records, a list's distinct records) are
+  page-backed (`NEWREF_MAX` 8, `EXT_MAX` 128 and `UNDO_RECS` 32 are gone).
+- **Incremental extent rewrite** (`nr_plan`, as ntfs-3g
+  `ntfs_attr_update_mapping_pairs` and Linux `mi_pack_runs` touch only what
+  changed): each extent of a listed attribute is compared with the new run
+  list (`runs_same`); the extent at VCN 0 (it holds the sizes), every
+  changed one and the last one when the stream grew past it are written to
+  fresh extension records, the rest keep their records untouched. Crash
+  order as before: new records durable, then the base (the commit point),
+  then the replaced instances are stripped (list cleanup). A write in the
+  middle of a 1.1 GiB compressed file (102 extents) moves at most four of
+  them (test below).
+- **Cost per operation** no longer grows with the file: run lookups are
+  binary searches (`run_index`), a compressed unit is spliced into the run
+  list locally (`cw_splice`; round 2 rebuilt the whole list per unit),
+  sparse fills start at the run holding the first cluster, and the read
+  path keeps the last file's run list until a write operation
+  (`node_cached`), so sequential reads of a file of many extents walk its
+  extension records once.
+- **Attribute instances** follow Linux `mi_new_attt_id`: a list re-added
+  at every append would otherwise wrap the 16-bit counter onto an instance
+  in use after 65,536 rebuilds.
+- Defects found and fixed while testing this round: the last listed extent
+  of a stream that grew was dropped as if it ended at UINT64_MAX (`ldrop`
+  now carries its real last VCN); an append wrote one extension record per
+  appended run (the last extent is now rewritten with the new tail, as
+  ntfs-3g refills the last record); a far directory page leaked when the
+  budget refused the page under it.
+
+### Lead decision 2: the two deviations kept, and why
+
+- **Compressed units rewritten into fresh clusters.** Linux
+  (`ni_write_frame`) and ntfs-3g (`ntfs_compressed_pwrite`) rewrite a
+  compression unit in its own clusters. A unit is one LZNT1 stream: a power
+  cut after some of its sectors reached the disk leaves a stream that no
+  longer decompresses, so bytes the write never touched are lost (Windows
+  has the same exposure for data; its `$LogFile` protects metadata only).
+  The engine has no journal and promises the FAT path's guarantee (each
+  block old or new); writing the new unit elsewhere, durable before the
+  record that maps it, and freeing the old clusters after, keeps the old or
+  the new unit whole. Cost: free space for one batch of units (256 runs),
+  more fragmentation than in place, and leaked clusters after a cut, which
+  chkdsk reclaims.
+- **`$Secure` rollback.** An index entry is durable before the record store
+  that may fail. ntfs-3g leaves a partial entry; here it is taken back
+  (`$SDH` first): an `$SDH` entry without `$SII` would let a later create
+  find the descriptor by hash and stamp its id on files whose id Windows
+  then cannot resolve through `$SII` (the descriptor lookup by id), and an
+  `$SII` entry without `$SDH` is only a leak. The rollback costs one more
+  index removal on a failure path.
+
+### Compressing and uncompressing in place (lead decision 3)
+
+- **Engine** (`ntfs_rw_set_compression`, `ntfs_rw.h`). A folder: its
+  `FILE_ATTRIBUTE_COMPRESSED` and its `$I30` `$INDEX_ROOT`
+  `ATTR_IS_COMPRESSED`, wherever the root lives (an extension record too),
+  as ntfs-3g `ntfs_set_ntfs_attrib`; files created in it afterwards are
+  compressed (round 2). A file: both references refuse non-empty files;
+  Windows converts the data, so the engine does it with its own power-cut
+  safe steps:
+  - compress: (1) every 16-cluster unit becomes wholly allocated or wholly
+    a hole (a sparse file's partly allocated units are filled with zeros,
+    the last unit completed), then one base-record commit flags the
+    attribute compressed (cunit 16 clusters, header with the compressed
+    size, sparse flag cleared, `FILE_ATTRIBUTE_COMPRESSED` set): every unit
+    then reads as stored as it is, so the bytes are the same before and
+    after; (2) unit by unit as the compressed write path decides (zeros
+    become holes, a unit whose LZNT1 stream saves a cluster is stored
+    compressed in fresh clusters), committed in batches;
+  - uncompress: (1) every unit not already stored as it is is written as it
+    is into sixteen fresh clusters (holes as zeros: a non-sparse attribute
+    has no holes), in batches, the attribute still compressed; (2) one
+    commit clears the flags and cuts the allocation to the data, then the
+    clusters past it are freed;
+  - a resident value keeps its place and changes only its flag (as round 2
+    creates it); a file's write time is kept (Explorer shows a compressed
+    file's date unchanged), only the change time moves;
+  - `force` runs step 2 of a compression again over a file already flagged
+    (COMPACT /F: "a file that was partly compressed when the operation was
+    interrupted"); encrypted files, other compression methods and clusters
+    over 4 KB answer EOPNOTSUPP (Windows cannot compress there either);
+    ENOSPC leaves a readable, partly converted file.
+  - Crash analysis: before a commit the new clusters leak, after it the
+    replaced ones until they are freed; every state between reads the same
+    bytes (the power-cut sweep checks it).
+- **Kernel and ABI.** `fs_ro_write_ops.set_compression` (NTFS only, exFAT
+  null), `fs_ro_set_compression` (change notification
+  `FILE_NOTIFY_CHANGE_ATTRIBUTES`); `fs_ro_node.ext`/`allocated`. System call
+  98 (no new number): `CIUKI_ATTR_COMPRESSED` 0x800 reported by GET on NTFS
+  and accepted (ignored, as `SetFileAttributes` ignores it) by ATTRIBUTES;
+  SET masks `CIUKI_FILE_INFO_COMPRESSION` 64 and
+  `CIUKI_FILE_INFO_COMPRESSION_FORCE` 128, outside `CIUKI_FILE_INFO_SETTABLE`
+  (still 15: a mask built from it never converts data),
+  needing the write right on the object (FSCTL_SET_COMPRESSION needs read
+  and write data access); GET flag `CIUKI_FILE_INFO_COMPRESSIBLE` 8
+  (writable NTFS, clusters of 4 KB at most); `allocated` (size on disk) is
+  a compressed or sparse file's real clusters, 0 for a resident value, as
+  Windows' Properties shows. FAT and network paths answer EOPNOTSUPP. SDK:
+  `ciuki_set_compression(path, compressed, force)`.
+- **COMPACT** (`apps/terminal/compact.inc`): the XP switches above; without
+  /C or /U it lists; without a file name /C and /U act on the current
+  directory and the files in it (the sample); a directory named explicitly
+  changes only its own state unless /S is given (the reference: setting a
+  directory does not change the files already in it); files already in the
+  requested state are skipped unless /F; /I reports each error ("[ERR]")
+  and goes on.
+- **Files** (`apps/files/compress.inc`): the General page shows Windows XP's
+  Advanced Attributes check box "Compress contents to save disk space" where
+  every selected item can be compressed; for a folder XP asks (Confirm
+  Attribute Changes) whether the change goes to the folder only or to its
+  subfolders and files as well, the second being the default: libdeskui
+  shows one dialog at a time, so the sheet carries that choice as a second
+  check box, checked by default. The work runs on a worker thread (a large
+  file takes as long as rewriting it); the view refreshes when it ends and
+  its first error is shown then.
+
+### Evidence (round 3)
+
+- `tests/host/test_ntfs_rw.py`, new: `test_run_lists_have_no_limit_on_a_paged_mount`
+  (two files of 1,500 fragments at 512-byte clusters on the paged mount,
+  read back by ntfs-3g, the checker and the engine; the classic workspace
+  still refuses them; rewrite, append, truncate, rename, delete, free
+  space back; a budget of one page refuses with ENOMEM and changes
+  nothing; no page held after any unmount),
+  `test_files_over_1_gib_compressed_and_sparse` (1.1 GiB compressed file
+  written by the engine: more than 30,000 runs in about 100 extension
+  records, read back by ntfscat and the engine; a write in the middle keeps
+  all but at most four extents in place; append, truncation; a 1.5 GiB
+  sparse file of 3,000 islands written by libntfs-3g, read, hole filled,
+  appended, truncated; checker clean),
+  `test_compression_is_changed_in_place_as_windows`,
+  `test_compression_change_runs_out_of_space_and_is_forced_again`,
+  `test_power_cut_during_compression_changes` (every write request, four
+  loss modes: the files always read the same bytes, only leaks).
+- The harness gained `--paged [--budget N]` (the kernel's mount: a
+  core-sized workspace and a page source; the pages still held are printed
+  after every unmount) and the `compress`, `uncompress` and
+  `forcecompress` commands; `write` makes its pattern per 1 MiB call.
+- `tests/host/desktop/terminal_test.c`: COMPACT listing, /C, skip of a file
+  already compressed, /F, /U /Q, /C /S (directories and files), a refusal
+  ("[ERR]") and /I. `tests/host/desktop/files_properties_test.c`: the check
+  box appears only where the volume compresses, a file and a folder (with
+  and without its subfolders) are converted on the worker, an error is
+  reported.
+
+### Observations
+
+- `ntfssecaudit -a` prints "Security attribute is too long ... 1 errors in
+  $SDS-2" on any volume after a descriptor was added (round 2 engine as
+  well): `audit_sds` reads the next entry's header "in anticipation" past
+  the end of `$SDS`, whose size ends exactly at the last mirror entry as
+  ntfs-3g `entersecurity_data` sets it (`ntfs_attr_shrink_size`), and finds
+  the stale buffer. The tool does not count it ("No errors were found");
+  the tests check that verdict and the checker's own `$Secure` audit.
+
+### Limits left
+
+- The classic workspace (no page source; not the kernel's mount) keeps
+  1,036 runs per stream and 16 KiB lists.
+- An attribute list stops at Windows' 256 KB (EFBIG).
+- Win32: `GetFileAttributes` does not yet report
+  `FILE_ATTRIBUTE_COMPRESSED` and `DeviceIoControl(FSCTL_SET_COMPRESSION)`
+  is not routed to system call 98; Files does not draw compressed files in
+  blue (an XP Folder Options choice).
+- Files shows no progress window for a long conversion (it runs in the
+  background and the folder refreshes at the end).

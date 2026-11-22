@@ -132,24 +132,27 @@ class Harness:
                         "-o", str(cls.binary)], check=True)
 
     @classmethod
-    def run(cls, image, *cmds, cut=None, lost="none", cutflush=None, fail=None):
+    def run(cls, image, *cmds, cut=None, lost="none", cutflush=None, fail=None, paged=False, budget=None):
         extra = ["--cut", str(cut), "--lost", lost] if cut else []
         if cutflush: extra = ["--cutflush", str(cutflush), "--lost", lost]
         if fail: extra += ["--failwrite", str(fail)]
+        # fx-ntfswrite round 3: the kernel's paged mount (run lists of any
+        # length), optionally with a budget of far pages.
+        if paged: extra += ["--paged"] + (["--budget", str(budget)] if budget is not None else [])
         p = subprocess.run([str(cls.binary), str(image), *extra, *map(str, cmds)],
                            capture_output=True, text=True, env=ENV)
         return p.returncode, p.stdout, p.stderr
 
     @classmethod
-    def ok(cls, test, image, *cmds):
-        rc, out, err = cls.run(image, *cmds)
+    def ok(cls, test, image, *cmds, **kw):
+        rc, out, err = cls.run(image, *cmds, **kw)
         test.assertEqual(rc, 0, out[-2000:] + err[-2000:])
         return out
 
     @classmethod
-    def manifest(cls, test, image):
+    def manifest(cls, test, image, paged=False):
         """Read-only remount and strict walk: {path: (size, sha256, attrs, c, a, w)}, dirs."""
-        rc, out, err = cls.run(image, "check")
+        rc, out, err = cls.run(image, "check", paged=paged)
         test.assertEqual(rc, 0, out[-2000:] + err[-2000:])
         files, dirs = {}, {""}
         for line in out.splitlines():
@@ -603,6 +606,62 @@ def attr_header(image, path, type_, name=""):
     return (1, FIX.get16(p, a + 12), p[a + 34], FIX.get64(p, a + 40), FIX.get64(p, a + 64) if long else None, FIX.runs(p, a))
 
 
+# ---- fx-ntfswrite round 3 helpers -----------------------------------------
+def si_info(image, path):
+    """(attributes, creation, write, change, access) of the file's
+    $STANDARD_INFORMATION (fixture-side reader)."""
+    p = record_of(image, path); a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x10)
+    v = a + FIX.get16(p, a + 20)
+    return FIX.get32(p, v + 32), FIX.get64(p, v), FIX.get64(p, v + 8), FIX.get64(p, v + 16), FIX.get64(p, v + 24)
+
+
+def data_extents(image, path):
+    """[(lowest VCN, record, flags, compression unit, runs)] of the file's
+    unnamed $DATA, wherever its extents live (fixture-side reader)."""
+    d = FullLayout(image)
+    try:
+        number = inode_of(image, path); p = d.record(number)
+        lst = attribute_list(d, p)
+        records = sorted({number} | {e[3] for e in lst or () if e[0] == 0x80})
+        out = []
+        for n in records:
+            q = p if n == number else d.record(n)
+            for a in FIX.attributes(q):
+                if FIX.get32(q, a) != 0x80 or FIX.attr_name(q, a): continue
+                if not q[a + 8]: out.append((0, n, FIX.get16(q, a + 12), 0, None)); continue
+                out.append((FIX.get64(q, a + 16), n, FIX.get16(q, a + 12), q[a + 34], FIX.runs(q, a)))
+        return sorted(out)
+    finally: d.close()
+
+
+def cat_sha(image, path):
+    """(size, sha256) of a file read by ntfscat, streamed (files over 1 GiB)."""
+    p = subprocess.Popen(["ntfscat", "-f", str(image), path], stdout=subprocess.PIPE, env=ENV)
+    h = hashlib.sha256(); n = 0
+    while True:
+        b = p.stdout.read(1 << 22)
+        if not b: break
+        h.update(b); n += len(b)
+    p.stdout.close()
+    return (n, h.hexdigest()) if p.wait() == 0 else None
+
+
+def pattern_sha(size, seed, overlays=(), zero_from=None):
+    """(size, sha256) of pattern(0, size, seed) with overlays [(off, bytes)]
+    applied and, from zero_from on, zeros: streamed in 1 MiB pieces."""
+    block = bytes(((i * 131 + seed) & 0xff) for i in range(1 << 20))   # period 256 divides 1 MiB
+    h = hashlib.sha256()
+    for off in range(0, size, 1 << 20):
+        piece = bytearray(block[:min(1 << 20, size - off)])
+        for o, b in overlays:
+            lo, hi = max(o, off), min(o + len(b), off + len(piece))
+            if lo < hi: piece[lo - off:hi - off] = b[lo - o:hi - o]
+        if zero_from is not None and zero_from < off + len(piece):
+            z = max(zero_from, off); piece[z - off:] = bytes(off + len(piece) - z)
+        h.update(piece)
+    return size, h.hexdigest()
+
+
 class Model:
     def __init__(self): self.files = {}; self.dirs = {""}
     def children(self, d):
@@ -623,8 +682,8 @@ class NtfsRwTest(unittest.TestCase):
         for p in OUT.glob(f"{self._testMethodName}*.img"): p.unlink()
 
     # ---- independent verification -------------------------------------
-    def verify(self, image, model, minor=()):
-        files, dirs = Harness.manifest(self, image)
+    def verify(self, image, model, minor=(), paged=False):
+        files, dirs = Harness.manifest(self, image, paged=paged)
         want = {p: (len(b), hashlib.sha256(b).hexdigest()) for p, b in model.files.items()}
         self.assertEqual({p: v[:2] for p, v in files.items()}, want)
         self.assertEqual(dirs, model.dirs)
@@ -1512,13 +1571,13 @@ class NtfsRwTest(unittest.TestCase):
         m = Model(); m.files = {"/blocker": b"", "/sparse.bin": bytes(model[:6000000])}
         self.verify(img, m)
 
-    def fragment(self, img, files, rounds, chunk=4096):
+    def fragment(self, img, files, rounds, chunk=4096, paged=False):
         # Exact allocation: preallocation (round 3) would hand out 64 KiB+ steps.
         cmds = ["exact"]
         for f in files: cmds += ["create", f]
         for i in range(rounds):
             for k, f in enumerate(files): cmds += ["write", f, i * chunk, chunk, k + 1]
-        return Harness.run(img, *cmds)
+        return Harness.run(img, *cmds, paged=paged)
 
     def has_list(self, img, path):
         d = FullLayout(img)
@@ -1912,15 +1971,15 @@ class NtfsRwTest(unittest.TestCase):
         Harness.ok(self, img, "mv", "/secret.bin", "/Moved Secret.bin", "rm", "/Moved Secret.bin")
         self.verify(img, Model())
 
-    def cut_sweep(self, base, seq, check, step=3):
+    def cut_sweep(self, base, seq, check, step=3, paged=False):
         work = OUT / (self._testMethodName + "-work.img")
         shutil.copyfile(base, work)
-        out = Harness.ok(self, work, *seq)
+        out = Harness.ok(self, work, *seq, paged=paged)
         total = int(out.split("WRITES ")[1].split()[0])
         for n in sorted(set(range(1, total + 1, step)) | {total}):
             for mode in ("none", "all", "last", "odd"):
                 subprocess.run(["cp", "--reflink=auto", "--sparse=always", str(base), str(work)], check=True)
-                rc, out, _ = Harness.run(work, *seq, cut=n, lost=mode)
+                rc, out, _ = Harness.run(work, *seq, cut=n, lost=mode, paged=paged)
                 where = f"cut {n} lost {mode}"
                 if cat(work, "/keep.txt") is None:
                     p = subprocess.run(["ntfsfix", "-n", str(work)], capture_output=True, text=True, env=ENV)
@@ -1928,7 +1987,7 @@ class NtfsRwTest(unittest.TestCase):
                     subprocess.run(["ntfsfix", str(work)], capture_output=True, env=ENV)
                 self.assertEqual(cat(work, "/keep.txt"), pattern(0, 900, 7), where)
                 check(work, where)
-                rc, out, _ = Harness.run(work, "check")
+                rc, out, _ = Harness.run(work, "check", paged=paged)
                 self.assertIn("OK check 0", out, where)
         return total
 
@@ -2297,6 +2356,264 @@ class NtfsRwTest(unittest.TestCase):
             for p in problems: self.assertTrue(leak(p), f"{where}: {p}")
         total = self.cut_sweep(base, seq, check, step=int(os.environ.get("NTFSW_CUT_STEP", "7")))
         self.assertGreater(total, 100)
+
+
+    # ---- fx-ntfswrite round 3 ----------------------------------------------
+    def test_run_lists_have_no_limit_on_a_paged_mount(self):
+        """fx-ntfswrite round 3, lead decision 1: on a paged mount (the
+        kernel's) a stream holds any number of runs. Two files of 1,500
+        fragments each (512-byte clusters; the classic workspace keeps its
+        1,036-run limit, EOPNOTSUPP) are written, read back by ntfs-3g, the
+        checker and the engine, rewritten in the middle (only the extents
+        that changed move to new records: the others are kept), extended,
+        truncated, renamed and deleted with nothing leaked; the page source
+        holds no page after any unmount; a page budget too small for the run
+        list refuses with ENOMEM and changes nothing."""
+        img = self.image(self._testMethodName + ".img", mib=64, cluster=512)
+        free = int(Harness.ok(self, img, "free").split("FREE ")[1].split()[0])
+        def mft_bytes():
+            d = FullLayout(img)
+            try: return d.records * d.record_size
+            finally: d.close()
+        mft_before = mft_bytes()
+        rounds = 1500
+        rc, out, err = self.fragment(img, ["/c.bin", "/d.bin"], rounds, chunk=512, paged=True)
+        self.assertEqual(rc, 0, out[-800:] + err[-800:])
+        self.assertIn("PAGES 0 ", out)
+        c = b"".join(pattern(i * 512, 512, 1) for i in range(rounds)); d = b"".join(pattern(i * 512, 512, 2) for i in range(rounds))
+        self.assertGreater(sum(len(x[4]) for x in data_extents(img, "/c.bin")), 1036)
+        m = Model(); m.files = {"/c.bin": c, "/d.bin": d}
+        self.verify(img, m, paged=True)
+        # The classic workspace still refuses such a stream, as before.
+        rc, out, _ = Harness.run(img, "check")
+        self.assertIn("BAD /c.bin -95", out)
+        Harness.ok(self, img, "write", "/c.bin", 700 * 512 + 100, 3000, 9, paged=True)
+        c = bytearray(c); c[700 * 512 + 100:700 * 512 + 3100] = pattern(700 * 512 + 100, 3000, 9)
+        Harness.ok(self, img, "exact", "write", "/c.bin", len(c), 70000, 8, "truncate", "/d.bin", 300000,
+                   "mv", "/c.bin", "/A Long Fragmented Name.bin", paged=True)
+        c += pattern(len(c), 70000, 8)
+        m.files = {"/A Long Fragmented Name.bin": bytes(c), "/d.bin": d[:300000]}
+        self.verify(img, m, paged=True)
+        # A budget too small for the run list: ENOMEM, nothing changed.
+        rc, out, _ = Harness.run(img, "write", "/A Long Fragmented Name.bin", 0, 10, 4, paged=True, budget=1)
+        self.assertIn("ERR write -12", out); self.assertIn("PAGES 0 ", out)
+        self.verify(img, m, paged=True)
+        Harness.ok(self, img, "rm", "/A Long Fragmented Name.bin", "rm", "/d.bin", paged=True)
+        m.files = {}
+        self.verify(img, m, paged=True)
+        self.assertIn(f"FREE {free - (mft_bytes() - mft_before)} ", Harness.ok(self, img, "free", paged=True))
+
+    def test_files_over_1_gib_compressed_and_sparse(self):
+        """fx-ntfswrite round 3, lead decision 1: fixtures over 1 GiB. The
+        engine writes a 1.1 GiB file into a compressed folder (about 36,000
+        runs in about 100 extension records); ntfs-3g and the engine read
+        every byte; a write in the middle, an append and a truncation
+        follow. libntfs-3g writes a 1.5 GiB sparse file of 3,000 islands
+        (6,000 runs); the engine reads it, fills a hole, appends and
+        truncates it; ntfs-3g reads the result. The checker finds nothing."""
+        img = self.image(self._testMethodName + ".img", mib=320)
+        size = (1 << 30) + (100 << 20)
+        Harness.ok(self, img, "mkdir", "/C", "compress", "/C", "create", "/C/big.bin", "write", "/C/big.bin", 0, size, 3,
+                   paged=True)
+        ext = data_extents(img, "/C/big.bin")
+        self.assertGreater(sum(len(x[4]) for x in ext), 30000)
+        self.assertTrue(all(x[2] & 1 and x[3] == 4 for x in ext), ext[:2])
+        self.assertEqual(cat_sha(img, "/C/big.bin"), pattern_sha(size, 3))
+        files, _ = Harness.manifest(self, img, paged=True)
+        self.assertEqual(files["/C/big.bin"][:2], pattern_sha(size, 3))
+        mid = 600 << 20; tail = size + 12345
+        # A rewrite in the middle moves only the extents it changes (the
+        # others keep their records: ntfs-3g ntfs_attr_update_mapping_pairs
+        # and Linux mi_pack_runs rewrite from the first changed VCN only).
+        before = {(lo, rec) for lo, rec, *_ in ext}
+        Harness.ok(self, img, "noise", "/C/big.bin", mid + 777, 200000, 5, paged=True)
+        after = {(lo, rec) for lo, rec, *_ in data_extents(img, "/C/big.bin")}
+        self.assertGreaterEqual(len(before & after), len(before) - 4, (len(before), len(before & after)))
+        Harness.ok(self, img, "write", "/C/big.bin", tail, 100000, 6, paged=True)
+        # The gap [size, tail) reads as zeros.
+        overlays = [(mid + 777, noise(200000, 5)), (size, bytes(12345)), (tail, pattern(tail, 100000, 6))]
+        want = pattern_sha(tail + 100000, 3, overlays)
+        self.assertEqual(cat_sha(img, "/C/big.bin"), want)
+        cut = (1 << 30) + 5
+        Harness.ok(self, img, "truncate", "/C/big.bin", cut, paged=True)
+        self.assertEqual(cat_sha(img, "/C/big.bin"), pattern_sha(cut, 3, overlays[:1]))
+        problems, found = CHK.check(img)
+        self.assertEqual((problems, found), ([], []))
+        Harness.ok(self, img, "rm", "/C/big.bin", paged=True)
+        # Sparse: 3,000 islands of 4 KiB, one every 512 KiB (1.5 GiB).
+        islands = [(k << 19, pattern(k << 19, 4096, 7)) for k in range(3000)]
+        self.sparse_file(img, "sparse.bin", islands)
+        real = (2999 << 19) + 4096          # the size: the last island's end
+        def sparse_sha(extra=(), end=real):
+            """Islands and extra pieces (none overlap) over zeros, cut at end."""
+            h = hashlib.sha256(); pos = 0
+            for off, b in sorted([*islands, *extra]):
+                if off >= end: break
+                h.update(bytes(off - pos)); b = b[:end - off]; h.update(b); pos = off + len(b)
+            h.update(bytes(end - pos))
+            return end, h.hexdigest()
+        self.assertEqual(cat_sha(img, "/sparse.bin"), sparse_sha())
+        files, _ = Harness.manifest(self, img, paged=True)
+        self.assertEqual(files["/sparse.bin"][:2], sparse_sha())
+        hole = (1000 << 19) + 100000
+        Harness.ok(self, img, "write", "/sparse.bin", hole, 50000, 8, "write", "/sparse.bin", real + 3000000, 1000, 9,
+                   paged=True)
+        extra = [(hole, pattern(hole, 50000, 8)), (real + 3000000, pattern(real + 3000000, 1000, 9))]
+        self.assertEqual(cat_sha(img, "/sparse.bin"), sparse_sha(extra, real + 3001000))
+        Harness.ok(self, img, "truncate", "/sparse.bin", (1 << 30) + 999, paged=True)
+        self.assertEqual(cat_sha(img, "/sparse.bin"), sparse_sha(extra, (1 << 30) + 999))
+        problems, found = CHK.check(img)
+        self.assertEqual((problems, found), ([], []))
+
+    def compression_volume(self, img):
+        """The files of the compression tests and their bytes."""
+        files = {"/a.bin": b"".join(pattern(i * 4096, 4096, 1) for i in range(180)),   # compressible, 12 units
+                 "/n.bin": noise(300000, 7), "/z.bin": bytes(200000), "/r.txt": pattern(0, 100, 3), "/e.bin": b"",
+                 "/D/in.bin": pattern(0, 150000, 4)}
+        Harness.ok(self, img, "mkdir", "/D", "create", "/a.bin", "write", "/a.bin", 0, 180 * 4096, 1,
+                   "create", "/n.bin", "noise", "/n.bin", 0, 300000, 7, "create", "/z.bin", "fill", "/z.bin", 0, 200000, 0,
+                   "create", "/r.txt", "write", "/r.txt", 0, 100, 3, "create", "/e.bin",
+                   "create", "/D/in.bin", "write", "/D/in.bin", 0, 150000, 4,
+                   "create", "/keep.txt", "write", "/keep.txt", 0, 900, 7)
+        files["/keep.txt"] = pattern(0, 900, 7)
+        # A sparse file of libntfs-3g (partly allocated units) and a
+        # fragmented one with an attribute list.
+        self.sparse_file(img, "s.bin", ((70000, pattern(70000, 9000, 5)), ((1 << 20) - 3, b"end")))
+        s = bytearray(1 << 20); s[70000:79000] = pattern(70000, 9000, 5); s[-3:] = b"end"; files["/s.bin"] = bytes(s)
+        rc, out, err = self.fragment(img, ["/f.bin", "/g.bin"], 300)
+        self.assertEqual(rc, 0, out[-300:] + err[-300:])
+        files["/f.bin"] = b"".join(pattern(i * 4096, 4096, 1) for i in range(300))
+        files["/g.bin"] = b"".join(pattern(i * 4096, 4096, 2) for i in range(300))
+        return files
+
+    def test_compression_is_changed_in_place_as_windows(self):
+        """fx-ntfswrite round 3, lead decision 3 (FSCTL_SET_COMPRESSION, the
+        Compress attribute and COMPACT /C /U /F of Windows XP): files of
+        every kind (compressible, incompressible, zeros, resident, empty,
+        sparse, fragmented with an attribute list) are compressed and
+        uncompressed in place with the same bytes, FILE_ATTRIBUTE_COMPRESSED
+        in $STANDARD_INFORMATION and every $FILE_NAME, the $DATA flag and
+        compression unit as Windows writes them, the write time kept; a
+        folder changes only its flag and its $INDEX_ROOT's, and decides
+        what new files are; ntfs-3g, the checker and ntfssecaudit agree."""
+        img = self.image(self._testMethodName + ".img", mib=64)
+        files = self.compression_volume(img)
+        m = Model(); m.files = dict(files); m.dirs |= {"/D"}
+        # libntfs-3g leaves its sparse file's index copy of the sizes stale
+        # (before any engine write); the engine's first change refreshes it.
+        self.verify(img, m, minor=["dir 5: duplicated information of record %d" % inode_of(img, "/s.bin")])
+        times = {p: si_info(img, p)[2] for p in files}
+        names = [p for p in files if p != "/keep.txt"]
+        Harness.ok(self, img, *[x for p in names + ["/D"] for x in ("compress", p)])
+        self.verify(img, m)
+        for p in names + ["/D"]:
+            self.assertTrue(si_info(img, p)[0] & 0x800, p)
+            self.assertTrue(all(f & 0x800 for f in fn_flags(img, p)), p)
+        self.assertFalse(si_info(img, "/s.bin")[0] & 0x200)
+        for p in names:
+            self.assertEqual(si_info(img, p)[2], times[p], p)                    # write time kept
+            ext = data_extents(img, p)
+            self.assertTrue(all(x[2] & 0xff == 1 and not x[2] & 0x8000 for x in ext), (p, ext[:2]))
+            self.assertTrue(all(x[3] == 4 for x in ext if x[4] is not None), p)
+        self.assertLess(owned_clusters(img, "/a.bin"), 180 // 4)
+        self.assertEqual(owned_clusters(img, "/z.bin"), 0)
+        self.assertGreaterEqual(owned_clusters(img, "/n.bin"), 300000 // 4096)
+        self.assertFalse(si_info(img, "/keep.txt")[0] & 0x800)
+        p = record_of(img, "/D"); a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x90)
+        self.assertEqual(FIX.get16(p, a + 12) & 0xff, 1)
+        # New files in the compressed folder are compressed; writes go on.
+        Harness.ok(self, img, "create", "/D/new.bin", "write", "/D/new.bin", 0, 200000, 5, "write", "/a.bin", 5000, 3000, 6)
+        self.assertTrue(si_info(img, "/D/new.bin")[0] & 0x800)
+        a_ = bytearray(files["/a.bin"]); a_[5000:8000] = pattern(5000, 3000, 6); m.files["/a.bin"] = bytes(a_)
+        m.files["/D/new.bin"] = pattern(0, 200000, 5)
+        self.verify(img, m)
+        self.assert_audited(img)
+        # Again (already compressed: nothing to do), then uncompress.
+        Harness.ok(self, img, "compress", "/a.bin")
+        Harness.ok(self, img, *[x for p in names + ["/D"] for x in ("uncompress", p)])
+        self.verify(img, m)
+        for p in names + ["/D"]:
+            self.assertFalse(si_info(img, p)[0] & 0x800, p)
+            self.assertFalse(any(f & 0x800 for f in fn_flags(img, p)), p)
+            if p != "/D": self.assertTrue(all(x[2] & 0x80ff == 0 for x in data_extents(img, p)), p)
+        self.assertEqual(owned_clusters(img, "/a.bin"), 180)
+        p = record_of(img, "/D"); a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x90)
+        self.assertEqual(FIX.get16(p, a + 12) & 0xff, 0)
+        Harness.ok(self, img, "create", "/D/plain.bin", "write", "/D/plain.bin", 0, 5000, 2)
+        self.assertFalse(si_info(img, "/D/plain.bin")[0] & 0x800)
+        self.assertTrue(si_info(img, "/D/new.bin")[0] & 0x800)                # files keep their own state
+        m.files["/D/plain.bin"] = pattern(0, 5000, 2)
+        self.verify(img, m)
+        # The same on a paged mount, with an attribute list in play.
+        Harness.ok(self, img, "compress", "/f.bin", "compress", "/g.bin", "uncompress", "/f.bin", paged=True)
+        self.verify(img, m, paged=True)
+        self.assertTrue(si_info(img, "/g.bin")[0] & 0x800)
+
+    def test_compression_change_runs_out_of_space_and_is_forced_again(self):
+        """fx-ntfswrite round 3: an uncompression the free space cannot hold
+        stops with ENOSPC, the file still reads the same (partly converted
+        units) and the checker finds nothing; COMPACT /F (forcecompress)
+        over a file whose compression a cut interrupted compresses the units
+        left as they are."""
+        img = self.image(self._testMethodName + ".img", mib=8)
+        Harness.ok(self, img, "mkdir", "/C", "compress", "/C", "create", "/C/big.bin", "write", "/C/big.bin", 0, 12 << 20, 1,
+                   "create", "/keep.txt", "write", "/keep.txt", 0, 900, 7)
+        want = pattern(0, 12 << 20, 1)
+        rc, out, _ = Harness.run(img, "uncompress", "/C/big.bin")
+        self.assertIn("ERR uncompress -28", out)
+        self.assertEqual(cat(img, "/C/big.bin"), want)
+        self.assertTrue(si_info(img, "/C/big.bin")[0] & 0x800)
+        problems, found = CHK.check(img)
+        self.assertEqual((problems, found), ([], []))
+        # A compression cut short, then forced.
+        img2 = self.image(self._testMethodName + "-2.img", mib=32)
+        Harness.ok(self, img2, "create", "/a.bin", "write", "/a.bin", 0, 3 << 20, 2, "create", "/keep.txt",
+                   "write", "/keep.txt", 0, 900, 7)
+        work = OUT / (self._testMethodName + "-3.img"); shutil.copyfile(img2, work)
+        out = Harness.ok(self, work, "compress", "/a.bin")
+        total = int(out.split("WRITES ")[1].split()[0])
+        shutil.copyfile(img2, work)
+        rc, out, _ = Harness.run(work, "compress", "/a.bin", cut=total * 2 // 3, lost="none")
+        self.assertIn("CUT", out)
+        subprocess.run(["ntfsfix", "-d", str(work)], capture_output=True, env=ENV)   # the dirty flag a cut leaves
+        self.assertEqual(cat(work, "/a.bin"), pattern(0, 3 << 20, 2))
+        flagged = si_info(work, "/a.bin")[0] & 0x800
+        before = owned_clusters(work, "/a.bin")
+        Harness.ok(self, work, "forcecompress", "/a.bin")
+        self.assertEqual(cat(work, "/a.bin"), pattern(0, 3 << 20, 2))
+        self.assertTrue(si_info(work, "/a.bin")[0] & 0x800)
+        self.assertLess(owned_clusters(work, "/a.bin"), (3 << 20) // 4096 // 4)
+        if flagged: self.assertLessEqual(owned_clusters(work, "/a.bin"), before)
+        problems, found = CHK.check(work)
+        self.assertEqual([p for p in problems if not (p.startswith("$Bitmap: cluster") or p.endswith("(leak)")
+                                                    or p.startswith("$MFT bitmap: record"))], [])
+
+    def test_power_cut_during_compression_changes(self):
+        """fx-ntfswrite round 3: power cuts at every write request (four
+        loss modes) of compressing and uncompressing a multi-unit file, a
+        sparse one and a folder: the files always read the same bytes,
+        ntfs-3g reads the volume, and the checker finds at most leaks."""
+        base = self.image(self._testMethodName + "-base.img", mib=32)
+        Harness.ok(self, base, "create", "/keep.txt", "write", "/keep.txt", 0, 900, 7, "mkdir", "/D",
+                   "create", "/a.bin", "write", "/a.bin", 0, 300000, 1, "create", "/n.bin", "noise", "/n.bin", 0, 140000, 3)
+        self.sparse_file(base, "s.bin", ((70000, pattern(70000, 9000, 5)), (300000, b"end")))
+        s = bytearray(300003); s[70000:79000] = pattern(70000, 9000, 5); s[-3:] = b"end"
+        want = {"/a.bin": pattern(0, 300000, 1), "/n.bin": noise(140000, 3), "/s.bin": bytes(s)}
+        seq = ["compress", "/a.bin", "compress", "/n.bin", "compress", "/s.bin", "compress", "/D",
+               "write", "/a.bin", 100000, 70000, 9, "uncompress", "/a.bin", "uncompress", "/s.bin", "uncompress", "/D"]
+        a2 = bytearray(want["/a.bin"]); a2[100000:170000] = pattern(100000, 70000, 9)
+        def leak(p):
+            return (p.startswith("$Bitmap: cluster") and p.endswith("marked 1, owned 0")
+                    or p.startswith("$MFT bitmap: record") and p.endswith("bit 1 in use 0")
+                    or p.endswith("(leak)") or p == "$Volume: dirty flag set")
+        def check(work, where):
+            self.assertIn(cat(work, "/a.bin"), (want["/a.bin"], bytes(a2)), where)
+            for p in ("/n.bin", "/s.bin"): self.assertEqual(cat(work, p), want[p], f"{where}: {p}")
+            self.assertIsNotNone(listing(work, "/D"), where)
+            problems, _ = CHK.check(work)
+            for p in problems: self.assertTrue(leak(p), f"{where}: {p}")
+        total = self.cut_sweep(base, seq, check, step=int(os.environ.get("NTFSW_CUT_STEP", "1")))
+        self.assertGreaterEqual(total, 40)
 
 
 if __name__ == "__main__":

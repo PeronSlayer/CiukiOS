@@ -3602,17 +3602,31 @@ struct ciuki_file_remove {
 #define CIUKI_ATTR_DIRECTORY 0x10u
 #define CIUKI_ATTR_ARCHIVE 0x20u
 #define CIUKI_ATTR_SETTABLE 0x27u
+/* fx-ntfswrite round 3: FILE_ATTRIBUTE_COMPRESSED. GET reports it on NTFS;
+ * SET changes it only through CIUKI_FILE_INFO_COMPRESSION (the ATTRIBUTES
+ * mask ignores it, as SetFileAttributes does). */
+#define CIUKI_ATTR_COMPRESSED 0x800u
 #define CIUKI_FILE_INFO_ATTRIBUTES 1u
 #define CIUKI_FILE_INFO_CREATED 2u
 #define CIUKI_FILE_INFO_ACCESSED 4u
 #define CIUKI_FILE_INFO_MODIFIED 8u
 #define CIUKI_FILE_INFO_SHORT_NAME 16u
 #define CIUKI_FILE_INFO_ALLOCATED 32u
+/* fx-ntfswrite round 3: SET only. COMPRESSION compresses (attributes has
+ * CIUKI_ATTR_COMPRESSED) or uncompresses the object in place, as Windows'
+ * FSCTL_SET_COMPRESSION: a folder only marks what new files become, a
+ * file's data is converted; EOPNOTSUPP on volumes without compression.
+ * COMPRESSION_FORCE (with COMPRESSION) compresses a file already marked
+ * again (COMPACT /F). Neither is part of CIUKI_FILE_INFO_SETTABLE (the
+ * metadata fields), so a mask built from it never converts data. */
+#define CIUKI_FILE_INFO_COMPRESSION 64u
+#define CIUKI_FILE_INFO_COMPRESSION_FORCE 128u
 #define CIUKI_FILE_INFO_SETTABLE 15u
 #define CIUKI_FILE_INFO_READ_ONLY_MEDIUM 1u
 #define CIUKI_FILE_INFO_VOLUME_ROOT 2u
 #define CIUKI_FILE_ATTRIBUTE_REPARSE_POINT 0x400u /* Win32 namespace annotation, never a FAT bit */
 #define CIUKI_FILE_INFO_NAMESPACE_VIEW 4u /* GET: final component is an alias */
+#define CIUKI_FILE_INFO_COMPRESSIBLE 8u /* GET, fx-ntfswrite round 3: COMPRESSION works here (writable NTFS, clusters <= 4 KB) */
 #define CIUKI_SHORT_NAME_MAX 16u
 struct ciuki_file_info {
     uint32_t version; /* 0 */

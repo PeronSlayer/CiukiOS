@@ -736,11 +736,14 @@ static int cmd_set(struct terminal *t, int n, char **a)
     return term_setenv(t, text, eq + 1);
 }
 
+#include "compact.inc"   /* fx-ntfswrite round 3 */
+
 int term_extra(struct terminal *t, int n, char **a, int *result)
 {
     int r;
     if (same(a[0], "SET")) r = cmd_set(t, n, a);
     else if (same(a[0], "ATTRIB")) r = cmd_attrib(t, n, a);
+    else if (same(a[0], "COMPACT")) r = cmd_compact(t, n, a);
     else if (same(a[0], "LABEL")) r = cmd_label(t, n, a, 0);
     else if (same(a[0], "VOL")) r = cmd_label(t, n, a, 1);
     else if (same(a[0], "FIND")) r = cmd_find(t, n, a);
