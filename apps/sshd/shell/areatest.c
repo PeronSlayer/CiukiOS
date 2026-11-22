@@ -383,15 +383,23 @@ static int report(struct shell *s)
     int slices = 0;
     if (!read_system_log("BOOT.LOG", &log, &log_n)) {
         static struct at_slice slice;
+        static char segments[SHELL_BOOT_SEGMENTS_MAX][SHELL_LOG_NAME_MAX];
         at_slice_begin(&slice, run);
-        for (size_t at = 0; at < log_n;) {
-            size_t first = at; while (at < log_n && log[at] != '\n') at++;
-            at_slice_line(&slice, &manifest, log + first, at - first);
-            if (at < log_n) at++;
+        /* fx-t23logs D2: BOOT.LOG, then the segments the ring continued in,
+         * in order; each holds whole lines (one file at a time in memory). */
+        unsigned count = shell_boot_segments("BOOT.LOG", segments, SHELL_BOOT_SEGMENTS_MAX);
+        for (unsigned k = 0;; k++) {
+            for (size_t at = 0; at < log_n;) {
+                size_t first = at; while (at < log_n && log[at] != '\n') at++;
+                at_slice_line(&slice, &manifest, log + first, at - first);
+                if (at < log_n) at++;
+            }
+            free(log); log = NULL; log_n = 0;
+            while (k < count && read_system_log(segments[k], &log, &log_n)) k++;
+            if (k >= count) break;
         }
         at_slice_apply(&slice, &manifest);
         slices = (int)slice.seen_end;
-        free(log);
     } else shell_printf(s, _("ciuki-areatest: BOOT.LOG unreadable (%s); log predicates not evaluated\n"), strerror(errno));
     /* the T-boot self-test, when one ran on this disk */
     int kernel = 0;

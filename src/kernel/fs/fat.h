@@ -346,6 +346,7 @@ unsigned fat_census_percent(const struct fat_volume *v);
 int fat_check_start(struct fat_volume *v);
 void fat_census_end(struct fat_volume *v);
 int fat_census_start(struct fat_volume *v); /* read-only volumes: count free space anyway */
+bool fat_trust_clean(struct fat_volume *v); /* fx-t23logs D3: a clean lazy FAT32 mount needs no census */
 /* Free clusters for display: exact, or while counting the clusters counted
  * free so far plus every cluster not yet counted (*known=false). */
 uint32_t fat_free_estimate(const struct fat_volume *v, bool *known);

@@ -96,6 +96,17 @@ enum dosvm_perf_cause {
 };
 #define DOSVM_PERF_INTERVAL 5000u
 #define DOSVM_SERIAL_INTERVAL 2000u
+/* fx-t23logs D2 (lead decision 2026-11-22): outside evidence collection
+ * (rec_active(): a selected run that has begun) a VM's five-second banks are
+ * published for its first DOSVM_PERF_LOG_FIRST windows and then one window a
+ * minute, its two-second "[dosvm] perf" rows likewise. Trial upd12n boot 58:
+ * about 50 rows per 5 s per VM, 43 % of a DOS session's boot-log bytes, and
+ * the 2.6 MiB ring held 13 minutes of play. Calibrations, the acceptance
+ * suite and the conformance battery select a run and keep every window. */
+#define DOSVM_PERF_LOG_FIRST 4u
+#define DOSVM_PERF_LOG_EVERY 12u
+#define DOSVM_SERIAL_LOG_FIRST 10u
+#define DOSVM_SERIAL_LOG_EVERY 30u
 #define DOSVM_PERF_TOP 5u
 #define DOSVM_PERF_PORTS 256u
 #define DOSVM_SERIAL_VECTORS 32u
@@ -784,7 +795,7 @@ struct dosvm {
              * vector, open addressing) for the perf_cost row; irq0 baseline. */
             struct dosvm_hot_cost vectors[2][DOSVM_SERIAL_VECTORS];
             uint32_t irq0;
-            unsigned active;
+            unsigned active, windows;   /* windows: fx-t23logs D2 cadence */
             bool reporting;
         } serial;
         struct dosvm_perf_interval interval[2]; /* preallocated producer/reporter banks */

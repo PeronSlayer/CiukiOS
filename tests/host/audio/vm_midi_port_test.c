@@ -8,6 +8,8 @@
 #undef WTERMSIG
 #include "../vm_audio_shim.h"
 #include "../../../src/kernel/audio/vm_source.c"
+/* fx-t23logs D2: evidence collection (output.c), as the acceptance runs. */
+bool rec_active(void) { return true; }
 struct audio_state audio;
 struct audio_dma_device { unsigned unused; } audio_dma,auxiliary_midi;
 volatile uint64_t g_ticks;

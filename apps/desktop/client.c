@@ -612,17 +612,25 @@ static void exclusive_liveness(struct desktop *d)
         c->ping_pending=c->ping_queued=0;
         c->next_ping_ns=d->now_ns+1000000000ull;
         c->v3_busy_mark=0;
+        c->v3_hung=0; c->v3_live_ns=d->now_ns;   /* fx-t23logs D1: a fresh 5 s after the lease */
         if (c->unresponsive) {
             c->unresponsive=0;
             unresponsive_record(d,c,0,"exclusive");
         }
     }
 }
-static void v3_set_busy(struct desktop *d, int pi, int busy)
+/* fx-t23logs D1 (lead decision 2026-11-22), Windows IsHungAppWindow: a
+ * window is "not responding" only when its thread has not processed messages
+ * for 5 s (Microsoft Learn, IsHungAppWindow). A backlog that overflowed the
+ * transmit ring (v3_busy) is not that by itself: a program that reads its
+ * messages slowly is still answering. Only when the transport has taken
+ * nothing for DESK_HUNG_NS (v3_progress_ns: its last accepted send, or when
+ * its queue became non-empty) are its windows marked, and a flush attempted
+ * in the same turn must still find it full. Before, the overflow marked the
+ * windows at once (fx-ghl: the ghost and Alt+F4's End Task dialog for a
+ * program merely behind). */
+static void v3_mark_busy(struct desktop *d, int pi, int busy)
 {
-    struct desk_client *p=&d->clients[pi];
-    if (p->v3_busy==busy) return;
-    p->v3_busy=busy;
     for (int j=0;j<DESK_CLIENTS;j++) {
         struct desk_client *w=&d->clients[j];
         if (w->channel<0 || (j!=pi && w->v3_peer!=(unsigned)pi+1) || !w->window || w->minimized==2) continue;
@@ -633,6 +641,29 @@ static void v3_set_busy(struct desktop *d, int pi, int busy)
         /* fx-2: the task button shows the state too ("Not responding"). */
         if (d->shell) desk_damage_add(&d->damage,desk_task_button(d,j),d->width,d->height);
     }
+}
+static void v3_set_busy(struct desktop *d, int pi, int busy)
+{
+    struct desk_client *p=&d->clients[pi];
+    if (p->v3_busy==busy) return;
+    p->v3_busy=busy;
+    if (!busy) { p->v3_hung=0; v3_mark_busy(d,pi,0); }
+}
+uint64_t desk_busy_deadline(const struct desktop *d, const struct desk_client *p)
+{
+    if (!p->v3_busy || p->v3_hung || p->channel<0 || exclusive_client(d,p)) return UINT64_MAX;
+    uint64_t since=p->v3_progress_ns>p->v3_live_ns ? p->v3_progress_ns : p->v3_live_ns;
+    return since>UINT64_MAX-DESK_HUNG_NS ? UINT64_MAX : since+DESK_HUNG_NS;
+}
+static void v3_busy_verdict(struct desktop *d, int pi)
+{
+    struct desk_client *p=&d->clients[pi];
+    if (p->v3_failed || d->now_ns<desk_busy_deadline(d,p)) return;
+    desk_flush(d,pi);   /* the program may have read while the desktop was away */
+    if (p->channel<0) return;
+    if (d->now_ns<desk_busy_deadline(d,p)) return;
+    p->v3_hung=1;
+    v3_mark_busy(d,pi,1);
 }
 /* fx-ghl: a message that carries user input (pointer motion, wheel, raw
  * delta, button, key, character, RESYNC). Everything else is control: window,
@@ -3202,6 +3233,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
         if (c->channel >= 0 && c->version==DESK_V3_VERSION && !c->v3_peer) v3_check_silent(d,i);
+        if (c->v3_busy) v3_busy_verdict(d,i);   /* fx-t23logs D1 */
     }
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
@@ -3920,16 +3952,36 @@ void desk_close_timeouts(struct desktop *d)
         return;
     }
 }
-/* T23 c42f556e: the close a user asks for. The first request is the
- * program's WM_CLOSE (user32 delivers SC_CLOSE, as the title button does on
- * Windows); asking again while the window is still "Closing..." means the
- * program did not close: unless it is showing its own prompt and answering
- * (CLOSE_ACK LATER), "This program is not responding" opens at once, as a
- * second End Task does. */
+/* The close a user asks for (title button, Alt+F4, the task button's
+ * Close). Each request is the program's WM_SYSCOMMAND SC_CLOSE (user32), as
+ * every Alt+F4 is on Windows. fx-t23logs D1 (lead decision 2026-11-22,
+ * superseding the T23 c42f556e rule that a second request on a "Closing..."
+ * window opened "This program is not responding" at once): a program that
+ * keeps processing its messages is never declared not responding, however
+ * often the user asks; the close is sent again. Only a hung window, one that
+ * has processed nothing for DESK_HUNG_NS (`unresponsive`: an unanswered PING
+ * or a transport that took nothing for that long, Windows IsHungAppWindow),
+ * gets the dialog at once on a repeated request. A program that answered
+ * CLOSE_ACK LATER is showing its own prompt in its window and is not asked
+ * again (a prompt in a window of its own is the modal target and gets the
+ * request). Close Program's End Task (desk_task_end) stays the way to end
+ * any program. Boot 58 (trial upd12n): the third Alt+F4 on Half-Life's
+ * prompt, 0.5 s after the second, opened the dialog for a game that
+ * answered every PING; End Task then killed it. */
+static void close_again(struct desktop *d, int t)
+{
+    struct desk_client *c=&d->clients[t];
+    if (c->internal || c->close_later || c->version<DESK_SHELL_VERSION) return;
+    struct ciuki_message m;
+    desk_message(&m,DESK_CLOSE_REQUEST,4);
+    desk_queue(d,t,&m);
+    fprintf(stderr,"[desktop] close again pid=%u window=%u\n",c->pid,c->window_id);
+}
 /* Review 2, finding 7: while the session waits on a Win32 program (its
- * prompt, or a query that pumps), closing or End Task on one of its windows
- * is the explicit escalation: "This program is not responding" with End
- * Task and Cancel for the session. */
+ * prompt, or a query that pumps), End Task on one of its windows is the
+ * explicit escalation: "This program is not responding" with End Task and
+ * Cancel for the session. fx-t23logs D1: the user's close (Alt+F4) escalates
+ * only for a hung window; on a responsive one it reaches the prompt. */
 static int session_escalate(struct desktop *d, int i)
 {
     struct desk_session *s=&d->session;
@@ -3948,14 +4000,20 @@ void desk_user_close(struct desktop *d, int i)
     if (i<0 || i>=DESK_CLIENTS || !d->clients[i].window) return;
     int t=desk_modal_target(d,i);
     struct desk_client *c=&d->clients[t];
-    if (session_escalate(d,t)) return;
-    if (!c->internal && c->closing && c->version!=DESK_VERSION && c->pid && c->pid!=d->self_pid && d->terminate &&
-        !desk_session_busy(d) && (c->unresponsive || !c->close_later)) {
+    /* fx-t23logs D1: the session's End Task dialog only for a hung window;
+     * one already open for this program takes the focus back. */
+    if (d->end_task.kind && d->end_task.session && d->end_task.window>=0 && d->end_task.pid==c->pid && c->pid) {
+        desk_focus(d,d->end_task.window); return;
+    }
+    if (c->unresponsive && session_escalate(d,t)) return;
+    if (!c->internal && c->closing && c->unresponsive && c->version!=DESK_VERSION && c->pid && c->pid!=d->self_pid &&
+        d->terminate && !desk_session_busy(d)) {
         if (d->now_ns<c->hang_retry_ns) return;
         if (d->end_task.kind && !d->end_task.session && d->end_task.window>=0) { desk_focus(d,d->end_task.window); return; }
         desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,c->pid,c->window_id,c->title);
         return;
     }
+    if (c->closing) { if (!desk_session_busy(d)) close_again(d,t); return; }
     desk_request_close(d,i);
 }
 /* poll() reported POLLNVAL for this slot's channel: the descriptor is not

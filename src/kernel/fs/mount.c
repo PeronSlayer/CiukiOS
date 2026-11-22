@@ -442,6 +442,12 @@ static int add_scanned_partition(struct storage *s,unsigned disk,struct blkdev *
         if (!e) e=fat_mount(&v->fat,&s->cache,&v->io,0,part->count,false);
         klog("[storage] boot FAT32 conversion result=%d mount=%d",conversion,e);
     }
+    /* fx-t23logs D3: a large FAT32 whose last session ended cleanly is
+     * trusted as Windows 98 trusts it (FAT[1] clean, FSInfo's free count):
+     * writable at the boot services with no census and no ScanDisk notice.
+     * A dirty or hard-error volume keeps the census, and the loader's
+     * scheduled check still runs (boot_scandisk). */
+    if (!e && v->fat.mount_pending && !s->setup_mode) (void)fat_trust_clean(&v->fat);
     if (!e && boot && s==&system_storage && blackbox_bind)
         blackbox_bind(dev,part->start,part->count,blackbox_serial_replay);
     if (!e && boot && s==&system_storage && bootstat_bind && v->fat.type==32) {
@@ -1937,7 +1943,9 @@ void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
  * writable before any service starts, so C: finishes the same bounded
  * census steps here, before the boot services, and gets its log directory
  * as the small-volume path in storage_enable_write does. Other volumes keep
- * the background census. */
+ * the background census. fx-t23logs D3: only a volume that was not shut down
+ * properly (or saw a hard error) still has a census here; a clean one was
+ * trusted at mount (fat_trust_clean), as Windows 98 trusts it. */
 void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
 {
     if (!s || !v || !v->fat.mount_pending || !v->write_requested) return;

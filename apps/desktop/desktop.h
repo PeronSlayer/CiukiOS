@@ -238,7 +238,12 @@ struct desk_client {
     /* Transport roots: ordered overflow behind tx, busy marks and silence
      * clock. fx-inputlat also retains native key/focus typeahead here. */
     struct ciuki_message *v3_over; unsigned v3_over_head, v3_over_count, v3_over_lost;
-    int v3_busy, v3_busy_mark;
+    /* fx-t23logs D1 (Windows IsHungAppWindow): v3_busy, the transport's
+     * backlog overflowed; v3_hung, it then read nothing for DESK_HUNG_NS
+     * (v3_progress_ns, or v3_live_ns when a full-screen lease ended later),
+     * and only that marks its windows "Not responding". */
+    int v3_busy, v3_busy_mark, v3_hung;
+    uint64_t v3_live_ns;
     /* fx-gamekeys: an autorepeat was folded into this window's unread one, so
      * its TEXT is in that count too (key_folded); on a transport, the window
      * (slot + 1) whose key edge a full queue could not keep, owed a RESYNC.
@@ -432,6 +437,7 @@ static inline int desk_noactivate(const struct desk_client *c)
 struct desktop;
 int desk_ping_tracked(const struct desktop *, const struct desk_client *);
 uint64_t desk_ping_due(const struct desktop *, const struct desk_client *);   /* fx-q3msg */
+uint64_t desk_busy_deadline(const struct desktop *, const struct desk_client *);   /* fx-t23logs D1: UINT64_MAX when none */
 struct desk_ops {
     int (*send)(int, const struct ciuki_message *, uint32_t);
     int (*info)(int, struct ciuki_surface_info *);

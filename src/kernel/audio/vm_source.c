@@ -17,6 +17,7 @@
 #include <ciuki/midi_fm.h>
 #include <ciuki/work.h>
 #include <ciuki/cpustat.h>
+#include <ciuki/probe.h>   /* fx-t23logs D2: rec_active() (output.c) */
 #pragma weak cpu_totals_snapshot /* fx-opl3-adaptive: absent in host fixtures */
 #pragma weak dosvm_audio_midi_registers /* old renderer-only host fixtures */
 #pragma weak dosvm_audio_midi_bank
@@ -1359,7 +1360,10 @@ void audio_vm_output_poll(void)
         struct output_snapshot *pending = &output_snapshots[i];
         if (!pending->queued && s->state != AUDIO_VM_FREE && g_ticks >= s->proof_log) {
             *pending = (struct output_snapshot){ .out = s->proof, .key = s->key, .epoch = s->epoch, .queued = true };
-            if (kwork_queue(output_log, pending)) s->proof_log = g_ticks + 1000;
+            /* fx-t23logs D2: every second while evidence is collected (the
+             * acceptance suite's dos_output.py freshness gate), otherwise a
+             * snapshot a minute (cumulative counters: nothing is lost). */
+            if (kwork_queue(output_log, pending)) s->proof_log = g_ticks + (rec_active() ? 1000 : 60000);
             else pending->queued = false; /* counted by kwork; retry next tick */
         }
         irq_restore(f);

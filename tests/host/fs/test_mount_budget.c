@@ -16,6 +16,7 @@ struct media {
     bool invalid_hints, logs, broken_log, large_directory, defrag_log;
     unsigned directory_clusters;
     bool directory_lfn;
+    uint32_t fsinfo_free;   /* fx-t23logs: the FSInfo free count a clean shutdown wrote (default 0) */
     struct { uint64_t lba;uint8_t bytes[512]; } changes[64];
 };
 static char memory_record[256];
@@ -43,7 +44,7 @@ static int read_blocks(struct blkdev *d,uint64_t lba,uint32_t n,void *out) {
         } else if (sec==1) {
             fs_wr32(b,0x41615252);fs_wr32(b+484,0x61417272);fs_wr32(b+508,0xaa550000);
             /* Deliberately false hints: no used-extent/free-count authority. */
-            fs_wr32(b+488,m->invalid_hints ? UINT32_MAX : 0);
+            fs_wr32(b+488,m->invalid_hints ? UINT32_MAX : m->fsinfo_free);
             fs_wr32(b+492,m->invalid_hints ? UINT32_MAX : 2);
         } else if (sec==m->data) {
             uint32_t first=m->cross_high ? m->far : 3;

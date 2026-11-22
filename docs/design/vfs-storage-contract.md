@@ -1406,3 +1406,34 @@ Host evidence: `tests/host/dos/contention_test.c` section 4. With three
 back-to-back C: operation streams the stamp write waited the whole 4 s run
 before, and 523 ms after. `tests/host/fs/test_t23_holds.c` covers the
 turn-holder exemption.
+
+### fx-t23logs D3: a clean large FAT32 is trusted at mount (2026-11-22, lead decision)
+
+Windows 98 checks a FAT32 volume at start only when FAT[1] says it was not
+shut down properly (ClnShutBitMask clear) or saw a hard error (HrdErrBitMask
+clear), and takes the free count from FSInfo's `FSI_Free_Count`, computing it
+only when it reads 0xFFFFFFFF (fatgen103, "FAT32 FSInfo Sector Structure" and
+the reserved FAT[1] entry; Windows 98 Resource Kit ch. 10, "How Win.com
+Determines Improper Shutdown": VFAT clears the bit when it writes, a proper
+exit sets it again, and at reboot Win.com runs ScanDisk only when it is 0). Before, every lazy boot mount of a FAT32 above the
+deferred-mount size stayed read-only behind the full integrity census of both
+FATs: the trial machine's 59 GB C: (15.6 M clusters) took 7.6 s before the
+boot services on every clean start and the desktop announced it as "ScanDisk
+has finished checking drive C:" (boots 57-59).
+
+Now `fat_trust_clean` (called by the boot disk scan, not in Setup) completes a
+clean lazy mount at once: no reason but the read-only request, no census step
+taken, no ownership walk owed. It first finishes the two root-directory probes
+the census takes first (native layout markers; an interrupted compaction's
+redo log, whose untrusted form still fails closed), then marks the volume
+complete as the small-volume fast path does (`scan_fast`: ownership is not
+proved, so defragmentation, conversion and an explicit ScanDisk still prove
+it). An unknown FSInfo count is counted in the background once the volume is
+writable (fx-sshdisk Part B). A dirty or hard-error volume, FAT copies whose
+reserved entries differ, an active-FAT-only volume or a found redo log keep
+the read-only census and its ScanDisk progress; the loader's scheduled check
+(`CBI_F_SCANDISK`) still runs `boot_scandisk`. The census no longer compares
+the two FATs on a clean start, as Windows 98 does not; ScanDisk does.
+Record: `[storage] clean_mount clusters=<n> free=<n> source=fsinfo|counting`.
+Host evidence: `tests/host/fs/test_clean_mount.c` (via
+`tests/host/fs/test_scandisk_skip.py`).

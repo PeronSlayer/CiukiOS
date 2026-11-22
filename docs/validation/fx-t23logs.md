@@ -53,12 +53,9 @@ Host evidence:
 | `tests/host/win32/user32/t23logs_test.inc` `test_t23logs_modeless_end` (production USER: unowned modeless prompt, desktop close request, the program's own `IsDialogMessage` loop, no DestroyWindow) | `exists=1 visible=1 hidden_places=0`, CHECK failed at `!IsWindowVisible(prompt)` | `exists=1 visible=0 hidden_places=1`; PASS (also owned prompt: owner enabled; DF_END focus/default) |
 | `tests/host/desktop/hang_close_test.h` `test_t23logs_end_task_focus` (production desktop: the game, its prompt and another program; End Task) | `focus=3` (the game's prompt) after End Task; assertion failed | `focus=0` (the other program), the game's activation refused, its windows closing never refocus it; a refused kill restores it; PASS |
 
-Not changed (decision needed, see the lane report). A second close request on a
-"Closing..." window opens "This program is not responding" at once, even when
-the program answers PINGs. This is the c42f556e rule, host test "T23 close
-twice". Windows 98 has no such escalation: an unresponsive program is ended from
-Close Program. Windows XP's End Program dialog requires the window to be hung:
-no `PeekMessage` for 5 s (Microsoft Learn, IsHungAppWindow).
+Round 1 left one rule unchanged (a second close request on a "Closing..."
+window opened "This program is not responding" at once, c42f556e). Round 2
+changed it on the lead's decision D1, below.
 
 ## Remaining for the trial machine
 
@@ -74,3 +71,94 @@ After End Task on a full-screen program:
 
 - no `display lease=grant` for that pid after `end task pid=... result=0`;
 - no 640x480 mode set between the dialog and the kill.
+
+## Round 2: the lead's decisions D1-D4 (2026-11-22)
+
+### D1: "Not responding" only for a hung window (Windows IsHungAppWindow)
+
+| Item | Windows reference | CiukiOS before | Now |
+| --- | --- | --- | --- |
+| Alt+F4 again on a "Closing..." window | Each Alt+F4 is a `WM_SYSCOMMAND SC_CLOSE` to the active window. Windows 98 has no escalation (Resource Kit ch. 25: Close Program ends an unresponsive program); XP's End Program needs a hung window: "has not called PeekMessage within the internal timeout period of 5 seconds" (Microsoft Learn, IsHungAppWindow) | The second request opened the dialog at once, even for a program answering every PING (boot 58: three Alt+F4 within 2 s on Half-Life's prompt, then End Task killed the game) | The close is sent again (`[desktop] close again pid= window=`). The dialog opens at once only for a hung window: an unanswered PING for 5 s, or a transport that took nothing for 5 s. A program that answered LATER is not asked again. During a Shut Down session the repeat is not resent and Close Program's End Task is the escalation |
+| The "Not responding" ghost | Same 5 s rule | A transmit backlog that overflowed marked the windows at once | The backlog marks them only after 5 s without progress, confirmed by a flush in the same turn; a full-screen lease restarts the 5 s |
+
+Host evidence (production desktop): `hang_close_test.h` case 3, "fx-t23logs D1
+close again" (two repeats of an answering window: 3 requests, no dialog; the
+same window silent 5 s: the dialog on the second request; LATER: asked once),
+cases 17, 21 and 22 (the session's escalation through Close Program's End
+Task; Alt+F4 on the open dialog's program focuses the dialog); `v3_test.c`
+slow client and exclusive lease (busy, not hung, before 5 s; hung at
+`desk_busy_deadline`). With the base `client.c`, `desktop.c` and `desktop.h`
+case 3 fails at `hang_close_test.h:270`: the repeated Alt+F4 on an answering
+window opens "This program is not responding", as in boot 58. The self-test's
+game quit uses Alt+F4 once and then Close Program's End Task
+(`apps/areatest/games.inc` `game_quit`), so it did not rely on the old rule.
+
+### D2: the boot log covers the whole boot
+
+Design: `docs/design/boot-log-publication.md`, amendment fx-t23logs D2.
+`BOOT.LOG` keeps the prefix and the first lap; segments `BOOT.L01`..`L12`
+follow (oldest dropped first, whole records, a sequence header); the earlier
+boots' segments rotate with their log; the segment budget follows the free
+space. Outside evidence collection the DOS VM's periodic performance rows are
+published at start and then once a minute, and their DATA rows are droppable.
+
+Sizing (boot 58's measured rates): the 2.6 MiB lap held 13 minutes of DOS play
+(about 12 MB/h, 43 % `vm_perf` DATA) and about 52 s of Half-Life's menu at
+15 MB/h; the whole session averaged 7-8 MB/h. With 12 segments a boot keeps
+34.25 MiB, about 4.5 hours at the session average and more once the DOS
+perf rows are cut twelvefold. On a small volume the three boots' segments
+stay within 1/8 of its free space.
+
+Host evidence: `tests/host/bootlog_test.c` "fx-t23logs D2 boot-log segments"
+(54,756 records over five segments with three allowed: prefix and first lap
+whole, segments 1-2 dropped, 3-5 continuous and whole, sync and shutdown
+publish them, a failed segment open keeps the wrap, too little space keeps
+the wrap); `tests/host/sshd/boot_segments_test.c` (`ciuki-logs boot` order by
+sequence across reused names); `record_runtime_test.c`,
+`contention_budget_test.c` (vm_perf rows droppable outside a run, protected
+in one); `dosvm_output_serial_test.c` (`[dos-output]` a second under
+evidence, a minute otherwise).
+
+### D3: no ScanDisk at start after a clean shutdown
+
+Design: `docs/design/vfs-storage-contract.md`, "fx-t23logs D3". A clean lazy
+FAT32 boot mount is trusted (`fat_trust_clean`): writable at the boot
+services, free count from FSInfo, no ScanDisk state, so no "ScanDisk has
+finished checking drive C:" notice. Dirty, hard-error and inconsistent
+volumes keep the read-only check.
+
+Host evidence: `tests/host/fs/test_clean_mount.c` (production storage boot
+path, 4 GiB sparse disk): clean C: writable at once, 277 sectors read instead
+of the census's 16,386, no `[scandisk] progress`; an unknown FSInfo count is
+counted in the background while writable, exact; a dirty C: keeps the check
+and the settle; an untrusted redo log fails closed. With the base `mount.c`
+(no `fat_trust_clean` call) the first case fails at `!mount_pending`
+(`test_clean_mount.c:69`, exit 134), as on the trial machine.
+
+### D4: Half-Life's launcher created its Configure page 14 times
+
+What the boot-58 records show for 41:20-41:38, one creation every 1.8 s:
+
+- The first page came 0.2 s after the first key typed into the pending
+  prompt (window 57, `key=other`: not Enter or Esc).
+- Each cycle is the launcher's UI thread alone: about 1,120 FindFirst/FindNext
+  and 67 opens per 4 s (`file-cost-window-ops`), registry reads, string
+  resources, 13 child controls, then the next creation. No desktop record
+  falls between two creations: no focus, activation, show, exposure or key
+  record, and no lease change.
+- The desktop's lease counters (`holder_msgs=109 ... top=114:83,3:16,64:2` per
+  2 s) count messages *from* Half-Life: 114 is `DESK_ACCESS_PUBLISH` (the
+  Active Accessibility events of each created control), 3 `DAMAGE`, 64
+  `V3_RESIZE`. They are a consequence of the creations, not a desktop storm.
+
+So the records show no CiukiOS message that drives the loop; what the launcher
+waits for between two creations is not in them. The user32 message/API trace
+that would name it (`apicount=2 apiargs=`) exists only in the H1 host twin
+(`tests/host/win32/installers/h1_game.c`), which needs the owner's Half-Life
+disc (`CIUKI_HL_CD`) and a matching Wine upper build (`CIUKI_IS5_UPPER`);
+neither is on this host now. The replay procedure is in the lane report.
+
+One CiukiOS cost found on the way: `NotifyWinEvent` publishes every event to
+the desktop (`sdk/win32/user32/winevent.c`) even when no process subscribes;
+Windows calls the hooks only when one is registered. Proposal in the lane
+report (not changed here).
