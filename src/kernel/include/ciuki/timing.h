@@ -62,5 +62,8 @@ void timing_calibrate(void);
 void timing_reset(void);
 void timing_snapshot(struct timing_stats *s);
 void timing_pic_mask_write(uint64_t cycles) __attribute__((weak));
+/* fx-hangdiag: the interrupt-off section open now (start 0: none), its
+ * label, owner and call site; lock-free, for the lockup reports. */
+void crit_snapshot(uint64_t *start, const char **section, char owner[16], uint32_t *site) __attribute__((weak));
 
 #endif

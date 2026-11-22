@@ -144,6 +144,10 @@ size_t netlog_build_frame(uint8_t *frame, size_t cap, const struct netlog_route 
 
 /* ---- emergency path (panic, interrupts off) ---- */
 void netlog_panic_flush(void);
+/* fx-hangdiag: lockup push, oldest first, at most max records consumed;
+ * interrupts off, never waits; returns the records sent. */
+#define NETLOG_EMERGENCY_RECORDS 512u
+unsigned netlog_emergency_drain(unsigned max);
 /* drivers/net.c: polled transmit on an idle device, interrupts off. */
 int netif_emergency_transmit(unsigned index, const void *frame, unsigned length);
 

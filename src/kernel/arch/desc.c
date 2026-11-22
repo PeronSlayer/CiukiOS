@@ -31,6 +31,7 @@ static uint8_t df_stack[8192] __attribute__((aligned(16)));
 
 extern uint32_t isr_table[];          /* stubs for 0-31 and 32-47 */
 extern void isr_syscall(void);
+extern void isr_apic_spurious(void);
 extern void df_task_entry(void);
 
 static void set_gdt(int i, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran)
@@ -251,6 +252,7 @@ void idt_init(void)
     set_idt(3, isr_table[3], SEL_KCODE, 0xEE);       /* #BP, DPL 3 */
     set_idt(8, 0, SEL_DF_TSS, 0x85);                 /* double fault: task gate */
     set_idt(0x80, (uint32_t)isr_syscall, SEL_KCODE, 0xEE); /* syscall: interrupt gate, DPL 3 */
+    set_idt(0xFF, (uint32_t)isr_apic_spurious, SEL_KCODE, 0x8E); /* fx-hangdiag: APIC spurious */
     struct dtr d = { sizeof(idt) - 1, (uint32_t)idt };
     __asm__ volatile("lidt %0" :: "m"(d));
 }

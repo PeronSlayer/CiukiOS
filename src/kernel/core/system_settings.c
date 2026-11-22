@@ -21,6 +21,10 @@ bool system_ssh_enabled(void) { return ssh_enabled; }
 static struct system_display3d display3d;
 bool system_agp_enabled(void) { return display3d.agp; }
 bool system_present_overlap_enabled(void) { return display3d.present_overlap; }
+/* fx-hangdiag2: watchdog.cfg switches (system_settings.h), defaults until read. */
+static struct system_watchdog watchdog = {SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
+const struct system_watchdog *system_watchdog_settings(void) { return &watchdog; }
+static const char *wd_value(int8_t v) { return v == SYSTEM_WD_DEFAULT ? "default" : v ? "1" : "0"; }
 static struct vfs_table table;
 const struct system_perf *system_performance(void) { return &performance; }
 void system_hw_parse(const char *input, size_t size, unsigned selected)
@@ -128,6 +132,12 @@ void system_settings_load(struct vfs *v)
     const char *source = n > 0 ? (system_display3d_parse(text, (size_t)n, &display3d) ? "display3d.cfg" : "invalid") : "default";
     if (n > 0 && source[0] == 'i') display3d = (struct system_display3d){false, false};
     klog("[settings] display3d agp=%u present_overlap=%u source=%s", display3d.agp, display3d.present_overlap, source);
+    watchdog = (struct system_watchdog){SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
+    n = read_machine_setting(SYSTEM_WATCHDOG_FILE);
+    source = n > 0 ? (system_watchdog_parse(text, (size_t)n, &watchdog) ? "watchdog.cfg" : "invalid") : "default";
+    if (n > 0 && source[0] == 'i') watchdog = (struct system_watchdog){SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
+    klog("[settings] watchdog tco=%s nmi=%s lapic=%s source=%s", wd_value(watchdog.tco), wd_value(watchdog.nmi),
+         wd_value(watchdog.lapic), source);
     vfs_table_destroy(&table);
     klog("[settings] profile=%u choices=%u role=%u read_ahead=%u graphics=%u vm=%u min_kib=%u max_kib=%u swap_drive=%c",
         selected, choice_count, performance.role, performance.read_ahead, performance.graphics, performance.vm, performance.min_kib, performance.max_kib,'A'+performance.swap_drive);

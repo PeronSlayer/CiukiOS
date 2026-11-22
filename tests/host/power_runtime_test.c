@@ -154,6 +154,19 @@ void power_system_slept(const struct process *caller, uint32_t action, int32_t r
 #include <ciuki/session_events.h>
 static unsigned session_power_signals;
 void session_event_signal(enum session_source source) { if (source == SESSION_POWER) session_power_signals++; }
+/* fx-hangdiag2: the watchdogs of core/hangdiag.c as power.c sees them (weak
+ * there): which end states stop them, and after which stage. */
+static unsigned hd_stops, hd_shutdowns;
+static char hd_stop_why[16], hd_stop_after[32], hd_shutdown_after[32];
+static bool hd_shutdown_off;
+void hangdiag_stop(const char *why)
+{
+    hd_stops++; snprintf(hd_stop_why,sizeof(hd_stop_why),"%s",why ? why : "");
+    snprintf(hd_stop_after,sizeof(hd_stop_after),"%s",order);
+}
+void hangdiag_shutdown(bool off)
+{ hd_shutdowns++; hd_shutdown_off=off; snprintf(hd_shutdown_after,sizeof(hd_shutdown_after),"%s",order); }
+static void hd_reset(void) { hd_stops=hd_shutdowns=0; hd_stop_why[0]=hd_stop_after[0]=hd_shutdown_after[0]=0; hd_shutdown_off=false; }
 #include "../../src/kernel/core/power_source.c"
 #include "../../src/kernel/core/power.c"
 /* A REBOOT that resets returns through reboot_return: POWER_RESET. */
@@ -797,6 +810,58 @@ static void test_t34_reboot(void)
     unsigned before=reports; power_discover(); assert(reports==before+1);
     puts("PASS power runtime fx-t34-reboot: durable stage records past the storage stop, restart watchdog armed after the flush only for a restart, display stop for a restart only, acceleration attempts settled (bounded) before the flush and reopened on a refusal, previous-shutdown report at boot");
 }
+/* fx-hangdiag2 (directive item 2): the TCO and the NMI detector stop before
+ * every planned end that is not a reset (kernel_reboot stops them itself):
+ * the orderly soft-off, both "safe to turn off" ends, the forced soft-off and
+ * the forced end without a provider; a refused forced Off and every refusal
+ * before the point of no return keep them armed (the machine runs on). */
+static void test_hangdiag_ends(void)
+{
+    /* Orderly power off: the breadcrumb's SHUTDOWN after the flush, the stop
+     * after the terminal quiesce and before the provider's soft-off (P). */
+    reset(); hd_reset();
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SNQP"));
+    assert(hd_shutdowns==1 && hd_shutdown_off && !strcmp(hd_shutdown_after,"S"));
+    assert(hd_stops==1 && !strcmp(hd_stop_why,"off") && !strcmp(hd_stop_after,"SNQ"));
+    /* No qualified provider: devices stopped, "safe to turn off". */
+    reset(); hd_reset(); qualified=false;
+    assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !strcmp(order,"SNQ") && strstr(durable,"safe to turn off"));
+    assert(hd_stops==1 && !strcmp(hd_stop_why,"off") && !strcmp(hd_stop_after,"SNQ"));
+    /* The terminal quiesce failed past the point of no return: an Off ends in
+     * "It is now safe to turn off your computer" (stopped), a restart resets. */
+    reset(); hd_reset(); quiesce_error=-EIO;
+    assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !strcmp(order,"SNQ") && strstr(history,"safe to turn off your computer"));
+    assert(hd_stops==1 && !strcmp(hd_stop_why,"off"));
+    reset(); hd_reset();
+    assert(power_call(CIUKI_POWER_REBOOT)==POWER_RESET && !strcmp(order,"SNQR"));
+    assert(hd_shutdowns==1 && !hd_shutdown_off && !hd_stops);   /* kernel_reboot's own stop */
+    /* A refusal before the point of no return keeps the watchdogs armed. */
+    reset(); hd_reset(); sync_error=-EBUSY;
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !hd_stops && !hd_shutdowns);
+    /* Forced Off: the stop follows the device fence (F D A) and precedes the
+     * provider's forced soft-off (P); the phase is not marked orderly. */
+    { const struct power_source_platform services={.quiesce_dma=fake_fence,.resume=fake_resume};
+      assert(!power_source_set_platform(&services)); }
+    reset(); hd_reset(); force_flushes=0; fence_steps=0; force_flush_result=0; fence_result=0; power_running=true; forced_offs=0;
+    power_source_release(source.provider, false, 0);
+    { const struct power_source_ops ops = {.soft_off=ordinary_off,.soft_off_forced=forced_off};
+      assert(!power_source_reserve(POWER_SOURCE_ACPI, &ops) && !power_source_activate(POWER_SOURCE_ACPI)); }
+    assert(power_syscall(CIUKI_POWER_FORCE_OFF)==-EIO && !strcmp(order,"FDAP"));
+    assert(hd_stops==1 && !strcmp(hd_stop_why,"off") && !strcmp(hd_stop_after,"FDA") && !hd_shutdowns);
+    /* Forced Off refused (devices not quiescent): the machine runs on, armed. */
+    reset(); hd_reset(); force_flushes=0; fence_steps=0; fence_result=-EAGAIN; power_running=true; forced_offs=0;
+    power_source_release(source.provider, false, 0);
+    { const struct power_source_ops ops = {.soft_off=ordinary_off,.soft_off_forced=forced_off};
+      assert(!power_source_reserve(POWER_SOURCE_ACPI, &ops) && !power_source_activate(POWER_SOURCE_ACPI)); }
+    assert(power_syscall(CIUKI_POWER_FORCE_OFF)==-EBUSY && !hd_stops);
+    /* Forced Off with the fence passed and no soft-off at all: an end state. */
+    reset(); hd_reset(); force_flushes=0; fence_steps=0; fence_result=0; power_running=true; qualified=false;
+    power_source_release(source.provider, false, 0);
+    assert(power_syscall(CIUKI_POWER_FORCE_OFF)==-ENOTSUP && hd_stops==1 && !strcmp(hd_stop_why,"off"));
+    fence_result=0;
+    reset(); hd_reset();
+    puts("PASS power runtime fx-hangdiag2: TCO/NMI stopped before the orderly and forced soft-off and at both safe-to-turn-off ends; kept on refusals; restarts left to kernel_reboot");
+}
 int main(void)
 {
     /* fx-reboot43: only a restart persists its plan, before the last disk
@@ -822,6 +887,7 @@ int main(void)
     assert(power_syscall(CIUKI_POWER_END_SESSION)==-EBUSY && maintenance_calls==2);
     puts("PASS fx-t26 power maintenance: nonblocking end/cancel, authority, running/stopped/uncertain refusal");
     test_forced();
+    test_hangdiag_ends();
     test_netlog_order();
     test_audio_settings_flush();
     test_refusal_component();

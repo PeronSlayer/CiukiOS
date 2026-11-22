@@ -3566,3 +3566,55 @@ msgstr "Opzione non valida - \"%s\".\n"
 #: apps/terminal/commands.c
 msgid "File Not Found\n"
 msgstr "File non trovato\n"
+
+#: apps/terminal/admin_system.c
+msgid "Hang detection: the hardware watchdog reset (TCO) and the NMI lockup detector.\n\nWATCHDOG    this start, how the previous start ended, the saved settings\nWATCHDOG [TCO=0|1|DEFAULT] [NMI=0|1|DEFAULT] [LAPIC=0|1|DEFAULT]\n            settings of the next start (C:\\SYSTEM\\SETTINGS\\watchdog.cfg):\n            TCO=0 never arms the reset, TCO=1 arms it on every Intel ICH;\n            NMI=0 turns the lockup detector off; LAPIC=1 enables a local APIC\n            the BIOS left off\nWATCHDOG /PROVOKE SOFT|HARD   a deliberate lockup that tests the detectors:\n            data is written first, the hardware watchdog restarts the computer\n"
+msgstr "Rilevamento dei blocchi: il riavvio del watchdog hardware (TCO) e il rilevatore di blocchi NMI.\n\nWATCHDOG    questo avvio, come è terminato l'avvio precedente, le impostazioni salvate\nWATCHDOG [TCO=0|1|DEFAULT] [NMI=0|1|DEFAULT] [LAPIC=0|1|DEFAULT]\n            impostazioni del prossimo avvio (C:\\SYSTEM\\SETTINGS\\watchdog.cfg):\n            TCO=0 non attiva mai il riavvio, TCO=1 lo attiva su ogni Intel ICH;\n            NMI=0 disattiva il rilevatore di blocchi; LAPIC=1 abilita un APIC locale\n            lasciato spento dal BIOS\nWATCHDOG /PROVOKE SOFT|HARD   un blocco intenzionale che verifica i rilevatori:\n            prima vengono scritti i dati, poi il watchdog hardware riavvia il computer\n"
+
+#: apps/terminal/admin_system.c
+msgid "Saving storage, then stopping the computer; the hardware watchdog restarts it.\n"
+msgstr "Salvataggio dei dischi, poi arresto del computer; il watchdog hardware lo riavvia.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The hardware watchdog is not armed on this computer: nothing would restart it.\n"
+msgstr "Il watchdog hardware non è attivo su questo computer: niente lo riavvierebbe.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The hang detectors are not available.\n"
+msgstr "I rilevatori di blocchi non sono disponibili.\n"
+
+#: apps/terminal/admin_system.c
+msgid "This start: hardware watchdog %s, NMI lockup detector %s, lockups %u, stalls %u.\n"
+msgstr "Questo avvio: watchdog hardware %s, rilevatore di blocchi NMI %s, blocchi %u, stalli %u.\n"
+
+#: apps/terminal/admin_system.c
+msgid "armed"
+msgstr "attivo"
+
+#: apps/terminal/admin_system.c
+msgid "not armed"
+msgstr "non attivo"
+
+#: apps/terminal/admin_system.c
+msgid "active"
+msgstr "attivo"
+
+#: apps/terminal/admin_system.c
+msgid "inactive"
+msgstr "inattivo"
+
+#: apps/terminal/admin_system.c
+msgid "Previous start: %s.\n"
+msgstr "Avvio precedente: %s.\n"
+
+#: apps/terminal/admin_system.c
+msgid "Previous start: no record of how it ended.\n"
+msgstr "Avvio precedente: nessuna traccia di come è terminato.\n"
+
+#: apps/terminal/admin_system.c
+msgid "The watchdog settings could not be saved: %s\n"
+msgstr "Impossibile salvare le impostazioni del watchdog: %s\n"
+
+#: apps/terminal/admin_system.c
+msgid "The settings apply at the next start.\n"
+msgstr "Le impostazioni valgono dal prossimo avvio.\n"

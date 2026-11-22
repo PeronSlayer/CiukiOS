@@ -218,6 +218,14 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         path = "/System/Settings/" SYSTEM_DISPLAY3D_FILE; keep = 127;
         break;
     }
+    /* fx-hangdiag2: the hang detectors' switches read at boot by
+     * system_settings_load (system_settings.h); a missing key is the default. */
+    case CIUKI_SYSTEM_SETTING_WATCHDOG: {
+        struct system_watchdog watchdog;
+        if (length > 127 || !system_watchdog_parse(text, length, &watchdog)) return -EINVAL;
+        path = "/System/Settings/" SYSTEM_WATCHDOG_FILE; keep = 127;
+        break;
+    }
     default: return -EINVAL;
     }
     bool framing=setting==CIUKI_SYSTEM_SETTING_IPX_FRAME;

@@ -1375,9 +1375,11 @@ void dosvm_fullscreen_finish_power(void)
     fullscreen_power=false;
     irq_restore(flags);
 }
+extern void hangdiag_note_dos(void) __attribute__((weak)); /* fx-hangdiag phase stamp */
 void dosvm_fullscreen_progress(struct dosvm *v, uint32_t cs, uint32_t ip)
 {
     if (fullscreen_owner!=v) return;
+    if (hangdiag_note_dos) hangdiag_note_dos();
     if (v->fullscreen_ip!=ip || v->fullscreen_cs!=cs) {
         v->fullscreen_ip=ip; v->fullscreen_cs=cs; v->fullscreen_progress=g_ticks;
     }

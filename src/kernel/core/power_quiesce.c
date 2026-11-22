@@ -132,6 +132,9 @@ bool power_devices_resume_ready(void)
     return !display_terminal && !sleep_failed && (!input_power_resume_ready || input_power_resume_ready()) && net_power_resume_ready() && audio_power_resume_ready() &&
         usb_power_resume_ready() && ata_power_resume_ready();
 }
+/* fx-hangdiag (core/hangdiag.c), weak for harnesses without it. */
+extern void hangdiag_suspend(void) __attribute__((weak));
+extern void hangdiag_resume(void) __attribute__((weak));
 int power_devices_resume(void)
 {
     /* Each owner restores itself and resets what lost its context (USB:
@@ -143,6 +146,7 @@ int power_devices_resume(void)
     if (sleep_stage >= 2 && (audio = audio_power_resume()) && !first) first = audio;
     if (sleep_stage >= 1 && (net = net_power_resume()) && !first) first = net;
     sleep_stage = 0;
+    if (hangdiag_resume) hangdiag_resume();   /* fx-hangdiag: no-op unless suspended */
     if (first) sleep_failed = true;
     if (stage_was && power_resume_record) power_resume_record(ata, usb, audio, net, first);
     display_resume();
@@ -161,7 +165,12 @@ int power_devices_suspend(void)
     if (!e) { sleep_stage = 1; e = audio_power_suspend(); }
     if (!e) { sleep_stage = 2; e = usb_power_suspend(); }
     if (!e) { sleep_stage = 3; e = ata_power_suspend(); }
-    if (!e) { sleep_stage = 4; sleep_preparing = false; return 0; }
+    if (!e) {
+        sleep_stage = 4; sleep_preparing = false;
+        /* fx-hangdiag: no TCO count or perfctr NMI across firmware sleep. */
+        if (hangdiag_suspend) hangdiag_suspend();
+        return 0;
+    }
     int r = power_devices_resume();
     sleep_preparing = false;
     return r ? r : e;

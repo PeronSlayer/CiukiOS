@@ -145,6 +145,42 @@ static inline bool system_display3d_parse(const char *input, size_t size, struct
     }
     *out = d; return true;
 }
+/* fx-hangdiag2: the hang detectors' machine switches (core/hangdiag.c), read
+ * at boot from C:\SYSTEM\SETTINGS\watchdog.cfg with display3d.cfg's
+ * grammar; written by the terminal's WATCHDOG through SYSTEM SETTING 12. The
+ * loader accepts no BOOT.CFG token for them. Keys:
+ *   tco=0|1    0: never arm the ICH TCO reset; 1: arm it on every iTCO v1
+ *              bridge, also those whose datasheet was not checked here
+ *   nmi=0|1    0: no NMI hard-lockup detector and no NMI_NOW self-test
+ *   lapic=0|1  1: enable a local APIC the BIOS left off (Linux "lapic")
+ * A missing key keeps the default (SYSTEM_WD_DEFAULT): the TCO on qualified
+ * chipsets only, the NMI detector where the firmware runs the local APIC, no
+ * lapic. An unknown key or a value other than 0/1 makes the whole file
+ * invalid: every switch keeps its default. */
+#define SYSTEM_WATCHDOG_FILE "watchdog.cfg"
+#define SYSTEM_WD_DEFAULT (-1)
+struct system_watchdog { int8_t tco, nmi, lapic; };
+static inline bool system_watchdog_parse(const char *input, size_t size, struct system_watchdog *out)
+{
+    struct system_watchdog w = {SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
+    for (size_t at = 0; at < size;) {
+        size_t first = at; while (at < size && input[at] != '\n') at++;
+        size_t n = at - first; if (at < size) at++;
+        const char *p = input + first;
+        while (n && (p[n - 1] == '\r' || p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+        while (n && (p[0] == ' ' || p[0] == '\t')) { p++; n--; }
+        if (!n || p[0] == '#' || p[0] == ';') continue;
+        size_t eq = 0; while (eq < n && p[eq] != '=') eq++;
+        if (eq + 2 != n || (p[n - 1] != '0' && p[n - 1] != '1')) return false;
+        int8_t on = p[n - 1] == '1';
+        if (system_key(p, eq, "tco")) w.tco = on;
+        else if (system_key(p, eq, "nmi")) w.nmi = on;
+        else if (system_key(p, eq, "lapic")) w.lapic = on;
+        else return false;
+    }
+    *out = w; return true;
+}
+const struct system_watchdog *system_watchdog_settings(void) __attribute__((weak));
 bool system_agp_enabled(void) __attribute__((weak));
 bool system_present_overlap_enabled(void) __attribute__((weak));
 static inline bool system_agp_switch(void) { return system_agp_enabled && system_agp_enabled(); }

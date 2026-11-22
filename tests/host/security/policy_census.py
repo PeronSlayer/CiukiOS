@@ -286,6 +286,10 @@ MAP = {
         'CIUKI_RECOVERY_STATUS': (ANY + '; authority bit from the credential', DEV),
         'CIUKI_RECOVERY_REPORT': (ANY, DEV),
         'CIUKI_RECOVERY_SCAN_PROGRESS': (ANY + '; Skip/Start require administrator and storage broker permission', DEV),
+        # fx-hangdiag: the previous start's end and this start's lockup counts (read-only).
+        'CIUKI_RECOVERY_HANG': (ANY + '; read-only report of the hang detectors (fx-hangdiag)', DEV),
+        # fx-hangdiag2: the qualification's deliberate lockup; storage stopped first, ENODEV without an armed TCO.
+        'CIUKI_RECOVERY_HANG_PROVOKE': (ADMIN + '; deliberate lockup ended by the TCO reset (fx-hangdiag2)', DEV),
         'CIUKI_RECOVERY_SET': (ADMIN, DEV),
         'CIUKI_RECOVERY_ENABLE': (ADMIN, DEV),
         'CIUKI_RECOVERY_SCANDISK': (ADMIN + '; system volume through the SYSTEM broker', DEV),
@@ -333,6 +337,8 @@ MAP = {
         'CIUKI_SYSTEM_SETTING_TRIAL': (ADMIN + '; trial.cfg read by update_boot.c (fx-ota)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_TRIAL'),
         # fx-agpport: the 3D hardware-path switches read at boot by system_settings.c.
         'CIUKI_SYSTEM_SETTING_DISPLAY3D': (ADMIN + '; display3d.cfg read by system_settings.c (fx-agpport)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D'),
+        # fx-hangdiag2: the hang detectors' switches read at boot by system_settings.c.
+        'CIUKI_SYSTEM_SETTING_WATCHDOG': (ADMIN + '; watchdog.cfg read by system_settings.c (fx-hangdiag2)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_WATCHDOG'),
     },
 }
 

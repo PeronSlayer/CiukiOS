@@ -344,8 +344,10 @@ void w32_render3d_poll(void)
     polling=false;
     irq_restore(saved);
 }
+extern void hangdiag_note_3d(void) __attribute__((weak)); /* fx-hangdiag phase stamp */
 uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args *a)
 {
+    if (hangdiag_note_3d) hangdiag_note_3d(); /* fx-hangdiag: phase stamp only, before the timed section */
     uint64_t t_entry=submit_tsc();
     if (!render3d_wire_valid(a) || (a->action!=CIUKI_R3D_PRESENT && a->bytes &&
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }
