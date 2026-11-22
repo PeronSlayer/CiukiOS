@@ -373,6 +373,12 @@ static void test_namespace(void)
     CHECK(rename_path("/Target/.","/x")==-EINVAL);
     CHECK(rename_path("/io.bin","/dev")==-EBUSY);
     CHECK(!rename_path("/Target","/Target"));
+    /* fx-folderids round 2: px_rename_locked takes namespace paths. A DOS
+     * drive prefix is refused (px_validate: ':' is not a name character)
+     * and changes nothing, so kernel callers pass drive-less paths
+     * (folder_path with drive ""; fs/network_runtime.c PWL and NETWORK.CFG). */
+    CHECK(rename_path("C:/Target","/TargetX")==-EINVAL && rename_path("/Target","C:/TargetX")==-EINVAL);
+    CHECK(rename_path("/TargetX","/Target")==-ENOENT);
     CHECK(!px_chdir(client,"/"));
     int dir=file_open(client,"/Target/Renamed/cHILD",O_DIRECTORY|O_RDONLY,0); CHECK(dir>=0);
     CHECK(remove_path_native("/Target/Renamed/cHILD",true)==-EBUSY);

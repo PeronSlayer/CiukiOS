@@ -13,6 +13,7 @@
 #include "../sysroot-overlay/include/ciuki/intl.h"
 #include "intl_model.h"
 #include "intl_strerror.h"
+#include "../private/machine_folders.h" /* fx-folderids */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,7 +100,8 @@ static inline int ciuki_intl_resolve_(void)
         int id = ciuki_intl_settings_language_(getenv(files[i]));
         if (id >= 0) return id;
     }
-    int id = ciuki_intl_settings_language_(CIUKI_MACHINE_SETTINGS);
+    char spelled[96]; /* fx-folderids: the machine desktop.cfg in this session's SETTINGS folder */
+    int id = ciuki_intl_settings_language_(ciuki_settings_path(CIUKI_MACHINE_SETTINGS, spelled, sizeof(spelled)));
     return id >= 0 ? id : CIUKI_LANG_EN;
 }
 

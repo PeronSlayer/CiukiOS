@@ -4,7 +4,9 @@
 #include <ciuki/kernel.h>
 #include <ciuki/storage.h>
 #include <ciuki/hardware_check.h>
-#define SCRATCH_PATH "C:/SYSTEM/LOGS/HWCHK.TMP"
+#include <ciuki/folder_path.h>
+/* fx-folderids: HWCHK.TMP in the LOGS folder (ID 64) */
+#define SCRATCH_LEAF "HWCHK.TMP"
 #define REPAIR_SECTORS 70000u
 #define REPAIR_FAT 540u
 #define REPAIR_DATA (32u+2u*REPAIR_FAT)
@@ -15,19 +17,23 @@ static struct fat_volume repair_volume;
 static struct fat_entry repair_entry;
 static uint8_t scratch_sector[512], check_sector[512];
 struct check_file { struct vfs_table *table; int fd; uint32_t bytes; };
+static char scratch_file[48];
+static bool scratch_path(void)
+{ return folder_path(scratch_file,sizeof(scratch_file),"C:",FOLDER_ID_LOGS,SCRATCH_LEAF); }
 static int scratch_begin(struct storage *s, struct check_file *f, unsigned bytes)
 {
     if (!s || !s->ready || !s->vfs.volumes[2]) return -FS_ENOENT;
+    if (!scratch_path()) return -FS_EINVAL;
     int e=vfs_table_init(&s->vfs,&scratch_table,2);
     if (e) return e;
-    int fd=vfs_open(&scratch_table,SCRATCH_PATH,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
+    int fd=vfs_open(&scratch_table,scratch_file,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
     if (fd<0) { vfs_table_destroy(&scratch_table); return fd; }
     *f=(struct check_file){&scratch_table,fd,bytes}; return 0;
 }
 static int scratch_end(struct check_file *f)
 {
     int e=vfs_close(f->table,f->fd);
-    int d=vfs_delete(f->table,SCRATCH_PATH);
+    int d=vfs_delete(f->table,scratch_file);
     vfs_table_destroy(f->table);
     return e ? e : d;
 }

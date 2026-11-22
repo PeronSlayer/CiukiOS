@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h> /* strcasecmp: FAT folds case; fx-folderids names the FIRMWARE folder by its ID */
 #include <ciuki/kernel.h>
 #define CIUKI_CPU_H
 _Alignas(4096) static unsigned char physical_ram[1024u*1024u];
@@ -82,7 +83,7 @@ void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t byt
 void vmm_revoke_mmio(void *mapping,uint32_t bytes) { assert(mapping==vram && bytes==0xf00000 && !held_pins);revoked++; }
 int vfs_table_init(struct vfs *v,struct vfs_table *table,unsigned drive) { assert(v==&vfs_model && table && drive==2);return 0; }
 void vfs_table_destroy(struct vfs_table *table) { assert(table); }
-int vfs_open(struct vfs_table *table,const char *path,unsigned flags,enum vfs_share share,uint8_t attr) { assert(table && !strcmp(path,"C:/System/firmware/r128_cce.bin") && flags==VFS_READ && share==VFS_DENY_WRITE && !attr);return 3; }
+int vfs_open(struct vfs_table *table,const char *path,unsigned flags,enum vfs_share share,uint8_t attr) { assert(table && !strcasecmp(path,"C:/System/Firmware/r128_cce.bin") && flags==VFS_READ && share==VFS_DENY_WRITE && !attr);return 3; }
 int vfs_read(struct vfs_table *table,int fd,void *data,size_t bytes,size_t *done) { assert(table && fd==3 && bytes==2048);memset(data,0,bytes);*done=bytes;return 0; }
 int vfs_close(struct vfs_table *table,int fd) { assert(table && fd==3);return 0; }
 void render3d_device_lost(struct render3d_service *s) { s->admission=false; }

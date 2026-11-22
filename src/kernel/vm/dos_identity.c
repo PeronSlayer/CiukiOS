@@ -174,10 +174,17 @@ int dos_identity_root(const struct dos_identity *id, enum dos_identity_root whic
     if (!id->profile[0]) {
         if (native_machine()) {
             if (!id->system) return -FS_EACCES;
-            const char *native = which == DOS_ROOT_STORE ? "C:\\CiukiOS\\System\\Temp\\DOS\\Saves" :
-                                 which == DOS_ROOT_SCRATCH ? "C:\\CiukiOS\\System\\Temp\\DOS" :
-                                 "C:\\CiukiOS\\Shared\\Documents\\Saves";
-            return append(out, size, &used, native);
+            /* fx-folderids: the SYSTEM_TEMP folder (ID 68) and the shared
+             * Documents folder (ID 38), spelled for DOS with backslashes. */
+            const char *folder = nl_name_machine_path(which == DOS_ROOT_EXPORT ? 38 : 68, true);
+            if (!folder) return -FS_EINVAL;
+            int e = append(out, size, &used, "C:");
+            if (!e) e = append(out, size, &used, folder);
+            for (size_t i = 2; !e && i < used; i++) if (out[i] == '/') out[i] = '\\';
+            if (!e) e = append(out, size, &used, which == DOS_ROOT_STORE ? "\\DOS\\Saves" :
+                                                 which == DOS_ROOT_SCRATCH ? "\\DOS" : "\\Saves");
+            if (e) out[0] = 0;
+            return e;
         }
         const char *legacy = which == DOS_ROOT_STORE ? legacy_store :
                              which == DOS_ROOT_SCRATCH ? legacy_scratch : legacy_export;
@@ -214,7 +221,9 @@ int dos_identity_prepare(const struct dos_identity *id, struct vfs_table *t, enu
     size_t base = id->profile[0] ? 2 + strlen(id->profile) : strlen(root);
     if (!id->profile[0] && id->system && native_machine() && which != DOS_ROOT_EXPORT) {
         /* Temp is provisioned by the native image; DOS and Saves are ours. */
-        base = strlen("C:\\CiukiOS\\System\\Temp");
+        const char *temp = nl_name_machine_path(68, true);
+        if (!temp) return -FS_EINVAL;
+        base = 2 + strlen(temp);
     } else if (!id->profile[0]) {
         while (base > 2 && root[base - 1] != '\\') base--;
         if (base > 2) base--;

@@ -16,6 +16,7 @@
 #include <ciuki/sha256.h>
 #include "../fs/vfs.h"
 #include "../fs/sysvc.h"
+#include <ciuki/folder_path.h>
 #include "../ndis/package.h"
 /* Weak: the NDIS gate is optional in host harnesses (no NIC: busy, unqualified). */
 extern bool ndis_qualified_package(const uint8_t hash[32], const struct pci_func *, const uint8_t seal[32]) __attribute__((weak));
@@ -190,7 +191,7 @@ static bool sfc_line(const char *line, const char *path, uint8_t hash[32], uint3
 }
 static int sfc_baseline(struct sfc_work *w, const char *path, uint8_t hash[32], uint32_t *size)
 {
-    int e = sysvc_path(w->scratch, w->drive, "/System/SFC.LST", 0, 0);
+    int e = sysvc_folder_path(w->scratch, w->drive, FOLDER_ID_SYSTEM, "SFC.LST", 0);
     int fd = e ? e : vfs_open(&w->t, w->scratch, VFS_READ, VFS_DENY_WRITE, 0);
     if (fd < 0) return fd == -FS_ENOTDIR ? -ENOENT : sysvc_error(fd);
     bool found = false, overlong = false; size_t used = 0;
@@ -285,12 +286,13 @@ static int sfc_restore(struct process *p, struct security_subject *s, const stru
     if (!e && !vfs_stat(&w->t, w->target, &entry)) {
         const char *base = r->path;
         for (const char *q = r->path; *q; q++) if (*q == '/') base = q + 1;
-        static const char *const folders[] = { "/System/Helpdesk", "/System/Helpdesk/SFC" };
+        /* fx-folderids: Helpdesk is a child of the SYSTEM folder (ID 45). */
+        static const char *const folders[] = { "Helpdesk", "Helpdesk/SFC" };
         for (unsigned i = 0; !e && i < 2; i++) {
-            e = sysvc_path(w->scratch, w->drive, folders[i], 0, 0);
+            e = sysvc_folder_path(w->scratch, w->drive, FOLDER_ID_SYSTEM, folders[i], 0);
             if (!e) { int m = vfs_mkdir(&w->t, w->scratch, 0); if (m && m != -FS_EEXIST) e = sysvc_error(m); }
         }
-        if (!e) e = sysvc_path(w->backup, w->drive, "/System/Helpdesk/SFC", base, 0);
+        if (!e) e = sysvc_folder_path(w->backup, w->drive, FOLDER_ID_SYSTEM, "Helpdesk/SFC", base);
         if (!e) { int d = vfs_delete(&w->t, w->backup); if (d && d != -FS_ENOENT) e = sysvc_error(d); }
         if (!e) e = sfc_copy(w, w->target, w->backup);
     }

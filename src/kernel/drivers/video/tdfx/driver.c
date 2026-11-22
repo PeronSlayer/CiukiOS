@@ -16,6 +16,7 @@
 #include "../pixel_diagnostic.h"
 #include "../accel_recovery.h"
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
 #include <ciuki/display.h>
 #include <ciuki/display_driver.h>
@@ -593,21 +594,24 @@ static const struct accel_ops *fallback(void)
 }
 
 /* ---- the activation marker (DM8) ---- */
-static void marker_path(const struct pci_func *p, char out[40])
+/* fx-folderids: tdfx<device>.cfg in the SETTINGS folder (system_settings_path). */
+static bool marker_path(const struct pci_func *p, char out[80])
 {
-    static const char prefix[] = "C:/system/settings/tdfx", hex[] = "0123456789abcdef";
+    static const char prefix[] = "tdfx", hex[] = "0123456789abcdef";
+    char leaf[16];
     unsigned n = 0;
-    for (; prefix[n]; n++) out[n] = prefix[n];
-    for (int s = 12; s >= 0; s -= 4) out[n++] = hex[p->device >> s & 15];
-    out[n++] = '.'; out[n++] = 'c'; out[n++] = 'f'; out[n++] = 'g'; out[n] = 0;
+    for (; prefix[n]; n++) leaf[n] = prefix[n];
+    for (int s = 12; s >= 0; s -= 4) leaf[n++] = hex[p->device >> s & 15];
+    leaf[n++] = '.'; leaf[n++] = 'c'; leaf[n++] = 'f'; leaf[n++] = 'g'; leaf[n] = 0;
+    return system_settings_path(out, 80, "C:", leaf);
 }
 static int marker(struct vfs *vfs, const struct pci_func *p, bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -EIO;
+    char path[80];
+    if (!marker_path(p, path)) return -EINVAL;
     int err = vfs_table_open(vfs, &marker_table, 2);
     if (err) return err;
-    char path[40];
-    marker_path(p, path);
     if (!clear) {
         struct fat_entry entry;
         err = vfs_stat(marker_table, path, &entry);
@@ -890,7 +894,7 @@ static const struct display_mode_provider modes = {
 
 const struct display_driver tdfx_driver = {
     .render3d = &render_family,
-    .id = "tdfx", .attempt_files = {"C:/system/settings/tdfx%04x.cfg", "C:/system/settings/accel-3d-tdfx-121a-%04x.cfg"},
+    .id = "tdfx", .attempt_files = {"tdfx%04x.cfg", "accel-3d-tdfx-121a-%04x.cfg"},
     .attempt_3d_mask = 1u << 1, .name = "3dfx Banshee / Voodoo3 / VSA-100", .matches = matches,
     .match_count = ARRAY_SIZE(matches), .framebuffer_bar = 1,
     .probe = probe, .eligible = eligible, .start = start, .fallback = fallback,

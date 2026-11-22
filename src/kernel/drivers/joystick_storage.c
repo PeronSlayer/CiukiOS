@@ -3,6 +3,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
 #include <ciuki/joystick_settings.h>
+#include <ciuki/system_settings.h>
 #include "../fs/native_layout_names.h"
 static struct vfs *settings_vfs;
 static struct vfs_table table;
@@ -14,8 +15,9 @@ static int open_table(void)
 static int read_ini(void *context, const char *name, void *data, size_t capacity, size_t *done)
 {
     (void)context;
+    /* fx-folderids: the Control Panel INI files are in the SETTINGS folder (ID 50). */
+    char path[160]; if (!system_settings_path(path,sizeof(path),"C:",name)) return -ENAMETOOLONG;
     int e=open_table(); if (e) return e;
-    char path[160]; ksnprintf(path,sizeof(path),"C:\\SYSTEM\\SETTINGS\\%s",name);
     int fd=vfs_open(&table,path,VFS_READ,VFS_DENY_WRITE,0);
     if (fd<0) { vfs_table_destroy(&table); return px_error(fd); }
     e=vfs_read(&table,fd,data,capacity,done);
@@ -28,10 +30,11 @@ static int read_ini(void *context, const char *name, void *data, size_t capacity
 static int write_ini(void *context, const char *name, const void *data, size_t size)
 {
     (void)context;
+    char folder[64],path[160];
+    if (!folder_dir_path(folder,sizeof(folder),"C:",SYSTEM_SETTINGS_FOLDER_ID) || !system_settings_path(path,sizeof(path),"C:",name)) return -ENAMETOOLONG;
     int e=open_table(); if (e) return e;
-    e=vfs_mkdir(&table,"C:\\SYSTEM\\SETTINGS",0);
+    e=vfs_mkdir(&table,folder,0);
     if (e && e!=-FS_EEXIST) { vfs_table_destroy(&table); return px_error(e); }
-    char path[160]; ksnprintf(path,sizeof(path),"C:\\SYSTEM\\SETTINGS\\%s",name);
     int fd=vfs_open(&table,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
     if (fd<0) { vfs_table_destroy(&table); return px_error(fd); }
     size_t n=0; e=vfs_write(&table,fd,data,size,&n);

@@ -21,7 +21,7 @@ struct video_access {
     uint32_t bytes;
 };
 struct video_native {
-    const char *id, *name, *marker, *reason;
+    const char *id, *name, *marker, *reason; /* marker: a leaf of the SETTINGS folder (fx-folderids) */
     struct video_io io;
     struct fb_device fb;
     struct accel_ops ops;

@@ -380,16 +380,6 @@ static int failed(int e)
     if (e) { stats.active = false; disabled = true; }
     return e;
 }
-/* "C:/SYSTEM/LOGS/BOOT.L07", "BOOT1.L07", "BOOT2.L07" (8.3, log_leaf). */
-static void seg_path(char out[40], unsigned boot, unsigned index)
-{
-    static const char *const bases[3]={"BOOT","BOOT1","BOOT2"};
-    const char *dir=BOOTLOG_SEGMENT_DIR, *base=bases[boot];
-    unsigned o=0;
-    while (*dir) out[o++]=*dir++;
-    while (*base) out[o++]=*base++;
-    out[o++]='.';out[o++]='L';out[o++]=(char)('0'+index/10%10);out[o++]=(char)('0'+index%10);out[o]=0;
-}
 /* Activation: the earlier boots' segments move with their BOOT.LOG, and this
  * boot's maximum follows the free space. Any failure keeps the single-file
  * wrap (never a failed boot log): the segment error is kept in the stats. */
@@ -397,8 +387,10 @@ static void segments_activate(void)
 {
     seg_max=0;
     for (unsigned i=1;i<=BOOTLOG_SEGMENTS;i++) {
-        char a[40],b[40],c[40];
-        seg_path(a,0,i);seg_path(b,1,i);seg_path(c,2,i);
+        /* fx-folderids: the LOGS folder, one rule with BOOT.LOG. */
+        char a[BOOTLOG_PATH_BYTES],b[BOOTLOG_PATH_BYTES],c[BOOTLOG_PATH_BYTES];
+        if (!bootlog_segment_path(a,0,i) || !bootlog_segment_path(b,1,i) || !bootlog_segment_path(c,2,i))
+        { stats.segment_error=-FS_EINVAL; return; }
         stats.storage_calls++;
         int e=vfs_log_rotate(&table,a,b,c,BOOTLOG_SEGMENT);
         if (e) { stats.segment_error=e; return; }
@@ -425,7 +417,8 @@ static int segment_next(void)
         if (e) return e;
     }
     unsigned seq=seg_seq+1, index=(seq-1)%seg_max+1;
-    char path[40]; seg_path(path,0,index);
+    char path[BOOTLOG_PATH_BYTES];
+    if (!bootlog_segment_path(path,0,index)) return -FS_EINVAL;
     if (seq>seg_max) {
         stats.storage_calls++;
         e=vfs_delete(&table,path);
@@ -451,14 +444,17 @@ int bootlog_activate(struct vfs *vfs, bool qualified, uint32_t sequence)
     if (!qualified || !vfs || !vfs->volumes[2] || vfs->volumes[2]->readonly) return -FS_EROFS;
     if (disabled || attached) return stats.error ? stats.error : -FS_EBUSY;
     stats.qualification_sequence = sequence;
+    char log_path[BOOTLOG_PATH_BYTES], previous_path[BOOTLOG_PATH_BYTES], oldest_path[BOOTLOG_PATH_BYTES];
+    if (!bootlog_path(log_path, BOOTLOG_LEAF) || !bootlog_path(previous_path, BOOTLOG_PREVIOUS_LEAF) ||
+        !bootlog_path(oldest_path, BOOTLOG_OLDEST_LEAF)) return failed(-FS_EINVAL);
     int e = vfs_table_init(vfs, &table, 2);
     if (e) return failed(e);
     attached = true;
     stats.storage_calls++;
-    e = vfs_log_rotate(&table, BOOTLOG_PATH, BOOTLOG_PREVIOUS, BOOTLOG_OLDEST, BOOTLOG_LIMIT);
+    e = vfs_log_rotate(&table, log_path, previous_path, oldest_path, BOOTLOG_LIMIT);
     if (e) return failed(e);
     stats.storage_calls++;
-    handle = vfs_open(&table, BOOTLOG_PATH, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_WRITE, 0);
+    handle = vfs_open(&table, log_path, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_WRITE, 0);
     if (handle < 0) { e = handle; handle = -1; return failed(e); }
     /* Previous boots now have separate names and finalized reservations. */
     stats.storage_calls++;

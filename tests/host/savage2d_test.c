@@ -190,7 +190,7 @@ void vfs_table_destroy(struct vfs_table *t)
 { CHECK(t==attempt_table && table_open && !marker_open && !area_marker.open); table_open=false; }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *e)
 {
-    CHECK(t==attempt_table); if (!strcmp(path,LEGACY_ATTEMPT_PATH)) return -FS_ENOENT;
+    CHECK(t==attempt_table); if (!strcmp(path,"C:/System/Settings/" LEGACY_ATTEMPT_LEAF)) return -FS_ENOENT;   /* fx-folderids: layout 0 here; display_attempt_test.c runs both */
     if (area_marker_path(path)) { e->size=area_marker.disk_size; return area_marker.exists ? 0 : -FS_ENOENT; }
     CHECK(strstr(path,"accel-s3savage-5333-")); if (marker_fault==2) return -FS_EIO; e->size=disk_size; return marker_exists ? 0 : -FS_ENOENT;
 }

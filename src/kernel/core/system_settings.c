@@ -89,26 +89,35 @@ static int read_setting(const char *path)
     if (e || n >= sizeof(text)) return -FS_EIO;
     return (int)n;
 }
-/* img53L: the machine settings folder at this point of the boot. The
- * settings are read before the native layout binds its views ([settings]
- * precedes [layout] on the serial log), so on a layout-1 volume the logical
- * C:\SYSTEM\SETTINGS is the hidden legacy anchor, not the folder Setup, the
- * image builder and the SYSTEM SETTING service write
- * (C:\CiukiOS\System\Settings, contract folder 50). The native folder is
- * used only when the volume carries the layout marker
+/* img53L: the machine settings folder at this point of the boot. On a
+ * layout-1 volume the logical C:\SYSTEM\SETTINGS is the hidden legacy
+ * anchor, not the folder Setup, the image builder and the SYSTEM SETTING
+ * service write (C:\CiukiOS\System\Settings, contract folder 50). The
+ * native folder is used only when the volume carries the layout marker
  * (NL_NS_MARKER, /System/Update: SEALED, written by SYSTEM alone), so a
  * root folder a user creates on a layout-0 volume is never read as a boot
- * input. Pinned loader inputs (C:\SYSTEM\HWPROF.CFG) stay physical. */
+ * input. Pinned loader inputs (C:\SYSTEM\HWPROF.CFG) stay physical.
+ * fx-folderids: the folder is still decided here from the marker, not from
+ * native_layout_active (the rule above), but both spellings come from the
+ * folder-ID table (nl_name_machine_path of SETTINGS, the marker's folder is
+ * UPDATE, the pinned anchor) instead of literals. */
+/* "C:" + folder + "/" + leaf into out; false when it does not fit. */
+static bool join_path(char *out, size_t size, const char *folder, const char *leaf)
+{
+    size_t a = folder ? strlen(folder) : 0, b = strlen(leaf);
+    if (!folder || 2 + a + 1 + b >= size) return false;
+    out[0] = 'C'; out[1] = ':';
+    memcpy(out + 2, folder, a); out[2 + a] = '/'; memcpy(out + 3 + a, leaf, b + 1);
+    return true;
+}
 static int read_machine_setting(const char *leaf)
 {
-    static const char *const folders[] = {"C:\\CIUKIOS\\SYSTEM\\SETTINGS\\", "C:\\SYSTEM\\SETTINGS\\"};
-    int fd = vfs_open(&table, "C:\\SYSTEM\\UPDATE\\NATIVE.LAY", VFS_READ, VFS_DENY_NONE, 0);
+    char path[96], marker[48];
+    if (!join_path(marker, sizeof(marker), nl_name_machine_path(FOLDER_ID_UPDATE, false), "NATIVE.LAY")) return -FS_EIO;
+    int fd = vfs_open(&table, marker, VFS_READ, VFS_DENY_NONE, 0);
     bool native = fd >= 0;
     if (fd >= 0) vfs_close(&table, fd);
-    char path[96];
-    size_t a = strlen(folders[native ? 0 : 1]), b = strlen(leaf);
-    if (a + b >= sizeof(path)) return -FS_EIO;
-    memcpy(path, folders[native ? 0 : 1], a); memcpy(path + a, leaf, b + 1);
+    if (!join_path(path, sizeof(path), nl_name_machine_path(FOLDER_ID_SETTINGS, native), leaf)) return -FS_EIO;
     return read_setting(path);
 }
 void system_settings_load(struct vfs *v)

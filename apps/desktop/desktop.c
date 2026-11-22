@@ -3938,8 +3938,10 @@ static int links_builtin_path(const char *programs, char *out, size_t cap)
 {
     const char *suffix=profile_path_tail(programs) ? strstr(programs,"/Start Menu/Programs") : NULL;
     /* l10n-ignore: profile folder paths, never shown */
+    /* fx-folderids: the machine records in this session's SETTINGS folder. */
+    char spelled[96];
     int n=suffix ? snprintf(out,cap,"%.*s/Settings/Shell Links",(int)(suffix-programs),programs) :
-        snprintf(out,cap,"/system/Settings/Shell Links");
+        snprintf(out,cap,"%s",ciuki_settings_path("/system/Settings/Shell Links",spelled,sizeof(spelled)));
     return n>0 && (size_t)n<cap;
 }
 static int links_list(struct links_scan *s)

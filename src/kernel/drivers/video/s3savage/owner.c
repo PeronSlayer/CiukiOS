@@ -2667,7 +2667,7 @@ static int runtime_stop(void *ctx)
 }
 /* Private migration mapping; generic storage and filename policy live in the
  * registry. The exact PCI key is pinned before yielding to marker I/O. */
-#define LEGACY_ATTEMPT_PATH "C:/system/settings/accel.cfg"
+#define LEGACY_ATTEMPT_LEAF "accel.cfg" /* in the SETTINGS folder (display_attempt_marker) */
 static bool attempt_blocked, marker_key_valid, marker_retained;
 static uint16_t marker_vendor, marker_device;
 /* fx-q3cpu round 8 (lead decision 2026-11-22 08:21 item 2): the shadow=1
@@ -2697,7 +2697,7 @@ static int attempt_marker_io(struct vfs *vfs, bool clear, bool *previous, const 
         if (displays!=1 || !savage2d_supported(gpu)) return -ENODEV;
         marker_vendor=gpu->vendor; marker_device=gpu->device;
         int err=display_attempt_marker(vfs,"s3savage",marker_vendor,marker_device,
-            LEGACY_ATTEMPT_PATH,false,previous,0);
+            LEGACY_ATTEMPT_LEAF,false,previous,0);
         marker_retained=*previous;
         marker_key_valid=!err && !*previous;
         return err;

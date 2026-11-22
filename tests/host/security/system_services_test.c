@@ -849,7 +849,7 @@ static void test_settings(void)
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
     test_system_edit();
     CHECK(!kernel_exists("C:/System/DOS/CONFIG.SYS") && !kernel_exists("C:/System/DOS/AUTOEXEC.BAT"));
-    CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:" UPDATE_TRIAL_CFG));
+    CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:/System/Settings/" UPDATE_TRIAL_LEAF));
     CHECK(net_ipx_frame_type()==CIUKI_IPX_FRAME_AUTO);
     for(unsigned i=0;i<4;i++) CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_IPX_FRAME,"frame_type=0\n",13)==-EPERM);
     CHECK(net_ipx_frame_type()==CIUKI_IPX_FRAME_AUTO);
@@ -1486,6 +1486,48 @@ static void test_updateux_adapter(void)
     host_update_available=false;update_cached=false;memset(&update_view,0,sizeof(update_view));
     puts("PASS fx-updateux syscall: cached read-only progress, named holders, retry/live/result, mutation authority, serialization, version-1 prefix");
 }
+/* fx-folderids: the same SYSTEM settings on a native layout. sysvc names its
+ * files through the folder IDs (ciuki/folder_path.h), so with the layout fact
+ * set every file lands in C:/CiukiOS/System/Settings (or .../DOS) and none in
+ * the compatibility folders the layout-0 run above used. */
+static bool svc_native;
+bool native_layout_active(void) { return svc_native; }
+static void test_settings_native(void)
+{
+    char text[512]; size_t n;
+    static const char *const dirs[]={"/CiukiOS","/CiukiOS/System","/CiukiOS/System/Settings","/CiukiOS/System/DOS"};
+    for(unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);i++) { int e=make_dir(dirs[i]); CHECK(!e || e==-EEXIST); }
+    svc_native=true;
+    static const struct { unsigned setting; const char *text; const char *leaf; } rows[]={
+        {CIUKI_SYSTEM_SETTING_PERFORMANCE,"version=1\nrole=1\nread_ahead=2\ngraphics=0\nvm=1\nmin_mb=32\nmax_mb=256\n","Settings/performance.cfg"},
+        {CIUKI_SYSTEM_SETTING_ACCEL_RETRY,"driver=s3savage\npci=5333:8c2e\n","Settings/accel-retry.cfg"},
+        {CIUKI_SYSTEM_SETTING_CLOCK,"version=2\nrtc_local=1\noffset_minutes=60\nauto_dst=1\nrtc_bias_minutes=120\nzone=Europe/Rome\n"
+                                    "tz=CET-1CEST,M3.5.0,M10.5.0/3\n","Settings/clock.cfg"},
+        {CIUKI_SYSTEM_SETTING_POWER,"power_button=standby\npower_lid=shutdown\n","Settings/power.cfg"},
+        {CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=0\n","Settings/display3d.cfg"},
+        {CIUKI_SYSTEM_SETTING_IPX_FRAME,"frame_type=4\n","Settings/ipx.cfg"},
+        {CIUKI_SYSTEM_SETTING_TRIAL,"update_confirm=manual\n","Settings/trial.cfg"},
+        {CIUKI_SYSTEM_SETTING_DOS_CONFIG,"FILES=40\r\n","DOS/CONFIG.SYS"},
+        {CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC,"CALL C:\\NATIVE.EXE\r\n","DOS/AUTOEXEC.BAT"},
+    };
+    for(unsigned i=0;i<sizeof(rows)/sizeof(*rows);i++) {
+        char native[96], legacy[96];
+        snprintf(native,sizeof(native),"C:/CiukiOS/System/%s",rows[i].leaf);
+        snprintf(legacy,sizeof(legacy),"C:/System/%s",rows[i].leaf);
+        size_t length=strlen(rows[i].text);
+        bool existed=kernel_exists(legacy);
+        CHECK(!setting(&admin,rows[i].setting,rows[i].text,(uint32_t)length));
+        CHECK(!kernel_read(native,text,sizeof(text),&n) && n==length && !memcmp(text,rows[i].text,n));
+        /* The compatibility folder is untouched: absent, or what the layout-0 run left there. */
+        if(!existed) CHECK(!kernel_exists(legacy));
+    }
+    svc_native=false;
+    /* Back on a layout-0 volume the same call writes the compatibility folder again. */
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_POWER,"power_lid=none\n",15));
+    CHECK(!kernel_read("C:/System/Settings/power.cfg",text,sizeof(text),&n) && n==15);
+    CHECK(!kernel_read("C:/CiukiOS/System/Settings/power.cfg",text,sizeof(text),&n) && n==sizeof("power_button=standby\npower_lid=shutdown\n")-1);
+    puts("fx-folderids sysvc settings on a native layout: performance, accel-retry, clock, power, display3d, ipx, trial and the DOS startup files are written in C:/CiukiOS/System/Settings (DOS) and none in the compatibility folder; layout 0 writes it again PASS");
+}
 int main(int argc,char **argv)
 {
     CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
@@ -1502,6 +1544,9 @@ int main(int argc,char **argv)
     identity(&service_subject,"service",1002,1,545,0); /* sec-sysvc2 */
     session(&alice,0,ALICE_HOME); session(&bob,1,BOB_HOME); session(&guest,2,GUEST_HOME); session(&interim,3,0);
     security_sessions[3].bootstrap=true; /* the interim session of a first boot (security_bootstrap_desktop) */
+    /* fx-folderids: before the legacy policy table is installed (its OWNER store knows no /CiukiOS root);
+     * the settings service writes as SYSTEM either way, only the spelling of the folder is under test. */
+    test_settings_native();
     bind_policy();
     test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore(); test_components();
     test_jobs(); test_settings(); /* sec-sysvc2 */

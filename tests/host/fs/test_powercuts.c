@@ -3,6 +3,7 @@
 #include "test_log_recovery.c"
 #undef LOG_RECOVERY_MAIN
 #include <ciuki/blackbox.h>
+#include "../bootlog_paths.h" /* fx-folderids */
 static void interrupted_turn(void *unused) { (void)unused;(void)bootlog_drain(); }
 static int interrupted_work(struct storage *s,unsigned phase)
 {

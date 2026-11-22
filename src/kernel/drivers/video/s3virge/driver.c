@@ -42,7 +42,7 @@ static struct virge {
     volatile uint8_t *mapped[NCLAIMS];
     bool acquired, cursor_page, vga_window;
 } state = {
-    .native = {.id = "s3virge", .name = "S3 ViRGE", .marker = "C:/system/settings/accel-s3virge.cfg",
+    .native = {.id = "s3virge", .name = "S3 ViRGE", .marker = "accel-s3virge.cfg",
                .reason = "pending", .cpu_safe = true},
     .claims = {-1, -1, -1, -1, -1},
 };
@@ -628,7 +628,7 @@ static const struct display_mode_provider modes = {
 
 const struct display_driver s3virge_driver = {
     .id = "s3virge", .name = "S3 ViRGE",
-    .attempt_files = {"C:/system/settings/accel.cfg", "C:/system/settings/accel-s3virge.cfg"},
+    .attempt_files = {"accel.cfg", "accel-s3virge.cfg"},
     .matches = matches, .match_count = ARRAY_SIZE(matches), .framebuffer_bar = 0,
     .probe = probe, .eligible = eligible, .start = start, .fallback = fallback,
     .attempt_begin = begin, .attempt_end = end, .attempt_failed = failed, .record = record,

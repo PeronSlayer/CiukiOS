@@ -121,6 +121,7 @@ static void state_log_test(void)
     puts("PASS display state records: one per transition, 1000 idle calls emit none, cancel, completion, tabs and close");
 }
 static const char *fixture;
+static const char *expected_log = CP_LOG_FILE; /* fx-folderids: the session's LOGS spelling */
 static unsigned reads, interruptions, service_reads;
 static int fail_open;
 /* sec-sysvc: the SYSTEM log service. 0: ENOSYS (an older kernel: the
@@ -140,7 +141,7 @@ int ciuki_system_log_read(unsigned scope,const char *name,uint32_t offset,void *
 }
 int cp_test_open(const char *path, int flags, ...)
 {
-    assert(!strcmp(path, CP_LOG_FILE));
+    assert(!strcmp(path, expected_log));
     assert(flags == (O_RDONLY | O_CLOEXEC));
     if (fail_open) { errno=ENOENT; return -1; }
     return open(fixture,flags);
@@ -154,7 +155,7 @@ ssize_t cp_test_pread(int fd, void *out, size_t size, off_t offset)
 }
 int main(int argc, char **argv)
 {
-    assert(argc==2); fixture=argv[1]; state_log_test();catalogue_busy_test();
+    assert(argc==2); fixture=argv[1]; unsetenv("USERPROFILE"); state_log_test();catalogue_busy_test();
     static char actual[CP_LOG_BYTES], expected[CP_LOG_BYTES];
     size_t n; uint32_t total;
     FILE *f=fopen(fixture,"rb"); assert(f && !fseek(f,0,SEEK_END));
@@ -180,7 +181,18 @@ int main(int argc, char **argv)
     }
     assert(reads==file_reads && service_reads==(unsigned)((size+CP_LOG_BYTES-1)/CP_LOG_BYTES));
     log_service=2; assert(log_read(NULL,0,actual,sizeof(actual),&n,&total)==-EPERM && reads==file_reads);
+    /* fx-folderids round 2: an older kernel's file read names the LOGS folder
+     * by its ID: the native folder in a native session, the layout-0 literal
+     * in a layout-0 one (and a malformed native root is not a native session). */
+    log_service=0;
+    setenv("USERPROFILE","/CiukiOS/Users/Alice",1); expected_log="/CiukiOS/System/Logs/BOOT.LOG";
+    assert(!log_read(NULL,0,actual,sizeof(actual),&n,&total) && total==(uint32_t)size);
+    setenv("USERPROFILE","/Windows/Profiles/Alice",1); expected_log=CP_LOG_FILE;
+    assert(!log_read(NULL,0,actual,sizeof(actual),&n,&total) && total==(uint32_t)size);
+    setenv("USERPROFILE","/CiukiOS/Users/../Bob",1);
+    assert(!log_read(NULL,0,actual,sizeof(actual),&n,&total) && total==(uint32_t)size);
+    unsetenv("USERPROFILE");
     fclose(f);
-    puts("PASS native boot log: fixed read-only path, complete 320 KiB in bounded pages, short reads, EINTR, EOF and missing file; SYSTEM log service pages, EPERM for a standard user");
+    puts("PASS native boot log: fixed read-only path, complete 320 KiB in bounded pages, short reads, EINTR, EOF and missing file; SYSTEM log service pages, EPERM for a standard user; LOGS folder by ID on a native and a layout-0 session");
     return 0;
 }

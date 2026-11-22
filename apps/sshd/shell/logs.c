@@ -6,8 +6,10 @@
  *   base=<image sha256|unknown>            (/System/Update/BASE.TXT once an update ran)
  *   version=... from /System/BUILD.TXT
  *   uptime_ms=, uptime=, network=, ipv4=, account=, admin=
- * ciuki-logs prints C:\SYSTEM\LOGS\BOOT.LOG (boot), BOOT1/BOOT2.LOG, SSH.LOG
- * (ssh) or any name under /System/Logs; `list` names the files. fx-t23logs
+ * ciuki-logs prints BOOT.LOG of the LOGS folder (boot), BOOT1/BOOT2.LOG, SSH.LOG
+ * (ssh) or any name in that folder (call 99 resolves it by folder ID 64,
+ * fx-folderids: C:\CiukiOS\System\Logs on a native layout, C:\System\Logs
+ * otherwise; the names are leaves); `list` names the files. fx-t23logs
  * D2: boot, boot1 and boot2 print the boot log and then its segments
  * (BOOT.Lnn, BOOT1.Lnn, BOOT2.Lnn: the ring continued after BOOT.LOG's first
  * lap) in the order of their "[bootlog] segment seq=<n>" first lines.

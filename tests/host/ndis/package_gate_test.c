@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <ciuki/storage.h>
 #include <ciuki/net.h>
 #include <ciuki/sha256.h>
@@ -42,9 +43,14 @@ void vfs_table_destroy(struct vfs_table *t) { assert(t->vfs==&storage.vfs && tab
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
 {
     assert(t->vfs==&storage.vfs && flags==VFS_READ && share==VFS_DENY_WRITE && !attr);
-    const char *prefix="C:\\System\\drivers\\synthetic-00-03-0\\";
-    if(strncmp(path,prefix,strlen(prefix))) return -1;
-    const char *name=path+strlen(prefix); int file=!strcmp(name,"manifest.ndp")?0:!strcmp(name,"mini.sys")?1:!strcmp(name,"registry.ndp")?2:!strcmp(name,"synthetic.inf")?3:-1;
+    /* fx-folderids: the package folder is named by the DRIVERS folder ID ("C:/System/Drivers/<package>"
+     * on a layout-0 volume); FAT folds case and takes either separator. */
+    const char *prefix="C:/System/Drivers/synthetic-00-03-0/";
+    char folded[160]; size_t pn=strlen(prefix);
+    if(strlen(path)>=sizeof(folded)) return -1;
+    for(size_t i=0;i<=strlen(path);i++) folded[i]=path[i]=='\\' ? '/' : path[i];
+    if(strncasecmp(folded,prefix,pn)) return -1;
+    const char *name=folded+pn; int file=!strcmp(name,"manifest.ndp")?0:!strcmp(name,"mini.sys")?1:!strcmp(name,"registry.ndp")?2:!strcmp(name,"synthetic.inf")?3:-1;
     if(file<0) return -1;
     for(int i=0;i<8;i++) if(!handles[i].live) { handles[i]=(struct handle){1,file,0}; opens++; return i; }
     assert(0); return -1;

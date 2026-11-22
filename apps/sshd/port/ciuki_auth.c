@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT */
 #include "ciuki_port.h"
 #include "../../accounts/account_rules.h"
+#include "../../../sdk/private/machine_folders.h" /* fx-folderids */
 #include <ciuki/abi.h>
 #include <errno.h>
 #include <stdio.h>
@@ -100,6 +101,10 @@ int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out)
 int ciuki_ssh_authorized_keys_path(uint32_t uid, char *out, size_t capacity)
 {
     if (!out) return EINVAL;
-    int n = snprintf(out, capacity, "/System/Settings/SSH/u%08x/authorized_keys", (unsigned)uid);
+    /* fx-folderids: the SETTINGS folder of this process's session (the
+     * SYSTEM daemon has no profile and keeps the compatibility spelling). */
+    char legacy[64], spelled[96];
+    snprintf(legacy, sizeof(legacy), "/System/Settings/SSH/u%08x/authorized_keys", (unsigned)uid);
+    int n = snprintf(out, capacity, "%s", ciuki_settings_path(legacy, spelled, sizeof(spelled)));
     return n < 0 || (size_t)n >= capacity ? ENAMETOOLONG : 0;
 }

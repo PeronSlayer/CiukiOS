@@ -3,6 +3,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/mm.h>
 #include <ciuki/audio.h>
+#include <ciuki/folder_path.h>
 #include <ciuki/files.h>
 #include <ciuki/cpu.h>
 #include <ciuki/desktop.h>
@@ -95,16 +96,20 @@ static long long parser_signed(const char *s, char **end, int base)
 bool kernel_registry_int(struct vfs *v, const char *key_name, const char *value_name, int32_t *out)
 {
     static struct vfs_table table;
+    /* fx-folderids: the system hive is in the REGISTRY folder (ID 52). */
+    char root[64], transaction[64];
+    if (!folder_path(root, sizeof(root), "C:", FOLDER_ID_REGISTRY, "System.reg") ||
+        !folder_path(transaction, sizeof(transaction), "C:", FOLDER_ID_REGISTRY, "System.reg.txn")) return false;
     if (!v || !key_name || !value_name || !out || !v->volumes[2] || vfs_table_init(v, &table, 2)) return false;
     /* Do not read the canonical root in the middle of recovery. AUDIO.CFG
      * remains the durable fallback until libreg can recover the root. */
-    int fd = vfs_open(&table, "C:\\System\\Registry\\System.reg.txn", VFS_READ, VFS_DENY_NONE, 0);
+    int fd = vfs_open(&table, transaction, VFS_READ, VFS_DENY_NONE, 0);
     if (fd >= 0) { vfs_close(&table, fd); vfs_table_destroy(&table); return false; }
     if (fd != -FS_ENOENT) { vfs_table_destroy(&table); return false; }
-    fd = vfs_open(&table, "C:\\System\\Registry\\System.reg", VFS_READ, VFS_DENY_NONE, 0);
+    fd = vfs_open(&table, root, VFS_READ, VFS_DENY_NONE, 0);
     struct fat_entry info;
     size_t capacity = 0;
-    if (fd >= 0 && !vfs_stat(&table, "C:\\System\\Registry\\System.reg", &info) && info.size <= REG_TEXT_MAX)
+    if (fd >= 0 && !vfs_stat(&table, root, &info) && info.size <= REG_TEXT_MAX)
         capacity = (size_t)info.size + 1;
     char *text = capacity ? parser_malloc(capacity) : 0;
     size_t n = 0; struct rt *tree = 0; bool ok = false;

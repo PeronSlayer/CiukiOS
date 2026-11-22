@@ -13,6 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <ciuki/abi.h>
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 #define CP_ACCEL_RETRY_PATH "/system/settings/accel-retry.cfg"
 /* The request text for this engine record: its length, or -errno. sec-sysvc2:
  * Control Panel hands it to the SYSTEM setting service (the file is sealed). */
@@ -34,6 +35,7 @@ static inline int cp_accel_retry_request(const char *path,const struct ciuki_dis
     char text[48];
     int length=cp_accel_retry_text(e,text,sizeof(text));
     if(length<0)return length;
+    char spelled[96];path=ciuki_settings_path(path,spelled,sizeof(spelled)); /* fx-folderids: this session's SETTINGS folder */
     int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);if(fd<0)return -errno;
     int r=0;
     for(const char *at=text;!r&&length;){

@@ -13,6 +13,7 @@
 #include <ciuki/audio_backend.h>
 #include <ciuki/power_sleep.h>
 #include <ciuki/files.h>
+#include <ciuki/folder_path.h>
 #include <ciuki/signal.h>
 #include <ciuki/timing.h>
 #include <ciuki/thinkpad_ec.h>
@@ -144,9 +145,12 @@ void audio_settings_load(struct vfs *v)
         .left=CIUKI_MASTER_DEFAULT, .right=CIUKI_MASTER_DEFAULT };
     audio.settings_reason = "missing";
     if (!v || !v->volumes[2]) { audio.settings_reason = "storage_absent"; return; }
+    /* fx-folderids: AUDIO.CFG is in the SYSTEM folder (ID 45). */
+    char cfg_path[48];
+    if (!folder_path(cfg_path, sizeof(cfg_path), "C:", FOLDER_ID_SYSTEM, "AUDIO.CFG")) { audio.settings_reason = "read_failed"; return; }
     int err = vfs_table_init(v, &settings_table, 2);
     if (err) { audio.settings_reason = "read_failed"; return; }
-    int fd = vfs_open(&settings_table, "C:\\SYSTEM\\AUDIO.CFG", VFS_READ, VFS_DENY_NONE, 0);
+    int fd = vfs_open(&settings_table, cfg_path, VFS_READ, VFS_DENY_NONE, 0);
     size_t done = 0;
     memset(saved, 0, sizeof(saved));
     if (fd >= 0) {
@@ -167,9 +171,11 @@ static int save_master(void)
 {
     if (!settings_vfs || !settings_vfs->volumes[2]) return -ENODEV;
     if (saved_sequence == UINT32_MAX) return -EOVERFLOW;
+    char cfg_path[48];
+    if (!folder_path(cfg_path, sizeof(cfg_path), "C:", FOLDER_ID_SYSTEM, "AUDIO.CFG")) return -ENAMETOOLONG;
     int err = vfs_table_init(settings_vfs, &settings_table, 2);
     if (err) return px_error(err);
-    int fd = vfs_open(&settings_table, "C:\\SYSTEM\\AUDIO.CFG", VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_ALL, 0);
+    int fd = vfs_open(&settings_table, cfg_path, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_ALL, 0);
     unsigned slot = saved_sequence ? saved_slot ^ 1u : 0;
     struct audio_cfg record = { .magic=0x31445541, .sequence=saved_sequence + 1, .master=audio.master };
     record.master.save_state = 0; record.master.save_error = 0;
