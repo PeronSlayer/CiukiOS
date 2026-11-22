@@ -74,10 +74,19 @@ int main(void)
     assert(events[SOUND_DEVICE_CONNECT]==connects+1);
     click(mi.x+8,mi.y+8);rows=0;desk_shell_overlay(&d,(struct desk_box){0,0,640,480});
     assert(rows==1 && !strcmp(last_row,"Safely remove F:"));assert(desk_shell_key(&d,DU_KEY_ESC,1));
-    /* The card out again, then the reader safely removed: no tray entry. */
+    /* The card out again, then the reader safely removed: no tray entry.
+     * fx-usbstick round 4: the card leaving the reader is no device removal:
+     * no disconnect sound, no "Removed without safe removal" notification. */
+    uint32_t posted=d.sh.notify.next_id;disconnects=events[SOUND_DEVICE_DISCONNECT];
     e.removable_mask=0;e.generation[5]=203;desk_shell_media_update(&d,&e);assert(desk_shell_tray_icon_box(&d,SH_TRAY_MEDIA).w);
+    assert(events[SOUND_DEVICE_DISCONNECT]==disconnects && d.sh.notify.next_id==posted);
+    /* A stick pulled without Safely Remove (its letter gone) still warns. */
+    e.removable_mask|=1u<<7;e.type[7]=CIUKI_MEDIA_USB;e.generation[7]=300;desk_shell_media_update(&d,&e);
+    posted=d.sh.notify.next_id;
+    e.removable_mask&=~(1u<<7);e.type[7]=0;e.generation[7]=0;desk_shell_media_update(&d,&e);
+    assert(events[SOUND_DEVICE_DISCONNECT]==disconnects+1 && d.sh.notify.next_id!=posted && strstr(d.sh.notify.history[0].note.s.body,"Removed without safe removal"));
     e.type[5]=CIUKI_MEDIA_SAFE_REMOVED;desk_shell_media_update(&d,&e);
     assert(!desk_media_tray_mask(&e) && !desk_shell_tray_icon_box(&d,SH_TRAY_MEDIA).w && !d.sh.media_open);
     free(d.pixels);d.pixels=NULL;desk_render_release(&d);assert(!fake_live());
-    puts("PASS removable tray: runtime Tango lookup, letters/generations, removal request, disappearance, Escape, long-list scroll, polling and damage; empty card reader listed as USB Mass Storage Device with its generation (fx-usbstick round 3)");return 0;
+    puts("PASS removable tray: runtime Tango lookup, letters/generations, removal request, disappearance, Escape, long-list scroll, polling and damage; empty card reader listed as USB Mass Storage Device with its generation (fx-usbstick round 3); a card out of a reader is silent, a pulled stick warns (round 4)");return 0;
 }

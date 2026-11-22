@@ -332,6 +332,48 @@ static void backup_ui_scenario(void (*present)(struct du_ui *,const char *,void 
     assert(du_dialog_id(u)==202); disk_test_frame(present,"backup checksum or IO error",ctx); disk_test_press(DU_KEY_ESC);
     files_destroy(a); du_dialog_close(u); fake_assert_clean(); free(a); free(u); free(pixels); disk_test_app=NULL; disk_test_ui=NULL;
 }
+/* fx-usbstick round 4: a 64 GiB USB stick, exFAT proposed by the kernel
+ * (over 32 GiB) beside FAT32; the exFAT label keeps case and dots. */
+static unsigned exfat_ui_formats;
+static int exfat_query(int write,struct ciuki_media_format *r)
+{
+    assert(!pthread_equal(pthread_self(),disk_test_main) && r->drive==4 && r->generation==17);
+    if (write) {
+        exfat_ui_formats++;
+        assert(r->filesystem==CIUKI_FORMAT_FS_EXFAT && !strcmp(r->label,"Ciuki.Stick") && r->flags==CIUKI_FORMAT_QUICK);
+        r->cluster_bytes=131072;
+    } else { r->cluster_bytes=32768; strcpy(r->label,"OLD"); }
+    r->filesystem=CIUKI_FORMAT_FS_EXFAT; r->sectors=134217728u;
+    r->supported_filesystems=CIUKI_FORMAT_FAT32|CIUKI_FORMAT_EXFAT;
+    return 0;
+}
+static void exfat_ui_scenario(void (*present)(struct du_ui *,const char *,void *),void *ctx)
+{
+    fake_image_tree(); disk_test_main=pthread_self();
+    struct files_app *a=calloc(1,sizeof(*a)); struct du_ui *u=calloc(1,sizeof(*u)); uint32_t *pixels=calloc(560*400,4); assert(a && u && pixels);
+    disk_test_app=a; disk_test_ui=u; du_init(u,pixels,560,400);
+    a->media.type[4]=CIUKI_MEDIA_USB; a->media.removable_mask=1u<<4; a->media.generation[4]=17; a->media_format=exfat_query;
+    assert(!files_setup(a,u,&fake_vfs,FM_COMPUTER)); disk_test_settle();
+    assert(!files_disk_open(a,4,1)); disk_test_settle();
+    /* FAT12, FAT16, FAT32 (items 4-6) and exFAT (item 12, id 623). */
+    assert(du_dialog_id(u)==216 && u->dialog.items[4].disabled && u->dialog.items[5].disabled && !u->dialog.items[6].disabled);
+    assert(u->dialog.items[12].kind==DU_RADIO && u->dialog.items[12].id==623 && !u->dialog.items[12].disabled &&
+           u->dialog.items[12].value && !u->dialog.items[6].value && !strcmp(u->dialog.items[12].text,"exFAT"));
+    disk_test_frame(present,"exFAT format choices",ctx);
+    du_set_text(&u->dialog.items[8],"a:b"); disk_test_accept(0);
+    assert(du_dialog_id(u)==216 && strstr(u->dialog.text,"invalid") && !exfat_ui_formats);
+    /* FAT32 keeps the 8.3 label rules: the dot is refused there. */
+    u->dialog.items[12].value=0; u->dialog.items[6].value=1;
+    du_set_text(&u->dialog.items[8],"Ciuki.Stick"); disk_test_accept(0);
+    assert(du_dialog_id(u)==216 && strstr(u->dialog.text,"invalid") && !exfat_ui_formats);
+    u->dialog.items[6].value=0; u->dialog.items[12].value=1;
+    disk_test_accept(0); assert(du_dialog_id(u)==217 && !exfat_ui_formats);
+    disk_test_accept(0); disk_test_frame(present,"exFAT format progress",ctx); disk_test_settle();
+    assert(exfat_ui_formats==1 && du_dialog_id(u)==219 && strstr(u->dialog.text,"Format complete") &&
+           strstr(u->dialog.text,"exFAT") && strstr(u->dialog.text,"131072") && strstr(u->dialog.text,"Ciuki.Stick"));
+    disk_test_frame(present,"exFAT format summary",ctx); disk_test_press(DU_KEY_ESC);
+    files_destroy(a); du_dialog_close(u); fake_assert_clean(); free(a); free(u); free(pixels); disk_test_app=NULL; disk_test_ui=NULL;
+}
 static int blank_query(int write,struct ciuki_media_format *r)
 {
     assert(!write && r->drive==4); r->filesystem=16; r->sectors=65536;

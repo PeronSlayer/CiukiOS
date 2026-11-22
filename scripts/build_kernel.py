@@ -371,6 +371,16 @@ def main() -> int:
         run(["clang", *CFLAGS, *exfat_recipe["flags"](c), *exfat_recipe["includes"](c), "-c", str(c), "-o", str(o)])
         exfat_objs.append(o)
     objs.append(exfat_recipe["combine"](run, exfat_objs, OBJ / "exfat_linux.o"))
+    # fx-usbstick round 4: exfatprogs 1.4.5 mkfs.exfat (mkfs/ and the lib/
+    # files of libexfat.a), unmodified, over fs/exfat/mkfs/port.c; one object
+    # exporting only the exfat_mkfs_* bridge (fs/exfat/exfat_mkfs_bridge.h).
+    mkfs_recipe = runpy.run_path(str(SRC / "fs/exfat/mkfs/build.py"))
+    mkfs_objs = []
+    for c in mkfs_recipe["sources"]():
+        o = OBJ / ("exfatmkfs_" + c.parent.name + "_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *mkfs_recipe["flags"](c), *mkfs_recipe["includes"](c), "-c", str(c), "-o", str(o)])
+        mkfs_objs.append(o)
+    objs.append(mkfs_recipe["combine"](run, mkfs_objs, OBJ / "exfat_mkfs.o"))
     # fx-s3virge: the X.Org S3 ViRGE DDX and the shared X server service layer
     # (drivers/video/xddx), compiled with the kernel's code-generation flags
     # into one object that exports only the driver's port interface.

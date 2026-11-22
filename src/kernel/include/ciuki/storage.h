@@ -96,6 +96,10 @@ struct storage_volume {
     /* fx-usbstick round 3: the mounted medium's identity (above), taken by
      * add_removable before publication; namespace lock. */
     struct storage_identity identity;
+    /* fx-usbstick round 4: the MBR system ID of a removable partition (0 for
+     * a GPT partition or a whole medium), set by add_removable: FORMAT keeps
+     * the FAT family it names (the table is never rewritten). */
+    uint8_t part_type;
     /* Selected crash probe only; notification after synchronous completion.
      * No callback in ordinary boot, no controller fault/recovery backdoor. */
     void (*trace)(struct storage_volume *, char action, uint64_t lba, int result);

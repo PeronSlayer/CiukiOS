@@ -59,6 +59,8 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | X.Org Riva 128 driver fragments | 0b6619fec39f | MIT | `docs/licenses/riva128-NOTICES.txt` | image |
 | Linux agpgart and DRM AGP layer | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-agpgart/NOTICE.txt` | image |
 | Linux HID core | Linux v6.12 | GPL-2.0, BSD-3-Clause | `third_party/linux-hid/NOTICE.txt` | image |
+| Linux exFAT file system driver | Linux v6.12.118 | GPL-2.0-or-later; GPL-2.0 | `third_party/linux-exfat/NOTICE.txt` | image |
+| Linux usb-storage unusual-device table | Linux v6.12 | GPL-2.0+; GPL-2.0 | `third_party/linux-usb-storage/NOTICE.txt` | image |
 | Linux DRI1 DRM modules | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-dri1-drm/NOTICE.txt` | image |
 | Linux Savage DRM | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-savage-drm/NOTICE.txt` | image |
 | Linux nouveau DRM and TTM | Linux v3.3 | MIT-style grants; GPL-2.0 | `third_party/linux-nouveau-3.3/NOTICE.txt` | image |
@@ -151,6 +153,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Lua | 5.4.8 | MIT | `sdk/LICENSE` | image |
 | Open Watcom C/C++ | 1.9 | Watcom-1.0 | `config/openwatcom.json` | build only |
 | GNU parted FAT resizer | 3.6 | GPL-3.0-or-later | `third_party/parted-fatresize/COPYING` | image |
+| exfatprogs mkfs.exfat | 1.4.5 | GPL-2.0-or-later | `third_party/exfatprogs/NOTICE.txt` | image |
 
 ## Icons
 

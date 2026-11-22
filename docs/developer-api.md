@@ -2951,6 +2951,15 @@ flags and label; the other output fields are ignored and recomputed.
 Full (flags=0) scans sectors, Quick recreates metadata without a scan.
 Both destroy files. reserved must be zero; fixed/busy/stale media refuse.
 Partitioned volumes retain their FAT family; no system files are copied.
+fx-usbstick round 4: exFAT. GET also answers for a mounted exFAT or NTFS
+USB volume. filesystem is a FAT width (12/16/32) or CIUKI_FORMAT_FS_EXFAT;
+supported_filesystems has the bit CIUKI_FORMAT_EXFAT for USB media (never
+A:/B:), and GET proposes exFAT for blank media over 32 GiB (Windows'
+default). An exFAT label is UTF-8 (at most 11 bytes here), case kept,
+without control characters or " * / : < > ? \ |; a FAT label keeps
+the FAT rules. A partitioned volume also keeps the FAT family of its
+partition's MBR type, and is offered exFAT; the partition table is
+never changed.
 
 ```c
 #define MEDIA_GET_FORMAT 0x4d1au
@@ -2959,7 +2968,16 @@ Partitioned volumes retain their FAT family; no system files are copied.
 #define CIUKI_FORMAT_FAT12 1u
 #define CIUKI_FORMAT_FAT16 2u
 #define CIUKI_FORMAT_FAT32 4u
+#define CIUKI_FORMAT_EXFAT 8u
 ```
+
+supported_filesystems bit
+
+```c
+#define CIUKI_FORMAT_FS_EXFAT 64u
+```
+
+filesystem value (not a FAT width)
 
 G29c: query-only flag for a retained medium without a mounted FAT.
 

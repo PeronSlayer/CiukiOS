@@ -1391,3 +1391,31 @@ Host evidence: `tests/host/usb/storage_linux_test.c` `same_medium`,
 `storage_test.c` mode 9, `usb_e2e_test.c` `verify_rofs` (exFAT and NTFS
 through the real mount.c). Details: `docs/validation/fx-usbstick.md`
 section 10.
+
+### Round 4 (2026-11-22): accepted verify deviations; a card out of a reader
+
+Lead decision 3 of round 3 accepts the two deviations of the round-3 verify
+from FastFAT; they are part of this contract:
+
+- After a verified UNIT ATTENTION on the same medium the block cache (this
+  medium's blocks, media generation unchanged) and every open handle are
+  kept. FastFAT flushes and purges its cache and re-verifies each open file
+  (`FatVerifyFcb`); here no file object can refer to another medium, because
+  any difference in the partition table, the boot fields, the serial or the
+  label takes the change path (retire, new mount).
+- The label comparison reads at most `IDENTITY_DIR_SECTORS` (128 single
+  sectors, 64 KiB) of the root directory, at bind and at verify; a label
+  beyond them is recorded unreadable on both sides, so the boot fields and
+  the serial decide. The bound keeps the bind within the F1-74 budget.
+
+Lead decision 4 of round 3: a card taken out of a reader that stays
+connected is a media change, not a removal of the device. The kernel keeps
+the reader's letter empty (round 2: `CIUKI_MEDIA_USB` without the
+`removable_mask` bit, the reader's generation); the desktop
+(`apps/desktop/shell.c` `desk_shell_media_update`) now plays no
+device-disconnect sound and posts no "Removed without safe removal"
+notification for such a letter, as Windows shows nothing when a card leaves
+a reader. A stick or disk pulled without Safely Remove (its letter gone)
+keeps the sound and the warning. Host evidence:
+`tests/host/desktop/media_tray_test.c` (round-4 assertions), run by
+`tests/host/desktop/test_network.py`.

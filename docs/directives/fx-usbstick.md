@@ -57,3 +57,17 @@ Round 2 committed (014d55b9f) and merged in wt/beta-img53L.
 4. Removal policy as you implemented it (FastFAT's quick-removal behaviour on hot-plug media): accepted.
 5. The Files 4,096 / file dialog 512 entry limits and the NTFS secondary-MFT index root writes get their own lanes.
 6. Suites green, report with the trial checks.
+
+## Lead decisions on round 3 (2026-11-22 13:02) — round 4 (last)
+
+Round 3 committed (1149ca17b) and merged.
+1. Windows' cluster table for FORMAT on 4 KiB disks: confirmed.
+2. exFAT formatting: add it — port exfatprogs' mkfs.exfat as a whole (same rule as the driver), the ABI addition with its
+   abi_layout rows, FORMAT /FS:EXFAT and the Format dialog's file-system list (exFAT offered for removable media and
+   volumes over 32 GB as Windows does), fsck.exfat-clean results.
+3. Keeping cache and open files after a verified UNIT ATTENTION and the 64 KiB label search: accepted (document them).
+4. A card pulled from a reader is not a surprise removal of the device: no "removed without safe removal" warning for the
+   medium of a reader (Windows shows nothing); keep the warning for a stick or disk pulled with dirty data.
+5. Suites green, report.
+6. (added 13:38) test_credits fails: third_party/linux-exfat and third_party/linux-usb-storage (and exfatprogs when you
+   add it) have no rows in docs/credits.md and apps/desktop/credits.inc: add them as fx-redsmisc did for the others.

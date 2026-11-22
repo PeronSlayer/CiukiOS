@@ -338,6 +338,12 @@ static void disk_copy_destination(struct files_app *a)
         b->value=drive==a->disk->source; b->disabled=a->media.type[drive]!=CIUKI_MEDIA_FLOPPY;
     }
 }
+/* fx-usbstick round 4: the file-system choices, exFAT after the FAT
+ * widths (bit 1<<i of supported_filesystems, CIUKI_FORMAT_EXFAT for i=3).
+ * The exFAT radio is item 12, after the dialog's existing controls. */
+#define DISK_FORMAT_FAMILIES 4u
+static const unsigned disk_format_families[DISK_FORMAT_FAMILIES]={12,16,32,CIUKI_FORMAT_FS_EXFAT};
+static unsigned disk_format_item(unsigned i) { return i<3 ? 4+i : 12; }
 static int disk_options_accept(struct du_ui *u,int button,void *ctx)
 {
     struct files_app *a=ctx; struct files_disk *w=a->disk;
@@ -350,12 +356,19 @@ static int disk_options_accept(struct du_ui *u,int button,void *ctx)
         w->selected=mask;
     } else {
         unsigned family=0;
-        static const unsigned families[]={12,16,32};
-        for (unsigned i=0;i<3;i++) if (u->dialog.items[4+i].value && !u->dialog.items[4+i].disabled) family=families[i];
+        for (unsigned i=0;i<DISK_FORMAT_FAMILIES;i++) {
+            const struct du_widget *b=&u->dialog.items[disk_format_item(i)];
+            if (b->value && !b->disabled) family=disk_format_families[i];
+        }
         if (!family) return 1;
         const char *label=u->dialog.items[8].text; size_t n=strlen(label);
         if (n>11) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("The label must be at most 11 characters.")); return 1; }
-        for (unsigned i=0;i<n;i++) if ((unsigned char)label[i]<32 || (unsigned char)label[i]>126 || strchr("*?.,;:/\\|+=<>[]\"",label[i])) {
+        /* fx-usbstick round 4: an exFAT label keeps its case and may hold
+         * any character but controls and " * / : < > ? \ | (Microsoft exFAT
+         * specification 7.3.3 and Table 35); FAT keeps the 8.3 label rules. */
+        int exfat=family==CIUKI_FORMAT_FS_EXFAT;
+        for (unsigned i=0;i<n;i++) if ((unsigned char)label[i]<32 || (!exfat && (unsigned char)label[i]>126) ||
+                                      strchr(exfat ? "\"*/:<>?\\|" : "*?.,;:/\\|+=<>[]\"",label[i])) {
             snprintf(u->dialog.text,sizeof(u->dialog.text),_("The volume label contains an invalid character.")); return 1;
         }
         w->format.filesystem=family;
@@ -406,11 +419,10 @@ static void disk_format_options(struct files_app *a)
     d->paint=disk_format_paint;
     files_size_text(size,sizeof(size),(uint64_t)w->format.sectors*512);
     snprintf(d->text,sizeof(d->text),_("Capacity: %s    File system:"),size);
-    static const unsigned families[]={12,16,32};
-    static const char *const labels[]={"FAT12","FAT16","FAT32"};
-    for (unsigned i=0;i<3;i++) {
-        struct du_widget *b=du_property_control(a->ui,4+i,DU_RADIO,620+(int)i,(struct du_rect){24+(int)i*144,73,130,24},labels[i]);
-        b->value=w->format.filesystem==families[i]; b->disabled=!(w->format.supported_filesystems & (1u<<i));
+    static const char *const labels[DISK_FORMAT_FAMILIES]={"FAT12","FAT16","FAT32","exFAT"};
+    for (unsigned i=0;i<DISK_FORMAT_FAMILIES;i++) {
+        struct du_widget *b=du_property_control(a->ui,disk_format_item(i),DU_RADIO,620+(int)i,(struct du_rect){24+(int)i*112,73,104,24},labels[i]);
+        b->value=w->format.filesystem==disk_format_families[i]; b->disabled=!(w->format.supported_filesystems & (1u<<i));
     }
     du_property_control(a->ui,7,DU_LABEL,0,(struct du_rect){24,111,105,24},_("Volume &label:"));
     du_property_control(a->ui,8,DU_EDIT,628,(struct du_rect){132,110,230,24},w->format.label);
@@ -583,7 +595,7 @@ static void disk_service(struct files_app *a)
         else if (!error && w->mode==DISK_COPY_WRITE) du_message(a->ui,D_DISK_SUMMARY,_("Copy Disk"),_("Disk copied and verified successfully."),DU_DLG_ICON_INFO,NULL,0,0,0);
         else if (!error && w->mode==DISK_CLEAN_SCAN) disk_cleanup_options(a);
         else if (!error && w->mode==DISK_FORMAT_QUERY) {
-            if (!w->format.supported_filesystems) error_box(a,_("Format"),_("No FAT format fits this disk:"),-EINVAL);
+            if (!w->format.supported_filesystems) error_box(a,_("Format"),_("No FAT or exFAT format fits this disk:"),-EINVAL);
             else disk_format_options(a);
         }
         else if (!error && w->mode==DISK_SPACE_QUERY) {
@@ -598,6 +610,9 @@ static void disk_service(struct files_app *a)
                     view.items,(unsigned long long)view.bytes,view.skipped,view.errors,first);
             }
             else if (error==-ECANCELED) snprintf(text,sizeof(text),_("Format cancelled.\nCheck drive %c: before using it."),'A'+w->drive);
+            else if (w->format.filesystem==CIUKI_FORMAT_FS_EXFAT)
+                snprintf(text,sizeof(text),_("%s\nDrive %c:    exFAT\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s"),_("Format complete."),
+                         'A'+w->drive,(unsigned long long)w->format.sectors*512,w->format.cluster_bytes,w->format.label);
             else snprintf(text,sizeof(text),_("%s\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s%s"),w->system_only ? _("System files copied and boot sector verified.") : _("Format complete."),'A'+w->drive,w->format.filesystem,(unsigned long long)w->format.sectors*512,w->format.cluster_bytes,w->format.label,w->system_files && !w->system_only ? _("\nCiukiDOS system files and bootstrap installed.") : "");
             du_message(a->ui,D_DISK_SUMMARY,w->mode==DISK_CLEAN_RUN ? _("Disk Cleanup") : _("Format"),text,view.errors ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO,NULL,0,0,0);
             if (a->worker) { a->drive_labels[w->drive].valid=0; scan_submit(a,SCAN_REFRESH,NULL,0); }

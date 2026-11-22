@@ -2348,6 +2348,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_FORMAT_FAT12", CIUKI_FORMAT_FAT12, 1u},
     {"constant.CIUKI_FORMAT_FAT16", CIUKI_FORMAT_FAT16, 2u},
     {"constant.CIUKI_FORMAT_FAT32", CIUKI_FORMAT_FAT32, 4u},
+    {"constant.CIUKI_FORMAT_EXFAT", CIUKI_FORMAT_EXFAT, 8u},
+    {"constant.CIUKI_FORMAT_FS_EXFAT", CIUKI_FORMAT_FS_EXFAT, 64u},
     {"sizeof.ciuki_media_format", sizeof(struct ciuki_media_format), 52u},
     {"alignof.ciuki_media_format", _Alignof(struct ciuki_media_format), 4u},
     {"offsetof.ciuki_media_format.version", __builtin_offsetof(struct ciuki_media_format, version), 0u},

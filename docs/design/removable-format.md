@@ -158,3 +158,74 @@ disk formatted FAT32, a mkfs.fat -S 4096 superfloppy formatted FAT12
 FAT16 (BPB_HiddSec 256, the table unchanged); only whole 4 KiB blocks
 written; remounted by fat.c; `fsck.fat -n` clean and the files written
 through the VFS read back by mtools.
+
+## fx-usbstick round 4: exFAT (2026-11-22)
+
+Lead decision 2 of round 3: FORMAT offers exFAT, made by exfatprogs'
+mkfs.exfat ported whole (`third_party/exfatprogs`, version 1.4.5, the
+newest release; port notes in its `README.md`), with the ABI addition,
+`FORMAT /FS:EXFAT` and the Format dialog's file-system list.
+
+Sources: Microsoft "exFAT file system specification" (learn.microsoft.com,
+read 2026-11-22): section 3 and Table 2 (Main Boot Sector at sector 0,
+Backup Boot region at sectors 12-23), 3.1.4 PartitionOffset ("the
+media-relative sector offset of the partition"), 3.1.11
+VolumeSerialNumber ("Implementations should generate the serial number by
+combining the date and time of formatting"), 3.1.18 PercentInUse (FFh: not
+available), 7.3.3 VolumeLabel (the invalid characters of FileName, 7.7.3,
+Table 35: 0000h-001Fh and `" * / : < > ? \ |`); Microsoft KB 140365
+"Default cluster size for NTFS, FAT, and exFAT" (exFAT from 7 MB: 4 KB to
+256 MB, 32 KB to 32 GB, 128 KB above, the table exfatprogs'
+`exfat_set_default_cluster_size` implements); exfatprogs 1.4.5 `mkfs/mkfs.c`
+and `lib/libexfat.c` (`exfat_get_blk_dev_info` reads the partition start
+from sysfs and aligns the FAT and the cluster heap to 1 MiB of the disk;
+`-P none` writes no partition table; NEWS 1.4.4: PercentInUse FFh).
+
+- ABI (`abi.h`, `tests/host/abi_layout_test.c`): `CIUKI_FORMAT_EXFAT` (8,
+  the `supported_filesystems` bit after the FAT widths) and
+  `CIUKI_FORMAT_FS_EXFAT` (64, the `filesystem` value; not a FAT width). No
+  record changes, no new devctl.
+- Offered (`storage_format_removable`): every USB volume of 7 MB to 2 TiB
+  (Windows' exFAT table; the ABI counts 512-byte sectors in 32 bits), never
+  A:/B:, when the kernel has both the mkfs port and the exFAT driver. A
+  partitioned volume keeps its FAT family as before; an exFAT or NTFS volume
+  in an MBR partition is offered its system ID's FAT family (0Bh/0Ch FAT32,
+  0Eh/06h/04h FAT16, 01h FAT12; none for 07h or GPT) beside exFAT. GET of
+  blank media proposes exFAT above 32 GiB (Windows' default for large
+  removable media) and FAT32 otherwise; a mounted exFAT volume reports
+  `CIUKI_FORMAT_FS_EXFAT`, its cluster size (from the boot sector the
+  identity recorded) and its UTF-8 label cut at a character boundary.
+  FAT32 stays offered above 32 GiB as before (Windows 98's FORMAT
+  creates such volumes; Windows 2000 and later refuse to).
+- Label: UTF-8 of at most 11 bytes in the ABI's 12-byte field, case kept,
+  no control characters and none of `" * / : < > ? \ |` (checked before
+  anything is detached; mkfs.exfat converts it to UTF-16 itself).
+- Run (`format_exfat`): the surface read of a full FORMAT first (as for
+  FAT on USB media), then mkfs.exfat over the volume's partition view
+  (logical sectors of the disk's block size; partial sectors
+  read-modified-written), with FORMAT's date-and-time serial (`-i`,
+  `storage_format_serial`). Logical sectors 0 and 12 are zeroed first and
+  the two boot sectors mkfs.exfat writes are held; on success the backup is
+  written and the main boot sector published last (`format_publish_boot`);
+  on failure or cancellation both stay zero. The partition table is never
+  written. The volume is then mounted through the exFAT driver
+  (`format_attach_ro`), its identity taken for later verifies; a cancelled
+  surface read remounts the old volume (FAT, exFAT or NTFS) unchanged.
+- One exFAT FORMAT at a time (mkfs.exfat keeps global state; VFS_IO gives
+  the namespace up): a second one is refused with EBUSY before its volume is
+  detached.
+- Binding: an MBR partition with a FAT system ID whose boot sector is exFAT
+  or NTFS (mkfs.exfat on Linux leaves the type; so does CiukiOS FORMAT) is
+  mounted by its boot sector, as Windows' file system recognizers and Linux
+  do; the failed FAT mount already read that sector, so a FAT stick's bind
+  reads nothing more.
+
+Host evidence: `tests/host/fs/exfat/run.sh mkfs-*` (the port: images
+byte-identical to the host's mkfs.exfat apart from the serial and
+PercentInUse, 8 MiB to 64 GiB, 4 KiB sectors, partitions at 1 MiB and at
+sector 63, labels, write/flush/allocation failures without leaks, a fresh
+state per run, a write through the Linux exFAT port, `fsck.exfat -n`
+clean), `tests/host/fs/format_exfat_run.sh` (FORMAT end to end through
+mount.c, in the `format` group of `scripts/test/host_fs_tests.sh`), the
+terminal (`terminal_native_test.c`) and Files (`disk_ui_scenario.h`
+`exfat_ui_scenario`) tests.

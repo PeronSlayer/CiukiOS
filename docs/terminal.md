@@ -132,6 +132,9 @@ files and hidden files; it repairs nothing (`/F` is refused; ScanDisk does the
 repairs). `IPCONFIG [/ALL]` shows the adapter, link state and IPv4 address. `FORMAT`
 uses G29's generation-checked removable-media formatter: `FORMAT A: /Q /FS:FAT12 /V:DISK YES`.
 Without `/Q`, a full format checks the surface (floppy FORMAT TRACK included).
+`/FS:EXFAT` (fx-usbstick round 4) formats a USB volume exFAT with the ported
+exfatprogs 1.4.5 mkfs.exfat, e.g. `FORMAT E: /Q /FS:EXFAT /V:Stick YES`; an
+exFAT label keeps its case.
 Omit `YES` to query capacity and see the warning without writing. Formatting
 inside a pipeline/output capture is refused. The boot/fixed volume and unsupported
 switches are refused. `PING` uses G26's raw ICMP controller (shared with TRACERT),

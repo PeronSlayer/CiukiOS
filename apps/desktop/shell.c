@@ -2453,6 +2453,13 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
         unsigned removed = d->sh.media.removable_mask & ~state->removable_mask;
         for (unsigned i = 3; i < 26; i++) if ((state->removable_mask & d->sh.media.removable_mask & (1u<<i)) &&
             state->generation[i] != d->sh.media.generation[i]) { added |= 1u<<i; removed |= 1u<<i; }
+        /* fx-usbstick round 4: a card taken out of a reader that stays
+         * connected (its letter is now the reader's empty one) is a media
+         * change, not a removal of the device: Windows plays no device
+         * sound and shows no "removed without safe removal" warning. A
+         * stick or disk pulled with its letter keeps both. */
+        for (unsigned i = 3; i < 26; i++)
+            if ((removed & (1u<<i)) && !(added & (1u<<i)) && desk_media_empty_reader(state,i)) removed &= ~(1u<<i);
         if (removed) desk_sound(d,SOUND_DEVICE_DISCONNECT);
         if (added) desk_sound(d,SOUND_DEVICE_CONNECT);
         if (added || removed) {

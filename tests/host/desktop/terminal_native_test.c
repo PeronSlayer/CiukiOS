@@ -135,6 +135,16 @@ static void pump(void *arg)
         step++;
     } else if(action==LINE_EOF && step==1 && strstr(app.capture ? app.capture : output,"echo:ac\n")) { eof_key();step++; }
 }
+static int exfat_writes;
+/* fx-usbstick round 4: E:, a 64 GiB USB stick offered FAT32 and exFAT. */
+static int format_usb(void *ctx,int write,struct ciuki_media_format *f)
+{
+    (void)ctx;assert(f->drive==4);
+    if(!write) { queries++;f->generation=77;f->sectors=134217728u;f->filesystem=CIUKI_FORMAT_FS_EXFAT;
+        f->supported_filesystems=CIUKI_FORMAT_FAT32|CIUKI_FORMAT_EXFAT;strcpy(f->label,"OLD"); }
+    else { exfat_writes++;assert(f->generation==77 && f->flags==CIUKI_FORMAT_QUICK && !strcmp(f->label,"Stick"));f->cluster_bytes=131072; }
+    return 0;
+}
 static int format(void *ctx,int write,struct ciuki_media_format *f)
 {
     (void)ctx;assert(f->drive==0);if(format_error)return format_error;
@@ -332,6 +342,14 @@ static void formats(void)
     args[1]="C:";assert(term_format_command(&app,5,args)==-EINVAL && writes==1);args[1]="A:";
     args[2]="/S";assert(term_format_command(&app,5,args)==-EINVAL);args[2]="/Q";
     format_error=-EAGAIN;assert(term_format_command(&app,5,args)==-EAGAIN && writes==1);format_error=0;
+    /* /FS:EXFAT on a USB stick; /FS:EXFAT where only FAT is offered is refused. */
+    app.host.format=format_usb;char *usb[]={"FORMAT","E:","/Q","/fs:exfat","/V:Stick","YES"};
+    clear();assert(term_format_command(&app,6,usb)==-ECANCELED && !exfat_writes && strstr(output,"68719476736 bytes  exFAT"));
+    app.capture=NULL;assert(!term_format_command(&app,6,usb) && exfat_writes==1);
+    usb[3]="/FS:FAT16";assert(term_format_command(&app,6,usb)==-EINVAL && exfat_writes==1);
+    usb[3]="/FS:EXFAT32";assert(term_format_command(&app,6,usb)==-EINVAL);
+    app.host.format=format;char *floppy[]={"FORMAT","A:","/Q","/FS:EXFAT","/V:TEST","YES"};
+    assert(term_format_command(&app,6,floppy)==-EINVAL && writes==1);
 }
 static void registry(const char *scratch)
 {
