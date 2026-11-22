@@ -1975,9 +1975,9 @@ static int game_raise(void *opaque, struct w32_exception *r, struct w32_context 
 /* fx-inst-msi: a whole TEB (struct w32_teb, at most two pages): its
  * CoreDebug buffers lie past the first page (offset 0x1018), and a Wine DLL's
  * ERR/FIXME debugstr on a worker thread (MSI's script custom action thread)
- * faulted in __wine_dbg_strdup with a one-page TEB. */
-#define H1_TEB_BYTES 8192u
-_Static_assert(sizeof(struct w32_teb) <= H1_TEB_BYTES, "H1 thread TEB");
+ * faulted in __wine_dbg_strdup with a one-page TEB. The size is the
+ * kernel's own TEB mapping (abi.h CIUKI_W32_TEB_SIZE), as for every thread. */
+_Static_assert(sizeof(struct w32_teb) <= CIUKI_W32_TEB_SIZE, "H1 thread TEB");
 struct game_thread {
     volatile uint32_t state;   /* 0 free, 1 suspended, 2 running, 3 exited */
     volatile uint32_t suspend;
@@ -2135,19 +2135,19 @@ static int create_thread(struct ciuki_w32_thread *a) {
     struct game_thread *t = &threads[i];
     if (t->state == 3) { /* reuse an exited thread's slot */
         host.services.free(&host, t->stack, t->stack_bytes);
-        host.services.free(&host, t->teb, H1_TEB_BYTES);
+        host.services.free(&host, t->teb, CIUKI_W32_TEB_SIZE);
     }
     uint32_t bytes = a->stack_bytes > (1u << 20) ? (a->stack_bytes + 65535) & ~65535u : 1u << 20;
     w32_fill(t, 0, sizeof(*t));
     t->stack = host.services.alloc(&host, bytes);
     /* fx-inst-engines: a whole CiukiOS TEB (CIUKI_W32_TEB_SIZE, as the kernel maps it). The private extension
      * of struct w32_teb lies past 0x1000 (after the NT TEB); 4096 bytes left it outside the allocation. */
-    t->teb = host.services.alloc(&host, H1_TEB_BYTES);
+    t->teb = host.services.alloc(&host, CIUKI_W32_TEB_SIZE);
     if (!t->stack || !t->teb) return (int)0xC0000017u; /* STATUS_NO_MEMORY */
     t->stack_bytes = bytes; t->entry = a->entry; t->argument = a->argument; t->suspend = 1; t->state = 1;
     worker_count[t - threads] = 0; worker_marked[t - threads] = 0; worker_quit[t - threads] = 0; /* a reused slot starts with an empty queue */
     struct w32_teb *teb = t->teb;
-    w32_fill(teb, 0, H1_TEB_BYTES);
+    w32_fill(teb, 0, CIUKI_W32_TEB_SIZE);
     teb->Tib.ExceptionList = (void *)~(uintptr_t)0;
     teb->Tib.StackBase = t->stack + bytes;
     teb->Tib.StackLimit = t->stack;

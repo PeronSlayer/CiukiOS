@@ -91,17 +91,24 @@ def build(name, patches, sanitizer='undefined'):
     return binary
 
 
+# fx-dlgdir's 0039 (initial destination paths, uncreated paths, drive labels) is held out of the image
+# recipe (58b59fd2c) until config/wine-upper.json is re-recorded and comdlg32 requalified; as 0023 was
+# while deferred (cd77b8030), it is applied here on top of the recipe so its behaviour stays tested.
+HELD = ('0039-comdlg32-destination-browse.patch',)
+RECIPE = tuple(wu.PATCHES) + tuple(p for p in HELD if p not in wu.PATCHES)
+
+
 @unittest.skipUnless(wu.ARCHIVE.exists(), 'pinned Wine 10.0 archive absent: ' + str(wu.ARCHIVE))
 class FolderTreeTests(unittest.TestCase):
     def test_recipe_draws_the_windows_folder_tree(self):
         self.assertIn('0023-comdlg32-fd31-folder-tree.patch', wu.PATCHES)
-        result = subprocess.run([build('recipe', wu.PATCHES)], capture_output=True, text=True, timeout=60)
+        result = subprocess.run([build('recipe', RECIPE)], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS fd31 folder tree', result.stdout)
         self.assertIn('PASS fd31 destination:', result.stdout)
 
     def test_destination_address_and_leak_sanitizers(self):
-        result = subprocess.run([build('recipe-asan', wu.PATCHES, 'address,undefined')],
+        result = subprocess.run([build('recipe-asan', RECIPE, 'address,undefined')],
                                 capture_output=True, text=True, timeout=60)
         self.assertIn('PASS fd31 destination:', result.stdout, result.stdout + result.stderr)
         self.assertNotIn('FD31 CHECK', result.stdout)

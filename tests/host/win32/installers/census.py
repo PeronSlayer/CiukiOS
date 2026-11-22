@@ -118,7 +118,12 @@ FAMILIES = {
 # NSIS 2.46 (Modern UI 2): Welcome, Licence, Components, Directory (Enter each), then install and the Finish
 # page, whose two checked boxes would start the installed program and a viewer: Space unchecks the focused one,
 # Tab moves, Enter presses Finish. (fx-inst-engines round 1)
-ANSWERS = {'nsis-2': '...._~_.', 'nsis-20': '...._.', 'nsis-3': '...._~_.', 'inno-2': '.Y...._.', 'inno-3': '.NA_NNNNI_F',
+# fx-redswin32: NSIS 2.46's own script (Examples/makensis.nsi: MUI_FINISHPAGE_RUN "$INSTDIR\NSIS.exe",
+# MUI_FINISHPAGE_SHOWREADME ... ShowReleaseNotes) and MUI2 Pages/Finish.nsh check both boxes and focus "Run NSIS";
+# Tab stays inside the DS_CONTROL page (WS_EX_CONTROLPARENT, Wine 10.0 dialog.c) and reaches "Show release notes".
+# '...._~_.' therefore unchecked both and nothing was started, while the completion test counts the program
+# "Run NSIS" starts (`product`): Tab to the release notes, Space unchecks them, Enter keeps "Run NSIS" checked.
+ANSWERS = {'nsis-2': '....~_.','nsis-20': '...._.', 'nsis-3': '...._~_.', 'inno-2': '.Y...._.', 'inno-3': '.NA_NNNNI_F',
            'inno-4': '.NA_NNNNIIFFF', 'inno-5': '.NA_NNNNIIFFF', 'winzipse-ut': 'NNNIFF', 'blizzard-sc': 'A.N!!!',
            # fx-gap61 G7: the IExpress extractor's licence page holds a read-only multiline edit with the focus, which keeps
            # Enter on Windows too: the user accepts with the "Yes" button (&Yes)
