@@ -28,6 +28,11 @@ int wsprintfA(char *out,const char *format,...)
 {va_list a;va_start(a,format);int n=vsnprintf(out,240,format,a);va_end(a);return n;}
 void w32_diag(const char *event,const char *module,const char *symbol)
 {(void)event;(void)module;(void)symbol;}
+/* fx-hlplay-gl: ldr_exports.c w32_ldr_bind installs w32_delay_import. This
+ * fixture never delay-loads, so the production sdk/win32/ntdll/delay_import.c
+ * (which needs the loader's module table) is not linked; as process_exit_test.c. */
+void *w32_delay_import(struct w32_loader *l,const char *module,const char *symbol)
+{(void)l;(void)module;(void)symbol;assert(0);return 0;}
 DWORD W32API GetCurrentThreadId(void){return 1;}
 DWORD W32API GetCurrentProcessId(void){return 1;}
 DWORD W32API GetTickCount(void){assert(0);return 0;}

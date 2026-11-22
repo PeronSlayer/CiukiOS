@@ -470,3 +470,17 @@ void gl_savage_end(unsigned w,unsigned h,unsigned frame,unsigned gpu_draws,uint6
 }
 
 #endif /* family engine selection */
+
+#if defined(GL_KERNEL_FAMILY_TDFX) || defined(GL_KERNEL_FAMILY_I810) || defined(GL_KERNEL_FAMILY_I830) || \
+    defined(GL_KERNEL_FAMILY_RAGE128) || defined(GL_KERNEL_FAMILY_MATROX) || defined(GL_KERNEL_FAMILY_MACH64) || \
+    defined(GL_KERNEL_FAMILY_VMWARE) || defined(GL_KERNEL_FAMILY_SIS300) || defined(GL_KERNEL_FAMILY_UNICHROME)
+/* fx-glwindow: kernel_replay.c (linked for every family) swaps into a window
+ * region through the Savage owner, the only render3d backend with a
+ * present_window (s3savage/savage3d_owner.c); only the Savage binary runs
+ * --kernel-transport. These family models fail explicitly if selected, as
+ * the Savage-only entry points above do. */
+#include <assert.h>
+void gl_kernel_window(unsigned handle,int x) { (void)handle; (void)x; assert(0); }
+uint32_t gl_kernel_window_pixel(unsigned x,unsigned y) { (void)x; (void)y; assert(0); return 0; }
+void gl_kernel_window_fill(uint32_t value) { (void)value; assert(0); }
+#endif
