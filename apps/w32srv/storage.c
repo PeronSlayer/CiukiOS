@@ -173,6 +173,27 @@ uint32_t wr_commit(struct wr_server *s,unsigned h)
     if(!ok){s->io.log(s->io.opaque,"[win32] registry commit-failed");return 1016;}
     v->sequence++;v->slot=slot;v->dirty=0;return 0;
 }
+/* fx-w32fix round 3 (lead decision 2): the hive as a committed slot record,
+ * from memory, for a Registry Checker backup taken without the disk (Windows
+ * saves a loaded hive from the registry's memory, RegSaveKey; Windows 98's
+ * Registry Checker copies the hive files into its CAB). A clean hive's image
+ * is its committed record (same sequence and slot); a dirty one's is the
+ * record its next commit would write (sequence+1, the other slot), so a
+ * restore of it loads exactly what clients saw when it was taken. */
+int wr_hive_image(struct wr_server *s,unsigned h,uint8_t **image,size_t *bytes,unsigned *slot)
+{
+    *image=NULL;*bytes=0;*slot=0;
+    struct wr_hive *v=WR_PERSISTENT(h)?wr_hive_at(s,h):NULL;
+    if(!v||v->sequence>=UINT64_MAX-1)return -1;
+    if(!v->dirty&&!v->sequence)return 0;   /* never committed, unchanged: no slot file exists */
+    size_t n;uint8_t *b=serialise(s,h,&n);if(!b)return -1;
+    if(!v->dirty){   /* serialise numbered the next commit; a clean hive is its current record */
+        put32(b+12,(uint32_t)v->sequence);put32(b+16,(uint32_t)(v->sequence>>32));put32(b+28,wr_crc(b,28));
+        *slot=v->slot;
+    }else *slot=v->sequence ? 1-v->slot : 0;
+    put32(b+32,COMMITTED);
+    *image=b;*bytes=n;return 1;
+}
 int wr_load_hive(struct wr_server *s,unsigned h)
 {
     {

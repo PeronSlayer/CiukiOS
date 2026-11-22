@@ -781,6 +781,55 @@ static void w32fix_commit_cases(void)
     memset(hive_files,0,sizeof(hive_files));
     puts("fx-w32fix round 2 broker: no commit when a link closes, a logged-on user's hive kept loaded for the session and committed by the lazy flush, unloaded at logoff PASS");
 }
+/* fx-w32fix round 3 (lead decision 1): the broker's hive commits wait while
+ * requests flow, as w32srv's directory checkpoint does: an installer that
+ * writes its HKCU key every second with a native read between (Half-Life's
+ * 315 requests on one link, 13.8 s of service time) pays one commit per
+ * WR_DIRECTORY_CAP instead of one every 2 s, and the rest is committed
+ * WR_DIRECTORY_QUIET after its last request. Native requests count as
+ * activity too (rb_exchange marks request_at). */
+static void w32fix_flow_cases(void)
+{
+    struct rb_identity saved=f.peer[0];
+    f.peer[0]=(struct rb_identity){.uid=1000,.session=1,.interactive=1,.process_generation=1,.machine_sid={1,2,3},.volume=42,.account_generation=1,.groups={545},.group_count=1};
+    strcpy(f.peer[0].profile,"/Windows/Profiles/u000003e8");strcpy(f.peer[0].name,"Alice");
+    struct wr_server s;struct wr_io io={NULL,hive_read,hive_write,hive_patch,hive_sync,hive_log};assert(wr_init_secure(&s,&io,0));
+    struct rb_authority a=authority();struct rb_storage storage={.context=&f,.read=storage_read,.write=storage_write};
+    assert(!rb_init(&broker,&a,&storage,&s));
+    assert(!rb_tick(&broker,1000));
+    unsigned link;assert(!rb_connect(&broker,1,&link));
+    struct w32r_reply r=w32_call(link,W32R_CREATE,W32R_HKCU,"Software\\Valve\\Half-Life",0xf003f,NULL,0);assert(!r.error);uint32_t key=r.key;
+    assert(!rb_flush(&broker)&&!s.hive[1].dirty);
+    uint8_t native[32]={0},out[64];size_t used=0;rb_put32(native,1);rb_put32(native+4,RB_SYSTEM);
+    unsigned base=hive_writes,commits=0,old_rule=0;uint64_t dirty_from=0,old_from=0,last=0;
+    for(uint64_t now=2000;now<=26000;now+=500){
+        unsigned before=hive_writes;assert(!rb_tick(&broker,now));
+        if(hive_writes!=before){
+            assert(hive_writes==before+1&&!s.hive[1].dirty&&dirty_from&&now-dirty_from==WR_DIRECTORY_CAP);
+            commits++;dirty_from=0;
+        }
+        if(now%1000){assert(!rb_exchange(&broker,link,RB_NATIVE_READ,native,32,out,sizeof(out),&used));}   /* a native read holds it off too */
+        else{
+            char data[24];snprintf(data,sizeof(data),"%llu",(unsigned long long)now);
+            r=w32_call(link,W32R_SET,key,"",0,data,(uint32_t)strlen(data)+1);assert(!r.error&&s.hive[1].dirty);
+            if(!dirty_from)dirty_from=now;
+            if(!old_from)old_from=now;
+        }
+        if(old_from&&now-old_from>=2000){old_rule++;old_from=0;}   /* the former rule: 2000 ms after the first change */
+        last=now;
+    }
+    assert(commits==2&&hive_writes==base+2&&s.hive[1].dirty);
+    assert(wr_hive_deadline(&s)==last+WR_DIRECTORY_QUIET);
+    assert(!rb_tick(&broker,last+WR_DIRECTORY_QUIET-1)&&hive_writes==base+2&&s.hive[1].dirty);
+    assert(!rb_tick(&broker,last+WR_DIRECTORY_QUIET)&&hive_writes==base+3&&!s.hive[1].dirty);
+    assert(old_rule>=4*commits);
+    printf("fx-w32fix round 3 broker hive flow: a Win32 write a second and a native read between for 24 s -> %u commits "
+           "(the former 2000 ms rule: %u), then one %u ms after the last request; cap %u ms PASS\n",commits,old_rule,WR_DIRECTORY_QUIET,WR_DIRECTORY_CAP);
+    rb_disconnect(&broker,link);rb_destroy(&broker);wr_destroy(&s);
+    for(unsigned i=0;i<HIVE_FILES;i++)free(hive_files[i].bytes);
+    memset(hive_files,0,sizeof(hive_files));
+    f.peer[0]=saved;
+}
 /* fx-gamesquit round 2 (lead decision 2): the link is the token. With the
  * production authority's live check the caller's identity is checked when
  * the link opens (inspect: in production a QUERY_PEER pair and an ACCOUNTS
@@ -936,7 +985,7 @@ int main(void){
     (void)a;(void)s;w32fix_commit_cases();return 0;
 #endif
     assert(!rb_init(&broker,&a,&s,NULL));native_cases();win32_cases();rb_destroy(&broker);native_profile_cases();remote_session_cases();stash_delete_cases();admin_load_cases();
-    w32fix_commit_cases();token_cases();restart_cases();
+    w32fix_commit_cases();w32fix_flow_cases();token_cases();restart_cases();
     free(f.user_file);
     for(unsigned i=0;i<2;i++)free(f.roots[i]);for(unsigned i=0;i<3;i++)assert(!f.refs[i]);
     puts("H07 broker production: PASS");return 0;

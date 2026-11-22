@@ -3,10 +3,12 @@
 #include "recent.h"
 #include "../desktop/profile.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* fx-layout L5: a native session keeps the list in its Recent folder
  * (contract folder 24, <profile>/Recent), created on first use; a layout-0
@@ -95,6 +97,41 @@ int du_recent_load(struct du_recent *r)
     free(text);
     return err;
 }
+/* fx-w32fix round 3 (lead decision 4): the list is rewritten for every
+ * document a program opens or saves, so it is overwritten in place, never
+ * truncated: on CiukiOS FAT an O_TRUNC of a non-empty file publishes its
+ * entry, the released chain and FSInfo behind device barriers (3-6 device
+ * flushes, docs/validation/fx-w32fix.md section 2), while an in-place
+ * overwrite or an append costs none. A shorter list leaves the rest of the
+ * file as blank lines, which du_recent_parse skips, so the file only grows
+ * to its longest list (DU_RECENT_MAX paths, below TEXT_CAP). Its crash rule
+ * is a cache's: every line is validated, so a torn rewrite can only lose
+ * entries, never stop a reader. */
+static int write_all(int fd, const char *p, size_t n)
+{
+    while (n) {
+        ssize_t k = write(fd, p, n);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) return k < 0 ? -errno : -EIO;
+        p += k; n -= (size_t)k;
+    }
+    return 0;
+}
+static int overwrite(const char *path, const char *text, size_t n)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+    if (fd < 0) return -errno;
+    struct stat st;
+    size_t old = !fstat(fd, &st) && st.st_size > 0 ? (size_t)st.st_size : 0;
+    int err = write_all(fd, text, n);
+    char pad[256]; memset(pad, '\n', sizeof(pad));
+    for (size_t at = n; !err && at < old;) {
+        size_t k = old - at < sizeof(pad) ? old - at : sizeof(pad);
+        err = write_all(fd, pad, k); at += k;
+    }
+    if (close(fd) && !err) err = -errno;
+    return err;
+}
 static int store(const struct du_recent *r)
 {
     char path[DU_RECENT_PATH + 32];
@@ -102,14 +139,12 @@ static int store(const struct du_recent *r)
     char *text = malloc(TEXT_CAP);
     if (!text) return -ENOMEM;
     size_t n = du_recent_format(r, text, TEXT_CAP);
-    FILE *f = fopen(path, "wb");
-    if (!f && errno == ENOENT && profile_native(profile_root_path())) {
+    int err = overwrite(path, text, n);
+    if (err == -ENOENT && profile_native(profile_root_path())) {
         /* The native Recent folder of a new or migrated profile. */
         char *slash = strrchr(path, '/');
-        if (slash) { *slash = 0; (void)mkdir(path, 0700); *slash = '/'; f = fopen(path, "wb"); }
+        if (slash) { *slash = 0; (void)mkdir(path, 0700); *slash = '/'; err = overwrite(path, text, n); }
     }
-    int err = f ? 0 : -errno;
-    if (f) { err = fwrite(text, 1, n, f) == n ? 0 : -EIO; if (fclose(f) && !err) err = -EIO; }
     free(text);
     return err;
 }

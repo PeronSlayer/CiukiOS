@@ -91,7 +91,9 @@ int main(void)
         /* fx-acceptwake: no 20 ms accept poll. New links end the wait through
          * the listening descriptor (server.c); the wait lasts until the
          * earliest own timer: a stream deadline, the lazy commit (2000 ms
-         * dirty), the quarantine retry; with none, only readiness ends it. */
+         * dirty; fx-w32fix round 3: later while requests flow, at most 10 s),
+         * the quarantine retry, a running backup job (RB_JOB_POLL_MS); with
+         * none, only readiness ends it. */
         uint64_t now=acct_sys_monotonic_ms();
         unsigned wait=rb_server_wait_ms(&server,now,commit_retry);
         if(!quarantined){uint64_t left=retry>now?retry-now:0;if(left<wait)wait=(unsigned)left;}
@@ -116,6 +118,7 @@ int main(void)
             server.broker.recovery=recovery_ready?&recovery:NULL; /* fx-bc-st2 */
         }
     }
+    rb_checker_join(&checker); /* fx-w32fix round 3: a backup being written is finished, not cut */
     if(recovery_ready)rb_recovery_destroy(&recovery); /* fx-bc-st2: joins a running capture */
     rb_server_destroy(&server);wr_destroy(&registry);rb_account_close();return 0;
 }

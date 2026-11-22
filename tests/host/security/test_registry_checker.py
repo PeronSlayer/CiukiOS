@@ -27,7 +27,7 @@ class RegistryCheckerTests(unittest.TestCase):
         program = out / 'checker'
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-macro-redefined',
                         '-DCIUKI_REG_TRANSPORT_FAKE', '-DRC_REMOTE_TEST', '-Wno-misleading-indentation',
-                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-pthread',
                         '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=env)
         with tempfile.TemporaryDirectory(prefix='drive-', dir=out) as drive:

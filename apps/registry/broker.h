@@ -60,6 +60,7 @@ struct rb_storage {
     int (*users)(void *,const struct rb_identity *,char **,size_t *);
     int (*profile)(void *,const struct rb_identity *);
 };
+#define RB_PARKED_MAX 72u   /* the longest Registry Checker request: BACKUP, 32 + RC_COMMENT */
 struct rb_link {
     uintptr_t retained;
     uint32_t id, root, total, received;
@@ -72,6 +73,14 @@ struct rb_link {
     uint64_t snapshot_token;
     struct rb_identity snapshot_identity;
     struct rb_identity identity;
+    /* fx-w32fix round 3 (lead decision 2): a Registry Checker request that
+     * waits for the backup job (rb_exchange answered -EINPROGRESS): parked 2
+     * is the job's own request, 1 one queued behind it (it touches the
+     * backup directory); a copy of the request for its replay (rb_resume). */
+    unsigned parked, parked_op;
+    uint32_t parked_bytes;
+    uint64_t parked_order;
+    uint8_t parked_in[RB_PARKED_MAX];
 };
 struct rb_checker;
 struct rb_recovery;
@@ -90,6 +99,10 @@ struct rb_broker {
     struct rb_checker *checker;
     /* fx-bc-st2: System Recovery capture (recovery.h); NULL refuses it. */
     struct rb_recovery *recovery;
+    /* fx-w32fix round 3: the link (slot+1) whose request started the backup
+     * job, 0 when none or when it left; the order of parked requests. */
+    unsigned job_link;
+    uint64_t park_order;
 };
 void rb_storage_posix(struct rb_storage *);
 int rb_init(struct rb_broker *,const struct rb_authority *,const struct rb_storage *,struct wr_server *);
@@ -97,12 +110,31 @@ void rb_destroy(struct rb_broker *);
 int rb_connect(struct rb_broker *,uintptr_t retained,unsigned *slot);
 void rb_disconnect(struct rb_broker *,unsigned slot);
 int rb_exchange(struct rb_broker *,unsigned slot,unsigned op,const void *,size_t,void *,size_t,size_t *);
+/* fx-w32fix round 3 (lead decision 2): a Registry Checker backup is written
+ * by a worker (checker.h rb_checker_begin), so the broker keeps serving every
+ * other link while it runs. rb_exchange answers -EINPROGRESS for the backup
+ * request and for each LIST/BACKUP/DAILY/RESTORE/FIX that arrives while the
+ * job runs (they use the backup directory; STATUS is answered at once): the
+ * request is parked on its link, and no other request of that link may come
+ * before its answer. rb_parked_next names the link whose parked request can
+ * proceed now (the finished job's requester first, then the oldest queued
+ * one; it drops the reply of a job whose requester left), -1 when none;
+ * rb_resume gives that request's answer (-EINPROGRESS again when it started
+ * the next job). rb_parked_waiting: 1 while a job runs or a request is
+ * parked (the service loop then polls, RB_JOB_POLL_MS). */
+int rb_parked_next(struct rb_broker *);
+int rb_resume(struct rb_broker *,unsigned slot,void *,size_t,size_t *);
+int rb_parked_waiting(const struct rb_broker *);
 /* fx-acc4: Win32 requests leave the hives dirty; rb_tick commits a hive
  * dirty for 2000 ms (the service loop calls it every pass), rb_flush commits
  * now (orderly stop). 0 or the wr_commit error; tick is a no-op when
  * faulted, but flush refuses a missing/faulted/busy broker.
  * fx-w32fix round 2: a closing link commits nothing (wr_exit); rb_tick then
- * unloads the user hives its commits left unused. */
+ * unloads the user hives its commits left unused.
+ * fx-w32fix round 3 (lead decision 1): every request (native, Win32,
+ * Registry Checker) marks the service busy (wr_server.request_at), and a
+ * dirty hive's commit waits until 2000 ms after the last request, at the
+ * latest 10 000 ms after its first change (wr_lazy_due). */
 uint32_t rb_tick(struct rb_broker *,uint64_t now);
 uint32_t rb_flush(struct rb_broker *);
 /* Orderly SIGTERM stop: retry at 1 s intervals, report a persistent failure

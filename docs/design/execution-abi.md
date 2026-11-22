@@ -2560,8 +2560,7 @@ reused within the recovered server lifetime. The journal also preserves atom
 reference counts, deletions and reservation boundaries across checkpoints.
 The SYSTEM registry broker (sec-k06) applies the same lazy hive rule
 since fx-acc4: requests leave hives dirty, and they commit after 2000 ms, on
-RegFlushKey, on a profile switch, before a Registry
-Checker backup, on an orderly stop and when the desktop ends the session (Log
+RegFlushKey, on a profile switch, on an orderly stop and when the desktop ends the session (Log
 Off, Restart, Shut Down: `desk_w32_flush` in `apps/desktop/desktop.c`
 `logon_end`, before LOGON's power call), never after every request.
 fx-w32fix round 2 (lead decision 2): no longer when a client link closes
@@ -2600,6 +2599,41 @@ from a canceled request cannot satisfy a new request. Only an explicit forced
 transition bypasses this barrier. Registry broker SIGTERM/SIGINT retries at
 1 s intervals; after 5 s it reports teardown pending and retains dirty state,
 continuing paced recovery attempts until a flush succeeds.
+fx-w32fix round 3 (lead decisions 1 and 2, 2026-11-22): a dirty hive's lazy
+commit follows the window directory's rule (`wr_lazy_due` in
+`apps/w32srv/registry.h`, used by `wr_tick` and `wr_hive_deadline` in w32srv
+and in the registry broker): it is due 2000 ms after the hive's first
+unsaved change, postponed while requests keep arriving until 2000 ms after
+the last one, and never later than 10 000 ms after the first change. In the
+broker every request counts (`rb_exchange` marks `wr_server.request_at`:
+native, Win32 and Registry Checker requests alike). An installer's burst of
+registry calls (Half-Life's setup: 315 requests on one link) pays one commit
+per 10 s instead of one every 2 s; a Win32 write a second with a native read
+between them for 24 s costs 2 commits instead of 8
+(`tests/host/security/win32_broker_test.c` `w32fix_flow_cases`,
+`tests/host/win32/registry_test.c` `hive_flow`). Registry Checker backups
+(`RB_CHECKER_BACKUP`, `RB_CHECKER_DAILY`) no longer commit the hives and copy
+their files inside the request. The broker copies the registry in memory on
+its own thread between requests: the native roots' committed texts and the
+Win32 machine hive as the committed slot record it stands for
+(`wr_hive_image`: a clean hive's committed record, or the record its next
+commit would write, so uncommitted changes made before the copy are in the
+backup and later ones are not). One worker thread then reads the
+configuration files, rotates the backups and writes and syncs the archive
+(`rb_checker_begin`, `rc_capture_backup`). The request waits parked
+(`rb_exchange` -EINPROGRESS) while every other link is served, and is
+answered by the service loop when the job ends (`rb_parked_next`,
+`rb_resume`; the loop polls every 50 ms while a job runs). LIST, BACKUP,
+DAILY, RESTORE and FIX requests that arrive meanwhile queue behind the job in
+arrival order, because they use the backup directory; STATUS is answered at
+once. A requester that leaves does not stop the backup; its reply is
+dropped. An orderly stop waits for the archive (`rb_checker_join`). Windows
+saves a loaded hive from the registry's memory
+([RegSaveKey](https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regsavekeyw)),
+and Windows 98's Registry Checker backs up the registry once a day into a
+CAB in its Sysbckup folder (Windows 98 Resource Kit, chapter 27 "Restoring
+the Registry" and chapter 31 "Using Registry Checker", local extraction
+`build/rskt/wrkc27_3.htm`, `wrkc31_3.htm`).
 Window ALLOC and SET reject a mutation before publication when its serialized
 checkpoint would exceed W32R_TEXT; atom changes, deletion, recovery and
 reconciliation maintain the same running byte count.
