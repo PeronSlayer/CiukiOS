@@ -129,15 +129,18 @@ extern int desk_accel_flip_wanted(struct desktop *, int, int) __attribute__((wea
 extern void desk_accel_engine_rate(struct desktop *, uint64_t, uint64_t) __attribute__((weak));
 extern int desk_accel_flip(struct desktop *, uint32_t, uint64_t) __attribute__((weak));
 extern int desk_accel_flip_probe(struct desktop *) __attribute__((weak));
-/* fx-anim3d (anim3d.c): the window image the 3D engine draws this frame. */
-extern int desk_anim3d_owned(const struct desktop *, struct desk_box *) __attribute__((weak));
-extern uint64_t desk_anim3d_rate_ps(const struct desktop *) __attribute__((weak));
-extern uint64_t desk_anim3d_budget_px(const struct desktop *) __attribute__((weak));
-extern void desk_anim3d_frame(struct desktop *, uint64_t) __attribute__((weak));
-extern int desk_anim3d_idle(struct desktop *, uint64_t) __attribute__((weak));
-extern uint64_t desk_anim3d_reserve_ns(const struct desktop *) __attribute__((weak));
-extern int desk_anim3d_carried(const struct desktop *) __attribute__((weak));
-extern const char *desk_anim3d_reason_name(unsigned) __attribute__((weak));
+/* fx-anim3d (anim3d.c): the window image the 3D engine draws this frame.
+ * anim3d.c defines the real hooks in the desktop; programs that link
+ * libdeskui without it get these empty weak definitions (the SDK checker
+ * refuses undefined weak symbols, as for desk_gpu_window_regenerated). */
+__attribute__((weak)) int desk_anim3d_owned(const struct desktop *d, struct desk_box *b) { (void)d; (void)b; return 0; }
+__attribute__((weak)) uint64_t desk_anim3d_rate_ps(const struct desktop *d) { (void)d; return 0; }
+__attribute__((weak)) uint64_t desk_anim3d_budget_px(const struct desktop *d) { (void)d; return 0; }
+__attribute__((weak)) void desk_anim3d_frame(struct desktop *d, uint64_t t) { (void)d; (void)t; }
+__attribute__((weak)) int desk_anim3d_idle(struct desktop *d, uint64_t t) { (void)d; (void)t; return 0; }
+__attribute__((weak)) uint64_t desk_anim3d_reserve_ns(const struct desktop *d) { (void)d; return 0; }
+__attribute__((weak)) int desk_anim3d_carried(const struct desktop *d) { (void)d; return 0; }
+__attribute__((weak)) const char *desk_anim3d_reason_name(unsigned r) { (void)r; return "off"; }
 extern void access_mag_paint(uint32_t *, size_t, struct access_mag_box, const uint32_t *, size_t, struct access_mag_box, unsigned, int, uint32_t) __attribute__((weak));
 extern void desk_access_reconcile(struct desktop *) __attribute__((weak));
 extern void desk_shell_background(struct desktop *, struct desk_box) __attribute__((weak));
