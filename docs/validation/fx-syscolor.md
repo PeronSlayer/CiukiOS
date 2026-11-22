@@ -380,9 +380,66 @@ core and Wine upper builds were redone for the Wine frames: the Wine DLL bytes
 reproduced the record, only the core-DLL hashes moved, so
 `config/wine-upper.json` was restored and the builds deleted.
 
+## Round 5 (lead decision of 2026-11-22 23:20)
+
+The lead chose the Windows behaviour as Wine's conformance test records it,
+even where Wine fails it. This supersedes round 4 item 2.
+
+Sources:
+
+- Wine 10.0 `dlls/user32/tests/menu.c` test_getmenubarinfo 212-320 (the
+  expectations recorded on Windows): without a menu, item -1, object 123 and
+  item 200 the call fails and leaves the last error alone; a wrong cbSize is
+  `ERROR_INVALID_PARAMETER`; `GetMenuBarInfo(NULL, OBJID_CLIENT, ...)` is
+  `ERROR_INVALID_WINDOW_HANDLE`; OBJID_CLIENT on a window that is not a popup
+  menu is `ERROR_INVALID_MENU_HANDLE`; a bar without items is (0,0)-(0,0);
+  item 0 (`todo_wine`) is `left = rci.left`, `top = rci.top`,
+  `bottom = rci.bottom`, `right = rcw.right - rci.left + rcw.left`, with
+  `rci` = GetMenuItemRect(item 0) and `rcw` = GetWindowRect; item 2 equals
+  GetMenuItemRect(item 1).
+- Wine 10.0 `dlls/win32u/menu.c` NtUserGetMenuBarInfo: the same error
+  paths and order (the menu is looked up before cbSize is checked). It
+  computes item 0 as `left + menu->Width` and `top + menu->Height`, which is
+  why the test is `todo_wine`.
+- ReactOS `win32ss/user/ntuser/menu.c` NtUserGetMenuBarInfo
+  (https://github.com/reactos/reactos/blob/master/win32ss/user/ntuser/menu.c):
+  sets only `ERROR_INVALID_WINDOW_HANDLE` and `ERROR_INVALID_PARAMETER`
+  (cbSize). An unknown object, a child window, a missing menu and an item
+  out of range fail without an error code. Like Wine, it computes item 0 as
+  item 0's left/top plus `cxMenu`/`cyMenu`.
+- Microsoft Learn GetMenuBarInfo
+  (https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmenubarinfo)
+  and MENUBARINFO
+  (https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-menubarinfo):
+  idItem 0 is "the menu itself", idItem n is the n-th item. rcBar is "the
+  coordinates of the menu bar, popup menu, or menu item". No error codes
+  are listed.
+
+Implementation (`sdk/win32/user32/menu.c` GetMenuBarInfo):
+
+- Item 0 of a bar with items: the first item's row (its top and bottom,
+  with the bar's 1-pixel top line excluded), from that item's left edge to
+  `GetWindowRect.right - (item.left - GetWindowRect.left)`. For a
+  single-row bar this is SM_CYMENU - 1 high, ends at the client area's
+  top, and its right edge is the client's right edge, because the frame is
+  symmetric.
+- An empty bar is (0,0)-(0,0). Item n is GetMenuItemRect(n - 1), as
+  before.
+- Error paths follow the test: no menu, an unknown object or an item out of
+  range return FALSE without SetLastError. A wrong cbSize sets 87, checked
+  after the menu is found. An invalid window sets 1400. OBJID_CLIENT on a
+  window that is not a popup menu sets 1401. The open-popup OBJID_CLIENT
+  branch uses the same order.
+
+Test (`tests/host/win32/dialogs/dialogs.inc`): every assertion of Wine's
+test_getmenubarinfo, run in the same order, plus the round-3 row geometry
+(the row is SM_CYMENU - 1 high, its bottom is the client's top, its right
+edge is the client's right edge).
+
 ## Open points
 
 - The harness stand-in frames (dialogs suite and H1) have no native
   desktop caption; the real frame is the desktop's own.
 - Round 3: the list box clipping and the SM_CYMENU / 51-53 items above are
-  closed. Round 4 closes SM_CYSIZE (31) and GetMenuBarInfo item 0 (above).
+  closed. Round 4 closes SM_CYSIZE (31); round 5 settles GetMenuBarInfo item 0
+  on the Windows result (above).
