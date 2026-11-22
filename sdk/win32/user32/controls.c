@@ -321,6 +321,7 @@ static LRESULT button_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     if (is_radio(type)) {
       if (c->check) w->style |= WS_TABSTOP;
       else w->style &= ~WS_TABSTOP;
+      u32_geometry_touch(); /* fx-xprocwin: the published style follows */
     }
     changed(h);
     return 0;
@@ -335,6 +336,7 @@ static LRESULT button_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return 0;
   case BM_SETSTYLE:
     w->style = (w->style & ~0xffffu) | (wp & 0xffffu);
+    u32_geometry_touch(); /* fx-xprocwin */
     if (lp)
       changed(h);
     return 0;
@@ -1114,6 +1116,7 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case EM_SETREADONLY:
     c->readonly = !!wp;
     w->style = wp ? w->style | ES_READONLY : w->style & ~ES_READONLY;
+    u32_geometry_touch(); /* fx-xprocwin */
     changed(h);
     return 1;
   case EM_SETPASSWORDCHAR:
@@ -1121,6 +1124,9 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
       return 0;
     c->password = (char)wp;
     w->style = wp ? w->style | ES_PASSWORD : w->style & ~ES_PASSWORD;
+    /* fx-xprocwin: the published style and text follow (a password edit's
+     * text is never published: runtime.c published_title). */
+    u32_geometry_touch();
     edit_refresh(h);
     return 0;
   case EM_GETPASSWORDCHAR:
@@ -3052,6 +3058,7 @@ static void combo_create(HWND h) {
   if (combo_type(w) != CBS_SIMPLE) {
     struct u32_window *self = u32_window(h);
     self->rect.bottom = self->rect.top + c->field_height;
+    u32_geometry_touch(); /* fx-xprocwin: another process reads the rectangle */
   }
   if (combo_type(w) != CBS_DROPDOWNLIST) {
     RECT field = combo_field(h);
@@ -3166,8 +3173,10 @@ static void font_changed(HWND h, struct control *c) {
   if (c->kind == COMBOBOX) {
     if (!owner_drawn(w))
       c->field_height = f->height + 8;
-    if (combo_type(w) != CBS_SIMPLE)
+    if (combo_type(w) != CBS_SIMPLE) {
       w->rect.bottom = w->rect.top + c->field_height;
+      u32_geometry_touch(); /* fx-xprocwin */
+    }
     if (c->edit)
       SendMessageA(c->edit, WM_SETFONT, (WPARAM)c->font, 0);
   }
@@ -3213,8 +3222,10 @@ static LRESULT control_proc_for(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT kind)
       RECT r;
       GetClientRect(h, &r);
       int extra = r.bottom % (int)c->item_height;
-      if (extra && r.bottom > (int)c->item_height)
+      if (extra && r.bottom > (int)c->item_height) {
         w->rect.bottom -= extra;
+        u32_geometry_touch(); /* fx-xprocwin */
+      }
     }
     return 0;
   }

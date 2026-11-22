@@ -619,7 +619,7 @@ static void batch_reconciliation(void)
 static uint32_t lazy_window(struct wr_server *s,uint32_t parent,const char *title)
 {
     CHECK(!rpc(s,10,W32R_WINDOW_ALLOC,0,"","Control",0,NULL,0,7));uint32_t h=r.key;
-    uint8_t set[WR+W32R_NAME];struct w32r_window v={h,10,7,parent,0,0,0};size_t n=strlen(title)+1;
+    uint8_t set[WR+W32R_NAME];struct w32r_window v={.hwnd=h,.pid=10,.tid=7,.parent=parent};size_t n=strlen(title)+1;
     memcpy(set,&v,WR);memcpy(set+WR,title,n);CHECK(!rpc(s,10,W32R_WINDOW_SET,h,"","",0,set,(uint32_t)(WR+n),0));
     return h;
 }
@@ -714,7 +714,7 @@ static void lazy_directory(void)
     CHECK(!wr_tick(&s,3000)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
     CHECK(!wr_tick(&s,9000)&&d.event==4);
     /* fx-netshare-io: an identical WINDOW_SET arms no checkpoint. */
-    {uint8_t same[WR+W32R_NAME];struct w32r_window v={controls[0],10,7,dialog,0,0,0};memcpy(same,&v,WR);memcpy(same+WR,"Next >",7);
+    {uint8_t same[WR+W32R_NAME];struct w32r_window v={.hwnd=controls[0],.pid=10,.tid=7,.parent=dialog};memcpy(same,&v,WR);memcpy(same+WR,"Next >",7);
      CHECK(!rpc(&s,10,W32R_WINDOW_SET,controls[0],"","",0,same,WR+7,0)&&wr_deadline(&s)==UINT64_MAX&&d.event==4);}
     /* A failed lazy commit is retried at the interval, not in a zero-time loop. */
     uint32_t retried=lazy_window(&s,dialog,"Retry");
@@ -728,7 +728,7 @@ static void lazy_directory(void)
     CHECK(!wr_tick(&s,15000)&&wr_deadline(&s)==UINT64_MAX);
     /* (3) A crash (no flush) loses only the unflushed window records. */
     uint32_t lost=lazy_window(&s,dialog,"Lost");
-    uint8_t set[WR+W32R_NAME];struct w32r_window v={controls[0],10,7,dialog,0,0,0};memcpy(set,&v,WR);memcpy(set+WR,"Changed",8);
+    uint8_t set[WR+W32R_NAME];struct w32r_window v={.hwnd=controls[0],.pid=10,.tid=7,.parent=dialog};memcpy(set,&v,WR);memcpy(set+WR,"Changed",8);
     CHECK(!rpc(&s,10,W32R_WINDOW_SET,controls[0],"","",0,set,WR+8,0));
     wr_destroy(&s);start(&s,&d);
     CHECK(rpc(&s,10,W32R_WINDOW_GET,lost,"","",0,NULL,0,0)==1400);
@@ -757,6 +757,111 @@ static void lazy_directory(void)
     directory_boundary();
     puts("PASS fx-acc4 lazy window directory: 41 window changes, one commit at 2000 ms, retry at the interval, atoms and reservation cache-journaled, crash loses only unflushed records, no HWND reuse");
 }
+/* fx-xprocwin: the window server's tree, as another process's USER reads it
+ * (Wine 10.0 server/window.c: get_window_children, set_window_pos). */
+static uint32_t tree_rpc(struct wr_server *s,uint32_t pid,unsigned op,uint32_t key,uint32_t index,uint32_t type,uint32_t flags,const char *name,const void *data,uint32_t n)
+{
+    uint8_t input[W32R_MAX];struct w32r_request a={1,op,key,index,type,0,flags,1,(uint32_t)strlen(name)+1,n};
+    memcpy(input,&a,40);input[40]=0;memcpy(input+41,name,a.name_bytes);if(n)memcpy(input+41+a.name_bytes,data,n);
+    size_t used;CHECK(!wr_dispatch(s,pid,input,41+a.name_bytes+n,result,sizeof(result),&used));memcpy(&r,result,40);
+    CHECK(used==40+r.data_bytes);return r.error;
+}
+static uint32_t tree_window(struct wr_server *s,uint32_t pid,uint32_t parent,uint32_t atom,uint32_t style,uint32_t exstyle,uint32_t id,uint32_t z,const char *title)
+{
+    struct w32r_window v={.pid=pid,.tid=pid+1,.parent=parent,.class_atom=atom,.flags=style,.exstyle=exstyle,.id=id,
+        .instance=0x400000,.window_left=(int32_t)id,.window_top=2,.window_right=(int32_t)id+30,.window_bottom=22,
+        .client_left=(int32_t)id+1,.client_top=3,.client_right=(int32_t)id+29,.client_bottom=21,.z=z};
+    CHECK(!tree_rpc(s,pid,W32R_WINDOW_ALLOC,0,pid+1,atom,style,title,&v,sizeof(v)));return r.key;
+}
+/* The entries of a CHILDREN reply: handles into OUT, titles/classes checked by the caller. */
+static uint32_t tree_z[700];
+static uint32_t tree_entries(uint32_t *out,uint32_t cap,const char **titles,const char **classes)
+{
+    const uint8_t *p=result+40,*end=p+r.data_bytes;uint32_t n=0;
+    for(uint32_t k=0;k<r.count;k++){
+        struct w32r_window v;CHECK((size_t)(end-p)>=sizeof(v)+2);memcpy(&v,p,sizeof(v));
+        const char *title=(const char *)p+sizeof(v),*klass=title+strlen(title)+1;
+        CHECK((const uint8_t *)klass+strlen(klass)<end);
+        if(n<cap){out[n]=v.hwnd;if(n<700)tree_z[n]=(v.exstyle&8)?UINT32_MAX:v.z;if(titles)titles[n]=title;if(classes)classes[n]=klass;}
+        n++;p=(const uint8_t *)klass+strlen(klass)+1;
+    }
+    CHECK(p==end);return n;
+}
+static void window_tree(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);s.now=1000;
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","HH Child",0,NULL,0,1));uint32_t pane=r.key;   /* process 10's class */
+    CHECK(!rpc(&s,20,W32R_ATOM_ADD,0,"","Caller",0,NULL,0,1));uint32_t caller=r.key;   /* process 20's */
+    uint32_t dialog=tree_window(&s,10,0,32770,0x90c80000u,0,0,1,"Viewer");
+    uint32_t a=tree_window(&s,10,dialog,pane,0x50000000u,0,100,5,"Alpha");
+    uint32_t b=tree_window(&s,10,dialog,pane,0x50000000u,0,101,9,"Beta");
+    uint32_t c=tree_window(&s,10,dialog,pane,0x50000000u,0,102,7,"Gamma");
+    uint32_t g=tree_window(&s,10,b,pane,0x50000000u,0,0x701,1,"Grandchild");
+    uint32_t top=tree_window(&s,10,dialog,0x8000,0x40000000u,8 /* WS_EX_TOPMOST */,103,0,"Topmost");
+    uint32_t own=tree_window(&s,20,0,caller,0x10cf0000u,0,0,1,"Caller window");
+    CHECK(!wr_flush(&s)&&wr_deadline(&s)==UINT64_MAX);
+    /* Another process lists the dialog's children: topmost first, then by z,
+     * highest first; with their class names and titles. */
+    uint32_t h[16];const char *titles[16],*classes[16];
+    CHECK(!tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,0,"",NULL,0)&&r.type==4&&r.count==4);
+    CHECK(tree_entries(h,16,titles,classes)==4&&h[0]==top&&h[1]==b&&h[2]==c&&h[3]==a);
+    CHECK(!strcmp(titles[1],"Beta")&&!strcmp(classes[1],"HH Child")&&!strcmp(titles[0],"Topmost"));
+    CHECK(!strcmp(classes[0],""));   /* an integer class atom has no name in the directory */
+    /* Depth first: each child followed by its descendants. */
+    CHECK(!tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,1,"",NULL,0)&&r.type==5&&r.count==5);
+    CHECK(tree_entries(h,16,0,0)==5&&h[0]==top&&h[1]==b&&h[2]==g&&h[3]==c&&h[4]==a);
+    /* The top-level windows in directory order (as WINDOW_ENUM). */
+    CHECK(!tree_rpc(&s,10,W32R_WINDOW_CHILDREN,0,0,0,0,"",NULL,0)&&r.type==2&&tree_entries(h,16,titles,classes)==2);
+    CHECK(h[0]==own&&h[1]==dialog&&!strcmp(classes[0],"Caller"));
+    CHECK(!rpc(&s,10,W32R_WINDOW_ENUM,0,"","",0,NULL,0,0)&&r.key==own);
+    /* Index past the end: none; refusals. */
+    CHECK(!tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,9,0,0,"",NULL,0)&&r.type==4&&r.count==0&&!r.data_bytes);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_CHILDREN,0x7ffff000u,0,0,0,"",NULL,0)==1400);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,1,0,"",NULL,0)==87);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,2,"",NULL,0)==87);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,0,"x",NULL,0)==87);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,0,"","x",1)==87);
+    /* PLACE: the owner's rectangles and stacking, all or none, never a checkpoint. */
+    struct w32r_window_place place[2]={{a,40,50,140,90,41,51,139,89,20},{c,1,1,2,2,1,1,2,2,3}};
+    CHECK(!tree_rpc(&s,10,W32R_WINDOW_PLACE,0,0,0,0,"",place,sizeof(place))&&r.count==2&&wr_deadline(&s)==UINT64_MAX);
+    CHECK(!rpc(&s,20,W32R_WINDOW_GET,a,"","",0,NULL,0,0));
+    {struct w32r_window v;memcpy(&v,result+40,WR);
+     CHECK(v.window_left==40&&v.window_bottom==90&&v.client_left==41&&v.client_bottom==89&&v.z==20&&v.id==100&&v.instance==0x400000&&
+           !strcmp((const char *)result+40+WR,"Alpha"));}
+    CHECK(!tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,0,"",NULL,0)&&tree_entries(h,16,0,0)==4&&h[1]==a&&h[2]==b&&h[3]==c);
+    struct w32r_window_place mixed[2]={{b,0,0,1,1,0,0,1,1,99},{own,0,0,1,1,0,0,1,1,99}};
+    CHECK(tree_rpc(&s,10,W32R_WINDOW_PLACE,0,0,0,0,"",mixed,sizeof(mixed))==5);
+    mixed[1].hwnd=0x7ffff000u;CHECK(tree_rpc(&s,10,W32R_WINDOW_PLACE,0,0,0,0,"",mixed,sizeof(mixed))==1400);
+    CHECK(!rpc(&s,20,W32R_WINDOW_GET,b,"","",0,NULL,0,0));{struct w32r_window v;memcpy(&v,result+40,WR);CHECK(v.z==9);}   /* none applied */
+    CHECK(tree_rpc(&s,10,W32R_WINDOW_PLACE,0,0,0,0,"",place,sizeof(place)-1)==87);
+    CHECK(tree_rpc(&s,10,W32R_WINDOW_PLACE,0,0,0,0,"",NULL,0)==87);
+    CHECK(tree_rpc(&s,10,W32R_WINDOW_PLACE,a,0,0,0,"",place,sizeof(place[0]))==87);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_PLACE,0,0,0,0,"",&place[0],sizeof(place[0]))==5);
+    /* WINDOW_SET: a change of what the checkpoint does not keep (extended
+     * style, identifier, rectangles, owner) arms none; a title does. */
+    {uint8_t set[WR+8];struct w32r_window v;CHECK(!rpc(&s,10,W32R_WINDOW_GET,c,"","",0,NULL,0,0));memcpy(&v,result+40,WR);
+     v.exstyle=0x200;v.id=555;v.window_left=-7;memcpy(set,&v,WR);memcpy(set+WR,"Gamma",6);
+     CHECK(!rpc(&s,10,W32R_WINDOW_SET,c,"","",0,set,WR+6,0)&&wr_deadline(&s)==UINT64_MAX);
+     CHECK(!rpc(&s,20,W32R_WINDOW_GET,c,"","",0,NULL,0,0));struct w32r_window got;memcpy(&got,result+40,WR);
+     CHECK(!memcmp(&got,&v,WR));
+     memcpy(set+WR,"Gamma 2",8);CHECK(!rpc(&s,10,W32R_WINDOW_SET,c,"","",0,set,WR+8,0)&&wr_deadline(&s)==3000);}
+    /* Paging: a parent with more children than one reply holds. */
+    char title[201];memset(title,'t',200);title[200]=0;uint32_t many[600];
+    for(unsigned i=0;i<600;i++)many[i]=tree_window(&s,10,dialog,pane,0x50000000u,0,1000+i,600-i,title);
+    static uint32_t all[604],zs[604];unsigned seen=0,pages=0;uint32_t index=0;
+    for(;;){
+        CHECK(!tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,index,0,0,"",NULL,0)&&r.type==604);
+        uint32_t got[700];uint32_t n=tree_entries(got,700,0,0);
+        CHECK(n&&seen+n<=604);
+        for(uint32_t k=0;k<n;k++){all[seen+k]=got[k];zs[seen+k]=tree_z[k];}
+        seen+=n;pages++;index+=n;if(index>=r.type)break;
+    }
+    CHECK(seen==604&&pages>=3&&all[0]==top);
+    for(unsigned i=1;i<604;i++){CHECK(zs[i-1]>=zs[i]);for(unsigned j=0;j<i;j++)CHECK(all[j]!=all[i]);}
+    for(unsigned i=0;i<600;i++){unsigned j=0;while(j<604&&all[j]!=many[i])j++;CHECK(j<604);}
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-xprocwin window tree: CHILDREN topmost/z order, depth first, top-level directory order, class names, paging; PLACE owner-only all-or-none without checkpoint; SET of unkept fields without checkpoint");
+}
 /* UTF-8 titles of an exact byte length, within 255 Unicode scalars. */
 static void sized_title(char *title,size_t n)
 {
@@ -782,7 +887,7 @@ static void directory_boundary(void)
     uint32_t next=s.next_id;
     CHECK(rpc(&s,10,W32R_WINDOW_ALLOC,0,"","",0,NULL,0,7)==8&&s.next_id==next);
     CHECK(!wr_flush(&s)); /* A refused ALLOC leaves a flushable checkpoint. */
-    uint8_t set[WR+2];struct w32r_window v={empty,10,7,0,0,0,0};memcpy(set,&v,WR);memcpy(set+WR,"x",2);
+    uint8_t set[WR+2];struct w32r_window v={.hwnd=empty,.pid=10,.tid=7};memcpy(set,&v,WR);memcpy(set+WR,"x",2);
     CHECK(rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0)==8);
     CHECK(!rpc(&s,10,W32R_WINDOW_GET,empty,"","",0,NULL,0,0)&&result[40+WR]==0);
     CHECK(!wr_flush(&s)); /* A refused SET leaves the old record intact. */
@@ -1528,6 +1633,6 @@ int main(int argc,char **argv)
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
     else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
-    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
+    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

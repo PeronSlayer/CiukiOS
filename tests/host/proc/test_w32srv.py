@@ -69,7 +69,8 @@ ASSERT(__builtin_offsetof(struct w32r_service,error)==__builtin_offsetof(struct 
 ASSERT(sizeof(struct w32r_packet)==CIUKI_MESSAGE_PAYLOAD_MAX);
 ASSERT(sizeof(struct w32r_request)==40);
 ASSERT(sizeof(struct w32r_reply)==40);
-ASSERT(sizeof(struct w32r_window)==28); /* fx-wormsauto: owner */
+ASSERT(sizeof(struct w32r_window)==80); /* fx-wormsauto: owner; fx-xprocwin: exstyle, id, instance, state, rectangles, z */
+ASSERT(sizeof(struct w32r_window_place)==40); /* fx-xprocwin: W32R_WINDOW_PLACE entry */
 ''')
         for target in ('i686-unknown-elf','i686-pc-windows-msvc','i686-w64-mingw32'):
             subprocess.run(['clang','--target='+target,'-march=pentiumpro','-ffreestanding','-Wall','-Wextra','-Werror',

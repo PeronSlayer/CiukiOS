@@ -51,6 +51,9 @@ struct u32_window *u32_root(struct u32_window *w) { return w; }
 BOOL u32_dialog_modal(struct u32_window *w) { return w && w->modal_prompt; }
 void u32_frame(DWORD s, DWORD e, int *x, int *y) { (void)s; (void)e; *x = *y = 0; }
 POINT u32_origin(struct u32_window *w) { (void)w; return (POINT){0}; }
+/* fx-xprocwin (runtime.c): display.c marks the geometry another process reads; nothing to publish here. */
+void u32_geometry_touch(void) {}
+UINT u32_geometry_lazy; /* fx-xprocwin: desktop.c's desktop-event depth */
 BOOL W32API IsWindow(HWND h) { return u32_window(h) != 0; }
 BOOL W32API IsWindowVisible(HWND h) {
     struct u32_window *w = u32_window(h);

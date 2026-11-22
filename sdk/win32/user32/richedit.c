@@ -1253,6 +1253,7 @@ static LRESULT rich_message(HWND h, UINT msg, WPARAM wp, LPARAM lp, BOOL wide,
     else
       r->options &= ~ECO_READONLY;
     w->style = wp ? w->style | ES_READONLY : w->style & ~ES_READONLY;
+    u32_geometry_touch(); /* fx-xprocwin */
     result = 1;
     break;
   case EM_SETOPTIONS:

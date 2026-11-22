@@ -120,6 +120,8 @@ static const char *rpc_name(uint32_t op)
     case W32R_CLIP_CHAIN:return "clip_chain";
     case W32R_WINDOW_CLASS:return "window_class";
     case W32R_USER_CLEANUP:return "user_cleanup";
+    case W32R_WINDOW_PLACE:return "window_place";
+    case W32R_WINDOW_CHILDREN:return "window_children";
     case W32R_PROGMAN_EXECUTE:return "progman_execute";
     case W32R_PROGMAN_REQUEST:return "progman_request";
     case W32R_PROGMAN_CLOSE:return "progman_close";

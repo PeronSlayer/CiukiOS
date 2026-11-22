@@ -473,8 +473,9 @@ _Static_assert(W32R_PACKET_INLINE == 2u, "fx-w32first inline-reply packet versio
 _Static_assert(W32R_PROCESS_OWNER == 26u, "Recycle Bin process identity RPC");
 _Static_assert(W32R_PRINT_NOTIFY == 27u, "print worker notification RPC");
 /* fx-wormsauto: the window directory record gains its owner (GW_OWNER of another
- * process's window); six 32-bit fields became seven. */
-_Static_assert(sizeof(struct w32r_window)==28,"w32r_window size");
+ * process's window); six 32-bit fields became seven. fx-xprocwin: twenty, the
+ * attributes another process's USER reads (Wine 10.0 server/window.c). */
+_Static_assert(sizeof(struct w32r_window)==80,"w32r_window size");
 _Static_assert(_Alignof(struct w32r_window)==4,"w32r_window alignment");
 _Static_assert(__builtin_offsetof(struct w32r_window,hwnd)==0,"w32r_window.hwnd");
 _Static_assert(__builtin_offsetof(struct w32r_window,pid)==4,"w32r_window.pid");
@@ -483,6 +484,34 @@ _Static_assert(__builtin_offsetof(struct w32r_window,parent)==12,"w32r_window.pa
 _Static_assert(__builtin_offsetof(struct w32r_window,class_atom)==16,"w32r_window.class_atom");
 _Static_assert(__builtin_offsetof(struct w32r_window,flags)==20,"w32r_window.flags");
 _Static_assert(__builtin_offsetof(struct w32r_window,owner)==24,"w32r_window.owner");
+_Static_assert(__builtin_offsetof(struct w32r_window,exstyle)==28,"w32r_window.exstyle");
+_Static_assert(__builtin_offsetof(struct w32r_window,id)==32,"w32r_window.id");
+_Static_assert(__builtin_offsetof(struct w32r_window,instance)==36,"w32r_window.instance");
+_Static_assert(__builtin_offsetof(struct w32r_window,state)==40,"w32r_window.state");
+_Static_assert(__builtin_offsetof(struct w32r_window,window_left)==44,"w32r_window.window_left");
+_Static_assert(__builtin_offsetof(struct w32r_window,window_top)==48,"w32r_window.window_top");
+_Static_assert(__builtin_offsetof(struct w32r_window,window_right)==52,"w32r_window.window_right");
+_Static_assert(__builtin_offsetof(struct w32r_window,window_bottom)==56,"w32r_window.window_bottom");
+_Static_assert(__builtin_offsetof(struct w32r_window,client_left)==60,"w32r_window.client_left");
+_Static_assert(__builtin_offsetof(struct w32r_window,client_top)==64,"w32r_window.client_top");
+_Static_assert(__builtin_offsetof(struct w32r_window,client_right)==68,"w32r_window.client_right");
+_Static_assert(__builtin_offsetof(struct w32r_window,client_bottom)==72,"w32r_window.client_bottom");
+_Static_assert(__builtin_offsetof(struct w32r_window,z)==76,"w32r_window.z");
+_Static_assert(W32R_WINDOW_UNICODE==1u,"fx-xprocwin w32r_window.state unicode bit");
+_Static_assert(W32R_USER_CLEANUP==0x10au && W32R_WINDOW_PLACE==0x10bu && W32R_WINDOW_CHILDREN==0x10cu,"fx-xprocwin window tree RPCs");
+_Static_assert(sizeof(struct w32r_window_place)==40,"w32r_window_place size");
+_Static_assert(_Alignof(struct w32r_window_place)==4,"w32r_window_place alignment");
+_Static_assert(__builtin_offsetof(struct w32r_window_place,hwnd)==0,"w32r_window_place.hwnd");
+_Static_assert(__builtin_offsetof(struct w32r_window_place,window_left)==4,"w32r_window_place.window_left");
+_Static_assert(__builtin_offsetof(struct w32r_window_place,window_top)==8,"w32r_window_place.window_top");
+_Static_assert(__builtin_offsetof(struct w32r_window_place,window_right)==12,"w32r_window_place.window_right");
+_Static_assert(__builtin_offsetof(struct w32r_window_place,window_bottom)==16,"w32r_window_place.window_bottom");
+_Static_assert(__builtin_offsetof(struct w32r_window_place,client_left)==20,"w32r_window_place.client_left");
+_Static_assert(__builtin_offsetof(struct w32r_window_place,client_top)==24,"w32r_window_place.client_top");
+_Static_assert(__builtin_offsetof(struct w32r_window_place,client_right)==28,"w32r_window_place.client_right");
+_Static_assert(__builtin_offsetof(struct w32r_window_place,client_bottom)==32,"w32r_window_place.client_bottom");
+_Static_assert(__builtin_offsetof(struct w32r_window_place,z)==36,"w32r_window_place.z");
+_Static_assert(W32R_PLACE_MAX==1638u,"fx-xprocwin PLACE entries per request (W32R_DATA / 40)");
 _Static_assert(sizeof(((struct ciuki_security_launch *)0)->reserved)==8,"ciuki_security_launch reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki_security_console reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");

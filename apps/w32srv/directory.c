@@ -169,9 +169,11 @@ static uint32_t integer_atom(const char *s)
     if(*s!='#')return 0;uint32_t n=0;s++;if(!*s)return 0;
     for(;*s;s++){if(*s<'0'||*s>'9'||n>=0xc000)return 0;n=n*10+(unsigned)(*s-'0');}return n&&n<0xc000?n:0;
 }
+static uint32_t directory_tree(struct wr_server *,uint32_t,const struct w32r_request *,const char *,const void *,struct w32r_reply *,uint8_t *);
 uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_request *r,const char *name,const void *data,struct w32r_reply *out,uint8_t *bytes)
 {
     struct directory *d=s->directory;
+    if(r->op==W32R_WINDOW_PLACE||r->op==W32R_WINDOW_CHILDREN)return directory_tree(s,pid,r,name,data,out,bytes);
     if(r->op==W32R_USER_CLEANUP){
         if(r->key||r->type||r->flags||r->access||r->data_bytes)return 87;
         if(!r->index)return wr_directory_exit(s,pid);
@@ -250,7 +252,7 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         size_t cost=28+strlen(name)+1;if(cost>W32R_TEXT-d->bytes)return 8;
         unsigned count=0;for(struct window *w=d->windows;w;w=w->next)count++;if(count>=4096)return 8;
         struct window *w=calloc(1,sizeof(*w));if(!w)return 8;w->title=strdup(name);if(!w->title){free(w);return 8;}
-        w->value=(struct w32r_window){0,pid,r->index,r->key,r->type,r->flags,0};
+        w->value=(struct w32r_window){.pid=pid,.tid=r->index,.parent=r->key,.class_atom=r->type,.flags=r->flags};
         /* fx-w32first: the request may carry the window's whole initial
          * record (hwnd 0; parent, owner, class and style as USER keeps them),
          * as Wine 10.0's create_window request carries parent, owner, style
@@ -299,12 +301,96 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         if(v.parent && v.parent!=(uint32_t)(uintptr_t)HWND_MESSAGE){struct window *p=d->windows;while(p&&p->value.hwnd!=v.parent)p=p->next;if(!p)return 1400;
             for(unsigned i=0;p&&p->value.parent&&i<=4096;i++){if(p->value.parent==v.hwnd)return 87;uint32_t id=p->value.parent;p=d->windows;while(p&&p->value.hwnd!=id)p=p->next;}}
         /* fx-netshare-io: an identical record is not a change; it must not
-         * arm the 2 s directory checkpoint (write + two syncs). */
-        if(!memcmp(&v,&w->value,sizeof(v))&&!strcmp(title,w->title))return 0;
+         * arm the 2 s directory checkpoint (write + two syncs). fx-xprocwin:
+         * nor does a change of what the checkpoint does not keep (the owner,
+         * the extended style, the identifier, the rectangles). */
+        int persisted=memcmp(&v,&w->value,24)||strcmp(title,w->title);
+        if(!persisted&&!memcmp(&v,&w->value,sizeof(v)))return 0;
+        if(!persisted){w->value=v;return 0;}
         size_t bytes=d->bytes-strlen(w->title)+strlen(title);if(bytes>W32R_TEXT)return 8;
         char *copy=strdup(title);if(!copy)return 8;d->bytes=bytes;free(w->title);w->title=copy;w->value=v;touch(s);return 0;
     }
     return 120;
+}
+/* fx-xprocwin: the class name of a record's class atom ("" when unnamed). */
+static const char *class_name(const struct directory *d,const struct w32r_window *v)
+{
+    for(const struct atom *a=d->atoms;a;a=a->next)if(a->id==v->class_atom&&(!a->pid||a->pid==v->pid))return a->name;
+    return "";
+}
+/* fx-xprocwin: USER's stacking order of siblings (windows.c list): topmost
+ * first, then the higher z. */
+static int above(const struct w32r_window *a,const struct w32r_window *b)
+{
+    int at=!!(a->exstyle&8u),bt=!!(b->exstyle&8u); /* WS_EX_TOPMOST */
+    return at!=bt?at>bt:a->z>b->z;
+}
+/* fx-xprocwin: PARENT's children in order (top-level windows: directory
+ * order; a window's children: above), each followed by its own descendants
+ * when DESCEND (depth first, as EnumChildWindows walks them: Wine 10.0
+ * user32/win.c WIN_EnumChildWindows). */
+static uint32_t collect(const struct directory *d,uint32_t parent,struct window **list,uint32_t n,uint32_t cap,int descend,unsigned depth)
+{
+    uint32_t first=n;
+    for(struct window *w=d->windows;w&&n<cap;w=w->next){
+        if(w->value.parent!=parent)continue;
+        uint32_t at=n++;
+        /* stable: a later sibling goes after the ones it is not above */
+        if(parent)while(at>first&&above(&w->value,&list[at-1]->value)){list[at]=list[at-1];at--;}
+        list[at]=w;
+    }
+    if(!descend||depth>=64)return n;
+    uint32_t level=n-first;
+    if(!level)return n;
+    struct window **mine=malloc(level*sizeof(*mine));if(!mine)return n;
+    memcpy(mine,list+first,level*sizeof(*mine));n=first;
+    for(uint32_t i=0;i<level&&n<cap;i++){list[n++]=mine[i];n=collect(d,mine[i]->value.hwnd,list,n,cap,1,depth+1);}
+    free(mine);return n;
+}
+static uint32_t directory_tree(struct wr_server *s,uint32_t pid,const struct w32r_request *r,const char *name,const void *data,struct w32r_reply *out,uint8_t *bytes)
+{
+    struct directory *d=s->directory;
+    if(r->op==W32R_WINDOW_PLACE){
+        const size_t one=sizeof(struct w32r_window_place);
+        if(*name||r->key||r->index||r->type||r->flags||!r->data_bytes||r->data_bytes%one||r->data_bytes/one>W32R_PLACE_MAX)return 87;
+        const uint8_t *p=data;uint32_t n=r->data_bytes/(uint32_t)one;
+        for(uint32_t i=0;i<n;i++){
+            struct w32r_window_place v;memcpy(&v,p+i*one,one);
+            struct window *w=d->windows;while(w&&w->value.hwnd!=v.hwnd)w=w->next;
+            if(!w||!v.hwnd)return 1400;
+            if(w->value.pid!=pid)return 5;
+        }
+        for(uint32_t i=0;i<n;i++){
+            struct w32r_window_place v;memcpy(&v,p+i*one,one);
+            struct window *w=d->windows;while(w->value.hwnd!=v.hwnd)w=w->next;
+            w->value.window_left=v.window_left;w->value.window_top=v.window_top;
+            w->value.window_right=v.window_right;w->value.window_bottom=v.window_bottom;
+            w->value.client_left=v.client_left;w->value.client_top=v.client_top;
+            w->value.client_right=v.client_right;w->value.client_bottom=v.client_bottom;
+            w->value.z=v.z;
+        }
+        out->count=n;return 0;
+    }
+    /* W32R_WINDOW_CHILDREN */
+    if(*name||r->type||(r->flags&~1u)||r->data_bytes)return 87;
+    uint32_t parent=r->key;
+    if(parent&&parent!=0xfffffffdu){struct window *p=d->windows;while(p&&p->value.hwnd!=parent)p=p->next;if(!p)return 1400;}
+    uint32_t all=0;
+    for(struct window *w=d->windows;w;w=w->next)all++;
+    out->type=0;out->count=0;out->data_bytes=0;
+    if(!all)return 0;
+    struct window **list=malloc(all*sizeof(*list));if(!list)return 8;
+    uint32_t n=collect(d,parent,list,0,all,r->flags&1u,0);
+    out->type=n;
+    size_t used=0;
+    for(uint32_t i=r->index;i<n;i++){
+        const struct w32r_window *v=&list[i]->value;const char *klass=class_name(d,v);
+        size_t title=strlen(list[i]->title)+1,cls=strlen(klass)+1,size=sizeof(*v)+title+cls;
+        if(used+size>W32R_DATA)break;
+        memcpy(bytes+used,v,sizeof(*v));memcpy(bytes+used+sizeof(*v),list[i]->title,title);
+        memcpy(bytes+used+sizeof(*v)+title,klass,cls);used+=size;out->count++;
+    }
+    free(list);out->data_bytes=(uint32_t)used;return 0;
 }
 uint32_t wr_directory_exit(struct wr_server *s,uint32_t pid)
 {

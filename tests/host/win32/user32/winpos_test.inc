@@ -490,7 +490,8 @@ static void winpos_foreign(HWND parent) {
   /* The owner its USER published (w32r_window.owner) and its first child. */
   HWND owned = winpos_foreign_window("Owned", WS_POPUP | WS_VISIBLE);
   {
-    struct w32r_window v = {U32_PTR(owned), u32_pid(), u32_tid(), 0, 1, WS_POPUP | WS_VISIBLE, U32_PTR(other)};
+    struct w32r_window v = {.hwnd = U32_PTR(owned), .pid = u32_pid(), .tid = u32_tid(), .class_atom = 1,
+                            .flags = WS_POPUP | WS_VISIBLE, .owner = U32_PTR(other)};
     uint8_t set[sizeof(v) + 6];
     w32_copy(set, &v, sizeof(v));
     w32_copy(set + sizeof(v), "Owned", 6);
@@ -500,7 +501,8 @@ static void winpos_foreign(HWND parent) {
   CHECK(GetWindow(owned, 4 /* GW_OWNER */) == other);
   HWND inner = winpos_foreign_window("Child", WS_CHILD | WS_VISIBLE);
   {
-    struct w32r_window v = {U32_PTR(inner), u32_pid(), u32_tid(), U32_PTR(other), 1, WS_CHILD | WS_VISIBLE, 0};
+    struct w32r_window v = {.hwnd = U32_PTR(inner), .pid = u32_pid(), .tid = u32_tid(), .parent = U32_PTR(other),
+                            .class_atom = 1, .flags = WS_CHILD | WS_VISIBLE};
     uint8_t set[sizeof(v) + 6];
     w32_copy(set, &v, sizeof(v));
     w32_copy(set + sizeof(v), "Child", 6);

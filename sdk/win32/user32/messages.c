@@ -7,6 +7,11 @@ BOOL u32_message(struct ciuki_w32_message_args *a) {
    * Tid 0 names the calling thread itself (queue marks and reads). */
   if (u32_sync_deferred && a->tid && a->tid != u32_tid())
     u32_sync_flush();
+  /* fx-xprocwin: the program's own placements reach the window server
+   * before a message to a thread of another process, or a reply, can let
+   * that process look at the windows (runtime.c u32_geometry_flush). */
+  if ((a->tid && a->tid != u32_tid() && !u32_existing_thread(a->tid)) || a->action == W32_MSG_REPLY)
+    u32_geometry_flush();
   a->header = K32_HEADER(W32_MESSAGE, *a);
   a->result = a->error = 0;
   UINT saved = u32_suspend();
@@ -262,8 +267,12 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return 0;
   LRESULT dde_result;
   if(m==WM_COPYDATA && u32_dde_raw_message(h,wp,lp,&dde_result))return dde_result;
+  if (m == WM_COPYDATA && u32_winpos_request(h, lp, &dde_result)) /* fx-xprocwin */
+    return dde_result;
   if (m == U32_FOREGROUND)
     return u32_foreground_request(h);
+  if (U32_FOREIGN_REQUEST(m)) /* fx-xprocwin: another process's ShowWindow, EnableWindow, SetWindowLong */
+    return u32_foreign_request(h, m, wp, lp);
   if (m == U32_DESTROY) {
     /* Private, system-range message: an application cannot forge it. */
     if (!w->destroy_request)
@@ -712,6 +721,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
    * since the last paced batch go to the desktop now, whether the thread
    * blocks next or keeps polling (a PeekMessage loop). */
   u32_flush_now();
+  u32_geometry_due(); /* fx-xprocwin: still geometry goes to w32srv */
   /* fx-hlplay: an empty queue yields the processor, unless PM_NOYIELD
    * (ReactOS win32ss/user/ntuser/message.c co_IntGetPeekMessage: IdlePing,
    * then ZwYieldExecution when !(RemoveMsg & PM_NOYIELD); Wine 10.0
@@ -909,6 +919,11 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
      * 1 ms, so the next pass flushes and the retry delay paces the loop. */
     if (slice && !check_only) {
       DWORD due = u32_display_gdi_due();
+      if (due != 0xffffffffu && (due ? due : 1) < slice)
+        slice = due ? due : 1;
+      /* fx-xprocwin: still geometry is published here; moving geometry
+       * bounds the wait until it is due. */
+      due = u32_geometry_due();
       if (due != 0xffffffffu && (due ? due : 1) < slice)
         slice = due ? due : 1;
     }

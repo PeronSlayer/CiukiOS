@@ -38,6 +38,11 @@ OBJECT, WAIT = 0x100, 0x101
 # bytes follow it (START: the copied buffer; REPLY: WM_GETTEXT's output), as do GET's and POLL's.
 RELAY = struct.Struct('<8I7I')
 RELAY_START, RELAY_POLL, RELAY_CANCEL, RELAY_PENDING, RELAY_GET, RELAY_REPLY = range(1, 7)
+# fx-xprocwin: PostMessage to a thread of another adapter process (POST), and the receiver's FETCH of the
+# messages posted to it (the 28-byte struct ciuki_w32_message records, in order).
+RELAY_POST, RELAY_FETCH = 7, 8
+POSTED = struct.Struct('<7I')
+POSTED_LIMIT = 10000   # Windows' per-queue posted-message limit (USERPostMessageLimit): ERROR_NOT_ENOUGH_QUOTA
 RELAY_NOTIFY, RELAY_OUTPUT, RELAY_REPLIED = 1, 2, 4
 RELAY_TOKEN = 0x80000000   # relayed tokens; an adapter's own send tokens count up from 1
 RELAY_BYTES = 65536        # the kernel's copy limit of a send (src/kernel/proc/win32/message.c)
@@ -369,6 +374,7 @@ class SendRelay:
     def __init__(self, service):
         self.service = service
         self.sends = {}
+        self.posted = {}   # fx-xprocwin: (receiver pid, tid) -> posted ciuki_w32_message tuples, in order
         self.next = 1
         self.lock = threading.Lock()
 
@@ -421,11 +427,34 @@ class SendRelay:
                                      'message': message, 'buffer': bytearray(data if not output else bytes_),
                                      'delivered': False, 'replied': False, 'value': 0, 'error': 0}
                 return 0, reply(token=token, error=0)
+            if op == RELAY_POST:
+                # fx-xprocwin: the kernel's W32_MSG_POST towards a thread of another process (message.c):
+                # 1444 without such a thread, 87 for a pointer message, 1159 for a string message with one.
+                receiver = self.owner(peer)
+                if not receiver or receiver.pid == pid:
+                    return 0, reply(error=1444)
+                if message[1] in (0xc, 0xd, 0x4a):
+                    return 0, reply(error=87)
+                if message[1] in (0x1a, 0x1b) and message[3]:
+                    return 0, reply(error=1159)
+                queue = self.posted.setdefault((receiver.pid, peer), [])
+                if len(queue) >= POSTED_LIMIT:
+                    return 0, reply(error=1816)
+                queue.append(tuple(message))
+                return 0, reply(error=0)
+            if op == RELAY_FETCH:
+                queue = self.posted.get((pid, tid), [])
+                count = min(len(queue), bytes_ // POSTED.size, (cap - RELAY.size) // POSTED.size)
+                taken, self.posted[(pid, tid)] = queue[:count], queue[count:]
+                return 0, reply(value=count, bytes=count * POSTED.size, error=0) + b''.join(
+                    POSTED.pack(*m) for m in taken)
             if op == RELAY_PENDING:
                 # value: how many wait; token: the newest, so the adapter marks a send it has not seen yet
                 # as new input (QS_SENDMESSAGE in its changed bits, as the kernel's enqueue does).
+                # fx-xprocwin: bytes, how many posted messages wait.
                 waiting = [key for key, s in self.sends.items() if s['receiver'] == (pid, tid) and not s['delivered']]
-                return 0, reply(value=len(waiting), token=max(waiting, default=0), error=0)
+                return 0, reply(value=len(waiting), token=max(waiting, default=0), error=0,
+                                bytes=len(self.posted.get((pid, tid), [])))
             if op == RELAY_GET:
                 for key, s in self.sends.items():
                     if s['receiver'] != (pid, tid) or s['delivered']:
@@ -467,6 +496,8 @@ class SendRelay:
 
     def exited(self, pid):
         with self.lock:
+            for key in [k for k in self.posted if k[0] == pid]:
+                del self.posted[key]   # fx-xprocwin: a dead queue's posted messages go with it
             for key, s in list(self.sends.items()):
                 if s['sender'][0] == pid:
                     del self.sends[key]
