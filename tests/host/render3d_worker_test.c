@@ -68,15 +68,17 @@ static struct task caller_task;
 struct task *g_current=&caller_task;
 static unsigned service_handover;
 unsigned service_waits; /* read by render3d_completion_test.c */
+/* The caller's memory: user_memory at address 1 (fx-q3cpu round 5: any
+ * address inside it, for records that name several ranges). */
 int ua_read(const struct uaddr *u,void *out,uint32_t address,uint32_t n) {
     (void)u;
-    if (fail_read || address!=1 || n>sizeof(user_memory)) return -EFAULT;
-    memcpy(out,user_memory,n);return 0;
+    if (fail_read || !address || address-1u>sizeof(user_memory) || n>sizeof(user_memory)-(address-1u)) return -EFAULT;
+    memcpy(out,user_memory+address-1u,n);return 0;
 }
 int ua_write(const struct uaddr *u,uint32_t address,const void *data,uint32_t n) {
     (void)u;
-    if (fail_write || address!=1 || n>sizeof(user_memory)) return -EFAULT;
-    memcpy(user_memory,data,n);return 0;
+    if (fail_write || !address || address-1u>sizeof(user_memory) || n>sizeof(user_memory)-(address-1u)) return -EFAULT;
+    memcpy(user_memory+address-1u,data,n);return 0;
 }
 void task_sleep_ms(uint32_t ms) { g_ticks+=ms;sleep_count++;if (!stop_worker) { dispatches++;w32_render3d_poll(); } }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks+ms; }

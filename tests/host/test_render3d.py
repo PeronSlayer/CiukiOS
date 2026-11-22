@@ -446,6 +446,14 @@ class RenderTests(unittest.TestCase):
             # its recipe's Linux include paths (drivers/agp/build.py);
             # tests/host/test_agpgart.py test_kernel_objects compiles it so.
             if rel.startswith('src/kernel/drivers/agp/'): continue
+            # fx-q3cpu round 5: the Linux DRM ports of these directories build
+            # only with their recipe's flags and include paths (their build.py,
+            # run by scripts/build_kernel.py); test_mesa_radeon.py
+            # kernel_objects and test_nouveau_port.py kernel_object compile
+            # the radeon2d and nv2d ones so, test_mesa_tdfx.py and
+            # test_mesa_mach64.py the others.
+            if rel.startswith(tuple('src/kernel/drivers/video/'+d for d in
+                                    ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/'))): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
                             '-c',str(ROOT/rel),'-o',str(obj)],check=True)

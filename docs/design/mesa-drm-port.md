@@ -40,7 +40,20 @@ below are shared by subsequent graphics families.
   `drm_global_mutex` (fx-q3cpu rounds 3 and 4, `docs/validation/fx-q3cpu.md`
   sections 9 and 10). A CONTROL record is copied once into a retained kernel
   buffer before the reservation is taken; CONTROL_REF (Savage) names the
-  caller's ranges, which the driver copies once. The read-only DRM QUERY exception
+  caller's ranges, which the driver copies once. Since fx-q3cpu round 5
+  (section 11) the rage128, radeon, unichrome and nouveau ports take
+  CONTROL_REF too, with a `ciuki_drm_ioctl_ref`: the kernel copies its
+  argument (the family's record head, at most
+  `CIUKI_DRM_IOCTL_ARGUMENT_MAX` bytes) once, as `drm_ioctl` copies the ioctl
+  argument, and the port copies the data range once where upstream calls
+  `copy_from_user`/`copy_to_user` (through the transport's `drm_user_copy`).
+  After every CONTROL or CONTROL_REF the transport copies the family's reply
+  bytes of the record (or argument) back to the caller, as Linux v6.1.100
+  `drm_ioctl` copies `out_size` bytes of kdata back after the handler, also
+  after a handler error; `out_size` is the driver's `control_out` (unichrome
+  ALLOCMEM, nouveau's _IOR/_IOWR ioctls, i810's and mga's SAREA copies;
+  none for the families whose results travel in the render3d arguments). A
+  failing copy back is `EFAULT`. The read-only DRM QUERY exception
   uses the nominated owner's layout planner without reserve/open/clear/DMA
   operations and grants no rendering authority; see
   [the private capability contract](wine9-direct3d-port.md#private-capability-query). Closing or revoking the lease cannot

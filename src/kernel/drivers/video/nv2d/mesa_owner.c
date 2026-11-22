@@ -102,6 +102,22 @@ static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uin
     return e;
 }
 
+/* fx-q3cpu round 5: CONTROL_REF (ciuki_drm_ioctl_ref) in the calling
+ * thread: the argument is the transport's copy, the pointers and the data
+ * range are the caller's, copied by the port through r->user. */
+static int control_ref(void *ctx, struct ciuki_w32_render3d_args *a, const struct drm_control_ref *r)
+{
+    struct client *c = ctx;
+    if (a->format || a->bytes != sizeof(r->ioctl)) return -EINVAL;
+    struct nv_mesa_user user = {r->user->ctx, r->user->read, r->user->write};
+    int e = section(c->owner);
+    if (e) return e;
+    e = nv_mesa_control_ref(c->nv, a->resource, r->argument, r->argument_bytes, r->ioctl.data_address,
+                            r->ioctl.data_bytes, &user);
+    unsection(c->owner);
+    return e;
+}
+
 static int transfer(void *ctx, uint32_t plane, uint32_t at, void *data, uint32_t bytes, bool write)
 {
     (void)ctx; (void)plane; (void)at; (void)data; (void)bytes; (void)write;
@@ -140,4 +156,5 @@ static int poll(void *ctx)
 }
 
 const struct drm_driver nv_mesa_drm_driver = {NV_MESA_DRIVER_ID, open_device, close_device, control, transfer,
-                                              present, present_plane, poll,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */};
+                                              present, present_plane, poll,NULL /* fx-glwindow present_window */,
+                                              control_ref, nv_mesa_reply_bytes};

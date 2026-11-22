@@ -40,6 +40,13 @@ struct savage_ddx_config {
     uint32_t bci_threshold_lo, bci_threshold_hi;
     uint32_t cursor_offset; /* A separate reserved 4 KiB cursor area. */
     bool disable_cob, disable_tile, crt_only, force_init;
+    /* fx-q3cpu round 5: the DRI shadow status page (savage_dri.c 649-686):
+     * ShadowStatus with ShadowPhysical = its bus address, so the upstream
+     * SavageInitialize2DEngine programs MM48C0C (savage_accel.c 173-182).
+     * ShadowVirtual stays NULL: the DDX's own 2D waits keep the MMIO status
+     * (see savage_ddx_shadow_status). */
+    bool shadow_status;
+    uint32_t shadow_physical;
     bool use_bios; /* Upstream default is true; no table disables it. */
     bool tv_on, pal, dvi;
     bool primary, secondary;
@@ -133,6 +140,13 @@ struct savage_ddx_dri {
     uint32_t width,height,bpp,pitch,front,back,depth,heap_first,heap_bytes,context;
 };
 int savage_ddx_dri_resume(struct savage_ddx *,const struct savage_ddx_dri *);
+/* fx-q3cpu round 5: turn the shadow status page on (bus address physical)
+ * or off on an attached engine: ShadowStatus/ShadowPhysical as
+ * SAVAGEDRIScreenInit leaves them (savage_dri.c 649-686), then the
+ * upstream SavageInitialize2DEngine and SavageSetGBD, the pair X reruns
+ * when the shadow setting changes after ScreenInit (savage_driver.c
+ * 3483-3486). Caller proves the engine idle first. */
+int savage_ddx_shadow_status(struct savage_ddx *,bool on,uint32_t physical);
 int savage_ddx_duoview(struct savage_ddx *,struct savage_ddx *);
 #ifdef SAVAGE_DDX_HOST_TEST
 void savage_ddx_test_clock(unsigned frequency, unsigned *, unsigned *, unsigned *);

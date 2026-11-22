@@ -2893,6 +2893,18 @@ int savage3d_mesa_sync(struct savage3d_device *d)
     e=savage2d_drm_finish(d->engine);
     return mesa_release(d,e);
 }
+/* owner.c; weak like savage2d_render3d_fault: host backend fixtures that
+ * model only the engine omit the 2D owner. */
+extern int savage2d_shadow_enable(struct savage2d *,volatile uint32_t *,uint32_t) __attribute__((weak));
+int savage3d_mesa_shadow(struct savage3d_device *d,volatile uint32_t *page,uint32_t phys)
+{
+    if (!savage2d_shadow_enable) return -ENODEV;
+    if (!d || !d->engine || d->lost || d->mesa_active) return -EBUSY;
+    int e=enter(d); if (e) return e;
+    e=savage2d_shadow_enable(d->engine,page,phys);
+    leave(d);
+    return e;
+}
 int savage3d_mesa_wait(struct savage3d_device *d,uint64_t ticket)
 {
     if (!d || !d->engine || ticket>d->engine->drm_tail) return -EINVAL;

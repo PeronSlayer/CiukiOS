@@ -60,7 +60,9 @@ struct radeon_mesa_config {
     uint32_t texture, texture_bytes;
 };
 
-struct radeon_mesa_stats { uint64_t submissions, words, draws, rejected, gart_bytes, texture_bytes; };
+/* staged_bytes (fx-q3cpu round 5): CONTROL_REF command-buffer bytes that
+ * drm_buffer_copy_from_user found already in place (one copy, not two). */
+struct radeon_mesa_stats { uint64_t submissions, words, draws, rejected, gart_bytes, texture_bytes, staged_bytes; };
 
 /* One staged DMA buffer copy for the transport (texture uploads). */
 struct radeon_mesa_dma { uint32_t offset; const void *data; uint32_t bytes; };
@@ -86,6 +88,16 @@ struct radeon_mesa;
 struct radeon_mesa *radeon_mesa_create(const struct radeon_mesa_host *, const struct radeon_mesa_config *);
 void radeon_mesa_destroy(struct radeon_mesa *);
 int radeon_mesa_control(struct radeon_mesa *, unsigned, const void *, uint32_t, struct radeon_mesa_result *);
+/* fx-q3cpu round 5: the transport's copy_from_user (render3d drm.h
+ * drm_user_copy), restated so the verifier needs no framework header. */
+struct radeon_mesa_user { void *ctx; int (*read)(void *, void *, uint32_t, uint32_t); };
+/* CONTROL_REF (ciuki_drm_ioctl_ref): argument is the kernel's copy of the
+ * cm_radeon_wire header, the payload is the caller's data range: a command
+ * buffer is copied once, to the pages radeon_cp_cmdbuf's drm_buffer takes;
+ * texture rows, stipple mask and depth boxes are copied by upstream's own
+ * copy_from_user; a GART write goes through one kernel staging copy. */
+int radeon_mesa_control_ref(struct radeon_mesa *, unsigned, const void *, uint32_t, uint32_t, uint32_t,
+                            const struct radeon_mesa_user *, struct radeon_mesa_result *);
 /* Raw byte access to a private extent (CIUKI_DRM_FRONT/BACK/DEPTH/TEXTURE). */
 int radeon_mesa_transfer(struct radeon_mesa *, uint32_t, uint32_t, void *, uint32_t, int);
 void radeon_mesa_get_stats(const struct radeon_mesa *, struct radeon_mesa_stats *);

@@ -332,4 +332,49 @@ static int nouveau_mock_ioctl(void *opaque,unsigned command,void *data,size_t by
     default: return NVM_FAIL(-EINVAL);
     }
 }
+/* fx-q3cpu round 5: the adapter (sdk/mesa/drivers/nouveau/nouveau.c) hands
+ * its wire encoder a cm_nouveau_request (record with libdrm's own GEM_PUSHBUF
+ * pointers, BO bytes apart). As cm_display.ioctl of a stand-in without the
+ * encoder, this lays it out as the inline record wire.h describes (wire.c's
+ * 64-bit form) and runs nouveau_mock_ioctl on it. */
+static int nouveau_mock_request(void *opaque,unsigned command,void *data,size_t bytes) {
+    if(!data || bytes!=sizeof(struct cm_nouveau_request)) return NVM_FAIL(-EINVAL);
+    const struct cm_nouveau_request *r=data;
+    struct cm_nouveau_wire *w=r->record;
+    if(!w || w->command!=command) return NVM_FAIL(-EINVAL);
+    size_t extra=0;
+    struct drm_nouveau_gem_pushbuf *req=NULL;
+    if(command==DRM_NOUVEAU_GEM_PUSHBUF && w->bytes==sizeof(*req)) {
+        req=(void *)(w+1);
+        extra=req->nr_buffers*sizeof(struct drm_nouveau_gem_pushbuf_bo)+req->nr_push*sizeof(struct drm_nouveau_gem_pushbuf_push)+
+              req->nr_relocs*sizeof(struct drm_nouveau_gem_pushbuf_reloc);
+    } else extra=r->data_bytes;
+    size_t total=sizeof(*w)+w->bytes+extra;
+    unsigned char *flat=calloc(1,total);if(!flat) return -ENOMEM;
+    struct cm_nouveau_wire *h=(void *)flat;
+    *h=*w;h->bytes=(uint32_t)(total-sizeof(*w));memcpy(h+1,w+1,w->bytes);
+    unsigned char *at=flat+sizeof(*w)+w->bytes;
+    size_t nb=0;
+    if(req) {
+        struct drm_nouveau_gem_pushbuf *copy=(void *)(h+1);
+        nb=req->nr_buffers*sizeof(struct drm_nouveau_gem_pushbuf_bo);
+        size_t np=req->nr_push*sizeof(struct drm_nouveau_gem_pushbuf_push);
+        if(nb) memcpy(at,(const void *)(uintptr_t)req->buffers,nb);
+        if(np) memcpy(at+nb,(const void *)(uintptr_t)req->push,np);
+        if(extra-nb-np) memcpy(at+nb+np,(const void *)(uintptr_t)req->relocs,extra-nb-np);
+        copy->buffers=copy->push=copy->relocs=0;
+    } else if(command==CM_NOUVEAU_BO_WRITE && extra) memcpy(at,r->data,extra);
+    int e=nouveau_mock_ioctl(opaque,command,flat,total);
+    if(!e) {
+        /* req aliases the caller's record: keep its pointers across the copy. */
+        uint64_t buffers=req ? req->buffers : 0,push=req ? req->push : 0,relocs=req ? req->relocs : 0;
+        memcpy(w+1,h+1,w->bytes);
+        if(req) {
+            req->buffers=buffers;req->push=push;req->relocs=relocs;
+            if(nb) memcpy((void *)(uintptr_t)buffers,at,nb);
+        } else if(command==CM_NOUVEAU_BO_READ && extra) memcpy(r->data,at,extra);
+    }
+    free(flat);
+    return e;
+}
 #endif

@@ -69,11 +69,17 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
     case CIUKI_DRM_CLOSE: return bytes ? -EINVAL : drm_close_service(s);
     case CIUKI_DRM_CONTROL: return c->driver->control(c->private,a,data,bytes);
     /* fx-q3cpu round 3: data is the transport's drm_control_ref, never the
-     * caller's bytes; the record it holds is valid when bytes is its size. */
-    case CIUKI_DRM_CONTROL_REF:
-        if(bytes && bytes!=sizeof(struct ciuki_drm_cmdbuf_ref)) return -EINVAL;
-        if(!data || !((const struct drm_control_ref *)data)->user) return -EINVAL;
+     * caller's bytes; the record it holds is valid when bytes is its size.
+     * fx-q3cpu round 5: Savage's ciuki_drm_cmdbuf_ref or, for the other
+     * ports, a ciuki_drm_ioctl_ref whose argument the transport copied. */
+    case CIUKI_DRM_CONTROL_REF: {
+        const struct drm_control_ref *r=data;
+        if(bytes && bytes!=sizeof(struct ciuki_drm_cmdbuf_ref) && bytes!=sizeof(struct ciuki_drm_ioctl_ref)) return -EINVAL;
+        if(!r || !r->user || r->record_bytes!=bytes) return -EINVAL;
+        if(bytes==sizeof(struct ciuki_drm_ioctl_ref) &&
+           (r->argument_bytes!=r->ioctl.argument_bytes || (r->argument_bytes && !r->argument))) return -EINVAL;
         return c->driver->control_ref ? c->driver->control_ref(c->private,a,data) : -EOPNOTSUPP;
+    }
     case CIUKI_DRM_UPLOAD: case CIUKI_DRM_READ:
         return c->driver->transfer(c->private,a->format,a->resource,data,bytes,a->kind==CIUKI_DRM_UPLOAD);
     case CIUKI_DRM_PRESENT: return bytes ? -EINVAL : c->driver->present(c->private,fb);
@@ -82,6 +88,18 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
         return c->driver->present_plane ? c->driver->present_plane(c->private,fb,a->resource) : -EOPNOTSUPP;
     default: return -EINVAL;
     }
+}
+
+/* fx-q3cpu round 5: Linux v6.1.100 drm_ioctl copies out_size bytes of
+ * kdata back after drm_ioctl_kernel, whatever the handler returned (also
+ * after its permission refusal); out_size comes from the driver's ioctl
+ * table, never from the handler. Here the table is the driver's
+ * control_out, consulted under the service reservation. */
+uint32_t drm_control_out(const struct render3d_service *s,uint32_t command,const void *record,uint32_t bytes)
+{
+    const struct drm_driver *d=s && s->backend ? s->backend->drm : 0;
+    uint32_t n=d && d->control_out && record && bytes ? d->control_out(command,record,bytes) : 0;
+    return n<bytes ? n : bytes;
 }
 
 int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,

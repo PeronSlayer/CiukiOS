@@ -9,6 +9,8 @@
 #include <ciuki/present_abi.h>
 #define GL_TEXTURE1_ARB (GL_TEXTURE0_ARB+1)
 #include "tests/host/win32/gdi32/support.h"
+#include "src/kernel/drivers/video/drm/drm.h"
+#include "tests/host/drm_transport_model.h"
 #include "mesa_mga_mock.h"
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
@@ -68,7 +70,8 @@ static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->gene
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
-    return drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
+    /* fx-q3cpu round 5: through the production transport's copies. */
+    return drm_model_dispatch(model.service,10,a,data,&fb,lease);
 }
 static void triangle(void) {
     w32_glBegin(GL_TRIANGLES); w32_glColor4f(1,.5f,.25f,.5f);
@@ -81,7 +84,7 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={2,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */};
+    const struct drm_driver driver={2,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */,mga_mesa_reply_bytes};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -177,5 +180,8 @@ int main(int argc,char **argv) {
     w32_glDeleteTextures(1,&texture);w32_glDeleteLists(list,1);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
+    /* fx-q3cpu round 5: SET_FENCE's fence and the SAREA came back. */
+    printf("MGA wire: %u inline CONTROL, %u replies (%llu bytes)\n",drm_model.controls,drm_model.replies,(unsigned long long)drm_model.replied);
+    assert(drm_model.controls && drm_model.replies);
     puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
 }

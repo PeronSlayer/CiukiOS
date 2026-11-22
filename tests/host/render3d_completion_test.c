@@ -34,17 +34,59 @@ static int client_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data
     if (thread.cleanup==direct_cleanup && thread.operation) control_hooks++;
 #endif
     for (unsigned i=0;i<bytes;i++) assert(((unsigned char *)data)[i]==(unsigned char)(i*37));
+#ifndef Q3PERF3_BASELINE
+    /* fx-q3cpu round 5: command 7 writes a reply into its record's head. */
+    if (a->resource==7 && bytes>=8) memcpy(data,"REPLY-07",8);
+#endif
     controls++;return 0;
 }
+#ifndef Q3PERF3_BASELINE
+/* fx-q3cpu round 5: the family's out_size (drm.h control_out). */
+static uint32_t client_reply(uint32_t command,const void *record,uint32_t bytes)
+{ (void)record; return command==7 ? (bytes<8 ? bytes : 8) : 0; }
+static unsigned plane_presents;
+static uint32_t plane_seen;
+static int client_present_plane(void *ctx,const struct fb_device *fb,uint32_t plane)
+{ assert(ctx==&controls && fb); plane_presents++; plane_seen=plane; return 0; }
+#endif
 /* fx-q3cpu round 3: CONTROL_REF in the caller's thread. The record names
  * one range of the caller's memory (the fixture's single address 1, whose
  * bytes are the record itself); the driver copies it through the
  * transport's copy_from_user. */
 static unsigned ref_controls;
 static struct ciuki_drm_cmdbuf_ref ref_seen;
+#ifndef Q3PERF3_BASELINE
+/* fx-q3cpu round 5: a ciuki_drm_ioctl_ref. The argument arrives already
+ * copied (kernel memory, not the caller's); the data range is read and
+ * written through the transport's copy_from_user/copy_to_user; command 7
+ * writes a reply into the argument. */
+static unsigned ioctl_refs;
+static int client_ioctl_ref(struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r)
+{
+    assert(r->record_bytes==sizeof(r->ioctl) && r->argument_bytes==r->ioctl.argument_bytes);
+    unsigned char *arg=r->argument;
+    assert(!r->argument_bytes || (arg && (arg<user_memory || arg>=user_memory+sizeof(user_memory))));
+    for (uint32_t i=0;i<r->argument_bytes;i++) assert(arg[i]==(unsigned char)(0xa0+i));
+    if (r->ioctl.data_bytes) {
+        unsigned char data[64];
+        assert(r->ioctl.data_bytes<=sizeof(data));
+        int e=r->user->read(r->user->ctx,data,r->ioctl.data_address,r->ioctl.data_bytes);
+        if (e) return e;
+        for (uint32_t i=0;i<r->ioctl.data_bytes;i++) assert(data[i]==(unsigned char)(0x50+i));
+        for (uint32_t i=0;i<r->ioctl.data_bytes;i++) data[i]^=0xff;
+        e=r->user->write(r->user->ctx,r->ioctl.data_address,data,r->ioctl.data_bytes);
+        if (e) return e;
+    }
+    if (a->resource==7 && r->argument_bytes>=8) memcpy(arg,"REPLY-07",8);
+    ioctl_refs++; return 0;
+}
+#endif
 static int client_control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r)
 {
     assert(ctx==&controls && r && r->user && service_holder==g_current);
+#ifndef Q3PERF3_BASELINE
+    if (a->bytes==sizeof(struct ciuki_drm_ioctl_ref)) return client_ioctl_ref(a,r);
+#endif
     if (a->bytes) {
         ref_seen=r->ref;
         unsigned char copy[16];
@@ -64,7 +106,11 @@ int main(void)
     setbuf(stdout,NULL);
     device.width=device.height=64;
     static const struct drm_driver driver={.id=1,.open=client_open,.close=client_close,.control=client_control,
-        .control_ref=client_control_ref};
+        .control_ref=client_control_ref
+#ifndef Q3PERF3_BASELINE
+        ,.control_out=client_reply,.present_plane=client_present_plane
+#endif
+        };
     static const struct render3d_backend backend={.qualified=is_qualified,.drm=&driver};
     service=ralloc(0,sizeof(*service));assert(service);
     struct render3d_host host={.alloc=ralloc,.free=rfree,.now_us=now,.yield=pause_ms};
@@ -137,6 +183,26 @@ int main(void)
         buffer=direct_cache.data;
         puts("CONTROL: every family's control in the caller's thread, one copy into a retained buffer, waits for a poll holding the service, EFAULT/EACCES give it back PASS");
     }
+    /* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 2): the reply a
+     * family writes into its CONTROL record reaches the caller, as Linux
+     * v6.1.100 drm_ioctl copies out_size bytes of kdata back after the
+     * handler: exactly the family's control_out bytes, at the record's
+     * head; a record without reply bytes is not written; a failing copy
+     * back is EFAULT. Before round 5 the caller kept its own bytes. */
+    {
+        for (unsigned i=0;i<64;i++) user_memory[i]=(unsigned char)(i*37);
+        unsigned before=controls;
+        a=command(context,64);a.resource=7;w32_render3d_call(&thread,&a);
+        assert(a.result==1 && !a.error && controls==before+1 && !memcmp(user_memory,"REPLY-07",8));
+        for (unsigned i=8;i<64;i++) assert(user_memory[i]==(unsigned char)(i*37));
+        for (unsigned i=0;i<64;i++) user_memory[i]=(unsigned char)(i*37);
+        a=command(context,64);a.resource=3;w32_render3d_call(&thread,&a);
+        assert(a.result==1 && controls==before+2);
+        for (unsigned i=0;i<64;i++) assert(user_memory[i]==(unsigned char)(i*37));
+        fail_write=true;a=command(context,64);a.resource=7;w32_render3d_call(&thread,&a);
+        assert(!a.result && a.error==EFAULT && controls==before+3 && !service_holder);fail_write=false;
+        puts("CONTROL reply: the family's control_out bytes of the record come back after the control (Linux drm_ioctl out_size), none without, EFAULT when the copy back fails PASS");
+    }
     /* fx-q3cpu round 3: CONTROL_REF runs in the calling thread: no job,
      * no arena, no allocation, no worker poll, the service reserved for
      * the control and released after it; the [3d] submit record counts it
@@ -173,6 +239,70 @@ int main(void)
         w32_render3d_call(&thread,&a);
         assert(!a.result && a.error==EACCES && ref_controls==before+3);live_lease=true;
         puts("CONTROL_REF: caller-thread control, no job/arena/allocation/poll, service reserved and released, waits for a poll holding it, EFAULT/EINVAL/EACCES PASS");
+    }
+    /* fx-q3cpu round 5 (item 1): CONTROL_REF with a ciuki_drm_ioctl_ref
+     * (rage128, radeon, unichrome, nouveau): the record at one address, the
+     * argument at another (copied once by the transport, its reply copied
+     * back), the data range at a third (copied by the port through the
+     * transport's copy_from_user/copy_to_user). */
+    {
+        enum { RECORD=1, ARGUMENT=1+64, DATA=1+128 };
+        struct ciuki_drm_ioctl_ref r={ARGUMENT,24,DATA,16};
+        memset(user_memory,0,256); memcpy(user_memory+RECORD-1,&r,sizeof(r));
+        for (unsigned i=0;i<24;i++) user_memory[ARGUMENT-1+i]=(unsigned char)(0xa0+i);
+        for (unsigned i=0;i<16;i++) user_memory[DATA-1+i]=(unsigned char)(0x50+i);
+        unsigned polls=dispatches,before=ioctl_refs;
+        submit_steps=(struct submit_steps){0};
+        a=command(context,sizeof(r));a.kind=CIUKI_DRM_CONTROL_REF;a.resource=7;a.address=RECORD;
+        w32_render3d_call(&thread,&a);
+        assert(a.result==1 && !a.error && ioctl_refs==before+1 && dispatches==polls && !service_holder);
+        assert(!memcmp(user_memory+ARGUMENT-1,"REPLY-07",8));
+        for (unsigned i=8;i<24;i++) assert(user_memory[ARGUMENT-1+i]==(unsigned char)(0xa0+i));
+        for (unsigned i=0;i<16;i++) assert(user_memory[DATA-1+i]==(unsigned char)((0x50+i)^0xff));
+        assert(submit_steps.direct==1 && !thread.cleanup && !thread.operation);
+        /* No reply for another command; no argument at all. */
+        for (unsigned i=0;i<24;i++) user_memory[ARGUMENT-1+i]=(unsigned char)(0xa0+i);
+        for (unsigned i=0;i<16;i++) user_memory[DATA-1+i]=(unsigned char)(0x50+i);
+        a=command(context,sizeof(r));a.kind=CIUKI_DRM_CONTROL_REF;a.resource=3;a.address=RECORD;
+        w32_render3d_call(&thread,&a);
+        assert(a.result==1 && ioctl_refs==before+2 && user_memory[ARGUMENT-1]==0xa0);
+        r=(struct ciuki_drm_ioctl_ref){0,0,0,0}; memcpy(user_memory+RECORD-1,&r,sizeof(r));
+        a=command(context,sizeof(r));a.kind=CIUKI_DRM_CONTROL_REF;a.resource=7;a.address=RECORD;
+        w32_render3d_call(&thread,&a);
+        assert(a.result==1 && ioctl_refs==before+3);
+        /* Bounds and faults: an argument above CIUKI_DRM_IOCTL_ARGUMENT_MAX
+         * is EINVAL before any copy; an unreadable argument or data range
+         * EFAULT; nothing is left reserved or hooked. */
+        r=(struct ciuki_drm_ioctl_ref){ARGUMENT,CIUKI_DRM_IOCTL_ARGUMENT_MAX+1,0,0}; memcpy(user_memory+RECORD-1,&r,sizeof(r));
+        a=command(context,sizeof(r));a.kind=CIUKI_DRM_CONTROL_REF;a.resource=7;a.address=RECORD;
+        w32_render3d_call(&thread,&a);
+        assert(!a.result && a.error==EINVAL && ioctl_refs==before+3);
+        r=(struct ciuki_drm_ioctl_ref){0xfffffff0u,24,0,0}; memcpy(user_memory+RECORD-1,&r,sizeof(r));
+        a=command(context,sizeof(r));a.kind=CIUKI_DRM_CONTROL_REF;a.resource=7;a.address=RECORD;
+        w32_render3d_call(&thread,&a);
+        assert(!a.result && a.error==EFAULT && ioctl_refs==before+3 && !service_holder && !thread.cleanup);
+        r=(struct ciuki_drm_ioctl_ref){ARGUMENT,24,0xfffffff0u,16}; memcpy(user_memory+RECORD-1,&r,sizeof(r));
+        for (unsigned i=0;i<24;i++) user_memory[ARGUMENT-1+i]=(unsigned char)(0xa0+i);
+        a=command(context,sizeof(r));a.kind=CIUKI_DRM_CONTROL_REF;a.resource=7;a.address=RECORD;
+        w32_render3d_call(&thread,&a);
+        assert(!a.result && a.error==EFAULT && ioctl_refs==before+3 && !service_holder);
+        puts("CONTROL_REF ioctl record: argument copied once and its reply copied back, data range through copy_from_user/copy_to_user, no worker poll, EINVAL/EFAULT bounds PASS");
+    }
+    /* fx-q3cpu round 5 (item 3): PRESENT_PLANE, bytes 0, passes the wire
+     * check and reaches the driver's present_plane (it was EINVAL before
+     * the driver ever saw it: render3d_wire_valid had no case for it);
+     * with a payload it is still refused. */
+    {
+        unsigned before=plane_presents;
+        a=command(context,0);a.kind=CIUKI_DRM_PRESENT_PLANE;a.resource=CIUKI_DRM_BACK;a.address=0;
+        exchange(&a);
+        assert(a.result==1 && !a.error && plane_presents==before+1 && plane_seen==CIUKI_DRM_BACK);
+        a=command(context,4);a.kind=CIUKI_DRM_PRESENT_PLANE;a.resource=CIUKI_DRM_FRONT;
+        w32_render3d_call(&thread,&a);
+        assert(!a.result && a.error==EINVAL && plane_presents==before+1);
+        struct ciuki_w32_render3d_args v={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_PRESENT_PLANE,.resource=CIUKI_DRM_FRONT};
+        assert(render3d_wire_valid(&v)); v.bytes=4; assert(!render3d_wire_valid(&v));
+        puts("PRESENT_PLANE: accepted by the wire check with no payload, reaches present_plane; a payload is EINVAL PASS");
     }
     a=command(context,0);a.kind=CIUKI_DRM_CLOSE;exchange(&a);
     assert(!service->drm && !idle_job && !direct_cache.data && resident_bytes==base);

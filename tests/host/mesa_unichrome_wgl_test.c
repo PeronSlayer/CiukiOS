@@ -13,6 +13,7 @@
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
 #include <ciuki/fbdev.h>
+#include "tests/host/drm_transport_model.h" 
 static struct {
     struct uc_mock gpu;
     struct render3d_service *service;
@@ -57,6 +58,14 @@ static int close_device(void *p) { struct uc_mock *m=p;uc_mesa_destroy(m->drm);m
 static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
     struct uc_mock *m=p;return uc_mesa_wire(m->drm,a->resource,data,bytes);
 }
+/* fx-q3cpu round 5: as unichrome/mesa_owner.c control_ref. */
+static int command_ref(void *p,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r) {
+    struct uc_mock *m=p;
+    if(a->bytes && a->bytes!=sizeof(r->ioctl)) return -EINVAL;
+    struct uc_mesa_user user={r->user->ctx,r->user->read};
+    return uc_mesa_wire_ref(m->drm,a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0,
+                            a->bytes ? r->ioctl.data_address : 0,a->bytes ? r->ioctl.data_bytes : 0,&user);
+}
 static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write) {
     (void)p;
     assert(region==CIUKI_DRM_TEXTURE && write); /* Captured Q3 frames never use CPU spans. */
@@ -67,7 +76,7 @@ static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->gene
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
-    return drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
+    return drm_model_dispatch(model.service,10,a,data,&fb,lease);
 }
 static void triangle(void) {
     w32_glBegin(GL_TRIANGLES); w32_glColor4f(1,.5f,.25f,.5f);
@@ -80,7 +89,8 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={5,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */};
+    const struct drm_driver driver={5,open_device,close_device,command,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,
+        command_ref,uc_mesa_reply_bytes};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -166,6 +176,12 @@ int main(int argc,char **argv) {
     assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private && model.opens==2);
     w32_glDeleteTextures(1,&texture);w32_glDeleteLists(list,1);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    /* fx-q3cpu round 5: every command crossed the transport's copies; the
+     * ALLOCMEM replies came back (Mesa via_alloc_texture refuses index 0). */
+    printf("Unichrome wire: %u CONTROL_REF, %u inline CONTROL, %u replies (%llu bytes), %llu data bytes read (%s build)\n",
+        drm_model.refs,drm_model.controls,drm_model.replies,(unsigned long long)drm_model.replied,
+        (unsigned long long)drm_model.data_read,sizeof(void *)==4 ? "32-bit" : "64-bit");
+    assert(drm_model.replies>=2 && (sizeof(void *)==4 ? drm_model.refs && !drm_model.controls : drm_model.controls && !drm_model.refs));
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
 }

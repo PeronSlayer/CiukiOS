@@ -13,14 +13,29 @@ struct render3d_window;
  * v6.1.100 drm_ioctl runs a driver ioctl in the caller's process context).
  * read copies `bytes` of the calling process's memory at `address` into
  * dst, as Linux copy_from_user: 0 or -EFAULT. The transport builds this
- * record per call; `ref` is valid only when the call's bytes are its size. */
+ * record per call; `ref` is valid only when the call's bytes are its size.
+ * fx-q3cpu round 5: write is copy_to_user (src into the caller's memory at
+ * address: 0 or -EFAULT), for replies a driver writes into the user memory
+ * an argument names (nouveau's presumed offsets, BO_READ data). */
 struct drm_user_copy {
     void *ctx;
     int (*read)(void *ctx,void *dst,uint32_t address,uint32_t bytes);
+    int (*write)(void *ctx,uint32_t address,const void *src,uint32_t bytes);
 };
+/* fx-q3cpu round 5: a CONTROL_REF whose record is a ciuki_drm_ioctl_ref
+ * (rage128, radeon, unichrome, nouveau): the transport has copied the
+ * argument once into kernel memory (`argument`, `argument_bytes`, Linux
+ * drm_ioctl's kdata) and copies back the driver's control_out bytes of it
+ * afterwards; `ioctl` keeps the record, whose data range the driver copies
+ * through `user` itself (its upstream copy_from_user/copy_to_user).
+ * `record_bytes` is the size of the record read: 0, sizeof(ref) (Savage)
+ * or sizeof(ioctl). */
 struct drm_control_ref {
     struct ciuki_drm_cmdbuf_ref ref;
     const struct drm_user_copy *user;
+    struct ciuki_drm_ioctl_ref ioctl;
+    void *argument;
+    uint32_t argument_bytes, record_bytes;
 };
 struct drm_driver {
     uint32_t id;
@@ -38,12 +53,22 @@ struct drm_driver {
     int (*present_window)(void *,const struct fb_device *,uint32_t,const struct render3d_window *);
     /* fx-q3cpu round 3, optional: CONTROL_REF (absent: EOPNOTSUPP). */
     int (*control_ref)(void *,struct ciuki_w32_render3d_args *,const struct drm_control_ref *);
+    /* fx-q3cpu round 5, optional: Linux drm_ioctl's out_size. How many
+     * leading bytes of a CONTROL record (or of a CONTROL_REF's argument)
+     * the family's command `command` writes back to the caller, as Linux
+     * copies an _IOWR/_IOR argument back (copy_to_user of kdata after the
+     * handler, also after a handler error). A pure function of the command
+     * and the record the caller sent; 0 or absent: nothing is copied back. */
+    uint32_t (*control_out)(uint32_t command,const void *record,uint32_t bytes);
 };
 /* fx-glwindow: PRESENT_WINDOW of the caller's client, boxes already placed
  * and clipped to the screen by the caller (core/display_drawable.c). */
 int drm_present_window(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,
                        const struct fb_device *,const struct render3d_window *);
 int drm_dispatch(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *,bool);
+/* fx-q3cpu round 5: the bytes of a CONTROL record (or CONTROL_REF
+ * argument) to copy back to the caller after the control (control_out). */
+uint32_t drm_control_out(const struct render3d_service *,uint32_t,const void *,uint32_t);
 void drm_reap(struct render3d_service *,bool (*)(uint32_t,uint32_t,uint32_t));
 int drm_close_service(struct render3d_service *);
 bool drm_client_owned(const struct render3d_service *,uint32_t);

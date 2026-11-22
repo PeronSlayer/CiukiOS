@@ -34,7 +34,9 @@ int main(void)
         .fifo_sleeps=40,.fence_sleeps=7,.idle_sleeps=1,.sleep_us=48500,
         /* fx-savageagp: status-word feed counters. */
         .feed_busy=900,.feed_queued=20,.feed_idle=80,.fed_sleeps=35,.starved_sleeps=0,.starve_sleep_us=0,
-        .drain_peak_wpms=2100,.drain_prev_wpms=1800,.sleep_tick_us=1030,.frozen_stops=0};
+        .drain_peak_wpms=2100,.drain_prev_wpms=1800,.sleep_tick_us=1030,.frozen_stops=0,
+        /* fx-q3cpu round 5: shadow status page and MMIO status reads. */
+        .shadow_on=true,.shadow_reads=540,.mmio_reads=75,.shadow_waits=4};
     /* fx-agpport Part B: the last presentation's copy (ticket 5) is still
      * in the ring at the first record and proven complete at the second. */
     struct savage3d_device device={.engine=&engine,.present_ticket=5};
@@ -44,7 +46,8 @@ int main(void)
         .poll_base=50,.fifo_base=20,.upload_bytes=65536,
         .controls=22,.control_submit_us=4000,.event_wait_us=3500,.busy_base=1000,.pending_base=2000,
         .fifo_sleep_base=10,.fence_sleep_base=2,.idle_sleep_base=1,.sleep_us_base=8500,
-        .feed_busy_base=100,.feed_queued_base=10,.feed_idle_base=30,.fed_base=5};
+        .feed_busy_base=100,.feed_queued_base=10,.feed_idle_base=30,.fed_base=5,
+        .shadow_reads_base=40,.mmio_reads_base=15,.shadow_waits_base=1};
     engine.gpu_busy_us=851000; engine.gpu_pending_us=932000;
     clock_us=100;mesa_perf_emit(&m);assert(!records && !split_calls);
     drm_frame_perf_present(&m.perf,1000);drm_frame_perf_present(&m.perf,21000);drm_frame_perf_present(&m.perf,51000);
@@ -62,8 +65,12 @@ int main(void)
     /* fx-savageagp: the window's status-word reads (800 engine busy, 10
      * queued with idle engines, 50 idle), 30 sleeps proven fed, none
      * starved: the GPU bounds this second (busy 85 %, sleeps harmless). */
-    assert(!strcmp(lines[6],"[3d] feed pid=77 busy=800 queued=10 idle=50 fed_sleeps=30 starved_sleeps=0 starve_us=0 drain_wpms=2100 tick_us=1030 frozen=0 side=gpu"));
+    /* fx-q3cpu round 5: 500 page reads, 60 register reads and 3 FIFO
+     * credit waits answered by the shadow status page in the window. */
+    assert(!strcmp(lines[6],"[3d] feed pid=77 busy=800 queued=10 idle=50 fed_sleeps=30 starved_sleeps=0 starve_us=0 drain_wpms=2100 tick_us=1030 frozen=0 side=gpu shadow=1 shadow_reads=500 mmio_reads=60 shadow_waits=3"));
     assert(m.feed_busy_base==900 && m.fed_base==35 && m.starved_base==0);
+    assert(m.shadow_reads_base==540 && m.mmio_reads_base==75 && m.shadow_waits_base==4);
+    engine.shadow_on=false;
     engine.drm_done=5;
     assert(engine.poll_us==250 && m.submit_us==5000 && !m.control_us && !m.upload_bytes);
     assert(!m.controls && !m.control_submit_us && !m.event_wait_us && m.busy_base==851000 && m.pending_base==932000);
@@ -85,7 +92,7 @@ int main(void)
      * of the second (>= 5 %) name the transport, whatever the busy share. */
     engine.starved_sleeps+=12; engine.starve_sleep_us+=60000; engine.fed_sleeps+=3; engine.feed_idle+=12; engine.feed_busy+=40;
     clock_us=4000100;mesa_perf_emit(&m);assert(records==28);
-    assert(!strcmp(lines[27],"[3d] feed pid=77 busy=40 queued=0 idle=12 fed_sleeps=3 starved_sleeps=12 starve_us=60000 drain_wpms=2100 tick_us=1030 frozen=0 side=sleep"));
+    assert(!strcmp(lines[27],"[3d] feed pid=77 busy=40 queued=0 idle=12 fed_sleeps=3 starved_sleeps=12 starve_us=60000 drain_wpms=2100 tick_us=1030 frozen=0 side=sleep shadow=0 shadow_reads=0 mmio_reads=0 shadow_waits=0"));
     /* Most reads saw words queued with every engine idle: a stalled engine. */
     engine.feed_queued+=30; engine.feed_busy+=5; engine.feed_idle+=5;
     clock_us=5000100;mesa_perf_emit(&m);assert(records==35);

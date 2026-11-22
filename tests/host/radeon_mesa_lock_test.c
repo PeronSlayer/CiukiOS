@@ -173,6 +173,11 @@ int radeon_mesa_control(struct radeon_mesa *m,unsigned cmd,const void *data,uint
     if(!e)e=m->h.idle(m->h.ctx);
     memset(r,0,sizeof(*r));return e;
 }
+/* fx-q3cpu round 5: CONTROL_REF reaches the same modelled verifier. */
+int radeon_mesa_control_ref(struct radeon_mesa *m,unsigned cmd,const void *argument,uint32_t argument_bytes,
+                            uint32_t data_address,uint32_t data_bytes,const struct radeon_mesa_user *user,struct radeon_mesa_result *r) {
+    (void)data_address;(void)data_bytes;(void)user;return radeon_mesa_control(m,cmd,argument,argument_bytes,r);
+}
 int radeon_mesa_transfer(struct radeon_mesa *m,uint32_t plane,uint32_t at,void *data,uint32_t bytes,int write) {
     (void)plane;return m->h.memory(m->h.ctx,m->c.texture+at,data,bytes,write);
 }

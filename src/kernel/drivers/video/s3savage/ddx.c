@@ -293,6 +293,7 @@ int savage_ddx_open(void *memory, size_t bytes, const struct savage_ddx_config *
         .bDisableTile=chipset==S3_SUPERSAVAGE || c->disable_tile,
         .disableCOB=c->disable_cob,.bciThresholdLo=c->bci_threshold_lo,
         .bciThresholdHi=c->bci_threshold_hi,.CrtOnly=c->crt_only,.ForceInit=c->force_init,
+        .ShadowStatus=c->shadow_status && c->shadow_physical,.ShadowPhysical=c->shadow_physical,
         .hwcursor=TRUE,.CursorKByte=(int)(c->cursor_offset/1024),.CursorInfoRec=&d->cursor};
     d->cursor.Flags=chipset==S3_SAVAGE4 ? 0 : HARDWARE_CURSOR_TRUECOLOR_AT_8BPP;
     d->xscreen.ciuki_scrn=&d->screen;
@@ -646,6 +647,30 @@ int savage_ddx_reset(struct savage_ddx *d)
         (d->state!=SAVAGE_DDX_ACTIVE && d->state!=SAVAGE_DDX_FAULT)) return -16;
     d->error=0;
     SavageGEReset(&d->screen,1,__LINE__,__FILE__);
+    return operation_done(d);
+}
+/* fx-q3cpu round 5. With DRI, X enables ShadowStatus and points
+ * ShadowPhysical/ShadowVirtual at the DRM status page (savage_dri.c
+ * 649-686), and after a change of setting reruns SavageInitialize2DEngine
+ * and SavageSetGBD (savage_driver.c 3483-3486). The DDX's 2D waits then
+ * switch themselves to ShadowWaitQueue/ShadowWait whenever ShadowVirtual is
+ * set (WaitQueue4/WaitIdle4/WaitIdleEmpty4, savage_driver.c 499-570), and
+ * ShadowWait emits an event tag (429-452) that X keeps in step with the
+ * DRM through the DRI lock and status word 1023 (savage_dri.c 270-320).
+ * CiukiOS has one owner for 2D and 3D, whose ring reconciles event tags by
+ * exact match (owner.c savage2d_drm_poll) and whose desktop operations may
+ * run with 3D batches still queued: a DDX tag between two ring tags would
+ * be taken for a hang. So only ShadowStatus and ShadowPhysical are set
+ * (the register program is upstream's); ShadowVirtual stays NULL and the
+ * DDX's 2D waits keep the MMIO status words. The owner's DRM waits read
+ * the page (owner.c). */
+int savage_ddx_shadow_status(struct savage_ddx *d,bool on,uint32_t physical)
+{
+    if (!d || d->state!=SAVAGE_DDX_ACTIVE || !d->mapped || (on && (!physical || (physical&4095u)))) return -22;
+    d->error=0;gpScrn=&d->screen;
+    d->sav.ShadowStatus=on;d->sav.ShadowPhysical=on ? physical : 0;d->sav.ShadowVirtual=NULL;
+    SavageInitialize2DEngine(&d->screen);
+    SavageSetGBD(&d->screen);
     return operation_done(d);
 }
 int savage_ddx_fill(struct savage_ddx *d,int x,int y,int w,int h,uint32_t color,bool invert)

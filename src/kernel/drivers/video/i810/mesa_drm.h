@@ -20,6 +20,11 @@ int i810_mesa_plan(struct i810_mesa_config *);
 struct i810_mesa *i810_mesa_create(const struct i810_mesa_host *,const struct i810_mesa_config *);
 void i810_mesa_destroy(struct i810_mesa *);
 int i810_mesa_control(struct i810_mesa *,unsigned,void *,uint32_t);
+/* fx-q3cpu round 5: the bytes of a CONTROL record that go back to the
+ * caller (render3d drm.h control_out): the record's SAREA copy, where the
+ * control writes last_enqueue/last_dispatch/last_quiescent (Linux i810_dma.c
+ * writes them into the shared SAREA, which the client reads directly). */
+uint32_t i810_mesa_reply_bytes(uint32_t,const void *,uint32_t);
 extern const struct drm_driver i810_mesa_drm_driver;
 struct i8103d_device;
 struct fb_device;

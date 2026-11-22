@@ -9588,6 +9588,13 @@ copy_from_user in savage_bci_cmdbuf); commands without a buffer carry
 bytes 0. It runs in the calling thread, as a Linux DRM ioctl, not as a
 display-worker job. Families without it answer EOPNOTSUPP; CONTROL with
 the inline ciuki_drm_cmdbuf record stays accepted.
+fx-q3cpu round 5: the rage128, radeon, unichrome and nouveau ports take
+a ciuki_drm_ioctl_ref instead (address/bytes name it, or bytes 0). The
+kernel copies its argument once (Linux drm_ioctl's copy of the ioctl
+argument), the port copies its data range once where upstream calls
+copy_from_user, and the argument's reply bytes are copied back as Linux
+copies an _IOWR argument back. CONTROL (inline) records of every family
+get the same copy back (the family's reply bytes at the record's head).
 
 ```c
 #define CIUKI_DRM_CONTROL_REF 10u
@@ -9675,6 +9682,23 @@ struct ciuki_drm_cmdbuf_ref {
     uint32_t box_address;
     uint32_t box_count;
 };
+```
+
+fx-q3cpu round 5: CONTROL_REF of the rage128, radeon, unichrome and
+nouveau ports. argument_address/argument_bytes: the family's CONTROL
+record head (its ioctl argument: wire header and the Linux record), at
+most CIUKI_DRM_IOCTL_ARGUMENT_MAX bytes; data_address/data_bytes: the
+user memory that argument names (vertices, command words, texture rows,
+BO contents), copied by the port itself. Both ranges are the caller's.
+
+```c
+struct ciuki_drm_ioctl_ref {
+    uint32_t argument_address;
+    uint32_t argument_bytes;
+    uint32_t data_address;
+    uint32_t data_bytes;
+};
+#define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

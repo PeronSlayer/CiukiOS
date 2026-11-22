@@ -180,8 +180,8 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     }
     /* fx-q3cpu round 3: the transport's direct_control wraps the caller's
      * record with its copy_from_user. */
-    struct drm_user_copy user={0,host_user_read};
-    struct drm_control_ref ref={.user=&user};
+    struct drm_user_copy user={0,host_user_read,NULL};
+    struct drm_control_ref ref={.user=&user,.record_bytes=a->kind==CIUKI_DRM_CONTROL_REF ? a->bytes : 0};
     if(a->kind==CIUKI_DRM_CONTROL_REF) {
         if(a->bytes) { assert(a->bytes==sizeof(ref.ref)); memcpy(&ref.ref,data,sizeof(ref.ref)); }
         data=&ref;
@@ -485,7 +485,7 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={1,open_device,close_device,command,transfer,present,NULL,NULL,present_window,command_ref};
+    const struct drm_driver driver={1,open_device,close_device,command,transfer,present,NULL,NULL,present_window,command_ref,NULL /* fx-q3cpu round 5 control_out */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;

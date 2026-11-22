@@ -152,6 +152,12 @@ static int submit(struct nv_mesa *m,uint32_t word) {
 }
 int nv_mesa_wire(struct nv_mesa *m,uint32_t command,void *record,uint32_t bytes) { (void)record;(void)bytes;return submit(m,command); }
 int nv_mesa_control(struct nv_mesa *m,uint32_t command,void *payload,uint32_t bytes) { return nv_mesa_wire(m,command,payload,bytes); }
+/* fx-q3cpu round 5: CONTROL_REF and the reply size reach the same model. */
+int nv_mesa_control_ref(struct nv_mesa *m,uint32_t command,void *argument,uint32_t argument_bytes,uint32_t data_address,
+                        uint32_t data_bytes,const struct nv_mesa_user *user) {
+    (void)data_address;(void)data_bytes;(void)user;return nv_mesa_wire(m,command,argument,argument_bytes);
+}
+uint32_t nv_mesa_reply_bytes(uint32_t command,const void *record,uint32_t bytes) { (void)command;(void)record;(void)bytes;return 0; }
 int nv_mesa_swap(struct nv_mesa *m) { return submit(m,0xa); }
 int nv_mesa_present(struct nv_mesa *m) { return submit(m,0xb); }
 int nv_mesa_poll(struct nv_mesa *m) { return m->io->read(m->io->ctx,0x100u)==UINT32_MAX?-EIO:0; /* NV03_PMC_INTR_0 */ }

@@ -11,6 +11,7 @@
 #include <ciuki/selftest.h>
 #include "savage3d.h"
 #include <ciuki/system_settings.h>
+#include "../../../../shared/native_locations.h"
 static struct savage3d_device device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *linear, *aperture;
@@ -1683,6 +1684,8 @@ struct savage_mesa_client {
     uint64_t fifo_sleep_base,fence_sleep_base,idle_sleep_base,sleep_us_base;
     /* fx-savageagp: the engine's feed counters at the window start. */
     uint64_t feed_busy_base,feed_queued_base,feed_idle_base,fed_base,starved_base,starve_us_base,frozen_base;
+    /* fx-q3cpu round 5: the engine's shadow/MMIO status read counters. */
+    uint64_t shadow_reads_base,mmio_reads_base,shadow_waits_base;
     /* fx-agpport: the client's AGP texture heap (drm_agpsupport handle,
      * 0 = none) and why it has none. */
     uint32_t agp_handle;
@@ -1790,17 +1793,26 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
      * starve_us bounds the idle time those sleeps caused. side: sleep when
      * the sleeps may have idled the engine for 5 % of the window or more;
      * stall when most reads saw queued work with every engine idle (the
-     * engine stopped consuming); else gpu/cpu/mixed as the [3d] gpu bound. */
+     * engine stopped consuming); else gpu/cpu/mixed as the [3d] gpu bound.
+     * fx-q3cpu round 5, appended: shadow=1 while the DRM waits read the
+     * shadow status page (savage2d.h shadow_on); shadow_reads: page reads
+     * of the DRM waits (FIFO credit, event tag, sleep floor); mmio_reads:
+     * status/event register reads of the same waits and of the strict idle
+     * proofs, which stay on MMIO; shadow_waits: FIFO credit waits the page
+     * answered (the queue at or above bciThresholdHi). busy/queued/idle
+     * classify MMIO reads only. */
     uint64_t f_busy=s->feed_busy-m->feed_busy_base,f_queued=s->feed_queued-m->feed_queued_base,
         f_idle=s->feed_idle-m->feed_idle_base,f_fed=s->fed_sleeps-m->fed_base,
         f_starved=s->starved_sleeps-m->starved_base,f_starve_us=s->starve_sleep_us-m->starve_us_base;
     uint64_t f_reads=f_busy+f_queued+f_idle;
     const char *side=f_starve_us*20>=window ? "sleep" : f_reads && f_queued*2>f_reads ? "stall" :
         busy*10>=window*8 ? "gpu" : wait*5<window ? "cpu" : "mixed";
-    klog_periodic("[3d] feed pid=%u busy=%llu queued=%llu idle=%llu fed_sleeps=%llu starved_sleeps=%llu starve_us=%llu drain_wpms=%u tick_us=%u frozen=%llu side=%s",
+    klog_periodic("[3d] feed pid=%u busy=%llu queued=%llu idle=%llu fed_sleeps=%llu starved_sleeps=%llu starve_us=%llu drain_wpms=%u tick_us=%u frozen=%llu side=%s shadow=%u shadow_reads=%llu mmio_reads=%llu shadow_waits=%llu",
         pid,f_busy,f_queued,f_idle,f_fed,f_starved,f_starve_us,
         s->drain_peak_wpms>s->drain_prev_wpms ? s->drain_peak_wpms : s->drain_prev_wpms,s->sleep_tick_us,
-        s->frozen_stops-m->frozen_base,side);
+        s->frozen_stops-m->frozen_base,side,s->shadow_on ? 1u : 0u,s->shadow_reads-m->shadow_reads_base,
+        s->mmio_reads-m->mmio_reads_base,s->shadow_waits-m->shadow_waits_base);
+    m->shadow_reads_base=s->shadow_reads; m->mmio_reads_base=s->mmio_reads; m->shadow_waits_base=s->shadow_waits;
     m->feed_busy_base=s->feed_busy; m->feed_queued_base=s->feed_queued; m->feed_idle_base=s->feed_idle;
     m->fed_base=s->fed_sleeps; m->starved_base=s->starved_sleeps; m->starve_us_base=s->starve_sleep_us;
     m->frozen_base=s->frozen_stops;
@@ -1870,6 +1882,25 @@ static const struct xddx_dri1_ops dri_ops={dri_screen,dri_finish,dri_resume,dri_
 #define SAVAGE_AGP_BYTES (16u<<20)
 #define SAVAGE_AGP_1X_MODE 0x01u
 #define SAVAGE_AGP_MODE_MASK 0x07u
+/* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 6, from
+ * fx-nlclass6): machine settings paths through the SETTINGS folder ID
+ * (config/native-layout-folders.json id 50, compatibility /System/Settings;
+ * src/shared/native_machine_locations.inc: /CiukiOS/System/Settings on a
+ * native layout, /System/Settings otherwise). That is the folder
+ * core/system_settings.c read_machine_setting reads display3d.cfg from,
+ * and the physical folder of display_attempt_marker's files (attempt.c
+ * key_path names them by the logical C:/system/settings/, which the
+ * layout view maps, fs/vfs.c layout_view). The records name the real path. */
+#define SAVAGE_SETTINGS_FOLDER 50u
+extern bool native_layout_active(void) __attribute__((weak));
+static int savage_settings_path(char *out,size_t size,bool drive,const char *leaf)
+{
+    const char *folder=nl_name_machine_path(SAVAGE_SETTINGS_FOLDER,native_layout_active && native_layout_active());
+    int n=folder ? ksnprintf(out,size,"%s%s/%s",drive ? "C:" : "",folder,leaf) : -1;
+    if (n>0 && (size_t)n<size) return 0;
+    if (size) out[0]=0;
+    return -ENAMETOOLONG;
+}
 static struct { bool tried, up; const char *reason; } savage_agp;
 static const char *savage_agp_screen(void)
 {
@@ -1877,7 +1908,8 @@ static const char *savage_agp_screen(void)
     savage_agp.tried=true; savage_agp.reason="absent";
     /* display3d.cfg agp=1 (default 0). Off: no agpgart call, no bridge
      * access, the local heap only, exactly as before fx-agpport. */
-    klog("[agp] switch agp=%u (C:\\SYSTEM\\SETTINGS\\display3d.cfg)",system_agp_switch() ? 1u : 0u);
+    char settings[96]; (void)savage_settings_path(settings,sizeof(settings),true,SYSTEM_DISPLAY3D_FILE);
+    klog("[agp] switch agp=%u (%s)",system_agp_switch() ? 1u : 0u,settings);
     if (!system_agp_switch()) return savage_agp.reason="switch_off";
     if (!ciuki_agp_bringup || !ciuki_agp_drm_acquire || !ciuki_agp_drm_info || !ciuki_agp_drm_enable ||
         !ciuki_agp_drm_alloc || !ciuki_agp_drm_bind || !ciuki_agp_drm_free || !ciuki_agp_write ||
@@ -1912,7 +1944,8 @@ static const char *savage_agp_screen(void)
  * Graphics Compatibility Options), and CiukiOS already keeps durable
  * display attempts (attempt.c: the 2D and 3D markers), so every AGP client
  * now runs under a durable attempt, key "agp" and the display's PCI id
- * (C:/system/settings/accel-agp-<vendor>-<device>.cfg): begun before the
+ * (accel-agp-<vendor>-<device>.cfg in the SETTINGS folder, the path
+ * savage_settings_path gives and the record names): begun before the
  * first bridge or GART access of the client, cleared only by the client's
  * clean close (idle proof, heap freed). A marker an earlier client left
  * (a freeze, a reset, a refused close) turns AGP off: this boot keeps the
@@ -1939,8 +1972,11 @@ static int savage_agp_marker(struct savage_mesa_client *m,bool clear,bool *previ
     fs_request_enter(&scope,&request);
     int e=display_attempt_marker(marker_vfs,"agp",pci->vendor,pci->device,0,clear,previous,0);
     fs_request_leave(&scope);
-    klog("[agp] attempt %s pci=%04x:%04x marker=C:/system/settings/accel-agp-%04x-%04x.cfg previous=%u error=%d",
-        clear ? "end" : "begin",pci->vendor,pci->device,pci->vendor,pci->device,previous && *previous ? 1u : 0u,e);
+    char leaf[32],path[96];
+    ksnprintf(leaf,sizeof(leaf),"accel-agp-%04x-%04x.cfg",pci->vendor,pci->device);
+    (void)savage_settings_path(path,sizeof(path),true,leaf);
+    klog("[agp] attempt %s pci=%04x:%04x marker=%s previous=%u error=%d",
+        clear ? "end" : "begin",pci->vendor,pci->device,path,previous && *previous ? 1u : 0u,e);
     return e;
 }
 /* The fallback: AGP off now, display3d.cfg agp=0 for the next boots. */
@@ -1952,20 +1988,21 @@ static const char *savage_agp_fallback(struct savage_mesa_client *m)
         "# agp=0 written by CiukiOS: an AGP attempt did not finish (fx-savageagp)\r\nagp=0\r\npresent_overlap=1\r\n" :
         "# agp=0 written by CiukiOS: an AGP attempt did not finish (fx-savageagp)\r\nagp=0\r\npresent_overlap=0\r\n";
     struct system_display3d check;
-    int written=-ENODEV;
-    if (system_display3d_parse(text,strlen(text),&check) && !check.agp && check.present_overlap==overlap && sysvc_system_rewrite) {
+    char settings[96];
+    int written=savage_settings_path(settings,sizeof(settings),false,SYSTEM_DISPLAY3D_FILE) ? -ENAMETOOLONG : -ENODEV;
+    if (settings[0] && system_display3d_parse(text,strlen(text),&check) && !check.agp && check.present_overlap==overlap && sysvc_system_rewrite) {
         struct savage2d *engine=m->device->engine;
         struct vfs_request request={.arg=engine,.deadline=agp_marker_now(engine)+SAVAGE_AGP_MARKER_US,
             .now=agp_marker_now,.pause=agp_marker_pause,.operation="agp-fallback",.site="native",.background=true};
         struct fs_request_scope scope;
         fs_request_enter(&scope,&request);
-        written=sysvc_system_rewrite("/System/Settings/" SYSTEM_DISPLAY3D_FILE,text,strlen(text),127);
+        written=sysvc_system_rewrite(settings,text,strlen(text),127);
         fs_request_leave(&scope);
     }
     /* The marker is cleared only once display3d.cfg carries the decision. */
     int cleared=written ? -EAGAIN : savage_agp_marker(m,true,0);
-    klog("[agp] fallback agp=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u present_overlap=%u retry=\"ciuki-update display3d agp=1\"",
-        written ? "unchanged" : "agp=0",written,cleared ? 0u : 1u,overlap ? 1u : 0u);
+    klog("[agp] fallback agp=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u present_overlap=%u retry=\"ciuki-update display3d agp=1\" path=C:%s",
+        written ? "unchanged" : "agp=0",written,cleared ? 0u : 1u,overlap ? 1u : 0u,settings);
     return "previous_attempt";
 }
 static void savage_agp_client(struct savage_mesa_client *m)
@@ -2001,6 +2038,92 @@ static int savage_agp_release(struct savage_mesa_client *m)
     int e=ciuki_agp_drm_free(m->agp_handle);   /* drm_legacy_agp_free unbinds first */
     if (!e) m->agp_handle=0;
     return e;
+}
+/* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 5): the DRI
+ * screen's shadow status page, once per boot on the first client, after the
+ * AGP screen part, as SAVAGEDRIScreenInit allocates it after
+ * SAVAGEDRIAgpInit (xf86-video-savage 2.3.9 savage_dri.c 649-686: "Enable
+ * ShadowStatus by default for direct rendering", drmAddMap of one 4096-byte
+ * DRM_CONSISTENT page, ShadowPhysical = its handle). The page is RAM below
+ * 4 GiB with a write-back mapping (Linux drm_pci_alloc /
+ * dma_alloc_coherent: coherent through bus snooping on x86), claimed for
+ * the boot and never freed, so no device write can land in a page given
+ * back. The chip writes it by bus mastering, which Linux enables at driver
+ * load (drm_legacy_get_pci_dev -> pci_enable_device, whose
+ * pci_enable_bridge sets bus mastering on the upstream bridge, then
+ * savage_driver_load -> pci_set_master). In CiukiOS that sequence is the
+ * agp=1 bring-up's (savage_agp_screen -> ciuki_agp_set_master,
+ * fx-savageagp fix 5), and that client runs under the durable AGP attempt
+ * marker, whose fallback (agp=0 on the next boot) also turns the page off.
+ * So the page is used only when the AGP screen came up this boot and both
+ * the card's and its upstream bridge's bus-master bits read back set;
+ * otherwise the DRM waits keep the registers, as before. The owner then
+ * programs and qualifies it (savage2d_shadow_enable). */
+static struct {
+    bool tried, platform_done;
+    const char *reason;
+    volatile uint32_t *page;
+    uint32_t phys;
+    uint16_t device_command, bridge_command;
+} savage_shadow;
+#if !__STDC_HOSTED__
+#include <ciuki/cpu.h>
+#include <ciuki/ledger.h>
+static uint32_t shadow_cfg_read(const struct pci_func *p,uint8_t offset)
+{
+    uint32_t a=0x80000000u|(uint32_t)p->bus<<16|(uint32_t)p->dev<<11|(uint32_t)p->fn<<8|(offset&0xfcu);
+    uint32_t f=irq_save(); outl(0xcf8,a); uint32_t v=inl(0xcfc); irq_restore(f);
+    return v;
+}
+static const char *shadow_platform(void)
+{
+    if (!savage_agp.up) return "agp_off";
+    const struct pci_func *pci=display_driver_owner();
+    if (!pci) return "no_device";
+    savage_shadow.device_command=(uint16_t)shadow_cfg_read(pci,4);
+    if (savage_shadow.device_command==0xffffu || !(savage_shadow.device_command&4u)) return "device_master";
+    if (pci->bus) {
+        const struct pci_func *bridge=0;
+        for (unsigned i=0;i<pci_count() && !bridge;i++) {
+            const struct pci_func *b=pci_get(i);
+            if (b && (b->header_type&0x7fu)==1u && ((shadow_cfg_read(b,0x18)>>8)&0xffu)==pci->bus) bridge=b;
+        }
+        if (!bridge) return "bridge_unknown";
+        savage_shadow.bridge_command=(uint16_t)shadow_cfg_read(bridge,4);
+        if (!(savage_shadow.bridge_command&4u)) return "bridge_master_off";
+    }
+    uint32_t phys=pmm_alloc_contig(1);
+    if (!phys) return "no_page";
+    if (!vmm_cache_alias_ok(phys,PAGE_SIZE,0)) { pmm_free(phys); return "page_cache"; }
+    mm_claim(phys,1,MM_DMA);
+    savage_shadow.page=P2V(phys); savage_shadow.phys=phys;
+    return NULL;
+}
+#else
+/* Host fixtures supply the page and its bus address, or none. */
+extern const char *savage3d_shadow_test_platform(volatile uint32_t **page,uint32_t *phys) __attribute__((weak));
+static const char *shadow_platform(void)
+{ return savage3d_shadow_test_platform ? savage3d_shadow_test_platform(&savage_shadow.page,&savage_shadow.phys) : "hosted"; }
+#endif
+static void savage_shadow_screen(struct savage_mesa_client *m)
+{
+    struct savage2d *engine=m->device->engine;
+    if (engine->shadow_on || engine->shadow_refused || (savage_shadow.tried && !savage_shadow.platform_done)) return;
+    if (!savage_shadow.tried) {
+        savage_shadow.tried=true;
+        savage_shadow.reason=shadow_platform();
+        savage_shadow.platform_done=!savage_shadow.reason;
+        if (savage_shadow.reason) {
+            klog("[3d] shadow screen on=0 reason=%s device_command=%04x bridge_command=%04x registers=mmio",
+                savage_shadow.reason,savage_shadow.device_command,savage_shadow.bridge_command);
+            return;
+        }
+    }
+    /* A busy engine (2D work still queued) tries again on the next client. */
+    int e=savage3d_mesa_shadow(m->device,savage_shadow.page,savage_shadow.phys);
+    klog("[3d] shadow screen on=%u reason=%s phys=%08x device_command=%04x bridge_command=%04x error=%d",
+        engine->shadow_on ? 1u : 0u,engine->shadow_on ? "on" : e ? "busy" : engine->shadow_reason ? engine->shadow_reason : "refused",
+        savage_shadow.phys,savage_shadow.device_command,savage_shadow.bridge_command,e);
 }
 static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,
     struct ciuki_drm_info *info,void **out)
@@ -2048,6 +2171,7 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
      * kernel init that names the AGP texture map. */
     savage_agp_client(m);
     info->agp_texture=c->agp_texture; info->agp_texture_bytes=c->agp_texture_bytes;
+    savage_shadow_screen(m);
     /* fx-agpport Part B switch (display3d.cfg present_overlap=1, default
      * 0): one frame in flight, or the synchronous presentation of before. */
     d->present_overlap=system_present_overlap_switch(); d->engine->drm_overlap=d->present_overlap;
@@ -2085,6 +2209,8 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     m->feed_idle_base=d->engine->feed_idle; m->fed_base=d->engine->fed_sleeps;
     m->starved_base=d->engine->starved_sleeps; m->starve_us_base=d->engine->starve_sleep_us;
     m->frozen_base=d->engine->frozen_stops;
+    m->shadow_reads_base=d->engine->shadow_reads; m->mmio_reads_base=d->engine->mmio_reads;
+    m->shadow_waits_base=d->engine->shadow_waits;
     d->engine->drm_high_water=d->engine->drm_count;
     d->engine->fifo_samples=d->engine->fifo_used_sum=0; d->engine->fifo_used_max=0;
     /* fx-savage16: cpp/zpp are Mesa's savageScreen->cpp/zpp (bytes per

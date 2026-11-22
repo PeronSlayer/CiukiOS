@@ -33,6 +33,12 @@ struct ciuki_radeon_port {
     uint32_t wptr_last;
     int wrapped;
     int fault;
+    /* fx-q3cpu round 5: inside radeon_mesa_control_ref, the caller's data
+     * range (by its user address), read through the transport's
+     * copy_from_user before the kernel windows are consulted. */
+    const struct radeon_mesa_user *user;
+    struct ciuki_radeon_window user_window;
+    uint64_t staged_bytes; /* copies that found source = destination */
 };
 
 /* One port operation at a time: the render3d service reservation (the

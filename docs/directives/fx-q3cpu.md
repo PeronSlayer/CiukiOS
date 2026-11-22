@@ -96,3 +96,19 @@ Round 3 committed on wt/q3cpu. The trial machine is away until tomorrow; host ev
 6. The "CiukiOS preflight" (~part of the 4 ms with the verifier): Linux has only savage_state.c's verifier. Remove
    any step that duplicates it or make it constant-cost, keeping every security check the verifier does not cover
    (list them). Update the projection and the hardware procedure (section 9.6).
+
+## Lead decisions on round 4 (2026-11-21 23:40) — round 5
+
+Round 4 committed on wt/q3cpu.
+1. Per-family CONTROL_REF for rage128, radeon, unichrome and nouveau too (one copy like Linux; ABI rows): yes.
+2. Write-back data of a CONTROL record must reach the caller as Linux's DRM ioctl does for _IOWR (copy_to_user of the
+   reply): fix it for every family (unichrome ALLOCMEM/FREEMEM, nouveau in-place replies), host tests that fail today.
+3. CIUKI_DRM_PRESENT_PLANE missing from render3d_wire_valid: fix it, with a test.
+4. Transport failure ends the client, verifier refusal does not: confirmed.
+5. Shadow status (deferred until the first agp=1 hardware run, which passed on 2026-11-21): port it as upstream does
+   with DRI — xf86-video-savage's ShadowStatus/status page and the savage DRM's use of it (savage_bci.c wait functions
+   reading the shadow instead of the MMIO status register), so FIFO waits stop reading the chip over PCI; cite the
+   source lines; record `[3d] feed` figures before/after in the model. Update the projection and procedure 10.6.
+6. (added 23:57, from fx-nlclass6) src/kernel/drivers/video/s3savage/savage3d_owner.c:1951 hard-codes `/System/Settings/`
+   in the AGP fallback rewrite and :1904/:1931 spell the marker as `C:/system/settings/accel-agp-...cfg`: resolve both
+   through the SETTINGS folder ID the way drivers/video/attempt.c writes the marker, and log the real path.

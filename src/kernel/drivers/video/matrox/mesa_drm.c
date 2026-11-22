@@ -300,6 +300,13 @@ int mga_mesa_control(struct mga_mesa_drm *m,unsigned cmd,void *data,uint32_t byt
     return e;
 }
 void mga_mesa_get_stats(const struct mga_mesa_drm *m,struct mga_mesa_stats *s) { *s=m->stats; }
+uint32_t mga_mesa_reply_bytes(uint32_t command,const void *record,uint32_t bytes) {
+    (void)command;struct cm_mga_wire h;
+    if(!record || bytes<sizeof(h)) return 0;
+    memcpy(&h,record,sizeof(h));
+    uint64_t out=(uint64_t)sizeof(h)+h.argument_bytes+h.state_bytes;
+    return out<=bytes ? (uint32_t)out : 0;
+}
 
 int mga_mesa_warp_initialize(struct mga_mesa_drm *m,void *ctx,uint32_t (*read)(void *,unsigned),void (*write)(void *,unsigned,uint32_t)) {
     if(!m || !read || !write || m->read || m->write) return -EINVAL;

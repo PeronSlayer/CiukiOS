@@ -142,6 +142,47 @@ static void hostile(struct mock *m)
     puts("radeon verifier: private colour/depth targets and pitches, client 2D/DMA/unknown packets, bad tails, clips, device parameters, regions and texture footprints refused with no submitted prefix PASS");
 }
 
+/* fx-q3cpu round 5: a command buffer of a whole number of pages (here
+ * 4096 and 8192 bytes of RADEON_CMD_WAIT) takes a zero-byte last page in
+ * drm_buffer_alloc (nr_pages = size / PAGE_SIZE + 1); kmalloc(0) is
+ * ZERO_SIZE_PTR as in mm/slab.c, the port's NULL refused the buffer with
+ * -ENOMEM. The same buffers through CONTROL_REF are staged once at the
+ * pages drm_buffer takes and accepted with identical output. */
+static int ref_read(void *ctx, void *dst, uint32_t address, uint32_t bytes)
+{
+    memcpy(dst, (const unsigned char *)ctx + address, bytes);
+    return 0;
+}
+static void page_multiple(struct mock *m)
+{
+    static struct { struct cm_radeon_wire w; uint32_t p[2048]; } k;
+    for (unsigned pages = 1; pages <= 2; pages++) {
+        memset(&k, 0, sizeof(k));
+        k.w.version = CM_RADEON_WIRE_VERSION;
+        drm_radeon_cmd_header_t h = {.i = 0};
+        h.wait.cmd_type = RADEON_CMD_WAIT;
+        h.wait.flags = RADEON_WAIT_3D;
+        for (unsigned i = 0; i < pages * 1024u; i++) k.p[i] = (uint32_t)h.i;
+        k.w.payload_bytes = pages * 4096u;
+        struct radeon_mesa_result r;
+        unsigned before = m->submits;
+        int e = radeon_mesa_control(m->drm, DRM_RADEON_CMDBUF, &k, sizeof(k.w) + k.w.payload_bytes, &r);
+        assert(!e && m->submits == before + 1);
+        /* CONTROL_REF: address 4 of a "user" space whose base is k.p - 1. */
+        struct radeon_mesa_user user = {(unsigned char *)k.p - 4, ref_read};
+        struct radeon_mesa_stats s0, s1;
+        radeon_mesa_get_stats(m->drm, &s0);
+        e = radeon_mesa_control_ref(m->drm, DRM_RADEON_CMDBUF, &k.w, sizeof(k.w), 4, k.w.payload_bytes, &user, &r);
+        radeon_mesa_get_stats(m->drm, &s1);
+        assert(!e && m->submits == before + 2);
+        /* one copy: drm_buffer_copy_from_user found every byte in place */
+        assert(s1.staged_bytes - s0.staged_bytes == k.w.payload_bytes);
+        e = radeon_mesa_control_ref(m->drm, DRM_RADEON_CMDBUF, &k.w, sizeof(k.w), 4, k.w.payload_bytes - 4, &user, &r);
+        assert(e == -22 && m->submits == before + 2); /* data range shorter than payload_bytes */
+    }
+    puts("radeon port: command buffers of one and two whole pages accepted (kmalloc(0) = ZERO_SIZE_PTR), inline and through CONTROL_REF PASS");
+}
+
 static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsigned bits)
 {
     struct mock m = {.config = layout(pci, family, r200, bits), .r200 = (uint32_t)r200};
@@ -205,6 +246,7 @@ static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsig
            m.index_draws, m.blits, (unsigned long long)m.uploaded, m.gart_writes, (unsigned long long)m.gart_bytes,
            m.swaps, cost.fallback_mask);
     hostile(&m);
+    page_multiple(&m);
     /* glReadPixels: Mesa's span path reads the private colour buffer. */
     memset(m.vram + m.config.back, 0x5a, m.config.color_pitch * 480u);
     unsigned char out[4 * 4];

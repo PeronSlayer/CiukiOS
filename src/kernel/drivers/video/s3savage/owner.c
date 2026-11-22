@@ -427,6 +427,7 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
         }
         if (!budget_read(s,budget)) break;
         uint32_t status = s->io.read32(s->io.ctx, s->status_reg);
+        s->mmio_reads++;   /* fx-q3cpu round 5: the strict idle proof stays on MMIO */
         s->last_raw = status;
         uint64_t elapsed = s->io.now_us(s->io.ctx) - start;
         feed_observe(s, status, start + elapsed);
@@ -442,6 +443,7 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
         bool complete = !s->event_pending;
         if (s->event_pending && status != UINT32_MAX) {
             s->event_status = s->io.read32(s->io.ctx, SAVAGE_EVENT_STATUS);
+            s->mmio_reads++;
             /* One owner, one outstanding event. BIOS zero, another tag and
              * dead MMIO are never proof that this packet has executed. */
             complete = s->event_status != UINT32_MAX &&
@@ -507,6 +509,10 @@ static int reset_engine(struct savage2d *s)
     s->reset_us+=s->io.now_us(s->io.ctx)-start;
     s->event_pending=false; /* the reset invalidated the old completion tag */
     feed_restart();          /* fx-savageagp: the queue was emptied by the reset */
+    /* fx-q3cpu round 5: SavageGEReset does not reprogram MM48C0C and the
+     * pulse may stop the status updates: the DRM waits read the registers
+     * again until a restart re-qualifies the page (start_engine). */
+    s->shadow_on=false;
     if (e) {s->reason="upstream_reset";s->cpu_safe=false;}
     return e;
 }
@@ -799,9 +805,87 @@ static void gpu_fifo_waited(struct savage2d *s,uint64_t us)
     if (!s->gpu_pending_open) { s->gpu_busy_us+=us; s->gpu_pending_us+=us; }
 }
 static unsigned fifo_free; /* entries known free since that read */
+/* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 5): Linux v6.1.100
+ * savage_bci_wait_fifo_shadow (savage_bci.c 53-79), selected by
+ * savage_do_init_bci when the X server gave the DRM a status page
+ * (858-878). The chip rewrites status word 0 of the page when the queue
+ * crosses the MM48C10 thresholds that SavageInitialize2DEngine programs
+ * from bciThresholdLo/Hi (savage_accel.c 166-170; savage_driver.c
+ * 1937-1939: hi = COB/4 + 32 - 2560, lo = hi - 2560, "max command size:
+ * 2560 entries"), so the page is not an exact count: a word-0 count below
+ * bci_threshold_hi admits the COB's guaranteed room, cob_size +
+ * SAVAGE_BCI_FIFO_SIZE - threshold_hi entries (the bound the DRM's own
+ * SAVAGE_BCI_DEBUG check states at 61), never the exact free count an
+ * MMIO read gives; and as the DRM waits once per BEGIN_BCI, at most one
+ * faked-DMA page (SAVAGE_DMA_PAGE_SIZE, 1024 words) per read
+ * (savage_fake_dma_flush, savage_bci.c 523-558), so a word-0 update that
+ * lags the threshold crossing by less than two pages of PIO (about 0.9 ms
+ * at 0.45 us per UC write) can never overrun the COB; the qualification
+ * bounds that lag (SHADOW_LATENCY_US). X's ShadowWaitQueue applies the same rule to the 2D
+ * queue (savage_driver.c 454-474). The read is RAM, not the chip over the
+ * bus. Every CiukiOS bound is the MMIO wait's: the window deadline or
+ * WAIT_US, the read cap, presenter slices, stream yields and the final
+ * observation. A sleep needs the floor the page proves: a count at or
+ * above threshold_hi is rewritten only when the queue falls below
+ * threshold_lo, so threshold_lo entries are queued meanwhile, and the
+ * sleep is taken only when those cover two ticks at the measured drain
+ * rate (fx-savageagp's feed rule, feed_covers_sleep). Page reads are not
+ * classified by feed_observe (word 0 is a threshold snapshot, not the
+ * engine's present state); they are counted in shadow_reads/shadow_waits. */
+static int fifo_space_shadow(struct savage2d *s, unsigned need, struct bci_budget *budget)
+{
+    const unsigned capacity = BCI_FIFO_WORDS + s->cob_entries;
+    const unsigned credit = capacity > s->shadow_hi ? capacity - s->shadow_hi : 0;
+    if (!credit || need > credit) { s->reason = "shadow_credit"; return -EIO; }
+    uint64_t start = s->io.now_us(s->io.ctx), slice = start, yielded = start;
+    bool sliced = s->pause && !initializing && !probing;
+    const bool untimed = final_observation(budget);
+    const uint32_t bound = wait_bound_us(budget);
+    const unsigned polls = wait_bound_polls(budget);
+    const bool may_sleep = wait_may_sleep(s, budget);
+    bool waited = false;
+    for (unsigned i = 0; i < polls; i++) {
+        bool final = false;
+        if (i) {
+            uint64_t now = s->io.now_us(s->io.ctx);
+            bool over = untimed ? now >= budget->deadline : now - start >= bound;
+            if (over && !untimed) break;
+            final = over;
+            if (sliced && now - slice >= SLICE_US) {
+                s->pauses++;
+                (void)s->pause(s->pause_arg);
+                slice = s->io.now_us(s->io.ctx);
+            }
+            stream_yield_slice(s, budget, now, &yielded);
+            if (!final && may_sleep && feed_covers_sleep(s, s->shadow_lo) && wait_sleep(s, &s->fifo_sleeps))
+                yielded = s->io.now_us(s->io.ctx);
+            else if (s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; goto failed; }
+            feed_slept = false; feed_slept_us = 0; /* no MMIO read audits a sleep here */
+        }
+        if (!budget_read(s, budget)) goto failed;
+        uint32_t used = s->shadow[0] & s->fifo_mask;
+        s->shadow_reads++;
+        fifo_busy = false;   /* RAM reads need no MMIO pacing */
+        if (used < s->shadow_hi) {
+            fifo_free = credit < DMA_PAGE_WORDS ? credit : DMA_PAGE_WORDS;
+            if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx) - start);
+            return 0;
+        }
+        fifo_free = 0;
+        s->fifo_waits++;                 /* a read without room, as the MMIO wait counts */
+        if (!waited) s->shadow_waits++;  /* one credit wait answered from the page */
+        waited = true;
+        if (final) break;
+    }
+    s->reason = "fifo_timeout";
+failed:
+    if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx) - start);
+    return -EIO;
+}
 static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budget)
 {
     if (fifo_free >= need) return 0;
+    if (s->shadow_on) return fifo_space_shadow(s, need, budget);
     uint64_t start = s->io.now_us(s->io.ctx), slice = start, yielded = start;
     bool sliced = s->pause && !initializing && !probing;
     const bool untimed = final_observation(budget);
@@ -829,6 +913,7 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
         else if ((i || fifo_busy) && s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; goto failed; }
         if (!budget_read(s,budget)) goto failed;
         uint32_t status = s->io.read32(s->io.ctx, s->status_reg);
+        s->mmio_reads++;
         s->last_raw = status;
         if (status == UINT32_MAX) { s->reason = "dead_mmio"; goto failed; }
         uint32_t used = status & s->fifo_mask;
@@ -1001,11 +1086,24 @@ int savage2d_drm_continue(struct savage2d *s,const uint32_t *p,unsigned n,unsign
 /* The retained Mesa owner is the only writer of these tags. A tag proves
  * its ordered prefix (WAIT both engines precedes it), never later work.
  * Do not use Linux's BIOS-zero shortcut: a reset invalidates our tickets. */
+/* fx-q3cpu round 5: the event word the DRM waits read. Linux v6.1.100
+ * savage_bci_wait_event_shadow, savage_bci_event_wait and
+ * savage_freelist_get read status_ptr[1] when the page exists
+ * (savage_bci.c 134-155, 955-988, 263-266), SAVAGE_STATUS_WORD1 otherwise
+ * (158-178); X's ShadowWait reads ShadowVirtual[eventStatusReg], 1 on the
+ * Savage4 family and SuperSavage (savage_driver.c 3176-3179). Only the low
+ * 16 bits are the tag. */
+static uint32_t drm_event_word(struct savage2d *s)
+{
+    if (s->shadow_on) { s->shadow_reads++; return s->shadow[1]; }
+    s->mmio_reads++;
+    return s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+}
 int savage2d_drm_poll(struct savage2d *s)
 {
     if (!s || !s->active || s->quarantined) return -EIO;
     if (!s->drm_count) return 0;
-    uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+    uint32_t raw=drm_event_word(s);
     s->event_status=raw;
     if (raw==UINT32_MAX) { s->reason="dead_event_mmio"; return render3d_hang(s); }
     uint16_t tag=(uint16_t)raw;
@@ -1069,8 +1167,17 @@ int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
          * behind the awaited tag) cover two ticks of engine work, so the
          * engine never idles because this CPU sleeps; otherwise it polls
          * every POLL_US as Linux savage_bci_wait_event_reg does. */
-        if (may_sleep) {
+        if (may_sleep && s->shadow_on) {
+            /* fx-q3cpu round 5: the page's word 0 at or above threshold_hi
+             * proves threshold_lo entries queued (fifo_space_shadow). */
+            uint32_t used=s->shadow[0]&s->fifo_mask; s->shadow_reads++;
+            if (used>=s->shadow_hi && feed_covers_sleep(s,s->shadow_lo) && wait_sleep(s,&s->fence_sleeps)) {
+                feed_slept=false; feed_slept_us=0;
+                yielded=s->io.now_us(s->io.ctx); continue;
+            }
+        } else if (may_sleep) {
             uint32_t raw=s->io.read32(s->io.ctx,s->status_reg);
+            s->mmio_reads++;
             if (raw!=UINT32_MAX) {
                 s->last_raw=raw; now=s->io.now_us(s->io.ctx);
                 feed_observe(s,raw,now);
@@ -1120,7 +1227,9 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
         if (e) return e;
     }
     if (s->cpu_safe) {
-        uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+        /* fx-q3cpu round 5: the rebase after an idle proof stays on the
+         * register (the engine's own tag, not a wait); counted. */
+        uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS); s->mmio_reads++;
         if (raw==UINT32_MAX) return fail(s,"dead_event_mmio");
         s->drm_observed=(uint16_t)raw; s->event_tag=(uint16_t)raw;
     }
@@ -1185,7 +1294,9 @@ int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *p,unsigned n,unsi
     if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER) return -EOPNOTSUPP;
     if (settle_marked(s)) return -EIO;
     if (s->cpu_safe) {
-        uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS);
+        /* fx-q3cpu round 5: the rebase after an idle proof stays on the
+         * register (the engine's own tag, not a wait); counted. */
+        uint32_t raw=s->io.read32(s->io.ctx,SAVAGE_EVENT_STATUS); s->mmio_reads++;
         if (raw==UINT32_MAX) return fail(s,"dead_event_mmio");
         s->drm_observed=(uint16_t)raw; s->event_tag=(uint16_t)raw;
     }
@@ -1579,6 +1690,86 @@ static bool mode_supported(const struct fb_device *d)
         (uint64_t)d->pitch*d->height<=d->size;
 }
 
+/* fx-q3cpu round 5: the CiukiOS qualification of the shadow status page,
+ * after every program that enables it (the DRI screen's enable, a later
+ * restart's SavageInitialize2DEngine). Upstream trusts the page; this one
+ * image also runs on machines whose bridge or chipset may not deliver the
+ * chip's bus-master writes, so the page is used only after it has shown
+ * one event tag: the owner's WAIT for both engines and the tag (as X's
+ * ShadowWait and the DRM's savage_bci_emit_event emit it), its completion
+ * proven by the MMIO event register as before, then the same tag in word 1
+ * of the page within SHADOW_LATENCY_US of that proof (a bus-master write
+ * of one word lands in microseconds; the FIFO rule above tolerates a lag
+ * of about two PIO pages, 0.9 ms, so the bound keeps a 9x margin) and a
+ * word-0 count below threshold_hi (the queue is empty). A page that shows
+ * the tag later, but within SHADOW_QUALIFY_US, is refused as slow. Otherwise the setting is turned off
+ * the way X turns it off when DRI initialization fails
+ * (savage_driver.c 3483-3486: ShadowStatus reset, SavageInitialize2DEngine
+ * again), for the rest of the boot, and the DRM waits keep the registers. */
+#define SHADOW_QUALIFY_US WAIT_US
+#define SHADOW_LATENCY_US 100u
+static int shadow_qualify(struct savage2d *s)
+{
+    s->shadow_on=false;
+    if (!s->shadow || !s->shadow_requested) return 0;
+    const char *refusal=!s->supersavage ? "chip" : !s->cob_entries ? "no_cob" :
+        s->shadow_hi>=BCI_FIFO_WORDS+s->cob_entries ? "thresholds" : 0;
+    uint32_t word0=0,word1=0;
+    bool seen=false;
+    uint64_t lag=0;
+    if (!refusal) {
+        s->shadow[0]=0; s->shadow[1]=0;   /* no earlier tag can pass */
+        int e=send_bci_domain(s,NULL,0,BCI_WAIT_2D|0x00010000u,false);
+        if (e) return e;   /* the engine faulted: fault() recorded it */
+        uint64_t start=s->io.now_us(s->io.ctx);
+        for (;;) {
+            word1=s->shadow[1]; word0=s->shadow[0];
+            lag=s->io.now_us(s->io.ctx)-start;
+            if ((uint16_t)word1==s->event_tag) { seen=true; break; }
+            if (lag>=SHADOW_QUALIFY_US) break;
+            if (s->io.delay_us(s->io.ctx,POLL_US)) break;
+        }
+        refusal=!seen ? "no_update" : lag>SHADOW_LATENCY_US ? "slow_update" :
+            (word0&s->fifo_mask)>=s->shadow_hi ? "status_word" : 0;
+    }
+    if (!refusal) {
+        s->shadow_on=true; s->shadow_reason="on"; s->shadow_qualified++;
+        klog("[accel] savage shadow on phys=%08x tag=%04x word0=%08x lag_us=%llu hi=%u lo=%u credit=%u",
+            s->shadow_phys,s->event_tag,word0,(unsigned long long)lag,s->shadow_hi,s->shadow_lo,
+            BCI_FIFO_WORDS+s->cob_entries-s->shadow_hi);
+        return 0;
+    }
+    s->shadow_reason=refusal; s->shadow_refused++; s->shadow_requested=false;
+    klog("[accel] savage shadow refused reason=%s phys=%08x tag=%04x word0=%08x word1=%08x lag_us=%llu registers=mmio scope=boot",
+        refusal,s->shadow_phys,s->event_tag,word0,word1,(unsigned long long)lag);
+    int e=savage_ddx_shadow_status(s->ddx,false,0);
+    if (e) return fail(s,"upstream_shadow_off");
+    s->cpu_safe=false; s->submitted=true;
+    if (wait_idle(s)) return fault(s);
+    s->cpu_safe=true;
+    return 0;
+}
+int savage2d_shadow_enable(struct savage2d *s,volatile uint32_t *page,uint32_t phys)
+{
+    if (!s || !page || !phys || (phys&4095u) || ((uintptr_t)page&4095u)) return -EINVAL;
+    if (!s->active || s->quarantined || !s->ddx) return -EIO;
+    if (!s->cpu_safe || s->event_pending || s->drm_count) return -EBUSY;
+    if (s->shadow_on && s->shadow==page && s->shadow_phys==phys) return 0;
+    if (s->shadow_refused) { s->shadow_reason=s->shadow_reason ? s->shadow_reason : "refused"; return 0; }
+    s->shadow=page; s->shadow_phys=phys; s->shadow_requested=true;
+    for (unsigned i=0;i<1024u;i++) page[i]=0;
+    /* SAVAGEDRIScreenInit then SavageInitialize2DEngine/SavageSetGBD with
+     * ShadowStatus and ShadowPhysical (ddx.c savage_ddx_shadow_status). */
+    int (*pause)(void *)=s->pause; s->pause=0;
+    s->cpu_safe=false; s->submitted=true;
+    int e=savage_ddx_shadow_status(s->ddx,true,phys);
+    if (e) { s->pause=pause; return fail(s,"upstream_shadow"); }
+    if (wait_idle(s)) { s->pause=pause; return fault(s); }
+    s->cpu_safe=true;
+    e=shadow_qualify(s);
+    s->pause=pause;
+    return e;
+}
 static int start_engine(struct savage2d *s,const struct savage_io *io,const struct fb_device *d,
     enum savage_chip chip,uint8_t *cursor,uint32_t cursor_offset,uint32_t cob_offset)
 {
@@ -1590,6 +1781,11 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     s->cob_offset=cob_offset;s->status_reg=early_chip(chip)?SAVAGE_EARLY_STATUS:SAVAGE_STATUS;
     s->cob_entries=cob_offset && chip!=SAVAGE_2000 ? SAVAGE_COB_BYTES/4u : 0;
     s->fifo_mask=early_chip(chip)?0xffff:FIFO_USED_MASK;
+    /* fx-q3cpu round 5: bciThresholdHi/Lo as upstream PreInit computes
+     * them (savage_driver.c 1926-1939) for the shadow status rule. */
+    s->shadow_on=false;
+    s->shadow_hi=s->cob_entries ? s->cob_entries+BCI_FIFO_WORDS-2560u : BCI_FIFO_WORDS;
+    s->shadow_lo=s->cob_entries ? s->shadow_hi-2560u : 0;
     s->ops=(struct accel_ops){s,sync_engine,copy_rect,fill_rect,pattern_rect,
         cursor_set,cursor_move,cursor_show,stop_engine,capabilities,cpu_ready,
         write_rect,offscreen_rows,set_pause,.verify_write=verify_write,.cursor_off=cursor_off,
@@ -1608,7 +1804,9 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     s->active=true;
     if (savage_ddx_sync(s->ddx)) return fail(s,"upstream_idle");
     if(wait_idle(s))return fail(s,"upstream_owner_idle");
-    s->cpu_safe=true;return 0;
+    s->cpu_safe=true;
+    /* fx-q3cpu round 5: the attach reprogrammed the page; prove it again. */
+    return s->shadow_requested ? shadow_qualify(s) : 0;
 }
 /* Host and diagnostic admission uses the same upstream provider. */
 

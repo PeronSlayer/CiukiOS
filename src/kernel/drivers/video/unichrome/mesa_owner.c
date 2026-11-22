@@ -55,6 +55,14 @@ static int close_device(void *ctx) {
 static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t n) {
     struct uc_client *m=ctx;if(a->format) return -EINVAL;return uc_mesa_wire(m->drm,a->resource,data,n);
 }
+/* fx-q3cpu round 5: CONTROL_REF (ciuki_drm_ioctl_ref, or no record). */
+static int control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r) {
+    struct uc_client *m=ctx;
+    if(a->format || (a->bytes && a->bytes!=sizeof(r->ioctl))) return -EINVAL;
+    struct uc_mesa_user user={r->user->ctx,r->user->read};
+    return uc_mesa_wire_ref(m->drm,a->resource,a->bytes ? r->argument : NULL,a->bytes ? r->argument_bytes : 0,
+                            a->bytes ? r->ioctl.data_address : 0,a->bytes ? r->ioctl.data_bytes : 0,&user);
+}
 static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t n,bool write) {
     struct uc_client *m=ctx;return uc3d_mesa_transfer(m->device,&m->config,plane,at,data,n,write);
 }
@@ -62,4 +70,5 @@ static int present(void *ctx,const struct fb_device *fb) { struct uc_client *m=c
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
     struct uc_client *m=ctx;return uc3d_mesa_present_plane(m->device,&m->config,fb,plane);
 }
-const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present,present_plane,NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */};
+const struct drm_driver unichrome_mesa_drm_driver={5,open_device,close_device,control,transfer,present,present_plane,NULL,NULL /* fx-glwindow present_window */,
+    control_ref,uc_mesa_reply_bytes};

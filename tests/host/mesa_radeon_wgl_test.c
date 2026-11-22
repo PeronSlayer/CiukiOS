@@ -13,6 +13,7 @@
 #include "tests/host/win32/gdi32/support.h"
 #include "radeon_drm.h"
 #include "mesa_radeon_mock.h"
+#include "tests/host/drm_transport_model.h"
 #include "src/kernel/drivers/video/radeon2d/radeon3d.h"
 #include "src/kernel/drivers/video/radeon2d/mesa_owner.h"
 #include "src/kernel/drivers/video/drm/drm.h"
@@ -62,7 +63,8 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
     struct fb_device fb = {.width = 640, .height = 480, .bpp = 32, .pitch = 2560, .generation = model.generation};
     int lease = a->token == model.token && a->generation == model.generation;
-    int e = drm_dispatch(model.service, 10, a, data, a->bytes, &fb, lease);
+    /* fx-q3cpu round 5: through the production transport's copies. */
+    int e = drm_model_dispatch(model.service, 10, a, data, &fb, lease);
     if (e) fprintf(stderr, "DRM kind=%u command=%#x bytes=%u error=%d\n", a->kind, a->resource, a->bytes, e);
     return e;
 }
@@ -197,5 +199,11 @@ int main(void)
     setbuf(stdout, NULL);
     session("R100 (RV200)", 0x5157, FAMILY_RV200, 0);
     session("R200", 0x514C, FAMILY_R200, 1);
+    /* fx-q3cpu round 5: a 32-bit build sends every command as CONTROL_REF;
+     * command buffers, textures and GART bytes are copied by the kernel
+     * once, where upstream copies them. */
+    printf("Radeon wire: %u CONTROL_REF, %u inline CONTROL, %llu data bytes read (%s build)\n", drm_model.refs,
+           drm_model.controls, (unsigned long long)drm_model.data_read, sizeof(void *) == 4 ? "32-bit" : "64-bit");
+    assert(sizeof(void *) == 4 ? drm_model.refs && !drm_model.controls && drm_model.data_read : drm_model.controls && !drm_model.refs);
     return 0;
 }

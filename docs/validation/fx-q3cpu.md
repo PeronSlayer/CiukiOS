@@ -873,7 +873,7 @@ between that and 25 ms per frame:
 
 ### 9.6 Hardware procedure (round 3)
 
-Superseded by section 10.6 (round 4), which adds the round-4 records.
+Superseded by section 10.6 (round 4) and then 11.8 (round 5).
 
 1. Canonical image from the integrated tree (`make build-full` under the
    usual scope). `opengl32.dll`'s Savage wire sends `CONTROL_REF` (32-bit);
@@ -1126,6 +1126,8 @@ be named by `[3d] prof64`).
 
 ### 10.6 Hardware procedure (rounds 3 and 4; replaces 9.6)
 
+Superseded by section 11.8 (round 5), which adds the shadow-status records.
+
 1. Canonical image from the integrated tree (`make build-full` under the
    usual scope). No build variant exists or is needed.
 2. `acc-t23` first (fx-accept), then `games.q3.timedemo`; the timedemo's fps
@@ -1150,3 +1152,456 @@ be named by `[3d] prof64`).
 4. A Quake III that stops at its first frame with `[3d] mesa control_error
    ... command=1` names a refused command buffer (error and record in the
    log); after a transport failure every later control answers `-EIO` (5).
+
+## 11. Round 5 (lead decisions 2026-11-21 23:40)
+
+Implementer date 2026-11-21 23:40 to 2026-11-22 01:58 CET. Host evidence only: no
+QEMU, no image build, no hardware run. Commands and exit codes:
+`build/codex/q3cpu-report.md`; logs `build/codex/q3cpu5/`.
+
+**Linux source for 11.1 and 11.2.** Linux v6.1.100
+`drivers/gpu/drm/drm_ioctl.c` `drm_ioctl` (gregkh/linux v6.1.100 mirror, as
+in 9.1): `in_size`/`out_size` come from `_IOC_SIZE(cmd)` and are zeroed
+unless both the caller's command and the driver's table entry have
+`IOC_IN`/`IOC_OUT`; the argument is copied in (`copy_from_user(kdata, arg,
+in_size)`, `-EFAULT` skips the handler and the copy back), the handler runs
+(`drm_ioctl_kernel`, under `drm_global_mutex` for a `DRIVER_LEGACY` driver
+without `DRM_UNLOCKED`), and then `copy_to_user(arg, kdata, out_size)` runs
+whatever the handler returned (even after `drm_ioctl_permit` refused), its
+failure turning the result into `-EFAULT`. Linux v3.3 `drivers/gpu/drm/
+drm_drv.c` `drm_ioctl` (the nouveau port's DRM core) copies back `usize`
+bytes when the caller's command has `IOC_OUT`, also after a handler error.
+
+### 11.1 CONTROL_REF for rage128, radeon, unichrome and nouveau (decision 1)
+
+**Record (ABI).** `struct ciuki_drm_ioctl_ref` (16 bytes:
+`argument_address`, `argument_bytes`, `data_address`, `data_bytes`) and
+`CIUKI_DRM_IOCTL_ARGUMENT_MAX` (4096) in `abi.h`, with rows in
+`tests/host/abi_layout_test.c` (ABI section: 4 767 checks, PASS). No new DRM
+kind, syscall or message number: the record travels as `CIUKI_DRM_CONTROL_REF`
+(10, round 3), told apart from Savage's 28-byte `ciuki_drm_cmdbuf_ref` by its
+size (`render3d_wire_valid` accepts 0, 16 or 28 bytes; `drm_dispatch`
+checks the size the transport read, `drm_control_ref.record_bytes`). The
+highest DRM kind on the integration branch is 10 (main has none); kind 11
+stays free.
+
+**Shared glue** (`core/render3d_transport.c` `direct_control`, `drm.h`):
+for a 16-byte record the transport copies the argument once into the
+retained direct buffer before taking the service reservation (Linux's kdata,
+copied before `drm_global_mutex`), passes it as `drm_control_ref.argument`,
+and copies the family's reply bytes of it back after the control (11.2).
+`drm_user_copy` gains `write` (`copy_to_user` through `ua_write`). A size
+above the bound is `EINVAL`, an argument outside the caller's memory
+`EFAULT`, before any copy.
+
+**Per family** (each port copies its data range once, where upstream calls
+`copy_from_user`/`copy_to_user`, through the transport's copies):
+
+| Family, command | Kernel copies of the caller's bytes, round 4 | Round 5 | Linux |
+| --- | --- | --- | --- |
+| unichrome PCICMD | record → direct buffer, then upstream `copy_from_user` → `pci_buf` (2) | caller → `pci_buf` by upstream's `copy_from_user` (`via_dri1.c` 3212) (1) | 1 (`via_dispatch_pci_cmdbuffer`) |
+| unichrome ALLOCMEM/FREEMEM | 16-byte record (1) | argument (1), reply copied back | 1 + `_IOWR` copy back |
+| rage128 VERTEX/INDICES/BLIT | header and vertices → direct buffer, vertices → DMA buffer (2) | header → argument (1); vertices caller → DMA buffer `m->vertices` (1) | 0 for vertices (client-mapped DMA buffer), SAREA shared |
+| rage128 STIPPLE | 2 | upstream `copy_from_user` from the caller (`r128_state.c` 1504) (1) | 1 |
+| radeon CMDBUF | record → direct buffer, upstream `drm_buffer_copy_from_user` (2) | caller → the pages `drm_buffer_alloc` then takes; the CiukiOS policy checks that copy, upstream's copy finds source = destination (1) | 1 (`radeon_state.c` 2894-2899) |
+| radeon TEXTURE, STIPPLE, CLEAR boxes | 2 | upstream `copy_from_user` from the caller (1) | 1 |
+| radeon GART_WRITE (CiukiOS private) | record → direct buffer, → GART pages (2) | caller → staging, → GART pages (2, unchanged) | 0 (client-mapped GART heap) |
+| nouveau GEM_PUSHBUF | user-side flattening copy, record → direct buffer, `u_memcpya` from it (2 kernel) | header and the 64-byte request → argument; `u_memcpya` of push/buffers/relocs from the caller (`nouveau_gem.c` 525-540, 551, 668-678); presumed offsets `DRM_COPY_TO_USER` into the caller's list (460) (1) | the same |
+| nouveau BO_WRITE / BO_READ (private) | record (with data) → direct buffer, `bo_access` memcpy (2); BO_READ's data never came back (11.2) | caller ↔ object mapping page by page (1) | 0 (mmap) |
+
+- Port glue: `uc_mesa_wire_ref` (unichrome), `r128_mesa_control_ref`,
+  `radeon_mesa_control_ref` (with `stage_cmdbuf`), `nv_mesa_control_ref`
+  (`pushbuf_ref`, `bo_range_user`), each family's `control_ref` driver op.
+  Each port's `copy_from_user` reads the caller's memory only inside its
+  `control_ref` (unichrome/r128: a per-call `user`; radeon/nouveau: user
+  windows checked before the kernel windows); every other call keeps the
+  kernel-window semantics, so a caller's address can never be resolved to
+  kernel memory. The nouveau index check of relocations (fx-mesanv) runs on
+  the one copy `u_memcpya` takes (`port.c` copy hook) instead of a second
+  copy before the ioctl.
+- User side (32-bit builds: CiukiOS and i686 host models): `unichrome_wire.c`
+  names Mesa's command words; `r128/wire.c` and `radeon/wire.c` name the
+  record head and the payload after it (the adapters' own staging copy in
+  user space stays); `nouveau/wire.c` sends libdrm's request with its own
+  pointers and the BO bytes (`cm_nouveau_request` from `nouveau.c`, which no
+  longer flattens or copies BO data into records). 64-bit host models keep
+  the inline CONTROL record, as Savage's.
+- **Defect found and fixed (radeon port):** `ciuki_radeon_kmalloc(0)`
+  returned NULL, so `drm_buffer_alloc`'s zero-byte last page made every
+  command buffer of a whole number of pages (4 096, 8 192, ... 65 536 bytes)
+  fail with `-ENOMEM`; Linux `mm/slab.c` returns `ZERO_SIZE_PTR`, which
+  `kfree` ignores. The port now does the same. `mesa_radeon_test.c`
+  `page_multiple`: fails with the round-4 `port.c` (assertion at line 170,
+  `build/codex/q3cpu5/logs/mesa_radeon_round4_port.log`), passes now.
+
+**Host evidence.**
+- `tests/host/test_mesa_ref_wire.py` (new): the real WGL replays of the four
+  families built as i686 ELF (the i686 Mesa of `test_mesa_x86asm`), every
+  command a CONTROL_REF through `tests/host/drm_transport_model.h` into the
+  production ports: unichrome 89 CONTROL_REF (8 ALLOCMEM replies, 10 492
+  data bytes read once), rage128 192 (2 114 748 bytes), radeon 232
+  (R100 and R200, 1 474 716 bytes), nouveau 526 through the Linux v3.3 port
+  (345 replies, 466 808 bytes read, 16 400 400 written straight into the
+  client's BO shadows). All four PASS with their pixel/state assertions.
+- `render3d_completion_test.c` (production transport): record, argument and
+  data at three addresses; the argument arrives as a kernel copy, the data
+  is read and written through `drm_user_copy`, the reply reaches the
+  argument, no worker poll, `EINVAL` above the bound, `EFAULT` for an
+  argument or data range outside the caller's memory.
+- `mesa_radeon_test.c`: the one-copy staging is measured (`staged_bytes` =
+  payload: `drm_buffer_copy_from_user` found every byte in place) and a data
+  range shorter than `payload_bytes` is refused.
+
+### 11.2 Replies of CONTROL records reach the caller (decision 2)
+
+Before this round the transport never copied a CONTROL record back (round 4
+report, decision 2): every reply a family writes into its record was lost on
+the real kernel, while the host models passed the caller's own buffer to
+`drm_dispatch` and so never saw it. Now `direct_control` copies
+`drm_control_out` bytes of the kernel copy back after the control (also after
+a handler error, as Linux), `EFAULT` when that copy fails; the driver's
+`control_out` (new optional `drm_driver` member) is Linux's `out_size`, a
+pure function of the command and the record.
+
+Audit of every family's record:
+
+| Family | Reply in the record | Linux | `control_out` |
+| --- | --- | --- | --- |
+| Savage, mach64, rage128, radeon, sis, tdfx | none: results travel in the render3d arguments (`sequence_lo/hi`, `ordinal_*`, `pitch`) | | none |
+| unichrome | ALLOCMEM `index`, `offset` | `DRM_IOCTL_VIA_ALLOCMEM` is `DRM_IOWR`; FREEMEM, PCICMD, CMDBUFFER `DRM_IOW`, FLUSH `DRM_IO` (`via_drm.h` 86-95) | 16 bytes for ALLOCMEM only (FREEMEM writes nothing and Linux copies nothing back) |
+| nouveau | GETPARAM, SETPARAM, CHANNEL_ALLOC, NOTIFIEROBJ_ALLOC, GEM_NEW, GEM_PUSHBUF, GEM_INFO, GEM_FLINK, GEM_OPEN; BO_READ's bytes | the `_IOC_READ` direction of the table entry (`nouveau_channel.c` 475-488, `nouveau_drm.h` 205-216, `drm.h` 637-639) | header + `_IOC_SIZE` of the record; + the flattened buffer list (presumed offsets) for an inline GEM_PUSHBUF; the whole BO_READ record |
+| i810 | `last_enqueue`, `last_dispatch`, `last_quiescent` in the SAREA copy | written into the shared SAREA (`i810_dma.c` 955-956, 996, 1019, 1114-1115) | `sizeof(drm_i810_sarea_t)` (the record's head) |
+| mga | SET_FENCE's fence; the SAREA copy upstream updated | Mesa `mgaioctl.c` 58 sends SET_FENCE with `drmCommandWriteRead` (`_IOWR`), which v3.3 `drm_ioctl` copies back by the caller's direction; SAREA shared | header + argument + SAREA |
+
+**Tests that fail without the fix.**
+- `render3d_completion_test.c` compiled against the round-4 transport core
+  (`git show HEAD:src/kernel/core/render3d_transport.c`): assertion at line
+  196 (the record's reply bytes), exit 134; with this round's core it passes
+  (`CONTROL reply: ... PASS`).
+- The WGL replays through `drm_transport_model.h`, with
+  `DRM_MODEL_NO_REPLY=1` (the copy back skipped, as the round-4 transport):
+  unichrome exit 134 (Mesa `via_alloc_texture` gets index 0 and takes another
+  path, `transfer` assertion), nouveau (kernel port) exit 134 (FIFO init
+  fails: GEM_INFO `ENOENT`, CHANNEL_FREE `EINVAL`), mga exit 1
+  (`drmMgaSetFence: -22`), i810 exit 134 (the replay itself does not depend
+  on the ages; the test asserts one reply per control). Without the variable
+  all four pass: unichrome 8 replies, nouveau 345, i810 31 of 31, mga 117 of
+  117.
+
+### 11.3 PRESENT_PLANE in the wire check (decision 3)
+
+`render3d_wire_valid` had no case for `CIUKI_DRM_PRESENT_PLANE`, so the
+single-buffered front flush of `sdk/mesa/device.c` got `EINVAL` from the real
+kernel before any driver saw it. It is now accepted with no payload, like
+PRESENT (the plane is the resource; `drm_dispatch` checks it).
+`render3d_completion_test.c`: PRESENT_PLANE (BACK, 0 bytes) through
+`w32_render3d_call` reaches the driver's `present_plane`; with 4 bytes it is
+`EINVAL`. The round-4 header returns false for it (scratch check,
+`round-4 render3d_wire_valid(PRESENT_PLANE, bytes 0) = 0`).
+
+### 11.4 Transport failure versus refusal (decision 4)
+
+Confirmed by the lead; nothing changed.
+
+### 11.5 Shadow status (decision 5)
+
+Implementer date 2026-11-22 00:00-00:45 CET (a second implementer session of
+this round, in the same worktree; host evidence only: no QEMU, no image
+build, no hardware run).
+
+**Sources (pinned trees in `third_party/`).**
+- xf86-video-savage 2.3.9 (`third_party/xf86-video-savage-2.3.9/upstream/src`):
+  - `savage_dri.c` 649-686: SAVAGEDRIScreenInit enables ShadowStatus by
+    default for direct rendering, adds one 4096-byte `DRM_CONSISTENT` map
+    (`drmAddMap`) and sets `ShadowPhysical`/`ShadowVirtual` to it; 270-320:
+    the X server keeps its event counter in word 1023 of the page in step
+    with the DRM (Wakeup/BlockHandler).
+  - `savage_driver.c` 3292-3307: after DRI init the 2D waits become
+    `ShadowWaitQueue`/`ShadowWait`; 3483-3486: when the setting changes after
+    ScreenInit, X reruns `SavageInitShadowStatus` + `SavageInitialize2DEngine`;
+    3320: `SavageModeInit` (hence `SavageInitialize2DEngine`) runs after
+    DRI init, so the first engine program already carries the page;
+    430-452 `ShadowWait` (BCI WAIT 2D + event tag, polls
+    `ShadowVirtual[eventStatusReg]`); 455-475 `ShadowWaitQueue` (slots capped
+    at `bciThresholdHi`, polls `ShadowVirtual[0] & bciUsedMask`); 500-516,
+    558-620: `WaitQueue4`/`WaitIdleEmpty4`/`WaitIdle4` switch themselves to
+    the shadow variants whenever `ShadowVirtual` is set; 3176-3179
+    (`SavageInitStatus`): `bciUsedMask` 0x1fffff, `eventStatusReg` 1 on the
+    Savage4 family and SuperSavage; 1926-1939: `bciThresholdHi` = COB/4 + 32
+    - 2560 ("max command size: 2560 entries"), `Lo` = Hi - 2560 (32/0 without
+    a COB); 3263-3292: DRI requires the COB and is offered on Savage3D/MX,
+    Savage4, ProSavage(DDR), Twister and SuperSavage, never Savage2000.
+  - `savage_accel.c` 158-195 (`SavageInitialize2DEngine`, Savage4 family and
+    SuperSavage): MM48C10 = `((lo & 0x1fffe0) << 11) | ((hi & 0x1fffe0) >> 5)`
+    (165-169); with ShadowStatus MM48C0C = `ShadowPhysical | 1` and MM48C18
+    |= 0x0E with the COB (0x0A without), otherwise MM48C0C = 0 and 0x0C
+    (173-193); `savage_regs.h` 115-123 (MM48C18 bit 1
+    `ENABLE_COMMAND_BUF_STATUS_UPDATE`, MM48C0C bit 0
+    `ENABLE_SHADOW_STATUS_UPDATE`).
+- Linux v6.1.100 savage DRM (`third_party/linux-savage-drm/savage_bci.c`):
+  53-79 `savage_bci_wait_fifo_shadow` (wait until `(status_ptr[0] &
+  status_used_mask) < bci_threshold_hi`; the debug bound at 61 admits at most
+  `cob_size + SAVAGE_BCI_FIFO_SIZE - threshold` words); 134-155
+  `savage_bci_wait_event_shadow` (`status_ptr[1] & 0xffff`); 179-201
+  `savage_bci_emit_event` (`status_ptr[1023]` coordination with X); 263-266,
+  959-988 (freelist and `SAVAGE_BCI_EVENT_WAIT` read `status_ptr[1]`);
+  858-878 `savage_do_init_bci` selects the shadow waits when X passed a status
+  map, the register waits (`savage_bci_wait_fifo_s4`, 103-124;
+  `savage_bci_wait_event_reg`, 158-178) otherwise; `savage_drv.h` 522-525:
+  every `BEGIN_BCI(n)` calls `wait_fifo(n)`; `savage_bci.c` 523-558
+  `savage_fake_dma_flush` issues one `BEGIN_BCI` per 1024-word faked-DMA page.
+
+**What changed.**
+
+| Step | Upstream with DRI | CiukiOS before | CiukiOS now |
+| --- | --- | --- | --- |
+| status page | 4096-byte `DRM_CONSISTENT` page at DRI screen init | none (MMIO reads, Linux's path without a page) | one pinned page below 4 GiB (`pmm_alloc_contig`, write-back alias checked with `vmm_cache_alias_ok`, claimed `MM_DMA`, never freed this boot), taken at the DRI screen bring-up of the first Mesa client after the AGP screen part (`savage3d_owner.c` `savage_shadow_screen`, `shadow_platform`) |
+| bus mastering | `pci_enable_device` (bridge too) + `pci_set_master` at DRM load | set only by the agp=1 bring-up (`ciuki_agp_set_master`, fx-savageagp fix 5) | required: the page is used only when the AGP screen came up this boot and the card's and its upstream bridge's PCI command bit 2 read back set; no new config-space write |
+| register program | `SavageInitialize2DEngine` with ShadowStatus/ShadowPhysical | ShadowStatus off | the same upstream routine: `savage_ddx_shadow_status` (`ddx.c` 667) sets ShadowStatus/ShadowPhysical and reruns `SavageInitialize2DEngine` + `SavageSetGBD` (the pair of `savage_driver.c` 3483-3486); restarts pass it in the DDX config (`engine_ddx.c`, `ddx.c` 296) |
+| FIFO credit wait | `savage_bci_wait_fifo_shadow`: word 0 < threshold_hi, one wait per `BEGIN_BCI` (<= 1024 words) | MM48C60 read, exact free count | `owner.c` `fifo_space_shadow` (835): word 0 & 0x1fffff < `shadow_hi` admits min(COB+32-hi = 2560, 1024) words per read; every CiukiOS bound kept (window deadline, read cap, slices, yields, final observation); a sleep only when the floor the page proves (`shadow_lo` = 27 680 entries queued while word 0 >= hi) covers two ticks at the measured drain rate (fx-savageagp feed rule) |
+| event wait / ring poll | `status_ptr[1]` | MM48C64 | `drm_event_word` (1096): word 1 of the page; `savage2d_drm_poll` and therefore `savage2d_drm_wait`/`_finish` |
+| sleep floor in the event wait | - | MM48C60 read | word 0 floor rule (1170) |
+| strict idle proof | (X: `ShadowWait` = WAIT + tag) | MM48C60 + MM48C64 | unchanged on MMIO (owner's WaitIdleEmpty4 predicate, savage2d.h); counted |
+| tag rebase after an idle proof | `status_ptr[1023]` software counter | MM48C64 | unchanged on MMIO (one read per idle-to-busy transition); counted |
+| desktop 2D waits (DDX) | `ShadowWaitQueue`/`ShadowWait` | MMIO | MMIO: `ShadowVirtual` is left NULL (see below) |
+| after a CR66 reset | - | - | `reset_engine` drops `shadow_on` (SavageGEReset does not reprogram MM48C0C); the next `start_engine` re-qualifies (1809) |
+
+**Why the DDX's 2D waits stay on MMIO (decision taken).** With
+`ShadowVirtual` set, upstream's `WaitIdle4`/`WaitIdleEmpty4` become
+`ShadowWait`, which emits its own event tag; X keeps that tag consistent with
+the DRM through the DRI lock and status word 1023. The CiukiOS owner serves 2D
+and 3D alone, reconciles its ring tags by exact match (`savage2d_drm_poll`
+"unexpected_event") and lets desktop operations run with 3D batches still
+queued (`copy_rect` → `savage_ddx_sync`): a DDX tag between two ring tags
+would be declared a hang. So only `ShadowStatus` and `ShadowPhysical` are given
+to the DDX (the register program is upstream's), and only the DRM waits read
+the page, which is what decision 5 names (savage_bci.c's waits). The page's
+word 1023 coordination is not needed with a single tag writer.
+
+**CiukiOS-only checks (upstream trusts the page).**
+1. Bus mastering proven before use (AGP screen up; card and bridge PCI
+   command bit 2 set), so the page is never enabled on a path whose master
+   cycles the bridge may not forward (the fx-savageagp freeze class).
+2. Qualification after every program (`shadow_qualify`, 1711): WAIT both
+   engines + an event tag through the owner's `send_bci_domain`, completion
+   proven on MMIO as before, then the same tag in word 1 within
+   `SHADOW_LATENCY_US` = 100 us of that proof and word 0 below `shadow_hi`.
+   No tag within 20 ms: `no_update`; a tag later than 100 us: `slow_update`;
+   bad word 0: `status_word`; then upstream's off program (ShadowStatus reset,
+   `SavageInitialize2DEngine` again, `savage_driver.c` 3483-3486), an idle
+   proof, and no retry this boot. The 100 us bound keeps a 9x margin under the
+   rule's own tolerance: with one 1024-word page admitted per read, a word-0
+   update lagging the threshold crossing by less than two pages of PIO
+   (about 0.9 ms at 0.45 us per UC write) cannot overrun the COB.
+3. Credit capped at one faked-DMA page per read (upstream's per-`BEGIN_BCI`
+   wait), not the 2560-entry room in one go.
+4. The durable fallback: the page is only used in an agp=1 client, which runs
+   under the AGP attempt marker; a freeze leaves the marker, the next boot
+   falls back to agp=0 and so also to the registers.
+
+**Records.**
+- once, first client: `[3d] shadow screen on=<0|1> reason=<on|agp_off|no_device|device_master|bridge_unknown|bridge_master_off|no_page|page_cache|busy|no_update|slow_update|status_word|chip|no_cob|thresholds> phys= device_command= bridge_command= error=`;
+- each qualification: `[accel] savage shadow on phys= tag= word0= lag_us= hi= lo= credit=`
+  or `[accel] savage shadow refused reason= phys= tag= word0= word1= lag_us= registers=mmio scope=boot`;
+- per second, appended to `[3d] feed`: `shadow=<0|1> shadow_reads=<page reads of the DRM waits> mmio_reads=<status/event register reads of the DRM waits, idle proofs and rebases> shadow_waits=<FIFO credit waits the page answered>`;
+  busy/queued/idle keep classifying MMIO reads only (word 0 is a threshold
+  snapshot, not the engine's present state).
+
+**Host evidence** (each under `flock build/codex/q3cpu5/test.lock nice -n 19`,
+logs `build/codex/q3cpu5/shadow/`, summary `summary.txt`):
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `python3 tests/host/test_savage_shadow.py` (new: `tests/host/savage_shadow_test.c` on the production owner + DDX, a chip model writing the page on tag retire and threshold crossings with a bus latency) | 0 | 7 PASS lines: page qualified (MM48C0C = page\|1, MM48C18 0x0E, MM48C10 hi/lo decode = 30 240/27 680), GPU-bound stream of 3x22 932 words with no overflow and no register read in any credit wait (1 rebase read; the same stream on registers: 4 660 reads); ring completion from the page, no register read; never-updating page refused with upstream's off program (MM48C0C = 0, MM48C18 0x0C) and the register waits carry on; late (>20 ms) and slow (500 us) pages refused, 90 us qualifies; the per-page rule tolerates an 0.8 ms lag without overrun; CR66 reset drops the page, a restart re-qualifies it, a restart without updates turns it off; misaligned/busy enables refused |
+| same, `--ubsan` | 0 | |
+| `python3 tests/host/test_savage_owner.py` | 0 | production activation unchanged (no page requested) |
+| `python3 tests/host/test_mesa_savage.py` | 0 | FIFO, COB, async, feed and sleep models unchanged |
+| `python3 -m unittest tests.host.test_q3perf3.Q3Perf3Tests.test_driver_records` | 0 | `[3d] feed` with the four appended fields (`tests/host/mesa_perf_records_test.c` updated) |
+| `python3 -m unittest tests.host.test_render3d.RenderTests.test_owner` (final, after the agp=1 bus-master rule) | 0 | variants 1-76 + 24 failure runs; hosted builds take no page (`reason=hosted` asserted); item 6 paths asserted |
+| `test_render3d` `test_q3_savage`, `test_mesa_async`, `test_mesa_submission`, `test_worker`, `test_service` | 0 each | |
+| `test_savage_ddx.py`, `test_savage_family`, `test_savage_reset`, `test_registry_rollback`, `test_kernel_boot_statics`, `test_edid.py`, `test_xddx`, `test_display_driver_model`, `test_selftest`, `test_area_selftest` | 0 each | |
+| kernel compile, `scripts/build_kernel.py` CFLAGS (`-I src/kernel/include -I src/kernel/fs -c`): `s3savage/{owner,ddx,engine_ddx,savage3d,savage3d_owner,platform}.c` | 0 each | `kcc.log` |
+
+Before the change `savage_shadow_test.c` does not build (no
+`savage2d_shadow_enable`); its behavioural baseline is the same model stream on
+the registers, run in the same binary (4 660 register reads inside the credit
+waits of three GPU-bound frames, 33 per frame in the CPU-bound second below).
+
+**`[3d] feed` before/after in the model** (`SAVAGE_SHADOW_FEED`, the round-1
+trial's typical second: 29 frames, side=cpu; 26 controls of 3 150 words per
+frame, 1 ms of game/Mesa CPU between them, GPU faster than the PIO):
+
+| present_overlap | before: mmio_reads / s (per frame) | after: mmio_reads / s (per frame) | after: shadow_reads / s (per frame) |
+| ---: | ---: | ---: | ---: |
+| 0 (default: drain + idle proof per frame) | 958 (33.0) | 59 (2.0) | 3 161 (109.0) |
+| 1 (Part B: one poll per frame) | 789 (27.2) | 2 (0.1) | 3 050 (105.1) |
+
+The remaining register reads are the strict idle proof of the drained
+presentation (present_overlap=0) and the tag rebase.
+
+**Projection delta.** Per-read cost: no measurement of a non-held MMIO status
+read on the T23 exists in the repo; the fx-savagecob model uses 1 us
+(`docs/validation/fx-savagecob.md` 140), and a typical uncached read across
+the AGP bridge is of that order. A RAM read of a line the chip has just
+written (snooped, so a cache miss) costs about 0.1 us on a Pentium III-M.
+- CPU-bound timedemo (round-1 typical second): 25-31 register reads per frame
+  become ~105-109 RAM reads: about 0.02-0.03 ms less per frame (30 reads x
+  1 us minus 107 x 0.1 us), i.e. +0.02 fps at 29 fps. **The round-4
+  projection (33-36 fps, up to ~39 with round 1's model error) does not
+  move**; 40 fps is not shown by this change.
+- Backpressure (queue at the COB limit: menu, GPU-bound scenes): on the trial
+  machine a status read with the queue full cost about 105 us
+  (`fx-savagecob.md` 162-163, the read held while the BCI is full); in shadow
+  mode those reads are RAM polls, so the held-read CPU stalls (and the
+  interrupt latency they add) disappear. The fx-savageagp feed rule already
+  sleeps through most of them; the gain is in the polls that remain.
+- If, contrary to the model, non-held reads on the T23 are also slow (several
+  us), the timedemo saving scales with them (30 reads x N us per frame); the
+  `[3d] feed mmio_reads` field of the next run gives the count to price.
+
+**Hardware procedure items** (folded into 11.8).
+1. Run with `display3d.cfg agp=1` (the page requires the agp=1 bring-up's bus
+   mastering). With agp=0 expect `[3d] shadow screen on=0 reason=agp_off` and
+   the registers as before.
+2. At the first Quake III client: `[3d] shadow screen on=1 reason=on
+   phys=<below 4 GiB> device_command=<bit 2 set> bridge_command=<bit 2 set>`
+   and `[accel] savage shadow on ... lag_us=<small> hi=30240 lo=27680
+   credit=2560`. A refusal names its reason (`no_update`, `slow_update` with
+   `lag_us`, `bridge_master_off`, ...): the run continues on the registers;
+   report the line.
+3. Per timedemo second: `[3d] feed ... shadow=1 shadow_reads=<~3 000>
+   mmio_reads=<~60 with present_overlap=0, ~0 with 1> shadow_waits=`.
+   Compare `[3d] cpu display/game_us` and the timedemo fps with the agp=1 run
+   of the previous image.
+4. A hang with `shadow=1` (`[accel] savage feed-stop`, `3d-hang
+   reason=fifo_timeout|event_timeout`): the AGP attempt marker turns agp (and
+   the page) off at the next boot; report both boots' `[accel] savage shadow`
+   and `[3d] shadow screen` lines.
+
+**Remaining gaps.**
+- The chip's word-0 update rule (writes at the MM48C10 crossings) is read
+  from the upstream code; the Savage databook is not public. The CiukiOS
+  qualification checks the event word and the lag, not the crossing writes;
+  a chip that writes word 1 but never word 0 would show `shadow_waits=0` and
+  `fifo_timeout` hangs only if the COB actually fills (the word-0 snapshot of
+  the qualification is an empty queue). The first agp=1 run must show
+  `shadow_waits>0` in a GPU-bound second (menu) without hangs.
+- No page without agp=1 (no Linux-equivalent bus-master bring-up on the
+  agp=0 path); a lead/owner decision if wanted (decision needed 1).
+- No display3d.cfg switch of its own (the system settings parser is outside
+  this lane); the AGP switch and marker cover it (decision needed 2).
+- The DDX's desktop waits stay on MMIO by design (above).
+- Savage3D/MX/2000 and the other Savage4-class chips are not enabled: CiukiOS
+  runs the Savage DRM only on SuperSavage (`savage2d_drm_queue`); the
+  qualification refuses any other chip (`chip`).
+
+### 11.6 AGP marker path (decision 6)
+
+**Source.** `config/native-layout-folders.json` (id 50, key `SETTINGS`,
+compatibility `/System/Settings`) and its generated
+`src/shared/native_machine_locations.inc` (`{50,"/CiukiOS/System/Settings",
+"/System/Settings"}`), read through `nl_name_machine_path`
+(`src/shared/native_locations.h`); `native_layout_active`
+(`src/kernel/fs/native_namespace.c` 319); `core/system_settings.c`
+`read_machine_setting` (reads display3d.cfg from `C:\CIUKIOS\SYSTEM\SETTINGS\`
+on a native layout, `C:\SYSTEM\SETTINGS\` otherwise); `drivers/video/attempt.c`
+`key_path` 54-63 (writes the markers at the logical
+`C:/system/settings/accel-<id>-<vendor>-<device>.cfg`, which the layout view
+maps to the physical SETTINGS folder, `fs/vfs.c` `layout_view` 1850-1859).
+Note: in this tree attempt.c does not itself resolve the folder ID (the
+fx-nlclass6 report says it does); its logical path and the layout view give
+the same physical folder as folder ID 50.
+
+**Change** (`savage3d_owner.c`): `savage_settings_path` builds paths from
+folder ID 50 (`SAVAGE_SETTINGS_FOLDER`) and `native_layout_active()` (weak).
+- The AGP fallback rewrite (was `"/System/Settings/" SYSTEM_DISPLAY3D_FILE`,
+  line 1951 in the directive) now writes `<SETTINGS>/display3d.cfg`:
+  `/CiukiOS/System/Settings/display3d.cfg` on a native layout, the same file
+  system_settings.c reads; `/System/Settings/display3d.cfg` otherwise
+  (unchanged).
+- The marker record (was `marker=C:/system/settings/accel-agp-...cfg`, :1931)
+  and its comment (:1904) name the real path: `C:<SETTINGS>/accel-agp-<vendor>-<device>.cfg`.
+- The same class, audited in this file: the `[agp] switch` record named
+  `C:\SYSTEM\SETTINGS\display3d.cfg`; it now names `C:<SETTINGS>/display3d.cfg`.
+  The fallback record appends `path=C:<SETTINGS>/display3d.cfg`.
+- Not changed (outside this file/lane, same class): `fs/sysvc_jobs.c` 212
+  (`ciuki-update display3d` rewrite, `"/System/Settings/"` literal) and
+  attempt.c's logical spelling; both still reach the right file through the
+  layout view.
+
+**Host evidence** (`tests/host/savage3d_owner_test.c`, `test_owner`):
+variant 76 runs with `native_layout_active()` true and asserts the rewrite path
+`/CiukiOS/System/Settings/display3d.cfg`, the marker records
+`marker=C:/CiukiOS/System/Settings/accel-agp-5333-8c2e.cfg`, the switch record
+`(C:/CiukiOS/System/Settings/display3d.cfg)` and the fallback record's `path=`;
+the other variants (74: agp=1) assert the legacy `C:/System/Settings/...`
+spellings. Command and exit code in the summary table above.
+
+### 11.7 Projection after round 5
+
+No hardware figure exists for rounds 2-4 yet; the model stacks on 10.5
+(27.5-30.4 ms per frame, 33-36 fps).
+
+| Change | ms/frame | Basis |
+| --- | ---: | --- |
+| shadow status page (agp=1) | -0.02 to -0.03 | 11.5: 25-31 status/event register reads per frame become ~105-109 RAM reads (1 us vs ~0.1 us each) in the CPU-bound second; larger only under backpressure (held reads of ~105 us, fx-savagecob) |
+| CONTROL_REF of the other families, CONTROL replies | 0 | not on the T23 path (Savage already sends its 28-byte CONTROL_REF; Savage has no reply bytes: `drm_control_out` returns 0 after one pointer test per control) |
+| PRESENT_PLANE accepted | 0 | Quake III is double-buffered; only single-buffered clients' front flushes change (they were refused) |
+
+Frame 27.5-30.4 ms: **33-36 fps** by the model, up to about 39 with round 1's
+measured under-estimate; **40 fps is still not shown**. The remaining levers
+are those of 10.5: the PIO itself (5.4-5.8 ms, upstream-equivalent), the
+verifier (about 3.3 ms, CiukiOS share about 0.8 ms), the full register state
+per command buffer (0.2-0.3 ms) and Quake III with Mesa TNL in the game
+thread (13-16 ms, to be named by `[3d] prof64`). The next hardware run's
+`[3d] feed mmio_reads` prices the register reads that 11.5 removes; if a
+non-held read on the T23 costs several microseconds the saving scales with
+it.
+
+### 11.8 Hardware procedure (rounds 3 to 5; replaces 10.6)
+
+1. Canonical image from the integrated tree (`make build-full` under the
+   usual scope). No build variant exists or is needed.
+2. `display3d.cfg agp=1` (the shadow page requires the agp=1 bring-up's bus
+   mastering; with agp=0 expect `[3d] shadow screen on=0 reason=agp_off`
+   and the registers as before).
+3. `acc-t23` first (fx-accept), then `games.q3.timedemo`; the timedemo's fps
+   against 27.1 (round 1) and 20.0 (before).
+4. At the first Quake III client: `[3d] shadow screen on=1 reason=on
+   phys=<below 4 GiB> device_command=<bit 2 set> bridge_command=<bit 2 set>`
+   and `[accel] savage shadow on ... lag_us=<small> hi=30240 lo=27680
+   credit=2560`. A refusal names its reason (`no_update`, `slow_update`
+   with `lag_us`, `bridge_master_off`, ...): the run continues on the
+   registers; report the line.
+5. Records over the timedemo seconds of the Quake III pid:
+   - `[3d] submit`: `direct` = the controls per second (every Savage
+     command, any family's CONTROL/CONTROL_REF); `jobs - direct` = the
+     frame's worker jobs (PRESENT, transfers); `lock_us`/`max_lock_us` the
+     waits for a worker poll; `dispatch_us / direct` the per-control cost in
+     the game thread;
+   - `[3d] cpu`: `display_us` down to the presents and polls; `game_us` up by
+     the verifier and PIO;
+   - `[3d] control`: `controls` and `verify_us` per control (expected about
+     100-125 us, round 2 measured 156 us);
+   - `[3d] feed ... shadow=1 shadow_reads=<~3 000> mmio_reads=<~60 with
+     present_overlap=0, ~0 with 1> shadow_waits=`: `shadow_waits>0` in a
+     GPU-bound second (the menu) without hangs confirms the chip's word-0
+     updates (11.5, remaining gap);
+   - `[3d] prof` / `[3d] prof64`: the hot functions (resolve with the link
+     maps);
+   - `[3d] mesa close ... flushes= fences= partial=`: `fences` about equal to
+     the controls that emitted words; `partial` and `control_errors` must
+     stay 0 for Quake III.
+6. A hang with `shadow=1` (`[accel] savage feed-stop`, `3d-hang
+   reason=fifo_timeout|event_timeout`): the AGP attempt marker turns agp
+   (and the page) off at the next boot; report both boots' `[accel] savage
+   shadow`, `[3d] shadow screen` and `[agp] attempt ... marker=<path>`
+   lines (the marker and `[agp] switch` records now name the real SETTINGS
+   folder path, 11.6).
+7. A Quake III that stops at its first frame with `[3d] mesa control_error
+   ... command=1` names a refused command buffer; after a transport failure
+   every later control answers `-EIO`.
+8. Not on the T23 (host evidence only): the rage128, radeon, unichrome and
+   nouveau CONTROL_REF paths and the replies of 11.2; a single-buffered GL
+   program on any family now gets its front flush (PRESENT_PLANE) instead of
+   `EINVAL`.

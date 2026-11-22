@@ -239,7 +239,39 @@ struct savage2d {
      * select, extension keys, pipe selector and BCI status controls before
      * this activation. Every stop gives it back before a firmware call. */
     bool ports_saved;
+    /* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 5): the DRI
+     * shadow status page. xf86-video-savage 2.3.9 savage_dri.c 649-686
+     * enables ShadowStatus for direct rendering with one 4096-byte
+     * DRM_CONSISTENT page, whose bus address SavageInitialize2DEngine
+     * writes to MM48C0C with bit 0 (savage_accel.c 173-182); the chip then
+     * writes status word 0 (the FIFO used count, at the 48C10 threshold
+     * crossings) and word 1 (the event tag) into it, and the Linux savage
+     * DRM's waits read it instead of the MMIO status registers
+     * (savage_bci.c 53-79 savage_bci_wait_fifo_shadow, 134-155
+     * savage_bci_wait_event_shadow, 858-878 savage_do_init_bci). shadow:
+     * the page (1024 words, never freed while the boot lasts), shadow_phys
+     * its bus address; shadow_requested: the 2D programs (attach, a later
+     * restart) enable it; shadow_on: the last enable passed the CiukiOS
+     * qualification (an event tag reached the page) and the DRM waits read
+     * it; shadow_hi/lo: bciThresholdHi/Lo (savage_driver.c 1938-1939).
+     * Counters: shadow_reads (page reads by the DRM waits), mmio_reads
+     * (status/event register reads of the same waits and idle proofs),
+     * shadow_waits (FIFO credit waits answered from the page). */
+    volatile uint32_t *shadow;
+    uint32_t shadow_phys, shadow_hi, shadow_lo;
+    bool shadow_requested, shadow_on;
+    const char *shadow_reason;
+    uint64_t shadow_reads, mmio_reads, shadow_waits, shadow_qualified, shadow_refused;
 };
+/* fx-q3cpu round 5: the DRI screen's shadow status enable (savage_dri.c
+ * 649-686, then SavageInitialize2DEngine as savage_driver.c 3483-3486
+ * reruns it when the shadow setting changes). page: 4096 bytes of
+ * coherent RAM the chip may write by bus mastering, phys its bus address
+ * (page aligned, below 4 GiB). Caller holds the presenter 3D section with
+ * the engine idle (cpu_safe). 0: done, s->shadow_on says whether the
+ * DRM waits now read the page (s->shadow_reason why not); an error only
+ * when the engine itself faulted. */
+int savage2d_shadow_enable(struct savage2d *, volatile uint32_t *page, uint32_t phys);
 /* Idle presenter/drawing exclusion is required for a cache transfer. */
 int savage2d_cache_transfer(void *, bool);
 /* Strict status predicates of upstream WaitIdleEmpty3D/4/2K. The retained

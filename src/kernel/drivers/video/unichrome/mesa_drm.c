@@ -25,12 +25,20 @@ struct uc_mesa_drm {
     struct uc_registers regs,saved;
     uint32_t *output;
     unsigned count,draws,error;
+    const struct uc_mesa_user *user; /* fx-q3cpu round 5: inside uc_mesa_wire_ref only */
 };
 void *uc_port_alloc(struct drm_device *d,size_t bytes) {
     struct uc_mesa_drm *m=d->port;void *p=m->host.alloc(m->host.ctx,bytes);
     if(p) memset(p,0,bytes);return p;
 }
 void uc_port_free(struct drm_device *d,void *p) { struct uc_mesa_drm *m=d->port;if(p) m->host.free(m->host.ctx,p); }
+unsigned long uc_port_copy_from_user(struct drm_device *d,void *to,const void *from,unsigned long n) {
+    struct uc_mesa_drm *m=d->port;
+    if(!n) return 0;
+    if(m && m->user) return (uintptr_t)from>UINT32_MAX || n>UINT32_MAX ||
+        m->user->read(m->user->ctx,to,(uint32_t)(uintptr_t)from,(uint32_t)n) ? n : 0;
+    memcpy(to,from,n);return 0;
+}
 static bool inside(uint32_t first,uint32_t bytes,uint64_t at,uint64_t n) {
     return n && at>=first && at-first<=bytes && n<=bytes-(at-first);
 }
@@ -211,5 +219,25 @@ int uc_mesa_wire(struct uc_mesa_drm *m,unsigned command,void *data,uint32_t byte
     }
     if(command==DRM_VIA_FLUSH && !bytes) return uc_mesa_ioctl(m,command,NULL,0);
     return -EOPNOTSUPP;
+}
+/* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 1): CONTROL_REF.
+ * Linux v6.1.100 via_dri1.c via_dispatch_pci_cmdbuffer copies the caller's
+ * command words once (copy_from_user into dev_priv->pci_buf) before the
+ * verifier; here that copy reads the caller's memory, so the words are no
+ * longer copied into a kernel record first and then into pci_buf. */
+int uc_mesa_wire_ref(struct uc_mesa_drm *m,unsigned command,void *argument,uint32_t argument_bytes,
+                     uint32_t data_address,uint32_t data_bytes,const struct uc_mesa_user *user) {
+    if(!m || !user || !user->read) return -EINVAL;
+    if(command==DRM_VIA_PCICMD) {
+        if(argument_bytes || !data_address) return -EINVAL;
+        drm_via_cmdbuffer_t b={(char *)(uintptr_t)data_address,data_bytes};
+        m->user=user;int e=uc_mesa_ioctl(m,command,&b,sizeof(b));m->user=NULL;
+        return e;
+    }
+    if(data_bytes) return -EINVAL;
+    return uc_mesa_wire(m,command,argument,argument_bytes);
+}
+uint32_t uc_mesa_reply_bytes(uint32_t command,const void *record,uint32_t bytes) {
+    (void)record;return command==DRM_VIA_ALLOCMEM && bytes==16 ? 16 : 0;
 }
 void uc_mesa_stats(const struct uc_mesa_drm *m,struct uc_mesa_stats *s) { *s=m->stats; }

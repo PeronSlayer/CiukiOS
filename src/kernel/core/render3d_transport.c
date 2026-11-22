@@ -463,44 +463,72 @@ static int user_read(void *ctx,void *dst,uint32_t address,uint32_t bytes)
     if (!address || (uint64_t)address+bytes>UINT32_MAX) return -EFAULT;
     return ua_read(ctx,dst,address,bytes) ? -EFAULT : 0;
 }
+/* fx-q3cpu round 5: copy_to_user for the replies a port writes into the
+ * user memory an argument names (nouveau presumed offsets, BO_READ). */
+static int user_write(void *ctx,uint32_t address,const void *src,uint32_t bytes)
+{
+    if (!bytes) return 0;
+    if (!address || (uint64_t)address+bytes>UINT32_MAX) return -EFAULT;
+    return ua_write(ctx,address,src,bytes) ? -EFAULT : 0;
+}
 /* CONTROL_REF and (fx-q3cpu round 4) CONTROL in the calling thread (see
  * service_enter): the lease or drawable authority and the same dispatch as
- * the worker's DRM jobs, no job, no hand-off. For CONTROL_REF the caller's
- * 28-byte record is the only thing read here and the driver copies the
- * ranges it names once; a CONTROL record is copied once into the direct
- * buffer (see direct_take), as the worker's job arena held it. Nothing is
- * copied back: the record is input, the results travel in the arguments,
- * as on the worker path. */
+ * the worker's DRM jobs, no job, no hand-off. For Savage's CONTROL_REF the
+ * caller's 28-byte record is the only thing read here and the driver
+ * copies the ranges it names once; a CONTROL record, and (fx-q3cpu round
+ * 5) the argument a ciuki_drm_ioctl_ref names, is copied once into the
+ * direct buffer (see direct_take), Linux drm_ioctl's kdata. Round 5: after
+ * the control the family's reply bytes of that copy (drm_control_out) go
+ * back to the caller, as Linux v6.1.100 drm_ioctl copies out_size bytes of
+ * kdata back after drm_ioctl_kernel whatever it returned (-EFAULT if that
+ * copy fails); before round 5 nothing was copied back and the replies a
+ * family writes into its record (unichrome ALLOCMEM, nouveau, i810 and
+ * mga) never reached the caller. */
 static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_args *a,uint64_t t_entry)
 {
     uint32_t pid=t->process->pid;
-    struct drm_user_copy user={t->process->memory,user_read};
-    struct drm_control_ref r={.user=&user};
+    struct drm_user_copy user={t->process->memory,user_read,user_write};
+    struct drm_control_ref r={.user=&user,.record_bytes=a->kind==CIUKI_DRM_CONTROL_REF ? a->bytes : 0};
     struct direct_buffer copy={0};
-    void *data=&r;
+    void *data=&r,*kdata=0;
+    uint32_t kbytes=0,reply_at=a->address,out=0;
     int e=0;
-    if (a->kind==CIUKI_DRM_CONTROL_REF)
-        e=a->bytes ? (ua_read(t->process->memory,&r.ref,a->address,sizeof(r.ref)) ? -EFAULT : 0) : 0;
-    else if (a->bytes) {
+    if (a->kind==CIUKI_DRM_CONTROL_REF && a->bytes==sizeof(r.ref))
+        e=ua_read(t->process->memory,&r.ref,a->address,sizeof(r.ref)) ? -EFAULT : 0;
+    else if (a->kind==CIUKI_DRM_CONTROL_REF && a->bytes==sizeof(r.ioctl)) {
+        e=ua_read(t->process->memory,&r.ioctl,a->address,sizeof(r.ioctl)) ? -EFAULT : 0;
+        /* A size above the bound is the caller's error; an argument that is
+         * not the caller's memory is a fault, as copy_from_user reports. */
+        if (!e && r.ioctl.argument_bytes>CIUKI_DRM_IOCTL_ARGUMENT_MAX) e=-EINVAL;
+        else if (!e && r.ioctl.argument_bytes && (!r.ioctl.argument_address ||
+                 (uint64_t)r.ioctl.argument_address+r.ioctl.argument_bytes>UINT32_MAX)) e=-EFAULT;
+        kbytes=r.argument_bytes=r.ioctl.argument_bytes; reply_at=r.ioctl.argument_address;
+    } else if (a->kind==CIUKI_DRM_CONTROL) { kbytes=a->bytes; data=0; }
+    if (!e && kbytes) {
         t->cleanup=direct_cleanup; t->operation=&copy;
-        e=direct_take(&copy,a->bytes);
-        if (!e && ua_read(t->process->memory,copy.data,a->address,a->bytes)) e=-EFAULT;
-        data=copy.data;
-    } else data=0;
+        e=direct_take(&copy,kbytes);
+        if (!e && ua_read(t->process->memory,copy.data,reply_at,kbytes)) e=-EFAULT;
+        kdata=copy.data;
+        if (a->kind==CIUKI_DRM_CONTROL) data=kdata; else r.argument=kdata;
+    }
     if (!e) {
         uint64_t t_request=submit_tsc();
         service_enter();
         uint64_t t_held=submit_tsc();
         if (!service || service->generation!=fbdev_get()->generation) e=-EACCES;
-        else if (display_present_drm_live(pid,a->token,a->generation))
-            e=display_present_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch);
-        else if (display_drawable_drm_control && display_drawable_live && display_drawable_live(pid,a->token,a->generation))
-            e=display_drawable_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch);
-        else e=-EACCES;
+        else {
+            if (display_present_drm_live(pid,a->token,a->generation))
+                e=display_present_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch);
+            else if (display_drawable_drm_control && display_drawable_live && display_drawable_live(pid,a->token,a->generation))
+                e=display_drawable_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch);
+            else e=-EACCES;
+            out=drm_control_out(service,a->resource,kdata,kbytes);
+        }
         struct process *p=proc_find(pid);
         if (service && (!p || p->state!=PROC_LIVE)) render3d_process_exit(service,pid);
         uint64_t t_done=submit_tsc();
         service_leave();
+        if (out && ua_write(t->process->memory,reply_at,kdata,out)) e=-EFAULT;
         if (!e) submit_steps_direct(pid,t_entry,t_request,t_held,t_done);
     }
     if (t->operation==&copy) { t->cleanup=0; t->operation=0; }

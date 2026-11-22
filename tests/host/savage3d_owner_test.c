@@ -28,6 +28,7 @@ static struct fb_device fb3={.width=1024,.height=768,.pitch=4096,.size=3145728,
 static struct savage2d engine3;
 static struct resource claims3[64];
 static unsigned variant3, claimed3, released3, quarantined3, locked3, stores3, packets3, logs3;
+static unsigned shadow_screens3; /* fx-q3cpu round 5 */
 static bool prepared3, return_busy3;
 static bool mesa_client3,mesa_teardown3;
 /* fx-agpport (variant 74): the last [3d] mesa heaps record. */
@@ -300,7 +301,10 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] mesa heaps ") || strstr(line,"[3d] mesa agp ") || strstr(line,"[agp] switch ") ||
         strstr(line,"[agp] attempt ") || strstr(line,"[agp] fallback ") || strstr(line,"[agp] fault ") ||
         strstr(line,"[agp] fetch refused ") || strstr(line,"[3d] mesa control_error ") ||
-        strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ");
+        strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ") || strstr(line,"[3d] shadow screen ");
+    /* fx-q3cpu round 5: the host owner has no shadow status page (hosted
+     * builds take it only from savage3d_shadow_test_platform). */
+    if (strstr(line,"[3d] shadow screen ")) { assert(strstr(line,"[3d] shadow screen on=0 reason=hosted ")); shadow_screens3++; }
     if (!known) fprintf(stderr,"Unexpected owner log (variant %u): %s\n",variant3,line);
     assert(known);
     if (strstr(line,"[3d] mesa ")) {
@@ -314,7 +318,15 @@ void klog(const char *fmt,...)
     if (strstr(line,"[3d] engine_hang_cleanup ")) memcpy(cleanup_record3,line,strlen(line)+1);
     if (strstr(line,"[agp] fallback ")) snprintf(agp_fallback76,sizeof(agp_fallback76),"%s",line);
     if (strstr(line,"[agp] fetch refused handle=7 command=32767 error=-5")) agp_refusals74++;
-    if (strstr(line,"[agp] attempt ")) { agp_attempts76++; assert(strstr(line," pci=5333:8c2e marker=C:/system/settings/accel-agp-5333-8c2e.cfg ")); }
+    /* fx-q3cpu round 5 item 6: the marker's real path through the SETTINGS
+     * folder ID, native layout in variant 76, legacy otherwise. */
+    if (strstr(line,"[agp] attempt ")) {
+        agp_attempts76++;
+        assert(strstr(line,variant3==76 ? " pci=5333:8c2e marker=C:/CiukiOS/System/Settings/accel-agp-5333-8c2e.cfg " :
+                                          " pci=5333:8c2e marker=C:/System/Settings/accel-agp-5333-8c2e.cfg "));
+    }
+    if (strstr(line,"[agp] switch "))
+        assert(strstr(line,variant3==76 ? "(C:/CiukiOS/System/Settings/display3d.cfg)" : "(C:/System/Settings/display3d.cfg)"));
     if (strstr(line,"[3d] stream ")) { assert(!stream_record3[0]); memcpy(stream_record3,line,strlen(line)+1); }
     if (strstr(line,"[3d] stop_failed")) memcpy(stop_record3,line,strlen(line)+1);
     if (strstr(line,"[3d] stop state=")) memcpy(lost_record3,line,strlen(line)+1);
@@ -938,6 +950,9 @@ static unsigned agp_ready74;
 static bool agp_unready74;
 int ciuki_agp_ready(uint32_t h) { agp_ready74++; return h==7 && agp_live74 && !agp_unready74 ? 0 : -EIO; }
 static char display3d76[160], display3d_path76[64];
+/* fx-q3cpu round 5 item 6: the native layout (fs/native_namespace.c) in
+ * variant 76; savage3d_owner.c resolves the SETTINGS folder ID with it. */
+bool native_layout_active(void) { return variant3==76; }
 static unsigned display3d_writes76;
 int sysvc_system_rewrite(const char *path,const char *text,size_t length,size_t keep)
 {
@@ -1099,6 +1114,7 @@ static void mesa_mode73(struct render3d_service *client)
     assert(info.texture_bytes>observed3->texture_bytes || cpp==4);
     char expect[64]; snprintf(expect,sizeof(expect)," cpp=%u zpp=%u heap_bytes=%u",cpp,zpp,info.heap_bytes);
     assert(strstr(mesa_open73,expect));
+    assert(shadow_screens3==1); /* fx-q3cpu round 5: tried once per boot */
     char heaps[160]; snprintf(heaps,sizeof(heaps)," card_bytes=%u agp_bytes=%u",info.texture_bytes,variant3==74 ? 16u<<20 : 0u);
     assert(strstr(mesa_heaps74,heaps));
     if (variant3==74) {
@@ -1146,11 +1162,12 @@ static void mesa_mode73(struct render3d_service *client)
          * card heap with no I/O; no agpgart call at all. */
         assert(!info.agp_texture && !info.agp_texture_bytes && !agp_trace74[0] && !engine3.agp_heap);
         assert(strstr(mesa_heaps74," agp=previous_attempt agp_switch=1 present_overlap=0"));
-        assert(display3d_writes76==1 && !strcmp(display3d_path76,"/System/Settings/display3d.cfg"));
+        assert(display3d_writes76==1 && !strcmp(display3d_path76,"/CiukiOS/System/Settings/display3d.cfg"));
         struct system_display3d parsed={true,true};
         assert(system_display3d_parse(display3d76,strlen(display3d76),&parsed) && !parsed.agp && !parsed.present_overlap);
         assert(display3d76[0]=='#' && strstr(display3d76,"\r\nagp=0\r\npresent_overlap=0\r\n"));
         assert(strstr(agp_fallback76,"[agp] fallback agp=0 reason=previous_attempt display3d=agp=0 error=0 marker_cleared=1 present_overlap=0"));
+        assert(strstr(agp_fallback76," path=C:/CiukiOS/System/Settings/display3d.cfg"));
         assert(agp_attempts76==2);   /* the BEGIN that found it, the CLEAR after the rewrite */
         bool previous=true;
         if (!volume.readonly) {

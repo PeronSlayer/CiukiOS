@@ -71,7 +71,12 @@ void *r128_mesa_tmp(struct r128_mesa *,const void *,size_t);
 #define atomic_inc(p) (++*(p))
 #define udelay(n) ((void)(n))
 #define mb() __asm__ volatile("" ::: "memory")
-#define copy_from_user(d,s,n) (memcpy((d),(s),(n)),0)
+/* fx-q3cpu round 5: copy_from_user reads the caller's memory inside
+ * r128_mesa_control_ref (the stipple mask, as Linux r128_cce_stipple), the
+ * kernel's own buffers otherwise (depth spans of r128_mesa_transfer). */
+struct r128_mesa;
+unsigned long r128_mesa_copy_from_user(struct r128_mesa *,void *,const void *,unsigned long);
+#define copy_from_user(d,s,n) r128_mesa_copy_from_user(dev_priv->port,(d),(s),(n))
 #define memdup_user(p,n) r128_mesa_tmp(dev_priv->port,(p),(n))
 #define kmalloc(n,f) r128_mesa_tmp(dev_priv->port,NULL,(n))
 #define kfree(p) ((void)(p))

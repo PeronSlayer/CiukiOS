@@ -30,6 +30,10 @@ int savage3d_mesa_queue(struct savage3d_device *,const struct mesa_drm_config *,
 int savage3d_mesa_queue_more(struct savage3d_device *,const struct mesa_drm_config *,const uint32_t *,unsigned);
 int savage3d_mesa_wait(struct savage3d_device *,uint64_t);
 int savage3d_mesa_sync(struct savage3d_device *);
+/* fx-q3cpu round 5: the DRI screen's shadow status page
+ * (savage2d_shadow_enable) inside this device's presenter 3D section, with
+ * no Mesa claim held. 0, or the engine's fault. */
+int savage3d_mesa_shadow(struct savage3d_device *,volatile uint32_t *page,uint32_t phys);
 int savage3d_mesa_poll(struct savage3d_device *);
 int savage3d_mesa_guards(struct savage3d_device *,const struct mesa_drm_config *,bool);
 int savage3d_mesa_guards_sample(struct savage3d_device *,const struct mesa_drm_config *);

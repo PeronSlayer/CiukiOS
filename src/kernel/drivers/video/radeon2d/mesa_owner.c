@@ -157,6 +157,27 @@ static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uin
     a->pitch = r.value;
     return 0;
 }
+
+/* fx-q3cpu round 5: CONTROL_REF (ciuki_drm_ioctl_ref) in the calling thread. */
+static int control_ref(void *ctx, struct ciuki_w32_render3d_args *a, const struct drm_control_ref *ref)
+{
+    struct client *c = ctx;
+    if (a->format || a->bytes != sizeof(ref->ioctl)) return -EINVAL;
+    struct radeon_mesa_user user = {ref->user->ctx, ref->user->read};
+    struct radeon_mesa_result r;
+    int e = section(c->owner);
+    if (e) return e;
+    e = radeon_mesa_control_ref(c->verifier, a->resource, ref->argument, ref->argument_bytes,
+                                ref->ioctl.data_address, ref->ioctl.data_bytes, &user, &r);
+    unsection(c->owner);
+    if (e) return e;
+    a->sequence_lo = r.scratch[0];
+    a->sequence_hi = r.scratch[1];
+    a->ordinal_lo = r.scratch[2];
+    a->ordinal_hi = r.scratch[3];
+    a->pitch = r.value;
+    return 0;
+}
 static int transfer(void *ctx, uint32_t plane, uint32_t at, void *data, uint32_t bytes, bool write)
 {
     struct client *c = ctx;
@@ -185,4 +206,5 @@ static int present(void *ctx, const struct fb_device *fb)
     return e;
 }
 const struct drm_driver radeon_mesa_drm_driver = {RADEON_MESA_DRIVER_ID, open_device, close_device, control, transfer,
-                                                  present, NULL, NULL,NULL /* fx-glwindow present_window */,NULL /* fx-q3cpu control_ref */};
+                                                  present, NULL, NULL,NULL /* fx-glwindow present_window */,
+                                                  control_ref, NULL /* results travel in the arguments */};
