@@ -348,6 +348,7 @@ struct at_slice {
      * and the worst frame time or interval. */
     uint16_t reveals, reveal_frames_min;
     uint32_t reveal_ms_max, reveal_worst_us;
+    uint32_t reveal_precomposed_min;   /* fx-animfluid round 5: the least precomposed_px= of the reveals (0: one came cold) */
     /* fx-animfluid: the session records of the boot (kind session), outside
      * the slices. */
     struct at_session_slice {

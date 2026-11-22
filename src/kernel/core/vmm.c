@@ -296,16 +296,14 @@ void vmm_revoke_mmio(void *mapped, uint32_t bytes)
     for (uint32_t p = start; p < end; p += PAGE_SIZE) kunmap(p);
 }
 
-static void *replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, bool framebuffer,
-                          uint32_t wc_bytes)
+static void *replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes, bool framebuffer)
 {
     uint32_t va = (uint32_t)(uintptr_t)window, off = phys & (PAGE_SIZE - 1);
     uint64_t span = ((uint64_t)bytes + off + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
     if (!bytes || span > capacity || va < MMIO_REGION || (va & (PAGE_SIZE - 1)) ||
-        (uint64_t)va + capacity > MMIO_END || (uint64_t)phys + bytes > 0x100000000ull ||
-        (framebuffer && ((uint64_t)phys + wc_bytes > 0x100000000ull || wc_bytes < bytes))) return 0;
+        (uint64_t)va + capacity > MMIO_END || (uint64_t)phys + bytes > 0x100000000ull) return 0;
     vmm_revoke_mmio(window, capacity);
-    bool wc = framebuffer && mtrr_framebuffer_reconfigure(phys, wc_bytes);
+    bool wc = framebuffer && mtrr_framebuffer_reconfigure(phys, bytes);
     for (uint32_t i = 0; i < span; i += PAGE_SIZE) {
         kmap(va + i, PAGE_ALIGN_DOWN(phys) + i, PTE_W | (wc ? 0 : PTE_PCD | PTE_PWT));
         invlpg(va + i);
@@ -314,14 +312,10 @@ static void *replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32
 }
 
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
-{ return replace_mmio(window, capacity, phys, bytes, false, 0); }
+{ return replace_mmio(window, capacity, phys, bytes, false); }
 
 void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
-{ return replace_mmio(window, capacity, phys, bytes, true, bytes); }
-
-void *vmm_replace_framebuffer_extent(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes,
-                                     uint32_t wc_bytes)
-{ return replace_mmio(window, capacity, phys, bytes, true, wc_bytes > bytes ? wc_bytes : bytes); }
+{ return replace_mmio(window, capacity, phys, bytes, true); }
 
 /* fx-animfluid round 4: a second kernel alias of video memory the framebuffer
  * MTRR already makes write-combined (Linux ioremap_wc inside an

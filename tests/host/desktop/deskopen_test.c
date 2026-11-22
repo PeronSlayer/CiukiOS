@@ -13,6 +13,7 @@
  * SPDX-License-Identifier: MIT */
 #include "fake.h"
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -395,10 +396,125 @@ static void reveal_after_logon(void)
     puts("PASS fx-animfluid reveal: concealed frames refused, then the desktop rises out of LOGON's frame in strips over 216 ms (rows above still LOGON's); animations off: one frame");
 }
 
+/* fx-animfluid round 5 (trial boot 57: "[desktop] reveal frames=3 frame_max_us=137000"):
+ * the kernel refuses a concealed session earlier than its present, at the pointer
+ * sync (the input grant of a hidden console answers EBUSY), and the activation is the
+ * RESYNC input event. Frames refused while concealed compose the scene into the RAM
+ * frame; after the RESYNC every reveal strip only presents rows (nothing composed but
+ * the pointer), and the strips cover the screen exactly once. lock: an unlocked desktop
+ * (desk_reveal_arm before the secure screen) rises the same way, which it never did
+ * when the refusal came before reveal_end. */
+static int pointer_concealed(struct desktop *dp, int publish) { (void)dp; (void)publish; errno = EBUSY; return -EBUSY; }
+static int pointer_shown(struct desktop *dp, int publish) { (void)dp; (void)publish; return 0; }
+static void reveal_concealed_case(int animations, int lock)
+{
+    setup();
+    d.logon_session = 1;
+    int win = -1;
+    if (lock) {   /* a desktop already on the screen, a program window open */
+        win = launched_slot(70); create(win, 71, 300, 200);
+        struct ciuki_message m; request(&m, DESK_DAMAGE, 20); m.sender_pid = 42 + win;
+        desk_put32(m.data + 4, 0); desk_put32(m.data + 8, 0); desk_put32(m.data + 12, 300); desk_put32(m.data + 16, 200);
+        desk_receive(&d, win, &m);
+        settle();
+    }
+    if (!animations) d.safe_mode = 1;
+    if (lock) desk_reveal_arm(&d); else d.reveal = (struct desk_reveal){.armed = -1};
+    for (size_t k = 0; k < (size_t)W * H; k++) screen[k] = LOGON_COLOUR;   /* LOGON_UI's frame */
+    d.pointer_position = pointer_concealed; d.pointer_resync = 1;
+    if (lock) {   /* something changed while locked: the window's content */
+        uint32_t *p = (uint32_t *)d.clients[win].pixels;
+        for (unsigned k = 0; k < 300u * 200u; k++) p[k] = 0x55aa33u;
+        struct ciuki_message m; request(&m, DESK_DAMAGE, 20); m.sender_pid = 42 + win;
+        desk_put32(m.data + 4, 0); desk_put32(m.data + 8, 0); desk_put32(m.data + 12, 300); desk_put32(m.data + 16, 200);
+        desk_receive(&d, win, &m);
+    }
+    unsigned refused = 0;
+    for (unsigned k = 0; k < 8; k++) {
+        d.now_ns += DESK_FRAME_NS; desk_animation_tick(&d);
+        if (!desk_frame_due(&d, d.now_ns)) continue;
+        fake_presents = 0;
+        assert(desk_redraw(&d) && fake_presents == 0);   /* concealed: refused before any present */
+        refused++;
+    }
+    assert(refused >= 1 && count_colour((struct desk_box){0, 0, (int)W, (int)H}, LOGON_COLOUR) == (uint64_t)W * H);
+    if (!(d.reveal.precomposed && d.frame_valid && !d.damage.count && d.present_damage.count))
+        fprintf(stderr, "concealed (animations=%d lock=%d): precomposed=%d frame_valid=%d damage=%u present=%u refused=%u system=%d saver=%d anim=%d hold=%d\n", animations, lock,
+                d.reveal.precomposed, d.frame_valid, d.damage.count, d.present_damage.count, refused, d.system_paint != NULL, d.saver_active, d.animation.active, d.animation.hold.active);
+    assert(d.reveal.precomposed && d.frame_valid && !d.damage.count && d.present_damage.count);
+    assert(d.reveal.armed == (animations ? 1 : 0));
+    /* The RAM frame is the scene (no pointer in it yet). */
+    { uint32_t *want = calloc((size_t)W * H, 4); assert(want);
+      struct desktop *o = malloc(sizeof(d)); assert(o); *o = d; o->pixels = want;
+      desk_composite(o, (struct desk_box){0, 0, (int)W, (int)H});
+      for (size_t k = 0; k < (size_t)W * H; k++) {
+          int x = (int)(k % W), y = (int)(k / W);
+          if (x >= d.mouse_x - 40 && x <= d.mouse_x + 40 && y >= d.mouse_y - 40 && y <= d.mouse_y + 40) continue;
+          assert((want[k] & 0xffffffu) == (d.pixels[k] & 0xffffffu));
+      }
+      free(o); free(want); }
+    /* LOGON activates the session: the RESYNC input event. */
+    d.pointer_position = pointer_shown;
+    struct ciuki_input_event e = {.type = CIUKI_INPUT_RESYNC};
+    desk_input(&d, &e);
+    assert(d.frame_valid && !d.damage.count);   /* presented, not composed again */
+    int last_top = (int)H + 1; unsigned frames = 0; uint64_t composed_max = 0, presented = 0;
+    for (unsigned k = 0; k < 40; k++) {
+        d.now_ns += DESK_FRAME_NS; desk_animation_tick(&d);
+        if (!desk_frame_due(&d, d.now_ns)) continue;
+        fake_presents = 0;
+        assert(!desk_redraw(&d));
+        for (unsigned j = 0; j < fake_presents && j < 64; j++) {
+            const struct ciuki_rect *r = &fake_rects[j];
+            presented += (uint64_t)r->width * r->height;
+            for (uint32_t y = 0; y < r->height; y++)
+                memcpy(screen + (size_t)(r->dst_y + (int)y) * W + (size_t)r->dst_x, d.pixels + (size_t)(r->dst_y + (int)y) * W + (size_t)r->dst_x, r->width * 4u);
+        }
+        frames++;
+        if (d.frame_stats.scene_px > composed_max) composed_max = d.frame_stats.scene_px;
+        int top = animations && d.reveal.armed == 1 ? d.reveal.top : 0;
+        if (!animations || d.reveal.armed != 1) { assert(box_complete((struct desk_box){0, 0, (int)W, (int)H})); break; }
+        assert(top < last_top && top >= 0); last_top = top;
+        if (top > 0 && count_colour((struct desk_box){0, 0, (int)W, top}, LOGON_COLOUR) != (uint64_t)W * (uint64_t)top) {
+            for (int y = 0; y < top; y++) for (int x = 0; x < (int)W; x++)
+                if ((screen[(size_t)y * W + (size_t)x] & 0xffffffu) != LOGON_COLOUR) {
+                    fprintf(stderr, "reveal frame %u (lock=%d): %d,%d above the strip (top %d) shows %06x; mouse %d,%d presents %u\n", frames, lock, x, y, top,
+                            screen[(size_t)y * W + (size_t)x] & 0xffffffu, d.mouse_x, d.mouse_y, fake_presents);
+                    for (unsigned j = 0; j < fake_presents && j < 64; j++) fprintf(stderr, "  present %d,%d %ux%u\n", fake_rects[j].dst_x, fake_rects[j].dst_y, fake_rects[j].width, fake_rects[j].height);
+                    abort();
+                }
+        }
+        assert(box_complete((struct desk_box){0, top, (int)W, (int)H - top}));
+    }
+    char line[256]; int n = desk_reveal_line(&d, line, sizeof(line));
+    /* Only the pointer is composed after the activation (its save-under). */
+    assert(composed_max <= 64u * 64u);
+    if (animations) {
+        assert(n > 0 && strstr(line, "precomposed_px="));
+        unsigned long long rf = 0, ms = 0, pre = 0;
+        assert(sscanf(strstr(line, "frames="), "frames=%llu ms=%llu", &rf, &ms) == 2);
+        assert(sscanf(strstr(line, "precomposed_px="), "precomposed_px=%llu", &pre) == 1);
+        assert(frames >= 11 && frames <= 15 && rf == frames && pre >= (lock ? 300u * 200u : (uint64_t)W * H));
+        assert(presented <= (uint64_t)W * H + 8u * 64u * 64u);   /* each row once, the pointer aside */
+        printf("REVEAL %s %s", lock ? "unlock" : "logon", line);
+    } else assert(frames == 1 && n == 0);
+    assert(!d.reveal.precomposed);
+    settle(); assert(box_complete((struct desk_box){0, 0, (int)W, (int)H}));
+    cleanup();
+}
+static void reveal_concealed(void)
+{
+    reveal_concealed_case(1, 0);
+    reveal_concealed_case(0, 0);
+    reveal_concealed_case(1, 1);
+    puts("PASS fx-animfluid round 5 reveal: frames refused at the pointer sync compose the scene concealed; after the RESYNC the strips only present it (each row once), also after an unlock; animations off: one frame");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     reveal_after_logon();
+    reveal_concealed();
     launched_window_opens_after_its_zoom();
     launch_zoom_hands_over();
     about_and_close();

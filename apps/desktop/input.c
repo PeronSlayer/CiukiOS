@@ -651,8 +651,11 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
          * restores the desktop mode and sends exactly this event). Since f2-65
          * the desktop presents only on damage, so repaint everything: the
          * display waits for a full frame after a restore before it allows the
-         * next mode change (display_fullscreen_begin: awaiting_frame). */
-        desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
+         * next mode change (display_fullscreen_begin: awaiting_frame).
+         * fx-animfluid round 5: a frame composed while the console was concealed
+         * (desk_reveal_concealed) is the scene already: present it, do not compose it again. */
+        desk_damage_add(desk_reveal_presentable(d) ? &d->present_damage : &d->damage,
+                        (struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
         d->cursor_dirty = 1;
         /* With a 2D engine the compositor presents damage as row spans and
          * engine copies while the scanout is trusted; the kernel's full-frame

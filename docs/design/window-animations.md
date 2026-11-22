@@ -1184,3 +1184,139 @@ first frame stays within its budget.
   plan) keep round 3's behaviour (`cap=0` for boxes above the budget).
 - Nothing of this has run on the trial machine; the lead's checks are in the report
   (`build/codex/animfluid-report.md`).
+
+## 15. Round 5: the reveal and the open commits on the trial machine (fx-animfluid, lead decisions of 2026-11-22 02:44)
+
+### 15.1 What each reveal frame did on the machine (trial boots 57 and 59, round-2 code)
+
+Records (private netlogs, read in place): `[desktop] reveal frames=3 ms=249 frame_max_us=137000
+interval_max_us=144000 refused=0` (boot 57; boot 59: `ms=257 frame_max_us=137000 interval_max_us=147000`),
+`[security] console restored ms=138` (the kernel: LOGON's activation to the session's first present),
+`[desktop] session first-frame ms=3043 concealed=1` printed just before the reveal record, and
+`[display] refresh period_us=16670 source=retrace` between the two.
+
+What the code did, read against those records:
+
+- **The first frame was not ready under LOGON's screen.** A concealed session's frames stop at
+  `desk_pointer_sync` (`compositor.c`): the kernel suspends the input grant of a hidden console, so the
+  pointer query answers EBUSY (`grants.c` `grant_domain`) and the frame returns before composing anything.
+  `refused=0` in both records confirms it: no frame ever reached `reveal_end` while concealed (the
+  `session first-frame ... concealed=1` record is the first frame *after* the activation; "concealed=1"
+  only says the session is a LOGON one). So the first strip was the desktop's first composition ever:
+  `desk_shell_background` builds its background cache for the whole screen at the first scene call
+  (3 MB wallpaper copy plus every desktop icon and label drawn), the render cache is allocated, glyph and
+  icon caches are filled and the frame's pages are touched for the first time. The activation's RESYNC
+  (`input.c`) and the pointer resync also threw the RAM frame away (`frame_valid=0`).
+- **The refresh was timed inside the reveal.** `desk_accel_offscreen_reset` (the first frame of a display
+  generation) asks `CIUKI_ACCEL_REFRESH`; without a CRTC rate the kernel times two retrace starts with the
+  engine's wait, holding the presenter (`fbdev.c` `refresh_query`): up to two refreshes.
+- **Engine activation damage after the strip cut.** `reveal_begin` ran before the frame's accel block, whose
+  `desk_accel_reset` (engine caps changed) damages the whole screen: that damage was not cut to the strip.
+- With the first frame at 137 ms, the reveal's smoothstep clock (time based) was near its end at the second
+  frame: three frames in all.
+- **After a lock the reveal never ran.** `desk_reveal_arm` sets `armed=2` and only `reveal_end` turned it
+  into 1; refused syncs never reach `reveal_end`, so after an unlock the reveal was disarmed (or expired
+  after 5 s).
+
+The host models could not show it: `deskopen_test.c` refused the *present* (after the composition), and the
+cost models price composed pixels (`scene_px`), not the whole-screen caches built outside them.
+
+### 15.2 What changed
+
+- `desk_reveal_concealed` (`compositor.c`), called when `desk_pointer_sync` answers EBUSY: arms the reveal
+  (LOGON session: `armed=-1` → 1; lock: 2 → 1), counts `refused`, and composes the frame's damage into the
+  RAM frame (the kernel allows a concealed session's queries, `grant_query_check`; composing touches no
+  display). The composed damage becomes present damage; `reveal.precomposed` says the RAM frame is the
+  scene. Not while a motion or hold runs (their frames do that), nor for a system scene (LOGON_UI).
+- `desk_reveal_presentable`: after a precompose the RESYNC (`input.c`), the pointer resync and
+  `desk_accel_reset` add whole-screen *present* damage instead of composition damage; the RAM frame stays.
+- `reveal_begin` now runs after the accel block and cuts present damage too (`withheld_present`); the
+  software pointer's present above the strip waits for its strip (`reveal_clip`): there LOGON's last frame,
+  with its own pointer, is still on the screen.
+- The refresh timing is deferred over the reveal (`accel_backend.c` `timing_deferred`) and learned when it
+  ends (`desk_accel_timing_due`).
+- Since the readiness message to LOGON follows the first refused frame (`desktop.c`), "session ready" now
+  means what `logon_session.c` states: the first frame is composed. The composition moved from the first
+  reveal frame to LOGON's "Please wait" screen (LOGON_UI runs in the high class since round 3, so its
+  frames are not starved by it).
+- Record: `[desktop] reveal ... precomposed_px= precompose_ms=` (what the concealed frames composed).
+
+### 15.3 Window opens: the commits of boot 57 and the corrected model
+
+**The model correction.** Five copies of the compositor counted 4 bytes a pixel in `copy_bytes` (the
+staged scene into the RAM frame in `scene()`, the hold commits, `ram_copy`), while the window image's copies
+counted 8 (read and write) or 12 (blended). The T23's RAM copy is 13.4 ns a pixel: 8 bytes at 1.67 ns
+(section 13.2), so the `t23hw` model priced those copies at half. `DESK_COPY_BYTES_PX` (8) is now the unit
+everywhere; `copy_bytes` means bytes read plus bytes written.
+
+With the corrected model (`DESKACCEL_ONLY=animhw`, write-combined kernel), the round-4 code missed one gated
+row: the 656x477 restore's commit, 17.2 ms. Its partial hold (the path from the taskbar button) copied the
+whole box from `next` into the RAM frame (486,000 pixels, 6.5 ms) although the RAM frame there already holds
+the frozen image, which is the scene after it outside the changed boxes. `hold_commit` now copies only what
+the commit presents (the changed boxes, the damage and the image's last place): 16.1 ms.
+
+**What the machine's commits did (boot 57, round 2).** Opens reached `extend_ms` 198-248 and committed in
+75-111 ms. Round 2 staged its slices at the kernel's BCI host-data upload (40 ns a byte: 160 ns a pixel)
+plus the 95 ns composition, the 255-260 ns a pixel that `DESK_HOLD_RATE_PS` guesses before measuring; at the
+250 ms bound the commit composed and uploaded the rest of the box in one frame: 75-111 ms is 290,000-435,000
+pixels at that rate, most of a 640x480-class window. The corrected model shows why the bound is reached at
+all: during the motion the image's drawing fills the frame and the slices are tiny (624-816 pixels a frame
+in the 656x477 and 800x600 opens); the staging happens in the extension, 85,000-131,000 pixels a refresh
+(the image is still, at full size). On the round-4 kernel the upload is a write-combined CPU copy (about
+38 ns a pixel with its RAM copy), so a pixel stages in about 133 ns instead of 255.
+
+**Decision on the 250 ms bound: kept.** Corrected-model extensions: 16-50 ms (the self-test's windows),
+50-66 ms (800x600 open and restore), 133 ms (800x600 minimise, the ring hold). A maximised box (753,664
+pixels) stages in about 100 ms at 133 ns, about 8 refreshes of extension slices, about 135 ms. 250 ms is
+about 1.9 times that worst case, the margin boot 57 showed between the model and the machine. A shorter
+bound puts the remainder back into one commit frame (the 75-111 ms frames of boot 57); a longer one keeps a
+still image on a machine that cannot keep up. What is waited for is the window's own full-size image, and
+the first-frame record now ends at the motion's first frame (15.4), so the extension is in neither the
+window's launch figures nor a moving frame.
+
+| motion (T23 model `t23hw`, WC kernel) | round 4 as reported | round 4, corrected copies | round 5 |
+| --- | --- | --- | --- |
+| open 656x477 | ≤15,826 us | 14,939 | 14,939 |
+| close 656x477 | ≤15,826 | 16,014 | 16,014 |
+| minimise 656x477 | ≤15,826 | 16,008 | 16,008 |
+| restore 656x477 | ≤15,826 | **17,220** (commit) | 16,114 |
+| open / close 608x455 | ≤15,826 | 13,324 / 14,351 | 13,324 / 14,351 |
+| open 800x600 | 15,141 | 15,942 | 15,942 |
+| close 800x600 | 13,472 | 16,048 | 16,084 |
+| minimise 800x600 | 12,303 | 14,211 | 14,509 |
+| restore 800x600 | 15,871 | 15,980 | 15,980 |
+| maximise / restore from maximise (reported) | 13,482 | 16,748 | 16,320 |
+
+**The maximise commit.** With the corrected copies it was 16.75-16.77 ms (both the `t23hw` row and the
+gated 400x300 maximise of the `deskmotion` profile, `test_deskaccel`): a 739,000-pixel RAM copy of `next`
+(5,776 KiB at 1.67 ns a byte, 9.9 ms) plus the CPU present of the rows the hold could not keep in video
+memory (896 KiB at 7.46 ns, 6.8 ms), the engine copying the other rows meanwhile (EXA markers). The hold
+took its rows in steps of 16 (`hold_vram`): 498 of the 512 rows beside the locked wallpaper. It now takes
+the largest fit (a binary search over the 15 rows above the first fit): 512 rows, 14 fewer CPU-presented
+rows, 0.43 ms less. Maximise and its restore: 16,320 us, under a refresh in both profiles. The rest of the
+commit is what one frame must do in this design (RAM made the scene, the rows outside video memory
+presented by the CPU); the 3D path (13.4, lane fx-anim3d) replaces it for maximised windows. The rows the
+largest fit adds also change two 800x600 rows a little (close 16,048 -> 16,084 us, minimise 14,211 ->
+14,509 us: more rows uploaded during the slices), both under a refresh.
+
+### 15.4 First-frame records end at the motion's first frame
+
+A launched window whose open motion draws its own image (the sprite taken from its first content) is on the
+screen from that frame: `launch_frame_pending` ends there (`compositor.c`), so `[desktop] first-frame`
+(`present_ms`, `total_ms`), the launch mark and `[desktop] first-show` (new field `image=1`, `zoom=0`) stop
+there, not after the ~200 ms motion. Windows that appear without an image keep the old rule (the frame
+without a hold over them).
+
+### 15.5 Measurements (host)
+
+- `deskaccel_test.c` `reveal_hw` (`DESKACCEL_ONLY=reveal`, T23 profile `t23hw`, a cold LOGON session
+  desktop at 1024x768 with the engine): 10 frames refused while concealed composed 786,432 pixels (74.7 ms
+  of modelled work under LOGON's screen); after the RESYNC 13 strips over 202 ms, the first 0.42 ms, the
+  largest 11.53 ms (the widest strip's rows through the batch presenter), 0 pixels composed after the
+  activation; the final scanout equals the software scene. Record:
+  `[desktop] reveal frames=13 ms=202 frame_max_us=11509 interval_max_us=17413 refused=10 screen=1024x768
+  precomposed_px=786432 precompose_ms=74`.
+- `deskopen_test.c` `reveal_concealed`: the same at 800x600 through the fake display (refusal at the pointer
+  sync, the RESYNC through `desk_input`): 13 strips, rows above the strip still LOGON's, each row presented
+  once, nothing composed after the activation but the pointer; after an unlock the reveal runs too; with
+  animations off one frame.
