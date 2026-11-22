@@ -807,6 +807,122 @@ static int delayed_ddraw(const char *directory, const char *absent, const char *
                "one load, cached target, eager without the hook\n");
     return 0;
 }
+/* fx-d3dsav: the automatic Direct3D selection. DIRECTORY/exe/d3dapp.dll is
+ * the hw.dll importer image with IID_IDirect3D7 in its header page (a
+ * Direct3D client); DIRECTORY/exe/app2d.dll is the same importer without it.
+ * Without a ddraw-wined3d entry only the client's ddraw.dll import binds to
+ * wineddraw.dll (delayed); the other importer, an explicit entry (importer
+ * list, the ddraw.dll opt-out) or a store without wineddraw.dll keep the
+ * authored DirectDraw: the failing load names the module ddraw.dll (its file
+ * is absent, or the resident alias of the earlier case lacks the export). */
+static char auto_records[512];
+static void capture_auto_records(void *o, const char *event, const char *module, const char *detail) {
+    (void)o;
+    if (w32_strcmp(event, "load"))
+        return;
+    ULONG n = w32_strlen(auto_records);
+    if (n + w32_strlen(module) + w32_strlen(detail) + 3 < sizeof(auto_records)) {
+        w32_copy_string(auto_records + n, sizeof(auto_records) - n, module);
+        n = w32_strlen(auto_records);
+        auto_records[n++] = '/';
+        w32_copy_string(auto_records + n, sizeof(auto_records) - n, detail);
+        n = w32_strlen(auto_records);
+        auto_records[n++] = ';';
+        auto_records[n] = 0;
+    }
+}
+static int auto_contains(const char *text) {
+    for (const char *p = auto_records; *p; p++) {
+        ULONG i = 0;
+        while (text[i] && p[i] == text[i]) i++;
+        if (!text[i]) return 1;
+    }
+    return 0;
+}
+static int d3d_client_scan(void) {
+    static const uint8_t iids[6][16] = {
+        {0x80,0x00,0xba,0x3b,0x21,0x24,0xcf,0x11,0xa3,0x1a,0x00,0xaa,0x00,0xb9,0x33,0x56},
+        {0xc1,0x1e,0xae,0x6a,0x2a,0x66,0xd0,0x11,0x88,0x9d,0x00,0xaa,0x00,0xbb,0xb7,0x6a},
+        {0x40,0x32,0x22,0xbb,0x2b,0xe7,0xd0,0x11,0xa9,0xb4,0x00,0xaa,0x00,0xc0,0x99,0x3e},
+        {0x77,0x9e,0x04,0xf5,0x61,0x48,0xd2,0x11,0xa4,0x07,0x00,0xa0,0xc9,0x06,0x29,0xa8},
+        /* IID_IDirect3D8 and IID_IDirectDraw7: not Direct3D-through-DirectDraw clients */
+        {0xda,0xe8,0xd9,0x1d,0x77,0x1c,0x40,0x4d,0xb0,0xcf,0x98,0xfe,0xfd,0xff,0x95,0x12},
+        {0xc0,0x5e,0xe6,0x15,0x9c,0x3b,0xd2,0x11,0xb9,0x2f,0x00,0x60,0x97,0x97,0xea,0x5b}};
+    static uint8_t image[256];
+    for (ULONG k = 0; k < 6; k++) {
+        w32_fill(image, 0, sizeof(image));
+        w32_copy(image + 64, iids[k], 16);
+        REQUIRE(w32_ldr_d3d_client(image, sizeof(image)) == (k < 4));
+        w32_fill(image, 0, sizeof(image));
+        w32_copy(image + sizeof(image) - 16, iids[k], 16);
+        REQUIRE(w32_ldr_d3d_client(image, sizeof(image)) == (k < 4));
+        REQUIRE(!w32_ldr_d3d_client(image, sizeof(image) - 4)); /* truncated by the image size */
+        w32_fill(image, 0, sizeof(image));
+        w32_copy(image + 66, iids[k], 16); /* not DWORD-aligned: not a GUID constant */
+        REQUIRE(!w32_ldr_d3d_client(image, sizeof(image)));
+    }
+    REQUIRE(!w32_ldr_d3d_client(0, 64) && !w32_ldr_d3d_client(image, 15));
+    return 0;
+}
+static int auto_ddraw(const char *directory, const char *absent, const char *hash) {
+    char wine[W32_PATH_MAX];
+    ULONG n = w32_strlen(directory);
+    w32_copy(wine, directory, n);
+    w32_copy_string(wine + n, sizeof(wine) - n, "/wine-ddraw.dll");
+    struct w32_builtin set[2] = {{"ddraw.dll", absent, hash, 0x70020000, 0x4000, {4, 10, 0, 1}},
+                                 {"wineddraw.dll", wine, hash, 0x70040000, 0x4000, {9, 0, 0, 2}}};
+    loader.builtins = set;
+    loader.builtin_count = 2;
+    REQUIRE(w32_builtin_validate(set, 2, &loader.error));
+    REQUIRE(!d3d_client_scan());
+    const struct w32_services *saved = w32_get_services();
+    struct w32_services capture = *saved;
+    capture.diagnostic = capture_auto_records;
+    w32_set_services(&capture);
+    w32_fill(&w32_shims, 0, sizeof(w32_shims));
+    struct w32_module *m;
+    /* The client: delayed binding to wineddraw.dll, no Wine module mapped yet. */
+    auto_records[0] = 0;
+    REQUIRE(w32_ldr_load(&loader, "d3dapp.dll", 0, &m));
+    void *thunk = w32_delay_import(&loader, "wineddraw.dll", "DirectDrawCreate");
+    REQUIRE(thunk && w32_u32(m->pe.image + 0x2120) == (ULONG)(uintptr_t)thunk);
+    REQUIRE(m->dependency_count == 0);
+    REQUIRE(auto_contains("d3dapp.dll/ddraw.dll:direct3d-client;"));
+    REQUIRE(auto_contains("d3dapp.dll/ddraw.dll:wineddraw.dll-delayed;"));
+    REQUIRE(w32_ldr_free(&loader, m));
+    /* A DirectDraw-only importer keeps the authored DirectDraw (absent file). */
+    auto_records[0] = 0;
+    REQUIRE(!w32_ldr_load(&loader, "app2d.dll", 0, &m) && !w32_stricmp(loader.error.module, "ddraw.dll"));
+    REQUIRE(!auto_contains("direct3d-client") && !auto_contains("wineddraw"));
+    w32_fill(&loader.error, 0, sizeof(loader.error));
+    /* Explicit entries decide: the opt-out and an importer list without the client. */
+    const char *explicit_entries[] = {"ddraw-wined3d@1(ddraw.dll)", "ddraw-wined3d@1(hw.dll)"};
+    for (ULONG i = 0; i < 2; i++) {
+        REQUIRE(w32_shim_list(explicit_entries[i], &w32_shims));
+        auto_records[0] = 0;
+        REQUIRE(!w32_ldr_load(&loader, "d3dapp.dll", 0, &m) && !w32_stricmp(loader.error.module, "ddraw.dll"));
+        REQUIRE(!auto_contains("direct3d-client") && !auto_contains("wineddraw"));
+        w32_fill(&loader.error, 0, sizeof(loader.error));
+    }
+    /* An importer list naming the client binds it without the automatic record. */
+    REQUIRE(w32_shim_list("ddraw-wined3d@1(d3dapp.dll)", &w32_shims));
+    auto_records[0] = 0;
+    REQUIRE(w32_ldr_load(&loader, "d3dapp.dll", 0, &m));
+    REQUIRE(!auto_contains("direct3d-client") && auto_contains("d3dapp.dll/ddraw.dll:wineddraw.dll-delayed;"));
+    REQUIRE(w32_ldr_free(&loader, m));
+    /* Without wineddraw.dll in the store the client keeps the authored one. */
+    w32_fill(&w32_shims, 0, sizeof(w32_shims));
+    loader.builtin_count = 1;
+    auto_records[0] = 0;
+    REQUIRE(!w32_ldr_load(&loader, "d3dapp.dll", 0, &m) && !w32_stricmp(loader.error.module, "ddraw.dll"));
+    REQUIRE(!auto_contains("direct3d-client"));
+    w32_fill(&loader.error, 0, sizeof(loader.error));
+    loader.builtin_count = 2;
+    w32_set_services(saved);
+    host_print("PASS fx-d3dsav automatic Direct3D client: IID scan, client import delayed to wineddraw.dll, "
+               "DirectDraw-only importer, explicit entries and missing builtin keep the authored DirectDraw\n");
+    return 0;
+}
 static int search_order(const char *directory, const char *expected) {
     host.services.invoke = quiet_invoke;
     w32_ldr_init(&loader, &host.services, &host.peb);
@@ -922,6 +1038,7 @@ static int search_order(const char *directory, const char *expected) {
     REQUIRE(!w32_strcmp(w32_ldr_store_name(&loader, "ddraw.dll"), "ddraw.dll"));
     w32_shims.mask = 0;
     REQUIRE(!delayed_ddraw(directory, absent, hash));
+    REQUIRE(!auto_ddraw(directory, absent, hash));
     w32_ldr_shutdown(&loader);
     REQUIRE(!host.allocations && !host.mappings);
     host_print("PASS search-order-builtin\n");

@@ -430,6 +430,62 @@ const char *w32_ldr_import_name(const struct w32_loader *l, const char *importer
             return "wineddraw.dll";
     return module;
 }
+/* fx-d3dsav: a Direct3D client, i.e. a module whose image holds one of the
+ * interface identifiers a DirectDraw program passes to QueryInterface to
+ * reach Direct3D (IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3 and
+ * IID_IDirect3D7 of the DirectX 7 SDK d3d.h; Wine 9 include/d3d.h 32-35).
+ * A program reaches Direct3D 3-7 only through these interfaces of its
+ * DirectDraw object (dxguid.lib or DEFINE_GUID constants, linked into the
+ * module that calls QueryInterface), so a DirectDraw-only program never
+ * holds them. GUID constants are DWORD-aligned data: the scan reads the
+ * mapped image (SizeOfImage) at 4-byte steps. */
+static const uint8_t d3d_client_iids[4][16] = {
+    {0x80,0x00,0xba,0x3b,0x21,0x24,0xcf,0x11,0xa3,0x1a,0x00,0xaa,0x00,0xb9,0x33,0x56}, /* IID_IDirect3D */
+    {0xc1,0x1e,0xae,0x6a,0x2a,0x66,0xd0,0x11,0x88,0x9d,0x00,0xaa,0x00,0xbb,0xb7,0x6a}, /* IID_IDirect3D2 */
+    {0x40,0x32,0x22,0xbb,0x2b,0xe7,0xd0,0x11,0xa9,0xb4,0x00,0xaa,0x00,0xc0,0x99,0x3e}, /* IID_IDirect3D3 */
+    {0x77,0x9e,0x04,0xf5,0x61,0x48,0xd2,0x11,0xa4,0x07,0x00,0xa0,0xc9,0x06,0x29,0xa8}, /* IID_IDirect3D7 */
+};
+int w32_ldr_d3d_client(const void *image, ULONG size) {
+    const uint8_t *p = image;
+    if (!p || size < 16)
+        return 0;
+    for (ULONG at = 0; at <= size - 16; at += 4)
+        for (ULONG k = 0; k < 4; k++)
+            if (p[at] == d3d_client_iids[k][0] && p[at + 1] == d3d_client_iids[k][1]) {
+                ULONG j = 2;
+                while (j < 16 && p[at + j] == d3d_client_iids[k][j])
+                    j++;
+                if (j == 16)
+                    return 1;
+            }
+    return 0;
+}
+/* fx-d3dsav: the automatic Direct3D selection (beta item 11, owner
+ * 2026-11-05: Direct3D through WineD3D). Without a ddraw-wined3d shim entry,
+ * the static ddraw.dll imports of a Direct3D client (above; executable or
+ * DLL) bind to Wine 9's DirectDraw, the separate module wineddraw.dll, through
+ * the delay-load thunks of the importer-scoped shim; every other module, and
+ * LoadLibrary("ddraw.dll"), keeps the authored DirectDraw. Wine's DirectDraw
+ * itself hands the process back to the authored one when the GL provider
+ * refuses WineD3D (the Wine 9 platform patch, dlls/ddraw/main.c). An entry
+ * in SHIMS.INI or the AppCompat override decides instead: ddraw-wined3d@1
+ * (whole process), ddraw-wined3d@1(a.dll|b.dll) (those importers only), and
+ * ddraw-wined3d@1(ddraw.dll) keeps the authored DirectDraw everywhere (no
+ * module imports itself). Returns the builtin name or MODULE. */
+static const char *auto_import(const struct w32_loader *l, const struct w32_module *importer,
+                               const char *module) {
+    if (!module || w32_stricmp(module, "ddraw.dll") || !importer || (importer->load_flags & W32_LOAD_DATAFILE) ||
+        (w32_shim_current()->mask & W32_SHIM_BIT(W32_SH_DDRAW_WINED3D)))
+        return module;
+    for (ULONG i = 0; l && i < l->builtin_count; i++)
+        if (!w32_stricmp(l->builtins[i].name, "wineddraw.dll")) {
+            if (!w32_ldr_d3d_client(importer->pe.image, importer->pe.size))
+                return module;
+            w32_diag("load", importer->name, "ddraw.dll:direct3d-client");
+            return l->builtins[i].name;
+        }
+    return module;
+}
 /* fx-hlplay-gl: a shim-redirected static import (ddraw.dll -> wineddraw.dll
  * for a ddraw-wined3d importer such as Half-Life's hw.dll) is bound to
  * ntdll's delay-load thunks: wineddraw.dll, wined3d.dll and their imports
@@ -450,6 +506,7 @@ static int bind_redirected_now(struct import_binding *b) {
 static int bind_descriptor(void *opaque,const struct pe_import *i) {
     struct import_binding *b=opaque;
     const char *name=w32_ldr_import_name(b->loader,b->module->name,i->module);
+    if(name==i->module)name=auto_import(b->loader,b->module,i->module); /* fx-d3dsav */
     b->delayed=0;
     if(name!=i->module && b->loader->delay_import) {
         /* ':' because the kernel's record filter refuses '='. */

@@ -212,6 +212,10 @@ def build(out=None):
     from scripts.win32 import indexed_ddraw
     indexed=indexed_ddraw.build(fixture_source)
     hashes[indexed.name]=hashlib.sha256(indexed.read_bytes()).hexdigest()
+    # fx-d3dsav: the authored Direct3D 7/8 acceptance program (acc-d3dsav).
+    from scripts.win32 import d3dsav_fixture
+    d3dsav=d3dsav_fixture.build(fixture_source)
+    hashes[d3dsav.name]=hashlib.sha256(d3dsav.read_bytes()).hexdigest()
     # f5-10C2: the w32-dialogs guest fixture, its imports checked against the
     # builtins just built.
     from scripts.win32 import dialogs_fixture

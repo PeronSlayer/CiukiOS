@@ -15,6 +15,11 @@ static const struct texture_case *texture_case(void) {
     assert(!"unknown texture input format");return NULL;
 }
 static int compressed_texture(void) { return texture_case()->format>0xffff; }
+/* fx-d3dsav: inputs WineD3D samples with texture alpha: the alpha RGB formats
+ * and DXT1-5, which it uploads as the RGBA S3TC GL formats (DXT1 included). */
+static int alpha_texture(void) {
+    return d3d_texture_format==21 || d3d_texture_format==25 || d3d_texture_format==26 || compressed_texture();
+}
 static void fill_texture(void *bits,int pitch) {
     const struct texture_case *c=texture_case();
     unsigned rows=compressed_texture()?2:8, width=compressed_texture()?2:8;
@@ -43,6 +48,14 @@ static void check_texture(const void *bits,int pitch) {
         assert(!memcmp((const BYTE *)bits+y*pitch,expected+y*32,width*texture_case()->bytes));
 }
 #if D3D_VERSION == 7
+/* fx-d3dsav: DirectDraw describes a locked DXTn surface by its linear size
+ * (DDSD_LINEARSIZE, Wine dlls/ddraw/surface.c as Windows), not a row pitch:
+ * the inputs' 8x8 texture has two rows of 4x4 blocks. */
+static int lock_pitch(const DDSURFACEDESC2 *lock) {
+    if(!(lock->dwFlags&DDSD_LINEARSIZE))return lock->lPitch;
+    assert(compressed_texture() && lock->dwLinearSize==2*2*texture_case()->bytes);
+    return (int)(lock->dwLinearSize/2);
+}
 static HRESULT CALLBACK enum_format(DDPIXELFORMAT *p,void *data) {
     unsigned *count=data;(*count)++;
     if(p->dwFlags&DDPF_ZBUFFER) {
