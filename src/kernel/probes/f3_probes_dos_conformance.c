@@ -9,8 +9,9 @@
 #include "selector.h"
 #include "../vm/dosvm_internal.h"
 #include "../vm/dos_file.h"
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
-static struct vfs_table plan_table;
+static struct vfs_table *plan_table;
 static char plan[4096];
 static volatile bool log_stop;
 static void d51_log_writer(void *arg)
@@ -94,30 +95,30 @@ static int d51_run(void)
      * Open only the canonical overlay's existing write gate; log draining is
      * owned/joined by this controller, never by the VM or an IRQ callback. */
     int error=!storage || !storage->ready ? -V86_EIO : storage_enable_write(storage,2);
-    if (!error) error=vfs_table_init(&storage->vfs,&plan_table,2);
+    if (!error) error=vfs_table_open(&storage->vfs, &plan_table,2);
     int amount=0;
     if (!error) {
         {
             struct fat_entry entry;
-            error=vfs_stat(&plan_table,base,&entry);
+            error=vfs_stat(plan_table,base,&entry);
             if (!error && (entry.attr&0x10)) error=-EINVAL;
-            if (!error) error=vfs_stat(&plan_table,sidecar,&entry);
+            if (!error) error=vfs_stat(plan_table,sidecar,&entry);
             if (error) {
-                vfs_table_destroy(&plan_table);
+                vfs_table_close(&plan_table);
                 rec_emit(name,"END","status=FAIL reason=unified_absent_or_corrupt error=%d",error);
                 return 1;
             }
         }
-        int fd=vfs_open(&plan_table,"C:\\SYSTEM\\DOS\\D48PLAN.TXT",VFS_READ,VFS_DENY_WRITE,0);
+        int fd=vfs_open(plan_table,"C:\\SYSTEM\\DOS\\D48PLAN.TXT",VFS_READ,VFS_DENY_WRITE,0);
         if (fd<0) error=fd;
         else {
             size_t got=0;
-            error=vfs_read(&plan_table,fd,plan,sizeof(plan),&got);
+            error=vfs_read(plan_table,fd,plan,sizeof(plan),&got);
             amount=(int)got;
-            int closed=vfs_close(&plan_table,fd);
+            int closed=vfs_close(plan_table,fd);
             if (error || amount<=0 || amount>=(int)sizeof(plan) || closed) error=-V86_EIO;
         }
-        vfs_table_destroy(&plan_table);
+        vfs_table_close(&plan_table);
     }
     if (error) { rec_emit(name,"END","status=FAIL reason=missing_plan error=%d",error); return 1; }
     error=bootlog_activate(&storage->vfs,true,storage->sequence);

@@ -65,6 +65,9 @@ int acpi_power_snapshot(struct ciuki_power_status *);
 void fw_power_publish(void);
 void fw_queue_drain(unsigned);
 ACPI_STATUS fw_inventory_power_run(const struct fw_ops *, uint32_t);
+/* fx-bootmap: a zeroed NORMAL page run for the inventory records, kept for
+ * the boot (acpi/platform.c, <ciuki/kpages.h>); NULL when unavailable. */
+void *fw_inventory_storage(size_t bytes);
 /* Called by inventory while its handles are still live. */
 ACPI_STATUS fw_power_collect(ACPI_HANDLE, uint32_t, uint32_t, bool, bool);
 #endif

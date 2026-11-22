@@ -15,6 +15,7 @@
 #include <ciuki/selftest.h>
 #include <ciuki/folder_path.h>
 #include <ciuki/version.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
 #ifndef CIUKI_BUILD_HEX8
 #define CIUKI_BUILD_HEX8 "00000000"
@@ -26,7 +27,10 @@ static bool active, finished, no_desktop;
 static char run_id[9];
 static struct selftest_summary summary;
 static struct selftest_result results1[PHASE_MAX], results2[PHASE_MAX];
-static char log_text[SELFTEST_LOG_BYTES];
+/* fx-bootmap: the report text exists only on the self-test boot: a NORMAL
+ * page run taken by selftest_before_desktop and kept for that boot; never
+ * image storage in the 16 MiB boot map. */
+static char *log_text;
 static size_t log_used;
 static bool log_truncated;
 static char details[SELFTEST_DETAIL_BYTES];
@@ -37,7 +41,7 @@ static uint32_t running_limit;
 static bool stalled;
 static char device_reason[80] = "running";
 static uint32_t device_generation = 1;
-static struct vfs_table log_table;
+static struct vfs_table *log_table;
 static bool flush_busy;
 static int log_error;
 static unsigned log_writes;
@@ -61,8 +65,8 @@ static void gate_drop(void) { uint32_t f = irq_save(); flush_busy = false; irq_r
 static void text_append(const char *s)
 {
     size_t n = strlen(s);
-    if (log_truncated) return;
-    if (log_used + n + 2 + 32 >= sizeof(log_text)) { /* keep room for the marker */
+    if (log_truncated || !log_text) return;
+    if (log_used + n + 2 + 32 >= SELFTEST_LOG_BYTES) { /* keep room for the marker */
         static const char cut[] = "LOG TRUNCATED\n";
         memcpy(log_text + log_used, cut, sizeof(cut));
         log_used += sizeof(cut) - 1;
@@ -84,21 +88,21 @@ static void flush_file(const char *suffix)
     if (!s || !s->ready || !s->vfs.volumes[2]) { log_error = -FS_ENOENT; return; }
     char log_path[64];
     if (!folder_path(log_path, sizeof(log_path), "C:", FOLDER_ID_LOGS, SELFTEST_LOG_LEAF)) { log_error = -FS_EINVAL; return; }
-    int e = vfs_table_init(&s->vfs, &log_table, 2);
+    int e = vfs_table_open(&s->vfs, &log_table, 2);
     if (e) { log_error = e; return; }
-    int fd = vfs_open(&log_table, log_path, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_WRITE, 0);
+    int fd = vfs_open(log_table, log_path, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_WRITE, 0);
     if (fd < 0) e = fd;
     size_t done = 0;
-    if (!e) e = vfs_write(&log_table, fd, log_text, log_used, &done);
+    if (!e) e = vfs_write(log_table, fd, log_text ? log_text : "", log_used, &done);
     if (!e && done != log_used) e = -FS_EIO;
     if (!e && suffix && *suffix) {
         size_t n = strlen(suffix);
-        e = vfs_write(&log_table, fd, suffix, n, &done);
+        e = vfs_write(log_table, fd, suffix, n, &done);
         if (!e && done != n) e = -FS_EIO;
     }
-    if (!e) e = vfs_commit(&log_table, fd);
-    if (fd >= 0) { int c = vfs_close(&log_table, fd); if (!e) e = c; }
-    vfs_table_destroy(&log_table);
+    if (!e) e = vfs_commit(log_table, fd);
+    if (fd >= 0) { int c = vfs_close(log_table, fd); if (!e) e = c; }
+    vfs_table_close(&log_table);
     log_error = e;
     if (!e) log_writes++;
 }
@@ -273,6 +277,8 @@ void selftest_before_desktop(void)
     uint64_t seed = g_cpu_tsc ? read_tsc_serialized() : g_ticks * 2654435761u;
     ksnprintf(run_id, sizeof(run_id), "%08x", (uint32_t)(seed ^ (seed >> 32)));
     rec_set_run(run_id);
+    if (!log_text && !(log_text = kpages_alloc(SELFTEST_LOG_BYTES)))
+        klog("[selftest] report buffer unavailable error=%d; records on serial only", -ENOMEM);
     active = true;
     console_wake();
     char report[64];

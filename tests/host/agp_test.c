@@ -226,13 +226,15 @@ static void m_log(void *ctx, const char *line)
 }
 static int m_vformat(char *b, size_t n, const char *f, va_list ap) { return vsnprintf(b, n, f, ap); }
 static bool no_platform;
+/* fx-bootmap: the port's PCI tables, kept for the boot (not live_allocs). */
+static void *m_storage(void *ctx, size_t bytes) { (void)ctx; return calloc(1, bytes); }
 static struct ciuki_agp_platform model = {
     .pci_count = m_pci_count, .pci_get = m_pci_get, .cfg_read = m_cfg_read, .cfg_write = m_cfg_write,
     .alloc_pages = m_alloc_pages, .free_pages = m_free_pages, .phys_to_virt = m_p2v, .virt_to_phys = m_v2p,
     .alloc = m_alloc, .free = m_free, .flush_caches = m_flush, .ioremap = m_ioremap, .iounmap = m_iounmap,
     .rdmsr = m_rdmsr, .wrmsr = m_wrmsr, .now_us = m_now, .delay_us = m_delay, .total_pages = m_total,
     .claim_aperture = m_claim, .release_aperture = m_release, .vformat = m_vformat, .log = m_log,
-    .pin_pages = m_pin, .unpin_pages = m_unpin,
+    .pin_pages = m_pin, .unpin_pages = m_unpin, .storage = m_storage,
 };
 const struct ciuki_agp_platform *ciuki_agp_platform_get(void) { return no_platform ? NULL : &model; }
 

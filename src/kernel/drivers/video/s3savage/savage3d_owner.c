@@ -11,9 +11,17 @@
 #include "../../../fs/fs_port.h"
 #include <ciuki/selftest.h>
 #include "savage3d.h"
+#include <ciuki/kpages.h>
 #include <ciuki/system_settings.h>
 #include "../../../../shared/native_locations.h"
-static struct savage3d_device device;
+/* fx-bootmap: the present card's 3D state (about 33 KB) and the per-phase
+ * cost records (about 30 KB) are one NORMAL page run (<ciuki/kpages.h>)
+ * taken by the first record hook of the bound Savage 2D owner
+ * (savage3d_boot_diagnostic, the probe) and kept for the boot: functional
+ * evidence survives scanout generations and a refused or lost device is
+ * still consulted by stop/prepare/attach. Never image storage in the 16 MiB
+ * boot map. */
+static struct savage3d_device *device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *linear, *aperture;
 static void *linear_window, *aperture_window;
@@ -53,9 +61,9 @@ static bool same_layout(const struct savage2d *engine,const struct fb_device *fb
 }
 static void save_target(unsigned i)
 {
-    targets[i]=(struct target_result){device.mode_width,device.mode_height,
-        device.fullsize_qualified,device.perspective_qualified,device.depth24_qualified,
-        device.color565_qualified,device.sample_delta_q16,device.filter_fraction_bits};
+    targets[i]=(struct target_result){device->mode_width,device->mode_height,
+        device->fullsize_qualified,device->perspective_qualified,device->depth24_qualified,
+        device->color565_qualified,device->sample_delta_q16,device->filter_fraction_bits};
 }
 /* fx-savage16: a tiled plane of this mode, rounded as Mesa 7.11.2 and
  * xf86-video-savage 2.3.9 round it (savage_accel.c SavageInitAccel: lDelta
@@ -67,8 +75,8 @@ static uint32_t target_plane(const struct fb_device *fb,unsigned bytes)
 }
 static void select_target(const struct fb_device *fb)
 {
-    device.fullsize_qualified=device.perspective_qualified=device.depth24_qualified=device.color565_qualified=false;
-    device.mode_width=fb->width; device.mode_height=fb->height;
+    device->fullsize_qualified=device->perspective_qualified=device->depth24_qualified=device->color565_qualified=false;
+    device->mode_width=fb->width; device->mode_height=fb->height;
     const struct target_result *t=0;
     struct target_result trusted;
     for (unsigned i=0;i<3 && !t;i++)
@@ -88,22 +96,22 @@ static void select_target(const struct fb_device *fb)
             t=&trusted;
         }
     if (!t) return;
-    device.fullsize_qualified=t->full; device.perspective_qualified=t->perspective;
-    device.depth24_qualified=t->depth24; device.color565_qualified=t->color565;
-    device.sample_delta_q16=t->sample_delta; device.filter_fraction_bits=t->filter_bits;
+    device->fullsize_qualified=t->full; device->perspective_qualified=t->perspective;
+    device->depth24_qualified=t->depth24; device->color565_qualified=t->color565;
+    device->sample_delta_q16=t->sample_delta; device->filter_fraction_bits=t->filter_bits;
     /* Budgets use this mode's own pixel size (fx-savage16; they assumed
      * 32 bpp colour at every mode): two colour planes of fb->bpp, a D24/S8
      * (4 bytes) or D16 plane, the guards and the probe scratch. */
     uint32_t color=target_plane(fb,fb->bpp==16 ? 2u : 4u);
     uint32_t d24=2*color+target_plane(fb,4)+4*8192u+24576u;
-    if ((uint64_t)d24+device.texture_bytes>device.heap.bytes) device.depth24_qualified=false;
+    if ((uint64_t)d24+device->texture_bytes>device->heap.bytes) device->depth24_qualified=false;
     /* The texture pool is what this mode's largest admitted targets
      * leave (f7-1213 review P3-1): a refused D24/S8 returns its share. */
     uint32_t d16=2*color+target_plane(fb,2)+4*8192u+24576u;
-    uint32_t targets_bytes=device.depth24_qualified ? d24 : d16;
-    if (device.heap.bytes>targets_bytes+SAVAGE3D_TEXTURE_MIN) {
-        uint32_t pool=(device.heap.bytes-targets_bytes)&~4095u;
-        if (pool>device.texture_bytes) device.texture_bytes=pool;
+    uint32_t targets_bytes=device->depth24_qualified ? d24 : d16;
+    if (device->heap.bytes>targets_bytes+SAVAGE3D_TEXTURE_MIN) {
+        uint32_t pool=(device->heap.bytes-targets_bytes)&~4095u;
+        if (pool>device->texture_bytes) device->texture_bytes=pool;
     }
 }
 static struct savage2d *pending_engine;
@@ -132,7 +140,7 @@ static uint64_t probe_started, phase_started, phase_deadline=UINT64_MAX;
  * checkpoint yielded 86 ms to Quake III's loading threads, the engine was
  * never touched (engine_us=0) and the probe refused with budget_revalidate.
  * The bound is the "cached minimum engine check" (savage-modes-vram.md):
- * it charges the engine windows of the minimum (device.probe_cost[2], 802
+ * it charges the engine windows of the minimum (device->probe_cost[2], 802
  * us on the boot minimum), never scheduler latency, CPU transfers or the
  * marker I/O, which keep their own allowances (phase, BEGIN, CLEAR). */
 static bool revalidating;
@@ -157,15 +165,29 @@ static uint64_t phase_slice_max[3];
 /* Three modes, each with 4 raster + 23 precision + 33 D24/S8 + 4 RGB565
  * phases and preparation, plus mandatory phases/retries. No UART waits
  * from these extra records are charged to qualification. */
-static struct probe_cost_record {
+struct probe_cost_record {
     const char *name;
     unsigned index, width, height, yields;
     uint64_t elapsed, work[6], yield_us;
     uint32_t reference[4];
     unsigned slices[3];
     uint64_t slice_max[3];
-} probe_costs[224];
+};
+#define PROBE_COSTS 224u
+static struct probe_cost_record *probe_costs;
 static unsigned probe_cost_count;
+struct savage3d_resident { struct savage3d_device device; struct probe_cost_record costs[PROBE_COSTS]; };
+static bool resident_refused;
+static bool resident_bind(void)
+{
+    if (device) return true;
+    struct savage3d_resident *r=kpages_alloc(sizeof(*r));
+    if (!r) {
+        if (!resident_refused) klog("[3d] probe result=blocked reason=device_memory error=%d hardware=0 marker=clear elapsed_us=0",-ENOMEM);
+        resident_refused=true; return false;
+    }
+    probe_costs=r->costs; device=&r->device; return true;
+}
 /* fx-selftest: the last qualification's outcome and phases, read-only. */
 static struct render3d_qualification_report last_report;
 static const char *budget_reason;
@@ -193,7 +215,7 @@ static uint64_t probe_now(void)
  * phase allowance and refused the 640x480 gates. */
 static bool preparing;
 static bool cpu_work(void)
-{ return preparing || device.probe_work.kind==SAVAGE3D_PROBE_REFERENCE || device.probe_work.kind==SAVAGE3D_PROBE_COMPARE; }
+{ return preparing || device->probe_work.kind==SAVAGE3D_PROBE_REFERENCE || device->probe_work.kind==SAVAGE3D_PROBE_COMPARE; }
 static uint64_t probe_credit(uint64_t now)
 { return cpu_credit+(cpu_active ? now-cpu_started : 0); }
 static int probe_check(void)
@@ -201,11 +223,11 @@ static int probe_check(void)
     /* A full-screen request wins at the next safe checkpoint. Do not
      * interrupt an entered engine window: restoration still owns its pin.
      * Cancellation is not a hardware timeout and must permit marker CLEAR. */
-    if (!device.locked && fbdev_render3d_interrupted()) probe_cancelled=true;
+    if (!device->locked && fbdev_render3d_interrupted()) probe_cancelled=true;
     if (probe_cancelled) return -EINTR;
     if (!budget_reason && !optional_reason) {
         uint64_t now=probe_now();
-        bool auxiliary=optional_gate || device.diagnosing;
+        bool auxiliary=optional_gate || device->diagnosing;
         uint64_t total=auxiliary ? SAVAGE3D_PROBE_TOTAL_US-SAVAGE3D_PROBE_MARKER_US : SAVAGE3D_PROBE_TOTAL_US;
         const char *reason=0;
         bool phase=false;
@@ -213,9 +235,9 @@ static int probe_check(void)
          * bounded by the stream's own watchdog and the CR66 reset; that
          * event, not a second budget failure, decides the gate. Otherwise a
          * mandatory-gate hang would retain the marker (budget_phase). */
-        if (revalidating && device.probe_cost[2]>=SAVAGE3D_REVALIDATE_US) reason="budget_revalidate";
+        if (revalidating && device->probe_cost[2]>=SAVAGE3D_REVALIDATE_US) reason="budget_revalidate";
         else if (now-probe_started-probe_credit(now)>=total) reason="budget_total";
-        else if (!cpu_active && now>=phase_deadline && !device.hang_gate) { reason="budget_phase"; phase=true; }
+        else if (!cpu_active && now>=phase_deadline && !device->hang_gate) { reason="budget_phase"; phase=true; }
         if (reason && (auxiliary || revalidating)) { optional_reason=reason; optional_phase=phase; }
         else if (reason) {
             budget_reason=reason;
@@ -229,8 +251,8 @@ static int probe_check(void)
  * overrun also stops the remaining optional gates. */
 static bool engine_restored(void)
 {
-    return !device.lost && device.engine && device.engine->active && device.engine->cpu_safe &&
-        !device.engine->event_pending && !device.engine->quarantined;
+    return !device->lost && device->engine && device->engine->active && device->engine->cpu_safe &&
+        !device->engine->event_pending && !device->engine->quarantined;
 }
 static bool optional_contained(const char *gate)
 {
@@ -238,12 +260,12 @@ static bool optional_contained(const char *gate)
     /* fx-t26: no further optional gate on an engine that hung this boot.
      * fx-t30: the hang's containment decided this gate; an allowance the
      * hang detection itself overran is not a second refusal. */
-    if (device.optional_hang) { optional_stop=true; optional_reason=0; return false; }
-    if (!optional_reason) return !budget_reason && !device.lost && !device.refused && !optional_stop;
+    if (device->optional_hang) { optional_stop=true; optional_reason=0; return false; }
+    if (!optional_reason) return !budget_reason && !device->lost && !device->refused && !optional_stop;
     if (!engine_restored()) { budget_reason=optional_reason; optional_reason=0; return false; }
     bool phase=optional_phase;
     klog("[3d] probe phase=optional_refused gate=%s reason=%s width=%u height=%u restored=1 marker=clear_pending elapsed_us=%llu",
-        gate,optional_reason,device.mode_width,device.mode_height,probe_now()-probe_started);
+        gate,optional_reason,device->mode_width,device->mode_height,probe_now()-probe_started);
     optional_reason=0;
     if (!phase) optional_stop=true;
     return phase && !optional_stop;
@@ -252,14 +274,14 @@ static int probe_checkpoint(void *ctx)
 {
     (void)ctx;
     if (!cpu_work() && ++checkpoint_count>1000000) { /* frozen-clock hardware-wait bound */
-        if (device.diagnosing) { optional_reason="budget_work"; optional_phase=false; }
+        if (device->diagnosing) { optional_reason="budget_work"; optional_phase=false; }
         else budget_reason="budget_work";
     }
     int e=probe_check(); if (e) return e;
     /* Check frequently, schedule once per CPU slice. Yielding every pixel
      * window from P_IDLE made unrelated runnable work exhaust the gate. */
     uint64_t now=probe_now();
-    if (device.diagnosing || now>=next_yield) {
+    if (device->diagnosing || now>=next_yield) {
         task_yield();
         uint64_t resumed=probe_now();
         phase_yield_us+=resumed-now; phase_yields++;
@@ -321,8 +343,8 @@ static void probe_phase(void *ctx,const char *name,unsigned index,bool begin,int
         phase_started=probe_now();
         next_yield=phase_started;
         phase_yield_us=0; phase_yields=0;
-        memset(device.probe_cost,0,sizeof(device.probe_cost));
-        memset(device.probe_reference,0,sizeof(device.probe_reference));
+        memset(device->probe_cost,0,sizeof(device->probe_cost));
+        memset(device->probe_reference,0,sizeof(device->probe_reference));
         memset(phase_slices,0,sizeof(phase_slices));
         memset(phase_slice_max,0,sizeof(phase_slice_max));
         uint64_t allowance=!strncmp(name,"marker_begin",13) ? SAVAGE3D_PROBE_BEGIN_US :
@@ -330,13 +352,13 @@ static void probe_phase(void *ctx,const char *name,unsigned index,bool begin,int
         phase_deadline=phase_started+allowance;
     } else {
         phase_deadline=UINT64_MAX; /* cleanup/logging after a phase is not budget_phase (P3-4) */
-        if (probe_cost_count<sizeof(probe_costs)/sizeof(probe_costs[0])) {
+        if (probe_cost_count<PROBE_COSTS) {
             struct probe_cost_record *r=&probe_costs[probe_cost_count++];
             *r=(struct probe_cost_record){.name=name,.index=index,
-                .width=device.mode_width,.height=device.mode_height,.yields=phase_yields,
+                .width=device->mode_width,.height=device->mode_height,.yields=phase_yields,
                 .elapsed=probe_now()-phase_started,.yield_us=phase_yield_us};
-            memcpy(r->work,device.probe_cost,sizeof(r->work));
-            memcpy(r->reference,device.probe_reference,sizeof(r->reference));
+            memcpy(r->work,device->probe_cost,sizeof(r->work));
+            memcpy(r->reference,device->probe_reference,sizeof(r->reference));
             memcpy(r->slices,phase_slices,sizeof(r->slices));
             memcpy(r->slice_max,phase_slice_max,sizeof(r->slice_max));
         }
@@ -415,14 +437,14 @@ void savage3d_bind_vfs(struct vfs *vfs) { marker_vfs=vfs; }
 static uint32_t memory_read(void *ctx,bool alias,uint32_t offset,unsigned bytes)
 {
     (void)ctx;
-    volatile uint8_t *p=alias ? aperture+offset : linear+offset-device.heap.first;
+    volatile uint8_t *p=alias ? aperture+offset : linear+offset-device->heap.first;
     if (bytes==2) return *(volatile uint16_t *)p;
     return *(volatile uint32_t *)p;
 }
 static void memory_write(void *ctx,bool alias,uint32_t offset,uint32_t value,unsigned bytes)
 {
     (void)ctx;
-    volatile uint8_t *p=alias ? aperture+offset : linear+offset-device.heap.first;
+    volatile uint8_t *p=alias ? aperture+offset : linear+offset-device->heap.first;
     if (bytes==2) *(volatile uint16_t *)p=(uint16_t)value;
     else *(volatile uint32_t *)p=value;
 }
@@ -459,22 +481,22 @@ static void heap_wc_map(const struct fb_device *fb)
 {
     heap_wc_unmap();
     bool wc=false;
-    uint64_t extent=(uint64_t)device.heap.first+device.heap.bytes;
-    if (mtrr_framebuffer_extend && vmm_alias_write_combined && fb && fb->phys && device.heap.bytes &&
-        !(device.heap.first&(PAGE_SIZE-1u)) && (uint64_t)fb->phys+extent<=UINT32_MAX) {
+    uint64_t extent=(uint64_t)device->heap.first+device->heap.bytes;
+    if (mtrr_framebuffer_extend && vmm_alias_write_combined && fb && fb->phys && device->heap.bytes &&
+        !(device->heap.first&(PAGE_SIZE-1u)) && (uint64_t)fb->phys+extent<=UINT32_MAX) {
         wc=mtrr_framebuffer_extend(fb->phys,(uint32_t)extent);
-        uint32_t need=PAGE_ALIGN_UP(device.heap.bytes);
+        uint32_t need=PAGE_ALIGN_UP(device->heap.bytes);
         if (wc && heap_wc_capacity<need) {
             heap_wc_window=vmm_reserve_mmio(need);   /* bump-allocated VA: reserved again only to grow */
             heap_wc_capacity=heap_wc_window ? need : 0;
         }
         if (wc && heap_wc_window)
-            heap_wc=vmm_alias_write_combined(heap_wc_window,heap_wc_capacity,fb->phys+device.heap.first,device.heap.bytes);
+            heap_wc=vmm_alias_write_combined(heap_wc_window,heap_wc_capacity,fb->phys+device->heap.first,device->heap.bytes);
     }
     /* Once per change: the heap is claimed again for every client. */
     int state=heap_wc ? 1 : wc ? 2 : 0;
     if (state!=heap_wc_logged)
-        klog("[3d] texture-wc heap_first=%u bytes=%u wc=%d mapped=%d",device.heap.first,device.heap.bytes,
+        klog("[3d] texture-wc heap_first=%u bytes=%u wc=%d mapped=%d",device->heap.first,device->heap.bytes,
             wc ? 1 : 0,heap_wc ? 1 : 0);
     heap_wc_logged=state;
 }
@@ -482,9 +504,9 @@ static int memory_write_block(void *ctx,uint32_t offset,const void *src,uint32_t
 {
     (void)ctx;
     if (!heap_wc) return -EOPNOTSUPP;
-    if (!src || !bytes || offset<device.heap.first || bytes>device.heap.bytes ||
-        offset-device.heap.first>device.heap.bytes-bytes) return -EINVAL;
-    memcpy((void *)(uintptr_t)(heap_wc+(offset-device.heap.first)),src,bytes);
+    if (!src || !bytes || offset<device->heap.first || bytes>device->heap.bytes ||
+        offset-device->heap.first>device->heap.bytes-bytes) return -EINVAL;
+    memcpy((void *)(uintptr_t)(heap_wc+(offset-device->heap.first)),src,bytes);
     cpu_write_drain();
     return 0;
 }
@@ -537,13 +559,13 @@ static int available_heap(const struct fb_device *fb,struct render3d_extent *hea
 }
 static bool release_proof(int handle,gen_t generation)
 {
-    if (device.engine && (!device.engine->cpu_safe || device.engine->event_pending)) return false;
+    if (device->engine && (!device->engine->cpu_safe || device->engine->event_pending)) return false;
     if (handle==claims[1] && generation==generations[1] && aperture) {
         vmm_revoke_mmio((void *)aperture,SAVAGE3D_ALIAS_BYTES); aperture=0;
     }
     if (handle==claims[0] && generation==generations[0] && linear) {
         heap_wc_unmap();   /* fx-anim3d round 2: drained and revoked first */
-        vmm_revoke_mmio((void *)linear,device.heap.bytes); linear=0;
+        vmm_revoke_mmio((void *)linear,device->heap.bytes); linear=0;
     }
     return true;
 }
@@ -570,14 +592,14 @@ static void lost_notify(void *ctx)
 }
 static int cache_transfer(bool take)
 {
-    int e=fbdev_render3d_cache(device.generation,savage2d_cache_transfer,device.engine,take);
+    int e=fbdev_render3d_cache(device->generation,savage2d_cache_transfer,device->engine,take);
     if (!e) cache_borrowed=take;
     else if (!take && cache_borrowed && e==-EBUSY) cache_return_pending=true;
     return e;
 }
 static int claim_heap(const struct fb_device *fb,uint32_t alias)
 {
-    uint32_t bases[]={fb->phys+device.heap.first,alias},sizes[]={device.heap.bytes,SAVAGE3D_ALIAS_BYTES};
+    uint32_t bases[]={fb->phys+device->heap.first,alias},sizes[]={device->heap.bytes,SAVAGE3D_ALIAS_BYTES};
     int e=0;
     for (unsigned i=0;!e && i<2;i++) {
         claims[i]=registry_claim(RES_MMIO,bases[i],bases[i]+sizes[i],"savage-3d",false);
@@ -601,38 +623,38 @@ static void return_heap(void *ctx)
 {
     (void)ctx;
     if (!cache_borrowed) { cache_return_pending=false; return; }
-    if (stopping || probe_active || device.lost) return;
-    if (device.consumer && device.consumer->drm) return;
-    if (device.consumer) for (unsigned i=0;i<R3D_CONTEXTS;i++)
-        if (device.consumer->contexts[i].live && device.consumer->contexts[i].hardware) return;
+    if (stopping || probe_active || device->lost) return;
+    if (device->consumer && device->consumer->drm) return;
+    if (device->consumer) for (unsigned i=0;i<R3D_CONTEXTS;i++)
+        if (device->consumer->contexts[i].live && device->consumer->contexts[i].hardware) return;
     /* No live hardware context or referenced job remains. Pin the display
      * across revocation and cache return; contention defers until next attach
      * or detach/stop instead of releasing an unproved reservation. */
-    if (fbdev_render3d_prepare(device.generation)) { cache_return_pending=true; return; }
+    if (fbdev_render3d_prepare(device->generation)) { cache_return_pending=true; return; }
     cache_return_pending=false;
     int e=release_claims();
     if (!e) e=cache_transfer(false);
     if (e && (claims[0]>=0 || claims[1]>=0)) {
-        device.lost=true; lost_notify(0);
+        device->lost=true; lost_notify(0);
     }
     fbdev_render3d_prepared();
     klog("[3d] runtime state=release generation=%u triangles=%llu copies=%llu scanouts=%llu window_copies=%llu downloads=%llu download_pixels=%llu uploads=%llu upload_pixels=%llu upload_skips=%llu transfer_slices=%llu error=%d",
-        device.generation,device.triangles-runtime_triangles,device.copies-runtime_copies,device.scanouts-runtime_scanouts,
-        device.window_copies-runtime_window_copies,
-        device.downloads-runtime_downloads,device.download_pixels-runtime_download_pixels,device.uploads-runtime_uploads,
-        device.upload_pixels-runtime_upload_pixels,device.upload_skips-runtime_upload_skips,
-        device.transfer_slices-runtime_transfer_slices,e);
-    uint64_t deferred=device.consumer ? device.consumer->deferred_copies : 0;
+        device->generation,device->triangles-runtime_triangles,device->copies-runtime_copies,device->scanouts-runtime_scanouts,
+        device->window_copies-runtime_window_copies,
+        device->downloads-runtime_downloads,device->download_pixels-runtime_download_pixels,device->uploads-runtime_uploads,
+        device->upload_pixels-runtime_upload_pixels,device->upload_skips-runtime_upload_skips,
+        device->transfer_slices-runtime_transfer_slices,e);
+    uint64_t deferred=device->consumer ? device->consumer->deferred_copies : 0;
     if (deferred>=runtime_deferred) deferred-=runtime_deferred; /* else a new service */
     klog("[3d] runtime ring generation=%u present_overlap=%u native_batches=%llu native_drains=%llu deferred_copies=%llu materialized=%llu captures=%llu",
-        device.generation,device.present_overlap ? 1u : 0u,device.native_batches-runtime_native_batches,
-        device.native_drains-runtime_native_drains,deferred,
-        device.materialized-runtime_materialized,device.captures-runtime_captures);
+        device->generation,device->present_overlap ? 1u : 0u,device->native_batches-runtime_native_batches,
+        device->native_drains-runtime_native_drains,deferred,
+        device->materialized-runtime_materialized,device->captures-runtime_captures);
 }
 static int reserve_heap(void *ctx)
 {
     (void)ctx;
-    if (device.lost || !device.qualified) return -ENODEV;
+    if (device->lost || !device->qualified) return -ENODEV;
     cache_return_pending=false;
     if (cache_borrowed && linear && aperture) return 0;
     /* A passing desktop draw, batch or cursor write holds the drawing domain
@@ -642,7 +664,7 @@ static int reserve_heap(void *ctx)
     int e=-EBUSY;
     for (unsigned attempt=0;attempt<100 && e==-EBUSY;attempt++) {
         if (attempt) task_sleep_ms(1);
-        e=fbdev_render3d_prepare(device.generation);
+        e=fbdev_render3d_prepare(device->generation);
     }
     if (e) return e;
     e=-EBUSY;
@@ -651,10 +673,10 @@ static int reserve_heap(void *ctx)
         e=cache_transfer(true);
     }
     struct render3d_extent heap={0}; uint32_t required=0,free_bytes=0,largest=0;
-    if (!e) e=savage3d_mode_heap(device.engine,&pending_fb,g_boot.display.vram_bytes,&heap,&required);
+    if (!e) e=savage3d_mode_heap(device->engine,&pending_fb,g_boot.display.vram_bytes,&heap,&required);
     if (!e) e=available_heap(&pending_fb,&heap,&free_bytes,&largest);
     /* A service's allocation addresses cannot change behind its back. */
-    if (!e && (heap.first!=device.heap.first || heap.bytes!=device.heap.bytes || largest<required)) e=-EAGAIN;
+    if (!e && (heap.first!=device->heap.first || heap.bytes!=device->heap.bytes || largest<required)) e=-EAGAIN;
     if (!e) e=claim_heap(&pending_fb,layout_key.alias);
     /* fx-anim3d round 2: Mesa clients' texture uploads through a
      * write-combined alias of the heap (not for the boot's qualification,
@@ -662,46 +684,46 @@ static int reserve_heap(void *ctx)
     if (!e) heap_wc_map(&pending_fb);
     if (e) {
         int released=release_claims();
-        if (released) { device.lost=true; lost_notify(0); }
+        if (released) { device->lost=true; lost_notify(0); }
         else if (cache_borrowed) (void)cache_transfer(false);
     }
     fbdev_render3d_prepared();
     if (!e) {
-        runtime_triangles=device.triangles; runtime_copies=device.copies; runtime_scanouts=device.scanouts; runtime_window_copies=device.window_copies;
-        runtime_downloads=device.downloads; runtime_download_pixels=device.download_pixels;
-        runtime_uploads=device.uploads; runtime_upload_pixels=device.upload_pixels; runtime_upload_skips=device.upload_skips; runtime_transfer_slices=device.transfer_slices;
-        runtime_native_batches=device.native_batches; runtime_native_drains=device.native_drains;
-        runtime_materialized=device.materialized; runtime_captures=device.captures;
-        runtime_deferred=device.consumer ? device.consumer->deferred_copies : 0;
+        runtime_triangles=device->triangles; runtime_copies=device->copies; runtime_scanouts=device->scanouts; runtime_window_copies=device->window_copies;
+        runtime_downloads=device->downloads; runtime_download_pixels=device->download_pixels;
+        runtime_uploads=device->uploads; runtime_upload_pixels=device->upload_pixels; runtime_upload_skips=device->upload_skips; runtime_transfer_slices=device->transfer_slices;
+        runtime_native_batches=device->native_batches; runtime_native_drains=device->native_drains;
+        runtime_materialized=device->materialized; runtime_captures=device->captures;
+        runtime_deferred=device->consumer ? device->consumer->deferred_copies : 0;
         /* fx-glperf2: native jobs use the retained ring under the same
          * display3d.cfg switch as the Mesa presentation (default off). */
-        device.present_overlap=system_present_overlap_switch(); device.engine->drm_overlap=device.present_overlap;
+        device->present_overlap=system_present_overlap_switch(); device->engine->drm_overlap=device->present_overlap;
         klog("[3d] runtime state=reserve generation=%u width=%u height=%u heap_first=%u heap_bytes=%u texture_bytes=%u transfer_bound_us=%u revalidate_bound_us=%u mode_ready_bound_us=%u",
-            device.generation,device.mode_width,device.mode_height,device.heap.first,device.heap.bytes,device.texture_bytes,
+            device->generation,device->mode_width,device->mode_height,device->heap.first,device->heap.bytes,device->texture_bytes,
             SAVAGE3D_READBACK_US,SAVAGE3D_REVALIDATE_US,SAVAGE3D_MODE_READY_US);
     }
     return e;
 }
 int savage3d_owner_stop(struct savage2d *engine)
 {
-    if (device.engine!=engine) return 0;
+    if (!device || device->engine!=engine) return 0;
     /* Mode revokes all old resources/grants. Only raster evidence survives. */
     stopping=true;
-    device.qualified=false; engine->render3d_qualified=false;
+    device->qualified=false; engine->render3d_qualified=false;
     /* fx-t29 (review item 6): a full-size hang kept pending the 2D recovery.
      * While the 2D owner's 3D-only containment holds, nothing of this owner
      * can reach a 2D or visible byte: its claims, cache and raster evidence
      * stay until the re-initialised engine proves idle (ge_cleanup). Once
      * the containment is gone it is a loss, as before. */
-    if (device.ge_pending) {
+    if (device->ge_pending) {
         if (savage2d_render3d_contained(engine)) { stopping=false; return 0; }
-        device.ge_pending=false; device.lost=true; layout_key.valid=false; lost_notify(0);
+        device->ge_pending=false; device->lost=true; layout_key.valid=false; lost_notify(0);
     }
     /* fx-accellost: a lost device keeps its claims quarantined and its
      * service retained for the boot (render3d_device_lost). Once 2D idle is
      * proven nothing of it can still write, so it never blocks the 2D stop;
      * refusing here left the T23 desktop unaccelerated for the session. */
-    if (device.lost) {
+    if (device->lost) {
         stopping=false; layout_key.valid=false;
         /* fx-t29: after a 3D hang whose vendor reset left the graphics engine
          * idle with an empty FIFO (SavageGEReset's test) and whose job was
@@ -710,27 +732,27 @@ int savage3d_owner_stop(struct savage2d *engine)
          * registry and the 2D stop proceeds to its own re-initialisation. */
         if ((!engine->cpu_safe && !savage2d_render3d_contained(engine)) || engine->event_pending) {
             klog("[3d] stop_failed reason=device-lost error=%d generation=%u cpu_safe=%u event_pending=%u lost=1 quarantined=%u",
-                -EIO,device.generation,engine->cpu_safe,engine->event_pending,engine->quarantined);
+                -EIO,device->generation,engine->cpu_safe,engine->event_pending,engine->quarantined);
             return -EIO;
         }
         klog("[3d] stop state=lost-retained generation=%u consumer=%u claims=%d/%d quarantined=%u",
-            device.generation,device.consumer!=0,claims[0],claims[1],engine->quarantined);
+            device->generation,device->consumer!=0,claims[0],claims[1],engine->quarantined);
         return 0;
     }
-    if (device.consumer) {
-        int e=render3d_close(device.consumer);
+    if (device->consumer) {
+        int e=render3d_close(device->consumer);
         if (e) {
             klog("[3d] stop_failed reason=consumer-close error=%d generation=%u busy=%u quarantined=%u",
-                e,device.generation,device.consumer->busy,device.consumer->quarantined);
+                e,device->generation,device->consumer->busy,device->consumer->quarantined);
             stopping=false; return e;
         }
-        device.consumer=0;
+        device->consumer=0;
     }
     stopping=false;
     /* A 2D quarantine with proven idle (release_proof) releases normally. */
     if (!engine->cpu_safe || engine->event_pending) {
         klog("[3d] stop_failed reason=engine-not-idle error=%d generation=%u cpu_safe=%u event_pending=%u lost=0 quarantined=%u",
-            -EIO,device.generation,engine->cpu_safe,engine->event_pending,engine->quarantined);
+            -EIO,device->generation,engine->cpu_safe,engine->event_pending,engine->quarantined);
         layout_key.valid=false; return -EIO;
     }
     /* fx-t26: a quarantine taken by the reset after an optional gate's hang
@@ -754,7 +776,7 @@ static void reap_probe(void);
  * event before and after it. */
 static void log_registers(const struct pci_func *pci)
 {
-    const struct savage3d_evidence *v=&device.evidence;
+    const struct savage3d_evidence *v=&device->evidence;
     if (!v->valid) return;
     klog("[3d] probe phase=registers bar0=%08x mm48c24=%08x mm48c18=%08x mm48c60=%08x mm48c64=%08x mm48c40=%08x mm850c=%08x mm48584=%08x mm485d4=%08x",
         pci ? pci->bar[0]&~15u : 0,v->bci_power,v->bci_control,v->status,v->event,v->tile0,v->agd,
@@ -762,10 +784,10 @@ static void log_registers(const struct pci_func *pci)
     klog("[3d] probe phase=power firmware=%08x clock3d=%s action=%s wrote=%08x readback=%08x restored=%08x left=%u job_us=%llu job_done=%u refusal=%s",
         v->bci_power,(v->bci_power&1u) ? "auto" : (v->bci_power&SAVAGE3D_POWER_3D_OFF) ? "off" : "on",
         v->power_written ? "vendor" : "kept",v->power_written,v->power_readback,v->power_restored,v->power_left,
-        v->job_us,v->job_done,device.refusal ? device.refusal : "none");
+        v->job_us,v->job_done,device->refusal ? device->refusal : "none");
     klog("[3d] probe phase=sequence power=s3ssav.dll-6.13.10.1290:MM48C24=1F17 mm850c=none:xorg-2.3.9-SetGBD_PM tile=MM48C40>>6:xorg-2.3.9 state=mesa-7.7-savage4 stream=linux-6.1-savage_state wait=bci-event:MM48C64 steps=%u",
         v->step_count);
-    uint32_t fifo=device.engine ? device.engine->fifo_mask : 0;
+    uint32_t fifo=device->engine ? device->engine->fifo_mask : 0;
     for (unsigned i=0;i<v->step_count && i<SAVAGE3D_STEPS;i++) {
         const struct savage3d_step *t=&v->steps[i];
         klog("[3d] probe phase=step index=%u name=%s reg=%08x value=%08x status_before=%08x fifo_before=%u status_after=%08x fifo_after=%u event=%08x us=%u error=%d",
@@ -868,7 +890,7 @@ static int revalidation_pin(uint32_t generation)
     revalidation_waiting=true;
     for (unsigned tries=0;tries<SAVAGE3D_MODE_READY_US/1000 && e==-EBUSY;tries++) {
         const struct fb_device *fb=fbdev_get();
-        if (probe_active || device.lost || !fb || fb->generation!=generation ||
+        if (probe_active || device->lost || !fb || fb->generation!=generation ||
             pending_fb.generation!=generation) { e=-ENODEV; break; }
         if (probe_now()-started>=SAVAGE3D_MODE_READY_US) { e=-ETIMEDOUT; break; }
         if (fbdev_render3d_mode_refused && fbdev_render3d_mode_refused(generation)) { e=-ENODEV; break; }
@@ -886,9 +908,10 @@ int savage3d_owner_prepare(uint32_t generation)
 { return owner_prepare(generation,true); }
 static int owner_prepare(uint32_t generation,bool client)
 {
-    if (device.lost || device.ge_pending || refused_boot || state_unreadable) return -ENODEV;
-    if (device.qualified && !device.lost && !probe_active && generation==device.generation &&
-        device.engine->active && !device.engine->quarantined) return 0;
+    if (!device) return -ENODEV; /* no bound Savage owner: nothing to admit */
+    if (device->lost || device->ge_pending || refused_boot || state_unreadable) return -ENODEV;
+    if (device->qualified && !device->lost && !probe_active && generation==device->generation &&
+        device->engine->active && !device->engine->quarantined) return 0;
     /* Queries precede GL format selection. Wait on the client, outside the
      * display worker's wire deadline; never return a transient software cap
      * merely because the boot worker has not run yet. Frozen clocks are
@@ -939,7 +962,7 @@ static int owner_prepare(uint32_t generation,bool client)
         if (!done) client_wait_timeout=true;
         if (!done) return -ETIMEDOUT;
     }
-    if (revalidation_waiting && !(device.qualified && generation==device.generation)) return client ? -EBUSY : -ENODEV;
+    if (revalidation_waiting && !(device->qualified && generation==device->generation)) return client ? -EBUSY : -ENODEV;
     /* fx-q3native (img55 trial log): a revalidation request belongs to the
      * generation whose 2D activation reported it (pending_fb). The desktop
      * restored after a DOS full-screen session reported one that no 3D
@@ -949,7 +972,7 @@ static int owner_prepare(uint32_t generation,bool client)
      * legacy encoder for the whole session. The display worker's attach
      * keeps its earlier answer (no new wait on the worker). */
     bool blocking_request=client ? revalidation_pending && generation==pending_fb.generation : revalidation_pending;
-    if (layout_key.valid && (generation!=device.generation || !device.qualified) && !blocking_request && !probe_active) {
+    if (layout_key.valid && (generation!=device->generation || !device->qualified) && !blocking_request && !probe_active) {
         /* The full-screen lease can reach GL before the new mode's 2D
          * marker worker or first presentation. Wait without presenter for
          * that activation, then nominate the cached resource rebind ourselves. */
@@ -973,7 +996,7 @@ static int owner_prepare(uint32_t generation,bool client)
         if (ready) return client && (ready==-ETIMEDOUT || ready==-EBUSY) ? -ETIMEDOUT : -ENODEV;
         const struct fb_device *fb=fbdev_get();
         if (!fb || fb->generation!=generation) return -ENODEV;
-        savage3d_boot_diagnostic(device.engine,fb);
+        savage3d_boot_diagnostic(device->engine,fb);
     }
     if (revalidation_pending && generation==pending_fb.generation && !probe_active) {
         revalidation_pending=false;
@@ -983,11 +1006,11 @@ static int owner_prepare(uint32_t generation,bool client)
          * hangs invalidate admission in the backend's fault/reset path. */
         if (!pending_engine->active || pending_engine->quarantined ||
             !pending_engine->cpu_safe || pending_engine->event_pending ||
-            device.lost || pending_regs.valid) return -ENODEV;
+            device->lost || pending_regs.valid) return -ENODEV;
         int e=fbdev_render3d_prepare(generation);
         if (e==-EBUSY && client) e=revalidation_pin(generation);
         if (e) { revalidation_pending=true; return e; }
-        device.generation=generation; device.engine=pending_engine;
+        device->generation=generation; device->engine=pending_engine;
         e=cache_transfer(true);
         struct render3d_extent heap={0}; uint32_t required=0,free_bytes=0,largest=0;
         if (!e) e=savage3d_mode_heap(pending_engine,&pending_fb,g_boot.display.vram_bytes,&heap,&required);
@@ -998,9 +1021,9 @@ static int owner_prepare(uint32_t generation,bool client)
             if (!e) e=returned;
         }
         if (!e) {
-            device.heap=heap; device.texture_bytes=SAVAGE3D_TEXTURE_MIN;
+            device->heap=heap; device->texture_bytes=SAVAGE3D_TEXTURE_MIN;
             select_target(&pending_fb);
-            device.qualified=pending_engine->render3d_qualified=true;
+            device->qualified=pending_engine->render3d_qualified=true;
             last_report.qualified=true; last_report.error=0;
             last_report.result="qualified"; last_report.reason="functional_cache";
             klog("[3d] admission source=functional_cache generation=%u width=%u height=%u probe=skipped hardware=1",
@@ -1011,15 +1034,15 @@ static int owner_prepare(uint32_t generation,bool client)
     }
     /* A qualification still finishing (marker clear, claim/cache return)
      * admits nothing yet; the native refresh attaches once it is done. */
-    if (!device.qualified || probe_active || device.lost || generation!=device.generation) return -ENODEV;
+    if (!device->qualified || probe_active || device->lost || generation!=device->generation) return -ENODEV;
     return 0;
 }
 int savage3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
     int e=owner_prepare(generation,false); if (e) return e;
-    if (device.consumer) return -EBUSY;
-    render3d_init(s,host,generation,savage3d_backend(),&device,device.heap);
-    device.consumer=s; return 0;
+    if (device->consumer) return -EBUSY;
+    render3d_init(s,host,generation,savage3d_backend(),device,device->heap);
+    device->consumer=s; return 0;
 }
 /* Qualification/revalidation is serialized by probe_active. Charge all
  * scratch services, shadows and staging together, including page rounding,
@@ -1050,7 +1073,7 @@ static void host_free(void *ctx,void *data)
     }
 }
 static uint64_t host_now(void *ctx)
-{ (void)ctx; return device.engine->io.now_us(device.engine->io.ctx); }
+{ (void)ctx; return device->engine->io.now_us(device->engine->io.ctx); }
 /* fx-t31 (T23 img31c BOOT.LOG 499: 800x600 full-size phase 2 refused at
  * 80:224, channel_error=4; 640x480 and 1024x768 passed at 3). The gate
  * textures were ramps 96+x*32/side that jump back by 32 levels from texel
@@ -1075,17 +1098,17 @@ static int scratch_create(struct render3d_service **out,unsigned width,unsigned 
 {
     /* The existing inventory-derived pool must contain both mip chains and
      * their guards. This is preflight, never a larger VRAM claim or limit. */
-    if (full && hardware && device.texture_bytes<480u*1024) return -ENOMEM;
+    if (full && hardware && device->texture_bytes<480u*1024) return -ENOMEM;
     struct render3d_service *s=host_alloc(0,sizeof(*s)); if (!s) return -ENOMEM;
     const struct render3d_host host={0,host_alloc,host_free,host_now,0};
-    render3d_init(s,&host,device.generation,0,0,(struct render3d_extent){0});
+    render3d_init(s,&host,device->generation,0,0,(struct render3d_extent){0});
     s->allocation_checkpoint=probe_checkpoint;
     uint32_t context;
     int e=render3d_create_context(s,1,R3D_SOFTWARE,&context);
-    const enum render3d_kind kinds[]={device.color565_testing ? R3D_COLOR565 : R3D_COLOR,
-        device.depth24_testing ? R3D_D24S8 : R3D_D16,R3D_TEXTURE,
-        device.color565_testing ? R3D_LINEAR565 : R3D_LINEAR_COLOR,R3D_TEXTURE};
-    uint32_t at=device.heap.first,tex_at=device.heap.first+device.heap.bytes-device.texture_bytes;
+    const enum render3d_kind kinds[]={device->color565_testing ? R3D_COLOR565 : R3D_COLOR,
+        device->depth24_testing ? R3D_D24S8 : R3D_D16,R3D_TEXTURE,
+        device->color565_testing ? R3D_LINEAR565 : R3D_LINEAR_COLOR,R3D_TEXTURE};
+    uint32_t at=device->heap.first,tex_at=device->heap.first+device->heap.bytes-device->texture_bytes;
     for (unsigned i=0;!e && i<(full ? 5u : 4u);i++) {
         e=probe_checkpoint(0); if (e) break;
         uint32_t resource;
@@ -1117,9 +1140,9 @@ static int scratch_create(struct render3d_service **out,unsigned width,unsigned 
         if (!e && hardware) {
             struct render3d_resource *r=&s->contexts[0].resources[i];
             r->hardware=true; r->offset=kinds[i]==R3D_TEXTURE ? tex_at : at;
-            e=savage3d_backend()->layout(&device,r);
+            e=savage3d_backend()->layout(device,r);
             if (kinds[i]==R3D_TEXTURE) tex_at+=r->reserved; else at+=r->reserved;
-            if (at>device.heap.first+device.heap.bytes-device.texture_bytes || tex_at>device.heap.first+device.heap.bytes) e=-ENOMEM;
+            if (at>device->heap.first+device->heap.bytes-device->texture_bytes || tex_at>device->heap.first+device->heap.bytes) e=-ENOMEM;
         }
     }
     if (e) { (void)render3d_close(s); host_free(0,s); return e; }
@@ -1132,45 +1155,45 @@ static int fullsize_diagnostic(struct render3d_service **scratch)
     if (*scratch) { (void)render3d_close(*scratch); host_free(0,*scratch); *scratch=0; }
     struct render3d_service *reference=0;
     probe_phase(0,"fullsize_prepare",0,true,0);
-    device.fullsize_testing=true; preparing=true;
-    int e=scratch_create(scratch,device.mode_width,device.mode_height,true,true);
-    device.fullsize_testing=false;
-    if (!e) e=scratch_create(&reference,device.mode_width,device.mode_height,true,false);
+    device->fullsize_testing=true; preparing=true;
+    int e=scratch_create(scratch,device->mode_width,device->mode_height,true,true);
+    device->fullsize_testing=false;
+    if (!e) e=scratch_create(&reference,device->mode_width,device->mode_height,true,false);
     preparing=false;
     probe_phase(0,"fullsize_prepare",0,false,e);
     if (!e) {
-        device.consumer=*scratch;
-        e=savage3d_fullsize_probe(&device,reference);
-        device.consumer=0;
+        device->consumer=*scratch;
+        e=savage3d_fullsize_probe(device,reference);
+        device->consumer=0;
     }
     if (reference) { (void)render3d_close(reference); host_free(0,reference); }
     /* fx-t30: x/y name the sampled pixel of a comparison refusal (img30:
      * 15:0, on the hypotenuse); expected/actual are its reference/hardware
      * words. -1 for any other outcome (review F4). */
-    bool full_sample=e && device.failed_phase==9 && device.fail_valid;
-    bool precision_sample=!e && !device.perspective_qualified && device.precision_error==-EILSEQ && device.fail_valid;
+    bool full_sample=e && device->failed_phase==9 && device->fail_valid;
+    bool precision_sample=!e && !device->perspective_qualified && device->precision_error==-EILSEQ && device->fail_valid;
     klog("[3d] fullsize result=%s error=%d width=%u height=%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u x=%d y=%d",
-        !e ? "qualified" : "refused",e,device.mode_width,device.mode_height,device.sample_count,
-        device.reference_checksum,device.hardware_checksum,device.max_channel_error,device.max_depth_error,
-        device.fullsize_us,device.failed_phase,device.guard_offset,device.lost,
-        full_sample ? (int)device.fail_x : -1,full_sample ? (int)device.fail_y : -1);
+        !e ? "qualified" : "refused",e,device->mode_width,device->mode_height,device->sample_count,
+        device->reference_checksum,device->hardware_checksum,device->max_channel_error,device->max_depth_error,
+        device->fullsize_us,device->failed_phase,device->guard_offset,device->lost,
+        full_sample ? (int)device->fail_x : -1,full_sample ? (int)device->fail_y : -1);
     /* fx-t31: allowance= is the envelope's final channel allowance (one
      * level, savage-fullsize-admission.md round 2). */
     /* fx-t34: steps/max_steps are the oracle's work (6.0 us per step on
      * the T23, savage3d_precision.h); capped=1 names a refusal ended by a
      * step bound rather than an exhausted search. */
     klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 allowance=%u phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x x=%d y=%d steps=%u max_steps=%u capped=%u",
-        !savage3d_precision_gate && !device.precision_error ? "not_gated" : device.perspective_qualified ? "qualified" : "refused",device.precision_error,
-        device.sample_delta_q16,device.filter_fraction_bits,1u /* PRECISION_COLOR_ALLOWANCE, savage3d_precision.h */,device.precision_phase,device.precision_samples,
-        device.measured_filter_levels[0],device.measured_filter_levels[1],device.expected,device.actual,
-        precision_sample ? (int)device.fail_x : -1,precision_sample ? (int)device.fail_y : -1,
-        device.precision_steps,device.precision_pixel_steps,(unsigned)device.precision_capped);
+        !savage3d_precision_gate && !device->precision_error ? "not_gated" : device->perspective_qualified ? "qualified" : "refused",device->precision_error,
+        device->sample_delta_q16,device->filter_fraction_bits,1u /* PRECISION_COLOR_ALLOWANCE, savage3d_precision.h */,device->precision_phase,device->precision_samples,
+        device->measured_filter_levels[0],device->measured_filter_levels[1],device->expected,device->actual,
+        precision_sample ? (int)device->fail_x : -1,precision_sample ? (int)device->fail_y : -1,
+        device->precision_steps,device->precision_pixel_steps,(unsigned)device->precision_capped);
     /* fx-t31 review: the hardware sampling profile (savage3d.c
      * precision_profile): row 0 red at x= for the perspective ramp, the
      * affine ramp, the mip-level texture (red=16*LOD+8) and the texel-centre
      * pattern. Evidence for the next trial, never a decision input. */
     static const char *const kinds[SAVAGE3D_PROFILE_KINDS]={"perspective","affine","mip","centre","mip_persp","mip_nearest"};
-    const struct savage3d_precision_profile *pf=&device.profile;
+    const struct savage3d_precision_profile *pf=&device->profile;
     for (unsigned kind=0;kind<SAVAGE3D_PROFILE_KINDS;kind++) {
         char xs[SAVAGE3D_PROFILE_POINTS*5],reds[SAVAGE3D_PROFILE_POINTS*4]; unsigned nx=0,nr=0;
         for (unsigned i=0;i<SAVAGE3D_PROFILE_POINTS;i++) {
@@ -1178,33 +1201,33 @@ static int fullsize_diagnostic(struct render3d_service **scratch)
             nr+=(unsigned)ksnprintf(reds+nr,sizeof(reds)-nr,"%s%u",i ? "," : "",pf->valid[kind] ? pf->red[kind][i] : 0);
         }
         klog("[3d] precision_profile kind=%s width=%u height=%u row=0 valid=%u error=%d engine_us=%llu elapsed_us=%llu x=%s red=%s",
-            kinds[kind],device.mode_width,device.mode_height,pf->valid[kind],
+            kinds[kind],device->mode_width,device->mode_height,pf->valid[kind],
             pf->valid[kind] ? 0 : pf->error,(unsigned long long)pf->us,(unsigned long long)pf->elapsed_us,xs,reds);
     }
     return e;
 }
 static int attachment_diagnostic(struct render3d_service **scratch,bool depth24)
 {
-    device.fail_valid=false;
+    device->fail_valid=false;
     /* Never started after a budget overrun or an integrity failure. */
-    if (!device.fullsize_qualified || device.lost) return -ENODEV;
+    if (!device->fullsize_qualified || device->lost) return -ENODEV;
     if (budget_reason) return -ETIMEDOUT;
     const char *prepare=depth24 ? "d24s8_prepare" : "rgb565_prepare";
     if (*scratch) { (void)render3d_close(*scratch); host_free(0,*scratch); *scratch=0; }
     struct render3d_service *reference=0;
     probe_phase(0,prepare,0,true,0);
-    device.depth24_testing=depth24; device.color565_testing=!depth24; device.fullsize_testing=true; preparing=true;
-    int e=scratch_create(scratch,device.mode_width,device.mode_height,true,true);
-    device.fullsize_testing=false;
-    if (!e) e=scratch_create(&reference,device.mode_width,device.mode_height,true,false);
+    device->depth24_testing=depth24; device->color565_testing=!depth24; device->fullsize_testing=true; preparing=true;
+    int e=scratch_create(scratch,device->mode_width,device->mode_height,true,true);
+    device->fullsize_testing=false;
+    if (!e) e=scratch_create(&reference,device->mode_width,device->mode_height,true,false);
     preparing=false;
     probe_phase(0,prepare,0,false,e);
     if (!e) {
-        device.consumer=*scratch;
-        e=depth24 ? savage3d_depth24_probe(&device,reference) : savage3d_color565_probe(&device,reference);
-        device.consumer=0;
+        device->consumer=*scratch;
+        e=depth24 ? savage3d_depth24_probe(device,reference) : savage3d_color565_probe(device,reference);
+        device->consumer=0;
     }
-    device.depth24_testing=device.color565_testing=false;
+    device->depth24_testing=device->color565_testing=false;
     if (reference) { (void)render3d_close(reference); host_free(0,reference); }
     /* fx-t31: allowance= names the comparison rule of the format: D24S8
      * depth words truncated to SAVAGE3D_D24_SIGNIFICANT_BITS significant bits
@@ -1212,9 +1235,9 @@ static int attachment_diagnostic(struct render3d_service **scratch,bool depth24)
      * expanded levels). channel_error/depth_error report the measured
      * maximum under that rule. */
     klog("[3d] attachment format=%s result=%s error=%d width=%u height=%u depth_error=%u channel_error=%u allowance=%u expected=%08x actual=%08x quarantined=%u budget=%s x=%d y=%d",
-        depth24 ? "D24S8" : "RGB565",(depth24 ? device.depth24_qualified : device.color565_qualified) ? "qualified" : "refused",e,device.mode_width,device.mode_height,
-        device.max_depth_error,device.max_channel_error,depth24 ? 1u<<(24-SAVAGE3D_D24_SIGNIFICANT_BITS) : 9u,device.expected,device.actual,device.lost,budget_reason ? budget_reason : "ok",
-        e==-EILSEQ && device.fail_valid ? (int)device.fail_x : -1,e==-EILSEQ && device.fail_valid ? (int)device.fail_y : -1);
+        depth24 ? "D24S8" : "RGB565",(depth24 ? device->depth24_qualified : device->color565_qualified) ? "qualified" : "refused",e,device->mode_width,device->mode_height,
+        device->max_depth_error,device->max_channel_error,depth24 ? 1u<<(24-SAVAGE3D_D24_SIGNIFICANT_BITS) : 9u,device->expected,device->actual,device->lost,budget_reason ? budget_reason : "ok",
+        e==-EILSEQ && device->fail_valid ? (int)device->fail_x : -1,e==-EILSEQ && device->fail_valid ? (int)device->fail_y : -1);
     return e;
 }
 
@@ -1257,7 +1280,7 @@ static void qualification(void)
         return;
     }
     probe_active=true; budget_reason=0; budget_contended=false; checkpoint_count=0; revalidating=false;
-    device.hang_gate=0; device.optional_hang=false; /* fx-t26: this attempt's only */
+    device->hang_gate=0; device->optional_hang=false; /* fx-t26: this attempt's only */
     cpu_credit=0; cpu_active=false; probe_cancelled=false;
     probe_cost_count=0;
     last_report=(struct render3d_qualification_report){.scheduled=true};
@@ -1283,7 +1306,7 @@ static void qualification(void)
     /* Borrow only the revocable cache. No 3D write is possible before the
      * durable marker; this transition merely synchronizes the existing 2D. */
     if (!e) {
-        device.engine=engine; device.generation=fb->generation;
+        device->engine=engine; device->generation=fb->generation;
         do {
             e=cache_transfer(true);
             if (e==-EBUSY) e=probe_checkpoint(0) ? -ETIMEDOUT : -EBUSY;
@@ -1311,7 +1334,7 @@ static void qualification(void)
         engine->cursor_offset,free_bytes,largest_bytes,required,pmm_free_count(),pmm_total_usable()-pmm_free_count(),probe_now()-probe_started);
     if (!e && !marker_vfs) { e=-ENODEV; reason="marker_store"; }
     if (!e) {
-        device=(struct savage3d_device){.engine=engine,.generation=fb->generation,.heap=heap,
+        *device=(struct savage3d_device){.engine=engine,.generation=fb->generation,.heap=heap,
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=SAVAGE3D_TEXTURE_MIN,
             .memory={0,memory_read,memory_write,enter,leave},.write_block=memory_write_block,.job_yield=job_yield,.job_sleep=job_sleep,.job_notice=job_notice,.lost_notify=lost_notify,
@@ -1325,11 +1348,11 @@ static void qualification(void)
         uint32_t cp=4096*rows;
         uint32_t depth24_required=3*((cp+4095)&~4095u)+4*8192u+24576u;
         if (heap.bytes>=depth24_required+480u*1024)
-            device.texture_bytes=(heap.bytes-depth24_required)&~4095u;
+            device->texture_bytes=(heap.bytes-depth24_required)&~4095u;
         else if (heap.bytes>=2*cp+2048*rows+4*8192u+24576u+480u*1024)
-            device.texture_bytes=(heap.bytes-(2*cp+2048*rows+4*8192u+24576u))&~4095u;
+            device->texture_bytes=(heap.bytes-(2*cp+2048*rows+4*8192u+24576u))&~4095u;
         else if (heap.bytes>=required+224u*1024)
-            device.texture_bytes=480u*1024;
+            device->texture_bytes=480u*1024;
         e=claim_heap(fb,alias); reason="claim_mapping";
     }
     struct render3d_service *scratch=0;
@@ -1356,32 +1379,32 @@ static void qualification(void)
     if (!e) {
         klog("[3d] probe phase=armed heap_first=%u heap_bytes=%u bar2_mapped=%u marker=durable elapsed_us=%llu",
             heap.first,heap.bytes,SAVAGE3D_ALIAS_BYTES,probe_now()-probe_started);
-        device.consumer=scratch;
+        device->consumer=scratch;
         /* fx-t29: give back what a ge_pending hang's job borrowed, under the
          * durable marker, on the re-initialised (strictly idle) engine. */
         if (pending_regs.valid) {
-            device.dirty=pending_regs.dirty; device.pending_tile=pending_regs.tile;
-            device.pending_power=pending_regs.power; device.pending_valid=device.ge_pending=true;
-            int r=savage3d_backend()->enter(&device);
-            if (!r) { r=savage3d_pending_restore(&device); savage3d_backend()->leave(&device); }
+            device->dirty=pending_regs.dirty; device->pending_tile=pending_regs.tile;
+            device->pending_power=pending_regs.power; device->pending_valid=device->ge_pending=true;
+            int r=savage3d_backend()->enter(device);
+            if (!r) { r=savage3d_pending_restore(device); savage3d_backend()->leave(device); }
             klog("[3d] probe phase=pending_restore tile=%08x power=%08x dirty=%u error=%d",
-                pending_regs.tile,pending_regs.power,device.dirty,r);
-            pending_regs.valid=false; device.ge_pending=device.pending_valid=false;
-            if (r) { e=-EIO; reason="pending_restore"; device.lost=true; }
+                pending_regs.tile,pending_regs.power,device->dirty,r);
+            pending_regs.valid=false; device->ge_pending=device->pending_valid=false;
+            if (r) { e=-EIO; reason="pending_restore"; device->lost=true; }
         }
     }
     if (!e) {
         revalidating=layout_key.valid;
         probe_phase(0,"minimum",0,true,0);
-        e=savage3d_probe(&device);
+        e=savage3d_probe(device);
         minimum_ran=true;
-        reason=e==-ENXIO ? (device.refusal ? device.refusal : "state_unreadable") : "engine_probe";
+        reason=e==-ENXIO ? (device->refusal ? device->refusal : "state_unreadable") : "engine_probe";
         if (!e) e=probe_checkpoint(0);
         probe_phase(0,"minimum",0,false,e);
-        device.consumer=0;
+        device->consumer=0;
         revalidating=false;
         if (optional_reason) {
-            if (e==-EIO && device.contained && device.evidence.diagnostic_count) {
+            if (e==-EIO && device->contained && device->evidence.diagnostic_count) {
                 /* Auxiliary evidence expired with the engine restored. The
                  * mandatory pixel mismatch remains a contained refusal. */
                 (void)optional_contained("minimum_diagnostic");
@@ -1407,15 +1430,15 @@ static void qualification(void)
                  * that stops the optional gates keeps what the T23 plays. */
                 const unsigned widths[]={640,1024,800},heights[]={480,768,600};
                 optional_gate=true;
-                for (unsigned i=0;i<3 && !budget_reason && !device.lost && !device.refused && !optional_stop;i++) {
-                    device.mode_width=widths[i]; device.mode_height=heights[i];
-                    device.sample_count=device.reference_checksum=device.hardware_checksum=0;
-                    device.max_channel_error=device.max_depth_error=device.failed_phase=0;
-                    device.expected=device.actual=device.guard_offset=0; device.fullsize_us=0;
-                    device.fail_x=device.fail_y=0; device.fail_valid=false;
-                    device.precision_error=0; device.precision_phase=device.precision_samples=0;
-                    device.precision_steps=device.precision_pixel_steps=0; device.precision_capped=false;
-                    device.fullsize_qualified=device.perspective_qualified=device.depth24_qualified=device.color565_qualified=false;
+                for (unsigned i=0;i<3 && !budget_reason && !device->lost && !device->refused && !optional_stop;i++) {
+                    device->mode_width=widths[i]; device->mode_height=heights[i];
+                    device->sample_count=device->reference_checksum=device->hardware_checksum=0;
+                    device->max_channel_error=device->max_depth_error=device->failed_phase=0;
+                    device->expected=device->actual=device->guard_offset=0; device->fullsize_us=0;
+                    device->fail_x=device->fail_y=0; device->fail_valid=false;
+                    device->precision_error=0; device->precision_phase=device->precision_samples=0;
+                    device->precision_steps=device->precision_pixel_steps=0; device->precision_capped=false;
+                    device->fullsize_qualified=device->perspective_qualified=device->depth24_qualified=device->color565_qualified=false;
                     if (!savage3d_precision_gate) {
                         /* Owner decision 2026-11-10 (AGENTS.md "Driver method"):
                          * the full-size, D24/S8, RGB565 and precision
@@ -1426,12 +1449,12 @@ static void qualification(void)
                          * quarantine). T23 682255cd: under Quake III's load
                          * these comparisons ran past the 20 s total budget at
                          * its 640x480 mode change and refused 3D. */
-                        device.fullsize_qualified=device.perspective_qualified=true;
-                        device.depth24_qualified=device.color565_qualified=true;
-                        device.sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
-                        device.filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
+                        device->fullsize_qualified=device->perspective_qualified=true;
+                        device->depth24_qualified=device->color565_qualified=true;
+                        device->sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
+                        device->filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
                         klog("[3d] probe phase=target_trusted width=%u height=%u full=1 perspective=1 d24s8=1 rgb565=1 oracle=off",
-                            device.mode_width,device.mode_height);
+                            device->mode_width,device->mode_height);
                         save_target(i);
                         continue;
                     }
@@ -1444,7 +1467,7 @@ static void qualification(void)
                     save_target(i);
                 }
                 optional_gate=false;
-                if (!probe_cancelled && !budget_reason && !device.lost && !device.refused) {
+                if (!probe_cancelled && !budget_reason && !device->lost && !device->refused) {
                     layout_key.vendor=pci->vendor; layout_key.id=pci->device; layout_key.revision=pci->revision;
                     layout_key.lfb=fb->phys; layout_key.alias=alias; layout_key.vram=g_boot.display.vram_bytes;
                     layout_key.cursor=engine->cursor_offset; layout_key.cob=engine->cob_offset; layout_key.generation++;
@@ -1452,9 +1475,9 @@ static void qualification(void)
                 }
             } else klog("[3d] probe phase=revalidate layout=%u generation=%u pitch=%u width=%u height=%u bound_us=%u engine_us=%llu elapsed_us=%llu",
                 layout_key.generation,fb->generation,fb->pitch,fb->width,fb->height,SAVAGE3D_REVALIDATE_US,
-                device.probe_cost[2],probe_now()-probe_started);
+                device->probe_cost[2],probe_now()-probe_started);
             select_target(fb);
-            if (device.lost || device.refused) { layout_key.valid=false; e=-EIO; reason="engine_probe"; }
+            if (device->lost || device->refused) { layout_key.valid=false; e=-EIO; reason="engine_probe"; }
         }
     }
     if (!e) e=probe_check();
@@ -1463,56 +1486,56 @@ static void qualification(void)
      * and the gates admitted before stay cached (layout_key); 3D is admitted
      * again only after the 2D recovery re-initialised the engine and the
      * cached short check re-validated the minimum on it. */
-    bool requalify=!e && device.optional_hang && !device.lost && !device.refused;
+    bool requalify=!e && device->optional_hang && !device->lost && !device->refused;
     if (requalify) functional_seen=true;
-    if (requalify) { e=-EAGAIN; reason=device.ge_pending ? "engine_hang_ge" : "engine_hang_reset"; }
+    if (requalify) { e=-EAGAIN; reason=device->ge_pending ? "engine_hang_ge" : "engine_hang_reset"; }
     if (probe_cancelled) { e=-EINTR; reason="mode_change"; layout_key.valid=false; }
     if (budget_reason) { e=-ETIMEDOUT; reason=budget_reason; }
-    if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
-        device.depth24_qualified=device.color565_qualified=false;
+    if (e) device->qualified=device->fullsize_qualified=device->perspective_qualified=
+        device->depth24_qualified=device->color565_qualified=false;
     revalidating=false;
     int clear_pending=0;
     /* fx-t26: a detected hang is not a machine freeze (this code runs):
      * whatever the reset achieved, 3D is off for this boot only and the next
      * boot qualifies again. An overrun outside the attachments (guard)
      * still keeps the durable marker. */
-    bool hang_boot_only=device.hang_gate && !device.guard_offset;
+    bool hang_boot_only=device->hang_gate && !device->guard_offset;
     /* fx-t34: a contended overrun on a restored, idle engine clears the
      * marker (nothing went wrong in the hardware) and is retried once by the
      * background worker, like a pre-marker overrun (fx-accellost). */
     bool contended=budget_contended && budget_reason && background_run && !probe_retried &&
-        !device.lost && !device.refused && !device.hang_gate && engine_restored();
+        !device->lost && !device->refused && !device->hang_gate && engine_restored();
     if (contended) klog("[3d] probe phase=contended reason=%s marker=clear retry=1",budget_reason);
-    if (marker_fresh && (!device.lost || hang_boot_only) && (!budget_reason || contended)) {
+    if (marker_fresh && (!device->lost || hang_boot_only) && (!budget_reason || contended)) {
         /* Every hardware write is over here: the total budget was checked
          * above and is not charged for a slow CLEAR (fx-savage3d). */
         int clear=probe_marker(pci,true,0,0);
         if (!clear) marker_fresh=false;
         else if (background_run && marker_retryable(clear)) clear_pending=clear;
         else klog("[3d] diagnostic reason=marker_clear error=%d marker=retained admission=unchanged",clear);
-        if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
-            device.depth24_qualified=device.color565_qualified=false;
+        if (e) device->qualified=device->fullsize_qualified=device->perspective_qualified=
+            device->depth24_qualified=device->color565_qualified=false;
     }
     if (scratch) {
-        if (device.lost) {
+        if (device->lost) {
             /* Retain shadows/metadata too: a possibly running writer is not
              * an excuse to recycle any referenced object. */
-            device.consumer=scratch; render3d_device_lost(scratch);
+            device->consumer=scratch; render3d_device_lost(scratch);
             scratch->contexts[0].hardware=true;
         } else { (void)render3d_close(scratch); host_free(0,scratch); }
     }
-    engine->render3d_qualified=device.qualified && !e;
+    engine->render3d_qualified=device->qualified && !e;
     /* fx-t29: a ge_pending hang keeps its claims and the borrowed cache
      * until the re-initialised engine proves idle (ge_cleanup). */
-    if (!device.lost && device.engine && !device.ge_pending) {
+    if (!device->lost && device->engine && !device->ge_pending) {
         int released=release_claims();
         if (released) {
             /* fx-savage3d2: the claims stay quarantined in the registry
              * (release_claims). The 2D engine is charged only without an
              * idle proof, and then through its own fault path (cursor hide,
              * record, recovery), never by writing its flags here. */
-            if (!engine->cpu_safe || engine->event_pending) { device.refused=false; savage3d_backend()->quarantine(&device); }
-            device.lost=true;
+            if (!engine->cpu_safe || engine->event_pending) { device->refused=false; savage3d_backend()->quarantine(device); }
+            device->lost=true;
         }
         else if (cache_borrowed) {
             int returned=cache_transfer(false);
@@ -1524,7 +1547,7 @@ static void qualification(void)
     bool cancelled_restored=probe_cancelled && engine_restored();
     if (pinned) fbdev_render3d_prepared();
     probe_active=false;
-    device.probe_checkpoint=0; device.probe_phase=0; device.probe_slice=0;
+    device->probe_checkpoint=0; device->probe_phase=0; device->probe_slice=0;
     if (!e && engine->render3d_qualified) {
         functional_seen=true;
         __atomic_store_n(&probe_ready,true,__ATOMIC_RELEASE);
@@ -1533,61 +1556,61 @@ static void qualification(void)
         int clear=retry_clear(pci,clear_pending);
         if (!clear) marker_fresh=false;
         else klog("[3d] diagnostic reason=marker_clear error=%d marker=retained admission=unchanged",clear);
-        if (e) device.qualified=device.fullsize_qualified=device.perspective_qualified=
-            device.depth24_qualified=device.color565_qualified=false;
-        /* A mode stop during the retries already cleared device.qualified. */
-        engine->render3d_qualified=device.qualified && !e && !device.lost;
+        if (e) device->qualified=device->fullsize_qualified=device->perspective_qualified=
+            device->depth24_qualified=device->color565_qualified=false;
+        /* A mode stop during the retries already cleared device->qualified. */
+        engine->render3d_qualified=device->qualified && !e && !device->lost;
     }
     if (probe_promoted) {
         task_set_class(probe_task,P_IDLE);
         probe_promoted=false;
     }
-    retry_cancelled=cancelled_restored && e==-EINTR && !device.refused && !device.lost &&
+    retry_cancelled=cancelled_restored && e==-EINTR && !device->refused && !device->lost &&
         !marker_fresh && !marker_retained && !marker_unknown;
     /* fx-accellost: a budget overrun before any marker or hardware command
      * is boot contention (T23: 500 ms preflight), not a result. The
      * background worker retries it once (probe_main). */
-    probe_deferred=background_run && !probe_retried && e==-ETIMEDOUT && budget_reason && !device.lost &&
-        ((!marker_fresh && !marker_retained && !marker_unknown && !device.packets) || (contended && !marker_fresh));
+    probe_deferred=background_run && !probe_retried && e==-ETIMEDOUT && budget_reason && !device->lost &&
+        ((!marker_fresh && !marker_retained && !marker_unknown && !device->packets) || (contended && !marker_fresh));
     /* fx-savage3d2: refused = a contained engine failure; the marker is
      * cleared like any clean refusal and the next boot probes again. */
     const char *result=requalify && e==-EAGAIN ? "requalify" :
-        render3d_probe_result(e,device.lost,device.refused,probe_deferred ? "deferred" : "blocked");
+        render3d_probe_result(e,device->lost,device->refused,probe_deferred ? "deferred" : "blocked");
     /* The re-initialised 2D engine's activation schedules the cached check
      * for this same mode generation (savage3d_boot_diagnostic). */
     if (requalify && e==-EAGAIN) reported=false;
     if (e==-ENXIO) state_unreadable=true;
-    if (device.refused) refused_boot=true;
+    if (device->refused) refused_boot=true;
     {
         struct render3d_qualification_report *r=&last_report;
-        r->qualified=!e && engine->render3d_qualified; r->lost=device.lost; r->error=e;
+        r->qualified=!e && engine->render3d_qualified; r->lost=device->lost; r->error=e;
         r->result=result;
         r->reason=!e ? "command_completion_guards_restore" : reason;
         r->marker=marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear";
-        r->elapsed_us=probe_now()-probe_started; r->packets=device.packets; r->triangles=device.triangles;
-        r->copies=device.copies; r->failed_phase=device.failed_phase; r->texture_bytes=device.texture_bytes;
+        r->elapsed_us=probe_now()-probe_started; r->packets=device->packets; r->triangles=device->triangles;
+        r->copies=device->copies; r->failed_phase=device->failed_phase; r->texture_bytes=device->texture_bytes;
         /* fx-selftest2: state_unreadable names the MMIO register and its value. */
-        r->expected=device.expected; r->actual=device.actual;
-        r->fullsize=device.fullsize_qualified; r->perspective=device.perspective_qualified;
-        r->depth24=device.depth24_qualified; r->color565=device.color565_qualified;
+        r->expected=device->expected; r->actual=device->actual;
+        r->fullsize=device->fullsize_qualified; r->perspective=device->perspective_qualified;
+        r->depth24=device->depth24_qualified; r->color565=device->color565_qualified;
         r->finished=true;
     }
     if (background_run && !probe_deferred) __atomic_store_n(&probe_ready,true,__ATOMIC_RELEASE);
     klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x packets=%llu triangles=%llu copies=%llu marker=%s contained=%u accel2d=%u elapsed_us=%llu",
         result,!e ? "command_completion_guards_restore" : reason,e,
-        engine->render3d_qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
-        engine->status,device.packets,device.triangles,device.copies,
+        engine->render3d_qualified,device->failed_phase,device->expected,device->actual,device->guard_offset,
+        engine->status,device->packets,device->triangles,device->copies,
         marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
-        device.contained,engine->active && !engine->quarantined,probe_now()-probe_started);
-    if (device.hang_gate)
+        device->contained,engine->active && !engine->quarantined,probe_now()-probe_started);
+    if (device->hang_gate)
         klog("[3d] engine_hang gate=%s width=%u height=%u phase=%u status=%08x reset=%s reset_error=%d minimum=%s scope=boot marker=%s recovery=render3d_fault reset3d=%s",
-            device.hang_gate,device.hang_width,device.hang_height,device.failed_phase,engine->hang_status,
+            device->hang_gate,device->hang_width,device->hang_height,device->failed_phase,engine->hang_status,
             engine->render3d_reset ? "ok" : engine->ge_idle ? "ge" : "failed",engine->hang_reset_error,
-            requalify ? "kept" : device.refused ? "refused" : "disabled",
+            requalify ? "kept" : device->refused ? "refused" : "disabled",
             marker_fresh || marker_retained ? "retained" : marker_unknown ? "unknown" : "clear",
             !engine->reset3d_done ? "none" : engine->reset3d_error ? "failed" : "ok");
     /* Review: the 3D reset's own record (under the klog line length). */
-    if (device.hang_gate && engine->reset3d_done)
+    if (device->hang_gate && engine->reset3d_done)
         klog("[3d] engine_hang_reset3d step=%s error=%d cr39=%02x cr3f=%02x cr6f=%02x bytes=%02x/%02x/%02x/%02x raw=%08x/%08x/%08x/%08x",
             engine->reset3d_step ? engine->reset3d_step : "none",engine->reset3d_error,engine->reset3d_cr39,
             engine->reset3d_cr3f,engine->reset3d_cr6f,engine->reset3d_bytes[0],engine->reset3d_bytes[1],
@@ -1598,11 +1621,11 @@ static void qualification(void)
      * commands; reads and max_gap_us separate an engine that stopped
      * draining (thousands of paced reads) from a CPU stall (a long gap);
      * raw: the last MM48C60 read; event: expected/observed MM48C64 tag. */
-    if (device.stream_gate) {
-        const struct savage_stream_record *t=&device.stream_evidence;
+    if (device->stream_gate) {
+        const struct savage_stream_record *t=&device->stream_evidence;
         klog("[3d] stream gate=%s width=%u height=%u stage=%s words=%u/%u commands=%u windows=%u closed=%u reads=%u max_gap_us=%llu us=%llu raw=%08x event=%04x/%08x error=%d yields=%u",
-            device.stream_gate,device.stream_width,device.stream_height,t->stage ? t->stage : "none",t->words,t->total,
-            t->commands,device.stream_noted_windows,t->closed,t->reads,t->max_gap_us,t->us,t->last_status,
+            device->stream_gate,device->stream_width,device->stream_height,t->stage ? t->stage : "none",t->words,t->total,
+            t->commands,device->stream_noted_windows,t->closed,t->reads,t->max_gap_us,t->us,t->last_status,
             t->event_expected,t->event_actual,t->error,t->yields);
     }
     /* Probe2 P2: this buffered dump can wait for UART capacity. Finish all
@@ -1664,38 +1687,40 @@ void savage3d_desktop_presented(uint32_t generation)
  * record. A failure: 3D lost for the boot. */
 static void ge_cleanup(struct savage2d *engine,const struct fb_device *fb)
 {
-    if (!device.ge_pending || engine!=device.engine || !fb || !engine->active || engine->quarantined ||
+    if (!device->ge_pending || engine!=device->engine || !fb || !engine->active || engine->quarantined ||
         !engine->cpu_safe || engine->event_pending) return;
-    int e=fbdev_render3d_prepare(device.generation);
+    int e=fbdev_render3d_prepare(device->generation);
     if (e==-EBUSY) return;
     if (!e) {
         e=release_claims();
         if (!e && cache_borrowed) e=cache_transfer(false);
         fbdev_render3d_prepared();
     }
-    pending_regs.valid=!e && device.dirty;
-    pending_regs.tile=device.pending_tile; pending_regs.power=device.pending_power; pending_regs.dirty=device.dirty;
+    pending_regs.valid=!e && device->dirty;
+    pending_regs.tile=device->pending_tile; pending_regs.power=device->pending_power; pending_regs.dirty=device->dirty;
     klog("[3d] engine_hang_cleanup result=%d dirty=%u claims=%d/%d minimum=%s",
-        e,device.dirty,claims[0],claims[1],e ? "disabled" : "revalidate");
-    device.ge_pending=false;
-    if (e) { device.lost=true; layout_key.valid=false; lost_notify(0); }
+        e,device->dirty,claims[0],claims[1],e ? "disabled" : "revalidate");
+    device->ge_pending=false;
+    if (e) { device->lost=true; layout_key.valid=false; lost_notify(0); }
 }
 void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb)
 {
+    /* The bound card's record hook is the probe that allocates its 3D state. */
+    if (!(engine ? resident_bind() : device != 0)) { reap_probe(); return; }
     /* Driver record callback, outside presenter: fault handling itself must
      * never wait for the serial log while holding the drawing domain. */
-    if (engine && (device.lost || device.refused) && !fault_reported) {
+    if (engine && (device->lost || device->refused) && !fault_reported) {
         fault_reported=true;
-        last_report.qualified=false; last_report.lost=device.lost;
-        last_report.error=-EIO; last_report.result=device.lost ? "failed" : "refused";
+        last_report.qualified=false; last_report.lost=device->lost;
+        last_report.error=-EIO; last_report.result=device->lost ? "failed" : "refused";
         last_report.reason=engine->render3d_hang ? "engine_timeout" : "device_error";
         klog("[3d] quarantined reason=%s contained=%u status=%08x recovery=driver_reset hardware=0",
-            engine->render3d_hang ? "engine_timeout" : device.guard_offset ? "memory_overrun" :
-            device.dirty ? "state_restore_failed" : "device_error",device.contained,engine->status);
+            engine->render3d_hang ? "engine_timeout" : device->guard_offset ? "memory_overrun" :
+            device->dirty ? "state_restore_failed" : "device_error",device->contained,engine->status);
     }
     reap_probe();
     ge_cleanup(engine,fb);
-    if (device.ge_pending) return;
+    if (device->ge_pending) return;
     if (cache_return_pending) return_heap(0);
     const struct pci_func *pci=display_driver_owner();
     bool same=same_layout(engine,fb,pci);
@@ -1705,8 +1730,8 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
     bool bookkeeping=probe_task && __atomic_load_n(&probe_ready,__ATOMIC_ACQUIRE) && same;
     if (!token() || !engine || !engine->active || !fb ||
         (reported && scheduled_generation==fb->generation &&
-         (!layout_key.valid || device.qualified || revalidation_pending)) || (probe_task && !bookkeeping) ||
-        device.lost || state_unreadable || refused_boot) return;
+         (!layout_key.valid || device->qualified || revalidation_pending)) || (probe_task && !bookkeeping) ||
+        device->lost || state_unreadable || refused_boot) return;
     reported=true; scheduled_generation=fb->generation;
     retry_cancelled=false;
     pending_engine=engine; pending_fb=*fb;

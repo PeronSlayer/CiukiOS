@@ -16,6 +16,8 @@ struct sig_active {
 };
 
 bool proc_signal_valid(uint32_t signo);
+/* fx-bootmap: allocates the per-thread signal sidecars; proc_init calls it. */
+int proc_signal_init(void);
 bool proc_signal_eligible(const struct proc_thread *t, uint32_t signo);
 uint32_t proc_signal_next(struct proc_thread *t, bool *process_pending);
 bool proc_signal_caught(struct proc_thread *t);

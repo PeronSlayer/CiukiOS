@@ -4,10 +4,11 @@
 #include <ciuki/net_stack.h>
 #include <ciuki/storage.h>
 #include <ciuki/cpu.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
 static struct net_bridge_port primary;
 static struct bridge_pool packets; /* references only, no frame payloads */
-static struct vfs_table identity_table;
+static struct vfs_table *identity_table;
 static bool provisioning;
 
 static int primary_receive_mode(struct netif *device, bool on)
@@ -42,14 +43,14 @@ int net_bridge_primary_port(struct net_bridge_port **out)
     if (!device->driver || !device->driver->promiscuous) { error = -ENOSYS; goto done; }
     struct storage *s = storage_get();
     if (!s || !s->ready || s->stopped) { error = -EIO; goto done; }
-    error = vfs_table_init(&s->vfs, &identity_table, 2);
+    error = vfs_table_open(&s->vfs, &identity_table, 2);
     if (error) goto done;
     gen_t generation = device->generation;
     uint8_t id[16], physical[NETIF_MAX][6]; unsigned count = 0;
-    struct bridge_identity_ops ops = {&identity_table, net_bridge_identity_read_file,
+    struct bridge_identity_ops ops = {identity_table, net_bridge_identity_read_file,
         net_bridge_identity_write_file, runtime_random};
     error = net_bridge_identity_load(&ops, id);
-    vfs_table_destroy(&identity_table);
+    vfs_table_close(&identity_table);
     if (error) goto done;
     if (device->generation != generation || net_stack_primary() != index) { error = -ENODEV; goto done; }
     for (unsigned i = 0; i < net_count() && i < NETIF_MAX; i++) {

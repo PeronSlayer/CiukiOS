@@ -354,6 +354,7 @@ int channel_fixture_main(void)
 int main(void)
 #endif
 {
+    CHECK(!proc_signal_init()); /* fx-bootmap: proc_init's signal table */
     /* fx-hlplay: the socket transport threads run in the device band. */
     CHECK(stack_thread_class("tcpip_thread")==P_DEVICE && stack_thread_class("net-sockets")==P_DEVICE &&
           stack_thread_class("net-control")==P_DEVICE && stack_thread_class("tcpip_threadX")==P_NORMAL &&

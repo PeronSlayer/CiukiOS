@@ -119,6 +119,7 @@ int i8103d_probe(struct i8103d_device *d,const struct render3d_host *host)
 }
 static int common_idle(struct video_native *s)
 { (void)s; return registers[PGTBL_ER/4] ? -EIO : (registers[INSTDONE/4]&0x7b)==0x7b ? 0 : -EAGAIN; }
+static struct i8103d_device test_device;
 static void setup(void)
 {
     memset(registers,0,sizeof(registers)); memset(&test_engine,0,sizeof(test_engine));
@@ -129,9 +130,10 @@ static void setup(void)
     test_engine.ring=(void *)calloc(1,65536); assert(test_engine.ring);
     test_engine.ring_bytes=65536; test_engine.ring_started=true; test_engine.dma_phys=0x1800000; test_engine.aperture_bytes=64u<<20;
     test_engine.gtt_first=16000;
-    device=(struct i8103d_device){.generation=9,.heap={{0x200000,0x400000},0x500000,0x1132}};
+    device=&test_device; /* fx-bootmap: the owner's state is a pointer */
+    *device=(struct i8103d_device){.generation=9,.heap={{0x200000,0x400000},0x500000,0x1132}};
     root=0x700001; backing=0x800000;
-    reservation_first=0x1ec000; reservation_bytes=device.heap.range.bytes+81920;
+    reservation_first=0x1ec000; reservation_bytes=device->heap.range.bytes+81920;
     registers[INSTDONE/4]=0x7b; registers[PGTBL_CTL/4]=root; registers[HWS_PGA/4]=0x12345000; registers[(IRING+12)/4]=0xf001;
     for (unsigned i=0;i<reservation_bytes/4096;i++)
         registers[(GTT+reservation_first/1024+i*4)/4]=(backing+i*4096)|1;
@@ -157,14 +159,14 @@ int main(int argc,char **argv)
         const char *fault=getenv("CIUKI_I810_FAULT");
         if (bgqual_test && !strcmp(bgqual_test,"stale")) assert(!bgqual_markers && !memory_claims);
         else if (fault && !strcmp(fault,"contained")) {
-            assert(bgqual_markers==1 && bgqual_clears==1 && !device.lost && !test_engine.native.quarantined);
+            assert(bgqual_markers==1 && bgqual_clears==1 && !device->lost && !test_engine.native.quarantined);
             assert(strstr(result_line,"result=refused") && strstr(result_line,"contained=1 accel2d=1"));
         } else if (fault && !strcmp(fault,"charged")) {
-            assert(bgqual_markers==1 && !bgqual_clears && device.lost && test_engine.native.quarantined);
+            assert(bgqual_markers==1 && !bgqual_clears && device->lost && test_engine.native.quarantined);
             assert(strstr(result_line,"result=failed") && strstr(result_line,"contained=0 accel2d=0"));
         } else {
             assert(bgqual_markers==1 && bgqual_clears==1 && memory_claims==1 && !bgqual_pages);
-            assert(device.qualified==(!bgqual_jumped || !bgqual_test) && !device.lost && !test_engine.native.quarantined);
+            assert(device->qualified==(!bgqual_jumped || !bgqual_test) && !device->lost && !test_engine.native.quarantined);
         }
         dispose(); puts("PASS i810 background owner, page-backed scratch, bounded restored refusal and stale mode"); return 0;
     }
@@ -185,8 +187,8 @@ int main(int argc,char **argv)
     unsigned before=register_writes;
     assert(fence(0,3,0x200031)==-EIO && register_writes==before);
     assert(fence(0,0,0x200033)==-EINVAL && register_writes==before);
-    write_memory(0,device.heap.range.first,0x1234,2);
-    assert(read_memory(0,device.heap.range.first,2)==0x1234);
+    write_memory(0,device->heap.range.first,0x1234,2);
+    assert(read_memory(0,device->heap.range.first,2)==0x1234);
     assert(!submit(0,flush,2) && publications==1);
     assert(!finish(0,flush,2) && !borrowed && publications==2);
     assert(registers[(IRING+12)/4]==0xf001 && registers[HWS_PGA/4]==0x12345000);
@@ -195,7 +197,7 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<65536;i++) assert(!test_engine.ring[i]);
     assert(!check2d(0) && check_calls==1); leave(0); assert(!depth);
     before=register_writes;
-    registers[(GTT+device.heap.range.first/1024)/4]^=0x1000;
+    registers[(GTT+device->heap.range.first/1024)/4]^=0x1000;
     assert(enter(0,9)==-EIO && !depth && register_writes==before);
     dispose();
     for (unsigned frozen=0;frozen<2;frozen++) {

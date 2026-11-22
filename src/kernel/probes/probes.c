@@ -23,6 +23,7 @@
 #include <ciuki/storage.h>
 #include <ciuki/power.h>
 #include <ciuki/setup_mode.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
 /* Reuse process.h's existing CIUKI_F2_PROBE layout and registration macro. */
 extern const struct ciuki_f2_probe __f2probes_start[], __f2probes_end[];
@@ -959,16 +960,16 @@ static int sweep_crash_prepare(struct storage *storage, unsigned boot)
     if (!v) return -FS_EROFS;
     if (boot) return v->fat.dirty_recovered ? storage_enable_write(storage, 2) : 0;
     int e = storage_enable_write(storage, 2);
-    static struct vfs_table table;
-    if (!e) e = vfs_table_init(&storage->vfs, &table, 2);
+    struct vfs_table *table = 0; /* fx-bootmap: a NORMAL page run per call */
+    if (!e) e = vfs_table_open(&storage->vfs, &table, 2);
     if (e) return e;
-    int handle = vfs_open(&table, "C:/F109CUT.ARM", VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0);
+    int handle = vfs_open(table, "C:/F109CUT.ARM", VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0);
     if (handle < 0) e = handle;
     else {
-        e = vfs_commit(&table, handle);
-        int closed = vfs_close(&table, handle); if (!e) e = closed;
+        e = vfs_commit(table, handle);
+        int closed = vfs_close(table, handle); if (!e) e = closed;
     }
-    vfs_table_destroy(&table);
+    vfs_table_close(&table);
     if (!e) {
         sweep_write = v->io.write;
         v->io.write = sweep_cut_write;

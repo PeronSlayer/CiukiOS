@@ -46,6 +46,7 @@
  * Original donor copyright and licence notice retained above. */
 #include "driver.h"
 #include "registers.h"
+#include <ciuki/kpages.h>
 
 #include "../render3d.h"
 extern const struct render3d_backend *i8103d_backend(void) __attribute__((weak));
@@ -64,7 +65,26 @@ static const struct render3d_family render_family = {
 #define RING_TAIL_MASK 0x001ffff8u
 #define CURSOR_ENABLE 0x1000u
 #define GTT_ENTRIES 16384u
-static struct i810_engine engine;
+/* fx-bootmap (Linux driver model): the present card's engine record (about
+ * 69 KB with its saved ring) is a zeroed NORMAL page run taken when the
+ * registry binds this driver (eligible/attempt_begin/start), seeded from the
+ * small const template below and kept while the driver is bound (the 2D owner
+ * and the 3D qualification hold its pointer). An unbound driver reports the
+ * template's state. Never image .data in the 16 MiB boot map. */
+static struct i810_engine *engine;
+static const struct video_native engine_template={.id="i810",.name="Intel i810/i815",
+    .marker="accel-i810.cfg",.reason="pending",.cpu_safe=true};
+static const char *bind_refusal;
+static struct i810_engine *engine_bind(void)
+{
+    if (!engine) {
+        struct i810_engine *e=kpages_alloc(sizeof(*e));
+        if (!e) { bind_refusal="driver_memory"; return 0; }
+        e->native=engine_template;
+        engine=e;
+    }
+    return engine;
+}
 static uint8_t idx(struct video_native *s, uint8_t reg)
 { return s->io.indexed_read(s->io.ctx,0x3d4,reg); }
 static bool owned_live(struct i810_engine *e)
@@ -401,7 +421,8 @@ static bool probe(const struct pci_func *p)
 }
 static bool eligible(const struct fb_device *fb)
 {
-    struct video_native *s=&engine.native; const char *why;
+    struct i810_engine *e=engine_bind(); if (!e) return false;
+    struct video_native *s=&e->native; const char *why;
     if (display_accel_disabled(&why)) { s->reason=why; return false; }
     if (s->quarantined || s->attempted) return false;
     if (!video_format(fb)) { s->reason="unsupported_format"; return false; }
@@ -418,7 +439,8 @@ static int activation(void *ctx)
 static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs)
 {
     (void)vfs;
-    struct i810_engine *e=&engine; struct video_native *s=&e->native;
+    struct i810_engine *e=engine_bind(); if (!e) return 0;
+    struct video_native *s=&e->native;
     const struct pci_func *p=display_driver_owner(), *proved=0;
     const struct display_driver *table[]={&i810_driver}; const char *why;
     if (display_accel_disabled(&why) || s->quarantined || !s->armed || !video_format(fb) ||
@@ -479,23 +501,26 @@ fail:
     video_release(s); return 0;
 }
 static const struct accel_ops *fallback(void)
-{ struct video_native *s=&engine.native; if (s->touched) { (void)video_sync(s); return &s->ops; } return 0; }
+{ if (!engine) return 0; struct video_native *s=&engine->native; if (s->touched) { (void)video_sync(s); return &s->ops; } return 0; }
 static int begin(struct vfs *v) {
     if (i8103d_bind_vfs) i8103d_bind_vfs(v);
-    return video_marker_begin(&engine.native,v);
+    struct i810_engine *e=engine_bind(); if (!e) return -ENOMEM;
+    return video_marker_begin(&e->native,v);
 }
-static int end(struct vfs *v) { return video_marker_end(&engine.native,v); }
-static int failed(struct vfs *v) { return video_marker_failed(&engine.native,v); }
+static int end(struct vfs *v) { return engine ? video_marker_end(&engine->native,v) : -EIO; }
+static int failed(struct vfs *v) { return engine ? video_marker_failed(&engine->native,v) : 0; }
 extern void i8103d_desktop_presented(uint32_t) __attribute__((weak));
 static void record(void) {
-    video_record(&engine.native);
-    if (i8103d_boot_diagnostic) i8103d_boot_diagnostic(&engine);
+    if (engine) video_record(&engine->native);
+    if (i8103d_boot_diagnostic) i8103d_boot_diagnostic(engine);
 }
-static void quarantine(const char *why) { (void)video_fault(&engine.native,why,-EIO); }
-static bool summary(bool *r, bool *u, const char **why) { return video_summary(&engine.native,r,u,why); }
-static void snapshot(struct ciuki_accel_info *out) { video_snapshot(&engine.native,out); }
-static struct i810_engine engine={.native={.id="i810",.name="Intel i810/i815",
-    .marker="accel-i810.cfg",.reason="pending",.cpu_safe=true}};
+static void quarantine(const char *why) { if (engine) (void)video_fault(&engine->native,why,-EIO); }
+static bool summary(bool *r, bool *u, const char **why)
+{
+    if (engine) return video_summary(&engine->native,r,u,why);
+    *r=*u=false; *why=bind_refusal ? bind_refusal : engine_template.reason; return true;
+}
+static void snapshot(struct ciuki_accel_info *out) { if (engine) video_snapshot(&engine->native,out); else memset(out,0,sizeof(*out)); }
 const struct display_driver i810_driver={
     .render3d=&render_family,.id="i810",.attempt_files={"accel.cfg","accel-i810.cfg"},.name="Intel i810/i815",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=probe,.eligible=eligible,.start=start,

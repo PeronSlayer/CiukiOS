@@ -12,6 +12,7 @@
 #include "selector.h"
 #include "play_observer.h"
 #include "browser_progress.h"
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 #pragma weak play_runtime_window
 
 extern bool probes_operator_mode;
