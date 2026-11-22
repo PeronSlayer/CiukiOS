@@ -84,6 +84,24 @@ class DesktopFolderTests(unittest.TestCase):
             self.assertEqual(icons.returncode,0,icons.stdout+'\n'+icons.stderr)
             self.assertIn('PASS fx-deskicons:',icons.stdout)
             print(icons.stdout.strip())
+            # fx-renameedit: the desktop's inline rename on real data in six themes; each step's damage-only repaint
+            # equals a full one. Frames for review in build/codex/renameedit/desktop, digests pinned after review.
+            rename_frames=folder / 'renameedit';rename_frames.mkdir()
+            renamed=subprocess.run([str(binary),'--renameedit',str(rename_frames),str(portrait)],capture_output=True,text=True,env=env,timeout=300)
+            self.assertEqual(renamed.returncode,0,renamed.stdout+'\n'+renamed.stderr[-4000:])
+            self.assertIn('PASS fx-renameedit:',renamed.stdout)
+            print(renamed.stdout.strip())
+            rename_review=ROOT / 'build/codex/renameedit/desktop'
+            rename_review.mkdir(parents=True,exist_ok=True)
+            rename_pins={}
+            for raw in sorted(rename_frames.glob('*.xrgb')):
+                (rename_review / (raw.stem+'.png')).write_bytes(png(raw.read_bytes(),1024,768))
+                rename_pins[raw.stem]=hashlib.sha256(raw.read_bytes()).hexdigest()
+            self.assertEqual(len(rename_pins),126)
+            pinned=json.loads((ROOT/'tests/host/desktop/renameedit-goldens.json').read_text())['desktop']
+            if rename_pins!=pinned:
+                print('RENAMEEDIT_DESKTOP_FRAMES',json.dumps(rename_pins,indent=1,sort_keys=True))
+            self.assertEqual(rename_pins,pinned)
             result=subprocess.run([str(binary),str(frames),str(portrait)],capture_output=True,text=True,env=env,timeout=30)
             self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
             print(result.stdout.strip())

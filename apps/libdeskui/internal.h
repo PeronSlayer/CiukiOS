@@ -39,10 +39,12 @@ void du_edit_insert(struct du_widget *, const char *);
 int du_hotkey_key(struct du_ui *, struct du_widget *, unsigned code);
 int du_edit_key(struct du_ui *, struct du_widget *, unsigned code);
 void du_edit_press(struct du_widget *, int x, int extend);
+void du_edit_press_at(struct du_widget *, int x, int y, int extend);   /* fx-renameedit: a wrapped label editor's line */
 void du_draw_edit(struct du_canvas *, struct du_widget *, int focused);
 void du_draw_button(struct du_canvas *, const struct du_widget *, int focused);
 
 /* list.c */
+size_t du_label_wrap_line(int font, const char *s, int room);   /* fx-renameedit: the icon label's line break */
 void du_draw_list(struct du_canvas *, struct du_widget *, int focused, int window_focused);
 void du_draw_tree(struct du_canvas *, struct du_widget *, int focused, int window_focused);
 int du_list_key(struct du_ui *, struct du_widget *, unsigned code);

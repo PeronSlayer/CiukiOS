@@ -727,16 +727,14 @@ static const struct { int id; const char *label; const char *icon; int width; } 
     {C_DELETE, N_("Delete"), "action:delete", 48}, {C_PROPERTIES, N_("Properties"), "action:properties", 70},
     {C_VIEWS, N_("Views"), "action:views", 56}};
 
-static struct du_rect rename_box(struct du_widget *list, unsigned index)
+/* fx-renameedit: the inline rename is the toolkit's label editor (du_list_label_edit): sized to the typed
+ * text, wrapped and centred in Large Icons and Thumbnails, the item's label hidden under it. The union of
+ * its old and new box is repainted whenever it is refitted. */
+static void rename_fit(struct files_app *a)
 {
-    du_list_ensure(list, index);
-    struct du_rect label = du_list_label(list, index), body = du_list_body(list);
-    int width = label.w + 30; if (width < 110) width = 110;
-    int x = label.x - 1;
-    if (list->view == DU_ICONS || list->view == DU_THUMBS) { width = 96; x = label.x + label.w / 2 - width / 2; }
-    if (x + width > body.x + body.w) width = body.x + body.w - x;
-    if (x < body.x) x = body.x;
-    return (struct du_rect){x, label.y - 2, width, 19};
+    if (a->rename_index < 0) return;
+    struct du_rect r = du_list_label_edit(W(a, W_LIST), a->rename_index, W(a, W_RENAME));
+    if (r.w > 0 && r.h > 0) du_invalidate(a->ui, r);
 }
 
 /* filesperf: FNV-1a (row text inputs, layout and tree signatures). */
@@ -934,9 +932,7 @@ void files_layout(struct files_app *a)
     if (intranet > zone) zone = intranet;
     zone += 12; if (zone < 120) zone = 120;
     status->panels[0] = w - 230 - zone; status->panels[1] = 90; status->panels[2] = 140; status->panels[3] = 0;
-    if (a->rename_index >= 0) {
-        W(a, W_RENAME)->box = rename_box(list, (unsigned)a->rename_index);
-    }
+    if (a->rename_index >= 0 && !W(a, W_RENAME)->hidden) rename_fit(a);
     if (a->menus[4].items) favorites_menu(a);
     uint64_t signature = layout_signature(a);
     if (!a->update_depth || signature != a->layout_sig) a->ui->dirty = 1;   /* a move repaints all; a content update is invalidated by files_update */
@@ -2138,6 +2134,8 @@ void files_update(struct files_app *a)
 /* ---- inline rename ---- */
 static void rename_hide(struct files_app *a)
 {
+    struct du_rect was = du_list_label_edit(W(a, W_LIST), -1, NULL);
+    if (was.w > 0 && was.h > 0) du_invalidate(a->ui, was);
     W(a, W_RENAME)->hidden = 1; a->rename_index = -1; a->rename_new = 0; a->rename_confirmed=0;
     du_focus(a->ui, W_LIST); a->ui->dirty = 1;
 }
@@ -2147,11 +2145,16 @@ static void rename_start(struct files_app *a, unsigned index, int is_new)
     if (index >= a->model.count) return;
     struct du_widget *list = W(a, W_LIST), *edit = W(a, W_RENAME);
     list->active = index;
-    edit->box = rename_box(list, index);
     edit->def = 1; edit->hidden = 0;
     du_set_text(edit, a->model.entries[index].name);
-    if (fm_hidden_extension(&a->model,&a->model.entries[index])) { char *dot=strrchr(edit->text,'.'); if (dot) *dot=0; edit->cursor=strlen(edit->text); }
-    edit->anchor = 0;
+    int hidden = fm_hidden_extension(&a->model,&a->model.entries[index]);
+    if (hidden) { char *dot=strrchr(edit->text,'.'); if (dot) *dot=0; }
+    /* fx-renameedit: the name is selected without its extension (a folder, or a name whose extension is hidden, whole). */
+    edit->cursor = du_label_edit_base(edit->text, hidden || a->model.entries[index].meta.type == FM_DIR);
+    edit->anchor = 0; edit->offset = 0;
+    edit->box = (struct du_rect){0, 0, 0, 0};
+    a->rename_index = (int)index;
+    rename_fit(a);
     snprintf(a->rename_original, sizeof(a->rename_original), "%s", a->model.entries[index].name);
     a->rename_index = (int)index; a->rename_new = is_new;
     du_focus(a->ui, W_RENAME);
@@ -2195,6 +2198,8 @@ static void rename_commit(struct files_app *a)
     if (!a->rename_confirmed && strcmp(name,original) && !validation && fm_extension_changes(&a->model,index,name)) {
         snprintf(a->rename_pending,sizeof(a->rename_pending),"%s",name);
         W(a,W_RENAME)->hidden=1;
+        struct du_rect was = du_list_label_edit(W(a, W_LIST), -1, NULL);   /* the label shows while the question is asked */
+        if (was.w > 0 && was.h > 0) du_invalidate(a->ui, was);
         du_message(a->ui,D_EXTENSION,_("Rename"),
             _("If you change a file name extension, the file may become unusable.\n\nAre you sure you want to change it?"),
             DU_DLG_ICON_WARNING,yes_no,2,0,1);
@@ -5911,6 +5916,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         else if (e->id == W_ADDRESS) { a->address_completing=0; du_combo_drop(a->ui,W(a,W_ADDRESS),0); du_focus(a->ui, W_LIST); files_update(a); }
         break;
     case DU_EV_CHANGE:
+        if (e->id==W_RENAME) rename_fit(a);   /* fx-renameedit: EN_UPDATE resizes the label editor */
         if (e->id==W_ADDRESS) {
             if (e->index==1) address_history(a);
             else if (!a->loading && !a->job_active) {

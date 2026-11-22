@@ -240,6 +240,7 @@ struct desk_shell {
      * rubber band in screen coordinates and the selection it started from. */
     int focus_unselected, anchor, icon_button, icon_pending;
     int icon_editing, icon_edit_select_all; char icon_edit[FM_NAME]; unsigned icon_edit_cursor;
+    struct desk_box label_edit_box;   /* fx-renameedit: the inline label editor's last box (repainted when it ends) */
     char icon_typeahead[FM_NAME]; unsigned icon_typeahead_length; uint64_t icon_typeahead_ns;
     int band, band_x0, band_y0, band_x1, band_y1; unsigned band_modifiers;
     int icon_scroll; uint64_t band_scroll_ns;

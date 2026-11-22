@@ -80,7 +80,7 @@ FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25
  'files-context-item.xrgb': '897b2f7d8533322fc3becb12d6cef7b65108d755fb07ad689f6d253815660073',
  'files-copy-progress.xrgb': '5beb33957d0aca4fa899d076d6c2eba8726162226e5dc1b942abc0657f7f29d8',
  'files-cp1-system.xrgb': '5298e31dd743900922e67aeb6b7b8d8b7cd3e66b5480df53366a28a2b7ece1c6',
- 'files-cp2-new-folder.xrgb': 'ef4c1d14f989e0fa90a44077bbe342a4713f4ec0f5d4929bd6329491f3414039',
+ 'files-cp2-new-folder.xrgb': 'e5f28f75ab29c4baab242050a53dc25e6824103cb1aee1bbbbfa6c11a9f2f710',   # fx-renameedit: the New Folder label editor (toolkit), reviewed
  'files-cp3-renamed.xrgb': '1121a4e8841f73c0d892d1adeb5ea464ed801e5d19014814cb184607a4eb20ca',
  'files-cp4-copied.xrgb': 'c4866676fe1ee1c70cd3ddcba72d8e5f58ead17173aef1b5d6d9a9d50f5899e7',
  'files-cp5-deleted.xrgb': 'e1f9e19b799a7c46a10fb1f18b00207b0b6464edd4c41102e5d15b5dce9c8d2b',
@@ -442,6 +442,15 @@ class DeskuiTests(unittest.TestCase):
         self.assertEqual(stdout.count("PASS fx-explorer "), 8, stdout)
         self.assertEqual(len(digests), 16)
         self.check_frames(digests, json.loads((ROOT / "tests/host/desktop/files-parity-goldens.json").read_text()), "FILES_PARITY")
+
+    def test_files_renameedit(self):
+        """fx-renameedit: Files' inline rename in every view, Ciuki Blue and High Contrast Black (toolkit label editor)."""
+        stdout, digests = self.run_harness("files-explorer", ["tests/host/desktop/files_explorer_test.c",
+            "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c",
+            "apps/files/transfer.c", "apps/desktop/settings.c", *TOOLKIT, "tests/host/l10n/fit/overlap_test.c"], "--renameedit", frames=True)
+        self.assertIn("PASS fx-renameedit Files:", stdout)
+        self.assertEqual(len(digests), 80)
+        self.check_frames(digests, json.loads((ROOT / "tests/host/desktop/renameedit-goldens.json").read_text())["files"], "RENAMEEDIT_FILES")
 
     def test_files_explorer_layout(self):
         from unittest.mock import patch

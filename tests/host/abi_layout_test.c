@@ -24,6 +24,11 @@ _Static_assert(__builtin_offsetof(struct du_widget,hotkey_capture)==2636,"append
  * padding. Existing widget offsets remain unchanged; fx-w98func2 appends
  * edit state and updates the containing i686 UI extents below. */
 _Static_assert(DU_TILES==5,"deskui tile view appends to the existing view constants");
+/* fx-renameedit: the in-place label editor modes of a DU_EDIT (du_widget.wrap), and the list's edited item
+ * (du_widget.tick, index + 1): existing fields, no layout change. */
+_Static_assert(DU_EDIT_LABEL==1,"deskui one-line label editor mode");
+_Static_assert(DU_EDIT_LABEL_WRAP==2,"deskui wrapped label editor mode");
+_Static_assert(sizeof(((struct du_widget *)0)->wrap)==1 && sizeof(((struct du_widget *)0)->tick)==4,"label editor state fits the existing fields");
 _Static_assert(DU_LIST_SINGLE_CLICK==1u,"deskui single-click option");
 _Static_assert(DU_LIST_SCROLL_COLUMNS==2u,"deskui horizontal column scrolling option");
 _Static_assert((DU_LIST_SINGLE_CLICK&DU_LIST_SCROLL_COLUMNS)==0u,"deskui list options are distinct");

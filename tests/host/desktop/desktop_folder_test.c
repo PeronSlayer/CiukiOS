@@ -182,6 +182,7 @@ static void w98audit_installed_link_case(void)
 #include "deskstall_test.h"
 #include "deskicons_test.h"
 #include "iconcache_test.h"
+#include "renameedit_test.h"
 static void w98audit_installed_link_case(void);
 int main(int argc,char **argv)
 {
@@ -191,6 +192,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--deferred-drag")) { deferred_drag_cases(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--storage-stall")) { deskstall_cases(); return 0; }
     if (argc>=2 && !strcmp(argv[1],"--iconcache")) return iconcache_cases(argc,argv);
+    if (argc>=2 && !strcmp(argv[1],"--renameedit")) { renameedit_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return re_failed && !re_soft; }
     if (argc>=2 && !strcmp(argv[1],"--deskicons")) { deskicons_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return di_failed && !di_soft; }
     setvbuf(stdout,NULL,_IOLBF,0); assert(argc==3); poll_frame=pthread_self(); out=argv[1]; fake_reset(); fake_image_tree();
     fake_create(DESK_FOLDER,FM_DIR); fake_create(DESK_TRASH,FM_DIR);

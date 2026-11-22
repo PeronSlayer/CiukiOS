@@ -409,14 +409,19 @@ void desk_folder_rename(struct desktop *d, int index)
     snprintf(f->edit, sizeof(f->edit), "%s", f->model.entries[f->editing].name);
     /* fx-deskurgent: a shortcut is edited without its hidden ".lnk" (Explorer's DefView label edit). */
     if (desk_shortcut_hides_extension(f->edit) && f->model.entries[f->editing].meta.type!=FM_DIR) f->edit[strlen(f->edit)-4]=0;
-    f->cursor = (unsigned)strlen(f->edit);
+    /* fx-renameedit: the name is selected without its extension (a folder, a name without one and a shortcut
+     * shown without its extension are selected whole); the editor is fitted and painted at once. */
+    int hidden=strlen(f->edit)<strlen(f->model.entries[f->editing].name);
+    f->cursor = (unsigned)du_label_edit_base(f->edit, hidden || f->model.entries[f->editing].meta.type==FM_DIR);
     desk_focus(d,-1); desk_damage_add(&d->damage,desk_shell_icon_extent(d,index),d->width,d->height);
+    desk_shell_label_edit_refit(d);
 }
 static void rename_close(struct desktop *d)
 {
     struct desk_folder *f=d->sh.folder; if (!f || f->editing<0) return;
     int index=f->editing+3; f->editing=-1; f->extension_pending=0;
     if (index<d->sh.icon_count) desk_damage_add(&d->damage,desk_shell_icon_extent(d,index),d->width,d->height);
+    desk_shell_label_edit_refit(d);
 }
 /* fx-deskbasics: Windows 98 Explorer's end of an inline rename (shell32
  * DefView label edit). The desktop shows every extension (Files' "Hide file
