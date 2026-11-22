@@ -1999,3 +1999,236 @@ Remaining gaps:
 - The page stays programmed after the last client (as X keeps it for the
   server's life); the durable attempt covers the clients' lifetime, not
   desktop use after the last one exits.
+
+## 13. Round 7 (lead decisions 2026-11-22 04:38)
+
+Implementer, 2026-11-22. An earlier run of this round stopped at about 03:00
+on the account's usage limit; this run went from 05:31 to 08:22 CET. Host evidence only:
+no QEMU, no image build, no hardware run. Commands and exit codes are in
+`build/codex/q3cpu-report.md`; logs are in `build/codex/q3cpu7/`. The round-6
+report is kept as `build/codex/q3cpu6/report-round6.md`. Decisions 3 (other
+literal settings paths: another lane), 4 (native Mesa GL thread stacks:
+recorded, nothing shipped) and 5 (stop for hardware figures) need no code.
+
+### 13.1 `shadow=1`: X's non-DRI status area for the 2D waits (decision 1)
+
+Upstream (xf86-video-savage 2.3.9, `third_party/xf86-video-savage-2.3.9/upstream`):
+
+- `Option "ShadowStatus" "on"` sets `ShadowStatus`, `ForceShadowStatus` and
+  `ConfigShadowStatus` (`savage_driver.c` 1363-1371). `NoPCIRetry` defaults
+  to 1 (1212).
+- `SavageScreenInit` calls `SavageInitShadowStatus` and clears
+  `ShadowCounter` before the mode program (3256-3257).
+- `SavageInitShadowStatus` (3192-3219) takes `ShadowStatus` from
+  `ConfigShadowStatus` and resets the register waits (`SavageInitStatus`).
+  With the option on it points the status area at
+  `FbRegion.base + CursorKByte*1024 + 4096 - 32` (the last 32 bytes of the
+  4 KiB cursor area, past the 1 KiB cursor image). It installs
+  `ShadowWaitQueue`/`ShadowWait` as `WaitQueue`/`WaitIdle`/`WaitIdleEmpty`.
+- `SavageInitialize2DEngine` programs `MM48C0C = ShadowPhysical | 1` and
+  `MM48C18 |= 0x0E` with the COB (`savage_accel.c` 173-182); off: 0 and
+  `0x0C` (183-192).
+- `ShadowWait` (`savage_driver.c` 429-452) returns at once without
+  `NoPCIRetry`. Otherwise it advances `ShadowCounter` (0 skipped),
+  sends `WAIT 2D` and event tag `0x98000000 + ShadowCounter`, and spins until
+  status word `eventStatusReg` (1 on the Savage4 family, 3166-3167) holds
+  the tag. `ShadowWaitQueue` (454-475) spins on word 0 below
+  `bciThresholdHi`, or falls back to `ShadowWait`.
+- With DRI, `SAVAGEDRIScreenInit` replaces the area with the DRM page
+  (`savage_dri.c` 649-686). The X server and the DRM share one event counter
+  through page word 1023 under the DRI lock: `SAVAGEWakeupHandler` fetches it
+  (279-289), `SAVAGEBlockHandler` stores it (305-318), and Linux
+  `savage_bci_emit_event` reads and writes it
+  (`third_party/linux-savage-drm/savage_bci.c` 179-201). When the page goes
+  away: `ShadowVirtual`/`ShadowPhysical` are cleared (`savage_dri.c`
+  1317-1319), then "Resetting ShadowStatus" runs `SavageInitShadowStatus` and
+  `SavageInitialize2DEngine` (`savage_driver.c` 3483-3486; also 3985-3988 at
+  close).
+- `savage.man` 148-158: "There is a chip bug in the Savage graphics engine
+  that can cause a bus lock when reading the engine status register under
+  heavy load, such as when scrolling text or dragging windows. [...] This
+  uses an alternate method of reading the engine status which is slightly
+  more expensive, but avoids the problem."
+
+CiukiOS (files: `s3savage/owner.c`, `engine_ddx.c`, `ddx.c`, `ddx.h`,
+`savage2d.h`, `xddx/include/xddx_services.h`; the DDX view:
+`third_party/xf86-video-savage-2.3.9/ciuki/{generate.py,entrypoints.inc,
+xserver.h}`, `PATCHES.md` item 14):
+
+- **Switch.** `display3d.cfg shadow=1` is `ConfigShadowStatus` for the 2D
+  engine. `init_with_io` sets `area_config` only on an eligible engine
+  (`savage2d_area_eligible`): SuperSavage (the owner's event tags and the
+  qualification are SuperSavage's, as for the page), a COB (upstream's
+  threshold rule), and a page-aligned cursor page. Record: `[accel] savage
+  shadow area switch=1 config= reason=eligible|chip|no_cob|no_cursor
+  refused= phys=`. `auto` and `0` leave everything as in round 6.
+- **Program.** The view compiles `SavageInitShadowStatus` unchanged. The
+  port calls it where `SavageScreenInit` does (`shadow_program`: screen
+  init and attach, before the mode program or `SavageInitialize2DEngine`),
+  then sets the owner's DRI page if there is one. The original
+  `SavageInitialize2DEngine` writes `MM48C0C`/`MM48C18`; no register
+  sequence is added. The hooks it installs are put back to the register
+  waits at once (`register_waits`: `SavageInitStatus`, `ShadowVirtual`
+  NULL, the port's `NoPCIRetry` unset). The waits are handed over only by
+  the owner (below).
+- **Proof.** `start_engine` runs `area_qualify` after every program that
+  enables the area (the attach, a restart, the page going away). It is the
+  same CiukiOS check as the page's (`status_probe`, shared with
+  `shadow_qualify`): words 0/1 zeroed, one `WAIT 2D|3D` and event tag, the
+  tag in word 1 within `SHADOW_LATENCY_US`, word 0 below `bciThresholdHi`.
+  The chip writes its own memory, so no bus-master condition applies. The
+  CPU reads the area through the cursor page's uncached mapping. Records:
+  `[accel] savage shadow area on phys= tag= word0= lag_us= hi= lo=
+  waits=shadow`, or `[accel] savage shadow area refused reason=no_update|
+  slow_update|status_word phys= ... waits=mmio scope=boot`. A refusal runs
+  upstream's off program for the setting (`savage_ddx_shadow_config(false)`:
+  `ConfigShadowStatus` off, `SavageInitShadowStatus`,
+  `SavageInitialize2DEngine`, `SavageSetGBD`), proves the engine idle, and
+  keeps the area off for the boot (`area_refused`; restarts do not program
+  it again). A CR66 reset makes it unproven again (`area_on` false) until a
+  restart proves it.
+- **The 2D waits.** Around each drawing entry (fill, copy, marked copy,
+  pattern, mono expansion, upload, flip, and the marked copy's later
+  `exaWaitSync`) the owner plays the X server's DRI lock.
+  - `ddx_wake` hands the DDX the owner's last event tag as `ShadowCounter`,
+    as `SAVAGEWakeupHandler` does. It turns the waits over
+    (`savage_ddx_shadow_waits`: `ShadowWaitQueue`/`ShadowWait`,
+    `NoPCIRetry` set as upstream's default, `ShadowVirtual` an address
+    token).
+  - `ddx_block` takes the DDX's counter back as `SAVAGEBlockHandler` does,
+    so the owner's tags and the DDX's form one sequence, and no
+    `ShadowWait` can match a stale word. It then restores the register
+    waits.
+  - `ShadowWait`/`ShadowWaitQueue` read the status words through the new
+    optional service `status_read` (`xddx_services.h`; `engine_ddx.c`).
+    `generate.py` routes their two `ShadowVirtual[...]` reads (upstream
+    446 and 470) to the checked `port_shadow_word`. A read past the entry's
+    deadline (`DDX_SHADOW_US` = 500 ms, X's MAXLOOP "0.5 secs") latches an
+    error, as a failed register read does.
+
+  The hand-over happens only while no DRM work is outstanding: no ring
+  entry, no pending event, and no 3D words queued without a fence
+  (`drm_open`, set by `savage2d_drm_queue_more` and cleared by a fence or the
+  strict idle proof). The owner's ring reconciles tags by exact match, and
+  `ShadowWait`'s `WAIT` is for the 2D engine only; otherwise the entry runs
+  on the register waits (the round-5 rule). With the DRI page on and
+  `shadow=1`, the waits read the page, as X's 2D waits do with DRI
+  (`savage_driver.c` 3304-3307).
+- **Page and area.** `savage2d_shadow_enable` moves `MM48C0C` to the page
+  (`area_on` false). `savage_ddx_shadow_status(off)` now runs X's
+  page-removal sequence, so with `shadow=1` `shadow_off` programs the area
+  again and `area_qualify` proves it.
+- **Record.** `[accel] driver=savage ... marked=` gains `area=<0|1>
+  ddx_shadow=<entries on the shadow> ddx_shadow_reads=<shadow words read>
+  ddx_tags=<ShadowWait tags> ddx_status_reads=<the DDX's MM48C60 reads>`
+  (cumulative).
+
+Host evidence (`tests/host/savage_shadow_test.c`, run by
+`test_savage_shadow.py`, ASan+UBSan and UBSan alone). The fixture's chip
+model gets a status writer: area or page word 1 when a tag is published
+while `MM48C0C` enables it.
+- `area_eligible`.
+- `area_on`. `auto` gives no area and register waits. `shadow=1`:
+  `MM48C0C = e0100fe0 | 1`, `MM48C18 & 0x0E`, the proof, and `[accel]
+  savage shadow area on phys=e0100fe0`. Each fill or copy runs one
+  `ShadowWait`: one tag, no `MM48C60` read, and the owner's tag equals the
+  chip's event register afterwards. Unfenced 3D words send the entry back
+  to the registers. A reset and restart prove the area again.
+- `area_refused`. An area that never updates: `MM48C0C = 0`,
+  `MM48C18 & 0x0C`, refused for the boot, restarts keep the registers.
+- `area_and_page`. The page replaces the area and the DDX waits read the
+  page; `savage2d_shadow_disable` programs and proves the area again.
+- `area_boot`, the boot path. `display3d.cfg shadow=1` (stubbed
+  `system_shadow_setting`) goes through `fbdev_accel_schedule` and
+  `init_with_io` under the durable 2D attempt. Records: `[accel] savage
+  shadow area switch=1 config=1 reason=eligible refused=0 phys=e07dffe0`
+  (cursor page 0x7df000 below the COB), then `... area on phys=e07dffe0`. An
+  `fbdev_fill` runs on the area with no `MM48C60` read; with `auto` the same
+  boot programs nothing and the fill reads the registers.
+
+Model figures for one 16x8 fill (`SAVAGE_SHADOW_AREA`): registers, 4
+`MM48C60` reads; area, 0 `MM48C60` reads, 2 area reads and 1 extra event tag.
+
+Cost: as `savage.man` says, the area is a stability option, not a speed-up.
+Each area read is also an uncached read across the bus (VRAM through the
+cursor alias), and each sync adds one `WAIT` and one tag. What it removes is
+the status-register read that the man page ties to bus locks while scrolling
+or dragging windows. Quake III frames are unaffected: the 2D waits are
+desktop operations, and while 3D work is queued they stay on the registers.
+
+### 13.2 The fallbacks read display3d.cfg back (decision 2)
+
+- `fs/sysvc.c`: `sysvc_system_rewrite` and the new `sysvc_system_edit` share
+  one body. The edit form opens the file as the rewrite always did
+  (read/write/create, deny-write). It reads the current text (up to `keep`
+  bytes), lets a callback compute the new text, and writes it under the same
+  handle; the previous text is put back if the write fails. No other writer
+  lands between the read and the write: the SYSTEM setting service opens the
+  file the same way, and a concurrent open fails with a sharing error. A file
+  larger than `keep`, or one that cannot be read, is passed as unreadable. A
+  missing file is created and read as empty. A callback result of 0 writes
+  nothing (`-EINVAL`).
+- `savage3d_owner.c`: both fallbacks (`savage_agp_fallback`,
+  `savage_shadow_fallback`) go through `savage_display3d_rewrite`, which now
+  edits rather than rewrites. `savage_display3d_apply` parses the file as
+  it is now, changes only the fallback's key (`agp=0` or `shadow=0`), and
+  formats the text with the fallback's comment line (127 bytes at most, as
+  the setting service writes). A `DISPLAY3D` change made earlier in the boot
+  therefore keeps its keys, and so does the other fallback's decision, which
+  is already in the file. A file that does not parse (the boot reader took
+  the defaults) or cannot be read back gets this boot's switches with the
+  fallback's key (round 6's text). The read buffer is 1023 bytes, because the
+  boot reader accepts a longer valid file than the setting service writes.
+  New record (the 256-byte klog line could not take more fields on the
+  fallback records): `[3d] display3d rewrite op=agp-fallback|shadow-fallback
+  read=file|empty|invalid|unreadable|format|none agp= present_overlap=
+  shadow= error=`.
+
+Host evidence:
+- `system_services_test.c` `test_system_edit`, on the real FAT/VFS: the
+  edit sees the text the setting service wrote, its result replaces it, 0
+  leaves the file unchanged, an over-`keep` file is passed as unreadable, a
+  missing file is created and read as empty, and refused arguments make no
+  call.
+- `savage3d_owner_test.c` (via `test_render3d.py test_owner`): the stub is
+  now a stateful `sysvc_system_edit`.
+  - New variant 82 is 80 (both attempts left by one freeze) with
+    `display3d.cfg` changed by `DISPLAY3D` after the boot read it
+    (`present_overlap=1`, `shadow=1`). It ends with `agp=0`,
+    `present_overlap=1`, `shadow=0`, and records `read=file agp=0
+    present_overlap=1 shadow=1` then `... shadow=0`. Round 6's code would
+    have written `present_overlap=0`; the mutation check in the report
+    shows that variant 82 fails against it.
+  - 76/80 read their boot files back (`read=file`), 78's does not parse
+    (`read=invalid`), 81's cannot be read (`read=unreadable`).
+
+### 13.3 Projection after round 7
+
+There has been no hardware figure since round 1, so the model stays at 12.7:
+frame 27.5-30.4 ms, **33-36 fps**, up to about 39 with round 1's measured
+under-estimate. **40 fps is still not shown.** Neither change is on the
+Quake III frame path. The fallback read-back runs once per fallback. The
+`shadow=1` area applies to desktop 2D entries only, and only while no 3D
+work is queued.
+
+### 13.4 Hardware procedure (rounds 3 to 7; replaces 12.8)
+
+Steps 1-8 of 12.8 are unchanged (the trial machine's `[3d] submit` /
+`prof64` / `shadow_waits` figures are the next step). In addition:
+
+9. Fallback read-back, only if a fallback fires (step 7 of 12.8): the boot
+   that runs it logs `[3d] display3d rewrite op=... read=file ... error=0`
+   next to `[agp] fallback` / `[3d] shadow fallback`. The next boot's
+   `[settings] display3d ...` shows the keys a `DISPLAY3D` change set earlier
+   that boot.
+10. Optional A/B for the 2D area (desktop only, not the timedemo):
+    `ciuki-update display3d shadow=1`, then reboot.
+    - Expect `[accel] savage shadow area switch=1 config=1 reason=eligible
+      refused=0 phys=<cursor page + 0xfe0>`, then `[accel] savage shadow
+      area on phys=... lag_us=<small> ... waits=shadow`.
+    - Drag windows and scroll a terminal for a minute. `[accel]
+      driver=savage ... area=1 ddx_shadow=<rising> ddx_tags=<rising>
+      ddx_status_reads=<flat while dragging>`, with no `[accel] savage
+      lockup` / `quarantined`.
+    - A refusal names its reason, with `waits=mmio scope=boot`.
+    - Restore with `ciuki-update display3d shadow=auto`.

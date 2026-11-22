@@ -127,7 +127,10 @@ static inline bool system_ssh_parse(const char *input, size_t size)
  *                        key absent, as the option unset) enables it for
  *                        direct rendering (savage_dri.c 649-654), 0 forces it
  *                        off (ForceShadowStatus with ShadowStatus off), 1
- *                        forces it on.
+ *                        forces it on; round 7: 1 also gives the 2D engine
+ *                        X's non-DRI status area (ConfigShadowStatus,
+ *                        SavageInitShadowStatus savage_driver.c 3192-3219)
+ *                        for the desktop's waits (s3savage/owner.c).
  * agp and present_overlap default to 0, shadow to auto. An unknown key or
  * another value makes the whole file invalid: every switch keeps its
  * default. With agp/present_overlap at 0 the code path is the one before

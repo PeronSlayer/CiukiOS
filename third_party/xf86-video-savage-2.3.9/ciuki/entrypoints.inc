@@ -22,6 +22,7 @@ static int
 WaitIdle4(SavagePtr psav);
 static int
 WaitIdle2K(SavagePtr psav);
+static void SavageInitShadowStatus(ScrnInfoPtr pScrn);
 static void SavageGetPanelInfo(ScrnInfoPtr pScrn);
 static Bool SavageEnterVT(VT_FUNC_ARGS_DECL);
 static void SavageLeaveVT(VT_FUNC_ARGS_DECL);
@@ -276,7 +277,7 @@ ShadowWait( SavagePtr psav )
     BCI_SEND( 0x98000000 + psav->ShadowCounter );
 
     while(
-	(int)(psav->ShadowVirtual[psav->eventStatusReg] & 0xffff) !=
+	(int)(port_shadow_word(PORT(psav),psav->eventStatusReg) & 0xffff) !=
 	psav->ShadowCounter && (loop++ < MAXLOOP && !PORT(psav)->error)
     )
 	;
@@ -302,7 +303,7 @@ ShadowWaitQueue( SavagePtr psav, int v )
     if (psav->Chipset == S3_SAVAGE2000)
 	slots = (slots - 32) / 4;
 
-    while( ((psav->ShadowVirtual[0] & psav->bciUsedMask) >= slots) && (loop++ < MAXLOOP && !PORT(psav)->error))
+    while( ((port_shadow_word(PORT(psav),0) & psav->bciUsedMask) >= slots) && (loop++ < MAXLOOP && !PORT(psav)->error))
 	;
 
     if (loop >= MAXLOOP) failed(PORT(psav), -110);
@@ -480,6 +481,37 @@ WaitIdle2K(SavagePtr psav)
     while( (ALT_STATUS_WORD0 & 0x00900000) && (loop++ < MAXLOOP && !PORT(psav)->error) );
     if (loop >= MAXLOOP) failed(PORT(psav), -110);
     return loop >= MAXLOOP;
+}
+
+#line 3192 "xf86-video-savage-2.3.9/src/savage_driver.c"
+static void SavageInitShadowStatus(ScrnInfoPtr pScrn)
+{
+    SavagePtr psav = SAVPTR(pScrn);
+
+    psav->ShadowStatus = psav->ConfigShadowStatus;
+
+    SavageInitStatus(pScrn);
+
+    if( psav->ShadowStatus ) {
+	psav->ShadowPhysical = 
+	    psav->FbRegion.base + psav->CursorKByte*1024 + 4096 - 32;
+	
+	psav->ShadowVirtual = (CARD32 *)
+	    (psav->FBBase + psav->CursorKByte*1024 + 4096 - 32);
+	
+	xf86DrvMsg( pScrn->scrnIndex, X_PROBED,
+		    "Shadow area physical %08lx, linear %p\n",
+		    psav->ShadowPhysical, (void *)psav->ShadowVirtual );
+
+	psav->WaitQueue = ShadowWaitQueue;
+	psav->WaitIdle = ShadowWait;
+	psav->WaitIdleEmpty = ShadowWait;
+    }
+
+    if( psav->Chipset == S3_SAVAGE2000 )
+	psav->dwBCIWait2DIdle = 0xc0040000;
+    else
+	psav->dwBCIWait2DIdle = 0xc0020000;
 }
 
 #line 975 "xf86-video-savage-2.3.9/src/savage_driver.c"
