@@ -7,6 +7,7 @@
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
+#include "../../apps/desktop/settings_catalog.h"   /* fx-sshchk round 5: DESK_SETTINGS_SHELLSTATE */
 /* fx-w98func2: appended edit state, independent per control and copied with dialogs. */
 _Static_assert(DESK_V3_SYSTEM_MENU==116u,"application-owned task-button system menu opcode");
 _Static_assert(__builtin_offsetof(struct du_edit_undo,kind)==0,"edit Undo kind");
@@ -1391,6 +1392,69 @@ _Static_assert(DU_FILE_ALLOW_MULTIPLE==32u,"G16B DU_FILE_ALLOW_MULTIPLE");
 _Static_assert(DU_FILE_READONLY_BOX==64u,"G16B DU_FILE_READONLY_BOX");
 _Static_assert(DU_FILE_READONLY==128u,"G16B DU_FILE_READONLY");
 _Static_assert(DU_FILE_CREATE_PROMPT==256u,"fx-cd2 DU_FILE_CREATE_PROMPT");
+_Static_assert(DU_FILE_FORCE_SHOW_HIDDEN==512u,"fx-sshchk round 4 DU_FILE_FORCE_SHOW_HIDDEN (OFN_FORCESHOWHIDDEN)");
+_Static_assert(DU_FILE_ATTR_READONLY==0x01u,"fx-sshchk round 4 DU_FILE_ATTR_READONLY");
+_Static_assert(DU_FILE_ATTR_HIDDEN==0x02u,"fx-sshchk round 4 DU_FILE_ATTR_HIDDEN");
+_Static_assert(DU_FILE_ATTR_SYSTEM==0x04u,"fx-sshchk round 4 DU_FILE_ATTR_SYSTEM");
+_Static_assert(DU_FILE_ATTR_KNOWN==0x80000000u,"fx-sshchk round 4 DU_FILE_ATTR_KNOWN");
+_Static_assert(sizeof(struct du_folder_view)==8,"fx-sshchk round 4 du_folder_view size");
+_Static_assert(__builtin_offsetof(struct du_folder_view,show_hidden)==0,"fx-sshchk round 4 du_folder_view.show_hidden");
+_Static_assert(__builtin_offsetof(struct du_folder_view,hide_system)==4,"fx-sshchk round 4 du_folder_view.hide_system");
+/* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" (desktop opcode 128, after 127 GPU_WINDOW_EVENT). */
+_Static_assert(DU_SETTING_SHELLSTATE==1u,"fx-sshchk round 5 DU_SETTING_SHELLSTATE");
+_Static_assert(DU_SETTING_INTL==2u,"fx-sshchk round 7 DU_SETTING_INTL");
+_Static_assert(DU_SETTING_ENVIRONMENT==3u,"fx-sshchk round 7 DU_SETTING_ENVIRONMENT");
+_Static_assert(DU_SETTING_POLICY==4u,"fx-sshchk round 7 DU_SETTING_POLICY");
+_Static_assert(DU_SETTING_METRICS==5u,"fx-sshchk round 7 DU_SETTING_METRICS");
+_Static_assert(DU_SETTING_COLORS==6u,"fx-sshchk round 7 DU_SETTING_COLORS");
+_Static_assert(DU_SETTING_SPI==7u,"fx-sshchk round 7 DU_SETTING_SPI");
+_Static_assert(DESK_SETTING_CHANGED==128,"fx-sshchk round 5 DESK_SETTING_CHANGED");
+_Static_assert(DESK_SETTING_SHELLSTATE==1u,"fx-sshchk round 5 DESK_SETTING_SHELLSTATE");
+_Static_assert(DESK_SETTING_LAST==7u,"fx-sshchk round 7 DESK_SETTING_LAST");
+_Static_assert(DESK_SETTING_INTL==2u,"fx-sshchk round 7 DESK_SETTING_INTL");
+_Static_assert(DESK_SETTING_ENVIRONMENT==3u,"fx-sshchk round 7 DESK_SETTING_ENVIRONMENT");
+_Static_assert(DESK_SETTING_POLICY==4u,"fx-sshchk round 7 DESK_SETTING_POLICY");
+_Static_assert(DESK_SETTING_METRICS==5u,"fx-sshchk round 7 DESK_SETTING_METRICS");
+_Static_assert(DESK_SETTING_COLORS==6u,"fx-sshchk round 7 DESK_SETTING_COLORS");
+_Static_assert(DESK_SETTING_SPI==7u,"fx-sshchk round 7 DESK_SETTING_SPI");
+_Static_assert(DESK_SPI_SETDESKWALLPAPER==20u,"fx-sshchk round 7 DESK_SPI_SETDESKWALLPAPER");
+_Static_assert(DESK_SPI_SETDESKPATTERN==21u,"fx-sshchk round 7 DESK_SPI_SETDESKPATTERN");
+_Static_assert(DESK_SETTING_NOTIFY==1u,"fx-sshchk round 5 DESK_SETTING_NOTIFY");
+/* fx-sshchk round 8: SetSysColors for the session (desktop opcode 129, after 128 SETTING_CHANGED). */
+_Static_assert(DESK_SYSCOLORS==129,"fx-sshchk round 8 DESK_SYSCOLORS");
+_Static_assert(DESK_SYSCOLORS_COUNT==29u,"fx-sshchk round 8 DESK_SYSCOLORS_COUNT");
+_Static_assert(DESK_SYSCOLORS_MASK==0x1fffffffu,"fx-sshchk round 8 DESK_SYSCOLORS_MASK");
+_Static_assert(DESK_SYSCOLORS_BYTES==124u,"fx-sshchk round 8 DESK_SYSCOLORS_BYTES");
+_Static_assert(DESK_SYSCOLORS_BYTES==8u+4u*DESK_SYSCOLORS_COUNT,"fx-sshchk round 8 DESK_SYSCOLORS payload");
+_Static_assert(16u+DESK_SYSCOLORS_BYTES<=256u,"fx-sshchk round 8 DESK_SYSCOLORS fits one channel message");
+_Static_assert(DESK_SHELLSTATE_SHOW_HIDDEN==0x01u,"fx-sshchk round 5 DESK_SHELLSTATE_SHOW_HIDDEN");
+_Static_assert(DESK_SHELLSTATE_HIDE_SYSTEM==0x02u,"fx-sshchk round 5 DESK_SHELLSTATE_HIDE_SYSTEM");
+_Static_assert(DESK_SHELLSTATE_HIDE_EXTENSIONS==0x04u,"fx-sshchk round 5 DESK_SHELLSTATE_HIDE_EXTENSIONS");
+_Static_assert(DESK_SHELLSTATE_ATTRIBUTES==0x08u,"fx-sshchk round 5 DESK_SHELLSTATE_ATTRIBUTES");
+_Static_assert(DESK_SHELLSTATE_SINGLE_CLICK==0x10u,"fx-sshchk round 5 DESK_SHELLSTATE_SINGLE_CLICK");
+_Static_assert(DESK_SHELLSTATE_SEPARATE_WINDOWS==0x20u,"fx-sshchk round 5 DESK_SHELLSTATE_SEPARATE_WINDOWS");
+_Static_assert(DESK_SHELLSTATE_KNOWN==0x80000000u,"fx-sshchk round 5 DESK_SHELLSTATE_KNOWN");
+_Static_assert(DESK_SHELLSTATE_VALUES==0x8000003fu,"fx-sshchk round 5 DESK_SHELLSTATE_VALUES");
+_Static_assert(DESK_SETTINGS_SHELLSTATE==13u,"fx-sshchk round 5 DESK_SETTINGS_SHELLSTATE (after 12 FOLDER_CLICK)");
+#include "../../apps/desktop/explorer_settings.h"
+/* fx-sshchk round 5: the Windows registry values of Folder Options (apps/desktop/explorer_settings.h):
+ * SHELLSTATE flag bits (Wine/Windows shlobj.h bit order), the REGSHELLSTATE and CABINETSTATE sizes. */
+_Static_assert(DESK_EXPLORER_SHELLSTATE_BYTES==36u,"fx-sshchk round 5 REGSHELLSTATE bytes");
+_Static_assert(DESK_EXPLORER_CABINET_BYTES==12u,"fx-sshchk round 5 CABINETSTATE bytes");
+_Static_assert(DESK_SS_SHOWALLOBJECTS==0x0001u,"fx-sshchk round 5 fShowAllObjects");
+_Static_assert(DESK_SS_SHOWEXTENSIONS==0x0002u,"fx-sshchk round 5 fShowExtensions");
+_Static_assert(DESK_SS_SHOWSYSFILES==0x0008u,"fx-sshchk round 5 fShowSysFiles");
+_Static_assert(DESK_SS_DOUBLECLICKINWEBVIEW==0x0020u,"fx-sshchk round 5 fDoubleClickInWebView");
+_Static_assert(DESK_SS_SHOWATTRIBCOL==0x0200u,"fx-sshchk round 5 fShowAttribCol");
+_Static_assert(DESK_SS_SHOWSUPERHIDDEN==0x8000u,"fx-sshchk round 5 fShowSuperHidden");
+_Static_assert(DESK_CS_NEWWINDOWMODE==0x0020u,"fx-sshchk round 5 CABINETSTATE fNewWindowMode");
+_Static_assert(sizeof(struct desk_explorer_view)==24,"fx-sshchk round 5 desk_explorer_view size");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,show_hidden)==0,"fx-sshchk round 5 desk_explorer_view.show_hidden");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,hide_system)==4,"fx-sshchk round 5 desk_explorer_view.hide_system");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,hide_extensions)==8,"fx-sshchk round 5 desk_explorer_view.hide_extensions");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,attributes)==12,"fx-sshchk round 5 desk_explorer_view.attributes");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,single_click)==16,"fx-sshchk round 5 desk_explorer_view.single_click");
+_Static_assert(__builtin_offsetof(struct desk_explorer_view,separate_windows)==20,"fx-sshchk round 5 desk_explorer_view.separate_windows");
 _Static_assert(DU_FONT_FIXED_CELL==2u,"G16B DU_FONT_FIXED_CELL");
 #if defined(__i386__)
 _Static_assert(sizeof(struct du_file_result)==20,"G16B du_file_result size");
@@ -1399,10 +1463,11 @@ _Static_assert(__builtin_offsetof(struct du_file_result,capacity)==4,"G16B du_fi
 _Static_assert(__builtin_offsetof(struct du_file_result,required)==8,"G16B du_file_result.required");
 _Static_assert(__builtin_offsetof(struct du_file_result,count)==12,"G16B du_file_result.count");
 _Static_assert(__builtin_offsetof(struct du_file_result,read_only)==16,"G16B du_file_result.read_only");
-_Static_assert(sizeof(struct du_file_entry)==780,"native UTF-8 file entry size");
+_Static_assert(sizeof(struct du_file_entry)==784,"native UTF-8 file entry size");
 _Static_assert(__builtin_offsetof(struct du_file_entry,name)==0,"native file entry name");
 _Static_assert(__builtin_offsetof(struct du_file_entry,directory)==768,"native file entry kind");
 _Static_assert(__builtin_offsetof(struct du_file_entry,size)==772,"native file entry size field");
+_Static_assert(__builtin_offsetof(struct du_file_entry,attributes)==780,"fx-sshchk round 4 native file entry attributes");
 _Static_assert(sizeof(struct du_file_options)==64,"G16B du_file_options size");
 _Static_assert(__builtin_offsetof(struct du_file_options,flags)==0,"G16B du_file_options.flags");
 _Static_assert(__builtin_offsetof(struct du_file_options,title)==4,"G16B du_file_options.title");
@@ -1922,7 +1987,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DRM_PRESENT", CIUKI_DRM_PRESENT, 7u},
     {"constant.CIUKI_DRM_PRESENT_PLANE", CIUKI_DRM_PRESENT_PLANE, 8u},
     {"constant.CIUKI_DRM_PRESENT_WINDOW", CIUKI_DRM_PRESENT_WINDOW, 9u},
-    {"constant.CIUKI_DRM_PRESENT_BOXES", CIUKI_DRM_PRESENT_BOXES, 10u},
+    {"constant.CIUKI_DRM_CONTROL_REF", CIUKI_DRM_CONTROL_REF, 10u},
+    {"constant.CIUKI_DRM_PRESENT_BOXES", CIUKI_DRM_PRESENT_BOXES, 11u},
     {"constant.CIUKI_DRM_DESKTOP_TOKEN", CIUKI_DRM_DESKTOP_TOKEN, 0xDE5C3D01u},
     {"constant.CIUKI_DRM_TEXTURE", CIUKI_DRM_TEXTURE, 1u},
     {"constant.CIUKI_DRM_FRONT", CIUKI_DRM_FRONT, 2u},
@@ -1957,6 +2023,22 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_drm_cmdbuf.vertex_bytes", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf, vertex_bytes), 4u},
     {"offsetof.ciuki_drm_cmdbuf.vertex_stride", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf, vertex_stride), 8u},
     {"offsetof.ciuki_drm_cmdbuf.box_count", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf, box_count), 12u},
+    {"sizeof.ciuki_drm_cmdbuf_ref", (uint32_t)sizeof(struct ciuki_drm_cmdbuf_ref), 28u},
+    {"alignof.ciuki_drm_cmdbuf_ref", (uint32_t)_Alignof(struct ciuki_drm_cmdbuf_ref), 4u},
+    {"offsetof.ciuki_drm_cmdbuf_ref.command_address", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf_ref, command_address), 0u},
+    {"offsetof.ciuki_drm_cmdbuf_ref.command_bytes", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf_ref, command_bytes), 4u},
+    {"offsetof.ciuki_drm_cmdbuf_ref.vertex_address", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf_ref, vertex_address), 8u},
+    {"offsetof.ciuki_drm_cmdbuf_ref.vertex_bytes", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf_ref, vertex_bytes), 12u},
+    {"offsetof.ciuki_drm_cmdbuf_ref.vertex_stride", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf_ref, vertex_stride), 16u},
+    {"offsetof.ciuki_drm_cmdbuf_ref.box_address", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf_ref, box_address), 20u},
+    {"offsetof.ciuki_drm_cmdbuf_ref.box_count", (uint32_t)__builtin_offsetof(struct ciuki_drm_cmdbuf_ref, box_count), 24u},
+    {"sizeof.ciuki_drm_ioctl_ref", (uint32_t)sizeof(struct ciuki_drm_ioctl_ref), 16u},
+    {"alignof.ciuki_drm_ioctl_ref", (uint32_t)_Alignof(struct ciuki_drm_ioctl_ref), 4u},
+    {"offsetof.ciuki_drm_ioctl_ref.argument_address", (uint32_t)__builtin_offsetof(struct ciuki_drm_ioctl_ref, argument_address), 0u},
+    {"offsetof.ciuki_drm_ioctl_ref.argument_bytes", (uint32_t)__builtin_offsetof(struct ciuki_drm_ioctl_ref, argument_bytes), 4u},
+    {"offsetof.ciuki_drm_ioctl_ref.data_address", (uint32_t)__builtin_offsetof(struct ciuki_drm_ioctl_ref, data_address), 8u},
+    {"offsetof.ciuki_drm_ioctl_ref.data_bytes", (uint32_t)__builtin_offsetof(struct ciuki_drm_ioctl_ref, data_bytes), 12u},
+    {"constant.CIUKI_DRM_IOCTL_ARGUMENT_MAX", CIUKI_DRM_IOCTL_ARGUMENT_MAX, 4096u},
     {"constant.CIUKI_R3D_D16", CIUKI_R3D_D16, 1u},
     {"constant.CIUKI_R3D_ARGB8888", CIUKI_R3D_ARGB8888, 1u},
     {"constant.CIUKI_R3D_RGB565", CIUKI_R3D_RGB565, 4u},

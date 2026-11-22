@@ -4,6 +4,10 @@
 #define CIUKI_DESKUI_INTERNAL_H
 /* Call after du_clipboard_get: transport failure must not replace selection. */
 int du_clipboard_paste_ready(void);
+/* fx-sshchk round 5: a DESK_SETTING_CHANGED the window received (section
+ * 1..DESK_SETTING_LAST, flags DESK_SETTING_NOTIFY for a change, value). */
+void du_setting_note(unsigned section, unsigned flags, unsigned value);
+unsigned du_shell_state_bits(void);   /* the desktop's DESK_SHELLSTATE_* bits, 0 before the first */
 #include "deskui.h"
 int du_file_menu_command(struct du_ui *, int command, int owner);
 void du_control_help(struct du_widget *);

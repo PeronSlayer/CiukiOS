@@ -4,6 +4,7 @@
  * trackbar, up-down, tooltips, single-level edit undo, Open/Save As (filters,
  * default extension, overwrite and existence prompts, New Folder), Font, Color,
  * Browse for Folder, Find and Replace. Production toolkit, fake file system. */
+#include "../../../apps/desktop/system_folders.h"
 #include "deskui.h"
 #include <assert.h>
 #include <errno.h>
@@ -71,10 +72,10 @@ static void frame(const char *name)
 }
 
 /* ---- fake file system ---- */
-static struct { char path[DU_TEXT_MAX]; int dir; uint64_t size; } fs[64]; static unsigned fs_count;
+static struct { char path[DU_TEXT_MAX]; int dir; uint64_t size; uint32_t attributes; } fs[64]; static unsigned fs_count;
 static char made[96];
 static void fs_add(const char *path, int dir, uint64_t size)
-{ snprintf(fs[fs_count].path, sizeof(fs[0].path), "%s", path); fs[fs_count].dir = dir; fs[fs_count].size = size; fs_count++; }
+{ snprintf(fs[fs_count].path, sizeof(fs[0].path), "%s", path); fs[fs_count].dir = dir; fs[fs_count].size = size; fs[fs_count].attributes = 0; fs_count++; }
 static int fs_find(const char *path) { for (unsigned i = 0; i < fs_count; i++) if (!strcmp(fs[i].path, path)) return (int)i; return -1; }
 static int fs_lister(void *ctx, const char *path, struct du_file_entry *out_entries, unsigned cap, unsigned *n)
 {
@@ -88,6 +89,7 @@ static int fs_lister(void *ctx, const char *path, struct du_file_entry *out_entr
         if (strchr(name, '/')) continue;
         struct du_file_entry *e = &out_entries[(*n)++]; memset(e, 0, sizeof(*e));
         snprintf(e->name, sizeof(e->name), "%s", name); e->directory = fs[i].dir; e->size = fs[i].size;
+        if (fs[i].attributes) e->attributes = fs[i].attributes | DU_FILE_ATTR_KNOWN;   /* fx-sshchk round 4 */
     }
     return 0;
 }
@@ -879,6 +881,206 @@ static void picker_context_actions(void)
     }
     puts("PASS fx-rfix-gaps Open/Save picker mouse and keyboard menus, F5, rename, collision, delete cancel/error/confirm, filename menu");
 }
+/* fx-sshchk round 4 decision 5: Open/Save As and Browse For Folder list a folder by the user's Folder
+ * Options (files.view beside the session's desktop.cfg), as Windows' common dialogs follow Explorer's
+ * settings unless OFN_FORCESHOWHIDDEN ("a file that is marked both system and hidden is not shown"). */
+static char view_dir[DU_TEXT_MAX];
+static void folder_view(const char *digits)
+{
+    char path[DU_TEXT_MAX + 16]; snprintf(path, sizeof(path), "%s/files.view", view_dir);
+    if (!digits) { remove(path); return; }
+    FILE *f = fopen(path, "w"); assert(f); fprintf(f, "CiukiFilesView1\n%s\n", digits); fclose(f);
+}
+static int listed(const struct du_widget *list, const char *name)
+{ for (unsigned i = 0; i < list->count; i++) if (!strcmp(list->items[i].text[0], name)) return 1; return 0; }
+static void open_docs(unsigned flags)
+{
+    static const struct du_file_filter all[] = {{"All Files (*.*)", "*.*"}};
+    struct du_file_options o = {.flags = flags, .folder = "/docs", .name = "", .filters = all, .filter_count = 1, .lister = fs_lister};
+    count = 0; assert(!du_file_open(&u, 300, &o));
+}
+static void folder_options_dialogs(void)
+{
+    const char *tmp = getenv("TMPDIR"); snprintf(view_dir, sizeof(view_dir), "%s", tmp ? tmp : ".");
+    char cfg[DU_TEXT_MAX + 16]; snprintf(cfg, sizeof(cfg), "%s/desktop.cfg", view_dir);
+    setenv("CIUKI_PROFILE_SETTINGS", cfg, 1);
+    fs_reset();
+    fs_add("/docs/secret.txt", 0, 1); fs[fs_count - 1].attributes = DU_FILE_ATTR_HIDDEN;
+    fs_add("/docs/boot.ini", 0, 1); fs[fs_count - 1].attributes = DU_FILE_ATTR_SYSTEM;
+    fs_add("/docs/io.sys", 0, 1); fs[fs_count - 1].attributes = DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM;
+    fs_add("/docs/ro.txt", 0, 1); fs[fs_count - 1].attributes = DU_FILE_ATTR_READONLY;
+    fs_add("/docs/Private", 1, 0); fs[fs_count - 1].attributes = DU_FILE_ATTR_HIDDEN;
+    fs_add("/dev", 1, 0); fs_add("/mnt", 1, 0); fs_add("/tmp", 1, 0); fs_add("/RECYCLED", 1, 0); fs_add("/Games", 1, 0);
+    /* never saved: Files' defaults, hidden items hidden, system ones shown */
+    folder_view(NULL); open_docs(0);
+    struct du_widget *list = dlg(ID_LIST);
+    assert(!listed(list, "secret.txt") && listed(list, "boot.ini") && !listed(list, "io.sys") && listed(list, "ro.txt") && !listed(list, "Private") && listed(list, "a.txt"));
+    key(DU_KEY_ESC);
+    /* "Show hidden files" on, "Hide protected operating system files" on; round 6, as Windows: a file with
+     * the system attribute alone is always listed, only hidden system files are protected */
+    folder_view("110000"); open_docs(0); list = dlg(ID_LIST);
+    assert(listed(list, "secret.txt") && listed(list, "boot.ini") && !listed(list, "io.sys") && listed(list, "Private"));
+    key(DU_KEY_ESC);
+    /* round 6: "Hide protected" off alone lists the hidden system files, not the hidden ones (written by
+     * round 6: the seventh digit) */
+    folder_view("0000001"); open_docs(0); list = dlg(ID_LIST);
+    assert(!listed(list, "secret.txt") && listed(list, "boot.ini") && listed(list, "io.sys") && !listed(list, "Private"));
+    key(DU_KEY_ESC);
+    /* a copy written before round 6 keeps hiding the hidden system files while hidden files are hidden */
+    folder_view("000000"); open_docs(0); list = dlg(ID_LIST);
+    assert(!listed(list, "secret.txt") && listed(list, "boot.ini") && !listed(list, "io.sys"));
+    key(DU_KEY_ESC);
+    folder_view("0000000"); open_docs(0); list = dlg(ID_LIST);   /* an unknown rule digit: not a Folder Options file */
+    assert(!listed(list, "secret.txt") && listed(list, "boot.ini") && !listed(list, "io.sys"));
+    key(DU_KEY_ESC);
+    /* both shown: everything is listed */
+    folder_view("1000"); open_docs(0); list = dlg(ID_LIST);
+    assert(listed(list, "secret.txt") && listed(list, "boot.ini") && listed(list, "io.sys") && listed(list, "Private"));
+    key(DU_KEY_ESC);
+    /* OFN_FORCESHOWHIDDEN overrides "hide": hidden and system shown, hidden+system never */
+    folder_view("010000"); open_docs(DU_FILE_FORCE_SHOW_HIDDEN); list = dlg(ID_LIST);
+    assert(listed(list, "secret.txt") && listed(list, "boot.ini") && !listed(list, "io.sys") && listed(list, "Private"));
+    key(DU_KEY_ESC);
+    /* a hidden name typed in full is still opened (the existence check sees every file) */
+    folder_view(NULL);
+    struct du_file_options typed = {.flags = DU_FILE_FILE_MUST_EXIST, .folder = "/docs", .name = "secret.txt", .lister = fs_lister};
+    count = 0; assert(!du_file_open(&u, 305, &typed)); list = dlg(ID_LIST); assert(!listed(list, "secret.txt"));
+    key(DU_KEY_ENTER);
+    assert(!u.dialog.kind && !strcmp(last()->text, "/docs/secret.txt") && last()->index == 0);
+    /* the internal folders at the root of C: and the Recycle Bin's folder are hidden+system */
+    static const struct du_file_filter all[] = {{"All Files (*.*)", "*.*"}};
+    struct du_file_options root = {.folder = "/", .name = "", .filters = all, .filter_count = 1, .lister = fs_lister};
+    count = 0; assert(!du_file_open(&u, 301, &root)); list = dlg(ID_LIST);
+    assert(!listed(list, "dev") && !listed(list, "mnt") && !listed(list, "tmp") && !listed(list, "RECYCLED") && listed(list, "Games") && listed(list, "docs"));
+    key(DU_KEY_ESC);
+    folder_view("1000"); count = 0; assert(!du_file_open(&u, 302, &root)); list = dlg(ID_LIST);
+    assert(listed(list, "dev") && listed(list, "mnt") && listed(list, "tmp") && listed(list, "RECYCLED"));
+    key(DU_KEY_ESC);
+    folder_view("0000001"); count = 0; assert(!du_file_open(&u, 306, &root)); list = dlg(ID_LIST);
+    assert(listed(list, "dev") && listed(list, "mnt") && listed(list, "tmp") && listed(list, "RECYCLED"));
+    key(DU_KEY_ESC);
+    /* Browse For Folder: the same rule in the tree */
+    folder_view(NULL);
+    struct du_folder_options fo = {.root = "/docs", .lister = fs_lister};
+    count = 0; assert(!du_folder_dialog(&u, 303, &fo)); struct du_widget *tree = dlg(BID_TREE);
+    assert(listed(tree, "sub") && !listed(tree, "Private"));
+    key(DU_KEY_ESC);
+    folder_view("1000"); count = 0; assert(!du_folder_dialog(&u, 304, &fo)); tree = dlg(BID_TREE);
+    assert(listed(tree, "sub") && listed(tree, "Private"));
+    key(DU_KEY_ESC);
+    /* the filter itself: in place, order kept; attributes left unknown are read from the native file
+     * information (none on this host path: shown) */
+    struct du_file_entry e[5] = {{.name = "a", .attributes = DU_FILE_ATTR_KNOWN}, {.name = "h", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_HIDDEN},
+                                 {.name = "unknown"}, {.name = "s", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_SYSTEM},
+                                 {.name = "hs", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM}};
+    struct du_folder_view v = {0, 1};
+    assert(du_folder_view_filter(&v, 0, "/no/such/folder", e, 5) == 3 && !strcmp(e[0].name, "a") && !strcmp(e[1].name, "unknown") &&
+           !strcmp(e[2].name, "s"));
+    struct du_file_entry e2[3] = {{.name = "h", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_HIDDEN},
+                                  {.name = "s", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_SYSTEM},
+                                  {.name = "hs", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM}};
+    v = (struct du_folder_view){0, 0};
+    assert(du_folder_view_filter(&v, 0, "/no/such/folder", e2, 3) == 2 && !strcmp(e2[0].name, "s") && !strcmp(e2[1].name, "hs"));
+    /* the defaults when nothing is stored: Windows' (hidden and protected files hidden) */
+    folder_view(NULL); du_folder_view_read(&v); assert(!v.show_hidden && v.hide_system == 1);
+    /* the shared rule: volume roots, not C:'s /mnt/c, UNC share roots only */
+    assert(desk_system_folder("/mnt/d", "recycled") && desk_system_folder("//srv/share", "RECYCLER") && !desk_system_folder("//srv/share/x", "RECYCLED"));
+    assert(!desk_system_folder("/mnt/c", "RECYCLED") && !desk_system_folder("/docs", "dev") && desk_system_folder("/", "TMP") && !desk_system_folder("/", "temp"));
+    folder_view(NULL); unsetenv("CIUKI_PROFILE_SETTINGS"); fs_reset();
+    puts("PASS fx-sshchk round 4 Open/Save As and Browse For Folder follow Folder Options (hidden, protected system files, internal folders, OFN_FORCESHOWHIDDEN, typed hidden names; round 6 Windows rule)");
+}
+
+/* fx-sshchk round 5: the dialogs read Folder Options from the user's
+ * registry (HKCU\...\Explorer\Advanced) through the process's registry
+ * transport; without one, from the values the desktop sent the window
+ * (DESK_SETTING_CHANGED); files.view only before either has them. The fake
+ * transport answers the w32srv records explorer_settings.h sends. */
+#include "../../../sdk/win32/include/w32/server.h"
+void du_setting_note(unsigned section, unsigned flags, unsigned value);
+unsigned du_shell_state_bits(void);   /* fx-sshchk round 7 */
+static int fake_registry_down, fake_key_exists;
+static int fake_hidden = 1, fake_super = 1;   /* -1: the value is absent */
+static unsigned fake_requests;
+static uint32_t fake_registry(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used)
+{
+    fake_requests++;
+    if (fake_registry_down) return 1062;   /* the service is not running */
+    struct w32r_request q; assert(n >= sizeof(q)); memcpy(&q, in, sizeof(q));
+    const char *path = (const char *)in + sizeof(q), *name = path + q.path_bytes;
+    assert(q.version == W32R_VERSION && n == sizeof(q) + q.path_bytes + q.name_bytes + q.data_bytes && cap >= sizeof(struct w32r_reply) + 4);
+    struct w32r_reply r = {.version = W32R_VERSION}; uint32_t value = 0;
+    if (q.op == W32R_OPEN) {
+        assert(q.key == W32R_HKCU && q.access == 0x20019u);   /* KEY_READ: the dialogs never write */
+        if (!strcmp(path, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced") && fake_key_exists) r.key = 77;
+        else r.error = 2;
+    } else if (q.op == W32R_QUERY) {
+        assert(q.key == 77);
+        if (!strcmp(name, "Hidden") && fake_hidden >= 0) value = (uint32_t)fake_hidden;
+        else if (!strcmp(name, "ShowSuperHidden") && fake_super >= 0) value = (uint32_t)fake_super;
+        else r.error = 2;
+        if (!r.error) { r.type = 4; r.data_bytes = 4; }
+    } else if (q.op != W32R_CLOSE) r.error = 1;
+    memcpy(out, &r, sizeof(r)); if (r.data_bytes) memcpy((uint8_t *)out + sizeof(r), &value, 4);
+    *used = (uint32_t)sizeof(r) + r.data_bytes;
+    return 0;
+}
+static int root_lists_internal(void)
+{
+    static const struct du_file_filter all[] = {{"All Files (*.*)", "*.*"}};
+    struct du_file_options root = {.folder = "/", .name = "", .filters = all, .filter_count = 1, .lister = fs_lister};
+    count = 0; assert(!du_file_open(&u, 306, &root)); struct du_widget *list = dlg(ID_LIST);
+    int shown = listed(list, "dev") && listed(list, "mnt");
+    assert(shown == (listed(list, "dev") || listed(list, "mnt")));
+    key(DU_KEY_ESC); return shown;
+}
+static void folder_options_store(void)
+{
+    char cfg[DU_TEXT_MAX + 16]; snprintf(cfg, sizeof(cfg), "%s/desktop.cfg", view_dir);
+    setenv("CIUKI_PROFILE_SETTINGS", cfg, 1);
+    fs_reset(); fs_add("/dev", 1, 0); fs_add("/mnt", 1, 0); fs_add("/Games", 1, 0);
+    folder_view(NULL);
+    /* The registry holds them: Hidden 1 (show) and ShowSuperHidden 1 (protected files shown). */
+    du_registry_exchange = fake_registry; fake_key_exists = 1; fake_hidden = 1; fake_super = 1;
+    fake_requests = 0; assert(root_lists_internal() && fake_requests);
+    /* Round 6, as Windows (SHCONTF_INCLUDESUPERHIDDEN): ShowSuperHidden alone decides for these hidden
+     * system folders, Hidden does not; a stale files.view is not read once the registry answers. */
+    fake_hidden = 2; folder_view("1000"); assert(root_lists_internal());
+    fake_super = 0; assert(!root_lists_internal());
+    fake_hidden = 1; assert(!root_lists_internal());
+    /* Windows 98 hives (no ShowSuperHidden): Hidden 0 ("Do not show hidden or system files") and 2 ("Do not
+     * show hidden files") hide them; Hidden 1 shows hidden and system files, as Windows 98's "Show all files". */
+    fake_hidden = 0; fake_super = -1; assert(!root_lists_internal());
+    fake_hidden = 2; assert(!root_lists_internal());
+    fake_hidden = 1; assert(root_lists_internal());
+    /* An empty key (Wine's SHGetSettings creates it) holds nothing: the next source decides (files.view "1000" here). */
+    fake_hidden = fake_super = -1; folder_view("1000"); assert(root_lists_internal());
+    folder_view(NULL); assert(!root_lists_internal());
+    /* No key at all: the same. */
+    fake_key_exists = 0; folder_view("1000"); assert(root_lists_internal()); fake_key_exists = 1;
+    /* No registry reachable: the values the desktop sent the window decide, then files.view. */
+    fake_registry_down = 1;
+    du_setting_note(1u, 0u, 0x80000000u | 0x01u);            /* current value: show hidden, protected shown */
+    folder_view(NULL); assert(root_lists_internal());
+    du_setting_note(1u, 0u, 0x80000000u | 0x01u | 0x02u);    /* hide protected files */
+    folder_view("1000"); assert(!root_lists_internal());
+    /* Before any value (no KNOWN bit) and without a registry: files.view, as before the migration. */
+    du_setting_note(1u, 0u, 0u); assert(root_lists_internal());
+    du_registry_exchange = NULL; fake_registry_down = 0; assert(root_lists_internal());
+    /* WM_SETTINGCHANGE for native programs: a change counts, the current value a new window gets does not. */
+    unsigned generation = du_setting_generation(DU_SETTING_SHELLSTATE);
+    du_setting_note(1u, 0u, 0x80000000u); assert(du_setting_generation(DU_SETTING_SHELLSTATE) == generation);
+    du_setting_note(1u, 1u, 0x80000000u | 0x01u); assert(du_setting_generation(DU_SETTING_SHELLSTATE) == generation + 1);
+    /* fx-sshchk round 7: each WM_SETTINGCHANGE topic counts on its own; unknown sections are ignored. */
+    unsigned intl = du_setting_generation(DU_SETTING_INTL), spi = du_setting_generation(DU_SETTING_SPI);
+    du_setting_note(DU_SETTING_INTL, 1u, 0u); du_setting_note(DU_SETTING_SPI, 1u, 20u); du_setting_note(DU_SETTING_SPI, 0u, 20u);
+    du_setting_note(8u, 1u, 0u); du_setting_note(0u, 1u, 0u);
+    assert(du_setting_generation(DU_SETTING_INTL) == intl + 1 && du_setting_generation(DU_SETTING_SPI) == spi + 1);
+    assert(du_setting_generation(DU_SETTING_SHELLSTATE) == generation + 1 && !du_setting_generation(8u) && !du_setting_generation(0u));
+    assert(du_shell_state_bits() == (0x80000000u | 0x01u));   /* another topic leaves the Folder Options alone */
+    du_setting_note(1u, 0u, 0u); folder_view(NULL); unsetenv("CIUKI_PROFILE_SETTINGS"); fs_reset();
+    puts("PASS fx-sshchk round 5 dialogs read Folder Options from the registry, else the desktop's values, else files.view; setting generations");
+}
+
 int main(int argc, char **argv)
 {
     out = argc > 1 ? argv[1] : NULL;
@@ -889,6 +1091,7 @@ int main(int argc, char **argv)
     file_dialog(); file_multiple(); create_prompt();
     dialogs(); folder_rename(); picker_actions();
     picker_context_actions();
+    folder_options_dialogs(); folder_options_store();
     puts("PASS G16 common controls and dialogs");
     return 0;
 }

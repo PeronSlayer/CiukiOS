@@ -74,6 +74,10 @@ unsigned cm_comp_loaded(const struct cm_comp *);
  * opaque, no blending), drawn into the private front plane and flushed.
  * 0 or the error. */
 int cm_comp_draw(struct cm_comp *, int32_t x, int32_t y, int32_t w, int32_t h, unsigned alpha);
+/* fx-anim3d round 2: the image at scale one at (x, y), every strip sampled
+ * GL_NEAREST: each pixel is exactly its texel (an opening motion's last
+ * frame, which must equal the window). 0 or the error. */
+int cm_comp_draw_exact(struct cm_comp *, int32_t x, int32_t y);
 /* This machine's textured fill, measured before a motion depends on it:
  * strip 0 of the image (loaded) drawn at scale one as quads tiling the
  * screen box (x, y, w, h), opaque, into the private front plane (never

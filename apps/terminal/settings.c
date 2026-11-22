@@ -636,7 +636,7 @@ int term_console_launch(struct terminal *t, const char *program, const char *arg
     if (who != CONSOLE_SAME) {
         console_refusal(t, who, &c);
         audit(t, "refused console launch %s%s%s: %s", program, argument ? " " : "", argument ? argument : "",   /* l10n-ignore */
-              who == CONSOLE_OTHER ? "another user" : who == CONSOLE_LOCKED ? "console locked" : "nobody logged on");
+              who == CONSOLE_OTHER ? "another user" : who == CONSOLE_LOCKED ? "console locked" : "nobody logged on");   /* l10n-ignore */
         return refusal_error(who);
     }
     struct desk_bridge_request q; struct desk_bridge_reply r; memset(&q, 0, sizeof(q));

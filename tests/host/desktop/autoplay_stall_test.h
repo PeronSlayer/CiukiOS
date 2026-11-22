@@ -220,6 +220,8 @@ static int slow_folder_stat(void *ctx,const char *path,struct fm_meta *meta)
 {
     (void)ctx; if (!strcmp(path,"/RECYCLED/INFO2")) return -ENOENT;   /* G2: the Recycle Bin icon's poll */
     if (!strcmp(path,"/system/settings/files.undo")) return -ENOENT;   /* the Edit > Undo journal poll */
+    /* fx-sshchk rounds 3-5: the folder poll's Folder Options (no registry transport here: files.view) */
+    if (!strcmp(path,"/system/settings/files.view")) return -ENOENT;
     assert(!strcmp(path,DESK_FOLDER)); slow_folder_pause(); *meta=(struct fm_meta){.type=FM_DIR}; return 0;
 }
 static void test_slow_stick_folder(void)

@@ -35,11 +35,13 @@ extern void desk_clip_receive(struct desktop *, int, const struct ciuki_message 
 extern void desk_clip_drop(struct desktop *, int) __attribute__((weak));
 extern int desk_recovery_win(struct desktop *) __attribute__((weak)); /* G14 */
 /* fx-anim3d (anim3d.c): large closes and minimises through the 3D engine. */
-extern int desk_anim3d_prepare(struct desktop *, struct desk_box, struct desk_box, int) __attribute__((weak));
+extern int desk_anim3d_prepare(struct desktop *, struct desk_box, struct desk_box, int, int) __attribute__((weak));
 extern void desk_anim3d_start(struct desktop *) __attribute__((weak));
 extern uint64_t desk_anim3d_budget_px(const struct desktop *) __attribute__((weak));
 extern int desk_anim3d_tick(struct desktop *) __attribute__((weak));
 extern void desk_anim3d_end(struct desktop *) __attribute__((weak));
+extern int desk_anim3d_opening(const struct desktop *) __attribute__((weak));   /* round 2 */
+extern int desk_anim3d_final(struct desktop *) __attribute__((weak));
 /* Only the authenticated WordPad launch may transfer an object stage.
  * Match this desktop's inherited temporary directory and mkstemp's complete
  * generated basename; a caller cannot request deletion of an arbitrary path. */
@@ -105,6 +107,7 @@ static void text_caret(struct desktop *d,int i,const struct desk_packet *p)
     c->text_caret=clipped;c->text_caret_stamp=++d->acc.tracking_serial;
 }
 static uint64_t client_clock(struct desktop *);
+static void shell_state_send(struct desktop *, int, int, int);   /* fx-sshchk round 5, round 6 native_only */
 static int netsurf_wallpaper_request(const struct desk_client *c, const struct desk_packet *p)
 {
     static const char prefix[] = "--set-wallpaper=";
@@ -155,6 +158,17 @@ static void contrast_state(struct desktop *d,int i)
     desk_put32(m.data+20,scheme>=0 ? (unsigned)scheme : 0);
     desk_queue(d,i,&m);
 }
+/* fx-sshchk round 8: the session's SetSysColors overlay to one v3 connection
+ * (DESK_SYSCOLORS, protocol.h): set mask, clear mask 0, the 29 COLORREFs. */
+static void syscolors_state(struct desktop *d,int i)
+{
+    struct ciuki_message m;
+    desk_v3_message(&m,DESK_SYSCOLORS,DESK_SYSCOLORS_BYTES,0,0,0);
+    desk_put32(m.data+16,d->syscolor_mask); desk_put32(m.data+20,0);
+    for(unsigned k=0;k<DESK_SYSCOLORS_COUNT;k++)
+        desk_put32(m.data+24+4*k,(d->syscolor_mask&(1u<<k)) ? d->syscolor[k] : 0);
+    desk_queue(d,i,&m);
+}
 void desk_theme_changed(struct desktop *d)
 {
     desk_render_release(d); d->sh.background_valid=0;
@@ -163,8 +177,12 @@ void desk_theme_changed(struct desktop *d)
      * clients. The state is carried directly; saving desktop.cfg is deferred. */
     if(d->shell) for(int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
-        if(c->hello && c->version==DESK_V3_VERSION && c->channel>=0 && !c->v3_peer) contrast_state(d,i);
+        if(c->hello && c->version==DESK_V3_VERSION && c->channel>=0 && !c->v3_peer) {
+            contrast_state(d,i);
+            if(d->syscolor_mask || d->syscolor_announce) syscolors_state(d,i);   /* fx-sshchk round 8 */
+        }
     }
+    d->syscolor_announce=0;
 }
 int desk_free_slots(const struct desktop *d)
 {
@@ -1329,6 +1347,13 @@ static void animation_at(const struct desktop *d, uint64_t age, struct desk_box 
      * staged before it shows: smoothstep starts with thin rings (and is still
      * one step in at the first refresh); everything else decelerates into place. */
     int64_t e=animation_closing(d->animation.kind) || (s->slide && d->animation.sheet_out) ? desk_animation_ease(t) : animation_ease_out(t);
+    /* fx-anim3d round 2 (lead decision 7): an open, restore or maximise of a
+     * maximised window through the 3D engine is the close reversed: the same
+     * smoothstep, the fade-in over the first half (the close's fade-out
+     * mirrored: the CPU blends the image while it is at most a third of its
+     * area), the 3D engine for the opaque rest. */
+    int gpu_open=!s->slide && desk_anim3d_opening && desk_anim3d_opening(d);
+    if (gpu_open) e=desk_animation_ease(t);
     int64_t lo=d->animation.e_lo, hi=d->animation.e_hi;
     int64_t at=lo+(hi-lo)*e/4096;
     int a=256;
@@ -1345,6 +1370,14 @@ static void animation_at(const struct desktop *d, uint64_t age, struct desk_box 
     *box=animation_lerp(d->animation.from,d->animation.to,at);
     if (animation_closing(d->animation.kind)) {
         if (t>DESK_SPRITE_FADE_OUT) a=256-(int)(desk_animation_ease((t-DESK_SPRITE_FADE_OUT)*4096/(4096-DESK_SPRITE_FADE_OUT))*256/4096);
+    } else if (gpu_open) {
+        if ((d->animation.kind==DESK_ANIM_OPEN || (d->animation.kind==DESK_ANIM_RESTORE && d->animation.from_button)) &&
+            t<4096-DESK_SPRITE_FADE_OUT)
+            a=(int)(desk_animation_ease(t*4096/(4096-DESK_SPRITE_FADE_OUT))*256/4096);
+        /* At its start the image is not drawn: a maximise (opaque throughout)
+         * waits there for its strips while the screen keeps the window as it
+         * was (the hold's frozen image), never a CPU frame of the image. */
+        if (t<=0) a=0;
     } else if (d->animation.kind==DESK_ANIM_OPEN || (d->animation.kind==DESK_ANIM_RESTORE && d->animation.from_button)) {
         if (t<DESK_SPRITE_FADE_IN) a=(int)(desk_animation_ease(t*4096/DESK_SPRITE_FADE_IN)*256/4096);
     }
@@ -1448,6 +1481,7 @@ static int animation_cap(struct desktop *d)
 static int animation_start_held(struct desktop *d, struct desk_box from, struct desk_box to, int kind,
                                 struct desk_box hold, int at_end, int need_hold, int index, struct desk_box image)
 {
+    uint64_t click=d->time_ns ? d->time_ns() : d->now_ns;   /* fx-anim3d round 2: the record's start_us */
     if (d->animation.active) desk_sprite_damage_clear(d);
     if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d: a replaced motion's device goes back */
     /* fx-deskopen round 2 (interaction golden minimize-outline): a hold
@@ -1466,7 +1500,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0 || from.h<=0 || to.h<=0 || !desk_animations_enabled(d)) return 0;
     if (index<0 || index>=DESK_CLIENTS || !d->clients[index].window) return 0;
     if (stale && need_hold) return 0;
-    int held=0;
+    int held=0, gpu=0;
     if (hold.w>0 && hold.h>0 && !stale) {
         /* What the commit of an at-end hold presents: the window for a restore
          * out of the taskbar button (its hold covers the path, partial commit),
@@ -1477,8 +1511,11 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         /* fx-anim3d: a close or minimise too large for the CPU path's image
          * may move through the 3D engine; its hold then keeps no off-screen
          * rows (they become the 3D heap). */
-        if (!at_end && kind!=DESK_ANIM_SHEET && desk_anim3d_prepare)
-            (void)desk_anim3d_prepare(d,hold,image.w>0 ? image : d->clients[index].frame,kind);
+        /* fx-anim3d round 2 (lead decision 7): and an open, restore or maximise
+         * of a maximised window (its image: the window at its frame). */
+        int opening=kind==DESK_ANIM_OPEN || kind==DESK_ANIM_RESTORE || kind==DESK_ANIM_MAXIMISE;
+        if ((!at_end || opening) && kind!=DESK_ANIM_SHEET && desk_anim3d_prepare)
+            gpu=desk_anim3d_prepare(d,hold,at_end ? d->clients[index].frame : image.w>0 ? image : d->clients[index].frame,kind,index);
         held=at_end ? desk_hold_begin_rows(d,hold,commit) : desk_hold_begin_sprite(d,hold);
         if (!held && desk_anim3d_end) desk_anim3d_end(d);
     }
@@ -1487,7 +1524,18 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     /* Without its hold (an interrupted hold over the box: the screen there
      * still shows that hold's frozen image, not this window) the image is the
      * window drawn alone. */
-    int taken=image.w>0 && (held || !stale) ? desk_sprite_take_screen(d,image) : desk_sprite_take(d,index,0);
+    /* fx-anim3d round 2: an opening motion the 3D engine carries moves the
+     * window drawn alone at its frame (a maximise too, not the old window
+     * enlarged): its last frame is then exactly the window. */
+    int gpu_open=gpu && at_end && held;
+    int taken=gpu_open ? desk_sprite_take(d,index,0) :
+        image.w>0 && (held || !stale) ? desk_sprite_take_screen(d,image) : desk_sprite_take(d,index,0);
+    if (taken && gpu_open && !(desk_hold_gpu_cover(d,index,d->clients[index].frame))) {
+        /* No part of the frame to take from the image (too many windows over
+         * it): the paths of before, with the image of before. */
+        if (desk_anim3d_end) desk_anim3d_end(d);
+        if (image.w>0) taken=desk_sprite_take_screen(d,image);
+    }
     if (!taken) {
         if (desk_anim3d_end) desk_anim3d_end(d);   /* fx-anim3d: the device prepare opened goes back */
         if (held) desk_hold_commit(d);
@@ -1517,6 +1565,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     d->animation.from=from; d->animation.to=to; d->animation.duration=DESK_ANIM_NS; d->animation.kind=kind;
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
+    d->animation.stats.click_ns=click;
     d->animation.stats.held=d->animation.hold.active; d->animation.stats.duration_ns=d->animation.duration;
     d->animation.stats.ring_rows=(unsigned)desk_hold_ring(d);   /* fx-animfluid round 4 */
     if (desk_anim3d_start) desk_anim3d_start(d);   /* fx-anim3d: binds the image, records the 3D path's state */
@@ -1735,6 +1784,9 @@ void desk_animation_tick(struct desktop *d)
         age=d->animation.duration-1;
     }
     else if (age>=d->animation.duration) {
+        /* fx-anim3d round 2: an opening motion the 3D engine carries first gets
+         * its last frame, the whole window image drawn exact at its frame. */
+        if (desk_anim3d_final && desk_anim3d_final(d)) return;
         /* The image goes with this frame; an open's held window appears in it
          * (compositor.c hold_frame commits a hold whose motion ended). */
         desk_sprite_damage_clear(d);
@@ -2392,6 +2444,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->step_width = p.step_width; c->step_height = p.step_height;
         if (!++d->next_window_id) ++d->next_window_id;
         c->window_id = d->next_window_id;
+        if (d->shell_state&DESK_SHELLSTATE_KNOWN) shell_state_send(d,i,0,0);   /* fx-sshchk round 5: the current Folder Options */
         c->task_order=++d->next_task_order;
         memcpy(c->title, p.title, sizeof(c->title));
         c->frame = desk_frame(s.width, s.height, 0, DESK_TOPBAR);
@@ -2883,9 +2936,11 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         /* G3: Task Manager may open the Shut Down dialog (its File > Shut Down). */
         int taskman_power = c->taskman && p.request == DESK_SETTINGS_OPEN_POWER;
         /* fx-explorer: Files' Folder Options set the desktop icons' click style. */
-        int files_click = c->program == DESK_APP_FILES && p.request == DESK_SETTINGS_FOLDER_CLICK;
+        int files_click = c->program == DESK_APP_FILES && (p.request == DESK_SETTINGS_FOLDER_CLICK ||
+                                                          p.request == DESK_SETTINGS_SHELLSTATE);   /* fx-sshchk round 5 */
         int32_t result = (c->program != DESK_APP_CONTROL && !taskman_power && !files_click) || !d->shell ? -EPERM : desk_session_busy(d) ? -EBUSY : 0;
         if (!result && p.request == DESK_SETTINGS_FOLDER_CLICK) result = desk_shell_folder_click(d, (int)p.values[0]);
+        if (!result && p.request == DESK_SETTINGS_SHELLSTATE) desk_setting_changed(d, DESK_SETTING_SHELLSTATE);
         if (!result && p.request == DESK_SETTINGS_OPEN_POWER && desk_internal_open(d,DESK_INTERNAL_SHUTDOWN)<0) result=-ENOMEM;
         if (!result && p.request==DESK_SETTINGS_SAVER_PREVIEW) result=desk_saver_start(d,p.values[0]);
         if (!result && p.request==DESK_SETTINGS_PASSWORD_SET) result=desk_session_password_set(d);   /* sec-user-04 */
@@ -6144,6 +6199,113 @@ void desk_preferences_changed(struct desktop *d)
     for(int i=0;i<DESK_CLIENTS;i++)if(d->clients[i].hello && (d->clients[i].version==DESK_V3_VERSION ?
         !d->clients[i].v3_peer : d->clients[i].window)) input_state(d,i,0);
 }
+/* fx-sshchk round 5: WM_SETTINGCHANGE. A shared setting changed (Files'
+ * Folder Options wrote HKCU\...\Explorer\Advanced): the desktop applies it
+ * to its own views (the desktop icons re-read their Folder Options at the
+ * next poll) and tells every program, native windows (libdeskui
+ * du_setting_generation) and Win32 processes (USER32 posts WM_SETTINGCHANGE
+ * "ShellState" to its top-level windows), as Windows broadcasts the message
+ * to all top-level windows (learn.microsoft.com/windows/win32/winmsg/
+ * wm-settingchange; ReactOS SHGetSetSettings sends it after the write). */
+/* One SETTING_CHANGED(SHELLSTATE) to client k (-1: every program). notify:
+ * a change, also to Win32 processes (USER32 posts WM_SETTINGCHANGE) unless
+ * native_only; otherwise the current value for native windows only.
+ * fx-sshchk round 6: native_only when a Win32 program broadcast the
+ * change itself (its USER32 already sent WM_SETTINGCHANGE to every Win32
+ * top-level window, HWND_BROADCAST), so no Win32 window hears it twice. */
+static void shell_state_send(struct desktop *d, int target, int notify, int native_only)
+{
+    for (int k=target<0 ? 0 : target;k<(target<0 ? DESK_CLIENTS : target+1);k++) {
+        struct desk_client *c=&d->clients[k];
+        struct ciuki_message event;
+        if (!c->hello || c->channel<0) continue;
+        if (c->version==DESK_V3_VERSION) {
+            if (c->v3_peer || !notify || native_only) continue;
+            desk_v3_message(&event,DESK_SETTING_CHANGED,12,0,0,0);
+            desk_put32(event.data+16,DESK_SETTING_SHELLSTATE); desk_put32(event.data+20,DESK_SETTING_NOTIFY);
+            desk_put32(event.data+24,d->shell_state);
+        } else {
+            /* libdeskui windows (resize minor); owned dialogs share their owner's process */
+            if (c->version!=DESK_SHELL_VERSION || c->minor!=DESK_RESIZE_MINOR || !c->window || c->owned_sub) continue;
+            desk_message(&event,DESK_SETTING_CHANGED,16);
+            desk_put32(event.data+4,DESK_SETTING_SHELLSTATE); desk_put32(event.data+8,notify ? DESK_SETTING_NOTIFY : 0u);
+            desk_put32(event.data+12,d->shell_state);
+        }
+        desk_queue(d,k,&event);
+    }
+}
+/* announce: DESK_ANNOUNCE_ALL from a native writer (Files' Folder Options),
+ * DESK_ANNOUNCE_NATIVE from a Win32 program's broadcast (USER32 forwarded
+ * its WM_SETTINGCHANGE, fx-sshchk round 6); both pending: every program. */
+#define DESK_ANNOUNCE_ALL 1
+#define DESK_ANNOUNCE_NATIVE 2
+/* fx-sshchk round 7: SETTING_CHANGED(section, NOTIFY, value) for the other
+ * WM_SETTINGCHANGE topics: to every native window, and to every Win32
+ * process (USER32 sends the topic to its top-level windows) unless
+ * native_only, when a Win32 program broadcast it itself. */
+void desk_setting_announce(struct desktop *d, unsigned section, uint32_t value, int native_only)
+{
+    if (section<=DESK_SETTING_SHELLSTATE || section>DESK_SETTING_LAST || !desk_setting_value_valid(section,value)) return;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        struct desk_client *c=&d->clients[k];
+        struct ciuki_message event;
+        if (!c->hello || c->channel<0) continue;
+        if (c->version==DESK_V3_VERSION) {
+            if (c->v3_peer || native_only) continue;
+            desk_v3_message(&event,DESK_SETTING_CHANGED,12,0,0,0);
+            desk_put32(event.data+16,section); desk_put32(event.data+20,DESK_SETTING_NOTIFY); desk_put32(event.data+24,value);
+        } else {
+            if (c->version!=DESK_SHELL_VERSION || c->minor!=DESK_RESIZE_MINOR || !c->window || c->owned_sub) continue;
+            desk_message(&event,DESK_SETTING_CHANGED,16);
+            desk_put32(event.data+4,section); desk_put32(event.data+8,DESK_SETTING_NOTIFY); desk_put32(event.data+12,value);
+        }
+        desk_queue(d,k,&event);
+    }
+}
+/* The SystemParametersInfo actions whose values live in the appearance
+ * record the desktop keeps in desktop.cfg (USER32 u32_appearance_commit
+ * writes it): non-client, icon and minimized metrics, the icon title font,
+ * the border, the icon spacing and wrap, drag full windows, high contrast,
+ * the animation, font smoothing and menu animation settings. */
+static int spi_appearance(uint32_t action)
+{
+    switch (action) {
+    case 6: case 13: case 24: case 26: case 34: case 37: case 42: case 44: case 46:
+    case 67: case 73: case 75: case 0x1003: return 1;
+    default: return 0;
+    }
+}
+static void setting_changed(struct desktop *d, unsigned section, uint32_t value, int announce)
+{
+    if (section!=DESK_SETTING_SHELLSTATE) {
+        /* fx-sshchk round 7: a Win32 program's broadcast. The desktop re-reads what it keeps for the topic
+         * (the appearance a program's SystemParametersInfo or Display applet wrote to desktop.cfg: the
+         * theme poll, at once) and repaints the clock for "intl" (its resident regional formats are the
+         * store, which SetLocaleInfo changes through DESK_REGIONAL); the native windows hear the topic. */
+        if (section==DESK_SETTING_METRICS || section==DESK_SETTING_COLORS || (section==DESK_SETTING_SPI && spi_appearance(value)))
+            d->theme_reread=1;
+        if (section==DESK_SETTING_INTL) desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+        desk_setting_announce(d,section,value,announce==DESK_ANNOUNCE_NATIVE);
+        return;
+    }
+    d->shell_state_announce|=announce;
+    if (!desk_folder_view_changed(d)) {   /* no folder poll to re-read them */
+        int pending=d->shell_state_announce; d->shell_state_announce=0;
+        shell_state_send(d,-1,1,!(pending&DESK_ANNOUNCE_ALL));
+    }
+}
+void desk_setting_changed(struct desktop *d, unsigned section) { setting_changed(d,section,0,DESK_ANNOUNCE_ALL); }
+/* The folder poll read the Folder Options (values | DESK_SHELLSTATE_KNOWN):
+ * the first reading goes to the open native windows; a later different one
+ * is a change, announced to every program. */
+void desk_shell_state_read(struct desktop *d, uint32_t values)
+{
+    uint32_t old=d->shell_state; int announce=d->shell_state_announce;
+    d->shell_state=values; d->shell_state_announce=0;
+    if (values==old) return;
+    if (old&DESK_SHELLSTATE_KNOWN || announce) shell_state_send(d,-1,1,announce==DESK_ANNOUNCE_NATIVE);
+    else shell_state_send(d,-1,0,0);
+}
 /* fx-gap61 w32r3: a Win32 program's SetLocaleInfo (DESK_REGIONAL). The value is checked, applied to the
  * resident settings and saved by the desktop that owns the profile's desktop.cfg, so no later save reverts
  * it; every v3 connection then hears DESK_REGIONAL_CHANGED (WM_SETTINGCHANGE "intl" in USER32). */
@@ -6166,6 +6328,31 @@ static int regional_setting(struct desktop *d, const struct desk_packet *p)
         desk_put32(event.data+16,p->index);
         desk_queue(d,k,&event);
     }
+    desk_setting_announce(d,DESK_SETTING_INTL,0,1);   /* fx-sshchk round 7: the native windows hear "intl" too */
+    return 0;
+}
+/* fx-sshchk round 8: a Win32 program's SetSysColors (DESK_SYSCOLORS). Windows applies it to the whole
+ * session and sends WM_SYSCOLORCHANGE to all windows, without saving it (Microsoft Learn, SetSysColors;
+ * Wine 10.0 NtUserSetSysColors writes the volatile key): the desktop keeps the overlay in memory only
+ * (desk_preferences_persistent never sees it), draws with it, tells the native windows (COLORS, as for a
+ * broadcast WM_SYSCOLORCHANGE) and sends it to every v3 connection (desk_theme_changed), whose USER32
+ * notifies its top-level windows. */
+static int syscolors_set(struct desktop *d, const struct desk_packet *p)
+{
+    if(!d->shell || d->sh.gate || d->power.state) return -EPERM;
+    desk_syscolors_check(d);   /* a durable change since the last call ends the old overlay first */
+    uint32_t mask=(d->syscolor_mask|p->flags)&~p->index;
+    for(unsigned k=0;k<DESK_SYSCOLORS_COUNT;k++) {
+        if(p->flags&(1u<<k)) d->syscolor[k]=p->input_settings[k];
+        else if(!(mask&(1u<<k))) d->syscolor[k]=0;
+    }
+    if(!d->syscolor_mask) desk_syscolors_base(d,&d->syscolor_base);   /* the durable state the overlay is made on */
+    d->syscolor_mask=mask; d->syscolor_announce=1;
+    if (desk_theme_use(cfg_effective_theme(&d->sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);
+    desk_appearance_use(d);
+    desk_theme_changed(d);   /* repaint; the overlay to every Win32 process */
+    d->sh.wall_valid=0;      /* COLOR_DESKTOP */
+    desk_setting_announce(d,DESK_SETTING_COLORS,0,1);
     return 0;
 }
 /* fx-gap61 w32r4: RegisterHotKey/UnregisterHotKey of a Win32 program (DESK_HOTKEY, protocol.h), after
@@ -6386,7 +6573,9 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             struct ciuki_message ready; desk_v3_message(&ready,DESK_V3_SHELL_READY,0,0,0,0);
             desk_queue(d,peer,&ready);
         }
-        contrast_state(d,peer); return 0;
+        contrast_state(d,peer);
+        if(d->syscolor_mask) syscolors_state(d,peer);   /* fx-sshchk round 8: the session's colours */
+        return 0;
     }
     if (!id && !generation && p.opcode==DESK_ACCESS_SUBSCRIBE) {
         anchor->access_events=p.flags;
@@ -6413,6 +6602,24 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     if(p.opcode==DESK_REGIONAL && !id && !generation) {
         int error=regional_setting(d,&p);
+        if(p.request)v3_reply(d,peer,&p,error);
+        return error;
+    }
+    if(p.opcode==DESK_SYSCOLORS && !id && !generation) {   /* fx-sshchk round 8: SetSysColors */
+        int error=syscolors_set(d,&p);
+        if(p.request)v3_reply(d,peer,&p,error);
+        return error;
+    }
+    if(p.opcode==DESK_SETTING_CHANGED && !id && !generation) {
+        /* fx-sshchk round 6: a Win32 program broadcast WM_SETTINGCHANGE for
+         * the Explorer settings (HWND_BROADCAST, lParam "ShellState"; USER32
+         * forwards it): the desktop re-reads the store as for Files' request
+         * and tells the native windows, which are not Win32 top-level
+         * windows (Microsoft: HWND_BROADCAST reaches "all top-level windows
+         * in the system"). Any Win32 program may ask, as any may broadcast;
+         * the reading is the user's own registry, never the request. */
+        int error=!d->shell ? -EPERM : desk_session_busy(d) ? -EBUSY : 0;
+        if(!error) setting_changed(d,p.index,p.values[0],DESK_ANNOUNCE_NATIVE);   /* round 7: every topic */
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
     }

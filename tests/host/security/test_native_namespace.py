@@ -52,6 +52,7 @@ class NativeNamespaceTests(unittest.TestCase):
         print(result.stdout, end='')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('L3 native namespace: production native/Win32/legacy resolvers', result.stdout)
+        self.assertIn('L3 Win32 listing of C:\\: no dev, mnt or tmp; the Recycle Bin folder with its hidden+system attributes PASS', result.stdout)
 
 
 if __name__ == '__main__':

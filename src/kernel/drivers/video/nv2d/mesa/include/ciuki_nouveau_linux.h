@@ -8,8 +8,10 @@
  * (third_party/linux-nouveau-3.3/include). Semantics follow Linux v3.3; each
  * difference is stated next to the item and in docs/validation/fx-mesanv.md.
  *
- * Execution model: one port operation runs at a time on the display worker
- * (or a host test), so spinlocks, mutexes and RCU are bookkeeping only.
+ * Execution model: one port operation runs at a time under the render3d
+ * service reservation (the display worker's poll, or since fx-q3cpu round 4
+ * a CONTROL in the calling thread; or a host test), so spinlocks, mutexes
+ * and RCU are bookkeeping only.
  * Interrupts are not wired: the port reads NV03_PMC_INTR_0 and calls the
  * original nouveau_irq_handler at every wait point (schedule, delays, wait
  * queues, timer polls) and after every ioctl. Register, VRAM and page access

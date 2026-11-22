@@ -117,6 +117,12 @@ int ciuki_agp_drm_free(uint32_t handle) __attribute__((weak));
  * savage_drv.c savage_driver_load -> pci_set_master on the requester
  * (fx-savageagp: the upstream-bridge part was missing). */
 int ciuki_agp_set_master(void) __attribute__((weak));
+/* fx-q3cpu round 6: the same driver load for a requester without AGP (the
+ * agp=0 boot, or a bring-up that failed): pci_enable_device (upstream
+ * bridges first) and pci_set_master on the given function, enumerating the
+ * PCI functions if no bring-up did; no chipset probe, GATT or aperture.
+ * Record: [pci] master device= command= bridge= bridge_command= agp=. */
+int ciuki_agp_pci_master(const struct ciuki_agp_pci *requester) __attribute__((weak));
 /* fx-savageagp: 0 when the handle's pages may be fetched by the device now:
  * bound in the GATT, pinned, and no CPU write since the last cache
  * write-back; -ENODEV/-EINVAL/-EIO otherwise. Called before every command

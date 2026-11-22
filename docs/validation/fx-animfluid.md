@@ -269,3 +269,69 @@ off-screen rows (`DESKACCEL_ONLY=animhw`, `DESKACCEL_WC=1`, the default).
   `build/codex/animfluid-r4-lane-notes.md`, summary in the report.
 - Item 6 (account-picture cache): not built, confirmed.
 - Item 8: suites and the trial checks in `build/codex/animfluid-report.md`.
+
+## 9. Round 5 (lead decisions 2026-11-22 02:44)
+
+Design: `docs/design/window-animations.md` section 15. Every figure below is from host models; the trial
+machine's checks are in `build/codex/animfluid-report.md`.
+
+### 9.1 The reveal (decision 1, first half)
+
+Before (trial boots 57 and 59, round-2 code, private netlogs read in place): `[desktop] reveal frames=3
+ms=249|257 frame_max_us=137000 interval_max_us=144000|147000 refused=0`; `[security] console restored
+ms=138`. Cause (15.1): no frame was composed while concealed (the refusal comes at the pointer sync, before
+the composition, `refused=0`), so the first strip was the desktop's first composition, with its
+whole-screen background cache, render and glyph caches and first-touched pages; the refresh was timed
+inside the reveal (`[display] refresh ... source=retrace` between the records); `desk_accel_reset`'s damage
+could escape the strip cut; the time-based clock then ended the reveal at its third frame. After an unlock
+the reveal never armed.
+
+After (T23 model, `deskaccel_test.c` `reveal_hw`): 10 refused frames compose 786,432 pixels under LOGON's
+screen (74.7 ms modelled); 13 strips over 202 ms, the largest 11.53 ms, nothing composed after the
+activation, the final scanout equal to the software scene. `deskopen_test.c` `reveal_concealed`: the
+same through the production refusal path and `desk_input` RESYNC, for a logon, an unlock and animations off.
+
+### 9.2 Window opens (decision 1, second half)
+
+- Model corrected first: RAM copies are counted as bytes read plus written (8 a pixel) at all five sites
+  that counted 4 (`DESK_COPY_BYTES_PX`).
+- Corrected model, round-4 code: one gated row over a refresh, the 656x477 restore's commit (17,220 us),
+  because a partial hold copied its whole box into the RAM frame. Round 5 copies only what the commit
+  presents: 16,114 us. Table in design 15.3.
+- Maximise commit (the gated 400x300 maximise of the `deskmotion` profile failed `test_deskaccel` at
+  16.77 ms with the corrected copies; the `t23hw` 800x600 row 16.75 ms): the hold now takes the largest
+  number of off-screen rows that fits (512 instead of 498), 16.34 / 16.32 ms. `DESKACCEL_ONLY=animhw`:
+  `missed=0`, every row at or under 16,320 us (`build/codex/r5-logs/animhw-after-vramfit.log`).
+- Boot 57's commits (75-111 ms after `extend_ms` 198-248) are round 2's remainder composed and uploaded
+  at about 255 ns a pixel in one frame (290,000-435,000 pixels); in the corrected model the motion's
+  frames stage 624-816 pixels each and the extension 85,000-131,000 a refresh.
+- `DESK_ANIM_EXTEND_NS` stays 250 ms: corrected-model extensions 16-133 ms, a maximised box about 135 ms;
+  rationale in design 15.3.
+
+### 9.3 Decisions 3 and 4
+
+- First-frame records (`[desktop] first-frame`, `first-show image=1`) end at the open motion's first frame
+  (`deskopen_test.c` launched-window and launch-zoom cases still pass).
+- AutoPlay: the 5 s launch-feedback hold is gone (`autoplay.c` `input_owner`); `autoplay_test.c`
+  `test_session_launch_feedback`: the prompt opens while a program is still starting, a shell dialog still
+  holds it (`held=shell-window`).
+- Per-page Control Panel loads: not done (decision: only if the machine still shows a slow step; no trial
+  record of `[control] startup-detail` exists yet).
+- `reg_hold`/`reg_release`: `firstboot_games.c` (four values a game) and `welcome_main.c` (three values);
+  kept in `<ciuki/registry.h>`, documented in the registry contract and `sdk/README.md`.
+- `vmm_replace_framebuffer_extent` removed (`vmm.c`, `mm.h`), `replace_mmio` back to its round-3 form.
+
+### 9.4 Suites (2026-11-22, 04:45-05:25)
+
+Host suites ran one at a time (`build/codex/r5-logs/suites.sh`). All exit 0: `test_deskopen`, `test_area_selftest`,
+`test_autoplay`, `test_firstboot`, `test_deskurgent`, `test_logon`, `test_desktop`, `test_v3`, `test_t23_cpu_model`,
+`test_accel`, `test_occlusion`, `test_deskstall2`, `test_interaction`, `test_registry`, `test_deskaccel`,
+`test_window_model`. The exception is `test_logon_frames.test_i686`, which needs the prepared SDK and `libdeskui.a` in
+the worktree; its desktop sources compile with the main checkout's `ciuki-cc`.
+
+Changes this needed:
+- `deskurgent-audit-goldens.json`: `copy_bytes` of four rows, the model correction of 9.2. The window moves doubled;
+  `window_open_close_animation` went from 15,937,708 to 17,932,796.
+- `hang_close_test.h` and `shell_launch_test.c`: fx-q3stab's End Task driver test guarded out of the
+  `DESK_FOOTPRINT_TEST` build, whose missing `areatest_shots_test.h` helpers broke `test_deskstall2`'s compile.
+

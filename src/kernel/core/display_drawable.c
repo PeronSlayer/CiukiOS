@@ -244,7 +244,7 @@ void display_drawable_repaint(void *service)
     kmutex_unlock(&lock);
 }
 /* fx-anim3d: the desktop's own animation client (docs/design/window-
- * animations.md section 15). A DRI1 X server owns the front buffer and the
+ * animations.md section 16). A DRI1 X server owns the front buffer and the
  * cliprects; a compositor on Linux opens the DRM device itself. Here the
  * supervisor desktop, while its display grant is presentable (no lease, DOS
  * full screen, session hand-off or concealment), may open one screen-sized
@@ -286,8 +286,10 @@ int display_desktop_drm_control(void *service, uint32_t pid, struct ciuki_w32_re
         kmutex_unlock(&lock);
         if (e) return e;
         /* Neither a lease presentation nor a window's swap is the desktop's.
-         * Nor a READ: its heap is not zero-filled at OPEN (savage3d_owner.c
-         * mesa_open), so it may never read what a previous client left. */
+         * Nor a READ: the desktop only presents what it drew (fx-anim3d round
+         * 2: its heap is zero-filled like every client's, the planes at OPEN
+         * and the texture heap at first use, savage3d_owner.c mesa_open and
+         * lazy_use; the refusal keeps its request set minimal). */
         if (present_kind || r->kind==CIUKI_DRM_READ) return -EACCES;
         return dispatch(service,pid,r,data,bytes,&f);
     }

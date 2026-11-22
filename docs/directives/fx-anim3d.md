@@ -23,3 +23,26 @@ compositor: add the 3D path behind the compositor's backend interface, coordinat
 4. Host tests with the real Mesa savage replay (the WGL/Q3 replay infrastructure) for the animation draw stream,
    suites green (desktop, window model, deskaccel, render3d cases touched, mesa savage), docs (window-animations.md
    §13.4 → implemented, docs/validation/fx-anim3d.md), report build/codex/fx-anim3d-report.md with the trial checks.
+
+## Lead decisions on round 1 (2026-11-22 08:33) — round 2
+
+Round 1 committed on wt/anim3d (fab2e90c5).
+0. FIRST: the lead has started `git merge wt/beta-img53L` (the integration, with fx-q3cpu rounds 3-7, fx-sshchk,
+   fx-suitereds, fx-redswin32, fx-animfluid round 5 and others) in this worktree; five files are in conflict:
+   src/kernel/include/ciuki/abi.h, tests/host/abi_layout_test.c, docs/developer-api.md (generated: regenerate it with
+   scripts/gen_api_reference.py after abi.h), docs/design/window-animations.md, tests/host/desktop/deskaccel_test.c.
+   Keep every record and constant of both sides; if a value of yours collides with one the integration added since
+   (DRM kinds such as CONTROL_REF 10 and its 16/28-byte records, tokens, opcodes), move yours to the next free value
+   and say so; one field per line in abi.h with its abi_layout rows; run the ABI section. Do not commit (the lead
+   commits the merge).
+1. Write-combined texture uploads: yes, as Linux maps them (AGP aperture / VRAM WC through the Savage 3D owner, under
+   the display-owner model), with host tests; target: a maximised window starts moving within ~30 ms of the click.
+2. 800x600 windows take the 3D path (full size) once the WC upload keeps the start short; keep the round-4 path only
+   when the measured upload would delay the start beyond one or two frames (calibrated per machine).
+3. Fade blended by the CPU: accepted while it fits the budget.
+4. Keep the kernel's "no stale bytes" rule: zero-fill the desktop client's heap like every other client (measure the
+   cost; if it matters, zero lazily at allocation as Linux's TTM does), no exception.
+5. Measure the desktop's size and build time with static Mesa (Savage only) and report them.
+6. Calibration once a session: accepted.
+7. Opening kinds of maximised windows (open, restore, maximise) take the 3D path too, the same motion reversed.
+8. Suites green, report with the trial checks.

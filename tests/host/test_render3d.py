@@ -256,7 +256,15 @@ class RenderTests(unittest.TestCase):
         # call); 74 with agp=1 and present_overlap=1 (AGP heap); 75 with agp=1
         # and no bridge. fx-savageagp: 76 with an AGP attempt an earlier boot
         # left (fallback to agp=0, display3d.cfg rewritten).
-        for variant in range(1,77):
+        # fx-q3cpu round 6: 77 agp=0 with the shadow status page (driver
+        # load, durable shadow attempt), 78 a shadow attempt an earlier boot
+        # left (shadow=0 written), 79 shadow=0, 80 both fallbacks at once,
+        # 81 an attempt left earlier in the same boot with the page on.
+        # fx-q3cpu round 7: 82 both fallbacks after a DISPLAY3D change made
+        # earlier in the boot (display3d.cfg read back, only their keys).
+        # fx-anim3d round 2: 83 the desktop's animation client (lazy texture
+        # heap zeroing, write-combined uploads at 1024x768x32).
+        for variant in range(1,84):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
@@ -446,6 +454,14 @@ class RenderTests(unittest.TestCase):
             # its recipe's Linux include paths (drivers/agp/build.py);
             # tests/host/test_agpgart.py test_kernel_objects compiles it so.
             if rel.startswith('src/kernel/drivers/agp/'): continue
+            # fx-q3cpu round 5: the Linux DRM ports of these directories build
+            # only with their recipe's flags and include paths (their build.py,
+            # run by scripts/build_kernel.py); test_mesa_radeon.py
+            # kernel_objects and test_nouveau_port.py kernel_object compile
+            # the radeon2d and nv2d ones so, test_mesa_tdfx.py and
+            # test_mesa_mach64.py the others.
+            if rel.startswith(tuple('src/kernel/drivers/video/'+d for d in
+                                    ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/'))): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
                             '-c',str(ROOT/rel),'-o',str(obj)],check=True)

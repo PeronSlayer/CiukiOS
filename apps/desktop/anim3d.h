@@ -1,5 +1,5 @@
 /* fx-anim3d: large window animations through the 3D engine
- * (docs/design/window-animations.md section 15).
+ * (docs/design/window-animations.md section 16).
  *
  * A close or minimise whose window is larger than what the CPU image path
  * can draw within a refresh (desk_sprite_budget_px: a maximised 1024x736
@@ -52,6 +52,9 @@ struct desk_gpu_backend {
     int (*probe)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
     /* The image scaled into the box, opaque, then that box to the screen. */
     int (*draw)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
+    /* Round 2: the image at scale one (w, h its size) with nearest sampling,
+     * exactly its pixels (an opening motion's last frame), then like draw. */
+    int (*draw_exact)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
     int (*present)(void *ctx, int32_t x1, int32_t y1, int32_t x2, int32_t y2);
     void (*close)(void *ctx);
 };
@@ -60,7 +63,7 @@ extern const struct desk_gpu_backend desk_gpu_mesa __attribute__((weak));
 /* Host tests: the backend to use instead (NULL: desk_gpu_mesa). */
 extern const struct desk_gpu_backend *desk_gpu_backend_override;
 
-/* Rates (T23, section 15.3): the 3D engine's opaque bilinear textured fill
+/* Rates (T23, section 16.3): the 3D engine's opaque bilinear textured fill
  * (7 ns: the SuperSavage IX's one pixel a clock at 143 MHz; this machine's
  * is measured before any motion depends on it: the calibration below) plus
  * the BCI box copy to the screen (13 ns: the engine copy measured on the
@@ -96,9 +99,26 @@ extern const struct desk_gpu_backend *desk_gpu_backend_override;
  * to it. */
 #define DESK_GPU_LOAD_SLICE_NS 6000000ull
 #define DESK_GPU_LOAD_RESERVE_NS 11000000ull
+/* fx-anim3d round 2: the screen does not change while the image waits, so a
+ * waiting frame's load step fills the frame's work budget (the hold's
+ * DESK_HOLD_FRAME_NS, 13/16 of a refresh, from the frame's begin) with
+ * strips, at least one, after the staging slice that sprite_fit sized with
+ * DESK_GPU_WAIT_RESERVE_NS left for them (about one strip on the T23). */
+#define DESK_GPU_FRAME_WORK_NS (DESK_FRAME_NS*13u/16u)
+#define DESK_GPU_WAIT_RESERVE_NS 2000000ull
 /* How long the image may wait for its device and its textures before the
  * motion starts, at most (then the change goes as on the CPU path). */
 #define DESK_GPU_LOAD_NS 300000000ull
+/* fx-anim3d round 2 (lead decision 2026-11-22 item 2): a window that round 4
+ * moves with an image of its own (any but a maximised one: its ring hold
+ * starts at once, from part of the window's size) takes the 3D path (from
+ * full size) only when the 3D motion would start within two refreshes of the
+ * click: the device's opening (with the kernel's zero-fill of its planes)
+ * and the strips' upload as this machine's calibration measured them, and
+ * the scene behind staged first (desk_sprite_stage_ps). A maximised window,
+ * which round 4 changes without an image, takes the 3D path whatever its
+ * start. */
+#define DESK_GPU_START_NS (2ull*DESK_FRAME_NS)
 
 /* Why a motion did or did not use the 3D engine (the record's gpu=). */
 enum desk_gpu_reason {
@@ -116,6 +136,8 @@ enum desk_gpu_reason {
     DESK_GPU_LATE,           /* the device and textures took longer than DESK_GPU_LOAD_NS */
     DESK_GPU_CURSOR,         /* a software pointer (the GPU copy would cover it) */
     DESK_GPU_UNCALIBRATED,   /* this machine's 3D rate not measured yet (desk_anim3d_idle) */
+    DESK_GPU_START,          /* round 2: round 4 moves this window's image sooner (DESK_GPU_START_NS) */
+    DESK_GPU_LOADING,        /* round 2: its strips would not be in within DESK_GPU_LOAD_NS on this machine */
 };
 const char *desk_anim3d_reason_name(unsigned reason);
 
@@ -124,7 +146,7 @@ const char *desk_anim3d_reason_name(unsigned reason);
  * of the image's box (the window's frame): 1 when the 3D engine will carry
  * this motion (its device is open; the hold must keep no off-screen rows),
  * 0 otherwise (a refused OPEN too: the hold may take round 4's rows). */
-int desk_anim3d_prepare(struct desktop *, struct desk_box hold, struct desk_box image, int kind);
+int desk_anim3d_prepare(struct desktop *, struct desk_box hold, struct desk_box image, int kind, int index);
 /* client.c, once the image is taken and the record reset: binds the image. */
 void desk_anim3d_start(struct desktop *);
 /* client.c: the largest image (pixels) the 3D path draws within a refresh
@@ -137,6 +159,19 @@ uint64_t desk_anim3d_budget_px(const struct desktop *);
 int desk_anim3d_tick(struct desktop *);
 /* client.c: the motion ended or was replaced. */
 void desk_anim3d_end(struct desktop *);
+/* Round 2 (lead decision 2026-11-22 item 7): an open, restore or maximise of
+ * a maximised window through the 3D engine, the close reversed: smoothstep
+ * growth, the fade-in over the first half drawn by the CPU (an open, a
+ * restore out of the taskbar button) while the strips upload, the 3D engine
+ * from the first opaque frame, and a last frame of the whole image at the
+ * window's frame drawn exact (nearest sampling at scale one), after which
+ * the hold's commit presents only what the image does not cover
+ * (compositor.c desk_hold_gpu_cover). client.c: 1 while the 3D engine
+ * carries such a motion (its curve and its image: the window drawn alone). */
+int desk_anim3d_opening(const struct desktop *);
+/* client.c desk_animation_tick at the end of an opening motion: 1 while its
+ * last frame is still to be drawn (the motion goes on for it). */
+int desk_anim3d_final(struct desktop *);
 /* compositor.c: the image box the 3D engine draws this frame (1), which the
  * CPU neither paints nor presents. */
 int desk_anim3d_owned(const struct desktop *, struct desk_box *);
@@ -150,8 +185,9 @@ int desk_anim3d_carried(const struct desktop *);
  * takes (a load step) beside the staging. */
 uint64_t desk_anim3d_reserve_ns(const struct desktop *);
 /* compositor.c redraw_frame, after the frame's own presents and its marker
- * wait: the 3D frame (one load step, or the image drawn and copied). */
-void desk_anim3d_frame(struct desktop *);
+ * wait: the 3D frame (one load step, or the image drawn and copied);
+ * frame_begin is the frame's begin (round 2: the load step's budget). */
+void desk_anim3d_frame(struct desktop *, uint64_t frame_begin);
 /* compositor.c desk_accel_cache_step, the desktop's idle turns: the
  * calibration's next step; 1 while it has work (the device open: the 2D
  * off-screen rows are the 3D heap, no cache step may run), 2 when it just

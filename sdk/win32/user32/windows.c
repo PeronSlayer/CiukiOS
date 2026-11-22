@@ -2295,6 +2295,36 @@ static UINT top_level(HWND *hs) {
   }
   return kept;
 }
+/* fx-sshchk round 6: the windows HWND_BROADCAST reaches (Microsoft Learn,
+ * SendMessage: "all top-level windows in the system, including disabled or
+ * invisible unowned windows, overlapped windows, and pop-up windows; but the
+ * message is not sent to child windows"; Wine 10.0 win32u/message.c
+ * broadcast_message lists the desktop's children): every process's
+ * top-level windows from the window directory in EnumWindows order, plus
+ * any top-level window of this process the directory does not list yet. A
+ * U32 heap array (free with u32_free) of *count windows; NULL when it
+ * cannot be allocated. Without a directory, this process's windows only. */
+HWND *u32_broadcast_targets(UINT *count) {
+  *count = 0;
+  HWND *hs = u32_alloc(4096 * sizeof(*hs));
+  if (!hs)
+    return 0;
+  UINT n = top_level(hs);
+  if (n == UINT32_MAX)
+    n = 0;
+  for (UINT i = 0; i < U32_WINDOWS && n < 4096; i++) {
+    struct u32_window *w = &u32_windows[i];
+    if (!w->handle || w->parent || !u32_root(w))
+      continue;
+    BOOL seen = 0;
+    for (UINT j = 0; j < n && !seen; j++)
+      seen = hs[j] == w->handle;
+    if (!seen)
+      hs[n++] = w->handle;
+  }
+  *count = n;
+  return hs;
+}
 /* Each listed window that still exists goes to PROC until it returns
  * FALSE; RESULT is what an empty list returns (Wine 10.0 user32/win.c
  * enum_windows: TRUE for EnumWindows and EnumThreadWindows, FALSE for

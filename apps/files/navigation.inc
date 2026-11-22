@@ -359,8 +359,9 @@ struct nav_completion { const struct fm_model *model; struct fm_completions *out
 static int nav_emit(const char *name,const struct fm_meta *meta,void *arg)
 {
     struct nav_completion *c=arg;
-    if (!strcmp(name,".") || !strcmp(name,"..") || fm_hidden(c->parent,name) || !nav_prefix(name,c->prefix) ||
-        (!c->model->show_hidden && (meta->attributes&2)) || (c->model->hide_system && (meta->attributes&4))) return 0;
+    /* fx-sshchk round 3 decision 6: the internal folders follow Folder Options as in the views */
+    if (!strcmp(name,".") || !strcmp(name,"..") || !nav_prefix(name,c->prefix) ||
+        fm_listing_hides(c->parent,name,meta->attributes,c->model->show_hidden,c->model->hide_system)) return 0;
     if (meta->type!=FM_DIR && meta->type!=FM_FILE) return 0;
     char path[FM_PATH],display[FM_PATH]; if (fm_join(path,c->parent,name) || fm_display_path(display,path)) return 0;
     struct fm_completions *out=c->out;

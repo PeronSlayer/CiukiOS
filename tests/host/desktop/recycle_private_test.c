@@ -42,6 +42,10 @@ int main(void)
     rb_context_hook=context;rb_capacity_hook=capacity;
     fake_file("/work/a.txt",7,1);recycle("/work/a.txt");
     assert(fake_lookup("/RECYCLER/u000003e8/Dc1.txt")>=0);
+    /* fx-sshchk round 6: RECYCLER is a hidden system folder on disk (a Win32 listing hides it by Folder
+     * Options); the user's own folder inside is unchanged */
+    assert(fake_nodes[fake_lookup("/RECYCLER")].meta.attributes==(CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM));
+    assert(!(fake_nodes[fake_lookup("/RECYCLER/u000003e8")].meta.attributes&CIUKI_ATTR_SYSTEM));
     char path[FM_PATH];assert(listing(path)==1 && !strcmp(path,"/RECYCLER/u000003e8/Dc1.txt"));
     user=1001;administrator=0;assert(!rb_full(&fake_vfs,1u<<2) && listing(NULL)==0);
     fake_file("/work/b.txt",11,2);recycle("/work/b.txt");
@@ -57,6 +61,7 @@ int main(void)
     fake_file("/Windows/Profiles/u00000003/old.txt",19,3);recycle("/Windows/Profiles/u00000003/old.txt");
     fake_file("/work/unknown.txt",23,4);recycle("/work/unknown.txt");
     assert(fake_lookup("/RECYCLED/Dc1.txt")>=0 && fake_lookup("/RECYCLED/Dc2.txt")>=0);
+    assert(fake_nodes[fake_lookup("/RECYCLED")].meta.attributes==(CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM));   /* round 6, repaired too */
     rb_context_hook=context;user=1000;administrator=1;
     struct fm_vfs failed=fake_vfs;failed.rename=fail_migration_publish;
     assert(rb_migrate(&failed)==-EIO);

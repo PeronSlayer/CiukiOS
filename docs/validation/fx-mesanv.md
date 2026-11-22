@@ -250,7 +250,7 @@ None. All 91 Linux files match `SHA256SUMS` (checked by
 
 | Upstream behaviour | Where | Containment |
 | --- | --- | --- |
-| `nouveau_gem_pushbuf_reloc_apply` checks `bo_index > nr_buffers` (and `reloc_bo_index`): an index equal to `nr_buffers` reads one entry past the copied list | `nouveau_gem.c` | `device.c` refuses such relocations (`-EINVAL`) before the call |
+| `nouveau_gem_pushbuf_reloc_apply` checks `bo_index > nr_buffers` (and `reloc_bo_index`): an index equal to `nr_buffers` reads one entry past the copied list | `nouveau_gem.c` | `device.c` refuses such relocations (`-EINVAL`) before the call; for a CONTROL_REF (fx-q3cpu round 5, `docs/validation/fx-q3cpu.md` 11.1) `port.c` makes the same check on the one copy `u_memcpya` takes from the caller and the call returns `-EINVAL` |
 | `ttm_page_pool_fill_locked` counts the old pool list instead of the new pages when an allocation fails inside a fill, corrupting the pool count (ASan found the overflow) | `ttm_page_alloc.c` | contract in `nv_mesa.h`: the owner reserves DMA pages for the whole `ram_budget`, so TTM's own accounting stops first; `mesa_platform.c` reserves 8 MiB contiguous at begin |
 | `nouveau_mem_vram_init` does not drop its TTM global references when it fails, so `nouveau_card_init`'s unwind leaves them (BUG in `drm_global_release`) | `nouveau_mem.c`/`nouveau_state.c` | `nv_mesa_create` refuses an impossible heap before the load; a VRAM size that disagrees with the owner's unloads normally |
 | `dev_priv->apertures` is handed to fbcon (freed by `framebuffer_release`) | `nouveau_state.c` | fbcon is excluded; `device.c` frees it at unload |

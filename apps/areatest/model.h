@@ -342,6 +342,9 @@ struct at_slice {
      * longest 3D frame (gpu_us_max). */
     uint16_t anims_gpu_noimage[AT_CHECKS_MAX], anims_gpu[AT_CHECKS_MAX];
     uint32_t anim_gpu_us_max[AT_CHECKS_MAX];
+    /* fx-anim3d round 2: the longest click-to-first-move (start_us) of the
+     * records whose window image moved (image=1). */
+    uint32_t anim_start_us_max[AT_CHECKS_MAX];
     struct at_game_slice game[AT_GAME_SLOTS];   /* fx-gamecheck */
     unsigned games;
     int probe_blocked;
@@ -355,6 +358,7 @@ struct at_slice {
      * and the worst frame time or interval. */
     uint16_t reveals, reveal_frames_min;
     uint32_t reveal_ms_max, reveal_worst_us;
+    uint32_t reveal_precomposed_min;   /* fx-animfluid round 5: the least precomposed_px= of the reveals (0: one came cold) */
     /* fx-animfluid: the session records of the boot (kind session), outside
      * the slices. */
     struct at_session_slice {
@@ -426,7 +430,10 @@ void at_slice_line(struct at_slice *, const struct at_manifest *, const char *li
  * should have carried it (gpu= slow, memory, late, fault, disabled, unavailable,
  * uncalibrated)
  * fails anim_3d_no_image; the figures anim_gpu=<records the 3D engine carried>
- * and anim_gpu_us=<their longest 3D frame>. Such records are judged as every
+ * and anim_gpu_us=<their longest 3D frame>; round 2: anim_start_us=<the longest
+ * time from the click to the first frame that moved a window image> (gpu=start,
+ * a window round 4 moved sooner than the 3D path would have, is no failure:
+ * its record has round 4's image). Such records are judged as every
  * window animation (fps, frame time, frames): the thresholds apply to maximised
  * windows too.
  * fx-gamecheck: every game check gets gl_s (seconds with a "[3d] second"

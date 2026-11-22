@@ -11,6 +11,7 @@
 #include "text.h"
 #include "../desktop/catalog.h"
 #include "../desktop/profile.h"
+#include "../desktop/system_folders.h"
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/media.h>
 #include <ciuki/proc.h>
@@ -171,15 +172,12 @@ int fm_drop_check(char *const *sources, unsigned count, const char *destination,
     return effect == FM_EFFECT_MOVE && already == count ? -EEXIST : 0;
 }
 
+/* G2: the Recycle Bin's folder is a system folder at every volume root;
+ * fx-sshchk item 7 and round 4: dev, mnt and tmp at the root of C:. The one
+ * rule shared with the toolkit's Open/Save dialogs (system_folders.h). */
 int fm_hidden(const char *parent, const char *name)
 {
-    static const char *const hidden[] = {"dev", "mnt", "tmp"};
-    /* G2: the Recycle Bin's folder is a system folder at every volume root. */
-    if ((!strcmp(parent, "/") || fm_drive_root(parent)) && (!compare(name, RB_DIR) || !compare(name,"RECYCLER"))) return 1;
-    if (strcmp(parent, "/")) return 0;
-    for (unsigned i = 0; i < sizeof(hidden) / sizeof(hidden[0]); i++)
-        if (!compare(name, hidden[i])) return 1;
-    return 0;
+    return desk_system_folder(parent, name);
 }
 
 uint32_t fm_internal_attributes(const char *path)
@@ -188,7 +186,12 @@ uint32_t fm_internal_attributes(const char *path)
     if (!path || path[0] != '/' || !path[1] || fm_parent(parent, path)) return 0;
     return fm_hidden(parent, fm_basename(path)) ? FM_ATTR_INTERNAL : 0;
 }
-int fm_internal_shown(int show_hidden, int hide_system) { return show_hidden && !hide_system; }
+int fm_internal_shown(int show_hidden, int hide_system) { return !desk_view_hides(FM_ATTR_INTERNAL, show_hidden, hide_system); }
+int fm_listing_hides(const char *parent, const char *name, uint32_t attributes, int show_hidden, int hide_system)
+{
+    if (parent && fm_hidden(parent, name)) attributes |= FM_ATTR_INTERNAL;
+    return desk_view_hides(attributes, show_hidden, hide_system);
+}
 
 /* Presentation conversion only: no filesystem calls or case folding of names.
  * Drive-relative paths (C:folder) are unsupported; C: alone denotes its root. */
@@ -598,7 +601,7 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
         if (r) { listing_free(&files); listing_free(l); return r; }
         for (unsigned i = 0; !r && i < files.count; i++) {
             const struct fm_entry *e = &files.entries[i];
-            if ((fm_hidden(path, e->name) && !fm_internal_shown(show_hidden, hide_system)) || (!show_hidden && (e->meta.attributes & 2u)) || (hide_system && (e->meta.attributes & 4u))) continue;
+            if (fm_listing_hides(path, e->name, e->meta.attributes, show_hidden, hide_system)) continue;
             int duplicate = 0;
             for (unsigned j = 0; j < l->count; j++) if (!compare(l->entries[j].name, e->name)) duplicate = 1;
             if (!duplicate) r = collect(e->name, &e->meta, l);
@@ -628,9 +631,7 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
     if (!r) {
         unsigned count = 0;
         for (unsigned i = 0; i < l->count; i++)
-            if ((!fm_hidden(path, l->entries[i].name) || fm_internal_shown(show_hidden, hide_system)) &&
-                (show_hidden || !(l->entries[i].meta.attributes & 2u)) &&
-                (!hide_system || !(l->entries[i].meta.attributes & 4u))) {
+            if (!fm_listing_hides(path, l->entries[i].name, l->entries[i].meta.attributes, show_hidden, hide_system)) {
                 if (count != i) l->entries[count] = l->entries[i];   /* filesperf: no 1,192-byte self copy per kept entry */
                 count++;
             }
@@ -708,7 +709,9 @@ const char *fm_type_intern(const char *name)
     pthread_mutex_unlock(&fm_types.lock);
     return found;
 }
-void fm_init(struct fm_model *m, const struct fm_vfs *fs) { memset(m, 0, sizeof(*m)); m->fs = *fs; strcpy(m->path, "/"); }
+/* fx-sshchk round 6: "Hide protected operating system files" is on by
+ * default, as Windows (ShowSuperHidden 0). */
+void fm_init(struct fm_model *m, const struct fm_vfs *fs) { memset(m, 0, sizeof(*m)); m->fs = *fs; strcpy(m->path, "/"); m->hide_system = 1; }
 
 void fm_clipboard_clear(struct fm_model *m)
 {

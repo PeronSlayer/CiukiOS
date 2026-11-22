@@ -190,6 +190,13 @@ static int gart_write(void *ctx, uint32_t at, const void *data, uint32_t bytes)
     if (!platform.cp || !valid() || platform.lost) return -EACCES;
     return radeon_mesa_cp_gart_write(platform.cp, at, data, bytes);
 }
+/* fx-q3cpu round 6: CONTROL_REF's GART write, read from the caller once. */
+static int gart_write_user(void *ctx, uint32_t at, const struct radeon_mesa_user *user, uint32_t address, uint32_t bytes)
+{
+    (void)ctx;
+    if (!platform.cp || !valid() || platform.lost) return -EACCES;
+    return radeon_mesa_cp_gart_write_user(platform.cp, at, user, address, bytes);
+}
 static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
 {
     (void)ctx;
@@ -286,8 +293,10 @@ static int initialize(void *ctx, const struct radeon_mesa_config *c)
  * and the 2D registers saved and restored around every CP use (saved_2d) are
  * also used by the desktop's 2D requests and cursor, by stop/LeaveVT and by
  * the DOS mode provider, all under the fbdev presenter. A Mesa DRM operation
- * runs on the display worker without it (display_present_drm_control
- * releases lease_lock before dispatching), so the dispatcher client
+ * runs under the render3d service reservation (the display worker's poll,
+ * or since fx-q3cpu round 4 a CONTROL in the calling thread) without it
+ * (display_present_drm_control releases lease_lock before dispatching), so
+ * the dispatcher client
  * (mesa_owner.c) runs each operation that reaches the engine inside one
  * presenter 3D section (fbdev_render3d_enter: presenter mutex, drawing
  * claim, 2D engine synchronised), as the Savage owner brackets its BCI
@@ -369,7 +378,7 @@ int radeon_mesa_owner_prepare(uint32_t generation)
     platform.linear = linear;
     platform.heap = heap;
     platform.owner = (struct radeon_mesa_owner){.transport = {.submit = submit, .idle = wait_idle,
-        .gart_write = gart_write, .memory = memory}, .chip = chip, .generation = generation, .ready = 1,
+        .gart_write = gart_write, .memory = memory, .gart_write_user = gart_write_user}, .chip = chip, .generation = generation, .ready = 1,
         .initialize = initialize, .guards = guards, .release = release, .enter = section_enter,
         .leave = section_leave};
     radeon3d_owner_bind_mesa(&platform.owner);

@@ -8,6 +8,14 @@
 #include <unistd.h>
 static struct du_ui u,tool;
 static struct du_window window;
+/* fx-sshchk round 7: the message hook hears each WM_SETTINGCHANGE topic (DESK_SETTING_CHANGED). */
+static unsigned topic_calls, topic_index, topic_value;
+static void topic_hook(struct du_window *w, const struct desk_packet *p, void *user)
+{
+    (void)w; (void)user;
+    if (p->opcode != DESK_SETTING_CHANGED) return;
+    topic_calls++; topic_index = p->index; topic_value = p->values[0];
+}
 static uint32_t pixels[400*300], dialog_pixels[400*300];
 int main(void)
 {
@@ -69,5 +77,32 @@ int main(void)
     assert(!rt_surfaces() && !rt_mappings() && !rt_handles());
     puts("PASS caret settings: production input_settings broadcast updates running main and owned tool, restarting visible at current time");
     puts("PASS caret clock: edit, editable combo, textarea, injected text, modal/owned dialog, exact deadlines, rectangle damage, steady and focus");
+    /* fx-sshchk round 7: the production window loop hands every DESK_SETTING_CHANGED topic with NOTIFY to the
+     * program's message hook (Files re-reads its regional formats on "intl") and counts it per section; a
+     * record without NOTIFY (the first reading of the Folder Options) and an invalid value reach nobody. */
+    rt_reset(); du_init(&u,pixels,400,300); assert(!du_window_open(&window,&u,3,400,300,"Setting topics"));
+    window.message=topic_hook;
+    static const struct { unsigned section, flags, value, heard; } topics[]={
+        {DU_SETTING_INTL,1,0,1},{DU_SETTING_ENVIRONMENT,1,0,1},{DU_SETTING_POLICY,1,1,1},{DU_SETTING_METRICS,1,0,1},
+        {DU_SETTING_COLORS,1,0,1},{DU_SETTING_SPI,1,20,1},{DU_SETTING_SPI,0,20,0},{DU_SETTING_SHELLSTATE,1,0x80000001u,1}};
+    for (unsigned i=0;i<sizeof(topics)/sizeof(topics[0]);i++) {
+        struct ciuki_message event; desk_message(&event,DESK_SETTING_CHANGED,16);
+        event.data[0]=DESK_SHELL_VERSION; event.data[2]=DESK_RESIZE_MINOR;
+        desk_put32(event.data+4,topics[i].section); desk_put32(event.data+8,topics[i].flags); desk_put32(event.data+12,topics[i].value);
+        unsigned calls=topic_calls, generation=du_setting_generation(topics[i].section);
+        u.dirty=0; rt_push(&event); assert(du_window_turn(&window,du_now())>0);
+        assert(topic_calls==calls+topics[i].heard && du_setting_generation(topics[i].section)==generation+topics[i].heard);
+        assert(!topics[i].heard || (topic_index==topics[i].section && topic_value==topics[i].value && u.dirty));
+    }
+    {
+        struct ciuki_message event; desk_message(&event,DESK_SETTING_CHANGED,16); event.data[0]=DESK_SHELL_VERSION; event.data[2]=DESK_RESIZE_MINOR;
+        desk_put32(event.data+4,DU_SETTING_INTL); desk_put32(event.data+8,1); desk_put32(event.data+12,5);
+        unsigned calls=topic_calls, generation=du_setting_generation(DU_SETTING_INTL);
+        rt_push(&event); (void)du_window_turn(&window,du_now());
+        assert(topic_calls==calls && du_setting_generation(DU_SETTING_INTL)==generation);
+    }
+    du_window_destroy(&window); du_release(&u);
+    assert(!rt_surfaces() && !rt_mappings() && !rt_handles());
+    puts("PASS fx-sshchk round 7 window loop: every WM_SETTINGCHANGE topic reaches the message hook and its generation");
     return 0;
 }

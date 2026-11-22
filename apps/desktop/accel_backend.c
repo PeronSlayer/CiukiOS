@@ -112,6 +112,7 @@ struct desk_accel_state {
      * generation (CIUKI_ACCEL_REFRESH): period, vertical total and sync
      * start lines (0: not read); timing_generation + 1 once asked. */
     uint32_t vtotal, vsync, timing_generation;
+    int timing_deferred;   /* fx-animfluid round 5: learned when the reveal ends (desk_accel_timing_due) */
     uint64_t enter_ns;   /* when the last scheduled copy asked (call_ns: when it started) */
     int timing_source;   /* 0 none, 1 kernel, 2 consecutive blanks */
     /* fx-deskmotion2: the start the last band plan was sized for (0: none);
@@ -840,7 +841,21 @@ void desk_accel_offscreen_reset(struct desktop *d)
     if (!s) return;
     offscreen_sync(d,s);
     /* fx-deskaccel round 6: the refresh is learned with the mode (the first
-     * frame of a display generation), not at the first drag. */
+     * frame of a display generation), not at the first drag. fx-animfluid
+     * round 5: except during the reveal out of LOGON's screen, whose strips are
+     * CPU presents: the kernel's first query times two retrace starts (up to two
+     * refreshes, trial boot 57 "[display] refresh ... source=retrace" inside the
+     * reveal); it is asked when the reveal ends (desk_accel_timing_due). */
+    if (desk_accel_select(d)==&desk_accel_engine && !s->vblank_off) {
+        if (d->reveal.armed==1 || d->reveal.armed<0) s->timing_deferred=1;   /* armed<0: a LOGON session before its first frame */
+        else timing_ensure(d,s);
+    }
+}
+void desk_accel_timing_due(struct desktop *d)
+{
+    struct desk_accel_state *s=state(d);
+    if (!s || !s->timing_deferred) return;
+    s->timing_deferred=0;
     if (desk_accel_select(d)==&desk_accel_engine && !s->vblank_off) timing_ensure(d,s);
 }
 /* EXA calls an area's save procedure when it kicks the area out: the cache

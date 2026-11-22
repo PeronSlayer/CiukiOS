@@ -196,3 +196,18 @@ Decision and implementation:
   `tests/host/display_driver_test.c` `offscreen_cpu_writes` (CPU copy after the engine settles, the
   drain, the QUERY bit, the engine path otherwise), `tests/host/savage2d_test.c` (the owner's alias
   lifecycle and a WRITE without BCI upload).
+
+## fx-anim3d round 2 amendment: the Savage 3D heap's texture uploads (2026-11-22)
+
+- The Savage 3D owner (`savage3d_owner.c heap_wc_map`) extends the same WC range
+  (`mtrr_framebuffer_extend`) to the end of the 3D heap a Mesa client reserves (about 14.8 MiB at
+  1024x768x32 on the T23: one 16 MiB pair replaces round 4's 8 MiB one) and maps a kernel-only alias of the
+  heap (`vmm_alias_write_combined`), as Linux v6.1 `savage_bci.c` `savage_driver_firstopen` maps the whole
+  frame buffer `_DRM_WRITE_COMBINING` (647-648). Not for the boot's 3D qualification. The alias is drained
+  and revoked in `release_proof` before the heap claim is quiesced; the 2D owner's own alias was revoked
+  when it gave its rows to the 3D owner (round 4).
+- Only the kernel's transfer of a client's texture bytes writes through it (`savage3d_mesa_transfer`,
+  engine idle, `cpu_write_drain` after each 64 KiB window), and the lazy zeroing of the desktop client's
+  texture heap. Record `[3d] texture-wc heap_first= bytes= wc= mapped=` when the state changes.
+- Host coverage: `tests/host/savage3d_owner_test.c` variant 83 (the alias at 1024x768x32, the uncached
+  fallback without an MTRR range at 640x480x32 and 400x300x32, `texture_wc_bytes`/`texture_uc_bytes`).

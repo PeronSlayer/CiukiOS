@@ -92,5 +92,10 @@ struct xddx_services {
     /* Private scratch marshaling, bounded by the firmware provider. */
     int (*int10_data)(void *, struct xddx_regs *, void *, unsigned bytes);
     int (*fb_write)(void *, uint32_t offset, const void *, uint32_t bytes);
+    /* Optional (fx-q3cpu round 7, Savage): one word of the status shadow
+     * the platform programmed for the chip (the frame-buffer status area or
+     * the DRI page), for the driver's ShadowWait/ShadowWaitQueue. Negative
+     * errno (latched): unavailable or the platform's wait bound expired. */
+    int (*status_read)(void *, unsigned word, uint32_t *value);
 };
 #endif

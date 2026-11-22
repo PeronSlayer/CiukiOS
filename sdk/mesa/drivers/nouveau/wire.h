@@ -41,6 +41,19 @@ struct cm_nouveau_bo_range {
     uint32_t bytes;
     uint32_t reserved;
 };
+/* fx-q3cpu round 5: what the adapter (nouveau.c) hands its wire encoder
+ * (wire.c) for every command: the record (the header, then the Linux ioctl
+ * record, GEM_PUSHBUF with its own three user pointers, or a BO range) and
+ * the bytes BO_WRITE sends or BO_READ receives. In a 32-bit address space
+ * the encoder sends a CIUKI_DRM_CONTROL_REF naming both (the kernel copies
+ * the record once and writes its reply back; the pointers and the data are
+ * copied by the kernel's nouveau port itself); a 64-bit host model sends
+ * the flattened CONTROL record described above. */
+struct cm_nouveau_request {
+    struct cm_nouveau_wire *record;
+    void *data;
+    uint32_t data_bytes;
+};
 _Static_assert(sizeof(struct drm_nouveau_gem_pushbuf)==64, "GEM_PUSHBUF record (nouveau DRM 0.0.16)");
 _Static_assert(sizeof(struct drm_nouveau_gem_pushbuf_bo)==40, "GEM_PUSHBUF buffer record");
 _Static_assert(sizeof(struct drm_nouveau_gem_pushbuf_reloc)==28, "GEM_PUSHBUF reloc record");

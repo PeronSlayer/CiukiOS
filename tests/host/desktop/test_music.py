@@ -285,7 +285,8 @@ class MusicTests(unittest.TestCase):
         acc = load('music_policy_acc', ROOT/'tests/host/desktop/test_accessories.py')
         self.harness('policy', ['apps/music/decoder.c', 'apps/music/vorbis.c', 'apps/music/playlist.c',
                                'apps/music/player.c', 'apps/music/view.c', 'apps/accessories/acc.c',
-                               *acc.TOOLKIT, 'tests/host/desktop/music_client.c', 'tests/host/desktop/music_policy_test.c'])
+                               *acc.TOOLKIT, 'tests/host/desktop/music_client.c', 'tests/host/desktop/music_policy_test.c',
+                               'apps/desktop/protocol.c'])   # client.c's scroll hint (fx-deskaccel) builds a desk_message
 
     def test_contention_model(self):
         model = load('music_contention', ROOT/'tests/host/desktop/music_contention_model.py')
@@ -334,9 +335,10 @@ class MusicTests(unittest.TestCase):
                     'third_party/stb/stb_vorbis.c': '4c7cb2ff1f7011e9d67950446b7eb9ca044f2e464d76bfbb0b84dd2e23e65636'}
         for path, digest in expected.items(): self.assertEqual(hashlib.sha256((ROOT/path).read_bytes()).hexdigest(),digest)
         shell = (ROOT/'apps/desktop/shell.c').read_text()
-        self.assertIn('{"music", N_("Music Player"), "audio-x-generic", "programs", NULL}',shell)
-        self.assertIn('{"viewer", N_("Image Viewer"), "image-x-generic", "programs", NULL}',shell)
-        self.assertIn('{"viewer", N_("Image Viewer"), "image-x-generic", "accessories", NULL}',shell)
+        # iconaudit (bddcc5085): Tango program icons and the Start-menu folder of each row.
+        self.assertIn('{"music", N_("Music Player"), "tango-music-player", "programs", NULL, "Accessories/Entertainment"}',shell)
+        self.assertIn('{"viewer", N_("Image Viewer"), "tango-image-viewer", "programs", NULL, "Accessories"}',shell)
+        self.assertIn('{"viewer", N_("Image Viewer"), "tango-image-viewer", "accessories", NULL, "Accessories"}',shell)
         self.assertRegex(shell,r'(?s)if \(d->pictures_exists\) \{.*?icon_add\(d,\s*_\("Pictures"')   # G19: under the profile's Documents
         image = (ROOT/'scripts/build_image.py').read_text()
         for token in ('"/Documents/Pictures"', '"/Documents/Music"', '"/Programs/music"'):

@@ -234,6 +234,9 @@ struct files_app {
     int close_after_result;
     /* fx-explorer: Folder Options changed single/double click: tell the desktop. */
     void (*click_style)(struct files_app *, int single);
+    /* fx-sshchk round 5: Folder Options were saved to the registry; the
+     * desktop announces them to every program (WM_SETTINGCHANGE "ShellState"). */
+    void (*shell_state)(struct files_app *);
     void (*close_declined)(struct files_app *);
     void (*checkpoint)(struct files_app *, int stage);
     int (*portrait)(uint32_t *pixels256);
@@ -345,6 +348,7 @@ struct files_app {
     int property_have_info, property_have_version;
     uint32_t property_common, property_either;
     int view_loaded;
+    unsigned view_generation;   /* fx-sshchk round 5: du_setting_generation(SHELLSTATE) of the view loaded */
     unsigned column_keys[DU_COLUMNS];
     int options_reset, options_like;
     struct files_type_catalog *type_catalog;

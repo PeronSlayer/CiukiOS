@@ -5,12 +5,17 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <ciuki/kernel.h>
 #include <ciuki/display_driver.h>
 #include "../../src/kernel/fs/vfs.h"
 
 #define LEGACY "C:/system/settings/accel.cfg"
 #define KEY "C:/system/settings/accel-s3savage-5333-8c2e.cfg"
+/* fx-q3cpu round 6: attempt.c names its files through the SETTINGS folder
+ * ID (C:/System/Settings without a native layout). Names compare without
+ * case, as FAT does, so the fixtures' logical spellings name the same files. */
+#define DISPLAY_RETRY_PATH "C:/System/Settings/" DISPLAY_RETRY_LEAF
 static struct vfs storage;
 static struct fat_volume volume;
 static struct {
@@ -33,7 +38,7 @@ void klog(const char *fmt, ...)
     }
     if (strstr(fmt,"attempt retained")) {
         char line[160]; vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
-        assert(strstr(line,"file=C:/system/settings/")); retained_logs++; return;
+        assert(strstr(line,"file=C:/System/Settings/") || strstr(line,"file=C:/CiukiOS/System/Settings/")); retained_logs++; return;
     }
     assert(strstr(fmt,"marker migration"));
     assert(!strcmp(va_arg(ap,const char *),"s3savage"));
@@ -43,7 +48,7 @@ void klog(const char *fmt, ...)
 }
 static int file(const char *path)
 {
-    for (unsigned i=0;i<count;i++) if (!strcmp(files[i].path,path)) return (int)i;
+    for (unsigned i=0;i<count;i++) if (!strcasecmp(files[i].path,path)) return (int)i;
     return -1;
 }
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
@@ -98,7 +103,7 @@ int vfs_truncate(struct vfs_table *t,int fd,uint64_t size)
     if (fault()) return -FS_EIO;
     /* Migration may remove legacy data only after the complete replacement
      * reached disk. A begin/clear of other keys never touches the legacy. */
-    if (!retry_mode && !strcmp(files[active].path,LEGACY)) {
+    if (!retry_mode && !strcasecmp(files[active].path,LEGACY)) {
         int i=file(KEY); assert(i>=0 && files[i].size>=files[active].size);
         assert(!memcmp(files[i].disk,files[active].disk,files[active].size));
     }
@@ -286,6 +291,39 @@ static void shutdown_latch(void)
     assert(!display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,NULL,true,NULL,NULL) && display_attempts_open()==0);
     puts("shutdown latch: BEGIN refused (-ECANCELED, nothing written), CLEAR allowed, retained still reported, reopened on refusal, open count PASS");
 }
+/* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 3): attempt.c names
+ * its files through the SETTINGS folder ID, so on a native layout the keyed
+ * marker, the declared files and the retry request are in
+ * C:/CiukiOS/System/Settings (the physical folder the layout view gave the
+ * old logical spelling). The standalone run supplies the layout fact
+ * (fs/native_namespace.c); fixtures that include this file bring their own. */
+#ifndef main
+static bool attempt_native;
+bool native_layout_active(void) { return attempt_native; }
+static void native_folder(void)
+{
+    static const char native_key[]="C:/CiukiOS/System/Settings/accel-s3savage-5333-8c2e.cfg";
+    static const char native_trident[]="C:/CiukiOS/System/Settings/trident.cfg";
+    static const char native_retry[]="C:/CiukiOS/System/Settings/accel-retry.cfg";
+    bool previous=true, retained=false;
+    reset(); attempt_native=true;
+    assert(!begin(&previous) && !previous && size_of(native_key)==14 && file(KEY)<0 && count==1);
+    assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,LEGACY,true,NULL,NULL) && !size_of(native_key));
+    reset(); attempt_native=true; put(native_trident,"driver=trident\nstatus=attempt\n");
+    assert(!prepare(&trident_decl,&trident_pci,&retained) && retained && retained_logs==1);
+    reset(); attempt_native=true; put(TRIDENT_FILE,"driver=trident\nstatus=attempt\n");   /* the compatibility folder */
+    assert(!prepare(&trident_decl,&trident_pci,&retained) && !retained);
+    reset(); attempt_native=true; retry_mode=true;
+    put(native_trident,"x\n"); put("C:/CiukiOS/System/Settings/accel-trident-1023-8820.cfg","accel=attempt\n");
+    put(native_retry,trident_request);
+    assert(!prepare(&trident_decl,&trident_pci,&retained) && !retained && retry_logs==1);
+    assert(!size_of(native_trident) && !size_of(native_retry) && !size_of("C:/CiukiOS/System/Settings/accel-trident-1023-8820.cfg"));
+    retry_mode=false; attempt_native=false;
+    reset(); assert(!begin(&previous) && !previous && size_of(KEY)==14);   /* legacy layout: C:/System/Settings */
+    assert(!strcmp(files[file(KEY)].path,"C:/System/Settings/accel-s3savage-5333-8c2e.cfg"));
+    puts("attempt files through the SETTINGS folder ID: native layout C:/CiukiOS/System/Settings (keyed marker, declared file, retry request), C:/System/Settings otherwise PASS");
+}
+#endif
 #ifdef PRODUCTION_DESCRIPTORS
 /* fx-q3lease3 (trial log, Quake III after upd9): the Savage 3D owner's BEGIN
  * committed and then timed out (-205), so its marker stayed non-empty. The
@@ -340,6 +378,9 @@ static void production_declarations(void)
 #endif
 int main(void)
 {
+#ifndef main
+    native_folder();
+#endif
     shutdown_latch();
     bool previous;
     registry_status();

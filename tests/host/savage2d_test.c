@@ -187,7 +187,9 @@ int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *e)
 { CHECK(t==attempt_table); if (!strcmp(path,LEGACY_ATTEMPT_PATH)) return -FS_ENOENT; CHECK(strstr(path,"accel-s3savage-5333-")); if (marker_fault==2) return -FS_EIO; e->size=disk_size; return marker_exists ? 0 : -FS_ENOENT; }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,uint8_t attr)
 {
-    CHECK(t==attempt_table && (!strcmp(path,"C:/system/settings/accel-s3savage-5333-8c2e.cfg") || !strcmp(path,"C:/system/settings/accel-s3savage-5333-8a22.cfg")) && (flags==(VFS_WRITE|VFS_CREATE) || flags==VFS_WRITE) && deny==VFS_DENY_ALL && !attr);
+    /* fx-q3cpu round 6: attempt.c names the marker through the SETTINGS
+     * folder ID (C:/System/Settings without a native layout). */
+    CHECK(t==attempt_table && (!strcmp(path,"C:/System/Settings/accel-s3savage-5333-8c2e.cfg") || !strcmp(path,"C:/System/Settings/accel-s3savage-5333-8a22.cfg")) && (flags==(VFS_WRITE|VFS_CREATE) || flags==VFS_WRITE) && deny==VFS_DENY_ALL && !attr);
     if (marker_error) return -FS_EIO;
     snprintf(last_marker_path,sizeof(last_marker_path),"%s",path);
     marker_open=true; memcpy(cache_marker,disk_marker,sizeof(cache_marker)); cache_size=disk_size; return 0;
@@ -675,10 +677,14 @@ static __attribute__((unused)) void model_fault(void *ctx)
     ((struct model *)ctx)->fault_count++;
     if (initializing || ((struct model *)ctx)->production_fault) hw_fault(NULL);
 }
+/* fx-q3cpu round 7: savage_shadow_test.c's status writer wraps model_write
+ * for the boot path too (init_with_io through boot_init). */
+static void (*model_write_hook)(void *,uint32_t,uint32_t);
 static __attribute__((unused)) struct savage_io model_io(void)
 {
-    return (struct savage_io){&m,model_read,model_write,
-        model_now,model_delay,model_drain,model_fault,model_read8,model_write8,model_port_read,model_port_write,model_read16,model_write16};
+    return (struct savage_io){&m,model_read,model_write_hook ? model_write_hook : model_write,
+        model_now,model_delay,model_drain,model_fault,model_read8,model_write8,model_port_read,model_port_write,model_read16,model_write16,
+        NULL};   /* fx-q3cpu round 7: read_status, a plain load */
 }
 const struct accel_ops *boot_init(const struct fb_device *d, struct vfs *vfs)
 { CHECK(marker_thread_running); boot_calls++; struct savage_io io=model_io(); return init_with_io(d,vfs,&io); }

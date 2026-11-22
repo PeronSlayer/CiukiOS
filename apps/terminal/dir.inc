@@ -16,52 +16,80 @@
  * Dates use the regional short-date order and separator with a four-digit
  * year and two-digit day and month, times the regional 12/24-hour clock
  * (cmd's GetLocaleInfo iDate/sDate/iTime): 21/11/2026  15:16 under it_IT,
- * 11/21/2026  03:16 PM under en_US.
+ * 11/21/2026  03:16 PM under en_US. Round 3: the pictures are the session
+ * user's own Regional Settings (the session's desktop.cfg over the
+ * machine's, libciuki regional_file.h, as setlocale reads them), not the
+ * process locale, which spawn sets to "C" (LC_ALL) in every session.
+ * Round 3 also: /Q "Displays file ownership information" (the OWNER store's
+ * uid, named as LookupAccountSid names it), /X "Displays the short names
+ * generated for non-8dot3 file names ... the short name is inserted before
+ * the long name", /T:C|A|W "Specifies which time field to display or to use
+ * for sorting" (creation, last access, last written). The switch
+ * interplay as Wine's cmd (programs/cmd/directory.c WCMD_list_directory):
+ * /B turns /X off, /B and /X turn /W off, /W turns /Q off; /O:D sorts by the
+ * /T field. Round 4 decision 3, column order checked against Windows: the
+ * owner is exactly 23 columns, cut and never followed by a separator when
+ * longer (Windows 10 `dir /q` captures in
+ * https://github.com/msys2/MSYS2-packages/issues/3734:
+ * "<DIR>          NT SERVICE\\TrustedInsta." and
+ * "1 229 BUILTIN\\Administrators hosts.default", backslashes doubled
+ * here), and the short name, 13 columns, comes right before the long
+ * name as Microsoft's page says ("the short name is inserted before the
+ * long name"), so after the owner when both are on. Wine prints the
+ * short name before the owner and pads the owner without cutting it;
+ * ReactOS (base/shell/cmd/dir.c) parses /Q but prints no owner and puts
+ * the short name in " %-12s" before the name.
  * The system's internal folders (/dev, /mnt, /tmp: fm_internal_attributes)
  * are hidden+system, so they appear only with /A; /S never descends into
  * them (they are mount points, which DIR /S does not follow as it does not
  * follow junctions). */
-#include <langinfo.h>
-#include <locale.h>
 #include <time.h>
+#include "../../sdk/libciuki/regional_file.h"
 #pragma weak term_disk_serial
+#pragma weak term_accounts_snapshot
+#pragma weak term_account_owner
 
 enum { DIR_ATTR_R = 0x01u, DIR_ATTR_H = 0x02u, DIR_ATTR_S = 0x04u, DIR_ATTR_D = 0x10u, DIR_ATTR_A = 0x20u,
        DIR_ATTR_L = 0x400u, DIR_ATTR_I = 0x2000u };
 #define DIR_DEPTH 48
 struct dir_opts {
-    uint32_t want, refuse; int all, bare, recurse, wide, pause, plain, lower;
+    uint32_t want, refuse; int all, bare, recurse, wide, pause, plain, lower, owner, short_names;
+    char time_field;  /* 'W' last written (default), 'C' creation, 'A' last access */
     char order[12];   /* sort keys, upper case = ascending, lower case = descending; "" unsorted */
 };
-struct dir_item { char *name; struct fm_meta meta; };
+struct dir_item { char *name; struct fm_meta meta; char alias[16]; };
 struct dir_list { struct dir_item *v; unsigned count, cap; const char *folder; };
 struct dir_run {
     struct terminal *t; const struct dir_opts *o; const char *pattern;
     uint64_t files, dirs, bytes, total_files, total_bytes; unsigned lines, listed_dirs; int found;
     char drive;
+    struct regional *region;   /* the session user's Regional Settings (round 3) */
+    void *accounts;            /* /Q: term_accounts_snapshot */
 };
 
-/* "dd/MM/yyyy  HH:mm" from the regional short date and time pictures (strftime
- * forms, nl_langinfo D_FMT/T_FMT): day, month and year in the picture's order
- * with its separator, always two-digit day and month and a four-digit year as
- * cmd prints them; a 12-hour picture gives "hh:mm AM". */
-size_t term_dir_stamp(const char *date_fmt, const char *time_fmt, const char *am, const char *pm, const struct tm *tm, char *out, size_t cap)
+/* "dd/MM/yyyy  HH:mm" from the Regional Settings short date and time
+ * pictures (Windows forms, regional_model.h: d dd M MM y yy yyyy, h hh H HH
+ * mm ss tt, quoted text): day, month and year in the picture's order with
+ * its separator, always two-digit day and month and a four-digit year as
+ * cmd prints them; an 'h' (12-hour) picture gives "hh:mm AM". */
+size_t term_dir_stamp(const char *date_pic, const char *time_pic, const char *am, const char *pm, const struct tm *tm, char *out, size_t cap)
 {
-    char order[4] = ""; char sep = 0; unsigned k = 0; int h12 = 0;
-    for (const char *p = date_fmt ? date_fmt : ""; *p && k < 3; p++) {
-        if (*p != '%') { if (!sep && k && *p != ' ') sep = *p; continue; }
-        p++;
-        while (*p == '-' || *p == '_' || *p == '0' || *p == 'E' || *p == 'O') p++;
-        char c = *p == 'e' ? 'd' : *p == 'Y' ? 'y' : *p;
-        if (c == 'D') { snprintf(order, sizeof(order), "mdy"); sep = '/'; k = 3; break; }
-        if (c == 'F') { snprintf(order, sizeof(order), "ymd"); sep = '-'; k = 3; break; }
-        if ((c == 'd' || c == 'm' || c == 'y') && !strchr(order, c)) { order[k++] = c; order[k] = 0; }
-        if (!*p) break;
+    char order[4] = ""; char sep = 0; unsigned k = 0; int h12 = 0, quote = 0;
+    for (const char *p = date_pic ? date_pic : ""; *p && k < 3; p++) {
+        if (*p == '\'') { quote = !quote; continue; }
+        if (quote) continue;
+        char c = *p == 'd' ? 'd' : *p == 'M' ? 'm' : *p == 'y' ? 'y' : 0;
+        if (!c) { if (!sep && k && *p != ' ' && *p != ',' && *p != 'g') sep = *p; continue; }
+        while (p[1] == *p) p++;
+        if (!strchr(order, c)) { order[k++] = c; order[k] = 0; }
     }
     if (k != 3) snprintf(order, sizeof(order), "mdy");
     if (!sep) sep = '/';
-    for (const char *p = time_fmt ? time_fmt : ""; *p; p++)
-        if (*p == '%' && p[1]) { p++; while (*p == '-' || *p == '_' || *p == '0') p++; if (*p == 'I' || *p == 'l' || *p == 'r') h12 = 1; if (!*p) break; }
+    quote = 0;
+    for (const char *p = time_pic ? time_pic : ""; *p; p++) {
+        if (*p == '\'') { quote = !quote; continue; }
+        if (!quote && *p == 'h') h12 = 1;
+    }
     char date[16]; size_t n = 0;
     for (unsigned i = 0; i < 3; i++) {
         if (i) date[n++] = sep;
@@ -73,19 +101,21 @@ size_t term_dir_stamp(const char *date_fmt, const char *time_fmt, const char *am
     const char *mark = tm->tm_hour < 12 ? (am && am[0] ? am : "AM") : (pm && pm[0] ? pm : "PM");
     return (size_t)snprintf(out, cap, "%s  %02d:%02d %s", date, hour, tm->tm_min, mark);
 }
-static void dir_when(int64_t when, char *out, size_t cap)
+static void dir_when(const struct dir_run *r, int64_t when, char *out, size_t cap)
 {
-    static int ready;
-    static char date_fmt[48], time_fmt[48], am[16], pm[16];
-    if (!ready) {
-        ready = 1;
-        (void)setlocale(LC_TIME, "");   /* the user's Regional Settings (libciuki locale.c) */
-        snprintf(date_fmt, sizeof(date_fmt), "%s", nl_langinfo(D_FMT)); snprintf(time_fmt, sizeof(time_fmt), "%s", nl_langinfo(T_FMT));
-        snprintf(am, sizeof(am), "%s", nl_langinfo(AM_STR)); snprintf(pm, sizeof(pm), "%s", nl_langinfo(PM_STR));
-    }
     time_t v = (time_t)when; struct tm tm;
     if (when <= 0 || !localtime_r(&v, &tm)) { memset(&tm, 0, sizeof(tm)); tm.tm_year = 80; tm.tm_mday = 1; }
-    term_dir_stamp(date_fmt, time_fmt, am, pm, &tm, out, cap);
+    const struct regional *g = r->region;
+    if (g) term_dir_stamp(g->value[REG_DATE], g->value[REG_TIME], g->value[REG_AM], g->value[REG_PM], &tm, out, cap);
+    else term_dir_stamp("M/d/yy", "h:mm:ss tt", "AM", "PM", &tm, out, cap);   /* l10n-ignore: en_US pictures */
+}
+/* The time /T selects (/O:D sorts by it too); the last write time when the
+ * file system does not keep the other one. */
+static int64_t dir_time(char field, const struct fm_meta *m)
+{
+    if (field == 'C' && (m->time_mask & FM_TIME_CREATED)) return m->created;
+    if (field == 'A' && (m->time_mask & FM_TIME_ACCESSED)) return m->accessed;
+    return m->modified;
 }
 
 static void number_text(uint64_t v, char *out, size_t cap)
@@ -130,7 +160,7 @@ static int dir_collect(const char *name, const struct fm_meta *m, void *ctx)
     }
     char *copy = strdup(name);
     if (!copy) return -ENOMEM;
-    l->v[l->count].name = copy; l->v[l->count].meta = *m;
+    l->v[l->count].name = copy; l->v[l->count].meta = *m; l->v[l->count].alias[0] = 0;
     if (l->folder && fm_hidden(l->folder, name)) l->v[l->count].meta.attributes |= FM_ATTR_INTERNAL;   /* whatever the file system says */
     l->count++;
     return 0;
@@ -146,6 +176,7 @@ static int dir_casecmp(const char *a, const char *b)
     for (;; a++, b++) { unsigned x = lower((unsigned char)*a), y = lower((unsigned char)*b); if (x != y || !x) return (int)x - (int)y; }
 }
 static const char *dir_sort_keys;
+static char dir_sort_time = 'W';
 static int dir_compare(const void *pa, const void *pb)
 {
     const struct dir_item *a = pa, *b = pb;
@@ -157,16 +188,59 @@ static int dir_compare(const void *pa, const void *pb)
         case 'g': r = (b->meta.type == FM_DIR) - (a->meta.type == FM_DIR); break;
         case 's': r = (a->meta.type == FM_DIR ? 0 : a->meta.size) < (b->meta.type == FM_DIR ? 0 : b->meta.size) ? -1 :
                       (a->meta.type == FM_DIR ? 0 : a->meta.size) > (b->meta.type == FM_DIR ? 0 : b->meta.size); break;
-        case 'd': r = a->meta.modified < b->meta.modified ? -1 : a->meta.modified > b->meta.modified; break;
+        case 'd': { int64_t x = dir_time(dir_sort_time, &a->meta), y = dir_time(dir_sort_time, &b->meta); r = x < y ? -1 : x > y; break; }
         }
         if (r) return up ? r : -r;
     }
     return 0;
 }
 
+/* /Q, /X, /T: what the listing does not carry (the creation and access
+ * times, the owner, the 8.3 alias), read per entry like cmd's FindFirstFile
+ * data and GetFileSecurity. An entry that vanished keeps its listing data. */
+static int dir_details(struct dir_run *r, const char *folder, struct dir_list *l)
+{
+    struct terminal *t = r->t; const struct dir_opts *o = r->o;
+    char *full = malloc(FM_PATH);
+    if (!full) return -ENOMEM;
+    for (unsigned i = 0; i < l->count; i++) {
+        struct dir_item *it = &l->v[i];
+        if (fm_join(full, folder, it->name)) continue;
+        struct fm_meta m;
+        if ((o->owner || o->time_field != 'W') && !t->host.fs.stat_path(t->host.fs.ctx, full, &m)) {
+            it->meta.created = m.created; it->meta.accessed = m.accessed; it->meta.time_mask = m.time_mask;
+            it->meta.uid = m.uid; it->meta.owner_known = m.owner_known;
+        }
+        char alias[16];
+        if (o->short_names && t->host.short_name && !t->host.short_name(t->host.ctx, full, alias) && memchr(alias, 0, sizeof(alias)) &&
+            dir_casecmp(alias, it->name))   /* an 8.3 name has no other short name */
+            snprintf(it->alias, sizeof(it->alias), "%s", alias);
+    }
+    free(full);
+    return 0;
+}
+
 static void dir_display(char *out, const char *path)
 { if (fm_display_path(out, path)) snprintf(out, FM_PATH, "%s", path); }
 static void dir_lower(char *s) { for (; *s; s++) *s = (char)lower((unsigned char)*s); }
+/* round 4: text in a field of exactly `width` characters, cut or padded with
+ * spaces, counting UTF-8 characters as cmd counts WCHARs (an account named
+ * with accents keeps the columns aligned and is never cut inside a
+ * character). Returns the bytes written. */
+static size_t dir_column(char *out, size_t cap, const char *text, unsigned width)
+{
+    size_t at = 0; unsigned chars = 0;
+    if (!cap) return 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p && chars < width;) {
+        size_t n = 1;
+        while ((p[n] & 0xc0u) == 0x80u) n++;   /* continuation bytes of this character */
+        if (at + n >= cap) break;
+        memcpy(out + at, p, n); at += n; p += n; chars++;
+    }
+    while (chars < width && at + 1 < cap) { out[at++] = ' '; chars++; }
+    out[at] = 0;
+    return at;
+}
 
 /* The entries of one folder that match; prints them; 0 or -errno. */
 static int dir_folder(struct dir_run *r, const char *folder, int depth)
@@ -182,7 +256,8 @@ static int dir_folder(struct dir_run *r, const char *folder, int depth)
         l.v[keep++] = l.v[i];
     }
     l.count = keep;
-    if (o->order[0]) { dir_sort_keys = o->order; qsort(l.v, l.count, sizeof(*l.v), dir_compare); }
+    if ((o->owner || o->short_names || o->time_field != 'W') && (e = dir_details(r, folder, &l))) { dir_free(&l); return e; }
+    if (o->order[0]) { dir_sort_keys = o->order; dir_sort_time = o->time_field; qsort(l.v, l.count, sizeof(*l.v), dir_compare); }
     char *display = malloc(FM_PATH), *line = malloc(FM_PATH + 96);
     if (!display || !line) { free(display); free(line); dir_free(&l); return -ENOMEM; }
     dir_display(display, folder);
@@ -211,9 +286,20 @@ static int dir_folder(struct dir_run *r, const char *folder, int depth)
                 if (++column == columns || i + 1 == l.count) { snprintf(line, FM_PATH + 96, "%s\n", cell); column = 0; }
                 else snprintf(line, FM_PATH + 96, "%-*s", (int)(width + 2), cell);
             } else {
-                char when[48], size[32]; dir_when(it->meta.modified, when, sizeof(when));
-                if (folder_entry) snprintf(line, FM_PATH + 96, "%s    <DIR>          %s\n", when, name);  /* l10n-ignore: cmd's column */
-                else { dir_number(o, it->meta.size, size, sizeof(size)); snprintf(line, FM_PATH + 96, "%s %17s %s\n", when, size, name); }
+                char when[48], size[32], columns_text[128] = "", owner[64] = "", alias[16];
+                dir_when(r, dir_time(o->time_field, &it->meta), when, sizeof(when));
+                size_t at = 0;
+                if (o->owner) {   /* round 4: exactly 23 columns, cut like cmd's (NT SERVICE\TrustedInsta) */
+                    if (it->meta.owner_known && term_account_owner) term_account_owner(t, r->accounts, it->meta.uid, owner, sizeof(owner));
+                    at += dir_column(columns_text + at, sizeof(columns_text) - at, owner, 23);
+                }
+                if (o->short_names) {   /* "inserted before the long name": after the owner */
+                    snprintf(alias, sizeof(alias), "%s", it->alias);
+                    if (o->lower) dir_lower(alias);
+                    snprintf(columns_text + at, sizeof(columns_text) - at, "%-13s", alias);
+                }
+                if (folder_entry) snprintf(line, FM_PATH + 96, "%s    <DIR>          %s%s\n", when, columns_text, name);  /* l10n-ignore: cmd's column */
+                else { dir_number(o, it->meta.size, size, sizeof(size)); snprintf(line, FM_PATH + 96, "%s %17s %s%s\n", when, size, columns_text, name); }
             }
             if ((e = dir_put(r, line))) goto out;
         }
@@ -292,8 +378,12 @@ static int dir_switch(struct dir_opts *o, const char *s)
         if (*p) return -EINVAL;
         if (c == 'b') o->bare = !negate; else if (c == 's') o->recurse = !negate; else if (c == 'w') o->wide = !negate;
         else if (c == 'p') o->pause = !negate; else if (c == 'l') o->lower = !negate;
-        return 0;   /* /N, /4: cmd's default long format and four-digit years; /X, /Q: no short names, no owner column */
-    case 't': return *p && strchr("cawCAW", *p) && !p[1] ? 0 : -EINVAL;   /* the date shown is the last write time */
+        else if (c == 'q') o->owner = !negate; else if (c == 'x') o->short_names = !negate;
+        return 0;   /* /N, /4: cmd's default long format and four-digit years */
+    case 't':   /* /T, /T:W last written; /T:C creation; /T:A last access */
+        if (negate || (*p && (!strchr("cawCAW", *p) || p[1]))) return -EINVAL;
+        o->time_field = *p ? (char)(lower((unsigned char)*p) - 32) : 'W';
+        return 0;
     default: return -EINVAL;
     }
 }
@@ -345,7 +435,7 @@ static int dir_volume_entry(const char *name, const struct fm_meta *m, void *ctx
 
 static int directory_command(struct terminal *t, int n, char **a)
 {
-    struct dir_opts o; memset(&o, 0, sizeof(o));
+    struct dir_opts o; memset(&o, 0, sizeof(o)); o.time_field = 'W';
     const char *paths[TERM_ARGS]; int count = 0;
     for (int i = 1; i < n; i++) {
         /* a word that parses as a DIR switch is one (/S, /AD, /O-D, /-C); another
@@ -356,10 +446,15 @@ static int directory_command(struct terminal *t, int n, char **a)
         else if (a[i][0] == '/' && a[i][1] && (!a[i][2] || a[i][2] == ':')) { term_printf(t, _("Invalid switch - \"%s\".\n"), a[i] + 1); return 1; }
         else if (count < TERM_ARGS) paths[count++] = a[i];
     }
-    if (o.bare) o.wide = 0;
+    if (o.bare) o.short_names = 0;   /* Wine cmd: bare drops /X, bare or /X drops /W, /W drops /Q */
+    if (o.bare || o.short_names) o.wide = 0;
+    if (o.wide) o.owner = 0;
     if (!count) paths[count++] = t->cwd[0] ? t->cwd : "Computer";   /* l10n-ignore: namespace name */
     struct dir_run r; memset(&r, 0, sizeof(r));
     r.t = t; r.o = &o;
+    r.region = malloc(sizeof(*r.region));
+    if (r.region) reg_session_region(r.region, REG_FILE, reg_session_file());
+    if (o.owner && term_accounts_snapshot) r.accounts = term_accounts_snapshot(t);
     char *path = malloc(FM_PATH), *folder = malloc(FM_PATH), *line = malloc(FM_PATH + 96);
     int e = path && folder && line ? 0 : -ENOMEM, missing = 0;
     for (int k = 0; !e && k < count; k++) {
@@ -395,7 +490,7 @@ static int directory_command(struct terminal *t, int n, char **a)
         } else if (!o.bare && (e = dir_footer(&r, folder, line, FM_PATH + 96))) break;
         r.files = r.bytes = r.dirs = 0;
     }
-    free(path); free(folder); free(line);
+    free(path); free(folder); free(line); free(r.region); free(r.accounts);
     if (e) return e;
     return missing ? 1 : 0;
 }

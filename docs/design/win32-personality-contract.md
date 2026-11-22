@@ -599,6 +599,24 @@ core with serialization by default and `HEAP_NO_SERIALIZE` honoured;
 counts and `GMEM_ZEROINIT`. Freed memory MUST NOT be zeroed or poisoned by
 default (titles of the era read freed blocks; a shim MAY change this).
 
+Precision (fx-q3cpu round 3, lead decision 2026-11-21 18:30 item 1). The heap
+is Wine 10.0's `dlls/ntdll/heap.c` (`sdk/win32/ntdll/heap.c`), so a freed
+block keeps its bytes as on Windows NT and Wine, except where the heap keeps
+its own free-list records:
+- a freed ordinary block holds the free list's two links in its first 8 bytes
+  and a back pointer to its header in its last 4 bytes (i386; Wine heap.c
+  `insert_free_block`); every other byte is unchanged until the block is
+  reused. Merged with a free neighbour, the same holds for the merged block;
+- a freed Low Fragmentation Heap block (frequent sizes up to 32 KiB) keeps
+  every data byte; only its 8-byte header changes (`heap_free_block_lfh`);
+- a freed block of 0x7eff0 bytes or more, and the last block of an emptied
+  subheap other than the heap's first, are given back to the system with
+  their pages (`heap_free_large` from `HEAP_MIN_LARGE_BLOCK_SIZE`,
+  `heap_free_block`): reading them faults,
+  as on Windows NT. Titles that need otherwise go through a shim.
+`HEAP_FREE_CHECKING_ENABLED` and `HEAP_TAIL_CHECKING_ENABLED` come only from
+the global flags, as in Wine, which CiukiOS leaves clear.
+
 ## Exceptions and processor state
 
 **[F5]** A user fault in a `win32` thread MUST be translated as follows,

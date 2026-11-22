@@ -32,6 +32,13 @@ uint32_t w32_u32(const void *p) {
 int k32_status(int32_t s) { return s == 0; }
 int32_t w32_ciuki_call(void *a, uint32_t n) { (void)a, (void)n; return -1; }
 HANDLE W32API GetProcessHeap(void) { return (HANDLE)1; }
+/* fx-q3cpu round 3: kernel32 GetProcessHeaps is ntdll's RtlGetProcessHeaps;
+ * this model's process has its default heap only (NT semantics: nothing
+ * stored when the array is too small). */
+ULONG W32API RtlGetProcessHeaps(ULONG count, void **heaps) {
+  if (count >= 1 && heaps) heaps[0] = GetProcessHeap();
+  return 1;
+}
 struct block { size_t size; };
 void *W32API HeapAlloc(HANDLE h, DWORD flags, DWORD n) {
   (void)h;
@@ -351,6 +358,8 @@ static int kernel_trivial(void) {
   CHECK(ConvertToGlobalHandle((HANDLE)0x44) == (HANDLE)0x44 && OpenVxDHandle((HANDLE)0x48) == (HANDLE)0x48);
   HANDLE heaps[2] = {0, 0};
   CHECK(GetProcessHeaps(2, heaps) == 1 && heaps[0] == GetProcessHeap());
+  heaps[0] = 0;
+  CHECK(GetProcessHeaps(0, heaps) == 1 && !heaps[0]);
   CHECK(SetThreadExecutionState(0x80000001u) == 0x80000000u && SetThreadExecutionState(1) == 0x80000001u);
   struct ciuki_w32_memory_info info = {0};
   CHECK(VirtualQueryEx(GetCurrentProcess(), &info, &info, sizeof(info)) == sizeof(info));

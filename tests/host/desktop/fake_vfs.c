@@ -173,6 +173,8 @@ static int metadata_node(void *ctx, const char *p, const struct fm_meta *m)
 {
     (void)ctx; int n = fake_lookup(p); assert(n >= 0);
     fake_nodes[n].meta.mode = m->mode; fake_nodes[n].meta.modified = m->modified; fake_metadata_count++;
+    /* fx-sshchk round 6: a folder's hidden/system/read-only bits, as apps/files/vfs.c copy_metadata sets them */
+    if (m->type == FM_DIR && fake_nodes[n].meta.type == FM_DIR) fake_nodes[n].meta.attributes = m->attributes & 7u;
     return 0;
 }
 

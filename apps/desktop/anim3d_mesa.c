@@ -65,6 +65,10 @@ static int load(void *ctx, unsigned strip)
 { (void)ctx; return m.comp ? cm_comp_load(m.comp,strip) : -ENODEV; }
 static int draw(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h)
 { (void)ctx; return m.comp ? cm_comp_draw(m.comp,x,y,w,h,256) : -ENODEV; }
+/* round 2: the opening motion's last frame (anim3d.h draw_exact): w, h are
+ * the image's own size, so the draw is at scale one. */
+static int draw_exact(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h)
+{ (void)ctx; (void)w; (void)h; return m.comp ? cm_comp_draw_exact(m.comp,x,y) : -ENODEV; }
 static int probe(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h)
 { (void)ctx; return m.comp ? cm_comp_probe(m.comp,x,y,w,h) : -ENODEV; }
 static int present(void *ctx, int32_t x1, int32_t y1, int32_t x2, int32_t y2)
@@ -81,4 +85,4 @@ static void close_client(void *ctx)
     m.comp=NULL;
 }
 const struct desk_gpu_backend desk_gpu_mesa={.name="mesa-savage",.query=query,.texture_need=cm_comp_texture_need,
-    .open=open_client,.image=image,.load=load,.probe=probe,.draw=draw,.present=present,.close=close_client};
+    .open=open_client,.image=image,.load=load,.probe=probe,.draw=draw,.draw_exact=draw_exact,.present=present,.close=close_client};

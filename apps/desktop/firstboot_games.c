@@ -18,10 +18,16 @@ int fb_register_games(const char *directory,int (*query)(void *,unsigned,int,uin
         char key[96],command[128],name[96],image[64];int32_t installed=0;
         snprintf(key,sizeof(key),"Programs\\BundledGames\\%s",ids[i]);
         size_t nc=sizeof(command),nn=sizeof(name),ni=sizeof(image);
-        if(!reg_get_int32(root,key,"Installed",&installed) && installed==1 &&
+        /* fx-animfluid round 5: the four reads from one snapshot (reg_hold;
+         * unheld, each refreshed the whole root file). A refused hold reads
+         * unheld, as before. Writes stay outside the hold. */
+        int held=!reg_hold(root);
+        int same=!reg_get_int32(root,key,"Installed",&installed) && installed==1 &&
            !reg_get_string(root,key,"Name",name,&nn) && !strcmp(name,desk_games[i].label) &&
            !reg_get_string(root,key,"Command",command,&nc) && !strcmp(command,desk_games[i].command) &&
-           !reg_get_string(root,key,"Image",image,&ni) && !strcmp(image,"C:\\Games\\CIUKIGAM.IMG")) {registered++;continue;}
+           !reg_get_string(root,key,"Image",image,&ni) && !strcmp(image,"C:\\Games\\CIUKIGAM.IMG");
+        if(held)reg_release(root);
+        if(same){registered++;continue;}
         if(reg_create_key(root,key) || reg_set_string(root,key,"Name",desk_games[i].label) ||
            reg_set_string(root,key,"Command",desk_games[i].command) ||
            reg_set_string(root,key,"Image","C:\\Games\\CIUKIGAM.IMG") || reg_set_int32(root,key,"Installed",1)){error=-errno;break;}

@@ -275,7 +275,7 @@ reason.
 | Regional Settings | locale (it_IT / en_US presets), number, currency, date, time formats | `SETTINGS regional [GET [key]] \| SET locale=it_IT \| key=value …` | fx-sshcmd | `reg_defaults`, `cfg_parse`/`cfg_format` of the user's desktop.cfg; bridge RELOAD |
 | Display | mode list | `DISPLAY`, `SETTINGS display GET mode` | existing; fx-sshcmd | `ciuki_display_query`, bridge QUERY |
 | Display | change mode, DPI, wallpaper, theme, colour scheme, screen saver, icons | `SETTINGS display SET mode=1024x768x16 \| dpi= \| wallpaper= \| theme= \| scheme= \| saver_*= …` | fx-sshcmd | Display applet's model (`cfg_scheme_use`, `cfg_skin_use`, `cfg_desktop_theme_use`); bridge DISPLAY / RELOAD |
-| Display 3D | `display3d.cfg` agp / present_overlap | `DISPLAY3D [AGP=0\|1] [PRESENT_OVERLAP=0\|1]`; `ciuki-update display3d …` | fx-sshcmd; existing | SYSTEM setting service (call 99), as the update lane |
+| Display 3D | `display3d.cfg` agp / present_overlap / shadow (fx-q3cpu round 6) | `DISPLAY3D [AGP=0\|1] [PRESENT_OVERLAP=0\|1] [SHADOW=AUTO\|0\|1]`; `ciuki-update display3d …` | fx-sshcmd; existing | SYSTEM setting service (call 99), as the update lane |
 | Sounds / Volume Control | volume, mute | `AUDIO [VOLUME n \| MUTE \| UNMUTE]`, `SETTINGS sounds SET master_volume= mute=` | fx-sshcmd (cmd: set) | bridge VOLUME (DESK_MIXER/DESK_SETTINGS_MASTER); refused when another user or nobody is at the console |
 | Sounds | sound scheme, event sounds, UI volume | `SETTINGS sounds [GET \| SET scheme=… enabled= ui_volume=]` | fx-sshcmd | Sounds storage (`sound_load_at`/`sound_save_at`, `sound_scheme_in`); bridge SOUND_RELOAD |
 | Multimedia | playback, recording, MIDI devices | `SETTINGS multimedia [GET \| SET audio_playback= …]` | fx-sshcmd | desktop.cfg keys of the Multimedia applet; bridge RELOAD |
@@ -380,6 +380,11 @@ command shows the broker's record), and Date/Time has no separate SETTINGS keys
   `/Documents` and `C:\Documents` are the shared Documents (`C:\CiukiOS\Shared\Documents` on the
   native layout), and a user's own Documents is `C:\CiukiOS\Users\<name>\Documents` or
   `~/Documents`.
+  fx-sshchk round 3 (lead decision 3): uploads (`-t`, `-r` too) and `ciuki-screenshot` likewise
+  write anywhere the kernel lets the administrator write (`C$` is read/write for Administrators);
+  the protected paths are refused early by `shell_path_uploadable` ("protected destination") and
+  SECRET/SEALED ones by the kernel in any spelling; every refusal and transfer is audited. The
+  `/Documents`-or-profile rule (`shell_path_writable`) no longer gates them.
 - **ciuki-run / programs**: they start with the session's credential, so a windowed program
   still finds no desktop. A later step may let the console desktop host a remote session's
   window (Windows has no counterpart before Terminal Services).

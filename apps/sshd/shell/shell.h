@@ -72,6 +72,8 @@ int shell_path_normalize(const char *in, char *out, size_t capacity);
 int shell_path_protected(const char *path);
 int shell_path_readable(const char *path);
 int shell_path_writable(const char *path);
+/* fx-sshchk round 3: scp uploads and screenshots, anywhere not protected. */
+int shell_path_uploadable(const char *path);
 int shell_scp_allowed(int argc, char *argv[], const char **path, const char **why);
 /* fx-sshchk item 8: scp's command line (the path is the rest of the line,
  * spaces included) and its path namespace (drive letters, '\\', ~, home). */

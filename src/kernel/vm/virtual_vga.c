@@ -774,6 +774,42 @@ int cvga_row_reads_dirty(const cvga_state *v, unsigned y,
     return 0;
 }
 
+int CVGA_CALL cvga_scanout_bytes(const cvga_state *v, uint8_t used[4][CVGA_PLANE_SIZE / 8])
+{
+    cvga_geometry g;
+    row_setup r;
+    unsigned y, unit, first, last, at, plane, planes, bank;
+    if (!cvga_get_geometry(v, &g)) return 0;
+    if (g.blank) return 1;
+    planes = g.text ? 2u : 4u;
+    for (y = 0; y < g.height; ++y) {
+        if (!setup_row(v, y, &r)) return 0;
+        /* The units cvga_render_row8 addresses (cvga_row_reads_dirty's walk). */
+        if (r.g.text) {
+            first = r.pan / r.g.char_width;
+            last = (r.g.width - 1 + r.pan) / r.g.char_width;
+        } else if (r.shift >= 2) {
+            first = r.pan / 4;
+            last = (r.g.width - 1 + r.pan) / 4;
+        } else {
+            first = r.pan / 8;
+            last = (r.g.width - 1 + r.pan) / 8;
+        }
+        for (unit = first; unit <= last; ++unit) {
+            at = scan_address(v, r.base + unit);
+            for (plane = 0; plane < planes; ++plane) used[plane][at >> 3] |= (uint8_t)(1u << (at & 7));
+        }
+    }
+    if (g.text) {
+        /* text_cell's two font banks in plane 2 (8 KiB each). */
+        const unsigned banks[2] = {((v->seq[3] >> 2) & 3) * 2 + ((v->seq[3] >> 5) & 1),
+                                   (v->seq[3] & 3) * 2 + ((v->seq[3] >> 4) & 1)};
+        for (bank = 0; bank < 2; ++bank)
+            for (at = banks[bank] * 8192u / 8u; at < (banks[bank] + 1u) * 8192u / 8u; ++at) used[2][at] = 0xFF;
+    }
+    return 1;
+}
+
 int cvga_row_phase_sensitive(const cvga_state *v, unsigned y)
 {
     row_setup r;

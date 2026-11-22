@@ -254,7 +254,7 @@ int main(void)
     r.kind=CIUKI_DRM_PRESENT; assert(display_desktop_drm_control(service,desktop.pid,&r,0,0,fake_dispatch)==-EACCES);
     r.kind=CIUKI_DRM_PRESENT_PLANE; assert(display_desktop_drm_control(service,desktop.pid,&r,0,0,fake_dispatch)==-EACCES);
     r.kind=CIUKI_DRM_PRESENT_WINDOW; assert(display_desktop_drm_control(service,desktop.pid,&r,0,0,fake_dispatch)==-EACCES);
-    /* Nor a READ of its heap, which OPEN does not zero-fill. */
+    /* Nor a READ of its heap (the desktop only presents what it drew). */
     r.kind=CIUKI_DRM_READ; r.bytes=64; assert(display_desktop_drm_control(service,desktop.pid,&r,user_memory_stub,64,fake_dispatch)==-EACCES);
     r.bytes=0;
     assert(drm_presents==p0 && dispatches==d0+2);

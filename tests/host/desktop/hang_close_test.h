@@ -945,6 +945,7 @@ static void test_endtask_lifetime(void)
     memset(&d->stats,0,sizeof(d->stats)); memset(&d->stats_sum,0,sizeof(d->stats_sum));
     puts("PASS fx-endtask: desk_stats_total keeps counting across the 2 s stats sample (d44cde08 desk_frames underflow)");
 }
+#ifndef DESK_FOOTPRINT_TEST   /* the self-test driver helpers (areatest_shots_test.h) are not in the footprint build */
 /* fx-q3stab round 2 (trial d44cde08: Quake III ignored End Task's close and
  * stayed after the check, "This program is not responding" left open): the
  * self-test driver reads the desktop's End Task dialog (DESK_AT_END_TASK_DIALOG)
@@ -1030,3 +1031,4 @@ static void test_areatest_end_task_dialog(void)
     shutdown_cleanup();
     puts("PASS fx-q3stab areatest end task: the driver reads Not Responding (pid, window, focus, E key, button), Enter keeps the game, E terminates it, Y for the MS-DOS warning, the session's question flagged");
 }
+#endif

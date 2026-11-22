@@ -4,15 +4,38 @@
 static uint32_t registry_fd=UINT32_MAX,registry_generation,registry_peer;
 static uint64_t registry_serial;
 /* Logical RPCs, excluding CSC1 message fragmentation and RB_MACHINE_ID.
- * FastPebLock serializes the counters with each complete registry call. */
-static uint32_t registry_calls,registry_rpcs;
-static void broker_stats(void)
+ * FastPebLock serializes the counters with each complete registry call.
+ * fx-gamesquit: the T23 trial upd12n showed hl.exe blocked on the REGISTRY
+ * link for about 6 s before its launcher window, and this summary never
+ * reached the log: the kernel accepts only the loader's diagnostic events
+ * (src/kernel/proc/win32/diagnostics.c), and '=' or ',' is no token there.
+ * It now goes out as a load record every 256 calls with the calls' own wait:
+ * "[win32] load check=registry-rpc:256.rpcs:N.wait_ms:W.max_ms:M
+ * module=ntdll.dll pid= tid=" (the broker's link-cost record names the
+ * service's own time for the same link). */
+static uint32_t registry_calls,registry_rpcs,registry_wait_ms,registry_max_ms;
+static void registry_digits(char *text,unsigned *at,const char *label,uint32_t value)
 {
-    if(++registry_calls!=256)return;
-    char text[32]="calls=256,rpcs=",digits[10];unsigned n=0,at=15;uint32_t value=registry_rpcs;
+    char digits[10];unsigned n=0;
+    while(*label)text[(*at)++]=*label++;
     do{digits[n++]=(char)('0'+value%10);value/=10;}while(value);
-    while(n)text[at++]=digits[--n];text[at]=0;
-    w32_diag("registry-rpc","ntdll.dll",text);registry_calls=registry_rpcs=0;
+    while(n)text[(*at)++]=digits[--n];
+}
+static uint64_t registry_now_ms(void)
+{
+    struct ciuki_timespec t;w32_fill(&t,0,sizeof(t));
+    if((int32_t)w32r_gate(CIUKI_SYS_CLOCK_GETTIME,CLOCK_MONOTONIC,(uintptr_t)&t,0)<0)return 0;
+    return (uint64_t)t.tv_sec*1000u+(uint64_t)(uint32_t)t.tv_nsec/1000000u;
+}
+static void broker_stats(uint64_t started)
+{
+    uint64_t now=started?registry_now_ms():0;uint32_t spent=started&&now>=started?(uint32_t)(now-started):0;
+    registry_wait_ms+=spent;if(spent>registry_max_ms)registry_max_ms=spent;
+    if(++registry_calls!=256)return;
+    char text[96];unsigned at=0;
+    registry_digits(text,&at,"registry-rpc:",256);registry_digits(text,&at,".rpcs:",registry_rpcs);
+    registry_digits(text,&at,".wait_ms:",registry_wait_ms);registry_digits(text,&at,".max_ms:",registry_max_ms);text[at]=0;
+    w32_diag("load","ntdll.dll",text);registry_calls=registry_rpcs=registry_wait_ms=registry_max_ms=0;
 }
 static uint32_t br32(const void *v){const uint8_t *p=v;return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static uint64_t br64(const void *v){const uint8_t *p=v;return br32(p)|(uint64_t)br32(p+4)<<32;}
@@ -73,6 +96,7 @@ static void broker_header(uint8_t *p,uint32_t offset,uint32_t total){w32_fill(p,
 static uint32_t broker_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
 {
     void *heap=NtCurrentTeb()->ProcessEnvironmentBlock->ProcessHeap;
+    uint64_t started=registry_now_ms();
     uint8_t *body=RtlAllocateHeap(heap,0,RB_BODY_MAX);if(!body)return 8;uint8_t reply[32];uint32_t bytes=0;
     uint32_t e=0;
     if(n<=RB_BODY_MAX){
@@ -102,5 +126,5 @@ static uint32_t broker_exchange(const void *in,uint32_t n,void *out,uint32_t cap
     }
     if(!e)*used=total;
 done:
-    if(e)broker_close();RtlFreeHeap(heap,0,body);broker_stats();return e;
+    if(e)broker_close();RtlFreeHeap(heap,0,body);broker_stats(started);return e;
 }

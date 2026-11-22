@@ -98,6 +98,15 @@ static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32
     e=r128_mesa_control(c->verifier,a->resource,data,bytes,&a->sequence_lo,&a->sequence_hi);
     unsection(c->owner);return e;
 }
+/* fx-q3cpu round 5: CONTROL_REF (ciuki_drm_ioctl_ref) in the calling thread. */
+static int control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r) {
+    struct client *c=ctx;if(a->format || a->bytes!=sizeof(r->ioctl)) return -EINVAL;
+    struct r128_mesa_user user={r->user->ctx,r->user->read};
+    int e=section(c->owner);if(e) return e;
+    e=r128_mesa_control_ref(c->verifier,a->resource,r->argument,r->argument_bytes,r->ioctl.data_address,
+                            r->ioctl.data_bytes,&user,&a->sequence_lo,&a->sequence_hi);
+    unsection(c->owner);return e;
+}
 static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write) {
     struct client *c=ctx;
     uint32_t limit=plane==CIUKI_DRM_TEXTURE?c->config.texture_bytes:
@@ -117,4 +126,5 @@ static int present(void *ctx,const struct fb_device *fb) {
     if(e)quarantine(c);
     unsection(c->owner);return e;
 }
-const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */};
+const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,NULL,NULL /* fx-glwindow present_window */,
+    control_ref,NULL /* results travel in the arguments: no record reply */};

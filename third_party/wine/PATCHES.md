@@ -15,7 +15,7 @@ recorded in `docs/validation/fx-dlgdir.md` and the implementer's report.
 ## fx-winhelp viewer port
 
 `scripts/win32/wine_help.py` applies the existing upper patches and patches
-0026–0038 to the pinned Wine 10.0 archive. It compiles every upstream
+0026–0038 and 0048 to the pinned Wine 10.0 archive. It compiles every upstream
 implementation unit in WINHLP32, HHCTRL, ITSS, HH, URLMON, PROPSYS and WININET;
 no substitute HLP/CHM parser replaces them. All seven PEs use
 the system MSVCRT. WININET retains patch 0016's explicit TLS failure.
@@ -50,6 +50,14 @@ the system MSVCRT. WININET retains patch 0016's explicit TLS failure.
   suffix, and corrects the archive-prefix comparison used by HH_SYNC.
 - 0038 removes WININET's unused NT-only SetThreadDescription diagnostic.
   It changes neither collection nor connection-cache behavior.
+- 0048 (fx-redswin32, applied after 0038) frees WINHLP32's copies of the
+  |KWBTREE and |KWDATA keyword index with the help file
+  (HLPFILE_FreeHlpFile never released them, one leak per opened .hlp with a
+  keyword index), and leaves kwbtree NULL when |KWDATA is missing or its copy
+  cannot be allocated (upstream left a dangling pointer that winhelp.c tests
+  for NULL, and freed the NULL kwdata instead). LeakSanitizer on the complete
+  Wine reader (tests/host/win32/wine/test_wine_help.py) exposed the leak.
+  Number 0047 is fx-sshchk's shell32/comdlg32 Folder Options patch.
 
 Canonical private glue under `sdk/win32/help/` is copied into the isolated
 Wine source extraction; every copied input and patch is hashed. The small

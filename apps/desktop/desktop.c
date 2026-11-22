@@ -1000,11 +1000,13 @@ static void first_frame_record(struct desktop *d, const struct desk_client *c, u
      * the click, or from its centre) ended before it appeared (1), or it
      * appeared without one (0); zoom_to_show_ms: from the end of the zoom
      * to the frame; partial_frames: frames that showed it before its first
-     * complete frame (its placeholder after 3 s); click_to_show_ms. */
+     * complete frame (its placeholder after 3 s); click_to_show_ms; image:
+     * fx-animfluid round 5, it was first shown as its open motion's image
+     * (the record ends at the motion's first frame, zoom=0). */
     uint64_t zoom=c->zoom_end_ns;
-    n=snprintf(line,sizeof(line),"[desktop] first-show pid=%u window=%u zoom=%d zoom_to_show_ms=%llu partial_frames=%u placeholder=%d click_to_show_ms=%llu",
+    n=snprintf(line,sizeof(line),"[desktop] first-show pid=%u window=%u zoom=%d zoom_to_show_ms=%llu partial_frames=%u placeholder=%d click_to_show_ms=%llu image=%d",
                (unsigned)(c->internal ? d->self_pid : c->pid),(unsigned)c->window_id,zoom && zoom<=presented ? 1 : 0,span_ms(zoom,presented),c->partial,c->placeholder,
-               span_ms(click,presented));
+               span_ms(click,presented),c->shown_image ? 1 : 0);
     if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
 }
 /* fx-accept: the desktop's display mode once startup applied (or kept) the
@@ -1649,6 +1651,7 @@ static void settings_load(struct desktop *d)
     settings_snapshot_error=0;
     if (user_worker.settings_present) settings_snapshot_loaded=1;
     d->sh.cfg=user_worker.settings;
+    desk_syscolors_end(d);   /* fx-sshchk round 8: SetSysColors lasts one session (Microsoft Learn) */
     int rejected=user_worker.settings_rejected;
     if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
     (void)pp_load(&d->sh.power_cfg,d->sh.cfg.extra);   /* G11: the power_* lines */
@@ -1668,6 +1671,7 @@ static int theme_poll_async(struct desktop *d,uint64_t now)
     static uint64_t next;
     static char text[CFG_TEXT_MAX]; size_t n; int error;
     if (!settings_writer_started || settings_reload_pending) return 0;
+    if (d->theme_reread && !theme_read_pending) { next=0; d->theme_reread=0; }   /* fx-sshchk round 7: a Win32 broadcast */
     /* fx-t26 review: no background settings poll while a full-screen VM
      * owns the display; display_poll ends the refusal when it returns. */
     if (!theme_read_pending && now>=next && !desk_display_refused(d) && !cfg_writer_read(&settings_writer)) {
@@ -2021,7 +2025,7 @@ static void wallpaper_load(struct desktop *d)
     wallpaper_request.top=DESK_TOPBAR; wallpaper_request.bottom=DESK_TASKBAR_H;
     wallpaper_request.mode=d->sh.cfg.wallpaper_mode;
     wallpaper_request.pattern=d->sh.cfg.wallpaper_pattern;
-    wallpaper_request.colour=d->sh.cfg.desktop_color==CFG_DESKTOP_COLOR ? desk_theme->desktop : d->sh.cfg.desktop_color;
+    wallpaper_request.colour=desk_background_colour(d);   /* fx-sshchk round 8: SetSysColors(COLOR_DESKTOP) */
     wallpaper_request.portrait=d->portrait;
     wallpaper_request.caption_font=desk_theme->font_large;
     wallpaper_request.caption_colour=desk_theme->desktop_label;
@@ -2049,7 +2053,7 @@ static void wallpaper_update(struct desktop *d)
     if (!d->shell) return;
 
     if (d->sh.gate) { desk_shell_wallpaper_update(d); return; }
-    uint32_t colour=d->sh.cfg.desktop_color==CFG_DESKTOP_COLOR ? desk_theme->desktop : d->sh.cfg.desktop_color;
+    uint32_t colour=desk_background_colour(d);
     if (strcmp(wallpaper_request.path,d->sh.cfg.wallpaper) || wallpaper_request.width!=d->width ||
         wallpaper_request.height!=d->height || wallpaper_request.mode!=d->sh.cfg.wallpaper_mode || wallpaper_request.pattern!=d->sh.cfg.wallpaper_pattern || wallpaper_request.colour!=colour ||
         (!strcmp(wallpaper_request.path,"ciuki") && (wallpaper_request.caption_font!=desk_theme->font_large ||
@@ -3664,6 +3668,7 @@ static void shell_service(struct desktop *d)
             int old_mode=sh->cfg.wallpaper_mode, old_icons=sh->cfg.desktop_icons, old_pattern=sh->cfg.wallpaper_pattern;
             int old_spacing_x=sh->cfg.icon_spacing_x, old_spacing_y=sh->cfg.icon_spacing_y, old_icon_font=sh->cfg.icon_font;
             uint32_t old_colour=sh->cfg.desktop_color;
+            static struct regional old_regional; old_regional=sh->cfg.regional;   /* fx-sshchk round 7 */
             struct appearance old_appearance=sh->cfg.appearance; int old_appearance_set=sh->cfg.appearance_set, old_pointer=sh->cfg.pointer_scheme, old_document=sh->cfg.document_icon, old_recycle=sh->cfg.recycle_icon;
             sh->recent_serial++;
             /* fx-themes: a save still pending (an icon moved a moment ago) must not be lost to the file
@@ -3701,12 +3706,22 @@ static void shell_service(struct desktop *d)
                 }
                 if (image_changed) wallpaper_load(d); else wallpaper_update(d);
             }
+            /* fx-sshchk round 7: a change made on the native side (Regional Settings, the wallpaper in
+             * Display Properties) reaches the Win32 windows as Windows announces it (WM_SETTINGCHANGE
+             * "intl"; wParam SPI_SETDESKWALLPAPER) and the native windows as DESK_SETTING_CHANGED. */
+            int regional_changed=old_regional.italian!=sh->cfg.regional.italian;
+            for (unsigned f=0;f<REG_FIELDS && !regional_changed;f++) regional_changed=!reg_eq(old_regional.value[f],sh->cfg.regional.value[f]);
+            if (regional_changed) desk_setting_announce(d,DESK_SETTING_INTL,0,0);
+            int wall_changed=strcmp(old_wall,sh->cfg.wallpaper) || old_mode!=sh->cfg.wallpaper_mode;
+            if (wall_changed || old_pattern!=sh->cfg.wallpaper_pattern)
+                desk_setting_announce(d,DESK_SETTING_SPI,wall_changed ? DESK_SPI_SETDESKWALLPAPER : DESK_SPI_SETDESKPATTERN,0);
             if (old_bar_edge!=sh->cfg.taskbar_edge || old_bar_size!=sh->cfg.taskbar_size ||
                 old_bar_top!=sh->cfg.taskbar_top || old_bar_hide!=sh->cfg.taskbar_autohide) desk_shell_geometry(d);
             else if (old_start_small!=sh->cfg.start_small) desk_shell_custom_updated(d);
             sh->custom_refresh=1;
             desk_shell_tray_damage(d,old_tray_width);
             if (desk_access_settings_changed) desk_access_settings_changed(d);   /* G25: the filters and the pointer scheme follow the file */
+            desk_syscolors_check(d);   /* fx-sshchk round 8: a durable colour change ends the session's SetSysColors */
             settings_reload_wallpaper=0;
         }
     }
@@ -4672,6 +4687,7 @@ static void links_start(struct desktop *d)
     snprintf(w->profile_programs,sizeof(w->profile_programs),"%s",d->sh.profile.programs); /* sec-user-05 */
     w->scan_requested=w->games_requested=1; /* the first scan also queries the bundled games */
     fm_registry_exchange=desk_w32_exchange;
+    du_registry_exchange=desk_w32_exchange;   /* fx-sshchk round 5: the shell's dialogs read Folder Options there */
     du_file_icon_registry=fm_registry_get;
     if (pthread_create(&w->thread,NULL,links_thread,w)) { pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->mutex); free(w); return; }
     links_worker=w;

@@ -32,9 +32,13 @@ PIN = "PIN-FROM-FIRST-RUN"
 # (reviewed as rendered frames 2026-11-21). folder-tasks and wizard-program keep their baseline pins (the icon lane's).
 # fx-schtasks: wizard-name and props-schedule re-pinned for the seven kind radios (When I log on, When the computer is
 # idle; reviewed as rendered frames 2026-11-21); wizard-name-kinds, wizard-when-idle and props-schedule-idle are new.
+# fx-suitereds: folder-tasks and wizard-program re-pinned after fx-iconaudit (bddcc5085, first changing commit found by
+# bisection) gave Registry Editor and System Information their Tango icons (tango-registry-editor,
+# tango-system-information; docs/validation/fx-iconaudit.md rows 141/145). Zoomed old/new comparison 2026-11-21: only
+# those two 16 px icons changed (diff boxes 16x33 px at the icon column), no other pixel.
 RENDERS = {
     "folder-empty": "c031cef9e1f45e434e3ca6addcc03fb1e4d75bf5f8c602795e39d32793a5e3b7",
-    "folder-tasks": "ad5ef220a97b459bca5e5d8e502e513829e501893c37db9055824ebe6ff90e83",
+    "folder-tasks": "9b8715dd58a5510a1041b01605337a6da975f91673566f00d8093ba07fd4aa74",
     "maint-finish": "9f66c0d90b5735082b0cb946aa3b50c879450bd497e38dec1767290b2b4ab7bc",
     "maint-slot": "763a3111e12b071a046057a868838e6adaac58f227ebaabbba76580eb7c47966",
     "maint-welcome": "b297aa940dbddda220ee23e49866478c08946f6a741352af25742655233f59e9",
@@ -47,7 +51,7 @@ RENDERS = {
     "wizard-finish": "373e0da66c10c02f24abd210062cc1376d50071adad9063ba5a759bf66c3622e",
     "wizard-name": "3fc863f1c58a6ce11276d01634acf66d115bca9c99094ff1de041f0240e1813b",
     "wizard-name-kinds": "35f1146bc4f7277a4728018c3277fe32900a8f176439d41df4212bf96d635e74",
-    "wizard-program": "64dd7a17990570dfa604046f40cef69b964127e8cc265c35f9191902dc2449fd",
+    "wizard-program": "a172e296c6c3e18c0660872be189fceb5add4edf5fb84dc80a09f5c0ab6ac590",
     "wizard-welcome": "aba2b02842ae479e2d1d8f044395a7c69ef0a39cca6d0c1401324ddbf02ebc8e",
     "wizard-when-daily": "48f5783d8d30fbb763fc74a6e678fe8d0a06d37c8ebd8441b8b3734b22adc6d6",
     "wizard-when-idle": "5b8d0699c882ec755e057f5c363f909f02096d06e835edbec5f7da3087bbaaba",

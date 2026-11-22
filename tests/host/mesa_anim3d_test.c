@@ -38,8 +38,24 @@ static struct {
     /* the draws of the current frame */
     unsigned draws;
     struct { uint32_t addr, descr, local, dest, ctrl; float x0, y0, x1, y1, s0, t0, s1, t1; unsigned alpha, n; } draw[64];
+    uint8_t written[32u*1024u*1024u/4096u/8u];   /* fx-anim3d round 2: uploaded texture-heap pages */
 } model;
 static struct render3d_service *service;
+/* fx-anim3d round 2: the verifier's host.use (mesa_drm.h), the footprint of
+ * every enabled texture unit of a verified buffer. The desktop's client has
+ * a lazily zeroed texture heap (savage3d_owner.c lazy_use): what it samples
+ * must be what it uploaded, page by page, so the kernel zeroes nothing on
+ * the animation's path. */
+static unsigned texture_uses;
+static uint8_t page_written(uint32_t page) { return model.written[page/8u]&(1u<<(page%8u)); }
+static int texture_use(void *ctx,uint32_t at,uint32_t bytes)
+{
+    (void)ctx;
+    assert(bytes && at>=model.cfg.texture && at-model.cfg.texture<=model.cfg.texture_bytes-bytes);
+    for (uint32_t page=(at-model.cfg.texture)/4096u;(uint64_t)model.cfg.texture+page*4096ull<(uint64_t)at+bytes;page++)
+        assert(page_written(page));
+    texture_uses++; return 0;
+}
 static bool qualified(void *x,uint32_t g) { (void)x; return g==G; }
 static int reserve(void *x) { (void)x; return 0; }
 static void unreserve(void *x) { (void)x; }
@@ -70,7 +86,8 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     if (a->kind==CIUKI_DRM_QUERY) { *p=NULL; return 0; }
     /* The desktop client has no AGP heap (savage3d_owner.c mesa_open). */
     assert(!i->agp_texture_bytes && (a->token==CIUKI_DRM_DESKTOP_TOKEN || a->token==77));
-    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait};
+    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,NULL,texture_use};
+    memset(model.written,0,sizeof(model.written));
     model.gpu.drm=mesa_drm_create(&h,&model.cfg); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     free(model.texture); model.texture=calloc(1,model.cfg.texture_bytes); assert(model.texture);
     model.opens++; *p=&model.gpu; return 0;
@@ -87,7 +104,10 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
     /* No software span: only texture uploads reach the device. */
     assert(region==CIUKI_DRM_TEXTURE && write && at<=model.cfg.texture_bytes && bytes<=model.cfg.texture_bytes-at);
     assert(!async_wait(p,async_tail(p)));
-    memcpy(model.texture+at,data,bytes); model.uploads++; model.uploaded+=bytes; return 0;
+    memcpy(model.texture+at,data,bytes); model.uploads++; model.uploaded+=bytes;
+    assert(!(at&4095u) && !(bytes&4095u));   /* Mesa uploads whole 64 KiB-granular textures (cm_texture_update) */
+    for (uint32_t page=at/4096u;page<(at+bytes)/4096u;page++) model.written[page/8u]|=(uint8_t)(1u<<(page%8u));
+    return 0;
 }
 static int present(void *p,const struct fb_device *fb) { (void)p; (void)fb; assert(!"a lease presentation from the desktop"); return -1; }
 static int present_window(void *p,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w)
@@ -276,6 +296,25 @@ int main(void)
     assert(!st.fallback_mask && !st.software_spans && !st.error && st.frames==12 && st.presents==12 && st.boxes==12);
     assert(st.submissions-submissions==12u);   /* one command buffer a frame */
     assert(!model.gpu.rejected);
+    /* fx-anim3d round 2: the verifier named every sampled strip to the
+     * kernel's lazy texture heap (texture_use), all of them uploaded. */
+    assert(texture_uses>=12u);
+    printf("Mesa anim3d lazy texture heap: %u texture footprints checked by the verifier, every page uploaded first\n",texture_uses);
+    /* fx-anim3d round 2 (lead decision 7): an opening motion's last frame, the
+     * whole image at scale one at the maximised frame (0,24), every strip
+     * sampled nearest (Mesa savagetex.c GL_NEAREST: TFM_Point), so each pixel
+     * is exactly its texel; the frames before it sampled bilinear. */
+    {
+        assert((model.draw[0].ctrl&3u)==TFM_Bilin);   /* the last frame of run_path */
+        frame_reset();
+        unsigned presents=model.presents;
+        assert(!cm_comp_draw_exact(c,0,24));
+        check_frame(0,24,(int32_t)img_w,(int32_t)img_h,256,big);
+        for (unsigned k=0;k<model.draws;k++) assert((model.draw[k].ctrl&3u)==TFM_Point);
+        int32_t box[1][4]={{0,24,(int32_t)img_w,24+(int32_t)img_h}};
+        assert(!cm_comp_present(c,(const int32_t (*)[4])box,1) && model.presents==presents+1 && !model.gpu.rejected);
+        puts("PASS fx-anim3d round 2 exact last frame: 24 strips at scale one, nearest sampling, one box copy");
+    }
     printf("Mesa anim3d stream: 12 frames, %llu command bytes, %llu vertex bytes, %llu draws; engine fill %llu px, copy %llu px\n",
         (unsigned long long)st.command_bytes,(unsigned long long)st.vertex_bytes,(unsigned long long)st.draws,
         (unsigned long long)fill,(unsigned long long)copy);

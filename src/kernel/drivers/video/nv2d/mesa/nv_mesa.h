@@ -85,6 +85,30 @@ int nv_mesa_control(struct nv_mesa *, uint32_t command, void *payload, uint32_t 
 /* The same request still in its wire header (struct cm_nouveau_wire):
  * version, command and length are checked before nv_mesa_control. */
 int nv_mesa_wire(struct nv_mesa *, uint32_t command, void *record, uint32_t bytes);
+/* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 items 1-2): the
+ * transport's copy_from_user/copy_to_user of the calling process (render3d
+ * drm.h drm_user_copy; restated so the port needs no framework header). */
+struct nv_mesa_user {
+    void *ctx;
+    int (*read)(void *, void *, uint32_t, uint32_t);
+    int (*write)(void *, uint32_t, const void *, uint32_t);
+};
+/* CONTROL_REF (ciuki_drm_ioctl_ref): argument is the kernel's copy of the
+ * wire header and the Linux ioctl record (Linux drm_ioctl's kdata, replies
+ * written in place, copied back by the transport with nv_mesa_reply_bytes).
+ * GEM_PUSHBUF keeps its three user pointers (buffers, push, relocs): the
+ * original nouveau_gem_ioctl_pushbuf copies them with its own u_memcpya and
+ * writes the presumed offsets back with DRM_COPY_TO_USER, here through user.
+ * BO_WRITE/BO_READ name the bytes as the data range (one copy between the
+ * caller and the object). */
+int nv_mesa_control_ref(struct nv_mesa *, uint32_t command, void *argument, uint32_t argument_bytes,
+                        uint32_t data_address, uint32_t data_bytes, const struct nv_mesa_user *);
+/* Linux drm_ioctl's out_size for a CONTROL record (wire header first) or a
+ * CONTROL_REF argument: the header and the ioctl record when the ioctl is
+ * _IOR/_IOWR (the command's DRM_IOCTL_* direction in the ioctl table, as
+ * drm_ioctl reads it), GEM_PUSHBUF's flattened buffer list (presumed
+ * offsets) and BO_READ's bytes too on the inline record; 0 otherwise. */
+uint32_t nv_mesa_reply_bytes(uint32_t command, const void *record, uint32_t bytes);
 /* Back to front (DRI2 SWAP) and front to the leased scanout (PRESENT), both
  * with the 2D engine on the server's channel (xf86-video-nouveau copy). */
 int nv_mesa_swap(struct nv_mesa *);

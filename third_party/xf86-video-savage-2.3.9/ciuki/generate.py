@@ -17,6 +17,9 @@ FUNCTIONS = {
         'ResetBCI2K', 'ShadowWait', 'ShadowWaitQueue', 'WaitQueue3D',
         'WaitQueue4', 'WaitQueue2K', 'WaitIdleEmpty3D', 'WaitIdleEmpty4',
         'WaitIdleEmpty2K', 'WaitIdle3D', 'WaitIdle4', 'WaitIdle2K',
+        # fx-q3cpu round 7: Option "ShadowStatus" without DRI, the frame-
+        # buffer status area (savage_driver.c 3192-3219).
+        'SavageInitShadowStatus',
         'SavageGetPanelInfo', 'SavageEnterVT', 'SavageLeaveVT', 'SavageSave',
         'SavageWriteMode', 'SavageMapMem', 'SavageUnmapMem', 'SavageInitStatus',
         'SavageGetRefresh', 'SavageValidMode', 'SavageModeInit',
@@ -99,6 +102,15 @@ def render():
                 code = code[:at] + '    if (!PORT(psav)->error) PORT(psav)->saved = TRUE;\n' + code[at:]
             if name == 'SavageGetRefresh':
                 code = code.replace('*= 2.0', '*= 2').replace('/= 2.0', '/= 2')
+            if name in ('ShadowWait', 'ShadowWaitQueue'):
+                # fx-q3cpu round 7: ShadowVirtual is an address token in this
+                # port (FBBase is one); the status words are read through the
+                # checked port accessor, as every register read is.
+                code = code.replace('psav->ShadowVirtual[psav->eventStatusReg]',
+                    'port_shadow_word(PORT(psav),psav->eventStatusReg)')
+                code = code.replace('psav->ShadowVirtual[0]', 'port_shadow_word(PORT(psav),0)')
+                if 'ShadowVirtual[' in code:
+                    raise ValueError('unrouted shadow read: ' + name)
             if name.startswith(('WaitQueue', 'WaitIdle')) or name in ('ShadowWait', 'ShadowWaitQueue'):
                 code = code.replace('loop++ < MAXLOOP', 'loop++ < MAXLOOP && !PORT(psav)->error')
                 code = code.replace('return loop >= MAXLOOP;',

@@ -69,6 +69,10 @@ struct savage_ddx {
      * it) and the pixmap describing the framebuffer for its hooks. */
     ExaDriverRec exa;
     bool exa_ready;
+    /* fx-q3cpu round 7: the DRI page the owner programmed (0: none) and
+     * whether the 2D waits currently read the status shadow. */
+    uint32_t page_phys;
+    bool shadow_waits;
 };
 #define PORT(p) ((struct savage_ddx *)((char *)(p) - offsetof(struct savage_ddx, sav)))
 static uint32_t port_read(struct savage_ddx *, uint32_t, unsigned);
@@ -88,6 +92,7 @@ static void port_write(struct savage_ddx *, uint32_t, unsigned, uint32_t);
 static int port_unsupported_rop(int);
 static int XAAHelpPatternROP(ScrnInfoPtr, int *, int *, unsigned, int *);
 static void port_fb_write(struct savage_ddx *, uint32_t, const void *, uint32_t);
+static CARD32 port_shadow_word(struct savage_ddx *, int);
 static void port_bci_bulk(struct savage_ddx *, volatile CARD32 *, const CARD32 *, unsigned);
 #define usleep(us) port_delay(PORT(psav),us)
 static void port_delay(struct savage_ddx *, unsigned);

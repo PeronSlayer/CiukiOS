@@ -79,8 +79,10 @@ static struct bo *find(struct device *d,uint32_t handle) {
 static void release_shadow(struct bo *b) {
     free(b->shadow);free(b->image);free(b->stale);b->shadow=b->image=b->stale=NULL;
 }
-/* One copied record: payload in, payload (replies) out. */
-static int call(struct device *d,unsigned command,void *payload,uint32_t bytes) {
+/* One record: payload in, payload (replies) out; data is the BO bytes of
+ * BO_WRITE/BO_READ, which the wire encoder names or copies (wire.h
+ * cm_nouveau_request; fx-q3cpu round 5). */
+static int call_data(struct device *d,unsigned command,void *payload,uint32_t bytes,void *data,uint32_t data_bytes) {
     size_t total=sizeof(struct cm_nouveau_wire)+bytes;
     if(total>CM_NOUVEAU_WIRE_LIMIT) return -EINVAL;
     if(total>d->wire_bytes) {
@@ -90,17 +92,18 @@ static int call(struct device *d,unsigned command,void *payload,uint32_t bytes) 
     struct cm_nouveau_wire *w=(void *)d->wire;
     *w=(struct cm_nouveau_wire){CM_NOUVEAU_WIRE_VERSION,command,bytes,0};
     if(bytes) memcpy(w+1,payload,bytes);
-    int e=d->display.ioctl(d->display.opaque,command,w,total);
+    struct cm_nouveau_request request={w,data,data_bytes};
+    int e=d->display.ioctl(d->display.opaque,command,&request,sizeof(request));
     if(!e && bytes) memcpy(payload,w+1,bytes);
     return e;
 }
+static int call(struct device *d,unsigned command,void *payload,uint32_t bytes) {
+    return call_data(d,command,payload,bytes,NULL,0);
+}
 static int fatal(struct device *d,int e) { if(e && !d->cost.error) d->cost.error=e; return e; }
 static int bo_write(struct device *d,struct bo *b,uint32_t at,uint32_t n) {
-    unsigned char *record=malloc(sizeof(struct cm_nouveau_bo_range)+n);if(!record) return -ENOMEM;
-    *(struct cm_nouveau_bo_range *)record=(struct cm_nouveau_bo_range){b->handle,at,n,0};
-    memcpy(record+sizeof(struct cm_nouveau_bo_range),b->shadow+at,n);
-    int e=call(d,CM_NOUVEAU_BO_WRITE,record,sizeof(struct cm_nouveau_bo_range)+n);
-    free(record);
+    struct cm_nouveau_bo_range range={b->handle,at,n,0};
+    int e=call_data(d,CM_NOUVEAU_BO_WRITE,&range,sizeof(range),b->shadow+at,n);
     if(e) return fatal(d,e);
     memcpy(b->image+at,b->shadow+at,n);d->cost.upload_bytes+=n;
     return 0;
@@ -123,19 +126,13 @@ static int flush(struct device *d,struct bo *b) {
 }
 static int refetch(struct device *d,struct bo *b) {
     if(!b->shadow) return 0;
-    unsigned char *record=malloc(sizeof(struct cm_nouveau_bo_range)+CM_NOUVEAU_RANGE_BYTES);
-    if(!record) return -ENOMEM;
     int e=0;
     for(uint32_t at=0;at<b->size && !e;) {
         uint32_t n=b->size-at<CM_NOUVEAU_RANGE_BYTES?b->size-at:CM_NOUVEAU_RANGE_BYTES;
-        *(struct cm_nouveau_bo_range *)record=(struct cm_nouveau_bo_range){b->handle,at,n,0};
-        e=call(d,CM_NOUVEAU_BO_READ,record,sizeof(struct cm_nouveau_bo_range)+n);
-        if(!e) {
-            memcpy(b->shadow+at,record+sizeof(struct cm_nouveau_bo_range),n);
-            memcpy(b->image+at,b->shadow+at,n);at+=n;
-        }
+        struct cm_nouveau_bo_range range={b->handle,at,n,0};
+        e=call_data(d,CM_NOUVEAU_BO_READ,&range,sizeof(range),b->shadow+at,n);
+        if(!e) { memcpy(b->image+at,b->shadow+at,n);at+=n; }
     }
-    free(record);
     if(e) return fatal(d,e);
     memset(b->stale,0,(b->size/BLOCK+8)/8);b->gpu_written=0;
     return 0;
@@ -170,20 +167,14 @@ static int pushbuf(struct device *d,struct drm_nouveau_gem_pushbuf *req) {
     if(req->nr_push) for(uint32_t i=0;i<req->nr_buffers;i++) {
         int e=flush(d,find(d,buffers[i].handle));if(e) return e;
     }
-    size_t nb=req->nr_buffers*sizeof(*buffers),nr=req->nr_relocs*sizeof(*relocs),np=req->nr_push*sizeof(*push);
-    uint32_t bytes=(uint32_t)(sizeof(*req)+nb+nr+np);
-    unsigned char *record=malloc(bytes);if(!record) return -ENOMEM;
-    struct drm_nouveau_gem_pushbuf *h=(void *)record;
-    *h=*req;h->buffers=h->relocs=h->push=0;
-    /* wire.h order: header, buffers, push, relocs (each naturally aligned). */
-    if(nb) memcpy(record+sizeof(*req),buffers,nb);
-    if(np) memcpy(record+sizeof(*req)+nb,push,np);
-    if(nr) memcpy(record+sizeof(*req)+nb+np,relocs,nr);
-    int e=call(d,DRM_NOUVEAU_GEM_PUSHBUF,record,bytes);
+    /* fx-q3cpu round 5: the request with libdrm's own pointers; the wire
+     * encoder names them (32-bit CONTROL_REF: the kernel copies the arrays
+     * and writes the presumed offsets back) or flattens them (64-bit). */
+    struct drm_nouveau_gem_pushbuf h=*req;
+    int e=call(d,DRM_NOUVEAU_GEM_PUSHBUF,&h,sizeof(h));
     if(!e) {
-        req->suffix0=h->suffix0;req->suffix1=h->suffix1;
-        req->vram_available=h->vram_available;req->gart_available=h->gart_available;
-        if(nb) memcpy(buffers,record+sizeof(*req),nb);
+        req->suffix0=h.suffix0;req->suffix1=h.suffix1;
+        req->vram_available=h.vram_available;req->gart_available=h.gart_available;
         for(uint32_t i=0;i<req->nr_buffers;i++) if(buffers[i].write_domains) {
             struct bo *b=find(d,buffers[i].handle);if(b) b->gpu_written=1;
         }
@@ -198,7 +189,6 @@ static int pushbuf(struct device *d,struct drm_nouveau_gem_pushbuf *req) {
         }
         if(req->nr_push) { d->cost.submissions++;d->cost.draws++; }
     }
-    free(record);
     return e?fatal(d,e):0;
 }
 static const size_t record_bytes[0x45]={

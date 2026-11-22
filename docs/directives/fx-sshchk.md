@@ -103,3 +103,78 @@ Decisions:
    the install folder changes); unique MBR disk signature per build (same reproducible rule as the serial) and a
    random one written by Setup CD installs (Windows Setup), existing installations unchanged.
 6. Suites green, classification pass, report build/codex/fx-sshchk-report.md with the SSH re-checks.
+
+## Lead decisions on round 2 (2026-11-21 19:30) — round 3
+
+Round 2 committed on wt/sshchk. Owner rule: nothing half-done.
+1. Hives: no fixed cap of four. Keep every logged-on user's hive loaded (Windows HKEY_USERS) and load others on
+   demand; unload a hive only when no session and no open handle uses it (least recently used first); answer a clear
+   error, never "not found", only if memory truly runs out.
+2. A console logon must not close another user's open registry handles (Windows keeps each user's hive and handles
+   alive): fix it.
+3. scp uploads: administrators may also upload anywhere the kernel lets them write (SECRET/SEALED refused by the kernel,
+   audited), like downloads.
+4. Reading a never-logged-on user's hive must not create folders; create them only when something is written.
+5. Size-cache writes needing an administrator: accepted (Windows' ARPCache write also fails silently for limited users).
+6. Remaining items in scope: Search, type-ahead and desktop icons follow the same "show hidden and protected files"
+   setting as Files and DIR /A (not always hidden); DIR /Q (owner from the OWNER store), /X (8.3 short names), /T:C|A|W
+   (time field) implemented as Windows; DIR over SSH uses the session user's own regional settings now that the hive
+   loads.
+7. Suites green, classification pass, report with the SSH re-checks.
+
+## Lead decisions on round 3 (2026-11-21 21:01) — round 4 (last)
+
+1. Unused-hive cache: follow Windows — unload a hive as soon as no session and no handle uses it (cache 0).
+2. ciuki-screenshot writing anywhere the kernel allows for administrators: accepted.
+3. DIR /Q /X column order: check it against an implementation that copies Windows' output (ReactOS cmd dir.c, and
+   Microsoft's dir page) and match Windows; record the source.
+4. `.DEFAULT` handles closing before the first logon: accepted.
+5. Remaining items in scope: the Open/Save dialogs follow Folder Options (hidden and protected files) like Files;
+   the deleted-key-across-logon edge case marks its subkeys deleted. The desktop-bin-full.xrgb golden belongs to the
+   suite-reds work: leave it.
+6. Suites green, report with the SSH checks.
+
+## Lead decisions on round 4 (2026-11-21 22:49) — round 5
+
+1. DIR /Q /X order per Microsoft's text: accepted.
+2. Windows programs' dialogs (Wine comdlg32/shell32) must follow Folder Options: do it in this lane. Windows keeps
+   these settings in HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced (Hidden, ShowSuperHidden,
+   HideFileExt, ...): make that key the store Folder Options writes and Files reads (migrating files.view once), so
+   native and Win32 programs read the same values, and the change notification reaches running programs
+   (WM_SETTINGCHANGE). Host tests on both front-ends.
+3. test_ciuknote's stale program list goes to fx-suitereds; the desktop golden stays there too.
+
+## Lead decisions on round 5 (2026-11-22 01:42) — round 6
+
+1. Put 0047 into the Wine build: add it to PATCHES (and 0039 if its hold reason is resolved — say), run the Wine
+   requalification host suites for shell32/comdlg32 (wine_upper, filedlg, fd31, installer_ui, help); the lead records
+   config/wine-upper.json with the canonical build (two identical builds) when merging.
+2. "Hide protected operating system files" hides only files that are both hidden and system, as Windows and ReactOS:
+   align the native rule (Files, DIR, Search, icons, toolkit dialogs) and update their tests.
+3. HWND_BROADCAST must reach the top-level windows of every process, as on Windows (SendMessage/PostMessage/
+   SendMessageTimeout with HWND_BROADCAST, BroadcastSystemMessage), through w32srv/the desktop, so a Win32 program
+   writing the Explorer key and broadcasting WM_SETTINGCHANGE updates Files, the desktop icons and other programs.
+   Host tests across two processes.
+4. IFileDialog FOS_FORCESHOWHIDDEN: if a newer upstream Wine implements it, take that implementation (cite the commit);
+   otherwise leave it and say so. Check with a host test whether a Win32 listing of C:\ returns dev/mnt and that it
+   follows the attributes.
+5. Suites green, report with the SSH checks.
+
+## Lead decisions on round 6 (2026-11-22 04:38) — round 7 (last)
+
+1. The lead re-records wine-upper in the canonical build.
+2. Asynchronous sends with pointer parameters below WM_USER to another process fail as Windows documents (PostMessage,
+   SendNotifyMessage and SendMessageCallback: ERROR_MESSAGE_SYNC_ONLY), as Wine does; only the synchronous sends marshal.
+3. A hung program can block a SendMessage broadcast as on Windows: accepted (SendMessageTimeout is the escape).
+4. Map the other WM_SETTINGCHANGE sections a Win32 program can broadcast ("intl", "Environment", "Policy", "WindowMetrics",
+   colours, the desktop wallpaper/SPI ones) to the native windows' notifications as well, so both worlds hear them.
+5. Suites green, report.
+
+## Lead decisions on round 7 (2026-11-22 06:23) — round 8 (last)
+
+1. SetSysColors applies to the whole session as on Windows: write the colours through the desktop (the same path
+   SystemParametersInfo uses), persist them as the Display/Appearance settings do, and broadcast WM_SYSCOLORCHANGE to
+   every process's windows and the native ones; host tests across two processes.
+2. "Environment" and "Policy": accepted as notifications only (Windows 98 takes the environment from AUTOEXEC.BAT at
+   start; no policy cache in scope); document it.
+3. Suites green, report.

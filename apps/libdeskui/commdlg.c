@@ -862,6 +862,7 @@ struct folder_state {
     du_rename_fn rename_dir; void *rename_dir_ctx;
     int renaming, namespace_root, restricted, editbox, path_edited;
     int selected;                            /* node index */
+    struct du_folder_view view;              /* fx-sshchk round 4: the user's Folder Options at the dialog's start */
 };
 
 static struct folder_state *folder_of(struct du_ui *u) { return u->dialog.state; }
@@ -910,6 +911,7 @@ static int folder_load(struct du_ui *u, int n)
     if (!list) return -ENOMEM;
     unsigned count = 0; int r = s->lister(s->lister_ctx, path, list, DU_FILE_ENTRIES, &count);
     if (r) { free(list); return r; }
+    count = du_folder_view_filter(&s->view, 0, path, list, count);   /* fx-sshchk round 4: Folder Options, as SHBrowseForFolder */
     s->nodes[n].loaded = 1;
     /* Folders only, name order (case-insensitive) so the tree is deterministic. */
     unsigned dirs[DU_FILE_ENTRIES], nd = 0;
@@ -1163,6 +1165,7 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
     struct folder_state *s = calloc(1, sizeof(*s));
     if (!s) { du_dialog_close(u); return -ENOMEM; }
     s->lister = o->lister ? o->lister : du_posix_lister; s->lister_ctx = o->lister_ctx;
+    du_folder_view_read(&s->view);
     s->make_dir = o->make_dir ? o->make_dir : fd_posix_mkdir; s->make_dir_ctx = o->make_dir_ctx;
     s->rename_dir = o->rename_dir ? o->rename_dir : fd_posix_rename; s->rename_dir_ctx = o->rename_dir_ctx;
     s->namespace_root = !o->root || !strcmp(o->root, "Desktop") || !strcmp(o->root, "Computer") || !strcmp(o->root, "Documents");

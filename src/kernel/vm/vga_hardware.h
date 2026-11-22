@@ -37,6 +37,20 @@ uint16_t vga_hardware_capture_owner(cvga_state *, const struct vga_hardware_bus 
  * destructive hardware reads. Native providers use the unshadowed API. */
 uint16_t vga_hardware_capture_shadow(cvga_state *, const struct vga_hardware_bus *, uint16_t pages,
                                     bool (*expired)(void *), void *, bool palette);
+/* fx-gamesquit round 4: a screen snapshot of a full-screen VGA owner that
+ * keeps running on the adapter afterwards (the caller has parked it, as a
+ * VGA state save does; Windows 98's VDD reads the state back the same way,
+ * Microsoft Q75008). snapshot_registers: capture_owner's register read
+ * (shadow: the filtered owner's exact model cursors, no DAC read), the
+ * internal palette only with `palette` (it reads back only while the
+ * display is disabled), and the indexes left as found. snapshot_bytes: only
+ * the plane bytes marked in `used` (cvga_scanout_bytes), through capture's
+ * CPU-plane window, which it then restores with the indexes; returns the
+ * bytes read. Unmarked plane bytes keep the caller's model values. */
+void vga_hardware_snapshot_registers(cvga_state *, const struct vga_hardware_bus *, bool shadow, bool dac8,
+                                     bool palette);
+uint32_t vga_hardware_snapshot_bytes(cvga_state *, const struct vga_hardware_bus *,
+                                     const uint8_t used[4][CVGA_PLANE_SIZE/8]);
 /* fx-fstext: the model into an adapter that may keep text cells in its own
  * layout (QEMU's std VGA): with the CRTC in word mode, planes 0/1 are also
  * stored through the guest's odd/even window after the sequential transfer,

@@ -27,6 +27,11 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
            "apps/libdeskui/menu.c", "apps/libdeskui/dialog.c", "apps/libdeskui/controls.c", "apps/libdeskui/commdlg.c", "apps/libdeskui/textarea.c", "apps/desktop/compositor.c", "apps/desktop/theme.c",
            "apps/libdeskui/icons.c", "apps/libdeskui/icon_map.c", "apps/libdeskui/iconx.c", "apps/libdeskui/fileicon.c"]
 GOLDENS = ROOT / "tests/host/desktop/recycle-goldens.json"
+# fx-suitereds (2026-11-22): six frames re-pinned after bisection from the 6ac1135fc pin (the Files UI case had aborted
+# since filesperf2, so nobody saw them): filesperf (c4ce0df72) moved the deleted items two fake-VFS node slots lower, and
+# fake_vfs.c dates a node 1791700000+slot*60, so dates show 2 minutes earlier (fixture content); filesperf3 (b26f2687c)
+# draws Details columns at fixed Windows 98 widths (long Original Location/Type end in "...", Modified now visible), the
+# change it re-pinned in files-explorer-goldens.json. Reviewed as pin/intermediate/HEAD side-by-side frames.
 
 
 class RecycleTests(unittest.TestCase):

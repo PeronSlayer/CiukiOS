@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #ifndef CIUKI_APP_DESKTOP_H
 #define CIUKI_APP_DESKTOP_H
+/* fx-animfluid round 5: a RAM copy moves each 32-bit pixel twice (read and
+ * written): copy_bytes counts both, as the window image's copies always did
+ * (8 a pixel, 12 a blended one). Plain copies counted 4 until round 4, half
+ * of the T23's measured 13.4 ns a pixel (window-animations.md 13.2). */
+#define DESK_COPY_BYTES_PX 8u
 #include "protocol.h"
 #include "theme.h"
 struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
@@ -108,7 +113,7 @@ struct desk_frame_stats {
      * offscreen-cache copies, writes = cache uploads), engine requests that
      * fell back to software, and rows served from the offscreen caches. */
     uint64_t accel_fills, accel_copies, accel_writes, accel_fallback, cache_rows;
-    uint64_t copy_bytes, compare_px; /* clipped RAM copies and pixel equality proofs */
+    uint64_t copy_bytes, compare_px; /* clipped RAM copies (bytes read plus bytes written) and pixel equality proofs */
     uint64_t direct_px; /* fx-doswin3 round 3: presented straight from a DOS window's surface */
     uint64_t cache_check_px; /* fx-t23desk: client pixels the offscreen-cache check converted/compared */
     uint64_t scroll_hinted; /* fx-deskaccel: frames whose scroll copy came from a DESK_SCROLL hint */
@@ -337,6 +342,7 @@ struct desk_client {
     uint64_t launch_source_ns;
     uint64_t shown_ns, zoom_end_ns;   /* zoom_end_ns: its open or launch zoom ended (or 0) */
     unsigned partial;
+    int shown_image;              /* fx-animfluid round 5: first shown as its open motion's image (first-show image=1) */
     int v3_shown;                 /* fx-deskmotion2: a Win32 window shown since its last hide (v3_place) */
     uint64_t tip_in_ns;           /* fx-followups1: a tooltip window fading in since this time (0: opaque) */
     unsigned tip_step;            /* the last fade step damaged (client.c desk_tip_tick) */
@@ -898,7 +904,14 @@ struct desktop {
                   * the device's opening and the strips' upload (ns), the 3D rate the
                   * choice was made with (ps a pixel, 0: none measured), and why the 3D
                   * engine did or did not carry the motion (enum desk_gpu_reason). */
-                 uint64_t gpu_frames, gpu_ns_max, gpu_px_max, tex_upload_ns, gpu_rate_ps; unsigned gpu_reason; } stats;
+                 uint64_t gpu_frames, gpu_ns_max, gpu_px_max, tex_upload_ns, gpu_rate_ps; unsigned gpu_reason;
+                 /* fx-anim3d round 2: the click's turn (the motion's start was asked)
+                  * and the end of the first frame that showed the image moved
+                  * (desk_animation_line start_us: the lead's "starts moving within
+                  * ~30 ms of the click"). */
+                 uint64_t click_ns, moved_ns;
+                 /* the 3D motion's predicted start from the click (anim3d.c, 0: none) */
+                 uint64_t gpu_start_ns; } stats;
         /* fx-deskopen (docs/design/window-animations.md section 9): the
          * hold. While it is active the screen keeps, inside box, the pixels
          * it showed when the hold began (under) with the bands over them;
@@ -948,6 +961,16 @@ struct desktop {
              * image, which is the scene after it there. */
             struct desk_damage changed;
             int partial;
+            /* fx-anim3d round 2 (lead decision 2026-11-22 item 7): an open, restore or
+             * maximise of a maximised window through the 3D engine. gpu_cover: the
+             * window's frame inside box, which the 3D engine's last frame shows whole
+             * (w 0: none); gpu_shown: the part of it no window or bar covers, which
+             * `next` holds from the window's image (desk_hold_gpu_cover) instead of
+             * staging it and which the commit does not present; gpu_changed: damage
+             * noted inside gpu_cover during the hold (staged and presented). */
+            struct desk_box gpu_cover;
+            struct desk_damage gpu_shown, gpu_changed;
+            int gpu_armed;   /* the first frame's reconcile is done: damage from now on is a change */
             uint64_t began_ns, staged_px, frozen_px, commits;
             /* fx-animhw: the time the slices take on this machine (wall
              * clock: preemption included), and the rest of an animation
@@ -999,6 +1022,14 @@ struct desktop {
         int armed, ready, top;
         uint64_t start_ns, last_ns, end_ns, frames, frame_max_ns, interval_max_ns, refused;
         struct desk_damage withheld;
+        /* fx-animfluid round 5: frames refused while concealed compose their damage into
+         * the RAM frame (desk_reveal_concealed): precomposed, the RAM frame is the scene
+         * and the activation presents it (present_damage) instead of composing it again;
+         * withheld_present: that present damage above the strip. precompose_px/ns: the
+         * work done while concealed (the record's precomposed_px= and precompose_ms=). */
+        int precomposed;
+        struct desk_damage withheld_present;
+        uint64_t precompose_px, precompose_ns;
     } reveal;
     uint8_t keys[513];
     /* fx-gamekeys: autorepeats folded into an unread one, unread key records
@@ -1148,6 +1179,27 @@ struct desktop {
     /* fx-gap61 w32r4: Win32 RegisterHotKey registrations of every connection (DESK_HOTKEY); anchor is the
      * owning connection's slot + 1, 0 for a free entry. */
     struct desk_win32_hotkey { int anchor; uint32_t window, id, modifiers, vk, tid; } win32_hotkeys[DESK_HOTKEYS];
+    /* fx-sshchk round 5: the user's Folder Options as the desktop last read
+     * them (DESK_SHELLSTATE_* bits, DESK_SHELLSTATE_KNOWN once read), sent in
+     * DESK_SETTING_CHANGED; shell_state_announce: a program reported a change
+     * (client.c DESK_ANNOUNCE_ALL from Files, DESK_ANNOUNCE_NATIVE from a
+     * Win32 program's WM_SETTINGCHANGE broadcast, fx-sshchk round 6). */
+    uint32_t shell_state;
+    int shell_state_announce;
+    /* fx-sshchk round 7: a Win32 program broadcast an appearance topic
+     * (WindowMetrics, WM_SYSCOLORCHANGE, an appearance SPI action): the
+     * theme poll re-reads desktop.cfg at its next turn, not 2 s later. */
+    int theme_reread;
+    /* fx-sshchk round 8: the session's SetSysColors overlay (DESK_SYSCOLORS):
+     * syscolor_mask bit n set = COLOR_* index n drawn with syscolor[n]
+     * (COLORREF), never saved; syscolor_base is the durable appearance it was
+     * made on (desk_appearance_use ends the overlay when that changes). */
+    uint32_t syscolor_mask, syscolor[DESK_SYSCOLORS_COUNT];
+    int syscolor_announce;   /* send the overlay at the next theme change even when empty (it changed or ended) */
+    struct desk_syscolor_base {
+        struct appearance appearance; uint32_t desktop_color, contrast; int appearance_set;
+        char theme[32], scheme[ACC_SCHEME_MAX];
+    } syscolor_base;
     int launch_show;              /* scoped by the shortcut launcher */
     int launch_console;           /* fx-areafix-life2: the shortcut's "Close on exit" (DESK_LINK_CONSOLE_*), scoped likewise */
     int (*drop_snapshot)(struct desktop *); /* private read-only drag surface */
@@ -1667,6 +1719,14 @@ void desk_window_record(const struct desktop *, int index, const char *state);
 const char *desk_window_state(const struct desktop *, int index);
 int desk_next_window(const struct desktop *, int excluded, uint32_t pid, const char *application);
 void desk_preferences_changed(struct desktop *);
+void desk_setting_changed(struct desktop *, unsigned section);   /* fx-sshchk round 5: a program changed a shared setting */
+void desk_setting_announce(struct desktop *, unsigned section, uint32_t value, int native_only);   /* fx-sshchk round 7: other WM_SETTINGCHANGE topics */
+void desk_appearance_use(struct desktop *);              /* fx-sshchk round 8: the durable appearance with the session's SetSysColors overlay */
+uint32_t desk_background_colour(const struct desktop *); /* fx-sshchk round 8: the desktop colour, COLOR_DESKTOP of the overlay first */
+void desk_syscolors_end(struct desktop *);               /* fx-sshchk round 8: a new session: no overlay */
+void desk_syscolors_check(struct desktop *);             /* fx-sshchk round 8: end the overlay after a durable appearance change */
+void desk_syscolors_base(const struct desktop *, struct desk_syscolor_base *);
+void desk_shell_state_read(struct desktop *, uint32_t values);   /* fx-sshchk round 5: the folder poll read the Folder Options */
 void desk_layout_cancel(struct desktop *);
 unsigned desk_layout_for(const struct desktop *, int);
 void desk_layout_select(struct desktop *, int, unsigned);
@@ -1743,9 +1803,22 @@ void desk_hold_plain(struct desktop *);
 #define DESK_REVEAL_NS 216666667ull
 void desk_reveal_arm(struct desktop *);
 int desk_reveal_line(struct desktop *, char *line, size_t size);
+/* fx-animfluid round 5: a frame refused because the console is concealed (lock, secure
+ * screen, the session before LOGON activates it): arms the reveal and composes the
+ * damage into the RAM frame; 1 when the RAM frame is the scene (present it, do not
+ * compose it again, at the activation). */
+int desk_reveal_concealed(struct desktop *);
+int desk_reveal_presentable(const struct desktop *);
 void desk_animation_hold_back(struct desktop *);
 int desk_animation_place_next(const struct desktop *, struct desk_box *box, int *alpha);
 uint64_t desk_sprite_budget_px(const struct desktop *);
+uint64_t desk_sprite_stage_ps(void);   /* fx-anim3d round 2: a sprite hold's first staging rate (ps a pixel) */
+/* fx-anim3d round 2: an at-end hold whose motion the 3D engine carries: the
+ * window's image fills `next` over the visible part of its frame (client),
+ * which is then neither staged nor presented by the commit (desktop.h
+ * desk_hold gpu_cover). 1: done. */
+int desk_hold_gpu_cover(struct desktop *, int client, struct desk_box frame);
+void desk_hold_gpu_uncover(struct desktop *);   /* fx-anim3d round 2: the 3D path lost: the commit presents all */
 /* fx-animfluid round 3: the same for a filtered (upscaled) image. */
 uint64_t desk_sprite_budget_filtered_px(const struct desktop *);
 /* fx-deskmotion2 (kept for the oracles): copy the rows an animation still

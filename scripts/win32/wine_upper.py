@@ -78,6 +78,10 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            '0024-riched20-unicode-class.patch',
            # fx-bc-oleoop: ACTXPRXY links the one system MSVCRT (as 0004 does).
            '0025-actxprxy-msvcrt.patch',
+           # fx-dlgdir: initial destination paths, uncreated paths and drive labels
+           # (held out 2026-11-16 until a re-recorded wine-upper.json; restored by
+           # fx-sshchk round 6 with 0047, re-recorded together by the lead).
+           '0039-comdlg32-destination-browse.patch',
            # fx-inst-ikernel: an STA's IPIDs name it by a per-process tag, not a
            # truncated 32-bit thread id (out-of-process calls into IKernel.exe).
            '0040-combase-apartment-ipid-tag.patch',
@@ -88,9 +92,10 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            '0042-ole32-classfactory-lockserver.patch',
            # fx-gap61 (g61w32r3): ADVCRYPT/BCRYPT/RSAENH/SERIALUI (see MODULES).
            '0043-advcrypt-module.patch', '0044-bcrypt-hash-only.patch',
-           '0045-rsaenh-no-dpapi.patch', '0046-serialui-msvcrt.patch')
-           # fx-dlgdir 0039-comdlg32-destination-browse.patch is held out until the lead re-records
-           # config/wine-upper.json (two identical builds) and requalifies comdlg32 (H1 evidence).
+           '0045-rsaenh-no-dpapi.patch', '0046-serialui-msvcrt.patch',
+           # fx-sshchk: shell views, Open/Save As and Browse For Folder follow
+           # Folder Options (HKCU\...\Explorer\Advanced), as ReactOS and Windows.
+           '0047-shell32-comdlg32-folder-options.patch')
 # fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
 # class table, running object table and endpoint mapper) runs from the
 # Windows 9x system directory, C:\WINDOWS\SYSTEM, as on Windows 98.
@@ -107,6 +112,16 @@ TYPELIBS = ('stdole2.tlb', 'stdole32.tlb')
 TYPELIB_INSTALL = {'stdole2.tlb': '/WINDOWS/SYSTEM/STDOLE2.TLB', 'stdole32.tlb': '/WINDOWS/SYSTEM/STDOLE32.TLB'}
 CFLAGS = '-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident'
 LDFLAGS = '--no-default-config -Wl,-timestamp:0'
+# fx-gamesquit round 4 (lead decision 1): every DLL and program of the recipe
+# links with an lld-link map beside its PE (pe/<stem>.map), which the image
+# build's symbol map (scripts/symbol_map.py) reads instead of the export
+# table. winegcc passes an unrecognised -Wl, option to the linker unchanged
+# (Wine 10.0 tools/winegcc/winegcc.c, as -Wl,-timestamp:0), and lld-link's
+# /map is a side file: the PE bytes, and so the recorded hashes, do not move
+# (tests/host/win32/wine/test_wine_upper.py checks this on a real link). Kept
+# out of LDFLAGS, which the other Wine lanes (wsh, wine_help, wine9_d3d) key
+# their own caches on.
+MAP = '-Wl,-map:pe/<stem>.map'
 # Fixed CiukiOS builtin-region bases, packed in MODULES order with 64 KiB
 # granularity above the authored builtins (which end below 0x71000000). The
 # production loader maps a builtin only at its manifest base.
@@ -222,6 +237,20 @@ def apply_filter(path, source):
     return icon_trim(spec, source)[1]
 
 
+def map_flag(path):
+    """The link option writing PATH as the link's map (MAP). winegcc splits a
+    -Wl, argument at commas, and make variables at blanks: neither may occur."""
+    path = Path(path).resolve()
+    if re.search(r'[,\s]', str(path)):
+        raise ValueError('a Wine link map path cannot hold commas or blanks: ' + str(path))
+    return ' -Wl,-map:' + str(path)
+
+
+def map_path(pe_dir, filename):
+    """pe/<stem>.map: beside the PE, where scripts/symbol_map.py looks."""
+    return Path(pe_dir) / (Path(filename).stem + '.map')
+
+
 def run(args, cwd, log):
     env = dict(os.environ, LC_ALL='C', TZ='UTC', SOURCE_DATE_EPOCH='1737417600')
     # All tools and target compilation are sequential and low priority.
@@ -266,10 +295,15 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
     pe_dir.mkdir(exist_ok=True)
     if programs is None:
         programs = {name: PROGRAM_INSTALL[name + '.exe'] for name in PROGRAMS} if modules is MODULES else {}
+    stems = [Path(module_filename(name)).stem.casefold() for name in modules] + [name.casefold() for name in programs]
+    if len(set(stems)) != len(stems):
+        raise ValueError('two upper PEs would share one link map name')
     for name in modules:
         (pe_dir / module_filename(name)).unlink(missing_ok=True)
+        map_path(pe_dir, module_filename(name)).unlink(missing_ok=True)
     for name in programs:
         (pe_dir / (name + '.exe')).unlink(missing_ok=True)
+        map_path(pe_dir, name + '.exe').unlink(missing_ok=True)
     typelibs = TYPELIBS if modules is MODULES else ()
     for name in typelibs:
         (pe_dir / name).unlink(missing_ok=True)
@@ -300,7 +334,10 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
         for name in modules:
             filename = module_filename(name)
             target = f'dlls/{name}/i386-windows/{filename}'
-            run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS + f' -Wl,-base:{base:#x}', target], work, log)
+            run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS + f' -Wl,-base:{base:#x}' +
+                 map_flag(map_path(pe_dir, filename)), target], work, log)
+            if not map_path(pe_dir, filename).is_file():
+                raise ValueError(f'{filename}: the link wrote no map ({MAP})')
             # winegcc always appends -debug:dwarf outside macOS, which keeps a
             # COFF symbol table beyond SizeOfImage; strip it (no mapped bytes).
             run(['llvm-objcopy', '--strip-all', work / target, pe_dir / filename], work, log)
@@ -313,7 +350,10 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
             print('Built ' + filename, flush=True)
         for name in programs:
             target = f'programs/{name}/i386-windows/{name}.exe'
-            run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS, target], work, log)
+            run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS + map_flag(map_path(pe_dir, name + '.exe')), target],
+                work, log)
+            if not map_path(pe_dir, name + '.exe').is_file():
+                raise ValueError(f'{name}.exe: the link wrote no map ({MAP})')
             run(['llvm-objcopy', '--strip-all', work / target, pe_dir / (name + '.exe')], work, log)
             print('Built ' + name + '.exe', flush=True)
         for name in typelibs:
@@ -332,7 +372,7 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
                               'qualified': False}
     result = {'wine_commit': pin['commit'], 'archive_sha256': pin['archive_sha256'],
               'patches': patch_hashes, 'filters': filters, 'cflags': CFLAGS, 'ldflags': LDFLAGS,
-              'base_region': [region_base, limit], 'strip': 'llvm-objcopy --strip-all',
+              'base_region': [region_base, limit], 'strip': 'llvm-objcopy --strip-all', 'map': MAP,
               'dlls': records, 'memory_model': upper_dlls.MEMORY_MODEL,
               'programs': {name + '.exe': program_record(pe_dir / (name + '.exe'), install)
                            for name, install in programs.items()},
@@ -1045,8 +1085,8 @@ def record(output, sdk, runs):
     surface = libc_surface(rows)
     result = {'schema': 2, 'wine_commit': build_record['wine_commit'],
               'archive_sha256': build_record['archive_sha256'],
-              'recipe': {k: build_record[k] for k in ('cflags', 'ldflags', 'strip', 'base_region',
-                                                      'patches', 'filters')},
+              'recipe': {k: build_record[k] for k in ('cflags', 'ldflags', 'strip', 'map', 'base_region',
+                                                      'patches', 'filters') if k in build_record},
               'modules': list(MODULES), 'identical_runs': 1 + len(runs),
               'dlls': {n: {**{k: r[k] for k in ('sha256', 'file_bytes', 'base', 'size_of_image',
                                                  'memory', 'license', 'qualified')},
@@ -1148,7 +1188,7 @@ def recipe_key():
     parts = {'patches': [[name, sha(ROOT / 'third_party/wine/patches' / name)] for name in PATCHES],
              'modules': list(MODULES), 'programs': list(PROGRAMS), 'typelibs': list(TYPELIBS),
              'cflags': CFLAGS, 'ldflags': LDFLAGS,
-             'base_region': [UPPER_BASE, UPPER_LIMIT], 'strip': 'llvm-objcopy --strip-all'}
+             'base_region': [UPPER_BASE, UPPER_LIMIT], 'strip': 'llvm-objcopy --strip-all', 'map': MAP}
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest(), parts
 
 
@@ -1302,7 +1342,7 @@ def cached_build(output=CACHE, core=CORE_DIR, archive=ARCHIVE, keep=False, log=p
         if (built.get('archive_sha256') == archive_sha and built.get('patches') == dict(recipe['patches'])
                 and built.get('cflags') == CFLAGS and built.get('ldflags') == LDFLAGS
                 and built.get('base_region') == recipe['base_region'] and built.get('strip') == recipe['strip']
-                and pes_match(output, data)):
+                and built.get('map') == recipe['map'] and pes_match(output, data)):
             actions.append(reason + ': the recipe output already present is adopted')
         else:
             if not present:
@@ -1624,7 +1664,8 @@ def render(data):
            f"Wine `{data['wine_commit']}`, archive SHA-256 `{data['archive_sha256']}`, "
            f"{data['identical_runs']} consecutive runs with identical hashes. "
            f"CFLAGS `{data['recipe']['cflags']}`, LDFLAGS `{data['recipe']['ldflags']}`, "
-           f"`{data['recipe']['strip']}`.", '',
+           f"`{data['recipe']['strip']}`" +
+           (f", link maps `{data['recipe']['map']}`" if data['recipe'].get('map') else '') + '.', '',
            '| DLL | Base | File bytes | SizeOfImage | Seed pages | COW pages | Resource entries | SHA-256 (prefix) | Use |',
            '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |']
     for name in [m + '.dll' for m in data['modules']]:

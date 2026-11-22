@@ -99,6 +99,9 @@ struct term_host {
      * manager's Stand by / Hibernate request, valid in every console state
      * (admin_system.c term_power_extra). */
     int (*power_system)(void *, struct ciuki_power_system *);
+    /* fx-sshchk round 3 (DIR /X), optional: the 8.3 alias the file system
+     * keeps for `path` (ciuki_file_info_get's short_name), 0 or -errno. */
+    int (*short_name)(void *, const char *path, char out[16]);
 };
 /* fx-sshchk item 7: cmd's completion list between two presses of Tab (core.c). */
 struct term_completion_state {
@@ -170,7 +173,15 @@ void term_group(uint64_t value, char *out, size_t cap);
 /* fx-sshchk item 7: DIR's date and time column from the regional short-date
  * and time pictures (strftime forms): "21/11/2026  15:16", "11/21/2026  03:16 PM". */
 struct tm;
-size_t term_dir_stamp(const char *date_fmt, const char *time_fmt, const char *am, const char *pm, const struct tm *, char *out, size_t cap);
+/* fx-sshchk: DIR's date and time column from the Regional Settings pictures
+ * (Windows forms: "dd/MM/yyyy", "M/d/yy", "HH:mm:ss", "h:mm:ss tt"). */
+size_t term_dir_stamp(const char *date_picture, const char *time_picture, const char *am, const char *pm, const struct tm *, char *out, size_t cap);
+/* fx-sshchk round 3 (DIR /Q): a snapshot of the accounts (NULL when the
+ * service is unavailable; free() it) and the owner text of uid, as
+ * LookupAccountSid names it: "NT AUTHORITY\SYSTEM" for uid 0,
+ * "<COMPUTER>\<name>" for an account, "" when unknown. admin_users.c. */
+void *term_accounts_snapshot(struct terminal *);
+void term_account_owner(struct terminal *, const void *snapshot, uint32_t uid, char *out, size_t cap);
 int term_attach(struct terminal *, struct du_ui *, const struct term_host *);
 void term_detach(struct terminal *);
 void term_write(struct terminal *, const char *);

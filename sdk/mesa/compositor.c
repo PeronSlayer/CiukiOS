@@ -260,6 +260,24 @@ int cm_comp_draw(struct cm_comp *c, int32_t x, int32_t y, int32_t w, int32_t h, 
     if (!c->error) c->frames++;
     return c->error;
 }
+int cm_comp_draw_exact(struct cm_comp *c, int32_t x, int32_t y)
+{
+    if (!c) return -22;
+    if (c->error) return c->error;
+    if (!c->strips || c->loaded<c->strips) return -11;
+    if (!cm_make_current(c->context)) return -5;
+    /* Scale one: cm_comp_draw's quads then put each strip's image rows and
+     * columns on whole pixels, and GL_NEAREST (Mesa savagetex.c TFM_Point)
+     * samples at the pixel centre the one texel there. */
+    for (unsigned k=0;k<c->strips;k++) {
+        glBindTexture(GL_TEXTURE_2D,c->names[k]);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    }
+    if (glGetError()!=GL_NO_ERROR && !c->error) c->error=-22;
+    if (c->error) return c->error;
+    return cm_comp_draw(c,x,y,(int32_t)c->img_w,(int32_t)c->img_h,256);
+}
 int cm_comp_probe(struct cm_comp *c, int32_t x, int32_t y, int32_t w, int32_t h)
 {
     if (!c || w<=0 || h<=0 || x<0 || y<0 || (uint32_t)(x+w)>c->width || (uint32_t)(y+h)>c->height) return -22;

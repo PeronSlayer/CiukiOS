@@ -19,9 +19,13 @@ int rb_cache_barrier(int begin)
 {assert(cache_writing!=!!begin);cache_writing=!!begin;cache_epoch++;return 0;}
 void w32_diag(const char *event,const char *module,const char *symbol)
 {
-    if(strcmp(event,"registry-rpc"))return;
-    assert(!strcmp(module,"ntdll.dll")&&!strncmp(symbol,"calls=256,rpcs=",15));
-    if(diag_samples<3)assert(!strcmp(symbol,"calls=256,rpcs=256"));diag_samples++;
+    /* fx-gamesquit: a load record the kernel keeps: registry-rpc:256.rpcs:N.wait_ms:W.max_ms:M,
+     * token characters only (src/kernel/proc/win32/diagnostics.c diag_token). */
+    if(strcmp(event,"load")||strncmp(symbol,"registry-rpc:",13))return;
+    assert(!strcmp(module,"ntdll.dll")&&!strncmp(symbol,"registry-rpc:256.rpcs:",22));
+    for(const char *c=symbol;*c;c++)assert((*c>='a'&&*c<='z')||(*c>='0'&&*c<='9')||*c==':'||*c=='.'||*c=='_'||*c=='-');
+    assert(strstr(symbol,".wait_ms:")&&strstr(symbol,".max_ms:"));
+    if(diag_samples<3)assert(!strncmp(symbol,"registry-rpc:256.rpcs:256.wait_ms:",34));diag_samples++;
 }
 _Thread_local struct w32_teb *w32_model_teb;
 static struct wr_server server;
@@ -60,9 +64,15 @@ int32_t w32r_host_security(struct ciuki_security_args *a,const struct ciuki_secu
     *out=(struct ciuki_security_link){.version=1,.size=64,.service=4,.endpoint_fd=(int32_t)fd,
         .endpoint_generation=generation,.peer_pid=99,.server_role=CIUKI_SECURITY_ROLE_REGISTRY};return 0;
 }
+static unsigned clock_reads; /* fx-gamesquit: registry_broker.h times each call */
 uint32_t w32r_host_gate(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c)
 {
-    assert(locked);(void)c;assert(a==fd);
+    assert(locked);(void)c;
+    if(op==CIUKI_SYS_CLOCK_GETTIME){
+        assert(a==CLOCK_MONOTONIC);struct ciuki_timespec *t=(void *)b;
+        memset(t,0,sizeof(*t));t->tv_nsec=(int32_t)(clock_reads++%1000u)*1000000;return 0;
+    }
+    assert(a==fd);
     if(op==CIUKI_SYS_CLOSE){rb_disconnect(&broker,slot);response_at=response_count=received=0;return 0;}
     if(!live)return (uint32_t)-32;
     struct ciuki_message *m=(void *)b;
@@ -275,7 +285,7 @@ int main(int argc,char **argv)
     RTL_CRITICAL_SECTION lock={0};struct w32_peb peb={.FastPebLock=&lock};struct w32_teb teb={.ProcessEnvironmentBlock=&peb};w32_model_teb=&teb;
     struct wr_io io;wr_posix_io(&io,argv[1]);assert(wr_init(&server,&io,0));disk_io=io;
     server.io=(struct wr_io){NULL,mapped_read,mapped_write,mapped_patch,mapped_sync,mapped_log};server.secured=1;server.subject.uid=1000;server.subject.session=1;
-    struct rb_authority authority={NULL,role,retain,release,inspect,NULL};struct rb_storage storage={.read=read_root,.write=write_root};
+    struct rb_authority authority={NULL,role,retain,release,inspect,NULL,NULL};struct rb_storage storage={.read=read_root,.write=write_root};
     assert(!rb_init(&broker,&authority,&storage,&server));
     installer_fixture();cache_fixture();unsigned initial_requests=requests;
     for(unsigned i=0;i<12;i++)assert(!request());assert(requests==initial_requests+12&&connections==1&&!locked);

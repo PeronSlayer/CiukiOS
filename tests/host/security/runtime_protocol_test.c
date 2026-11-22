@@ -121,6 +121,7 @@ void rb_kernel_retire(struct rb_kernel *k,uintptr_t l){(void)k;(void)l;}
  * step then takes new links at each pass (rb_kernel_accept above). */
 int rb_kernel_listen(struct rb_kernel *k){(void)k;return -ENOSYS;}
 void rb_kernel_shutdown(struct rb_kernel *k){(void)k;}
+uint32_t rb_kernel_peer_pid(struct rb_kernel *k,uintptr_t l){(void)k;(void)l;return 0;} /* fx-gamesquit */
 /* Persistent machine identity is a storage boundary, not an account reply. */
 FILE *runtime_fopen(const char *path,const char *mode)
 {
@@ -150,7 +151,7 @@ static void registry_init(void)
 {
     struct wr_io io;wr_posix_io(&io,NULL);assert(wr_init_secure(&hive,&io,0));
     memset(&registry,0,sizeof(registry));for(unsigned i=0;i<RB_LINK_MAX;i++)registry.clients[i].fd=-1;
-    struct rb_authority a={NULL,role,retain,release,inspect,NULL};struct rb_storage s={.read=read_root,.write=write_root};assert(!rb_init(&registry.broker,&a,&s,&hive));
+    struct rb_authority a={NULL,role,retain,release,inspect,NULL,NULL};struct rb_storage s={.read=read_root,.write=write_root};assert(!rb_init(&registry.broker,&a,&s,&hive));
 }
 /* A session registry request hitting the USER endpoint must fail. Registry
  * routing uses the production desk_w32_exchange, not this boundary. */

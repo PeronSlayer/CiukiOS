@@ -66,6 +66,13 @@ void u32_dialog_log(struct u32_window *w, BOOL shown, UINT result) {
  * dialog record is attached; the modality travels with the window itself
  * (U32_EX_MODAL_PROMPT at creation, then w->modal_prompt), never through
  * state shared across the waits inside window creation. */
+/* fx-gamesquit: EndDialog was called for this dialog (Worms Armageddon's
+ * main menu answers WM_CLOSE with a 66-frame fade and EndDialog(15); MFC
+ * destroys the window when its modal loop sees the flag). */
+BOOL u32_dialog_ended(HWND h) {
+  struct dialog *d = dialog(h);
+  return d && d->ended;
+}
 BOOL u32_dialog_modal(struct u32_window *w) {
   if (!w)
     return 0;

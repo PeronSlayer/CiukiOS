@@ -22,6 +22,7 @@ struct w32_diagnostic_state {
     uint32_t warnings,suppressed,stub_count,mask,cw;
     uint32_t timestamp,image_size;
     uint32_t startup_stage;
+    uint32_t modules;  /* fx-gamesquit round 4: [win32] module records */
     uint32_t ui_dialogs,ui_windows;
     uint32_t refused;
     uint64_t pit_last;
@@ -85,6 +86,23 @@ static bool diag_token(const char *s){
     for(;*s;s++){unsigned c=(uint8_t)*s;if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='!'||c=='@'||c=='?'||c=='$'||c==':'||c=='#'))return false;}
     return true;
 }
+/* fx-gamesquit round 4: "relocated:PPPPPPPP:BBBBBBBB:SSSSSSSS", the
+ * preferred base, actual base and SizeOfImage of a module the loader placed
+ * away from its preferred base (eight lower-case hex digits each). */
+static bool diag_relocated(const char *s,uint32_t v[3]){
+    if(strncmp(s,"relocated",9))return false;s+=9;
+    for(unsigned k=0;k<3;k++){
+        if(*s++!=':')return false;
+        uint32_t n=0;
+        for(unsigned i=0;i<8;i++,s++){
+            unsigned c=(uint8_t)*s;
+            if(c>='0'&&c<='9')n=n<<4|(c-'0');else if(c>='a'&&c<='f')n=n<<4|(c-'a'+10);else return false;
+        }
+        v[k]=n;
+    }
+    return !*s;
+}
+#define W32_DIAG_MODULE_RECORDS 64u
 static void diag_module(struct process *p,uint32_t eip,char name[64],uint32_t *base){
     uint32_t ldr=0,next=0;
     if(!p->w32_peb||ua_read(p->memory,&ldr,p->w32_peb+12,4)||ldr>UINT32_MAX-12||
@@ -163,7 +181,11 @@ void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnost
      * host_stop): never a silent exit code. Only the host itself. */
     bool w16_stop=!diag_cmp(event,"win16-stop");
     if(w16_stop && !w32_win16_host(t->process))return;
-    if(!demand&&!startup&&!is5&&!w16_stop&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    /* fx-gamesquit round 4: a module loaded away from its preferred base
+     * (sdk/win32/ldr/loader.c). The profile tools resolve its addresses
+     * with it (scripts/symbol_map.py); built-ins load at their bases. */
+    bool relocated=!diag_cmp(event,"module");
+    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
@@ -202,6 +224,21 @@ demand_overflow:
         if(s->w16_stop_logged)return;
         s->w16_stop_logged=true;
         klog("[win32] win16 host-stop reason=%s module=%s pid=%u",reason,module,t->process->pid);
+        return;
+    }
+    if(relocated){
+        /* The payload is untrusted: the base must start a mapped range of
+         * the caller's own address space covering the size; the kernel owns
+         * the pid. Bounded per process. */
+        uint32_t v[3];
+        if(!diag_relocated(reason,v)||v[0]==v[1]||!v[2]||(v[1]&4095)||v[2]>UINT32_MAX-v[1]||
+           !t->process->memory||!ua_range(t->process->memory,v[1],v[2],PROT_READ))return;
+        if(s->modules>=W32_DIAG_MODULE_RECORDS){
+            if(s->modules==W32_DIAG_MODULE_RECORDS){s->modules++;klog("[win32] module pid=%u suppressed",t->process->pid);}
+            return;
+        }
+        s->modules++;
+        klog("[win32] module pid=%u name=%s preferred=%08x base=%08x size=%08x",t->process->pid,module,v[0],v[1],v[2]);
         return;
     }
     if(startup){

@@ -278,15 +278,13 @@ static const char *input_owner(const struct desktop *d, int prompt)
     if (d->action>=0 || d->sh.want_run[0]) return "command";
     if (d->keyboard_geometry || d->drag>=0) return "move";
     if (d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.power_open) return "flyout";
-    /* Match desk_cursor_update's bounded launch feedback. LOGON's Windows
-     * server can leave a transport awaiting its first window; a hidden
-     * window can retain a pending presentation. Neither owns input forever
-     * merely because that connection is still alive (fx-acc-autoplay). */
-    for (int k=0;k<DESK_CLIENTS;k++) {
-        const struct desk_client *c=&d->clients[k];
-        if (c->channel>=0 && (c->awaiting_frame || c->launch_frame_pending) &&
-            d->now_ns>=c->launched_ns && d->now_ns-c->launched_ns<5000000000ull) return "launching";
-    }
+    /* fx-animfluid round 5 (lead decision): a starting program no longer
+     * holds AutoPlay. Windows acts on the drive's insertion notification
+     * and asks only the foreground window (QueryCancelAutoPlay; sources in
+     * docs/design/desktop-notice-foreground.md): the 5 s launch-feedback hold (fx-acc-autoplay, "launching") delayed the
+     * session-start prompt past the 500 ms rule while LOGON's programs
+     * started. The prompt is an ordinary, non-activating notice; a starting
+     * window still takes the focus when it appears. */
     return NULL;
 }
 static int input_owned(const struct desktop *d, int prompt) { return input_owner(d,prompt)!=NULL; }
