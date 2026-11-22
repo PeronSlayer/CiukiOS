@@ -628,7 +628,9 @@ struct du_dialog {
      * (DialogBox with the dialog as owner); closing it brings the parent back
      * with its state. on_result, when set, receives the closing button and
      * text instead of DU_EV_DIALOG (the toolkit's own nested dialogs, such as
-     * the Save As overwrite prompt owned by the file dialog). */
+     * the Save As overwrite prompt owned by the file dialog); fx-nestdlg: it
+     * runs as a callback of the owner (current again), so a dialog it opens
+     * stacks on the owner. */
     unsigned serial;
     void (*on_result)(struct du_ui *, int index, const char *text, void *ctx);
     void *result_ctx;
@@ -775,6 +777,14 @@ struct du_ui {
     struct du_scroll_note scroll_notes[DU_SCROLLS];
     unsigned scroll_note_count;
     int scroll_note_lost;
+    /* fx-nestdlg (docs/validation/fx-nestdlg.md): a press outside the current
+     * modal dialog drawn inside the window (the owner and the dialogs below it
+     * are disabled) beeps and flashes its caption, as the desktop does for an
+     * owned dialog window (DefWindowProc on HTERROR, FlashWindow):
+     * dialog_flash counts the 70 ms phases left (6 at the press, caption
+     * inverted at 6 and at odd counts), dialog_flash_due the next one. */
+    unsigned dialog_flash;
+    uint64_t dialog_flash_due;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -932,6 +942,17 @@ void du_render_dialog(struct du_ui *);
  * dialogs below the current one; du_dialog_level(u, k) is dialog k (0 the
  * bottom, depth the current one). */
 void du_dialog_nest(struct du_ui *);
+/* fx-nestdlg: a message box owned by the current dialog (a validation or
+ * apply error of a sheet or form, Windows' MessageBox with the dialog as
+ * owner); title NULL is the dialog's title. The dialog stays below with its
+ * state and focus and comes back when the box closes; the box's answer is
+ * not reported (no DU_EV_DIALOG). Without a dialog it is a plain message box.
+ * -1: the stack is full (DU_DIALOG_DEPTH): a beep, nothing replaced. */
+int du_dialog_alert(struct du_ui *, int icon, const char *title, const char *text);
+/* The same with printf formatting and the dialog's title, for an accept
+ * callback that keeps its dialog open: return du_dialog_problem(u, icon, ...)
+ * (always 1). */
+__attribute__((format(printf, 3, 4))) int du_dialog_problem(struct du_ui *, int icon, const char *format, ...);
 unsigned du_dialog_depth(const struct du_ui *);
 const struct du_dialog *du_dialog_level(const struct du_ui *, unsigned level);
 void du_dialog_close_all(struct du_ui *);
@@ -1120,14 +1141,18 @@ enum du_find_action { DU_FIND_NEXT = 1, DU_FIND_REPLACE, DU_FIND_REPLACE_ALL };
 struct du_find { char what[128], with[128]; unsigned flags; };
 typedef void (*du_find_fn)(struct du_ui *, int action, const struct du_find *, void *ctx);
 int du_find_dialog(struct du_ui *, int id, int replace, const struct du_find *initial, du_find_fn, void *ctx);
-/* Text shown at the bottom of the open Find or Replace dialog (for example
- * "Cannot find \"x\"."), set by the callback because a second dialog cannot be
- * stacked; cleared when the search text changes. */
+/* Text shown at the bottom of the open Find or Replace dialog, cleared when
+ * the search text changes. fx-nestdlg: a "Cannot find" message box opened
+ * from the callback stacks on the Find dialog (owned by it, as Notepad's), so
+ * programs use du_message there; this line is for other status text. */
 void du_find_status(struct du_ui *, const char *text);
 /* Search helper for the callback: the first match of f->what in text[0..length)
  * at or after from (DU_FIND_DOWN) or ending at or before from (up), honouring
  * DU_FIND_WHOLE and DU_FIND_CASE; returns 1 and the match bounds, or 0. */
 int du_find_text(const char *text, size_t length, size_t from, const struct du_find *, size_t *lo, size_t *hi);
+/* fx-nestdlg: while a prompt raised by the progress window is stacked on it
+ * (du_dialog_nest before du_message), du_progress with the same id updates
+ * that progress window in place below the prompt. */
 void du_progress(struct du_ui *, int id, const char *title, const char *text, unsigned value, unsigned total);
 /* OK=0, Cancel=1, Apply=2; accept may keep the sheet open after Apply/error.
  * Control slots 4..9 are caller-owned, boxes relative to the sheet body.

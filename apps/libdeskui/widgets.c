@@ -1542,13 +1542,14 @@ void du_scroll(struct du_ui *u, struct du_rect r, int dx, int dy)
  * the window (no window glue, or the desktop refused their windows). */
 static void draw_parents(struct du_ui *u)
 {
-    int focused=u->focused_window; struct du_rect clip=u->canvas.clip;
+    int focused=u->focused_window; unsigned flash=u->dialog_flash; struct du_rect clip=u->canvas.clip;
+    u->dialog_flash=0;   /* fx-nestdlg: only the current dialog flashes */
     for (unsigned k=0;k<u->dialog_depth;k++) {
         du_dialog_level_swap(u,k);
         u->focused_window=0; u->canvas.clip=clip; du_draw_dialog(u);
         du_dialog_level_swap(u,k);
     }
-    u->focused_window=focused; u->canvas.clip=clip;
+    u->focused_window=focused; u->dialog_flash=flash; u->canvas.clip=clip;
 }
 
 /* ---- fx-l10nfit: controls sized from their measured label ----

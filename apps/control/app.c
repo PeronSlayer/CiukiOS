@@ -1494,7 +1494,7 @@ static int advanced_accept(struct du_ui *u,int button,void *ctx)
         unsigned choice=(unsigned)u->dialog.items[14].value;
         uint32_t rate=choice<a->rate_count ? a->rate_values[choice] : 0;
         if (!cp_display_rate_valid(a,cp_display_selected_mode(a),rate)) {
-            du_set_text(&u->dialog.items[9],_("The refresh rate is no longer available. Reopen Advanced."));return 1;
+            return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("The refresh rate is no longer available. Reopen Advanced."));   /* fx-nestdlg */
         }
         if(rate!=a->cfg.display_refresh) {a->cfg.display_refresh=rate;a->display_dirty=1;}
         unsigned graphics=system_graphics_value((unsigned)u->dialog.items[11].value);
@@ -1502,8 +1502,7 @@ static int advanced_accept(struct du_ui *u,int button,void *ctx)
             struct system_perf p=a->perf_settings; p.graphics=graphics;
             int e=a->host.perf_save ? a->host.perf_save(a->host.ctx,&p) : -ENOSYS;
             if (e) {
-                du_set_text(&u->dialog.items[9],e==-EPERM ? _("Only administrators can change hardware acceleration.") : _("The acceleration setting could not be saved."));
-                return 1;
+                return du_dialog_problem(u,DU_DLG_ICON_ERROR,"%s",e==-EPERM ? _("Only administrators can change hardware acceleration.") : _("The acceleration setting could not be saved."));
             }
             a->perf_settings=p;
         }
@@ -1513,7 +1512,7 @@ static int advanced_accept(struct du_ui *u,int button,void *ctx)
             cp_display_event(a,&apply);return 1;
         }
         if(button==2) {
-            if(cp_display_store(a)) du_set_text(&u->dialog.items[9],_("The font settings could not be saved."));
+            if(cp_display_store(a)) du_dialog_problem(u,DU_DLG_ICON_ERROR,"%s",_("The font settings could not be saved."));
             else advanced_snapshot(a);
             return 1;
         }

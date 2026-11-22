@@ -136,7 +136,11 @@ static void turn(void)
             /* The progress window's own damage, inside its client area. */
             int x=(int)desk_get32(m.data+4),y=(int)desk_get32(m.data+8);
             int w=(int)desk_get32(m.data+12),h=(int)desk_get32(m.data+16);
-            assert(m.data[3]==window.owned.n && x>=0 && y>=0 && x+w<=(int)window.owned.info.width && y+h<=(int)window.owned.info.height);
+            /* fx-nestdlg: Confirm File Replace is owned by the progress
+             * window, which keeps its own window below it (owned_levels). */
+            const struct du_owned *o=&window.owned;
+            for (unsigned k=0;k<DU_DIALOG_DEPTH;k++) if (window.owned_levels[k].state>0 && window.owned_levels[k].n==m.data[3]) o=&window.owned_levels[k];
+            assert(m.data[3]==o->n && x>=0 && y>=0 && x+w<=(int)o->info.width && y+h<=(int)o->info.height);
             if(measuring && app.job_active && ui.dialog.kind==DU_DLG_PROGRESS) damages++;
         } else if(m.data[1]==DESK_DAMAGE) {
             struct desk_box content=desk_content(&desktop.clients[0]);

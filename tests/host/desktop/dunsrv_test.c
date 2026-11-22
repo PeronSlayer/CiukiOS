@@ -64,14 +64,17 @@ int main(int argc, char **argv)
     /* Change Password: the two entries must match. */
     at_click_widget(&ui, DUNSRV_PASSWORD); assert(ui.dialog.id == DUNSRV_D_PASSWORD && ui.dialog.items[5].secret);
     type(&ui, &ui.dialog.items[5], "letmein"); type(&ui, &ui.dialog.items[7], "letmeout");
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && strstr(ui.dialog.items[8].text, "do not match"));
+    /* fx-nestdlg: the reason is a message box owned by the dialog, which stays below it. */
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && ui.dialog.kind == DU_DLG_MESSAGE && du_dialog_depth(&ui) == 1 && strstr(ui.dialog.text, "do not match"));
     du_render(&ui); at_save(folder, "dunsrv-password", &ui);
+    du_dialog_close(&ui); assert(ui.dialog.id == DUNSRV_D_PASSWORD && !du_dialog_depth(&ui));
     ui.dialog.items[7].text[0] = 0; type(&ui, &ui.dialog.items[7], "letmein");
     assert(!ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx)); du_dialog_close(&ui);
     /* Server Type: the RAS type is refused; encrypted password stays required. */
     at_click_widget(&ui, DUNSRV_TYPE); assert(ui.dialog.id == DUNSRV_D_TYPE && ui.dialog.items[6].disabled && ui.dialog.items[7].value);
-    ui.dialog.items[5].value = DUNSRV_TYPE_RAS; assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && strstr(ui.dialog.items[9].text, "NetBEUI RAS"));
+    ui.dialog.items[5].value = DUNSRV_TYPE_RAS; assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && ui.dialog.kind == DU_DLG_MESSAGE && strstr(ui.dialog.text, "NetBEUI RAS"));
     du_render(&ui); at_save(folder, "dunsrv-server-type", &ui);
+    du_dialog_close(&ui); assert(ui.dialog.id == DUNSRV_D_TYPE && !du_dialog_depth(&ui));
     ui.dialog.items[5].value = DUNSRV_TYPE_PPP; assert(!ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx)); du_dialog_close(&ui);
     /* Apply on COM2: the kernel answers; the password never reaches the settings file. */
     du_get(&ui, DUNSRV_PORT)->value = 1; type(&ui, du_get(&ui, DUNSRV_COMMENT), "Ciuki");

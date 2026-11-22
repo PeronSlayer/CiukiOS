@@ -567,6 +567,84 @@ static void test_three_levels(const char *dir)
     puts("PASS three levels: a dialog of a dialog of a dialog, each owned by the one below, parents kept with their state and windows");
 }
 
+/* fx-nestdlg: the deepest stack (four owners below the current dialog), each
+ * an owned window owned by the one below; a click on the first beeps and
+ * flashes the fifth; Esc unwinds it one level at a time, activating each
+ * owner again. Then Explorer's copy: an error box owned by the progress
+ * window, which is painted again in its own window when it is updated. */
+static void five_changed(struct du_ui *u, const struct du_event *e, void *ctx);
+static void five_open(unsigned n)
+{
+    static const char *const buttons[2] = {"OK", "Cancel"};
+    char title[32]; snprintf(title, sizeof(title), "Level %u", n + 1);
+    du_form_dialog(&ui, 9800 + (int)n, title, "A dialog owned by the one below it.", 420 - (int)n * 30, 230 - (int)n * 20, buttons, 2, 1);
+    ui.dialog.changed = five_changed;
+    du_property_control(&ui, 4, DU_BUTTON, 9851, (struct du_rect){14, 40, 110, 24}, "&Next...");
+}
+static void five_changed(struct du_ui *u, const struct du_event *e, void *ctx)
+{
+    (void)ctx;
+    if (e->type != DU_EV_ACTIVATE || e->id != 9851) return;
+    unsigned n = (unsigned)(u->dialog.id - 9800);
+    if (n + 1 < DU_DIALOG_DEPTH) five_open(n + 1);
+    else du_message(u, 9809, "Level 5", "The fifth dialog: four owners below it.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+}
+static void test_five_levels(const char *dir)
+{
+    five_open(0); pump();
+    int slot[5]; slot[0] = dialog_slot(); assert(slot[0] >= 0);
+    for (unsigned n = 1; n < 5; n++) {
+        click_at_widget(slot[n - 1], ui.dialog.items[4].box);
+        slot[n] = dialog_slot();
+        assert(slot[n] >= 0 && du_dialog_depth(&ui) == n);
+        for (unsigned k = 0; k < n; k++) assert(slot[n] != slot[k]);
+        assert(d->clients[slot[n]].owner_id == d->clients[slot[n - 1]].window_id);
+    }
+    assert(d->clients[slot[0]].owner_id == d->clients[anchor].window_id && ui.dialog.kind == DU_DLG_MESSAGE);
+    assert(desk_modal_target(d, anchor) == slot[4] && d->focus == slot[4]);
+    for (unsigned k = 0; k < 5; k++) assert(desk_modal_target(d, slot[k]) == slot[4] && !desk_task_visible(&d->clients[slot[k]]));
+    capture(dir, "five-levels");
+    struct desk_box first = desk_content(&d->clients[slot[0]]);
+    click(first.x + 6, first.y + first.h - 6);
+    assert(d->focus == slot[4] && d->clients[slot[4]].alert_flashes > 0 && du_dialog_depth(&ui) == 4);
+    for (unsigned k = 0; k < 8; k++) { now += DESK_ALERT_FLASH_NS; d->now_ns = now; desk_heartbeat(d, now); }
+    for (int n = 4; n >= 1; n--) {
+        uint32_t below = d->clients[slot[n - 1]].window_id;
+        key(DU_KEY_ESC);
+        assert(du_dialog_depth(&ui) == (unsigned)n - 1 && dialog_slot() == slot[n - 1] && d->clients[slot[n - 1]].window_id == below);
+        assert(d->focus == slot[n - 1] && !d->clients[slot[n]].window);
+        assert(ui.dialog.focus == 4);   /* the button that opened the child has the focus again */
+    }
+    key(DU_KEY_ESC);
+    assert(!ui.dialog.kind && dialog_slot() < 0 && d->focus == anchor);
+
+    du_progress(&ui, 9820, "Copying...", "Copying: a.txt", 10, 100); pump();
+    int progress = dialog_slot(); assert(progress >= 0);
+    du_dialog_nest(&ui);
+    static const char *const retry[2] = {"&Retry", "Cancel"};
+    du_message(&ui, 9821, "Error Copying File or Folder", "Cannot copy a.txt: the disk is full.", DU_DLG_ICON_ERROR, retry, 2, 0, 1);
+    pump();
+    int prompt = dialog_slot();
+    assert(prompt >= 0 && prompt != progress && d->clients[prompt].owner_id == d->clients[progress].window_id && d->focus == prompt);
+    struct du_rect bar = du_dialog_level(&ui, 0)->items[1].box;
+    struct desk_box pc = desk_content(&d->clients[progress]);
+    int bx = pc.x + bar.x + bar.w - 3, by = pc.y + bar.y + bar.h / 2;
+    assert(desk_hit(d, bx, by) == progress);   /* the bar's end is not under the error box */
+    desk_composite(d, (struct desk_box){0, 0, (int32_t)d->width, (int32_t)d->height});
+    uint32_t empty = screen(bx, by);
+    du_progress(&ui, 9820, "Copying...", "Copying: b.txt", 100, 100); pump();
+    assert(dialog_slot() == prompt && du_dialog_depth(&ui) == 1 && du_dialog_level(&ui, 0)->progress == 100);
+    desk_composite(d, (struct desk_box){0, 0, (int32_t)d->width, (int32_t)d->height});
+    assert(screen(bx, by) != empty);   /* the progress window was painted again below the box */
+    capture(dir, "progress-prompt");
+    key(DU_KEY_ENTER);   /* Retry */
+    const struct du_event *e = last_event(DU_EV_DIALOG); assert(e && e->id == 9821 && e->index == 0);
+    assert(dialog_slot() == progress && d->focus == progress && ui.dialog.kind == DU_DLG_PROGRESS && !du_dialog_depth(&ui));
+    du_dialog_close(&ui); pump();
+    assert(dialog_slot() < 0 && d->focus == anchor);
+    puts("PASS fx-nestdlg five owned levels and a progress window owning its error box");
+}
+
 /* Context menu and its cascade: owned pop-up windows that may leave the
  * owner, kept on the screen (opened upward/left at the screen edge), never
  * activated, closed by a press outside. */
@@ -1073,6 +1151,7 @@ int main(int argc, char **argv)
     test_help_popup();
     test_win32_owned();
     test_three_levels(dir);
+    test_five_levels(dir);
     test_menu_outside(dir);
     test_combo_outside(dir);
     test_tooltips(dir);

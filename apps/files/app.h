@@ -285,6 +285,10 @@ struct files_app {
     struct files_compress *compress;
     int (*set_compression)(const char *, int compressed, int force);
     int property_compressible, property_compress, property_compress_folders;
+    /* fx-nestdlg: Confirm Attribute Changes, a dialog owned by the sheet:
+     * the choice (1: subfolders and files too), the sheet button it answers
+     * and whether the sheet's accept runs after it. */
+    int property_compress_recurse, property_confirm_button, property_compress_confirmed;
     int (*media_defrag)(int step, struct ciuki_media_defrag *);
     int (*media_convert)(int execute, struct ciuki_media_convert *);
     const struct fm_vfs *cleanup_fs;

@@ -40,6 +40,14 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
 # fx-w98ui (2026-11-15): input, menu, message, popup, progress, view0 and view2 re-pinned after review for the
 # design-language list gutter (plain-text rows start under the column caption, no empty icon slot).
 # fx-cpia2: view0/view1/view2 reviewed; tree selection stays inside its column.
+# fx-nestdlg (2026-11-22): five stacked levels, the caption flash after a press on a disabled owner
+# (inverted, then active again) and a progress window below its error box, reviewed as PNG (800x600).
+NESTDLG_FRAMES = {
+    "nestdlg-five-levels.xrgb": "ce705b1708a5a925ab0ff4318412d06fb84455dc5bf06296a32b0a4bf8a864d8",
+    "nestdlg-flash-done.xrgb": "ce705b1708a5a925ab0ff4318412d06fb84455dc5bf06296a32b0a4bf8a864d8",
+    "nestdlg-flash-inverted.xrgb": "1b1519e717dc010d46415e3605d9d4447613bcc606efc0f1b9accc6793c3d300",
+    "nestdlg-progress-prompt.xrgb": "14b6ab59711625b41ab1af09c93e74029b62dd9572801b01f686cd83c6b17869",
+}
 TOOLKIT_FRAMES = {
     'deskui-input.xrgb': '833d4dbf7f61a84da24006e5bb644f203f63186de8553ac95539be5aa15d1f81',
     'deskui-menu.xrgb': 'b3cb2e3686ac688a699a0e95bd33936d545c0f0d0b7c29de95727161ccd104f4',
@@ -94,7 +102,7 @@ FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25
  'files-programs-icons.xrgb': 'b883a25663ce76a85d9583888a1dc67de0f8b72c1a729f380ef06bf812ca9156',
  'files-properties.xrgb': '2f58c9f6282aa92244f5592de8b485c9149da912701238d3f58b741341527841',
  'files-rename-error.xrgb': '95ddb195e66ac67c750b20ff5be3f7aafa7acc26e965b6572876fc6342e2a911',
- 'files-replace-prompt.xrgb': '6e74c3c21dbaf6797e08db4dad0380207186195936e3247d1c4acc1ce83fad59',
+ 'files-replace-prompt.xrgb': '06c73036e66d54581b83cfab251ddf99586d7857ed8158c153ccb4ef0e7526e9',
  'files-root-details.xrgb': '36b88d583bd3b5be47dd199637728cebccb5f2354da27349239d4931fd42bcc5',
  'files-small-icons.xrgb': 'dcc18049e7f751688ade2fe33653c215f4e4ff2716373ca0557bfde644d80ef9',
  'files-sort-size-desc.xrgb': 'a85c884e7d21cdb179774530b4a7e2a61cefbed02f933a0086ce221e4f7e5933',
@@ -243,6 +251,15 @@ class DeskuiTests(unittest.TestCase):
             "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "tests/host/desktop/resize_client.c", "tests/host/desktop/resize_client_test.c"], frames=True)
         self.assertEqual(len(digests), 9)
         self.check_frames(digests, TOOLKIT_FRAMES, "TOOLKIT")
+
+    def test_nested_dialogs(self):
+        """fx-nestdlg: nested modal dialogs inside the window (the owned-window path is owned_dialogs_test.c)."""
+        stdout, digests = self.run_harness("nested-dialogs", ["tests/host/desktop/nested_dialogs_test.c", *TOOLKIT], frames=True,
+                                           cflags=("-Wl,--wrap=malloc", "-Wl,--wrap=free"))
+        for line in ("PASS fx-nestdlg five levels", "PASS fx-nestdlg progress window owns its error box",
+                     "PASS fx-nestdlg on_result runs for the owner"):
+            self.assertIn(line, stdout)
+        self.check_frames(digests, NESTDLG_FRAMES, "NESTDLG")
 
     def test_office_object_summary(self):
         stdout, _ = self.run_harness("office-summary", ["tests/host/desktop/object_summary_test.c"])
