@@ -137,3 +137,20 @@ Round 4 committed on wt/q3cpu.
 3. Other hard-coded settings paths: a separate lane will move them to folder IDs; not here.
 4. Native Mesa GL thread stacks: recorded, nothing to ship now.
 5. Then stop; the next step needs the trial machine's figures.
+
+## Lead decisions on round 7 (2026-11-22 08:21) — round 8 (short, then stop)
+
+1. Copy upstream: with `auto`, route the 2D waits to the DRI page too when it is on (savage_driver.c 3304-3307).
+2. Give the `shadow=1` status area the same durable attempt marker and automatic fallback as the page.
+3. Then stop until the trial machine's figures (procedure 13.4).
+
+## Lead decisions on round 8 (2026-11-22 10:26) — finish round 8
+
+The round-8 run ended (usage limit) before the verification table of build/codex/q3cpu-report.md was filled.
+1. Fallback value of the shadow=1 area: `shadow=auto` (drop only the area, one notch at a time like the Resource Kit's
+   slider; the page keeps its own attempt).
+2. Area span = the whole desktop session, failing closed: accepted. attempt_retire returning 0 for the area: accepted.
+   The display_driver.attempt_settle seam with fbdev_attempts_settle and fbdev_accel_exclusive: accepted.
+3. Finish: run the verification (every touched kernel unit with the kernel flags, generate.py --check, test_savage_shadow
+   under ASan/UBSan, test_system_services, savage2d/savage3d owner tests, the render3d owner test, the Savage/DDX/display/
+   Mesa/desktop suites), fill the verification table, then stop for the trial machine's figures.

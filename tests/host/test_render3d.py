@@ -264,7 +264,9 @@ class RenderTests(unittest.TestCase):
         # earlier in the boot (display3d.cfg read back, only their keys).
         # fx-anim3d round 2: 83 the desktop's animation client (lazy texture
         # heap zeroing, write-combined uploads at 1024x768x32).
-        for variant in range(1,84):
+        # fx-q3cpu round 8: 84 the shadow=1 area's fallback edit (shadow one notch
+        # down, 1 -> auto; 0 and auto never raised).
+        for variant in range(1,85):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
