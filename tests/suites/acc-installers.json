@@ -1456,11 +1456,11 @@
      "check": "started",
      "timeout": 120,
      "wait": [
-      "^\\[win32\\] progman op=CreateGroup group=Ciuki Audit\\b",
-      "^\\[win32\\] progman op=AddItem group=Ciuki Audit item=Audit Item\\b"
+      "^\\[user \\d+\\] \\[win32\\] progman op=CreateGroup group=Ciuki Audit\\b",
+      "^\\[user \\d+\\] \\[win32\\] progman op=AddItem group=Ciuki Audit item=Audit Item\\b"
      ],
      "fail": [
-      "^\\[win32\\] progman op=(?:CreateGroup|AddItem) (?:group=\\S+ )?(?:item=.* )?result=(?!ok)"
+      "^\\[user \\d+\\] \\[win32\\] progman op=(?:CreateGroup|AddItem) (?:group=.* )?(?:item=.* )?result=(?!ok)"
      ]
     },
     {

@@ -299,9 +299,11 @@ def progman_case(family):
         family['case'], family, FIXTURES + 'shellaudit.exe progman', 'shellaudit.exe', wizard_pages=False, media=None,
         timeout=1800, completed_timeout=300,
         middle=[{'name': 'progman-group', 'check': 'started', 'timeout': 120,
-                 'wait': [r'^\[win32\] progman op=CreateGroup group=Ciuki Audit\b',
-                          r'^\[win32\] progman op=AddItem group=Ciuki Audit item=Audit Item\b'],
-                 'fail': [r'^\[win32\] progman op=(?:CreateGroup|AddItem) (?:group=\S+ )?(?:item=.* )?result=(?!ok)']}],
+                 # w32srv writes these through DEBUG_WRITE (apps/w32srv/shell_fs.c posix_log), so the serial line
+                 # carries the kernel's "[user N] " prefix (src/kernel/core/syscall.c sys_debug_write; fx-betacases).
+                 'wait': [r'^\[user \d+\] \[win32\] progman op=CreateGroup group=Ciuki Audit\b',
+                          r'^\[user \d+\] \[win32\] progman op=AddItem group=Ciuki Audit item=Audit Item\b'],
+                 'fail': [r'^\[user \d+\] \[win32\] progman op=(?:CreateGroup|AddItem) (?:group=.* )?(?:item=.* )?result=(?!ok)']}],
         title='Program Manager DDE: an installer creates a group and an item over DDEML; the Start menu folder and its link exist',
         disk={'files': [{'path': 'C:\\WINDOWS\\TEMP\\SHELLAUD.LOG'}],
               'menu_link_target': 'ONCE.EXE',

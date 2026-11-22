@@ -44,6 +44,7 @@ _BETA_CASE_TIMEOUTS = {
     **dict.fromkeys(('acc-https-trusted', 'acc-https-wrong-host', 'acc-https-untrusted',
                      'acc-https-expired', 'acc-https-future', 'acc-https-malformed-chain',
                      'acc-https-bad-clock', 'acc-https-entropy-unready'), 300),
+    'acc-win16-install': 2400,   # fx-betacases (beta item 12): a 16-bit setup and its program from a CD
 }
 
 

@@ -5,6 +5,13 @@ OUT=ROOT/"build/host/win16/apps"
 def env():
     OUT.mkdir(parents=True,exist_ok=True)
     return dict(os.environ,TMPDIR=str(OUT))
+def main_tree():
+    """The main working tree of a git worktree (its .git file names
+    <main>/.git/worktrees/<name>): worktrees share its build/downloads."""
+    common = ROOT / '.git'
+    if common.is_file():
+        return Path(common.read_text().split(':', 1)[1].strip()).parents[2]
+    return ROOT
 def watcom():
     """Open Watcom 1.9 Win16 compiler pieces, extracted once from the pinned
     installer (build/downloads/openwatcom, or the main checkout's) into

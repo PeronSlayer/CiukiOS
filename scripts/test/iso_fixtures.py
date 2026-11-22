@@ -247,6 +247,57 @@ def installer_files(scratch):
     files.update(dlgthread_fixture.medium_files(Path(scratch) / 'dlgthread'))
     return files
 
+# ---- fx-betacases: the Win16 installer CD -----------------------------------------
+# content "win16": an authored Windows 3.1-style setup and the 16-bit program it
+# installs (acc-win16-install). Both are Open Watcom 1.9 NE programs of the host
+# Win16 fixtures (tests/host/win16/apps, config/openwatcom.json); the other files
+# are reproducible bytes. No commercial byte.
+WIN16_README = b'Classic computing, one woof at a time.\r\n'
+# The shared DLL the setup installs into SYSTEM with VER.DLL VerInstallFile: an
+# NE library with FILEVERSION 1.2.0.0 (install16.c version_newer: "ours is 1.2").
+WIN16_DLL_VERSION = (0x00010002, 0)
+
+
+def win16_dll():
+    """CIUKIDLL.DLL of the Win16 installer CD (deterministic bytes)."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tests.host.win16 import app_fixtures
+    return app_fixtures.versioned_ne('CIUKIDLL', *WIN16_DLL_VERSION)
+
+
+def win16_files():
+    r"""The Win16 installer CD, at the root of the disc:
+
+      SETUP.EXE     install16 (tests/host/win16/apps/install16.c): creates
+                    C:\CIUKI, expands NOTEPAD.EX_ to C:\CIUKI\NOTEPAD16.EXE with
+                    LZEXPAND, copies README.TXT, installs CIUKIDLL.DLL into SYSTEM
+                    with VerFindFile/VerInstallFile, writes WIN.INI/SYSTEM.INI and
+                    makes the Program Manager group "CiukiOS Apps" with the item
+                    Notepad16 over DDE; exit code 0, or the number of the failed step
+      NOTEPAD.EX_   notepad16 (tests/host/win16/apps/notepad16.c, .rc), SZDD
+                    compressed as COMPRESS.EXE -r writes it
+      CIUKIDLL.DL_  an NE library with a 1.2 version resource, SZDD compressed
+      README.TXT    the tagline
+
+    Started as `D:\SETUP.EXE D:` (the setup's command line is its source directory).
+    Needs the pinned Open Watcom 1.9 installer (config/openwatcom.json)."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tests.host.win16 import app_fixtures
+    tools = app_fixtures.watcom()
+    if tools is None:
+        raise FileNotFoundError('Win16 installer CD: the pinned Open Watcom 1.9 installer is absent '
+                                '(build/downloads/openwatcom/open-watcom-c-linux-1.9, config/openwatcom.json)')
+    spec = app_fixtures.manifest()['fixtures']
+    built = {name: app_fixtures.build_app(tools, name, spec[name].get('libs', ()), spec[name].get('rc')).read_bytes()
+             for name in ('install16', 'notepad16')}
+    return {'SETUP.EXE': built['install16'],
+            'NOTEPAD.EX_': app_fixtures.szdd(built['notepad16'], 'NOTEPAD.EXE'),
+            'CIUKIDLL.DL_': app_fixtures.szdd(win16_dll(), 'CIUKIDLL.DLL'),
+            'README.TXT': WIN16_README}
+
+
 def command(args):
     p = subprocess.run(args, capture_output=True, text=True, env=dict(os.environ, LC_ALL='C.UTF-8', TZ='UTC'))
     if p.returncode:
@@ -344,8 +395,8 @@ def generate(spec, directory, index=0, media_name=None):
     if source.exists() or extracted.exists():
         raise ValueError('ISO scratch directory already exists')
     content = spec.get('content')
-    if content not in (None, 'is5', 'installers', 'local'):
-        raise ValueError('ISO content: is5, installers, local or the default fixture tree')
+    if content not in (None, 'is5', 'installers', 'win16', 'local'):
+        raise ValueError('ISO content: is5, installers, win16, local or the default fixture tree')
     if (content == 'local') != (spec.get('source') is not None):
         raise ValueError('ISO source goes with content local, and only with it')
     files = {'README.TXT': b'Ciuki F4 optical fixture seed=1\n',
@@ -359,6 +410,8 @@ def generate(spec, directory, index=0, media_name=None):
             files = installer_files(scratch)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
+    if content == 'win16':
+        files = win16_files()
     local = None
     if content == 'local':
         local = local_source(spec['source'])
