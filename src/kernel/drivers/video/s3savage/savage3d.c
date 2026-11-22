@@ -2905,6 +2905,16 @@ int savage3d_mesa_shadow(struct savage3d_device *d,volatile uint32_t *page,uint3
     leave(d);
     return e;
 }
+extern int savage2d_shadow_disable(struct savage2d *,const char *) __attribute__((weak));
+int savage3d_mesa_shadow_off(struct savage3d_device *d,const char *reason)
+{
+    if (!savage2d_shadow_disable) return -ENODEV;
+    if (!d || !d->engine || d->lost || d->mesa_active) return -EBUSY;
+    int e=enter(d); if (e) return e;
+    e=savage2d_shadow_disable(d->engine,reason);
+    leave(d);
+    return e;
+}
 int savage3d_mesa_wait(struct savage3d_device *d,uint64_t ticket)
 {
     if (!d || !d->engine || ticket>d->engine->drm_tail) return -EINVAL;

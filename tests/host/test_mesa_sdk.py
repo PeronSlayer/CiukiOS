@@ -46,3 +46,23 @@ frames.sort(key=lambda x:x['bytes'],reverse=True)
 (out/'stack-summary.json').write_text(json.dumps({'largest_frames':frames[:12],'dynamic_frames':sum('dynamic' in x['kind'] for x in frames),'functions':len(frames)},indent=2)+'\n')
 print('Mesa SDK: final ELF32 link, zero undefined symbols, no duplicate strong externals against SDK archives PASS')
 print('Largest single target stack frame:',frames[0]['bytes'],'bytes;',sum('dynamic' in x['kind'] for x in frames),'dynamic-frame records; see stack-summary.json')
+# fx-q3cpu round 6 (item 7): this native configuration is upstream's POSIX one
+# (main/config.h MAX_WIDTH 16384, as Linux with its 8 MiB thread stacks), and
+# no native thread can reach it: the SDK ships no Mesa archive (native GL is
+# libgl.a, the scalar engine) and no program or SDK build script links
+# sdk/mesa. Mesa's swrast runs only in Win32 threads, through opengl32.dll,
+# whose PE build takes upstream's Windows limits (tests/host/test_mesa_pe_stack.py).
+# A native Mesa would need GL threads with Linux-sized stacks or the same
+# limits first (docs/validation/fx-q3cpu.md 12.6).
+shipped=[p.name for p in (sdk/'sysroot/lib').glob('*mesa*')]
+assert not shipped,'the SDK ships a native Mesa archive: '+str(shipped)
+users=[]
+for tree in ('apps','sdk/libgl','sdk/win32','scripts'):
+    for path in (ROOT/tree).rglob('*'):
+        if path.suffix in ('.c','.h','.sh','.py','.mk','.json') and path.is_file() and 'win32/opengl32.py' not in str(path):
+            text=path.read_text(errors='ignore')
+            if 'ciuki_mesa.h' in text or 'libmesa-' in text or "sdk/mesa/build.py" in text:
+                users.append(str(path.relative_to(ROOT)))
+users=[u for u in users if not u.startswith(('sdk/win32/opengl32/','tests/'))]
+assert not users,'native code links Mesa: '+str(users)
+print('Mesa SDK configuration: not linked by any native program or SDK archive (swrast reachable only from Win32 threads via opengl32.dll) PASS')

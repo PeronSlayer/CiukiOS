@@ -148,6 +148,11 @@ int radeon_mesa_cp_submit(struct radeon_mesa_cp *c,const uint32_t *w,unsigned n,
 int radeon_mesa_cp_gart_write(struct radeon_mesa_cp *c,uint32_t at,const void *data,uint32_t bytes) {
     memcpy((uint8_t *)c->gart+RADEON_MESA_HEAP_OFFSET+at,data,bytes);c->io.barrier(c->io.ctx);return 0;
 }
+/* fx-q3cpu round 6: the one-copy GART write of CONTROL_REF. */
+int radeon_mesa_cp_gart_write_user(struct radeon_mesa_cp *c,uint32_t at,const struct radeon_mesa_user *u,uint32_t address,uint32_t bytes) {
+    int e=bytes && u->read(u->ctx,(uint8_t *)c->gart+RADEON_MESA_HEAP_OFFSET+at,address,bytes)?-EFAULT:0;
+    c->io.barrier(c->io.ctx);return e;
+}
 int radeon_mesa_cp_idle(struct radeon_mesa_cp *c) {
     if(stuck)return -EBUSY;
     return c->io.read(c->io.ctx,0x0e40)&0x80000000u?-EBUSY:0; /* RBBM_STATUS */

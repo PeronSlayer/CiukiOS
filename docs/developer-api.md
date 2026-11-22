@@ -6423,7 +6423,7 @@ fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value
 #define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u
 ```
 
-fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1
+fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q3cpu round 6: shadow=auto|0|1
 
 ```c
 #define CIUKI_SYSTEM_SETTING_MAX 24575u

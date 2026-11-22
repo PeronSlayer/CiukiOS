@@ -72,6 +72,15 @@ static void *dma_alloc(void *ctx, uint32_t bytes, uint32_t *bus)
 }
 static void dma_free(void *ctx, void *p, uint32_t bytes, uint32_t bus) { (void)ctx; (void)bytes; (void)bus; assert(model.dma); model.dma--; free(p); }
 static void barrier(void *ctx) { (void)ctx; }
+/* fx-q3cpu round 6: a caller address space of one buffer at 0x1000. */
+static unsigned cp_user_reads;
+static int cp_user_read(void *ctx, void *dst, uint32_t address, uint32_t bytes)
+{
+    cp_user_reads++;
+    if (address != 0x1000u || bytes > 256) return -14;
+    memcpy(dst, ctx, bytes);
+    return 0;
+}
 static const struct radeon_mesa_io io = {.alloc = allocate, .free = deallocate, .read = rd, .write = wr, .write8 = wr8,
     .delay_us = delay, .dma_alloc = dma_alloc, .dma_free = dma_free, .barrier = barrier};
 
@@ -141,6 +150,15 @@ static void lifecycle(const char *name, uint32_t family, int r200)
     assert(!radeon_mesa_cp_gart_write(cp, 4096, texture, sizeof(texture)));
     assert(!memcmp(model.gart + RADEON_MESA_HEAP_OFFSET + 4096, texture, sizeof(texture)));
     assert(radeon_mesa_cp_gart_write(cp, RADEON_MESA_HEAP_BYTES - 4, texture, 8) == -22);
+    /* fx-q3cpu round 6: CONTROL_REF's GART write reads the caller's range
+     * straight into the heap (one copy), with the same bounds. */
+    memset(texture, 0x5c, sizeof(texture));
+    struct radeon_mesa_user user = {texture, cp_user_read};
+    unsigned reads = cp_user_reads;
+    assert(!radeon_mesa_cp_gart_write_user(cp, 8192, &user, 0x1000u, sizeof(texture)));
+    assert(!memcmp(model.gart + RADEON_MESA_HEAP_OFFSET + 8192, texture, sizeof(texture)) && cp_user_reads == reads + 1);
+    assert(radeon_mesa_cp_gart_write_user(cp, RADEON_MESA_HEAP_BYTES - 4, &user, 0x1000u, 8) == -22);
+    assert(radeon_mesa_cp_gart_write_user(cp, 0, &user, 0x2000u, 4) == -14 && cp_user_reads == reads + 2);
     /* Ring wrap across many submissions: the original BEGIN_RING waits. */
     for (unsigned i = 0; i < 500; i++) assert(!radeon_mesa_cp_submit(cp, words, 40, NULL, 0));
     assert(!radeon_mesa_cp_destroy(cp));

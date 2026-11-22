@@ -67,6 +67,7 @@ struct radeon_mesa_stats { uint64_t submissions, words, draws, rejected, gart_by
 /* One staged DMA buffer copy for the transport (texture uploads). */
 struct radeon_mesa_dma { uint32_t offset; const void *data; uint32_t bytes; };
 
+struct radeon_mesa_user;
 struct radeon_mesa_host {
     void *ctx;
     void *(*alloc)(void *, size_t);
@@ -79,6 +80,11 @@ struct radeon_mesa_host {
     int (*gart_write)(void *, uint32_t, const void *, uint32_t);
     /* CPU access to the exclusive VRAM heap at a card offset. */
     int (*memory)(void *, uint32_t, void *, uint32_t, int);
+    /* fx-q3cpu round 6, optional: the caller's bytes (user, address) copied
+     * straight into the client GART heap at offset, the one copy of a
+     * CONTROL_REF GART write (gart_write then needs no kernel staging).
+     * -EFAULT if the caller's range cannot be read. */
+    int (*gart_write_user)(void *, uint32_t, const struct radeon_mesa_user *, uint32_t, uint32_t);
 };
 
 /* Results of one control (copied back to the client in the wire args). */
@@ -95,7 +101,8 @@ struct radeon_mesa_user { void *ctx; int (*read)(void *, void *, uint32_t, uint3
  * cm_radeon_wire header, the payload is the caller's data range: a command
  * buffer is copied once, to the pages radeon_cp_cmdbuf's drm_buffer takes;
  * texture rows, stipple mask and depth boxes are copied by upstream's own
- * copy_from_user; a GART write goes through one kernel staging copy. */
+ * copy_from_user; a GART write is copied once, from the caller into the
+ * GART heap (host.gart_write_user; without it, one kernel staging copy). */
 int radeon_mesa_control_ref(struct radeon_mesa *, unsigned, const void *, uint32_t, uint32_t, uint32_t,
                             const struct radeon_mesa_user *, struct radeon_mesa_result *);
 /* Raw byte access to a private extent (CIUKI_DRM_FRONT/BACK/DEPTH/TEXTURE). */
@@ -118,6 +125,9 @@ struct radeon_mesa_cp *radeon_mesa_cp_create(const struct radeon_mesa_io *, cons
 int radeon_mesa_cp_begin(struct radeon_mesa_cp *);
 int radeon_mesa_cp_submit(struct radeon_mesa_cp *, const uint32_t *, unsigned, const struct radeon_mesa_dma *, unsigned);
 int radeon_mesa_cp_gart_write(struct radeon_mesa_cp *, uint32_t, const void *, uint32_t);
+/* fx-q3cpu round 6: the same bounds, the bytes read from the caller
+ * (copy_from_user straight into the GART pages); -EFAULT if unreadable. */
+int radeon_mesa_cp_gart_write_user(struct radeon_mesa_cp *, uint32_t, const struct radeon_mesa_user *, uint32_t, uint32_t);
 int radeon_mesa_cp_idle(struct radeon_mesa_cp *);
 /* Stops the CP, disables the PCI GART and frees its pages; on failure all
  * DMA backing stays pinned. */

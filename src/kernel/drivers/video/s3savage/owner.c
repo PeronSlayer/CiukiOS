@@ -1708,6 +1708,20 @@ static bool mode_supported(const struct fb_device *d)
  * again), for the rest of the boot, and the DRM waits keep the registers. */
 #define SHADOW_QUALIFY_US WAIT_US
 #define SHADOW_LATENCY_US 100u
+/* The page off for the rest of the boot, the way X turns the setting off
+ * (savage_driver.c 3483-3486: ShadowStatus reset, SavageInitialize2DEngine
+ * again: MM48C0C = 0 and MM48C18 without the status update, savage_accel.c
+ * 173-193), then an idle proof; the DRM waits read the registers again. */
+static int shadow_off(struct savage2d *s,const char *reason)
+{
+    s->shadow_on=false; s->shadow_reason=reason; s->shadow_refused++; s->shadow_requested=false;
+    int e=savage_ddx_shadow_status(s->ddx,false,0);
+    if (e) return fail(s,"upstream_shadow_off");
+    s->cpu_safe=false; s->submitted=true;
+    if (wait_idle(s)) return fault(s);
+    s->cpu_safe=true;
+    return 0;
+}
 static int shadow_qualify(struct savage2d *s)
 {
     s->shadow_on=false;
@@ -1739,15 +1753,9 @@ static int shadow_qualify(struct savage2d *s)
             BCI_FIFO_WORDS+s->cob_entries-s->shadow_hi);
         return 0;
     }
-    s->shadow_reason=refusal; s->shadow_refused++; s->shadow_requested=false;
     klog("[accel] savage shadow refused reason=%s phys=%08x tag=%04x word0=%08x word1=%08x lag_us=%llu registers=mmio scope=boot",
         refusal,s->shadow_phys,s->event_tag,word0,word1,(unsigned long long)lag);
-    int e=savage_ddx_shadow_status(s->ddx,false,0);
-    if (e) return fail(s,"upstream_shadow_off");
-    s->cpu_safe=false; s->submitted=true;
-    if (wait_idle(s)) return fault(s);
-    s->cpu_safe=true;
-    return 0;
+    return shadow_off(s,refusal);
 }
 int savage2d_shadow_enable(struct savage2d *s,volatile uint32_t *page,uint32_t phys)
 {
@@ -1767,6 +1775,25 @@ int savage2d_shadow_enable(struct savage2d *s,volatile uint32_t *page,uint32_t p
     if (wait_idle(s)) { s->pause=pause; return fault(s); }
     s->cpu_safe=true;
     e=shadow_qualify(s);
+    s->pause=pause;
+    return e;
+}
+/* fx-q3cpu round 6: the page off for the rest of the boot on the 3D
+ * owner's request (a durable shadow attempt an earlier client left, or one
+ * that cannot be written while the page is on), after the queued 2D work
+ * has drained (sync_engine). Nothing to do when no page is programmed. */
+int savage2d_shadow_disable(struct savage2d *s,const char *reason)
+{
+    if (!s || !reason) return -EINVAL;
+    if (!s->shadow_requested && !s->shadow_on) return 0;
+    if (!s->active || s->quarantined || !s->ddx) return -EIO;
+    if (s->event_pending || s->drm_count) return -EBUSY;
+    int (*pause)(void *)=s->pause; s->pause=0;
+    int e=sync_engine(s);
+    if (!e) {
+        klog("[accel] savage shadow off reason=%s phys=%08x registers=mmio scope=boot",reason,s->shadow_phys);
+        e=shadow_off(s,reason);
+    }
     s->pause=pause;
     return e;
 }

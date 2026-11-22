@@ -183,6 +183,42 @@ static void page_multiple(struct mock *m)
     puts("radeon port: command buffers of one and two whole pages accepted (kmalloc(0) = ZERO_SIZE_PTR), inline and through CONTROL_REF PASS");
 }
 
+/* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 4): the private
+ * GART write through CONTROL_REF reads the caller's range once, straight
+ * into the heap (host.gart_write_user): no kernel staging copy. An
+ * unreadable range is -EFAULT (counted as rejected); a range outside the
+ * heap is refused by the verifier before any read. */
+static unsigned ref_reads;
+static int counted_read(void *ctx, void *dst, uint32_t address, uint32_t bytes)
+{
+    ref_reads++;
+    if (address == 0xdead0000u) return -14;
+    return ref_read(ctx, dst, address, bytes);
+}
+static void gart_ref(struct mock *m)
+{
+    static unsigned char bytes[4 + 3000];
+    for (unsigned i = 0; i < sizeof(bytes); i++) bytes[i] = (unsigned char)(i * 13 + 1);
+    struct cm_radeon_wire w = {.version = CM_RADEON_WIRE_VERSION, .payload_bytes = 3000};
+    w.argument[0] = 65536;
+    struct radeon_mesa_user user = {bytes, counted_read};
+    struct radeon_mesa_result r;
+    struct radeon_mesa_stats s0, s1;
+    unsigned writes = m->gart_writes, user_writes = m->gart_user_writes, reads = ref_reads;
+    radeon_mesa_get_stats(m->drm, &s0);
+    assert(!radeon_mesa_control_ref(m->drm, CM_RADEON_GART_WRITE, &w, sizeof(w), 4, 3000, &user, &r));
+    radeon_mesa_get_stats(m->drm, &s1);
+    assert(ref_reads == reads + 1 && m->gart_user_writes == user_writes + 1 && m->gart_writes == writes + 1);
+    assert(!memcmp(m->gart + 65536, bytes + 4, 3000) && s1.gart_bytes - s0.gart_bytes == 3000);
+    assert(radeon_mesa_control_ref(m->drm, CM_RADEON_GART_WRITE, &w, sizeof(w), 0xdead0000u, 3000, &user, &r) == -14);
+    radeon_mesa_get_stats(m->drm, &s0);
+    assert(s0.rejected == s1.rejected + 1 && m->gart_user_writes == user_writes + 1);
+    w.argument[0] = RADEON_MESA_HEAP_BYTES - 1000;   /* past the heap: refused before any read */
+    reads = ref_reads;
+    assert(radeon_mesa_control_ref(m->drm, CM_RADEON_GART_WRITE, &w, sizeof(w), 4, 3000, &user, &r) == -22 && ref_reads == reads);
+    puts("radeon port: GART write through CONTROL_REF copied once from the caller into the heap, unreadable range -EFAULT, out-of-heap range refused before any read PASS");
+}
+
 static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsigned bits)
 {
     struct mock m = {.config = layout(pci, family, r200, bits), .r200 = (uint32_t)r200};
@@ -247,6 +283,7 @@ static void run(const char *name, uint32_t pci, uint32_t family, int r200, unsig
            m.swaps, cost.fallback_mask);
     hostile(&m);
     page_multiple(&m);
+    gart_ref(&m);
     /* glReadPixels: Mesa's span path reads the private colour buffer. */
     memset(m.vram + m.config.back, 0x5a, m.config.color_pitch * 480u);
     unsigned char out[4 * 4];

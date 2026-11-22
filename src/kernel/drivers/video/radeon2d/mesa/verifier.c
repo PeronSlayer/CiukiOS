@@ -496,7 +496,10 @@ static int control_run(struct radeon_mesa *m, unsigned cmd, const struct cm_rade
     uint32_t ages[RADEON_MESA_BUFFERS];
     ages_before(m, ages);
     if (cmd == CM_RADEON_GART_WRITE) {
-        e = m->host.gart_write(m->host.ctx, a[0], payload, w->payload_bytes);
+        /* fx-q3cpu round 6: CONTROL_REF without a staged copy reads the
+         * caller's range straight into the heap (the one copy). */
+        e = user && !payload ? m->host.gart_write_user(m->host.ctx, a[0], user, upayload, w->payload_bytes) :
+            m->host.gart_write(m->host.ctx, a[0], payload, w->payload_bytes);
         if (e) { m->stats.rejected++; return e; }
         m->stats.gart_bytes += w->payload_bytes;
         scratch_after(m, r);
@@ -636,7 +639,7 @@ int radeon_mesa_control_ref(struct radeon_mesa *m, unsigned cmd, const void *arg
     const unsigned char *payload = NULL;
     int e = 0;
     if (data_bytes && cmd == DRM_RADEON_CMDBUF) payload = stage_cmdbuf(m, data_address, data_bytes, user, &e);
-    else if (data_bytes && cmd == CM_RADEON_GART_WRITE)
+    else if (data_bytes && cmd == CM_RADEON_GART_WRITE && !m->host.gart_write_user)
         e = user->read(user->ctx, m->port.arena, data_address, data_bytes) ? -EFAULT : 0, payload = m->port.arena;
     if (e) { m->stats.rejected++; return e; }
     return control_run(m, cmd, w, payload, data_address, user, r);

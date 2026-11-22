@@ -112,3 +112,19 @@ Round 4 committed on wt/q3cpu.
 6. (added 23:57, from fx-nlclass6) src/kernel/drivers/video/s3savage/savage3d_owner.c:1951 hard-codes `/System/Settings/`
    in the AGP fallback rewrite and :1904/:1931 spell the marker as `C:/system/settings/accel-agp-...cfg`: resolve both
    through the SETTINGS folder ID the way drivers/video/attempt.c writes the marker, and log the real path.
+
+## Lead decisions on round 5 (2026-11-22 01:58) — round 6 (then wait for hardware figures)
+
+1. Shadow page with agp=0: copy upstream — if xf86-video-savage/the savage DRM enable ShadowStatus with DRI on a PCI
+   bus too, do the same (bus mastering on the card is needed for DRI anyway); cite the lines either way.
+2. Add a display3d.cfg switch `shadow=auto|0|1` (X.Org's Option "ShadowStatus"), settable with DISPLAY3D over SSH
+   and shown by `display3d`.
+3. Move drivers/video/attempt.c and fs/sysvc_jobs.c:212 to the SETTINGS folder ID too (no literal C:/system/settings).
+4. Radeon's GART write gets the one-copy path as well.
+5. Add test_savage_shadow.py and test_mesa_ref_wire.py to the suite lists the lead runs (and wherever host suites are
+   enumerated).
+6. Then stop: the next step needs the trial machine's [3d] submit / prof64 / shadow_waits figures (procedure 11.8).
+7. (added 02:15, from fx-redsmisc) test_mesa_sdk reports Mesa software-render stack frames up to 328 KB
+   (`_swrast_CopyPixels`) against the 4 KiB application rule: find which native/Win32 threads can reach swrast (no-3D
+   machines, fallbacks) and their stack sizes; make it safe the way upstream platforms do (large thread stacks for GL
+   threads, or Mesa's own MAX_WIDTH/heap configuration), never by editing Mesa's algorithms; test it.

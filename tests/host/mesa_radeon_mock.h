@@ -27,7 +27,7 @@ struct mock {
     struct radeon_mesa_config config;
     unsigned char *vram, *gart;
     unsigned allocations, submits, draws, vertex_draws, index_draws, blits, uploads, swaps, clears, presents;
-    unsigned gart_writes;
+    unsigned gart_writes, gart_user_writes; /* fx-q3cpu round 6: of which read from the caller once */
     unsigned commands[0x300];
     uint64_t uploaded, gart_bytes;
     uint32_t registers[0x4000 / 4];
@@ -206,6 +206,17 @@ static int gart_write(void *ctx, uint32_t at, const void *data, uint32_t bytes)
     m->gart_bytes += bytes;
     return 0;
 }
+/* fx-q3cpu round 6: CONTROL_REF's GART write, the caller's bytes read
+ * straight into the heap (radeon_mesa_cp_gart_write_user's contract). */
+static int gart_write_user(void *ctx, uint32_t at, const struct radeon_mesa_user *u, uint32_t address, uint32_t bytes)
+{
+    struct mock *m = ctx;
+    assert(at <= RADEON_MESA_HEAP_BYTES && bytes <= RADEON_MESA_HEAP_BYTES - at);
+    if (bytes && u->read(u->ctx, m->gart + at, address, bytes)) return -14;
+    m->gart_writes++; m->gart_user_writes++;
+    m->gart_bytes += bytes;
+    return 0;
+}
 static int memory_transfer(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
 {
     struct mock *m = ctx;
@@ -216,7 +227,7 @@ static int memory_transfer(void *ctx, uint32_t at, void *data, uint32_t bytes, i
 static struct radeon_mesa_host host_of(struct mock *m)
 {
     return (struct radeon_mesa_host){.ctx = m, .alloc = allocate, .free = deallocate, .submit = submit, .idle = idle,
-                                     .gart_write = gart_write, .memory = memory_transfer};
+                                     .gart_write = gart_write, .memory = memory_transfer, .gart_write_user = gart_write_user};
 }
 
 /* The kernel side of the shared DRM dispatcher for CONTROL/READ/UPLOAD. */

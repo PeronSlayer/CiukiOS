@@ -34,6 +34,8 @@ int savage3d_mesa_sync(struct savage3d_device *);
  * (savage2d_shadow_enable) inside this device's presenter 3D section, with
  * no Mesa claim held. 0, or the engine's fault. */
 int savage3d_mesa_shadow(struct savage3d_device *,volatile uint32_t *page,uint32_t phys);
+/* fx-q3cpu round 6: savage2d_shadow_disable in the same section. */
+int savage3d_mesa_shadow_off(struct savage3d_device *,const char *reason);
 int savage3d_mesa_poll(struct savage3d_device *);
 int savage3d_mesa_guards(struct savage3d_device *,const struct mesa_drm_config *,bool);
 int savage3d_mesa_guards_sample(struct savage3d_device *,const struct mesa_drm_config *);

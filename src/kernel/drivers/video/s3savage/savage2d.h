@@ -272,6 +272,11 @@ struct savage2d {
  * DRM waits now read the page (s->shadow_reason why not); an error only
  * when the engine itself faulted. */
 int savage2d_shadow_enable(struct savage2d *, volatile uint32_t *page, uint32_t phys);
+/* fx-q3cpu round 6: upstream's off program for the rest of the boot (the
+ * reason is recorded and kept in shadow_reason), after draining queued 2D
+ * work; -EBUSY while 3D work or an event is outstanding. Presenter 3D
+ * section held. 0 also when no page is programmed. */
+int savage2d_shadow_disable(struct savage2d *, const char *reason);
 /* Idle presenter/drawing exclusion is required for a cache transfer. */
 int savage2d_cache_transfer(void *, bool);
 /* Strict status predicates of upstream WaitIdleEmpty3D/4/2K. The retained

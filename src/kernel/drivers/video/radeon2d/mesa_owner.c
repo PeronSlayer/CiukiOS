@@ -53,6 +53,16 @@ static int gart_write(void *ctx, uint32_t at, const void *data, uint32_t bytes)
     if (e) quarantine(c);
     return e;
 }
+/* fx-q3cpu round 6: the one-copy GART write; a caller range that cannot
+ * be read is the caller's error (-EFAULT), not a device fault. */
+static int gart_write_user(void *ctx, uint32_t at, const struct radeon_mesa_user *user, uint32_t address, uint32_t bytes)
+{
+    struct client *c = ctx;
+    int e = live(c);
+    if (!e) e = c->owner->transport.gart_write_user(c->owner->transport.ctx, at, user, address, bytes);
+    if (e && e != -EFAULT) quarantine(c);
+    return e;
+}
 static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
 {
     struct client *c = ctx;
@@ -110,7 +120,8 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
     if (e) { unsection(o); s->host.free(s->host.ctx, c); return e; }
     c->transport_live = 1;
     struct radeon_mesa_host h = {.ctx = c, .alloc = allocate, .free = deallocate, .submit = submit, .idle = idle,
-                                 .gart_write = gart_write, .memory = memory};
+                                 .gart_write = gart_write, .memory = memory,
+                                 .gart_write_user = o->transport.gart_write_user ? gart_write_user : NULL};
     c->verifier = radeon_mesa_create(&h, &config);
     if (!c->verifier) {
         int lost = o->release(o->transport.ctx);

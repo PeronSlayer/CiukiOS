@@ -310,6 +310,39 @@ static void shadow_lifecycle(void)
     finish();
     puts("Savage shadow status: CR66 reset drops the page until a restart re-qualifies it, a restart without updates turns it off; misaligned or busy enables refused PASS");
 }
+/* fx-q3cpu round 6: the 3D owner's off request (a durable shadow attempt
+ * an earlier client left, or one that cannot be written while the page is
+ * on): upstream's off program after queued 2D work drained; refused while
+ * 3D work is queued; nothing to do when no page is programmed; no second
+ * enable this boot; the register waits carry on. */
+static void shadow_disable(void)
+{
+    start_super();
+    struct savage2d *s=&test_engine;
+    CHECK(!savage2d_shadow_disable(s,"previous_attempt") && !s->shadow_refused);   /* nothing programmed */
+    CHECK(savage2d_shadow_disable(s,NULL)==-EINVAL);
+    CHECK(!savage2d_shadow_enable(s,shadow_page,SHADOW_PHYS) && s->shadow_on);
+    bus.raster_ns=1000;
+    unsigned done=0;
+    CHECK(!savage2d_drm_queue(s,frame,SURFACE_WORDS,&done,true) && done==SURFACE_WORDS && s->drm_count);
+    CHECK(savage2d_shadow_disable(s,"previous_attempt")==-EBUSY && s->shadow_on && (m.reg[0x48c0c/4]&1u));
+    bus.cpu_ns+=10000000u; retire();
+    CHECK(!savage2d_drm_finish(s) && !s->drm_count);
+    s->cpu_safe=false;   /* queued 2D work: drained by the request itself */
+    unsigned before=log_matches("[accel] savage shadow off reason=previous_attempt ");
+    CHECK(!savage2d_shadow_disable(s,"previous_attempt"));
+    CHECK(!s->shadow_on && !s->shadow_requested && s->shadow_refused==1 && !strcmp(s->shadow_reason,"previous_attempt"));
+    CHECK(!(m.reg[0x48c0c/4]&1u) && !(m.reg[BCI_CONTROL/4]&2u) && (m.reg[BCI_CONTROL/4]&0x0cu)==0x0cu);
+    CHECK(log_matches("[accel] savage shadow off reason=previous_attempt ")==before+1 && s->cpu_safe && s->active);
+    uint32_t control=m.reg[BCI_CONTROL/4];
+    CHECK(!savage2d_shadow_enable(s,shadow_page,SHADOW_PHYS) && !s->shadow_on && m.reg[BCI_CONTROL/4]==control);
+    unsigned n=frame_words();
+    bus.status_reads_in_queue=0;
+    struct stream r=gpu_bound_stream(s);
+    CHECK(!r.error && r.total==3*n && !bus.overflow && r.reads_in_queue>0 && !r.shadow_reads);
+    finish();
+    puts("Savage shadow status: the 3D owner's off request runs upstream's off program after the queued work drained, refused while 3D work is queued, no second enable, register waits carry on PASS");
+}
 /* The model's [3d] feed figures for a CPU-bound Quake III second (the
  * round-1 trial: 29 frames, side=cpu, GPU busy 51 %): 26 controls a frame
  * of 25 surfaces (3150 words, round 4's 3096-word average), 1 ms of game
@@ -370,5 +403,6 @@ int main(void)
     shadow_refused();
     shadow_latency();
     shadow_lifecycle();
+    shadow_disable();
     return failures ? 1 : 0;
 }

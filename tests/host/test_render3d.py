@@ -256,7 +256,11 @@ class RenderTests(unittest.TestCase):
         # call); 74 with agp=1 and present_overlap=1 (AGP heap); 75 with agp=1
         # and no bridge. fx-savageagp: 76 with an AGP attempt an earlier boot
         # left (fallback to agp=0, display3d.cfg rewritten).
-        for variant in range(1,77):
+        # fx-q3cpu round 6: 77 agp=0 with the shadow status page (driver
+        # load, durable shadow attempt), 78 a shadow attempt an earlier boot
+        # left (shadow=0 written), 79 shadow=0, 80 both fallbacks at once,
+        # 81 an attempt left earlier in the same boot with the page on.
+        for variant in range(1,82):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

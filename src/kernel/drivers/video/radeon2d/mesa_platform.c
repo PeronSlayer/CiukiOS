@@ -190,6 +190,13 @@ static int gart_write(void *ctx, uint32_t at, const void *data, uint32_t bytes)
     if (!platform.cp || !valid() || platform.lost) return -EACCES;
     return radeon_mesa_cp_gart_write(platform.cp, at, data, bytes);
 }
+/* fx-q3cpu round 6: CONTROL_REF's GART write, read from the caller once. */
+static int gart_write_user(void *ctx, uint32_t at, const struct radeon_mesa_user *user, uint32_t address, uint32_t bytes)
+{
+    (void)ctx;
+    if (!platform.cp || !valid() || platform.lost) return -EACCES;
+    return radeon_mesa_cp_gart_write_user(platform.cp, at, user, address, bytes);
+}
 static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
 {
     (void)ctx;
@@ -371,7 +378,7 @@ int radeon_mesa_owner_prepare(uint32_t generation)
     platform.linear = linear;
     platform.heap = heap;
     platform.owner = (struct radeon_mesa_owner){.transport = {.submit = submit, .idle = wait_idle,
-        .gart_write = gart_write, .memory = memory}, .chip = chip, .generation = generation, .ready = 1,
+        .gart_write = gart_write, .memory = memory, .gart_write_user = gart_write_user}, .chip = chip, .generation = generation, .ready = 1,
         .initialize = initialize, .guards = guards, .release = release, .enter = section_enter,
         .leave = section_leave};
     radeon3d_owner_bind_mesa(&platform.owner);

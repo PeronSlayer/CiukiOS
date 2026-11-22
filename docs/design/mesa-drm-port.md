@@ -53,7 +53,10 @@ below are shared by subsequent graphics families.
   after a handler error; `out_size` is the driver's `control_out` (unichrome
   ALLOCMEM, nouveau's _IOR/_IOWR ioctls, i810's and mga's SAREA copies;
   none for the families whose results travel in the render3d arguments). A
-  failing copy back is `EFAULT`. The read-only DRM QUERY exception
+  failing copy back is `EFAULT`. Since round 6 (section 12.4) radeon's
+  private GART write (the client's GART heap mirror) is the one copy too,
+  from the caller straight into the GART pages
+  (`radeon_mesa_host.gart_write_user`). The read-only DRM QUERY exception
   uses the nominated owner's layout planner without reserve/open/clear/DMA
   operations and grants no rendering authority; see
   [the private capability contract](wine9-direct3d-port.md#private-capability-query). Closing or revoking the lease cannot

@@ -7,8 +7,8 @@
  *   PRINTERS   the Printers folder: printers, default, queues, jobs
  *              (switches of the Windows XP printer scripts prnmngr, prnqctl, prnjobs)
  *   STARTUP    System Configuration's Startup tab (Run keys, StartUp folders)
- *   DISPLAY3D  C:\SYSTEM\SETTINGS\display3d.cfg (agp, present_overlap) through
- *              the SYSTEM setting service, as `ciuki-update display3d`
+ *   DISPLAY3D  C:\SYSTEM\SETTINGS\display3d.cfg (agp, present_overlap, shadow)
+ *              through the SYSTEM setting service, as `ciuki-update display3d`
  *   BOOTCFG    System Configuration's General and Advanced tabs (next start)
  *   POWERCFG   the Power Management applet: schemes, timers, alarms (the
  *              user's), power button and lid (the machine's, call 99 POWER)
@@ -77,7 +77,7 @@ const struct term_usage_row term_system_usage[] = {
     {"STARTUP", N_("Programs that start with Windows (System Configuration, Startup).\n\n"
                    "STARTUP [LIST]\nSTARTUP ENABLE | DISABLE name\n")},
     {"DISPLAY3D", N_("3D display settings read at the next start (C:\\SYSTEM\\SETTINGS\\display3d.cfg).\n\n"
-                     "DISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1]\n")},
+                     "DISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n")},
     {"BOOTCFG", N_("Startup options of the next start (System Configuration).\n\n"
                    "BOOTCFG [/QUERY]\nBOOTCFG /STARTUP NORMAL | DIAGNOSTIC | SELECTIVE [+class | -class ...]\n"
                    "BOOTCFG /MENU ON|OFF    shows the Startup menu\n"
@@ -566,29 +566,42 @@ static int setting_value(const char *text, const char *key, char *out, size_t ca
     }
     return 0;
 }
+/* fx-q3cpu round 6: shadow=auto|0|1, X.Org's Option "ShadowStatus" for the
+ * Savage shadow status page (src/kernel/include/ciuki/system_settings.h):
+ * auto is the default and, like the option left unset, is not written. */
 static int cmd_display3d(struct terminal *t, int n, char **a)
 {
     const struct term_system_host *h = host_of(t);
     if (!h || !h->setting_read || !h->setting_write) return unavailable(t, "DISPLAY3D");
     static const char *const keys[] = {"agp", "present_overlap"};   /* l10n-ignore */
+    static const char *const shadows[] = {"auto", "0", "1"};   /* l10n-ignore */
     char text[256] = "", values[2] = {'0', '0'}, v[8];
+    const char *shadow = shadows[0];
     int r = h->setting_read(h->ctx, TERM_SETTING_DISPLAY3D, text, sizeof(text));
     if (r < 0 && r != -ENOENT) return r;
     for (unsigned k = 0; k < 2; k++) if (setting_value(text, keys[k], v, sizeof(v)) && (v[0] == '0' || v[0] == '1') && !v[1]) values[k] = v[0];
-    if (n == 1) { term_printf(t, "agp=%c\npresent_overlap=%c\n", values[0], values[1]); return 0; }
+    if (setting_value(text, "shadow", v, sizeof(v)))   /* l10n-ignore */
+        for (unsigned i = 0; i < 3; i++) if (!strcmp(v, shadows[i])) shadow = shadows[i];
+    char shown[80];
+    if (n == 1) { term_printf(t, "agp=%c\npresent_overlap=%c\nshadow=%s\n", values[0], values[1], shadow); return 0; }
     for (int i = 1; i < n; i++) {
         int known = 0;
         for (unsigned k = 0; k < 2; k++) {
             size_t kl = strlen(keys[k]);
             if (!strncasecmp(a[i], keys[k], kl) && a[i][kl] == '=' && (a[i][kl + 1] == '0' || a[i][kl + 1] == '1') && !a[i][kl + 2]) { values[k] = a[i][kl + 1]; known = 1; }
         }
+        if (!strncasecmp(a[i], "shadow=", 7))   /* l10n-ignore */
+            for (unsigned s3 = 0; s3 < 3; s3++) if (!strcasecmp(a[i] + 7, shadows[s3])) { shadow = shadows[s3]; known = 1; }
         if (!known) return -EINVAL;
     }
-    char out[64]; int len = snprintf(out, sizeof(out), "agp=%c\npresent_overlap=%c\n", values[0], values[1]);   /* l10n-ignore */
-    audit(t, "display3d agp=%c present_overlap=%c", values[0], values[1]);   /* l10n-ignore */
+    int written = strcmp(shadow, shadows[0]) != 0;
+    char out[80]; int len = snprintf(out, sizeof(out), "agp=%c\npresent_overlap=%c\n%s%s%s", values[0], values[1],   /* l10n-ignore */
+                                     written ? "shadow=" : "", written ? shadow : "", written ? "\n" : "");   /* l10n-ignore */
+    snprintf(shown, sizeof(shown), "agp=%c\npresent_overlap=%c\nshadow=%s\n", values[0], values[1], shadow);   /* l10n-ignore */
+    audit(t, "display3d agp=%c present_overlap=%c shadow=%s", values[0], values[1], shadow);   /* l10n-ignore */
     r = h->setting_write(h->ctx, TERM_SETTING_DISPLAY3D, out, (size_t)len);
     if (r) { term_printf(t, _("The 3D display settings could not be saved: %s\n"), term_strerror(-r)); return r; }
-    term_printf(t, _("%sThe settings apply at the next start.\n"), out);
+    term_printf(t, _("%sThe settings apply at the next start.\n"), shown);
     return 0;
 }
 

@@ -6,6 +6,21 @@
 #undef _WIN32
 #undef WIN32
 #undef __WIN32__
+/* fx-q3cpu round 6 (lead decision 2026-11-22 02:15 item 7): Mesa's own
+ * Windows limits. main/config.h 153-167 ("hack to prevent stack overflow
+ * on windows until all temporary arrays [MAX_WIDTH] are allocated from the
+ * heap") sets MAX_WIDTH/MAX_HEIGHT 4096 and the texture limits that keep
+ * every texture within MAX_WIDTH (13/9/13 levels, rectangles 4096) when
+ * WIN32 is defined. Undefining WIN32 above keeps the legacy ICD and WGL out
+ * but also dropped that block, so opengl32.dll ran swrast with the POSIX
+ * MAX_WIDTH 16384 (frames up to 328 KB, _swrast_CopyPixels) on Win32 thread
+ * stacks (the image's SizeOfStackReserve, 1 MiB by default). config.h is
+ * read here once with WIN32 defined; its include guard keeps these values
+ * for every later #include "main/config.h", and nothing else in it tests
+ * WIN32. The Mesa sources are unchanged. */
+#define WIN32 1
+#include "main/config.h"
+#undef WIN32
 #ifdef __cplusplus
 extern "C" {
 #endif

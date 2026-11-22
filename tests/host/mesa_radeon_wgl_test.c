@@ -87,7 +87,7 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
     model.token = 11; model.generation = 12; model.qualified = 1; model.no_lease = 0;
     model.opens = model.releases = 0;
     struct radeon_mesa_owner owner = {.transport = {.ctx = &model.gpu, .submit = submit, .idle = idle,
-        .gart_write = gart_write, .memory = memory_transfer},
+        .gart_write = gart_write, .memory = memory_transfer, .gart_write_user = gart_write_user},
         .chip = {.pci_id = pci, .family = family, .r200 = (uint32_t)r200, .mc_fb_location = TEST_MC_FB_LOCATION,
                  .config_aper_size = 0x04000000u},
         .generation = 12, .ready = 1, .initialize = initialize, .guards = guards, .release = release};
@@ -143,9 +143,15 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
         if (!frame) uploaded = model.gpu.uploaded;
         else assert(model.gpu.uploaded == uploaded); /* resident textures stay resident */
     }
-    printf("WGL %s: %u presents, %u draws, %u swaps, %llu upload bytes, %u GART writes\n", name, model.gpu.presents,
-           model.gpu.draws, model.gpu.swaps, (unsigned long long)uploaded, model.gpu.gart_writes);
+    printf("WGL %s: %u presents, %u draws, %u swaps, %llu upload bytes, %u GART writes (%u read from the caller once)\n", name,
+           model.gpu.presents, model.gpu.draws, model.gpu.swaps, (unsigned long long)uploaded, model.gpu.gart_writes,
+           model.gpu.gart_user_writes);
     assert(model.gpu.presents == 10 && model.gpu.draws >= 10 && model.gpu.swaps == 10 && uploaded);
+    /* fx-q3cpu round 6: a 32-bit client sends every command as CONTROL_REF,
+     * so every GART write is the one copy from the caller; the 64-bit model
+     * keeps the inline record (its payload is already in the kernel copy). */
+    if (sizeof(void *) == 4) assert(model.gpu.gart_writes && model.gpu.gart_user_writes == model.gpu.gart_writes);
+    else assert(!model.gpu.gart_user_writes);
     /* Software spans through the shared device. Mesa's radeon drivers draw
      * pixels with meta (GPU quads, not rasterised by this decoder); reads
      * use swrast spans on the static back buffer: a word placed in VRAM at

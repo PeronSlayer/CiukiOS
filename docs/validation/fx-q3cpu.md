@@ -1605,3 +1605,397 @@ it.
    nouveau CONTROL_REF paths and the replies of 11.2; a single-buffered GL
    program on any family now gets its front flush (PRESENT_PLANE) instead of
    `EINVAL`.
+
+## 12. Round 6 (lead decisions 2026-11-22 01:58, item 7 added 02:15)
+
+Implementer date 2026-11-22 01:58 to 04:40 CET. Host evidence only: no QEMU,
+no image build, no hardware run. Commands and exit codes:
+`build/codex/q3cpu-report.md`; logs `build/codex/q3cpu6/logs/`. The round-5
+report is kept as `build/codex/q3cpu5/report-round5.md`.
+
+### 12.1 Shadow page with agp=0 (decision 1)
+
+**Upstream does it on a PCI bus too** (pinned trees):
+
+- xf86-video-savage 2.3.9 `savage_dri.c` 986-997: when AGP is off or its
+  initialization fails, SAVAGEDRIScreenInit sets `IsPCI` ("[agp] AGP failed
+  to initialize -- falling back to PCI mode") and goes on; 1001 then calls
+  SAVAGEDRIMapInit, whose 649-686 enable ShadowStatus for direct rendering
+  with no bus condition ("Enable ShadowStatus by default for direct
+  rendering", one 4096-byte `DRM_CONSISTENT` map, the same map type as the
+  PCI command DMA map of 630-647). `savage_driver.c` 1472 (IsPCI from the
+  AGP capability), 1536-1553 (`Option "BusType" "PCI"` on an AGP card),
+  1555 (`AgpDMA = !IsPCI`).
+- `savage.man` 148-158: the option exists because of "a chip bug in the
+  Savage graphics engine that can cause a bus lock when reading the engine
+  status register under heavy load ... a large fraction of users with DRI";
+  "When DRI is enabled then the default is on". 240-251: BusType PCI on an
+  AGP card means "the AGP bus speed is not set and no AGP aperture is
+  allocated" (CiukiOS agp=0), with DRI on (253-255).
+- Linux v6.1.100 savage DRM (`third_party/linux-savage-drm/savage_bci.c`):
+  561-577 `savage_driver_load` calls `pci_set_master` for every Savage, whatever
+  the bus; `drivers/gpu/drm/drm_pci.c` `drm_legacy_get_pci_dev` runs
+  `pci_enable_device` (whose `pci_enable_device_flags` first runs
+  `pci_enable_bridge` on the upstream bridge: decode and bus mastering) for
+  every legacy DRM driver (fx-savageagp section 4, citations of
+  `drivers/pci/pci.c` 1989-2044); 720-728 take the status map X passed
+  whatever `dma_type` is (AGP or PCI, 691-700), and 864-878 select the
+  shadow waits whenever that map exists.
+
+**Change.**
+
+| Step | Upstream (PCI mode) | CiukiOS round 5 | CiukiOS now |
+| --- | --- | --- | --- |
+| bus mastering | DRM load: `pci_enable_device` (bridge first) + `pci_set_master` | only from the agp=1 bring-up (`ciuki_agp_set_master`) | agp=1: unchanged; AGP not up (agp=0, or a refused bring-up): `ciuki_agp_pci_master` (new, `drivers/agp/linux_port.c`): the port's PCI core (`pci_enable_device` with `pci_enable_bridge`, `pci_set_master`, the ported Linux code of fx-savageagp fix 5) on the display function, enumerating the PCI functions itself when no bring-up did; no chipset probe, GATT, aperture or AGP command register. Record `[pci] master device= command= bridge= bridge_command= agp=off` |
+| ShadowStatus with DRI | on (unless forced off) | on only with agp=1 (`reason=agp_off` otherwise) | on with agp=0 as with agp=1 (`shadow=auto`, 12.2) |
+| CiukiOS checks | - | both bus-master bits read back, qualification | unchanged (they now run on the agp=0 path too) |
+| durable fallback | - | the AGP attempt marker (agp=1 only) | a durable attempt of its own, key `shadow` (`accel-shadow-<vendor>-<device>.cfg` in the SETTINGS folder), with the AGP attempt's rules (below) |
+
+**Why the page needs its own durable attempt now.** Round 5's argument for
+the page was that it ran only inside agp=1 clients, under the AGP attempt
+marker, whose fallback (agp=0 at the next boot) also removed the page. With
+the page on agp=0, that net is gone: a freeze caused by the page would
+repeat at every Quake III start with the fallback configuration itself.
+Windows 98 turns display acceleration features off "so that the computer
+can still be used if there is a problem with the display adapter" (Resource
+Kit chapter 26, Setting Graphics Compatibility Options), as fx-savageagp
+adopted for AGP. So every client that uses the page runs under the
+`shadow` attempt (`savage3d_owner.c` `savage_shadow_client`):
+- begun before the first page program of the boot, or before the client
+  runs on a page an earlier client programmed; the driver load and the page
+  allocation come after the begin, so a marker left behind never meets a
+  bus-master write of this boot;
+- cleared by the client's clean close (after the idle proof, as the AGP
+  attempt) and at once if this client ends up without the page (platform,
+  qualification or busy engine);
+- an engine fault (refused close, failed open) keeps it:
+  `[3d] shadow fault reason= shadow= marker=retained next=shadow_off`;
+- a marker an earlier client left: the page goes off for the boot (if this
+  boot already programmed it, upstream's off program through the new
+  `savage2d_shadow_disable`: ShadowStatus reset and SavageInitialize2DEngine
+  again, MM48C0C = 0, MM48C18 without the status update, after the queued 2D
+  work drained), `display3d.cfg` is rewritten with `shadow=0` and the other
+  keys as this boot runs them, the marker is cleared only after the write:
+  `[3d] shadow fallback shadow=0 reason=previous_attempt display3d= error=
+  marker_cleared= page=off|busy|error retry="ciuki-update display3d
+  shadow=auto" path=` (`busy`: 3D work was queued; each later client asks
+  again until the page is off);
+- a marker that cannot be written: no page for this client (fail closed; an
+  already programmed page is turned off the same way).
+Both fallbacks can follow one freeze of an agp=1 client; each rewrite now
+writes `savage_display3d_now()` (the boot's switches minus what this boot's
+fallbacks turned off), so the second keeps the first's decision
+(`display3d.cfg` ends with `agp=0` and `shadow=0`). Before, the AGP fallback
+wrote a fixed text that would have dropped any `shadow=` line.
+
+**Records** (added to those of 11.5): `[pci] master ...` (agp=0 driver load,
+once per boot), `[3d] shadow attempt begin|end pci= marker=C:<SETTINGS>/accel-shadow-<vendor>-<device>.cfg
+previous= error=`, `[3d] shadow fallback ...`, `[3d] shadow off reason= on=
+error=`, `[accel] savage shadow off reason= phys= registers=mmio scope=boot`,
+`[3d] shadow fault ...`. `[3d] shadow screen` now names `switch=` and
+`agp=up|off` (and `master_error=` on a platform refusal: `no_master`,
+`master`); `reason=agp_off` is gone.
+
+**Host evidence.**
+- `tests/host/agp_test.c` (`test_agpgart`): `t23-pci-master`: firmware left
+  the PCI-to-AGP bridge with decode and bus master off; without a bring-up
+  the driver load enables the bridge (0007h, latency 64) before the card, no
+  host-bridge or IGD write, no page allocated, AGP still `not_started`
+  (`acquire`/`set_master` answer `-ENODEV`), a second call counted, another
+  function refused; `pci-master-failed-bringup`: after a bring-up that found
+  no AGP driver, the same devices are used.
+- `tests/host/savage3d_owner_test.c` (`test_render3d` `test_owner`, variants
+  now 1-81): 77 agp=0 `shadow=auto`: the driver load once (`pci_master;` is
+  the only port call), `[3d] shadow screen on=1 reason=on switch=auto
+  agp=off`, the page once per boot, every client's attempt open while it runs
+  and cleared by its clean close; 78 a `shadow` attempt from an earlier boot:
+  no driver load, no page, `display3d.cfg` = `# shadow=0 written by CiukiOS:
+  ...\r\nagp=0\r\npresent_overlap=0\r\nshadow=0\r\n`, marker cleared, no I/O
+  for later clients; 79 `shadow=0`: no driver load, no marker, no page,
+  `reason=switch_off`; 80 agp=1 with both attempts left by one freeze: both
+  fallbacks, `display3d.cfg` ends with `agp=0` and `shadow=0`; 81 an attempt
+  left earlier in the same boot while the page is on (as a refused close
+  leaves it): the next client's fallback asks for the off program, which finds
+  3D work queued once (`page=busy`), and the following client turns the page
+  off. Variants 1-76 unchanged (the fixture declines the page before 77).
+- `tests/host/savage_shadow_test.c`: `shadow_disable`: the off request is
+  `-EBUSY` while 3D work is queued, drains queued 2D work, runs upstream's off
+  program (MM48C0C = 0, MM48C18 0x0C), no second enable this boot, the
+  register waits carry on; nothing to do without a page.
+
+### 12.2 display3d.cfg `shadow=auto|0|1` (decision 2)
+
+X.Org's `Option "ShadowStatus" "boolean"` (`savage_driver.c` 302) is a
+tri-state: unset, ConfigShadowStatus off and ForceShadowStatus FALSE, so
+SAVAGEDRIScreenInit turns it on for DRI (`savage_dri.c` 650-654); set off,
+ForceShadowStatus keeps it off (650); set on, it is on (1363-1371). CiukiOS:
+- `shadow=auto` (the default; the key absent) and `shadow=1`: the DRI
+  client's page as 12.1. X's other use of `on`, the non-DRI frame-buffer
+  status area for the 2D waits (`SavageInitShadowStatus`, `savage_driver.c`
+  3192-3213), is not taken: the desktop DDX waits stay on MMIO by design
+  (11.5), so `1` and `auto` act the same today (decision needed 2).
+- `shadow=0`: no driver load, no page, no marker:
+  `[3d] shadow screen on=0 reason=switch_off switch=0 registers=mmio`.
+
+Grammar (`system_settings.h` `system_display3d_parse`): `shadow=auto`,
+`shadow=0`, `shadow=1`; any other value invalidates the whole file as for the
+other keys (every switch keeps its default). The writers
+(`system_display3d_format`; the terminal `DISPLAY3D`; `ciuki-update
+display3d`) omit `shadow=auto`, so a file that sets only agp and
+present_overlap stays valid for a kernel that predates the key (an update
+rollback). Boot record `[settings] display3d agp= present_overlap= shadow=
+source=`. Over SSH: `DISPLAY3D` (no argument: `agp= present_overlap=
+shadow=`; `DISPLAY3D SHADOW=0|1|AUTO`, keys and values without case, audit
+`display3d agp= present_overlap= shadow=`) and `ciuki-update display3d
+shadow=auto|0|1` (lower case, as its other keys). `abi.h`'s comment of
+`CIUKI_SYSTEM_SETTING_DISPLAY3D` names the key (no new number).
+
+Host evidence: `agp_test.c` `switches` (shadow values, invalid values, the
+writers' text round trip for every combination, the weak default `auto`);
+`terminal_system_test.c` (`DISPLAY3D` shows `shadow=auto`, `shadow=0` written
+and audited, `SHADOW=AUTO` removes the line, `shadow=2` and `shadow=`
+refused, file unchanged); `system_services_test.c` (the SYSTEM setting
+service accepts `shadow=0`/`auto`, refuses `shadow=2`/`shadow=on` with the
+file unchanged).
+
+### 12.3 attempt.c and sysvc_jobs.c through the SETTINGS folder ID (decision 3)
+
+`system_settings.h` `system_settings_path` (new, shared by the three users)
+builds `<drive><SETTINGS>/<leaf>` from folder ID 50 (`nl_name_machine_path`,
+`native_layout_active`): `/CiukiOS/System/Settings` on a native layout,
+`/System/Settings` otherwise. The native path is a fixed point of the layout
+view (no view in `fs/native_namespace.inc` has a source that is a prefix of
+it; `/System` maps to `/CiukiOS/System`), so the files are the same physical
+files the old logical spelling reached; no migration.
+- `drivers/video/attempt.c`: the keyed marker (`key_path`), the declared
+  attempt files (`declared_path`: a descriptor's `DISPLAY_ATTEMPT_DECLARED`
+  prefix is replaced by the folder) and the retry request
+  (`DISPLAY_RETRY_LEAF`) are named through the folder ID; no
+  `C:/system/settings` literal remains in the file. The descriptors keep
+  their declaration grammar (`display_driver.h` `DISPLAY_ATTEMPT_DECLARED`,
+  also used by `registry.c` `display_attempt_file`, which matches leaves).
+- `fs/sysvc_jobs.c`: the display3d rewrite (was 212) and, in the same
+  switch, ipx.cfg (was 198) are named through the folder ID.
+- `savage3d_owner.c` `savage_settings_path` now calls the shared helper.
+
+Same class, not changed (outside the two files named; all reach the right
+physical file through the layout view): `fs/sysvc.h` `SYSVC_PERFORMANCE`,
+`SYSVC_ACCEL_RETRY`, `SYSVC_CLOCK`, `SYSVC_POWER`; `include/ciuki/update.h`
+`UPDATE_TRIAL_CFG`; `drivers/video/native.c` 212, `chipshiqv.c`,
+`matrox/driver.c`, `sis/register.c`, `s3virge/driver.c` and the other
+driver descriptors' own marker paths; `net/network_tcp.c` 89-92,
+`fs/network_runtime.c` 375-391, `proc/setup_clock.c`, `drivers/joystick_storage.c`,
+`vm/dosvm_game_ports.c`, `include/ciuki/netlog.h`, `ipx_config.h`;
+`core/system_settings.c` `read_machine_setting` resolves the folder by the
+`NATIVE.LAY` file at boot (before the layout is bound).
+
+Host evidence: `display_attempt_test.c` `native_folder` (standalone run in
+`test_display_driver_model`): on a native layout the keyed marker, a declared
+file and the retry request live in `C:/CiukiOS/System/Settings`, a file in
+the compatibility folder is not read; otherwise `C:/System/Settings`. The
+shared VFS fixture compares names without case, as FAT does, so the existing
+fixtures keep their logical spellings; `savage2d_test.c` and
+`savage3d_owner_test.c` (variant 76 native) follow the new names;
+`system_services_test.c` reads the display3d file back.
+
+### 12.4 Radeon GART write with one copy (decision 4)
+
+The private `CM_RADEON_GART_WRITE` (the client's GART heap mirror; Linux's
+client writes its GART map itself) took two kernel copies through
+CONTROL_REF (caller -> `port.arena` staging -> GART pages). Now
+`radeon_mesa_host.gart_write_user` (optional) reads the caller's range
+straight into the heap: verifier (`radeon_mesa_control_ref` stages nothing
+when the host has it; `control_run` passes the caller's range), owner
+(`mesa_owner.c`, quarantine only on a transport error, not on the caller's
+`-EFAULT`), platform (`mesa_platform.c`), transport
+(`radeon_mesa_cp_gart_write_user`, the same bounds as
+`radeon_mesa_cp_gart_write`, a fault leaves a prefix of the client's own heap
+written as a faulting `copy_from_user` leaves its destination). The
+verifier's bounds check runs before any read. Without the hook (fixtures)
+the staging copy remains.
+
+Host evidence: `mesa_radeon_cp_test.c` (one read into the heap, bounds,
+`-EFAULT`), `mesa_radeon_test.c` `gart_ref` (one caller read, bytes in the
+heap, `gart_bytes`, `-EFAULT` counted as rejected, an out-of-heap range
+refused before any read), `test_mesa_ref_wire` radeon (i686, every command a
+CONTROL_REF: `2 GART writes (2 read from the caller once)` for R100 and
+R200, frames as before), `test_mesa_radeon_wgl` (64-bit inline: `0 read from
+the caller`), `radeon_mesa_lock_test.c` stub.
+
+### 12.5 Suite lists (decision 5)
+
+`scripts/test/host_kernel_tests.sh` (run by `make test-host`) now runs
+`tests/host/test_savage_shadow.py` and `tests/host/test_mesa_ref_wire.py`
+after `test_q3perf3.py`; `make test-host`'s `unittest discover` also finds
+`test_mesa_ref_wire` (a unittest module). No other host suite list exists
+in the tree (the QEMU suites in `tests/suites/` are not host suites).
+
+### 12.6 Mesa swrast frames and thread stacks (decision 7, added 02:15)
+
+**Who can reach swrast.**
+- Native threads: none. The SDK ships no Mesa archive (`sysroot/lib` has
+  `libgl.a`, the scalar engine of `sdk/libgl`, under the 4 KiB rule) and no
+  program or SDK build script links `sdk/mesa`; `test_mesa_sdk`'s native
+  configuration is a link/frame check only. `test_mesa_sdk.py` now asserts
+  both facts.
+- Win32 threads: every thread that calls GL on an HGLRC bound to a Mesa DRI
+  context (`sdk/win32/opengl32/mesa.c`, a qualified hardware device):
+  driver fallbacks and the entry points the classic drivers leave to swrast
+  (`glCopyPixels`, `glDrawPixels`, `glReadPixels`, `glAccum`, zoomed spans,
+  software triangles). Without a qualified device the HGLRC uses the
+  opengl32 engine (`provider=software`), not Mesa. Quake III calls GL from its
+  main thread, and from the `r_smp` render thread (`CreateThread` with
+  stack size 0).
+
+**Their stacks.** `proc/win32/personality.c` `w32_thread_init`: the main
+thread reserves the image's `SizeOfStackReserve` and commits
+`SizeOfStackCommit`; `CreateThread` without
+`STACK_SIZE_PARAM_IS_A_RESERVATION` reserves the image's value too and
+commits the requested size (Windows' rules); 1 MiB when the header has none;
+growth through a guard page. `quake3.exe` (the demo the trial machine runs,
+MSVC 6 linker): reserve 8 MiB (8 388 608), commit 4 KiB. Windows' default,
+and what most MSVC images carry, is 1 MiB. The PE Mesa is compiled for
+`i686-pc-windows-msvc`, so every frame over 4 KiB calls `__chkstk` first
+(`_swrast_CopyPixels`: `call __chkstk`, `IMAGE_REL_I386_REL32`), and
+opengl32.dll links `sdk/win32/services/stack.S` (map: `__chkstk` at
+`7606f84c`): a large frame commits the stack page by page as on Windows.
+
+**The defect.** Upstream already handles this: Mesa 7.11.2
+`src/mesa/main/config.h` 153-167, "XXX: hack to prevent stack overflow on
+windows until all temporary arrays [MAX_WIDTH] are allocated from the
+heap", sets `MAX_WIDTH`/`MAX_HEIGHT` 4096 and the texture limits that keep
+every texture within `MAX_WIDTH` (13 levels, 9 for 3D, 13 for cube maps,
+rectangles 4096) under `#ifdef WIN32`; elsewhere `MAX_WIDTH` is 16384
+(145-152), for Linux's 8 MiB thread stacks. The PE build undefines `WIN32`
+(`sdk/mesa/compat-pe/pe_config.h`, to keep Mesa's legacy ICD and WGL out)
+and so lost that block: opengl32.dll ran swrast with the POSIX 16384.
+
+**Change** (no Mesa source edited): `pe_config.h`, force-included first in
+every PE Mesa unit, reads `main/config.h` once with `WIN32` defined and then
+undefines it; the header's include guard keeps Windows' values for every
+later inclusion, and nothing else in config.h tests `WIN32`. The classic
+drivers' own limits are all below the new maxima (r200/radeon/nv10/tdfx 12
+levels, nv04/sis/unichrome 11 or less; savage, mga, i810, r128, mach64 derive
+theirs from their heaps, bounded by `MAX_TEXTURE_LEVELS`).
+
+**Measured** (canonical PE recipe, `sdk/mesa/build.py` `pe=True` with the x86
+assembly, plus `-fstack-usage`; logs `pe_stack_before.txt`,
+`pe_stack_after.txt`):
+
+| | before (MAX_WIDTH 16384) | after (4096) |
+| --- | ---: | ---: |
+| largest frame | 327 980 `_swrast_CopyPixels` | 135 208 `_mesa_optimize_program` (shader compiler) |
+| largest swrast frame | 327 980 | 82 220 `_swrast_CopyPixels` |
+| `zoom_span` / `_swrast_read_rgba_span` / `_swrast_Accum` | 263 868 / 262 164 / 196 784 | 67 260 / 65 556 / 49 328 |
+| swrast functions over 4 KiB (22): sum | 1 979 960 | 505 400 |
+| all functions over 4 KiB (60): sum | 4 046 760 | 1 306 536 |
+
+The sum over every swrast function above 4 KiB bounds any swrast call chain
+(no recursion among them): 1.9 MiB before, more than a 1 MiB Win32 stack,
+and 494 KiB now, half of the 1 MiB default. One real chain, a zoomed
+`glCopyPixels` (Mesa `s_copypix.c` 150-192, `s_zoom.c` 130/311/323,
+`s_span.c` 1134-1143): `_swrast_CopyPixels` (327 980) ->
+`_swrast_write_zoomed_rgba_span` -> `zoom_span` (263 868) ->
+`_swrast_write_rgba_span` -> `_swrast_stencil_and_ztest_span` (81 964) ->
+the depth test: more than 0.64 MiB of swrast frames alone before, about
+0.16 MiB now. Every frame over
+4 KiB is static (probed by `__chkstk`; no alloca or VLA). The canonical
+`scripts/win32/opengl32.py` build links with the change (its ISA and SIMD
+audits pass; image size 6 283 264).
+
+**Host evidence.** `tests/host/test_mesa_pe_stack.py` (new): the canonical
+PE flags see Windows' limits and no `WIN32` after the configuration (fails
+on HEAD's `pe_config.h`: `MAX_WIDTH` 16384, `MAX_TEXTURE_LEVELS` 15); the PE
+recipe with `-fstack-usage`: swrast's frames over 4 KiB together at most
+512 KiB, the largest swrast frame at most 96 KiB, every large frame static.
+`test_mesa_x86asm` (matypes from the PE flags equal upstream's gen_matypes;
+COFF assembly; the WGL replay with the assembly) passes. `test_mesa_sdk.py`
+(native SDK configuration, unchanged: largest frame 327 980) now asserts that
+nothing native links Mesa.
+
+### 12.7 Projection after round 6
+
+No hardware figure since round 1; the model stays at 10.5/11.7: frame
+27.5-30.4 ms, **33-36 fps**, up to about 39 with round 1's measured
+under-estimate; **40 fps is still not shown**.
+
+| Change | ms/frame | Basis |
+| --- | ---: | --- |
+| shadow page with agp=0 | -0.02 to -0.03 (agp=0 runs) | as 11.5 for agp=1: 25-31 status/event register reads per frame become page reads; under backpressure the held reads (about 105 us each, fx-savagecob) disappear; `savage.man` 148-158: the page also avoids the status-register bus lock of Savage engines under heavy load |
+| durable shadow attempt | 0 per frame | two marker writes per client (open and clean close), bounded to 2 s each, outside the frame path |
+| opengl32 MAX_WIDTH 4096 | 0 on the hardware path | swrast runs only in fallbacks; smaller texture-image tables (13 levels) |
+| radeon GART write one copy | 0 | not on the T23 path |
+
+### 12.8 Hardware procedure (rounds 3 to 6; replaces 11.8)
+
+1. Canonical image from the integrated tree (`make build-full` under the
+   usual scope). No build variant exists or is needed.
+2. Two runs, `display3d.cfg` with `shadow` absent (auto): first `agp=0`, then
+   `agp=1` (`ciuki-update display3d agp=1`, reboot). `[settings] display3d
+   agp= present_overlap= shadow=auto source=`.
+3. `acc-t23` first (fx-accept), then `games.q3.timedemo`; fps against 27.1
+   (round 1) and 20.0 (before), and the agp=1 run of the previous image.
+4. At the first Quake III client:
+   - agp=0: `[pci] master device=0000:01:00.0 command=0007
+     bridge=0000:00:01.0 bridge_command=0007 agp=off` (a preceding `[agp]
+     linux: info 0000:00:01.0: enabling bus mastering` says the firmware
+     had left it off); agp=1: `[agp] master ...` as before;
+   - `[3d] shadow attempt begin pci=5333:8c2e marker=C:/CiukiOS/System/Settings/accel-shadow-5333-8c2e.cfg
+     previous=0 error=0` (the SETTINGS folder of the installed layout);
+   - `[3d] shadow screen on=1 reason=on switch=auto agp=off|up phys=<below
+     4 GiB> device_command=<bit 2> bridge_command=<bit 2> error=0` and
+     `[accel] savage shadow on ... lag_us=<small> hi=30240 lo=27680
+     credit=2560`. A refusal names its reason (`no_update`, `slow_update`,
+     `bridge_master_off`, `master`, ...) and the run continues on the
+     registers; its attempt ends at once (`[3d] shadow attempt end`).
+   - At Quake III's exit: `[3d] shadow attempt end ... error=0` (and `[agp]
+     attempt end` with agp=1).
+5. Records over the timedemo seconds, as 11.8 step 5: `[3d] submit`, `[3d]
+   cpu`, `[3d] control`, `[3d] feed ... shadow=1 shadow_reads=<~3 000>
+   mmio_reads=<~60 with present_overlap=0, ~0 with 1> shadow_waits=`
+   (`shadow_waits>0` in a GPU-bound second, the menu, without hangs confirms
+   the chip's word-0 updates), `[3d] prof` / `[3d] prof64`, `[3d] mesa close
+   ... flushes= fences= partial=`.
+6. A/B for the page: `ciuki-update display3d shadow=0`, reboot, the same
+   timedemo: `[3d] shadow screen on=0 reason=switch_off switch=0
+   registers=mmio`, no `[pci] master` with agp=0; compare fps and `[3d] feed
+   mmio_reads`. Restore with `ciuki-update display3d shadow=auto`. Over SSH,
+   `DISPLAY3D` prints `agp= present_overlap= shadow=`.
+7. A hang (`[accel] savage feed-stop`, `3d-hang reason=...`, or a freeze):
+   at the next boot's first client `[3d] shadow fallback shadow=0
+   reason=previous_attempt display3d=shadow=0 error=0 marker_cleared=1
+   page=off ...` (with agp=1 also `[agp] fallback agp=0 ...`; display3d.cfg
+   then holds both); the boot after reads `[settings] display3d ...
+   shadow=0 source=display3d.cfg`. Report both boots' `[pci] master`, `[3d]
+   shadow ...`, `[accel] savage shadow ...` and `[agp] ...` lines.
+8. Items 7-8 of 11.8 unchanged. Not on the T23 (host evidence only): the
+   radeon one-copy GART write (12.4) and the opengl32 swrast limits (12.6;
+   Quake III's own stacks are 8 MiB).
+
+### 12.9 Decisions and remaining gaps
+
+Decisions needed (lead/owner):
+1. `shadow=1` and `shadow=auto` act the same: X's other meaning of `on`, a
+   frame-buffer status area for the 2D DDX waits without DRI
+   (`SavageInitShadowStatus`), is not ported because the desktop DDX waits
+   stay on MMIO by design (11.5). Port it (the owner's exact-match tag ring
+   would need X's word-1023 coordination), or keep `1` as an alias?
+2. The same-class literal paths listed in 12.3 (SYSVC_* and update.h macros,
+   driver descriptors' own markers, network and clock files): one follow-up
+   lane to name them all through the folder IDs?
+3. A native Mesa (none is shipped): if ever linked by native programs, its
+   GL threads need Linux-sized stacks (8 MiB, glibc's default) or the same
+   Windows limits; decide then.
+4. Both fallbacks rewrite display3d.cfg from the boot's switches (as the AGP
+   fallback did): a `DISPLAY3D` change made earlier in the same boot is
+   replaced. Acceptable, or read the file back first?
+
+Remaining gaps:
+- 40 fps not shown by the model; the next step needs the trial machine's
+  `[3d] submit` / `prof64` / `shadow_waits` figures (decision 6: stop here).
+- The page with agp=0 is unproven on hardware; the qualification (one event
+  tag within 100 us) is what checks that the PCI-to-AGP bridge forwards the
+  chip's writes with AGP off.
+- The page stays programmed after the last client (as X keeps it for the
+  server's life); the durable attempt covers the clients' lifetime, not
+  desktop use after the last one exits.
