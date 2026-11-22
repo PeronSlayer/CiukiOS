@@ -38,6 +38,40 @@ def pattern(off, n, seed):
     return bytes(((o * 131 + seed) & 0xff) for o in range(off, off + n))
 
 
+def noise(n, seed):
+    """The harness's noise command (fx-ntfswrite round 2): xorshift32 bytes
+    from the seed, which LZNT1 cannot shrink."""
+    x = (seed * 2654435761 + 1) & 0xffffffff or 1
+    out = bytearray(n)
+    for k in range(n):
+        x ^= (x << 13) & 0xffffffff; x ^= x >> 17; x ^= (x << 5) & 0xffffffff
+        out[k] = x & 0xff
+    return bytes(out)
+
+
+def mutate(data, op):
+    """One harness data command on a model of the file's bytes:
+    (write|noise|fill, off, n, arg) or (truncate, size)."""
+    data = bytearray(data)
+    if op[0] == "truncate":
+        return bytes(data[:op[1]]) + bytes(max(0, op[1] - len(data)))
+    kind, off, n, arg = op
+    chunk = pattern(off, n, arg) if kind == "write" else noise(n, arg) if kind == "noise" else bytes([arg & 0xff]) * n
+    if off > len(data): data += bytes(off - len(data))
+    data[off:off + n] = chunk
+    return bytes(data)
+
+
+def between(got, a, b, block=512):
+    """A file a power cut left during a change from a to b: its size is one
+    of theirs and every 512-byte block holds the old or the new bytes (a
+    request reaches the media whole; a unit stored as it is is rewritten in
+    place, every other unit is copied, the record decides)."""
+    if got is None or len(got) not in (len(a), len(b)): return False
+    n = len(got); x = a[:n].ljust(n, b"\0"); y = b[:n].ljust(n, b"\0")
+    return all(got[i:i + block] in (x[i:i + block], y[i:i + block]) for i in range(0, n, block))
+
+
 def mkimg(path, mib=32, cluster=4096):
     path = Path(path)
     if path.exists(): path.unlink()
@@ -480,6 +514,16 @@ class SecurityApi:
         try: assert self.host.lib.ntfs_set_ntfs_acl(C.byref(self.scx), ni, sd, len(sd), 0) == 0, path
         finally: assert self.host.lib.ntfs_inode_close(ni) == 0
 
+    def get(self, path):
+        """libntfs-3g ntfs_get_ntfs_acl: the descriptor of path (through its
+        security id in $Secure, or its own attribute)."""
+        f = self.host.lib.ntfs_get_ntfs_acl; f.argtypes = [C.c_void_p, C.c_void_p, C.c_char_p, C.c_size_t]; f.restype = C.c_int
+        ni = self.host.inode(path); buf = C.create_string_buffer(65536)
+        try: n = f(C.byref(self.scx), ni, buf, 65536)
+        finally: assert self.host.lib.ntfs_inode_close(ni) == 0
+        assert n > 0, (path, n)
+        return buf.raw[:n]
+
     def close(self): self.host.close()
 
 
@@ -491,6 +535,72 @@ def security_id(image, path):
         a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x10)
         return FIX.get32(p, a + FIX.get16(p, a + 20) + 52)
     finally: d.close()
+
+
+def owned_clusters(image, path):
+    """Clusters the file's non-resident attributes hold, in its base record
+    and the extension records its list names (fixture-side reader)."""
+    d = FullLayout(image)
+    try:
+        number = inode_of(image, path); p = d.record(number)
+        records = {number} | {e[3] for e in attribute_list(d, p) or ()}
+        total = 0
+        for n in records:
+            q = p if n == number else d.record(n)
+            total += sum(k for a in FIX.attributes(q) if q[a + 8] for v, l, k in FIX.runs(q, a) if l is not None)
+        return total
+    finally: d.close()
+
+
+def secaudit(image):
+    """ntfssecaudit -a (ntfs-3g 2026.9.28 ntfsprogs/ntfssecaudit.c): both
+    $SDS copies, $SII, $SDH and every file's security id, audited
+    independently. The tool insists on uid 0 even for an image file, so it
+    runs in a user namespace (unshare -r: no privilege over anything but
+    this process). None when either tool is missing."""
+    if not shutil.which("ntfssecaudit") or not shutil.which("unshare"): return None
+    p = subprocess.run(["unshare", "-r", "ntfssecaudit", "-a", str(image)], capture_output=True, text=True, env=ENV)
+    if p.returncode and ("unshare" in p.stderr or "only possible as root" in p.stderr): return None
+    return p.returncode, p.stdout + p.stderr
+
+
+def compress_folder(image, path):
+    """libntfs-3g ntfs_set_ntfs_attrib (system.ntfs_attrib): the folder
+    becomes compressed as Windows' "Compress contents" leaves it,
+    FILE_ATTRIBUTE_COMPRESSED and ATTR_IS_COMPRESSED on its $INDEX_ROOT."""
+    host = FIX.HostNtfs(str(image))
+    try:
+        f = host.lib.ntfs_set_ntfs_attrib; f.argtypes = [C.c_void_p, C.c_char_p, C.c_size_t, C.c_int]; f.restype = C.c_int
+        ni = host.inode(path)
+        try: assert f(ni, FIX.struct.pack("<I", 0x10 | 0x800), 4, 0) == 0, path   # directory, compressed
+        finally: assert host.lib.ntfs_inode_close(ni) == 0
+    finally: host.close()
+
+
+def record_of(image, path):
+    d = FullLayout(image)
+    try: return d.record(inode_of(image, path))
+    finally: d.close()
+
+
+def si_flags(image, path):
+    p = record_of(image, path); a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x10)
+    return FIX.get32(p, a + FIX.get16(p, a + 20) + 32)
+
+
+def fn_flags(image, path):
+    p = record_of(image, path)
+    return [FIX.get32(p, a + FIX.get16(p, a + 20) + 56) for a in FIX.attributes(p) if FIX.get32(p, a) == 0x30]
+
+
+def attr_header(image, path, type_, name=""):
+    """(non-resident, flags, compression unit, allocated, compressed size,
+    runs) of the attribute's extent at VCN 0 in the base record."""
+    p = record_of(image, path)
+    a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == type_ and FIX.attr_name(p, a) == name)
+    if not p[a + 8]: return (0, FIX.get16(p, a + 12), 0, 0, 0, [])
+    long = FIX.get16(p, a + 32) >= 72 and FIX.get16(p, a + 12) & 0x80ff
+    return (1, FIX.get16(p, a + 12), p[a + 34], FIX.get64(p, a + 40), FIX.get64(p, a + 64) if long else None, FIX.runs(p, a))
 
 
 class Model:
@@ -513,7 +623,7 @@ class NtfsRwTest(unittest.TestCase):
         for p in OUT.glob(f"{self._testMethodName}*.img"): p.unlink()
 
     # ---- independent verification -------------------------------------
-    def verify(self, image, model):
+    def verify(self, image, model, minor=()):
         files, dirs = Harness.manifest(self, image)
         want = {p: (len(b), hashlib.sha256(b).hexdigest()) for p, b in model.files.items()}
         self.assertEqual({p: v[:2] for p, v in files.items()}, want)
@@ -529,7 +639,8 @@ class NtfsRwTest(unittest.TestCase):
             self.assertEqual(cat(image, path), bytes(data), path)
         self.assertEqual(volume_flags(image) & 1, 0, "dirty flag left set after unmount")
         self.assertEqual(record_problems(image), [])
-        self.assertEqual(CHK.check(image), ([], []))
+        problems, found = CHK.check(image)
+        self.assertEqual((problems, [x for x in found if x not in minor]), ([], []))
 
     # ---- operations ------------------------------------------------------
     def test_operations_read_back_by_ntfs3g(self):
@@ -1099,7 +1210,10 @@ class NtfsRwTest(unittest.TestCase):
         after = self.vol_state(work)
         self.assertEqual((before[2], after[2]), ([], []), name)
         self.assertNotEqual(before[0], after[0], name)
-        counts = {"before": 0, "after": 0, "index": 0, "post": 0}
+        data_op = op[0] in ("write", "noise", "fill")
+        if data_op: old_bytes, new_bytes = cat(base, op[1]), cat(work, op[1])
+        others = lambda walk: [l for l in walk if not l.startswith(f"FILE {op[1]} ")] if data_op else walk
+        counts = {"before": 0, "after": 0, "index": 0, "post": 0, "inplace": 0}
         for n in range(first + 1, last + 1):
             shutil.copyfile(base, work)
             rc, out, err = Harness.run(work, *op, fail=n)
@@ -1109,6 +1223,15 @@ class NtfsRwTest(unittest.TestCase):
             st = self.vol_state(work); where = f"{name}: request {n} failed, op {'OK' if done else 'ERR'}, {st}"
             if done: self.assertEqual(st, after, where); counts["after"] += 1
             elif st == before: counts["before"] += 1
+            elif (data_op and st[1:] in (before[1:], after[1:]) and others(st[0]) == others(before[0])
+                  and between(cat(work, op[1]), old_bytes, new_bytes)):
+                # fx-ntfswrite round 2: bytes rewritten in place (an ordinary
+                # stream, a compressed unit stored as it is that stays so)
+                # reach the media before the record, which only carries the
+                # file's times: a failure in between, or of one request of
+                # the data, leaves each block old or new, reported as an
+                # error, nothing else changed (the FAT path's semantics).
+                counts["inplace"] += 1
             elif (st[0] == before[0] and st[1] is not None and before[1] - st[1] == st[3] - before[3] > 0
                   # fx-ntfswrite: a root in an extension record whose store
                   # failed after the base's (bitmap, runs) leaves the new
@@ -1184,7 +1307,7 @@ class NtfsRwTest(unittest.TestCase):
                 free = self.free_bytes(img)
                 Harness.ok(self, img, "create", "/fill", "write", "/fill", 0, free, 2)
                 self.assertEqual(self.free_bytes(img), 0)
-            before = self.vol_state(img)
+            before = self.vol_state(img); owned = owned_clusters(img, "/A.TXT")
             rc, out, err = Harness.run(img, "mv", "/A.TXT", "/" + "N" * 200)
             m = Model(); m.files = {f"/link{i}" + "x" * 60: pattern(0, 150, 1) for i in range(4)}
             if full:
@@ -1193,7 +1316,11 @@ class NtfsRwTest(unittest.TestCase):
                 m.files["/A.TXT"] = pattern(0, 150, 1); m.files["/fill"] = pattern(0, free, 2)
                 self.verify(img, m); continue
             self.assertIn("OK mv 0", out, out[-500:] + err[-500:])
-            self.assertEqual(before[1] - self.free_bytes(img), 4096)   # the data's one cluster, nothing else
+            # Nothing else: the volume lost exactly the clusters the file
+            # gained (fx-ntfswrite round 2: without a per-file descriptor the
+            # base has room for the list again, whose cluster ntfs-3g took is
+            # freed as the data takes one; verify's checker finds no leak).
+            self.assertEqual(before[1] - self.free_bytes(img), (owned_clusters(img, "/" + "N" * 200) - owned) * 4096)
             m.files["/" + "N" * 200] = pattern(0, 150, 1); self.verify(img, m)
             d = FullLayout(img)
             try:
@@ -1241,6 +1368,19 @@ class NtfsRwTest(unittest.TestCase):
         def resext(img):
             Harness.ok(self, img, "create", "/res.txt", "write", "/res.txt", 0, 300, 3)
             move_to_extension(img, inode_of(img, "/res.txt"), 0x80, "")
+        # fx-ntfswrite round 2: compressed files in a folder libntfs-3g
+        # compressed, and a folder whose own ACL gives new files a new
+        # descriptor ($Secure entered by the swept create).
+        def packed(img):
+            Harness.ok(self, img, "mkdir", "/Packed")
+            compress_folder(img, "/Packed")
+            Harness.ok(self, img, "create", "/Packed/c.bin", "write", "/Packed/c.bin", 0, 150000, 1,
+                       "noise", "/Packed/c.bin", 65536, 65536, 2, "create", "/Packed/r.txt", "write", "/Packed/r.txt", 0, 300, 3)
+        def acl(img):
+            Harness.ok(self, img, "create", "/A.TXT", "mkdir", "/Locked")
+            api = SecurityApi(img)
+            try: api.set("/Locked", descriptor(sid(21, 1, 2, 3, 77), [(3, 0x1200a9, sid(21, 1, 2, 3, 78)), (3, 0x1f01ff, sid(32, 544))]))
+            finally: api.close()
         x60 = "x" * 60
         return {
             "rename": [("into a directory that splits", split, ["mv", "/A.TXT", "/d/" + "Z" * 204]),
@@ -1268,7 +1408,14 @@ class NtfsRwTest(unittest.TestCase):
                       ("first entry of a full folder record", fullrec, ["create", "/" + "D" * 255 + "/first.txt"]),
                       ("rewrite of resident data in an extension record", resext, ["write", "/res.txt", 100, 50, 5]),
                       ("resident data in an extension record made non-resident", resext, ["write", "/res.txt", 3000, 100, 6]),
-                      ("delete of resident data in an extension record", resext, ["rm", "/res.txt"], 3)]}
+                      ("delete of resident data in an extension record", resext, ["rm", "/res.txt"], 3),
+                      ("rewrite of a compressed unit", packed, ["write", "/Packed/c.bin", 1000, 5000, 4]),
+                      ("in-place write of an incompressible unit", packed, ["noise", "/Packed/c.bin", 70000, 3000, 5]),
+                      ("compressed append past a gap", packed, ["write", "/Packed/c.bin", 300000, 10000, 6]),
+                      ("truncation of a compressed file", packed, ["truncate", "/Packed/c.bin", 50000]),
+                      ("resident compressed data made compressed units", packed, ["write", "/Packed/r.txt", 0, 100000, 7]),
+                      ("create in a compressed folder", packed, ["create", "/Packed/new.txt"]),
+                      ("first file under a new descriptor", acl, ["create", "/Locked/first.txt"])]}
 
     def run_sweeps(self, kind):
         totals = {}
@@ -1567,24 +1714,184 @@ class NtfsRwTest(unittest.TestCase):
             self.assertEqual(q[a + 8], 1)         # the bitmap is non-resident now
         finally: d.close()
 
-    def test_compressed_files_stay_read_only_with_erofs(self):
+    # ---- fx-ntfswrite round 2: compressed files (LZNT1) -------------------
+    UNIT = 16 * 4096
+
+    def assert_compressed(self, img, path):
+        """The attribute stays an LZNT1 one (flag 0x0001, unit 4) allocated
+        in whole compression units, its compressed size the real clusters;
+        the file's flags say so."""
+        nonres, flags, cunit, alloc, csize, runs = attr_header(img, path, 0x80)
+        self.assertEqual(flags & 0x00ff, 1, path)
+        self.assertTrue(si_flags(img, path) & 0x800, path)
+        self.assertTrue(all(f & 0x800 for f in fn_flags(img, path)), path)
+        if nonres:
+            self.assertEqual(cunit, 4, path); self.assertEqual(alloc % self.UNIT, 0, path)
+            self.assertEqual(csize, sum(n for v, l, n in runs if l is not None) * 4096, path)
+        return runs
+
+    def unit_clusters(self, runs, unit):
+        """(real clusters, holes) of compression unit `unit` in runs."""
+        real = holes = 0
+        for vcn, lcn, n in runs:
+            lo, hi = max(vcn, unit * 16), min(vcn + n, unit * 16 + 16)
+            if lo < hi:
+                if lcn is None: holes += hi - lo
+                else: real += hi - lo
+        return real, holes
+
+    def test_compressed_files_are_written_like_windows(self):
+        """fx-ntfswrite round 2 (aa6d54f3e refused writes and truncation with
+        EROFS): an ntfs-3g compressed file (mkntfs -C, ntfscp: LZNT1 units of
+        16 clusters) is overwritten across a unit boundary, extended past a
+        gap, truncated down and up, given an incompressible unit and a zero
+        unit, written at the end again, renamed and deleted. ntfs-3g reads
+        every state back (verify: ntfscat, ntfsls, ntfsfix, ntfsresize, the
+        checker), the attribute stays compressed, a compressible unit takes
+        fewer clusters than its bytes (Linux ni_write_frame, libntfs-3g
+        ntfs_comp_set: compressed when it saves a cluster), the incompressible
+        one all 16 (stored as it is), the zero one none (a hole)."""
         img = OUT / (self._testMethodName + ".img")
         FIX.format_image(img, True)
-        FIX.populate(img, OUT / (self._testMethodName + ".tmp"), "/compressed.bin", b"compress me\n" * 10000)
-        (OUT / (self._testMethodName + ".tmp")).unlink()
-        digest = sha(img)
-        for cmd in (("write", "/compressed.bin", 0, 10, 1), ("truncate", "/compressed.bin", 5)):
-            rc, out, _ = Harness.run(img, *cmd)
-            self.assertIn(f"ERR {cmd[0]} -30", out)
-        self.assertEqual(sha(img), digest)
-        self.assertEqual(cat(img, "/compressed.bin"), b"compress me\n" * 10000)
-        # fx-ntfswrite: rename and delete stay allowed; the compressed runs
-        # (compression units with sparse tails) are freed by decoding their
-        # mapping pairs (libntfs-3g runlist.c ntfs_mapping_pairs_decompress).
+        data = b"compress me\n" * 10000
+        tmp = OUT / (self._testMethodName + ".tmp"); FIX.populate(img, tmp, "/compressed.bin", data); tmp.unlink()
+        self.assert_compressed(img, "/compressed.bin")
+        m = Model()
+        steps = [("write", 70000, 5000, 3), ("write", 200000, 10000, 9), ("truncate", 100000), ("truncate", 400000),
+                 ("noise", 131072, 65536, 5), ("fill", 0, 65536, 0), ("write", 393000, 20000, 11)]
+        for op in steps:
+            Harness.ok(self, img, op[0], "/compressed.bin", *op[1:])
+            data = mutate(data, op); m.files["/compressed.bin"] = data
+            self.verify(img, m)
+            self.assert_compressed(img, "/compressed.bin")
+        runs = self.assert_compressed(img, "/compressed.bin")
+        self.assertEqual(self.unit_clusters(runs, 0), (0, 16))            # zeros: a hole
+        real, holes = self.unit_clusters(runs, 1)
+        self.assertTrue(0 < real < 16 and real + holes == 16, (real, holes))  # compressible: packed
+        self.assertEqual(self.unit_clusters(runs, 2), (16, 0))            # noise: as it is
+        self.assertEqual(self.unit_clusters(runs, 3), (0, 16))            # past the valid data: a hole
         Harness.ok(self, img, "mv", "/compressed.bin", "/Renamed Compressed.bin")
-        self.assertEqual(cat(img, "/Renamed Compressed.bin"), b"compress me\n" * 10000)
+        self.assert_compressed(img, "/Renamed Compressed.bin")             # the new name keeps the flag
+        self.assertEqual(cat(img, "/Renamed Compressed.bin"), data)
         Harness.ok(self, img, "rm", "/Renamed Compressed.bin")
         self.verify(img, Model())
+
+    def test_rewrites_of_compressed_units_follow_their_content(self):
+        """fx-ntfswrite round 2: a unit stored as it is takes a write in place
+        while it stays incompressible (no new clusters, the same runs); made
+        compressible it is packed again into fresh clusters and the old ones
+        are freed; made zero it becomes a hole and frees everything; reads of
+        part of a unit (the engine's own pread, unit by unit) match."""
+        img = OUT / (self._testMethodName + ".img")
+        FIX.format_image(img, True)
+        Harness.ok(self, img, "create", "/u.bin", "noise", "/u.bin", 0, 3 * self.UNIT, 7)
+        data = noise(3 * self.UNIT, 7); m = Model(); m.files["/u.bin"] = data
+        self.verify(img, m)
+        runs = self.assert_compressed(img, "/u.bin")
+        self.assertEqual([self.unit_clusters(runs, u) for u in range(3)], [(16, 0)] * 3)
+        free0 = int(Harness.ok(self, img, "free").split("FREE ")[1].split()[0])
+        Harness.ok(self, img, "noise", "/u.bin", 70000, 3000, 8)          # stays incompressible: in place
+        data = mutate(data, ("noise", 70000, 3000, 8)); m.files["/u.bin"] = data
+        self.assertEqual(self.assert_compressed(img, "/u.bin"), runs)
+        self.verify(img, m)
+        Harness.ok(self, img, "write", "/u.bin", 65536, 65536, 9)          # compressible now: packed
+        data = mutate(data, ("write", 65536, 65536, 9)); m.files["/u.bin"] = data
+        runs = self.assert_compressed(img, "/u.bin")
+        real, holes = self.unit_clusters(runs, 1)
+        self.assertTrue(real < 16 and holes == 16 - real, (real, holes))
+        free1 = int(Harness.ok(self, img, "free").split("FREE ")[1].split()[0])
+        self.assertEqual(free1 - free0, (16 - real) * 4096)               # the old clusters are free again
+        Harness.ok(self, img, "fill", "/u.bin", 131072, 65536, 0)           # zeros: a hole
+        data = mutate(data, ("fill", 131072, 65536, 0)); m.files["/u.bin"] = data
+        runs = self.assert_compressed(img, "/u.bin")
+        self.assertEqual(self.unit_clusters(runs, 2), (0, 16))
+        self.verify(img, m)
+        rc, out, err = Harness.run(img, "check")
+        self.assertIn("OK check 0", out)
+
+    def test_new_files_in_a_compressed_folder_are_compressed(self):
+        """fx-ntfswrite round 2 (aa6d54f3e created them uncompressed, the
+        ntfs-3g "nocompression" behaviour): in a compressed folder new files
+        and folders get FILE_ATTRIBUTE_COMPRESSED in $STANDARD_INFORMATION
+        and their names, a file's empty $DATA and a folder's $INDEX_ROOT
+        ATTR_IS_COMPRESSED (libntfs-3g dir.c __ntfs_create and attrib.c
+        ntfs_attr_add, Windows' default); a small file stays resident and
+        becomes compressed units when it grows; ntfs-3g reads everything back.
+        A folder compressed by libntfs-3g (ntfs_set_ntfs_attrib, Windows'
+        "Compress contents") does the same; an ordinary folder does not."""
+        img = OUT / (self._testMethodName + ".img")
+        FIX.format_image(img, True)
+        Harness.ok(self, img, "create", "/small.txt", "write", "/small.txt", 0, 300, 1,
+                   "mkdir", "/Sub", "create", "/Sub/big.bin", "write", "/Sub/big.bin", 0, 300000, 2,
+                   "create", "/Sub/grow.txt", "write", "/Sub/grow.txt", 0, 200, 3, "write", "/Sub/grow.txt", 5000, 100, 4)
+        m = Model(); m.dirs.add("/Sub")
+        m.files = {"/small.txt": pattern(0, 300, 1), "/Sub/big.bin": pattern(0, 300000, 2),
+                   "/Sub/grow.txt": pattern(0, 200, 3) + bytes(4800) + pattern(5000, 100, 4)}
+        self.verify(img, m)
+        self.assertEqual(attr_header(img, "/small.txt", 0x80)[:2], (0, 1))   # resident, flagged
+        for path in ("/small.txt", "/Sub/big.bin", "/Sub/grow.txt"): self.assert_compressed(img, path)
+        self.assertTrue(si_flags(img, "/Sub") & 0x800)
+        self.assertTrue(all(f & 0x800 for f in fn_flags(img, "/Sub")))
+        self.assertEqual(attr_header(img, "/Sub", 0x90, "$I30")[1] & 0xff, 1)
+        runs = attr_header(img, "/Sub/big.bin", 0x80)[5]
+        self.assertLess(sum(n for v, l, n in runs if l is not None) * 4096, 300000 // 4)
+        img2 = self.image(self._testMethodName + "-plain.img")
+        Harness.ok(self, img2, "mkdir", "/Plain", "mkdir", "/Packed")
+        compress_folder(img2, "/Packed")
+        Harness.ok(self, img2, "create", "/Plain/a.bin", "write", "/Plain/a.bin", 0, 100000, 5,
+                   "create", "/Packed/b.bin", "write", "/Packed/b.bin", 0, 100000, 6)
+        self.assertEqual(si_flags(img2, "/Plain/a.bin") & 0x800, 0)
+        self.assertEqual(attr_header(img2, "/Plain/a.bin", 0x80)[1], 0)
+        self.assert_compressed(img2, "/Packed/b.bin")
+        m2 = Model(); m2.dirs |= {"/Plain", "/Packed"}
+        m2.files = {"/Plain/a.bin": pattern(0, 100000, 5), "/Packed/b.bin": pattern(0, 100000, 6)}
+        # libntfs-3g's ntfs_set_ntfs_attrib itself refreshes the folder's
+        # index entry (now compressed) but not its record's $FILE_NAME (the
+        # checker's minor list; seen before any engine write).
+        self.verify(img2, m2, minor=["dir 5: duplicated information of record %d" % inode_of(img2, "/Packed")])
+
+    def test_power_cut_during_compressed_writes(self):
+        """fx-ntfswrite round 2: power cuts at every write request (four loss
+        modes) of compressed rewrites, an incompressible unit, a zero unit, an
+        append past a gap, a truncation, a resident compressed file made
+        non-resident, and the first file under a new security descriptor
+        ($Secure entered): every block of the compressed file holds its old
+        or new bytes (a unit stored as it is is rewritten in place, every
+        other is copied before the record changes), the new file is absent,
+        empty or complete, ntfs-3g reads the volume, and the checker finds at
+        most leaks."""
+        base = OUT / (self._testMethodName + "-base.img")
+        FIX.format_image(base, True)
+        data = b"compress me\n" * 10000
+        tmp = OUT / (self._testMethodName + ".tmp"); FIX.populate(base, tmp, "/compressed.bin", data); tmp.unlink()
+        Harness.ok(self, base, "create", "/keep.txt", "write", "/keep.txt", 0, 900, 7, "mkdir", "/Locked")
+        api = SecurityApi(base)
+        try: api.set("/Locked", descriptor(sid(21, 1, 2, 3, 77), [(3, 0x1200a9, sid(21, 1, 2, 3, 78)), (3, 0x1f01ff, sid(32, 544))]))
+        finally: api.close()
+        ops = [("write", 70000, 5000, 3), ("noise", 131072, 65536, 5), ("write", 200000, 10000, 9),
+               ("fill", 0, 65536, 0), ("truncate", 150000), ("write", 160000, 30000, 13)]
+        seq = []; states = [data]
+        for op in ops:
+            seq += [op[0], "/compressed.bin", *op[1:]]; states.append(mutate(states[-1], op))
+        seq += ["create", "/small.txt", "write", "/small.txt", 0, 200000, 4, "create", "/Locked/first.txt"]
+        small = pattern(0, 200000, 4)
+        def leak(p):
+            return (p.startswith("$Bitmap: cluster") and p.endswith("marked 1, owned 0")
+                    or p.startswith("$MFT bitmap: record") and p.endswith("bit 1 in use 0")
+                    or p.endswith("indexed 0 times") or p.endswith("(leak)") or p == "$Volume: dirty flag set"
+                    or re.fullmatch(r"dir \d+: \$I30 block \d+ bit 1 reached 0", p)
+                    or re.fullmatch(r"\$Secure \$S(II|DH): block \d+ bit 1 reached 0", p))
+        def check(work, where):
+            got = cat(work, "/compressed.bin")
+            self.assertTrue(any(between(got, states[k], states[k + 1]) for k in range(len(ops))), where)
+            self.assertIn(cat(work, "/small.txt"), (None, b"", small), where)
+            self.assertIsNotNone(listing(work, "/Locked"), where)
+            problems, _ = CHK.check(work)
+            for p in problems: self.assertTrue(leak(p), f"{where}: {p}")
+        total = self.cut_sweep(base, seq, check, step=int(os.environ.get("NTFSW_CUT_STEP", "1")))
+        self.assertGreaterEqual(total, 50)
+        work = OUT / (self._testMethodName + "-work.img")
+        if work.exists(): work.unlink()
 
     def test_encrypted_files_refuse_data_writes_and_can_be_deleted(self):
         """fx-ntfswrite: an encrypted $DATA (flag 0x4000, the fixture kind
@@ -1633,10 +1940,13 @@ class NtfsRwTest(unittest.TestCase):
         self.sparse_file(base, "hole.bin", (((1 << 20) - 1, b"\0"),))
         self.assertFalse(self.has_list(base, "/a.bin"))
         old_a = cat(base, "/a.bin")
+        # fx-ntfswrite round 2: 260 fragments (was 200): a file's base record
+        # no longer holds its own descriptor (it is in $Secure), so the
+        # runlist needs more fragments before it spills.
         seq = ["exact"]
-        for i in range(150, 200): seq += ["write", "/a.bin", i * 4096, 4096, 1, "write", "/b.bin", i * 4096, 4096, 2]
+        for i in range(150, 260): seq += ["write", "/a.bin", i * 4096, 4096, 1, "write", "/b.bin", i * 4096, 4096, 2]
         seq += ["mv", "/Long Name One.txt", "/Other Long Name.txt", "write", "/hole.bin", 300000, 10, 3]
-        new_a = b"".join(pattern(i * 4096, 4096, 1) for i in range(200))
+        new_a = b"".join(pattern(i * 4096, 4096, 1) for i in range(260))
         probe = OUT / (self._testMethodName + "-probe.img"); shutil.copyfile(base, probe)
         Harness.ok(self, probe, *seq)
         self.assertTrue(self.has_list(probe, "/a.bin"))      # the sequence spills the runlist
@@ -1800,18 +2110,20 @@ class NtfsRwTest(unittest.TestCase):
         finally: api.close()
         self.assertGreater(security_id(img, "/parent"), 4200 + 256)
         Harness.ok(self, img, "create", "/parent/a.txt")
-        d = FullLayout(img)
-        try:
-            p = d.record(inode_of(img, "/parent/a.txt"))
-            a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x50)
-            inherited = _read_value(d, p, a)
-        finally: d.close()
+        # fx-ntfswrite round 2: the new inherited descriptor entered $Secure
+        # (no $SECURITY_DESCRIPTOR attribute); libntfs-3g reads it by its id.
+        self.assertFalse(any(FIX.get32(record_of(img, "/parent/a.txt"), a) == 0x50
+                             for a in FIX.attributes(record_of(img, "/parent/a.txt"))))
+        api = SecurityApi(img)
+        try: inherited = api.get("/parent/a.txt")
+        finally: api.close()
         # The member's ACE, inherited (INHERITED_ACE), as Windows maps it for a file.
         self.assertIn(bytes([0, 0x10]) + FIX.struct.pack("<HI", 8 + len(member), 0x1200a9) + member, inherited)
         api = SecurityApi(img)
         try: api.set("/other.txt", inherited)
         finally: api.close()
         shared = security_id(img, "/other.txt")
+        self.assertEqual(shared, security_id(img, "/parent/a.txt"))        # libntfs-3g found ours through $SDH
         Harness.ok(self, img, "create", "/parent/b.txt")
         d = FullLayout(img)
         try:
@@ -1822,6 +2134,124 @@ class NtfsRwTest(unittest.TestCase):
         finally: d.close()
         m = Model(); m.dirs.add("/parent"); m.files = {"/other.txt": b"", "/parent/a.txt": b"", "/parent/b.txt": b""}
         self.verify(img, m)
+
+    # ---- fx-ntfswrite round 2: new descriptors enter $Secure --------------
+    def assert_audited(self, img):
+        audit = secaudit(img)
+        if audit is None: return
+        rc, text = audit
+        self.assertEqual(rc, 0, text[-3000:])
+        self.assertIn("No errors were found", text)
+        self.assertIn("All keys are present in all lists", text)
+
+    def assert_no_descriptor_attribute(self, img, path):
+        p = record_of(img, path)
+        self.assertFalse(any(FIX.get32(p, a) == 0x50 for a in FIX.attributes(p)), path)
+
+    def test_new_descriptors_enter_secure(self):
+        """fx-ntfswrite round 2 (aa6d54f3e stored a descriptor not yet in
+        $Secure as the file's own $SECURITY_DESCRIPTOR attribute): the
+        inherited descriptors of a folder with its own ACL enter $Secure as
+        libntfs-3g 2026.9.28 security.c entersecurityattr does: the next id
+        after the last $SII key, the entry in $SDS and its mirror 256 KiB
+        further, then $SII and $SDH. The records carry only the id;
+        libntfs-3g reads the descriptor through it (ntfs_get_ntfs_acl) and
+        finds it again by hash (a descriptor it sets equal to ours gets our
+        id), a second file reuses it, libntfs-3g enters its own after ours
+        and the engine continues after that; ntfssecaudit -a and the checker
+        find nothing."""
+        img = self.image(self._testMethodName + ".img")
+        Harness.ok(self, img, "mkdir", "/Team")
+        member = sid(21, 1, 2, 3, 4242)
+        api = SecurityApi(img)
+        try: api.set("/Team", descriptor(sid(21, 1, 2, 3, 500), [(3, 0x1200a9, member), (3, 0x1f01ff, sid(32, 544))]))
+        finally: api.close()
+        team = security_id(img, "/Team")
+        Harness.ok(self, img, "create", "/Team/a.txt", "write", "/Team/a.txt", 0, 1000, 1, "mkdir", "/Team/Inner",
+                   "create", "/Team/b.txt")
+        for path in ("/Team/a.txt", "/Team/Inner", "/Team/b.txt"): self.assert_no_descriptor_attribute(img, path)
+        a, inner = security_id(img, "/Team/a.txt"), security_id(img, "/Team/Inner")
+        self.assertEqual((a, inner), (team + 1, team + 2))
+        self.assertEqual(security_id(img, "/Team/b.txt"), a)
+        api = SecurityApi(img)
+        try:
+            inherited = api.get("/Team/a.txt")
+            self.assertIn(bytes([0, 0x10]) + FIX.struct.pack("<HI", 8 + len(member), 0x1200a9) + member, inherited)
+            self.assertIn(member, api.get("/Team/Inner"))
+            api.set("/Team/b.txt", descriptor(sid(21, 1, 2, 3, 501), [(0, 0x1f01ff, sid(32, 544))]))
+            api.set("/Team/Inner", api.get("/Team/Inner"))                   # equal: the same id
+        finally: api.close()
+        self.assertEqual(security_id(img, "/Team/b.txt"), team + 3)
+        self.assertEqual(security_id(img, "/Team/Inner"), inner)
+        Harness.ok(self, img, "mkdir", "/Other")
+        api = SecurityApi(img)
+        try: api.set("/Other", descriptor(sid(21, 1, 2, 3, 502), [(1, 0x1200a9, member)]))
+        finally: api.close()
+        Harness.ok(self, img, "create", "/Other/c.txt")
+        self.assertEqual(security_id(img, "/Other/c.txt"), security_id(img, "/Other") + 1)
+        self.assert_audited(img)
+        m = Model(); m.dirs |= {"/Team", "/Team/Inner", "/Other"}
+        m.files = {"/Team/a.txt": pattern(0, 1000, 1), "/Team/b.txt": b"", "/Other/c.txt": b""}
+        self.verify(img, m)
+
+    def test_secure_grows_across_blocks_and_index_splits(self):
+        """fx-ntfswrite round 2: 300 folders with distinct ACLs (set by
+        libntfs-3g) each get a file from the engine, 300 new descriptors
+        between libntfs-3g's: $SII and $SDH grow into index blocks and split;
+        then 70 descriptors of about 3 KiB move $SDS past its first 256 KiB
+        block pair (the next entry starts the next pair, the bytes between
+        zeroed: libntfs-3g entersecurity_stuff). Every id is distinct,
+        libntfs-3g reads each file's descriptor, ntfssecaudit -a and the
+        checker find nothing."""
+        img = self.image(self._testMethodName + ".img", mib=64)
+        small = [f"/F{i:03d}" for i in range(300)]; large = [f"/G{i:02d}" for i in range(70)]
+        Harness.ok(self, img, *[x for n in small + large for x in ("mkdir", n)])
+        api = SecurityApi(img)
+        try:
+            for i, n in enumerate(small):
+                api.set(n, descriptor(sid(21, 1, 2, 3, 10000 + i), [(1, 0x1200a9, sid(21, 1, 2, 3, 20000 + i)), (3, 0x1f01ff, sid(32, 544))]))
+            for i, n in enumerate(large):
+                api.set(n, descriptor(sid(21, 1, 2, 3, 30000 + i), [(1, 0x1200a9, sid(21, 1, 2, 3, 40000 + i * 100 + k)) for k in range(80)]))
+        finally: api.close()
+        Harness.ok(self, img, *[x for n in small + large for x in ("create", n + "/f.txt")])
+        ids = [security_id(img, n + "/f.txt") for n in small + large]
+        self.assertEqual(len(set(ids)), len(ids))
+        d = FullLayout(img)
+        try:
+            p = d.record(9)
+            names = {(FIX.get32(p, a), FIX.attr_name(p, a)) for a in FIX.attributes(p)}
+            self.assertIn((0xa0, "$SII"), names); self.assertIn((0xa0, "$SDH"), names)   # index blocks
+            sds = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x80 and FIX.attr_name(p, a) == "$SDS")
+            self.assertGreater(FIX.get64(p, sds + 48), 3 * 0x40000)                 # the second block pair
+        finally: d.close()
+        api = SecurityApi(img)
+        try:
+            for n in small[::37] + large[::9]: self.assertIn(b"\x00\x10", api.get(n + "/f.txt")[20:])
+        finally: api.close()
+        self.assert_audited(img)
+        m = Model(); m.dirs |= set(small + large); m.files = {n + "/f.txt": b"" for n in small + large}
+        self.verify(img, m)
+
+    def test_the_checker_finds_secure_damage(self):
+        """fx-ntfswrite round 2: the checker's $Secure stage is not blind: a
+        mirror copy that differs, and an $SII entry naming a $SDS offset that
+        holds another entry, are reported."""
+        img = self.image(self._testMethodName + ".img")
+        Harness.ok(self, img, "mkdir", "/Team")
+        api = SecurityApi(img)
+        try: api.set("/Team", descriptor(sid(21, 1, 2, 3, 600), [(3, 0x1200a9, sid(21, 1, 2, 3, 601))]))
+        finally: api.close()
+        Harness.ok(self, img, "create", "/Team/a.txt")
+        self.assertEqual(CHK.check(img), ([], []))
+        d = FullLayout(img)
+        try:
+            p = d.record(9); a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x80 and FIX.attr_name(p, a) == "$SDS")
+            mapping = FIX.runs(p, a)
+            d.f.seek(d.physical(mapping, 0x40000) + 30); byte = d.f.read(1)[0]
+            d.f.seek(d.physical(mapping, 0x40000) + 30); d.f.write(bytes([byte ^ 0xff]))
+        finally: d.close()
+        problems, _ = CHK.check(img)
+        self.assertTrue(any("mirror copy differs" in x for x in problems), problems)
 
     def test_power_cut_in_a_folder_whose_root_is_in_an_extension_record(self):
         """fx-ntfswrite: power cuts at every write request (four loss modes)

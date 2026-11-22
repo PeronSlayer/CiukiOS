@@ -19,7 +19,14 @@ ntfs-3g tools (ntfsfix -n, ntfsresize --check) do not:
    in-use record of the same sequence that holds that $FILE_NAME; every
    $FILE_NAME indexed exactly once in its parent; WIN32 and DOS names in
    pairs;
-3. security: a non-zero security id exists in $Secure:$SII;
+3. security: a non-zero security id exists in $Secure:$SII; and
+   (fx-ntfswrite round 2) $Secure itself: the $SII and $SDH B-trees
+   (collation order: id; hash then id; blocks, depth, bitmap), every entry's
+   data naming a $SDS entry whose 20-byte header repeats it, the descriptor
+   hashing to it, inside one even 256 KiB block with an equal mirror copy
+   256 KiB further, both copies inside $SDS's size; every $SII id in $SDH
+   and the reverse (an $SII entry without its $SDH entry is an unused
+   descriptor a cut leaves, reported as a leak);
 plus the volume dirty flag. check() returns (problems, minor): minor lists
 duplicated-information differences between an index entry and its record
 (Windows chkdsk corrects those as "minor file name errors"), the root's
@@ -398,26 +405,10 @@ def _check(v, problems, minor):
     sec = recs.get(9)
     ids = set()
     if sec is not None:
-        sii = [q[b:b + u32(q, b + 4)] for m, q, b in files.get(9, []) if v.name(q, b) == "$SII" and u32(q, b) in (0x90, 0xa0)]
-        root = [x for x in sii if u32(x, 0) == 0x90][0]
-        rv = root[u16(root, 20):u16(root, 20) + u32(root, 16)]
-        allocs = sorted([x for x in sii if u32(x, 0) == 0xa0], key=lambda x: u64(x, 16))
-        alloc = None
-        if allocs:
-            runs = []
-            for x in allocs: runs += mapping(x)
-            alloc = v.read(runs, u64(allocs[0], 48))
-        block = u32(rv, 8); unit = 512 if block < v.cluster else v.cluster
-
-        def walk(h):
-            pos = u32(h, 0)
-            while True:
-                ln, fl = u16(h, pos + 8), u16(h, pos + 12)
-                if fl & 1:
-                    c = u64(h, pos + ln - 8); walk(unfix(alloc[c * unit:c * unit + block], b"INDX")[24:])
-                if fl & 2: return
-                ids.add(u32(h, pos + 16)); pos += ln
-        walk(rv[16:])
+        try:
+            ids = _check_secure(v, files.get(9, []), problems)
+        except (Broken, struct.error, IndexError) as e:
+            problems.append("$Secure: %s" % e)
     for n, found in files.items():
         si = [q[b:b + u32(q, b + 4)] for m, q, b in found if u32(q, b) == 0x10]
         if not si: problems.append("record %d: no $STANDARD_INFORMATION" % n); continue
@@ -427,3 +418,115 @@ def _check(v, problems, minor):
             if sid and sid not in ids: problems.append("record %d: security id %d not in $SII" % (n, sid))
     vol = v.attr(recs[3], 0x70, "")[0]
     if u16(vol, u16(vol, 20) + 10) & 1: problems.append("$Volume: dirty flag set")
+
+
+SDS_BLOCK = 0x40000
+
+
+def sd_hash(d):
+    """The $SDH hash of a descriptor (layout.h: rotate left 3, add each le32)."""
+    h = 0
+    for i in range(0, len(d) - len(d) % 4, 4):
+        h = (u32(d, i) + ((h << 3) | (h >> 29))) & 0xffffffff
+    return h
+
+
+def _view_index(v, found, name, keylen, rule, problems):
+    """[(key, data)] of view index `name` of $Secure in key order, with the
+    B-tree checks of the $I30 walk."""
+    parts = [(q, b) for m, q, b in found if v.name(q, b) == name]
+    roots = [q[b:b + u32(q, b + 4)] for q, b in parts if u32(q, b) == 0x90]
+    if len(roots) != 1: raise Broken("%s: %d roots" % (name, len(roots)))
+    root = roots[0]; rv = root[u16(root, 20):u16(root, 20) + u32(root, 16)]
+    if u32(rv, 0) != 0 or u32(rv, 4) != rule: raise Broken("%s: root type %#x rule %#x" % (name, u32(rv, 0), u32(rv, 4)))
+    allocs = sorted([q[b:b + u32(q, b + 4)] for q, b in parts if u32(q, b) == 0xa0], key=lambda x: u64(x, 16))
+    bmps = sorted([q[b:b + u32(q, b + 4)] for q, b in parts if u32(q, b) == 0xb0], key=lambda x: u64(x, 16) if x[8] else 0)
+    alloc = bits = None
+    if allocs:
+        runs = []
+        for x in allocs: runs += mapping(x)
+        alloc = v.read(runs, u64(allocs[0], 48))
+    if bmps:
+        if not bmps[0][8]: bits = v.value(bmps[0])
+        else:
+            runs = []
+            for x in bmps: runs += mapping(x)
+            bits = v.read(runs, u64(bmps[0], 48))
+    if (alloc is None) != (bits is None): raise Broken("%s: allocation without bitmap or reverse" % name)
+    block = u32(rv, 8); unit = 512 if block < v.cluster else v.cluster
+    out, reach, depths = [], set(), set()
+
+    def node(h, size, depth, where):
+        pos, end = u32(h, 0), u32(h, 4)
+        if pos < 16 or end > size or end > u32(h, 8) or pos > end: raise Broken("%s %s: index header" % (name, where))
+        while True:
+            e = h[pos:]; ln, kl, fl = u16(e, 8), u16(e, 10), u16(e, 12)
+            if ln < 16 or pos + ln > end or ln % 8: raise Broken("%s %s: entry length" % (name, where))
+            if fl & 1:
+                c = u64(e, ln - 8)
+                if alloc is None or c * unit % block or c * unit + block > len(alloc): raise Broken("%s %s: subnode %d" % (name, where, c))
+                k = c * unit // block
+                if k in reach: raise Broken("%s: block %d reached twice" % (name, k))
+                reach.add(k)
+                b = unfix(alloc[c * unit:c * unit + block], b"INDX")
+                if u64(b, 16) != c: problems.append("$Secure %s: block %d VCN field %d" % (name, c, u64(b, 16)))
+                node(b[24:], block - 24, depth + 1, "block %d" % c)
+            if fl & 2:
+                if pos + ln != end: problems.append("$Secure %s %s: END not last" % (name, where))
+                if not fl & 1: depths.add(depth)
+                return
+            if (u32(h, 12) & 1) != (fl & 1): problems.append("$Secure %s %s: node flag" % (name, where))
+            doff, dlen = u16(e, 0), u16(e, 2)
+            if kl != keylen or doff < 16 + kl or dlen < 20 or doff + dlen > ln - (8 if fl & 1 else 0):
+                raise Broken("%s %s: entry layout" % (name, where))
+            out.append((bytes(e[16:16 + kl]), bytes(e[doff:doff + 20])))
+            if not fl & 1: depths.add(depth)
+            pos += ln
+
+    node(rv[16:], len(rv) - 16, 0, "root")
+    if len(depths) > 1: problems.append("$Secure %s: leaves at depths %s" % (name, sorted(depths)))
+    if bits is not None:
+        blocks = len(alloc) // block
+        for k in range(len(bits) * 8):
+            bit = bits[k >> 3] >> (k & 7) & 1
+            if k >= blocks:
+                if bit: problems.append("$Secure %s: bitmap bit %d past the allocation" % (name, k))
+            elif bool(bit) != (k in reach): problems.append("$Secure %s: block %d bit %d reached %d" % (name, k, bit, k in reach))
+    keys = [struct.unpack("<%dI" % (keylen // 4), k) for k, d in out]
+    if any(keys[i - 1] >= keys[i] for i in range(1, len(keys))): problems.append("$Secure %s: keys out of order" % name)
+    return out
+
+
+def _check_secure(v, found, problems):
+    """The ids of $SII, after checking $SII, $SDH and $SDS (module docstring)."""
+    sds_parts = sorted([q[b:b + u32(q, b + 4)] for m, q, b in found if u32(q, b) == 0x80 and v.name(q, b) == "$SDS"],
+                       key=lambda x: u64(x, 16))
+    if not sds_parts or not sds_parts[0][8]: raise Broken("no non-resident $SDS")
+    runs = []
+    for x in sds_parts: runs += mapping(x)
+    size, init = u64(sds_parts[0], 48), u64(sds_parts[0], 56)
+    sds = v.read(runs, size)
+    if init < size: sds = sds[:init] + bytes(size - init)
+    sii = _view_index(v, found, "$SII", 4, 0x10, problems)
+    sdh = _view_index(v, found, "$SDH", 8, 0x12, problems)
+    by_id = {}
+    for key, data in sii:
+        sid = u32(key, 0); h, did, off, ln = struct.unpack("<IIQI", data)
+        if did != sid: problems.append("$Secure $SII: key %#x names id %#x" % (sid, did)); continue
+        if ln < 40 or off % 16 or off & SDS_BLOCK or (off + ln - 1) & SDS_BLOCK or off + SDS_BLOCK + ln > size:
+            problems.append("$Secure $SII %#x: $SDS entry at %#x length %d (size %#x)" % (sid, off, ln, size)); continue
+        first, mirror = sds[off:off + ln], sds[off + SDS_BLOCK:off + SDS_BLOCK + ln]
+        if bytes(first[:20]) != data: problems.append("$Secure $SII %#x: $SDS header differs" % sid)
+        if first != mirror: problems.append("$Secure $SII %#x: $SDS mirror copy differs" % sid)
+        if sd_hash(first[20:]) != h: problems.append("$Secure $SII %#x: descriptor hash %#x, entry %#x" % (sid, sd_hash(first[20:]), h))
+        by_id[sid] = data
+    in_sdh = set()
+    for key, data in sdh:
+        kh, kid = struct.unpack("<II", key); h, did = struct.unpack_from("<II", data)
+        if (kh, kid) != (h, did): problems.append("$Secure $SDH: key %#x/%#x names %#x/%#x" % (kh, kid, h, did)); continue
+        if kid not in by_id: problems.append("$Secure $SDH: id %#x not in $SII" % kid); continue
+        if by_id[kid] != data: problems.append("$Secure $SDH %#x: data differs from $SII" % kid)
+        in_sdh.add(kid)
+    for sid in sorted(set(by_id) - in_sdh):
+        problems.append("$Secure $SII %#x: no $SDH entry, an unused descriptor (leak)" % sid)
+    return set(by_id)

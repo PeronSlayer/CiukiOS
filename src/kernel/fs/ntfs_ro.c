@@ -1,6 +1,9 @@
-/* Independent Ciuki NTFS read parser and write engine. No upstream code
- * imported. Layout/behavior references and decisions:
- * docs/design/f4-acceptance.md (reads), docs/validation/fx-bc-ntfsw.md (writes).
+/* Independent Ciuki NTFS read parser and write engine. Layout/behavior
+ * references and decisions: docs/design/f4-acceptance.md (reads),
+ * docs/validation/fx-bc-ntfsw.md and docs/validation/fx-ntfswrite.md
+ * (writes). The only imported code is the LZNT1 chunk codec in
+ * ntfs_lznt.inc (fx-ntfswrite round 2, ported from Linux v6.12.118
+ * fs/ntfs3/lznt.c, GPL-2.0; its notice is in that file).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/ntfs_ro.h>
 #include <ciuki/ntfs_rw.h>
@@ -42,14 +45,14 @@ struct run { uint64_t vcn, lcn, length; };
 struct stream {
     uint64_t size, initialized, coverage, allocated;
     uint32_t count, resident, present;
-    uint16_t flags; uint8_t cunit;    /* attribute flags and compression unit of the first extent */
+    uint16_t flags; uint8_t cunit;    /* attribute flags (resident ones too) and compression unit of the first extent */
     struct run inl[RUN_INLINE];
     struct run *page[RUN_PAGES];
     uint8_t *value;                   /* REC_MAX bytes, resident streams only */
 };
 #define UPCASE_BYTES 131072u
 #define UPCASE_PAGES (UPCASE_BYTES/4096u)
-#define HELD_MAX 256u
+#define HELD_MAX 384u /* fx-ntfswrite round 2: compression buffers and five more streams */
 struct frame { uint64_t vcn; uint32_t pos, descended; };
 #define ENTRY_MAX_BYTES 600u /* index entry: 16 + 66 + 255*2 = 592, rounded to 8, + subnode VCN */
 #define SD_MAX 16384u
@@ -137,6 +140,22 @@ struct ntfs_ro {
     uint32_t root_stores;               /* directory records stored by ix_commit_root (ix_grow) */
     struct ixpos path[DEPTH_MAX];
     uint32_t depth;
+    /* fx-ntfswrite round 2: compressed streams (LZNT1). One compression unit
+     * uncompressed (cu_unc) and compressed (cu_cmp) in 16 KiB pieces, a
+     * contiguous chunk buffer (cu_stage) and the compressor's hash table,
+     * taken on first use; the unit ntfs_ro_pread last decompressed for file
+     * cu_owner (cu_cached_*). A compressed write notes the clusters it
+     * allocated (cnew: freed if its record is never stored) and the ones it
+     * replaced (cfree: freed once the record is durable); cmerge and cunit
+     * are scratch for one unit's runs. */
+    uint8_t *cu_unc[4], *cu_cmp[4], *cu_stage; uint16_t *cu_hash;
+    uint64_t cu_owner, cu_cached_owner, cu_cached_unit; bool cu_cached;
+    struct stream cnew, cfree, cmerge, cunit;
+    /* fx-ntfswrite round 2: $Secure:$SDS while a descriptor is entered, and
+     * the index being edited ($I30 of a directory, $SII or $SDH of $Secure):
+     * its attribute name and the one whose bitmap ixbits holds. */
+    struct stream sds;
+    const char *ixan, *ixbits_an;
 };
 
 static uint16_t u16(const uint8_t *p) { return p[0] | (uint16_t)p[1] << 8; }
@@ -281,12 +300,14 @@ static int record_header(struct ntfs_ro *v, uint8_t *p, uint64_t ref, bool check
     if (u16(p+4)>=48 && u32(p+44)!=(uint32_t)(ref&REF_MASK)) return IO;
     return 0;
 }
+static int packed_read(struct ntfs_ro *v, const struct stream *s, uint64_t off, uint8_t *p, size_t n);
 static int stream_read(struct ntfs_ro *v, const struct stream *s, uint64_t off,
                        void *buf, size_t n)
 {
     uint8_t *p=buf;
     if (!s->present || !range(off,n,s->size)) return IO;
     if (s->resident) { copy(p,s->value+(size_t)off,n); return 0; }
+    if (s->flags&1) return packed_read(v,s,off,p,n); /* fx-ntfswrite round 2: LZNT1 */
     while (n) {
         if (off >= s->initialized) { zero(p,n); return 0; }
         uint64_t vcn=off >> v->cluster_shift;
@@ -301,6 +322,180 @@ static int stream_read(struct ntfs_ro *v, const struct stream *s, uint64_t off,
         if (!take) return IO;
         if (r->lcn==SPARSE) zero(p,take);
         else TRY(disk_bytes(v,((r->lcn+vcn-r->vcn) << v->cluster_shift)+within,p,take));
+        off+=take; p+=take; n-=take;
+    }
+    return 0;
+}
+/* ---- fx-ntfswrite round 2: compressed streams (LZNT1) ----------------
+ * A compressed $DATA is cut into compression units of 16 clusters (64 KiB
+ * at 4 KiB clusters). Each unit is a hole (zeros), its data as is in all 16
+ * clusters, or an LZNT1 stream of 4 KiB chunks in its first clusters
+ * followed by a hole (libntfs-3g 2026.9.28 compress.c; Linux v6.12.118
+ * fs/ntfs3/frecord.c ni_read_frame/ni_write_frame). A unit is handled in
+ * 16 KiB pieces (the page source gives no larger buffer); an LZNT1 chunk
+ * never crosses a 4 KiB boundary of the uncompressed unit, so only
+ * compressed chunks that straddle two pieces are staged. */
+#include "ntfs_lznt.inc"
+#define CU_PIECE 16384u
+#define CU_PIECES 4u /* 16 clusters of at most 4 KiB */
+enum { CU_SPARSE, CU_RAW, CU_PACKED };
+static uint8_t *cu_at(uint8_t *const *p, uint32_t off) { return p[off/CU_PIECE]+off%CU_PIECE; }
+static void cu_get(uint8_t *const *p, uint32_t off, uint8_t *out, uint32_t n)
+{
+    while (n) {
+        uint32_t take=CU_PIECE-off%CU_PIECE; if (take>n) take=n;
+        copy(out,cu_at(p,off),take); off+=take; out+=take; n-=take;
+    }
+}
+static void cu_put(uint8_t *const *p, uint32_t off, const uint8_t *in, uint32_t n)
+{
+    while (n) {
+        uint32_t take=CU_PIECE-off%CU_PIECE; if (take>n) take=n;
+        copy(cu_at(p,off),in,take); off+=take; in+=take; n-=take;
+    }
+}
+static void cu_zero(uint8_t *const *p, uint32_t off, uint32_t n)
+{
+    while (n) {
+        uint32_t take=CU_PIECE-off%CU_PIECE; if (take>n) take=n;
+        zero(cu_at(p,off),take); off+=take; n-=take;
+    }
+}
+static bool cu_is_zero(uint8_t *const *p, uint32_t n)
+{
+    for (uint32_t off=0;off<n;off++) if (*cu_at(p,off)) return false;
+    return true;
+}
+/* The unit buffers, taken on first use (the hash table only for writes). */
+static int cu_buffers(struct ntfs_ro *v, bool compress)
+{
+    uint32_t pieces=((v->cluster<<4)+CU_PIECE-1)/CU_PIECE;
+    if (pieces>CU_PIECES) return UNSUP;
+    for (uint32_t k=0;k<pieces;k++) {
+        if (!v->cu_unc[k] && !(v->cu_unc[k]=mem_take(v,CU_PIECE))) return -NTFS_RO_ENOMEM;
+        if (!v->cu_cmp[k] && !(v->cu_cmp[k]=mem_take(v,CU_PIECE))) return -NTFS_RO_ENOMEM;
+    }
+    if (!v->cu_stage && !(v->cu_stage=mem_take(v,CU_PIECE))) return -NTFS_RO_ENOMEM;
+    if (compress && !v->cu_hash && !(v->cu_hash=mem_take(v,4u*LZNT_CHUNK))) return -NTFS_RO_ENOMEM;
+    return 0;
+}
+/* The run holding VCN vcn (runs are in VCN order), or 0. */
+static const struct run *run_find(const struct stream *s, uint64_t vcn)
+{
+    uint32_t lo=0, hi=s->count;
+    while (lo<hi) {
+        uint32_t mid=lo+(hi-lo)/2; const struct run *r=run_at(s,mid);
+        if (vcn<r->vcn) hi=mid;
+        else if (vcn-r->vcn>=r->length) lo=mid+1;
+        else return r;
+    }
+    return 0;
+}
+/* Allocated bytes of s as they are on disk (holes read as zeros), whatever
+ * its compression and initialized size; the range must be allocated. */
+static int stream_raw(struct ntfs_ro *v, const struct stream *s, uint64_t off, uint8_t *p, uint32_t n)
+{
+    while (n) {
+        const struct run *r=run_find(s,off >> v->cluster_shift);
+        if (!r) return IO;
+        uint64_t vcn=off >> v->cluster_shift, within=off & (v->cluster-1);
+        uint64_t avail=((r->length-(vcn-r->vcn)) << v->cluster_shift)-within;
+        uint32_t take=n<avail ? n : (uint32_t)avail;
+        if (r->lcn==SPARSE) zero(p,take);
+        else TRY(disk_bytes(v,((r->lcn+vcn-r->vcn) << v->cluster_shift)+within,p,take));
+        off+=take; p+=take; n-=take;
+    }
+    return 0;
+}
+/* The layout of the unit at VCN uv (k clusters), as libntfs-3g 2026.9.28
+ * compress.c reads it (ntfs_compressed_attr_pread: a unit whose first
+ * cluster is a hole is sparse; ntfs_is_cb_compressed: a hole further on
+ * makes it compressed) with Linux v6.12.118 fs/ntfs3/attrib.c
+ * attr_is_frame_compressed's checks (real clusters after a hole are an
+ * error; a unit the end of the allocation cuts short without a hole holds
+ * its data as is). *real: its clusters before the first hole. */
+static int cu_layout(const struct stream *s, uint64_t uv, uint32_t k, uint32_t *kind, uint32_t *real)
+{
+    uint32_t holes=0; *real=0; *kind=CU_SPARSE;
+    for (uint64_t vcn=uv;vcn<uv+k && vcn<s->coverage;) {
+        const struct run *r=run_find(s,vcn); if (!r) return IO;
+        uint64_t n=r->vcn+r->length-vcn; if (n>uv+k-vcn) n=uv+k-vcn;
+        if (r->lcn==SPARSE) { if (!*real) return 0; holes+=(uint32_t)n; }
+        else { if (holes) return IO; *real+=(uint32_t)n; }
+        vcn+=n;
+    }
+    if (*real) *kind=holes ? CU_PACKED : CU_RAW;
+    return 0;
+}
+/* Decompresses the clen bytes in v->cu_cmp into the u bytes of v->cu_unc,
+ * chunk by chunk as Linux decompress_lznt frames them: size 3 + the low 12
+ * bits of the header, bit 15 set for an LZNT1 chunk, clear for 4096 bytes
+ * as they are; a zero header or fewer than two bytes left ends the unit;
+ * whatever a chunk does not fill reads as zeros. */
+static int cu_unpack(struct ntfs_ro *v, uint32_t clen, uint32_t u)
+{
+    uint32_t pos=0;
+    for (uint32_t k=0;k<u/LZNT_CHUNK;k++) {
+        uint8_t *out=cu_at(v->cu_unc,k*LZNT_CHUNK); uint32_t got=0;
+        if (pos+2<=clen) {
+            uint8_t hb[2]; cu_get(v->cu_cmp,pos,hb,2);
+            uint32_t hdr=u16(hb);
+            if (!hdr) pos=clen;
+            else {
+                uint32_t use=3+(hdr&0xfffu);
+                if (pos+use>clen) return IO;
+                const uint8_t *c=cu_at(v->cu_cmp,pos);
+                if (pos/CU_PIECE!=(pos+use-1)/CU_PIECE) { cu_get(v->cu_cmp,pos,v->cu_stage,use); c=v->cu_stage; }
+                if (hdr&0x8000u) {
+                    int32_t n=lznt_decompress_chunk(out,c+2,c+use);
+                    if (n<0) return IO;
+                    got=(uint32_t)n;
+                } else {
+                    if (use<2+LZNT_CHUNK) return IO;
+                    copy(out,c+2,LZNT_CHUNK); got=LZNT_CHUNK;
+                }
+                pos+=use;
+            }
+        }
+        zero(out+got,LZNT_CHUNK-got);
+    }
+    return 0;
+}
+/* Unit u of compressed stream s, uncompressed, into v->cu_unc: holes and
+ * bytes past the initialized size read as zeros. */
+static int cu_load(struct ntfs_ro *v, const struct stream *s, uint64_t u)
+{
+    uint32_t k=1u<<s->cunit, unit=v->cluster<<s->cunit, kind, real;
+    uint64_t uv=u<<s->cunit, start=uv << v->cluster_shift;
+    v->cu_cached=false;
+    TRY(cu_layout(s,uv,k,&kind,&real));
+    uint32_t have=real << v->cluster_shift;
+    if (kind==CU_SPARSE || start>=s->initialized) { cu_zero(v->cu_unc,0,unit); return 0; }
+    uint8_t **dst=kind==CU_RAW ? v->cu_unc : v->cu_cmp;
+    for (uint32_t off=0;off<have;) {
+        uint32_t take=CU_PIECE-off%CU_PIECE; if (take>have-off) take=have-off;
+        TRY(stream_raw(v,s,start+off,cu_at(dst,off),take)); off+=take;
+    }
+    if (kind==CU_RAW) cu_zero(v->cu_unc,have,unit-have);
+    else TRY(cu_unpack(v,have,unit));
+    if (s->initialized-start<unit) cu_zero(v->cu_unc,(uint32_t)(s->initialized-start),unit-(uint32_t)(s->initialized-start));
+    return 0;
+}
+/* Reads of a compressed stream; ntfs_ro_pread keeps its file's last unit
+ * (cu_owner), every write operation forgets it (rw_enter). */
+static int packed_read(struct ntfs_ro *v, const struct stream *s, uint64_t off, uint8_t *p, size_t n)
+{
+    if (s->cunit!=4 || v->cluster>4096) return UNSUP;
+    TRY(cu_buffers(v,false));
+    uint32_t unit=v->cluster<<s->cunit;
+    while (n) {
+        uint64_t u=off/unit; uint32_t within=(uint32_t)(off%unit), take=unit-within;
+        if (take>n) take=(uint32_t)n;
+        if (!v->cu_owner || !v->cu_cached || v->cu_cached_owner!=v->cu_owner || v->cu_cached_unit!=u) {
+            TRY(cu_load(v,s,u));
+            if (v->cu_owner) { v->cu_cached=true; v->cu_cached_owner=v->cu_owner; v->cu_cached_unit=u; }
+        }
+        cu_get(v->cu_unc,within,p,take);
         off+=take; p+=take; n-=take;
     }
     return 0;
@@ -361,19 +556,30 @@ static uint64_t packed(const uint8_t *p, uint32_t n)
 static int segment(struct ntfs_ro *v, struct stream *s, const uint8_t *a)
 {
     uint16_t flags=u16(a+12);
-    if (flags & 0x40ff) return UNSUP;
-    if (flags & ~0x8000u) return UNSUP;
+    /* fx-ntfswrite round 2: LZNT1 compression (method 1, ATTR_IS_COMPRESSED)
+     * is read and written; other methods, encryption (0x4000) and reserved
+     * bits are not (EOPNOTSUPP). Windows and libntfs-3g (attrib.c
+     * ntfs_attr_add) flag a compressed file's resident $DATA, and a
+     * compressed folder's $INDEX_ROOT, with 0x0001 too: on anything but
+     * $DATA the flag only records the folder's state and is ignored. */
+    if (flags & ~0x8001u) return UNSUP;
+    if (u32(a)!=0x80) flags&=(uint16_t)~1u;
     if (!a[8]) {
-        if (s->present || flags) return IO;
-        s->size=s->initialized=u32(a+16); s->resident=s->present=1;
+        if (s->present || (flags&~1u)) return IO;
+        s->size=s->initialized=u32(a+16); s->resident=s->present=1; s->flags=flags;
         if (s->size > REC_MAX) return UNSUP;
         TRY(stream_value(v,s));
         copy(s->value,a+u16(a+20),(size_t)s->size); return 0;
     }
-    /* ntfs-3g records c_unit=4 for ordinary sparse streams too; this is
-     * not compression when ATTR_FLAG_COMPRESSED is clear. */
-    if (a[34] && (!(flags&0x8000) || a[34]!=4)) return UNSUP;
     uint64_t first=u64(a+16), last=u64(a+24);
+    /* ntfs-3g records c_unit=4 for ordinary sparse streams too; this is
+     * not compression when ATTR_FLAG_COMPRESSED is clear. A compressed
+     * stream uses units of 16 clusters of at most 4 KiB (Windows' limit;
+     * Linux v6.12.118 fs/ntfs3 NTFS_LZNT_CUNIT and NTFS_LZNT_MAX_CLUSTER,
+     * libntfs-3g MAX_COMPRESSION_CLUSTER_SIZE); the unit is read from the
+     * first extent. */
+    if (flags&1) { if (!first && (a[34]!=4 || v->cluster>4096)) return UNSUP; if (a[34] && a[34]!=4) return UNSUP; }
+    else if (a[34] && (!(flags&0x8000) || a[34]!=4)) return UNSUP;
     if (s->resident || first!=s->coverage) return IO;
     if (!s->present) {
         if (first) return IO;
@@ -410,7 +616,7 @@ static int segment(struct ntfs_ro *v, struct stream *s, const uint8_t *a)
             }
             if (!range(lcn,len,v->clusters)) return IO;
             prev=lcn;
-        } else if (!(flags&0x8000)) return IO;
+        } else if (!(flags&0x8001)) return IO; /* holes: sparse or compressed streams */
         pos+=dn;
         TRY(run_push(v,s,(struct run){vcn,lcn,len})); vcn+=len;
     }
@@ -503,7 +709,8 @@ static int node_info(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *n)
             const uint8_t *info=a+u16(a+20);
             created=u64(info); written=u64(info+8); accessed=u64(info+24);
             uint32_t flags=u32(info+32); attributes=flags;
-            if (flags&(0x400|0x4000) || (!directory && (flags&0x800))) return UNSUP;
+            /* fx-ntfswrite round 2: compressed files (0x800) are read. */
+            if (flags&(0x400|0x4000)) return UNSUP;
         }
         off+=u32(a+4);
     }
@@ -752,6 +959,11 @@ static int log_clean(struct ntfs_ro *v)
 #define MFT_GROW 16u
 #define MFT_RESERVED 24u
 #define ATTR_FLAGS_UNWRITABLE 0xc2ffu /* compressed, encrypted, sparse, reserved */
+/* The $STANDARD_INFORMATION flags a $FILE_NAME duplicates: read-only,
+ * hidden, system, archive, and (fx-ntfswrite round 2) sparse and compressed,
+ * which libntfs-3g inode.c ntfs_inode_sync_file_name copies with the rest of
+ * FILE_ATTR_VALID_FLAGS; a renamed compressed file kept only the first four. */
+#define FN_DUP_FLAGS 0xa27u
 
 static void put16(uint8_t *p, uint16_t x) { p[0]=(uint8_t)x; p[1]=(uint8_t)(x>>8); }
 static void put32(uint8_t *p, uint32_t x) { put16(p,(uint16_t)x); put16(p+2,(uint16_t)(x>>16)); }
@@ -1769,24 +1981,32 @@ static int ensure_dirty(struct ntfs_ro *v)
  * it already held; $INDEX_ALLOCATION and $BITMAP are loaded through the list
  * (their first extent may stay in the base and the rest continue in
  * extension records, as Windows and ntfs-3g write long runlists). */
-struct ix { struct ntfs_ro *v; uint64_t ref; uint32_t root, unit; bool large; };
+/* fx-ntfswrite round 2: the engine edits view indexes too ($Secure's $SII
+ * and $SDH, libntfs-3g index.c ntfs_ie_add for entersecurity_indexes): an
+ * is the index's attribute name, keylen 0 for $I30 (FILE_NAME keys,
+ * COLLATION_FILE_NAME), 4 for $SII (COLLATION_NTOFS_ULONG), 8 for $SDH
+ * (COLLATION_NTOFS_SECURITY_HASH: hash, then id); view entries carry their
+ * data after the key (data offset and length at the entry's start). */
+static const char IX_I30[]="$I30", IX_SII[]="$SII", IX_SDH[]="$SDH";
+struct ix { struct ntfs_ro *v; uint64_t ref; uint32_t root, unit; bool large; const char *an; uint32_t keylen; };
 static uint8_t *ix_rec(const struct ix *x) { return x->v->rootref ? x->v->rootrec : x->v->dirrec; }
 static int list_find(struct ntfs_ro *v, const uint8_t *base, uint32_t type, const char *name, uint64_t *ref);
 static int ix_refresh(struct ix *x)
 {
     struct ntfs_ro *v=x->v; uint32_t off; uint8_t *rec=ix_rec(x);
-    int found=rec_attr(rec,0x90,"$I30",&x->root);
+    int found=rec_attr(rec,0x90,x->an,&x->root);
     if (found==-NTFS_RO_ENOENT) return IO; /* ix_open located it */
     TRY(found);
     const uint8_t *a=rec+x->root; if (a[8] || u32(a+16)<32) return IO;
     const uint8_t *rv=a+u16(a+20);
-    if (u32(rv)!=0x30 || u32(rv+4)!=1 || u32(rv+8)!=v->index_size) return IO;
+    uint32_t type=x->keylen ? 0 : 0x30, rule=!x->keylen ? 1 : x->keylen==4 ? 0x10 : 0x12;
+    if (u32(rv)!=type || u32(rv+4)!=rule || u32(rv+8)!=v->index_size) return IO;
     x->large=(rv[16+12]&1)!=0;
     /* Without a list, $INDEX_ALLOCATION in the base is re-read from it.
      * With one, it stays as ix_open loaded it through the list (or as
      * nr_commit, which then always writes it to extension records, left it). */
     const uint8_t *list; TRY(find_attr(v->dirrec,0x20,"",0,false,&list));
-    if (!list && !rec_attr(v->dirrec,0xa0,"$I30",&off)) {
+    if (!list && !rec_attr(v->dirrec,0xa0,x->an,&off)) {
         if (v->dirrec[off+8]!=1) return IO;
         TRY(stream_of(v,&v->ix_alloc,v->dirrec+off));
     }
@@ -1801,10 +2021,10 @@ enum { BITS_NONE, BITS_BASE, BITS_NONRES, BITS_EXT };
 static int ix_bits_load(struct ix *x)
 {
     struct ntfs_ro *v=x->v; uint32_t off;
-    if (v->ixbits_dirty && v->ixbits_dir==x->ref) return 0;
-    v->ixbits_dir=x->ref; v->ixbits_dirty=false; v->ixbits_len=0; v->ixbits_kind=BITS_NONE;
+    if (v->ixbits_dirty && v->ixbits_dir==x->ref && v->ixbits_an==x->an) return 0;
+    v->ixbits_dir=x->ref; v->ixbits_an=x->an; v->ixbits_dirty=false; v->ixbits_len=0; v->ixbits_kind=BITS_NONE;
     const uint8_t *list; TRY(find_attr(v->dirrec,0x20,"",0,false,&list));
-    if (!rec_attr(v->dirrec,0xb0,"$I30",&off) && (!v->dirrec[off+8] || !list)) {
+    if (!rec_attr(v->dirrec,0xb0,x->an,&off) && (!v->dirrec[off+8] || !list)) {
         const uint8_t *a=v->dirrec+off;
         if (!a[8]) {
             uint32_t len=u32(a+16); if (len>IXBITS_MAX) return UNSUP;
@@ -1814,7 +2034,7 @@ static int ix_bits_load(struct ix *x)
     } else {
         /* Through the list: an extension record, or extents of a
          * non-resident bitmap that continue past the base. */
-        int e=build_stream(v,x->ref,0xb0,"$I30",&v->ix_bmp);
+        int e=build_stream(v,x->ref,0xb0,x->an,&v->ix_bmp);
         if (e==-NTFS_RO_ENOENT) return 0;
         TRY(e);
         if (v->ix_bmp.resident) {
@@ -1827,22 +2047,22 @@ static int ix_bits_load(struct ix *x)
     TRY(stream_read(v,&v->ix_bmp,0,v->ixbits,(size_t)v->ix_bmp.size));
     v->ixbits_len=(uint32_t)v->ix_bmp.size; v->ixbits_kind=BITS_NONRES; return 0;
 }
-static int ix_open(struct ntfs_ro *v, struct ix *x, uint64_t dir_ref)
+static int ix_open_index(struct ntfs_ro *v, struct ix *x, uint64_t dir_ref, const char *an, uint32_t keylen)
 {
-    zero(x,sizeof(*x)); x->v=v; x->ref=dir_ref;
-    if (v->ixbits_dirty && v->ixbits_dir!=dir_ref) return IO; /* never drop another directory's bits */
-    v->rootref=0;
+    zero(x,sizeof(*x)); x->v=v; x->ref=dir_ref; x->an=an; x->keylen=keylen;
+    if (v->ixbits_dirty && (v->ixbits_dir!=dir_ref || v->ixbits_an!=an)) return IO; /* never drop another index's bits */
+    v->rootref=0; v->ixan=an;
     TRY(record_read(v,dir_ref,v->dirrec,true));
-    if (!(u16(v->dirrec+22)&2)) return -NTFS_RO_ENOTDIR;
+    if (!keylen && !(u16(v->dirrec+22)&2)) return -NTFS_RO_ENOTDIR;
     TRY(rec_writable(v->dirrec));
     x->unit=v->index_size<v->cluster ? 512 : v->cluster;
     stream_clear(&v->ix_alloc);
     const uint8_t *list; uint32_t off; TRY(find_attr(v->dirrec,0x20,"",0,false,&list));
     if (list) {
-        int e=build_stream(v,dir_ref,0xa0,"$I30",&v->ix_alloc);
+        int e=build_stream(v,dir_ref,0xa0,an,&v->ix_alloc);
         if (e==-NTFS_RO_ENOENT) stream_clear(&v->ix_alloc); else TRY(e);
-        if (rec_attr(v->dirrec,0x90,"$I30",&off)) {
-            uint64_t where; TRY(list_find(v,v->dirrec,0x90,"$I30",&where));
+        if (rec_attr(v->dirrec,0x90,an,&off)) {
+            uint64_t where; TRY(list_find(v,v->dirrec,0x90,an,&where));
             TRY(record_read(v,where,v->rootrec,true));
             if (u64(v->rootrec+32)!=dir_ref) return IO;
             v->rootref=where;
@@ -1851,6 +2071,7 @@ static int ix_open(struct ntfs_ro *v, struct ix *x, uint64_t dir_ref)
     TRY(ix_refresh(x));
     return ix_bits_load(x);
 }
+static int ix_open(struct ntfs_ro *v, struct ix *x, uint64_t dir_ref) { return ix_open_index(v,x,dir_ref,IX_I30,0); }
 /* Reloads the directory's records after a failed commit left the images in
  * memory unreliable. */
 static int ix_reload(struct ix *x)
@@ -1914,11 +2135,11 @@ static int ix_root_room(struct ix *x, uint32_t *room)
 static int root_store(struct ntfs_ro *v)
 {
     if (!v->rootref) return 0;
-    uint32_t mine, off; TRY(rec_attr(v->rootrec,0x90,"$I30",&mine));
+    uint32_t mine, off; TRY(rec_attr(v->rootrec,0x90,v->ixan,&mine));
     const uint8_t *a=v->rootrec+mine; uint32_t len=u32(a+4);
     TRY(record_read(v,v->rootref,v->rootio,true));
     if (u64(v->rootio+32)!=u64(v->rootrec+32)) return IO;
-    TRY(rec_attr(v->rootio,0x90,"$I30",&off));
+    TRY(rec_attr(v->rootio,0x90,v->ixan,&off));
     TRY(rec_resize_attr(v,v->rootio,off,len));
     copy(v->rootio+off,a,len);
     TRY(record_store(v,v->rootref&REF_MASK,v->rootio));
@@ -1976,13 +2197,27 @@ static int ix_collate(struct ntfs_ro *v, const uint16_t *a, uint32_t an, const u
     }
     return an<bn ? -1 : an>bn ? 1 : 0;
 }
-static int ix_entry_check(const uint8_t *h, uint32_t pos, uint32_t end, uint32_t *len, uint32_t *flags)
+static int ix_entry_check(const struct ix *x, const uint8_t *h, uint32_t pos, uint32_t end, uint32_t *len, uint32_t *flags)
 {
     if (!range(pos,16,end)) return IO;
     const uint8_t *e=h+pos; *len=u16(e+8); *flags=u16(e+12); uint32_t key=u16(e+10);
     uint32_t vcn=(*flags&1) ? 8u : 0u;
     if (*len<16 || *len&7 || !range(pos,*len,end) || *flags&~3u || *len<16+vcn || key>*len-16-vcn) return IO;
-    if (!(*flags&2) && (key<66 || 66+2u*e[16+64]!=key)) return IO;
+    if (*flags&2) return 0;
+    if (x->keylen) {
+        /* A view entry: its key, then its data (data offset and length). */
+        if (key!=x->keylen || u16(e)<16+key || !range(u16(e),u16(e+2),*len-vcn)) return IO;
+        return 0;
+    }
+    if (key<66 || 66+2u*e[16+64]!=key) return IO;
+    return 0;
+}
+/* A view index key (keylen bytes at key) against entry e, by its collation. */
+static int ix_viewcmp(const struct ix *x, const uint8_t *key, const uint8_t *e)
+{
+    uint32_t a=u32(key), b=u32(e+16);
+    if (a!=b) return a<b ? -1 : 1;
+    if (x->keylen==8) { a=u32(key+4); b=u32(e+20); if (a!=b) return a<b ? -1 : 1; }
     return 0;
 }
 /* Descends to the node holding name or its insertion point. path[0..depth]
@@ -1994,9 +2229,9 @@ static int ix_find(struct ix *x, const uint16_t *name, uint32_t units, bool *fou
         uint8_t *h; uint32_t start,end; TRY(ix_load(x,vcn,&h,&start,&end));
         uint32_t pos=start; bool descend=false;
         for (uint32_t i=0;i<ENTRY_MAX;i++) {
-            uint32_t len,flags; TRY(ix_entry_check(h,pos,end,&len,&flags));
+            uint32_t len,flags; TRY(ix_entry_check(x,h,pos,end,&len,&flags));
             const uint8_t *e=h+pos;
-            int c=(flags&2) ? -1 : ix_collate(v,name,units,e+16+66,e[16+64]);
+            int c=(flags&2) ? -1 : x->keylen ? ix_viewcmp(x,(const uint8_t *)name,e) : ix_collate(v,name,units,e+16+66,e[16+64]);
             if (c==0) { v->path[v->depth]=(struct ixpos){vcn,pos}; *found=true; return 0; }
             if (c<0) {
                 v->path[v->depth]=(struct ixpos){vcn,pos};
@@ -2015,7 +2250,7 @@ static int ix_find(struct ix *x, const uint16_t *name, uint32_t units, bool *fou
 static int ix_nr_commit(struct ntfs_ro *v, uint64_t dir, uint32_t type, const struct stream *s)
 {
     v->newref_count=0;
-    int e=nr_commit(v,v->dirrec,dir,type,"$I30",s,0,0);
+    int e=nr_commit(v,v->dirrec,dir,type,v->ixan,s,0,0);
     for (uint32_t i=0;i<v->newref_count;i++) {
         if (v->grow_count==GROW_MAX) { v->grow_overflow=true; break; }
         v->growrefs[v->grow_count++]=v->newrefs[i];
@@ -2052,15 +2287,15 @@ static int ix_block_alloc(struct ix *x, uint64_t *vcn)
  * Windows does; a bitmap resident in an extension record moves the same way. */
 static int ix_bits_store(struct ntfs_ro *v, uint64_t dir)
 {
-    if (!v->ixbits_dirty || v->ixbits_dir!=dir) return 0;
+    if (!v->ixbits_dirty || v->ixbits_dir!=dir || v->ixbits_an!=v->ixan) return 0;
     uint32_t len=v->ixbits_len, off; int e;
     if (v->ixbits_kind==BITS_BASE) {
-        TRY(rec_attr(v->dirrec,0xb0,"$I30",&off));
+        TRY(rec_attr(v->dirrec,0xb0,v->ixan,&off));
         e=attr_set_value(v,v->dirrec,off,v->ixbits,len);
         if (e!=ENOSPC_) { if (!e) v->ixbits_dirty=false; return e; }
     }
     if (v->ixbits_kind==BITS_NONE) {
-        e=attr_add_resident(v,v->dirrec,0xb0,"$I30",v->ixbits,len,0,0);
+        e=attr_add_resident(v,v->dirrec,0xb0,v->ixan,v->ixbits,len,0,0);
         if (!e) { v->ixbits_kind=BITS_BASE; v->ixbits_dirty=false; return list_touch(v,v->dirrec,dir); }
         if (e!=ENOSPC_) return e;
     }
@@ -2071,7 +2306,7 @@ static int ix_bits_store(struct ntfs_ro *v, uint64_t dir)
         if (v->ix_bmp.allocated>len) TRY(stream_zero(v,&v->ix_bmp,len,v->ix_bmp.allocated-len));
         v->ix_bmp.size=v->ix_bmp.initialized=len;
         TRY(wflush(v));
-        if (v->ixbits_kind==BITS_BASE) { TRY(rec_attr(v->dirrec,0xb0,"$I30",&off)); TRY(rec_remove_attr(v,v->dirrec,off)); }
+        if (v->ixbits_kind==BITS_BASE) { TRY(rec_attr(v->dirrec,0xb0,v->ixan,&off)); TRY(rec_remove_attr(v,v->dirrec,off)); }
         v->ixbits_kind=BITS_NONRES;
         TRY(ix_nr_commit(v,dir,0xb0,&v->ix_bmp));
         v->ixbits_dirty=false; return 0;
@@ -2136,7 +2371,7 @@ static int ix_root_move(struct ix *x)
     if (!e) {
         v->newref_count=0; v->newrefs[v->newref_count++]=number|(uint64_t)seq<<48;
         if (was_base) e=rec_remove_attr(v,v->dirrec,x->root);
-        if (!e) e=list_build(v,v->dirrec,x->ref,was_base ? 0 : 0x90,was_base ? "" : "$I30");
+        if (!e) e=list_build(v,v->dirrec,x->ref,was_base ? 0 : 0x90,was_base ? "" : v->ixan);
         v->newref_count=0;
         if (!e) e=record_store(v,x->ref&REF_MASK,v->dirrec);
     }
@@ -2234,16 +2469,17 @@ static int ix_split_do(struct ix *x, uint32_t depth)
     uint8_t *h; uint32_t start,end; TRY(ix_load(x,vcn,&h,&start,&end));
     bool node=(h[12]&1)!=0;
     uint32_t count=0, pos=start, offs[2]={0,0};
-    for (;;) { uint32_t len,flags; TRY(ix_entry_check(h,pos,end,&len,&flags)); if (flags&2) break; count++; pos+=len; }
+    for (;;) { uint32_t len,flags; TRY(ix_entry_check(x,h,pos,end,&len,&flags)); if (flags&2) break; count++; pos+=len; }
     if (count<2) return UNSUP;
     uint32_t median=count/2, idx=0; pos=start;
-    for (;;) { uint32_t len,flags; TRY(ix_entry_check(h,pos,end,&len,&flags)); if (idx==median) { offs[0]=pos; offs[1]=pos+len; break; } idx++; pos+=len; }
-    const uint8_t *m=h+offs[0]; uint32_t mlen=u16(m+8), mkey=u16(m+10);
+    for (;;) { uint32_t len,flags; TRY(ix_entry_check(x,h,pos,end,&len,&flags)); if (idx==median) { offs[0]=pos; offs[1]=pos+len; break; } idx++; pos+=len; }
+    const uint8_t *m=h+offs[0]; uint32_t mlen=u16(m+8), mbody=mlen-(node ? 8u : 0u);
     uint64_t mchild=node ? u64(m+mlen-8) : 0;
-    /* Promoted entry: the median key, pointing to the left (old) block. */
-    uint32_t plen=align8(16+mkey)+8;
+    /* Promoted entry: the median key (and a view entry's data: the whole
+     * entry but its subnode pointer), pointing to the left (old) block. */
+    uint32_t plen=align8(mbody)+8;
     if (plen>sizeof(v->promote)) return IO;
-    zero(v->promote,plen); copy(v->promote,m,16+mkey); put16(v->promote+8,(uint16_t)plen); put16(v->promote+12,1); put64(v->promote+plen-8,vcn);
+    zero(v->promote,plen); copy(v->promote,m,mbody); put16(v->promote+8,(uint16_t)plen); put16(v->promote+12,1); put64(v->promote+plen-8,vcn);
     /* Left block: entries before the median, then END keeping the median's
      * child. Kept aside: v->index is reused for the parent. */
     copy(v->left,v->index,v->index_size);
@@ -2262,7 +2498,7 @@ static int ix_split_do(struct ix *x, uint32_t depth)
      * and that pointer moves to the new block. */
     uint64_t pvcn=v->path[depth-1].vcn; uint32_t ppos=v->path[depth-1].pos;
     uint8_t *ph; uint32_t pstart,pend; TRY(ix_load(x,pvcn,&ph,&pstart,&pend));
-    uint32_t qlen,qflags; TRY(ix_entry_check(ph,ppos,pend,&qlen,&qflags));
+    uint32_t qlen,qflags; TRY(ix_entry_check(x,ph,ppos,pend,&qlen,&qflags));
     if (!(qflags&1) || u64(ph+ppos+qlen-8)!=vcn) return IO;
     TRY(ix_insert_bytes(x,pvcn,&ph,ppos,v->promote,plen));
     put64(ph+ppos+plen+qlen-8,new_vcn);
@@ -2327,7 +2563,8 @@ static int ix_prepare(struct ix *x, const uint16_t *name, uint32_t units, uint32
 /* Inserts a complete leaf entry; EEXIST if the name is present. */
 static int ix_add(struct ix *x, const uint8_t *entry)
 {
-    struct ntfs_ro *v=x->v; const uint8_t *fn=entry+16; uint16_t name[255]; uint32_t units=fn[64];
+    struct ntfs_ro *v=x->v; const uint8_t *fn=entry+16; uint16_t name[255]; uint32_t units=x->keylen ? 0 : fn[64];
+    if (x->keylen) copy(name,entry+16,x->keylen); /* a view key, compared as bytes */
     for (uint32_t i=0;i<units;i++) name[i]=u16(fn+66+i*2);
     uint32_t elen=u16(entry+8);
     bool found; TRY(ix_find(x,name,units,&found)); if (found) return EEXIST_;
@@ -2342,7 +2579,7 @@ static int ix_add(struct ix *x, const uint8_t *entry)
 static int ix_delete_at(struct ix *x, uint64_t vcn, uint32_t pos, bool *empty)
 {
     struct ntfs_ro *v=x->v; uint8_t *h; uint32_t start,end; TRY(ix_load(x,vcn,&h,&start,&end));
-    uint32_t len,flags; TRY(ix_entry_check(h,pos,end,&len,&flags)); if (flags&2) return IO;
+    uint32_t len,flags; TRY(ix_entry_check(x,h,pos,end,&len,&flags)); if (flags&2) return IO;
     copy(h+pos,h+pos+len,end-pos-len); zero(h+end-len,len); put32(h+4,end-len);
     *empty=(end-len)==start+16 || (end-len)==start+24;
     if (vcn==ROOT_VCN) return ix_root_fit(x);
@@ -2359,17 +2596,17 @@ static int ix_move_down(struct ix *x, uint64_t pvcn, uint32_t kpos, bool right)
 {
     struct ntfs_ro *v=x->v; uint8_t *h; uint32_t start,end,klen,kflags;
     TRY(ix_load(x,pvcn,&h,&start,&end));
-    TRY(ix_entry_check(h,kpos,end,&klen,&kflags)); if ((kflags&3)!=1) return IO;
-    uint32_t key=u16(h+kpos+10), elen=align8(16+key);
-    zero(v->sd2,elen); copy(v->sd2,h+kpos,16+key); put16(v->sd2+8,(uint16_t)elen); put16(v->sd2+12,0);
-    uint32_t nlen,nflags; TRY(ix_entry_check(h,kpos+klen,end,&nlen,&nflags)); if (!(nflags&1)) return IO;
+    TRY(ix_entry_check(x,h,kpos,end,&klen,&kflags)); if ((kflags&3)!=1) return IO;
+    uint32_t body=klen-8, elen=align8(body); /* the entry without its subnode pointer */
+    zero(v->sd2,elen); copy(v->sd2,h+kpos,body); put16(v->sd2+8,(uint16_t)elen); put16(v->sd2+12,0);
+    uint32_t nlen,nflags; TRY(ix_entry_check(x,h,kpos+klen,end,&nlen,&nflags)); if (!(nflags&1)) return IO;
     uint64_t kchild=u64(h+kpos+klen-8), c=right ? kchild : u64(h+kpos+klen+nlen-8);
     bool moved=false;
     for (uint32_t d=0;d<DEPTH_MAX;d++) {
         uint8_t *th; uint32_t ts,te; TRY(ix_load(x,c,&th,&ts,&te));
         uint32_t pos=ts, len,flags;
-        if (right) for (;;) { TRY(ix_entry_check(th,pos,te,&len,&flags)); if (flags&2) break; pos+=len; }
-        else TRY(ix_entry_check(th,pos,te,&len,&flags));
+        if (right) for (;;) { TRY(ix_entry_check(x,th,pos,te,&len,&flags)); if (flags&2) break; pos+=len; }
+        else TRY(ix_entry_check(x,th,pos,te,&len,&flags));
         if (flags&1) { c=u64(th+pos+len-8); continue; }
         if (u32(th+8)-u32(th+4)>=elen) {
             TRY(ix_insert_bytes(x,c,&th,pos,v->sd2,elen));
@@ -2392,13 +2629,13 @@ static int ix_rm_leaf(struct ix *x, uint32_t depth)
     uint64_t vcn=v->path[depth].vcn, pvcn=v->path[depth-1].vcn; uint32_t ppos=v->path[depth-1].pos;
     uint64_t bit=vcn/(v->index_size/x->unit);
     uint8_t *h; uint32_t start,end; TRY(ix_load(x,pvcn,&h,&start,&end));
-    uint32_t qlen,qflags; TRY(ix_entry_check(h,ppos,end,&qlen,&qflags));
+    uint32_t qlen,qflags; TRY(ix_entry_check(x,h,ppos,end,&qlen,&qflags));
     if (!(qflags&1) || u64(h+ppos+qlen-8)!=vcn) return IO;
     bool parent_emptied=false;
     if (!(qflags&2)) TRY(ix_move_down(x,pvcn,ppos,false));
     else if (ppos>start) {
         uint32_t prev=start, plen,pflags;
-        for (;;) { TRY(ix_entry_check(h,prev,end,&plen,&pflags)); if (prev+plen==ppos) break; prev+=plen; }
+        for (;;) { TRY(ix_entry_check(x,h,prev,end,&plen,&pflags)); if (prev+plen==ppos) break; prev+=plen; }
         TRY(ix_move_down(x,pvcn,prev,true));
     } else {
         /* Only END remains: the parent becomes an empty leaf. */
@@ -2416,13 +2653,13 @@ static int ix_remove(struct ix *x, const uint16_t *name, uint32_t units)
     {
         /* An internal entry is replaced by its successor, which may be longer. */
         uint8_t *h; uint32_t start,end,len,flags; TRY(ix_load(x,v->path[v->depth].vcn,&h,&start,&end));
-        TRY(ix_entry_check(h,v->path[v->depth].pos,end,&len,&flags));
+        TRY(ix_entry_check(x,h,v->path[v->depth].pos,end,&len,&flags));
         if (flags&1) TRY(ix_prepare(x,name,units,ENTRY_MAX_BYTES));
     }
     TRY(ix_find(x,name,units,&found)); if (!found) return IO;
     uint32_t depth=v->depth; uint64_t vcn=v->path[depth].vcn; uint32_t pos=v->path[depth].pos;
     uint8_t *h; uint32_t start,end; TRY(ix_load(x,vcn,&h,&start,&end));
-    uint32_t len,flags; TRY(ix_entry_check(h,pos,end,&len,&flags));
+    uint32_t len,flags; TRY(ix_entry_check(x,h,pos,end,&len,&flags));
     if (!(flags&1)) {
         bool empty; TRY(ix_delete_at(x,vcn,pos,&empty));
         return empty && vcn!=ROOT_VCN ? ix_rm_leaf(x,depth) : 0;
@@ -2431,19 +2668,19 @@ static int ix_remove(struct ix *x, const uint16_t *name, uint32_t units)
      * entry's subtree) replaces it first, then leaves its leaf; a crash in
      * between leaves the successor twice, never missing. */
     uint64_t child=u64(h+pos+len-8); uint32_t npos=pos+len;
-    uint32_t nlen,nflags; TRY(ix_entry_check(h,npos,end,&nlen,&nflags));
+    uint32_t nlen,nflags; TRY(ix_entry_check(x,h,npos,end,&nlen,&nflags));
     uint64_t c=u64(h+npos+nlen-8); uint32_t d=depth; v->path[d].pos=npos;
     for (;;) {
         if (++d>=DEPTH_MAX) return UNSUP;
         uint8_t *lh; uint32_t ls,le; TRY(ix_load(x,c,&lh,&ls,&le));
-        uint32_t fl,ff; TRY(ix_entry_check(lh,ls,le,&fl,&ff));
+        uint32_t fl,ff; TRY(ix_entry_check(x,lh,ls,le,&fl,&ff));
         v->path[d]=(struct ixpos){c,ls};
         if ((ff&3)==2) return IO; /* an empty leaf; END with a subnode descends */
         if (ff&1) { c=u64(lh+ls+fl-8); continue; }
-        uint32_t key=u16(lh+ls+10), slen=align8(16+key)+8;
-        zero(v->sd2,slen); copy(v->sd2,lh+ls,16+key); put16(v->sd2+8,(uint16_t)slen); put16(v->sd2+12,1); put64(v->sd2+slen-8,child);
+        uint32_t slen=align8(fl)+8; /* the leaf entry, a subnode pointer added */
+        zero(v->sd2,slen); copy(v->sd2,lh+ls,fl); put16(v->sd2+8,(uint16_t)slen); put16(v->sd2+12,1); put64(v->sd2+slen-8,child);
         TRY(ix_load(x,vcn,&h,&start,&end));
-        TRY(ix_entry_check(h,pos,end,&len,&flags));
+        TRY(ix_entry_check(x,h,pos,end,&len,&flags));
         if (len>sizeof(v->promote)) return IO;
         copy(v->promote,h+pos,len); /* review fixes 2: the key, until its successor left the leaf */
         copy(h+pos,h+pos+len,end-pos-len); zero(h+end-len,len); put32(h+4,end-len);
@@ -2454,7 +2691,7 @@ static int ix_remove(struct ix *x, const uint16_t *name, uint32_t units)
         if (e) {
             /* The leaf still holds the successor: the key goes back in place
              * of its copy (same node, room prepared), nothing duplicated. */
-            if (!ix_load(x,vcn,&h,&start,&end) && !ix_entry_check(h,pos,end,&len,&flags) && len==slen) {
+            if (!ix_load(x,vcn,&h,&start,&end) && !ix_entry_check(x,h,pos,end,&len,&flags) && len==slen) {
                 copy(h+pos,h+pos+len,end-pos-len); zero(h+end-len,len); put32(h+4,end-len);
                 if (!ix_insert_bytes(x,vcn,&h,pos,v->promote,u16(v->promote+8))) ix_commit(x,vcn);
             }
@@ -2831,6 +3068,144 @@ static int sd_parent(struct ntfs_ro *v, uint64_t dir, const uint8_t *dirrec, uin
     *len=sd_default(v->sd); return 0;
 }
 
+/* ---- fx-ntfswrite round 2: new descriptors enter $Secure ----------------
+ * As libntfs-3g 2026.9.28 security.c entersecurityattr: the new security id
+ * follows the last $SII key (FIRST_SECURITY_ID 0x100 for an empty index);
+ * the $SDS offset follows that entry rounded to 16 bytes (ALIGN_SDS_ENTRY)
+ * and moves to the next 256 KiB block pair when the entry would end in the
+ * odd block, which holds the mirror copies (ALIGN_SDS_BLOCK); the entry (a
+ * 20-byte SECURITY_DESCRIPTOR_HEADER: hash, id, offset, length; then the
+ * descriptor) is written there and 256 KiB further, the bytes between
+ * zeroed (entersecurity_stuff, entersecurity_data), and $SDS's size becomes
+ * the end of the mirror copy (ntfs_attr_shrink_size, "Windows uses this to
+ * determine where the next attribute will be written"). Then the $SII
+ * entry (key: the id), then the $SDH entry (key: hash and id; data padded
+ * with 0x00490049 as Windows does) (entersecurity_indexes). Crash order:
+ * the $SDS bytes, then $SDS's size, are durable before $SII names them;
+ * $SII before $SDH (an id is found only through $SDH, so it is never handed
+ * out before $SII has it); $SDH before any file record carries the id. A
+ * failure entering either index takes back what reached it, $SDH first
+ * (sec_unenter; libntfs-3g leaves it); a cut leaves at most an $SII entry
+ * without its $SDH entry, an unused descriptor chkdsk removes. $SDS bytes past the last entry are unused (the
+ * next descriptor overwrites them, as libntfs-3g notes). One deviation: the
+ * 16-byte alignment gap is cleared only within a block, so moving to a new
+ * block pair never writes into the previous mirror block. */
+#define SDS_BLOCK 0x40000u
+/* The last (largest) $SII key with its $SDS offset and entry length; id 0
+ * for an empty index. The rightmost path holds it: the last entry of the
+ * deepest node that has one. */
+static int sii_last(struct ntfs_ro *v, uint32_t *id, uint64_t *off, uint32_t *size)
+{
+    struct secix s; TRY(sec_open(v,&s,"$SII"));
+    *id=0; *off=0; *size=0;
+    uint64_t vcn=ROOT_VCN;
+    for (uint32_t depth=0;depth<DEPTH_MAX;depth++) {
+        uint8_t *h; uint32_t start,end; TRY(sec_node(v,&s,vcn,&h,&start,&end));
+        uint32_t pos=start, elen=0, flags=0, i=0;
+        for (;;) {
+            if (++i>ENTRY_MAX) return IO;
+            TRY(sec_entry(h,pos,end,4,&elen,&flags));
+            if (flags&2) break;
+            const uint8_t *e=h+pos, *d=e+u16(e);
+            if (u32(d+4)!=u32(e+16)) return IO;
+            *id=u32(e+16); *off=u64(d+8); *size=u32(d+16);
+            pos+=elen;
+        }
+        if (!(flags&1)) return 0;
+        vcn=u64(h+pos+elen-8);
+    }
+    return IO;
+}
+/* $Secure's record after an index change: the index bitmap, the record,
+ * a root in an extension record, each durable in turn. */
+static int sec_store(struct ntfs_ro *v, uint64_t ref)
+{
+    TRY(ix_bits_store(v,ref)); TRY(wflush(v));
+    TRY(base_store(v,ref&REF_MASK,v->dirrec)); TRY(root_store(v));
+    return wflush(v);
+}
+static int sec_index(struct ntfs_ro *v, uint64_t ref, const char *an, uint32_t keylen, const uint8_t *entry)
+{
+    struct ix x; int e=ix_open_index(v,&x,ref,an,keylen);
+    if (!e) e=ix_add(&x,entry);
+    if (!e) e=sec_store(v,ref);
+    if (e) v->ixbits_dirty=false;
+    return e;
+}
+/* Takes back the index entries of a descriptor whose entry failed: an entry
+ * inserted into an index block is durable before the record store that
+ * failed. $SDH first, so that an id is never found there without its $SII
+ * entry; what cannot be taken back is left for chkdsk (an $SII entry alone
+ * is an unused descriptor). */
+static void sec_unenter(struct ntfs_ro *v, uint64_t ref, uint32_t hash, uint32_t id)
+{
+    uint16_t key[4]; struct ix x;
+    put32((uint8_t *)key,hash); put32((uint8_t *)key+4,id);
+    v->ixbits_dirty=false;
+    int r=ix_open_index(v,&x,ref,IX_SDH,8);
+    if (!r) { r=ix_remove(&x,key,0); if (!r) r=sec_store(v,ref); else if (r==-NTFS_RO_ENOENT) r=0; }
+    if (!r) {
+        put32((uint8_t *)key,id);
+        r=ix_open_index(v,&x,ref,IX_SII,4);
+        if (!r) { r=ix_remove(&x,key,0); if (!r) r=sec_store(v,ref); else if (r==-NTFS_RO_ENOENT) r=0; }
+    }
+    if (r) { v->ixbits_dirty=false; v->keep_dirty=true; }
+}
+/* Enters the descriptor in v->sd2 (len bytes); *out_id is its new id. Uses
+ * v->filerec for $Secure's record and every index buffer. */
+static int sec_enter(struct ntfs_ro *v, uint32_t len, uint32_t *out_id)
+{
+    uint32_t last, lsize; uint64_t loff;
+    TRY(sii_last(v,&last,&loff,&lsize));
+    if (last==UINT32_MAX || len<20 || len>SD_MAX) return UNSUP;
+    uint32_t id=last ? last+1 : 0x100u, full=20+len, gap=0; uint64_t offs=0;
+    if (last) { gap=(uint32_t)(0u-lsize)&15u; offs=loff+lsize+gap; }
+    if ((offs+full-1)&SDS_BLOCK) { offs=((offs+full-1)|(SDS_BLOCK-1))+1; gap=0; }
+    uint64_t end=offs+SDS_BLOCK+full;
+    uint32_t hash=sd_hash(v->sd2,len);
+    TRY(record_read(v,9,v->filerec,false));
+    uint64_t ref=9|(uint64_t)u16(v->filerec+16)<<48;
+    TRY(build_stream(v,ref,0x80,"$SDS",&v->sds));
+    if (v->sds.resident || v->sds.flags || v->sds.initialized>v->sds.size) return UNSUP;
+    uint64_t old_init=v->sds.initialized, old_cov=v->sds.coverage;
+    int e=0;
+    if (end>v->sds.allocated) TRY(alloc_clusters(v,&v->sds,(end-v->sds.allocated+v->cluster-1) >> v->cluster_shift,false));
+    if (end>old_init) e=stream_zero(v,&v->sds,old_init,end-old_init);
+    uint8_t head[36]; zero(head,sizeof(head));
+    put32(head+gap,hash); put32(head+gap+4,id); put64(head+gap+8,offs); put32(head+gap+16,full);
+    for (uint32_t c=0;!e && c<2;c++) {
+        uint64_t at=offs+(uint64_t)c*SDS_BLOCK;
+        e=stream_write(v,&v->sds,at-gap,head,gap+20);
+        if (!e) e=stream_write(v,&v->sds,at+20,v->sd2,len);
+    }
+    if (!e) e=wflush(v);
+    if (!e) {
+        v->sds.size=v->sds.initialized=end;
+        undo_begin(v);
+        e=nr_commit(v,v->filerec,ref,0x80,"$SDS",&v->sds,v->sds.flags,v->sds.cunit);
+        if (!e) e=base_store(v,9,v->filerec);
+        if (e) undo_rollback(v,0);
+        else zero(&v->undo,sizeof(v->undo));
+    }
+    if (e) { if (v->sds.coverage>old_cov) free_clusters(v,&v->sds,old_cov); return e; }
+    e=wflush(v);
+    if (!e && v->cleanup.pending) e=list_cleanup(v);
+    if (e) { v->keep_dirty=true; return e; }
+    uint8_t ent[48]; zero(ent,sizeof(ent));
+    put16(ent,20); put16(ent+2,20); put16(ent+8,40); put16(ent+10,4); put32(ent+16,id);
+    put32(ent+20,hash); put32(ent+24,id); put64(ent+28,offs); put32(ent+36,full);
+    e=sec_index(v,ref,IX_SII,4,ent);
+    if (!e) {
+        zero(ent,sizeof(ent));
+        put16(ent,24); put16(ent+2,20); put16(ent+8,48); put16(ent+10,8); put32(ent+16,hash); put32(ent+20,id);
+        put32(ent+24,hash); put32(ent+28,id); put64(ent+32,offs); put32(ent+40,full); put32(ent+44,0x00490049u);
+        e=sec_index(v,ref,IX_SDH,8,ent);
+    }
+    if (e) sec_unenter(v,ref,hash,id);
+    else *out_id=id;
+    return e;
+}
+
 /* ---- deferred index duplicates ($FILE_NAME copies) ---- */
 static int data_sizes(struct ntfs_ro *v, uint64_t ref, const uint8_t *rec, uint64_t *alloc, uint64_t *size);
 static int name_records(struct ntfs_ro *v, const uint8_t *rec, uint64_t base, uint32_t *count);
@@ -2853,7 +3228,7 @@ static int names_refresh(struct ntfs_ro *v, uint8_t *rec, uint64_t ref, const ui
          * record's copy only. */
         if ((parent&REF_MASK)==(ref&REF_MASK)) continue;
         copy(fn+8,info,32); put64(fn+40,alloc); put64(fn+48,size);
-        put32(fn+56,(u32(info+32)&0x27u)|(u32(fn+56)&~0x27u));
+        put32(fn+56,(u32(info+32)&FN_DUP_FLAGS)|(u32(fn+56)&~FN_DUP_FLAGS));
         struct ix x; TRY(ix_open(v,&x,parent));
         int e=ix_update(&x,fn); if (e && e!=-NTFS_RO_ENOENT) return e;
         if (!e) TRY(v->rootref ? root_store(v) : record_store(v,parent&REF_MASK,v->dirrec));
@@ -2967,11 +3342,14 @@ static int pending_note(struct ntfs_ro *v, uint64_t ref, uint64_t vdl, bool prea
  * the state in the workspace; their sizes are the worst cases below. */
 #define CORE_BYTES ((sizeof(struct ntfs_ro)+63u)&~(size_t)63u)
 #define RO_STREAMS 5u    /* mft, data, allocation, bitmap, alist */
-#define ALL_STREAMS 18u
+#define ALL_STREAMS 23u /* fx-ntfswrite round 2: + cnew, cfree, cmerge, cunit, sds */
 /* + one index-block bitmap page (fx-usbstick round 2: directories up to
- * 32,768 index blocks in the arena; larger ones need the page source). */
-#define RO_ARENA ((3u*4096u+LIST_MAX+INDEX_MAX+4096u+UPCASE_BYTES)+RO_STREAMS*(RUN_PAGES+1u)*4096u+16384u+4096u)
-#define RW_ARENA (RO_ARENA+13u*4096u+3u*INDEX_MAX+2u*SD_MAX+2u*LIST_MAX+IXBITS_MAX+ \
+ * 32,768 index blocks in the arena; larger ones need the page source);
+ * fx-ntfswrite round 2: + a compression unit twice and a chunk buffer
+ * (reads of compressed files), + the compressor's hash table (writes). */
+#define RO_ARENA ((3u*4096u+LIST_MAX+INDEX_MAX+4096u+UPCASE_BYTES)+RO_STREAMS*(RUN_PAGES+1u)*4096u+16384u+4096u+ \
+                  (2u*CU_PIECES+1u)*CU_PIECE)
+#define RW_ARENA (RO_ARENA+13u*4096u+3u*INDEX_MAX+2u*SD_MAX+2u*LIST_MAX+IXBITS_MAX+4u*LZNT_CHUNK+ \
                   (ALL_STREAMS-RO_STREAMS)*(RUN_PAGES+1u)*4096u)
 size_t ntfs_ro_core_size(void) { return CORE_BYTES; }
 size_t ntfs_ro_workspace_size(void) { return CORE_BYTES+RO_ARENA; }
@@ -3137,7 +3515,10 @@ int ntfs_ro_pread(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off,
     if (actual.directory) return -NTFS_RO_EISDIR;
     if (off>=actual.size || !size) return 0;
     if (size>actual.size-off) size=(size_t)(actual.size-off);
-    TRY(stream_read(v,&v->data,off,buf,size)); *read=size; return 0;
+    v->cu_owner=n->reference; /* fx-ntfswrite round 2: its last decompressed unit is kept */
+    int e=stream_read(v,&v->data,off,buf,size);
+    v->cu_owner=0; TRY(e);
+    *read=size; return 0;
 }
 
 /* ======================= public write API (fx-bc-ntfsw) ======================= */
@@ -3145,20 +3526,22 @@ int ntfs_ro_pread(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off,
  * (each runs them once its base record is durable); one that failed before
  * its base was stored must never strip a later operation's extension
  * records, so every write operation starts with none pending. */
-static void rw_enter(struct ntfs_ro *v) { zero(&v->cleanup,sizeof(v->cleanup)); v->newref_count=0; }
+static void rw_enter(struct ntfs_ro *v) { zero(&v->cleanup,sizeof(v->cleanup)); v->newref_count=0; v->cu_cached=false; }
 #define RW_CHECK(v) do { if (!(v) || !(v)->mounted) return -NTFS_RO_EINVAL; if (!(v)->writable) return EROFS_; rw_enter(v); } while (0)
 #define DATA_UNWRITABLE 0xc0ffu /* compressed, encrypted or sparse stream */
 
 static int file_open_rw(struct ntfs_ro *v, uint64_t ref)
 { TRY(record_read(v,ref,v->filerec,true)); return rec_writable(v->filerec); }
-/* Compressed and encrypted streams stay read-only for writing: their bytes
- * on disk are not the file's data. EROFS (the volume is writable, this
- * content is not), checked before anything is written. */
-#define DATA_ENCODED 0x40ffu
+/* Encrypted streams stay read-only for writing: their bytes on disk are not
+ * the file's data (libntfs-3g refuses them without efs_raw). EROFS (the
+ * volume is writable, this content is not), checked before anything is
+ * written. fx-ntfswrite round 2: LZNT1-compressed streams are written
+ * (compression method 1); another method is refused the same way. */
+#define DATA_ENCODED 0x40feu
 static int data_writable(struct ntfs_ro *v)
 {
     uint32_t off;
-    if (!rec_attr(v->filerec,0x10,"",&off) && (u32(v->filerec+off+u16(v->filerec+off+20)+32)&(0x800|0x4000))) return EROFS_;
+    if (!rec_attr(v->filerec,0x10,"",&off) && (u32(v->filerec+off+u16(v->filerec+off+20)+32)&0x4000)) return EROFS_;
     if (!rec_attr(v->filerec,0x80,"",&off) && (u16(v->filerec+off+12)&DATA_ENCODED)) return EROFS_;
     return 0;
 }
@@ -3564,6 +3947,9 @@ static int base_room(struct ntfs_ro *v, uint64_t ref, uint32_t need)
 /* Review fix 4: a resident attribute moves to clusters (Windows makes a
  * stream non-resident when its record fills). The record is changed in
  * memory; the clusters are in the operation's journal. */
+static int cw_apply(struct ntfs_ro *v, uint64_t ref, struct stream *s, uint64_t off, const uint8_t *buf, size_t n,
+                    const uint8_t *res, uint32_t rl);
+static int cw_release(struct ntfs_ro *v, struct stream *l);
 static int attr_evict(struct ntfs_ro *v, uint64_t ref, uint32_t type)
 {
     uint32_t doff; if (rec_attr(v->filerec,type,"",&doff) || v->filerec[doff+8]) return 0;
@@ -3571,11 +3957,24 @@ static int attr_evict(struct ntfs_ro *v, uint64_t ref, uint32_t type)
     if (!vl || u32(a+4)<=80) return 0; /* a non-resident header would not be smaller */
     copy(v->sd2,a+u16(a+20),vl);
     stream_clear(&v->work); v->work.present=1;
-    TRY(alloc_clusters(v,&v->work,(vl+v->cluster-1) >> v->cluster_shift,false));
-    int e=stream_write(v,&v->work,0,v->sd2,vl);
-    if (!e) { v->work.size=v->work.initialized=vl; e=wflush(v); }  /* data before the record */
+    uint16_t flags=u16(a+12); int e;
+    if (type==0x80 && (flags&1) && v->cluster<=4096) {
+        /* fx-ntfswrite round 2: a compressed file's value stays compressed
+         * (every cluster of v->work is new: freed below on failure). */
+        v->work.flags=flags; v->work.cunit=4;
+        stream_clear(&v->cnew); stream_clear(&v->cfree);
+        e=cw_apply(v,ref,&v->work,0,v->sd2,vl,0,0);
+        if (e) { cw_release(v,&v->cnew); stream_clear(&v->cfree); return e; }
+        stream_clear(&v->cnew); stream_clear(&v->cfree);
+    } else {
+        flags=0;
+        TRY(alloc_clusters(v,&v->work,(vl+v->cluster-1) >> v->cluster_shift,false));
+        e=stream_write(v,&v->work,0,v->sd2,vl);
+        if (!e) v->work.size=v->work.initialized=vl;
+    }
+    if (!e) e=wflush(v);  /* data before the record */
     if (!e) e=rec_remove_attr(v,v->filerec,doff);
-    if (!e) e=nr_commit(v,v->filerec,ref,type,"",&v->work,0,0);
+    if (!e) e=nr_commit(v,v->filerec,ref,type,"",&v->work,flags,v->work.cunit);
     if (e) { free_clusters(v,&v->work,0); return e; }
     return 0;
 }
@@ -3728,6 +4127,215 @@ static int file_store_undo(struct ntfs_ro *v, uint64_t ref, bool *stored)
     return e;
 }
 
+/* ---- fx-ntfswrite round 2: writing compressed streams ----------------
+ * A write changes whole compression units, each decided as Linux v6.12.118
+ * fs/ntfs3/frecord.c ni_write_frame and libntfs-3g 2026.9.28 compress.c
+ * ntfs_comp_set decide: a unit whose bytes are all zero becomes a hole; one
+ * whose LZNT1 stream (with its two-byte terminator) saves at least one
+ * cluster is stored compressed in the clusters it needs, the last one
+ * zero-filled, followed by a hole; any other is stored as it is in all its
+ * clusters. Power-cut safety as the rest of the engine (the FAT path's
+ * guarantee): a unit stored as it is that stays so is rewritten in place,
+ * only the bytes the write changes; every other unit goes to fresh clusters
+ * (copy on write: the references rewrite a compressed unit in place, where a
+ * cut would leave a stream that no longer decompresses, losing bytes outside
+ * the write), durable with their $Bitmap bits before the record that maps
+ * them; the clusters they replace are freed only once that record is
+ * durable. A cut leaves the old or the new unit, and at most leaked
+ * clusters. The valid data length keeps Windows' meaning: bytes from it to
+ * the write are zeros (the units they touch are rewritten, those wholly
+ * inside become holes). */
+#define CW_BATCH 256u
+/* Appends a run to m, merged with the last one when it continues it. */
+static int cw_push(struct ntfs_ro *v, struct stream *m, uint64_t vcn, uint64_t lcn, uint64_t len)
+{
+    if (!len) return 0;
+    struct run *last=m->count ? run_at(m,m->count-1) : 0;
+    if (last && last->vcn+last->length==vcn &&
+        ((last->lcn==SPARSE && lcn==SPARSE) || (last->lcn!=SPARSE && lcn!=SPARSE && last->lcn+last->length==lcn))) {
+        last->length+=len; return 0;
+    }
+    return run_push(v,m,(struct run){vcn,lcn,len});
+}
+/* Notes clusters [lcn, lcn+len) in the list l (cnew or cfree). */
+static int cw_note(struct ntfs_ro *v, struct stream *l, uint64_t lcn, uint64_t len)
+{ TRY(cw_push(v,l,l->coverage,lcn,len)); l->coverage+=len; return 0; }
+/* Frees the clusters a list noted (a failure leaves them for chkdsk). */
+static int cw_release(struct ntfs_ro *v, struct stream *l)
+{
+    int first=0;
+    for (uint32_t i=0;i<l->count;i++) { int e=free_run_bits(v,(*run_at(l,i)).lcn,(*run_at(l,i)).length); if (e && !first) first=e; }
+    stream_clear(l);
+    return first;
+}
+/* The unit at VCN uv (k clusters) of s becomes the runs of t (its first
+ * clusters, VCNs from 0) followed by a hole; the real clusters it held are
+ * noted in cfree. */
+static int cw_splice(struct ntfs_ro *v, struct stream *s, uint64_t uv, uint32_t k, const struct stream *t)
+{
+    uint64_t hi=uv+k;
+    if (s->coverage<hi) TRY(stream_hole(v,s,hi-s->coverage));
+    struct stream *m=&v->cmerge; stream_clear(m);
+    for (uint32_t i=0;i<s->count;i++) {
+        struct run r=*run_at(s,i); uint64_t re=r.vcn+r.length;
+        if (r.vcn<uv) TRY(cw_push(v,m,r.vcn,r.lcn,(re<uv ? re : uv)-r.vcn));
+        if (re>uv && r.vcn<hi && r.lcn!=SPARSE) {
+            uint64_t a=r.vcn>uv ? r.vcn : uv, b=re<hi ? re : hi;
+            TRY(cw_note(v,&v->cfree,r.lcn+(a-r.vcn),b-a));
+        }
+    }
+    uint64_t used=0;
+    for (uint32_t i=0;i<t->count;i++) {
+        const struct run *r=run_at(t,i);
+        TRY(cw_push(v,m,uv+r->vcn,r->lcn,r->length)); used+=r->length;
+    }
+    TRY(cw_push(v,m,uv+used,SPARSE,k-used));
+    for (uint32_t i=0;i<s->count;i++) {
+        struct run r=*run_at(s,i); uint64_t re=r.vcn+r.length;
+        if (re<=hi) continue;
+        uint64_t a=r.vcn>hi ? r.vcn : hi;
+        TRY(cw_push(v,m,a,r.lcn==SPARSE ? SPARSE : r.lcn+(a-r.vcn),re-a));
+    }
+    TRY(run_room(v,s,m->count));
+    for (uint32_t i=0;i<m->count;i++) *run_at(s,i)=*run_at(m,i);
+    s->count=m->count;
+    return 0;
+}
+/* Stores the unit at VCN uv as nc clusters of the pieces p (0: a hole) in
+ * fresh clusters; they are noted in cnew. */
+static int cw_store(struct ntfs_ro *v, struct stream *s, uint64_t uv, uint32_t k, uint32_t nc, uint8_t *const *p)
+{
+    struct stream *t=&v->cunit; stream_clear(t); t->present=1;
+    if (nc) {
+        TRY(alloc_clusters(v,t,nc,false));
+        uint32_t bytes=nc << v->cluster_shift;
+        int e=run_room(v,&v->cnew,v->cnew.count+t->count); /* noting below cannot fail */
+        for (uint32_t off=0;!e && off<bytes;) {
+            uint32_t take=CU_PIECE-off%CU_PIECE; if (take>bytes-off) take=bytes-off;
+            e=stream_write(v,t,off,cu_at(p,off),take); off+=take;
+        }
+        if (e) { free_clusters(v,t,0); return e; }
+        for (uint32_t i=0;i<t->count;i++) TRY(cw_note(v,&v->cnew,(*run_at(t,i)).lcn,(*run_at(t,i)).length));
+    }
+    return cw_splice(v,s,uv,k,t);
+}
+/* Compresses the first ulen bytes (whole chunks) of v->cu_unc into
+ * v->cu_cmp: the stream's length with its terminator, or 0 when it would
+ * exceed limit (libntfs-3g ntfs_comp_set: "fail if all the clusters (or
+ * more) are needed"). */
+static uint32_t cu_pack(struct ntfs_ro *v, uint32_t ulen, uint32_t limit)
+{
+    struct lznt c; c.hash=v->cu_hash;
+    for (uint32_t i=0;i<2u*LZNT_CHUNK;i++) c.hash[i]=0xffffu;
+    uint32_t pos=0;
+    for (uint32_t off=0;off<ulen;off+=LZNT_CHUNK) {
+        bool z; uint32_t n=lznt_compress_chunk(&c,cu_at(v->cu_unc,off),off,v->cu_stage,&z);
+        if (pos+n+2>limit) return 0;
+        cu_put(v->cu_cmp,pos,v->cu_stage,n); pos+=n;
+    }
+    cu_zero(v->cu_cmp,pos,2); /* the terminator */
+    return pos+2;
+}
+/* The record of file ref with the new runs and sizes of s: the new units
+ * and their $Bitmap bits are durable first; under the undo journal (an
+ * attribute list rebuilt, extension records); then the replaced clusters
+ * are freed. Before the record is stored a failure frees the new clusters;
+ * after, it leaves leaks for chkdsk. */
+static int cw_commit(struct ntfs_ro *v, uint64_t ref, struct stream *s)
+{
+    int e=wflush(v);
+    if (!e) {
+        undo_begin(v);
+        e=nr_commit(v,v->filerec,ref,0x80,"",s,s->flags,s->cunit);
+        if (!e) { si_touch(v,v->filerec,true); e=base_store(v,ref&REF_MASK,v->filerec); }
+        if (e) undo_rollback(v,0); else zero(&v->undo,sizeof(v->undo));
+    }
+    if (e) { cw_release(v,&v->cnew); stream_clear(&v->cfree); return e; }
+    stream_clear(&v->cnew);
+    e=wflush(v);
+    if (!e && v->cleanup.pending) e=list_cleanup(v);
+    if (!e) e=cw_release(v,&v->cfree);
+    if (e) { stream_clear(&v->cfree); v->keep_dirty=true; }
+    return e;
+}
+/* Writes n bytes of buf at off into compressed stream s (in memory; the
+ * caller commits). res/rl: the resident value an empty s replaces (the
+ * old content of unit 0). Committed in batches only when the bytes to
+ * zero below the write span more units than a batch holds. */
+static int cw_apply(struct ntfs_ro *v, uint64_t ref, struct stream *s, uint64_t off, const uint8_t *buf, size_t n,
+                    const uint8_t *res, uint32_t rl)
+{
+    if (!n) return 0;
+    TRY(cu_buffers(v,true));
+    uint32_t k=1u<<s->cunit, unit=v->cluster<<s->cunit;
+    uint64_t end=off+n, size=s->size, newsize=end>size ? end : size;
+    uint64_t g=off<s->initialized ? off : s->initialized; /* [g,off) becomes zeros */
+    for (uint64_t u=g/unit;u<=(end-1)/unit;u++) {
+        uint64_t us=u*unit, ue=us+unit, uv=u<<s->cunit;
+        uint32_t kind, real; TRY(cu_layout(s,uv,k,&kind,&real));
+        if (ue<=off && us>=g) {
+            /* Wholly inside the bytes to zero: a hole. */
+            if (kind==CU_SPARSE || (res && !u)) continue;
+            TRY(cw_store(v,s,uv,k,0,0));
+            if (v->cfree.count>CW_BATCH || v->cnew.count>CW_BATCH || s->count>RUN_MAX-CW_BATCH) {
+                uint64_t valid=ue<size ? ue : size;
+                if (valid>s->initialized) s->initialized=valid;
+                TRY(cw_commit(v,ref,s));
+            }
+            continue;
+        }
+        uint64_t zl=g>us ? g : us, zh=off<ue ? off : ue, dl=off>us ? off : us, dh=end<ue ? end : ue;
+        uint64_t vend=newsize<ue ? newsize : ue;
+        if (res && !u) { cu_zero(v->cu_unc,0,unit); cu_put(v->cu_unc,0,res,rl); }
+        else if (g<=us && end>=vend) cu_zero(v->cu_unc,0,unit); /* every valid byte is rewritten */
+        else TRY(cu_load(v,s,u));
+        if (zh>zl) cu_zero(v->cu_unc,(uint32_t)(zl-us),(uint32_t)(zh-zl));
+        if (dh>dl) cu_put(v->cu_unc,(uint32_t)(dl-us),buf+(dl-off),(uint32_t)(dh-dl));
+        uint32_t valid=(uint32_t)(vend-us);
+        if (valid<unit) cu_zero(v->cu_unc,valid,unit-valid);
+        if (cu_is_zero(v->cu_unc,valid)) {
+            if (kind!=CU_SPARSE || s->coverage<uv+k) TRY(cw_store(v,s,uv,k,0,0));
+            continue;
+        }
+        uint32_t clen=cu_pack(v,(valid+LZNT_CHUNK-1)&~(LZNT_CHUNK-1),unit-v->cluster);
+        if (clen) {
+            uint32_t nc=(clen+v->cluster-1) >> v->cluster_shift;
+            cu_zero(v->cu_cmp,clen,(nc << v->cluster_shift)-clen);
+            TRY(cw_store(v,s,uv,k,nc,v->cu_cmp));
+        } else if (kind==CU_RAW && real==k) {
+            /* As it is, and stays so: the changed bytes in place. */
+            uint64_t lo=zl<dl ? zl : dl, hi=dh>zh ? dh : zh;
+            for (uint64_t at=lo;at<hi;) {
+                uint32_t rel=(uint32_t)(at-us), take=CU_PIECE-rel%CU_PIECE;
+                if (take>hi-at) take=(uint32_t)(hi-at);
+                TRY(stream_write(v,s,at,cu_at(v->cu_unc,rel),take)); at+=take;
+            }
+        } else TRY(cw_store(v,s,uv,k,k,v->cu_unc));
+    }
+    /* The allocation covers whole units up to the new size. */
+    uint64_t cover=((newsize+unit-1)/unit) << s->cunit;
+    if (s->coverage<cover) TRY(stream_hole(v,s,cover-s->coverage));
+    s->size=newsize;
+    if (end>s->initialized) s->initialized=end;
+    return 0;
+}
+/* A write of n bytes at off to the compressed $DATA s of file ref (v->filerec
+ * holds its base record), committed; grow: a size to extend to with holes
+ * afterwards (a truncate converting a resident value). */
+static int cw_pwrite(struct ntfs_ro *v, uint64_t ref, struct stream *s, uint64_t off, const uint8_t *buf, size_t n,
+                     const uint8_t *res, uint32_t rl, uint64_t grow)
+{
+    stream_clear(&v->cnew); stream_clear(&v->cfree);
+    int e=cw_apply(v,ref,s,off,buf,n,res,rl);
+    if (!e && grow>s->size) {
+        uint32_t unit=v->cluster<<s->cunit; uint64_t cover=((grow+unit-1)/unit) << s->cunit;
+        if (s->coverage<cover) e=stream_hole(v,s,cover-s->coverage);
+        s->size=grow;
+    }
+    if (e) { cw_release(v,&v->cnew); stream_clear(&v->cfree); return e; }
+    return cw_commit(v,ref,s);
+}
+
 /* fx-ntfswrite: a resident $DATA in an extension record (libntfs-3g
  * inode.c ntfs_inode_free_space moves any attribute after the names out of
  * a full base; Windows does the same). It is edited in the record that holds
@@ -3759,23 +4367,44 @@ static int data_ext_set(struct ntfs_ro *v, uint64_t ref, const uint8_t *value, u
  * is the commit point: before it the undo journal frees the new extension
  * records and the clusters, and the old resident value stays in place. */
 static int data_ext_out(struct ntfs_ro *v, uint64_t ref, const uint8_t *old, uint32_t ol, uint64_t size,
-                        uint64_t off, const void *buf, size_t n)
+                        uint64_t off, const void *buf, size_t n, uint16_t flags)
 {
     stream_clear(&v->work); v->work.present=1;
     uint64_t end=off+n>size ? off+n : size;
-    TRY(alloc_clusters(v,&v->work,(end+v->cluster-1) >> v->cluster_shift,false));
-    uint64_t keep=ol<end ? ol : end;
-    int e=keep ? stream_write(v,&v->work,0,old,(size_t)keep) : 0;
-    uint64_t valid=keep;
-    if (!e && n) {
-        if (off>valid) e=stream_zero(v,&v->work,valid,off-valid);
-        if (!e) e=stream_write(v,&v->work,off,buf,n);
-        if (!e && off+n>valid) valid=off+n;
+    int e=0;
+    if ((flags&1) && v->cluster<=4096) {
+        /* fx-ntfswrite round 2: a compressed file's value becomes
+         * compressed units (the old value, then the write; a truncate
+         * extends with holes). Every cluster of v->work is new. */
+        v->work.flags=flags; v->work.cunit=4;
+        stream_clear(&v->cnew); stream_clear(&v->cfree);
+        if (n) { v->work.size=v->work.initialized=ol; e=cw_apply(v,ref,&v->work,off,buf,n,old,ol); }
+        else e=cw_apply(v,ref,&v->work,0,old,ol,0,0);
+        if (!e && end>v->work.size) {
+            uint32_t unit=v->cluster<<4; uint64_t cover=((end+unit-1)/unit) << 4;
+            if (v->work.coverage<cover) e=stream_hole(v,&v->work,cover-v->work.coverage);
+            v->work.size=end;
+        }
+        if (!e) e=wflush(v);
+        if (e) { cw_release(v,&v->cnew); stream_clear(&v->cfree); return e; }
+        stream_clear(&v->cnew); stream_clear(&v->cfree);
+    } else {
+        flags=0;
+        e=alloc_clusters(v,&v->work,(end+v->cluster-1) >> v->cluster_shift,false);
+        if (e) return e;
+        uint64_t keep=ol<end ? ol : end;
+        e=keep ? stream_write(v,&v->work,0,old,(size_t)keep) : 0;
+        uint64_t valid=keep;
+        if (!e && n) {
+            if (off>valid) e=stream_zero(v,&v->work,valid,off-valid);
+            if (!e) e=stream_write(v,&v->work,off,buf,n);
+            if (!e && off+n>valid) valid=off+n;
+        }
+        if (!e) { v->work.size=end; v->work.initialized=valid; e=wflush(v); }
     }
-    if (!e) { v->work.size=end; v->work.initialized=valid; e=wflush(v); }
     if (e) { free_clusters(v,&v->work,0); return e; }
     undo_begin(v);
-    e=nr_spill(v,v->filerec,ref,0x80,"",&v->work,0,0);
+    e=nr_spill(v,v->filerec,ref,0x80,"",&v->work,flags,v->work.cunit);
     if (!e) { si_touch(v,v->filerec,true); e=record_store(v,ref&REF_MASK,v->filerec); }
     if (e) { undo_rollback(v,0); free_clusters(v,&v->work,0); return e; }
     zero(&v->undo,sizeof(v->undo));
@@ -3801,7 +4430,28 @@ int ntfs_rw_create(struct ntfs_ro *v, const struct ntfs_ro_node *dir, const char
     if (e && e!=-NTFS_RO_ENOENT) return e;
     if (e) secid=0;
     TRY(ensure_dirty(v));
+    if (!secid) {
+        /* fx-ntfswrite round 2: a descriptor not yet in $Secure enters it
+         * (libntfs-3g, Windows); only a $Secure this engine cannot extend
+         * (an unsupported layout, no room) leaves the file its own
+         * $SECURITY_DESCRIPTOR, as before. The parent's index state is
+         * opened again afterwards, and the descriptor recomputed for that
+         * fallback ($Secure's editing used the buffers). */
+        e=sec_enter(v,clen,&secid);
+        if (e && e!=UNSUP && e!=ENOSPC_) return e;
+        if (e) secid=0;
+        TRY(ix_open(v,&x,dir->reference));
+        if (!secid) { TRY(sd_parent(v,dir->reference,v->dirrec,&plen)); TRY(sd_inherit(v,plen,is_dir,&clen)); }
+    }
     uint32_t flags=attributes&NTFS_RW_ATTR_MASK;
+    /* fx-ntfswrite round 2: in a compressed folder new files and folders
+     * are compressed, Windows' default and libntfs-3g's (dir.c
+     * __ntfs_create; not for clusters over 4 KiB,
+     * MAX_COMPRESSION_CLUSTER_SIZE): FILE_ATTRIBUTE_COMPRESSED in
+     * $STANDARD_INFORMATION and the names, ATTR_IS_COMPRESSED on the empty
+     * $DATA or the folder's $INDEX_ROOT (attrib.c ntfs_attr_add). */
+    bool packed=(d.attributes&0x800u) && v->cluster<=4096;
+    if (packed) flags|=0x800u;
     /* Review fixes 2: the names and their index room first (the record
      * number is filled in below), then the record under the journal. */
     struct link l; TRY(names_build(v,&x,dir->reference,0,units,count,flags|(is_dir ? 0x10000000u : 0),0,0,&l));
@@ -3815,7 +4465,7 @@ int ntfs_rw_create(struct ntfs_ro *v, const struct ntfs_ro_node *dir, const char
         TRY(names_build(v,&x,dir->reference,0,units,count,flags|(is_dir ? 0x10000000u : 0),0,0,&l));
     }
     undo_begin(v);
-    uint64_t number; uint16_t seq; e=mft_alloc(v,&number,&seq);
+    uint64_t number; uint16_t seq; uint32_t doff=0; e=mft_alloc(v,&number,&seq);
     uint64_t ref=e ? 0 : number|(uint64_t)seq<<48;
     for (uint32_t i=0;i<l.count;i++) put64(l.entry[i],ref);
     if (!e) {
@@ -3835,8 +4485,9 @@ int ntfs_rw_create(struct ntfs_ro *v, const struct ntfs_ro_node *dir, const char
             uint8_t ir[48]; zero(ir,sizeof(ir));
             put32(ir,0x30); put32(ir+4,1); put32(ir+8,v->index_size); ir[12]=(uint8_t)(v->index_size/x.unit);
             put32(ir+16,16); put32(ir+20,32); put32(ir+24,32); put16(ir+32+8,16); put16(ir+32+12,2);
-            e=attr_add_resident(v,v->filerec,0x90,"$I30",ir,48,0,0);
-        } else e=attr_add_resident(v,v->filerec,0x80,"",0,0,0,0);
+            e=attr_add_resident(v,v->filerec,0x90,"$I30",ir,48,0,&doff);
+        } else e=attr_add_resident(v,v->filerec,0x80,"",0,0,0,&doff);
+        if (!e && packed) put16(v->filerec+doff+12,1);
     }
     /* The descriptor last: when the names and the index root leave no room
      * for it in the record, it goes to clusters (always valid on NTFS 3.x). */
@@ -3885,6 +4536,16 @@ int ntfs_rw_pwrite(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off
         }
         /* Resident value becomes a non-resident stream: data first, then the record. */
         copy(v->sd2,a+u16(a+20),vl);
+        if ((u16(a+12)&1) && v->cluster<=4096) {
+            /* fx-ntfswrite round 2: a compressed file's value becomes
+             * compressed units (Linux ni_write_frame: attr_make_nonresident). */
+            stream_clear(&v->work); v->work.present=1; v->work.flags=u16(a+12); v->work.cunit=4;
+            v->work.size=v->work.initialized=vl;
+            TRY(rec_remove_attr(v,v->filerec,doff));
+            TRY(cw_pwrite(v,n->reference,&v->work,off,buf,len,v->sd2,vl,0));
+            TRY(pending_note(v,n->reference,0,false));
+            *written=len; return 0;
+        }
         stream_clear(&v->work); v->work.present=1;
         TRY(alloc_clusters(v,&v->work,(end+v->cluster-1) >> v->cluster_shift,false));
         e=vl ? stream_write(v,&v->work,0,v->sd2,vl) : 0;
@@ -3899,7 +4560,7 @@ int ntfs_rw_pwrite(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off
         TRY(build_stream(v,n->reference,0x80,"",&v->work));
         if (v->work.resident) {
             /* fx-ntfswrite: resident $DATA in an extension record. */
-            uint32_t vl=(uint32_t)v->work.size;
+            uint32_t vl=(uint32_t)v->work.size; uint16_t rflags=v->work.flags;
             copy(v->sd2,v->work.value,vl); e=ENOSPC_;
             if (end<=v->record_size) {
                 copy(v->tmp,v->sd2,vl); if (off>vl) zero(v->tmp+vl,(size_t)(off-vl));
@@ -3907,7 +4568,13 @@ int ntfs_rw_pwrite(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off
                 e=data_ext_set(v,n->reference,v->tmp,end>vl ? (uint32_t)end : vl);
                 if (e && e!=ENOSPC_) return e;
             }
-            if (e) TRY(data_ext_out(v,n->reference,v->sd2,vl,vl,off,buf,len));
+            if (e) TRY(data_ext_out(v,n->reference,v->sd2,vl,vl,off,buf,len,rflags));
+            TRY(pending_note(v,n->reference,0,false));
+            *written=len; return 0;
+        }
+        if (v->work.flags&1) {
+            /* fx-ntfswrite round 2: a compressed stream, unit by unit. */
+            TRY(cw_pwrite(v,n->reference,&v->work,off,buf,len,0,0,0));
             TRY(pending_note(v,n->reference,0,false));
             *written=len; return 0;
         }
@@ -3982,6 +4649,13 @@ int ntfs_rw_truncate(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t s
             if (e!=ENOSPC_) return e;
         }
         copy(v->sd2,a+u16(a+20),vl);
+        if ((u16(a+12)&1) && v->cluster<=4096) {
+            /* fx-ntfswrite round 2: compressed units, then holes to the size. */
+            stream_clear(&v->work); v->work.present=1; v->work.flags=u16(a+12); v->work.cunit=4;
+            TRY(rec_remove_attr(v,v->filerec,doff));
+            TRY(cw_pwrite(v,n->reference,&v->work,0,v->sd2,vl,0,0,size));
+            return pending_add(v,n->reference);
+        }
         stream_clear(&v->work); v->work.present=1;
         TRY(alloc_clusters(v,&v->work,(size+v->cluster-1) >> v->cluster_shift,false));
         e=vl ? stream_write(v,&v->work,0,v->sd2,vl) : 0;
@@ -3993,14 +4667,14 @@ int ntfs_rw_truncate(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t s
         TRY(build_stream(v,n->reference,0x80,"",&v->work));
         if (v->work.resident) {
             /* fx-ntfswrite: resident $DATA in an extension record. */
-            uint32_t vl=(uint32_t)v->work.size;
+            uint32_t vl=(uint32_t)v->work.size; uint16_t rflags=v->work.flags;
             copy(v->sd2,v->work.value,vl); e=ENOSPC_;
             if (size<=v->record_size) {
                 copy(v->tmp,v->sd2,vl); if (size>vl) zero(v->tmp+vl,(size_t)(size-vl));
                 e=data_ext_set(v,n->reference,v->tmp,(uint32_t)size);
                 if (e && e!=ENOSPC_) return e;
             }
-            if (e) TRY(data_ext_out(v,n->reference,v->sd2,vl,size,0,0,0));
+            if (e) TRY(data_ext_out(v,n->reference,v->sd2,vl,size,0,0,0,rflags));
             return pending_add(v,n->reference);
         }
         if (vdl_lookup(v,n->reference)>v->work.initialized) {
@@ -4009,9 +4683,15 @@ int ntfs_rw_truncate(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t s
         }
         uint16_t flags=v->work.flags; uint8_t cunit=v->work.cunit;
         uint64_t old_cov=v->work.coverage, need=(size+v->cluster-1) >> v->cluster_shift;
+        /* fx-ntfswrite round 2: a compressed stream keeps whole compression
+         * units (libntfs-3g attrib.c ntfs_non_resident_attr_shrink: the
+         * first free VCN is rounded up to a unit) and grows by holes; the
+         * unit the new end cuts stays as it is, its bytes past the valid
+         * data length read as zeros. */
+        if (flags&1) { uint64_t k=(uint64_t)1 << cunit; need=(need+k-1)&~(k-1); }
         if (need>old_cov) {
-            /* Growing a sparse file adds a hole (SetEndOfFile on Windows). */
-            if (flags&0x8000) TRY(stream_hole(v,&v->work,need-old_cov));
+            /* Growing a sparse or compressed file adds a hole (SetEndOfFile on Windows). */
+            if (flags&0x8001) TRY(stream_hole(v,&v->work,need-old_cov));
             else TRY(alloc_clusters(v,&v->work,need-old_cov,false));
             v->work.size=size;
             e=wflush(v);
@@ -4346,7 +5026,7 @@ int ntfs_rw_rename(struct ntfs_ro *v, const struct ntfs_ro_node *from_dir, const
     TRY(ensure_dirty(v));
     /* The new name: sizes from the data attribute, flags from $STANDARD_INFORMATION. */
     uint64_t alloc=0,size=0; uint32_t off, flags=0;
-    if (!rec_attr(v->filerec,0x10,"",&off)) flags=u32(v->filerec+off+u16(v->filerec+off+20)+32)&NTFS_RW_ATTR_MASK;
+    if (!rec_attr(v->filerec,0x10,"",&off)) flags=u32(v->filerec+off+u16(v->filerec+off+20)+32)&FN_DUP_FLAGS;
     if (!is_dir) TRY(data_sizes(v,ref,v->filerec,&alloc,&size));
     /* Review fixes 2: link first, then unlink (ntfs-3g ntfs_fuse_rename):
      * the new names get their index room, then the record and the index

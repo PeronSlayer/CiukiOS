@@ -722,3 +722,12 @@ ntfs-3g 2026.9.28 and Linux v6.12.118 `fs/ntfs3`:
 [fx-ntfswrite](fx-ntfswrite.md). Two residual crash windows join the list
 above there (a root store failing after its base: a leaked index block; an
 extension record whose release fails after its base: an unlisted record).
+
+### fx-ntfswrite round 2 (2026-11-22)
+
+Item 6 above ("Compressed and encrypted data stay read-only for writing") is
+superseded for compression by the lead's round-2 decision: LZNT1-compressed
+files are read, written and truncated (whole compression units, copy on
+write), new files and folders in a compressed folder are compressed, and new
+security descriptors enter `$Secure`; encrypted data keep EROFS. Details,
+sources and the crash analysis: [fx-ntfswrite](fx-ntfswrite.md), "Round 2".

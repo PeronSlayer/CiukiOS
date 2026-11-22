@@ -1,0 +1,31 @@
+Linux ntfs3 LZNT1 (NTFS compression) chunk codec
+
+Origin: Linux v6.12.118 (stable), fs/ntfs3/lznt.c
+https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/ntfs3/lznt.c?h=v6.12.118
+SHA-256 5475b58c871253b49dc93709641ad300c08b1e066e3d675423fb742ecc2dc96b
+Git blob SHA-1 f818d97850049ce88dd69e55b72c8844ba84cf91
+
+Original file notice:
+// SPDX-License-Identifier: GPL-2.0
+/*
+ *
+ * Copyright (C) 2019-2021 Paragon Software GmbH, All rights reserved.
+ *
+ */
+
+Adapted file: src/kernel/fs/ntfs_lznt.inc (included by src/kernel/fs/ntfs_ro.c,
+the CiukiOS NTFS driver; fx-ntfswrite round 2).
+Adapted portions: the standard match finder (longest_match_std), the
+maximum length/offset tables, the pair encoding, compress_chunk with its
+stored-chunk fallback and decompress_chunk. The changes are listed at the top
+of ntfs_lznt.inc (16-bit unit offsets in a caller-owned hash table instead of
+pointers, whole 4096-byte chunks only, no best-compression level; frame
+assembly is done by ntfs_ro.c). The adapted file keeps GPL-2.0 and is
+combined with the GPL-2.0-only kernel; see LICENSE.
+
+Behaviour references (no code imported): Linux v6.12.118 fs/ntfs3/frecord.c
+(ni_read_frame, ni_write_frame), fs/ntfs3/attrib.c (attr_is_frame_compressed),
+both verified byte-identical to the tag; ntfs-3g 2026.9.28
+libntfs-3g/compress.c (ntfs_compressed_attr_pread, ntfs_is_cb_compressed,
+ntfs_comp_set), source tarball SHA-256
+ef4c631d943667885347047aaedf48443c96bf4979c1cf2576d94ef65ed90f46.

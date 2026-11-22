@@ -20,8 +20,12 @@
  * is rebuilt); sparse $DATA allocates on write; a non-resident $I30 bitmap
  * grows in place and a resident one moves out when its record is full; new
  * names that are not DOS names get a generated 8.3 alias (DOS namespace).
- * Compressed and encrypted data are refused with EROFS before anything is
- * written; streams of more than 1024 fragments with EOPNOTSUPP.
+ * Encrypted data are refused with EROFS before anything is written;
+ * streams of more than 1024 fragments with EOPNOTSUPP. fx-ntfswrite round
+ * 2: LZNT1-compressed files are read and written (whole compression units,
+ * copy on write; truncation keeps whole units), new files and folders in a
+ * compressed folder are compressed, and a new security descriptor enters
+ * $Secure ($SDS and its mirror, $SII, $SDH) as Windows and ntfs-3g do.
  */
 #ifndef CIUKI_NTFS_RW_H
 #define CIUKI_NTFS_RW_H

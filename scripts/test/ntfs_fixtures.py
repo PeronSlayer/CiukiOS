@@ -457,7 +457,7 @@ def build(out, entries=2048, only=None):
     if want("compressed"):
         compressed=out/"compressed.img"; format_image(compressed,True)
         populate(compressed,temp,"/compressed.bin",b"compress me\n"*10000); normalize(compressed)
-        images.append(manifest(compressed,tools,kind="compressed",file_error=-95))
+        images.append(manifest(compressed,tools,kind="compressed"))
 
     if want("sparse"):
         sparse=out/"sparse.img"; copy_image(base,sparse)
@@ -605,8 +605,10 @@ def build(out, entries=2048, only=None):
 # ---- f4-04: what the VFS may show, and QEMU fixture/evidence support --------
 FORBIDDEN=set('"*/:<>?\\|')
 # Statuses the VFS must return for a listed file: EOPNOTSUPP (-95) for
-# compressed/encrypted/reparse content, EIO (-5) for damaged metadata.
-EXPECT_STATUS={"compressed":{"/compressed.bin":-95},"encrypted":{"/allocated.bin":-95},
+# encrypted/reparse content, EIO (-5) for damaged metadata. fx-ntfswrite
+# round 2: LZNT1-compressed files are read (the compressed kind's file is
+# hashed against ntfscat like any other).
+EXPECT_STATUS={"encrypted":{"/allocated.bin":-95},
                "reparse":{"/allocated.bin":-95},"runlist":{"/allocated.bin":-5},
                "attribute-list":{"/fragment.bin":-5}}
 # Mount refusal: manifest reason code -> (diagnostic, error)

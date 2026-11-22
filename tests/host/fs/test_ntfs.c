@@ -327,6 +327,20 @@ static void check_unsupported(const char *file, int expected, const char *neighb
     CHECK(listed && e == -FS_ENOENT);
     if (neighbour) CHECK(read_all(volume_path(p, neighbour), data, sizeof(data), &got) == neighbour_error);
 }
+/* fx-ntfswrite round 2: an LZNT1-compressed file (ntfscp on a mkntfs -C
+ * volume) is listed, opened and read like any other file. */
+static void check_compressed(void)
+{
+    char p[FS_PATH_BYTES + 3]; struct fat_entry st; static uint8_t data[120001]; size_t got = 0;
+    CHECK(volume()->ro.mounted && !volume()->error);
+    CHECK(!vfs_stat(&table, volume_path(p, "/compressed.bin"), &st) && st.size == 120000);
+    CHECK(!read_all(p, data, sizeof(data), &got) && got == 120000);
+    for (size_t i = 0; i < got; i++) if (data[i] != (uint8_t)"compress me\n"[i % 12]) { CHECK(0); break; }
+    uint32_t cursor = 0; struct fs_ro_node n, root; bool listed = false; int e;
+    OK(volume()->ro.ops->root(&volume()->ro, &root));
+    while (!(e = fs_ro_next(&volume()->ro, root.id, &cursor, &n))) if (!strcmp(n.name, "compressed.bin")) { listed = true; CHECK(!n.status); }
+    CHECK(listed && e == -FS_ENOENT);
+}
 static void check_sparse(void)
 {
     char p[FS_PATH_BYTES + 3]; struct fat_entry st;
@@ -385,7 +399,7 @@ static int mode_behavior(const char *kind)
     if (n->error) { fprintf(stderr, "mount refused %d %s\n", n->error, n->ro.diagnostic); stop(); return 1; }
     tables();
     if (!strcmp(kind, "clean")) check_clean();
-    else if (!strcmp(kind, "compressed")) check_unsupported("/compressed.bin", -FS_EOPNOTSUPP, 0, 0);
+    else if (!strcmp(kind, "compressed")) check_compressed();
     else if (!strcmp(kind, "encrypted") || !strcmp(kind, "reparse")) check_unsupported("/allocated.bin", -FS_EOPNOTSUPP, "/resident.txt", 0);
     else if (!strcmp(kind, "runlist")) check_unsupported("/allocated.bin", -FS_EIO, "/resident.txt", 0);
     else if (!strcmp(kind, "attribute-list")) check_damaged("/fragment.bin", -FS_EIO);

@@ -202,11 +202,20 @@ class NtfsReadOnly(unittest.TestCase):
     def test_allocated_uninitialized_tail(self): self.verify_fixture("tail")
 
     def test_unsupported_content_is_never_exposed(self):
-        for kind,name in (("compressed","compressed.bin"),("encrypted","allocated.bin"),("reparse","allocated.bin")):
+        for kind,name in (("encrypted","allocated.bin"),("reparse","allocated.bin")):
             with self.subTest(kind=kind):
                 v=self.volume(kind); self.assertEqual(v.error,0)
                 self.assertEqual(v.lookup(v.root(),name)[0],-95)
                 self.assertEqual(v.lookup(v.root(),"compressed.bin:other")[0],-95)
+    def test_compressed_files_are_read(self):
+        # fx-ntfswrite round 2 (EOPNOTSUPP before): LZNT1 units decompressed,
+        # hashed against ntfscat; a named stream is still refused.
+        self.verify_fixture("compressed")
+        v=self.volume("compressed"); err,n=v.lookup(v.root(),"compressed.bin"); self.assertEqual(err,0)
+        buf=C.create_string_buffer(30); got=C.c_size_t(0)
+        self.assertEqual(self.lib.ntfs_ro_pread(v.v,C.byref(n),65530,buf,30,C.byref(got)),0)  # across a unit boundary
+        self.assertEqual(buf.raw[:got.value],(b"compress me\n"*10000)[65530:65560])
+        self.assertEqual(v.lookup(v.root(),"compressed.bin:other")[0],-95)
 
     def test_mount_refusals_and_corruption(self):
         for kind in ("recovery","hibernated","fixup","index","sequence","bitmap",

@@ -16,7 +16,9 @@
  * --failwrite N fails only the N-th write request (a transient device
  * error: nothing of it reaches the media, later requests succeed), so a
  * failure path of the engine runs and its result is checked afterwards.
- * Commands: mkdir P | create P | write P OFF LEN SEED | appends P COUNT LEN SEED
+ * Commands: mkdir P | create P | write P OFF LEN SEED | noise P OFF LEN SEED
+ * (xorshift32 bytes, incompressible; fx-ntfswrite round 2) | fill P OFF LEN BYTE
+ * (LEN copies of BYTE, e.g. zeros) | appends P COUNT LEN SEED
  * (COUNT appends of LEN bytes at the end, one call each) | exact (no
  * preallocation from here on) | truncate P SIZE |
  * rm P | rmdir P | mv A B | attrib P HEX | times P C A W | sync | umount |
@@ -128,6 +130,23 @@ static int resolve(const char *path, struct ntfs_ro_node *out, struct ntfs_ro_no
     *out=cur; return 0;
 }
 static uint8_t pattern(uint64_t off, unsigned seed) { return (uint8_t)((off*131+seed)&0xff); }
+/* fx-ntfswrite round 2: bytes LZNT1 cannot shrink (xorshift32 from the seed,
+ * independent of the offset), as tests/host/test_ntfs_rw.py noise(). */
+static void noise(uint8_t *buf, size_t len, unsigned seed)
+{
+    uint32_t x=seed*2654435761u+1u; if (!x) x=1;
+    for (size_t k=0;k<len;k++) { x^=x<<13; x^=x>>17; x^=x<<5; buf[k]=(uint8_t)x; }
+}
+static int write_all(const struct ntfs_ro_node *node, uint64_t off, const uint8_t *buf, size_t len)
+{
+    size_t total=0; int e=0;
+    while (!e && total<len) {
+        size_t chunk=len-total>1048576 ? 1048576 : len-total, done=0;
+        e=ntfs_rw_pwrite(vol,node,off+total,buf+total,chunk,&done); total+=done;
+        if (!e && done!=chunk) e=-5;
+    }
+    return e;
+}
 static int hash_node(const struct ntfs_ro_node *n, char hex[65], uint64_t *size)
 {
     static uint8_t buf[1<<20]; struct sha256_ctx c; sha256_init(&c); uint64_t off=0; *size=0;
@@ -224,6 +243,15 @@ int main(int argc, char **argv)
             e=resolve(p,&node,&parent,leaf);
             if (!e) { uint8_t *buf=malloc(len ? len : 1); for (size_t k=0;k<len;k++) buf[k]=pattern(off+k,seed);
                 size_t done=0, total=0; while (!e && total<len) { size_t chunk=len-total>1048576 ? 1048576 : len-total; e=ntfs_rw_pwrite(vol,&node,off+total,buf+total,chunk,&done); total+=done; } free(buf); }
+        } else if (!strcmp(cmd,"noise") || !strcmp(cmd,"fill")) {
+            const char *p=argv[++i]; uint64_t off=strtoull(argv[++i],0,10); size_t len=strtoull(argv[++i],0,10);
+            unsigned arg=(unsigned)strtoul(argv[++i],0,10);
+            e=resolve(p,&node,&parent,leaf);
+            if (!e) {
+                uint8_t *buf=malloc(len ? len : 1); if (!buf) exit(3);
+                if (!strcmp(cmd,"noise")) noise(buf,len,arg); else memset(buf,(int)(arg&0xff),len);
+                e=write_all(&node,off,buf,len); free(buf);
+            }
         } else if (!strcmp(cmd,"truncate")) {
             const char *p=argv[++i]; uint64_t size=strtoull(argv[++i],0,10); e=resolve(p,&node,&parent,leaf); if (!e) e=ntfs_rw_truncate(vol,&node,size);
         } else if (!strcmp(cmd,"rm") || !strcmp(cmd,"rmdir")) {

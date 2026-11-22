@@ -87,7 +87,9 @@ class NtfsVfs(unittest.TestCase):
         return rows
 
     def test_trees_hashes_and_listings_match_independent_manifest(self):
-        for kind in ("clean", "fragmented", "negative", "mft-fragmented", "tail", "names", "attributes", "cluster-512"):
+        # fx-ntfswrite round 2: the compressed kind too (LZNT1 read).
+        for kind in ("clean", "fragmented", "negative", "mft-fragmented", "tail", "names", "attributes", "cluster-512",
+                     "compressed"):
             with self.subTest(kind=kind):
                 actual = self.tree(kind); self.assertEqual((actual["M"]["error"], actual["M"]["diagnostic"]), (0, "ntfs"))
                 expected, omitted = FIX.vfs_view(self.fixtures[kind])
@@ -112,7 +114,7 @@ class NtfsVfs(unittest.TestCase):
         self.assertTrue(actual["F"]["/" + "n" * 240 + ".txt"]["alias"].startswith("NNNNNN~"))
 
     def test_unsupported_and_damaged_files_are_listed_but_never_opened(self):
-        for kind, name, status in (("compressed", "/compressed.bin", -95), ("encrypted", "/allocated.bin", -95),
+        for kind, name, status in (("encrypted", "/allocated.bin", -95),
                                    ("reparse", "/allocated.bin", -95), ("runlist", "/allocated.bin", -5),
                                    ("attribute-list", "/fragment.bin", -5)):
             with self.subTest(kind=kind):
