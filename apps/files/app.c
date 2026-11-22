@@ -439,13 +439,18 @@ static int floppy_drive(const struct files_app *a, int d)
 /* fx-emptydrive: a CD-ROM drive keeps its letter with or without a disc. */
 static int optical_drive(const struct files_app *a, int d)
 { return d>=3 && d<26 && a->media.type[d]==CIUKI_MEDIA_OPTICAL; }
+/* fx-usbstick round 2: a USB card reader without a card keeps its letter
+ * (/dev/media: USB type without the medium bit), a removable drive with no
+ * media as Windows 98 lists it. */
+static int usb_empty_drive(const struct files_app *a, int d)
+{ return d>=3 && d<26 && a->media.type[d]==CIUKI_MEDIA_USB && !(a->media.removable_mask & (1u<<d)); }
 /* An existing drive without a mounted medium: Windows 98 asks for one. */
 static int empty_drive(const struct files_app *a, int d)
-{ return (floppy_drive(a,d) || optical_drive(a,d)) && !(a->media.removable_mask & (1u<<d)); }
+{ return (floppy_drive(a,d) || optical_drive(a,d) || usb_empty_drive(a,d)) && !(a->media.removable_mask & (1u<<d)); }
 static uint32_t floppy_slots(const struct files_app *a)
 {
     uint32_t slots=(floppy_drive(a,0) ? 1u : 0u) | (floppy_drive(a,1) ? 2u : 0u) | a->media.removable_mask;
-    for (int d=3;d<26;d++) if (optical_drive(a,d)) slots|=1u<<d;
+    for (int d=3;d<26;d++) if (optical_drive(a,d) || usb_empty_drive(a,d)) slots|=1u<<d;
     return slots;
 }
 static void checkpoint(struct files_app *a, int stage)
@@ -545,7 +550,8 @@ static const uint32_t *drive_icon_of(struct files_app *a, int letter, const char
 {
     if (letter >= 0 && letter < 26) {
         int optical = (a->media.removable_mask & (1u << letter)) && a->media.type[letter] == CIUKI_MEDIA_OPTICAL;
-        int fixed = !(a->media.removable_mask & (1u << letter)) && a->media.type[letter] != CIUKI_MEDIA_FLOPPY;
+        int fixed = !(a->media.removable_mask & (1u << letter)) && a->media.type[letter] != CIUKI_MEDIA_FLOPPY &&
+            a->media.type[letter] != CIUKI_MEDIA_USB;
         if (optical || fixed) {
             char root[8] = "/";
             if (letter != 2) snprintf(root, sizeof(root), "/mnt/%c", 'a' + letter);
@@ -1366,7 +1372,8 @@ static void tree_items(struct files_app *a)
             n->kind==FILES_NODE_SHELL?(n->path[0]=='/' && n->path[1]=='/'?"place:server":"place:network"):
             n->kind==FILES_NODE_RECYCLE?"place:trash":n->kind==FILES_NODE_CONTROL?"menu:control-panel":
             n->kind==FILES_NODE_PRINTERS?"program:printers":n->kind==FILES_NODE_DRIVE?
-            (optical_drive(a,n->name[0]-'A')?"place:optical":floppy_drive(a,n->name[0]-'A')?"place:floppy":"place:volume"):
+            (optical_drive(a,n->name[0]-'A')?"place:optical":floppy_drive(a,n->name[0]-'A')?"place:floppy":
+             usb_empty_drive(a,n->name[0]-'A')?"place:removable":"place:volume"):
             here?"type:folder-open":"type:folder";
         it->icon16=n->kind==FILES_NODE_COMPUTER?(a->ciuki?a->ciuki16:named("place:computer",16)):named(icon,16);
         it->selected = (uint8_t)here; it->depth = (uint8_t)(n->depth > 255 ? 255 : n->depth);
@@ -1737,7 +1744,7 @@ static void row_format(struct files_app *a, unsigned i, uint64_t key, int comput
     if (e->meta.type == FM_DIR) t->size[0] = 0; else kb_text(t->size, sizeof(t->size), e->meta.size);
     int drive=computer && e->name[1]==':' && !e->name[2] && e->name[0]>='A' && e->name[0]<='Z' && e->name[0]!='C' ? e->name[0]-'A' : -1;
     int floppy=floppy_drive(a,drive);
-    int removable=drive>=3 && (a->media.removable_mask & (1u<<drive));
+    int removable=drive>=3 && ((a->media.removable_mask & (1u<<drive)) || usb_empty_drive(a,drive));
     int optical=optical_drive(a,drive);
     const char *drive_icon=floppy ? "place:floppy" : optical ? "place:optical" : removable ? "place:removable" : "place:volume";
     if (computer) snprintf(t->type, sizeof(t->type), "%s", floppy ? _("3.5-Inch Floppy Disk") : optical ? _("CD-ROM Drive") : removable ? _("Removable Drive") : _("Disk Drive"));
@@ -1780,6 +1787,8 @@ static void row_format(struct files_app *a, unsigned i, uint64_t key, int comput
     else if (volume_label[0]) snprintf(row_label,row_label_size,"%s (%s)",volume_label,e->name);
     /* fx-emptydrive: Windows 98 My Computer names an empty CD-ROM drive. */
     else if (computer && optical && !removable) snprintf(row_label,row_label_size,_("Compact Disc (%s)"),e->name);
+    /* fx-usbstick round 2: and a card reader without a card. */
+    else if (computer && usb_empty_drive(a,drive)) snprintf(row_label,row_label_size,_("Removable Disk (%s)"),e->name);
     row_string(&t->label, row_label);
     if (row_label[0] && !t->label) key = 0;   /* out of memory: format it again next time */
     t->key = key; t->pending = 0; t->icon16 = t->icon32 = NULL;
@@ -2659,7 +2668,8 @@ static void *scan_run(void *arg)
                 /* fx-17b: Windows 98 reads a diskette when its drive is opened;
                  * there is no insertion event. Read it once, then retry. */
                 int d = media_drive(s->target);
-                if (s->error && floppy_drive(a, d) && a->media_load && !scan_cancelled(s) && !a->media_load((unsigned)d)) {
+                /* fx-usbstick round 2: a card reader's empty letter likewise asks the reader for a card. */
+                if (s->error && (floppy_drive(a, d) || usb_empty_drive(a, d)) && a->media_load && !scan_cancelled(s) && !a->media_load((unsigned)d)) {
                     struct ciuki_media_state state = a->media;
                     if (a->media_read && !a->media_read(&state)) { s->changed = 1; a->media = state; }
                     s->error = fm_navigate(&a->model, s->target);
@@ -3855,7 +3865,7 @@ static void property_paint(struct du_ui *u,void *ctx)
     const uint32_t blue=0xff2059c5u,purple=0xffc52dafu;
     struct du_canvas *c=&u->canvas;
     int drive=a->property_drive;
-    int floppy=floppy_drive(a,drive), removable=drive>=3 && (a->media.removable_mask & (1u<<drive));
+    int floppy=floppy_drive(a,drive), removable=drive>=3 && ((a->media.removable_mask & (1u<<drive)) || usb_empty_drive(a,drive));
     int optical=optical_drive(a,drive);
     const char *icon=floppy ? "place:floppy" : optical ? "place:optical" : removable ? "place:removable" : "place:volume";
     const uint32_t *pixels=named(icon,32);

@@ -498,6 +498,83 @@ static void enumerate_stick(const char *path,unsigned overshoot)
     fx_end();
 }
 
+/* fx-usbstick: the T23 boots 57-59 of 2026-11-22. The Logitech receiver
+ * 046d:c52b sits on port 1 at boot, port 2 is empty; a stick inserted later
+ * produced no record at all. Root-port changes are now seen by the 250 ms
+ * root-hub poll (usb_rh_poll, Linux hcd.c rh_timer_func ->
+ * uhci_hub_status_data) independently of the worker's own cadence: here the
+ * worker's periodic scan is never due, and only the poll's wake triggers the
+ * scan that enumerates, mounts and later removes the stick. */
+static int stick_drive(struct usb_device *stick)
+{
+    struct storage *s=storage_get();
+    for(unsigned d=0;d<26;d++)
+        if(s->vfs.volumes[d] && s->volumes[d].removable && s->volumes[d].part.parent==&stick->storage.block) return (int)d;
+    return -1;
+}
+static struct usb_device *bound_stick(void)
+{
+    for(unsigned i=m.h.device_count;i--;) {
+        struct usb_device *d=&m.h.devices[i];
+        if(d->present && d->storage.bound) return d;
+    }
+    return NULL;
+}
+static void hotplug_any_time(const char *path)
+{
+    fx_begin(path,0);
+    fx.dev[FX_STICK].present=false;fx.portsc[FX_STICK]=0; /* port 2 empty at boot */
+    usb_step(&m.h);
+    assert(m.h.device_count==1 && m.h.devices[0].configured && !bound_stick());
+    assert(!record_count("[usb] roothub change"));
+    /* Idle bus: the poll reads PORTSC, sees no change and wakes nobody. */
+    for(unsigned i=0;i<12;i++) { fx_sleep(NULL,250);assert(!usb_rh_poll(&m.h) && !m.h.rh_pending); }
+    uint8_t sector[512];
+    for(unsigned cycle=0;cycle<4;cycle++) {
+        fx_sleep(NULL,37+cycle*113); /* insertion at an arbitrary moment */
+        m.h.next_scan=m.now+3600000; /* the worker's own cadence never comes due */
+        fx_plug_healthy(false);
+        unsigned changes=record_count("[usb] roothub change");
+        assert(usb_rh_poll(&m.h) && (m.h.rh_pending&2));
+        assert(record_count("[usb] roothub change")==changes+1 && strstr(records,"port=2 portsc=00000093 connected=1"));
+        usb_step(&m.h); /* woken by the poll */
+        struct usb_device *stick=bound_stick();
+        assert(stick && stick->storage.online && stick->storage.published && !stick->quarantined && !m.h.rh_pending);
+        int drive=stick_drive(stick);assert(drive>=4);
+        assert(!stick->storage.block.read(&stick->storage.block,0,1,sector) && !memcmp(sector,m.image,512));
+        assert(!usb_rh_poll(&m.h)); /* serviced: no further wake */
+        /* Surprise removal at another arbitrary moment. */
+        fx_sleep(NULL,500+cycle*71);
+        m.h.next_scan=m.now+3600000;
+        fx_unplug();
+        assert(usb_rh_poll(&m.h) && (m.h.rh_pending&2));
+        usb_step(&m.h);
+        assert(!stick->present && stick_drive(stick)<0 && !m.h.root_child[FX_STICK] && !m.h.rh_pending);
+        assert(m.h.devices[0].present && m.h.devices[0].configured); /* the receiver is untouched */
+    }
+    /* A change the worker cannot service (its reservation never released)
+     * is recorded once after 2 s, naming the holder. */
+    fx_plug_healthy(false);
+    m.h.next_scan=m.now+3600000;
+    m.h.busy=true;m.h.busy_site=0x1234;
+    assert(usb_rh_poll(&m.h));
+    for(unsigned i=0;i<12;i++) { fx_sleep(NULL,250);assert(usb_rh_poll(&m.h)); }
+    assert(record_count("[usb] roothub stall")==1 && strstr(records,"ports=2 ") && strstr(records,"busy=1 busy_site=00001234"));
+    m.h.busy=false;m.h.busy_site=0;
+    usb_step(&m.h);
+    struct usb_device *stick=bound_stick();assert(stick && stick_drive(stick)>=4);
+    /* usbscan=0 (f1-87) stops only the periodic scans: insertion and
+     * removal still work through the poll. */
+    memcpy(g_boot.options,"usbscan=0",10);
+    fx_unplug();fx_sleep(NULL,250);
+    assert(usb_rh_poll(&m.h));usb_step(&m.h);assert(!stick->present && stick_drive(stick)<0);
+    fx_sleep(NULL,250);fx_plug_healthy(false);
+    assert(usb_rh_poll(&m.h));usb_step(&m.h);
+    stick=bound_stick();assert(stick && stick_drive(stick)>=4);
+    unsigned scans=m.h.rh_scans;fx_scan(2000);assert(m.h.rh_scans==scans); /* no periodic scan */
+    memset(g_boot.options,0,sizeof(g_boot.options));
+    fx_end();
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);
@@ -518,6 +595,8 @@ int main(int argc,char **argv)
     puts("PASS fx-21b dead stick, fast re-plug (connect change between scans): port released, enumerated and mounted");
     quiesce_abort(argv[1]);
     puts("PASS fx-21b power quiesce ends a 5 s enumeration wait at once without an unrecognized count");
+    hotplug_any_time(argv[1]);
+    puts("PASS fx-usbstick hot-plug at any time: receiver on port 1, stick inserted/removed four times on port 2 between scans, seen by the root-hub poll, enumerated, mounted, read, surprise-removed; unserviced change recorded once with the reservation holder; usbscan=0 keeps hot-plug");
     puts("PASS fx-21 UHCI enumeration suite (ASan/UBSan)");
     return 0;
 }

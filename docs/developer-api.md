@@ -2728,6 +2728,9 @@ removable_mask includes ejectable USB and optical media; type[] distinguishes th
 fx-emptydrive: a CD-ROM drive owns its letter from boot; type[] reports
 CIUKI_MEDIA_OPTICAL there with or without a disc, removable_mask has the
 bit (and generation[] the medium) only while a disc is mounted.
+fx-usbstick round 2: a USB card reader without a card reports
+CIUKI_MEDIA_USB at its letter without its removable_mask bit, generation[]
+the reader's; MEDIA_SAFE_REMOVE of that generation ejects the reader.
 A removal names a generation and ejects the physical USB device or CD.
 
 ```c
@@ -2839,6 +2842,9 @@ fx-17b: floppy drives A:/B: report type CIUKI_MEDIA_FLOPPY whenever the
 controller found the drive; removable_mask has the bit only while a
 diskette is mounted. MEDIA_FLOPPY_LOAD (request: ciuki_media_remove with
 generation 0) reads the diskette in the drive (Retry); ENXIO: no disk.
+fx-usbstick round 2: also on a USB card reader's empty letter (drive
+3..25): the kernel polls the reader for a card; ENXIO: no card, ENODEV:
+not a floppy or card-reader letter.
 
 ```c
 #define CIUKI_MEDIA_FLOPPY 4u

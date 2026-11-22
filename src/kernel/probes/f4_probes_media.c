@@ -23,6 +23,9 @@ static int digest_in(struct vfs_table *table, const char *path, uint64_t *size, 
     vfs_close(table,h); uint8_t hash[32]; sha256_final(&ctx,hash); sha256_hex(hash,hex); return e;
 }
 static int digest(const char *path, uint64_t *size, char hex[65]) { return digest_in(&optical_table,path,size,hex); }
+/* The optical probe's own bound for its small declared fixtures (formerly
+ * the fs_ro view limit FS_RO_ENTRIES, removed by fx-usbstick round 2). */
+#define OPTICAL_FIXTURE_ENTRIES 512u
 struct walk_frame { struct walk_frame *parent; uint64_t directory; uint32_t cursor; unsigned depth; char prefix[FS_PATH_BYTES]; };
 static int listing(struct fs_ro_volume *ro, uint64_t directory, const char *prefix, unsigned drive, unsigned cycle, unsigned depth)
 {
@@ -34,7 +37,7 @@ static int listing(struct fs_ro_volume *ro, uint64_t directory, const char *pref
         vfs_lock(optical_table.vfs,vfs_drive_mask(drive)); e=VFS_IO(optical_table.vfs,fs_ro_next(ro,top->directory,&top->cursor,&n)); vfs_unlock(optical_table.vfs);
         if (e==-FS_ENOENT) { struct walk_frame *old=top; top=top->parent; fs_free(old); e=0; continue; }
         if (e) break;
-        if (++entries>FS_RO_ENTRIES) { e=-FS_ENOSPC; break; }
+        if (++entries>OPTICAL_FIXTURE_ENTRIES) { e=-FS_ENOSPC; break; }
         char path[FS_PATH_BYTES]; unsigned len=(unsigned)strlen(top->prefix), name=(unsigned)strlen(n.name);
         if (len+name+2>=sizeof(path)) { e=-FS_ENAMETOOLONG; break; }
         memcpy(path,top->prefix,len); path[len++]='/'; memcpy(path+len,n.name,name+1);

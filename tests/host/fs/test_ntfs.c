@@ -353,13 +353,23 @@ static void check_sparse(void)
 }
 static void check_large(void)
 {
-    char p[FS_PATH_BYTES + 3]; struct fat_entry st, e; struct vfs_find find;
-    /* 2048 entries exceed the 256-entry VFS directory view: explicit ENOSPC,
-     * never a truncated listing. The root stays usable. */
-    CHECK(vfs_find_first(&table, volume_path(p, "/many/*.*"), 16, &find, &e) == -FS_ENOSPC);
-    CHECK(vfs_stat(&table, volume_path(p, "/many/entry-00000.txt"), &st) == -FS_ENOSPC);
+    char p[FS_PATH_BYTES + 3]; struct fat_entry st;
+    /* fx-usbstick round 2: no directory entry limit (the f4-04 view refused
+     * this 2048-entry directory with ENOSPC). Every entry is listed by the
+     * long-name and the DOS search, the first, middle and last resolve, and
+     * the root stays usable. */
+    CHECK(count_find("/many/*.*", 16) == 2048);
+    CHECK(count_find("/many/*.*", 16 | VFS_FIND_DOS) == 2048);
+    static const char *const names[] = { "/many/entry-00000.txt", "/many/entry-01024.txt", "/many/entry-02047.txt" };
+    for (unsigned i = 0; i < 3; i++) {
+        CHECK(!vfs_stat(&table, volume_path(p, names[i]), &st) && !(st.attr & FS_RO_DIRECTORY) && st.size == 12);
+        char alias[FS_PATH_BYTES + 3]; snprintf(alias, sizeof(alias), "/many/%s", st.alias);
+        struct fat_entry by_alias; CHECK(!vfs_stat(&table, volume_path(p, alias), &by_alias) && !strcmp(by_alias.name, st.name));
+        char want[16]; snprintf(want, sizeof(want), "entry %05u\n", i == 0 ? 0u : i == 1 ? 1024u : 2047u);
+        expect_file(names[i], want, 12);
+    }
+    CHECK(vfs_stat(&table, volume_path(p, "/many/entry-02048.txt"), &st) == -FS_ENOENT);
     CHECK(!vfs_stat(&table, volume_path(p, "/many"), &st) && (st.attr & FS_RO_DIRECTORY));
-    CHECK(vfs_find_first(&table, volume_path(p, "/many/*.*"), 16, &find, &e) == -FS_ENOSPC);
 }
 static void check_damaged(const char *file, int expected)
 {
@@ -667,6 +677,125 @@ static int mode_appends(void)
     stop(); return failures ? 1 : 0;
 }
 
+/* ---- fx-usbstick round 2: a 10,000-entry directory --------------------
+ * LIST holds the names ntfs-3g wrote into /many, one per line ("A\tname\t
+ * DOSNAME" for the ones it gave a stored DOS name). Mode bigdir (read-only
+ * disk): every name listed exactly once by fs_ro_next in byte order, unique
+ * aliases, the stored DOS names kept, the long-name and DOS searches count
+ * them all, the first/middle/last name and alias resolve. Mode bigdir-rw
+ * (writable copy): a listing continues while files are created and removed
+ * through the VFS; the caller reads the result back with ntfsls. */
+struct big_name { char *name, *dos; };
+static struct big_name *big; static unsigned big_count;
+static int big_cmp(const void *a, const void *b) { return strcmp(((const struct big_name *)a)->name, ((const struct big_name *)b)->name); }
+static void big_load(const char *list)
+{
+    FILE *f = fopen(list, "r"); if (!f) { perror(list); exit(2); }
+    char line[1024]; unsigned cap = 0;
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\n")] = 0; if (!line[0]) continue;
+        if (big_count == cap) { cap = cap ? cap * 2 : 1024; big = realloc(big, cap * sizeof(*big)); if (!big) exit(2); }
+        char *tab = strchr(line, '\t');
+        if (line[0] == 'A' && tab) { char *name = tab + 1, *dos = strchr(name, '\t'); if (!dos) exit(2); *dos++ = 0;
+            big[big_count].name = strdup(name); big[big_count].dos = strdup(dos); }
+        else { big[big_count].name = strdup(line); big[big_count].dos = 0; }
+        big_count++;
+    }
+    fclose(f); qsort(big, big_count, sizeof(*big), big_cmp);
+}
+static int big_text_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static int big_find(const char *name)
+{
+    struct big_name key = { (char *)name, 0 };
+    struct big_name *hit = bsearch(&key, big, big_count, sizeof(*big), big_cmp);
+    return hit ? (int)(hit - big) : -1;
+}
+static uint64_t big_directory(void)
+{
+    struct fs_ro_node root, many; OK(volume()->ro.ops->root(&volume()->ro, &root));
+    OK(fs_ro_lookup(&volume()->ro, root.id, "many", &many)); CHECK(many.attr & FS_RO_DIRECTORY);
+    return many.id;
+}
+static int mode_bigdir(const char *list)
+{
+    big_load(list); start(); struct storage_ntfs *n = volume();
+    if (n->error) { fprintf(stderr, "mount refused %d %s\n", n->error, n->ro.diagnostic); stop(); return 1; }
+    OK(vfs_table_init(&storage->vfs, &table, 2)); /* not a normalized f4 fixture: no fixed serial */
+    uint64_t dir = big_directory();
+    unsigned *seen = calloc(big_count, sizeof(unsigned)); char **aliases = calloc(big_count + 1, sizeof(char *));
+    uint32_t cursor = 0; struct fs_ro_node e; unsigned k = 0, dos_kept = 0, other = 0; int r; char prev[FS_NAME_BYTES] = "";
+    while (!(r = fs_ro_next(&n->ro, dir, &cursor, &e))) {
+        int i = big_find(e.name);
+        if (i < 0) { other++; continue; }
+        seen[i]++; CHECK(strcmp(prev, e.name) < 0); snprintf(prev, sizeof(prev), "%s", e.name);
+        if (k < big_count) aliases[k++] = strdup(e.alias);
+        if (big[i].dos) { dos_kept += !strcmp(e.alias, big[i].dos); }
+    }
+    if (r != -FS_ENOENT) printf("B\tlisting ended with %d after %u names\n", r, k);
+    CHECK(r == -FS_ENOENT && !other);
+    unsigned once = 0, dos = 0; for (unsigned i = 0; i < big_count; i++) { once += seen[i] == 1; dos += big[i].dos != 0; }
+    CHECK(once == big_count && k == big_count && dos_kept == dos);
+    qsort(aliases, k, sizeof(char *), big_text_cmp);
+    unsigned dup = 0; for (unsigned i = 1; i < k; i++) dup += !strcmp(aliases[i - 1], aliases[i]);
+    for (unsigned i = 0; i < k; i++) free(aliases[i]);
+    CHECK(!dup);
+    printf("B\tlisted=%u once=%u dos_kept=%u/%u unique_aliases=%u\n", k, once, dos_kept, dos, k - dup);
+    CHECK(count_find("/many/*.*", 0x37) == big_count);
+    CHECK(count_find("/many/*.*", 0x37 | VFS_FIND_DOS) == big_count);
+    char p[FS_PATH_BYTES + 3], q[FS_PATH_BYTES + 3]; struct fat_entry st, by_alias;
+    unsigned probes[3] = { 0, big_count / 2, big_count - 1 };
+    for (unsigned j = 0; j < 3; j++) {
+        snprintf(q, sizeof(q), "/many/%s", big[probes[j]].name);
+        CHECK(!vfs_stat(&table, volume_path(p, q), &st) && !strcmp(st.name, big[probes[j]].name));
+        snprintf(q, sizeof(q), "/many/%s", st.alias);
+        CHECK(!vfs_stat(&table, volume_path(p, q), &by_alias) && !strcmp(by_alias.name, st.name));
+        printf("B\tlookup %s alias %s\n", st.name, st.alias);
+    }
+    expect_file("/many/DSC00000.JPG", "entry 00000\n", 12);
+    zero_writes(); free(seen); free(aliases);
+    stop(); printf("PASS bigdir checks=%u failures=%u\n", checks, failures);
+    return failures ? 1 : 0;
+}
+static int mode_bigdir_rw(const char *list)
+{
+    big_load(list); rw_start(); struct storage_ntfs *n = volume();
+    if (n->error || !n->ro.writable) { stop(); return 3; }
+    OK(vfs_table_init(&storage->vfs, &table, 2)); uint64_t dir = big_directory();
+    unsigned *seen = calloc(big_count, sizeof(unsigned)); uint32_t cursor = 0; struct fs_ro_node e;
+    char p[FS_PATH_BYTES + 3], q[FS_PATH_BYTES + 3]; int r;
+    /* Creations and removals ahead of the cursor: every name exactly once. */
+    for (unsigned k = 0; k < 4000; k++) { OK(fs_ro_next(&n->ro, dir, &cursor, &e)); int i = big_find(e.name); CHECK(i >= 0); if (i >= 0) seen[i]++; }
+    for (unsigned k = 0; k < 50; k++) {
+        snprintf(q, sizeof(q), "/many/zz new %02u.txt", k);
+        int h = vfs_open(&table, volume_path(p, q), VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0); CHECK(h >= 0); if (h >= 0) OK(vfs_close(&table, h));
+        if (h < 0 && !k) printf("W\tcreate in the big folder failed with %d\n", h);
+        snprintf(q, sizeof(q), "/many/%s", big[6000 + k].name); OK(vfs_delete(&table, volume_path(p, q)));
+    }
+    unsigned added = 0, removed = 0;
+    while (!(r = fs_ro_next(&n->ro, dir, &cursor, &e))) {
+        if (!strncmp(e.name, "zz new ", 7)) { added++; continue; }
+        int i = big_find(e.name); CHECK(i >= 0); if (i < 0) continue;
+        seen[i]++; removed += i >= 6000 && i < 6050;
+    }
+    unsigned once = 0, twice = 0; for (unsigned i = 0; i < big_count; i++) { once += seen[i] == 1; twice += seen[i] > 1; }
+    CHECK(r == -FS_ENOENT && added == 50 && !removed && once == big_count - 50 && !twice);
+    printf("W\tahead once=%u added=%u removed_listed=%u\n", once, added, removed);
+    /* Removals behind the cursor shift the rebuilt view (today's index
+     * cursor): no error and no name twice. */
+    memset(seen, 0, big_count * sizeof(unsigned)); cursor = 0;
+    for (unsigned k = 0; k < 3000; k++) { OK(fs_ro_next(&n->ro, dir, &cursor, &e)); int i = big_find(e.name); if (i >= 0) seen[i]++; }
+    for (unsigned k = 0; k < 50; k++) { snprintf(q, sizeof(q), "/many/%s", big[100 + k].name); OK(vfs_delete(&table, volume_path(p, q))); }
+    while (!(r = fs_ro_next(&n->ro, dir, &cursor, &e))) { int i = big_find(e.name); if (i >= 0) seen[i]++; }
+    twice = 0; for (unsigned i = 0; i < big_count; i++) twice += seen[i] > 1;
+    CHECK(r == -FS_ENOENT && !twice);
+    unsigned total = 0; cursor = 0; while (!fs_ro_next(&n->ro, dir, &cursor, &e)) total++;
+    CHECK(total == big_count - 100 + 50);
+    printf("W\tbehind twice=%u total=%u\n", twice, total);
+    OK(vfs_flush_drive(&table, n->drive)); free(seen);
+    stop(); printf("PASS bigdir-rw checks=%u failures=%u\n", checks, failures);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) { fprintf(stderr, "usage: test_ntfs image tree|behavior kind|refusal|lifecycle|faults\n"); return 2; }
@@ -678,5 +807,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[2], "faults")) return mode_faults();
     if (!strcmp(argv[2], "rw")) return mode_rw(argc == 4 ? argv[3] : 0);
     if (!strcmp(argv[2], "appends")) return mode_appends();
+    if (!strcmp(argv[2], "bigdir") && argc == 4) return mode_bigdir(argv[3]);
+    if (!strcmp(argv[2], "bigdir-rw") && argc == 4) return mode_bigdir_rw(argv[3]);
     return 2;
 }

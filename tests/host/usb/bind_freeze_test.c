@@ -18,6 +18,9 @@ void ktimer_arm(struct ktimer *t,uint64_t deadline,unsigned kind,void *owner,
                 const uint32_t *generation,ktimer_fn callback)
 { (void)t;(void)deadline;(void)kind;(void)owner;(void)generation;assert(callback==task_timer_event); }
 bool ktimer_cancel(struct ktimer *t) { (void)t;return true; }
+/* fx-w32first2 (2026-11-20): task_foreground also asks the start-boost table;
+ * no process of this fixture is starting. */
+static bool start_boosted(const struct process *p) { (void)p; return false; }
 #include "usb_bind_queues.inc"
 
 static struct task desktop_task, writer_task, other_usb_task;
@@ -122,7 +125,7 @@ static void scenario(const char *path,unsigned kind)
     case 1:m.forever_csw=true;break;
     case 2:m.forever_stall=true;break;
     case 3:m.nak_capacity=true;break;
-    case 4:m.nak_mount=true;break;
+    case 4:m.nak_mount=true;m.nak_mount_after=1;break; /* fx-usbstick round 2: past the bind's block-zero READ(10) */
     case 5:m.slow_all=true;break;
     case 6: /* A desktop client owns VFS during the first synchronous record. */
         fs_lock_take(&storage_get()->vfs.lock);desktop_holding=true;hold_until=30; m.forever_data=true;break;
@@ -199,7 +202,9 @@ static void successful_bind(const char *path,bool slow)
     setup(path,true);activate_log();use_uhci();
     uint8_t *original=m.image;size_t original_bytes=m.bytes;
     small_stick();
-    if(slow) {m.ready_at=m.now+4000;m.flush_delay=2000;m.first_read_delay=2000;}
+    /* fx-usbstick round 2: the bind's block-zero READ(10) and the mount's
+     * first READ(10) are both slow. */
+    if(slow) {m.ready_at=m.now+4000;m.flush_delay=2000;m.first_read_delay=2000;m.slow_reads=2;}
     desktop_holding=false;desktop_turns=writer_turns=other_turns=0;sleep_hook=replay;
     assert(!usb_storage_attach(device()));usb_storage_service(&m.h);sleep_hook=NULL;
     assert(device()->storage.online && !block()->quarantined && !device()->storage.binding);
@@ -207,18 +212,20 @@ static void successful_bind(const char *path,bool slow)
     check_disk_record("[usb-storage] stage=capacity addr=1\n");
     check_disk_record("[usb-storage] stage=flush addr=1\n");
     check_disk_record("[usb-storage] stage=mount addr=1\n");
-    const char *stages[]={"max_lun","inquiry","ready","capacity","flush","mode","mount"};
-    uint64_t total=0,ready_ms=0,flush_ms=0,mount_ms=0;
+    /* fx-usbstick round 2: sd_revalidate_disk order, block-zero read and
+     * MODE SENSE before the SYNCHRONIZE CACHE probe. */
+    const char *stages[]={"max_lun","inquiry","ready","capacity","block_zero","mode","flush","mount"};
+    uint64_t total=0,ready_ms=0,flush_ms=0,mount_ms=0,zero_ms=0;
     for(unsigned i=0;i<ARRAY_SIZE(stages);i++) {
         uint64_t elapsed=stage_elapsed(stages[i]);
-        if(i==2)ready_ms=elapsed;if(i==4)flush_ms=elapsed;if(i==6)mount_ms=elapsed;
+        if(i==2)ready_ms=elapsed;if(i==4)zero_ms=elapsed;if(i==6)flush_ms=elapsed;if(i==7)mount_ms=elapsed;
         else total+=elapsed;
     }
     const char *p=strstr(records,"[usb-storage] ready addr=1 sectors=");assert(p);
     p=strstr(p," elapsed_ms=");assert(p);
     assert(strtoull(p+12,NULL,10)==total);
     if(slow) {
-        assert(ready_ms>=3900 && ready_ms<4200 && flush_ms>=2000 && flush_ms<2100);
+        assert(ready_ms>=3900 && ready_ms<4200 && flush_ms>=2000 && flush_ms<2100 && zero_ms>=2000 && zero_ms<2100);
         assert(mount_ms>=2000 && m.ready_commands>3 && device()->storage.published);
         struct vfs_table table;assert(!vfs_table_init(&storage_get()->vfs,&table,4));
         int fd=vfs_open(&table,"E:/SHORT.BIN",VFS_READ,VFS_DENY_NONE,0);assert(fd>=0);

@@ -41,6 +41,14 @@ struct blkdev {
     int (*media_check)(struct blkdev *dev); /* optional, sleepable readiness */
     uint64_t capacity;                 /* number of sectors, not last LBA */
     uint32_t sector_size;              /* FAT/partition: 512; ATAPI: 2048 */
+    /* fx-usbstick r2 (I1): the medium's logical block size in bytes; 0 or 512
+     * means 512. As Linux bdev_logical_block_size (include/linux/blkdev.h,
+     * drivers/scsi/sd.c sd_read_capacity, v6.12): addressing (lba, count,
+     * capacity) stays in 512-byte units like Linux's sector_t
+     * (logical_to_sectors), but partition tables are read in logical blocks
+     * (block/partitions/msdos.c, efi.c) and a file system whose own sector is
+     * smaller than the logical block is refused (vfat, exfat, ntfs3). */
+    uint32_t logical_block_size;
     uint32_t media_generation;         /* zero for fixed disks; never recycled */
     enum blkdev_cache_state write_cache_state;
     bool quarantined;
@@ -74,6 +82,12 @@ static inline void blkdev_fat_window_attach(struct blkdev *d, struct blkdev_fat_
 static inline void blkdev_fat_window_detach(struct blkdev *d, struct blkdev_fat_window *w) {
     struct blkdev_fat_window *expected=w;
     (void)__atomic_compare_exchange_n(&d->fat_window,&expected,(struct blkdev_fat_window *)0,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+}
+/* fx-usbstick r2 (I1): the medium's logical block size in bytes (512 when
+ * unset), Linux bdev_logical_block_size; a power of two from 512 to 4096
+ * (Linux sd_read_capacity accepts 512, 1024, 2048 and 4096). */
+static inline uint32_t blkdev_logical_block_size(const struct blkdev *d) {
+    return d && d->logical_block_size > 512 ? d->logical_block_size : 512;
 }
 static inline int blkdev_range(struct blkdev *d, uint64_t lba, uint32_t n) {
     if (!d || (d->sector_size != 512 && d->sector_size != 2048) || !n || lba >= d->capacity || n > d->capacity-lba) return -FS_EINVAL;
