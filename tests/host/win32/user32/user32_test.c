@@ -5355,6 +5355,8 @@ static void test_high_contrast(void)
     CHECK(GetSystemMetrics(3)==ap_scale(&saved,source->size[7]));
     /* fx-syscolor round 2: SM_CYCAPTION = iCaptionHeight + SM_CYBORDER (Wine 10.0 sysparams.c). */
     CHECK(GetSystemMetrics(4)==ap_scale(&saved,source->size[2])+1);
+    /* fx-syscolor round 4: SM_CXSIZE = iCaptionWidth, SM_CYSIZE = iCaptionHeight (Wine get_system_metrics). */
+    CHECK(GetSystemMetrics(30)==ap_scale(&saved,source->size[8]) && GetSystemMetrics(31)==ap_scale(&saved,source->size[2]));
     CHECK(GetSystemMetrics(54)==ap_scale(&saved,source->size[10]));
     /* fx-syscolor round 3 (lead decision 3), Wine 10.0 sysparams.c: SM_CYMENU = iMenuHeight + 1,
      * SM_CYSMCAPTION = iSmCaptionHeight + 1, SM_CXSMSIZE = iSmCaptionWidth, SM_CYSMSIZE = iSmCaptionHeight. */
@@ -5550,6 +5552,8 @@ static void test_syscolor_scheme(void) {
    * a title size the user saved (24 or 30 here) answers that size + 1. */
   uint8_t ncm[340]={0}; w32_put32(ncm,340);
   CHECK(GetSystemMetrics(4)==21 && SystemParametersInfoA(41,340,ncm,0) && w32_u32(ncm+20)==20);
+  /* fx-syscolor round 4 (lead decision 1): SM_CYSIZE is iCaptionHeight, SM_CXSIZE iCaptionWidth. */
+  CHECK(GetSystemMetrics(31)==20 && GetSystemMetrics(30)==18 && w32_u32(ncm+16)==18);
   /* fx-syscolor round 3 (lead decision 3): without a desktop the menu and small-caption metrics are
    * Windows Standard's (iMenuHeight 18, iSmCaptionWidth/Height 15) with Wine's relations: SM_CYMENU 19,
    * SM_CYSMCAPTION 16, SM_CXSMSIZE 15, SM_CYSMSIZE 15; SPI_GETNONCLIENTMETRICS reports the same items. */
@@ -5563,14 +5567,15 @@ static void test_syscolor_scheme(void) {
     ap_encode(&custom,encoded); u32_appearance_load(encoded); syscolor_drain(&colour,&setting,&action);
     w32_put32(ncm,340);
     CHECK(GetSystemMetrics(4)==titles[i]+1 && SystemParametersInfoA(41,340,ncm,0) && w32_u32(ncm+20)==titles[i]);
+    CHECK(GetSystemMetrics(31)==titles[i] && GetSystemMetrics(30)==(int)w32_u32(ncm+16));
     /* ap_default: menu 18, small caption 18 x 18. */
     CHECK(GetSystemMetrics(15)==19 && GetSystemMetrics(55)==18 && w32_u32(ncm+156)==18);
     CHECK(GetSystemMetrics(51)==19 && GetSystemMetrics(52)==18 && GetSystemMetrics(53)==18);
     CHECK(w32_u32(ncm+84)==18 && w32_u32(ncm+88)==18);
   }
   u32_appearance_load(""); syscolor_drain(&colour,&setting,&action);
-  CHECK(GetSystemMetrics(4)==21);
-  puts("PASS fx-syscolor 29 COLOR_* indices from the scheme, Windows Standard without a desktop, SM_CYCAPTION = iCaptionHeight + 1, SM_CYMENU/SM_CYSMCAPTION/SM_C?SMSIZE as Wine, one system brush per index follows every change and survives DeleteObject, notifications");
+  CHECK(GetSystemMetrics(4)==21 && GetSystemMetrics(31)==20);
+  puts("PASS fx-syscolor 29 COLOR_* indices from the scheme, Windows Standard without a desktop, SM_CYCAPTION = iCaptionHeight + 1, SM_CYSIZE = iCaptionHeight, SM_CYMENU/SM_CYSMCAPTION/SM_C?SMSIZE as Wine, one system brush per index follows every change and survives DeleteObject, notifications");
 }
 static void test_spi(void) {
   UINT timeout=0; BOOL active=1;
