@@ -2792,6 +2792,7 @@ int vfs_update_in_use(struct vfs_table *t,const char *path,char name[32])
         struct fat_volume *vol=t->vfs->volumes[r.drive];
         bool busy=node_find(t->vfs,vol,&ent)!=0;
         if(px_legacy_busy && px_legacy_busy(t->vfs,vol,&ent)) busy=true;
+        if(px_legacy_image && px_legacy_image(t->vfs,vol,&ent)) busy=true; /* fx-hlacc3 */
         if(busy) {
             if(px_update_holder) px_update_holder(t->vfs,vol,&ent,name);
             if(!name[0]) __builtin_memcpy(name,"System service or DOS program",30);
@@ -4491,9 +4492,12 @@ int vfs_directory_pinned(struct vfs *v, struct fat_volume *vol, uint32_t directo
         }
     return 0;
 }
-static int busy(struct vfs *v, struct fat_volume *vol, const struct fat_entry *ent) {
+/* fx-hlacc3 round 3 (fastfat): a running EXE or loaded DLL cannot be
+ * deleted (access denied, DOS 5) but may itself be renamed. */
+static int busy(struct vfs *v, struct fat_volume *vol, const struct fat_entry *ent, bool rename_source) {
     if (node_find(v,vol,ent)) return -FS_EBUSY;
     if (px_legacy_busy && px_legacy_busy(v,vol,ent)) return -FS_EBUSY;
+    if (!rename_source && px_legacy_image && px_legacy_image(v,vol,ent)) return -FS_EACCES;
     if (!(ent->attr&FAT_ATTR_DIR)) return 0;
     for (unsigned i=0;i<VFS_NODES;i++) if (v->nodes[i].refs && v->nodes[i].volume==vol) {
         int e=contains(v,vol,ent->first,v->nodes[i].entry.parent); if (e) return e<0 ? e : -FS_EBUSY;
@@ -4555,7 +4559,7 @@ static int remove_path(struct vfs_table *t, const char *path, bool dir) {
     if (!e && !target_matches(t,&grant,t->vfs->volumes[r.drive],&ent,0)) e=-FS_EBUSY;
     if (!e) {
         struct fat_volume *v=t->vfs->volumes[r.drive];
-        if (!(e=busy(t->vfs,v,&ent))) e=remove_announced(t->vfs,v,&ent,dir);
+        if (!(e=busy(t->vfs,v,&ent,false))) e=remove_announced(t->vfs,v,&ent,dir);
     }
     writer_unlock(t->vfs,turn); return e;
 }
@@ -4580,7 +4584,7 @@ int vfs_log_rotate(struct vfs_table *t, const char *current, const char *previou
         if (r.drive!=drive || r.parent!=parent || !r.name[0]) { e=-FS_EINVAL; break; }
         if (present[i]) {
             if (entries[i].attr&(FAT_ATTR_RO|FAT_ATTR_DIR)) { e=-FS_EACCES; break; }
-            e=busy(v,v->volumes[drive],&entries[i]);
+            e=busy(v,v->volumes[drive],&entries[i],false);
         }
     }
     if (!e && v->volumes[drive]->readonly) e=-FS_EROFS;
@@ -4667,7 +4671,7 @@ static int rename_entry(struct vfs_table *t, const char *from, const char *to,bo
     if (!e && t->subject && (!target_matches(t,&source,t->vfs->volumes[a.drive],&ent,0) ||
         (!target.exists && !target_matches(t,&target,t->vfs->volumes[b.drive],0,b.parent)))) e=-FS_EBUSY;
     if (!e) {
-        struct fat_volume *v=t->vfs->volumes[a.drive]; e=busy(t->vfs,v,&ent);
+        struct fat_volume *v=t->vfs->volumes[a.drive]; e=busy(t->vfs,v,&ent,true);
         if (!e && (ent.attr&FAT_ATTR_DIR)) { e=contains(t->vfs,v,ent.first,b.parent); if (e>0) e=-FS_EINVAL; }
         if (!e) {
             struct fat_entry before=ent;

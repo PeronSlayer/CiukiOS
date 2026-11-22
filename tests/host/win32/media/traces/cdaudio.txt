@@ -25,7 +25,9 @@
 > status c length track 2
 < 0 '00:00:36'
 > status c length
-< 0 '00:00:74'
+< 0 '00:00:73'
+> status c length track 3
+< 0 '00:00:29'
 > status c time format
 < 0 'msf'
 > info c product

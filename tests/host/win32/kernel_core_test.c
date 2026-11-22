@@ -1381,6 +1381,14 @@ static void test_image_cache(void)
     model_key_fill("/other.dll", sizeof(dll_data), &other_file);
 #define IMAGE_MAPPED(k) w32_image_entry_mapped((k).vfs, (k).volume, (k).parent, (k).index, (k).first)
     CHECK(IMAGE_MAPPED(fixture_file) && !IMAGE_MAPPED(other_file) && w32_image_file_views == 1);
+    /* fx-hlacc3 round 3: a rename moves the directory entry, not the data
+     * (fastfat allows renaming a mapped image): same first cluster, new
+     * parent/index is still the mapped file; another first cluster is not. */
+    CHECK(fixture_file.first && fixture_file.first != other_file.first);
+    CHECK(w32_image_entry_mapped(fixture_file.vfs, fixture_file.volume, fixture_file.parent + 1, fixture_file.index + 3,
+                                 fixture_file.first));
+    CHECK(!w32_image_entry_mapped(fixture_file.vfs, fixture_file.volume, fixture_file.parent, fixture_file.index,
+                                  fixture_file.first + 1));
     CHECK(mapped32(p, 0x10001010) == 0x10001000 && (mapped32(p, 0x10001000) & 255) == 0xc3);
     CHECK(p->w32->ldr_misses == 2 && p->w32->ldr_cached_images == 1);
     /* The held headers are consumed by IMAGE; a second IMAGE is refused. */

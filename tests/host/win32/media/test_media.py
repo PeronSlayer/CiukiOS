@@ -97,6 +97,15 @@ class Media(unittest.TestCase):
         self.assertIn('LIVE allocations=0', trace)
         golden(self, 'cdaudio.txt', trace)
 
+    def test_halflife_cd_check_mci_half(self):
+        # fx-hlacc3 round 3: the launcher's cdaudio sequence on a data-only
+        # disc (QEMU ide-cd) and on a mixed-mode disc.
+        exe = compile_program('hl-cd', [HERE / 'hlcd_test.c', *MCI_SOURCES], ['-DMCI_TEST_CD'])
+        stdout, trace = self.run_harness(exe, 'hl-cd')
+        self.assertIn('PASS Half-Life launcher CD check, MCI half', stdout)
+        self.assertIn('HLCD data-only tracks=1 audio_entries=0', trace)
+        self.assertIn('HLCD mixed tracks=28 audio_entries=26', trace)
+
     def test_cd_acceptance_probe_and_pcm(self):
         exe = compile_program('cd-acceptance', [HERE / 'cd_accept_test.c', *MCI_SOURCES,
                               ROOT / 'src/probes/win32_media/cdaccept.c'],

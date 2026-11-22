@@ -52,3 +52,59 @@ where the installer wrote its shortcuts, its registry data (system/user hives) a
    native-layout classification of your files). Report build/codex/fx-hlacc3-report.md with: cause of the missing
    folder, fix, the exact commands the lead runs in QEMU (acc-hl-play on the converted image first, then acc-hl-gl
    complete), and what each new step expects.
+
+## Lead decisions on round 1 and QEMU evidence (2026-11-22 17:50) — round 2
+
+Round 1 committed (77bb8d1e8) and merged (cc56dc839). The canonical build of the integration is blocked by the kernel
+boot-map guard (separate lane fx-bootmap), so acc-hl-gl with the kernel fix has not run yet.
+
+QEMU acc-hl-play on build/hw/ciukios-test1024-hl.img (run 802cca85, runner from the integration tree, kernel of that
+image = before your fix): hl-start FAIL as expected (no shortcut on that image), Run fallback started hl.exe (pid 12);
+the CD-key dialog (#32770 with ODBorderlessEdit/Edit) appeared, was filled and closed; intro input passed; then the
+HalfLifeLauncher window (hwnd 1032, DirectDraw 640x480 menu: Nuovo gioco, Percorso addestramento, Configurazione, Carica
+gioco, Multigiocatore, Visualizza testo readme, Preview, Esci — screen-21-fail.ppm in
+/home/peronslayer/Desktop/CiukiOS-wt-beta-img53L/build/test-runs/acc-hl/802cca85) was on screen and correct, but the
+case waited for `[win32] window pid=<<hl>> ... event=show title="Half-Life" class="Half-Life"` without choosing
+"Nuovo gioco" first, and failed at hl-window after 180 s. The disk check of that run reported hl.exe=missing,
+hw.dll=missing, menu links 0: it inspected the --image path, not the case's base_image.
+1. acc-hl-gl and acc-hl-play: after the launcher menu appears (HalfLifeLauncher create/show record), choose "Nuovo gioco"
+   the way a user does (find what the launcher accepts: mouse click on the item at its position in the 640x480 lease,
+   or keyboard), then the difficulty choice if the launcher asks, then wait for the engine window and continue with
+   the GL/lease/New Game assertions. Base every step on records hl.exe really produces (read 802cca85/serial.log).
+2. The disk check reads the disk the case actually ran on (base_image when set).
+3. Deleting/renaming/writing a running EXE or loaded DLL through Win32 returns ERROR_ACCESS_DENIED (5), as Windows 98
+   ("Access is denied ... file may be in use") and NT both report it; ERROR_SHARING_VIOLATION (32) stays for real
+   share-mode conflicts. DOS/Win16/native codes as in round 1. Update tests.
+4. CiukiOS built-in system DLLs stay unprotected (updates and SSH copies replace them): accepted. Cancelling the
+   finish-page hl.exe at its key prompt: accepted.
+5. Measure _ISDEL's retry loop on the host model: if it spins without sleeping, make sure the kernel's answer to its
+   failing delete does not turn the loop into a CPU hog (Windows 98 returns at once too; check what _ISDEL itself does
+   between retries in its code) and report the CPU share it would take on the T23.
+6. Rerun the runner self-tests, acceptance validate, fs/is5hl, win32 kernel_core and file-API suites; report the exact
+   QEMU commands again.
+
+## Lead decisions on round 2 and QEMU evidence (2026-11-22 18:15) — round 3
+
+Round 2 committed (516bb0bf3, not yet merged). Decisions: follow the NT FAT driver (fastfat): delete of a running image
+ERROR_ACCESS_DENIED (5), open for write ERROR_SHARING_VIOLATION (32), rename of the running image itself allowed
+(refused only when it is the target being replaced); DOS/Win16/native codes follow the same three cases. Alt+N fallback
+counts as pass with a logged notice.
+
+QEMU acc-hl-play with your round-2 steps (run 9850381e, evidence in this worktree's build/test-runs/acc-hl/9850381e):
+key prompt, intro, launcher menu, "Nuovo gioco" and the difficulty page (screen-21-hl-difficulty) all work. After the
+difficulty choice Half-Life shows "Inserire il CD di Half-Life" (screen-23-fail) although the case inserted
+private-hl/hl.iso (QMP blockdev-change-medium) and the kernel mounted it as D: ([optical] bind ... drive=D
+reason=mounted; caps audio_play=1 cdda_read=0). So Half-Life's CD check fails on CiukiOS: the trial machine check
+(games.hl) only reaches the menu, so New Game may fail there too with the owner's real CD.
+1. Find exactly how this hl.exe/launcher (and hw.dll/sw.dll if they check) decides the CD is present: trace its calls
+   (GetLogicalDrives, GetDriveType, GetVolumeInformation label/serial, FindFirstFile/CreateFile of a CD file, MCI
+   cdaudio status/TOC, DeviceIoControl, registry CD path from the installer) in serial.log and with the host model,
+   disassembling only locally (never commit or copy the binaries). Compare with the original CD's metadata (label,
+   serial, file tree, audio tracks) and with how private-hl/hl.iso was generated (xorriso: label HALFLIFE, data only?).
+2. Fix the cause where it is: in CiukiOS (API result differing from Windows 98: drive type, label, serial, MCI TOC with
+   audio tracks, file paths/case) for every program that checks its CD the same way, and/or in the test medium
+   (generate it as the original disc: same label, serial if checked, the audio tracks as a mixed-mode CUE/BIN if the
+   check or the game's music needs them; private, never committed). Host tests for the OS part.
+3. Then the steps after the CD check up to the in-game frame (GL provider, lease, window show, New Game started),
+   based on records hl.exe really produces.
+4. Rerun runner self-tests, acceptance validate, fs/is5hl, win32 file/MCI suites; report the QEMU commands.
