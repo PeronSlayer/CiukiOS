@@ -12,6 +12,7 @@ struct fixture {
     unsigned creation;
     unsigned nest, nest_max, nest_declined;   /* win16fix: WM_NCHITTEST burst through DefWindowProc */
     struct w16ui_message last;                /* fx-syscolor: the last message the 16-bit procedure saw */
+    char section[64];                         /* fx-syscolor round 2: the 1Ah section string it read */
 };
 static struct w16ui bridge;
 static struct fixture fixture;
@@ -82,6 +83,11 @@ static int enter_guest(void *opaque,uint32_t procedure,uint16_t instance,const s
     struct fixture *f=opaque;
     assert(procedure==0x870020 && instance==7);f->enters++;f->last=*m;
     unsigned off=m->lparam&65535;
+    if(m->message==0x1a && m->lparam) {
+        assert(m->lparam>>16==0x87 && f->guest_live);
+        size_t n=0;while(n<sizeof(f->section) && f->bytes[off+n])n++;assert(n<sizeof(f->section));
+        memcpy(f->section,f->bytes+off,n+1);
+    }
     if(m->message==0x2c) {
         /* Modify the 16-bit MEASUREITEM width by its period-layout offset. */
         f->bytes[off+6]=0x34;f->bytes[off+7]=0x12;*result=1;
@@ -487,9 +493,25 @@ static void scheme_notifications(void) {
     struct w16ui_message g;
     struct w16ui_call native={(HWND)(uintptr_t)0x4016,0x1a,42,0};
     assert(w16ui_pack16(&bridge,&native,&g) && g.hwnd==hwnd && g.message==0x1a && g.wparam==42 && !g.lparam);
+    /* Round 2 (lead decision 4): the desktop's section topics (u32_setting_changed, u32_regional_changed:
+     * "intl", "Environment", "Policy", "WindowMetrics", "ShellState") are sent, and the 16-bit procedure
+     * gets a 16:16 pointer to a copy of the string, alive for the call and released after it (Wine 10.0
+     * user.exe16 WINPROC_CallProc32ATo16: WM_WININICHANGE, lParam = MapLS(string), UnMapLS after). */
+    static const char *const topics[]={"intl","Environment","Policy","WindowMetrics","ShellState"};
+    for(unsigned i=0;i<sizeof(topics)/sizeof(*topics);i++) {
+        char copy[32];snprintf(copy,sizeof(copy),"%s",topics[i]);fixture.section[0]=0;
+        call=(struct w16ui_call){(HWND)(uintptr_t)0x4016,0x1a,i==2,(LPARAM)copy};
+        assert(w16ui_call16(&bridge,0x870020,7,&call,&result));
+        assert(fixture.last.message==0x1a && fixture.last.hwnd==hwnd && fixture.last.wparam==(i==2) && fixture.last.lparam);
+        assert(!strcmp(fixture.section,topics[i]) && !fixture.guest_live);
+    }
+    /* A posted 1Ah never carries a string (USER and messages.c refuse such a post: ERROR_MESSAGE_SYNC_ONLY),
+     * so the scope-less GetMessage packing keeps refusing one rather than hand out a dangling pointer. */
     char section[]="WindowMetrics";
     native=(struct w16ui_call){(HWND)(uintptr_t)0x4016,0x1a,0,(LPARAM)section};
     assert(!w16ui_pack16(&bridge,&native,&g));bridge.error=0;bridge.reason=0;
+    struct w16ui_message string_post={hwnd,0x1a,0,0x870100};struct w16ui_scope refused;
+    assert(!w16ui_begin(&bridge,&refused,&string_post,0,1) && bridge.error==W16UI_SYNC_ONLY);bridge.error=0;bridge.reason=0;
     native=(struct w16ui_call){(HWND)(uintptr_t)0x4016,0x15,0,0};
     assert(w16ui_pack16(&bridge,&native,&g) && g.hwnd==hwnd && g.message==0x15 && !g.wparam && !g.lparam);
     /* A 16-bit program's own PostMessage of either translates to USER32 unchanged too. */
@@ -497,7 +519,7 @@ static void scheme_notifications(void) {
     assert(w16ui_begin(&bridge,&s,&posted,0,1) && !s.declined && s.call.message==0x1a && s.call.wparam==42 && !s.call.lparam);
     w16ui_cancel(&bridge,&s);
     assert(!fixture.guest_live && !fixture.live && !bridge.depth && !bridge.copies);
-    puts("PASS fx-syscolor Win16 top-level windows receive WM_SYSCOLORCHANGE and WM_SETTINGCHANGE");
+    puts("PASS fx-syscolor Win16 top-level windows receive WM_SYSCOLORCHANGE and WM_SETTINGCHANGE, section strings thunked");
 }
 int main(void) {
     scheme_notifications();

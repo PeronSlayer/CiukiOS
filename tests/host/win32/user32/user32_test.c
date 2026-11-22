@@ -2549,8 +2549,9 @@ static void test_extras(void) {
   CHECK(DestroyIcon(ciuki) && DestroyIcon(warning));
   uint8_t nonclient[340] = {0};
   w32_put32(nonclient, 340);
+  /* fx-syscolor round 2: iCaptionHeight 20 = SM_CYCAPTION 21 - SM_CYBORDER. */
   CHECK(SystemParametersInfoA(41, 340, nonclient, 0) &&
-        w32_u32(nonclient + 20) == 21 &&
+        w32_u32(nonclient + 20) == 20 && GetSystemMetrics(4) == 21 &&
         !strcmp((char *)nonclient + 52, "MS Sans Serif"));
   UINT lose[2] = {0, 1};
   struct u32_window *other = u32_window(windows[1]);
@@ -5352,7 +5353,8 @@ static void test_high_contrast(void)
     const struct classic_scheme *source=&classic_schemes[hc_palettes[scheme].classic];
     CHECK(GetSystemMetrics(2)==ap_scale(&saved,source->size[1]));
     CHECK(GetSystemMetrics(3)==ap_scale(&saved,source->size[7]));
-    CHECK(GetSystemMetrics(4)==ap_scale(&saved,source->size[2]));
+    /* fx-syscolor round 2: SM_CYCAPTION = iCaptionHeight + SM_CYBORDER (Wine 10.0 sysparams.c). */
+    CHECK(GetSystemMetrics(4)==ap_scale(&saved,source->size[2])+1);
     CHECK(GetSystemMetrics(54)==ap_scale(&saved,source->size[10]));
     uint8_t metrics[340]={0}; w32_put32(metrics,sizeof(metrics));
     CHECK(SystemParametersInfoA(41,sizeof(metrics),metrics,0));
@@ -5378,7 +5380,7 @@ static void test_high_contrast(void)
   uint8_t icons[76]={0}; w32_put32(icons,sizeof(icons));
   CHECK(SystemParametersInfoA(45,sizeof(icons),icons,0));
   CHECK(w32_u32(icons+4)==75 && w32_u32(icons+8)==75);
-  CHECK(GetSystemMetrics(2)==32 && GetSystemMetrics(4)==38);
+  CHECK(GetSystemMetrics(2)==32 && GetSystemMetrics(4)==39);
   CHECK((int32_t)w32_u32(icons+16)==-23);
   u32_contrast_load(0x7e,0,1);
   puts("TRACE fx-hicontrast: 12 complete COLOR tables, ANSI/Unicode flag and name, top-level notifications, stale-file suppression");
@@ -5396,7 +5398,7 @@ static void test_g23_appearance(void) {
   }
   CHECK(colour_notice && metric_notice);
   CHECK(GetSysColor(13)==0x332211);
-  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==36 && GetSystemMetrics(38)==144);
+  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==37 && GetSystemMetrics(38)==144);   /* iCaptionHeight 36 + 1 */
   uint8_t ncm[340]={0}; w32_put32(ncm,340);
   CHECK(SystemParametersInfoA(41,340,ncm,0));
   CHECK(w32_u32(ncm+8)==24 && w32_u32(ncm+20)==36 && !strcmp((char *)ncm+52,"Inter"));
@@ -5435,7 +5437,7 @@ static void test_g23_appearance(void) {
   CHECK(strlen(g23_config)>36000 && strstr(g23_config,"pointer_file1=/system/cursors/hourglass.ani\n"));
   w32_put32(ncm,340); CHECK(SystemParametersInfoA(41,340,ncm,0));
   CHECK(SystemParametersInfoA(42,340,ncm,1));
-  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==36);
+  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==37);
   g23_flush_failure=1;
   CHECK(!SystemParametersInfoA(37,1,0,1));
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
@@ -5527,7 +5529,33 @@ static void test_syscolor_scheme(void) {
   CHECK(colour && setting);
   CHECK(GetSysColor(15)==0xc0c0c0 && GetSysColorBrush(15)==brushes[15]);
   CHECK(get_object(U32_PTR(brushes[15]),(int)sizeof(lb),&lb) && lb.lbColor==0xc0c0c0);
-  puts("PASS fx-syscolor 29 COLOR_* indices from the scheme, one system brush per index follows every change and survives DeleteObject, notifications");
+  /* fx-syscolor round 2: without a desktop record USER answers Windows 98's published
+   * "Windows Standard" (classic_schemes_data.h scheme 0), not a private table:
+   * 3D light 192 192 192, hot tracking 0 0 128, gradients 16 132 208 / 181 181 181. */
+  CHECK(ap_name_equal(classic_schemes[0].name,"Windows Standard"));
+  for(int k=0;k<29;k++) {
+    uint32_t rgb=classic_schemes[0].colour[k];
+    CHECK(GetSysColor(k)==(((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16)));
+  }
+  CHECK(GetSysColor(22)==0xc0c0c0 && GetSysColor(26)==0x800000 && GetSysColor(27)==0xd08410 && GetSysColor(28)==0xb5b5b5);
+  CHECK(get_object(U32_PTR(brushes[27]),(int)sizeof(lb),&lb) && lb.lbColor==0xd08410);
+  /* fx-syscolor round 2 (lead decision 2): the record's title item is iCaptionHeight and SM_CYCAPTION
+   * adds SM_CYBORDER, as Windows does (Wine 10.0 sysparams.c: ncm.iCaptionHeight + 1). Without a desktop:
+   * SM_CYCAPTION 21, iCaptionHeight 20. The skin default (theme.c) sends 20, so it answers 21 as well;
+   * a title size the user saved (24 or 30 here) answers that size + 1. */
+  uint8_t ncm[340]={0}; w32_put32(ncm,340);
+  CHECK(GetSystemMetrics(4)==21 && SystemParametersInfoA(41,340,ncm,0) && w32_u32(ncm+20)==20);
+  static const uint8_t titles[]={20,24,30};
+  for(unsigned i=0;i<sizeof(titles);i++) {
+    struct appearance custom; ap_default(&custom,0);
+    custom.item[AP_ACTIVE_TITLE].size=custom.item[AP_INACTIVE_TITLE].size=titles[i];
+    ap_encode(&custom,encoded); u32_appearance_load(encoded); syscolor_drain(&colour,&setting,&action);
+    w32_put32(ncm,340);
+    CHECK(GetSystemMetrics(4)==titles[i]+1 && SystemParametersInfoA(41,340,ncm,0) && w32_u32(ncm+20)==titles[i]);
+  }
+  u32_appearance_load(""); syscolor_drain(&colour,&setting,&action);
+  CHECK(GetSystemMetrics(4)==21);
+  puts("PASS fx-syscolor 29 COLOR_* indices from the scheme, Windows Standard without a desktop, SM_CYCAPTION = iCaptionHeight + 1, one system brush per index follows every change and survives DeleteObject, notifications");
 }
 static void test_spi(void) {
   UINT timeout=0; BOOL active=1;

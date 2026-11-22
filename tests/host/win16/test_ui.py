@@ -155,6 +155,7 @@ class UiTests(unittest.TestCase):
         code,output=run_fixture(out,build_fixture(out,extra_sources=sources,extra_includes=includes))
         self.assertEqual(code,0,output)
         self.assertIn('PASS Win16 bridge on production USER',output)
+        self.assertIn('SetSysColors/GetSysColorBrush',output)   # fx-syscolor round 2
 
     def test_generated_tables(self):
         subprocess.run(['nice','-n','19','python3','scripts/win16/ui.py','--check'],cwd=ROOT,check=True)
@@ -204,7 +205,7 @@ class UiTests(unittest.TestCase):
         self.assertIn('16000 mutations',result.stdout)
         # win16fix: a nested WM_NCHITTEST burst runs to the 32-level bound, the rest is declined.
         self.assertIn('nesting burst: 32 levels entered, 1 declined',result.stdout)
-        self.assertIn('PASS fx-syscolor Win16 top-level windows receive WM_SYSCOLORCHANGE and WM_SETTINGCHANGE',result.stdout)
+        self.assertIn('PASS fx-syscolor Win16 top-level windows receive WM_SYSCOLORCHANGE and WM_SETTINGCHANGE, section strings thunked',result.stdout)
 
     def test_undefined_behavior_bridge(self):
         OUT.mkdir(parents=True,exist_ok=True)

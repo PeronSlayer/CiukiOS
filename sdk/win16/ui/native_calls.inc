@@ -1259,3 +1259,8 @@ case 608: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 609: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 610: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 611: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 612: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 613: {
+    typedef void * (W32API *function)(int);
+    value = (uintptr_t)((function)address)((int)args[0]);
+    break; }

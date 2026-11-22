@@ -136,25 +136,16 @@ int u32_spi_metric(int, int);
 static uint8_t setting_written[128];
 /* The colour the session had before any SetSysColors: the desktop's
  * appearance record (fx-syscolor: always sent, the skin's own scheme
- * included), or Windows' standard colours without a desktop (host fixtures,
- * a process outside a session). fx-syscolor, open decision: this private
- * table answers COLOR_HOTLIGHT 0, COLOR_GRADIENTACTIVECAPTION 0xd0d0d0 and
- * COLOR_GRADIENTINACTIVECAPTION 0, unlike Windows 98 and the published
- * "Windows Standard" table (classic_schemes_data.h scheme 0), which in turn
- * answers COLOR_3DLIGHT 0xc0c0c0 where this table has 0xdfdfdf; replacing it
- * re-pins every host golden drawn without a desktop. */
-static const DWORD colors[29] = {0xc0c0c0, 0x808000, 0x800000, 0x808080, 0xc0c0c0,
-                           0xffffff, 0,        0,        0,        0xffffff,
-                           0xc0c0c0, 0xc0c0c0, 0x808080, 0x800000, 0xffffff,
-                           0xc0c0c0, 0x808080, 0x808080, 0,        0xc0c0c0,
-                           0xffffff, 0x000000, 0xdfdfdf, 0x000000, 0xe1ffff,
-                           0x000000, 0x000000, 0xd0d0d0, 0x000000};
+ * included), or, without a desktop (host fixtures, a process outside a
+ * session), Windows 98's published "Windows Standard" scheme: scheme 0 of
+ * classic_schemes_data.h (WinPaletter "Windows Classic (98)", hot tracking
+ * and alternate face from ReactOS Classic), the same record Appearance
+ * offers. fx-syscolor round 2 (lead decision 1): no private copy, so
+ * COLOR_3DLIGHT is 192 192 192, COLOR_HOTLIGHT 0 0 128 and the caption
+ * gradients 16 132 208 / 181 181 181 as Windows 98 answers them. */
 static DWORD syscolor_durable(int n) {
-  if(appearance_set) {
-    uint32_t rgb=ap_colour(&appearance,n);
-    return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
-  }
-  return colors[n];
+  uint32_t rgb=appearance_set ? ap_colour(&appearance,n) : classic_schemes[0].colour[n];
+  return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
 }
 /* fx-syscolor: the colour as it stands, without refreshing the desktop
  * snapshot (u32_sys_brushes_refresh runs inside a colour change). */
@@ -177,7 +168,7 @@ DWORD W32API GetSysColor(int n) {
  * SetSysColors and WM_SYSCOLORCHANGE; Wine 10.0 NtUserSetSysColors:
  * HWND_BROADCAST, then RedrawWindow RDW_INVALIDATE | RDW_ERASE |
  * RDW_ALLCHILDREN). own: the caller's SetSysColors, which sends (Wine
- * send_message_timeout); the desktop's event posts, as USER's other
+ * send_message_timeout, SMTO_ABORTIFHUNG, 2000 ms); the desktop's event posts, as USER's other
  * system notifications do. Returns whether anything changed. */
 static BOOL syscolors_take(DWORD mask, const DWORD *values, BOOL own) {
   BOOL changed = mask != color_overrides;
@@ -192,7 +183,12 @@ static BOOL syscolors_take(DWORD mask, const DWORD *values, BOOL own) {
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     HWND h = u32_windows[i].handle;
     if (!h || u32_windows[i].parent) continue;
-    if (own) SendMessageA(h, 21, 0, 0); else u32_post_system(h, 21, 0, 0);
+    /* fx-syscolor round 2: as Wine 10.0 NtUserSetSysColors, send_message_timeout(...,
+     * SMTO_ABORTIFHUNG, 2000): a window whose thread does not pump (hung, or blocked
+     * in a wait) cannot hold the SetSysColors caller forever. */
+    uintptr_t ignored = 0;
+    if (own) SendMessageTimeoutA(h, 21, 0, 0, 0x2 /* SMTO_ABORTIFHUNG */, 2000, &ignored);
+    else u32_post_system(h, 21, 0, 0);
     RedrawWindow(h, 0, 0, 0x1 | 0x4 | 0x80);   /* RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN */
   }
   return 1;
@@ -252,7 +248,10 @@ int W32API GetSystemMetrics(int n) {
   if(appearance_set || (contrast_flags&1)) switch(n) {
     case 2: case 10: case 21: return appearance_metric(AP_SCROLLBAR,16);
     case 3: case 9: case 20: return ap_scale(a,a->dimension[AP_SCROLL_HEIGHT]);
-    case 4: return appearance_metric(AP_ACTIVE_TITLE,24);
+    /* fx-syscolor round 2: SM_CYCAPTION is the caption area, iCaptionHeight (the item, Appearance's
+     * "Size") plus the one-pixel SM_CYBORDER line (Wine 10.0 win32u/sysparams.c get_system_metrics:
+     * ncm.iCaptionHeight + 1; Microsoft Learn GetSystemMetrics, NONCLIENTMETRICS). */
+    case 4: return appearance_metric(AP_ACTIVE_TITLE,20)+1;
     case 30: case 31: return ap_scale(a,a->dimension[AP_CAPTION_WIDTH]);
     case 49: case 50: return ap_scale(a,16);
     case 51: return ap_scale(a,a->dimension[AP_SMALL_WIDTH]);
@@ -839,7 +838,7 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
     w32_put32(p + 8, 16);
     w32_put32(p + 12, 16);
     w32_put32(p + 16, 18);
-    w32_put32(p + 20, 21);
+    w32_put32(p + 20, 20);   /* fx-syscolor round 2: iCaptionHeight = SM_CYCAPTION 21 - SM_CYBORDER */
     logfont(p + 24, 1);
     w32_put32(p + 84, 16);
     w32_put32(p + 88, 21);
