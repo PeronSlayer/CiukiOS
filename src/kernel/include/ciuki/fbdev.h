@@ -55,6 +55,13 @@ void fbdev_accel_schedule(struct vfs *);
 /* Worker-only saved-pixel probe. Register setup runs without this exclusion;
  * the pending initialization pins the mode until publication completes. */
 int fbdev_accel_probe(const struct fb_device *, int (*probe)(void *), void *);
+/* fx-q3cpu round 8: the display marker worker's step after the driver's
+ * start, while its activation is still in progress (the ops published, no
+ * drawing request or 3D pin admitted yet): presenter and drawing claim held
+ * as for fbdev_accel_probe, so no CPU drawer's sync/cpu_ready reaches the
+ * driver meanwhile. No VFS and no serial record inside. -EBUSY if a drawer
+ * holds the claim or the mode is changing. */
+int fbdev_accel_exclusive(const struct fb_device *, int (*step)(void *), void *);
 const struct fb_device *fbdev_get(void);
 /* f1-23 transaction: submissions stop and both presenter/console mappings
  * are revoked before firmware. commit remaps validated, claimed geometry;

@@ -239,6 +239,20 @@ errors refuse activation. Cold or lost-owner markers cannot be retired this
 way. Of these six families only 3dfx arms a runtime attachment marker; the
 others clear their qualification marker before admitting an attachment.
 
+Savage's `display3d.cfg shadow=1` status area also keeps a runtime marker
+(key `shadow-area`, fx-q3cpu round 8). It is begun once the 2D attempt has
+ended, retired by `attempt_retire` after a healthy stop, and kept after a
+quarantine. It is not a declared attempt file, so it never blocks 2D: a
+leftover makes the area's next BEGIN take the area's own fallback
+(`shadow` one notch down, `1` to `auto`). For the same reason Savage's `attempt_retire` returns 0 even
+when its clear fails. A runtime marker must also end at a clean shutdown,
+while the engine still runs and before storage stops. The optional
+`attempt_settle(vfs, shutdown)` hook does this: the power settle
+(`core/power.c`) calls it through `fbdev_attempts_settle` once the attempts
+in progress have ended and before the first flush. A refused shutdown calls
+it again with `shutdown=false`, so the driver can begin the attempt again.
+`-EBUSY` is retried within the settle bound.
+
 **[DM9] Hardware check.** One generic test covers every bound driver. Each
 advertised command runs on a saved screen block, and the read-back is compared
 with the software engine. The test covers fill, copy in both overlap

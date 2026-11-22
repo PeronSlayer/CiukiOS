@@ -342,8 +342,18 @@ before fx-agpport); `shadow` is `auto`.
   cursor page, and the 2D waits read them there rather than the status
   register (`[accel] savage shadow area on|refused ...`, `area=` and
   `ddx_shadow=` in `[accel] driver=savage`). Only on the SuperSavage with
-  its command overflow buffer; `auto` and `0` leave the 2D waits on the
-  registers.
+  its command overflow buffer; `0` leaves the 2D waits on the registers,
+  and `auto` too unless the 3D page is on: then they read the page, as X
+  does with DRI (fx-q3cpu round 8, section 14.1).
+  Since round 8 the area has its own durable attempt
+  (`accel-shadow-area-<vendor>-<device>.cfg` in the settings folder), begun
+  once the 2D attempt has ended and ended by the engine's clean stop or a
+  clean shutdown. An attempt left by a freeze, a reset or an engine fault
+  turns the area off at the next activation and takes `shadow` one notch
+  down, `1` to `auto` (a `0` or `auto` already in the file stays), with 2D
+  acceleration and the 3D page's own attempt kept (`[accel] savage shadow
+  area fallback ...`, `[3d] display3d rewrite op=area-fallback ...`).
+  `ciuki-update display3d shadow=1` enables it again.
 
 Set them over SSH as an administrator, with `ciuki-update display3d` or the
 command prompt's `DISPLAY3D` (no argument shows the three values). Both go
@@ -369,10 +379,10 @@ rewrites `display3d.cfg` with `shadow=0` (the other keys kept), logged as
 `[3d] shadow fallback shadow=0 reason=previous_attempt ...`. To use the page
 again, run `ciuki-update display3d shadow=auto` and reboot.
 
-Both fallbacks read `display3d.cfg` back first and change only their own key
-(fx-q3cpu round 7), so a `DISPLAY3D` or `ciuki-update display3d` change made
+The fallbacks read `display3d.cfg` back first and change only their own key
+(fx-q3cpu round 7; the area's since round 8), so a `DISPLAY3D` or `ciuki-update display3d` change made
 earlier in the same boot keeps its values. `[3d] display3d rewrite
-op=agp-fallback|shadow-fallback read=file|empty|invalid|unreadable ...`
+op=agp-fallback|shadow-fallback|area-fallback read=file|empty|invalid|unreadable ...`
 names what the file held and the switches written. A file that cannot be
 read back or does not parse gets this boot's switches with the fallback's key.
 

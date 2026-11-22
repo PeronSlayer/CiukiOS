@@ -270,10 +270,12 @@ static void marker_deadline3(void)
         injected29=true; fail_step=step+1;
     }
 }
+static char rewrite83[256];   /* fx-q3cpu round 8: the last [3d] display3d rewrite record */
 void klog(const char *fmt,...)
 {
     assert(!locked3); logs3++;
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    if (strstr(line,"[3d] display3d rewrite ")) snprintf(rewrite83,sizeof(rewrite83),"%s",line);
     if (strstr(line,"[3d] diagnostic ")) marker_diagnostics3++;
     if (strstr(line,"[3d] quarantined reason=engine_timeout") && strstr(line,"recovery=driver_reset hardware=0")) fault_messages3++;
     if (strstr(line,"phase=marker_begin") && strstr(line,"state=begin")) marker_begin_phase=true;
@@ -337,7 +339,7 @@ void klog(const char *fmt,...)
     if (strstr(line,"[3d] display3d rewrite ")) {
         assert(strlen(line)<254);
         bool agp=strstr(line," op=agp-fallback ")!=0;
-        assert(agp || strstr(line," op=shadow-fallback "));
+        assert(agp || strstr(line," op=shadow-fallback ") || (variant3==83 && strstr(line," op=area-fallback ")));
         snprintf(agp ? display3d_agp3 : display3d_shadow3,sizeof(display3d_agp3),"%s",line);
     }
     if (!known) fprintf(stderr,"Unexpected owner log (variant %u): %s\n",variant3,line);
@@ -942,8 +944,10 @@ static void agp_note74(const char *what) { strncat(agp_trace74,what,sizeof(agp_t
 /* display3d.cfg switches: AGP on in 74 (bridge up) and 75 (no bridge). */
 bool system_agp_enabled(void) { return variant3==74 || variant3==75 || variant3==76 || both3(); }
 bool system_present_overlap_enabled(void) { return variant3==74; }
-/* fx-q3cpu round 6: shadow=0 in 79, auto (the default) otherwise. */
-unsigned system_shadow_setting(void) { return variant3==79 ? SYSTEM_SHADOW_OFF : SYSTEM_SHADOW_AUTO; }
+/* fx-q3cpu round 6: shadow=0 in 79, auto (the default) otherwise; round 8:
+ * shadow=1 in 83 (the area's fallback runs only under shadow=1). */
+unsigned system_shadow_setting(void)
+{ return variant3==79 ? SYSTEM_SHADOW_OFF : variant3==83 ? SYSTEM_SHADOW_ON : SYSTEM_SHADOW_AUTO; }
 /* The platform of the shadow page (kernel: pmm page, config reads): from
  * variant 77 on a page and both bus-master bits; before, declined (the
  * hosted owner of round 5). The owner engine is the fixture's engine3, so
@@ -1425,6 +1429,50 @@ int main(int argc,char **argv)
     if (variant3==78) snprintf(display3d76,sizeof(display3d76),"agp=2\r\n");
     if (variant3==81) display3d_unreadable76=true;
     if (variant3==82) snprintf(display3d76,sizeof(display3d76),"agp=1\r\npresent_overlap=1\r\nshadow=1\r\n");
+    /* fx-q3cpu round 8 (83): the shadow=1 area's fallback edit (owner.c
+     * area_fallback, tested on the 2D owner in test_savage_shadow.py), boot
+     * switch shadow=1. Lead decision 2026-11-22 10:26 item 1: one notch
+     * down. display3d.cfg read back, only shadow changed, 1 -> auto (written
+     * as no shadow line; the agp=1 and present_overlap=1 a DISPLAY3D change
+     * left are kept), op=area-fallback; a file at 0 (the page's fallback or
+     * DISPLAY3D) or at auto is never raised; a file that cannot be read back
+     * gets this boot's switches with shadow one notch down from the boot's 1
+     * (savage_display3d_now: the area fell back this boot). */
+    if (variant3==83) {
+        static const char comment83[]="# shadow=auto written by CiukiOS: a shadow status area attempt did not finish (fx-q3cpu)\r\n";
+        assert(system_shadow_switch()==SYSTEM_SHADOW_ON);
+        snprintf(display3d76,sizeof(display3d76),"agp=1\r\npresent_overlap=1\r\nshadow=1\r\n");
+        char settings[96]="";
+        unsigned writes=display3d_writes76;
+        assert(!savage3d_area_fallback_edit(&engine3,settings));
+        assert(display3d_writes76==writes+1 && !strcmp(settings,"/System/Settings/display3d.cfg") &&
+               !strcmp(display3d_path76,settings));
+        struct system_display3d d;
+        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
+        assert(d.agp && d.present_overlap && d.shadow==SYSTEM_SHADOW_AUTO);
+        assert(strstr(display3d76,comment83)==display3d76 && !strstr(display3d76,"shadow=1") &&
+               !strcmp(display3d76+strlen(comment83),"agp=1\r\npresent_overlap=1\r\n"));
+        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=file agp=1 present_overlap=1 shadow=auto error=0"));
+        /* Never raised: 0 stays 0, auto stays auto. */
+        snprintf(display3d76,sizeof(display3d76),"agp=0\r\npresent_overlap=1\r\nshadow=0\r\n");
+        assert(!savage3d_area_fallback_edit(&engine3,settings));
+        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
+        assert(!d.agp && d.present_overlap && d.shadow==SYSTEM_SHADOW_OFF && strstr(display3d76,"\r\nshadow=0\r\n"));
+        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=file agp=0 present_overlap=1 shadow=0 error=0"));
+        snprintf(display3d76,sizeof(display3d76),"agp=1\r\npresent_overlap=0\r\n");
+        assert(!savage3d_area_fallback_edit(&engine3,settings));
+        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
+        assert(d.agp && !d.present_overlap && d.shadow==SYSTEM_SHADOW_AUTO);
+        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=file agp=1 present_overlap=0 shadow=auto error=0"));
+        display3d_unreadable76=true;
+        assert(!savage3d_area_fallback_edit(&engine3,settings));
+        assert(system_display3d_parse(display3d76,strlen(display3d76),&d));
+        assert(!d.agp && !d.present_overlap && d.shadow==SYSTEM_SHADOW_AUTO);
+        assert(strstr(rewrite83,"[3d] display3d rewrite op=area-fallback read=unreadable agp=0 present_overlap=0 shadow=auto error=0"));
+        assert(display3d_writes76==writes+4);
+        puts("fx-q3cpu round 8: the shadow=1 area's fallback reads display3d.cfg back and takes only shadow one notch down (1 -> auto, 0 and auto kept); an unreadable file gets this boot's switches with shadow=auto PASS");
+        return 0;
+    }
     if (variant3==18) { frame3=true; savage3d_desktop_presented(42); }
     savage3d_boot_diagnostic(&engine3,&fb3);
     unsigned previous_logs=logs3; savage3d_boot_diagnostic(&engine3,&fb3); assert(logs3==previous_logs);

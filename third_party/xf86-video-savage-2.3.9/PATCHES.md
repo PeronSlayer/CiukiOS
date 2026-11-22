@@ -160,6 +160,16 @@ is the full patch list; none is an unrecorded edit to the vendor tree.
     `ShadowVirtual` NULL and the port's `NoPCIRetry` unset. No register
     sequence is added: `MM48C0C`/`MM48C18` are written only by the original
     `SavageInitialize2DEngine`.
+    Round 8 (2026-11-22). The attach now runs with `ConfigShadowStatus` off.
+    The owner sets it once the 2D attempt has ended, under the area's own
+    durable attempt, through X's sequence for a setting changed after
+    ScreenInit (`SavageInitShadowStatus`, `SavageInitialize2DEngine`,
+    `SavageSetGBD`: `savage_driver.c` 3483-3486, `ddx.c`
+    `savage_ddx_shadow_config`). Restarts within that activation program it
+    at the attach as before. The waits are also handed over with `auto`
+    while the DRI page is on, as `SavageScreenInit` hooks them when DRI
+    enabled `ShadowStatus` without the option (3302-3307). The view and
+    `ddx.c` are unchanged.
 
 All other adaptations are platform glue: checked registry/VMM aliases,
 standard VGA/font lifetime, the borrowed canonical biosvm service, options,

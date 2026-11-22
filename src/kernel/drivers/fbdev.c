@@ -386,6 +386,23 @@ int fbdev_accel_probe(const struct fb_device *d, int (*probe)(void *), void *ctx
     return err;
 }
 
+int fbdev_accel_exclusive(const struct fb_device *d, int (*step)(void *), void *ctx)
+{
+    int err = -EBUSY;
+    kmutex_lock(&presenter);
+    if (d == &device && accel_initializing && acceleration && !changing && device.present) {
+        unsigned idle = 0;
+        if (__atomic_compare_exchange_n(&drawing, &idle, PRESENT_BUSY, false,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            err = step(ctx);
+            framebuffer_write_drain();
+            __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
+        }
+    }
+    presenter_unlock();
+    return err;
+}
+
 static void accel_marker_run(void)
 {
     if (accel_marker_request == ACCEL_MARKER_IDLE) return;
@@ -1936,6 +1953,17 @@ void fbdev_attempts_shutdown(bool on)
     __atomic_store_n(&render3d_shutdown,on,__ATOMIC_SEQ_CST);
     void (*cancel)(void)=render3d_cancel_prepare;
     if (on && __atomic_load_n(&render3d_preparing,__ATOMIC_SEQ_CST) && cancel) cancel();
+}
+/* fx-q3cpu round 8: the power settle's call to the bound driver
+ * (display_driver.attempt_settle), after the attempts in progress ended
+ * (shutdown) or when a refused shutdown reopened them. Power task, no
+ * presenter; a busy attempt store is retried within bound_ms. */
+void fbdev_attempts_settle(bool shutdown, uint32_t bound_ms)
+{
+    const struct display_driver *d=adapter;
+    if (!initialized || !d || !d->attempt_settle || !accel_vfs) return;
+    uint64_t started=g_ticks;
+    while (d->attempt_settle(accel_vfs,shutdown)==-EBUSY && g_ticks-started<bound_ms) task_sleep_ms(10);
 }
 /* A 2D activation (marker BEGIN to CLEAR: accel_queued) or a 3D
  * qualification pin is in progress. Single-word reads, no lock. */

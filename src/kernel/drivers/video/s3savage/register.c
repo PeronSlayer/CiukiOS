@@ -67,6 +67,8 @@ const struct display_driver s3savage_driver = {
     .probe=savage2d_supported, .eligible=savage2d_eligible,
     .start=savage2d_init, .fallback=savage2d_fallback_ops,
     .attempt_begin=savage2d_attempt_begin, .attempt_end=savage2d_attempt_end,
+    /* fx-q3cpu round 8: the shadow=1 status area's own attempt (owner.c). */
+    .attempt_retire=savage2d_attempt_retire, .attempt_settle=savage2d_attempt_settle,
     .attempt_failed=savage2d_attempt_failed, .record=savage2d_record,
     .quarantine=savage2d_quarantine, .summary=savage2d_summary,
     .snapshot=savage2d_snapshot, .modes=&modes, .mode_adapter=mode_adapter,

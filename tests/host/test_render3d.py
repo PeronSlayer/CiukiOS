@@ -262,7 +262,9 @@ class RenderTests(unittest.TestCase):
         # 81 an attempt left earlier in the same boot with the page on.
         # fx-q3cpu round 7: 82 both fallbacks after a DISPLAY3D change made
         # earlier in the boot (display3d.cfg read back, only their keys).
-        for variant in range(1,83):
+        # fx-q3cpu round 8: 83 the shadow=1 area's fallback edit (shadow one notch
+        # down, 1 -> auto; 0 and auto never raised).
+        for variant in range(1,84):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

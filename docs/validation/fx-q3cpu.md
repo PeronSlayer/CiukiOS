@@ -2232,3 +2232,301 @@ Steps 1-8 of 12.8 are unchanged (the trial machine's `[3d] submit` /
       lockup` / `quarantined`.
     - A refusal names its reason, with `waits=mmio scope=boot`.
     - Restore with `ciuki-update display3d shadow=auto`.
+
+## 14. Round 8 (lead decisions 2026-11-22 08:21 and 10:26)
+
+Implementer, 2026-11-22, from 08:21 CET; finished from 10:31 CET after the
+lead's "finish round 8" decisions of 10:26 (the area's fallback value
+`shadow=auto`, 14.2; the other open points accepted, 14.5). Host evidence
+only: no QEMU, no image build, no hardware run. Commands and exit codes are
+in `build/codex/q3cpu-report.md`; logs are in `build/codex/q3cpu8/`. The
+round-7 report is kept as `build/codex/q3cpu7/report-round7.md`. Decision 3
+(stop until the trial machine's figures) needs no code.
+
+### 14.1 `auto`: the 2D waits read the DRI page while it is on (decision 1)
+
+Upstream (xf86-video-savage 2.3.9):
+
+- Without the option, `ShadowStatus`, `ForceShadowStatus` and
+  `ConfigShadowStatus` are all FALSE (`savage_driver.c` 1363-1371).
+- `SAVAGEDRIScreenInit` turns `ShadowStatus` on for direct rendering unless
+  the option forced it off: "Enable ShadowStatus by default for direct
+  rendering" (`savage_dri.c` 649-654). It then maps the page (657-686).
+- After a successful `SAVAGEDRIScreenInit`, `SavageScreenInit` hooks the
+  shadow waits: "If shadow status was enabled for DRI, hook up the shadow
+  waiting functions now." The code is `else if (psav->ShadowStatus &&
+  !psav->ConfigShadowStatus) { psav->WaitQueue = ShadowWaitQueue;
+  psav->WaitIdle = ShadowWait; psav->WaitIdleEmpty = ShadowWait; }`
+  (`savage_driver.c` 3302-3307). With the option on,
+  `SavageInitShadowStatus` has already hooked them (3211-3213).
+
+So X's 2D waits read the shadow whenever `ShadowStatus` is on: always with
+`"on"`, and under `auto` whenever DRI has the page. With `"off"`
+(`ForceShadowStatus`) DRI takes no page and the waits stay on the
+registers.
+
+CiukiOS (`s3savage/owner.c` `ddx_location`): the `area_config` condition
+now applies to the frame-buffer area only. Whenever the page is on and
+qualified (`shadow_on`), the DDX's waits get the page around a drawing
+entry, with round 7's rules unchanged:
+- no ring entry, no pending event and no unfenced 3D words;
+- the owner's event tag is handed over and taken back.
+
+The marked copy's EXA sync (`sync_engine`) follows the same rule. With
+`shadow=0` the 3D owner never programs the page (`savage_shadow_client`,
+`switch_off`), so the 2D waits keep the registers.
+
+Effect. Quake III frames are unaffected: while 3D work is queued, a 2D
+entry reads the registers as before. Desktop entries with no 3D work queued
+read the page (RAM through a write-back mapping, round 5) instead of
+`MM48C60`. Each sync costs one `WAIT` and one event tag, as in round 7's
+model (one 16x8 fill: 0 `MM48C60` reads, 2 shadow reads, 1 tag). That
+includes desktop use after the last client: the page stays programmed for
+the boot.
+
+Host evidence (`savage_shadow_test.c`):
+- `page_auto`: `auto`, page enabled. A fill and a copy each run one
+  `ShadowWait` on the page, with one page write by the chip model and no
+  `MM48C60` read. Unfenced 3D words send a fill back to the registers. With
+  the page turned off (`auto`, so no area), fills read the registers.
+- Mutation A (round 7's `area_config` gate restored): `page_auto` fails.
+
+### 14.2 The `shadow=1` area: the page's durable attempt and fallback (decision 2)
+
+The model is the page's attempt since round 6 (`savage3d_owner.c`
+`savage_shadow_client`):
+- a key of its own;
+- begun before the program;
+- ended by the consumer's clean close;
+- a marker an earlier run left turns the feature off for the boot and
+  writes `shadow=0` into `display3d.cfg` (the other keys as the file has
+  them), then the marker is cleared once the file carries the decision;
+- a marker that cannot be written keeps the feature off;
+- an engine fault keeps the marker.
+
+The area copies that model except for the value its fallback writes: one
+notch down, `shadow=auto`, not `0` (lead decision 2026-11-22 10:26 item 1;
+"Fallback" below).
+
+X keeps the area from `SavageScreenInit` to `SavageCloseScreen`
+(`savage_driver.c` 3256-3257, 3985-3988). In CiukiOS that span is the 2D
+activation, so the activation is the area's consumer.
+
+CiukiOS (`owner.c` `area_attempt_*`, `savage2d.h`, `register.c`):
+
+- **Key.** `shadow-area`, the file `accel-shadow-area-<vendor>-<device>.cfg`
+  in the SETTINGS folder, through `display_attempt_marker`. It is not a
+  declared attempt file (`attempt_files`), so a leftover never blocks 2D.
+  Its own fallback handles it, as for the `agp` and `shadow` keys.
+- **Order.** The attach now runs without the area. `init_with_io` only
+  records eligibility (`area_eligible`). The record `[accel] savage shadow
+  area switch=1 config=1 ...` now means "will be programmed".
+  1. The 2D marker is cleared (`savage2d_attempt_end`, in the display
+     marker worker).
+  2. The area's attempt begins.
+  3. The area is programmed on the running engine by X's sequence for a
+     setting changed after ScreenInit ("Resetting ShadowStatus":
+     `SavageInitShadowStatus`, `SavageInitialize2DEngine`, `SavageSetGBD`;
+     `savage_driver.c` 3483-3486; `ddx.c` `savage_ddx_shadow_config`). The
+     owner then proves it (`area_qualify`).
+
+  The page is also programmed after the 2D activation. A freeze while the
+  area is programmed or proven therefore leaves only the area's marker: the
+  next boot keeps 2D acceleration and turns the area off by itself.
+  Programming it inside the 2D attempt would leave the 2D attempt retained,
+  and 2D would stay off until a user retry. Restarts within the same
+  activation (a CR66 reset) program the area at the attach as in round 7,
+  under the open attempt.
+- **Exclusion.** fbdev admits no drawing request, batch or 3D pin while the
+  activation is in progress (`accel_initializing`). But at this point the
+  activation's ops are already published, and a CPU drawer still calls
+  their `sync`/`cpu_ready`. The program and proof therefore run with the
+  presenter and the drawing claim held, as an activation pixel probe does.
+  This is the new `fbdev_accel_exclusive`, modelled on `fbdev_accel_probe`.
+  Records made meanwhile are kept and written after the lock is released:
+  `klog` writes the serial port synchronously, and the presenter must not
+  be held across serial output. If a drawer holds the claim, the area stays
+  off for that activation (`reason=busy`) and its attempt ends.
+- **Endings.**
+  - The area refused by the proof (X's off program ran) or `busy`: the
+    attempt ends at once (`reason=unused|busy`).
+  - An engine fault while programming it: the attempt is kept.
+  - The engine's healthy stop (a mode change, a recovery): the next
+    activation's `attempt_retire` ends it before its BEGIN (the DM8 worker
+    hook, `docs/design/display-driver-model.md`). "Healthy" means no
+    quarantine since the area's BEGIN (`engine.timeouts` unchanged).
+    Otherwise the attempt is kept and the next BEGIN falls back, as an
+    engine fault keeps the page's attempt. The hook returns 0 even when
+    its clear fails, so the area never blocks 2D (a leftover is the area's
+    own fallback).
+  - A clean shutdown, while the engine still runs: the terminal display
+    stop comes after the storage stop (`fbdev_power_stop`), so there is a
+    new optional driver hook, `attempt_settle(vfs, shutdown)`.
+    `core/power.c` `settle_display_attempts` calls it through
+    `fbdev_attempts_settle`, after the attempts in progress have ended and
+    before the first flush (`reason=shutdown`). The shutdown record
+    `[accel] shutdown attempts ... open=` then no longer counts it. A
+    refused shutdown calls it with `shutdown=false` and the attempt begins
+    again (`reason=resumed`). `-EBUSY` from the attempt store is retried
+    within the settle bound.
+  - While the DRI page replaces the area (`savage_dri.c` 658-686), the
+    attempt stays open, because the area comes back when the page goes
+    (`shadow_off`).
+- **Fallback.** A marker found at BEGIN means a freeze, a reset or an engine
+  fault in an earlier activation of this boot or in an earlier boot.
+  - No area for the rest of the boot (`area_attempt.fallen`, no later
+    BEGIN).
+  - `savage3d_area_fallback_edit` takes `shadow` one notch down with round
+    7's edit (lead decision 2026-11-22 10:26 item 1): the file is read back
+    and only `shadow` changes, `1` to `auto`; `auto` and `0` stay as the
+    file has them (a fallback never raises a switch). `auto` is written as
+    no `shadow` line (`system_display3d_format`). Only the area goes; the
+    DRI page keeps its own attempt and its own fallback (`shadow=0`).
+    Record: `[3d] display3d rewrite op=area-fallback ...`.
+    `savage_display3d_now` (the base for a file that cannot be read back)
+    reports the boot's switch one notch down after an area fallback, and
+    `0` after a page fallback.
+  - The marker is cleared only once the file carries the decision.
+  - Record: `[accel] savage shadow area fallback shadow=auto
+    reason=previous_attempt display3d=shadow=auto|unchanged error=
+    marker_cleared= waits=mmio retry="ciuki-update display3d shadow=1"
+    path=`.
+- **Records.**
+  - `[accel] savage shadow area attempt begin|end reason=activation|resumed|
+    fallback|unused|busy|stop|shutdown pci= marker= previous= error= us=`
+  - `[accel] savage shadow area off reason=marker_unavailable|busy
+    waits=mmio`
+  - `[accel] savage shadow area fault reason= area= marker=retained
+    next=shadow_auto`, written once.
+
+Windows 98's model for this class of failure (Resource Kit chapter 26,
+"Setting Graphics Compatibility Options"): "You can disable hardware
+acceleration features of the display adapter so that the computer can still
+be used if there is a problem with the display adapter". The durable
+attempts make that step automatic and limit it to the feature that did not
+finish. The same section's Hardware acceleration slider goes down one notch
+at a time from Full (`SwCursor=1`, then `Mmio=0` with `SafeMode=1`, then
+`SafeMode=2`, the DIB engine only; `build/rskt/wrkc26_5.htm`; chapter 24
+"Changing Hardware Acceleration Settings", `wrkc24_3.htm`, points to it):
+the area's fallback likewise takes `shadow` one notch down, `1` to `auto`,
+and leaves the step to `0` to the page's own attempt.
+
+Host evidence:
+- `savage_shadow_test.c` (fbdev worker, production `attempt.c`, the fixture's
+  VFS with the area file kept apart from the 2D marker):
+  - `area_attempt_lifecycle`. Records in order: BCI test, 2D marker clear,
+    area BEGIN, area on. The area's `MM48C0C` is programmed once, by the
+    area step, with fbdev's drawing claim held. Desktop fills read the
+    area. A healthy stop, then `attempt_retire`, ends the attempt
+    (`reason=stop`, file truncated).
+  - `area_attempt_fallback`. A marker an earlier boot left: 2D is active,
+    no area, the edit is called once, the marker is cleared, and the
+    `fallback shadow=auto ... display3d=shadow=auto ... marker_cleared=1`
+    record is written. A later activation of the same boot begins nothing. A failed
+    edit keeps the marker (`display3d=unchanged error=-5
+    marker_cleared=0`).
+  - `area_attempt_fault`. A quarantine with the area on: retire and the
+    power settle keep the marker, with one record. The next boot falls
+    back.
+  - `area_attempt_settle`. The settle ends a healthy attempt with the area
+    still on, and a refused shutdown begins it again. While `attempt.c`
+    refuses BEGIN, the resume fails with `-ECANCELED` and the area runs
+    on.
+  - `area_attempt_closed`. An unwritable marker keeps the area off
+    (`marker_unavailable`). A refused area ends its attempt (`unused`). A
+    drawer holding the claim gives `busy`: no program, attempt ended.
+- `savage3d_owner_test.c` variant 83 (`test_render3d.py test_owner`):
+  boot switch `shadow=1`. `savage3d_area_fallback_edit` on a file changed by
+  `DISPLAY3D` (`agp=1`, `present_overlap=1`, `shadow=1`) changes only
+  `shadow`, to `auto` (no `shadow` line; text checked byte for byte), with
+  its comment line and `op=area-fallback read=file ... shadow=auto`. A file
+  at `shadow=0` stays at `0` and one at `auto` stays at `auto` (never
+  raised). An unreadable file gets this boot's switches with `shadow=auto`
+  (`read=unreadable`, the area-fallen flag on the boot's `1`).
+- `power_runtime_test.c`: `fbdev_attempts_settle(true, bound)` runs once per
+  settle, after the busy wait (`settle_polls == busy_polls`), before
+  storage stops, with the remaining bound (2000-40 after a 40 ms wait, 10
+  when the bound is spent). A refused shutdown calls it with `false`.
+- Mutations on the final source (each restored and compared byte for byte;
+  `build/codex/q3cpu8/final/mutation_*.log`), all exit 1:
+  - F (round 7's `area_config` gate back in `ddx_location`, decision 1
+    undone): 6 checks fail in `page_auto` and the page/area cases.
+  - A (the area's clean close ignoring a quarantine): 4 checks fail in
+    `area_attempt_fault`.
+  - B (no area step after the BEGIN): 30 checks fail across the area
+    cases.
+  - C (the step without `fbdev_accel_exclusive`): the exclusivity and
+    `busy` checks fail (7).
+  - D (`savage_area_notch` writing `0`, the value before the 10:26
+    decision) and E (raising `0` to `auto`): variant 83 fails on the
+    `1 -> auto` and the never-raised checks respectively.
+
+### 14.3 Projection after round 8
+
+There has been no hardware figure since round 1, so the model stays at 12.7
+and 13.3: frame 27.5-30.4 ms, **33-36 fps**, up to about 39 with round 1's
+measured under-estimate. **40 fps is still not shown.** Neither change is
+on the Quake III frame path:
+- the page's 2D waits apply only to desktop entries with no 3D work queued;
+- the area's attempt costs two marker writes per activation, and only with
+  `shadow=1`.
+
+### 14.4 Hardware procedure (rounds 3 to 8; replaces 13.4)
+
+Steps 1-10 of 13.4 are unchanged (the trial machine's `[3d] submit` /
+`prof64` / `shadow_waits` figures are the next step). In addition:
+
+11. `auto` (the default), after Quake III has run once (the page stays
+    programmed): on a diagnostic boot (`[accel] driver=savage` is written
+    only with diagnostic verbosity), drag windows. Expect `area=0`,
+    `ddx_shadow=` and `ddx_tags=` rising, and `ddx_status_reads=` flat, with
+    no `[accel] savage lockup` / `quarantined`.
+12. `shadow=1`: the boot logs, in order:
+    - `[accel] savage shadow area switch=1 config=1 reason=eligible ...`
+    - `[accel] savage phase=marker_clear ...`
+    - `[accel] savage shadow area attempt begin reason=activation
+      pci=5333:8c2e
+      marker=C:/CiukiOS/System/Settings/accel-shadow-area-5333-8c2e.cfg
+      previous=0 error=0`
+    - `[accel] savage shadow area on ...`
+
+    Each mode change (Quake III's) adds `attempt end reason=stop`, then
+    `attempt begin reason=activation`. A clean restart writes `[accel]
+    savage shadow area attempt end reason=shutdown` before `[accel]
+    shutdown attempts busy=0 open=0`, and the next boot's BEGIN shows
+    `previous=0`.
+13. A freeze or a hard reset with `shadow=1`. Note that switching the
+    machine off without a clean shutdown counts too (fail closed). At the
+    next boot's 2D activation:
+    - `... attempt begin ... previous=1`
+    - `[3d] display3d rewrite op=area-fallback read=file ... shadow=auto error=0`
+    - `[accel] savage shadow area attempt end reason=fallback`
+    - `[accel] savage shadow area fallback shadow=auto ... marker_cleared=1`
+
+    2D acceleration stays on, and so does the DRI page for Quake III under
+    its own attempt. The boot after reads `[settings] display3d ...
+    shadow=auto`. Restore with `ciuki-update display3d shadow=1`.
+
+### 14.5 Decisions and remaining gaps
+
+Decisions taken by the lead (2026-11-22 10:26, "finish round 8"):
+1. The area's fallback writes `shadow=auto`: only the area goes, one notch at
+   a time like the Resource Kit's hardware acceleration slider, and the page
+   keeps its own attempt. Implemented (`savage_area_notch`; a `0` or `auto`
+   already in the file is never raised).
+2. The area's span is the whole desktop session, failing closed: accepted.
+3. Savage's `attempt_retire` returning 0 for the area: accepted.
+4. The `display_driver.attempt_settle` seam with `fbdev_attempts_settle` and
+   `fbdev_accel_exclusive`: accepted.
+
+Remaining gaps:
+- Under `auto` the 2D waits now read the page after the last client too
+  (decision 1, as X does), but the page's attempt ends at the client's
+  close, so that use is not covered by a durable attempt (round 6's gap,
+  now wider).
+- Between the settle and the reset, the area runs uncovered (the brief
+  terminal phase), as it does after a refused shutdown whose resume could
+  not begin.
+- A drawer holding the drawing claim at the area step leaves the area off
+  until the next activation (no retry within one).
+- No hardware evidence; 40 fps not shown (decision 3: stop here).

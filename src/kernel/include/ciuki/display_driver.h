@@ -96,8 +96,19 @@ struct display_driver {
     /* Worker context outside presenter: VFS/ATA and deferred logging allowed.
      * Before DM8, attempt_retire clears only an owned runtime marker whose
      * healthy stop closed its consumer and released its claims. Never a lost or
-     * cold retained attempt; return any persistence error to block restart. */
+     * cold retained attempt; return any persistence error to block restart.
+     * fx-q3cpu round 8: a runtime marker that is not a declared attempt file
+     * and has its own fallback (Savage's shadow=1 status area) may return 0
+     * on a failed clear: its next BEGIN reads the leftover as that fallback. */
     int (*attempt_retire)(struct vfs *);
+    /* fx-q3cpu round 8, optional: the power settle (core/power.c), VFS I/O
+     * in the power task, no presenter. shutdown: before the first flush,
+     * once the attempts in progress ended, end the runtime attempts the
+     * driver keeps while its engine runs (no quarantine since their BEGIN:
+     * the programs have ended; a quarantine keeps them). !shutdown: a
+     * refused shutdown reopened BEGIN; begin again what the settle ended
+     * while the feature still runs. 0, or -EBUSY to be called again. */
+    int (*attempt_settle)(struct vfs *, bool shutdown);
     int (*attempt_begin)(struct vfs *);
     int (*attempt_end)(struct vfs *);
     int (*attempt_failed)(struct vfs *);
