@@ -292,7 +292,7 @@ static int folder_async_check(struct desktop *d)
 }
 static int action_paths(struct folder_action *a,char *const *paths,unsigned count)
 {
-    if (!count || count>FM_ENTRIES) return -EINVAL;
+    if (!count || count>FM_LISTING_MAX) return -EINVAL;   /* fx-bigfolders: any selection of the desktop's items */
     a->paths=calloc(count,sizeof(*a->paths)); if (!a->paths) return -ENOMEM;
     for (unsigned i=0;i<count;i++) {
         a->paths[i]=strdup(paths[i]); if (!a->paths[i]) return -ENOMEM;

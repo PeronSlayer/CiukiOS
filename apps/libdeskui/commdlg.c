@@ -845,18 +845,22 @@ int du_font_dialog_catalog(struct du_ui *u,int id,const struct du_font_choice *i
 /* ======================================================================= */
 /* Browse for Folder                                                       */
 /* ======================================================================= */
-#define NODE_MAX 384
+/* fx-bigfolders: the tree's nodes grow with the folders read (any number of subfolders); a node keeps pointers into the
+ * dialog's name pool, not two inline paths (1.8 KB a node, 384 nodes at most before). NODE_MAX only bounds the counts. */
+#define NODE_MAX DU_FILE_LIST_MAX
 enum { BF_OK, BF_CANCEL, BF_TREE, BF_NEW, BF_STATUS, BF_RENAME, BF_PATH, BF_PATH_LABEL, BF_ITEMS };
 enum { BID_TREE = -10600, BID_NEW = -10601, BID_RENAME = -10602, BID_PATH = -10603 };
 struct node {
     int parent;
     uint8_t depth, expanded, loaded, has_children, special, virtual_node;
-    char name[DU_FILE_NAME], base[DU_TEXT_MAX];
+    const char *name, *base;                 /* in folder_state.pool; base: a special root's path, else "" */
 };
 struct folder_state {
-    struct node nodes[NODE_MAX]; unsigned count;
-    unsigned visible[NODE_MAX], shown;       /* row -> node */
-    struct du_item rows[NODE_MAX];
+    struct node *nodes; unsigned count, capacity;
+    unsigned *visible, shown;                /* row -> node */
+    struct du_item *rows;
+    struct du_name_chunk *pool;
+    du_lister_each list_each;
     char root[DU_TEXT_MAX];
     du_lister lister; void *lister_ctx; du_mkdir_fn make_dir; void *make_dir_ctx;
     du_rename_fn rename_dir; void *rename_dir_ctx;
@@ -866,6 +870,23 @@ struct folder_state {
 };
 
 static struct folder_state *folder_of(struct du_ui *u) { return u->dialog.state; }
+static void folder_free(void *state)
+{
+    struct folder_state *s = state; if (!s) return;
+    free(s->nodes); free(s->visible); free(s->rows); du_names_free(&s->pool); free(s);
+}
+/* Room for one more node (nodes, visible rows and tree rows share the capacity); 0 when there is none. */
+static int node_reserve(struct folder_state *s)
+{
+    if (s->count < s->capacity) return 1;
+    if (s->count >= NODE_MAX) return 0;
+    unsigned cap = s->capacity ? s->capacity * 2 : 64;
+    struct node *n = realloc(s->nodes, (size_t)cap * sizeof(*n)); if (!n) return 0; s->nodes = n;
+    unsigned *v = realloc(s->visible, (size_t)cap * sizeof(*v)); if (!v) return 0; s->visible = v;
+    struct du_item *r = realloc(s->rows, (size_t)cap * sizeof(*r)); if (!r) return 0; s->rows = r;
+    s->capacity = cap; return 1;
+}
+static const char *node_text(struct folder_state *s, const char *text) { const char *t = du_names_put(&s->pool, text); return t ? t : ""; }
 
 static int node_path(const struct folder_state *s, int n, char *out, size_t size)
 {
@@ -890,14 +911,34 @@ static int node_path(const struct folder_state *s, int n, char *out, size_t size
 }
 static int folder_add_root(struct folder_state *s, int parent, const char *name, const char *path)
 {
-    if (s->count == NODE_MAX || strlen(name) >= sizeof(s->nodes[0].name) ||
-        (path && strlen(path) >= sizeof(s->nodes[0].base))) return -1;
+    if (strlen(name) >= DU_FILE_NAME || (path && strlen(path) >= DU_TEXT_MAX) || !node_reserve(s)) return -1;
     int i = (int)s->count++;
-    struct node *n = &s->nodes[i];
+    struct node *n = &s->nodes[i]; memset(n, 0, sizeof(*n));
     n->parent = parent; n->depth = i ? s->nodes[parent].depth + 1 : 0;
     n->special = 1; n->virtual_node = path == NULL; n->has_children = 1;
-    strcpy(n->name, name); if (path) strcpy(n->base, path);
+    n->name = node_text(s, name); n->base = node_text(s, path ? path : "");
     return i;
+}
+/* Name order of the subfolders read (case-insensitive), stable as the insertion sort it replaces (equal names keep
+ * their listing order): an index array merged by (name, index). */
+static int dir_compare(const struct du_file_item *v, unsigned a, unsigned b)
+{ int r = ci_cmp(v[a].name, v[b].name); return r ? r : a < b ? -1 : a > b; }
+static void dir_sort(const struct du_file_item *v, unsigned *dirs, unsigned n)
+{
+    unsigned *temp = n > 1 ? malloc((size_t)n * sizeof(*temp)) : NULL;
+    if (!temp) {   /* no memory: the old insertion sort */
+        for (unsigned i = 1; i < n; i++) { unsigned key = dirs[i], j = i; while (j > 0 && dir_compare(v, dirs[j - 1], key) > 0) { dirs[j] = dirs[j - 1]; j--; } dirs[j] = key; }
+        return;
+    }
+    for (unsigned span = 1; span < n; span *= 2) {
+        for (unsigned start = 0; start < n; start += 2 * span) {
+            unsigned mid = start + span < n ? start + span : n, end = start + 2 * span < n ? start + 2 * span : n, l = start, r = mid;
+            for (unsigned k = start; k < end; k++) temp[k] = l < mid && (r == end || dir_compare(v, dirs[l], dirs[r]) <= 0) ? dirs[l++] : dirs[r++];
+        }
+        memcpy(dirs, temp, (size_t)n * sizeof(*dirs));
+        if (span > n / 2) break;
+    }
+    free(temp);
 }
 
 static int folder_load(struct du_ui *u, int n)
@@ -907,31 +948,29 @@ static int folder_load(struct du_ui *u, int n)
     char path[DU_TEXT_MAX];
     int error = node_path(s, n, path, sizeof(path));
     if (error) return error;
-    struct du_file_entry *list = calloc(DU_FILE_ENTRIES, sizeof(*list));
-    if (!list) return -ENOMEM;
-    unsigned count = 0; int r = s->lister(s->lister_ctx, path, list, DU_FILE_ENTRIES, &count);
-    if (r) { free(list); return r; }
-    count = du_folder_view_filter(&s->view, 0, path, list, count);   /* fx-sshchk round 4: Folder Options, as SHBrowseForFolder */
+    struct du_file_list list;
+    int r = du_file_list_read(s->lister, s->list_each, s->lister_ctx, path, &list);
+    if (r) return r;
     s->nodes[n].loaded = 1;
     /* Folders only, name order (case-insensitive) so the tree is deterministic. */
-    unsigned dirs[DU_FILE_ENTRIES], nd = 0;
-    for (unsigned i = 0; i < count; i++) if (list[i].directory) dirs[nd++] = i;
-    for (unsigned i = 1; i < nd; i++) {
-        unsigned key = dirs[i], j = i;
-        while (j > 0 && ci_cmp(list[dirs[j - 1]].name, list[key].name) > 0) { dirs[j] = dirs[j - 1]; j--; }
-        dirs[j] = key;
+    unsigned *dirs = malloc((list.count ? list.count : 1) * sizeof(*dirs)), nd = 0;
+    if (!dirs) { du_file_list_free(&list); s->nodes[n].loaded = 0; return -ENOMEM; }
+    for (unsigned i = 0; i < list.count; i++) {
+        if (!list.v[i].directory || du_folder_view_hides(&s->view, 0, path, list.v[i].name, &list.v[i].attributes)) continue;   /* fx-sshchk round 4: Folder Options, as SHBrowseForFolder */
+        dirs[nd++] = i;
     }
+    dir_sort(list.v, dirs, nd);
     /* Children are inserted after the node and its already known descendants are not affected: only
      * unloaded nodes load, so the new nodes are appended and their parent index records the tree. */
-    for (unsigned i = 0; i < nd && s->count < NODE_MAX; i++) {
+    for (unsigned i = 0; i < nd && node_reserve(s); i++) {
         struct node *c = &s->nodes[s->count++];
         memset(c, 0, sizeof(*c));
         c->parent = n; c->depth = (uint8_t)(s->nodes[n].depth + 1); c->has_children = 1;
-        copy_str(c->name, sizeof(c->name), list[dirs[i]].name);
+        c->name = node_text(s, list.v[dirs[i]].name); c->base = "";
     }
     s->nodes[n].has_children = nd != 0;
     for (unsigned i=1;i<s->count;i++) if (s->nodes[i].parent==n) s->nodes[n].has_children=1;
-    free(list);
+    free(dirs); du_file_list_free(&list);
     return 0;
 }
 
@@ -951,7 +990,7 @@ static void folder_rebuild(struct du_ui *u)
         while (i < s->count && s->nodes[i].parent != n) i++;
         if (i >= s->count) { depth--; continue; }
         walk[depth].cursor = i + 1;
-        if (s->shown < NODE_MAX) s->visible[s->shown++] = i;
+        if (s->shown < s->capacity) s->visible[s->shown++] = i;
         if (depth + 1 < 64) { depth++; walk[depth].node = (int)i; walk[depth].cursor = 1; }
     }
     int active = 0;
@@ -1029,7 +1068,7 @@ static int folder_rename_end(struct du_ui *u, int commit)
                 strcpy(path + at, name);
                 int r = s->rename_dir(s->rename_dir_ctx, old, path);
                 if (r) error = _("The folder could not be renamed.");
-                else copy_str(s->nodes[s->selected].name, sizeof(s->nodes[s->selected].name), name);
+                else s->nodes[s->selected].name = node_text(s, name);
             }
         }
         if (error) { d->focus = BF_RENAME; folder_rebuild(u); du_set_text(&d->items[BF_STATUS], error); du_invalidate(u, d->box); return 1; }
@@ -1051,6 +1090,7 @@ static int folder_key(struct du_ui *u, unsigned code)
     return 0;
 }
 
+static int first_entry_stop(void *sink, const struct du_file_entry *entry) { (void)sink; (void)entry; return 1; }
 static int folder_accept(struct du_ui *u, int button, void *arg)
 {
     (void)arg;
@@ -1093,9 +1133,9 @@ static int folder_accept(struct du_ui *u, int button, void *arg)
         if (s->restricted && (strncmp(path, restriction, root) ||
             (root > 1 && path[root] && path[root] != '/'))) error = -EACCES;
     } else error = node_path(s, s->selected, path, sizeof(path));
-    if (!error) {
-        struct du_file_entry entry; unsigned count=0;
-        error=s->lister(s->lister_ctx,path,&entry,1,&count);
+    if (!error) {   /* the folder can be listed: the first entry is enough (fx-bigfolders: never the whole folder) */
+        if (s->list_each) { error=s->list_each(s->lister_ctx,path,first_entry_stop,NULL); if (error==1) error=0; }
+        else { struct du_file_entry *entry=malloc(sizeof(*entry)); unsigned count=0; error=entry ? s->lister(s->lister_ctx,path,entry,1,&count) : -ENOMEM; free(entry); }
     }
     if (error) {
         du_set_text(&u->dialog.items[BF_STATUS], _("Choose an existing folder within the selected root."));
@@ -1132,10 +1172,10 @@ static int folder_event(struct du_ui *u, const struct du_event *e)
         char path[DU_TEXT_MAX]; copy_str(path, sizeof(path), base);
         { size_t at = strlen(path); if (at && path[at - 1] != '/' && at + 1 < sizeof(path)) path[at++] = '/', path[at] = 0; copy_str(path + at, sizeof(path) - at, name); }
         int r = s->make_dir(s->make_dir_ctx, path);
-        if (r || s->count >= NODE_MAX) { char t[96]; snprintf(t, sizeof(t), _("The folder could not be created: %s"), ciuki_strerror(r < 0 ? -r : r ? r : ENOSPC)); du_set_text(&u->dialog.items[BF_STATUS], t); du_invalidate(u, u->dialog.items[BF_STATUS].box); return 1; }
+        if (r || !node_reserve(s)) { char t[96]; snprintf(t, sizeof(t), _("The folder could not be created: %s"), ciuki_strerror(r < 0 ? -r : r ? r : ENOSPC)); du_set_text(&u->dialog.items[BF_STATUS], t); du_invalidate(u, u->dialog.items[BF_STATUS].box); return 1; }
         struct node *c = &s->nodes[s->count++];
         memset(c, 0, sizeof(*c)); c->parent = s->selected; c->depth = (uint8_t)(s->nodes[s->selected].depth + 1); c->loaded = 1;
-        snprintf(c->name, sizeof(c->name), "%s", name);
+        c->name = node_text(s, name); c->base = "";
         s->nodes[s->selected].has_children = 1; s->nodes[s->selected].expanded = 1;
         s->selected = (int)s->count - 1;
         folder_rebuild(u); folder_rename_begin(u);
@@ -1164,7 +1204,7 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
     struct du_dialog *d = &u->dialog;
     struct folder_state *s = calloc(1, sizeof(*s));
     if (!s) { du_dialog_close(u); return -ENOMEM; }
-    s->lister = o->lister ? o->lister : du_posix_lister; s->lister_ctx = o->lister_ctx;
+    s->lister = o->lister ? o->lister : du_posix_lister; s->lister_ctx = o->lister_ctx; s->list_each = o->list_each;
     du_folder_view_read(&s->view);
     s->make_dir = o->make_dir ? o->make_dir : fd_posix_mkdir; s->make_dir_ctx = o->make_dir_ctx;
     s->rename_dir = o->rename_dir ? o->rename_dir : fd_posix_rename; s->rename_dir_ctx = o->rename_dir_ctx;
@@ -1186,24 +1226,27 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
             if (computer >= 0) {
                 s->nodes[computer].loaded = s->nodes[computer].expanded = 1;
                 folder_add_root(s, computer, "CiukiOS (C:)", "/");   /* l10n-ignore: volume label and drive letter */
-                struct du_file_entry *drives = calloc(DU_FILE_ENTRIES, sizeof(*drives)); unsigned count = 0;
-                if (drives && !s->lister(s->lister_ctx, "/mnt", drives, DU_FILE_ENTRIES, &count))
-                    for (unsigned i = 0; i < count; i++) if (drives[i].directory && strlen(drives[i].name) == 1) {
-                        unsigned drive = lower((unsigned char)drives[i].name[0]);
+                struct du_file_list drives;
+                if (!du_file_list_read(s->lister, s->list_each, s->lister_ctx, "/mnt", &drives)) {
+                    for (unsigned i = 0; i < drives.count; i++) if (drives.v[i].directory && strlen(drives.v[i].name) == 1) {
+                        unsigned drive = lower((unsigned char)drives.v[i].name[0]);
                         if (drive < 'a' || drive > 'z' || drive == 'c') continue;
                         char label[16], path[16]; snprintf(label, sizeof(label), "(%c:)", drive - 32);
                         snprintf(path, sizeof(path), "/mnt/%c", drive); folder_add_root(s, computer, label, path);
                     }
-                free(drives);
+                    du_file_list_free(&drives);
+                }
             }
         }
     } else {
-        struct node *root = &s->nodes[s->count++];
+        if (!node_reserve(s)) { folder_free(s); du_dialog_close(u); return -ENOMEM; }
+        struct node *root = &s->nodes[s->count++]; memset(root, 0, sizeof(*root));
         /* l10n-ignore: volume label and drive letter */
-        copy_str(root->name, sizeof(root->name), !strcmp(s->root, "/") ? "CiukiOS (C:)" : strrchr(s->root, '/') ? strrchr(s->root, '/') + 1 : s->root);
-        root->has_children = 1;
+        root->name = node_text(s, !strcmp(s->root, "/") ? "CiukiOS (C:)" : strrchr(s->root, '/') ? strrchr(s->root, '/') + 1 : s->root);
+        root->base = ""; root->has_children = 1;
     }
-    d->state = s; d->free_state = free;
+    if (!s->count) { folder_free(s); du_dialog_close(u); return -ENOMEM; }
+    d->state = s; d->free_state = folder_free;
     d->buttons = 2; d->cancel = 1; d->focus = BF_TREE; d->accept = folder_accept; d->on_event = folder_event; d->on_key = folder_key; d->on_draw = folder_draw;
     du_dialog_place(u, 380, 360);
     struct du_rect b = d->box; int y = du_dialog_body_y(d) + 10;
@@ -1237,7 +1280,7 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
                 while (*rest == '/') rest++;
                 if (!*rest) break;
                 const char *end = rest; while (*end && *end != '/') end++;
-                size_t n = (size_t)(end - rest); if (n >= sizeof(s->nodes[0].name)) break;
+                size_t n = (size_t)(end - rest); if (n >= DU_FILE_NAME) break;
                 folder_load(u, at); int hit = -1;
                 for (unsigned i = 1; i < s->count; i++) if (s->nodes[i].parent == at && strlen(s->nodes[i].name) == n && !strncmp(s->nodes[i].name, rest, n)) { hit = (int)i; break; }
                 if (hit < 0) break;

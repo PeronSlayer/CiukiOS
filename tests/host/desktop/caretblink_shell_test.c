@@ -20,7 +20,8 @@ int main(void)
 {
     rt_reset();desk_init(&d,&rt_ops,640,480);d.shell=1;d.pixels=pixels;d.focus=-1;
     d.sh.icons=calloc(1,sizeof(*d.sh.icons));assert(d.sh.icons);
-    d.sh.icon_count=1;d.sh.icon_editing=0;d.sh.icons[0].box=(struct desk_box){10,10,100,80};
+    d.sh.icon_count=1;d.sh.icon_capacity=1;d.sh.icon_editing=0;d.sh.icons[0].box=(struct desk_box){10,10,100,80};
+    sh_icon_text(&d.sh.icons[0].label,"");sh_icon_text(&d.sh.icons[0].argument,"");   /* fx-bigfolders: an icon's strings are heap strings */
     strcpy(d.sh.icon_edit,"label");d.sh.icon_edit_cursor=5;phase();
     d.focus=0;desk_shell_tick(&d);assert(!d.shell_caret_next);d.focus=-1;
     d.sh.icon_editing=-1;d.sh.user_gate=1;d.sh.user_focus=1;
@@ -38,7 +39,7 @@ int main(void)
     v->state.info.dwSize.X=80;phase();
     d.focus=-1;desk_shell_tick(&d);assert(!d.shell_caret_next && !dc_caret(&d,0).w);
     free(v);d.clients[0].console_view=NULL;
-    for(int k=0;k<3;k++)free(d.sh.text_editors[k]);free(d.sh.icons);
+    for(int k=0;k<3;k++)free(d.sh.text_editors[k]);sh_icons_free(&d);   /* fx-bigfolders: the icons own their strings */
     puts("PASS shell carets: desktop rename, Run edit/button focus, logon password and Win32 console share rate/steady/activation");
     return 0;
 }

@@ -157,7 +157,7 @@ static int search_accept(struct search_walk *w, const struct fm_entry *e)
 static int search_add(struct search_walk *w, const struct fm_entry *e)
 {
     struct fm_model *m = w->m;
-    if (m->count == FM_ENTRIES) return -E2BIG;
+    if (m->count == FM_SEARCH_MAX) return -E2BIG;   /* fx-bigfolders: results keep a full path each (model.h) */
     if (m->count == m->capacity) {
         unsigned cap = m->capacity ? m->capacity * 2 : 32;
         struct fm_entry *p = fm_entries_resize(m->entries, cap); if (!p) return -ENOMEM;

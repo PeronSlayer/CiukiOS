@@ -45,7 +45,7 @@ static int tree_emit(const char *name,const struct fm_meta *m,void *ctx)
 {
     (void)m; struct tree_names *v=ctx;
     if (fm_valid_name(name) || !strcmp(name,BC_CATALOG)) return -EINVAL;
-    if (v->count==FM_ENTRIES) return -E2BIG;
+    if (v->count==FM_BRIEFCASE_FILES) return -E2BIG;
     char (*p)[FM_NAME]=realloc(v->names,(v->count+1)*sizeof(*p));
     if (!p) return -ENOMEM;
     v->names=p; strcpy(v->names[v->count++],name); return 0;
@@ -425,7 +425,7 @@ static void files_baseline(struct briefcase *b,const char *original,const char *
 static int convert_files_catalogue(struct briefcase *b,const char *catalog)
 {
     const struct fm_vfs *f=b->fs;struct fm_meta m;int e=f->stat_path(f->ctx,catalog,&m);if(e)return e;
-    if(m.size<12 || m.size>12+(uint64_t)FM_ENTRIES*BC_FILES_RECORD)return -EINVAL;
+    if(m.size<12 || m.size>12+(uint64_t)FM_BRIEFCASE_FILES*BC_FILES_RECORD)return -EINVAL;
     uint8_t *raw=malloc((size_t)m.size);if(!raw)return -ENOMEM;
     int fd=f->open(f->ctx,catalog,0);if(fd<0){free(raw);return fd;}
     e=io(f,fd,raw,(unsigned)m.size,0);int end=f->close(f->ctx,fd);if(!e)e=end;

@@ -8,7 +8,21 @@
 #include <stdio.h>
 #define FM_PATH 1040
 #define FM_NAME 766
-#define FM_ENTRIES 4096
+/* fx-bigfolders: a folder listing, a selection and a transfer's item list have no fixed size. Windows 98 has none
+ * either: a FAT32 folder holds up to 65,534 entries (2^16 - 2, Microsoft's file system limits table,
+ * learn.microsoft.com/previous-versions/aa365678; Windows 98 Resource Kit, chapter 10, wrkc10_6: "the limitation is
+ * now 65,535 root directory entries"), an exFAT folder 2,796,202 files (Microsoft exFAT file system specification,
+ * Stream Extension DataLength: 256 MB), an NTFS folder any number, and the shell view is a list view of up to
+ * 100,000,000 items (LVM_SETITEMCOUNT). FM_LISTING_MAX only keeps the 32-bit index tables and byte counts in range
+ * (above exFAT's limit); memory is the real bound (the listing ends with -ENOMEM).
+ * Records that are not folder listings keep their own bounds: Find results (FM_SEARCH_MAX, each keeps a full
+ * path), the items one Undo level records (FM_UNDO_ITEMS: a larger operation is not undoable, see
+ * operations.inc), the Briefcase's files (FM_BRIEFCASE_FILES). */
+#define FM_LISTING_MAX (1u << 22)
+#define FM_SEARCH_MAX 4096u
+#define FM_UNDO_ITEMS 4096u
+#define FM_BRIEFCASE_FILES 4096u
+#define FM_MAIL_ATTACHMENTS 4096u   /* Send To > Mail Recipient: one message's attachments */
 #define FM_HISTORY 32
 #define FM_DEPTH 32
 #define FM_CHUNK 65536
@@ -160,7 +174,16 @@ struct fm_model {
      * sharing this model) and the items behind the current listing. */
     struct fm_namespace namespaces[FM_NAMESPACES]; unsigned namespace_count;
     struct fm_shell_item *shell; unsigned shell_count;
+    /* fx-bigfolders: optional progress of a plain folder's listing (fm_navigate, fm_history, fm_refresh): called
+     * once FM_PROGRESS_FIRST entries are read and again each time the count has grown FM_PROGRESS_GROWTH times,
+     * with the entries read so far (directory order, hidden items included, valid during the call only). Files'
+     * worker shows a large folder's first rows from it while the rest is read (fill progressively); nonzero
+     * stops the listing with that error. NULL: none (fm_init). */
+    int (*progress)(void *ctx, const char *path, const struct fm_entry *entries, unsigned count);
+    void *progress_ctx;
 };
+#define FM_PROGRESS_FIRST 2048u
+#define FM_PROGRESS_GROWTH 8u
 enum fm_job_kind { FM_COPY, FM_MOVE, FM_DELETE, FM_PROPERTIES };
 enum fm_job_state { FM_IDLE, FM_RUNNING, FM_REPLACE, FM_DONE, FM_CANCELLED, FM_FAILED };
 enum fm_replace { FM_YES, FM_YES_ALL, FM_NO, FM_CANCEL };
@@ -272,6 +295,16 @@ const char *fm_entries_name(struct fm_entry *entries, const char *name);
 struct fm_entry *fm_entries_dup(const struct fm_entry *entries, unsigned count, unsigned capacity);
 void fm_entries_free(struct fm_entry *entries);
 size_t fm_entries_pool_bytes(const struct fm_entry *entries);
+/* fx-bigfolders: an index of an entry array by exact name, for merging listings of any size by name (refresh,
+ * the scan worker, the desktop's poll). slots[k] is an entry index + 1 (0: empty), at most half full. build: 0 or
+ * -ENOMEM; add: puts entries[i] in (growing the table from the entries already in it; entries[0..i] must be the
+ * array the earlier indices name), 0, -ENOMEM or -E2BIG; find: the entry's index or -1. */
+struct fm_name_index { uint32_t *slots; unsigned mask, count; };
+uint32_t fm_name_hash(const char *name);
+int fm_name_index_build(struct fm_name_index *, const struct fm_entry *entries, unsigned count);
+int fm_name_index_add(struct fm_name_index *, const struct fm_entry *entries, unsigned i);
+int fm_name_index_find(const struct fm_name_index *, const struct fm_entry *entries, const char *name);
+void fm_name_index_free(struct fm_name_index *);
 const char *fm_type_intern(const char *name);   /* filesperf3: the shared immutable copy of a type name ("" for NULL/empty; NULL: no memory) */
 static inline const char *fm_entry_type(const struct fm_entry *e) { return e->registered_type ? e->registered_type : ""; }
 void fm_destroy(struct fm_model *);
@@ -288,6 +321,10 @@ int fm_history(struct fm_model *, int);
 int fm_up(struct fm_model *);
 int fm_up_path(const struct fm_model *, const char *from, char out[FM_PATH]); /* 0 and out, 1 at the top */
 void fm_sort(struct fm_model *, unsigned, int);
+/* fx-bigfolders: fm_sort that also reports the permutation: order (m->count elements, or NULL) receives for each new
+ * position the index its entry had before, so a caller's per-row records can follow their entries. 0, or -ENOMEM
+ * (nothing moved; order is the identity). */
+int fm_sort_order(struct fm_model *, unsigned column, int descending, unsigned *order);
 void fm_select(struct fm_model *, unsigned, unsigned modifiers); /* 1 Shift range, 2 Ctrl toggle */
 void fm_focus(struct fm_model *, unsigned);
 void fm_select_all(struct fm_model *, int invert);

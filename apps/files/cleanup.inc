@@ -39,7 +39,7 @@ static void clean_error(struct fm_cleanup *p, int r)
 static int clean_add(struct fm_cleanup *p, const char *path, const struct fm_meta *m,
                      unsigned parent, unsigned category, int anchor, int top)
 {
-    if (p->count >= FM_ENTRIES) return -E2BIG;
+    if (p->count >= FM_LISTING_MAX) return -E2BIG;   /* fx-bigfolders: a temporary folder of any size */
     if (p->count == p->capacity) {
         unsigned cap = p->capacity ? p->capacity * 2 : 32;
         struct clean_entry *v = realloc(p->entries, cap * sizeof(*v));

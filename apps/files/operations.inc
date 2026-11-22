@@ -229,7 +229,7 @@ static void undo_unlock(struct fm_job *j)
  * levels oldest first. A level is kind, flags, entry count, 0, and its
  * entries as source/target lengths, stamp, the two paths and exact INFO2.
  * The bound includes fm2's metadata; every level shares it. */
-#define UNDO_LIMIT (16u+FM_ENTRIES*(16u+RB_RECORD+2u*FM_PATH))
+#define UNDO_LIMIT (16u+FM_UNDO_ITEMS*(16u+RB_RECORD+2u*FM_PATH))
 static unsigned undo_level_size(const struct fm_undo_log *log)
 {
     unsigned size=16;
@@ -259,7 +259,7 @@ static int undo_parse(const uint8_t *p,unsigned n,unsigned *levels,unsigned offs
         if (n-at<16) return -EINVAL;
         unsigned kind=desk_link_get32(p+at),flags=desk_link_get32(p+at+4),entries=desk_link_get32(p+at+8);
         if (kind>FM_DELETE || (flags&~(unsigned)FM_UNDO_RENAME) || (flags && kind!=FM_MOVE) ||
-            !entries || entries>FM_ENTRIES || desk_link_get32(p+at+12)) return -EINVAL;
+            !entries || entries>FM_UNDO_ITEMS || desk_link_get32(p+at+12)) return -EINVAL;
         at+=16;
         for (unsigned i=0;i<entries;i++) {
             if (n-at<16) return -EINVAL;
@@ -286,7 +286,7 @@ static int undo_stack_read(const struct fm_vfs *fs,uint8_t **p,unsigned *n,unsig
         (!memcmp(*p,"CIUKUND2",8) && desk_link_get32(*p+12)))) {
         unsigned kind=desk_link_get32(*p+8),count=desk_link_get32(*p+12);
         int metadata=!memcmp(*p,"CIUKUND2",8);
-        if (kind>FM_DELETE || !count || count>FM_ENTRIES || *n>UNDO_LIMIT-16) e=-EINVAL;
+        if (kind>FM_DELETE || !count || count>FM_UNDO_ITEMS || *n>UNDO_LIMIT-16) e=-EINVAL;
         else {
             uint8_t *wrapped=calloc(1,*n+16);
             if (!wrapped) e=-ENOMEM;
@@ -448,6 +448,10 @@ static void undo_root(struct fm_job *j,const struct fm_frame *f)
         target=j->bin->target[j->next-1];
     }
     if (!*target) { j->undo_lost=1; return; }
+    /* fx-bigfolders: one level records at most FM_UNDO_ITEMS items (each a 2.4 KB fm_undo_entry, the journal's
+     * bound): a larger operation (Select All of a 50,000-item folder) has no inverse on record, like a replacement,
+     * so it is not undoable and the earlier levels go (undo_lost). */
+    if (j->count>FM_UNDO_ITEMS) { j->undo_lost=1; return; }
     if (!j->undo) {
         j->undo=calloc(1,sizeof(*j->undo)); if (!j->undo) { j->undo_error=-ENOMEM; return; }
         j->undo->kind=j->kind; j->undo->entries=calloc(j->count,sizeof(*j->undo->entries));
@@ -1625,16 +1629,19 @@ int fm_launch_arguments(char *text,char **argv,unsigned cap)
     return (int)count;
 }
 
+/* fx-bigfolders: the selection hand-off file's bound (64 MiB: a million average paths), not an item count. */
+#define FM_SELECTION_BYTES (64u<<20)
 /* Desktop selection hand-off is independent of both clipboard and drag data.
  * Exclusive names keep two queued Files launches from exchanging selections. */
 int fm_shell_selection_write(const struct fm_vfs *fs,char *const *paths,unsigned count,char out[FM_PATH])
 {
     static unsigned serial;
     out[0]=0; /* Only a completed exclusive creation transfers ownership. */
-    if (!count || count>FM_ENTRIES) return -EINVAL;
+    if (!count || count>FM_LISTING_MAX) return -EINVAL;   /* fx-bigfolders: any selection */
     unsigned size=12;
     for (unsigned i=0;i<count;i++) {
         size_t n=strlen(paths[i]); if (!n || n>=FM_PATH || paths[i][0]!='/') return -EINVAL;
+        if ((unsigned)n+4>FM_SELECTION_BYTES-size) return -E2BIG;
         size+=(unsigned)n+4;
     }
     uint8_t *data=malloc(size); if (!data) return -ENOMEM;
@@ -1653,9 +1660,10 @@ int fm_shell_selection_write(const struct fm_vfs *fs,char *const *paths,unsigned
 int fm_shell_selection_read(const struct fm_vfs *fs,const char *path,char ***out,unsigned *count)
 {
     *out=NULL; *count=0; uint8_t *data; unsigned size;
-    int e=op_read(fs,path,&data,12+FM_ENTRIES*(FM_PATH+4),&size); if (e) return e;
+    int e=op_read(fs,path,&data,FM_SELECTION_BYTES,&size); if (e) return e;
     unsigned n=size>=12?desk_link_get32(data+8):0;
-    if (size<12 || memcmp(data,"CIUKSEL1",8) || !n || n>FM_ENTRIES) { free(data); return -EINVAL; }
+    /* each path takes at least 5 bytes: a count beyond that is a damaged file, not an allocation to try */
+    if (size<12 || memcmp(data,"CIUKSEL1",8) || !n || n>FM_LISTING_MAX || n>(size-12)/5) { free(data); return -EINVAL; }
     char **paths=calloc(n,sizeof(*paths)); if (!paths) { free(data); return -ENOMEM; }
     unsigned at=12;
     for (unsigned i=0;i<n && !e;i++) {

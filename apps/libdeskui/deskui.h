@@ -60,7 +60,7 @@ static inline int du_emboss(void)
 #define DU_TEXT_MAX      1040
 #define DU_COLUMNS       8   /* f2-33: Task Manager Processes uses six */
 #define DU_DIALOG_TEXT   1024
-#define DU_FILE_ENTRIES  512
+#define DU_FILE_ENTRIES  512   /* fx-bigfolders: the first array a fixed-buffer du_lister is given (see DU_FILE_LEGACY_MAX) */
 
 #define DU_SHIFT 1u
 #define DU_CTRL  2u
@@ -524,6 +524,26 @@ struct du_file_entry {
 #define DU_FILE_ATTR_KNOWN 0x80000000u
 typedef int (*du_lister)(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
 int du_posix_lister(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
+/* fx-bigfolders: a folder of any size. A du_lister fills a caller's fixed array (784 bytes an entry: 39 MB for
+ * 50,000 entries), so the dialogs prefer a streaming lister: emit(sink, entry) once per entry, the record valid during
+ * the call only; a nonzero return of emit stops the listing and is returned; 0 or -errno otherwise. The dialogs keep
+ * a compact record per entry (struct du_file_item, the name in a pool) and format the Size and Type texts only for
+ * the rows they show, as a virtual list view asks its owner for the visible rows only (LVN_GETDISPINFO). A dialog
+ * given only a du_lister asks it again with a larger array while it fills the one it was given (DU_FILE_ENTRIES
+ * first, up to DU_FILE_LEGACY_MAX); du_posix_lister itself is replaced by du_posix_list_each. DU_FILE_LIST_MAX only
+ * keeps the counts in range (above exFAT's 2,796,202 files in a folder). */
+#define DU_FILE_LEGACY_MAX 65536u
+#define DU_FILE_LIST_MAX (1u << 22)
+typedef int (*du_file_emit)(void *sink, const struct du_file_entry *entry);
+typedef int (*du_lister_each)(void *ctx, const char *path, du_file_emit emit, void *sink);
+int du_posix_list_each(void *ctx, const char *path, du_file_emit emit, void *sink);
+/* One listed entry as the dialogs keep it: the fields of struct du_file_entry, the name owned by the dialog's pool. */
+struct du_file_item {
+    const char *name;
+    int directory;
+    uint64_t size;
+    uint32_t attributes;
+};
 /* fx-sshchk round 5: the Win32 registry transport of this process, as
  * Files' fm_registry_exchange (w32srv records, sdk/win32/include/w32/
  * server.h): a program that has one installs it before its first dialog,
@@ -576,6 +596,10 @@ struct du_folder_view {
 void du_folder_view_read(struct du_folder_view *);
 unsigned du_folder_view_filter(const struct du_folder_view *, int force, const char *folder,
                                struct du_file_entry *entries, unsigned count);
+/* fx-bigfolders: the same rule for one entry: 1 when the view hides name (attributes as above; *attributes receives
+ * the native attributes when they were unknown and had to be read). */
+int du_folder_view_hides(const struct du_folder_view *, int force, const char *folder, const char *name, uint32_t *attributes);
+struct du_name_chunk;
 
 struct du_dialog {
     enum du_dialog_kind kind;
@@ -586,7 +610,10 @@ struct du_dialog {
     unsigned count, buttons;
     unsigned progress, progress_total;
     du_lister lister; void *lister_ctx;
-    struct du_file_entry *entries; struct du_item *rows; unsigned entry_count;
+    du_lister_each list_each;               /* fx-bigfolders: preferred to lister when set */
+    struct du_file_item *entries; struct du_item *rows; unsigned entry_count;
+    unsigned entry_capacity, row_capacity;  /* fx-bigfolders: entries and rows grow with the folder */
+    struct du_name_chunk *entry_names;      /* the entries' names */
     struct du_dialog_places *places;        /* owned, live file-dialog Places observer */
     int dragging, drag_x, drag_y, capture;
     int close_hot;                          /* the pointer is over the close button */
@@ -1015,6 +1042,7 @@ struct du_file_options {
     du_rename_fn rename_item;
     du_remove_fn remove_item;
     void *operation_ctx;
+    du_lister_each list_each;   /* fx-bigfolders: preferred to lister when set (lister_ctx); NULL with a NULL lister: du_posix_list_each */
 };
 int du_file_open(struct du_ui *, int id, const struct du_file_options *);
 /* Case-insensitive wildcard match of one name against ';'-separated patterns
@@ -1099,6 +1127,7 @@ struct du_folder_options {
     void *make_dir_ctx;
     du_rename_fn rename_dir;
     void *rename_dir_ctx;
+    du_lister_each list_each;               /* fx-bigfolders: preferred to lister when set (lister_ctx) */
 };
 int du_folder_dialog(struct du_ui *, int id, const struct du_folder_options *);
 

@@ -49,7 +49,11 @@ enum { FILES_NET_MAP = 1, FILES_NET_DISCONNECT, FILES_NET_FIND_COMPUTER };
 /* filesperf3: Details columns have fixed default widths (Windows 98), so a row is formatted only when the list
  * shows it (du_widget.item_shown, LVN_GETDISPINFO style): files_update fills a new row's label and type icon and
  * sets `pending` (the key the row gets once formatted); files_item_shown formats it when it is drawn. */
-struct files_row { char *label, *location; char size[32], type[260], modified[32], attributes[8];
+/* fx-bigfolders: `type` points to the window's one copy of the type name (files_app.type_texts, row_type_set): the
+ * 260-byte copy in every row was two thirds of the record (384 -> 128 bytes on i686; 50,000 rows: 19 -> 6 MB). The
+ * names live until the window closes, so a row kept in the folder cache keeps a valid pointer. */
+struct files_strings;
+struct files_row { char *label, *location; const char *type; char size[32], modified[32], attributes[8];
                    const uint32_t *icon16, *icon32; uint64_t key, pending; unsigned icon_generation; uint8_t own;
                    /* filesperf5: the width of the label in the List and Small Icons views. label_key is the row key
                     * (the entry's name and data under the display epoch) the width was measured for, 0 for none;
@@ -172,6 +176,10 @@ struct files_app {
     int navigation_lazy, undo_known, labels_loaded;           /* filesperf: deferred-save and first-scan flags */
     struct du_widget *shadow; unsigned shadow_count, update_depth; uint64_t layout_sig, tree_sig;   /* filesperf: targeted damage */
     struct files_cached_folder folder_cache[FILES_FOLDER_CACHE]; uint64_t folder_cache_clock; int folder_cache_on;
+    /* fx-bigfolders: a large folder's first rows are shown from the worker's partial listings (files_partial) while
+     * the rest is read. filling: the shown listing is partial (partial_revision is the scan that will complete it);
+     * fill_resume: another request cancelled that scan, so the folder is read again when the worker is idle. */
+    int filling, fill_resume; unsigned partial_revision, partials_shown;
     uint64_t icon_refresh_ns;                                    /* filesperf: when the icon pointers were last refreshed */
     uint64_t navigation_dirty_ns;                            /* filesperf: when the unsaved history/view record first changed */
     char open_path[FM_PATH];                                  /* filesperf2: the list item last launched (missing_item on ENOENT) */
@@ -183,6 +191,10 @@ struct files_app {
     struct files_thumbnails *thumbnails;
     struct files_transfer *transfer;
     uint64_t media_poll_ns;
+    /* fx-bigfolders: when the media scan last listed the shown folder again (files_poll_due): a folder of n entries
+     * is re-read every 1 + n / FILES_POLL_ENTRIES seconds, so a 50,000-entry folder does not cost a full listing
+     * (100 ms of T23 I/O) and an 8 MB copy every second; drives are still polled every second. */
+    uint64_t folder_poll_ns;
     int media_polled, poll_clipboard;
     int loading, reading, games_available, select_created, refresh_checkpoint, pending_command;
     int listed;   /* fx-menuhold: a folder listing has been shown (the window never stands on an unread folder) */
@@ -191,6 +203,8 @@ struct files_app {
     struct fm_model model;
     struct fm_job job;
     struct du_item *rows; struct files_row *texts; unsigned capacity, text_capacity;   /* filesperf2: the texts move with the folder cache */
+    struct files_strings *type_texts;   /* fx-bigfolders: the rows' type names, one copy each (row_type_set) */
+    uint8_t *cut_rows; unsigned cut_count, cut_capacity;   /* fx-bigfolders: rows of a Cut selection, marked per update (cut_marks) */
     char row_label[FM_PATH + 8], row_location[FM_PATH];   /* filesperf2: files_update's scratch for a row's label and search location */
     struct files_place places[FILES_PLACES]; struct du_item place_items[FILES_PLACES]; unsigned place_count;
     struct files_node *tree; struct du_item *tree_items; unsigned tree_count, tree_capacity, tree_item_capacity;

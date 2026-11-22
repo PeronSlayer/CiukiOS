@@ -470,7 +470,7 @@ int main(int argc, char **argv)
         assert(app.texts[last].pending && !app.texts[last].type[0] && app.rows[last].icon16);
         list->scroll = (int)last; ui.dirty = 1; du_render(&ui);
         assert(!app.texts[last].pending && app.texts[last].type[0] && app.texts[last].key);
-        char drawn[sizeof(app.texts[last].type)]; snprintf(drawn, sizeof(drawn), "%s", app.texts[last].type);
+        char drawn[260]; snprintf(drawn, sizeof(drawn), "%s", app.texts[last].type);   /* fx-bigfolders: type is an interned pointer */
         (void)du_list_text_width(list, 2);
         pending = 0; for (unsigned i = 0; i < app.model.count; i++) pending += app.texts[i].pending != 0;
         assert(!pending);

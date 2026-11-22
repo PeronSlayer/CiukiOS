@@ -95,7 +95,7 @@ static int many_list(void *ctx, const char *path, unsigned flags, fm_emit emit, 
         struct fm_meta dir={.type=FM_DIR,.ino=100,.dev=1}; int r=emit("a",&dir,arg);
         dir.ino++; return r ? r : emit("b",&dir,arg);
     }
-    unsigned count=!strcmp(path,"/one/a") ? FM_ENTRIES : 1;
+    unsigned count=!strcmp(path,"/one/a") ? FM_SEARCH_MAX : 1;
     struct fm_meta file={.type=FM_FILE};
     for (unsigned i=0;i<count;i++) { char name[32]; snprintf(name,sizeof(name),"f%u.txt",i); int r=emit(name,&file,arg); if(r) return r; }
     return 0;
@@ -215,9 +215,9 @@ static void model_tests(void)
     search_read_error=-EIO; assert(!fm_search(m,q) && !m->count && m->search_incomplete && m->search_error==-EIO); fake_assert_clean();
     search_read_error=-ECANCELED; assert(fm_search(m,q)==-ECANCELED && m->search_incomplete); fake_assert_clean();
     search_read_error=0; q->containing[0]=0; m->fs.list=many_list;
-    assert(!fm_search(m,q) && m->count==FM_ENTRIES && m->search_incomplete && m->search_error==-E2BIG);
+    assert(!fm_search(m,q) && m->count==FM_SEARCH_MAX && m->search_incomplete && m->search_error==-E2BIG);
     m->fs.list=fake_vfs.list; m->fs.read=fake_vfs.read;
-    strcpy(q->look_in,"/missing"); assert(fm_search(m,q)==-ENOENT && m->count==FM_ENTRIES);
+    strcpy(q->look_in,"/missing"); assert(fm_search(m,q)==-ENOENT && m->count==FM_SEARCH_MAX);
     /* A deep directory tree reports its bound instead of silently losing it. */
     char deep[FM_PATH]="/deep"; assert(fake_create(deep,FM_DIR)>=0);
     for(unsigned i=0;i<FM_DEPTH+1;i++) { strcat(deep,"/d"); assert(fake_create(deep,FM_DIR)>=0); }
