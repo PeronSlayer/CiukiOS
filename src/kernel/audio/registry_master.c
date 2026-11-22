@@ -5,6 +5,7 @@
 #include <ciuki/audio.h>
 #include <ciuki/folder_path.h>
 #include <ciuki/files.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 #include <ciuki/cpu.h>
 #include <ciuki/desktop.h>
 #include "../../../sdk/sysroot-overlay/include/ciuki/audio_preference.h"
@@ -95,25 +96,25 @@ static long long parser_signed(const char *s, char **end, int base)
 
 bool kernel_registry_int(struct vfs *v, const char *key_name, const char *value_name, int32_t *out)
 {
-    static struct vfs_table table;
+    struct vfs_table *table = 0; /* fx-bootmap: a NORMAL page run per call */
     /* fx-folderids: the system hive is in the REGISTRY folder (ID 52). */
     char root[64], transaction[64];
     if (!folder_path(root, sizeof(root), "C:", FOLDER_ID_REGISTRY, "System.reg") ||
         !folder_path(transaction, sizeof(transaction), "C:", FOLDER_ID_REGISTRY, "System.reg.txn")) return false;
-    if (!v || !key_name || !value_name || !out || !v->volumes[2] || vfs_table_init(v, &table, 2)) return false;
+    if (!v || !key_name || !value_name || !out || !v->volumes[2] || vfs_table_open(v, &table, 2)) return false;
     /* Do not read the canonical root in the middle of recovery. AUDIO.CFG
      * remains the durable fallback until libreg can recover the root. */
-    int fd = vfs_open(&table, transaction, VFS_READ, VFS_DENY_NONE, 0);
-    if (fd >= 0) { vfs_close(&table, fd); vfs_table_destroy(&table); return false; }
-    if (fd != -FS_ENOENT) { vfs_table_destroy(&table); return false; }
-    fd = vfs_open(&table, root, VFS_READ, VFS_DENY_NONE, 0);
+    int fd = vfs_open(table, transaction, VFS_READ, VFS_DENY_NONE, 0);
+    if (fd >= 0) { vfs_close(table, fd); vfs_table_close(&table); return false; }
+    if (fd != -FS_ENOENT) { vfs_table_close(&table); return false; }
+    fd = vfs_open(table, root, VFS_READ, VFS_DENY_NONE, 0);
     struct fat_entry info;
     size_t capacity = 0;
-    if (fd >= 0 && !vfs_stat(&table, root, &info) && info.size <= REG_TEXT_MAX)
+    if (fd >= 0 && !vfs_stat(table, root, &info) && info.size <= REG_TEXT_MAX)
         capacity = (size_t)info.size + 1;
     char *text = capacity ? parser_malloc(capacity) : 0;
     size_t n = 0; struct rt *tree = 0; bool ok = false;
-    if (text && !vfs_read(&table, fd, text, capacity, &n) && n < capacity)
+    if (text && !vfs_read(table, fd, text, capacity, &n) && n < capacity)
         tree = reg_parse("System", text, n);
     if (tree) {
         struct rk *key = reg_key(tree, key_name);
@@ -121,8 +122,8 @@ bool kernel_registry_int(struct vfs *v, const char *key_name, const char *value_
         if (value && value->type == REG_INT32) { *out = *(int32_t *)value->data; ok = true; }
     }
     reg_tree_free(tree); parser_free(text);
-    if (fd >= 0) vfs_close(&table, fd);
-    vfs_table_destroy(&table); return ok;
+    if (fd >= 0) vfs_close(table, fd);
+    vfs_table_close(&table); return ok;
 }
 bool audio_registry_load(struct vfs *v, struct ciuki_mixer_master *m)
 {

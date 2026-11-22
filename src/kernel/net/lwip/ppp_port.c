@@ -10,6 +10,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/net_stack.h>
 #include <ciuki/net_ppp.h>
+#include <ciuki/kpages.h>
 #define PPP_RING 16384u
 struct ppp_link {
     struct netif interface;
@@ -25,7 +26,10 @@ struct ppp_link {
     bool closing,close_started,restored;
     int forced_error;
 };
-static struct ppp_link link;
+/* fx-bootmap: the one link record (about 16 KB with its output ring) is a
+ * NORMAL page run taken by net_ppp_init (net_stack_init), charged to MM_NET
+ * as the image's net BSS region was, and kept for the boot. */
+static struct ppp_link *link;
 static uint32_t next_token;
 static const void *active_owner;
 static struct tcpip_callback_msg *cleanup_message;
@@ -89,28 +93,29 @@ static void phase_changed(ppp_pcb *pcb,u8_t phase,void *arg)
 int net_ppp_init(void)
 {
     if (cleanup_message) return 0;
+    if (!link && !(link=kpages_alloc_owner(sizeof(*link),MM_NET))) return -ENOMEM;
     cleanup_message=tcpip_callbackmsg_new(wakeup,NULL);return cleanup_message?0:-ENOMEM;
 }
 void net_ppp_maintenance(void)
 {
-    if (!link.pcb) return;
+    if (!link || !link->pcb) return;
     /* Only this core mutates link fields. Final COM release changes the
      * atomic mirror; consume it here, between completed core operations. */
-    if (link.owner && __atomic_load_n(&active_owner,__ATOMIC_ACQUIRE)!=link.owner) { link.owner=NULL;link.closing=true; }
-    bool close=link.closing;
-    if (!close && link.status.state==CIUKI_PPP_CONNECTING && cu_now()-link.started>=90000) {
-        link.forced_error=-ETIMEDOUT;close=true;link.closing=true;
+    if (link->owner && __atomic_load_n(&active_owner,__ATOMIC_ACQUIRE)!=link->owner) { link->owner=NULL;link->closing=true; }
+    bool close=link->closing;
+    if (!close && link->status.state==CIUKI_PPP_CONNECTING && cu_now()-link->started>=90000) {
+        link->forced_error=-ETIMEDOUT;close=true;link->closing=true;
     }
-    if (close && !link.close_started) {
-        link.close_started=true;link.status.state=CIUKI_PPP_CLOSING;(void)ppp_close(link.pcb,0);
+    if (close && !link->close_started) {
+        link->close_started=true;link->status.state=CIUKI_PPP_CLOSING;(void)ppp_close(link->pcb,0);
     }
     /* Never free from the phase/status callbacks: their caller still uses
      * pcb. Core-alive runs only between completed core messages/timeouts. */
-    if (link.pcb && link.pcb->phase==PPP_PHASE_DEAD &&
-        (link.close_started || link.status.state==CIUKI_PPP_FAILED)) {
-        restore(&link);if (ppp_free(link.pcb)==ERR_OK) {
-            link.pcb=NULL;link.head=link.count=0;erase(link.config.password,sizeof(link.config.password));
-            erase(link.config.username,sizeof(link.config.username));cu_changed();
+    if (link->pcb && link->pcb->phase==PPP_PHASE_DEAD &&
+        (link->close_started || link->status.state==CIUKI_PPP_FAILED)) {
+        restore(link);if (ppp_free(link->pcb)==ERR_OK) {
+            link->pcb=NULL;link->head=link->count=0;erase(link->config.password,sizeof(link->config.password));
+            erase(link->config.username,sizeof(link->config.username));cu_changed();
         }
     }
 }
@@ -139,45 +144,45 @@ static void control_core(void *arg)
             (q->flags&~15u) || (q->authentication&~15u) || q->reserved[0] || q->reserved[1] ||
             !terminated(q->username,sizeof(q->username)) || !terminated(q->password,sizeof(q->password)) ||
             !address_valid(q->address) || !address_valid(q->dns[0]) || !address_valid(q->dns[1])) { r->error=-EINVAL;return; }
-        if (link.pcb) { r->error=-EBUSY;return; }
+        if (link->pcb) { r->error=-EBUSY;return; }
         if (next_token==UINT32_MAX) { r->error=-EOVERFLOW;return; }
-        memset(&link,0,sizeof(link));link.owner=r->owner;link.config=*q;
+        memset(link,0,sizeof(*link));link->owner=r->owner;link->config=*q;
         __atomic_store_n(&active_owner,r->owner,__ATOMIC_RELEASE);
-        link.status=(struct ciuki_ppp_status){.version=CIUKI_PPP_VERSION,.size=sizeof(link.status),.token=++next_token,.state=CIUKI_PPP_CONNECTING};
-        link.previous=netif_default;
-        for (unsigned i=0;i<2;i++) link.saved_dns[i]=ip4_addr_get_u32(ip_2_ip4(dns_getserver((u8_t)i)));
-        link.pcb=pppos_create(&link.interface,output,status_changed,&link);
-        if (!link.pcb) { link.owner=NULL;__atomic_store_n(&active_owner,NULL,__ATOMIC_RELEASE);erase(&link.config,sizeof(link.config));r->error=-ENOMEM;return; }
-        ppp_set_notify_phase_callback(link.pcb,phase_changed);
-        ppp_set_auth(link.pcb,(u8_t)q->authentication,link.config.username,link.config.password);
-        ppp_set_usepeerdns(link.pcb,!!(q->flags&CIUKI_PPP_PEER_DNS));
-        ppp_set_mppc(link.pcb,!!(q->flags&CIUKI_PPP_COMPRESS));
-        if (q->address) { ip4_addr_t address={q->address};ppp_set_ipcp_ouraddr(link.pcb,&address); }
-        if (!(q->flags&CIUKI_PPP_VJ)) { link.pcb->ipcp_wantoptions.neg_vj=0;link.pcb->ipcp_allowoptions.neg_vj=0; }
-        link.pcb->settings.fsm_timeout_time=1;link.pcb->settings.fsm_max_term_transmits=2;
-        link.pcb->settings.lcp_echo_interval=10;link.pcb->settings.lcp_echo_fails=3;
-        link.started=cu_now();err_t e=ppp_connect(link.pcb,0);
-        if (e!=ERR_OK) { (void)ppp_free(link.pcb);link.pcb=NULL;link.owner=NULL;__atomic_store_n(&active_owner,NULL,__ATOMIC_RELEASE);erase(&link.config,sizeof(link.config));r->error=-EIO;return; }
-        q->token=link.status.token;return;
+        link->status=(struct ciuki_ppp_status){.version=CIUKI_PPP_VERSION,.size=sizeof(link->status),.token=++next_token,.state=CIUKI_PPP_CONNECTING};
+        link->previous=netif_default;
+        for (unsigned i=0;i<2;i++) link->saved_dns[i]=ip4_addr_get_u32(ip_2_ip4(dns_getserver((u8_t)i)));
+        link->pcb=pppos_create(&link->interface,output,status_changed,link);
+        if (!link->pcb) { link->owner=NULL;__atomic_store_n(&active_owner,NULL,__ATOMIC_RELEASE);erase(&link->config,sizeof(link->config));r->error=-ENOMEM;return; }
+        ppp_set_notify_phase_callback(link->pcb,phase_changed);
+        ppp_set_auth(link->pcb,(u8_t)q->authentication,link->config.username,link->config.password);
+        ppp_set_usepeerdns(link->pcb,!!(q->flags&CIUKI_PPP_PEER_DNS));
+        ppp_set_mppc(link->pcb,!!(q->flags&CIUKI_PPP_COMPRESS));
+        if (q->address) { ip4_addr_t address={q->address};ppp_set_ipcp_ouraddr(link->pcb,&address); }
+        if (!(q->flags&CIUKI_PPP_VJ)) { link->pcb->ipcp_wantoptions.neg_vj=0;link->pcb->ipcp_allowoptions.neg_vj=0; }
+        link->pcb->settings.fsm_timeout_time=1;link->pcb->settings.fsm_max_term_transmits=2;
+        link->pcb->settings.lcp_echo_interval=10;link->pcb->settings.lcp_echo_fails=3;
+        link->started=cu_now();err_t e=ppp_connect(link->pcb,0);
+        if (e!=ERR_OK) { (void)ppp_free(link->pcb);link->pcb=NULL;link->owner=NULL;__atomic_store_n(&active_owner,NULL,__ATOMIC_RELEASE);erase(&link->config,sizeof(link->config));r->error=-EIO;return; }
+        q->token=link->status.token;return;
     }
     uint32_t token=r->bytes>=12?((const uint32_t *)r->record)[2]:0;
-    bool ours=link.owner==r->owner && __atomic_load_n(&active_owner,__ATOMIC_ACQUIRE)==r->owner;
-    if (!ours || !token || token!=link.status.token) { r->error=-EINVAL;return; }
+    bool ours=link->owner==r->owner && __atomic_load_n(&active_owner,__ATOMIC_ACQUIRE)==r->owner;
+    if (!ours || !token || token!=link->status.token) { r->error=-EINVAL;return; }
     if (r->operation==COM_PPP_STATUS || r->operation==COM_PPP_STOP) {
         struct ciuki_ppp_status *q=r->record;
         if (r->bytes!=sizeof(*q) || q->version!=CIUKI_PPP_VERSION || q->size!=sizeof(*q) || q->reserved) { r->error=-EINVAL;return; }
-        if (r->operation==COM_PPP_STOP && link.pcb) { link.closing=true;net_ppp_maintenance(); }
-        *q=link.status;return;
+        if (r->operation==COM_PPP_STOP && link->pcb) { link->closing=true;net_ppp_maintenance(); }
+        *q=link->status;return;
     }
     if (r->operation==COM_PPP_INPUT || r->operation==COM_PPP_OUTPUT) {
         struct ciuki_ppp_data *q=r->record;
         if (r->bytes!=sizeof(*q) || q->version!=CIUKI_PPP_VERSION || q->size!=sizeof(*q) || !q->length || q->length>CIUKI_PPP_CHUNK) { r->error=-EINVAL;return; }
-        if (!link.pcb) { r->error=-ENOTCONN;return; }
-        if (r->operation==COM_PPP_INPUT) { link.status.received+=q->length;pppos_input(link.pcb,q->data,(int)q->length); }
+        if (!link->pcb) { r->error=-ENOTCONN;return; }
+        if (r->operation==COM_PPP_INPUT) { link->status.received+=q->length;pppos_input(link->pcb,q->data,(int)q->length); }
         else {
-            unsigned n=q->length<link.count?q->length:link.count;
-            for (unsigned i=0;i<n;i++) q->data[i]=link.outgoing[(link.head+i)%PPP_RING];
-            link.head=(link.head+n)%PPP_RING;link.count-=n;q->length=n;
+            unsigned n=q->length<link->count?q->length:link->count;
+            for (unsigned i=0;i<n;i++) q->data[i]=link->outgoing[(link->head+i)%PPP_RING];
+            link->head=(link->head+n)%PPP_RING;link->count-=n;q->length=n;
         }
         return;
     }

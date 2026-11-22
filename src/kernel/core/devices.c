@@ -5,6 +5,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/cpuid_cache.h>
 #include <ciuki/devices.h>
+#include <ciuki/kpages.h>
 #include <ciuki/registry.h>
 #include <ciuki/init.h>
 #include <ciuki/ata.h>
@@ -52,7 +53,10 @@
  * Keeping these out of the 16 KiB task stack also avoids heap size limits. */
 bool selftest_device_state(char *, size_t, uint32_t *) __attribute__((weak));
 static struct registry_inventory_copy inventory;
-static struct ciuki_devices_info query_buffer;
+/* fx-bootmap: the device-query snapshot (about 38 KB) is a NORMAL page run
+ * taken by the first query (a syscall, task context) and kept; never image
+ * storage in the 16 MiB boot map. */
+static struct ciuki_devices_info *query_buffer;
 static struct ciuki_firmware_page firmware_buffer;
 static struct ciuki_hardware_info hardware_buffer;
 extern bool storage_readonly_info(unsigned, char *, unsigned) __attribute__((weak));
@@ -737,17 +741,18 @@ int devices_query(uint32_t address, uint32_t bytes)
         if (!error) error = firmware_inventory_page(&firmware_buffer);
         return error ? error : copy_to_user(address, &firmware_buffer, sizeof(firmware_buffer));
     }
-    if (bytes != sizeof(query_buffer)) return -EINVAL;
+    if (bytes != sizeof(*query_buffer)) return -EINVAL;
     struct process *p = proc_current();
     if (!p || address > UINT32_MAX - bytes || !ua_range(p->memory, address, bytes, PROT_READ | PROT_WRITE)) return -EFAULT;
     uint32_t header[2];
     int err = copy_from_user(header, address, sizeof(header));
     if (err) return err;
-    if (header[0] != CIUKI_DEVICES_VERSION || header[1] != sizeof(query_buffer)) return -EINVAL;
-    devices_snapshot(&query_buffer);
+    if (header[0] != CIUKI_DEVICES_VERSION || header[1] != sizeof(*query_buffer)) return -EINVAL;
+    if (!query_buffer && !(query_buffer = kpages_alloc(sizeof(*query_buffer)))) return -ENOMEM;
+    devices_snapshot(query_buffer);
     /* An interrupt may quarantine a resource while formatting. Retry once
      * from retained state, then refuse an incoherent snapshot before copy. */
-    if (registry_generation() != query_buffer.generation) devices_snapshot(&query_buffer);
-    if (registry_generation() != query_buffer.generation) return -EAGAIN;
-    return copy_to_user(address, &query_buffer, sizeof(query_buffer));
+    if (registry_generation() != query_buffer->generation) devices_snapshot(query_buffer);
+    if (registry_generation() != query_buffer->generation) return -EAGAIN;
+    return copy_to_user(address, query_buffer, sizeof(*query_buffer));
 }

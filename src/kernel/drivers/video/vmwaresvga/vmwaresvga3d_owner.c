@@ -9,8 +9,13 @@
 #include "vmwaresvga3d.h"
 #include "../render3d_probe_worker.h"
 #include "../render3d_scanout.h"
+#include <ciuki/kpages.h>
 #define MARKER_KEY "3d-vmwaresvga"
-static struct vmsvga3d_device device;
+/* fx-bootmap: the present adapter's 3D state (about 8 KB) is a NORMAL page
+ * run taken by the first qualification (the probe) and kept for the boot (a
+ * refused or lost qualification is consulted by stop/attach). Never image
+ * storage in the 16 MiB boot map. */
+static struct vmsvga3d_device *device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *linear;
 static void *linear_window;
@@ -19,7 +24,7 @@ static int claim=-1;
 static gen_t claim_generation;
 static bool reported, marker_fresh;
 void vmsvga3d_bind_vfs(struct vfs *vfs) { marker_vfs=vfs; }
-static volatile uint8_t *at(uint32_t offset) { return linear+offset-device.heap.first; }
+static volatile uint8_t *at(uint32_t offset) { return linear+offset-device->heap.first; }
 static uint32_t memory_read(void *ctx,uint32_t offset,unsigned bytes)
 {
     (void)ctx;
@@ -70,9 +75,9 @@ static void available_heap(const struct fb_device *fb,struct render3d_extent *he
 }
 static bool release_proof(int handle,gen_t generation)
 {
-    if (device.engine && !device.engine->cpu_safe) return false;
+    if (device && device->engine && !device->engine->cpu_safe) return false;
     if (handle==claim && generation==claim_generation && linear) {
-        vmm_revoke_mmio((void *)linear,device.heap.bytes); linear=0;
+        vmm_revoke_mmio((void *)linear,device->heap.bytes); linear=0;
     }
     return true;
 }
@@ -97,41 +102,41 @@ static void lost_notify(void *ctx)
 int vmsvga3d_owner_stop(struct vmsvga_engine *engine)
 {
     if (bg.control.active) return -EBUSY;
-    if (device.engine!=engine) return 0;
-    if (claim<0 && !device.consumer && !device.context_live) return 0;
-    device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
+    if (!device || device->engine!=engine) return 0;
+    if (claim<0 && !device->consumer && !device->context_live) return 0;
+    device->qualified=device->fullsize_qualified=device->perspective_qualified=false;
     /* A drained FIFO cannot execute more commands from the lost context.
      * Keep its context, service and scratch quarantined, as on Savage. */
-    if (device.lost) {
-        if (device.consumer) device.consumer->admission=false;
+    if (device->lost) {
+        if (device->consumer) device->consumer->admission=false;
         return engine->cpu_safe && !engine->pending ? 0 : -EIO;
     }
     if (engine->quarantined || !engine->cpu_safe) {
         /* An independent 2D fault also loses 3D, retaining its shadows. */
-        if (device.consumer) {
-            render3d_device_lost(device.consumer);
-            device.consumer->admission=false;
+        if (device->consumer) {
+            render3d_device_lost(device->consumer);
+            device->consumer->admission=false;
         }
-        else vmsvga3d_backend()->quarantine(&device);
+        else vmsvga3d_backend()->quarantine(device);
         return -EIO;
     }
-    if (device.consumer) {
-        int e=render3d_close(device.consumer);
+    if (device->consumer) {
+        int e=render3d_close(device->consumer);
         if (e) return e;
-        device.consumer=0;
+        device->consumer=0;
     }
-    int e=vmsvga3d_context(&device,false);
+    int e=vmsvga3d_context(device,false);
     if (!e) e=release_claim();
-    if (!e) device.lost=true; /* this generation is never reattached */
+    if (!e) device->lost=true; /* this generation is never reattached */
     return e;
 }
 int vmsvga3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
-    if (bg.control.active || !vmsvga3d_backend()->qualified(&device,generation) || marker_fresh || device.lost) return -ENODEV;
-    if (device.consumer) return -EBUSY;
-    render3d_init(s,host,generation,vmsvga3d_backend(),&device,
-        (struct render3d_extent){device.heap.first+VMSVGA3D_SCRATCH_BYTES,device.heap.bytes-VMSVGA3D_SCRATCH_BYTES});
-    device.consumer=s; return 0;
+    if (!device || bg.control.active || !vmsvga3d_backend()->qualified(device,generation) || marker_fresh || device->lost) return -ENODEV;
+    if (device->consumer) return -EBUSY;
+    render3d_init(s,host,generation,vmsvga3d_backend(),device,
+        (struct render3d_extent){device->heap.first+VMSVGA3D_SCRATCH_BYTES,device->heap.bytes-VMSVGA3D_SCRATCH_BYTES});
+    device->consumer=s; return 0;
 }
 /* Page-backed qualification storage, following the integrated Savage owner.
  * Include prefixes, page rounding and backend staging in the shared ceiling. */
@@ -160,23 +165,23 @@ static void host_free(void *ctx,void *data)
         probe_resident_bytes-=charge;
     }
 }
-static uint64_t host_now(void *ctx) { (void)ctx; return device.engine->io.now(device.engine->io.ctx); }
+static uint64_t host_now(void *ctx) { (void)ctx; return device->engine->io.now(device->engine->io.ctx); }
 /* Scratch services for the boot scenes: software services whose resources
  * are then placed, hardware-flagged, inside the claimed plan. */
 static int qualification_checkpoint(void *ctx)
 { (void)ctx; return r3d_probe_checkpoint(&bg.control); }
 static int scratch_create(struct render3d_service **out,unsigned width,unsigned height,bool full,bool hardware)
 {
-    if (full && hardware && device.texture_bytes<VMSVGA3D_TEXTURE_FULLSIZE) return -ENOMEM;
+    if (full && hardware && device->texture_bytes<VMSVGA3D_TEXTURE_FULLSIZE) return -ENOMEM;
     struct render3d_service *s=host_alloc(0,sizeof(*s)); if (!s) return -ENOMEM;
     const struct render3d_host host={0,host_alloc,host_free,host_now,0};
-    render3d_init(s,&host,device.generation,0,0,(struct render3d_extent){0});
+    render3d_init(s,&host,device->generation,0,0,(struct render3d_extent){0});
     s->allocation_checkpoint=qualification_checkpoint;
     uint32_t context;
     int e=render3d_create_context(s,1,R3D_SOFTWARE,&context);
     const enum render3d_kind kinds[]={R3D_COLOR,R3D_D16,R3D_TEXTURE,R3D_LINEAR_COLOR,R3D_TEXTURE};
-    uint32_t place=device.heap.first+VMSVGA3D_SCRATCH_BYTES;
-    uint32_t texture_place=device.heap.first+device.heap.bytes-device.texture_bytes;
+    uint32_t place=device->heap.first+VMSVGA3D_SCRATCH_BYTES;
+    uint32_t texture_place=device->heap.first+device->heap.bytes-device->texture_bytes;
     for (unsigned i=0;!e && i<(full ? 5u : 4u);i++) {
         uint32_t resource;
         uint32_t *pixels=(void *)s->ring[2];
@@ -202,7 +207,7 @@ static int scratch_create(struct render3d_service **out,unsigned width,unsigned 
         if (!e && hardware) {
             struct render3d_resource *r=&s->contexts[0].resources[i];
             r->hardware=true; r->offset=kinds[i]==R3D_TEXTURE ? texture_place : place;
-            e=vmsvga3d_backend()->layout(&device,r);
+            e=vmsvga3d_backend()->layout(device,r);
             if (kinds[i]==R3D_TEXTURE) texture_place+=r->reserved; else place+=r->reserved;
         }
     }
@@ -216,29 +221,29 @@ static void fullsize_diagnostic(struct render3d_service **scratch)
      * never occur inside presenter/engine ownership. */
     (void)render3d_close(*scratch); host_free(0,*scratch); *scratch=0;
     struct render3d_service *reference=0;
-    device.fullsize_testing=true;
-    int e=scratch_create(scratch,device.mode_width,device.mode_height,true,true);
-    device.fullsize_testing=false;
-    if (!e) e=scratch_create(&reference,device.mode_width,device.mode_height,true,false);
+    device->fullsize_testing=true;
+    int e=scratch_create(scratch,device->mode_width,device->mode_height,true,true);
+    device->fullsize_testing=false;
+    if (!e) e=scratch_create(&reference,device->mode_width,device->mode_height,true,false);
     if (!e) {
-        device.consumer=*scratch;
-        e=vmsvga3d_fullsize_probe(&device,reference);
-        device.consumer=0;
+        device->consumer=*scratch;
+        e=vmsvga3d_fullsize_probe(device,reference);
+        device->consumer=0;
     }
     if (reference) { (void)render3d_close(reference); host_free(0,reference); }
-    if (e && !device.precision_error) device.precision_error=e;
+    if (e && !device->precision_error) device->precision_error=e;
     klog("[3d] fullsize driver=vmwaresvga result=%s error=%d width=%u height=%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u oracle=%s oracle_mismatches=%u",
-        device.fullsize_qualified ? "qualified" : "refused",e,device.mode_width,device.mode_height,device.sample_count,
-        device.reference_checksum,device.hardware_checksum,device.max_channel_error,device.max_depth_error,
-        device.fullsize_us,device.failed_phase,device.guard_offset,device.lost,
-        vmsvga3d_precision_gate ? "gate" : "diagnostic",device.oracle_mismatches);
+        device->fullsize_qualified ? "qualified" : "refused",e,device->mode_width,device->mode_height,device->sample_count,
+        device->reference_checksum,device->hardware_checksum,device->max_channel_error,device->max_depth_error,
+        device->fullsize_us,device->failed_phase,device->guard_offset,device->lost,
+        vmsvga3d_precision_gate ? "gate" : "diagnostic",device->oracle_mismatches);
     klog("[3d] precision driver=vmwaresvga result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x",
-        !vmsvga3d_precision_gate && !device.precision_error ? "not_gated" : device.perspective_qualified ? "qualified" : "refused",device.precision_error,
-        device.sample_delta_q16,device.filter_fraction_bits,device.precision_phase,device.precision_samples,
-        device.measured_filter_levels[0],device.measured_filter_levels[1],device.expected,device.actual);
+        !vmsvga3d_precision_gate && !device->precision_error ? "not_gated" : device->perspective_qualified ? "qualified" : "refused",device->precision_error,
+        device->sample_delta_q16,device->filter_fraction_bits,device->precision_phase,device->precision_samples,
+        device->measured_filter_levels[0],device->measured_filter_levels[1],device->expected,device->actual);
     klog("[3d] combiners driver=vmwaresvga texture_ops=%08x replace0=%u replace1=%u add=%u decal=%u",
-        device.caps.texture_ops,!!(device.combine&VMSVGA3D_COMBINE_REPLACE0),!!(device.combine&VMSVGA3D_COMBINE_REPLACE1),
-        !!(device.combine&VMSVGA3D_COMBINE_ADD),!!(device.combine&VMSVGA3D_COMBINE_DECAL));
+        device->caps.texture_ops,!!(device->combine&VMSVGA3D_COMBINE_REPLACE0),!!(device->combine&VMSVGA3D_COMBINE_REPLACE1),
+        !!(device->combine&VMSVGA3D_COMBINE_ADD),!!(device->combine&VMSVGA3D_COMBINE_DECAL));
 }
 static bool token(void)
 {
@@ -253,30 +258,30 @@ static bool token(void)
 }
 static void destroy_context(void)
 {
-    if (!device.context_live || device.lost || !device.engine || device.engine->quarantined) return;
-    if (!enter(0,device.generation)) { (void)vmsvga3d_context(&device,false); leave(0); }
+    if (!device->context_live || device->lost || !device->engine || device->engine->quarantined) return;
+    if (!enter(0,device->generation)) { (void)vmsvga3d_context(device,false); leave(0); }
 }
 /* Restore before clearing the durable marker. D-F2's 2D check is the
  * owner's existing saved/restored fill/copy comparison, with presenter
  * ownership. A lost FIFO cannot safely run restoration or a self-test. */
 static int restore_owner(bool release)
 {
-    if (device.lost) return -EIO;
+    if (device->lost) return -EIO;
     if (release) destroy_context();
-    int e=device.lost || (release && device.context_live) ? -EIO : 0;
+    int e=device->lost || (release && device->context_live) ? -EIO : 0;
     /* fx-3dquar: an undestroyed host context or a failed 2D self-test is a
      * 2D fault; a failed claim release charges 2D only without idle proof. */
     bool charge=e!=0;
-    if (!e && device.batches) {
-        e=enter(0,device.generation);
+    if (!e && device->batches) {
+        e=enter(0,device->generation);
         if (!e) {
-            e=device.engine->self_test ? device.engine->self_test(device.engine) : -EOPNOTSUPP;
+            e=device->engine->self_test ? device->engine->self_test(device->engine) : -EOPNOTSUPP;
             leave(0);
         }
         charge=e!=0;
     }
     if (!e && release) e=release_claim();
-    if (e) vmsvga3d_fault(&device,charge);
+    if (e) vmsvga3d_fault(device,charge);
     return e;
 }
 /* Boot qualification executes only on the idle worker after presentation. */
@@ -288,6 +293,12 @@ static void qualification(void *arg)
     struct vmsvga_engine *engine=pending_engine;
     const struct fb_device *fb=&pending_fb;
     const struct pci_func *pci=display_driver_owner();
+    if (!device && !(device=kpages_alloc(sizeof(*device)))) {
+        bg.control.result=-ENOMEM;
+        klog("[3d] probe result=refused reason=device_memory error=%d hardware=0 accel2d=%u",-ENOMEM,
+            engine && engine->active && !engine->quarantined);
+        return;
+    }
     struct vmsvga3d_caps caps={0}; const char *reason="identity";
     const char *marker_state="unarmed";
     int e=0;
@@ -324,7 +335,7 @@ static void qualification(void *arg)
         vram,fb ? fb->size : 0,free_bytes,largest_bytes,required,pmm_free_count(),pmm_total_usable()-pmm_free_count());
     if (!e && !marker_vfs) { e=-ENODEV; reason="marker_store"; }
     if (!e) {
-        device=(struct vmsvga3d_device){.qualification=&bg.control,.engine=engine,.generation=fb->generation,.heap=heap,.caps=caps,
+        *device=(struct vmsvga3d_device){.qualification=&bg.control,.engine=engine,.generation=fb->generation,.heap=heap,.caps=caps,
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=(heap.bytes-(required-VMSVGA3D_TEXTURE_MIN))&~4095u,
             .memory={0,memory_read,memory_write,enter,leave},.lost_notify=lost_notify};
@@ -356,35 +367,35 @@ static void qualification(void *arg)
     }
     if (!e) {
         klog("[3d] probe phase=armed driver=vmwaresvga heap_first=%u heap_bytes=%u texture_bytes=%u marker=durable",
-            heap.first,heap.bytes,device.texture_bytes);
-        device.qualification_started=host_now(0);
-        device.consumer=scratch;
+            heap.first,heap.bytes,device->texture_bytes);
+        device->qualification_started=host_now(0);
+        device->consumer=scratch;
         e=r3d_probe_gate(&bg.control,"Q1");
-        if (!e) e=vmsvga3d_probe(&device);
+        if (!e) e=vmsvga3d_probe(device);
         reason="minimum_probe";
-        device.consumer=0;
+        device->consumer=0;
         if (!e) {
             fullsize_diagnostic(&scratch);
-            if (!device.fullsize_qualified) { e=device.precision_error ? device.precision_error : -EIO; reason="fullsize_probe"; }
+            if (!device->fullsize_qualified) { e=device->precision_error ? device->precision_error : -EIO; reason="fullsize_probe"; }
         }
     }
     if (!e) e=r3d_probe_gate(&bg.control,"Q4");
     if (r3d_probe_check(&bg.control)) {
-        e=-ETIMEDOUT; reason=bg.control.reason; device.qualified=false;
+        e=-ETIMEDOUT; reason=bg.control.reason; device->qualified=false;
     }
     /* Foreground 2D work may run between restored scenes. Its asynchronous
      * owner loss must retain the 3D marker/heap, too. */
-    if (marker_fresh && !device.lost) {
+    if (marker_fresh && !device->lost) {
         int restored=bg_owner_restored(&engine->active,&engine->quarantined,&engine->cpu_safe);
-        if (restored) { lost_notify(0); device.lost=true; e=restored; reason="owner_lost"; }
+        if (restored) { lost_notify(0); device->lost=true; e=restored; reason="owner_lost"; }
     }
     if (!e && r3d_probe_check(&bg.control)) { e=-ETIMEDOUT; reason=bg.control.reason; }
-    bool ready=!e && device.minimum_passed && device.fullsize_qualified;
-    if (!device.lost) {
+    bool ready=!e && device->minimum_passed && device->fullsize_qualified;
+    if (!device->lost) {
         int restored=restore_owner(!ready);
         if (restored) { e=restored; reason="restore_2d_check"; }
     }
-    if (marker_fresh && !device.lost) {
+    if (marker_fresh && !device->lost) {
         int clear=bg_marker(marker_vfs,MARKER_KEY,pci->vendor,pci->device,0,true,0,0);
         if (clear) {
             e=clear; reason="marker_clear";
@@ -395,10 +406,10 @@ static void qualification(void *arg)
         else { marker_fresh=false; marker_state="clear"; }
     }
     if (scratch) {
-        if (device.lost) {
+        if (device->lost) {
             /* Retain shadows/metadata: a possibly running host writer is
              * never an excuse to recycle a referenced object. */
-            device.consumer=scratch; render3d_device_lost(scratch);
+            device->consumer=scratch; render3d_device_lost(scratch);
             scratch->contexts[0].hardware=true;
         } else { (void)render3d_close(scratch); host_free(0,scratch); }
     }
@@ -410,20 +421,20 @@ static void qualification(void *arg)
         int retired=bg_owner_restored(&engine->active,&engine->quarantined,&engine->cpu_safe);
         if (!retired) {
             destroy_context();
-            retired=device.lost || device.context_live ? -EIO : release_claim();
+            retired=device->lost || device->context_live ? -EIO : release_claim();
         }
-        if (retired) { lost_notify(0); device.lost=true; }
+        if (retired) { lost_notify(0); device->lost=true; }
     }
     /* Q4: admission for this boot, generation and mode only. */
-    device.qualified=!e && !device.lost && device.minimum_passed && device.fullsize_qualified;
+    device->qualified=!e && !device->lost && device->minimum_passed && device->fullsize_qualified;
     if (pinned) bg_prepared();
     bg.control.result=e;
     klog("[3d] probe driver=vmwaresvga result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u batches=%llu triangles=%llu copies=%llu surfaces=%llu/%llu combine=%x marker=%s contained=%u accel2d=%u",
-        device.qualified ? "qualified" : device.lost ? "failed" : device.refused ? "refused" : "blocked",
-        device.qualified ? "q1_q2_q3_q4" : reason,e,
-        device.qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
-        device.batches,device.triangles,device.copies,device.defined,device.destroyed,device.combine,
-        bg.marker_retained ? "retained" : marker_state,device.contained,engine->active && !engine->quarantined);
+        device->qualified ? "qualified" : device->lost ? "failed" : device->refused ? "refused" : "blocked",
+        device->qualified ? "q1_q2_q3_q4" : reason,e,
+        device->qualified,device->failed_phase,device->expected,device->actual,device->guard_offset,
+        device->batches,device->triangles,device->copies,device->defined,device->destroyed,device->combine,
+        bg.marker_retained ? "retained" : marker_state,device->contained,engine->active && !engine->quarantined);
 }
 
 void vmsvga3d_desktop_presented(uint32_t generation) { bg_presented(generation); }

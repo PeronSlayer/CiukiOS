@@ -5,13 +5,14 @@
 #include <ciuki/storage.h>
 #include <ciuki/hardware_check.h>
 #include <ciuki/folder_path.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 /* fx-folderids: HWCHK.TMP in the LOGS folder (ID 64) */
 #define SCRATCH_LEAF "HWCHK.TMP"
 #define REPAIR_SECTORS 70000u
 #define REPAIR_FAT 540u
 #define REPAIR_DATA (32u+2u*REPAIR_FAT)
 #define REPAIR_BACKING ((REPAIR_DATA+4u)*512u)
-static struct vfs_table scratch_table;
+static struct vfs_table *scratch_table;
 static struct block_cache repair_cache;
 static struct fat_volume repair_volume;
 static struct fat_entry repair_entry;
@@ -24,17 +25,17 @@ static int scratch_begin(struct storage *s, struct check_file *f, unsigned bytes
 {
     if (!s || !s->ready || !s->vfs.volumes[2]) return -FS_ENOENT;
     if (!scratch_path()) return -FS_EINVAL;
-    int e=vfs_table_init(&s->vfs,&scratch_table,2);
+    int e=vfs_table_open(&s->vfs, &scratch_table,2);
     if (e) return e;
-    int fd=vfs_open(&scratch_table,scratch_file,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
-    if (fd<0) { vfs_table_destroy(&scratch_table); return fd; }
-    *f=(struct check_file){&scratch_table,fd,bytes}; return 0;
+    int fd=vfs_open(scratch_table,scratch_file,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
+    if (fd<0) { vfs_table_close(&scratch_table); return fd; }
+    *f=(struct check_file){scratch_table,fd,bytes}; return 0;
 }
 static int scratch_end(struct check_file *f)
 {
     int e=vfs_close(f->table,f->fd);
     int d=vfs_delete(f->table,scratch_file);
-    vfs_table_destroy(f->table);
+    vfs_table_close(&scratch_table); /* f->table is scratch_table */
     return e ? e : d;
 }
 /* The outer file is preallocated and exclusively open. Reserved data writes

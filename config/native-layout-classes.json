@@ -30025,7 +30025,7 @@
          ["3ac6c45829c9477bbae2ed9406167c11ddf1175860ad51f42aa5f266582c9efc", [350]],
          ["44096e2cb449b25b2a4ec40c0438cfffa3c84c11c7b8cc69ed78b1d35589027d", [305]],
          ["489516f44ea12673b91be02587bb7ab29860b90425e43445a395572f8e9a43e8", [295]],
-         ["4b7bd91dcd13b8aea40ae5f7315789b94455a38db2fbca4598f3aaed86f48711", [271]],
+         ["cd192a114391e0663e02c15547117bbc349d5d48d73dd0fc5aa12e150240aaa7", [271]],
          ["4c90d7498ccb84a34e19eb776ac1e240b2121a0894328919190d23808d9346ea", [292]],
          ["4cbd8dd948fdfb9f3b7fe9da6146957953b8bca40cca210287a72afc3661d3c0", [289]],
          ["56955e83abe91002010d184ffdd34bee6849acecc87b02bcbdb6d2b87ab8b996", [301]],
@@ -30075,7 +30075,7 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["12ba2afa72ade3c0759b58c2f3b84ee7fc7d970a9712caebfd1f58a17057655e", [85]],
          ["4537ceb23283e4ef0fca68afe7628140c98f812875924ff35dace380dfd833c8", [86]],
-         ["61b4687c7908ef692b9dbaad8631ba5b2b91d89c52f050401fae6716ae48f388", [111]]
+         ["5a79e5981f38e872eb8ce2006737334976dd5772856c0495f7b02ce74165766c", [111]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -30210,13 +30210,13 @@
        ]},
       {"action": "view", "folders": ["COMPAT_WINDOWS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
-         ["6cabf078f7ca9bdeaff20775f025823654fb3434bbc56a6cf96d8ded28935ba4", [163]]
+         ["c3edb27e62ad8c69921c0073875beaa994dec189fd03c35e623815a621bfc7a9", [163]]
        ]}
     ],
     "src/kernel/probes/fat_probes.c": [
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["656837bcc8a9936f3e7e2fcbda834be6528c76721ba8776e71c30bf8694c350f", [200]]
+         ["66bda593af778d4d019e7af268dc1823c9ea8a3b88c28b9508ef26de4244c704", [200]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [

@@ -5,6 +5,7 @@
 #include "native_namespace.h"
 #include "native_executor.h"
 #include "vfs.h"
+#include "vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 #pragma weak nl_exec_admission /* harnesses without the migration executor */
 #ifdef FS_HOST
 #include <stdio.h>
@@ -16,7 +17,6 @@
 #endif
 
 static struct nl_namespace boot_views;
-static struct vfs_table probe_table; /* too large for the kernel heap; one probe at a time */
 
 static int present(struct vfs_table *t,unsigned drive,const char *path,bool directory)
 {
@@ -47,8 +47,9 @@ int native_layout_probe(struct vfs *v,unsigned drive)
 {
     if(!v || drive>=26) return -FS_EINVAL;
     if(native_layout_views(v,drive)) return 1;
-    struct vfs_table *t=&probe_table;
-    int e=vfs_table_init(v,t,drive); if(e) return e;
+    /* Too large for the kernel heap: a NORMAL page run per probe (fx-bootmap). */
+    struct vfs_table *t;
+    int e=vfs_table_open(v,&t,drive); if(e) return e;
     int marker=present(t,drive,NL_NS_MARKER,false);
     /* An unreadable anchor is retried once; a volume whose layout cannot be
      * read is not served as layout 0 (the legacy policy on a native tree
@@ -61,7 +62,7 @@ int native_layout_probe(struct vfs *v,unsigned drive)
     if(journal==-FS_ENOENT || journal==-FS_ENOTDIR) journal=1;
     else if(!journal) journal=nl_exec_admission ? nl_exec_admission(v,drive,&selected) : -FS_EUCLEAN;
     else if(journal>0) journal=-FS_EUCLEAN;
-    if((marker==-FS_ENOENT || marker==-FS_ENOTDIR) && (journal==1 || (!journal && !selected))) { vfs_table_destroy(t); return 0; } /* layout 0 */
+    if((marker==-FS_ENOENT || marker==-FS_ENOTDIR) && (journal==1 || (!journal && !selected))) { vfs_table_close(&t); return 0; } /* layout 0 */
     e=marker ? marker==-FS_ENOENT || marker==-FS_ENOTDIR ? -FS_EUCLEAN : marker : journal<0 ? journal : !journal && selected!=1 ? -FS_EUCLEAN : 0;
     /* A marker on anything but a complete native tree selects nothing. */
     if(!e) e=present(t,drive,"/CiukiOS/System",true);
@@ -73,7 +74,7 @@ int native_layout_probe(struct vfs *v,unsigned drive)
         e=nl_namespace_defaults(&boot_views);
         if(!e) e=load(t,drive,&boot_views);
     }
-    vfs_table_destroy(t);
+    vfs_table_close(&t);
     if(!e) e=native_layout_bind(v,drive,&boot_views);
     if(e) {
         nl_namespace_free(&boot_views);

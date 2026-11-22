@@ -455,6 +455,10 @@ class RenderTests(unittest.TestCase):
             # fx-folderids: the lwIP-facing net sources include lwIP's headers, which
             # only the kernel build's lwip recipe provides (scripts/build_kernel.py).
             if rel == 'src/kernel/net/network_tcp.c': continue
+            # fx-bootmap: the same for src/kernel/net/lwip/ (sockets, sys_arch,
+            # PPP, workspace); tests/host/lwip/run.py and
+            # test_kernel_boot_statics.py compile them with the lwIP recipe.
+            if rel.startswith('src/kernel/net/lwip/'): continue
             # fx-gq3b: the AGP port (src/kernel/drivers/agp/) builds only with
             # its recipe's Linux include paths (drivers/agp/build.py);
             # tests/host/test_agpgart.py test_kernel_objects compiles it so.

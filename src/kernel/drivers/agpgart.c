@@ -18,6 +18,7 @@
 #include <ciuki/timing.h>
 #include <ciuki/agp.h>
 #include <ciuki/kzero.h>
+#include <ciuki/kpages.h>
 
 #define LARGE_SLOTS 32u
 static struct { void *virt; uint32_t phys, pages; } large[LARGE_SLOTS];
@@ -170,6 +171,7 @@ static void platform_release_aperture(void *ctx)
     aperture_handle = -1;
 }
 static void platform_log(void *ctx, const char *line) { (void)ctx; klog("%s", line); }
+static void *platform_storage(void *ctx, size_t bytes) { (void)ctx; return kpages_alloc(bytes); }
 
 static const struct ciuki_agp_platform kernel_platform = {
     .pci_count = platform_pci_count, .pci_get = platform_pci_get,
@@ -181,6 +183,7 @@ static const struct ciuki_agp_platform kernel_platform = {
     .rdmsr = platform_rdmsr, .wrmsr = platform_wrmsr,
     .now_us = platform_now_us, .delay_us = platform_delay, .total_pages = platform_total_pages,
     .claim_aperture = platform_claim_aperture, .release_aperture = platform_release_aperture,
+    .storage = platform_storage,
     .vformat = kvsnprintf, .log = platform_log,
     .pin_pages = platform_pin_pages, .unpin_pages = platform_unpin_pages,
 };

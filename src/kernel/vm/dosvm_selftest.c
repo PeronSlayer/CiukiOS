@@ -17,6 +17,7 @@
 #include <ciuki/display.h>
 #include <ciuki/selftest.h>
 #include "dosvm_internal.h"
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
 #pragma weak display_selftest_info
 #pragma weak biosvm_video_state_snapshot
@@ -30,7 +31,7 @@ static bool baseline_taken;
 /* The window's temporary copy-on-write file (dosvm_disk.c): dos.return
  * proves the DOS box removed it, so the run leaves no file but its log. */
 static char overlay_path[sizeof(((struct dosvm *)0)->overlay_path)];
-static struct vfs_table overlay_table;
+static struct vfs_table *overlay_table;
 /* fx-selftest2: storage.large_read uses the DOS file path only in a run
  * that started a DOS VM. */
 static bool dos_ran;
@@ -240,11 +241,11 @@ static int overlay_left(void)
     if (!overlay_path[0]) return 0;
     struct storage *s = storage_get();
     if (!s || !s->ready || !s->vfs.volumes[2]) return -FS_ENOENT;
-    int e = vfs_table_init(&s->vfs, &overlay_table, 2);
+    int e = vfs_table_open(&s->vfs, &overlay_table, 2);
     if (e) return e;
-    int fd = vfs_open(&overlay_table, overlay_path, VFS_READ, VFS_DENY_NONE, 0);
-    if (fd >= 0) (void)vfs_close(&overlay_table, fd);
-    vfs_table_destroy(&overlay_table);
+    int fd = vfs_open(overlay_table, overlay_path, VFS_READ, VFS_DENY_NONE, 0);
+    if (fd >= 0) (void)vfs_close(overlay_table, fd);
+    vfs_table_close(&overlay_table);
     return fd >= 0 ? 1 : fd == -FS_ENOENT ? 0 : fd;
 }
 /* FSTEST waits for one key per stage; a stage that never ran leaves it one

@@ -22,6 +22,7 @@ static uint64_t clock_offset;
 #include <ciuki/cpu.h>
 struct event { struct kwait queue; unsigned sequence; };
 #endif
+#include <ciuki/kpages.h>
 #define SEMS 128u
 #define MUTEXES 64u
 #define MBOXES 112u
@@ -38,7 +39,15 @@ struct cu_mutex {
 struct cu_mbox { struct event event; void *data[MBOX_CAPACITY]; unsigned head, count, size, waiters; bool used; };
 static struct cu_sem sems[SEMS];
 static struct cu_mutex mutexes[MUTEXES];
-static struct cu_mbox mboxes[MBOXES];
+/* fx-bootmap: the mailbox pool (about 42 KB) is a NORMAL page run taken by
+ * cu_workspace_init (cu_arch_init) before tcpip_init, charged to MM_NET as
+ * the image's net BSS region was, and kept for the boot. */
+static struct cu_mbox *mboxes;
+int cu_arch_init(void)
+{
+    if (!mboxes) mboxes = kpages_alloc_owner(MBOXES * sizeof(*mboxes), MM_NET);
+    return mboxes ? 0 : -1;
+}
 static uintptr_t core;
 static unsigned core_batch;
 static uint64_t random_state;
@@ -248,7 +257,7 @@ err_t sys_mbox_new(sys_mbox_t *out, int size)
 {
     *out = NULL; if (size < 1 || size > (int)MBOX_CAPACITY) return ERR_VAL;
     sys_prot_t f = sys_arch_protect();
-    for (unsigned i = 0; i < MBOXES; i++) if (!mboxes[i].used) {
+    for (unsigned i = 0; mboxes && i < MBOXES; i++) if (!mboxes[i].used) {
         struct cu_mbox *m = &mboxes[i]; m->used = true; m->size = (unsigned)size;
         m->head = m->count = m->waiters = 0; event_init(&m->event); *out = m; break;
     }
@@ -407,7 +416,7 @@ uint32_t ciuki_lwip_rand(void)
     z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
     sys_arch_unprotect(f); return (uint32_t)(z ^ (z >> 31));
 }
-unsigned cu_arch_bytes(void) { return sizeof(sems) + sizeof(mutexes) + sizeof(mboxes) + sizeof(threads); }
+unsigned cu_arch_bytes(void) { return sizeof(sems) + sizeof(mutexes) + MBOXES * sizeof(struct cu_mbox) + sizeof(threads); }
 unsigned cu_mbox_bytes(void) { return sizeof(struct cu_mbox); }
 
 static struct event changes;

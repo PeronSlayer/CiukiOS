@@ -5,14 +5,23 @@
 #include <ciuki/security_device.h>
 #include <ciuki/cpu.h>
 #include <ciuki/signal.h>
+#include <ciuki/kpages.h>
 
 /* Bounded sidecars use monotonically allocated IDs to reject slot reuse.
  * They own no allocations or user references and require no teardown order. */
 static struct { uint32_t pid, sender[SIGCHLD + 1]; } signal_processes[CIUKI_PROCESS_MAX];
-static struct {
+/* fx-bootmap: the per-thread sidecar table (about 100 KB) is a zeroed NORMAL
+ * page run taken by proc_init (proc_signal_init) before PID 1 exists, sized as
+ * the old image array; never image storage in the 16 MiB boot map. */
+static struct signal_thread_record {
     uint32_t tid, sender[SIGCHLD + 1];
     struct sig_active active;
-} signal_threads[CIUKI_THREAD_MAX];
+} *signal_threads;
+int proc_signal_init(void)
+{
+    if (!signal_threads) signal_threads = kpages_alloc(CIUKI_THREAD_MAX * sizeof(*signal_threads));
+    return signal_threads ? 0 : -ENOMEM;
+}
 static uint64_t delivery_token;
 
 static uint32_t *process_senders(struct process *p)

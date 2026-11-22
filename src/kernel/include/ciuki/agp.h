@@ -58,6 +58,10 @@ struct ciuki_agp_platform {
     /* CiukiOS resource ownership of the aperture window; 0 = granted. */
     int (*claim_aperture)(void *ctx, uint32_t base, uint32_t bytes);
     void (*release_aperture)(void *ctx);
+    /* fx-bootmap: the port's PCI device and bus tables (about 13 KB), a zeroed
+     * NORMAL page run taken by the first scan and kept for the boot, never
+     * image storage in the boot map. NULL: the port falls back to alloc. */
+    void *(*storage)(void *ctx, size_t bytes);
     int (*vformat)(char *buf, size_t size, const char *fmt, va_list ap);
     void (*log)(void *ctx, const char *line);
     /* fx-gq3b, optional: pages the device may read through the GART (the

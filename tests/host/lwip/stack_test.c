@@ -293,6 +293,7 @@ static void arch_tests(void)
     CHECK(sys_arch_sem_wait(&sem,0)!=SYS_ARCH_TIMEOUT);cu_host_join(id);
     sys_sem_signal(&sem);sys_sem_signal(&sem);CHECK(sys_arch_sem_wait(&sem,1)!=SYS_ARCH_TIMEOUT);
     CHECK(sys_arch_sem_wait(&sem,1)==SYS_ARCH_TIMEOUT);sys_sem_free(&sem);CHECK(!sys_sem_valid(&sem));
+    CHECK(!cu_arch_init()); /* fx-bootmap: cu_workspace_init's mailbox pool */
     sys_mbox_t box;CHECK(sys_mbox_new(&box,2)==ERR_OK);
     CHECK(sys_mbox_trypost(&box,NULL)==ERR_OK);CHECK(sys_mbox_trypost(&box,(void *)(uintptr_t)2)==ERR_OK);
     CHECK(sys_mbox_trypost(&box,(void *)(uintptr_t)3)==ERR_MEM);

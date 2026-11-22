@@ -152,6 +152,14 @@ const struct pci_func *pci_get(unsigned n) { return n < 2 ? &functions[n] : 0; }
 
 #include "../../../src/kernel/core/irq_budget.c"
 #include "../../../src/kernel/drivers/net.c"
+/* fx-bootmap: net.c allocates a NIC record per attached device; the
+ * fixture supplies resident records so every reset reuses them. */
+static struct netif test_netifs[NETIF_MAX];
+static void reset_netifs(void)
+{
+    memset(test_netifs,0,sizeof(test_netifs));
+    for (unsigned i=0;i<NETIF_MAX;i++) devices[i]=&test_netifs[i];
+}
 static bool service_pending;
 bool net_stack_driver_service(void) { stack_service_needs_yield=true; return service_pending; }
 #include "../../../src/kernel/core/pci_irq.c"
@@ -650,7 +658,7 @@ static unsigned idle_passes(unsigned ms, unsigned expected_wait, unsigned *yield
 static void test_worker_events(void)
 {
     uint8_t frame[60] = {0xff,0xff,0xff,0xff,0xff,0xff,0x52,0x55,10,0,2,2,8,6};
-    struct netif *d = &devices[0]; struct model h; unsigned yielded;
+    struct netif *d = devices[0]; struct model h; unsigned yielded;
     /* 1. Working IRQ, idle desktop: one pass per NET_WORKER_IDLE_MS. */
     model_setup(&h, d, M_E100); CHECK(!model_attach(&h, d) && d->irq_attached); device_count = 1;
     worker_wait_init(); net_set_input(worker_ingress, NULL); worker_frames = 0; wake_irqs = wake_alls = 0;
@@ -717,7 +725,7 @@ static void test_worker_events(void)
 static void test_probe(enum model_kind kind)
 {
     for (unsigned scenario = 0; scenario < 3; scenario++) {
-        struct model h; struct netif *d = &devices[0]; model_setup(&h, d, kind);
+        struct model h; struct netif *d = devices[0]; model_setup(&h, d, kind);
         CHECK(!model_attach(&h, d)); device_count = 1;
         probe_hardware = &h; inject_reply = scenario != 1; reply_injected = false; wrong_target = scenario == 2;
         record_count = 0; terminal_pass = false; memset(records, 0, sizeof(records));
@@ -794,7 +802,7 @@ static void test_public_state(void)
     CHECK(!memcmp(user_state.mac, "\0\0\0\0\0\0", 6));
     g_boot.flags = CBI_F_SAFE_MODE; CHECK(!state_query() && !strcmp(user_state.reason, "safe_mode"));
     for (enum model_kind kind = M_RTL; kind <= M_NE; kind++) {
-        struct model h; struct netif *d = &devices[0]; model_setup(&h, d, kind);
+        struct model h; struct netif *d = devices[0]; model_setup(&h, d, kind);
         CHECK(!model_attach(&h, d)); device_count = 1;
         d->stats.rx_packets = 0x100000001ull; d->stats.tx_completed = 0x200000002ull;
         d->stats.rx_bytes=0x300000003ull;d->stats.tx_bytes=0x400000004ull;
@@ -831,8 +839,8 @@ static void test_public_state(void)
     copy_read_error = 1; CHECK(state_query() == -EFAULT); copy_read_error = 0;
     copy_write_error = 1; CHECK(state_query() == -EFAULT); copy_write_error = 0;
     /* A failed first adapter must not hide a working second one. */
-    devices[1] = devices[0]; devices[1].quarantined = false; devices[1].running = true;
-    devices[1].link = NET_LINK_UP; device_count = 2;
+    *devices[1] = *devices[0]; devices[1]->quarantined = false; devices[1]->running = true;
+    devices[1]->link = NET_LINK_UP; device_count = 2;
     CHECK(!state_query() && user_state.state == CIUKI_NET_RUNNING && user_state.link == CIUKI_NET_LINK_UP);
     device_count = 0;
     puts("PASS /dev/net: absent, safe mode, three adapters, carrier, stopped/quarantined, counters, readonly, ABI and copy failures");
@@ -883,7 +891,7 @@ static void test_smi_budget(void)
 }
 static void test_power_barrier(void)
 {
-    struct model h; struct netif *d=&devices[0]; struct task fake_worker;
+    struct model h; struct netif *d=devices[0]; struct task fake_worker;
     for (unsigned fault=0;fault<2;fault++) {
         model_setup(&h,d,M_RTL); CHECK(!model_attach(&h,d)); device_count=1;
         kmutex_init(&registration_mutex); input_active=bridge_tap.active=false;
@@ -919,7 +927,7 @@ static void external_irq(struct netif *d,bool on) { (void)d;(void)on; }
 static void external_fault(struct netif *d,const char *why) { CHECK(d->external_owner && why);external_faults++; }
 static void test_external_publication(void)
 {
-    memset(devices,0,sizeof(devices));device_count=0;initialized=true;shutting_down=false;
+    reset_netifs();device_count=0;initialized=true;shutting_down=false;
     worker=(struct task *)(uintptr_t)1;g_boot.flags=0;host_flags=0x200;external_polls=external_faults=0;
     struct netif_driver driver=net_e100;driver.name="ndis-model";driver.receive_poll=external_rx;
     driver.transmit=external_tx;driver.stop=external_stop;driver.link_state=external_link;driver.irq_enable=external_irq;
@@ -941,14 +949,14 @@ static void test_external_publication(void)
     d=netif_publish_external(&pci,&driver,&context,address,8,false,external_fault);CHECK(d && d->link==NET_LINK_DOWN);
     netif_quarantine(d,"synthetic");CHECK(d->quarantined && external_faults==1 && config_writes==writes);
     CHECK(!netif_publish_external(&pci,&driver,&context,address,9,true,external_fault));
-    memset(devices,0,sizeof(devices));device_count=0;worker=0;initialized=false;
+    reset_netifs();device_count=0;worker=0;initialized=false;
     puts("PASS external netif publication, private RX copy, EAGAIN, netctl state, stop and quarantine ownership");
 }
 /* f6-06 x f1-110: the S5 barrier stops an NDIS-published netif through its
  * external owner: EAGAIN refuses the barrier, success is idempotent. */
 static void test_external_power_barrier(void)
 {
-    memset(devices,0,sizeof(devices));device_count=0;initialized=true;shutting_down=false;
+    reset_netifs();device_count=0;initialized=true;shutting_down=false;
     worker=(struct task *)(uintptr_t)1;g_boot.flags=0;host_flags=0x200;external_polls=external_faults=0;
     kmutex_init(&registration_mutex);input_active=bridge_tap.active=false;power_lock_fault=-1;power_worker_alive=false;
     struct netif_driver driver=net_e100;driver.name="ndis-model";driver.receive_poll=external_rx;
@@ -963,13 +971,13 @@ static void test_external_power_barrier(void)
     CHECK(!net_power_quiesce() && !d->running && !d->quarantined && !worker && power_reaps==reaps+1);
     CHECK(!net_power_quiesce() && !external_faults && config_writes==writes);
     CHECK(!netif_publish_external(&pci,&driver,&context,address,12,true,external_fault)); /* shutting down */
-    memset(devices,0,sizeof(devices));device_count=0;worker=0;initialized=false;shutting_down=false;
+    reset_netifs();device_count=0;worker=0;initialized=false;shutting_down=false;
     puts("PASS external netif under the power barrier: owner stop refusal, stop proof, idempotent retry, no publication after shutdown");
 }
 static void test_power_sleep(void)
 {
     for (enum model_kind kind=M_RTL;kind<=M_NE;kind++) {
-        struct model h; struct netif *d=&devices[0]; model_setup(&h,d,kind);
+        struct model h; struct netif *d=devices[0]; model_setup(&h,d,kind);
         shutting_down=false; CHECK(!model_attach(&h,d)); device_count=1;
         unsigned pages=page_count, released=releases, irqs=irq_adds;
         gen_t generation=d->generation; uint8_t *dma=d->dma;
@@ -998,6 +1006,7 @@ static void test_profile_admission(void)
 int main(void)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
+    reset_netifs();
     test_profile_admission(); test_power_sleep(); test_media_options();
     test_external_publication();
     test_smi_budget();

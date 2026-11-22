@@ -33,6 +33,17 @@
 #define OWNER_STOP vmsvga3d_owner_stop
 #endif
 
+/* fx-bootmap: these owners hold their 3D state behind a pointer that the
+ * qualification allocates; the fixture supplies the record. */
+#if defined(LOST_UNICHROME) || defined(LOST_VMWARE)
+static __typeof__(*device) accellost_device;
+#define DEV (*device)
+#define DEV_ATTACH() ((void)(device=&accellost_device))
+#else
+#define DEV device
+#define DEV_ATTACH() ((void)0)
+#endif
+
 /* Every call below would collect retained service data or touch its claims.
  * Those operations are forbidden in both lost-stop outcomes. */
 #ifdef LOST_TDFX
@@ -94,16 +105,16 @@ int main(void)
     assert(!accel_recovery_allowed(true,"render3d_fault","render3d_fault",false,2,&why));
     struct ENGINE_TYPE two={.quarantined=true,.cpu_safe=false};
     struct render3d_service retained={.quarantined=true,.admission=true,.ram_bytes=1234};
-    device.lost=true; device.contained=false; device.consumer=&retained;
+    DEV_ATTACH(); DEV.lost=true; DEV.contained=false; DEV.consumer=&retained;
 #ifdef LOST_TDFX
-    engine=&two; device.charged=true;
+    engine=&two; DEV.charged=true;
     runtime_marker=true;
-    two.fb.generation=device.generation=42;
+    two.fb.generation=DEV.generation=42;
     claims[0]=1; claims[1]=2;
 #else
-    device.engine=&two;
+    DEV.engine=&two;
 #if defined(LOST_VMWARE)
-    claim=1; device.context_live=true;
+    claim=1; DEV.context_live=true;
 #elif defined(LOST_UNICHROME)
     heap_claim=1;
 #else
@@ -111,7 +122,7 @@ int main(void)
 #endif
 #endif
     assert(OWNER_STOP(&two)==-EIO);
-    assert(device.consumer==&retained && retained.ram_bytes==1234);
+    assert(DEV.consumer==&retained && retained.ram_bytes==1234);
     two.cpu_safe=true;
 #ifdef LOST_VMWARE
     two.pending=true;
@@ -120,14 +131,14 @@ int main(void)
 #endif
     assert(!OWNER_STOP(&two));
     assert(!OWNER_STOP(&two));
-    assert(device.lost && !device.contained && two.quarantined);
-    assert(device.consumer==&retained && retained.quarantined && !retained.admission && retained.ram_bytes==1234);
+    assert(DEV.lost && !DEV.contained && two.quarantined);
+    assert(DEV.consumer==&retained && retained.quarantined && !retained.admission && retained.ram_bytes==1234);
 #ifdef LOST_TDFX
     assert(!tdfx3d_owner_retire_marker(0) && runtime_marker && !runtime_marker_retire);
     two.fb.generation++; /* restored desktop has a new generation, old 3D stays lost */
     assert(!OWNER_STOP(&two));
     assert(!accellost_quarantines); /* charged claims were already quarantined */
-    device.contained=true; device.charged=false;
+    DEV.contained=true; DEV.charged=false;
     accellost_resources[0].state=accellost_resources[1].state=RS_ACTIVE;
     assert(!OWNER_STOP(&two) && accellost_quarantines==2);
     assert(accellost_resources[0].state==RS_QUARANTINED && accellost_resources[1].state==RS_QUARANTINED);

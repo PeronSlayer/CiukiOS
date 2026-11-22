@@ -44,7 +44,11 @@ static void monitor_ddc(ACPI_HANDLE h)
     }
 }
 
-static struct ciuki_firmware_record records[FW_MAX];
+/* fx-bootmap: the inventory records (about 36 KB) are a NORMAL page run taken
+ * by the first record of the firmware walk (a task) and kept for the boot;
+ * never image storage in the 16 MiB boot map. No run: the walk is marked
+ * truncated, as when FW_MAX is reached. */
+static struct ciuki_firmware_record *records;
 static ACPI_HANDLE handles[FW_MAX];
 static uint32_t count, flags = CIUKI_FIRMWARE_PENDING, status, generation = 1, high_water;
 static bool complete;
@@ -57,6 +61,7 @@ static void text(char *dst, size_t size, const char *src, struct ciuki_firmware_
 static struct ciuki_firmware_record *append(void)
 {
     if (count == FW_MAX) { flags |= CIUKI_FIRMWARE_TRUNCATED; return NULL; }
+    if (!records && !(records = fw_inventory_storage(FW_MAX * sizeof(*records)))) { flags |= CIUKI_FIRMWARE_TRUNCATED; return NULL; }
     struct ciuki_firmware_record *r = &records[count++];
     memset(r, 0, sizeof(*r)); r->id = count;
     r->state = CIUKI_FIRMWARE_DISCOVERED; return r;
