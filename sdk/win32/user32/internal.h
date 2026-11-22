@@ -293,6 +293,7 @@ void u32_winevent(DWORD event, HWND h, LONG object);
 void u32_winevent_receive(const uint32_t *event);
 void u32_winevent_dispatch(void);
 void u32_winevent_reconnect(void);
+void u32_winevent_listeners(int listening); /* fx-t23logs X1: DESK_ACCESS_LISTENERS 0/1, -1 a new connection */
 void u32_winevent_cleanup(DWORD tid);
 DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_reply *,void *,DWORD,DWORD,const char *);
 

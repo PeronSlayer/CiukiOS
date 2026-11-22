@@ -11269,6 +11269,22 @@ registering thread when it retrieves messages, never in the emitter.
 #define DESK_ACCESS_SUBSCRIBE 113u
 #define DESK_ACCESS_PUBLISH 114u
 #define DESK_ACCESS_EVENT 115u
+```
+
+fx-t23logs X1: whether any connection subscribes (Windows calls WinEvent
+hooks only when one is installed: Microsoft Learn, IsWinEventHookInstalled;
+Wine 10.0 dlls/win32u/hook.c NtUserNotifyWinEvent returns before the
+server request when is_hooked(WH_WINEVENT) is false). Server to client,
+connection scope (window, generation and request 0), no descriptors,
+payload: listening u32 (0 or 1). A minor-1 connection (DESK_V3_SESSION_MINOR)
+hears the current state after HELLO and every change after it; a change
+made by SUBSCRIBE is queued to every connection before that request's
+RESULT, so it precedes any input or activation sent later. USER publishes
+nothing while the last state heard is 0; a new connection publishes until
+it hears one. Minor-0 connections never receive it.
+
+```c
+#define DESK_ACCESS_LISTENERS 130u
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u

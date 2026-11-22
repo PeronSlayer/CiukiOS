@@ -51,3 +51,13 @@ wt/beta-img53L dc66d4e46; worktree ~/Desktop/CiukiDEV/CiukiOS-wt-t23logs; no com
 4. Half-Life's launcher recreating its hidden Configure page 14 times in 20 s: look for the CiukiOS message that makes it
    do so (WM_SHOWWINDOW/activation/focus storms around a pending dialog) with the user32 trace on a host replay.
 5. Suites green, report with T1-T3 and the new trial checks.
+
+## Lead decisions on round 2 (2026-11-22 09:01) — round 3 (last)
+
+Round 2 committed (e9f55b81a) and merged (fad941490).
+1. X1: yes — accessibility events reach the desktop only when some program has subscribed (Windows delivers WinEvents
+   only to installed SetWinEventHook hooks); the protocol change in apps/desktop/protocol.h with its ABI/abi_layout rows
+   if public, host tests (no events without a subscriber, events with one, subscribe/unsubscribe races).
+2. X2 (12 segments, at most 1/8 of free space) and X3 (no FAT-copy comparison on a clean start, as Windows 98):
+   accepted.
+3. Suites green, report.
