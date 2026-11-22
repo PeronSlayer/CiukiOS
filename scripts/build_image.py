@@ -1713,13 +1713,15 @@ def build_with_stage(kernel, out, boot_cfg, stage):
         check_payloads(candidate, disk_payloads, disk_directories)
         verify_unified_payloads(candidate, metadata["dos"], placed)
         os.replace(candidate, out)
+        # The symbol map reads staged sources (SFC.LST and other scratch files of this
+        # directory), so it is written before the scratch directory goes away.
+        write_symbol_map(out, sources, kernel, sha256(out))
     # f9-01: the loader of this build beside the image; the Setup CD boot
     # image carries the same bytes (scripts/build_cd.py checks all three).
     (out.parent / "ciukldr.bin").write_bytes(loader)
     image_sha = sha256(out)
     write_manifest(out, kernel, image_sha, payloads, metadata, directories=directories, boot_cfg=options,
                    **installed_record)
-    write_symbol_map(out, sources, kernel, image_sha)
     (out.parent/"dos-conformance.json").unlink(missing_ok=True)
     print(f"SHA256 {image_sha}  {out}")
 
