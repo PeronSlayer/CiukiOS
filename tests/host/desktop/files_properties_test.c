@@ -483,6 +483,10 @@ static void console_link_case(const char *frames)
 int main(int argc,char **argv)
 {
     assert(argc==2); main_thread=pthread_self(); fake_reset(); fake_image_tree();
+    /* fx-rtfm round 3 (item 4): Files' session records (files.view, files.navigation and their temporary files, written
+     * by the worker on a timer) take slots apart from the fixtures, so a frame's Modified column does not depend on
+     * the host's speed (fake_vfs.h fake_session_prefix; the frames differed under CPU load, in the full suite only). */
+    snprintf(fake_session_prefix,sizeof(fake_session_prefix),"%s","/system/settings");
     int n=fake_file("/Documents/Long name.txt",10,1); assert(n>=0);
     fake_nodes[n].meta.allocated=4096; fake_nodes[n].meta.allocated_known=1;
     fake_nodes[n].meta.attributes=CIUKI_ATTR_ARCHIVE;

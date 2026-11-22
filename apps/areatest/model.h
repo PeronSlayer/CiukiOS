@@ -551,12 +551,16 @@ size_t at_frames_compact(const char *line, size_t length, char *out, size_t cap)
  * empty before the first step and removes after the last (a leftover of an
  * interrupted run is removed first: the folder belongs to the self-test).
  * steps= is a list of `verb[:operand]` separated by ';':
- *   setup     mkdir:<rel>  mkfile:<rel>[=<bytes>]  mktext:<rel>=<text>
+ *   setup     mkdir:<rel>  mkfile:<rel>[=<bytes>]  mktext:<rel>=<text> (round 3: \n in the
+ *             text is a line break, CR LF; \\ a backslash; any other '\' is itself)
  *             binpolicy (SKIP when this user's Recycle Bin deletes at once
  *             or does not confirm: the Delete and Undo steps would mean
  *             something else)
  *   session   open:<program>[ <argument>] (a catalogue name, %S = the scratch
- *             folder), settle, close (End Task, the process must end)
+ *             folder), settle, close (End Task, the process must end),
+ *             run:<program>[ <argument>] (round 3: a program without a window,
+ *             launched as open: launches it, that must end within the step
+ *             time; its work is proved by the result steps after it)
  *   input     keys:<chord> ... (ctrl+c, shift+del, alt+up, f2, enter, esc,
  *             tab, ...), type:<text> (letters, digits, '.', ' '; preceded by
  *             1.1 s, so a list's type-ahead run starts afresh),
@@ -573,7 +577,9 @@ size_t at_frames_compact(const char *line, size_t length, char *out, size_t cap)
  *   results   exists:<rel> absent:<rel> size:<rel>=<n> text:<rel>=<text>
  *             readonly:<rel> writable:<rel> count:<rel>=<n> dirs:<rel>=<n>
  *             link:<rel> (a CiukiOS shortcut in that folder) alias:<rel>
- *             (an 8.3 alias other than the name), wait:<ms>
+ *             (an 8.3 alias other than the name), wait:<ms>,
+ *             contains:<rel>=<text> (round 3: the file's first 64 KiB hold the
+ *             text), same:<rel>=<rel> (round 3: two files byte for byte)
  * <rel> is relative to the scratch folder ("." is the folder itself): no
  * leading '/', no "..", letters, digits, ' ', '.', '_', '-' and '/'. Every
  * result step polls until it holds or AT_UI_STEP_MS passed. */
@@ -587,7 +593,7 @@ enum at_ui_verb {
     AT_UI_NONE = 0, AT_UI_MKDIR, AT_UI_MKFILE, AT_UI_MKTEXT, AT_UI_BINPOLICY, AT_UI_OPEN, AT_UI_SETTLE, AT_UI_CLOSE,
     AT_UI_KEYS, AT_UI_TYPE, AT_UI_ALT, AT_UI_LETTER, AT_UI_DIALOG, AT_UI_GONE, AT_UI_TITLE, AT_UI_SHOT,
     AT_UI_EXISTS, AT_UI_ABSENT, AT_UI_SIZE, AT_UI_TEXT, AT_UI_READONLY, AT_UI_WRITABLE, AT_UI_COUNT, AT_UI_DIRS,
-    AT_UI_LINK, AT_UI_ALIAS, AT_UI_WAIT, AT_UI_VERBS
+    AT_UI_LINK, AT_UI_ALIAS, AT_UI_WAIT, AT_UI_RUN, AT_UI_CONTAINS, AT_UI_SAME, AT_UI_VERBS
 };
 struct at_ui_step {
     unsigned verb;

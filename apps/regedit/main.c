@@ -12,6 +12,9 @@ static void quit(void *host) { du_window_close(&((struct re_main *)host)->window
 int main(int argc, char **argv)
 {
     int channel, test; const char *path;
+    /* fx-rtfm round 3: REGEDIT [/S] file.reg, /E file regpath, /D regpath (cmdline.c), without a window */
+    struct re_cmd command;
+    if (re_cmd_parse(argc, argv, &command) || command.action != RE_CMD_GUI) return re_cmd_run(&command, REG_DIRECTORY);
     if (acc_args(argc, argv, "regedit", &channel, &test, &path) || path) return 2;
     struct re_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;

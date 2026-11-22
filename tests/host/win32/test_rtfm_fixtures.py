@@ -106,6 +106,37 @@ class RtfmFixtures(unittest.TestCase):
         self.assertEqual(rgba.getpixel((4, 16)), (255, 255, 255, 255))
         self.assertEqual(rgba.getpixel((28, 16))[3], 0)
 
+    def test_icon_file_sample(self):
+        """fx-rtfm round 3, XF-2: the stand-alone .ico decodes (Pillow) at each of its three sizes to an opaque left
+        half of its colour, and each case's colour is the entry Wine 10.0 CURSORICON_FindBestIcon picks (closest size,
+        the first on a tie; all 32 bpp; cx = cy = 0 without LR_DEFAULTSIZE: the first entry)."""
+        from PIL import IcoImagePlugin
+        name, data, cases = R.icon_file()
+        self.assertEqual(name, 'multi.ico')
+        kind, count = struct.unpack_from('<HH', data, 2)
+        self.assertEqual((kind, count), (1, 3))
+        entries = []
+        for k in range(count):
+            w, h, _, _, planes, bits, size, offset = struct.unpack_from('<BBBBHHII', data, 6 + 16 * k)
+            self.assertLessEqual(offset + size, len(data))
+            self.assertEqual(struct.unpack_from('<IiiHH', data, offset)[0:5:4], (40, 32))
+            ico = IcoImagePlugin.IcoFile(io.BytesIO(data))
+            rgba = ico.getimage((w, h)).convert('RGBA')
+            entries.append((w, h, rgba.getpixel((w // 8, h // 2))[:3]))
+            self.assertEqual(rgba.getpixel((w // 8, h // 2))[3], 255)
+            self.assertEqual(rgba.getpixel((w - 2, h // 2))[3], 0)
+        self.assertEqual([e[:2] for e in entries], [(48, 48), (16, 16), (32, 32)])
+
+        def best(cx, cy):
+            if not cx and not cy:
+                return 0
+            diffs = [abs(cx - w) + abs(cy - h) for w, h, _ in entries]
+            return diffs.index(min(diffs))
+
+        for cx, cy, color in cases:
+            self.assertEqual(entries[best(cx, cy)][2], color, (cx, cy))
+        self.assertEqual(len({c for *_, c in cases}), 3)   # every entry is chosen by some case
+
     def test_midi_sample(self):
         """XF-3: a type 2 file of two independent songs: 250 ms (its own tempo) and 500 ms (tempo reset to
         500000 us per quarter note at the song start), no Note On, so playing it is silent."""

@@ -743,3 +743,36 @@ grouping needs per-dialog contexts first), and labels chosen at run time
 (Files' type verbs and Safely Remove/Eject; the Italian `&Espelli disco`
 still shares E with `&Elimina` on an optical drive item).
 
+
+### 10.1 Round 3: the round-2 keys checked against Wine and ReactOS (fx-rtfm, 2026-11-22)
+
+Every label whose access key round 2 chose was looked up in Wine 10.0 (`dlls/shell32/shell32.rc`,
+`programs/winefile/winefile.rc`, `programs/explorer/explorer.rc`, `programs/wordpad/wordpad.rc`,
+`dlls/comdlg32/comdlg32.rc`, read from the pinned tree in `build/external/wine-10.0`), in ReactOS master
+(`dll/win32/shell32/lang/en-US.rc` and `it-IT.rc`, `base/applications/mspaint/lang/en-US.rc`,
+`base/applications/mplay32/lang/en-US.rc`, read verbatim from raw.githubusercontent.com) and in the Windows 98
+Resource Kit text (`build/rskt`: its menus are named in prose, the only underlined keys it shows are `<u>F</u>ormat`
+and `<u>F</u>ont`, so it settles none of these). Wine's shell32 has no Send To, Copy Disk, Empty Recycle Bin or Set as
+Default item at all.
+
+| Label (CiukiOS) | Reference found | Result |
+| --- | --- | --- |
+| Files item popup `Se&nd To...` | ReactOS `IDS_SENDTO_MENU "Se&nd To"` (en-US and it-IT) | matches |
+| Files File menu `Send &To...` | ReactOS `"Se&nd To"`; ReactOS `FCIDM_SHVIEW_NEW "Ne&w"` | **corrected** to `Se&nd To...` and `Ne&w` (was `&New`); `Open &With...` then shared W and became `Open W&ith...` (ReactOS `IDS_OPEN_WITH "Open With"` has no key: first free letter of the distinctive word). Italian texts unchanged; the area self-test's `fm.new_items` presses `Ne&w` |
+| `Empty Recycle &Bin` | ReactOS `IDS_EMPTY_BITBUCKET "Empty Recycle Bin"` (no key); Wine: absent | unverified, kept |
+| `Cop&y Disk...` | Wine, ReactOS: absent | unverified, kept |
+| `Set as De&fault` (Printers) | Wine, ReactOS shell32: absent (only `&Set Default` of the file-type dialog); ReactOS printui: no such file | unverified, kept |
+| `R&estore` (Recycle Bin) | Wine `"#msgctxt#recycle bin#&Restore"`, ReactOS `IDS_RESTORE "Restore"` | differs from Wine, kept: Wine's menu has no Properties, CiukiOS's has `P&roperties` (R) in the same menu |
+| View `Lar&ge Icons`, `S&mall Icons`, `&List`, `&Details`, `Arrange &Icons`, `by &Name`/`&Type`/`&Size`/`&Date`, `&Auto Arrange` | Wine shell32 view menus (and ReactOS) | match |
+| `Lin&e Up Icons` | Wine `"Line up Icons"` (no key); ReactOS: `Align to &Grid` only | unverified, kept |
+| `Paste &Shortcut` | ReactOS `"Paste &shortcut"` | matches |
+| Page Setup `Le&ft:`, `&Top:` | Wine `L&eft:`, `T&op:` with `&Size:`, `&Tray:`, `&Portrait`, `&Landscape`, `P&rinter...` | differ, kept: CiukiOS's labels are `Paper &size:`, `Sourc&e:` (E taken), `Pri&nter...`; Wine moved Top to O only because of `&Tray:`, which CiukiOS does not have |
+| WordPad Options `R&uler` | Wine `&Ruler`, with wrap options `&No line wrapping`, `Wrap text by the &window border`, `Wrap text by the &margin` | differs, kept: CiukiOS keeps the Windows wording `Wrap to &ruler`, which holds R |
+| WordPad popup `Pa&ragraph...` | Wine `&Paragraph...` beside `&Paste` (Wine's own popup repeats P) | differs, kept (the lint forbids the repeat) |
+| Paint `C&opy To...` | ReactOS `"C&opy to..."` | matches |
+| Paint `C&ustom Zoom...` | ReactOS: `&User defined` submenu, no Custom item | unverified, kept |
+| Media Player `T&racks` | ReactOS mplay32: no Tracks menu | unverified, kept |
+| Image Viewer, Phone Dialer, Serial terminal, Scheduled Tasks, IDE, Mail, Music, Power Schemes, Files' disk tools (`Disk C&leanup...`, `Disk Defra&gmenter...`, `Bac&kup / Restore...`, `Dri&ve Converter...`), `File T&ypes...`, `Thumb&nails`, `New Sh&ortcut...`, `New Do&cument...`, `&AutoPlay`, `Play in M&usic Player`, `Safely r&emove`, `C&ontrol Panel` | no Wine or ReactOS resource of the same program and item | unverified, kept |
+
+Correcting the unverified keys needs the Windows 98 resources themselves (a resource dump of the owner's Windows 98
+`shell32.dll`, `explorer.exe` and the accessories), which this tree does not have.

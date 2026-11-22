@@ -1274,20 +1274,135 @@ HICON W32API CiukiShellIcon(UINT kind) {
 }
 
 
-/* CUR/ANI files use the same bounded parser as the compositor. Keep the
- * original file for one transport install; the desktop owns the timeline.
- * As in Wine, LR_LOADFROMFILE ignores LR_SHARED: the caller owns the handle. */
-HCURSOR u32_cursor_file(const char *path,int cx,int cy,UINT flags) {
-  if (!path || U32_ATOM(path) || cx<0 || cy<0 || cx>64 || cy>64 || (cx && cy && cx!=cy))
-    return (HCURSOR)(uintptr_t)u32_fail(87);
+/* fx-rtfm round 3: LoadImage(IMAGE_ICON/IMAGE_CURSOR, LR_LOADFROMFILE) of a stand-alone .ico, .cur or .ani file,
+ * as Wine 10.0 dlls/user32/cursoricon.c CURSORICON_LoadFromFile does it: a RIFF file is an animated cursor
+ * (CURSORICON_CreateIconFromANI); otherwise the file is an icon directory (NEWHEADER, then 16-byte
+ * ICONDIRENTRY/CURSORDIRENTRY records; idType is not checked, so an .ico loads as a cursor and a .cur as an icon),
+ * whose best entry is chosen by CURSORICON_FindBestIcon (closest size, then the depth closest to the display's;
+ * LR_MONOCHROME: 1 bpp) or CURSORICON_FindBestCursor (the largest not above the size, else the smallest above it),
+ * with the entry sizes of CURSORICON_GetFileEntry (bit count from the image's own header or PNG IHDR). The size is
+ * cx/cy; with LR_DEFAULTSIZE a zero dimension is SM_CXICON/SM_CYICON (SM_CXCURSOR for cursors); without it, cx = cy = 0
+ * takes the first entry. The cursor hot spot is the chosen entry's wPlanes/wBitCount pair even for an .ico (Wine's
+ * test_LoadImage expects 1,1 from such an entry on Windows); CiukiOS clamps it inside the image. Microsoft LoadImage:
+ * LR_LOADFROMFILE "Loads the stand-alone image from the file specified by name (icon, cursor, or bitmap file)";
+ * LR_DEFAULTSIZE "Uses the width or height specified by the system metric values for cursors or icons, if the cx or
+ * cy values are set to zero". As in Wine, LR_LOADFROMFILE ignores LR_SHARED: the caller owns the handle. USER keeps
+ * an icon as its 32x32 image (from_bits resamples the chosen entry); cursors use the compositor's bounded CUR/ANI
+ * core (0..64 px), so the chosen entry is handed to it as a one-image .cur. */
+#define U32_IMAGE_FILE_MAX ICONX_READ_BUDGET
+static uint8_t *image_file(const char *path, DWORD *bytes) {
   HANDLE f=CreateFileA(path,0x80000000u,1,0,3,0,0);
-  if (!f || f==(HANDLE)(intptr_t)-1) return (HCURSOR)(uintptr_t)u32_fail(2);
-  DWORD bytes=GetFileSize(f,0),got=0;
-  uint8_t *data=bytes && bytes<=CURSORX_FILE_MAX ? u32_alloc(bytes) : 0;
-  BOOL read=data && ReadFile(f,data,bytes,&got,0) && got==bytes;
+  if (!f || f==(HANDLE)(intptr_t)-1) return (uint8_t *)(uintptr_t)u32_fail(2);
+  DWORD n=GetFileSize(f,0),got=0;
+  uint8_t *data=n && n!=~0u && n<=U32_IMAGE_FILE_MAX ? u32_alloc(n) : 0;
+  BOOL read=data && ReadFile(f,data,n,&got,0) && got==n;
   CloseHandle(f);
-  if (!read) { u32_free(data); return (HCURSOR)(uintptr_t)u32_fail(13); }
-  return cursor_memory(data,bytes,cx,cy,flags);
+  if (!read) { u32_free(data); return (uint8_t *)(uintptr_t)u32_fail(13); }
+  *bytes=n; return data;
+}
+/* Wine CURSORICON_GetFileEntry; a zero bWidth/bHeight of a DIB entry is 256 (the ICONDIRENTRY definition). */
+static BOOL file_entry(const uint8_t *d, DWORD size, int n, int *cx, int *cy, int *bits) {
+  if (n>=(int)w32_u16(d+4) || 6u+16u*(DWORD)(n+1)>size) return 0;
+  const uint8_t *e=d+6+n*16; DWORD off=w32_u32(e+12);
+  if (off>size-4) return 0;
+  const uint8_t *b=d+off;
+  if (b[0]==0x89 && b[1]=='P' && b[2]=='N' && b[3]=='G') {   /* get_png_info */
+    static const uint8_t ihdr[8]={0,0,0,13,'I','H','D','R'};
+    if (size-off<29 || b[4]!=13 || b[5]!=10 || b[6]!=26 || b[7]!=10 || __builtin_memcmp(b+8,ihdr,8)) return 0;
+    *cx=(int)((DWORD)b[16]<<24|(DWORD)b[17]<<16|(DWORD)b[18]<<8|b[19]);
+    *cy=(int)((DWORD)b[20]<<24|(DWORD)b[21]<<16|(DWORD)b[22]<<8|b[23]);
+    *bits=b[25]==6 ? 32 : 24;
+    return *cx>0 && *cy>0;
+  }
+  if (w32_u32(b)!=12) { if (size-off<40) return 0; *bits=w32_u16(b+14); }
+  else { if (size-off<12) return 0; *bits=w32_u16(b+10); }
+  *cx=e[0] ? e[0] : 256; *cy=e[1] ? e[1] : 256;
+  return 1;
+}
+static int file_absolute(int v) { return v<0 ? -v : v; }
+/* Wine CURSORICON_FindBestIcon over the file directory. */
+static int file_best_icon(const uint8_t *d, DWORD size, int width, int height, int depth, UINT flags) {
+  UINT total=0xffffffffu,color=0xffffffffu,dx=0,dy=0; int cx,cy,bits,best=-1;
+  if (flags&0x40) { if (!width) width=GetSystemMetrics(11); if (!height) height=GetSystemMetrics(12); }
+  else if (!width && !height) { if (!file_entry(d,size,0,&width,&height,&bits)) return -1; total=0; }
+  for (int i=0;total && file_entry(d,size,i,&cx,&cy,&bits);i++) {
+    UINT x=(UINT)file_absolute(width-cx),y=(UINT)file_absolute(height-cy);
+    if (total>x+y) { dx=x; dy=y; total=x+y; }
+  }
+  for (int i=0;file_entry(d,size,i,&cx,&cy,&bits);i++)
+    if ((UINT)file_absolute(width-cx)==dx && (UINT)file_absolute(height-cy)==dy && color>(UINT)file_absolute(depth-bits)) {
+      best=i; color=(UINT)file_absolute(depth-bits);
+    }
+  return best;
+}
+/* Wine CURSORICON_FindBestCursor over the file directory. */
+static int file_best_cursor(const uint8_t *d, DWORD size, int width, int height, UINT flags) {
+  int cx,cy,bits,best=-1,mw=0,mh=0,mb=0;
+  if (flags&0x40) { if (!width) width=GetSystemMetrics(13); if (!height) height=GetSystemMetrics(14); }
+  else if (!width && !height) return file_entry(d,size,0,&cx,&cy,&bits) ? 0 : -1;
+  for (int pass=0;pass<2 && best<0;pass++) {
+    if (pass) mw=mh=255;
+    for (int i=0;file_entry(d,size,i,&cx,&cy,&bits);i++) {
+      if (!pass && (cx>width || cy>height || cx<mw || cy<mh)) continue;
+      if (pass && (cx>mw || cy>mh)) continue;
+      if (cx==mw && cy==mh && ((flags&1) ? mb && bits>=mb : bits<=mb)) continue;
+      best=i; mw=cx; mh=cy; mb=bits;
+    }
+  }
+  return best<0 && file_entry(d,size,0,&cx,&cy,&bits) ? 0 : best;
+}
+static int display_depth(UINT flags) {
+  if (flags&1) return 1;   /* LR_MONOCHROME */
+  HDC dc=GetDC(0); const struct u32_graphics *g=u32_graphics();
+  int depth=dc && g && g->device_caps ? (int)g->device_caps(U32_PTR(dc),12 /* BITSPIXEL */) : 32;
+  if (dc) ReleaseDC(0,dc);
+  return depth;
+}
+static HCURSOR cursor_memory(uint8_t *data,DWORD bytes,int cx,int cy,UINT flags);
+HANDLE u32_image_file(const char *path, int cx, int cy, UINT flags, BOOL cursor) {
+  if (!path || U32_ATOM(path) || cx<0 || cy<0 || (cursor && (cx>64 || cy>64 || (cx && cy && cx!=cy))))
+    return (HANDLE)(uintptr_t)u32_fail(87);
+  DWORD n=0; uint8_t *data=image_file(path,&n);
+  if (!data) return 0;
+  if (n>=4 && !__builtin_memcmp(data,"RIFF",4)) {
+    if (n>CURSORX_FILE_MAX) { u32_free(data); return (HANDLE)(uintptr_t)u32_fail(13); }
+    HCURSOR h=cursor_memory(data,n,cx<=64 ? cx : 0,cy<=64 ? cy : 0,flags);
+    struct icon *i=!cursor && h ? find(h) : 0;
+    if (i) {   /* an icon from an .ani file: its first frame, a static icon */
+      i->cursor=0; i->hotx=i->hoty=0; u32_free(i->cursor_file); i->cursor_file=0; i->cursor_bytes=i->cursor_size=0;
+    }
+    return h;
+  }
+  UINT count=n>=6 ? w32_u16(data+4) : 0;
+  int best=-1;
+  if (n>=6 && !w32_u16(data) && count && n>=6u+16u*count)
+    best=cursor ? file_best_cursor(data,n,cx,cy,flags) : file_best_icon(data,n,cx,cy,display_depth(flags),flags);
+  const uint8_t *e=best>=0 ? data+6+best*16 : 0;
+  DWORD off=e ? w32_u32(e+12) : 0,size=e ? w32_u32(e+8) : 0;
+  if (!e || off>n || size>n-off || !size) { u32_free(data); return (HANDLE)(uintptr_t)u32_fail(13); }
+  if (!cursor) {
+    struct icon *i=from_bits(data+off,size,0);
+    u32_free(data);
+    return i ? (HANDLE)(uintptr_t)i->id : 0;
+  }
+  if (w32_u16(data+2)==2 && count==1) return cursor_memory(data,n,cx,cy,flags);
+  /* the chosen entry as a one-image .cur for the bounded cursor core */
+  int w=0,h=0,bits=0; (void)file_entry(data,n,best,&w,&h,&bits);
+  UINT hx=w32_u16(e+4),hy=w32_u16(e+6);
+  if (hx>=(UINT)w) hx=(UINT)w-1;
+  if (hy>=(UINT)h) hy=(UINT)h-1;
+  uint8_t *one=size<=CURSORX_FILE_MAX-22 ? u32_alloc(22+size) : 0;
+  if (!one) { u32_free(data); return (HANDLE)(uintptr_t)u32_fail(size<=CURSORX_FILE_MAX-22 ? 8 : 13); }
+  w32_fill(one,0,22); one[2]=2; one[4]=1;
+  w32_copy(one+6,e,8); one[10]=(uint8_t)hx; one[11]=(uint8_t)(hx>>8); one[12]=(uint8_t)hy; one[13]=(uint8_t)(hy>>8);
+  w32_put32(one+14,size); w32_put32(one+18,22);
+  w32_copy(one+22,data+off,size); u32_free(data);
+  return cursor_memory(one,22+size,cx,cy,flags);
+}
+/* CUR/ANI files use the same bounded parser as the compositor. Keep the
+ * original file for one transport install; the desktop owns the timeline. */
+HCURSOR u32_cursor_file(const char *path,int cx,int cy,UINT flags) {
+  return (HCURSOR)u32_image_file(path,cx,cy,flags,1);
 }
 /* fx-t31-ui: a CUR/ANI image in memory (owned `data`, freed on failure),
  * shared by files and RT_ANICURSOR resources. */

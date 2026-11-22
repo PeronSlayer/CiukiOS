@@ -94,7 +94,7 @@ class Manifest:
 # fx-rtfm: mirror of at_ui_parse (apps/areatest/model.c), the steps= of a ui check.
 UI_VERBS = ("mkdir", "mkfile", "mktext", "binpolicy", "open", "settle", "close", "keys", "type", "alt", "letter", "dialog",
             "gone", "title", "shot", "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs", "link", "alias",
-            "wait")
+            "wait", "run", "contains", "same")
 UI_KEYS = {"ctrl", "shift", "alt", "enter", "esc", "tab", "space", "backspace", "del", "delete", "ins", "home", "end", "pgup",
            "pgdn", "up", "down", "left", "right", "apps", "win", "f11", "f12", "dot", *(f"f{n}" for n in range(1, 11))}
 UI_WINDOW = {"settle", "close", "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot"}
@@ -140,9 +140,16 @@ def parse_steps(text: str) -> list:
         path, eq, value = operand.partition("=")
         if verb in ("binpolicy", "settle", "close", "gone", "shot") and operand:
             raise ManifestError(f"step {number}: {verb} takes no operand")
-        if verb in ("mkfile", "mktext", "size", "text", "count", "dirs", "mkdir", "exists", "absent", "readonly", "writable",
-                    "link", "alias"):
-            if verb in ("mkfile", "mktext", "size", "text", "count", "dirs"):
+        if verb == "same":   # fx-rtfm round 3: two files byte for byte
+            if not eq:
+                raise ManifestError(f"step {number}: same needs <path>=<path>")
+            for rel in (path, value):
+                if (not UI_REL.match(rel) or rel.startswith("/") or rel.endswith("/") or ".." in rel or "//" in rel
+                        or rel == "."):
+                    raise ManifestError(f"step {number}: bad path {rel}")
+        elif verb in ("mkfile", "mktext", "size", "text", "count", "dirs", "mkdir", "exists", "absent", "readonly", "writable",
+                      "link", "alias", "contains"):
+            if verb in ("mkfile", "mktext", "size", "text", "count", "dirs", "contains"):
                 if not eq and verb != "mkfile":
                     raise ManifestError(f"step {number}: {verb} needs <path>=<value>")
                 if eq and verb in ("mkfile", "size", "count", "dirs") and not value.isdigit():
@@ -151,7 +158,7 @@ def parse_steps(text: str) -> list:
                     raise ManifestError(f"step {number}: bad size")
                 if eq and verb in ("count", "dirs") and int(value) > 100000:
                     raise ManifestError(f"step {number}: bad count")
-                if verb in ("mktext", "text") and (not value or '"' in value):
+                if verb in ("mktext", "text", "contains") and (not value or '"' in value):
                     raise ManifestError(f"step {number}: bad text")
             else:
                 path = operand
@@ -159,12 +166,13 @@ def parse_steps(text: str) -> list:
                 raise ManifestError(f"step {number}: bad path {path}")
             if path == "." and verb not in ("count", "dirs", "link"):
                 raise ManifestError(f"step {number}: {verb} needs a name")
-        elif verb == "open":
+        elif verb in ("open", "run"):   # run (round 3): a program without a window, which must end
             if session:
-                raise ManifestError(f"step {number}: open while a session is open")
+                raise ManifestError(f"step {number}: {verb} while a session is open")
             if not UI_DOMAIN.match(operand.split(" ", 1)[0]):
-                raise ManifestError(f"step {number}: open needs a program name")
-            session = opened = True
+                raise ManifestError(f"step {number}: {verb} needs a program name")
+            session = session or verb == "open"
+            opened = True
         elif verb == "keys":
             chords = operand.split()
             if not chords:
@@ -205,7 +213,7 @@ def parse_steps(text: str) -> list:
     if len(steps) > 48:
         raise ManifestError("more than 48 steps")
     if not opened:
-        raise ManifestError("no open step")
+        raise ManifestError("no open or run step")
     return steps
 
 
