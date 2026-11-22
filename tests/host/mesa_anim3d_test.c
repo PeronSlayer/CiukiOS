@@ -35,6 +35,11 @@ static struct {
     uint64_t uploaded;
     struct render3d_window window; uint32_t plane;
     int desktop_live;
+    /* fx-anim3d round 3: the verifier's plane footprints (host.plane) of the
+     * current frame (their union), calls naming another plane than the front,
+     * and the copies queued (ASYNC) and finished (FINISH) */
+    int32_t foot_x1, foot_y1, foot_x2, foot_y2;
+    unsigned plane_calls, other_planes, queued, finishes, released;
     /* the draws of the current frame */
     unsigned draws;
     struct { uint32_t addr, descr, local, dest, ctrl; float x0, y0, x1, y1, s0, t0, s1, t1; unsigned alpha, n; } draw[64];
@@ -55,6 +60,32 @@ static int texture_use(void *ctx,uint32_t at,uint32_t bytes)
     for (uint32_t page=(at-model.cfg.texture)/4096u;(uint64_t)model.cfg.texture+page*4096ull<(uint64_t)at+bytes;page++)
         assert(page_written(page));
     texture_uses++; return 0;
+}
+/* fx-anim3d round 3: the verifier's host.plane (mesa_drm.h): the desktop's
+ * stream draws into the front plane only, no depth (zBufEn clear), and each
+ * draw's footprint is its quad's bounds (plus a pixel either side) inside the
+ * clip rectangle (savage3d_owner.c mesa_plane_use zeroes those pages at their
+ * first use). */
+static int plane_use(void *ctx,unsigned plane,int32_t x1,int32_t y1,int32_t x2,int32_t y2,int covered)
+{
+    (void)ctx;
+    assert(x1>=0 && y1>=0 && x2<=(int32_t)W && y2<=(int32_t)H && x1<x2 && y1<y2 && !covered);
+    model.plane_calls++;
+    if (plane!=CIUKI_DRM_FRONT) { model.other_planes++; return 0; }
+    if (x1<model.foot_x1) model.foot_x1=x1;
+    if (y1<model.foot_y1) model.foot_y1=y1;
+    if (x2>model.foot_x2) model.foot_x2=x2;
+    if (y2>model.foot_y2) model.foot_y2=y2;
+    return 0;
+}
+static void foot_reset(void) { model.foot_x1=model.foot_y1=INT32_MAX; model.foot_x2=model.foot_y2=INT32_MIN; }
+/* The frame's footprint covers its box and stays within two pixels of it. */
+static void check_foot(int32_t x,int32_t y,int32_t w,int32_t h)
+{
+    if (!(model.foot_x1<=x+1 && model.foot_y1<=y+1 && model.foot_x2>=x+w-1 && model.foot_y2>=y+h-1 &&
+          model.foot_x1>=x-2 && model.foot_y1>=y-2 && model.foot_x2<=x+w+2 && model.foot_y2<=y+h+2)) {
+        printf("footprint %d,%d-%d,%d for the box %d,%d %dx%d\n",model.foot_x1,model.foot_y1,model.foot_x2,model.foot_y2,x,y,w,h); abort();
+    }
 }
 static bool qualified(void *x,uint32_t g) { (void)x; return g==G; }
 static int reserve(void *x) { (void)x; return 0; }
@@ -86,7 +117,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     if (a->kind==CIUKI_DRM_QUERY) { *p=NULL; return 0; }
     /* The desktop client has no AGP heap (savage3d_owner.c mesa_open). */
     assert(!i->agp_texture_bytes && (a->token==CIUKI_DRM_DESKTOP_TOKEN || a->token==77));
-    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,NULL,texture_use};
+    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,NULL,texture_use,plane_use};
     memset(model.written,0,sizeof(model.written));
     model.gpu.drm=mesa_drm_create(&h,&model.cfg); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     free(model.texture); model.texture=calloc(1,model.cfg.texture_bytes); assert(model.texture);
@@ -113,8 +144,16 @@ static int present(void *p,const struct fb_device *fb) { (void)p; (void)fb; asse
 static int present_window(void *p,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w)
 {
     assert(fb->generation==G && w && !w->x && !w->y && w->count<=R3D_WINDOW_BOXES);
+    /* fx-anim3d round 3 (savage3d.c mesa_present_from): the finish completes
+     * what was queued; an asynchronous copy stays queued behind the frame's
+     * draw (one frame in flight: the previous one completed first); a
+     * synchronous one completes and gives the engine back. */
+    if (!w->count) { assert(w->flags==R3D_WINDOW_FINISH); assert(!async_wait(p,async_tail(p))); model.finishes++; model.queued=0; return 0; }
+    assert(w->flags==R3D_WINDOW_ASYNC || w->flags==R3D_WINDOW_RELEASE);
+    model.presents++; model.window=*w; model.plane=plane;
+    if (w->flags==R3D_WINDOW_ASYNC) { assert(!model.queued); model.queued=1; return 1; }
     assert(!async_wait(p,async_tail(p)));   /* the copy runs after the frame's drawing */
-    model.presents++; model.window=*w; model.plane=plane; return 0;
+    model.released++; model.queued=0; return 0;
 }
 static const struct drm_driver driver={.id=1,.open=open_device,.close=close_device,.control=command,.transfer=transfer,
     .present=present,.present_window=present_window};
@@ -131,13 +170,17 @@ static int kernel(uint32_t pid,struct ciuki_w32_render3d_args *a,void *data)
     if (a->kind==CIUKI_DRM_PRESENT_BOXES) {
         const struct ciuki_present_drawable *b=data;
         if (!desktop || a->bytes!=sizeof(*b)) return -EACCES;
+        if (a->format&~CIUKI_DRM_PRESENT_ASYNC) return -EINVAL;
         int e=ciuki_present_drawable_valid(b,W,H); if (e) return e;
         assert(!b->x && !b->y && b->width==W && b->height==H);
-        struct render3d_window w={.count=b->count};
+        /* fx-anim3d round 3 (display_drawable.c): no box is the finish */
+        struct render3d_window w={.count=b->count,
+            .flags=!b->count ? R3D_WINDOW_FINISH : (a->format&CIUKI_DRM_PRESENT_ASYNC) ? R3D_WINDOW_ASYNC : R3D_WINDOW_RELEASE};
         for (unsigned i=0;i<b->count;i++) { w.box[i].x1=b->boxes[i].x1; w.box[i].y1=b->boxes[i].y1; w.box[i].x2=b->boxes[i].x2; w.box[i].y2=b->boxes[i].y2; }
         struct ciuki_w32_render3d_args x=*a; x.bytes=0;
-        e=b->count ? drm_present_window(service,pid,&x,&fb,&w) : 0;
-        if (!e) a->levels=b->count;
+        e=drm_present_window(service,pid,&x,&fb,&w);
+        int queued=e>0; if (queued) e=0;
+        if (!e) { a->levels=b->count; a->format=queued ? CIUKI_DRM_PRESENT_ASYNC : 0; }
         return e;
     }
     bool lease=a->kind==CIUKI_DRM_QUERY ? false : desktop || (pid==GAME_PID && a->token==77);
@@ -231,7 +274,7 @@ static void check_texels(struct grid gr,uint32_t base,unsigned k)
     }
 }
 static void run_path(struct cm_comp *c,struct grid gr,int32_t ix,int32_t iy,unsigned frames,unsigned fade_from,
-                     uint64_t *fill_px,uint64_t *copy_px)
+                     uint64_t *fill_px,uint64_t *copy_px,int async)
 {
     for (unsigned f=1;f<=frames;f++) {
         /* the close path: smoothstep towards a box of 1/8 at the centre */
@@ -240,12 +283,18 @@ static void run_path(struct cm_comp *c,struct grid gr,int32_t ix,int32_t iy,unsi
         if (w<1) w=1;
         if (h<1) h=1;
         unsigned alpha=f<fade_from ? 256u : (unsigned)(256*(1-(double)(f-fade_from+1)/(frames-fade_from+2)));
-        frame_reset();
-        unsigned presents=model.presents, rejected=model.gpu.rejected;
+        frame_reset(); foot_reset();
+        unsigned presents=model.presents, rejected=model.gpu.rejected, finishes=model.finishes;
+        /* fx-anim3d round 3: an asynchronous frame's copy is finished before the
+         * next frame (anim3d.c desk_anim3d_fence at the frame's start). */
+        if (model.queued) { assert(!cm_comp_finish(c) && model.finishes==finishes+1 && !model.queued); }
         assert(!cm_comp_draw(c,x,y,w,h,alpha));
         check_frame(x,y,w,h,alpha,gr);
+        check_foot(x,y,w,h);
         int32_t box[1][4]={{x,y,x+w,y+h}};
-        assert(!cm_comp_present(c,(const int32_t (*)[4])box,1));
+        if (async && f<frames) assert(cm_comp_present_async(c,(const int32_t (*)[4])box,1)==1 && model.queued &&
+                                      model.window.flags==R3D_WINDOW_ASYNC);
+        else assert(!cm_comp_present(c,(const int32_t (*)[4])box,1) && !model.queued && model.window.flags==R3D_WINDOW_RELEASE);
         assert(model.presents==presents+1 && model.plane==CIUKI_DRM_FRONT && model.window.count==1 &&
             model.window.box[0].x1==x && model.window.box[0].y2==y+h && model.gpu.rejected==rejected);
         *fill_px+=(uint64_t)w*(uint64_t)h; *copy_px+=(uint64_t)w*(uint64_t)h;
@@ -291,7 +340,7 @@ int main(void)
      * image above the CPU path's budget), then a fade: blending on. */
     uint64_t fill=0,copy=0;
     unsigned submissions=(unsigned)st.submissions;
-    run_path(c,big,0,0,12,7,&fill,&copy);
+    run_path(c,big,0,0,12,7,&fill,&copy,0);
     cm_comp_get_stats(c,&st);
     assert(!st.fallback_mask && !st.software_spans && !st.error && st.frames==12 && st.presents==12 && st.boxes==12);
     assert(st.submissions-submissions==12u);   /* one command buffer a frame */
@@ -314,6 +363,28 @@ int main(void)
         int32_t box[1][4]={{0,24,(int32_t)img_w,24+(int32_t)img_h}};
         assert(!cm_comp_present(c,(const int32_t (*)[4])box,1) && model.presents==presents+1 && !model.gpu.rejected);
         puts("PASS fx-anim3d round 2 exact last frame: 24 strips at scale one, nearest sampling, one box copy");
+    }
+    /* fx-anim3d round 3 (lead decisions 2026-11-22 11:32 items 1 and 2): the
+     * same close with asynchronous copies (one frame in flight, each finished
+     * at the next frame's start, the last one synchronous before the CPU's
+     * fade), the strips kept for the image at another address (the resident
+     * strips taken over by the motion: no upload), and every draw's plane
+     * footprint the front plane's quad bounds, no depth plane. */
+    {
+        uint32_t *copy=malloc((size_t)img_w*img_h*4u); assert(copy);
+        memcpy(copy,img,(size_t)img_w*img_h*4u);
+        unsigned uploads=model.uploads;
+        assert(cm_comp_retain(c,copy,img_w,img_w,img_h)==24 && cm_comp_retain(c,copy,img_w,img_w,img_h-1)==-22);
+        unsigned finishes=model.finishes, plane_calls=model.plane_calls;
+        uint64_t f2=0,c2=0;
+        run_path(c,big,0,24,12,13,&f2,&c2,1);
+        assert(model.uploads==uploads && model.finishes==finishes+11 && !model.queued && !model.other_planes &&
+               model.plane_calls>plane_calls && !model.gpu.rejected);
+        /* a finish with nothing queued completes at once */
+        assert(!cm_comp_finish(c) && model.finishes==finishes+12);
+        printf("PASS fx-anim3d round 3 async frames: 11 copies queued and finished, the last synchronous, strips retained (no upload), "
+               "%u front-plane footprints, no depth or back plane\n",model.plane_calls-plane_calls);
+        free(copy);
     }
     printf("Mesa anim3d stream: 12 frames, %llu command bytes, %llu vertex bytes, %llu draws; engine fill %llu px, copy %llu px\n",
         (unsigned long long)st.command_bytes,(unsigned long long)st.vertex_bytes,(unsigned long long)st.draws,
@@ -369,7 +440,7 @@ int main(void)
         frame_reset(); assert(!cm_comp_load(c,k));
         check_texels(mid,(model.draw[0].addr&~7u)-model.cfg.texture,k);
     }
-    fill=copy=0; run_path(c,mid,112,84,12,7,&fill,&copy);
+    fill=copy=0; run_path(c,mid,112,84,12,7,&fill,&copy,0);
     /* A refused command buffer (an engine fault): Mesa is not ended, the
      * helper stops talking to the kernel and reports it. */
     model.fail_control=model.controls+1;

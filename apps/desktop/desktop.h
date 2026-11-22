@@ -911,7 +911,12 @@ struct desktop {
                   * ~30 ms of the click"). */
                  uint64_t click_ns, moved_ns;
                  /* the 3D motion's predicted start from the click (anim3d.c, 0: none) */
-                 uint64_t gpu_start_ns; } stats;
+                 uint64_t gpu_start_ns;
+                 /* fx-anim3d round 3: 3D frames whose copy stayed queued (asynchronous),
+                  * the longest finish of one (ns), the resident strips the motion found
+                  * loaded of its total, and the scene behind staged ahead in idle turns
+                  * (pixels of the hold's box, compositor.c prestage). */
+                 uint64_t gpu_async, gpu_wait_ns_max, prestaged_px; unsigned resident_strips, resident_total; } stats;
         /* fx-deskopen (docs/design/window-animations.md section 9): the
          * hold. While it is active the screen keeps, inside box, the pixels
          * it showed when the hold began (under) with the bands over them;
@@ -1819,6 +1824,13 @@ uint64_t desk_sprite_stage_ps(void);   /* fx-anim3d round 2: a sprite hold's fir
  * desk_hold gpu_cover). 1: done. */
 int desk_hold_gpu_cover(struct desktop *, int client, struct desk_box frame);
 void desk_hold_gpu_uncover(struct desktop *);   /* fx-anim3d round 2: the 3D path lost: the commit presents all */
+/* fx-anim3d round 3 (compositor.c prestage): the hold of a close or minimise of
+ * this window takes the scene staged ahead behind it (the pixels taken, 0:
+ * none); the window's own damage (its removal, deactivation, minimise) is no
+ * change of the scene behind it inside its frame (-1 ends the attribution). */
+uint64_t desk_hold_adopt_prestage(struct desktop *, int client) __attribute__((weak));
+uint64_t desk_prestage_px(const struct desktop *, int client, struct desk_box box) __attribute__((weak));
+void desk_damage_owner(struct desktop *, int client) __attribute__((weak));
 /* fx-animfluid round 3: the same for a filtered (upscaled) image. */
 uint64_t desk_sprite_budget_filtered_px(const struct desktop *);
 /* fx-deskmotion2 (kept for the oracles): copy the rows an animation still

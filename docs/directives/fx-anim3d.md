@@ -46,3 +46,27 @@ Round 1 committed on wt/anim3d (fab2e90c5).
 6. Calibration once a session: accepted.
 7. Opening kinds of maximised windows (open, restore, maximise) take the 3D path too, the same motion reversed.
 8. Suites green, report with the trial checks.
+
+## Lead decisions on round 2 (2026-11-22 11:32) — round 3
+
+Round 2 committed (684f9ff84) and merged in wt/beta-img53L.
+1. A maximised window's close starting 205 ms after the click is too late (the owner's complaint is exactly the close):
+   do both — let 3D frames run asynchronously with one frame in flight (as a GL compositor's swap with a fence), and
+   build the scene behind the focused large window ahead of time during idle turns (invalidated by damage), so the
+   close starts within two refreshes; prove it on the T23 model.
+2. Zero the planes lazily too (front, back, depth), page by page on first use as Linux TTM does, for the desktop's client
+   and for games (one rule for every client), so 800x600 windows can take the 3D path when the calibration allows.
+3. A 3D maximise growing the new content from the old frame: accepted.
+4. Write-combined range over the whole 3D heap for every Mesa client (Quake III's uploads too): accepted; record the
+   Quake III texture-upload time before/after in the model.
+5. The desktop growing to ~4.7 MB of code with the static Mesa: accepted for now; report the real size from
+   build_desktop.py.
+6. Suites green, report with the trial checks.
+
+## Integration note (2026-11-22 13:18)
+
+The canonical build refused libdeskui programs with undefined weak symbols (desk_anim3d_owned, _frame, _carried, _rate_ps,
+_reserve_ns): the SDK checker (sdk/tests/check_sdk.py) forbids undefined weak references. The lead replaced the eight
+`extern ... __attribute__((weak))` declarations in apps/desktop/compositor.c by empty weak definitions (integration commit
+after 23ac5d76e); anim3d.c's strong definitions still win in the desktop. Do the same for any new hook you add (never an
+undefined weak reference in code libdeskui programs link), and expect that change when your round merges.

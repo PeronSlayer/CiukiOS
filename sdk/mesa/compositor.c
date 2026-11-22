@@ -318,6 +318,32 @@ int cm_comp_present(struct cm_comp *c, const int32_t (*boxes)[4], unsigned count
     c->presents++; c->boxes+=copied;
     return 0;
 }
+int cm_comp_present_async(struct cm_comp *c, const int32_t (*boxes)[4], unsigned count)
+{
+    if (!c || !count) return -22;
+    if (c->error) return c->error;
+    unsigned copied=0; int queued=0;
+    int e=cm_device_present_boxes_async(c->device,CIUKI_DRM_FRONT,boxes,count,&copied,&queued);
+    if (e) { if (!c->error) c->error=e; return e; }
+    c->presents++; c->boxes+=copied;
+    return queued ? 1 : 0;
+}
+int cm_comp_finish(struct cm_comp *c)
+{
+    if (!c) return -22;
+    if (c->error) return c->error;
+    int e=cm_device_present_boxes(c->device,CIUKI_DRM_FRONT,NULL,0,NULL);
+    if (e && !c->error) c->error=e;
+    return e;
+}
+int cm_comp_retain(struct cm_comp *c, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h)
+{
+    if (!c || !pixels || stride<w) return -22;
+    if (c->error) return c->error;
+    if (!c->strips || w!=c->img_w || h!=c->img_h) return -22;
+    c->pixels=pixels; c->stride=stride;
+    return (int)c->strips;
+}
 void cm_comp_get_stats(const struct cm_comp *c, struct cm_comp_stats *out)
 {
     memset(out,0,sizeof(*out));

@@ -28,6 +28,19 @@ struct mesa_drm_host {
      * pages of that range it has not written yet before the words reach
      * the engine. 0, or an error that refuses the command. */
     int (*use)(void *,uint32_t,uint32_t);
+    /* fx-anim3d round 3 (lead decision 2026-11-22 11:32 item 2), optional:
+     * the command buffer being verified will make the engine touch the
+     * pixels [x1,x2) x [y1,y2) of the client's plane (CIUKI_DRM_FRONT, BACK
+     * or DEPTH): a draw (its vertices' bounds inside the clip rectangle
+     * being emitted, the colour target and, with zBufEn, the depth plane),
+     * a CLEAR or a SWAP (their boxes). covered: every byte of the tiles
+     * wholly inside the box is written by the command itself (a CLEAR with
+     * the full write mask, a SWAP's front destination), so those need no
+     * zeroing. Every client's planes are zeroed lazily, page by page at
+     * their first use (savage3d_owner.c mesa_plane_use, as Linux TTM clears
+     * a buffer object when it is allocated). 0, or an error that refuses
+     * the command. */
+    int (*plane)(void *,unsigned,int32_t,int32_t,int32_t,int32_t,int);
 };
 struct mesa_drm_config {
     uint32_t chipset,width,height,color_bits,depth_bits;

@@ -1663,3 +1663,145 @@ Measurements: `docs/validation/fx-anim3d.md`, round 2.
    from the old frame, not the old window enlarged as the CPU path does: confirm. The change touches
    fx-animfluid's at-end hold (`desk_hold_begin_rows`, `hold_note`, `hold_commit`, `hold_fit`): review with
    that lane.
+
+### 16.9 Round 3 (lead decisions of 2026-11-22 11:32)
+
+The lead asked for a maximised window's close that starts within two refreshes of the click (round 2:
+205 ms), lazily zeroed planes for every client, the write-combined range for every Mesa client with
+Quake III's upload time recorded, and the desktop's real size. Evidence: `docs/validation/fx-anim3d.md`,
+"Round 3".
+
+**Sources (researched 2026-11-22).**
+- Mesa 7.11.2 `savageioctl.c` 457-473 `savageSwapBuffers`: with `sync_frames` off the swap emits an
+  event after the frame and waits for the previous one first ("don't sync, but limit the lag to one
+  frame"): one frame in flight, the model of the asynchronous desktop frames below.
+- Linux v6.1 `savage_state.c` (`third_party/linux-savage-drm`): `savage_dispatch_draw` (971-) emits the
+  clip rectangle of each box (985) before that box's draws, so a draw's pixels lie inside its vertices'
+  bounds and that rectangle; `savage_dispatch_clear` (827-) fills the boxes of the planes its flags name,
+  `savage_dispatch_swap` (908-) copies back to front box by box.
+- Mesa 7.11.2 `savage_3d_reg.h` 450-468 (`savageRegZBufCtrl_s4`: `zBufEn` bit 5) and `savagestate.c`
+  486-547 `savageDDDepthFunc_s4` (Z on for the depth test, for stencil, and while colour writes are off;
+  off otherwise): the depth plane is touched only with `zBufEn`.
+- xf86-video-savage 2.3.9 `savage_driver.h` 253-264 (`TILE_SIZE_BYTE` 2048, `TILEHEIGHT` 16,
+  `TILEWIDTH_16BPP` 64, `TILEWIDTH_32BPP` 32) and `savage_driver.c` 4062-4089 `SavageDoAdjustFrame`
+  (a tiled surface's address of (x, y): `top * lDelta + left * tile_size / TILEWIDTH`): row-major
+  2 KiB tiles, one tile row = 16 scanlines of the pitch.
+- Linux 6.18 `include/drm/ttm/ttm_tt.h` 61-62 and 266-276 (`TTM_TT_FLAG_ZERO_ALLOC`,
+  `ttm_tt_mark_for_clear`: pages cleared when populated, not the pool at open), as in round 2.
+- The trial machine's Quake III texture burst: `docs/validation/fx-gq3.md`, boot 36 (`upload_bytes=12228608`,
+  `transfer_us=352261`).
+
+**Why the close could not start within two refreshes with the two means alone.** The round-2 close
+spent 33 ms opening the device (7 ms) and filling its planes (25.6 ms), 70 ms staging the scene behind
+and 46 ms uploading 24 strips before its first moving frame. Lazy planes (item 2) remove the fill and a
+scene staged ahead (item 1) the 70 ms; asynchronous frames let staging run beside 3D frames; but the
+24 strips are 3 MB of texels that must reach video memory before the first frame that moves the image
+(at least 18.5 ms of write-combined stores on the T23 plus Mesa's tiling: 46 ms in the model). So the
+focused maximised window's strips are also kept resident ahead of time, in the same idle turns and with
+the same invalidation as the scene. That device stays open while the window is focused: decision 1 in
+16.10.
+
+**What changed.**
+- **Lazy planes for every client** (`savage3d_owner.c mesa_open`, `lazy_range`, `mesa_plane_use`;
+  `mesa_drm.c draw_planes`, `ciuki_savage_clear`, `ciuki_savage_swap`, `ciuki_emit_clip_rect`; two
+  `CIUKI_DRM_PORT` hooks in `savage_state.c`). Nothing is filled at OPEN any more, for the desktop's client
+  and for games alike (one rule): every 4 KiB page of the private heap except the guards starts stale. A
+  page is zeroed (a CPU store through the write-combined alias, as round 2's texture pages) before its first
+  use: a verified draw (its vertices' bounds a pixel wider, inside the clip rectangle emitted for its box,
+  into the colour plane DESTCTRL names and, with `zBufEn`, the depth plane), a CLEAR or a SWAP (their boxes;
+  the tiles a full-mask clear or a swap's front destination writes completely are marked clean without
+  zeroing), a presentation (the boxes it copies, the whole plane for a lease), a transfer (the rows it
+  touches), a texture footprint or upload (round 2). The engine never touches a stale page, so no wait.
+  Per-plane stale counters make the per-draw check free once a plane is clean. Records:
+  `[3d] mesa zero bytes=0 ... lazy_texture=1 texture_bytes= lazy_planes=1`, and at close
+  `[3d] mesa texture ... plane_zeroed_bytes=`. A game's first frame (a full clear, then the swap) zeroes
+  nothing; the desktop's front plane is zeroed under each image box the first time (2.9 MB for a
+  maximised window, 21.7 ms of the model's stores), so the desktop uses those pages ahead (below).
+- **Asynchronous 3D frames, one in flight** (`CIUKI_DRM_PRESENT_ASYNC`, abi.h; `display_drawable.c`;
+  `render3d.h R3D_WINDOW_ASYNC/FINISH/RELEASE`; `savage3d.c mesa_present_from`; `sdk/mesa`
+  `cm_comp_present_async`, `cm_comp_finish`; `anim3d.c desk_anim3d_fence`). On the Savage's retained ring
+  (`present_overlap=1`) a desktop frame's copy is queued behind its draw and the call returns; the claim
+  stays parked with them. At the next frame's start (`redraw_frame`, before its first access to the screen)
+  and at every idle turn (`desk_accel_cache_step`) the desktop finishes it (a PRESENT_BOXES with no box:
+  `savage3d_mesa_sync`, the engine back to the 2D owner). Without the retained ring the copy completes in
+  the call as before (the reply says which). A synchronous desktop copy now also gives the engine back
+  (`R3D_WINDOW_RELEASE`): on the retained ring it used to stay parked, refusing the desktop's own CPU
+  presents (`fbdev` `accel_inflight`) until the display worker's 20 ms release. The last 3D frame before
+  the CPU's fade, and an opening motion's exact last frame, are synchronous, so the CPU frame after them
+  never starts by waiting for the engine. With asynchronous frames the image moves as soon as its strips
+  are in: the hold's own gate stages what each frame uncovers first, and the rest of the staging runs after
+  the frame's 3D step while the engine draws (`compositor.c sprite_stage_after`).
+- **The scene behind the focused large window, staged ahead** (`compositor.c prestage_step`,
+  `desk_hold_adopt_prestage`, `desk_prestage_px`). The focused maximised window (`desk_anim3d_candidate`)
+  has its scene behind composed in idle turns (4 ms of composition a turn, the window left out of the
+  scene), as its close's or minimise's hold would stage it. Damage noted inside its box is composed again,
+  except the window's own (`desk_damage_owner`: its paints, its activation restyle, its raise, its removal
+  and its disappearance in `desk_scene_reconcile`, inside its frame or its old outer box). The hold of its
+  close or minimise takes the buffer and the parts still to compose; the parts its own damage adds in the
+  click's turn stay out (the attribution is by slot and window id). Fixed with it (code reading):
+  `stage_region` staged at most 64 rectangles of what a frame uncovers while the frame marked all of it shown
+  (now every rectangle); and `hold_note` re-staged whole rows of the box for any damage, which only a hold
+  with off-screen rows needs (a sprite hold now re-stages the parts).
+- **Resident strips** (`anim3d.c resident_step`, `desk_anim3d_ram_changed`; backend `retain`). In idle
+  turns, once the calibration has measured this machine: the device opens for the focused maximised window
+  (after 100 ms without a change of it), its 24 strips load from the RAM frame (at most 4 ms of work a
+  turn), then its front-plane pages are used through probe draws sized to the turn's budget (the kernel
+  zeroes them then). A composition of the RAM frame over the window (`scene()`, the hold commits) marks the
+  strips under it stale; they load again after the window has been quiet 100 ms. The close or minimise of
+  that window binds the strips to its image (`cm_comp_retain`), loads only the stale ones, and moves with its
+  first frame. Any other motion closes the device first and the compositor learns the cache epoch at once
+  (`desk_accel_rows_back`), so the 2D paths get their off-screen rows. The candidate is a maximised window
+  only: it hides the wallpaper and cannot be dragged, so the 2D cache the 3D heap takes serves nothing it
+  shows (decision 1).
+- **The fade of a 3D close.** The CPU takes the image for the fade (it blends over the scene, which the
+  front plane does not hold) only once the image fits half the CPU image budget (that frame also composes
+  the scene under the image, about 67 ns a pixel against the image path's 40); the fade then runs from that
+  moment to the end (`client.c gpu_fade_from`). Before, the hand-over at the motion's half drew and blended
+  about 300,000 pixels on the CPU in one frame (19.9 ms in the model; round 2 escaped by its frame phase).
+- **Calibration.** The probe's box has its plane pages used first (untimed probes, a slice a turn), so the
+  timed probe measures the fill alone.
+- **Start prediction** (`predicted_start`): no opening when the device is open, the stale strips only for a
+  resident window, the front-plane pages to use, and the staging less the pixels staged ahead (none with
+  asynchronous frames: the hold stages beside them).
+- **Records.** `[desktop] animate` gains `gpu_async=` (frames whose copy stayed queued), `gpu_wait_us_max=`
+  (the longest finish), `resident=` (strips found loaded / the image's) and `prestaged_px=`; the
+  resident device's faults write `[desktop] anim3d resident error= result=`.
+
+**Measurements (T23 model, `DESKACCEL_ONLY=anim3d`, every frame checked against the software scene).**
+
+| motion | round 2 | round 3, asynchronous frames (`present_overlap=1`) | round 3, synchronous (`GPU_ASYNC=0`) |
+| --- | --- | --- | --- |
+| close, maximised | 22 frames, 16,021 us max, `start_us=205441` | 14 frames, 14,396 us max, `start_us=18470`, resident 24/24, 729,088 px staged ahead | 13 frames, 16,021 us max, `start_us=32690` |
+| minimise, maximised | 22 frames, 16,064 us max, `start_us=215309` | 13 frames, 11,259 us max, `start_us=19142`, 716,326 px staged ahead | 16,553 us max, `start_us=32717` |
+
+Two refreshes are 33,333 us. Other rows (maximise, restore, open of a maximised window, 800x600 windows,
+faults, yields, refusals) keep their round-2 results within a refresh; the 800x600 close and minimise
+keep round 4 (`gpu=start`): their 22 strips (42 ms of uploads in the model) and front-plane pages (15 ms)
+alone exceed two refreshes, and they get no resident strips (decision 2). Quake III's texture burst in
+the model: 394 ms with the uncached stores (352 ms measured on the trial machine), 114 ms write-combined
+(101 ms at the T23's measured 6.33 ns a byte).
+
+### 16.10 Decisions for the lead (round 3)
+
+1. **Resident strips.** The two means of the decision (asynchronous frames and the scene staged ahead) do
+   not bring the close within two refreshes on their own: the 24 strips must be in video memory before the
+   first moving frame (16.9). The desktop therefore keeps its DRM client open, with the strips of the
+   focused maximised window, while that window is focused. Costs: the 2D off-screen cache (wallpaper and
+   window caches, page flips) is the 3D heap meanwhile (behind a maximised window it shows nothing; any
+   motion the 3D engine does not carry closes the device first); about 46 ms of uploads and 22 ms of plane
+   zeroing in idle turns after the window has been quiet, and a strip again (1.9 ms) after a change of it;
+   a game's OPEN takes the device as before. This departs from the original item 1's "for the animation
+   only": confirm, or choose one of: no resident strips (the close starts about 120 ms after the click: the model's close without them, 118,697 us), or
+   the device and strips prepared from the press of a caption button (the close acts on its release).
+2. **800x600 windows** keep round 4 on the T23 model (start above two refreshes even with lazy planes).
+   Resident strips for any focused large window would bring them to the 3D path, at the price of the 2D
+   cache while such a window is focused and dragged (its drags use page flips and window caches).
+3. **The desktop's asynchronous frames follow `present_overlap`** (the owner's display3d.cfg switch,
+   default off): without it every desktop copy is synchronous (the close still starts within two
+   refreshes on the model: 32.7 ms). Decide whether the desktop's client should use the retained ring
+   whatever the switch.
+4. **The fade of a 3D close starts later** (when the image fits half the CPU budget) and runs faster.
+5. **Front-plane zeroing for cold motions.** A 3D motion whose device was not resident (an opening motion,
+   a close right after a window appeared) uses its image box's plane pages in its waiting frames first
+   (21.7 ms of the model's stores for a maximised window, beside the strips): accepted as part of the
+   lazy rule, or prefer zeroing the desktop client's front plane with the engine (asynchronous fills).

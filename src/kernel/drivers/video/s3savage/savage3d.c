@@ -3146,7 +3146,8 @@ static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_con
 {
     if(!d || !qualified(d,d->generation) || !fb || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
     if(w && (w->count>R3D_WINDOW_BOXES)) return -EINVAL;
-    if(w && !w->count) return 0;
+    /* fx-anim3d round 3: the desktop's finish (render3d.h R3D_WINDOW_FINISH). */
+    if(w && !w->count) return (w->flags&R3D_WINDOW_FINISH) ? savage3d_mesa_sync(d) : 0;
     struct render3d_resource r={.kind=c->color_bits==16?R3D_COLOR565:R3D_COLOR,.format=c->color_bits==16?R3D_RGB565:R3D_RGBA8888,
         .width=c->width,.height=c->height,.pitch=c->width*4u,.offset=source-4096u,
         .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
@@ -3222,10 +3223,17 @@ static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_con
     d->copies++; d->scanouts++;
     if(w) {
         d->window_copies+=w->count;
+        /* fx-anim3d round 3: the desktop's asynchronous frame (render3d.h
+         * R3D_WINDOW_ASYNC): the copy stays queued behind the frame's draw,
+         * the claim parked; the desktop's finish (or its next presentation,
+         * which waits for this ticket above) completes it. */
+        if(w->flags&R3D_WINDOW_ASYNC) return 1;
         /* A window's boxes may be withdrawn as soon as this returns (the
          * desktop then draws there with the CPU): the copy completes first,
-         * as the render3d windowed swap does (it waits for idle). */
-        e=savage3d_mesa_wait(d,d->present_ticket);
+         * as the render3d windowed swap does (it waits for idle). Round 3:
+         * the desktop's synchronous copy gives the engine back as well, or
+         * its own CPU presents would find the drawing claim parked. */
+        e=(w->flags&R3D_WINDOW_RELEASE) ? savage3d_mesa_sync(d) : savage3d_mesa_wait(d,d->present_ticket);
         if(e) return e;
     }
     return 0;

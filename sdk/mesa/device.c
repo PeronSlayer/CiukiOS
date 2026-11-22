@@ -257,14 +257,24 @@ int cm_device_present_window(struct cm_device *d,unsigned plane,unsigned out[4])
 /* fx-anim3d: the desktop client's plane into screen boxes (the kernel checks
  * the record: inside the screen, pairwise disjoint, the client's size). */
 int cm_device_present_boxes(struct cm_device *d,unsigned plane,const int32_t (*boxes)[4],unsigned count,unsigned *copied) {
+    return cm_device_present_boxes_async(d,plane,boxes,count,copied,NULL);
+}
+/* fx-anim3d round 3: queued (optional) asks for CIUKI_DRM_PRESENT_ASYNC and
+ * says whether the copies stay queued (1) or completed (0); no box is the
+ * finish (abi.h). */
+int cm_device_present_boxes_async(struct cm_device *d,unsigned plane,const int32_t (*boxes)[4],unsigned count,unsigned *copied,
+                                  int *queued) {
     if(copied) *copied=0;
+    if(queued) *queued=0;
     if(!d || (plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) || count>CIUKI_DRAWABLE_BOXES || (count && !boxes)) return -22;
     struct ciuki_present_drawable r={.version=CIUKI_DRAWABLE_VERSION,.size=sizeof(r),
         .width=d->info.width,.height=d->info.height,.count=count};
     for(unsigned i=0;i<count;i++) r.boxes[i]=(struct ciuki_drawable_box){boxes[i][0],boxes[i][1],boxes[i][2],boxes[i][3]};
-    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT_BOXES,.resource=plane,.bytes=sizeof(r)};
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT_BOXES,.resource=plane,.bytes=sizeof(r),
+        .format=queued && count ? CIUKI_DRM_PRESENT_ASYNC : 0};
     int e=exchange(d,&a,&r);
     if(!e && copied) *copied=a.levels;
+    if(!e && queued) *queued=(a.format&CIUKI_DRM_PRESENT_ASYNC)!=0;
     return e;
 }
 int cm_device_present_plane(struct cm_device *d,unsigned plane) {

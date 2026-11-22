@@ -9805,13 +9805,28 @@ named by resource (CIUKI_DRM_FRONT or CIUKI_DRM_BACK) into the screen
 boxes of the ciuki_present_drawable record at address (bytes its size;
 x = y = 0, width/height the client's size, boxes in screen pixels,
 pairwise disjoint), one BCI copy per box (Linux v6.1 savage_dispatch_swap),
-and returns levels = boxes copied once the copies completed. Any other
+and returns levels = boxes copied once the copies completed (round 3: or
+queued, CIUKI_DRM_PRESENT_ASYNC below). Any other
 process's OPEN, or a hardware render3d context, closes the desktop's
 client first: it yields, the game's lease rules are unchanged.
 
 ```c
 #define CIUKI_DRM_PRESENT_BOXES 11u
 #define CIUKI_DRM_DESKTOP_TOKEN 0xDE5C3D01u
+```
+
+fx-anim3d round 3 (section 16.9): PRESENT_BOXES' format. With
+CIUKI_DRM_PRESENT_ASYNC the copies may stay queued behind the frame's draw
+(the Savage's retained ring, display3d.cfg present_overlap=1: one frame in
+flight, the next PRESENT_BOXES waits for this one first, as Mesa 7.11.2
+savageSwapBuffers' lastSwap); the reply's format is CIUKI_DRM_PRESENT_ASYNC
+while they are queued, 0 once they completed. A PRESENT_BOXES with no box
+(count 0) is the finish: everything the client queued completes and the
+engine goes back to the 2D owner, so the desktop's CPU presents may follow.
+Any other format bit is refused (EINVAL).
+
+```c
+#define CIUKI_DRM_PRESENT_ASYNC 1u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u

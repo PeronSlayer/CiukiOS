@@ -199,7 +199,21 @@ struct render3d_window {
     int32_t x, y;
     unsigned count;
     struct { int32_t x1, y1, x2, y2; } box[R3D_WINDOW_BOXES];
+    /* fx-anim3d round 3 (lead decision 2026-11-22 11:32 item 1), the
+     * desktop's own client only (display_drawable.c PRESENT_BOXES):
+     * R3D_WINDOW_ASYNC, on the retained ring (present_overlap) the copies
+     * are queued and present_window returns 1 at once, the claim parked
+     * with them in flight (one frame in flight: the next presentation waits
+     * for this one first, as Mesa savageSwapBuffers' lastSwap);
+     * R3D_WINDOW_FINISH with no box, wait for everything the client queued
+     * and give the engine back (savage3d_mesa_sync); R3D_WINDOW_RELEASE, a
+     * synchronous copy also gives the engine back when it completed (the
+     * desktop draws with the CPU next). 0: the windowed swap of before. */
+    unsigned flags;
 };
+#define R3D_WINDOW_ASYNC 1u
+#define R3D_WINDOW_FINISH 2u
+#define R3D_WINDOW_RELEASE 4u
 struct render3d_backend {
     const struct drm_driver *drm;
     uint32_t features;

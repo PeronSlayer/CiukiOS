@@ -298,3 +298,123 @@ round 4 on this model (16.7, 16.8).
 8. Quake III after a desktop animation: its `[3d] mesa texture wc_bytes=` (its texture loads now go
    write-combined) and its load time against an earlier trial.
 9. Self-test: no `anim_3d_no_image`; the figure `anim_start_us` on the window checks.
+
+## Round 3 (lead decisions of 2026-11-22 11:32; evidence of 2026-11-22)
+
+Design: [window animations 16.9-16.10](../design/window-animations.md#169-round-3-lead-decisions-of-2026-11-22-1132);
+kernel amendment: [mesa-drm-port, round 3](../design/mesa-drm-port.md). Logs: `build/codex/anim3d-logs/r3/`.
+
+### What changed
+
+- Every client's planes and card texture heap are zeroed lazily, page by page at first use (nothing at OPEN).
+- The desktop's 3D frames are asynchronous on the retained ring (`CIUKI_DRM_PRESENT_ASYNC`, one frame in
+  flight, finished at the next frame's start); a synchronous desktop copy gives the engine back.
+- The scene behind the focused maximised window is staged ahead in idle turns and taken over by its close's or
+  minimise's hold; its strips are resident (loaded and their plane pages used in idle turns), so that motion
+  moves with its first frame.
+- The CPU takes a 3D close's image for the fade only once it fits half the CPU image budget.
+- `stage_region` stages every rectangle of what a frame uncovers (it stopped at 64); a hold without off-screen
+  rows re-stages only the damaged parts (not whole rows).
+- `compositor.c` defines every anim3d hook as an empty weak function, as the integration did for the round-1/2
+  hooks: the SDK checker refuses undefined weak symbols. It also calls them without a null check, which
+  gcc's `-Werror=address` refuses for a defined function in test_desktop's host builds.
+
+### Host tests added or changed
+
+- `tests/host/savage3d_owner_test.c` (`test_render3d.RenderTests.test_owner`): variant 83 checks OPEN fills
+  nothing (`bytes=0 ... lazy_planes=1`) and a front-plane read zeroes exactly the pages of the tile row it
+  touches; variant 73 checks a game's OPEN fills nothing either; variant 23's open-failure case now proves no
+  initialization submission is made.
+- `tests/host/mesa_anim3d_test.c` (real Mesa 7.11.2 savage, the pinned verifier, `test_mesa_savage.py`): the
+  kernel routing of PRESENT_BOXES with the finish and the asynchronous flag; a close of 12 frames with 11
+  queued copies each finished before the next frame and the last synchronous; `cm_comp_retain` (no upload);
+  every draw's `host.plane` footprint is the front plane's quad bounds (no depth or back plane).
+- `tests/host/display_drawable_test.c` (`test_presenter_display`): the finish, the asynchronous flag and its
+  reply, refused format bits, synchronous copies flagged to give the engine back.
+- `tests/host/desktop/deskaccel_test.c` (`DESKACCEL_ONLY=anim3d`, `test_deskaccel.test_anim3d`): the 3D model
+  queues copies on an engine clock (`GPU_ASYNC`, default 1), charges the kernel's lazy zeroing of front-plane
+  pages, keeps each strip's texels as uploaded (a stale strip would fail the oracle), mirrors the CPU path's
+  half-image source, and counts 2D requests made while the claim is parked (must be 0). The scenario removes a
+  closed window from the scene as `client.c` does (and brings it back for the next row), waits a second after a
+  maximise (the resident warm-up), requires the maximised close and minimise to start within two refreshes with
+  `resident=24/24` and the scene staged ahead, and adds an unmaximise row (the resident device closes first) and
+  the Quake III texture-burst row.
+
+The anim3d scenario also ran under MemorySanitizer (clang `-fsanitize=memory -fsanitize-memory-track-origins`,
+the test's own sources): no report. That build pre-includes a copy of `apps/desktop/rows.h` whose
+`desk_row_copy` is a C loop instead of `rep movsl`, because MemorySanitizer cannot see writes made by inline
+assembly (with the original header every row it copies is reported as uninitialised; the repository's header
+is unchanged).
+
+### Results on the T23 model (`DESKACCEL_ONLY=anim3d`, every frame checked against the software scene)
+
+| motion | round 2 | round 3 (`present_overlap=1`) | round 3, synchronous (`GPU_ASYNC=0`) |
+| --- | --- | --- | --- |
+| close, maximised | 22 frames, 16,021 us max, start 205,441 us | 14 frames, 65 fps, 14,396 us max, start **18,470 us**, `gpu_async=6`, `resident=24/24`, `prestaged_px=729088` | 13 frames, 16,021 us max, start **32,690 us** |
+| minimise, maximised | 22 frames, 16,064 us max, start 215,309 us | 13 frames, 11,259 us max, start **19,142 us**, `prestaged_px=716326` | 16,553 us max, start **32,717 us** |
+| maximise to maximised | 18 frames, 14,868 us max, start 126,545 us | 20 frames, 14,928 us max, start 116,892 us | (same) |
+| restore / open of the maximised window | 14,880 / 14,868 us max, start 37,289 / 35,329 us | 14,928 / 14,928 us max, start 10,890 / 8,824 us | (same) |
+| unmaximise with the resident device open | - | 9 frames, 13,608 us max, `gpu=off`, the device closed first, no row touched while it was the 3D heap | (same) |
+| close / minimise, 800x600 | round 4 (`gpu=start`) | round 4 (`gpu=start`), 13,799 / 13,357 us max | (same) |
+| close, maximised, the resident client taken meanwhile (the click's finish refused) | - | 3D after a new OPEN, 19 frames, 14,088 us max, `resident=0/0` | (same) |
+| fault / yield in the third / second 3D frame (exceptional) | one frame of 34,649 / 38,164 us | one frame of 41,179 / 33,751 us (the motion starts at once, so the fault meets a larger image, composed and presented by the CPU in that frame) | (same) |
+| resident warm-up after the maximise (idle turns) | - | 1 OPEN, 24 strip loads, plane pages of its 712 rows used (8,000 KiB of front-plane pages zeroed in the run so far: the calibration, the maximise and the warm-up) | (same) |
+
+Two refreshes are 33,333 us. Sensitivity (report runs, exit 1 by design): with uncached uploads
+(`GPU_UPLOAD_UC=1`) the maximised close and minimise still start at 18.5 ms (their strips load in idle turns);
+the restore and open fall back to the CPU paths (`gpu=load`) as in round 2. With a 10 ns fill
+(`GPU_FILL_PS=10000`) every maximised motion keeps round 4 (`gpu=slow`), as in round 2.
+
+Quake III's texture burst (`TABLE t23hw q3-texture-burst`): 12,228,608 bytes in 47 records, measured 352,261 us on
+the trial machine (boot 36, uncached), 394,135 us in the model uncached, 114,467 us write-combined (100,649 us at
+the T23's measured 6.33 ns a byte).
+
+### Verification (round 3, final code; commands from the worktree root, one at a time, `nice -n 19`)
+
+| check | command | exit | result |
+| --- | --- | --- | --- |
+| ABI section | `bash scripts/test/host_kernel_tests.sh --abi` | 0 | 4,822 contract checks, 124 devctl commands distinct |
+| API reference | `python3 scripts/gen_api_reference.py` | 0 | unchanged on the final run |
+| target compile | `ciuki-cc` (lead's flags, `-Wframe-larger-than=4096`) on 10 app/SDK units; `scripts/build_kernel.py` flags on 83 kernel units | 0 | |
+| host gcc on `compositor.c` | `cc ... -Wall -Wextra -Werror -fsyntax-only apps/desktop/compositor.c` (test_desktop's flags) | 0 | the round-1/2 hooks' null checks removed (always true since the integration's weak definitions) |
+| owner test | `python3 -B -m unittest -v tests.host.test_render3d.RenderTests.test_owner` | 0 | variants 1-83 |
+| q3perf3 (completion/transport) | `python3 -B -m unittest -v tests.host.test_q3perf3` | 0 | 6 tests OK |
+| Mesa savage (real Mesa, ASan/UBSan) | `python3 tests/host/test_mesa_savage.py` | 0 | round-3 async frames, lazy planes footprints |
+| WGL through shared Mesa | `python3 tests/host/test_mesa_wgl.py` | 0 | |
+| d3d9 boundary | `clang <build.py's cflags> -fsyntax-only tests/host/win32/d3d9/mesa_boundary.c` | 0 | |
+| presenter/display | `python3 -B -m unittest -v tests.host.test_presenter_display` | 0 | 15 tests OK |
+| self-test model | `python3 -B -m unittest -v tests.host.test_area_selftest` | 0 | 33 tests OK |
+| T23 anim3d gate | `DESKACCEL_ONLY=anim3d deskaccel_test` (test_deskaccel's build); `GPU_ASYNC=0`; MemorySanitizer build | 0 / 0 / 0 | `anim3d missed=0` each; the results table above |
+| sensitivity | the same with `DESKACCEL_REPORT=1` and `GPU_UPLOAD_UC=1` / `GPU_FILL_PS=10000` | 1 / 1 (by design) | as described under the results table |
+| desktop build | `python3 apps/desktop/build_desktop.py` | 0 | every program built and inspected; desktop text 7,042,798 bytes (static Mesa) |
+| desktop suite | `python3 -B -m unittest -v tests.host.desktop.test_desktop` | 0 | 44 tests OK, none skipped |
+| deskaccel suite | `python3 -B -m unittest -v tests.host.desktop.test_deskaccel` | 0 | 5 tests OK |
+| window model | `python3 -B -m unittest -v tests.host.desktop.test_window_model` | 0 | 3 tests OK (742 s): every row of the window-manager model identical to a full redraw |
+| render3d suite | `python3 -B -m unittest -v tests.host.test_render3d` | 0 | 39 tests OK (5,178 s), the owner variants 1-83 and the Quake III / T23 replays included |
+
+### Checks for the trial machine (round 3, the lead's)
+
+1. Every Mesa OPEN, the desktop's and Quake III's: `[3d] mesa zero bytes=0 us=0 lazy_texture=1 texture_bytes=...
+   lazy_planes=1`. At Quake III's close, `[3d] mesa texture ... plane_zeroed_bytes=` (small: its full clears and
+   swaps write whole tiles) and its first frames' times against boot 36 (`docs/validation/fx-gq3.md`).
+2. Quake III's first match frame: `transfer_us=` of the texture burst (boot 36: 352,261 us for 12,228,608 bytes,
+   uncached; the model's write-combined 101-114 ms) and `[3d] mesa texture wc_bytes=` above 0 with
+   `uc_bytes=0`.
+3. With `display3d.cfg present_overlap=1`, a maximised close and minimise a few seconds after the window got the
+   focus: `path=3d gpu=on image=1 resident=24/24 prestaged_px=` near the box (model 729,088 / 716,326),
+   `start_us` under 33,400 (model 18,470 / 19,142), `frame_max_us` under 16,700, `gpu_async=` at least 3,
+   `gpu_wait_us_max` (model up to 10.5 ms in the first frames). With `present_overlap=0`: `gpu_async=0` and
+   `start_us` still under 33,400 (model 32,690 / 32,717).
+4. A maximised window focused for a few seconds: one `[3d] mesa open` of the desktop's client (the resident
+   strips), `[3d] mesa zero ... lazy_planes=1`, no `[desktop] anim3d resident error=`. Typing in it, a menu
+   over it, a small window dragged across it: no visible stall, the pointer smooth (the 2D off-screen cache is
+   the 3D heap meanwhile: report any frame-time change of those).
+5. Quake III started with a maximised window focused: `[3d] desktop yield`, Quake III runs. After it exits and
+   the maximised window has the focus again, the resident client opens again; its close then says
+   `resident=24/24` (or, if the click's finish was refused, `resident=0/0` with `path=3d`).
+6. An unmaximise of the focused maximised window: the desktop's client closes first (`[3d] mesa close`) and the
+   2D path's frames stay within a refresh (model 13,608 us).
+7. A maximised close's fade starts later (once the image fits half the CPU budget) and runs faster: say whether
+   it reads well.
+8. An 800x600 close and minimise: round 4 (`gpu=start`, `path=blit image=1`), as in round 2.
+9. Self-test: no `anim_3d_no_image`; `anim_start_us` of the maximised close under 33,400.

@@ -240,3 +240,41 @@ Lead decisions of 2026-11-22 08:33 (directive `docs/directives/fx-anim3d.md`, it
 - **The desktop's client** makes no shadow status page attempt (fx-q3cpu round 6's durable marker), as it
   makes no AGP attempt; and its `CONTROL`/`CONTROL_REF`, which run in the calling thread since fx-q3cpu
   round 4, are authorised by `display_desktop_drm_control` there as on the display worker.
+
+## fx-anim3d round 3 amendment (2026-11-22): lazily zeroed planes for every client, the desktop's asynchronous copies
+
+Lead decisions of 2026-11-22 11:32 (directive `docs/directives/fx-anim3d.md`, items 1, 2 and 4); design in
+[window animations, 16.9](window-animations.md#169-round-3-lead-decisions-of-2026-11-22-1132).
+
+- **One zeroing rule for every client.** Nothing is filled at OPEN any more (`savage3d_owner.c mesa_open`:
+  `[3d] mesa zero bytes=0 ... lazy_texture=1 ... lazy_planes=1`): every 4 KiB page of the private heap but the
+  guard pages starts stale and is zeroed before its first use, as Linux TTM clears a buffer object when its
+  pages are populated (`ttm_tt.h` 61-62, 266-276; round 2). The first uses the kernel sees:
+  - a verified draw: `mesa_drm.c draw_planes`, called from `ciuki_savage_draw` where upstream dispatches the
+    draw, takes its vertices' bounds a pixel wider inside the clip rectangle upstream emitted for this box
+    (`savage_dispatch_draw` emits one per box before its draws: Linux v6.1 `savage_state.c` 985; the port
+    wraps `emit_clip_rect`), and names the colour plane DESTCTRL selects (front or back: `targets_valid`)
+    and, when `zBufEn` (Mesa `savage_3d_reg.h` `savageRegZBufCtrl_s4` bit 5) is set, the depth plane;
+  - SAVAGE_CMD_CLEAR and SAVAGE_CMD_SWAP: two `CIUKI_DRM_PORT` hooks in `savage_state.c`
+    (`ciuki_savage_clear`, `ciuki_savage_swap`) name their boxes; a full-mask clear and a swap's front
+    destination write their wholly covered tiles completely (no zeroing of those);
+  - a presentation (the boxes copied, the whole plane for a lease), a plane transfer (the rows it touches),
+    the frame record's centre-pixel reads, a texture footprint or upload (round 2).
+  The new optional `mesa_drm_host.plane(ctx, plane, x1, y1, x2, y2, covered)` carries the boxes;
+  `savage3d_owner.c mesa_plane_use` turns a box into byte runs of the tiled plane (row-major 2 KiB tiles of
+  32x16 or 64x16 pixels: xf86-video-savage 2.3.9 `savage_driver.h` 253-264, `savage_driver.c` 4062-4089) and
+  `lazy_range` zeroes the stale pages of each run (CPU stores through the write-combined alias; the engine
+  never touches a stale page). Per-region stale counters return at once for a clean plane. At close,
+  `[3d] mesa texture ... plane_zeroed_bytes=`.
+- **The desktop's asynchronous copies.** `CIUKI_DRM_PRESENT_ASYNC` (abi.h) on PRESENT_BOXES: on the retained
+  ring (`present_overlap=1`) `mesa_present_from` queues the copy and returns 1 (`R3D_WINDOW_ASYNC`), the claim
+  parked with it; the next presentation waits for its ticket first (one frame in flight, Mesa 7.11.2
+  `savageioctl.c` 457-473). A PRESENT_BOXES with no box is the finish (`R3D_WINDOW_FINISH`:
+  `savage3d_mesa_sync`). A synchronous desktop copy now gives the engine back as well (`R3D_WINDOW_RELEASE`):
+  parked, the claim refused the desktop's own presents (`fbdev_accel_request`: `accel_inflight`) until the
+  display worker released it. A windowed swap of another process keeps its old behaviour (it waits for its
+  copy and stays parked).
+- **Write-combined range for every Mesa client** (lead decision 4: accepted). Quake III's card-heap uploads
+  take it too; the T23 model prices its first match frame's 12,228,608-byte burst at 394 ms uncached (352 ms
+  measured on the trial machine, `docs/validation/fx-gq3.md`) and 114 ms write-combined (101 ms at the
+  T23's measured 6.33 ns a byte).

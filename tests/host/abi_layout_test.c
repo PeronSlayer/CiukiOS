@@ -1990,6 +1990,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DRM_CONTROL_REF", CIUKI_DRM_CONTROL_REF, 10u},
     {"constant.CIUKI_DRM_PRESENT_BOXES", CIUKI_DRM_PRESENT_BOXES, 11u},
     {"constant.CIUKI_DRM_DESKTOP_TOKEN", CIUKI_DRM_DESKTOP_TOKEN, 0xDE5C3D01u},
+    {"constant.CIUKI_DRM_PRESENT_ASYNC", CIUKI_DRM_PRESENT_ASYNC, 1u},
     {"constant.CIUKI_DRM_TEXTURE", CIUKI_DRM_TEXTURE, 1u},
     {"constant.CIUKI_DRM_FRONT", CIUKI_DRM_FRONT, 2u},
     {"constant.CIUKI_DRM_BACK", CIUKI_DRM_BACK, 3u},

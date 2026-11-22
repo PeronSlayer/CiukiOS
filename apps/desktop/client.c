@@ -485,7 +485,14 @@ void desk_drop_client(struct desktop *d, int i)
     if (c->window && !popup) desk_animate_close(d,i);
     if (popup && d->routed_popup==id) d->routed_popup=0;
     if (c->window) desk_tip_out(d,i);   /* fx-followups1: a tooltip fades out */
-    if (c->window) desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
+    /* fx-anim3d round 3: the window's removal changes nothing of the scene
+     * behind it inside its frame (the hold that took the scene staged ahead
+     * composes only the rest again: compositor.c desk_damage_owner). */
+    if (c->window) {
+        if (desk_damage_owner) desk_damage_owner(d,i);
+        desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
+        if (desk_damage_owner) desk_damage_owner(d,-1);
+    }
     /* f2-95: a closing program (an installer) may have added shortcuts.
      * fx-w32first: the program's last window, not each of its dialogs: the
      * shortcut walk (desktop.c links_scan_once) holds the drive and 20-30 %
@@ -1337,6 +1344,22 @@ static struct desk_box animation_lerp(struct desk_box a, struct desk_box b, int6
         (int)(a.w+(b.w-a.w)*e/4096),(int)(a.h+(b.h-a.h)*e/4096)};
 }
 static int animation_closing(int kind) { return kind==DESK_ANIM_CLOSE || kind==DESK_ANIM_MINIMISE; }
+/* fx-anim3d round 3: where a close's fade starts (4096ths of its time): the
+ * usual half (DESK_SPRITE_FADE_OUT), or, when the 3D engine carries it, the
+ * first moment its image fits half the CPU image budget (animation_at). */
+static int64_t gpu_fade_from(const struct desktop *d)
+{
+    int64_t from=DESK_SPRITE_FADE_OUT;
+    if (!desk_anim3d_budget_px || desk_anim3d_budget_px(d)!=UINT64_MAX || d->animation.sprite.slide) return from;
+    uint64_t limit=desk_sprite_budget_px(d)/2u;
+    int64_t lo=d->animation.e_lo, hi=d->animation.e_hi, a=from, b=4096;
+    for (int k=0;k<13 && a<b;k++) {
+        int64_t mid=(a+b)/2;
+        struct desk_box m=animation_lerp(d->animation.from,d->animation.to,lo+(hi-lo)*desk_animation_ease(mid)/4096);
+        if ((uint64_t)m.w*(uint64_t)m.h>limit) a=mid+1; else b=mid;
+    }
+    return a<4000 ? a : 4000;
+}
 /* The image's place and opacity `age` into the motion. */
 static void animation_at(const struct desktop *d, uint64_t age, struct desk_box *box, int *alpha)
 {
@@ -1369,7 +1392,16 @@ static void animation_at(const struct desktop *d, uint64_t age, struct desk_box 
     }
     *box=animation_lerp(d->animation.from,d->animation.to,at);
     if (animation_closing(d->animation.kind)) {
-        if (t>DESK_SPRITE_FADE_OUT) a=256-(int)(desk_animation_ease((t-DESK_SPRITE_FADE_OUT)*4096/(4096-DESK_SPRITE_FADE_OUT))*256/4096);
+        /* fx-anim3d round 3: a close the 3D engine carries hands its image to
+         * the CPU's fade (it blends over the scene, which the engine's front
+         * plane does not hold) only once the image fits half the CPU image
+         * budget (that frame also composes the scene under the image, which
+         * RAM did not hold while the engine drew it: about 67 ns a pixel on
+         * the T23 model against the image path's 40): at the fade's usual start
+         * a maximised window's image is near 300,000 pixels, a 20 ms CPU frame.
+         * The fade then runs from that moment to the end. */
+        int64_t from=gpu_fade_from(d);
+        if (t>from) a=256-(int)(desk_animation_ease((t-from)*4096/(4096-from))*256/4096);
     } else if (gpu_open) {
         if ((d->animation.kind==DESK_ANIM_OPEN || (d->animation.kind==DESK_ANIM_RESTORE && d->animation.from_button)) &&
             t<4096-DESK_SPRITE_FADE_OUT)
@@ -1501,6 +1533,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     if (index<0 || index>=DESK_CLIENTS || !d->clients[index].window) return 0;
     if (stale && need_hold) return 0;
     int held=0, gpu=0;
+    uint64_t prestaged=0;
     if (hold.w>0 && hold.h>0 && !stale) {
         /* What the commit of an at-end hold presents: the window for a restore
          * out of the taskbar button (its hold covers the path, partial commit),
@@ -1518,6 +1551,9 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
             gpu=desk_anim3d_prepare(d,hold,at_end ? d->clients[index].frame : image.w>0 ? image : d->clients[index].frame,kind,index);
         held=at_end ? desk_hold_begin_rows(d,hold,commit) : desk_hold_begin_sprite(d,hold);
         if (!held && desk_anim3d_end) desk_anim3d_end(d);
+        /* fx-anim3d round 3: a close or minimise the 3D engine carries takes
+         * the scene staged ahead behind its window (compositor.c prestage). */
+        if (held && !at_end && gpu && desk_hold_adopt_prestage) prestaged=desk_hold_adopt_prestage(d,index);
     }
     if (!held && need_hold) return 0;
     /* The image: from the screen (what it shows now) or the window drawn alone. */
@@ -1566,6 +1602,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
     d->animation.stats.click_ns=click;
+    d->animation.stats.prestaged_px=prestaged;   /* fx-anim3d round 3 */
     d->animation.stats.held=d->animation.hold.active; d->animation.stats.duration_ns=d->animation.duration;
     d->animation.stats.ring_rows=(unsigned)desk_hold_ring(d);   /* fx-animfluid round 4 */
     if (desk_anim3d_start) desk_anim3d_start(d);   /* fx-anim3d: binds the image, records the 3D path's state */
@@ -3592,7 +3629,12 @@ void desk_minimize(struct desktop *d, int i)
             desk_focus(d,next);
         }
     }
+    /* fx-anim3d round 3: a minimised window's own damage changes nothing of
+     * the scene behind it inside its frame (compositor.c desk_damage_owner:
+     * the scene staged ahead behind it stays valid there). */
+    if (c->minimized && desk_damage_owner) desk_damage_owner(d,i);
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+    if (desk_damage_owner) desk_damage_owner(d,-1);
     desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
     if (c->version==DESK_V3_VERSION) v3_configure(d,i);
     else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);

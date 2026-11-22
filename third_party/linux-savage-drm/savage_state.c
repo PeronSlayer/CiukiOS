@@ -847,6 +847,15 @@ static int savage_dispatch_clear(drm_savage_private_t * dev_priv,
 	if (nbufs == 0)
 		return 0;
 
+#ifdef CIUKI_DRM_PORT
+	/* CiukiOS (fx-anim3d round 3): the planes' pages these boxes touch are
+	 * zeroed at their first use (lazily zeroed planes); the tiles a
+	 * full-mask clear writes completely need no zeroing. */
+	if (ciuki_savage_clear(dev_priv, flags, data->clear1.mask, nbox,
+			       boxes) != 0)
+		return -EINVAL;
+#endif
+
 	if (data->clear1.mask != 0xffffffff) {
 		/* set mask */
 		BEGIN_DMA(2);
@@ -905,6 +914,13 @@ static int savage_dispatch_swap(drm_savage_private_t * dev_priv,
 
 	if (nbox == 0)
 		return 0;
+
+#ifdef CIUKI_DRM_PORT
+	/* CiukiOS (fx-anim3d round 3): the back plane's boxes are read and the
+	 * front plane's written completely (lazily zeroed planes). */
+	if (ciuki_savage_swap(dev_priv, nbox, boxes) != 0)
+		return -EINVAL;
+#endif
 
 #ifdef CIUKI_DRM_PORT
 	/* CiukiOS change (fx-q3swap, T23 86da3c02 black screen): the private

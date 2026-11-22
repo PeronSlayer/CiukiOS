@@ -25,6 +25,13 @@ struct cm_device *cm_device_open_lazy(cm_exchange,void *,const struct ciuki_w32_
  * (CIUKI_DRM_FRONT/BACK) into `count` screen boxes (x1,y1,x2,y2), pairwise
  * disjoint; *copied (optional) the boxes the kernel copied. */
 int cm_device_present_boxes(struct cm_device *,unsigned plane,const int32_t (*boxes)[4],unsigned count,unsigned *copied);
+/* fx-anim3d round 3: the same with CIUKI_DRM_PRESENT_ASYNC (queued non-NULL):
+ * *queued is 1 while the copies stay queued behind the frame's draw (the
+ * retained ring: one frame in flight), 0 once they completed. count 0 is
+ * the finish: everything queued completes and the engine goes back to the
+ * 2D owner before the desktop's CPU presents (abi.h). */
+int cm_device_present_boxes_async(struct cm_device *,unsigned plane,const int32_t (*boxes)[4],unsigned count,unsigned *copied,
+                                  int *queued);
 const struct ciuki_drm_info *cm_device_info(const struct cm_device *);
 void cm_device_close(struct cm_device *);
 struct cm_context *cm_device_context(struct cm_device *,struct cm_context *,int,unsigned,unsigned);
