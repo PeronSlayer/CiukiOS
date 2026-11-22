@@ -3040,6 +3040,30 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
         e=checked_mmio(d,0x48c40,(bpp==2?0x80000000u:0xc0000000u)|(tiles<<20)|(offset>>6));
     }
     unsigned char *ram=data;
+    /* fx-anim3d round 2 (lead decision 2026-11-22 item 1): a texture upload
+     * is one CPU copy through the owner's write-combined alias of the heap,
+     * as Linux v6.1 savage_driver_firstopen maps the frame buffer
+     * (_DRM_WRITE_COMBINING) and Mesa's savageUploadTexLevel then stores
+     * through that map; the engine is idle (savage3d_mesa_sync above) and
+     * the alias is drained before the next command can read it. 64 KiB
+     * windows with the same yields as the word stores below; without an
+     * alias (no MTRR range over the heap) the uncached word stores. */
+    if(texture && write && d->write_block) {
+        unsigned done=0;
+        while(!e && done<bytes) {
+            uint32_t n=bytes-done>65536u ? 65536u : bytes-done;
+            e=d->write_block(d->memory.ctx,offset+first+done,ram+done,n);
+            if(e==-EOPNOTSUPP && !done) break;
+            if(!e) done+=n;
+            if(!e && done<bytes && d->job_yield) d->job_yield(d->memory.ctx);
+        }
+        if(e!=-EOPNOTSUPP || done) {
+            if(!e) d->texture_wc_bytes+=bytes;
+            leave(d); return e;
+        }
+        e=0;
+    }
+    if(texture && write) d->texture_uc_bytes+=bytes;
     for(unsigned i=0;!e && i<bytes;i+=step) {
         uint32_t pos=first+i;
         uint32_t address=texture ? offset+pos : (pos/(c->width*bpp))*(bpp==2?4096u:8192u)+pos%(c->width*bpp);

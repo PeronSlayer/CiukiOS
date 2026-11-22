@@ -214,6 +214,24 @@ prints a cap of 0 as 1000, so `image=0` is what marks such a change), `ring_px_m
 uncovered by engine copies, `window-animations.md` section 14). `image=0` is judged as `cap=0`;
 `image=0` with `ring_rows` above 0 fails `anim_ring_no_image` (the large window was not carried);
 figure `anim_ring_px` (the largest engine-copied part of a box in one frame).
+fx-anim3d: the record also says `path=` (3d, blit, cpu), `tex_upload_us=`, `gpu_frames=`,
+`gpu_us_max=`, `gpu_px_max=`, `gpu=` (the 3D path's state, `window-animations.md` section 16.4) and
+`gpu_rate_ps=` (the measured 3D rate the choice was made with).
+A record the 3D engine carried has `image=1` and is judged as every window animation: the fps, frame
+time and frame-count thresholds apply to maximised windows too. `image=0` with `gpu=` slow, memory,
+late, fault, disabled, unavailable or uncalibrated fails `anim_3d_no_image` (a large close or minimise
+the 3D path should have carried drew no image; uncalibrated: it came before the session's calibration
+measured the 3D rate); `gpu=` refused, busy, lease, yield, cursor and off are the
+adapter's or the session's state and are judged as `image=0` before. Figures `anim_gpu` (records
+the 3D engine carried) and `anim_gpu_us` (their longest 3D frame). Report lines may be 768 bytes
+(`AT_LINE_MAX`; the animate record passed 450).
+fx-anim3d round 2: the record adds `start_us=` (from the click to the end of the first frame that showed
+the window image moved) and `gpu_start_us=` (the 3D motion's predicted start); figure `anim_start_us` (the
+longest `start_us` of the records with `image=1`, report only: the lead's target for a maximised window is
+about 30 ms). `gpu=start` (a window round 4 moved with its own image sooner than the 3D path would have
+started, `window-animations.md` 16.7) is no failure: its record carries round 4's image. `gpu=load`
+(this machine's strips would not be in within 300 ms: no write-combined alias) is one of the
+`anim_3d_no_image` reasons when the record has no image.
 
 ## 6. Limits and decisions recorded
 

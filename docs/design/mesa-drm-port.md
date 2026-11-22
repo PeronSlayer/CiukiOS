@@ -174,3 +174,69 @@ copy per clip box), waiting for that copy before it returns. The lease
 presentations (`PRESENT`, `PRESENT_PLANE`) stay lease-only. The Mesa
 `__DRIdrawable` is unchanged (x = y = 0, one full clip rectangle): the
 buffers are drawable-sized and the kernel owns the screen position.
+
+## fx-anim3d amendment: the desktop's own animation client
+
+A third authority beside the present lease and the window region
+([window animations, section 16](window-animations.md#16-large-closes-and-minimises-through-the-3d-engine-fx-anim3d-2026-11-22)):
+the supervisor desktop holding a presentable display grant of this
+framebuffer generation, with `CIUKI_DRM_DESKTOP_TOKEN`
+(`core/display_drawable.c display_desktop_drm_live`), as an X server owns
+the DRI1 front buffer. Its requests go through
+`display_desktop_drm_control`: OPEN takes the screen's size; lease and
+window presentations and READ are refused; `CIUKI_DRM_PRESENT_BOXES`
+(kind 11 since round 2; kind 10 is fx-q3cpu's CONTROL_REF) copies the named intact plane into screen boxes of a
+`ciuki_present_drawable` record (x = y = 0, the client's size, boxes inside
+the screen and pairwise disjoint) through the family's `present_window`, under
+the drawable lock, and returns once the copies completed. Family obligations
+(Savage, `savage3d_owner.c mesa_open`): no AGP heap for this client, and (round
+1 only) no zero-fill of its heap (no READ, and it presents only boxes it drew whole
+in the same frame); round 2 zero-fills it as every client's, see the round-2
+amendment below. Shared rules (`drm.c`): QUERY with the desktop token answers
+EBUSY beside any client or hardware render3d context; any other process's OPEN,
+and a hardware render3d context (`render3d.c`), closes the desktop's client
+first (`drm_yield_desktop`, record `[3d] desktop yield`); a refused close keeps
+it and the other request gets EBUSY. The native personality's RAM images of
+this client are mapped lazily (`device.c cm_device_open_lazy`: no backing for
+the 31 MiB span aperture until a span access, none for the card heap below its
+texture heap). The desktop's static Mesa registers the Savage adapter alone
+(`apps/desktop/anim3d_mesa.c`); its GL calls are `sdk/mesa/compositor.c`,
+replayed through the real driver and verifier by `tests/host/mesa_anim3d_test.c`.
+Besides the motions the desktop opens this client once a session for its
+calibration (`cm_comp_probe`: one strip drawn at scale one over a window's box
+into the private front plane, then glFinish, i.e. Mesa's `WAIT_IDLE_EMPTY`
+through the verifier's BCI event emit and wait; nothing is presented), so the
+3D path is chosen with the machine's measured fill rate.
+
+## fx-anim3d round 2 amendment (2026-11-22): write-combined texture uploads, lazy texture-heap zeroing
+
+Lead decisions of 2026-11-22 08:33 (directive `docs/directives/fx-anim3d.md`, items 1 and 4); design in
+[window animations, 16.7](window-animations.md#167-round-2-lead-decisions-of-2026-11-22-0833).
+
+- **Write-combined uploads (every Savage client).** Linux v6.1 `savage_bci.c` 586-656
+  `savage_driver_firstopen` maps the frame buffer and the tiled aperture `_DRM_FRAME_BUFFER,
+  _DRM_WRITE_COMBINING` (647-648, 652-654), and Mesa 7.11.2 stores texels through that map
+  (`savage_xmesa.c` 234-235, `savagetex.c` 267/290). CiukiOS keeps the client away from video memory:
+  `savage3d_owner.c heap_wc_map` extends the framebuffer's MTRR range over the heap when a client reserves it
+  and maps a kernel-only write-combined alias (`docs/design/framebuffer-write-combining.md`, round-2
+  amendment); `savage3d_mesa_transfer` copies a card-texture upload through it in 64 KiB windows with the
+  engine idle and drains before the next command (`savage3d_device.write_block`). Without the alias the
+  uncached word stores remain. A new record at close, `[3d] mesa texture wc_bytes= uc_bytes= lazy_zeroed_bytes= lazy=`, counts both.
+- **Zeroing.** Every client's planes (front, back, depth, guards) are filled at OPEN. A game client's card
+  texture heap is filled there too; the desktop's animation client's is zeroed at first use, page by page,
+  as Linux TTM clears memory at allocation, not the pool at open: Linux 6.18 `include/drm/ttm/ttm_tt.h`
+  61-62 ("TTM_TT_FLAG_ZERO_ALLOC: Set if the pages will be zeroed on allocation") and 266-276
+  (`ttm_tt_mark_for_clear`: "the next time the page vector is populated, the pages will be cleared"),
+  `include/uapi/drm/amdgpu_drm.h` 134-135 (`AMDGPU_GEM_CREATE_VRAM_CLEARED`: "the memory should be in VRAM
+  and cleared"); read from the headers installed on the build host (`/usr/src/linux-cachyos-lts`, 6.18.55),
+  the v6.1 sources could not be fetched. The kernel learns a page's first use when the client uploads into
+  it (the rest of each stale page the upload does not cover is zeroed first), reads it (zeroed first), or a
+  verified command buffer samples it: `mesa_drm.c texture_valid` computes every enabled unit's whole
+  footprint and calls the new optional `mesa_drm_host.use`, and `savage3d_owner.c lazy_use` zeroes the stale
+  pages there (CPU, through the write-combined alias when present) before the words reach the engine; the
+  engine never touches a stale page. Paletted formats are refused by the verifier, so the palette address
+  is never fetched. Records `[3d] mesa zero bytes= us= lazy_texture= texture_bytes=` (each OPEN) and
+  `lazy_zeroed_bytes=` in `[3d] mesa texture` (at close).
+- **The desktop's client** makes no shadow status page attempt (fx-q3cpu round 6's durable marker), as it
+  makes no AGP attempt; and its `CONTROL`/`CONTROL_REF`, which run in the calling thread since fx-q3cpu
+  round 4, are authorised by `display_desktop_drm_control` there as on the display worker.

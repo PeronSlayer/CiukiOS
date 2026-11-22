@@ -9799,6 +9799,25 @@ get the same copy back (the family's reply bytes at the record's head).
 
 ```c
 #define CIUKI_DRM_CONTROL_REF 10u
+```
+
+fx-anim3d: the desktop's own animation client (docs/design/window-
+animations.md section 16). Its token is CIUKI_DRM_DESKTOP_TOKEN: live
+while the caller is the supervisor desktop holding a presentable display
+grant (no lease, DOS full screen or session hand-off) of this framebuffer
+generation, as the X server owns the DRI1 front buffer. OPEN takes the
+screen's size and gets no AGP heap. PRESENT_BOXES copies the intact plane
+named by resource (CIUKI_DRM_FRONT or CIUKI_DRM_BACK) into the screen
+boxes of the ciuki_present_drawable record at address (bytes its size;
+x = y = 0, width/height the client's size, boxes in screen pixels,
+pairwise disjoint), one BCI copy per box (Linux v6.1 savage_dispatch_swap),
+and returns levels = boxes copied once the copies completed. Any other
+process's OPEN, or a hardware render3d context, closes the desktop's
+client first: it yields, the game's lease rules are unchanged.
+
+```c
+#define CIUKI_DRM_PRESENT_BOXES 11u
+#define CIUKI_DRM_DESKTOP_TOKEN 0xDE5C3D01u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u

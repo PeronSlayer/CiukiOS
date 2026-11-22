@@ -38,7 +38,7 @@ static unsigned shadow_screens3; /* fx-q3cpu round 5 */
 static unsigned shadow_attempts3,shadow_fallbacks3;
 static char shadow_screen3[256],shadow_fallback3[256];
 static char display3d_agp3[160],display3d_shadow3[160];   /* fx-q3cpu round 7 */
-static bool mesa_variant3(void) { return variant3>=73 && variant3<=82; }
+static bool mesa_variant3(void) { return variant3>=73 && variant3<=83; }
 /* fx-q3cpu round 7: 82 is 80 (both attempts left by one freeze) with a
  * DISPLAY3D change made earlier in the boot (present_overlap=1, shadow=1). */
 static bool both3(void) { return variant3==80 || variant3==82; }
@@ -53,6 +53,7 @@ static char plane_record76[256];
 static unsigned plane_records76;
 /* fx-savage16 (variant 73): the last [3d] mesa open record. */
 static char mesa_open73[256];
+static char mesa_zero83[160];   /* fx-anim3d round 2: the last [3d] mesa zero record */
 static unsigned mesa_fill_count3,mesa_fail_fill3;
 static unsigned mesa_entries3;
 static unsigned take_busy3;
@@ -106,6 +107,25 @@ int owner_enumeration_exchange(struct ciuki_w32_render3d_args *a,void *payload)
 }
 static uint32_t heap_first3=0x300000;
 static struct savage3d_device *observed3;
+/* fx-anim3d round 2 (83): the desktop's animation client. The owner's
+ * write-combined alias of the claimed heap (mtrr_framebuffer_extend and
+ * vmm_alias_write_combined, core/mtrr.c and core/vmm.c in the kernel) is
+ * the same host memory as the uncached `linear` window here, so what goes
+ * through it is visible there. wc3 grants the MTRR range (1024x768x32);
+ * without it (640x480x32, 400x300x32) the uncached word stores remain. */
+static bool wc3;
+static unsigned wc_maps3, wc_extends3;
+static uint8_t *heap_host3;
+bool mtrr_framebuffer_extend(uint32_t phys,uint32_t bytes)
+{
+    assert(phys==0xe0000000u && bytes>heap_first3);
+    wc_extends3++; return wc3;
+}
+void *vmm_alias_write_combined(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
+{
+    assert(wc3 && window && capacity>=bytes && phys==0xe0000000u+heap_first3 && heap_host3);
+    wc_maps3++; return heap_host3;
+}
 static unsigned minimum_calls3, minimum_total3, marker_diagnostics3, fault_messages3;
 static bool bookkeeping_rebind71;
 static unsigned yields61,revalidate_records61;
@@ -314,6 +334,7 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
         strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup ") ||
         strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ") ||
+        strstr(line,"[3d] mesa zero ") || strstr(line,"[3d] texture-wc ") || strstr(line,"[3d] mesa texture ") ||
         strstr(line,"[3d] mesa cost ") || strstr(line,"[3d] diagnostic ") || strstr(line,"[3d] mesa frame=") ||
         strstr(line,"[3d] mesa heaps ") || strstr(line,"[3d] mesa agp ") || strstr(line,"[agp] switch ") ||
         strstr(line,"[agp] attempt ") || strstr(line,"[agp] fallback ") || strstr(line,"[agp] fault ") ||
@@ -345,6 +366,7 @@ void klog(const char *fmt,...)
     if (strstr(line,"[3d] mesa ")) {
         assert(mesa_client3 && strlen(line)<254);
         if (strstr(line,"[3d] mesa open ")) memcpy(mesa_open73,line,strlen(line)+1);
+        if (strstr(line,"[3d] mesa zero ")) snprintf(mesa_zero83,sizeof(mesa_zero83),"%s",line);   /* fx-anim3d round 2 */
         if (strstr(line,"[3d] mesa heaps ")) memcpy(mesa_heaps74,line,strlen(line)+1);
         if (strstr(line,"[3d] mesa frame=")) { memcpy(plane_record76,line,strlen(line)+1); plane_records76++; }
         if (strstr(line,"[3d] mesa close_refused ")) assert(mesa_teardown3 && strstr(line,"error=-5"));
@@ -585,6 +607,7 @@ void *vmm_reserve_mmio(uint32_t bytes) { reserves3++; return backing_alloc3(byte
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
     assert(!locked3 && capacity>=bytes && (phys==0xe0000000+heap_first3 || phys==0xf0000000));
+    if (phys==0xe0000000+heap_first3) heap_host3=p;   /* fx-anim3d round 2: the heap's host memory */
     return variant3==4 && phys==0xf0000000 ? 0 : p;
 }
 void vmm_revoke_mmio(void *p,uint32_t bytes) { assert(!locked3 && p && bytes); }
@@ -1162,8 +1185,70 @@ static void mesa_planes76(struct render3d_service *client,const struct ciuki_w32
     printf("fx-savageplane mode %ux%ux%u %s: PRESENT_PLANE front/back copy from the named plane, no plane-to-plane copy, records, EINVAL, lease refusal as PRESENT PASS\n",
         fb3.width,fb3.height,fb3.bpp,overlap ? "queued" : "synchronous");
 }
+/* fx-anim3d round 2 (variant 83, lead decisions 2026-11-22 items 1 and 4):
+ * the desktop's animation client (CIUKI_DRM_DESKTOP_TOKEN) at the desktop's
+ * 32 bpp. OPEN fills its planes only (zero_bytes = texture - heap_first,
+ * lazy_texture=1); its texture heap is zeroed page by page at first use:
+ * an upload zeroes the rest of the stale pages it writes, a read the stale
+ * pages it reads, a written page is never zeroed again. Card texture
+ * uploads go through the write-combined alias when the MTRR range covers
+ * the heap (texture_wc_bytes), word by word otherwise (texture_uc_bytes). */
+static void anim3d83(struct render3d_service *client)
+{
+    if (fb3.bpp!=32) return;
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=CIUKI_DRM_DESKTOP_TOKEN,
+        .generation=fb3.generation,.width=fb3.width,.height=fb3.height,.format=32,.levels=16,.bytes=sizeof(info)};
+    mesa_client3=true; mesa_zero83[0]=0;
+    unsigned maps=wc_maps3;
+    assert(!drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true) && client->drm);
+    const bool wc=wc_maps3==maps+1;
+    assert(wc==wc3 && wc_extends3);
+    char expect[96];
+    snprintf(expect,sizeof(expect),"[3d] mesa zero bytes=%u ",info.texture-info.heap_first);
+    assert(strstr(mesa_zero83,expect) && strstr(mesa_zero83," lazy_texture=1 "));
+    assert(info.texture_bytes>=4*4096u && !info.agp_texture_bytes);
+    /* What an earlier owner left in the texture heap. */
+    uint8_t *tex=heap_host3+(info.texture-info.heap_first);
+    memset(tex,0x5a,4*4096u);
+    uint64_t wc_bytes=observed3->texture_wc_bytes, uc_bytes=observed3->texture_uc_bytes;
+    uint8_t texels[64]; for (unsigned i=0;i<64;i++) texels[i]=(uint8_t)(0xa0+i);
+    struct ciuki_w32_render3d_args up=a; up.kind=CIUKI_DRM_UPLOAD; up.format=CIUKI_DRM_TEXTURE;
+    up.resource=100; up.bytes=sizeof(texels);
+    assert(!drm_dispatch(client,7,&up,texels,sizeof(texels),&fb3,true));
+    assert(wc ? observed3->texture_wc_bytes==wc_bytes+64 && observed3->texture_uc_bytes==uc_bytes :
+                observed3->texture_uc_bytes==uc_bytes+64 && observed3->texture_wc_bytes==wc_bytes);
+    for (unsigned i=0;i<4096;i++) assert(tex[i]==(i>=100 && i<164 ? (uint8_t)(0xa0+i-100) : 0));
+    for (unsigned i=4096;i<4*4096u;i++) assert(tex[i]==0x5a);   /* not used yet: untouched */
+    /* A written page is clean: a second upload into it zeroes nothing. */
+    uint8_t four[4]={1,2,3,4};
+    up.resource=0; up.bytes=4;
+    assert(!drm_dispatch(client,7,&up,four,4,&fb3,true));
+    assert(tex[0]==1 && tex[3]==4 && tex[4]==0 && tex[100]==0xa0 && tex[163]==0xa0+63 && tex[164]==0);
+    /* An upload covering whole pages zeroes nothing of them. */
+    static uint8_t page[8192]; memset(page,0x33,sizeof(page));
+    up.resource=8192; up.bytes=sizeof(page);
+    assert(!drm_dispatch(client,7,&up,page,sizeof(page),&fb3,true));
+    for (unsigned i=8192;i<16384;i++) assert(tex[i]==0x33);
+    for (unsigned i=4096;i<8192;i++) assert(tex[i]==0x5a);
+    /* A read of a stale page sees zeros, never the earlier owner's bytes. */
+    uint8_t back[64]; memset(back,0xee,sizeof(back));
+    struct ciuki_w32_render3d_args rd=up; rd.kind=CIUKI_DRM_READ; rd.resource=4096+128; rd.bytes=sizeof(back);
+    assert(!drm_dispatch(client,7,&rd,back,sizeof(back),&fb3,true));
+    for (unsigned i=0;i<sizeof(back);i++) assert(!back[i]);
+    for (unsigned i=4096;i<8192;i++) assert(!tex[i]);
+    /* A range outside the heap is refused before anything is zeroed. */
+    up.resource=info.texture_bytes-4; up.bytes=8;
+    assert(drm_dispatch(client,7,&up,page,8,&fb3,true)==-EINVAL);
+    mesa_teardown3=true;
+    assert(!drm_close_service(client) && !client->drm);
+    mesa_teardown3=mesa_client3=false;
+    printf("fx-anim3d round 2 mode %ux%ux32: desktop client planes filled at open (%u bytes), texture heap zeroed at first use, "
+        "uploads %s PASS\n",fb3.width,fb3.height,info.texture-info.heap_first,wc ? "write-combined" : "uncached (no MTRR range)");
+}
 static void mesa_mode73(struct render3d_service *client)
 {
+    if (variant3==83) { anim3d83(client); return; }
     const unsigned cpp=fb3.bpp/8,zbits=fb3.bpp==16 ? 16 : 24,zpp=zbits==16 ? 2 : 4;
     const uint32_t rows=(fb3.height+15)&~15u;
     const uint32_t cp=(fb3.width*cpp+127)&~127u,dp=(fb3.width*zpp+127)&~127u;
@@ -1184,7 +1269,7 @@ static void mesa_mode73(struct render3d_service *client)
         struct ciuki_w32_render3d_args d24req=a; d24req.levels=24;
         assert(drm_dispatch(client,7,&d24req,&info,sizeof(info),&fb3,true)==-EOPNOTSUPP && !client->drm);
     }
-    mesa_open73[0]=0;
+    mesa_open73[0]=0; mesa_zero83[0]=0;
     int e=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
     if (e) fprintf(stderr,"variant 73 %ux%ux%u: Mesa open=%d\n",fb3.width,fb3.height,fb3.bpp,e);
     assert(!e && client->drm);
@@ -1197,6 +1282,9 @@ static void mesa_mode73(struct render3d_service *client)
     assert(info.texture_bytes>observed3->texture_bytes || cpp==4);
     char expect[64]; snprintf(expect,sizeof(expect)," cpp=%u zpp=%u heap_bytes=%u",cpp,zpp,info.heap_bytes);
     assert(strstr(mesa_open73,expect));
+    /* fx-anim3d round 2: a game's client fills its whole heap at open. */
+    snprintf(expect,sizeof(expect),"[3d] mesa zero bytes=%u ",info.heap_bytes);
+    assert(strstr(mesa_zero83,expect) && strstr(mesa_zero83," lazy_texture=0 "));
     /* fx-q3cpu round 5: tried once per boot; round 6: none after a fallback. */
     assert(shadow_screens3==(variant3==78 || both3() ? 0u : 1u));
     char heaps[160]; snprintf(heaps,sizeof(heaps)," card_bytes=%u agp_bytes=%u",info.texture_bytes,variant3==74 ? 16u<<20 : 0u);
@@ -1557,6 +1645,7 @@ int main(int argc,char **argv)
             fb3.width=cycle%2 ? 1024 : 640; fb3.height=cycle%2 ? 768 : 480;
             fb3.bpp=cycle%3 ? 32 : 16;
             if (mesa_variant3()) { fb3.width=modes73[cycle].w; fb3.height=modes73[cycle].h; fb3.bpp=modes73[cycle].bpp; }
+            wc3=variant3==83 && fb3.width==1024 && fb3.bpp==32;   /* fx-anim3d round 2 */
             fb3.pitch=fb3.width*(fb3.bpp/8);
             fb3.size=fb3.pitch*fb3.height; fb3.generation++;
             engine3.width=fb3.width; engine3.height=fb3.height; engine3.rows=2048;

@@ -243,6 +243,88 @@ void display_drawable_repaint(void *service)
     }
     kmutex_unlock(&lock);
 }
+/* fx-anim3d: the desktop's own animation client (docs/design/window-
+ * animations.md section 16). A DRI1 X server owns the front buffer and the
+ * cliprects; a compositor on Linux opens the DRM device itself. Here the
+ * supervisor desktop, while its display grant is presentable (no lease, DOS
+ * full screen, session hand-off or concealment), may open one screen-sized
+ * client with CIUKI_DRM_DESKTOP_TOKEN, render into its private planes
+ * through the ported Mesa driver and the pinned Linux verifier, and copy a
+ * plane into screen boxes it names (PRESENT_BOXES). The copy runs under this
+ * module's lock and completes before the call returns, as a windowed swap:
+ * the desktop may draw there with the CPU at once. The game's lease rules
+ * are unchanged: a lease suspends the grant (the client is then no longer
+ * live and is reaped), and any other client's OPEN closes it first (drm.c). */
+static uint32_t desktop_frames, desktop_refused;
+static bool desktop_presentable(uint32_t pid)
+{
+    struct process *desktop=proc_find(pid);
+    return pid && desktop && desktop->state==PROC_LIVE && desktop->pid==supervisor_desktop_pid() &&
+        grants_display_presentable(desktop) && !display_present_active() && fbdev_get()->present;
+}
+bool display_desktop_drm_live(uint32_t pid, uint32_t token, uint32_t generation)
+{
+    if (token!=CIUKI_DRM_DESKTOP_TOKEN) return false;
+    kmutex_lock(&lock);
+    bool live=desktop_presentable(pid) && generation==fbdev_get()->generation;
+    kmutex_unlock(&lock);
+    return live;
+}
+int display_desktop_drm_control(void *service, uint32_t pid, struct ciuki_w32_render3d_args *r,
+    void *data, uint32_t bytes,
+    int (*dispatch)(void *, uint32_t, struct ciuki_w32_render3d_args *, void *, uint32_t, const struct fb_device *))
+{
+    kmutex_lock(&lock);
+    struct fb_device f=*fbdev_get();
+    int e=r->token!=CIUKI_DRM_DESKTOP_TOKEN || !desktop_presentable(pid) ? -EACCES :
+        r->generation!=f.generation ? -ENODEV : 0;
+    /* The client's planes are the screen: a box is at the same place in both. */
+    if (!e && r->kind==CIUKI_DRM_OPEN && (r->width!=f.width || r->height!=f.height)) e=-EOPNOTSUPP;
+    if (e || r->kind!=CIUKI_DRM_PRESENT_BOXES) {
+        bool present_kind=r->kind==CIUKI_DRM_PRESENT || r->kind==CIUKI_DRM_PRESENT_PLANE ||
+            r->kind==CIUKI_DRM_PRESENT_WINDOW;
+        kmutex_unlock(&lock);
+        if (e) return e;
+        /* Neither a lease presentation nor a window's swap is the desktop's.
+         * Nor a READ: the desktop only presents what it drew (fx-anim3d round
+         * 2: its heap is zero-filled like every client's, the planes at OPEN
+         * and the texture heap at first use, savage3d_owner.c mesa_open and
+         * lazy_use; the refusal keeps its request set minimal). */
+        if (present_kind || r->kind==CIUKI_DRM_READ) return -EACCES;
+        return dispatch(service,pid,r,data,bytes,&f);
+    }
+    const struct ciuki_present_drawable *b=data;
+    unsigned copied=0;
+    if (!b || bytes!=sizeof(*b) || b->x || b->y || b->width!=f.width || b->height!=f.height ||
+        (r->resource!=CIUKI_DRM_FRONT && r->resource!=CIUKI_DRM_BACK)) e=-EINVAL;
+    else e=ciuki_present_drawable_valid(b,f.width,f.height);
+    if (!e && b->count) {
+        struct render3d_window w={.x=0,.y=0,.count=b->count};
+        for (unsigned i=0;i<b->count;i++) {
+            w.box[i].x1=b->boxes[i].x1; w.box[i].y1=b->boxes[i].y1;
+            w.box[i].x2=b->boxes[i].x2; w.box[i].y2=b->boxes[i].y2;
+        }
+        struct ciuki_w32_render3d_args a=*r;
+        a.bytes=0;   /* drm_present_window: the boxes are the window's, no payload */
+        e=drm_present_window(service,pid,&a,&f,&w);
+        if (!e) copied=b->count;
+    }
+    if (!e) { r->levels=copied; desktop_frames++; }
+    else desktop_refused++;
+    bool first=!e && desktop_frames==1;
+    uint32_t refused=desktop_refused;
+    kmutex_unlock(&lock);
+    if (first) klog("[display] desktop-3d first-frame pid=%u boxes=%u plane=%s",pid,copied,
+        r->resource==CIUKI_DRM_BACK ? "back" : "front");
+    /* The first refusal and every 64th (a fault ends the desktop's 3D path). */
+    if (e && (refused&63u)==1u) klog("[display] desktop-3d refused pid=%u error=%d count=%u",pid,e,refused);
+    return e;
+}
+/* The desktop's client yielded the device (render3d_transport.c). */
+void display_desktop_yield_record(uint32_t pid, const char *why, int error, uint32_t count)
+{
+    klog("[3d] desktop yield pid=%u reason=%s error=%d count=%u",pid,why,error,count);
+}
 void display_drawable_process_exit(struct process *p)
 {
     if (!p) return;

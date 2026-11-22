@@ -73,4 +73,11 @@ void drm_reap(struct render3d_service *,bool (*)(uint32_t,uint32_t,uint32_t));
 int drm_close_service(struct render3d_service *);
 bool drm_client_owned(const struct render3d_service *,uint32_t);
 uint32_t drm_client_pid(const struct render3d_service *);
+/* fx-anim3d: the client is the desktop's animation client; close it so
+ * another client or a hardware context can have the device (0: none left). */
+bool drm_client_desktop(const struct render3d_service *);
+int drm_yield_desktop(struct render3d_service *,const char *why);
+/* The yields so far and the last one (the transport writes the record). */
+struct drm_desktop_yields { uint32_t count, pid; int error; const char *why; };
+void drm_desktop_yields(struct drm_desktop_yields *);
 #endif
