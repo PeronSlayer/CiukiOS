@@ -62,6 +62,24 @@ int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t 
     }
     switch (e->ordinal) {
     case 420:return w16ui_wsprintf(c,a,scope,result);
+    case 181: {
+        /* fx-syscolor: SetSysColors (USER.181), VOID SetSysColors16(INT16 count, const INT16 *indices,
+         * const COLORREF *values) (Windows 3.1 SDK; Wine 10.0 dlls/user.exe16/user.c SetSysColors16 widens
+         * the INT16 index list and calls SetSysColors). USER32 applies the colours, notifies every
+         * top-level window (WM_SYSCOLORCHANGE) and the desktop's session overlay, as for a Win32 caller. */
+        int count=(int16_t)a[0];
+        *result=0;
+        if(count<=0)return 1;
+        int *indices=w16ui_scope_block(c,scope,(uint32_t)count*sizeof(int));
+        uint32_t *values=w16ui_scope_block(c,scope,(uint32_t)count*4u);
+        int16_t *list=w16ui_scope_block(c,scope,(uint32_t)count*2u);
+        if(!indices || !values || !list)return w16ui_fail(c,8,"win16-setsyscolors-memory");
+        if(!read(c,a[1],list,(unsigned)count*2u) || !read(c,a[2],values,(unsigned)count*4u))return 0;
+        for(int i=0;i<count;i++)indices[i]=list[i];
+        RESOLVE("SetSysColors",int,(int,const int *,const uint32_t *));
+        call(count,indices,values);
+        return 1;
+    }
     case 178: {
         uintptr_t accel;struct w16_msg g;MSG m;
         if(!get_handle(c,W16UI_WINDOW,a[0],&hwnd) || !get_handle(c,W16UI_GLOBAL,a[1],&accel) ||

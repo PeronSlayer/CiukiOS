@@ -143,24 +143,100 @@ The registry keys did not exist.
   dark faces) and accessibility High Contrast White. Reviewed by eye: every
   frame takes its scheme's face, window, selection, caption and edge colours.
 
+## Round 2 (lead decisions of 2026-11-22 20:15)
+
+Sources added: Wine 10.0 (pinned `build/external/wine-10.0`)
+`dlls/win32u/sysparams.c` `get_system_metrics` (line 6422: `SM_CYCAPTION` is
+`ncm.iCaptionHeight + 1`; `SM_CYMENU` and `SM_CYSMCAPTION` likewise) and
+`NtUserSetSysColors` (6839: `send_message_timeout(HWND_BROADCAST,
+WM_SYSCOLORCHANGE, 0, 0, SMTO_ABORTIFHUNG, 2000, FALSE)`);
+`dlls/user.exe16/user.exe16.spec` (180 GetSysColor, 181 SetSysColors
+`(word ptr ptr)`, 281 GetSysColorBrush `(word)`), `user.c` `SetSysColors16`
+(VOID; widens the INT16 index list) and `GetSysColorBrush16`
+(`HBRUSH_16(GetSysColorBrush(index))`), `message.c`
+`WINPROC_CallProc32ATo16` (WM_WININICHANGE: `lParam = MapLS(string)`,
+`UnMapLS` after the call); `dlls/win32u/message.c` `is_pointer_message`
+(WM_WININICHANGE is a pointer message: PostMessage/SendNotifyMessage of it
+fail with ERROR_MESSAGE_SYNC_ONLY). Microsoft Learn GetSystemMetrics
+(<https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetrics>:
+SM_CYCAPTION "the height of a caption area") and NONCLIENTMETRICS
+(iCaptionHeight "the height of caption buttons"). WinPaletter "Windows
+Classic (98)" (`assets/appearance/winpaletter-classic.txt`) for the
+published Windows Standard colours.
+
+1. No-desktop colours. `system.c syscolor_durable` answers
+   `classic_schemes[0]` ("Windows Standard", the record Appearance offers)
+   when no record arrived; the private table is gone. Changed answers:
+   COLOR_3DLIGHT 192 192 192 (was 223), COLOR_HOTLIGHT 0 0 128 (was 0),
+   COLOR_GRADIENTACTIVECAPTION 16 132 208 (was 208 208 208),
+   COLOR_GRADIENTINACTIVECAPTION 181 181 181 (was 0) and index 25
+   (ButtonAlternateFace, unused by Windows 98 drawing) 192 192 192 (was 0).
+   Re-pinned after a pixel diff of every changed frame against the previous
+   render: the 22 dialog frames of `frames/manifest.json`, the 5 MPR frames
+   and the Win16 `notepad16` screen CRC. Every changed pixel is
+   `dfdfdf -> c0c0c0` (3D light), except 18 anti-aliased glyph pixels per
+   combo/controls frame whose value scales by 192/223: the bottom row of the
+   list box's last item ("Delta") is drawn over the inner 3D-light edge row
+   (a clipping detail present before this change, see Open points).
+2. Caption metrics. USER answers `SM_CYCAPTION = iCaptionHeight + 1` (the
+   SM_CYBORDER line) as Windows does; the record's title item is
+   iCaptionHeight. `theme.c desk_win32_appearance` reports the skin default's
+   24 px band (3 px frame border inside) as iCaptionHeight 20, so a fresh
+   profile still answers SM_CYCAPTION 21; a saved appearance's title size
+   reaches USER unchanged (24 gives iCaptionHeight 24 and SM_CYCAPTION 25).
+   Without a desktop: SM_CYCAPTION 21, iCaptionHeight 20 (was 21/21). The
+   registry `CaptionHeight` is iCaptionHeight. Tests: `v3_test.c` (saved
+   appearance sent unchanged, fresh profile 20), `syscolor_test.c` (saved
+   18/24/30 unchanged, skin default 20, 144 dpi), `user32_test.c` (20/24/30
+   give SM_CYCAPTION 21/25/31 and iCaptionHeight 20/24/30; no desktop 21/20;
+   the G23 and High Contrast expectations moved by +1).
+3. Win16. (a) The desktop's section topics ("intl", "Environment",
+   "Policy", "WindowMetrics", "ShellState") are sent (`u32_notify_system`),
+   never posted, and reach the 16-bit procedure with a 16:16 pointer to a
+   copy that lives for the call (`callback.c`); the WH_CALLWNDPROC 16-bit
+   hook now gets the string too (`inst16.c`: copied after the CWPSTRUCT16 in
+   the same temporary block; before, the hook was skipped for any 1Ah with
+   a string). A posted 1Ah with a string cannot exist (USER and the 16-bit
+   PostMessage refuse it), so the scope-less GetMessage packing keeps
+   refusing one. (b) USER.181 SetSysColors (special adapter, INT16 list
+   widened) and USER.281 GetSysColorBrush (typed, one guest handle for the
+   one system brush) reach the same USER32 state as Win32 programs.
+   (c) Defect found by the new test and fixed: SetSysColors sent
+   WM_SYSCOLORCHANGE with a blocking SendMessage to every top-level window,
+   so a window whose thread did not pump held the caller forever; it now
+   uses SendMessageTimeout(SMTO_ABORTIFHUNG, 2000) as Wine.
+4. `classic.c u32_band_dc`: the 512-rectangle sibling exclusion list (8 KiB)
+   moved to a static buffer under the recursive USER lock (acquire turns it
+   into a GDI region before returning); the function now passes the 4 KiB
+   frame limit of `ciuki-cc`.
+5. Wine COMDLG32/COMCTL32 frames on the H1 adapter
+   (`tests/host/win32/wine/test_syscolor_frames.py`, fixture
+   `tests/win32/fixtures/comctl32/schemes.c`): the Explorer-style Open box
+   and a dialog with tab, report list view, tree view, progress bar, track
+   bar, buttons and a check box, under Ciuki Blue, Platinum, High Contrast
+   Black and accessibility High Contrast White. The stand-in desktop sends
+   the desktop's own record (new test-harness option `appearance=` in
+   `h1_game.c`), dumps the windows when a box is idle and closes it with
+   Alt+F4. Each run's program reads back exactly the record's 29 colours;
+   PNGs `build/codex/fx-syscolor-frames/wine-*.png`, reviewed by eye: faces,
+   window backgrounds, text, edges, progress chunks (COLOR_HIGHLIGHT) and
+   tree lines take the scheme's colours in all eight frames. The upper PEs
+   were rebuilt with `wine_upper.py cached-build` (CIUKI_SDK = the
+   integration SDK) and reproduced the recorded Wine bytes; only the
+   record's core-DLL hashes moved (local core build), so
+   `config/wine-upper.json` was restored unchanged. The frames are not
+   hash-pinned (predicates only): the stand-in has no native caption.
+
 ## Open points
 
-- The open-file dialog and the comctl32 controls are Wine's pinned DLLs; they
-  read the scheme through USER's GetSysColor/GetSysColorBrush exports, and
-  comctl32 caches the colours at DLL attach (`COMCTL32_RefreshSysColors`),
-  after USER's first GetSysColor has fetched the record synchronously. Their
-  frames need the PE build (`scripts/win32/builtins.py`,
-  `wine_upper.py conformance-build`), absent from this worktree.
-- USER's no-desktop fallback table (`system.c colors[]`) answers
-  COLOR_HOTLIGHT 0, COLOR_GRADIENTACTIVECAPTION 0xd0d0d0 and
-  COLOR_GRADIENTINACTIVECAPTION 0. Replacing it with the published "Windows
-  Standard" table changes COLOR_3DLIGHT from 0xdfdfdf to 0xc0c0c0 and re-pins
-  every host golden drawn without a desktop (27 dialog frames measured); left
-  for the lead.
-- A WM_SETTINGCHANGE with a section string posted to a Win16 window (the
-  desktop's setting topics, `system.c` "ShellState", "intl", "WindowMetrics")
-  still fails the Win16 GetMessage (pre-existing; needs a guest copy that
-  lives until the next GetMessage).
-- Win16 SetSysColors (USER.181) and GetSysColorBrush (USER.281) are not
-  exported by the Win16 bridge; Win16 GetSysColor, GetSystemMetrics and
-  SystemParametersInfo forward to USER32.
+- The harness stand-in frames (dialogs suite and H1) have no native
+  desktop caption; the real frame is the desktop's own.
+- The list box's partial last item draws its bottom glyph row over the
+  inner 3D-light edge row (seen in the item 1 diff; pre-existing, not a
+  colour defect).
+- Outside lead decision 2, not changed: SM_CYMENU (15) answers the menu
+  item size without the `+ 1` Windows adds (Wine: `iMenuHeight + 1`), and
+  `system.c GetSystemMetrics` answers SM_CYSMCAPTION (51) with the
+  small-caption width dimension and SM_CXSMSIZE/SM_CYSMSIZE (52/53) with the
+  small-caption height, where Wine has SM_CYSMCAPTION = `iSmCaptionHeight + 1`
+  and SM_CXSMSIZE/SM_CYSMSIZE = SmCaptionWidth/`iSmCaptionHeight`.

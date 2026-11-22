@@ -935,6 +935,13 @@ static RECT surface_rect(struct u32_window *w, struct u32_window **root_out) {
   return r;
 }
 HDC u32_band_dc(struct u32_window *w, RECT band, struct u32_window **root_out) {
+  /* fx-syscolor round 2 (lead decision 6): the sibling exclusion list
+   * (U32_WINDOWS rectangles, 8 KiB) lives off the stack, inside the
+   * 4 KiB frame limit. It is one buffer for the process, filled and consumed
+   * (acquire turns it into a GDI region before returning) under the
+   * recursive USER lock, and u32_band_dc does not re-enter itself between. */
+  U32_GUARD;
+  static RECT exclude[U32_WINDOWS];
   u32_gdi_ensure();
   struct u32_window *root;
   RECT whole = surface_rect(w, &root);
@@ -961,7 +968,6 @@ HDC u32_band_dc(struct u32_window *w, RECT band, struct u32_window **root_out) {
     return 0;
   /* fx-mdi: a band of a WS_CLIPSIBLINGS child (an MDI child's caption) is
    * also clipped by the siblings stacked above it and above its ancestors. */
-  RECT exclude[U32_WINDOWS];
   UINT n = 0;
   for (struct u32_window *a = w; a && a != root; a = u32_window(a->parent)) {
     if (!(a->style & WS_CLIPSIBLINGS))

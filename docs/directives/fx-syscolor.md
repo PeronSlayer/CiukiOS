@@ -31,3 +31,24 @@ behaviour; total UI polish before the beta.
    property sheet, an open-file dialog) in at least Ciuki Blue, one dark scheme and high contrast, reviewed by eye.
 4. Host suites: win32 user32/comctl32/comdlg32/gdi, win16 user, desktop theme, l10n, native-layout classification of
    new files. Report build/codex/fx-syscolor-report.md.
+
+## Lead decisions on round 1 (2026-11-22 20:15) — round 2, last
+
+Round 1 committed (d94b29bb4) and merged (8c5c2ada1, clean).
+1. No-desktop fallback table: use the published Windows 98 "Windows Standard" values (hot-track, both caption gradients,
+   3D light 192), re-pin the affected dialog goldens after checking each changed frame by eye (only these colours may
+   differ), list them in the report.
+2. Caption metrics: the skin default keeps the Windows values (SM_CYCAPTION 21 ...). When the user customises the title
+   bar size in Appearance, Win32 gets the customised size as Windows does (SM_CYCAPTION = size + border); revert the
+   v3_test.c expectation accordingly and test both cases.
+3. Dark scheme stand-in (High Contrast Black): accepted.
+4. Close the Win16 gaps: WM_SETTINGCHANGE with a section string reaches Win16 programs (thunk the string as Windows 98's
+   16-bit USER does), and Win16 USER exports SetSysColors and GetSysColorBrush (Win95/98 16-bit USER has both: find
+   the ordinals) wired to the same source.
+5. Wine comctl32/comdlg32 frames: build the PE side with the integration SDK
+   (CIUKI_SDK=/home/peronslayer/Desktop/CiukiOS-wt-beta-img53L/build/tools/ciuki-sdk) or the wine build commands of
+   docs/validation/fx-winerecord.md; frames of the open-file dialog and a comctl32 list/tree/tab dialog under the same
+   four schemes, reviewed by eye. Do not re-record config/wine-upper.json unless the Wine DLL bytes change (if they do,
+   follow the fx-winerecord procedure and say so).
+6. classic.c `u32_band_dc` over the 4 KiB frame limit (also on HEAD): fix it (move the large buffer off the stack).
+7. Rerun user32/gdi32/win16/desktop/appearance/dialog-frame suites and l10n; report.

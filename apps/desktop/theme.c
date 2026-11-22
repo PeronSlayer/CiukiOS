@@ -265,8 +265,13 @@ void desk_win32_appearance(struct appearance *out, const char *theme, const stru
         v[AP_ICON].size=w[AP_ICON].size; v[AP_ICON].font=w[AP_ICON].font; v[AP_ICON].points=w[AP_ICON].points;
     }
     if(v[AP_MENU].size==s[AP_MENU].size) v[AP_MENU].size=w[AP_MENU].size;
-    for(int i=AP_ACTIVE_TITLE;i<=AP_INACTIVE_TITLE;i++)
-        if(v[i].size==s[i].size) v[i].size=(uint8_t)(s[i].size-s[AP_ACTIVE_BORDER].size);
+    /* fx-syscolor round 2 (lead decision 2): the item is Windows' iCaptionHeight and USER answers
+     * SM_CYCAPTION = iCaptionHeight + SM_CYBORDER (Wine 10.0 win32u/sysparams.c). The skin's own 24 px band
+     * holds USER's 3 px frame border, so the skin default reports SM_CYCAPTION 21 (iCaptionHeight 20) as
+     * before; a saved Appearance (the user's title size) reaches Win32 unchanged, as on Windows. */
+    if(!(set && saved && ap_valid(saved)))
+        for(int i=AP_ACTIVE_TITLE;i<=AP_INACTIVE_TITLE;i++)
+            if(v[i].size==s[i].size) v[i].size=(uint8_t)(s[i].size-s[AP_ACTIVE_BORDER].size-1);
 }
 
 const char *desk_theme_preference(const char *name)

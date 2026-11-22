@@ -351,10 +351,11 @@ static void appearance_snapshots(void)
     struct ciuki_message bad=m;desk_put32(bad.data+16,1);assert(!desk_parse(&bad,1,NULL,&p));
     bad=m;desk_put32(bad.data+24,16);assert(!desk_parse(&bad,1,NULL,&p));
     assert(!desk_v3_receive(&d,root,&m));flush();
-    /* fx-syscolor: the record is desk_win32_appearance's: the saved appearance, its 24 px title band (the
-     * skin's own) reported as the 21 px caption inside USER's 3 px frame. */
+    /* fx-syscolor: the record is desk_win32_appearance's: the saved appearance. Round 2 (lead decision 2): a
+     * title size the user saved reaches USER unchanged (iCaptionHeight 24, SM_CYCAPTION 25 as on Windows). */
     static struct appearance sent; desk_win32_appearance(&sent,d.sh.cfg.theme,&d.sh.cfg.appearance,1,NULL);
-    assert(sent.dpi==144 && sent.item[AP_ACTIVE_TITLE].size==21 && sent.item[AP_INACTIVE_TITLE].size==21);
+    assert(sent.dpi==144 && sent.item[AP_ACTIVE_TITLE].size==24 && sent.item[AP_INACTIVE_TITLE].size==24);
+    assert(sent.item[AP_ACTIVE_TITLE].size==d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size);
     states=0;uint32_t serial=0;char encoded[AP_HEX_BYTES+1];ap_encode(&sent,encoded);
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
         assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));
@@ -383,6 +384,9 @@ static void appearance_snapshots(void)
     desk_win32_appearance(&sent,d.sh.cfg.theme,&d.sh.cfg.appearance,0,NULL);ap_encode(&sent,encoded);
     const struct desk_theme *skin=desk_theme_named(d.sh.cfg.theme);
     assert(skin && sent.item[AP_WINDOW].colour==skin->window && sent.item[AP_3D].colour==skin->face && sent.item[AP_SELECTED].colour==skin->select);
+    /* The skin default keeps the Windows figure: its 24 px band is iCaptionHeight 20 (SM_CYCAPTION 21) inside
+     * USER's 3 px frame. */
+    assert(sent.item[AP_ACTIVE_TITLE].size==20 && sent.item[AP_INACTIVE_TITLE].size==20);
     states=0;
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
         assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.appearance_part==states);
