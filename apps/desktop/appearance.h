@@ -151,6 +151,19 @@ static inline void ap_builtin(struct appearance *a,unsigned index) {
      * white captions on the dark classic desktops; accessibility uses its ink. */
     if(!classic_schemes[index].contrast) a->item[AP_ICON].text=0xffffff;
 }
+/* fx-syscolor: an item's font as Win32 sees it, one source for USER's SPI_GETNONCLIENTMETRICS and
+ * SPI_GETICONTITLELOGFONT and the WindowMetrics registry values: the face of the item's font index (the
+ * desktop's Inter and Inconsolata faces, theme.h DESK_FONT_*), the cell height in device pixels as a
+ * negative LOGFONT height at the scheme's dpi, the weight and italic flag of its style. */
+static inline const char *ap_font_face(unsigned font) {
+    static const char *const faces[7]={"Inter","Inter","Inter","Inconsolata","Inconsolata","Inter","Inter"}; /* l10n-ignore: font faces */
+    return faces[font<7 ? font : 0];
+}
+static inline int32_t ap_font_height(const struct appearance *a,int item) {
+    return -(int32_t)((a->item[item].points*a->dpi+36)/72);
+}
+static inline unsigned ap_font_weight(const struct appearance *a,int item) { return (a->item[item].style&1) ? 700 : 400; }
+static inline int ap_font_italic(const struct appearance *a,int item) { return !!(a->item[item].style&2); }
 static inline int ap_size_min(int i) {
     return i==AP_ACTIVE_TITLE || i==AP_INACTIVE_TITLE ? 18 : i==AP_SCROLLBAR ? 8 :
         i==AP_ICON ? 16 : i==AP_ICON_X || i==AP_ICON_Y ? 32 : 1;
