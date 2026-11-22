@@ -501,8 +501,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
          * WM_SETTINGCHANGE for the section): no value, the desktop reads the store itself. */
         if (n!=12 || m->fd_count || (client ? !p->request : p->request) || p->window_id || p->generation) return 0;
         p->index=desk_get32(b); p->flags=desk_get32(b+4); p->values[0]=desk_get32(b+8);
-        if (p->index<1 || p->index>DESK_SETTING_LAST || p->flags!=DESK_SETTING_NOTIFY || (p->values[0]&~DESK_SHELLSTATE_VALUES)) return 0;
-        if (client && p->values[0]) return 0;
+        if (p->index<1 || p->index>DESK_SETTING_LAST || p->flags!=DESK_SETTING_NOTIFY || !desk_setting_value_valid(p->index,p->values[0])) return 0;
+        if (client && p->index==DESK_SETTING_SHELLSTATE && p->values[0]) return 0;   /* the desktop reads the store itself */
         expected=12; break;
     case DESK_INPUT_STATE: {
         if(client || m->fd_count)return 0;
@@ -841,7 +841,7 @@ int desk_parse(const struct ciuki_message *m, int client,
     if (p->opcode==DESK_SETTING_CHANGED) {   /* fx-sshchk round 5: WM_SETTINGCHANGE, desktop to program */
         p->index=desk_get32(m->data+4); p->flags=desk_get32(m->data+8); p->values[0]=desk_get32(m->data+12);
         return !client && m->data[0]==DESK_SHELL_VERSION && m->length==16 && !m->fd_count &&
-               p->index>=1 && p->index<=DESK_SETTING_LAST && p->flags<=DESK_SETTING_NOTIFY && !(p->values[0]&~DESK_SHELLSTATE_VALUES);
+               p->index>=1 && p->index<=DESK_SETTING_LAST && p->flags<=DESK_SETTING_NOTIFY && desk_setting_value_valid(p->index,p->values[0]);
     }
     if (p->opcode==DESK_DOS_CLIPBOARD) {
         p->flags=desk_get32(m->data+4);

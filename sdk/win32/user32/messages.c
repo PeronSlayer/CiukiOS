@@ -85,28 +85,50 @@ BOOL u32_pointer_message(UINT m) {
  * a broadcast of the Explorer settings reaches them through the desktop
  * (u32_broadcast_native). */
 BOOL u32_is_broadcast(HWND h) { return h == (HWND)(uintptr_t)0xffff || h == (HWND)(intptr_t)-1; }
-/* The pointer messages of Wine 10.0 win32u/message.c message_pointer_flags
- * that USER does not copy into another process (WM_SETTEXT, WM_GETTEXT,
- * WM_COPYDATA, WM_SETTINGCHANGE and WM_DEVMODECHANGE are copied), and the
- * DDE messages, whose conversations between processes go through USER's
- * authenticated transport (dde.c, progman.c), never raw: a broadcast skips
- * other processes' windows for these, so no address of this process
- * reaches another one. */
-BOOL u32_broadcast_foreign_skip(UINT m, WPARAM wp) {
+/* fx-sshchk round 7: the messages whose parameters carry a pointer, which
+ * the asynchronous calls refuse (PostMessage, PostThreadMessage,
+ * SendNotifyMessage, SendMessageCallback: FALSE, ERROR_MESSAGE_SYNC_ONLY):
+ * Wine 10.0 win32u/message.c message_pointer_flags and is_pointer_message
+ * (WM_DEVICECHANGE only with a DEV_BROADCAST_HDR, wParam bit 0x8000), the
+ * same table ReactOS uses. Microsoft, PostMessage and SendNotifyMessage: "If
+ * you send a message in the range below WM_USER to the asynchronous message
+ * functions (PostMessage, SendNotifyMessage, and SendMessageCallback), its
+ * message parameters cannot include pointers. Otherwise, the operation will
+ * fail." The refusal does not depend on the target: Wine's conformance
+ * tests (dlls/user32/tests/msg.c test_message_conversion, which pass on
+ * Windows) expect it for a window of the calling thread too. The message
+ * number decides, whatever lParam holds (WM_SETTINGCHANGE with lParam NULL
+ * is refused as well). Only SendMessage and SendMessageTimeout marshal
+ * these parameters (WM_SETTEXT, WM_GETTEXT, WM_COPYDATA, WM_SETTINGCHANGE,
+ * WM_DEVMODECHANGE) into another process. u32_pointer_message adds USER's
+ * own private requests and the clipboard viewer messages. */
+BOOL u32_sync_only_message(UINT m, WPARAM wp) {
   static const unsigned short pointers[] = {
-      0x01, 0x24, 0x2b, 0x2c, 0x2d, 0x39, 0x46, 0x47, 0x53, 0x7c, 0x7d, 0x81, 0x83, 0x87,
-      0xb0, 0xb2, 0xb3, 0xb4, 0xc2, 0xc4, 0xcb, 0xe1, 0xe9, 0xea, 0xeb,
+      0x01, 0x0c, 0x0d, 0x1a, 0x1b, 0x24, 0x2b, 0x2c, 0x2d, 0x39, 0x46, 0x47, 0x4a, 0x53, 0x7c, 0x7d,
+      0x81, 0x83, 0x87, 0xb0, 0xb2, 0xb3, 0xb4, 0xc2, 0xc4, 0xcb, 0xe1, 0xe9, 0xea, 0xeb,
       0x140, 0x143, 0x145, 0x148, 0x14a, 0x14c, 0x14d, 0x152, 0x158, 0x164,
       0x180, 0x181, 0x189, 0x18c, 0x18d, 0x18f, 0x191, 0x192, 0x196, 0x198, 0x1a2,
       0x213, 0x214, 0x216, 0x220, 0x229, 0x22a, 0x22b, 0x22d, 0x22e, 0x22f, 0x30c};
-  if (m >= 0x3e0 && m <= 0x3e8)
-    return 1; /* WM_DDE_FIRST..WM_DDE_LAST */
   if (m == 0x219)
     return (wp & 0x8000) != 0; /* WM_DEVICECHANGE with a DEV_BROADCAST_HDR */
   for (UINT i = 0; i < sizeof(pointers) / sizeof(pointers[0]); i++)
     if (pointers[i] == m)
       return 1;
-  return u32_pointer_message(m) && m != WM_COPYDATA && m != WM_SETTEXT && m != WM_GETTEXT;
+  return u32_pointer_message(m);
+}
+/* The pointer messages USER does not copy into another process (WM_SETTEXT,
+ * WM_GETTEXT, WM_COPYDATA, WM_SETTINGCHANGE and WM_DEVMODECHANGE are
+ * copied by the synchronous sends), and the DDE messages, whose
+ * conversations between processes go through USER's authenticated
+ * transport (dde.c, progman.c), never raw: a synchronous broadcast skips
+ * other processes' windows for these, so no address of this process
+ * reaches another one. */
+BOOL u32_broadcast_foreign_skip(UINT m, WPARAM wp) {
+  if (m >= 0x3e0 && m <= 0x3e8)
+    return 1; /* WM_DDE_FIRST..WM_DDE_LAST */
+  if (m == WM_COPYDATA || m == WM_SETTEXT || m == WM_GETTEXT || m == 0x1a || m == 0x1b)
+    return 0;
+  return u32_sync_only_message(m, wp);
 }
 BOOL u32_broadcast(const struct u32_broadcast_call *c) {
   if (c->m >= WM_USER && c->m < 0xc000)
@@ -172,30 +194,51 @@ BOOL u32_queue(DWORD tid, HWND h, UINT m, WPARAM wp, LPARAM lp, UINT bits,
 }
 BOOL W32API PostThreadMessageA(DWORD tid, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
-  if (u32_pointer_message(m))
-    return u32_fail(87);
+  if (u32_sync_only_message(m, wp)) /* fx-sshchk round 7: Wine NtUserPostThreadMessage */
+    return u32_fail(1159);
   return u32_queue(tid, 0, m, wp, lp, QS_POSTMESSAGE, u32_ticks(), u32_pointer);
 }
 BOOL W32API PostMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
   LRESULT dde;
   if (u32_progman_message(h,m,wp,lp,&dde)) return 1;
-  if (u32_pointer_message(m))
-    return u32_fail(87);
+  /* fx-sshchk round 7: a pointer message is never posted, to any window or
+   * HWND_BROADCAST (Wine NtUserPostMessage: ERROR_MESSAGE_SYNC_ONLY). */
+  if (u32_sync_only_message(m, wp))
+    return u32_fail(1159);
   if (u32_is_broadcast(h)) {
     struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .each = post_each};
     return u32_broadcast(&c);
   }
-  DWORD pid = 0, tid = h ? GetWindowThreadProcessId(h, &pid) : u32_tid();
+  DWORD tid = h ? GetWindowThreadProcessId(h, 0) : u32_tid();
   if (!tid)
     return u32_fail(1400);
-  /* fx-sshchk round 6: a string cannot be posted to another process
-   * (Microsoft, PostMessage: "its message parameters cannot include
-   * pointers. Otherwise, the operation will fail"; Wine 10.0:
-   * ERROR_MESSAGE_SYNC_ONLY). The kernel refuses it as well. */
-  if ((m == 0x1a || m == 0x1b) && lp && h && pid != u32_pid())
-    return u32_fail(1159);
   return u32_queue(tid, h, m, wp, lp, QS_POSTMESSAGE, u32_ticks(), u32_pointer);
+}
+/* fx-sshchk round 7: USER's own notifications to the process's windows
+ * (the desktop's setting, regional and appearance events, a
+ * SystemParametersInfo SPIF_SENDCHANGE), which Windows sends from the
+ * system with lParam NULL, an SPI action or a section name. The public
+ * asynchronous calls refuse WM_SETTINGCHANGE (u32_sync_only_message), so
+ * these use the queue and the notify path directly: a posted message
+ * without a pointer, and a notify whose string the kernel copies for a
+ * thread of this process (src/kernel/proc/win32/message.c string_message;
+ * the kernel refuses the copy towards another process). */
+BOOL u32_post_system(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  DWORD tid = GetWindowThreadProcessId(h, 0);
+  if (!tid)
+    return u32_fail(1400);
+  return u32_queue(tid, h, m, wp, lp, QS_POSTMESSAGE, u32_ticks(), u32_pointer);
+}
+static LRESULT send(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT flags,
+                    UINT timeout, uintptr_t *output, BOOL notify);
+BOOL u32_notify_system(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  DWORD pid = 0;
+  if (!GetWindowThreadProcessId(h, &pid))
+    return u32_fail(1400);
+  if (pid != u32_pid())
+    return u32_fail(1159); /* only this process's windows */
+  return !!send(h, m, wp, lp, 0, 0, 0, 1);
 }
 void W32API PostQuitMessage(int code) {
   U32_GUARD;
@@ -467,6 +510,8 @@ LRESULT W32API SendMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 }
 BOOL W32API SendNotifyMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
+  if (u32_sync_only_message(m, wp)) /* fx-sshchk round 7: Wine send_notify_message */
+    return u32_fail(1159);
   if (u32_is_broadcast(h)) {
     struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .each = notify_each};
     return u32_broadcast(&c);

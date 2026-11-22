@@ -542,7 +542,7 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
   if(p->opcode==DESK_REGIONAL_CHANGED) { u32_regional_changed(); return; }
-  if(p->opcode==DESK_SETTING_CHANGED) { u32_setting_changed(p->index); return; } /* fx-sshchk round 5 */
+  if(p->opcode==DESK_SETTING_CHANGED) { u32_setting_changed(p->index,p->values[0]); return; } /* fx-sshchk round 5/7 */
   if(p->opcode==DESK_HOTKEY_PRESSED) { u32_hotkey_pressed(p); return; } /* fx-gap61 w32r4 */
   if(p->opcode==DESK_V3_ABOUT_CLOSED) { about_closed_event(p->request); return; }
   if(p->opcode==DESK_INPUT_STATE) {
@@ -571,7 +571,7 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
       static const UINT actions[DESK_INPUT_VALUES+1]={0,0,23,11,0,33,93,105,87,113,32,91,
           0,0,0,57,65,65,65,63,63,63,59,51,51,51,51,51,53,55,55,55,55,61,61};
       for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent)
-        SendNotifyMessageA(u32_windows[i].handle,0x1a,p->index<sizeof(actions)/sizeof(actions[0]) ? actions[p->index] : 0,0);
+        u32_notify_system(u32_windows[i].handle,0x1a,p->index<sizeof(actions)/sizeof(actions[0]) ? actions[p->index] : 0,0);
     }
     return;
   }

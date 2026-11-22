@@ -245,8 +245,10 @@ static void callback_each(HWND h, const struct u32_broadcast_call *c) {
 }
 static BOOL callback_send(HWND h, UINT m, WPARAM wp, LPARAM lp, U32SENDASYNCPROC proc,
                           uintptr_t data, BOOL wide) {
-  if (u32_pointer_message(m))
-    return u32_fail(1159); /* ERROR_MESSAGE_SYNC_ONLY */
+  /* ERROR_MESSAGE_SYNC_ONLY for every pointer message, to any window (Wine 10.0
+   * win32u/message.c send_message_callback; fx-sshchk round 7, messages.c). */
+  if (u32_sync_only_message(m, wp))
+    return u32_fail(1159);
   if (u32_is_broadcast(h)) { /* fx-sshchk round 6: every process's top-level windows */
     struct callback_broadcast b = {proc, data};
     struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .wide = wide, .context = &b, .each = callback_each};
@@ -267,42 +269,15 @@ static BOOL callback_send(HWND h, UINT m, WPARAM wp, LPARAM lp, U32SENDASYNCPROC
       slot = i;
   if (slot == U32_CALLBACKS)
     return u32_fail(8);
-  /* fx-sshchk round 6: a WM_SETTINGCHANGE/WM_DEVMODECHANGE string is
-   * copied (in the ANSI form the queues hold, as SendMessageTimeoutW
-   * converts it); the kernel holds its copy from START on. wide: the
-   * caller's parameters are Unicode (SendMessageCallbackW). */
-  char *narrow = 0;
-  if (wide) {
+  /* The queues hold the ANSI form; wide: the caller's parameters are
+   * Unicode (SendMessageCallbackW). No pointer message gets here. */
+  if (wide)
     wp = narrow_char(m, wp);
-    if ((m == 0x1a || m == 0x1b) && lp) {
-      const WCHAR *text = (const WCHAR *)lp;
-      UINT n = 0;
-      while (n < 32767 && text[n])
-        n++;
-      if (text[n])
-        return u32_fail(87);
-      narrow = u32_alloc(n * 2 + 1);
-      if (!narrow)
-        return u32_fail(8);
-      u32_to_ansi(narrow, n * 2 + 1, text, -1);
-      lp = (LPARAM)narrow;
-    }
-  }
-  uint8_t *copy = 0;
-  DWORD bytes = 0;
-  BOOL copied = u32_string_copy(m, lp, &copy, &bytes);
-  u32_free(narrow);
-  if (!copied)
-    return 0;
   struct ciuki_w32_message_args a = {
       .action = W32_MSG_START,
       .tid = tid,
-      .buffer = U32_PTR(copy),
-      .bytes = bytes,
       .message = {U32_PTR(h), m, (DWORD)wp, (DWORD)lp, u32_ticks(), u32_pointer.x, u32_pointer.y}};
-  BOOL started = u32_message(&a);
-  u32_free(copy);
-  if (!started)
+  if (!u32_message(&a))
     return 0;
   if (!a.token) { /* answered at once */
     if (proc)
@@ -443,8 +418,9 @@ static LONG broadcast(DWORD flags, DWORD *recipients, UINT m, WPARAM wp, LPARAM 
   struct broadcast b = {flags, m, wp, lp, 1, wide};
   if (*recipients & 0x10u /* BSM_ALLDESKTOPS */ || *recipients == 0 || *recipients & 8u /* BSM_APPLICATIONS */) {
     EnumWindows(broadcast_window, (LPARAM)&b);
-    /* fx-sshchk round 6: the native windows hear an Explorer settings change too. */
-    if (b.success)
+    /* fx-sshchk round 6: the native windows hear a setting change too; round 7: not a
+     * pointer message the windows did not get (SendNotifyMessage/PostMessage refused it). */
+    if (b.success && ((flags & 1u /* BSF_QUERY */) || !u32_sync_only_message(m, wp)))
       u32_broadcast_native(m, wp, lp, wide);
     return b.success;
   }

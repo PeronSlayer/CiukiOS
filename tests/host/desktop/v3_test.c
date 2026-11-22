@@ -445,6 +445,18 @@ static unsigned setting_sent(unsigned from, int channel, uint32_t *flags, uint32
     }
     return n;
 }
+/* fx-sshchk round 7: the SETTING_CHANGED records of another topic sent to channel since from. */
+static unsigned topic_sent(unsigned from, int channel, unsigned section, uint32_t *value)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==channel && fake_messages[k].data[1]==DESK_SETTING_CHANGED) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.flags==DESK_SETTING_NOTIFY);
+        if (p.index!=section) continue;
+        if (value) *value=p.values[0];
+        n++;
+    }
+    return n;
+}
 static void setting_changed(void)
 {
     struct ciuki_message m; struct desk_packet p;
@@ -509,7 +521,7 @@ static void setting_changed(void)
     bad=m; desk_put32(bad.data+24,DESK_SHELLSTATE_KNOWN); assert(!desk_parse(&bad,1,NULL,&p));   /* the program names no value */
     bad=m; desk_put32(bad.data+4,0); assert(!desk_parse(&bad,1,NULL,&p));                       /* a request */
     bad=m; desk_put32(bad.data+20,0); assert(!desk_parse(&bad,1,NULL,&p));
-    bad=m; desk_put32(bad.data+16,2); assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; desk_put32(bad.data+16,DESK_SETTING_LAST+1); assert(!desk_parse(&bad,1,NULL,&p));
     from=fake_sent; desk_v3_receive(&d,win32,&m); flush();
     assert(setting_sent(from,12,&flags,NULL)==1 && flags==DESK_SETTING_NOTIFY && setting_sent(from,13,NULL,NULL)==1);
     assert(!setting_sent(from,10,NULL,NULL));
@@ -526,9 +538,56 @@ static void setting_changed(void)
     d.shell_state_announce=3; from=fake_sent; desk_shell_state_read(&d,shown); flush();
     assert(setting_sent(from,12,NULL,NULL)==1 && setting_sent(from,10,&flags,&value)==1 && value==shown);
     assert(!d.shell_state_announce);
+    /* fx-sshchk round 7: the other topics a Win32 program broadcasts ("intl", "Environment", "Policy" with wParam,
+     * "WindowMetrics", WM_SYSCOLORCHANGE, an SPI action) reach the native windows only, with their value; an
+     * appearance topic makes the theme poll re-read desktop.cfg at once. Values are checked per topic. */
+    static const struct { unsigned section; uint32_t value; int reread; } topics[]={
+        {DESK_SETTING_INTL,0,0},{DESK_SETTING_ENVIRONMENT,0,0},{DESK_SETTING_POLICY,1,0},{DESK_SETTING_POLICY,0,0},
+        {DESK_SETTING_METRICS,0,1},{DESK_SETTING_COLORS,0,1},{DESK_SETTING_SPI,DESK_SPI_SETDESKWALLPAPER,0},
+        {DESK_SETTING_SPI,42 /* SPI_SETNONCLIENTMETRICS */,1},{DESK_SETTING_SPI,0x2001,0}};
+    for (unsigned i=0;i<sizeof(topics)/sizeof(topics[0]);i++) {
+        desk_v3_message(&m,DESK_SETTING_CHANGED,12,80+i,0,0); m.sender_pid=42;
+        desk_put32(m.data+16,topics[i].section); desk_put32(m.data+20,DESK_SETTING_NOTIFY); desk_put32(m.data+24,topics[i].value);
+        check_packet(&m,1,NULL);
+        assert(desk_parse(&m,1,NULL,&p) && p.index==topics[i].section && p.values[0]==topics[i].value);
+        d.theme_reread=0; from=fake_sent; assert(!desk_v3_receive(&d,win32,&m)); flush();
+        uint32_t got=0xdead;
+        assert(topic_sent(from,12,topics[i].section,&got)==1 && got==topics[i].value);
+        assert(topic_sent(from,13,topics[i].section,NULL)==1 && !topic_sent(from,10,topics[i].section,NULL));
+        assert(d.theme_reread==topics[i].reread);
+    }
+    static const struct { unsigned section; uint32_t value; } refused[]={
+        {DESK_SETTING_INTL,1},{DESK_SETTING_ENVIRONMENT,5},{DESK_SETTING_POLICY,2},{DESK_SETTING_METRICS,1},
+        {DESK_SETTING_COLORS,1},{DESK_SETTING_SPI,0},{DESK_SETTING_SPI,0x10000},{DESK_SETTING_LAST+1,0}};
+    for (unsigned i=0;i<sizeof(refused)/sizeof(refused[0]);i++) {
+        desk_v3_message(&bad,DESK_SETTING_CHANGED,12,90,0,0);
+        desk_put32(bad.data+16,refused[i].section); desk_put32(bad.data+20,DESK_SETTING_NOTIFY); desk_put32(bad.data+24,refused[i].value);
+        assert(!desk_parse(&bad,1,NULL,&p) && !desk_parse(&bad,0,NULL,&p));
+    }
+    desk_message(&bad,DESK_SETTING_CHANGED,16); bad.data[0]=DESK_SHELL_VERSION;   /* v2: the same rule */
+    desk_put32(bad.data+4,DESK_SETTING_SPI); desk_put32(bad.data+8,DESK_SETTING_NOTIFY); desk_put32(bad.data+12,DESK_SPI_SETDESKPATTERN);
+    assert(desk_parse(&bad,0,NULL,&p) && p.index==DESK_SETTING_SPI && p.values[0]==DESK_SPI_SETDESKPATTERN);
+    desk_put32(bad.data+12,0); assert(!desk_parse(&bad,0,NULL,&p));
+    /* A change made on the native side (the desktop's reload of Regional Settings or the wallpaper) reaches every
+     * program: the Win32 process (USER32 sends the topic) and the native windows. */
+    from=fake_sent; desk_setting_announce(&d,DESK_SETTING_INTL,0,0); desk_setting_announce(&d,DESK_SETTING_SPI,DESK_SPI_SETDESKWALLPAPER,0); flush();
+    uint32_t got=0;
+    assert(topic_sent(from,10,DESK_SETTING_INTL,NULL)==1 && topic_sent(from,12,DESK_SETTING_INTL,NULL)==1 && topic_sent(from,13,DESK_SETTING_INTL,NULL)==1);
+    assert(topic_sent(from,10,DESK_SETTING_SPI,&got)==1 && got==DESK_SPI_SETDESKWALLPAPER && topic_sent(from,13,DESK_SETTING_SPI,NULL)==1);
+    from=fake_sent; desk_setting_announce(&d,DESK_SETTING_SPI,0,0); desk_setting_announce(&d,DESK_SETTING_SHELLSTATE,0,0); flush();
+    assert(!topic_sent(from,10,DESK_SETTING_SPI,NULL) && !topic_sent(from,12,DESK_SETTING_SPI,NULL) && !topic_sent(from,12,DESK_SETTING_SHELLSTATE,NULL));
+    /* A Win32 program's SetLocaleInfo (DESK_REGIONAL): Win32 processes hear REGIONAL_CHANGED, the native windows "intl". */
+    uint8_t value_bytes[52]; memset(value_bytes,0,sizeof(value_bytes)); desk_put32(value_bytes,REG_LIST); strcpy((char *)value_bytes+4,"|");
+    desk_v3_message(&m,DESK_REGIONAL,52,91,0,0); memcpy(m.data+16,value_bytes,52); m.sender_pid=42;
+    from=fake_sent; assert(!desk_v3_receive(&d,win32,&m)); flush();
+    unsigned regional=0;
+    for (unsigned k=from;k<fake_sent;k++) regional+=fake_destinations[k]==10 && fake_messages[k].data[1]==DESK_REGIONAL_CHANGED;
+    assert(regional==1 && topic_sent(from,12,DESK_SETTING_INTL,NULL)==1 && topic_sent(from,13,DESK_SETTING_INTL,NULL)==1 &&
+           !topic_sent(from,10,DESK_SETTING_INTL,NULL));
     cleanup();
     puts("PASS fx-sshchk round 5 SETTING_CHANGED: v2/v3 bounds, first reading to native windows, change to every program, Files only");
     puts("PASS fx-sshchk round 6 SETTING_CHANGED from a Win32 broadcast: native windows only, V3_RESULT, bounds");
+    puts("PASS fx-sshchk round 7 SETTING_CHANGED topics: intl, Environment, Policy, WindowMetrics, colours, SPI both ways, per-topic values");
 }
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }

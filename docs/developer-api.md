@@ -11597,6 +11597,14 @@ broadcast WM_SETTINGCHANGE for the section (HWND_BROADCAST, lParam
 desktop re-reads the store and notifies the native windows only (the
 Win32 top-level windows already had the broadcast); V3_RESULT 0, or
 -EPERM without a shell, -EBUSY while a session query runs.
+fx-sshchk round 7: one section per WM_SETTINGCHANGE topic a Win32
+program can broadcast (Microsoft Learn, WM_SETTINGCHANGE; Environment
+Variables), and WM_SYSCOLORCHANGE (SetSysColors), in both directions:
+USER32 forwards the program's broadcast (request value: POLICY its
+wParam, SPI the SystemParametersInfo action, else 0) and the desktop
+tells the native windows; a change made on the native side (Regional
+Settings, the wallpaper) reaches the Win32 windows as WM_SETTINGCHANGE
+with the same topic. desk_setting_value_valid checks the value.
 
 ```c
 DESK_SETTING_CHANGED = 128
@@ -11607,8 +11615,46 @@ DESK_SETTING_CHANGED = 128
 Folder Options (Explorer\Advanced, ShellState, CabinetState)
 
 ```c
-#define DESK_SETTING_LAST 1u
+#define DESK_SETTING_INTL 2u
+```
+
+fx-sshchk round 7: lParam "intl", the regional formats; value 0
+
+```c
+#define DESK_SETTING_ENVIRONMENT 3u
+```
+
+lParam "Environment"; value 0
+
+```c
+#define DESK_SETTING_POLICY 4u
+```
+
+lParam "Policy"; value wParam: 1 computer policy, 0 user policy
+
+```c
+#define DESK_SETTING_METRICS 5u
+```
+
+lParam "WindowMetrics" (Control Panel\Desktop\WindowMetrics); value 0
+
+```c
+#define DESK_SETTING_COLORS 6u
+```
+
+WM_SYSCOLORCHANGE (SetSysColors, the appearance colours); value 0
+
+```c
+#define DESK_SETTING_SPI 7u
+```
+
+wParam a SystemParametersInfo action (1..0xFFFF), e.g. SPI_SETDESKWALLPAPER 20
+
+```c
+#define DESK_SETTING_LAST 7u
 #define DESK_SETTING_NOTIFY 1u
+#define DESK_SPI_SETDESKWALLPAPER 20u
+#define DESK_SPI_SETDESKPATTERN 21u
 #define DESK_SHELLSTATE_SHOW_HIDDEN 0x01u
 #define DESK_SHELLSTATE_HIDE_SYSTEM 0x02u
 #define DESK_SHELLSTATE_HIDE_EXTENSIONS 0x04u
@@ -11617,6 +11663,21 @@ Folder Options (Explorer\Advanced, ShellState, CabinetState)
 #define DESK_SHELLSTATE_SEPARATE_WINDOWS 0x20u
 #define DESK_SHELLSTATE_KNOWN 0x80000000u
 #define DESK_SHELLSTATE_VALUES 0x8000003fu
+```
+
+fx-sshchk round 7: the value a DESK_SETTING_CHANGED record may carry for its section.
+
+```c
+static inline int desk_setting_value_valid(unsigned section, unsigned value)
+{
+    switch (section) {
+    case DESK_SETTING_SHELLSTATE: return !(value & ~DESK_SHELLSTATE_VALUES);
+    case DESK_SETTING_POLICY: return value <= 1u;
+    case DESK_SETTING_SPI: return value >= 1u && value <= 0xffffu;
+    case DESK_SETTING_INTL: case DESK_SETTING_ENVIRONMENT: case DESK_SETTING_METRICS: case DESK_SETTING_COLORS: return !value;
+    default: return 0;
+    }
+}
 #define DESK_HOTKEYS 64u
 #define DESK_REGIONAL_FIELDS 26u
 ```
@@ -15359,6 +15420,24 @@ DU_SETTING_SHELLSTATE: the Folder Options ("ShellState").
 
 ```c
 #define DU_SETTING_SHELLSTATE 1u
+```
+
+fx-sshchk round 7: the other WM_SETTINGCHANGE topics, from the native
+side or a Win32 program's broadcast (protocol.h DESK_SETTING_*): the
+regional formats ("intl": call setlocale(LC_ALL, "") again to read
+them), "Environment", "Policy", "WindowMetrics", the system colours
+(WM_SYSCOLORCHANGE) and a SystemParametersInfo action (the wallpaper).
+The window's message hook also receives each DESK_SETTING_CHANGED
+(index the section, values[0] the value), as a Win32 window receives
+WM_SETTINGCHANGE.
+
+```c
+#define DU_SETTING_INTL 2u
+#define DU_SETTING_ENVIRONMENT 3u
+#define DU_SETTING_POLICY 4u
+#define DU_SETTING_METRICS 5u
+#define DU_SETTING_COLORS 6u
+#define DU_SETTING_SPI 7u
 unsigned du_setting_generation(unsigned section);
 ```
 

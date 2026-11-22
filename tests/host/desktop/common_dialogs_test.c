@@ -997,6 +997,7 @@ static void folder_options_dialogs(void)
  * transport answers the w32srv records explorer_settings.h sends. */
 #include "../../../sdk/win32/include/w32/server.h"
 void du_setting_note(unsigned section, unsigned flags, unsigned value);
+unsigned du_shell_state_bits(void);   /* fx-sshchk round 7 */
 static int fake_registry_down, fake_key_exists;
 static int fake_hidden = 1, fake_super = 1;   /* -1: the value is absent */
 static unsigned fake_requests;
@@ -1069,8 +1070,13 @@ static void folder_options_store(void)
     unsigned generation = du_setting_generation(DU_SETTING_SHELLSTATE);
     du_setting_note(1u, 0u, 0x80000000u); assert(du_setting_generation(DU_SETTING_SHELLSTATE) == generation);
     du_setting_note(1u, 1u, 0x80000000u | 0x01u); assert(du_setting_generation(DU_SETTING_SHELLSTATE) == generation + 1);
-    du_setting_note(2u, 1u, 0u); du_setting_note(0u, 1u, 0u);   /* unknown sections: ignored */
-    assert(du_setting_generation(DU_SETTING_SHELLSTATE) == generation + 1 && !du_setting_generation(2u) && !du_setting_generation(0u));
+    /* fx-sshchk round 7: each WM_SETTINGCHANGE topic counts on its own; unknown sections are ignored. */
+    unsigned intl = du_setting_generation(DU_SETTING_INTL), spi = du_setting_generation(DU_SETTING_SPI);
+    du_setting_note(DU_SETTING_INTL, 1u, 0u); du_setting_note(DU_SETTING_SPI, 1u, 20u); du_setting_note(DU_SETTING_SPI, 0u, 20u);
+    du_setting_note(8u, 1u, 0u); du_setting_note(0u, 1u, 0u);
+    assert(du_setting_generation(DU_SETTING_INTL) == intl + 1 && du_setting_generation(DU_SETTING_SPI) == spi + 1);
+    assert(du_setting_generation(DU_SETTING_SHELLSTATE) == generation + 1 && !du_setting_generation(8u) && !du_setting_generation(0u));
+    assert(du_shell_state_bits() == (0x80000000u | 0x01u));   /* another topic leaves the Folder Options alone */
     du_setting_note(1u, 0u, 0u); folder_view(NULL); unsetenv("CIUKI_PROFILE_SETTINGS"); fs_reset();
     puts("PASS fx-sshchk round 5 dialogs read Folder Options from the registry, else the desktop's values, else files.view; setting generations");
 }

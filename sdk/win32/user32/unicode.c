@@ -733,6 +733,8 @@ static LRESULT notify_a(void *unused, HWND h, UINT m, WPARAM wp, LPARAM lp) {
 }
 BOOL W32API SendNotifyMessageW(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
+  if (u32_sync_only_message(m, wp)) /* fx-sshchk round 7: ERROR_MESSAGE_SYNC_ONLY, as SendNotifyMessageA */
+    return u32_fail(1159);
   if (u32_is_broadcast(h)) {
     struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .wide = 1, .each = notify_w_each};
     return u32_broadcast(&c);
@@ -757,7 +759,9 @@ static WPARAM posted(UINT m, WPARAM wp, BOOL to_wide) {
 }
 BOOL W32API PostMessageW(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
-  if (u32_is_broadcast(h) && !u32_pointer_message(m)) {
+  if (u32_sync_only_message(m, wp)) /* fx-sshchk round 7: ERROR_MESSAGE_SYNC_ONLY, as PostMessageA */
+    return u32_fail(1159);
+  if (u32_is_broadcast(h)) {
     struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .wide = 1, .each = post_w_each};
     return u32_broadcast(&c);
   }

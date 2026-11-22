@@ -125,6 +125,10 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *u
     if (p->opcode == DESK_DRAG_END) files_drag_end(a,p->flags);
     if (p->opcode == DESK_TASK_RESULT && p->request == DESK_LAUNCH && p->serial == m->launch_serial && p->result < 0)
         files_launch_failed(a, -p->result);
+    /* fx-sshchk round 7: Regional Settings or a Win32 program's WM_SETTINGCHANGE "intl": read the user's
+     * formats again (the date memo clears itself when the format changes; libdeskui repaints). */
+    if (p->opcode == DESK_SETTING_CHANGED && p->index == DESK_SETTING_INTL && (p->flags & DESK_SETTING_NOTIFY))
+        (void)setlocale(LC_ALL, "");
 }
 
 static void drop(struct files_app *a, int x, int y, int copy)

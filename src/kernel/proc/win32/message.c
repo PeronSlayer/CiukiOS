@@ -294,9 +294,10 @@ static bool pointer_message(uint32_t message) { return message == 0xc || message
  * another thread as Windows does for these messages (Wine 10.0
  * win32u/message.c message_pointer_flags and pack_message). The copy is a
  * NUL-terminated string; a raw pointer never reaches another process (it
- * would name the sender's memory), and such a message is never posted
- * between processes (Microsoft, PostMessage: "message parameters cannot
- * include pointers"; Wine: ERROR_MESSAGE_SYNC_ONLY). */
+ * would name the sender's memory), and such a message is never posted or
+ * notified to another process (Microsoft, PostMessage: "message parameters
+ * cannot include pointers"; Wine: ERROR_MESSAGE_SYNC_ONLY); only the
+ * synchronous START/SEND copies it (fx-sshchk round 7). */
 static bool string_message(uint32_t message) { return message == 0x1a || message == 0x1b; }
 static struct w32_send *find_send(uint32_t token)
 {
@@ -548,6 +549,17 @@ static uint32_t message_call(struct proc_thread *t, struct ciuki_w32_message_arg
         }
         if (pointer_message(a->message.message) && !a->bytes) {
             a->error = 87;
+            return 0;
+        }
+        /* fx-sshchk round 7: a notify is asynchronous, so a string never
+         * travels with it to another process (Microsoft, SendNotifyMessage:
+         * "its message parameters cannot include pointers. Otherwise, the
+         * operation will fail"; Wine 10.0 send_notify_message:
+         * ERROR_MESSAGE_SYNC_ONLY). Only a synchronous send copies it;
+         * USER's own notifications with a string stay in its process. */
+        if (a->action == W32_MSG_NOTIFY && string_message(a->message.message) &&
+            (a->bytes || a->message.lparam) && target->process != t->process) {
+            a->error = 1159;   /* ERROR_MESSAGE_SYNC_ONLY */
             return 0;
         }
         if (string_message(a->message.message) && !a->bytes && a->message.lparam && target->process != t->process) {

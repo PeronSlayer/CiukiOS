@@ -540,6 +540,20 @@ extern uint32_t (*du_registry_exchange)(const void *, uint32_t, void *, uint32_t
  * program re-reads that setting when the count moved, from any thread.
  * DU_SETTING_SHELLSTATE: the Folder Options ("ShellState"). */
 #define DU_SETTING_SHELLSTATE 1u
+/* fx-sshchk round 7: the other WM_SETTINGCHANGE topics, from the native
+ * side or a Win32 program's broadcast (protocol.h DESK_SETTING_*): the
+ * regional formats ("intl": call setlocale(LC_ALL, "") again to read
+ * them), "Environment", "Policy", "WindowMetrics", the system colours
+ * (WM_SYSCOLORCHANGE) and a SystemParametersInfo action (the wallpaper).
+ * The window's message hook also receives each DESK_SETTING_CHANGED
+ * (index the section, values[0] the value), as a Win32 window receives
+ * WM_SETTINGCHANGE. */
+#define DU_SETTING_INTL 2u
+#define DU_SETTING_ENVIRONMENT 3u
+#define DU_SETTING_POLICY 4u
+#define DU_SETTING_METRICS 5u
+#define DU_SETTING_COLORS 6u
+#define DU_SETTING_SPI 7u
 unsigned du_setting_generation(unsigned section);
 /* fx-sshchk round 4 decision 5: the Open/Save As and Browse For Folder
  * dialogs list a folder as Files does, by the user's Folder Options

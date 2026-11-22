@@ -352,7 +352,8 @@ void u32_input_snapshot(const uint32_t *);
 UINT u32_input_value(UINT);
 BOOL u32_input_setting(UINT, UINT, UINT);
 void u32_regional_changed(void);   /* fx-gap61 w32r3: WM_SETTINGCHANGE "intl" */
-void u32_setting_changed(UINT section);   /* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" */
+void u32_setting_changed(UINT section, UINT value);   /* fx-sshchk round 5/7: DESK_SETTING_CHANGED -> WM_SETTINGCHANGE topic */
+UINT u32_setting_section(UINT m, WPARAM wp, const char *text, UINT *value);   /* fx-sshchk round 7: the topic a broadcast names */
 /* fx-sshchk round 6: HWND_BROADCAST across processes (messages.c). each is
  * called for every top-level window the broadcast reaches. */
 struct u32_broadcast_call {
@@ -367,6 +368,9 @@ struct u32_broadcast_call {
 BOOL u32_is_broadcast(HWND);
 BOOL u32_broadcast(const struct u32_broadcast_call *);
 BOOL u32_broadcast_foreign_skip(UINT m, WPARAM wp);
+BOOL u32_sync_only_message(UINT m, WPARAM wp);   /* fx-sshchk round 7: ERROR_MESSAGE_SYNC_ONLY for the async calls */
+BOOL u32_post_system(HWND, UINT, WPARAM, LPARAM);   /* fx-sshchk round 7: USER's own notifications */
+BOOL u32_notify_system(HWND, UINT, WPARAM, LPARAM);
 HWND *u32_broadcast_targets(UINT *count);   /* windows.c; free with u32_free */
 void u32_broadcast_native(UINT m, WPARAM wp, LPARAM lp, BOOL wide);   /* system.c */
 BOOL u32_string_copy(UINT m, LPARAM lp, uint8_t **buffer, DWORD *bytes);

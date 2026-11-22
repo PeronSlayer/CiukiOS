@@ -34,9 +34,11 @@ class CaretBlinkTests(unittest.TestCase):
                                   env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
             print(result.stdout,end='',flush=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            return result.stdout
 
     def test_toolkit(self):
-        self.run_site('toolkit',['tests/host/desktop/caretblink_test.c'])
+        out=self.run_site('toolkit',['tests/host/desktop/caretblink_test.c'])
+        self.assertIn('PASS fx-sshchk round 7 window loop',out)   # fx-sshchk round 7
 
     def test_wordpad(self):
         from .test_wordpad import CORE,IMPORT

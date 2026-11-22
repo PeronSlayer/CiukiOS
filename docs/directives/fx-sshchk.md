@@ -159,3 +159,13 @@ Round 2 committed on wt/sshchk. Owner rule: nothing half-done.
    otherwise leave it and say so. Check with a host test whether a Win32 listing of C:\ returns dev/mnt and that it
    follows the attributes.
 5. Suites green, report with the SSH checks.
+
+## Lead decisions on round 6 (2026-11-22 04:38) — round 7 (last)
+
+1. The lead re-records wine-upper in the canonical build.
+2. Asynchronous sends with pointer parameters below WM_USER to another process fail as Windows documents (PostMessage,
+   SendNotifyMessage and SendMessageCallback: ERROR_MESSAGE_SYNC_ONLY), as Wine does; only the synchronous sends marshal.
+3. A hung program can block a SendMessage broadcast as on Windows: accepted (SendMessageTimeout is the escape).
+4. Map the other WM_SETTINGCHANGE sections a Win32 program can broadcast ("intl", "Environment", "Policy", "WindowMetrics",
+   colours, the desktop wallpaper/SPI ones) to the native windows' notifications as well, so both worlds hear them.
+5. Suites green, report.

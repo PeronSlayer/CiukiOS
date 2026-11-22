@@ -1398,9 +1398,23 @@ _Static_assert(__builtin_offsetof(struct du_folder_view,show_hidden)==0,"fx-sshc
 _Static_assert(__builtin_offsetof(struct du_folder_view,hide_system)==4,"fx-sshchk round 4 du_folder_view.hide_system");
 /* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" (desktop opcode 128, after 127 GPU_WINDOW_EVENT). */
 _Static_assert(DU_SETTING_SHELLSTATE==1u,"fx-sshchk round 5 DU_SETTING_SHELLSTATE");
+_Static_assert(DU_SETTING_INTL==2u,"fx-sshchk round 7 DU_SETTING_INTL");
+_Static_assert(DU_SETTING_ENVIRONMENT==3u,"fx-sshchk round 7 DU_SETTING_ENVIRONMENT");
+_Static_assert(DU_SETTING_POLICY==4u,"fx-sshchk round 7 DU_SETTING_POLICY");
+_Static_assert(DU_SETTING_METRICS==5u,"fx-sshchk round 7 DU_SETTING_METRICS");
+_Static_assert(DU_SETTING_COLORS==6u,"fx-sshchk round 7 DU_SETTING_COLORS");
+_Static_assert(DU_SETTING_SPI==7u,"fx-sshchk round 7 DU_SETTING_SPI");
 _Static_assert(DESK_SETTING_CHANGED==128,"fx-sshchk round 5 DESK_SETTING_CHANGED");
 _Static_assert(DESK_SETTING_SHELLSTATE==1u,"fx-sshchk round 5 DESK_SETTING_SHELLSTATE");
-_Static_assert(DESK_SETTING_LAST==1u,"fx-sshchk round 5 DESK_SETTING_LAST");
+_Static_assert(DESK_SETTING_LAST==7u,"fx-sshchk round 7 DESK_SETTING_LAST");
+_Static_assert(DESK_SETTING_INTL==2u,"fx-sshchk round 7 DESK_SETTING_INTL");
+_Static_assert(DESK_SETTING_ENVIRONMENT==3u,"fx-sshchk round 7 DESK_SETTING_ENVIRONMENT");
+_Static_assert(DESK_SETTING_POLICY==4u,"fx-sshchk round 7 DESK_SETTING_POLICY");
+_Static_assert(DESK_SETTING_METRICS==5u,"fx-sshchk round 7 DESK_SETTING_METRICS");
+_Static_assert(DESK_SETTING_COLORS==6u,"fx-sshchk round 7 DESK_SETTING_COLORS");
+_Static_assert(DESK_SETTING_SPI==7u,"fx-sshchk round 7 DESK_SETTING_SPI");
+_Static_assert(DESK_SPI_SETDESKWALLPAPER==20u,"fx-sshchk round 7 DESK_SPI_SETDESKWALLPAPER");
+_Static_assert(DESK_SPI_SETDESKPATTERN==21u,"fx-sshchk round 7 DESK_SPI_SETDESKPATTERN");
 _Static_assert(DESK_SETTING_NOTIFY==1u,"fx-sshchk round 5 DESK_SETTING_NOTIFY");
 _Static_assert(DESK_SHELLSTATE_SHOW_HIDDEN==0x01u,"fx-sshchk round 5 DESK_SHELLSTATE_SHOW_HIDDEN");
 _Static_assert(DESK_SHELLSTATE_HIDE_SYSTEM==0x02u,"fx-sshchk round 5 DESK_SHELLSTATE_HIDE_SYSTEM");

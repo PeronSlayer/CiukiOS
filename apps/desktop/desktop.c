@@ -1592,6 +1592,7 @@ static int theme_poll_async(struct desktop *d,uint64_t now)
     static uint64_t next;
     static char text[CFG_TEXT_MAX]; size_t n; int error;
     if (!settings_writer_started || settings_reload_pending) return 0;
+    if (d->theme_reread && !theme_read_pending) { next=0; d->theme_reread=0; }   /* fx-sshchk round 7: a Win32 broadcast */
     /* fx-t26 review: no background settings poll while a full-screen VM
      * owns the display; display_poll ends the refusal when it returns. */
     if (!theme_read_pending && now>=next && !desk_display_refused(d) && !cfg_writer_read(&settings_writer)) {
@@ -3521,6 +3522,7 @@ static void shell_service(struct desktop *d)
             int old_mode=sh->cfg.wallpaper_mode, old_icons=sh->cfg.desktop_icons, old_pattern=sh->cfg.wallpaper_pattern;
             int old_spacing_x=sh->cfg.icon_spacing_x, old_spacing_y=sh->cfg.icon_spacing_y, old_icon_font=sh->cfg.icon_font;
             uint32_t old_colour=sh->cfg.desktop_color;
+            static struct regional old_regional; old_regional=sh->cfg.regional;   /* fx-sshchk round 7 */
             struct appearance old_appearance=sh->cfg.appearance; int old_appearance_set=sh->cfg.appearance_set, old_pointer=sh->cfg.pointer_scheme, old_document=sh->cfg.document_icon, old_recycle=sh->cfg.recycle_icon;
             sh->recent_serial++;
             /* fx-themes: a save still pending (an icon moved a moment ago) must not be lost to the file
@@ -3558,6 +3560,15 @@ static void shell_service(struct desktop *d)
                 }
                 if (image_changed) wallpaper_load(d); else wallpaper_update(d);
             }
+            /* fx-sshchk round 7: a change made on the native side (Regional Settings, the wallpaper in
+             * Display Properties) reaches the Win32 windows as Windows announces it (WM_SETTINGCHANGE
+             * "intl"; wParam SPI_SETDESKWALLPAPER) and the native windows as DESK_SETTING_CHANGED. */
+            int regional_changed=old_regional.italian!=sh->cfg.regional.italian;
+            for (unsigned f=0;f<REG_FIELDS && !regional_changed;f++) regional_changed=!reg_eq(old_regional.value[f],sh->cfg.regional.value[f]);
+            if (regional_changed) desk_setting_announce(d,DESK_SETTING_INTL,0,0);
+            int wall_changed=strcmp(old_wall,sh->cfg.wallpaper) || old_mode!=sh->cfg.wallpaper_mode;
+            if (wall_changed || old_pattern!=sh->cfg.wallpaper_pattern)
+                desk_setting_announce(d,DESK_SETTING_SPI,wall_changed ? DESK_SPI_SETDESKWALLPAPER : DESK_SPI_SETDESKPATTERN,0);
             if (old_bar_edge!=sh->cfg.taskbar_edge || old_bar_size!=sh->cfg.taskbar_size ||
                 old_bar_top!=sh->cfg.taskbar_top || old_bar_hide!=sh->cfg.taskbar_autohide) desk_shell_geometry(d);
             else if (old_start_small!=sh->cfg.start_small) desk_shell_custom_updated(d);

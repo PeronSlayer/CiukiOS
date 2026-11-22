@@ -5948,16 +5948,62 @@ static void shell_state_send(struct desktop *d, int target, int notify, int nati
  * its WM_SETTINGCHANGE, fx-sshchk round 6); both pending: every program. */
 #define DESK_ANNOUNCE_ALL 1
 #define DESK_ANNOUNCE_NATIVE 2
-static void setting_changed(struct desktop *d, unsigned section, int announce)
+/* fx-sshchk round 7: SETTING_CHANGED(section, NOTIFY, value) for the other
+ * WM_SETTINGCHANGE topics: to every native window, and to every Win32
+ * process (USER32 sends the topic to its top-level windows) unless
+ * native_only, when a Win32 program broadcast it itself. */
+void desk_setting_announce(struct desktop *d, unsigned section, uint32_t value, int native_only)
 {
-    if (section!=DESK_SETTING_SHELLSTATE) return;
+    if (section<=DESK_SETTING_SHELLSTATE || section>DESK_SETTING_LAST || !desk_setting_value_valid(section,value)) return;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        struct desk_client *c=&d->clients[k];
+        struct ciuki_message event;
+        if (!c->hello || c->channel<0) continue;
+        if (c->version==DESK_V3_VERSION) {
+            if (c->v3_peer || native_only) continue;
+            desk_v3_message(&event,DESK_SETTING_CHANGED,12,0,0,0);
+            desk_put32(event.data+16,section); desk_put32(event.data+20,DESK_SETTING_NOTIFY); desk_put32(event.data+24,value);
+        } else {
+            if (c->version!=DESK_SHELL_VERSION || c->minor!=DESK_RESIZE_MINOR || !c->window || c->owned_sub) continue;
+            desk_message(&event,DESK_SETTING_CHANGED,16);
+            desk_put32(event.data+4,section); desk_put32(event.data+8,DESK_SETTING_NOTIFY); desk_put32(event.data+12,value);
+        }
+        desk_queue(d,k,&event);
+    }
+}
+/* The SystemParametersInfo actions whose values live in the appearance
+ * record the desktop keeps in desktop.cfg (USER32 u32_appearance_commit
+ * writes it): non-client, icon and minimized metrics, the icon title font,
+ * the border, the icon spacing and wrap, drag full windows, high contrast,
+ * the animation, font smoothing and menu animation settings. */
+static int spi_appearance(uint32_t action)
+{
+    switch (action) {
+    case 6: case 13: case 24: case 26: case 34: case 37: case 42: case 44: case 46:
+    case 67: case 73: case 75: case 0x1003: return 1;
+    default: return 0;
+    }
+}
+static void setting_changed(struct desktop *d, unsigned section, uint32_t value, int announce)
+{
+    if (section!=DESK_SETTING_SHELLSTATE) {
+        /* fx-sshchk round 7: a Win32 program's broadcast. The desktop re-reads what it keeps for the topic
+         * (the appearance a program's SystemParametersInfo or Display applet wrote to desktop.cfg: the
+         * theme poll, at once) and repaints the clock for "intl" (its resident regional formats are the
+         * store, which SetLocaleInfo changes through DESK_REGIONAL); the native windows hear the topic. */
+        if (section==DESK_SETTING_METRICS || section==DESK_SETTING_COLORS || (section==DESK_SETTING_SPI && spi_appearance(value)))
+            d->theme_reread=1;
+        if (section==DESK_SETTING_INTL) desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+        desk_setting_announce(d,section,value,announce==DESK_ANNOUNCE_NATIVE);
+        return;
+    }
     d->shell_state_announce|=announce;
     if (!desk_folder_view_changed(d)) {   /* no folder poll to re-read them */
         int pending=d->shell_state_announce; d->shell_state_announce=0;
         shell_state_send(d,-1,1,!(pending&DESK_ANNOUNCE_ALL));
     }
 }
-void desk_setting_changed(struct desktop *d, unsigned section) { setting_changed(d,section,DESK_ANNOUNCE_ALL); }
+void desk_setting_changed(struct desktop *d, unsigned section) { setting_changed(d,section,0,DESK_ANNOUNCE_ALL); }
 /* The folder poll read the Folder Options (values | DESK_SHELLSTATE_KNOWN):
  * the first reading goes to the open native windows; a later different one
  * is a change, announced to every program. */
@@ -5991,6 +6037,7 @@ static int regional_setting(struct desktop *d, const struct desk_packet *p)
         desk_put32(event.data+16,p->index);
         desk_queue(d,k,&event);
     }
+    desk_setting_announce(d,DESK_SETTING_INTL,0,1);   /* fx-sshchk round 7: the native windows hear "intl" too */
     return 0;
 }
 /* fx-gap61 w32r4: RegisterHotKey/UnregisterHotKey of a Win32 program (DESK_HOTKEY, protocol.h), after
@@ -6250,7 +6297,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
          * in the system"). Any Win32 program may ask, as any may broadcast;
          * the reading is the user's own registry, never the request. */
         int error=!d->shell ? -EPERM : desk_session_busy(d) ? -EBUSY : 0;
-        if(!error) setting_changed(d,p.index,DESK_ANNOUNCE_NATIVE);
+        if(!error) setting_changed(d,p.index,p.values[0],DESK_ANNOUNCE_NATIVE);   /* round 7: every topic */
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
     }

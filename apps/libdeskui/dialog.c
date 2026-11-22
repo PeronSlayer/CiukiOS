@@ -551,6 +551,10 @@ uint32_t (*du_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint3
  * value. Kept here, beside their reader, so that every program and test
  * linking the dialogs links them; client.c's window loop feeds them. */
 _Static_assert(DU_SETTING_SHELLSTATE == DESK_SETTING_SHELLSTATE, "setting sections");
+_Static_assert(DU_SETTING_INTL == DESK_SETTING_INTL && DU_SETTING_ENVIRONMENT == DESK_SETTING_ENVIRONMENT &&
+               DU_SETTING_POLICY == DESK_SETTING_POLICY && DU_SETTING_METRICS == DESK_SETTING_METRICS &&
+               DU_SETTING_COLORS == DESK_SETTING_COLORS && DU_SETTING_SPI == DESK_SETTING_SPI &&
+               DESK_SETTING_LAST == 7u, "fx-sshchk round 7 setting sections");
 static unsigned du_settings_changed[DESK_SETTING_LAST + 1];
 static unsigned du_shell_state;   /* DESK_SHELLSTATE_* bits the desktop sent; 0 before the first */
 void du_setting_note(unsigned section, unsigned flags, unsigned value)

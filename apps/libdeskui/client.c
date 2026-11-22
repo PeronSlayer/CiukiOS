@@ -1131,7 +1131,11 @@ int du_window_turn(struct du_window *w, uint64_t now)
         case DESK_CLIPBOARD_EVENT: du_clip_event(&p.clip); break;
         case DESK_SETTING_CHANGED:   /* fx-sshchk round 5: WM_SETTINGCHANGE */
             du_setting_note(p.index, p.flags, p.values[0]);   /* dialog.c keeps it for the dialogs */
-            if (p.flags & DESK_SETTING_NOTIFY) w->ui->dirty = 1;
+            if (p.flags & DESK_SETTING_NOTIFY) {
+                w->ui->dirty = 1;
+                /* fx-sshchk round 7: the program hears the topic, as a Win32 window WM_SETTINGCHANGE */
+                if (w->message) w->message(w, &p, w->user);
+            }
             break;
         case DESK_NOTIFY_EVENT:
             if (w->notify_event) {
