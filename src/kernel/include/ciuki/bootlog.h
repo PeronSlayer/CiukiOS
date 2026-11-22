@@ -47,11 +47,53 @@
 #define BOOTLOG_PREVIOUS_LEAF "BOOT1.LOG"
 #define BOOTLOG_OLDEST_LEAF "BOOT2.LOG"
 #define BOOTLOG_PATH_BYTES 48u
+/* fx-t23logs D2 (lead decision 2026-11-22): the boot log covers the whole
+ * boot. Trial upd12n boot 58 kept 0-2 and 40-46 minutes of a 46-minute
+ * session: each wrap cut BOOT.LOG back to its 128 KiB prefix (rotations=2).
+ * BOOT.LOG keeps the prefix and the boot's first lap; the ring then goes on
+ * in segment files BOOT.L01..BOOT.L<max> (BOOT1.Lnn, BOOT2.Lnn for the two
+ * earlier boots, renamed with their BOOT.LOG at activation). Each segment
+ * starts with "[bootlog] segment seq=<n> ms=<uptime>" and holds whole
+ * records; when the segments are all used the oldest is dropped and its
+ * name reused. At most BOOTLOG_SEGMENTS per boot (2.75 + 12 x 2.625 =
+ * 34.25 MiB, about five hours at the 7-8 MB/h boot 58 wrote with the DOS
+ * perf banks every 5 s, more without them), and the three kept boots'
+ * segments take at most 1/BOOTLOG_SEGMENT_SHARE of the free space found at
+ * activation; below one segment's share the single-file wrap stays. The RAM
+ * footprint is unchanged (no per-segment buffer). ciuki-logs boot, boot1
+ * and boot2 print BOOT.LOG and its segments in order. */
+#define BOOTLOG_SEGMENT BOOTLOG_RING
+#define BOOTLOG_SEGMENTS 12u
+#define BOOTLOG_SEGMENT_SHARE 8u
+/* fx-folderids round 2: one rule for BOOT.LOG and its segments. The segment
+ * names are leaves of the same LOGS folder (bootlog_segment_leaf, then
+ * bootlog_path): C:/CiukiOS/System/Logs/BOOT1.L07 on a native layout,
+ * C:/System/Logs/BOOT1.L07 otherwise. */
+#define BOOTLOG_SEGMENT_LEAF_BYTES 10u
 #define BOOTLOG_SYNC_TIMEOUT_MS 2000u
 /* Mount-crash's runner deadline is 300 seconds, including the cut workload. */
 #define BOOTLOG_PAUSE_MAX_MS 300000u
 static inline bool bootlog_path(char out[BOOTLOG_PATH_BYTES], const char *leaf)
 { return folder_path(out, BOOTLOG_PATH_BYTES, "C:", FOLDER_ID_LOGS, leaf); }
+/* "BOOT.L07", "BOOT1.L07", "BOOT2.L07" (8.3): boot 0 is this boot, 1 and 2
+ * the earlier ones; index 1..BOOTLOG_SEGMENTS. false for anything else. */
+static inline bool bootlog_segment_leaf(char out[BOOTLOG_SEGMENT_LEAF_BYTES], unsigned boot, unsigned index)
+{
+    static const char *const bases[3] = {"BOOT", "BOOT1", "BOOT2"};
+    unsigned o = 0;
+    out[0] = 0;
+    if (boot > 2 || !index || index > 99) return false;
+    for (const char *base = bases[boot]; *base; base++) out[o++] = *base;
+    out[o++] = '.'; out[o++] = 'L';
+    out[o++] = (char)('0' + index / 10 % 10); out[o++] = (char)('0' + index % 10); out[o] = 0;
+    return true;
+}
+static inline bool bootlog_segment_path(char out[BOOTLOG_PATH_BYTES], unsigned boot, unsigned index)
+{
+    char leaf[BOOTLOG_SEGMENT_LEAF_BYTES];
+    if (!bootlog_segment_leaf(leaf, boot, index)) { out[0] = 0; return false; }
+    return bootlog_path(out, leaf);
+}
 struct vfs;
 struct block_cache;
 struct bootlog_stats {
@@ -68,6 +110,11 @@ struct bootlog_stats {
      * deliberate per-window suppression, which is not part of `dropped`. */
     uint32_t dropped_statistic, records_dropped_statistic;
     uint32_t budget_dropped_lines, budget_windows;
+    /* fx-t23logs D2: segments opened this boot (the current one's sequence),
+     * names reused (oldest dropped), the per-boot maximum chosen at
+     * activation (0: single-file wrap) and the first segment error. */
+    uint32_t segments, segment_reuses, segment_max;
+    int segment_error;
 };
 /* No allocation, no VFS, no logging. Ordinary output only; never call from
  * kputs_raw/rec_emit_panicsafe/panic. May collect before storage_init. */

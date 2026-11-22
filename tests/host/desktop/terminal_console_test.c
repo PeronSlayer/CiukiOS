@@ -148,6 +148,7 @@ static int remote_startup_enable(void *ctx, const struct term_startup *e, int en
 static const char *remote_source(void *ctx, unsigned source) { (void)ctx; return source == 4 ? "HKLM Run" : "?"; }
 static const struct term_system_host remote_system = {.startup_list = remote_startup, .startup_enable = remote_startup_enable, .startup_source = remote_source};
 
+static int dir_short_name(void *ctx, const char *path, char out[16]);   /* fx-sshchk round 3 */
 /* Runs cmd with argv on `input`; returns the exit status and the output in *out (malloc'd). */
 static int session(int pty, const char *input, size_t input_length, int argc, char **argv, char **out)
 {
@@ -158,6 +159,7 @@ static int session(int pty, const char *input, size_t input_length, int argc, ch
     h.fs = fake_vfs; h.processes = processes; h.kill = kill_process; h.power = power; h.now = now; h.cwd = cwd;
     h.audit = audit; h.time_zone = time_zone; h.system_info = system_info; h.run = run;
     h.users = session_users; h.system = session_system;   /* fx-sshchk: NULL unless a test installs them */
+    h.short_name = dir_short_name;
     memset(&console, 0, sizeof(console));
     assert(!term_console_open(&console, &h, in[0], o, pty));
     int status = term_console_main(&console, argc, argv);
@@ -371,6 +373,92 @@ static void test_remote_session_registry(void)
     assert(single("PROGRAMS", &o) == 1); HAS(o, "DOOM (shareware)"); HAS(o, "The installed Windows programs could not be read"); LACKS(o, "No programs are installed"); free(o);
     remote_registry = 0; session_users = NULL; session_system = NULL;
 }
+/* fx-sshchk round 3 decision 6: DIR /Q (owner), /X (8.3 short names), /T:C|A|W (time field shown and
+ * sorted by), and the session user's own Regional Settings (the session's desktop.cfg). */
+static int dir_short_name(void *ctx, const char *path, char out[16])
+{
+    (void)ctx;
+    if (strstr(path, "Program Files")) { snprintf(out, 16, "PROGRA~1"); return 0; }
+    if (strstr(path, "Progress.txt")) { snprintf(out, 16, "PROGRE~1.TXT"); return 0; }
+    if (strstr(path, "report.txt")) { snprintf(out, 16, "REPORT.TXT"); return 0; }   /* already 8.3: no short name shown */
+    return -ENOENT;
+}
+static int dir_long_owner;   /* round 4: an account name that makes the owner longer than 23 columns */
+static int dir_accounts(void *ctx, struct cpa_request *q, struct cpa_view *v)
+{
+    (void)ctx; assert(q->action == CPA_READ); memset(v, 0, sizeof(*v));
+    v->count = 2; v->records[0].uid = 1000; snprintf(v->records[0].name, CPA_NAME, dir_long_owner == 2 ? "Niccol\xc3\xb2" : dir_long_owner == 3 ? "Administrat\xc3\xb2reBis" : dir_long_owner ? "AdministratorePrincipale" : "CiukiUser");
+    v->records[1].uid = 1001; snprintf(v->records[1].name, CPA_NAME, "Guest"); v->valid = 1;
+    return 0;
+}
+static const struct term_users_host dir_users = {.accounts = dir_accounts};
+static void dir_round3(void)
+{
+    char *o;
+    int a = fake_create("/Documents/Progress.txt", FM_FILE); if (a < 0) a = fake_lookup("/Documents/Progress.txt");
+    int b = fake_lookup("/Documents/report.txt"); assert(a >= 0 && b >= 0);
+    /* Progress.txt: written 2026-11-21 14:16, created 2026-11-01 09:05, accessed 2026-11-20 00:00 (UTC) */
+    fake_nodes[a].meta.modified = 1795270560; fake_nodes[a].meta.created = 1793523900; fake_nodes[a].meta.accessed = 1795132800;
+    fake_nodes[a].meta.time_mask = FM_TIME_CREATED | FM_TIME_ACCESSED; fake_nodes[a].meta.uid = 1000; fake_nodes[a].meta.owner_known = 1;
+    /* report.txt: written 2026-11-21 08:00, created 2026-11-10 10:00, no access time kept */
+    fake_nodes[b].meta.modified = 1795248000; fake_nodes[b].meta.created = 1794650400; fake_nodes[b].meta.time_mask = FM_TIME_CREATED;
+    fake_nodes[b].meta.uid = 0; fake_nodes[b].meta.owner_known = 1;
+    int c = fake_lookup("/Documents/Program Files"); assert(c >= 0); fake_nodes[c].meta.uid = 4242; fake_nodes[c].meta.owner_known = 1;
+    /* the session user's Regional Settings: en_US pictures from the session's desktop.cfg */
+    char cfg[512]; const char *tmp = getenv("TMPDIR"); snprintf(cfg, sizeof(cfg), "%s/desktop.cfg", tmp ? tmp : ".");
+    FILE *f = fopen(cfg, "w"); assert(f);
+    fputs("regional_locale=en_US\nregional_date=M/d/yy\nregional_time=h:mm:ss tt\n", f); fclose(f);
+    setenv("CIUKI_PROFILE_SETTINGS", cfg, 1); setenv("LC_ALL", "C", 1);   /* spawn's LC_ALL=C must not decide DIR's format */
+    assert(single("DIR /A-D Progress.txt", &o) == 0); HAS(o, "11/21/2026  02:16 PM               123 Progress.txt\n"); free(o);
+    f = fopen(cfg, "w"); assert(f); fputs("regional_locale=it_IT\n", f); fclose(f);
+    assert(single("DIR /A-D Progress.txt", &o) == 0); HAS(o, "21/11/2026  14:16               123 Progress.txt\n"); free(o);
+    /* /T:C, /T:A, /T:W and /T alone; an unknown field is an invalid switch */
+    assert(single("DIR /T:C Progress.txt", &o) == 0); HAS(o, "01/11/2026  09:05               123 Progress.txt\n"); free(o);
+    assert(single("DIR /TA Progress.txt", &o) == 0); HAS(o, "20/11/2026  00:00               123 Progress.txt\n"); free(o);
+    assert(single("DIR /T:W Progress.txt", &o) == 0); HAS(o, "21/11/2026  14:16               123 Progress.txt\n"); free(o);
+    assert(single("DIR /T report.txt", &o) == 0); HAS(o, "21/11/2026  08:00                12 report.txt\n"); free(o);
+    assert(single("DIR /T:A report.txt", &o) == 0); HAS(o, "21/11/2026  08:00                12 report.txt\n"); free(o);   /* no access time kept: last write */
+    assert(single("DIR /T:Z", &o) == 1); HAS(o, "Invalid switch"); free(o);
+    /* /O:D sorts by the /T field: by last write report.txt (08:00) comes first, by creation Progress.txt (1 Nov) */
+    assert(single("DIR /B /A-D /OD", &o) == 0); HAS(o, "report.txt\nProgress.txt\n"); free(o);
+    assert(single("DIR /B /A-D /OD /T:C", &o) == 0); HAS(o, "Progress.txt\nreport.txt\n"); free(o);
+    /* /Q: the owner as LookupAccountSid names it (computer\\account, NT AUTHORITY\\SYSTEM, empty when unknown) */
+    session_users = &dir_users;
+    assert(single("DIR /Q", &o) == 0);
+    HAS(o, "               123 CIUKI-T23\\CiukiUser    Progress.txt\n");
+    HAS(o, "                12 NT AUTHORITY\\SYSTEM    report.txt\n");
+    HAS(o, "    <DIR>                                 Program Files\n");   /* uid 4242: no such account */
+    free(o);
+    assert(single("DIR /Q /W", &o) == 0); LACKS(o, "CiukiUser"); HAS(o, "[Program Files]"); free(o);   /* /W drops /Q */
+    session_users = NULL;
+    /* /X: the short name in 13 columns before the long name, blank for a name that is already 8.3 */
+    assert(single("DIR /X", &o) == 0);
+    HAS(o, "    <DIR>          PROGRA~1     Program Files\n");
+    HAS(o, "               123 PROGRE~1.TXT Progress.txt\n");
+    HAS(o, "                12              report.txt\n");
+    free(o);
+    assert(single("DIR /X /B", &o) == 0); LACKS(o, "PROGRA~1"); free(o);   /* /B drops /X */
+    assert(single("DIR /X /W", &o) == 0); HAS(o, "PROGRA~1     Program Files\n"); LACKS(o, "[Program Files]"); free(o);   /* /X drops /W */
+    session_users = &dir_users;
+    /* round 4 decision 3: the owner (23 columns, cut) first, the short name right before the long name, as Windows */
+    assert(single("DIR /X /Q Progress.txt", &o) == 0); HAS(o, "               123 CIUKI-T23\\CiukiUser    PROGRE~1.TXT Progress.txt\n"); free(o);
+    assert(single("DIR /Q /X", &o) == 0);
+    HAS(o, "    <DIR>                                 PROGRA~1     Program Files\n");   /* unknown owner: 23 blank columns */
+    HAS(o, "                12 NT AUTHORITY\\SYSTEM                 report.txt\n");   /* already 8.3: 13 blank columns */
+    free(o);
+    dir_long_owner = 1;   /* an owner longer than 23 columns is cut, the name follows with no separator */
+    assert(single("DIR /Q Progress.txt", &o) == 0); HAS(o, "               123 CIUKI-T23\\AdministratorProgress.txt\n"); free(o);
+    assert(single("DIR /Q /X Progress.txt", &o) == 0); HAS(o, "               123 CIUKI-T23\\AdministratorPROGRE~1.TXT Progress.txt\n"); free(o);
+    /* UTF-8 owners: padded and cut by characters, never inside one */
+    dir_long_owner = 2;
+    assert(single("DIR /Q Progress.txt", &o) == 0); HAS(o, "               123 CIUKI-T23\\Niccol\xc3\xb2      Progress.txt\n"); free(o);
+    dir_long_owner = 3;
+    assert(single("DIR /Q Progress.txt", &o) == 0); HAS(o, "               123 CIUKI-T23\\Administrat\xc3\xb2rProgress.txt\n"); free(o);
+    dir_long_owner = 0;
+    session_users = NULL;
+    unsetenv("CIUKI_PROFILE_SETTINGS"); unsetenv("LC_ALL"); remove(cfg);
+}
+
 /* fx-sshchk item 7: cmd's completion (first full match, quoted, Tab cycles, Shift+Tab = ESC [ Z
  * goes back, folders only after CD/MD/RD) and cmd's DIR (header, dates, switches, internal folders). */
 static void test_completion_and_dir(void)
@@ -378,10 +466,13 @@ static void test_completion_and_dir(void)
     char *o, stamp[48];
     /* the date and time column: regional order and separator, dd/MM and yyyy as cmd, 12/24-hour clock */
     struct tm tm; memset(&tm, 0, sizeof(tm)); tm.tm_year = 126; tm.tm_mon = 10; tm.tm_mday = 21; tm.tm_hour = 15; tm.tm_min = 16;
-    term_dir_stamp("%d/%m/%Y", "%H:%M:%S", "", "", &tm, stamp, sizeof(stamp)); HAS(stamp, "21/11/2026  15:16");          /* it_IT dd/MM/yyyy HH:mm:ss */
-    term_dir_stamp("%-m/%-d/%y", "%-I:%M:%S %p", "AM", "PM", &tm, stamp, sizeof(stamp)); HAS(stamp, "11/21/2026  03:16 PM");  /* en_US M/d/yy h:mm:ss tt */
-    term_dir_stamp("%Y-%m-%d", "%H:%M", "", "", &tm, stamp, sizeof(stamp)); HAS(stamp, "2026-11-21  15:16");
-    tm.tm_hour = 0; term_dir_stamp("%D", "%r", "AM", "PM", &tm, stamp, sizeof(stamp)); HAS(stamp, "11/21/2026  12:16 AM");
+    /* round 3: the Regional Settings pictures themselves (regional_model.h), not the process locale */
+    term_dir_stamp("dd/MM/yyyy", "HH:mm:ss", "", "", &tm, stamp, sizeof(stamp)); HAS(stamp, "21/11/2026  15:16");          /* it_IT */
+    term_dir_stamp("M/d/yy", "h:mm:ss tt", "AM", "PM", &tm, stamp, sizeof(stamp)); HAS(stamp, "11/21/2026  03:16 PM");  /* en_US */
+    term_dir_stamp("yyyy-MM-dd", "HH:mm", "", "", &tm, stamp, sizeof(stamp)); HAS(stamp, "2026-11-21  15:16");
+    term_dir_stamp("dd.MM.yyyy", "H.mm.ss", "", "", &tm, stamp, sizeof(stamp)); HAS(stamp, "21.11.2026  15:16");
+    term_dir_stamp("'Day' d/M/yy", "hh:mm tt", "", "", &tm, stamp, sizeof(stamp)); HAS(stamp, "21/11/2026  03:16 PM");   /* quoted text skipped */
+    tm.tm_hour = 0; term_dir_stamp("M/d/yyyy", "h:mm:ss tt", "AM", "PM", &tm, stamp, sizeof(stamp)); HAS(stamp, "11/21/2026  12:16 AM");
     assert(fake_create("/Documents/Program Files", FM_DIR) >= 0 && fake_create("/Documents/Programs", FM_DIR) >= 0);
     int f = fake_create("/Documents/Progress.txt", FM_FILE); assert(f >= 0);
     fake_nodes[f].meta.size = 123; fake_nodes[f].meta.modified = 1795270560;   /* 2026-11-21 14:16 UTC */
@@ -428,6 +519,7 @@ static void test_completion_and_dir(void)
     assert(single("DIR /B /A C:\\", &o) == 0); HAS(o, "dev\n"); HAS(o, "mnt\n"); HAS(o, "Games\n"); free(o);
     assert(single("DIR /B /AHS C:\\", &o) == 0); HAS(o, "dev\n"); LACKS(o, "Games"); free(o);
     assert(single("DIR /S /B /A C:\\", &o) == 0); LACKS(o, "C:\\mnt\\d"); HAS(o, "C:\\Documents\\Programs\\deep.txt"); free(o);
+    dir_round3();
 }
 
 /* fx-sshchk item 8: RD /S [/Q] and DELTREE [/Y] remove a tree (Files' delete job, permanent), audited. */

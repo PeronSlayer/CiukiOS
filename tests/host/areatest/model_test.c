@@ -355,9 +355,30 @@ static void test_animation_duration(void)
         /* A ring hold that carried the window (the T23 model's 800x600 close): passes, with its engine-copied pixels. */
         {"frames=17 ms=268 fps=63 frame_max_us=13472 held=1 over_window=0 duration_ms=200 sprite_px_max=150000 cap=559 held_frames=3 image=1 ring_px_max=262164 ring_rows=509", AT_PASS, "", "anim_ring_px=262164", "anim_cap=559"},
         {"frames=17 ms=268 fps=63 frame_max_us=27212 held=1 over_window=0 duration_ms=200 sprite_px_max=150000 cap=559 held_frames=3 image=1 ring_px_max=262164 ring_rows=509", AT_FAIL, "anim_frame_slow", "anim_ring_px=262164", "anim_cap=559"},
+        /* fx-anim3d: a maximised close the 3D engine carried (the T23 model's row): judged as
+         * every window animation, with the 3D figures... */
+        {"frames=29 ms=474 fps=61 frame_max_us=15654 held=1 over_window=0 duration_ms=200 sprite_px_max=150984 cap=1000 held_frames=4 image=1 ring_px_max=0 ring_rows=0 path=3d tex_upload_us=124831 gpu_frames=6 gpu_us_max=14370 gpu_px_max=704900 gpu=on", AT_PASS, "", "anim_gpu_us=14370", "anim_cap=1000"},
+        {"frames=29 ms=474 fps=61 frame_max_us=21000 held=1 over_window=0 duration_ms=200 sprite_px_max=150984 cap=1000 held_frames=4 image=1 ring_px_max=0 ring_rows=0 path=3d tex_upload_us=124831 gpu_frames=6 gpu_us_max=19000 gpu_px_max=704900 gpu=on", AT_FAIL, "anim_frame_slow", "anim_gpu=1", "anim_cap=1000"},
+        /* ...a maximised close left without its image although the 3D path should have
+         * carried it (its first frame too slow on this machine, a fault, the textures late)... */
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=slow", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=disabled", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=uncalibrated gpu_rate_ps=0", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        /* fx-anim3d round 2: the click-to-first-move figure of a 3D-carried close, and an
+         * 800x600 close round 4 carried because the 3D motion would have started later
+         * (gpu=start): its record has round 4's image, no failure. */
+        {"frames=22 ms=385 fps=57 frame_max_us=16021 held=1 over_window=0 duration_ms=200 sprite_px_max=150984 cap=1000 held_frames=0 image=1 ring_px_max=0 ring_rows=0 path=3d tex_upload_us=78541 gpu_frames=6 gpu_us_max=14370 gpu_px_max=704900 gpu=on gpu_rate_ps=20237 start_us=240451 gpu_start_us=153253", AT_PASS, "", "anim_start_us=240451", "anim_cap=1000"},
+        {"frames=18 ms=282 fps=62 frame_max_us=13634 held=1 over_window=0 duration_ms=200 sprite_px_max=150000 cap=350 held_frames=3 image=1 ring_px_max=262164 ring_rows=512 path=blit tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=start gpu_rate_ps=20237 start_us=4820 gpu_start_us=124183", AT_PASS, "", "anim_start_us=4820", "anim_cap=350"},
+        /* ...and a maximised close the 3D path refused because this machine's strips would not be in
+         * within 300 ms (no write-combined alias: gpu=load) is a window the 3D path should have carried. */
+        {"frames=9 ms=213 fps=42 frame_max_us=16320 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=512 path=blit tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=load gpu_rate_ps=20237 start_us=0 gpu_start_us=366000", AT_FAIL, "anim_ring_no_image", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=16320 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=load gpu_rate_ps=20237 start_us=0 gpu_start_us=366000", AT_FAIL, "anim_3d_no_image", NULL, "anim_cap=1"},
+        /* ...but not when the adapter's 3D was not the desktop's to use (a game has it, not qualified). */
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=busy", AT_PASS, "", NULL, "anim_cap=1"},
+        {"frames=9 ms=213 fps=42 frame_max_us=13482 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0 path=cpu tex_upload_us=0 gpu_frames=0 gpu_us_max=0 gpu_px_max=0 gpu=refused", AT_PASS, "", NULL, "anim_cap=1"},
     };
     for (unsigned k = 0; k < sizeof(rows) / sizeof(rows[0]); k++) {
-        char line[400];
+        char line[700];
         m.checks[f].status = AT_PASS; m.checks[f].figures[0] = 0; m.checks[f].reason[0] = 0;
         at_slice_begin(&s, "0badc0de");
         feed(&s, "[user 12] [areatest] begin shell.files run=0badc0de");

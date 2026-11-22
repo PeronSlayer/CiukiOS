@@ -45,6 +45,7 @@ static void read_recovery(const char *path)
         free(buf);cleanup();
     }
     setup(path,false);use_uhci();m.h.irq_attached=true;attach();
+    m.read_commands=0; /* fx-usbstick round 2: not the bind's block-zero READ(10) */
     m.read_fault_kind=m.read_fault_commands=1;m.reset_fail=true;
     uint8_t *buf=malloc(BLKDEV_READ_BYTES);assert(buf);
     assert(block()->read(block(),0,128,buf)==-FS_EIO && block()->quarantined);
@@ -52,24 +53,24 @@ static void read_recovery(const char *path)
     free(buf);cleanup();
     /* Single-sector READ(10): the f1-74 reset-qualified retry. Multi-sector
      * STALL/CSW faults take the f1-96b ladder (f1_96_test.c, f1_96b_test.c). */
-    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.read_csw_stalls=2;
+    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.read_csw_stalls=2;m.read_commands=0;
     uint8_t stalled_buf[512];
     assert(!block()->read(block(),0,1,stalled_buf) && m.read_commands==2 && m.resets==1);
     assert(m.clear_in==2 && m.clear_out==1 && !block()->quarantined);
     cleanup();
-    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.data_stall=m.clear_fail=true;
+    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.data_stall=m.clear_fail=true;m.read_commands=0;
     assert(!block()->read(block(),0,1,stalled_buf) && m.read_commands==2 && m.resets==1);
     assert(m.clear_in==1 && m.clear_out==1 && !block()->quarantined);
     cleanup();
     for(unsigned short_bytes=64;short_bytes<=96;short_bytes+=32) {
-        setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.read_limit=short_bytes;
+        setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.read_limit=short_bytes;m.read_commands=0;
         uint8_t buf[512];
         assert(block()->read(block(),0,1,buf)==-FS_EIO && block()->quarantined);
         assert(m.read_commands==2 && device()->storage.trace.csw_available);
         assert(device()->storage.trace.data_actual==short_bytes && m.in_toggle==device()->storage.in_toggle);
         assert(strstr(records,"reason=short_command"));cleanup();
     }
-    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.data_crc=true;
+    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.data_crc=true;m.read_commands=0;
     uint8_t crc_buf[1024];assert(block()->read(block(),0,2,crc_buf)==-FS_EIO && block()->quarantined);
     assert(m.read_commands==1 && !strstr(records,"retry addr=1 cmd=28"));cleanup();
     puts("PASS F1-74 IRQ recovery: partial-data/missing-CSW/invalid-CSW step 128 -> 8 -> 1 after reset/clear-IN/clear-OUT (f1-96b); single-sector CSW STALL retries once; reset failure quarantines; short/ZLP preserve CSW/toggles; CRC never replayed");

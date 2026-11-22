@@ -162,6 +162,8 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS IMM production USER:',output)
         self.assertIn('PASS w32r4 deactivation bounded:',output)  # fx-gap61 w32r4 richole stall
         self.assertIn('PASS fx-instfocus MessageBox focus and keys:',output)  # acc-installers inno2/inno3
+        self.assertIn('PASS fx-t23logs EndDialog: an ended modeless prompt',output)  # trial boot 58 Half-Life
+        self.assertIn('PASS fx-t23logs X1 USER:',output)  # trial boot 58: no WinEvent publication without a subscriber
         self.assertNotIn('imm32.dll!',output)
         self.assertIn('[win32] exit pid=',output)
         for line in ('TRACE window order','TRACE display seam','TRACE lifecycle','TRACE SystemParametersInfo',
@@ -208,6 +210,11 @@ class User32Tests(unittest.TestCase):
                      'ChangeMenuA/W, MenuItemFromPoint','DrawCaption','SwapMouseButton','Get/SetMessageExtraInfo',
                      'EnumDisplaySettingsExA, ChangeDisplaySettingsExA, EnumDisplayDevicesA','DDEML: KeepStringHandle','RegisterHotKey/UnregisterHotKey'):
             self.assertIn('TRACE fx-gap61 w32r4 '+part,output)
+        self.assertIn('TRACE fx-sshchk round 5 SETTING_CHANGED -> WM_SETTINGCHANGE "ShellState" to top-level windows only',output)
+        self.assertIn('TRACE fx-sshchk round 6 HWND_BROADCAST: top-level windows of every process (directory), strings copied',output)
+        self.assertIn('TRACE fx-sshchk round 7 async pointer messages: ERROR_MESSAGE_SYNC_ONLY',output)
+        self.assertIn('TRACE fx-sshchk round 8 SetSysColors: one DESK_SYSCOLORS request',output)
+        self.assertIn('TRACE fx-sshchk round 7 SETTING_CHANGED topics',output)
         self.assertIn('PASS fx-gap61 w32r4 Windows 98 USER32 ports from Wine 10.0',output)
         self.assertIn('TRACE fx-wormsw16 AnyPopup: visible owned top-level window only',output)
         self.assertIn('TRACE fx-wormsauto foreign windows: GetWindow desktop walk across processes in EnumWindows order',output)

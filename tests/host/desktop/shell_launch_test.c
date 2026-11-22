@@ -2886,6 +2886,7 @@ int main(int argc,char **argv)
     test_close_run_focus();
     test_endtask_lifetime();   /* fx-endtask */
 #ifndef DESK_FOOTPRINT_TEST
+    test_t23logs_end_task_focus();   /* fx-t23logs */
     test_areatest_end_task_dialog();   /* fx-q3stab round 2 */
 #endif
     test_thread_capacity(); /* last: it leaves the launcher worker started */

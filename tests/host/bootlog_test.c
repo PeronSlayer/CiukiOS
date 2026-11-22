@@ -55,20 +55,76 @@ static void storage_call(void)
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
 { storage_call(); CHECK(v == &fs && drive == 2); t->vfs = v; return 0; }
 void vfs_table_destroy(struct vfs_table *t) { storage_call(); CHECK(t->vfs == &fs); }
+/* fx-t23logs D2: segment files BOOT.L01..BOOT.L12 are handles 101..112;
+ * the model stores the first SEG_FILES of them. BOOT.LOG stays handle 1. */
+#define SEG_FILES 3u
+static unsigned char seg_disk[SEG_FILES][BOOTLOG_SEGMENT];
+static uint32_t seg_disk_size[BOOTLOG_SEGMENTS + 1], seg_disk_position[BOOTLOG_SEGMENTS + 1], seg_published[BOOTLOG_SEGMENTS + 1];
+static bool seg_exists[BOOTLOG_SEGMENTS + 1], seg_opened[BOOTLOG_SEGMENTS + 1];
+static unsigned seg_rotations, seg_deletes, seg_commits, seg_final_publications;
+static uint64_t model_free;           /* vfs_free_space: 0 keeps the single-file wrap */
+static int fail_segment_open;
+static unsigned segment_index(const char *path)
+{
+    const char *dir = fixture_folder(FOLDER_ID_LOGS, "BOOT.L"); /* fx-folderids */
+    size_t n = strlen(dir);
+    if (strncmp(path, dir, n) || strlen(path) != n + 2 || path[n] < '0' || path[n] > '9' || path[n + 1] < '0' || path[n + 1] > '9') return 0;
+    unsigned i = (unsigned)(path[n] - '0') * 10 + (unsigned)(path[n + 1] - '0');
+    CHECK(i >= 1 && i <= BOOTLOG_SEGMENTS); return i;
+}
+static unsigned seg_of(int h) { return h > 100 && h <= 100 + (int)BOOTLOG_SEGMENTS ? (unsigned)h - 100 : 0; }
 int vfs_open(struct vfs_table *t, const char *path, unsigned mode, enum vfs_share share, uint8_t attr)
-{ storage_call(); CHECK(t->vfs == &fs && !strcmp(path, fixture_folder(FOLDER_ID_LOGS, BOOTLOG_LEAF))); CHECK(mode == (VFS_READ|VFS_WRITE|VFS_CREATE) && share == VFS_DENY_WRITE && !attr); return 1; }
+{
+    storage_call(); CHECK(mode == (VFS_READ|VFS_WRITE|VFS_CREATE) && share == VFS_DENY_WRITE && !attr && t->vfs == &fs);
+    unsigned i = segment_index(path);
+    if (!i) { CHECK(!strcmp(path, fixture_folder(FOLDER_ID_LOGS, BOOTLOG_LEAF))); return 1; }
+    if (fail_segment_open) return fail_segment_open;
+    CHECK(i <= SEG_FILES && !seg_opened[i]);
+    if (!seg_exists[i]) { seg_exists[i] = true; seg_disk_size[i] = seg_published[i] = 0; }
+    seg_opened[i] = true; seg_disk_position[i] = 0; return 100 + (int)i;
+}
+int vfs_delete(struct vfs_table *t, const char *path)
+{
+    storage_call(); CHECK(t->vfs == &fs);
+    unsigned i = segment_index(path); CHECK(i && !seg_opened[i]);
+    if (!seg_exists[i]) return -FS_ENOENT;
+    seg_exists[i] = false; seg_disk_size[i] = seg_published[i] = 0; seg_deletes++; return 0;
+}
+int vfs_free_space(struct vfs_table *t, unsigned drive, uint64_t *bytes, uint32_t *cluster)
+{ storage_call(); CHECK(t->vfs == &fs && drive == 2); *bytes = model_free; *cluster = 4096; return 0; }
 int vfs_log_rotate(struct vfs_table *t, const char *a, const char *b, const char *c, uint32_t capacity)
 {
-    storage_call(); CHECK(t->vfs==&fs && !strcmp(a,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_LEAF)) &&
-        !strcmp(b,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_PREVIOUS_LEAF)) && !strcmp(c,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_OLDEST_LEAF)) && capacity==BOOTLOG_LIMIT);
-    return 0; /* Names/chain recovery are tested against real FAT fixtures. */
+    storage_call(); CHECK(t->vfs==&fs);
+    if (!strcmp(a,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_LEAF))) {
+        CHECK(!strcmp(b,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_PREVIOUS_LEAF)) &&
+              !strcmp(c,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_OLDEST_LEAF)) && capacity==BOOTLOG_LIMIT);
+        return 0; /* Names/chain recovery are tested against real FAT fixtures. */
+    }
+    /* The earlier boots' segments move with their BOOT.LOG, every name. */
+    unsigned i = segment_index(a); CHECK(i == seg_rotations % BOOTLOG_SEGMENTS + 1 && capacity == BOOTLOG_SEGMENT);
+    /* fx-folderids: the segments are leaves of the LOGS folder, like BOOT.LOG. */
+    char want[16]; snprintf(want, sizeof(want), "BOOT1.L%02u", i); CHECK(!strcmp(b, fixture_folder(FOLDER_ID_LOGS, want)));
+    snprintf(want, sizeof(want), "BOOT2.L%02u", i); CHECK(!strcmp(c, fixture_folder(FOLDER_ID_LOGS, want)));
+    seg_exists[i] = false; seg_rotations++; return 0;
 }
 int vfs_seek(struct vfs_table *t, int h, int64_t offset, enum vfs_whence whence, uint64_t *at)
-{ (void)t; storage_call(); CHECK(h == 1 && whence == VFS_SEEK_SET && offset >= 0 && offset <= BOOTLOG_LIMIT); if (fail_seek) return -FS_EIO; *at = disk_position = (uint32_t)offset; return 0; }
+{
+    (void)t; storage_call(); CHECK(whence == VFS_SEEK_SET && offset >= 0);
+    if (seg_of(h)) { CHECK(seg_opened[seg_of(h)] && offset <= BOOTLOG_SEGMENT); *at = seg_disk_position[seg_of(h)] = (uint32_t)offset; return 0; }
+    CHECK(h == 1 && offset <= BOOTLOG_LIMIT); if (fail_seek) return -FS_EIO; *at = disk_position = (uint32_t)offset; return 0;
+}
 int vfs_truncate(struct vfs_table *t, int h, uint64_t size)
 { (void)t; storage_call(); CHECK(h == 1 && (size == 0 || size == BOOTLOG_PROTECTED)); if (fail_truncate) return -FS_EIO; if (size > disk_size) memset(disk + disk_size, 0, (size_t)size - disk_size); disk_size = (uint32_t)size; truncations++; return 0; }
 int vfs_log_write(struct vfs_table *t, int h, const void *data, size_t size, uint32_t logical_size, size_t *done)
 {
+    if (seg_of(h)) {
+        unsigned i = seg_of(h); uint32_t *at = &seg_disk_position[i];
+        storage_call(); CHECK(seg_opened[i] && size && size <= BOOTLOG_BATCH && !(size % BOOTLOG_ALIGNMENT) && !(*at % BOOTLOG_ALIGNMENT) &&
+                              *at + size <= BOOTLOG_SEGMENT && logical_size <= *at + size && logical_size <= BOOTLOG_SEGMENT);
+        if (fail_write) { *done = 0; return -FS_EIO; }
+        memcpy(seg_disk[i - 1] + *at, data, size); *at += (uint32_t)size; seg_disk_size[i] = logical_size;
+        *done = size; return 0;
+    }
     (void)t; storage_call(); CHECK(h == 1 && size && size <= BOOTLOG_BATCH && !(size % BOOTLOG_ALIGNMENT) && !(disk_position % BOOTLOG_ALIGNMENT) && disk_position + size <= BOOTLOG_LIMIT);
     *done = 0; if (fail_write) return -FS_EIO;
     if (short_write) size--;
@@ -84,6 +140,10 @@ int vfs_log_write(struct vfs_table *t, int h, const void *data, size_t size, uin
 }
 int vfs_log_reserve(struct vfs_table *t, int h, uint32_t capacity)
 {
+    if (seg_of(h)) {
+        storage_call(); CHECK(capacity == BOOTLOG_SEGMENT && seg_opened[seg_of(h)] && !seg_disk_size[seg_of(h)]);
+        memset(seg_disk[seg_of(h) - 1], 0, BOOTLOG_SEGMENT); return 0;
+    }
     (void)t; storage_call(); CHECK(h == 1 && capacity == BOOTLOG_LIMIT);
     if (fail_truncate) return -FS_EIO;
     memset(disk, 0, sizeof(disk)); disk_size = disk_position = published_size = 0;
@@ -91,16 +151,32 @@ int vfs_log_reserve(struct vfs_table *t, int h, uint32_t capacity)
 }
 int vfs_read(struct vfs_table *t, int h, void *data, size_t size, size_t *done)
 {
+    if (seg_of(h)) {
+        unsigned i = seg_of(h); storage_call(); CHECK(seg_opened[i] && seg_disk_position[i] + size <= seg_disk_size[i]);
+        memcpy(data, seg_disk[i - 1] + seg_disk_position[i], size); seg_disk_position[i] += (uint32_t)size; *done = size; return 0;
+    }
     (void)t; storage_call(); CHECK(h == 1 && disk_position + size <= disk_size);
     memcpy(data, disk + disk_position, size); disk_position += (uint32_t)size; *done = size; return 0;
 }
 int vfs_log_publish(struct vfs_table *t, int h, bool finish)
 {
+    if (seg_of(h)) {
+        unsigned i = seg_of(h); storage_call(); CHECK(seg_opened[i]);
+        seg_published[i] = seg_disk_size[i]; seg_final_publications += finish; return 0;
+    }
     (void)t; (void)finish; storage_call(); CHECK(h == 1);
     publications++; published_size = disk_size; return fail_commit ? -FS_EIO : 0;
 }
-int vfs_commit(struct vfs_table *t, int h) { (void)t; storage_call(); CHECK(h == 1); commits++;if (commit_hook) commit_hook();return fail_commit ? -FS_EIO : commit_result; }
-int vfs_close(struct vfs_table *t, int h) { (void)t; storage_call(); CHECK(h == 1); return 0; }
+int vfs_commit(struct vfs_table *t, int h)
+{
+    if (seg_of(h)) { storage_call(); CHECK(seg_opened[seg_of(h)]); seg_commits++; return 0; }
+    (void)t; storage_call(); CHECK(h == 1); commits++;if (commit_hook) commit_hook();return fail_commit ? -FS_EIO : commit_result;
+}
+int vfs_close(struct vfs_table *t, int h)
+{
+    if (seg_of(h)) { storage_call(); CHECK(seg_opened[seg_of(h)]); seg_opened[seg_of(h)] = false; return 0; }
+    (void)t; storage_call(); CHECK(h == 1); return 0;
+}
 static struct bootlog_stats snapshot(void) { struct bootlog_stats s; bootlog_snapshot(&s); return s; }
 static void drain(void)
 {
@@ -118,6 +194,9 @@ static void reset_model(void)
     calls = turns = commits = truncations = disk_position = publications = model_now = 0;
     fail_seek = fail_write = fail_truncate = fail_commit = commit_result = 0; short_write = false;
     sync_waiting=storage_turn=service_sync=produce_during_sync=false;device_write=NULL;commit_hook=NULL;
+    memset(seg_disk_size,0,sizeof(seg_disk_size)); memset(seg_disk_position,0,sizeof(seg_disk_position));
+    memset(seg_published,0,sizeof(seg_published)); memset(seg_exists,0,sizeof(seg_exists)); memset(seg_opened,0,sizeof(seg_opened));
+    seg_rotations=seg_deletes=seg_commits=seg_final_publications=0; model_free=0; fail_segment_open=0;
 }
 /* fx-ota netlog: every captured record is offered to the LAN stream, with
  * its class, also when this sink is disabled (storage failure or after
@@ -197,6 +276,80 @@ static void retention(void)
     bootlog_capture("NEXT BOOT\n", 10); CHECK(!bootlog_activate(&fs, true, 20));
     CHECK(!bootlog_shutdown() && disk_size == 10 && !memcmp(disk, "NEXT BOOT\n", 10));
     puts("bootlog: protected pre-mount bytes, periodic routing, 320KiB boundary/two wraps, zero padding, fresh qualified boot/shutdown PASS");
+}
+/* fx-t23logs D2 (lead decision 2026-11-22): the boot log covers the whole
+ * boot. Trial upd12n boot 58 kept 0-2 and 40-46 minutes of 46: each wrap cut
+ * BOOT.LOG back to its prefix ("rotations=2", the seam at the 2:00/40:54
+ * jump). Now BOOT.LOG keeps the prefix and the first lap, the ring goes on
+ * in BOOT.Lnn segments (whole records, a sequence header), the oldest
+ * segment is dropped first, and a segment that cannot be opened keeps the
+ * old wrap. */
+static void segment_line(char line[256], unsigned k)
+{
+    memset(line, 'x', 256); char head[16]; int n = snprintf(head, sizeof(head), "S%07u ", k);
+    memcpy(line, head, (size_t)n); line[255] = '\n';
+}
+static unsigned segment_check(unsigned i, unsigned seq, unsigned first)
+{
+    const unsigned char *b = seg_disk[i - 1]; uint32_t size = seg_disk_size[i];
+    char want[64]; int n = snprintf(want, sizeof(want), "[bootlog] segment seq=%u ms=", seq);
+    CHECK(size && !memcmp(b, want, (size_t)n));
+    const unsigned char *nl = memchr(b, '\n', size); CHECK(nl);
+    uint32_t at = (uint32_t)(nl - b) + 1, count = 0;
+    for (; at < size; at += 256, count++) {
+        if (size - at == 7) { CHECK(!memcmp(b + at, "S-sync\n", 7)); at += 7; break; }   /* the sync probe, last */
+        char line[256]; segment_line(line, first + count);
+        CHECK(at + 256 <= size && !memcmp(b + at, line, 256));   /* whole, in order, nothing lost */
+    }
+    CHECK(at == size && seg_published[i] == size);
+    return count;
+}
+static void segments(void)
+{
+    reset_model(); model_free = (uint64_t)BOOTLOG_SEGMENT_SHARE * 3u * SEG_FILES * BOOTLOG_SEGMENT;
+    bootlog_capture("FIRST BOOT\n", 11);
+    CHECK(!bootlog_activate(&fs, true, 1));
+    CHECK(seg_rotations == BOOTLOG_SEGMENTS && snapshot().segment_max == SEG_FILES && !snapshot().segment_error);
+    const unsigned lap = BOOTLOG_RING / 256, per_segment = BOOTLOG_SEGMENT / 256 - 1;   /* the header takes one record's room */
+    const unsigned total = lap + 4 * per_segment + 1000;                                  /* into the fifth segment */
+    static char line[256];
+    for (unsigned k = 0; k < total;) {
+        for (unsigned j = 0; j < 128 && k < total; j++, k++) { segment_line(line, k); bootlog_capture_ring(line, 256); }
+        drain();
+    }
+    struct bootlog_stats st = snapshot();
+    CHECK(st.segments == 5 && st.segment_reuses == 2 && !st.rotations && !st.dropped && seg_deletes == 2);
+    /* A sync reaches the segment's data too. */
+    bootlog_capture_ring("S-sync\n", 7); CHECK(bootlog_try_sync() == -FS_EAGAIN); drain();
+    while (bootlog_try_sync() == -FS_EAGAIN) { model_now += BOOTLOG_SPARSE_MS; CHECK(!bootlog_drain()); }
+    CHECK(seg_commits >= 1);
+    CHECK(!bootlog_shutdown() && seg_final_publications >= 5 && !seg_opened[1] && !seg_opened[2] && !seg_opened[3]);
+    /* BOOT.LOG: the prefix, then the boot's first lap, whole. */
+    CHECK(!memcmp(disk, "FIRST BOOT\n", 11) && disk_size == BOOTLOG_LIMIT && published_size == BOOTLOG_LIMIT);
+    for (unsigned k = 0; k < lap; k++) { segment_line(line, k); CHECK(!memcmp(disk + BOOTLOG_PROTECTED + k * 256u, line, 256)); }
+    /* Segments 1 and 2 were dropped (their names reused by 4 and 5); 3, 4, 5 follow on without a gap. */
+    unsigned first3 = lap + 2 * per_segment;
+    CHECK(segment_check(3, 3, first3) == per_segment);
+    CHECK(segment_check(1, 4, first3 + per_segment) == per_segment);
+    unsigned last = segment_check(2, 5, first3 + 2 * per_segment);
+    CHECK(first3 + 2 * per_segment + last == total && !memcmp(seg_disk[1] + seg_disk_size[2] - 7, "S-sync\n", 7));
+
+    /* A segment that cannot be created keeps the single-file wrap. */
+    reset_model(); model_free = (uint64_t)BOOTLOG_SEGMENT_SHARE * 3u * SEG_FILES * BOOTLOG_SEGMENT; fail_segment_open = -FS_ENOSPC;
+    bootlog_capture("FIRST BOOT\n", 11); CHECK(!bootlog_activate(&fs, true, 2));
+    for (unsigned k = 0; k < lap + 10;) {
+        for (unsigned j = 0; j < 128 && k < lap + 10; j++, k++) { segment_line(line, k); bootlog_capture_ring(line, 256); }
+        drain();
+    }
+    st = snapshot();
+    CHECK(st.segment_error == -FS_ENOSPC && !st.segment_max && st.rotations == 1 && st.size == BOOTLOG_PROTECTED + 10 * 256u);
+    CHECK(!bootlog_shutdown() && !memcmp(disk, "FIRST BOOT\n", 11));
+    /* Too little free space for one segment share: the wrap, as before. */
+    reset_model(); model_free = (uint64_t)BOOTLOG_SEGMENT_SHARE * 3u * BOOTLOG_SEGMENT - 1;
+    CHECK(!bootlog_activate(&fs, true, 3) && !snapshot().segment_max && !snapshot().segment_error && seg_rotations == BOOTLOG_SEGMENTS);
+    CHECK(!bootlog_shutdown());
+    reset_model();
+    printf("PASS fx-t23logs D2 boot-log segments: prefix + first lap kept, %u records over 5 segments (oldest 2 dropped), whole lines, sync/shutdown publish, failed open keeps the wrap\n", total);
 }
 static void errors(void)
 {
@@ -913,4 +1066,4 @@ static void terminal_shutdown_errors(void)
     reset_model();
     puts("PASS shutdown terminal errors: VFS busy, timeout and cancellation retire the sink, preserve the original error, never impersonate a live owner");
 }
-int main(void) { checkpoint_notifications();netlog_feed(); self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); terminal_shutdown_errors(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }
+int main(void) { segments(); checkpoint_notifications();netlog_feed(); self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); terminal_shutdown_errors(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }

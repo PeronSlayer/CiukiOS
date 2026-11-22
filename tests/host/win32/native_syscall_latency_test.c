@@ -26,6 +26,9 @@ uint32_t channel_peer_pid(struct process *p,int32_t fd) { return p && fd==5 ? 33
 #include "syscall_latency_policy.inc"
 void w32_native_call_begin(const struct trap_frame *,uint64_t *,uint64_t *) __attribute__((weak));
 void w32_native_call_end(uint32_t,uint64_t,uint64_t) __attribute__((weak));
+/* fx-suitereds: the hooks test the queue-status refresh (fx-q3msg) through
+ * the same weak reference as syscall.c; this fixture has no message queue. */
+#pragma weak w32_status_process
 #include "native_latency_hooks.inc"
 static void syscall_dispatch_inner(struct trap_frame *tf) {
     calls++;g_ticks+=delay_ms;g_current->blocked_ticks+=delay_ms;tf->eax=123;

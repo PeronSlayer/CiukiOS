@@ -10,6 +10,8 @@
 #undef WTERMSIG
 #include "../vm_audio_shim.h"
 #include "../../../src/kernel/audio/vm_source.c"
+/* fx-t23logs D2: evidence collection (output.c), as the acceptance runs. */
+bool rec_active(void) { return true; }
 struct audio_state audio;
 volatile uint64_t g_ticks;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %u: %s\n", __LINE__, #x); exit(1); } } while (0)

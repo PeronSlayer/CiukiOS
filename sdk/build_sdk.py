@@ -204,7 +204,8 @@ def main():
          'excluded':'libgloss, libnosys, libc/sys board ports, POSIX/unix/signal sample wrappers'}
     manifest['files']={str(p.relative_to(OUT)):digest(p) for p in sorted((OUT/'sysroot').rglob('*')) if p.is_file()}
     manifest['sdk_sources']={str(p.relative_to(ROOT)):digest(p) for p in sorted((ROOT/'sdk').rglob('*')) if p.is_file() and '__pycache__' not in str(p)}
-    for name in ('apps/control/configuration.c','apps/control/configuration.h','apps/desktop/settings_io.c','apps/desktop/settings_io.h','apps/desktop/settings.h','apps/desktop/catalog.h','src/kernel/net/config.c','src/kernel/include/ciuki/net_config.h'):
+    for name in ('apps/control/configuration.c','apps/control/configuration.h','apps/desktop/settings_io.c','apps/desktop/settings_io.h','apps/desktop/settings.h','apps/desktop/catalog.h','src/kernel/net/config.c','src/kernel/include/ciuki/net_config.h',
+                 'src/shared/native_locations.h','src/shared/native_machine_locations.inc'):  # fx-folderids: sdk/private/machine_folders.h
         manifest['sdk_sources'][name]=digest(ROOT/name)
     manifest['sdk_sources']['config/sdk-pins.json']=digest(ROOT/'config/sdk-pins.json')
     manifest['sdk_sources']['src/kernel/include/ciuki/firmware_abi.h']=digest(ABI.parent/'firmware_abi.h')

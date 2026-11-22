@@ -453,7 +453,8 @@ static int hw_load(void *ctx, char *text, size_t size, size_t *length)
 {
     (void)ctx;
     int fd = open(CP_HW_FILE, O_RDONLY | O_CLOEXEC);
-    if (fd < 0 && errno == ENOENT) fd = open(CFG_DIR "/hwprofiles.cfg", O_RDONLY | O_CLOEXEC);
+    char spelled[96]; /* fx-folderids: this session's SETTINGS folder */
+    if (fd < 0 && errno == ENOENT) fd = open(ciuki_settings_path(CFG_DIR "/hwprofiles.cfg", spelled, sizeof(spelled)), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -errno;
     size_t n = 0; int error = 0;
     while (n < size) {
@@ -503,7 +504,8 @@ static int pager_status(void *ctx, struct ciuki_pager_status *out)
 static int perf_load(void *ctx, struct system_perf *out)
 {
     (void)ctx;
-    FILE *f = fopen(SYSTEM_PERF_PATH, "rb");
+    char spelled[96]; /* fx-folderids */
+    FILE *f = fopen(ciuki_settings_path(SYSTEM_PERF_PATH, spelled, sizeof(spelled)), "rb");
     if (!f) return -errno;
     char text[512]; size_t n = fread(text, 1, sizeof(text), f);
     int e = ferror(f) || n == sizeof(text) ? -EIO : 0;
@@ -530,7 +532,9 @@ static int perf_save(void *ctx, const struct system_perf *p)
         p->role, p->read_ahead, p->graphics, p->vm, p->min_kib, p->max_kib, p->swap_drive);
     int e;
     if (!setting_service(CIUKI_SYSTEM_SETTING_PERFORMANCE, text, (size_t)n, &e)) return e; /* sec-sysvc2 */
-    e = cfg_write_at(SYSTEM_PERF_PATH, CFG_DIR "/performance.tmp", text, (size_t)n);
+    char target[96], temporary[96]; /* fx-folderids */
+    e = cfg_write_at(ciuki_settings_path(SYSTEM_PERF_PATH, target, sizeof(target)),
+                     ciuki_settings_path(CFG_DIR "/performance.tmp", temporary, sizeof(temporary)), text, (size_t)n);
     return e ? -e : 0;
 }
 static int memory_query(void *ctx, uint64_t *total_k, uint64_t *free_k)
@@ -1067,6 +1071,7 @@ static int dialup_result(void *ctx,struct cp_dun_view *v)
 static void provider_work(void *ctx)
 {
     struct cp_main *m=ctx;
+    /* fx-folderids: NS_CONFIG; ns_load/ns_save spell it in this session's SETTINGS folder. */
     cp_provider_run("/system/settings/sharing.cfg",&m->provider_request,&m->provider_result);
 }
 static int provider_start(void *ctx,const struct cp_provider_request *q)
@@ -1118,7 +1123,8 @@ static int log_read(void *ctx,uint32_t offset,char *text,size_t cap,size_t *leng
         *length=got; *total=size; return 0;
     }
     if (errno!=ENOSYS && errno!=ENODEV) return -errno;
-    (void)ctx; int fd=open(CP_LOG_FILE,O_RDONLY|O_CLOEXEC);
+    char spelled[96]; /* fx-folderids: the LOGS folder of this session */
+    (void)ctx; int fd=open(ciuki_logs_path(CP_LOG_FILE,spelled,sizeof(spelled)),O_RDONLY|O_CLOEXEC);
     if (fd<0) return -errno;
     struct stat st;
     if (fstat(fd,&st)) { int error=errno; close(fd); return -error; }

@@ -78,3 +78,113 @@ literal elsewhere, or a retained file that loses its literal, fails the test.
 3. The Control Panel and `apps/sshd/shell/paths.c` still spell
    `/System/Settings/...`; user-mode adoption (a user-mode twin of the helper)
    is outside the kernel directive.
+
+## 5. Round 2 (lead decisions 2026-11-22 12:23)
+
+### 5.1 Merge of `wt/beta-img53L` (fx-t23logs boot-log segments)
+
+The two conflicts (`src/kernel/include/ciuki/bootlog.h`,
+`tests/host/bootlog_test.c`) are resolved with one rule for `BOOT.LOG` and its
+segments: every boot-log file is a leaf of the LOGS folder (ID 64).
+`BOOTLOG_SEGMENT_DIR "C:/SYSTEM/LOGS/"` is gone; `bootlog_segment_leaf`
+(`BOOT.L07`, `BOOT1.L07`, `BOOT2.L07`, 8.3) and `bootlog_segment_path` (over
+`bootlog_path`) build `C:/CiukiOS/System/Logs/BOOT1.L07` on a native layout and
+`C:/System/Logs/BOOT1.L07` otherwise. `core/bootlog.c` (`segments_activate`,
+`segment_next`) uses them; a name that does not fit keeps the single-file wrap
+(`segment_error=-FS_EINVAL`), as any other segment failure. fx-t23logs'
+behaviour is unchanged (12 segments, 1/8 free-space share, rotation of
+`BOOT1.Lnn`/`BOOT2.Lnn` with their `BOOT.LOG`). `ciuki-logs` needs no path:
+it reads by leaf through call 99, which resolves the folder by ID in the kernel
+(`fs/sysvc.c`, round 1); only its comment changed. The bootlog model test
+matches the segment names through `fixture_folder(FOLDER_ID_LOGS, ...)` and
+runs on both layouts; `folderids_test.c` checks the segment helper.
+
+### 5.2 User-mode twin of the helper
+
+Research: Windows names special folders by ID and resolves the path at run
+time; CSIDL values "provide a unique system-independent way to identify special
+folders" that "may not have the same name or location on any given system"
+([CSIDL](https://learn.microsoft.com/en-us/windows/win32/shell/csidl));
+`SHGetFolderPath` "Gets the path of a folder identified by a CSIDL value"
+([SHGetFolderPathA](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetfolderpatha));
+both fetched 2026-11-22. Windows 98 keeps each user's folder locations in
+`HKCU\...\Explorer\User Shell Folders` and programs follow that key
+(Windows 98 Resource Kit, Appendix D, `build/rskt/wrkappd_3.htm`; chapter 5,
+`wrkc05_8.htm`, "Shell Folders"). The CiukiOS rule for who knows the layout is
+fx-layout R3-5 (`docs/validation/fx-layout.md`): session programs see it
+through their committed profile root (`USERPROFILE` under `/CiukiOS/Users/`),
+and nothing infers it from a directory's existence.
+
+Decision: `sdk/private/machine_folders.h` (private application helper, no SDK
+ABI record, MIT), over `src/shared/native_locations.h`:
+`ciuki_session_native()` (the R3-5 fact, the same test as
+`apps/desktop/profile.h` `profile_root_path`), `ciuki_machine_path(id,
+legacy_path, out, cap)` and the shorthands `ciuki_settings_path`,
+`ciuki_logs_path`, plus `ciuki_machine_respell` / `ciuki_settings_respell` (in
+place) and `ciuki_machine_folder`. A caller passes the layout-0 literal it used
+before; on a native session it gets the native folder with the same leaf, and
+everywhere else (layout-0 session, profile-less SYSTEM service, host test,
+redirected host folder, a path outside the folder, too small a buffer) the
+literal itself, which the layout view resolves on a native volume. Applying it
+twice is a no-op. The helper is applied at the I/O sites, so the identity
+strings other code compares (`INTERNET_OPTIONS_PATH` in `internet_load`,
+`pics_service_path_valid`, `desk_session_handoff`) are untouched.
+
+Users moved (I/O sites): Control Panel (`internet_storage.h` load/save,
+`accel_retry.h`, the boot-log fallback read, `hwprofiles.cfg` fallback,
+`performance.cfg` read and fallback write, the DOS game settings removal in
+`programs.c`, sharing via `ns_load`/`ns_save`); sshd (`authorized_keys`, the
+SSH settings and security folders, `SSH.LOG`/`SSH1.LOG`, `ciuki-areatest`
+request/cancel files); desktop (`cfg_read_at`/`cfg_write_at`, the theme poll,
+`SOUND_LEGACY_CFG` and the machine sound schemes, the first-read adoption
+source of every per-user file, `desk_session_legacy`, the machine shell-link
+records, the area self-test watcher); DOS settings (`apps/dosbox/*`: every
+`dos-*.cfg`/`.ini` path, `mkdir`, the hot-key scan); Files (`LMHOSTS`);
+Sharing (`ns_load`/`ns_save`, the DCC sharing check); hardware report
+(boot-log fallback reads); terminal (`display3d.cfg`, `power.cfg`);
+`ciuki-update` (`trial.cfg`, `display3d.cfg`); `areatest` (cancel file);
+libciuki (`HOSTS`, `LMHOSTS` and its `#INCLUDE` opens, the machine
+regional defaults, the machine language fallback of every in-tree program).
+
+Retained (each listed with its reason in `tests/host/test_folder_ids.py`
+`USER`, which fails on a new unlisted literal or a stale entry): profile-less
+branches (logon screen, Setup, `profile.h`/`users.c`/`logon_session.c`
+defaults, WordPad/Files/clipboard/drag/MIDI/Win32 crash fallbacks, the SYSTEM
+sshd pidfile, the ACCOUNT image's G32 evidence), paths below an explicit volume
+root (`firstboot_native.c` `FB_ROOT`, `users_io.c`, offline `sysrecovery`), the
+PICS service identity strings, the sshd protected-path list (matched in the
+compatibility namespace after folding native spellings, `native_views`), host
+fixtures, the NetSurf older-kernel fallback, and the Win32 subsystem modules
+(`sdk/win32/`: their environment is the Win32 process block; open item).
+
+### 5.3 `px_rename_locked` and drive letters
+
+`px_rename_locked` takes POSIX namespace paths: `px_validate`
+(`src/kernel/proc/posixpath.c`) refuses `:` in a name, and
+`px_rename_as_locked` then returns that `-EINVAL` from `rename_inner`; for the
+kernel subject `pn_mutate` does not take a `C:` path either (`pn_path` returns
+0 for `PX_KERNEL` without UNC). Callers audited:
+
+| Caller | Paths given | Result before | Now |
+| --- | --- | --- | --- |
+| `fs/network_runtime.c` `save` (NETWORK.DAT) | profile path `/Windows/Profiles/...` | works | unchanged |
+| `fs/network_runtime.c` `save_cache` (PWL) | `C:/System/Security/PWLn.NEW` → `.PWL` (since before round 1) | always `-EINVAL`: the password list was never saved | drive-less `pwl_path(..., "")` for the rename |
+| `fs/network_runtime.c` `policy_store` (NETWORK.CFG) | `C:/system/settings/NETWORK.NEW` → `.CFG` (since before round 1) | always `-EINVAL`: the network policy was never saved | drive-less `policy_path(..., "")` for the rename |
+| `proc/syscalls_sysvc.c` SFC restore | `r->path` (validated native absolute path) + `.sfn` | works | unchanged |
+| `proc/syscalls_components.inc` | `COMPONENT_STAGE` `/System/SFC.CPN`, `r->path` | works | unchanged |
+| `net/settings.c`, `proc/setup_clock.c` | drive-less (round 1) | works | unchanged |
+
+The VFS table calls (`vfs_open`, `vfs_delete`) keep the `C:` spelling.
+Tests: `tests/host/proc/files_test.c` (production FAT/VFS/POSIX path:
+`C:/` on either side is `-EINVAL` and changes nothing), and
+`tests/host/net/network_policy_test.c` (the rename receives exactly the
+drive-less SETTINGS spelling on both layouts; the PWL builder's VFS and
+namespace spellings).
+
+### 5.4 Open items (accepted by the lead)
+
+- OWNER paths stay literal until a security review.
+- `SYSVC_USER_LOGS`: no migration.
+- DOS, Update and Rollback anchors stay literal.
+- New: the Win32 subsystem modules in `sdk/win32/` spell `/system/settings`
+  (HOSTS, LMHOSTS, desktop.cfg); they reach the file through the view.

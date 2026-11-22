@@ -159,6 +159,7 @@ int desk_next_window(const struct desktop *d, int excluded, uint32_t pid, const 
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
         if (i==excluded || !c->window || c->minimized) continue;
+        if (d->end_task_ending && c->pid==d->end_task_ending && !c->internal) continue;   /* fx-t23logs */
         int same=(pid && c->pid==pid) || (application && application[0] && !strcmp(application,c->application));
         int previous_same=next>=0 && ((pid && d->clients[next].pid==pid) ||
             (application && application[0] && !strcmp(application,d->clients[next].application)));

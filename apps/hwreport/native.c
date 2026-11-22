@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 static char *names(const char *path)
 {
@@ -80,7 +81,8 @@ static int source_open(struct log_source *s,const char *name,const char *path)
     size_t got=0; uint32_t total=0; char probe;
     if (!ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE,name,0,&probe,0,&got,&total)) { s->size=total; return 0; }
     if (errno!=ENOSYS && errno!=ENODEV) return -errno;
-    s->name=NULL; s->fd=open(path,O_RDONLY|O_CLOEXEC); if (s->fd<0) return -errno;
+    char spelled[96]; /* fx-folderids: the LOGS folder of this session */
+    s->name=NULL; s->fd=open(ciuki_logs_path(path,spelled,sizeof(spelled)),O_RDONLY|O_CLOEXEC); if (s->fd<0) return -errno;
     struct stat st; int e=0;
     if (fstat(s->fd,&st)) e=-errno;
     else if (st.st_size<0 || (uint64_t)st.st_size>UINT32_MAX) e=-EIO;
@@ -208,7 +210,8 @@ static int lines_open(struct log_lines *l,const char *name,const char *path)
     size_t got=0; uint32_t total=0; char probe;
     if (!ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE,name,0,&probe,0,&got,&total)) { l->src.name=name; l->src.size=total; return 0; }
     if (errno!=ENOSYS && errno!=ENODEV) return -errno;
-    l->f=fopen(path,"rb"); return l->f ? 0 : -errno;
+    char spelled[96]; /* fx-folderids */
+    l->f=fopen(ciuki_logs_path(path,spelled,sizeof(spelled)),"rb"); return l->f ? 0 : -errno;
 }
 static char *lines_next(struct log_lines *l,char *line,size_t cap,int *error)
 {

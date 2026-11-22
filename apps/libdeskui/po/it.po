@@ -581,6 +581,11 @@ msgid "Compact Disc (%c:)"
 msgstr "Compact Disc (%c:)"
 
 #: apps/libdeskui/dialog.c
+#, c-format
+msgid "Removable Disk (%c:)"
+msgstr "Disco rimovibile (%c:)"
+
+#: apps/libdeskui/dialog.c
 msgid "Removable Volume"
 msgstr "Disco rimovibile"
 

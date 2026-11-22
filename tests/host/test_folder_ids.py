@@ -10,6 +10,11 @@
   RETAINED below, each with the reason (loader pins, layout machinery, OWNER,
   persisted identities, guest-visible spellings, test probes). A new literal in
   another file, or a retained file that no longer has one, fails here.
+* Round 2, user mode: the twin helper sdk/private/machine_folders.h (constants
+  against the JSON, machine_folders_test.c on layout-0, profile-less and native
+  sessions), and every user program or SDK file that spells the SETTINGS or LOGS
+  folder in a string literal is listed in USER, either with the files that apply
+  the helper at its I/O sites or with the reason the literal stays.
 SPDX-License-Identifier: GPL-2.0-only
 """
 from pathlib import Path
@@ -40,8 +45,9 @@ RETAINED = {
                              'profile-relative',
     'src/kernel/fs/sysvc_jobs.c': 'DOSBOOT.CFG is a pinned anchor file',
     'src/kernel/core/system_settings.c': 'HWPROF.CFG is a pinned loader input',
-    'src/kernel/include/ciuki/system_settings.h': 'SYSTEM_HW_PATH/SYSTEM_PERF_PATH are the Control Panel\'s '
-                                                  '(user-mode) spellings of the shared header',
+    'src/kernel/include/ciuki/system_settings.h': 'SYSTEM_HW_PATH (a pinned loader input) and SYSTEM_PERF_PATH are '
+                                                  'the Control Panel\'s layout-0 literals; it spells the latter '
+                                                  'with sdk/private/machine_folders.h at its I/O sites (round 2)',
     'src/kernel/include/ciuki/update.h': 'update package and pinned-anchor spellings (see fs/update)',
     'src/kernel/include/ciuki/win32.h': 'the guest-visible dosagent image path (a Win32 command line)',
     'src/kernel/ndis/package.h': 'the input-path grammar of a driver image handed to the NDIS loader',
@@ -68,6 +74,116 @@ def literal_files():
                 count += 1
         if count:
             found[f.relative_to(ROOT).as_posix()] = count
+    return found
+
+
+# fx-folderids round 2: user-mode files with a /System/Settings or /System/Logs
+# literal. ('helper', [files]): the named files (the literal's I/O sites) call
+# the helper; ('retain', reason): why the literal stays.
+PROFILE_LESS = ('retain', 'profile-less branch: no committed profile root, so never a native session '
+                '(fx-layout R3-5); the compatibility spelling is what the helper returns there, and the layout '
+                'view resolves it')
+HELPER_CALL = re.compile(r'\b(?:ciuki_settings_path|ciuki_logs_path|ciuki_machine_path|ciuki_settings_respell|'
+                         r'ciuki_machine_respell|ciuki_machine_folder|dosbox_settings_spell|dosbox_settings_dir)\s*\(')
+USER = {
+    'apps/accessories/logview_model.c': ('retain', 'host fixture: <root>/system/logs below a test root; the target '
+                                                   'build reads the logs through call 99 by leaf'),
+    'apps/accounts/firstboot_posix.c': ('retain', 'the ACCOUNT image (SYSTEM, no profile) reads the G32 migration '
+                                                  'evidence by its legacy name'),
+    'apps/areatest/model.h': ('helper', ['apps/desktop/areatest_desk.c', 'apps/sshd/shell/areatest.c',
+                                         'apps/areatest/areatest_main.c']),
+    'apps/control/accel_retry.h': ('helper', ['apps/control/accel_retry.h']),
+    'apps/control/control.h': ('helper', ['apps/control/main.c']),
+    'apps/control/internet_options.h': ('helper', ['apps/control/internet_storage.h']),
+    'apps/control/main.c': ('helper', ['apps/netshare/config.c', 'apps/control/main.c']),
+    'apps/control/programs.c': ('helper', ['apps/control/programs.c']),
+    'apps/control/rating_service.h': ('retain', 'PICS service files: persisted identity strings in internet.cfg, '
+                                                'validated by prefix (pics_service_path_valid)'),
+    'apps/control/rating_storage.h': ('retain', 'PICS service files: persisted identity strings (see rating_service.h)'),
+    'apps/desktop/areatest_desk.c': ('helper', ['apps/desktop/areatest_desk.c']),
+    'apps/desktop/desktop.c': ('helper', ['apps/desktop/desktop.c']),
+    'apps/desktop/firstboot_native.c': ('retain', 'paths below an explicit volume root (FB_ROOT), whose layout is that '
+                                                  'volume\'s, not the session\'s'),
+    'apps/desktop/folder.c': ('retain', 'a placeholder string of the clipboard job, never opened'),
+    'apps/desktop/logon_session.c': PROFILE_LESS,
+    'apps/desktop/personal_dir.h': ('helper', ['apps/desktop/personal_dir.h']),
+    'apps/desktop/power_policy.h': ('helper', ['apps/desktop/settings_io.c', 'apps/terminal/admin_system_native.c']),
+    'apps/desktop/profile.h': PROFILE_LESS,
+    'apps/desktop/protocol.h': PROFILE_LESS,
+    'apps/desktop/settings.h': ('helper', ['apps/desktop/settings_io.c', 'apps/control/main.c']),
+    'apps/desktop/soundfont.c': PROFILE_LESS,
+    'apps/desktop/sounds.h': ('helper', ['apps/desktop/sound_storage.c']),
+    'apps/desktop/theme.h': ('helper', ['apps/desktop/theme.c']),
+    'apps/desktop/users.c': PROFILE_LESS,
+    'apps/desktop/users_io.c': ('retain', 'paths below an explicit volume root (the accounts store of a mounted '
+                                          'volume), whose layout is that volume\'s'),
+    'apps/desktop/win32_native.c': PROFILE_LESS,
+    'apps/dosbox/settings.h': ('helper', ['apps/dosbox/settings.h', 'apps/dosbox/program.h',
+                                          'apps/dosbox/clipboard_settings.h', 'apps/dosbox/dosmode_settings.h']),
+    'apps/files/maintenance_settings.inc': PROFILE_LESS,
+    'apps/files/navigation.inc': PROFILE_LESS,
+    'apps/files/network_objects.inc': ('helper', ['apps/files/network_objects.inc']),
+    'apps/hwreport/native.c': ('helper', ['apps/hwreport/native.c']),
+    'apps/libdeskui/widgets.c': ('retain', 'the default clipboard of a profile-less process; a session sets its '
+                                           'own path (du_clipboard_path)'),
+    'apps/logon/ui_main.c': ('retain', 'the logon screen runs before any session (profile-less)'),
+    'apps/netshare/share.h': ('helper', ['apps/netshare/config.c', 'apps/accessories/dcc_main.c']),
+    'apps/setup/setup.c': ('retain', 'Setup runs without a profile'),
+    'apps/sshd/port/ciuki_auth.c': ('helper', ['apps/sshd/port/ciuki_auth.c']),
+    'apps/sshd/port/ciuki_compat.c': ('helper', ['apps/sshd/port/ciuki_compat.c']),
+    'apps/sshd/port/ciuki_log.c': ('helper', ['apps/sshd/port/ciuki_log.c']),
+    'apps/sshd/port/localoptions.h': ('retain', 'Dropbear\'s compile-time pidfile of the SYSTEM daemon (profile-less)'),
+    'apps/sshd/shell/paths.c': ('retain', 'the protected-path list is matched in the compatibility namespace; a '
+                                          'native spelling is folded to it first (native_views)'),
+    'apps/sysrecovery/recovery.h': ('retain', 'offline recovery below a mounted volume root, which has no session layout'),
+    'apps/sysrecovery/regcheck.c': ('retain', 'offline registry check below a mounted volume root'),
+    'apps/systools/systools.h': ('helper', ['apps/desktop/personal_adopt.h']),
+    'apps/terminal/admin_system_native.c': ('helper', ['apps/terminal/admin_system_native.c']),
+    'apps/update/update_main.c': ('helper', ['apps/update/update_main.c']),
+    'apps/wordpad/app.h': PROFILE_LESS,
+    'sdk/libciuki/names.c': ('helper', ['sdk/libciuki/names.c']),
+    'sdk/libciuki/netdb.c': ('helper', ['sdk/libciuki/netdb.c']),
+    'sdk/libciuki/regional_model.h': ('helper', ['sdk/libciuki/regional_file.h']),
+    'sdk/netsurf/port/chrome.c': ('retain', 'an older kernel\'s fallback of a profile-less browser; the user log goes '
+                                            'through call 99 or the profile'),
+    'sdk/sysroot-overlay/include/ciuki/intl.h': ('helper', ['sdk/libciuki/intl_runtime.h']),
+    'sdk/tests/libc_host.c': ('retain', 'host test of the libc'),
+    'sdk/win32/': ('retain', 'Win32 subsystem modules: their environment is the Win32 process block, not the '
+                             'POSIX USERPROFILE; the layout view resolves the spelling (open item)'),
+}
+USER_LITERAL = re.compile(r'^(?:[A-Za-z]:)?/system/(?:settings|logs)(?:/|$)', re.I)
+
+
+def c_strings(text):
+    """String literals of a C source, comments skipped."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        if text.startswith('//', i):
+            j = text.find('\n', i)
+            i = n if j < 0 else j
+        elif text.startswith('/*', i):
+            j = text.find('*/', i + 2)
+            i = n if j < 0 else j + 2
+        elif text[i] in '"\'':
+            quote, j, buf = text[i], i + 1, []
+            while j < n and text[j] != quote:
+                buf.append(text[j:j + 2] if text[j] == '\\' else text[j])
+                j += 2 if text[j] == '\\' else 1
+            if quote == '"':
+                out.append(''.join(buf))
+            i = j + 1
+        else:
+            i += 1
+    return out
+
+
+def user_literal_files():
+    found = set()
+    for base in ('apps', 'sdk'):
+        for f in sorted((ROOT / base).rglob('*')):
+            if f.suffix in ('.c', '.h', '.inc') and f.is_file() and \
+                    any(USER_LITERAL.match(s) for s in c_strings(f.read_text(errors='replace'))):
+                found.add(f.relative_to(ROOT).as_posix())
     return found
 
 
@@ -108,6 +224,40 @@ class FolderIdTests(unittest.TestCase):
                                        '(folder_path, system_settings_path) or add the file to RETAINED with its reason')
         for prefix in RETAINED:
             self.assertTrue(any(p.startswith(prefix) for p in found), 'stale retained entry: ' + prefix)
+
+    def test_user_helper_constants(self):
+        header = (ROOT / 'sdk/private/machine_folders.h').read_text()
+        folders = {f['key']: f['id'] for f in json.loads((ROOT / 'config/native-layout-folders.json').read_text())['folders']}
+        defined = re.findall(r'#define CIUKI_FOLDER_(\w+) (\d+)u', header)
+        self.assertGreaterEqual(len(defined), 4)
+        for key, value in defined:
+            self.assertEqual(folders[key], int(value), key)
+
+    def test_user_helper_on_both_layouts(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='machinefolders-', dir=folder) as temp:
+            binary = Path(temp) / 'test'
+            subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+                            str(ROOT / 'tests/host/machine_folders_test.c'), '-o', str(binary)], check=True)
+            out = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
+            self.assertIn('PASS machine folders (user mode)', out)
+
+    def test_user_literals_listed(self):
+        found = user_literal_files()
+        def entry(path):
+            return next((USER[k] for k in sorted(USER, key=len, reverse=True) if path == k or (k.endswith('/') and path.startswith(k))), None)
+        unlisted = sorted(p for p in found if entry(p) is None)
+        self.assertEqual(unlisted, [], 'a SETTINGS/LOGS literal in user mode: spell it with sdk/private/machine_folders.h '
+                                       'at its I/O site, or add the file to USER with its reason')
+        for key, (kind, value) in USER.items():
+            self.assertTrue(any(p == key or (key.endswith('/') and p.startswith(key)) for p in found), 'stale USER entry: ' + key)
+            if kind == 'helper':
+                for name in value:
+                    self.assertRegex((ROOT / name).read_text(), HELPER_CALL, name + ' (I/O site of ' + key + ')')
+            else:
+                self.assertEqual(kind, 'retain', key)
 
 
 if __name__ == '__main__':

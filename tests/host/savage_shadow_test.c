@@ -395,6 +395,237 @@ static void feed_model(void)
     }
     puts("Savage shadow status: CPU-bound Quake III second on the model (present_overlap 0 and 1), the DRM waits' register reads become page reads PASS");
 }
+/* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 1): display3d.cfg
+ * shadow=1 is X's Option "ShadowStatus" "on" in full. Without the DRI page,
+ * SavageInitShadowStatus (xf86-video-savage 2.3.9 savage_driver.c
+ * 3192-3219) points the status area at the last 32 bytes of the 4 KiB
+ * cursor area (FbRegion.base + CursorKByte*1024 + 4096 - 32), the chip
+ * writes it in its own memory, and the DDX's 2D waits become
+ * ShadowWaitQueue/ShadowWait (455-475, 429-452). The fixture's chip model
+ * (savage2d_test.c model_write: 2D packets, WAIT_2D then the event tag)
+ * gets a status writer: event word 1 of the area (or of the DRI page) when
+ * a tag is published while MM48C0C enables it. Word 0 stays below the
+ * thresholds (the model's queue never fills). */
+#define AREA_CURSOR 0x100000u
+#define AREA_PHYS (0xe0000000u+AREA_CURSOR+SAVAGE_SHADOW_AREA_OFFSET)
+/* The cursor page the owner maps and the area's bus address: the
+ * fixture's m.cursor_page at AREA_CURSOR, or the boot path's mapping. */
+static uint8_t *area_page;
+static uint32_t area_phys_model=AREA_PHYS;
+static volatile uint32_t *area_status(void)
+{ return (volatile uint32_t *)((area_page ? area_page : m.cursor_page)+SAVAGE_SHADOW_AREA_OFFSET); }
+static struct { bool broken; unsigned writes, page_writes; } area_chip;
+/* display3d.cfg shadow= as system_settings.c reads it (system_settings.h
+ * declares it weak; auto unless a case sets it). */
+static unsigned shadow_switch=SYSTEM_SHADOW_AUTO;
+unsigned system_shadow_setting(void) { return shadow_switch; }
+static void area_write(void *ctx,uint32_t offset,uint32_t value)
+{
+    unsigned events=m.events;
+    /* The fixture's parser knows WAIT 2D only; the owner's probe waits for
+     * both engines (BCI_WAIT_2D|3D), the same on a model with no 3D engine. */
+    if (offset>=SAVAGE_BCI && offset<SAVAGE_BCI+120*1024 && !m.words && !m.image_active && !m.mono_active &&
+        (value&0xfffcffffu)==0xc0000000u) value=0xc0020000u;
+    model_write(ctx,offset,value);
+    uint32_t r=m.reg[0x48c0c/4];
+    if (m.events==events || area_chip.broken || !(r&1u) || !(m.reg[BCI_CONTROL/4]&2u)) return;
+    uint32_t tag=m.reg[SAVAGE_EVENT_STATUS/4]&0xffffu;
+    if ((r&~1u)==area_phys_model) { area_status()[1]=tag; area_chip.writes++; }
+    else if ((r&~1u)==SHADOW_PHYS) { shadow_page[1]=tag; area_chip.page_writes++; }
+}
+static void start_area(bool shadow_on)
+{
+    prepare(32); m.exact_clock=true;
+    CHECK(!test_engine.ops.stop(&test_engine));
+    memset(&test_engine,0,sizeof(test_engine));
+    memset(&area_chip,0,sizeof(area_chip));
+    memset(m.cursor_page,0xee,sizeof(m.cursor_page)); memset(shadow_page,0xee,sizeof(shadow_page));
+    /* init_with_io's switch: shadow=1 and an eligible engine. */
+    test_engine.area_config=shadow_on && !savage2d_area_eligible(&test_engine,SAVAGE_SUPER,0x7e0000,m.cursor_page,AREA_CURSOR);
+    struct savage_io io=model_io(); io.write32=area_write;
+    int e=savage2d_start_chip(&test_engine,&io,&device,SAVAGE_SUPER,m.cursor_page,AREA_CURSOR,0x7e0000);
+    if (e) fprintf(stderr,"start_area error=%d reason=%s area_reason=%s active=%u ddx=%p\n",e,test_engine.reason ? test_engine.reason : "-",test_engine.area_reason ? test_engine.area_reason : "-",test_engine.active,(void *)test_engine.ddx);
+    CHECK(!e);
+    test_engine.render3d_qualified=true;
+}
+static void restart_area(struct savage2d *s)
+{
+    struct savage_io io=model_io(); io.write32=area_write;
+    CHECK(!s->ops.stop(s));
+    CHECK(!savage2d_start_chip(s,&io,&device,SAVAGE_SUPER,m.cursor_page,AREA_CURSOR,0x7e0000));
+}
+static uint32_t pixel_at(unsigned x,unsigned y) { uint32_t v; memcpy(&v,device.mapped+y*device.pitch+x*4u,4); return v; }
+/* One fill through the owner; *shadow: whether its DDX waits read the
+ * status shadow (and no MM48C60), else the registers. */
+static unsigned area_last_status, area_last_shadow;   /* the last fill's MM48C60 and shadow word reads */
+static void area_fill(struct savage2d *s,uint32_t colour,bool shadow)
+{
+    uint64_t ops=s->ddx_shadow_ops,reads=s->ddx_shadow_reads,tags=s->ddx_tags,mmio=s->ddx_status_reads;
+    unsigned status=m.status_reads,events=m.events;
+    struct fb_rect r={4,4,16,8};
+    CHECK(!s->ops.fill_rect(s,&r,colour) && s->cpu_safe && !s->quarantined && !s->ddx_status);
+    CHECK(pixel_at(4,4)==colour && pixel_at(19,11)==colour && pixel_at(20,11)!=colour);
+    if (shadow) {
+        /* SavageEXASync -> WaitIdleEmpty = ShadowWait: WAIT_2D, one event
+         * tag, the tag read back from the shadow; no status register read;
+         * the owner's tag follows the DDX's counter (SAVAGEBlockHandler). */
+        CHECK(s->ddx_shadow_ops==ops+1 && s->ddx_shadow_reads>reads && s->ddx_tags==tags+1 && s->ddx_status_reads==mmio);
+        CHECK(m.events==events+1 && m.status_reads==status);
+        CHECK(s->event_tag==(uint16_t)m.reg[SAVAGE_EVENT_STATUS/4]);
+    } else {
+        CHECK(s->ddx_shadow_ops==ops && s->ddx_shadow_reads==reads && s->ddx_tags==tags && s->ddx_status_reads>mmio);
+        CHECK(m.events==events);
+    }
+    area_last_status=m.status_reads-status; area_last_shadow=(unsigned)(s->ddx_shadow_reads-reads);
+}
+static void area_eligible(void)
+{
+    struct savage2d probe={0};
+    CHECK(!savage2d_area_eligible(&probe,SAVAGE_SUPER,0x7e0000,m.cursor_page,AREA_CURSOR));
+    CHECK(!strcmp(savage2d_area_eligible(&probe,SAVAGE_4,0x7e0000,m.cursor_page,AREA_CURSOR),"chip"));
+    CHECK(!strcmp(savage2d_area_eligible(&probe,SAVAGE_SUPER,0,m.cursor_page,AREA_CURSOR),"no_cob"));
+    CHECK(!strcmp(savage2d_area_eligible(&probe,SAVAGE_SUPER,0x7e0000,NULL,AREA_CURSOR),"no_cursor"));
+    CHECK(!strcmp(savage2d_area_eligible(&probe,SAVAGE_SUPER,0x7e0000,m.cursor_page,0),"no_cursor"));
+    CHECK(!strcmp(savage2d_area_eligible(&probe,SAVAGE_SUPER,0x7e0000,m.cursor_page,AREA_CURSOR+1024u),"no_cursor"));
+    puts("Savage shadow area: shadow=1 eligibility (SuperSavage, COB, a page-aligned cursor page) PASS");
+}
+/* shadow=1 without the page: the attach programs the area, the owner
+ * proves it, the 2D waits read it; auto (and 0) keep MM48C0C clear and the
+ * register waits. */
+static void area_on(void)
+{
+    start_area(false);
+    struct savage2d *s=&test_engine;
+    CHECK(!s->area_config && !s->area_on && !s->area_qualified && !(m.reg[0x48c0c/4]&1u));
+    CHECK(!savage_ddx_shadow_area(s->ddx,NULL));
+    area_fill(s,0x00112233u,false);
+    unsigned registers_status=area_last_status;
+    finish();
+    start_area(true);
+    s=&test_engine;
+    uint32_t phys=0;
+    CHECK(s->area_config && s->area_on && s->area_qualified==1 && !strcmp(s->area_reason,"on") && !s->area_refused);
+    CHECK(savage_ddx_shadow_area(s->ddx,&phys) && phys==AREA_PHYS && s->area_phys==AREA_PHYS);
+    /* savage_accel.c 173-182: MM48C0C = ShadowPhysical | 1, MM48C18 |= 0x0E (COB). */
+    CHECK(m.reg[0x48c0c/4]==(AREA_PHYS|1u) && (m.reg[BCI_CONTROL/4]&0x0eu)==0x0eu);
+    CHECK(area_chip.writes>=1 && log_matches("[accel] savage shadow area on phys=e0100fe0 ")==1);
+    /* The area lives past the 1 KiB cursor image (SavageLoadCursorImage). */
+    CHECK(SAVAGE_SHADOW_AREA_OFFSET>=1024u && SAVAGE_SHADOW_AREA_OFFSET+32u==4096u);
+    area_fill(s,0x00445566u,true);
+    area_fill(s,0x00778899u,true);
+    printf("SAVAGE_SHADOW_AREA fill 16x8: registers mmio_status_reads=%u; area mmio_status_reads=%u shadow_reads=%u event_tags=1\n",
+        registers_status,area_last_status,area_last_shadow);
+    struct fb_rect src={0,0,8,8};
+    uint64_t ops=s->ddx_shadow_ops;
+    CHECK(!s->ops.copy_rect(s,&src,40,20) && s->ddx_shadow_ops==ops+1 && !s->ddx_status);
+    /* 3D words queued without a fence (savage2d_drm_queue_more): the 2D
+     * ShadowWait (WAIT 2D only) cannot vouch for them: register waits. */
+    s->drm_open=true;
+    area_fill(s,0x00102030u,false);
+    s->drm_open=false;
+    area_fill(s,0x00405060u,true);
+    /* A CR66 reset leaves the area unproven until a restart proves it. */
+    CHECK(!reset_engine(s) && !s->area_on);
+    restart_area(s);
+    CHECK(s->area_on && s->area_qualified==2 && m.reg[0x48c0c/4]==(AREA_PHYS|1u));
+    area_fill(s,0x00a0b0c0u,true);
+    finish();
+    puts("Savage shadow area: shadow=1 programs X's frame-buffer status area (MM48C0C = cursor page + 4064 | 1), the owner proves it, the DDX's ShadowWait reads it with no MM48C60 read and one shared tag sequence; queued unfenced 3D words and a reset return the waits to the registers; auto keeps them there PASS");
+}
+/* An area that never updates: refused for the boot with upstream's off
+ * program (ConfigShadowStatus off, SavageInitShadowStatus,
+ * SavageInitialize2DEngine: MM48C0C = 0, MM48C18 |= 0x0C); a restart does
+ * not program it again; the register waits carry on. */
+static void area_refused(void)
+{
+    start_area(true);
+    struct savage2d *s=&test_engine;
+    CHECK(s->area_on);
+    finish();
+    prepare(32); m.exact_clock=true;
+    CHECK(!test_engine.ops.stop(&test_engine));
+    memset(&test_engine,0,sizeof(test_engine));
+    memset(&area_chip,0,sizeof(area_chip)); area_chip.broken=true;
+    test_engine.area_config=true;
+    unsigned before=log_matches("[accel] savage shadow area refused reason=no_update ");
+    struct savage_io io=model_io(); io.write32=area_write;
+    CHECK(!savage2d_start_chip(&test_engine,&io,&device,SAVAGE_SUPER,m.cursor_page,AREA_CURSOR,0x7e0000));
+    s=&test_engine;
+    CHECK(!s->area_on && s->area_refused && !strcmp(s->area_reason,"no_update") && s->active && !s->quarantined && s->cpu_safe);
+    CHECK(!(m.reg[0x48c0c/4]&1u) && !(m.reg[BCI_CONTROL/4]&2u) && (m.reg[BCI_CONTROL/4]&0x0cu)==0x0cu);
+    CHECK(log_matches("[accel] savage shadow area refused reason=no_update ")==before+1);
+    CHECK(!savage_ddx_shadow_area(s->ddx,NULL));
+    area_fill(s,0x00010203u,false);
+    area_chip.broken=false;
+    restart_area(s);
+    CHECK(!s->area_on && s->area_refused && !(m.reg[0x48c0c/4]&1u) && !area_chip.writes);
+    area_fill(s,0x00040506u,false);
+    finish();
+    puts("Savage shadow area: an area that never updates is refused for the boot with upstream's off program; restarts keep the registers PASS");
+}
+/* With shadow=1 the DRI page replaces the area (SAVAGEDRIScreenInit,
+ * savage_dri.c 658-686) and the DDX's waits read the page; the page going
+ * away runs X's sequence (ShadowVirtual/ShadowPhysical cleared, savage_dri.c
+ * 1317-1319; "Resetting ShadowStatus", savage_driver.c 3483-3486), which
+ * programs the area again, and the owner proves it again. */
+static void area_and_page(void)
+{
+    start_area(true);
+    struct savage2d *s=&test_engine;
+    CHECK(s->area_on);
+    CHECK(!savage2d_shadow_enable(s,shadow_page,SHADOW_PHYS));
+    CHECK(s->shadow_on && !s->area_on && m.reg[0x48c0c/4]==(SHADOW_PHYS|1u) && area_chip.page_writes>=1);
+    CHECK(!savage_ddx_shadow_area(s->ddx,NULL));
+    unsigned page_writes=area_chip.page_writes;
+    area_fill(s,0x00c0ffeeu,true);
+    CHECK(area_chip.page_writes==page_writes+1);
+    uint64_t qualified=s->area_qualified;
+    CHECK(!savage2d_shadow_disable(s,"previous_attempt"));
+    CHECK(!s->shadow_on && s->shadow_refused==1 && s->area_on && s->area_qualified==qualified+1);
+    CHECK(m.reg[0x48c0c/4]==(AREA_PHYS|1u) && (m.reg[BCI_CONTROL/4]&0x0eu)==0x0eu);
+    unsigned writes=area_chip.writes;
+    area_fill(s,0x00beef00u,true);
+    CHECK(area_chip.writes==writes+1);
+    finish();
+    puts("Savage shadow area: with shadow=1 the DRI page replaces the area for the DDX waits too; the page going away programs and proves the area again PASS");
+}
+/* The boot path: display3d.cfg shadow=1 read at boot, init_with_io's
+ * switch (eligibility record), the attach's program and the proof inside
+ * the durable 2D attempt, then desktop drawing through fbdev on the area. */
+static void area_boot(void)
+{
+    shadow_switch=SYSTEM_SHADOW_ON; model_write_hook=area_write;
+    boot_fixture_accel(false); g_boot.display.tag=CBI_DISPLAY_TAG;
+    memset(&area_chip,0,sizeof(area_chip));
+    area_page=binding_cursor; memset(binding_cursor,0xee,PAGE_SIZE);
+    area_phys_model=device.phys+0x7df000u+SAVAGE_SHADOW_AREA_OFFSET;
+    fbdev_accel_schedule(&settings_vfs); run_accel_init();
+    CHECK(acceleration==&engine.ops && engine.active && engine.cpu_safe && !engine.quarantined);
+    CHECK(engine.cursor_offset==0x7df000 && engine.cob_offset==0x7e0000);
+    CHECK(engine.area_config && engine.area_on && engine.area_qualified==1 && !engine.area_refused);
+    CHECK(m.reg[0x48c0c/4]==(area_phys_model|1u) && (m.reg[BCI_CONTROL/4]&0x0eu)==0x0eu && area_chip.writes>=1);
+    CHECK(log_matches("[accel] savage shadow area switch=1 config=1 reason=eligible refused=0 phys=e07dffe0")==1);
+    CHECK(log_matches("[accel] savage shadow area on phys=e07dffe0 ")==1);
+    uint64_t ops=engine.ddx_shadow_ops,mmio=engine.ddx_status_reads;
+    unsigned writes=area_chip.writes;
+    struct fb_rect r={8,8,12,6};
+    CHECK(!fbdev_fill(&r,0x00336699u));
+    CHECK(engine.ddx_shadow_ops==ops+1 && engine.ddx_status_reads==mmio && area_chip.writes==writes+1);
+    finish();
+    /* auto: no area at boot, the same desktop fill on the registers. */
+    shadow_switch=SYSTEM_SHADOW_AUTO;
+    boot_fixture_accel(false); g_boot.display.tag=CBI_DISPLAY_TAG;
+    memset(&area_chip,0,sizeof(area_chip));
+    fbdev_accel_schedule(&settings_vfs); run_accel_init();
+    CHECK(acceleration==&engine.ops && engine.active && !engine.area_config && !engine.area_on && !(m.reg[0x48c0c/4]&1u));
+    CHECK(!log_matches("[accel] savage shadow area "));
+    ops=engine.ddx_shadow_ops; mmio=engine.ddx_status_reads;
+    CHECK(!fbdev_fill(&r,0x00996633u));
+    CHECK(engine.ddx_shadow_ops==ops && engine.ddx_status_reads>mmio && !area_chip.writes);
+    finish();
+    model_write_hook=NULL; area_page=NULL; area_phys_model=AREA_PHYS;
+    puts("Savage shadow area: boot with display3d.cfg shadow=1: init_with_io's switch (eligible), the attach programs the area, the owner proves it, desktop fills read it; auto boots on the registers PASS");
+}
 int main(void)
 {
     feed_model();
@@ -404,5 +635,10 @@ int main(void)
     shadow_latency();
     shadow_lifecycle();
     shadow_disable();
+    area_eligible();
+    area_on();
+    area_refused();
+    area_and_page();
+    area_boot();
     return failures ? 1 : 0;
 }

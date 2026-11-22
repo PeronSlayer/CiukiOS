@@ -270,7 +270,14 @@ static int boot_put(struct vfs_table *t, int fd, const char *text, size_t length
  * the previous text kept (up to `keep` bytes) and put back when the write
  * fails. The caller has checked the subject and the text. */
 bool sysvc_printable(const char *text, size_t length) { return boot_text(text, length); }
-int sysvc_system_rewrite(const char *path, const char *text, size_t length, size_t keep)
+/* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 2): the rewrite
+ * and its read-modify-write form share one body. With edit set, the new text
+ * is computed from the file's current text read under the same handle, which
+ * is opened deny-write: no other writer (the SYSTEM setting service opens the
+ * file the same way) lands between the read and the write; a concurrent open
+ * fails with a sharing error instead. */
+static int system_rewrite(const char *path, const char *text, size_t length, size_t keep,
+                          sysvc_edit_fn edit, void *ctx, char *out, size_t out_size)
 {
     struct work *w = work_new();
     if (!w) return -ENOMEM;
@@ -289,14 +296,30 @@ int sysvc_system_rewrite(const char *path, const char *text, size_t length, size
         size_t old = 0; uint32_t size = 0;
         e = handle_size(&w->t, fd, &size);
         bool restore = !e && previous && size <= keep && !read_at(&w->t, fd, 0, previous, size, &old) && old == size;
-        if (!e) e = boot_put(&w->t, fd, text, length);
-        if (e && restore) (void)boot_put(&w->t, fd, previous, old);
+        if (!e && edit) {
+            /* The current text as read (readable: whole and within keep;
+             * a file just created reads as empty). */
+            if (restore) previous[old] = 0;
+            length = edit(ctx, restore ? previous : "", restore ? old : 0, restore, out, out_size);
+            text = out;
+            if (!length || length > out_size) e = -EINVAL;   /* nothing written: the file keeps its text */
+        }
+        bool put = !e;
+        if (put) e = boot_put(&w->t, fd, text, length);
+        if (e && put && restore) (void)boot_put(&w->t, fd, previous, old);
         int closed = sysvc_error(vfs_close(&w->t, fd));
         if (!e) e = closed;
     } else if (!e) e = sysvc_error(fd);
     if (previous) fs_contig_free(previous, keep + 1);
     work_free(w);
     return e;
+}
+int sysvc_system_rewrite(const char *path, const char *text, size_t length, size_t keep)
+{ return system_rewrite(path, text, length, keep, 0, 0, 0, 0); }
+int sysvc_system_edit(const char *path, size_t keep, sysvc_edit_fn edit, void *ctx, char *out, size_t size)
+{
+    if (!path || !keep || !edit || !out || !size) return -EINVAL;
+    return system_rewrite(path, 0, 0, keep, edit, ctx, out, size);
 }
 /* ---- end sec-sysvc2 ---- */
 int sysvc_boot_config_set(struct security_subject *s, const char *text, size_t length)

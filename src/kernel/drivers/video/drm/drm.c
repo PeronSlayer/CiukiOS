@@ -8,6 +8,10 @@ struct drm_client {
     void *private;
     uint32_t pid,token,generation,handle;
     struct ciuki_drm_info info;
+    /* fx-anim3d: the desktop's own animation client (CIUKI_DRM_DESKTOP_TOKEN):
+     * it holds the heap only while a window animation draws and yields to
+     * any other client (drm_yield_desktop). */
+    bool desktop;
 };
 int drm_close_service(struct render3d_service *s) {
     struct drm_client *c=s->drm;
@@ -24,6 +28,26 @@ bool drm_client_owned(const struct render3d_service *s,uint32_t pid) {
 uint32_t drm_client_pid(const struct render3d_service *s) {
     const struct drm_client *c=s->drm; return c ? c->pid : 0;
 }
+bool drm_client_desktop(const struct render3d_service *s) {
+    const struct drm_client *c=s ? s->drm : 0; return c && c->desktop;
+}
+/* fx-anim3d: another process opens the device (a game's lease, a windowed GL
+ * client) or a hardware render3d context starts: the desktop's animation
+ * client is closed first, as an X server's own 3D use never keeps a DRI
+ * client from the hardware lock. Its next request is refused (EACCES: no
+ * client) and the desktop shows the rest of its motion on the CPU path.
+ * 0: no desktop client is left; otherwise the close's error (an engine that
+ * did not prove idle keeps everything, as any refused close). */
+static struct drm_desktop_yields yields;
+int drm_yield_desktop(struct render3d_service *s,const char *why) {
+    struct drm_client *c=s ? s->drm : 0;
+    if(!c || !c->desktop) return 0;
+    uint32_t pid=c->pid;
+    int e=drm_close_service(s);
+    yields.count++; yields.pid=pid; yields.error=e; yields.why=why;
+    return e;
+}
+void drm_desktop_yields(struct drm_desktop_yields *out) { *out=yields; }
 int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
                  void *data,uint32_t bytes,const struct fb_device *fb,bool lease_verified) {
     /* QUERY is metadata only. The nominated owner's QUERY branch plans a
@@ -37,6 +61,12 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
         if(bytes!=sizeof(struct ciuki_drm_info) || bytes!=a->bytes || !data ||
             a->context || (a->generation && a->generation!=s->generation) || !a->width || !a->height ||
             a->width>fb->width || a->height>fb->height) return -EINVAL;
+        /* fx-anim3d: the desktop asks before a window animation; it never
+         * displaces a client (OPEN would yield to one, not take from it). */
+        if(a->token==CIUKI_DRM_DESKTOP_TOKEN) {
+            if(s->drm) return -EBUSY;
+            for(unsigned i=0;i<R3D_CONTEXTS;i++) if(s->contexts[i].live && s->contexts[i].hardware) return -EBUSY;
+        }
         struct ciuki_drm_info info={0};
         void *private=NULL;
         int e=s->backend->drm->open(s,a,&info,&private);
@@ -50,6 +80,11 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
     if(bytes!=a->bytes || (bytes && !data)) return -EINVAL;
     struct drm_client *c=s->drm;
     if(a->kind==CIUKI_DRM_OPEN) {
+        bool desktop=a->token==CIUKI_DRM_DESKTOP_TOKEN;
+        if(c && c->desktop && !(desktop && c->pid==pid)) {
+            if(drm_yield_desktop(s,"open")) return -EBUSY;
+            c=s->drm;
+        }
         if(bytes!=sizeof(struct ciuki_drm_info) || c || s->busy || s->queued) return -EBUSY;
         for(unsigned i=0;i<R3D_CONTEXTS;i++) if(s->contexts[i].live && s->contexts[i].hardware) return -EBUSY;
         if(!a->width || !a->height || a->width>fb->width || a->height>fb->height) return -EINVAL;
@@ -60,7 +95,7 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
         if(e) { s->host.free(s->host.ctx,c); return e; }
         e=c->driver->open(s,a,&c->info,&c->private);
         if(e) { if(s->backend->unreserve) s->backend->unreserve(s->device); s->host.free(s->host.ctx,c); return e; }
-        c->pid=pid; c->token=a->token; c->generation=a->generation;
+        c->pid=pid; c->token=a->token; c->generation=a->generation; c->desktop=desktop;
         c->handle=++s->next_handle; s->drm=c; a->context=c->handle;
         memcpy(data,&c->info,sizeof(c->info)); return 0;
     }

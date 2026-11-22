@@ -48,17 +48,19 @@ void blackbox_capture(const char *s, size_t n)
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
-    unsigned initial_ring=ring_captures;
-    rec_diag_disk_bootlog("vm-window","group=vm_perf_cpu ms=5000"); CHECK(ring_captures==initial_ring+1);
+    unsigned initial_ring=ring_captures, initial_verbose=verbose_captures;
+    /* fx-t23logs D2: outside evidence collection the vm_perf banks are
+     * droppable (the verbose class); an active run keeps them protected. */
+    rec_diag_disk_bootlog("vm-window","group=vm_perf_cpu ms=5000"); CHECK(verbose_captures==initial_verbose+1);
     g_boot.flags=CBI_F_VERBOSE;
-    rec_diag_disk_bootlog("vm-window","group=vm_perf_cpu ms=5000"); CHECK(ring_captures==initial_ring+2);
+    rec_diag_disk_bootlog("vm-window","group=vm_perf_cpu ms=5000"); CHECK(verbose_captures==initial_verbose+2);
     g_boot.flags=CBI_F_DIAG_VERBOSE;
     rec_diag_disk_bootlog("vm-window","group=vm_perf_cpu ms=5000");
-    CHECK(ring_captures==initial_ring+3 && !ordinary_writes && !console_writes && !output[0]);
+    CHECK(verbose_captures==initial_verbose+3 && ring_captures==initial_ring && !ordinary_writes && !console_writes && !output[0]);
     CHECK(!blackbox_captures && strstr(last_ring,"group=vm_perf_cpu ms=5000"));
     rec_diag_disk("disk","group=disk_event status=ok");
     CHECK(blackbox_captures==1 && strstr(last_blackbox,"group=disk_event status=ok"));
-    CHECK(ring_captures==initial_ring+4 && strstr(last_ring,"group=disk_event status=ok"));
+    CHECK(ring_captures==initial_ring+1 && strstr(last_ring,"group=disk_event status=ok"));   /* other DATA stays protected */
     CHECK(!ordinary_writes && !console_writes && !output[0]);
     g_boot.flags=0;
     CHECK(!rec_active());

@@ -113,7 +113,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
     /* fx-hlplay-gl round 2: an RGB565 drawable (16 bpp mode), mesa_savage_test rgb565_frame's layout. */
     if(a->format==16) { c.color_bits=16;c.color_pitch=1280; }
-    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,submit_more};
+    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,submit_more,NULL};
     model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=7,.generation=model.generation,
         .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,

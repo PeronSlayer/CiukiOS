@@ -54,7 +54,7 @@ static int update_list(void *ctx, const char *path, struct du_file_entry *out, u
         char full[512]; struct stat st;
         if ((size_t)snprintf(full, sizeof(full), "%s/%s", strcmp(path, "/") ? path : "", de->d_name) >= sizeof(full) || stat(full, &st)) continue;
         struct du_file_entry *e = &out[(*count)++];
-        snprintf(e->name, sizeof(e->name), "%s", de->d_name); e->directory = S_ISDIR(st.st_mode); e->size = (uint64_t)st.st_size;
+        snprintf(e->name, sizeof(e->name), "%s", de->d_name); e->directory = S_ISDIR(st.st_mode); e->size = (uint64_t)st.st_size; e->attributes = 0;
     }
     closedir(dir); return 0;
 }

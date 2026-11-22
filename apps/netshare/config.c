@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "share.h"
 #include "platform.h"
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -76,6 +77,7 @@ static int migration_same(const char *path,const struct stat *st)
 }
 int ns_load(const char *path,struct ns_config *c)
 {
+    char spelled[NS_PATH];path=ciuki_settings_path(path,spelled,sizeof(spelled)); /* fx-folderids: this session's SETTINGS folder */
     int legacy=0;if (load_record(path,c,&legacy)) return -1;
     if (!legacy) return 0;
     /* The pre-integration v1 record is moved into the user's password list
@@ -125,6 +127,7 @@ static int lock_busy(const char *lock,const char *owner)
 }
 int ns_save(const char *path,struct ns_config *c)
 {
+    char spelled[NS_PATH];path=ciuki_settings_path(path,spelled,sizeof(spelled)); /* fx-folderids */
     if (!ns_config_valid(c)) { errno=EINVAL;return -1; }
     char lock[NS_PATH+24],temp[NS_PATH+24];
     if (strlen(path)>=NS_PATH) { errno=ENAMETOOLONG;return -1; }

@@ -317,6 +317,13 @@ def desktop_license_payloads():
     sources["/system/licenses/LinuxHID-GPL-2.txt"] = ROOT / "third_party/linux-hid/COPYING.GPL-2"
     sources["/system/licenses/LinuxHID-UPSTREAM.json"] = ROOT / "third_party/linux-hid/UPSTREAM.json"
     sources["/system/licenses/LinuxHID-SHA256SUMS.txt"] = ROOT / "third_party/linux-hid/SHA256SUMS"
+    # fx-usbstick: Linux v6.12.118 exFAT (fs/exfat, fs/nls/nls_base.c) and the
+    # usb-storage unusual-devices table (unusual_devs.h, usb_usual.h) in the kernel.
+    for prefix, folder in (("LinuxExFAT", "linux-exfat"), ("LinuxUSBStorage", "linux-usb-storage")):
+        sources[f"/system/licenses/{prefix}-NOTICE.txt"] = ROOT / f"third_party/{folder}/NOTICE.txt"
+        sources[f"/system/licenses/{prefix}-GPL-2.txt"] = ROOT / f"third_party/{folder}/COPYING.GPL-2"
+        sources[f"/system/licenses/{prefix}-UPSTREAM.json"] = ROOT / f"third_party/{folder}/UPSTREAM.json"
+        sources[f"/system/licenses/{prefix}-SHA256SUMS.txt"] = ROOT / f"third_party/{folder}/SHA256SUMS"
     sources["/system/licenses/Mesa-MGA-NOTICE.txt"] = ROOT / "third_party/mesa-7.11.2/MGA-NOTICE.txt"
     sources["/system/licenses/Mesa-MGA-UPSTREAM.json"] = ROOT / "third_party/mesa-7.11.2/MGA-UPSTREAM.json"
     sources["/system/licenses/MGA-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mga/NOTICE.txt"
@@ -1706,13 +1713,15 @@ def build_with_stage(kernel, out, boot_cfg, stage):
         check_payloads(candidate, disk_payloads, disk_directories)
         verify_unified_payloads(candidate, metadata["dos"], placed)
         os.replace(candidate, out)
+        # The symbol map reads staged sources (SFC.LST and other scratch files of this
+        # directory), so it is written before the scratch directory goes away.
+        write_symbol_map(out, sources, kernel, sha256(out))
     # f9-01: the loader of this build beside the image; the Setup CD boot
     # image carries the same bytes (scripts/build_cd.py checks all three).
     (out.parent / "ciukldr.bin").write_bytes(loader)
     image_sha = sha256(out)
     write_manifest(out, kernel, image_sha, payloads, metadata, directories=directories, boot_cfg=options,
                    **installed_record)
-    write_symbol_map(out, sources, kernel, image_sha)
     (out.parent/"dos-conformance.json").unlink(missing_ok=True)
     print(f"SHA256 {image_sha}  {out}")
 

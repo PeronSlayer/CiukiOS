@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 static const struct fm_vfs *cleanup_vfs(void *ctx) { (void)ctx; return fm_native_cleanup_vfs(); }
 static int fail(int r) { return r ? (errno ? -errno : -EIO) : 0; }
@@ -73,7 +74,12 @@ static int startup_enable(void *ctx, const struct term_startup *e, int enabled)
 }
 static const char *startup_source(void *ctx, unsigned source) { (void)ctx; return desk_startup_source(source); }
 
-static const char *setting_file(unsigned which) { return which == TERM_SETTING_DISPLAY3D ? "/System/Settings/display3d.cfg" : PP_MACHINE_FILE; }
+/* fx-folderids: the SETTINGS folder of this session, by folder ID. */
+static const char *setting_file(unsigned which)
+{
+    static char spelled[96];
+    return ciuki_settings_path(which == TERM_SETTING_DISPLAY3D ? "/System/Settings/display3d.cfg" : PP_MACHINE_FILE, spelled, sizeof(spelled));
+}
 static int read_text(const char *path, char *text, size_t cap)
 {
     int fd = open(path, O_RDONLY | O_CLOEXEC);

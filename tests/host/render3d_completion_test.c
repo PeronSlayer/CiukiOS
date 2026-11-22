@@ -18,6 +18,24 @@ bool display_present_drm_live(uint32_t pid,uint32_t token,uint32_t generation)
 int display_present_drm_control(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
     void *data,uint32_t bytes,int (*dispatch)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *))
 { return display_present_drm_live(pid,a->token,a->generation) ? dispatch(s,pid,a,data,bytes,&device) : -EACCES; }
+#ifndef Q3PERF3_BASELINE
+/* fx-anim3d: the display module's desktop authority (display_drawable.c's
+ * display_desktop_drm_live/_control, the supervisor desktop's presentable
+ * grant), modelled by desktop_grant. */
+static bool desktop_grant;
+static unsigned desktop_controls;
+bool display_desktop_drm_live(uint32_t pid,uint32_t token,uint32_t generation)
+{
+    return desktop_grant && process.state==PROC_LIVE && pid==7 && token==CIUKI_DRM_DESKTOP_TOKEN &&
+        generation==device.generation;
+}
+int display_desktop_drm_control(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
+    void *data,uint32_t bytes,int (*dispatch)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *))
+{
+    if (!display_desktop_drm_live(pid,a->token,a->generation)) return -EACCES;
+    desktop_controls++; return dispatch(s,pid,a,data,bytes,&device);
+}
+#endif
 static int client_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *info,void **out)
 { (void)s;(void)a;*info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION};*out=&controls;return 0; }
 static int client_close(void *ctx) { assert(ctx==&controls);return 0; }
@@ -306,6 +324,42 @@ int main(void)
     }
     a=command(context,0);a.kind=CIUKI_DRM_CLOSE;exchange(&a);
     assert(!service->drm && !idle_job && !direct_cache.data && resident_bytes==base);
+    /* fx-anim3d round 2 (after the fx-q3cpu merge): the desktop's animation
+     * client sends Mesa savage's command buffers as CONTROL_REF (and CONTROL)
+     * in the calling thread like every client. Its authority there is the
+     * display module's desktop grant, as on the worker; a lease's token
+     * cannot drive it, and a revoked grant refuses it. Before this the
+     * direct path knew only the lease and the drawable and refused every
+     * desktop control with EACCES. */
+    {
+        desktop_grant=true;
+        a=command(0,sizeof(struct ciuki_drm_info));a.kind=CIUKI_DRM_OPEN;a.width=a.height=64;
+        a.token=CIUKI_DRM_DESKTOP_TOKEN;exchange(&a);
+        uint32_t dc=a.context; assert(dc && service->drm);
+        unsigned polls=dispatches,before=controls,refs=ref_controls,seen=desktop_controls;
+        submit_steps=(struct submit_steps){0};
+        for (unsigned i=0;i<64;i++) user_memory[i]=(unsigned char)(i*37);
+        a=command(dc,64);a.token=CIUKI_DRM_DESKTOP_TOKEN;w32_render3d_call(&thread,&a);
+        assert(a.result==1 && !a.error && controls==before+1 && desktop_controls==seen+1 && dispatches==polls);
+        struct ciuki_drm_cmdbuf_ref r={.command_address=1,.command_bytes=16};
+        memcpy(user_memory,&r,sizeof(r));
+        a=command(dc,sizeof(r));a.kind=CIUKI_DRM_CONTROL_REF;a.resource=1;a.token=CIUKI_DRM_DESKTOP_TOKEN;
+        w32_render3d_call(&thread,&a);
+        assert(a.result==1 && !a.error && ref_controls==refs+1 && desktop_controls==seen+2);
+        assert(dispatches==polls && !service_holder && submit_steps.direct==2);
+        a=command(dc,sizeof(r));a.kind=CIUKI_DRM_CONTROL_REF;a.resource=1;   /* the lease's token */
+        w32_render3d_call(&thread,&a);
+        assert(!a.result && a.error==EACCES && ref_controls==refs+1);
+        desktop_grant=false;
+        a=command(dc,sizeof(r));a.kind=CIUKI_DRM_CONTROL_REF;a.resource=1;a.token=CIUKI_DRM_DESKTOP_TOKEN;
+        w32_render3d_call(&thread,&a);
+        assert(!a.result && a.error==EACCES && ref_controls==refs+1 && desktop_controls==seen+2 && !service_holder);
+        desktop_grant=true;
+        a=command(dc,0);a.kind=CIUKI_DRM_CLOSE;a.token=CIUKI_DRM_DESKTOP_TOKEN;exchange(&a);
+        assert(!service->drm && !idle_job && !direct_cache.data && resident_bytes==base);
+        desktop_grant=false;
+        puts("fx-anim3d desktop client: CONTROL and CONTROL_REF in the caller's thread under the desktop grant, lease token and revoked grant EACCES PASS");
+    }
 
     /* The caller may die after dequeue, before the worker finishes. Its
      * copied arena stays charged until the worker drops the final ref. */

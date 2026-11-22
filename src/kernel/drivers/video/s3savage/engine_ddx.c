@@ -33,7 +33,10 @@ static int read(void *arg,uint32_t at,unsigned width,uint32_t *out)
     if (at>SAVAGE_MMIO_BYTES || width>SAVAGE_MMIO_BYTES-at) return -EINVAL;
     if (at>=0x8300 && at+width<=0x83e0) {
         *out=0;for(unsigned i=0;i<width;i++) *out|=(uint32_t)vin(s,(uint16_t)(at-0x8000+i))<<(i*8);
-    } else if (width==4) *out=s->io.read32(s->io.ctx,at);
+    } else if (width==4) {
+        *out=s->io.read32(s->io.ctx,at);
+        if (at==s->status_reg) s->ddx_status_reads++;   /* fx-q3cpu round 7: the DDX's register waits */
+    }
     else if (width==2) *out=s->io.read16(s->io.ctx,at);
     else if (width==1 && s->io.read8) *out=s->io.read8(s->io.ctx,at);
     else return -EINVAL;
@@ -68,6 +71,21 @@ static int restore(void *arg,const struct xddx_vga *r,unsigned flags)
 { (void)arg;return xddx_vga_restore(engine_vga,r,flags); }
 static int protect(void *arg,bool on)
 { (void)arg;return xddx_vga_protect(engine_vga,on); }
+/* fx-q3cpu round 7: a word of the status shadow for the DDX's
+ * ShadowWait/ShadowWaitQueue, only while the owner has turned its waits
+ * over (owner.c ddx_wake), bounded by the entry's deadline: an area that
+ * stops updating ends the wait as a failed register read does. */
+static int status_read(void *arg,unsigned word,uint32_t *out)
+{
+    struct savage2d *s=arg;
+    *out=0;
+    /* -EIO, never -EINVAL: the DDX's callers read -22 as a refused argument. */
+    if (!s->ddx_status || word>1) return -EIO;
+    if (s->io.now_us(s->io.ctx)>=s->ddx_deadline) return -ETIMEDOUT;
+    *out=s->io.read_status ? s->io.read_status(s->io.ctx,&s->ddx_status[word]) : s->ddx_status[word];
+    s->ddx_shadow_reads++;
+    return 0;
+}
 static int fb_write(void *arg,uint32_t at,const void *data,uint32_t bytes)
 {
     struct savage2d *s=arg;
@@ -107,10 +125,13 @@ int savage_engine_ddx_start(struct savage2d *s)
         /* fx-q3cpu round 5: a restart after the DRI screen enabled the
          * shadow status page programs it again (SavageInitialize2DEngine);
          * the owner re-qualifies it before the DRM waits read it. */
-        .shadow_status=s->shadow_requested && s->shadow_phys,.shadow_physical=s->shadow_requested ? s->shadow_phys : 0};
+        .shadow_status=s->shadow_requested && s->shadow_phys,.shadow_physical=s->shadow_requested ? s->shadow_phys : 0,
+        /* fx-q3cpu round 7: shadow=1, X's ConfigShadowStatus: the attach
+         * programs the frame-buffer area unless the page above is set. */
+        .shadow_area=s->area_config && !s->area_refused && s->cursor && s->cursor_offset};
     struct savage_ddx_services svc={.ctx=s,.checked_map=map,.checked_unmap=unmap,.read=read,.write=write,
         .checked_delay_us=delay,.vga_init=init,.vga_save=save,.vga_restore=restore,.vga_protect=protect,
-        .fb_write=fb_write};
+        .fb_write=fb_write,.status_read=status_read};
     struct xddx_crtc_mode m;int e=xddx_resolve_mode(s->fb->width,s->fb->height,g_boot.edid,&m);
     if (e) {
         /* Attach never programs a clock; resolved timing is needed only by

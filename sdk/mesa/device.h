@@ -14,6 +14,18 @@ struct cm_device;
 typedef int (*cm_exchange)(void *,struct ciuki_w32_render3d_args *,void *);
 struct cm_device *cm_device_open(cm_exchange,void *,const struct ciuki_w32_render3d_args *);
 struct cm_device *cm_device_probe(cm_exchange,void *,const struct ciuki_w32_render3d_args *);
+/* fx-anim3d: as cm_device_open for a native process that cannot afford the
+ * RAM images' commitment (the desktop): the card-heap image is reserved only
+ * from the texture heap on (Mesa writes texels there and nowhere else), the
+ * span aperture only at the first software span access (savagespan.c
+ * SpanRenderStart -> cm_span_access, before swrast touches it). Native
+ * builds map them with mmap; the PE personality keeps calloc. */
+struct cm_device *cm_device_open_lazy(cm_exchange,void *,const struct ciuki_w32_render3d_args *);
+/* fx-anim3d: CIUKI_DRM_PRESENT_BOXES of the desktop's client: the plane
+ * (CIUKI_DRM_FRONT/BACK) into `count` screen boxes (x1,y1,x2,y2), pairwise
+ * disjoint; *copied (optional) the boxes the kernel copied. */
+int cm_device_present_boxes(struct cm_device *,unsigned plane,const int32_t (*boxes)[4],unsigned count,unsigned *copied);
+const struct ciuki_drm_info *cm_device_info(const struct cm_device *);
 void cm_device_close(struct cm_device *);
 struct cm_context *cm_device_context(struct cm_device *,struct cm_context *,int,unsigned,unsigned);
 int cm_device_present(struct cm_device *);

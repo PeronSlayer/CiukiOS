@@ -109,6 +109,7 @@ void desk_folder_shortcut_key(struct desktop *, int, unsigned);
 void desk_folder_shortcut_paint(struct desktop *, struct desk_box, struct desk_box);
 void desk_folder_shortcut_click(struct desktop *, int, int);
 void desk_folder_changed(struct desktop *);
+int desk_folder_view_changed(struct desktop *);   /* fx-sshchk round 5: Folder Options changed; 0 no poll re-reads them */
 int desk_folder_busy(struct desktop *);
 const char *desk_folder_activity(const struct desktop *);
 #endif

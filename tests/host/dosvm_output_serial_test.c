@@ -66,8 +66,15 @@ static void service_tick(void)
         CHECK(dsp_progress[i] == g_ticks * 48);
     }
 }
+/* fx-t23logs D2: the publication cadence follows evidence collection. The
+ * DOSPROOF cases below run as the acceptance suite does (a selected run that
+ * began: a snapshot a second); evidence=false is a hardware boot (selected
+ * but not begun is rec_active()==false, as no selection at all). */
+static bool evidence = true;
 static void setup(bool with_fifo, bool full)
 {
+    rec_set_run("d05e0001");
+    if (evidence) rec_emit("dosproof", "BEGIN", NULL);
     reset_uart(with_fifo);
     memset(vm_slots, 0, sizeof(vm_slots));
     memset(output_snapshots, 0, sizeof(output_snapshots));
@@ -105,7 +112,7 @@ static void stalled_uart(bool with_fifo, bool full, bool slow)
         }
     }
     struct serial_stats transport; serial_snapshot(&transport);
-    unsigned records = 5 * DOSVM_LIMIT * 3;
+    unsigned records = (evidence ? 5 : 1) * DOSVM_LIMIT * 3;
     CHECK(!evidence_sleeps && !transport.evidence_dropped);
     if (full) CHECK(transport.periodic_dropped == records && transport.dropped == records);
     else CHECK(!transport.dropped && transport.accepted == records);
@@ -158,5 +165,10 @@ int main(void)
     }
     delayed_worker();
     CHECK(worker_yields);
+    /* Outside evidence collection: one snapshot of each path in 5 s (the next
+     * one a minute later), not five (trial upd12n boot 58). */
+    evidence = false;
+    stalled_uart(true, false, false);
+    puts("fx-t23logs D2 [dos-output]: a snapshot a second under evidence, a minute otherwise PASS");
     return 0;
 }

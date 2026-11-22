@@ -16,3 +16,19 @@ Model claude-sonnet-5-5, effort high. Base wt/beta-img53L (45846cae1). Worktree 
 No commits, no QEMU, no image builds. Host tests: the existing ones for each touched driver/service plus a test per
 helper user on a native and a non-native layout; kernel host suites, classification check for your files. Report
 build/codex/fx-folderids-report.md.
+
+## Lead decisions on round 1 (2026-11-22 12:23) — round 2
+
+Round 1 committed on wt/folderids (83019952d).
+0. FIRST: the lead has started `git merge wt/beta-img53L` in this worktree. The integration line has fx-t23logs' boot-log
+   segments (BOOT.L01..L12 in BOOTLOG_SEGMENT_DIR "C:/SYSTEM/LOGS/", ciuki-logs reading them, rotation of BOOT1.Lnn/
+   BOOT2.Lnn) — conflicts in src/kernel/include/ciuki/bootlog.h and tests/host/bootlog_test.c (and any others listed by
+   git). Resolve them by moving the segment files through the LOGS folder ID too (one rule for BOOT.LOG and its segments),
+   keep every behaviour of both sides, update ciuki-logs and the tests. Do not commit (the lead commits the merge).
+1. OWNER paths stay literal until a security review: accepted (record it as an open item). SYSVC_USER_LOGS: no
+   migration, accepted. DOS/Update/Rollback anchors literal: accepted.
+2. User-mode twin of the helper: yes — apps/control, apps/sshd and the other user programs that spell /System/Settings
+   resolve the SETTINGS (and LOGS) folder the same way (a small SDK helper over the existing layout query), tests.
+3. Audit px_rename_locked's drive-letter rule against network_runtime.c and syscalls_sysvc.c passing C:/... (do those
+   renames fail today?), fix whatever is wrong, tests.
+4. Classification for your files, suites green, report.

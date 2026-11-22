@@ -86,6 +86,14 @@ static void shorthands(void)
     assert(bootlog_path(log, BOOTLOG_LEAF) && !strcmp(log, fixture_folder(FOLDER_ID_LOGS, "BOOT.LOG")));
     assert(bootlog_path(log, BOOTLOG_PREVIOUS_LEAF) && !strcmp(log, fixture_folder(FOLDER_ID_LOGS, "BOOT1.LOG")));
     assert(bootlog_path(log, BOOTLOG_OLDEST_LEAF) && !strcmp(log, fixture_folder(FOLDER_ID_LOGS, "BOOT2.LOG")));
+    /* Round 2: their fx-t23logs segments follow the same rule (one LOGS folder). */
+    assert(bootlog_segment_path(log, 0, 1) && !strcmp(log, fixture_folder(FOLDER_ID_LOGS, "BOOT.L01")));
+    assert(bootlog_segment_path(log, 1, 7) && !strcmp(log, fixture_folder(FOLDER_ID_LOGS, "BOOT1.L07")));
+    assert(bootlog_segment_path(log, 2, BOOTLOG_SEGMENTS) && !strcmp(log, fixture_folder(FOLDER_ID_LOGS, "BOOT2.L12")));
+    assert(!bootlog_segment_path(log, 3, 1) && !log[0]);
+    assert(!bootlog_segment_path(log, 0, 0) && !log[0]);
+    char seg[BOOTLOG_SEGMENT_LEAF_BYTES];
+    assert(bootlog_segment_leaf(seg, 2, 99) && !strcmp(seg, "BOOT2.L99") && !bootlog_segment_leaf(seg, 1, 100));
     /* The native spelling is a different folder, never a prefix of the legacy one. */
     assert(system_settings_path(out, sizeof(out), "", "ipx.cfg") && fixture_native() == !strncmp(out, "/CiukiOS/", 9));
 }
@@ -93,7 +101,7 @@ static void shorthands(void)
 int main(void)
 {
     machine_folders(); bounds(); shorthands();
-    printf("folder IDs (%s): 16 machine folders, bounds, SETTINGS and boot-log shorthands PASS\n",
+    printf("folder IDs (%s): 16 machine folders, bounds, SETTINGS, boot-log and segment shorthands PASS\n",
            fixture_native() ? "native layout" : "layout-0 volume");
     return 0;
 }

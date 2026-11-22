@@ -192,8 +192,16 @@ static void test_review_b(void)
     CHECK(shell_scp_allowed(3, rsierra, &path, &why));
     char *rsecret[] = {"-r", "-f", "/System/Security"};
     CHECK(!shell_scp_allowed(3, rsecret, &path, &why));
-    char *rup[] = {"-r", "-t", "/SIERRA"};   /* uploads keep their rule */
-    CHECK(!shell_scp_allowed(3, rup, &path, &why));
+    char *rup[] = {"-r", "-t", "/SIERRA"};   /* round 3 decision 3: uploads too, anywhere not protected */
+    CHECK(shell_scp_allowed(3, rup, &path, &why));
+    char *rpf[] = {"-t", "/Program Files/Game"};
+    CHECK(shell_scp_allowed(2, rpf, &path, &why) && shell_path_uploadable("/") && shell_path_uploadable("/Games/save.dat"));
+    char *rupsec[] = {"-r", "-t", "/System/Security/x"};
+    CHECK(!shell_scp_allowed(3, rupsec, &path, &why) && !strcmp(why, "protected destination"));
+    char *ruphive[] = {"-t", "/CiukiOS/Users/CiukiUser/USER.CRG"};
+    CHECK(!shell_scp_allowed(2, ruphive, &path, &why));
+    CHECK(!shell_path_uploadable("/System/VMM.ELF") && !shell_path_uploadable("/Windows/Profiles/u000003e8/Settings/Registry/x") &&
+          !shell_path_uploadable("/Documents/../System/VMM.ELF") && !shell_path_uploadable("/System/Update/x"));
     char *rdoc[] = {"-r", "-f", "/Documents/shots"};
     CHECK(shell_scp_allowed(3, rdoc, &path, &why));
     char *rprof[] = {"-r", "-t", "/Windows/Profiles/u000001f4/Documents"};

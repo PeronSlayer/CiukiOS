@@ -215,6 +215,18 @@ static void port_fb_write(struct savage_ddx *d, uint32_t offset, const void *dat
     if (!d->error) failed(d,d->services.fb_write ?
         d->services.fb_write(d->services.ctx,offset,data,bytes) : -95);
 }
+/* fx-q3cpu round 7: ShadowWait/ShadowWaitQueue's status words (generate.py
+ * routes their ShadowVirtual reads here). Only while the owner has turned
+ * the waits over; errors latch and end the wait as a failed register read
+ * does (PATCHES.md item 6). */
+static CARD32 port_shadow_word(struct savage_ddx *d, int word)
+{
+    uint32_t value=0;
+    if (d->error) return 0;
+    if (!d->shadow_waits || word<0 || word>2 || !d->services.status_read) { failed(d,-95); return 0; }
+    failed(d,d->services.status_read(d->services.ctx,(unsigned)word,&value));
+    return value;
+}
 static void port_bci_bulk(struct savage_ddx *d, volatile CARD32 *dst, const CARD32 *src, unsigned words)
 {
     uint32_t offset=(uint32_t)((uintptr_t)dst-(uintptr_t)d->sav.MapBase);
@@ -294,6 +306,7 @@ int savage_ddx_open(void *memory, size_t bytes, const struct savage_ddx_config *
         .disableCOB=c->disable_cob,.bciThresholdLo=c->bci_threshold_lo,
         .bciThresholdHi=c->bci_threshold_hi,.CrtOnly=c->crt_only,.ForceInit=c->force_init,
         .ShadowStatus=c->shadow_status && c->shadow_physical,.ShadowPhysical=c->shadow_physical,
+        .ConfigShadowStatus=c->shadow_area && c->cursor_offset,
         .hwcursor=TRUE,.CursorKByte=(int)(c->cursor_offset/1024),.CursorInfoRec=&d->cursor};
     d->cursor.Flags=chipset==S3_SAVAGE4 ? 0 : HARDWARE_CURSOR_TRUECOLOR_AT_8BPP;
     d->xscreen.ciuki_scrn=&d->screen;
@@ -309,6 +322,7 @@ int savage_ddx_open(void *memory, size_t bytes, const struct savage_ddx_config *
     }
     _Static_assert(offsetof(SavageModeTableRec,Modes)==offsetof(struct savage_ddx,table.Modes)-offsetof(struct savage_ddx,table),"DDX BIOS table prefix");
     d->sav.ModeTable=(SavageModeTablePtr)&d->table;
+    d->page_phys=c->shadow_status ? c->shadow_physical : 0;
     d->entity_private.ptr=&d->entity;
     d->entity.HasSecondary=c->primary || c->secondary;
     d->sav.IsPrimary=c->primary;d->sav.IsSecondary=c->secondary;
@@ -421,6 +435,27 @@ static void set_format(struct savage_ddx *d, unsigned bpp)
     d->sav.ScissB=d->current.VDisplay;
     d->xaa.FullPlanemask=bpp==32 ? UINT32_MAX : (1u<<bpp)-1;
 }
+/* fx-q3cpu round 7: the DDX's register waits (SavageInitStatus), with
+ * ShadowVirtual NULL so WaitQueue4/WaitIdle4/WaitIdleEmpty4 keep reading
+ * MM48C60, and the port's NoPCIRetry (unset: WaitQueue4 returns at once,
+ * savage_driver.c 505-506; the owner bounds every burst). */
+static void register_waits(struct savage_ddx *d)
+{
+    d->sav.ShadowVirtual=NULL; d->sav.NoPCIRetry=FALSE; d->shadow_waits=false;
+    SavageInitStatus(&d->screen);
+}
+/* SavageScreenInit's order (savage_driver.c 3256-3257, before ModeInit):
+ * SavageInitShadowStatus with ConfigShadowStatus, ShadowCounter 0; then the
+ * DRI page the owner programmed, as SAVAGEDRIScreenInit replaces the area
+ * (savage_dri.c 658-686). The waits stay on the registers until the owner
+ * qualifies the shadow and turns them over (savage_ddx_shadow_waits). */
+static void shadow_program(struct savage_ddx *d)
+{
+    SavageInitShadowStatus(&d->screen);
+    d->sav.ShadowCounter=0;
+    if (d->page_phys) { d->sav.ShadowStatus=TRUE; d->sav.ShadowPhysical=d->page_phys; }
+    register_waits(d);
+}
 int savage_ddx_screen_init(struct savage_ddx *d, const struct savage_ddx_mode *m, unsigned bpp)
 {
     if (!d || d->state!=SAVAGE_DDX_READY) return -16;
@@ -438,6 +473,7 @@ int savage_ddx_screen_init(struct savage_ddx *d, const struct savage_ddx_mode *m
     set_format(d,bpp);
     SavageSave(&d->screen);
     if (!d->error) d->saved=true;
+    shadow_program(d);
     if (!d->error && !SavageModeInit(&d->screen,&d->current)) failed(d,-5);
     d->state=d->error ? SAVAGE_DDX_FAULT : SAVAGE_DDX_ACTIVE;
     return d->error;
@@ -457,6 +493,7 @@ int savage_ddx_attach(struct savage_ddx *d,const struct savage_ddx_mode *m,unsig
     d->sav.Bpl=(int)pitch;
     SavageSave(&d->screen);
     if (!d->error) {
+        shadow_program(d);
         SavageInitialize2DEngine(&d->screen);
         SavageSetGBD(&d->screen);
     }
@@ -657,22 +694,56 @@ int savage_ddx_reset(struct savage_ddx *d)
  * set (WaitQueue4/WaitIdle4/WaitIdleEmpty4, savage_driver.c 499-570), and
  * ShadowWait emits an event tag (429-452) that X keeps in step with the
  * DRM through the DRI lock and status word 1023 (savage_dri.c 270-320).
- * CiukiOS has one owner for 2D and 3D, whose ring reconciles event tags by
- * exact match (owner.c savage2d_drm_poll) and whose desktop operations may
- * run with 3D batches still queued: a DDX tag between two ring tags would
- * be taken for a hang. So only ShadowStatus and ShadowPhysical are set
- * (the register program is upstream's); ShadowVirtual stays NULL and the
- * DDX's 2D waits keep the MMIO status words. The owner's DRM waits read
- * the page (owner.c). */
+ * Here the waits stay on the registers after this call; the owner turns
+ * them over per entry (savage_ddx_shadow_waits, fx-q3cpu round 7) only
+ * with display3d.cfg shadow=1 and no DRM work outstanding, its ring
+ * reconciling event tags by exact match. The owner's DRM waits read the
+ * page (owner.c). Off: X's sequence after the page goes (see ddx.h). */
 int savage_ddx_shadow_status(struct savage_ddx *d,bool on,uint32_t physical)
 {
     if (!d || d->state!=SAVAGE_DDX_ACTIVE || !d->mapped || (on && (!physical || (physical&4095u)))) return -22;
     d->error=0;gpScrn=&d->screen;
-    d->sav.ShadowStatus=on;d->sav.ShadowPhysical=on ? physical : 0;d->sav.ShadowVirtual=NULL;
+    if (on) { d->page_phys=physical; d->sav.ShadowStatus=TRUE; d->sav.ShadowPhysical=physical; register_waits(d); }
+    else {
+        d->page_phys=0; d->sav.ShadowVirtual=NULL; d->sav.ShadowPhysical=0;   /* savage_dri.c 1317-1319 */
+        SavageInitShadowStatus(&d->screen);                                  /* savage_driver.c 3485 */
+        register_waits(d);
+    }
     SavageInitialize2DEngine(&d->screen);
     SavageSetGBD(&d->screen);
     return operation_done(d);
 }
+int savage_ddx_shadow_config(struct savage_ddx *d,bool on)
+{
+    if (!d || d->state!=SAVAGE_DDX_ACTIVE || !d->mapped || (on && !d->sav.CursorKByte)) return -22;
+    d->error=0;gpScrn=&d->screen;
+    d->sav.ConfigShadowStatus=on;
+    if (d->page_phys) return 0;   /* the DRI page stays; Config applies when it goes */
+    SavageInitShadowStatus(&d->screen);
+    register_waits(d);
+    SavageInitialize2DEngine(&d->screen);
+    SavageSetGBD(&d->screen);
+    return operation_done(d);
+}
+bool savage_ddx_shadow_area(const struct savage_ddx *d,uint32_t *physical)
+{
+    bool area=d && d->mapped && d->sav.ConfigShadowStatus && d->sav.ShadowStatus && !d->page_phys;
+    if (physical) *physical=area ? (uint32_t)d->sav.ShadowPhysical : 0;
+    return area;
+}
+int savage_ddx_shadow_waits(struct savage_ddx *d,bool on,uint16_t counter)
+{
+    if (!d || !d->mapped) return -22;
+    if (!on) { register_waits(d); return 0; }
+    if (!d->sav.ShadowStatus || !d->sav.ShadowPhysical || !d->services.status_read) return -95;
+    /* An address token (as FBBase): every read is port_shadow_word. */
+    d->sav.ShadowVirtual=(CARD32 volatile *)(uintptr_t)d->sav.ShadowPhysical;
+    d->sav.WaitQueue=ShadowWaitQueue; d->sav.WaitIdle=ShadowWait; d->sav.WaitIdleEmpty=ShadowWait;
+    d->sav.NoPCIRetry=TRUE; d->sav.ShadowCounter=counter; d->shadow_waits=true;
+    return 0;
+}
+uint16_t savage_ddx_shadow_counter(const struct savage_ddx *d)
+{ return d ? (uint16_t)d->sav.ShadowCounter : 0; }
 int savage_ddx_fill(struct savage_ddx *d,int x,int y,int w,int h,uint32_t color,bool invert)
 {
     int e=drawing(d);if (e) return e;

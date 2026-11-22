@@ -6,6 +6,7 @@
 #include <string.h>
 #include "ui_fonts.h"
 #include "l10n.h"   /* fx-l10n */
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 /* Built-in themes. Ciuki Blue is the default. Platinum: platinum greys with a blue
  * accent, pinstriped active title bars over a soft vertical gradient,
@@ -1175,7 +1176,8 @@ int desk_theme_poll(const char *path, uint64_t now)
     started = 1; next = now + 2000000000ull;
     char name[CLASSIC_NAME_MAX] = "";
     struct appearance appearance; int found=0; uint32_t hash=2166136261u;
-    FILE *f = fopen(path, "rb");
+    char spelled[160]; /* fx-folderids: this session's SETTINGS folder */
+    FILE *f = fopen(ciuki_settings_path(path, spelled, sizeof(spelled)), "rb");
     if (f) {
         size_t n = fread(text, 1, sizeof(text), f);
         if (!ferror(f)) {

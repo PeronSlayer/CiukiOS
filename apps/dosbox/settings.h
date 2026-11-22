@@ -10,10 +10,22 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 #ifndef DOSBOX_SETTINGS_DIR
 #define DOSBOX_SETTINGS_DIR "/system/settings"
 #endif
+/* fx-folderids: every DOS settings path is DOSBOX_SETTINGS_DIR/<leaf>, built
+ * with snprintf and then spelled in this session's SETTINGS folder (folder
+ * ID 50, sdk/private/machine_folders.h); a redirected host folder stays. */
+static inline int dosbox_settings_spell(int n, char *out, size_t size)
+{
+    if (n < 0 || (size_t)n >= size) return n;
+    return ciuki_settings_respell(out, size) ? (int)size : n;
+}
+/* The folder itself (mkdir, opendir). */
+static inline const char *dosbox_settings_dir(char *out, size_t size)
+{ return ciuki_settings_path(DOSBOX_SETTINGS_DIR, out, size); }
 static inline unsigned dosbox_game(const char *command)
 {
     for (unsigned i=0;i<DESK_GAME_COUNT;i++)
@@ -28,7 +40,7 @@ static inline const char *dosbox_kernel_label(unsigned value)
 static inline int dosbox_setting_path(unsigned game,char *out,size_t size)
 {
     if (!game || game>DESK_GAME_COUNT) { errno=EINVAL; return -1; }
-    int n=snprintf(out,size,DOSBOX_SETTINGS_DIR "/dos-game-%u.cfg",game);
+    int n=dosbox_settings_spell(snprintf(out,size,DOSBOX_SETTINGS_DIR "/dos-game-%u.cfg",game),out,size);
     if (n<0 || (size_t)n>=size) { errno=ENAMETOOLONG; return -1; }
     return 0;
 }

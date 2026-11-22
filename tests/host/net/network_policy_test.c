@@ -16,6 +16,9 @@ static struct network_policy_file2 pending,durable;static size_t durable_bytes=s
 static unsigned writes,commits,renames,locked;static int fault;static struct security_subject *revoke;
 static struct px_namespace space;static struct px_node root;
 int px_error(int e) {return e;}
+/* fx-folderids round 2: pwl_path formats its leaf with the kernel's ksnprintf. */
+#include <stdarg.h>
+int ksnprintf(char *b,size_t n,const char *f,...) {va_list a;va_start(a,f);int r=vsnprintf(b,n,f,a);va_end(a);return r;}
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive) {(void)v;(void)t;assert(drive==2);return 0;}
 void vfs_table_destroy(struct vfs_table *t) {(void)t;}
 int vfs_open(struct vfs_table *t,const char *p,unsigned flags,enum vfs_share share,uint8_t attr)
@@ -31,7 +34,8 @@ int files_attach(struct vfs *v,struct px_namespace **out) {(void)v;space.root=&r
 void vfs_lock(struct vfs *v,uint32_t drives) {(void)v;(void)drives;assert(!locked++);}
 void vfs_unlock(struct vfs *v) {(void)v;assert(locked--==1);}
 int px_rename_locked(struct px_namespace *s,struct px_node *r,const char *a,const char *b)
-{assert(s==&space && r==&root && locked && strstr(a,"NETWORK.NEW") && strstr(b,"NETWORK.CFG"));renames++;if(fault==3)return -EIO;durable=pending;return 0;}
+{/* fx-folderids round 2: namespace paths, no drive (px_validate refuses "C:" with EINVAL). */
+ assert(s==&space && r==&root && locked && !strcmp(a,fixture_settings_nodrive("NETWORK.NEW")) && !strcmp(b,fixture_settings_nodrive("NETWORK.CFG")));renames++;if(fault==3)return -EIO;durable=pending;return 0;}
 static unsigned dhcp_wins=2,dhcp_node;
 unsigned net_stack_netbios(uint32_t *wins,char *scope,unsigned *node) {if(dhcp_wins){wins[0]=1;wins[1]=2;}strcpy(scope,"DHCP");*node=dhcp_node;return dhcp_wins;}
 int main(void)
@@ -86,5 +90,11 @@ int main(void)
     assert(!network_admin_control(&v,&system,&x.head) && router.primary_logon==CIUKI_NETWORK_LOGON_WINDOWS && router.installed==CIUKI_NETWORK_TCPIP);
     user.live=false;q.operation=CIUKI_NETWORK_ADMIN_GET;assert(network_admin_control(&v,&user,&q)==-EACCES);
     np_destroy(&router);assert(!allocations && !locked && writes==8 && commits==7 && renames==5);
-    puts("PASS native management: Standard-user, dead/revoked-subject and NULL refusal; sessionless SYSTEM policy; WINS/scope; write/flush/rename cuts; durable reload; secret erasure; v2 bindings/Primary Network Logon/logon options/node type, NPC1 migration");
+    /* fx-folderids round 2: the password list's VFS and namespace spellings
+     * (the rename gets the drive-less one, as NETWORK.CFG above). */
+    char vfs_name[64],px_name[64];
+    assert(!pwl_path(1000,vfs_name,sizeof(vfs_name),false,"C:") && !strcmp(vfs_name,fixture_folder(51,"PWL1000.PWL")));
+    assert(!pwl_path(1000,px_name,sizeof(px_name),true,"") && !strcmp(px_name,fixture_folder_on("",51,"PWL1000.NEW")) && !strchr(px_name,':'));
+    assert(!policy_path(px_name,false,"") && !strchr(px_name,':') && !strcmp(px_name,fixture_settings_nodrive("NETWORK.CFG")));
+    puts("PASS native management: Standard-user, dead/revoked-subject and NULL refusal; sessionless SYSTEM policy; WINS/scope; write/flush/rename cuts; durable reload; secret erasure; v2 bindings/Primary Network Logon/logon options/node type, NPC1 migration; drive-less rename paths");
 }

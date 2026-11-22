@@ -420,6 +420,290 @@ static void regional_request(void)
     #undef REGIONAL_MSG
     cleanup(); puts("PASS fx-gap61 w32r3 DESK_REGIONAL: parse bounds, applied and saved by the desktop, result and change announcement");
 }
+/* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState". Files' Folder Options
+ * wrote HKCU\...\Explorer\Advanced and ask the desktop (DESK_SETTINGS
+ * SHELLSTATE) to announce it: every Win32 process hears SETTING_CHANGED
+ * (USER32 turns it into WM_SETTINGCHANGE) and every native window too
+ * (libdeskui counts it, keeps the value for its dialogs); the first reading
+ * of the store goes to the native windows as their current value only. */
+static int native_window(int fd, unsigned pid, unsigned program)
+{
+    fake_channel(fd); int i=desk_add_client(&d,fd); assert(i>=0);
+    struct desk_client *c=&d.clients[i];
+    c->pid=pid; c->hello=1; c->version=DESK_SHELL_VERSION; c->minor=DESK_RESIZE_MINOR; c->window=1; c->program=program;
+    return i;
+}
+/* SETTING_CHANGED records sent to channel since from: count, last flags and value. */
+static unsigned setting_sent(unsigned from, int channel, uint32_t *flags, uint32_t *value)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==channel && fake_messages[k].data[1]==DESK_SETTING_CHANGED) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.index==DESK_SETTING_SHELLSTATE);
+        if (flags) *flags=p.flags;
+        if (value) *value=p.values[0];
+        n++;
+    }
+    return n;
+}
+/* fx-sshchk round 7: the SETTING_CHANGED records of another topic sent to channel since from. */
+static unsigned topic_sent(unsigned from, int channel, unsigned section, uint32_t *value)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==channel && fake_messages[k].data[1]==DESK_SETTING_CHANGED) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.flags==DESK_SETTING_NOTIFY);
+        if (p.index!=section) continue;
+        if (value) *value=p.values[0];
+        n++;
+    }
+    return n;
+}
+static void setting_changed(void)
+{
+    struct ciuki_message m; struct desk_packet p;
+    /* v3 (desktop to a Win32 process): changes only, no window, 12 bytes. */
+    desk_v3_message(&m,DESK_SETTING_CHANGED,12,0,0,0);
+    desk_put32(m.data+16,DESK_SETTING_SHELLSTATE); desk_put32(m.data+20,DESK_SETTING_NOTIFY);
+    desk_put32(m.data+24,DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_SHOW_HIDDEN);
+    check_packet(&m,0,NULL);
+    assert(desk_parse(&m,0,NULL,&p) && p.index==DESK_SETTING_SHELLSTATE && p.flags==DESK_SETTING_NOTIFY &&
+           p.values[0]==(DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_SHOW_HIDDEN));
+    struct ciuki_message bad=m; desk_put32(bad.data+20,0); assert(!desk_parse(&bad,0,NULL,&p));          /* v3 hears changes only */
+    bad=m; desk_put32(bad.data+16,0); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+16,DESK_SETTING_LAST+1); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+24,0x40); assert(!desk_parse(&bad,0,NULL,&p));                            /* unknown value bits */
+    desk_v3_message(&bad,DESK_SETTING_CHANGED,12,0,1,1); memcpy(bad.data+16,m.data+16,12); assert(!desk_parse(&bad,0,NULL,&p));   /* no window */
+    /* v2 (desktop to a native window): 16 bytes, flags NOTIFY or 0 (the current value). */
+    desk_message(&m,DESK_SETTING_CHANGED,16); m.data[0]=DESK_SHELL_VERSION;
+    desk_put32(m.data+4,DESK_SETTING_SHELLSTATE); desk_put32(m.data+8,0); desk_put32(m.data+12,DESK_SHELLSTATE_KNOWN|0x3fu);
+    assert(desk_parse(&m,0,NULL,&p) && p.index==DESK_SETTING_SHELLSTATE && !p.flags && p.values[0]==(DESK_SHELLSTATE_KNOWN|0x3fu));
+    assert(!desk_parse(&m,1,NULL,&p));                                                                      /* desktop to program only */
+    bad=m; bad.length=15; assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; bad.data[0]=DESK_VERSION; assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+8,2); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+4,2); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+12,0x100); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; bad.fd_count=1; bad.fds[0]=9; assert(!desk_parse(&bad,0,NULL,&p));
+
+    setup();
+    int win32=peer(10,42), files=native_window(12,900,DESK_APP_FILES), notepad=native_window(13,901,0);
+    flush(); unsigned from=fake_sent;
+    /* The folder poll's first reading: the native windows get it as their current value, Win32 hears nothing. */
+    uint32_t flags=9,value=0, known=DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_HIDE_SYSTEM;
+    desk_shell_state_read(&d,known); flush();
+    assert(setting_sent(from,12,&flags,&value)==1 && !flags && value==known);
+    assert(setting_sent(from,13,NULL,NULL)==1 && !setting_sent(from,10,NULL,NULL));
+    from=fake_sent; desk_shell_state_read(&d,known); flush();
+    assert(!setting_sent(from,12,NULL,NULL) && !setting_sent(from,13,NULL,NULL));                          /* the same reading: nothing */
+    /* A later different reading is a change: every program hears it. */
+    uint32_t shown=DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_SHOW_HIDDEN;
+    from=fake_sent; desk_shell_state_read(&d,shown); flush();
+    assert(setting_sent(from,10,&flags,&value)==1 && flags==DESK_SETTING_NOTIFY && value==shown);
+    assert(setting_sent(from,12,&flags,NULL)==1 && flags==DESK_SETTING_NOTIFY && setting_sent(from,13,NULL,NULL)==1);
+    /* Files' announcement request: no folder poll here, so the desktop announces at once. */
+    desk_message(&m,DESK_SETTINGS,24); m.data[0]=DESK_SHELL_VERSION; m.data[2]=DESK_RESIZE_MINOR; m.sender_pid=900;
+    desk_put32(m.data+4,7); desk_put32(m.data+8,DESK_SETTINGS_SHELLSTATE);
+    assert(desk_parse(&m,1,NULL,&p) && p.request==DESK_SETTINGS_SHELLSTATE);
+    bad=m; desk_put32(bad.data+12,1); assert(!desk_parse(&bad,1,NULL,&p));                                   /* values are zero */
+    from=fake_sent; desk_receive(&d,files,&m); flush();
+    assert(setting_sent(from,10,&flags,&value)==1 && flags==DESK_SETTING_NOTIFY && value==shown);
+    assert(setting_sent(from,13,&flags,NULL)==1 && flags==DESK_SETTING_NOTIFY);
+    /* Another program may not ask for it. */
+    from=fake_sent; m.sender_pid=901; desk_receive(&d,notepad,&m); flush();
+    assert(!setting_sent(from,10,NULL,NULL) && !setting_sent(from,12,NULL,NULL) && !setting_sent(from,13,NULL,NULL));
+    assert(d.clients[notepad].channel>=0 && d.clients[files].channel>=0);   /* refused, not dropped */
+    /* fx-sshchk round 6: a Win32 program broadcast WM_SETTINGCHANGE "ShellState" (HWND_BROADCAST) and its
+     * USER32 forwards it as a v3 request: the native windows hear the change, the Win32 processes do not
+     * (their top-level windows had the broadcast already), and the program gets V3_RESULT 0. */
+    desk_v3_message(&m,DESK_SETTING_CHANGED,12,77,0,0); m.sender_pid=42;
+    desk_put32(m.data+16,DESK_SETTING_SHELLSTATE); desk_put32(m.data+20,DESK_SETTING_NOTIFY); desk_put32(m.data+24,0);
+    check_packet(&m,1,NULL);
+    assert(desk_parse(&m,1,NULL,&p) && p.request==77 && p.index==DESK_SETTING_SHELLSTATE && p.flags==DESK_SETTING_NOTIFY && !p.values[0]);
+    bad=m; desk_put32(bad.data+24,DESK_SHELLSTATE_KNOWN); assert(!desk_parse(&bad,1,NULL,&p));   /* the program names no value */
+    bad=m; desk_put32(bad.data+4,0); assert(!desk_parse(&bad,1,NULL,&p));                       /* a request */
+    bad=m; desk_put32(bad.data+20,0); assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; desk_put32(bad.data+16,DESK_SETTING_LAST+1); assert(!desk_parse(&bad,1,NULL,&p));
+    from=fake_sent; desk_v3_receive(&d,win32,&m); flush();
+    assert(setting_sent(from,12,&flags,NULL)==1 && flags==DESK_SETTING_NOTIFY && setting_sent(from,13,NULL,NULL)==1);
+    assert(!setting_sent(from,10,NULL,NULL));
+    unsigned results=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==10 && fake_messages[k].data[1]==DESK_V3_RESULT) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.request==77 && p.index==DESK_SETTING_CHANGED && !p.result); results++;
+    }
+    assert(results==1 && d.clients[win32].channel>=0);
+    /* With a folder poll, the reading that follows the request goes to the native windows only; one that
+     * follows Files' request (or both) goes to every program. */
+    uint32_t hidden=DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_HIDE_SYSTEM;
+    d.shell_state_announce=2; from=fake_sent; desk_shell_state_read(&d,hidden); flush();
+    assert(setting_sent(from,12,&flags,&value)==1 && flags==DESK_SETTING_NOTIFY && value==hidden && !setting_sent(from,10,NULL,NULL));
+    d.shell_state_announce=3; from=fake_sent; desk_shell_state_read(&d,shown); flush();
+    assert(setting_sent(from,12,NULL,NULL)==1 && setting_sent(from,10,&flags,&value)==1 && value==shown);
+    assert(!d.shell_state_announce);
+    /* fx-sshchk round 7: the other topics a Win32 program broadcasts ("intl", "Environment", "Policy" with wParam,
+     * "WindowMetrics", WM_SYSCOLORCHANGE, an SPI action) reach the native windows only, with their value; an
+     * appearance topic makes the theme poll re-read desktop.cfg at once. Values are checked per topic. */
+    static const struct { unsigned section; uint32_t value; int reread; } topics[]={
+        {DESK_SETTING_INTL,0,0},{DESK_SETTING_ENVIRONMENT,0,0},{DESK_SETTING_POLICY,1,0},{DESK_SETTING_POLICY,0,0},
+        {DESK_SETTING_METRICS,0,1},{DESK_SETTING_COLORS,0,1},{DESK_SETTING_SPI,DESK_SPI_SETDESKWALLPAPER,0},
+        {DESK_SETTING_SPI,42 /* SPI_SETNONCLIENTMETRICS */,1},{DESK_SETTING_SPI,0x2001,0}};
+    for (unsigned i=0;i<sizeof(topics)/sizeof(topics[0]);i++) {
+        desk_v3_message(&m,DESK_SETTING_CHANGED,12,80+i,0,0); m.sender_pid=42;
+        desk_put32(m.data+16,topics[i].section); desk_put32(m.data+20,DESK_SETTING_NOTIFY); desk_put32(m.data+24,topics[i].value);
+        check_packet(&m,1,NULL);
+        assert(desk_parse(&m,1,NULL,&p) && p.index==topics[i].section && p.values[0]==topics[i].value);
+        d.theme_reread=0; from=fake_sent; assert(!desk_v3_receive(&d,win32,&m)); flush();
+        uint32_t got=0xdead;
+        assert(topic_sent(from,12,topics[i].section,&got)==1 && got==topics[i].value);
+        assert(topic_sent(from,13,topics[i].section,NULL)==1 && !topic_sent(from,10,topics[i].section,NULL));
+        assert(d.theme_reread==topics[i].reread);
+    }
+    static const struct { unsigned section; uint32_t value; } refused[]={
+        {DESK_SETTING_INTL,1},{DESK_SETTING_ENVIRONMENT,5},{DESK_SETTING_POLICY,2},{DESK_SETTING_METRICS,1},
+        {DESK_SETTING_COLORS,1},{DESK_SETTING_SPI,0},{DESK_SETTING_SPI,0x10000},{DESK_SETTING_LAST+1,0}};
+    for (unsigned i=0;i<sizeof(refused)/sizeof(refused[0]);i++) {
+        desk_v3_message(&bad,DESK_SETTING_CHANGED,12,90,0,0);
+        desk_put32(bad.data+16,refused[i].section); desk_put32(bad.data+20,DESK_SETTING_NOTIFY); desk_put32(bad.data+24,refused[i].value);
+        assert(!desk_parse(&bad,1,NULL,&p) && !desk_parse(&bad,0,NULL,&p));
+    }
+    desk_message(&bad,DESK_SETTING_CHANGED,16); bad.data[0]=DESK_SHELL_VERSION;   /* v2: the same rule */
+    desk_put32(bad.data+4,DESK_SETTING_SPI); desk_put32(bad.data+8,DESK_SETTING_NOTIFY); desk_put32(bad.data+12,DESK_SPI_SETDESKPATTERN);
+    assert(desk_parse(&bad,0,NULL,&p) && p.index==DESK_SETTING_SPI && p.values[0]==DESK_SPI_SETDESKPATTERN);
+    desk_put32(bad.data+12,0); assert(!desk_parse(&bad,0,NULL,&p));
+    /* A change made on the native side (the desktop's reload of Regional Settings or the wallpaper) reaches every
+     * program: the Win32 process (USER32 sends the topic) and the native windows. */
+    from=fake_sent; desk_setting_announce(&d,DESK_SETTING_INTL,0,0); desk_setting_announce(&d,DESK_SETTING_SPI,DESK_SPI_SETDESKWALLPAPER,0); flush();
+    uint32_t got=0;
+    assert(topic_sent(from,10,DESK_SETTING_INTL,NULL)==1 && topic_sent(from,12,DESK_SETTING_INTL,NULL)==1 && topic_sent(from,13,DESK_SETTING_INTL,NULL)==1);
+    assert(topic_sent(from,10,DESK_SETTING_SPI,&got)==1 && got==DESK_SPI_SETDESKWALLPAPER && topic_sent(from,13,DESK_SETTING_SPI,NULL)==1);
+    from=fake_sent; desk_setting_announce(&d,DESK_SETTING_SPI,0,0); desk_setting_announce(&d,DESK_SETTING_SHELLSTATE,0,0); flush();
+    assert(!topic_sent(from,10,DESK_SETTING_SPI,NULL) && !topic_sent(from,12,DESK_SETTING_SPI,NULL) && !topic_sent(from,12,DESK_SETTING_SHELLSTATE,NULL));
+    /* A Win32 program's SetLocaleInfo (DESK_REGIONAL): Win32 processes hear REGIONAL_CHANGED, the native windows "intl". */
+    uint8_t value_bytes[52]; memset(value_bytes,0,sizeof(value_bytes)); desk_put32(value_bytes,REG_LIST); strcpy((char *)value_bytes+4,"|");
+    desk_v3_message(&m,DESK_REGIONAL,52,91,0,0); memcpy(m.data+16,value_bytes,52); m.sender_pid=42;
+    from=fake_sent; assert(!desk_v3_receive(&d,win32,&m)); flush();
+    unsigned regional=0;
+    for (unsigned k=from;k<fake_sent;k++) regional+=fake_destinations[k]==10 && fake_messages[k].data[1]==DESK_REGIONAL_CHANGED;
+    assert(regional==1 && topic_sent(from,12,DESK_SETTING_INTL,NULL)==1 && topic_sent(from,13,DESK_SETTING_INTL,NULL)==1 &&
+           !topic_sent(from,10,DESK_SETTING_INTL,NULL));
+    cleanup();
+    puts("PASS fx-sshchk round 5 SETTING_CHANGED: v2/v3 bounds, first reading to native windows, change to every program, Files only");
+    puts("PASS fx-sshchk round 6 SETTING_CHANGED from a Win32 broadcast: native windows only, V3_RESULT, bounds");
+    puts("PASS fx-sshchk round 7 SETTING_CHANGED topics: intl, Environment, Policy, WindowMetrics, colours, SPI both ways, per-topic values");
+}
+/* fx-sshchk round 8: SetSysColors for the whole session (DESK_SYSCOLORS). The last overlay event sent to
+ * channel since from: count, mask and values (COLORREF). */
+static unsigned syscolors_sent(unsigned from, int channel, uint32_t *mask, uint32_t values[DESK_SYSCOLORS_COUNT])
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==channel && fake_messages[k].data[1]==DESK_SYSCOLORS) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p) && !p.request && !p.index);
+        if (mask) *mask=p.flags;
+        if (values) for (unsigned i=0;i<DESK_SYSCOLORS_COUNT;i++) values[i]=p.input_settings[i];
+        n++;
+    }
+    return n;
+}
+static void syscolors_msg(struct ciuki_message *m, uint32_t set, uint32_t clear, const uint32_t *values, unsigned pid)
+{
+    msg(m,DESK_SYSCOLORS,DESK_SYSCOLORS_BYTES,0,0); m->sender_pid=pid;
+    desk_put32(m->data+16,set); desk_put32(m->data+20,clear);
+    for (unsigned k=0;k<DESK_SYSCOLORS_COUNT;k++) desk_put32(m->data+24+4*k,(set&(1u<<k)) ? values[k] : 0);
+}
+static unsigned syscolors_results(unsigned from, int channel, int expected)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==channel && fake_messages[k].data[1]==DESK_V3_RESULT) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.index==DESK_SYSCOLORS && p.result==expected); n++;
+    }
+    return n;
+}
+static uint32_t rgb_of(uint32_t colorref) { return ((colorref&255u)<<16)|(colorref&0xff00u)|((colorref>>16)&255u); }
+static void syscolors_session(void)
+{
+    /* The record: every COLOR_* index has its own slot (ap_set_colour changes that index only). */
+    for (int n=0;n<29;n++) {
+        struct appearance a; ap_default(&a,0); struct appearance before=a;
+        uint32_t fresh=0x123456u+(uint32_t)n; if (fresh==ap_colour(&a,n)) fresh^=0x010101u;
+        ap_set_colour(&a,n,fresh); assert(ap_colour(&a,n)==fresh);
+        for (int k=0;k<29;k++) if (k!=n) assert(ap_colour(&a,k)==ap_colour(&before,k));
+        ap_set_colour(&a,n,ap_colour(&before,n)); assert(!memcmp(&a,&before,sizeof(a)));
+    }
+    assert(!ap_colour(NULL,29) && !ap_colour(NULL,-1));
+    /* Bounds: masks within the 29 indices and disjoint, a value only for a set index and at most 0xffffff, a
+     * request from the program, an event (clear 0, no request) from the desktop, never a window. */
+    struct ciuki_message m, bad; struct desk_packet p;
+    uint32_t values[DESK_SYSCOLORS_COUNT]={0};
+    values[5]=0x0000ffu; values[1]=0x00ff00u;
+    syscolors_msg(&m,(1u<<5)|(1u<<1),1u<<15,values,42);
+    check_packet(&m,1,NULL);
+    assert(desk_parse(&m,1,NULL,&p) && p.request && p.flags==((1u<<5)|(1u<<1)) && p.index==(1u<<15) &&
+           p.input_settings[5]==0x0000ffu && p.input_settings[1]==0x00ff00u && !p.input_settings[15]);
+    bad=m; desk_put32(bad.data+16,1u<<29); assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; desk_put32(bad.data+20,1u<<5); assert(!desk_parse(&bad,1,NULL,&p));               /* set and clear */
+    bad=m; desk_put32(bad.data+24+4*15,1); assert(!desk_parse(&bad,1,NULL,&p));               /* value of a cleared index */
+    bad=m; desk_put32(bad.data+24+4*5,0x1000000u); assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; desk_put32(bad.data+4,0); assert(!desk_parse(&bad,1,NULL,&p));                     /* no request token */
+    bad=m; desk_put32(bad.data+8,3); desk_put32(bad.data+12,1); assert(!desk_parse(&bad,1,NULL,&p));   /* a window */
+    desk_v3_message(&bad,DESK_SYSCOLORS,DESK_SYSCOLORS_BYTES,0,0,0); memcpy(bad.data+16,m.data+16,DESK_SYSCOLORS_BYTES);
+    assert(!desk_parse(&bad,0,NULL,&p));                                                      /* an event clears nothing */
+    desk_put32(bad.data+20,0); check_packet(&bad,0,NULL);
+
+    setup();
+    int a=peer(10,42), b=peer(11,43), files=native_window(12,900,DESK_APP_FILES); (void)files;
+    flush();
+    /* A fresh profile: no appearance record, the skin draws, no overlay: HELLO sends none (USER32 starts empty). */
+    assert(!d.sh.cfg.appearance_set && !d.syscolor_mask && !syscolors_sent(0,10,NULL,NULL) && !syscolors_sent(0,11,NULL,NULL));
+    static struct ciuki_settings durable_before, durable_after; desk_preferences_persistent(&d,&durable_before);
+    uint32_t skin_window=desk_appearance_active ? desk_appearance.item[AP_WINDOW].colour : 0, skin_background=desk_background_colour(&d);
+    (void)skin_window;
+    /* Process A sets COLOR_WINDOW and COLOR_DESKTOP: the desktop draws them, every Win32 process hears the overlay
+     * (B included), the native windows hear COLORS, A gets its result, nothing is saved. */
+    unsigned from=fake_sent; d.sh.want_save=0;
+    syscolors_msg(&m,(1u<<5)|(1u<<1),0,values,42);
+    assert(!desk_v3_receive(&d,a,&m)); flush();
+    uint32_t mask=0, got[DESK_SYSCOLORS_COUNT];
+    assert(syscolors_results(from,10,0)==1);
+    assert(syscolors_sent(from,10,&mask,got)>=1 && mask==((1u<<5)|(1u<<1)) && got[5]==0x0000ffu && got[1]==0x00ff00u && !got[15]);
+    assert(syscolors_sent(from,11,&mask,got)>=1 && mask==((1u<<5)|(1u<<1)) && got[5]==0x0000ffu);
+    assert(!syscolors_sent(from,12,NULL,NULL));
+    assert(topic_sent(from,12,DESK_SETTING_COLORS,NULL)==1 && !topic_sent(from,10,DESK_SETTING_COLORS,NULL) && !topic_sent(from,11,DESK_SETTING_COLORS,NULL));
+    assert(desk_appearance_active && desk_appearance.item[AP_WINDOW].colour==rgb_of(0x0000ffu) && desk_theme->desktop==rgb_of(0x00ff00u));
+    assert(desk_background_colour(&d)==0x00ff00u && desk_background_colour(&d)!=skin_background);
+    assert(!d.sh.want_save && !d.sh.cfg.appearance_set);
+    desk_preferences_persistent(&d,&durable_after);
+    assert(!memcmp(&durable_before.appearance,&durable_after.appearance,sizeof(durable_after.appearance)) &&
+           durable_before.appearance_set==durable_after.appearance_set && durable_before.desktop_color==durable_after.desktop_color);
+    static char text[CFG_TEXT_MAX]; size_t n=cfg_format(&durable_after,text,sizeof(text)); assert(n && !strstr(text,"appearance="));
+    /* A program started later hears the session's overlay after its HELLO. */
+    from=fake_sent; int c=peer(14,44); flush();
+    assert(syscolors_sent(from,14,&mask,got)==1 && mask==((1u<<5)|(1u<<1)) && got[1]==0x00ff00u);
+    /* Process B restores COLOR_WINDOW (USER32 clears an index set back to the durable colour): the overlay keeps
+     * COLOR_DESKTOP only; everyone hears it; the window colour is the skin's again. */
+    from=fake_sent; syscolors_msg(&m,0,1u<<5,values,43);
+    assert(!desk_v3_receive(&d,b,&m)); flush();
+    assert(syscolors_results(from,11,0)==1 && d.syscolor_mask==(1u<<1) && !d.syscolor[5]);
+    assert(syscolors_sent(from,10,&mask,NULL)>=1 && mask==(1u<<1) && syscolors_sent(from,14,&mask,NULL)>=1 && mask==(1u<<1));
+    assert(desk_appearance.item[AP_WINDOW].colour!=rgb_of(0x0000ffu));
+    /* During a session gate or a power transition the request is refused and nothing changes. */
+    d.sh.gate=1; from=fake_sent; syscolors_msg(&m,1u<<13,0,(uint32_t[DESK_SYSCOLORS_COUNT]){[13]=0x112233u},42);
+    assert(desk_v3_receive(&d,a,&m)==-EPERM); flush();
+    assert(syscolors_results(from,10,-EPERM)==1 && d.syscolor_mask==(1u<<1) && !syscolors_sent(from,11,NULL,NULL));
+    d.sh.gate=0;
+    /* A durable change (Display Properties chose another desktop colour) ends the overlay for everyone. */
+    from=fake_sent; d.sh.cfg.desktop_color=0x336699u; desk_syscolors_check(&d); flush();
+    assert(!d.syscolor_mask && syscolors_sent(from,10,&mask,NULL)>=1 && !mask && syscolors_sent(from,11,&mask,NULL)>=1 && !mask);
+    assert(desk_background_colour(&d)==0x336699u);
+    /* So does high contrast, through the theme change that applies it. */
+    syscolors_msg(&m,1u<<5,0,values,42); assert(!desk_v3_receive(&d,a,&m)); flush(); assert(d.syscolor_mask==(1u<<5));
+    from=fake_sent; d.sh.cfg.access.contrast|=ACC_ON; desk_appearance_use(&d); desk_theme_changed(&d); flush();
+    assert(!d.syscolor_mask && syscolors_sent(from,14,&mask,NULL)>=1 && !mask);
+    d.sh.cfg.access.contrast&=~ACC_ON;
+    /* A new session (settings_load) starts without the overlay. */
+    syscolors_msg(&m,1u<<5,0,values,42); assert(!desk_v3_receive(&d,a,&m)); flush(); assert(d.syscolor_mask);
+    desk_syscolors_end(&d); assert(!d.syscolor_mask && !d.syscolor[5]);
+    (void)c;
+    cleanup();
+    puts("PASS fx-sshchk round 8 SYSCOLORS: bounds, session overlay drawn and sent to every Win32 process and new ones, natives hear COLORS, never saved, restore, gate, durable change, high contrast and new session end it");
+}
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }
 /* fx-gap61 w32r4: RegisterHotKey/UnregisterHotKey (DESK_HOTKEY, DESK_HOTKEY_PRESSED). */
@@ -1030,8 +1314,15 @@ static void slow_client_storm(void)
     }
     struct desk_client *r=&d.clients[root];
     assert(!r->v3_failed && d.clients[a].window && d.clients[a].channel>=0);   /* 2 s < deadline */
-    assert(r->v3_busy && d.clients[a].unresponsive);                          /* busy path */
+    /* fx-t23logs D1 (Windows IsHungAppWindow): a backlog is not "not
+     * responding" until the transport has taken nothing for 5 s. */
+    assert(r->v3_busy && !d.clients[a].unresponsive);                         /* busy, not hung */
     assert(r->v3_over_count>0 && r->v3_over_count<DESK_V3_OVER_MAX && !r->v3_over_lost);
+    uint64_t due=desk_busy_deadline(&d,r);
+    assert(due==r->v3_progress_ns+DESK_HUNG_NS);
+    desk_heartbeat(&d,due-1); assert(!d.clients[a].unresponsive);
+    desk_heartbeat(&d,due); assert(d.clients[a].unresponsive && d.clients[a].v3_busy_mark && r->v3_hung);   /* busy path */
+    assert(desk_busy_deadline(&d,r)==UINT64_MAX);
     fake_block=0; for (int n=0;n<8;n++) flush();
     assert(!r->tx_count && !r->v3_over_count && !r->v3_busy && !d.clients[a].unresponsive);
     for (unsigned k=sent0;k<fake_sent;k++) {
@@ -1303,9 +1594,12 @@ static void exclusive_liveness_test(void)
     assert(!d.clients[root].v3_busy && !d.clients[root].tx_count && !d.clients[root].v3_over_count);
     desk_heartbeat(&d,11999000000ull);assert(!d.clients[a].ping_pending);
     desk_heartbeat(&d,12050000000ull);assert(d.clients[a].ping_pending);
-    /* Delivery backlog becomes a normal window's liveness signal again. */
+    /* Delivery backlog becomes a normal window's liveness signal again,
+     * after 5 s without progress (fx-t23logs D1). */
     fake_block=1;
     for(unsigned k=0;k<DESK_TX_MAX+4;k++)desk_queue(&d,a,&m);
+    assert(d.clients[root].v3_busy && !d.clients[a].unresponsive && !d.clients[b].unresponsive);
+    desk_heartbeat(&d,desk_busy_deadline(&d,&d.clients[root]));
     assert(d.clients[a].unresponsive && d.clients[b].unresponsive);
     fake_block=0;flush();cleanup();
     puts("PASS fx-t23q3 exclusive lease: process-wide ping/busy exemption, ordered delivery retained, pending revoke, fresh normal liveness after release");
@@ -2515,6 +2809,143 @@ static void gaps_access(void)
     assert(d.sh.cfg.access.filter_wait==1234);cleanup();
     puts("PASS fx-gaps-a cross-process event broker and atomic accessibility SPI policy/persistence");
 }
+/* ---- fx-t23logs X1: WinEvents reach the desktop only while somebody listens.
+ * Windows delivers WinEvents only to installed hooks (Microsoft Learn,
+ * SetWinEventHook, IsWinEventHookInstalled; Wine 10.0 dlls/win32u/hook.c
+ * NtUserNotifyWinEvent returns before the server request when
+ * is_hooked(WH_WINEVENT) is false). In boot 58 of the trial machine nobody
+ * subscribed and Half-Life still sent 83 DESK_ACCESS_PUBLISH every 2 s. */
+static int x1_peer(int fd, unsigned pid)   /* a minor-1 connection, as du3_connect */
+{
+    fake_channel(fd); int root=desk_add_client(&d,fd); assert(root>=0);
+    struct ciuki_message m; desk_v3_message(&m,DESK_HELLO,0,0,0,0); m.data[2]=DESK_V3_SESSION_MINOR; m.sender_pid=pid;
+    assert(!desk_v3_receive(&d,root,&m)); return root;
+}
+static void x1_subscribe(int root, unsigned on)
+{
+    struct ciuki_message m; msg(&m,DESK_ACCESS_SUBSCRIBE,4,0,0); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,on); assert(!desk_v3_receive(&d,root,&m));
+}
+/* The listener states sent to one channel since `from`, as digits ("" none). */
+static const char *x1_states(int fd, unsigned from)
+{
+    static char text[64]; unsigned n=0; struct desk_packet p;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==fd && fake_messages[k].data[1]==DESK_ACCESS_LISTENERS) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p) && !p.window_id && !p.generation && !p.request && p.flags<=1);
+        assert(n<sizeof(text)-1); text[n++]=(char)('0'+p.flags);
+    }
+    text[n]=0; return text;
+}
+static unsigned x1_events(int fd, unsigned from)
+{
+    unsigned n=0;
+    for (unsigned k=from;k<fake_sent;k++) n+=fake_destinations[k]==fd && fake_messages[k].data[1]==DESK_ACCESS_EVENT;
+    return n;
+}
+static unsigned x1_publish(int root, unsigned tid)   /* the ACCESS_EVENTs it causes, everywhere */
+{
+    flush(); unsigned before=fake_sent;
+    struct ciuki_message m; msg(&m,DESK_ACCESS_PUBLISH,28,0,0); m.sender_pid=d.clients[root].pid; m.sender_tid=tid;
+    const uint32_t values[]={0x8000,0x1234,0,0,tid,77,0};
+    for (unsigned k=0;k<7;k++) desk_put32(m.data+16+k*4,values[k]);
+    assert(!desk_v3_receive(&d,root,&m)); flush();   /* a late publication is accepted, never an error */
+    unsigned n=0;
+    for (unsigned k=before;k<fake_sent;k++) n+=fake_messages[k].data[1]==DESK_ACCESS_EVENT;
+    return n;
+}
+static void t23logs_access_listeners(void)
+{
+    /* The packet: server to client, connection scope, 0 or 1. */
+    struct ciuki_message m; struct desk_packet p;
+    for (unsigned v=0;v<2;v++) {
+        desk_v3_message(&m,DESK_ACCESS_LISTENERS,4,0,0,0); desk_put32(m.data+16,v); check_packet(&m,0,NULL);
+        assert(desk_parse(&m,0,NULL,&p) && p.opcode==DESK_ACCESS_LISTENERS && p.flags==v);
+    }
+    struct ciuki_message bad=m; desk_put32(bad.data+16,2); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+4,5); assert(!desk_parse(&bad,0,NULL,&p));
+    bad=m; desk_put32(bad.data+8,1); desk_put32(bad.data+12,1); assert(!desk_parse(&bad,0,NULL,&p));
+
+    /* 1. Nobody subscribes: each minor-1 connection hears 0 after HELLO (a
+     * minor-0 one nothing), and a publication reaches nobody. */
+    setup();
+    int observer=x1_peer(10,42), emitter=x1_peer(11,43), second=x1_peer(12,44), legacy=peer(13,45);
+    flush();
+    assert(!strcmp(x1_states(10,0),"0") && !strcmp(x1_states(11,0),"0") && !strcmp(x1_states(12,0),"0") && !*x1_states(13,0));
+    assert(!d.access_listening && !x1_publish(emitter,9001));
+    assert(d.clients[emitter].channel>=0);
+
+    /* 2. A subscriber: every minor-1 connection hears 1 once, and the
+     * subscriber hears it before its SUBSCRIBE's RESULT. */
+    unsigned from=fake_sent; x1_subscribe(observer,1); flush();
+    assert(d.access_listening && !strcmp(x1_states(10,from),"1") && !strcmp(x1_states(11,from),"1") &&
+        !strcmp(x1_states(12,from),"1") && !*x1_states(13,from));
+    int state_at=-1, result_at=-1;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==10) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if (p.opcode==DESK_ACCESS_LISTENERS) state_at=(int)k;
+        if (p.opcode==DESK_V3_RESULT && p.index==DESK_ACCESS_SUBSCRIBE) result_at=(int)k;
+    }
+    assert(state_at>=0 && result_at>state_at);
+    from=fake_sent; assert(x1_publish(emitter,9001)==1 && x1_events(10,from)==1);
+
+    /* 3. More subscriptions, a repeated one, and the first subscriber leaving
+     * while another remains change nothing. */
+    from=fake_sent;
+    x1_subscribe(second,1); x1_subscribe(observer,1); x1_subscribe(observer,0); flush();
+    assert(d.access_listening && !*x1_states(10,from) && !*x1_states(11,from) && !*x1_states(12,from));
+    from=fake_sent; assert(x1_publish(emitter,9001)==1 && x1_events(12,from)==1 && !x1_events(10,from));
+
+    /* 4. The last one leaves: everybody hears 0. A publication still in
+     * flight is accepted and reaches nobody; the connection stays. */
+    from=fake_sent; x1_subscribe(second,0); flush();
+    assert(!d.access_listening && !strcmp(x1_states(10,from),"0") && !strcmp(x1_states(11,from),"0") &&
+        !strcmp(x1_states(12,from),"0") && !*x1_states(13,from));
+    assert(!x1_publish(emitter,9001) && d.clients[emitter].channel>=0);
+
+    /* 5. Subscribe and unsubscribe in one turn: both states, in order. */
+    from=fake_sent; x1_subscribe(observer,1); x1_subscribe(observer,0); flush();
+    assert(!d.access_listening && !strcmp(x1_states(11,from),"10") && !strcmp(x1_states(10,from),"10"));
+
+    /* 6. A connection made while somebody subscribes hears 1 after HELLO. */
+    x1_subscribe(second,1); flush(); from=fake_sent;
+    int late=x1_peer(14,46); flush();
+    assert(!strcmp(x1_states(14,from),"1"));
+
+    /* 7. The only subscriber's connection ends (a crash, End Task): the
+     * others hear 0; another subscriber's end while one remains changes
+     * nothing. */
+    from=fake_sent; desk_drop_client(&d,second); flush();
+    assert(!d.access_listening && !strcmp(x1_states(10,from),"0") && !strcmp(x1_states(14,from),"0"));
+    x1_subscribe(observer,1); x1_subscribe(late,1); flush();
+    from=fake_sent; desk_drop_client(&d,late); flush();
+    assert(d.access_listening && !*x1_states(10,from) && !*x1_states(11,from));
+
+    /* 8. A connection whose transport is full of control messages misses
+     * the change (v3_hold discards it): it is owed, and once the transport
+     * drains it hears the current state, last. A change back while it is
+     * owed is not sent twice: the drained connection hears only the final 0. */
+    struct desk_client *e=&d.clients[emitter];
+    for (unsigned k=0;k<DESK_TX_MAX+DESK_V3_OVER_MAX;k++) {
+        struct ciuki_message busy; desk_v3_message(&busy,DESK_REGIONAL_CHANGED,4,0,0,0);
+        desk_put32(busy.data+16,0); desk_queue(&d,emitter,&busy);
+    }
+    assert(e->tx_count==DESK_TX_MAX && e->v3_over_count==DESK_V3_OVER_MAX);
+    from=fake_sent; x1_subscribe(observer,0);   /* listening -> 0 */
+    assert(!d.access_listening && e->access_owed);
+    x1_subscribe(observer,1); assert(d.access_listening && e->access_owed);
+    x1_subscribe(observer,0); assert(!d.access_listening && e->access_owed);
+    for (unsigned k=0;k<8 && (e->tx_count || e->v3_over_count || e->access_owed);k++) flush();
+    assert(!e->access_owed && !e->tx_count && !e->v3_over_count);
+    assert(!strcmp(x1_states(11,from),"0") && !strcmp(x1_states(10,from),"010"));
+    unsigned last=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==11) last=k;
+    assert(fake_messages[last].data[1]==DESK_ACCESS_LISTENERS && !desk_get32(fake_messages[last].data+16));
+    assert(e->channel>=0 && !e->v3_failed);
+    (void)legacy;
+    cleanup();
+    puts("PASS fx-t23logs X1 desktop: DESK_ACCESS_LISTENERS 0 after HELLO and no event without a subscriber; 1 to every connection before the SUBSCRIBE RESULT; "
+        "repeated/extra subscriptions silent; last unsubscribe, subscribe+unsubscribe in one turn, a new connection, a subscriber's end; a full transport owes the final state");
+}
 /* fx-t23tg: reject actions missing their required token without emitting
  * a RESULT that the protocol itself rejects. Keep the live window intact. */
 static void zero_token_requests(void)
@@ -2700,6 +3131,7 @@ int main(int argc,char **argv)
 {
     zero_token_requests();
     gaps_access();
+    t23logs_access_listeners();
     setvbuf(stdout,NULL,_IONBF,0);
     lease_event_native8();
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
@@ -2714,6 +3146,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

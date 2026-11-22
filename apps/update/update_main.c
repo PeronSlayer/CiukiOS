@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 static const char *state_name(uint32_t s)
 {
@@ -73,7 +74,8 @@ static const char *ssh_value(int argc, char **argv)
     for (int i = 1; i < argc; i++)
         if (!strncmp(argv[i], "ssh=", 4)) return argv[i] + 4;
     static char current[2];
-    FILE *f = fopen("/System/Settings/trial.cfg", "r");
+    char spelled[96]; /* fx-folderids: this session's SETTINGS folder */
+    FILE *f = fopen(ciuki_settings_path("/System/Settings/trial.cfg", spelled, sizeof(spelled)), "r");
     if (f) {
         char line[128];
         while (fgets(line, sizeof(line), f)) {
@@ -135,7 +137,8 @@ static int display3d(int argc, char **argv)
     static const char *const keys[] = { "agp", "present_overlap" };
     static const char *const shadows[] = { "auto", "0", "1" };
     const char *shadow = shadows[0];
-    FILE *f = fopen("/System/Settings/display3d.cfg", "r");
+    char spelled[96]; /* fx-folderids */
+    FILE *f = fopen(ciuki_settings_path("/System/Settings/display3d.cfg", spelled, sizeof(spelled)), "r");
     if (f) {
         char line[128];
         while (fgets(line, sizeof(line), f)) {

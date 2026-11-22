@@ -11,6 +11,8 @@
 /* Weak only so this fixture can measure the unmodified implementation. */
 extern void audio_vm_reanchor(void) __attribute__((weak));
 #include "../../../src/kernel/audio/vm_source.c"
+/* fx-t23logs D2: evidence collection (output.c), as the acceptance runs. */
+bool rec_active(void) { return true; }
 struct audio_state audio;
 volatile uint64_t g_ticks;
 void klog_periodic(const char *fmt, ...) { (void)fmt; } /* fx-dosaudioidle release/held records */

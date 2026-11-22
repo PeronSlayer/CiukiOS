@@ -75,6 +75,15 @@ bool sysvc_printable(const char *, size_t);
 /* SYSTEM rewrites a small file (folder made), restoring up to keep bytes of
  * its previous text after a failed write. No subject check. */
 int sysvc_system_rewrite(const char *path, const char *text, size_t length, size_t keep);
+/* fx-q3cpu round 7: the same rewrite, its text computed by edit from the
+ * file's current text, read under the same deny-write handle (no writer can
+ * land between the read and the write). edit gets the current text
+ * (NUL-terminated, length bytes; readable false, with "", when the file is
+ * larger than keep or could not be read; a missing file is created and reads
+ * as empty) and writes the new text to out (size bytes), returning its
+ * length; 0 writes nothing (-EINVAL; a file just created stays empty). */
+typedef size_t (*sysvc_edit_fn)(void *ctx, const char *current, size_t length, bool readable, char *out, size_t size);
+int sysvc_system_edit(const char *path, size_t keep, sysvc_edit_fn edit, void *ctx, char *out, size_t size);
 /* SYSTEM appends to C:\SYSTEM\LOGS\name (limit 0: the default). */
 int sysvc_log_system_append(const char *name, const void *data, size_t bytes, uint32_t limit, uint32_t *total);
 /* ---- end sec-sysvc2 ---- */

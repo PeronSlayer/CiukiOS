@@ -10,6 +10,10 @@ _Static_assert(sizeof(((struct render3d_service *)0)->ring) == 262144, "ring bou
 unsigned render3d_refusal_line;
 static unsigned refusal_logs;
 extern int drm_close_service(struct render3d_service *) __attribute__((weak));
+/* fx-anim3d (drivers/video/drm/drm.c): the desktop's animation client gives
+ * the device to a hardware context (weak for the fixtures without DRM). */
+extern int drm_yield_desktop(struct render3d_service *, const char *) __attribute__((weak));
+extern bool drm_client_desktop(const struct render3d_service *) __attribute__((weak));
 /* fx-trust-hw: the AUTO refusal records (160827ccf) are the only klog use in
  * this service. A weak reference keeps the family host harnesses, which link
  * render3d.c without a log sink, building; the kernel always defines klog. */
@@ -101,6 +105,11 @@ int render3d_create_context(struct render3d_service *s, uint32_t p, enum render3
     if (!p || !out || policy>R3D_HARDWARE_REQUIRED || policy<R3D_AUTO) return -EINVAL;
     if (s->busy) return -EBUSY;
     if (!s->admission) return -ENODEV;
+    /* fx-anim3d: a program's context never loses the hardware to a window
+     * animation: the desktop's client is closed first (its motion goes on
+     * on the CPU path). */
+    if (s->drm && policy!=R3D_SOFTWARE && drm_client_desktop && drm_yield_desktop && drm_client_desktop(s))
+        (void)drm_yield_desktop(s,"context");
     bool hw=!s->drm && policy!=R3D_SOFTWARE && usable(s) && s->heap_end>s->heap_first &&
         (s->backend->features&R3D_FEATURES)==R3D_FEATURES;
     if (!hw && policy==R3D_HARDWARE_REQUIRED) return -EOPNOTSUPP;

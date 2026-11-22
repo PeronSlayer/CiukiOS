@@ -12,7 +12,13 @@
 #define RUN_MAX 1024u /* fragments per stream: fragmented Windows XP files exceed 256 (fx-bc-ntfsw) */
 #define ATTR_MAX 256u
 #define EXT_MAX 128u
-#define BLOCK_MAX 4096u
+/* fx-usbstick round 2: a directory's index blocks are tracked in up to
+ * VISITED_PAGES bitmap pages taken on demand and kept for the mount (32
+ * pages: 1,048,576 index blocks, 4 GiB of $I30 at 4 KiB blocks), so a
+ * directory lists whatever its size; the walk needs no entry cap (each block
+ * is entered once, positions only advance). */
+#define VISITED_PAGES 32u
+#define BLOCK_MAX (VISITED_PAGES * 4096u * 8u)
 #define ENTRY_MAX 65536u
 #define DEPTH_MAX 16u
 #define LOG_MAX (64u*1024u*1024u)
@@ -69,7 +75,7 @@ struct ntfs_ro {
     uint32_t held_count;
     uint8_t *record, *extension, *list, *root, *index, *sector_buf;
     uint8_t *upcase[UPCASE_PAGES];
-    uint8_t visited[BLOCK_MAX / 8];
+    uint8_t *visited[VISITED_PAGES]; /* index-block bitmap pages of the current walk */
     struct frame frames[DEPTH_MAX];
     struct ntfs_ro_entry entry;
     /* ---- write engine (fx-bc-ntfsw); zero-sized use when read-only ---- */
@@ -159,6 +165,19 @@ static void mem_release_all(struct ntfs_ro *v)
         if (v->pages.release) v->pages.release(v->pages.ctx,v->held[i-1].p,v->held[i-1].bytes);
     v->held_count=0;
 }
+/* The walk's index-block bitmap: bytes [0, bytes) zeroed, pages taken on
+ * demand (ENOMEM when the page source has none). */
+static int visited_prepare(struct ntfs_ro *v, uint64_t bytes)
+{
+    uint64_t pages=(bytes+4095u)/4096u;
+    if (pages>VISITED_PAGES) return -NTFS_RO_EOPNOTSUPP;
+    for (uint64_t k=0;k<pages;k++) {
+        if (!v->visited[k] && !(v->visited[k]=mem_take(v,4096))) return -NTFS_RO_ENOMEM;
+        zero(v->visited[k],4096);
+    }
+    return 0;
+}
+static uint8_t *visited_byte(const struct ntfs_ro *v, uint64_t i) { return &v->visited[i/4096u][i%4096u]; }
 static uint16_t upc(const struct ntfs_ro *v, uint16_t c)
 { const uint8_t *p=v->upcase[c>>11]+((uint32_t)(c&2047u)<<1); return (uint16_t)(p[0]|p[1]<<8); }
 static struct run *run_at(const struct stream *s, uint32_t i)
@@ -561,12 +580,19 @@ static int directory_walk(struct ntfs_ro *v, uint64_t ref, ntfs_ro_emit emit, vo
         if (v->allocation.resident || v->allocation.size & (v->index_size-1)) return IO;
         block_count=v->allocation.size >> shift(v->index_size);
         if (block_count>BLOCK_MAX || v->bitmap.size>(BLOCK_MAX/8)) return UNSUP;
-        if (v->bitmap.size*8<block_count || v->bitmap.initialized!=v->bitmap.size ||
+        /* fx-usbstick round 2: the $I30 bitmap may be initialized short of
+         * its data size (libntfs-3g leaves 985 of 992 bytes on a 70,000-entry
+         * folder): bytes past it read as zero (stream_read), as NTFS defines
+         * them. The index blocks themselves must be initialized. */
+        if (v->bitmap.size*8<block_count || v->bitmap.initialized>v->bitmap.size ||
             v->allocation.initialized!=v->allocation.size) return IO;
     }
-    zero(v->visited,sizeof(v->visited));
+    if (!alloc) {
+        uint64_t map=v->bitmap.size>(block_count+7)/8 ? v->bitmap.size : (block_count+7)/8;
+        TRY(visited_prepare(v,map));
+    }
     v->frames[0]=(struct frame){UINT64_MAX,0,0};
-    uint32_t depth=0, entries=0, visited=0;
+    uint32_t depth=0, visited=0;
     for (;;) {
         struct frame *f=&v->frames[depth];
         uint8_t *h; uint32_t bytes;
@@ -596,12 +622,12 @@ static int directory_walk(struct ntfs_ro *v, uint64_t ref, ntfs_ro_emit emit, vo
             uint64_t bit=off >> shift(v->index_size);
             if (bit>=block_count) return IO;
             uint8_t b; TRY(stream_read(v,&v->bitmap,bit>>3,&b,1));
-            if (!(b&(1u<<(bit&7))) || v->visited[bit>>3]&(1u<<(bit&7))) return IO;
-            v->visited[bit>>3] |= (uint8_t)(1u<<(bit&7));
+            uint8_t *seen=visited_byte(v,bit>>3);
+            if (!(b&(1u<<(bit&7))) || *seen&(1u<<(bit&7))) return IO;
+            *seen |= (uint8_t)(1u<<(bit&7));
             if (++visited>BLOCK_MAX) return UNSUP;
             f->descended=1; v->frames[++depth]=(struct frame){child,0,0}; continue;
         }
-        if (++entries>ENTRY_MAX) return UNSUP;
         if (flags&2) {
             if (key || f->pos+len!=end) return IO;
             if (!depth) break;
@@ -632,7 +658,7 @@ static int directory_walk(struct ntfs_ro *v, uint64_t ref, ntfs_ro_emit emit, vo
             uint8_t b; TRY(stream_read(v,&v->bitmap,i,&b,1));
             uint8_t pad=0;
             for (uint32_t k=0;k<8;k++) if (i*8+k>=block_count) pad|=(uint8_t)(1u<<k);
-            if ((v->visited[i]&~b) || (b&pad)) return IO;
+            if ((*visited_byte(v,i)&~b) || (b&pad)) return IO;
         }
     }
     return 0;
@@ -1701,7 +1727,14 @@ struct ix { struct ntfs_ro *v; uint64_t ref; uint32_t root, alloc, bmap, unit; b
 static int ix_refresh(struct ix *x)
 {
     struct ntfs_ro *v=x->v; uint32_t off;
-    TRY(rec_attr(v->dirrec,0x90,"$I30",&x->root));
+    /* fx-usbstick round 2: the write engine edits $INDEX_ROOT in the base
+     * record only. A directory whose root an attribute list moved to an
+     * extension record (libntfs-3g does so for a 70,000-entry folder) lists
+     * and reads, but its changes are refused as unsupported, not reported
+     * as a missing file. */
+    int found=rec_attr(v->dirrec,0x90,"$I30",&x->root);
+    if (found==-NTFS_RO_ENOENT) return UNSUP;
+    TRY(found);
     const uint8_t *a=v->dirrec+x->root; if (a[8] || u32(a+16)<32) return IO;
     const uint8_t *rv=a+u16(a+20);
     if (u32(rv)!=0x30 || u32(rv+4)!=1 || u32(rv+8)!=v->index_size) return IO;
@@ -1949,7 +1982,10 @@ static int ix_bits_store(struct ntfs_ro *v, uint64_t dir)
         if (e) { free_clusters(v,&v->ix_bmp,old_cov); return e; }
     }
     TRY(stream_write(v,&v->ix_bmp,0,v->ixbits,len));
-    if (len!=v->ix_bmp.size || v->ix_bmp.coverage!=old_cov) {
+    /* fx-usbstick round 2: a bitmap initialized short of its size (see
+     * directory_walk) is committed fully initialized, or the bits written
+     * past the old initialized size would read back as zero. */
+    if (len!=v->ix_bmp.size || v->ix_bmp.coverage!=old_cov || v->ix_bmp.initialized!=len) {
         v->ix_bmp.size=v->ix_bmp.initialized=len;
         TRY(wflush(v));
         TRY(nr_commit(v,v->dirrec,dir,0xb0,"$I30",&v->ix_bmp,0,0));
@@ -2647,7 +2683,9 @@ static int pending_note(struct ntfs_ro *v, uint64_t ref, uint64_t vdl, bool prea
 #define CORE_BYTES ((sizeof(struct ntfs_ro)+63u)&~(size_t)63u)
 #define RO_STREAMS 5u    /* mft, data, allocation, bitmap, alist */
 #define ALL_STREAMS 18u
-#define RO_ARENA ((3u*4096u+LIST_MAX+INDEX_MAX+4096u+UPCASE_BYTES)+RO_STREAMS*(RUN_PAGES+1u)*4096u+16384u)
+/* + one index-block bitmap page (fx-usbstick round 2: directories up to
+ * 32,768 index blocks in the arena; larger ones need the page source). */
+#define RO_ARENA ((3u*4096u+LIST_MAX+INDEX_MAX+4096u+UPCASE_BYTES)+RO_STREAMS*(RUN_PAGES+1u)*4096u+16384u+4096u)
 #define RW_ARENA (RO_ARENA+11u*4096u+3u*INDEX_MAX+2u*SD_MAX+2u*LIST_MAX+IXBITS_MAX+ \
                   (ALL_STREAMS-RO_STREAMS)*(RUN_PAGES+1u)*4096u)
 size_t ntfs_ro_core_size(void) { return CORE_BYTES; }
@@ -2994,6 +3032,18 @@ int ntfs_rw_sync(struct ntfs_ro *v)
 {
     RW_CHECK(v);
     TRY(pending_sync(v)); return wflush(v);
+}
+/* fx-usbstick round 2: the volume-level sync of Linux v6.12
+ * fs/ntfs3/super.c ntfs_sync_fs (ntfs_set_state(sbi, NTFS_DIRTY_CLEAR) once
+ * everything is written): the volume is left clean, so a removable volume
+ * pulled after the quick-removal sync needs no chkdsk. ensure_dirty sets the
+ * flag again, durable, before the next change (its log_reset then finds the
+ * journal already empty). A failure that left work for chkdsk keeps it. */
+int ntfs_rw_sync_volume(struct ntfs_ro *v)
+{
+    TRY(ntfs_rw_sync(v));
+    if (v->dirty_set && !v->keep_dirty) { TRY(volume_flag(v,false)); v->dirty_set=false; }
+    return 0;
 }
 int ntfs_rw_free_space(struct ntfs_ro *v, uint64_t *free_bytes, uint32_t *cluster_bytes)
 {

@@ -37,11 +37,20 @@ def load_build_image():
 
 
 def guard(source):
-    """Fail when build_image.py stops writing what this oracle reproduces."""
-    for needle in ('struct.pack_into("<I", mbr, 440, 0x4B554943)',
+    """Fail when build_image.py stops writing what this oracle reproduces.
+
+    Since fx-sshchk (b5d10c9a0) the image's disk signature and volume serial
+    come from its build clock (build_image.disk_signature, format_serial).
+    Both are inputs libdisk takes from its entropy source, never layout:
+    libdisk_test.c passes the oracle's fixed values explicitly
+    (disk_fmt_mbr(..., 0x4b554943u, ...), disk_fmt_boot(..., INVARIANT_ID))
+    and checks every other byte, so the oracle keeps 0x4B554943 and the
+    mkfs.fat --invariant serial 1234-ABCD; the guard only requires that
+    build_image.py still writes a signature at offset 440 and names a serial."""
+    for needle in ('struct.pack_into("<I", mbr, 440, disk_signature(build_clock["utc_epoch"]))',
                    'struct.pack_into("<B3sB3sII", mbr, 446, 0x80, b"\\x20\\x21\\0", 0x0C,',
                    'b"\\xfe\\xff\\xff", PART_LBA,',
-                   'run("mkfs.fat", "--invariant", "-a", "-F", "32", "-S", "512", "-s", "8",',
+                   'run("mkfs.fat", "--invariant", "-i", f"{format_serial(build_clock[\'utc_epoch\']):08x}", "-a", "-F", "32", "-S", "512", "-s", "8",',
                    '"-f", "2", "-R", str(FAT_RESERVED), "-b", "6", "-h", str(PART_LBA),',
                    '"-n", "CIUKIOS", volume)',
                    'initialize_blackbox(volume)'):

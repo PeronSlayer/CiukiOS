@@ -1101,8 +1101,12 @@ static void perf_disk_report(struct dosvm *v)
     /* IF is restored before ranking, formatting and publication. reporting prevents a
      * preempting STATUS call from overwriting this sample during emission. */
     uint64_t begin = dosvm_perf_clock();
-    perf_live(v, s, n, &bank->disk);
-    perf_phase_live(v, s, n, bank->phase);
+    /* fx-t23logs D2: every window under evidence, otherwise the first ones
+     * and one a minute (the sample itself is always taken). */
+    if (rec_active() || n <= DOSVM_PERF_LOG_FIRST || !(n % DOSVM_PERF_LOG_EVERY)) {
+        perf_live(v, s, n, &bank->disk);
+        perf_phase_live(v, s, n, bank->phase);
+    }
     memset(&bank->disk, 0, sizeof(bank->disk));
     memset(bank->phase, 0, sizeof(bank->phase));
     v->perf.log_cycles += dosvm_perf_clock() - begin;
@@ -1154,7 +1158,8 @@ static void perf_serial_report(struct dosvm *v) {
     memset(vectors,0,sizeof(v->perf.serial.vectors[0]));
     s.irqs[0]=raw.irq0-v->perf.serial.irq0; v->perf.serial.irq0=raw.irq0;
     uint64_t begin=dosvm_perf_clock();
-    perf_periodic(v,&s);
+    unsigned w=++v->perf.serial.windows;   /* fx-t23logs D2 cadence, as the five-second banks */
+    if (rec_active() || w<=DOSVM_SERIAL_LOG_FIRST || !(w%DOSVM_SERIAL_LOG_EVERY)) perf_periodic(v,&s);
     v->perf.log_cycles+=dosvm_perf_clock()-begin;
     v->perf.serial.reporting=false;
 }

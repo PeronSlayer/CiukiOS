@@ -180,6 +180,18 @@ static void model_tests(void)
     fake_create("/Documents/Alhidden",FM_DIR); fake_nodes[fake_lookup("/Documents/Alhidden")].meta.attributes=CIUKI_ATTR_HIDDEN;
     assert(!fm_complete(m,"C:\\Documents\\al",c)); assert(c->count==3 && strstr(c->paths[0],"Alpha"));
     assert(!fm_complete(m,"C:\\Documents\\Alpha\\",c) && !c->count);
+    /* fx-sshchk round 3 decision 6: the address bar completes C:\mnt only when Folder Options show protected
+     * files; round 6: "Hide protected operating system files" alone decides for this hidden system folder
+     * (on by default, as Windows), "Show hidden files" does not */
+    fake_create("/mnt",FM_DIR); fake_create("/Media",FM_DIR);
+    assert(m->hide_system==1 && !m->show_hidden);
+    assert(!fm_complete(m,"C:\\m",c) && c->count==1 && strstr(c->paths[0],"Media"));
+    m->show_hidden=1; assert(!fm_complete(m,"C:\\m",c) && c->count==1);
+    m->hide_system=0; assert(!fm_complete(m,"C:\\m",c) && c->count==2);
+    m->show_hidden=0; assert(!fm_complete(m,"C:\\m",c) && c->count==2);
+    m->hide_system=1;
+    assert(!fm_complete(m,"C:\\Documents\\al",c) && c->count==3);   /* Alhidden stays hidden */
+    m->show_hidden=1; assert(!fm_complete(m,"C:\\Documents\\al",c) && c->count==4); m->show_hidden=0;
     char resolved[FM_PATH]; int directory=0;
     assert(!fm_address_resolve(m,"c:\\documents\\KNOWN.TXT",resolved,&directory) && !directory && strstr(resolved,"known.txt"));
     for (unsigned i=0;i<30;i++) { char path[64]; snprintf(path,sizeof(path),"/Documents/Prefix%02u",i); fake_create(path,FM_DIR); }

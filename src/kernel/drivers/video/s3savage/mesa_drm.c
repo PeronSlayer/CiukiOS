@@ -237,8 +237,12 @@ static int texture_valid(struct mesa_drm *m,unsigned unit) {
     if((address&7u)==3u) { base=m->config.agp_texture; size=m->config.agp_texture_bytes; }
     else if((address&7u)!=2u) return 0;
     if(!size) return 0;
+    int agp=(address&7u)==3u;
     address&=~7u;
-    return address>=base && bytes<=size && address-base<=size-bytes;
+    if(!(address>=base && bytes<=size && address-base<=size-bytes)) return 0;
+    /* fx-anim3d round 2: a lazily zeroed card heap zeroes what this
+     * footprint has not written yet (mesa_drm.h host.use). */
+    return agp || !m->host.use || !m->host.use(m->host.ctx,address,bytes);
 }
 static int targets_valid(struct mesa_drm *m) {
     const struct mesa_drm_config *c=&m->config;

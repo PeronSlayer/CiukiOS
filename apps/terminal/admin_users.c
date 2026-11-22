@@ -177,6 +177,33 @@ static const struct cpa_record *account_named(const struct cpa_view *v, const ch
     for (unsigned i = 0; i < v->count; i++) if (!strcasecmp(v->records[i].name, name)) return &v->records[i];
     return NULL;
 }
+/* fx-sshchk round 3: DIR /Q's owner column (dir.inc). LookupAccountSid
+ * names the local SYSTEM account "NT AUTHORITY\SYSTEM" and a local account
+ * "<computer name>\<account>"; an owner it cannot resolve leaves the
+ * column empty, as cmd (Wine programs/cmd/directory.c WCMD_getfileowner). */
+struct term_owner_snapshot { struct cpa_view view; char host[64]; };
+void *term_accounts_snapshot(struct terminal *t)
+{
+    struct cpa_request *q = calloc(1, sizeof(*q)); struct term_owner_snapshot *v = calloc(1, sizeof(*v));
+    if (!q || !v) { free(q); free(v); return NULL; }
+    q->action = CPA_READ;
+    int e = account_call(t, q, &v->view);
+    free(q);
+    if (e) { free(v); return NULL; }
+    computer_name(t, v->host);
+    return v;
+}
+void term_account_owner(struct terminal *t, const void *snapshot, uint32_t uid, char *out, size_t cap)
+{
+    (void)t;
+    if (!cap) return;
+    out[0] = 0;
+    if (!uid) { snprintf(out, cap, "NT AUTHORITY\\SYSTEM"); return; }   /* l10n-ignore: well-known account name */
+    const struct term_owner_snapshot *v = snapshot;
+    if (!v || uid == UINT32_MAX) return;
+    for (unsigned i = 0; i < v->view.count && i < CPA_MAX; i++)
+        if (v->view.records[i].uid == uid) { snprintf(out, cap, "%s\\%s", v->host, v->view.records[i].name); return; }
+}
 static int in_group(const struct cpa_record *r, unsigned group)   /* 0 Administrators, 1 Users, 2 Guests */
 {
     return group == 0 ? r->groups == 3 : group == 1 ? r->groups == 3 || r->groups == 2 : r->groups == 4;

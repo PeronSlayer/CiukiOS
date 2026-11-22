@@ -128,3 +128,12 @@ Round 4 committed on wt/q3cpu.
    (`_swrast_CopyPixels`) against the 4 KiB application rule: find which native/Win32 threads can reach swrast (no-3D
    machines, fallbacks) and their stack sizes; make it safe the way upstream platforms do (large thread stacks for GL
    threads, or Mesa's own MAX_WIDTH/heap configuration), never by editing Mesa's algorithms; test it.
+
+## Lead decisions on round 6 (2026-11-22 04:38) — round 7 (then stop for hardware figures)
+
+1. shadow=1: port X's non-DRI meaning too (the status area for the desktop's 2D engine waits, as xf86-video-savage does
+   without DRI), so 1 is not an alias of auto; cite the lines.
+2. The fallbacks read display3d.cfg back before rewriting it (a DISPLAY3D change made earlier in the boot survives).
+3. Other hard-coded settings paths: a separate lane will move them to folder IDs; not here.
+4. Native Mesa GL thread stacks: recorded, nothing to ship now.
+5. Then stop; the next step needs the trial machine's figures.

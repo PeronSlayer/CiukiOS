@@ -2118,6 +2118,9 @@ _Static_assert(sizeof(struct ciuki_sntp) == 176, "SNTP ABI");
  * fx-emptydrive: a CD-ROM drive owns its letter from boot; type[] reports
  * CIUKI_MEDIA_OPTICAL there with or without a disc, removable_mask has the
  * bit (and generation[] the medium) only while a disc is mounted.
+ * fx-usbstick round 2: a USB card reader without a card reports
+ * CIUKI_MEDIA_USB at its letter without its removable_mask bit, generation[]
+ * the reader's; MEDIA_SAFE_REMOVE of that generation ejects the reader.
  * A removal names a generation and ejects the physical USB device or CD. */
 #define CIUKI_MEDIA_VERSION 2u
 #define CIUKI_MEDIA_VERSION_1 1u
@@ -2197,7 +2200,10 @@ struct ciuki_media_remove {
 /* fx-17b: floppy drives A:/B: report type CIUKI_MEDIA_FLOPPY whenever the
  * controller found the drive; removable_mask has the bit only while a
  * diskette is mounted. MEDIA_FLOPPY_LOAD (request: ciuki_media_remove with
- * generation 0) reads the diskette in the drive (Retry); ENXIO: no disk. */
+ * generation 0) reads the diskette in the drive (Retry); ENXIO: no disk.
+ * fx-usbstick round 2: also on a USB card reader's empty letter (drive
+ * 3..25): the kernel polls the reader for a card; ENXIO: no card, ENODEV:
+ * not a floppy or card-reader letter. */
 #define CIUKI_MEDIA_FLOPPY 4u
 #define MEDIA_FLOPPY_LOAD 0x4d05u
 /* fx-17b: volume space for Properties. free_clusters is exact unless
@@ -5810,6 +5816,21 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
  * copies an _IOWR argument back. CONTROL (inline) records of every family
  * get the same copy back (the family's reply bytes at the record's head). */
 #define CIUKI_DRM_CONTROL_REF 10u
+/* fx-anim3d: the desktop's own animation client (docs/design/window-
+ * animations.md section 16). Its token is CIUKI_DRM_DESKTOP_TOKEN: live
+ * while the caller is the supervisor desktop holding a presentable display
+ * grant (no lease, DOS full screen or session hand-off) of this framebuffer
+ * generation, as the X server owns the DRI1 front buffer. OPEN takes the
+ * screen's size and gets no AGP heap. PRESENT_BOXES copies the intact plane
+ * named by resource (CIUKI_DRM_FRONT or CIUKI_DRM_BACK) into the screen
+ * boxes of the ciuki_present_drawable record at address (bytes its size;
+ * x = y = 0, width/height the client's size, boxes in screen pixels,
+ * pairwise disjoint), one BCI copy per box (Linux v6.1 savage_dispatch_swap),
+ * and returns levels = boxes copied once the copies completed. Any other
+ * process's OPEN, or a hardware render3d context, closes the desktop's
+ * client first: it yields, the game's lease rules are unchanged. */
+#define CIUKI_DRM_PRESENT_BOXES 11u
+#define CIUKI_DRM_DESKTOP_TOKEN 0xDE5C3D01u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u

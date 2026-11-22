@@ -19,6 +19,7 @@
 #include <ciuki/bootlog.h>
 #include <ciuki/blackbox.h>
 #include "../../../fs/vfs.h"
+#include <ciuki/system_settings.h>
 #define RECT 0x48000000u
 #define XP 0x01000000u
 #define YP 0x02000000u
@@ -457,6 +458,7 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
         }
         if (idle && complete) {
             s->event_pending = false;
+            s->drm_open = false;   /* fx-q3cpu round 7: strict idle covers unfenced 3D words */
             done_read = start + elapsed;
             result = 0; break;
         }
@@ -518,6 +520,8 @@ static int reset_engine(struct savage2d *s)
      * pulse may stop the status updates: the DRM waits read the registers
      * again until a restart re-qualifies the page (start_engine). */
     s->shadow_on=false;
+    /* fx-q3cpu round 7: the same for the frame-buffer status area. */
+    s->area_on=false; s->drm_open=false;
     if (e) {s->reason="upstream_reset";s->cpu_safe=false;}
     return e;
 }
@@ -531,6 +535,61 @@ static uint32_t status_raw(struct savage2d *s)
     return raw;
 }
 
+/* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 1): the DDX's 2D
+ * waits on the status shadow with display3d.cfg shadow=1, X's Option
+ * "ShadowStatus" "on". Without DRI, X hooks ShadowWaitQueue/ShadowWait at
+ * ScreenInit and they read the frame-buffer status area
+ * (xf86-video-savage 2.3.9 savage_driver.c 3192-3219, 455-475, 429-452);
+ * with DRI they read the DRM's page (savage_dri.c 658-686, 3304-3307), the
+ * X server and the DRM sharing one event counter through the page's word
+ * 1023 under the DRI lock (savage_dri.c 270-320, Linux savage_bci.c
+ * 179-201). Here the owner is that lock and that counter: around each
+ * drawing entry it hands the DDX its last tag (SAVAGEWakeupHandler) and
+ * takes the DDX's back (SAVAGEBlockHandler), so the owner's tags and the
+ * DDX's form one sequence and no ShadowWait can match a stale word.
+ * Only while no DRM work is outstanding (no ring entry, no event, no
+ * unfenced 3D words): the ring reconciles tags by exact match and
+ * ShadowWait's WAIT is for the 2D engine only, so with 3D work queued the
+ * 2D waits read the registers (the round-5 rule). auto and 0: never. */
+#define DDX_SHADOW_US 500000u   /* xddx.h XDDX_ENGINE_BUDGET_US: X's MAXLOOP "0.5 secs" */
+static volatile uint32_t *area_words(const struct savage2d *s)
+{ return s->cursor ? (volatile uint32_t *)(s->cursor+SAVAGE_SHADOW_AREA_OFFSET) : 0; }
+static volatile uint32_t *ddx_location(const struct savage2d *s)
+{
+    if (!s->area_config || !s->ddx || s->event_pending || s->drm_count || s->drm_open) return 0;
+    if (s->shadow_on) return s->shadow;
+    return s->area_on ? area_words(s) : 0;
+}
+static void ddx_wake(struct savage2d *s)
+{
+    volatile uint32_t *at=ddx_location(s);
+    s->ddx_status=0;
+    if (!at) return;
+    s->ddx_deadline=s->io.now_us(s->io.ctx)+DDX_SHADOW_US;
+    s->ddx_status=at;
+    if (savage_ddx_shadow_waits(s->ddx,true,s->event_tag)) { s->ddx_status=0; return; }
+    s->ddx_shadow_ops++;
+}
+static void ddx_block(struct savage2d *s)
+{
+    if (!s->ddx_status) return;
+    uint16_t counter=savage_ddx_shadow_counter(s->ddx);
+    if (counter!=s->event_tag) { s->ddx_tags+=(uint16_t)(counter-s->event_tag); s->event_tag=counter; }
+    (void)savage_ddx_shadow_waits(s->ddx,false,0);
+    s->ddx_status=0;
+}
+const char *savage2d_area_eligible(const struct savage2d *s,enum savage_chip chip,uint32_t cob_offset,
+                                   const uint8_t *cursor,uint32_t cursor_offset)
+{
+    (void)s;
+    /* The owner's event tags (and so the qualification) are SuperSavage's,
+     * as for the DRI page (shadow_qualify); upstream's area also needs the
+     * COB for its threshold rule (bciThresholdHi, savage_driver.c 1926-1941). */
+    if (chip!=SAVAGE_SUPER) return "chip";
+    if (!cob_offset) return "no_cob";
+    if (!cursor || !cursor_offset || (cursor_offset&4095u)) return "no_cursor";
+    return 0;
+}
 static int sync_engine(void *ctx)
 {
     struct savage2d *s = ctx;
@@ -552,6 +611,20 @@ static int sync_engine(void *ctx)
     if (s->cpu_safe) return 0;
     if (!s->status_ready) return s->cpu_safe ? 0 : -EIO;
     s->io.drain(s->io.ctx);
+    /* fx-q3cpu round 7: a marked copy's wait is EXA's exaWaitSync ->
+     * WaitMarker = SavageEXASync -> WaitIdleEmpty, ShadowWait with
+     * shadow=1 (savage_exa.c SavageEXASync; savage_driver.c 3211-3213). */
+    if (s->mark_pending && ddx_location(s)) {
+        ddx_wake(s);
+        bool shadow=s->ddx_status!=0;
+        int e=shadow ? savage_ddx_sync(s->ddx) : 0;
+        ddx_block(s);
+        if (shadow) {
+            if (e) return fail(s,"upstream_sync");
+            s->mark_pending=false; s->cpu_safe=true;
+            return 0;
+        }
+    }
     if (wait_idle(s)) return fault(s);
     return 0;
 }
@@ -1271,6 +1344,7 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
     s->stream.us=s->io.now_us(s->io.ctx)-start;
     if (e) return render3d_hang(s);
     unsigned slot=(s->drm_head+s->drm_count)%SAVAGE_DRM_RING;
+    s->drm_open=false;   /* fx-q3cpu round 7: this fence covers the unfenced words before it */
     s->drm_ring[slot].tag=tag; s->drm_ring[slot].ticket=++s->drm_tail;
     s->drm_ring[slot].deadline=deadline; s->drm_count++;
     if (s->drm_count>s->drm_high_water) s->drm_high_water=s->drm_count;
@@ -1329,6 +1403,7 @@ int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *p,unsigned n,unsi
     s->stream.us=s->io.now_us(s->io.ctx)-start;
     if (e) return render3d_hang(s);
     s->drm_unfenced+=at;
+    s->drm_open=true;    /* fx-q3cpu round 7: until a fence or an idle proof */
     gpu_ring_queued(s,s->io.now_us(s->io.ctx));
     s->stream.stage="queued"; *done=at; return 0;
 }
@@ -1364,8 +1439,10 @@ static int write_rect(void *ctx,const struct fb_rect *dst,const struct fb_rect *
     if (!valid_rect(s,&r) || dst->width<=0 || stride<(unsigned)dst->width*(s->fb->bpp/8)) return -EINVAL;
     size_t offset=(size_t)(y-dst->y)*stride+(size_t)(x-dst->x)*(s->fb->bpp/8);
     size_t bytes=(size_t)(r.height-1)*stride+(size_t)r.width*(s->fb->bpp/8);
+    ddx_wake(s);
     int e=savage_ddx_upload(s->ddx,r.x,r.y,r.width,r.height,(const uint8_t *)rows+offset,bytes,stride);
     if (!e) e=savage_ddx_sync(s->ddx);
+    ddx_block(s);
     if (e) return fail(s,"upstream_upload");
     s->submitted=true;s->cpu_safe=true;s->operations++;s->writes++;s->write_words+=(bytes+3)/4;
     return 0;
@@ -1413,8 +1490,10 @@ static int copy_rect(void *ctx,const struct fb_rect *r,int32_t dx,int32_t dy)
     struct savage2d *s=ctx;
     struct fb_rect dst={dx,dy,r?r->width:0,r?r->height:0};
     if (!s->active || s->quarantined || !valid_rect(s,r) || !valid_rect(s,&dst)) return -EINVAL;
+    ddx_wake(s);
     int e=savage_ddx_copy(s->ddx,r->x,r->y,dx,dy,r->width,r->height,-1);
     if (!e) e=savage_ddx_sync(s->ddx);
+    ddx_block(s);
     if (e) return fail(s,"upstream_copy");
     s->submitted=true;s->cpu_safe=true;s->operations++;note_used();return 0;
 }
@@ -1433,8 +1512,10 @@ static int copy_mark(void *ctx,const struct fb_rect *r,int32_t dx,int32_t dy)
     if (!s->active || s->quarantined || !valid_rect(s,r) || !valid_rect(s,&dst)) return -EINVAL;
     /* A 3D batch in flight keeps its own event wait: the synchronous copy. */
     if (s->event_pending) return copy_rect(ctx,r,dx,dy);
+    ddx_wake(s);   /* fx-q3cpu round 7: before the marker (a 2D-only queue) */
     s->cpu_safe=false; s->submitted=true; s->mark_pending=true;
     int e=savage_ddx_copy(s->ddx,r->x,r->y,dx,dy,r->width,r->height,-1);
+    ddx_block(s);
     if (e) return fail(s,"upstream_copy");
     s->operations++; s->marked++; note_used(); return 0;
 }
@@ -1442,8 +1523,10 @@ static int fill_rect(void *ctx,const struct fb_rect *r,uint32_t colour)
 {
     struct savage2d *s=ctx;
     if (!s->active || s->quarantined || !valid_rect(s,r)) return -EINVAL;
+    ddx_wake(s);
     int e=savage_ddx_fill(s->ddx,r->x,r->y,r->width,r->height,colour,false);
     if (!e) e=savage_ddx_sync(s->ddx);
+    ddx_block(s);
     if (e) return fail(s,"upstream_fill");
     s->submitted=true;s->cpu_safe=true;s->operations++;note_used();return 0;
 }
@@ -1466,7 +1549,9 @@ static int display_flip(void *ctx, uint32_t row, bool wait)   /* fx-hlplay round
     if (!s->active || s->quarantined || !s->ddx) return -EOPNOTSUPP;
     if (row && (row<s->offscreen_first || row<s->height || (uint64_t)row+s->height>s->rows || !s->offscreen_ok))
         return -EINVAL;
+    ddx_wake(s);
     int e=savage_ddx_flip(s->ddx,row,wait);
+    ddx_block(s);
     if (e==-22) return -EINVAL;
     /* fx-hlplay round 5: the display start may already hold the new row
      * (an error after the AdjustFrame stores): the quarantine homes it. */
@@ -1505,8 +1590,10 @@ static int pattern_rect(void *ctx,const struct fb_rect *r,const uint8_t pattern[
     struct savage2d *s=ctx;uint32_t low=0,high=0;
     if (!s->active || s->quarantined || !valid_rect(s,r) || !pattern) return -EINVAL;
     for (unsigned i=0;i<4;i++) { low|=(uint32_t)pattern[i]<<(i*8);high|=(uint32_t)pattern[i+4]<<(i*8); }
+    ddx_wake(s);
     int e=savage_ddx_pattern(s->ddx,r->x,r->y,r->width,r->height,low,high,fg,(int)bg);
     if (!e) e=savage_ddx_sync(s->ddx);
+    ddx_block(s);
     if (e) return fail(s,"upstream_pattern");
     s->submitted=true;s->cpu_safe=true;s->operations++;note_used();return 0;
 }
@@ -1546,10 +1633,12 @@ static int mono_rect(struct savage2d *s,const struct fb_rect *dst,const struct c
     size_t skip=(size_t)(uint32_t)r->sy*r->stride;
     if (skip>=r->data_bytes) return -EOPNOTSUPP;
     int bg=r->flags&CIUKI_CMD_TRANSPARENT_BG ? -1 : (int)swdib_pack(s->fb,r->background);
+    ddx_wake(s);
     int e=savage_ddx_color_expand(s->ddx,dst->x,dst->y,dst->width,dst->height,data+skip,r->data_bytes-skip,
                                   r->stride,(unsigned)r->sx,swdib_pack(s->fb,r->foreground),bg);
-    if (e==-22) return -EOPNOTSUPP;
+    if (e==-22) { ddx_block(s); return -EOPNOTSUPP; }
     if (!e) e=savage_ddx_sync(s->ddx);
+    ddx_block(s);
     if (e) return fail(s,"upstream_mono");
     s->submitted=true;s->cpu_safe=true;s->operations++;note_used();return 0;
 }
@@ -1729,6 +1818,7 @@ static bool mode_supported(const struct fb_device *d)
  * (savage_driver.c 3483-3486: ShadowStatus reset, SavageInitialize2DEngine
  * again: MM48C0C = 0 and MM48C18 without the status update, savage_accel.c
  * 173-193), then an idle proof; the DRM waits read the registers again. */
+static int area_qualify(struct savage2d *s);
 static int shadow_off(struct savage2d *s,const char *reason)
 {
     s->shadow_on=false; s->shadow_reason=reason; s->shadow_refused++; s->shadow_requested=false;
@@ -1737,32 +1827,44 @@ static int shadow_off(struct savage2d *s,const char *reason)
     s->cpu_safe=false; s->submitted=true;
     if (wait_idle(s)) return fault(s);
     s->cpu_safe=true;
-    return 0;
+    /* fx-q3cpu round 7: with shadow=1 the off sequence programmed X's
+     * frame-buffer area again (ddx.c, savage_driver.c 3483-3486). */
+    return area_qualify(s);
+}
+/* The CiukiOS proof of a status shadow (the DRI page or the frame-buffer
+ * area): NULL when it showed the owner's tag within SHADOW_LATENCY_US with
+ * word 0 below threshold_hi, else the refusal; *error when the engine
+ * itself faulted (fault() recorded it). */
+static const char *status_probe(struct savage2d *s,volatile uint32_t *words,uint32_t *word0,uint32_t *word1,
+                                uint64_t *lag,int *error)
+{
+    const char *refusal=!s->supersavage ? "chip" : !s->cob_entries ? "no_cob" :
+        s->shadow_hi>=BCI_FIFO_WORDS+s->cob_entries ? "thresholds" : 0;
+    bool seen=false;
+    *word0=*word1=0; *lag=0; *error=0;
+    if (refusal) return refusal;
+    words[0]=0; words[1]=0;   /* no earlier tag can pass */
+    s->io.drain(s->io.ctx);
+    int e=send_bci_domain(s,NULL,0,BCI_WAIT_2D|0x00010000u,false);
+    if (e) { *error=e; return "engine"; }
+    uint64_t start=s->io.now_us(s->io.ctx);
+    for (;;) {
+        *word1=words[1]; *word0=words[0];
+        *lag=s->io.now_us(s->io.ctx)-start;
+        if ((uint16_t)*word1==s->event_tag) { seen=true; break; }
+        if (*lag>=SHADOW_QUALIFY_US) break;
+        if (s->io.delay_us(s->io.ctx,POLL_US)) break;
+    }
+    return !seen ? "no_update" : *lag>SHADOW_LATENCY_US ? "slow_update" :
+        (*word0&s->fifo_mask)>=s->shadow_hi ? "status_word" : 0;
 }
 static int shadow_qualify(struct savage2d *s)
 {
     s->shadow_on=false;
     if (!s->shadow || !s->shadow_requested) return 0;
-    const char *refusal=!s->supersavage ? "chip" : !s->cob_entries ? "no_cob" :
-        s->shadow_hi>=BCI_FIFO_WORDS+s->cob_entries ? "thresholds" : 0;
-    uint32_t word0=0,word1=0;
-    bool seen=false;
-    uint64_t lag=0;
-    if (!refusal) {
-        s->shadow[0]=0; s->shadow[1]=0;   /* no earlier tag can pass */
-        int e=send_bci_domain(s,NULL,0,BCI_WAIT_2D|0x00010000u,false);
-        if (e) return e;   /* the engine faulted: fault() recorded it */
-        uint64_t start=s->io.now_us(s->io.ctx);
-        for (;;) {
-            word1=s->shadow[1]; word0=s->shadow[0];
-            lag=s->io.now_us(s->io.ctx)-start;
-            if ((uint16_t)word1==s->event_tag) { seen=true; break; }
-            if (lag>=SHADOW_QUALIFY_US) break;
-            if (s->io.delay_us(s->io.ctx,POLL_US)) break;
-        }
-        refusal=!seen ? "no_update" : lag>SHADOW_LATENCY_US ? "slow_update" :
-            (word0&s->fifo_mask)>=s->shadow_hi ? "status_word" : 0;
-    }
+    uint32_t word0,word1; uint64_t lag; int error;
+    const char *refusal=status_probe(s,s->shadow,&word0,&word1,&lag,&error);
+    if (error) return error;
     if (!refusal) {
         s->shadow_on=true; s->shadow_reason="on"; s->shadow_qualified++;
         klog("[accel] savage shadow on phys=%08x tag=%04x word0=%08x lag_us=%llu hi=%u lo=%u credit=%u",
@@ -1774,6 +1876,36 @@ static int shadow_qualify(struct savage2d *s)
         refusal,s->shadow_phys,s->event_tag,word0,word1,(unsigned long long)lag);
     return shadow_off(s,refusal);
 }
+/* fx-q3cpu round 7: X's frame-buffer status area (shadow=1 without the
+ * DRI page), proven as the page is after every program that enables it
+ * (the attach, a restart, the page going away). The chip writes its own
+ * memory here, so no bus-master condition applies; the area is read
+ * through the cursor page's uncached alias. Refused: X's off program for
+ * the setting (ConfigShadowStatus off, SavageInitShadowStatus and
+ * SavageInitialize2DEngine, savage_driver.c 3483-3486), for the boot; the
+ * 2D waits keep the registers. */
+static int area_qualify(struct savage2d *s)
+{
+    s->area_on=false;
+    if (!s->area_config || s->area_refused || !area_words(s) || !savage_ddx_shadow_area(s->ddx,&s->area_phys)) return 0;
+    uint32_t word0,word1; uint64_t lag; int error;
+    const char *refusal=status_probe(s,area_words(s),&word0,&word1,&lag,&error);
+    if (error) return error;
+    if (!refusal) {
+        s->area_on=true; s->area_reason="on"; s->area_qualified++;
+        klog("[accel] savage shadow area on phys=%08x tag=%04x word0=%08x lag_us=%llu hi=%u lo=%u waits=shadow",
+            s->area_phys,s->event_tag,word0,(unsigned long long)lag,s->shadow_hi,s->shadow_lo);
+        return 0;
+    }
+    klog("[accel] savage shadow area refused reason=%s phys=%08x tag=%04x word0=%08x word1=%08x lag_us=%llu waits=mmio scope=boot",
+        refusal,s->area_phys,s->event_tag,word0,word1,(unsigned long long)lag);
+    s->area_refused=true; s->area_reason=refusal;
+    if (savage_ddx_shadow_config(s->ddx,false)) return fail(s,"upstream_shadow_off");
+    s->cpu_safe=false; s->submitted=true;
+    if (wait_idle(s)) return fault(s);
+    s->cpu_safe=true;
+    return 0;
+}
 int savage2d_shadow_enable(struct savage2d *s,volatile uint32_t *page,uint32_t phys)
 {
     if (!s || !page || !phys || (phys&4095u) || ((uintptr_t)page&4095u)) return -EINVAL;
@@ -1782,6 +1914,7 @@ int savage2d_shadow_enable(struct savage2d *s,volatile uint32_t *page,uint32_t p
     if (s->shadow_on && s->shadow==page && s->shadow_phys==phys) return 0;
     if (s->shadow_refused) { s->shadow_reason=s->shadow_reason ? s->shadow_reason : "refused"; return 0; }
     s->shadow=page; s->shadow_phys=phys; s->shadow_requested=true;
+    s->area_on=false;   /* fx-q3cpu round 7: MM48C0C moves to the page (savage_dri.c 658-686) */
     for (unsigned i=0;i<1024u;i++) page[i]=0;
     /* SAVAGEDRIScreenInit then SavageInitialize2DEngine/SavageSetGBD with
      * ShadowStatus and ShadowPhysical (ddx.c savage_ddx_shadow_status). */
@@ -1836,6 +1969,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
         .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=display_flip,.panic_home=panic_home,
         .crtc_lines=crtc_lines,.copy_mark=copy_mark,.offscreen_cpu=offscreen_cpu};
     s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
+    s->area_on=false; s->drm_open=false; s->ddx_status=0;   /* fx-q3cpu round 7 */
     s->scanout_row=0;   /* fx-deskaccel round 3: the mode set showed row 0 */
     s->event_pending=s->fault_owed=false;
     s->render3d_fault=s->render3d_hang=s->render3d_reset=false;
@@ -1849,8 +1983,10 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     if (savage_ddx_sync(s->ddx)) return fail(s,"upstream_idle");
     if(wait_idle(s))return fail(s,"upstream_owner_idle");
     s->cpu_safe=true;
-    /* fx-q3cpu round 5: the attach reprogrammed the page; prove it again. */
-    return s->shadow_requested ? shadow_qualify(s) : 0;
+    /* fx-q3cpu round 5: the attach reprogrammed the page; prove it again.
+     * fx-q3cpu round 7: or, with shadow=1 and no page, X's frame-buffer
+     * area (SavageInitShadowStatus before SavageInitialize2DEngine). */
+    return s->shadow_requested ? shadow_qualify(s) : area_qualify(s);
 }
 /* Host and diagnostic admission uses the same upstream provider. */
 
@@ -2092,9 +2228,15 @@ static void record(void)
     uint64_t elapsed = g_ticks - last_log;
     uint64_t delta = engine.operations >= recorded_ops ? engine.operations - recorded_ops : 0;
     uint64_t rate = elapsed ? delta * 1000 / elapsed : 0;
-    klog("[accel] driver=savage ops=%llu ops_per_s=%llu window_ms=%llu idle_waits=%llu fallbacks=%llu quarantined=%u status=%08x status_valid=%u marked=%llu",
+    /* fx-q3cpu round 7, appended: area=1 while X's frame-buffer status area
+     * is programmed and proven (shadow=1); ddx_shadow: drawing entries whose
+     * 2D waits read the status shadow (area or page), ddx_shadow_reads their
+     * shadow word reads, ddx_tags the ShadowWait event tags, ddx_status_reads
+     * the DDX's MM48C60 reads (its register waits); cumulative. */
+    klog("[accel] driver=savage ops=%llu ops_per_s=%llu window_ms=%llu idle_waits=%llu fallbacks=%llu quarantined=%u status=%08x status_valid=%u marked=%llu area=%u ddx_shadow=%llu ddx_shadow_reads=%llu ddx_tags=%llu ddx_status_reads=%llu",
         engine.operations, rate, elapsed, engine.idle_waits, engine.fallbacks, engine.quarantined, engine.status, engine.status_logged,
-        engine.marked);   /* fx-deskmotion2: copies queued with a marker (copy_mark) */
+        engine.marked,   /* fx-deskmotion2: copies queued with a marker (copy_mark) */
+        engine.area_on ? 1u : 0u, engine.ddx_shadow_ops, engine.ddx_shadow_reads, engine.ddx_tags, engine.ddx_status_reads);
     last_log = g_ticks; recorded_ops = engine.operations;
 }
 const struct accel_ops *savage2d_fallback_ops(void)
@@ -2939,6 +3081,19 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
             }
         }
     }
+    /* fx-q3cpu round 7: display3d.cfg shadow=1 is X's Option "ShadowStatus"
+     * "on" for the 2D engine too: the attach programs the frame-buffer
+     * status area (savage_driver.c 3192-3219) and start_engine proves it.
+     * auto (the default) and 0 leave the 2D waits on the registers. */
+    engine.area_config = false;
+    if (system_shadow_switch() == SYSTEM_SHADOW_ON) {
+        const char *why = savage2d_area_eligible(&engine, chip, cob, cursor, cursor ? cursor_phys - d->phys : 0);
+        engine.area_config = !why;
+        if (why) engine.area_reason = why;
+        klog("[accel] savage shadow area switch=1 config=%u reason=%s refused=%u phys=%08x",
+            engine.area_config ? 1u : 0u, why ? why : "eligible", engine.area_refused ? 1u : 0u,
+            why ? 0u : cursor_phys + SAVAGE_SHADOW_AREA_OFFSET);
+    }
     initializing = true;
     engine.vram_bytes = layout_vram;
     int err = start_engine(&engine, io, d, chip, cursor, cursor_phys - d->phys, cob);
@@ -3097,7 +3252,7 @@ const struct accel_ops *savage2d_init(const struct fb_device *d, struct vfs *vfs
 {
     if (savage_display_reserve) (void)savage_display_reserve();
     const struct savage_io io = {0, hw_read, hw_write, hw_now, hw_delay,
-        hw_drain, hw_fault, hw_read8, hw_write8, hw_port_read, hw_port_write, hw_read16, hw_write16};
+        hw_drain, hw_fault, hw_read8, hw_write8, hw_port_read, hw_port_write, hw_read16, hw_write16, NULL};
     return init_with_io(d, vfs, &io);
 }
 
@@ -3214,7 +3369,7 @@ int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line line, void *
     }
     if (!e) {
         const struct savage_io io={0,hw_read,hw_write,hw_now,hw_delay,hw_drain,0,
-            hw_read8,hw_write8,hw_port_read,hw_port_write,hw_read16,hw_write16};
+            hw_read8,hw_write8,hw_port_read,hw_port_write,hw_read16,hw_write16,NULL};
         /* lowmem2: the sweep's engine record (about 34 KiB) is a NORMAL
          * page run for the duration of this hardware check, not image .bss
          * inside the 16 MiB boot map. */

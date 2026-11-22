@@ -291,6 +291,18 @@ selection in dialog lists. Later-only shell options are not claimed as 98.
   existing deterministic 32-pixel icon conversions.
 - Read Only is an application request, returned to the caller; it does not
   modify a file's filesystem attributes. It can be hidden and initially checked.
+- fx-sshchk round 4: Open/Save As and Browse for Folder list a folder by the
+  user's Folder Options, as Files does (`files.view`: Show hidden files, Hide
+  protected operating system files; the internal folders `dev`, `mnt`, `tmp`
+  and the Recycle Bin folder count as hidden+system, `apps/desktop/system_folders.h`).
+  Microsoft's OPENFILENAME documents this default by its override:
+  OFN_FORCESHOWHIDDEN "overrid[es] the user setting to show or not show hidden
+  files. However, a file that is marked both system and hidden is not shown"
+  (<https://learn.microsoft.com/windows/win32/api/commdlg/ns-commdlg-openfilenamea>);
+  `DU_FILE_FORCE_SHOW_HIDDEN` is that flag. Listers report Windows attribute
+  bits in `du_file_entry.attributes` (`DU_FILE_ATTR_KNOWN`); the dialog reads
+  unknown ones from the native file information only when the view hides
+  something. A hidden name typed in full is still found and returned.
 - The Font Script box selects the character set supported by the offered
   native fonts. These fonts currently expose Western text only, so the box
   offers Western; no unsupported scripts are invented.

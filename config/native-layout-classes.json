@@ -2525,10 +2525,6 @@
          ["bdcc8b307f49262d0c52b5f63db988a7fe3ff84e6d3143cb687db5ebd3902fd8", [668]],
          ["e9acb374e85de302f881f61c2af27f771462a09f71485b6969725d6c8c6cff4a", [68]]
        ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["a8b306c6a5ede9006b5f333ee8d70f2a9d899873bef6890505704bee95f4c241", [723]]
-       ]},
       {"action": "move", "folders": ["SHARED", "COMPAT_WINDOWS", "NATIVE"],
        "reason": "Consumer resolves this location through the folder-ID helpers for a native session (fx-layout L5); the literal is the layout-0 branch, a compatibility result or the helper table itself.", "hits": [
          ["668b1c897815a92db59191a4ac8354072dc9a2ac605e69263f77ce34599d58fc", [241]]
@@ -2594,6 +2590,10 @@
       {"action": "view", "folders": ["DESKTOP", "PROFILE", "USER_PROGRAMS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["e91cd0a488b52f307975b89dbffa4aa4213adbed73c5a2117a81e1612361666a", [293]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["22a318ca8eecc40543b1a28b7e8429178481394ee9e74a5236e9dae483581f21", [1086]]
        ]}
     ],
     "apps/control/programs.h": [
@@ -5256,8 +5256,11 @@
        ]},
       {"action": "move", "folders": ["USER_SETTINGS", "USER_PROGRAMS"],
        "reason": "Desktop derives private link storage from the committed personal Start Menu/Programs root on either layout.", "hits": [
-         ["a8bbe82ff91daf8c1c8e4a6b8e31e90faa93f085567e7d7b14332455047291da", [3758]],
-         ["a96fcc09c5deca97caa0b62fbab530825216345a255555dfed75170acae8e972", [3761]]
+         ["a8bbe82ff91daf8c1c8e4a6b8e31e90faa93f085567e7d7b14332455047291da", [3758]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["b4d462fbdc709bf3c49def48f8ebd2e3b68176b1dd36a0501346fa5c65d76360", [3944]]
        ]}
     ],
     "apps/desktop/desktop.h": [
@@ -13280,7 +13283,6 @@
     "apps/sshd/port/ciuki_auth.c": [
       {"action": "move", "folders": ["PROFILE", "SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["799942506485111c2120fe93ba7b85002dcf88bedbd21f2ed6cd4eea606b1724", [103]],
          ["d3acb90b7c39fcd66ebe8796f3eb623187bfbe299215c15af400ebe2079c4f64", [96]]
        ]},
       {"action": "view", "folders": ["COMMANDS", "COMPAT_COMMAND"],
@@ -13290,18 +13292,22 @@
       {"action": "move", "folders": ["PROFILE", "DOCUMENTS"],
        "reason": "SSH verifies personal Documents against the committed ACCOUNT/OWNER root; no name or directory probing establishes ownership.", "hits": [
          ["08d73f0f62546c7771d7e7adf689bc2891b1cf4b575b03c1f9b4c1d6f1610003", [43]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["17f648bc20a01b0702473d80f0f22a961216ebb1bbbaf87f3a1740fae4e5157a", [107]]
        ]}
     ],
     "apps/sshd/port/ciuki_compat.c": [
-      {"action": "move", "folders": ["SECURITY"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["1c4564edac7ce00021b0e1c3177c967b0327f8fa41171b9737202ad93ac9b842", [138]],
-         ["a41fcdb28941062d1d4504feb2780bfd4b3c0a5f77376ed83c3a2d3b99eadbf0", [139]]
+      {"action": "reference", "folders": ["SECURITY"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["5de65922e849f22610a0e74fba85ca8d2b37aa4256eff0c24d80a38caa88a171", [142]],
+         ["fbdc104f0b16e7a8b6f7c9ec53088542c6465406b0bad0555c32a102598f30b2", [141]]
        ]},
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["35dae4e2c676ee3461410c98c10b3b5f64a19a33025768bf30d61598405cb05c", [140]],
-         ["9c40172b4b4601527157db01cca9aba9529608bd671a383c64a222fafbcc2ea3", [141]]
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["c2f81ca49c67f07b52ecb46a22696a5a0f58e9032742d67225523723a7c83afd", [143]],
+         ["f8a5e7e6dce0c54fcec4b66f5126f013a96d833a377cb7fd1ecf03634e2f573f", [144]]
        ]}
     ],
     "apps/sshd/port/ciuki_guard.c": [
@@ -13442,8 +13448,11 @@
          ["6dba247687d2a262ddd532bf890d19ea4b2f4536a4c28d52293df38db08b5d74", [126]],
          ["3085b36a1c28352461fdff374f4aca514681d71db9adf4e5c456c7c1b45f4c8f", [147]],
          ["a8e1268df9733d96ce488cbd42a78956a67d07532ace9aaf4cc40c5127cac4f2", [171]],
-         ["bd74195d3b71d147ad565fb3af164add0a11d71d770d384074bde6a844c46084", [194]],
          ["b87ec75827845cd9a227b6d0084cb49fb6f3842698c735b216795e751c7c0206", [197]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["250952b1832fe0f9fe7a220a5e93a3e6506d1c66c3307718cda6e21993154a9a", [198]]
        ]}
     ],
     "apps/sshd/shell/builtins.c": [
@@ -13484,7 +13493,6 @@
     "apps/sshd/shell/logs.c": [
       {"action": "move", "folders": ["LOGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["2dbbf7ab4cb422dbcb20519bb96275070eb43521a24dc8a2d5185c06694ca49f", [9]],
          ["44f1cfc5c154cf348ecb47a29265322eefc5fc09d317cd490cde4a0a78f81cf4", [12]],
          ["9248f3983889df31ca37a8bbdbcab381fd7dfd3c56f02b6263eeae9ae196e831", [10]]
        ]},
@@ -13500,6 +13508,10 @@
          ["d3ab830883fc95fd9f76030956fbcdd375982f0798fce031f0c824858f2da8a0", [18]],
          ["e4efd7bb0c6e8dd87f4ef2c096899d2633c7b6053df75b04646affab3e444dfa", [77]],
          ["f026120581f821753b30ce013481d679aa32847d967037021941606a4d2b3b81", [6]]
+       ]},
+      {"action": "reference", "folders": ["LOGS"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["4f809d311ebbd6e1c4dd3b137a129112974ff0454bb21b0f3b735429e0df0c38", [11]]
        ]}
     ],
     "apps/sshd/shell/main.c": [
@@ -14372,8 +14384,7 @@
        ]},
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["06ebdfba7aa4ab86cf0d06831f8ad7444b0ab4f776265dad5ddf0721b7c7eb7d", [9]],
-         ["4a30b91dfef23f62813734c11640554098f5a9d3762f5abf04091c927f9e8e5e", [76]]
+         ["06ebdfba7aa4ab86cf0d06831f8ad7444b0ab4f776265dad5ddf0721b7c7eb7d", [9]]
        ]},
       {"action": "move", "folders": ["REGISTRY"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -14382,6 +14393,10 @@
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["4aa452fe493da92fa9864ae37fa37f22762cb1f055df681dc02a986e83d6ed6d", [104]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["4e73ece3cd88528e0bdd144a293e59e871ca7c0d9c0f201a52d981a46d29ea6d", [81]]
        ]}
     ],
     "apps/terminal/admin_users.c": [
@@ -15002,9 +15017,7 @@
     "apps/update/update_main.c": [
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["3268cc72c3e598a5fb4bb91637a8270e268a899afd638ef734f9192a8fce4abc", [126]],
-         ["8c067a1a296951d257098dac0991a1d9fdb006230cabc05967c5cfa5a87c960f", [133]],
-         ["fc901de0a2b65070b66a066b5b10d9abdefcf3d06145f5e6d81c0e5527d306e5", [70]]
+         ["3268cc72c3e598a5fb4bb91637a8270e268a899afd638ef734f9192a8fce4abc", [126]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -15014,6 +15027,11 @@
       {"action": "view", "folders": ["COMMANDS", "COMPAT_COMMAND"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["c92feffe833bba9d5bb5496a0d98c15e5f856a1ffbb9b83cecd2fed748046c38", [1]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["1e4dffe84b3fdd15760b530eeb688f30b06f7edeff7b8756a26684bd2050d9c2", [141]],
+         ["55bc01471d665f9a87e6246729ba097e7f3e584adc3ef562bb242e327b20ccc0", [78]]
        ]}
     ],
     "apps/w32srv/build_w32srv.py": [
@@ -20341,9 +20359,12 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["bdad211d676d39ab5ebd5b18b23da2219113df50eff6a447f8b3528247c7fd6b", [207]],
          ["e7383ee92be14f61befbba3f2978682695e09af9eaddf3a2366d035ab786999f", [155]],
          ["f8f8b4c1c594977ee43f0835727e7e18447d3dadf8c0d4884d55ab71a0da2e03", [35]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Host build/output pathname, not an installed namespace operation.", "hits": [
+         ["e4675c8e9a5563121683095944504c0d45802755e503957936bb0a820bd01bf6", [207]]
        ]}
     ],
     "sdk/crt/start.c": [
@@ -20397,6 +20418,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["ce1027773e586eb51d693f8c268a0ba85107ac5d2c63dafd2323102dce511461", [90]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["f30c244bbd78458396cbf418d24a44fac4988a426bcec8977800c96808007b9e", [103]]
        ]}
     ],
     "sdk/libciuki/locale.c": [
@@ -20411,9 +20436,6 @@
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["137cb7d26a22cfb87c2f63d33e014f92039f46ef76b49586a3c689846abac4b9", [116]],
-         ["2f154b440cc33b3372037c4956d5001c510d021b90162ca54fe2a208545f023b", [98]],
-         ["4f02570c7a022c6bf6bd3591ca9fa6b39c7ccb41e97e12ae9a3f381d7b293d43", [130]],
-         ["6d43c4266b95076e11c96bc97390b33e27adf21a26743ba755133233dd2c058a", [162]],
          ["8c1b5df2541510091e553eaad1a0c3bc8c4a43635a0a695a5604068ecf88cf70", [124]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -20422,12 +20444,18 @@
          ["26dad87db8fee19d5b40d482746f99ad934c24be4003f813ea46013bce0b438b", [58]],
          ["bef1e954ceda8425c7a8e11926e5e53334f185b8fc1d4efa9225fe3e186f1184", [149]],
          ["d9889bf39683a343527e3ce79db191f36fd458efdbece6e36efc12f3e868eb25", [135]]
+       ]},
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["6ff187b436513c72ea63a75aedba4f0a09eadf92c26d6a9ef683d4e1520fb168", [99]],
+         ["7119ac51e6d9ff4b0cb11f2cdd79a475d40022add73214a6c7c1025a13ece709", [163]],
+         ["aee82cb5a68daaee9d32cf1eff46b89f9e294e487eb9124719ebb1d7ad1b0c40", [131]]
        ]}
     ],
     "sdk/libciuki/netdb.c": [
-      {"action": "move", "folders": ["SETTINGS"],
-       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["6bfa6d101da4966c93c9ede1def5a988e9a3df79827343b34d33b4a50b9361ec", [15]]
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["16edb13daae04bd01caa9c5181303e0df92d24cd02b4577037e18db9d2962b8e", [16]]
        ]}
     ],
     "sdk/libciuki/posix.c": [
@@ -21833,6 +21861,22 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["18cd149a7f2eb21cdd3cb0a8016497db2d8f80e0f5e153ef4723ed669425c10e", [78]]
+       ]}
+    ],
+    "sdk/private/machine_folders.h": [
+      {"action": "reference", "folders": ["SETTINGS"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["2db1b952eb536b4dd1e6011c117d54a1114101934f9f2f0846196c7bf932c98a", [9]],
+         ["673e47f4c2709040d66b2443814899b1b405870146f2371b4a98a79e90688eea", [48]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["07c201fe08aee320c861e868d7fb1d4d5818fc33c2649713f954a62ad92e31f3", [38]],
+         ["84970e2b145ae6a6b7797c112a953717c63f72ef2b820dfdd22b54894bb2d7ac", [37]],
+         ["8f929c2d1fe64b7919ee259af95373f81d1de2123412c5ae601b4f21d883f3e0", [5]],
+         ["aa76604512d13610de0dec636cdedb4a48242508d6d0896b92f512291fa78c73", [8]],
+         ["de79dbccdfa3772b0ffa8c1ae50f8eb1f71c43c5e8e4863b2b5edc90e9da267e", [6]],
+         ["ed62cf5fd89003a6db961c76797a563d02390cbe0248fc8a5e46af427fd452fd", [47]]
        ]}
     ],
     "sdk/private/provision.h": [
@@ -28235,13 +28279,16 @@
          ["1082a79047f91fc11904fe0e1b39904a388fc3cb7222f7cc1252fe57002d8fab", [84]],
          ["3aff46ac4c1c7b6c9a8f74bc89ff39a98beefe6b48fe7f7360a7eb201413e23e", [83]],
          ["63a26c97f71a4951abd2e6928de550d7bcb3e15aa1bfe00cbe1e5fd351f0ce45", [62]],
-         ["73a4a13acdc02acf8ee68bbeb5879145cefe223e182856754b8bf04d760eb775", [148]],
          ["d3991fa3cef89dbab9efa7dbb0edd97d636a5c7fdbb6939caf41c6c20106c3d1", [220]],
          ["e91918d8c46f9580cdb0cf43422272cdc702e4aa74e9d4fb9f4317c822f5a693", [17]]
        ]},
       {"action": "move", "folders": ["SECURITY"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["f511850bda814c94d6ec5a0ed01362f39d085efb598ed6b8fc2891a39de3f1b2", [109]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["720b6a55219a67300e766120537624901aa826fb6f5851563a2de7da9ef13597", [153]]
        ]}
     ],
     "src/kernel/fs/owner.c": [
@@ -29076,6 +29123,14 @@
       {"action": "reference", "folders": ["LOGS"],
        "reason": "Folder-ID helper (src/kernel/include/ciuki/folder_path.h, fx-folderids): the line names the machine folder by its ID or is vocabulary around the helper call, not a literal location.", "hits": [
          ["5ad400465a8949d5d0fd8028930d2f3eaf253b8737793c64553dd47c8b809801", [44]]
+       ]},
+      {"action": "reference", "folders": ["LOGS"],
+       "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["9c0e4ed2b9db6bd4affd3221aca66e3751a2816cc83daa1dcb982ed23c27020c", [71]]
+       ]},
+      {"action": "reference", "folders": ["LOGS"],
+       "reason": "Folder-ID helper (sdk/private/machine_folders.h user-mode twin, src/kernel/include/ciuki/folder_path.h kernel, fx-folderids): the line names the machine folder by its ID, passes the layout-0 literal to the helper, or is vocabulary around the helper, not a literal location.", "hits": [
+         ["6fdec768e250aed9951a3fd0ec45205b0cea447ab692d19c5f1d21ed6c5df151", [70]]
        ]}
     ],
     "src/kernel/include/ciuki/bootstat.h": [

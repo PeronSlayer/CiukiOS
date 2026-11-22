@@ -69,6 +69,9 @@ int blkpart_init(struct blkpart *v, struct blkdev *p, const struct partition *pa
     v->start = part->start;
     v->block = (struct blkdev){ .read = part_read, .write = p->write ? part_write : 0,
         .capacity = part->count, .sector_size = p->sector_size, .ctx = v,
+        /* fx-usbstick round 2 (I1): a partition has its disk's logical
+         * block (Linux bdev_logical_block_size of a partition is the disk's). */
+        .logical_block_size = p->logical_block_size,
         .request_parent=p, .request_offset=part->start };
     blkpart_device(v);
     return 0;
