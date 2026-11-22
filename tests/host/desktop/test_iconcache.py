@@ -1,6 +1,7 @@
 """deskicons: an item never loses its icon (ShellIconCache): cold and warm sessions, Refresh and a rescan that
 finds three new shortcuts, a repaint with the icon cache busy (the frame after a lease or Stand by), and the
-Start menu levels with a cold and a warm cache and right after an installer added items (host, ASan/UBSan).
+Start menu levels with a cold and a warm cache and right after an installer added items, and (fx-w32fix round 4)
+the persistent cache overwritten in place (host, ASan/UBSan).
 
 iconcache_test.h draws the production desktop and Start menu on real-size fixtures and checks, in every frame,
 that each item shows the colour of its own icon. CIUKI_FRAMES=DIR keeps the frames as PNG for review.
@@ -19,7 +20,7 @@ from . import icon_assets
 from .test_window_resize import png
 
 ROOT = Path(__file__).resolve().parents[3]
-CASES = ("cold", "warm", "rescan", "lease", "startcold", "startwarm", "clip")
+CASES = ("cold", "warm", "rescan", "lease", "startcold", "startwarm", "clip", "inplace")
 
 
 def build(tree, baseline, folder, env):

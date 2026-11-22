@@ -32,7 +32,9 @@ int rb_server_init(struct rb_server *,const struct rb_storage *,struct wr_server
 #define RB_ACCEPT_RETRY_MS 20u /* only while no listening descriptor exists */
 /* fx-w32fix round 3: while a backup job runs or a request is parked, the
  * wait lasts at most this long, so the finished job is answered promptly
- * (a worker thread cannot end the channel wait). */
+ * (a worker thread cannot end the channel wait). fx-w32fix round 4: also
+ * while a System Recovery capture waits for its registry copy
+ * (rb_background_step, every pass). */
 #define RB_JOB_POLL_MS 50u
 void rb_server_step(struct rb_server *,unsigned idle_ms);
 int rb_server_slot_free(const struct rb_server *);

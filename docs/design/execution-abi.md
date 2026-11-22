@@ -2634,6 +2634,23 @@ and Windows 98's Registry Checker backs up the registry once a day into a
 CAB in its Sysbckup folder (Windows 98 Resource Kit, chapter 27 "Restoring
 the Registry" and chapter 31 "Using Registry Checker", local extraction
 `build/rskt/wrkc27_3.htm`, `wrkc31_3.htm`).
+fx-w32fix round 4 (lead decision 2, 2026-11-22): System Backup's export and
+System Recovery's capture take the same in-memory copy, so neither commits a
+hive nor holds other clients while its image is built or its set written.
+The export's BEGIN (`RB_SNAPSHOT_BEGIN`) copies the registry on the broker's
+thread when it is taken (`wr_hive_image`, the native roots' committed texts)
+and runs as a Registry Checker job: the worker adds the configuration files
+and builds the CRB in memory (`rc_capture_export`); BEGIN waits parked, behind
+a running backup when there is one, and the service loop answers it with the
+64-byte header (`snapshot_ready`: the commit-point identity check runs then);
+READ and END are unchanged. System Recovery's CAPTURE no longer commits the
+hives: its worker freezes ACCOUNT/OWNER and, while that barrier is held, asks
+the broker's thread for the registry copy, which the service loop takes
+between requests (`rb_background_step`, `rb_recovery_copy`; the loop polls
+every 50 ms until it is given, and the worker waits at most 30 s); the worker
+then builds the REGISTRY stream from it. Before, the worker read the hive slot
+files while lazy commits rewrote them in place (round 2), so the stream could
+hold a torn slot.
 Window ALLOC and SET reject a mutation before publication when its serialized
 checkpoint would exceed W32R_TEXT; atom changes, deletion, recovery and
 reconciliation maintain the same running byte count.

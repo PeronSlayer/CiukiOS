@@ -628,7 +628,10 @@ def check_defaults(root):
         ('src/kernel/fs/security_policy.c', 'if (!s || !access || (access&~POLICY_ALL)) return -EACCES;', 'VFS unknown access bits'),
         ('src/kernel/fs/security_policy.c', 'if (l->kind>POLICY_DENY) return -EACCES;', 'VFS unknown label kind'),
         ('apps/registry/broker.c', 'if(op!=RB_NATIVE_READ&&op!=RB_NATIVE_PAGE&&op!=RB_NATIVE_COMMIT)return -EOPNOTSUPP;', 'broker native unknown'),
-        ('apps/registry/broker.c', '    return -EOPNOTSUPP;\n}\nint rb_exchange(', 'broker Win32 stream unknown'),
+        # fx-w32fix round 4: anchored on win32_stream's own tail; since round 3 the parked-request
+        # functions sit between it and rb_exchange.
+        ('apps/registry/broker.c', 'if(at+take==total){free(l->reply);l->reply=NULL;l->reply_bytes=0;}return 0;\n    }\n    return -EOPNOTSUPP;\n}',
+         'broker Win32 stream unknown'),
         ('apps/logon/coordinator.c', 'if (!l->operation || l->operation>LGN_OP_ENROLL_SOURCE) { (void)lgn_reply(g,i,-EOPNOTSUPP,NULL,0); return; }', 'LOGON unknown op'),
         ('apps/accounts/protocol.c', 'if(!op || (service==1?op>8:op>9)) return -EOPNOTSUPP;', 'ACCOUNT unknown op'),
     ]

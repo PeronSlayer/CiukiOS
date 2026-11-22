@@ -122,9 +122,20 @@ int rb_exchange(struct rb_broker *,unsigned slot,unsigned op,const void *,size_t
  * rb_resume gives that request's answer (-EINPROGRESS again when it started
  * the next job). rb_parked_waiting: 1 while a job runs or a request is
  * parked (the service loop then polls, RB_JOB_POLL_MS). */
+/* fx-w32fix round 4 (lead decision 2): System Backup's export
+ * (RB_SNAPSHOT_BEGIN) is such a job too: its BEGIN is parked (behind a
+ * running backup, or as the job's own request) and rb_resume answers it with
+ * the 64-byte header once the worker built the image. rb_parked_waiting is
+ * also 1 while a System Recovery capture has not yet received its registry
+ * copy (rb_background_step). */
 int rb_parked_next(struct rb_broker *);
 int rb_resume(struct rb_broker *,unsigned slot,void *,size_t,size_t *);
 int rb_parked_waiting(const struct rb_broker *);
+/* fx-w32fix round 4 (lead decision 2): the broker thread's work for its
+ * background jobs, between requests (the service loop calls it every pass):
+ * the registry copy a System Recovery capture asks for while it holds the
+ * ACCOUNT/OWNER barrier (recovery.h rb_recovery_copy). */
+void rb_background_step(struct rb_broker *);
 /* fx-acc4: Win32 requests leave the hives dirty; rb_tick commits a hive
  * dirty for 2000 ms (the service loop calls it every pass), rb_flush commits
  * now (orderly stop). 0 or the wr_commit error; tick is a no-op when

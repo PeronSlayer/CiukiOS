@@ -297,7 +297,7 @@ void du_file_icons_stop(void);                               /* joins the worker
 unsigned du_file_icons_generation(void);                     /* changes when results were published */
 /* deskicons (ShellIconCache): the persistent cache, extraction off the UI thread and the late log. */
 int du_file_icons_cache_load(const char *path);              /* session start: entries read (or -1: cold); also names the file the worker rewrites */
-int du_file_icons_cache_save(void);                          /* write it now (atomic); 0 or -1 */
+int du_file_icons_cache_save(void);                          /* write it now (in place, checksummed: fx-w32fix round 4); 0 or -1 */
 int du_file_icon_warm(const char *key, int64_t mtime, unsigned slot_mask);   /* extract on the calling non-UI thread; 1 when the entry has the sizes */
 unsigned du_file_icons_late(unsigned *max_ms);               /* items that waited for an icon since the last call, and the longest wait */
 const uint32_t *du_file_icon_keep(const char *key, int64_t mtime, unsigned size, unsigned flags);   /* UI thread: du_file_icon_flags, or the icon last drawn for the key while a lookup cannot answer */

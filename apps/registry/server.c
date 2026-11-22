@@ -112,7 +112,8 @@ static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_mess
  * that can proceed (the finished backup's own request, then the queued ones
  * in arrival order) are answered here, at the start of a pass, so a backup
  * never holds the other links (acc-desktop-cd: 5682 ms, acc-hl-install:
- * 6600 ms inside one request). */
+ * 6600 ms inside one request). fx-w32fix round 4: also System Backup's export
+ * BEGIN (RB_SNAPSHOT_BEGIN), built by the same worker. */
 static void resume_parked(struct rb_server *s)
 {
     for(unsigned guard=0;guard<2*RB_LINK_MAX;guard++){
@@ -127,6 +128,9 @@ static void resume_parked(struct rb_server *s)
         uint64_t spent=acct_sys_monotonic_ms()-c->parked_at;
         c->requests++;c->service_ms+=spent;if(spent>c->max_ms)c->max_ms=spent;
         c->parked=0;clear(c);
+        /* fx-w32fix round 4: a resumed export BEGIN leaves a snapshot to page
+         * (RB_SNAPSHOT_READ): the pending-stream deadline, as frame() sets it. */
+        if(!sent&&(s->broker.links[slot].stage||s->broker.links[slot].reply||s->broker.links[slot].snapshot))c->deadline=acct_sys_monotonic_ms()+5000;
         if(sent)close_client(s,c);
     }
 }
@@ -146,6 +150,7 @@ void rb_server_step(struct rb_server *s,unsigned idle_ms)
         unsigned slot;e=rb_connect(&s->broker,lease,&slot);if(e){rb_kernel_retire(&s->kernel,lease);continue;}
         s->clients[i]=(struct rb_client){.lease=lease,.fd=fd,.endpoint=generation,.slot=slot,.pid=rb_kernel_peer_pid(&s->kernel,lease)};
     }
+    rb_background_step(&s->broker);   /* fx-w32fix round 4: System Recovery's registry copy */
     resume_parked(s);   /* fx-w32fix round 3 */
     int fds[RB_LINK_MAX+1];unsigned count=0;
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease){

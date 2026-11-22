@@ -428,6 +428,17 @@ static int local_backup(const char *root, const char *comment, int64_t now, bool
     rc_capture_free(c);
     return e;
 }
+/* fx-w32fix round 4 (lead decision 2): the in-memory CRB of a capture, with
+ * the configuration files added (System Backup's export and System
+ * Recovery's REGISTRY stream, on their workers). */
+int rc_capture_export(const char *root, struct rc_capture *c, const char *comment, int64_t now, bool started,
+                      uint8_t **out, size_t *bytes)
+{
+    if (!c || !out || !bytes) return -EINVAL;
+    *out = NULL; *bytes = 0;
+    int e = capture_files(root, c);
+    return e ? e : capture_image(c, comment, now, started, out, bytes);
+}
 /* ST-14: an export image for System Backup. Unlike rc_backup it neither
  * writes into the ScanReg backup directory nor deletes the oldest backup,
  * so exporting never displaces a known-good ScanReg recovery point. */
@@ -440,8 +451,7 @@ int rc_snapshot(const char *root, const char *comment, int64_t now, bool started
 #endif
     struct rc_capture *c = NULL;
     int e = rc_capture_registry(root, 0, NULL, 0, 0, &c);
-    if (!e) e = capture_files(root, c);
-    if (!e) e = capture_image(c, comment, now, started, out, bytes);
+    if (!e) e = rc_capture_export(root, c, comment, now, started, out, bytes);
     rc_capture_free(c);
     return e;
 }
