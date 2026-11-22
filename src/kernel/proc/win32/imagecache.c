@@ -526,6 +526,8 @@ int w32_image_cache_exec_map(struct process *p, const struct ciuki_file *f, cons
         w32_image_view_unmap(p, base);
         err = -ENOEXEC;
     }
+    if (!err)
+        w32_image_view_file(p, base, &e->key); /* fx-hlacc3: the running EXE's file is in use */
     if (!err) {
         if (c->hit)
             p->w32->ldr_hits++;
@@ -697,6 +699,8 @@ int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, ui
     }
     if (!err)
         err = w32_image_view_finish(p, im, preferred, fresh);
+    if (!err && fresh && !builtin)
+        w32_image_view_file(p, preferred, &e->key); /* fx-hlacc3: a loaded DLL's file is in use */
     if (!err) {
         *address = preferred;
         p->w32->ldr_cached_images++;
@@ -728,6 +732,30 @@ int w32_image_cache_builtin(struct process *p, const char *native, struct w32_im
     entry_put(e);
     w32_image_build_exit();
     return err;
+}
+/* fx-hlacc3: a FAT file some process maps now as its EXE or as a loaded
+ * (non-builtin) DLL. Windows 98 keeps such a file open from the load to the
+ * unload: DeleteFile, MoveFile and a write open of a running program or of
+ * a loaded DLL fail (Microsoft KB Q140570: files in use are replaced through
+ * WININIT.INI at the next start; Windows 98 Resource Kit ch. 28, the
+ * executable's pages are loaded from its file). The InstallShield 5 deleter
+ * (_ISDEL.EXE) relies on it: it deletes the engine first and its support
+ * DLLs only after that delete succeeds, retrying while the engine runs.
+ * Called by the namespace and legacy VFS share checks (posixpath.c) with
+ * the namespace lock; no scheduling point on this uniprocessor kernel, so
+ * the view lists are stable during the scan. */
+bool w32_image_entry_mapped(const void *vfs, const void *volume, uint32_t parent, uint32_t index, uint32_t first)
+{
+    if (!w32_image_file_views || !volume)
+        return false;
+    for (unsigned i = 0; i < CIUKI_PROCESS_MAX; i++) {
+        struct process *p = proc_reserved_at_slot(i);
+        for (struct w32_view *v = p && p->w32 ? p->w32->views : 0; v; v = v->next)
+            if (v->image && v->file.volume == volume && v->file.vfs == vfs && v->file.parent == parent &&
+                v->file.index == index && v->file.first == first)
+                return true;
+    }
+    return false;
 }
 void w32_image_cache_process_exit(struct process *p)
 {

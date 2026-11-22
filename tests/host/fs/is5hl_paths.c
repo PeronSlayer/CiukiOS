@@ -188,6 +188,79 @@ static void negative_probes(uint32_t user) {
     printf("PASS fx-dllcache2 image search negative rows: hits=%llu stores=%llu, created/renamed-in/removed per directory generation, in-flight turn and epoch fenced, root and second volume\n",
         (unsigned long long)px_negative_stats.hits,(unsigned long long)px_negative_stats.stores);
 }
+/* fx-hlacc3: the image cache's in-use answer (win32/imagecache.c
+ * w32_image_entry_mapped) stands in here for a process mapping the file:
+ * the locations of the "mapped" files, as the loader records them. */
+static struct { const void *vfs,*volume; uint32_t parent,index,first; } mapped_images[4];
+static unsigned mapped_count;
+bool w32_image_entry_mapped(const void *v,const void *volume,uint32_t parent,uint32_t index,uint32_t first) {
+    for (unsigned i=0;i<mapped_count;i++)
+        if (mapped_images[i].vfs==v && mapped_images[i].volume==volume && mapped_images[i].parent==parent &&
+            mapped_images[i].index==index && mapped_images[i].first==first) return true;
+    return false;
+}
+static void map_image(const char *native) {
+    struct px_path r; vfs_lock(&vfs,0);
+    CHECK(!px_resolve_locked(space,space->root,native,false,&r) && r.node->kind==PX_FILE);
+    mapped_images[mapped_count++]=(__typeof__(mapped_images[0])){&vfs,r.node->volume,r.node->entry.parent,
+        r.node->entry.index,r.node->entry.first};
+    vfs_unlock(&vfs);
+}
+static void write_file(uint32_t user,const char *path,const char *bytes) {
+    struct ciuki_w32_file_args a=open_request(path,0x40000000u,7,2); CHECK(!a.error);
+    CHECK(!ua_write(client->memory,user,bytes,strlen(bytes)));
+    struct ciuki_w32_file_args w=request(0,(struct ciuki_w32_file_args){.action=W32_F_WRITE,.handle=a.result,.buffer=user,.bytes=(uint32_t)strlen(bytes)});
+    CHECK(!w.error && w.result==strlen(bytes)); close_handle(a.result);
+}
+/* fx-hlacc3 (acc-hl c68b3d46): the Half-Life CD's 16-bit SETUP.EXE starts
+ * the IS5 engine from TEMP and its deleter _ISDEL.EXE, which deletes the
+ * _delis43.ini files in order: main (the engine), alt0 (ZDataI51.dll),
+ * alt1 (_WUTL951.DLL), going on to the next only after a delete succeeded
+ * and retrying while it fails (Win16 host trace of the original stub). On
+ * Windows 98 the running engine cannot be deleted, so the support DLLs stay
+ * until the engine exits. CiukiOS deleted the running engine at once, then
+ * both DLLs; the engine found no _WUTL951.DLL at its start (FindFirstFile
+ * error 2), never loaded its Wgrp95 shell-link functions and created no
+ * Start-menu folder or shortcut. A mapped EXE or DLL now refuses delete,
+ * rename and write opens through every frontend (Win32, native, DOS/Win16
+ * legacy table); reads stay allowed. */
+static void running_image_in_use(uint32_t user) {
+    CHECK(!path_request("C:\\IS5TEMP",W32_F_MKDIR));
+    const char *engine="C:\\IS5TEMP\\_INS5176._MP",*zdata="C:\\IS5TEMP\\ZDataI51.dll",*wutl="C:\\IS5TEMP\\_WUTL951.DLL";
+    write_file(user,engine,"MZ engine"); write_file(user,zdata,"MZ zdata"); write_file(user,wutl,"MZ wutl");
+    /* The engine runs and has loaded ZDataI51.dll; _WUTL951.DLL is not loaded yet. */
+    map_image("/IS5TEMP/_INS5176._MP"); map_image("/IS5TEMP/ZDataI51.dll");
+    /* Win32 DeleteFile, MoveFile and a write open: sharing violation. */
+    CHECK(path_request(engine,W32_F_DELETE)==32);
+    put_path(USER,engine); put_path(USER+512,"C:\\IS5TEMP\\OLD._MP");
+    struct ciuki_w32_file_args move={.action=W32_F_MOVE,.path=USER,.path2=USER+512};
+    CHECK(!w32_file_call(client_thread,&move) && move.error==32);
+    CHECK(open_request(engine,0x40000000u,7,3).error==32);
+    CHECK(open_request(engine,0x40000000u,7,5).error==32); /* TRUNCATE_EXISTING */
+    /* Reading the running image (its own resources, a checksum) stays allowed. */
+    struct ciuki_w32_file_args reader=open_request(engine,0x80000000u,7,3); CHECK(!reader.error); close_handle(reader.result);
+    /* The deleter's path: the shared DOS file personality (legacy table). */
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+    CHECK(vfs_delete(&t,"C:/IS5TEMP/_INS5176._MP")==-FS_EBUSY);
+    CHECK(vfs_rename(&t,"C:/IS5TEMP/_INS5176._MP","C:/IS5TEMP/OLD._MP")==-FS_EBUSY);
+    CHECK(vfs_open(&t,"C:/IS5TEMP/_INS5176._MP",VFS_WRITE,VFS_DENY_NONE,0)==-FS_EACCES);
+    int h=vfs_open(&t,"C:/IS5TEMP/_INS5176._MP",VFS_READ,VFS_DENY_NONE,0); CHECK(h>=0 && !vfs_close(&t,h));
+    CHECK(vfs_delete(&t,"C:/IS5TEMP/ZDataI51.dll")==-FS_EBUSY);
+    /* _ISDEL's order: main still refused, so alt1 is never reached; it is
+     * still there when the engine's start looks for it. */
+    struct ciuki_w32_file_args found=request(wutl,(struct ciuki_w32_file_args){.action=W32_F_STAT,.buffer=USER2,.bytes=sizeof(struct ciuki_w32_file_info)});
+    CHECK(!found.error);
+    /* The native namespace (unlink, rename) refuses too. */
+    vfs_lock(&vfs,0); CHECK(px_remove_locked(space,client->cwd,"/IS5TEMP/_INS5176._MP",false)==-EACCES); vfs_unlock(&vfs);
+    /* A file that is not mapped is unaffected. */
+    CHECK(!path_request(wutl,W32_F_DELETE));
+    /* The engine exits (its views go): the deleter's deletes succeed. */
+    mapped_count=0;
+    CHECK(!vfs_delete(&t,"C:/IS5TEMP/_INS5176._MP") && !vfs_delete(&t,"C:/IS5TEMP/ZDataI51.dll"));
+    vfs_table_destroy(&t);
+    CHECK(!path_request("C:\\IS5TEMP",W32_F_RMDIR));
+    puts("PASS fx-hlacc3 running IS5 engine and loaded DLL: delete/move/write refused (Win32 32, DOS busy, native EACCES), read allowed, support DLL kept until the engine exits");
+}
 /* Import real DDE/COM producer bytes, then discard every cached namespace
  * and FAT object before reading them and their long/short targets again. */
 static void shortcut_reboot(uint32_t user,const char *directory) {
@@ -279,6 +352,7 @@ int main(int argc,char **argv) {
     fullpath("C:",0,"C:\\Giochi lunghi\\Half-Life");
     copy_loop(user,'C'); copy_loop(user,'E');
     negative_probes(user);
+    running_image_in_use(user);
     if(argc==4)shortcut_reboot(user,argv[3]);
     struct ciuki_w32_file_args isolated=open_request("C:\\Giochi lunghi\\Half-Life\\FILE1.DAT",0x80000000u,3,3);
     CHECK(!isolated.error);

@@ -23,6 +23,16 @@ struct section_data {
     uint32_t resident;
     bool relocated;
 };
+/* fx-hlacc3: the FAT file an image view maps (the image cache's key of a
+ * cached EXE or DLL): its volume and directory location. Windows 98 keeps
+ * a running program's file and its loaded DLLs open until they are unloaded,
+ * so they cannot be deleted, renamed or opened for writing meanwhile
+ * (w32_image_entry_mapped). Absent (no volume) for builtins and uncached
+ * snapshots. */
+struct w32_view_file {
+    const void *vfs, *volume;
+    uint32_t parent, index, first;
+};
 struct w32_view {
     struct w32_view *next;
     struct process *process;
@@ -31,7 +41,11 @@ struct w32_view {
     uint32_t *credits;
     uint32_t active;
     bool image, cow, writable, registered, busy, counted;
+    struct w32_view_file file;
 };
+/* fx-hlacc3: views of all processes with a file (struct w32_view_file);
+ * zero lets the in-use check skip the scan. */
+extern uint32_t w32_image_file_views;
 /* fx-dllcache: image sections for the Win32 image cache (sections.c). */
 /* Serialize cold image publication (the image_section_building flag). */
 void w32_image_build_enter(void);
@@ -52,6 +66,10 @@ bool w32_image_view_present(struct process *p, uint32_t base, uint32_t bytes, co
  * structural walkers (as w32_loader_image); unmaps a fresh view on failure. */
 int w32_image_view_finish(struct process *p, const struct w32_image *im, uint32_t address, bool fresh);
 int w32_image_view_unmap(struct process *p, uint32_t base);
+/* fx-hlacc3: record that the image view at base maps file (a FAT image
+ * cache key); counted in w32_image_file_views until the view is freed. */
+struct file_image_key;
+void w32_image_view_file(struct process *p, uint32_t base, const struct file_image_key *file);
 bool w32_image_section_idle(const struct w32_object *o);
 uint32_t w32_image_section_resident(const struct w32_object *o);
 /* Bytes at an image offset (zero where no page was ever populated). */

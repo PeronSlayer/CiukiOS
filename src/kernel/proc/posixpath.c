@@ -1608,8 +1608,21 @@ static bool legacy_open(struct px_node *n)
     return false;
 }
 
+/* fx-hlacc3: a running program's file or a loaded DLL (imagecache.c
+ * w32_image_entry_mapped) refuses delete and write access as an open handle
+ * that denies them would: Windows 98 keeps it open while it is mapped.
+ * Weak for the harnesses that link this file without the personality. */
+#pragma weak w32_image_entry_mapped
+static bool image_mapped(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e)
+{
+    return w32_image_entry_mapped && v && vol && e && !(e->attr & FAT_ATTR_DIR) &&
+           w32_image_entry_mapped(v, vol, e->parent, e->index, e->first);
+}
 int px_share_locked(struct px_node *n, uint32_t access, uint32_t deny)
 {
+    if ((access & (VFS_WRITE | 4u)) && !n->ro && n->volume && n->linked && n->kind == PX_FILE &&
+        image_mapped(n->space->vfs, n->volume, &n->entry))
+        return -EACCES;
     for (struct file_description *d = n->space->descriptions; d; d = d->next) {
         unsigned a = (d->flags & O_ACCMODE) == O_RDONLY ? VFS_READ :
                      (d->flags & O_ACCMODE) == O_WRONLY ? VFS_WRITE : VFS_READ | VFS_WRITE;
@@ -2781,6 +2794,7 @@ static int native_share(struct px_node *n,unsigned access,unsigned deny,unsigned
 }
 int px_legacy_share(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e, unsigned access, unsigned deny,unsigned mode,uint64_t owner)
 {
+    if ((access & VFS_WRITE) && image_mapped(v, vol, e)) return -EACCES; /* fx-hlacc3 */
     struct px_namespace *s=space_find(v); if (!s) return 0;
     struct px_node *n=node_find(s,vol,e);
     return n && n->delete_pending ? -EACCES : n ? native_share(n,access,deny,mode,owner) : 0;
@@ -2798,6 +2812,7 @@ void px_update_holder(struct vfs *v,struct fat_volume *vol,const struct fat_entr
 }
 bool px_legacy_busy(struct vfs *v, struct fat_volume *vol, const struct fat_entry *e)
 {
+    if (image_mapped(v, vol, e)) return true; /* fx-hlacc3: a mapped EXE or DLL */
     struct px_namespace *s = space_find(v); if (!s) return false;
     struct px_node *n = node_find(s, vol, e);
     if (!n) return false;

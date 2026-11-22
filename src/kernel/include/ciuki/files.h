@@ -306,6 +306,11 @@ int file_image_open_keyed_as(struct px_node *cwd, const struct security_subject 
 /* Still the same bytes (no write, truncation, rename, unlink, dismount or
  * media change since), without resolving the path again. */
 bool file_image_key_current(const struct file_image_key *);
+/* fx-hlacc3 (win32/imagecache.c): the FAT file at this directory location
+ * (volume, parent cluster, entry index, first cluster) is mapped now as a
+ * process's EXE or as a loaded DLL; it cannot be deleted, renamed or opened
+ * for writing until it is unmapped, as on Windows 98. */
+bool w32_image_entry_mapped(const void *vfs, const void *volume, uint32_t parent, uint32_t index, uint32_t first);
 /* A VFS counter watch on a FAT key, so later unrelated changes cannot
  * evict its write generation to the change floor (serial 0: none needed). */
 int file_image_key_watch(const struct file_image_key *, uint64_t *serial);
