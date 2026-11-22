@@ -206,6 +206,11 @@ int mixer_preferences_restore(int fd,int (*apply)(int,unsigned,void *,size_t))
     workspace_reset();
     struct reg_root *r=reg_open_root_at("Desktop",personal);
     int applied=0; error=r ? 0 : errno;
+    /* fx-animfluid round 4: the master, every line and the recording levels
+     * from the open's snapshot; unheld, each value refreshed the root (a
+     * dozen whole-file reads at every session start). A failed hold only
+     * leaves the reads unheld. */
+    if (r) (void)reg_hold(r);
     int32_t packed; unsigned left, right, mute;
     if (r && !reg_get_int32(r,PERSONAL_AUDIO_KEY,CIUKI_MASTER_VALUE,&packed) && ciuki_master_unpack(packed,&left,&right,&mute)) {
         struct ciuki_mixer_master m={.version=1,.size=sizeof(m),.left=left,.right=right,.mute=mute};

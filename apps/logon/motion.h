@@ -22,6 +22,11 @@
  * typed key is never held (input is processed during the dissolve). */
 #define LUI_MOTION_US 216000u
 #define LUI_MOTION_FRAME_US 16667u
+/* fx-animfluid round 3: a frame presented late advances a dissolve by at
+ * most two periods past the previous frame, so a dissolve slowed by the CPU
+ * keeps at least LUI_MOTION_US / LUI_MOTION_CATCHUP_US + 1 frames (8)
+ * instead of jumping to its end. */
+#define LUI_MOTION_CATCHUP_US (2u * LUI_MOTION_FRAME_US)
 /* Drift distance in design pixels (one quarter of the 30 px control row). */
 #define LUI_MOTION_DRIFT 8
 /* The indeterminate progress bar of the waiting screens: one sweep of the

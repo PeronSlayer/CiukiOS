@@ -62,13 +62,13 @@
   "start_menu_open_hover_close": {
     "allowed_px": 0,
     "copy_bytes": 0,
-    "damage_px": 394094,
+    "damage_px": 365486,
     "frames": 9,
     "full": 0,
     "outside_px": 0,
     "partial": 0,
     "presents": 37,
-    "scene_px": 389648,
+    "scene_px": 361040,
     "turns": 9
   },
   "theme_switch": {
@@ -122,13 +122,13 @@
   "tray_volume_popup": {
     "allowed_px": 0,
     "copy_bytes": 0,
-    "damage_px": 180417,
+    "damage_px": 151809,
     "frames": 8,
     "full": 0,
     "outside_px": 0,
     "partial": 0,
     "presents": 42,
-    "scene_px": 174185,
+    "scene_px": 145577,
     "turns": 9
   },
   "window_caption_menu": {

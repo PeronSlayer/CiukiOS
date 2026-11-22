@@ -55,8 +55,33 @@ int ciuki_surface_create(uint32_t w, uint32_t h, uint32_t fmt)
 void *ciuki_surface_map(int fd, int prot) { (void)fd; return mmap(NULL, N.mapped, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); }
 static int position(struct desktop *d, int publish) { (void)d; (void)publish; return 0; }
 static uint64_t uploaded_px;
+/* fx-animfluid round 3: the T23 session-start replay (end of main). While
+ * replay_level is set, each present costs its counted work (frame_model_us
+ * below, plus the whole-design paint and shown copy of a full frame) on the
+ * scripted clock, and at level 7 also the scheduler's wait: beside the
+ * starting desktop's compositor (9, CPU-bound) a P_NORMAL task runs only
+ * when the 100 ms starvation boost lifts it, one 10 ms slice per boost
+ * (scheduler_priorities_test.c logon_ui_class_test: "waits 100 ms for a
+ * turn"). At level 13 (the high class, supervisor.c) it runs at once. */
+static unsigned replay_level, replay_uploads;
+static double frame_model_us(uint64_t box_px, uint64_t damage_px);
 static int upload(int fd, int surface, const struct ciuki_rect *r)
-{ (void)fd; (void)surface; uploaded_px += (uint64_t)r->width * r->height; return 0; }
+{
+    (void)fd; (void)surface;
+    uint64_t px = (uint64_t)r->width * r->height;
+    uploaded_px += px;
+    if (replay_level) {
+        uint64_t box = 0;
+        if (!replay_uploads++) for (unsigned i = 0; i < frame.tr.segments && frame.tr.active; i++)
+            box += (uint64_t)frame.tr.seg[i].w * (uint64_t)frame.tr.seg[i].h;
+        double work = frame_model_us(box, px);
+        if (px >= (uint64_t)display_w * display_h) work += (double)LUI_W * LUI_H * 4 * 2 / 300;   /* design paint + shown copy */
+        double wait = 0;
+        if (replay_level < 9 && replay_uploads == 1) wait = 100000.0 * (double)(1 + (uint64_t)(work / 10000.0));
+        clock_us_now += (uint64_t)(work + wait);
+    }
+    return 0;
+}
 static int accel(int fd, const struct ciuki_accel_request *q) { (void)fd; return q->operation == CIUKI_ACCEL_QUERY ? 0 : -ENOTSUP; }
 
 /* The scripted LOGON: the mode the test sets, and two accounts. */
@@ -296,6 +321,65 @@ int main(void)
     puts("hand-offs: ENDING continues the desktop card, log off and lock dissolve PASS");
 
     desk_pointer_release(&screen); surface_close();
+
+    /* ---- fx-animfluid round 3: the T23 session start (upd12m boot 52) ----
+     * The automatic logon shows "Please wait" while the session desktop
+     * starts: a SHOW from the console to loading on a new surface (its
+     * first frame repaints the whole 1024x768 screen), then the dissolve.
+     * Trial record: frames=2 ms=172 frame_max_us=172000 cost_max_us=111000
+     * damage_px_max=15048 first_us=755001. */
+    {
+        static const unsigned levels[2] = {7, 13};
+        uint64_t first[2] = {0, 0}, fmaxs[2] = {0, 0}, costs[2] = {0, 0}, nframes[2] = {0, 0}, second[2] = {0, 0};
+        for (unsigned k = 0; k < 2; k++) {
+            lgn_mode = LGN_MODE_HIDDEN; lgn_generation++; ui.next_query = 0;
+            clock_us_now += 8000; (void)step(NULL, 0, 0);
+            if (k) { desk_pointer_release(&screen); surface_close(); }
+            lgn_mode = LGN_MODE_LOADING; lgn_generation++;
+            records = transitions;
+            replay_level = levels[k];
+            struct ciuki_input_event attention = {.type = CIUKI_INPUT_RESYNC};
+            uint64_t trigger = clock_us_now, prev_present = 0;
+            int owed = 1;
+            for (unsigned n = 0; n < 200 && (n == 0 || lui_frame_animating(&frame)); n++) {
+                uint64_t t0 = clock_us_now;
+                replay_uploads = 0;
+                owed = step(n ? NULL : &attention, n ? 0 : 1, owed);
+                if (n == 1 && prev_present) second[k] = clock_us_now - prev_present;
+                prev_present = clock_us_now;
+                if (clock_us_now < t0 + LUI_MOTION_FRAME_US) clock_us_now = t0 + LUI_MOTION_FRAME_US;   /* pause_ms */
+            }
+            replay_level = 0;
+            (void)trigger;
+            CHECK(transitions == records + 1 && strstr(last_transition, "kind=show from=console to=loading/"));
+            first[k] = field_u(last_transition, " first_us="); fmaxs[k] = field_u(last_transition, " frame_max_us=");
+            costs[k] = field_u(last_transition, " cost_max_us="); nframes[k] = field_u(last_transition, " frames=");
+            CHECK(shown_is_design());
+            printf("T23 session start, LOGON_UI at %u: %s\n", levels[k], last_transition);
+        }
+        /* Reproduction (level 7): the first frame takes hundreds of ms (the
+         * trial: 755 ms) and a small dissolve frame about one starvation
+         * period (111 ms). With the pre-round-3 clock, started at the first
+         * bind, the second frame lands after first+interval > 216 ms: the
+         * dissolve is over, frames=2 as on the machine. */
+        CHECK(first[0] >= 400000 && first[0] <= 1200000);
+        CHECK(costs[0] >= 90000 && costs[0] <= 150000);
+        unsigned old_frames = 1;
+        for (uint64_t t = first[0]; t < LUI_MOTION_US; t += second[0]) old_frames++;
+        old_frames++;   /* the frame at or past the end is the final design */
+        CHECK(old_frames == 2);
+        /* The round-3 clock alone keeps a dissolve (>= 8 frames) but every
+         * frame is late: the class is the fix. */
+        CHECK(nframes[0] >= 8 && fmaxs[0] > 90000);
+        /* Level 13: the first frame is the response (one full-screen frame,
+         * under 50 ms in the model) and the dissolve meets the self-test. */
+        CHECK(first[1] < 50000 && nframes[1] >= 12 && nframes[1] <= 15 && fmaxs[1] < 20000 && costs[1] < 16667);
+        printf("T23 session start replay: at 7 first %.0f ms, frame cost %.0f ms, pre-round-3 clock frames=%u (trial 755 ms, 111 ms, frames=2); "
+               "at 13 first %.1f ms, %llu frames, frame_max %.1f ms PASS\n",
+               first[0] / 1000.0, costs[0] / 1000.0, old_frames, first[1] / 1000.0, (unsigned long long)nframes[1], fmaxs[1] / 1000.0);
+        desk_pointer_release(&screen); surface_close();
+    }
+
     /* Every dissolve frame fits a 60 Hz period on the T23 model with room
      * for the pointer and the loop (16.7 ms budget, 12 ms bound). */
     CHECK(model_max_us > 0 && model_max_us <= 12000);

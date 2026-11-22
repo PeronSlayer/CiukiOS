@@ -37,6 +37,14 @@ class AutoPlayTests(unittest.TestCase):
             print(result.stdout, end="")
             self.assertIn("PASS fx-acc-autoplay:", result.stdout)
             self.assertIn("PASS fx-acc2-cd:", result.stdout)
+            # fx-animfluid round 4: a disc present at the session start is
+            # probed before the first frame and prompted with it; a later
+            # disc is counted from its observation.
+            self.assertIn("PASS fx-animfluid autoplay:", result.stdout)
+            self.assertRegex(result.stderr, r"\[desktop\] autoplay timing prompt seen_ms=2000 wait_ms=0 probe_ms=\d+ pref_ms=\d+ "
+                                            r"held_ms=0 held=first-frame event_ms=0\n")
+            self.assertRegex(result.stderr, r"\[desktop\] autoplay timing prompt seen_ms=120 wait_ms=0 probe_ms=\d+ pref_ms=\d+ "
+                                            r"held_ms=0 held=none event_ms=120\n")
             self.assertGreaterEqual(result.stderr.count(
                 "[desktop] autoplay probe drive=D entries=3 run_kind=0 music=0 pictures=0 result=0\n"), 3)
 

@@ -1389,15 +1389,31 @@ static int animation_cap(struct desktop *d)
 {
     uint64_t budget=desk_sprite_budget_px(d);
     struct desk_box a=d->animation.from, b=d->animation.to;
+    /* fx-animfluid round 3: a motion that draws its image larger than the
+     * snapshot (a maximise) draws it filtered, at the filtered rate. */
+    const struct desk_sprite *sp=&d->animation.sprite;
+    if (!sp->slide && sp->img && (a.w>sp->img_w || a.h>sp->img_h || b.w>sp->img_w || b.h>sp->img_h)) {
+        uint64_t f=desk_sprite_budget_filtered_px(d);
+        if (f<budget) budget=f;
+    }
     uint64_t aa=(uint64_t)a.w*(uint64_t)a.h, ab=(uint64_t)b.w*(uint64_t)b.h, full=aa>ab ? aa : ab;
     d->animation.e_lo=0; d->animation.e_hi=4096; d->animation.stats.cap_permille=1000;
+    /* fx-animfluid round 4: a ring hold (compositor.c present_ring) shows what
+     * the image uncovers by engine copies from off-screen rows; its first
+     * moving frame fits a refresh with an image up to desk_ring_first_px. */
+    int ring=animation_closing(d->animation.kind) && desk_hold_ring(d)>0;
+    if (ring) {
+        uint64_t r=desk_ring_first_px(d);
+        if (r<budget) budget=r;
+    }
     if (d->animation.sprite.slide || full<=budget) return 1;
     if ((aa<ab ? aa : ab)>budget) return 0;
     /* A close or minimise repaints the window's whole box in its first moving
      * frame (every pixel is either the scaled image or the scene it uncovers):
-     * a window larger than the budget cannot start one within a refresh, so it
-     * goes at once (as with animations off) instead of with slow frames. */
-    if (animation_closing(d->animation.kind)) return 0;
+     * on the CPU path a window larger than the budget cannot start one within a
+     * refresh, so it goes at once (as with animations off) instead of with slow
+     * frames. A ring hold starts at the largest image that fits instead. */
+    if (animation_closing(d->animation.kind) && !ring) return 0;
     int lo=0, hi=4096;   /* the e where the area crosses the budget */
     for (int k=0;k<14;k++) {
         int mid=(lo+hi)/2;
@@ -1482,6 +1498,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
     d->animation.stats.held=d->animation.hold.active; d->animation.stats.duration_ns=d->animation.duration;
+    d->animation.stats.ring_rows=(unsigned)desk_hold_ring(d);   /* fx-animfluid round 4 */
     if (!animation_cap(d)) {
         /* No size of the image fits a refresh (a window larger than the
          * budget). No image moves, but the change keeps its hold: what lies
@@ -5533,10 +5550,16 @@ void desk_native_flags(struct desktop *d, int i, unsigned flags)
 }
 void desk_taskbar_raise(struct desktop *d)
 {
+    /* fx-animfluid round 3: raising the bar changes no pixel of the bar
+     * itself. What a new order against the windows uncovers is damaged by
+     * desk_stack_damage (the SetWindowPos rule: only the overlap of a
+     * pair whose order changed); the Start button, task buttons and
+     * popups are damaged by their own state changes (desk_menu_open,
+     * desk_shell_reconcile). Formerly the whole bar (32,768 px at
+     * 1024x768) was repainted on every Start menu opening. */
     d->sh.bar_raised=1;
     d->sh.bar_order=++d->order;
     desk_v3_restack(d);
-    desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
 }
 void desk_v3_pointer_release(struct desktop *d)
 {

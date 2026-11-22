@@ -85,6 +85,18 @@ class ThreadPriorityTests(unittest.TestCase):
             self.assertIn('proc_priority_kind(', text, path)
             self.assertNotIn('== -15 ? P_IDLE', text, path)
 
+    def test_logon_ui_high_class(self):
+        """fx-animfluid round 3: the trusted logon screen is spawned in the high
+        class (level 13, SetPriorityClass's HIGH_PRIORITY_CLASS base), above the
+        session desktop's compositor class (9) it shows "Please wait" for; the
+        scheduler behaviour is scheduler_priorities_test.c logon_ui_class_test."""
+        text = (ROOT / 'src/kernel/proc/supervisor.c').read_text()
+        self.assertIn('if (role == CIUKI_SECURITY_ROLE_LOGON_UI) task_set_class(thread->task, P_HIGH);', text)
+        task_h = (ROOT / 'src/kernel/include/ciuki/task.h').read_text()
+        self.assertIn('#define SCHED_HIGH 13u', task_h)
+        self.assertIn('{ SCHED_DEVICE, SCHED_FOREGROUND, CIUKI_SCHED_NORMAL, 0, SCHED_HIGH }',
+                      (ROOT / 'src/kernel/core/task.c').read_text())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -74,6 +74,7 @@ static void build(struct cp_app *a);
 static void sync(struct cp_app *a);
 static void list_style(struct du_widget *,const char *);
 static void refresh(struct cp_app *a);
+static void startup_finish(struct cp_app *a);   /* fx-animfluid round 4 */
 static int preferences_page(int page);
 static int preferences_dirty(const struct cp_app *a);
 static void preferences_changed(struct cp_app *a);
@@ -3462,6 +3463,7 @@ static void build(struct cp_app *a)
 void cp_open(struct cp_app *a, int page)
 {
     int entry=page;
+    if (page!=CP_HOME) startup_finish(a);   /* fx-animfluid round 4: a page reads its state before it is built */
     if(page==CP_PERFORMANCE) page=CP_SYSTEM;
     if(page==CP_ACCESS_WIZARD) page=CP_ACCESS;
     if(a->menu_busy && a->menu_edit.operation==SH_EDIT_CLEAR) { text(a,C_STATUS,_("Updating Start menu...")); return; }
@@ -3589,24 +3591,118 @@ void cp_assets_ready(struct cp_app *a)
     if (a->wall_count>CP_WALLPAPERS) a->wall_count=0;
     if (cp_display_page(a->page) || a->page==CP_DEVICES || a->page==CP_DRIVERS || a->page==CP_SYSTEM) cp_open(a,a->page);
 }
+/* fx-animfluid round 3: the steps of cp_attach, timed (startup_us). */
+static uint64_t attach_clock(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
+    return (uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec;
+}
+/* fx-animfluid round 4: the loads of a start, one function each, so that a
+ * deferred start (host.deferred_start, the Home page) runs them after its
+ * first frame and every other start runs them, as before, ahead of the page.
+ * Order: the icons the Home page shows (the only step the user sees), the
+ * settings, the device inventory, the hardware profiles (which read the
+ * boot-selected profile from the inventory), the sound scheme, the mixer. */
+static void startup_load(struct cp_app *a, unsigned step)
+{
+    char status[sizeof(a->status)];
+    switch (step) {
+    case CP_START_ICONS:
+        taxonomy_icons(a);
+        break;
+    case CP_START_SETTINGS: {
+        /* The Home page shows no setting. A failed read reports on the page
+         * that needs it (load() again at its opening), not over Home's count. */
+        struct du_widget *line=a->startup_deferred && a->page==CP_HOME ? du_get(a->ui,C_STATUS) : NULL;
+        load(a, &a->cfg);
+        if (line) text(a,C_STATUS,a->status);
+        /* The toolkit already follows the session's theme (desk_theme_poll at
+         * the window's opening): the frame changes only when the profile's
+         * effective theme is another one. */
+        const char *theme=cfg_effective_theme(&a->cfg);
+        if (!a->startup_deferred || strcmp(theme,du_theme_name())) du_theme_use(a->ui, theme);
+        break; }
+    case CP_START_INVENTORY:
+        /* refresh() writes the inventory's status line; Home's line is its own count. */
+        memcpy(status,a->status,sizeof(status));
+        refresh(a); /* Boot-selected profile is part of the inventory snapshot. */
+        if (a->startup_deferred && a->page==CP_HOME) memcpy(a->status,status,sizeof(status));
+        break;
+    case CP_START_HARDWARE:
+        hw_load_state(a);
+        break;
+    case CP_START_SOUNDS:
+        sound_defaults(&a->sounds);
+        if (a->host.load_sounds) { size_t n = 0;
+            if (!a->host.load_sounds(a->host.ctx, a->sound_text, sizeof(a->sound_text), &n))
+                (void)sound_parse(&a->sounds, a->sound_text, n);
+        }
+        break;
+    case CP_START_MIXER:
+        a->mixer_ok = a->host.mixer && !a->host.mixer(a->host.ctx, &a->volume, &a->muted);
+        break;
+    }
+}
+int cp_startup_pending(const struct cp_app *a) { return a->startup_pending!=0; }
+int cp_startup_step(struct cp_app *a)
+{
+    for (unsigned step=0;step<CP_START_STEPS;step++) if (a->startup_pending&(1u<<step)) {
+        uint64_t mark=attach_clock();
+        a->startup_pending&=~(1u<<step);
+        startup_load(a,step);
+        a->startup_deferred_us[step]=(uint32_t)((attach_clock()-mark)/1000u);
+        break;
+    }
+    return a->startup_pending!=0;
+}
+/* Before any page but Home is built, and before a game's properties: what a
+ * deferred start has not read yet is read now, as cp_attach did for them. */
+static void startup_finish(struct cp_app *a)
+{
+    if (!a->startup_pending) return;
+    a->startup_forced=1;
+    while (cp_startup_step(a)) {}
+}
 int cp_attach(struct cp_app *a, struct du_ui *u, int page)
 {
     a->ui = u;
     a->page=CP_HOME;
+    uint64_t mark=attach_clock(), now;
+#define ATTACH_STEP(k) do { now=attach_clock(); a->startup_us[k]=(uint32_t)((now-mark)/1000u); mark=now; } while (0)
     if (!a->cfg_loaded) cfg_defaults(&a->cfg); /* UI fallback; saves still require load() */
-    load(a, &a->cfg); du_theme_use(u, cfg_effective_theme(&a->cfg));
-    refresh(a); /* Boot-selected profile is part of the inventory snapshot. */
-    hw_load_state(a);
-    sound_defaults(&a->sounds);
-    if (a->host.load_sounds) { size_t n = 0;
-        if (!a->host.load_sounds(a->host.ctx, a->sound_text, sizeof(a->sound_text), &n))
-            (void)sound_parse(&a->sounds, a->sound_text, n);
+    a->startup_pending=0; a->startup_forced=0; memset(a->startup_deferred_us,0,sizeof(a->startup_deferred_us));
+    a->startup_deferred=a->host.deferred_start && page==CP_HOME;
+    if (a->startup_deferred) {
+        /* The first frame of Home: the window, the categories and the applet
+         * tiles, from tables in the program. Nothing is read for it. The
+         * skin is the one the toolkit already selected for this session;
+         * selecting it again clears its appearance, as the settings step's
+         * du_theme_use did when it ran here. */
+        a->startup_pending=(1u<<CP_START_STEPS)-1u;
+        du_theme_use(u, du_theme_name());
+        memset(a->startup_us,0,sizeof(a->startup_us)); mark=attach_clock();
+    } else {
+        startup_load(a,CP_START_SETTINGS);
+        ATTACH_STEP(0);
+        startup_load(a,CP_START_INVENTORY);
+        ATTACH_STEP(1);
+        startup_load(a,CP_START_HARDWARE);
+        ATTACH_STEP(2);
+        startup_load(a,CP_START_SOUNDS);
+        ATTACH_STEP(3);
     }
+    /* The wallpaper folder is listed by the assets job after the first
+     * frame (cp_assets_ready); until then the host answers 0. */
     a->wall_count = a->host.wallpapers ? (unsigned)a->host.wallpapers(a->host.ctx, a->wall_names, CP_WALLPAPERS) : 0;
     if (a->wall_count > CP_WALLPAPERS) a->wall_count = 0;
-    a->mixer_ok = a->host.mixer && !a->host.mixer(a->host.ctx, &a->volume, &a->muted);
+    ATTACH_STEP(4);
+    if (!a->startup_deferred) startup_load(a,CP_START_MIXER);
+    ATTACH_STEP(5);
     u->event = event; u->paint = paint; u->user = a;
     cp_open(a, page);
+    ATTACH_STEP(6);
+#undef ATTACH_STEP
     return 0;
 }
 void cp_detach(struct cp_app *a) { accounts_wipe(a); certificates_secret_clear(a); ratings_close(a); cp_job_finish(&a->pointer_job); preferences_discard(a); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }

@@ -232,7 +232,9 @@ void desk_focus(struct desktop *d, int i)
     }
     if (i>=0 && d->sh.address_focus) { d->sh.address_focus=0;desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height); }
     if (i>=0 && d->sh.bar_raised && !desk_contains(desk_taskbar(d),d->mouse_x,d->mouse_y)) {
-        d->sh.bar_raised=0;desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
+        /* fx-animfluid round 3: the order change is reconciled by
+         * desk_stack_damage (overlaps only), not by a whole-bar repaint. */
+        d->sh.bar_raised=0;
     }
     if (i!=d->focus && d->sh.close_program &&
         (i<0 || (!d->clients[i].taskman && !d->clients[i].internal))) d->sh.close_program=0;

@@ -1040,8 +1040,9 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         break;
     case SH_MENU_PROGRAMS: {
         /* f2-95: opening the menu asks for a fresh scan; the menu shows the
-         * current snapshot and the next refresh publishes any change. */
-        d->sh.custom_refresh=1;
+         * current snapshot and the next refresh publishes any change.
+         * fx-animfluid round 3: not when the watches say nothing changed. */
+        if (!(desk_snapshot_current && desk_snapshot_current(d))) d->sh.custom_refresh=1;
         if (d->sh.custom && d->sh.custom->native_seeded) {
             custom_folder_items(d,m,SH_ROOT_PROGRAMS);
             if (!m->count) item(m,_("(Empty)"),NULL,SH_ACT_NONE,0,SH_ITEM_DISABLED);
@@ -1160,7 +1161,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         shortcut_programs_menu(d,m,kind);
         break;
     case SH_MENU_DOCUMENTS:
-        d->sh.custom_refresh=1;
+        if (!(desk_snapshot_current && desk_snapshot_current(d))) d->sh.custom_refresh=1;
         for (unsigned k = 0; k < d->sh.cfg.recent_count && k < CFG_RECENT_MAX; k++) {
             const char *path = d->sh.cfg.recent[k], *base = strrchr(path, '/');
             item(m, base && base[1] ? base + 1 : path, du_icon_file(path, 0, 0), SH_ACT_DOCUMENT, (int)k, 0);
@@ -1572,7 +1573,13 @@ void desk_menu_open(struct desktop *d, int kind, int32_t x, int32_t y)
     /* A Start or folder menu shows the file system as of its opening: it waits for a
      * scan requested now, never for one already running (Windows 98 reads the
      * folders inside the keystroke). Other menus need no snapshot. */
-    if (kind==SH_MENU_START || kind>=SH_MENU_FOLDER_BASE) { d->sh.custom_refresh=1; d->sh.menu_gen=++d->sh.custom_gen_want; }
+    /* fx-animfluid round 3: unless the snapshot is known to be current (the
+     * worker's change watches on its folders are silent, so a scan would
+     * return what is on screen): then the menu shows what it holds, asks
+     * for nothing and holds no key. */
+    if ((kind==SH_MENU_START || kind>=SH_MENU_FOLDER_BASE) && !(desk_snapshot_current && desk_snapshot_current(d))) {
+        d->sh.custom_refresh=1; d->sh.menu_gen=++d->sh.custom_gen_want;
+    }
     else d->sh.menu_gen=0;
     desk_v3_revoke(d); desk_v3_pointer_release(d);
     tooltip_hide(d);
@@ -7354,6 +7361,7 @@ static int menu_step(const struct sh_menu *m, int from, int dir)
  * (two Files windows instead of Programs > Games > Trial). */
 #define SH_HOLD_MAX_NS 10000000000ull
 int (*desk_snapshot_pending)(struct desktop *);
+int (*desk_snapshot_current)(struct desktop *);
 static int menu_keys_blocked(struct desktop *d)
 {
     if (!d->sh.levels || !desk_snapshot_pending) return 0;

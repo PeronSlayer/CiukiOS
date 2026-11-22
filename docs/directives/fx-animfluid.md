@@ -92,3 +92,47 @@ including the i686 link.
 - Idle stalls still present: `[desktop] stall stage=idle worker=idle/idle no_frame_ms=553|1085 work_pending=1
   wallpaper_wait=mailbox-wait autoplay_wait=mailbox-wait folder_wait=mailbox-wait`.
 - `turn-cost window_ms=2088 turns=78 busy_ms=405 render=198ms/78`. AutoPlay first-frame process_ms=1364.
+
+## Lead decisions on round 2 (2026-11-21 17:29) — round 3: finish everything
+
+Round 2 is committed (81797d53d) and merged in wt/beta-img53L. Owner rule: nothing half-done.
+0. **Hardware first**: the "Trial-machine evidence (upd12m ...)" section above was not addressed. `core.logon_motion`
+   FAILS on the T23 (frames=2, one frame 111 ms for 15 k px, first frame 755 ms) while the host model passes: find
+   what the real first transition frame does on the machine and fix it; make the cost model reproduce it first.
+1. Large windows (decision 1): do not accept "no moving image". Restore the scene behind with the 2D engine — keep
+   the scene without the window in offscreen VRAM and copy it back with the BCI screen-to-screen BitBlt through the
+   ported DDX/EXA copy path (xf86-video-savage savage_exa.c / savage_accel.c; driver rules 2-3, record the source
+   lines) — so the CPU only uploads the scaled window image; re-measure the per-frame limit on the T23 model. If a
+   maximised 1024x768 window still cannot fit, write in window-animations.md the design of a 3D-engine path
+   (window image as a texture, scaled/faded quads through the ported Mesa/DRM savage, as a GL compositor does) and
+   report it; the lead opens it as its own directive.
+2. Decision 2 accepted (dragging across a closing window: four 20-22 ms frames).
+3. Image above all windows while it moves: accepted (Windows 98's zoom rectangles also draw on top). Maximise
+   upscaling: filter it (bilinear, or 2x2 box on the reduced copy) if it fits the budget, blocky only if it does not
+   (say which). Ctrl+Alt+Del back to the desktop as a cut: accepted (Windows cuts too).
+4. Remove the whole-taskbar repaint on every Start menu open/close. Thresholds: Start menu 100 ms; Files and Control
+   Panel first frame 500 ms (not 1000: Files measured 937 ms on the machine) — fix Files' 362 ms widget setup to get
+   there. Check the response-time source on the web (Nielsen, "Response Times: The 3 Important Limits",
+   nngroup.com) and record the link; no sources quoted from memory.
+5. "Not done" items are in scope now: the 2.6 s first Start-menu scan (show the menu at once with the entries already
+   known and fill the rest progressively; revisit the menu-hold design with this goal), progressive drawing where a
+   load is unavoidable, a shared account-picture cache across logon → desktop.
+6. Suites green, docs/validation/fx-animfluid.md before/after, report with the T23 checks.
+
+## Lead decisions on round 3 (2026-11-21 21:41) — round 4
+
+Round 3 committed (0ed6d7e58). Owner rule: nothing half-done; the owner's complaint was exactly the window that
+"non si smaterializza seguendo l'animazione".
+1. Large windows (800x600 and up) close/minimise: implement §13.2 now in this lane — write-combined mapping of the
+   off-screen video memory (PAT/MTRR write-combining as Linux's ioremap_wc / Windows' WC framebuffer mapping; the
+   kernel service under the display-owner model, audited like the other mappings) and the compositor change that keeps
+   the scene behind in VRAM and restores it with the BCI BitBlt; prove every frame on the T23 model and add the frame
+   records the self-test reads.
+2. The 3D path for maximised windows (§13.4): the lead opens it as its own directive after this round merges.
+3. Bilinear maximise: keep it (19 frames is fine).
+4. Control Panel: move the ~300 ms of setup loads after the first frame now (Windows shows the Control Panel window
+   and fills the applets progressively), using the startup-detail record to order them.
+5. Files: judge the 500 ms on warm starts; record cold starts separately and reduce what CiukiOS controls there too.
+6. Account-picture cache not needed: confirmed.
+7. AutoPlay's first prompt at session start (1.36 s on boot 52): bring it under the same 500 ms rule.
+8. Suites green, report with the trial-machine checks.

@@ -177,12 +177,17 @@ static void test_session_launch_feedback(void)
         strcpy(media[3].id,"iso-1234"); strcpy(media[3].label,"CIUKI_STD");
         d.now_ns=c->launched_ns+5000000000ull-1;
         desk_autoplay_update(&d,media); desk_autoplay_service(&d);
-        assert(d.sh.autoplay.waiting==(1u<<3) && d.sh.autoplay.phase==AP_IDLE);
+        /* fx-animfluid round 4: the starting program holds the prompt, not
+         * the worker's probe of the disc, which runs meanwhile. */
+        assert(!d.sh.autoplay.waiting && d.sh.autoplay.phase==AP_PROBING && !d.sh.autoplay.open);
+        autoplay_drain(&d); desk_autoplay_service(&d);
+        assert(d.sh.autoplay.phase==AP_READY && !d.sh.autoplay.open && d.sh.autoplay.content.entries==3);
+        assert(d.sh.autoplay.held && !strcmp(d.sh.autoplay.held,"launching"));
         d.now_ns++;
         /* Actual input ownership still wins even after feedback expires. */
         assert(desk_internal_open(&d,DESK_INTERNAL_RUN)>=0);
         desk_autoplay_service(&d);
-        assert(d.sh.autoplay.waiting==(1u<<3) && !d.sh.autoplay.open);
+        assert(d.sh.autoplay.phase==AP_READY && !d.sh.autoplay.open && !strcmp(d.sh.autoplay.held,"shell-window"));
         key(DU_KEY_ESC);
         autoplay_drain(&d);
         assert(!d.sh.autoplay.waiting && d.sh.autoplay.content.entries==3);
@@ -264,6 +269,59 @@ static void test_second_cd_autoplay(void)
     free(d.sh.icons); free(d.sh.autoplay.workspace);
     assert(!fake_live()); fake_assert_clean();
     puts("PASS fx-acc2-cd: Files focus survives eject/reinsert, native/Win32 focus permits three-entry probes and prompts, selected action runs after focus returns to Files");
+}
+/* fx-animfluid round 4: a disc that is in the drive when the session starts
+ * (the trial machine's drive D at every boot: prompt 1.1-1.8 s after the
+ * desktop). The worker probes it as soon as the desktop knows the volume,
+ * before the first presented frame; the prompt opens in the first turn after
+ * that frame, its first-frame record counts from the frame (the earliest a
+ * user can see it) and not from an unrelated key; "[desktop] autoplay
+ * timing" says where the time went. A later arrival counts from its
+ * observation. */
+static void test_session_start(void)
+{
+    fake_reset(); fake_tree_reset(); memset(volumes,0,sizeof(volumes));
+    desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
+    d.autoplay_fs=&fake_vfs; d.autoplay_preference=preference;
+    assert(!desk_autoplay_prepare(&d) && !d.presents);
+    assert(fake_create("/mnt",FM_DIR)>=0 && fake_create("/mnt/d",FM_DIR)>=0);
+    file("/mnt/d/one.txt","one"); file("/mnt/d/two.txt","two"); file("/mnt/d/three.txt","three");
+    d.now_ns=3000000000ull; d.last_input_ns=2900000000ull;   /* the logon's Enter key */
+    volumes[3]=(struct ciuki_media_volume){.version=1,.size=96,.drive=3,.flags=CIUKI_MEDIA_OPTICAL,.generation=5};
+    strcpy(volumes[3].id,"iso-session-start"); strcpy(volumes[3].label,"GAME");
+    desk_autoplay_update(&d,volumes);
+    assert(d.sh.autoplay.seen_ns[3]==3000000000ull && d.sh.autoplay.waiting==(1u<<3));
+    desk_autoplay_service(&d);
+    /* Before round 4 nothing happened until the first present. */
+    assert(d.sh.autoplay.phase==AP_PROBING && !d.sh.autoplay.waiting && !d.sh.autoplay.open);
+    assert(d.sh.autoplay.submit_ns==3000000000ull && d.sh.autoplay.event_ns==3000000000ull);
+    autoplay_drain(&d); d.now_ns=3400000000ull; desk_autoplay_service(&d);
+    assert(d.sh.autoplay.phase==AP_READY && !d.sh.autoplay.open && d.sh.autoplay.content.entries==3);
+    assert(!strcmp(d.sh.autoplay.held,"first-frame") && !d.sh.autoplay.visible_ns && window()<0);
+    d.now_ns=5000000000ull; d.presents=1;                    /* the desktop's first frame */
+    desk_autoplay_service(&d);
+    assert(d.sh.autoplay.open && d.sh.autoplay.visible_ns==5000000000ull);
+    int prompt=window(); assert(prompt>=0);
+    /* Counted from the frame that made the desktop visible: 0 ms to the window. */
+    assert(d.clients[prompt].launch_input_ns==5000000000ull && d.clients[prompt].launched_ns==5000000000ull);
+    key(DU_KEY_ESC); assert(!d.sh.autoplay.open);
+    /* A disc inserted later: counted from its observation, whatever was typed before. */
+    memset(&volumes[3],0,sizeof(volumes[3])); desk_autoplay_update(&d,volumes); autoplay_drain(&d);
+    d.now_ns=9000000000ull; d.last_input_ns=8000000000ull;
+    volumes[3]=(struct ciuki_media_volume){.version=1,.size=96,.drive=3,.flags=CIUKI_MEDIA_OPTICAL,.generation=6};
+    strcpy(volumes[3].id,"iso-session-start"); strcpy(volumes[3].label,"GAME");
+    desk_autoplay_update(&d,volumes); desk_autoplay_service(&d);
+    assert(d.sh.autoplay.phase==AP_PROBING);
+    d.now_ns=9120000000ull; autoplay_drain(&d);            /* the probe's result arrives 120 ms later */
+    assert(d.sh.autoplay.open);
+    prompt=window(); assert(prompt>=0);
+    assert(d.clients[prompt].launch_input_ns==9000000000ull && d.clients[prompt].launched_ns==9120000000ull);
+    key(DU_KEY_ESC);
+    for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+    desk_autoplay_stop(&d); desk_render_release(&d);
+    free(d.sh.icons); free(d.sh.autoplay.workspace);
+    assert(!fake_live()); fake_assert_clean();
+    puts("PASS fx-animfluid autoplay: probe before the first frame, prompt in the first turn after it (0 ms), later arrival counted from its observation");
 }
 static void test_remembered_fullscreen(void)
 {
@@ -447,7 +505,10 @@ int main(int argc,char **argv)
     desk_autoplay_update(&d,volumes); autoplay_drain(&d);
     /* New media must not steal input from the failed-launch error dialog. */
     assert(d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_MESSAGE && !d.sh.autoplay.open);
-    assert(d.sh.autoplay.waiting==((1u<<4)|(1u<<6)));
+    /* fx-animfluid round 4: the first arrival is probed meanwhile (the worker's
+     * disc reads need no input); its prompt and the second arrival wait. */
+    assert(d.sh.autoplay.waiting==(1u<<6) && d.sh.autoplay.phase==AP_READY && d.sh.autoplay.active.drive==4);
+    assert(d.sh.autoplay.held && !strcmp(d.sh.autoplay.held,"shell-window"));
     key(DU_KEY_ESC); autoplay_drain(&d); assert(d.sh.autoplay.active.drive==4);
     eject(6); key(DU_KEY_ESC); autoplay_drain(&d); assert(!d.sh.autoplay.open); eject(4);
     struct ap_inf inf;
@@ -490,6 +551,7 @@ int main(int argc,char **argv)
     test_probe_budgets();
     test_session_launch_feedback();
     test_second_cd_autoplay();
+    test_session_start();
     test_remembered_fullscreen();
     puts("PASS AutoPlay: mount music/CD/pictures, typed DOS launch, Windows PE and IS5 NE autoruns from the disc root (fx-autorun), refusal/failure wording, missing program, Shift skip, LE/OS2 as DOS, drive verb record, registry across letters, cancellation/eject/replacement/queue, sounds seam, bounded parser");
     return 0;

@@ -152,6 +152,32 @@ static void taxonomy_paint(struct cp_app *a)
         }
     }
 }
+/* fx-animfluid round 4: the Home page's icons. A deferred start draws its
+ * first frame before the icon files are read: the tiles and the tree keep
+ * the same boxes with or without them (fixed gutters), so the icons appear in
+ * place one frame later, as Windows fills the Control Panel's icons after
+ * its window is up. */
+static const uint32_t *taxonomy_icon(const struct cp_app *a,const char *name,unsigned size)
+{ return a->startup_pending&(1u<<CP_START_ICONS) ? NULL : du_icon_argb(du_icon_name(name),size); }
+static int taxonomy_shown(const struct cp_app *a,const struct cp_applet *topic)
+{ return a->search[0] ? taxonomy_matches(topic,a->search) : topic->category==a->category; }
+static void taxonomy_icons(struct cp_app *a)
+{
+    if(a->page!=CP_HOME || !du_get(a->ui,C_APPLETS)) return;
+    for(int k=0;k<CP_CATEGORIES;k++) a->category_items[k].icon16=taxonomy_icon(a,cp_categories[k].icon,16);
+    unsigned count=0;
+    for(unsigned k=0;k<CP_APPLETS;k++) {
+        const struct cp_applet *topic=&cp_applets[k];
+        if(!taxonomy_shown(a,topic)) continue;
+        a->applet_items[count].icon16=taxonomy_icon(a,topic->icon,16);
+        a->applet_items[count++].icon32=taxonomy_icon(a,topic->icon,32);
+    }
+    for(int i=0;i<2;i++) {
+        struct du_widget *task=du_get(a->ui,CP_HOME_TASK0+i);
+        if(task) task->icon=taxonomy_icon(a,"go-next",16);
+    }
+    a->ui->dirty=1;
+}
 static void taxonomy_filter(struct cp_app *a)
 {
     struct du_widget *tree=du_get(a->ui,CP_CATEGORY);
@@ -164,10 +190,10 @@ static void taxonomy_filter(struct cp_app *a)
     unsigned count=0;
     for(unsigned k=0;k<CP_APPLETS;k++) {
         const struct cp_applet *topic=&cp_applets[k];
-        if(a->search[0] ? !taxonomy_matches(topic,a->search) : topic->category!=a->category) continue;
+        if(!taxonomy_shown(a,topic)) continue;
         a->applet_pages[count]=topic->page;
         a->applet_items[count++]=(struct du_item){.text={D_("desktop",topic->label),taxonomy_description(topic->page)},
-            .icon16=du_icon_argb(du_icon_name(topic->icon),16),.icon32=du_icon_argb(du_icon_name(topic->icon),32)};
+            .icon16=taxonomy_icon(a,topic->icon,16),.icon32=taxonomy_icon(a,topic->icon,32)};
     }
     struct du_widget *list=du_get(a->ui,C_APPLETS);
     if(!list) return;
@@ -186,7 +212,7 @@ static void taxonomy_home(struct cp_app *a)
 {
     for(int k=0;k<CP_CATEGORIES;k++)
         a->category_items[k]=(struct du_item){.text={D_("desktop",cp_categories[k].label)},
-            .icon16=du_icon_argb(du_icon_name(cp_categories[k].icon),16),.selected=k==a->category};
+            .icon16=taxonomy_icon(a,cp_categories[k].icon,16),.selected=k==a->category};
     struct du_widget *tree=add(a,DU_TREE,CP_CATEGORY,8,8,182,CP_HEIGHT-36,"");
     tree->items=a->category_items;tree->count=CP_CATEGORIES;tree->active=(unsigned)a->category;
     int pane=du_list_text_width(tree,0)+54;
@@ -203,7 +229,7 @@ static void taxonomy_home(struct cp_app *a)
     for(int i=0;i<2;i++) {
         const char *caption=_(cp_tasks[a->category][i].label);
         struct du_widget *task=add(a,DU_CANVAS,CP_HOME_TASK0+i,x+12,90+i*24,du_text_width(caption)+26,22,caption);
-        task->icon=du_icon_argb(du_icon_name("go-next"),16);task->icon_size=16;
+        task->icon=taxonomy_icon(a,"go-next",16);task->icon_size=16;
         task->pointer_cursor=DESK_CURSOR_HAND;task->help=caption;
         snprintf(task->tip,sizeof(task->tip),"%s",caption);
         task->hidden=!!a->search[0];

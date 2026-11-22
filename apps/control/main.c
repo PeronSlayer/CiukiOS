@@ -106,6 +106,8 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     const char *disp_state, *disp_decode, *disp_wait;
     unsigned disp_done;
     struct cp_job assets; int assets_requested, assets_ready;
+    /* fx-animfluid round 4: the deferred start (startup_poll) */
+    int startup_begun, startup_recorded; uint64_t startup_init_ns, startup_first_ns;
     char wall_cache[CP_WALLPAPERS][CFG_PATH_MAX]; unsigned wall_count;
     char *pci_cache,*usb_cache; int portrait_ready;
     struct cp_job setup_job; struct cp_setup_result setup_next;
@@ -1344,9 +1346,45 @@ static void display_log(struct cp_main *m, const char *wait)
     raw_log(line);
     m->disp_state = state; m->disp_decode = decode; m->disp_wait = wait; m->disp_done = a->decode_done;
 }
+/* fx-animfluid round 4: the loads a Home start left for after its first
+ * frame (cp_attach). They start once that frame has been rendered and its
+ * damage has left for the desktop, one load a turn so that input and the
+ * frame with the icons (the first load) are served between them, and never
+ * under a captured pointer or a dialog. A navigation runs what remains at
+ * once (cp_open). "[control] startup-deferred" closes the start. */
+static int startup_runnable(struct cp_main *m)
+{
+    if (!cp_startup_pending(&m->app) || !m->window.configured || m->ui.capture>=0 || m->ui.dialog.kind) return 0;
+    if (!m->startup_begun && (m->ui.dirty || !m->ui.frame_count || m->window.count)) return 0;
+    return 1;
+}
+static void startup_record(struct cp_main *m)
+{
+    if (!m->app.startup_deferred || m->startup_recorded || cp_startup_pending(&m->app)) return;
+    m->startup_recorded=1;
+    const uint32_t *s=m->app.startup_deferred_us; unsigned total=0;
+    for (unsigned k=0;k<CP_START_STEPS;k++) total+=s[k];
+    struct du_icon_stats icons; du_icon_snapshot(&icons);
+    uint64_t now=du_now();
+    fprintf(stderr,"[control] startup-deferred pid=%u icons_us=%u settings_us=%u inventory_us=%u hardware_us=%u sounds_us=%u mixer_us=%u total_us=%u first_frame_us=%llu done_us=%llu forced=%d icon_reads=%llu icons_decoded=%u\n",
+            (unsigned)getpid(),(unsigned)s[CP_START_ICONS],(unsigned)s[CP_START_SETTINGS],(unsigned)s[CP_START_INVENTORY],
+            (unsigned)s[CP_START_HARDWARE],(unsigned)s[CP_START_SOUNDS],(unsigned)s[CP_START_MIXER],total,
+            (unsigned long long)(m->startup_first_ns>m->startup_init_ns ? (m->startup_first_ns-m->startup_init_ns)/1000u : 0),
+            (unsigned long long)(now>m->startup_init_ns ? (now-m->startup_init_ns)/1000u : 0),
+            m->app.startup_forced,(unsigned long long)icons.read_requests,(unsigned)icons.decoded);
+}
+static void startup_poll(struct cp_main *m)
+{
+    if (startup_runnable(m)) {
+        if (!m->startup_begun) { m->startup_begun=1; m->startup_first_ns=du_now(); }
+        (void)cp_startup_step(&m->app);
+    }
+    startup_record(m);
+}
 static void idle(void *arg)
 {
     struct cp_main *m=arg;
+    startup_poll(m);
     cp_panel_print_poll(m->printing, &m->ui);
     settings_poll(m);
     if (cp_display_status_poll(&m->display_status,du_now())) cp_engine_refresh(&m->app);
@@ -1824,6 +1862,7 @@ static int control_run(struct cp_main *m)
         if (m->window.closing==1 && m->window.count<16) continue;
         uint64_t mono = du_now(), next = control_deadline(m);
         int timeout = cp_display_wait_ms(mono, next);
+        if (startup_runnable(m)) timeout = 0;   /* fx-animfluid round 4: the next deferred load, after pending input */
         if (m->ui.dirty && m->window.configured && !m->window.swap_sent && !m->window.present_pending && m->window.count < 16) continue;
         struct pollfd fds[3] = {
             {.fd = m->window.channel, .events = POLLIN | (m->window.count ? POLLOUT : 0)},
@@ -1944,6 +1983,9 @@ static void registration_load(struct cp_host *h)
     (void)h;
 #else
     struct reg_root *root=reg_open_root("Desktop"); if (!root) return;
+    /* fx-animfluid round 4: both values from the open's snapshot (reg_hold);
+     * each unheld read refreshed the root before the window was created. */
+    if (reg_hold(root)) { reg_close_root(root); return; }
     size_t n=sizeof(h->registered_owner);
     if (reg_get_string(root,WELCOME_REGISTRATION_KEY,WELCOME_OWNER_VALUE,h->registered_owner,&n)) h->registered_owner[0]=0;
     n=sizeof(h->registered_organization);
@@ -1995,6 +2037,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->open_applet=open_applet; h->open_telephony=open_telephony; h->disk_management=disk_management; h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->log_read=log_read;
     h->autoplay_list=autoplay_list; h->autoplay_forget=autoplay_forget;
     h->save_async=1; h->fonts_async=1; h->mixer_async=1; h->job_notify=notify_completion;
+    h->deferred_start=1;   /* fx-animfluid round 4: Home's first frame before any load (startup_poll) */
     h->audio_diagnostics = audio_query; h->capture_caps=capture_caps; h->audio_endpoint=audio_endpoint; h->touchpad_query=touchpad_query; h->audio_line=audio_line; h->multimedia_open=multimedia_open;h->sharing_open=sharing_open;
     h->codec_begin=codec_begin;h->codec_poll=codec_poll_io;
     h->game_begin=game_begin;h->game_poll=game_poll_result;
@@ -2102,12 +2145,20 @@ int main(int argc, char **argv)
      * first frame (the toolkit's "[deskui] startup" and "first-frame" records
      * and the desktop's "[desktop] first-frame name=control" carry the rest). */
     uint64_t init_begin=du_now();
+    m->startup_init_ns=init_begin;
     if (control_init(m,channel,page,game,set_wallpaper)) { free(m); return 1; }
     {
         struct du_icon_stats icons; du_icon_snapshot(&icons);
         fprintf(stderr,"[control] startup pid=%u page=%d init_us=%llu icon_reads=%llu icon_bytes=%llu icons_decoded=%u\n",
                 (unsigned)getpid(),page,(unsigned long long)((du_now()-init_begin)/1000u),
                 (unsigned long long)icons.read_requests,(unsigned long long)(icons.store_bytes+icons.portrait_bytes),(unsigned)icons.decoded);
+        /* fx-animfluid round 3: where cp_attach's time goes (the trial
+         * machine shows about 300 ms between the window and its first
+         * paint for every page, boots 38-40). */
+        const uint32_t *s=m->app.startup_us;
+        fprintf(stderr,"[control] startup-detail pid=%u page=%d settings_us=%u inventory_us=%u hardware_us=%u sounds_us=%u wallpapers_us=%u mixer_us=%u page_us=%u deferred=%d\n",
+                (unsigned)getpid(),page,(unsigned)s[0],(unsigned)s[1],(unsigned)s[2],(unsigned)s[3],(unsigned)s[4],(unsigned)s[5],(unsigned)s[6],
+                m->app.startup_deferred);
     }
     if(install_soundfont)cp_soundfont_install(&m->app,install_soundfont);
     int r = control_run(m);

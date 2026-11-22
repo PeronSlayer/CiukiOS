@@ -93,3 +93,87 @@ Unrelated settings reloads preserve an open menu.
 
 No ABI, public SDK header, syscall/message allocation or vendored code changes
 are required. fx-15 continuation rows are appended as 43–47, after part 1's 42.
+
+## Snapshot currency and the menu hold (fx-animfluid round 3, 2026-11-21)
+
+Decision record for lead decision 5 of `docs/directives/fx-animfluid.md` ("show the menu at once with the
+entries already known and fill the rest progressively; revisit the menu-hold design with this goal").
+
+### What was measured (trial machine, netlogs read in place)
+
+- Every Start, folder, Programs and Documents menu asked the `customize` worker for a whole scan of the
+  snapshot's folders (Start Menu, Programs, Quick Launch, Links, Desktop, the custom toolbar folders, Favorites,
+  the session's Programs, and the recent-documents list). Boot 40: 33 openings, `scan_ms` 857-935 for 95 entries
+  with the folders in the cache, 1410-4446 in three of them; boots 47/48: 2622 for 94 entries.
+- The menu itself was already drawn at once from the snapshot in memory; what waited was the keyboard:
+  fx-menuhold holds every key typed into the menu until the scan requested at its opening lands
+  (`docs/validation/fx-menuhold.md`), so each opening by key had 0.9-2.6 s without a reaction. An answer equal to
+  the snapshot on screen draws nothing since round 2; a changed one repainted the whole screen.
+
+### Sources
+
+- Microsoft Learn, *FindFirstChangeNotificationA function (fileapi.h)*,
+  <https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstchangenotificationa>
+  (fetched 2026-11-21): "Creates a change notification handle and sets up initial change notification filter
+  conditions. A wait on a notification handle succeeds when a change matching the filter conditions occurs in the
+  specified directory or subtree."; `bWatchSubtree`: "the function monitors the directory tree rooted at the
+  specified directory"; "After the wait has been satisfied, the application can respond to this condition and
+  continue monitoring the directory by calling the FindNextChangeNotification function".
+- Microsoft Learn, *SHChangeNotify function (shlobj_core.h)*,
+  <https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shchangenotify> (fetched
+  2026-11-21): "Notifies the system of an event that an application has performed. An application should use this
+  function if it performs an action that may affect the Shell." (Shell32.dll version 4.0 or later; `SHCNE_CREATE`,
+  `SHCNE_DELETE`, `SHCNE_UPDATEDIR`).
+- The Windows 98 Resource Kit text (`build/rskt`) describes the Start Menu folder and its policies (chapters 5-8,
+  20) but not how the shell refreshes the menu; no statement about it is taken from there. That Windows tells its
+  shell of folder changes instead of having it read again is what the two interfaces above exist for; the earlier
+  premise of fx-verifyinput (the menu shows the file system as of its opening) is kept as the requirement.
+- Repository: `CIUKI_DIR_WATCH` (`src/kernel/include/ciuki/abi.h`, fx-idlework2: the native twin of
+  FindFirstChangeNotification / FindNextChangeNotification over the VFS watch service), already used for the
+  desktop's shortcut roots (`apps/desktop/desktop.c` `links_watch_*`).
+
+### Decision
+
+The requirement of fx-menuhold stays: a key typed into a Start or folder menu acts on a menu that shows the
+folders as they are at its opening. What changes is how that is known. The worker arms a directory watch on
+every root of a snapshot immediately before it reads them (after its own writes: the seed and the requested
+edit), so a silent watch set proves that a new scan would return the snapshot already on screen:
+
+| State at the opening | Scan | Keys |
+| --- | --- | --- |
+| Watches valid and silent, no scan asked, running or waiting, scan inputs unchanged (`custom_snapshot_current`) | none | applied at once (no hold) |
+| A watch signalled, or its background scan is due or running | requested at the opening, as before | held until its answer (fx-menuhold, unchanged) |
+| A root cannot be watched (error, more than 8 watch roots, only a volume-wide watch available), a watch failed, or no worker (host) | requested at every opening, as before | held, as before |
+
+- Watch set (`custom_watch_arm`, worker thread): one subtree watch per root (names and last-write); a root inside
+  another root's subtree shares its watch (Programs under Start Menu); a root that does not exist yet is watched
+  through its nearest existing ancestor (names only) and the next scan arms the root itself; the recent-documents
+  list through its folder. At most `CUSTOM_WATCH_MAX` (8) descriptors; the kernel allows 16 watches a process and
+  the shortcut roots use up to 8. Unchanged roots are armed again (FindNextChangeNotification), not reopened. A
+  watch the kernel could only make volume-wide (`CIUKI_DIR_WATCH_WIDE`) is refused: it would signal on every
+  write of the volume and cause a scan every second.
+- Scan inputs compared at the opening: the custom toolbar folders, the session's Programs folder and the
+  recent-documents serial of the last request against the shell's present ones.
+- A change while no menu is open is scanned in the background `CUSTOM_WATCH_COALESCE_NS` (1 s) after its first
+  sign (an installer writes many files), so the next opening is current again; the watches are polled without
+  blocking at most every 250 ms on the shell's turns and at every opening (`poll` with a zero timeout).
+- Filling: the menu is always drawn at once with the entries known (the snapshot in memory; before the session's
+  first scan lands, the built-in entries). When a changed answer arrives the open menus are rebuilt in place and
+  only they and the taskbar are damaged (`desk_shell_custom_updated`), not the whole screen. The answer is still
+  published once, with its icons warmed (deskicons: no icon pops in afterwards); the new `[desktop] start-scan`
+  record carries `walk_ms` and `icons_ms`, the figures needed to decide whether publishing the entries before
+  the icons is worth a second stage.
+- Not changed: the 10 s bound of the hold, the replay order, the `[desktop] menu snapshot` record, the first scan
+  at the session start (requested by `custom_prepare` before the first frame).
+
+### Records and verification
+
+- `[desktop] start-scan gen= ms= walk_ms= icons_ms= entries= same= error= watched= watch= opens_current=`: one per
+  adopted scan. On the trial machine: after the session's first scan, opening the Start menu and Programs
+  repeatedly writes no further record; `watch=1`; the next record (after an installation or a new shortcut) shows
+  the openings in between in `opens_current`.
+- Host: `tests/host/desktop/deskstall2_test.h` case `menu-watch` (production `custom_service`,
+  `custom_watch_arm`, `desk_menu_open`, with a stand-in watch service): roots, covered roots, a missing root's
+  ancestor, re-arming, no scan and no held key while silent, hold and scan after a change, the background scan,
+  changed inputs, a failed watch, an unwatchable root, too many roots; case `menu-rescan`: a changed answer
+  composes less than the screen and the frame equals a full redraw.

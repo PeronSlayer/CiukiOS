@@ -70,6 +70,11 @@
 
 static bool initializing, probing;
 static struct savage2d engine; /* the production instance (defined below) */
+/* fx-animfluid round 4: the off-screen lease and its WC alias (defined below). */
+static int offscreen_claim;
+static uint32_t offscreen_first_row, offscreen_end_row;
+static uint8_t *offscreen_alias;
+static uint32_t offscreen_cpu_pitch;
 extern void savage3d_boot_diagnostic(struct savage2d *, const struct fb_device *) __attribute__((weak));
 extern void savage3d_bind_vfs(struct vfs *) __attribute__((weak));
 extern int savage3d_owner_stop(struct savage2d *) __attribute__((weak));
@@ -1222,6 +1227,18 @@ static uint32_t offscreen_rows(void *ctx, uint32_t *first)
     if (first) *first = s->offscreen_first;
     return s->rows;
 }
+/* fx-animfluid round 4: accel_ops.offscreen_cpu, the WC alias of row
+ * *first (see offscreen_map) while the off-screen rows are this engine's and
+ * proven (offscreen_rows), or NULL. */
+static uint8_t *offscreen_cpu(void *ctx, uint32_t *first, uint32_t *end, uint32_t *pitch)
+{
+    struct savage2d *s = ctx;
+    uint32_t f = 0, e = offscreen_rows(ctx, &f);
+    if (s != &engine || !offscreen_alias || offscreen_claim < 0 || !e || f != offscreen_first_row ||
+        e != offscreen_end_row || !s->fb || s->fb->pitch != offscreen_cpu_pitch || !first || !end || !pitch) return 0;
+    *first = f; *end = e; *pitch = offscreen_cpu_pitch;
+    return offscreen_alias;
+}
 static void set_pause(void *ctx, int (*pause)(void *), void *arg)
 {
     struct savage2d *s = ctx;
@@ -1541,7 +1558,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
         cursor_set,cursor_move,cursor_show,stop_engine,capabilities,cpu_ready,
         write_rect,offscreen_rows,set_pause,.verify_write=verify_write,.cursor_off=cursor_off,
         .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=display_flip,.panic_home=panic_home,
-        .crtc_lines=crtc_lines,.copy_mark=copy_mark};
+        .crtc_lines=crtc_lines,.copy_mark=copy_mark,.offscreen_cpu=offscreen_cpu};
     s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
     s->scanout_row=0;   /* fx-deskaccel round 3: the mode set showed row 0 */
     s->event_pending=s->fault_owed=false;
@@ -1571,13 +1588,63 @@ int savage2d_start(struct savage2d *s, const struct savage_io *io, const struct 
 static volatile uint8_t *registers;
 static int reg_claim = -1, cursor_claim = -1, port_claim = -1;
 static gen_t reg_generation, cursor_generation, port_generation;
-/* f2-92: engine-only rows below the scanout, an exclusive lease that is
- * never CPU-mapped (only BCI writes/copies reach it). */
+/* f2-92: engine-only rows below the scanout, an exclusive lease. Reached by
+ * BCI writes/copies and, since fx-animfluid round 4, by the kernel's own
+ * write-combined alias below (offscreen_cpu), never by a user mapping. */
 static int offscreen_claim = -1;
 static gen_t offscreen_generation;
 static int cob_claim = -1;
 static gen_t cob_generation;
 static uint32_t offscreen_first_row, offscreen_end_row;
+/* fx-animfluid round 4: a kernel-only write-combined alias of the leased
+ * off-screen rows [offscreen_first_row, offscreen_end_row), so the display
+ * service's CIUKI_ACCEL_WRITE into them is a CPU copy after the engine is
+ * idle (xorg-server EXA: exaCopyDirty's fallback exaMemcpyBox into the
+ * linear aperture after ExaDoPrepareAccess -> exaWaitSync; the Savage X
+ * driver sets EXA's memoryBase to its write-combined frame buffer mapping,
+ * savage_exa.c SavageEXAInit, savage_driver.c SavageMapFB) instead of BCI
+ * host data, one uncached MMIO store a pixel (189 ns a pixel on the T23
+ * against about 25 for a WC copy, docs/design/window-animations.md 13.2).
+ * It exists only while the off-screen claim is held and the framebuffer's
+ * MTRR range covers every page of it (mtrr_framebuffer_extend); it is
+ * revoked before the claim is quiesced, released or given to the 3D owner. */
+/* Kernel entry points (core/mtrr.c, core/vmm.c), referenced weakly like the
+ * other optional cross-module hooks (fbdev.c pointer_track_position): a
+ * build without them keeps the engine's host-data path. */
+extern bool mtrr_framebuffer_extend(uint32_t, uint32_t) __attribute__((weak));
+extern void *vmm_alias_write_combined(void *, uint32_t, uint32_t, uint32_t) __attribute__((weak));
+static void *offscreen_window;
+static uint32_t offscreen_capacity;
+static uint8_t *offscreen_alias;
+static uint32_t offscreen_cpu_pitch;
+static void offscreen_unmap(void)
+{
+    if (!offscreen_alias) return;
+    framebuffer_write_drain();
+    vmm_revoke_mmio(offscreen_window, offscreen_capacity);
+    offscreen_alias = 0; offscreen_cpu_pitch = 0;
+}
+static void offscreen_map(const struct fb_device *d)
+{
+    offscreen_unmap();
+    if (offscreen_claim < 0 || offscreen_end_row <= offscreen_first_row || !d || !d->pitch || !d->phys ||
+        !mtrr_framebuffer_extend || !vmm_alias_write_combined) return;
+    uint64_t phys = (uint64_t)d->phys + (uint64_t)offscreen_first_row * d->pitch;
+    uint64_t bytes = (uint64_t)(offscreen_end_row - offscreen_first_row) * d->pitch;
+    uint64_t extent = (uint64_t)offscreen_end_row * d->pitch;
+    if (phys + bytes > UINT32_MAX || extent > UINT32_MAX) return;
+    bool wc = mtrr_framebuffer_extend(d->phys, (uint32_t)extent);
+    uint32_t need = PAGE_ALIGN_UP((uint32_t)bytes + ((uint32_t)phys & (PAGE_SIZE - 1u)));
+    if (wc && offscreen_capacity < need) {
+        offscreen_window = vmm_reserve_mmio(need);   /* bump-allocated VA: reserved again only to grow */
+        offscreen_capacity = offscreen_window ? need : 0;
+    }
+    if (wc && offscreen_window)
+        offscreen_alias = vmm_alias_write_combined(offscreen_window, offscreen_capacity, (uint32_t)phys, (uint32_t)bytes);
+    if (offscreen_alias) offscreen_cpu_pitch = d->pitch;
+    klog("[accel] savage offscreen-cpu first=%u end=%u bytes=%u wc=%d mapped=%d", offscreen_first_row,
+        offscreen_end_row, (uint32_t)bytes, wc ? 1 : 0, offscreen_alias ? 1 : 0);
+}
 static uint32_t cursor_phys;
 static uint8_t *cursor_mapping;
 static void *register_window, *cursor_window;
@@ -1946,7 +2013,9 @@ static bool register_idle(int handle, gen_t generation)
 static bool offscreen_idle(int handle, gen_t generation)
 {
     (void)handle; (void)generation;
-    return lease_quiet();
+    if (!lease_quiet()) return false;
+    offscreen_unmap();   /* fx-animfluid round 4: no alias outlives the claim */
+    return true;
 }
 /* Revocable cache, not permanent 2D storage. The caller owns the presenter
  * and idle drawing domain; existing batch snapshots are rechecked there. */
@@ -1956,6 +2025,7 @@ int savage2d_cache_transfer(void *ctx,bool take)
     if (s==&engine && settle_marked(s)) return -EIO;   /* fx-deskmotion2 */
     if (s!=&engine || !s->active || s->quarantined || !s->cpu_safe || s->event_pending) return -EIO;
     if (take) {
+        offscreen_unmap();   /* fx-animfluid round 4: the rows become the 3D owner's */
         if (offscreen_claim>=0) {
             int e=registry_quiesce(offscreen_claim,offscreen_generation,offscreen_idle);
             if (!e) e=registry_release(offscreen_claim,offscreen_generation);
@@ -1976,6 +2046,7 @@ int savage2d_cache_transfer(void *ctx,bool take)
     offscreen_claim=claim; offscreen_generation=generation;
     s->offscreen_first=offscreen_first_row; s->rows=offscreen_end_row;
     if (savage_ddx_set_rows(s->ddx,s->rows)) return -EIO;
+    offscreen_map(fb);   /* fx-animfluid round 4 */
     /* Contents were overwritten by 3D. First use proves a new cache. */
     s->offscreen_ok=false;
     if (s->write_state>0) s->write_state=0; /* never retry a failed hardware gate */
@@ -2015,7 +2086,8 @@ static void relinquish_access(void)
      * active with this driver (window mapped, nothing handed over while
      * MM48C60 bit 21 is unproven): its final observations and stop reset
      * still read the engine. runtime_stop releases them (stop_releasing). */
-    if (ge_contained(&engine) && !stop_releasing) { engine.rows = engine.height; return; }
+    if (ge_contained(&engine) && !stop_releasing) { offscreen_unmap(); engine.rows = engine.height; return; }
+    offscreen_unmap();   /* fx-animfluid round 4 */
     release_access(&offscreen_claim, offscreen_generation, offscreen_idle);
     release_access(&cob_claim, cob_generation, offscreen_idle);
     engine.rows = engine.height;
@@ -2120,6 +2192,7 @@ static int runtime_stop(void *ctx)
         if (err) { stop_failure("cob-release",err,cob_claim,cob_generation); hw_fault(0); engine.quarantined = true; return err; }
         cob_claim = -1;
     }
+    offscreen_unmap();   /* fx-animfluid round 4 */
     if (offscreen_claim >= 0) {
         err = registry_quiesce(offscreen_claim, offscreen_generation, offscreen_idle);
         if (!err) err = registry_release(offscreen_claim, offscreen_generation);
@@ -2598,6 +2671,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
     engine.ops.stop = runtime_stop;
     if (!err && offscreen_claim >= 0) { engine.offscreen_first = offscreen_first_row; engine.rows = offscreen_end_row; err=savage_ddx_set_rows(engine.ddx,engine.rows); }
     klog("[accel] savage offscreen first=%u end=%u claim=%d", offscreen_first_row, offscreen_end_row, offscreen_claim >= 0);
+    if (!err) offscreen_map(d);   /* fx-animfluid round 4 */
     klog("[accel] savage pci=%04x:%04x mmio=%08x lfb=%08x mode=%u bpp=%u pitch=%u caps=%u init_result=%d",
         gpu->vendor,gpu->device,gpu->bar[0]&~15u,d->phys,d->mode_id,d->bpp,d->pitch,capabilities(&engine),err);
     record();

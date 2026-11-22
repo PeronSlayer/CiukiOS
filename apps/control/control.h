@@ -192,6 +192,11 @@ struct cp_host {
     void (*log)(void *, const char *line);                            /* serial record, optional */
     int (*mixer)(void *, int *volume, int *muted);                    /* read-only master; -1 absent */
     int mixer_async; /* master/line queue completion is delivered to cp_audio_saved */
+    /* fx-animfluid round 4: cp_attach on the Home page builds the first
+     * frame without reading anything (no settings, inventory, hardware
+     * profiles, sound scheme, mixer, icons); main runs cp_startup_step after
+     * that frame has left. Hosts without it (the harnesses) attach complete. */
+    int deferred_start;
     int (*open_applet)(void *, int page); /* separate Display or Power Management window */
     int (*open_telephony)(void *, int modems); /* fx-tapi: Win32 Modems/Dialing Properties (telephon.exe) */
     int (*disk_management)(void *);
@@ -323,6 +328,8 @@ struct cp_host {
     int (*font_remove)(void *, const struct cp_font_entry *);
 };
 enum { CP_WEB_ENABLE=6200, CP_WEB_LIST, CP_WEB_URL, CP_WEB_X, CP_WEB_Y, CP_WEB_WIDTH, CP_WEB_HEIGHT, CP_WEB_REMOVE, CP_WEB_REFRESH, CP_WEB_NEW };
+/* fx-animfluid round 4: the loads of a deferred start, in the order they run. */
+enum { CP_START_ICONS, CP_START_SETTINGS, CP_START_INVENTORY, CP_START_HARDWARE, CP_START_SOUNDS, CP_START_MIXER, CP_START_STEPS };
 struct cp_app {
     struct cp_preferences *preferences; /* private applet edit/Apply baseline */
     struct cp_cert_view certificates;
@@ -490,6 +497,16 @@ struct cp_app {
     char pw_timeout_labels[16][24], pw_text[3][128];
     struct ciuki_settings cfg;
     int cfg_loaded; /* complete snapshot observed or a save submitted */
+    /* fx-animfluid round 3: what cp_attach spent before the first frame, in
+     * microseconds: settings, device inventory, hardware profiles, sound
+     * scheme, wallpaper list, mixer, the page itself ("[control] startup-detail"). */
+    uint32_t startup_us[7];
+    /* fx-animfluid round 4: the loads cp_attach left for after the first
+     * frame (bits CP_START_*), their own times in microseconds and whether a
+     * navigation ran them at once ("[control] startup-deferred"). */
+    unsigned startup_pending;
+    uint32_t startup_deferred_us[CP_START_STEPS];
+    int startup_deferred, startup_forced;
     struct ciuki_settings display_original;
     int icon_appearance;
     struct du_item icon_font_items[DESK_FONTS];
@@ -665,6 +682,12 @@ void cp_joystick_result(struct cp_app *, const struct ciuki_joystick_control *, 
 void cp_menu_poll(struct cp_app *);
 void cp_assets_ready(struct cp_app *);
 int cp_attach(struct cp_app *, struct du_ui *, int page);
+/* fx-animfluid round 4: 1 while loads of a deferred start remain. A step
+ * runs the next one (icons first, then settings, device inventory, hardware
+ * profiles, sound scheme, mixer) and returns 1 while more remain; any
+ * navigation away from Home runs what is left before the page is built. */
+int cp_startup_pending(const struct cp_app *);
+int cp_startup_step(struct cp_app *);
 int cp_wallpaper_set(struct cp_app *, const char *path);
 void cp_detach(struct cp_app *);
 int cp_page_index(const char *name);

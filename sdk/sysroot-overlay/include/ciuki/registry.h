@@ -32,6 +32,16 @@ const char *reg_root_name(const struct reg_root *);
 int reg_read_only(const struct reg_root *);
 int reg_name_equal(const char *, const char *);
 uint64_t reg_generation(struct reg_root *);
+/* A group of reads from one snapshot (fx-animfluid). Every get/enum otherwise
+ * refreshes the root first: recovery checks plus a whole-file read per value.
+ * reg_hold refreshes the root once (not at all on a handle just opened and
+ * not read yet) and, until the matching reg_release, reads answer from that
+ * loaded tree. Holds nest. Mutations and reg_generation still refresh and
+ * check the disk generation. A held handle can be stale against another
+ * writer for the length of the hold, as two unheld reads can be between
+ * each other. reg_hold returns 0, or -1 with errno and no hold taken. */
+int reg_hold(struct reg_root *);
+void reg_release(struct reg_root *);
 int reg_create_key(struct reg_root *, const char *key);
 /* name == NULL recursively deletes a branch; deleting a root is forbidden. */
 int reg_delete(struct reg_root *, const char *key, const char *name);

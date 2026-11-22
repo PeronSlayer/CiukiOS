@@ -182,6 +182,16 @@ struct desk_vram_entry {
  * image is capped (its full-size end is not drawn: desk_sprite_cap). */
 #define DESK_SPRITE_RATE_PS 40000ull
 #define DESK_SPRITE_FRAME_NS (DESK_FRAME_NS*15u/16u)
+/* fx-animfluid round 3: an image drawn larger than its snapshot is bilinear
+ * (compositor.c sprite_paint_bilinear): about 40 ns more a pixel than nearest
+ * sampling on the T23 (two blends a pixel, three loads, plus the vertical
+ * pass), measured like the plain rate once drawn (its own smoothed value). */
+#define DESK_SPRITE_FILTER_RATE_PS 72000ull
+/* fx-animfluid round 4: in a ring hold (compositor.c present_ring), a pixel the image
+ * uncovers costs the CPU its RAM copy from the staged scene (8 bytes at 1.67 ns on the
+ * T23) plus a share of the engine copy's request; the engine copies it from the
+ * off-screen rows (about 10 ns a pixel) while the CPU draws the image. */
+#define DESK_RING_PS 16000ull
 /* The opacity of the image along the motion (1/4096 of its time): a close or
  * minimise is opaque until DESK_SPRITE_FADE_OUT, then fades to nothing at its
  * end; an open or restore from the taskbar is fully opaque from
@@ -878,7 +888,11 @@ struct desktop {
                  /* fx-animfluid round 2: the planned duration, the largest image drawn in
                   * one frame (pixels), the scale cap (permille of the full-size end, 1000:
                   * none) and the refreshes the image waited for its staging. */
-                 uint64_t duration_ns, sprite_px_max; unsigned cap_permille, held_frames; } stats;
+                 uint64_t duration_ns, sprite_px_max; unsigned cap_permille, held_frames;
+                 /* fx-animfluid round 4: a ring hold (desk_hold_ring): the largest part
+                  * of the box one frame showed by engine copies from the off-screen
+                  * rows, those rows (0: no ring hold). */
+                 uint64_t ring_px_max; unsigned ring_rows; } stats;
         /* fx-deskopen (docs/design/window-animations.md section 9): the
          * hold. While it is active the screen keeps, inside box, the pixels
          * it showed when the hold began (under) with the bands over them;
@@ -900,6 +914,14 @@ struct desktop {
              * animation waits for the staging, compositor.c sprite_gate);
              * committed when the animation ends, not as soon as staged. */
             int sprite;
+            /* fx-animfluid round 4 (lead decision of 2026-11-21 21:41): a close or
+             * minimise whose box is above the image's frame budget. Its staged scene
+             * also goes to off-screen video memory as it is staged (hold_upload, a
+             * write-combined CPU copy in the kernel: CIUKI_ACCEL_CAP_OFFSCREEN_WC)
+             * and what the image uncovers reaches the screen as engine copies from
+             * there (present_ring), so a frame's CPU work is the image plus a RAM
+             * copy of the uncovered pixels, not their row present. */
+            int ring;
             void *revealed;         /* fx-animfluid: pixman region of box the screen shows as `next` */
             int rows_commit;        /* fx-animfluid: an image motion's hold: no off-screen rows, the commit as row presents */
             int committed;          /* on the screen this frame; released after its present */
@@ -1703,6 +1725,11 @@ void desk_sprite_damage(struct desktop *);
 int desk_sprite_active(const struct desktop *);
 int desk_sprite_cover(const struct desktop *, struct desk_box *);
 int desk_hold_begin_sprite(struct desktop *, struct desk_box box);
+/* fx-animfluid round 4: the running close or minimise is a ring hold; and the largest image
+ * (pixels) whose first moving frame fits DESK_SPRITE_FRAME_NS beside the box's other pixels
+ * shown by engine copies (0: not a ring hold, or none fits). client.c animation_cap. */
+int desk_hold_ring(const struct desktop *);
+uint64_t desk_ring_first_px(const struct desktop *);
 int desk_hold_begin_rows(struct desktop *, struct desk_box box, uint64_t commit_px);
 void desk_hold_plain(struct desktop *);
 /* fx-animfluid round 2: the reveal of the desktop's frame after LOGON's screen (compositor.c). */
@@ -1712,6 +1739,8 @@ int desk_reveal_line(struct desktop *, char *line, size_t size);
 void desk_animation_hold_back(struct desktop *);
 int desk_animation_place_next(const struct desktop *, struct desk_box *box, int *alpha);
 uint64_t desk_sprite_budget_px(const struct desktop *);
+/* fx-animfluid round 3: the same for a filtered (upscaled) image. */
+uint64_t desk_sprite_budget_filtered_px(const struct desktop *);
 /* fx-deskmotion2 (kept for the oracles): copy the rows an animation still
  * holds from `shown` into `frame`. fx-deskopen: the hold is part of the
  * scene (desk_composite composes it), so nothing is held apart; returns 0. */
