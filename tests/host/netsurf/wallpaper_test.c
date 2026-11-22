@@ -17,6 +17,42 @@ int ciuki_download_write(struct ciuki_download_store *s,const void *b,size_t n) 
 int ciuki_download_complete(struct ciuki_download_store *s) { (void)s;abort(); }
 void ciuki_download_discard(struct ciuki_download_store *s) { (void)s;abort(); }
 void ciuki_download_task_abandon(struct ciuki_download_task *t) { (void)t;abort(); }
+/* fx-suitereds: since fx-nsresponsive the picture menu is the page context
+ * menu (context_actions.inc, items from the production context_menu.c). Its
+ * hit queries answer an image with no editor state, history or page source;
+ * the library, profile and URL functions linked by the chrome are never
+ * reached by this flow and refuse loudly. */
+browser_editor_flags browser_window_get_editor_flags(struct browser_window *bw) { assert(bw);return BW_EDITOR_NONE; }
+bool browser_window_back_available(struct browser_window *bw) { assert(bw);return false; }
+bool browser_window_forward_available(struct browser_window *bw) { assert(bw);return false; }
+struct hlcache_handle *browser_window_get_content(struct browser_window *bw) { assert(bw);return NULL; }
+void browser_window_mouse_click(struct browser_window *bw,browser_mouse_state m,int x,int y) { (void)bw;(void)m;(void)x;(void)y;abort(); }
+void ciuki_chrome_ui_library_fill(struct du_ui *u,struct ciuki_library *l,uint64_t now,int tz,unsigned select)
+{ (void)u;(void)l;(void)now;(void)tz;(void)select;abort(); }
+const char *ciuki_chrome_ui_library_query(const struct du_ui *u) { (void)u;abort(); }
+void ciuki_download_log_add(struct ciuki_download_log *l,const char *n,const char *p,uint64_t b,uint64_t w,int st)
+{ (void)l;(void)n;(void)p;(void)b;(void)w;(void)st;abort(); }
+int ciuki_download_log_read(struct ciuki_download_log *l,FILE *in) { (void)l;(void)in;abort(); }
+int ciuki_download_log_write(const struct ciuki_download_log *l,FILE *out) { (void)l;(void)out;abort(); }
+int ciuki_library_add(struct ciuki_library *l,const char *u,const char *t,uint64_t w,uint64_t b,int st)
+{ (void)l;(void)u;(void)t;(void)w;(void)b;(void)st;abort(); }
+int ciuki_library_add_live(struct ciuki_library *l,const char *n,uint64_t b,uint64_t t,int st,int slot)
+{ (void)l;(void)n;(void)b;(void)t;(void)st;(void)slot;abort(); }
+int ciuki_library_add_node(struct ciuki_library *l,const char *u,const char *t,int node,int parent,unsigned depth,int folder)
+{ (void)l;(void)u;(void)t;(void)node;(void)parent;(void)depth;(void)folder;abort(); }
+void ciuki_library_reset(struct ciuki_library *l,enum ciuki_library_page page,const char *q) { (void)l;(void)page;(void)q;abort(); }
+const char *ciuki_profile_history_at(unsigned i,uint64_t *visited) { (void)i;(void)visited;abort(); }
+unsigned ciuki_profile_history_count(void) { abort(); }
+int ciuki_profile_history_reload(void) { abort(); }
+const char *ciuki_profile_path(const char *name) { (void)name;abort(); }
+int ciuki_profile_replace(const char *name,int (*save)(const char *,void *),void *ctx) { (void)name;(void)save;(void)ctx;abort(); }
+int ciuki_profile_transaction_begin(struct internet_profile_lock *l) { (void)l;abort(); }
+nserror hotlist_nodes(void *ctx,hotlist_node_cb cb) { (void)ctx;(void)cb;abort(); }
+const char *nsurl_access(const nsurl *url) { (void)url;abort(); }
+nserror nsurl_create(const char *const text,nsurl **url) { (void)text;(void)url;abort(); }
+nsurl *nsurl_ref(nsurl *url) { (void)url;abort(); }
+void nsurl_unref(nsurl *url) { (void)url;abort(); }
+const struct url_data *urldb_get_url_data(struct nsurl *url) { (void)url;abort(); }
 
 static unsigned image, document, clones, releases, launches;
 static struct hlcache_handle *pic=(struct hlcache_handle *)&image;
@@ -43,8 +79,13 @@ struct du_widget *du_get(struct du_ui *u,int id) { assert(u==&ui && id==STATUS);
 void du_set_text(struct du_widget *w,const char *text) { snprintf(w->text,sizeof(w->text),"%s",text); }
 void du_popup(struct du_ui *u,const struct du_menu_item *items,unsigned n,int x,int y,int owner)
 {
-    assert(u==&ui && n==1 && items[0].id==PICTURE_WALLPAPER && strstr(items[0].label,"Wallpaper"));
-    assert(x==100 && y==120 && owner==-1);u->popup=items;
+    /* The image group of the page context menu (context_menu.c) ends with an
+     * enabled Set as Wallpaper for a complete picture. */
+    unsigned found=0;
+    for(unsigned i=0;i<n;i++) if(items[i].id==CTX_IMAGE_WALLPAPER) {
+        assert(!found && strstr(items[i].label,"Wallpaper") && !(items[i].flags&DU_ITEM_DISABLED));found=1;
+    }
+    assert(u==&ui && found && x==100 && y==120 && owner==-1);u->popup=items;
 }
 uint32_t du3_request(struct du3_connection *c,unsigned opcode,uint32_t window,uint32_t generation,const void *p,unsigned n,int fd)
 {
@@ -56,7 +97,7 @@ uint32_t du3_request(struct du3_connection *c,unsigned opcode,uint32_t window,ui
 }
 void du_menu_close(struct du_ui *u) { u->popup=NULL; }
 struct du_rect du_menu_box(const struct du_ui *u,const struct du_menu_item *items,unsigned n,int x,int y)
-{ (void)u;(void)items;assert(n==1);return (struct du_rect){x,y,200,28}; }
+{ (void)u;assert(items && n>=1 && n<=CIUKI_CONTEXT_ITEMS_MAX);return (struct du_rect){x,y,200,28}; }
 struct du_rect du_intersection(struct du_rect a,struct du_rect b)
 { assert(a.x>=b.x && a.y>=b.y && a.x+a.w<=b.w && a.y+a.h<=b.h);return a; }
 void ciuki_browser_damage(struct ciuki_browser_surface *s,nsfb_bbox_t b)

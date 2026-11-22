@@ -70,6 +70,19 @@ BOOL W32API IntersectRect(RECT *r, const RECT *a, const RECT *b) {
                 a->right < b->right ? a->right : b->right, a->bottom < b->bottom ? a->bottom : b->bottom};
     return !IsRectEmpty(r);
 }
+/* fx-gamemenus (display.c u32_display_cache, gdi_dirty): the same rules as
+ * the production sdk/win32/user32/runtime.c EqualRect and UnionRect. */
+BOOL W32API EqualRect(const RECT *a, const RECT *b) {
+    return a && b && a->left == b->left && a->right == b->right && a->top == b->top && a->bottom == b->bottom;
+}
+BOOL W32API UnionRect(RECT *r, const RECT *a, const RECT *b) {
+    if (!r || !a || !b) return 0;
+    if (IsRectEmpty(a)) { *r = *b; return !IsRectEmpty(r); }
+    if (IsRectEmpty(b)) { *r = *a; return 1; }
+    *r = (RECT){a->left < b->left ? a->left : b->left, a->top < b->top ? a->top : b->top,
+                a->right > b->right ? a->right : b->right, a->bottom > b->bottom ? a->bottom : b->bottom};
+    return 1;
+}
 HWND W32API GetForegroundWindow(void) { return foreground; }
 BOOL W32API SetForegroundWindow(HWND h) { if (!IsWindow(h)) return 0; foreground = h; return 1; }
 static HWND window(unsigned slot, DWORD style, int w, int h) {

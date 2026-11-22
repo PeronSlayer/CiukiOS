@@ -28,9 +28,13 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fixd: visually reviewed combined G11/G19/G23/G30 integration frames (2026-10-24).
 # fx-deskdebt: folder-tasks and wizard-program re-pinned after fx-icons (4358d62b5) gave Clock, Registry Editor and
 # System Information their Haiku icons (reviewed as a zoomed old/new comparison 2026-10-27; no other pixel changed).
+# fx-suitereds: folder-tasks and wizard-program re-pinned after fx-iconaudit (bddcc5085, first changing commit found by
+# bisection) gave Registry Editor and System Information their Tango icons (tango-registry-editor,
+# tango-system-information; docs/validation/fx-iconaudit.md rows 141/145). Zoomed old/new comparison 2026-11-21: only
+# those two 16 px icons changed (diff boxes 16x33 px at the icon column), no other pixel.
 RENDERS = {
     "folder-empty": "c031cef9e1f45e434e3ca6addcc03fb1e4d75bf5f8c602795e39d32793a5e3b7",
-    "folder-tasks": "ad5ef220a97b459bca5e5d8e502e513829e501893c37db9055824ebe6ff90e83",
+    "folder-tasks": "9b8715dd58a5510a1041b01605337a6da975f91673566f00d8093ba07fd4aa74",
     "maint-finish": "9f66c0d90b5735082b0cb946aa3b50c879450bd497e38dec1767290b2b4ab7bc",
     "maint-slot": "763a3111e12b071a046057a868838e6adaac58f227ebaabbba76580eb7c47966",
     "maint-welcome": "b297aa940dbddda220ee23e49866478c08946f6a741352af25742655233f59e9",
@@ -39,7 +43,7 @@ RENDERS = {
     "props-task": "20b3a86de1d2166f56ef1e2fe794774b612ab8e0f762f8fbc5e85c74e597c879",
     "wizard-finish": "373e0da66c10c02f24abd210062cc1376d50071adad9063ba5a759bf66c3622e",
     "wizard-name": "d14c0861befe5793c5e4b62e301e5fb7b8ed52b0dee89630854189628756cb73",
-    "wizard-program": "64dd7a17990570dfa604046f40cef69b964127e8cc265c35f9191902dc2449fd",
+    "wizard-program": "a172e296c6c3e18c0660872be189fceb5add4edf5fb84dc80a09f5c0ab6ac590",
     "wizard-welcome": "aba2b02842ae479e2d1d8f044395a7c69ef0a39cca6d0c1401324ddbf02ebc8e",
     "wizard-when-daily": "48f5783d8d30fbb763fc74a6e678fe8d0a06d37c8ebd8441b8b3734b22adc6d6",
     "wizard-when-weekly": "3347092bb35a91b185a9916b5497c48b21f60f5794b238fbd10dbe1e4b35583c"

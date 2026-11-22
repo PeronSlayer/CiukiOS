@@ -336,7 +336,9 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | DLL | Eager missing | Delayed missing | Unresolved forwarders | Bound to W21 stubs |
 | --- | ---: | ---: | ---: | ---: |
 | actxprxy.dll | 0 | 0 | 0 | 0 |
+| advcrypt.dll | 0 | 0 | 0 | 0 |
 | advpack.dll | 0 | 0 | 0 | 0 |
+| bcrypt.dll | 0 | 0 | 0 | 0 |
 | cabinet.dll | 0 | 0 | 0 | 0 |
 | combase.dll | 0 | 0 | 0 | 10 |
 | comctl32.dll | 0 | 0 | 0 | 20 |
@@ -358,15 +360,13 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | riched20.dll | 0 | 0 | 0 | 0 |
 | riched32.dll | 0 | 0 | 0 | 0 |
 | rpcrt4.dll | 0 | 0 | 0 | 24 |
+| rsaenh.dll | 0 | 0 | 0 | 0 |
+| serialui.dll | 0 | 0 | 0 | 0 |
 | setupapi.dll | 0 | 0 | 0 | 13 |
 | shcore.dll | 0 | 0 | 0 | 0 |
 | shell32.dll | 0 | 0 | 0 | 20 |
 | shlwapi.dll | 0 | 0 | 2 | 3 |
 | wininet.dll | 0 | 0 | 0 | 18 |
-| advcrypt.dll | 0 | 0 | 0 | 0 |
-| bcrypt.dll | 0 | 0 | 0 | 0 |
-| rsaenh.dll | 0 | 0 | 0 | 0 |
-| serialui.dll | 0 | 0 | 0 | 0 |
 
 | Audit | Action | Entries |
 | --- | --- | ---: |

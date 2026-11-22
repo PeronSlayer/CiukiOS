@@ -208,8 +208,11 @@ static void bin_view_tests(void)
     assert(du_get(&ui, K_CUT)->disabled && du_get(&ui, K_COPY)->disabled && du_get(&ui, K_PASTE)->disabled && du_get(&ui, K_DELETE)->disabled);
     dump("bin-details");
     /* Items are read-only: no cut, copy, rename, new folder, no drag out. */
-    unsigned ops = (unsigned)fake_operations;
+    /* fx-suitereds: the count starts after the selection click. click() advances the fake clock by 600 ms,
+     * and since filesperf2 (17e452291) that lets the scan worker revalidate the folder on screen (stat of the
+     * system labels and view settings); the commands below never advance the clock. */
     select_row(d);
+    unsigned ops = (unsigned)fake_operations;
     activate(K_CUT); activate(K_COPY); activate(K_RENAME); activate(K_NEW_FOLDER); activate(K_PASTE);
     assert(!app.model.clipboard_count && app.rename_index < 0 && (unsigned)fake_operations == ops && !du_get(&ui, K_DELETE)->disabled);
     /* Sorting by the bin's own headers: Original Location is key 4, Date Deleted key 5. */

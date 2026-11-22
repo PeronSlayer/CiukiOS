@@ -136,6 +136,11 @@ static bool title_same(const struct dosvm_ledger *a,const struct dosvm_ledger *b
  * Use the existing VFS/mount rather than a second FAT reader. */
 static struct { char path[101]; uint32_t size; bool dir; } title_tree[128];
 static uint8_t title_buffer[4096];
+/* The search state lives beside the tree it fills (one title run at a time):
+ * struct vfs_find carries a namespace-sized view_parent path, so on the stack
+ * it put this frame over the kernel's 2048-byte limit. */
+static struct vfs_find title_find;
+static struct fat_entry title_entry;
 static __attribute__((noinline)) int title_tree_hash(struct dosvm *v,const char *target,char hex[65],unsigned *files,uint64_t until)
 {
     if (!v->file_volume) return -EIO;
@@ -145,19 +150,20 @@ static __attribute__((noinline)) int title_tree_hash(struct dosvm *v,const char 
     for (unsigned i=0;i<count;i++) if (title_tree[i].dir) {
         char path[128];
         ksnprintf(path,sizeof(path),"C:\\%s%s%s\\*",target,title_tree[i].path[0] ? "\\" : "",title_tree[i].path);
-        struct vfs_find find={0}; struct fat_entry entry;
-        int e=vfs_find_first(table,path,0x37,&find,&entry);
+        struct vfs_find *find=&title_find; struct fat_entry *entry=&title_entry;
+        memset(find,0,sizeof(*find));
+        int e=vfs_find_first(table,path,0x37,find,entry);
         while (!e) {
             if (deadline_passed(until)) return -V86_ETIMEDOUT;
-            if (strncmp(entry.name,".",sizeof(entry.name)) && strncmp(entry.name,"..",sizeof(entry.name)) && !(entry.attr&FAT_ATTR_VOLUME)) {
+            if (strncmp(entry->name,".",sizeof(entry->name)) && strncmp(entry->name,"..",sizeof(entry->name)) && !(entry->attr&FAT_ATTR_VOLUME)) {
                 if (count==ARRAY_SIZE(title_tree)) return -EINVAL;
-                unsigned n=strlen(entry.name);
+                unsigned n=strlen(entry->name);
                 if (!n || n>12 || strlen(title_tree[i].path)+n+1>100) return -EINVAL;
-                ksnprintf(title_tree[count].path,sizeof(title_tree[count].path),"%s%s%s",title_tree[i].path,title_tree[i].path[0] ? "/" : "",entry.name);
-                title_tree[count].dir=(entry.attr&FAT_ATTR_DIR)!=0;
-                title_tree[count++].size=entry.size;
+                ksnprintf(title_tree[count].path,sizeof(title_tree[count].path),"%s%s%s",title_tree[i].path,title_tree[i].path[0] ? "/" : "",entry->name);
+                title_tree[count].dir=(entry->attr&FAT_ATTR_DIR)!=0;
+                title_tree[count++].size=entry->size;
             }
-            e=vfs_find_next(table,&find,&entry);
+            e=vfs_find_next(table,find,entry);
         }
         if (e!=-FS_ENOENT) return e;
     }

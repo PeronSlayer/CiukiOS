@@ -33,9 +33,13 @@ THEMES = ("Platinum", "Ciuki Blue")
 # fx-13: cursor set scaled to the classic 13x19 arrow.
 # G4: the shell menus underline their access keys (SM-9).
 # fixd: visually reviewed combined G11/G19/G23/G30 integration frames (2026-10-24).
+# fx-suitereds (2026-11-22): both re-pinned after fx-iconaudit (bddcc5085, the single changing commit found by
+# bisection from the 3eb7f1340 pin) gave Task Manager and Ciuki Demo their Tango composites (tango-task-manager,
+# tango-input-demo; docs/validation/fx-iconaudit.md rows 104/106): old/new differ only in those title-bar and
+# taskbar icons.
 GOLDENS = {
-    "Ciuki Blue": "393f4b1e82ef72ba4510185fb81d67c2689d35ba75de52f1513ee25cb1ee1152",
-    "Platinum": "d2ea1069ef57f27e045c976d25a167f51e9d2ae5d0d199bb15fee559c0c50a68"
+    "Ciuki Blue": "4505a6914581fe5e6c16c8965c8671744fbf5fe824a01d43ccb6a6ca3dae05eb",
+    "Platinum": "b522f01d908ec2cf29fa4fc1adf29dce4f577f80709932d73ec577cb1d5e3b1e"
 }
 SOURCES = ["apps/desktop/" + n + ".c" for n in
            ("client", "protocol", "input", "compositor", "theme", "shell", "autoplay", "autoplay_content", "settings", "power_policy",

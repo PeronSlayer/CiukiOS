@@ -1681,6 +1681,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_POWER, "The brightness could not be changed. | Impossibile modificare la luminosità."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "The plugged-in values apply now: the computer runs on AC power. | Sono in uso i valori per l'alimentazione da rete: il computer è collegato alla rete elettrica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "This computer can stand by. | Il computer supporta lo standby."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "This setting applies to every user of this computer. | Questa impostazione vale per tutti gli utenti di questo computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Total battery power remaining: %d%% (%d hr %02d min)%s | Carica residua totale della batteria: %d%% (%d h %02d min)%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Total battery power remaining: %d%%%s | Carica residua totale della batteria: %d%%%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Total battery power remaining: Unknown | Carica residua totale della batteria: sconosciuta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1696,6 +1697,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_POWER, "When I press the power button on my computer: | Quando si preme il pulsante di alimentazione del computer:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "When the alarm goes off, the computer will: | Allo scattare dell'allarme, il computer:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Yes | Sì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "You must be an administrator to change hibernation. | Per modificare la sospensione su disco è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "You must be an administrator to change the power buttons. | Per modificare i pulsanti di alimentazione è necessario essere amministratori."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PRINTERS_PAGE, "Manage printers, print jobs and the default printer. | Gestisci stampanti, processi di stampa e stampante predefinita."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_PRINTERS_PAGE, "Open Printers | Apri Stampanti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1954,6 +1956,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_UNINSTALL, " (protected) |  (protetto)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, " Dependent components will also be removed:  |  Verranno rimossi anche i componenti dipendenti: "}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, " Required components will also be selected:  |  Verranno selezionati anche i componenti necessari: "}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_UNINSTALL, "%llu bytes | %llu byte"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "%s\n\n%u of %u files installed; %llu KB.\n\n%s | %s\n\nFile installati: %u di %u; %llu KB.\n\n%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "A program is being removed. The list refreshes when it is done. | Rimozione di un programma in corso. L'elenco verrà aggiornato al termine."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Add/Remove Programs | Installazione applicazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2009,6 +2012,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_UNINSTALL, "Startup Disk | Disco di ripristino"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Startup disk could not be created. Check the disk and retry. | Impossibile creare il disco di ripristino. Controllare il disco e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Startup disk created and verified. | Disco di ripristino creato e verificato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_UNINSTALL, "The installed Windows programs could not be read. Select Refresh to try again. | Impossibile leggere i programmi Windows installati. Scegliere Aggiorna per riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "This CD belongs to another build. Insert the matching CiukiOS Setup CD, then choose Retry. | Il CD appartiene a un'altra build. Inserire il CD di installazione di CiukiOS corrispondente, quindi scegliere Riprova."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Updating components... | Aggiornamento dei componenti in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Use Setup CD Rescue for account repair and hardware reports. | Usare il ripristino del CD di installazione per riparare gli account e per i rapporti hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
