@@ -432,7 +432,7 @@ static int language_shown(const struct desktop *d)
 static int tray_width_at(const struct desktop *d, uint64_t second)
 {
     unsigned icons = 3 + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) +
-        ((d->sh.media.removable_mask & ~7u) != 0) +
+        (desk_media_tray_mask(&d->sh.media) != 0) +
         (desk_shell_power_shown(d) != 0) +
         (d->sh.resources.visible != 0) + d->acc.shown_visible;
     for (unsigned i=0;i<SH_PROGRAM_TRAY;i++) icons+=!!d->sh.program_tray[i].window;
@@ -457,7 +457,7 @@ struct desk_box desk_shell_clock_box(const struct desktop *d)
 }
 struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_icon icon)
 {
-    int has_media = (d->sh.media.removable_mask & ~7u) != 0;
+    int has_media = desk_media_tray_mask(&d->sh.media) != 0;
     int has_power = desk_shell_power_shown(d) != 0;
     int has_resources = d->sh.resources.visible != 0;
     if (icon < SH_TRAY_VOLUME || icon > SH_TRAY_ACCESS ||

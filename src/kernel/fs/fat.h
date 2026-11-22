@@ -329,6 +329,12 @@ int fat_prepare(struct fat_volume *, struct block_cache *, struct blkdev *, uint
 /* Removable read-only publication: bounded headers only, no read-ahead or
  * ownership scan. The explicit write upgrade validates ownership first. */
 int fat_prepare_removable(struct fat_volume *, struct block_cache *, struct blkdev *, uint64_t start, uint64_t sectors);
+/* fx-usbstick round 3: the same, and boot (512 bytes, when the BPB was read)
+ * receives sector 0 as read for the mount: the medium's identity
+ * (storage.h struct storage_identity) is taken from it without a second
+ * read during the USB bind. */
+int fat_prepare_removable_boot(struct fat_volume *, struct block_cache *, struct blkdev *, uint64_t start, uint64_t sectors,
+                               uint8_t *boot);
 /* f1-09/f1-74: upgrade a RO mount; deferred removable ownership is proved
  * first. Caller refreshes its view and serializes against VFS. Repairs
  * scanned log tails, lost allocation and

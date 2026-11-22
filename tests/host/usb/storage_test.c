@@ -78,6 +78,8 @@ static struct model {
     unsigned read_commands;
     unsigned read_fault_kind, read_fault_commands, read_limit, read_csw_stalls;
     unsigned sector_size, initial_ua;
+    unsigned ua_asc; /* fx-usbstick round 3: the UNIT ATTENTION's ASC (0: 28h) */
+    unsigned no_medium_at; /* round 3: the medium leaves at this TEST UNIT READY (ready_commands) */
     bool never_ready, frozen_clock;
     unsigned not_ready_ascq, ready_commands, flush_delay, first_read_delay;
     uint64_t ready_at;
@@ -320,7 +322,8 @@ static void start_command(void)
         m.response[1]=6;m.response[3]=m.wp || m.mode10_wp ? 0x80:0;break;
     case 0x00:
         assert(!m.total);m.ready_commands++;
-        if(m.ua || m.initial_ua) {m.ua=false;if(m.initial_ua)m.initial_ua--;failed(6,0x28);}
+        if(m.no_medium_at && m.ready_commands>=m.no_medium_at) m.no_medium=true;
+        if(m.ua || m.initial_ua) {m.ua=false;if(m.initial_ua)m.initial_ua--;failed(6,m.ua_asc ? m.ua_asc : 0x28);}
         else if(m.no_medium) failed(2,0x3a);
         else if(m.never_ready || m.now<m.ready_at) {failed(2,4);m.sense[13]=(uint8_t)m.not_ready_ascq;}
         break;
@@ -583,22 +586,29 @@ static void errors(const char *path)
             assert(!block()->read(block(),0,1,b));usb_storage_service(&m.h);assert(storage_get()->vfs.volumes[4]);cleanup();continue;
         }
         if(mode==9) {
-            /* fx-usbstick round 2: UNIT ATTENTION on a removable medium
-             * (RMB=1) fails the command and marks a change (Linux
-             * scsi_io_completion_action); later READ/WRITE are refused
-             * without a command until the worker's check revalidated the
-             * medium and handed it to storage_removable_media_changed. */
-            uint32_t generation=block()->media_generation;hook_arm();
-            assert(block()->read(block(),0,1,b)==-FS_EIO && !block()->quarantined && device()->storage.media_changed);
-            unsigned stopped=m.commands;assert(block()->write(block(),1,1,b)<0 && block()->read(block(),0,1,b)<0 && m.commands==stopped);
-            assert(strstr(records,"[usb-storage] media_change addr=1 cmd=00 sense=06/28/00 source=command"));
-            usb_storage_service(&m.h);
-            assert(!device()->storage.media_changed && block()->media_generation!=generation && !block()->quarantined);
-            /* The old volumes are retired first (capacity 0), then the
-             * revalidated medium is mounted. */
-            assert(stub_media_changed_calls==2 && !stub_media_changed_log[0] && stub_media_changed_log[1]==block()->capacity);
-            assert(block()->capacity && hook_calls==2);
-            assert(usb_letter()>=4 && !block()->read(block(),0,1,b) && !memcmp(b,m.image,512));
+            /* fx-usbstick round 3: UNIT ATTENTION on a removable medium
+             * (RMB=1): Windows classpnp answers STATUS_VERIFY_REQUIRED and
+             * FastFAT verifies the volume (FatPerformVerify ->
+             * FatVerifyVolume) and re-posts the request. The READ waits
+             * for the verify (inline: no worker), which revalidates the
+             * device, re-reads the partition table and the volume's
+             * identity, keeps the volume (same media generation, no
+             * storage_removable_media_changed) and issues the READ again. */
+            uint32_t generation=block()->media_generation;int letter=usb_letter();
+            uint32_t mounted=storage_get()->vfs.generation[letter];hook_arm();
+            assert(!block()->read(block(),0,1,b) && !memcmp(b,m.image,512) && !block()->quarantined);
+            assert(!device()->storage.media_changed && !device()->storage.media_attention && device()->storage.media_verifies==1);
+            assert(block()->media_generation==generation && storage_get()->vfs.generation[letter]==mounted && usb_letter()==letter);
+            assert(!stub_media_changed_calls && !hook_calls);
+            assert(strstr(records,"[usb-storage] media_change addr=1 cmd=00 sense=06/28/00 source=command") && strstr(records,"verify=1"));
+            assert(strstr(records,"result=0 reason=same") && strstr(records,"media_verified addr=1 result=0 state=same"));
+            assert(strstr(records,"verify_retry addr=1 op=read lba=0 sectors=1 attempt=1"));
+            /* A WRITE under a UNIT ATTENTION (29h, power on or bus reset)
+             * is issued once the medium is verified, nothing earlier. */
+            memcpy(b,m.image+512,512);unsigned writes=m.writes;m.ua=true;m.ua_asc=0x29;
+            assert(!block()->write(block(),1,1,b) && m.writes==writes+1 && !memcmp(m.image+512,b,512));
+            assert(device()->storage.media_verifies==2 && block()->media_generation==generation && strstr(records,"sense=06/29/00"));
+            usb_storage_service(&m.h);assert(!stub_media_changed_calls && usb_letter()==letter);
             cleanup();continue;
         }
         assert(block()->read(block(),0,1,b)<0 && block()->quarantined);
@@ -973,10 +983,15 @@ static void fat32_budget(const char *path)
      * KiB per copy) is counted at activation. The 32 GiB FAT (4 MiB) is
      * writable at once and counted in the background by the storage writer;
      * meanwhile FSInfo keeps 0xFFFFFFFF and allocation scans from the hint.
-     * Publication itself still reads nine single sectors. */
+     * Publication itself still reads single sectors: nine, and since
+     * fx-usbstick round 3 one more for the medium's identity, the root
+     * directory's first sector with its label (as FastFAT FatMountVolume's
+     * FatLocateVolumeLabel; the boot sector is the mount's own read), which
+     * a UNIT ATTENTION's verify compares. */
     struct storage_volume *sv=&storage_get()->volumes[4];
     assert(bind_ms<1000 && s->published && !block()->quarantined && sv->fat.scan_deferred && !sv->fat.scan_complete);
-    assert(s->bind_read_max==1 && s->bind_read_requests<=9 && s->bind_read_sectors<=9);
+    assert(s->bind_read_max==1 && s->bind_read_requests<=10 && s->bind_read_sectors<=10);
+    assert(sv->identity.kind==STORAGE_IDENTITY_FAT && sv->identity.label_state==STORAGE_LABEL_ABSENT);
     assert(!sv->fat.readonly && m.writes && strstr(records,"[storage] removable drive=E mode=rw"));
     if(gib==4) assert(!sv->fat.free_unknown && sv->fat.free_clusters==sv->fat.clusters-2);
     else assert(sv->fat.free_unknown && sv->fat.census && strstr(records,"mode=rw dirty=0 reason=writable free=counting"));

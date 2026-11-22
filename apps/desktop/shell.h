@@ -483,6 +483,23 @@ int desk_internal_click(struct desktop *, int index, int32_t x, int32_t y);
 void desk_shell_scale_motion(struct desktop *, int32_t *dx, int32_t *dy);
 void desk_shell_tick(struct desktop *);
 void desk_shell_media_update(struct desktop *, const struct ciuki_media_state *);
+/* fx-usbstick round 3: the letters the removable-media tray (Safely Remove
+ * Hardware) lists, D: and later: every mounted USB medium or disc
+ * (removable_mask), and every USB card reader without a card, which the
+ * kernel reports as CIUKI_MEDIA_USB without the medium bit and with the
+ * reader's generation (abi.h /dev/media). Windows lists the USB Mass
+ * Storage device itself, with or without media; MEDIA_SAFE_REMOVE of that
+ * generation ejects the reader. */
+static inline uint32_t desk_media_tray_mask(const struct ciuki_media_state *m)
+{
+    uint32_t mask=m->removable_mask & ~7u;
+    for (unsigned i=3;i<26;i++)
+        if (!(m->removable_mask & (1u<<i)) && m->type[i]==CIUKI_MEDIA_USB && m->generation[i]) mask|=1u<<i;
+    return mask;
+}
+/* An empty card reader's tray entry (no medium bit). */
+static inline int desk_media_empty_reader(const struct ciuki_media_state *m, unsigned drive)
+{ return drive>=3 && drive<26 && !(m->removable_mask & (1u<<drive)) && m->type[drive]==CIUKI_MEDIA_USB && m->generation[drive]; }
 void desk_shell_network_update(struct desktop *, const struct ciuki_net_state *);
 void desk_shell_clock_damage(struct desktop *, uint64_t previous_second);
 struct desk_box desk_shell_tray_box(const struct desktop *);

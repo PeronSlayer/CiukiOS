@@ -459,3 +459,150 @@ test-stub link clash fixed and re-run afterwards. Test fixes of round 2:
 `service_test.c` (new worker name), `files_test.c` (weak stub of
 `storage_removable_empty_locked` for the harnesses that include media_dev.c
 without mount.c). No QEMU or hardware evidence.
+
+## 10. Round 3 (lead decisions of 2026-11-22 09:39)
+
+### 10.1 The same medium after a UNIT ATTENTION is verified (decision 1)
+
+Sources, read (copies under `build/codex/r2src/`, SHA-256 in
+`build/codex/usbstick-r2-D2-notes.md`; class.c fetched 2026-11-22, SHA-256
+`434e2d22...bfef86`): Windows-driver-samples
+`storage/class/classpnp/src/class.c` `ClassInterpretSenseInfo` (for
+`SCSI_SENSE_UNIT_ATTENTION` on `FILE_REMOVABLE_MEDIA` whose VPB is mounted:
+`SET_FLAG(Fdo->Flags, DO_VERIFY_VOLUME)`, `STATUS_VERIFY_REQUIRED`, no
+retry, whatever the ASC); `filesys/fastfat/verfysup.c` `FatPerformVerify`
+(after the verify "the originating Irp is sent off to an Ex Worker
+Thread"); `fsctrl.c` `FatVerifyVolume` (`IOCTL_DISK_CHECK_VERIFY` on
+removable media, `IOCTL_DISK_GET_DRIVE_GEOMETRY` sector size, boot sector
+serial and `RtlEqualMemory` of the unpacked BPB, then the label: FAT12/16
+root region, FAT32 root chain through `FatVerifyLookupFatEntry`;
+otherwise `STATUS_WRONG_VOLUME`) and `FatMountVolume`
+(`FatLocateVolumeLabel` reads the label at mount); Microsoft exFAT
+specification sections 3.1 and 7.3; Linux v6.12 `fs/ntfs3` (`NTFS_BOOT`,
+`MFT_REC_VOL`, `ATTR_LABEL`).
+
+Implementation (usb-contract.md "Round 3"): `media_attention`,
+`media_verify` (keep-mode `revalidate`, capacity and block size compared),
+`storage_removable_verify` (partition table and every published volume's
+`struct storage_identity` re-read through a fence-passing probe), the
+waiting request re-issued (`media_verify_wait`, up to 3 times); another
+medium, a removal or a failed verify take the round-2 change path. The
+identity reuses the boot sector the mount read (`fat_prepare_removable_boot`
+or add_removable's classification read) and bounds the label search to 128
+single-sector reads of the root directory.
+
+Evidence (host):
+
+- `storage_linux_test.c` `same_medium`: 28h under a READ without a worker
+  (command order TUR/REQUEST SENSE, TUR, READ CAPACITY(10), block 0, MODE
+  SENSE, SYNCHRONIZE CACHE, the verify's READs, TUR, READ); 29h under a VFS
+  WRITE (the data reads back); the worker's 1 s poll verifies; with a worker
+  task the request waits and is re-issued; media generation, mount
+  generation and an open handle kept, `storage_removable_media_changed`
+  never called; a label set by `fat_set_label` accepted; another label
+  (reason=label) or serial (reason=boot) retired and remounted on the same
+  letter; a medium gone during the verify retired to the empty letter.
+- `storage_test.c` mode 9 (UNIT ATTENTION on RMB=1 media) now expects the
+  verify, and a WRITE under 29h issued once afterwards; the card-reader
+  tests expect a swap to another capacity to fail the verify
+  (reason=capacity) and a refused retirement after a serial change.
+- `usb_e2e_test.c` `verify_rofs` through the real mount.c, exFAT port and
+  NTFS: exFAT 29h verified and kept with its mount and open handle; another
+  exFAT label retired and remounted; an NTFS medium of the same size
+  (mkntfs) remounted as NTFS; NTFS 28h verified by `$VOLUME_NAME` and kept.
+- Bind budget: the F1-74 FAT32 publication reads 10 single sectors (9 in
+  round 2; the extra one is the root directory's first sector, the label);
+  the "every command takes 700 ms" bind (`bind_freeze_test` kind 5) stays
+  under the 20 s deadline. A first version that re-read the boot sector
+  took 21.1 s there and was replaced by the boot-sector reuse.
+
+Deviations: FastFAT purges the volume's cache and re-verifies open files
+(`FatVerifyFcb`); here the cache (this medium's blocks, generation
+unchanged) and the handles are kept. A label beyond the root directory's
+first 64 KiB is not compared (recorded unreadable on both sides).
+
+### 10.2 An empty card reader in Safely Remove Hardware (decision 2)
+
+Windows lists the device in Safely Remove Hardware: a USB card reader
+appears there as "USB Mass Storage Device" whether or not a card is in it
+(Sony support article 00027355, "It is normal for a USB device to show in
+the Safely Remove Hardware utility as a USB Mass Storage Device"; Microsoft
+KB 555665 names the same entry when it cannot be stopped). The kernel
+already reports an empty reader at its letter as `CIUKI_MEDIA_USB` without
+the `removable_mask` bit and with the reader's generation, and
+`MEDIA_SAFE_REMOVE` of that generation ejects it (round 2).
+
+- Desktop (`apps/desktop/shell.h` `desk_media_tray_mask`,
+  `desk_media_empty_reader`): the removable-media tray icon, its popup rows,
+  hit-testing, tooltip and the media notification's click use the tray
+  mask (mounted media plus empty readers); an empty reader's row reads
+  "Safely remove USB Mass Storage Device - F:" (Italian "Rimozione sicura di
+  Periferica di archiviazione di massa USB - F:") and requests the removal
+  of the reader's generation; a card inserted replaces it by the medium's
+  row; once safely removed the reader leaves the tray.
+- Evidence: `tests/host/desktop/test_network.py` (removable tray:
+  `media_tray_test.c` empty-reader scenario), `test_media_notification.py`
+  goldens unchanged, `python3 scripts/l10n.py check --domain desktop`.
+
+### 10.3 FORMAT on 4 KiB-block disks (decision 3)
+
+Details and sources in `docs/design/removable-format.md` ("fx-usbstick
+round 3"): dosfstools 4.2 `mkfs.fat.c` (BPB sector = the device's logical
+sector, every count in that sector), fatgen103 (signature stays at 510),
+Microsoft KB 192322/140365 (FAT32 cluster by volume bytes). The FORMAT ABI
+is unchanged. FORMAT supports FAT12/16/32 only (the ABI's families); no
+exFAT formatter exists in the tree (decision listed in the report).
+
+Evidence: `bash scripts/test/host_fs_tests.sh --format` exit 0:
+`test_format.c` `sector4k` (blank 512 MiB disk to FAT32 with 4 KiB
+clusters, FSInfo 1, backup 6, 32 reserved sectors; superfloppy to FAT12
+quick with 32 KiB clusters and FAT16 full scan; MBR partition at block 256
+to FAT16 with BPB_HiddSec 256 and the table unchanged; every FORMAT write a
+whole 4 KiB block; remount), then `fsck.fat -n` clean on all three
+(130784, 16363 and 16363 clusters) and mtools reads the files written
+through the VFS. The 512-byte FORMAT cases are unchanged (100,337 checks).
+
+### 10.4 Decisions 4 and 5
+
+Decision 4 (quick-removal policy) needs no change. Decision 5 (Files and
+file-dialog entry limits, NTFS index roots in extension records) is left to
+its own lanes; nothing changed here.
+
+### 10.5 Trial-machine checks added by round 3 (lead)
+
+12. With a stick mounted and a file open in an application, cause a bus
+    reset or UNIT ATTENTION without changing the medium (for example resume
+    from standby, or a USB hub power glitch): the log shows
+    `media_change ... verify=1`, `media_verified ... state=same`, the
+    letter, its open file and the AutoPlay state stay (no new AutoPlay).
+    Swapping a card in a reader still remounts (`state=changed`).
+13. A card reader without a card: the tray's removable-media icon appears
+    and lists "Safely remove USB Mass Storage Device - X:"; choosing it
+    ejects the reader ("It is safe to unplug the USB device").
+14. If a 4 KiB-sector USB disk is available: Format it FAT32 (Quick) from
+    Computer or FORMAT X: /Q /FS:FAT32 YES; it mounts, copies both ways,
+    and another machine's chkdsk/fsck.fat reports it clean with 4096-byte
+    sectors.
+
+### 10.6 Round-3 suites (host only; commands and exit codes in the round-3 report)
+
+`tests/host/usb/storage_run.sh` (78 PASS, including `same_medium` and the
+end-to-end `verify_rofs`), `run.sh` (162 PASS), `ehci_run.sh` (17 PASS),
+`tests/host/fs/removable_run.sh`, `sector4k_run.sh` (154 checks),
+`tests/host/fs/exfat/run.sh`, the storage and files blocks of
+`scripts/test/host_kernel_tests.sh` (namespace 2533, storage 5896, log
+recovery 12303 and power-cut 5,599,963 checks, 0 failures; files 32829
+checks), `tests/host/irq_work_replay.py`, the desktop removable tray,
+media notification goldens, AutoPlay, shell launcher, window model and
+Files disk UI tests, and `scripts/l10n.py check` pass.
+`scripts/test/host_fs_tests.sh` passes 85 of 89 groups (all groups touched
+here, including `format` with the 4 KiB cases): the three libdisk groups
+fail as on the base, and `cache-adaptive` missed its 1 ms CPU-time bound
+on a host at load 11 and passed alone afterwards (longest step 8 us).
+Test fixes: `storage_test.c` F1-74 budget 9 -> 10 single-sector reads
+(the label read), `usb_test.c` stub of `storage_removable_verify`.
+Pre-existing, unrelated: `tests.host.desktop.test_memory_footprint`
+`test_no_allocation_after_first_frame` does not compile
+(`shell_launch_test.c` includes `hang_close_test.h` unconditionally while
+`areatest_shots_test.h`, which defines `shots_ask`, is excluded under
+`DESK_FOOTPRINT_TEST`). No QEMU or hardware evidence.

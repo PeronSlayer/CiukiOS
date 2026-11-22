@@ -1333,3 +1333,61 @@ blocked task from another thread instead of relying on the task itself.
 
 Host evidence: `tests/host/usb/workers_test.c` (real `usb_core.c` worker
 loop, phase, watch and report functions).
+
+### Round 3 (2026-11-22): the same medium after a UNIT ATTENTION is verified
+
+Lead decision 1 of round 3: a UNIT ATTENTION on a medium that is still the
+same must not retire the volume (round 2 did, as Linux reports a media
+change); Windows verifies the volume and keeps it mounted. Sources:
+Windows-driver-samples `storage/class/classpnp/src/class.c`
+`ClassInterpretSenseInfo` (every UNIT ATTENTION on `FILE_REMOVABLE_MEDIA`
+with a mounted VPB sets `DO_VERIFY_VOLUME` and returns
+`STATUS_VERIFY_REQUIRED`; 28h, 29h and the others alike) and
+`filesys/fastfat` `verfysup.c` `FatPerformVerify` (verifies, then re-posts
+the originating request to a worker) and `fsctrl.c` `FatVerifyVolume`
+(medium present, same sector size, boot sector serial and unpacked BPB,
+root-directory label; otherwise `STATUS_WRONG_VOLUME` and a new mount).
+
+- `command_policy` (usb_storage.c) marks a UNIT ATTENTION other than MEDIUM
+  NOT PRESENT on a present medium `media_attention`; I/O stays fenced
+  (`media_changed`) as in round 2.
+- `media_verify`: `revalidate(d, keep)` (Linux `sd_revalidate_disk`
+  sequence without clearing the published capacity first), the capacity
+  and logical block size compared, then `storage_removable_verify`
+  (mount.c) reads the partition table and every published volume's
+  identity through a probe that passes the fence (`block_io_once`,
+  `verify`). The identity (`struct storage_identity`, storage.h) is taken
+  at mount: FAT boot fields and serial (FAT32 11-51 and 67, FAT12/16 11-35
+  and 39) and the root directory's volume-ID entry; exFAT boot fields
+  (specification 3.1.5-3.1.12, 3.1.14-3.1.16) and Volume Label entry;
+  NTFS boot fields, 64-bit serial and `$Volume`'s `$VOLUME_NAME`. A FAT
+  label set by this system since the mount (`fat_set_label`) is accepted,
+  as FastFAT keeps `Vpb->VolumeLabel` current.
+- Same medium: `media_changed` cleared without a new media generation, so
+  the cache, queued requests and open handles carry on; the request that met
+  the UNIT ATTENTION waits for the verify (`media_verify_wait`, on the
+  worker or inline without one) and is issued again
+  (`USB_STORAGE_VERIFY_RETRIES` 3). Another medium, a removal or a failed
+  verify: the round-2 change path (retire with I/O fenced, revalidate,
+  mount on the same letter).
+- Bind cost: the identity uses the boot sector the mount already read
+  (`fat_prepare_removable_boot`, or add_removable's classification read for
+  exFAT, NTFS and superfloppies); the label search reads single sectors of
+  the root directory until the label or its end, at most
+  `IDENTITY_DIR_SECTORS` (128, 64 KiB; past it the label is recorded
+  unreadable on both sides). A FAT32 stick's publication reads 10 single
+  sectors (was 9).
+- Records: `[usb-storage] media_change ... verify=1`, `media_verify addr=
+  source= generation= sectors= block=`, `[usb-storage] verify volumes=
+  generation= result= reason=same|no_volume|table|no_identity|partition|
+  label|boot|error`, `media_verified addr= result= state=same|changed
+  reason= verifies= failures=`, `verify_retry addr= op= lba= sectors=
+  attempt=`.
+- Deviations: FastFAT purges its cache after flushing and re-verifies open
+  files (`FatVerifyFcb`); here the cache, which holds this medium's blocks
+  under the unchanged generation, and the handles are kept.
+
+Host evidence: `tests/host/usb/storage_linux_test.c` `same_medium`,
+`storage_test.c` mode 9, `usb_e2e_test.c` `verify_rofs` (exFAT and NTFS
+through the real mount.c). Details: `docs/validation/fx-usbstick.md`
+section 10.

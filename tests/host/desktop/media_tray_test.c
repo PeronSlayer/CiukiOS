@@ -7,13 +7,14 @@
 #include <string.h>
 static struct desktop d;
 static unsigned rows, icon_calls, events[SOUND_EVENTS];
+static char last_row[128];
 static void sound(struct desktop *desk,unsigned e) { (void)desk;assert(e<SOUND_EVENTS);events[e]++; }
 void __real_du_text(struct du_canvas *,int,int,const char *,uint32_t);
 void __wrap_du_text(struct du_canvas *c,int x,int y,const char *s,uint32_t col)
 {if(!strncmp(s,"Safely remove ",14))rows++;__real_du_text(c,x,y,s,col);}
 void __real_du_text_fit(struct du_canvas *,int,int,int,const char *,uint32_t);
 void __wrap_du_text_fit(struct du_canvas *c,int x,int y,int w,const char *s,uint32_t col)
-{if(!strncmp(s,"Safely remove ",14))rows++;__real_du_text_fit(c,x,y,w,s,col);}
+{if(!strncmp(s,"Safely remove ",14)){rows++;snprintf(last_row,sizeof(last_row),"%s",s);}__real_du_text_fit(c,x,y,w,s,col);}
 static const uint32_t *store(const char *name,unsigned size)
 {if(!strcmp(name,"drive-removable-media")){assert(size==16 || size==22 || size==32 || size==48);if(size==16)icon_calls++;}return du_icon_argb(name,size);}
 static void click(int x,int y)
@@ -52,6 +53,31 @@ int main(void)
     desk_shell_media_update(&d,&s);assert(d.sh.media_open);
     /* The eject action uses the same top-anchored popup header. */
     click(mi.x+mi.w-248+10,DESK_TOPBAR+SH_TRAY_GAP+28+8);assert(!d.sh.media_open && d.sh.want_remove==3 && d.sh.remove_generation==88);
+    /* fx-usbstick round 3: a USB card reader without a card (type USB
+     * without the medium bit, the reader's generation) keeps the tray icon
+     * and is listed as the device, as Windows lists "USB Mass Storage
+     * Device"; its entry asks MEDIA_SAFE_REMOVE of the reader's generation. */
+    struct ciuki_media_state e={.version=CIUKI_MEDIA_VERSION,.size=sizeof(e)};
+    e.type[5]=CIUKI_MEDIA_USB;e.generation[5]=200;
+    e.type[6]=CIUKI_MEDIA_SAFE_REMOVED;e.generation[6]=201; /* not listed */
+    unsigned connects=events[SOUND_DEVICE_CONNECT],disconnects=events[SOUND_DEVICE_DISCONNECT];
+    desk_shell_media_update(&d,&e);
+    assert(desk_media_tray_mask(&e)==1u<<5 && desk_media_empty_reader(&e,5) && !desk_media_empty_reader(&e,6));
+    assert(events[SOUND_DEVICE_DISCONNECT]==disconnects+1 && events[SOUND_DEVICE_CONNECT]==connects); /* the disc left */
+    mi=desk_shell_tray_icon_box(&d,SH_TRAY_MEDIA);assert(mi.w);
+    d.sh.want_remove=-1;click(mi.x+8,mi.y+8);assert(d.sh.media_open);
+    rows=0;desk_shell_overlay(&d,(struct desk_box){0,0,640,480});
+    assert(rows==1 && !strcmp(last_row,"Safely remove USB Mass Storage Device - F:"));
+    click(mi.x+mi.w-248+10,DESK_TOPBAR+SH_TRAY_GAP+28+8);assert(!d.sh.media_open && d.sh.want_remove==5 && d.sh.remove_generation==200);
+    /* A card inserted: the medium (its label) replaces the device entry. */
+    e.removable_mask=1u<<5;e.generation[5]=202;desk_shell_media_update(&d,&e);
+    assert(events[SOUND_DEVICE_CONNECT]==connects+1);
+    click(mi.x+8,mi.y+8);rows=0;desk_shell_overlay(&d,(struct desk_box){0,0,640,480});
+    assert(rows==1 && !strcmp(last_row,"Safely remove F:"));assert(desk_shell_key(&d,DU_KEY_ESC,1));
+    /* The card out again, then the reader safely removed: no tray entry. */
+    e.removable_mask=0;e.generation[5]=203;desk_shell_media_update(&d,&e);assert(desk_shell_tray_icon_box(&d,SH_TRAY_MEDIA).w);
+    e.type[5]=CIUKI_MEDIA_SAFE_REMOVED;desk_shell_media_update(&d,&e);
+    assert(!desk_media_tray_mask(&e) && !desk_shell_tray_icon_box(&d,SH_TRAY_MEDIA).w && !d.sh.media_open);
     free(d.pixels);d.pixels=NULL;desk_render_release(&d);assert(!fake_live());
-    puts("PASS removable tray: runtime Tango lookup, letters/generations, removal request, disappearance, Escape, long-list scroll, polling and damage");return 0;
+    puts("PASS removable tray: runtime Tango lookup, letters/generations, removal request, disappearance, Escape, long-list scroll, polling and damage; empty card reader listed as USB Mass Storage Device with its generation (fx-usbstick round 3)");return 0;
 }

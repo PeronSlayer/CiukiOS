@@ -76,7 +76,7 @@ build_test storage_linux_test "-DUNUSUAL_DEVS_ENTRIES=$entries"
 # mkfs.exfat -s 4096), checked afterwards by fsck.exfat -n. Images are made
 # by the real tools under build/host/usb-e2e/ and removed after a pass.
 e2e="$root/build/host/usb-e2e"
-for tool in mkfs.fat mcopy mkfs.exfat fsck.exfat sfdisk; do
+for tool in mkfs.fat mcopy mkfs.exfat fsck.exfat sfdisk mkntfs; do
     command -v "$tool" >/dev/null || { echo "usb e2e: $tool missing" >&2; exit 1; }
 done
 rm -rf "$e2e"; mkdir -p "$e2e"
@@ -84,6 +84,8 @@ printf 'hello from the card\n' >"$e2e/hello.txt"
 truncate -s 32M "$e2e/card16.img"; mkfs.fat -F 16 -n CARD16 "$e2e/card16.img" >/dev/null
 mcopy -i "$e2e/card16.img" "$e2e/hello.txt" ::HELLO.TXT
 truncate -s 64M "$e2e/cardex.img"; mkfs.exfat -q -L CARDEX "$e2e/cardex.img" >/dev/null
+# fx-usbstick round 3: an NTFS medium the size of the exFAT card.
+truncate -s 64M "$e2e/ntfs.img"; mkntfs -q -F -Q -L NTFSK "$e2e/ntfs.img" >/dev/null
 truncate -s 64M "$e2e/exfat4k.part"; mkfs.exfat -q -s 4096 -L EX4K "$e2e/exfat4k.part" >/dev/null
 truncate -s $((20000 * 4096)) "$e2e/disk4k.img"
 sfdisk --sector-size 4096 -q "$e2e/disk4k.img" >/dev/null <<'T'

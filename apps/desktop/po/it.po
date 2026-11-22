@@ -3335,6 +3335,10 @@ msgid "Removed without safe removal"
 msgstr "Rimosso senza rimozione sicura"
 
 #: apps/desktop/shell.c
+msgid "USB Mass Storage Device"
+msgstr "Periferica di archiviazione di massa USB"
+
+#: apps/desktop/shell.c
 msgid "Eject disc"
 msgstr "Espelli disco"
 

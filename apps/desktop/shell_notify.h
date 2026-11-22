@@ -634,7 +634,7 @@ static void shell_notify_perform(struct desktop *d, const struct nc_note *n, uns
         if (program_index(d,"control")>=0) launch_named(d,"control","--panel=network");
         else { d->sh.network_open=1; damage(d,outer(network_popup(d))); }
     } else if (kind==SH_NOTIFY_VOLUME) { d->sh.volume_open=1; damage(d,outer(volume_popup(d))); }
-    else if (kind==SH_NOTIFY_MEDIA && (d->sh.media.removable_mask & ~7u)) { d->sh.media_open=1; damage(d,outer(media_popup(d))); }
+    else if (kind==SH_NOTIFY_MEDIA && desk_media_tray_mask(&d->sh.media)) { d->sh.media_open=1; damage(d,outer(media_popup(d))); }
     else if (kind==SH_NOTIFY_LOWRES) {
         snprintf(d->sh.notification.title,sizeof(d->sh.notification.title),"%s",n->s.summary);
         snprintf(d->sh.notification.text,sizeof(d->sh.notification.text),"%s",n->s.body);

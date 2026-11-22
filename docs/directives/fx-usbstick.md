@@ -45,3 +45,15 @@ Round 1 committed on wt/usbstick (a0a4af520).
 6. The hot-plug root cause stays open until the next trial; keep the records you added and make sure fx-hangdiag2's
    soft-lockup report would name a USB worker stuck in a wait.
 7. Suites green, report with the trial checks.
+
+## Lead decisions on round 2 (2026-11-22 09:39) — round 3 (last)
+
+Round 2 committed (014d55b9f) and merged in wt/beta-img53L.
+1. Same medium after a UNIT ATTENTION: do what Windows does — verify the volume (serial/label/size, as FastFAT's
+   verify) and keep it mounted with its handles; remount only if the medium really changed.
+2. An empty card reader appears in Safely Remove Hardware (the device, not a volume), as on Windows.
+3. FORMAT on 4 KiB-block disks: port the formatting with the disk's own sector size (the Linux mkfs.fat/mkfs.exfat
+   logic the tree already uses for FAT/exFAT), host tests.
+4. Removal policy as you implemented it (FastFAT's quick-removal behaviour on hot-plug media): accepted.
+5. The Files 4,096 / file dialog 512 entry limits and the NTFS secondary-MFT index root writes get their own lanes.
+6. Suites green, report with the trial checks.
