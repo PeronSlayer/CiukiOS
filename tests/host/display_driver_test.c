@@ -86,10 +86,21 @@ static int fake_write(void *ctx,const struct fb_rect *r,const struct fb_rect *c,
 static int fake_stop(void *ctx) { (void)ctx; CHECK(locks==1); stops++; hides++; return stop_fail ? -EIO : 0; }
 static uint32_t fake_rows(void *ctx,uint32_t *first) { (void)ctx; *first=32; return quarantined ? 0 : 48; }
 static void fake_pause(void *ctx,int (*pause)(void *),void *arg) { (void)ctx; pause_fn=pause; pause_ctx=arg; }
+/* fx-animfluid round 4: the driver's write-combined alias of off-screen rows
+ * [32, 48) at the screen's pitch (owner.c offscreen_cpu), when wc_alias. */
+static bool wc_alias;
+static uint8_t offmem[16*128];
+static unsigned wc_calls;
+static uint8_t *fake_offscreen_cpu(void *ctx,uint32_t *first,uint32_t *end,uint32_t *pitch)
+{
+    (void)ctx; CHECK(locks==1); wc_calls++;
+    if (!wc_alias || quarantined) return NULL;
+    *first=32; *end=48; *pitch=128; return offmem;
+}
 static const struct accel_ops fake_ops={
     .sync=fake_sync,.copy_rect=fake_copy,.fill_rect=fake_fill,.pattern_rect=fake_pattern,
     .stop=fake_stop,.capabilities=fake_caps,.cpu_ready=fake_ready,.write_rect=fake_write,
-    .offscreen=fake_rows,.set_pause=fake_pause
+    .offscreen=fake_rows,.set_pause=fake_pause,.offscreen_cpu=fake_offscreen_cpu
 };
 static const struct accel_ops *fake_guard(void) { return unsafe ? &fake_ops : NULL; }
 static int pixel_probe(void *ctx)
@@ -307,6 +318,51 @@ static void native_comparison(void)
     setup(); activate(); refuse=-EOPNOTSUPP;
     CHECK(fbdev_accel_validate(g_ticks+100,NULL,NULL,&tested)==-EOPNOTSUPP && !tested && !software_count[0]);
 }
+/* fx-animfluid round 4: CIUKI_ACCEL_WRITE into off-screen rows through the
+ * driver's write-combined alias (EXA's CPU upload after exaWaitSync): no
+ * engine submission, the engine settled first, the WC buffers drained, the
+ * QUERY bit; without the alias (or rows outside it) the engine path. */
+static void offscreen_cpu_writes(void)
+{
+    setup(); activate(); wc_alias=false; memset(offmem,0,sizeof(offmem));
+    struct ciuki_accel_request q={.size=sizeof(q),.generation=42,.operation=CIUKI_ACCEL_QUERY};
+    int caps=fbdev_accel_request(&q);
+    CHECK(caps>0 && (caps&1) && !(caps&(int)CIUKI_ACCEL_CAP_OFFSCREEN_WC));
+    wc_alias=true; wc_calls=0;
+    caps=fbdev_accel_request(&q);
+    CHECK(caps>0 && (caps&(int)CIUKI_ACCEL_CAP_OFFSCREEN_WC) && !locks && wc_calls==1);
+    uint32_t rows[4*3];
+    for (unsigned i=0;i<12;i++) rows[i]=0x00102030u+i;
+    struct fb_rect dst={5,34,4,3}, clip={6,34,3,2};
+    unsigned before_sub=submissions, before_drains=drains, before_syncs=syncs;
+    CHECK(!fbdev_accel_write_epoch(42,&dst,&clip,rows,16,video_cache_epoch));
+    CHECK(submissions==before_sub && drains>before_drains && syncs==before_syncs && !locks && !accel_inflight);
+    for (unsigned y=0;y<3;y++) for (unsigned x=0;x<4;x++) {
+        uint32_t got; memcpy(&got,offmem+(2+y)*128+(5+x)*4,4);
+        bool inside=x>=1 && y<2;
+        CHECK(got==(inside ? 0x00102030u+y*4+x : 0u));
+    }
+    for (unsigned i=0;i<sizeof(offmem);i++) if (i<2*128 || i>=4*128) CHECK(!offmem[i]);
+    /* A marked copy outstanding: the engine is settled before the CPU writes. */
+    mark_seq=mark_done+1;
+    struct fb_rect one={0,40,1,1};
+    CHECK(!fbdev_accel_write_epoch(42,&one,&one,rows,4,video_cache_epoch) && syncs==before_syncs+1 && mark_done==mark_seq);
+    /* A stale cache epoch is refused before any write. */
+    memset(offmem,0,sizeof(offmem));
+    CHECK(fbdev_accel_write_epoch(42,&one,&one,rows,4,video_cache_epoch+1)==-EAGAIN && !offmem[8*128]);
+    /* The engine not idle: the alias is not touched; the engine path answers. */
+    unsafe=true; before_sub=submissions;
+    CHECK(fbdev_accel_write_epoch(42,&one,&one,rows,4,video_cache_epoch)!=0 || submissions>before_sub);
+    CHECK(!offmem[8*128]);
+    unsafe=false;
+    /* Rows outside the off-screen lease: refused as before. */
+    struct fb_rect past={0,47,1,2};
+    CHECK(fbdev_accel_write_epoch(42,&past,&past,rows,4,video_cache_epoch)==-EINVAL);
+    /* Without the alias: the engine's write. */
+    wc_alias=false; before_sub=submissions;
+    CHECK(!fbdev_accel_write_epoch(42,&one,&one,rows,4,video_cache_epoch) && submissions==before_sub+1 && !offmem[8*128]);
+    puts("fx-animfluid off-screen WRITE: write-combined CPU copy after the engine settles, drained, QUERY bit; engine path otherwise PASS");
+}
 static void graphics_restrictions(void)
 {
     setup();graphics_policy.graphics=2;native_cursor=true;activate();
@@ -325,6 +381,7 @@ static void graphics_restrictions(void)
 int main(void)
 {
     selection(); lifecycle(); registry_status(); punting(); native_comparison(); graphics_restrictions();
+    offscreen_cpu_writes();
     printf("display driver integration: %u failures (registry, policy, marker, retained-attempt status, unsafe guard, sliced waits, mode race, offscreen revocation, punts, native-only comparison)\n",failures);
     return failures ? 1 : 0;
 }

@@ -3279,6 +3279,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_ACCEL_CURSOR_ARGB", CIUKI_ACCEL_CURSOR_ARGB, 20u},   /* fx-gamecursor2: colour lease pointer */
     {"constant.CIUKI_CURSOR_ARGB_SHOW", CIUKI_CURSOR_ARGB_SHOW, 1u},
     {"constant.CIUKI_ACCEL_CAP_MARKERS", CIUKI_ACCEL_CAP_MARKERS, 4u},   /* fx-deskmotion2: QUERY answer bit */
+    {"constant.CIUKI_ACCEL_CAP_OFFSCREEN_WC", CIUKI_ACCEL_CAP_OFFSCREEN_WC, 8u},   /* fx-animfluid round 4: QUERY answer bit */
     {"constant.CIUKI_ACCEL_QUERY_COMMANDS", CIUKI_ACCEL_QUERY_COMMANDS, 12u},
     {"constant.CIUKI_BATCH_VERSION", CIUKI_BATCH_VERSION, 1u},
     {"constant.CIUKI_BATCH_MAGIC", CIUKI_BATCH_MAGIC, 826426435u},

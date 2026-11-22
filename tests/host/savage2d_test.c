@@ -47,8 +47,9 @@ static __attribute__((unused)) bool binding_available(unsigned h)
 { return binding_resources[h].state==RS_RELEASED || binding_successor[h]; }
 static uint8_t test_inb(uint16_t);
 static void test_outb(uint16_t,uint8_t);
+static bool binding_wc;   /* fx-animfluid round 4: the framebuffer MTRR covers the off-screen rows */
 static __attribute__((unused)) void *binding_reserve(uint32_t capacity)
-{ CHECK(capacity==SAVAGE_MMIO_BYTES || capacity==PAGE_SIZE); return (void *)(uintptr_t)0x1000; }
+{ CHECK(capacity==SAVAGE_MMIO_BYTES || capacity==PAGE_SIZE || binding_wc); return (void *)(uintptr_t)0x1000; }
 #define registry_claim binding_claim
 #define registry_get binding_get
 #define registry_activate binding_activate
@@ -115,6 +116,19 @@ static __attribute__((unused)) void sweep_persistence(void)
     until=0;
     CHECK(sweep_checkpoint(&until)==-EAGAIN && sweep_sync_calls==3);
     puts("Savage evidence boundary: absent/raw/disk/drop/sync failure refuses commands; both durable sinks and independent deadline checked PASS");
+}
+/* fx-animfluid round 4: mtrr_framebuffer_extend and the WC alias (owner.c
+ * offscreen_map); the alias is a host buffer standing for the rows. */
+static unsigned binding_wc_extends, binding_wc_aliases;
+static uint32_t binding_wc_phys, binding_wc_bytes, binding_wc_extent;
+static uint8_t binding_wc_rows[4u << 20];
+bool mtrr_framebuffer_extend(uint32_t phys, uint32_t bytes)
+{ binding_wc_extends++; binding_wc_extent=bytes; CHECK(phys==device.phys); return binding_wc; }
+void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
+{
+    CHECK(window && capacity>=bytes && binding_wc);
+    binding_wc_aliases++; binding_wc_phys=phys; binding_wc_bytes=bytes;
+    return bytes<=sizeof(binding_wc_rows) ? binding_wc_rows : NULL;
 }
 unsigned pci_count(void) { return binding_pci_count; }
 const struct pci_func *pci_get(unsigned i) { return i<binding_pci_count ? &binding_gpu : NULL; }
@@ -1036,9 +1050,45 @@ int main(void)
         CHECK(engine.cpu_safe && !engine.mark_pending && engine.idle_waits==waits+2 && !engine.quarantined);
         printf("fx-deskmotion2 Savage marked copy: queued without SavageEXASync, proven by one owner idle wait, settled before an entry that needs the engine idle PASS\n");
     }
+    {
+        /* fx-animfluid round 4: the off-screen rows' kernel WC alias. Not
+         * mapped while the MTRR does not cover them; mapped from the first
+         * off-screen row once it does; offscreen_cpu only while the rows are
+         * the engine's and proven; a WRITE into them is a CPU copy (no BCI
+         * host data); revoked when the 3D owner takes the rows and at stop. */
+        CHECK(offscreen_claim>=0 && !offscreen_alias && binding_wc_extends>=1 && !binding_wc_aliases);
+        CHECK(binding_wc_extent==offscreen_end_row*engine.fb->pitch);
+        binding_wc=true; offscreen_map(engine.fb);
+        CHECK(offscreen_alias==binding_wc_rows && binding_wc_aliases==1);
+        CHECK(binding_wc_phys==device.phys+offscreen_first_row*engine.fb->pitch);
+        CHECK(binding_wc_bytes==(offscreen_end_row-offscreen_first_row)*engine.fb->pitch);
+        CHECK(log_matches("savage offscreen-cpu first=")>=1);
+        bool saved_ok=engine.offscreen_ok; int saved_write=engine.write_state;
+        engine.offscreen_ok=true; if (engine.write_state<=0) engine.write_state=1;
+        uint32_t f=0,e=0,pitch=0;
+        CHECK(offscreen_cpu(&engine,&f,&e,&pitch)==binding_wc_rows && f==offscreen_first_row && e==offscreen_end_row &&
+              pitch==engine.fb->pitch);
+        struct ciuki_accel_request q=request(CIUKI_ACCEL_QUERY);
+        CHECK(fbdev_accel_request(&q)&(int)CIUKI_ACCEL_CAP_OFFSCREEN_WC);
+        uint32_t px[8*2]; for (unsigned i=0;i<16;i++) px[i]=0x00a0b0c0u+i;
+        struct fb_rect dst={4,(int32_t)offscreen_first_row+3,8,2};
+        uint64_t writes=engine.writes, ops=engine.operations;
+        CHECK(!fbdev_accel_write_epoch(device.generation,&dst,&dst,px,32,video_cache_epoch));
+        CHECK(engine.writes==writes && engine.operations==ops);   /* no upstream upload */
+        unsigned bpp=engine.fb->bpp/8u;
+        CHECK(binding_wc_rows[3u*pitch+4u*bpp]!=0 || binding_wc_rows[3u*pitch+4u*bpp+1]!=0);
+        engine.offscreen_ok=false;   /* not proven (a fresh lease): no alias handed out */
+        CHECK(!offscreen_cpu(&engine,&f,&e,&pitch));
+        engine.offscreen_ok=true;
+        CHECK(!savage2d_cache_transfer(&engine,true) && !offscreen_alias && !offscreen_cpu(&engine,&f,&e,&pitch));
+        CHECK(!savage2d_cache_transfer(&engine,false) && offscreen_alias==binding_wc_rows && binding_wc_aliases==2);
+        engine.offscreen_ok=saved_ok; engine.write_state=saved_write;
+        puts("fx-animfluid Savage off-screen WC alias: mapped under the extended MTRR range, gated, CPU WRITE without BCI upload, revoked for the 3D owner PASS");
+    }
     CHECK(!acceleration->stop(acceleration->ctx));
     for(unsigned i=1;i<=5;i++)CHECK(binding_resources[i].state==RS_RELEASED);
-    CHECK(!engine.active && !engine.ddx);finish();
+    CHECK(!engine.active && !engine.ddx && !offscreen_alias);finish();
+    binding_wc=false;
     puts("Savage production accel_ops: upstream fill/copy and cursor conversion, 16/32-bit pixels, VT stop PASS");
     boot_fixture_accel(false);g_boot.display.tag=CBI_DISPLAY_TAG;
     fbdev_accel_schedule(&settings_vfs);run_accel_init();

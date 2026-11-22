@@ -291,6 +291,14 @@ static void test_animation_duration(void)
         {"frames=6 ms=200 fps=27 frame_max_us=36000 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=0", AT_FAIL, "anim_frame_slow", NULL, "anim_cap=1"},
         /* An older record without the fields: no frame check, cap 1000, no anim_frames figure. */
         {"frames=1 ms=48 fps=60 frame_max_us=9000 held=1 over_window=0", AT_PASS, "", NULL, "anim_cap=1000"},
+        /* fx-animfluid round 4: image=0 is a change without a moving image (the record
+         * prints its cap of 0 as 1000): only its frame time counts... */
+        {"frames=6 ms=200 fps=27 frame_max_us=19000 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=0", AT_PASS, "", NULL, "anim_cap=1"},
+        /* ...unless its box kept off-screen rows for the image (a ring hold): the window was not carried. */
+        {"frames=6 ms=200 fps=27 frame_max_us=12000 held=1 over_window=0 duration_ms=200 sprite_px_max=0 cap=1000 held_frames=0 image=0 ring_px_max=0 ring_rows=509", AT_FAIL, "anim_ring_no_image", NULL, "anim_cap=1"},
+        /* A ring hold that carried the window (the T23 model's 800x600 close): passes, with its engine-copied pixels. */
+        {"frames=17 ms=268 fps=63 frame_max_us=13472 held=1 over_window=0 duration_ms=200 sprite_px_max=150000 cap=559 held_frames=3 image=1 ring_px_max=262164 ring_rows=509", AT_PASS, "", "anim_ring_px=262164", "anim_cap=559"},
+        {"frames=17 ms=268 fps=63 frame_max_us=27212 held=1 over_window=0 duration_ms=200 sprite_px_max=150000 cap=559 held_frames=3 image=1 ring_px_max=262164 ring_rows=509", AT_FAIL, "anim_frame_slow", "anim_ring_px=262164", "anim_cap=559"},
     };
     for (unsigned k = 0; k < sizeof(rows) / sizeof(rows[0]); k++) {
         char line[400];
@@ -306,6 +314,8 @@ static void test_animation_duration(void)
         CHECK(m.checks[f].status == (unsigned)rows[k].status && !strcmp(m.checks[f].reason, rows[k].reason));
         CHECK(strstr(m.checks[f].figures, rows[k].cap) != NULL);
         CHECK(rows[k].figure ? strstr(m.checks[f].figures, rows[k].figure) != NULL : !strstr(m.checks[f].figures, "anim_frames="));
+        if (!(m.checks[f].status == (unsigned)rows[k].status && !strcmp(m.checks[f].reason, rows[k].reason)))
+            fprintf(stderr, "row %u: status=%u reason=%s figures=%s\n", k, m.checks[f].status, m.checks[f].reason, m.checks[f].figures);
     }
     /* Several records in one slice: the fewest frames and the lowest cap; one short one fails. */
     m.checks[f].status = AT_PASS; m.checks[f].figures[0] = 0; m.checks[f].reason[0] = 0;
@@ -377,6 +387,29 @@ static void test_session(void)
         CHECK(m.checks[0].status == AT_FAIL && !strcmp(m.checks[0].reason, bad[k].reason));
     }
     CHECK(strstr(m.checks[0].figures, "control_ms=541") != NULL);
+    /* fx-animfluid round 4 (lead decision 5): a cold start (the kernel read the image from the disk,
+     * boot 57's Files: 2,383,872 bytes, total 1,440 ms) is a figure apart; the warm one is judged. */
+    m.checks[0].status = AT_KERNEL; m.checks[0].figures[0] = 0; m.checks[0].reason[0] = 0;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, good[1]);
+    feed(&s, "[launch-stage] name=files pid=39 spawn_us=40000000 elf_us=40265000 read_bytes=2381464 disk_bytes=2383872 disk_requests=40 dma_ms=0");
+    feed(&s, "[user 48] [desktop] first-frame name=files pid=39 window=10 process_ms=265 window_ms=306 paint_ms=773 present_ms=580 total_ms=1440");
+    feed(&s, "[launch-stage] name=files pid=52 spawn_us=60000000 elf_us=60041000 read_bytes=2381464 disk_bytes=0 disk_requests=0 dma_ms=0");
+    feed(&s, "[user 48] [desktop] first-frame name=files pid=52 window=11 process_ms=41 window_ms=200 paint_ms=300 present_ms=60 total_ms=480");
+    feed(&s, "[launch-stage] name=control pid=53 spawn_us=61000000 elf_us=61200000 read_bytes=1900000 disk_bytes=1900544 disk_requests=30 dma_ms=0");
+    feed(&s, "[user 48] [desktop] first-frame name=control pid=53 window=12 process_ms=200 window_ms=300 paint_ms=500 present_ms=60 total_ms=760");
+    (void)at_slice_apply(&s, &m);
+    CHECK(m.checks[0].status == AT_PASS && !m.checks[0].reason[0]);
+    CHECK(strstr(m.checks[0].figures, "files_ms=480") && strstr(m.checks[0].figures, "files_cold_ms=1440") &&
+          strstr(m.checks[0].figures, "control_cold_ms=760") && !strstr(m.checks[0].figures, " control_ms="));
+    /* The same warm start at 520 ms still fails. */
+    m.checks[0].status = AT_KERNEL; m.checks[0].figures[0] = 0; m.checks[0].reason[0] = 0;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, good[1]);
+    feed(&s, "[launch-stage] name=files pid=52 spawn_us=60000000 elf_us=60041000 read_bytes=2381464 disk_bytes=0 disk_requests=0 dma_ms=0");
+    feed(&s, "[user 48] [desktop] first-frame name=files pid=52 window=11 process_ms=41 window_ms=200 paint_ms=300 present_ms=80 total_ms=520");
+    (void)at_slice_apply(&s, &m);
+    CHECK(m.checks[0].status == AT_FAIL && !strcmp(m.checks[0].reason, "files_slow"));
     /* An image without these records (or a log that lost the start), and a start with nothing else opened. */
     m.checks[0].status = AT_KERNEL; at_slice_begin(&s, "0badc0de");
     feed(&s, good[9]);

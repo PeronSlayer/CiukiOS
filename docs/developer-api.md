@@ -7460,6 +7460,18 @@ on kernels before it (-EINVAL), use CIUKI_ACCEL_COPY.
 #define CIUKI_ACCEL_CAP_MARKERS 4u
 ```
 
+fx-animfluid round 4: CIUKI_ACCEL_QUERY answer bit. A CIUKI_ACCEL_WRITE
+into the engine-only rows (CIUKI_ACCEL_OFFSCREEN) is a CPU copy through a
+kernel-only write-combined mapping of them, made after the engine's queued
+work completed and drained before the return (xorg-server EXA's CPU upload
+after exaWaitSync), not host-data words through the engine; it answers 0
+like an engine write. Without the bit those writes are engine host data
+(on the Savage one uncached store a pixel), much dearer a pixel.
+
+```c
+#define CIUKI_ACCEL_CAP_OFFSCREEN_WC 8u
+```
+
 fx-deskmotion2: wait until the engine has completed every request queued
 before marker `colour` (EXA WaitMarker; the Savage driver waits for the
 engine idle and its queue empty, xf86-video-savage 2.3.9 savage_exa.c
@@ -13397,6 +13409,20 @@ const char *reg_root_name(const struct reg_root *);
 int reg_read_only(const struct reg_root *);
 int reg_name_equal(const char *, const char *);
 uint64_t reg_generation(struct reg_root *);
+```
+
+A group of reads from one snapshot (fx-animfluid). Every get/enum otherwise
+refreshes the root first: recovery checks plus a whole-file read per value.
+reg_hold refreshes the root once (not at all on a handle just opened and
+not read yet) and, until the matching reg_release, reads answer from that
+loaded tree. Holds nest. Mutations and reg_generation still refresh and
+check the disk generation. A held handle can be stale against another
+writer for the length of the hold, as two unheld reads can be between
+each other. reg_hold returns 0, or -1 with errno and no hold taken.
+
+```c
+int reg_hold(struct reg_root *);
+void reg_release(struct reg_root *);
 int reg_create_key(struct reg_root *, const char *key);
 ```
 

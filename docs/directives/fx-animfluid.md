@@ -118,3 +118,21 @@ Round 2 is committed (81797d53d) and merged in wt/beta-img53L. Owner rule: nothi
    known and fill the rest progressively; revisit the menu-hold design with this goal), progressive drawing where a
    load is unavoidable, a shared account-picture cache across logon → desktop.
 6. Suites green, docs/validation/fx-animfluid.md before/after, report with the T23 checks.
+
+## Lead decisions on round 3 (2026-11-21 21:41) — round 4
+
+Round 3 committed (0ed6d7e58). Owner rule: nothing half-done; the owner's complaint was exactly the window that
+"non si smaterializza seguendo l'animazione".
+1. Large windows (800x600 and up) close/minimise: implement §13.2 now in this lane — write-combined mapping of the
+   off-screen video memory (PAT/MTRR write-combining as Linux's ioremap_wc / Windows' WC framebuffer mapping; the
+   kernel service under the display-owner model, audited like the other mappings) and the compositor change that keeps
+   the scene behind in VRAM and restores it with the BCI BitBlt; prove every frame on the T23 model and add the frame
+   records the self-test reads.
+2. The 3D path for maximised windows (§13.4): the lead opens it as its own directive after this round merges.
+3. Bilinear maximise: keep it (19 frames is fine).
+4. Control Panel: move the ~300 ms of setup loads after the first frame now (Windows shows the Control Panel window
+   and fills the applets progressively), using the startup-detail record to order them.
+5. Files: judge the 500 ms on warm starts; record cold starts separately and reduce what CiukiOS controls there too.
+6. Account-picture cache not needed: confirmed.
+7. AutoPlay's first prompt at session start (1.36 s on boot 52): bring it under the same 500 ms rule.
+8. Suites green, report with the trial-machine checks.

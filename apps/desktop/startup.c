@@ -93,6 +93,7 @@ int desk_startup_list_folders_at(const char *folder, const char *personal, const
     if (personal && *personal && strcmp(personal,folder)) { n=folder_entries(personal,out,(unsigned)n,cap); if (n<0) return n; }
     struct reg_root *root=reg_open_root_at("Desktop",registry); if (!root) return -errno;
     int error=0;
+    (void)reg_hold(root);   /* fx-animfluid round 4: two values an entry from one snapshot, not two refreshes each */
     for (int i=0;i<n && !error;i++) error=selection(root,&out[i]);
     reg_close_root(root); return error ? error : n;
 }

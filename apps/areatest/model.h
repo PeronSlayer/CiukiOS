@@ -264,6 +264,11 @@ struct at_slice {
      * (duration_ms=) and that drew fewer frames than it allows; the fewest
      * frames of such a record and the lowest scale cap (permille, 1000 = none). */
     uint16_t anims_timed[AT_CHECKS_MAX], anims_short[AT_CHECKS_MAX], anim_frames_min[AT_CHECKS_MAX], anim_cap_min[AT_CHECKS_MAX];
+    /* fx-animfluid round 4: records of a close or minimise whose box went to off-screen
+     * memory (ring_rows > 0) but drew no image (image=0: the window was not carried), and
+     * the largest part of a box one frame showed by engine copies (ring_px_max). */
+    uint16_t anims_ring_noimage[AT_CHECKS_MAX];
+    uint32_t anim_ring_px_max[AT_CHECKS_MAX];
     struct at_game_slice game[AT_GAME_SLOTS];   /* fx-gamecheck */
     unsigned games;
     int probe_blocked;
@@ -285,6 +290,13 @@ struct at_slice {
         uint16_t starts, first_frames, menus, files, controls, wallpapers, dailies, dailies_blocking;
         uint32_t start_ms, first_frame_ms, menu_ms_max, files_ms_max, control_ms_max, wallpaper_ms_max, daily_ms_max;
         char wallpaper[12];          /* the last wallpaper record's source */
+        /* fx-animfluid round 4 (lead decision 5): Files and Control Panel starts whose image the
+         * kernel read from the disk ("[launch-stage] name= pid= ... disk_bytes=" above 0, joined to
+         * the desktop's "first-frame name= pid=" by pid) are figures apart; files_slow and
+         * control_slow judge the warm starts only. */
+        uint32_t cold_pid[8]; uint8_t cold_next;
+        uint16_t files_cold, controls_cold;
+        uint32_t files_cold_ms_max, control_cold_ms_max;
     } session;
 };
 /* fx-animfluid (docs/design/window-animations.md section 11): the logon's

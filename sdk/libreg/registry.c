@@ -424,6 +424,7 @@ struct reg_root *reg_open_root_at(const char *name, const char *directory)
     }
 #endif
     if (!r->directory || reg_load(r)) { int e = errno; reg_close_root(r); errno = e; return NULL; }
+    r->fresh = 1;
     return r;
 }
 struct reg_root *reg_open_root(const char *name) { return reg_open_root_at(name, REG_DIRECTORY); }
@@ -431,6 +432,17 @@ void reg_close_root(struct reg_root *r) { if (r) { if(r->remote){reg_remote_clos
 const char *reg_root_name(const struct reg_root *r) { return r ? r->name : NULL; }
 int reg_read_only(const struct reg_root *r) { return r && !strcmp(r->name, "Hardware"); }
 uint64_t reg_generation(struct reg_root *r) { return reg_load(r) ? REG_GENERATION_ERROR : r->tree->generation; }
+/* fx-animfluid: one refresh for a group of reads (registry.h). The trial
+ * machine's Control Panel spent its start in sound_load_at: 20 values, each
+ * get a reg_recover (four failed path operations) plus a whole-file read. */
+int reg_hold(struct reg_root *r)
+{
+    if (!r) return reg_fail(EINVAL);
+    if (!r->held && !(r->fresh && r->tree) && reg_load(r)) return -1;
+    r->fresh = 0; r->held++;
+    return 0;
+}
+void reg_release(struct reg_root *r) { if (r && r->held) r->held--; }
 static int writable(struct reg_root *r, const char *key)
 {
     if (!r || !reg_path_valid(r->name, key)) return reg_fail(EINVAL);
@@ -493,7 +505,8 @@ int reg_create_key(struct reg_root *r, const char *key)
 static struct rk *read_key(struct reg_root *r, const char *key)
 {
     if (!r || !reg_path_valid(r->name, key)) { reg_fail(EINVAL); return NULL; }
-    if (reg_load(r)) return NULL;
+    if (!(r->held && r->tree) && reg_load(r)) return NULL;
+    r->fresh = 0;
     struct rk *k = reg_key(r->tree, key); if (!k) reg_fail(ENOENT); return k;
 }
 static struct rv *read_value(struct reg_root *r, const char *key, const char *name)

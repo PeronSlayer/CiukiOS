@@ -11,6 +11,16 @@ bool mtrr_framebuffer_enable(uint32_t phys, uint32_t bytes);
 /* Runtime only: caller has quiesced/revoked ALL LFB aliases after firmware.
  * Replan for confirmed geometry, reusing only verified OS-owned pairs. */
 bool mtrr_framebuffer_reconfigure(uint32_t phys, uint32_t bytes);
+/* fx-animfluid round 4: true when [phys, phys + bytes) lies wholly inside the
+ * framebuffer's programmed write-combining range (its covered prefix), so a
+ * PAT-index-0 alias of it is WC (Intel SDM Vol. 3A Table 12-7: MTRR WC with
+ * page WB gives WC). Read-only: no MSR is read or written. */
+bool mtrr_framebuffer_covers(uint32_t phys, uint32_t bytes);
+/* fx-animfluid round 4: grow the current WC range (same base) to cover
+ * [phys, phys + bytes) with the frame's aliases still mapped; refused, with
+ * nothing changed, unless the new plan covers all of it. True when the range
+ * is write-combined afterwards. Thread context, UP. */
+bool mtrr_framebuffer_extend(uint32_t phys, uint32_t bytes);
 /* fx-tlb: true when one memory type covers [base, base + size): size is a
  * power of two of at least 4 KiB, base is size-aligned, every enabled
  * variable range holds all or none of its 4 KiB granules and no fixed range

@@ -2011,6 +2011,7 @@ __attribute__((weak)) int desk_animations_enabled(const struct desktop *d) { (vo
 static int64_t reveal_ease(int64_t t) { return t<=0 ? 0 : t>=4096 ? 4096 : (3*t*t*4096-2*t*t*t)/(4096ll*4096ll); }
 static uint64_t time_now(struct desktop *d);
 static uint64_t sprite_frame_ns;   /* this frame's image work: scaling and its row present */
+static uint64_t ring_frame_px;   /* fx-animfluid round 4: this frame's engine copies of a ring hold (present_ring) */
 /* fx-animfluid round 3 (lead decision 3 on round 2): an image drawn larger than
  * its snapshot (a maximise, a restore from maximise growing again) is
  * filtered instead of nearest-sampled, so the title text is not blocky while
@@ -4358,6 +4359,134 @@ static int present_hold(struct desktop *d, struct desk_box b, int *result)
     pixman_region32_fini(&rest);
     return 1;
 }
+static int present_sprite(struct desktop *d, struct desk_box b, int *result);
+/* fx-animfluid round 4: the part of clip that a ring hold shows from its
+ * off-screen rows: what its image has uncovered (h->revealed) whose staged
+ * scene is there (staged: not in todo; inside the rows it has), less the
+ * image's own box (drawn into RAM this frame), a part a drag released
+ * (composed live) and the software pointer (RAM carries it, video memory does
+ * not). Empty when the hold is not a ring hold. */
+static pixman_region32_t ring_early;   /* this frame's copies queued by ring_queue_early */
+static int ring_early_valid;
+static int ring_usable(const struct desktop *d)
+{
+    const struct desk_hold *h=&d->animation.hold;
+    return h->active && h->sprite && h->ring && h->revealed && h->vram_slot>0 && h->vram_slot<DESK_VRAM_ENTRIES &&
+        d->vram[h->vram_slot].kind==DESK_VRAM_HOLD && (d->accel_caps&1u) && d->accel && !d->restore_cpu_frame;
+}
+static void ring_region(struct desktop *d, struct desk_box clip, pixman_region32_t *out)
+{
+    const struct desk_hold *h=&d->animation.hold;
+    pixman_region32_init(out);
+    if (!ring_usable(d)) return;
+    const struct desk_vram_entry *e=&d->vram[h->vram_slot];
+    struct desk_box rows={h->box.x,h->box.y,h->box.w,(int)e->height}, in, a;
+    if (!desk_intersect(clip,rows,&in)) return;
+    pixman_region32_t cut;
+    pixman_region32_fini(out); pixman_region32_init_rect(out,in.x,in.y,(unsigned)in.w,(unsigned)in.h);
+    pixman_region32_intersect(out,out,(pixman_region32_t *)h->revealed);
+    region_load(d,&cut,&h->todo); pixman_region32_subtract(out,out,&cut); pixman_region32_fini(&cut);
+    if (h->live.w>0 && h->live.h>0) {
+        pixman_region32_init_rect(&cut,h->live.x,h->live.y,(unsigned)h->live.w,(unsigned)h->live.h);
+        pixman_region32_subtract(out,out,&cut); pixman_region32_fini(&cut);
+    }
+    if (sprite_area(d,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&a)) {
+        pixman_region32_init_rect(&cut,a.x,a.y,(unsigned)a.w,(unsigned)a.h);
+        pixman_region32_subtract(out,out,&cut); pixman_region32_fini(&cut);
+    }
+    if (!d->hw_cursor) {
+        struct desk_box p=pointer_box(d);
+        if (p.w>0 && p.h>0) {
+            pixman_region32_init_rect(&cut,p.x,p.y,(unsigned)p.w,(unsigned)p.h);
+            pixman_region32_subtract(out,out,&cut); pixman_region32_fini(&cut);
+        }
+        if (d->cursor_valid && d->cursor_box.w>0 && d->cursor_box.h>0) {
+            pixman_region32_init_rect(&cut,d->cursor_box.x,d->cursor_box.y,(unsigned)d->cursor_box.w,(unsigned)d->cursor_box.h);
+            pixman_region32_subtract(out,out,&cut); pixman_region32_fini(&cut);
+        }
+    }
+}
+static void ring_copy(struct desktop *d, pixman_region32_t *region, int marked, int *failed)
+{
+    const struct desk_hold *h=&d->animation.hold;
+    const struct desk_vram_entry *e=&d->vram[h->vram_slot];
+    int n; const pixman_box32_t *r=pixman_region32_rectangles(region,&n);
+    for (int k=0;k<n && !*failed;k++) {
+        struct desk_box p=box_region(r[k]);
+        struct ciuki_accel_request q={.operation=CIUKI_ACCEL_COPY,
+            .rect={p.x-h->box.x,(int32_t)e->row+(p.y-h->box.y),p.x,p.y,(uint32_t)p.w,(uint32_t)p.h}};
+        if (marked ? marked_copy(d,&q) : frame_accel(d,&q)) { *failed=1; break; }
+        d->frame_stats.accel_copies++; d->frame_stats.cache_rows+=(uint64_t)p.h;
+        ring_frame_px+=(uint64_t)p.w*(uint64_t)p.h;
+    }
+}
+/* fx-animfluid round 4: at the end of a ring hold's frame step, what the
+ * image uncovers this frame (fresh) goes to the screen at once as EXA-marked
+ * engine copies (exaMarkSync), before the frame composes: the engine copies
+ * while the CPU gives the RAM frame the same pixels and draws the image, and
+ * the frame waits for the marker before its first CPU access to the screen
+ * (redraw_frame marker_wait), as hold_commit_early. Without markers the
+ * copies go with the frame's present (present_ring). */
+static void ring_queue_early(struct desktop *d, pixman_region32_t *fresh)
+{
+    if (ring_early_valid) { pixman_region32_fini(&ring_early); ring_early_valid=0; }
+    if (!ring_usable(d) || d->accel_markers<0 || !(d->accel_caps&CIUKI_ACCEL_CAP_MARKERS) || !d->frame_valid ||
+        !d->scanout_valid || d->flip_front || d->flip_page || d->flip_frame || !pixman_region32_not_empty(fresh)) return;
+    pixman_region32_t eligible;
+    pixman_box32_t *x=pixman_region32_extents(fresh);
+    ring_region(d,(struct desk_box){x->x1,x->y1,x->x2-x->x1,x->y2-x->y1},&eligible);
+    pixman_region32_intersect(&eligible,&eligible,fresh);
+    if (!pixman_region32_not_empty(&eligible)) { pixman_region32_fini(&eligible); return; }
+    int failed=0;
+    ring_copy(d,&eligible,1,&failed);
+    if (failed) { pixman_region32_fini(&eligible); engine_failed(d); return; }
+    ring_early=eligible; ring_early_valid=1;
+}
+/* fx-animfluid round 4: b inside a ring hold. Its part shown from the
+ * off-screen rows (ring_region) is on the screen already when
+ * ring_queue_early queued it, otherwise it is copied now (xf86-video-savage
+ * SavagePrepareCopy/SavageCopy through the kernel's COPY, savage_exa.c); the
+ * RAM frame was given the same pixels by scene_inner. The image's box goes
+ * through present_sprite (its measured rate), the box's other rows (below the
+ * off-screen rows, under the pointer, staged late) as the kernel's row
+ * present (never CPU-replayed WRITE records), the rest through the other
+ * paths. 1: b was presented this way. */
+static int present_ring(struct desktop *d, struct desk_box b, int *result)
+{
+    const struct desk_hold *h=&d->animation.hold;
+    struct desk_box in, a;
+    if (!ring_usable(d) || !desk_intersect(b,h->box,&in)) return 0;
+    pixman_region32_t ring, rest, image;
+    ring_region(d,b,&ring);
+    *result=0;
+    if (pixman_region32_not_empty(&ring)) {
+        pixman_region32_t late; pixman_region32_init(&late);
+        pixman_region32_copy(&late,&ring);
+        if (ring_early_valid) pixman_region32_subtract(&late,&late,&ring_early);
+        int failed=0;
+        ring_copy(d,&late,0,&failed);
+        pixman_region32_fini(&late);
+        if (failed) { pixman_region32_fini(&ring); *result=engine_failed(d); return 1; }
+    }
+    pixman_region32_init_rect(&rest,b.x,b.y,(unsigned)b.w,(unsigned)b.h);
+    pixman_region32_subtract(&rest,&rest,&ring);
+    pixman_region32_fini(&ring);
+    pixman_region32_init(&image);
+    if (sprite_area(d,b,&a)) {
+        pixman_region32_t box; pixman_region32_init_rect(&box,a.x,a.y,(unsigned)a.w,(unsigned)a.h);
+        pixman_region32_intersect(&image,&rest,&box); pixman_region32_subtract(&rest,&rest,&box);
+        pixman_region32_fini(&box);
+    }
+    int n; const pixman_box32_t *r=pixman_region32_rectangles(&image,&n);
+    for (int k=0;k<n && !*result;k++) {
+        int held=0; struct desk_box p=box_region(r[k]);
+        *result=present_sprite(d,p,&held) ? held : present_rows_in(d,p,h->box);
+    }
+    r=pixman_region32_rectangles(&rest,&n);
+    for (int k=0;k<n && !*result;k++) *result=present_rows_in(d,box_region(r[k]),h->box);
+    pixman_region32_fini(&image); pixman_region32_fini(&rest);
+    return 1;
+}
 /* fx-animfluid round 2: the window image of an animation is photographic
  * rows the CPU scaled: no fill, copy or colour expansion can carry them, and
  * batch WRITE records are replayed by the kernel's CPU anyway on an engine
@@ -4413,6 +4542,7 @@ static int present_box_raw(struct desktop *d, struct desk_box b)
 {
     int held;
     if (present_hold(d,b,&held)) return held;
+    if (present_ring(d,b,&held)) return held;   /* fx-animfluid round 4 */
     if (present_sprite(d,b,&held)) return held;
     /* fx-deskaccel round 4: flip frames too; their records name the page
      * not shown (present_box_commands). 1: page 1 without the native
@@ -5287,6 +5417,8 @@ static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
             *rate=*rate ? (*rate*3u+sample)/4u : sample;
         }
         sprite_frame_ns=0; sprite_frame_filtered=0;
+        if (ring_frame_px>a->ring_px_max) a->ring_px_max=ring_frame_px;   /* fx-animfluid round 4 */
+        ring_frame_px=0;
     }
     a->frames++; a->end_ns=end; a->composite_ns+=s->composite_ns; a->present_ns+=s->present_ns;
     if (end-begin>a->frame_max_ns) a->frame_max_ns=end-begin;
@@ -5301,14 +5433,16 @@ int desk_animation_line(struct desktop *d, char *line, size_t size)
     uint64_t ms=(a->end_ns-a->start_ns)/1000000ull;
     int n=snprintf(line,size,"[desktop] animate kind=%s frames=%llu ms=%llu fps=%llu frame_max_us=%llu composite_us=%llu "
         "present_us=%llu scene_px=%llu engine_ops=%llu replay_kib=%llu held=%d commit_us=%llu over_window=%d "
-        "hold_us=%llu gap_max_us=%llu cpu_us=%llu extend_ms=%llu duration_ms=%llu sprite_px_max=%llu cap=%u held_frames=%u\n",
+        "hold_us=%llu gap_max_us=%llu cpu_us=%llu extend_ms=%llu duration_ms=%llu sprite_px_max=%llu cap=%u held_frames=%u "
+        "image=%d ring_px_max=%llu ring_rows=%u\n",
         names[a->kind>=0 && a->kind<8 ? a->kind : 0],(unsigned long long)a->frames,(unsigned long long)ms,
         (unsigned long long)(ms ? a->frames*1000ull/ms : a->frames),(unsigned long long)(a->frame_max_ns/1000),
         (unsigned long long)(a->composite_ns/1000),(unsigned long long)(a->present_ns/1000),(unsigned long long)a->scene_px,
         (unsigned long long)a->engine_ops,(unsigned long long)(a->replay_bytes/1024),a->held,(unsigned long long)(a->commit_ns/1000),
         a->over_window,(unsigned long long)(a->hold_ns/1000),(unsigned long long)(a->gap_max_ns/1000),
         (unsigned long long)(a->cpu_ns/1000),(unsigned long long)(a->extend_ns/1000000),
-        (unsigned long long)(a->duration_ns/1000000),(unsigned long long)a->sprite_px_max,a->cap_permille ? a->cap_permille : 1000u,a->held_frames);
+        (unsigned long long)(a->duration_ns/1000000),(unsigned long long)a->sprite_px_max,a->cap_permille ? a->cap_permille : 1000u,a->held_frames,
+        a->sprite_px_max ? 1 : 0,(unsigned long long)a->ring_px_max,a->ring_rows);   /* fx-animfluid round 4 */
     memset(a,0,sizeof(*a));
     return n>0 && (size_t)n<size ? n : 0;
 }
@@ -5404,6 +5538,7 @@ static int present_move(struct desktop *d, int moving, int engine_copy, int scro
 #define DESK_HOLD_MEASURED_NS 3000000ull
 static uint64_t hold_learned_ps;   /* the last hold's measured rate */
 static uint64_t sprite_stage_learned_ps;   /* fx-animfluid: the last sprite hold's staging rate */
+static uint64_t ring_stage_learned_ps;     /* fx-animfluid round 4: the last ring hold's (staging and upload) */
 /* Measured once the slices took DESK_HOLD_MEASURED_NS (a clock of 1 ms
  * steps, as the T23's, is then within a third) or DESK_HOLD_MEASURED_PX
  * pixels (a fast machine). */
@@ -5468,12 +5603,17 @@ uint64_t desk_animation_held_restore(const struct desktop *d, uint32_t *frame, c
 void desk_hold_drop(struct desktop *d)
 {
     struct desk_hold *h=&d->animation.hold;
-    if (hold_measured(h)) { if (h->sprite) sprite_stage_learned_ps=h->stage_ns*1000ull/h->rate_px; else hold_learned_ps=hold_rate(h); }   /* fx-animhw */
+    if (hold_measured(h)) {   /* fx-animhw */
+        if (h->ring) ring_stage_learned_ps=h->stage_ns*1000ull/h->rate_px;
+        else if (h->sprite) sprite_stage_learned_ps=h->stage_ns*1000ull/h->rate_px;
+        else hold_learned_ps=hold_rate(h);
+    }
     if (h->vram_slot>0 && h->vram_slot<DESK_VRAM_ENTRIES && d->vram[h->vram_slot].kind==DESK_VRAM_HOLD) vram_free(&d->vram[h->vram_slot]);
     free(h->under); free(h->next); free(h->clean);
     if (h->revealed) { pixman_region32_fini((pixman_region32_t *)h->revealed); free(h->revealed); h->revealed=NULL; }
     h->under=h->next=NULL; h->clean=NULL; h->vram_slot=0; h->active=h->committed=0; h->todo.count=h->bands.count=0; h->mute=0;
-    h->live=(struct desk_box){0,0,0,0}; h->sprite=0; h->rows_commit=0; h->partial=0; h->changed.count=0;
+    h->live=(struct desk_box){0,0,0,0}; h->sprite=0; h->ring=0; h->rows_commit=0; h->partial=0; h->changed.count=0;
+    if (ring_early_valid) { pixman_region32_fini(&ring_early); ring_early_valid=0; }
     if (hold_owner==d) hold_owner=NULL;
 }
 /* fx-deskopen: the composed rows also go to video memory as they are
@@ -5634,6 +5774,36 @@ void desk_hold_plain(struct desktop *d)
     if (!h->active || !h->sprite) return;
     if (h->revealed) { pixman_region32_fini((pixman_region32_t *)h->revealed); free(h->revealed); h->revealed=NULL; }
     h->sprite=0; h->rows_commit=1;
+    /* fx-animfluid round 4: a ring hold without an image keeps its off-screen
+     * rows: its slices are uploaded as staged and its commit is engine copies
+     * of the clean rows (present_hold), as for an at-end hold (section 9). */
+    if (h->ring) { h->ring=0; h->rows_commit=0; }
+}
+int desk_hold_ring(const struct desktop *d)
+{
+    const struct desk_hold *h=&d->animation.hold;
+    if (!h->active || !h->sprite || !h->ring || h->vram_slot<=0 || h->vram_slot>=DESK_VRAM_ENTRIES ||
+        d->vram[h->vram_slot].kind!=DESK_VRAM_HOLD) return 0;
+    return (int)d->vram[h->vram_slot].height;
+}
+/* fx-animfluid round 4: the first moving frame of a close or minimise shows
+ * every pixel of the box anew: the image (drawn and presented by the CPU at
+ * the image's rate) and the rest, which in the off-screen rows is a RAM copy
+ * plus an engine copy (DESK_RING_PS) and below them the CPU path (the image's
+ * rate: RAM copy and row present). The largest image for which that fits
+ * DESK_SPRITE_FRAME_NS: img*rate + (rows_px - img)*ring + below*rate <= frame. */
+uint64_t desk_ring_first_px(const struct desktop *d)
+{
+    int rows=desk_hold_ring(d);
+    if (rows<=0 || !d->time_ns) return 0;
+    const struct desk_hold *h=&d->animation.hold;
+    uint64_t rate=sprite_rate_ps(), ring=DESK_RING_PS;
+    if (rate<=ring) return UINT64_MAX;
+    int in=rows<h->box.h ? rows : h->box.h;
+    uint64_t vram_px=(uint64_t)h->box.w*(uint64_t)in, below=(uint64_t)h->box.w*(uint64_t)(h->box.h-in);
+    uint64_t frame=DESK_SPRITE_FRAME_NS*1000ull, fixed=vram_px*ring+below*rate;
+    if (fixed>=frame) return 0;
+    return (frame-fixed)/(rate-ring);
 }
 /* fx-animfluid round 2: the hold of a close or minimise with its sprite. Its
  * staged scene reaches the screen as the sprite uncovers it (CPU rows of the
@@ -5643,6 +5813,22 @@ int desk_hold_begin_sprite(struct desktop *d, struct desk_box box)
 {
     if (!desk_hold_begin(d,box,0)) return 0;
     struct desk_hold *h=&d->animation.hold;
+    /* fx-animfluid round 4: a box above the image's frame budget keeps its
+     * off-screen rows when the kernel writes them with a write-combined CPU
+     * copy (its host-data upload would cost more than the rows it saves):
+     * what the image uncovers is shown from there by engine copies. */
+    uint64_t box_px=(uint64_t)h->box.w*(uint64_t)h->box.h;
+    int ring=d->time_ns && d->accel && (d->accel_caps&1u) && (d->accel_caps&CIUKI_ACCEL_CAP_OFFSCREEN_WC) &&
+        box_px>desk_sprite_budget_px(d) && h->clean && h->vram_slot>0 && h->vram_slot<DESK_VRAM_ENTRIES &&
+        d->vram[h->vram_slot].kind==DESK_VRAM_HOLD;
+    if (ring) {
+        h->ring=1; h->rows_commit=1;
+        pixman_region32_t *r=malloc(sizeof(*r));
+        if (!r) { desk_hold_drop(d); return 0; }
+        pixman_region32_init(r); h->revealed=r;
+        h->sprite=1;
+        return 1;
+    }
     if (h->vram_slot>0 && h->vram_slot<DESK_VRAM_ENTRIES && d->vram[h->vram_slot].kind==DESK_VRAM_HOLD) vram_free(&d->vram[h->vram_slot]);
     free(h->clean); h->clean=NULL; h->vram_slot=0; h->rows_commit=1;
     pixman_region32_t *r=malloc(sizeof(*r));
@@ -5785,7 +5971,7 @@ static void hold_commit_sprite(struct desktop *d)
         pixman_region32_fini(&rest);
     }
     h->commits++;
-    if (hold_measured(h)) sprite_stage_learned_ps=h->stage_ns*1000ull/h->rate_px;
+    if (hold_measured(h)) { if (h->ring) ring_stage_learned_ps=h->stage_ns*1000ull/h->rate_px; else sprite_stage_learned_ps=h->stage_ns*1000ull/h->rate_px; }
     h->stage_ns=h->rate_px=0;
     free(h->under); h->under=NULL;
     h->active=0; h->committed=1; h->todo.count=h->bands.count=0; h->sprite=0;
@@ -5917,6 +6103,7 @@ static uint64_t stage_region(struct desktop *d, pixman_region32_t *want, uint64_
         scene_body(d,b);
         hold_staging=0; d->pixels=ram;
         damage_cut(d,&h->todo,b);
+        if (h->ring) hold_upload(d,b);   /* fx-animfluid round 4: shown from video memory (present_ring) */
         done+=area; budget=budget>area ? budget-area : 0;
     }
     h->staged_px+=done; d->frame_stats.scene_px+=done;
@@ -5949,9 +6136,14 @@ static int sprite_due(struct desktop *d, pixman_region32_t *need)
  * The frame's other work: the frames measured so far (smoothed), or before
  * any, this frame's sprite at DESK_SPRITE_RATE_PS plus DESK_HOLD_OTHER_NS/2. */
 #define DESK_SPRITE_STAGE_PS 100000ull
+/* fx-animfluid round 4: a ring hold's staging also uploads (composition 95 ns
+ * a pixel plus the write-combined copy, about 25 ns, plus a 4 KiB band's
+ * call), learned apart from the composition-only holds. */
+#define DESK_RING_STAGE_PS 130000ull
 static uint64_t sprite_stage_rate(const struct desk_hold *h)
 {
-    uint64_t r=hold_measured(h) ? h->stage_ns*1000ull/h->rate_px : sprite_stage_learned_ps ? sprite_stage_learned_ps : DESK_SPRITE_STAGE_PS;
+    uint64_t learned=h->ring ? ring_stage_learned_ps : sprite_stage_learned_ps;
+    uint64_t r=hold_measured(h) ? h->stage_ns*1000ull/h->rate_px : learned ? learned : h->ring ? DESK_RING_STAGE_PS : DESK_SPRITE_STAGE_PS;
     return r<DESK_HOLD_RATE_MIN_PS ? DESK_HOLD_RATE_MIN_PS : r>DESK_HOLD_RATE_MAX_PS ? DESK_HOLD_RATE_MAX_PS : r;
 }
 static uint64_t sprite_fit(const struct desktop *d)
@@ -5964,6 +6156,15 @@ static uint64_t sprite_fit(const struct desktop *d)
      * composition). */
     uint64_t img=0, rest=0;
     for (unsigned i=0;i<h->bands.count;i++) img+=(uint64_t)h->bands.boxes[i].w*(uint64_t)h->bands.boxes[i].h;
+    if (h->ring && img) {
+        /* fx-animfluid round 4: of the image's old and new places only the new
+         * one is drawn and presented by the CPU; the rest of the old one is the
+         * scene copied in RAM and shown by an engine copy (DESK_RING_PS). */
+        struct desk_box c; uint64_t now=0;
+        if (sprite_area(d,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&c)) now=(uint64_t)c.w*(uint64_t)c.h;
+        if (now>img) now=img;
+        img=now+(img-now)*DESK_RING_PS/sprite_frame_rate_ps(d);
+    }
     for (unsigned i=0;i<d->damage.count;i++) {
         struct desk_box b=d->damage.boxes[i], in;
         uint64_t a=(uint64_t)b.w*(uint64_t)b.h;
@@ -6041,7 +6242,6 @@ static void sprite_hold_frame(struct desktop *d, uint64_t released)
         int n; const pixman_box32_t *r=pixman_region32_rectangles(&fresh,&n);
         for (int k=0;k<n;k++) desk_damage_add(&d->damage,box_region(r[k]),d->width,d->height);
     }
-    pixman_region32_fini(&fresh);
     hold_owner=owner;
     uint64_t left=fit>done ? fit-done : 0;
     struct desk_box nb; int na;
@@ -6060,6 +6260,10 @@ static void sprite_hold_frame(struct desktop *d, uint64_t released)
     uint64_t spent=time_now(d)-t0;
     h->frame_stage_ns=spent; d->animation.stats.hold_ns+=spent;
     if (done) { h->stage_ns+=spent; h->rate_px+=done; }
+    /* fx-animfluid round 4: after the uploads (a WRITE waits for queued
+     * copies), what this frame uncovers goes to the screen as marked copies. */
+    if (h->ring) ring_queue_early(d,&fresh);
+    pixman_region32_fini(&fresh);
     d->direct_settling=1;   /* RAM is not the scene everywhere inside the box */
 }
 /* fx-animfluid round 2: an opening motion whose hold ends early (a window

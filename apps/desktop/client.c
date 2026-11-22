@@ -1394,13 +1394,22 @@ static int animation_cap(struct desktop *d)
     }
     uint64_t aa=(uint64_t)a.w*(uint64_t)a.h, ab=(uint64_t)b.w*(uint64_t)b.h, full=aa>ab ? aa : ab;
     d->animation.e_lo=0; d->animation.e_hi=4096; d->animation.stats.cap_permille=1000;
+    /* fx-animfluid round 4: a ring hold (compositor.c present_ring) shows what
+     * the image uncovers by engine copies from off-screen rows; its first
+     * moving frame fits a refresh with an image up to desk_ring_first_px. */
+    int ring=animation_closing(d->animation.kind) && desk_hold_ring(d)>0;
+    if (ring) {
+        uint64_t r=desk_ring_first_px(d);
+        if (r<budget) budget=r;
+    }
     if (d->animation.sprite.slide || full<=budget) return 1;
     if ((aa<ab ? aa : ab)>budget) return 0;
     /* A close or minimise repaints the window's whole box in its first moving
      * frame (every pixel is either the scaled image or the scene it uncovers):
-     * a window larger than the budget cannot start one within a refresh, so it
-     * goes at once (as with animations off) instead of with slow frames. */
-    if (animation_closing(d->animation.kind)) return 0;
+     * on the CPU path a window larger than the budget cannot start one within a
+     * refresh, so it goes at once (as with animations off) instead of with slow
+     * frames. A ring hold starts at the largest image that fits instead. */
+    if (animation_closing(d->animation.kind) && !ring) return 0;
     int lo=0, hi=4096;   /* the e where the area crosses the budget */
     for (int k=0;k<14;k++) {
         int mid=(lo+hi)/2;
@@ -1485,6 +1494,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
     d->animation.stats.held=d->animation.hold.active; d->animation.stats.duration_ns=d->animation.duration;
+    d->animation.stats.ring_rows=(unsigned)desk_hold_ring(d);   /* fx-animfluid round 4 */
     if (!animation_cap(d)) {
         /* No size of the image fits a refresh (a window larger than the
          * budget). No image moves, but the change keeps its hold: what lies

@@ -219,3 +219,53 @@ upscaling: bilinear (design 13.3), every frame within a refresh in the T23 model
 | Control Panel first frame (median 644 ms) | ~300 ms constant in `cp_attach` before the first paint; new record `[control] startup-detail` (seven steps) to find which step; deferral not made blind (the first frame's status line depends on the inventory) |
 | First Start-menu scan (2.6 s) | directory watches on the snapshot's roots (`CIUKI_DIR_WATCH`, no ABI change): a menu whose watches are silent asks for no scan and holds no key; a change is scanned 1 s after its first sign; a changed answer repaints the menus and the bar, not the screen; record `[desktop] start-scan`; design `taskbar-start-customization.md` "Snapshot currency and the menu hold" (sources: FindFirstChangeNotification, SHChangeNotify) |
 | Shared account-picture cache logon → desktop | not built: LOGON_UI decodes 96 px pictures from the master `.qoi`, the desktop reads the stored 16-48 px conversions on its icon worker: no common key; host decode 12-270 us; a cache file would not save the read |
+
+## 8. Round 4 (lead decisions 2026-11-21 21:41)
+
+### 8.1 Trial-machine evidence read before the change (boot 57, image 70a5bc3c, build dc66d4e46c32)
+
+Private netlog `legacy/local/physical/unknown/net/boot-000057-70a5bc3c-*.log`, read in place,
+figures only. Build dc66d4e46 contains round 2 (81797d53d), not round 3 (0ed6d7e58).
+- `[logon] transition kind=show ... frames=2 ms=196 frame_max_us=196000 cost_max_us=138001
+  first_us=789001`, `[cpu] task=logon-ui#44 class=2 base=7`: the boot-52 failure again, on round-2
+  code; round 3's high class for LOGON_UI is the fix to verify (7.1).
+- `[desktop] reveal frames=3 ms=249 frame_max_us=137000 interval_max_us=144000`: the hand-off strips
+  ran at 137 ms a frame (the self-test needs 10 frames under 20 ms). Not addressed by rounds 3-4; to
+  be read again on a round-3 image (the session start's load is the same one that starved LOGON_UI).
+- No `[desktop] stall` record in the whole boot (13,921 lines): round 2's idle-stall fix holds on
+  the machine.
+- Six `[desktop] animate` records (round 2's window image): opens 7-19 frames, 31-49 fps,
+  `frame_max_us` 28,000-111,000, the largest frames being commits (32,000-111,000) after
+  `extend_ms` 198-248 (the 250 ms bound on waiting for the hold's slices: the rest is staged in the
+  commit frame); closes 9-12 frames, 56 fps, 36,000-39,000. Per-frame CPU of the 19-frame open:
+  `cpu_us=343000` over 19 frames, 18 ms a frame; composition 92 ns a pixel (`composite_us=42000`,
+  `scene_px=457455`, the model's 95). The host model (`t23hw`, 13.5 of window-animations.md)
+  predicts 15-16 ms frames and commits of 8.5-19 ms for these motions: the slices take longer on the
+  machine than the model's budget lets them, so the motion reaches the 250 ms bound and its commit
+  composes the remainder. Round 3's commits as rows and this round's write-combined slice upload
+  both shorten that path; the machine's figures of a round-3/4 image decide whether the bound must
+  change (the alternative, staging the rest over further refreshes, lengthens the motion).
+
+### 8.2 Item 1: large windows (host T23 model `t23hw`, every frame checked against the software scene)
+
+Implementation: `docs/design/window-animations.md` section 14, `docs/design/framebuffer-write-combining.md`
+amendment of this round. Before = round 3; after = this round on a kernel with the write-combined
+off-screen rows (`DESKACCEL_ONLY=animhw`, `DESKACCEL_WC=1`, the default).
+
+| motion | before | after |
+| --- | --- | --- |
+| close 800x600 | 6 frames / 27-31 fps / 19,000 us, no image | 17 / 65 / 13,472, image from 0.56 scale, 262,164 px a frame by engine copies |
+| minimise 800x600 | 7 / 31 / 19,000, no image | 21 / 62 / 12,303, image from 0.57 scale |
+| open 800x600 | 23 / 61 / 15,280 | 17 / 61 / 15,141 |
+| restore 800x600 | 25 / 60 / 18,358 | 18 / 62 / 15,871 |
+| maximise / restore from maximise 800x600 | 18 / 60 / 13,482 | 9 / 61 / 13,482 |
+| self-test windows | 15-17 / 61-67 / 12,868-15,826 | unchanged |
+
+### 8.3 Items 3-8
+
+- Item 2 (3D path for maximised windows): the lead's own directive (design 13.4).
+- Item 3 (bilinear maximise): kept.
+- Items 4, 5, 7 (Control Panel deferral, Files warm/cold, AutoPlay's first prompt): parallel lane,
+  `build/codex/animfluid-r4-lane-notes.md`, summary in the report.
+- Item 6 (account-picture cache): not built, confirmed.
+- Item 8: suites and the trial checks in `build/codex/animfluid-report.md`.

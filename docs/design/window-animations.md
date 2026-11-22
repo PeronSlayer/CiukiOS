@@ -1084,3 +1084,103 @@ after 19 frames, 300.0 ms, worst frame 14.27 ms. The filtered image is priced at
 `sprite_fit`): every frame stays within a refresh, and the window at its new size waits two more refreshes at the
 end for its slices (the test's bound for this row is 20 frames and 320 ms). The alternative, nearest sampling, keeps
 17 frames with blocky text: filtered was chosen because it fits every frame.
+
+## 14. Round 4: large windows carried by the 2D engine (fx-animfluid, lead decisions of 2026-11-21 21:41)
+
+Lead decision 1: an 800x600-and-larger close or minimise moves the window's image (the owner's
+complaint was exactly the window that "non si smaterializza seguendo l'animazione"), with the
+write-combined off-screen memory of 13.2 and the scene behind kept in video memory and restored by
+the BCI BitBlt. Decision 2 (maximised windows through the 3D engine, 13.4) is the lead's own
+directive; decision 3 keeps the bilinear maximise.
+
+### 14.1 Kernel: write-combined off-screen rows
+
+`docs/design/framebuffer-write-combining.md`, amendment of this round (sources, decision, records).
+In short: the Savage owner grows the framebuffer's MTRR WC range over its off-screen lease (rows
+768-2047 at 1024x768x32: one 8 MiB pair; on the trial machine rows 1024-2047 were UC), maps a
+kernel-only WC alias of those rows while it holds the lease, and fbdev writes a
+`CIUKI_ACCEL_WRITE` band into them with the CPU after the engine is idle (EXA's `exaMemcpyBox` after
+`exaWaitSync`), draining the WC buffers before the engine may copy them. `CIUKI_ACCEL_QUERY`
+answers `CIUKI_ACCEL_CAP_OFFSCREEN_WC` (8). Cost on the T23: the row present's 6.33 ns a byte for
+the copy, plus the band's copy into the staging page and its presenter call, against 40 ns a byte
+plus 30 us a band of host data: 13.2's "25 ns a pixel".
+
+### 14.2 Compositor: the ring hold
+
+A close or minimise whose box (with the shadow) is above the image's frame budget
+(`desk_sprite_budget_px`) on a kernel with `CIUKI_ACCEL_CAP_OFFSCREEN_WC` keeps the hold's
+off-screen rows (`hold_vram`: in steps of 16 rows; 509 of the 616 an 800x600 box needs beside the
+locked wallpaper's 768) and becomes a **ring hold** (`desk_hold_begin_sprite`, `h->ring`):
+- **Staging.** Every slice of the scene behind (`stage_region`, `hold_stage`) is uploaded to those
+  rows as it is staged (`hold_upload`: one WRITE, a write-combined copy in the kernel). The staging
+  rate is learned apart (`ring_stage_learned_ps`; 130 ns a pixel until measured: composition 95 plus
+  the copy and its bands).
+- **What the image uncovers.** At the end of the frame step (`sprite_hold_frame`), after its
+  uploads (a WRITE waits for queued copies), the region the image uncovers this frame that is staged
+  and inside those rows, less the image's new box, a part a drag released and the software pointer
+  (`ring_region`), goes to the screen at once as EXA-marked engine copies from the rows
+  (`ring_queue_early`: `CIUKI_ACCEL_COPY_MARK`, xf86-video-savage `SavagePrepareCopy`/`SavageCopy`
+  through the kernel's copy, `savage_exa.c` lines 351-427). The engine copies while the CPU gives
+  the RAM frame the same pixels from the staged scene (`scene_inner`) and draws the image; the frame
+  waits for the marker before its first CPU access to the screen (`marker_wait`), as
+  `hold_commit_early`. Without markers the same copies go with the frame's present.
+- **The rest of the box** (`present_ring`): the image's box through `present_sprite` (its measured
+  rate); the rows below the off-screen rows, under the pointer or staged late as the kernel's row
+  present, never CPU-replayed WRITE records (they were 13 ms of the first frame in the T23 model).
+- **RAM is kept equal to the screen** inside the box (the fade blends over it); nothing reads RAM as
+  the screen meanwhile (`direct_settling`).
+- **The cap** (`client.c animation_cap`, `desk_ring_first_px`). The first moving frame shows every
+  pixel of the box anew: the image at the image's rate, the rest of the off-screen rows at
+  `DESK_RING_PS` (16 ns: the RAM copy of a staged pixel, 13.4 ns on the T23, plus a share of the
+  copy request; the engine's 10 ns a pixel overlaps), the rows below at the image's rate. The motion
+  starts at the largest image for which that fits `DESK_SPRITE_FRAME_NS` and shrinks from there over
+  the whole duration (smoothstep, the fade over the second half): on the T23 model an 800x600 close
+  starts at 0.56 of the frame's size (`cap=559`). The hold commits as before; its commit's rows come
+  from video memory where they are clean (`present_hold`).
+- **Without an image** (`desk_hold_plain`: no size fits, e.g. a maximised 1024x736 box, whose 232
+  rows below the off-screen rows alone take 9.5 ms) the hold keeps its rows: its slices are
+  uploaded and its commit is engine copies (section 9), no longer row presents.
+- Record: `[desktop] animate ... image= ring_px_max= ring_rows=` (`image=1` when the window's image
+  moved; `ring_px_max` the largest part of a box one frame showed by engine copies; `ring_rows` the
+  off-screen rows of a ring hold). Self-test: `anim_ring_no_image` (a ring hold that drew no image),
+  figure `anim_ring_px` (`docs/design/area-selftest.md`).
+
+### 14.3 Measurements (host T23 model `t23hw`, every frame checked against the software scene)
+
+`tests/host/desktop/deskaccel_test.c`: the fake kernel answers `CIUKI_ACCEL_CAP_OFFSCREEN_WC` and
+prices an off-screen WRITE as the CPU copy (staging copy at the RAM rate, the copy at the row
+present's rate, 4 us a band, no engine) when `offscreen_wc` is set (`DESKACCEL_WC=0` models the
+kernel before this round). The strict gate runs the round-3 rows and then the same rows with the
+write-combined kernel (`animhw-wc`), where the 800x600 close and minimise are gated: every frame
+within a refresh, at least 12 frames, `image=1`.
+
+frames / fps / frame_max_us (commit_us); before = round 3 (13.5), after = this round's kernel.
+
+| motion | before (round 3) | after (write-combined off-screen rows) |
+| --- | --- | --- |
+| close 800x600 | 6 / 27-31 / 19,000, no image (`cap=0`) | 17 / 65 / 13,472 (3,662), image from 0.56 scale (`cap=559`), ring 262,164 px, 509 rows |
+| minimise 800x600 | 7 / 31 / 19,000, no image | 21 / 62 / 12,303 (4,791), image from 0.57 (`cap=566`), ring 339,030 px |
+| open 800x600 | 23 / 61 / 15,280 (8,525) | 17 / 61 / 15,141 (8,525) |
+| restore 800x600 (from its button) | 25 / 60 / 18,358 (9,751) | 18 / 62 / 15,871 (9,735): target met |
+| maximise, restore from maximise 800x600 | 18 / 60 / 13,482 | 9 / 61 / 13,482: the hold's slices upload in 120 ms, no longer 300 |
+| self-test windows (656x477, 608x455) | 15-17 / 61-67 / 12,868-15,826 | unchanged (their boxes fit the CPU path: no ring) |
+
+The first moving frame of the 800x600 close (13.5 ms in the model) is the sprite's scaling and row
+present (150,000 pixels), the RAM copy of the 352,000 pixels it uncovers and the rows below the
+off-screen rows; the engine's 262,000 copied pixels overlap it. The model counts a RAM copy at
+4 bytes a pixel (1.67 ns a byte); the T23 reads and writes 8: about 2.4 ms more for that frame on
+the machine, still within a refresh. The cap is computed with the 13.4 ns figure, so the machine's
+first frame stays within its budget.
+
+### 14.4 Limits
+
+- **The first moving frame shows the image at 0.56-0.57 of the window's size**, not 0.98: a
+  visible step at the start of a large close or minimise (the CPU must present the image and the
+  rows below the off-screen rows in that frame). More off-screen rows would raise it (the locked
+  wallpaper holds 768 of the 1280); the 3D path of 13.4 removes it.
+- **Maximised windows** (1024x736) still change without a moving image (`image=0`, no ring cap
+  fits): lead decision 2, its own directive (13.4).
+- **Adapters without the write-combined off-screen path** (VESA, other 2D drivers, a refused MTRR
+  plan) keep round 3's behaviour (`cap=0` for boxes above the budget).
+- Nothing of this has run on the trial machine; the lead's checks are in the report
+  (`build/codex/animfluid-report.md`).

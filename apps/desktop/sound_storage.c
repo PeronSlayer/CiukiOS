@@ -32,7 +32,19 @@ static const char *sound_root_directory(const char *registry,char personal[256])
     const char *own=desk_personal_directory(personal,256);
     return own ? own : registry;
 }
+/* fx-animfluid round 4: the scheme is two values plus one per sound event,
+ * read from one snapshot of the root (reg_hold). Unheld, each of the 20 reads
+ * refreshed the root first (recovery checks and a whole-file read): the
+ * Control Panel's and the desktop's settings reload paid that on every start. */
+static int registry_values(struct sound_scheme *s,struct reg_root *r);
 static int registry_scheme(struct sound_scheme *s,struct reg_root *r)
+{
+    if (reg_hold(r)) return 0;
+    int found=registry_values(s,r);
+    reg_release(r);
+    return found;
+}
+static int registry_values(struct sound_scheme *s,struct reg_root *r)
 {
     int enabled,found=0; int32_t volume;
     if (!reg_get_bool(r,"Desktop\\Sounds","Enabled",&enabled)) { s->enabled = enabled; found=1; }
