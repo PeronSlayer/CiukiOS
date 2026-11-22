@@ -1715,7 +1715,7 @@ static struct h1_send *find_h1_send(uint32_t token) {
  * bit set. Without a host (no service descriptor) a foreign thread stays ERROR_INVALID_THREAD_ID (1444). */
 #define RELAY_KIND 7
 #define RELAY_TOKEN 0x80000000u
-enum { RELAY_START = 1, RELAY_POLL, RELAY_CANCEL, RELAY_PENDING, RELAY_GET, RELAY_REPLY };
+enum { RELAY_START = 1, RELAY_POLL, RELAY_CANCEL, RELAY_PENDING, RELAY_GET, RELAY_REPLY, RELAY_POST, RELAY_FETCH };
 enum { RELAY_NOTIFY = 1, RELAY_OUTPUT = 2, RELAY_REPLIED = 4 };
 struct relay_record {        /* host_services.py RELAY '<8I7I' */
     uint32_t op, tid, peer, token, flags, bytes, value, error;
@@ -1753,18 +1753,63 @@ static int32_t relay(struct relay_record *r, const void *data, uint32_t bytes, v
  * uninstaller waits so in its first phase (MsgWaitForMultipleObjects(1, process, FALSE, INFINITE,
  * QS_ALLINPUT)) for the second phase's WM_USER+333. */
 static uint32_t relay_newest;
+static void relay_fetch(uint32_t tid);
 static int relay_pending(uint32_t tid) {
     uint32_t now = now_ms();
     if (relay_absent || (relay_quiet && relay_quiet_tid == tid && now - relay_quiet_ms < 4))
         return 0;
     struct relay_record r = {.op = RELAY_PENDING, .tid = tid};
-    int pending = !relay(&r, 0, 0, 0, 0) && !r.error && r.value;
-    relay_quiet = !pending; relay_quiet_tid = tid; relay_quiet_ms = now;
+    int asked = !relay(&r, 0, 0, 0, 0) && !r.error;
+    int pending = asked && r.value;
+    /* fx-xprocwin: messages another process posted to this thread (bytes: how many) join its queue now. */
+    if (asked && r.bytes)
+        relay_fetch(tid);
+    relay_quiet = !pending && !(asked && r.bytes); relay_quiet_tid = tid; relay_quiet_ms = now;
     if (pending && r.token != relay_newest) {
         relay_newest = r.token;
         changed |= W32_QS_SENDMESSAGE;
     }
     return pending;
+}
+/* fx-xprocwin: PostMessage/PostThreadMessage to a thread of another process of the run. The kernel queues a
+ * posted message in the receiver's queue whichever process posts it (src/kernel/proc/win32/message.c
+ * W32_MSG_POST: thread_id over every process, the same credential, QS_POSTMESSAGE; a pointer message is
+ * refused with 87, a string message with ERROR_MESSAGE_SYNC_ONLY 1159); Microsoft Learn, PostMessage: "Places
+ * (posts) a message in the message queue associated with the thread that created the specified window and
+ * returns without waiting". This adapter queued such a message in its own main queue, where no window of it
+ * ever took it. POST leaves it with the run's host (host_services.py SendRelay); the receiver's process sees
+ * how many wait through PENDING and moves them into the receiving thread's queue (FETCH), in order. */
+static int32_t relay_post(struct ciuki_w32_message_args *a, uint32_t me) {
+    struct relay_record r = {.op = RELAY_POST, .tid = me, .peer = a->tid, .message = a->message};
+    if (relay(&r, 0, 0, 0, 0)) { a->error = 1444; return 0; }
+    a->error = r.error;
+    a->result = !r.error;
+    return 0;
+}
+static void relay_fetch(uint32_t tid) {
+    int slot = tid == main_thread_id() ? 0 : thread_slot(tid);
+    if (slot < 0)
+        return;
+    uint32_t room = slot ? WQ - worker_count[slot] : QUEUE - queue_count;
+    if (room > 64)
+        room = 64;
+    if (!room)
+        return;
+    struct ciuki_w32_message got[64];
+    struct relay_record r = {.op = RELAY_FETCH, .tid = tid, .bytes = room * (uint32_t)sizeof(got[0])};
+    if (relay(&r, 0, 0, got, r.bytes) || r.error)
+        return;
+    for (uint32_t k = 0; k < r.value && k < room; k++) {
+        if (slot) {
+            worker_queue[slot][worker_count[slot]] = got[k];
+            worker_bits[slot][worker_count[slot]++] = W32_QS_POSTMESSAGE;
+        } else {
+            queue[queue_count] = got[k];
+            queue_bits[queue_count++] = W32_QS_POSTMESSAGE;
+            changed |= W32_QS_POSTMESSAGE;
+        }
+    }
+    relay_quiet = 0;
 }
 static int sends_waiting_for(uint32_t tid) {
     for (unsigned i = 0; i < SENDS; i++)
@@ -1987,6 +2032,8 @@ static int32_t message(struct ciuki_w32_message_args *a) {
             a->result = 1;
             return 0;
         }
+        if (slot < 0)
+            return relay_post(a, current_tid());   /* fx-xprocwin: a thread of another process */
     }
     if (a->action == W32_MSG_SELECT) {
         yield_turn();

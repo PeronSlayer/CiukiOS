@@ -1614,6 +1614,26 @@ BOOL W32API IsDialogMessageA(HWND dlg, MSG *msg) {
 /* ---- dialog item helpers ----------------------------------------------- */
 HWND W32API GetDlgItem(HWND dlg, int id) {
   U32_GUARD;
+  if (dlg && dlg != U32_DESKTOP && !u32_window(dlg)) {
+    /* fx-xprocwin: another process's dialog: its first child with the
+     * identifier, in its stacking order, from the window server (Wine 10.0
+     * user32/dialog.c GetDlgItem over WIN_ListChildren; Windows answers
+     * for any process's window: WinHelp's caller finds WINHLP32's RichEdit
+     * pane with GetDlgItem(main, 0x701)). */
+    struct u32_tree t;
+    if (!u32_tree_read(dlg, 0, &t))
+      return 0;
+    HWND found = 0;
+    for (UINT i = 0; i < t.count && !found; i++) {
+      const struct w32r_window *v = &t.items[i].v;
+      if ((v->flags & WS_CHILD) && ((int)v->id == id || (uint16_t)v->id == (uint16_t)id))
+        found = u32_hwnd_of(v->hwnd);
+    }
+    u32_tree_free(&t);
+    if (!found)
+      u32_fail(1421);
+    return found;
+  }
   if (!IsWindow(dlg)) {
     u32_fail(1400);
     return 0;
@@ -1630,8 +1650,9 @@ HWND W32API GetDlgItem(HWND dlg, int id) {
 int W32API GetDlgCtrlID(HWND h) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
-  if (!w)
-    return u32_fail(1400);
+  struct w32r_window v;
+  if (!w) /* fx-xprocwin: another process's window (its GWL_ID) */
+    return u32_foreign(h, &v) ? (v.flags & WS_CHILD ? (int)v.id : 0) : u32_fail(1400);
   return w->style & WS_CHILD ? (int)w->id : 0;
 }
 LRESULT W32API SendDlgItemMessageA(HWND dlg, int id, UINT m, WPARAM wp,

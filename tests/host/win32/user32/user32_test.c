@@ -1158,6 +1158,9 @@ static void discard(void) {
   for (UINT i = 0; i < 1000 && PeekMessageA(&msg, 0, 0, 0, 1); i++)
     if (msg.message == WM_PAINT)
       DispatchMessageA(&msg);
+  /* fx-xprocwin: the placements made so far reach the window server now,
+   * not at the next idle wait (which would wake once for them). */
+  u32_geometry_publish();
 }
 static UINT close_acks(UINT from, UINT wire) {
   UINT n = 0;
@@ -6285,6 +6288,7 @@ static void test_production_gdi(void) {
 #include "w32r4_test.inc"
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
+#include "xprocwin_test.inc" /* fx-xprocwin */
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -7626,6 +7630,7 @@ static void run(void) {
   if(getenv("CIUKI_REVFIX_CASE"))test_w98func2(); /* isolate review regressions before MDI */
   test_mdi();
   test_winpos();
+  test_xprocwin(); /* fx-xprocwin */
   test_w98func2();
   test_w32r4();
   test_deactivate_bounded();

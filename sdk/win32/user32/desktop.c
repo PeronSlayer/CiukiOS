@@ -539,7 +539,15 @@ static struct u32_window *event_window(const struct desk_packet *p)
 static BOOL mouse_held(const struct desk_packet *p, const struct u32_thread *t) {
   return t && t->request_wait && (p->opcode == DESK_MOTION || p->opcode == DESK_BUTTON);
 }
+static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred);
+/* fx-xprocwin: what a desktop event places (a drag, a zoom, the desktop's
+ * stacking) reaches w32srv at the idle point only (runtime.c). */
 static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
+  u32_geometry_lazy++;
+  event_dispatch_desktop(p, deferred);
+  u32_geometry_lazy--;
+}
+static void event_dispatch_desktop(const struct desk_packet *p, BOOL deferred) {
   if (p->opcode==DESK_ACCESS_EVENT) { u32_winevent_receive(p->access_event); return; }
   if (p->opcode==DESK_ACCESS_LISTENERS) { u32_winevent_listeners((int)p->flags); return; }   /* fx-t23logs X1 */
   if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */

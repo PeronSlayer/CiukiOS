@@ -666,5 +666,35 @@ class SendRelayTests(unittest.TestCase):
         self.relay.exited(self.me)         # the sender's process ends: its sends go
         self.assertEqual(self.relay.sends, {})
 
+    def post(self, message, lparam=0, peer=None):
+        return self.call(self.me, h.RELAY_POST, self.tid, self.rtid if peer is None else peer,
+                         message=(0x1234, message, 9, lparam, 77, 1, 2))
+
+    def test_posted_messages_fetched_in_order(self):
+        """fx-xprocwin: PostMessage to a thread of another process (the kernel's W32_MSG_POST): queued for the
+        receiving thread, seen through PENDING, taken in order by FETCH, with the kernel's refusals."""
+        WM_CLOSE = 0x10
+        self.assertEqual(self.post(WM_CLOSE)['error'], 0)
+        self.assertEqual(self.post(self.WM_USER + 3)['error'], 0)
+        pending = self.call(self.peer.pid, h.RELAY_PENDING, self.rtid)
+        self.assertEqual((pending['value'], pending['bytes']), (0, 2))   # no send waits; two posted messages
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_PENDING, self.rtid + 1)['bytes'], 0)   # another thread
+        first = self.call(self.peer.pid, h.RELAY_FETCH, self.rtid, bytes_=h.POSTED.size)
+        self.assertEqual((first['value'], first['bytes']), (1, 28))
+        self.assertEqual(h.POSTED.unpack(first['data']), (0x1234, WM_CLOSE, 9, 0, 77, 1, 2))
+        rest = self.call(self.peer.pid, h.RELAY_FETCH, self.rtid, bytes_=64 * h.POSTED.size)
+        self.assertEqual((rest['value'], h.POSTED.unpack(rest['data'])[1]), (1, self.WM_USER + 3))
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_PENDING, self.rtid)['bytes'], 0)
+        # The kernel's refusals: a pointer message, a string message with a string, no such thread.
+        self.assertEqual(self.post(self.WM_SETTEXT, lparam=0x1000)['error'], 87)
+        self.assertEqual(self.post(self.WM_COPYDATA)['error'], 87)
+        self.assertEqual(self.post(self.WM_SETTINGCHANGE, lparam=0x1000)['error'], 1159)
+        self.assertEqual(self.post(self.WM_SETTINGCHANGE)['error'], 0)   # lParam NULL: no string
+        self.assertEqual(self.post(self.WM_USER, peer=self.tid)['error'], 1444)   # this process: not relayed
+        self.assertEqual(self.post(self.WM_USER, peer=0x7ffffff0)['error'], 1444)
+        # A dead receiver's queue goes with it.
+        self.relay.exited(self.peer.pid)
+        self.assertEqual(self.relay.posted, {})
+
 
 if __name__ == '__main__': unittest.main()
