@@ -190,9 +190,9 @@ static int search_root(struct search_walk *w, const char *root)
             fm_entries_free(w->frames[top].list.entries); w->frames[top].list.entries = NULL; w->depth--; continue;
         }
         const struct fm_entry *e = &w->frames[top].list.entries[w->frames[top].next++];
-        if (fm_hidden(w->frames[top].path, e->name) || e->meta.type == FM_OTHER ||
-            (!m->show_hidden && (e->meta.attributes & 2u)) ||
-            (m->hide_system && (e->meta.attributes & 4u))) continue;
+        /* fx-sshchk round 3 decision 6: the internal folders follow Folder Options as in the views */
+        if (e->meta.type == FM_OTHER ||
+            fm_listing_hides(w->frames[top].path, e->name, e->meta.attributes, m->show_hidden, m->hide_system)) continue;
         if (++w->visited > 65536) { r = -E2BIG; break; }
         r = fm_join(w->full, w->frames[top].path, e->name);
         if (r) { search_warning(w, r); continue; }
@@ -202,6 +202,9 @@ static int search_root(struct search_walk *w, const char *root)
         else if (r && (r = search_add(w, e))) break;
         r = 0;
         if (e->meta.type != FM_DIR || !w->q->recursive) continue;
+        /* the internal folders are found but never searched: /mnt holds the
+         * other volumes, /dev the devices (DIR /S does not walk them either) */
+        if (fm_hidden(w->frames[top].path, e->name)) continue;
         if (w->depth == FM_DEPTH) { search_warning(w, -E2BIG); continue; }
         int cycle = 0;
         for (unsigned i = 0; i < w->depth; i++) if (e->meta.ino && e->meta.ino == w->frames[i].meta.ino && e->meta.dev == w->frames[i].meta.dev) cycle = 1;

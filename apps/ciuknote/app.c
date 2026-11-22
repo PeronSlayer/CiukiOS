@@ -395,7 +395,7 @@ static int collect_entry(const char *name, const struct cn_stat *st, void *arg)
     struct { struct du_file_entry *out; unsigned capacity, count; } *c = arg;
     if (c->count >= c->capacity || strlen(name) >= sizeof(c->out->name)) return 0;
     struct du_file_entry *f = &c->out[c->count++];
-    snprintf(f->name, sizeof(f->name), "%s", name); f->directory = st->dir != 0; f->size = st->size;
+    snprintf(f->name, sizeof(f->name), "%s", name); f->directory = st->dir != 0; f->size = st->size; f->attributes = 0;
     return 0;
 }
 static int lister(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count)

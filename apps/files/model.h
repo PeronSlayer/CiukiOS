@@ -232,13 +232,22 @@ int fm_hidden(const char *parent, const char *name);
 /* fx-sshchk item 7: the system's internal folders (fm_hidden: /dev, /mnt,
  * /tmp at the root of C:, the Recycle Bin's folder at a volume root) carry
  * the hidden and system attributes, as Windows' own system folders do: DIR
- * lists them only with /A, Files only with "Show hidden files" on and "Hide
- * protected operating system files" off. fm_internal_attributes(path) is
+ * lists them only with /A, Files only with "Hide protected operating system
+ * files" off (round 6: hidden system items follow that setting alone, as
+ * Windows). fm_internal_attributes(path) is
  * FM_ATTR_INTERNAL for such a path, else 0; fm_internal_shown says whether a
  * view with these two settings shows them. */
 #define FM_ATTR_INTERNAL 0x06u   /* CIUKI_ATTR_HIDDEN | CIUKI_ATTR_SYSTEM */
 uint32_t fm_internal_attributes(const char *path);
 int fm_internal_shown(int show_hidden, int hide_system);
+/* fx-sshchk round 3 decision 6 and round 6: the one rule of every view
+ * (folder listings, Search, address-bar completion, the desktop's icons),
+ * desk_view_hides in apps/desktop/system_folders.h: a hidden item that is
+ * not a system item is shown only with "Show hidden files", a hidden system
+ * item is hidden by "Hide protected operating system files", an item
+ * without the hidden attribute is always shown (system or not, as Windows),
+ * and the internal folders count as hidden+system. 1 when hidden. */
+int fm_listing_hides(const char *parent, const char *name, uint32_t attributes, int show_hidden, int hide_system);
 int fm_volumes(const struct fm_vfs *, fm_emit, void *);
 int fm_volumes_slots(const struct fm_vfs *, uint32_t slots, fm_emit, void *);
 const char *fm_computer_program(const struct fm_model *, unsigned);
@@ -294,6 +303,11 @@ int fm_clipboard_consume(struct fm_model *);
 int fm_clipboard_save(struct fm_model *);
 int fm_clipboard_load(struct fm_model *);
 int fm_view_load(struct fm_model *, int *attributes);
+/* fx-sshchk round 5: fm_view_load that also says where the values came from:
+ * *registry 1 when the user's registry answered (it held them, or files.view
+ * was migrated into it), 0 when no registry was reachable or the process has
+ * none (files.view or the defaults). */
+int fm_view_load_store(struct fm_model *, int *attributes, int *registry);
 int fm_view_save(struct fm_model *, int attributes);
 int fm_unique(struct fm_model *, const char *base, const char *suffix, char *out);
 int fm_create(struct fm_model *, const char *, int directory);

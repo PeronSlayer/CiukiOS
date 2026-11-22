@@ -380,6 +380,11 @@ command shows the broker's record), and Date/Time has no separate SETTINGS keys
   `/Documents` and `C:\Documents` are the shared Documents (`C:\CiukiOS\Shared\Documents` on the
   native layout), and a user's own Documents is `C:\CiukiOS\Users\<name>\Documents` or
   `~/Documents`.
+  fx-sshchk round 3 (lead decision 3): uploads (`-t`, `-r` too) and `ciuki-screenshot` likewise
+  write anywhere the kernel lets the administrator write (`C$` is read/write for Administrators);
+  the protected paths are refused early by `shell_path_uploadable` ("protected destination") and
+  SECRET/SEALED ones by the kernel in any spelling; every refusal and transfer is audited. The
+  `/Documents`-or-profile rule (`shell_path_writable`) no longer gates them.
 - **ciuki-run / programs**: they start with the session's credential, so a windowed program
   still finds no desktop. A later step may let the console desktop host a remote session's
   window (Windows has no counterpart before Terminal Services).

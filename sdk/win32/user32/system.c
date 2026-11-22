@@ -22,7 +22,7 @@ static void appearance_notify(UINT action) {
     appearance_reset_metrics();
     for(UINT i=0;i<U32_WINDOWS;i++) if(u32_windows[i].handle && !u32_windows[i].parent) {
       HWND h=u32_windows[i].handle;
-      PostMessageA(h,21,0,0); PostMessageA(h,0x1a,action,0); InvalidateRect(h,0,1);
+      PostMessageA(h,21,0,0); u32_post_system(h,0x1a,action,0); InvalidateRect(h,0,1);
     }
 }
 void u32_appearance_load(const char *value) {
@@ -410,7 +410,102 @@ void u32_regional_changed(void)
 {
   static const char intl[]="intl";
   for(UINT i=0;i<U32_WINDOWS;i++)
-    if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,0,(LPARAM)(uintptr_t)intl);
+    if(u32_windows[i].handle && !u32_windows[i].parent) u32_notify_system(u32_windows[i].handle,0x1a,0,(LPARAM)(uintptr_t)intl);
+}
+/* fx-sshchk round 5: another program changed a shared setting (Files' Folder
+ * Options: DESK_SETTING_SHELLSTATE, the Explorer settings in the user's
+ * registry). Windows sends WM_SETTINGCHANGE to every top-level window with
+ * lParam the registry leaf ("ShellState", as ReactOS SHGetSetSettings
+ * broadcasts after it writes them; Microsoft: "When the string is a
+ * registry name, it typically indicates only the leaf node in the
+ * registry"), so a program's shell views re-read them.
+ * fx-sshchk round 7: every section the desktop announces, with the topic
+ * Windows uses (Microsoft Learn, WM_SETTINGCHANGE): "intl" (wParam 0) for
+ * the regional formats, "Environment", "Policy" (wParam 1 computer policy,
+ * 0 user policy), the registry leaf "WindowMetrics", WM_SYSCOLORCHANGE for
+ * the colours (SetSysColors: "sends a WM_SYSCOLORCHANGE message to all
+ * windows"), and wParam the SystemParametersInfo action with lParam NULL
+ * for SPI (the wallpaper Regional/Display Properties changed). A change a
+ * Win32 program broadcast itself never comes back here (the desktop tells
+ * the native windows only). */
+void u32_setting_changed(UINT section, UINT value)
+{
+  static const char *const topics[DESK_SETTING_LAST+1]={0,"ShellState","intl","Environment","Policy","WindowMetrics",0,0};
+  if(!section || section>DESK_SETTING_LAST) return;
+  for(UINT i=0;i<U32_WINDOWS;i++) {
+    HWND h=u32_windows[i].handle;
+    if(!h || u32_windows[i].parent) continue;
+    if(section==DESK_SETTING_COLORS) u32_post_system(h,0x15,0,0);   /* WM_SYSCOLORCHANGE */
+    else if(section==DESK_SETTING_SPI) u32_notify_system(h,0x1a,value,0);
+    else u32_notify_system(h,0x1a,section==DESK_SETTING_POLICY ? value : 0,(LPARAM)(uintptr_t)topics[section]);
+  }
+}
+/* fx-sshchk round 6: a Win32 program broadcast WM_SETTINGCHANGE itself
+ * (HWND_BROADCAST, BroadcastSystemMessage) after writing the Explorer
+ * settings, as ReactOS SHGetSetSettings does ("ShellState") or a tweak
+ * program does with the key's path or no string at all. The Win32
+ * top-level windows already have the message (u32_broadcast); the native
+ * windows (Files, the desktop's icons, libdeskui dialogs) hear it through
+ * the desktop (DESK_SETTING_CHANGED request): it re-reads the user's store
+ * and notifies them when the values changed. The name: the leaf
+ * "ShellState" or "Advanced" (Microsoft, WM_SETTINGCHANGE: "it typically
+ * indicates only the leaf node in the registry, but it can also be the full
+ * registry path"), compared without case; no string with wParam 0 too.
+ * fx-sshchk round 7: the other topics a program can broadcast reach the
+ * native windows as well (u32_setting_section): "intl", "Environment",
+ * "Policy" (wParam 1 or 0), "WindowMetrics" (leaf or full path),
+ * WM_SYSCOLORCHANGE, and a SystemParametersInfo action in wParam (with
+ * lParam NULL, "" as Wine sends, or another section name). Other strings
+ * name nothing the native side keeps and are not forwarded. */
+int u32_stricmp(const char *, const char *);   /* classic.c */
+static const char *setting_leaf(const char *text)
+{
+  const char *leaf=text;
+  for(const char *p=text;*p;p++) if(*p=='\\') leaf=p+1;
+  return leaf;
+}
+UINT u32_setting_section(UINT m, WPARAM wp, const char *text, UINT *value)
+{
+  *value=0;
+  if(m==0x15) return DESK_SETTING_COLORS;
+  if(m!=0x1a) return 0;
+  if(text && *text) {
+    const char *leaf=setting_leaf(text);
+    if(!u32_stricmp(leaf,"ShellState") || !u32_stricmp(leaf,"Advanced")) return DESK_SETTING_SHELLSTATE;
+    if(!u32_stricmp(text,"intl")) return DESK_SETTING_INTL;
+    if(!u32_stricmp(leaf,"Environment")) return DESK_SETTING_ENVIRONMENT;
+    if(!u32_stricmp(text,"Policy")) { *value=wp==1; return DESK_SETTING_POLICY; }
+    if(!u32_stricmp(leaf,"WindowMetrics")) return DESK_SETTING_METRICS;
+  } else if(!text && !wp) return DESK_SETTING_SHELLSTATE;
+  if(wp && wp<=0xffffu) { *value=(UINT)wp; return DESK_SETTING_SPI; }
+  return 0;
+}
+void u32_broadcast_native(UINT m, WPARAM wp, LPARAM lp, BOOL wide)
+{
+  if(m!=0x1a && m!=0x15) return;
+  char text[300]; const char *name=0;
+  if(m==0x1a && lp) {
+    UINT n=0; name=text; text[0]=0;
+    if(wide) {
+      const WCHAR *w=(const WCHAR *)lp;
+      while(n<sizeof(text)-1 && w[n]) n++;
+      if(!w[n]) u32_to_ansi(text,sizeof(text),w,-1);   /* longer: no topic of ours, only wParam counts */
+    } else {
+      const char *a=(const char *)lp;
+      while(n<sizeof(text)-1 && a[n]) { text[n]=a[n]; n++; }
+      text[a[n] ? 0 : n]=0;
+    }
+  }
+  UINT value=0, section=u32_setting_section(m,wp,name,&value);
+  if(!section) return;
+  uint8_t data[12];
+  desk_put32(data,section);desk_put32(data+4,DESK_SETTING_NOTIFY);
+  desk_put32(data+8,section==DESK_SETTING_SHELLSTATE ? 0 : value);
+  static struct u32_window context;   /* see u32_input_setting: 4 KiB frame limit */
+  w32_fill(&context,0,sizeof(context));
+  DWORD error=GetLastError();
+  (void)u32_wire(&context,DESK_SETTING_CHANGED,data,sizeof(data),-1);
+  SetLastError(error);
 }
 void u32_input_refresh(void)
 {
@@ -863,7 +958,7 @@ static BOOL saver_spi(UINT action, UINT param, void *out, UINT flags) {
   if (!get && (flags&2))
     for (UINT i=0;i<U32_WINDOWS;i++)
       if (u32_windows[i].handle && !u32_windows[i].parent)
-        SendNotifyMessageA(u32_windows[i].handle,0x1a,action,0);
+        u32_notify_system(u32_windows[i].handle,0x1a,action,0);
   return 1;
 }
 /* fx-bc-acc1 (AC-3, AC-6): ShowSounds, SoundSentry and SerialKeys are the desktop's system-wide settings,
@@ -957,7 +1052,7 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
     BOOL global=acc_global(action,param,out,flags);
     if(global==1 && (flags&2) && action!=56 && action!=62)
       for(UINT i=0;i<U32_WINDOWS;i++)
-        if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,action,0);
+        if(u32_windows[i].handle && !u32_windows[i].parent) u32_notify_system(u32_windows[i].handle,0x1a,action,0);
     return global;
   }
   u32_settings();
@@ -975,7 +1070,7 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
     if(!u32_appearance_commit(&next)) return 0;
     appearance=next; appearance_set=1; spi.min_animate=!(next.effects&AP_NO_WINDOW_ANIMATION);
     if(flags&2) for(UINT i=0;i<U32_WINDOWS;i++)
-      if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,action,0);
+      if(u32_windows[i].handle && !u32_windows[i].parent) u32_notify_system(u32_windows[i].handle,0x1a,action,0);
     return 1;
   }
   if(appearance_set && (action==38 || action==74 || action==0x1002)) {
@@ -992,7 +1087,7 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
     if(!u32_appearance_commit(&next)) return 0;
     appearance=next; appearance_set=1;
     if(flags&2) for(UINT i=0;i<U32_WINDOWS;i++)
-      if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,action,0);
+      if(u32_windows[i].handle && !u32_windows[i].parent) u32_notify_system(u32_windows[i].handle,0x1a,action,0);
     return 1;
   }
   if (action==14 || action==15 || action==16 || action==17 || action==97 ||
@@ -1030,7 +1125,7 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
   if (setter && (flags & 2))
     for (UINT i = 0; i < U32_WINDOWS; i++)
       if (u32_windows[i].handle && !u32_windows[i].parent)
-        SendNotifyMessageA(u32_windows[i].handle, 0x1a, action, 0);
+        u32_notify_system(u32_windows[i].handle,0x1a, action, 0);
   return result;
 }
 /* MessageBeep plays the user's system sound for the icon (the desktop owns the

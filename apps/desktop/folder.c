@@ -187,6 +187,14 @@ struct folder_worker {
     /* fx-w98audit: whether the shared Undo stack holds a step (Edit/desktop
      * menu Undo enablement); re-read only when its file changes. */
     int undo_available, undo_verb; struct fm_meta undo_meta; int undo_known;
+    /* fx-sshchk round 3 decision 6: the user's Folder Options (files.view),
+     * re-read only when that file changes. */
+    struct fm_meta view_meta; int view_known;
+    /* fx-sshchk round 5: the Folder Options live in the user's registry;
+     * desk_folder_view_changed (WM_SETTINGCHANGE "ShellState") bumps
+     * view_generation and the next poll re-reads them (view_seen). */
+    unsigned view_generation, view_seen;
+    uint32_t view_bits; int view_bits_new;   /* what the last read found, for desk_shell_state_read */
     struct desk_file_item container;
     struct desk_union *merged;                 /* sec-user-05: the per-user Desktop is made here once */
     const char *activity;
@@ -298,15 +306,56 @@ static int folder_view_pinned(const struct desktop *d,int completing_rename)
     return d->sh.levels || d->sh.band || d->sh.icon_drag>=0 || d->sh.icon_editing>=0 || d->sh.dnd.active || d->sh.dnd.loading ||
         (f->editing>=0 && f->command!=DF_RENAME && !completing_rename);
 }
+/* fx-sshchk round 5: Folder Options changed (DESK_SETTING_SHELLSTATE): the
+ * icons follow them at the next poll, which starts at the next service and
+ * hands what it read to desk_shell_state_read. 0: no poll to do it. */
+int desk_folder_view_changed(struct desktop *d)
+{
+    struct desk_folder *f=d->sh.folder;
+    struct folder_worker *w=f ? f->worker : NULL;
+    if (!w) return 0;
+    pthread_mutex_lock(&w->lock); w->view_generation++; pthread_mutex_unlock(&w->lock);
+    f->poll_ns=0;   /* the next service starts a poll at once */
+    return 1;
+}
 void desk_folder_changed(struct desktop *d)
 {
     if (d->sh.folder) d->sh.folder->revision++;
     d->sh.icon_count = 0; d->sh.icon_drag=d->sh.click_icon=-1;
     desk_shell_apply(d);
 }
+/* fx-sshchk round 3 decision 6: the desktop shows hidden items and the
+ * protected system ones exactly as Files does, from the user's Folder
+ * Options ("Show hidden files", "Hide protected operating system files"),
+ * as Explorer's desktop follows Explorer's Advanced settings. */
+/* fx-sshchk round 5: also the whole set as DESK_SHELLSTATE_* bits
+ * (DESK_SHELLSTATE_KNOWN when read), for the programs' dialogs. */
+/* *retry: the desktop has a registry transport but the Win32 service did
+ * not answer yet (early boot): what files.view or the defaults gave is used
+ * meanwhile, not announced, and the next poll reads again. */
+static uint32_t folder_view_settings(const struct fm_vfs *physical,int *show_hidden,int *hide_system,int *retry)
+{
+    *show_hidden=0; *hide_system=1; *retry=0;   /* Windows' defaults (fm_init) */
+    struct fm_model *view=malloc(sizeof(*view));   /* a model is ~37 KB: never on the stack */
+    if (!view) return 0;
+    fm_init(view,physical); int attributes=0, registry=0; uint32_t bits=0;
+    int r=fm_view_load_store(view,&attributes,&registry);
+    *retry=fm_registry_exchange && !registry;
+    if (!r) {
+        *show_hidden=view->show_hidden; *hide_system=view->hide_system;
+        bits=DESK_SHELLSTATE_KNOWN | (view->show_hidden ? DESK_SHELLSTATE_SHOW_HIDDEN : 0u) |
+             (view->hide_system ? DESK_SHELLSTATE_HIDE_SYSTEM : 0u) | (view->hide_extensions ? DESK_SHELLSTATE_HIDE_EXTENSIONS : 0u) |
+             (attributes ? DESK_SHELLSTATE_ATTRIBUTES : 0u) | (view->single_click ? DESK_SHELLSTATE_SINGLE_CLICK : 0u) |
+             (view->separate_windows ? DESK_SHELLSTATE_SEPARATE_WINDOWS : 0u);
+        if (*retry) bits=0;
+    }
+    fm_destroy(view); free(view);
+    return bits;
+}
 static int folder_init(struct desktop *d, const struct fm_vfs *fs,int deferred)
 {
     struct desk_folder *f = calloc(1, sizeof(*f)); if (!f) return -ENOMEM;
+    const struct fm_vfs *base=fs;
     /* sec-user-05: a profile desktop merges the folder every user sees. */
     const char *common=profile_common_folder(34);
     if (strcmp(folder_path(d),common)) {
@@ -318,6 +367,8 @@ static int folder_init(struct desktop *d, const struct fm_vfs *fs,int deferred)
     int r=0;
     if (f->merged && !deferred) (void)desk_union_ensure(f->merged);   /* sec-user-05: the user's Desktop exists from the start */
     snprintf(f->model.path,sizeof(f->model.path),"%s",folder_path(d));
+    int view_retry=0;   /* the worker's first poll reads them again (view_known 0) */
+    if (!deferred) folder_view_settings(base,&f->model.show_hidden,&f->model.hide_system,&view_retry);
     if (!deferred) r=folder_refresh(&f->model);
     if (r && f->merged) {   /* not made (yet): the view still lists the All Users items */
         snprintf(f->model.path,sizeof(f->model.path),"%s",folder_path(d)); r=folder_refresh(&f->model);
@@ -807,7 +858,8 @@ struct folder_check { const struct fm_model *model; const uint16_t *index; unsig
 static int check_entry(const char *name, const struct fm_meta *meta, void *arg)
 {
     struct folder_check *check=arg;
-    if (!strcmp(name,".") || !strcmp(name,"..") || fm_hidden(check->model->path,name)) return 0;
+    if (!strcmp(name,".") || !strcmp(name,"..") ||
+        fm_listing_hides(check->model->path,name,meta->attributes,check->model->show_hidden,check->model->hide_system)) return 0;
     if (!*name || strlen(name)>=FM_NAME || strchr(name,'/')) return -EIO;
     if (++check->count>FM_ENTRIES) return -E2BIG;
     unsigned slot=entry_bucket(name);
@@ -870,9 +922,26 @@ static void *folder_poll_worker(void *arg)
         }
         struct folder_check check={.model=&w->snapshot,.index=w->index};
         struct fm_vfs *fs=&w->snapshot.fs;
+        int view_changed=0;
+        {   /* fx-sshchk round 3 decision 6: Folder Options changed in Files (or over SSH): list again with them */
+            const struct fm_vfs *physical=w->merged ? w->merged->base : fs;
+            struct fm_meta meta={0};
+            if (physical->stat_path(physical->ctx,fm_session_file(FM_SESSION_VIEW),&meta)) memset(&meta,0,sizeof(meta));
+            pthread_mutex_lock(&w->lock); unsigned generation=w->view_generation; pthread_mutex_unlock(&w->lock);
+            if (!w->view_known || generation!=w->view_seen ||
+                meta.size!=w->view_meta.size || meta.modified!=w->view_meta.modified || meta.ino!=w->view_meta.ino) {
+                folder_activity(w,"view-options");
+                int hidden=0,system=0,retry=0; uint32_t bits=folder_view_settings(physical,&hidden,&system,&retry);
+                pthread_mutex_lock(&w->lock); w->view_bits=bits; w->view_bits_new=1; pthread_mutex_unlock(&w->lock);
+                view_changed=hidden!=w->result.show_hidden || system!=w->result.hide_system;
+                w->snapshot.show_hidden=w->result.show_hidden=hidden;
+                w->snapshot.hide_system=w->result.hide_system=system;
+                w->view_meta=meta; w->view_known=!retry; w->view_seen=generation;
+            }
+        }
         w->hide_infotips=!fm_navigation_infotips(fs);
         w->error=fs->list(fs->ctx,w->snapshot.path,FM_LIST_NAMES_ONLY,check_entry,&check);
-        w->different=!w->error && (check.changed || check.count!=w->snapshot.count);
+        w->different=!w->error && (view_changed || check.changed || check.count!=w->snapshot.count);
         if (!w->migrated) { (void)rb_migrate(fs); if (w->merged) (void)desk_union_ensure(w->merged); w->migrated=1; }
         w->bin_full=rb_full(fs,w->fixed);
         {
@@ -914,6 +983,8 @@ static int poll_start(struct desk_folder *f,struct desktop *d)
     fm_init(&w->snapshot,&f->model.fs); fm_init(&w->result,&f->model.fs);
     snprintf(w->result.path,sizeof(w->result.path),"%s",f->model.path);
     snprintf(w->snapshot.path,sizeof(w->snapshot.path),"%s",f->model.path);
+    w->snapshot.show_hidden=w->result.show_hidden=f->model.show_hidden;   /* fx-sshchk round 3: the settings it was listed with */
+    w->snapshot.hide_system=w->result.hide_system=f->model.hide_system;
     /* filesperf4: the worker's snapshot is a copy with its own name pool (see poll_service). fx-testsgreen: the
      * first copy is made here, with the listing the shell is about to adopt (folder_init: desk_folder_changed
      * bumps f->revision once, right after), so the first poll of an unchanged folder allocates nothing either. */
@@ -990,6 +1061,7 @@ static void poll_service(struct desktop *d)
     if (!w) return;
     if (du_mailbox_trylock(&w->lock,&d->mailbox_retry)) return;
     struct fm_model *m=&f->model;
+    if (w->view_bits_new) { w->view_bits_new=0; if (w->view_bits) desk_shell_state_read(d,w->view_bits); }   /* fx-sshchk round 5 */
     if (w->ready && !folder_view_pinned(d,0)) {
         f->hide_infotips=w->hide_infotips;
         if (w->bin_full!=f->bin_full && !f->busy) { f->bin_full=w->bin_full; desk_shell_bin_state(d,f->bin_full); }
@@ -1000,6 +1072,7 @@ static void poll_service(struct desktop *d)
             w->result.result_paths=NULL; w->result.result_count=0;
             struct fm_entry *old=m->entries;
             m->entries=w->result.entries; m->count=w->result.count; m->capacity=w->result.capacity;
+            m->show_hidden=w->result.show_hidden; m->hide_system=w->result.hide_system;   /* fx-sshchk round 3 */
             m->active=m->anchor=0; m->find_length=0; m->find[0]=0;
             w->result.entries=NULL; w->result.count=w->result.capacity=0;
             fm_entries_free(old); desk_folder_changed(d);

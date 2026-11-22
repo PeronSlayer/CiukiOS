@@ -34,7 +34,7 @@ static const char help_text[] =
     "SYSTEMINFO, TZUTIL, REG, ...; command /? for its help); exit ends the session.\n"
     "The session runs under your administrator account: the kernel refuses SECRET system paths and\n"
     "writes to SEALED ones, as at the console (system files change only through ciuki-update).\n"
-    "scp and ciuki-screenshot write under /Documents or a profile only.\n"
+    "scp and ciuki-screenshot read and write wherever your account may (C:\\ as C$), protected paths excepted.\n"
     "No network access in a remote session (sockets and network paths need a console session; beta).\n");
 
 static int protected_path(struct shell *s, const char *what, const char *path)
@@ -94,8 +94,8 @@ static int cmd_type(struct shell *s, const char *path)
 /* The client's scp server side: `scp -t <dir>` (upload) or `-f <path>`
  * (download). scp runs under the administrator's credential, so the kernel
  * refuses protected paths; paths.c refuses them first with a message
- * (uploads under /Documents or a profile; fx-sshchk item 8: downloads,
- * recursive ones too, wherever the administrator may read). Every spelling
+ * (fx-sshchk item 8 and round 3 decision 3: downloads and uploads,
+ * recursive ones too, wherever the administrator may read or write). Every spelling
  * reaches this check: SCP, ciuki-run scp, ciuki-run SCP. The path is the
  * last word (shell_scp_split keeps "/Program Files" whole) in cmd's
  * namespace (shell_scp_path: C:\Games, ~/Documents); scp gets its POSIX
@@ -168,7 +168,7 @@ int shell_execute(struct shell *s, int argc, char *argv[])
         return power(s, CIUKI_POWER_OFF, "shutdown");
     if (IS("ciuki-screenshot")) {
         if (argc < 2) { shell_write(s, _("usage: ciuki-screenshot <file.bmp>\n")); return 2; }
-        if (!shell_path_writable(argv[1])) return protected_path(s, "ciuki-screenshot", argv[1]);
+        if (!shell_path_uploadable(argv[1])) return protected_path(s, "ciuki-screenshot", argv[1]);   /* round 3 decision 3 */
         return shell_screenshot(s, argv[1]);
     }
     if (IS("ciuki-stop")) {

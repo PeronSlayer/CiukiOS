@@ -606,8 +606,71 @@ enum desk_opcode {
      *   (handle, generation); the kernel copies each frame only into the
      *   region's visible boxes, which the desktop republishes whenever the
      *   window moves, is covered, uncovered, minimised or restored. */
-    DESK_GPU_WINDOW = 126, DESK_GPU_WINDOW_EVENT = 127
+    DESK_GPU_WINDOW = 126, DESK_GPU_WINDOW_EVENT = 127,
+    /* fx-sshchk round 5: WM_SETTINGCHANGE. SETTING_CHANGED (desktop to
+     * program, no window, no fds, 12-byte payload): u32 section
+     * (DESK_SETTING_*), u32 flags (DESK_SETTING_NOTIFY: a change, sent to
+     * every v2 native window and v3 Win32 process; without it, the current
+     * value, sent to each new native window), u32 value (SHELLSTATE: the
+     * DESK_SHELLSTATE_* bits of the user's Folder Options, as the desktop
+     * read them from HKCU\...\Explorer\Advanced, ShellState and
+     * CabinetState; DESK_SHELLSTATE_KNOWN set when it could read them).
+     * Files asks for the announcement with DESK_SETTINGS request
+     * DESK_SETTINGS_SHELLSTATE after its Folder Options write the registry;
+     * the desktop re-reads the store and, when the values changed, notifies.
+     * libdeskui keeps the value for its Open/Save As and Browse For Folder
+     * dialogs and counts the changes (du_setting_generation); USER32 posts
+     * WM_SETTINGCHANGE (wParam 0, lParam the registry leaf "ShellState") to
+     * the process's top-level windows, as ReactOS SHGetSetSettings
+     * broadcasts after it writes the Explorer settings and as Microsoft's
+     * WM_SETTINGCHANGE page describes ("the leaf node in the registry").
+     * fx-sshchk round 6: also a v3 request from a Win32 program (windowless,
+     * same 12 bytes, flags DESK_SETTING_NOTIFY, value 0) whose USER32
+     * broadcast WM_SETTINGCHANGE for the section (HWND_BROADCAST, lParam
+     * "ShellState" or the Explorer\Advanced key, or 0 with wParam 0): the
+     * desktop re-reads the store and notifies the native windows only (the
+     * Win32 top-level windows already had the broadcast); V3_RESULT 0, or
+     * -EPERM without a shell, -EBUSY while a session query runs.
+     * fx-sshchk round 7: one section per WM_SETTINGCHANGE topic a Win32
+     * program can broadcast (Microsoft Learn, WM_SETTINGCHANGE; Environment
+     * Variables), and WM_SYSCOLORCHANGE (SetSysColors), in both directions:
+     * USER32 forwards the program's broadcast (request value: POLICY its
+     * wParam, SPI the SystemParametersInfo action, else 0) and the desktop
+     * tells the native windows; a change made on the native side (Regional
+     * Settings, the wallpaper) reaches the Win32 windows as WM_SETTINGCHANGE
+     * with the same topic. desk_setting_value_valid checks the value. */
+    DESK_SETTING_CHANGED = 128
 };
+#define DESK_SETTING_SHELLSTATE 1u   /* Folder Options (Explorer\Advanced, ShellState, CabinetState) */
+#define DESK_SETTING_INTL 2u         /* fx-sshchk round 7: lParam "intl", the regional formats; value 0 */
+#define DESK_SETTING_ENVIRONMENT 3u  /* lParam "Environment"; value 0 */
+#define DESK_SETTING_POLICY 4u       /* lParam "Policy"; value wParam: 1 computer policy, 0 user policy */
+#define DESK_SETTING_METRICS 5u      /* lParam "WindowMetrics" (Control Panel\Desktop\WindowMetrics); value 0 */
+#define DESK_SETTING_COLORS 6u       /* WM_SYSCOLORCHANGE (SetSysColors, the appearance colours); value 0 */
+#define DESK_SETTING_SPI 7u          /* wParam a SystemParametersInfo action (1..0xFFFF), e.g. SPI_SETDESKWALLPAPER 20 */
+#define DESK_SETTING_LAST 7u
+#define DESK_SETTING_NOTIFY 1u
+#define DESK_SPI_SETDESKWALLPAPER 20u
+#define DESK_SPI_SETDESKPATTERN 21u
+#define DESK_SHELLSTATE_SHOW_HIDDEN 0x01u
+#define DESK_SHELLSTATE_HIDE_SYSTEM 0x02u
+#define DESK_SHELLSTATE_HIDE_EXTENSIONS 0x04u
+#define DESK_SHELLSTATE_ATTRIBUTES 0x08u
+#define DESK_SHELLSTATE_SINGLE_CLICK 0x10u
+#define DESK_SHELLSTATE_SEPARATE_WINDOWS 0x20u
+#define DESK_SHELLSTATE_KNOWN 0x80000000u
+#define DESK_SHELLSTATE_VALUES 0x8000003fu
+/* fx-sshchk round 7: the value a DESK_SETTING_CHANGED record may carry for its section. */
+static inline int desk_setting_value_valid(unsigned section, unsigned value)
+{
+    switch (section) {
+    case DESK_SETTING_SHELLSTATE: return !(value & ~DESK_SHELLSTATE_VALUES);
+    case DESK_SETTING_POLICY: return value <= 1u;
+    case DESK_SETTING_SPI: return value >= 1u && value <= 0xffffu;
+    case DESK_SETTING_INTL: case DESK_SETTING_ENVIRONMENT: case DESK_SETTING_METRICS: case DESK_SETTING_COLORS: return !value;
+    default: return 0;
+    }
+}
 #define DESK_HOTKEYS 64u
 #define DESK_REGIONAL_FIELDS 26u /* REG_FIELDS of sdk/libciuki/regional_model.h (checked in client.c) */
 /* AREATEST operations (areatest_desk.c):

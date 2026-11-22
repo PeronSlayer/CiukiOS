@@ -11777,8 +11777,114 @@ GPU_WINDOW_EVENT (desktop to client, 32 bytes): u32 serial answered (0
   window moves, is covered, uncovered, minimised or restored.
 
 ```c
-DESK_GPU_WINDOW = 126, DESK_GPU_WINDOW_EVENT = 127
+DESK_GPU_WINDOW = 126, DESK_GPU_WINDOW_EVENT = 127,
+```
+
+fx-sshchk round 5: WM_SETTINGCHANGE. SETTING_CHANGED (desktop to
+program, no window, no fds, 12-byte payload): u32 section
+(DESK_SETTING_*), u32 flags (DESK_SETTING_NOTIFY: a change, sent to
+every v2 native window and v3 Win32 process; without it, the current
+value, sent to each new native window), u32 value (SHELLSTATE: the
+DESK_SHELLSTATE_* bits of the user's Folder Options, as the desktop
+read them from HKCU\...\Explorer\Advanced, ShellState and
+CabinetState; DESK_SHELLSTATE_KNOWN set when it could read them).
+Files asks for the announcement with DESK_SETTINGS request
+DESK_SETTINGS_SHELLSTATE after its Folder Options write the registry;
+the desktop re-reads the store and, when the values changed, notifies.
+libdeskui keeps the value for its Open/Save As and Browse For Folder
+dialogs and counts the changes (du_setting_generation); USER32 posts
+WM_SETTINGCHANGE (wParam 0, lParam the registry leaf "ShellState") to
+the process's top-level windows, as ReactOS SHGetSetSettings
+broadcasts after it writes the Explorer settings and as Microsoft's
+WM_SETTINGCHANGE page describes ("the leaf node in the registry").
+fx-sshchk round 6: also a v3 request from a Win32 program (windowless,
+same 12 bytes, flags DESK_SETTING_NOTIFY, value 0) whose USER32
+broadcast WM_SETTINGCHANGE for the section (HWND_BROADCAST, lParam
+"ShellState" or the Explorer\Advanced key, or 0 with wParam 0): the
+desktop re-reads the store and notifies the native windows only (the
+Win32 top-level windows already had the broadcast); V3_RESULT 0, or
+-EPERM without a shell, -EBUSY while a session query runs.
+fx-sshchk round 7: one section per WM_SETTINGCHANGE topic a Win32
+program can broadcast (Microsoft Learn, WM_SETTINGCHANGE; Environment
+Variables), and WM_SYSCOLORCHANGE (SetSysColors), in both directions:
+USER32 forwards the program's broadcast (request value: POLICY its
+wParam, SPI the SystemParametersInfo action, else 0) and the desktop
+tells the native windows; a change made on the native side (Regional
+Settings, the wallpaper) reaches the Win32 windows as WM_SETTINGCHANGE
+with the same topic. desk_setting_value_valid checks the value.
+
+```c
+DESK_SETTING_CHANGED = 128
 };
+#define DESK_SETTING_SHELLSTATE 1u
+```
+
+Folder Options (Explorer\Advanced, ShellState, CabinetState)
+
+```c
+#define DESK_SETTING_INTL 2u
+```
+
+fx-sshchk round 7: lParam "intl", the regional formats; value 0
+
+```c
+#define DESK_SETTING_ENVIRONMENT 3u
+```
+
+lParam "Environment"; value 0
+
+```c
+#define DESK_SETTING_POLICY 4u
+```
+
+lParam "Policy"; value wParam: 1 computer policy, 0 user policy
+
+```c
+#define DESK_SETTING_METRICS 5u
+```
+
+lParam "WindowMetrics" (Control Panel\Desktop\WindowMetrics); value 0
+
+```c
+#define DESK_SETTING_COLORS 6u
+```
+
+WM_SYSCOLORCHANGE (SetSysColors, the appearance colours); value 0
+
+```c
+#define DESK_SETTING_SPI 7u
+```
+
+wParam a SystemParametersInfo action (1..0xFFFF), e.g. SPI_SETDESKWALLPAPER 20
+
+```c
+#define DESK_SETTING_LAST 7u
+#define DESK_SETTING_NOTIFY 1u
+#define DESK_SPI_SETDESKWALLPAPER 20u
+#define DESK_SPI_SETDESKPATTERN 21u
+#define DESK_SHELLSTATE_SHOW_HIDDEN 0x01u
+#define DESK_SHELLSTATE_HIDE_SYSTEM 0x02u
+#define DESK_SHELLSTATE_HIDE_EXTENSIONS 0x04u
+#define DESK_SHELLSTATE_ATTRIBUTES 0x08u
+#define DESK_SHELLSTATE_SINGLE_CLICK 0x10u
+#define DESK_SHELLSTATE_SEPARATE_WINDOWS 0x20u
+#define DESK_SHELLSTATE_KNOWN 0x80000000u
+#define DESK_SHELLSTATE_VALUES 0x8000003fu
+```
+
+fx-sshchk round 7: the value a DESK_SETTING_CHANGED record may carry for its section.
+
+```c
+static inline int desk_setting_value_valid(unsigned section, unsigned value)
+{
+    switch (section) {
+    case DESK_SETTING_SHELLSTATE: return !(value & ~DESK_SHELLSTATE_VALUES);
+    case DESK_SETTING_POLICY: return value <= 1u;
+    case DESK_SETTING_SPI: return value >= 1u && value <= 0xffffu;
+    case DESK_SETTING_INTL: case DESK_SETTING_ENVIRONMENT: case DESK_SETTING_METRICS: case DESK_SETTING_COLORS: return !value;
+    default: return 0;
+    }
+}
 #define DESK_HOTKEYS 64u
 #define DESK_REGIONAL_FIELDS 26u
 ```
@@ -15518,6 +15624,11 @@ enum du_dialog_icon { DU_DLG_ICON_NONE, DU_DLG_ICON_INFO, DU_DLG_ICON_WARNING, D
 ```
 
 Directory entries for the open/save dialog, from a replaceable lister.
+fx-sshchk round 4: attributes are the Windows FILE_ATTRIBUTE_* bits
+(DU_FILE_ATTR_HIDDEN, DU_FILE_ATTR_SYSTEM, ...) with DU_FILE_ATTR_KNOWN
+set when the lister filled them; a lister that leaves them 0 (zeroed or
+never set) lets the dialog read them from the native file information
+when the user's Folder Options would hide something.
 
 ```c
 #define DU_FILE_NAME 766
@@ -15526,9 +15637,83 @@ Directory entries for the open/save dialog, from a replaceable lister.
 255 UTF-16 units in UTF-8, matching the native file model
 
 ```c
-struct du_file_entry { char name[DU_FILE_NAME]; int directory; uint64_t size; };
+struct du_file_entry {
+    char name[DU_FILE_NAME];
+    int directory;
+    uint64_t size;
+    uint32_t attributes;
+};
+#define DU_FILE_ATTR_READONLY 0x01u
+#define DU_FILE_ATTR_HIDDEN 0x02u
+#define DU_FILE_ATTR_SYSTEM 0x04u
+#define DU_FILE_ATTR_KNOWN 0x80000000u
 typedef int (*du_lister)(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
 int du_posix_lister(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
+```
+
+fx-sshchk round 5: the Win32 registry transport of this process, as
+Files' fm_registry_exchange (w32srv records, sdk/win32/include/w32/
+server.h): a program that has one installs it before its first dialog,
+and the toolkit then reads the user's Folder Options from the registry
+(HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced).
+NULL: the toolkit uses the values the desktop read from there and sent to
+the window (DESK_SETTING_CHANGED), else the files.view copy an earlier
+release wrote (before its migration).
+
+```c
+extern uint32_t (*du_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+```
+
+fx-sshchk round 5: WM_SETTINGCHANGE for native programs. The desktop
+sends DESK_SETTING_CHANGED to every window when a shared setting changes;
+du_setting_generation counts these changes per section (0 before the
+first; the current value a new window receives is not one), so a
+program re-reads that setting when the count moved, from any thread.
+DU_SETTING_SHELLSTATE: the Folder Options ("ShellState").
+
+```c
+#define DU_SETTING_SHELLSTATE 1u
+```
+
+fx-sshchk round 7: the other WM_SETTINGCHANGE topics, from the native
+side or a Win32 program's broadcast (protocol.h DESK_SETTING_*): the
+regional formats ("intl": call setlocale(LC_ALL, "") again to read
+them), "Environment", "Policy", "WindowMetrics", the system colours
+(WM_SYSCOLORCHANGE) and a SystemParametersInfo action (the wallpaper).
+The window's message hook also receives each DESK_SETTING_CHANGED
+(index the section, values[0] the value), as a Win32 window receives
+WM_SETTINGCHANGE.
+
+```c
+#define DU_SETTING_INTL 2u
+#define DU_SETTING_ENVIRONMENT 3u
+#define DU_SETTING_POLICY 4u
+#define DU_SETTING_METRICS 5u
+#define DU_SETTING_COLORS 6u
+#define DU_SETTING_SPI 7u
+unsigned du_setting_generation(unsigned section);
+```
+
+fx-sshchk round 4 decision 5: the Open/Save As and Browse For Folder
+dialogs list a folder as Files does, by the user's Folder Options
+("Show hidden files", "Hide protected operating system files"; round 5:
+read from the registry store above), as Windows' common dialogs follow Explorer's settings unless
+OFN_FORCESHOWHIDDEN is given. du_folder_view_read reads the two settings
+(both 0 when the user never saved them, Files' defaults);
+du_folder_view_filter drops, in place, the entries of folder such a view
+hides (the system's internal folders count as hidden+system,
+apps/desktop/system_folders.h) and returns the count kept; force is
+OFN_FORCESHOWHIDDEN ("a file that is marked both system and hidden is not
+shown").
+
+```c
+struct du_folder_view {
+    int show_hidden;
+    int hide_system;
+};
+void du_folder_view_read(struct du_folder_view *);
+unsigned du_folder_view_filter(const struct du_folder_view *, int force, const char *folder,
+                               struct du_file_entry *entries, unsigned count);
 
 struct du_dialog {
     enum du_dialog_kind kind;
@@ -16165,6 +16350,9 @@ not exist with the Windows wording. The New Folder button calls make_dir
 DU_FILE_CREATE_PROMPT asks before Open returns a missing file name; Yes
 returns the path without creating it, No/Cancel keep the picker open.
 FILE_MUST_EXIST takes precedence. Save As keeps its overwrite behaviour.
+The list follows the user's Folder Options for hidden and protected
+files (du_folder_view_filter); DU_FILE_FORCE_SHOW_HIDDEN is
+OFN_FORCESHOWHIDDEN. A hidden name typed in full is still found.
 Returns 0 or -errno (the folder could not be listed).
 
 ```c
@@ -16172,7 +16360,7 @@ struct du_file_filter { const char *label, *pattern; };
 enum { DU_FILE_SAVE = 1, DU_FILE_OVERWRITE_PROMPT = 2, DU_FILE_FILE_MUST_EXIST = 4,
        DU_FILE_PATH_MUST_EXIST = 8, DU_FILE_NO_NEW_FOLDER = 16,
        DU_FILE_ALLOW_MULTIPLE = 32, DU_FILE_READONLY_BOX = 64, DU_FILE_READONLY = 128,
-       DU_FILE_CREATE_PROMPT = 256 };
+       DU_FILE_CREATE_PROMPT = 256, DU_FILE_FORCE_SHOW_HIDDEN = 512 };
 typedef int (*du_mkdir_fn)(void *ctx, const char *path);
 typedef int (*du_rename_fn)(void *ctx, const char *from, const char *to);
 typedef int (*du_remove_fn)(void *ctx, const char *path);
@@ -16328,6 +16516,8 @@ DU_FOLDER_EDITBOX enables a typed destination with validation. The
 tree starts at root and opens initial. prompt is shown above
 the tree. F2 and Make New Folder edit the selected non-root name in place;
 rename_dir defaults to POSIX rename, Enter commits and Escape cancels.
+The tree follows the user's Folder Options for hidden and protected
+folders, as Files and SHBrowseForFolder do (du_folder_view_filter).
 Result: DU_EV_DIALOG index 0, text the folder path.
 
 ```c

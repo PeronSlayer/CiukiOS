@@ -154,8 +154,7 @@ int rb_server_slot_free(const struct rb_server *s)
 static uint64_t commit_deadline(struct wr_server *w)
 {
     uint64_t due=wr_directory_deadline(w);
-    if(!w->session_only)for(unsigned h=0;h<2;h++)
-        if(w->hive[h].dirty&&w->hive[h].dirty_since+2000<due)due=w->hive[h].dirty_since+2000;
+    if(!w->session_only){uint64_t hives=wr_hive_deadline(w);if(hives<due)due=hives;}   /* fx-sshchk round 3: mounted user hives too */
     return due;
 }
 /* fx-acceptwake: the earliest own timer of the service, as a wait bound:

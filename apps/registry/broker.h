@@ -64,7 +64,6 @@ struct rb_link {
     uint64_t snapshot_token;
     struct rb_identity snapshot_identity;
     struct rb_identity identity;
-    unsigned mounts;   /* fx-sshchk decision 3: the w32srv user-hive mounts (bits) this link holds */
 };
 struct rb_checker;
 struct rb_recovery;
@@ -100,10 +99,15 @@ uint32_t rb_flush(struct rb_broker *);
  * after 5 s, and retain the broker until a later attempt succeeds. */
 struct rb_stop { uint64_t started, next_try; unsigned begun; uint32_t error; };
 int rb_stop_step(struct rb_broker *,struct rb_stop *,uint64_t now);
-/* fx-sshchk decision 3: the primary hive is the console user's (or the
- * first user's); every other user's own hive is mounted beside it under
- * HKU\<SID> while one of their links lives (wr_mount_profile), and an
- * administrator's HKU\<SID> access loads a user who is not logged on. */
+/* fx-sshchk decision 3 and round 3: the primary hive is the console
+ * user's (or the first user's); every other user's own hive is mounted
+ * beside it under HKU\<SID> (wr_mount_profile), and an administrator's
+ * HKU\<SID> access loads a user who is not logged on. A mount stays while a
+ * link of its user or an open handle uses it; round 4 decision 1 (Windows:
+ * no cache) commits and unloads it after the request, link exit or logon
+ * that left it unused. Memory exhaustion answers 8, never "not found". A
+ * console logon demotes the previous primary user's hive to a mount in
+ * place: no handle closes. */
 /* Single active interactive session, as frozen by the security contract.
  * The caller provides an already broker-loaded private hive. No path or uid
  * can be chosen by request bytes. Bind only while no client links exist. */

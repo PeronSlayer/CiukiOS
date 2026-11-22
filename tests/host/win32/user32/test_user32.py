@@ -208,6 +208,10 @@ class User32Tests(unittest.TestCase):
                      'ChangeMenuA/W, MenuItemFromPoint','DrawCaption','SwapMouseButton','Get/SetMessageExtraInfo',
                      'EnumDisplaySettingsExA, ChangeDisplaySettingsExA, EnumDisplayDevicesA','DDEML: KeepStringHandle','RegisterHotKey/UnregisterHotKey'):
             self.assertIn('TRACE fx-gap61 w32r4 '+part,output)
+        self.assertIn('TRACE fx-sshchk round 5 SETTING_CHANGED -> WM_SETTINGCHANGE "ShellState" to top-level windows only',output)
+        self.assertIn('TRACE fx-sshchk round 6 HWND_BROADCAST: top-level windows of every process (directory), strings copied',output)
+        self.assertIn('TRACE fx-sshchk round 7 async pointer messages: ERROR_MESSAGE_SYNC_ONLY',output)
+        self.assertIn('TRACE fx-sshchk round 7 SETTING_CHANGED topics',output)
         self.assertIn('PASS fx-gap61 w32r4 Windows 98 USER32 ports from Wine 10.0',output)
         self.assertIn('TRACE fx-wormsw16 AnyPopup: visible owned top-level window only',output)
         self.assertIn('TRACE fx-wormsauto foreign windows: GetWindow desktop walk across processes in EnumWindows order',output)

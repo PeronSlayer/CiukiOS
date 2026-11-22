@@ -1156,6 +1156,17 @@ struct desktop {
     /* fx-gap61 w32r4: Win32 RegisterHotKey registrations of every connection (DESK_HOTKEY); anchor is the
      * owning connection's slot + 1, 0 for a free entry. */
     struct desk_win32_hotkey { int anchor; uint32_t window, id, modifiers, vk, tid; } win32_hotkeys[DESK_HOTKEYS];
+    /* fx-sshchk round 5: the user's Folder Options as the desktop last read
+     * them (DESK_SHELLSTATE_* bits, DESK_SHELLSTATE_KNOWN once read), sent in
+     * DESK_SETTING_CHANGED; shell_state_announce: a program reported a change
+     * (client.c DESK_ANNOUNCE_ALL from Files, DESK_ANNOUNCE_NATIVE from a
+     * Win32 program's WM_SETTINGCHANGE broadcast, fx-sshchk round 6). */
+    uint32_t shell_state;
+    int shell_state_announce;
+    /* fx-sshchk round 7: a Win32 program broadcast an appearance topic
+     * (WindowMetrics, WM_SYSCOLORCHANGE, an appearance SPI action): the
+     * theme poll re-reads desktop.cfg at its next turn, not 2 s later. */
+    int theme_reread;
     int launch_show;              /* scoped by the shortcut launcher */
     int launch_console;           /* fx-areafix-life2: the shortcut's "Close on exit" (DESK_LINK_CONSOLE_*), scoped likewise */
     int (*drop_snapshot)(struct desktop *); /* private read-only drag surface */
@@ -1675,6 +1686,9 @@ void desk_window_record(const struct desktop *, int index, const char *state);
 const char *desk_window_state(const struct desktop *, int index);
 int desk_next_window(const struct desktop *, int excluded, uint32_t pid, const char *application);
 void desk_preferences_changed(struct desktop *);
+void desk_setting_changed(struct desktop *, unsigned section);   /* fx-sshchk round 5: a program changed a shared setting */
+void desk_setting_announce(struct desktop *, unsigned section, uint32_t value, int native_only);   /* fx-sshchk round 7: other WM_SETTINGCHANGE topics */
+void desk_shell_state_read(struct desktop *, uint32_t values);   /* fx-sshchk round 5: the folder poll read the Folder Options */
 void desk_layout_cancel(struct desktop *);
 unsigned desk_layout_for(const struct desktop *, int);
 void desk_layout_select(struct desktop *, int, unsigned);

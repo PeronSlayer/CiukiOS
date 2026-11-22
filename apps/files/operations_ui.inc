@@ -41,7 +41,15 @@ static int operation_lister_emit(const char *name,const struct fm_meta *meta,voi
     if (!strcmp(name,".") || !strcmp(name,"..") || (l->folders && meta->type!=FM_DIR)) return 0;
     if (l->count==l->capacity) return 0;
     if (strlen(name)>=sizeof(l->rows[0].name)) return 0;
-    struct du_file_entry *e=&l->rows[l->count++]; strcpy(e->name,name); e->directory=meta->type==FM_DIR; e->size=meta->size; return 0;
+    struct du_file_entry *e=&l->rows[l->count++]; strcpy(e->name,name); e->directory=meta->type==FM_DIR; e->size=meta->size;
+#if defined(__ciuki__) || defined(__i386__)
+    /* fx-sshchk round 4: the native listing carries the FAT attributes (and the internal folders'), Files' own;
+     * FM_ATTR_VIEW shares the top bit with DU_FILE_ATTR_KNOWN, so only the attribute bits pass */
+    e->attributes=(meta->attributes&0xffffu)|DU_FILE_ATTR_KNOWN;
+#else
+    e->attributes=0;   /* host listings without metadata: the dialog reads them when needed */
+#endif
+    return 0;
 }
 static int operation_list(void *ctx,const char *path,struct du_file_entry *out,unsigned cap,unsigned *count)
 {

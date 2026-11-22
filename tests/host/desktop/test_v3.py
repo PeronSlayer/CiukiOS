@@ -34,6 +34,9 @@ class DesktopV3Tests(unittest.TestCase):
         self.assertIn('PASS fx-ddraw8 LEASE_EVENT', result.stdout)
         self.assertIn('PASS fx-followups1 Win32 tooltips fade in on show', result.stdout)
         self.assertIn('PASS fx-gamekeys v3 slow client', result.stdout)
+        self.assertIn('PASS fx-sshchk round 5 SETTING_CHANGED', result.stdout)
+        self.assertIn('PASS fx-sshchk round 6 SETTING_CHANGED from a Win32 broadcast', result.stdout)
+        self.assertIn('PASS fx-sshchk round 7 SETTING_CHANGED topics', result.stdout)
         self.assertIn('PASS fx-ghl: a program that reads nothing', result.stdout)
         (ROOT / 'build/codex/f5-09-v3.log').write_text(result.stdout + result.stderr)
         record = {}
