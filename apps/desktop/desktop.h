@@ -1038,7 +1038,9 @@ struct desktop {
     struct desk_win32_hotkey { int anchor; uint32_t window, id, modifiers, vk, tid; } win32_hotkeys[DESK_HOTKEYS];
     /* fx-sshchk round 5: the user's Folder Options as the desktop last read
      * them (DESK_SHELLSTATE_* bits, DESK_SHELLSTATE_KNOWN once read), sent in
-     * DESK_SETTING_CHANGED; shell_state_announce: a program reported a change. */
+     * DESK_SETTING_CHANGED; shell_state_announce: a program reported a change
+     * (client.c DESK_ANNOUNCE_ALL from Files, DESK_ANNOUNCE_NATIVE from a
+     * Win32 program's WM_SETTINGCHANGE broadcast, fx-sshchk round 6). */
     uint32_t shell_state;
     int shell_state_announce;
     int launch_show;              /* scoped by the shortcut launcher */

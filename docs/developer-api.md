@@ -11590,6 +11590,13 @@ WM_SETTINGCHANGE (wParam 0, lParam the registry leaf "ShellState") to
 the process's top-level windows, as ReactOS SHGetSetSettings
 broadcasts after it writes the Explorer settings and as Microsoft's
 WM_SETTINGCHANGE page describes ("the leaf node in the registry").
+fx-sshchk round 6: also a v3 request from a Win32 program (windowless,
+same 12 bytes, flags DESK_SETTING_NOTIFY, value 0) whose USER32
+broadcast WM_SETTINGCHANGE for the section (HWND_BROADCAST, lParam
+"ShellState" or the Explorer\Advanced key, or 0 with wParam 0): the
+desktop re-reads the store and notifies the native windows only (the
+Win32 top-level windows already had the broadcast); V3_RESULT 0, or
+-EPERM without a shell, -EBUSY while a session query runs.
 
 ```c
 DESK_SETTING_CHANGED = 128

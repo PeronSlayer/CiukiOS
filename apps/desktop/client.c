@@ -99,7 +99,7 @@ static void text_caret(struct desktop *d,int i,const struct desk_packet *p)
     c->text_caret=clipped;c->text_caret_stamp=++d->acc.tracking_serial;
 }
 static uint64_t client_clock(struct desktop *);
-static void shell_state_send(struct desktop *, int, int);   /* fx-sshchk round 5 */
+static void shell_state_send(struct desktop *, int, int, int);   /* fx-sshchk round 5, round 6 native_only */
 static int netsurf_wallpaper_request(const struct desk_client *c, const struct desk_packet *p)
 {
     static const char prefix[] = "--set-wallpaper=";
@@ -2174,7 +2174,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->step_width = p.step_width; c->step_height = p.step_height;
         if (!++d->next_window_id) ++d->next_window_id;
         c->window_id = d->next_window_id;
-        if (d->shell_state&DESK_SHELLSTATE_KNOWN) shell_state_send(d,i,0);   /* fx-sshchk round 5: the current Folder Options */
+        if (d->shell_state&DESK_SHELLSTATE_KNOWN) shell_state_send(d,i,0,0);   /* fx-sshchk round 5: the current Folder Options */
         c->task_order=++d->next_task_order;
         memcpy(c->title, p.title, sizeof(c->title));
         c->frame = desk_frame(s.width, s.height, 0, DESK_TOPBAR);
@@ -5917,16 +5917,19 @@ void desk_preferences_changed(struct desktop *d)
  * to all top-level windows (learn.microsoft.com/windows/win32/winmsg/
  * wm-settingchange; ReactOS SHGetSetSettings sends it after the write). */
 /* One SETTING_CHANGED(SHELLSTATE) to client k (-1: every program). notify:
- * a change, also to Win32 processes (USER32 posts WM_SETTINGCHANGE);
- * otherwise the current value for native windows only. */
-static void shell_state_send(struct desktop *d, int target, int notify)
+ * a change, also to Win32 processes (USER32 posts WM_SETTINGCHANGE) unless
+ * native_only; otherwise the current value for native windows only.
+ * fx-sshchk round 6: native_only when a Win32 program broadcast the
+ * change itself (its USER32 already sent WM_SETTINGCHANGE to every Win32
+ * top-level window, HWND_BROADCAST), so no Win32 window hears it twice. */
+static void shell_state_send(struct desktop *d, int target, int notify, int native_only)
 {
     for (int k=target<0 ? 0 : target;k<(target<0 ? DESK_CLIENTS : target+1);k++) {
         struct desk_client *c=&d->clients[k];
         struct ciuki_message event;
         if (!c->hello || c->channel<0) continue;
         if (c->version==DESK_V3_VERSION) {
-            if (c->v3_peer || !notify) continue;
+            if (c->v3_peer || !notify || native_only) continue;
             desk_v3_message(&event,DESK_SETTING_CHANGED,12,0,0,0);
             desk_put32(event.data+16,DESK_SETTING_SHELLSTATE); desk_put32(event.data+20,DESK_SETTING_NOTIFY);
             desk_put32(event.data+24,d->shell_state);
@@ -5940,12 +5943,21 @@ static void shell_state_send(struct desktop *d, int target, int notify)
         desk_queue(d,k,&event);
     }
 }
-void desk_setting_changed(struct desktop *d, unsigned section)
+/* announce: DESK_ANNOUNCE_ALL from a native writer (Files' Folder Options),
+ * DESK_ANNOUNCE_NATIVE from a Win32 program's broadcast (USER32 forwarded
+ * its WM_SETTINGCHANGE, fx-sshchk round 6); both pending: every program. */
+#define DESK_ANNOUNCE_ALL 1
+#define DESK_ANNOUNCE_NATIVE 2
+static void setting_changed(struct desktop *d, unsigned section, int announce)
 {
     if (section!=DESK_SETTING_SHELLSTATE) return;
-    d->shell_state_announce=1;
-    if (!desk_folder_view_changed(d)) { d->shell_state_announce=0; shell_state_send(d,-1,1); }   /* no folder poll to re-read them */
+    d->shell_state_announce|=announce;
+    if (!desk_folder_view_changed(d)) {   /* no folder poll to re-read them */
+        int pending=d->shell_state_announce; d->shell_state_announce=0;
+        shell_state_send(d,-1,1,!(pending&DESK_ANNOUNCE_ALL));
+    }
 }
+void desk_setting_changed(struct desktop *d, unsigned section) { setting_changed(d,section,DESK_ANNOUNCE_ALL); }
 /* The folder poll read the Folder Options (values | DESK_SHELLSTATE_KNOWN):
  * the first reading goes to the open native windows; a later different one
  * is a change, announced to every program. */
@@ -5954,8 +5966,8 @@ void desk_shell_state_read(struct desktop *d, uint32_t values)
     uint32_t old=d->shell_state; int announce=d->shell_state_announce;
     d->shell_state=values; d->shell_state_announce=0;
     if (values==old) return;
-    if (old&DESK_SHELLSTATE_KNOWN || announce) shell_state_send(d,-1,1);
-    else shell_state_send(d,-1,0);
+    if (old&DESK_SHELLSTATE_KNOWN || announce) shell_state_send(d,-1,1,announce==DESK_ANNOUNCE_NATIVE);
+    else shell_state_send(d,-1,0,0);
 }
 /* fx-gap61 w32r3: a Win32 program's SetLocaleInfo (DESK_REGIONAL). The value is checked, applied to the
  * resident settings and saved by the desktop that owns the profile's desktop.cfg, so no later save reverts
@@ -6226,6 +6238,19 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     if(p.opcode==DESK_REGIONAL && !id && !generation) {
         int error=regional_setting(d,&p);
+        if(p.request)v3_reply(d,peer,&p,error);
+        return error;
+    }
+    if(p.opcode==DESK_SETTING_CHANGED && !id && !generation) {
+        /* fx-sshchk round 6: a Win32 program broadcast WM_SETTINGCHANGE for
+         * the Explorer settings (HWND_BROADCAST, lParam "ShellState"; USER32
+         * forwards it): the desktop re-reads the store as for Files' request
+         * and tells the native windows, which are not Win32 top-level
+         * windows (Microsoft: HWND_BROADCAST reaches "all top-level windows
+         * in the system"). Any Win32 program may ask, as any may broadcast;
+         * the reading is the user's own registry, never the request. */
+        int error=!d->shell ? -EPERM : desk_session_busy(d) ? -EBUSY : 0;
+        if(!error) setting_changed(d,p.index,DESK_ANNOUNCE_NATIVE);
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
     }

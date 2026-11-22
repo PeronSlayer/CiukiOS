@@ -299,6 +299,241 @@ static void r4_setting_event(UINT section, UINT flags, UINT value) {
   desk_put32(m->data + 20, flags);
   desk_put32(m->data + 24, value);
 }
+/* fx-sshchk round 6: HWND_BROADCAST reaches the top-level windows of every
+ * process (Microsoft Learn, SendMessage; Wine 10.0 win32u/message.c
+ * broadcast_message, is_message_broadcastable), here two processes of the
+ * production kernel queues: process A (fixture threads 0 and 1) and process
+ * B (thread 2), plus a window B's USER published only in the w32srv window
+ * directory (another process's table). The WM_SETTINGCHANGE string reaches
+ * B as a copy (src/kernel/proc/win32/message.c string_message); the native
+ * windows hear "ShellState" through the desktop (DESK_SETTING_CHANGED). */
+static struct {
+  HWND h;
+  UINT m;
+  WPARAM wp;
+  LPARAM lp;
+  unsigned thread;
+  char text[96];
+} bc_log[64];
+static UINT bc_logged, bc_registered;
+static LRESULT W32API bc_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == 0x1a || m == 0x2d || m == WM_USER + 77 || (bc_registered && m == bc_registered)) {
+    if (bc_logged < 64) {
+      bc_log[bc_logged].h = h;
+      bc_log[bc_logged].m = m;
+      bc_log[bc_logged].wp = wp;
+      bc_log[bc_logged].lp = lp;
+      bc_log[bc_logged].thread = ui_kernel_current();
+      bc_log[bc_logged].text[0] = 0;
+      if (m == 0x1a && lp)
+        strncpy(bc_log[bc_logged].text, (const char *)lp, sizeof(bc_log[0].text) - 1);
+    }
+    bc_logged++;
+    return 0;
+  }
+  return DefWindowProcA(h, m, wp, lp);
+}
+static UINT bc_count(HWND h, UINT m) {
+  UINT n = 0;
+  for (UINT i = 0; i < bc_logged && i < 64; i++)
+    n += bc_log[i].h == h && bc_log[i].m == m;
+  return n;
+}
+static int bc_last(HWND h, UINT m) {
+  int at = -1;
+  for (UINT i = 0; i < bc_logged && i < 64; i++)
+    if (bc_log[i].h == h && bc_log[i].m == m)
+      at = (int)i;
+  return at;
+}
+/* The kernel records naming the directory-only window. */
+static HWND bc_watch;
+static struct {
+  UINT action, message, bytes, error;
+  char text[96];
+} bc_kernel[16];
+static UINT bc_kernel_count;
+static int32_t bc_backend(void *record, DWORD bytes) {
+  struct ciuki_w32_header *header = record;
+  struct ciuki_w32_message_args *a = record;
+  int watched = header->operation == W32_MESSAGE && bc_watch && a->message.window == U32_PTR(bc_watch) &&
+                (a->action == W32_MSG_START || a->action == W32_MSG_NOTIFY || a->action == W32_MSG_POST ||
+                 a->action == W32_MSG_SEND) && bc_kernel_count < 16;
+  UINT at = bc_kernel_count;
+  if (watched) {
+    bc_kernel[at].action = a->action;
+    bc_kernel[at].message = a->message.message;
+    bc_kernel[at].bytes = a->bytes;
+    bc_kernel[at].text[0] = 0;
+    if (a->bytes && a->bytes <= sizeof(bc_kernel[0].text))
+      memcpy(bc_kernel[at].text, (const void *)(uintptr_t)a->buffer, a->bytes);
+    bc_kernel_count++;
+  }
+  int32_t r = ui_kernel_call(record, bytes);
+  if (watched)
+    bc_kernel[at].error = a->error;
+  return r;
+}
+/* Every other fixture thread answers its sent messages while thread 0 waits. */
+static unsigned bc_nesting;
+static void bc_pump(void) {
+  if (bc_nesting)
+    return;
+  bc_nesting++;
+  unsigned before = ui_kernel_current();
+  for (unsigned t = 0; t < 5; t++)
+    if (t != before) {
+      ui_kernel_switch(t);
+      MSG m;
+      PeekMessageA(&m, 0, 0, 0, QS_SENDMESSAGE << 16);
+    }
+  ui_kernel_switch(before);
+  bc_nesting--;
+}
+static UINT bc_forwards(UINT from) {
+  UINT n = 0;
+  for (UINT k = from; k < outgoing_count; k++)
+    if (outgoing[k].data[0] == DESK_V3_VERSION && outgoing[k].data[1] == DESK_SETTING_CHANGED) {
+      CHECK(desk_get32(outgoing[k].data + 4) && !desk_get32(outgoing[k].data + 8) && !desk_get32(outgoing[k].data + 12));
+      CHECK(desk_get32(outgoing[k].data + 16) == DESK_SETTING_SHELLSTATE &&
+            desk_get32(outgoing[k].data + 20) == DESK_SETTING_NOTIFY && !desk_get32(outgoing[k].data + 24));
+      n++;
+    }
+  return n;
+}
+static void bc_drain_all(void);
+static void bc_drain(unsigned thread) {
+  unsigned before = ui_kernel_current();
+  ui_kernel_switch(thread);
+  MSG msg;
+  for (UINT guard = 0; guard < 64 && PeekMessageA(&msg, 0, 0, 0, PM_REMOVE); guard++)
+    DispatchMessageA(&msg);
+  ui_kernel_switch(before);
+}
+/* Posted broadcasts also reach the fixture's other windows (threads 1, 3, 4). */
+static void bc_drain_all(void) {
+  for (unsigned t = 0; t < 5; t++)
+    bc_drain(t);
+}
+static void test_broadcast_processes(void) {
+  const HWND all = (HWND)(uintptr_t)0xffff;
+  WNDCLASSA c = {.lpfnWndProc = bc_proc, .lpszClassName = "fx-sshchk bcast"};
+  CHECK(RegisterClassA(&c));
+  bc_registered = RegisterWindowMessageA("fx-sshchk round 6 broadcast");
+  CHECK(bc_registered >= 0xc000);
+  HWND a = CreateWindowExA(0, c.lpszClassName, "A", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+  HWND ac = CreateWindowExA(0, c.lpszClassName, "A child", WS_CHILD, 0, 0, 5, 5, a, 0, 0, 0);
+  ui_kernel_switch(2);
+  CHECK(RegisterClassA(&c) || GetLastError() == 1410);
+  HWND b = CreateWindowExA(0, c.lpszClassName, "B", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+  HWND bc = CreateWindowExA(0, c.lpszClassName, "B child", WS_CHILD, 0, 0, 5, 5, b, 0, 0, 0);
+  struct w32r_reply r;
+  CHECK(u32_directory(W32R_WINDOW_ALLOC, 0, u32_tid(), 1, WS_POPUP | WS_VISIBLE, "B foreign", 0, 0, &r, 0, 0));
+  HWND f = (HWND)(uintptr_t)r.key;
+  DWORD pid_b = u32_pid(), tid_b = u32_tid();
+  ui_kernel_switch(0);
+  CHECK(a && ac && b && bc && f && !u32_window(f) && IsWindow(f));
+  DWORD pid = 0;
+  CHECK(GetWindowThreadProcessId(b, &pid) == tid_b && pid == pid_b && pid_b != u32_pid());
+  CHECK(GetWindowThreadProcessId(f, &pid) == tid_b && pid == pid_b);
+  int32_t (*saved)(void *, DWORD) = u32_backend.call;
+  u32_backend.call = bc_backend;
+  bc_watch = f;
+  ui_kernel_schedule(bc_pump);
+  static const char shell[] = "ShellState";
+
+  /* SendMessageTimeout: every process's top-level windows, never a child; B gets its own copy of the
+   * string; the directory-only window's thread gets the copied string from the kernel; result 1
+   * (Wine); the native windows hear it through the desktop, once. */
+  bc_logged = bc_kernel_count = 0;
+  UINT from = outgoing_count;
+  uintptr_t result = 0;
+  CHECK(SendMessageTimeoutA(all, 0x1a, 0, (LPARAM)shell, 2 /* SMTO_ABORTIFHUNG */, 500, &result) && result == 1);
+  CHECK(bc_count(a, 0x1a) == 1 && bc_count(b, 0x1a) == 1 && !bc_count(ac, 0x1a) && !bc_count(bc, 0x1a));
+  int at = bc_last(a, 0x1a);
+  CHECK(bc_log[at].lp == (LPARAM)shell && bc_log[at].thread == 0);
+  at = bc_last(b, 0x1a);
+  CHECK(bc_log[at].lp != (LPARAM)shell && !strcmp(bc_log[at].text, shell) && bc_log[at].thread == 2);
+  CHECK(bc_kernel_count == 1 && bc_kernel[0].message == 0x1a && bc_kernel[0].bytes == sizeof(shell) &&
+        !strcmp(bc_kernel[0].text, shell) && !bc_kernel[0].error);
+  CHECK(bc_forwards(from) == 1);
+
+  /* SendMessage (A and W), SendNotifyMessage, SendMessageCallbackW, BroadcastSystemMessage (BSF_QUERY):
+   * the same windows; the Explorer key's full path forwards too, "Environment" does not. */
+  static const WCHAR advanced[] = u"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
+  bc_logged = 0;
+  from = outgoing_count;
+  CHECK(SendMessageA(all, 0x1a, 0, (LPARAM) "Environment") == 1);
+  CHECK(SendMessageW(all, 0x1a, 0, (LPARAM)advanced) == 1);
+  CHECK(bc_count(a, 0x1a) == 2 && bc_count(b, 0x1a) == 2 && !bc_count(bc, 0x1a));
+  CHECK(!strcmp(bc_log[bc_last(b, 0x1a)].text, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"));
+  CHECK(bc_forwards(from) == 1);
+  bc_logged = 0;
+  from = outgoing_count;
+  CHECK(SendNotifyMessageA(all, 0x1a, 0, (LPARAM)shell));
+  CHECK(SendMessageCallbackW(all, 0x1a, 0, (LPARAM)u"ShellState", r4_callback, 0x99));
+  bc_drain(2);
+  CHECK(bc_count(b, 0x1a) == 2 && !strcmp(bc_log[bc_last(b, 0x1a)].text, shell));
+  DWORD recipients = 8; /* BSM_APPLICATIONS */
+  CHECK(BroadcastSystemMessageA(0x1u | 0x20u /* BSF_QUERY | BSF_FORCEIFHUNG */, &recipients, 0x1a, 0, (LPARAM)shell) == 1);
+  CHECK(bc_count(b, 0x1a) == 3 && bc_count(a, 0x1a) >= 3 && !bc_count(bc, 0x1a));
+  CHECK(bc_forwards(from) == 3);
+  bc_drain_all();
+
+  /* A registered message is broadcast and posted to B and to the directory-only window; a private one
+   * (WM_USER..0xBFFF) goes nowhere (Wine is_message_broadcastable). */
+  bc_logged = bc_kernel_count = 0;
+  from = outgoing_count;
+  CHECK(PostMessageA(all, bc_registered, 5, 6));
+  CHECK(SendMessageA(all, WM_USER + 77, 0, 0) == 1 && PostMessageA(all, WM_USER + 77, 0, 0));
+  bc_drain_all();
+  CHECK(bc_count(a, bc_registered) == 1 && bc_count(b, bc_registered) == 1 && !bc_count(ac, bc_registered));
+  CHECK(!bc_count(a, WM_USER + 77) && !bc_count(b, WM_USER + 77));
+  CHECK(bc_kernel_count == 1 && bc_kernel[0].action == W32_MSG_POST && bc_kernel[0].message == bc_registered &&
+        !bc_kernel[0].error);
+  CHECK(!bc_forwards(from));
+
+  /* No address of A reaches B: a string is never posted to another process (Microsoft, PostMessage;
+   * Wine ERROR_MESSAGE_SYNC_ONLY), in USER and in the kernel, while A's own windows still get it; a
+   * pointer message USER does not copy skips B's windows; the kernel refuses a raw string pointer and
+   * an unterminated copy. */
+  bc_logged = bc_kernel_count = 0;
+  SetLastError(0);
+  CHECK(!PostMessageA(b, 0x1a, 0, (LPARAM)shell) && GetLastError() == 1159);
+  CHECK(PostMessageA(b, 0x1a, 0, 0));
+  CHECK(PostMessageA(all, 0x1a, 0, (LPARAM)shell));
+  SetLastError(0);
+  CHECK(!u32_queue(tid_b, f, 0x1a, 0, (LPARAM)shell, QS_POSTMESSAGE, u32_ticks(), u32_pointer) &&
+        GetLastError() == 1159);
+  bc_drain_all();
+  CHECK(bc_count(a, 0x1a) == 1 && bc_count(b, 0x1a) == 1 && !bc_log[bc_last(b, 0x1a)].lp);
+  CHECK(bc_kernel_count == 1 && bc_kernel[0].error == 1159);
+  uint8_t item[24] = {0};
+  CHECK(SendMessageTimeoutA(all, 0x2d /* WM_DELETEITEM */, 0, (LPARAM)item, 2, 500, &result));
+  CHECK(bc_count(a, 0x2d) == 1 && !bc_count(b, 0x2d));
+  struct ciuki_w32_message_args k = {.action = W32_MSG_START, .tid = tid_b,
+                                     .message = {U32_PTR(b), 0x1a, 0, U32_PTR(shell), 0, 0, 0}};
+  SetLastError(0);
+  CHECK(!u32_message(&k) && GetLastError() == 87);
+  static const char unterminated[3] = {'a', 'b', 'c'};
+  k = (struct ciuki_w32_message_args){.action = W32_MSG_START, .tid = tid_b, .buffer = U32_PTR(unterminated), .bytes = 3,
+                                      .message = {U32_PTR(b), 0x1a, 0, U32_PTR(unterminated), 0, 0, 0}};
+  SetLastError(0);
+  CHECK(!u32_message(&k) && GetLastError() == 87);
+
+  ui_kernel_schedule(0);
+  bc_watch = 0;
+  u32_backend.call = saved;
+  CHECK(DestroyWindow(ac) && DestroyWindow(a));
+  ui_kernel_switch(2);
+  CHECK(DestroyWindow(bc) && DestroyWindow(b));
+  CHECK(u32_directory(W32R_WINDOW_FREE, f, 0, 0, 0, "", 0, 0, &r, 0, 0));
+  ui_kernel_switch(0);
+  bc_drain_all();
+  UnregisterClassA(c.lpszClassName, 0);
+  puts("TRACE fx-sshchk round 6 HWND_BROADCAST: top-level windows of every process (directory), strings copied, "
+       "never posted across processes, private messages not broadcast, native windows through the desktop");
+}
 static void test_w32r4_setting_changed(HWND top) {
   MSG msg;
   HWND popup = CreateWindowExA(0, "w32r4 ports", "", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
@@ -834,6 +1069,7 @@ static void test_w32r4(void) {
 
   test_w32r4_hotkeys(top);
   test_w32r4_setting_changed(top);
+  test_broadcast_processes();
   CHECK(DestroyWindow(top));
   ui_kernel_switch(1);
   CHECK(DestroyWindow(remote));

@@ -120,7 +120,8 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * fx-os-help: a NULL window is only the authenticated Help broker request;
    * its result is matched by the connection request token, with both IDs zero. */
   if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH) ||
-      (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL && op!=DESK_HOTKEY) ||
+      (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL && op!=DESK_HOTKEY &&
+              op!=DESK_SETTING_CHANGED /* fx-sshchk round 6 */) ||
       (w->wire && !w->generation) || (w->closing && op != DESK_CLOSE))) ||
       !u32_connect())
     return 0;

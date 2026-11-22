@@ -335,7 +335,7 @@ void desk_folder_changed(struct desktop *d)
  * meanwhile, not announced, and the next poll reads again. */
 static uint32_t folder_view_settings(const struct fm_vfs *physical,int *show_hidden,int *hide_system,int *retry)
 {
-    *show_hidden=*hide_system=0; *retry=0;
+    *show_hidden=0; *hide_system=1; *retry=0;   /* Windows' defaults (fm_init) */
     struct fm_model *view=malloc(sizeof(*view));   /* a model is ~37 KB: never on the stack */
     if (!view) return 0;
     fm_init(view,physical); int attributes=0, registry=0; uint32_t bits=0;

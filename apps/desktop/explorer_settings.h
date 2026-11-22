@@ -63,13 +63,25 @@
 /* The Folder Options this store carries, as Files' model holds them (0/1). */
 struct desk_explorer_view {
     int show_hidden;        /* Hidden 1 */
-    int hide_system;        /* ShowSuperHidden 0 (Hidden 0 without ShowSuperHidden) */
+    int hide_system;        /* ShowSuperHidden 0 (Hidden 0 or 2 without ShowSuperHidden); 1 by default */
     int hide_extensions;    /* HideFileExt 1 */
     int attributes;         /* ShowAttribCol 1 */
     int single_click;       /* ShellState without fDoubleClickInWebView */
     int separate_windows;   /* CabinetState fNewWindowMode */
 };
 typedef uint32_t (*desk_explorer_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+/* fx-sshchk round 6: the values a view uses before anything is stored:
+ * Windows' Hidden 2 and ShowSuperHidden 0 ("Hide protected operating system
+ * files" on); the other choices are Files' own defaults (all off). */
+#define DESK_EXPLORER_VIEW_DEFAULTS {0, 1, 0, 0, 0, 0}
+/* files.view (apps/files/transfer.c) written before round 6 ("CiukiFilesView1"
+ * and 4 or 6 digits) kept the earlier rule, under which "Show hidden files"
+ * off also hid the hidden system items; round 6 appends a seventh digit, 1,
+ * for the Windows rule (system_folders.h desk_view_hides). An older copy is
+ * read so that the same items stay hidden: hide_system becomes 1 whenever
+ * show_hidden was 0. */
+static inline int desk_explorer_legacy_hide_system(int show_hidden, int hide_system)
+{ return hide_system || !show_hidden; }
 
 static inline uint32_t desk_explorer_le32(const uint8_t *p)
 { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -179,8 +191,11 @@ static inline int desk_explorer_view_read(desk_explorer_exchange x, struct desk_
     struct desk_explorer_view out = *v;
     if (!h && hidden <= 2) {
         out.show_hidden = hidden == 1;
-        if (hidden == 0) out.hide_system = 1;   /* Windows 98: "Do not show hidden or system files" */
-        else if (s) out.hide_system = 0;       /* 1 shows all files, 2 shows the system ones */
+        /* Without ShowSuperHidden (a Windows 98 hive): 1 "Show all files" shows
+         * the hidden system items too; 2 "Do not show hidden files" and 0 "Do
+         * not show hidden or system files" hide them (round 6: items with the
+         * system attribute alone are always shown, as Windows 2000 and later). */
+        if (s) out.hide_system = hidden != 1;
     }
     if (!s) out.hide_system = !super;
     if (!f) out.hide_extensions = !!ext;

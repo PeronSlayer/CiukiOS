@@ -426,6 +426,50 @@ void u32_setting_changed(UINT section)
   for(UINT i=0;i<U32_WINDOWS;i++)
     if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,0,(LPARAM)(uintptr_t)shell_state);
 }
+/* fx-sshchk round 6: a Win32 program broadcast WM_SETTINGCHANGE itself
+ * (HWND_BROADCAST, BroadcastSystemMessage) after writing the Explorer
+ * settings, as ReactOS SHGetSetSettings does ("ShellState") or a tweak
+ * program does with the key's path or no string at all. The Win32
+ * top-level windows already have the message (u32_broadcast); the native
+ * windows (Files, the desktop's icons, libdeskui dialogs) hear it through
+ * the desktop (DESK_SETTING_CHANGED request): it re-reads the user's store
+ * and notifies them when the values changed. The name: the leaf
+ * "ShellState" or "Advanced" (Microsoft, WM_SETTINGCHANGE: "it typically
+ * indicates only the leaf node in the registry, but it can also be the full
+ * registry path"), compared without case; no string with wParam 0 too. */
+int u32_stricmp(const char *, const char *);   /* classic.c */
+static BOOL explorer_setting_name(const char *text)
+{
+  const char *leaf=text;
+  for(const char *p=text;*p;p++) if(*p=='\\') leaf=p+1;
+  return !u32_stricmp(leaf,"ShellState") || !u32_stricmp(leaf,"Advanced");
+}
+void u32_broadcast_native(UINT m, WPARAM wp, LPARAM lp, BOOL wide)
+{
+  if(m!=0x1a) return;
+  if(lp) {
+    char text[300];UINT n=0;
+    if(wide) {
+      const WCHAR *w=(const WCHAR *)lp;
+      while(n<sizeof(text)-1 && w[n]) n++;
+      if(w[n]) return;   /* longer than any Explorer key path */
+      u32_to_ansi(text,sizeof(text),w,-1);
+    } else {
+      const char *a=(const char *)lp;
+      while(n<sizeof(text)-1 && a[n]) { text[n]=a[n]; n++; }
+      if(a[n]) return;
+      text[n]=0;
+    }
+    if(!explorer_setting_name(text)) return;
+  } else if(wp) return;   /* a SystemParametersInfo action, not the Explorer settings */
+  uint8_t data[12];
+  desk_put32(data,DESK_SETTING_SHELLSTATE);desk_put32(data+4,DESK_SETTING_NOTIFY);desk_put32(data+8,0);
+  static struct u32_window context;   /* see u32_input_setting: 4 KiB frame limit */
+  w32_fill(&context,0,sizeof(context));
+  DWORD error=GetLastError();
+  (void)u32_wire(&context,DESK_SETTING_CHANGED,data,sizeof(data),-1);
+  SetLastError(error);
+}
 void u32_input_refresh(void)
 {
   static BOOL busy,read;static DWORD last;

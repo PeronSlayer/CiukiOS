@@ -142,8 +142,11 @@ static void alice(struct fm_model *m)
     reg_delete(DESK_EXPLORER_ADVANCED,"ShowSuperHidden"); reg_dword(DESK_EXPLORER_ADVANCED,"Hidden",3,0);
     reg_dword(DESK_EXPLORER_ADVANCED,"HideFileExt",3,1);
     assert(!fm_view_load(m,&attributes) && !m->show_hidden && m->hide_system && m->hide_extensions);
-    reg_dword(DESK_EXPLORER_ADVANCED,"Hidden",4,2);                     /* "Hide files of these types": system shown */
-    assert(!fm_view_load(m,&attributes) && !m->show_hidden && !m->hide_system);
+    reg_dword(DESK_EXPLORER_ADVANCED,"Hidden",4,2);                     /* "Do not show hidden files" */
+    assert(!fm_view_load(m,&attributes) && !m->show_hidden && m->hide_system);   /* round 6: hidden system items are hidden items */
+    reg_dword(DESK_EXPLORER_ADVANCED,"Hidden",4,1);                     /* Windows 98 "Show all files" */
+    assert(!fm_view_load(m,&attributes) && m->show_hidden && !m->hide_system);
+    reg_dword(DESK_EXPLORER_ADVANCED,"Hidden",4,2);
     reg_dword(DESK_EXPLORER_ADVANCED,"ShowSuperHidden",4,0);            /* XP's "Hide protected operating system files" */
     assert(!fm_view_load(m,&attributes) && !m->show_hidden && m->hide_system);
     reg_dword(DESK_EXPLORER_ADVANCED,"Hidden",4,1); reg_dword(DESK_EXPLORER_ADVANCED,"ShowSuperHidden",4,1);
@@ -174,9 +177,21 @@ static void alice(struct fm_model *m)
     refuse_create=0;
     /* 6. No registry reachable (no Win32 service): files.view stays the store. */
     registry_down=1; m->show_hidden=1; m->hide_system=1;
-    assert(!fm_view_save(m,1) && text_is(own,"CiukiFilesView1\n111100\n"));
+    assert(!fm_view_save(m,1) && text_is(own,"CiukiFilesView1\n1111001\n"));   /* round 6: the rule digit */
     fm_init(m,&posix); attributes=0; int registry=7;
     assert(!fm_view_load_store(m,&attributes,&registry) && !registry); model_is(m,attributes,1,1,1,1,0,0);   /* the desktop retries */
+    /* round 6: a copy written before the Windows rule keeps the hidden system items hidden while hidden
+     * items are hidden (it hid them through "Show hidden files"); a round-6 copy is read as written */
+    write_text(own,"CiukiFilesView1\n001000\n"); fm_init(m,&posix); attributes=0;
+    assert(!fm_view_load_store(m,&attributes,&registry) && !registry); model_is(m,attributes,0,1,1,0,0,0);
+    write_text(own,"CiukiFilesView1\n0010\n"); fm_init(m,&posix); attributes=0;
+    assert(!fm_view_load_store(m,&attributes,&registry) && !registry); model_is(m,attributes,0,1,1,0,0,0);
+    write_text(own,"CiukiFilesView1\n0010001\n"); fm_init(m,&posix); attributes=0;
+    assert(!fm_view_load_store(m,&attributes,&registry) && !registry); model_is(m,attributes,0,0,1,0,0,0);
+    write_text(own,"CiukiFilesView1\n0010002\n"); fm_init(m,&posix); attributes=0;
+    assert(fm_view_load_store(m,&attributes,&registry)==-EINVAL);
+    fm_init(m,&posix); assert(m->hide_system==1 && !m->show_hidden);   /* Windows' defaults */
+    write_text(own,"CiukiFilesView1\n1111001\n");
     /* ... and when it is back, the registry (which holds Folder Options) wins; the stale copy is
      *    retired at the next save. */
     registry_down=0; fm_init(m,&posix); attributes=0;

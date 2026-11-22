@@ -78,6 +78,10 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            '0024-riched20-unicode-class.patch',
            # fx-bc-oleoop: ACTXPRXY links the one system MSVCRT (as 0004 does).
            '0025-actxprxy-msvcrt.patch',
+           # fx-dlgdir: initial destination paths, uncreated paths and drive labels
+           # (held out 2026-11-16 until a re-recorded wine-upper.json; restored by
+           # fx-sshchk round 6 with 0047, re-recorded together by the lead).
+           '0039-comdlg32-destination-browse.patch',
            # fx-inst-ikernel: an STA's IPIDs name it by a per-process tag, not a
            # truncated 32-bit thread id (out-of-process calls into IKernel.exe).
            '0040-combase-apartment-ipid-tag.patch',
@@ -88,12 +92,10 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            '0042-ole32-classfactory-lockserver.patch',
            # fx-gap61 (g61w32r3): ADVCRYPT/BCRYPT/RSAENH/SERIALUI (see MODULES).
            '0043-advcrypt-module.patch', '0044-bcrypt-hash-only.patch',
-           '0045-rsaenh-no-dpapi.patch', '0046-serialui-msvcrt.patch')
-           # fx-dlgdir 0039-comdlg32-destination-browse.patch is held out until the lead re-records
-           # config/wine-upper.json (two identical builds) and requalifies comdlg32 (H1 evidence).
-           # fx-sshchk round 5 0047-shell32-comdlg32-folder-options.patch (shell views, Open/Save As
-           # and Browse For Folder follow Folder Options) is held out on the same terms (shell32 and
-           # comdlg32); it applies with --fuzz=0 after 0046.
+           '0045-rsaenh-no-dpapi.patch', '0046-serialui-msvcrt.patch',
+           # fx-sshchk: shell views, Open/Save As and Browse For Folder follow
+           # Folder Options (HKCU\...\Explorer\Advanced), as ReactOS and Windows.
+           '0047-shell32-comdlg32-folder-options.patch')
 # fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
 # class table, running object table and endpoint mapper) runs from the
 # Windows 9x system directory, C:\WINDOWS\SYSTEM, as on Windows 98.

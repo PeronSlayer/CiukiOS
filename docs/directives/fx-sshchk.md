@@ -143,3 +143,19 @@ Round 2 committed on wt/sshchk. Owner rule: nothing half-done.
    native and Win32 programs read the same values, and the change notification reaches running programs
    (WM_SETTINGCHANGE). Host tests on both front-ends.
 3. test_ciuknote's stale program list goes to fx-suitereds; the desktop golden stays there too.
+
+## Lead decisions on round 5 (2026-11-22 01:42) — round 6
+
+1. Put 0047 into the Wine build: add it to PATCHES (and 0039 if its hold reason is resolved — say), run the Wine
+   requalification host suites for shell32/comdlg32 (wine_upper, filedlg, fd31, installer_ui, help); the lead records
+   config/wine-upper.json with the canonical build (two identical builds) when merging.
+2. "Hide protected operating system files" hides only files that are both hidden and system, as Windows and ReactOS:
+   align the native rule (Files, DIR, Search, icons, toolkit dialogs) and update their tests.
+3. HWND_BROADCAST must reach the top-level windows of every process, as on Windows (SendMessage/PostMessage/
+   SendMessageTimeout with HWND_BROADCAST, BroadcastSystemMessage), through w32srv/the desktop, so a Win32 program
+   writing the Explorer key and broadcasting WM_SETTINGCHANGE updates Files, the desktop icons and other programs.
+   Host tests across two processes.
+4. IFileDialog FOS_FORCESHOWHIDDEN: if a newer upstream Wine implements it, take that implementation (cite the commit);
+   otherwise leave it and say so. Check with a host test whether a Win32 listing of C:\ returns dev/mnt and that it
+   follows the attributes.
+5. Suites green, report with the SSH checks.

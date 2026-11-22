@@ -497,9 +497,12 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->index=desk_get32(b); if (p->index>=DESK_REGIONAL_FIELDS) return 0;
         expected=4; break;
     case DESK_SETTING_CHANGED:   /* fx-sshchk round 5: section, flags (v3: changes only), value */
-        if (client || n!=12 || m->fd_count || p->request || p->window_id || p->generation) return 0;
+        /* fx-sshchk round 6: also program to desktop, a request (a Win32 program broadcast
+         * WM_SETTINGCHANGE for the section): no value, the desktop reads the store itself. */
+        if (n!=12 || m->fd_count || (client ? !p->request : p->request) || p->window_id || p->generation) return 0;
         p->index=desk_get32(b); p->flags=desk_get32(b+4); p->values[0]=desk_get32(b+8);
         if (p->index<1 || p->index>DESK_SETTING_LAST || p->flags!=DESK_SETTING_NOTIFY || (p->values[0]&~DESK_SHELLSTATE_VALUES)) return 0;
+        if (client && p->values[0]) return 0;
         expected=12; break;
     case DESK_INPUT_STATE: {
         if(client || m->fd_count)return 0;
@@ -761,7 +764,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
     case DESK_V3_RESULT:
         if (client || n!=8) return 0;
         p->index=desk_get32(b); p->result=(int32_t)desk_get32(b+4);
-        if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_REGIONAL && p->index!=DESK_HOTKEY && p->index!=DESK_LAUNCH && p->index!=DESK_ACCESS_SUBSCRIBE) || !p->request || p->result>0 || p->result < -4095) return 0;
+        if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_REGIONAL && p->index!=DESK_HOTKEY && p->index!=DESK_LAUNCH && p->index!=DESK_ACCESS_SUBSCRIBE &&
+             p->index!=DESK_SETTING_CHANGED) || !p->request || p->result>0 || p->result < -4095) return 0;
         expected=8; break;
     case DESK_V3_ACTIVATE:
         if (n!=8 && (!client && n!=12)) return 0;

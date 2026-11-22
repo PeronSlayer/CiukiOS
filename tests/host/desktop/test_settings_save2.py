@@ -72,7 +72,7 @@ class SettingsSave2Tests(unittest.TestCase):
                 self.assertEqual(fingerprint(machine), before)
                 self.assertEqual(sorted(p.name for p in machine.iterdir()), ["ciukpaint.cfg", "files.view", "schedule.cfg"])
                 alice = users["alice"][0]
-                self.assertEqual((alice / "files.view").read_text(), "CiukiFilesView1\n001000\n")   # fx-gaps-b: + single click, separate windows; 4-flag files still read
+                self.assertEqual((alice / "files.view").read_text(), "CiukiFilesView1\n0010001\n")   # fx-gaps-b: + single click, separate windows; 4-flag files still read; fx-sshchk round 6: + the rule digit
                 self.assertEqual((alice / "schedule.cfg").read_text(), "task=machine\ntask=mine\n")
                 self.assertTrue((alice / "files.drag").is_file())
                 self.assertFalse([p for p in alice.iterdir() if p.name.endswith((".new", ".adopt"))])

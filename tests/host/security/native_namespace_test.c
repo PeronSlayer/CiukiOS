@@ -642,6 +642,31 @@ static void test_win32_and_tables(void)
         if(!strcmp(e.name,"Windows")) CHECK(!strcmp(e.alias,"WINDOWS") && (e.attr&FAT_ATTR_DIR));
     }
     CHECK(windows==1 && program_files==1 && ciukios==1 && programs==1 && !anchor);
+    /* fx-sshchk round 6: a Win32 listing of C:\ (FindFirstFile's mask 0x37, src/kernel/proc/win32/files.c)
+     * never returns the POSIX mount points dev and mnt (synthetic nodes of the native namespace,
+     * src/kernel/proc/posixpath.c) nor the /tmp view; the Recycle Bin's folder comes with its attributes
+     * on disk, so Wine's shell views and Open dialogs hide it by Folder Options once it is hidden+system
+     * (apps/files/recycle.inc rb_mark_system), and a search without the hidden/system bits skips it. */
+    {
+        unsigned internal=0,recycler=0; uint8_t recycler_attr=0;
+        for(int r=vfs_find_first(&tb,"C:\\*.*",0x37,&f,&e);!r;r=vfs_find_next(&tb,&f,&e)) {
+            internal+=path_equal(e.name,"dev")||path_equal(e.name,"mnt")||path_equal(e.name,"tmp");
+            if(path_equal(e.name,"RECYCLER")) { recycler++; recycler_attr=e.attr; }
+        }
+        CHECK(!internal && recycler==1 && recycler_attr==FAT_ATTR_DIR);
+        struct vfs_table kernel; CHECK(!vfs_table_init(&vfs,&kernel,2));   /* as the bin's writer leaves it */
+        CHECK(!vfs_attrib(&kernel,"C:/RECYCLER",FAT_ATTR_DIR|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM));
+        vfs_table_destroy(&kernel);
+        recycler=0;
+        for(int r=vfs_find_first(&tb,"C:\\*.*",0x37,&f,&e);!r;r=vfs_find_next(&tb,&f,&e))
+            if(path_equal(e.name,"RECYCLER")) { recycler++; recycler_attr=e.attr; }
+        CHECK(recycler==1 && recycler_attr==(FAT_ATTR_DIR|FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM));
+        recycler=0;
+        for(int r=vfs_find_first(&tb,"C:\\*.*",0x10,&f,&e);!r;r=vfs_find_next(&tb,&f,&e))
+            recycler+=path_equal(e.name,"RECYCLER");
+        CHECK(!recycler);
+        puts("L3 Win32 listing of C:\\: no dev, mnt or tmp; the Recycle Bin folder with its hidden+system attributes PASS");
+    }
     CHECK(!vfs_find_first(&tb,"C:\\WINDOWS",0x10,&f,&e) && !strcmp(e.name,"Windows"));
     CHECK(vfs_find_next(&tb,&f,&e)==-FS_ENOENT);
     CHECK(!vfs_find_first(&tb,"C:\\PROGRA~1",0x10,&f,&e) && !strcmp(e.name,"Program Files"));

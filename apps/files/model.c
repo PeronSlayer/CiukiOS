@@ -186,11 +186,11 @@ uint32_t fm_internal_attributes(const char *path)
     if (!path || path[0] != '/' || !path[1] || fm_parent(parent, path)) return 0;
     return fm_hidden(parent, fm_basename(path)) ? FM_ATTR_INTERNAL : 0;
 }
-int fm_internal_shown(int show_hidden, int hide_system) { return show_hidden && !hide_system; }
+int fm_internal_shown(int show_hidden, int hide_system) { return !desk_view_hides(FM_ATTR_INTERNAL, show_hidden, hide_system); }
 int fm_listing_hides(const char *parent, const char *name, uint32_t attributes, int show_hidden, int hide_system)
 {
     if (parent && fm_hidden(parent, name)) attributes |= FM_ATTR_INTERNAL;
-    return (!show_hidden && (attributes & 2u)) || (hide_system && (attributes & 4u));
+    return desk_view_hides(attributes, show_hidden, hide_system);
 }
 
 /* Presentation conversion only: no filesystem calls or case folding of names.
@@ -709,7 +709,9 @@ const char *fm_type_intern(const char *name)
     pthread_mutex_unlock(&fm_types.lock);
     return found;
 }
-void fm_init(struct fm_model *m, const struct fm_vfs *fs) { memset(m, 0, sizeof(*m)); m->fs = *fs; strcpy(m->path, "/"); }
+/* fx-sshchk round 6: "Hide protected operating system files" is on by
+ * default, as Windows (ShowSuperHidden 0). */
+void fm_init(struct fm_model *m, const struct fm_vfs *fs) { memset(m, 0, sizeof(*m)); m->fs = *fs; strcpy(m->path, "/"); m->hide_system = 1; }
 
 void fm_clipboard_clear(struct fm_model *m)
 {

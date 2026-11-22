@@ -499,8 +499,36 @@ static void setting_changed(void)
     from=fake_sent; m.sender_pid=901; desk_receive(&d,notepad,&m); flush();
     assert(!setting_sent(from,10,NULL,NULL) && !setting_sent(from,12,NULL,NULL) && !setting_sent(from,13,NULL,NULL));
     assert(d.clients[notepad].channel>=0 && d.clients[files].channel>=0);   /* refused, not dropped */
-    (void)win32; cleanup();
+    /* fx-sshchk round 6: a Win32 program broadcast WM_SETTINGCHANGE "ShellState" (HWND_BROADCAST) and its
+     * USER32 forwards it as a v3 request: the native windows hear the change, the Win32 processes do not
+     * (their top-level windows had the broadcast already), and the program gets V3_RESULT 0. */
+    desk_v3_message(&m,DESK_SETTING_CHANGED,12,77,0,0); m.sender_pid=42;
+    desk_put32(m.data+16,DESK_SETTING_SHELLSTATE); desk_put32(m.data+20,DESK_SETTING_NOTIFY); desk_put32(m.data+24,0);
+    check_packet(&m,1,NULL);
+    assert(desk_parse(&m,1,NULL,&p) && p.request==77 && p.index==DESK_SETTING_SHELLSTATE && p.flags==DESK_SETTING_NOTIFY && !p.values[0]);
+    bad=m; desk_put32(bad.data+24,DESK_SHELLSTATE_KNOWN); assert(!desk_parse(&bad,1,NULL,&p));   /* the program names no value */
+    bad=m; desk_put32(bad.data+4,0); assert(!desk_parse(&bad,1,NULL,&p));                       /* a request */
+    bad=m; desk_put32(bad.data+20,0); assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; desk_put32(bad.data+16,2); assert(!desk_parse(&bad,1,NULL,&p));
+    from=fake_sent; desk_v3_receive(&d,win32,&m); flush();
+    assert(setting_sent(from,12,&flags,NULL)==1 && flags==DESK_SETTING_NOTIFY && setting_sent(from,13,NULL,NULL)==1);
+    assert(!setting_sent(from,10,NULL,NULL));
+    unsigned results=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_destinations[k]==10 && fake_messages[k].data[1]==DESK_V3_RESULT) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.request==77 && p.index==DESK_SETTING_CHANGED && !p.result); results++;
+    }
+    assert(results==1 && d.clients[win32].channel>=0);
+    /* With a folder poll, the reading that follows the request goes to the native windows only; one that
+     * follows Files' request (or both) goes to every program. */
+    uint32_t hidden=DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_HIDE_SYSTEM;
+    d.shell_state_announce=2; from=fake_sent; desk_shell_state_read(&d,hidden); flush();
+    assert(setting_sent(from,12,&flags,&value)==1 && flags==DESK_SETTING_NOTIFY && value==hidden && !setting_sent(from,10,NULL,NULL));
+    d.shell_state_announce=3; from=fake_sent; desk_shell_state_read(&d,shown); flush();
+    assert(setting_sent(from,12,NULL,NULL)==1 && setting_sent(from,10,&flags,&value)==1 && value==shown);
+    assert(!d.shell_state_announce);
+    cleanup();
     puts("PASS fx-sshchk round 5 SETTING_CHANGED: v2/v3 bounds, first reading to native windows, change to every program, Files only");
+    puts("PASS fx-sshchk round 6 SETTING_CHANGED from a Win32 broadcast: native windows only, V3_RESULT, bounds");
 }
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }

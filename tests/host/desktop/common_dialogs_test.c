@@ -916,9 +916,22 @@ static void folder_options_dialogs(void)
     struct du_widget *list = dlg(ID_LIST);
     assert(!listed(list, "secret.txt") && listed(list, "boot.ini") && !listed(list, "io.sys") && listed(list, "ro.txt") && !listed(list, "Private") && listed(list, "a.txt"));
     key(DU_KEY_ESC);
-    /* "Show hidden files" on, "Hide protected operating system files" on */
+    /* "Show hidden files" on, "Hide protected operating system files" on; round 6, as Windows: a file with
+     * the system attribute alone is always listed, only hidden system files are protected */
     folder_view("110000"); open_docs(0); list = dlg(ID_LIST);
-    assert(listed(list, "secret.txt") && !listed(list, "boot.ini") && !listed(list, "io.sys") && listed(list, "Private"));
+    assert(listed(list, "secret.txt") && listed(list, "boot.ini") && !listed(list, "io.sys") && listed(list, "Private"));
+    key(DU_KEY_ESC);
+    /* round 6: "Hide protected" off alone lists the hidden system files, not the hidden ones (written by
+     * round 6: the seventh digit) */
+    folder_view("0000001"); open_docs(0); list = dlg(ID_LIST);
+    assert(!listed(list, "secret.txt") && listed(list, "boot.ini") && listed(list, "io.sys") && !listed(list, "Private"));
+    key(DU_KEY_ESC);
+    /* a copy written before round 6 keeps hiding the hidden system files while hidden files are hidden */
+    folder_view("000000"); open_docs(0); list = dlg(ID_LIST);
+    assert(!listed(list, "secret.txt") && listed(list, "boot.ini") && !listed(list, "io.sys"));
+    key(DU_KEY_ESC);
+    folder_view("0000000"); open_docs(0); list = dlg(ID_LIST);   /* an unknown rule digit: not a Folder Options file */
+    assert(!listed(list, "secret.txt") && listed(list, "boot.ini") && !listed(list, "io.sys"));
     key(DU_KEY_ESC);
     /* both shown: everything is listed */
     folder_view("1000"); open_docs(0); list = dlg(ID_LIST);
@@ -943,6 +956,9 @@ static void folder_options_dialogs(void)
     folder_view("1000"); count = 0; assert(!du_file_open(&u, 302, &root)); list = dlg(ID_LIST);
     assert(listed(list, "dev") && listed(list, "mnt") && listed(list, "tmp") && listed(list, "RECYCLED"));
     key(DU_KEY_ESC);
+    folder_view("0000001"); count = 0; assert(!du_file_open(&u, 306, &root)); list = dlg(ID_LIST);
+    assert(listed(list, "dev") && listed(list, "mnt") && listed(list, "tmp") && listed(list, "RECYCLED"));
+    key(DU_KEY_ESC);
     /* Browse For Folder: the same rule in the tree */
     folder_view(NULL);
     struct du_folder_options fo = {.root = "/docs", .lister = fs_lister};
@@ -954,15 +970,24 @@ static void folder_options_dialogs(void)
     key(DU_KEY_ESC);
     /* the filter itself: in place, order kept; attributes left unknown are read from the native file
      * information (none on this host path: shown) */
-    struct du_file_entry e[4] = {{.name = "a", .attributes = DU_FILE_ATTR_KNOWN}, {.name = "h", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_HIDDEN},
-                                 {.name = "unknown"}, {.name = "s", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_SYSTEM}};
+    struct du_file_entry e[5] = {{.name = "a", .attributes = DU_FILE_ATTR_KNOWN}, {.name = "h", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_HIDDEN},
+                                 {.name = "unknown"}, {.name = "s", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_SYSTEM},
+                                 {.name = "hs", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM}};
     struct du_folder_view v = {0, 1};
-    assert(du_folder_view_filter(&v, 0, "/no/such/folder", e, 4) == 2 && !strcmp(e[0].name, "a") && !strcmp(e[1].name, "unknown"));
+    assert(du_folder_view_filter(&v, 0, "/no/such/folder", e, 5) == 3 && !strcmp(e[0].name, "a") && !strcmp(e[1].name, "unknown") &&
+           !strcmp(e[2].name, "s"));
+    struct du_file_entry e2[3] = {{.name = "h", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_HIDDEN},
+                                  {.name = "s", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_SYSTEM},
+                                  {.name = "hs", .attributes = DU_FILE_ATTR_KNOWN | DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM}};
+    v = (struct du_folder_view){0, 0};
+    assert(du_folder_view_filter(&v, 0, "/no/such/folder", e2, 3) == 2 && !strcmp(e2[0].name, "s") && !strcmp(e2[1].name, "hs"));
+    /* the defaults when nothing is stored: Windows' (hidden and protected files hidden) */
+    folder_view(NULL); du_folder_view_read(&v); assert(!v.show_hidden && v.hide_system == 1);
     /* the shared rule: volume roots, not C:'s /mnt/c, UNC share roots only */
     assert(desk_system_folder("/mnt/d", "recycled") && desk_system_folder("//srv/share", "RECYCLER") && !desk_system_folder("//srv/share/x", "RECYCLED"));
     assert(!desk_system_folder("/mnt/c", "RECYCLED") && !desk_system_folder("/docs", "dev") && desk_system_folder("/", "TMP") && !desk_system_folder("/", "temp"));
     folder_view(NULL); unsetenv("CIUKI_PROFILE_SETTINGS"); fs_reset();
-    puts("PASS fx-sshchk round 4 Open/Save As and Browse For Folder follow Folder Options (hidden, protected system files, internal folders, OFN_FORCESHOWHIDDEN, typed hidden names)");
+    puts("PASS fx-sshchk round 4 Open/Save As and Browse For Folder follow Folder Options (hidden, protected system files, internal folders, OFN_FORCESHOWHIDDEN, typed hidden names; round 6 Windows rule)");
 }
 
 /* fx-sshchk round 5: the dialogs read Folder Options from the user's
@@ -1016,11 +1041,15 @@ static void folder_options_store(void)
     /* The registry holds them: Hidden 1 (show) and ShowSuperHidden 1 (protected files shown). */
     du_registry_exchange = fake_registry; fake_key_exists = 1; fake_hidden = 1; fake_super = 1;
     fake_requests = 0; assert(root_lists_internal() && fake_requests);
-    /* Hidden 2 hides them; a stale files.view saying "show" is not read once the registry answers. */
-    fake_hidden = 2; folder_view("1000"); assert(!root_lists_internal());
-    /* Windows 98's Hidden 0 ("Do not show hidden or system files") with no ShowSuperHidden hides them too;
-     * Hidden 1 alone (no ShowSuperHidden) shows hidden and system files, as Windows 98's "Show all files". */
+    /* Round 6, as Windows (SHCONTF_INCLUDESUPERHIDDEN): ShowSuperHidden alone decides for these hidden
+     * system folders, Hidden does not; a stale files.view is not read once the registry answers. */
+    fake_hidden = 2; folder_view("1000"); assert(root_lists_internal());
+    fake_super = 0; assert(!root_lists_internal());
+    fake_hidden = 1; assert(!root_lists_internal());
+    /* Windows 98 hives (no ShowSuperHidden): Hidden 0 ("Do not show hidden or system files") and 2 ("Do not
+     * show hidden files") hide them; Hidden 1 shows hidden and system files, as Windows 98's "Show all files". */
     fake_hidden = 0; fake_super = -1; assert(!root_lists_internal());
+    fake_hidden = 2; assert(!root_lists_internal());
     fake_hidden = 1; assert(root_lists_internal());
     /* An empty key (Wine's SHGetSettings creates it) holds nothing: the next source decides (files.view "1000" here). */
     fake_hidden = fake_super = -1; folder_view("1000"); assert(root_lists_internal());

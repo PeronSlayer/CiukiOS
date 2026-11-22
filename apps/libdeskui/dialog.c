@@ -538,9 +538,11 @@ static int view_file(const char *path, struct du_folder_view *v)
     char text[64]; size_t used = fread(text, 1, sizeof(text), file);
     fclose(file);
     size_t at = sizeof(du_view_header) - 1;
-    if ((used != at + 5 && used != at + 7) || memcmp(text, du_view_header, at) || text[used - 1] != '\n') return 1;
+    if ((used != at + 5 && used != at + 7 && used != at + 8) || memcmp(text, du_view_header, at) || text[used - 1] != '\n') return 1;
     for (size_t k = at; k < used - 1; k++) if (text[k] != '0' && text[k] != '1') return 1;
+    if (used == at + 8 && text[at + 6] != '1') return 1;
     v->show_hidden = text[at] - '0'; v->hide_system = text[at + 1] - '0';
+    if (used != at + 8) v->hide_system = desk_explorer_legacy_hide_system(v->show_hidden, v->hide_system);
     return 0;
 }
 uint32_t (*du_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
@@ -567,9 +569,9 @@ unsigned du_shell_state_bits(void) { return __atomic_load_n(&du_shell_state, __A
  * (before Files migrated it, or with no desktop). */
 void du_folder_view_read(struct du_folder_view *v)
 {
-    v->show_hidden = v->hide_system = 0;   /* Files' defaults (fm_init) */
+    v->show_hidden = 0; v->hide_system = 1;   /* Files' defaults (fm_init), Windows' */
     if (du_registry_exchange) {
-        struct desk_explorer_view view = {0};
+        struct desk_explorer_view view = DESK_EXPLORER_VIEW_DEFAULTS;
         if (!desk_explorer_view_read(du_registry_exchange, &view)) {
             v->show_hidden = view.show_hidden; v->hide_system = view.hide_system;
             return;
@@ -600,8 +602,10 @@ static uint32_t native_attributes(const char *path)
 unsigned du_folder_view_filter(const struct du_folder_view *v, int force, const char *folder,
                                struct du_file_entry *entries, unsigned count)
 {
-    int show_hidden = force || v->show_hidden, hide_system = !force && v->hide_system;
-    if (!folder || !entries || (show_hidden && !hide_system && !force)) return count;   /* such a view hides nothing */
+    /* OFN_FORCESHOWHIDDEN shows hidden items but never hidden system ones
+     * (Microsoft OPENFILENAME), whatever the settings. */
+    int show_hidden = force || v->show_hidden, hide_system = force || v->hide_system;
+    if (!folder || !entries || (show_hidden && !hide_system)) return count;   /* such a view hides nothing */
     unsigned kept = 0;
     for (unsigned i = 0; i < count; i++) {
         uint32_t a = entries[i].attributes;
@@ -613,9 +617,7 @@ unsigned du_folder_view_filter(const struct du_folder_view *v, int force, const 
             entries[i].attributes = a;   /* asked once per listing */
         }
         if (desk_system_folder(folder, entries[i].name)) a |= DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM;
-        int hidden = force ? (a & (DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM)) == (DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM)
-                           : (!show_hidden && (a & DU_FILE_ATTR_HIDDEN)) || (hide_system && (a & DU_FILE_ATTR_SYSTEM));
-        if (hidden) continue;
+        if (desk_view_hides(a & (DU_FILE_ATTR_HIDDEN | DU_FILE_ATTR_SYSTEM), show_hidden, hide_system)) continue;
         if (kept != i) entries[kept] = entries[i];
         kept++;
     }

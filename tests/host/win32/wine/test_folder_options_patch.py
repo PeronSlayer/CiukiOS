@@ -1,12 +1,12 @@
 """fx-sshchk round 5: Windows programs' shell views, Open/Save As and Browse
 For Folder follow Folder Options (third_party/wine/patches/0047).
 
-0047 is held out of the upper recipe until the lead re-records
-config/wine-upper.json and requalifies shell32/comdlg32 (scripts/win32/
-wine_upper.py, the comment after PATCHES). This test keeps it applicable: the
-files it touches are extracted from the pinned Wine 10.0 archive, every text
-patch of the recipe that touches them is applied in recipe order and then
-0047, all with --fuzz=0, and the result carries the Windows/ReactOS rules:
+0047 is the last patch of the upper recipe (scripts/win32/wine_upper.py
+PATCHES, round 6; the lead re-records config/wine-upper.json and requalifies
+shell32/comdlg32 when merging). The files it touches are extracted from the
+pinned Wine 10.0 archive, every earlier text patch of the recipe that touches
+them is applied in recipe order and then 0047, all with --fuzz=0, and the
+result carries the Windows/ReactOS rules:
 SHCONTF_INCLUDEHIDDEN from fShowAllObjects, SHCONTF_INCLUDESUPERHIDDEN from
 fShowSuperHidden (ShowSuperHidden in Explorer\\Advanced), the enumerator's
 hidden/hidden-system split, OFN_FORCESHOWHIDDEN through
@@ -40,7 +40,7 @@ class FolderOptionsPatchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         targets = set(touched(PATCH))
-        recipe = [p for p in wu.PATCHES if p.endswith('.patch') and targets & set(touched(p))]
+        recipe = [p for p in wu.PATCHES if p.endswith('.patch') and p != PATCH and targets & set(touched(p))]
         shutil.rmtree(OUT, ignore_errors=True)
         OUT.mkdir(parents=True)
         wanted = {'wine-10.0/' + t for t in targets}
@@ -59,9 +59,9 @@ class FolderOptionsPatchTests(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(OUT, ignore_errors=True)
 
-    def test_recipe_order_and_held_out(self):
-        self.assertNotIn(PATCH, wu.PATCHES)   # held out until the lead re-records the upper build
-        self.assertIn(PATCH, (ROOT / 'scripts/win32/wine_upper.py').read_text())
+    def test_recipe_order(self):
+        self.assertEqual(wu.PATCHES[-1], PATCH)   # appended: no earlier patch base moves
+        self.assertIn('0039-comdlg32-destination-browse.patch', wu.PATCHES)
         self.assertEqual(self.recipe, ['0009-shell32-wine-private-calls.patch', '0017-comdlg32-mru-multiselect.patch'])
 
     def test_settings_reader(self):

@@ -5,8 +5,8 @@
  * names it) is a system folder, and at the root of C: the POSIX mount
  * points dev, mnt and tmp are too. They carry the hidden and system
  * attributes as Windows' own system folders do (fx-sshchk item 7), so a
- * view shows them only with "Show hidden files" on and "Hide protected
- * operating system files" off. Files (apps/files/model.c fm_hidden), DIR and
+ * view shows them only with "Hide protected operating system files" off
+ * (desk_view_hides below). Files (apps/files/model.c fm_hidden), DIR and
  * the toolkit's Open/Save As and Browse For Folder dialogs
  * (apps/libdeskui/dialog.c) all use this header, so they cannot drift.
  * Names compare case-insensitively in ASCII, which is exact for these
@@ -51,5 +51,24 @@ static inline int desk_system_folder(const char *parent, const char *name)
     for (unsigned i = 0; i < sizeof(internal) / sizeof(internal[0]); i++)
         if (desk_system_folder_equal(name, internal[i])) return 1;
     return 0;
+}
+/* fx-sshchk round 6: the Folder Options rule of every view (Files, Search,
+ * the desktop's icons, the toolkit's dialogs), as Windows' shell enumeration
+ * and ReactOS CFileSysEnum::_AddFindResult apply it (Microsoft _SHCONTF:
+ * SHCONTF_INCLUDEHIDDEN "Include hidden items ... This does not include
+ * hidden system items", SHCONTF_INCLUDESUPERHIDDEN "Include hidden system
+ * items ... does not include hidden non-system items"; the shell view sets
+ * the first from "Show hidden files" and the second from "Show protected
+ * operating system files", i.e. Explorer\Advanced Hidden and ShowSuperHidden):
+ * - an item without the hidden attribute is always shown, system or not;
+ * - a hidden item that is not a system item is shown with show_hidden;
+ * - a hidden system item is shown unless hide_system.
+ * attributes are FAT bits (0x02 hidden, 0x04 system). 1 when the view hides
+ * the item. DIR keeps cmd's own rule (without /A, hidden or system omitted). */
+static inline int desk_view_hides(unsigned attributes, int show_hidden, int hide_system)
+{
+    unsigned hs = attributes & 0x06u;
+    if (!(hs & 0x02u)) return 0;
+    return hs == 0x06u ? hide_system != 0 : !show_hidden;
 }
 #endif

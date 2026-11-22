@@ -93,7 +93,7 @@ static void folder_options(struct files_app *a)
     du_property_sheet(a->ui,D_INFO,_("Folder Options"),560,362,option_pages,3);
     struct du_dialog *d=&a->ui->dialog; d->accept=property_accept; d->accept_ctx=a;
     d->changed=property_changed; d->sheet_ctx=a;
-    static const char *const labels[]={NC_("dialog:files-options", "Show &hidden files"),NC_("dialog:files-options", "Hide &system files"),
+    static const char *const labels[]={NC_("dialog:files-options", "Show &hidden files"),NC_("dialog:files-options", "Hide protected operating &system files (Recommended)"),
         NC_("dialog:files-options", "Hide known file &extensions"),NC_("dialog:files-options", "Show &Map Network Drive button in toolbar"),
         NC_("dialog:files-options", "Display the &full path in the title bar"),NC_("dialog:files-options", "&Remember each folder's view settings")};
     int values[]={a->model.show_hidden,a->model.hide_system,a->model.hide_extensions,!!(a->navigation.hidden&FM_SHOW_MAP_DRIVE),

@@ -288,6 +288,16 @@ static uint32_t enqueue(
     return 0;
 }
 static bool pointer_message(uint32_t message) { return message == 0xc || message == 0xd || message == 0x4a; }
+/* fx-sshchk round 6: WM_WININICHANGE/WM_SETTINGCHANGE (0x1a) and
+ * WM_DEVMODECHANGE (0x1b) carry an optional string (lParam NULL, or the
+ * section, registry leaf or device name), which USER copies for a send to
+ * another thread as Windows does for these messages (Wine 10.0
+ * win32u/message.c message_pointer_flags and pack_message). The copy is a
+ * NUL-terminated string; a raw pointer never reaches another process (it
+ * would name the sender's memory), and such a message is never posted
+ * between processes (Microsoft, PostMessage: "message parameters cannot
+ * include pointers"; Wine: ERROR_MESSAGE_SYNC_ONLY). */
+static bool string_message(uint32_t message) { return message == 0x1a || message == 0x1b; }
 static struct w32_send *find_send(uint32_t token)
 {
     for (struct w32_send *s = sends; s; s = s->next)
@@ -380,6 +390,8 @@ static uint32_t message_call(struct proc_thread *t, struct ciuki_w32_message_arg
             a->error = 5;
         else if (pointer_message(a->message.message))
             a->error = 87;
+        else if (string_message(a->message.message) && a->message.lparam && target->process != t->process)
+            a->error = 1159;   /* ERROR_MESSAGE_SYNC_ONLY */
         else {
             /* fx-winpos review, finding 2: the queue class of real input
              * (QS_KEY, QS_MOUSEMOVE, QS_MOUSEBUTTON, QS_HOTKEY) is set only
@@ -529,12 +541,17 @@ static uint32_t message_call(struct proc_thread *t, struct ciuki_w32_message_arg
         if (!security_same(t->process,target->process) || !security_process_live(target->process)) {
             a->error=5; return 0;
         }
-        if (a->bytes > 65536 || (!pointer_message(a->message.message) && a->bytes) || !next_send) {
+        if (a->bytes > 65536 || (!pointer_message(a->message.message) && !string_message(a->message.message) && a->bytes) ||
+            !next_send) {
             a->error = 87;
             return 0;
         }
         if (pointer_message(a->message.message) && !a->bytes) {
             a->error = 87;
+            return 0;
+        }
+        if (string_message(a->message.message) && !a->bytes && a->message.lparam && target->process != t->process) {
+            a->error = 87;   /* fx-sshchk round 6: a raw string pointer of another process */
             return 0;
         }
         s = queue_alloc(t->process, sizeof(*s));
@@ -567,6 +584,12 @@ static uint32_t message_call(struct proc_thread *t, struct ciuki_w32_message_arg
                 queue_free(t->process, s->buffer, s->bytes);
                 queue_free(t->process, s, sizeof(*s));
                 a->error = 998;
+                return 0;
+            }
+            if (string_message(m) && ((const char *)s->buffer)[a->bytes - 1]) {   /* fx-sshchk round 6 */
+                queue_free(t->process, s->buffer, s->bytes);
+                queue_free(t->process, s, sizeof(*s));
+                a->error = 87;
                 return 0;
             }
         }

@@ -353,6 +353,23 @@ UINT u32_input_value(UINT);
 BOOL u32_input_setting(UINT, UINT, UINT);
 void u32_regional_changed(void);   /* fx-gap61 w32r3: WM_SETTINGCHANGE "intl" */
 void u32_setting_changed(UINT section);   /* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" */
+/* fx-sshchk round 6: HWND_BROADCAST across processes (messages.c). each is
+ * called for every top-level window the broadcast reaches. */
+struct u32_broadcast_call {
+  UINT m;
+  WPARAM wp;
+  LPARAM lp;
+  BOOL wide;
+  UINT flags, ms;
+  void *context;
+  void (*each)(HWND, const struct u32_broadcast_call *);
+};
+BOOL u32_is_broadcast(HWND);
+BOOL u32_broadcast(const struct u32_broadcast_call *);
+BOOL u32_broadcast_foreign_skip(UINT m, WPARAM wp);
+HWND *u32_broadcast_targets(UINT *count);   /* windows.c; free with u32_free */
+void u32_broadcast_native(UINT m, WPARAM wp, LPARAM lp, BOOL wide);   /* system.c */
+BOOL u32_string_copy(UINT m, LPARAM lp, uint8_t **buffer, DWORD *bytes);
 void u32_layout_publish(struct u32_thread *, BOOL process);
 void u32_input_refresh(void);
 void u32_caret_preferences(void);
