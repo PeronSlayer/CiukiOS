@@ -32,6 +32,7 @@ static inline void fm_progress_dialog(struct du_ui *ui, int id, enum fm_job_kind
     if (v->preparing) {
         int animate=kind==FM_COPY || kind==FM_MOVE;
         du_progress(ui,id,title,animate ? D_("files", N_("\n\nPreparing the selected items...")) : D_("files", N_("Preparing the selected items...")),0,100);
+        if (du_dialog_id(ui)!=id) return;   /* fx-nestdlg: updated below a prompt it owns */
         ui->dialog.on_draw=animate ? fm_progress_animation : NULL;
         if (animate) du_invalidate(ui,ui->dialog.box);
         return;
@@ -59,10 +60,12 @@ static inline void fm_progress_dialog(struct du_ui *ui, int id, enum fm_job_kind
     unsigned value=kind==FM_DELETE ? v->items : percent, total=kind==FM_DELETE ? v->count : 100;
     if (kind==FM_COPY || kind==FM_MOVE) {
         char animated[DU_DIALOG_TEXT]; snprintf(animated,sizeof(animated),"\n\n%.*s",(int)sizeof(animated)-3,text);
-        du_progress(ui,id,title,animated,value,total); ui->dialog.on_draw=fm_progress_animation;
+        du_progress(ui,id,title,animated,value,total);
+        if (du_dialog_id(ui)!=id) return;   /* fx-nestdlg: updated below a prompt it owns */
+        ui->dialog.on_draw=fm_progress_animation;
         du_invalidate(ui,ui->dialog.box);
     } else {
-        ui->dialog.on_draw=NULL;
+        if (du_dialog_id(ui)==id) ui->dialog.on_draw=NULL;
         du_progress(ui,id,title,text,value,total);
     }
 }

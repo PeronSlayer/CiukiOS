@@ -14,6 +14,7 @@
 #include <dirent.h>
 #include <stddef.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +36,7 @@ int ciuki_devctl(int, uint32_t, void *, uint32_t);
 #define TAB_X 84
 
 enum { ID_BUTTON = -1000, ID_UP = -2000, ID_LIST = -3000, ID_NAME = -4000, ID_FOLDER = -5000, ID_EDIT = -6000, ID_BAR = -7000, ID_PLACES = -8000,
-       ID_NEWDIR = -9000, ID_VLIST = -9100, ID_VDETAILS = -9200, ID_TYPE = -9300, ID_SUB_YES = -9400, ID_SUB_NO = -9401, ID_SUB_EDIT = -9402, ID_VICONS = -9403, ID_READONLY = -9404, ID_SUB_CANCEL = -9405 };
+       ID_NEWDIR = -9000, ID_ALERT = -9050, ID_VLIST = -9100, ID_VDETAILS = -9200, ID_TYPE = -9300, ID_SUB_YES = -9400, ID_SUB_NO = -9401, ID_SUB_EDIT = -9402, ID_VICONS = -9403, ID_READONLY = -9404, ID_SUB_CANCEL = -9405 };
 /* File dialog item slots. F_SUB_* form the overlay panel (confirmation, message, new folder name). */
 enum { F_ACCEPT, F_CANCEL, F_UP, F_FOLDER, F_LIST, F_NAME, F_LOOK, F_FILE, F_PLACES, F_PLACES_TITLE,
        F_NEWDIR, F_VLIST, F_VDETAILS, F_TYPE, F_TYPE_LABEL, F_VICONS, F_READONLY, F_SUB_YES, F_SUB_NO, F_SUB_EDIT, F_SUB_CANCEL };
@@ -96,8 +97,25 @@ static int file_filling(const struct du_dialog *d);
 static void fill_tick(struct du_ui *u);
 const struct du_folder_fill_ops *du_folder_fill;
 static int folder_filling(const struct du_dialog *d) { return du_folder_fill && du_folder_fill->filling(d); }
+/* fx-nestdlg: the caption flash of a modal dialog drawn inside the window
+ * after a press on its disabled owner (desk_modal_alert's six 70 ms phases). */
+#define FLASH_NS 70000000ull
+static void flash_tick(struct du_ui *u)
+{
+    if (!u->dialog_flash || u->now < u->dialog_flash_due) return;
+    if (!u->dialog.kind) { u->dialog_flash = 0; return; }
+    u->dialog_flash--; u->dialog_flash_due = u->now + FLASH_NS;
+    dialog_damage(u);
+}
+static void modal_alert(struct du_ui *u)
+{
+    if (u->sound) u->sound(u->sound_ctx, SOUND_INFORMATION);   /* MessageBeep(MB_OK) */
+    u->dialog_flash = 6; u->dialog_flash_due = u->now + FLASH_NS;
+    dialog_damage(u);
+}
 void du_dialog_tick(struct du_ui *u)
 {
+    flash_tick(u);
     struct du_dialog *d=&u->dialog; struct du_dialog_places *p=d->places;
     if (file_filling(d)) fill_tick(u);   /* fx-bigfolders round 2: the next entries of a folder being read */
     if (folder_filling(d)) du_folder_fill->tick(u);
@@ -197,7 +215,9 @@ void du_dialog_tick(struct du_ui *u)
 uint64_t du_dialog_deadline(const struct du_ui *u)
 {
     if (file_filling(&u->dialog) || folder_filling(&u->dialog)) return u->now;   /* a folder is being read: the next batch at the next turn */
-    return u->dialog.places ? u->dialog.places->next_poll : UINT64_MAX;
+    uint64_t next = u->dialog.places ? u->dialog.places->next_poll : UINT64_MAX;
+    if (u->dialog_flash && u->dialog_flash_due < next) next = u->dialog_flash_due;
+    return next;
 }
 
 static int line_width(const char *s, size_t n)
@@ -335,7 +355,7 @@ static void begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char 
     int rebuild = d->kind && d->kind == kind && d->id == id;
     int nest = d->kind && !rebuild && (u->dialog_nest || (u->dialog_calling && u->dialog_calling == d->serial));
     unsigned serial = rebuild ? d->serial : 0;
-    u->dialog_nest = 0;
+    u->dialog_nest = 0; u->dialog_flash = 0;
     if (d->kind) dialog_damage(u);
     if (!nest || !push(u)) release(u);
     memset(d, 0, sizeof(*d));
@@ -433,6 +453,37 @@ void du_message(struct du_ui *u, int id, const char *title, const char *text, in
     button_row(d, count, d->box.y + d->box.h - 3 - 10 - BTN_H);
 }
 
+/* fx-nestdlg: a message box owned by the current dialog (MessageBox with
+ * the dialog as hWnd: PSN_KILLACTIVE and PSN_APPLY handlers "display a
+ * message box to explain the problem"). The dialog stays below, disabled,
+ * with its state and focus; the answer is the toolkit's (no DU_EV_DIALOG). */
+static void alert_result(struct du_ui *u, int index, const char *text, void *ctx)
+{ (void)u; (void)index; (void)text; (void)ctx; }
+int du_dialog_alert(struct du_ui *u, int icon, const char *title, const char *text)
+{
+    char shown[sizeof(u->dialog.title)];
+    snprintf(shown, sizeof(shown), "%s", title ? title : u->dialog.kind ? u->dialog.title : "");
+    unsigned parent = u->dialog.serial;
+    int owned = u->dialog.kind != 0;
+    if (owned && u->dialog_depth >= DU_DIALOG_DEPTH) {   /* no room: never replace the dialog it explains */
+        if (u->sound) u->sound(u->sound_ctx, du_message_sound(icon));
+        return -1;
+    }
+    if (owned) du_dialog_nest(u);
+    du_message(u, ID_ALERT, shown, text, icon, NULL, 0, 0, 0);
+    if (!owned || (u->dialog_depth && u->dialog_stack[u->dialog_depth - 1]->dialog.serial == parent))
+        u->dialog.on_result = alert_result;
+    return 0;
+}
+
+int du_dialog_problem(struct du_ui *u, int icon, const char *format, ...)
+{
+    char text[DU_DIALOG_TEXT]; va_list ap;
+    va_start(ap, format); vsnprintf(text, sizeof(text), format, ap); va_end(ap);
+    du_dialog_alert(u, icon, NULL, text);
+    return 1;
+}
+
 void du_input_box(struct du_ui *u, int id, const char *title, const char *prompt, const char *initial)
 {
     begin(u, DU_DLG_INPUT, id, title, prompt);
@@ -449,8 +500,36 @@ void du_input_box(struct du_ui *u, int id, const char *title, const char *prompt
     button_row(d, 2, d->box.y + d->box.h - 3 - 10 - BTN_H);
 }
 
+/* fx-nestdlg: a progress window below the current dialog (an error or a
+ * Replace prompt it raised, owned by it as Explorer's copy errors are owned
+ * by its progress window) keeps its place and size; its text and bar change
+ * in place and its window (or, inside the window, the stack) is painted
+ * again. The prompt stays current. */
+static int progress_below(struct du_ui *u, int id, const char *title, const char *text, unsigned value, unsigned total)
+{
+    if (u->dialog.kind == DU_DLG_PROGRESS && u->dialog.id == id) return 0;
+    for (unsigned k = u->dialog_depth; k-- > 0;) {
+        struct du_dialog_level *l = u->dialog_stack[k];
+        struct du_dialog *d = &l->dialog;
+        if (d->kind != DU_DLG_PROGRESS || d->id != id || d->sheet) continue;
+        int changed = d->progress != value || d->progress_total != total ||
+            (title && strncmp(d->title, title, sizeof(d->title) - 1)) || (text && strncmp(d->text, text, sizeof(d->text) - 1));
+        if (!changed) return 1;
+        if (title) snprintf(d->title, sizeof(d->title), "%s", title);
+        if (text) snprintf(d->text, sizeof(d->text), "%s", text);
+        d->progress = value; d->progress_total = total;
+        d->items[1].value = (int)(value > 0x7fffffffu ? 0x7fffffffu : value);
+        d->items[1].total = (int)(total > 0x7fffffffu ? 0x7fffffffu : total);
+        l->dirty = 1;
+        if (!u->dialog_owned && u->dirty != 1) u->dirty = 1;   /* in the window: the stack is drawn again whole */
+        return 1;
+    }
+    return 0;
+}
+
 void du_progress(struct du_ui *u, int id, const char *title, const char *text, unsigned value, unsigned total)
 {
+    if (progress_below(u, id, title, text, value, total)) return;
     struct du_dialog *d = &u->dialog;
     int fresh = d->kind != DU_DLG_PROGRESS || d->id != id;
     /* fx-chunked: an indeterminate bar (total 0) is drawn without a phase
@@ -1535,6 +1614,7 @@ void du_dialog_close(struct du_ui *u)
 {
     if (u->dialog.kind) dialog_damage(u);
     struct du_dialog *d = &u->dialog;
+    u->dialog_flash = 0;
     release(u);
     memset(d,0,sizeof(*d)); d->capture=-1;
     if (u->dialog_depth) {
@@ -1589,7 +1669,10 @@ static void finish(struct du_ui *u, int index)
     unsigned mods = (d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) && d->items[F_READONLY].value ? DU_FILE_READONLY : 0;
     void (*result)(struct du_ui *, int, const char *, void *) = d->on_result; void *ctx = d->result_ctx;
     du_dialog_close(u);
-    if (result) { result(u, index, text, ctx); return; }   /* a toolkit-owned nested dialog */
+    /* A nested dialog's result goes to its owner, now current again: what it
+     * opens there stacks on that owner (fx-nestdlg, the owner's dialog
+     * procedure handling DialogBox's return value). */
+    if (result) { FROM_DIALOG(u, result(u, index, text, ctx)); return; }
     du_emit(u, (struct du_event){.type = DU_EV_DIALOG, .id = id, .index = index, .key = key, .modifiers = mods, .text = text});
 }
 
@@ -1598,7 +1681,7 @@ void du_dialog_finish(struct du_ui *u, int index, const char *text)
     int id = u->dialog.id; unsigned key = (unsigned)u->dialog.result;
     void (*result)(struct du_ui *, int, const char *, void *) = u->dialog.on_result; void *ctx = u->dialog.result_ctx;
     du_dialog_close(u);
-    if (result) { result(u, index, text, ctx); return; }
+    if (result) { FROM_DIALOG(u, result(u, index, text, ctx)); return; }
     du_emit(u, (struct du_event){.type = DU_EV_DIALOG, .id = id, .index = index, .key = key, .text = text});
 }
 
@@ -2570,7 +2653,13 @@ static void dialog_press(struct du_ui *u, int button)
     int consumed = 0;
     if (!d->count && d->on_draw && d->on_press) FROM_DIALOG(u, consumed = d->on_press(u,button,x,y));
     if (consumed) return;
-    if (!du_contains(d->box, x, y)) return;
+    if (!du_contains(d->box, x, y)) {
+        /* fx-nestdlg: a press on the window or on a dialog below this one,
+         * all disabled by this modal dialog (in its own window the desktop
+         * does this, desk_modal_alert). */
+        if (!u->dialog_shown && !d->modeless && !d->popup) modal_alert(u);
+        return;
+    }
     if (button == 1 && du_contains(close_box(d), x, y)) { finish(u, d->cancel); return; }
     if (button == 1 && d->help_button && du_contains(du_dialog_help_box(u), x, y)) { du_context_help(u, 1); dialog_damage(u); return; }
     if (button == 1 && y < body_y(d)) { d->dragging = 1; d->drag_x = x - d->box.x; d->drag_y = y - d->box.y; return; }
@@ -2647,7 +2736,7 @@ void du_draw_dialog(struct du_ui *u)
          * the close button (it cannot be minimised or rolled up on its own). */
         struct du_rect v = du_intersection(c->clip, (struct du_rect){0, 0, c->width, c->height});
         struct desk_paint p = {c->pixels, c->width, c->height, v.x, v.y, v.w, v.h};
-        struct desk_frame_style style = {.title = d->title, .active = u->focused_window, .buttons = DESK_TB_CLOSE,
+        struct desk_frame_style style = {.title = d->title, .active = !!u->focused_window != du_dialog_flash_inverted(u), .buttons = DESK_TB_CLOSE,
                                          .hot = d->close_hot && du_contains(close_box(d), u->mouse_x, u->mouse_y) ? DESK_TB_CLOSE : 0};
         if (d->help_button) style.buttons |= DESK_TB_HELP;
         if (d->help_button && d->help_hot) style.hot = DESK_TB_HELP;

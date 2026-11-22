@@ -299,7 +299,10 @@ static void parity_customize(void)
     assert(!widget(LIST)->data);
     activate(376); assert(du_dialog_id(&ui)==238 && !ui.dialog.items[3].text[0] && !strcmp(ui.dialog.items[7].text,"0"));
     parity_dialog_frame("explorer-customize-folder");
-    du_set_text(&ui.dialog.items[5],"bad"); dialog_pick(0); assert(du_dialog_id(&ui)==238);
+    du_set_text(&ui.dialog.items[5],"bad"); dialog_pick(0);
+    /* fx-nestdlg: the error is a message box owned by Customize this Folder, which stays below it. */
+    assert(ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui)==1 && du_dialog_level(&ui,0)->id==238 && strstr(ui.dialog.text,"0x00BBGGRR"));
+    dialog_pick(0); assert(du_dialog_id(&ui)==238 && !du_dialog_depth(&ui) && ui.dialog.focus==5);
     du_set_text(&ui.dialog.items[3],"tile.bmp"); du_set_text(&ui.dialog.items[5],"0x000000FF"); du_set_text(&ui.dialog.items[6],"C:\\Programs\\demo.ico");
     du_set_text(&ui.dialog.items[7],"2"); dialog_pick(0); settle(); assert(!du_dialog_id(&ui));
     assert(parity_text("/Documents/Pics/desktop.ini","IconArea_Image=tile.bmp") && parity_text("/Documents/Pics/desktop.ini","InfoTip=Kept"));

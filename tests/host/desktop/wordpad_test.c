@@ -231,6 +231,15 @@ static void answer(int index)
     struct du_rect r = du_dialog_button(&ui, (unsigned)index);
     click(r.x + r.w / 2, r.y + r.h / 2);
 }
+/* fx-nestdlg: a dialog's validation error is a message box owned by it (the
+ * dialog `below` stays under it); closing the box brings the dialog back. */
+static int owned_box(int below, const char *needle)
+{
+    unsigned depth = du_dialog_depth(&ui);
+    if (ui.dialog.kind != DU_DLG_MESSAGE || !depth || !strstr(ui.dialog.text, needle) || du_dialog_level(&ui, depth - 1)->id != below) return 0;
+    du_dialog_close(&ui);
+    return dialog_is(below) && du_dialog_depth(&ui) == depth - 1;
+}
 static int has_text(const char *s) { return app.doc.len == strlen(s) && !memcmp(app.doc.text, s, app.doc.len); }
 static int sel_is(size_t lo, size_t hi) { return app.anchor == lo && app.cursor == hi; }
 static int file_is(const char *path, const char *prefix)
@@ -422,7 +431,7 @@ static void test_paragraph_formatting(void)
     assert(app.doc.paras[0].a.left == 720 && app.doc.paras[0].a.right == 1440 && app.doc.paras[0].a.first == -360 && app.doc.paras[0].a.align == WP_RIGHT);
     assert(app.lay.lines[0].indent == 24 && !app.doc.paras[1].a.left);
     /* bad input keeps the dialog open with a message */
-    cmd(M_PARAGRAPH); du_set_text(&ui.dialog.items[4], "wide"); answer(0); assert(dialog_is(D_PARAGRAPH) && strstr(ui.dialog.text, "inches")); answer(1);
+    cmd(M_PARAGRAPH); du_set_text(&ui.dialog.items[4], "wide"); answer(0); assert(owned_box(D_PARAGRAPH, "inches")); answer(1);
     assert(!ui.dialog.kind && app.doc.paras[0].a.left == 720);
     /* Tabs */
     select_range(4, 4); cmd(M_TABS); assert(dialog_is(D_TABS));
@@ -432,7 +441,7 @@ static void test_paragraph_formatting(void)
     cmd(M_TABS); du_set_text(&ui.dialog.items[4],"2:D 0.5:C 1:R"); answer(0);
     assert(app.doc.paras[1].a.tab_align[0]==WP_TAB_CENTER && app.doc.paras[1].a.tab_align[1]==WP_TAB_RIGHT && app.doc.paras[1].a.tab_align[2]==WP_TAB_DECIMAL);
     cmd(M_TABS); assert(!strcmp(ui.dialog.items[4].text,"0.5\":C 1\":R 2\":D")); screen("tabs-alignment");
-    du_set_text(&ui.dialog.items[4],"1:unknown"); answer(0); assert(dialog_is(D_TABS)); answer(1);
+    du_set_text(&ui.dialog.items[4],"1:unknown"); answer(0); assert(owned_box(D_TABS, "L, C, R or D")); answer(1);
     cmd(M_TABS); du_set_text(&ui.dialog.items[4],""); answer(0);
     check_doc(); screen("paragraphs");
 }
@@ -662,7 +671,7 @@ static void test_dialogs_insert_page_menu(void)
     cmd(M_PAGESETUP); assert(dialog_is(D_PAGESETUP) && ui.dialog.items[4].active == 2 && !ui.dialog.items[5].value && !strcmp(ui.dialog.items[6].text, "0.75\""));
     ui.dialog.items[4].active = 0; ui.dialog.items[5].value = 1; du_set_text(&ui.dialog.items[8], "1.5"); answer(0);
     assert(!ui.dialog.kind && app.page.paper_w == 12240 && app.page.landscape && app.page.top == 2160);
-    cmd(M_PAGESETUP); du_set_text(&ui.dialog.items[6], "9"); du_set_text(&ui.dialog.items[7], "9"); answer(0); assert(dialog_is(D_PAGESETUP) && strstr(ui.dialog.text, "no room")); answer(1);
+    cmd(M_PAGESETUP); du_set_text(&ui.dialog.items[6], "9"); du_set_text(&ui.dialog.items[7], "9"); answer(0); assert(owned_box(D_PAGESETUP, "no room")); answer(1);
     ui.help_open = NULL; cmd(M_HELP); assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "Ctrl+B")); ENTER;   /* without CiukiOS Help: the summary box */
     cmd(M_ABOUT); assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "Classic computing, one woof at a time.")); ENTER;
     /* the context menu */
@@ -773,7 +782,7 @@ static void test_options_units_wrap(void)
     du_set_text(&ui.dialog.items[4], "1.27"); du_set_text(&ui.dialog.items[5], "5 mm"); du_set_text(&ui.dialog.items[6], "1.27"); answer(0);
     assert(app.doc.paras[0].a.left == 720 && app.doc.paras[0].a.right == 283 && app.doc.paras[0].a.first == 0);   /* the units follow: 1.27 cm = 0.5 inch, 5 mm = 283 twips */
     cmd(M_PARAGRAPH); assert(!strcmp(ui.dialog.items[4].text, "1.27 cm") && !strcmp(ui.dialog.items[5].text, "0.5 cm")); du_set_text(&ui.dialog.items[4], "wide"); answer(0);
-    assert(dialog_is(D_PARAGRAPH) && strstr(ui.dialog.text, "centimeters")); answer(1);
+    assert(owned_box(D_PARAGRAPH, "centimeters")); answer(1);
     du_set_text(&ui.dialog.items[4], "1 in");   /* a unit typed with the number wins over the default */
     cmd(M_PARAGRAPH); du_set_text(&ui.dialog.items[4], "1 in"); answer(0); assert(app.doc.paras[0].a.left == 1440);
     cmd(M_TABS); du_set_text(&ui.dialog.items[4], "2cm 36pt 1.5pi"); answer(0);
@@ -1023,8 +1032,8 @@ static void test_pictures(void)
     screen("insert-object");
     answer(0); p = wp_pic_at(&app.doc, 1); assert(p && p->kind == WP_PIC_DIB && p->pw == 256 && p->ph == 192 && p->data[40] == 0xff && p->len == 40 + 256 * 3 * 192);
     cmd(M_INSERTOBJ); du_set_text(&ui.dialog.items[7], "/Documents/small.png"); answer(0); p = wp_pic_at(&app.doc, 4); assert(p && p->kind == WP_PIC_PNG && app.doc.len == 7);
-    cmd(M_INSERTOBJ); du_set_text(&ui.dialog.items[7], "/Documents/notes.txt"); answer(0); assert(dialog_is(D_INSERTOBJ) && strstr(ui.dialog.text, "not a picture")); answer(1);
-    cmd(M_INSERTOBJ); ui.dialog.items[6].value = 1; ui.dialog.items[4].value = 0; answer(0); assert(dialog_is(D_INSERTOBJ) && strstr(ui.dialog.text, "was not found")); answer(1);
+    cmd(M_INSERTOBJ); du_set_text(&ui.dialog.items[7], "/Documents/notes.txt"); answer(0); assert(owned_box(D_INSERTOBJ, "not a picture")); answer(1);
+    cmd(M_INSERTOBJ); ui.dialog.items[6].value = 1; ui.dialog.items[4].value = 0; answer(0); assert(owned_box(D_INSERTOBJ, "was not found")); answer(1);
     /* the document with its pictures saves as RTF and reads back */
     CTRL(0x1f); assert(dialog_is(D_SAVE)); type("/Documents/pics"); ENTER;
     assert(file_is("/Documents/pics.rtf", "{\\rtf1") && strstr(find("/Documents/pics.rtf")->data, "\\dibitmap0") && strstr(find("/Documents/pics.rtf")->data, "\\pngblip"));
@@ -1092,8 +1101,8 @@ static void test_object_bridge(void)
 {
     reset();app.object_from_file=fake_object;add_file("/Documents/object.doc","OLE source",10);
     cmd(M_INSERTOBJ);screen("insert-ole-object");du_set_text(&ui.dialog.items[7],"/Documents/object.doc");
-    object_failure=1;answer(0);assert(dialog_is(D_INSERTOBJ)&&!app.doc.len);
-    object_failure=2;answer(0);assert(dialog_is(D_INSERTOBJ)&&!app.doc.len);
+    object_failure=1;answer(0);assert(owned_box(D_INSERTOBJ,"")&&!app.doc.len);   /* fx-nestdlg: the error box is owned by Insert Object */
+    object_failure=2;answer(0);assert(owned_box(D_INSERTOBJ,"")&&!app.doc.len);
     object_failure=0;answer(0);assert(!ui.dialog.kind);
     struct wp_pic *p=wp_pic_at(&app.doc,0);assert(p&&p->objkind==WP_OBJ_EMB&&!strcmp(p->cls,"Package")&&p->objlen==32);
     char *rtf;size_t n;assert(!wp_rtf_write(&app.doc,&rtf,&n));struct wp_doc read;struct wp_report report;
@@ -1524,7 +1533,7 @@ static void test_object_properties(void)
     assert(ui.dialog.items[5].hidden && !ui.dialog.items[11].hidden && !ui.dialog.items[14].hidden);
     screen("object-view");
     /* A scale outside 1..1000 is refused; Reset restores 100; a valid scale is one undoable change. */
-    du_set_text(&ui.dialog.items[11], "0"); answer(0); assert(dialog_is(D_OBJPROPS) && strstr(ui.dialog.text, "whole number"));
+    du_set_text(&ui.dialog.items[11], "0"); answer(0); assert(owned_box(D_OBJPROPS, "whole number"));
     dialog_click(14); assert(!strcmp(ui.dialog.items[11].text, "100") && !strcmp(ui.dialog.items[13].text, "100"));
     du_set_text(&ui.dialog.items[11], "50"); du_set_text(&ui.dialog.items[13], "200");
     unsigned level = app.nundo; int w0, h0; wp_pic_size(wp_pic_at(&app.doc, 1), &w0, &h0);

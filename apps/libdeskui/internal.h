@@ -148,6 +148,10 @@ void du_view_leave(struct du_ui *, int entered);
 int du_view_main(struct du_ui *);
 void du_view_restore(struct du_ui *, int left);
 #define DU_APP_CALL(u, stmt) do { int du_left_ = du_view_main(u); stmt; du_view_restore((u), du_left_); } while (0)
+/* fx-nestdlg: the in-window modal dialog's caption is drawn inverted now
+ * (desk_modal_alert's phases: inverted at once, then while the count is odd). */
+static inline int du_dialog_flash_inverted(const struct du_ui *u)
+{ return u->dialog_flash == 6 || (u->dialog_flash & 1); }
 /* The widget lives in the dialog (its items). */
 static inline int du_in_dialog(const struct du_ui *u, const struct du_widget *w)
 { return w >= u->dialog.items && w < u->dialog.items + DU_DIALOG_ITEMS; }

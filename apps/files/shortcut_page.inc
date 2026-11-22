@@ -118,7 +118,7 @@ static int property_icon_accept(struct du_ui *u,int button,void *ctx)
     const char *path=u->dialog.items[5].text,*number=u->dialog.items[7].text;
     char *end; errno=0; long n=strtol(number,&end,10);
     if (strlen(path)>=sizeof(a->property_link.icon) || errno || !*number || *end || n<INT32_MIN || n>INT32_MAX) {
-        snprintf(u->dialog.text,sizeof(u->dialog.text),"%s",_("Enter a valid icon path and signed icon index.")); return 1;
+        return du_dialog_problem(u,DU_DLG_ICON_WARNING,"%s",_("Enter a valid icon path and signed icon index."));
     }
     char icon[260],index[16]; strcpy(icon,path); snprintf(index,sizeof(index),"%ld",n);
     du_dialog_close(u); /* restores the parent, including its pending edits */

@@ -1099,8 +1099,8 @@ msgstr "Impossibile salvare le proprietà del programma. Controllare il comando 
 
 #: apps/files/app.c
 #, c-format
-msgid "%.850s\nCannot apply changes: %s"
-msgstr "%.850s\nImpossibile applicare le modifiche: %s"
+msgid "Cannot apply changes: %s"
+msgstr "Impossibile applicare le modifiche: %s"
 
 #: apps/files/app.c
 msgid "Multiple types"
@@ -4746,10 +4746,32 @@ msgctxt "dialog:files-prop-file"
 msgid "&Compress contents to save disk space"
 msgstr "&Comprimi contenuto per risparmiare spazio su disco"
 
-#: apps/files/app.c
-msgctxt "dialog:files-prop-file"
-msgid "Apply the change to subfolders and &files too"
-msgstr "Applica la modifica anche a sottocartelle e &file"
+#: apps/files/compress.inc
+#, c-format
+msgid "You have chosen to make the following attribute changes:\n\n        %s\n\nDo you want to apply this change to this folder only, or do you\nwant to apply it to all subfolders and files as well?"
+msgstr "Sono state scelte le seguenti modifiche agli attributi:\n\n        %s\n\nApplicare la modifica solo a questa cartella o anche a tutte\nle sottocartelle e a tutti i file?"
+
+#: apps/files/compress.inc
+msgid "compress"
+msgstr "comprimi"
+
+#: apps/files/compress.inc
+msgid "uncompress"
+msgstr "decomprimi"
+
+#: apps/files/compress.inc
+msgid "Confirm Attribute Changes"
+msgstr "Conferma modifiche attributi"
+
+#: apps/files/compress.inc
+msgctxt "dialog:files-confirm-attributes"
+msgid "Apply changes to this folder &only"
+msgstr "Applica le modifiche &solo a questa cartella"
+
+#: apps/files/compress.inc
+msgctxt "dialog:files-confirm-attributes"
+msgid "Apply changes to this folder, &subfolders and files"
+msgstr "Applica le modifiche a questa cartella, alle sotto&cartelle e ai file"
 
 #: apps/files/compress.inc
 #, c-format

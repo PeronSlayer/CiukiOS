@@ -4072,6 +4072,11 @@ static void transfer_command(struct files_app *a, int cancel, int answer)
 { if (a->job_active) fm_transfer_command(a->transfer,cancel,answer); }
 static void transfer_stop(struct files_app *a)
 { fm_transfer_destroy(a->transfer); a->transfer=NULL; }
+/* fx-nestdlg: Explorer's copy errors and Confirm File Replace are owned by
+ * its progress window, which stays (disabled) below them; the answer brings
+ * it back with its state (du_progress then updates it in place). */
+static void progress_owns_prompt(struct files_app *a)
+{ if (a->ui->dialog.kind==DU_DLG_PROGRESS && !a->ui->dialog.sheet && du_dialog_id(a->ui)==D_PROGRESS) du_dialog_nest(a->ui); }
 static void progress(struct files_app *a)
 {
     struct files_transfer *w=a->transfer;
@@ -4079,7 +4084,7 @@ static void progress(struct files_app *a)
     pthread_mutex_lock(&w->lock);
     w->ui_view=w->view; pthread_mutex_unlock(&w->lock);
     if (w->ui_view.retry_error) {
-        if (du_dialog_id(a->ui)!=D_RETRY) fm_retry_dialog(a->ui,D_RETRY,&w->ui_view);
+        if (du_dialog_id(a->ui)!=D_RETRY) { progress_owns_prompt(a); fm_retry_dialog(a->ui,D_RETRY,&w->ui_view); }
     } else fm_progress_dialog(a->ui,D_PROGRESS,a->job.kind,a->job.destination,&w->ui_view,w->started_at);
 }
 static void properties_dialog(struct files_app *);
@@ -4318,7 +4323,7 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
     }
     if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_SHARING && a->sharing && a->job.count==1) {
         int error=a->sharing(a,a->job.sources[0]);
-        if (error) snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot open Sharing: %s"),ciuki_strerror(-error));
+        if (error) du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot open Sharing: %s"),ciuki_strerror(-error));
         return;
     }
     if (e->type==DU_EV_ACTIVATE && e->id==C_DEFRAG && a->property_drive>=0) {
@@ -4476,6 +4481,7 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
     if (button==1) return 0;
     if (a->property_options) return folder_options_accept(a,button);
     else {
+        if (confirm_attributes(a,u,button)) return 1;   /* fx-nestdlg: Confirm Attribute Changes first */
         int error=0;
         if (a->property_have_link) {
             error=property_link_draft(a);
@@ -4517,8 +4523,7 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
                 u->dialog.items[PROPERTY_COMPRESS_SLOT].id==PROPERTY_COMPRESS) {
                 /* fx-ntfswrite round 3: on the Compress worker (compress.inc). */
                 int value=u->dialog.items[PROPERTY_COMPRESS_SLOT].value;
-                int recurse=a->property_compress_folders && u->dialog.count>PROPERTY_COMPRESS_SLOT+1 &&
-                            u->dialog.items[PROPERTY_COMPRESS_SLOT+1].value==1;
+                int recurse=a->property_compress_folders && a->property_compress_recurse;
                 if (value!=2 && value!=a->property_compress) {
                     error=compress_start(a,value==1,recurse);
                     if (!error) a->property_compress=value;
@@ -4539,11 +4544,8 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
             }
         }
         if (error) {
-            int screen=a->property_have_dos && u->dialog.items[3].active==1;
             fm_operation_result("properties",a->job.count?a->job.sources[0]:a->model.path,error);
-            snprintf(u->dialog.text,sizeof(u->dialog.text),_("%.850s\nCannot apply changes: %s"),screen ? _(property_screen_text) :
-                     a->property_have_script && u->dialog.items[3].active==1 ? "" : a->property_text,ciuki_strerror(-error));
-            return 1;
+            return du_dialog_problem(u,DU_DLG_ICON_ERROR,_("Cannot apply changes: %s"),ciuki_strerror(-error));
         }
         if (a->property_have_link) {
             error=property_link_draft(a);
@@ -4640,9 +4642,10 @@ static void properties_dialog(struct files_app *a)
     }
     if (a->property_have_sharing) property_add_page(a,N_("Sharing"));
     if (a->property_have_owner) { a->property_owner_page=(int)a->property_page_count; property_add_page(a,N_("Permissions")); }
-    /* fx-ntfswrite round 3: one more row for Compress, two for a folder's choice. */
+    /* fx-ntfswrite round 3: one more row for Compress (fx-nestdlg: a folder's
+     * choice is the Confirm Attribute Changes dialog, compress.inc). */
     int compress=a->property_drive<0 && !a->property_dos && a->property_compressible && a->set_compression;
-    int extra=compress ? (a->property_compress_folders ? 48 : 24) : 0;
+    int extra=compress ? 24 : 0;
     du_property_sheet(a->ui,D_PROPERTIES,title,a->property_drive>=0 ? 520 : 600,a->property_drive>=0 ? 362 : 454+extra,
                       a->property_pages,a->property_page_count);
     struct du_dialog *d=&a->ui->dialog;
@@ -4680,17 +4683,12 @@ static void properties_dialog(struct files_app *a)
         a->property_compress=-1;
         if (compress) {
             /* fx-ntfswrite round 3 (compress.inc): Windows XP's Advanced
-             * Attributes check box, and for a folder its Confirm Attribute
-             * Changes choice (subfolders and files too by default). */
+             * Attributes check box; for a folder, OK and Apply first ask
+             * Confirm Attribute Changes (fx-nestdlg, compress.inc). */
             struct du_widget *w=du_property_control(a->ui,PROPERTY_COMPRESS_SLOT,DU_CHECKBOX,PROPERTY_COMPRESS,
                 (struct du_rect){24,368,540,22},C_("dialog:files-prop-file", "&Compress contents to save disk space"));
             w->value=(common & CIUKI_ATTR_COMPRESSED) ? 1 : (either & CIUKI_ATTR_COMPRESSED) ? 2 : 0;
-            a->property_compress=w->value;
-            if (a->property_compress_folders) {
-                w=du_property_control(a->ui,PROPERTY_COMPRESS_SLOT+1,DU_CHECKBOX,PROPERTY_COMPRESS+1,
-                    (struct du_rect){48,392,516,22},C_("dialog:files-prop-file", "Apply the change to subfolders and &files too"));
-                w->value=1;
-            }
+            a->property_compress=w->value; a->property_compress_recurse=1; a->property_compress_confirmed=0;
         }
         if (dos && !a->property_dos) {
             /* Windows 98 Screen tab, Usage (Resource Kit ch. 25, "Running Games"). */
@@ -4796,6 +4794,7 @@ static void replace_prompt(struct files_app *a)
 {
     struct files_transfer *w=a->transfer;
     pthread_mutex_lock(&w->lock); w->ui_view=w->view; pthread_mutex_unlock(&w->lock);
+    progress_owns_prompt(a);
     fm_replace_dialog(a->ui,D_REPLACE,&w->ui_view);
 }
 
