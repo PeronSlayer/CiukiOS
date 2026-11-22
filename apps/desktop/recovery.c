@@ -147,7 +147,10 @@ void desk_recovery_start(struct desktop *d)
  * by the running shell), so it never delays the desktop's own thread. One detached worker a
  * session, DESK_DAILY_DELAY_NS after the first presented frame; a lease
  * (full-screen program) postpones it. Each checker call owns its endpoint
- * (apps/sysrecovery/regcheck.c ask), so it shares nothing with this thread. */
+ * (apps/sysrecovery/regcheck.c ask), so it shares nothing with this thread.
+ * fx-w32fix round 2: as a background job its request waits up to
+ * REG_RPC_BACKGROUND_MS (it ended at the interactive 5 s with -110 while the
+ * broker made the backup in 5682 ms on image a7530f8447db02dc). */
 static void *daily_run(void *unused)
 {
     (void)unused;

@@ -41,6 +41,14 @@ struct rb_authority {
      * that dies during its request does not fail it or the broker (the
      * reply path retires that link alone). */
     int (*live)(void *,uintptr_t);
+    /* fx-w32fix round 2 (lead decision 2), optional: 1 while logon session
+     * `session` (console or REMOTE) is active, 0 once it is closing, ended
+     * or unknown, negative errno when the kernel cannot say (the hive then
+     * stays loaded). A user hive stays loaded while a session of its user
+     * is active, even between that user's registry links (Windows unloads
+     * HKEY_USERS\<SID> at logoff, UnloadUserProfile). NULL: only links and
+     * open handles keep a hive loaded (fixtures). */
+    int (*session_live)(void *,uint32_t session);
 };
 struct rb_storage {
     void *context;
@@ -92,7 +100,9 @@ int rb_exchange(struct rb_broker *,unsigned slot,unsigned op,const void *,size_t
 /* fx-acc4: Win32 requests leave the hives dirty; rb_tick commits a hive
  * dirty for 2000 ms (the service loop calls it every pass), rb_flush commits
  * now (orderly stop). 0 or the wr_commit error; tick is a no-op when
- * faulted, but flush refuses a missing/faulted/busy broker. */
+ * faulted, but flush refuses a missing/faulted/busy broker.
+ * fx-w32fix round 2: a closing link commits nothing (wr_exit); rb_tick then
+ * unloads the user hives its commits left unused. */
 uint32_t rb_tick(struct rb_broker *,uint64_t now);
 uint32_t rb_flush(struct rb_broker *);
 /* Orderly SIGTERM stop: retry at 1 s intervals, report a persistent failure
@@ -105,7 +115,11 @@ int rb_stop_step(struct rb_broker *,struct rb_stop *,uint64_t now);
  * HKU\<SID> access loads a user who is not logged on. A mount stays while a
  * link of its user or an open handle uses it; round 4 decision 1 (Windows:
  * no cache) commits and unloads it after the request, link exit or logon
- * that left it unused. Memory exhaustion answers 8, never "not found". A
+ * that left it unused. fx-w32fix round 2: also while a logon session of its
+ * user is active (authority.session_live), and a dirty unused hive is
+ * committed by the lazy flush (rb_tick) and unloaded after it, never by the
+ * request that left it unused. Memory exhaustion answers 8, never "not
+ * found". A
  * console logon demotes the previous primary user's hive to a mount in
  * place: no handle closes. */
 /* Single active interactive session, as frozen by the security contract.

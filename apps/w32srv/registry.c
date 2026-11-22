@@ -241,9 +241,10 @@ void wr_hive_retry(struct wr_server *s, uint64_t now)
     }
 }
 /* fx-acc4: the lazily checkpointed window directory (directory.c) commits
- * here in every mode, session_only too, so wr_exit, the orderly exit, a
- * profile switch and RegFlushKey persist it; a directory failure does not
- * stop the hive commits. */
+ * here in every mode, session_only too, so the orderly exit, a profile
+ * switch and RegFlushKey persist it (fx-w32fix round 2: no longer a
+ * client's exit, wr_exit); a directory failure does not stop the hive
+ * commits. */
 uint32_t wr_flush(struct wr_server *s)
 {
     uint32_t d = wr_directory_commit(s, 1);
@@ -272,14 +273,20 @@ uint32_t wr_exit(struct wr_server *s, uint32_t pid)
      * ends the session: Windows proceeds once ExitWindowsEx has returned,
      * so s->session is deliberately not tied to the requester's lifetime. */
     for (unsigned i = 0; i < s->live_count; i++) if (s->live[i] == pid) { s->live[i] = s->live[--s->live_count]; break; }
-    /* fx-acc4: the directory removals first, so this exit's flush commits
-     * them with any pending window records: one checkpoint per exit. */
+    /* fx-w32fix round 2 (lead decision 2): a client's exit commits nothing.
+     * Its window and atom removals and the hive changes it made stay with the
+     * lazy flusher (wr_tick: wr_directory_commit's rule, hives 2000 ms after
+     * they became dirty), as Windows commits a hive on its lazy flush, on
+     * RegFlushKey, at unload and at shutdown, never at a process's exit.
+     * Before this every link that closed (one per Win32 process, one per
+     * Registry Checker call, one per short-lived tool) paid a write and two
+     * fsyncs per dirty hive, and every w32srv client exit a directory
+     * checkpoint, on the service's only thread. */
     uint32_t d = s->directory&&!s->secured?wr_directory_exit(s, pid):0;
-    uint32_t e = wr_flush(s);
     struct wr_handle **at = &s->handles;
     while (*at) { struct wr_handle *h = *at; if (h->pid == pid) { *at = h->next; free(h); } else at = &h->next; }
     collect_deleted(s);
-    return e ? e : d;
+    return d;
 }
 static int wr_administrator(const struct wr_server *s)
 {
@@ -445,6 +452,7 @@ static uint32_t shutdown_call(struct wr_server *s, uint32_t pid, const struct w3
 uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_t n, void *output, size_t cap, size_t *used)
 {
     struct w32r_request a; struct w32r_reply r = {.version = W32R_VERSION};
+    s->request_at = s->now;   /* fx-w32fix round 2: requests are flowing (the directory checkpoint waits) */
     if (cap < sizeof(r)) return 87;
     uint8_t *bytes = (uint8_t *)output + sizeof(r); *used = sizeof(r);
     if (n < sizeof(a)) { r.error = 87; goto done; }

@@ -131,16 +131,28 @@ static int replay(struct wr_server *s,int require_journal)
     }
     d->journal_bytes=at;s->next_id=s->reserved_id;free(b);return !require_journal || at>0;
 }
+/* fx-w32fix round 2 (lead decision 1): the checkpoint is due 2000 ms after
+ * the first unsaved change, postponed while requests keep arriving (until
+ * WR_DIRECTORY_QUIET ms after the last one), and never later than
+ * WR_DIRECTORY_CAP ms after the first change. A burst of atom/window requests
+ * (user32's class registration, an installer's dialogs) thus never stalls on
+ * the checkpoint's two fsyncs every 2 s; at most once per WR_DIRECTORY_CAP. */
+static uint64_t due(const struct wr_server *s,const struct directory *d)
+{
+    uint64_t at=d->dirty_since+2000,quiet=s->request_at+WR_DIRECTORY_QUIET,cap=d->dirty_since+WR_DIRECTORY_CAP;
+    if(quiet>at)at=quiet;
+    return at<cap?at:cap;
+}
 uint32_t wr_directory_commit(struct wr_server *s,int force)
 {
     struct directory *d=s->directory;if(!d||!d->dirty)return 0;
-    if(!force&&(s->now<d->dirty_since||s->now-d->dirty_since<2000))return 0;
+    if(!force&&s->now<due(s,d))return 0;
     uint32_t e=save(s);
     if(e&&!force)d->dirty_since=s->now; /* fx-acc4: retried at the interval, never a zero-time loop */
     return e;
 }
 uint64_t wr_directory_deadline(struct wr_server *s)
-{struct directory *d=s->directory;return d&&d->dirty?d->dirty_since+2000:UINT64_MAX;}
+{struct directory *d=s->directory;return d&&d->dirty?due(s,d):UINT64_MAX;}
 static int parse(struct wr_server *s,const uint8_t *b,size_t n)
 {
     /* fx-w32fix: a slot rewritten in place may be longer than its record;

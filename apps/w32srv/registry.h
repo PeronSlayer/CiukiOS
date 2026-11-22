@@ -21,10 +21,15 @@ struct wr_handle {
     struct wr_key *key;
     uint32_t id, pid, access;
 };
-struct wr_hive { uint64_t sequence, dirty_since; unsigned slot, dirty; size_t text; };
+/* file_bytes (fx-w32fix round 2): the size each slot file of the hive is
+ * known to have, 0 when absent or unknown; a commit rewrites a known slot in
+ * place (wr_commit) instead of truncating it. */
+struct wr_hive { uint64_t sequence, dirty_since; unsigned slot, dirty; size_t text, file_bytes[2]; };
 /* I/O is injectable to fault the exact production write/fsync stages.
  * read: 0 absent, 1 present, -1 I/O error; caller frees returned bytes.
- * write: opens/truncates only the inactive slot; patch changes its marker or extends the cache-only directory journal.
+ * write: creates (opens/truncates) only the inactive slot; patch changes its marker or extends the cache-only directory journal.
+ * fx-w32fix round 2: patch also rewrites an existing inactive hive slot (*.CRG.<slot>) in place
+ * from offset 0 (wr_commit) and may extend it; patching a missing file fails (open O_WRONLY).
  * fx-w32fix: the window directory never truncates on a request's path. patch also
  * rewrites an existing SERVICE.CRS.<slot> in place from offset 0 (a FAT truncation
  * publishes with device barriers); write creates a slot or the journal, or empties
@@ -44,6 +49,14 @@ struct wr_io {
  * bytes (about 700-1000 atom changes), so the truncation's barriers are paid
  * by the lazy checkpoint, rarely, and never by an atom request. */
 #define WR_JOURNAL_COMPACT (64u * 1024u)
+/* fx-w32fix round 2 (lead decision 1): the window directory's checkpoint
+ * (a write and two fsyncs on w32srv's only thread) waits while requests are
+ * flowing: it is due once the directory has been dirty for 2000 ms AND no
+ * request has arrived for WR_DIRECTORY_QUIET ms, and at the latest
+ * WR_DIRECTORY_CAP ms after the first unsaved change, so a burst of requests
+ * pays at most one checkpoint per WR_DIRECTORY_CAP instead of one every 2 s. */
+#define WR_DIRECTORY_QUIET 2000u
+#define WR_DIRECTORY_CAP 10000u
 /* fx-sshchk lead decision 3: HKEY_USERS holds every logged-on user's hive at
  * once (Microsoft Learn, "HKEY_USERS": "the default user profile and the
  * user profiles of users who are currently logged on"), and an
@@ -63,6 +76,13 @@ struct wr_mount {
     int prepared;              /* profile folders exist (the hive was read from them or written once) */
     uint64_t used_at;          /* server clock of the last request that reached it (LRU) */
     uint64_t retry_at;         /* round 4: an unload whose commit failed is retried from then on */
+    /* fx-w32fix round 2 (lead decision 2): the logon sessions of this user
+     * that used the hive (registry broker); while one is still active the
+     * hive stays loaded, as Windows keeps HKEY_USERS\<SID> for the whole
+     * logon session. session_live_until: the last check found one active
+     * (the broker re-asks the kernel at most once a second). */
+    uint32_t sessions[8];
+    uint64_t session_live_until;
     struct wr_hive state;      /* hive WR_HIVE_MOUNT+m: sequence, slot, dirty, text */
     char path[128], branch[96];
     struct wr_key *stash;      /* the file's other keys, never linked into the tree */
@@ -87,6 +107,7 @@ struct wr_server {
     uint32_t (*compat_rpc)(const void *,size_t,void *,size_t,size_t *);
     uint32_t compat_writer_pid; /* authenticated desktop owner; zero denies writes */
     uint64_t now;
+    uint64_t request_at;   /* fx-w32fix round 2: s->now when the last request was dispatched (wr_dispatch) */
     void *directory;
     struct wr_console *consoles;
     uint32_t next_console;
@@ -205,7 +226,9 @@ uint32_t wr_directory_call(struct wr_server *, uint32_t, const struct w32r_reque
 uint32_t wr_directory_exit(struct wr_server *, uint32_t);
 /* fx-acc4: lazy window-record checkpoint. force commits a dirty directory now
  * (wr_flush); otherwise only once dirty for 2000 ms (wr_tick), and a failure
- * then retries 2000 ms later. The deadline is UINT64_MAX when clean. */
+ * then retries 2000 ms later. The deadline is UINT64_MAX when clean.
+ * fx-w32fix round 2: and only after WR_DIRECTORY_QUIET ms without a request,
+ * or WR_DIRECTORY_CAP ms after the first unsaved change, whichever is first. */
 uint32_t wr_directory_commit(struct wr_server *, int force);
 uint64_t wr_directory_deadline(struct wr_server *);
 uint32_t wr_reconcile(struct wr_server *, int (*alive)(void *, uint32_t), void *);

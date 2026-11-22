@@ -151,7 +151,7 @@ static void registry_init(void)
 {
     struct wr_io io;wr_posix_io(&io,NULL);assert(wr_init_secure(&hive,&io,0));
     memset(&registry,0,sizeof(registry));for(unsigned i=0;i<RB_LINK_MAX;i++)registry.clients[i].fd=-1;
-    struct rb_authority a={NULL,role,retain,release,inspect,NULL,NULL};struct rb_storage s={.read=read_root,.write=write_root};assert(!rb_init(&registry.broker,&a,&s,&hive));
+    struct rb_authority a={NULL,role,retain,release,inspect,NULL,NULL,NULL};struct rb_storage s={.read=read_root,.write=write_root};assert(!rb_init(&registry.broker,&a,&s,&hive));
 }
 /* A session registry request hitting the USER endpoint must fail. Registry
  * routing uses the production desk_w32_exchange, not this boundary. */

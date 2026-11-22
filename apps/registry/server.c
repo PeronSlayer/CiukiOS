@@ -40,6 +40,8 @@ static int answer(struct rb_server *s,struct rb_client *c,int status,const uint8
     if(status)n=0;size_t at=0;
     do{
         int live=rb_kernel_live(&s->kernel,c->lease);
+        if(live==-ESRCH){   /* fx-w32fix round 2: the client hung up before its answer (its own deadline, its exit) */
+            fprintf(stderr,"[registry] reply dropped op=%u endpoint=%u pid=%u: client closed the link\n",c->op,c->endpoint,c->pid);return -ESRCH;}
         if(live){fprintf(stderr,"[registry] reply refused check=lease op=%u endpoint=%u error=%d\n",c->op,c->endpoint,live);return -ESRCH;}
         struct ciuki_message m={0};uint8_t *p=m.data;size_t take=n-at;if(take>192)take=192;
         rb_put32(p,0x31435343);rb_put32(p+4,1);rb_put32(p+8,64);rb_put32(p+12,4);
@@ -103,7 +105,11 @@ void rb_server_step(struct rb_server *s,unsigned idle_ms)
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease){
         struct rb_client *c=s->clients+i;int live=rb_kernel_live(&s->kernel,c->lease);
         int expired=c->deadline&&acct_sys_monotonic_ms()>=c->deadline;
-        if(live||expired){fprintf(stderr,"[registry] link retired check=%s endpoint=%u error=%d\n",live?"lease":"stream_deadline",c->endpoint,live);close_client(s,c);}
+        /* fx-w32fix round 2 (lead decision 3): -ESRCH is an ordinary close by
+         * the client (kernel_adapter.c peer), not a refused lease. */
+        if(live==-ESRCH)fprintf(stderr,"[registry] link closed by client endpoint=%u pid=%u\n",c->endpoint,c->pid);
+        else if(live||expired)fprintf(stderr,"[registry] link retired check=%s endpoint=%u error=%d\n",live?"lease":"stream_deadline",c->endpoint,live);
+        if(live||expired)close_client(s,c);
     }
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(!s->clients[i].lease){
         uintptr_t lease=0;int fd=-1;uint32_t generation=0;int e=rb_kernel_accept(&s->kernel,&lease,&fd,&generation);if(e)break;
