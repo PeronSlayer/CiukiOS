@@ -306,6 +306,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
          * past; counting it turned every wait into 1 ms. On beta-img10 the
          * desktop ran 190-320 turns/s (top=ping) and took 52 % of the CPU
          * for the six minutes the installer kept its hidden folder windows. */
+        if (c->v3_busy) loop_deadline(now,desk_busy_deadline(d,c),&wait);   /* fx-t23logs D1 */
         if (!desk_ping_tracked(d,c)) continue;
         if (!c->ping_pending && c->ping_owed && c->tx_count<DESK_TX_MAX) loop_deadline(now,desk_ping_due(d,c),&wait);   /* fx-idlework, fx-q3msg */
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);

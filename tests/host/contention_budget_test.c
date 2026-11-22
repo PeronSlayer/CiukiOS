@@ -89,10 +89,18 @@ int main(void) {
      * three bounded rows, two more than the prior 47.
      * UART volume is unchanged. */
     CHECK(record_count==255 && record_count==serial_rows+4*49);
-    unsigned verbose=0; for (unsigned i=head;i!=NONE;i=records[i].next) verbose+=records[i].verbose;
-    CHECK(verbose==16); /* waits never promote to protected disk slots */
-    printf("PASS f1-86 stalled drain 5s: four VMs, slots=%u/%u bytes=%u/%u UART=%u B protected=%u verbose=%u drops=0 disk_families=196 serial_rows=%u\n",
-           record_count,BOOTLOG_RECORDS,used,BOOTLOG_RAM,serial_bytes,record_count-verbose,verbose,serial_rows);
+    /* fx-t23logs D2: outside evidence collection (no run here) the vm_perf
+     * banks are droppable too; the 16 waits stay droppable, nothing else is. */
+    unsigned verbose=0, perf_rows=0;
+    for (unsigned i=head;i!=NONE;i=records[i].next) {
+        bool perf=false;
+        for (unsigned k=0;k+14<=records[i].length && !perf;k++) perf=!memcmp(ram[i]+k,"group=vm_perf_",14);
+        perf_rows+=perf; CHECK(!perf || records[i].verbose);
+        verbose+=records[i].verbose && !perf;
+    }
+    CHECK(verbose==16 && perf_rows); /* waits never promote to protected disk slots */
+    printf("PASS f1-86 stalled drain 5s: four VMs, slots=%u/%u bytes=%u/%u UART=%u B protected=%u verbose=%u perf_droppable=%u drops=0 disk_families=196 serial_rows=%u\n",
+           record_count,BOOTLOG_RECORDS,used,BOOTLOG_RAM,serial_bytes,record_count-verbose-perf_rows,verbose,perf_rows,serial_rows);
     /* Per-drive independence and next-boundary summary, no duplicate replay. */
     contention('D',1,175); CHECK(hold_rows==3 && wait_rows==17);
     g_ticks=6000; vfs_lock(&budget_vfs,0); vfs_unlock(&budget_vfs);

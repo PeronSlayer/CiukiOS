@@ -3277,6 +3277,51 @@ static int census_free(struct fat_volume *v) {
 /* fx-17b: a volume left read-only (write-protected, durability, metadata
  * reasons) still reports its free space: small FATs are counted now, a
  * large FAT32 in the background like a writable one. */
+/* fx-t23logs D3 (lead decision 2026-11-22): Windows 98 trusts a FAT32
+ * volume whose last session ended cleanly. Its loader and IO.SYS check FAT[1]
+ * (ClnShutBitMask, HrdErrBitMask; fatgen103 "FAT32 FAT entry 1") and run
+ * ScanDisk only when a bit says the volume was not shut down properly or saw
+ * a hard error (Windows 98 Resource Kit ch. 10, "How Win.com Determines
+ * Improper Shutdown"; our loader's autoscan_check does the same); the free
+ * count is FSInfo's FSI_Free_Count, computed only when it reads 0xFFFFFFFF
+ * (fatgen103 "FAT32 FSInfo Sector Structure"). Before, every lazy mount of a
+ * large FAT32 (fx-diskresize, img35) kept the volume read-only behind a full
+ * read-only integrity census of both FATs: on the trial machine's 59 GB C:
+ * (15.6 M clusters) 7.6 s before the boot services on every clean start,
+ * announced as "ScanDisk has finished checking drive C:" (boots 57-59).
+ * A clean lazy mount (no reason but the read-only request; no census step
+ * taken; no ownership walk owed) finishes the two root-directory probes the
+ * census would take first (native layout markers, an interrupted
+ * compaction's redo log) and is then complete as the small-volume fast path
+ * is (scan_fast: ownership is not proved, so defragmentation, conversion and
+ * an explicit ScanDisk still prove it first). An unknown FSInfo count is
+ * counted in the background once the volume is writable (fx-sshdisk Part B,
+ * storage_enable_write). A dirty or hard-error volume, mirrored FATs whose
+ * reserved entries differ, an active-FAT-only volume or a found redo log keep
+ * the census. Returns true when the volume was trusted. */
+bool fat_trust_clean(struct fat_volume *v)
+{
+    struct fat_census *c=v ? v->census : 0;
+    if (!c || !v->mounted || !v->mount_pending || v->type!=32 || c->ownership_first || c->background ||
+        c->cursor || c->pending!=c->sectors || !c->integrity || v->layout_recovery ||
+        (v->ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_WRITE_PROTECTED))) return false;
+    int e=0;
+    while (v->layout_probe_pending && !(e=fat_layout_probe_step(v,64))) ;
+    if (e<0) return false;   /* layout_recovery is sticky: the census step meets it again */
+    while (v->defrag_find && !(e=defrag_find_step(v,64))) ;
+    /* As fat_census_step: an untrusted redo log fails closed (read-only, no proof). */
+    if (e<0) { v->mount_pending=v->scan_deferred=false; fat_census_end(v); return false; }
+    if (v->defrag_find || v->defrag_redo_count) return false;   /* a redo log: the census proves the volume */
+    fat_census_end(v);
+    v->mount_pending=v->scan_deferred=false;
+    v->scan_fast=v->scan_complete=true;
+    v->scan_passes=v->lost_clusters=0;
+    v->scan_extent=v->clusters+2;   /* not measured: every cluster may be in use */
+    v->diagnostic="clean shutdown; FSInfo trusted";
+    if (klog) klog("[storage] clean_mount clusters=%u free=%u source=%s",
+                   v->clusters,v->free_clusters,v->free_unknown ? "counting" : "fsinfo");
+    return true;
+}
 int fat_census_start(struct fat_volume *v) {
     if (!v || !v->mounted || !v->free_unknown || v->census) return 0;
     context(v,0);

@@ -518,6 +518,12 @@ void desk_drop_client(struct desktop *d, int i)
     }
     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
     desk_cursor_update(d);
+    /* fx-t23logs: the process End Task ended has no window left. */
+    if (d->end_task_ending && d->end_task_ending==pid) {
+        int left=0;
+        for (int j=0;j<DESK_CLIENTS;j++) left|=d->clients[j].pid==pid && d->clients[j].window;
+        if (!left) d->end_task_ending=0;
+    }
     if (program_window) end_task_window_gone(d,pid,id);   /* fx-endtask */
 }
 /* fx-accept: a window entering or leaving the "Not responding" state, also in
@@ -622,17 +628,25 @@ static void exclusive_liveness(struct desktop *d)
         c->ping_pending=c->ping_queued=0;
         c->next_ping_ns=d->now_ns+1000000000ull;
         c->v3_busy_mark=0;
+        c->v3_hung=0; c->v3_live_ns=d->now_ns;   /* fx-t23logs D1: a fresh 5 s after the lease */
         if (c->unresponsive) {
             c->unresponsive=0;
             unresponsive_record(d,c,0,"exclusive");
         }
     }
 }
-static void v3_set_busy(struct desktop *d, int pi, int busy)
+/* fx-t23logs D1 (lead decision 2026-11-22), Windows IsHungAppWindow: a
+ * window is "not responding" only when its thread has not processed messages
+ * for 5 s (Microsoft Learn, IsHungAppWindow). A backlog that overflowed the
+ * transmit ring (v3_busy) is not that by itself: a program that reads its
+ * messages slowly is still answering. Only when the transport has taken
+ * nothing for DESK_HUNG_NS (v3_progress_ns: its last accepted send, or when
+ * its queue became non-empty) are its windows marked, and a flush attempted
+ * in the same turn must still find it full. Before, the overflow marked the
+ * windows at once (fx-ghl: the ghost and Alt+F4's End Task dialog for a
+ * program merely behind). */
+static void v3_mark_busy(struct desktop *d, int pi, int busy)
 {
-    struct desk_client *p=&d->clients[pi];
-    if (p->v3_busy==busy) return;
-    p->v3_busy=busy;
     for (int j=0;j<DESK_CLIENTS;j++) {
         struct desk_client *w=&d->clients[j];
         if (w->channel<0 || (j!=pi && w->v3_peer!=(unsigned)pi+1) || !w->window || w->minimized==2) continue;
@@ -643,6 +657,29 @@ static void v3_set_busy(struct desktop *d, int pi, int busy)
         /* fx-2: the task button shows the state too ("Not responding"). */
         if (d->shell) desk_damage_add(&d->damage,desk_task_button(d,j),d->width,d->height);
     }
+}
+static void v3_set_busy(struct desktop *d, int pi, int busy)
+{
+    struct desk_client *p=&d->clients[pi];
+    if (p->v3_busy==busy) return;
+    p->v3_busy=busy;
+    if (!busy) { p->v3_hung=0; v3_mark_busy(d,pi,0); }
+}
+uint64_t desk_busy_deadline(const struct desktop *d, const struct desk_client *p)
+{
+    if (!p->v3_busy || p->v3_hung || p->channel<0 || exclusive_client(d,p)) return UINT64_MAX;
+    uint64_t since=p->v3_progress_ns>p->v3_live_ns ? p->v3_progress_ns : p->v3_live_ns;
+    return since>UINT64_MAX-DESK_HUNG_NS ? UINT64_MAX : since+DESK_HUNG_NS;
+}
+static void v3_busy_verdict(struct desktop *d, int pi)
+{
+    struct desk_client *p=&d->clients[pi];
+    if (p->v3_failed || d->now_ns<desk_busy_deadline(d,p)) return;
+    desk_flush(d,pi);   /* the program may have read while the desktop was away */
+    if (p->channel<0) return;
+    if (d->now_ns<desk_busy_deadline(d,p)) return;
+    p->v3_hung=1;
+    v3_mark_busy(d,pi,1);
 }
 /* fx-ghl: a message that carries user input (pointer motion, wheel, raw
  * delta, button, key, character, RESYNC). Everything else is control: window,
@@ -3232,6 +3269,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
         if (c->channel >= 0 && c->version==DESK_V3_VERSION && !c->v3_peer) v3_check_silent(d,i);
+        if (c->v3_busy) v3_busy_verdict(d,i);   /* fx-t23logs D1 */
     }
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
@@ -3950,16 +3988,36 @@ void desk_close_timeouts(struct desktop *d)
         return;
     }
 }
-/* T23 c42f556e: the close a user asks for. The first request is the
- * program's WM_CLOSE (user32 delivers SC_CLOSE, as the title button does on
- * Windows); asking again while the window is still "Closing..." means the
- * program did not close: unless it is showing its own prompt and answering
- * (CLOSE_ACK LATER), "This program is not responding" opens at once, as a
- * second End Task does. */
+/* The close a user asks for (title button, Alt+F4, the task button's
+ * Close). Each request is the program's WM_SYSCOMMAND SC_CLOSE (user32), as
+ * every Alt+F4 is on Windows. fx-t23logs D1 (lead decision 2026-11-22,
+ * superseding the T23 c42f556e rule that a second request on a "Closing..."
+ * window opened "This program is not responding" at once): a program that
+ * keeps processing its messages is never declared not responding, however
+ * often the user asks; the close is sent again. Only a hung window, one that
+ * has processed nothing for DESK_HUNG_NS (`unresponsive`: an unanswered PING
+ * or a transport that took nothing for that long, Windows IsHungAppWindow),
+ * gets the dialog at once on a repeated request. A program that answered
+ * CLOSE_ACK LATER is showing its own prompt in its window and is not asked
+ * again (a prompt in a window of its own is the modal target and gets the
+ * request). Close Program's End Task (desk_task_end) stays the way to end
+ * any program. Boot 58 (trial upd12n): the third Alt+F4 on Half-Life's
+ * prompt, 0.5 s after the second, opened the dialog for a game that
+ * answered every PING; End Task then killed it. */
+static void close_again(struct desktop *d, int t)
+{
+    struct desk_client *c=&d->clients[t];
+    if (c->internal || c->close_later || c->version<DESK_SHELL_VERSION) return;
+    struct ciuki_message m;
+    desk_message(&m,DESK_CLOSE_REQUEST,4);
+    desk_queue(d,t,&m);
+    fprintf(stderr,"[desktop] close again pid=%u window=%u\n",c->pid,c->window_id);
+}
 /* Review 2, finding 7: while the session waits on a Win32 program (its
- * prompt, or a query that pumps), closing or End Task on one of its windows
- * is the explicit escalation: "This program is not responding" with End
- * Task and Cancel for the session. */
+ * prompt, or a query that pumps), End Task on one of its windows is the
+ * explicit escalation: "This program is not responding" with End Task and
+ * Cancel for the session. fx-t23logs D1: the user's close (Alt+F4) escalates
+ * only for a hung window; on a responsive one it reaches the prompt. */
 static int session_escalate(struct desktop *d, int i)
 {
     struct desk_session *s=&d->session;
@@ -3978,14 +4036,20 @@ void desk_user_close(struct desktop *d, int i)
     if (i<0 || i>=DESK_CLIENTS || !d->clients[i].window) return;
     int t=desk_modal_target(d,i);
     struct desk_client *c=&d->clients[t];
-    if (session_escalate(d,t)) return;
-    if (!c->internal && c->closing && c->version!=DESK_VERSION && c->pid && c->pid!=d->self_pid && d->terminate &&
-        !desk_session_busy(d) && (c->unresponsive || !c->close_later)) {
+    /* fx-t23logs D1: the session's End Task dialog only for a hung window;
+     * one already open for this program takes the focus back. */
+    if (d->end_task.kind && d->end_task.session && d->end_task.window>=0 && d->end_task.pid==c->pid && c->pid) {
+        desk_focus(d,d->end_task.window); return;
+    }
+    if (c->unresponsive && session_escalate(d,t)) return;
+    if (!c->internal && c->closing && c->unresponsive && c->version!=DESK_VERSION && c->pid && c->pid!=d->self_pid &&
+        d->terminate && !desk_session_busy(d)) {
         if (d->now_ns<c->hang_retry_ns) return;
         if (d->end_task.kind && !d->end_task.session && d->end_task.window>=0) { desk_focus(d,d->end_task.window); return; }
         desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,c->pid,c->window_id,c->title);
         return;
     }
+    if (c->closing) { if (!desk_session_busy(d)) close_again(d,t); return; }
     desk_request_close(d,i);
 }
 /* poll() reported POLLNVAL for this slot's channel: the descriptor is not
@@ -5378,6 +5442,14 @@ void desk_end_task_open(struct desktop *d, int kind, int session, uint32_t pid, 
     desk_caption_damage(d,w);
     fprintf(stderr,"[desktop] end task dialog kind=%s pid=%u session=%d\n",kind==DESK_HANG_DOS ? "dos" : "not-responding",pid,session);
 }
+/* fx-t23logs: End Task did not end PID after all (a stale session dialog, a
+ * refused SIGKILL): its windows may be activated again, as after Cancel. */
+static void end_task_unmark(struct desktop *d, uint32_t pid)
+{
+    if (!pid || d->end_task_ending!=pid) return;
+    d->end_task_ending=0;
+    if (d->focus<0 && !d->menu_open) desk_focus(d,desk_next_window(d,-1,pid,NULL));
+}
 /* end: 1 End Task (Yes), 0 Cancel (No), -1 dismissed (the program answered,
  * closed or exited, or the session ended). */
 void desk_end_task_choice(struct desktop *d, int end)
@@ -5386,18 +5458,29 @@ void desk_end_task_choice(struct desktop *d, int end)
     if (!e.kind) return;
     memset(&d->end_task,0,sizeof(d->end_task)); d->end_task.window=-1;
     if (e.session) d->session.escalated=0;   /* answered or dismissed: the escalation latch ends */
+    /* fx-t23logs (trial boot 58): End Task terminates the program, so the
+     * dialog's close must not activate it again. Before, dropping the dialog
+     * focused the program's window, its full-screen lease was granted again
+     * (640x480 mode set, a 1.3 s display call of the desktop) and only then
+     * was the process killed; its exit focused its next window and asked a
+     * lease once more. The mark lasts until the last window of the process
+     * is gone (desk_drop_client); a path that does not end it clears it. */
+    int ending=end>0 && e.pid && e.pid!=d->self_pid && d->terminate && !(e.session && e.kind==DESK_HANG_DOS);
+    if (ending) d->end_task_ending=e.pid;
     if (e.window>=0 && e.window<DESK_CLIENTS && d->clients[e.window].internal==DESK_INTERNAL_END_TASK) desk_drop_client(d,e.window);
     if (end<0) return;
     struct desk_session_part *p=e.session ? session_current(d) : NULL;
-    if (e.session && !p) return;
-    if (e.session && end>=0) {
+    int stale=0;
+    if (e.session && p) {
         /* Review 4, finding 2: the answer applies to the participant the
          * dialog was opened for; a dialog that outlived its participant is
          * only dismissed. */
         int matches=p->kind==DESK_PART_WIN32 ? d->session.w32_pid==e.pid :
                     p->kind==DESK_PART_WINDOW ? e.target && p->window_id==e.target : 0;
-        if (!matches) { fprintf(stderr,"[desktop] end task dialog stale pid=%u target=%u: dismissed\n",e.pid,e.target); return; }
+        stale=!matches;
+        if (stale) fprintf(stderr,"[desktop] end task dialog stale pid=%u target=%u: dismissed\n",e.pid,e.target);
     }
+    if (e.session && (!p || stale)) { if (ending) end_task_unmark(d,e.pid); return; }
     if (!end) {
         if (e.session) { desk_session_cancel(d); return; }
         if (e.kind==DESK_HANG_NOT_RESPONDING)
@@ -5420,6 +5503,7 @@ void desk_end_task_choice(struct desktop *d, int end)
     if (e.pid && e.pid!=d->self_pid && d->terminate) { errno=0; r=d->terminate(e.pid,SIGKILL); error=errno; }
     fprintf(stderr,"[desktop] end task pid=%u result=%d\n",e.pid,r ? -(error ? error : EIO) : 0);
     if (!r) desk_sound(d,SOUND_END_TASK);
+    else if (ending) end_task_unmark(d,e.pid);   /* not ended: its windows may be activated again */
     if (e.session) {
         if (p->kind==DESK_PART_WINDOW) session_agree(d,p,DESK_PART_GONE);
         else {
@@ -6813,6 +6897,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     case DESK_V3_ACTIVATE:
         /* Activation alone must never show a hidden window. */
         if (p.focused && c->minimized==2) { error=-EINVAL; break; }
+        /* fx-t23logs: a program End Task is terminating cannot take the focus back. */
+        if (p.focused && d->end_task_ending && c->pid==d->end_task_ending) { error=-ESRCH; break; }
         if (p.focused) {
             if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
             else { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }

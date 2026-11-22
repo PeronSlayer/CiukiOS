@@ -1314,8 +1314,15 @@ static void slow_client_storm(void)
     }
     struct desk_client *r=&d.clients[root];
     assert(!r->v3_failed && d.clients[a].window && d.clients[a].channel>=0);   /* 2 s < deadline */
-    assert(r->v3_busy && d.clients[a].unresponsive);                          /* busy path */
+    /* fx-t23logs D1 (Windows IsHungAppWindow): a backlog is not "not
+     * responding" until the transport has taken nothing for 5 s. */
+    assert(r->v3_busy && !d.clients[a].unresponsive);                         /* busy, not hung */
     assert(r->v3_over_count>0 && r->v3_over_count<DESK_V3_OVER_MAX && !r->v3_over_lost);
+    uint64_t due=desk_busy_deadline(&d,r);
+    assert(due==r->v3_progress_ns+DESK_HUNG_NS);
+    desk_heartbeat(&d,due-1); assert(!d.clients[a].unresponsive);
+    desk_heartbeat(&d,due); assert(d.clients[a].unresponsive && d.clients[a].v3_busy_mark && r->v3_hung);   /* busy path */
+    assert(desk_busy_deadline(&d,r)==UINT64_MAX);
     fake_block=0; for (int n=0;n<8;n++) flush();
     assert(!r->tx_count && !r->v3_over_count && !r->v3_busy && !d.clients[a].unresponsive);
     for (unsigned k=sent0;k<fake_sent;k++) {
@@ -1587,9 +1594,12 @@ static void exclusive_liveness_test(void)
     assert(!d.clients[root].v3_busy && !d.clients[root].tx_count && !d.clients[root].v3_over_count);
     desk_heartbeat(&d,11999000000ull);assert(!d.clients[a].ping_pending);
     desk_heartbeat(&d,12050000000ull);assert(d.clients[a].ping_pending);
-    /* Delivery backlog becomes a normal window's liveness signal again. */
+    /* Delivery backlog becomes a normal window's liveness signal again,
+     * after 5 s without progress (fx-t23logs D1). */
     fake_block=1;
     for(unsigned k=0;k<DESK_TX_MAX+4;k++)desk_queue(&d,a,&m);
+    assert(d.clients[root].v3_busy && !d.clients[a].unresponsive && !d.clients[b].unresponsive);
+    desk_heartbeat(&d,desk_busy_deadline(&d,&d.clients[root]));
     assert(d.clients[a].unresponsive && d.clients[b].unresponsive);
     fake_block=0;flush();cleanup();
     puts("PASS fx-t23q3 exclusive lease: process-wide ping/busy exemption, ordered delivery retained, pending revoke, fresh normal liveness after release");

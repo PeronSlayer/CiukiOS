@@ -1193,14 +1193,34 @@ BOOL W32API EndDialog(HWND h, intptr_t result) {
   /* EndDialog during WM_INITDIALOG still has the initialized controls. */
   d->initializing = 0;
   u32_dialog_log(u32_window(h), 0, (UINT)result);
-  if (d->modal) {
-    struct u32_window *w = u32_window(h);
-    HWND owner = w ? w->owner : 0;
-    if (owner && IsWindow(owner))
-      EnableWindow(owner, 1);
-    ShowWindow(h, 0);
+  /* fx-t23logs (trial boot 58, Half-Life's launcher): Windows ends every
+   * dialog box this way, modal or modeless (Wine 10.0 dlls/user32/dialog.c
+   * EndDialog, "as done in Windows"): the owner (GWLP_HWNDPARENT) is
+   * enabled, the focus moves from a control to the dialog itself, the
+   * dialog is hidden by SetWindowPos(SWP_HIDEWINDOW) (no WM_SHOWWINDOW),
+   * the active dialog hands the activation to its owner (the desktop picks
+   * the next window for an unowned one, as NtUserActivateOtherWindow), and
+   * WM_NULL wakes the loop. Only a DialogBox dialog was hidden before:
+   * Half-Life runs its Ok/Cancel prompts as modeless dialogs in its own
+   * loop; the prompt its IDCANCEL ended (Alt+F4, WM_SYSCOMMAND SC_CLOSE ->
+   * WM_CLOSE -> IDCANCEL) stayed on the screen with the keyboard, the
+   * desktop's next two Alt+F4 went to it again, and the third opened "This
+   * program is not responding"; End Task killed the game. */
+  struct u32_window *w = u32_window(h);
+  HWND owner = w ? (w->parent ? w->parent : w->owner) : 0;
+  if (owner && IsWindow(owner))
+    EnableWindow(owner, 1);
+  HWND focus = GetFocus();
+  if (focus && focus != h && IsChild(h, focus))
+    SetFocus(h);
+  if (IsWindow(h))
+    SetWindowPos(h, 0, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
+  if (IsWindow(h) && h == GetActiveWindow() && owner && IsWindow(owner) &&
+      (w = u32_window(h)) && !w->parent && IsWindowVisible(owner))
+    SetForegroundWindow(owner);
+  if (IsWindow(h))
     PostMessageA(h, 0, 0, 0);
-  }
   return 1;
 }
 
@@ -1231,7 +1251,8 @@ static LRESULT dialog_default(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   case DM_GETDEFID:
     return d && d->defid ? (LRESULT)(d->defid | (DC_HASDEFID << 16)) : 0;
   case DM_SETDEFID: {
-    if (!d)
+    /* Wine 10.0 defdlg.c: an ended dialog (DF_END) keeps its default. */
+    if (!d || d->ended)
       return 0;
     UINT old = d->defid;
     d->defid = (UINT)wp;
@@ -1262,6 +1283,11 @@ static LRESULT dialog_default(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return 0;
   }
   case WM_SETFOCUS:
+    /* Wine 10.0 defdlg.c DEFDLG_RestoreFocus: "Don't set the focus back to
+     * controls if EndDialog is already called" (DF_END); EndDialog moved
+     * the focus to the dialog itself. */
+    if (d && d->ended)
+      return 0;
     /* Restoring the saved focus keeps the edit selection. */
     if (d && d->focus && IsWindow(d->focus) && IsChild(h, d->focus))
       SetFocus(d->focus);
@@ -1276,7 +1302,7 @@ static LRESULT dialog_default(HWND h, UINT m, WPARAM wp, LPARAM lp) {
       HWND focus = GetFocus();
       if (focus && IsChild(h, focus))
         d->focus = focus;
-    } else if (d && d->focus && IsWindow(d->focus) && GetFocus() != d->focus)
+    } else if (d && !d->ended && d->focus && IsWindow(d->focus) && GetFocus() != d->focus)
       SetFocus(d->focus);
     return 0;
   case WM_SHOWWINDOW:

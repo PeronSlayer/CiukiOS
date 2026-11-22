@@ -1418,6 +1418,7 @@ static void test_desktop_close(void) {
   CHECK(DestroyWindow(dlg) && !close_acks(before, wire));
   puts("PASS fx-gamesquit desktop close of a dialog that calls EndDialog: no decline, destroyed silently");
 }
+#include "t23logs_test.inc"
 /* f5-19b (Win16 contract P2): the wait hooks run at the two blocking sites
  * only, always with the USER lock released (token before USER lock), in
  * matched pairs; with no table USER behaves as before. */
@@ -7566,6 +7567,7 @@ static void run(void) {
   }
   ui_kernel_switch(0);
   test_desktop_close();
+  test_t23logs_modeless_end(); /* fx-t23logs */
   test_shell_restart();
   test_imm();
   test_modal_prompt_wire();

@@ -63,8 +63,19 @@ def main():
         *(s for s in sources[:-1] if s != 'src/kernel/probes/fat_probes.c'),
         'tests/host/fs/test_scandisk_settle.c', '-o', str(sparse))
     run(str(sparse))
+    # fx-t23logs D3: a clean large C: is trusted (FSInfo), a dirty one checked.
+    clean = out / 'clean'
+    run('clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+        '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread',
+        '-Isrc/kernel/include', '-Isrc/kernel/fs',
+        *(s for s in sources[:-1] if s != 'src/kernel/probes/fat_probes.c'),
+        'tests/host/fs/test_clean_mount.c', '-o', str(clean))
+    run(str(clean))
     binary.unlink()
     sparse.unlink()
+    clean.unlink()
 
 
 if __name__ == '__main__':

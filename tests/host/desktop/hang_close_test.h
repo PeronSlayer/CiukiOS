@@ -2,7 +2,8 @@
  * four Quake III Arena demo installers at once. The desktop's system dialogs
  * must open however many windows the programs hold, End Task must end a busy
  * program that keeps answering but does not close (Windows HungAppTimeout),
- * a second close request on a "Closing..." window offers End Task at once,
+ * a second close request on a "Closing..." window offers End Task at once
+ * only when the window is hung (fx-t23logs D1; it is sent again otherwise),
  * the end-of-session Win32 turn must not wait forever on a process with no
  * window, and the power sequence must end every Win32 process (Force with
  * SIGKILL). Cases 6-10 close the Codex review of 63c964019: no automatic
@@ -251,17 +252,41 @@ static void test_t23_hang_close(void)
     shutdown_cleanup();
     puts("PASS T23 End Task: a busy program that answers but does not close gets Not Responding after 5 s, End Task SIGKILL");
 
-    /* 3. Alt+F4 (title button, task button Close) twice: the second request
-     * on a window still "Closing..." opens the dialog at once; a program that
-     * answered LATER and shows its own prompt is only asked once. Before,
-     * the second request did nothing. */
+    /* 3. fx-t23logs D1 (lead decision 2026-11-22, superseding the c42f556e
+     * rule): Alt+F4 again on a "Closing..." window that keeps answering sends
+     * the close again (Windows: each Alt+F4 is a WM_SYSCOMMAND SC_CLOSE) and
+     * never opens "This program is not responding"; trial upd12n boot 58:
+     * three Alt+F4 within 2 s on Half-Life's prompt opened it and End Task
+     * killed a running game. A window that has processed nothing for 5 s
+     * (an unanswered PING, Windows IsHungAppWindow) gets the dialog at once
+     * on the second request; a program that answered LATER and shows its
+     * own prompt is asked once. */
     es_setup(); d->terminate=hc_terminate; hc_terms=0;
-    int setup=hc_client(521,"Starting Setup"), note=hc_client(522,"Notepad");
+    int setup=hc_client(521,"Half-Life"), note=hc_client(522,"Notepad");
     desk_focus(d,setup); hc_alt_f4();
     assert(d->clients[setup].closing && es_count(setup,DESK_CLOSE_REQUEST)==1 && !d->end_task.kind);
     es_pong(setup,521); shutdown_at(1500000000ull);
+    desk_focus(d,setup); hc_alt_f4(); es_pong(setup,521); shutdown_at(2000000000ull); hc_alt_f4();
+    assert(!d->end_task.kind && es_count(setup,DESK_CLOSE_REQUEST)==3 && d->clients[setup].closing && !hc_terms);
+    es_send(setup,521,DESK_CLOSE_ACK,8,DESK_CLOSE_DECLINED,0);           /* the program cancelled its own prompt */
+    assert(!d->clients[setup].closing);
+    { int s[]={setup}; uint32_t p[]={521,0}; es_run(2250000000ull,12000000000ull,s,p); }
+    unsigned sent=es_count(setup,DESK_CLOSE_REQUEST);   /* es_run drained the ring */
+    desk_focus(d,setup); hc_alt_f4(); hc_alt_f4(); hc_alt_f4();
+    assert(!d->end_task.kind && es_count(setup,DESK_CLOSE_REQUEST)==sent+3 && !d->clients[setup].unresponsive);
+    es_send(setup,521,DESK_CLOSE_ACK,8,DESK_CLOSE_DECLINED,0);
+    /* It stops processing messages: Not Responding (the ghost) after 5 s
+     * without a PONG; the first request is only a close, the second opens
+     * the dialog at once. */
+    desk_focus(d,setup);
+    for (uint64_t t=12250000000ull; t<=19000000000ull && !d->clients[setup].unresponsive; t+=250000000ull) {
+        drain(d,note); es_pong(note,522); shutdown_at(t);   /* Notepad keeps answering */
+    }
+    assert(d->clients[setup].unresponsive && !d->clients[note].unresponsive && !d->end_task.kind && !d->clients[setup].closing);
     desk_focus(d,setup); hc_alt_f4();
-    assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.pid==521 && es_count(setup,DESK_CLOSE_REQUEST)==1);
+    assert(d->clients[setup].closing && !d->end_task.kind && es_count(setup,DESK_CLOSE_REQUEST)==sent+4);
+    hc_alt_f4();
+    assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.pid==521 && es_count(setup,DESK_CLOSE_REQUEST)==sent+4);
     desk_end_task_choice(d,0);                      /* Cancel: the program stays */
     assert(!hc_terms && d->clients[setup].window);
     desk_focus(d,note); hc_alt_f4();
@@ -269,7 +294,7 @@ static void test_t23_hang_close(void)
     desk_focus(d,note); hc_alt_f4();
     assert(!d->end_task.kind && d->clients[note].closing && es_count(note,DESK_CLOSE_REQUEST)==1);
     shutdown_cleanup();
-    puts("PASS T23 close twice: a second Alt+F4 on a closing window opens Not Responding, a prompting program is asked once");
+    puts("PASS fx-t23logs D1 close again: Alt+F4 on a closing window that answers sends the close again (no dialog); a window silent 5 s gets Not Responding on the second request; a prompting program is asked once");
 
     /* 4. Restart with only Win32 programs (the log's "programs=1"): the
      * window in turn belongs to a process with no window on the desktop (its
@@ -650,7 +675,14 @@ static void test_t23_hang_close(void)
     assert(ask>=0);
     for (uint64_t t=1250000000ull; t<=30000000000ull; t+=250000000ull) { es_v3_pong(app); es_v3_pong(ask); shutdown_at(t); }
     assert(d->session.state && !d->end_task.kind);
+    /* fx-t23logs D1: Alt+F4 on the answering prompt is its SC_CLOSE, not the dialog. */
+    int ask_root=(int)d->clients[ask].v3_peer-1;    /* v3 windows share their connection's ring */
+    unsigned closes=es_count(ask_root,DESK_CLOSE_REQUEST);
     desk_focus(d,ask); hc_alt_f4();
+    assert(!d->end_task.kind && d->clients[ask].closing && es_count(ask_root,DESK_CLOSE_REQUEST)==closes+1 && d->session.state);
+    hc_alt_f4();
+    assert(!d->end_task.kind && es_count(ask_root,DESK_CLOSE_REQUEST)==closes+1);   /* no second close while the session runs */
+    assert(desk_task_end(d,d->clients[ask].window_id,91)==0);   /* Close Program's End Task: the escalation */
     assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.session && d->end_task.pid==91);
     desk_end_task_choice(d,0);                        /* Cancel: the session is cancelled, everything stays */
     assert(!d->session.state && !hc_terms && d->clients[app].window);
@@ -662,7 +694,7 @@ static void test_t23_hang_close(void)
     desk_session_cancel(d);
     desk_drop_client(d,(int)d->clients[app].v3_peer-1);
     shutdown_cleanup();
-    puts("PASS T23 escalation: Alt+F4 or End Task on the program the session waits for opens the session's End Task dialog at once");
+    puts("PASS T23 escalation: End Task on the program the session waits for opens the session's End Task dialog at once; Alt+F4 on its answering prompt is only its close (fx-t23logs D1)");
 
     /* 18. Review 2, finding 7: an unowned newer window, a non-modal owned
      * window or a hidden modal one is not a prompt: the 20 s bound still
@@ -740,8 +772,11 @@ static void test_t23_hang_close(void)
     int ask2=es_v3_owned(app2,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,"Save changes?");
     assert(ask2>=0);
     for (uint64_t t=1250000000ull; t<=10000000000ull; t+=250000000ull) { es_v3_pong(app2); es_v3_pong(ask2); shutdown_at(t); }
-    desk_focus(d,ask2); hc_alt_f4();
+    assert(!desk_task_end(d,d->clients[ask2].window_id,93));   /* fx-t23logs D1: Close Program's End Task */
     assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.session && d->session.escalated);
+    { int root2=(int)d->clients[ask2].v3_peer-1; unsigned closes2=es_count(root2,DESK_CLOSE_REQUEST);
+      desk_focus(d,ask2); hc_alt_f4();                /* Alt+F4 on the program: the open dialog takes the focus */
+      assert(d->end_task.kind && d->focus==d->end_task.window && es_count(root2,DESK_CLOSE_REQUEST)==closes2); }
     for (uint64_t t=10250000000ull; t<=20000000000ull; t+=250000000ull) { es_v3_pong(app2); es_v3_pong(ask2); shutdown_at(t); }
     assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.session && d->end_task.pid==93);   /* still there */
     es_w32_next=(struct desk_w32_status){DESK_W32_PENDING,94,0x9400,1};   /* the program answered: the turn moved on */
@@ -749,7 +784,7 @@ static void test_t23_hang_close(void)
     assert(!d->end_task.kind && !d->session.escalated && d->session.w32_pid==94);
     es_w32_next=(struct desk_w32_status){DESK_W32_PENDING,93,0x9300,1};
     shutdown_at(20500000000ull);
-    desk_focus(d,ask2); hc_alt_f4();
+    assert(!desk_task_end(d,d->clients[ask2].window_id,93));
     assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->session.escalated);
     es_v3_pong(app2); es_v3_pong(ask2); shutdown_at(20750000000ull);
     assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING);
@@ -778,7 +813,7 @@ static void test_t23_hang_close(void)
     int ask3=es_v3_owned(app3,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,"Save changes?");
     assert(ask3>=0);
     shutdown_at(1250000000ull);
-    desk_focus(d,ask3); hc_alt_f4();
+    assert(!desk_task_end(d,d->clients[ask3].window_id,95));
     assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->session.escalated && d->end_task.pid==95);
     es_w32_error=-EIO;                                /* the broker goes away: retried 5 s, then abandoned */
     for (uint64_t t=1500000000ull; t<=6750000000ull; t+=250000000ull) { es_v3_pong(app3); es_v3_pong(ask3); shutdown_at(t); }
@@ -791,7 +826,7 @@ static void test_t23_hang_close(void)
     d->clients[app3].order=++d->order;                /* the editor's query had raised it: the Win32 window on top again */
     desk_session_begin(d,2);
     assert(d->session.parts[0].kind==DESK_PART_WIN32 && d->session.w32_pid==95);
-    desk_focus(d,ask3); hc_alt_f4();
+    assert(!desk_task_end(d,d->clients[ask3].window_id,95));
     assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.pid==95);
     d->end_task.pid=12345;                            /* a dialog that outlived its participant */
     desk_end_task_choice(d,1);
@@ -1030,5 +1065,54 @@ static void test_areatest_end_task_dialog(void)
     assert(hc_killed(17,SIGKILL)==2);
     shutdown_cleanup();
     puts("PASS fx-q3stab areatest end task: the driver reads Not Responding (pid, window, focus, E key, button), Enter keeps the game, E terminates it, Y for the MS-DOS warning, the session's question flagged");
+}
+/* fx-t23logs, trial boot 58 (Half-Life's launcher at its menu, full
+ * screen): "This program is not responding" for the game's prompt, End
+ * Task. Dropping the dialog focused the game's prompt again (its lease was
+ * granted again: a 640x480 mode set and a 1.3 s display call of the desktop)
+ * and only then SIGKILL; the game's exit focused its next window and asked a
+ * lease once more. End Task now never activates the program it terminates:
+ * neither the dialog's close, nor the program's own activation request, nor
+ * its windows closing one by one; another program gets the focus. A refused
+ * SIGKILL leaves the program as Cancel would. */
+static int t23_refuse_terminate(uint32_t pid, int sig) { (void)pid; (void)sig; errno=EPERM; return -1; }
+static void t23_activate(int i)
+{
+    struct desktop *d=&shutdown_desktop; struct desk_client *c=&d->clients[i];
+    struct ciuki_message m; desk_v3_message(&m,DESK_V3_ACTIVATE,8,++es_v3_token,c->v3_id,c->v3_generation);
+    m.sender_pid=c->pid; desk_put32(m.data+16,1); desk_put32(m.data+20,1);
+    (void)desk_v3_receive(d,(int)c->v3_peer-1,&m);
+}
+static void test_t23logs_end_task_focus(void)
+{
+    struct desktop *d=&shutdown_desktop;
+    es_setup(); d->terminate=hc_terminate; hc_terms=0;
+    int other=hc_client(600,"Notepad");
+    int game=es_v3_window(31,"Half-Life"), prompt=es_v3_owned(game,0,DESK_V3_OVERLAPPED,"");
+    assert(other>=0 && game>=0 && prompt>=0);
+    desk_focus(d,game); desk_focus(d,prompt);
+    desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,31,d->clients[prompt].window_id,"Program");
+    assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->focus==d->end_task.window);
+    desk_end_task_choice(d,1);
+    printf("TRACE fx-t23logs End Task: killed=%u focus=%d game=%d prompt=%d other=%d ending=%u\n",
+           hc_killed(31,SIGKILL),d->focus,game,prompt,other,d->end_task_ending);
+    assert(hc_killed(31,SIGKILL)==1 && !d->end_task.kind);
+    assert(d->focus!=game && d->focus!=prompt && d->end_task_ending==31);
+    t23_activate(prompt);                                  /* the game's WM_ACTIVATE before SIGKILL lands */
+    assert(d->focus!=game && d->focus!=prompt);
+    desk_drop_client(d,prompt);                            /* its exit closes its windows one by one */
+    assert(d->focus!=game && d->end_task_ending==31);
+    desk_drop_client(d,game);
+    assert(!d->end_task_ending && d->focus==other);
+    shutdown_cleanup();
+    /* A refused SIGKILL: the program stays and can be activated again. */
+    es_setup(); d->terminate=t23_refuse_terminate;
+    game=es_v3_window(32,"Half-Life");
+    desk_focus(d,game);
+    desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,32,d->clients[game].window_id,"Half-Life");
+    desk_end_task_choice(d,1);
+    assert(!d->end_task_ending && d->focus==game);
+    shutdown_cleanup();
+    puts("PASS fx-t23logs End Task: the program being terminated is never focused again (dialog close, its own activation, its windows closing); a refused kill gives it back");
 }
 #endif
