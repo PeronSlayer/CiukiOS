@@ -15325,7 +15325,7 @@ session start: entries read (or -1: cold); also names the file the worker rewrit
 int du_file_icons_cache_save(void);
 ```
 
-write it now (atomic); 0 or -1
+write it now (in place, checksummed: fx-w32fix round 4); 0 or -1
 
 ```c
 int du_file_icon_warm(const char *key, int64_t mtime, unsigned slot_mask);
