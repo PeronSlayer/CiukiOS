@@ -29,9 +29,7 @@ void rb_checker_boot(struct rb_checker *);
 /* One RB_CHECKER_* request of a live peer (identity already revalidated by
  * rb_exchange): 0 or -errno; administrators only except DAILY and STATUS. */
 int rb_checker_exchange(struct rb_checker *, const struct rb_identity *, unsigned op,
-                        const uint8_t *in, size_t n, uint8_t *out, size_t cap, size_t *used);/* Broker-only immutable CRB capture. No client path or filename is used.
- * malloc-owned output, <= RC_MAX_BYTES; caller wipes it before free. */
-int rb_checker_snapshot(struct rb_checker *, const struct rb_identity *, uint8_t **, size_t *);
+                        const uint8_t *in, size_t n, uint8_t *out, size_t cap, size_t *used);
 /* fx-w32fix round 3 (lead decision 2): a backup (RB_CHECKER_BACKUP, DAILY)
  * no longer holds the broker while it is written (5.7-6.6 s on the trial
  * images, every registry client waiting behind it). rb_checker_begin runs on
@@ -49,9 +47,20 @@ int rb_checker_snapshot(struct rb_checker *, const struct rb_identity *, uint8_t
  * requester left; the backup stands, the reply is dropped); returns its
  * status. rb_checker_join: waits for a running job and drops its reply (an
  * orderly stop). */
+/* fx-w32fix round 4 (lead decision 2): System Backup's export
+ * (op RB_SNAPSHOT_BEGIN, its 32-byte request, administrators only) is the
+ * same job: the copy here, the configuration files and the in-memory CRB
+ * (rc_capture_export) on the worker; it commits no hive and writes nothing.
+ * Its finished job gives no reply (rb_checker_finish: -EINVAL with out,
+ * the image dropped) but its image: rb_checker_take (broker thread,
+ * finished export job; malloc-owned, <= RC_MAX_BYTES plus the CRB framing,
+ * wipe before free; another job is finished and -EINVAL). Until fx-w32fix
+ * round 4 the export (rb_checker_snapshot) committed the hives and read
+ * every file inside the request. */
 int rb_checker_begin(struct rb_checker *, const struct rb_identity *, unsigned op, const uint8_t *in, size_t n,
                      int hive_given, uint8_t *hive, size_t hive_bytes, unsigned hive_slot);
 int rb_checker_job(const struct rb_checker *);
 int rb_checker_finish(struct rb_checker *, uint8_t *out, size_t cap, size_t *used);
+int rb_checker_take(struct rb_checker *, uint8_t **image, size_t *bytes);
 void rb_checker_join(struct rb_checker *);
 #endif

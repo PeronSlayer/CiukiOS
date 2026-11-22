@@ -92,8 +92,9 @@ int main(void)
          * the listening descriptor (server.c); the wait lasts until the
          * earliest own timer: a stream deadline, the lazy commit (2000 ms
          * dirty; fx-w32fix round 3: later while requests flow, at most 10 s),
-         * the quarantine retry, a running backup job (RB_JOB_POLL_MS); with
-         * none, only readiness ends it. */
+         * the quarantine retry, a running backup or export job and a System
+         * Recovery capture waiting for its registry copy (RB_JOB_POLL_MS,
+         * fx-w32fix rounds 3-4); with none, only readiness ends it. */
         uint64_t now=acct_sys_monotonic_ms();
         unsigned wait=rb_server_wait_ms(&server,now,commit_retry);
         if(!quarantined){uint64_t left=retry>now?retry-now:0;if(left<wait)wait=(unsigned)left;}
@@ -119,6 +120,6 @@ int main(void)
         }
     }
     rb_checker_join(&checker); /* fx-w32fix round 3: a backup being written is finished, not cut */
-    if(recovery_ready)rb_recovery_destroy(&recovery); /* fx-bc-st2: joins a running capture */
+    if(recovery_ready)rb_recovery_destroy(&recovery); /* fx-bc-st2: joins a running capture (fx-w32fix round 4: ending a copy wait) */
     rb_server_destroy(&server);wr_destroy(&registry);rb_account_close();return 0;
 }

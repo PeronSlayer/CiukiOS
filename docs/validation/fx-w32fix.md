@@ -430,13 +430,44 @@ decisions section of the report lists them for the lead.
   - `desktop/schedsvc.c:56` * (Task Scheduler state, fsynced)
   - `desktop/sound_storage.c:97`
   - `libdeskui/fileicon.c:1210` * (checksummed icon cache, saved by its
-    worker after idle)
+    worker after idle; overwritten in place since round 4, see below)
   - `mail/groups.c:82`, `mail/imap.c:271` *, `mail/ldap.c:247`
   - `music/playlist.c:132`
   - `netshare/daemon.c:156`, `netshare/ui.c:30`
   - `paint/paint.c:2278`
   - `serial/telnet_model.c:68`
   - `sysrecovery/vcm.c:72`
+
+**Round 4 (lead decision 1, 2026-11-22): the frequent writers marked *.**
+Each reason is the file's crash rule: what a cut write may cost.
+- `libdeskui/fileicon.c` (the icon cache, `/Windows/ShellIconCache`):
+  **changed, overwritten in place.** It is a cache. Its record is checksummed
+  (FNV-1a over the whole record, checked before any entry is used) and every
+  entry can be extracted again from its icon file, as Windows 98 rebuilds its
+  icon cache (Resource Kit ch. 26, `wrkc26_4.htm`). A cut write fails the
+  checksum and the session starts cold, then the worker writes a good record.
+  Format version 2 adds the record's length to the header, so a file left
+  longer by an earlier, longer cache still loads; version 1 files are still
+  read. Each save now costs an overwrite (no device flush) instead of a file
+  creation and a rename (about 10-12 flushes). Test: section 9.1.
+- `control/panel_geometry.h` (Control Panel window geometry,
+  `control.size`): **keeps the temporary file and rename.** It is user state
+  with no checksum: a torn `"%d %d"` line that still parses (one digit cut)
+  would silently give a wrong window size, and there is nothing to rebuild it
+  from. It is saved only when the window's size changed (`remember_size` in
+  `control/main.c`).
+- `desktop/schedsvc.c` (Task Scheduler state, the user's `schedule.cfg`,
+  `ss_session_path`): **keeps the temporary file, fsync and rename.** It is
+  user state: the task list and its run state, which the Task Scheduler
+  window also writes. A torn file would lose tasks or repeat a run, and
+  nothing can rebuild it.
+- `mail/imap.c` (`state_save`, the IMAP folder's UID map) and
+  `mail/session.c` (`write_news_file`, a newsgroup list): **keep the
+  temporary file, fsync and rename.** The UID map ties each locally kept
+  message file to its server UID; the loader treats a damaged map as empty,
+  and the next sync then downloads the whole folder again. The group list is
+  written once per LIST command. Both are saved once per sync or command,
+  not per message.
 
 The desktop's own state files (`settings_io.c`, `customize_io.h`,
 `start_layout.h`, `link_fixup_store.h`, `documents.h`, `libdeskui/publish.h`)
@@ -511,3 +542,143 @@ is what the user asked for):
   page directs backup applications to the Volume Shadow Copy service.
 - Section 2 of this record and `tests/host/fs/test_w32srv_atoms.c`: FAT32
   cost of truncation, creation, in-place overwrite and append.
+
+## 9. Round 4 (lead decisions of 2026-11-22 15:22)
+
+Recorded 2026-11-22 (see the report for the run times). Host evidence only;
+the lead runs the QEMU cases.
+
+### 9.1 Icon cache overwritten in place (decision 1)
+
+- `apps/libdeskui/fileicon.c`: `cache_save_locked` builds the record as
+  before and `cache_write` overwrites the file from offset 0
+  (`O_WRONLY|O_CREAT`, no `O_TRUNC`, no temporary, no rename). Only a file
+  past the loader's size limit (`FI_FILE_MAX`, 5 MiB) is cut to the record;
+  that never happens on the usual path.
+- Format version 2: magic, version 2, count, the record's length (u32),
+  entries, FNV-1a over the record. `du_file_icons_cache_load` checks the
+  checksum over the declared length and ignores bytes after it. Version 1
+  (the whole file is the record) is still read, so the first start after an
+  update is warm.
+- Per-file reasons for the other frequent writers: section 8.4, "Round 4".
+- Test: `tests/host/desktop/iconcache_test.h` case `inplace` (run by
+  `tests/host/desktop/test_iconcache.py`, with the production desktop,
+  libdeskui and real `.ico`/`.lnk` fixtures): the save keeps the same inode,
+  creates no `.tmp`, leaves a 4096-byte tail in place and the file at its
+  longer size; the next session loads 6 entries and draws every icon in its
+  first frame with no extraction; a damaged byte in the record makes the load
+  cold (-1) and the next save writes a valid record in place again. With
+  HEAD's `fileicon.c` the case fails at `iconcache_test.h:348` and `:370`
+  (new inode, file cut to the record).
+
+### 9.2 System Backup's export and System Recovery's capture from the in-memory copy (decision 2)
+
+Before this round both commit points of the ST-14 capture did what the
+Registry Checker backup did before round 3:
+- **Export** (`RB_SNAPSHOT_BEGIN`): `wr_flush` (a write and two syncs per
+  dirty hive) and `rc_snapshot` (both native roots, the active hive slot file
+  read whole, the configuration files, the CRB) inside the request, so every
+  other client waited for it.
+- **System Recovery** (`RB_RECOVERY_CAPTURE`): `wr_flush` inside the request;
+  then its worker read the hive slot files with `rc_snapshot` while the broker
+  went on serving clients. Since round 2 the lazy commit overwrites a slot
+  file in place, so the worker could read a slot being rewritten (its CRC
+  then fails and the stream holds the older slot or none).
+
+Now:
+- **Export.** BEGIN copies the registry on the broker's thread when it is
+  taken (`wr_hive_image` and the native roots' committed texts, through
+  `rb_checker_begin`) and runs as a Registry Checker job: the worker adds
+  the configuration files and builds the CRB in memory
+  (`rc_capture_export`, new in `apps/sysrecovery/regcheck.c`; `rc_snapshot`
+  uses it too). BEGIN waits parked and is answered by the service loop
+  (`rb_resume` -> `snapshot_ready` in `apps/registry/broker.c`): it takes the
+  image (`rb_checker_take`, new in `checker.c`), runs the commit-point
+  identity check (`fresh`) at that moment, and replies with the 64-byte
+  header. BEGIN queues behind a running backup, and a backup or another
+  export queues behind it. READ and END are unchanged. `rb_checker_snapshot`
+  is gone. The log line is `[registry] checker export uid= bytes= result=
+  snapshot_ms= write_ms=`. `server.c` gives a resumed BEGIN the same 5 s
+  pending-stream deadline as an immediate one.
+- **System Recovery.** CAPTURE commits nothing. The worker freezes
+  ACCOUNT/OWNER, and when the coordinator takes the REGISTRY stream
+  (`p_registry` in `apps/registry/recovery.c`) it asks the broker's thread for
+  the copy and waits on a condition variable (monotonic clock, at most 30 s,
+  well inside the account barrier's 120 s idle limit). The service loop gives
+  it between requests (`rb_background_step` in `broker.c`, called by
+  `rb_server_step` every pass; `rb_recovery_copy` takes `wr_hive_image` and
+  the native roots' committed texts). While a capture has not yet received its
+  copy, `rb_parked_waiting` keeps the loop's wait at 50 ms. The worker then
+  adds the configuration files and builds the CRB (`rc_capture_export`). So
+  the registry part is taken while the barrier is held, as the ST-14
+  contract requires, on the thread that owns the hive. An orderly stop
+  (`rb_recovery_destroy`) ends a worker waiting for its copy (-ECANCELED), and
+  the coordinator thaws the barrier. The log line gains `registry_copy_ms=`.
+- No wire change: the same ops, requests and replies. No public header
+  changed (`sdk/private/registry_protocol.h`: comments only).
+
+Host tests:
+- `tests/host/security/registry_checker_test.c` `test_background_export`
+  (production broker, checker, engine and libreg; the Win32 hive's slot files
+  in a fake store): BEGIN returns -EINPROGRESS with the worker held at its
+  gate and nothing committed (fake store writes and syncs unchanged); another
+  link's RB_MACHINE_ID and a Win32 write are served; a backup and a second
+  export queue; the resumed BEGIN gives the header, the pages give a CRB
+  whose hive entry is a valid CRG1 record with the uncommitted value written
+  before BEGIN and not the one written after, sequence + 1, and the native
+  roots and BOOT.CFG; the queued backup and export follow in order; a
+  requester that leaves has its image dropped. `test_immutable_snapshot` now
+  settles the parked BEGIN. Built with HEAD's broker, checker and engine
+  (`build/host/w32fix4/oldcode.sh`), it fails 25 checks: BEGIN answered at
+  once, one write and syncs, the image without the in-memory hive.
+- `tests/host/security/recovery_broker_test.c` (new; run by
+  `tests/host/security/test_account_recovery.py` `test_broker_capture`):
+  production broker, `recovery.c`, the capture coordinator, the set writer,
+  the archive engine and the Registry Checker engine on a fixture drive; the
+  Win32 hive lives in a fake store, the account service's ops 10-13 are a fake
+  whose THAW can be held. CAPTURE commits nothing; the copy is given by
+  `rb_background_step` while the barrier is held (`frozen_at_copy == 1`);
+  while THAW is held, another link and a Win32 write are served; the set's
+  REGISTRY stream holds the in-memory hive (uncommitted value in, later value
+  out, valid CRG1 record, sequence + 1), the native roots, BOOT.CFG and the
+  settings file; nothing was committed during the capture; an orderly stop
+  ends a capture waiting for its copy in 0 ms and the barrier is thawed. With
+  HEAD's sources it fails 8 checks (1 write and 2 syncs at CAPTURE, no copy
+  hand-off, no Win32 hive in the stream).
+- `tests/host/security/recovery_e2e_test.c`: its status loop stands for the
+  service loop and gives the copy (`rb_recovery_copy`, no hive in memory: the
+  committed slot file is read).
+
+### 9.3 Integration SDK (decision 3)
+
+`tests/host/test_recovery_set.py` and
+`tests/host/security/test_account_recovery.py` `test_i686` now take
+`$CIUKI_SDK` (as `test_mesa_sdk.py`, `test_appearance.py` and
+`test_accountsui_target.py` do); without it they use the worktree's
+`build/tools/ciuki-sdk`. Both ran with
+`CIUKI_SDK=/home/peronslayer/Desktop/CiukiOS-wt-beta-img53L/build/tools/ciuki-sdk`.
+
+### 9.4 A round 3 regression in the policy census
+
+`tests/host/security/policy_census.py` `check_defaults` proved that the
+broker's Win32 stream dispatcher (`win32_stream`) denies an unknown op by
+looking for its `return -EOPNOTSUPP;` immediately before `int rb_exchange(`.
+Round 3 put the parked-request functions between the two, so at 2f6f9254b
+`test_policy_coverage.test_dispatchers_deny_unknown_selectors` reported the
+check missing (the base bf1afc778 still matched). The anchor is now
+`win32_stream`'s own tail, independent of what follows it; the whole module
+passes (11 tests).
+
+### 9.5 Sources (round 4)
+
+- Windows 98 Resource Kit, local extraction `build/rskt`, ch. 26
+  (`wrkc26_4.htm`): disk activity "such as Windows 98 building its icon
+  cache": the icon cache is derived data the system builds again.
+- Microsoft Learn, RegSaveKeyW
+  (https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regsavekeyw):
+  a loaded key is saved from the registry (its memory), not by copying the
+  hive file.
+- `docs/design/backup-recovery-contract.md`, "Coherent capture interface":
+  the REGISTRY stream is captured while the ACCOUNT/OWNER barrier is held.
+- Section 2 of this record: the FAT cost of creating a file (about 10-12
+  device flushes) against an in-place overwrite (none).

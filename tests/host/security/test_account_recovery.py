@@ -4,6 +4,7 @@ ASan/UBSan with default leak detection, as the H03 account harness.
 """
 # SPDX-License-Identifier: MIT
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
@@ -61,8 +62,37 @@ class AccountRecoveryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS System Recovery end to end", result.stdout)
 
+    def test_broker_capture(self):
+        """fx-w32fix round 4: the capture through the registry broker copies the hive from its memory."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="recovery-broker-", dir=parent) as temp:
+            folder = Path(temp)
+            (folder / "include").mkdir()
+            (folder / "include/ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
+            scratch = folder / "drive"
+            scratch.mkdir()
+            binary = folder / "test"
+            sources = ["tests/host/security/recovery_broker_test.c", "apps/registry/broker.c", "apps/registry/recovery.c",
+                       *[f"apps/sysrecovery/{name}.c" for name in
+                         ("recovery_set", "recovery_store", "recovery_capture", "recovery_files", "regcheck")],
+                       *[f"apps/w32srv/{name}.c" for name in ("registry", "storage", "defaults", "directory")],
+                       *[f"sdk/libreg/{name}.c" for name in ("registry", "storage", "hardware", "transport")],
+                       "apps/files/backup.c", "apps/files/model.c", "src/kernel/lib/sha256.c"]
+            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g",
+                            "-Wall", "-Wextra", "-Werror", "-Wno-macro-redefined", "-Wno-misleading-indentation",
+                            "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                            "-I", str(folder / "include"), "-idirafter", str(ROOT / "sdk/win32/include"),
+                            "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),
+                            *[str(ROOT / name) for name in sources], "-pthread", "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary), str(scratch)], capture_output=True, text=True, timeout=300)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("fx-w32fix recovery broker: PASS", result.stdout)
+
     def test_i686(self):
-        cc = ROOT / "build/tools/ciuki-sdk/bin/ciuki-cc"
+        # fx-w32fix round 4: $CIUKI_SDK names another installed SDK (the integration line's)
+        cc = Path(os.environ.get("CIUKI_SDK", ROOT / "build/tools/ciuki-sdk")) / "bin/ciuki-cc"
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="account-recovery-i686-", dir=parent) as temp:

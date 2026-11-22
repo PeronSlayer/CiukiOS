@@ -85,6 +85,11 @@ static void capture(struct rb_recovery *r, unsigned drive, int *result)
     assert(!rb_recovery_exchange(r, &admin, RB_RECOVERY_CAPTURE, in, 32, out, 64, &used) && used == 32);
     uint8_t status[32] = {0}; status[0] = 1;
     for (;;) {
+        /* fx-w32fix round 4: this loop stands for the broker's service loop,
+         * which gives the capture its registry copy (rb_background_step);
+         * this broker holds no Win32 hive in memory, so the committed slot
+         * file is read. */
+        if (rb_recovery_wanted(r)) rb_recovery_copy(r, 0, 0, NULL, 0, 0);
         assert(!rb_recovery_exchange(r, &admin, RB_RECOVERY_STATUS, status, 32, out, 64, &used) && used == 64);
         uint32_t state = out[4];
         if (state != RB_RECOVERY_RUNNING) { *result = state == RB_RECOVERY_DONE ? 0 : (int32_t)(out[8] | out[9] << 8 | out[10] << 16 | (uint32_t)out[11] << 24); break; }

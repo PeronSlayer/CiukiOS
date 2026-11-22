@@ -54,3 +54,18 @@ Round 2 committed. QEMU on the round-1 image: acc-desktop-cd PASS, acc-indexed-d
    journals, caches, the desktop's state files), overwrite in place or write-new-then-rename as the file's crash rule
    requires; list the rest with the reason they can stay.
 5. Suites green, report.
+
+## Lead decisions on round 3 (2026-11-22 15:22) — round 4, last
+
+Round 3 committed (2f6f9254b) and merged into the integration line (d4b3f7aa6). QEMU on image 4172060c (with round 2):
+acc-desktop-cd and acc-indexed-ddraw-640 PASS.
+1. Icon cache: overwrite in place (it is checksummed and can be regenerated; a bad checksum means rebuild). Control
+   Panel window geometry, Task Scheduler state and the mail caches keep the temporary file + rename (user state, crash
+   rule). Record the reason per file in section 8.4.
+2. System Backup's export and System Recovery's capture: take the same in-memory hive snapshot as the Registry
+   Checker backup (service thread copies, worker writes), so neither commits hives nor blocks other clients during
+   the write. Host tests for both, with the old code failing them.
+3. Use the integration SDK for the i686 compile checks: CIUKI_SDK=/home/peronslayer/Desktop/CiukiOS-wt-beta-img53L/build/tools/ciuki-sdk
+   (built today from the integration head); rerun test_recovery_set and test_account_recovery with it.
+4. Rerun the affected suites (registry, win32_broker, registry checker, sysrecovery/backup, desktop keymap, recovery,
+   whole host_fs_tests.sh) and report.

@@ -21,15 +21,19 @@ static int fresh(struct rb_broker *,struct rb_link *,struct rb_identity *);
 /* sec-sysvc2 (checker.c; weak: broker fixtures without Registry Checker). */
 extern int rb_checker_exchange(struct rb_checker *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                                uint8_t *,size_t,size_t *) __attribute__((weak));
-extern int rb_checker_snapshot(struct rb_checker *,const struct rb_identity *,uint8_t **,size_t *) __attribute__((weak));
 /* fx-w32fix round 3 (checker.c; weak: fixtures without Registry Checker). */
 extern int rb_checker_begin(struct rb_checker *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                             int,uint8_t *,size_t,unsigned) __attribute__((weak));
 extern int rb_checker_job(const struct rb_checker *) __attribute__((weak));
 extern int rb_checker_finish(struct rb_checker *,uint8_t *,size_t,size_t *) __attribute__((weak));
+extern int rb_checker_take(struct rb_checker *,uint8_t **,size_t *) __attribute__((weak));   /* fx-w32fix round 4 */
 /* fx-bc-st2 (recovery.c; weak: broker fixtures without System Recovery). */
 extern int rb_recovery_exchange(struct rb_recovery *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                                 uint8_t *,size_t,size_t *) __attribute__((weak));
+/* fx-w32fix round 4 (recovery.c; weak: fixtures without System Recovery). */
+extern int rb_recovery_wanted(struct rb_recovery *) __attribute__((weak));
+extern int rb_recovery_pending(struct rb_recovery *) __attribute__((weak));
+extern void rb_recovery_copy(struct rb_recovery *,int,int,uint8_t *,size_t,unsigned) __attribute__((weak));
 static void snapshot_drop(struct rb_link *l)
 {
     if(l->snapshot){memset(l->snapshot,0,l->snapshot_bytes);free(l->snapshot);}
@@ -37,6 +41,17 @@ static void snapshot_drop(struct rb_link *l)
     memset(&l->snapshot_identity,0,sizeof(l->snapshot_identity));
 }
 static int current(struct rb_broker *,struct rb_link *,struct rb_identity *);
+static int park(struct rb_broker *,struct rb_link *,unsigned,unsigned,const void *,size_t);
+static int snapshot_reply(const struct rb_link *l,const struct rb_identity *c,uint32_t offset,uint32_t length,
+                          uint8_t *out,size_t *used)
+{
+    memset(out,0,RB_SNAPSHOT_HEADER);rb_put32(out,1);rb_put32(out+4,l->snapshot_bytes);
+    rb_put32(out+8,offset);rb_put32(out+12,length);rb_put64(out+16,l->snapshot_token);
+    rb_put64(out+24,c->volume);rb_put64(out+32,c->account_generation);
+    for(unsigned i=0;i<3;i++)rb_put32(out+40+i*4,c->machine_sid[i]);
+    if(length)memcpy(out+RB_SNAPSHOT_HEADER,l->snapshot+offset,length);
+    *used=RB_SNAPSHOT_HEADER+length;return 0;
+}
 static int snapshot_exchange(struct rb_broker *b,struct rb_link *l,const struct rb_identity *c,
                              unsigned op,const uint8_t *p,size_t n,uint8_t *out,size_t cap,size_t *used)
 {
@@ -47,45 +62,60 @@ static int snapshot_exchange(struct rb_broker *b,struct rb_link *l,const struct 
     if(op==RB_SNAPSHOT_BEGIN) {
         if(offset || length || token)return -EINVAL;
         if(l->snapshot || l->stage || l->reply)return -EBUSY;
-        if(!b->checker || !rb_checker_snapshot)return -EOPNOTSUPP;
+        if(!b->checker || !rb_checker_begin || !rb_checker_take)return -EOPNOTSUPP;
         if(b->high_snapshot==UINT64_MAX)return -EOVERFLOW;
-        if(b->win32 && wr_flush(b->win32))return -EIO;
-        uint8_t *data=NULL;size_t size=0;
-        int e=rb_checker_snapshot(b->checker,c,&data,&size);if(e)return e;
-        if(!data || !size || size>4u*1024u*1024u) {
-            if(data){memset(data,0,size);free(data);}return -EIO;
-        }
-        /* fx-gamesquit round 2: the commit-point check; the snapshot keeps
-         * the link's token (c), whose account generation is the one the
-         * link was opened with, so only the rights, the volume and the
-         * installation must still hold. Without authority.live c is itself
-         * fresh and its generation must still match. */
-        struct rb_identity now={0};e=fresh(b,l,&now);
-        if(!e && (!admin(&now) || (!b->authority.live && now.account_generation!=c->account_generation) ||
-           now.volume!=c->volume || memcmp(now.machine_sid,c->machine_sid,sizeof(c->machine_sid))))e=-EAGAIN;
-        if(e){memset(data,0,size);free(data);return e;}
-        l->snapshot=data;l->snapshot_bytes=(uint32_t)size;
-        l->snapshot_token=++b->high_snapshot;l->snapshot_identity=*c;
-    } else {
-        if(!l->snapshot || !token || token!=l->snapshot_token)return -EAGAIN;
-        const struct rb_identity *saved=&l->snapshot_identity;
-        if(c->account_generation!=saved->account_generation || c->volume!=saved->volume ||
-           memcmp(c->machine_sid,saved->machine_sid,sizeof(c->machine_sid))) {
-            snapshot_drop(l);return -EAGAIN;
-        }
-        if(op==RB_SNAPSHOT_END) {
-            if(offset || length)return -EINVAL;
-            snapshot_drop(l);memset(out,0,RB_SNAPSHOT_HEADER);rb_put32(out,1);*used=RB_SNAPSHOT_HEADER;return 0;
-        }
-        if(!length || length>RB_BODY_MAX-RB_SNAPSHOT_HEADER || offset!=l->snapshot_offset ||
-           offset>l->snapshot_bytes || length>l->snapshot_bytes-offset || cap<RB_SNAPSHOT_HEADER+length)return -EINVAL;
+        /* fx-w32fix round 4 (lead decision 2): no hive commit and no file
+         * read here. The registry is copied from the broker's memory now,
+         * between requests (the native roots' committed texts and the Win32
+         * machine hive, wr_hive_image: what clients see at this moment), and
+         * Registry Checker's worker adds the configuration files and builds
+         * the CRB (rb_checker_begin); the request waits parked while every
+         * other link is served, behind a backup job that runs. rb_resume
+         * answers it (snapshot_ready). */
+        if(rb_checker_job&&rb_checker_job(b->checker))return park(b,l,1,op,p,n);
+        uint8_t *hive=NULL;size_t bytes=0;unsigned hive_slot=0;int given=0;
+        if(b->win32){if(wr_hive_image(b->win32,0,&hive,&bytes,&hive_slot)<0)return -ENOMEM;given=1;}
+        int e=rb_checker_begin(b->checker,c,op,p,n,given,hive,bytes,hive_slot);
+        if(e!=-EINPROGRESS)return e;
+        l->snapshot_identity=*c;   /* the token the copy was taken with, checked at its answer */
+        b->job_link=(unsigned)(l-b->links)+1;return park(b,l,2,op,p,n);
     }
-    memset(out,0,RB_SNAPSHOT_HEADER);rb_put32(out,1);rb_put32(out+4,l->snapshot_bytes);
-    rb_put32(out+8,offset);rb_put32(out+12,length);rb_put64(out+16,l->snapshot_token);
-    rb_put64(out+24,c->volume);rb_put64(out+32,c->account_generation);
-    for(unsigned i=0;i<3;i++)rb_put32(out+40+i*4,c->machine_sid[i]);
-    if(length){memcpy(out+RB_SNAPSHOT_HEADER,l->snapshot+offset,length);l->snapshot_offset+=length;}
-    *used=RB_SNAPSHOT_HEADER+length;return 0;
+    if(!l->snapshot || !token || token!=l->snapshot_token)return -EAGAIN;
+    const struct rb_identity *saved=&l->snapshot_identity;
+    if(c->account_generation!=saved->account_generation || c->volume!=saved->volume ||
+       memcmp(c->machine_sid,saved->machine_sid,sizeof(c->machine_sid))) {
+        snapshot_drop(l);return -EAGAIN;
+    }
+    if(op==RB_SNAPSHOT_END) {
+        if(offset || length)return -EINVAL;
+        snapshot_drop(l);memset(out,0,RB_SNAPSHOT_HEADER);rb_put32(out,1);*used=RB_SNAPSHOT_HEADER;return 0;
+    }
+    if(!length || length>RB_BODY_MAX-RB_SNAPSHOT_HEADER || offset!=l->snapshot_offset ||
+       offset>l->snapshot_bytes || length>l->snapshot_bytes-offset || cap<RB_SNAPSHOT_HEADER+length)return -EINVAL;
+    snapshot_reply(l,c,offset,length,out,used);l->snapshot_offset+=length;return 0;
+}
+/* fx-w32fix round 4: the answer of a parked BEGIN whose export job finished
+ * (rb_resume). The commit-point check runs now, when the copy is published
+ * to the link (fx-gamesquit round 2): the snapshot keeps the link's token
+ * (c), whose account generation is the one the link was opened with, so only
+ * the rights, the volume and the installation must still hold. Without
+ * authority.live c is itself fresh and its generation must still match. */
+static int snapshot_ready(struct rb_broker *b,struct rb_link *l,uint8_t *out,size_t cap,size_t *used)
+{
+    struct rb_identity c=l->snapshot_identity;memset(&l->snapshot_identity,0,sizeof(l->snapshot_identity));
+    uint8_t *data=NULL;size_t size=0;
+    int e=rb_checker_take?rb_checker_take(b->checker,&data,&size):-EIO;
+    if(!e&&(!data||size<68||size>4u*1024u*1024u))e=-EIO;   /* the export's cap since ST-14 */
+    if(!e&&(cap<RB_SNAPSHOT_HEADER||b->high_snapshot==UINT64_MAX))e=cap<RB_SNAPSHOT_HEADER?-EINVAL:-EOVERFLOW;
+    if(!e){
+        struct rb_identity now={0};e=fresh(b,l,&now);
+        if(!e && (!admin(&now) || (!b->authority.live && now.account_generation!=c.account_generation) ||
+           now.volume!=c.volume || memcmp(now.machine_sid,c.machine_sid,sizeof(c.machine_sid))))e=-EAGAIN;
+    }
+    if(e){if(data){memset(data,0,size);free(data);}return e;}
+    l->snapshot=data;l->snapshot_bytes=(uint32_t)size;l->snapshot_offset=0;
+    l->snapshot_token=++b->high_snapshot;l->snapshot_identity=c;
+    return snapshot_reply(l,&c,0,0,out,used);
 }
 static int io_live(struct rb_broker *b)
 {
@@ -663,6 +693,7 @@ int rb_resume(struct rb_broker *b,unsigned slot,void *out,size_t cap,size_t *use
     if(l->parked==2){
         if(job==1)return -EINPROGRESS;
         l->parked=0;if(b->job_link==slot+1)b->job_link=0;
+        if(job==2&&l->parked_op==RB_SNAPSHOT_BEGIN)return snapshot_ready(b,l,out,cap,used);   /* fx-w32fix round 4 */
         return job==2&&rb_checker_finish?rb_checker_finish(b->checker,out,cap,used):-EIO;
     }
     if(job)return -EINPROGRESS;
@@ -676,8 +707,22 @@ int rb_parked_waiting(const struct rb_broker *b)
 {
     if(!b)return 0;
     if(b->checker&&rb_checker_job&&rb_checker_job(b->checker))return 1;
+    if(b->recovery&&rb_recovery_pending&&rb_recovery_pending(b->recovery))return 1;   /* fx-w32fix round 4 */
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(b->links[i].retained&&b->links[i].parked)return 1;
     return 0;
+}
+/* fx-w32fix round 4 (lead decision 2): System Recovery's registry copy, here
+ * on the broker's thread between requests, where the registry is consistent:
+ * the Win32 machine hive from memory (wr_hive_image, the record its next
+ * commit would write when dirty) and, in rb_recovery_copy, the native roots'
+ * committed texts. The capture's worker then builds the CRB from it. */
+void rb_background_step(struct rb_broker *b)
+{
+    if(!b||!b->recovery||b->busy||!rb_recovery_wanted||!rb_recovery_copy||!rb_recovery_wanted(b->recovery))return;
+    uint8_t *hive=NULL;size_t bytes=0;unsigned slot=0;int given=0,e=0;
+    if(b->faulted)e=-EIO;
+    else if(b->win32){if(wr_hive_image(b->win32,0,&hive,&bytes,&slot)<0)e=-ENOMEM;else given=1;}
+    rb_recovery_copy(b->recovery,e,given,hive,bytes,slot);
 }
 int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size_t n,void *out,size_t cap,size_t *used)
 {
@@ -700,10 +745,14 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
     }else if(!e&&op>=RB_SNAPSHOT_BEGIN&&op<=RB_SNAPSHOT_END) {
         e=snapshot_exchange(b,l,&c,op,p,n,out,cap,used);
     }else if(!e&&(op==RB_RECOVERY_CAPTURE||op==RB_RECOVERY_STATUS)) {
-        /* fx-bc-st2: the capture copies committed hive files: commit the
-         * lazily held hives first, in this live request's scope. */
-        if(op==RB_RECOVERY_CAPTURE&&b->win32&&wr_flush(b->win32))e=-EIO;
-        if(!e)e=b->recovery&&rb_recovery_exchange?rb_recovery_exchange(b->recovery,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
+        /* fx-bc-st2: System Recovery's capture worker. fx-w32fix round 4
+         * (lead decision 2): no hive commit here any more (it committed the
+         * lazily held hives inside this request, and the worker then read
+         * the slot files while lazy commits could rewrite them in place):
+         * while the worker holds the ACCOUNT/OWNER barrier it asks this
+         * thread for the registry copy, taken from memory between requests
+         * (rb_background_step). */
+        e=b->recovery&&rb_recovery_exchange?rb_recovery_exchange(b->recovery,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e&&l->snapshot)e=-EBUSY;
     else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
     if(e){*used=0;if(e==-ESRCH||e==-EACCES){snapshot_drop(l);discard(l);free(l->reply);l->reply=NULL;l->reply_bytes=0;}}

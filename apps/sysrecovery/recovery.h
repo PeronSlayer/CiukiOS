@@ -121,6 +121,13 @@ int rc_capture_backup(const char *root, struct rc_capture *, const char *comment
                       struct rc_backup *made);
 int rc_capture_daily(const char *root, struct rc_capture *, int64_t now, int utc_offset_minutes, int *made,
                      struct rc_backup *record);
+/* fx-w32fix round 4 (lead decision 2): the same capture as an in-memory CRB
+ * (rc_snapshot's image: no write, no rotation), with the configuration files
+ * added, on the worker of System Backup's export (the broker's checker.c) and
+ * of System Recovery's REGISTRY stream (apps/registry/recovery.c). *out is
+ * malloc-owned (wipe and free). A capture is used once. */
+int rc_capture_export(const char *root, struct rc_capture *, const char *comment, int64_t now, bool started,
+                      uint8_t **out, size_t *bytes);
 void rc_capture_free(struct rc_capture *);
 /* Registry roots that do not parse (bit i: rc_root_name(i)); a cut write is
  * first finished by libreg's recovery. */
