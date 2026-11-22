@@ -1161,7 +1161,10 @@ BOOL W32API AdjustWindowRectEx(RECT *r, DWORD style, BOOL menu, DWORD ex) {
   u32_frame(style, ex, &bx, &by);
   r->left -= bx;
   r->right += bx;
-  r->top -= by + (menu ? 18 : 0);
+  /* fx-syscolor round 3: a single-line menu bar is SM_CYMENU (Wine 10.0
+   * win32u/defwnd.c adjust_window_rect: ncm.iMenuHeight + 1); a wrapped bar
+   * gets no extra space (Microsoft Learn AdjustWindowRectEx). */
+  r->top -= by + (menu ? GetSystemMetrics(15) : 0);
   r->bottom += bx;
   return 1;
 }

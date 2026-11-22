@@ -1094,6 +1094,14 @@ static void test_win98_input_and_events(void) {
   CHECK(GetMenuBarInfo(parent, -3, 0, &info) && info.hMenu == bar && !info.hwndMenu &&
         info.rcBar.right > info.rcBar.left && info.rcBar.bottom > info.rcBar.top && !info.flags);
   RECT whole = info.rcBar;
+  /* fx-syscolor round 3, Wine 10.0 win32u/menu.c calc_menu_bar_size: a 1-pixel
+   * line above the items, rows of SM_CYMENU - 1 (iMenuHeight); the single-line
+   * bar is SM_CYMENU, so the client area starts SM_CYMENU below the bar's top. */
+  RECT client;
+  POINT corner = {0, 0};
+  CHECK(info.rcBar.bottom - info.rcBar.top == GetSystemMetrics(15) - 1);
+  CHECK(GetClientRect(parent, &client) && ClientToScreen(parent, &corner) &&
+        corner.y - (info.rcBar.top - 1) == GetSystemMetrics(15));
   CHECK(GetMenuBarInfo(parent, -3, 2, &info) && info.rcBar.left >= whole.left &&
         info.rcBar.right <= whole.right && info.rcBar.top >= whole.top);
   CHECK(!GetMenuBarInfo(parent, -3, 3, &info) && GetLastError() == 87);
@@ -1254,6 +1262,28 @@ static void test_system_metrics_complete(void) {
   CHECK(GetSystemMetrics(67) == 0 && GetSystemMetrics(63) == 3);    /* SM_CLEANBOOT, SM_NETWORK */
   CHECK(GetSystemMetrics(71) == 13 && GetSystemMetrics(72) == 13);  /* SM_CXMENUCHECK, SM_CYMENUCHECK */
   CHECK(GetSystemMetrics(53) == GetSystemMetrics(51) - 1);          /* SM_CYSMSIZE */
+  /* fx-syscolor round 3: the caption, small-caption and menu metrics are those of
+   * SPI_GETNONCLIENTMETRICS as Wine 10.0 sysparams.c get_system_metrics answers
+   * them (Microsoft Learn GetSystemMetrics, NONCLIENTMETRICS): SM_CYCAPTION and
+   * SM_CYSMCAPTION add the SM_CYBORDER line to iCaptionHeight/iSmCaptionHeight,
+   * SM_CYMENU (the single-line menu bar) adds it to iMenuHeight; SM_CXSMSIZE,
+   * SM_CYSMSIZE, SM_CXMENUSIZE and SM_CYMENUSIZE are the button sizes. Without a
+   * desktop these are Windows Standard's: 16, 15 x 15, 19, 18 x 18. */
+  uint8_t ncm[340] = {0};
+  w32_put32(ncm, sizeof(ncm));
+  CHECK(SystemParametersInfoA(41, sizeof(ncm), ncm, 0));
+  CHECK(GetSystemMetrics(4) == (int)w32_u32(ncm + 20) + 1);
+  CHECK(GetSystemMetrics(51) == (int)w32_u32(ncm + 88) + 1 && GetSystemMetrics(52) == (int)w32_u32(ncm + 84) &&
+        GetSystemMetrics(53) == (int)w32_u32(ncm + 88));
+  CHECK(GetSystemMetrics(15) == (int)w32_u32(ncm + 156) + 1 && GetSystemMetrics(54) == (int)w32_u32(ncm + 152) &&
+        GetSystemMetrics(55) == (int)w32_u32(ncm + 156));
+  CHECK(GetSystemMetrics(51) == 16 && GetSystemMetrics(52) == 15 && GetSystemMetrics(53) == 15);
+  CHECK(GetSystemMetrics(15) == 19 && GetSystemMetrics(54) == 18 && GetSystemMetrics(55) == 18);
+  /* AdjustWindowRectEx adds SM_CYMENU for a menu (Wine adjust_window_rect: iMenuHeight + 1). */
+  RECT plain = {0, 0, 100, 100}, with_menu = plain;
+  CHECK(AdjustWindowRectEx(&plain, WS_CAPTION | WS_SYSMENU, 0, 0) &&
+        AdjustWindowRectEx(&with_menu, WS_CAPTION | WS_SYSMENU, 1, 0));
+  CHECK(plain.top - with_menu.top == GetSystemMetrics(15) && plain.bottom == with_menu.bottom);
   CHECK(GetSystemMetrics(56) == 8);                                 /* SM_ARRANGE: ARW_HIDE */
   CHECK(GetSystemMetrics(78) == GetSystemMetrics(0) && GetSystemMetrics(79) == GetSystemMetrics(1) &&
         !GetSystemMetrics(76) && !GetSystemMetrics(77) && GetSystemMetrics(81) == 1);

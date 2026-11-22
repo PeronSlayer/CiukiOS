@@ -1892,6 +1892,27 @@ static void draw_owner_item(HWND target, UINT id, DRAWITEMSTRUCT *d) {
     SendMessageA(target, WM_DRAWITEM, id, (LPARAM)d);
   g->restore_dc(DC32(d->hDC), saved);
 }
+/* fx-syscolor round 3 (lead decision 5): list rows are clipped to the list's
+ * client area, as on Windows, where the list is a window whose border is
+ * non-client (Wine 10.0 user32/combo.c COMBO_Create: the CBS_SIMPLE list is a
+ * child ComboLBox with WS_EX_CLIENTEDGE; the drop-down ComboLBox has
+ * WS_BORDER). A partly visible last row drew its lower part over the sunken
+ * edge (CBS_SIMPLE) or the frame (drop-down list). Returns the SaveDC level for
+ * rows_unclip, or 0 when nothing was saved. */
+static int rows_clip(HDC dc, RECT area) {
+  const struct u32_graphics *g = u32_graphics();
+  if (!g || !g->save_dc || !g->restore_dc || !g->intersect_clip_rect)
+    return 0;
+  int saved = g->save_dc(DC32(dc));
+  if (saved)
+    g->intersect_clip_rect(DC32(dc), area.left, area.top, area.right, area.bottom);
+  return saved;
+}
+static void rows_unclip(HDC dc, int saved) {
+  const struct u32_graphics *g = u32_graphics();
+  if (saved && g && g->restore_dc)
+    g->restore_dc(DC32(dc), saved);
+}
 static void list_paint(HWND h, HDC dc) {
   struct u32_window *w = u32_window(h);
   struct control *c = control(h);
@@ -1907,6 +1928,7 @@ static void list_paint(HWND h, HDC dc) {
   }
   DWORD ink = enabled(h) ? dc_text(dc) : GetSysColor(COLOR_GRAYTEXT);
   BOOL focus = GetFocus() == h || (c->kind == COMBOLIST);
+  int clip = rows_clip(dc, client);
   int y = client.top;
   for (int i = c->top; i < (int)c->count && y < client.bottom; i++) {
     struct item *it = &c->items[i];
@@ -1925,8 +1947,10 @@ static void list_paint(HWND h, HDC dc) {
                           row,
                           it->data};
       draw_owner_item(w->parent ? w->parent : w->owner, w->id, &d);
-      if (!(c = control(h)) || !(w = u32_window(h)))
+      if (!(c = control(h)) || !(w = u32_window(h))) {
+        rows_unclip(dc, clip);
         return;
+      }
     } else {
       if (selected)
         u32_color_rect(dc, row, GetSysColor(COLOR_HIGHLIGHT));
@@ -1940,6 +1964,7 @@ static void list_paint(HWND h, HDC dc) {
     }
     y += (int)it->height;
   }
+  rows_unclip(dc, clip);
 }
 static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
                             BOOL *handled) {
@@ -2669,6 +2694,7 @@ static void combo_paint(HWND h, HDC dc) {
       if (!(c = control(h)))
         return;
       fill(dc, list, lb);
+      int clip = rows_clip(dc, list);   /* inside the sunken edge, as the list's client area */
       int y = list.top;
       for (int i = c->top; i < (int)c->count && y < list.bottom; i++) {
         RECT row = {list.left, y, list.right, y + (int)c->items[i].height};
@@ -2682,6 +2708,7 @@ static void combo_paint(HWND h, HDC dc) {
                   0x824u);
         y += (int)c->items[i].height;
       }
+      rows_unclip(dc, clip);
     }
   }
 }

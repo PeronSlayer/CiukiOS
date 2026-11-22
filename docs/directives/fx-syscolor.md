@@ -52,3 +52,16 @@ Round 1 committed (d94b29bb4) and merged (8c5c2ada1, clean).
    follow the fx-winerecord procedure and say so).
 6. classic.c `u32_band_dc` over the 4 KiB frame limit (also on HEAD): fix it (move the large buffer off the stack).
 7. Rerun user32/gdi32/win16/desktop/appearance/dialog-frame suites and l10n; report.
+
+## Lead decisions on round 2 (2026-11-22 21:50) — round 3, last
+
+Round 2 committed (e5f7e10d8) and merged (3e52eafea, clean).
+1. SM_CYCAPTION = caption-button height + 1 for every scheme: confirmed.
+2. Key the customised caption height on the title size actually differing from the skin's (a colour-only appearance
+   keeps 21).
+3. SM_CYMENU +1 and system metrics 51-53: fix them now against Wine sysparams.c and Windows' documented values, with
+   tests (re-pin only frames whose menus really move, reviewed by eye).
+4. Pin the Wine dialog frames by hash as the other goldens (after review).
+5. The list box's partly visible last item drawing over the inner border: fix it (clip to the client area as Windows).
+6. Clean the worktree's build/ of the Wine/core DLL builds and Open Watcom tools you added, once the suites pass.
+7. Rerun user32/dialogs/gdi32/Win16/desktop appearance/v3/Wine frames; report.

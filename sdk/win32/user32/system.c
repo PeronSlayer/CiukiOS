@@ -254,13 +254,21 @@ int W32API GetSystemMetrics(int n) {
     case 4: return appearance_metric(AP_ACTIVE_TITLE,20)+1;
     case 30: case 31: return ap_scale(a,a->dimension[AP_CAPTION_WIDTH]);
     case 49: case 50: return ap_scale(a,16);
-    case 51: return ap_scale(a,a->dimension[AP_SMALL_WIDTH]);
-    case 52: case 53: return appearance_metric(AP_SMALL_TITLE,18);
+    /* fx-syscolor round 3 (lead decision 3), Wine 10.0 win32u/sysparams.c get_system_metrics and Microsoft
+     * Learn GetSystemMetrics/NONCLIENTMETRICS: SM_CYSMCAPTION (51) is the small caption, iSmCaptionHeight + 1
+     * (the SM_CYBORDER line, as SM_CYCAPTION); SM_CXSMSIZE (52) the small caption button width,
+     * iSmCaptionWidth; SM_CYSMSIZE (53) its height, iSmCaptionHeight. 51 answered the width and 52 the
+     * height. SM_CXMENUSIZE/SM_CYMENUSIZE (54/55) are iMenuWidth/iMenuHeight. */
+    case 51: return appearance_metric(AP_SMALL_TITLE,15)+1;
+    case 52: return ap_scale(a,a->dimension[AP_SMALL_WIDTH]);
+    case 53: return appearance_metric(AP_SMALL_TITLE,15);
     case 54: return ap_scale(a,a->dimension[AP_MENU_WIDTH]);
     case 55: return appearance_metric(AP_MENU,18);
     case 5: case 6: case 7: case 8: case 32: case 33: return appearance_metric(AP_ACTIVE_BORDER,3);
     case 11: case 12: return ap_scale(a,(a->effects&AP_LARGE_ICONS) ? 48 : a->item[AP_ICON].size);
-    case 15: return appearance_metric(AP_MENU,18);
+    /* fx-syscolor round 3: SM_CYMENU is the single-line menu bar, iMenuHeight + 1 (Wine get_system_metrics;
+     * the bar is a 1-px top line and rows of iMenuHeight, menu.c bar_layout). */
+    case 15: return appearance_metric(AP_MENU,18)+1;
     case 38: return appearance_metric(AP_ICON_X,96);
     case 39: return appearance_metric(AP_ICON_Y,94);
     default: break;
@@ -310,7 +318,7 @@ int W32API GetSystemMetrics(int n) {
   case 14:
     return 32;
   case 15:
-    return 18;
+    return 19;   /* fx-syscolor round 3: SM_CYMENU = iMenuHeight 18 + 1 (Wine get_system_metrics) */
   case 19:
     return 1;
   case 28:
@@ -363,11 +371,15 @@ int W32API GetSystemMetrics(int n) {
   case 49:
   case 50:
     return 16;
+  /* fx-syscolor round 3: Windows Standard's small caption (SmCaptionHeight and SmCaptionWidth 15, Wine
+   * 10.0 sysparams.c entry_SMCAPTIONHEIGHT/WIDTH -225 twips; classic_schemes_data.h "Windows Standard"):
+   * SM_CYSMCAPTION = iSmCaptionHeight + 1, SM_CXSMSIZE = iSmCaptionWidth, SM_CYSMSIZE = iSmCaptionHeight,
+   * the values SPI_GETNONCLIENTMETRICS reports below (they answered 18/18/17 against 16/21 there). */
   case 51:
+    return 16;
   case 52:
-    return 18;
-  case 53: /* SM_CYSMSIZE: iSmCaptionHeight, SM_CYSMCAPTION less one (Wine) */
-    return 17;
+  case 53:
+    return 15;
   case 56: /* SM_ARRANGE: MINIMIZEDMETRICS.iArrange, ARW_HIDE by default (Wine MinArrange) */
     return u32_spi_metric(n, 8);
   /* fx-bc-w32q round 4, Wine 10.0 get_system_metrics: SM_NETWORK 3 (the
@@ -840,8 +852,8 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
     w32_put32(p + 16, 18);
     w32_put32(p + 20, 20);   /* fx-syscolor round 2: iCaptionHeight = SM_CYCAPTION 21 - SM_CYBORDER */
     logfont(p + 24, 1);
-    w32_put32(p + 84, 16);
-    w32_put32(p + 88, 21);
+    w32_put32(p + 84, 15);   /* fx-syscolor round 3: iSmCaptionWidth/iSmCaptionHeight 15, as GetSystemMetrics 51-53 */
+    w32_put32(p + 88, 15);
     logfont(p + 92, 0);
     w32_put32(p + 152, 18);
     w32_put32(p + 156, 18);

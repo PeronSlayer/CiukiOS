@@ -14,9 +14,11 @@
  *  - a classic scheme is its published table exactly (all 29 indices);
  *  - the Win32 metrics: the skin's 24 px title band is the 21 px caption inside
  *    USER's 3 px frame (u32_frame), i.e. iCaptionHeight 20 (USER answers
- *    SM_CYCAPTION = iCaptionHeight + SM_CYBORDER), its 19 px menu rows SM_CYMENU
- *    18, its 48 px icons SM_CXICON 32; a classic scheme and a title size the
- *    user saved keep their own sizes (round 2, lead decision 2);
+ *    SM_CYCAPTION = iCaptionHeight + SM_CYBORDER), its 19 px menu rows
+ *    iMenuHeight 18 (SM_CYMENU 19), its 48 px icons SM_CXICON 32; a classic
+ *    scheme and a title size the user changed keep their own sizes, a saved
+ *    appearance that left the skin's title size keeps 20 (round 3, lead
+ *    decision 2);
  *  - the registry copy (scheme_registry.h) written through the real w32srv
  *    registry model holds the same colours ("R G B"), sizes and LOGFONT16 fonts
  *    at HKCU\Control Panel\Colors and Control Panel\Desktop\WindowMetrics.
@@ -117,15 +119,29 @@ int main(int argc, char **argv)
         check_scheme(&s,t->name);
         /* Text size (DPI) applies to the skin's figures too. */
         s.appearance.dpi=144; cfg_win32_appearance(&s,&w,0); assert(w.dpi==144 && desk_scheme_size(&w,4)==30);
-        /* A title size the user saved in Appearance reaches Win32 unchanged (Windows: SM_CYCAPTION = size + 1),
-         * the skin's own 24 px included; the menu and icon items keep their Windows figures. */
+        /* A title size the user changed in Appearance reaches Win32 unchanged (Windows: SM_CYCAPTION = size + 1);
+         * a saved appearance that kept the skin's own 24 px title (round 3, lead decision 2) keeps iCaptionHeight
+         * 20; the menu and icon items keep their Windows figures. */
         for (int size=18;size<=30;size+=6) {
             cfg_defaults(&s); assert(!cfg_skin_use(&s,t->name)); desk_skin_appearance(t,&s.appearance,t->desktop);
+            int skin_size=s.appearance.item[AP_ACTIVE_TITLE].size, want=size==skin_size ? 20 : size;
             s.appearance.item[AP_ACTIVE_TITLE].size=s.appearance.item[AP_INACTIVE_TITLE].size=(uint8_t)size; s.appearance_set=1;
             cfg_win32_appearance(&s,&w,0);
-            assert(w.item[AP_ACTIVE_TITLE].size==size && w.item[AP_INACTIVE_TITLE].size==size && desk_scheme_size(&w,4)==size);
+            assert(w.item[AP_ACTIVE_TITLE].size==want && w.item[AP_INACTIVE_TITLE].size==want && desk_scheme_size(&w,4)==want);
             assert(desk_scheme_size(&w,8)==18 && desk_scheme_size(&w,11)==32); checks+=2;
         }
+        /* A saved appearance that changed only colours keeps the skin's caption figure (SM_CYCAPTION 21). */
+        cfg_defaults(&s); assert(!cfg_skin_use(&s,t->name)); desk_skin_appearance(t,&s.appearance,t->desktop);
+        s.appearance.item[AP_ACTIVE_TITLE].colour^=0x102030u; s.appearance.item[AP_WINDOW].colour^=0x010101u; s.appearance_set=1;
+        cfg_win32_appearance(&s,&w,0);
+        assert(w.item[AP_ACTIVE_TITLE].size==20 && w.item[AP_INACTIVE_TITLE].size==20 && desk_scheme_size(&w,4)==20);
+        assert(ap_colour(&w,2)==(s.appearance.item[AP_ACTIVE_TITLE].colour&0xffffffu)); checks+=2;
+        /* The skin's 24 px title over another frame border is not the skin's band: kept (the published
+         * Windows Standard (extra large) scheme is 24 px over a 1 px border). */
+        cfg_defaults(&s); assert(!cfg_skin_use(&s,t->name)); desk_skin_appearance(t,&s.appearance,t->desktop);
+        s.appearance.item[AP_ACTIVE_BORDER].size=s.appearance.item[AP_INACTIVE_BORDER].size=1; s.appearance_set=1;
+        cfg_win32_appearance(&s,&w,0);
+        assert(w.item[AP_ACTIVE_TITLE].size==s.appearance.item[AP_ACTIVE_TITLE].size); checks++;
         /* Accessibility High Contrast over the skin: every selection's classic table, as USER applies it. */
         for (unsigned k=0;k<HC_COUNT;k++) {
             cfg_defaults(&s); assert(!cfg_skin_use(&s,t->name));
