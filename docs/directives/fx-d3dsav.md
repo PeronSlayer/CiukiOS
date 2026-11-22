@@ -71,3 +71,15 @@ exe=...d3dsav.exe ... shims=` (empty: the start classification did not select Wi
 hangs. Evidence: /home/peronslayer/Desktop/CiukiOS-wt-beta-img53L/build/test-runs/acc-d3dsav/3a911bf5/serial.log
 (79f14440 for d3d8). Round 3 item 0: why the shim was not selected for this executable on the image (the IID scan, the
 SHIMS.INI defaults, the software GL provider in QEMU), and why the fallback D3D7 path never ends; fix both.
+
+## Lead decisions on round 2 (2026-11-22 23:50) — round 3
+
+Round 2 committed (7e6aa5642) and merged (bf6683b37); ABI PASS. Combiner: stop (no documented source; 0x104f stays).
+16-bpp gamma refused as X.Org: accepted. FULLSCREENGAMMA per family with the 16-bpp refusal at mode set: accepted. The
+three private exports: accepted.
+0. FIRST the "QEMU evidence for round 3" section above (that run had your round 1 only): with round 2's start-time
+   classification and no-HAL D3D7 object, check on the H1 harness that d3dsav.exe 7 ends with a RESULT line on the
+   software path (QEMU) — find where the old fallback path hung and make sure no D3D7 path can hang (bounded waits,
+   errors reported) — and that the shim is selected for d3dsav.exe on the image layout.
+1. Exercise windowed D3D7 in d3dsav.exe and the fixture (a "7 w" mode), as for D3D8/9.
+2. Rerun the Direct3D matrix, ddraw, loader, acceptance schema; give the QEMU commands for the three acc-d3dsav cases.

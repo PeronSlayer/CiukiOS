@@ -996,6 +996,13 @@ static int d3d_process(const char *directory) {
     /* Wine's GL-refused fallback asks for the authored module by name. */
     REQUIRE(!w32_ldr_authored_ddraw() && !w32_stricmp(loader.error.module, "ddraw.dll") && !loader.authored_ddraw);
     d3d_process_end();
+    /* fx-d3dsav round 3: the IAT in a read-only section (lld-link/MSVC .rdata): the deferred slot is
+     * written after load_one gave the image its final protection, through the loader's services. */
+    REQUIRE(!d3d_process_case(directory, "d3dro.exe", 0, STATUS_SUCCESS, &m) && m);
+    REQUIRE(loader.d3d_process && auto_contains("d3dro.exe/ddraw.dll:direct3d-process;"));
+    thunk = w32_delay_import(&loader, "wineddraw.dll", "DirectDrawCreate");
+    REQUIRE(thunk && w32_u32(m->pe.image + 0x2120) == (ULONG)(uintptr_t)thunk);
+    d3d_process_end();
     /* A DirectDraw-only closure binds the authored DirectDraw (absent file). */
     REQUIRE(!d3d_process_case(directory, "ddexe.exe", 0, STATUS_DLL_NOT_FOUND, &m) && !m);
     REQUIRE(!loader.d3d_process && !w32_stricmp(loader.error.module, "ddraw.dll") && !auto_contains("direct3d-process"));
@@ -1017,7 +1024,8 @@ static int d3d_process(const char *directory) {
     host.services = *saved;
     w32_set_services(saved);
     host_print("PASS fx-d3dsav Direct3D process: closure classified at start (IID in a later DLL, "
-               "Direct3DCreate8 import), deferred ddraw.dll binding, LoadLibrary/GetModuleHandle, authored load, "
+               "Direct3DCreate8 import), deferred ddraw.dll binding (also into a read-only IAT), "
+               "LoadLibrary/GetModuleHandle, authored load, "
                "DirectDraw-only and opt-out keep the authored DirectDraw\n");
     return 0;
 }

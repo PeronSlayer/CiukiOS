@@ -183,6 +183,10 @@ class LoaderTests(unittest.TestCase):
             if export:name=0x2290-0x2000+0x400;image[name:name+len(export)+1]=export.encode()+b'\0'
             return image
         (store/'exe'/'d3dexe.exe').write_bytes(exe('d3dlib.dll','FixtureValue'))
+        # fx-d3dsav round 3: the import address table in a read-only section, as lld-link and MSVC
+        # place it (.rdata): the deferred ddraw.dll slot is written after load_one's final protection.
+        readonly=exe('d3dlib.dll','FixtureValue');struct.pack_into('<I',readonly,fixtures.TABLE+40+36,0x40000040)
+        (store/'exe'/'d3dro.exe').write_bytes(readonly)
         (store/'exe'/'ddexe.exe').write_bytes(exe('plain.dll','FixtureValue'))
         (store/'exe'/'d3d8exe.exe').write_bytes(exe('d3d8.dll','Direct3DCreate8'))
         (store/'exe'/'d3dlib.dll').write_bytes(library(0x10000000,'779e04f56148d211a40700a0c90629a8'))

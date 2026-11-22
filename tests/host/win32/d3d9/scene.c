@@ -55,10 +55,11 @@ extern void d3d_native_check_compressed(void);
 extern void d3d_native_fail_present(int),d3d_native_swap_guard(void);
 extern void d3d_native_lease(int),d3d_native_caps_only(void),d3d_native_start_scene(void);
 extern void d3d_native_focus(int);
+extern void d3d_native_window_blt(int); /* fx-d3dsav round 3: windowed D3D7 Blt bracket */
 extern int d3d_native_s3tc(void);
 extern void d3d_native_application_readback(int);
 extern unsigned d3d_native_driver(void);
-extern int d3d_windowed; /* fx-d3dsav round 2: D3D8/9 windowed swapchain */
+extern int d3d_windowed; /* fx-d3dsav round 2: D3D8/9 windowed swapchain; round 3: D3D7 DDSCL_NORMAL + clipper */
 /* fx-d3dsav round 2: hardware ramps the kernel took (W32_DISPLAY_GAMMA_HARDWARE). */
 extern unsigned d3d_native_hardware_gamma(unsigned short *last);
 struct vertex { float x,y,z,rhw; DWORD color; float u,v,s,t; };
@@ -115,8 +116,16 @@ void scene(void) {
     IDirectDrawSurface7 *primary,*target,*texture,*depth;
     CHECK(ddraw_native_DirectDrawCreateEx(NULL,(void **)&dd,&IID_IDirectDraw7,NULL));
     d3d_native_caps_only();
-    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
-    CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,d3d_native_color_bits(),0,0));
+    if(d3d_windowed) {
+        /* fx-d3dsav round 3 (lead item 1): windowed Direct3D 7 as the DirectX 7
+         * SDK framework (d3dframe.cpp CreateWindowedBuffers): DDSCL_NORMAL on
+         * the desktop mode, no display-mode change. */
+        assert(d3d_native_driver()==1 && d3d_native_color_bits()==32);
+        CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_NORMAL));
+    } else {
+        CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+        CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,d3d_native_color_bits(),0,0));
+    }
     CHECK(IDirectDraw7_QueryInterface(dd,&IID_IDirect3D7,(void **)&d3d));
     {
         /* fx-d3dsav round 2: windowed 3D through the GPU region; primary
@@ -128,10 +137,25 @@ void scene(void) {
     }
     DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_BACKBUFFERCOUNT,.dwBackBufferCount=1,
         .ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE|DDSCAPS_FLIP|DDSCAPS_COMPLEX|DDSCAPS_3DDEVICE}};
-    if(d3d_unbound_flip)desc.dwBackBufferCount=2;
-    CHECK(IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL));
-    DDSCAPS2 caps={.dwCaps=DDSCAPS_BACKBUFFER};
-    CHECK(IDirectDrawSurface7_GetAttachedSurface(primary,&caps,&target));
+    RECT client={0,0,0,0};
+    if(d3d_windowed) {
+        /* The primary surface clipped to the window, and an offscreen 3D
+         * render target of the client size in the desktop format. */
+        desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS,.ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE}};
+        CHECK(IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL));
+        IDirectDrawClipper *clipper;CHECK(IDirectDraw7_CreateClipper(dd,0,&clipper,NULL));
+        CHECK(IDirectDrawClipper_SetHWnd(clipper,0,(HWND)7));CHECK(IDirectDrawSurface7_SetClipper(primary,clipper));
+        IDirectDrawClipper_Release(clipper);
+        assert(GetClientRect((HWND)7,&client) && client.right>0 && client.bottom>0);
+        desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT,
+            .dwWidth=client.right,.dwHeight=client.bottom,.ddsCaps={.dwCaps=DDSCAPS_OFFSCREENPLAIN|DDSCAPS_3DDEVICE}};
+        CHECK(IDirectDraw7_CreateSurface(dd,&desc,&target,NULL));
+    } else {
+        if(d3d_unbound_flip)desc.dwBackBufferCount=2;
+        CHECK(IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL));
+        DDSCAPS2 caps={.dwCaps=DDSCAPS_BACKBUFFER};
+        CHECK(IDirectDrawSurface7_GetAttachedSurface(primary,&caps,&target));
+    }
     desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_PIXELFORMAT,
         .dwWidth=320,.dwHeight=240,.ddsCaps={.dwCaps=DDSCAPS_ZBUFFER},
         .ddpfPixelFormat={.dwSize=sizeof(DDPIXELFORMAT),.dwFlags=DDPF_ZBUFFER,.dwZBufferBitDepth=16,.dwZBitMask=0xffff}};
@@ -200,7 +224,7 @@ void scene(void) {
 #if D3D_VERSION == 7
     CHECK(IDirectDrawSurface7_Unlock(texture,NULL));
     D3DVIEWPORT7 vp={0,0,320,240,0,1};CHECK(CALL(SetViewport,&vp));
-    d3d_native_swap_guard();
+    if(!d3d_windowed)d3d_native_swap_guard(); /* the selected-plane guard of the exclusive chain */
 #else
     CHECK(DX(Texture,UnlockRect)(texture,0));
 #endif
@@ -264,6 +288,17 @@ void scene(void) {
         d3d_scene_cost();
         d3d_native_check_legacy(frame);
         if(!frame && compressed_texture())d3d_native_check_compressed();
+        if(d3d_windowed) {
+            /* DX7 SDK ShowFrame (windowed): Blt the render target to the
+             * client rectangle in screen coordinates; the swapchain window's
+             * GPU region shows it (fx-glwindow). */
+            d3d_native_window_blt(1);
+            CHECK(IDirectDrawSurface7_Blt(primary,&client,target,NULL,DDBLT_WAIT,NULL));
+            d3d_native_window_blt(0);
+            assert(d3d_native_presents()>presented);
+            d3d_scene_cost();
+            continue;
+        }
         d3d_native_check_draw(!(flip_count&1));
         if(d3d_readback)application_readback(target);
         if(!d3d_draw_only) {
@@ -324,6 +359,15 @@ void scene(void) {
         CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));
     }
 #if D3D_VERSION == 7
+    if(d3d_windowed) {
+        /* Lease loss does not apply to a window; every frame was a Blt to it. */
+        CHECK(CALL(SetTexture,0,NULL));CHECK(CALL(SetTexture,1,NULL));
+        IDirect3DDevice7_Release(device);IDirectDrawSurface7_Release(texture);
+        IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);IDirectDrawSurface7_Release(primary);
+        IDirect3D7_Release(d3d);IDirectDraw7_Release(dd);
+        printf("PASS Wine 9 D3D7 windowed render target Blt through the GPU window region\n");
+        return;
+    }
     unsigned before_loss=d3d_native_presents();
     d3d_native_lease(0);d3d_native_focus(0);
     assert(IDirectDraw7_TestCooperativeLevel(dd)==DDERR_NOEXCLUSIVEMODE);

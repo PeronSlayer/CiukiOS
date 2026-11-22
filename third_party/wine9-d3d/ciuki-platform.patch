@@ -1384,7 +1384,7 @@
 
  uint32_t wined3d_format_pack(const struct wined3d_format *format, const struct wined3d_uvec4 *value)
  {
-@@ -6808,10 +6802,9 @@
+@@ -6808,10 +6802,30 @@
          return;
      if (sampler >= context->lowest_disabled_stage)
          return;
@@ -1395,6 +1395,27 @@
 +    /* tex_colorop defers dimension activation to dirty samplers. Do not
 +     * mutually defer when both are dirty on a newly created legacy context. */
 +    wined3d_context_gl_active_texture(context_gl, context_gl->gl_info, mapped_stage);
++    /* CiukiOS (fx-d3dsav round 3): a legacy environment samples the stage's
++     * texture only when its mode does (wined3d_ffp_legacy_texenv_mode, as
++     * set_tex_op applies it). When a blit has dirtied this sampler and the
++     * stage's colour operation in the same draw, this handler runs after
++     * tex_colorop disabled the unit; enabling GL_TEXTURE_2D here would apply
++     * the previous environment to an operation that ignores the texture. */
++    if (wined3d_ffp_legacy_texenv(context_gl->gl_info))
++    {
++        const struct wined3d_gl_info *gl_info = context_gl->gl_info;
++        GLenum mode;
++
++        if (FAILED(wined3d_ffp_legacy_texenv_mode(gl_info, state->texture_states[sampler],
++                wined3d_state_get_ffp_texture(state, sampler), sampler,
++                state->render_states[WINED3D_RS_COLORKEYENABLE],
++                state->blend_state && state->blend_state->desc.rt[0].enable, &mode)) || !mode)
++        {
++            gl_info->gl_ops.gl.p_glDisable(GL_TEXTURE_2D);
++            checkGLcall("disable legacy texture environment");
++            return;
++        }
++    }
      texture_activate_dimensions(wined3d_state_get_ffp_texture(state, sampler), context_gl->gl_info);
  }
 

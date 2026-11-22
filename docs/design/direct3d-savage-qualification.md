@@ -310,3 +310,141 @@ off); 2048 needs 21.3 MiB per texture and never fits. The Windows driver's
 host fixture used an 11 MiB card heap and no AGP heap (512); it now models
 the trial layout (heap of the 640x480x16 record, the 16 MiB AGP heap of every
 real client, none for the capability QUERY): D3D7/8/9 report 1024.
+
+## 6. Round 3: lead decisions of 2026-11-22 (23:50)
+
+### 6.1 The QEMU D3D7 failure of image 382f030d (item 0)
+
+The run (`acc-d3dsav` on image `382f030d`, integration `fa8e820fc` with round
+1 only) did not hang in a Direct3D call. Its serial log shows, in order:
+
+- `load check=ddraw.dll:direct3d-client module=d3dsav.exe` and
+  `ddraw.dll:wineddraw.dll-delayed`: round 1's automatic Direct3D-client
+  selection bound the program's `ddraw.dll` import to Wine's DirectDraw.
+  `[win32] start ... shims=` lists only SHIMS.INI / AppCompat shims
+  (`src/kernel/proc/win32/diagnostics.c`, the configured mask); the Direct3D
+  selection is a loader decision recorded by the `load check=` lines, so an
+  empty list there is expected. `assets/win32/SHIMS.INI` has no entry that
+  matches `d3dsav.exe` (only `shim-fixture.exe` and `hl.exe`).
+- `delay-load:DirectDrawCreateEx module=wineddraw.dll`, the software GL
+  provider's capability context (`[gl] path=mmx-sse1 phase=select
+  reason=target_unqualified`), then `direct3d:authored-fallback-gl-refused`:
+  QEMU has no nominated Mesa driver, WineD3D was refused and the authored
+  DirectDraw took the process, as designed.
+- `[d3dsav] path=fallback api=7 reason=no-direct3d hr=80004002` (round 1's
+  authored DirectDraw had no Direct3D object), then `[win32] crash ...
+  code=c0000005 module=d3dsav.exe+00003082` and the Windows 98 fault dialog
+  ("has performed an illegal operation"), which waits for the user: no RESULT
+  line within the 600 s step.
+
+The fault is in the program: its fallback branch released `dd7` without
+clearing it, and `close7` then called `IDirectDraw7::RestoreDisplayMode`
+(vtable slot 19) on the freed object. The round 1 source rebuilt today gives
+the same PE (SHA-256 `ed819653...6dbb`), whose instruction at RVA `0x3082` is
+`movl (%eax),%ecx` before `call *0x4c(%ecx)`, with `eax` the freed object.
+Round 2's no-HAL Direct3D object no longer takes that branch, but the defect
+is fixed in the program for every branch (`RELEASE` clears the pointer
+first; `RestoreDisplayMode` only after a successful `SetDisplayMode`).
+
+Every run of `d3dsav.exe` is now bounded and reports its end:
+
+- a top-level exception filter (`SetUnhandledExceptionFilter`; kernel32
+  runs it before the fault dialog, `sdk/win32/ntdll/exception.c`
+  `UnhandledExceptionFilter`) writes `RESULT fail stage=exception code=...
+  address=... last=<stage>` and ends the process;
+- a watchdog thread writes `RESULT fail stage=watchdog last=<stage> ms=...`
+  after 120 s + 500 ms per frame (180 s for the 120-frame acceptance runs,
+  below the 600 s outcome step) and ends the process;
+- both end it with `TerminateProcess(GetCurrentProcess())` (no DLL detach
+  while another thread may hold the loader or a DirectDraw lock), falling
+  back to `ExitProcess`; `last=` names the API stage entered last;
+- the acceptance steps after `start` fail at once on
+  `[win32] crash pid=<<d3d_pid>>` or a `RESULT fail` line instead of waiting
+  for their timeouts.
+
+Running `d3dsav.exe` through the real loader on the H1 adapter (the first
+H1 run since round 1) found a second, round 2 defect: the start-closure
+classification binds the deferred `ddraw.dll` IAT slots after `load_one`
+has already given each image its final protection, and `w32_pe_write`
+reopens pages only when the global services map images themselves (their
+`image` hook; the i386 adapter has none, the CiukiOS services do). The IAT
+of a lld-link or MSVC program lies in `.rdata`, so the H1 run faulted in
+`w32_put32` (`c0000005`, IAT slot `0x00407818`). `bind_deferred` now opens
+the slot's pages through the services that protected them (`open_slot`,
+read/write/execute as `writable()` does) and restores the final protection
+afterwards. The loader test gained an executable whose IAT is in a read-only
+section (`d3dro.exe`); it faulted (SIGSEGV) before the change.
+
+H1 evidence (`tests/host/win32/d3d9/test_d3dsav.py`, adapter without a
+render3d service, so the GL provider refuses WineD3D): `7 2`, `7 2 w`,
+`8 2` and `8 2 w` each end with `RESULT pass path=fallback`, D3D7 through
+`direct3d-process:iid`, `ddraw.dll:direct3d-process`,
+`direct3d:authored-fallback-gl-refused`, `direct3d:no-hal`,
+`direct3d:create-device-no-hal` and `createdevice=8007000e`, D3D8 through
+`direct3d8:no-hal-gl-refused` and `createdevice=8876086a`; the guard
+self-test arguments (`x`: a write to address 0, `h`: a 2 s watchdog) end
+with `RESULT fail stage=exception code=c0000005 ... last=selftest-fault`
+(exit 3) and `RESULT fail stage=watchdog last=selftest-hang ms=2001`
+(exit 4). The acceptance cases never pass these arguments.
+
+### 6.2 Windowed Direct3D 7 (item 1)
+
+`d3dsav.exe 7 [frames] w` and the Savage fixture (`--windowed --version 7`)
+follow the DirectX 7 SDK windowed framework (`d3dframe.cpp`
+`CreateWindowedBuffers` / `ShowFrame`): `SetCooperativeLevel(DDSCL_NORMAL)`,
+a primary surface with a clipper on the window, an offscreen
+`DDSCAPS_OFFSCREENPLAIN|DDSCAPS_3DDEVICE` render target of the client size
+(desktop format) with its Z buffer, `CreateDevice(IID_IDirect3DHALDevice)`,
+and per frame `Blt(client rectangle in screen coordinates, target, NULL,
+DDBLT_WAIT)`. `DDCAPS2_CANRENDERWINDOWED` is required first.
+
+On the Savage model the frames render without GL errors and reach the screen
+as window presents (fx-glwindow GPU region), with two findings:
+
+1. **Legacy texture-environment state after a blit (fixed).** The round 1
+   patch made `sampler_texdim` (`wined3d/utils.c`) activate the stage's
+   texture dimensions unconditionally. When a blit has dirtied a sampler and
+   the stage's colour operation in the same draw (WineD3D's ffp blitter
+   invalidates them), `tex_colorop` disables `GL_TEXTURE_2D` for a legacy
+   mode that ignores the texture (`set_tex_op`: `SELECTARG2(DIFFUSE)` gives
+   mode 0) and `sampler_texdim`, applied after it, enabled it again: frame 6
+   of the windowed scene drew stage 0 with the previous `GL_DECAL`
+   environment. In legacy mode `sampler_texdim` now follows the same
+   `wined3d_ffp_legacy_texenv_mode` decision. This affects every Direct3D
+   program on Savage, SiS 300 and Rage 128 that mixes blits (HUDs, 2D
+   overlays) with 3D, full screen as well.
+2. **Per-frame render-target readback (measured; decision below).** These
+   DRI1 families have no FBOs, so WineD3D runs in backbuffer offscreen mode:
+   the offscreen target is drawn in the window drawable's back buffer, and
+   when the Blt makes the window's front buffer the target,
+   `wined3d_context_gl_setup_target` saves the old target into its texture
+   (`texture2d_load_fb_texture` -> `glCopyTexSubImage2D`, which Mesa 7.11
+   implements as `_mesa_meta_CopyTexSubImage2D`: swrast `ReadPixels` of the
+   colour attachment; Mesa savage has no hardware CopyTexImage,
+   `savagestate.c`), then the ffp blitter draws that texture to the front
+   buffer. The fixture scopes and counts the reads: 1,843,200 attachment
+   bytes per Blt for a 320x240x32 target (the span model maps the colour,
+   back and depth planes for each swrast access, two accesses per Blt). The
+   Windows 98 Savage driver blits the offscreen target in video memory.
+   Full-screen Direct3D 7 (the bound flip chain) and windowed Direct3D 8/9
+   (`SwapBuffers` of the swapchain back buffer) have no such readback.
+
+### 6.3 Proposal for a readback-free windowed Direct3D 7 present (lead decision)
+
+The full-screen chain already binds DirectDraw allocations to the drawable's
+planes (`wined3d_swapchain_bind_drawable`, selected-plane present through
+`opengl32!gl_present_source`). A windowed counterpart would bind the device's
+render target, when it is the window's client size in the swapchain format,
+to the drawable's back buffer, and turn a `Blt(primary, client rectangle,
+target, NULL, DDBLT_WAIT)` without stretch, keys or effects into a
+selected-plane present of `GL_BACK` (opengl32 already sends it to the
+window's region: `cm_device_present_window(CIUKI_DRM_BACK)`, the DRI1 blit of
+the back buffer to the window). Other blits keep the upstream route. Open
+points before code: (a) a bound target lives in `GL_BACK`, where backbuffer
+offscreen mode also draws every other offscreen render target, so a program
+that switches render targets corrupts it (the full-screen chain has the same
+limit today); (b) once a context has selected a plane,
+`mesa_independent_planes` stops `glFlush` from presenting the front buffer,
+so the upstream route then needs the swapchain front buffer bound to
+`GL_FRONT` and presented the same way; (c) families without window presents
+fall to the RAM path either way.
