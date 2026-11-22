@@ -261,6 +261,35 @@ uint16_t vga_hardware_capture_owner(cvga_state *v, const struct vga_hardware_bus
 uint16_t vga_hardware_capture_shadow(cvga_state *v, const struct vga_hardware_bus *b, uint16_t pages,
                                     bool (*expired)(void *), void *ctx, bool palette)
 { return capture(v,b,pages,expired,ctx,palette,true,true); }
+/* fx-gamesquit round 4: a screen snapshot of a full-screen owner. */
+void vga_hardware_snapshot_registers(cvga_state *v, const struct vga_hardware_bus *b, bool shadow, bool dac8,
+                                     bool palette)
+{
+    read_registers(v,b,dac8,palette,shadow,true);
+}
+uint32_t vga_hardware_snapshot_bytes(cvga_state *v, const struct vga_hardware_bus *b,
+                                     const uint8_t used[4][CVGA_PLANE_SIZE/8])
+{
+    uint32_t bytes=0;
+    cpu_planes(v,b);
+    for (unsigned p=0;p<4;p++) {
+        bool selected=false;
+        for (unsigned i=0;i<CVGA_PLANE_SIZE/8;i++) {
+            uint8_t bits=used[p][i];
+            if (!bits) continue;
+            if (!selected) { indexed(b,0x3CE,4,p); selected=true; }
+            for (unsigned k=0;k<8;k++) if (bits&(1u<<k)) {
+                v->plane[p][i*8+k]=b->read(b->arg,i*8+k);
+                if (!(++bytes&255)) kpreempt_point();
+            }
+        }
+    }
+    /* What cpu_planes changed, and the indexes (capture's own epilogue).
+     * The latches now hold the bytes of the last address read; no standard
+     * readback of the guest's latches exists (see capture above). */
+    cpu_planes_end(v,b); indexes(v,b);
+    return bytes;
+}
 /* fx-modex: QEMU's std VGA keeps the planes compacted by display address:
  * while CRTC 14h bit 6 (doubleword addressing) is set it shifts a CPU plane
  * offset right by two (hw/display/vga.c v11.1.2, vga_mem_writeb/readb), so

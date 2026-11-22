@@ -393,7 +393,99 @@ New Game, Hazard Course, and so on, owner-drawn), shown after `media\valve.avi`.
   0 R63 G32 B16 shows 255,130,65 on the six-bit and the eight-bit CLUT; the DAC mask; a running
   update; `linear_stale` → `-EBUSY`; mode 13h → `-EOPNOTSUPP`; after the return → `-EOPNOTSUPP`).
 
+## Round 4 (lead decisions of 2026-11-22 02:41; written 03:06 CET)
+
+### 10. Link maps for the Wine "upper" DLLs (lead decision 1)
+
+- `scripts/win32/wine_upper.py`: every DLL and program of the recipe links with
+  `-Wl,-map:<cache>/pe/<stem>.map` (`MAP`, `map_flag`, `map_path`); a link that writes no map
+  fails the build. Typelibs (data only) get none.
+- Source checked: Wine 10.0 `tools/winegcc/winegcc.c` (the pinned archive, read in place): the
+  `-Wl,` parser consumes only its own options (`--image-base`, `--wine-builtin`, `-delayload`,
+  ...) and appends every other one to `linker_args` unchanged, the path `-Wl,-timestamp:0`
+  already takes. It splits at commas, so `map_flag` refuses a path with commas or blanks.
+- The map is a side file of lld-link (MSVC `/MAP` semantics: Microsoft Learn, "/MAP (Generate
+  Mapfile)"); the stripped PE is byte-identical with and without it (host test on a real link,
+  same flags as the recipe), so the record's PE hashes do not move. The recipe key now includes
+  `map`: the first `make upper` after the change rebuilds the set once (the adoption check also
+  requires `map` in `build.json`), which the lead runs with fx-sshchk's patch 0047 and then
+  re-records `config/wine-upper.json` (`record` copies `map` into `recipe` when present; the
+  generated table names it when recorded).
+- `LDFLAGS` is unchanged on purpose: `wsh.py`, `wine_help.py` and `wine9_d3d.py` key their caches
+  on it, so they are not rebuilt and stay export-only (decision listed in the report).
+- `scripts/win32/upper_dlls.py copy_link_map`: the staged copy of each qualified DLL and program
+  gets its map beside it, where `scripts/symbol_map.py` looks. `build_image.py` names every image
+  source explicitly, so no map enters the image.
+
+### 11. DOS full screens whose picture only the adapter holds (lead decision 2)
+
+Windows behaviour: the Windows 95 DDK describes the VDD reading back the four VGA planes and
+handing them to the grabber, which converts them to a device-independent bitmap ("About Virtual
+Display Device", https://techshelps.github.io/MSDN/WIN95DDK/HTML/S2812.HTM); the Windows 3.1
+VxD reference gives the grabber the adapter state of the VM at the moment of its grab
+(`VDD_Get_GrbState`, https://fragglet.github.io/dos-help-files/vdag31qh.hlp/VDD_Get_GrbState.html);
+PRINT SCREEN is one of the keys Windows reserves for itself over an MS-DOS program unless its PIF
+gives it away (Windows 98 Resource Kit ch. 25, Table 25.2, `psc`/`aps`). The VDD reads the state
+back while the VM that owns the display is not running (Microsoft Q75008, already cited by
+fx-t30-dosvga and fx-dosvesa).
+
+Implementation (`src/kernel/vm/dosvm_fullscreen.c`, "fx-gamesquit round 4"):
+- `snapshot_begin` takes `fullscreen_busy` as the service task (returns, mode sets, VBE services
+  and power wait for it as for any display transaction) and refuses a transition with `-EBUSY`.
+- `snapshot_park` sets the hold and waits at most `FS_SNAPSHOT_PARK_MS` (100 ms) for the owner's
+  checkpoint (`dosvm_fullscreen_checkpoint`: the guest stopped at an exit, its clocks corrected
+  for the pause). Nothing is revoked: no `fullscreen_revoked`, the aperture PTEs and the port
+  grant stay; `snapshot_end` clears the hold and wakes the VM, and the next switch to its task
+  grants the same profile. A guest that does not park in time is refused and resumes.
+- VGA modes (`dosvm_fullscreen_vga_snapshot`): a scratch copy of the model, then
+  `vga_hardware_snapshot_registers` (the owner read of `capture`: registers, DAC, indexes and
+  flip-flop from the adapter in the direct profile; the exact shadow cursors in the filtered
+  one), the internal palette only for 16-colour layouts in the direct profile (3C0h is the
+  owner's; it reads back only with the display disabled, for 16 reads), then
+  `cvga_scanout_bytes` (new, `virtual_vga.c`: every plane byte `cvga_render_row8` reads) limited
+  to the pages written since the model last matched the adapter (`collect_dirty` without
+  clearing, `dirty_planes`: the return capture's rule), read by `vga_hardware_snapshot_bytes`
+  through capture's CPU-plane window, which it restores. Mode 13h reads 16,000 offsets of each
+  plane at most, Mode X 320x240 19,200: the minimum for the picture. Text modes are refused
+  (their cells need the odd/even transfer, fx-fstext). Rows are rendered after the release.
+- 8-bit VBE owners holding the DAC ports (`dosvm_fullscreen_dac_snapshot`): the DAC read of
+  `linear_dac_capture` (16-entry slices, the write index restored) into the shot's table only:
+  no reclaim, the copy, model and grant stay.
+- `display_present.c`: `capture_info` answers 1 when the table must come from the adapter;
+  `dos_vga_capture` serves VGA modes (a size query parks too: a register-programmed raster is
+  known only to the adapter). One record per shot: `[dosvm] fullscreen_snapshot vm= generation=
+  kind=vga|dac ... park_ms= hold_ms= bytes= profile= result=`.
+
+Known limits, shared with the return's capture and Windows 98: a DAC triplet half written at
+the park restarts at its index; the latches afterwards hold the last byte read (no standard
+latch readback); on an IBM-compatible adapter the attribute flip-flop's data state cannot be read
+and is left in its index state (QEMU's std VGA reveals it and it is restored).
+
+Host tests: `dosvm_fullscreen_test.inc test_fullscreen_snapshot` (planar fixtures on the stateful
+card: Mode X with a page flip and DAC written on the adapter only, chain-4 13h on the QEMU-like
+bus with a half-written attribute pair, mode 12h with the internal palette written on the
+adapter only; image equal to the card's own scanout, bytes read exactly the visible bytes of
+written pages, registers/indexes kept, model untouched, grant kept, park timeout and transition
+refused), `test_fullscreen_vbe` (held DAC: adapter table, mask, write index, no reclaim, park
+timeout), `display_capture_system_test.c check_dos_held_dac`, `check_dos_vga`.
+
+### 12. `[win32] module` records for relocated DLLs (lead decision 3)
+
+- `sdk/win32/ldr/loader.c module_record`: a module mapped away from its preferred base (not a
+  data file) sends `module check=relocated:<preferred>:<base>:<size> module=<name>`, eight
+  lower-case hex digits each (PE/COFF: `ImageBase` is the preferred address, relocations apply
+  the difference; Microsoft Learn, "PE Format").
+- `src/kernel/proc/win32/diagnostics.c`: the payload is untrusted; the kernel accepts only the
+  exact grammar, a page-aligned base whose whole range the caller maps itself (`ua_range`), a
+  different preferred base and a non-zero size, at most 64 per process (then one
+  `[win32] module pid= suppressed`), and writes
+  `[win32] module pid=<pid> name=<dll> preferred=<hex> base=<hex> size=<hex>`.
+- `scripts/symbol_map.py`: `profile` applies a pid's records until its `[win32] exit`; an address
+  inside resolves against the map's module of that name and size at its preferred base
+  (`DLL!symbol @<base>`), or as `<dll>+<rva>` for a DLL the build did not produce;
+  `lookup --relocated NAME:PREF:BASE:SIZE`. Documented in `docs/build-and-run.md`.
+
 ## Verification
 
-See `build/codex/fx-gamesquit-report.md` (commands, exit codes). QEMU and the trial machine were
+See `build/codex/gamesquit-report.md` (all rounds) for commands and exit codes. QEMU and the trial machine were
 not used.

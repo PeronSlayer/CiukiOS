@@ -61,3 +61,14 @@ Round 1 committed on wt/gamesquit.
 3. 6-bit DACs: the screenshot reports what the DAC shows (6-bit values expanded the way the DAC outputs them), and
    8-bit DOS sessions' screenshots use their VGA DAC palette the same way; host tests for both.
 4. Suites green, report with the trial-machine and QEMU checks.
+
+## Lead decisions on round 3 (2026-11-22 02:41) — round 4
+
+1. Wine DLL maps: approved — change the Wine upper recipe so every Wine DLL links with a map; the full Wine rebuild
+   happens once in the lead's canonical build together with fx-sshchk's patch 0047 (re-recording wine-upper.json).
+2. DOS full screens: capture mode 13h and Mode X (planar) and VESA sessions that program the DAC directly, pausing the
+   session for the capture as briefly as needed (one frame), reading the VGA planes/DAC the way a VGA state save does;
+   host tests with a planar fixture.
+3. Relocated DLLs: add the rare `[win32] module` record (name, preferred and actual base, size) for loads away from the
+   preferred base, and make symbol_map.py use it.
+4. Suites green, report with the checks.

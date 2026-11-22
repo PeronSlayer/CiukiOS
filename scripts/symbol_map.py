@@ -30,8 +30,16 @@ addresses of a present-lease holder (Win32 games and native programs), and
 the native program the pid runs (`[launch-stage] name=<program> pid=<pid>`);
 a Win32 program's own code (not built by CiukiOS) stays an address.
 
+A module the Win32 loader placed away from its preferred base writes
+`[win32] module pid=<pid> name=<dll> preferred=<hex> base=<hex> size=<hex>`
+(fx-gamesquit round 4, sdk/win32/ldr/loader.c): that pid's addresses inside
+it resolve against the map's module of that name at its preferred base, or,
+for a module the build did not produce, as `<dll>+<rva>` (the offset from
+its actual base, the RVA a disassembler of the DLL uses).
+
   symbol_map.py profile --map build/f0/symbol-map.json.gz <netlog>...
   symbol_map.py lookup --map <map> [--program desktop] 0x703e1234 ...
+  symbol_map.py lookup --map <map> --relocated comcat.dll:7d000000:00a10000:00010000 00a11234
 """
 # SPDX-License-Identifier: GPL-2.0-only
 from __future__ import annotations
@@ -286,6 +294,14 @@ class Resolver:
                 self.shared.append(m)
         self.shared.sort(key=lambda m: m["base"])
 
+    def by_name(self, name: str):
+        """The PE module of the map with this file name (case-insensitive)."""
+        folded = Path(name.replace("\\", "/")).name.casefold()
+        for m in self.shared:
+            if m["kind"] == "pe" and Path(m["path"].replace("\\", "/")).name.casefold() == folded:
+                return m
+        return None
+
     def module_for(self, address: int, program: str | None = None):
         if NATIVE_LOW <= address < NATIVE_HIGH:
             m = self.native.get(Path(program).name.casefold()) if program else None
@@ -299,7 +315,17 @@ class Resolver:
     def inside(m, address):
         return any(start <= address < end for start, end in m["ranges"])
 
-    def resolve(self, address: int, program: str | None = None) -> str | None:
+    def resolve(self, address: int, program: str | None = None, relocated=()) -> str | None:
+        """`relocated`: the pid's Relocation rows (`[win32] module` records),
+        consulted first: a relocated DLL can occupy any address, also one a
+        module of the map prefers."""
+        for row in relocated:
+            if row.base <= address < row.base + row.size:
+                m = self.by_name(row.name)
+                if m is None or m["base"] != row.preferred or m["end"] - m["base"] != row.size:
+                    return f"{row.name}+{address - row.base:#x}"
+                text = self.resolve(address - row.base + row.preferred)
+                return f"{text} @{row.base:08x}" if text else f"{row.name}+{address - row.base:#x}"
         m = self.module_for(address, program)
         if m is None:
             return None
@@ -318,18 +344,45 @@ class Resolver:
         return f"{name}!{near}"
 
 
+class Relocation:
+    """One `[win32] module` record: a module loaded away from its preferred base."""
+    __slots__ = ("name", "preferred", "base", "size")
+
+    def __init__(self, name: str, preferred: int, base: int, size: int):
+        self.name, self.preferred, self.base, self.size = name, preferred, base, size
+
+    @classmethod
+    def parse(cls, text: str) -> "Relocation":
+        """NAME:PREFERRED:BASE:SIZE (hex), the `lookup --relocated` form."""
+        name, preferred, base, size = text.rsplit(":", 3)
+        return cls(name, int(preferred, 16), int(base, 16), int(size, 16))
+
+
 PROGRAM = re.compile(r"\[launch-stage\] name=(\S+) pid=(\d+)")
+MODULE = re.compile(r"\[win32\] module pid=(\d+) name=(\S+) preferred=([0-9a-fA-F]{8}) base=([0-9a-fA-F]{8}) "
+                    r"size=([0-9a-fA-F]{8})")
+EXIT = re.compile(r"\[win32\] exit pid=(\d+) ")
 PROFILE = re.compile(r"\[3d\] (prof|prof64) pid=(\d+).* top=(\S+)")
 FAULT = re.compile(r"\[fault\] .*\bpid=(\d+).*\beip=([0-9a-fA-F]{8})")
 
 
 def symbolize(lines, resolver: Resolver, out=sys.stdout, pid_filter=None):
     programs = {}
+    relocations = {}   # pid -> [Relocation], until the pid exits (pids are reused)
     for line in lines:
         line = line.rstrip("\n")
         m = PROGRAM.search(line)
         if m:
             programs[int(m.group(2))] = m.group(1)
+            continue
+        m = MODULE.search(line)
+        if m:
+            relocations.setdefault(int(m.group(1)), []).append(
+                Relocation(m.group(2), int(m.group(3), 16), int(m.group(4), 16), int(m.group(5), 16)))
+            continue
+        m = EXIT.search(line)
+        if m:
+            relocations.pop(int(m.group(1)), None)
             continue
         m = PROFILE.search(line)
         if m:
@@ -342,7 +395,7 @@ def symbolize(lines, resolver: Resolver, out=sys.stdout, pid_filter=None):
                     continue
                 address, count = item.split(":", 1)
                 value = int(address, 16)
-                where = resolver.resolve(value, programs.get(pid)) or "?"
+                where = resolver.resolve(value, programs.get(pid), relocations.get(pid, ())) or "?"
                 unit = "page" if m.group(1) == "prof" else "line"
                 print(f"    {address} {count:>5} {unit} {where}", file=out)
             continue
@@ -350,7 +403,8 @@ def symbolize(lines, resolver: Resolver, out=sys.stdout, pid_filter=None):
         if m and (pid_filter is None or int(m.group(1)) == pid_filter):
             pid, value = int(m.group(1)), int(m.group(2), 16)
             print(line, file=out)
-            print(f"    eip {m.group(2)} {resolver.resolve(value, programs.get(pid)) or '?'}", file=out)
+            print(f"    eip {m.group(2)} {resolver.resolve(value, programs.get(pid), relocations.get(pid, ())) or '?'}",
+                  file=out)
 
 
 def main(argv=None):
@@ -364,6 +418,8 @@ def main(argv=None):
     q = sub.add_parser("lookup", help="resolve addresses")
     q.add_argument("--map", type=Path, required=True)
     q.add_argument("--program", help="the native program for 0x400000-range addresses")
+    q.add_argument("--relocated", action="append", default=[], type=Relocation.parse, metavar="NAME:PREF:BASE:SIZE",
+                   help="a [win32] module record: NAME loaded at BASE instead of PREF (hex)")
     q.add_argument("addresses", nargs="+")
     args = parser.parse_args(argv)
     mapping = load_map(args.map)
@@ -373,7 +429,7 @@ def main(argv=None):
     if args.command == "lookup":
         for text in args.addresses:
             value = int(text, 16)
-            print(f"{value:08x} {resolver.resolve(value, args.program) or '?'}")
+            print(f"{value:08x} {resolver.resolve(value, args.program, args.relocated) or '?'}")
         return 0
     for log in args.logs:
         with log.open(errors="replace") as stream:

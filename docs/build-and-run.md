@@ -849,8 +849,16 @@ symbols as absolute addresses. Format and parser: `scripts/symbol_map.py`.
   not change. A map is used only when it describes the same link: preferred
   load address, timestamp (unless a `/brepro` "Repro mode" map) and every
   exported address of the PE present in it. Otherwise the PE's export table
-  is used and the record says `symbols_from: exports`. The cached Wine
-  "upper" DLLs are export-only until their cached build is rebuilt with maps.
+  is used and the record says `symbols_from: exports`.
+- The cached Wine "upper" DLLs and programs (`scripts/win32/wine_upper.py`,
+  fx-gamesquit round 4): every link of the recipe adds
+  `-Wl,-map:<cache>/pe/<stem>.map` (recipe field `map`; winegcc passes the
+  option to lld-link unchanged). The map is a side file, so the PE hashes of
+  `config/wine-upper.json` do not move, but the recipe key does: the first
+  `make upper` after the change rebuilds the set once. `upper_dlls.py` copies
+  each map beside its staged PE, where the symbol map finds it. Until that
+  rebuild, and for the other cached Wine lanes (`wsh.py`, `wine_help.py`,
+  `wine9_d3d.py`), the records stay `symbols_from: exports`.
 - Native programs and services (ELF32 ET_EXEC, all at 0x400000): their
   `.symtab`, which `--strip-debug` keeps.
 - The kernel: the complete `build/f0/VMM.ELF`.
@@ -878,9 +886,20 @@ An address in 0x400000–0x6fffffff belongs to the program the pid runs
 (`[launch-stage] name=<program> pid=<pid>`): it resolves against a native
 program of the build, and a Win32 program's own code stays an address. An
 export-only module prints the module offset first and the preceding export
-only as a hint (`USER32.DLL+0x40dc0 ~EnableWindow+0x2b0`). A DLL relocated
-away from its preferred base (no load-base record exists) does not resolve.
-Host tests: `tests/host/test_symbol_map.py`.
+only as a hint (`USER32.DLL+0x40dc0 ~EnableWindow+0x2b0`).
+
+A DLL the Win32 loader places away from its preferred base writes one
+`[win32] module pid=<pid> name=<dll> preferred=<hex> base=<hex> size=<hex>`
+record (fx-gamesquit round 4: `sdk/win32/ldr/loader.c` sends it, the kernel
+checks that the range is mapped by that process and writes at most 64 per
+process). `profile` applies it to that pid until its `[win32] exit`: the
+address resolves against the map's module of that name at its preferred base
+and prints `@<actual base>` (`TDLL.DLL!_helper+0x2 @00a10000`), or, for a DLL
+the build did not produce (a game's own DLL), `<dll>+<rva>`. By hand:
+`lookup --relocated <dll>:<preferred>:<base>:<size> <address>`. Built-ins
+always load at their manifest bases, so the record is rare.
+Host tests: `tests/host/test_symbol_map.py`, `tests/host/win32/test_loader.py`
+(the loader's record), `tests/host/win32/diagnostics` (the kernel's checks).
 
 
 ### Unattended hardware sweep

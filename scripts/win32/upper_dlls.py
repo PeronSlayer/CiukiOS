@@ -523,6 +523,19 @@ def census_placeholder(folder, entry):
     return generated.is_file() and sha(generated) == entry['sha256']
 
 
+def copy_link_map(source, target):
+    """fx-gamesquit round 4: the lld-link map of a cached upper PE
+    (wine_upper.MAP, pe/<stem>.map) beside its staged copy, where the image's
+    symbol map (scripts/symbol_map.py) looks for it. A side file: the image
+    takes only the paths build_image.py names, never the map."""
+    import shutil
+    source, target = Path(source), Path(target)
+    link_map = source.with_suffix('.map')
+    target.with_suffix('.map').unlink(missing_ok=True)
+    if link_map.is_file():
+        shutil.copyfile(link_map, target.with_suffix('.map'))
+
+
 def stage_reused(folder, store, pe_dir=None):
     """The qualified reused Wine PEs of config/wine-upper.json added to a
     builtin store for the image: verified copies, manifest and BUILTIN.BIN
@@ -555,6 +568,7 @@ def stage_reused(folder, store, pe_dir=None):
             raise ValueError('qualified reused Wine PE missing or changed: ' + name +
                              ' (run make upper: scripts/win32/wine_upper.py cached-build)')
         shutil.copyfile(source, out / name)
+        copy_link_map(source, out / name)
         raw = (out / name).read_bytes()
         row = {'name': name, 'path': name, 'base': entry['base'], 'size': entry['size_of_image'],
                'sha256': entry['sha256'], 'version': win98_versions.staged(name, pe_version(raw)),
@@ -602,6 +616,7 @@ def stage_programs(staged_dir, pe_dir=None):
                              ' (run make upper: scripts/win32/wine_upper.py cached-build)')
         target = Path(staged_dir) / name
         shutil.copyfile(source, target)
+        copy_link_map(source, target)
         staged[entry['install']] = target
     return staged, skipped
 

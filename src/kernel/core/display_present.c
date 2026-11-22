@@ -1207,18 +1207,35 @@ static int capture(struct proc_thread *t, struct ciuki_w32_display_args *a)
  * (dosvm_fullscreen_capture_info): the shot reads those, as the window
  * presenter shows the same session. 1 when no DOS session holds the
  * display; 0 with the source (and, when lut, the 8-bit table); or the
- * refusal: -EOPNOTSUPP for a VGA mode (the adapter's planes, owned by the
- * session) or a banked mode (no kernel mapping), -EBUSY during a transition
- * or while the session holds the DAC ports. Weak: lease harnesses link
+ * refusal: -EOPNOTSUPP for a VGA mode (the adapter's planes: dos_vga_capture
+ * below, round 4) or a banked mode (no kernel mapping), -EBUSY during a
+ * transition. Round 4: a session holding the DAC ports has its table read
+ * from the adapter (dosvm_fullscreen_dac_snapshot). Weak: lease harnesses link
  * neither display.c nor the DOS VM. */
 #pragma weak display_dos_fullscreen_active
 #pragma weak display_fullscreen_lfb
 extern int dosvm_fullscreen_capture_info(uint16_t *, uint32_t *) __attribute__((weak));
+/* fx-gamesquit round 4 (lead decision 2): the full screens whose picture
+ * only the adapter holds, read with the session parked for the read
+ * (dosvm_fullscreen.c): an 8-bit VBE owner holding the DAC ports
+ * (capture_info answers 1: dac_snapshot fills the table) and the VGA modes
+ * (13h, Mode X, the planar layouts: dos_vga_capture). */
+struct dosvm_vga_snapshot;
+extern int dosvm_fullscreen_dac_snapshot(uint32_t *) __attribute__((weak));
+extern size_t dosvm_vga_snapshot_bytes(void) __attribute__((weak));
+extern int dosvm_fullscreen_vga_snapshot(struct dosvm_vga_snapshot *, unsigned *, unsigned *) __attribute__((weak));
+extern int dosvm_vga_snapshot_row(struct dosvm_vga_snapshot *, unsigned, uint32_t *) __attribute__((weak));
 static int dos_capture_source(struct display_lfb *lfb, uint16_t *mode, uint32_t *lut)
 {
     if (!display_dos_fullscreen_active || !display_dos_fullscreen_active()) return 1;
     if (!dosvm_fullscreen_capture_info || !display_fullscreen_lfb) return -EOPNOTSUPP;
     int e=dosvm_fullscreen_capture_info(mode,lut);
+    if (e==1) {
+        e=dosvm_fullscreen_dac_snapshot ? dosvm_fullscreen_dac_snapshot(lut) : -EBUSY;
+        /* Reclaimed while parking: the table is the model's again. */
+        if (e==-EAGAIN) e=dosvm_fullscreen_capture_info(mode,lut);
+        if (e==1) e=-EBUSY;
+    }
     if (e) return e;
     const struct dos_video_mode *m=dos_video_mode(*mode);
     if (!m) return -EOPNOTSUPP;
@@ -1302,6 +1319,44 @@ static int dos_capture(struct process *p, uint32_t record, struct ciuki_display_
     t->cleanup=0; t->operation=0; capture_cleanup(&op);
     return e ? e : copy_to_user(record,q,sizeof(*q));
 }
+/* A VGA-mode full screen (dosvm_fullscreen_vga_snapshot): the geometry's
+ * pixels (320x200 for mode 13h, 320x240 for Mode X), colours as the DAC
+ * shows them. A size query (no address) parks the session too: only the
+ * adapter knows a register-programmed raster. */
+static int dos_vga_capture(struct process *p, uint32_t record, struct ciuki_display_capture *q)
+{
+    if (!dosvm_fullscreen_vga_snapshot || !dosvm_vga_snapshot_bytes || !dosvm_vga_snapshot_row) return -EOPNOTSUPP;
+    struct proc_thread *t=proc_thread_for(g_current);
+    if (!t || t->process!=p) return -EPERM;
+    unsigned row_pages=(2048u*4u+PAGE_SIZE-1)/PAGE_SIZE;
+    unsigned pages=(unsigned)((dosvm_vga_snapshot_bytes()+PAGE_SIZE-1)/PAGE_SIZE)+row_pages;
+    struct capture_operation op={.memory=p->memory};
+    t->cleanup=capture_cleanup; t->operation=&op;
+    int e=0;
+    op.base=pmm_alloc_contig(pages);
+    if (!op.base) e=-ENOMEM;
+    else op.pages=pages;
+    unsigned width=0, height=0;
+    struct dosvm_vga_snapshot *s=e ? 0 : (struct dosvm_vga_snapshot *)P2V(op.base);
+    uint32_t *row=e ? 0 : (uint32_t *)((uint8_t *)P2V(op.base)+(size_t)(pages-row_pages)*PAGE_SIZE);
+    if (!e) e=dosvm_fullscreen_vga_snapshot(s,&width,&height);
+    if (!e && (!width || !height || width>2048 || height>2048)) e=-EOPNOTSUPP;
+    if (!e) {
+        q->width=width; q->height=height; q->pitch=width*4; q->format=CIUKI_DISPLAY_CAPTURE_XRGB8888;
+        q->bytes=width*height*4;
+        if (q->address && q->capacity<q->bytes) e=-ENOSPC;
+    }
+    if (!e && q->address) {
+        e=ua_pin(op.memory,&op.pin,q->address,q->bytes,true); op.pinned=!e;
+        for (unsigned y=0;!e && y<height;y++) {
+            e=dosvm_vga_snapshot_row(s,y,row);
+            if (!e) e=ua_write(op.memory,q->address+y*width*4,row,width*4);
+            if (!(y&15)) kpreempt_point();
+        }
+    }
+    t->cleanup=0; t->operation=0; capture_cleanup(&op);
+    return e ? e : copy_to_user(record,q,sizeof(*q));
+}
 int display_capture_system(struct process *p, uint32_t record)
 {
     struct ciuki_display_capture q;
@@ -1312,6 +1367,10 @@ int display_capture_system(struct process *p, uint32_t record)
     {   /* fx-gamesquit round 3: a full-screen DOS session (dos_capture_source). */
         struct display_lfb dos; uint16_t dos_mode=0;
         int source=dos_capture_source(&dos,&dos_mode,0);
+        if (source==-EOPNOTSUPP) {   /* fx-gamesquit round 4: not a linear full screen; a VGA mode? */
+            int vga=dos_vga_capture(p,record,&q);
+            return vga==-EOPNOTSUPP ? source : vga;
+        }
         if (source<0) return source;
         if (!source) return dos_capture(p,record,&q,&dos,dos_mode);
     }

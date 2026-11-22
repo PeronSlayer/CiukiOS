@@ -7,7 +7,7 @@ the linker map's symbols (static functions included) only when it belongs to
 the same link, falls back to the export table otherwise, reads ELF .symtab,
 excludes files the build did not produce, is deterministic, resolves the
 trial's profile records ([3d] prof/prof64 with the pid's program, [fault]
-eip=), build_image.write_symbol_map keys it by the SFC.LST identity, and
+eip=, relocated DLLs from `[win32] module` records), build_image.write_symbol_map keys it by the SFC.LST identity, and
 ciuki_deploy copies only the map of the deployed identity. No network.
 """
 from pathlib import Path
@@ -155,6 +155,39 @@ class SymbolMapTests(unittest.TestCase):
         out = io.StringIO()
         symbol_map.symbolize(log, self.resolver, out, pid_filter=99)
         self.assertNotIn('demo!visible', out.getvalue())
+
+    def test_relocated_modules(self):
+        """fx-gamesquit round 4: `[win32] module` records (a DLL loaded away
+        from its preferred base) move that pid's addresses back onto the map's
+        module, or name the module and RVA when the build did not produce it."""
+        tdll = self.modules()['TDLL.DLL']
+        size = tdll['end'] - tdll['base']
+        helper = self.address('TDLL.DLL', '_helper')
+        moved = 0x00a10000 + helper - 0x71230000
+        log = [f'[win32] module pid=40 name=tdll.dll preferred=71230000 base=00a10000 size={size:08x}\n',
+               '[win32] module pid=40 name=client.dll preferred=10000000 base=01230000 size=00010000\n',
+               f'[3d] prof64 pid=40 replaced=0 top={moved + 2:08x}:9,01230234:5,{helper:08x}:4\n',
+               f'[fault] win32 pid=40 tid=2 vector=14 eip={moved:08x}\n',
+               f'[3d] prof64 pid=41 replaced=0 top={moved:08x}:1\n',              # another pid: not relocated
+               '[win32] exit pid=40 code=00000000 reason=normal peak_commit=0 peak_handles=0 threads=1\n',
+               f'[3d] prof64 pid=40 replaced=0 top={moved:08x}:2\n']               # pid reused after exit
+        out = io.StringIO()
+        symbol_map.symbolize(log, self.resolver, out)
+        text = out.getvalue()
+        self.assertIn(f'{moved + 2:08x}     9 line TDLL.DLL!_helper+0x2 @00a10000', text)
+        self.assertIn('01230234     5 line client.dll+0x234', text)
+        self.assertIn(f'{helper:08x}     4 line TDLL.DLL!_helper', text)     # its preferred range is free again
+        self.assertIn(f'eip {moved:08x} TDLL.DLL!_helper @00a10000', text)
+        self.assertIn(f'{moved:08x}     1 line ?', text)
+        self.assertIn(f'{moved:08x}     2 line ?', text)
+        # A record whose size is not the map's module (another build): name and RVA only.
+        other = symbol_map.Relocation('tdll.dll', 0x71230000, 0x00a10000, size + 0x1000)
+        self.assertEqual(self.resolver.resolve(moved, None, [other]), f'tdll.dll+{helper - 0x71230000:#x}')
+        symbol_map.write_map(OUT / 'reloc.json.gz', self.mapping)
+        r = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/symbol_map.py'), 'lookup', '--map', str(OUT / 'reloc.json.gz'),
+                            '--relocated', f'TDLL.DLL:71230000:00a10000:{size:08x}', f'{moved:x}'], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), f'{moved:08x} TDLL.DLL!_helper @00a10000')
 
     def test_written_map(self):
         a = symbol_map.write_map(OUT / 'one.json.gz', self.mapping).read_bytes()

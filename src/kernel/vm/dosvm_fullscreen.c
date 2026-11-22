@@ -867,12 +867,14 @@ int dosvm_fullscreen_capture_info(uint16_t *mode, uint32_t lut[256])
     if (!m) e=-EOPNOTSUPP;
     else if (fullscreen_return || fullscreen_revoked || fullscreen_power || fullscreen_busy || v->fullscreen_hold ||
              v->fullscreen_suspended) e=-EBUSY;
-    else if (m->bpp==8 && linear_stale) e=-EBUSY;
     else if (m->bpp==8 && ((fullscreen_dac_bits!=6 && fullscreen_dac_bits!=8) ||
              (fullscreen_guest_dac_bits!=6 && fullscreen_guest_dac_bits!=8))) e=-EOPNOTSUPP;
     if (!e) {
         *mode=v->vbe_mode;
-        if (m->bpp==8 && lut) {
+        /* fx-gamesquit round 4: the owner holds the DAC ports, so only the
+         * adapter knows its colours: 1 asks for dosvm_fullscreen_dac_snapshot. */
+        if (m->bpp==8 && lut && linear_stale) e=1;
+        else if (m->bpp==8 && lut) {
             unsigned hw=fullscreen_dac_bits, guest=fullscreen_guest_dac_bits;
             for (unsigned i=0;i<256;i++) {
                 const uint8_t *c=fullscreen_dac[i&fullscreen_mask];
@@ -890,6 +892,194 @@ int dosvm_fullscreen_capture_info(uint16_t *mode, uint32_t lut[256])
         }
     }
     irq_restore(flags);
+    return e;
+}
+/* fx-gamesquit round 4 (lead decision 2): screen snapshots of full screens
+ * whose picture only the adapter holds: VGA modes (13h, Mode X and the
+ * other planar layouts, the direct and the filtered profile) and packed
+ * VBE modes whose owner holds the DAC ports (linear_stale). The owner is
+ * parked for the snapshot as a VGA state save parks it (Windows 98's VDD
+ * reads the state back while the VM is not running, Microsoft Q75008),
+ * without revoking anything: it resumes on the same adapter, ports and
+ * aperture. Only what the picture needs is read while it waits: the
+ * registers, the DAC, and the plane bytes scanout reads in pages the guest
+ * wrote since the model last matched the adapter (fullscreen_dirty, as the
+ * return's capture); the other bytes come from the model. The hold is
+ * bounded: FS_SNAPSHOT_PARK_MS for the park (a guest that does not reach a
+ * checkpoint keeps running and the shot is refused with -EBUSY), then the
+ * reads. Known limits, shared with the return's capture and Windows 98: a
+ * DAC triplet half written at the park restarts at its index, and the VGA
+ * latches afterwards hold the last byte read (no latch readback exists). */
+#define FS_SNAPSHOT_PARK_MS 100u
+#define FS_SNAPSHOT_MAX_WIDTH 2048u
+struct dosvm_vga_snapshot {
+    cvga_state vga;
+    uint8_t used[4][CVGA_PLANE_SIZE/8];
+    uint32_t lut[256];
+    uint8_t line[FS_SNAPSHOT_MAX_WIDTH];
+    unsigned width, height;
+};
+size_t dosvm_vga_snapshot_bytes(void) { return sizeof(struct dosvm_vga_snapshot); }
+static uint64_t snapshot_park_ms, snapshot_hold_ms;
+static uint32_t snapshot_read_bytes;
+/* Hold and wait for the owner's checkpoint; the caller holds fullscreen_busy
+ * as fullscreen_service_task. */
+static int snapshot_park(struct dosvm *v)
+{
+    v->fullscreen_hold=true;
+    dosvm_idle_wake(v);
+    uint64_t began=g_ticks;
+    int e=0;
+    /* Already parked (a snapshot just released it and it has not run yet):
+     * it stays stopped under the new hold. */
+    while (!v->fullscreen_parked) {
+        if (!v->started || !v->task || !task_alive(v->task) || v->info.state>=DOSVM_STOPPING ||
+            fullscreen_return || fullscreen_revoked || fullscreen_power || g_ticks-began>=FS_SNAPSHOT_PARK_MS) {
+            e=-EBUSY; break;
+        }
+        task_sleep_ms(1);
+    }
+    snapshot_park_ms=g_ticks-began;
+    return e;
+}
+static int snapshot_begin(struct dosvm **owner, bool vga)
+{
+    uint32_t flags=irq_save();
+    struct dosvm *v=fullscreen_owner;
+    int e=0;
+    if (!v || !v->fullscreen || fullscreen_linear==vga) e=-EOPNOTSUPP;
+    else if (fullscreen_busy || fullscreen_return || fullscreen_revoked || fullscreen_power || fullscreen_mode_vm ||
+             transfer_vm || v->fullscreen_hold || v->fullscreen_suspended ||
+             v->fullscreen_model || fullscreen_model_changed || v->vbe_direct.copying ||
+             v->info.state>=DOSVM_STOPPING || (vga && !fullscreen_mapping)) e=-EBUSY;
+    else { fullscreen_busy=true; fullscreen_service_task=g_current; *owner=v; }
+    irq_restore(flags);
+    snapshot_park_ms=snapshot_hold_ms=0; snapshot_read_bytes=0;
+    return e;
+}
+static void snapshot_end(struct dosvm *v, uint64_t held_since)
+{
+    snapshot_hold_ms=g_ticks-held_since;
+    uint32_t flags=irq_save();
+    v->fullscreen_hold=false;
+    fullscreen_busy=false; fullscreen_service_task=0;
+    irq_restore(flags);
+    dosvm_idle_wake(v); /* dosvm_fullscreen_checkpoint resumes the guest */
+}
+static uint32_t snapshot_colour(unsigned c, unsigned bits)
+{
+    return bits==8 ? (c&255u) : (((c&63u)<<2)|((c&63u)>>4));
+}
+/* A VGA-mode full screen: s receives the adapter's picture (width, height:
+ * the geometry's rows, repeated scanlines removed). 0, -EOPNOTSUPP (no VGA
+ * full screen, or a text mode: their cells need the odd/even layout the
+ * full transfers handle, fx-fstext), -EBUSY (a transition, or the owner did
+ * not park in time). */
+int dosvm_fullscreen_vga_snapshot(struct dosvm_vga_snapshot *s, unsigned *width, unsigned *height)
+{
+    struct dosvm *v=0;
+    int e=snapshot_begin(&v,true);
+    if (e) return e;
+    struct fs_boost boost=boost_begin();
+    e=snapshot_park(v);
+    uint64_t held=g_ticks;
+    cvga_geometry g={0};
+    if (!e && (fullscreen_return || fullscreen_revoked || fullscreen_power)) e=-EBUSY;
+    if (!e) {
+        /* The model: the filtered owner's exact registers and cursors, and
+         * the planes as of the last full synchronisation. */
+        memcpy(&s->vga,&v->vga,sizeof(s->vga));
+        bool shadow=!fullscreen_direct;
+        vga_hardware_snapshot_registers(&s->vga,&hardware,shadow,v->vga.dac_bits==8,false);
+        if (!cvga_get_geometry(&s->vga,&g) || g.text || !g.width || !g.height ||
+            g.width>FS_SNAPSHOT_MAX_WIDTH || g.height>2048u) e=-EOPNOTSUPP;
+        /* 16-colour layouts look their pixels up in the internal palette,
+         * which the direct owner writes itself (3C0h is its own): it reads
+         * back only with the display disabled, for the 16 reads. */
+        else if (!shadow && ((s->vga.gc[5]>>5)&3)<2)
+            vga_hardware_snapshot_registers(&s->vga,&hardware,false,v->vga.dac_bits==8,true);
+    }
+    if (!e) {
+        memset(s->used,0,sizeof(s->used));
+        if (!cvga_scanout_bytes(&s->vga,s->used)) e=-EOPNOTSUPP;
+    }
+    if (!e) {
+        uint16_t stale=dirty_planes(collect_dirty(v,false));
+        for (unsigned p=0;p<4;p++)
+            for (unsigned page=0;page<CVGA_PLANE_SIZE/4096u;page++)
+                if (!(stale&(1u<<page))) memset(&s->used[p][page*512u],0,512u);
+        snapshot_read_bytes=vga_hardware_snapshot_bytes(&s->vga,&hardware,s->used);
+    }
+    struct dosvm_key key=v->info.key;
+    snapshot_end(v,held);
+    boost_end(&boost);
+    if (!e) {
+        unsigned bits=s->vga.dac_bits==8 ? 8 : 6;
+        for (unsigned i=0;i<256;i++)
+            s->lut[i]=snapshot_colour(s->vga.dac[i][0],bits)<<16|snapshot_colour(s->vga.dac[i][1],bits)<<8|
+                      snapshot_colour(s->vga.dac[i][2],bits);
+        if (g.blank) for (unsigned i=0;i<256;i++) s->lut[i]=0; /* black, not DAC[0] (cvga_geometry) */
+        s->width=g.width; s->height=g.height; *width=g.width; *height=g.height;
+    }
+    klog("[dosvm] fullscreen_snapshot vm=%u generation=%u kind=vga width=%u height=%u park_ms=%llu hold_ms=%llu bytes=%u profile=%s result=%d",
+        key.id,key.generation,g.width,g.height,snapshot_park_ms,snapshot_hold_ms,snapshot_read_bytes,
+        fullscreen_direct ? "hardware" : "shadow",e);
+    return e;
+}
+/* Row y of a snapshot as XRGB8888 (s->width pixels). */
+int dosvm_vga_snapshot_row(struct dosvm_vga_snapshot *s, unsigned y, uint32_t *xrgb)
+{
+    if (y>=s->height || cvga_render_row8(&s->vga,y,s->line,sizeof(s->line),0)!=s->width) return -EIO;
+    for (unsigned x=0;x<s->width;x++) xrgb[x]=s->lut[s->line[x]];
+    return 0;
+}
+/* A packed 8-bit VBE full screen whose owner holds the DAC ports: the
+ * colour of every index as the adapter's DAC shows it, read with the owner
+ * parked, the ports left granted. The read is linear_dac_capture's
+ * (16-entry slices re-selecting the read address; the write index restored)
+ * into this table only: the model and fullscreen_dac stay as they were, so
+ * nothing is reclaimed. 0, -EOPNOTSUPP (no such full screen), -EBUSY. */
+int dosvm_fullscreen_dac_snapshot(uint32_t lut[256])
+{
+    struct dosvm *v=0;
+    int e=snapshot_begin(&v,false);
+    if (e) return e;
+    const struct dos_video_mode *m=dos_video_mode(v->vbe_mode);
+    struct fs_boost boost=boost_begin();
+    if (!m || m->bpp!=8 || (fullscreen_dac_bits!=6 && fullscreen_dac_bits!=8)) e=-EOPNOTSUPP;
+    else e=snapshot_park(v);
+    uint64_t held=g_ticks;
+    if (!e && (fullscreen_return || fullscreen_revoked || fullscreen_power)) e=-EBUSY;
+    uint8_t dac[256][3], mask=0xFF;
+    bool stale=false;
+    if (!e) {
+        uint32_t flags=irq_save();
+        uint8_t index=0;
+        stale=linear_stale;
+        if (stale) { index=inb(0x3C8); mask=inb(0x3C6); }
+        irq_restore(flags);
+        if (stale) {
+            for (unsigned i=0;i<256;i+=16) {
+                flags=irq_save();
+                outb(0x3C7,(uint8_t)i);
+                for (unsigned j=i;j<i+16;j++) for (unsigned k=0;k<3;k++) dac[j][k]=inb(0x3C9);
+                irq_restore(flags);
+            }
+            flags=irq_save(); outb(0x3C8,index); irq_restore(flags);
+        }
+    }
+    struct dosvm_key key=v->info.key;
+    snapshot_end(v,held);
+    boost_end(&boost);
+    if (!e && !stale) e=-EAGAIN; /* reclaimed meanwhile: capture_info has the table again */
+    if (!e)
+        for (unsigned i=0;i<256;i++) {
+            const uint8_t *c=dac[i&mask];
+            lut[i]=snapshot_colour(c[0],fullscreen_dac_bits)<<16|snapshot_colour(c[1],fullscreen_dac_bits)<<8|
+                   snapshot_colour(c[2],fullscreen_dac_bits);
+        }
+    klog("[dosvm] fullscreen_snapshot vm=%u generation=%u kind=dac mode=%03x park_ms=%llu hold_ms=%llu result=%d",
+        key.id,key.generation,(unsigned)v->vbe_mode,snapshot_park_ms,snapshot_hold_ms,e);
     return e;
 }
 /* fx-dosvesa: the model's DAC cursor onto the adapter before the owner takes
