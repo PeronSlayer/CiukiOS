@@ -28,6 +28,10 @@ int storage_activate_removable(struct storage *s,struct blkdev *b) { (void)s;(vo
 int storage_removable_media_changed(struct storage *s,struct blkdev *b,
                                     bool (*cancel)(void *),void (*pause)(void *),void *ctx)
 { (void)s;(void)b;(void)cancel;(void)pause;(void)ctx;assert(0);return -FS_EIO; }
+/* fx-usbstick round 3: the volume verify after a UNIT ATTENTION, likewise. */
+int storage_removable_verify(struct storage *s,struct blkdev *b,struct blkdev *probe,
+                             bool (*cancel)(void *),void (*pause)(void *),void *ctx)
+{ (void)s;(void)b;(void)probe;(void)cancel;(void)pause;(void)ctx;assert(0);return -FS_EIO; }
 void *fs_page_alloc(void) { return NULL; } /* no fs_port.c here */
 struct blkdev *storage_removable_empty_locked(struct storage *s,unsigned drive) { (void)s;(void)drive; abort(); }
 struct ciuki_boot_info g_boot;

@@ -353,6 +353,16 @@ run_format_tests() {
         truncate -s "$size" "$out/fat$type.img"
         mkfs.fat -F "$type" -s 1 "$out/fat$type.img"
     done
+    # fx-usbstick round 3: FORMAT on 4 KiB logical blocks (test_format.c
+    # sector4k): a blank 512 MiB disk, a mkfs.fat -S 4096 FAT16 superfloppy
+    # and the same FAT16 in an MBR partition (type 0Eh) at 4 KiB block 256.
+    truncate -s 512M "$out/blank4k.img"
+    truncate -s 64M "$out/fat16_4k.img"; mkfs.fat -F 16 -S 4096 -s 1 "$out/fat16_4k.img"
+    truncate -s $((256 * 4096 + 64 * 1048576)) "$out/mbr4k.img"
+    dd if="$out/fat16_4k.img" of="$out/mbr4k.img" bs=4096 seek=256 conv=notrunc,sparse status=none
+    python3 -c 'import struct,sys
+f=open(sys.argv[1],"r+b"); f.seek(446); f.write(bytes([0,0,0,0,0x0e,0,0,0])+struct.pack("<II",256,16384))
+f.seek(510); f.write(b"\x55\xaa"); f.close()' "$out/mbr4k.img"
     clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
         -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
         -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -361,9 +371,17 @@ run_format_tests() {
         src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/ntfs_ro.c \
         src/kernel/fs/ntfs_fs.c src/kernel/fs/mount.c src/kernel/fs/disklease.c src/kernel/drivers/blkpart.c \
         src/kernel/lib/fmt.c tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_format.c -o "$out/test_format"
-    "$out/test_format" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img"
+    "$out/test_format" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img" \
+        "$out/blank4k.img" "$out/fat16_4k.img" "$out/mbr4k.img"
     for type in 12 16 32; do fsck.fat -n "$out/fat$type.img"; done
-    rm "$out/test_format" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img"
+    dd if="$out/mbr4k.img" of="$out/part4k.img" bs=4096 skip=256 count=16384 status=none
+    fsck.fat -n "$out/blank4k.img"; fsck.fat -n "$out/fat16_4k.img"; fsck.fat -n "$out/part4k.img"
+    [[ $(mtype -i "$out/blank4k.img" ::FAT32.TXT) == 'formatted by CiukiOS on 4 KiB blocks' ]]
+    [[ $(mtype -i "$out/fat16_4k.img" ::FAT16.TXT) == 'FAT16 on 4 KiB blocks' ]]
+    [[ $(mtype -i "$out/part4k.img" ::PART.TXT) == 'partition on 4 KiB blocks' ]]
+    mdir -i "$out/blank4k.img" :: | grep 'STICK4K' >/dev/null
+    rm "$out/test_format" "$out/fat12.img" "$out/fat16.img" "$out/fat32.img" \
+        "$out/blank4k.img" "$out/fat16_4k.img" "$out/mbr4k.img" "$out/part4k.img"
 }
 run_maintenance_mount_tests() {
     ((missing == 0)) || exit 1

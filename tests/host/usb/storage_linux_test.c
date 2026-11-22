@@ -494,14 +494,17 @@ static void card_reader(void)
     assert(!usb_storage_media_poll(block(),5000) && stub_media_changed_calls==3 && block()->capacity && usb_letter()==4);
     read_short();
     /* Swapped while attached: UNIT ATTENTION on the next command, another
-     * medium (the FAT12 image): the READ fails, nothing reaches the medium
-     * until the check, then the new medium is mounted. */
+     * medium (the FAT12 image): the READ waits for the verify (round 3),
+     * which finds another capacity, and fails; nothing else reaches the
+     * medium until the check, then the new medium is mounted. */
     int fd=open(fat12,O_RDONLY);assert(fd>=0);struct stat sb;assert(!fstat(fd,&sb));
     uint8_t *other=mmap(NULL,(size_t)sb.st_size,PROT_READ|PROT_WRITE,MAP_PRIVATE,fd,0);assert(other!=MAP_FAILED);close(fd);
     assert(!munmap(m.image,m.bytes));m.image=other;m.bytes=(size_t)sb.st_size;m.ua=true;
-    generation=block()->media_generation;uint8_t b[512];unsigned commands=m.commands;hook_arm();
-    assert(block()->read(block(),0,1,b)==-FS_EIO && s->media_changed && !block()->quarantined);
-    assert(block()->read(block(),0,1,b)==-FS_EIO && m.commands==commands+2); /* TUR and its REQUEST SENSE only */
+    generation=block()->media_generation;uint8_t b[512];hook_arm();unsigned writes=m.writes;
+    assert(block()->read(block(),0,1,b)==-FS_EIO && s->media_changed && !s->media_attention && !block()->quarantined);
+    assert(strstr(records,"media_verified addr=1 result=-18 state=changed reason=capacity") && m.writes==writes);
+    unsigned commands=m.commands;
+    assert(block()->read(block(),0,1,b)==-FS_EIO && m.commands==commands); /* refused without a command */
     assert(strstr(records,"media_change addr=1 cmd=00 sense=06/28/00 source=command"));
     usb_storage_service(&m.h);
     /* Two calls in order: the FAT16 volume retired (capacity 0) while
@@ -549,8 +552,9 @@ static void card_reader(void)
     assert(!device()->storage.removable && block()->read(block(),0,1,b)<0 && block()->quarantined && !strcmp(device()->reason,"media_changed"));
     usb_storage_service(&m.h);assert(!storage_get()->vfs.volumes[4] && !stub_media_changed_calls);cleanup();
     /* The old volumes cannot be retired (the storage layer refuses): I/O
-     * stays refused and the next turn retries the whole sequence. */
-    setup(path,false);mount_device();m.ua=true;stub_media_changed_force=-FS_EBUSY;
+     * stays refused and the next turn retries the whole sequence. (Round
+     * 3: another medium, the volume serial changed, so the verify fails.) */
+    setup(path,false);mount_device();m.image[39]^=0x5a;m.ua=true;stub_media_changed_force=-FS_EBUSY;
     assert(block()->read(block(),0,1,b)==-FS_EIO);usb_storage_service(&m.h);
     assert(stub_media_changed_calls==1 && !stub_media_changed_log[0] && device()->storage.media_changed && device()->storage.medium_present);
     commands=m.commands;assert(block()->read(block(),0,1,b)<0 && m.commands==commands);
@@ -564,13 +568,120 @@ static void card_reader(void)
     puts("PASS fx-usbstick round 2 card reader (I2): empty reader bound with an empty letter, 2 s poll, card inserted/removed/swapped/gone under a READ: new generation, old volumes retired (capacity 0) with I/O refused before revalidation and the mount call, retire refusal retried, usb_storage_media_poll inline, through a worker and its bound, unplug and Safely Remove of an empty reader, fixed media unchanged");
 }
 
+/* fx-usbstick round 3: the same medium after a UNIT ATTENTION, as Windows
+ * decides it: classpnp ClassInterpretSenseInfo answers STATUS_VERIFY_REQUIRED
+ * for a mounted removable medium, FastFAT FatPerformVerify/FatVerifyVolume
+ * compares the boot sector's serial and BPB and the root directory's label
+ * and re-posts the request. Here media_verify (usb_storage.c) and
+ * storage_removable_verify (the real mount.c): the same volume stays
+ * mounted with its media generation, mount generation and open handles,
+ * and the refused request is issued again; another medium is retired and
+ * mounted anew. */
+static int root_label_slot(unsigned *at)
+{
+    /* FAT16 fixture: the first root entry that is the volume label, else
+     * the first free one. */
+    unsigned root=(fs_rd16(m.image+14)+m.image[16]*fs_rd16(m.image+22))*512u;
+    for(unsigned i=0;i<fs_rd16(m.image+17);i++) {
+        uint8_t *e=m.image+root+i*32;
+        if((e[11]&~0x20)==0x08 && e[0]!=0xe5) {*at=root+i*32;return 1;}
+        if(!e[0]) {*at=root+i*32;return 0;}
+    }
+    assert(0);return -1;
+}
+static void same_medium(void)
+{
+    const char *path=getenv("FAT16");uint8_t b[512];
+    /* 1. 06/28 on a READ, no worker: verified inline, the READ issued again;
+     * an open handle carries on. */
+    setup(path,false);mount_device();
+    struct usb_storage *s=&device()->storage;struct storage *st=storage_get();
+    int letter=usb_letter();assert(letter>=4);
+    uint32_t generation=block()->media_generation,mounted=st->vfs.generation[letter];
+    assert(st->volumes[letter].identity.kind==STORAGE_IDENTITY_FAT && st->volumes[letter].identity.boot_len==29);
+    assert(st->volumes[letter].identity.label_state==STORAGE_LABEL_ABSENT); /* mkfs.fat without -n: no label entry */
+    struct vfs_table table;assert(!vfs_table_init(&st->vfs,&table,(unsigned)letter));
+    int fd=vfs_open(&table,on_letter("SHORT.BIN"),VFS_READ,VFS_DENY_NONE,0);assert(fd>=0);
+    m.ua=true;m.op_count=0;
+    assert(!block()->read(block(),0,1,b) && !memcmp(b,m.image,512));
+    /* TUR (UNIT ATTENTION) and REQUEST SENSE; sd_revalidate_disk (TUR,
+     * READ CAPACITY, block zero, MODE SENSE, SYNCHRONIZE CACHE); the
+     * verify's READs (block 0 for the table and the boot sector, the root
+     * directory); the request's TUR and READ again. */
+    static const uint8_t verify_ops[]={0x00,0x03,0x00,0x25,0x28,0x1a,0x35,0x28};
+    assert(!memcmp(m.ops,verify_ops,sizeof(verify_ops)) && m.ops[m.op_count-2]==0x00 && m.ops[m.op_count-1]==0x28);
+    assert(!s->media_changed && s->media_verifies==1 && block()->media_generation==generation && st->vfs.generation[letter]==mounted);
+    assert(!stub_media_changed_calls && strstr(records,"[usb-storage] verify volumes=1") && strstr(records,"reason=same"));
+    uint8_t data[64];size_t got;assert(!vfs_read(&table,fd,data,sizeof(data),&got) && got==sizeof(data));
+    /* 2. 06/29 (power on or bus reset) under a WRITE through the VFS:
+     * the WRITE is issued after the verify, the data reads back. */
+    uint8_t payload[1500];for(unsigned i=0;i<sizeof(payload);i++) payload[i]=(uint8_t)(i*13u+1u);
+    m.ua=true;m.ua_asc=0x29;unsigned writes=m.writes;size_t done;
+    int w=vfs_open(&table,on_letter("UA.BIN"),VFS_READ|VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_NONE,0);assert(w>=0);
+    assert(!vfs_write(&table,w,payload,sizeof(payload),&done) && done==sizeof(payload) && !vfs_commit(&table,w));
+    uint64_t position;assert(!vfs_seek(&table,w,0,VFS_SEEK_SET,&position));
+    uint8_t back[sizeof(payload)];assert(!vfs_read(&table,w,back,sizeof(back),&done) && done==sizeof(back) && !memcmp(back,payload,done));
+    assert(!vfs_close(&table,w) && m.writes>writes && s->media_verifies==2 && strstr(records,"sense=06/29/00"));
+    assert(block()->media_generation==generation && st->vfs.generation[letter]==mounted && !stub_media_changed_calls);
+    m.ua_asc=0;
+    /* 3. The worker's 1 s readiness poll meets the UNIT ATTENTION: the
+     * verify runs on the worker, nothing is retired. */
+    m.ua=true;m.now+=1000;usb_storage_service(&m.h);
+    assert(s->media_verifies==3 && !s->media_changed && block()->media_generation==generation && !stub_media_changed_calls);
+    assert(strstr(records,"media_verify addr=1 source=poll"));
+    /* 4. With a worker task: the request waits (media_verify_wait) for the
+     * worker's verify, then is issued again. The worker's own poll is
+     * pushed away so only the request meets the UNIT ATTENTION. */
+    size_t from=records_at;s->next_check=m.now+1000000;
+    m.ua=true;m.h.rh_worker=&m;worker_stop=false;
+    pthread_t worker;assert(!pthread_create(&worker,NULL,worker_main,NULL));
+    int e=block()->read(block(),0,1,b);
+    worker_stop=true;assert(!pthread_join(worker,NULL));m.h.rh_worker=NULL;
+    assert(!e && !memcmp(b,m.image,512) && s->media_verifies==4 && block()->media_generation==generation);
+    assert(strstr(records+from,"media_verify addr=1 source=command") && strstr(records+from,"verify_retry addr=1 op=read"));
+    assert(!vfs_read(&table,fd,data,sizeof(data),&got) && got==sizeof(data) && !vfs_close(&table,fd));
+    /* 5. A label written by this system (fat_set_label) since the mount
+     * is still this volume (FastFAT keeps Vpb->VolumeLabel current). */
+    assert(!fat_set_label(&st->volumes[letter].fat,"RELABELED  "));
+    unsigned at;assert(root_label_slot(&at)==1 && !memcmp(m.image+at,"RELABELED  ",11));
+    m.ua=true;assert(!block()->read(block(),0,1,b) && s->media_verifies==5 && block()->media_generation==generation);
+    /* 6. Another medium with the same size and BPB, its label entry
+     * changed: reason=label, the READ fails, the change path remounts. */
+    m.image[at]='X';m.ua=true;
+    assert(block()->read(block(),0,1,b)==-FS_EIO && s->media_changed && !s->media_attention && s->media_verify_failures==1);
+    assert(strstr(records,"reason=label") && strstr(records,"media_verified addr=1 result=-18 state=changed reason=volume"));
+    unsigned commands=m.commands;assert(block()->read(block(),0,1,b)==-FS_EIO && m.commands==commands);
+    usb_storage_service(&m.h);
+    assert(stub_media_changed_calls==2 && block()->media_generation!=generation && usb_letter()==letter && !s->media_changed);
+    assert(st->vfs.generation[letter]!=mounted && st->volumes[letter].identity.label_state==STORAGE_LABEL_PRESENT);
+    assert(!memcmp(st->volumes[letter].identity.label,"XELABELED",9));
+    generation=block()->media_generation;mounted=st->vfs.generation[letter];
+    /* 7. Another serial (reason=boot): the same. */
+    m.image[39]^=0xff;m.ua=true;
+    assert(block()->read(block(),0,1,b)==-FS_EIO && strstr(records,"reason=boot"));
+    usb_storage_service(&m.h);
+    assert(stub_media_changed_calls==4 && block()->media_generation!=generation && st->vfs.generation[letter]!=mounted);
+    read_short();
+    vfs_table_destroy(&table);cleanup();
+    /* 8. A medium gone between the UNIT ATTENTION and the verify (MEDIUM
+     * NOT PRESENT in the revalidation): not the same, retired, empty letter. */
+    setup(path,false);mount_device();s=&device()->storage;st=storage_get();letter=usb_letter();
+    generation=block()->media_generation;m.ua=true;m.now+=1000;
+    m.ready_commands=0;m.no_medium_at=3; /* the poll's TURs: UA, then ready; the revalidation's: 02/3A */
+    usb_storage_service(&m.h);
+    assert(!s->medium_present && !block()->capacity && block()->media_generation!=generation && usb_letter()<0);
+    assert(stub_media_changed_calls==1 && !stub_media_changed_log[0] && st->volumes[letter].no_media);
+    cleanup();
+    puts("PASS fx-usbstick round 3 same medium after UNIT ATTENTION (classpnp STATUS_VERIFY_REQUIRED, FastFAT FatVerifyVolume): 28h under a READ and 29h under a VFS WRITE verified and re-issued with the generation, mount and open handle kept; the worker's poll verifies; a request waits for a worker's verify; a label set by fat_set_label accepted; another label or serial retired and remounted; a medium gone during the verify retired to the empty letter");
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);
     setvbuf(stdout,NULL,_IOLBF,0); /* PASS lines survive an abort */
     setenv("FAT16",argv[1],1);
     quirk_table();claim();capacity();residue();mode_sense();sense_and_sectors();
-    block_zero();init_functions();block4k();card_reader();
+    block_zero();init_functions();block4k();card_reader();same_medium();
     puts("PASS USB storage Linux v6.12 behaviour suite (ASan/UBSan)");
     return 0;
 }

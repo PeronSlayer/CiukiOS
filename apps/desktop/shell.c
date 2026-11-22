@@ -2436,7 +2436,7 @@ static struct desk_box tray_popup(const struct desktop *d, struct desk_box ancho
     return (struct desk_box){x, y, w, h};
 }
 static unsigned media_count(const struct desktop *d)
-{ unsigned n=0; for (unsigned i=3;i<26;i++) if (d->sh.media.removable_mask & (1u<<i)) n++; return n; }
+{ unsigned n=0, mask=desk_media_tray_mask(&d->sh.media); for (unsigned i=3;i<26;i++) if (mask & (1u<<i)) n++; return n; }
 static unsigned media_rows(const struct desktop *d)
 { unsigned n=media_count(d), max=((unsigned)d->height-DESK_BARS-32)/22; return n<max ? n : max; }
 static struct desk_box media_popup(const struct desktop *d)
@@ -2446,7 +2446,7 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
     if (!memcmp(&d->sh.media,state,sizeof(*state))) return;
     tooltip_hide(d);
     /* fx-17b: floppy diskettes (A:/B:, bits 0-1) have no tray entry, as in Windows 98. */
-    int resized = !!(d->sh.media.removable_mask & ~7u) != !!(state->removable_mask & ~7u);
+    int resized = !!desk_media_tray_mask(&d->sh.media) != !!desk_media_tray_mask(state);
     if (d->sh.media_open) damage(d,outer(media_popup(d)));
     if (d->sh.media.version == CIUKI_MEDIA_VERSION) {
         unsigned added = state->removable_mask & ~d->sh.media.removable_mask;
@@ -2488,7 +2488,7 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
     for (unsigned i=3;i<26;i++) if (!(state->removable_mask&(1u<<i)) ||
         state->generation[i]!=d->sh.media.generation[i]) d->sh.media_labels[i][0]=0;
     d->sh.media=*state; desk_folder_media_update(d); d->sh.media_scroll=0;
-    if (!(state->removable_mask & ~7u)) d->sh.media_open=0;
+    if (!desk_media_tray_mask(state)) d->sh.media_open=0;
     damage(d, resized ? (struct desk_box){0,0,(int)d->width,DESK_TOPBAR} : tray_box(d));
     if (d->sh.media_open) damage(d,outer(media_popup(d)));
 }
@@ -2504,8 +2504,8 @@ void desk_shell_media_labels(struct desktop *d,const struct ciuki_media_volume v
 }
 static unsigned media_at(const struct desktop *d,unsigned row)
 {
-    unsigned at=0;
-    for (unsigned i=3;i<26;i++) if (d->sh.media.removable_mask & (1u<<i)) {
+    unsigned at=0, mask=desk_media_tray_mask(&d->sh.media);
+    for (unsigned i=3;i<26;i++) if (mask & (1u<<i)) {
         if (at++==row+d->sh.media_scroll) return i;
     }
     return 26;
@@ -2520,8 +2520,11 @@ static void draw_media(struct desktop *d,struct desk_box clip)
     bold(&c,p.x+8,p.y+6,_("Removable media"),SH_INK);
     for (unsigned row=0;row<media_rows(d);row++) {
         unsigned drive=media_at(d,row); if (drive>=26) break;
+        /* fx-usbstick round 3: an empty card reader is listed as the
+         * device (Windows "Safely remove USB Mass Storage Device"). */
+        const char *name=desk_media_empty_reader(&d->sh.media,drive) ? _("USB Mass Storage Device") : d->sh.media_labels[drive];
         char label[96]; snprintf(label,sizeof(label),"%s %s%s%c:",d->sh.media.type[drive]==CIUKI_MEDIA_OPTICAL ? _("Eject disc") : _("Safely remove"),
-            d->sh.media_labels[drive],d->sh.media_labels[drive][0] ? " - " : "",'A'+drive);
+            name,name[0] ? " - " : "",'A'+drive);
         du_text_fit(&c,p.x+10,p.y+28+(int)row*22,p.w-20,label,SH_INK);
     }
 }
@@ -2558,9 +2561,10 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
         return;
     }
     if (d->sh.tooltip==4) {
-        size_t n=0; text[0]=0;
-        for (unsigned i=3;i<26;i++) if (d->sh.media.removable_mask&(1u<<i)) {
+        size_t n=0; text[0]=0; unsigned mask=desk_media_tray_mask(&d->sh.media);
+        for (unsigned i=3;i<26;i++) if (mask&(1u<<i)) {
             int wrote=snprintf(text+n,size-n,"%s%c: %s",n ? "\n" : "",'A'+i,
+                desk_media_empty_reader(&d->sh.media,i) ? _("USB Mass Storage Device") :
                 d->sh.media_labels[i][0] ? d->sh.media_labels[i] : _("Removable media"));
             if (wrote<0 || (size_t)wrote>=size-n) break;
             n+=(size_t)wrote;
@@ -3333,7 +3337,7 @@ static void draw_tray(struct desktop *d, struct du_canvas *canvas)
     const uint32_t *speaker = desk_shell_icon(desk_volume_icon_name(d->sh.volume, d->sh.muted), SH_TRAY_ICON_SIZE);
     struct desk_box vi = volume_icon_box(d);
     du_icon_blit(&c, vi.x, vi.y, speaker, SH_TRAY_ICON_SIZE, d->sh.mixer_state < 0 ? DU_ICON_DISABLED : DU_ICON_NORMAL);   /* muted: Tango's red cross */
-    if (d->sh.media.removable_mask & ~7u) {
+    if (desk_media_tray_mask(&d->sh.media)) {
         struct desk_box mi=media_icon_box(d);
         du_icon_blit(&c,mi.x,mi.y,desk_shell_icon("drive-removable-media",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,DU_ICON_NORMAL);
     }
@@ -6889,7 +6893,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
             if (program_index(d,"control")>=0) launch_named(d,"control","--panel=access");
             return 1;
         }
-        if ((d->sh.media.removable_mask & ~7u) && desk_contains(media_icon_box(d),x,y) && (button==CIUKI_BUTTON_LEFT || button==CIUKI_BUTTON_RIGHT)) {
+        if (desk_media_tray_mask(&d->sh.media) && desk_contains(media_icon_box(d),x,y) && (button==CIUKI_BUTTON_LEFT || button==CIUKI_BUTTON_RIGHT)) {
             d->sh.media_open=1; d->sh.want_reload|=32;
             damage(d,outer(media_popup(d))); return 1;
         }
@@ -7039,7 +7043,7 @@ static int hover_target(const struct desktop *d)
     if (desk_contains(clock_box(d),x,y)) return 1;
     if (desk_contains(network_icon_box(d),x,y)) return 2;
     if (desk_contains(volume_icon_box(d),x,y)) return 3;
-    if ((d->sh.media.removable_mask & ~7u) && desk_contains(media_icon_box(d),x,y)) return 4;
+    if (desk_media_tray_mask(&d->sh.media) && desk_contains(media_icon_box(d),x,y)) return 4;
     if (desk_contains(notification_icon_box(d),x,y)) return 5;
     if (desk_shell_power_shown(d) && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_POWER),x,y)) return 6;
     if (d->sh.resources.visible && desk_contains(desk_shell_tray_icon_box(d,SH_TRAY_RESOURCES),x,y)) return 7;

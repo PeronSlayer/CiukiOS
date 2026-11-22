@@ -268,11 +268,18 @@ struct usb_storage {
      * allocated once and kept with the record. media_poll_*: the
      * usb_storage_media_poll handshake with the worker, under
      * requests.lock (requested and completed sequence, the last result);
-     * media_changes: storage_removable_media_changed calls made. */
-    bool removable, medium_present, media_changed, revalidating;
+     * media_changes: storage_removable_media_changed calls made.
+     * fx-usbstick round 3 (Windows classpnp ClassInterpretSenseInfo and
+     * FastFAT FatPerformVerify/FatVerifyVolume): media_attention, the change
+     * is a UNIT ATTENTION other than MEDIUM NOT PRESENT on a present medium
+     * (classpnp: DO_VERIFY_VOLUME, STATUS_VERIFY_REQUIRED), so the medium is
+     * verified before it is retired; media_verifies counts the verifies that
+     * kept the medium, media_verify_failures the ones that did not. */
+    bool removable, medium_present, media_changed, revalidating, media_attention;
     uint8_t *bounce;
     uint32_t bounce_bytes;
     uint32_t media_poll_requests, media_poll_done, media_changes;
+    uint32_t media_verifies, media_verify_failures;
     int media_poll_result;
 };
 /* fx-usbstick: Linux SCSI levels (include/scsi/scsi.h) used by usb-storage. */

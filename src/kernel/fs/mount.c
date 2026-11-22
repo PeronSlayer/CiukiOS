@@ -680,6 +680,318 @@ static const char *removable_fs_name(const struct storage_volume *v)
 {
     return v->rofs && v->rofs->ops && v->rofs->ops->name ? v->rofs->ops->name : "fat";
 }
+/* fx-usbstick round 3: the partitions add_removable mounts from a removable
+ * medium (or A:/B: when fixed<2): the MBR/GPT table, else one table-less
+ * FAT or exFAT boot sector (superfloppy), else a blank medium (no 55AAh
+ * signature), which keeps a letter without a mount. b receives block 0.
+ * storage_removable_verify derives the same list again from the medium. */
+static int removable_table(struct blkdev *dev, unsigned fixed, struct partition_table *table, uint8_t b[512],
+                           bool *whole, bool *blank)
+{
+    /* fx-usbstick: removable media keep 32-bit MBR LBAs and GPT; A:/B:
+     * keep the fixed-disk rules (a diskette never carries either). */
+    int e=fixed<2 ? partition_scan(dev,table) : partition_scan_removable(dev,table);
+    if (e && e!=-FS_EINVAL) return e;
+    int r=dev->read(dev,0,1,b); if (r) return r;
+    *whole=!table->count && !table->ebr_reads && fs_rd16(b+510)==0xaa55 &&
+        ((fat_sector_size(fs_rd16(b+11)) && (b[0]==0xe9 || (b[0]==0xeb && b[2]==0x90))) ||
+         (fixed>=2 && !memcmp(b+3,"EXFAT   ",8))); /* fx-usbstick: exFAT superfloppy (no BPB at 11) */
+    if (*whole) { table->count=1; table->entries[0]=(struct partition){.count=dev->capacity}; e=0; }
+    /* Blank superfloppies retain a letter without inventing a FAT mount.
+     * A signed but malformed table is refused, never erased as blank media. */
+    *blank=!table->count && !table->ebr_reads && fs_rd16(b+510)!=0xaa55;
+    if (*blank) { table->count=1; table->entries[0]=(struct partition){.count=dev->capacity}; *whole=true; e=0; }
+    if (fixed<2 && !*whole) return -FS_EINVAL;
+    return e;
+}
+/* fx-usbstick round 3: struct storage_identity (storage.h). A source is a
+ * volume's extent: its own cached view when mounted (start 0), the driver's
+ * direct probe at the partition's start when verified. */
+struct identity_src { struct blkdev *dev; uint64_t start, count; };
+static int identity_read(const struct identity_src *src, uint64_t lba, uint32_t n, void *buf)
+{
+    if (lba>=src->count || n>src->count-lba) return -FS_EIO;
+    return src->dev->read(src->dev,src->start+lba,n,buf);
+}
+/* Sector 0 of the source into b (512 bytes): boot0 when the caller already
+ * read it for the mount (add_removable), else from the medium. */
+static int identity_boot(const struct identity_src *src, const uint8_t *boot0, uint8_t *b)
+{
+    if (!boot0) return identity_read(src,0,1,b);
+    memcpy(b,boot0,512);
+    return 0;
+}
+/* The label search reads at most this much of the root directory, one
+ * 512-byte sector per request: the snapshot runs inside the USB bind
+ * (20 s deadline, single-sector publication reads, f1-62/f1-74), where 128
+ * reads cost about 0.4 s on a full-speed UHCI stick. FastFAT has no such
+ * bound (FatLocateVolumeLabel at mount and FatVerifyVolume walk the whole
+ * root chain); a label past it is recorded unreadable on both sides, so a
+ * mount and its verify still agree. Windows FORMAT, LABEL on a fresh
+ * volume and mkfs.fat/mkfs.exfat put the label in the root's first entry. */
+#define IDENTITY_DIR_SECTORS 128u
+/* FastFAT FatSearchBufferForLabel over n sectors from lba: the first entry
+ * whose attributes without ARCHIVE are VOLUME_ID and which is not deleted
+ * (E5h); its 11 bytes with 05h read as E5h and trailing 00h/20h dropped.
+ * Deviation: an entry starting with 00h ends the search of the directory
+ * (Microsoft FAT specification section 6: "no allocated directory entries
+ * after this one"), where FastFAT ends only the current cluster's buffer.
+ * budget: IDENTITY_DIR_SECTORS left; spent, the label is unreadable. */
+static int identity_fat_scan(struct storage_identity *id, const struct identity_src *src, uint64_t lba, uint64_t n,
+                             uint8_t *b, bool *end, unsigned *budget)
+{
+    for (uint64_t i=0;i<n;i++) {
+        if (!*budget) { id->label_state=STORAGE_LABEL_UNREADABLE; *end=true; return 0; }
+        --*budget;
+        int e=identity_read(src,lba+i,1,b); if (e) return e;
+        for (unsigned at=0;at<512;at+=32) {
+            const uint8_t *d=b+at;
+            if (!d[0]) { *end=true; return 0; }
+            if ((d[11]&(uint8_t)~0x20)!=0x08 || d[0]==0xe5) continue;
+            unsigned len=11;
+            memcpy(id->label,d,11); if (id->label[0]==0x05) id->label[0]=0xe5;
+            while (len && (id->label[len-1]==0 || id->label[len-1]==0x20)) len--;
+            id->label_state=STORAGE_LABEL_PRESENT; id->label_len=(uint8_t)len; *end=true;
+            return 0;
+        }
+    }
+    return 0;
+}
+/* FastFAT FatVerifyVolume: the boot sector's serial (FAT32 BS_VolID at 67,
+ * FAT12/16 at 39) and BPB (bytes 11-35, FAT32 11-51; LargeSectors zeroed
+ * when Sectors is set), then the root directory's label: FAT12/16's fixed
+ * root region, FAT32's root cluster chain through the first FAT
+ * (FatVerifyLookupFatEntry). A broken chain records the label unreadable. */
+static int identity_fat(struct storage_identity *id, const struct identity_src *src, uint8_t *b, const uint8_t *boot0)
+{
+    int e=identity_boot(src,boot0,b); if (e) return e;
+    uint32_t bps=fs_rd16(b+11), spc=b[13], reserved=fs_rd16(b+14), fats=b[16], entries=fs_rd16(b+17);
+    uint32_t fat16=fs_rd16(b+22), fatsz=fat16 ? fat16 : fs_rd32(b+36), root_cluster=fs_rd32(b+44)&0x0fffffffu;
+    uint64_t total=fs_rd16(b+19) ? fs_rd16(b+19) : fs_rd32(b+32);
+    if (fs_rd16(b+510)!=0xaa55 || !fat_sector_size((uint16_t)bps) || !spc || (spc&(spc-1)) || !reserved || !fats ||
+        !fatsz || !total) return -FS_EINVAL;
+    bool fat32=!fat16;
+    unsigned n=fat32 ? 41 : 25;
+    memcpy(id->boot,b+11,n);
+    if (fs_rd16(b+19)) memset(id->boot+21,0,4);
+    memcpy(id->boot+n,b+(fat32 ? 67 : 39),4);
+    id->boot_len=(uint8_t)(n+4); id->kind=STORAGE_IDENTITY_FAT;
+    uint64_t k=bps/512, root=(reserved+(uint64_t)fats*fatsz)*k, roots=((uint64_t)entries*32+bps-1)/bps*k;
+    uint64_t data=root+roots, cs=spc*k; total*=k;
+    if (data>=total || total>src->count) { id->label_state=STORAGE_LABEL_UNREADABLE; return 0; }
+    bool end=false;
+    unsigned budget=IDENTITY_DIR_SECTORS;
+    if (!fat32) return identity_fat_scan(id,src,root,roots,b,&end,&budget);
+    uint64_t clusters=(total-data)/cs;
+    while (!end) {
+        if (root_cluster<2 || root_cluster-2>=clusters) { id->label_state=STORAGE_LABEL_UNREADABLE; break; }
+        e=identity_fat_scan(id,src,data+(root_cluster-2)*cs,cs,b,&end,&budget); if (e || end) return e;
+        uint64_t at=reserved*k*512+(uint64_t)root_cluster*4;
+        e=identity_read(src,at/512,1,b); if (e) return e;
+        uint32_t next=fs_rd32(b+at%512)&0x0fffffffu;
+        if (next>=0x0ffffff8u) break; /* end of the root directory's chain */
+        root_cluster=next;
+    }
+    return 0;
+}
+/* Microsoft exFAT specification 3.1: JumpBoot, FileSystemName, signature;
+ * fields 3.1.5-3.1.12 (PartitionOffset through FileSystemRevision, bytes
+ * 64-105) and 3.1.14-3.1.16 (BytesPerSectorShift, SectorsPerClusterShift,
+ * NumberOfFats, bytes 108-110); VolumeFlags and PercentInUse change while
+ * mounted and are not compared. Label: section 7.3, the root directory's
+ * Volume Label entry (EntryType 83h, CharacterCount at 1, UTF-16 at 2),
+ * found through the FAT chain of FirstClusterOfRootDirectory; EntryType 00h
+ * ends the directory (6.2.1.1). */
+static int identity_exfat(struct storage_identity *id, const struct identity_src *src, uint8_t *b, const uint8_t *boot0)
+{
+    int e=identity_boot(src,boot0,b); if (e) return e;
+    unsigned bs=b[108], cs=b[109];
+    if (fs_rd16(b+510)!=0xaa55 || memcmp(b+3,"EXFAT   ",8) || b[0]!=0xeb || b[1]!=0x76 || b[2]!=0x90 ||
+        bs<9 || bs>12 || cs>25-bs || !b[110] || b[110]>2) return -FS_EINVAL;
+    memcpy(id->boot,b+64,42); memcpy(id->boot+42,b+108,3);
+    id->boot_len=45; id->kind=STORAGE_IDENTITY_EXFAT;
+    uint64_t k=1ull<<(bs-9), fat=(uint64_t)fs_rd32(b+80)*k, heap=(uint64_t)fs_rd32(b+88)*k, per=(1ull<<cs)*k;
+    uint32_t count=fs_rd32(b+92), cluster=fs_rd32(b+96);
+    unsigned budget=IDENTITY_DIR_SECTORS;
+    for (;;) {
+        if (cluster<2 || cluster-2>=count) { id->label_state=STORAGE_LABEL_UNREADABLE; return 0; }
+        for (uint64_t i=0;i<per;i++) {
+            if (!budget--) { id->label_state=STORAGE_LABEL_UNREADABLE; return 0; }
+            e=identity_read(src,heap+(uint64_t)(cluster-2)*per+i,1,b); if (e) return e;
+            for (unsigned at=0;at<512;at+=32) {
+                const uint8_t *d=b+at;
+                if (!d[0]) return 0;
+                if (d[0]!=0x83) continue;
+                if (d[1]>11) { id->label_state=STORAGE_LABEL_UNREADABLE; return 0; }
+                id->label_len=(uint8_t)(d[1]*2u); memcpy(id->label,d+2,id->label_len);
+                id->label_state=STORAGE_LABEL_PRESENT; return 0;
+            }
+        }
+        uint64_t at=fat*512+(uint64_t)cluster*4;
+        e=identity_read(src,at/512,1,b); if (e) return e;
+        uint32_t next=fs_rd32(b+at%512);
+        if (next>=0xfffffff8u) return 0;
+        cluster=next;
+    }
+}
+/* NTFS (Linux v6.12 fs/ntfs3/ntfs.h struct NTFS_BOOT, MFT_REC_VOL 3,
+ * ATTR_LABEL 60h; super.c ntfs_init_from_boot; the same bounds as this
+ * tree's ntfs_ro.c mount): bytes per sector, sectors per cluster, media,
+ * total sectors, MFT and MFT mirror LCN, record and index sizes, the 64-bit
+ * serial; label: the resident $VOLUME_NAME of MFT record 3 after the update
+ * sequence fixups (512-byte strides, ntfs_fix_post_read). Record 3 lies in
+ * the MFT's first extent with records 0-3 that $MFTMirr mirrors. */
+static int identity_ntfs(struct storage_identity *id, const struct identity_src *src, uint8_t *page, const uint8_t *boot0)
+{
+    int e=identity_boot(src,boot0,page); if (e) return e;
+    uint32_t bps=fs_rd16(page+11), spc=page[13];
+    if (fs_rd16(page+510)!=0xaa55 || memcmp(page+3,"NTFS    ",8) || !fat_sector_size((uint16_t)bps) ||
+        !spc || (spc&(spc-1)) || spc*bps>65536) return -FS_EINVAL;
+    uint8_t *o=id->boot;
+    memcpy(o,page+11,3); o[3]=page[21]; memcpy(o+4,page+40,24); o[28]=page[64]; o[29]=page[68]; memcpy(o+30,page+72,8);
+    id->boot_len=38; id->kind=STORAGE_IDENTITY_NTFS;
+    uint64_t cluster=(uint64_t)spc*bps, mft=fs_rd32(page+48)|(uint64_t)fs_rd32(page+52)<<32;
+    uint8_t rs=page[64];
+    uint64_t record=rs<128 ? rs*cluster : (256u-rs)<=30 ? 1ull<<(256u-rs) : 0;
+    if (!record || (record&(record-1)) || record<512 || record>4096 || mft>UINT64_MAX/cluster/4 ||
+        mft*cluster+3*record>src->count*512) { id->label_state=STORAGE_LABEL_UNREADABLE; return 0; }
+    e=identity_read(src,(mft*cluster+3*record)/512,(uint32_t)(record/512),page); if (e) return e;
+    uint32_t off=fs_rd16(page+4), usa=fs_rd16(page+6), size=(uint32_t)record;
+    bool ok=!memcmp(page,"FILE",4) && usa==size/512+1 && off>=42 && !(off&1) && off+usa*2<=510;
+    uint16_t mark=ok ? fs_rd16(page+off) : 0;
+    if (!mark || mark==0xffff) ok=false;
+    for (uint32_t i=1;ok && i<usa;i++) if (fs_rd16(page+i*512-2)!=mark) ok=false;
+    for (uint32_t i=1;ok && i<usa;i++) memcpy(page+i*512-2,page+off+i*2,2);
+    uint32_t used=ok ? fs_rd32(page+24) : 0, at=ok ? fs_rd16(page+20) : 0;
+    if (!ok || !(fs_rd16(page+22)&1) || used>size || at<42 || at>=used) { id->label_state=STORAGE_LABEL_UNREADABLE; return 0; }
+    while (at+8<=used) {
+        uint32_t type=fs_rd32(page+at), len=fs_rd32(page+at+4);
+        if (type==0xffffffffu || type>0x60) return 0;
+        if (len<24 || len>used-at) break;
+        if (type==0x60) {
+            uint32_t vlen=fs_rd32(page+at+16), voff=fs_rd16(page+at+20);
+            if (page[at+8] || voff>len || vlen>len-voff) break;
+            id->label_len=(uint8_t)(vlen<STORAGE_IDENTITY_LABEL ? vlen : STORAGE_IDENTITY_LABEL);
+            memcpy(id->label,page+at+voff,id->label_len);
+            id->label_state=STORAGE_LABEL_PRESENT; return 0;
+        }
+        at+=len;
+    }
+    id->label_state=STORAGE_LABEL_UNREADABLE; return 0;
+}
+/* 0 with *id filled, -FS_EINVAL when the medium does not hold that kind,
+ * or the read error. page: one 4 KiB scratch page. */
+static int identity_take(struct storage_identity *id, unsigned kind, const struct identity_src *src, uint8_t *page,
+                         const uint8_t *boot0)
+{
+    memset(id,0,sizeof(*id));
+    int e;
+    switch (kind) {
+    case STORAGE_IDENTITY_FAT: e=identity_fat(id,src,page,boot0); break;
+    case STORAGE_IDENTITY_EXFAT: e=identity_exfat(id,src,page,boot0); break;
+    case STORAGE_IDENTITY_NTFS: e=identity_ntfs(id,src,page,boot0); break;
+    case STORAGE_IDENTITY_BLANK:
+        e=identity_boot(src,boot0,page);
+        if (!e && fs_rd16(page+510)==0xaa55) e=-FS_EINVAL; /* add_removable's blank rule */
+        if (!e) id->kind=STORAGE_IDENTITY_BLANK;
+        break;
+    default: e=-FS_EINVAL; break;
+    }
+    if (e) memset(id,0,sizeof(*id));
+    return e;
+}
+/* FatVerifyVolume's decision: the same boot fields and the same label. A
+ * FAT label changed through fat_set_label since the identity was taken
+ * (fat.volume_label differs from the recorded one) is also accepted: that
+ * label is what this system wrote (FastFAT keeps Vpb->VolumeLabel current
+ * in FatSetFsLabelInfo the same way). */
+static bool identity_same(const struct storage_identity *was, const struct storage_identity *now, const char *fat_label)
+{
+    if (!was->kind || was->kind!=now->kind || was->boot_len!=now->boot_len || memcmp(was->boot,now->boot,was->boot_len))
+        return false;
+    if (was->label_state==now->label_state && was->label_len==now->label_len && !memcmp(was->label,now->label,was->label_len))
+        return true;
+    if (was->kind!=STORAGE_IDENTITY_FAT || !strncmp(was->fat_label,fat_label,sizeof(was->fat_label))) return false;
+    size_t n=0; while (n<11 && fat_label[n]) n++;
+    if (!n) return now->label_state==STORAGE_LABEL_ABSENT;
+    return now->label_state==STORAGE_LABEL_PRESENT && now->label_len==n && !memcmp(now->label,fat_label,n);
+}
+/* add_removable, before publication (no lock: the volume is reserved and
+ * not visible): the identity of a USB volume, read through its own
+ * forwarding view (device reads, like the preparation's: the boot sector
+ * and the root directory's first sectors, as FastFAT FatMountVolume reads
+ * the label with FatLocateVolumeLabel). Not taken: kind 0, never verified. */
+static void identity_snapshot(struct storage_volume *v, bool blank, enum removable_kind kind, const uint8_t *boot0)
+{
+    memset(&v->identity,0,sizeof(v->identity));
+    uint8_t *page=fs_page_alloc(); if (!page) return;
+    struct blkdev *io=v->rofs ? &v->rofs->io : &v->io;
+    struct identity_src src={io,0,io->capacity};
+    unsigned want=blank ? STORAGE_IDENTITY_BLANK : kind==REMOVABLE_EXFAT ? STORAGE_IDENTITY_EXFAT :
+        kind==REMOVABLE_NTFS ? STORAGE_IDENTITY_NTFS : STORAGE_IDENTITY_FAT;
+    if (!identity_take(&v->identity,want,&src,page,boot0) && want==STORAGE_IDENTITY_FAT)
+        memcpy(v->identity.fat_label,v->fat.volume_label,sizeof(v->identity.fat_label));
+    fs_page_free(page);
+}
+struct identity_volume {
+    unsigned drive, partition;
+    uint64_t start, count;
+    struct storage_identity identity;
+    char fat_label[12];
+};
+_Static_assert(22*sizeof(struct identity_volume)<=4096,"letters D:-Z: of one device fit one page");
+int storage_removable_verify(struct storage *s, struct blkdev *dev, struct blkdev *probe,
+                             bool (*cancel)(void *), void (*pause)(void *), void *ctx)
+{
+    if (!s || !s->ready || s->stopped || !dev || !probe || !probe->read || (cancel && !pause)) return -FS_EINVAL;
+    struct identity_volume *was=fs_page_alloc();
+    struct partition_table *table=fs_page_alloc();
+    uint8_t *page=fs_page_alloc();
+    _Static_assert(sizeof(struct partition_table)<=4096,"partition table fits one page");
+    int e=!was || !table || !page ? -FS_ENOMEM : removable_lock(s,cancel,pause,ctx);
+    unsigned count=0;
+    const char *why="same";
+    if (!e) {
+        for (unsigned d=0;d<26;d++) {
+            const struct storage_volume *v=&s->volumes[d];
+            if (!v->removable || v->part.parent!=dev) continue;
+            if (v->fat.preparing || v->formatting) e=-FS_EBUSY;
+            if (!v->present || count>=22) continue;
+            struct identity_volume *w=&was[count++];
+            w->drive=d; w->partition=v->partition; w->start=v->part.start; w->count=v->part.block.capacity;
+            w->identity=v->identity;
+            memset(w->fat_label,0,sizeof(w->fat_label));
+            if (!v->rofs) memcpy(w->fat_label,v->fat.volume_label,sizeof(w->fat_label)-1);
+        }
+        if (!e && (s->stopped || dev->quarantined)) e=-FS_EIO;
+        vfs_unlock(&s->vfs);
+    }
+    if (!e && !count) { e=-STORAGE_WRONG_VOLUME; why="no_volume"; }
+    bool whole=false, blank=false;
+    if (!e) {
+        e=removable_table(probe,UINT32_MAX,table,page,&whole,&blank);
+        if (e==-FS_EINVAL) { e=-STORAGE_WRONG_VOLUME; why="table"; }
+    }
+    for (unsigned i=0;!e && i<count;i++) {
+        const struct identity_volume *w=&was[i];
+        const struct partition *p=whole ? &table->entries[0] : w->partition && w->partition<=table->count ?
+            &table->entries[w->partition-1] : 0;
+        if (!w->identity.kind) { e=-STORAGE_WRONG_VOLUME; why="no_identity"; break; }
+        if (!p || whole!=!w->partition || p->start!=w->start || p->count!=w->count) { e=-STORAGE_WRONG_VOLUME; why="partition"; break; }
+        struct identity_src src={probe,p->start,p->count};
+        struct storage_identity now;
+        e=identity_take(&now,w->identity.kind,&src,page,0);
+        if (e==-FS_EINVAL || (!e && !identity_same(&w->identity,&now,w->fat_label))) {
+            why=!e && now.boot_len==w->identity.boot_len && !memcmp(now.boot,w->identity.boot,now.boot_len) ? "label" : "boot";
+            e=-STORAGE_WRONG_VOLUME; break;
+        }
+        if (!e && cancel && cancel(ctx)) e=-FS_EAGAIN;
+    }
+    if (e && e!=-STORAGE_WRONG_VOLUME) why="error";
+    klog("[usb-storage] verify volumes=%u generation=%u result=%d reason=%s",count,dev->media_generation,e,why);
+    fs_page_free(page); fs_page_free(table); fs_page_free(was);
+    return e;
+}
 static unsigned removable_letter_locked(struct storage *, struct blkdev *);
 static void removable_empty_locked(struct storage *, struct blkdev *, unsigned);
 static int add_removable(struct storage *s, struct blkdev *dev,
@@ -712,31 +1024,25 @@ static int add_removable(struct storage *s, struct blkdev *dev,
     if (reader<26 && !storage_removable_empty_locked(s,reader)) reader=26;
     vfs_unlock(&s->vfs);
     struct partition_table table;
-    /* fx-usbstick: removable media keep 32-bit MBR LBAs and GPT; A:/B:
-     * keep the fixed-disk rules (a diskette never carries either). */
-    e=fixed<2 ? partition_scan(dev,&table) : partition_scan_removable(dev,&table);
     uint8_t b[512];
-    if (e && e!=-FS_EINVAL) return e;
-    int r=dev->read(dev,0,1,b); if (r) return r;
-    bool whole=!table.count && !table.ebr_reads && fs_rd16(b+510)==0xaa55 &&
-        ((fat_sector_size(fs_rd16(b+11)) && (b[0]==0xe9 || (b[0]==0xeb && b[2]==0x90))) ||
-         (fixed>=2 && !memcmp(b+3,"EXFAT   ",8))); /* fx-usbstick: exFAT superfloppy (no BPB at 11) */
-    if (whole) { table.count=1; table.entries[0]=(struct partition){.count=dev->capacity}; e=0; }
-    /* Blank superfloppies retain a letter without inventing a FAT mount.
-     * A signed but malformed table is refused, never erased as blank media. */
-    bool blank=!table.count && !table.ebr_reads && fs_rd16(b+510)!=0xaa55;
-    if (blank) { table.count=1; table.entries[0]=(struct partition){.count=dev->capacity}; whole=true; e=0; }
-    if (fixed<2 && !whole) return -FS_EINVAL;
+    bool whole=false, blank=false;
+    int r;
+    e=removable_table(dev,fixed,&table,b,&whole,&blank);
     if (e) return e;
     unsigned prepared[26], count=0, attempted[26], attempts=0;
     for (unsigned i=0;i<table.count;i++) {
         struct partition *p=&table.entries[i];
         enum removable_kind kind=REMOVABLE_FAT;
+        /* fx-usbstick round 3: boot, when read here or by the FAT mount,
+         * is also the identity's sector 0 (no second read in the bind). */
+        uint8_t boot[512];
+        bool have_boot=blank;
+        if (blank) memcpy(boot,b,sizeof(boot));
         if (!blank) {
-            uint8_t boot[512];
+            have_boot=true;
             if (whole) memcpy(boot,b,sizeof(boot));
             else if (!fat_partition(p->type) || p->gpt) { r=dev->read(dev,p->start,1,boot); if (r) return r; }
-            else memset(boot,0,sizeof(boot));
+            else { memset(boot,0,sizeof(boot)); have_boot=false; }
             kind=removable_classify(boot,p,whole);
             if (kind==REMOVABLE_SKIP) continue;
             if (fixed<2 && kind!=REMOVABLE_FAT) continue;
@@ -792,9 +1098,15 @@ static int add_removable(struct storage *s, struct blkdev *dev,
             refresh_volume(v);
             if (v->rofs) { v->fat.mounted=false; v->fat.type=0; }
             else {
-                r=blank ? 0 : fat_prepare_removable(&v->fat,&s->cache,&v->io,0,p->count);
+                r=blank ? 0 : fat_prepare_removable_boot(&v->fat,&s->cache,&v->io,0,p->count,fixed>=2 ? boot : 0);
+                if (!r && !blank) have_boot=true;
                 v->fat.write_through=true;
             }
+        }
+        /* fx-usbstick round 3: what a UNIT ATTENTION's verify compares. */
+        if (fixed>=2) {
+            if (!r) identity_snapshot(v,blank,kind,have_boot ? boot : 0);
+            else memset(&v->identity,0,sizeof(v->identity));
         }
         v->writes_before_gate=v->writes;
         if (!r && (s->stopped || dev->quarantined || (cancel && cancel(ctx)))) r=-FS_EIO;
@@ -1069,29 +1381,51 @@ int storage_remove_removable(struct storage *s, struct blkdev *dev, bool surpris
  * format optionally uses the existing FDC FORMAT TRACK service.
  * BPB/FAT/FSInfo: Microsoft FAT specification, sections 3-6; see
  * docs/design/removable-format.md. All buffers are private to this call. */
+/* fx-usbstick round 3: every count here (sectors, fat, root, data, spc,
+ * reserved) is in the volume's own logical sector of bps bytes, the BPB's
+ * BPB_BytsPerSec; the partition view keeps 512-byte LBAs (format_sectors
+ * converts). */
 struct removable_geometry {
     uint32_t sectors, fat, clusters, root, data;
-    unsigned type, spc, reserved, entries;
+    unsigned type, spc, reserved, entries, bps;
 };
 static uint32_t format_family(unsigned type)
 { return type==12 ? CIUKI_FORMAT_FAT12 : type==16 ? CIUKI_FORMAT_FAT16 : type==32 ? CIUKI_FORMAT_FAT32 : 0; }
-static bool format_geometry(uint64_t sectors, unsigned type, bool floppy, struct removable_geometry *g)
+/* units: the volume's size in 512-byte units. bps: the disk's logical block
+ * size (blkdev_logical_block_size), used as the BPB sector as dosfstools
+ * 4.2 mkfs.fat does (src/mkfs.fat.c main: sector_size = the device's
+ * BLKSSZGET logical sector size; setup_tables: reserved sectors, root
+ * directory sectors cdiv(root_dir_entries*32, sector_size) and FAT length
+ * cdiv((clusters+2)*bits/8, sector_size) in that sector; a smaller -S is
+ * raised to it: "sector size was set to %d (minimal for this device)"). Linux
+ * fs/fat refuses a BPB sector below the logical block (fat_fill_super),
+ * as fat.c does. The cluster size keeps the fatgen103 (and Microsoft
+ * "Default cluster size for NTFS, FAT, and exFAT") choice by volume size in
+ * bytes, at least one sector and at most 32 KiB, so a 4 KiB-block disk
+ * gets the cluster a 512-byte disk of the same size gets; mkfs.fat applies
+ * its FAT32 table to the sector count instead, which multiplies the cluster
+ * by bps/512 (see docs/design/removable-format.md). bps 512 gives exactly
+ * the former geometry. Diskettes are 512-byte only. */
+static bool format_geometry(uint64_t units, unsigned type, bool floppy, unsigned bps, struct removable_geometry *g)
 {
-    if (!format_family(type) || sectors>UINT32_MAX || sectors<64) return false;
+    if (!format_family(type) || units>UINT32_MAX || units<64 || bps<512 || bps>4096 || (bps&(bps-1)) ||
+        (floppy && bps!=512)) return false;
+    uint64_t sectors=units/(bps/512);
     unsigned reserved=type==32 ? 32 : 1, entries=type==32 ? 0 : floppy ? 224 : 512;
-    uint32_t root=(entries*32u+511)/512;
+    uint32_t root=(entries*32u+bps-1)/bps;
     if (sectors<=reserved+root+2u) return false;
     /* fatgen103 p.20: inclusive upper bounds in 512-byte volume sectors.
      * Data formatting shares this policy across libdisk, FORMAT and Files;
      * Setup's pinned loader geometry is a separate contract. */
-    unsigned first=type!=32 ? 1 : sectors<=66600 ? 0 : sectors<=532480 ? 1 :
-        sectors<=16777216 ? 8 : sectors<=33554432 ? 16 : sectors<=67108864 ? 32 : 64;
+    unsigned first=type!=32 ? 1 : units<=66600 ? 0 : units<=532480 ? 1 :
+        units<=16777216 ? 8 : units<=33554432 ? 16 : units<=67108864 ? 32 : 64;
     if (!first) return false;
-    for (unsigned spc=first;spc<=64;spc*=2) {
+    for (unsigned bytes=first*512u<bps ? bps : first*512u;bytes<=32768u;bytes*=2) {
+        unsigned spc=bytes/bps;
         /* Start with the FAT large enough for all data before subtracting
          * either FAT. The final cluster count can only be smaller. */
         uint64_t max=(sectors-reserved-root)/spc;
-        uint64_t fat=((max+2)*type+4095)/4096;
+        uint64_t fat=((max+2)*type+8ull*bps-1)/(8ull*bps);
         if (!fat || (type!=32 && fat>65535) || sectors<=reserved+root+2*fat) continue;
         uint64_t clusters=(sectors-reserved-root-2*fat)/spc;
         /* Keep the specification's recommended 16-cluster margin. */
@@ -1102,7 +1436,7 @@ static bool format_geometry(uint64_t sectors, unsigned type, bool floppy, struct
             continue;
         }
         *g=(struct removable_geometry){(uint32_t)sectors,(uint32_t)fat,(uint32_t)clusters,
-            root,(uint32_t)(reserved+2*fat+root),type,spc,reserved,entries};
+            root,(uint32_t)(reserved+2*fat+root),type,spc,reserved,entries,bps};
         return true;
     }
     return false;
@@ -1146,6 +1480,15 @@ static int format_transfer(struct storage_volume *v, uint32_t generation, uint32
     e=write ? dev->write(dev,lba,n,buf) : dev->read(dev,lba,n,buf);
     return e ? e : format_live(v,generation);
 }
+/* fx-usbstick round 3: n whole logical sectors of g->bps bytes from the
+ * volume's sector (BPB numbering); buf holds n*g->bps bytes. A 4 KiB-block
+ * disk so receives whole blocks only (no read-modify-write in the driver). */
+static int format_sectors(struct storage_volume *v, uint32_t generation, const struct removable_geometry *g,
+                          uint32_t sector, unsigned n, void *buf, bool write)
+{
+    unsigned k=g->bps/512;
+    return format_transfer(v,generation,sector*k,n*k,buf,write);
+}
 static int format_flush(struct storage_volume *v, uint32_t generation)
 {
     int e=format_live(v,generation); if (e) return e;
@@ -1158,8 +1501,10 @@ static int format_invalidate(struct storage_volume *v,uint32_t generation,uint8_
     struct blkdev *dev=v->part.parent;
     if (!dev || dev->quarantined || dev->media_generation!=generation) return -FS_EIO;
     struct blkdev *view=blkpart_device(&v->part);
-    memset(buffer,0,512);
-    int e=view->write(view,0,1,buffer);
+    /* fx-usbstick round 3: the whole first logical block (buffer: a page). */
+    unsigned k=blkdev_logical_block_size(view)/512;
+    memset(buffer,0,k*512);
+    int e=view->write(view,0,k,buffer);
     if (!e && !dev->quarantined && dev->media_generation==generation && view->flush) e=view->flush(view);
     return e;
 }
@@ -1183,13 +1528,19 @@ uint32_t storage_format_serial(uint32_t previous)
     if (serial==previous) serial++;
     return serial ? serial : 1;
 }
-static void format_boot(uint8_t b[512], const struct removable_geometry *g,
+/* b: g->bps bytes. fx-usbstick round 3: BPB_BytsPerSec is the logical
+ * sector; the boot sector's 512 bytes start it, the rest is zero, and the
+ * 55AAh signature stays at 510 (fatgen103: "If BPB_BytsPerSec is greater
+ * than 512, the offsets of these signature bytes do not change"; dosfstools
+ * mkfs.fat writes its 512-byte boot sector into a zeroed logical sector the
+ * same way). BPB_HiddSec counts logical sectors too. */
+static void format_boot(uint8_t *b, const struct removable_geometry *g,
                         const struct storage_volume *v, const char label[11], uint32_t serial,
                         uint16_t sectors_per_track, uint16_t heads)
 {
-    memset(b,0,512);
+    memset(b,0,g->bps);
     b[0]=0xeb; b[1]=0xfe; b[2]=0x90; /* deliberately nonbootable */
-    memcpy(b+3,"CIUKIOS ",8); fs_wr16(b+11,512); b[13]=(uint8_t)g->spc;
+    memcpy(b+3,"CIUKIOS ",8); fs_wr16(b+11,(uint16_t)g->bps); b[13]=(uint8_t)g->spc;
     fs_wr16(b+14,(uint16_t)g->reserved); b[16]=2; fs_wr16(b+17,(uint16_t)g->entries);
     if (g->sectors<=65535) fs_wr16(b+19,(uint16_t)g->sectors);
     else fs_wr32(b+32,g->sectors);
@@ -1199,7 +1550,7 @@ static void format_boot(uint8_t b[512], const struct removable_geometry *g,
      * USB CHS fields are advisory; LBA fields delimit all transfers. */
     fs_wr16(b+24,sectors_per_track);
     fs_wr16(b+26,heads);
-    fs_wr32(b+28,(uint32_t)v->part.start);
+    fs_wr32(b+28,(uint32_t)(v->part.start/(g->bps/512)));
     unsigned ext=36;
     if (g->type==32) {
         fs_wr32(b+36,g->fat); fs_wr32(b+44,2); fs_wr16(b+48,1); fs_wr16(b+50,6); ext=64;
@@ -1231,24 +1582,32 @@ static int format_bad_fat(struct storage_volume *v, const struct ciuki_media_for
     }
     return 0;
 }
-/* FM-33 and whole-diskette copy share the durable final publication. */
-static int format_publish_boot(struct storage_volume *v,uint32_t generation,const uint8_t *boot,uint8_t *check)
+/* FM-33 and whole-diskette copy share the durable final publication.
+ * fx-usbstick round 3: boot and check hold one logical sector of bps bytes. */
+static int format_publish_boot(struct storage_volume *v,uint32_t generation,const uint8_t *boot,uint8_t *check,
+                               unsigned bps)
 {
+    unsigned k=bps/512;
     int e=format_flush(v,generation);
-    if (!e) e=format_transfer(v,generation,0,1,(void *)boot,true);
+    if (!e) e=format_transfer(v,generation,0,k,(void *)boot,true);
     if (!e) e=format_flush(v,generation);
-    if (!e) e=format_transfer(v,generation,0,1,check,false);
-    if (!e && memcmp(boot,check,512)) e=-FS_EIO;
+    if (!e) e=format_transfer(v,generation,0,k,check,false);
+    if (!e && memcmp(boot,check,bps)) e=-FS_EIO;
     if (e) {
-        memset(check,0,512);
-        if (!format_transfer(v,generation,0,1,check,true)) (void)format_flush(v,generation);
+        memset(check,0,bps);
+        if (!format_transfer(v,generation,0,k,check,true)) (void)format_flush(v,generation);
     }
     return e;
 }
-static int format_write(struct storage_volume *v, const struct ciuki_media_format *r,
-                         const struct removable_geometry *g, const char label[11], uint8_t *b, uint32_t previous)
+/* b: one page (4096 bytes); check: one logical sector for the boot
+ * sector's read-back. fx-usbstick round 3: every transfer is whole logical
+ * sectors (format_sectors), at most a page at a time. */
+static int format_write_sectors(struct storage_volume *v, const struct ciuki_media_format *r,
+                                const struct removable_geometry *g, const char label[11], uint8_t *b, uint8_t *check,
+                                uint32_t previous)
 {
     uint8_t bad[512]={0};
+    const unsigned bps=g->bps, per=4096u/bps;
     /* Standard FDC media capacities: 360K/720K, 1.2M, 1.44M and 2.88M. */
     uint16_t sectors_per_track=g->sectors==720 || g->sectors==1440 ? 9 :
         g->sectors==2400 ? 15 : g->sectors==5760 ? 36 : 18, heads=2;
@@ -1267,7 +1626,7 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
             fs_service();
         }
     }
-    e=format_transfer(v,r->generation,0,1,b,false);
+    e=format_sectors(v,r->generation,g,0,1,b,false);
     if (e) return e;
     if (v->drive>=2) {
         sectors_per_track=fs_rd16(b+24); heads=fs_rd16(b+26);
@@ -1282,8 +1641,8 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
     if (!(r->flags&CIUKI_FORMAT_QUICK)) {
         format_progress(v,CIUKI_FORMAT_PHASE_SCAN,0,g->sectors);
         for (uint32_t lba=0;lba<g->sectors;) {
-            unsigned n=v->drive<2 ? 1 : g->sectors-lba<8 ? g->sectors-lba : 8;
-            e=format_transfer(v,r->generation,lba,n,b,false);
+            unsigned n=v->drive<2 ? 1 : g->sectors-lba<per ? g->sectors-lba : per;
+            e=format_sectors(v,r->generation,g,lba,n,b,false);
             if (e) {
                 if (e!=-FS_EIO || v->drive>=2 || g->type!=12 || lba<g->data ||
                     lba>=g->data+g->clusters*g->spc || format_live(v,r->generation)) return e;
@@ -1293,43 +1652,47 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
             lba+=n; format_progress(v,CIUKI_FORMAT_PHASE_SCAN,lba,g->sectors); fs_service();
         }
     }
-    memset(b,0,512);
+    memset(b,0,bps);
     uint32_t end=g->data+(g->type==32 ? g->spc : 0);
     format_progress(v,CIUKI_FORMAT_PHASE_METADATA,0,end);
-    e=format_transfer(v,r->generation,0,1,b,true);
+    e=format_sectors(v,r->generation,g,0,1,b,true);
     if (!e) e=format_flush(v,r->generation);
     if (e) return e;
     /* Reserved sectors, both FATs and the root directory/cluster. */
     memset(b,0,4096);
     for (uint32_t lba=1;lba<end;) {
-        unsigned n=end-lba<8 ? end-lba : 8;
-        e=format_transfer(v,r->generation,lba,n,b,true); if (e) return e;
+        unsigned n=end-lba<per ? end-lba : per;
+        e=format_sectors(v,r->generation,g,lba,n,b,true); if (e) return e;
         lba+=n; format_progress(v,CIUKI_FORMAT_PHASE_METADATA,lba,end); fs_service();
     }
     for (unsigned copy=0;copy<2;copy++) {
-        memset(b,0,512);
+        memset(b,0,bps);
         unsigned media=v->drive<2 ? (v->fat.media ? v->fat.media : 0xf0) : 0xf8;
         if (g->type==12) { b[0]=(uint8_t)media; b[1]=0xff; b[2]=0xff; }
         else if (g->type==16) { fs_wr16(b,(uint16_t)(0xff00u|media)); fs_wr16(b+2,0xffff); }
         else { fs_wr32(b,0x0fffff00u|media); fs_wr32(b+4,0x0fffffff); fs_wr32(b+8,0x0fffffff); }
-        e=format_transfer(v,r->generation,g->reserved+copy*g->fat,1,b,true); if (e) return e;
+        e=format_sectors(v,r->generation,g,g->reserved+copy*g->fat,1,b,true); if (e) return e;
     }
-    if (g->type==12) { e=format_bad_fat(v,r,g,bad,b); if (e) return e; }
+    /* Bad clusters exist only on diskettes (512-byte sectors). */
+    if (g->type==12 && bps==512) { e=format_bad_fat(v,r,g,bad,b); if (e) return e; }
     if (memcmp(label,"           ",11)) {
-        memset(b,0,512); memcpy(b,label,11); b[11]=8;
+        memset(b,0,bps); memcpy(b,label,11); b[11]=8;
         uint32_t root=g->type==32 ? g->data : g->reserved+2*g->fat;
-        e=format_transfer(v,r->generation,root,1,b,true); if (e) return e;
+        e=format_sectors(v,r->generation,g,root,1,b,true); if (e) return e;
     }
     if (g->type==32) {
-        memset(b,0,512); fs_wr32(b,0x41615252); fs_wr32(b+484,0x61417272);
+        /* FSInfo: its fields are in the sector's first 512 bytes whatever
+         * its size (fatgen103 FSInfo offsets; mkfs.fat writes 512 bytes
+         * of it into the zeroed logical sector). */
+        memset(b,0,bps); fs_wr32(b,0x41615252); fs_wr32(b+484,0x61417272);
         fs_wr32(b+488,g->clusters-1); fs_wr32(b+492,3); fs_wr32(b+508,0xaa550000);
-        e=format_transfer(v,r->generation,1,1,b,true);
-        if (!e) e=format_transfer(v,r->generation,7,1,b,true);
+        e=format_sectors(v,r->generation,g,1,1,b,true);
+        if (!e) e=format_sectors(v,r->generation,g,7,1,b,true);
         if (e) return e;
     }
     uint32_t serial=storage_format_serial(previous);
     format_boot(b,g,v,label,serial,sectors_per_track,heads);
-    if (g->type==32) e=format_transfer(v,r->generation,6,1,b,true);
+    if (g->type==32) e=format_sectors(v,r->generation,g,6,1,b,true);
     if (!e && v->formatting && __atomic_load_n(&v->format_generation,__ATOMIC_ACQUIRE)==r->generation) {
         uint32_t running=CIUKI_FORMAT_RUNNING;
         if (!__atomic_compare_exchange_n(&v->format_state,&running,CIUKI_FORMAT_COMMITTING,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
@@ -1337,8 +1700,18 @@ static int format_write(struct storage_volume *v, const struct ciuki_media_forma
     }
     if (!e) format_progress(v,CIUKI_FORMAT_PHASE_COMMIT,0,1);
     if (!e) fs_service();
-    if (!e) e=format_publish_boot(v,r->generation,b,b+512);
+    if (!e) e=format_publish_boot(v,r->generation,b,check,bps);
     if (!e) format_progress(v,CIUKI_FORMAT_PHASE_COMMIT,1,1);
+    return e;
+}
+static int format_write(struct storage_volume *v, const struct ciuki_media_format *r,
+                         const struct removable_geometry *g, const char label[11], uint8_t *b, uint32_t previous)
+{
+    /* The read-back shares b's page while two sectors fit in it. */
+    uint8_t *spare=g->bps*2u>4096u ? fs_page_alloc() : 0;
+    if (g->bps*2u>4096u && !spare) return -FS_ENOMEM;
+    int e=format_write_sectors(v,r,g,label,b,spare ? spare : b+g->bps,previous);
+    if (spare) fs_page_free(spare);
     return e;
 }
 /* Typed metadata only. Mount a private read-only view with the existing FAT
@@ -1369,7 +1742,8 @@ int storage_format_partition(struct storage *s,unsigned disk,const struct partit
     struct removable_geometry g;
     char label[11];
     if ((r->filesystem!=32 && (!family || r->filesystem!=family)) || (r->flags&~CIUKI_FORMAT_QUICK) ||
-        format_label(r->label,label) || !format_geometry(p->count,r->filesystem,false,&g)) return -FS_EINVAL;
+        format_label(r->label,label) ||
+        !format_geometry(p->count,r->filesystem,false,blkdev_logical_block_size(s->raw[disk].dev),&g)) return -FS_EINVAL;
     _Static_assert(sizeof(struct storage_volume)<=4096,"format view fits one page");
     struct storage_volume *v=fs_page_alloc();
     uint8_t *buffer=fs_page_alloc();
@@ -1411,17 +1785,17 @@ int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bo
         mask|=vfs_drive_mask(i);
     }
     if (!e && v->part.block.capacity>UINT32_MAX) e=-FS_EOPNOTSUPP;
-    /* fx-usbstick round 2 (I1): FORMAT writes 512-byte BPB sectors, which a
-     * disk with larger logical blocks refuses at mount (Linux fat_fill_super
-     * "logical sector size too small for device"); such a disk is formatted
-     * with its own sector size elsewhere (mkfs.fat -S, Windows). */
-    if (!e && dev && blkdev_logical_block_size(dev)>512) e=-FS_EOPNOTSUPP;
+    /* fx-usbstick round 3: a disk with larger logical blocks (4 KiB-sector
+     * USB disks) is formatted with its own sector size (format_geometry), as
+     * mkfs.fat does; round 2 refused it. */
+    unsigned bps=dev ? blkdev_logical_block_size(dev) : 512;
+    if (!e && d<2 && bps!=512) e=-FS_EOPNOTSUPP;
     uint32_t supported=0;
     static const unsigned families[]={12,16,32};
     for (unsigned i=0;!e && i<3;i++) {
         unsigned type=families[i];
         if (v->partition && type!=v->fat.type) continue;
-        if (format_geometry(v->part.block.capacity,type,d<2,&g)) supported|=format_family(type);
+        if (format_geometry(v->part.block.capacity,type,d<2,bps,&g)) supported|=format_family(type);
     }
     if (!e && execute && !(supported&format_family(r->filesystem))) e=-FS_EOPNOTSUPP;
     if (!e && !execute) {
@@ -1437,7 +1811,7 @@ int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bo
             dev->quarantined || dev->media_generation!=r->generation) e=-FS_EIO;
         uint8_t *buffer=0; bool detached=false,claimed=false; uint32_t previous_serial=0;
         if (!e) { buffer=fs_page_alloc(); if (!buffer) e=-FS_ENOMEM; }
-        if (!e && !format_geometry(v->part.block.capacity,r->filesystem,d<2,&g)) e=-FS_EINVAL;
+        if (!e && !format_geometry(v->part.block.capacity,r->filesystem,d<2,bps,&g)) e=-FS_EINVAL;
         if (!e) {
             v->formatting=true;
             claimed=true;
@@ -1460,10 +1834,14 @@ int storage_format_removable(struct storage *s, struct ciuki_media_format *r, bo
             }
             if (!e) { v->read_gate=true; e=VFS_IO(&s->vfs,fat_enable_write_removable(&v->fat)); }
             if (!e) e=format_live(v,r->generation);
+            /* fx-usbstick round 3: the new volume's identity (serial, BPB,
+             * label) is what a later UNIT ATTENTION's verify compares. */
+            if (!e && d>=2) VFS_IO_VOID(&s->vfs,identity_snapshot(v,false,REMOVABLE_FAT,0));
             if (!e) e=vfs_attach_locked(&s->vfs,d,&v->fat);
             if (!e) {
                 v->present=true; v->unformatted=false; s->vfs.drive_flags[d]|=VFS_DRIVE_REMOVABLE;
-                r->sectors=g.sectors; r->cluster_bytes=g.spc*512; r->supported_filesystems=supported;
+                /* sectors: 512-byte units, as GET reports the capacity. */
+                r->sectors=g.sectors*(g.bps/512); r->cluster_bytes=g.spc*g.bps; r->supported_filesystems=supported;
                 memset(r->label,0,sizeof(r->label)); memcpy(r->label,v->fat.volume_label,11);
             } else {
                 v->error=e; v->fat.mounted=false; v->read_gate=false;
@@ -1607,7 +1985,7 @@ int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *r, storage
     /* Only verified, durable data may become bootable. Publish sector zero
      * as a single sector, then verify it like every other transfer. */
     if (!e && write) {
-        e=VFS_IO(&s->vfs,format_publish_boot(v,r->generation,boot,check));
+        e=VFS_IO(&s->vfs,format_publish_boot(v,r->generation,boot,check,512));
     }
     /* Failed writes leave an unpublished raw identity for an explicit
      * retry/format; never remount a partially copied FAT as usable. */
