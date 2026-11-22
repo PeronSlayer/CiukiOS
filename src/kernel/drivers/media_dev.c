@@ -264,10 +264,12 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
         vfs_lock(&s->vfs,0);
         struct storage_volume *fat=&s->volumes[r.drive];
         struct fs_ro_volume *ro=s->vfs.ro_volumes[r.drive];
-        struct blkdev *parent=fat->present && fat->removable && s->vfs.volumes[r.drive]==&fat->fat ? fat->part.parent : 0;
+        /* fx-usbstick: a removable exFAT/NTFS volume (fs_ro) on a USB stick. */
+        bool rofs=fat->present && fat->removable && fat->rofs && ro==&fat->rofs->ro;
+        struct blkdev *parent=fat->present && fat->removable && (s->vfs.volumes[r.drive]==&fat->fat || rofs) ? fat->part.parent : 0;
         bool optical=false;
         for (unsigned slot=0;slot<STORAGE_DISKS;slot++) if (ro==&s->optical[slot]) optical=true;
-        if (!optical) ro=0;
+        if (!optical && !rofs) ro=0;
         struct blkdev *dev=parent ? parent : ro ? ro->dev : 0;
         if (!dev || dev->quarantined || dev->media_generation!=r.generation) {
             vfs_unlock(&s->vfs); return -EIO;
@@ -285,6 +287,8 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
                 if (parent) for (unsigned d=4;d<26;d++) {
                     struct storage_volume *v=&s->volumes[d];
                     if (v->present && v->removable && v->part.parent==parent && n->volume==&v->fat) match=true;
+                    if (v->present && v->removable && v->part.parent==parent && v->rofs && n->ro==&v->rofs->ro &&
+                        n->linked && n->generation==s->vfs.generation[d]) match=true;
                 }
                 if (!match) continue;
                 struct ciuki_media_program *program=&out.programs[out.count++];
@@ -368,7 +372,7 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
             } else if (ro && ro->mounted && ro->dev && !ro->dev->quarantined &&
                 ro->dev->media_generation==ro->mount_generation && ro->ops && ro->ops->name) {
                 /* By the driver's name, so this device does not link every filesystem driver. */
-                ksnprintf(out.name,sizeof(out.name),"%s",media_fs_name(ro->ops->name,"iso9660") ? "CDFS" : media_fs_name(ro->ops->name,"ntfs") ? "NTFS" : ro->ops->name); e=0;
+                ksnprintf(out.name,sizeof(out.name),"%s",media_fs_name(ro->ops->name,"iso9660") ? "CDFS" : media_fs_name(ro->ops->name,"ntfs") ? "NTFS" : media_fs_name(ro->ops->name,"exfat") ? "exFAT" : ro->ops->name); e=0;
             }
             if (!e) out.generation=s->vfs.generation[drive];
             vfs_unlock(&s->vfs);
@@ -432,6 +436,11 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
                 memcpy(v.label,fat->fat.volume_label,sizeof(fat->fat.volume_label));
             }
             struct fs_ro_volume *ro=s->vfs.ro_volumes[d];
+            if (fat->present && fat->removable && fat->rofs && ro==&fat->rofs->ro && !fat->part.parent->quarantined) {
+                v.flags=CIUKI_MEDIA_REMOVABLE; v.generation=s->vfs.generation[d];
+                ksnprintf(v.id,sizeof(v.id),"%s-%016llx-%llu",ro->ops->name,(unsigned long long)ro->volume_identity,(unsigned long long)ro->sectors);
+                memcpy(v.label,ro->volume_label,sizeof(v.label) < sizeof(ro->volume_label) ? sizeof(v.label) : sizeof(ro->volume_label));
+            }
             if (ro && ro->ops==&iso9660_ops && !ro->dev->quarantined && ro->dev->media_generation==ro->mount_generation) {
                 v.flags=CIUKI_MEDIA_OPTICAL; v.generation=s->vfs.generation[d];
                 ksnprintf(v.id,sizeof(v.id),"iso-%016llx",(unsigned long long)ro->volume_identity);
@@ -459,7 +468,8 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
             vfs_lock(&s->vfs,0);
             for (unsigned d=4;d<26;d++) {
                 struct storage_volume *v=&s->volumes[d];
-                if (v->present && v->removable && (s->vfs.volumes[d] || v->unformatted) && !v->part.parent->quarantined) {
+                bool rofs=v->rofs && s->vfs.ro_volumes[d]==&v->rofs->ro; /* fx-usbstick: exFAT/NTFS stick */
+                if (v->present && v->removable && (s->vfs.volumes[d] || v->unformatted || rofs) && !v->part.parent->quarantined) {
                     state.removable_mask|=1u<<d; state.generation[d]=v->part.parent->media_generation;
                     state.type[d]=CIUKI_MEDIA_USB;
                 } else if (v->safely_removed && v->part.parent) {

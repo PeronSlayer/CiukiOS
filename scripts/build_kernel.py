@@ -361,6 +361,16 @@ def main() -> int:
         run(["clang", *CFLAGS, *hid_recipe["flags"](), *hid_recipe["includes"](), "-c", str(c), "-o", str(o)])
         hid_objs.append(o)
     objs.append(hid_recipe["combine"](run, hid_objs, OBJ / "hid_linux.o"))
+    # fx-usbstick: the Linux v6.12 exFAT driver (fs/exfat) and fs/nls/nls_base.c,
+    # unmodified, over fs/exfat/linux_port.c and the fs_ro adapter
+    # fs/exfat/exfat_glue.c; one object exporting only exfat_ops (fs_ro.h).
+    exfat_recipe = runpy.run_path(str(SRC / "fs/exfat/build.py"))
+    exfat_objs = []
+    for c in exfat_recipe["sources"]():
+        o = OBJ / ("exfat_" + c.parent.name + "_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *exfat_recipe["flags"](c), *exfat_recipe["includes"](c), "-c", str(c), "-o", str(o)])
+        exfat_objs.append(o)
+    objs.append(exfat_recipe["combine"](run, exfat_objs, OBJ / "exfat_linux.o"))
     # fx-s3virge: the X.Org S3 ViRGE DDX and the shared X server service layer
     # (drivers/video/xddx), compiled with the kernel's code-generation flags
     # into one object that exports only the driver's port interface.

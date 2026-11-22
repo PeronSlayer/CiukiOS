@@ -67,6 +67,10 @@ bool native_migrate_hold(void) __attribute__((weak));
 #else
 #include <time.h>
 #endif
+/* fx-usbstick: removable NTFS sticks reference ntfs_ops from add_removable;
+ * transport-only harnesses (tests/host/usb) link no NTFS driver. Weak before
+ * the first use, so every reference in this file is weak. */
+#pragma weak ntfs_ops
 
 static struct storage system_storage;
 /* fx-emptydrive: floppy drives found before storage_setup; it reserves them. */
@@ -612,6 +616,60 @@ int storage_add_blank_floppy(struct storage *s,struct blkdev *dev,unsigned drive
 }
 int storage_add_floppy(struct storage *s, struct blkdev *dev, unsigned drive)
 { return drive<2 ? add_removable(s,dev,0,0,0,drive) : -FS_EINVAL; }
+/* fx-usbstick: what a removable partition holds. MBR FAT system IDs are
+ * FAT (fat_prepare_removable proves the BPB). Type 07h, a GPT Basic Data
+ * partition and a table-less medium are classified by their boot sector:
+ * exFAT (Microsoft exFAT specification 3.1.1-3.1.2: JumpBoot EB 76 90,
+ * FileSystemName "EXFAT   ", signature 55AAh), NTFS ("NTFS    " OEM ID,
+ * read through the existing NTFS path, f4-04/fx-bc-ntfsw), otherwise a FAT
+ * boot sector (jump, 512 bytes per sector, as the superfloppy test below).
+ * Windows gives a letter to a GPT Basic Data partition only, never to an
+ * EFI System or other GPT type on removable media. exFAT needs the ported
+ * driver; a kernel or fixture without it leaves the partition unmounted. */
+extern const struct fs_ro_ops exfat_ops __attribute__((weak));
+enum removable_kind { REMOVABLE_SKIP, REMOVABLE_FAT, REMOVABLE_EXFAT, REMOVABLE_NTFS };
+static enum removable_kind removable_classify(const uint8_t *b, const struct partition *p, bool whole)
+{
+    bool signed_boot = fs_rd16(b + 510) == 0xaa55;
+    if (!whole && !p->gpt && fat_partition(p->type)) return REMOVABLE_FAT;
+    if (!whole && !p->gpt && p->type != 0x07) return REMOVABLE_SKIP;
+    if (p->gpt && !p->basic_data) return REMOVABLE_SKIP;
+    if (signed_boot && !memcmp(b + 3, "EXFAT   ", 8) && b[0] == 0xeb && b[1] == 0x76 && b[2] == 0x90)
+        return &exfat_ops ? REMOVABLE_EXFAT : REMOVABLE_SKIP;
+    if (signed_boot && !memcmp(b + 3, "NTFS    ", 8)) return &ntfs_ops ? REMOVABLE_NTFS : REMOVABLE_SKIP;
+    if (!whole && !p->gpt) return REMOVABLE_SKIP; /* 07h: HPFS or unknown */
+    if (signed_boot && fs_rd16(b + 11) == 512 && (b[0] == 0xe9 || (b[0] == 0xeb && b[2] == 0x90))) return REMOVABLE_FAT;
+    return REMOVABLE_SKIP;
+}
+/* Namespace held. A free storage_ntfs slot for a removable fs_ro volume. */
+static struct storage_ntfs *removable_ro_slot(struct storage *s, struct blkdev *dev, const struct partition *p,
+                                              const struct fs_ro_ops *ops, unsigned d, unsigned partition)
+{
+    unsigned slot = 0;
+    while (slot < STORAGE_NTFS && (s->ntfs[slot].present || s->ntfs[slot].mounting || s->ntfs[slot].ro.mounted)) slot++;
+    if (slot == STORAGE_NTFS) return 0;
+    struct storage_ntfs *n = &s->ntfs[slot];
+    memset(n, 0, sizeof(*n));
+    if (blkpart_init(&n->part, dev, p)) { memset(n, 0, sizeof(*n)); return 0; }
+    n->io = (struct blkdev){ .read = ntfs_read, .write = ntfs_write, .flush = ntfs_flush, .media_check = ntfs_media,
+        .capacity = p->count, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_UNKNOWN, .ctx = n };
+    refresh_ntfs(n);
+    n->present = true; n->removable = true; n->ops = ops; n->drive = d;
+    n->disk = UINT32_MAX; n->partition = partition; n->writable_allowed = !s->setup_mode;
+    return n;
+}
+static void removable_ro_release(struct storage *s, struct storage_volume *v)
+{
+    struct storage_ntfs *n = v->rofs;
+    if (!n) return;
+    cache_invalidate(&s->cache, &n->io, true);
+    memset(n, 0, sizeof(*n));
+    v->rofs = 0;
+}
+static const char *removable_fs_name(const struct storage_volume *v)
+{
+    return v->rofs && v->rofs->ops && v->rofs->ops->name ? v->rofs->ops->name : "fat";
+}
 static int add_removable(struct storage *s, struct blkdev *dev,
                          bool (*cancel)(void *), void (*pause)(void *), void *ctx, unsigned fixed)
 {
@@ -626,12 +684,15 @@ static int add_removable(struct storage *s, struct blkdev *dev,
     }
     vfs_unlock(&s->vfs);
     struct partition_table table;
-    e=partition_scan(dev,&table);
+    /* fx-usbstick: removable media keep 32-bit MBR LBAs and GPT; A:/B:
+     * keep the fixed-disk rules (a diskette never carries either). */
+    e=fixed<2 ? partition_scan(dev,&table) : partition_scan_removable(dev,&table);
     uint8_t b[512];
     if (e && e!=-FS_EINVAL) return e;
     int r=dev->read(dev,0,1,b); if (r) return r;
     bool whole=!table.count && !table.ebr_reads && fs_rd16(b+510)==0xaa55 &&
-        fs_rd16(b+11)==512 && (b[0]==0xe9 || (b[0]==0xeb && b[2]==0x90));
+        ((fs_rd16(b+11)==512 && (b[0]==0xe9 || (b[0]==0xeb && b[2]==0x90))) ||
+         (fixed>=2 && !memcmp(b+3,"EXFAT   ",8))); /* fx-usbstick: exFAT superfloppy (no BPB at 11) */
     if (whole) { table.count=1; table.entries[0]=(struct partition){.count=dev->capacity}; e=0; }
     /* Blank superfloppies retain a letter without inventing a FAT mount.
      * A signed but malformed table is refused, never erased as blank media. */
@@ -642,7 +703,16 @@ static int add_removable(struct storage *s, struct blkdev *dev,
     unsigned prepared[26], count=0, attempted[26], attempts=0;
     for (unsigned i=0;i<table.count;i++) {
         struct partition *p=&table.entries[i];
-        if (!whole && !fat_partition(p->type)) continue;
+        enum removable_kind kind=REMOVABLE_FAT;
+        if (!blank) {
+            uint8_t boot[512];
+            if (whole) memcpy(boot,b,sizeof(boot));
+            else if (!fat_partition(p->type) || p->gpt) { r=dev->read(dev,p->start,1,boot); if (r) return r; }
+            else memset(boot,0,sizeof(boot));
+            kind=removable_classify(boot,p,whole);
+            if (kind==REMOVABLE_SKIP) continue;
+            if (fixed<2 && kind!=REMOVABLE_FAT) continue;
+        }
         r=removable_lock(s,cancel,pause,ctx); if (r) return r;
         if (s->stopped || dev->quarantined) { vfs_unlock(&s->vfs); return -FS_EIO; }
         unsigned d=fixed;
@@ -662,6 +732,14 @@ static int add_removable(struct storage *s, struct blkdev *dev,
         v->removable=true; v->drive=d; v->disk=UINT32_MAX; v->partition=whole ? 0 : i+1;
         r=blkpart_init(&v->part,dev,p);
         if (!r && fixed<2) v->fat.preparing=true; /* reserve A:/B: before the first unlocked wait */
+        v->rofs=0;
+        if (!r && (kind==REMOVABLE_EXFAT || kind==REMOVABLE_NTFS)) {
+            /* The slot is taken now; the fs_ro mount runs at publication
+             * under the namespace lock (fs_ro.h: driver calls serialize
+             * there), like storage_ntfs_mount. */
+            v->rofs=removable_ro_slot(s,dev,p,kind==REMOVABLE_EXFAT ? &exfat_ops : &ntfs_ops,d,v->partition);
+            if (!v->rofs) r=-FS_ENOSPC;
+        }
         vfs_unlock(&s->vfs);
         if (!r && fixed<2 && v->io.ctx) {
             /* A:/B: reuse their retained view, unlike USB's never-reused
@@ -677,13 +755,16 @@ static int add_removable(struct storage *s, struct blkdev *dev,
         if (!r) {
             v->io=(struct blkdev){.read=volume_read,.write=volume_write,.capacity=p->count,.sector_size=512,.ctx=v};
             refresh_volume(v);
-            r=blank ? 0 : fat_prepare_removable(&v->fat,&s->cache,&v->io,0,p->count);
-            v->fat.write_through=true;
+            if (v->rofs) { v->fat.mounted=false; v->fat.type=0; }
+            else {
+                r=blank ? 0 : fat_prepare_removable(&v->fat,&s->cache,&v->io,0,p->count);
+                v->fat.write_through=true;
+            }
         }
         v->writes_before_gate=v->writes;
         if (!r && (s->stopped || dev->quarantined || (cancel && cancel(ctx)))) r=-FS_EIO;
         if (!r) {
-            v->read_gate=!(v->fat.ro_reasons & ~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG));
+            v->read_gate=v->rofs || !(v->fat.ro_reasons & ~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG));
             if (v->read_gate) v->read_sequence=++s->sequence;
         }
         /* No parser I/O remains: publish using the one shared cache. Failure
@@ -691,7 +772,7 @@ static int add_removable(struct storage *s, struct blkdev *dev,
         v->fat.preparing=false;
         v->error=r;
         if (!r) prepared[count++]=d;
-        if (r) v->fat.mounted=false;
+        if (r) { v->fat.mounted=false; if (v->rofs) { vfs_lock(&s->vfs,0); removable_ro_release(s,v); vfs_unlock(&s->vfs); } }
         if (r && !e) e=r;
         if (cancel && cancel(ctx)) { e=-FS_EAGAIN; break; }
         if (dev->quarantined) { e=-FS_EIO; break; }
@@ -702,7 +783,19 @@ static int add_removable(struct storage *s, struct blkdev *dev,
         if (s->stopped || dev->quarantined) e=-FS_EIO;
         for (unsigned i=0;!e && i<count;i++) {
             unsigned d=prepared[i];struct storage_volume *v=&s->volumes[d];
-            e=v->unformatted ? 0 : vfs_attach_locked(&s->vfs,d,&v->fat);
+            if (v->rofs) {
+                struct storage_ntfs *n=v->rofs;
+                vfs_reserve_locked(&s->vfs,vfs_drive_mask(d)); vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
+                n->mounting=true; refresh_ntfs(n);
+                e=s->stopped || dev->quarantined ? -FS_EIO :
+                    VFS_IO(&s->vfs,fs_ro_mount(&n->ro,n->ops,&s->cache,&n->io,0,n->io.capacity));
+                if (!e) e=vfs_attach_ro_locked(&s->vfs,d,&n->ro);
+                if (e && n->ro.mounted && s->vfs.ro_volumes[d]!=&n->ro) VFS_IO_VOID(&s->vfs,fs_ro_unmount(&n->ro));
+                n->mounting=false; n->error=e;
+                klog("[usb-storage] volume drive=%c part=%u fs=%s mode=%s label=%s error=%d reason=%s",
+                     'A'+d,v->partition,n->ops->name,n->ro.writable ? "rw" : "ro",n->ro.volume_label,e,
+                     n->ro.ro_reason ? n->ro.ro_reason : n->ro.diagnostic ? n->ro.diagnostic : "none");
+            } else e=v->unformatted ? 0 : vfs_attach_locked(&s->vfs,d,&v->fat);
             if (!e) { v->present=true;s->vfs.drive_flags[d]|=VFS_DRIVE_REMOVABLE; if (v->unformatted) namespace_changed(); }
         }
         /* All letters appear together. An attach refusal rolls back namespace
@@ -710,19 +803,24 @@ static int add_removable(struct storage *s, struct blkdev *dev,
         if (e) for (unsigned i=0;i<count;i++) {
             unsigned d=prepared[i];struct storage_volume *v=&s->volumes[d];
             if (s->vfs.volumes[d]==&v->fat) {s->vfs.volumes[d]=0;s->vfs.generation[d]++;s->vfs.drive_flags[d]=0;namespace_changed();}
+            if (v->rofs) {
+                if (s->vfs.ro_volumes[d]==&v->rofs->ro) { vfs_ro_expire_locked(&s->vfs,d); s->vfs.drive_flags[d]=0; }
+                removable_ro_release(s,v);
+            }
             v->present=false;
         }
         vfs_unlock(&s->vfs);
     }
     if (e) for (unsigned i=0;i<count;i++) {
         struct storage_volume *v=&s->volumes[prepared[i]];v->error=e;v->fat.mounted=false;
+        if (v->rofs && !v->present) { vfs_lock(&s->vfs,0); removable_ro_release(s,v); vfs_unlock(&s->vfs); }
     }
     /* Successful volume records belong to the caller, after it ends binding.
      * Failed candidates stay visible as diagnostics without a namespace. */
     for (unsigned i=0;e && i<attempts;i++) {
         struct storage_volume *v=&s->volumes[attempted[i]];
-        klog("[usb-storage] volume drive=%c part=%u fat=%u mode=%s dirty=%u error=%d mount_ms=%u repair_ms=%u clusters=%u spc=%u",
-             'A'+v->drive,v->partition,v->fat.type,v->fat.readonly ? "ro" : "rw",
+        klog("[usb-storage] volume drive=%c part=%u fs=%s fat=%u mode=%s dirty=%u error=%d mount_ms=%u repair_ms=%u clusters=%u spc=%u",
+             'A'+v->drive,v->partition,removable_fs_name(v),v->fat.type,v->fat.readonly ? "ro" : "rw",
              !!(v->fat.ro_reasons & FAT_RO_DIRTY),v->error,v->fat.mount_ms,v->fat.repair_ms,v->fat.clusters,v->fat.spc);
     }
     return e;
@@ -738,6 +836,13 @@ int storage_remove_removable_locked(struct storage *s, struct blkdev *dev, bool 
         for (unsigned d=0;d<26;d++) {
             struct storage_volume *v=&s->volumes[d];
             if (!v->present || !v->removable || v->part.parent!=dev) continue;
+            if (v->rofs) {
+                /* fx-usbstick: an exFAT/NTFS medium is gone: its cached
+                 * blocks are lost, never written back to another medium. */
+                refresh_ntfs(v->rofs); cache_media_lost(&s->cache,&v->rofs->io);
+                klog("[storage] completion drive=%c kind=durable result=%d incomplete=1 fs=%s",'A'+d,-FS_EIO,removable_fs_name(v));
+                continue;
+            }
             v->io.quarantined=true;
             if (pagefile_on(s,&v->fat)) { system_pagefile.lost=true; if (pager_media_lost) pager_media_lost(); }
             cache_completion(&s->cache,&v->io,&v->fat.completion);
@@ -756,6 +861,17 @@ int storage_remove_removable_locked(struct storage *s, struct blkdev *dev, bool 
     if (!surprise) for (unsigned d=0;d<26;d++) {
         struct storage_volume *v=&s->volumes[d];
         if (!v->present || !v->removable || v->part.parent!=dev) continue;
+        if (v->rofs) {
+            /* fx-usbstick: the same refusal as vfs_detach_locked, before any
+             * volume of the device is synchronized or detached. */
+            struct fs_ro_volume *ro=&v->rofs->ro;
+            if (s->vfs.ro_volumes[d]!=ro) continue;
+            for (unsigned i=0;i<VFS_NODES;i++) if (s->vfs.nodes[i].refs && s->vfs.nodes[i].ro==ro && s->vfs.nodes[i].generation==s->vfs.generation[d]) return -FS_EBUSY;
+            if (px_ro_busy && px_ro_busy(&s->vfs,ro)) return -FS_EBUSY;
+            for (unsigned i=0;i<VFS_TABLES;i++) if (s->vfs.tables[i] && s->vfs.tables[i]->cwd_cluster[d]) return -FS_EBUSY;
+            int e=cache_error(&s->cache,&v->rofs->io); if (e) return e;
+            continue;
+        }
         if (pagefile_on(s,&v->fat)) return -FS_EBUSY; /* live slots or I/O depend on it */
         for (unsigned i=0;i<VFS_NODES;i++) if (s->vfs.nodes[i].refs && s->vfs.nodes[i].volume==&v->fat) return -FS_EBUSY;
         if (px_volume_busy && px_volume_busy(&s->vfs,&v->fat)) return -FS_EBUSY;
@@ -766,7 +882,11 @@ int storage_remove_removable_locked(struct storage *s, struct blkdev *dev, bool 
     }
     if (!surprise) for (unsigned d=0;d<26;d++) {
         struct storage_volume *v=&s->volumes[d];
-        if (v->present && v->removable && v->part.parent==dev && v->fat.mounted) {
+        if (v->present && v->removable && v->part.parent==dev && v->rofs && v->rofs->ro.mounted && v->rofs->ro.writable) {
+            int e=VFS_IO(&s->vfs,fs_ro_sync(&v->rofs->ro)); if (e) return e; /* clears exFAT VolumeDirty */
+            e=VFS_IO(&s->vfs,cache_barrier(&s->cache,&v->rofs->io)); if (e) return e;
+        }
+        if (v->present && v->removable && v->part.parent==dev && !v->rofs && v->fat.mounted) {
             int e=VFS_IO(&s->vfs,fat_commit(&v->fat)); if (e) return e;
         }
     }
@@ -777,6 +897,17 @@ int storage_remove_removable_locked(struct storage *s, struct blkdev *dev, bool 
     for (unsigned d=0;d<26;d++) {
         struct storage_volume *v=&s->volumes[d];
         if (!v->present || !v->removable || v->part.parent!=dev) continue;
+        if (v->rofs) {
+            if (s->vfs.ro_volumes[d]==&v->rofs->ro) {
+                if (surprise) vfs_ro_expire_locked(&s->vfs,d);
+                else { int e=vfs_detach_locked(&s->vfs,d); if (e) return e; }
+            } else if (v->rofs->ro.mounted) VFS_IO_VOID(&s->vfs,fs_ro_unmount(&v->rofs->ro));
+            s->vfs.drive_flags[d]=0;
+            if (!surprise) cache_invalidate(&s->cache,&v->rofs->io,true);
+            memset(v->rofs,0,sizeof(*v->rofs)); v->rofs=0;
+            v->fat.mounted=false; v->present=false; v->unformatted=false;
+            continue;
+        }
         if (s->vfs.volumes[d]) {
             if (surprise) {
                 if (px_volume_detached) px_volume_detached(&s->vfs,d);

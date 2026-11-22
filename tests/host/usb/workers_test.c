@@ -49,6 +49,20 @@ static bool input_pending;
 static struct kwait input_changed;
 static bool hid_pending(void *arg) { (void)arg;return input_pending; }
 void usb_host_quarantine(struct usb_host *h,const char *why) { (void)h;(void)why;assert(0); }
+/* fx-usbstick: the root-hub poll timer, armed by start_services on the next
+ * 250 ms boundary for every controller, re-armed by its callback. */
+static struct { struct ktimer *timer; uint64_t deadline; void *owner; const uint32_t *generation; ktimer_fn fn; } arms[8];
+static unsigned arm_count, rh_polls, rh_wakes;
+static uint32_t rh_pending_mask;
+static struct task *deadline_task; static uint64_t deadline_tick;
+void ktimer_arm(struct ktimer *t,uint64_t deadline,unsigned kind,void *owner,const uint32_t *generation,ktimer_fn fn)
+{
+    assert(arm_count<8 && !kind && generation && *generation && fn);
+    arms[arm_count++]=(__typeof__(arms[0])){t,deadline,owner,generation,fn};
+}
+bool usb_rh_poll(struct usb_host *h) { rh_polls++;return (rh_pending_mask>>(h==&hosts[1]))&1; }
+void task_device_deadline(struct task *t,uint64_t deadline) { deadline_task=t;deadline_tick=deadline; }
+void kwait_wake_irq(struct kwait *q,bool io) { assert(io);rh_wakes++;for(unsigned n=0;n<3;n++) if(waiting[n]==q) workers[n].due=g_ticks; }
 void usb_hid_service(struct usb_host *h)
 {
     if(h!=&hosts[0]) return;
@@ -102,7 +116,28 @@ int main(void)
         assert(scans==2 && polls==(mode==0 ? 125u:mode==1 ? 3u:1u) && g_ticks==500);
         assert(host_turns==(mode==1 ? 4u:2u));
     }
+    /* fx-usbstick: every controller's poll timer is armed on a 250 ms boundary
+     * by start_services; a poll that sees a pending root-port change wakes
+     * that controller's worker with a device service deadline, a quiet poll
+     * wakes nobody, and each callback re-arms on the next boundary. */
+    memset(workers,0,sizeof(workers));memset(waiting,0,sizeof(waiting));arm_count=0;
+    created=started=0;g_ticks=1234;hosts[0].irq_attached=hosts[1].irq_attached=true;
+    static const struct usb_hc_ops poll_ops;
+    for(unsigned i=0;i<host_count;i++) hosts[i].ops=&poll_ops;
+    start_services();assert(arm_count==host_count);
+    for(unsigned i=0;i<host_count;i++) {
+        assert(arms[i].owner==&hosts[i] && arms[i].deadline==1250 && hosts[i].rh_worker==&workers[i].task);
+    }
+    waiting[0]=&hosts[0].changed;workers[0].due=UINT64_MAX; /* worker 0 sleeps on its controller */
+    g_ticks=1250;hosts[0].irq_pending=false;rh_pending_mask=0;
+    arms[0].fn(arms[0].owner,*arms[0].generation,0);
+    assert(rh_polls==1 && !rh_wakes && !hosts[0].irq_pending && arm_count==host_count+1 && arms[host_count].deadline==1500);
+    rh_pending_mask=1;arms[0].fn(arms[0].owner,*arms[0].generation,0);
+    assert(rh_wakes==1 && hosts[0].irq_pending && deadline_task==&workers[0].task && deadline_tick==1250 && workers[0].due==1250);
+    hosts[0].rh_generation++;unsigned before=rh_polls;
+    arms[0].fn(arms[0].owner,*arms[0].generation-1,0);assert(rh_polls==before); /* stale generation */
     for(unsigned i=0;i<host_count;i++) fs_lock_destroy(&hosts[i].transfer_lock);
+    puts("USB workers fx-usbstick: root-hub poll timer per controller on 250 ms boundaries, change wakes its worker with a device deadline, quiet poll wakes nobody PASS");
     puts("USB workers: real tasks, 500 ms bind on host 1; host 0 has 2 scan turns + 2 completion turns; bounded 4 ms fallback only without IRQ PASS");
     puts("USB workers idle IRQ host: 4 topology scan deadlines/s, zero periodic HID wakes, zero interrupts PASS");
 }

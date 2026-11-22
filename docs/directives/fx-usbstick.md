@@ -1,0 +1,31 @@
+# fx-usbstick — a 64 GB USB stick inserted on the trial machine was never read (2026-11-22)
+
+Owner, 2026-11-22 00:44: "quando ho inserito una chiavetta da 64gb non me l'ha letta". Logs (private, read in place):
+/home/peronslayer/Desktop/CiukiOS/legacy/local/physical/t23-20261122/BOOT2.LOG (boot 57), BOOT1.LOG (boot 58, away from
+the lab), BOOT.LOG (boot 59). In all three the only USB records are the boot-time enumeration of the three UHCI
+controllers (the Logitech receiver 046d:c52b on usb-45xx port 1, port 2 empty): NO port connect/status event appears
+after boot, so the inserted stick was never even seen (hot-plug), let alone bound by src/kernel/usb/usb_storage.c.
+The stick's file system is unknown; a 64 GB stick ships formatted exFAT (FAT32 only if reformatted).
+Area method, Windows 98 behaviour (and Windows 98 SE/ME's USB mass storage). Model claude-opus-5-5, effort xhigh
+(kernel). Base wt/beta-img53L (dc66d4e46). Worktree ~/Desktop/CiukiDEV/CiukiOS-wt-usbstick. No commits, no QEMU, no
+image builds. Driver rules (AGENTS.md): copy the working sequences of Linux (uhci-hcd root-hub polling, usb-storage,
+the SCSI layer) and record the source file and version.
+
+1. **Hot-plug:** UHCI has no root-hub change interrupt; Linux polls the root hub (uhci-hcd rh timer, 250 ms while
+   ports are idle; hub_events). Find why CiukiOS never reports a status change after boot on the T23's ICH3-M UHCI
+   controllers (polling never armed, stopped after enumeration, suspended ports, the legacy-support handoff, a lock)
+   and make insertion and removal of any device work at any time, with the same records as at boot. Also hubs.
+2. **Mass storage end to end:** bind (bulk-only transport, SCSI INQUIRY/TEST UNIT READY/READ CAPACITY(10) and (16)
+   when needed, MODE SENSE, REQUEST SENSE retries as Linux usb-storage and the unusual-devices quirks), full-speed
+   transfers on UHCI for USB 2.0 sticks, partition table (MBR and GPT protective), volume mount with a drive letter,
+   AutoPlay prompt, Files/My Computer showing it, safe removal ("Remove Hardware"/eject) and surprise removal without
+   corrupting the cache. Large sticks (64 GB and more).
+3. **File systems on removable media:** FAT12/16/32 of any size, and **exFAT** — a 64 GB stick is exFAT out of the box.
+   Windows 98 cannot read exFAT, but CiukiOS must read the media its users plug in: port the Linux exfat driver
+   (fs/exfat, the version the tree pins for other Linux code or the current stable one; state it) as a whole behind
+   the VFS, read and write, with fsck-clean writes (host tests against exfatprogs-made images if available on the host,
+   otherwise fixtures built by the port's own mkfs logic) — never a hand-made exFAT. NTFS sticks: read through the
+   existing NTFS read-only path.
+4. Host tests for each stage (a USB device model on the host for hot-plug and BOT), suites green (USB, storage, fs,
+   desktop AutoPlay/Files touched), docs/validation/fx-usbstick.md, report build/codex/fx-usbstick-report.md with the
+   trial-machine checks (insert at desktop, at boot, remove, copy a file each way, exFAT and FAT32 sticks).

@@ -373,20 +373,20 @@ void usb_host_take(struct usb_host *h)
 {
     for (;;) {
         fs_lock_take(&h->transfer_lock);
-        if (!h->busy && !h->suspended) { h->busy = true; return; }
+        if (!h->busy && !h->suspended) { h->busy = true; h->busy_site = (uintptr_t)__builtin_return_address(0); return; }
         usb_hid_service(h);
         fs_lock_drop(&h->transfer_lock);
         h->io.sleep(h->io.cookie, 1);
     }
 }
 void usb_host_drop(struct usb_host *h)
-{ h->busy = false; fs_lock_drop(&h->transfer_lock); }
+{ h->busy = false; h->busy_site = 0; fs_lock_drop(&h->transfer_lock); }
 bool usb_host_take_until(struct usb_host *h, uint64_t deadline)
 {
     for (unsigned waits = 0; waits < USB_BIND_TIMEOUT_MS; waits++) {
         if (usb_expired(h, deadline)) return false;
         if (fs_lock_try_take(&h->transfer_lock)) {
-            if (!h->busy && !h->suspended) { h->busy = true; return true; }
+            if (!h->busy && !h->suspended) { h->busy = true; h->busy_site = (uintptr_t)__builtin_return_address(0); return true; }
             usb_hid_service(h);
             fs_lock_drop(&h->transfer_lock);
         }
@@ -1207,12 +1207,14 @@ descriptor_ready:
     if (err != 18 || b[0] != 18 || b[1] != 1 || b[7] != d->ep0 || !b[17]) goto failed;
     d->class_code = b[4]; d->vendor = (uint16_t)le16(b + 8); d->product = (uint16_t)le16(b + 10);
     unsigned serial_index=b[16];
+    unsigned bcd_device=le16(b + 12); /* fx-usbstick: unusual_devs.h matches bcdDevice ranges */
     klog("[usb] device addr=%u vid:pid=%04x:%04x class=%02x speed=%s", d->address, d->vendor, d->product, d->class_code, low ? "low" : d->high_speed ? "high" : "full");
     err = usb_control(d, 0x80, 6, 0x200, 0, b, 9);
     if (err != 9 || b[0] != 9 || b[1] != 2) goto failed;
     unsigned len = le16(b + 2); if (len < 9 || len > sizeof(b)) goto failed;
     err = usb_control(d, 0x80, 6, 0x200, 0, b, len); if (err != (int)len) goto failed;
     err = usb_parse_config(d, b, len); if (err) goto failed;
+    d->storage.bcd_device = (uint16_t)bcd_device; /* usb_parse_config resets d->storage */
     unsigned host_index = 0;
     for (unsigned i = 0; i < host_count; i++) if (&hosts[i] == h) { host_index = i; break; }
     if (!system_admit(0x60000u + host_index * USB_DEVICE_MAX + slot, d->storage.bound ? "usb-storage" : "usb-host")) {
@@ -1305,6 +1307,67 @@ static bool resume_hid_fault(struct usb_host *h, struct usb_device *d)
     if (host_reset_resume(h)) usb_host_quarantine(h, "resume_failed");
     return true;
 }
+/* fx-usbstick: the root-hub status poll (see struct usb_host). Raw PORTSC
+ * per controller family, without the W1C acknowledgements the worker owns:
+ * UHCI 1.1 2.1.7 (CSC bit 1, PEDC bit 3, CCS bit 0), OHCI 1.0a 7.4.4
+ * (CSC bit 16, PESC bit 17, CCS bit 0), EHCI 1.0 2.3.9 (CSC bit 1, PEC
+ * bit 3, OCC bit 5, CCS bit 0; a companion-owned port belongs to its
+ * companion). Linux v6.12 uhci-hub.c get_hub_status_data reports a port
+ * whose RWC_BITS (OCC|PEC|CSC) are set; a connection state that differs
+ * from what the worker last recorded is also a change here, so a change
+ * acknowledged by firmware (SMI legacy support) is not lost either. */
+static bool rh_port(struct usb_host *h, unsigned p, unsigned *raw, bool *connected)
+{
+    unsigned v; bool change;
+    if (h->pci.prog_if == 0) {
+        v = h->io.read(h->io.cookie, 0x10 + 2 * p, 2) & 0xffffu;
+        if (v == 0xffffu) { *raw = v; return false; }
+        change = v & 0x000au; *connected = v & 1u;
+    } else if (h->pci.prog_if == 0x10) {
+        v = h->io.read(h->io.cookie, 0x54 + 4 * p, 4);
+        if (v == UINT32_MAX) { *raw = v; return false; }
+        change = v & 0x00030000u; *connected = v & 1u;
+    } else {
+        v = h->io.read(h->io.cookie, h->ehci_caplen + 0x44u + 4 * p, 4);
+        if (v == UINT32_MAX || (v & 0x2000u)) { *raw = v; return false; }
+        change = v & 0x2au; *connected = v & 1u;
+    }
+    *raw = v;
+    return change || *connected != !!(h->root_status[p] & USB_PORT_CONNECTED);
+}
+bool usb_rh_poll(struct usb_host *h)
+{
+    if (!h || !h->ops || !h->ready || h->quarantined || h->suspended || !h->scanned) return false;
+    uint64_t now = h->io.now(h->io.cookie);
+    unsigned raw[USB_PORT_MAX] = {0};
+    uint32_t mask = 0;
+    bool connected[USB_PORT_MAX] = {0};
+    for (unsigned p = 0; p < h->ports && p < USB_PORT_MAX; p++)
+        if (rh_port(h, p, &raw[p], &connected[p])) mask |= 1u << p;
+    uint32_t f = usb_irq_save();
+    h->rh_polls++;
+    uint32_t fresh = mask & ~h->rh_pending;
+    if (fresh && !h->rh_pending) { h->rh_pending_since = now; h->rh_pending_scans = h->rh_scans; h->rh_stall_reported = false; }
+    h->rh_pending |= fresh;
+    /* No scan has started since the change was first seen. */
+    bool stall = h->rh_pending && !h->rh_stall_reported && h->rh_scans == h->rh_pending_scans &&
+        (int64_t)(now - h->rh_pending_since) >= (int64_t)USB_RH_STALL_MS;
+    if (stall) h->rh_stall_reported = true;
+    uint32_t pending = h->rh_pending;
+    usb_irq_restore(f);
+    for (unsigned p = 0; fresh && p < h->ports && p < USB_PORT_MAX; p++) {
+        if (!(fresh & (1u << p))) continue;
+        unsigned n = ++h->rh_changes;
+        if (n <= 32 || !(n % 64))
+            klog("[usb] roothub change controller=%s port=%u portsc=%08x connected=%u tick=%llu polls=%u count=%u",
+                 h->owner, p + 1, raw[p], connected[p], now, h->rh_polls, n);
+    }
+    if (stall)
+        klog("[usb] roothub stall controller=%s ports=%x pending_ms=%llu last_scan_ms=%llu busy=%u busy_site=%08lx suspended=%u ready=%u quarantined=%u scans=%u",
+             h->owner, pending, now - h->rh_pending_since, now - h->rh_last_scan, h->busy,
+             (unsigned long)h->busy_site, h->suspended, h->ready, h->quarantined, h->rh_scans);
+    return pending != 0;
+}
 extern void usb_force_service(struct usb_host *) __attribute__((weak));
 void usb_step(struct usb_host *h)
 {
@@ -1313,12 +1376,23 @@ void usb_step(struct usb_host *h)
     usb_hid_service(h);
     if (h->busy || h->suspended) { fs_lock_drop(&h->transfer_lock); return; }
     if (!h->ready || h->quarantined) { fs_lock_drop(&h->transfer_lock); usb_storage_service(h); return; }
-    h->busy = true;
+    h->busy = true; h->busy_site = (uintptr_t)__builtin_return_address(0);
     if (!usb_leases_valid(h)) { usb_host_drop(h); return; }
     if (usb_force_service) usb_force_service(h);
-    if ((!h->scanned || periodic_scan()) && usb_expired(h, h->next_scan)) {
+    /* fx-usbstick: a root-port change seen by the poll is serviced at once,
+     * also with usbscan=0 (Linux keeps root-hub polling in any case). */
+    bool rh_change = h->scanned && h->rh_pending;
+    /* A hub's own port changes are seen only by polling it (its status
+     * interrupt endpoint is not used): a host with a hub keeps the 250 ms
+     * cadence even with usbscan=0, as Linux keeps its hub status URB. */
+    bool hub = false;
+    for (unsigned i = 0; i < h->device_count && !hub; i++) hub = h->devices[i].present && h->devices[i].hub_ports;
+    if ((!h->scanned || periodic_scan() || rh_change || hub) && (rh_change || usb_expired(h, h->next_scan))) {
         uint64_t tick = h->io.now(h->io.cookie);
         bool first_scan = !h->scanned;
+        uint32_t rf = usb_irq_save();
+        h->rh_pending = 0; h->rh_last_scan = tick; h->rh_scans++;
+        usb_irq_restore(rf);
         h->next_scan = tick + 250;
         usb_host_legacy_check(h, "scan");   /* fx-rclick */
         if (!h->scanned) {
@@ -1517,6 +1591,28 @@ static void service(void *arg)
         else task_sleep_ms(ms);
     }
 }
+/* fx-usbstick: Linux v6.12 hcd.c rh_timer_func re-arms on the next HZ/4
+ * boundary ((jiffies/(HZ/4) + 1) * (HZ/4)). The callback runs on the
+ * deferred-work thread (ktimer_run_one), not on the usb-host worker, so a
+ * worker that is not running still has its root-port changes seen,
+ * recorded and woken with a device service deadline (task_device_deadline:
+ * the dispatcher serves it ahead of ordinary work). */
+static void rh_timer_event(void *owner, uint32_t generation, unsigned kind)
+{
+    (void)kind;
+    struct usb_host *h = owner;
+    if (generation != h->rh_generation) return;
+    if (usb_rh_poll(h)) {
+        uint32_t f = irq_save();
+        if (h->rh_worker) task_device_deadline(h->rh_worker, g_ticks);
+        h->irq_pending = true;
+        irq_restore(f);
+        kwait_wake_irq(&h->changed, true);
+    }
+    if (h->quarantined) return; /* a quarantined controller is never restarted */
+    uint64_t now = native_now(0);
+    ktimer_arm(&h->rh_timer, (now / USB_RH_POLL_MS + 1) * USB_RH_POLL_MS, 0, h, &h->rh_generation, rh_timer_event);
+}
 static void input_service(void *arg)
 {
     (void)arg;
@@ -1556,6 +1652,13 @@ static void start_services(void)
             for (unsigned i = 0; i < host_count; i++) if (hosts[i].ready)
                 usb_host_quarantine(&hosts[i], "service_thread_failed");
         } else {
+            for (unsigned i = 0; i < host_count; i++) {
+                struct usb_host *h = &hosts[i];
+                h->rh_worker = workers[i]; h->rh_generation = 1;
+                if (h->ops && !h->quarantined)
+                    ktimer_arm(&h->rh_timer, (native_now(0) / USB_RH_POLL_MS + 1) * USB_RH_POLL_MS, 0, h,
+                               &h->rh_generation, rh_timer_event);
+            }
             for (unsigned i = 0; i < host_count; i++) task_start(workers[i]);
             task_start(input);
             klog("[usb] worker service=queued tick=%llu controllers=%u", native_now(0), host_count);

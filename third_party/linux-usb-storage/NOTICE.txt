@@ -1,0 +1,38 @@
+Linux v6.12 usb-storage unusual-device table (drivers/usb/storage/unusual_devs.h) and the headers
+it needs (include/linux/usb_usual.h, include/linux/usb/storage.h), unmodified. Licensed under the GNU
+General Public License version 2 (COPYING.GPL-2). Original per-file notices follow (SPDX line and
+first comment block of each file).
+
+Files: drivers/usb/storage/unusual_devs.h
+/* SPDX-License-Identifier: GPL-2.0+ */
+/*
+ * Driver for USB Mass Storage compliant devices
+ * Unusual Devices File
+ *
+ * Current development and maintenance by:
+ *   (c) 2000-2002 Matthew Dharm (mdharm-usb@one-eyed-alien.net)
+ *
+ * Initial work by:
+ *   (c) 2000 Adam J. Richter (adam@yggdrasil.com), Yggdrasil Computing, Inc.
+ */
+
+Files: include/linux/usb_usual.h
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * Interface to the libusual.
+ *
+ * Copyright (c) 2005 Pete Zaitcev <zaitcev@redhat.com>
+ * Copyright (c) 1999-2002 Matthew Dharm (mdharm-usb@one-eyed-alien.net)
+ * Copyright (c) 1999 Michael Gee (michael@linuxspecific.com)
+ */
+
+Files: include/linux/usb/storage.h
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * linux/usb/storage.h
+ *
+ * Copyright Matthew Wilcox for Intel Corp, 2010
+ *
+ * This file contains definitions taken from the
+ * USB Mass Storage Class Specification Overview
+ */

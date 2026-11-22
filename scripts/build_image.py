@@ -307,6 +307,13 @@ def desktop_license_payloads():
     sources["/system/licenses/LinuxHID-GPL-2.txt"] = ROOT / "third_party/linux-hid/COPYING.GPL-2"
     sources["/system/licenses/LinuxHID-UPSTREAM.json"] = ROOT / "third_party/linux-hid/UPSTREAM.json"
     sources["/system/licenses/LinuxHID-SHA256SUMS.txt"] = ROOT / "third_party/linux-hid/SHA256SUMS"
+    # fx-usbstick: Linux v6.12 exFAT (fs/exfat, fs/nls/nls_base.c) and the
+    # usb-storage unusual-devices table (unusual_devs.h, usb_usual.h) in the kernel.
+    for prefix, folder in (("LinuxExFAT", "linux-exfat"), ("LinuxUSBStorage", "linux-usb-storage")):
+        sources[f"/system/licenses/{prefix}-NOTICE.txt"] = ROOT / f"third_party/{folder}/NOTICE.txt"
+        sources[f"/system/licenses/{prefix}-GPL-2.txt"] = ROOT / f"third_party/{folder}/COPYING.GPL-2"
+        sources[f"/system/licenses/{prefix}-UPSTREAM.json"] = ROOT / f"third_party/{folder}/UPSTREAM.json"
+        sources[f"/system/licenses/{prefix}-SHA256SUMS.txt"] = ROOT / f"third_party/{folder}/SHA256SUMS"
     sources["/system/licenses/Mesa-MGA-NOTICE.txt"] = ROOT / "third_party/mesa-7.11.2/MGA-NOTICE.txt"
     sources["/system/licenses/Mesa-MGA-UPSTREAM.json"] = ROOT / "third_party/mesa-7.11.2/MGA-UPSTREAM.json"
     sources["/system/licenses/MGA-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mga/NOTICE.txt"

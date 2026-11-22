@@ -22,6 +22,8 @@
 #define USB_PERIODIC_WATCHDOG_MS 20u
 #define USB_HID_FALLBACK_MS 4u /* only unrouteable/revoked or proven lost IRQ */
 #define USB_IRQ_GRACE_MS 2u /* exceeds EHCI's configured 1 ms ITC */
+#define USB_RH_POLL_MS 250u   /* fx-usbstick: Linux hcd.c rh_timer period (HZ/4) */
+#define USB_RH_STALL_MS 2000u /* a pending root-port change unserviced this long is recorded */
 #define USB_HID_TRACE_LIMIT 16u
 #define USB_PORT_ACTION_TRACE_LIMIT 32u
 #define USB_BULK_TIMEOUT_MS 10000u
@@ -214,6 +216,10 @@ struct usb_storage {
     struct usb_storage_trace trace;
     uint8_t interface, in, out, in_toggle, out_toggle;
     uint16_t in_packet, out_packet;
+    /* fx-usbstick: bcdDevice of the device descriptor, set by usb_enumerate
+     * after usb_parse_config; unusual_devs.h entries match on it (Linux
+     * v6.12 USB_DEVICE_VER, drivers/usb/storage/usual-tables.c). */
+    uint16_t bcd_device;
     uint8_t sense_key, asc, ascq;
     bool bound, online, published, ejected, write_protected, fault_logged, quarantine_logged;
     unsigned command_errors; /* fx-17: CHECK CONDITION READ/WRITE failures kept online */
@@ -228,7 +234,32 @@ struct usb_storage {
     /* f1-96b: QH elements advanced by hand (early-Intel erratum) and data
      * stages relinked once after a stall, for this device. */
     uint32_t advance_fixes, relinks;
+    /* fx-usbstick: Linux v6.12 usb-storage/sd state of this binding.
+     * quirks: us->fflags (US_FL_* of include/linux/usb_usual.h) from the
+     * matched unusual_devs.h entry plus run-time additions (IGNORE_RESIDUE
+     * auto-detection, SANE_SENSE/BAD_SENSE); quirk_entry: index of the
+     * matched usb_storage_usb_ids[] entry, -1 none; subclass/protocol after
+     * the entry's overrides (usb.c get_device_info); scsi_level as
+     * scsi_scan.c derives it from INQUIRY; csw_signature: us->bcs_signature,
+     * the first CSW signature seen (transport.c); use_16_for_rw: sd.c, the
+     * capacity exceeds 0xffffffff blocks, READ(16)/WRITE(16) are used;
+     * read10_*: US_FL_INITIAL_READ10 state (transport.c). */
+    uint32_t quirks;
+    int16_t quirk_entry;
+    uint8_t subclass, protocol, max_lun, scsi_level, cbw_length;
+    uint32_t csw_signature;
+    bool use_16_for_rw, read10_worked, read10_redo;
 };
+/* fx-usbstick: Linux SCSI levels (include/scsi/scsi.h) used by usb-storage. */
+#define USB_SCSI_LEVEL_SPC_2 5u
+/* drivers/scsi/sd.h SD_LAST_BUGGY_SECTORS: commands never cross into the
+ * last 8 blocks with more than one block (sd_setup_read_write_cmnd with
+ * last_sector_bug, which scsiglue.c device_configure sets for USB disks). */
+#define USB_STORAGE_LAST_BUGGY_SECTORS 8u
+/* drivers/scsi/scsi.h SCSI_SENSE_BUFFERSIZE: REQUEST SENSE allocation with
+ * US_FL_SANE_SENSE; US_SENSE_SIZE (18) otherwise (transport.c). */
+#define USB_STORAGE_SANE_SENSE_BYTES 96u
+#define USB_STORAGE_SENSE_BYTES 18u
 /* Coalesce suppressed events; root and external-hub ports use the same budget. */
 struct usb_port_log {
     uint64_t next_record;
@@ -330,6 +361,24 @@ struct usb_host {
     volatile bool quiescing;
     unsigned scan_count;
     uint64_t next_scan, scan_window;
+    /* fx-usbstick: root-hub status polling outside the topology worker, as
+     * Linux v6.12 drivers/usb/core/hcd.c rh_timer_func ->
+     * usb_hcd_poll_rh_status every 250 ms and uhci-hub.c
+     * uhci_hub_status_data (UHCI has no root-hub change interrupt). The
+     * poll (usb_rh_poll, a kernel timer on the deferred-work thread) only
+     * reads PORTSC: a change bit or a connection that differs from the
+     * worker's last view marks the port pending and wakes the worker with a
+     * device service deadline; the worker's scan clears the mask. A change
+     * still unserviced after USB_RH_STALL_MS is recorded once with the
+     * worker's state (busy reservation and its taker, suspended, ready). */
+    struct ktimer rh_timer;
+    uint32_t rh_generation;
+    volatile uint32_t rh_pending;     /* root ports with an unserviced change */
+    uint64_t rh_pending_since, rh_last_scan;
+    unsigned rh_polls, rh_changes, rh_scans, rh_pending_scans;
+    bool rh_stall_reported;
+    void *rh_worker;                  /* struct task * of the topology worker */
+    uintptr_t busy_site;              /* return address of the reservation's taker */
     fs_lock transfer_lock; /* short DMA/state mutex; always free across sleeps */
     struct usb_device devices[USB_DEVICE_MAX];
 };
@@ -420,6 +469,10 @@ int usb_enumerate(struct usb_host *, unsigned root, unsigned parent, unsigned po
 uint32_t usb_unrecognized_devices(void);
 int usb_parse_config(struct usb_device *, const uint8_t *, unsigned);
 void usb_step(struct usb_host *);
+/* fx-usbstick: one root-hub status poll (the 250 ms timer's body; host
+ * fixtures call it directly). True while a root-port change waits for the
+ * topology worker, which the caller then wakes. Reads PORTSC only. */
+bool usb_rh_poll(struct usb_host *);
 void usb_host_take(struct usb_host *); /* reserves serialized general/BOT slot */
 bool usb_host_take_until(struct usb_host *, uint64_t deadline);
 void usb_host_drop(struct usb_host *);

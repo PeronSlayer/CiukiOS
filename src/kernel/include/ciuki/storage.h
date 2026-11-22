@@ -39,6 +39,10 @@ struct storage_volume {
     uint32_t scan_state, scan_percent, scan_started_ms, scan_elapsed_ms;
     int32_t scan_result; /* retained outcome of this mount's integrity gate */
     uint64_t reads, writes, flushes, refused, writes_before_gate;
+    /* fx-usbstick: a removable exFAT or NTFS volume is mounted through fs_ro
+     * in this storage_ntfs slot (vfs.ro_volumes[drive] == &rofs->ro, no FAT
+     * namespace); present/removable/part identify it as for FAT. */
+    struct storage_ntfs *rofs;
     /* Selected crash probe only; notification after synchronous completion.
      * No callback in ordinary boot, no controller fault/recovery backdoor. */
     void (*trace)(struct storage_volume *, char action, uint64_t lba, int result);
@@ -56,6 +60,8 @@ struct storage_ntfs {
     bool present;
     bool mounting; /* namespace protected; covers fs_ro_mount's unlocked I/O */
     bool writable_allowed; /* fx-bc-ntfsw: read-write NTFS allowed (not Setup mode) */
+    bool removable;        /* fx-usbstick: removable medium (USB), owned by its storage_volume */
+    const struct fs_ro_ops *ops; /* fx-usbstick: exfat_ops or ntfs_ops; NULL = ntfs_ops (fixed) */
     uint64_t reads, writes, flushes;
 };
 /* f9-02: raw whole-disk access and the destination lease (disklease.c,
@@ -124,7 +130,7 @@ static inline uint32_t storage_media_fixed_generation(const struct storage *s,un
         v->part.parent && !v->part.parent->quarantined) return s->vfs.generation[d];
     for (unsigned i=0;i<STORAGE_NTFS;i++) {
         const struct storage_ntfs *n=&s->ntfs[i];
-        if (n->present && n->drive==d && n->ro.mounted && s->vfs.ro_volumes[d]==&n->ro &&
+        if (n->present && !n->removable && n->drive==d && n->ro.mounted && s->vfs.ro_volumes[d]==&n->ro &&
             n->ro.dev && !n->ro.dev->quarantined) return s->vfs.generation[d];
     }
     return 0;

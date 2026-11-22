@@ -122,6 +122,11 @@ bool kwait_wait_until(struct kwait *q,kwait_cond_fn condition,void *arg,uint64_t
     return condition(arg);
 }
 
+/* fx-usbstick: the native root-hub poll timer (usb_core.c rh_timer_event). */
+static unsigned rh_arms; static uint64_t rh_arm_deadline; static struct task *rh_deadline_task;
+void ktimer_arm(struct ktimer *t,uint64_t deadline,unsigned kind,void *owner,const uint32_t *generation,ktimer_fn fn)
+{ assert(t && !kind && owner && generation && *generation && fn && deadline%250==0 && deadline>g_ticks);rh_arms++;rh_arm_deadline=deadline; }
+void task_device_deadline(struct task *t,uint64_t deadline) { (void)deadline;rh_deadline_task=t; }
 #undef CIUKI_USB_HOST
 #include "../../../src/kernel/usb/usb_core.c"
 
@@ -402,6 +407,7 @@ int main(int argc,char **argv)
         assert(created==2 && started==2 && worker.state==T_READY);
         assert(worker_arg==usb_get(0) && !strcmp(worker.name,"usb-host"));
         assert(usb_get(0)->ready && !usb_get(0)->device_count);
+        assert(rh_arms==1 && rh_arm_deadline%250==0 && !rh_deadline_task && usb_get(0)->rh_worker==&worker && usb_get(0)->rh_generation); /* fx-usbstick poll timer */
         assert(!usb_input_ready()); /* a controller alone is not an input device */
         assert(!service_entries && service_queues==1 && !first_scans);
         if(!strcmp(argv[1],"csc-cleared")) m.regs[0x10/4]&=~0x00020002u;

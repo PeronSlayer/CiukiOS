@@ -179,7 +179,8 @@ static void ladder(const char *path)
             reads=m.read_commands;assert(!block()->read(block(),0,128,buf) && m.read_commands==reads+16);
             unsigned writes=m.writes;assert(!storage_enable_write(storage_get(),4));
             writes=m.writes;memset(buf,0x5a,8192);
-            assert(!block()->write(block(),(uint32_t)block()->capacity-16,16,buf) && m.writes==writes+2 && m.max_write_sectors<=8);
+            /* fx-usbstick: the 16-sector write must end below capacity-8 (Linux last_sector_bug splits beyond it). */
+            assert(!block()->write(block(),(uint32_t)block()->capacity-24,16,buf) && m.writes==writes+2 && m.max_write_sectors<=8);
         } else {
             assert(strstr(since(at),"max_sectors addr=1 cmd=28 lba=640 sectors=8 from=8 to=1 reason=data_transfer resend=1 fallbacks=2"));
             assert(m.read_commands==1+1+128 && s->max_sectors==1 && queue_limit()==512);

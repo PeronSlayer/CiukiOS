@@ -6,10 +6,11 @@ mkdir -p "$out"
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1 ASAN_OPTIONS=detect_leaks=0
 python3 "$root/tests/host/fs/fixtures.py"
 build_test() {
-clang -std=c17 -O1 -g -Wall -Wextra -Werror -DCIUKI_USB_HOST -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread \
+local name=$1; shift
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -DCIUKI_USB_HOST -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread "$@" \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-    -I "$root/src/kernel/include" "$root/tests/host/usb/$1.c" \
+    -I "$root/src/kernel/include" "$root/tests/host/usb/$name.c" \
     "$root/src/kernel/usb/usb_core.c" "$root/src/kernel/usb/ehci.c" "$root/src/kernel/usb/usb_storage.c" \
     "$root/src/kernel/usb/uhci.c" "$root/src/kernel/usb/usb_interrupt.c" "$root/src/kernel/lib/fmt.c" \
     "$root/src/kernel/core/bootlog.c" "$root/src/kernel/fs/fs_port.c" "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" \
@@ -17,7 +18,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -DCIUKI_USB_HOST -DFS_HOST -D_POSIX_
     "$root/src/kernel/fs/fat.c" "$root/src/kernel/fs/vfs.c" \
     "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" \
     "$root/src/kernel/drivers/blkpart.c" "$root/src/kernel/fs/mount.c" \
-    -I "$out" -o "$out/$1"
+    -I "$out" -o "$out/$name"
 }
 build_test storage_test
 "$out/storage_test" "$root/build/host/fs/fat12.img" "$root/build/host/fs/fat16.img" "$root/build/host/fs/fat32.img"
@@ -55,3 +56,14 @@ build_test f1_96b_test
 # PE, address 0, SET_ADDRESS, descriptors, BOT bind, E: mount, fx-17 loop).
 build_test fx21_test
 "$out/fx21_test" "$root/build/host/fs/fat16.img"
+# fx-usbstick: Linux v6.12 usb-storage quirks (unmodified unusual_devs.h)
+# and the usb-storage/sd bind, transport and capacity paths.
+(cd "$root/third_party/linux-usb-storage" && sha256sum --quiet -c SHA256SUMS)
+entries=$(python3 -I - "$root/third_party/linux-usb-storage/drivers/usb/storage/unusual_devs.h" <<'PYTHON'
+import re, sys
+text = re.sub(r"/\*.*?\*/", "", open(sys.argv[1]).read(), flags=re.S)
+print(len(re.findall(r"\b(?:UNUSUAL_DEV|COMPLIANT_DEV|USUAL_DEV)\s*\(", text)))
+PYTHON
+)
+build_test storage_linux_test "-DUNUSUAL_DEVS_ENTRIES=$entries"
+"$out/storage_linux_test" "$root/build/host/fs/fat16.img"

@@ -1062,5 +1062,12 @@ print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={al
 PY
 
 }
+# fx-usbstick: removable media through the production mount path (GPT,
+# MBR above LBA28, NTFS, exFAT when its port is linked); the 140 GiB sparse
+# fixture is removed by the script before the artifact budget below.
+# fx-usbstick: the Linux v6.12 exFAT port behind fs_ro (exfatprogs images,
+# fsck.exfat -n after every write scenario).
+host_run_group exfat bash tests/host/fs/exfat/run.sh
+host_run_group removable-media bash tests/host/fs/removable_run.sh
 host_run_group artifacts group_artifacts
 host_summary filesystem

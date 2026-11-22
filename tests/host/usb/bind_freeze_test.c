@@ -18,6 +18,9 @@ void ktimer_arm(struct ktimer *t,uint64_t deadline,unsigned kind,void *owner,
                 const uint32_t *generation,ktimer_fn callback)
 { (void)t;(void)deadline;(void)kind;(void)owner;(void)generation;assert(callback==task_timer_event); }
 bool ktimer_cancel(struct ktimer *t) { (void)t;return true; }
+/* fx-w32first2 (2026-11-20): task_foreground also asks the start-boost table;
+ * no process of this fixture is starting. */
+static bool start_boosted(const struct process *p) { (void)p; return false; }
 #include "usb_bind_queues.inc"
 
 static struct task desktop_task, writer_task, other_usb_task;

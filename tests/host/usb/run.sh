@@ -72,7 +72,7 @@ import re, sys
 root, out = map(Path, sys.argv[1:])
 s = (root / "src/kernel/usb/usb_core.c").read_text()
 body = ""
-for name in ("periodic_scan", "usb_hid_deadline", "native_now", "service", "input_service", "start_services"):
+for name in ("periodic_scan", "usb_hid_deadline", "native_now", "service", "rh_timer_event", "input_service", "start_services"):
     m = re.search(r"^(?:static )?[^\n]+\b" + name + r"\([^\n]*\)\s*\{", s, re.M)
     assert m, name
     depth, end = 1, m.end()

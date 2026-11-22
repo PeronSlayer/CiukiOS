@@ -1249,3 +1249,48 @@ Round 2 adds two things:
 
 Pointer buttons merge per device (fx-rclick): each device's transitions are
 delivered. docs/validation/fx-usbhid.md lists every difference from Linux.
+
+## Amendment fx-usbstick (2026-11-22): root-hub polling outside the topology worker
+
+Trial machine, boots 57-59 of 2026-11-22: a 64 GB stick inserted after boot
+produced no record at all; the only USB records are the boot enumeration of
+the three ICH3-M UHCI controllers and the scans of the first ~1.2 s. UHCI has
+no root-hub change interrupt (UHCI 1.1 section 2.1.7), so every insertion
+depends on polling. Before this amendment the only poll was the usb-host
+worker's own 250 ms scan; nothing outside it could observe a root-port change
+or say why the worker did not service it.
+
+Sources: Linux v6.12 `drivers/usb/core/hcd.c` `rh_timer_func` ->
+`usb_hcd_poll_rh_status` (re-armed at `(jiffies/(HZ/4) + 1) * (HZ/4)`; a
+change that cannot be delivered stays pending, `HCD_FLAG_POLL_PENDING`) and
+`drivers/usb/host/uhci-hub.c` `get_hub_status_data` (a port whose `RWC_BITS`,
+OCC|PEC|CSC, are set is reported). Windows 98: USB is enumerated
+automatically and hot-pluggable devices are installed by plugging them in
+(Resource Kit `wrkc24_1.htm`, Plug and Play Support; `wrkc30_1.htm`, USB).
+
+Contract:
+
+- Every controller has a root-hub poll timer (`usb_rh_poll`, a ktimer on the
+  deferred-work thread, 250 ms boundaries). It only reads PORTSC (UHCI CSC,
+  PEDC, CCS; OHCI CSC, PESC, CCS; EHCI CSC, PEC, OCC, CCS of a port it owns),
+  never acknowledges a change. A change bit, or a connection that differs
+  from the worker's last recorded state, marks the port pending, records
+  `[usb] roothub change controller= port= portsc= connected= tick=` and wakes
+  the worker with a device service deadline (`task_device_deadline`).
+- The worker scans at once when a port is pending, also with `usbscan=0`;
+  a controller with an external hub keeps its 250 ms cadence because hub
+  ports are only seen by polling the hub.
+- A pending change that no scan has started to service within
+  `USB_RH_STALL_MS` (2 s) is recorded once:
+  `[usb] roothub stall controller= ports= pending_ms= last_scan_ms= busy=
+  busy_site= suspended= ready= quarantined= scans=` (`busy_site` is the
+  return address of the general reservation's taker).
+- Hot-plug evidence for the next trial: a stick that produces no `roothub
+  change` record was never seen by the port (power, cable, port); a `change`
+  without the worker's `port=N ... event=connect` and with a `stall` names
+  the software state that blocked the worker.
+
+Host evidence: `tests/host/usb/fx21_test.c` `hotplug_any_time` (production
+UHCI register/schedule model, receiver on port 1, stick inserted/removed on
+port 2 between scans) and `tests/host/usb/workers_test.c` (timer arming and
+wake on the native worker loop). Details: `docs/validation/fx-usbstick.md`.
