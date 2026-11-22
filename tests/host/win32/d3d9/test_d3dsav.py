@@ -7,10 +7,15 @@
    the current core builtin store, the reused Wine upper DLLs and the Wine 9
    graphics PEs (wineddraw.dll staged as in the image). The adapter has no
    render3d service, so the GL provider refuses WineD3D: D3D7 must take the
-   authored-DirectDraw fallback and D3D8 must report no Direct3D 8 object.
-   Calling convention, COM vtables of the loader-selected modules, the delay
-   thunk binding and the worker-thread setup run as PE32 code. Rendering
-   evidence comes from the Savage machine (acc-d3dsav, report fx-d3dsav).
+   authored-DirectDraw fallback (its Direct3D without a HAL: CreateDevice
+   DDERR_OUTOFMEMORY) and D3D8 must get its object over the NO3D adapter
+   (CreateDevice D3DERR_NOTAVAILABLE), full screen and windowed ("w").
+   Calling convention, COM vtables of the loader-selected modules, the
+   process-start Direct3D classification, the deferred ddraw.dll binding and
+   the watchdog/exception-filter setup run as PE32 code; each run must end
+   with a RESULT pass line (round 3, lead item 0: no D3D7 path may hang).
+   Rendering evidence comes from the Savage machine (acc-d3dsav, report
+   fx-d3dsav).
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import json
@@ -30,10 +35,11 @@ INCLUDE = wine9_d3d.OUTPUT / 'source/include'
 GENERATED = wine9_d3d.OUTPUT / 'objects/include'
 # (header, interface, method, slot used by d3dsav.c)
 SLOTS = [('ddraw.h', 'IDirectDraw7', m, s) for m, s in (('QueryInterface', 0), ('Release', 2),
-         ('CreateSurface', 6), ('RestoreDisplayMode', 19), ('SetCooperativeLevel', 20), ('SetDisplayMode', 21),
-         ('RestoreAllSurfaces', 25))]
-SLOTS += [('ddraw.h', 'IDirectDrawSurface7', m, s) for m, s in (('AddAttachedSurface', 3), ('Flip', 11),
-          ('GetAttachedSurface', 12), ('Lock', 25), ('Unlock', 32))]
+         ('CreateClipper', 4), ('CreateSurface', 6), ('GetCaps', 11), ('RestoreDisplayMode', 19),
+         ('SetCooperativeLevel', 20), ('SetDisplayMode', 21), ('RestoreAllSurfaces', 25))]
+SLOTS += [('ddraw.h', 'IDirectDrawSurface7', m, s) for m, s in (('AddAttachedSurface', 3), ('Blt', 5),
+          ('Flip', 11), ('GetAttachedSurface', 12), ('Lock', 25), ('SetClipper', 28), ('Unlock', 32))]
+SLOTS += [('ddraw.h', 'IDirectDrawClipper', m, s) for m, s in (('Release', 2), ('SetHWnd', 8))]
 SLOTS += [('d3d.h', 'IDirect3D7', m, s) for m, s in (('EnumDevices', 3), ('CreateDevice', 4), ('EnumZBufferFormats', 6))]
 SLOTS += [('d3d.h', 'IDirect3DDevice7', m, s) for m, s in (('GetCaps', 3), ('EnumTextureFormats', 4),
           ('BeginScene', 5), ('EndScene', 6), ('Clear', 10), ('SetViewport', 13), ('SetRenderState', 20),
@@ -59,6 +65,14 @@ _Static_assert(sizeof(D3DDEVICEDESC7) == 236 && offsetof(D3DDEVICEDESC7, dwTextu
 _Static_assert(sizeof(D3DTLVERTEX) == 32 && sizeof(D3DVIEWPORT7) == 24, "D3D7 records");
 _Static_assert(D3DFVF_TLVERTEX == 0x1c4 && D3DRENDERSTATE_LIGHTING == 137 && D3DRENDERSTATE_FOGCOLOR == 34
                && D3DTOP_BLENDTEXTUREALPHA == 13 && D3DTOP_MODULATE2X == 5, "enumerations");
+/* fx-d3dsav round 3: windowed D3D7 (DX7 SDK d3dframe.cpp) and the exception filter. */
+_Static_assert(sizeof(DDCAPS) == 380 && offsetof(DDCAPS, dwCaps2) == 8 && DDCAPS2_CANRENDERWINDOWED == 0x80000,
+               "DDCAPS_DX7");
+_Static_assert(DDSCL_NORMAL == 8 && DDSCL_FULLSCREEN == 1 && DDSCL_EXCLUSIVE == 0x10 && DDBLT_WAIT == 0x1000000
+               && DDSCAPS_PRIMARYSURFACE == 0x200 && DDSCAPS_OFFSCREENPLAIN == 0x40 && DDSCAPS_3DDEVICE == 0x2000,
+               "windowed D3D7 flags");
+_Static_assert(offsetof(EXCEPTION_RECORD, ExceptionAddress) == 12 && sizeof(EXCEPTION_RECORD) == 80
+               && sizeof(EXCEPTION_POINTERS) == 8, "EXCEPTION_POINTERS (i386)");
 ''', r'''
 #include <windows.h>
 #include <d3d8.h>
@@ -111,6 +125,10 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(pe.base, 0x400000)
         imports = {row['dll'].lower(): set(row['symbols']) for row in census.inspect(raw)['imports']}
         self.assertEqual(imports['ddraw.dll'], {'DirectDrawCreateEx'})
+        # Round 3: bounded run (top-level filter, watchdog termination) and the windowed Blt rectangle.
+        self.assertLessEqual({'SetUnhandledExceptionFilter', 'GetCurrentProcess', 'TerminateProcess', 'CreateThread'},
+                             imports['kernel32.dll'])
+        self.assertLessEqual({'GetClientRect', 'ClientToScreen'}, imports['user32.dll'])
         self.assertNotIn('d3d8.dll', imports)  # Direct3D 8 is loaded at run time
         iid = bytes.fromhex('779e04f56148d211a40700a0c90629a8')  # IID_IDirect3D7
         self.assertEqual(raw.find(iid) % 4, 0)
@@ -161,27 +179,61 @@ class H1Tests(unittest.TestCase):
             if probe.returncode == -signal.SIGSYS:
                 self.skipTest('Sandbox denies baseline Linux i386 adapter syscall (SIGSYS); PE execution unverified')
             library, _, _ = host_services.build_bridge(directory / 'services')
-            for api in (7, 8):
-                with self.subTest(api=api):
-                    service = host_services.Services(directory / f'root-{api}', library, program)
+            for api, window in ((7, ''), (8, ''), (7, 'w'), (8, 'w')):
+                with self.subTest(api=api, windowed=bool(window)):
+                    label = f'd3d{api}' + window
+                    service = host_services.Services(directory / f'root-{label}', library, program)
+                    target = service.root / 'C/D3d/d3dsav.exe'
+                    target.parent.mkdir(parents=True)
+                    shutil.copyfile(image, target)
+                    guest = 'C:\\D3d\\d3dsav.exe'
+                    arguments = f'"{guest}" {api} 2' + (' ' + window if window else '')
+                    try:
+                        child = service.start_adapter(['game-exec', guest, arguments],
+                                                      'Direct3D acceptance program', cwd='C:\\D3d')
+                        code, output = child.finish(150)
+                    finally:
+                        service.close()
+                    (ROOT / 'build/codex' / f'fx-d3dsav-h1-{label}.txt').write_text(output)
+                    self.assertEqual(code, 0, output)
+                    self.assertIn(f'[d3dsav] start api={api} frames=2 windowed={1 if window else 0}', output)
+                    self.assertIn('[d3dsav] watchdog ms=121000', output)
+                    self.assertNotIn('RESULT fail', output)
+                    # Round 2 (lead decision 3): the process start classifies the closure.
+                    self.assertRegex(output, r'(?i)d3dsav\.exe\S* direct3d-process:iid')
+                    if api == 7:
+                        self.assertRegex(output, r'(?i)d3dsav\.exe\S* ddraw\.dll:direct3d-process')
+                        self.assertIn('direct3d:authored-fallback-gl-refused', output)
+                        self.assertIn('direct3d:no-hal', output)
+                        self.assertIn('[d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
+                                      output)
+                    else:
+                        self.assertIn('[d3dsav] path=fallback api=8 reason=no-hal-device createdevice=8876086a',
+                                      output)
+                    self.assertIn(f'[d3dsav] RESULT pass path=fallback api={api}', output)
+                    self.assertIn('TERMINATE 0', output)
+            # Round 3 guards: a fault reaches the top-level filter, a hang the watchdog; each ends the
+            # process with its RESULT fail line instead of a fault dialog or an endless wait.
+            for mode, code, record in (('x', 3, '[d3dsav] RESULT fail stage=exception code=c0000005 '),
+                                       ('h', 4, '[d3dsav] RESULT fail stage=watchdog last=selftest-hang ms=')):
+                with self.subTest(guard=mode):
+                    service = host_services.Services(directory / f'root-guard-{mode}', library, program)
                     target = service.root / 'C/D3d/d3dsav.exe'
                     target.parent.mkdir(parents=True)
                     shutil.copyfile(image, target)
                     guest = 'C:\\D3d\\d3dsav.exe'
                     try:
-                        child = service.start_adapter(['game-exec', guest, '"' + guest + '" ' + str(api) + ' 2'],
+                        child = service.start_adapter(['game-exec', guest, f'"{guest}" 7 2 {mode}'],
                                                       'Direct3D acceptance program', cwd='C:\\D3d')
-                        code, output = child.finish(120)
+                        exit_code, output = child.finish(60)
                     finally:
                         service.close()
-                    (ROOT / 'build/codex' / f'fx-d3dsav-h1-d3d{api}.txt').write_text(output)
-                    self.assertEqual(code, 0, output)
-                    self.assertIn(f'[d3dsav] start api={api} frames=2', output)
-                    self.assertIn(f'[d3dsav] RESULT pass path=fallback api={api}', output)
-                    if api == 7:
-                        self.assertRegex(output, r'(?i)d3dsav\.exe\S* ddraw\.dll:direct3d-client')
-                        self.assertIn('direct3d:authored-fallback-gl-refused', output)
-                    self.assertIn('TERMINATE 0', output)
+                    (ROOT / 'build/codex' / f'fx-d3dsav-h1-guard-{mode}.txt').write_text(output)
+                    self.assertIn(record, output)
+                    if mode == 'x':
+                        self.assertIn('last=selftest-fault', output)
+                    self.assertIn(f'TERMINATE {code}', output)
+                    self.assertNotIn('RESULT pass', output)
 
 
 if __name__ == '__main__':

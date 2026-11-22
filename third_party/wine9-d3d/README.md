@@ -255,3 +255,18 @@ Lead decisions 2-4 of `docs/directives/fx-d3dsav.md`; same zero-fuzz patch
   `Set/GetDeviceGammaRamp` (unchanged upstream `wined3d_output_set_gamma_ramp`);
   CiukiOS GDI now opens that display device name as the display (Microsoft
   `CreateDC`: "either DISPLAY or the name of a specific display device").
+
+## fx-d3dsav round 3 changes (2026-11-23)
+
+Same zero-fuzz patch (38 files reproduce the prepared tree from the pristine
+inputs); only `wined3d.dll` changes:
+
+- `wined3d/utils.c` `sampler_texdim`: with the legacy texture environment
+  (no texture-env-combine: Savage, SiS 300, Rage 128) the unit's
+  `GL_TEXTURE_2D` follows `wined3d_ffp_legacy_texenv_mode`, as `set_tex_op`
+  applies it: a stage whose mode ignores its texture is disabled instead of
+  enabled. The earlier CiukiOS change to this function (unconditional
+  activation) re-enabled the unit after `tex_colorop` had disabled it when a
+  blit had dirtied the sampler and the colour operation in the same draw,
+  and the stage then sampled with the previous environment. Upstream defers
+  to `tex_colorop` while the colour operation is dirty.

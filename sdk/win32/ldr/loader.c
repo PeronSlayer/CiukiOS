@@ -575,6 +575,26 @@ static void deferred_free(struct w32_loader *l) {
     l->ddraw_deferred = 0;
     l->ddraw_deferred_count = 0;
 }
+/* fx-d3dsav round 3: the start closure's images already carry their final
+ * protection when their deferred ddraw.dll slots are bound (load_one ends
+ * with w32_pe_protect through l->services), and an import address table
+ * usually sits in a read-only section (.rdata or .idata). w32_pe_write
+ * checks the bounds but reopens pages only when the global services map
+ * images themselves (their image hook; the i386 H1 adapter has none), so
+ * the slot's pages are opened here through the services that protected
+ * them, as writable() does (read/write/execute); bind_deferred restores the
+ * final protection afterwards. Without this the H1 run of d3dsav.exe
+ * faulted on its IAT in .rdata (c0000005 in w32_put32). */
+static int open_slot(struct w32_loader *l, struct w32_module *m, ULONG rva) {
+    if (!w32_pe_write(&m->pe, rva, 4))
+        return 0;
+    if (!l->services || !l->services->protect)
+        return 1;
+    ULONG start = rva & ~4095u, end = (rva + 4 + 4095) & ~4095u;
+    return l->services->protect(l->services->opaque, m->pe.image + start, end - start,
+                                W32_PROT_READ | W32_PROT_WRITE | W32_PROT_EXEC) ||
+           error(l, 5, "image-protect-failed", m->name, "ddraw.dll");
+}
 static int bind_deferred(struct w32_loader *l) {
     int ok = 1, wine = d3d_process_selected(l);
     const char *target = wine ? wine_ddraw(l)->name : "ddraw.dll";
@@ -595,12 +615,12 @@ static int bind_deferred(struct w32_loader *l) {
             else
                 address = resolve(l, provider, e->name, e->ordinal, e->hint, 0);
         }
-        if (ok && (!address || !w32_pe_write(&importer->pe, e->iat, 4)))
+        if (ok && (!address || !open_slot(l, importer, e->iat)))
             ok = 0;
         if (ok)
             w32_put32(importer->pe.image + e->iat, (ULONG)(uintptr_t)address);
     }
-    /* w32_pe_write opened the IAT pages; give the images their final protection. */
+    /* open_slot opened the IAT pages; give the images their final protection. */
     for (ULONG k = 0; ok && k < l->ddraw_deferred_count; k++)
         if (!k || l->ddraw_deferred[k].module != l->ddraw_deferred[k - 1].module)
             ok = w32_pe_protect(&l->ddraw_deferred[k].module->pe, l->services);

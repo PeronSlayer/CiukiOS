@@ -15,10 +15,11 @@ IMPORTS = {
     'ntdll': ['memcpy', 'memset'],
     'ddraw': ['DirectDrawCreateEx@16'],
     'user32': ['RegisterClassA@4', 'CreateWindowExA@48', 'DefWindowProcA@16', 'DestroyWindow@4',
-               'PeekMessageA@20', 'DispatchMessageA@4'],
+               'PeekMessageA@20', 'DispatchMessageA@4', 'GetClientRect@8', 'ClientToScreen@8'],
     'kernel32': ['Sleep@4', 'GetTickCount@0', 'GetCommandLineA@0', 'ExitProcess@4', 'CreateThread@24',
                  'WaitForSingleObject@8', 'CloseHandle@4', 'GetStdHandle@4', 'WriteFile@20',
-                 'LoadLibraryA@4', 'GetProcAddress@8'],
+                 'LoadLibraryA@4', 'GetProcAddress@8', 'SetUnhandledExceptionFilter@4',
+                 'GetCurrentProcess@0', 'TerminateProcess@8'],
 }
 
 

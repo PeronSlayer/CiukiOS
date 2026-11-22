@@ -38,6 +38,9 @@ void d3d_native_check_legacy(unsigned frame) {
     unsigned mode=frame==3?GL_REPLACE:frame==4?GL_ADD:frame==5?GL_DECAL:GL_MODULATE;
     for(unsigned unit=0;unit<2;unit++) {
         w32_glActiveTextureARB(GL_TEXTURE0_ARB+unit);
+        if(!!w32_glIsEnabled(GL_TEXTURE_2D)!=!!(enabled&(1u<<unit)))
+            fprintf(stderr,"legacy frame=%u unit=%u GL_TEXTURE_2D=%d expected=%d\n",frame,unit,
+                (int)w32_glIsEnabled(GL_TEXTURE_2D),!!(enabled&(1u<<unit)));
         assert(!!w32_glIsEnabled(GL_TEXTURE_2D)==!!(enabled&(1u<<unit)));
         if(enabled&(1u<<unit)) {
             GLint actual=0;w32_glGetTexEnviv(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,&actual);
@@ -124,6 +127,35 @@ void d3d_native_swap_guard(void) {
     assert(c && w32_gl_present_source(c->dc,GL_BACK));
     assert(!w32_gl_swap(0) && !c->mesa_present_source && model.presents==before);
     assert(!w32_gl_present_source(c->dc,0xffffffffu) && !c->mesa_present_source);
+}
+/* fx-d3dsav round 3: the windowed D3D7 frame's Blt of its offscreen render
+ * target to the window (DX7 SDK ShowFrame). WineD3D's backbuffer offscreen
+ * mode (these DRI1 families have no FBOs) draws the target in the window
+ * drawable's back buffer; when the Blt makes the window's front buffer the
+ * target, wined3d_context_gl_setup_target reads the old target into its
+ * texture (texture2d_load_fb_texture: glCopyTexSubImage2D, which Mesa 7.11
+ * implements with _mesa_meta_CopyTexSubImage2D, a swrast ReadPixels of the
+ * colour attachment), then draws that texture to the front buffer. Those
+ * reads are allowed inside the Blt only, and recorded per frame, not
+ * hidden; the frame reaches the screen as a window present (GPU region). */
+static unsigned window_blts;
+static uint64_t blt_read_before, blt_spans_before;
+static unsigned blt_presents_before;
+void d3d_native_window_blt(int begin) {
+    struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);
+    assert(!cost.error && !scene_errors);
+    if(begin) {
+        assert(!attachment_access && cost.software_spans==application_read_spans);
+        attachment_access=1;blt_read_before=attachment_read_bytes;blt_spans_before=cost.software_spans;
+        blt_presents_before=D3D_WINDOW_PRESENTS;
+        return;
+    }
+    assert(attachment_access==1);attachment_access=0;
+    uint64_t spans=cost.software_spans-blt_spans_before,bytes=attachment_read_bytes-blt_read_before;
+    application_read_spans+=spans;window_blts++;
+    printf("D3D7 windowed Blt %u: render-target readback bytes=%llu spans=%llu window_presents=%u\n",window_blts,
+        (unsigned long long)bytes,(unsigned long long)spans,D3D_WINDOW_PRESENTS-blt_presents_before);
+    assert(D3D_WINDOW_PRESENTS>blt_presents_before);
 }
 void d3d_native_check_flip(unsigned before,int back) {
     assert(selected_presents==before+1);

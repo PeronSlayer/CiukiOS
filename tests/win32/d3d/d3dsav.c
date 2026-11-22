@@ -20,6 +20,18 @@
  * captioned window (D3DCAPS2_CANRENDERWINDOWED; fx-glwindow GPU region);
  * full screen, a device offering D3DCAPS2_FULLSCREENGAMMA gets a ramp
  * (SetGammaRamp, read back with GetGammaRamp: "gamma=hardware").
+ * "d3dsav.exe 7 [frames] w" (round 3) renders Direct3D 7 in the same window
+ * as the DirectX 7 SDK windowed framework does (d3dframe.cpp
+ * CreateWindowedBuffers/ShowFrame): DDSCL_NORMAL, a primary surface with a
+ * clipper on the window, an offscreen 3DDEVICE render target of the client
+ * size and a Blt of it to the client rectangle in screen coordinates.
+ * Round 3 (lead item 0): every run ends with a RESULT line within a bounded
+ * time. An unhandled exception (top-level filter, as kernel32's
+ * SetUnhandledExceptionFilter runs it before the fault dialog) records
+ * "RESULT fail stage=exception code=... address=... last=<stage>", and a
+ * watchdog thread records "RESULT fail stage=watchdog last=<stage> ms=..."
+ * after 120 s + 500 ms per frame (180 s for the 120-frame acceptance runs)
+ * and ends the process: no path waits for a dialog or an unbounded call.
  * COM layouts and vtable slots are those of the DirectX 7/8 SDK headers
  * (checked against Wine 9 include/ddraw.h, d3d.h and d3d8.h by
  * tests/host/win32/d3d9/test_d3dsav.py). */
@@ -52,11 +64,29 @@ IMPORT int API WriteFile(void *,const void *,DWORD,DWORD *,void *);
 IMPORT void *API LoadLibraryA(const char *);
 IMPORT void *API GetProcAddress(void *,const char *);
 IMPORT HRESULT API DirectDrawCreateEx(GUID *,void **,const GUID *,void *);
+struct point { int32_t x, y; };
+struct rect { int32_t left, top, right, bottom; };
+IMPORT int API GetClientRect(uintptr_t, struct rect *);
+IMPORT int API ClientToScreen(uintptr_t, struct point *);
+struct exception_record { DWORD code, flags; void *next; void *address; DWORD count; uintptr_t info[15]; };
+struct exception_pointers { struct exception_record *record; void *context; };
+typedef int32_t (API *top_filter)(struct exception_pointers *);
+IMPORT top_filter API SetUnhandledExceptionFilter(top_filter);
+IMPORT void *API GetCurrentProcess(void);
+IMPORT int API TerminateProcess(void *, DWORD);
 int _fltused; /* MSVC floating-point marker; no C runtime is linked */
 
 /* ---- records ---- */
 static char line[256];
 static DWORD used;
+/* Records come from the main, render and watchdog threads; one line at a
+ * time (bounded spin: a thread that faults inside a record cannot block
+ * the exception filter's or the watchdog's final line). */
+static volatile DWORD record_lock;
+/* The last stage entered (CHECK and the explicit STAGE calls): what the
+ * watchdog and the exception filter name. */
+static const char *volatile stage_name = "start";
+#define STAGE(name) (stage_name = (name))
 static void put(const char *s) { while (*s && used < sizeof(line) - 2) line[used++] = *s++; }
 static void num(DWORD v) {
   char d[12]; int n = 0;
@@ -66,27 +96,62 @@ static void num(DWORD v) {
 static void hex(DWORD v) {
   for (int i = 28; i >= 0 && used < sizeof(line) - 2; i -= 4) line[used++] = "0123456789abcdef"[(v >> i) & 15];
 }
-static void begin(void) { used = 0; put("[d3dsav] "); }
+static void begin(void) {
+  for (unsigned spin = 0; __atomic_exchange_n(&record_lock, 1u, __ATOMIC_ACQUIRE) && spin < 200; spin++) Sleep(1);
+  used = 0; put("[d3dsav] ");
+}
 static void end(void) {
   line[used++] = '\n';
   unsigned result; DWORD written;
   __asm__ volatile("int $0x80" : "=a"(result) : "a"(2), "b"(line), "c"(used - 1) : "memory", "cc");
   void *out = GetStdHandle((DWORD)-11);
   if (out && out != (void *)-1) WriteFile(out, line, used, &written, 0);
+  __atomic_store_n(&record_lock, 0u, __ATOMIC_RELEASE);
+}
+/* The process ends without DLL detach (TerminateProcess on the current
+ * process): another thread may hold the loader lock or a DirectDraw lock.
+ * ExitProcess only if termination is refused. */
+static void finish(DWORD code) {
+  TerminateProcess(GetCurrentProcess(), code);
+  ExitProcess(code);
 }
 static void fail(const char *stage, HRESULT hr) {
   begin(); put("RESULT fail stage="); put(stage); put(" hr="); hex((DWORD)hr); end();
   ExitProcess(1);
 }
-#define CHECK(stage, expr) do { HRESULT check_hr = (expr); if (check_hr < 0) fail(stage, check_hr); } while (0)
+#define CHECK(stage, expr) do { STAGE(stage); HRESULT check_hr = (expr); if (check_hr < 0) fail(stage, check_hr); } while (0)
+static int32_t API crashed(struct exception_pointers *p) {
+  const struct exception_record *r = p ? p->record : 0;
+  begin(); put("RESULT fail stage=exception code="); hex(r ? r->code : 0);
+  put(" address="); hex(r ? (DWORD)(uintptr_t)r->address : 0); put(" last="); put(stage_name); end();
+  finish(3);
+  return 1; /* EXCEPTION_EXECUTE_HANDLER */
+}
+static DWORD watchdog_ms;
+static DWORD API watchdog(void *unused) {
+  (void)unused;
+  DWORD start = GetTickCount();
+  for (;;) {
+    Sleep(250);
+    DWORD ms = GetTickCount() - start;
+    if (ms >= watchdog_ms) {
+      begin(); put("RESULT fail stage=watchdog last="); put(stage_name); put(" ms="); num(ms); end();
+      finish(4);
+    }
+  }
+}
 
 /* ---- COM ---- */
 #define SLOT(obj, i) ((*(void ***)(obj))[i])
 #define COM(ret, obj, i, sig, ...) ((ret (API *) sig)SLOT(obj, i))(obj, ##__VA_ARGS__)
-#define RELEASE(obj) do { if (obj) COM(DWORD, obj, 2, (void *)); } while (0)
+/* Clears the pointer first: a released object is never used again (the
+ * round 1 fallback released dd7 and close7 then called it: c0000005). */
+#define RELEASE(obj) do { void *release_obj = (obj); (obj) = 0; if (release_obj) COM(DWORD, release_obj, 2, (void *)); } while (0)
 static const GUID IID_IDirectDraw7 = {0x15e65ec0, 0x3b9c, 0x11d2, {0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b}};
 static const GUID IID_IDirect3D7 = {0xf5049e77, 0x4861, 0x11d2, {0xa4, 0x07, 0x00, 0xa0, 0xc9, 0x06, 0x29, 0xa8}};
 static const GUID IID_IDirect3DHALDevice = {0x84e63de0, 0x46aa, 0x11cf, {0x81, 0x6f, 0x00, 0x00, 0xc0, 0x20, 0x15, 0x6e}};
+/* Window mode for both APIs ("w"): DirectDraw DDSCL_NORMAL + clipper for D3D7, a windowed swapchain for D3D8. */
+static unsigned windowed;
 
 /* DirectX 7 SDK ddraw.h / d3dtypes.h / d3dcaps.h layouts (i386). */
 struct pixel_format { DWORD size, flags, fourcc, bits, r, g, b, a; };                  /* DDPIXELFORMAT, 32 */
@@ -100,11 +165,13 @@ struct device_desc7 { DWORD dev_caps, line[14], tri[14], render_depth, z_depth, 
   uint16_t max_stages, max_textures; DWORD max_lights; float max_w_value; GUID guid;
   uint16_t clip_planes, blend_matrices; DWORD vertex_caps, reserved[4]; };          /* D3DDEVICEDESC7, 236 */
 struct viewport7 { DWORD x, y, width, height; float min_z, max_z; };
+struct ddcaps7 { DWORD size, caps, caps2, rest[92]; };                                  /* DDCAPS_DX7, 380 */
 struct tlvertex { float x, y, z, rhw; DWORD color, specular; float u, v; };            /* D3DTLVERTEX, 32 */
 _Static_assert(sizeof(struct surface_desc) == 124, "DDSURFACEDESC2");
 _Static_assert(sizeof(struct device_desc7) == 236, "D3DDEVICEDESC7");
 _Static_assert(__builtin_offsetof(struct device_desc7, texture_op_caps) == 180, "D3DDEVICEDESC7.dwTextureOpCaps");
 _Static_assert(sizeof(struct tlvertex) == 32, "D3DTLVERTEX");
+_Static_assert(sizeof(struct ddcaps7) == 380, "DDCAPS_DX7");
 /* Direct3D 8 (d3d8types.h / d3d8caps.h). */
 struct present8 { DWORD width, height, format, count, multisample, swap, window, windowed, auto_depth, depth_format,
   flags, refresh, interval; };                                                         /* D3DPRESENT_PARAMETERS, 52 */
@@ -146,10 +213,21 @@ static const struct stage_case cases[] = {
 static unsigned accepted[CASES], accepted_count, frames = 300, dxt1;
 static DWORD frame_min = 0xffffffffu, frame_max, total_ms;
 
+static DWORD render_w = 640, render_h = 480; /* the client size when windowed */
+/* IEEE single of a small integer (below 2^24) without FPU code: the PE is
+ * built with -mno-80387, where (float)n would need a runtime helper. */
+static float to_float(DWORD n) {
+  union { DWORD bits; float value; } r = {0};
+  if (n && n < (1u << 24)) {
+    unsigned e = 23;
+    while (!(n >> e)) e--;
+    r.bits = ((127u + e) << 23) | ((n << (23 - e)) & 0x7fffffu);
+  }
+  return r.value;
+}
 static void quad(struct tlvertex v[4], DWORD frame) {
-  static const float xs[4] = {0, 640, 0, 640}, ys[4] = {0, 0, 480, 480};
   for (unsigned i = 0; i < 4; i++) {
-    v[i].x = xs[i]; v[i].y = ys[i]; v[i].z = 0.5f; v[i].rhw = 1.0f;
+    v[i].x = i & 1 ? to_float(render_w) : 0.0f; v[i].y = i & 2 ? to_float(render_h) : 0.0f; v[i].z = 0.5f; v[i].rhw = 1.0f;
     v[i].color = 0x80ffffffu ^ ((frame & 63) << 2); v[i].specular = 0x40404040u;
     v[i].u = i & 1 ? 1.0f : 0.0f; v[i].v = i & 2 ? 1.0f : 0.0f;
   }
@@ -168,7 +246,9 @@ static void fill_dxt1(uint8_t *bits, int32_t pitch) {
 }
 
 /* ---- Direct3D 7 ---- */
-static void *dd7, *d3d7, *primary7, *back7, *depth7, *device7, *textures7[3];
+static void *dd7, *d3d7, *primary7, *back7, *depth7, *device7, *clipper7, *textures7[3];
+static unsigned mode7;     /* SetDisplayMode succeeded: close7 restores the desktop mode */
+static uintptr_t window7;  /* the windowed Blt's destination: the window's client rectangle */
 static HRESULT API zformat(struct pixel_format *f, void *context) {
   struct pixel_format *chosen = context;
   if (f->bits == 16 && !chosen->size) *chosen = *f;
@@ -245,11 +325,27 @@ static DWORD API render7(void *unused) {
       CHECK("draw7", COM(HRESULT, device7, 25, (void *, DWORD, DWORD, void *, DWORD, DWORD), 5, 0x1c4, v, 4, 0));
     }
     CHECK("end7", COM(HRESULT, device7, 6, (void *)));
-    HRESULT hr = COM(HRESULT, primary7, 11, (void *, void *, DWORD), 0, 1); /* DDFLIP_WAIT */
+    HRESULT hr;
+    if (windowed) {
+      /* DX7 SDK ShowFrame (windowed): Blt the render target to the client
+       * rectangle in screen coordinates (DDBLT_WAIT); the primary's clipper
+       * clips it to the window's visible region. */
+      struct rect r; struct point origin = {0, 0};
+      STAGE("blt7-rect");
+      GetClientRect(window7, &r); ClientToScreen(window7, &origin);
+      r.left += origin.x; r.right += origin.x; r.top += origin.y; r.bottom += origin.y;
+      STAGE("blt7");
+      hr = COM(HRESULT, primary7, 5, (void *, struct rect *, void *, struct rect *, DWORD, void *), &r, back7, 0,
+               0x01000000, 0);
+    } else {
+      STAGE("flip7");
+      hr = COM(HRESULT, primary7, 11, (void *, void *, DWORD), 0, 1); /* DDFLIP_WAIT */
+    }
     if (hr == (HRESULT)0x887601c2) { /* DDERR_SURFACELOST: restore and continue */
+      STAGE("restore7");
       COM(HRESULT, dd7, 25, (void *));
       begin(); put("lost frame="); num(frame); end();
-    } else CHECK("flip7", hr);
+    } else CHECK(windowed ? "blt7" : "flip7", hr);
     timing(start, frame);
   }
   return 0;
@@ -265,10 +361,11 @@ static HRESULT API device7_enum(char *description, char *name, struct device_des
 }
 static int run7(uintptr_t window) {
   CHECK("ddraw", DirectDrawCreateEx(0, &dd7, &IID_IDirectDraw7, 0));
+  STAGE("query-direct3d7");
   HRESULT hr = COM(HRESULT, dd7, 0, (void *, const GUID *, void **), &IID_IDirect3D7, &d3d7);
   if (hr < 0) {
     begin(); put("path=fallback api=7 reason=no-direct3d hr="); hex((DWORD)hr); end();
-    RELEASE(dd7);
+    RELEASE(dd7); /* clears dd7: close7 skips it */
     return 2;
   }
   CHECK("enumdevices7", COM(HRESULT, d3d7, 3, (void *, void *, void *), (void *)device7_enum, 0));
@@ -281,24 +378,52 @@ static int run7(uintptr_t window) {
     struct surface_desc sd = {.size = sizeof(sd), .flags = 1 | 2 | 4, .height = 64, .width = 64};
     sd.caps.caps = 0x40 | 0x800 | 0x2000; /* OFFSCREENPLAIN|SYSTEMMEMORY|3DDEVICE */
     CHECK("target7", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &sd, &target, 0));
+    STAGE("no-hal-createdevice");
     hr = COM(HRESULT, d3d7, 4, (void *, const GUID *, void *, void **), &IID_IDirect3DHALDevice, target, &device);
     begin(); put("path=fallback api=7 reason=no-hal-device createdevice="); hex((DWORD)hr); end();
     if (hr >= 0 || device) fail("no-hal-createdevice", hr >= 0 ? -1 : hr);
     RELEASE(target);
     return 2;
   }
-  CHECK("cooperative", COM(HRESULT, dd7, 20, (void *, uintptr_t, DWORD), window, 0x11)); /* FULLSCREEN|EXCLUSIVE */
-  CHECK("mode", COM(HRESULT, dd7, 21, (void *, DWORD, DWORD, DWORD, DWORD, DWORD), 640, 480, 16, 0, 0));
-  struct surface_desc d = {.size = sizeof(d), .flags = 1 | 0x20, .back_buffers = 1};
-  d.caps.caps = 0x200 | 0x10 | 0x8 | 0x2000; /* PRIMARYSURFACE|FLIP|COMPLEX|3DDEVICE */
-  CHECK("primary", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &d, &primary7, 0));
-  struct caps2 back = {.caps = 0x4};
-  CHECK("backbuffer", COM(HRESULT, primary7, 12, (void *, struct caps2 *, void **), &back, &back7));
+  struct ddcaps7 hal = {.size = sizeof(hal)};
+  CHECK("ddcaps7", COM(HRESULT, dd7, 11, (void *, struct ddcaps7 *, struct ddcaps7 *), &hal, 0));
+  if (windowed) {
+    /* DX7 SDK d3dframe.cpp CreateWindowedBuffers: DDSCL_NORMAL, a primary
+     * surface clipped to the window, an offscreen render target of the
+     * client size (the desktop's pixel format). DDCAPS2_CANRENDERWINDOWED
+     * says the HAL renders in a window. */
+    if (!(hal.caps2 & 0x80000)) fail("canrenderwindowed", -1);
+    window7 = window;
+    struct rect client = {0, 0, 0, 0};
+    STAGE("client-rect");
+    if (!GetClientRect(window, &client) || client.right <= client.left || client.bottom <= client.top) fail("client", -1);
+    render_w = (DWORD)(client.right - client.left); render_h = (DWORD)(client.bottom - client.top);
+    CHECK("cooperative", COM(HRESULT, dd7, 20, (void *, uintptr_t, DWORD), window, 0x8)); /* NORMAL */
+    struct surface_desc d = {.size = sizeof(d), .flags = 1};
+    d.caps.caps = 0x200; /* PRIMARYSURFACE */
+    CHECK("primary", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &d, &primary7, 0));
+    CHECK("clipper7", COM(HRESULT, dd7, 4, (void *, DWORD, void **, void *), 0, &clipper7, 0));
+    CHECK("sethwnd7", COM(HRESULT, clipper7, 8, (void *, DWORD, uintptr_t), 0, window));
+    CHECK("setclipper7", COM(HRESULT, primary7, 28, (void *, void *), clipper7));
+    struct surface_desc b = {.size = sizeof(b), .flags = 1 | 2 | 4, .height = render_h, .width = render_w};
+    b.caps.caps = 0x40 | 0x2000; /* OFFSCREENPLAIN|3DDEVICE */
+    CHECK("target7", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &b, &back7, 0));
+  } else {
+    CHECK("cooperative", COM(HRESULT, dd7, 20, (void *, uintptr_t, DWORD), window, 0x11)); /* FULLSCREEN|EXCLUSIVE */
+    CHECK("mode", COM(HRESULT, dd7, 21, (void *, DWORD, DWORD, DWORD, DWORD, DWORD), 640, 480, 16, 0, 0));
+    mode7 = 1;
+    struct surface_desc d = {.size = sizeof(d), .flags = 1 | 0x20, .back_buffers = 1};
+    d.caps.caps = 0x200 | 0x10 | 0x8 | 0x2000; /* PRIMARYSURFACE|FLIP|COMPLEX|3DDEVICE */
+    CHECK("primary", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &d, &primary7, 0));
+    struct caps2 back = {.caps = 0x4};
+    CHECK("backbuffer", COM(HRESULT, primary7, 12, (void *, struct caps2 *, void **), &back, &back7));
+  }
   struct pixel_format z = {0};
   CHECK("zformats", COM(HRESULT, d3d7, 6, (void *, const GUID *, void *, void *), &IID_IDirect3DHALDevice,
                         (void *)zformat, &z));
   if (!z.size) fail("zformat", -1);
-  struct surface_desc zd = {.size = sizeof(zd), .flags = 1 | 2 | 4 | 0x1000, .height = 480, .width = 640, .format = z};
+  struct surface_desc zd = {.size = sizeof(zd), .flags = 1 | 2 | 4 | 0x1000, .height = render_h, .width = render_w,
+                            .format = z};
   zd.caps.caps = 0x20000 | 0x4000; /* ZBUFFER|VIDEOMEMORY */
   CHECK("depth", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &zd, &depth7, 0));
   CHECK("attach", COM(HRESULT, back7, 3, (void *, void *), depth7));
@@ -308,13 +433,16 @@ static int run7(uintptr_t window) {
   CHECK("caps7", COM(HRESULT, device7, 3, (void *, struct device_desc7 *), &caps));
   CHECK("texformats", COM(HRESULT, device7, 4, (void *, void *, void *), (void *)texformat, 0));
   begin(); put("device api=7 ops="); hex(caps.texture_op_caps); put(" stages="); num(caps.max_stages);
-  put(" textures="); num(caps.max_textures); put(" raster="); hex(caps.tri[2]); put(" dxt1="); num(dxt1); end();
-  struct viewport7 view = {0, 0, 640, 480, 0.0f, 1.0f};
+  put(" textures="); num(caps.max_textures); put(" raster="); hex(caps.tri[2]); put(" ddcaps2="); hex(hal.caps2);
+  put(" dxt1="); num(dxt1); end();
+  begin(); put("device7 windowed="); num(windowed); put(" width="); num(render_w); put(" height="); num(render_h); end();
+  struct viewport7 view = {0, 0, render_w, render_h, 0.0f, 1.0f};
   CHECK("viewport7", COM(HRESULT, device7, 13, (void *, struct viewport7 *), &view));
   textures7[0] = texture7(0); textures7[1] = texture7(1);
   if (dxt1) textures7[2] = texture7(2);
   for (unsigned i = 0; i < CASES; i++) {
     if (cases[i].texture == 2 && !dxt1) { begin(); put("case=dxt1 validate=unsupported-format"); end(); continue; }
+    STAGE("validate7");
     states(device7, 0, &cases[i]);
     CHECK("settexture7", COM(HRESULT, device7, 35, (void *, DWORD, void *), 0, textures7[cases[i].texture]));
     CHECK("settexture7", COM(HRESULT, device7, 35, (void *, DWORD, void *), 1, cases[i].stage1 ? textures7[1] : 0));
@@ -326,20 +454,21 @@ static int run7(uintptr_t window) {
   return 0;
 }
 static void close7(void) {
+  STAGE("close7");
   for (unsigned i = 0; i < 3; i++) RELEASE(textures7[i]);
-  RELEASE(device7); RELEASE(depth7); RELEASE(back7); RELEASE(primary7);
-  if (dd7) COM(HRESULT, dd7, 19, (void *));
+  RELEASE(device7); RELEASE(depth7); RELEASE(back7); RELEASE(primary7); RELEASE(clipper7);
+  if (dd7 && mode7) COM(HRESULT, dd7, 19, (void *)); /* RestoreDisplayMode */
+  mode7 = 0;
   RELEASE(d3d7); RELEASE(dd7);
 }
 
 /* ---- Direct3D 8 ---- */
 static void *d3d8, *device8, *textures8[3];
-static unsigned windowed8;
 struct gamma8 { uint16_t red[256], green[256], blue[256]; }; /* D3DGAMMARAMP */
 /* fx-d3dsav round 2: D3DCAPS2_FULLSCREENGAMMA: a brighter ramp (exponent
  * about 0.8) set with SetGammaRamp and read back with GetGammaRamp. */
 static void gamma8(DWORD caps2) {
-  if (windowed8 || !(caps2 & 0x20000)) { begin(); put("gamma=unsupported caps2="); hex(caps2); end(); return; }
+  if (windowed || !(caps2 & 0x20000)) { begin(); put("gamma=unsupported caps2="); hex(caps2); end(); return; }
   static struct gamma8 set, back;
   for (unsigned i = 0; i < 256; i++) {
     unsigned v = i * 257u, boost = (65535u - v) / 5u; /* lift the dark end, keep white */
@@ -381,6 +510,7 @@ static DWORD API render8(void *unused) {
       CHECK("draw8", COM(HRESULT, device8, 72, (void *, DWORD, DWORD, const void *, DWORD), 5, 2, v, sizeof(v[0])));
     }
     CHECK("end8", COM(HRESULT, device8, 35, (void *)));
+    STAGE("present8");
     HRESULT hr = COM(HRESULT, device8, 15, (void *, void *, void *, void *, void *), 0, 0, 0, 0);
     if (hr == (HRESULT)0x88760868) { /* D3DERR_DEVICELOST */
       begin(); put("lost frame="); num(frame); end();
@@ -391,20 +521,24 @@ static DWORD API render8(void *unused) {
   return 0;
 }
 static int run8(uintptr_t window) {
+  STAGE("load-d3d8");
   void *module = LoadLibraryA("d3d8.dll");
   void *(API *create)(DWORD) = module ? (void *(API *)(DWORD))GetProcAddress(module, "Direct3DCreate8") : 0;
   if (!create) fail("d3d8.dll", -1);
+  STAGE("direct3dcreate8");
   if (!(d3d8 = create(220))) {
     begin(); put("path=fallback api=8 reason=no-direct3d8"); end();
     return 2;
   }
   struct caps8 caps = {{0}};
+  STAGE("caps8");
   HRESULT hr = COM(HRESULT, d3d8, 13, (void *, DWORD, DWORD, struct caps8 *), 0, 1, &caps);
   if (hr == (HRESULT)0x8876086a) {
     /* No Direct3D HAL (the GL provider refused WineD3D): the object exists,
      * device creation answers D3DERR_NOTAVAILABLE as on Windows 98. */
     struct present8 q = {.width = 640, .height = 480, .format = 23, .count = 1, .swap = 1, .window = (DWORD)window};
     void *device = 0;
+    STAGE("no-hal-createdevice8");
     hr = COM(HRESULT, d3d8, 15, (void *, DWORD, DWORD, uintptr_t, DWORD, struct present8 *, void **), 0, 1, window,
              0x20, &q, &device);
     begin(); put("path=fallback api=8 reason=no-hal-device createdevice="); hex((DWORD)hr); end();
@@ -421,20 +555,25 @@ static int run8(uintptr_t window) {
    * CLUT), so the gamma case below needs the 32 bpp mode. */
   struct present8 p = {.width = 640, .height = 480, .format = 22, .count = 1, .swap = 1, .window = (DWORD)window,
                        .auto_depth = 1, .depth_format = 80};
-  if (windowed8) {
+  if (windowed) {
     /* Windowed: the back buffer is the client area in the desktop format
      * (D3DFMT_UNKNOWN, width/height 0: the window's client size). */
     if (!(caps.words[CAPS8_CAPS2] & 0x80000)) fail("canrenderwindowed", -1);
     p.width = p.height = 0; p.format = 0; p.windowed = 1; p.swap = 1; /* DISCARD */
+    struct rect client = {0, 0, 0, 0};
+    if (GetClientRect(window, &client) && client.right > client.left && client.bottom > client.top) {
+      render_w = (DWORD)(client.right - client.left); render_h = (DWORD)(client.bottom - client.top);
+    }
   }
   CHECK("device8", COM(HRESULT, d3d8, 15, (void *, DWORD, DWORD, uintptr_t, DWORD, struct present8 *, void **), 0, 1,
                        window, 0x20 | 0x4, &p, &device8)); /* SOFTWARE_VERTEXPROCESSING|MULTITHREADED */
-  begin(); put("device8 windowed="); num(windowed8); end();
+  begin(); put("device8 windowed="); num(windowed); end();
   gamma8(caps.words[CAPS8_CAPS2]);
   textures8[0] = texture8(0); textures8[1] = texture8(1);
   if (dxt1) textures8[2] = texture8(2);
   for (unsigned i = 0; i < CASES; i++) {
     if (cases[i].texture == 2 && !dxt1) { begin(); put("case=dxt1 validate=unsupported-format"); end(); continue; }
+    STAGE("validate8");
     states(device8, 1, &cases[i]);
     CHECK("settexture8", COM(HRESULT, device8, 61, (void *, DWORD, void *), 0, textures8[cases[i].texture]));
     CHECK("settexture8", COM(HRESULT, device8, 61, (void *, DWORD, void *), 1, cases[i].stage1 ? textures8[1] : 0));
@@ -446,6 +585,7 @@ static int run8(uintptr_t window) {
   return 0;
 }
 static void close8(void) {
+  STAGE("close8");
   for (unsigned i = 0; i < 3; i++) RELEASE(textures8[i]);
   RELEASE(device8); RELEASE(d3d8);
 }
@@ -468,39 +608,61 @@ void API entry(void) {
     if (!frames) frames = 1;
   }
   while (cmd[i] == ' ') i++;
-  if ((cmd[i] == 'w' || cmd[i] == 'W') && api == 8) windowed8 = 1;
-  begin(); put("start api="); num(api); put(" frames="); num(frames); put(" windowed="); num(windowed8); end();
+  if (cmd[i] == 'w' || cmd[i] == 'W') { windowed = 1; i++; }
+  while (cmd[i] == ' ') i++;
+  /* Guard self-test for the host H1 run only (never an acceptance case):
+   * "x" faults, "h" hangs under a 2 s watchdog. */
+  char selftest = cmd[i] == 'x' || cmd[i] == 'h' ? cmd[i] : 0;
+  /* Round 3: bounded run (see the header): crash and watchdog records. */
+  SetUnhandledExceptionFilter(crashed);
+  watchdog_ms = selftest == 'h' ? 2000u : 120000u + frames * 500u;
+  DWORD watchdog_id = 0;
+  void *guard = CreateThread(0, 0, watchdog, 0, 0, &watchdog_id);
+  begin(); put("start api="); num(api); put(" frames="); num(frames); put(" windowed="); num(windowed); end();
+  if (!guard) fail("watchdog", -1);
+  begin(); put("watchdog ms="); num(watchdog_ms); end();
+  if (selftest == 'x') {
+    STAGE("selftest-fault");
+    volatile uintptr_t zero = 0;
+    *(volatile DWORD *)zero = 1; /* a write to address 0: c0000005 */
+  } else if (selftest == 'h') {
+    STAGE("selftest-hang");
+    for (;;) Sleep(100);
+  }
   struct window_class c = {.procedure = procedure, .name = "CiukiD3DSav"};
   if (!RegisterClassA(&c)) fail("class", -1);
   /* Full screen: a topmost captionless popup (WS_POPUP|WS_VISIBLE); windowed:
    * WS_OVERLAPPEDWINDOW|WS_VISIBLE at 100,100. */
-  uintptr_t window = windowed8
+  uintptr_t window = windowed
       ? CreateWindowExA(0, c.name, "CiukiOS Direct3D acceptance (windowed)", 0x10cf0000u, 100, 100, 480, 360, 0, 0, 0, 0)
       : CreateWindowExA(8, c.name, "CiukiOS Direct3D acceptance", 0x90000000u, 0, 0, 640, 480, 0, 0, 0, 0);
   if (!window) fail("window", -1);
   int setup = api == 8 ? run8(window) : run7(window);
   if (setup == 2) {
-    if (api == 8) { RELEASE(d3d8); } else close7();
+    if (api == 8) { STAGE("close8"); RELEASE(d3d8); } else close7();
+    STAGE("destroywindow");
     DestroyWindow(window);
     begin(); put("RESULT pass path=fallback api="); num(api); end();
     ExitProcess(0);
   }
   DWORD thread_id = 0;
+  STAGE("render-thread");
   void *thread = CreateThread(0, 0, api == 8 ? render8 : render7, 0, 0, &thread_id);
   if (!thread) fail("thread", -1);
   begin(); put("render thread="); num(thread_id); put(" cases="); num(accepted_count); end();
-  DWORD started = GetTickCount();
+  /* The window thread pumps messages while the render thread draws; the
+   * watchdog bounds the whole run. */
   while (WaitForSingleObject(thread, 10) != 0) {
     struct message m;
     while (PeekMessageA(&m, 0, 0, 0, 1)) DispatchMessageA(&m);
-    if (GetTickCount() - started > 600000u) fail("timeout", -1);
   }
   CloseHandle(thread);
   begin(); put("frames="); num(frames); put(" ms="); num(total_ms); put(" min_ms="); num(frame_min);
   put(" max_ms="); num(frame_max); put(" fps_x10="); num(total_ms ? frames * 10000u / total_ms : 0); end();
   if (api == 8) close8(); else close7();
+  STAGE("destroywindow");
   DestroyWindow(window);
   begin(); put("RESULT pass path=hardware api="); num(api); put(" cases="); num(accepted_count);
-  put(" windowed="); num(windowed8); end();
+  put(" windowed="); num(windowed); end();
   ExitProcess(0);
 }

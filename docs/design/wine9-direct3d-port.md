@@ -401,3 +401,12 @@ NO3D (`D3DERR_NOTAVAILABLE` at device creation) and the authored DirectDraw
 offers Direct3D without a HAL; windowed rendering is advertised and
 full-screen gamma goes to the S3 Savage colormap; the Savage fixture models
 the trial machine's texture heaps (Mesa's 1024 maximum). Same design record.
+
+Round 3 (2026-11-23): `d3dsav.exe` gains windowed Direct3D 7 (`7 [frames] w`,
+the DirectX 7 SDK windowed framework) and bounded runs (exception filter and
+watchdog records); the loader's deferred `ddraw.dll` binding reopens
+read-only IAT pages through its own services; `wined3d/utils.c`
+`sampler_texdim` follows the legacy texture-environment decision after a
+blit. Windowed Direct3D 7 still reads its render target back at every Blt in
+backbuffer offscreen mode (no FBOs): measured, readback-free present proposed
+in the same design record (section 6).
