@@ -34,13 +34,14 @@ SLOTS = [('ddraw.h', 'IDirectDraw7', m, s) for m, s in (('QueryInterface', 0), (
          ('RestoreAllSurfaces', 25))]
 SLOTS += [('ddraw.h', 'IDirectDrawSurface7', m, s) for m, s in (('AddAttachedSurface', 3), ('Flip', 11),
           ('GetAttachedSurface', 12), ('Lock', 25), ('Unlock', 32))]
-SLOTS += [('d3d.h', 'IDirect3D7', m, s) for m, s in (('CreateDevice', 4), ('EnumZBufferFormats', 6))]
+SLOTS += [('d3d.h', 'IDirect3D7', m, s) for m, s in (('EnumDevices', 3), ('CreateDevice', 4), ('EnumZBufferFormats', 6))]
 SLOTS += [('d3d.h', 'IDirect3DDevice7', m, s) for m, s in (('GetCaps', 3), ('EnumTextureFormats', 4),
           ('BeginScene', 5), ('EndScene', 6), ('Clear', 10), ('SetViewport', 13), ('SetRenderState', 20),
           ('DrawPrimitive', 25), ('SetTexture', 35), ('SetTextureStageState', 37), ('ValidateDevice', 38))]
 SLOTS += [('d3d8.h', 'IDirect3D8', m, s) for m, s in (('CheckDeviceFormat', 10), ('GetDeviceCaps', 13),
           ('CreateDevice', 15))]
-SLOTS += [('d3d8.h', 'IDirect3DDevice8', m, s) for m, s in (('Present', 15), ('CreateTexture', 20),
+SLOTS += [('d3d8.h', 'IDirect3DDevice8', m, s) for m, s in (('Present', 15), ('SetGammaRamp', 18),
+          ('GetGammaRamp', 19), ('CreateTexture', 20),
           ('BeginScene', 34), ('EndScene', 35), ('Clear', 36), ('SetRenderState', 50), ('SetTexture', 61),
           ('SetTextureStageState', 63), ('ValidateDevice', 64), ('DrawPrimitiveUP', 72), ('SetVertexShader', 76))]
 SLOTS += [('d3d8.h', 'IDirect3DTexture8', m, s) for m, s in (('LockRect', 16), ('UnlockRect', 17))]
@@ -63,6 +64,8 @@ _Static_assert(D3DFVF_TLVERTEX == 0x1c4 && D3DRENDERSTATE_LIGHTING == 137 && D3D
 #include <d3d8.h>
 #include <stddef.h>
 _Static_assert(sizeof(D3DPRESENT_PARAMETERS) == 52 && sizeof(D3DCAPS8) == 212, "D3D8 records");
+_Static_assert(sizeof(D3DGAMMARAMP) == 1536 && D3DCAPS2_FULLSCREENGAMMA == 0x20000
+               && D3DCAPS2_CANRENDERWINDOWED == 0x80000, "fx-d3dsav round 2: gamma ramp, Caps2 bits");
 _Static_assert(offsetof(D3DCAPS8, Caps2) == 3 * 4 && offsetof(D3DCAPS8, RasterCaps) == 9 * 4
                && offsetof(D3DCAPS8, TextureOpCaps) == 36 * 4 && offsetof(D3DCAPS8, MaxTextureBlendStages) == 37 * 4
                && offsetof(D3DCAPS8, MaxSimultaneousTextures) == 38 * 4, "D3DCAPS8 words");

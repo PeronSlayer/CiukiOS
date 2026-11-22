@@ -41,3 +41,33 @@ is in the beta). Driver method rules of AGENTS.md apply (complete upstream code,
 5. Host suites: d3d/ddraw/wined3d, win32 gl, render3d (savage owner), wine upper checks (record/evidence procedure of
    fx-winerecord if wine-upper hashes change), l10n, classification of new files. Report build/codex/fx-d3dsav-report.md
    with the exact QEMU and SSH commands for the lead.
+
+## Lead decisions on round 1 (2026-11-22 20:40) — round 2
+
+Round 1 committed (4a6946172) and merged (e2cb373eb, clean).
+1. Savage combiner: approved research — Luc Verhaegen's mesa-dri-savage tree, older XFree86/DRI savage trees, VIA/S3
+   published register documentation (Savage4/SuperSavage programming guides), the driver packs under third_party/ (read
+   only; never copy Microsoft/S3 binaries' code). Implement combiner support only from such a source (record file and
+   version per sequence, driver method rule 2); if no source documents the registers, keep the reported subset and record
+   the research.
+2. Direct3DCreate8/9 when GL is refused: follow Windows 98 — return the object; CreateDevice fails with
+   D3DERR_NOTAVAILABLE (and the D3D7 path the equivalent DDERR), so games take their own fallback paths.
+3. Classify at process start: the executable and its static DLL closure are scanned for IID_IDirect3D* (and the
+   Direct3DCreate8/9 imports); a match selects Wine's DirectDraw for the whole process, so LoadLibrary-only clients work.
+4. Windowed hardware rendering and fullscreen gamma: implement now (presenter + kernel lease/gamma paths as Windows 98 +
+   the Savage driver behave; gamma through the Savage palette/gamma registers as the Linux savage DRM/X.Org savage
+   driver programs them). Coordinate with the boot-map and animation lanes: kernel structures allocated at probe/open,
+   no new large statics (fx-bootmap is moving them out of BSS).
+5. Max texture size: check what Mesa savage reports for SuperSavage vs the Windows caps (2048) and fix the fixture or
+   the driver to the upstream value.
+6. Rerun the UBSan matrix, d3d/ddraw/gl/Mesa Savage suites, the full render3d suite (no 1-hour cap: run it in parts),
+   acceptance schema; give the exact QEMU (acc-d3dsav) and trial-machine commands.
+
+## QEMU evidence for round 3 (2026-11-22 23:10, image 382f030d, integration fa8e820fc with your round 1)
+
+acc-d3dsav: d3d8 PASS (path=fallback, reason=no-direct3d8 — QEMU has no Savage). d3d7 FAIL: `[win32] start pid=12
+exe=...d3dsav.exe ... shims=` (empty: the start classification did not select Wine's DirectDraw for d3dsav.exe), then
+`[d3dsav] path=fallback api=7 reason=no-direct3d hr=80004002` and no RESULT line within 600 s: the D3D7 fallback path
+hangs. Evidence: /home/peronslayer/Desktop/CiukiOS-wt-beta-img53L/build/test-runs/acc-d3dsav/3a911bf5/serial.log
+(79f14440 for d3d8). Round 3 item 0: why the shim was not selected for this executable on the image (the IID scan, the
+SHIMS.INI defaults, the software GL provider in QEMU), and why the fallback D3D7 path never ends; fix both.

@@ -220,6 +220,8 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
        (i->agp_texture_bytes && !d->display.agp)) { cm_device_close(d); return NULL; }
     return d;
 }
+/* fx-d3dsav round 2: the nominated family presents device gamma on its lease. */
+int cm_device_lease_gamma(const struct cm_device *d) { return d && d->driver && d->driver->lease_gamma; }
 struct cm_device *cm_device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,0,0); }
 struct cm_device *cm_device_probe(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,1,0); }
 struct cm_device *cm_device_open_lazy(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,0,1); }

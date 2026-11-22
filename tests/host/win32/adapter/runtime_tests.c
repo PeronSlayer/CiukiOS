@@ -923,6 +923,104 @@ static int auto_ddraw(const char *directory, const char *absent, const char *has
                "DirectDraw-only importer, explicit entries and missing builtin keep the authored DirectDraw\n");
     return 0;
 }
+/* fx-d3dsav round 2 (lead decision 3): the process start classifies the
+ * executable and its static DLL closure. DIRECTORY/exe holds d3dexe.exe and
+ * ddexe.exe (ddraw.dll!DirectDrawCreate first, then d3dlib.dll / plain.dll
+ * !FixtureValue: the client DLL is mapped after the ddraw.dll descriptor),
+ * d3d8exe.exe (ddraw.dll, then d3d8.dll!Direct3DCreate8 from a local file),
+ * d3dlib.dll (IID_IDirect3D7 in its header padding), plain.dll and d3d8.dll.
+ * The store has Wine's DirectDraw (wine-ddraw.dll) and no authored file. */
+static int d3d_process_case(const char *directory, const char *exe, const char *entries, NTSTATUS want,
+                            struct w32_module **out) {
+    host.services.invoke = quiet_invoke;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    static char wine[W32_PATH_MAX], absent[W32_PATH_MAX];
+    static const char hash[] = "0000000000000000000000000000000000000000000000000000000000000000";
+    ULONG n = w32_strlen(directory);
+    w32_copy(wine, directory, n);
+    w32_copy_string(wine + n, sizeof(wine) - n, "/wine-ddraw.dll");
+    w32_copy(absent, directory, n);
+    w32_copy_string(absent + n, sizeof(absent) - n, "/absent-ddraw.dll");
+    static struct w32_builtin set[2];
+    set[0] = (struct w32_builtin){"ddraw.dll", absent, hash, 0x70020000, 0x4000, {4, 10, 0, 1}};
+    set[1] = (struct w32_builtin){"wineddraw.dll", wine, hash, 0x70040000, 0x4000, {9, 0, 0, 2}};
+    loader.builtins = set;
+    loader.builtin_count = 2;
+    w32_fill(&w32_shims, 0, sizeof(w32_shims));
+    if (entries)
+        REQUIRE(w32_shim_list(entries, &w32_shims));
+    char path[W32_PATH_MAX];
+    w32_copy(path, directory, n);
+    w32_copy_string(path + n, sizeof(path) - n, "/exe/");
+    w32_copy_string(path + n + 5, sizeof(path) - n - 5, exe);
+    auto_records[0] = 0;
+    *out = 0;
+    REQUIRE(w32_ldr_start_process(&loader, path, out) == want);
+    return 0;
+}
+static void d3d_process_end(void) {
+    w32_ldr_shutdown(&loader);
+    w32_fill(&w32_shims, 0, sizeof(w32_shims));
+    if (host.peb.ProcessHeap)
+        RtlDestroyHeap(host.peb.ProcessHeap);
+    host.peb.ProcessHeap = 0;
+}
+static int d3d_process(const char *directory) {
+    const struct w32_services *saved = w32_get_services();
+    struct w32_services capture = host.services;
+    capture.diagnostic = capture_auto_records;
+    host.services = capture;
+    struct w32_module *m;
+    /* The client DLL comes after the ddraw.dll descriptor: still Wine's. */
+    REQUIRE(!d3d_process_case(directory, "d3dexe.exe", 0, STATUS_SUCCESS, &m) && m);
+    REQUIRE(loader.d3d_process && !loader.ddraw_deferred && !loader.ddraw_deferred_count);
+    REQUIRE(auto_contains("d3dlib.dll/direct3d-process:iid;") && auto_contains("d3dexe.exe/ddraw.dll:direct3d-process;"));
+    void *thunk = w32_delay_import(&loader, "wineddraw.dll", "DirectDrawCreate");
+    REQUIRE(thunk && w32_u32(m->pe.image + 0x2120) == (ULONG)(uintptr_t)thunk);
+    REQUIRE(!w32_strcmp(w32_ldr_dynamic_name(&loader, "ddraw.dll"), "wineddraw.dll"));
+    REQUIRE(!w32_strcmp(w32_ldr_dynamic_name(&loader, "DDRAW.DLL"), "wineddraw.dll"));
+    REQUIRE(!w32_strcmp(w32_ldr_dynamic_name(&loader, "C:\\WINDOWS\\SYSTEM\\ddraw.dll"), "wineddraw.dll"));
+    REQUIRE(!w32_strcmp(w32_ldr_dynamic_name(&loader, "user32.dll"), "user32.dll"));
+    /* LoadLibrary/GetModuleHandle("ddraw.dll") name Wine's module. */
+    WCHAR wide[] = {'d', 'd', 'r', 'a', 'w', '.', 'd', 'l', 'l', 0}, upper[] = {'D', 'D', 'R', 'A', 'W', '.', 'D', 'L', 'L', 0};
+    UNICODE_STRING name, other;
+    RtlInitUnicodeString(&name, wide);
+    RtlInitUnicodeString(&other, upper);
+    void *base = 0, *handle = 0;
+    REQUIRE(LdrGetDllHandle(0, 0, &name, &handle) == STATUS_DLL_NOT_FOUND && !handle); /* delay-loaded, not yet */
+    REQUIRE(!LdrLoadDll(0, 0, &name, &base) && base);
+    REQUIRE(w32_ldr_module(&loader, "wineddraw.dll")->pe.image == base && !w32_ldr_module(&loader, "ddraw.dll"));
+    REQUIRE(!LdrGetDllHandle(0, 0, &other, &handle) && handle == base);
+    REQUIRE(auto_contains("ddraw.dll/direct3d-process:wineddraw.dll;"));
+    /* Wine's GL-refused fallback asks for the authored module by name. */
+    REQUIRE(!w32_ldr_authored_ddraw() && !w32_stricmp(loader.error.module, "ddraw.dll") && !loader.authored_ddraw);
+    d3d_process_end();
+    /* A DirectDraw-only closure binds the authored DirectDraw (absent file). */
+    REQUIRE(!d3d_process_case(directory, "ddexe.exe", 0, STATUS_DLL_NOT_FOUND, &m) && !m);
+    REQUIRE(!loader.d3d_process && !w32_stricmp(loader.error.module, "ddraw.dll") && !auto_contains("direct3d-process"));
+    REQUIRE(!w32_strcmp(w32_ldr_dynamic_name(&loader, "ddraw.dll"), "ddraw.dll"));
+    d3d_process_end();
+    /* An import of d3d8.dll!Direct3DCreate8 classifies the process too. */
+    REQUIRE(!d3d_process_case(directory, "d3d8exe.exe", 0, STATUS_SUCCESS, &m) && m);
+    REQUIRE(loader.d3d_process && auto_contains("d3d8exe.exe/direct3d-process:d3d8;") &&
+            auto_contains("d3d8exe.exe/ddraw.dll:direct3d-process;"));
+    d3d_process_end();
+    /* An explicit entry decides: the opt-out binds the authored DirectDraw at
+     * once (no deferral), so the start fails on its absent file before the
+     * client DLL is even mapped; LoadLibrary keeps ddraw.dll. */
+    REQUIRE(!d3d_process_case(directory, "d3dexe.exe", "ddraw-wined3d@1(ddraw.dll)", STATUS_DLL_NOT_FOUND, &m));
+    REQUIRE(!w32_stricmp(loader.error.module, "ddraw.dll") && !auto_contains("ddraw.dll:direct3d-process"));
+    loader.d3d_process = 1; /* even if the closure had been classified */
+    REQUIRE(!w32_strcmp(w32_ldr_dynamic_name(&loader, "ddraw.dll"), "ddraw.dll"));
+    d3d_process_end();
+    host.services = *saved;
+    w32_set_services(saved);
+    host_print("PASS fx-d3dsav Direct3D process: closure classified at start (IID in a later DLL, "
+               "Direct3DCreate8 import), deferred ddraw.dll binding, LoadLibrary/GetModuleHandle, authored load, "
+               "DirectDraw-only and opt-out keep the authored DirectDraw\n");
+    return 0;
+}
 static int search_order(const char *directory, const char *expected) {
     host.services.invoke = quiet_invoke;
     w32_ldr_init(&loader, &host.services, &host.peb);
@@ -1341,6 +1439,8 @@ int host_main(int argc, char **argv) {
         return resources_and_start(argv[2]);
     if (!w32_strcmp(argv[1], "search") && argc >= 4)
         return search_order(argv[2], argv[3]);
+    if (!w32_strcmp(argv[1], "d3d-process") && argc >= 3)
+        return d3d_process(argv[2]);
     if (!w32_strcmp(argv[1], "altered-search") && argc >= 3)
         return altered_search(argv[2]);
     if (!w32_strcmp(argv[1], "builtin-rollback") && argc >= 3)

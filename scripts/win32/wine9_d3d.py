@@ -164,10 +164,14 @@ def record(output=OUTPUT):
             'dlls': {name: {'sha256': r['sha256'], 'base': r['base'], 'size_of_image': r['size_of_image'],
                             'staged_name': STAGED_NAMES[name], 'license': r['license']}
                      for name, r in sorted(built['dlls'].items())},
-            'selection': 'Direct3D clients (a module holding IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3 '
-                         'or IID_IDirect3D7) bind their ddraw.dll imports to wineddraw.dll; ddraw-wined3d@1 '
-                         '(SHIMS.INI or the AppCompat override) decides instead; default: the authored ddraw.dll, '
-                         'also when the GL provider refuses WineD3D',
+            'selection': 'Direct3D processes (the process start finds IID_IDirect3D, IID_IDirect3D2, '
+                         'IID_IDirect3D3 or IID_IDirect3D7, or an import of d3d8!Direct3DCreate8 or '
+                         'd3d9!Direct3DCreate9, in the executable or its static DLL closure) get wineddraw.dll '
+                         'for every ddraw.dll (static imports, LoadLibrary, GetModuleHandle); later Direct3D '
+                         'client DLLs bind their own imports to it; ddraw-wined3d@1 (SHIMS.INI or the AppCompat '
+                         'override) decides instead; default: the authored ddraw.dll. When the GL provider '
+                         'refuses WineD3D: the authored ddraw.dll with its Direct3D object without a HAL, and '
+                         'Direct3D 8/9 objects over the NO3D adapter (device creation D3DERR_NOTAVAILABLE)',
             'image_staged': True, 'runtime_qualified': False}
     wu.dump(RECORD, data)
     return data

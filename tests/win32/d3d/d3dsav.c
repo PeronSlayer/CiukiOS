@@ -10,9 +10,16 @@
  * each with ValidateDevice, draws the accepted ones on a worker thread for
  * the requested frames and records the frame timings. Records go to the
  * kernel log ("[user N] [d3dsav] ...", int 0x80 function 2) and to standard
- * output (the H1 adapter). When the GL provider refuses WineD3D the process
- * keeps the authored DirectDraw (no IDirect3D7) or gets no Direct3D 8 object:
- * "path=fallback", a pass of the fallback path, never of rendering.
+ * output (the H1 adapter). When the GL provider refuses WineD3D (round 2,
+ * lead decision 2, as Windows 98 over a display driver without a Direct3D
+ * HAL) the process keeps the authored DirectDraw, whose IDirect3D7 enumerates
+ * no HAL device and whose CreateDevice answers DDERR_OUTOFMEMORY, and
+ * Direct3DCreate8 returns an object whose GetDeviceCaps and CreateDevice
+ * answer D3DERR_NOTAVAILABLE: "path=fallback", a pass of the fallback path,
+ * never of rendering. "d3dsav.exe 8 [frames] w" renders Direct3D 8 in a
+ * captioned window (D3DCAPS2_CANRENDERWINDOWED; fx-glwindow GPU region);
+ * full screen, a device offering D3DCAPS2_FULLSCREENGAMMA gets a ramp
+ * (SetGammaRamp, read back with GetGammaRamp: "gamma=hardware").
  * COM layouts and vtable slots are those of the DirectX 7/8 SDK headers
  * (checked against Wine 9 include/ddraw.h, d3d.h and d3d8.h by
  * tests/host/win32/d3d9/test_d3dsav.py). */
@@ -247,13 +254,37 @@ static DWORD API render7(void *unused) {
   }
   return 0;
 }
+static unsigned hal_devices;
+static HRESULT API device7_enum(char *description, char *name, struct device_desc7 *desc, void *context) {
+  (void)description; (void)name; (void)context;
+  const uint8_t *a = (const uint8_t *)&desc->guid, *b = (const uint8_t *)&IID_IDirect3DHALDevice;
+  unsigned same = 1;
+  for (unsigned i = 0; i < 16; i++) same &= a[i] == b[i];
+  hal_devices += same;
+  return 1; /* D3DENUMRET_OK */
+}
 static int run7(uintptr_t window) {
   CHECK("ddraw", DirectDrawCreateEx(0, &dd7, &IID_IDirectDraw7, 0));
   HRESULT hr = COM(HRESULT, dd7, 0, (void *, const GUID *, void **), &IID_IDirect3D7, &d3d7);
   if (hr < 0) {
-    /* The authored DirectDraw (GL provider refused WineD3D): no Direct3D. */
     begin(); put("path=fallback api=7 reason=no-direct3d hr="); hex((DWORD)hr); end();
     RELEASE(dd7);
+    return 2;
+  }
+  CHECK("enumdevices7", COM(HRESULT, d3d7, 3, (void *, void *, void *), (void *)device7_enum, 0));
+  if (!hal_devices) {
+    /* The authored DirectDraw after the GL provider refused WineD3D: its
+     * Direct3D has no HAL; device creation fails as on Windows 98 without
+     * a Direct3D HAL, and a game takes its own fallback path. */
+    void *target = 0, *device = 0;
+    CHECK("cooperative", COM(HRESULT, dd7, 20, (void *, uintptr_t, DWORD), window, 0x8)); /* NORMAL */
+    struct surface_desc sd = {.size = sizeof(sd), .flags = 1 | 2 | 4, .height = 64, .width = 64};
+    sd.caps.caps = 0x40 | 0x800 | 0x2000; /* OFFSCREENPLAIN|SYSTEMMEMORY|3DDEVICE */
+    CHECK("target7", COM(HRESULT, dd7, 6, (void *, struct surface_desc *, void **, void *), &sd, &target, 0));
+    hr = COM(HRESULT, d3d7, 4, (void *, const GUID *, void *, void **), &IID_IDirect3DHALDevice, target, &device);
+    begin(); put("path=fallback api=7 reason=no-hal-device createdevice="); hex((DWORD)hr); end();
+    if (hr >= 0 || device) fail("no-hal-createdevice", hr >= 0 ? -1 : hr);
+    RELEASE(target);
     return 2;
   }
   CHECK("cooperative", COM(HRESULT, dd7, 20, (void *, uintptr_t, DWORD), window, 0x11)); /* FULLSCREEN|EXCLUSIVE */
@@ -303,6 +334,23 @@ static void close7(void) {
 
 /* ---- Direct3D 8 ---- */
 static void *d3d8, *device8, *textures8[3];
+static unsigned windowed8;
+struct gamma8 { uint16_t red[256], green[256], blue[256]; }; /* D3DGAMMARAMP */
+/* fx-d3dsav round 2: D3DCAPS2_FULLSCREENGAMMA: a brighter ramp (exponent
+ * about 0.8) set with SetGammaRamp and read back with GetGammaRamp. */
+static void gamma8(DWORD caps2) {
+  if (windowed8 || !(caps2 & 0x20000)) { begin(); put("gamma=unsupported caps2="); hex(caps2); end(); return; }
+  static struct gamma8 set, back;
+  for (unsigned i = 0; i < 256; i++) {
+    unsigned v = i * 257u, boost = (65535u - v) / 5u; /* lift the dark end, keep white */
+    set.red[i] = set.green[i] = set.blue[i] = (uint16_t)(v + (i ? boost * (255u - i) / 255u : 0));
+  }
+  COM(void, device8, 18, (void *, DWORD, const struct gamma8 *), 0, &set); /* SetGammaRamp */
+  COM(void, device8, 19, (void *, struct gamma8 *), &back);              /* GetGammaRamp */
+  unsigned same = 1;
+  for (unsigned i = 0; i < 256; i++) same &= back.red[i] == set.red[i] && back.blue[i] == set.blue[i];
+  begin(); put("gamma=hardware readback="); num(same); put(" caps2="); hex(caps2); end();
+}
 static void *texture8(unsigned kind) {
   static const DWORD formats[3] = {23, 26, FOURCC_DXT1}; /* R5G6B5, A4R4G4B4, DXT1 */
   void *texture = 0;
@@ -351,15 +399,38 @@ static int run8(uintptr_t window) {
     return 2;
   }
   struct caps8 caps = {{0}};
-  CHECK("caps8", COM(HRESULT, d3d8, 13, (void *, DWORD, DWORD, struct caps8 *), 0, 1, &caps));
-  dxt1 = COM(HRESULT, d3d8, 10, (void *, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD), 0, 1, 23, 0, 3, FOURCC_DXT1) >= 0;
+  HRESULT hr = COM(HRESULT, d3d8, 13, (void *, DWORD, DWORD, struct caps8 *), 0, 1, &caps);
+  if (hr == (HRESULT)0x8876086a) {
+    /* No Direct3D HAL (the GL provider refused WineD3D): the object exists,
+     * device creation answers D3DERR_NOTAVAILABLE as on Windows 98. */
+    struct present8 q = {.width = 640, .height = 480, .format = 23, .count = 1, .swap = 1, .window = (DWORD)window};
+    void *device = 0;
+    hr = COM(HRESULT, d3d8, 15, (void *, DWORD, DWORD, uintptr_t, DWORD, struct present8 *, void **), 0, 1, window,
+             0x20, &q, &device);
+    begin(); put("path=fallback api=8 reason=no-hal-device createdevice="); hex((DWORD)hr); end();
+    if (hr != (HRESULT)0x8876086a || device) fail("no-hal-createdevice", hr >= 0 ? -1 : hr);
+    return 2;
+  }
+  CHECK("caps8", hr);
+  dxt1 = COM(HRESULT, d3d8, 10, (void *, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD), 0, 1, 22, 0, 3, FOURCC_DXT1) >= 0;
   begin(); put("device api=8 ops="); hex(caps.words[CAPS8_TEXTURE_OP]); put(" stages="); num(caps.words[CAPS8_STAGES]);
   put(" textures="); num(caps.words[CAPS8_TEXTURES]); put(" raster="); hex(caps.words[CAPS8_RASTER]);
   put(" caps2="); hex(caps.words[CAPS8_CAPS2]); put(" dxt1="); num(dxt1); end();
-  struct present8 p = {.width = 640, .height = 480, .format = 23, .count = 1, .swap = 1, .window = (DWORD)window,
+  /* Full screen 640x480 X8R8G8B8 with D16: the Savage applies a device gamma
+   * ramp only at 32 bpp (xf86-video-savage SR1B = 18h; 16 bpp bypasses the
+   * CLUT), so the gamma case below needs the 32 bpp mode. */
+  struct present8 p = {.width = 640, .height = 480, .format = 22, .count = 1, .swap = 1, .window = (DWORD)window,
                        .auto_depth = 1, .depth_format = 80};
+  if (windowed8) {
+    /* Windowed: the back buffer is the client area in the desktop format
+     * (D3DFMT_UNKNOWN, width/height 0: the window's client size). */
+    if (!(caps.words[CAPS8_CAPS2] & 0x80000)) fail("canrenderwindowed", -1);
+    p.width = p.height = 0; p.format = 0; p.windowed = 1; p.swap = 1; /* DISCARD */
+  }
   CHECK("device8", COM(HRESULT, d3d8, 15, (void *, DWORD, DWORD, uintptr_t, DWORD, struct present8 *, void **), 0, 1,
                        window, 0x20 | 0x4, &p, &device8)); /* SOFTWARE_VERTEXPROCESSING|MULTITHREADED */
+  begin(); put("device8 windowed="); num(windowed8); end();
+  gamma8(caps.words[CAPS8_CAPS2]);
   textures8[0] = texture8(0); textures8[1] = texture8(1);
   if (dxt1) textures8[2] = texture8(2);
   for (unsigned i = 0; i < CASES; i++) {
@@ -396,10 +467,16 @@ void API entry(void) {
     while (cmd[i] >= '0' && cmd[i] <= '9' && frames < 100000) frames = frames * 10 + (unsigned)(cmd[i++] - '0');
     if (!frames) frames = 1;
   }
-  begin(); put("start api="); num(api); put(" frames="); num(frames); end();
+  while (cmd[i] == ' ') i++;
+  if ((cmd[i] == 'w' || cmd[i] == 'W') && api == 8) windowed8 = 1;
+  begin(); put("start api="); num(api); put(" frames="); num(frames); put(" windowed="); num(windowed8); end();
   struct window_class c = {.procedure = procedure, .name = "CiukiD3DSav"};
   if (!RegisterClassA(&c)) fail("class", -1);
-  uintptr_t window = CreateWindowExA(8, c.name, "CiukiOS Direct3D acceptance", 0x90000000u, 0, 0, 640, 480, 0, 0, 0, 0);
+  /* Full screen: a topmost captionless popup (WS_POPUP|WS_VISIBLE); windowed:
+   * WS_OVERLAPPEDWINDOW|WS_VISIBLE at 100,100. */
+  uintptr_t window = windowed8
+      ? CreateWindowExA(0, c.name, "CiukiOS Direct3D acceptance (windowed)", 0x10cf0000u, 100, 100, 480, 360, 0, 0, 0, 0)
+      : CreateWindowExA(8, c.name, "CiukiOS Direct3D acceptance", 0x90000000u, 0, 0, 640, 480, 0, 0, 0, 0);
   if (!window) fail("window", -1);
   int setup = api == 8 ? run8(window) : run7(window);
   if (setup == 2) {
@@ -423,6 +500,7 @@ void API entry(void) {
   put(" max_ms="); num(frame_max); put(" fps_x10="); num(total_ms ? frames * 10000u / total_ms : 0); end();
   if (api == 8) close8(); else close7();
   DestroyWindow(window);
-  begin(); put("RESULT pass path=hardware api="); num(api); put(" cases="); num(accepted_count); end();
+  begin(); put("RESULT pass path=hardware api="); num(api); put(" cases="); num(accepted_count);
+  put(" windowed="); num(windowed8); end();
   ExitProcess(0);
 }

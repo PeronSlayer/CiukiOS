@@ -71,6 +71,13 @@ struct w32_module {
     ULONG dependency_count;
     uint8_t state, builtin, disable_threads, mark;
 };
+/* fx-d3dsav round 2: a static ddraw.dll import slot of the process start
+ * closure, bound once the closure is classified (loader.c bind_deferred). */
+struct w32_ddraw_import {
+    struct w32_module *module;
+    const char *name;
+    ULONG iat, ordinal, hint;
+};
 struct w32_ldr_thread {
     struct w32_ldr_thread *next;
     struct w32_teb *teb;
@@ -94,6 +101,13 @@ struct w32_loader {
     uint8_t tls_used[W32_MAX_TLS];
     ULONG transaction_depth, collecting;
     uint8_t process_start, terminating;
+    /* fx-d3dsav round 2 (lead decision 3): the process start closure holds a
+     * Direct3D client (an IID_IDirect3D[2,3,7] constant, or an import of
+     * d3d8!Direct3DCreate8 / d3d9!Direct3DCreate9); authored_ddraw: the
+     * running load is Wine's DirectDraw asking for the authored one. */
+    uint8_t d3d_process, authored_ddraw;
+    struct w32_ddraw_import *ddraw_deferred;
+    ULONG ddraw_deferred_count;
     /* fx-hlplay-gl: the delay-load thunk for SYMBOL of MODULE when a static
      * import is redirected by a shim (ddraw.dll -> wineddraw.dll for a
      * ddraw-wined3d importer); NULL binds at load time. Set by ntdll. */
@@ -114,6 +128,10 @@ struct w32_module *w32_ldr_module(struct w32_loader *, const char *);
 const char *w32_ldr_store_name(const struct w32_loader *, const char *); /* fx-d3dinteg */
 const char *w32_ldr_import_name(const struct w32_loader *, const char *, const char *); /* fx-d3dinteg */
 int w32_ldr_d3d_client(const void *, ULONG); /* fx-d3dsav: the image holds an IID_IDirect3D[2,3,7] */
+/* fx-d3dsav round 2: the module a LoadLibrary/GetModuleHandle request for
+ * NAME opens (wineddraw.dll for ddraw.dll in a Direct3D process). */
+const char *w32_ldr_dynamic_name(const struct w32_loader *, const char *);
+void *w32_ldr_authored_ddraw(void); /* fx-d3dsav round 2: ntdll export for wineddraw.dll */
 void *w32_ldr_proc(struct w32_loader *, struct w32_module *, const char *, ULONG, ULONG);
 int w32_ldr_thread_attach(struct w32_loader *, struct w32_teb *);
 void w32_ldr_thread_detach(struct w32_loader *, struct w32_teb *);

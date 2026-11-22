@@ -85,7 +85,11 @@ NTSTATUS W32API LdrLoadDll(const WCHAR *path, ULONG *flags, UNICODE_STRING *name
         loader->path = search;
     }
     struct w32_module *m;
-    int ok = w32_ldr_load(loader, text, flags ? *flags : 0, &m);
+    /* fx-d3dsav round 2: ddraw.dll is Wine's DirectDraw in a Direct3D process. */
+    const char *open = w32_ldr_dynamic_name(loader, text);
+    if (open != text)
+        w32_diag("load", "ddraw.dll", "direct3d-process:wineddraw.dll");
+    int ok = w32_ldr_load(loader, open, flags ? *flags : 0, &m);
     loader->path = saved;
     if (ok)
         *base = m->pe.image;
@@ -110,11 +114,31 @@ NTSTATUS W32API LdrGetDllHandle(const WCHAR *path, ULONG *flags, UNICODE_STRING 
     if (!loader || !base || (name && !narrow(text, name)))
         return STATUS_INVALID_PARAMETER;
     RtlEnterCriticalSection(&loader->lock);
-    struct w32_module *m = w32_ldr_module(loader, name ? text : 0);
+    struct w32_module *m = w32_ldr_module(loader, name ? w32_ldr_dynamic_name(loader, text) : 0);
     if (m)
         *base = m->pe.image;
     RtlLeaveCriticalSection(&loader->lock);
     return m ? 0 : STATUS_DLL_NOT_FOUND;
+}
+/* fx-d3dsav round 2: Wine's DirectDraw (wineddraw.dll) hands a process whose
+ * GL provider refused WineD3D to the authored DirectDraw (Wine 9 platform
+ * patch, dlls/ddraw/main.c). In a Direct3D process LoadLibrary("ddraw.dll")
+ * names Wine's module itself (w32_ldr_dynamic_name), so Wine asks here for
+ * the authored module ddraw.dll instead. Under the whole-process
+ * ddraw-wined3d entry the module ddraw.dll is Wine's (store alias) and this
+ * returns it, as LoadLibrary did. Private graphics-stack glue, cdecl. */
+void *w32_ldr_authored_ddraw(void) {
+    if (!loader)
+        return 0;
+    RtlEnterCriticalSection(&loader->lock);
+    uint8_t saved = loader->authored_ddraw;
+    loader->authored_ddraw = 1;
+    struct w32_module *m;
+    int ok = w32_ldr_load(loader, "ddraw.dll", 0, &m);
+    loader->authored_ddraw = saved;
+    w32_diag(ok ? "library" : "library-miss", "ddraw.dll", "authored");
+    RtlLeaveCriticalSection(&loader->lock);
+    return ok ? m->pe.image : 0;
 }
 NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordinal,
                                        void **address) {

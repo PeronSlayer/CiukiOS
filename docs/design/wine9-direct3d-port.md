@@ -392,3 +392,12 @@ with a per-process fallback to the authored DirectDraw when the GL provider
 refuses WineD3D; Savage exposes S3TC (libtxc_dxtn linked into Mesa) and the
 legacy texture-environment validator accepts DXT1-5. Design record:
 [direct3d-savage-qualification.md](direct3d-savage-qualification.md).
+
+Round 2 (lead decisions 2-5): the process start classifies the executable and
+its static DLL closure (IID_IDirect3D* or the Direct3DCreate8/9 imports) and
+gives a Direct3D process Wine's DirectDraw for every `ddraw.dll`, also
+`LoadLibrary`; with the GL provider refused, Direct3D 8/9 objects exist over
+NO3D (`D3DERR_NOTAVAILABLE` at device creation) and the authored DirectDraw
+offers Direct3D without a HAL; windowed rendering is advertised and
+full-screen gamma goes to the S3 Savage colormap; the Savage fixture models
+the trial machine's texture heaps (Mesa's 1024 maximum). Same design record.

@@ -1,6 +1,9 @@
 #ifndef D3D_TEXTURE_BYTES
 #define D3D_TEXTURE_BYTES layout().texture_bytes
 #endif
+#ifndef D3D_PRESENT_WINDOW /* fx-d3dsav round 2: windowed swaps (Savage boundary) */
+#define D3D_PRESENT_WINDOW NULL
+#endif
 #ifndef D3D_EXTRA_CLEANUP
 #define D3D_EXTRA_CLEANUP
 #endif
@@ -59,7 +62,11 @@ unsigned d3d_native_gl_errors(void) { return scene_errors; } /* fx-d3dhl: 2D sce
 unsigned d3d_native_attachment_bytes(void) { return (unsigned)(attachment_read_bytes+attachment_write_bytes); }
 static GLenum W32API d3d_scene_gl_error(void) { GLenum e=w32_glGetError();if(e)scene_errors++;return e; }
 unsigned d3d_native_color_bits(void) { return D3D_COLOR_BITS; }
-unsigned d3d_native_presents(void) { return model.presents; }
+#ifndef D3D_WINDOW_PRESENTS
+#define D3D_WINDOW_PRESENTS 0u
+#endif
+/* fx-d3dsav round 2: windowed swaps (the GPU window region) count as presents. */
+unsigned d3d_native_presents(void) { return model.presents+D3D_WINDOW_PRESENTS; }
 extern HGLRC W32API w32_gl_caps_context(HDC);
 extern BOOL W32API w32_gl_present_source(HDC,unsigned);
 extern unsigned d3d_host_window_create(void),d3d_host_window_dc(unsigned);
@@ -144,7 +151,8 @@ unsigned int d3d_native_surface_dc(void) { return model.dc; }
 void d3d_native_surface_open(int hardware) {
     assert(hardware);model.token=11;model.generation=12;model.qualified=1;
     static const struct drm_driver driver={.id=D3D_DRIVER_ID,.open=open_device,.close=close_device,
-        .control=command,.transfer=transfer,.present=present,.present_plane=present_plane};
+        .control=command,.transfer=transfer,.present=present,.present_plane=present_plane,
+        .present_window=D3D_PRESENT_WINDOW};
     static const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -153,6 +161,10 @@ void d3d_native_surface_open(int hardware) {
     pixels=calloc((size_t)d3d_mode_w*d3d_mode_h,4);assert(pixels);
     struct w32_dib dib=test_dib(pixels,d3d_mode_w,d3d_mode_h,D3D_COLOR_BITS,0,1);
     model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
+    /* fx-d3dsav round 2: USER publishes the desktop surface to GDI at start
+     * (production); display DCs (CreateDC "DISPLAY" or \\.\DISPLAY1, as
+     * WineD3D's gamma calls open) need it. */
+    assert(w32_gdi_set_desktop(&dib));
     capability_guard();
 }
 void d3d_scene_cost(void) {
@@ -196,8 +208,14 @@ void d3d_native_surface_close(int hardware) {
 }
 extern HGLRC W32API w32_gl_caps_context(HDC);
 extern BOOL W32API w32_gl_caps_format(HDC,int);
+#ifndef D3D_HARDWARE_GAMMA
+#define D3D_HARDWARE_GAMMA(last) ((void)(last),0u)
+#endif
+unsigned d3d_native_hardware_gamma(unsigned short *last) { return D3D_HARDWARE_GAMMA(last); }
 void *d3d_mesa_proc(const char *name) {
     extern BOOL W32API w32_gl_present_source(HDC,unsigned);
+    extern BOOL W32API w32_gl_caps_gamma(HDC);
+    if(!strcmp(name,"gl_caps_gamma")) return (void *)w32_gl_caps_gamma; /* fx-d3dsav round 2 */
     if(!strcmp(name,"gl_present_source")) return (void *)w32_gl_present_source;
     if(!strcmp(name,"gl_caps_format")) return (void *)w32_gl_caps_format;
     if(!strcmp(name,"gl_caps_context")) return (void *)w32_gl_caps_context;

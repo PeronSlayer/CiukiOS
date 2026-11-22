@@ -106,9 +106,12 @@ static void formats(TYPE(IDirect3D) *d3d,D3DFORMAT color) {
         if(depths[i].format==D3DFMT_D16)assert(hr==D3D_OK && pair==D3D_OK);
     }
     TYPE(D3DCAPS) caps;CHECK(DX(,GetDeviceCaps)(d3d,0,D3DDEVTYPE_HAL,&caps));
-    assert(!(caps.Caps2&D3DCAPS2_FULLSCREENGAMMA));
+    /* fx-d3dsav round 2: windowed rendering through the GPU window region;
+     * full-screen gamma only where the family's lease takes the ramp in
+     * hardware (Savage). */
+    assert(!!(caps.Caps2&D3DCAPS2_FULLSCREENGAMMA)==(d3d_native_driver()==1));
 #if D3D_VERSION == 8
-    assert(!(caps.Caps2&D3DCAPS2_CANRENDERWINDOWED));
+    assert(caps.Caps2&D3DCAPS2_CANRENDERWINDOWED);
 #endif
     puts("PASS format enumeration and exposed capability restrictions");
 }

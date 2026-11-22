@@ -378,6 +378,11 @@ static void test_records(void)
     display.count=0;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL); /* origin without size */
     display.first=0;display.count=1u|1u<<16;
     display.action=W32_DISPLAY_GAMMA;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
+    /* fx-d3dsav round 2: GAMMA first=0 or W32_DISPLAY_GAMMA_HARDWARE, no count. */
+    display.count=0;CHECK(!w32_record_validate(&display,sizeof(display),true));
+    display.first=W32_DISPLAY_GAMMA_HARDWARE;CHECK(!w32_record_validate(&display,sizeof(display),true));
+    display.first=2;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
+    display.first=0;display.count=1u|1u<<16;
     display.action=W32_DISPLAY_PALETTE;CHECK(!w32_record_validate(&display,sizeof(display),true));
     display.error=1;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
     display=(struct ciuki_w32_display_args){.header={1,sizeof(display),W32_DISPLAY,0},.action=W32_DISPLAY_CAPTURE};

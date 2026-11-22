@@ -420,6 +420,7 @@ struct import_binding {
     struct w32_module *module, *dependency;
     ULONG depth;
     const char *delayed; /* fx-hlplay-gl: the redirected module, not loaded yet */
+    int deferred;        /* fx-d3dsav round 2: a process start ddraw.dll descriptor */
 };
 /* fx-d3dinteg: the module a static import of IMPORTER binds to. */
 const char *w32_ldr_import_name(const struct w32_loader *l, const char *importer, const char *module) {
@@ -479,12 +480,132 @@ static const char *auto_import(const struct w32_loader *l, const struct w32_modu
         return module;
     for (ULONG i = 0; l && i < l->builtin_count; i++)
         if (!w32_stricmp(l->builtins[i].name, "wineddraw.dll")) {
-            if (!w32_ldr_d3d_client(importer->pe.image, importer->pe.size))
+            /* fx-d3dsav round 2: in a Direct3D process (lead decision 3,
+             * below) every later static ddraw.dll import binds to it too. */
+            if (!l->d3d_process && !w32_ldr_d3d_client(importer->pe.image, importer->pe.size))
                 return module;
-            w32_diag("load", importer->name, "ddraw.dll:direct3d-client");
+            w32_diag("load", importer->name, l->d3d_process ? "ddraw.dll:direct3d-process" : "ddraw.dll:direct3d-client");
             return l->builtins[i].name;
         }
     return module;
+}
+/* fx-d3dsav round 2 (lead decision 3, 2026-11-22): the process start
+ * classifies the executable and its static DLL closure. A module that holds
+ * an IID_IDirect3D[2,3,7] constant (above) or imports d3d8.dll!Direct3DCreate8
+ * or d3d9.dll!Direct3DCreate9 (the only Direct3D 8/9 entry points, DirectX 8
+ * and 9 SDK d3d8.h/d3d9.h; Wine 9 dlls/d3d8/d3d8.spec, d3d9.spec) makes the
+ * whole process a Direct3D process: without a ddraw-wined3d entry, every
+ * ddraw.dll the process reaches - the closure's static imports, later static
+ * imports, LoadLibrary("ddraw.dll") and GetModuleHandle("ddraw.dll") - is
+ * Wine 9's DirectDraw, the module wineddraw.dll, so programs that load
+ * DirectDraw only at run time (LoadLibrary + GetProcAddress) get Direct3D
+ * as well. The authored DirectDraw stays loadable for Wine's own GL-refused
+ * fallback (w32_ldr_authored_ddraw, ntdll). Only application modules are
+ * scanned: the builtin system DLLs (wineddraw.dll, d3d8.dll, d3d9.dll among
+ * them) hold these constants for their own implementation. The closure's
+ * ddraw.dll import slots are recorded while it loads and bound when the
+ * whole closure is classified (bind_deferred), before any DllMain or entry
+ * point runs, so the order of import descriptors does not matter. Records:
+ * `[win32] load check=direct3d-process:iid|d3d8|d3d9 module=<module>` once,
+ * `check=ddraw.dll:direct3d-process module=<importer>` per bound importer. */
+static const struct w32_builtin *wine_ddraw(const struct w32_loader *l) {
+    for (ULONG i = 0; l && i < l->builtin_count; i++)
+        if (!w32_stricmp(l->builtins[i].name, "wineddraw.dll"))
+            return &l->builtins[i];
+    return 0;
+}
+static int explicit_ddraw_entry(void) {
+    return !!(w32_shim_current()->mask & W32_SHIM_BIT(W32_SH_DDRAW_WINED3D));
+}
+struct d3d_import_scan { const char *dll; int api; };
+static int d3d_scan_descriptor(void *o, const struct pe_import *i) {
+    ((struct d3d_import_scan *)o)->dll = i->module;
+    return 1;
+}
+static int d3d_scan_symbol(void *o, const struct pe_import *i) {
+    struct d3d_import_scan *s = o;
+    if (!s->api && i->name && s->dll) {
+        if (!w32_stricmp(s->dll, "d3d8.dll") && !w32_strcmp(i->name, "Direct3DCreate8"))
+            s->api = 8;
+        else if (!w32_stricmp(s->dll, "d3d9.dll") && !w32_strcmp(i->name, "Direct3DCreate9"))
+            s->api = 9;
+    }
+    return 1;
+}
+static const char *d3d_process_reason(struct w32_loader *l, struct w32_module *m) {
+    if (w32_ldr_d3d_client(m->pe.image, m->pe.size))
+        return "direct3d-process:iid";
+    struct d3d_import_scan s = {0, 0};
+    struct w32_error saved = l->error;
+    /* A malformed table fails the binding walk right after with its own error. */
+    (void)pe_walk_imports(&m->pe, &s, d3d_scan_descriptor, d3d_scan_symbol);
+    l->error = saved;
+    return s.api == 8 ? "direct3d-process:d3d8" : s.api == 9 ? "direct3d-process:d3d9" : 0;
+}
+/* The process start transaction itself; loads nested in its DllMain calls
+ * (transaction depth 2) bind as later loads do. */
+static int start_closure(const struct w32_loader *l) {
+    return l->process_start && l->transaction_depth == 1;
+}
+static int d3d_process_selected(const struct w32_loader *l) {
+    return l && l->d3d_process && !explicit_ddraw_entry() && wine_ddraw(l);
+}
+const char *w32_ldr_dynamic_name(const struct w32_loader *l, const char *name) {
+    if (!name || !l || l->authored_ddraw || !d3d_process_selected(l) || w32_stricmp(basename(name), "ddraw.dll"))
+        return name;
+    return wine_ddraw(l)->name;
+}
+#define DDRAW_DEFERRED_MAX 512u
+static int defer_import(struct w32_loader *l, struct w32_module *m, const struct pe_import *i) {
+    if (!l->ddraw_deferred) {
+        l->ddraw_deferred = l->services->alloc(l->services->opaque, DDRAW_DEFERRED_MAX * sizeof(*l->ddraw_deferred));
+        if (!l->ddraw_deferred)
+            return error(l, 8, "loader-memory", m->name, "ddraw.dll");
+        l->ddraw_deferred_count = 0;
+    }
+    if (l->ddraw_deferred_count >= DDRAW_DEFERRED_MAX)
+        return error(l, 8, "import-limit", m->name, "ddraw.dll");
+    l->ddraw_deferred[l->ddraw_deferred_count++] =
+        (struct w32_ddraw_import){m, i->name, i->iat, i->ordinal, i->name ? i->hint : 0xffffffffu};
+    return 1;
+}
+static void deferred_free(struct w32_loader *l) {
+    if (l->ddraw_deferred)
+        l->services->free(l->services->opaque, l->ddraw_deferred, DDRAW_DEFERRED_MAX * sizeof(*l->ddraw_deferred));
+    l->ddraw_deferred = 0;
+    l->ddraw_deferred_count = 0;
+}
+static int bind_deferred(struct w32_loader *l) {
+    int ok = 1, wine = d3d_process_selected(l);
+    const char *target = wine ? wine_ddraw(l)->name : "ddraw.dll";
+    struct w32_module *importer = 0, *provider = 0;
+    for (ULONG k = 0; ok && k < l->ddraw_deferred_count; k++) {
+        struct w32_ddraw_import *e = &l->ddraw_deferred[k];
+        if (e->module != importer) {
+            importer = e->module;
+            if (wine)
+                w32_diag("load", importer->name, "ddraw.dll:direct3d-process");
+        }
+        void *address = wine && l->delay_import && e->name ? l->delay_import(l, target, e->name) : 0;
+        if (!address) {
+            if (!provider && !(provider = load_one(l, target, 0, 1)))
+                ok = 0;
+            else if (!dependency(l, importer, provider))
+                ok = 0;
+            else
+                address = resolve(l, provider, e->name, e->ordinal, e->hint, 0);
+        }
+        if (ok && (!address || !w32_pe_write(&importer->pe, e->iat, 4)))
+            ok = 0;
+        if (ok)
+            w32_put32(importer->pe.image + e->iat, (ULONG)(uintptr_t)address);
+    }
+    /* w32_pe_write opened the IAT pages; give the images their final protection. */
+    for (ULONG k = 0; ok && k < l->ddraw_deferred_count; k++)
+        if (!k || l->ddraw_deferred[k].module != l->ddraw_deferred[k - 1].module)
+            ok = w32_pe_protect(&l->ddraw_deferred[k].module->pe, l->services);
+    deferred_free(l);
+    return ok;
 }
 /* fx-hlplay-gl: a shim-redirected static import (ddraw.dll -> wineddraw.dll
  * for a ddraw-wined3d importer such as Half-Life's hw.dll) is bound to
@@ -505,6 +626,11 @@ static int bind_redirected_now(struct import_binding *b) {
 }
 static int bind_descriptor(void *opaque,const struct pe_import *i) {
     struct import_binding *b=opaque;
+    /* fx-d3dsav round 2: the start closure's ddraw.dll slots wait for its
+     * classification (bind_deferred); explicit entries decide as before. */
+    b->deferred=start_closure(b->loader) && !w32_stricmp(i->module,"ddraw.dll") &&
+        !explicit_ddraw_entry() && wine_ddraw(b->loader);
+    if(b->deferred) { b->delayed=0; b->dependency=0; return 1; }
     const char *name=w32_ldr_import_name(b->loader,b->module->name,i->module);
     if(name==i->module)name=auto_import(b->loader,b->module,i->module); /* fx-d3dsav */
     b->delayed=0;
@@ -524,6 +650,7 @@ static int bind_descriptor(void *opaque,const struct pe_import *i) {
 }
 static int bind_symbol(void *opaque,const struct pe_import *i) {
     struct import_binding *b=opaque;
+    if(b->deferred) return defer_import(b->loader,b->module,i);
     if(b->delayed) {
         void *thunk=i->name ? b->loader->delay_import(b->loader,b->delayed,i->name) : 0;
         if(thunk) {
@@ -540,7 +667,7 @@ static int bind_symbol(void *opaque,const struct pe_import *i) {
     return 1;
 }
 static int bind_imports(struct w32_loader *l,struct w32_module *m,ULONG depth) {
-    struct import_binding b={l,m,0,depth,0};
+    struct import_binding b={l,m,0,depth,0,0};
     return pe_walk_imports(&m->pe,&b,bind_descriptor,bind_symbol);
 }
 static int prepare_tls(struct w32_loader *l, struct w32_module *m) {
@@ -784,6 +911,14 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     m->entry.SizeOfImage = m->pe.size;
     wide(&m->entry.FullDllName, m->wide_path, m->path);
     wide(&m->entry.BaseDllName, m->wide_name, m->name);
+    /* fx-d3dsav round 2: classify the start closure's application modules. */
+    if (start_closure(l) && !builtin && !(flags & W32_LOAD_DATAFILE) && !l->d3d_process) {
+        const char *why = d3d_process_reason(l, m);
+        if (why) {
+            l->d3d_process = 1;
+            w32_diag("load", m->name, why);
+        }
+    }
     if (!(flags & W32_LOAD_DATAFILE)) {
         list_add(&l->lists.InLoadOrderModuleList, &m->entry.InLoadOrderLinks);
         list_add(&l->lists.InMemoryOrderModuleList, &m->entry.InMemoryOrderLinks);
@@ -964,7 +1099,9 @@ int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32
         if(l->peb)l->peb->ImageBaseAddress=m->pe.image;
     }
     if (m && (flags & W32_LOAD_EXECUTABLE)) w32_diag("startup",m->name,"bound");
-    int ok = m && initialize(l, m);
+    /* fx-d3dsav round 2: the closure is mapped and classified. */
+    int ok = m && (!l->ddraw_deferred_count || bind_deferred(l)) && initialize(l, m);
+    deferred_free(l);
     if (ok && (flags & W32_LOAD_EXECUTABLE)) w32_diag("startup",m->name,"ready");
     if (ok) {
         m->references++;

@@ -45,6 +45,7 @@ void WINAPI d3d_native_ExitProcess(UINT code) { exit(code); }
  * authored DirectDraw (module 2, stub entry points counting their calls) and
  * ntdll's w32_diag records Wine's choice. */
 int d3d_gl_refused;
+int d3d_windowed; /* fx-d3dsav round 2: D3D8/9 windowed swapchain (GPU window region) */
 #define gl_refused d3d_gl_refused
 static unsigned authored_calls[5];
 static char fallback_records[256];
@@ -65,6 +66,12 @@ static void __cdecl fallback_diag(const char *event, const char *module, const c
     size_t n=strlen(fallback_records);
     snprintf(fallback_records+n,sizeof(fallback_records)-n,"%s %s %s;",event,module,detail);
 }
+/* fx-d3dsav round 2: ntdll's private authored-DirectDraw load (a Direct3D
+ * process maps LoadLibrary("ddraw.dll") to Wine's module) and the authored
+ * DirectDraw's switch for its Direct3D object without a HAL. */
+static unsigned authored_loads, no_hal_calls;
+static HMODULE __cdecl authored_load(void) { authored_loads++; return AUTHORED_DDRAW; }
+static void WINAPI authored_no_hal(BOOL on) { assert(on); no_hal_calls++; }
 HMODULE WINAPI d3d_native_LoadLibraryA(const char *name)
 { return gl_refused && !strcasecmp(name,"ddraw.dll") ? AUTHORED_DDRAW : (HMODULE)1; }
 HMODULE WINAPI d3d_native_LoadLibraryW(const WCHAR *name) { (void)name; return (HMODULE)1; }
@@ -80,9 +87,11 @@ FARPROC WINAPI d3d_native_GetProcAddress(HMODULE module, const char *name)
         if (!strcmp(name, "DirectDrawEnumerateA")) return (FARPROC)authored_enumerate;
         if (!strcmp(name, "DirectDrawEnumerateExA")) return (FARPROC)authored_enumerate_ex;
         if (!strcmp(name, "DirectDrawCreateClipper")) return (FARPROC)authored_clipper;
+        if (!strcmp(name, "w32_ddraw_direct3d_no_hal")) return (FARPROC)authored_no_hal;
         return NULL;
     }
     if (gl_refused && !strcmp(name, "gl_caps_context")) return NULL;
+    if (gl_refused && !strcmp(name, "w32_ldr_authored_ddraw")) return (FARPROC)authored_load;
     if (gl_refused && !strcmp(name, "w32_diag")) return (FARPROC)fallback_diag;
     if (!strcmp(name, "Direct3DCreate8")) return (FARPROC)d3d8_native_Direct3DCreate8;
     if (!strcmp(name, "Direct3DCreate9")) return (FARPROC)d3d9_native_Direct3DCreate9;
@@ -299,8 +308,37 @@ extern void scene5(void); /* fx-d3dhl: its software renderer under the same Dire
 extern unsigned d3d_native_driver(void);
 /* fx-d3dsav: Wine's DirectDraw when the GL provider refuses WineD3D (the
  * platform patch, dlls/ddraw/main.c ddraw_ciuki_authored): every DirectDraw
- * entry point goes to the authored DirectDraw, decided once with one record;
- * Wine's d3d8/d3d9 keep their upstream answer (no Direct3D object). */
+ * entry point goes to the authored DirectDraw, decided once with one record.
+ * Round 2 (lead decision 2): the authored module comes from ntdll's private
+ * load and gets its Direct3D object without a HAL switched on; Wine's
+ * d3d8/d3d9 return their objects over the NO3D adapter, whose adapter
+ * queries answer and whose device-type queries and CreateDevice return
+ * D3DERR_NOTAVAILABLE (raw vtable slots: d3d8.h and d3d9.h cannot share a
+ * translation unit). */
+#define D3DERR_NOTAVAILABLE_HR ((HRESULT)0x8876086a)
+#define D3DERR_INVALIDCALL_HR ((HRESULT)0x8876086c)
+#define SLOT(o, n, type) ((type)((*(void ***)(o))[n]))
+static void no_hal_object(void *d3d, unsigned api) {
+    unsigned shift=api==9; /* IDirect3D9 has CheckDeviceFormatConversion at 13 */
+    struct { UINT w,h,refresh,format; } mode={0};
+    unsigned char caps[1024], identifier[1200]; void *device=(void *)1;
+    assert(SLOT(d3d,4,UINT (WINAPI *)(void *))(d3d)==1);
+    assert(SLOT(d3d,8,HRESULT (WINAPI *)(void *,UINT,void *))(d3d,0,&mode)==S_OK && mode.w==d3d_mode_w && mode.h==d3d_mode_h);
+    assert(SLOT(d3d,5,HRESULT (WINAPI *)(void *,UINT,DWORD,void *))(d3d,0,0,identifier)==S_OK);
+    assert(SLOT(d3d,9,HRESULT (WINAPI *)(void *,UINT,UINT,UINT,UINT,BOOL))(d3d,0,1,mode.format,mode.format,FALSE)==D3DERR_NOTAVAILABLE_HR);
+    assert(SLOT(d3d,9,HRESULT (WINAPI *)(void *,UINT,UINT,UINT,UINT,BOOL))(d3d,1,1,mode.format,mode.format,FALSE)==D3DERR_INVALIDCALL_HR);
+    assert(SLOT(d3d,10,HRESULT (WINAPI *)(void *,UINT,UINT,UINT,DWORD,UINT,UINT))(d3d,0,1,mode.format,0,3,mode.format)==D3DERR_NOTAVAILABLE_HR);
+    DWORD levels=0;
+    if(shift) assert(SLOT(d3d,11,HRESULT (WINAPI *)(void *,UINT,UINT,UINT,BOOL,UINT,DWORD *))(d3d,0,1,mode.format,TRUE,0,&levels)==D3DERR_NOTAVAILABLE_HR);
+    else assert(SLOT(d3d,11,HRESULT (WINAPI *)(void *,UINT,UINT,UINT,BOOL,UINT))(d3d,0,1,mode.format,TRUE,0)==D3DERR_NOTAVAILABLE_HR);
+    assert(SLOT(d3d,12,HRESULT (WINAPI *)(void *,UINT,UINT,UINT,UINT,UINT))(d3d,0,1,mode.format,mode.format,80)==D3DERR_NOTAVAILABLE_HR);
+    if(shift) assert(SLOT(d3d,13,HRESULT (WINAPI *)(void *,UINT,UINT,UINT,UINT))(d3d,0,1,mode.format,mode.format)==D3DERR_NOTAVAILABLE_HR);
+    for(UINT type=1;type<=3;type++)
+        assert(SLOT(d3d,13+shift,HRESULT (WINAPI *)(void *,UINT,UINT,void *))(d3d,0,type,caps)==D3DERR_NOTAVAILABLE_HR);
+    unsigned char params[64]={0};
+    assert(SLOT(d3d,15+shift,HRESULT (WINAPI *)(void *,UINT,UINT,HWND,DWORD,void *,void **))(d3d,0,1,(HWND)7,0x20,params,&device)==D3DERR_NOTAVAILABLE_HR);
+    assert(SLOT(d3d,2,ULONG (WINAPI *)(void *))(d3d)==0);
+}
 static void gl_refused_check(void) {
     void *object=(void *)1;IDirectDraw *legacy=(IDirectDraw *)1;IDirectDrawClipper *clipper=(IDirectDrawClipper *)1;
     assert(ddraw_native_DirectDrawEnumerateA((LPDDENUMCALLBACKA)1,NULL)==AUTHORED_RESULT);
@@ -309,11 +347,19 @@ static void gl_refused_check(void) {
     assert(ddraw_native_DirectDrawCreate(NULL,&legacy,NULL)==AUTHORED_RESULT && !legacy);
     assert(ddraw_native_DirectDrawCreateClipper(0,&clipper,NULL)==AUTHORED_RESULT && !clipper);
     for(unsigned i=0;i<5;i++)assert(authored_calls[i]==1);
+    assert(authored_loads==1 && no_hal_calls==1);
     printf("FALLBACK records: %s\n",fallback_records);
     assert(!strcmp(fallback_records,"load wineddraw.dll direct3d:authored-fallback-gl-refused;"));
-    assert(!d3d8_native_Direct3DCreate8(220) && !d3d9_native_Direct3DCreate9(32));
+    void *d3d8=d3d8_native_Direct3DCreate8(220),*d3d9=d3d9_native_Direct3DCreate9(32);
+    assert(d3d8 && d3d9);
+    no_hal_object(d3d8,8);no_hal_object(d3d9,9);
+    printf("FALLBACK records: %s\n",fallback_records);
+    assert(!strcmp(fallback_records,"load wineddraw.dll direct3d:authored-fallback-gl-refused;"
+                   "load d3d8.dll direct3d8:no-hal-gl-refused;load d3d9.dll direct3d9:no-hal-gl-refused;"));
     printf("PASS fx-d3dsav GL provider refused: DirectDrawEnumerateA/ExA, DirectDrawCreate/Ex and "
-           "DirectDrawCreateClipper reach the authored DirectDraw, one record, no Direct3D8/9 object\n");
+           "DirectDrawCreateClipper reach the authored DirectDraw (private load, Direct3D without a HAL), "
+           "Direct3D8/9 objects over NO3D: adapter queries answer, device queries and CreateDevice "
+           "D3DERR_NOTAVAILABLE\n");
 }
 int main(int argc,char **argv) {
     assert(argc>=2);int version=atoi(argv[1]);setbuf(stdout,NULL);
@@ -325,6 +371,7 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--readback"))d3d_readback=1;
         else if(!strcmp(argv[i],"--unbound-flip"))d3d_unbound_flip=1;
         else if(!strcmp(argv[i],"--gl-refused"))gl_refused=1;
+        else if(!strcmp(argv[i],"--windowed"))d3d_windowed=1;
         else if(!strncmp(argv[i],"--texture=",10))d3d_texture_format=strtoul(argv[i]+10,NULL,0);
         else if(!strncmp(argv[i],"--depth=",8))d3d_depth_format=strtoul(argv[i]+8,NULL,0);
         else if(!strncmp(argv[i],"--mode=",7)) {

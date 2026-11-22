@@ -24,7 +24,8 @@ static const struct display_mode_provider modes = {
     savage_display_publish, 8, /* packed setup verifies SR1B bit 4 */
     savage_display_set_mode, true, savage_display_set_timing, savage_display_vbe,
     savage_display_lease_prepare, savage_display_lease_palette, /* fx-ddraw8b */
-    savage_display_lease_dac_bits /* fx-gamesquit round 3 */
+    savage_display_lease_dac_bits, /* fx-gamesquit round 3 */
+    savage_display_lease_gamma /* fx-d3dsav round 2 */
 };
 static int selftest(uint64_t deadline, void (*line)(void *, const char *), void *ctx,
                     struct display_selftest_result *out)

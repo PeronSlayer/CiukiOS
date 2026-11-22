@@ -585,6 +585,11 @@ DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
   const void *const *tables[] = {dd_device_vt[0], dd_device_vt[1],
                                  dd_device_vt[2], dd_device_vt[3]};
   dd_init(&d->base, 1, sizeof(*d), generations, tables, 4);
+  /* fx-d3dsav round 2: the Direct3D interfaces of this object (direct3d.c),
+   * answered by QueryInterface only while dd_direct3d_no_hal is set. */
+  static const DWORD d3d_generations[] = {1, 2, 3, 7};
+  for (unsigned i = 0; i < 4; i++)
+    d->base.interfaces[7 + i] = (DD){dd_direct3d_vt[i], &d->base, d3d_generations[i], 1};
   d->mode =
       (struct dd_mode){d->display.width, d->display.height, d->display.bpp};
   const struct ciuki_w32_compat *compat = w32_shim_current();

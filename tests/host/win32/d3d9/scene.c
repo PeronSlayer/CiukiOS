@@ -57,6 +57,10 @@ extern void d3d_native_lease(int),d3d_native_caps_only(void),d3d_native_start_sc
 extern void d3d_native_focus(int);
 extern int d3d_native_s3tc(void);
 extern void d3d_native_application_readback(int);
+extern unsigned d3d_native_driver(void);
+extern int d3d_windowed; /* fx-d3dsav round 2: D3D8/9 windowed swapchain */
+/* fx-d3dsav round 2: hardware ramps the kernel took (W32_DISPLAY_GAMMA_HARDWARE). */
+extern unsigned d3d_native_hardware_gamma(unsigned short *last);
 struct vertex { float x,y,z,rhw; DWORD color; float u,v,s,t; };
 static const struct vertex quad[]={
     {0,0,.25,1,0x80ffffff,0,0,0,0},{320,0,.25,1,0x80ffffff,1,0,1,0},
@@ -114,6 +118,14 @@ void scene(void) {
     CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
     CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,d3d_native_color_bits(),0,0));
     CHECK(IDirectDraw7_QueryInterface(dd,&IID_IDirect3D7,(void **)&d3d));
+    {
+        /* fx-d3dsav round 2: windowed 3D through the GPU region; primary
+         * gamma where the family's lease takes the ramp in hardware. */
+        DDCAPS hal={.dwSize=sizeof(hal)};CHECK(IDirectDraw7_GetCaps(dd,&hal,NULL));
+        printf("D3D7 ddcaps2=%08lx\n",(unsigned long)hal.dwCaps2);
+        assert(hal.dwCaps2&DDCAPS2_CANRENDERWINDOWED);
+        assert(!!(hal.dwCaps2&DDCAPS2_PRIMARYGAMMA)==(d3d_native_driver()==1));
+    }
     DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_BACKBUFFERCOUNT,.dwBackBufferCount=1,
         .ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE|DDSCAPS_FLIP|DDSCAPS_COMPLEX|DDSCAPS_3DDEVICE}};
     if(d3d_unbound_flip)desc.dwBackBufferCount=2;
@@ -159,12 +171,22 @@ void scene(void) {
     D3DPRESENT_PARAMETERS pp={.BackBufferWidth=320,.BackBufferHeight=240,.BackBufferFormat=d3d_native_color_bits()==16?D3DFMT_R5G6B5:D3DFMT_X8R8G8B8,
         .BackBufferCount=1,.SwapEffect=D3DSWAPEFFECT_DISCARD,.hDeviceWindow=(HWND)7,
         .EnableAutoDepthStencil=TRUE,.AutoDepthStencilFormat=d3d_depth_format};
+    /* fx-d3dsav round 2: windowed, the back buffer is the client area in the
+     * desktop format; WineD3D renders through the window's GPU region. */
+    if(d3d_windowed) { assert(d3d_native_driver()==1 && d3d_native_color_bits()==32); pp.Windowed=TRUE; pp.BackBufferFormat=D3DFMT_UNKNOWN; pp.BackBufferWidth=pp.BackBufferHeight=0; }
     CHECK(DX(,CreateDevice)(d3d,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&pp,&device));
     TYPE(D3DCAPS) caps;CHECK(CALL(GetDeviceCaps,&caps));
     check_texture_caps(caps.TextureOpCaps,caps.MaxTextureBlendStages,caps.MaxSimultaneousTextures,
         caps.SrcBlendCaps,caps.DestBlendCaps,caps.AlphaCmpCaps,caps.RasterCaps,caps.TextureFilterCaps);
     printf("D3D%d caps stages=%u textures=%u VS=%x PS=%x\n",D3D_VERSION,caps.MaxTextureBlendStages,caps.MaxSimultaneousTextures,caps.VertexShaderVersion,caps.PixelShaderVersion);
     printf("D3D%d max_texture=%u,%u\n",D3D_VERSION,caps.MaxTextureWidth,caps.MaxTextureHeight);
+    /* fx-d3dsav round 2: CANRENDERWINDOWED (fx-glwindow regions) everywhere,
+     * FULLSCREENGAMMA only where the lease takes the ramp in hardware. */
+    printf("D3D%d caps2=%08lx\n",D3D_VERSION,(unsigned long)caps.Caps2);
+#if D3D_VERSION == 8
+    assert(caps.Caps2&D3DCAPS2_CANRENDERWINDOWED); /* dropped from d3d9caps.h: always windowed */
+#endif
+    assert(!!(caps.Caps2&D3DCAPS2_FULLSCREENGAMMA)==(d3d_native_driver()==1));
     assert(caps.MaxSimultaneousTextures>=2 && !(caps.PixelShaderVersion&0xffff));
 #if D3D_VERSION == 8
     CHECK(CALL(CreateTexture,8,8,1,0,d3d_texture_format,D3DPOOL_MANAGED,&texture));
@@ -262,6 +284,37 @@ void scene(void) {
         if(!frame && compressed_texture())d3d_native_check_compressed();
         CHECK(CALL(Present,NULL,NULL,NULL,NULL));
         assert(d3d_native_presents()>presented);
+        if(!frame && d3d_native_driver()==1 && !d3d_windowed) {
+            /* fx-d3dsav round 2 (lead decision 4): SetGammaRamp reaches the
+             * display hardware on the next frame (32 bpp; the kernel
+             * refuses 16 bpp, where upstream bypasses the CLUT). */
+            D3DGAMMARAMP ramp,back;unsigned short last[768];
+            for(unsigned i=0;i<256;i++) {
+                unsigned v=i*257u+(i<128?i*64u:0u);
+                ramp.red[i]=(WORD)(v>65535?65535:v);ramp.green[i]=(WORD)(i*257u);ramp.blue[i]=(WORD)(i*128u);
+            }
+            unsigned before=d3d_native_hardware_gamma(NULL);
+#if D3D_VERSION == 8
+            CALL(SetGammaRamp,0 /* D3DSGR_NO_CALIBRATION */,&ramp);
+#else
+            CALL(SetGammaRamp,0,0 /* D3DSGR_NO_CALIBRATION */,&ramp);
+#endif
+            CHECK(CALL(Present,NULL,NULL,NULL,NULL));
+            unsigned after=d3d_native_hardware_gamma(last);
+#if D3D_VERSION == 8
+            CALL(GetGammaRamp,&back);
+#else
+            CALL(GetGammaRamp,0,&back);
+#endif
+            printf("GAMMA before=%u after=%u last_match=%d get_match=%d\n",before,after,!memcmp(last,&ramp,sizeof(last)),!memcmp(&back,&ramp,sizeof(back)));
+            if(d3d_native_color_bits()==32) {
+                assert(after>before && !memcmp(last,&ramp,sizeof(last)) && !memcmp(&back,&ramp,sizeof(back)));
+                printf("PASS D3D%d full-screen gamma in hardware: ramp loads=%u\n",D3D_VERSION,after);
+            } else {
+                assert(after==before);
+                printf("PASS D3D%d full-screen gamma refused at 16 bpp (CLUT bypassed)\n",D3D_VERSION);
+            }
+        }
 #endif
         d3d_scene_cost();
     }
@@ -325,6 +378,12 @@ release_d3d7:
     IDirect3D7_Release(d3d);CHECK(IDirectDraw7_RestoreDisplayMode(dd));IDirectDraw7_Release(dd);
 #else
     CHECK(CALL(SetTexture,0,NULL));CHECK(CALL(SetTexture,1,NULL));
+    if(d3d_windowed) {
+        /* Lease loss does not apply to a window; its swaps were windowed presents. */
+        DX(Texture,Release)(texture);DX(Device,Release)(device);DX(,Release)(d3d);
+        printf("PASS Wine 9 D3D%d windowed swapchain through the GPU window region\n",D3D_VERSION);
+        return;
+    }
     TYPE(IDirect3DSurface) *retained;
 #if D3D_VERSION == 8
     CHECK(CALL(CreateRenderTarget,32,32,pp.BackBufferFormat,D3DMULTISAMPLE_NONE,FALSE,&retained));

@@ -133,10 +133,11 @@ void gl_release_present(struct gl_context *c) {
     gdi_gamma.presenter(FALSE);
   if(c->gamma_blocked && gdi_gamma.blocker) gdi_gamma.blocker(FALSE);
   c->gamma_blocked=0;
-  c->gamma_registered = c->gamma_valid = 0;
+  c->gamma_registered = c->gamma_valid = c->gamma_hw_refused = 0;
 }
 void gl_prepare_present(struct gl_context *c, HDC dc) {
-  if(c->mesa_private) { gl_mesa_gamma_block(c); return; }
+  /* fx-d3dsav round 2: a Mesa context decides on its lease (gl_mesa_bind). */
+  if(c->mesa_private) return;
   bind_user();
   DWORD values[4];
   if (user.target && user.target(dc, values) > 0 && values[3] && user.lease) {
@@ -153,6 +154,63 @@ void gl_mesa_gamma_block(struct gl_context *c) {
   if(!c->gamma_blocked && gdi_gamma.blocker) {
     gdi_gamma.blocker(TRUE);c->gamma_blocked=1;
   }
+}
+static int32_t display_call(struct ciuki_w32_display_args *a, const void *payload);
+/* The current GDI ramp to the lease TOKEN/GENERATION (FIRST: 0 software
+ * correction of CPU frames, W32_DISPLAY_GAMMA_HARDWARE the colormap). */
+static int gamma_send(struct gl_context *c, uint32_t token, uint32_t generation, uint32_t first) {
+  uint16_t ramp[768];
+  DWORD serial = gdi_gamma.ramp(ramp);
+  struct ciuki_w32_display_args a = {.header = {1, sizeof(a), W32_DISPLAY, 0},
+    .action = W32_DISPLAY_GAMMA, .token = token, .generation = generation,
+    .address = (DWORD)(uintptr_t)ramp, .first = first};
+  if (display_call(&a, ramp) < 0 || a.error || !a.result)
+    return 0;
+  c->gamma_valid = 1;
+  c->gamma_serial = serial;
+  c->gamma_token = token;
+  c->gamma_generation = generation;
+  return 1;
+}
+/* fx-d3dsav round 2 (lead decision 4): a Mesa GPU context scans its frames
+ * out directly, so only a ramp in the display hardware can correct them.
+ * Windows 98 offers SetDeviceGammaRamp "only on display devices that support
+ * gamma ramps in hardware" (GDI); X.Org programs that hardware through the
+ * driver's LoadPalette (xf86cmap.c with CMAP_PALETTED_TRUECOLOR, the S3
+ * Savage colormap: savage_driver.c SavageLoadPalette). When the family has
+ * that path (cm_driver.lease_gamma) and the kernel accepts the ramp on this
+ * full-screen lease (W32_DISPLAY_GAMMA_HARDWARE: a 32 bpp lease set by the
+ * native provider), the context registers as GDI's device-ramp presenter
+ * and sends every new ramp (serial) and the ramp after every new grant
+ * (token/generation; the kernel resets the colormap ramp with the lease);
+ * otherwise it blocks device gamma, as before, and the program keeps its
+ * own software gamma. A windowed region (fx-glwindow) is composed with the
+ * rest of the screen under one colormap and has no device ramp. */
+void gl_mesa_gamma_lease(struct gl_context *c, uint32_t token, uint32_t generation, int family) {
+  bind_gamma();
+  if (!family || c->mesa_window || !gdi_gamma.presenter || !gdi_gamma.ramp) {
+    gl_mesa_gamma_block(c);
+    return;
+  }
+  if (c->gamma_hw_refused && c->gamma_token == token && c->gamma_generation == generation)
+    return;
+  if (c->gamma_registered && c->gamma_valid && c->gamma_token == token &&
+      c->gamma_generation == generation && c->gamma_serial == gdi_gamma.ramp(0))
+    return;
+  if (!gamma_send(c, token, generation, W32_DISPLAY_GAMMA_HARDWARE)) {
+    gl_mesa_gamma_block(c);
+    c->gamma_hw_refused = 1;
+    c->gamma_token = token;
+    c->gamma_generation = generation;
+    return;
+  }
+  c->gamma_hw_refused = 0;
+  if (c->gamma_blocked && gdi_gamma.blocker) {
+    gdi_gamma.blocker(FALSE);
+    c->gamma_blocked = 0;
+  }
+  if (!c->gamma_registered)
+    c->gamma_registered = !!gdi_gamma.presenter(TRUE);
 }
 /* fx-hlplay-gl round 2: why gl_mesa_lease found no lease (last call), for
  * the one record of a permanent software-provider choice (mesa.c). */
@@ -214,18 +272,7 @@ static int present_gamma(struct gl_context *c, const struct dd_lease *lease) {
   if (c->gamma_valid && c->gamma_serial == serial && c->gamma_token == lease->token &&
       c->gamma_generation == lease->generation)
     return 1;
-  uint16_t ramp[768];
-  serial = gdi_gamma.ramp(ramp);
-  struct ciuki_w32_display_args a = {.header = {1, sizeof(a), W32_DISPLAY, 0},
-    .action = W32_DISPLAY_GAMMA, .token = lease->token, .generation = lease->generation,
-    .address = (DWORD)(uintptr_t)ramp};
-  if (display_call(&a, ramp) < 0 || a.error || !a.result)
-    return 0;
-  c->gamma_valid = 1;
-  c->gamma_serial = serial;
-  c->gamma_token = lease->token;
-  c->gamma_generation = lease->generation;
-  return 1;
+  return gamma_send(c, lease->token, lease->generation, 0);
 }
 static void display_size(unsigned *dw, unsigned *dh) {
 #ifndef W32_HOST_MODEL
