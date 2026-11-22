@@ -293,6 +293,16 @@ def desktop_license_payloads():
     sources["/system/licenses/Savage-DRM-NOTICE.txt"] = ROOT / "third_party/linux-savage-drm/NOTICE.txt"
     sources["/system/licenses/S3ViRGE-DDX-NOTICE.txt"] = ROOT / "third_party/xf86-video-s3virge-1.10.4/NOTICE.txt"
     sources["/system/licenses/S3ViRGE-DDX-UPSTREAM.json"] = ROOT / "third_party/xf86-video-s3virge-1.10.4/UPSTREAM.json"
+    # fx-redsmisc: the other X.Org DDX drivers compiled into the kernel (scripts/build_kernel.py) keep their
+    # upstream MIT/X11 notices in the image as well (docs/credits.md, System).
+    for name, folder in (("Mach64", "xf86-video-mach64-6.9.7"), ("TDFX", "xf86-video-tdfx-1.5.0")):
+        sources[f"/system/licenses/{name}-DDX-NOTICE.txt"] = ROOT / "third_party" / folder / "NOTICE.txt"
+        sources[f"/system/licenses/{name}-DDX-COPYING.txt"] = ROOT / "third_party" / folder / "upstream/COPYING"
+        sources[f"/system/licenses/{name}-DDX-UPSTREAM.json"] = ROOT / "third_party" / folder / "UPSTREAM.json"
+    sources["/system/licenses/Savage-DDX-COPYING.txt"] = ROOT / "third_party/xf86-video-savage-2.3.9/upstream/COPYING"
+    sources["/system/licenses/Savage-DDX-README.md"] = ROOT / "third_party/xf86-video-savage-2.3.9/README.md"
+    sources["/system/licenses/VESA-DDX-COPYING.txt"] = ROOT / "third_party/xf86-video-vesa-2.3.0/upstream/COPYING"
+    sources["/system/licenses/VESA-DDX-UPSTREAM.json"] = ROOT / "third_party/xf86-video-vesa-2.3.0/UPSTREAM.json"
     sources["/system/licenses/Xorg-Server-1.7.7-COPYING.txt"] = ROOT / "third_party/xorg-server-headers/COPYING"
     sources["/system/licenses/Xorg-Server-1.7.7-UPSTREAM.json"] = ROOT / "third_party/xorg-server-headers/UPSTREAM.json"
     sources["/system/licenses/Savage-DRM-GPL-2.txt"] = ROOT / "third_party/linux-savage-drm/COPYING.GPL-2"

@@ -40,13 +40,23 @@ static bool written;
 static jmp_buf exited;
 static uint32_t fixture_now(void) { return clock_ms; }
 #define fs_now_ms fixture_now
+/* fx-idle43 (cd4641a53): the writer sleeps for storage_writer_wait_ms, 250 ms of idle housekeeping
+ * when no census is pending (this replay has none); the fake clock below sets the wake times. */
+static unsigned wait_queries;
+uint32_t storage_writer_wait_ms(struct storage *arg, uint32_t now) {
+    assert(arg==&s && now==clock_ms); wait_queries++;
+    return 250;
+}
 void cache_writer_wait(struct block_cache *cache, uint32_t ms) {
     const uint32_t times[]={10,100,1010,5000,5100};
-    assert(cache==&s.cache && ms==10 && steps<5);
+    assert(cache==&s.cache && ms==250 && steps<5 && wait_queries==steps+1);
     clock_ms=times[steps++];
     if (steps==5) s.stopped=true;
 }
 static void task_exit(int status) { assert(status==0); longjmp(exited,1); }
+/* fx-sessionr2 (b04455c3d): an EBUSY writeback sleeps a tick; this replay's writeback never answers EBUSY. */
+static unsigned sleeps;
+static void task_sleep_ms(uint32_t ms) { assert(ms==1); sleeps++; }
 bool bootlog_due(uint32_t now) {
     due_checks++;
     return !last_log || (uint32_t)(now-last_log)>=BOOTLOG_DRAIN_MS;
@@ -84,7 +94,7 @@ int storage_writeback(struct storage *arg, uint32_t now) {
         suffix = r'''
 int main(void) {
     if (!setjmp(exited)) storage_timer(&s);
-    assert(steps==5 && due_checks==5 && boot_services==5 && drains==3 && writebacks==4 && written);
+    assert(steps==5 && due_checks==5 && boot_services==5 && drains==3 && writebacks==4 && written && !sleeps);
     assert(last_log==5000);
     assert(progress_start==1 && progress_idle==5 && progress_bootlog>=drains && progress_stop==1);
     return 0;
