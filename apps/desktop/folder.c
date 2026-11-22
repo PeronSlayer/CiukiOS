@@ -158,14 +158,17 @@ static int folder_refresh(struct fm_model *m)
     m->fs=local->vfs;
     int r=fm_refresh(m);
     if (!r) {
-        free(m->result_paths); m->result_paths=calloc(m->count,sizeof(*m->result_paths)); m->result_count=0;
-        if (m->count && !m->result_paths) r=-ENOMEM;
+        fm_result_paths_free(m->result_paths,m->result_count); m->result_paths=calloc(m->count,sizeof(*m->result_paths)); m->result_count=0;
+        char *physical=malloc(FM_PATH);
+        if ((m->count && !m->result_paths) || !physical) r=-ENOMEM;
         for (unsigned i=0;!r && i<m->count;i++) {
             char logical[FM_PATH];
             r=fm_join(logical,m->path,m->entries[i].name);
-            if (!r) r=desk_union_physical(local,logical,m->result_paths[i]);
+            if (!r) r=desk_union_physical(local,logical,physical);
+            if (!r && !(m->result_paths[i]=strdup(physical))) r=-ENOMEM;
             if (!r) { m->entries[i].result=i+1; m->result_count++; }
         }
+        free(physical);
     }
     m->fs=view; desk_union_destroy(local); return r;
 }
@@ -176,7 +179,9 @@ struct folder_worker {
     pthread_mutex_t lock; pthread_cond_t changed; pthread_t thread;
     struct fm_model snapshot, result;
     struct fm_summary_job *summary_pending,*summary_done;
-    uint16_t index[DESK_FOLDER_POLL_SLOTS];
+    /* fx-bigfolders: the snapshot's names, any number (was 2 x 4,096 16-bit slots); built with the snapshot's copy, so
+     * a poll of an unchanged folder still allocates nothing (index_valid 0: no memory, the poll lists again) */
+    struct fm_name_index index; int index_valid;
     unsigned revision;
     /* fx-testsgreen: the revision of the listing the snapshot copies; the copy (entries plus its own name pool) is
      * made once per listing, not at every poll (the periodic services allocate nothing: footprint ledger). */
@@ -274,7 +279,7 @@ static int command_bind(struct desktop *d)
         if (q->command==DF_REFRESH && k>=3 && (unsigned)(k-3)<q->model.count)
             q->model.entries[k-3].selected=(unsigned)desk_shell_icon_marked(d,k);
     }
-    free(q->model.result_paths); q->model.result_paths=NULL; q->model.result_count=0;
+    fm_result_paths_free(q->model.result_paths,q->model.result_count); q->model.result_paths=NULL; q->model.result_count=0;
     if (command_has_item(q->command) && !(q->command==DF_SHORTCUT && q->index<0)) {
         if (q->index<0 || (unsigned)q->index>=m->count) { command_free(q); return -ENOENT; }
         q->model.result_paths=calloc(m->count,sizeof(*q->model.result_paths));
@@ -286,7 +291,7 @@ static int command_bind(struct desktop *d)
         for (unsigned i=0;i<m->count;i++) {
             r=desk_folder_capture_entry(d,i,&q->items[i]);
             if (r) { command_free(q); return r; }
-            strcpy(q->model.result_paths[i],q->items[i].path);
+            if (!(q->model.result_paths[i]=strdup(q->items[i].path))) { command_free(q); return -ENOMEM; }
             q->model.entries[i].result=i+1;
             q->model.entries[i].selected=selected ? m->entries[i].selected : i==(unsigned)q->index;
         }
@@ -847,31 +852,18 @@ static void positions_after(struct desktop *d, struct fm_job *j)
     f->place=0;
     if (changed) d->sh.want_save=1;
 }
-_Static_assert(FM_ENTRIES<UINT16_MAX,"folder poll index fits its reserved slots");
-static unsigned entry_bucket(const char *name)
-{
-    uint32_t hash=2166136261u;
-    for (const unsigned char *p=(const unsigned char *)name;*p;p++) hash=(hash^*p)*16777619u;
-    return hash%DESK_FOLDER_POLL_SLOTS;
-}
-struct folder_check { const struct fm_model *model; const uint16_t *index; unsigned count; int changed; };
+struct folder_check { const struct fm_model *model; const struct fm_name_index *index; unsigned count; int changed; };
 static int check_entry(const char *name, const struct fm_meta *meta, void *arg)
 {
     struct folder_check *check=arg;
     if (!strcmp(name,".") || !strcmp(name,"..") ||
         fm_listing_hides(check->model->path,name,meta->attributes,check->model->show_hidden,check->model->hide_system)) return 0;
     if (!*name || strlen(name)>=FM_NAME || strchr(name,'/')) return -EIO;
-    if (++check->count>FM_ENTRIES) return -E2BIG;
-    unsigned slot=entry_bucket(name);
-    while (check->index[slot]) {
-        const struct fm_entry *entry=&check->model->entries[check->index[slot]-1];
-        if (!strcmp(entry->name,name)) {
-            if (entry->meta.type!=meta->type || entry->meta.size!=meta->size || entry->meta.modified!=meta->modified) check->changed=1;
-            return 0;
-        }
-        slot=(slot+1)%DESK_FOLDER_POLL_SLOTS;
-    }
-    check->changed=1;
+    if (++check->count>FM_LISTING_MAX) return -E2BIG;
+    int found=fm_name_index_find(check->index,check->model->entries,name);
+    if (found<0) { check->changed=1; return 0; }
+    const struct fm_entry *entry=&check->model->entries[found];
+    if (entry->meta.type!=meta->type || entry->meta.size!=meta->size || entry->meta.modified!=meta->modified) check->changed=1;
     return 0;
 }
 static void folder_activity(struct folder_worker *w,const char *name)
@@ -914,13 +906,7 @@ static void *folder_poll_worker(void *arg)
         w->pending=0; w->busy=1;
         pthread_mutex_unlock(&w->lock);
         folder_activity(w,"directory-compare");
-        memset(w->index,0,sizeof(w->index));
-        for (unsigned i=0;i<w->snapshot.count;i++) {
-            unsigned slot=entry_bucket(w->snapshot.entries[i].name);
-            while (w->index[slot]) slot=(slot+1)%DESK_FOLDER_POLL_SLOTS;
-            w->index[slot]=(uint16_t)(i+1);
-        }
-        struct folder_check check={.model=&w->snapshot,.index=w->index};
+        struct folder_check check={.model=&w->snapshot,.index=&w->index,.changed=!w->index_valid};   /* no memory for the index: list again */
         struct fm_vfs *fs=&w->snapshot.fs;
         int view_changed=0;
         {   /* fx-sshchk round 3 decision 6: Folder Options changed in Files (or over SSH): list again with them */
@@ -994,6 +980,7 @@ static int poll_start(struct desk_folder *f,struct desktop *d)
         w->snapshot.capacity=f->model.count;
     }
     w->snapshot.count=f->model.count; w->snap_revision=f->revision+1; w->snap_valid=1;
+    w->index_valid=!fm_name_index_build(&w->index,w->snapshot.entries,w->snapshot.count);
     folder_activity(w,"starting");
     int e=pthread_mutex_init(&w->lock,NULL);
     if (e) goto fail;
@@ -1003,7 +990,7 @@ static int poll_start(struct desk_folder *f,struct desktop *d)
     if (e) { pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock); goto fail; }
     f->worker=w; return 0;
 fail:
-    fm_destroy(&w->snapshot); free(w); return -e;
+    fm_destroy(&w->snapshot); fm_name_index_free(&w->index); free(w); return -e;
 }
 static void poll_stop(struct desk_folder *f)
 {
@@ -1013,7 +1000,7 @@ static void poll_stop(struct desk_folder *f)
     pthread_join(w->thread,NULL);
     pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->lock);
     free(w->summary_pending);free(w->summary_done);
-    fm_destroy(&w->snapshot); fm_destroy(&w->result); free(w); f->worker=NULL;
+    fm_destroy(&w->snapshot); fm_destroy(&w->result); fm_name_index_free(&w->index); free(w); f->worker=NULL;
 }
 int desk_folder_busy(struct desktop *d)
 {
@@ -1068,7 +1055,7 @@ static void poll_service(struct desktop *d)
         if (w->undo_known && !f->busy) { f->undo_state=w->undo_available; f->undo_verb=w->undo_verb; }   /* fx-w98audit, fx-area-shell */
         if (!w->error && w->different && w->revision==f->revision) {
             f->container=w->container;
-            free(m->result_paths); m->result_paths=w->result.result_paths; m->result_count=w->result.result_count;
+            fm_result_paths_free(m->result_paths,m->result_count); m->result_paths=w->result.result_paths; m->result_count=w->result.result_count;
             w->result.result_paths=NULL; w->result.result_count=0;
             struct fm_entry *old=m->entries;
             m->entries=w->result.entries; m->count=w->result.count; m->capacity=w->result.capacity;
@@ -1095,6 +1082,7 @@ static void poll_service(struct desktop *d)
             if (m->count && !copy) { pthread_mutex_unlock(&w->lock); return; }
             fm_entries_free(w->snapshot.entries); w->snapshot.entries=copy; w->snapshot.capacity=m->count;
             w->snap_revision=f->revision; w->snap_valid=1;
+            fm_name_index_free(&w->index); w->index_valid=!fm_name_index_build(&w->index,copy,m->count);
         }
         w->snapshot.count=m->count; w->snapshot.sort=m->sort; w->snapshot.descending=m->descending;
         w->revision=f->revision; w->fixed=folder_fixed(d); w->pending=1; f->poll_ns=d->now_ns;
@@ -1138,7 +1126,7 @@ void desk_folder_service(struct desktop *d)
             if (f->bin_full_job!=f->bin_full) { f->bin_full=f->bin_full_job; desk_shell_bin_state(d,f->bin_full); }
             if (!f->result_error) {
                 f->container=f->result_container;
-                free(m->result_paths); m->result_paths=f->result.result_paths; m->result_count=f->result.result_count;
+                fm_result_paths_free(m->result_paths,m->result_count); m->result_paths=f->result.result_paths; m->result_count=f->result.result_count;
                 f->result.result_paths=NULL; f->result.result_count=0;
                 fm_entries_free(m->entries); m->entries=f->result.entries; m->count=f->result.count; m->capacity=f->result.capacity;
                 m->active=m->anchor=0; f->result.entries=NULL; f->result.count=f->result.capacity=0;

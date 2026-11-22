@@ -21,7 +21,7 @@ static int undo_delete_tree(const struct fm_vfs *fs,const char *path)
 static int undo_copy_prepare(struct fm_job *j,const struct fm_frame *f)
 {
     if(j->undo_return || !j->undoing || j->kind!=FM_MOVE || !j->undo || !j->next ||
-       j->next>j->undo->count || !j->undo->entries[j->next-1].info2[0])return 0;
+       j->next>j->undo->count || !undo_info2_set(&j->undo->entries[j->next-1]))return 0;
     struct fm_undo_return *r=calloc(1,sizeof(*r));if(!r)return -ENOMEM;
     int e=rb_open(&j->fs,fm_drive_letter(f->target),1,&r->bin);
     if(!e)e=op_stamp(&j->fs,f->source,&r->content,1);

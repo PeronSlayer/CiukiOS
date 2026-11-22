@@ -445,7 +445,7 @@ int main(int argc,char **argv)
     assert(!fm_registry_set(".ciuki","","CiukiOS.explorer3") && !fm_registry_set("CiukiOS.explorer3","",description));
     action(25); settle();
     int created=fm_select_name(&app.model,fm_basename(new_path),0); assert(created>=0);
-    assert(!strcmp(app.model.entries[created].registered_type,description) && !strcmp(app.texts[created].type,description));
+    assert(!strcmp(app.model.entries[created].registered_type,description) && !strcmp(files_row_type(&app,created),description));
     files_destroy(&app); du_release(&ui); wr_destroy(&registry); fm_registry_exchange=NULL; fake_assert_clean(); fake_reset();
     free(pixels); free(reference);
     printf("PASS G8 UI: Copy To/Move To folder browser and cancellation, Undo, SendTo/user folder, create/paste/new shortcuts, Bitmap, Open With once/always, File Types and ShellNew; %u frames equal full redraw\n",frames);

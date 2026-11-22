@@ -162,4 +162,34 @@ void du_menu_render_level(struct du_ui *, unsigned level, struct du_canvas *);
 /* The overlay belongs to the view being painted (owned dialog windows only). */
 static inline int du_overlay_here(const struct du_ui *u, int in_dialog)
 { return !u->dialog_shown || in_dialog == (u->dialog_view != 0); }
+/* fx-bigfolders (dialog.c): a folder's entries as compact records (struct du_file_item, names in a chunk pool) from a
+ * streaming lister (du_lister_each; du_posix_list_each for du_posix_lister or none) or a fixed-buffer du_lister asked
+ * again with a larger array (DU_FILE_ENTRIES .. DU_FILE_LEGACY_MAX). 0 or -errno; -E2BIG past DU_FILE_LIST_MAX. */
+struct du_name_chunk { struct du_name_chunk *next; size_t used, size; char text[]; };
+const char *du_names_put(struct du_name_chunk **pool, const char *text);
+void du_names_free(struct du_name_chunk **pool);
+struct du_file_list { struct du_file_item *v; unsigned count, capacity; struct du_name_chunk *names; };
+int du_file_list_read(du_lister lister, du_lister_each each, void *ctx, const char *path, struct du_file_list *out);
+void du_file_list_free(struct du_file_list *);
+/* fx-bigfolders round 2, host tests only: the directory that du_posix_list_each and the dialogs' progressive fill read
+ * in place of opendir/readdir (NULL in every program). open: a handle, or NULL with *error = -errno; next: 1 with an
+ * entry, 0 at the end. */
+struct du_dir_reader {
+    void *(*open)(const char *path, int *error);
+    int (*next)(void *dir, struct du_file_entry *out);
+    void (*close)(void *dir);
+};
+extern const struct du_dir_reader *du_dir_reader_test;
+/* The default lister's directory, an entry at a time (dialog.c; both dialogs' progressive fill): open (NULL with
+ * *error = -errno), the next entry of path's directory into *out (1, or 0 at the end; full: DU_TEXT_MAX bytes of
+ * scratch), close (NULL allowed). */
+void *du_dir_open(const char *path, int *error);
+int du_dir_next(void *dir, const char *path, struct du_file_entry *out, char *full);
+void du_dir_close(void *dir);
+/* commdlg.c: Browse For Folder reads a folder progressively; du_dialog_tick gives it its turns. The operations are
+ * installed by du_folder_dialog (NULL until one opens), so dialog.c does not depend on commdlg.c's code: a program
+ * or test that links the dialogs without the common dialogs still links. filling: nonzero while d reads a folder;
+ * tick: the next batch. */
+struct du_folder_fill_ops { int (*filling)(const struct du_dialog *); void (*tick)(struct du_ui *); };
+extern const struct du_folder_fill_ops *du_folder_fill;
 #endif

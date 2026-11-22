@@ -101,7 +101,6 @@ static int op_stamp(const struct fm_vfs *fs,const char *path,uint64_t *stamp,int
 }
 int fm_undo_supported(const struct fm_vfs *fs)
 { return fs && fs->stat_path && fs->list && fs->mkdir && fs->rename && fs->unlink && fs->rmdir && fs->open && fs->read && fs->write && fs->sync && fs->close; }
-void fm_undo_free(struct fm_undo_log *log) { free(log->entries); memset(log,0,sizeof(*log)); }
 int (*fm_undo_owner_hook)(uint32_t, uint32_t *, uint64_t *);
 static int undo_owner(uint32_t pid,uint32_t *actual,uint64_t *start)
 {
@@ -168,6 +167,7 @@ static int undo_guard(unsigned acquire)
 }
 static int undo_remove(const struct fm_vfs *fs,const char *path)
 { int e=fs->unlink(fs->ctx,path); return e==-ENOENT ? 0 : e; }
+static int undo_clear(const struct fm_vfs *);
 /* Called under the guard. A stale owner's partial batch is never replayed:
  * discard its journal BEFORE exposing an unlocked state to another caller. */
 static int undo_recover(const struct fm_vfs *fs, int require_owner)
@@ -188,7 +188,7 @@ static int undo_recover(const struct fm_vfs *fs, int require_owner)
     /* Contenders can recover an empty/partial pre-publication record under
      * the guard. Startup requires proof of death for a recorded owner. */
     if (!stale) return -EEXIST;
-    e=undo_remove(fs,FM_UNDO_FILE);
+    e=undo_clear(fs);
     if (!e) e=undo_remove(fs,FM_UNDO_LOCK_FILE);
     return e;
 }
@@ -217,7 +217,7 @@ int fm_undo_session_start(const struct fm_vfs *fs)
     /* Desktop restart can leave clients alive. Preserve their journal and
      * lock, and leave incomplete records for contender-side recovery. */
     e=undo_recover(fs,1);
-    if (!e) e=undo_remove(fs,FM_UNDO_FILE);
+    if (!e) e=undo_clear(fs);
     if (e==-EEXIST) e=0;
     (void)undo_guard(0); return e;
 }
@@ -226,25 +226,67 @@ static void undo_unlock(struct fm_job *j)
     if (j->undo_locked) { j->fs.unlink(j->fs.ctx,FM_UNDO_LOCK_FILE); j->undo_locked=0; }
 }
 /* Merged journal "CIUKUND3": header (magic, level count, 0), then the
- * levels oldest first. A level is kind, flags, entry count, 0, and its
- * entries as source/target lengths, stamp, the two paths and exact INFO2.
- * The bound includes fm2's metadata; every level shares it. */
-#define UNDO_LIMIT (16u+FM_ENTRIES*(16u+RB_RECORD+2u*FM_PATH))
-static unsigned undo_level_size(const struct fm_undo_log *log)
+ * levels oldest first. A level is kind, flags, entry count, spill id, and
+ * (spill id 0) its entries as source/target lengths, stamp, the two paths
+ * and exact INFO2. The bound includes fm2's metadata; every level shares it.
+ *
+ * fx-bigfolders round 2: an Undo level of any size, and no earlier level
+ * dropped for size. Windows' Explorer keeps the whole item list of each of
+ * its ten Undo levels (Microsoft KB Q171296 "Undo ... up to 10 operations";
+ * SHFileOperation takes any number of paths in pFrom, learn.microsoft.com
+ * SHFILEOPSTRUCTA). A level whose inline record would exceed
+ * UNDO_INLINE_BYTES is spilled to its own file beside the journal,
+ * "<journal>.L<id>" (CIUKUNL1: header magic, kind, flags, count, id; then per
+ * entry source/target lengths, stamp, INFO2 flag, the paths and the INFO2
+ * record only when present), and the journal keeps only its 16-byte record
+ * with the nonzero id. Ten inline levels therefore stay far below
+ * UNDO_LIMIT, so the byte bound only trims dense pre-round-2 stacks. Only the
+ * newest level is ever read into memory (fm_undo_load), streamed; entries
+ * are compact (the strings in the log's pool, about 120 bytes for a typical
+ * item instead of 2.4 KB). Spill files no journal names any more (popped,
+ * replaced, cleared, or left by a crash) are removed under the Undo lock
+ * after each publication and at session start (undo_sweep). */
+#define UNDO_LIMIT (16u+FM_UNDO_ITEMS*(16u+RB_RECORD+2u*FM_PATH))
+#define UNDO_INLINE_BYTES 65536u
+#define UNDO_SPILL_MAGIC "CIUKUNL1"
+#define UNDO_IO_BUFFER 32768u
+struct fm_undo_chunk { struct fm_undo_chunk *next; size_t used,size; char data[]; };
+static void *undo_pool_alloc(struct fm_undo_log *log,size_t n)
 {
-    unsigned size=16;
-    for (unsigned i=0;i<log->count;i++) size+=16+RB_RECORD+(unsigned)strlen(log->entries[i].source)+(unsigned)strlen(log->entries[i].target);
+    struct fm_undo_chunk *c=log->pool;
+    if (!c || c->size-c->used<n) {
+        size_t size=c && c->size<262144u ? c->size*2 : c ? 262144u : 4096u;
+        if (size<n) size=n;
+        if (!(c=malloc(sizeof(*c)+size))) return NULL;
+        c->next=log->pool; c->used=0; c->size=size; log->pool=c;
+    }
+    void *at=c->data+c->used; c->used+=n; return at;
+}
+static const char *undo_pool_text(struct fm_undo_log *log,const char *text,size_t n)
+{ char *p=undo_pool_alloc(log,n+1); if (p) { memcpy(p,text,n); p[n]=0; } return p; }
+static int undo_info2_set(const struct fm_undo_entry *v) { return v->info2 && v->info2[0]; }
+void fm_undo_free(struct fm_undo_log *log)
+{
+    for (struct fm_undo_chunk *c=log->pool,*next;c;c=next) { next=c->next; free(c); }
+    free(log->entries); memset(log,0,sizeof(*log));
+}
+static uint64_t undo_level_size(const struct fm_undo_log *log)
+{
+    uint64_t size=16;
+    for (unsigned i=0;i<log->count;i++) size+=16+RB_RECORD+strlen(log->entries[i].source)+strlen(log->entries[i].target);
     return size;
 }
-static void undo_level_write(uint8_t *p,const struct fm_undo_log *log)
+static void undo_level_write(uint8_t *p,const struct fm_undo_log *log,uint32_t spill)
 {
-    desk_link_put32(p,log->kind); desk_link_put32(p+4,log->flags); desk_link_put32(p+8,log->count); desk_link_put32(p+12,0);
+    desk_link_put32(p,log->kind); desk_link_put32(p+4,log->flags); desk_link_put32(p+8,log->count); desk_link_put32(p+12,spill);
+    if (spill) return;
     unsigned at=16;
     for (unsigned i=0;i<log->count;i++) {
         const struct fm_undo_entry *v=&log->entries[i]; unsigned a=(unsigned)strlen(v->source),b=(unsigned)strlen(v->target);
         desk_link_put32(p+at,a); desk_link_put32(p+at+4,b); desk_link_put32(p+at+8,(uint32_t)v->stamp); desk_link_put32(p+at+12,(uint32_t)(v->stamp>>32)); at+=16;
         memcpy(p+at,v->source,a); at+=a; memcpy(p+at,v->target,b); at+=b;
-        memcpy(p+at,v->info2,RB_RECORD); at+=RB_RECORD;
+        if (v->info2) memcpy(p+at,v->info2,RB_RECORD);   /* the buffer is zeroed: no record stays zero */
+        at+=RB_RECORD;
     }
 }
 /* offsets[l] is where level l starts; offsets[levels] is the end. */
@@ -257,10 +299,11 @@ static int undo_parse(const uint8_t *p,unsigned n,unsigned *levels,unsigned offs
     for (unsigned l=0;l<count;l++) {
         offsets[l]=at;
         if (n-at<16) return -EINVAL;
-        unsigned kind=desk_link_get32(p+at),flags=desk_link_get32(p+at+4),entries=desk_link_get32(p+at+8);
-        if (kind>FM_DELETE || (flags&~(unsigned)FM_UNDO_RENAME) || (flags && kind!=FM_MOVE) ||
-            !entries || entries>FM_ENTRIES || desk_link_get32(p+at+12)) return -EINVAL;
+        unsigned kind=desk_link_get32(p+at),flags=desk_link_get32(p+at+4),entries=desk_link_get32(p+at+8),spill=desk_link_get32(p+at+12);
+        if (kind>FM_DELETE || (flags&~(unsigned)FM_UNDO_RENAME) || (flags && kind!=FM_MOVE) || !entries || (spill && !extended)) return -EINVAL;
         at+=16;
+        if (spill) { if (entries>FM_LISTING_MAX) return -EINVAL; continue; }   /* entries in "<journal>.L<spill>" */
+        if (entries>FM_UNDO_ITEMS) return -EINVAL;
         for (unsigned i=0;i<entries;i++) {
             if (n-at<16) return -EINVAL;
             unsigned a=desk_link_get32(p+at),b=desk_link_get32(p+at+4); at+=16;
@@ -271,6 +314,176 @@ static int undo_parse(const uint8_t *p,unsigned n,unsigned *levels,unsigned offs
     }
     if (at!=n) return -EINVAL;
     offsets[count]=at; *levels=count; return 0;
+}
+/* ---- spill files ---- */
+static int undo_spill_path(char *out,uint32_t id,int temp)
+{
+    int n=snprintf(out,FM_PATH,"%s.L%u%s",FM_UNDO_FILE,(unsigned)id,temp ? ".tmp" : "");
+    return n<0 || n>=FM_PATH ? -ENAMETOOLONG : 0;
+}
+/* The id a spill file name carries ("<journal leaf>.L<digits>" or its ".tmp"), 0 for any other name. */
+static uint32_t undo_spill_name(const char *name)
+{
+    const char *leaf=fm_basename(FM_UNDO_FILE); size_t n=strlen(leaf);
+    if (strncmp(name,leaf,n) || name[n]!='.' || name[n+1]!='L') return 0;
+    const char *p=name+n+2; uint64_t id=0; unsigned digits=0;
+    while (*p>='0' && *p<='9' && digits<10) { id=id*10+(unsigned)(*p-'0'); p++; digits++; }
+    if (!digits || id>UINT32_MAX || (*p && strcmp(p,".tmp"))) return 0;
+    return (uint32_t)id;
+}
+struct undo_names { char **v; unsigned count,capacity; };
+static int undo_sweep_collect(const char *name,const struct fm_meta *meta,void *arg)
+{
+    struct undo_names *l=arg; (void)meta;
+    if (!undo_spill_name(name)) return 0;
+    if (l->count==l->capacity) {
+        unsigned cap=l->capacity ? l->capacity*2 : 8; char **v=realloc(l->v,cap*sizeof(*v));
+        if (!v) return -ENOMEM;
+        l->v=v; l->capacity=cap;
+    }
+    if (!(l->v[l->count]=strdup(name))) return -ENOMEM;
+    l->count++; return 0;
+}
+/* Remove every spill file the journal p (n bytes, a parsed CIUKUND3 stack, or NULL: none) does not name. */
+static void undo_sweep(const struct fm_vfs *fs,const uint8_t *p,unsigned n)
+{
+    uint32_t keep[FM_UNDO_LEVELS]; unsigned kept=0,levels=0,offsets[FM_UNDO_LEVELS+1];
+    if (p && !undo_parse(p,n,&levels,offsets))
+        for (unsigned l=0;l<levels;l++) { uint32_t id=desk_link_get32(p+offsets[l]+12); if (id) keep[kept++]=id; }
+    struct undo_names names={0};
+    (void)fs->list(fs->ctx,fm_session_file(FM_SESSION_DIR),0,undo_sweep_collect,&names);
+    char *path=malloc(FM_PATH);
+    for (unsigned i=0;i<names.count;i++) {
+        uint32_t id=undo_spill_name(names.v[i]); int named=0;
+        for (unsigned k=0;k<kept;k++) named|=keep[k]==id && !strstr(names.v[i],".tmp");
+        if (!named && path && !fm_join(path,fm_session_file(FM_SESSION_DIR),names.v[i])) fs->unlink(fs->ctx,path);
+        free(names.v[i]);
+    }
+    free(names.v); free(path);
+}
+/* Clear the history: the journal and every spill file. */
+static int undo_clear(const struct fm_vfs *fs)
+{
+    int e=fs->unlink(fs->ctx,FM_UNDO_FILE); if (e==-ENOENT) e=0;
+    undo_sweep(fs,NULL,0); return e;
+}
+struct undo_stream { const struct fm_vfs *fs; int fd,error; unsigned at,used; uint8_t buffer[UNDO_IO_BUFFER]; };
+static void undo_out_flush(struct undo_stream *s)
+{
+    unsigned at=0;
+    while (!s->error && at<s->used) {
+        int n=s->fs->write(s->fs->ctx,s->fd,s->buffer+at,s->used-at);
+        if (n==-EINTR) continue;
+        if (n<=0) s->error=n<0 ? n : -EIO; else at+=(unsigned)n;
+    }
+    s->used=0;
+}
+static void undo_out(struct undo_stream *s,const void *bytes,unsigned n)
+{
+    const uint8_t *p=bytes;
+    while (n && !s->error) {
+        unsigned room=UNDO_IO_BUFFER-s->used,take=n<room ? n : room;
+        memcpy(s->buffer+s->used,p,take); s->used+=take; p+=take; n-=take;
+        if (s->used==UNDO_IO_BUFFER) undo_out_flush(s);
+    }
+}
+static void undo_out32(struct undo_stream *s,uint32_t v) { uint8_t b[4]; desk_link_put32(b,v); undo_out(s,b,4); }
+/* Write log's entries to spill file id: a temporary file, synced, then renamed into place. */
+static int undo_spill_write(const struct fm_vfs *fs,const struct fm_undo_log *log,uint32_t id)
+{
+    char *temp=malloc(FM_PATH),*path=malloc(FM_PATH); struct undo_stream *s=malloc(sizeof(*s));
+    int e=temp && path && s ? 0 : -ENOMEM;
+    if (!e) e=undo_spill_path(temp,id,1);
+    if (!e) e=undo_spill_path(path,id,0);
+    if (!e) {
+        int fd=fs->open(fs->ctx,temp,1);
+        if (fd==-EEXIST) { fs->unlink(fs->ctx,temp); fd=fs->open(fs->ctx,temp,1); }   /* a crash's leftover */
+        if (fd<0) e=fd;
+        else {
+            *s=(struct undo_stream){.fs=fs,.fd=fd};
+            undo_out(s,UNDO_SPILL_MAGIC,8); undo_out32(s,log->kind); undo_out32(s,log->flags); undo_out32(s,log->count); undo_out32(s,id);
+            for (unsigned i=0;i<log->count && !s->error;i++) {
+                const struct fm_undo_entry *v=&log->entries[i]; unsigned a=(unsigned)strlen(v->source),b=(unsigned)strlen(v->target);
+                int info=undo_info2_set(v);
+                undo_out32(s,a); undo_out32(s,b); undo_out32(s,(uint32_t)v->stamp); undo_out32(s,(uint32_t)(v->stamp>>32)); undo_out32(s,(uint32_t)info);
+                undo_out(s,v->source,a); undo_out(s,v->target,b);
+                if (info) undo_out(s,v->info2,RB_RECORD);
+            }
+            undo_out_flush(s); e=s->error;
+            if (!e) e=fs->sync(fs->ctx,fd);
+            int closed=fs->close(fs->ctx,fd); if (!e) e=closed;
+            if (!e) e=fs->rename(fs->ctx,temp,path);
+            if (e) fs->unlink(fs->ctx,temp);
+        }
+    }
+    free(temp); free(path); free(s); return e;
+}
+static int undo_in(struct undo_stream *s,void *out,unsigned n)
+{
+    uint8_t *p=out;
+    while (n) {
+        if (s->at==s->used) {
+            if (s->error) return s->error;
+            int r=s->fs->read(s->fs->ctx,s->fd,s->buffer,UNDO_IO_BUFFER);
+            if (r==-EINTR) continue;
+            if (r<0) return s->error=r;
+            if (!r) return s->error=-EINVAL;   /* truncated */
+            s->at=0; s->used=(unsigned)r;
+        }
+        unsigned take=s->used-s->at<n ? s->used-s->at : n;
+        memcpy(p,s->buffer+s->at,take); s->at+=take; p+=take; n-=take;
+    }
+    return 0;
+}
+static int undo_entry_check(const struct fm_undo_entry *v)
+{
+    if (v->source[0]!='/' || v->target[0]!='/') return -EINVAL;
+    if (!undo_info2_set(v)) return 0;
+    const uint8_t *r=v->info2;
+    if (!memchr(r,0,RB_PATH) || desk_link_get32(r+264)>=26 ||
+        !rb_stored_path(v->source) || (uint32_t)(unsigned char)fm_drive_letter(v->source)!='A'+desk_link_get32(r+264)) return -EINVAL;
+    unsigned drive=desk_link_get32(r+264); char expected[RB_NAME];
+    rb_stored_name((char)('A'+drive),desk_link_get32(r+260),(const char *)r,expected);
+    if (rb_letter((char)r[0])!=(int)drive || r[1]!=':' || (r[2]!='\\' && r[2]!='/') || compare(expected,fm_basename(v->source))) return -EINVAL;
+    return 0;
+}
+/* Stream spill file id into log, which the journal record says holds count entries of kind and flags. */
+static int undo_spill_read(const struct fm_vfs *fs,uint32_t id,unsigned kind,unsigned flags,unsigned count,struct fm_undo_log *log)
+{
+    char *path=malloc(FM_PATH); struct undo_stream *s=malloc(sizeof(*s));
+    int e=path && s ? undo_spill_path(path,id,0) : -ENOMEM;
+    if (!e) log->entries=calloc(count,sizeof(*log->entries));
+    if (!e && !log->entries) e=-ENOMEM;
+    int fd=e ? -1 : fs->open(fs->ctx,path,0);
+    if (!e && fd<0) e=fd==-ENOENT ? -EINVAL : fd;   /* a journal naming a missing spill file is damaged */
+    if (!e) {
+        *s=(struct undo_stream){.fs=fs,.fd=fd};
+        uint8_t h[24]; e=undo_in(s,h,24);
+        if (!e && (memcmp(h,UNDO_SPILL_MAGIC,8) || desk_link_get32(h+8)!=kind || desk_link_get32(h+12)!=flags ||
+                   desk_link_get32(h+16)!=count || desk_link_get32(h+20)!=id)) e=-EINVAL;
+        for (unsigned i=0;!e && i<count;i++) {
+            uint8_t eh[20]; e=undo_in(s,eh,20); if (e) break;
+            unsigned a=desk_link_get32(eh),b=desk_link_get32(eh+4),info=desk_link_get32(eh+16);
+            if (!a || !b || a>=FM_PATH || b>=FM_PATH || info>1) { e=-EINVAL; break; }
+            struct fm_undo_entry *v=&log->entries[i];
+            char *source=undo_pool_alloc(log,a+1),*target=undo_pool_alloc(log,b+1);
+            if (!source || !target) { e=-ENOMEM; break; }
+            e=undo_in(s,source,a); if (!e) e=undo_in(s,target,b); if (e) break;
+            source[a]=target[b]=0;
+            if (strlen(source)!=a || strlen(target)!=b) { e=-EINVAL; break; }
+            v->source=source; v->target=target;
+            v->stamp=(uint64_t)desk_link_get32(eh+8)|((uint64_t)desk_link_get32(eh+12)<<32);
+            if (info) {
+                uint8_t *record=undo_pool_alloc(log,RB_RECORD); if (!record) { e=-ENOMEM; break; }
+                e=undo_in(s,record,RB_RECORD); v->info2=record;
+            }
+            if (!e) e=undo_entry_check(v);
+        }
+        if (!e) { uint8_t extra; if (s->at!=s->used || undo_in(s,&extra,1)!=-EINVAL) e=-EINVAL; }   /* nothing after the entries */
+        int closed=fs->close(fs->ctx,fd); if (!e) e=closed;
+    }
+    if (!e) { log->kind=kind; log->flags=flags; log->count=count; }
+    free(path); free(s); return e;
 }
 /* Read the journal; a missing journal is an empty stack. */
 static int undo_stack_read(const struct fm_vfs *fs,uint8_t **p,unsigned *n,unsigned *levels,unsigned offsets[FM_UNDO_LEVELS+1])
@@ -286,7 +499,7 @@ static int undo_stack_read(const struct fm_vfs *fs,uint8_t **p,unsigned *n,unsig
         (!memcmp(*p,"CIUKUND2",8) && desk_link_get32(*p+12)))) {
         unsigned kind=desk_link_get32(*p+8),count=desk_link_get32(*p+12);
         int metadata=!memcmp(*p,"CIUKUND2",8);
-        if (kind>FM_DELETE || !count || count>FM_ENTRIES || *n>UNDO_LIMIT-16) e=-EINVAL;
+        if (kind>FM_DELETE || !count || count>FM_UNDO_ITEMS || *n>UNDO_LIMIT-16) e=-EINVAL;
         else {
             uint8_t *wrapped=calloc(1,*n+16);
             if (!wrapped) e=-ENOMEM;
@@ -333,29 +546,59 @@ static int undo_stack_read(const struct fm_vfs *fs,uint8_t **p,unsigned *n,unsig
     if (e) { free(*p); *p=NULL; *n=0; *levels=0; }
     return e;
 }
-static int undo_stack_write(const struct fm_vfs *fs,const uint8_t *old,unsigned from,unsigned to,unsigned kept,const struct fm_undo_log *add)
+/* A spill id no level of the stack uses (they are kept small: the largest + 1). */
+static uint32_t undo_spill_next(const uint8_t *old,unsigned levels,const unsigned offsets[FM_UNDO_LEVELS+1])
 {
-    unsigned extra=add?undo_level_size(add):0,size=16+(to-from)+extra;
-    if (!kept && !add) return undo_remove(fs,FM_UNDO_FILE);
+    uint32_t id=0;
+    for (unsigned l=0;l<levels;l++) { uint32_t v=desk_link_get32(old+offsets[l]+12); if (v>id) id=v; }
+    return id+1 ? id+1 : 1;
+}
+static int undo_stack_has_spill(const uint8_t *old,unsigned levels,const unsigned offsets[FM_UNDO_LEVELS+1])
+{
+    for (unsigned l=0;l<levels;l++) if (desk_link_get32(old+offsets[l]+12)) return 1;
+    return 0;
+}
+/* Publish the journal of old's levels [from,to) (kept of them) plus add as the newest level (inline, or its record
+ * only when spill names its spill file). sweep: remove the spill files the new journal no longer names. */
+static int undo_stack_write(const struct fm_vfs *fs,const uint8_t *old,unsigned from,unsigned to,unsigned kept,const struct fm_undo_log *add,uint32_t spill,int sweep)
+{
+    if (!kept && !add) { int e=undo_remove(fs,FM_UNDO_FILE); if (!e && sweep) undo_sweep(fs,NULL,0); return e; }
+    unsigned extra=add ? (spill ? 16u : (unsigned)undo_level_size(add)) : 0,size=16+(to-from)+extra;
     uint8_t *p=calloc(1,size); if (!p) return -ENOMEM;
     memcpy(p,"CIUKUND3",8); desk_link_put32(p+8,kept+(add?1u:0u));
     if (to>from) memcpy(p+16,old+from,to-from);
-    if (add) undo_level_write(p+16+(to-from),add);
-    int e=op_publish(fs,FM_UNDO_FILE,p,size); free(p); return e;
+    if (add) undo_level_write(p+16+(to-from),add,spill);
+    int e=op_publish(fs,FM_UNDO_FILE,p,size);
+    if (!e && sweep) undo_sweep(fs,p,size);
+    free(p); return e;
 }
-/* Push a new newest level, dropping the oldest beyond FM_UNDO_LEVELS or
- * the size bound; replace discards every earlier level first. */
+/* Write log as the newest level after old's levels [drop, levels): spilled when its inline record is too large. */
+static int undo_stack_push(const struct fm_vfs *fs,const uint8_t *old,unsigned levels,const unsigned offsets[FM_UNDO_LEVELS+1],unsigned drop,const struct fm_undo_log *log,int sweep)
+{
+    uint32_t spill=0;
+    if (undo_level_size(log)>UNDO_INLINE_BYTES) {
+        spill=undo_spill_next(old,levels,offsets);
+        int e=undo_spill_write(fs,log,spill); if (e) return e;
+        sweep=1;
+    }
+    return undo_stack_write(fs,old,levels?offsets[drop]:16,levels?offsets[levels]:16,levels-drop,log,spill,sweep);
+}
+/* Push a new newest level, dropping the oldest beyond FM_UNDO_LEVELS (or,
+ * for a dense pre-round-2 stack, the size bound); replace discards every
+ * earlier level first. */
 static int undo_save_level(const struct fm_vfs *fs,const struct fm_undo_log *log,int replace)
 {
     int directory=fs->mkdir(fs->ctx,fm_session_file(FM_SESSION_DIR)); if (directory && directory!=-EEXIST) return directory;
-    unsigned add=undo_level_size(log); if (!log->count || add>UNDO_LIMIT-16) return -EINVAL;
+    if (!log->count) return -EINVAL;
+    unsigned add=undo_level_size(log)>UNDO_INLINE_BYTES ? 16u : (unsigned)undo_level_size(log);
     uint8_t *old=NULL; unsigned n=0,levels=0,offsets[FM_UNDO_LEVELS+1];
     int e=replace?0:undo_stack_read(fs,&old,&n,&levels,offsets);
-    if (e==-EINVAL) e=0;   /* an unreadable journal is replaced, never replayed */
+    if (e==-EINVAL) { e=0; replace=1; }   /* an unreadable journal is replaced, never replayed */
     if (e) return e;
     unsigned drop=0;
     while (drop<levels && (levels-drop>=FM_UNDO_LEVELS || 16+(offsets[levels]-offsets[drop])+add>UNDO_LIMIT)) drop++;
-    e=undo_stack_write(fs,old,levels?offsets[drop]:16,levels?offsets[levels]:16,levels-drop,log);
+    /* replace: earlier levels (and their spill files) go */
+    e=undo_stack_push(fs,old,levels,offsets,drop,log,replace || undo_stack_has_spill(old,levels,offsets));
     free(old); return e;
 }
 static int undo_save(const struct fm_vfs *fs,const struct fm_undo_log *log) { return undo_save_level(fs,log,0); }
@@ -364,8 +607,8 @@ static int undo_pop(const struct fm_vfs *fs)
 {
     uint8_t *old=NULL; unsigned n=0,levels=0,offsets[FM_UNDO_LEVELS+1];
     int e=undo_stack_read(fs,&old,&n,&levels,offsets);
-    if (e==-EINVAL) { free(old); return undo_remove(fs,FM_UNDO_FILE); }
-    if (!e) e=levels<=1?undo_remove(fs,FM_UNDO_FILE):undo_stack_write(fs,old,16,offsets[levels-1],levels-1,NULL);
+    if (e==-EINVAL) { free(old); return undo_clear(fs); }
+    if (!e) e=levels<=1?undo_clear(fs):undo_stack_write(fs,old,16,offsets[levels-1],levels-1,NULL,0,undo_stack_has_spill(old,levels,offsets));
     free(old); return e;
 }
 /* An interrupted inverse changes its newest level, never pushes another. */
@@ -374,7 +617,12 @@ static int undo_replace_top(const struct fm_vfs *fs,const struct fm_undo_log *pe
     uint8_t *old=NULL;unsigned n=0,levels=0,offsets[FM_UNDO_LEVELS+1];
     int e=undo_stack_read(fs,&old,&n,&levels,offsets);
     if (!e && !levels) e=-EINVAL;
-    if (!e) e=undo_stack_write(fs,old,16,offsets[levels-1],levels-1,pending);
+    /* the new spill id differs from the replaced level's (undo_spill_next sees it), so a crash keeps one of the two */
+    if (!e) {
+        uint32_t spill=0;
+        if (undo_level_size(pending)>UNDO_INLINE_BYTES) { spill=undo_spill_next(old,levels,offsets); e=undo_spill_write(fs,pending,spill); }
+        if (!e) e=undo_stack_write(fs,old,16,offsets[levels-1],levels-1,pending,spill,spill || undo_stack_has_spill(old,levels,offsets));
+    }
     free(old);return e;
 }
 int fm_undo_load(const struct fm_vfs *fs,struct fm_undo_log *log)
@@ -383,25 +631,23 @@ int fm_undo_load(const struct fm_vfs *fs,struct fm_undo_log *log)
     int e=undo_stack_read(fs,&p,&n,&levels,offsets); if (e) return e;
     if (!levels) return -ENOENT;
     unsigned at=offsets[levels-1];
-    log->kind=desk_link_get32(p+at); log->flags=desk_link_get32(p+at+4); log->count=desk_link_get32(p+at+8); log->levels=levels; at+=16;
+    unsigned kind=desk_link_get32(p+at),flags=desk_link_get32(p+at+4),count=desk_link_get32(p+at+8),spill=desk_link_get32(p+at+12); at+=16;
+    if (spill) {
+        e=undo_spill_read(fs,spill,kind,flags,count,log);
+        free(p); if (e) fm_undo_free(log); else log->levels=levels;
+        return e;
+    }
+    log->kind=kind; log->flags=flags; log->count=count; log->levels=levels;
     log->entries=calloc(log->count,sizeof(*log->entries)); if (!log->entries) e=-ENOMEM;
     for (unsigned i=0;!e && i<log->count;i++) {
         unsigned a=desk_link_get32(p+at),b=desk_link_get32(p+at+4); uint64_t stamp=((uint64_t)desk_link_get32(p+at+8)|((uint64_t)desk_link_get32(p+at+12)<<32)); at+=16;
-        struct fm_undo_entry *v=&log->entries[i]; memcpy(v->source,p+at,a); at+=a; memcpy(v->target,p+at,b); at+=b; v->stamp=stamp;
-        {
-            if (n-at<RB_RECORD) { e=-EINVAL; break; }
-            memcpy(v->info2,p+at,RB_RECORD); at+=RB_RECORD;
-            if (v->info2[0] && (!memchr(v->info2,0,RB_PATH) || desk_link_get32(v->info2+264)>=26 ||
-                !rb_stored_path(v->source) || (uint32_t)(unsigned char)fm_drive_letter(v->source)!='A'+desk_link_get32(v->info2+264))) e=-EINVAL;
-            if(v->info2[0] && !e) {
-                unsigned drive=desk_link_get32(v->info2+264);char expected[RB_NAME];
-                rb_stored_name((char)('A'+drive),desk_link_get32(v->info2+260),(const char *)v->info2,expected);
-                if(rb_letter((char)v->info2[0])!=(int)drive || v->info2[1]!=':' ||
-                   (v->info2[2]!='\\' && v->info2[2]!='/') ||
-                   compare(expected,fm_basename(v->source)))e=-EINVAL;
-            }
-        }
-        if (v->source[0]!='/' || v->target[0]!='/') e=-EINVAL;
+        struct fm_undo_entry *v=&log->entries[i];
+        v->source=undo_pool_text(log,(const char *)p+at,a); at+=a; v->target=undo_pool_text(log,(const char *)p+at,b); at+=b; v->stamp=stamp;
+        if (!v->source || !v->target) { e=-ENOMEM; break; }
+        if (n-at<RB_RECORD) { e=-EINVAL; break; }
+        if (p[at]) { uint8_t *record=undo_pool_alloc(log,RB_RECORD); if (!record) { e=-ENOMEM; break; } memcpy(record,p+at,RB_RECORD); v->info2=record; }
+        at+=RB_RECORD;
+        e=undo_entry_check(v);
     }
     free(p); if (e) fm_undo_free(log); return e;
 }
@@ -425,7 +671,7 @@ static void undo_root(struct fm_job *j,const struct fm_frame *f)
         if (j->undo && j->next && j->next<=j->undo->count &&
             j->skipped==j->undo_skips && j->kept==j->undo_kept && j->kept_folders==j->undo_folders) {
             struct fm_undo_entry *v=&j->undo->entries[j->next-1];
-            int e=v->info2[0]?undo_copy_commit(j,f,v->info2):0;
+            int e=undo_info2_set(v)?undo_copy_commit(j,f,v->info2):0;
             if (e) { j->undo_error=e;j->error=-e;j->state=FM_FAILED; }
             else v->applied=1;
         }
@@ -448,21 +694,29 @@ static void undo_root(struct fm_job *j,const struct fm_frame *f)
         target=j->bin->target[j->next-1];
     }
     if (!*target) { j->undo_lost=1; return; }
+    /* fx-bigfolders round 2: a level records every root of an operation of any size (a Select All of a 50,000-item
+     * folder): compact entries in the level's pool, spilled to their own file when published (undo_stack_push). */
     if (!j->undo) {
         j->undo=calloc(1,sizeof(*j->undo)); if (!j->undo) { j->undo_error=-ENOMEM; return; }
         j->undo->kind=j->kind; j->undo->entries=calloc(j->count,sizeof(*j->undo->entries));
         if (!j->undo->entries) { j->undo_error=-ENOMEM; return; }
     }
-    struct fm_undo_entry *v=&j->undo->entries[j->undo->count++];
-    strcpy(v->source,f->source); strcpy(v->target,target);
+    if (j->undo->count>=j->count) { j->undo_error=-EIO; return; }
+    struct fm_undo_entry *v=&j->undo->entries[j->undo->count];
+    v->source=undo_pool_text(j->undo,f->source,strlen(f->source)); v->target=undo_pool_text(j->undo,target,strlen(target));
+    if (!v->source || !v->target) { j->undo_error=-ENOMEM; return; }
+    j->undo->count++;
     if (j->kind==FM_MOVE && j->bin && (j->bin->mode==RB_RESTORE || j->bin->mode==RB_EXPORT)) {
         const struct rb_item *item=&j->bin->item[j->next-1];
         if (item->original[0]) {
-            memcpy(v->info2,item->original,RB_PATH); desk_link_put32(v->info2+260,item->index);
-            desk_link_put32(v->info2+264,(uint32_t)rb_letter(item->drive));
-            desk_link_put32(v->info2+268,(uint32_t)item->deleted_filetime);
-            desk_link_put32(v->info2+272,(uint32_t)(item->deleted_filetime>>32));
-            desk_link_put32(v->info2+276,item->size>UINT32_MAX ? UINT32_MAX : (uint32_t)item->size);
+            uint8_t *record=undo_pool_alloc(j->undo,RB_RECORD); if (!record) { j->undo_error=-ENOMEM; return; }
+            memset(record,0,RB_RECORD);
+            memcpy(record,item->original,RB_PATH); desk_link_put32(record+260,item->index);
+            desk_link_put32(record+264,(uint32_t)rb_letter(item->drive));
+            desk_link_put32(record+268,(uint32_t)item->deleted_filetime);
+            desk_link_put32(record+272,(uint32_t)(item->deleted_filetime>>32));
+            desk_link_put32(record+276,item->size>UINT32_MAX ? UINT32_MAX : (uint32_t)item->size);
+            v->info2=record;
         }
     }
     j->undo_error=op_stamp(&j->fs,target,&v->stamp,j->kind==FM_COPY);
@@ -477,15 +731,15 @@ static void undo_publish(struct fm_job *j)
         for(unsigned i=0;j->undo && i<j->undo->count;i++)remaining+=!j->undo->entries[i].applied;
         if(!remaining) {
             int e=undo_pop(&j->fs);
-            if(e) { j->undo_error=e;j->fs.unlink(j->fs.ctx,FM_UNDO_FILE); }
+            if(e) { j->undo_error=e;(void)undo_clear(&j->fs); }
         }
         else if(remaining<j->undo->count) {
             struct fm_undo_log pending={.kind=j->undo->kind,.count=remaining,.flags=j->undo->flags};
             pending.entries=calloc(remaining,sizeof(*pending.entries));int e=pending.entries?0:-ENOMEM;
             for(unsigned i=0,at=0;!e && i<j->undo->count;i++)if(!j->undo->entries[i].applied)pending.entries[at++]=j->undo->entries[i];
             if(!e)e=undo_replace_top(&j->fs,&pending);
-            fm_undo_free(&pending);
-            if(e) { j->undo_error=e;j->fs.unlink(j->fs.ctx,FM_UNDO_FILE); }
+            fm_undo_free(&pending);   /* no pool: it shares j->undo's strings */
+            if(e) { j->undo_error=e;(void)undo_clear(&j->fs); }
         }
         return;
     }
@@ -494,10 +748,10 @@ static void undo_publish(struct fm_job *j)
      * no safe inverse, and earlier levels may name what it replaced: the
      * whole history goes. Roots that were only skipped keep it. */
     if (j->state==FM_FAILED) j->undo_lost=1;
-    if (j->undo_error) { j->fs.unlink(j->fs.ctx,FM_UNDO_FILE); return; }
-    if (!j->undo || !j->undo->count) { if (j->undo_lost) j->fs.unlink(j->fs.ctx,FM_UNDO_FILE); return; }
+    if (j->undo_error) { (void)undo_clear(&j->fs); return; }
+    if (!j->undo || !j->undo->count) { if (j->undo_lost) (void)undo_clear(&j->fs); return; }
     j->undo_error=undo_save_level(&j->fs,j->undo,j->undo_lost);
-    if (j->undo_error) j->fs.unlink(j->fs.ctx,FM_UNDO_FILE);
+    if (j->undo_error) (void)undo_clear(&j->fs);
 }
 static void undo_finish(struct fm_job *j)
 {
@@ -511,21 +765,24 @@ static int rename_undo(struct fm_model *m,unsigned index,const char *name)
     int valid=fm_valid_name(name);if (valid) return valid;
     if (!strcmp(m->entries[index].name,name)) return 0;
     if (!fm_undo_supported(&m->fs)) return rename_item(m,index,name);
-    struct fm_undo_log log={.kind=FM_MOVE,.count=1,.flags=FM_UNDO_RENAME}; log.entries=calloc(1,sizeof(*log.entries)); if (!log.entries) return -ENOMEM;
+    struct fm_undo_log log={.kind=FM_MOVE,.count=1,.flags=FM_UNDO_RENAME}; log.entries=calloc(1,sizeof(*log.entries));
+    char *source=malloc(FM_PATH),*target=malloc(FM_PATH);
+    if (!log.entries || !source || !target) { free(source); free(target); fm_undo_free(&log); return -ENOMEM; }
+    log.entries[0].source=source; log.entries[0].target=target;
     int e=undo_lock(&m->fs);
-    if (e) { fm_undo_free(&log); return e==-EEXIST ? -EBUSY : e; }
-    e=fm_entry_path(m,index,log.entries[0].source);
-    if (!e) e=fm_parent(log.entries[0].target,log.entries[0].source);
-    if (!e) e=fm_join(log.entries[0].target,log.entries[0].target,name);
-    int same=!e && !strcmp(log.entries[0].source,log.entries[0].target);
+    if (e) { free(source); free(target); fm_undo_free(&log); return e==-EEXIST ? -EBUSY : e; }
+    e=fm_entry_path(m,index,source);
+    if (!e) e=fm_parent(target,source);
+    if (!e) e=fm_join(target,target,name);
+    int same=!e && !strcmp(source,target);
     if (!e) e=rename_item(m,index,name);
     if (!e && !same) {
-        int journal=op_stamp(&m->fs,log.entries[0].target,&log.entries[0].stamp,0);
+        int journal=op_stamp(&m->fs,target,&log.entries[0].stamp,0);
         if (!journal) journal=undo_save(&m->fs,&log);
-        if (journal) m->fs.unlink(m->fs.ctx,FM_UNDO_FILE);
+        if (journal) (void)undo_clear(&m->fs);
     }
     m->fs.unlink(m->fs.ctx,FM_UNDO_LOCK_FILE);
-    fm_undo_free(&log); return e;
+    free(source); free(target); fm_undo_free(&log); return e;
 }
 int fm_rename_undo(struct fm_model *m,unsigned index,const char *name)
 {
@@ -547,7 +804,7 @@ static int undo_start_locked(struct fm_job *j,const struct fm_vfs *fs)
             int exists=fs->stat_path(fs->ctx,log.entries[i].source,&meta);
             if (!exists) e=-EEXIST; else if (exists!=-ENOENT) e=exists;
         }
-        paths[i]=log.entries[i].target;
+        paths[i]=(char *)log.entries[i].target;
     }
     /* fx-bc-fm1: a level whose objects changed, vanished or whose originals
      * reappeared can never be undone; drop it (nothing was changed) so the
@@ -1625,16 +1882,19 @@ int fm_launch_arguments(char *text,char **argv,unsigned cap)
     return (int)count;
 }
 
+/* fx-bigfolders: the selection hand-off file's bound (64 MiB: a million average paths), not an item count. */
+#define FM_SELECTION_BYTES (64u<<20)
 /* Desktop selection hand-off is independent of both clipboard and drag data.
  * Exclusive names keep two queued Files launches from exchanging selections. */
 int fm_shell_selection_write(const struct fm_vfs *fs,char *const *paths,unsigned count,char out[FM_PATH])
 {
     static unsigned serial;
     out[0]=0; /* Only a completed exclusive creation transfers ownership. */
-    if (!count || count>FM_ENTRIES) return -EINVAL;
+    if (!count || count>FM_LISTING_MAX) return -EINVAL;   /* fx-bigfolders: any selection */
     unsigned size=12;
     for (unsigned i=0;i<count;i++) {
         size_t n=strlen(paths[i]); if (!n || n>=FM_PATH || paths[i][0]!='/') return -EINVAL;
+        if ((unsigned)n+4>FM_SELECTION_BYTES-size) return -E2BIG;
         size+=(unsigned)n+4;
     }
     uint8_t *data=malloc(size); if (!data) return -ENOMEM;
@@ -1653,9 +1913,10 @@ int fm_shell_selection_write(const struct fm_vfs *fs,char *const *paths,unsigned
 int fm_shell_selection_read(const struct fm_vfs *fs,const char *path,char ***out,unsigned *count)
 {
     *out=NULL; *count=0; uint8_t *data; unsigned size;
-    int e=op_read(fs,path,&data,12+FM_ENTRIES*(FM_PATH+4),&size); if (e) return e;
+    int e=op_read(fs,path,&data,FM_SELECTION_BYTES,&size); if (e) return e;
     unsigned n=size>=12?desk_link_get32(data+8):0;
-    if (size<12 || memcmp(data,"CIUKSEL1",8) || !n || n>FM_ENTRIES) { free(data); return -EINVAL; }
+    /* each path takes at least 5 bytes: a count beyond that is a damaged file, not an allocation to try */
+    if (size<12 || memcmp(data,"CIUKSEL1",8) || !n || n>FM_LISTING_MAX || n>(size-12)/5) { free(data); return -EINVAL; }
     char **paths=calloc(n,sizeof(*paths)); if (!paths) { free(data); return -ENOMEM; }
     unsigned at=12;
     for (unsigned i=0;i<n && !e;i++) {

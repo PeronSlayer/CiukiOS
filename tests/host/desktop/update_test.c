@@ -47,7 +47,21 @@ static void wait_install(struct upd_app *a)
     assert(!a->worker);
 }
 static int restart(void *ctx) { (void)ctx; restarts++; return 0; }
-static const struct upd_host host = { NULL, call, restart, NULL, NULL };
+static const struct upd_host host = { NULL, call, restart, NULL, NULL, NULL };
+#define DROP 5000u
+static unsigned drop_calls;
+static int drop_each(void *ctx, const char *path, du_file_emit emit, void *sink)
+{
+    (void)ctx; drop_calls++;
+    if (strcmp(path, UPD_FOLDER)) return strcmp(path, "/") ? -ENOENT : 0;
+    struct du_file_entry *e = calloc(1, sizeof(*e)); assert(e); int r = 0;
+    for (unsigned k = 0; k < DROP && !r; k++) {
+        unsigned i = (k * 7u) % DROP;
+        snprintf(e->name, sizeof(e->name), i % 2 ? "notes%04u.txt" : "update%04u.cup", i); e->size = 1000 + i; e->attributes = DU_FILE_ATTR_KNOWN;
+        r = emit(sink, e);
+    }
+    free(e); return r;
+}
 
 static size_t package(uint8_t *out, const char *manifest)
 {
@@ -238,6 +252,23 @@ int main(int argc, char **argv)
     at_click_widget(&ui, UPD_CLOSE); assert(app.closing);
     remove(path); snprintf(path, sizeof(path), "%s/BETA1.CUP", dir); remove(path);
     snprintf(path, sizeof(path), "%s/broken.cup", dir); remove(path); snprintf(path, sizeof(path), "%s/notes.txt", dir); remove(path); remove(dir);
+    /* fx-bigfolders round 2: Browse takes the host's stream of a folder (du_lister_each): a drop folder of 5,000
+     * files from one call, its first rows at once and the rest in the toolkit's next turns, *.cup filtered. */
+    {
+        static const struct upd_host streaming = { NULL, call, restart, NULL, NULL, drop_each };
+        memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I0, 65); kernel.generation = 2;
+        du_init(&ui, pixels, UPD_W, UPD_H); upd_attach(&app, &ui, &streaming);
+        drop_calls = 0;
+        upd_event(&ui, &(struct du_event){ .type = DU_EV_ACTIVATE, .id = UPD_BROWSE }, &app);
+        assert(ui.dialog.kind == DU_DLG_OPEN && ui.dialog.id == UPD_D_BROWSE && drop_calls == 1 && !strcmp(ui.dialog.folder, UPD_FOLDER));
+        assert(ui.dialog.entry_count >= 2048);
+        for (unsigned i = 0; i < 200 && ui.dialog.entry_count < DROP; i++) du_tick(&ui, ui.now + 1000000);
+        assert(ui.dialog.entry_count == DROP && drop_calls == 1);
+        unsigned rows = 0; for (unsigned i = 0; i < ui.dialog.count; i++) if (ui.dialog.items[i].kind == DU_LISTVIEW) rows = ui.dialog.items[i].count;
+        assert(rows == DROP / 2);   /* every second file is a package */
+        du_dialog_close_all(&ui);
+        puts("PASS fx-bigfolders CiukiOS Update: Browse lists a 5,000-file drop folder from the host's stream");
+    }
     /* fx-updateux: SSH-driven status changes, both languages and schemes. */
     const char *languages[]={"en","it"},*themes[]={"Ciuki Blue","Platinum"};
     const char *phases[]={"verify","copy","finalize","pending","done","failed"};

@@ -30,15 +30,21 @@ static int native_path(char *s, char *out)
 }
 int fm_system_clipboard_save(struct fm_model *m)
 {
-    unsigned char *data=calloc(1,22); if (!data) return -ENOMEM;
+    /* fx-bigfolders: CF_HDROP has no item count (DROPFILES: a double-null-terminated list); the buffer doubles, so
+     * Select All of a 50,000-item folder is not 50,000 reallocations of a growing block. */
+    size_t capacity=4096; unsigned char *data=calloc(1,capacity); if (!data) return -ENOMEM;
     unsigned n=20; int e=0;
     for (unsigned i=0;i<m->clipboard_count;i++) {
         char path[FM_PATH]; void *wide=NULL; uint32_t bytes;
         e=windows_path(m->clipboard[i],path); if (e) break;
         e=clip_text_encode(path,strlen(path),&wide,&bytes); if (e) break;
         if (bytes>DESK_CLIP_ITEM_MAX-n-2) { free(wide); e=-ENOMEM; break; }
-        void *next=realloc(data,n+bytes+2); if (!next) { free(wide); e=-ENOMEM; break; }
-        data=next; memcpy(data+n,wide,bytes); n+=bytes; free(wide);
+        if ((size_t)n+bytes+2>capacity) {
+            while ((size_t)n+bytes+2>capacity) capacity*=2;
+            void *next=realloc(data,capacity); if (!next) { free(wide); e=-ENOMEM; break; }
+            data=next;
+        }
+        memcpy(data+n,wide,bytes); n+=bytes; free(wide);
     }
     int format=0;
     if (!e) { format=du_clip_register(DESK_CLIP_PREFERRED_DROPEFFECT); if (format<0) e=format; }
@@ -73,12 +79,12 @@ int fm_system_clipboard_load(struct fm_model *m)
         const unsigned char *b=data; unsigned offset=bytes>=20 ? desk_get32(b) : 0;
         unsigned step=bytes>=20 && desk_get32(b+16) ? 2 : 1;
         if (offset<20 || offset>bytes || bytes-offset<2*step || (step==2 && ((offset|bytes)&1))) e=-EINVAL;
-        unsigned pos=offset; int terminated=0;
+        unsigned pos=offset, held=0; int terminated=0;
         while (!e && pos+step<=bytes) {
             if (!b[pos] && (step==1 || !b[pos+1])) { terminated=1; break; }
             unsigned start=pos;
             while (pos+step<=bytes && (b[pos] || (step==2 && b[pos+1]))) pos+=step;
-            if (pos+step>bytes || next->clipboard_count==FM_ENTRIES) { e=-EINVAL; break; }
+            if (pos+step>bytes || next->clipboard_count==FM_LISTING_MAX) { e=-EINVAL; break; }
             char *name=NULL;
             if (step==2) e=clip_text_decode(b+start,pos-start+2,&name);
             else {
@@ -91,8 +97,11 @@ int fm_system_clipboard_load(struct fm_model *m)
             }
             char path[FM_PATH]; if (!e) e=native_path(name,path); free(name);
             if (e) break;
-            char **paths=realloc(next->clipboard,(next->clipboard_count+1)*sizeof(*paths)); if (!paths) { e=-ENOMEM; break; }
-            next->clipboard=paths; paths[next->clipboard_count]=malloc(strlen(path)+1); if (!paths[next->clipboard_count]) { e=-ENOMEM; break; }
+            if (next->clipboard_count==held) {   /* fx-bigfolders: doubling */
+                unsigned grown=held ? held*2 : 32; char **paths=realloc(next->clipboard,(size_t)grown*sizeof(*paths)); if (!paths) { e=-ENOMEM; break; }
+                next->clipboard=paths; held=grown;
+            }
+            char **paths=next->clipboard; paths[next->clipboard_count]=malloc(strlen(path)+1); if (!paths[next->clipboard_count]) { e=-ENOMEM; break; }
             strcpy(paths[next->clipboard_count++],path); pos+=step;
         }
         if (!e && (!terminated || !next->clipboard_count)) e=-EINVAL;

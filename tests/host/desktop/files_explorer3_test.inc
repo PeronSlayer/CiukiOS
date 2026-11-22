@@ -128,7 +128,7 @@ static void third_text_sort_find(void)
     e->registered_type=fm_type_intern(long_type);   /* filesperf3: an interned name */
     char type[260]; strcpy(type,e->registered_type); files_update(&app);
     assert(strlen(app.rows[index].text[0])==n && !memcmp(app.rows[index].text[0],name,n));
-    assert(!strcmp(app.texts[index].type,type));
+    assert(!strcmp(files_row_type(&app,index),type));
     files_destroy(&app);
     fake_create("/mnt",FM_DIR); fake_create("/mnt/d",FM_DIR); start(FM_COMPUTER); third_ui_thread=pthread_self(); app.media_space=third_space; activate(REFRESH);
     fm_sort(&app.model,1,0); files_update(&app); assert(find("D:")<find("C:"));
@@ -136,7 +136,7 @@ static void third_text_sort_find(void)
     fm_sort(&app.model,3,0); files_update(&app); assert(find("C:")<find("D:"));
     fm_sort(&app.model,3,1); files_update(&app); assert(find("D:")<find("C:"));
     strcpy(app.remote_drives[3],"\\\\SERVER\\GAMES"); files_update(&app);
-    index=find("D:"); assert(index>=0 && strstr(app.rows[index].text[0],"SERVER") && !strcmp(app.texts[index].type,_("Network Drive")));
+    index=find("D:"); assert(index>=0 && strstr(app.rows[index].text[0],"SERVER") && !strcmp(files_row_type(&app,index),_("Network Drive")));
     files_destroy(&app);
     fake_reset(); fake_create("/",FM_DIR); fake_file("/aa.txt",1,1); fake_file("/ab.txt",1,1); fake_file("/ac.txt",1,1);
     struct fm_model *m=calloc(1,sizeof(*m)); assert(m); fm_init(m,&fake_vfs); assert(!fm_navigate(m,"/")); m->active=1;

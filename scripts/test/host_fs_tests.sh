@@ -785,6 +785,13 @@ group_w32write() {
 python3 -B tests/host/fs/w32write.py
 }
 host_run_group w32write group_w32write
+group_w32bigfind() {
+# fx-bigfolders: FindFirstFile/FindNextFile/FindClose list a 50,000-entry
+# FAT32 folder completely (long and 8.3-only names, 4 KiB and 512-byte
+# clusters), each FindNextFile bounded in FAT link decodes.
+python3 -B tests/host/fs/w32bigfind.py
+}
+host_run_group w32bigfind group_w32bigfind
 group_q3io() {
 # fx-q3io: random 512-byte reads across a 46 MB file (contiguous, four
 # extents, scattered) bounded per read; appends keep the shared runs; the

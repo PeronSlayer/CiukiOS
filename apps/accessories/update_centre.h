@@ -66,6 +66,9 @@ struct upd_host {
     int (*restart)(void *);                                  /* ask the desktop for an orderly restart */
     du_lister lister;                                        /* the Browse dialog's folder lister */
     unsigned (*removable)(void *, char folders[][32], unsigned cap);   /* removable-disk roots to scan */
+    /* fx-bigfolders round 2: the Browse dialog's folder as a stream (deskui.h du_lister_each), preferred to lister
+     * when set: a folder of any size, filled progressively when it is du_posix_list_each. */
+    du_lister_each list_each;
 };
 enum { UPD_HEADING = 600, UPD_STATUS, UPD_LIST, UPD_DETAILS, UPD_INSTALL, UPD_BROWSE, UPD_SCAN, UPD_RESTART,
        UPD_CONFIRM, UPD_CANCEL_STAGED, UPD_RESTORE, UPD_CLOSE, UPD_LIST_LABEL,

@@ -334,6 +334,10 @@ static void file_info(struct ciuki_w32_file_info *f, const struct fat_entry *e,
 }
 struct find_state {
   struct vfs_find search;
+  /* fx-bigfolders: the directory walk position of the search's cursor, so a
+   * FindNextFile does not walk the cluster chain from the directory's start
+   * (vfs_find_next_at). */
+  struct fat_dir_hint hint;
 };
 void w32_find_destroy(struct w32_object *o) {
   w32_free(o->u.section, sizeof(struct find_state));
@@ -601,8 +605,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       error = 5;
     else {
       int e = a->action == W32_F_FIRST
-                  ? vfs_find_first(table, full, 0x37, &state->search, entry)
-                  : vfs_find_next(table, &state->search, entry);
+                  ? vfs_find_first_at(table, full, 0x37, &state->search, entry, &state->hint)
+                  : vfs_find_next_at(table, &state->search, entry, &state->hint);
       if (e)
         error = e == -FS_ENOENT ? (a->action == W32_F_FIRST ? 2 : 18)
                                 : dos_error(px_error(e));

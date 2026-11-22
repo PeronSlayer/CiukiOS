@@ -786,7 +786,7 @@ static void test_icon_full_label(void)
     uint32_t *out=calloc(1024*768,4); assert(out); d.pixels=out;
     assert(d.sh.icon_count>1 && d.sh.cfg.desktop_icons);
     struct sh_icon *ic=&d.sh.icons[0];
-    snprintf(ic->label,sizeof(ic->label),"Quarterly Financial Statements Of The Whole Company Archive");
+    sh_icon_text(&ic->label,"Quarterly Financial Statements Of The Whole Company Archive");   /* fx-bigfolders: heap label */
     assert(!desk_shell_icon_marked(&d,0));
     struct desk_box cell=ic->box, ext=desk_shell_icon_extent(&d,0);
     assert(ext.x==cell.x && ext.y==cell.y && ext.w==cell.w && ext.h>cell.h);
@@ -812,7 +812,7 @@ static void test_icon_full_label(void)
     assert(!desk_redraw(&d));
     assert(strip_hash(tail)==plain && full!=plain);
     /* A short name never grows. */
-    snprintf(ic->label,sizeof(ic->label),"Short");
+    sh_icon_text(&ic->label,"Short");
     ext=desk_shell_icon_extent(&d,0); assert(ext.h==cell.h);
     free(out); d.pixels=NULL; cleanup();
     puts("PASS desktop icon labels: unselected two lines, selected full label, hit and repaint of the tail");

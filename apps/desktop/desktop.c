@@ -43,6 +43,7 @@ int ciuki_devices(struct ciuki_devices_info *info);
 #include "gate.h"
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/completion.h"
+#include "../libdeskui/internal.h"   /* fx-bigfolders: du_file_list (the Run dialog's Browse) */
 #include <poll.h>
 #include <ciuki/raw.h>
 #ifdef __i386__
@@ -4011,8 +4012,7 @@ struct links_worker {
     struct desk_run_history history, history_work;
     int browse_requested, browse_busy, browse_done, browse_error;
     char browse_path[260];
-    struct du_file_entry browse_entries[DU_FILE_ENTRIES];
-    unsigned browse_count;
+    struct du_file_list browse_list;   /* fx-bigfolders: the Run dialog's Browse folder, any number of entries */
     struct desk_launch_record requested_record; /* G19: explicit target/argument launch */
     /* filesperf3: a program's shell-open (Files, Printers, the self-test) owes its requester the DESK_TASK_RESULT
      * of the open itself: -ENOENT when the item to open is gone (the requester then says Windows 98's "Cannot
@@ -4315,10 +4315,10 @@ static void *links_thread(void *arg)
         } else if (history) {
             links_history_once(w);
         } else if (browse) {
-            unsigned count=0; int error=du_posix_lister(NULL,w->browse_path,w->browse_entries,DU_FILE_ENTRIES,&count);
+            struct du_file_list list; int error=du_file_list_read(NULL,du_posix_list_each,NULL,w->browse_path,&list);
             if (error==-ENOTDIR) { struct stat st; if (!stat(w->browse_path,&st) && S_ISREG(st.st_mode)) error=1; }
             pthread_mutex_lock(&w->mutex);
-            w->browse_count=count; w->browse_error=error; w->browse_busy=0; w->browse_done=1;
+            du_file_list_free(&w->browse_list); w->browse_list=list; w->browse_error=error; w->browse_busy=0; w->browse_done=1;
             pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else if (launch==5) {
             /* fx-gap61 axr3: File > Send. The registered mail client gets the draft off the event loop; no client: CiukiOS Mail. */
@@ -4779,7 +4779,8 @@ static void links_service(struct desktop *d)
         pthread_cond_signal(&w->changed);
     }
     if (w->browse_done) {
-        desk_run_browse_ready(d,w->browse_path,w->browse_entries,w->browse_count,w->browse_error); w->browse_done=0;
+        desk_run_browse_ready_items(d,w->browse_path,&w->browse_list.v,w->browse_list.count,&w->browse_list.names,w->browse_error); w->browse_done=0;
+        du_file_list_free(&w->browse_list);   /* what the Run dialog did not take */
     }
     if (d->sh.run && d->sh.run->browse_pending && !w->browse_requested && !w->browse_busy) {
         strcpy(w->browse_path,d->sh.run->browse_path); w->browse_requested=1; d->sh.run->browse_pending=0; pthread_cond_signal(&w->changed);

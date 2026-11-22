@@ -467,15 +467,20 @@ int main(int argc, char **argv)
         unsigned pending = 0; for (unsigned i = 0; i < app.model.count; i++) pending += app.texts[i].pending != 0;
         assert(app.model.count > 2 * FILES_EAGER_ROWS && pending == app.model.count - FILES_EAGER_ROWS);
         unsigned last = app.model.count - 1;
-        assert(app.texts[last].pending && !app.texts[last].type[0] && app.rows[last].icon16);
+        assert(app.texts[last].pending && !files_row_type(&app,last)[0] && app.rows[last].icon16);
         list->scroll = (int)last; ui.dirty = 1; du_render(&ui);
-        assert(!app.texts[last].pending && app.texts[last].type[0] && app.texts[last].key);
-        char drawn[sizeof(app.texts[last].type)]; snprintf(drawn, sizeof(drawn), "%s", app.texts[last].type);
+        assert(!app.texts[last].pending && files_row_type(&app,last)[0] && app.texts[last].key);
+        char drawn[260]; snprintf(drawn, sizeof(drawn), "%s", files_row_type(&app,last));   /* fx-bigfolders: type is an interned pointer */
         (void)du_list_text_width(list, 2);
-        pending = 0; for (unsigned i = 0; i < app.model.count; i++) pending += app.texts[i].pending != 0;
-        assert(!pending);
-        list->scroll = 0; files_update(&app); assert(!strcmp(drawn, app.texts[last].type));
-        printf("PASS filesperf3 virtual list: %u rows, %u formatted at once, a drawn row and the auto-fit format the rest\n", app.model.count, FILES_EAGER_ROWS);
+        /* fx-bigfolders round 2 decision 5: the auto-fit formats every row to measure it, but texts are kept only for
+         * the rows of a bounded ring (1,024 slots, more than any page shows): the others wait again, with their key */
+        unsigned held = 0; pending = 0;
+        for (unsigned i = 0; i < app.model.count; i++) { pending += app.texts[i].pending != 0; held += app.texts[i].slot != 0; }
+        assert(held && held <= 1024u && held + pending == app.model.count);
+        list->scroll = 0; files_update(&app);
+        list->item_shown(list, last, list->item_ctx);   /* shown again: formatted again, the same texts */
+        assert(!strcmp(drawn, files_row_type(&app,last)));
+        printf("PASS filesperf3 virtual list: %u rows, %u formatted at once, a drawn row and the auto-fit format the rest (texts kept for %u shown rows)\n", app.model.count, FILES_EAGER_ROWS, held);
     }
     /* filesperf4: the List view keeps each label's width (DU_LIST_LABEL_CACHE) and files_update drops them whenever a row
      * is formatted again. The layout of the cached list always equals an uncached twin of the same widget: after a
