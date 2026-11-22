@@ -5,6 +5,11 @@ import time
 from resources import LOG_CAP
 
 
+class ScreendumpWithheld(OSError):
+    """fx-hlacc3: no screendump while private input may be on screen (an
+    OSError, so pacing and failure captures treat it as an unreadable screen)."""
+
+
 class QMP:
     def __init__(self,path,log,transport=None):
         self.socket=transport or socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
@@ -15,6 +20,10 @@ class QMP:
         # polls every 25 ms and 40k polls filled the 4 MiB log in a 17-minute
         # DOOM case (lead, 2026-10-12). The first reply and every change stay.
         self.deferred=None;self.deferred_id=None;self.last_status=None
+        # fx-hlacc3: while a private input (a CD key typed by the acceptance
+        # runner) may be on screen, no screendump is taken: the reason is set
+        # by the runner and cleared once the field is gone.
+        self.withhold_screendump=None;self.private_id=None
         self.greeting=self.read()
         if 'QMP' not in self.greeting: raise RuntimeError('missing QMP greeting')
         self.command('qmp_capabilities')
@@ -34,6 +43,9 @@ class QMP:
             if same: return result
             if self.log.tell()+len(payload)>LOG_CAP:raise RuntimeError('QMP log exceeds cap')
             self.log.write(payload)
+        if self.private_id is not None and result.get('id')==self.private_id and 'error' in result:
+            # QEMU's error text may quote the refused argument (a private key).
+            line=json.dumps({'error':{'class':result['error'].get('class','GenericError'),'desc':'<private>'},'id':self.private_id}).encode()
         if self.log.tell()+len(line)+1>LOG_CAP: raise RuntimeError('QMP log exceeds cap')
         self.log.write(line+b'\n');self.log.flush()
         if 'event' in result: self.events.append(result)
@@ -53,17 +65,24 @@ class QMP:
                 time.sleep(.01);continue
             view=view[sent:]
 
-    def command(self,name,arguments=None):
+    def command(self,name,arguments=None,private=False):
+        """private (fx-hlacc3): the arguments carry private input (keys of a
+        secret); qmp.log records the command with its arguments replaced by
+        "<private>" and an error is reported without QEMU's description."""
+        if name=='screendump' and self.withhold_screendump:
+            raise ScreendumpWithheld('screendump withheld: '+self.withhold_screendump)
         self.counter+=1;identifier=self.counter
         data={'execute':name,'id':identifier}
         if arguments is not None:data['arguments']=arguments
         payload=json.dumps(data).encode()+b'\n'
+        logged=json.dumps({'execute':name,'id':identifier,'arguments':'<private>'}).encode()+b'\n' if private else payload
+        self.private_id=identifier if private else None
         if name=='query-status' and arguments is None:
             self.deferred=payload;self.deferred_id=identifier
         else:
-            if self.log.tell()+len(payload)>LOG_CAP:raise RuntimeError('QMP log exceeds cap')
-            self.log.write(payload);self.log.flush()
-        self.send(payload)
+            if self.log.tell()+len(logged)>LOG_CAP:raise RuntimeError('QMP log exceeds cap')
+            self.log.write(logged);self.log.flush()
+        self.send(payload);del payload,data
         # A busy TCG guest (DOOM at full CPU under a loaded host) answers QMP
         # slower than the 0.3 s socket timeout: wait for the reply up to 10 s
         # (lead fix 2026-10-12: doom-qemu-t23 ended 'timed out' in loop 2).
@@ -72,15 +91,17 @@ class QMP:
             try:result=self.read()
             except (socket.timeout,BlockingIOError,InterruptedError):continue
             if result.get('id')==identifier:
-                if 'error' in result: raise RuntimeError('QMP command failed: '+str(result['error']))
+                if 'error' in result:
+                    raise RuntimeError('QMP command failed: '+('private input refused' if private else str(result['error'])))
                 return result.get('return')
         # TimeoutError: run.py classifies it as a case timeout (timeout.occurred),
         # like a socket timeout; a RuntimeError here bypassed that classification
         # (runner test test_timeout_identifies_pending_cut_and_arm, qmp phase).
         raise TimeoutError('QMP response deadline')
 
-    def input_events(self,events):
-        """QAPI InputEvent: qcode keys, relative motion and buttons (PS/2 or USB)."""
+    def input_events(self,events,private=False):
+        """QAPI InputEvent: qcode keys, relative motion and buttons (PS/2 or USB).
+        private (fx-hlacc3): keys of a secret, never written to qmp.log."""
         if not isinstance(events,list) or not 1<=len(events)<=64:
             raise ValueError('input batch must contain 1..64 events')
         for event in events:
@@ -95,7 +116,7 @@ class QMP:
                 valid=data.get('button') in ('left','middle','right','wheel-up','wheel-down') and type(data.get('down')) is bool
             else:valid=False
             if not valid:raise ValueError('invalid input-send-event batch')
-        return self.command('input-send-event',{'events':events})
+        return self.command('input-send-event',{'events':events},private=private)
 
     def close(self): self.socket.close()
 

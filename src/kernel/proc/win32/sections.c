@@ -333,6 +333,8 @@ static void view_free(struct w32_view *v)
         s->writer = 0;
     if (v->counted && s->views)
         s->views--;
+    if (v->file.volume && w32_image_file_views)
+        w32_image_file_views--; /* fx-hlacc3: the file is no longer mapped by this view */
     w32_release(v->section);
     w32_release(v->object);
     w32_accounts.views--;
@@ -1172,6 +1174,19 @@ int w32_image_view_finish(struct process *p, const struct w32_image *im, uint32_
     return 0;
 }
 int w32_image_view_unmap(struct process *p, uint32_t base) { return unmap_view(p, base, true); }
+uint32_t w32_image_file_views;
+void w32_image_view_file(struct process *p, uint32_t base, const struct file_image_key *file)
+{
+    if (!p->w32 || !file || file->kind != FILE_IMAGE_KEY_FAT || !file->volume)
+        return;
+    for (struct w32_view *v = p->w32->views; v; v = v->next)
+        if (v->image && v->base == base) {
+            if (!v->file.volume)
+                w32_image_file_views++;
+            v->file = (struct w32_view_file){ file->vfs, file->volume, file->parent, file->index, file->first };
+            return;
+        }
+}
 bool w32_image_section_idle(const struct w32_object *o)
 {
     const struct section_data *s = o ? o->u.section : 0;

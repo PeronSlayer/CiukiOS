@@ -29,6 +29,7 @@ import loader_model  # noqa: E402
 import resources as res  # noqa: E402
 import run as runner  # noqa: E402
 import win32_inventory  # noqa: E402
+import qmp as qmp_client  # noqa: E402
 from evidence import EvidenceNotRun  # noqa: E402
 from test_normal_boot import frame as desktop_frame  # noqa: E402
 from test_runner import FakeHost  # noqa: E402
@@ -186,18 +187,25 @@ def boot_lines(display='mode=280 1024x768x32 saved=0 safe=0', build='f5242070d0b
 class FakeQMP:
     """The QMP surface Session uses: commands, input batches, events, screendumps."""
     def __init__(self, frames=None, on_key=None, parser=None):
-        self.events = []; self.commands = []; self.inputs = []
+        self.events = []; self.commands = []; self.inputs = []; self.private_inputs = 0
         self.frames = list(frames or [ppm((0, 0, 0))]); self.shots = 0
         self.on_key = dict(on_key or {}); self.counts = {}; self.parser = parser
+        self.withhold_screendump = None   # fx-hlacc3: as qmp.QMP
 
-    def command(self, name, arguments=None):
-        self.commands.append((name, arguments))
+    def command(self, name, arguments=None, private=False):
+        if name == 'screendump' and self.withhold_screendump:
+            raise qmp_client.ScreendumpWithheld('screendump withheld: ' + self.withhold_screendump)
+        self.commands.append((name, '<private>' if private else arguments))
         if name == 'screendump':
             Path(arguments['filename']).write_bytes(self.frames[min(self.shots, len(self.frames) - 1)])
             self.shots += 1
         return {}
 
-    def input_events(self, events):
+    def input_events(self, events, private=False):
+        if private:
+            # fx-hlacc3: the keys of a private input are not kept by this fake either.
+            self.private_inputs += 1
+            return self.command('input-send-event', None, private=True)
         self.inputs.append(events)
         for event in events:
             if event['data']['down']:
@@ -1447,6 +1455,209 @@ class SessionTests(Base):
         self.assertEqual(s.media_unchanged(), ['std'])
 
 
+FAKE_KEY = 'K7Q2-81WX-5PZ3-09MN'   # fx-hlacc3: a made-up value, never a real key
+
+
+class PrivateInputTests(Base):
+    """fx-hlacc3: the private_text action (the Half-Life CD key of acc-hl):
+    typed from legacy/local at run time, never written to qmp.log, the
+    timeline/serial capture, result.json or an exception, and no screendump
+    while the field may show it."""
+    def tree(self, value=FAKE_KEY):
+        root = self.dir / 'tree'
+        if value is not None:
+            (root / 'legacy/local/halflife').mkdir(parents=True, exist_ok=True)
+            (root / 'legacy/local/halflife/cdkey').write_text(value + '\n', encoding='latin-1')
+        else:
+            root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def key_case(self):
+        return case(steps=[{'name': 'start', 'wait': r'^START pid=(?P<p>\d+)$'},
+                           {'name': 'key', 'wait': r'^PROMPT <<p>> hwnd=(?P<h>[0-9a-f]+)$',
+                            'actions': [{'private_text': 'halflife/cdkey'}, {'keys': 'ret'}]},
+                           {'name': 'key-done', 'requires': ['key'], 'wait': r'^RESULT <<h>> 1$', 'fail': [r'^RESULT <<h>> 2$']},
+                           {'name': 'after', 'requires': ['key-done'], 'wait': r'^AFTER$', 'actions': [{'screendump': 'after'}]},
+                           {'name': 'end', 'wait': r'^END$'}])
+
+    def private_session(self, root):
+        c = self.key_case(); acceptance.validate_case(c)
+        s = acceptance.Session(c, '00000000', self.dir, root, read_ppm=runner.read_ppm)
+        return s, FakeQMP(parser=s.parser)
+
+    def run_lines(self, s, qmp, lines, until=20.0):
+        """run.py's loop: every serial line passes Session.redact before the timeline."""
+        pending = sorted(lines); now = 0.0; seen = []
+        while now < until and not s.done and not s.failed:
+            while pending and pending[0][0] <= now:
+                line = s.redact(pending.pop(0)[1].encode() + b'\n'); seen.append(line); s.parser.feed(line)
+            s.tick(now, qmp)
+            seen.append(qmp.withhold_screendump)
+            now += 0.05
+        return seen
+
+    def test_key_typed_redacted_and_screens_withheld(self):
+        s, qmp = self.private_session(self.tree())
+        held = []
+        original = s._private_clear
+        def clear():
+            held.append(qmp.withhold_screendump); original()
+        s._private_clear = clear
+        lines = [(0.0, 'START pid=16'), (0.5, 'PROMPT 16 hwnd=7e'),
+                 # A guest that echoed the field (CiukiOS never logs edit text): redacted.
+                 (4.0, 'echo %s and %s' % (FAKE_KEY, FAKE_KEY.replace('-', '').lower())),
+                 (5.0, 'RESULT 7e 1'), (6.0, 'AFTER'), (7.0, 'END')]
+        self.run_lines(s, qmp, lines)
+        self.assertTrue(s.done, s.state)
+        self.assertEqual([r['status'] for r in s.state], ['pass'] * 5)
+        # The key's characters went out as private input batches (down and up per character), then Enter.
+        self.assertEqual(qmp.private_inputs, 2 * len(FAKE_KEY))
+        self.assertEqual(qmp.pressed(), ['ret'])
+        # Screens were held from the typing until key-done passed, then taken again.
+        self.assertEqual(held, [acceptance.PRIVATE_SCREEN])
+        self.assertIsNone(qmp.withhold_screendump)
+        self.assertIn('screen-03-after.ppm', s.screens)
+        result = {'outcome': 'pass'}
+        summary = s.finish(result)
+        blob = json.dumps([summary, result, s.state, [r['text'] for r in s.parser.lines], qmp.commands])
+        for form in (FAKE_KEY, FAKE_KEY.replace('-', ''), FAKE_KEY.lower(), FAKE_KEY.replace('-', '').lower(), FAKE_KEY[:9]):
+            self.assertNotIn(form, blob)
+        self.assertIn('echo <private> and <private>', blob)
+        self.assertIn({'t': s.state[1]['stimuli'][0]['t'], 'private_text': 'halflife/cdkey'}, s.state[1]['stimuli'])
+
+    def test_failed_confirmation_takes_no_screen(self):
+        s, qmp = self.private_session(self.tree())
+        lines = [(0.0, 'START pid=16'), (0.5, 'PROMPT 16 hwnd=7e'), (4.0, 'RESULT 7e 2')]
+        self.run_lines(s, qmp, lines)
+        self.assertEqual(s.failed, 'step key-done: failure line 3: RESULT 7e 2')
+        self.assertEqual(qmp.withhold_screendump, acceptance.PRIVATE_SCREEN)
+        self.assertFalse([c for c in qmp.commands if c[0] == 'screendump'])
+        self.assertFalse(list(self.dir.glob('*.ppm')))
+        # run.py's final capture is refused the same way (an OSError it ignores).
+        with self.assertRaises(OSError):
+            qmp.command('screendump', {'filename': str(self.dir / 'screen-fail.ppm')})
+
+    def test_missing_file_is_not_run_with_its_reason(self):
+        s, qmp = self.private_session(self.tree(None))
+        self.run_lines(s, qmp, [(0.0, 'START pid=16'), (0.5, 'PROMPT 16 hwnd=7e'), (1.0, 'END')])
+        self.assertTrue(s.done, s.state)
+        self.assertEqual([r['status'] for r in s.state], ['pass', 'not_run', 'not_run', 'not_run', 'pass'])
+        self.assertEqual(s.state[1]['reason'], 'private input legacy/local/halflife/cdkey is not on this workstation')
+        self.assertFalse(qmp.private_inputs)
+
+    def test_untypeable_or_empty_value_fails_without_the_value(self):
+        for value in ('k\u00e9y-' + FAKE_KEY, '   '):
+            with self.subTest(value=len(value)):
+                s, qmp = self.private_session(self.tree(value))
+                self.run_lines(s, qmp, [(0.0, 'START pid=16'), (0.5, 'PROMPT 16 hwnd=7e')])
+                self.assertRegex(s.failed, r'^step key: private input legacy/local/halflife/cdkey is empty, unreadable or holds')
+                self.assertNotIn(FAKE_KEY, json.dumps(s.state) + s.failed)
+                self.assertFalse(qmp.private_inputs)
+                self.assertIsNone(qmp.withhold_screendump)
+
+    def test_qmp_log_keeps_no_private_argument(self):
+        class Transport:
+            def __init__(self):
+                self.out = [b'{"QMP": {"version": {}, "capabilities": []}}\n']
+            def sendall(self, payload):
+                request = json.loads(payload)
+                if request.get('arguments') == {'events': [acceptance.key_event('z', True)]}:
+                    self.out.append(json.dumps({'error': {'class': 'GenericError', 'desc': "refused 'z'"},
+                                                'id': request['id']}).encode() + b'\n')
+                else:
+                    self.out.append(json.dumps({'return': {}, 'id': request['id']}).encode() + b'\n')
+            def recv(self, n):
+                return self.out.pop(0)
+        log_path = self.dir / 'qmp.log'
+        with log_path.open('w+b') as log:
+            client = qmp_client.QMP(None, log, transport=Transport())
+            for char in FAKE_KEY:
+                for chord in acceptance.text_chords(char):
+                    client.input_events([acceptance.key_event(k, True) for k in chord], private=True)
+            with self.assertRaises(RuntimeError) as refused:
+                client.input_events([acceptance.key_event('z', True)], private=True)
+            self.assertNotIn("'z'", str(refused.exception))
+            client.input_events([acceptance.key_event('ret', True)])
+            client.withhold_screendump = acceptance.PRIVATE_SCREEN
+            with self.assertRaises(qmp_client.ScreendumpWithheld):
+                client.command('screendump', {'filename': str(self.dir / 'x.ppm')})
+        text = log_path.read_text()
+        self.assertEqual(text.count('"arguments": "<private>"'), len(FAKE_KEY) + 1)
+        self.assertNotIn("refused 'z'", text)
+        self.assertNotIn('"k7q2', text.lower())
+        for char in set(FAKE_KEY.lower()) - {'-'}:
+            self.assertNotIn('"data": "%s"' % char, text)
+        self.assertIn('"data": "ret"', text)
+        self.assertNotIn('screendump', text)
+
+    def test_validation_keeps_screens_away_from_the_field(self):
+        good = self.key_case()
+        acceptance.validate_case(good)
+        def variant(edit):
+            c = copy.deepcopy(good); edit(c['steps']); return c
+        bad = [
+            variant(lambda st: st[1]['actions'].append({'screendump': 'key'})),
+            variant(lambda st: st[1].update(screen_settle={'stable': 1})),
+            variant(lambda st: st[2].update(actions=[{'screendump': 'done'}])),
+            variant(lambda st: st[2].pop('wait')),
+            variant(lambda st: st[1]['actions'].append({'private_text': 'halflife/cdkey'})),
+            variant(lambda st: st[1]['actions'].__setitem__(0, {'private_text': '../secret'})),
+            variant(lambda st: st[1]['actions'].__setitem__(0, {'private_text': '/abs/key'})),
+            variant(lambda st: st[0].update(fallback={'actions': [{'private_text': 'halflife/cdkey'}]})),
+            variant(lambda st: st.__delitem__(slice(2, None))),
+        ]
+        for index, c in enumerate(bad):
+            with self.subTest(index=index), self.assertRaises(res.Refusal):
+                acceptance.validate_case(c)
+
+    def test_base_image_is_a_case_parameter(self):
+        tree = self.dir / 'tree'; (tree / 'build/hw').mkdir(parents=True)
+        spec = {'path': 'build/hw/hl.img', 'env': 'CIUKI_ACC_TEST_IMAGE', 'reason': 'installed title'}
+        c = case(base_image=spec, steps=[{'name': 'a'}])
+        acceptance.validate_case(c)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('CIUKI_ACC_TEST_IMAGE', None)
+            self.assertEqual(acceptance.base_image(c, tree), (None, 'base image absent (build/hw/hl.img, $CIUKI_ACC_TEST_IMAGE): installed title'))
+            (tree / 'build/hw/hl.img').write_bytes(b'x')
+            self.assertEqual(acceptance.base_image(c, tree), ((tree / 'build/hw/hl.img').resolve(), None))
+            other = self.dir / 'other.img'; other.write_bytes(b'y')
+            os.environ['CIUKI_ACC_TEST_IMAGE'] = str(other)
+            self.assertEqual(acceptance.base_image(c, tree), (other.resolve(), None))
+            os.environ.pop('CIUKI_ACC_TEST_IMAGE')
+        self.assertEqual(acceptance.base_image(case(steps=[{'name': 'a'}]), tree), (None, None))
+        for bad in ({'path': '/home/x.img', 'reason': 'r'}, {'path': 'build/../x.img', 'reason': 'r'},
+                    {'path': 'build/x.img'}, {'path': 'build/x.img', 'reason': 'r', 'env': 'HOME'}):
+            with self.subTest(bad=bad), self.assertRaises(res.Refusal):
+                acceptance.validate_case(case(base_image=bad, steps=[{'name': 'a'}]))
+
+    def test_acc_hl_cases_type_the_key_after_the_prompt(self):
+        suite = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        for c in suite['cases']:
+            acceptance.validate_case(c)
+            names = [s.get('name') for s in c['steps']]
+            if c['id'] == 'acc-hl-install':
+                self.assertNotIn('hl-key', names); continue
+            key = c['steps'][names.index('hl-key')]
+            self.assertEqual(key['actions'][0], {'private_text': 'halflife/cdkey'})
+            self.assertEqual(names[names.index('hl-key') + 1], 'hl-key-done')
+            self.assertLess(names.index('hl-run-start'), names.index('hl-key'))
+            self.assertLess(names.index('hl-key-done'), names.index('hl-intro'))
+            for later in names[names.index('hl-intro'):names.index('hl-exit') + 1]:
+                self.assertIn('hl-key-done', c['steps'][names.index(later)].get('requires', []), later)
+        play = next(c for c in suite['cases'] if c['id'] == 'acc-hl-play')
+        self.assertEqual(play['base_image']['path'], 'build/hw/ciukios-test1024-hl.img')
+        gl = next(c for c in suite['cases'] if c['id'] == 'acc-hl-gl')
+        names = [s.get('name') for s in gl['steps']]
+        self.assertEqual(names[names.index('engine-exit') + 1:names.index('engine-exit') + 4],
+                         ['hl-setup-launch', 'hl-setup-key', 'hl-setup-exit'])
+        # c68b3d46 serial records the patterns are written for.
+        prompt = '[win32] ui pid=16 hwnd=00000085 api=CreateDialog title="" text="Static" buttons=00000006 result=pending'
+        self.assertRegex(prompt, gl['steps'][names.index('hl-key')]['wait'].replace('<<hl>>', '16'))
+        closed = '[win32] ui pid=14 hwnd=0000007e api=CreateDialog title="" text="" buttons=00000006 result=2'
+        fails = gl['steps'][names.index('hl-key-done')]['fail']
+        self.assertRegex(closed, fails[0].replace('<<hl>>', '14').replace('<<key_hwnd>>', '0000007e'))
+
+
 class DiskAndSummaryTests(unittest.TestCase):
     SPEC = {'check': 'disk', 'menu_link_target': 'quake3.exe',
             'files': [{'path': r'C:\Q3Ademo\quake3.exe', 'size': 3, 'sha256': 'ab'}, {'path': r'C:\Q3Ademo\demoq3\pak0.pk3', 'size': 9}]}
@@ -1462,6 +1673,21 @@ class DiskAndSummaryTests(unittest.TestCase):
             with self.subTest(change=list(change)):
                 self.assertEqual(acceptance.disk_check(self.SPEC, {**delta, **change})['status'], 'fail')
         self.assertEqual(acceptance.disk_check(self.SPEC, {'error': 'no overlay'})['status'], 'fail')
+
+    def test_every_menu_link_listed_and_the_found_one_named(self):
+        """fx-hlacc3: acc-hl c68b3d46 listed the first 20 of 20+ rewritten
+        system links and could not say whether a Half-Life link existed."""
+        system = [r'C:\WINDOWS\Start Menu\Programs\Accessories\Tool %02d.lnk' % i for i in range(30)]
+        game = r'C:\CiukiOS\Users\CiukiUser\Start Menu\Programs\Sierra\Half-Life\Half-Life.lnk'
+        delta = {'added': [{'path': r'C:\SIERRA\Half-Life\hl.exe', 'kind': 'file', 'size': 3, 'sha256': 'ab'}],
+                 'links': [*({'path': p, 'target': '/Programs/files'} for p in system), {'path': game, 'target': r'C:\SIERRA\Half-Life\hl.exe'}],
+                 'menu_links': sorted([*system, game])}
+        spec = {'check': 'disk', 'menu_link_target': 'hl.exe', 'files': [{'path': r'C:\SIERRA\Half-Life\hl.exe'}]}
+        out = acceptance.disk_check(spec, delta)
+        self.assertEqual((out['status'], out['menu_link_count'], len(out['menu_links']), len(out['link_targets'])), ('pass', 31, 31, 31))
+        self.assertEqual(out['menu_link_found'], [{'path': game, 'target': r'C:\SIERRA\Half-Life\hl.exe'}])
+        missing = acceptance.disk_check(spec, {**delta, 'links': delta['links'][:-1], 'menu_links': sorted(system)})
+        self.assertEqual((missing['status'], missing['menu_link_found'], missing['menu_link_count']), ('fail', [], 30))
 
     def test_native_shell_roots_and_layout_aware_disk_comparisons(self):
         import native_paths
