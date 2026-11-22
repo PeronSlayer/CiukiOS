@@ -156,8 +156,10 @@ static int present(void *ctx,const struct mach64_mesa_config *c,const struct fb_
  * stream, its idle proofs, the CPU heap copies and m64_dri_restore use the
  * GUI engine and the 2D context that the desktop's 2D requests and cursor,
  * stop/LeaveVT and the DOS mode provider also use under the fbdev presenter.
- * A Mesa DRM operation runs on the display worker without it
- * (display_present_drm_control releases lease_lock before dispatching), so
+ * A Mesa DRM operation runs under the render3d service reservation (the
+ * display worker's poll, or since fx-q3cpu round 4 a CONTROL in the calling
+ * thread) without it (display_present_drm_control releases lease_lock
+ * before dispatching), so
  * the dispatcher client (mesa_owner.c) runs each operation that reaches the
  * engine inside one presenter 3D section (fbdev_render3d_enter: presenter
  * mutex, drawing claim, 2D engine synchronised), as the Savage owner

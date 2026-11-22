@@ -19,7 +19,7 @@ int main(void)
     struct mesa_drm_config c={.chipset=7,.width=640,.height=480,.color_bits=32,.depth_bits=24,
         .heap_first=0x100000,.heap_bytes=0xf00000,.front=0x100000,.back=0x230000,.depth=0x360000,
         .color_pitch=2560,.depth_pitch=2560,.texture=0x490000,.texture_bytes=0xb00000};
-    struct mesa_drm_host h={&model,allocate,deallocate,submit,tail,wait_ticket};
+    struct mesa_drm_host h={&model,allocate,deallocate,submit,tail,wait_ticket,NULL};
     struct mesa_drm *m=mesa_drm_create(&h,&c);assert(m && !mesa_drm_start(m));
     drm_savage_cmd_header_t cmd[2]={0};cmd[0].clear0.cmd=SAVAGE_CMD_CLEAR;
     cmd[0].clear0.flags=SAVAGE_BACK;cmd[1].clear1.mask=UINT32_MAX;cmd[1].clear1.value=0x12345678;

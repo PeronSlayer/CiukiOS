@@ -107,7 +107,7 @@ static bool lower_hex(const char *p, unsigned n)
     return true;
 }
 /* "driver=<id>\npci=<vvvv>:<dddd>\n": the request attempt.c compares with
- * its own key (display_driver.h DISPLAY_RETRY_PATH). */
+ * its own key (display_driver.h DISPLAY_RETRY_LEAF). */
 static bool retry_request(const char *t, size_t n)
 {
     if (n < 7 || memcmp(t, "driver=", 7)) return false;
@@ -161,6 +161,7 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
     if (!sysvc_admin(s)) return -EPERM;
     if ((length && !text) || length > CIUKI_SYSTEM_SETTING_MAX) return -EINVAL;
     const char *path = 0; size_t keep = 0;
+    char settings[64];   /* fx-q3cpu round 6: <SETTINGS folder>/<leaf> */
     struct system_perf perf;
     unsigned ipx=CIUKI_IPX_FRAME_AUTO;
     switch (setting) {
@@ -201,7 +202,8 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         break;
     case CIUKI_SYSTEM_SETTING_IPX_FRAME:
         if (!ipx_config_parse(text,length,&ipx)) return -EINVAL;
-        path = "/System/Settings/ipx.cfg"; keep = IPX_CONFIG_BYTES;
+        if (!system_settings_path(settings, sizeof(settings), "", "ipx.cfg")) return -ENAMETOOLONG;
+        path = settings; keep = IPX_CONFIG_BYTES;
         break;
     /* fx-ota: the trial configuration read by update_boot.c at every start. */
     case CIUKI_SYSTEM_SETTING_TRIAL: {
@@ -211,11 +213,15 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         break;
     }
     /* fx-agpport: the 3D hardware-path switches read at boot by
-     * system_settings_load (system_settings.h); both off by default. */
+     * system_settings_load (system_settings.h); agp and present_overlap off
+     * by default, shadow auto (fx-q3cpu round 6). The file goes to the
+     * SETTINGS folder by its folder ID (fx-q3cpu round 6 item 3), the
+     * folder system_settings_load reads it from. */
     case CIUKI_SYSTEM_SETTING_DISPLAY3D: {
         struct system_display3d display3d;
         if (length > 127 || !system_display3d_parse(text, length, &display3d)) return -EINVAL;
-        path = "/System/Settings/" SYSTEM_DISPLAY3D_FILE; keep = 127;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSTEM_DISPLAY3D_FILE)) return -ENAMETOOLONG;
+        path = settings; keep = 127;
         break;
     }
     default: return -EINVAL;

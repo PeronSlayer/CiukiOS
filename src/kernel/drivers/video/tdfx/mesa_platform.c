@@ -76,8 +76,10 @@ static void lost(void *ctx)
  * DDX's FIFO, its port state and the 2D registers the transport saves and
  * restores are also used by the desktop's 2D requests and cursor, by
  * stop/LeaveVT and by the DOS mode provider, all of which run under the fbdev
- * presenter. A Mesa DRM control runs on the display worker without it
- * (display_present_drm_control releases lease_lock before dispatching). So
+ * presenter. A Mesa DRM control runs in the calling thread (fx-q3cpu round
+ * 4; the other operations on the display worker's poll), under the render3d
+ * service reservation but without it (display_present_drm_control releases
+ * lease_lock before dispatching). So
  * each submission or copy is one presenter 3D section
  * (fbdev_render3d_enter: presenter mutex, drawing claim, 2D engine
  * synchronised), as the Savage owner brackets its BCI stream

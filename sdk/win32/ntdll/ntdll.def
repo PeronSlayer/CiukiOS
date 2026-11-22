@@ -19,6 +19,13 @@ EXPORTS
     RtlSizeHeap
     RtlValidateHeap
     RtlWalkHeap
+    RtlCompactHeap
+    RtlGetProcessHeaps
+    RtlQueryHeapInformation
+    RtlSetHeapInformation
+    RtlGetUserInfoHeap
+    RtlSetUserValueHeap
+    RtlSetUserFlagsHeap
     RtlLockHeap
     RtlUnlockHeap
     RtlInitAnsiString

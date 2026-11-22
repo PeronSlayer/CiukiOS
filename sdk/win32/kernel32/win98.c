@@ -395,15 +395,13 @@ DWORD W32API GetProcessFlags(DWORD pid) {
   (void)pid;
   return 0;
 }
-/* Windows NT/98: the number of heaps of the process (the default heap first,
- * then those HeapCreate made); at most `count` handles are stored. */
-extern DWORD k32_heap_list(DWORD, HANDLE *) __attribute__((weak));
+/* The number of heaps of the process, the default heap first. fx-q3cpu
+ * round 3: ntdll's RtlGetProcessHeaps, as Windows NT and Wine 10.0
+ * (kernel32.spec 801 and kernelbase.spec 658 import it): every heap
+ * RtlCreateHeap made, none stored when `count` is too small (Microsoft
+ * Learn, GetProcessHeaps). */
 DWORD W32API GetProcessHeaps(DWORD count, HANDLE *heaps) {
-  if (k32_heap_list)
-    return k32_heap_list(count, heaps);
-  if (count && heaps)
-    heaps[0] = GetProcessHeap();
-  return 1;
+  return RtlGetProcessHeaps(count, heaps);
 }
 static DWORD shutdown_level = 0x280, shutdown_flags;
 BOOL W32API GetProcessShutdownParameters(DWORD *level, DWORD *flags) {

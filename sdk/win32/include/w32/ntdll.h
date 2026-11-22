@@ -201,6 +201,19 @@ enum {
     W32_HEAP_ENTRY_COMMITTED = 0x4000
 };
 NTSTATUS W32API RtlWalkHeap(void *, struct w32_heap_entry *);
+/* fx-q3cpu round 3: the other heap functions of Wine 10.0's heap.c, exported
+ * as Windows' ntdll exports them (Wine 10.0 dlls/ntdll/ntdll.spec 543, 765,
+ * 777, 937, 1014, 1040, 1041). SIZE_T is uintptr_t; info_class is
+ * HEAP_INFORMATION_CLASS (HeapCompatibilityInformation 0,
+ * HeapEnableTerminationOnCorruption 1). RtlGetProcessHeaps stores nothing
+ * when `count` is smaller than the number of heaps it returns. */
+ULONG W32API RtlCompactHeap(void *, ULONG);
+ULONG W32API RtlGetProcessHeaps(ULONG, void **);
+NTSTATUS W32API RtlQueryHeapInformation(void *, uint32_t, void *, uintptr_t, uintptr_t *);
+NTSTATUS W32API RtlSetHeapInformation(void *, uint32_t, void *, uintptr_t);
+BOOLEAN W32API RtlGetUserInfoHeap(void *, ULONG, void *, void **, ULONG *);
+BOOLEAN W32API RtlSetUserValueHeap(void *, ULONG, void *, void *);
+BOOLEAN W32API RtlSetUserFlagsHeap(void *, ULONG, void *, ULONG, ULONG);
 /* The loader's thread exit returns the thread's LFH groups (heap.c). */
 void w32_heap_thread_detach(void);
 void W32API RtlInitAnsiString(ANSI_STRING *, const char *);

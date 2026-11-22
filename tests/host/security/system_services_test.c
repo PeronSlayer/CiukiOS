@@ -786,6 +786,15 @@ static void test_settings(void)
     CHECK(!kernel_exists("C:/System/Settings/display3d.cfg"));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
     CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==24 && !memcmp(text,"agp=1\npresent_overlap=1\n",24));
+    /* fx-q3cpu round 6: shadow=auto|0|1 validated as the boot reader parses
+     * it; the file goes to the SETTINGS folder by its folder ID. */
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\nshadow=2\n",15)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"shadow=on\n",10)==-EINVAL);
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==24);
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=0\n",33));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==33 && !memcmp(text+24,"shadow=0\n",9));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=auto\n",36));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
     CHECK(!kernel_exists("C:/System/DOS/CONFIG.SYS") && !kernel_exists("C:/System/DOS/AUTOEXEC.BAT"));
     CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:" UPDATE_TRIAL_CFG));
     CHECK(net_ipx_frame_type()==CIUKI_IPX_FRAME_AUTO);

@@ -90,7 +90,7 @@ static bool attempt_match(const char *pattern, const char *leaf)
 }
 bool display_attempt_file(const char *leaf)
 {
-    static const char prefix[] = "C:/system/settings/";
+    static const char prefix[] = DISPLAY_ATTEMPT_DECLARED;
     for (unsigned d = 0; leaf && d < sizeof(drivers) / sizeof(*drivers); d++)
         for (unsigned i = 0; i < DISPLAY_ATTEMPT_FILES; i++) {
             const char *f = drivers[d]->attempt_files[i];

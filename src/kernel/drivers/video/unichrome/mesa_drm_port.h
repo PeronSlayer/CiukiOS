@@ -28,7 +28,6 @@
 #define GFP_KERNEL 0
 #define mutex_lock(p) ((void)(p))
 #define mutex_unlock(p) ((void)(p))
-#define copy_from_user(d,s,n) (memcpy((d),(s),(n)),0)
 typedef uint32_t __u32;
 struct drm_wait_vblank_reply { unsigned type,sequence; long tval_sec,tval_usec; };
 struct drm_clip_rect { uint16_t x1,y1,x2,y2; };
@@ -48,6 +47,13 @@ struct drm_device { void *dev_private; struct uc_mesa_drm *port; int struct_mute
 struct drm_file { void *driver_priv; };
 void *uc_port_alloc(struct drm_device *,size_t);
 void uc_port_free(struct drm_device *,void *);
+/* fx-q3cpu round 5: copy_from_user. Inside uc_mesa_wire_ref (CONTROL_REF
+ * in the calling thread) the source is the caller's memory and is read
+ * through the transport's copy_from_user, once, into upstream's pci_buf
+ * (via_dispatch_pci_cmdbuffer); otherwise the copied record. Nonzero: the
+ * bytes not copied, as arch/x86 usercopy. */
+unsigned long uc_port_copy_from_user(struct drm_device *,void *,const void *,unsigned long);
+#define copy_from_user(d,s,n) uc_port_copy_from_user(dev,(d),(s),(n))
 #define kzalloc(n,f) uc_port_alloc(dev,n)
 #define kfree(p) uc_port_free(dev,p)
 static inline void drm_mm_init(struct drm_mm *m,unsigned start,unsigned size) { (void)start;m->size=size;m->first=NULL; }

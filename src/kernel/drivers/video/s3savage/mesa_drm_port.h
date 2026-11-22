@@ -28,6 +28,7 @@ struct mesa_drm;
 void mesa_drm_bci_write(struct mesa_drm *,uint32_t);
 void *mesa_drm_tmp_alloc(struct mesa_drm *,size_t,size_t);
 void *mesa_drm_memdup(struct mesa_drm *,const void *,size_t);
+void mesa_drm_copy(struct mesa_drm *,void *,const void *,size_t);
 uint32_t mesa_drm_read(struct mesa_drm *,uint32_t);
 #define readl(p) (0u) /* No direct MMIO is reachable in the port. */
 #define writel(v,p) ((void)0)
@@ -44,7 +45,7 @@ uint32_t mesa_drm_read(struct mesa_drm *,uint32_t);
 #define LOCK_TEST_WITH_RETURN(d,f) ((void)(d),(void)(f))
 #define kmalloc_array(n,s,f) mesa_drm_tmp_alloc(dev_priv->port,(n),(s))
 #define memdup_user(p,n) mesa_drm_memdup(dev_priv->port,(p),(n))
-#define copy_from_user(d,s,n) (memcpy((d),(s),(n)),0)
+#define copy_from_user(d,s,n) (mesa_drm_copy(dev_priv->port,(d),(s),(n)),0)
 #define kfree(p) ((void)(p)) /* All copies belong to the submission arena. */
 #define IS_ERR(p) ((uintptr_t)(p)>=(uintptr_t)-4095)
 #define PTR_ERR(p) ((int)(intptr_t)(p))

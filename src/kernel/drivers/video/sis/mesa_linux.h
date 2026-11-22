@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT
- * Private Linux platform types. The display worker serializes this manager;
+ * Private Linux platform types. The render3d service reservation (the
+ * display worker's poll, or a CONTROL in the calling thread since fx-q3cpu
+ * round 4) serializes this manager;
  * its range allocator covers only the authenticated client's texture pool. */
 #ifndef CIUKI_SIS_LINUX_H
 #define CIUKI_SIS_LINUX_H

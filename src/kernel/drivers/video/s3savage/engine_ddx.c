@@ -103,7 +103,11 @@ int savage_engine_ddx_start(struct savage2d *s)
         .bci_threshold_lo=layout.threshold_lo,.bci_threshold_hi=layout.threshold_hi,
         /* fbdev leases a linear CPU surface. This is the DDX DisableTile
          * option, also the upstream default on SuperSavage. */
-        .disable_tile=true};
+        .disable_tile=true,
+        /* fx-q3cpu round 5: a restart after the DRI screen enabled the
+         * shadow status page programs it again (SavageInitialize2DEngine);
+         * the owner re-qualifies it before the DRM waits read it. */
+        .shadow_status=s->shadow_requested && s->shadow_phys,.shadow_physical=s->shadow_requested ? s->shadow_phys : 0};
     struct savage_ddx_services svc={.ctx=s,.checked_map=map,.checked_unmap=unmap,.read=read,.write=write,
         .checked_delay_us=delay,.vga_init=init,.vga_save=save,.vga_restore=restore,.vga_protect=protect,
         .fb_write=fb_write};

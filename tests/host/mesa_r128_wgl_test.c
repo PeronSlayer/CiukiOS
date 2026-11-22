@@ -13,6 +13,7 @@
 #include "src/kernel/drivers/video/rage128/rage3d.h"
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
+#include "tests/host/drm_transport_model.h"
 #include <ciuki/fbdev.h>
 static struct {
     struct mock gpu;
@@ -57,7 +58,8 @@ static int present(void *ctx,const struct r128_mesa_config *c,const struct fb_de
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=640,.height=480,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
-    int e=drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
+    /* fx-q3cpu round 5: through the production transport's copies. */
+    int e=drm_model_dispatch(model.service,10,a,data,&fb,lease);
     if(e) fprintf(stderr,"DRM kind=%u command=%u bytes=%u error=%d\n",a->kind,a->resource,a->bytes,e);
     return e;
 }
@@ -196,5 +198,10 @@ int main(int argc,char **argv) {
     w32_glDeleteTextures(1,&texture);w32_glDeleteLists(list,1);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
     assert(DeleteDC(model.dc));test_reset();free(model.gpu.depth_pixels);free(model.texture);free(model.service);assert(!model.gpu.allocations);
+    /* fx-q3cpu round 5: a 32-bit build sends every command as CONTROL_REF,
+     * its vertices copied once by the kernel into the DMA buffer. */
+    printf("Rage128 wire: %u CONTROL_REF, %u inline CONTROL, %llu data bytes read (%s build)\n",drm_model.refs,drm_model.controls,
+        (unsigned long long)drm_model.data_read,sizeof(void *)==4 ? "32-bit" : "64-bit");
+    assert(sizeof(void *)==4 ? drm_model.refs && !drm_model.controls && drm_model.data_read : drm_model.controls && !drm_model.refs);
     puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
 }

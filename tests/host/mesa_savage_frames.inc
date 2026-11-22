@@ -46,7 +46,7 @@ static void clear_frames(void)
         if(profile) { c->color_bits=c->depth_bits=16;c->color_pitch=c->depth_pitch=1280; }
         for(unsigned p=0;p<3;p++) { o.plane[p]=malloc(640*480*4);assert(o.plane[p]); }
         struct mock m={.on_clear=frame_clear,.on_swap=frame_swap,.frame_oracle=&o};
-        struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};
+        struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL};
         m.drm=mesa_drm_create(&host,c);assert(m.drm && !mesa_drm_start(m.drm));
         unsigned char *fb=calloc(1,0x1000000),*aperture=calloc(1,0x5000000);assert(fb && aperture);
         struct cm_display d={.driver=1,.chipset=7,.width=640,.height=480,

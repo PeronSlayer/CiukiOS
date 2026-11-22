@@ -319,9 +319,11 @@ scp -O -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.b
 
 #### 3D hardware-path switches (fx-agpport)
 
-Two switches in `C:\SYSTEM\SETTINGS\display3d.cfg`, read at boot
-(`[settings] display3d agp= present_overlap= source=`), both **off** by
-default. Off is exactly the behaviour before fx-agpport.
+Three switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
+`C:\CiukiOS\System\Settings` on a native layout), read at boot
+(`[settings] display3d agp= present_overlap= shadow= source=`). `agp` and
+`present_overlap` are **off** by default (off is exactly the behaviour
+before fx-agpport); `shadow` is `auto`.
 
 - `agp=1`: Linux agpgart brings up the AGP bridge at the first Mesa client.
   Each client then gets a 16 MiB AGP texture heap. With `agp=0` the bridge
@@ -329,14 +331,21 @@ default. Off is exactly the behaviour before fx-agpport.
   agp=switch_off`).
 - `present_overlap=1`: the 3D presentation keeps one frame in flight. With
   `present_overlap=0` it drains the engine every frame, as before.
+- `shadow=auto|0|1` (fx-q3cpu round 6): the Savage shadow status page,
+  X.Org's `Option "ShadowStatus"`. `auto` (the default, never written to the
+  file) and `1` give the first Mesa client of the boot the page, with agp=0
+  as with agp=1 (upstream enables it for DRI on a PCI bus too); `0` keeps the
+  status registers (`[3d] shadow screen on=0 reason=switch_off`). See
+  `docs/validation/fx-q3cpu.md` section 12.
 
-Set them over SSH as an administrator. `ciuki-update display3d` goes
+Set them over SSH as an administrator, with `ciuki-update display3d` or the
+command prompt's `DISPLAY3D` (no argument shows the three values). Both go
 through the SYSTEM setting service. A key you do not name keeps its value.
-Both changes take effect at the next boot.
+Changes take effect at the next boot.
 
 AGP fallback (fx-savageagp, `docs/validation/fx-savageagp.md`). Every
 `agp=1` Quake III/Mesa client runs under a durable attempt
-(`C:/system/settings/accel-agp-<vendor>-<device>.cfg`, `[agp] attempt
+(`accel-agp-<vendor>-<device>.cfg` in the SETTINGS folder, `[agp] attempt
 begin|end`). It is cleared only by the client's clean close. If a freeze,
 an engine reset or a refused close leaves the attempt behind, the next agp=1
 client turns AGP off: it plays on the card heap and rewrites `display3d.cfg`
@@ -345,12 +354,21 @@ reason=previous_attempt ...`. Later boots read `[settings] display3d agp=0
 source=display3d.cfg`. To try AGP again, run `ciuki-update display3d agp=1`
 and reboot.
 
+Shadow page fallback (fx-q3cpu round 6): every client that uses the shadow
+status page runs under its own durable attempt
+(`accel-shadow-<vendor>-<device>.cfg`, `[3d] shadow attempt begin|end`), with
+the same rules: an attempt left behind turns the page off for the boot and
+rewrites `display3d.cfg` with `shadow=0` (the other keys kept), logged as
+`[3d] shadow fallback shadow=0 reason=previous_attempt ...`. To use the page
+again, run `ciuki-update display3d shadow=auto` and reboot.
+
 ```bash
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=1'
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d present_overlap=1'
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=0 present_overlap=0'   # both off
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d shadow=0'   # status registers only
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 reboot
-ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' | grep -a 'display3d\|\[agp\]\|mesa heaps\|\[3d\] feed\|feed-stop'
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' | grep -a 'display3d\|\[agp\]\|\[pci\] master\|mesa heaps\|\[3d\] shadow\|\[accel\] savage shadow\|\[3d\] feed\|feed-stop'
 ```
 
 Shell built-ins: `help`, `whoami`, `ciuki-status` (build id, installed

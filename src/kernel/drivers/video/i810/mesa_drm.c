@@ -188,6 +188,11 @@ complete:
     return e;
 }
 
+uint32_t i810_mesa_reply_bytes(uint32_t command,const void *record,uint32_t bytes) {
+    (void)command;
+    return record && bytes>=sizeof(struct cm_i810_wire) ? (uint32_t)sizeof(drm_i810_sarea_t) : 0;
+}
+
 #ifndef CIUKI_MESA_VERIFIER_ONLY
 #include "i8103d.h"
 struct client {
@@ -234,5 +239,6 @@ static int present(void *ctx,const struct fb_device *fb) { struct client *m=ctx;
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
     struct client *m=ctx;return i8103d_mesa_present_plane(m->device,&m->config,fb,plane);
 }
-const struct drm_driver i810_mesa_drm_driver={.id=4,.open=open,.close=close,.control=control,.transfer=transfer,.present=present,.present_plane=present_plane};
+const struct drm_driver i810_mesa_drm_driver={.id=4,.open=open,.close=close,.control=control,.transfer=transfer,.present=present,.present_plane=present_plane,
+    .control_out=i810_mesa_reply_bytes};
 #endif

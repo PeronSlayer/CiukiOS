@@ -31,6 +31,17 @@ struct ciuki_nv_port {
     struct nouveau_bo *reserve_low, *reserve_high;
     int reserve_error;
     struct nv_mesa_stats stats;
+    /* fx-q3cpu round 5: inside nv_mesa_control_ref, the caller's memory
+     * ranges an original handler may copy (checked before the kernel
+     * windows) and the transport's copies; reloc_* is the CiukiOS index
+     * check of GEM_PUSHBUF relocations (device.c pushbuf), made on the
+     * single copy u_memcpya takes. */
+    const struct nv_mesa_user *user;
+    struct ciuki_nv_window user_windows[3];
+    unsigned nuser;
+    uintptr_t reloc_user;
+    uint32_t reloc_bytes, reloc_buffers;
+    int reloc_refused;
 };
 
 /* The single port instance (one display owner, one operation at a time). */
@@ -41,6 +52,9 @@ void ciuki_nv_leave(void);
  * the only "user" memory an original handler may read or write. */
 void ciuki_nv_window(const void *, uint32_t, int);
 void ciuki_nv_windows_clear(void);
+/* fx-q3cpu round 5: a range of the calling process's memory (by its user
+ * address) for the current CONTROL_REF; cleared with the windows. */
+void ciuki_nv_user_window(uint64_t, uint32_t, int);
 /* Runs every due work item once (ttm delayed destroy and friends). */
 void ciuki_nv_run_work(int force);
 #endif

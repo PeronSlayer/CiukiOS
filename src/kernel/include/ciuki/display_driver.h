@@ -67,6 +67,11 @@ struct display_selftest_result {
     bool restored;
 };
 #define DISPLAY_ATTEMPT_FILES 3
+/* The declaration grammar of attempt_files: this logical prefix, then a
+ * leaf with at most one "%04x" (the PCI device id). attempt.c places the
+ * leaf in the SETTINGS folder by its folder ID (fx-q3cpu round 6); the
+ * registry matches leaves only (display_attempt_file). */
+#define DISPLAY_ATTEMPT_DECLARED "C:/system/settings/"
 struct render3d_family;
 /* fx-selftest2: see display_driver.evidence. cursor 1/0 or a negative errno;
  * stop_resets: bounded engine resets of a failed stop (error of the last);
@@ -126,8 +131,8 @@ struct display_driver {
      * the full active framebuffer lease and extent; this hook grants nothing. */
     unsigned (*framebuffer_bar_for)(const struct pci_func *);
     /* Declarative (DM8): every durable attempt file the driver itself reads
-     * at attempt_begin, besides the registry keyed marker, as literal
-     * C:/system/settings paths; one "%04x" expands to the PCI device id.
+     * at attempt_begin, besides the registry keyed marker, declared as
+     * DISPLAY_ATTEMPT_DECLARED + leaf; one "%04x" expands to the PCI device id.
      * The driver keeps its own I/O. The registry only stats these for its
      * retained-attempt status and truncates them for an explicit retry. */
     const char *attempt_files[DISPLAY_ATTEMPT_FILES];
@@ -216,7 +221,7 @@ int display_attempt_marker(struct vfs *, const char *id, uint16_t vendor,
     const char *diagnostic);
 /* Registry status before every activation attempt (DM8), worker context only.
  * The attempt files of a bound driver are its keyed marker plus its declared
- * attempt_files. A user retry request (DISPLAY_RETRY_PATH, exactly
+ * attempt_files. A user retry request (DISPLAY_RETRY_LEAF, exactly
  * "driver=<id>\npci=<vvvv>:<dddd>\n", lowercase hex) keyed to this driver
  * and PCI function first truncates every nonempty attempt file, then is
  * consumed; a request for another key is consumed without clearing anything.
@@ -224,7 +229,9 @@ int display_attempt_marker(struct vfs *, const char *id, uint16_t vendor,
  * only by successful bounded owner recovery this boot: declared 3D files
  * are then preserved without blocking 2D. Errors fail closed. */
 #define DISPLAY_ATTEMPT_RETAINED "attempt_retained"
-#define DISPLAY_RETRY_PATH "C:/system/settings/accel-retry.cfg"
+/* fx-q3cpu round 6: the retry request's leaf in the SETTINGS folder
+ * (attempt.c resolves the folder by its ID; SYSVC_ACCEL_RETRY writes it). */
+#define DISPLAY_RETRY_LEAF "accel-retry.cfg"
 int display_attempt_prepare(struct vfs *, const struct display_driver *,
     const struct pci_func *, bool recovered_2d, bool *retained);
 #endif

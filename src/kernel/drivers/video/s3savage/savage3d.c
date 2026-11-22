@@ -2893,6 +2893,28 @@ int savage3d_mesa_sync(struct savage3d_device *d)
     e=savage2d_drm_finish(d->engine);
     return mesa_release(d,e);
 }
+/* owner.c; weak like savage2d_render3d_fault: host backend fixtures that
+ * model only the engine omit the 2D owner. */
+extern int savage2d_shadow_enable(struct savage2d *,volatile uint32_t *,uint32_t) __attribute__((weak));
+int savage3d_mesa_shadow(struct savage3d_device *d,volatile uint32_t *page,uint32_t phys)
+{
+    if (!savage2d_shadow_enable) return -ENODEV;
+    if (!d || !d->engine || d->lost || d->mesa_active) return -EBUSY;
+    int e=enter(d); if (e) return e;
+    e=savage2d_shadow_enable(d->engine,page,phys);
+    leave(d);
+    return e;
+}
+extern int savage2d_shadow_disable(struct savage2d *,const char *) __attribute__((weak));
+int savage3d_mesa_shadow_off(struct savage3d_device *d,const char *reason)
+{
+    if (!savage2d_shadow_disable) return -ENODEV;
+    if (!d || !d->engine || d->lost || d->mesa_active) return -EBUSY;
+    int e=enter(d); if (e) return e;
+    e=savage2d_shadow_disable(d->engine,reason);
+    leave(d);
+    return e;
+}
 int savage3d_mesa_wait(struct savage3d_device *d,uint64_t ticket)
 {
     if (!d || !d->engine || ticket>d->engine->drm_tail) return -EINVAL;
@@ -2923,7 +2945,9 @@ int savage3d_mesa_poll(struct savage3d_device *d)
     }
     mesa_park(d); return 0;
 }
-int savage3d_mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
+/* fx-q3cpu round 4: fence=false continues the control's stream without a
+ * fence (savage2d_drm_queue_more); the control's last flush is fenced. */
+static int mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n,bool fence)
 {
     if (!d || !qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
     if (!d->mesa_park || !d->mesa_resume) return -EOPNOTSUPP;
@@ -2948,7 +2972,8 @@ int savage3d_mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *
     while (!e && at<n) {
         unsigned done=0;
         d->dirty|=SAVAGE3D_DIRTY_BCI;
-        e=savage2d_drm_queue(d->engine,p+at,n-at,&done,setup && !at);
+        e=fence ? savage2d_drm_queue(d->engine,p+at,n-at,&done,setup && !at) :
+            savage2d_drm_queue_more(d->engine,p+at,n-at,&done,setup && !at);
         if (!e && !done) e=-EIO;
         at+=done;
         if (!e && at<n && d->job_yield) d->job_yield(d->memory.ctx);
@@ -2957,6 +2982,10 @@ int savage3d_mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *
     d->mesa_queued_us=now_us(d);
     mesa_park(d); return 0;
 }
+int savage3d_mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
+{ return mesa_queue(d,c,p,n,true); }
+int savage3d_mesa_queue_more(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
+{ return mesa_queue(d,c,p,n,false); }
 int savage3d_mesa_submit(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
 {
     if(!d || !qualified(d,d->generation) || !c || !p || !n) return -ENODEV;

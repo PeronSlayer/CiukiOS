@@ -52,6 +52,14 @@ struct r128_mesa_owner {
 struct r128_mesa *r128_mesa_create(const struct r128_mesa_host *,const struct r128_mesa_config *);
 void r128_mesa_destroy(struct r128_mesa *);
 int r128_mesa_control(struct r128_mesa *,unsigned,void *,uint32_t,uint32_t *,uint32_t *);
+/* fx-q3cpu round 5: the transport's copy_from_user (drm.h drm_user_copy). */
+struct r128_mesa_user { void *ctx; int (*read)(void *,void *,uint32_t,uint32_t); };
+/* CONTROL_REF (ciuki_drm_ioctl_ref): argument is the kernel's copy of the
+ * cm_r128_wire header; the data range (vertex_bytes) is copied once from
+ * the caller straight into the DMA buffer the upstream emitter reads, or
+ * read by upstream's own copy_from_user (STIPPLE's mask). */
+int r128_mesa_control_ref(struct r128_mesa *,unsigned,const void *,uint32_t,uint32_t,uint32_t,
+                          const struct r128_mesa_user *,uint32_t *,uint32_t *);
 int r128_mesa_transfer(struct r128_mesa *,uint32_t,uint32_t,void *,uint32_t,int);
 void r128_mesa_get_stats(const struct r128_mesa *,struct r128_mesa_stats *);
 /* Runs the original firmware parser and write order using owner's bounded

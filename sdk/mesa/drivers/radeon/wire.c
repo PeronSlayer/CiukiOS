@@ -23,7 +23,20 @@ int cm_radeon_wire_control(void *opaque, cm_exchange exchange, unsigned command,
     struct cm_radeon_wire *w = data;
     if (w->version != CM_RADEON_WIRE_VERSION || w->payload_bytes != bytes - sizeof(*w)) return -22;
     struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_CONTROL, .resource = command, .bytes = (uint32_t)bytes};
+#if UINTPTR_MAX <= 0xffffffffu
+    /* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 1): a 32-bit
+     * client sends CIUKI_DRM_CONTROL_REF (ciuki_drm_ioctl_ref): the header
+     * as the argument, the payload as the data range, copied once by the
+     * kernel where upstream copies it (radeon_mesa_control_ref). A 64-bit
+     * host model keeps the inline CONTROL record. */
+    struct ciuki_drm_ioctl_ref r = {(uint32_t)(uintptr_t)w, sizeof(*w),
+                                    w->payload_bytes ? (uint32_t)(uintptr_t)(w + 1) : 0, w->payload_bytes};
+    a.kind = CIUKI_DRM_CONTROL_REF;
+    a.bytes = sizeof(r);
+    int e = exchange(opaque, &a, &r);
+#else
     int e = exchange(opaque, &a, data);
+#endif
     if (!e) {
         w->argument[0] = a.sequence_lo;
         w->argument[1] = a.sequence_hi;

@@ -30,8 +30,33 @@ below are shared by subsequent graphics families.
 - UPLOAD/READ select a texture or attachment with `format`, and a byte offset
   with `resource`. They copy bounded RAM blocks. Clients receive private heap
   offsets, never physical addresses, MMIO mappings or hardware DMA authority.
-- Every mutable request runs on the existing display worker under a verified
-  live display lease and frame exclusion. The read-only DRM QUERY exception
+- Every mutable request runs under the render3d service reservation, one
+  holder at a time, under a verified live display lease and frame exclusion.
+  The display worker's poll takes it for the requests it runs (OPEN, CLOSE,
+  UPLOAD/READ, PRESENT and the poll's own work); CONTROL and CONTROL_REF run
+  in the calling thread, as a Linux DRM ioctl runs in the caller's process
+  context (`drm_ioctl` -> `drm_ioctl_kernel`, Linux v6.1.100
+  `drivers/gpu/drm/drm_ioctl.c`), with the reservation standing for
+  `drm_global_mutex` (fx-q3cpu rounds 3 and 4, `docs/validation/fx-q3cpu.md`
+  sections 9 and 10). A CONTROL record is copied once into a retained kernel
+  buffer before the reservation is taken; CONTROL_REF (Savage) names the
+  caller's ranges, which the driver copies once. Since fx-q3cpu round 5
+  (section 11) the rage128, radeon, unichrome and nouveau ports take
+  CONTROL_REF too, with a `ciuki_drm_ioctl_ref`: the kernel copies its
+  argument (the family's record head, at most
+  `CIUKI_DRM_IOCTL_ARGUMENT_MAX` bytes) once, as `drm_ioctl` copies the ioctl
+  argument, and the port copies the data range once where upstream calls
+  `copy_from_user`/`copy_to_user` (through the transport's `drm_user_copy`).
+  After every CONTROL or CONTROL_REF the transport copies the family's reply
+  bytes of the record (or argument) back to the caller, as Linux v6.1.100
+  `drm_ioctl` copies `out_size` bytes of kdata back after the handler, also
+  after a handler error; `out_size` is the driver's `control_out` (unichrome
+  ALLOCMEM, nouveau's _IOR/_IOWR ioctls, i810's and mga's SAREA copies;
+  none for the families whose results travel in the render3d arguments). A
+  failing copy back is `EFAULT`. Since round 6 (section 12.4) radeon's
+  private GART write (the client's GART heap mirror) is the one copy too,
+  from the caller straight into the GART pages
+  (`radeon_mesa_host.gart_write_user`). The read-only DRM QUERY exception
   uses the nominated owner's layout planner without reserve/open/clear/DMA
   operations and grants no rendering authority; see
   [the private capability contract](wine9-direct3d-port.md#private-capability-query). Closing or revoking the lease cannot
