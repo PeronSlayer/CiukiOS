@@ -943,7 +943,8 @@ static void harness_run(void) {
   struct u32_backend backend = {ui_kernel_call, w32r_gate,     w32r_exchange,
                                 ui_kernel_tid,  ui_kernel_pid, ui_kernel_ticks,
                                 surface,        drop,          ui_kernel_pause,
-                                release_descriptor, 0 /* fx-hlplay yield: none in this fixture */};
+                                release_descriptor, 0 /* fx-hlplay yield: none in this fixture */,
+                                0 /* fx-q3msg queue_status: none in this fixture (fx-t23logs: the suite did not build) */};
   u32_set_backend(&backend);
   u32_screen_w = 640;
   u32_screen_h = 480;

@@ -502,6 +502,12 @@ void desk_drop_client(struct desktop *d, int i)
     }
     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
     desk_cursor_update(d);
+    /* fx-t23logs: the process End Task ended has no window left. */
+    if (d->end_task_ending && d->end_task_ending==pid) {
+        int left=0;
+        for (int j=0;j<DESK_CLIENTS;j++) left|=d->clients[j].pid==pid && d->clients[j].window;
+        if (!left) d->end_task_ending=0;
+    }
     if (program_window) end_task_window_gone(d,pid,id);   /* fx-endtask */
 }
 /* fx-accept: a window entering or leaving the "Not responding" state, also in
@@ -5342,6 +5348,14 @@ void desk_end_task_open(struct desktop *d, int kind, int session, uint32_t pid, 
     desk_caption_damage(d,w);
     fprintf(stderr,"[desktop] end task dialog kind=%s pid=%u session=%d\n",kind==DESK_HANG_DOS ? "dos" : "not-responding",pid,session);
 }
+/* fx-t23logs: End Task did not end PID after all (a stale session dialog, a
+ * refused SIGKILL): its windows may be activated again, as after Cancel. */
+static void end_task_unmark(struct desktop *d, uint32_t pid)
+{
+    if (!pid || d->end_task_ending!=pid) return;
+    d->end_task_ending=0;
+    if (d->focus<0 && !d->menu_open) desk_focus(d,desk_next_window(d,-1,pid,NULL));
+}
 /* end: 1 End Task (Yes), 0 Cancel (No), -1 dismissed (the program answered,
  * closed or exited, or the session ended). */
 void desk_end_task_choice(struct desktop *d, int end)
@@ -5350,18 +5364,29 @@ void desk_end_task_choice(struct desktop *d, int end)
     if (!e.kind) return;
     memset(&d->end_task,0,sizeof(d->end_task)); d->end_task.window=-1;
     if (e.session) d->session.escalated=0;   /* answered or dismissed: the escalation latch ends */
+    /* fx-t23logs (trial boot 58): End Task terminates the program, so the
+     * dialog's close must not activate it again. Before, dropping the dialog
+     * focused the program's window, its full-screen lease was granted again
+     * (640x480 mode set, a 1.3 s display call of the desktop) and only then
+     * was the process killed; its exit focused its next window and asked a
+     * lease once more. The mark lasts until the last window of the process
+     * is gone (desk_drop_client); a path that does not end it clears it. */
+    int ending=end>0 && e.pid && e.pid!=d->self_pid && d->terminate && !(e.session && e.kind==DESK_HANG_DOS);
+    if (ending) d->end_task_ending=e.pid;
     if (e.window>=0 && e.window<DESK_CLIENTS && d->clients[e.window].internal==DESK_INTERNAL_END_TASK) desk_drop_client(d,e.window);
     if (end<0) return;
     struct desk_session_part *p=e.session ? session_current(d) : NULL;
-    if (e.session && !p) return;
-    if (e.session && end>=0) {
+    int stale=0;
+    if (e.session && p) {
         /* Review 4, finding 2: the answer applies to the participant the
          * dialog was opened for; a dialog that outlived its participant is
          * only dismissed. */
         int matches=p->kind==DESK_PART_WIN32 ? d->session.w32_pid==e.pid :
                     p->kind==DESK_PART_WINDOW ? e.target && p->window_id==e.target : 0;
-        if (!matches) { fprintf(stderr,"[desktop] end task dialog stale pid=%u target=%u: dismissed\n",e.pid,e.target); return; }
+        stale=!matches;
+        if (stale) fprintf(stderr,"[desktop] end task dialog stale pid=%u target=%u: dismissed\n",e.pid,e.target);
     }
+    if (e.session && (!p || stale)) { if (ending) end_task_unmark(d,e.pid); return; }
     if (!end) {
         if (e.session) { desk_session_cancel(d); return; }
         if (e.kind==DESK_HANG_NOT_RESPONDING)
@@ -5384,6 +5409,7 @@ void desk_end_task_choice(struct desktop *d, int end)
     if (e.pid && e.pid!=d->self_pid && d->terminate) { errno=0; r=d->terminate(e.pid,SIGKILL); error=errno; }
     fprintf(stderr,"[desktop] end task pid=%u result=%d\n",e.pid,r ? -(error ? error : EIO) : 0);
     if (!r) desk_sound(d,SOUND_END_TASK);
+    else if (ending) end_task_unmark(d,e.pid);   /* not ended: its windows may be activated again */
     if (e.session) {
         if (p->kind==DESK_PART_WINDOW) session_agree(d,p,DESK_PART_GONE);
         else {
@@ -6619,6 +6645,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     case DESK_V3_ACTIVATE:
         /* Activation alone must never show a hidden window. */
         if (p.focused && c->minimized==2) { error=-EINVAL; break; }
+        /* fx-t23logs: a program End Task is terminating cannot take the focus back. */
+        if (p.focused && d->end_task_ending && c->pid==d->end_task_ending) { error=-ESRCH; break; }
         if (p.focused) {
             if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
             else { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }

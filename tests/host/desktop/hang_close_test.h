@@ -1030,3 +1030,52 @@ static void test_areatest_end_task_dialog(void)
     shutdown_cleanup();
     puts("PASS fx-q3stab areatest end task: the driver reads Not Responding (pid, window, focus, E key, button), Enter keeps the game, E terminates it, Y for the MS-DOS warning, the session's question flagged");
 }
+/* fx-t23logs, trial boot 58 (Half-Life's launcher at its menu, full
+ * screen): "This program is not responding" for the game's prompt, End
+ * Task. Dropping the dialog focused the game's prompt again (its lease was
+ * granted again: a 640x480 mode set and a 1.3 s display call of the desktop)
+ * and only then SIGKILL; the game's exit focused its next window and asked a
+ * lease once more. End Task now never activates the program it terminates:
+ * neither the dialog's close, nor the program's own activation request, nor
+ * its windows closing one by one; another program gets the focus. A refused
+ * SIGKILL leaves the program as Cancel would. */
+static int t23_refuse_terminate(uint32_t pid, int sig) { (void)pid; (void)sig; errno=EPERM; return -1; }
+static void t23_activate(int i)
+{
+    struct desktop *d=&shutdown_desktop; struct desk_client *c=&d->clients[i];
+    struct ciuki_message m; desk_v3_message(&m,DESK_V3_ACTIVATE,8,++es_v3_token,c->v3_id,c->v3_generation);
+    m.sender_pid=c->pid; desk_put32(m.data+16,1); desk_put32(m.data+20,1);
+    (void)desk_v3_receive(d,(int)c->v3_peer-1,&m);
+}
+static void test_t23logs_end_task_focus(void)
+{
+    struct desktop *d=&shutdown_desktop;
+    es_setup(); d->terminate=hc_terminate; hc_terms=0;
+    int other=hc_client(600,"Notepad");
+    int game=es_v3_window(31,"Half-Life"), prompt=es_v3_owned(game,0,DESK_V3_OVERLAPPED,"");
+    assert(other>=0 && game>=0 && prompt>=0);
+    desk_focus(d,game); desk_focus(d,prompt);
+    desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,31,d->clients[prompt].window_id,"Program");
+    assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->focus==d->end_task.window);
+    desk_end_task_choice(d,1);
+    printf("TRACE fx-t23logs End Task: killed=%u focus=%d game=%d prompt=%d other=%d ending=%u\n",
+           hc_killed(31,SIGKILL),d->focus,game,prompt,other,d->end_task_ending);
+    assert(hc_killed(31,SIGKILL)==1 && !d->end_task.kind);
+    assert(d->focus!=game && d->focus!=prompt && d->end_task_ending==31);
+    t23_activate(prompt);                                  /* the game's WM_ACTIVATE before SIGKILL lands */
+    assert(d->focus!=game && d->focus!=prompt);
+    desk_drop_client(d,prompt);                            /* its exit closes its windows one by one */
+    assert(d->focus!=game && d->end_task_ending==31);
+    desk_drop_client(d,game);
+    assert(!d->end_task_ending && d->focus==other);
+    shutdown_cleanup();
+    /* A refused SIGKILL: the program stays and can be activated again. */
+    es_setup(); d->terminate=t23_refuse_terminate;
+    game=es_v3_window(32,"Half-Life");
+    desk_focus(d,game);
+    desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,32,d->clients[game].window_id,"Half-Life");
+    desk_end_task_choice(d,1);
+    assert(!d->end_task_ending && d->focus==game);
+    shutdown_cleanup();
+    puts("PASS fx-t23logs End Task: the program being terminated is never focused again (dialog close, its own activation, its windows closing); a refused kill gives it back");
+}

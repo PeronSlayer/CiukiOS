@@ -1163,6 +1163,11 @@ struct desktop {
     int dosmode_restricted;
     int (*dosmode_cancel)(struct desktop *);
     struct desk_end_task end_task;
+    /* fx-t23logs (trial boot 58, End Task on Half-Life): the process End Task
+     * is terminating. Until its last window is gone, closing the dialog or
+     * its windows never gives the focus (and a full-screen lease, with two
+     * display mode changes) back to it (desk_next_window skips it). */
+    uint32_t end_task_ending;
     uint64_t owner_check_ns;   /* fx-endtask: next process check for end_task / the crash dialog (0: none due) */
     unsigned slots_refused;   /* T23 c42f556e: client/window requests refused to keep DESK_SYSTEM_SLOTS */
     /* G3: the Win32 end-session broker; NULL or an error: no Win32 programs to ask. */
