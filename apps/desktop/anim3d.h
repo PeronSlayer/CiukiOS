@@ -1,0 +1,162 @@
+/* fx-anim3d: large window animations through the 3D engine
+ * (docs/design/window-animations.md section 15).
+ *
+ * A close or minimise whose window is larger than what the CPU image path
+ * can draw within a refresh (desk_sprite_budget_px: a maximised 1024x736
+ * window on the T23) moves the window's image as textures drawn by the 3D
+ * engine, as a GL compositor does: the image is uploaded once as strip
+ * textures while the window is held, then every refresh draws one textured
+ * quad a strip at the image's place and the kernel copies that box from the
+ * private front plane to the screen. What the image uncovers is the staged
+ * scene presented from RAM exactly as on the CPU path (round 2's sprite
+ * hold, its staging gate and its commit), and once the image is small
+ * enough for the CPU path (or fades) the CPU draws it and the device is
+ * closed again. The 2D off-screen rows round 4 keeps the scene in belong to
+ * the 3D heap while the device is open, so such a hold keeps none.
+ *
+ * The 3D work goes through the ported stack only (driver rule 3): the
+ * production backend (anim3d_mesa.c) is sdk/mesa/compositor.c, i.e. the
+ * complete Mesa 7.11.2 savage driver and the pinned Linux savage verifier
+ * behind the kernel's DRM framework, with the desktop's own client
+ * (CIUKI_DRM_DESKTOP_TOKEN). Host tests replace the backend with a priced
+ * model (desk_gpu_backend_override).
+ *
+ * The compositor (compositor.c) and the motion (client.c) reach this file
+ * through weak hooks only: a desktop linked without it keeps round 4.
+ * SPDX-License-Identifier: MIT */
+#ifndef CIUKI_DESK_ANIM3D_H
+#define CIUKI_DESK_ANIM3D_H
+#include <stdint.h>
+struct desktop;
+struct desk_box;
+
+/* The 3D backend. ctx is the backend's own; every call returns 0 or a
+ * negative errno (EACCES: the display is not the desktop's or the client
+ * was taken by a game; EBUSY: another client has the device; others: a
+ * fault). */
+struct desk_gpu_backend {
+    const char *name;
+    void *ctx;
+    /* The card texture bytes a screen-sized client would get, without
+     * opening one (the kernel's QUERY: refused while 3D is not qualified,
+     * quarantined or busy). */
+    int (*query)(void *ctx, uint32_t width, uint32_t height, uint32_t generation, uint32_t *texture_bytes);
+    uint32_t (*texture_need)(uint32_t w, uint32_t h);
+    int (*open)(void *ctx, uint32_t width, uint32_t height, uint32_t generation);
+    /* The image to move (kept by the caller until close); the strip count. */
+    int (*image)(void *ctx, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h);
+    int (*load)(void *ctx, unsigned strip);
+    /* Strip 0 drawn at scale one over the box into the private front plane
+     * (never presented) and the engine finished: the caller times it
+     * (sdk/mesa/compositor.c cm_comp_probe). */
+    int (*probe)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
+    /* The image scaled into the box, opaque, then that box to the screen. */
+    int (*draw)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
+    int (*present)(void *ctx, int32_t x1, int32_t y1, int32_t x2, int32_t y2);
+    void (*close)(void *ctx);
+};
+/* anim3d_mesa.c (absent in host builds without Mesa). */
+extern const struct desk_gpu_backend desk_gpu_mesa __attribute__((weak));
+/* Host tests: the backend to use instead (NULL: desk_gpu_mesa). */
+extern const struct desk_gpu_backend *desk_gpu_backend_override;
+
+/* Rates (T23, section 15.3): the 3D engine's opaque bilinear textured fill
+ * (7 ns: the SuperSavage IX's one pixel a clock at 143 MHz; this machine's
+ * is measured before any motion depends on it: the calibration below) plus
+ * the BCI box copy to the screen (13 ns: the engine copy measured on the
+ * T23, fx-deskaccel), a pixel; the frame's fixed part (two DRM requests
+ * through the display worker and Mesa's submission); the strip upload
+ * (Mesa's texstore and tiling plus the kernel's uncached store per texel
+ * word: 32 ns a byte as the T23's CPU-replayed WRITE records). The frames
+ * refine the calibrated rate (anim3d.c learned_ps). */
+#define DESK_GPU_FILL_PS 7000ull
+#define DESK_GPU_COPY_PS 13000ull
+#define DESK_GPU_PIXEL_PS (DESK_GPU_FILL_PS+DESK_GPU_COPY_PS)
+#define DESK_GPU_FRAME_NS 400000ull
+/* The calibration (desk_anim3d_idle): once a session, in the desktop's idle
+ * turns, as soon as a window above the CPU image budget is on the screen
+ * (a close or minimise the 3D path would carry may follow): the device
+ * opened, one strip of that window loaded, the probe timed over the
+ * window's frame, the device closed (one step a turn). The probe's part that
+ * is not fill: Mesa's submission (its DRM requests count as fill: a higher,
+ * safer rate). Until it has measured, no motion takes the 3D path
+ * (gpu=uncalibrated: round 4). A refusal (3D not qualified yet, a game
+ * has the device) is asked again after DESK_GPU_CAL_RETRY_NS; after
+ * DESK_GPU_CAL_TRIES refused OPENs the session keeps round 4. */
+#define DESK_GPU_PROBE_FIXED_NS 150000ull
+#define DESK_GPU_CAL_RETRY_NS 10000000000ull
+#define DESK_GPU_CAL_TRIES 3
+#define DESK_GPU_UPLOAD_PS_BYTE 32000ull
+/* The device opens in desk_anim3d_prepare, before the hold is chosen (the
+ * kernel's heap reservation and guard pages, the DRI1 screen and Mesa's
+ * context; the desktop's client is not zero-filled: savage3d_owner.c
+ * mesa_open): a refused OPEN leaves the motion to round 4. Then a load step
+ * a frame: strips while its time is under DESK_GPU_LOAD_SLICE_NS (at least
+ * one), the staging beside it leaving DESK_GPU_LOAD_RESERVE_NS of the frame
+ * to it. */
+#define DESK_GPU_LOAD_SLICE_NS 6000000ull
+#define DESK_GPU_LOAD_RESERVE_NS 11000000ull
+/* How long the image may wait for its device and its textures before the
+ * motion starts, at most (then the change goes as on the CPU path). */
+#define DESK_GPU_LOAD_NS 300000000ull
+
+/* Why a motion did or did not use the 3D engine (the record's gpu=). */
+enum desk_gpu_reason {
+    DESK_GPU_OFF = 0,        /* not wanted: a small window, an opening kind, no image */
+    DESK_GPU_ON,             /* the 3D engine drew the image */
+    DESK_GPU_UNAVAILABLE,    /* no backend (no Mesa, no device node) */
+    DESK_GPU_REFUSED,        /* 3D not qualified, quarantined or busy (QUERY) */
+    DESK_GPU_MEMORY,         /* the strips do not fit the card texture heap */
+    DESK_GPU_SLOW,           /* its first frame would not fit a refresh at this machine's rate */
+    DESK_GPU_BUSY,           /* another client (a game, a GL window) has the device */
+    DESK_GPU_LEASE,          /* the display is not the desktop's */
+    DESK_GPU_YIELD,          /* lost the device to another client during the motion */
+    DESK_GPU_FAULT,          /* a 3D fault: no 3D path for the rest of the session */
+    DESK_GPU_DISABLED,       /* an earlier fault this session */
+    DESK_GPU_LATE,           /* the device and textures took longer than DESK_GPU_LOAD_NS */
+    DESK_GPU_CURSOR,         /* a software pointer (the GPU copy would cover it) */
+    DESK_GPU_UNCALIBRATED,   /* this machine's 3D rate not measured yet (desk_anim3d_idle) */
+};
+const char *desk_anim3d_reason_name(unsigned reason);
+
+/* ---- hooks (declared weak by their callers) ----
+ * client.c, before a close's or minimise's hold (the box the screen keeps)
+ * of the image's box (the window's frame): 1 when the 3D engine will carry
+ * this motion (its device is open; the hold must keep no off-screen rows),
+ * 0 otherwise (a refused OPEN too: the hold may take round 4's rows). */
+int desk_anim3d_prepare(struct desktop *, struct desk_box hold, struct desk_box image, int kind);
+/* client.c, once the image is taken and the record reset: binds the image. */
+void desk_anim3d_start(struct desktop *);
+/* client.c: the largest image (pixels) the 3D path draws within a refresh
+ * for this motion: UINT64_MAX while it carries it, 0 otherwise. */
+uint64_t desk_anim3d_budget_px(const struct desktop *);
+/* client.c desk_animation_tick, every turn: while the device and the
+ * textures load the motion waits at its start (0); the 3D path was lost:
+ * -2 before the image moved (the motion goes on without an image,
+ * desk_animation_imageless), -1 after (the motion ends now). */
+int desk_anim3d_tick(struct desktop *);
+/* client.c: the motion ended or was replaced. */
+void desk_anim3d_end(struct desktop *);
+/* compositor.c: the image box the 3D engine draws this frame (1), which the
+ * CPU neither paints nor presents. */
+int desk_anim3d_owned(const struct desktop *, struct desk_box *);
+/* compositor.c: the measured cost of a pixel drawn by the 3D path (ps),
+ * for the staging budget beside it. */
+uint64_t desk_anim3d_rate_ps(const struct desktop *);
+/* compositor.c: the running motion is carried by the 3D engine (its record
+ * says gpu=on): what it uncovers is presented as rows. */
+int desk_anim3d_carried(const struct desktop *);
+/* compositor.c sprite_fit: the part of this frame the 3D path's own step
+ * takes (a load step) beside the staging. */
+uint64_t desk_anim3d_reserve_ns(const struct desktop *);
+/* compositor.c redraw_frame, after the frame's own presents and its marker
+ * wait: the 3D frame (one load step, or the image drawn and copied). */
+void desk_anim3d_frame(struct desktop *);
+/* compositor.c desk_accel_cache_step, the desktop's idle turns: the
+ * calibration's next step; 1 while it has work (the device open: the 2D
+ * off-screen rows are the 3D heap, no cache step may run), 2 when it just
+ * closed the device (the rows are back as a new cache epoch), 0 none. */
+int desk_anim3d_idle(struct desktop *, uint64_t now);
+/* Host tests: forget the session state (fault, learned rates). */
+void desk_anim3d_reset(void);
+#endif

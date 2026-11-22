@@ -126,6 +126,15 @@ extern int desk_accel_flip_wanted(struct desktop *, int, int) __attribute__((wea
 extern void desk_accel_engine_rate(struct desktop *, uint64_t, uint64_t) __attribute__((weak));
 extern int desk_accel_flip(struct desktop *, uint32_t, uint64_t) __attribute__((weak));
 extern int desk_accel_flip_probe(struct desktop *) __attribute__((weak));
+/* fx-anim3d (anim3d.c): the window image the 3D engine draws this frame. */
+extern int desk_anim3d_owned(const struct desktop *, struct desk_box *) __attribute__((weak));
+extern uint64_t desk_anim3d_rate_ps(const struct desktop *) __attribute__((weak));
+extern uint64_t desk_anim3d_budget_px(const struct desktop *) __attribute__((weak));
+extern void desk_anim3d_frame(struct desktop *) __attribute__((weak));
+extern int desk_anim3d_idle(struct desktop *, uint64_t) __attribute__((weak));
+extern uint64_t desk_anim3d_reserve_ns(const struct desktop *) __attribute__((weak));
+extern int desk_anim3d_carried(const struct desktop *) __attribute__((weak));
+extern const char *desk_anim3d_reason_name(unsigned) __attribute__((weak));
 extern void access_mag_paint(uint32_t *, size_t, struct access_mag_box, const uint32_t *, size_t, struct access_mag_box, unsigned, int, uint32_t) __attribute__((weak));
 extern void desk_access_reconcile(struct desktop *) __attribute__((weak));
 extern void desk_shell_background(struct desktop *, struct desk_box) __attribute__((weak));
@@ -2063,6 +2072,8 @@ static void sprite_paint(struct desktop *d, struct desk_box clip)
     struct desk_sprite *s=&d->animation.sprite;
     struct desk_box b=d->animation.box, a;
     if (hold_staging || !sprite_area(d,clip,&a)) return;
+    /* fx-anim3d: this frame's image is the 3D engine's (anim3d.c). */
+    if (desk_anim3d_owned && desk_anim3d_owned(d,NULL)) return;
     uint64_t t0=time_now(d);
     const uint32_t *src=s->img; int sw=s->img_w, sh=s->img_h;
     if (!s->slide && b.w*2<=s->img_w && b.h*2<=s->img_h) {
@@ -3447,6 +3458,14 @@ int desk_accel_cache_step(struct desktop *d, uint64_t now)
         struct desk_box slice;
         if (desk_accel_idle(d,now,&slice)) { render_cache_prepare(d); scene(d,slice); return 1; }
     }
+    /* fx-anim3d: this machine's 3D rate, measured once before a large close
+     * depends on it (anim3d.c desk_anim3d_idle); while its device is open
+     * the off-screen rows are the 3D heap: no cache step below. Once it
+     * closed the device, the rows came back as a new cache (its epoch):
+     * learnt now, not at the next frame, so the idle turns rebuild it. */
+    int gpu_idle=desk_anim3d_idle ? desk_anim3d_idle(d,now) : 0;
+    if (gpu_idle==2 && d->accel && (d->accel_caps&1u)) vram_query(d);
+    if (gpu_idle) return 1;
     if (!d->accel || !(d->accel_caps&1u) || d->vram_end<=d->vram_first || !d->pixels) return 0;
     uint32_t next=d->vram_first;
     /* The background needs one full screen of rows; stale serials restart.
@@ -4498,6 +4517,20 @@ static int present_sprite(struct desktop *d, struct desk_box b, int *result)
 {
     struct desk_box a;
     const struct desk_hold *h=&d->animation.hold;
+    /* fx-anim3d: while the 3D engine carries the motion (present_box leaves
+     * the box it draws out), what the CPU presents is the staged scene the
+     * image uncovers (and the image itself once it fades): the kernel's row
+     * present, never CPU-replayed WRITE records (128 ns a pixel on the T23
+     * against 25). */
+    if (!d->restore_cpu_frame && !d->flip_frame && desk_anim3d_carried && desk_anim3d_carried(d)) {
+        /* The CPU image's rows (the fade) count in its measured rate, as in
+         * the path below. Everything else of the frame (a minimise's path
+         * over the taskbar) goes as rows too while the motion runs. */
+        struct desk_box img; uint64_t t0=time_now(d);
+        *result=present_rows(d,b);
+        if (sprite_area(d,b,&img) && !(desk_anim3d_owned && desk_anim3d_owned(d,NULL))) sprite_frame_ns+=time_now(d)-t0;
+        return 1;
+    }
     if (!d->restore_cpu_frame && h->committed && h->rows_commit && desk_intersect(b,h->box,&a) && (uint64_t)a.w*(uint64_t)a.h>=4096u) {
         /* The commit of an image motion: the box's rows as the kernel's row present. */
         *result=0;
@@ -4662,8 +4695,30 @@ static int present_box_raw(struct desktop *d, struct desk_box b)
  * A merged upload can include other damaged pixels; never estimate PCI time
  * from bytes or count that duration as additional compositor work. */
 static int present_box_unowned(struct desktop *d, struct desk_box b);
+static int present_box(struct desktop *d, struct desk_box b);
+/* fx-anim3d: b composed and presented now, after the frame's own presents
+ * (anim3d.c: the box a failed 3D frame did not show). */
+void desk_present_now(struct desktop *d, struct desk_box b)
+{
+    struct desk_box in;
+    if (!d->pixels || !desk_intersect(b,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&in)) return;
+    scene(d,in);
+    if (present_box(d,in)) d->scanout_valid=0;
+    (void)frame_flush(d);
+}
 static int present_box(struct desktop *d, struct desk_box b)
 {
+    /* fx-anim3d: the window image the 3D engine copies to the screen this
+     * frame (desk_anim3d_frame) is never presented from RAM, which holds the
+     * scene there. */
+    struct desk_box gpu, in;
+    if (desk_anim3d_owned && desk_anim3d_owned(d,&gpu) && desk_intersect(b,gpu,&in)) {
+        struct desk_box rest[4]={{b.x,b.y,b.w,in.y-b.y},{b.x,in.y+in.h,b.w,b.y+b.h-in.y-in.h},
+                                 {b.x,in.y,in.x-b.x,in.h},{in.x+in.w,in.y,b.x+b.w-in.x-in.w,in.h}};
+        int result=0;
+        for (unsigned k=0;k<4 && !result;k++) if (rest[k].w>0 && rest[k].h>0) result=present_box(d,rest[k]);
+        return result;
+    }
     /* fx-glwindow: the GPU-owned boxes keep the client's swapped frame. */
     if (d->gpu_windows) {
         pixman_region32_t owned;
@@ -5434,7 +5489,8 @@ int desk_animation_line(struct desktop *d, char *line, size_t size)
     int n=snprintf(line,size,"[desktop] animate kind=%s frames=%llu ms=%llu fps=%llu frame_max_us=%llu composite_us=%llu "
         "present_us=%llu scene_px=%llu engine_ops=%llu replay_kib=%llu held=%d commit_us=%llu over_window=%d "
         "hold_us=%llu gap_max_us=%llu cpu_us=%llu extend_ms=%llu duration_ms=%llu sprite_px_max=%llu cap=%u held_frames=%u "
-        "image=%d ring_px_max=%llu ring_rows=%u\n",
+        "image=%d ring_px_max=%llu ring_rows=%u path=%s tex_upload_us=%llu gpu_frames=%llu gpu_us_max=%llu "
+        "gpu_px_max=%llu gpu=%s gpu_rate_ps=%llu\n",
         names[a->kind>=0 && a->kind<8 ? a->kind : 0],(unsigned long long)a->frames,(unsigned long long)ms,
         (unsigned long long)(ms ? a->frames*1000ull/ms : a->frames),(unsigned long long)(a->frame_max_ns/1000),
         (unsigned long long)(a->composite_ns/1000),(unsigned long long)(a->present_ns/1000),(unsigned long long)a->scene_px,
@@ -5442,7 +5498,14 @@ int desk_animation_line(struct desktop *d, char *line, size_t size)
         a->over_window,(unsigned long long)(a->hold_ns/1000),(unsigned long long)(a->gap_max_ns/1000),
         (unsigned long long)(a->cpu_ns/1000),(unsigned long long)(a->extend_ns/1000000),
         (unsigned long long)(a->duration_ns/1000000),(unsigned long long)a->sprite_px_max,a->cap_permille ? a->cap_permille : 1000u,a->held_frames,
-        a->sprite_px_max ? 1 : 0,(unsigned long long)a->ring_px_max,a->ring_rows);   /* fx-animfluid round 4 */
+        a->sprite_px_max || a->gpu_px_max ? 1 : 0,(unsigned long long)a->ring_px_max,a->ring_rows,   /* fx-animfluid round 4 */
+        /* fx-anim3d: which engine moved the image (3d: the 3D engine drew its large
+         * frames; blit: round 4's ring hold; cpu: the CPU path), the device's opening
+         * and the strips' upload, the 3D frames and the longest (draw and copy), the
+         * measured 3D rate the choice was made with. */
+        a->gpu_frames ? "3d" : a->ring_rows ? "blit" : "cpu",(unsigned long long)(a->tex_upload_ns/1000),
+        (unsigned long long)a->gpu_frames,(unsigned long long)(a->gpu_ns_max/1000),(unsigned long long)a->gpu_px_max,
+        desk_anim3d_reason_name ? desk_anim3d_reason_name(a->gpu_reason) : "off",(unsigned long long)a->gpu_rate_ps);
     memset(a,0,sizeof(*a));
     return n>0 && (size_t)n<size ? n : 0;
 }
@@ -5821,6 +5884,9 @@ int desk_hold_begin_sprite(struct desktop *d, struct desk_box box)
     int ring=d->time_ns && d->accel && (d->accel_caps&1u) && (d->accel_caps&CIUKI_ACCEL_CAP_OFFSCREEN_WC) &&
         box_px>desk_sprite_budget_px(d) && h->clean && h->vram_slot>0 && h->vram_slot<DESK_VRAM_ENTRIES &&
         d->vram[h->vram_slot].kind==DESK_VRAM_HOLD;
+    /* fx-anim3d: a motion the 3D engine carries keeps no off-screen rows:
+     * they become the 3D heap while its device is open (anim3d.h). */
+    if (desk_anim3d_budget_px && desk_anim3d_budget_px(d)) ring=0;
     if (ring) {
         h->ring=1; h->rows_commit=1;
         pixman_region32_t *r=malloc(sizeof(*r));
@@ -6164,6 +6230,14 @@ static uint64_t sprite_fit(const struct desktop *d)
         if (sprite_area(d,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&c)) now=(uint64_t)c.w*(uint64_t)c.h;
         if (now>img) now=img;
         img=now+(img-now)*DESK_RING_PS/sprite_frame_rate_ps(d);
+    } else if (img && desk_anim3d_owned && desk_anim3d_rate_ps && desk_anim3d_owned(d,NULL)) {
+        /* fx-anim3d: the image's new place is the 3D engine's (draw and box
+         * copy, waited for: its measured rate a pixel), the rest of the old
+         * one the staged scene presented from RAM at the CPU image rate. */
+        struct desk_box c; uint64_t now=0;
+        if (desk_anim3d_owned(d,&c)) now=(uint64_t)c.w*(uint64_t)c.h;
+        if (now>img) now=img;
+        img=now*desk_anim3d_rate_ps(d)/sprite_frame_rate_ps(d)+(img-now);
     }
     for (unsigned i=0;i<d->damage.count;i++) {
         struct desk_box b=d->damage.boxes[i], in;
@@ -6175,6 +6249,8 @@ static uint64_t sprite_fit(const struct desktop *d)
      * kernel replays: about as dear again on the T23, fx-animhw): twice the
      * composition rate */
     uint64_t other=img*sprite_frame_rate_ps(d)/1000ull+rest*2u*sprite_stage_rate(h)/1000ull+DESK_HOLD_OTHER_NS/4u;
+    /* fx-anim3d: the 3D path's step of this frame (opening its device, a load step). */
+    if (desk_anim3d_reserve_ns) other+=desk_anim3d_reserve_ns(d);
     uint64_t avail=DESK_HOLD_FRAME_NS>other+DESK_HOLD_MIN_NS ? DESK_HOLD_FRAME_NS-other : DESK_HOLD_MIN_NS;
     uint64_t fit=avail*1000ull/sprite_stage_rate(h);
     /* Until this hold has measured its own staging, one minimal slice a frame:
@@ -6845,6 +6921,14 @@ static int redraw_frame(struct desktop *d)
     }
     /* fx-deskmotion2: no marker outlives its frame (a failed frame too). */
     if (d->frame_marker && marker_wait(d) && complete) { engine_failed(d); complete=0; }
+    /* fx-anim3d: the window image through the 3D engine (anim3d.c), after
+     * the frame's own presents (the scene it uncovers, from RAM) and after
+     * the frame's marker wait: the device's OPEN hands the 2D off-screen
+     * cache over to the 3D heap only with the 2D engine idle (Savage
+     * savage2d_cache_transfer settles a marked copy, refuses an engine it
+     * cannot prove idle), so the wait is the frame's, counted here, not
+     * hidden in the OPEN. */
+    if (complete && desk_anim3d_frame) desk_anim3d_frame(d);
     uint64_t end=time_now(d);
     s->present_ns+=end-begin;
     uint64_t input=d->frame_input_ns;

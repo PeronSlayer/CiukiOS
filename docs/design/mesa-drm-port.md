@@ -149,3 +149,35 @@ copy per clip box), waiting for that copy before it returns. The lease
 presentations (`PRESENT`, `PRESENT_PLANE`) stay lease-only. The Mesa
 `__DRIdrawable` is unchanged (x = y = 0, one full clip rectangle): the
 buffers are drawable-sized and the kernel owns the screen position.
+
+## fx-anim3d amendment: the desktop's own animation client
+
+A third authority beside the present lease and the window region
+([window animations, section 15](window-animations.md#15-large-closes-and-minimises-through-the-3d-engine-fx-anim3d-2026-11-22)):
+the supervisor desktop holding a presentable display grant of this
+framebuffer generation, with `CIUKI_DRM_DESKTOP_TOKEN`
+(`core/display_drawable.c display_desktop_drm_live`), as an X server owns
+the DRI1 front buffer. Its requests go through
+`display_desktop_drm_control`: OPEN takes the screen's size; lease and
+window presentations and READ are refused; `CIUKI_DRM_PRESENT_BOXES`
+(kind 10) copies the named intact plane into screen boxes of a
+`ciuki_present_drawable` record (x = y = 0, the client's size, boxes inside
+the screen and pairwise disjoint) through the family's `present_window`, under
+the drawable lock, and returns once the copies completed. Family obligations
+(Savage, `savage3d_owner.c mesa_open`): no AGP heap for this client, and no
+zero-fill of its heap (no READ, and it presents only boxes it drew whole in the
+same frame). Shared rules (`drm.c`): QUERY with the desktop token answers
+EBUSY beside any client or hardware render3d context; any other process's OPEN,
+and a hardware render3d context (`render3d.c`), closes the desktop's client
+first (`drm_yield_desktop`, record `[3d] desktop yield`); a refused close keeps
+it and the other request gets EBUSY. The native personality's RAM images of
+this client are mapped lazily (`device.c cm_device_open_lazy`: no backing for
+the 31 MiB span aperture until a span access, none for the card heap below its
+texture heap). The desktop's static Mesa registers the Savage adapter alone
+(`apps/desktop/anim3d_mesa.c`); its GL calls are `sdk/mesa/compositor.c`,
+replayed through the real driver and verifier by `tests/host/mesa_anim3d_test.c`.
+Besides the motions the desktop opens this client once a session for its
+calibration (`cm_comp_probe`: one strip drawn at scale one over a window's box
+into the private front plane, then glFinish, i.e. Mesa's `WAIT_IDLE_EMPTY`
+through the verifier's BCI event emit and wait; nothing is presented), so the
+3D path is chosen with the machine's measured fill rate.

@@ -892,7 +892,13 @@ struct desktop {
                  /* fx-animfluid round 4: a ring hold (desk_hold_ring): the largest part
                   * of the box one frame showed by engine copies from the off-screen
                   * rows, those rows (0: no ring hold). */
-                 uint64_t ring_px_max; unsigned ring_rows; } stats;
+                 uint64_t ring_px_max; unsigned ring_rows;
+                 /* fx-anim3d (anim3d.c): frames whose image the 3D engine drew, the
+                  * longest of them (draw and box copy, ns), its largest image (pixels),
+                  * the device's opening and the strips' upload (ns), the 3D rate the
+                  * choice was made with (ps a pixel, 0: none measured), and why the 3D
+                  * engine did or did not carry the motion (enum desk_gpu_reason). */
+                 uint64_t gpu_frames, gpu_ns_max, gpu_px_max, tex_upload_ns, gpu_rate_ps; unsigned gpu_reason; } stats;
         /* fx-deskopen (docs/design/window-animations.md section 9): the
          * hold. While it is active the screen keeps, inside box, the pixels
          * it showed when the hold began (under) with the bands over them;
@@ -1709,6 +1715,7 @@ unsigned desk_tip_ghost_alpha(const struct desktop *, unsigned slot);
 uint64_t desk_tip_deadline(const struct desktop *);
 int desk_tip_active(const struct desktop *);
 void desk_animation_finish(struct desktop *);   /* fx-deskmotion2: end the running animation at once */
+void desk_animation_imageless(struct desktop *);   /* fx-anim3d: the motion goes on without its image */
 /* fx-animfluid round 2: the window image (compositor.c). desk_sprite_take: the image of
  * window i (from_screen: the pixels the screen shows; else the window drawn alone);
  * desk_sprite_damage: its old and new places after a move; desk_sprite_cover: the box an
@@ -1754,6 +1761,7 @@ uint64_t desk_animation_held_restore(const struct desktop *, uint32_t *frame, co
 int desk_hold_begin(struct desktop *, struct desk_box box, int at_end);
 void desk_hold_commit(struct desktop *);
 int desk_hold_pending(const struct desktop *d);   /* fx-animhw */
+void desk_present_now(struct desktop *, struct desk_box);   /* fx-anim3d: composed and presented at once */
 void desk_hold_drop(struct desktop *);
 void desk_hold_release(struct desktop *, struct desk_box);   /* fx-deskopen round 2: a moved window's places */
 /* fx-deskopen: a launch zoom from the click, before the program's window

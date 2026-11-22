@@ -2034,8 +2034,13 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         .aperture_pitch=8192};
     if(a->kind==CIUKI_DRM_QUERY) { *out=0; s->host.free(s->host.ctx,m); return 0; }
     /* fx-agpport: SAVAGEDRIScreenInit runs SAVAGEDRIAgpInit before the
-     * kernel init that names the AGP texture map. */
-    savage_agp_client(m);
+     * kernel init that names the AGP texture map. fx-anim3d: the desktop's
+     * animation client (CIUKI_DRM_DESKTOP_TOKEN) keeps its textures in the
+     * card heap: no AGP heap, so no durable attempt marker (two file writes)
+     * and no 16 MiB allocation and GART binding for each 200 ms animation,
+     * and its per-frame texture reads stay off the AGP 1x bus. */
+    if (a->token==CIUKI_DRM_DESKTOP_TOKEN) m->agp_reason="desktop";
+    else savage_agp_client(m);
     info->agp_texture=c->agp_texture; info->agp_texture_bytes=c->agp_texture_bytes;
     /* fx-agpport Part B switch (display3d.cfg present_overlap=1, default
      * 0): one frame in flight, or the synchronous presentation of before. */
@@ -2043,8 +2048,14 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     int e=xddx_dri1_screen_init(&m->dri1,m,&dri_ops,s->generation);
     if(!e)e=xddx_dri1_finish_screen_init(&m->dri1);
     /* Zero the whole private heap with explicit offscreen linear 2D fills.
-     * No stale pixels or texture bytes from a previous process are exposed. */
-    for(uint32_t at=c->heap_first;!e && at<c->heap_first+c->heap_bytes;) {
+     * No stale pixels or texture bytes from a previous process are exposed.
+     * fx-anim3d: not for the desktop's animation client (CIUKI_DRM_DESKTOP_TOKEN),
+     * which no request lets read its heap (display_drawable.c refuses its
+     * READ) and which shows only planes it drew whole in the same frame:
+     * 12 MiB of fills (about 15 ms of the engine on the T23, one frame of the
+     * desktop) would otherwise open every large window animation. */
+    bool clear=a->token!=CIUKI_DRM_DESKTOP_TOKEN;
+    for(uint32_t at=c->heap_first;clear && !e && at<c->heap_first+c->heap_bytes;) {
         unsigned rows=(c->heap_first+c->heap_bytes-at)/4096u;
         if(rows>256) rows=256;
         uint32_t words[]={0x4bcc8c00u,at,0x10200400u,0,0,(rows<<16)|1024u};

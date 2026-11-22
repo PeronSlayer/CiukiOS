@@ -64,13 +64,13 @@ static struct ciuki_w32_render3d_args drm_args;
 int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
                        const struct fb_device *fb,const struct render3d_window *w)
 {
-    assert(locked && s==(void *)0x5000 && pid==client.pid && fb->generation==device.generation);
+    assert(locked && s==(void *)0x5000 && (pid==client.pid || pid==desktop.pid) && fb->generation==device.generation);
     drm_presents++; drm_window=*w; drm_args=*a; return 0;
 }
 static int fake_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
 {
     (void)data; (void)bytes;
-    assert(!locked && s==(void *)0x5000 && pid==client.pid && fb->generation==device.generation);
+    assert(!locked && s==(void *)0x5000 && (pid==client.pid || pid==desktop.pid) && fb->generation==device.generation);
     dispatches++; a->context=21; return 0;
 }
 #include "../../src/kernel/core/display_drawable.c"
@@ -225,5 +225,70 @@ int main(void)
     display_drawable_barrier();
     assert(!locked);
     puts("PASS fx-glwindow drawable authority, record rules, stamps, swap boxes, exposure repaint, display refusal, exit, windowed DRM client");
+
+    /* fx-anim3d: the desktop's own animation client. Authority: the live
+     * supervisor desktop with a presentable grant of this generation and
+     * the desktop token, nothing else. */
+    const uint32_t T=CIUKI_DRM_DESKTOP_TOKEN, G=device.generation;
+    assert(display_desktop_drm_live(desktop.pid,T,G));
+    assert(!display_desktop_drm_live(client.pid,T,G) && !display_desktop_drm_live(0,T,G));   /* not the desktop */
+    assert(!display_desktop_drm_live(desktop.pid,dh,G) && !display_desktop_drm_live(desktop.pid,T,8));
+    lease_active=true; assert(!display_desktop_drm_live(desktop.pid,T,G)); lease_active=false;   /* a game's lease */
+    presentable_grant=false; assert(!display_desktop_drm_live(desktop.pid,T,G)); presentable_grant=true;   /* DOS full screen, hand-off */
+    desktop.state=PROC_STOPPING; assert(!display_desktop_drm_live(desktop.pid,T,G)); desktop.state=PROC_LIVE;
+    device.present=false; assert(!display_desktop_drm_live(desktop.pid,T,G)); device.present=true;
+    /* OPEN takes the screen's size; rendering requests run unlocked. */
+    unsigned d0=dispatches;
+    r=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=T,.generation=G,
+        .width=640,.height=480,.bytes=sizeof(struct ciuki_drm_info)};
+    assert(!display_desktop_drm_control(service,desktop.pid,&r,user_memory_stub,r.bytes,fake_dispatch) && dispatches==d0+1);
+    r.width=320; assert(display_desktop_drm_control(service,desktop.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-EOPNOTSUPP);
+    r.width=640; assert(display_desktop_drm_control(service,client.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-EACCES);
+    r.generation=8; assert(display_desktop_drm_control(service,desktop.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-EACCES ||
+        display_desktop_drm_control(service,desktop.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-ENODEV);
+    r.generation=G; r.token=dh; assert(display_desktop_drm_control(service,desktop.pid,&r,user_memory_stub,r.bytes,fake_dispatch)==-EACCES);
+    r=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_CONTROL,.token=T,.generation=G,.context=21};
+    assert(!display_desktop_drm_control(service,desktop.pid,&r,0,0,fake_dispatch) && dispatches==d0+2);
+    /* A lease presentation or a window's swap is never the desktop's. */
+    unsigned p0=drm_presents;
+    r.kind=CIUKI_DRM_PRESENT; assert(display_desktop_drm_control(service,desktop.pid,&r,0,0,fake_dispatch)==-EACCES);
+    r.kind=CIUKI_DRM_PRESENT_PLANE; assert(display_desktop_drm_control(service,desktop.pid,&r,0,0,fake_dispatch)==-EACCES);
+    r.kind=CIUKI_DRM_PRESENT_WINDOW; assert(display_desktop_drm_control(service,desktop.pid,&r,0,0,fake_dispatch)==-EACCES);
+    /* Nor a READ of its heap, which OPEN does not zero-fill. */
+    r.kind=CIUKI_DRM_READ; r.bytes=64; assert(display_desktop_drm_control(service,desktop.pid,&r,user_memory_stub,64,fake_dispatch)==-EACCES);
+    r.bytes=0;
+    assert(drm_presents==p0 && dispatches==d0+2);
+    /* PRESENT_BOXES: the named plane into screen boxes, under the lock,
+     * at the same place (the client is the screen), no payload below. */
+    struct ciuki_present_drawable boxes={.version=CIUKI_DRAWABLE_VERSION,.size=sizeof(boxes),.width=640,.height=480,.count=2,
+        .boxes={{0,0,640,100},{200,100,440,380}}};
+    unsigned logs_before=logs;
+    r=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_PRESENT_BOXES,.token=T,.generation=G,.context=21,
+        .resource=CIUKI_DRM_FRONT,.bytes=sizeof(boxes)};
+    assert(!display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch));
+    assert(drm_presents==p0+1 && r.levels==2 && drm_window.x==0 && drm_window.y==0 && drm_window.count==2 &&
+        drm_window.box[1].x1==200 && drm_window.box[1].y2==380 && drm_args.bytes==0 && drm_args.resource==CIUKI_DRM_FRONT &&
+        drm_args.token==T && logs==logs_before+1 && strstr(last_log,"desktop-3d first-frame pid=2 boxes=2 plane=front"));
+    r.resource=CIUKI_DRM_BACK; assert(!display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch));
+    assert(drm_presents==p0+2 && drm_args.resource==CIUKI_DRM_BACK && logs==logs_before+1);
+    /* Bad records copy nothing. */
+    r.resource=CIUKI_DRM_DEPTH; assert(display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch)==-EINVAL);
+    r.resource=CIUKI_DRM_FRONT;
+    struct ciuki_present_drawable wrong=boxes; wrong.boxes[1].x1=100; wrong.boxes[1].y1=50;   /* overlap */
+    assert(display_desktop_drm_control(service,desktop.pid,&r,&wrong,sizeof(wrong),fake_dispatch)==-EINVAL);
+    wrong=boxes; wrong.x=10; wrong.boxes[0].x1=10; assert(display_desktop_drm_control(service,desktop.pid,&r,&wrong,sizeof(wrong),fake_dispatch)==-EINVAL);
+    wrong=boxes; wrong.width=320; assert(display_desktop_drm_control(service,desktop.pid,&r,&wrong,sizeof(wrong),fake_dispatch)==-EINVAL);
+    wrong=boxes; wrong.boxes[1].y2=481; assert(display_desktop_drm_control(service,desktop.pid,&r,&wrong,sizeof(wrong),fake_dispatch)==-EINVAL);
+    assert(display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes)-4,fake_dispatch)==-EINVAL);
+    assert(drm_presents==p0+2 && strstr(last_log,"desktop-3d refused pid=2 error=-22 count=1"));
+    /* No box: nothing copied, success. */
+    wrong=boxes; wrong.count=0; assert(!display_desktop_drm_control(service,desktop.pid,&r,&wrong,sizeof(wrong),fake_dispatch) &&
+        r.levels==0 && drm_presents==p0+2);
+    /* A lease or a suspended grant refuses the copy (the worker then reaps the client). */
+    lease_active=true; assert(display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch)==-EACCES);
+    lease_active=false; presentable_grant=false;
+    assert(display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch)==-EACCES);
+    presentable_grant=true; assert(drm_presents==p0+2 && !locked);
+    puts("PASS fx-anim3d desktop client authority, screen-sized OPEN, lease presentations refused, PRESENT_BOXES plane copies and record rules, lease refusal");
     return 0;
 }

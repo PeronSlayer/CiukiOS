@@ -1,0 +1,89 @@
+/* SPDX-License-Identifier: MIT
+ * fx-anim3d: the desktop's GL compositor over the static Mesa DRI driver.
+ * Private (not an installed SDK header), like ciuki_mesa.h.
+ *
+ * A GL compositor moves a window as a texture drawn by the 3D engine
+ * (docs/design/window-animations.md sections 13.4 and 15). This helper owns
+ * the GL side of that for the desktop: one screen-sized DRM client of the
+ * desktop's own (CIUKI_DRM_DESKTOP_TOKEN, card texture heap only), the
+ * window image as strip textures, one textured quad a strip drawn into the
+ * private front plane by the complete Mesa 7.11.2 savage driver, and the
+ * plane copied into screen boxes by the kernel (CIUKI_DRM_PRESENT_BOXES,
+ * Linux v6.1 savage_dispatch_swap's BCI copy per box). Nothing here programs
+ * a Savage register: the state, texture tiling and command stream are
+ * Mesa's, the verification Linux's (driver rule 3).
+ *
+ * The API takes integers only (the desktop's compositor is integer code);
+ * the floating point stays in Mesa and in compositor.c.
+ */
+#ifndef CIUKI_MESA_COMPOSITOR_H
+#define CIUKI_MESA_COMPOSITOR_H
+#include "device.h"
+#include <stdint.h>
+/* A strip texture: CM_COMP_STRIP_ROWS texel rows, of which the inner
+ * CM_COMP_STRIP_INNER carry image rows and the first and last repeat the
+ * neighbouring strips' rows, so bilinear filtering is continuous across the
+ * seams. 64 rows of a 512-texel strip (CM_COMP_TILE_W) are 128 KiB: one
+ * kernel transfer record (the bound is 256 KiB). */
+#define CM_COMP_STRIP_ROWS 64u
+#define CM_COMP_STRIP_INNER 62u
+/* A strip is at most CM_COMP_TILE_W texels wide: Mesa's savage context sizes
+ * GL_MAX_TEXTURE_SIZE so that a full mip chain fits every texture unit in
+ * the card heap (savage_xmesa.c driCalculateMaxTextureLevels, two units,
+ * not allow_larger_textures): with the 4.28 MiB heap a screen-sized client
+ * leaves at 1024x768x32, 512. A wider image is a grid of strips; a column
+ * seam is not filtered across (CLAMP_TO_EDGE at both sides of it). */
+#define CM_COMP_TILE_W 512u
+#define CM_COMP_STRIPS 64u
+#define CM_COMP_MAX_WIDTH 2048u
+struct cm_comp;
+struct cm_comp_config {
+    uint32_t width, height;      /* the screen (the client's size) */
+    uint32_t generation;         /* framebuffer generation */
+    uint32_t token;              /* CIUKI_DRM_DESKTOP_TOKEN */
+};
+struct cm_comp_stats {
+    uint64_t upload_bytes;       /* texture bytes Mesa uploaded */
+    uint64_t submissions, command_bytes, vertex_bytes, draws;
+    uint64_t frames, presents, boxes;
+    uint32_t fallback_mask;      /* Mesa software fallbacks (must stay 0) */
+    uint64_t software_spans;     /* software span accesses (must stay 0) */
+    uint32_t card_texture_bytes; /* the client's card texture heap */
+    uint32_t texture_need;       /* what the current image's strips take */
+    int error;                   /* first refused request; the helper does nothing more */
+};
+/* Card texture bytes the strips of a w x h image take (0: too wide). */
+uint32_t cm_comp_texture_need(uint32_t w, uint32_t h);
+/* QUERY the layout the device would give (no client, no authority taken):
+ * 0 and the card texture heap's bytes, or the kernel's refusal (EACCES:
+ * not qualified, quarantined or busy; ENODEV...). */
+int cm_comp_query(cm_exchange, void *, const struct cm_comp_config *, uint32_t *texture_bytes);
+/* OPEN the client and create the GL context (ortho screen projection, no
+ * depth, front buffer). 0 and *out, or the refusal. */
+int cm_comp_open(struct cm_comp **out, cm_exchange, void *, const struct cm_comp_config *);
+/* The image to draw (XRGB8888 rows, stride in pixels); the caller keeps
+ * the pixels until cm_comp_close or the next cm_comp_image. Returns the
+ * strip count, or a negative errno (too large for the texture heap). */
+int cm_comp_image(struct cm_comp *, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h);
+/* Upload strip k (Mesa's texstore and tiling, then the kernel's transfer
+ * of the texture into the card heap). 0 or the error. */
+int cm_comp_load(struct cm_comp *, unsigned strip);
+/* Strips loaded so far (all of them: cm_comp_draw may run). */
+unsigned cm_comp_loaded(const struct cm_comp *);
+/* The image scaled into the screen box (x, y, w, h), alpha 0..256 (256:
+ * opaque, no blending), drawn into the private front plane and flushed.
+ * 0 or the error. */
+int cm_comp_draw(struct cm_comp *, int32_t x, int32_t y, int32_t w, int32_t h, unsigned alpha);
+/* This machine's textured fill, measured before a motion depends on it:
+ * strip 0 of the image (loaded) drawn at scale one as quads tiling the
+ * screen box (x, y, w, h), opaque, into the private front plane (never
+ * presented: no box of it reaches the screen), then glFinish (Mesa's BCI
+ * event emitted and waited for: the engine completed the quads). The
+ * caller times the call. 0 or the error. */
+int cm_comp_probe(struct cm_comp *, int32_t x, int32_t y, int32_t w, int32_t h);
+/* The front plane into these screen boxes ([x1,y1,x2,y2), pairwise
+ * disjoint, at most 32); returns when the copies completed. */
+int cm_comp_present(struct cm_comp *, const int32_t (*boxes)[4], unsigned count);
+void cm_comp_close(struct cm_comp *);
+void cm_comp_get_stats(const struct cm_comp *, struct cm_comp_stats *);
+#endif

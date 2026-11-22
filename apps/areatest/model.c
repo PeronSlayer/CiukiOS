@@ -1027,6 +1027,22 @@ void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *
                     unsigned long px = strtoul(rv, NULL, 10);
                     if (px > s->anim_ring_px_max[i]) s->anim_ring_px_max[i] = (uint32_t)(px > 0xffffffffu ? 0xffffffffu : px);
                 }
+                /* fx-anim3d: the 3D path's state (anim3d.h desk_gpu_reason). Refused
+                 * (3D not qualified), busy, lease, yield, cursor and off are the
+                 * adapter's or the session's state; the others (uncalibrated too:
+                 * the session's 3D rate was not measured before the close) left a
+                 * window the 3D engine should have carried without its image. */
+                char gv[16];
+                if (token_value(text, "gpu", gv, sizeof(gv))) {
+                    if (!strcmp(gv, "on") && s->anims_gpu[i] < 65535u) s->anims_gpu[i]++;
+                    int missed = !strcmp(gv, "slow") || !strcmp(gv, "memory") || !strcmp(gv, "late") || !strcmp(gv, "fault") ||
+                                 !strcmp(gv, "disabled") || !strcmp(gv, "unavailable") || !strcmp(gv, "uncalibrated");
+                    if (missed && has_image && !strcmp(iv, "0") && s->anims_gpu_noimage[i] < 65535u) s->anims_gpu_noimage[i]++;
+                    if (token_value(text, "gpu_us_max", rv, sizeof(rv))) {
+                        unsigned long us = strtoul(rv, NULL, 10);
+                        if (us > s->anim_gpu_us_max[i]) s->anim_gpu_us_max[i] = (uint32_t)(us > 0xffffffffu ? 0xffffffffu : us);
+                    }
+                }
             }
             if (imageless) {
                 if (max > s->anim_frame_max_us[i]) s->anim_frame_max_us[i] = max;
@@ -1092,8 +1108,11 @@ static int slice_windows(const struct at_slice *s, struct at_check *c, unsigned 
         if (s->anims_timed[i]) at_figure_u(c->figures, sizeof(c->figures), "anim_frames", s->anim_frames_min[i]);
         at_figure_u(c->figures, sizeof(c->figures), "anim_cap", s->anim_cap_min[i] ? s->anim_cap_min[i] : 1000u);
         if (s->anim_ring_px_max[i]) at_figure_u(c->figures, sizeof(c->figures), "anim_ring_px", s->anim_ring_px_max[i]);
+        if (s->anims_gpu[i]) at_figure_u(c->figures, sizeof(c->figures), "anim_gpu", s->anims_gpu[i]);   /* fx-anim3d */
+        if (s->anim_gpu_us_max[i]) at_figure_u(c->figures, sizeof(c->figures), "anim_gpu_us", s->anim_gpu_us_max[i]);
         if (s->anims_unheld[i]) { c->status = AT_FAIL; at_set_reason(c, "zoom_over_window"); }
         else if (s->anims_ring_noimage[i]) { c->status = AT_FAIL; at_set_reason(c, "anim_ring_no_image"); }
+        else if (s->anims_gpu_noimage[i]) { c->status = AT_FAIL; at_set_reason(c, "anim_3d_no_image"); }   /* fx-anim3d */
         else if (s->anim_fps_min[i] < AT_OPEN_FPS_MIN) { c->status = AT_FAIL; at_set_reason(c, "anim_fps_low"); }
         else if (s->anim_frame_max_us[i] >= AT_OPEN_FRAME_MAX_US) { c->status = AT_FAIL; at_set_reason(c, "anim_frame_slow"); }
         else if (s->anims_short[i]) { c->status = AT_FAIL; at_set_reason(c, "anim_frames_low"); }

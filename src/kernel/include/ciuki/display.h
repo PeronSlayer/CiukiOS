@@ -59,6 +59,14 @@ bool display_drawable_live(uint32_t pid, uint32_t handle, uint32_t generation);
 struct fb_device;
 int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_render3d_args *, void *, uint32_t,
     int (*)(void *, uint32_t, struct ciuki_w32_render3d_args *, void *, uint32_t, const struct fb_device *));
+/* fx-anim3d (core/display_drawable.c): the desktop's own animation client
+ * (CIUKI_DRM_DESKTOP_TOKEN), live while the caller is the supervisor desktop
+ * with a presentable display grant of this framebuffer generation; its DRM
+ * requests on the display worker (PRESENT_BOXES under the drawable lock). */
+bool display_desktop_drm_live(uint32_t pid, uint32_t token, uint32_t generation);
+void display_desktop_yield_record(uint32_t pid, const char *why, int error, uint32_t count);
+int display_desktop_drm_control(void *service, uint32_t pid, struct ciuki_w32_render3d_args *, void *, uint32_t,
+    int (*)(void *, uint32_t, struct ciuki_w32_render3d_args *, void *, uint32_t, const struct fb_device *));
 void display_present_returned(void);
 uint32_t display_change_counter(void);
 void display_console_changed(void); /* sec-k07 */

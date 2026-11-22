@@ -31,7 +31,7 @@
 #define AT_TEXT_MAX 160u
 #define AT_FIGURES_MAX 240u
 #define AT_REASON_MAX 48u
-#define AT_LINE_MAX 512u
+#define AT_LINE_MAX 768u   /* fx-anim3d: the animate record grew past 450 bytes */
 
 #define AT_MANIFEST_PATH "/System/AreaTest/AREATEST.LST"
 #define AT_REQUEST_PATH "/System/Settings/areatest.req"
@@ -335,6 +335,13 @@ struct at_slice {
      * the largest part of a box one frame showed by engine copies (ring_px_max). */
     uint16_t anims_ring_noimage[AT_CHECKS_MAX];
     uint32_t anim_ring_px_max[AT_CHECKS_MAX];
+    /* fx-anim3d: records of a close or minimise that drew no image although the
+     * 3D path should have carried it (gpu= slow, memory, late, fault, disabled,
+     * unavailable or uncalibrated: the maximised window was not carried on an
+     * adapter whose 3D the desktop uses), the records the 3D engine carried (gpu=on) and their
+     * longest 3D frame (gpu_us_max). */
+    uint16_t anims_gpu_noimage[AT_CHECKS_MAX], anims_gpu[AT_CHECKS_MAX];
+    uint32_t anim_gpu_us_max[AT_CHECKS_MAX];
     struct at_game_slice game[AT_GAME_SLOTS];   /* fx-gamecheck */
     unsigned games;
     int probe_blocked;
@@ -415,6 +422,13 @@ void at_slice_line(struct at_slice *, const struct at_manifest *, const char *li
  * anim_frame_slow (a frame of 20 ms or more) or (fx-animfluid, records with
  * duration_ms=) anim_frames_low (fewer than AT_ANIM_FRAMES_MIN frames), with
  * the figures anim_frames=<fewest> and anim_cap=<lowest scale cap, 1000 none>.
+ * fx-anim3d: a large close or minimise that drew no image although the 3D path
+ * should have carried it (gpu= slow, memory, late, fault, disabled, unavailable,
+ * uncalibrated)
+ * fails anim_3d_no_image; the figures anim_gpu=<records the 3D engine carried>
+ * and anim_gpu_us=<their longest 3D frame>. Such records are judged as every
+ * window animation (fps, frame time, frames): the thresholds apply to maximised
+ * windows too.
  * fx-gamecheck: every game check gets gl_s (seconds with a "[3d] second"
  * record), gl_fps and gl_p10 (median and 10th percentile of the seconds at
  * 2 fps or more), presents, shims and dialog; a Quake III recipe fails with
