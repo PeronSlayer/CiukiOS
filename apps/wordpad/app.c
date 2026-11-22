@@ -69,7 +69,7 @@ static const struct du_menu_item edit_template[] = {
     {NC_("menu:wordpad-edit", "&Find..."), M_FIND, K_F, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "Find &Next"), M_FINDNEXT, K_F3, 0, 0}, {NC_("menu:wordpad-edit", "R&eplace..."), M_REPLACE, K_H, DU_CTRL, 0},
     {NC_("menu:wordpad-edit", "Edit &Object"), M_OBJECT_EDIT, 0, 0, 0}, {NC_("menu:wordpad-edit", "Up&date Link"), M_OBJECT_UPDATE, 0, 0, 0},
     {NC_("menu:wordpad-edit", "Lin&ks..."), M_LINKS, 0, 0, 0},
-    {NC_("menu:wordpad-edit", "Object P&roperties"), M_OBJPROPS, DU_KEY_ENTER, DU_ALT, 0}};
+    {NC_("menu:wordpad-edit", "Object Propert&ies"), M_OBJPROPS, DU_KEY_ENTER, DU_ALT, 0}};
 static const struct du_menu_item view_template[] = {
     {NC_("menu:wordpad-view", "&Toolbar"), M_TOOLBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Format Bar"), M_FORMATBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Ruler"), M_RULER, 0, 0, 0}, {NC_("menu:wordpad-view", "&Status Bar"), M_STATUS, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:wordpad-view", "&Options..."), M_OPTIONS, 0, 0, 0}};
@@ -2054,7 +2054,7 @@ static void options_paint(struct du_ui *u, void *ctx)
 static void options_dialog(struct wp_app *a)
 {
     sheet_open(a, D_OPTIONS, _("Options"), 400, 300, _("Options"), options_accept, options_paint);
-    static const char *const names[WP_UNITS] = {NC_("dialog:wordpad-options", "&Inches"), NC_("dialog:wordpad-options", "&Centimeters"), NC_("dialog:wordpad-options", "&Points"), NC_("dialog:wordpad-options", "Pi&cas")};
+    static const char *const names[WP_UNITS] = {NC_("dialog:wordpad-options", "&Inches"), NC_("dialog:wordpad-options", "&Centimeters"), NC_("dialog:wordpad-options", "&Points"), NC_("dialog:wordpad-options", "Pic&as")};
     for (int i = 0; i < WP_UNITS; i++) {
         struct du_widget *w = du_property_control(a->ui, 4 + (unsigned)i, DU_RADIO, 400 + i, (struct du_rect){24, 60 + i * 24, 150, 22}, C_("dialog:wordpad-options", names[i]));
         w->total = 401; w->value = a->units == i;
@@ -2064,7 +2064,7 @@ static void options_dialog(struct wp_app *a)
         struct du_widget *w = du_property_control(a->ui, 8 + (unsigned)i, DU_RADIO, 410 + i, (struct du_rect){204, 60 + i * 24, 170, 22}, C_("dialog:wordpad-options", wraps[i]));
         w->total = 411; w->value = a->wrap[a->format] == i;
     }
-    static const char *const shows[4] = {NC_("dialog:wordpad-options", "&Toolbar"), NC_("dialog:wordpad-options", "&Format bar"), NC_("dialog:wordpad-options", "&Ruler"), NC_("dialog:wordpad-options", "&Status bar")};
+    static const char *const shows[4] = {NC_("dialog:wordpad-options", "&Toolbar"), NC_("dialog:wordpad-options", "&Format bar"), NC_("dialog:wordpad-options", "R&uler"), NC_("dialog:wordpad-options", "&Status bar")};
     const int on[4] = {a->show_toolbar, a->show_format, a->show_ruler, a->show_status};
     for (int i = 0; i < 4; i++) {
         struct du_widget *w = du_property_control(a->ui, 11 + (unsigned)i, DU_CHECKBOX, 420 + i, (struct du_rect){24 + (i % 2) * 170, 168 + (i / 2) * 24, 160, 22}, C_("dialog:wordpad-options", shows[i]));
@@ -3191,7 +3191,7 @@ static void handle_pointer(struct wp_app *a, const struct du_event *e)
     } else if (e->index == DU_POINTER_UP && e->key == 2) {   /* the menu opens on release: the canvas has let go of the pointer by then */
         wp_refresh(a);
         const struct { const char *label; int id; } rows[] = {{C_("menu:wordpad-context", "Cu&t"), M_CUT}, {C_("menu:wordpad-context", "&Copy"), M_COPY}, {C_("menu:wordpad-context", "&Paste"), M_PASTE}, {C_("menu:wordpad-context", "Select &All"), M_SELALL},
-                                                                     {C_("menu:wordpad-context", "&Font..."), M_FONT}, {C_("menu:wordpad-context", "&Bullet Style"), M_BULLET}, {C_("menu:wordpad-context", "&Paragraph..."), M_PARAGRAPH}};
+                                                                     {C_("menu:wordpad-context", "&Font..."), M_FONT}, {C_("menu:wordpad-context", "&Bullet Style"), M_BULLET}, {C_("menu:wordpad-context", "Pa&ragraph..."), M_PARAGRAPH}};
         int sel = has_selection(a);
         for (unsigned i = 0; i < 7; i++) {
             unsigned disabled = (rows[i].id == M_CUT || rows[i].id == M_COPY) && !sel ? DU_ITEM_DISABLED : rows[i].id == M_PASTE && !clipboard_text()[0] ? DU_ITEM_DISABLED : 0;

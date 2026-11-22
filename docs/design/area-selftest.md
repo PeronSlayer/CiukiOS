@@ -558,12 +558,18 @@ own report folder; a leftover of an interrupted run is removed first), created b
 after the last step whatever the verdict (read-only files are made writable first; figure `scratch_left=1` if it could
 not be). A session is never driven in a window someone else has open (`open` refuses a reused window). After a failed
 step the driver presses Escape twice (a menu, an inline name editor or a dialog backs out) and ends the program with End
-Task. Two operations leave the user's state changed in a bounded way: a Delete passes through this user's Recycle Bin
-and is taken back out (Undo, or Restore in `fm.recycle_restore`), and the Undo journal (`files.undo`, ten levels) gets
-the scripts' own levels, so the user's oldest levels may scroll out. Ctrl+Z is pressed only right after the script's
-own rename or delete and only when `binpolicy` found the Recycle Bin route on (otherwise a Delete is permanent, records
-no level, and Ctrl+Z would undo the user's last operation: SKIP instead). Nothing needs media: no floppy, CD, USB stick,
-network server or printer is used.
+Task. A Delete passes through this user's Recycle Bin and is taken back out (Undo, or Restore in
+`fm.recycle_restore`): that round trip is part of what the FM rows prove. The user's Undo history is not touched
+(round 2, lead decision 1): the driver starts every Files session with `--areatest-undo` before its argument
+(`at_ui_private_argument`), and that Files process journals its operations in a private Undo context
+(`apps/files/operations.h` `fm_undo_private`: `areatest.undo` and its lock beside the user's `files.undo` in the
+session's personal settings folder), which it empties when it starts and when it exits. No menu, shortcut, shell
+verb or other program passes the option (host test `UiSessions.test_files_sessions_use_a_private_undo`); the host
+test `private_undo_tests` (`tests/host/desktop/file_operations_test.c`) runs the checks' rename, Recycle Bin delete,
+copy, move and their Undo in the private context and finds the user's journal byte for byte unchanged and its levels
+still undoable. Ctrl+Z is pressed only right after the script's own rename or delete and only when `binpolicy` found
+the Recycle Bin route on (otherwise a Delete is permanent and the Recycle Bin rows cannot be shown: SKIP). Nothing
+needs media: no floppy, CD, USB stick, network server or printer is used.
 
 **Language.** `alt:` and `letter:` press the access key of `<domain>|<context>|<msgid>` as the program translates it
 (`ciuki_dpgettext`, the session's UI language), `dialog:@...` and `title:@...` compare translated titles: the same
@@ -579,7 +585,7 @@ German layouts (as section 3's `files` kind assumes for type-ahead).
 | --- | --- | --- |
 | `fm.rename_undo` | FM-12, FM-17 | F2 on `alpha.abc`, types `bravo.xyz`: the extension warning (`Rename`) appears, Yes renames; Ctrl+Z (Undo Rename, a move job) brings `alpha.abc` back |
 | `fm.delete_undo` | FM-13, FM-17, CD-1 | Delete asks `Confirm File Delete` (a message box: an owned window of Files, record `[desktop] window ... owner=<id>`), Yes removes the file; Ctrl+Z restores it, which only a Recycle Bin delete allows; Shift+Delete asks again and removes it for good |
-| `fm.recycle_restore` | FM-23 | the file deleted to the bin is found in Go > Recycle Bin by its original name and the item's context menu (Application key) Restore puts it back in its original folder. Not File > Restore: in English the bin's File menu gives R&estore and &Empty Recycle Bin the same access key (E), so the key only highlights; reported to the lead |
+| `fm.recycle_restore` | FM-23 | the file deleted to the bin is found in Go > Recycle Bin by its original name and the item's context menu (Application key) Restore puts it back in its original folder. Not File > Restore: in English the bin's File menu gave R&estore and &Empty Recycle Bin the same access key (E), so the key only highlighted (round 2: Empty Recycle &Bin, as Windows 98, and the access-key lint of `docs/design/localization.md`); the context-menu route is kept |
 | `fm.clipboard` | FM-14, FM-18, FM-21 | Ctrl+C / Ctrl+V into a folder holding a smaller `echo.txt`: `Confirm File Replace`, Yes replaces it (size 1000); Ctrl+X / Ctrl+V moves `foxtrot.txt`; Ctrl+A, Ctrl+C, paste into `tango` copies both |
 | `fm.paste_shortcut` | FM-15 | Edit > Paste Shortcut after Ctrl+C creates a CiukiOS shortcut (`CIUKLNK`) in the folder |
 | `fm.copy_to` | FM-16, CD-7 | Edit > Copy To Folder and Move To Folder open Browse for Folder (`du_folder_dialog`) on the current folder; Right, type-ahead `sub`, Tab Tab to OK, Enter: copied / moved |
@@ -592,20 +598,35 @@ German layouts (as section 3's `files` kind assumes for type-ahead).
 | `fm.quickview` | FM-32 | Quick View opens a scratch text file, settles and closes |
 | `cd.print_dialogs` | CD-3 | CiukNote's Ctrl+P opens `Print` and File > Page Setup opens `Page Setup` (libprint), each closed with Escape (nothing printed) |
 | `cd.edit_undo` | CD-10 | CiukNote: typed `xy`, Ctrl+Z (one level, the typing run), typed `q`, Ctrl+S: the file reads `baseq` |
+| `fm.arrange` | FM-3 | View > Large Icons, then View > Arrange Icons by Size, by Type and by Name, then Line Up Icons on three files whose name, size and type orders all differ; Files' record `[files] arrange pid=<p> action=sort\|lineup by=<key> descending=<0\|1> view=<view> auto=<0\|1> items=<n> order=<first names>` (round 2, `apps/files/app.c arrange_record`) must list them in each order. Auto Arrange is not driven (the steps are at the 640-byte script limit) |
+| `cd.filedlg` (kind `win32`) | CD-8 | `rtfm-filedlg.exe`: the Explorer-style GetOpenFileName and GetSaveFileName of COMDLG32 on the fixture's scratch folder; a hook at CDN_INITDONE checks the folder (CDM_GETFOLDERPATH) and the shell view's list (two `*.txt` files listed, `other.dat` filtered out), types a name (CDM_SETCONTROLTEXT, edt1) and presses OK; the returned path, nFileOffset and nFileExtension, and lpstrDefExt appended by Save As |
+| `xf.bitmaps` (kind `win32`) | XF-1 | `rtfm-bitmaps.exe`: LoadImage(IMAGE_BITMAP, LR_LOADFROMFILE) of BITMAPCOREHEADER 24 and 4 bpp, BI_RLE8 (encoded, absolute, delta, end of line), BI_RLE4 and a BITMAPINFOHEADER file whose bfOffBits leaves 20 bytes; size (GetObject) and every defined pixel (GetDIBits, within 8 per channel for a 15/16 bpp display) |
+| `xf.icons` (kind `win32`) | XF-2 | `rtfm-icons.exe`: RT_GROUP_ICON/RT_ICON images in 32 bpp BI_RGB with alpha, 16 bpp BI_BITFIELDS, BITMAPV5HEADER and PNG layouts (LoadImage(IMAGE_ICON)), a 1 bpp CUR file (LoadImage(IMAGE_CURSOR, LR_LOADFROMFILE)) and its RT_CURSOR twin: GetIconInfo kind and hotspot, the colour bitmap's opaque half and the mask's transparent half |
+| `xf.midi` (kind `win32`) | XF-3 | `rtfm-midi.exe`: a Standard MIDI File type 2 of two silent songs through the MCI sequencer command strings: number of tracks 2, length 750 ms, song lengths 250 and 500 ms (the tempo resets at song 2), song 2's position, `play from 0 wait` lasting the songs' length, `seek` into song 2 and its current track |
+| `xf.avi` (kind `win32`) | XF-4 | `rtfm-avi.exe`: four layouts of the host corpus generator (`tests/host/win32/codecs/avi_layouts.py`): `rec ` lists with idx1, RIFF AVI + RIFF AVIX (OpenDML), six streams with duplicate strh/strf, JUNK and an absolute idx1, a 48-byte strh with an odd final chunk and no idx1; AVIFile stream count, every stream's length and every chunk's bytes |
 | `w32.dialogs` (kind `win32`) | CD-9, CD-1 | `dialogs-exercise.exe` (src/probes/win32_dialogs): every standard control class in a DIALOGEX, its keyboard interface, a menu and a MessageBox through USER/GDI; exit code 0. First run outside QEMU: the fixture is "authored, unrun" in `tests/suites/f5-core.json` |
 
-**Rows without a runtime check** (manifest `gap=`): FM-3 `arrangement_shows_only_in_pixels_no_record` (the order of
-the icons is visible only on the screen; a Files record of the arrangement would make it checkable); FM-19
+**Win32 fixtures (round 2, lead decision 4).** `scripts/win32/rtfm_fixture.py` builds one authored source
+(`src/probes/win32_rtfm/exercise.c`, no CRT, GUI subsystem) five times; `builtins.py` stages the programs in
+`/System/Win32/Fixtures` like `w32core.exe`. Each writes its sample files into a folder it creates under the Win32
+temporary folder (`GetTempPath`, else `C:\WINDOWS\TEMP`; new files only, `CREATE_NEW`) and removes it whatever the
+result; its exit code is the mask of the failed sub-checks (bit 31: no scratch folder), so `[win32] exit pid=<p>
+code=<mask>` names them, and each failure also writes `[rtfm] FAIL <mode>.<n> step=<s>` to the inherited stderr. The
+sample bytes are generated at build time; `tests/host/win32/test_rtfm_fixtures.py` checks every import against the
+pinned Wine 10.0 spec widths and the production DLL sources, and reads the samples back with independent readers
+(Pillow for BMP/ICO/CUR/PNG, an SMF reader written from the MIDI Association specification, the production `avi.c`
+built natively). Finding: CiukiOS USER's `LoadImage(IMAGE_ICON, LR_LOADFROMFILE)` fails with
+ERROR_CALL_NOT_IMPLEMENTED (`sdk/win32/user32/dialog.c` LoadImageA: only bitmaps and cursors are read from files),
+while Microsoft's LoadImage reference loads a stand-alone icon file too; `xf.icons` therefore proves the icon layouts
+through resources and reports the file route to the lead instead of failing on it.
+
+**Rows without a runtime check** (manifest `gap=`): FM-19
 `needs_pointer_drag_input_is_keys_only` and FM-38 `needs_pointer_clicks_input_is_keys_only` (marquee, Shift+click on
 Close and Ctrl+double-click need the mouse; AREATEST INPUT takes keys only, section 2, deliberately); FM-31
 `destinations_outside_scratch_or_absent` (Send To writes into the user's Desktop or My Documents, or needs a floppy, a
 mail client or a Briefcase); FM-33 `erases_the_inserted_disk` and FM-34 `erases_the_inserted_disks` (Format and Copy
 Disk destroy the medium's contents: never on the owner's disks); FM-35 `ejects_media_a_person_must_reinsert`; FM-36
-`needs_an_smb_server_on_the_network`; CD-8 `no_win32_program_calling_comdlg32_on_image` (no staged Win32 program calls
-GetOpenFileName; Wine's comdlg32 evidence stays the H1 host gates); XF-1 `no_win32_fixture_loading_core_rle_bmp`, XF-2
-`no_win32_fixture_loading_ico_cur_layouts`, XF-3 `no_type2_midi_file_or_player_fixture`, XF-4
-`no_avi_layout_corpus_or_player_fixture` (the decoders are exercised by host tests only; no program or fixture on the
-image loads such files); XF-5 `reg_files_reached_only_by_typing_a_path` (Registry Editor imports and exports only
+`needs_an_smb_server_on_the_network`; XF-5 `reg_files_reached_only_by_typing_a_path` (Registry Editor imports and exports only
 through its file dialog, which starts in the user's folder; reaching the scratch folder means typing '/' or '\', whose
 keys differ between layouts); XF-6 `no_runtime_zip_consumer_on_image` (the inventory row: no runtime user of `libzip`).
 
@@ -619,3 +640,18 @@ Recycle Bin to Free Disk Space" (`wrkc10_5.htm`: a deleted file is moved to the 
 New), `apps/libdeskui/commdlg.c` (`du_folder_dialog`, tab order), `apps/libdeskui/menu.c` and `dialog.c` (access
 keys), `apps/libdeskui/list.c` (type-ahead), `apps/libdeskui/textarea.c` (one undo level per typing run),
 `apps/desktop/input.c` (`[desktop] window` record).
+Round 2 (fixtures): Microsoft Learn, LoadImageA (<https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-loadimagea>),
+GetIconInfo (<https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-geticoninfo>), GetDIBits
+(<https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getdibits>), bitmap header types and bitmap
+compression (<https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-header-types>,
+<https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-compression>), "Icons in Win32"
+(<https://learn.microsoft.com/en-us/previous-versions/ms997538(v=msdn.10)>: ICONDIR, the CUR hotspot in the entry),
+OPENFILENAMEA (<https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-openfilenamea>), CDN_INITDONE
+(<https://learn.microsoft.com/en-us/windows/win32/dlgbox/cdn-initdone>), CDM_SETCONTROLTEXT
+(<https://learn.microsoft.com/en-us/windows/win32/dlgbox/cdm-setcontroltext>), the MCI `status` command
+(<https://learn.microsoft.com/en-us/windows/win32/multimedia/status>), AVIStreamRead
+(<https://learn.microsoft.com/en-us/windows/win32/api/vfw/nf-vfw-avistreamread>); the MIDI Association Standard MIDI
+Files specification (<https://midi.org/standard-midi-files-specification>, format 2: independent single-track
+sequences); Wine 10.0 `dlls/comdlg32/filedlg.c` (CDN_INITDONE sent after the controls are filled; the file name is
+edt1) and `dlls/comdlg32/tests/filedlg.c` (hooks that answer the dialog themselves); the repository's validation records
+`docs/validation/fx-gap61-formats.md` and `fx-gap61-formats-xf3-xf4.md` for what the decoders accept.

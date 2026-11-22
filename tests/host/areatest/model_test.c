@@ -985,6 +985,9 @@ static void test_ui(void)
     /* a saved text file */
     CHECK(at_text_equal("baseq", 5, "baseq") && at_text_equal("\xef\xbb\xbf" "baseq\r\n", 10, "baseq"));
     CHECK(!at_text_equal("baseqx", 6, "baseq") && !at_text_equal("base", 4, "baseq") && !at_text_equal("", 0, "x"));
+    /* fx-rtfm round 2: Files sessions get the private Undo context, no other program an extra argument */
+    CHECK(at_ui_private_argument("files") && !strcmp(at_ui_private_argument("files"), "--areatest-undo"));
+    CHECK(!at_ui_private_argument("ciuknote") && !at_ui_private_argument("filesx") && !at_ui_private_argument(NULL));
     /* the manifest: steps= belongs to ui and ui needs a valid one */
     static struct at_manifest u;
     const char *ok = "format 1\narea 1 s \"S\"\ncheck fm.x kind=ui area=1 bound=60000 steps=\"mkfile:a.txt;open:files %S;type:a;keys:del;"

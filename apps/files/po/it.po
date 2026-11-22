@@ -41,7 +41,7 @@ msgstr "&Proprietà"
 
 #: apps/files/app.c
 msgctxt "menu:files-file"
-msgid "Safely &remove"
+msgid "Safely r&emove"
 msgstr "Rimuovi in &modo sicuro"
 
 #: apps/files/app.c
@@ -196,7 +196,7 @@ msgstr "&Opzioni cartella..."
 
 #: apps/files/app.c
 msgctxt "menu:files-view"
-msgid "&File Types..."
+msgid "File T&ypes..."
 msgstr "&Tipi di file..."
 
 #: apps/files/app.c
@@ -351,7 +351,7 @@ msgstr "&Giochi"
 
 #: apps/files/app.c
 msgctxt "menu:files-go"
-msgid "Control &Panel"
+msgid "C&ontrol Panel"
 msgstr "Pa&nnello di controllo"
 
 #: apps/files/app.c
@@ -371,7 +371,7 @@ msgstr "&Ripristina"
 
 #: apps/files/app.c
 msgctxt "menu:files-bin"
-msgid "&Empty Recycle Bin"
+msgid "Empty Recycle &Bin"
 msgstr "&Svuota Cestino"
 
 #: apps/files/app.c
@@ -600,8 +600,8 @@ msgstr "Desktop"
 
 #: apps/files/app.c
 msgctxt "files removal"
-msgid "Safely &remove"
-msgstr "Rimuovi in &modo sicuro"
+msgid "Safely r&emove"
+msgstr "Rimuovi in m&odo sicuro"
 
 #: apps/files/app.c
 #, c-format
@@ -612,8 +612,8 @@ msgstr "&Espelli disco %.32s%s%c:"
 #: apps/files/app.c
 #, c-format
 msgctxt "files removal"
-msgid "Safely &remove %.32s%s%c:"
-msgstr "Rimuovi in &modo sicuro %.32s%s%c:"
+msgid "Safely r&emove %.32s%s%c:"
+msgstr "Rimuovi in m&odo sicuro %.32s%s%c:"
 
 #: apps/files/app.c apps/files/network_ui.inc
 msgid "Disconnect Network Drive"
@@ -810,7 +810,7 @@ msgstr "Ag&giorna Preferiti"
 
 #: apps/files/app.c
 msgid "&More Favorites..."
-msgstr "&Altri Preferiti..."
+msgstr "A&ltri Preferiti..."
 
 #: apps/files/app.c
 msgctxt "menu:files-bar"
@@ -1472,7 +1472,7 @@ msgstr "Esplora &risorse"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bin"
-msgid "&Empty Recycle Bin"
+msgid "Empty Recycle &Bin"
 msgstr "&Svuota Cestino"
 
 #: apps/files/app.c
@@ -1497,7 +1497,7 @@ msgstr "&Proprietà"
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Auto&Play"
+msgid "&AutoPlay"
 msgstr "Esecuzione a&utomatica"
 
 #: apps/files/app.c
@@ -1517,7 +1517,7 @@ msgstr "&Stampa"
 #: apps/files/app.c
 msgctxt "files popup item"
 msgid "&Edit"
-msgstr "&Modifica"
+msgstr "Mo&difica"
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1527,21 +1527,21 @@ msgstr "Cond&ivisione..."
 #: apps/files/app.c
 msgctxt "files popup item"
 msgid "Open Containing &Folder"
-msgstr "Apri &cartella contenitore"
+msgstr "Apri cartella di ori&gine"
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Disk &Defragmenter..."
-msgstr "Utilità di defra&mmentazione dischi..."
+msgid "Disk Defra&gmenter..."
+msgstr "Utilità di deframmentazione disc&hi..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Drive &Converter (FAT32)..."
-msgstr "Con&vertitore di unità (FAT32)..."
+msgid "Dri&ve Converter (FAT32)..."
+msgstr "C&onvertitore di unità (FAT32)..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "&Copy Disk..."
+msgid "Cop&y Disk..."
 msgstr "Copia &disco..."
 
 #: apps/files/app.c
@@ -1551,8 +1551,8 @@ msgstr "&Backup..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Disk &Cleanup..."
-msgstr "Pulitura dis&co..."
+msgid "Disk C&leanup..."
+msgstr "Pulitura di&sco..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1571,17 +1571,17 @@ msgstr "Apri c&on..."
 #: apps/files/app.c
 msgctxt "files popup item"
 msgid "&Quick View"
-msgstr "&Visualizzazione rapida"
+msgstr "Visuali&zzazione rapida"
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Play in &Music Player"
+msgid "Play in M&usic Player"
 msgstr "Riproduci in M&usic Player"
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "&Backup / Restore..."
-msgstr "Backup / Ripri&stino..."
+msgid "Bac&kup / Restore..."
+msgstr "Bac&kup / Ripristino..."
 
 #: apps/files/app.c
 msgctxt "files popup item"
@@ -1600,7 +1600,7 @@ msgstr "Crea co&llegamento"
 
 #: apps/files/app.c
 msgctxt "files popup item"
-msgid "Send &To..."
+msgid "Se&nd To..."
 msgstr "In&via a..."
 
 #: apps/files/app.c
@@ -1650,7 +1650,7 @@ msgstr "&Dettagli"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bin"
-msgid "T&humbnails"
+msgid "Thumb&nails"
 msgstr "A&nteprime"
 
 #: apps/files/app.c
@@ -1685,7 +1685,7 @@ msgstr "&Dettagli"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bg"
-msgid "T&humbnails"
+msgid "Thumb&nails"
 msgstr "A&nteprime"
 
 #: apps/files/app.c
@@ -1695,7 +1695,7 @@ msgstr "Di&sponi icone"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bg"
-msgid "&Line Up Icons"
+msgid "Lin&e Up Icons"
 msgstr "A&llinea icone"
 
 #: apps/files/app.c
@@ -1730,7 +1730,7 @@ msgstr "Nuovo documento di &testo"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bg"
-msgid "New &Shortcut..."
+msgid "New Sh&ortcut..."
 msgstr "Nuo&vo collegamento..."
 
 #: apps/files/app.c
@@ -1740,7 +1740,7 @@ msgstr "Nuova immagine &bitmap"
 
 #: apps/files/app.c
 msgctxt "menu:files-popup-bg"
-msgid "New &Document..."
+msgid "New Do&cument..."
 msgstr "N&uovo documento..."
 
 #: apps/files/app.c
@@ -1756,7 +1756,7 @@ msgstr "&Apri"
 #: apps/files/app.c
 msgctxt "menu:files-popup-tree"
 msgid "E&xplore"
-msgstr "&Esplora risorse"
+msgstr "E&splora risorse"
 
 #: apps/files/app.c
 msgid "Cu&t"
@@ -2944,7 +2944,7 @@ msgstr "Arre&sta"
 
 #: apps/files/maintenance_ui.inc
 msgctxt "dialog:files-maint"
-msgid "&Close"
+msgid "C&lose"
 msgstr "&Chiudi"
 
 #: apps/files/maintenance_ui.inc

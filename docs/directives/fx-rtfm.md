@@ -20,3 +20,21 @@ machine self-test). Beta item 10 of build/codex/beta-gap-audit-2026-11-22.md: no
    checks as reference, not QEMU.
 5. Host tests of the runner/model and area_selftest.py validation green; report build/codex/fx-rtfm-report.md with the
    list of new checks, what each proves, and the command the lead uses to run only these checks (ciuki-areatest).
+
+## Lead decisions on round 1 (2026-11-22 18:58) — round 2
+
+Round 1 committed (fda83d291) and merged (ee65caef3).
+1. The self-test must not change the owner's own Undo history: Files gets a private Undo context for operations started
+   by the self-test (an argument areatest passes when it opens Files, never reachable from the normal UI), so the
+   user's Undo levels are untouched; the Recycle Bin round trip of the scratch file stays (it is part of what FM rows
+   prove). Host test proving the user's Undo is unchanged after the checks.
+2. w32.dialogs: accepted; the lead runs dialogs-exercise.exe in QEMU (f5-core) at the next build and reports back.
+3. Duplicate access keys (your Recycle Bin finding: Restore and Empty Recycle Bin both E in English) are a class:
+   checklist item "38 EN contexts with duplicate access keys". Add an l10n lint that fails on two items with the same
+   access key in one menu, dialog or property page (EN and IT catalogues, plus native menus built in code), fix every
+   duplicate it finds following the Windows 98 English and Italian resources (shell32/explorer/comdlg32 menus of the same
+   name as reference), and keep the lint in tests/host/l10n.
+4. Fixtures for XF-1..XF-4, CD-8 and FM-3 (Files arrangement record): yes, in this round — small sample files created by
+   the check in its scratch folder where possible (.reg, .ini, .lnk, .zip as each row needs), a Win32 fixture that opens
+   the common file dialog for CD-8, and a Files log record of the icon arrangement for FM-3.
+5. Rerun area self-test host tests, l10n lint/check, Files/desktop suites; report.

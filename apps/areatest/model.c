@@ -1529,6 +1529,10 @@ int at_text_equal(const char *data, size_t length, const char *expected)
     while (length && (data[length - 1] == '\n' || data[length - 1] == '\r')) length--;
     return length == strlen(expected) && !memcmp(data, expected, length);
 }
+const char *at_ui_private_argument(const char *program)
+{
+    return program && !strcmp(program, "files") ? "--areatest-undo" : NULL;
+}
 
 static int rel_valid(const char *s)
 {

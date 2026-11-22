@@ -52,12 +52,21 @@ check fm.lfn_alias kind=ui area=1 bound=45000 steps="mkfile:Long file name check
 check fm.drive_properties kind=ui area=1 bound=45000 steps="open:files /;keys:alt+enter;dialog:@files||Drive Properties;shot;keys:esc;gone;close" rows=FM-29
 check fm.favorites kind=ui area=1 bound=45000 steps="open:files %S;alt:files|menu:files-bar|F&avorites;letter:files||&Organize Favorites...;dialog:@files||Organize Favorites;shot;keys:esc;gone;close" rows=FM-37
 check fm.quickview kind=ui area=1 bound=30000 steps="mktext:lima.txt=Quick View check;open:quickview %S/lima.txt;shot;close" rows=FM-32
+check fm.arrange kind=ui area=1 bound=60000 steps="mkfile:qa.mmm=300;mkfile:qb.zzz=100;mkfile:qc.ggg=200;open:files %S;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Lar&ge Icons;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Arrange &Icons;letter:files|menu:files-arrange|by &Size;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Arrange &Icons;letter:files|menu:files-arrange|by &Type;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Arrange &Icons;letter:files|menu:files-arrange|by &Name;alt:files|menu:files-bar|&View;letter:files|menu:files-view|Li&ne Up Icons;close" expect="[files] arrange pid=%PID% action=sort by=size descending=0 * order=qb.zzz,qc.ggg,qa.mmm" expect="[files] arrange pid=%PID% action=sort by=type descending=0 * order=qc.ggg,qa.mmm,qb.zzz" expect="[files] arrange pid=%PID% action=sort by=name descending=0 * order=qa.mmm,qb.zzz,qc.ggg" expect="[files] arrange pid=%PID% action=lineup by=name * view=icons * order=qa.mmm,qb.zzz,qc.ggg" rows=FM-3
 check cd.print_dialogs kind=ui area=1 bound=60000 steps="mktext:mike.txt=Print dialog check;open:ciuknote %S/mike.txt;keys:ctrl+p;dialog:@libprint|dialog:print|Print;shot;keys:esc;gone;alt:ciuknote|menu:bar|&File;letter:ciuknote|menu:file|Page Set&up...;dialog:@libprint||Page Setup;shot;keys:esc;gone;close" rows=CD-3
 check cd.edit_undo kind=ui area=1 bound=45000 steps="mktext:november.txt=base;open:ciuknote %S/november.txt;keys:ctrl+end;type:xy;keys:ctrl+z;type:q;keys:ctrl+s;text:november.txt=baseq;close" rows=CD-10
 # fx-rtfm: every standard control class in one DIALOGEX, its keyboard interface, a menu and a MessageBox through the
 # production USER/GDI personality (src/probes/win32_dialogs); the fixture waits 30 s for the QEMU observer's release, then
 # exits with 0 when no check failed.
 check w32.dialogs kind=win32 area=1 bound=60000 program=/System/Win32/Fixtures/dialogs-exercise.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=CD-9,CD-1
+# fx-rtfm round 2: Win32 fixtures (scripts/win32/rtfm_fixture.py, src/probes/win32_rtfm) that write their sample files
+# into a scratch folder of their own under the Win32 temporary folder, call the system DLLs as a program does and remove
+# the folder; the exit code is the mask of the failed sub-checks (src/probes/win32_rtfm/exercise.c), 0 when all held.
+check cd.filedlg kind=win32 area=1 bound=60000 program=/System/Win32/Fixtures/rtfm-filedlg.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=CD-8
+check xf.bitmaps kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-bitmaps.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-1
+check xf.icons kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-icons.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-2
+check xf.midi kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-midi.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-3
+check xf.avi kind=win32 area=0 bound=30000 program=/System/Win32/Fixtures/rtfm-avi.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=XF-4
 check cp.home kind=program area=2 bound=20000 program=control rows=CP-5
 check cp.display kind=program area=2 bound=20000 program=control arg=--panel=display rows=CP-5,DS-1,DS-2,DS-3,DS-4,DS-5,DS-7,DS-8,DS-9
 check cp.mouse kind=program area=2 bound=20000 program=control arg=--panel=mouse rows=CP-11,IN-6,WM-20,WM-21
@@ -321,7 +330,7 @@ row TB-10 area=1
 row TB-11 area=1
 row FM-1 area=1
 row FM-2 area=1
-row FM-3 area=1 gap=arrangement_shows_only_in_pixels_no_record
+row FM-3 area=1
 row FM-4 area=1
 row FM-5 area=1
 row FM-6 area=1
@@ -380,7 +389,7 @@ row CD-4 area=1
 row CD-5 area=1
 row CD-6 area=1
 row CD-7 area=1
-row CD-8 area=1 gap=no_win32_program_calling_comdlg32_on_image
+row CD-8 area=1
 row CD-9 area=1
 row CD-10 area=1
 row FT-1 area=1 gap=no_runtime_check_yet
@@ -566,9 +575,9 @@ row ER-3 area=0 gap=no_runtime_check_yet
 row ER-4 area=0
 row ER-5 area=3
 row ER-6 area=3 gap=no_runtime_check_yet
-row XF-1 area=0 gap=no_win32_fixture_loading_core_rle_bmp
-row XF-2 area=0 gap=no_win32_fixture_loading_ico_cur_layouts
-row XF-3 area=0 gap=no_type2_midi_file_or_player_fixture
-row XF-4 area=0 gap=no_avi_layout_corpus_or_player_fixture
+row XF-1 area=0
+row XF-2 area=0
+row XF-3 area=0
+row XF-4 area=0
 row XF-5 area=0 gap=reg_files_reached_only_by_typing_a_path
 row XF-6 area=0 gap=no_runtime_zip_consumer_on_image

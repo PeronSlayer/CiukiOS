@@ -8043,7 +8043,7 @@ msgstr "Spegni &monitor:"
 
 #: apps/control/power.inc
 msgctxt "dialog:power schemes"
-msgid "Turn off hard &disks:"
+msgid "Turn off hard d&isks:"
 msgstr "Spegni &dischi rigidi:"
 
 #: apps/control/power.inc

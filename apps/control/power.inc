@@ -203,7 +203,7 @@ static void pw_build(struct cp_app *a)
         w = add(a, DU_GROUP, PW_GROUP, 16, 100, CP_WIDTH - 32, 172, title); w->anchors = DU_ANCHOR_GROW_X;
         add(a, DU_LABEL, PW_HEAD_AC, 224, 120, 150, 16, _("Plugged in"));
         if (battery) add(a, DU_LABEL, PW_HEAD_DC, 384, 120, 150, 16, _("Running on batteries"));
-        const char *const rows[] = {C_("dialog:power schemes", "System stand&by:"), C_("dialog:power schemes", "Turn off &monitor:"), C_("dialog:power schemes", "Turn off hard &disks:")};
+        const char *const rows[] = {C_("dialog:power schemes", "System stand&by:"), C_("dialog:power schemes", "Turn off &monitor:"), C_("dialog:power schemes", "Turn off hard d&isks:")};
         for (int t = 0; t < PP_TIMERS; t++) {
             add(a, DU_LABEL, PW_ROW_L0 + t, 32, 146 + t * 32, 180, 16, rows[t]);
             for (int src = 0; src < 1 + battery; src++) {

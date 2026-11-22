@@ -264,6 +264,8 @@ static int ui_open(struct app *a, struct at_check *c, const char *operand, uint6
     char program[AT_ID_MAX], argument[AT_TEXT_MAX] = "";
     size_t name = strcspn(operand, " ");
     snprintf(program, sizeof(program), "%.*s", (int)name, operand);
+    const char *private_argument = at_ui_private_argument(program);   /* fx-rtfm round 2: Files' private Undo */
+    if (private_argument) snprintf(argument, sizeof(argument), "%s%s", private_argument, operand[name] ? " " : "");
     for (const char *p = operand[name] ? operand + name + 1 : ""; *p;) {   /* %S: the scratch folder */
         size_t used = strlen(argument);
         if (p[0] == '%' && p[1] == 'S') { snprintf(argument + used, sizeof(argument) - used, "%s", AT_SCRATCH_DIR); p += 2; }

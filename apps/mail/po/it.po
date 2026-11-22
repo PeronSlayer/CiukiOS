@@ -697,7 +697,7 @@ msgstr "&Importa Rubrica..."
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-file"
-msgid "E&xport Address Book..."
+msgid "&Export Address Book..."
 msgstr "E&sporta Rubrica..."
 
 #: apps/mail/mail_view.c

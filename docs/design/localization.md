@@ -259,8 +259,8 @@ code edits do not churn the catalog. A new directory needs a
   it fails on a marked string without a translation, an unused or duplicate
   entry, a fuzzy entry, a changed plural, mismatched format specifiers, a
   lost or added accelerator (or one not on a letter, digit or `?`), a lost
-  ellipsis or trailing newline, a duplicate accelerator inside a
-  `menu:`/`dialog:` context, a wrong `Plural-Forms`/charset header, an
+  ellipsis or trailing newline, an access key used twice in one menu,
+  dialog or page, in English or Italian (section 10), a wrong `Plural-Forms`/charset header, an
   `l10n.h` whose domain differs, a `.c` using `_()` without including
   `l10n.h`, or a header expanding `_()`.
 - `make image` compiles the catalogs (`l10n_payloads`); the same check runs
@@ -680,3 +680,66 @@ strings); the Control Panel's Display language strings are in
 production shell at 1024x768 in English and Italian; English is
 pixel-identical with no catalog, an English language or `LC_ALL=C`.
 Review copies: `build/codex/fx-l10n/infra/`.
+
+## 10. Access keys unique per menu, dialog and page (fx-rtfm round 2, 2026-11-22)
+
+Rule. Microsoft's Windows UX guidelines, "Keyboard"
+(<https://learn.microsoft.com/en-us/windows/win32/uxguide/inter-keyboard>):
+"Assign unique access keys within a menu level" and, for dialog boxes,
+"Whenever possible, assign unique access keys to all interactive controls or
+their labels"; when an access key is not unique, pressing it only moves the
+focus instead of choosing the item. CiukiOS applies the rule to every menu,
+dialog and property page, in the English source strings and in every
+catalogue. The finding that started it: the Recycle Bin's File menu had
+`R&estore` and `&Empty Recycle Bin` (both E in English; Windows 98 puts
+Empty on B).
+
+`scripts/l10n.py check` (also run by `make l10n-check` and the image build)
+fails with `access key '<k>' twice in <group> (English|Italian): [...]`.
+Groups (`access_key_groups`):
+
+1. a catalogue context `menu:<x>`, `dialog:<x>` or `page:<x>` (D11): one menu,
+   dialog or property page;
+2. menus built in code: a `struct du_menu`/`struct du_menu_item` array
+   initializer (one array, one menu); the elements one function assigns to
+   one array as `(struct du_menu_item){...}`/`(struct du_menu){...}`; and the
+   calls of a file's builder function, listed in `config/l10n.json`
+   `access_key_builders` (Files `popup_add`, Control Panel `pw_menu_item`,
+   NetSurf `add`), between two `du_popup()`, `return` or `else`. The labels
+   of one element (a ternary such as Pause/Resume) are alternatives and are
+   not compared with each other.
+
+Items of one group that a program never shows together are listed in
+`config/l10n.json` `access_key_exclusive` with the condition that separates
+them; an entry that excuses no duplicate fails the check, so the list cannot
+go stale. Five entries: Files' item popup (Format only on a USB/floppy drive
+item vs Open Containing Folder only in Find results; Italian u of AutoPlay on
+a drive item vs Play in Music Player below a drive root; Italian o of Open
+With on a file vs Drive Converter on a drive item) and the libprint
+`dialog:page setup` context, which serves two dialogs and the pages of one
+sheet (Port on the Details page vs Portrait on the Paper page; Name only in
+the printer Properties vs Printer... only in Page Setup).
+
+Choice of the new key, in order: the key of the Windows 98 resource of the
+same name; otherwise Wine's resource of the same program as a proxy (Wine
+`dlls/comdlg32/comdlg32.rc` Page Setup `L&eft:`/`T&op:`,
+`programs/wordpad/wordpad.rc`; ReactOS
+`base/applications/mspaint/lang/en-US.rc` `C&opy to...`; all at tag
+`wine-10.0` / ReactOS master); otherwise the first free letter of the most
+distinctive word. Translations keep their wording; an Italian key moves to a
+free letter of the same text, and the text changes only where no letter of it
+is free (Open Containing Folder: `Apri cartella di ori&gine`). Sources:
+<https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/comdlg32/comdlg32.rc>,
+<https://github.com/wine-mirror/wine/blob/wine-10.0/programs/wordpad/wordpad.rc>,
+<https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/shell32/shell32.rc>,
+<https://github.com/reactos/reactos/blob/master/base/applications/mspaint/lang/en-US.rc>.
+
+Out of scope of the lint (recorded, not checked): dialogs and pages built
+with plain `_()` labels outside a `dialog:`/`page:` context (System
+Configuration, Accessibility Options, the dial-up objects and the mail
+account dialog had candidate duplicates when their builder calls were
+grouped per function; a function there often builds several tabs, so the
+grouping needs per-dialog contexts first), and labels chosen at run time
+(Files' type verbs and Safely Remove/Eject; the Italian `&Espelli disco`
+still shares E with `&Elimina` on an optical drive item).
+
