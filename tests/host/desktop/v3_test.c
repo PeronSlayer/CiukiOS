@@ -351,11 +351,20 @@ static void appearance_snapshots(void)
     struct ciuki_message bad=m;desk_put32(bad.data+16,1);assert(!desk_parse(&bad,1,NULL,&p));
     bad=m;desk_put32(bad.data+24,16);assert(!desk_parse(&bad,1,NULL,&p));
     assert(!desk_v3_receive(&d,root,&m));flush();
-    /* fx-syscolor: the record is desk_win32_appearance's: the saved appearance. Round 2 (lead decision 2): a
-     * title size the user saved reaches USER unchanged (iCaptionHeight 24, SM_CYCAPTION 25 as on Windows). */
-    static struct appearance sent; desk_win32_appearance(&sent,d.sh.cfg.theme,&d.sh.cfg.appearance,1,NULL);
-    assert(sent.dpi==144 && sent.item[AP_ACTIVE_TITLE].size==24 && sent.item[AP_INACTIVE_TITLE].size==24);
-    assert(sent.item[AP_ACTIVE_TITLE].size==d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size);
+    /* fx-syscolor: the record is desk_win32_appearance's: the saved appearance. Round 3 (lead decision 2): the
+     * customised caption is keyed on the title size differing from the skin's, so this saved appearance, whose
+     * title is the skin's own 24 px, keeps iCaptionHeight 20 (SM_CYCAPTION 21); a title size the user changed
+     * reaches USER unchanged (30: iCaptionHeight 30, SM_CYCAPTION 31 as on Windows). */
+    static struct appearance sent;
+    {
+        struct appearance changed=d.sh.cfg.appearance;
+        assert(changed.item[AP_ACTIVE_TITLE].size==24);
+        changed.item[AP_ACTIVE_TITLE].size=changed.item[AP_INACTIVE_TITLE].size=30;
+        desk_win32_appearance(&sent,d.sh.cfg.theme,&changed,1,NULL);
+        assert(sent.item[AP_ACTIVE_TITLE].size==30 && sent.item[AP_INACTIVE_TITLE].size==30);
+    }
+    desk_win32_appearance(&sent,d.sh.cfg.theme,&d.sh.cfg.appearance,1,NULL);
+    assert(sent.dpi==144 && sent.item[AP_ACTIVE_TITLE].size==20 && sent.item[AP_INACTIVE_TITLE].size==20);
     states=0;uint32_t serial=0;char encoded[AP_HEX_BYTES+1];ap_encode(&sent,encoded);
     for(unsigned k=before;k<fake_sent;k++)if(fake_messages[k].data[1]==DESK_INPUT_STATE) {
         assert(fake_messages[k].length==16+DESK_INPUT_VALUES*4+16+DESK_APPEARANCE_PART_BYTES && desk_parse(&fake_messages[k],0,NULL,&p));

@@ -16,32 +16,32 @@
   "frames": {
     "combo-dropped-640x480": {
       "height": 480,
-      "sha256": "cb9426e2f3ee8de4db06464388135820f28730d92879ba14dbb01d0c7bc40257",
+      "sha256": "8294c9b6571e91413e4108d18686d865e9e0900caeacbe3b9648d43779058eb5",
       "width": 640
     },
     "combo-dropped-800x600": {
       "height": 600,
-      "sha256": "848449ad1763d4e801f5339164e2413833b71a6cdeb8ef8ae1521b3fc3a76036",
+      "sha256": "ab7d91510f5ce1aef05a3df2e75b9c75a95b6c854659692f95e60ab521714caa",
       "width": 800
     },
     "controls-edit-focus-640x480": {
       "height": 480,
-      "sha256": "9c6e6c0018c75767cfa55eac40bb6d44c4dab799b3a9b3e4115bb65e8bbe22a2",
+      "sha256": "a3c3a1182ae3534f3a6100fa2094576dfdf8c825a06167acb615a7d8bb414835",
       "width": 640
     },
     "controls-edit-focus-800x600": {
       "height": 600,
-      "sha256": "d8de161fedf26838ec92061af86cc17e3a5593072d9b7c9fb809653e1f028000",
+      "sha256": "a1eba93e7332c87d3bfb4b7469f49fb71a7be829308d868e0d83439023b44733",
       "width": 800
     },
     "controls-gallery-640x480": {
       "height": 480,
-      "sha256": "e98e2183c80a3c09d15039b4e6c584e6a7abe52725e7297a446e6fe177e3c108",
+      "sha256": "1d346d81d08bffa2763746fda8ce44dca5821cf5586769ef480f5665081f4d46",
       "width": 640
     },
     "controls-gallery-800x600": {
       "height": 600,
-      "sha256": "80c8094d06839980a4f556d022b41dc23db40633182ca384886c83c9d287649e",
+      "sha256": "c0856949b4a32f4e0f5a1fece826461bc5b78dd383387e0f493d55380992cf1d",
       "width": 800
     },
     "dialog-classic-640x480": {
@@ -66,22 +66,22 @@
     },
     "menu-bar-640x480": {
       "height": 480,
-      "sha256": "b52a09b6ca52fdccbaed959d55b185cb3fd69bece2d5eeec7dbcdc18bfc9220d",
+      "sha256": "43d77d50f471be64d7e87990f03ae698692245edbf06f1b5d4218e276c0c0737",
       "width": 640
     },
     "menu-bar-800x600": {
       "height": 600,
-      "sha256": "65db2d29cd6f2bfc3ae9db476aa29279bd26357adeb38c65004e16e1881c02b2",
+      "sha256": "2e2f5988460efd05c825046eeeafbdd93e3df9bfb532fd1071e707231ef94c28",
       "width": 800
     },
     "menu-open-submenu-640x480": {
       "height": 480,
-      "sha256": "5571e6035eed118ffa17652c774ed83538332266b24eba90b09742fc64fd78c3",
+      "sha256": "87f375488e7ad2ee5c8c27be281630264a2ca2cb17a0b9f054846fcc8518b604",
       "width": 640
     },
     "menu-open-submenu-800x600": {
       "height": 600,
-      "sha256": "146d7d8f8a9fd787fe21a7f1f488145785b59b3dedc47f5caf7f99ed9f04e282",
+      "sha256": "6bce04ff48bf281fa3a28ef75d8bd591774334292ed93d7284ece943bab5990a",
       "width": 800
     },
     "msgbox-abortretryignore-hand-640x480": {

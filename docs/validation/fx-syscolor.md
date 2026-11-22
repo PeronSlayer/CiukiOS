@@ -227,16 +227,118 @@ published Windows Standard colours.
    `config/wine-upper.json` was restored unchanged. The frames are not
    hash-pinned (predicates only): the stand-in has no native caption.
 
+## Round 3 (lead decisions of 2026-11-22 21:50)
+
+Sources added: Microsoft Learn GetSystemMetrics
+(<https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetrics>):
+SM_CYMENU "The height of a single-line menu bar, in pixels", SM_CYSMCAPTION
+"The height of a small caption", SM_CXSMSIZE/SM_CYSMSIZE "The width/height
+of small caption buttons", SM_CXMENUSIZE/SM_CYMENUSIZE "The width/height of
+menu bar buttons", SM_CYSIZE "The height of a button in a window caption or
+title bar". NONCLIENTMETRICS
+(<https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-nonclientmetricsa>):
+iSmCaptionWidth "The width of small caption buttons", iSmCaptionHeight "The
+height of small captions", iMenuWidth "The width of menu-bar buttons",
+iMenuHeight "The height of a menu bar". AdjustWindowRectEx
+(<https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-adjustwindowrectex>):
+"does not add extra space when a menu bar wraps to two or more rows". Wine
+10.0 `dlls/win32u/sysparams.c` get_system_metrics (SM_CYMENU
+`ncm.iMenuHeight + 1`, SM_CYSMCAPTION `ncm.iSmCaptionHeight + 1`, SM_CXSMSIZE
+`entry_SMCAPTIONWIDTH`, SM_CYSMSIZE `ncm.iSmCaptionHeight`, SM_CXMENUSIZE
+`entry_MENUWIDTH`, SM_CYMENUSIZE `ncm.iMenuHeight`, SM_CYSIZE
+`ncm.iCaptionHeight`; defaults `MENUHEIGHT`/`MENUWIDTH` -270 twips = 18 px,
+`SMCAPTIONHEIGHT`/`SMCAPTIONWIDTH` -225 twips = 15 px), `dlls/win32u/menu.c`
+calc_menu_bar_size ("Start with a 1 pixel top border. This corresponds to the
+difference between SM_CYMENU and SM_CYMENUSIZE"; rows `SM_CYMENU - 1`) and
+`dlls/win32u/defwnd.c` adjust_window_rect (`iMenuHeight + 1`), `dlls/user32/
+combo.c` COMBO_Create (the CBS_SIMPLE list is a child ComboLBox with
+WS_EX_CLIENTEDGE). The Resource Kit (`wrkc05_4.htm`, WIN.INI entries moved
+to the registry) lists CaptionHeight, CaptionWidth, MenuHeight, MenuWidth,
+SmCaptionHeight and SmCaptionWidth under WindowMetrics.
+
+1. SM_CYCAPTION = caption-button height + 1 for every scheme: kept as
+   round 2 implemented it.
+2. Customised caption keyed on the title size. `theme.c
+   desk_win32_appearance` now maps a title item equal to the skin's own
+   (24 px) to iCaptionHeight 20 whether or not an appearance is saved, as it
+   already did for the menu item: an appearance that changed only colours or
+   fonts keeps SM_CYCAPTION 21; a title size the user changed reaches USER
+   unchanged (30 gives SM_CYCAPTION 31). The 20 is the skin's 24 px band
+   less the skin's 3 px frame border, so the mapping also requires the
+   frame border to be the skin's: the published "Windows Standard (extra
+   large)" scheme (title 24 over a 1 px border) keeps iCaptionHeight 24
+   (the first run of `syscolor_test.c` caught it answering 20). Tests:
+   `v3_test.c` (saved appearance with the skin's 24 px title sends 20; the
+   same with 30 sends 30), `syscolor_test.c` (saved 18/24/30 give 18/20/30
+   on both skins; a colour-only appearance gives 20 and its colours; the
+   skin's 24 px title over a 1 px border is kept; every classic scheme keeps
+   its published title).
+3. Menu and small-caption metrics against Wine and Microsoft Learn
+   (`system.c`):
+   - SM_CYMENU (15) = iMenuHeight + 1: 19 without a desktop and for every
+     scheme whose menu item is 18 (the skins' 19 px rows report iMenuHeight
+     18, so SM_CYMENU now equals the desktop's own row).
+   - SM_CYSMCAPTION (51) = iSmCaptionHeight + 1, SM_CXSMSIZE (52) =
+     iSmCaptionWidth, SM_CYSMSIZE (53) = iSmCaptionHeight (51 answered the
+     width dimension and 52 the height).
+   - Without a desktop the small caption is Windows Standard's 15 x 15
+     (SM_CYSMCAPTION 16, SM_CXSMSIZE 15, SM_CYSMSIZE 15) and
+     SPI_GETNONCLIENTMETRICS reports the same iSmCaptionWidth/Height (it
+     reported 16/21 while GetSystemMetrics answered 18/18/17).
+   - The menu bar follows Wine: `menu.c bar_layout` starts with a 1-pixel
+     line (filled with COLOR_MENU) and lays rows of SM_CYMENU - 1
+     (iMenuHeight), so a single-line bar is SM_CYMENU high; AdjustWindowRectEx
+     adds SM_CYMENU for a menu (it added a constant 18). A window with a
+     menu bar therefore has its client area 1 pixel lower than before (bar
+     19 px instead of 18).
+   - Not changed: SM_CYSIZE (31) still answers the caption-button width
+     dimension (Wine: iCaptionHeight). Wine's comctl32 status bar sizes
+     itself from SM_CYSIZE (`status.c` STATUSBAR_WMCreate minHeight), so
+     the fix would move status bars by 2 px under the skins; left for a lead
+     decision.
+   Tests: `user32_test.c` (no desktop: 19, 16/15/15, 18/18 and the NCM
+   items; ap_default records: 19, 19/18/18; every High Contrast table:
+   relations against the classic table), dialogs `metrics` mode (Wine
+   relations against SPI_GETNONCLIENTMETRICS, the no-desktop values,
+   AdjustWindowRectEx adds SM_CYMENU) and `win98-input` mode (menu bar items
+   SM_CYMENU - 1 high below the 1-pixel line, client area SM_CYMENU below the
+   bar's top).
+4. The eight Wine COMDLG32/COMCTL32 frames are pinned by SHA-256 in
+   `tests/host/win32/wine/syscolor-frames-goldens.json` (re-pin with
+   `CIUKI_SYSCOLOR_PIN_WINE_FRAMES=1` after review).
+5. List rows clipped to the list's client area (`controls.c rows_clip`):
+   the CBS_SIMPLE list drawn by the combo box inside its sunken edge (where
+   "Delta" covered both bottom edge rows) and the drop-down ComboLBox inside
+   its frame, as Windows where those borders are non-client.
+
+Frame review (old render from the HEAD user32 sources, restored afterwards,
+against the new render; pixel diff, then by eye):
+
+- Dialog frames: `combo-dropped`, `controls-edit-focus`, `controls-gallery`
+  (both sizes): 40 pixels each, only in the two bottom edge rows of the
+  CBS_SIMPLE list (now solid 3D light 192 and 3D highlight 255).
+  `menu-bar` and `menu-open-submenu` (both sizes): every changed pixel is the
+  content one row lower (916 / 1,076 / 4,166 / 4,326 pixels), with the new
+  COLOR_MENU line above the items; the popup opens one row lower. The other
+  frames did not change. The bridge frames compare against the same
+  manifest. MPR frames unchanged.
+- Scheme frames (`syscolor-goldens.json`): the four `-controls` frames change
+  only in the same edge rows (40, 21 in HC Black); the four `-notepad`
+  frames move one row down below the menu bar (about 22,100 pixels, all a
+  one-row shift except one row of the vertical scroll bar's dither, 16-17
+  pixels, where the client area is one pixel shorter). Property sheets
+  unchanged.
+- Win16 `notepad16` (menu bar): 4,095 pixels, all a one-row shift; screen
+  CRC `3bb653e3` -> `dc488c97`.
+- Wine frames: rendered twice with identical hashes, reviewed by eye, pinned.
+
 ## Open points
 
 - The harness stand-in frames (dialogs suite and H1) have no native
   desktop caption; the real frame is the desktop's own.
-- The list box's partial last item draws its bottom glyph row over the
-  inner 3D-light edge row (seen in the item 1 diff; pre-existing, not a
-  colour defect).
-- Outside lead decision 2, not changed: SM_CYMENU (15) answers the menu
-  item size without the `+ 1` Windows adds (Wine: `iMenuHeight + 1`), and
-  `system.c GetSystemMetrics` answers SM_CYSMCAPTION (51) with the
-  small-caption width dimension and SM_CXSMSIZE/SM_CYSMSIZE (52/53) with the
-  small-caption height, where Wine has SM_CYSMCAPTION = `iSmCaptionHeight + 1`
-  and SM_CXSMSIZE/SM_CYSMSIZE = SmCaptionWidth/`iSmCaptionHeight`.
+- Round 3: the list box clipping and the SM_CYMENU / 51-53 items above are
+  closed. SM_CYSIZE (31) answers the caption-button width dimension, not
+  iCaptionHeight as Wine (round 3, item 3: lead decision).
+- GetMenuBarInfo OBJID_MENU item 0 returns the union of the item
+  rectangles (below the 1-pixel line); Wine returns item 0's top plus the
+  bar height. Not changed.

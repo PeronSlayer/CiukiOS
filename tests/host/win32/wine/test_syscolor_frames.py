@@ -13,8 +13,14 @@ open windows when a box has been idle and closes it with Alt+F4.
 
 The PNGs go to build/codex/fx-syscolor-frames/wine-<scheme>-<open|controls>.png
 for review by eye. Host evidence on the production DLLs, not a guest run.
+
+Round 3 (lead decision 4): the eight frames are pinned by the SHA-256 of their
+pixels in syscolor-frames-goldens.json, as the dialogs suite's scheme frames
+(tests/host/win32/dialogs/syscolor-goldens.json). After reviewing a changed
+frame by eye, re-pin with CIUKI_SYSCOLOR_PIN_WINE_FRAMES=1.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,6 +37,7 @@ from tests.host.win32.wine import test_filedlg as fd
 ROOT = Path(__file__).resolve().parents[4]
 OUT = ROOT / 'build/host/win32/syscolor-frames'
 SOURCE = ROOT / 'tests/win32/fixtures/comctl32/schemes.c'
+GOLDENS = Path(__file__).resolve().parent / 'syscolor-frames-goldens.json'
 REVIEW = ROOT / 'build/codex/fx-syscolor-frames'
 IMPORTS = {name: 'user32' for name in ('SendMessageA', 'GetDlgItem', 'DialogBoxIndirectParamA', 'EndDialog',
                                        'GetSysColor')}
@@ -84,7 +91,7 @@ class SchemeFrameTests(unittest.TestCase):
         schemes = records()
         self.assertEqual(set(schemes), set(SCHEMES))
         REVIEW.mkdir(parents=True, exist_ok=True)
-        record = {}
+        record, pinned = {}, {}
         for tag in SCHEMES:
             with self.subTest(scheme=tag):
                 root = folder / tag / 'root'
@@ -130,6 +137,7 @@ class SchemeFrameTests(unittest.TestCase):
                     record[name] = {'width': width, 'height': height,
                                     'face': pixels.get(face, 0), 'window': pixels.get(window, 0),
                                     'highlight': pixels.get(highlight, 0)}
+                    pinned[name] = hashlib.sha256(raw).hexdigest()
                     # The dialog face and the list/edit window colour are the scheme's.
                     self.assertGreater(pixels.get(face, 0), 5000, (name, record[name]))
                     self.assertGreater(pixels.get(window, 0), 1000, (name, record[name]))
@@ -139,3 +147,9 @@ class SchemeFrameTests(unittest.TestCase):
                         self.assertGreater(pixels.get(highlight, 0), 100, (name, record[name]))
         (REVIEW / 'wine-manifest.json').write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
         print(json.dumps(record, indent=2, sort_keys=True))
+        # Round 3 (lead decision 4): pinned by hash after review by eye; eight distinct frames.
+        self.assertEqual(len(pinned), 2 * len(SCHEMES))
+        self.assertEqual(len(set(pinned.values())), len(pinned))
+        if os.environ.get('CIUKI_SYSCOLOR_PIN_WINE_FRAMES') == '1':
+            GOLDENS.write_text(json.dumps(pinned, indent=2, sort_keys=True) + '\n')
+        self.assertEqual(pinned, json.loads(GOLDENS.read_text()))

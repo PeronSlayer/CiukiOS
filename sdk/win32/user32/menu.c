@@ -757,10 +757,17 @@ static int bar_item_width(const struct mitem *it, const struct u32_font_info *f)
     return bw + 8;
   return label_width(it->text, f) + 16;
 }
-/* Menu bar rows inside the client width. */
+/* Menu bar rows inside the client width. fx-syscolor round 3, Wine 10.0
+ * win32u/menu.c calc_menu_bar_size and calc_menu_item_size: the bar starts
+ * with a 1-pixel top line ("the difference between SM_CYMENU and
+ * SM_CYMENUSIZE") and each row is SM_CYMENU - 1 (iMenuHeight) high, so a
+ * single-line bar is SM_CYMENU (Microsoft Learn GetSystemMetrics: "The height
+ * of a single-line menu bar"), as AdjustWindowRectEx adds. */
 static int bar_layout(struct menu *m, int width) {
   const struct u32_font_info *f = u32_font_info(menu_font(0));
-  int row = GetSystemMetrics(15), x = 0, y = 0;
+  int row = GetSystemMetrics(15) - 1, x = 0, y = 1;
+  if (row < 1)
+    row = 1;
   if (width <= 0)
     width = 1;
   for (UINT i = 0; i < m->count; i++) {
@@ -786,7 +793,7 @@ static int bar_layout(struct menu *m, int width) {
         OffsetRect(&m->items[k].rect, shift, 0);
       break;
     }
-  return m->count ? y + row : row;
+  return y + row;
 }
 int u32_menu_height(struct u32_window *w) {
   struct menu *m = w ? menu(w->menu) : 0;
