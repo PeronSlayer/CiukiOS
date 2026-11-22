@@ -26,8 +26,10 @@
 #include "../accessories/acc.h"
 #include "../desktop/profile.h"      /* fx-gamecheck: the Start Menu folders of this session */
 #include "../desktop/shell_link.h"   /* fx-gamecheck: the CiukiOS .lnk codec (desk_link_decode/encode) */
+#include "../desktop/personal_dir.h" /* fx-rtfm: this user's recycle.cfg (desk_session_path) */
 #include <ciuki/abi.h>
 #include <ciuki/devices.h>
+#include <ciuki/fileinfo.h>          /* fx-rtfm: attributes and the 8.3 alias of a scratch file */
 #include <ciuki/input_abi.h>
 #include <ciuki/power.h>
 #include <ciuki/proc.h>
@@ -1441,6 +1443,7 @@ static unsigned check_standby(struct app *a, struct at_check *c, uint64_t t0)
 
 static int read_text(const char *path, char **out, size_t *length);
 #include "games.inc"   /* fx-gamecheck */
+#include "ui.inc"      /* fx-rtfm: scripted user sessions (kind ui) */
 
 static void run_check(struct app *a, struct at_check *c)
 {
@@ -1465,6 +1468,7 @@ static void run_check(struct app *a, struct at_check *c)
     case AT_KIND_INPUT: s = check_input(a, c, t0); break;
     case AT_KIND_FILES: s = check_files(a, c, t0); break;
     case AT_KIND_GAME: s = check_game(a, c, t0); break;
+    case AT_KIND_UI: s = check_ui(a, c, t0); break;
     default: s = AT_SKIP; at_set_reason(c, "unknown_kind"); break;
     }
     shots_check_figures(c);   /* fx-areashots: the check's own time excludes the shots' */

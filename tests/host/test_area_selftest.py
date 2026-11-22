@@ -186,7 +186,7 @@ class Manifest(unittest.TestCase):
         expected = [f"area {a} {k} {n}" for a, (k, n) in sorted(self.manifest.areas.items())]
         for c in self.manifest.checks.values():
             preds = "".join(f"e:{e};" for e in c.expect) + "".join(f"r:{r};" for r in c.reject)
-            expected.append(f"check {c.id} {c.kind} {c.area} {c.bound} {c.program}|{c.arg}|{c.kernel}|{preds}|{','.join(c.rows)}")
+            expected.append(f"check {c.id} {c.kind} {c.area} {c.bound} {c.program}|{c.arg}|{c.kernel}|{preds}|{','.join(c.rows)}|{c.steps}")
         expected += [f"row {r.id} {r.area} {r.gap}" for r in self.manifest.rows.values()]
         self.assertEqual(dump, expected)
 
@@ -206,6 +206,128 @@ REPORT = """CiukiOS area self-test format=1 run=0badc0de request=1234abcd build=
 CHECK PASS shell.menu kind=menu area=1 ms=812 pid=0 rows=SM-1,SM-2,SM-5,SM-6,SM-7,SM-9 menus=9 entries=88 duplicates=0
 CHECK FAIL cp.display kind=program area=2 ms=20004 pid=41 rows=CP-5 reason=not_settled open_ms=900
 """
+
+
+class UiSessions(unittest.TestCase):
+    """fx-rtfm: the scripted Files, common-dialog and interchange checks (kind ui, docs/design/area-selftest.md 10)."""
+
+    ROWS_CHECKED = ("FM-11", "FM-12", "FM-13", "FM-14", "FM-15", "FM-16", "FM-17", "FM-18", "FM-20", "FM-21", "FM-22",
+                    "FM-23", "FM-24", "FM-29", "FM-32", "FM-37", "CD-1", "CD-3", "CD-7", "CD-9", "CD-10")
+    ROWS_REASONED = ("FM-3", "FM-19", "FM-31", "FM-33", "FM-34", "FM-35", "FM-36", "FM-38", "CD-8",
+                     "XF-1", "XF-2", "XF-3", "XF-4", "XF-5", "XF-6")
+    BAD = ["", "keys:enter", "open:files;open:files", "open:files;gone", "open:files;dialog;close",
+           "open:files;dialog;dialog", "open:Files", "open:files;frob:x", "open:files;keys:ctrl+", "open:files;keys:hyper+c",
+           "open:files;keys:a+b+c+d+e+f+g", "open:files;type:a-b", "open:files;alt:files|menu|Edit", "open:files;alt:files|Edit",
+           "open:files;alt:FILES|m|&Edit", "open:files;dialog:@files|Rename", "open:files;dialog:~", "open:files;title:a/b",
+           "open:files;title:", "mkfile:/etc/x;open:files", "mkfile:../x;open:files", "mkfile:a//b;open:files", "exists:.;open:files",
+           "mkfile:x=abc;open:files", "mkfile:x=67108865;open:files", "size:x;open:files", "text:x=;open:files", "count:.=x;open:files",
+           "open:files;wait:0", "open:files;wait:60001", "open:files;close;settle", "open:files;settle:now", "open:files;;close",
+           "mkdir:a*b;open:files", "open:files;close trailing"]
+
+    def setUp(self):
+        self.manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
+
+    @staticmethod
+    def catalog(domain):
+        """msgctxt/msgid -> msgstr of the domain's Italian catalogue (config/l10n.json)."""
+        spec = json.loads((ROOT / "config/l10n.json").read_text())["domains"][domain]
+        entries, current, field = {}, {"msgctxt": "", "msgid": "", "msgstr": ""}, None
+        def flush():
+            if current["msgid"]:
+                entries[(current["msgctxt"], current["msgid"])] = current["msgstr"]
+        for line in (ROOT / spec["catalog"] / "it.po").read_text().splitlines() + [""]:
+            m = re.match(r'^(msgctxt|msgid|msgstr) "(.*)"$', line)
+            if m:
+                if m.group(1) == "msgctxt" or (m.group(1) == "msgid" and field == "msgstr"):
+                    flush()
+                    current = {"msgctxt": "", "msgid": "", "msgstr": ""}
+                field = m.group(1)
+                current[field] = m.group(2).encode().decode("unicode_escape")
+            elif line.startswith('"') and field:
+                current[field] += line[1:-1].encode().decode("unicode_escape")
+            elif not line.strip():
+                flush()
+                current, field = {"msgctxt": "", "msgid": "", "msgstr": ""}, None
+        return entries, spec["sources"][0]
+
+    def test_rows(self):
+        covered = {r for c in self.manifest.checks.values() for r in c.rows}
+        for rid in self.ROWS_CHECKED:
+            self.assertIn(rid, covered, rid)
+            self.assertEqual(self.manifest.rows[rid].gap, "", rid)
+        for rid in self.ROWS_REASONED:
+            gap = self.manifest.rows[rid].gap
+            self.assertTrue(gap and gap != "no_runtime_check_yet" and len(gap) < 48, rid)
+        for row in self.manifest.rows.values():
+            if row.id.split("-")[0] in ("FM", "CD", "XF"):
+                self.assertNotEqual(row.gap, "no_runtime_check_yet", row.id)
+
+    def test_python_refuses_what_c_refuses(self):
+        # the same list is refused by at_ui_parse in tests/host/areatest/model_test.c (test_ui)
+        for text in self.BAD:
+            with self.assertRaises(TOOL.ManifestError, msg=text):
+                TOOL.parse_steps(text)
+        self.assertEqual(len(TOOL.parse_steps("open:files;close;")), 2)
+        c_test = (ROOT / "tests/host/areatest/model_test.c").read_text()
+        for text in self.BAD:
+            self.assertIn('"' + text + '"', c_test, text)
+
+    def test_translated_labels_exist(self):
+        """Every access key and title a script looks up is a msgid of that domain (with its context), has an
+        ASCII access key in English and Italian, and is used by the program's source."""
+        for c in self.manifest.checks.values():
+            if c.kind != "ui":
+                continue
+            for verb, operand in TOOL.parse_steps(c.steps):
+                spec = operand[1:] if verb in ("dialog", "title") and operand.startswith("@") else operand if verb in ("alt", "letter") else None
+                if spec is None:
+                    continue
+                domain, context, msgid = spec.split("|")
+                entries, source = self.catalog(domain)
+                self.assertIn((context, msgid), entries, f"{c.id}: {spec} not in {domain} it.po")
+                code = "".join(path.read_text(errors="replace") for path in (ROOT / source).rglob("*") if path.suffix in (".c", ".h", ".inc"))
+                self.assertIn(json.dumps(msgid), code, f"{c.id}: {msgid!r} not used by {source}")
+                if verb in ("alt", "letter"):
+                    for label in (msgid, entries[(context, msgid)] or msgid):
+                        key = TOOL._ui_mnemonic(label)
+                        self.assertTrue(key and key.isascii() and key.isalnum(), f"{c.id}: {label!r} has no typeable access key")
+
+    def test_scripts_stay_in_the_scratch_folder(self):
+        """Sessions open the scratch folder (or C:'s root for its Properties) and undo only their own operation:
+        a Ctrl+Z after a Delete needs the Recycle Bin route (binpolicy first), or it would undo the user's last one."""
+        for c in self.manifest.checks.values():
+            if c.kind != "ui":
+                continue
+            steps = TOOL.parse_steps(c.steps)
+            for verb, operand in steps:
+                if verb == "open":
+                    argument = operand.partition(" ")[2]
+                    self.assertTrue(argument in ("", "/") or argument.startswith("%S"), f"{c.id}: {operand}")
+                if verb == "keys" and "ctrl+z" in operand.split():
+                    self.assertEqual(operand, "ctrl+z", c.id)   # alone, right after the operation it undoes
+            deletes = any(v == "keys" and o in ("del", "shift+del") for v, o in steps)
+            undo = any(v == "keys" and o == "ctrl+z" for v, o in steps)
+            if deletes:
+                self.assertEqual(steps[0][0], "binpolicy", c.id)
+            if undo and any(v == "open" and o.startswith("files ") for v, o in steps):   # Files' Undo, not an edit control's
+                self.assertTrue(any(v == "keys" and o in ("del", "f2") for v, o in steps), c.id)
+            self.assertLess(len(c.steps), 640)
+        self.assertIn('#define AT_SCRATCH_DIR AT_REPORT_DIR "/AreaTest"', (ROOT / "apps/areatest/model.h").read_text())
+
+    def test_driver_hooks(self):
+        driver = (ROOT / "apps/areatest/areatest_main.c").read_text()
+        ui = (ROOT / "apps/areatest/ui.inc").read_text()
+        self.assertIn('#include "ui.inc"', driver)
+        self.assertIn("case AT_KIND_UI: s = check_ui(a, c, t0); break;", driver)
+        for hook in ("at_ui_parse(c->steps", "ui_remove_tree(AT_SCRATCH_DIR, 0);", "ciuki_dpgettext(domain, context, msgid)",
+                     "at_bin_policy(", "desk_session_path(cfg, sizeof(cfg), \"recycle.cfg\")", "close_program(a, c, &ui.o, 8000)",
+                     "if (ui.o.reused) return -EBUSY;"):
+            self.assertIn(hook, ui, hook)
+        # Files' records the predicates name (apps/files/transfer.c job_record)
+        transfer = (ROOT / "apps/files/transfer.c").read_text()
+        self.assertIn('"[files] job=%s start items=%u bytes=%llu"', transfer)
+        self.assertIn('"[files] job=%s done ms=%u bytes=%llu rate_kbs=%u errors=%u"', transfer)
+        self.assertIn('"[desktop] window pid=%u window=%u owner=%u modal=%u state=%s title=%s"', (ROOT / "apps/desktop/input.c").read_text())
 
 
 class Summary(unittest.TestCase):

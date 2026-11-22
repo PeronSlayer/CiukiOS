@@ -6,7 +6,7 @@
 #include <string.h>
 
 static const char *const kind_names[AT_KIND_COUNT] = {
-    "none", "program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files", "game", "logon", "session"
+    "none", "program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files", "game", "logon", "session", "ui"
 };
 static const char *const status_names[AT_STATUS_COUNT] = {"PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL"};
 
@@ -120,6 +120,7 @@ static int parse_check(struct at_manifest *m, char *words[], unsigned n, unsigne
         } else if (!strcmp(key, "program")) { if (copy_field(c->program, sizeof(c->program), value)) return fail(error, cap, line, "program too long", NULL); }
         else if (!strcmp(key, "arg")) { if (copy_field(c->arg, sizeof(c->arg), value)) return fail(error, cap, line, "arg too long", NULL); }
         else if (!strcmp(key, "kernel")) { if (!id_valid(value) || copy_field(c->kernel, sizeof(c->kernel), value)) return fail(error, cap, line, "bad kernel id", value); }
+        else if (!strcmp(key, "steps")) { if (!*value || copy_field(c->steps, sizeof(c->steps), value)) return fail(error, cap, line, "bad steps", NULL); }
         else if (!strcmp(key, "expect")) {
             if (expects >= AT_PREDICATES || !*value || copy_field(c->expect[expects], sizeof(c->expect[0]), value)) return fail(error, cap, line, "bad expect", value);
             expects++;
@@ -155,6 +156,12 @@ static int parse_check(struct at_manifest *m, char *words[], unsigned n, unsigne
                 return fail(error, cap, line, "files check child must be letters and digits", c->id);
         if (strcmp(c->program, "files")) return fail(error, cap, line, "files check needs program=files", c->id);
     }
+    if ((c->kind == AT_KIND_UI) != (c->steps[0] != 0)) return fail(error, cap, line, "steps= belongs to a ui check, which needs it", c->id);
+    if (c->kind == AT_KIND_UI) {   /* fx-rtfm: the script must parse here, not fail on the trial machine */
+        static struct at_ui_step scratch[AT_UI_STEPS];
+        char why[80];
+        if (at_ui_parse(c->steps, scratch, AT_UI_STEPS, why, sizeof(why)) < 0) return fail(error, cap, line, why, c->id);
+    }
     if (c->kind == AT_KIND_GAME) {   /* fx-gamecheck: the installed executable and a known recipe */
         if (c->program[0] != '/') return fail(error, cap, line, "game check needs an absolute program=", c->id);
         if (at_game_recipe(c->arg) == AT_GAME_NONE) return fail(error, cap, line, "game check needs arg=<recipe>", c->id);
@@ -169,7 +176,7 @@ int at_manifest_parse(struct at_manifest *m, const char *text, size_t length, ch
     if (error && cap) error[0] = 0;
     unsigned line_no = 0;
     size_t at = 0;
-    char line[AT_LINE_MAX];
+    char line[AT_MANIFEST_LINE_MAX];
     char *words[40];
     while (at < length) {
         size_t start = at;
@@ -1390,4 +1397,264 @@ size_t at_frames_compact(const char *line, size_t length, char *out, size_t cap)
         memcpy(out + n, w, k); n += k; out[n] = 0;
     }
     return n;
+}
+
+/* ---- fx-rtfm: scripted user sessions (kind ui) ------------------------- */
+static const char *const ui_verbs[AT_UI_VERBS] = {
+    "none", "mkdir", "mkfile", "mktext", "binpolicy", "open", "settle", "close",
+    "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot",
+    "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs",
+    "link", "alias", "wait"
+};
+const char *at_ui_verb_name(unsigned verb) { return verb < AT_UI_VERBS ? ui_verbs[verb] : "none"; }
+
+int at_char_code(int ch)
+{
+    static const unsigned char letters[26] = {30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44};
+    if (ch >= 'A' && ch <= 'Z') ch = ch - 'A' + 'a';
+    if (ch >= 'a' && ch <= 'z') return letters[ch - 'a'];
+    if (ch >= '1' && ch <= '9') return 2 + (ch - '1');
+    if (ch == '0') return 11;
+    if (ch == '.') return 52;
+    if (ch == ' ') return 57;
+    return -1;
+}
+static int key_code(const char *name, size_t n)
+{
+    static const struct { const char *name; unsigned code; } keys[] = {
+        {"ctrl", 29}, {"shift", 42}, {"alt", 56}, {"enter", 28}, {"esc", 1}, {"tab", 15}, {"space", 57},
+        {"backspace", 14}, {"del", 339}, {"delete", 339}, {"ins", 338}, {"home", 327}, {"end", 335},
+        {"pgup", 329}, {"pgdn", 337}, {"up", 328}, {"down", 336}, {"left", 331}, {"right", 333},
+        {"apps", 349}, {"win", 347}, {"f11", 87}, {"f12", 88}, {"dot", 52}};
+    if (n == 1) return at_char_code((unsigned char)name[0]);
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+        if (strlen(keys[i].name) == n && !strncmp(keys[i].name, name, n)) return (int)keys[i].code;
+    if (n >= 2 && n <= 3 && name[0] == 'f' && name[1] >= '1' && name[1] <= '9') {   /* f1..f10 = 59..68 */
+        unsigned v = (unsigned)(name[1] - '0');
+        if (n == 3) { if (name[1] != '1' || name[2] != '0') return -1; v = 10; }
+        return (int)(58 + v);
+    }
+    return -1;
+}
+static int append_code(char *out, size_t cap, size_t *at, const char *sep, int code)
+{
+    int w = snprintf(out + *at, cap - *at, "%s%d", sep, code);
+    if (w < 0 || (size_t)w >= cap - *at) return -1;
+    *at += (size_t)w;
+    return 0;
+}
+int at_key_chords(const char *symbolic, char *decimal, size_t cap)
+{
+    size_t at = 0; unsigned chords = 0;
+    if (!symbolic || !cap) return -1;
+    decimal[0] = 0;
+    for (const char *p = symbolic; *p;) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        unsigned parts = 0;
+        for (;;) {
+            const char *end = p;
+            while (*end && *end != '+' && *end != ' ') end++;
+            if (end == p && *end == '+') end++;   /* a lone '+' is not a key name here */
+            int code = end > p ? key_code(p, (size_t)(end - p)) : -1;
+            if (code < 0 || parts >= 6 || append_code(decimal, cap, &at, parts ? "+" : chords ? " " : "", code)) return -1;
+            parts++; p = end;
+            if (*p != '+') break;
+            p++;
+            if (!*p || *p == ' ') return -1;
+        }
+        chords++;
+    }
+    return chords ? (int)at : -1;
+}
+int at_type_chords(const char *text, char *decimal, size_t cap)
+{
+    size_t at = 0;
+    if (!text || !*text || !cap) return -1;
+    decimal[0] = 0;
+    for (const char *p = text; *p; p++) {
+        int code = at_char_code((unsigned char)*p);
+        if (code < 0) return -1;
+        if (*p >= 'A' && *p <= 'Z') { if (append_code(decimal, cap, &at, p == text ? "" : " ", 42) || append_code(decimal, cap, &at, "+", code)) return -1; }
+        else if (append_code(decimal, cap, &at, p == text ? "" : " ", code)) return -1;
+    }
+    return (int)at;
+}
+unsigned at_label_mnemonic(const char *label)
+{
+    for (const char *s = label; s && *s; s++) {
+        if (s[0] == '&' && s[1] == '&') { s++; continue; }
+        if (s[0] == '&' && s[1]) { unsigned c = (unsigned char)s[1]; return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+    }
+    return 0;
+}
+void at_label_plain(const char *label, char *out, size_t cap)
+{
+    size_t n = 0;
+    if (!cap) return;
+    for (const char *s = label; s && *s && n + 1 < cap; s++) {
+        if (s[0] == '&') { if (s[1] != '&') continue; s++; }
+        out[n++] = *s;
+    }
+    out[n] = 0;
+}
+void at_bin_policy(const char *text, size_t length, char drive, int *confirm, int *nuke)
+{
+    int independent = 0, global_nuke = 0, drive_nuke = 0;
+    char want[16];
+    snprintf(want, sizeof(want), "drive.%c.nuke", drive >= 'A' && drive <= 'Z' ? drive + 32 : drive);
+    *confirm = 1;
+    for (size_t at = 0; at < length;) {
+        size_t start = at;
+        while (at < length && text[at] != '\n') at++;
+        char line[64]; size_t n = at - start;
+        if (at < length) at++;
+        while (n && (text[start + n - 1] == '\r' || text[start + n - 1] == ' ')) n--;
+        if (!n || n >= sizeof(line) || text[start] == '#') continue;
+        memcpy(line, text + start, n); line[n] = 0;
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq++ = 0;
+        int v = atoi(eq) != 0;
+        if (!strcmp(line, "confirm")) *confirm = v;
+        else if (!strcmp(line, "independent")) independent = v;
+        else if (!strcmp(line, "nuke")) global_nuke = v;
+        else if (!strcmp(line, want)) drive_nuke = v;
+    }
+    *nuke = independent ? drive_nuke : global_nuke;
+}
+int at_text_equal(const char *data, size_t length, const char *expected)
+{
+    if (length >= 3 && (unsigned char)data[0] == 0xef && (unsigned char)data[1] == 0xbb && (unsigned char)data[2] == 0xbf) { data += 3; length -= 3; }
+    while (length && (data[length - 1] == '\n' || data[length - 1] == '\r')) length--;
+    return length == strlen(expected) && !memcmp(data, expected, length);
+}
+
+static int rel_valid(const char *s)
+{
+    size_t n = strlen(s);
+    if (!n || n >= AT_UI_OPERAND || s[0] == '/' || s[n - 1] == '/' || strstr(s, "..") || strstr(s, "//")) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') ||
+              s[i] == ' ' || s[i] == '.' || s[i] == '_' || s[i] == '-' || s[i] == '/')) return 0;
+    return 1;
+}
+static int domain_valid(const char *s, size_t n)
+{
+    if (!n || n >= 32) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_' || s[i] == '-')) return 0;
+    return 1;
+}
+/* "<domain>|<context>|<msgid>": domain checked, msgid not empty; *msgid set. */
+static int translated_valid(const char *s, const char **msgid)
+{
+    const char *a = strchr(s, '|'), *b = a ? strchr(a + 1, '|') : NULL;
+    if (!a || !b || strchr(b + 1, '|') || !domain_valid(s, (size_t)(a - s)) || !b[1]) return 0;
+    *msgid = b + 1;
+    return 1;
+}
+static int number_of(const char *s, unsigned long long max, unsigned long long *out)
+{
+    if (!*s) return 0;
+    unsigned long long v = 0;
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9' || v > max / 10) return 0;
+        v = v * 10 + (unsigned)(*s - '0');
+    }
+    if (v > max) return 0;
+    *out = v;
+    return 1;
+}
+int at_ui_parse(const char *steps, struct at_ui_step *out, unsigned cap, char *error, size_t error_size)
+{
+    unsigned count = 0; int session = 0, dialog = 0, opened = 0;
+    if (error && error_size) error[0] = 0;
+    #define UI_FAIL(...) do { if (error && error_size) snprintf(error, error_size, __VA_ARGS__); return -1; } while (0)
+    if (!steps || !*steps) UI_FAIL("no steps");
+    for (const char *p = steps; *p;) {
+        const char *end = strchr(p, ';');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        while (n && *p == ' ') { p++; n--; }
+        while (n && p[n - 1] == ' ') n--;
+        if (!n) UI_FAIL("step %u: empty", count + 1);
+        if (count >= cap) UI_FAIL("more than %u steps", cap);
+        char text[AT_UI_OPERAND * 2];
+        if (n >= sizeof(text)) UI_FAIL("step %u: too long", count + 1);
+        memcpy(text, p, n); text[n] = 0;
+        struct at_ui_step *st = &out[count];
+        memset(st, 0, sizeof(*st));
+        char *colon = strchr(text, ':');
+        const char *operand = colon ? colon + 1 : "";
+        if (colon) *colon = 0;
+        for (unsigned v = 1; v < AT_UI_VERBS; v++) if (!strcmp(text, ui_verbs[v])) st->verb = v;
+        if (!st->verb) UI_FAIL("step %u: unknown verb %.24s", count + 1, text);
+        if (strlen(operand) >= sizeof(st->operand)) UI_FAIL("step %u: operand too long", count + 1);
+        snprintf(st->operand, sizeof(st->operand), "%s", operand);
+        unsigned verb = st->verb; unsigned k = count + 1;
+        char *eq = strchr(st->operand, '=');
+        char decimal[AT_TEXT_MAX];
+        const char *msgid;
+        switch (verb) {
+        case AT_UI_BINPOLICY: case AT_UI_SETTLE: case AT_UI_CLOSE: case AT_UI_GONE: case AT_UI_SHOT:
+            if (*operand) UI_FAIL("step %u: %s takes no operand", k, ui_verbs[verb]);
+            break;
+        case AT_UI_MKFILE: case AT_UI_MKTEXT: case AT_UI_SIZE: case AT_UI_TEXT: case AT_UI_COUNT: case AT_UI_DIRS:
+            if (eq) { *eq = 0; snprintf(st->value, sizeof(st->value), "%s", eq + 1); }
+            if (verb == AT_UI_MKFILE && !eq) st->number = 64;
+            else if (!eq) UI_FAIL("step %u: %s needs <path>=<value>", k, ui_verbs[verb]);
+            else if (verb == AT_UI_MKFILE || verb == AT_UI_SIZE) { if (!number_of(st->value, AT_UI_MKFILE_MAX, &st->number)) UI_FAIL("step %u: bad size", k); }
+            else if (verb == AT_UI_COUNT || verb == AT_UI_DIRS) { if (!number_of(st->value, 100000, &st->number)) UI_FAIL("step %u: bad count", k); }
+            else if (!st->value[0] || strchr(st->value, '"')) UI_FAIL("step %u: bad text", k);
+            /* fall through */
+        case AT_UI_MKDIR: case AT_UI_EXISTS: case AT_UI_ABSENT: case AT_UI_READONLY: case AT_UI_WRITABLE: case AT_UI_LINK: case AT_UI_ALIAS:
+            if (!rel_valid(st->operand)) UI_FAIL("step %u: bad path %.40s", k, st->operand);
+            if (!strcmp(st->operand, ".") && verb != AT_UI_COUNT && verb != AT_UI_DIRS && verb != AT_UI_LINK)
+                UI_FAIL("step %u: %s needs a name, not the folder", k, ui_verbs[verb]);
+            break;
+        case AT_UI_OPEN: {
+            if (session) UI_FAIL("step %u: open while a session is open", k);
+            size_t name = strcspn(operand, " ");
+            if (!domain_valid(operand, name)) UI_FAIL("step %u: open needs a program name", k);
+            session = 1; opened = 1;
+            break;
+        }
+        case AT_UI_KEYS:
+            if (at_key_chords(operand, decimal, sizeof(decimal)) < 0) UI_FAIL("step %u: bad chords %.40s", k, operand);
+            break;
+        case AT_UI_TYPE:
+            if (at_type_chords(operand, decimal, sizeof(decimal)) < 0) UI_FAIL("step %u: cannot type %.40s", k, operand);
+            break;
+        case AT_UI_ALT: case AT_UI_LETTER:
+            if (!translated_valid(operand, &msgid) || !at_label_mnemonic(msgid)) UI_FAIL("step %u: %s needs <domain>|<context>|<label with &>", k, ui_verbs[verb]);
+            break;
+        case AT_UI_DIALOG:
+            if (dialog) UI_FAIL("step %u: dialog while another dialog is open", k);
+            if (*operand && !(operand[0] == '~' && operand[1]) && !(operand[0] == '@' && translated_valid(operand + 1, &msgid)))
+                UI_FAIL("step %u: dialog title must be ~<text> or @<domain>|<context>|<msgid>", k);
+            dialog = 1;
+            break;
+        case AT_UI_TITLE:
+            if (!*operand || (operand[0] == '@' ? !translated_valid(operand + 1, &msgid) : strchr(operand, '/') != NULL))
+                UI_FAIL("step %u: title needs a folder name or @<domain>|<context>|<msgid>", k);
+            break;
+        case AT_UI_WAIT:
+            if (!number_of(operand, 60000, &st->number) || !st->number) UI_FAIL("step %u: wait needs 1..60000 ms", k);
+            break;
+        default: break;
+        }
+        int window = verb == AT_UI_SETTLE || verb == AT_UI_CLOSE || verb == AT_UI_KEYS || verb == AT_UI_TYPE || verb == AT_UI_ALT ||
+                     verb == AT_UI_LETTER || verb == AT_UI_DIALOG || verb == AT_UI_GONE || verb == AT_UI_TITLE || verb == AT_UI_SHOT;
+        if (window && !session) UI_FAIL("step %u: %s needs an open session", k, ui_verbs[verb]);
+        if (verb == AT_UI_GONE) { if (!dialog) UI_FAIL("step %u: gone without a dialog", k); dialog = 0; }
+        if (verb == AT_UI_CLOSE) { if (dialog) UI_FAIL("step %u: close while a dialog is open", k); session = 0; }
+        count++;
+        p += n;
+        while (*p == ' ') p++;
+        if (*p == ';') p++;
+        else if (*p) UI_FAIL("step %u: trailing text", k);
+    }
+    if (!opened) UI_FAIL("no open step");
+    #undef UI_FAIL
+    return (int)count;
 }
