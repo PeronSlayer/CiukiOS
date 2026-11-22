@@ -25,6 +25,10 @@ struct wr_hive { uint64_t sequence, dirty_since; unsigned slot, dirty; size_t te
 /* I/O is injectable to fault the exact production write/fsync stages.
  * read: 0 absent, 1 present, -1 I/O error; caller frees returned bytes.
  * write: opens/truncates only the inactive slot; patch changes its marker or extends the cache-only directory journal.
+ * fx-w32fix: the window directory never truncates on a request's path. patch also
+ * rewrites an existing SERVICE.CRS.<slot> in place from offset 0 (a FAT truncation
+ * publishes with device barriers); write creates a slot or the journal, or empties
+ * the journal inside a checkpoint (WR_JOURNAL_COMPACT).
  * fsync must flush data AND metadata. Diagnostics contain no private data. */
 struct wr_io {
     void *opaque;
@@ -35,6 +39,11 @@ struct wr_io {
     void (*log)(void *, const char *);
 };
 #define WR_LIVE 64u
+/* fx-w32fix: SERVICE.CRD (the atom/reservation journal) is append-only across
+ * checkpoints; a successful checkpoint empties it only once it holds this many
+ * bytes (about 700-1000 atom changes), so the truncation's barriers are paid
+ * by the lazy checkpoint, rarely, and never by an atom request. */
+#define WR_JOURNAL_COMPACT (64u * 1024u)
 /* fx-sshchk lead decision 3: HKEY_USERS holds every logged-on user's hive at
  * once (Microsoft Learn, "HKEY_USERS": "the default user profile and the
  * user profiles of users who are currently logged on"), and an

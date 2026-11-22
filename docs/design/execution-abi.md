@@ -2528,6 +2528,19 @@ once dirty for 2000 ms (`wr_tick`, in session-only servers too) or at `wr_flush`
 (disconnect, orderly exit, profile switch and server stop). Only a successful
 checkpoint permits journal compaction; journal capacity exhaustion refuses a
 mutation without forcing a barrier. Failed checkpoints retry after 2000 ms.
+No request truncates a file (fx-w32fix): on FAT an `O_TRUNC` of a non-empty
+file publishes its entry, chain release and FSInfo with device barriers
+(3-6 flushes in `tests/host/fs/test_w32srv_atoms.c`), so the former journal
+reset after every checkpoint made the next atom wait on the disk; on image
+a7530f8447db02dc each of user32's ten class atoms paid it and the first Win32
+window missed `acc-desktop-cd`'s 60 s limit. `SERVICE.CRD` is therefore
+append-only across checkpoints (replay skips records at or below the loaded
+checkpoint; their sequence numbers keep rising) and a successful checkpoint
+empties it only once it holds `WR_JOURNAL_COMPACT` (64 KiB) bytes. A checkpoint
+rewrites an existing `SERVICE.CRS.<slot>` in place, with the same write, fsync,
+marker, fsync order; the slot's CRC-checked declared length is the record and
+later bytes are stale. A checkpoint thus costs its two fsyncs and an atom
+request costs one cache write.
 A w32srv crash may lose window metadata changed since the last checkpoint;
 it never loses an acknowledged atom, and an issued HWND or atom id is never
 reused within the recovered server lifetime. The journal also preserves atom

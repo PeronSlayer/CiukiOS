@@ -824,6 +824,28 @@ rm -rf build/host/fs/registry32.img build/host/fs/registry-expect build/host/fs/
 
 }
 host_run_group registry-commit group_registry_commit
+group_w32srv_atoms() {
+# fx-w32fix: the w32srv window directory itself (apps/w32srv/directory.c:
+# atoms, HWND reservations, the lazy checkpoint) over the production
+# FAT32/VFS through posix_io.c's calls, counting device flushes. The first
+# Win32 launch of acc-desktop-cd (image a7530f8447db02dc) registers user32's
+# ten classes; no atom request may flush or truncate, a checkpoint is its two
+# fsyncs, a process crash keeps every atom, the journal stays bounded.
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+    -Isrc/kernel/include -Isrc/kernel/fs -Isdk/win32/include src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+    src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
+    apps/w32srv/registry.c apps/w32srv/storage.c apps/w32srv/defaults.c apps/w32srv/directory.c apps/w32srv/protocol.c \
+    tests/host/fs/fake.c tests/host/fs/test_w32srv_atoms.c -o build/host/fs/test_w32srv_atoms
+rm -f build/host/fs/w32srv-atoms.img
+truncate -s 288M build/host/fs/w32srv-atoms.img
+mkfs.fat --invariant -F 32 -S 512 -s 8 -f 2 -i 00C1A0EA build/host/fs/w32srv-atoms.img > /dev/null
+MTOOLSRC=build/host/fs/mtoolsrc mmd -i build/host/fs/w32srv-atoms.img ::/WINDOWS
+ASAN_OPTIONS=detect_leaks=0 build/host/fs/test_w32srv_atoms build/host/fs/w32srv-atoms.img
+fsck.fat -n build/host/fs/w32srv-atoms.img > /dev/null
+rm -f build/host/fs/w32srv-atoms.img
+}
+host_run_group w32srv-atoms group_w32srv_atoms
 group_cache_adaptive() {
 # F1-85: actual controller, ledger profiles, stream priority/cancellation, FAT EOF.
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
