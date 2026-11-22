@@ -1009,6 +1009,22 @@ void du_popup_placed(struct du_ui *, const struct du_popup_box *, int x, int y);
 void du_popups_close(struct du_ui *);
 void du_message(struct du_ui *, int id, const char *title, const char *text, int icon,
                 const char *const *buttons, unsigned count, int def, int cancel);
+/* fx-rtfm round 4: a message box that is a program's only top-level window,
+ * as MessageBox(NULL, ...) of a Windows program that has no window (REGEDIT
+ * file.reg). du_message_client_size: the client size of that window, from
+ * the current theme (0, or -1 with errno). du_message_main: the message box
+ * as the whole client area of u's canvas (sized so): its controls fill the
+ * canvas, its frame is the window's own (outside the canvas); it ends with
+ * DU_EV_DIALOG as du_message. du_message_window (window glue): opens such a
+ * window titled `title` on channel, runs it and returns the button chosen
+ * (the cancel button when the window is closed), or -1 with errno when no
+ * window could be opened (no desktop on that channel). */
+int du_message_client_size(const char *title, const char *text, int icon, const char *const *buttons, unsigned count,
+                           int *width, int *height);
+void du_message_main(struct du_ui *, int id, const char *title, const char *text, int icon,
+                     const char *const *buttons, unsigned count, int def, int cancel);
+int du_message_window(int channel, const char *title, const char *text, int icon,
+                      const char *const *buttons, unsigned count, int def, int cancel);
 void du_input_box(struct du_ui *, int id, const char *title, const char *prompt, const char *initial);
 int du_file_dialog(struct du_ui *, int id, int save, const char *title, const char *folder,
                    const char *name, du_lister, void *ctx);

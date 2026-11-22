@@ -21,8 +21,11 @@
  *  - a file's root is the one its keys name: native "[Root\...]" sections, or the
  *    HKEY_LOCAL_MACHINE\SOFTWARE\CiukiOS\<Root>\ prefix of a CiukiOS export; other Windows keys go to System
  *    (keeping their HKEY_* component, docs/validation/fx-gap61-formats.md); keys of two roots are refused;
- *  - without /S the messages Windows 98 shows in message boxes are written to standard output (errors to
- *    standard error): no window opens in command-line mode.
+ *  - without /S, inside a desktop session (fx-rtfm round 4), each file is confirmed and each message shown in a
+ *    message box that is the program's only window (Microsoft KB 310516: "Are you sure you want to add the
+ *    information in <path of .reg file> to the registry?", then "Information in <path of .reg file> has been
+ *    successfully entered into the registry."); No skips that file. Without a desktop (a console with no channel)
+ *    the messages go to standard output (errors to standard error) and nothing is asked, as Wine's regedit.
  * /L:system and /R:user name SYSTEM.DAT and USER.DAT, which CiukiOS does not have: accepted and ignored, as Wine
  * does. Exit status 0 when every action succeeded, 1 when one failed, 2 for a usage error. */
 #include <errno.h>
@@ -45,12 +48,22 @@ static int switch_letter(const char *arg)
     if (arg[2] && arg[2] != ':') return 0;        /* a path beginning with '/' */
     return arg[1] >= 'a' && arg[1] <= 'z' ? arg[1] - 32 : arg[1];
 }
+/* The launcher's own arguments: --channel-fd=N (3..127, as acc_args) and --test=NAME. */
+static int launcher_arg(struct re_cmd *c, const char *arg)
+{
+    if (!strncmp(arg, "--test=", 7)) return 1;
+    if (strncmp(arg, "--channel-fd=", 13)) return 0;
+    char *end; long n = strtol(arg + 13, &end, 10);
+    if (arg[13] && !*end && n >= 3 && n < 128) c->channel = (int)n;
+    return 1;
+}
 int re_cmd_parse(int argc, char **argv, struct re_cmd *c)
 {
     memset(c, 0, sizeof(*c));
+    c->channel = 3;
     int i = 1, any = 0;
     for (; i < argc; i++) {
-        if (!strncmp(argv[i], "--channel-fd=", 13) || !strncmp(argv[i], "--test=", 7)) continue;   /* the launcher's */
+        if (launcher_arg(c, argv[i])) continue;
         int letter = switch_letter(argv[i]);
         if (!letter) break;
         any = 1;
@@ -65,7 +78,7 @@ int re_cmd_parse(int argc, char **argv, struct re_cmd *c)
         }
     }
     for (; i < argc; i++) {
-        if (!strncmp(argv[i], "--channel-fd=", 13) || !strncmp(argv[i], "--test=", 7)) continue;
+        if (launcher_arg(c, argv[i])) continue;
         if (c->count >= RE_CMD_ITEMS) { c->action = RE_CMD_USAGE; c->bad = argv[i]; return -1; }
         c->items[c->count++] = argv[i];
     }
@@ -152,21 +165,24 @@ int re_cmd_file_root(const char *path)
     free(b);
     return other || root < 0 ? -EINVAL : root;
 }
+/* A message box inside a desktop session (fx-rtfm round 4); -1: none can be shown. */
+static int box(const struct re_cmd *c, int kind, const char *text)
+{
+    return c->silent || !c->box ? -1 : c->box(c->box_ctx, kind, text);
+}
 static void say(const struct re_cmd *c, int failed, const char *text)
 {
     if (c->silent && !failed) return;
     if (c->silent) { fprintf(stderr, "regedit: %s\n", text); return; }   /* a failure still reaches a log */
+    if (box(c, failed ? RE_BOX_ERROR : RE_BOX_INFO, text) >= 0) return;
     fprintf(failed ? stderr : stdout, "%s\n", text);
 }
-static const char *base_name(const char *path)
-{
-    const char *base = path;
-    for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') base = p + 1;   /* native or C:\ spelling */
-    return base;
-}
+/* 0 imported, 1 declined at the confirmation, -errno failed. */
 static int import_one(const struct re_cmd *c, const char *directory, const char *name, char *text, size_t cap)
 {
     char path[512];
+    snprintf(text, cap, _("Are you sure you want to add the information in %.200s to the registry?"), name);
+    if (!box(c, RE_BOX_QUESTION, text)) return 1;   /* No (or the box closed): this file is left alone */
     int e = cmd_file(name, path, sizeof(path)), root = -1;
     if (!e) {
         int kind = reg_file_kind(path);
@@ -182,7 +198,7 @@ static int import_one(const struct re_cmd *c, const char *directory, const char 
         snprintf(text, cap, _("Cannot import %.200s: Error opening the file. There may be a disk or file system error."), name);
     else if (e)
         snprintf(text, cap, _("Cannot import %.200s: The specified file is not a registry script. You can only import binary registry files from within the registry editor."), name);
-    else snprintf(text, cap, _("Information in %.200s has been successfully entered into the registry."), base_name(name));
+    else snprintf(text, cap, _("Information in %.200s has been successfully entered into the registry."), name);
     say(c, e != 0, text);
     return e;
 }
@@ -210,7 +226,7 @@ int re_cmd_run(const struct re_cmd *c, const char *directory)
         return usage_error ? 2 : 0;
     }
     if (c->action == RE_CMD_IMPORT)
-        for (unsigned i = 0; i < c->count; i++) failed |= import_one(c, directory, c->items[i], text, 768) != 0;
+        for (unsigned i = 0; i < c->count; i++) failed |= import_one(c, directory, c->items[i], text, 768) < 0;
     else if (c->action == RE_CMD_EXPORT) {
         char path[512];
         int root = cmd_key_root(c->key), e = root < 0 ? -EINVAL : cmd_file(c->items[0], path, sizeof(path));

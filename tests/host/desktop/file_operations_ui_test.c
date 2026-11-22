@@ -291,6 +291,22 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && !strcmp(app.popup[i].label,"&Print")) print_item=app.popup[i].id;
     assert(compile_item && print_item); du_menu_close(&ui); unsigned before_compile=launches; action(compile_item); settle();
     assert(launches==before_compile+1 && !strcmp(launched,"/Programs/tcc"));
+    /* fx-rtfm round 4: a registration file's default item is Mer&ge, as Windows 98 shows the regfile open verb;
+     * choosing it runs the Registry Editor with the file (which asks before merging); a text file keeps &Open. */
+    {
+        int merge_file=fake_file("/work/merge.reg",23,5),editor=fake_file("/Programs/regedit",4,1);
+        memcpy(fake_nodes[editor].data,"\177ELF",4);
+        select_name("merge.reg"); context.index=(int)app.model.active; files_event(&ui,&context,&app); settle();
+        assert(app.popup_count && app.popup[0].label && !strcmp(app.popup[0].label,"Mer&ge") &&
+               (app.popup[0].flags&DU_ITEM_DEFAULT));
+        for (unsigned i=0;i<app.popup_count;i++) assert(!app.popup[i].label || strcmp(app.popup[i].label,"&Open"));
+        int merge_item=app.popup[0].id; du_menu_close(&ui); unsigned before_merge=launches; action(merge_item); settle();
+        assert(launches==before_merge+1 && !strcmp(launched,"/Programs/regedit") && !strcmp(argument,"/work/merge.reg"));
+        fake_nodes[merge_file].live=0; fake_nodes[editor].live=0;
+        select_name("a.txt"); context.index=(int)app.model.active; files_event(&ui,&context,&app); settle();
+        assert(app.popup_count && !strcmp(app.popup[0].label,"&Open")); du_menu_close(&ui);
+        puts("PASS fx-rtfm round 4 Files Merge: a .reg file's default item is Mer&ge and runs REGEDIT with the file");
+    }
     /* A second session removes a saved custom action and a standard one. */
     action(FILES_TYPES); assert(du_dialog_id(&ui)==244);
     for (int round=0;round<2;round++) {

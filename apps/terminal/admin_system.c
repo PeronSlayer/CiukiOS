@@ -654,7 +654,7 @@ static int cmd_watchdog(struct terminal *t, int n, char **a)
     if (n == 3 && same(a[1], "/PROVOKE")) {
         unsigned kind = same(a[2], "SOFT") ? TERM_HANG_SOFT : same(a[2], "HARD") ? TERM_HANG_HARD : 0;
         if (!kind) return -EINVAL;
-        if (!h->hang_provoke) return unavailable(t, "WATCHDOG /PROVOKE");
+        if (!h->hang_provoke) return unavailable(t, "WATCHDOG /PROVOKE");   /* l10n-ignore: the command name, as typed */
         audit(t, "watchdog provoke %s", kind == TERM_HANG_SOFT ? "soft" : "hard");   /* l10n-ignore */
         term_write(t, _("Saving storage, then stopping the computer; the hardware watchdog restarts it.\n"));
         int r = h->hang_provoke(h->ctx, kind);

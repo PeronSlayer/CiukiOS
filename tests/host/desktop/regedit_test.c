@@ -109,6 +109,94 @@ static void cmdline_tests(const char *directory)
     unlink(seed); unlink(out); unlink(back); unlink(mixed); unlink(wide); rmdir(files);
     puts("PASS fx-rtfm round 3 REGEDIT command line: /S import, /E REGEDIT4 export, /D delete, the round trip byte-identical, /C and bad switches refused, roots from the file");
 }
+/* fx-rtfm round 4: inside a desktop session REGEDIT file.reg confirms and reports in message boxes (KB 310516),
+ * /S shows none, and without a desktop (no box can be shown) nothing is asked and the messages go to the console. */
+struct box_log { int kinds[8]; char texts[8][700]; unsigned count; int answer, unavailable; };
+static int record_box(void *ctx, int kind, const char *text)
+{
+    struct box_log *l = ctx;
+    if (l->unavailable) return -1;
+    assert(l->count < 8); l->kinds[l->count] = kind; snprintf(l->texts[l->count++], sizeof(l->texts[0]), "%s", text);
+    return kind == RE_BOX_QUESTION ? l->answer : 0;
+}
+static int boxed(const char *directory, struct box_log *l, ...)
+{
+    char *argv[12] = {"regedit"}; int argc = 1; va_list ap; va_start(ap, l);
+    for (const char *s; (s = va_arg(ap, const char *));) argv[argc++] = (char *)s;
+    va_end(ap);
+    struct re_cmd c; (void)re_cmd_parse(argc, argv, &c);
+    c.box = record_box; c.box_ctx = l;
+    return re_cmd_run(&c, directory);
+}
+static int answered;
+static void answer_event(struct du_ui *u, const struct du_event *e, void *ctx)
+{ (void)u; (void)ctx; if (e->type == DU_EV_DIALOG && e->id == 7) answered = e->index; }
+static void box_tests(const char *directory)
+{
+    char files[560], seed[600], gone[600], expect[800];
+    snprintf(files, sizeof(files), "%s-boxes", directory); assert(!mkdir(files, 0700));
+    snprintf(seed, sizeof(seed), "%s/merge.reg", files); snprintf(gone, sizeof(gone), "%s/missing.reg", files);
+    const char text[] = "REGEDIT4\r\n\r\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\CiukiOS\\Desktop\\AreaTestMerge]\r\n\"probe\"=dword:00000007\r\n";
+    spit(seed, text, sizeof(text) - 1);
+    struct reg_root *r = reg_open_root_at("Desktop", directory); int32_t v = 0; assert(r);
+    /* the launcher's channel is kept for the window; a bad one is ignored */
+    struct re_cmd c; char *args[] = {"regedit", "--channel-fd=9", seed}; assert(!re_cmd_parse(3, args, &c) && c.channel == 9 && c.count == 1);
+    char *bad[] = {"regedit", seed, "--channel-fd=999"}; assert(!re_cmd_parse(3, bad, &c) && c.channel == 3 && c.count == 1);
+    /* No: the file is left alone, nothing else is shown, not a failure */
+    struct box_log l = {.answer = 0};
+    assert(boxed(directory, &l, seed, NULL) == 0 && l.count == 1 && l.kinds[0] == RE_BOX_QUESTION);
+    snprintf(expect, sizeof(expect), "Are you sure you want to add the information in %s to the registry?", seed);
+    assert(!strcmp(l.texts[0], expect));
+    assert(reg_get_int32(r, "Desktop\\AreaTestMerge", "probe", &v) && errno == ENOENT);
+    /* Yes: merged, then the completion box with the path as given */
+    l = (struct box_log){.answer = 1};
+    assert(boxed(directory, &l, seed, NULL) == 0 && l.count == 2 && l.kinds[1] == RE_BOX_INFO);
+    snprintf(expect, sizeof(expect), "Information in %s has been successfully entered into the registry.", seed);
+    assert(!strcmp(l.texts[1], expect) && !reg_get_int32(r, "Desktop\\AreaTestMerge", "probe", &v) && v == 7);
+    assert(!reg_delete(r, "Desktop\\AreaTestMerge", NULL));
+    /* /S: no box at all */
+    l = (struct box_log){.answer = 0};
+    assert(boxed(directory, &l, "/S", seed, NULL) == 0 && l.count == 0 && !reg_get_int32(r, "Desktop\\AreaTestMerge", "probe", &v));
+    assert(!reg_delete(r, "Desktop\\AreaTestMerge", NULL));
+    /* a missing file: asked, then the Windows 98 error box; two files: each asked on its own */
+    l = (struct box_log){.answer = 1};
+    assert(boxed(directory, &l, gone, seed, NULL) == 1 && l.count == 4);
+    assert(l.kinds[0] == RE_BOX_QUESTION && l.kinds[1] == RE_BOX_ERROR && l.kinds[2] == RE_BOX_QUESTION && l.kinds[3] == RE_BOX_INFO);
+    snprintf(expect, sizeof(expect), "Cannot import %s: Error opening the file. There may be a disk or file system error.", gone);
+    assert(!strcmp(l.texts[1], expect) && !reg_get_int32(r, "Desktop\\AreaTestMerge", "probe", &v));
+    /* other actions report failures in a box too */
+    l = (struct box_log){.answer = 1};
+    assert(boxed(directory, &l, "/D", "Desktop\\NoSuchKeyAtAll", NULL) == 1 && l.count == 1 && l.kinds[0] == RE_BOX_ERROR);
+    assert(strstr(l.texts[0], "Cannot delete Desktop\\NoSuchKeyAtAll"));
+    assert(!reg_delete(r, "Desktop\\AreaTestMerge", NULL));
+    /* no desktop: nothing asked, merged, the message on standard output */
+    l = (struct box_log){.unavailable = 1};
+    assert(boxed(directory, &l, seed, NULL) == 0 && l.count == 0 && !reg_get_int32(r, "Desktop\\AreaTestMerge", "probe", &v) && v == 7);
+    assert(!reg_delete(r, "Desktop\\AreaTestMerge", NULL));
+    reg_close_root(r); unlink(seed); rmdir(files);
+    /* The message box as the program's only window (libdeskui du_message_main): the canvas is its client area,
+     * the frame (caption, borders) lies outside it, the buttons inside; Esc answers No, Enter the default Yes. */
+    const char *const yes_no[] = {"&Yes", "&No"}; int w = 0, h = 0;
+    assert(!du_message_client_size("Registry Editor", expect, DU_DLG_ICON_QUESTION, yes_no, 2, &w, &h) && w >= 300 && h >= 60);
+    uint32_t *px = calloc((size_t)w * (size_t)h, 4); struct du_ui *mu = calloc(1, sizeof(*mu)); assert(px && mu);
+    du_init(mu, px, w, h); mu->event = answer_event;
+    for (int key = 0; key < 2; key++) {
+        du_message_main(mu, 7, "Registry Editor", expect, DU_DLG_ICON_QUESTION, yes_no, 2, 0, 1);
+        const struct du_rect box = mu->dialog.box;
+        assert(box.x == -DESK_FRAME_BORDER && box.y == -DESK_FRAME_TITLE && box.w == w + 2 * DESK_FRAME_BORDER);
+        assert(box.h == h + DESK_FRAME_TITLE + DESK_FRAME_BORDER && !mu->dialog_owned);
+        du_render(mu);
+        for (unsigned b = 0; b < 2; b++) {
+            struct du_rect button = du_dialog_button(mu, b);
+            assert(button.x >= 0 && button.y >= 0 && button.x + button.w <= w && button.y + button.h <= h);
+        }
+        assert(px[0] == DU_FACE && px[w - 1] == DU_FACE && px[(size_t)(h - 1) * (size_t)w] == DU_FACE);   /* no caption or border inside */
+        answered = -1; at_tap(mu, key ? DU_KEY_ENTER : DU_KEY_ESC);
+        assert(answered == (key ? 0 : 1) && !du_dialog_id(mu));
+    }
+    free(mu); free(px);
+    puts("PASS fx-rtfm round 4 REGEDIT message boxes: confirmation (No leaves the file alone), completion and error boxes, /S silent, console without a desktop, the box as the only window");
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2); struct re_app *a = calloc(1, sizeof(*a)); struct du_ui *u = calloc(1, sizeof(*u));
@@ -231,6 +319,7 @@ int main(int argc, char **argv)
     assert(!a->startup && a->count>=5 && a->roots[0] && device_calls>calls);du_render(u);re_destroy(a);
     memset(a,0,sizeof(*a));du_init(u,pixels,RE_WIDTH,RE_HEIGHT);assert(!re_attach_lazy(a,u,argv[1]));du_render(u);re_startup_poll(a);re_destroy(a); /* close during load */
     cmdline_tests(argv[1]);
+    box_tests(argv[1]);
     free(file); free(pixels); free(u); free(a);
     puts("PASS Registry Editor: real toolkit tree/list/input/confirmation, typed CRUD, search, import/export, generation polling, Hardware read-only"); return 0;
 }

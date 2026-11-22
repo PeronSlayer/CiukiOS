@@ -28,6 +28,8 @@ def run_ui_replay(test, mail_route=None):
         for frame in Path(tmp).glob("g8-dialog-*.xrgb"):
             frame_review.capture(frame.stem, frame.read_bytes(), 760, 520)
         test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        if not mail_route:
+            test.assertIn("PASS fx-rtfm round 4 Files Merge:", result.stdout)
         print(result.stdout, end="")
 
 class FileOperationsTests(unittest.TestCase):
@@ -50,4 +52,5 @@ class FileOperationsTests(unittest.TestCase):
                             "-I" + str(ROOT / "sdk/win32/include"), *[str(ROOT / s) for s in sources], "-o", str(binary)], check=True, env=env)
             result = subprocess.run([str(binary), tmp], capture_output=True, text=True, env=env, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS fx-rtfm round 4 .reg association:", result.stdout)
             print(result.stdout, end="")

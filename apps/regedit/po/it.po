@@ -398,6 +398,11 @@ msgstr "Lettura del Registro"
 
 #: apps/regedit/cmdline.c
 #, c-format
+msgid "Are you sure you want to add the information in %.200s to the registry?"
+msgstr "Aggiungere le informazioni contenute in %.200s al Registro di sistema?"
+
+#: apps/regedit/cmdline.c
+#, c-format
 msgid "Cannot import %.200s: Error opening the file. There may be a disk or file system error."
 msgstr "Impossibile importare %.200s: errore durante l'apertura del file. Potrebbe essersi verificato un errore del disco o del file system."
 
@@ -450,3 +455,13 @@ msgstr "Impossibile eliminare %.200s: %s"
 #: apps/regedit/cmdline.c
 msgid "The specified registry key does not exist."
 msgstr "La chiave del Registro specificata non esiste."
+
+#: apps/regedit/main.c
+msgctxt "dialog:regedit merge"
+msgid "&Yes"
+msgstr "&Sì"
+
+#: apps/regedit/main.c
+msgctxt "dialog:regedit merge"
+msgid "&No"
+msgstr "&No"

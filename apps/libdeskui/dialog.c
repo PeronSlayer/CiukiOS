@@ -453,6 +453,30 @@ void du_message(struct du_ui *u, int id, const char *title, const char *text, in
     button_row(d, count, d->box.y + d->box.h - 3 - 10 - BTN_H);
 }
 
+/* fx-rtfm round 4: a message box that is a program's only window. */
+int du_message_client_size(const char *title, const char *text, int icon, const char *const *buttons, unsigned count,
+                           int *width, int *height)
+{
+    struct du_ui *u = calloc(1, sizeof(*u));
+    uint32_t pixel = 0;
+    if (!u) return -1;
+    du_init(u, &pixel, 1, 1);
+    u->dialog_owned = 1;   /* the owned-window placement: box = {-border, -title, w, h} */
+    du_message(u, 1, title ? title : "", text ? text : "", icon, buttons, count, 0, 0);
+    *width = u->dialog.box.w - 2 * DESK_FRAME_BORDER;
+    *height = u->dialog.box.h - DESK_FRAME_TITLE - DESK_FRAME_BORDER;
+    du_dialog_close_all(u); free(u);
+    return 0;
+}
+void du_message_main(struct du_ui *u, int id, const char *title, const char *text, int icon,
+                     const char *const *buttons, unsigned count, int def, int cancel)
+{
+    u->dialog_owned = 1;   /* placed as in its own window: the client area is the canvas */
+    du_message(u, id, title, text, icon, buttons, count, def, cancel);
+    u->dialog_owned = 0;   /* drawn and driven inside this window; its frame lies outside the canvas */
+    u->dirty = 1;
+}
+
 /* fx-nestdlg: a message box owned by the current dialog (MessageBox with
  * the dialog as hWnd: PSN_KILLACTIVE and PSN_APPLY handlers "display a
  * message box to explain the problem"). The dialog stays below, disabled,

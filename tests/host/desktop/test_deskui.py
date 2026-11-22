@@ -96,7 +96,7 @@ FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25
  'files-empty-cd-computer.xrgb': '1c28e69c34809120dc35e4e0a533b1869701b3a2567a115a7fcbb0642a7dbd46',
  'files-empty-cd-insert.xrgb': 'fb91c051d8df578ce5bf1eb39b7d92789da15116f7cab8cfb61d94eab7afaf08',
  'files-help.xrgb': 'e51e7f0610ef23a0186fd0cfe91bb62bfcf3f710dbec74b4c82ff20614c41590',
- 'files-menu-file.xrgb': 'f832296cef3439f0c30aaaa2a6d622e4e7913785da7b8abae980a62a27d9b336',
+ 'files-menu-file.xrgb': '1bf0ab5adcdaf76a0a8b160a129568ccf2c46031ba3dc1f17f58a791947fd0e8',
  'files-menu-view.xrgb': '571d53807e3773c1c9a050efa1a9fb434dd58cd5694343869f3f9bada561f76f',
  'files-multi-select.xrgb': '21bc792cec61ed1eda9aaf22ba989e2ef29a463b4cadae155bc962ef3275d6fb',
  'files-programs-icons.xrgb': 'b883a25663ce76a85d9583888a1dc67de0f8b72c1a729f380ef06bf812ca9156',

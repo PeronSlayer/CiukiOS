@@ -740,8 +740,9 @@ Configuration, Accessibility Options, the dial-up objects and the mail
 account dialog had candidate duplicates when their builder calls were
 grouped per function; a function there often builds several tabs, so the
 grouping needs per-dialog contexts first), and labels chosen at run time
-(Files' type verbs and Safely Remove/Eject; the Italian `&Espelli disco`
-still shares E with `&Elimina` on an optical drive item).
+(Files' type verbs read from the registry; Safely Remove/Eject and the
+Italian `&Espelli disco`/`&Elimina` collision are fixed and checked since
+round 4, section 10.2).
 
 
 ### 10.1 Round 3: the round-2 keys checked against Wine and ReactOS (fx-rtfm, 2026-11-22)
@@ -776,3 +777,21 @@ Default item at all.
 
 Correcting the unverified keys needs the Windows 98 resources themselves (a resource dump of the owner's Windows 98
 `shell32.dll`, `explorer.exe` and the accessories), which this tree does not have.
+
+### 10.2 Round 4: Open With and runtime-replaced labels (fx-rtfm, 2026-11-22)
+
+- Files' File menu: `Open W&ith...` became `Open Wit&h...`, the Windows XP English key (lead decision), after checking
+  that H is free in that menu (English: O, H, W, D, M, R, E, C, S, N, B, F). The item popup keeps `Open &With...`
+  (it has `S&haring...`). Italian keeps `Apri c&on...` in both: no Italian source for the Windows key was found
+  (ReactOS it-IT `IDS_OPEN_WITH "Apri con"` has none), and O is free in the Italian File menu once the item below
+  is fixed.
+- The File menu's Safely Remove/Eject item is relabelled at run time by `removal_label()`, which used the popup's
+  context `files removal`, so the lint never compared it with the File menu: in Italian `Rimuovi in m&odo sicuro`
+  collided with `Apri c&on...` and `&Espelli disco` with `&Elimina`. The caller now passes the labels in the context of
+  the menu that shows them: the File menu's are `menu:files-file` entries (`Rimuovi in &modo sicuro ...`,
+  `Espelli &disco ...`); the popup's appear inside its `popup_add()` call, so the builder group sees them, and the
+  Italian popup Eject became `Espelli &disco ...` (D shared only with `Copia &disco...`, floppy drives only). The
+  mutually exclusive pairs are recorded in `config/l10n.json` `access_key_exclusive` with their reasons.
+- New label: the item popup's default item of a registration file is `Mer&ge` (Windows 98's regfile verb;
+  Italian `&Unisci`, unverified against an Italian Windows resource), exclusive with the drive-only items that share
+  G/U.
