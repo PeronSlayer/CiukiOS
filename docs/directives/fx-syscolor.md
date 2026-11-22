@@ -75,3 +75,9 @@ border as the key): confirmed. Decision 3 (client area 1 px lower under a 19 px 
 3. Rebuild the core and Wine DLL set the Wine frames test needs (builtins.py, wine_upper.py cached-build; restore
    config/wine-upper.json if only core hashes change), rerun it, then delete the builds again.
 4. Rerun user32/dialogs/Win16/Wine frames; report.
+
+## Lead decision on round 4 (2026-11-22 23:20) — round 5 (one item)
+
+GetMenuBarInfo: follow Windows as Wine's conformance test records it (item rectangle = the first item's top and
+bottom, without the top line; the full-bar case for idItem 0 as that test expects), even where Wine itself still fails
+the check. Update the tests; rerun user32 and dialogs; report.

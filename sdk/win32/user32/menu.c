@@ -2134,7 +2134,19 @@ BOOL W32API GetMenuItemRect(HWND h, HMENU hm, UINT item, RECT *out) {
  * NtUserGetMenuBarInfo): OBJID_MENU describes a window's menu bar (item 0)
  * or one bar item (1-based), OBJID_CLIENT an open popup menu window; screen
  * coordinates; fBarFocused while the bar or popup is being tracked,
- * fFocused when the given item is the selected one. */
+ * fFocused when the given item is the selected one.
+ *
+ * fx-syscolor round 5 (lead decision on round 4): the results follow Windows
+ * as Wine 10.0 dlls/user32/tests/menu.c test_getmenubarinfo records it,
+ * including the check Wine itself marks todo_wine. Item 0 of a bar with items
+ * is the first item's row (its top and bottom, so the bar's 1-pixel top line
+ * is excluded), from the first item's left edge to the window's right edge
+ * less the same offset (rcw.right - (rci.left - rcw.left)); a bar without
+ * items is (0,0)-(0,0); items 1..n equal GetMenuItemRect. An unknown object,
+ * a window without a menu and an item out of range fail without setting the
+ * last error; only a wrong cbSize sets ERROR_INVALID_PARAMETER (and only once
+ * the menu is known, Wine's order), OBJID_CLIENT on a window that is not a
+ * popup menu ERROR_INVALID_MENU_HANDLE. */
 typedef struct {
   DWORD cbSize;
   RECT rcBar;
@@ -2147,42 +2159,23 @@ BOOL W32API GetMenuBarInfo(HWND h, LONG object, LONG item, u32_menubarinfo *info
   struct u32_window *w = u32_window(h);
   if (!w)
     return u32_fail(1400);
-  if (!info || info->cbSize != sizeof(*info) || item < 0)
-    return u32_fail(87);
   if (object == -3 /* OBJID_MENU */) {
     struct menu *m = menu(w->menu);
     if (!m || (w->style & WS_CHILD) || !u32_menu_height(w))
-      return u32_fail(1401);
-    if ((UINT)item > m->count)
+      return 0;
+    if (!info || info->cbSize != sizeof(*info))
       return u32_fail(87);
+    if (item < 0 || (UINT)item > m->count)
+      return 0;
     RECT bar = {0, 0, 0, 0};
     if (item) {
       if (!u32_menu_item_rect(h, w->menu, (UINT)item - 1, &bar))
         return 0;
     } else if (m->count) {
-      /* fx-syscolor round 4 (lead decision 2): the whole bar, its 1-pixel top
-       * line included, as Wine's menu->Height (calc_menu_bar_size starts the
-       * bar with that line): from the bar's top to its bottom, SM_CYMENU for a
-       * single-line bar; left at item 0, right at the client area's right
-       * edge (Wine: item 0's left + menu->Width, the bar width). Wine puts the
-       * top at item 0's top, one pixel below the line, so its rectangle ends
-       * one pixel inside the client area; here it ends at the client's top.
-       * A bar without items has an empty rectangle (Wine user32 tests
-       * menu.c test_getmenubarinfo: (0,0)-(0,0)). */
-      int height = u32_menu_height(w);
-      POINT o = u32_surface_origin(w);
-      bar = m->items[0].rect;
-      for (UINT i = 1; i < m->count; i++) {
-        RECT r = m->items[i].rect;
-        UnionRect(&bar, &bar, &r);
-      }
-      bar.top = 0;
-      bar.bottom = height;
-      OffsetRect(&bar, o.x, o.y);
-      RECT client;
-      POINT corner = {0, 0};
-      if (GetClientRect(h, &client) && ClientToScreen(h, &corner) && corner.x + client.right > bar.right)
-        bar.right = corner.x + client.right;
+      RECT frame;
+      if (!u32_menu_item_rect(h, w->menu, 0, &bar) || !GetWindowRect(h, &frame))
+        return 0;
+      bar.right = frame.right - (bar.left - frame.left);
     }
     BOOL focused = T.active && T.bar && T.owner == h;
     int selected = focused && T.depth ? T.levels[0].selected : -1;
@@ -2196,8 +2189,12 @@ BOOL W32API GetMenuBarInfo(HWND h, LONG object, LONG item, u32_menubarinfo *info
     for (UINT at = 0; T.active && at < T.depth; at++)
       if (T.levels[at].window == h) {
         struct menu *m = menu(T.levels[at].menu);
-        if (!m || (UINT)item > m->count)
+        if (!m)
+          return 0;
+        if (!info || info->cbSize != sizeof(*info))
           return u32_fail(87);
+        if (item < 0 || (UINT)item > m->count)
+          return 0;
         RECT r;
         if (item)
           r = screen_item(at, item - 1);
@@ -2211,5 +2208,5 @@ BOOL W32API GetMenuBarInfo(HWND h, LONG object, LONG item, u32_menubarinfo *info
       }
     return u32_fail(1401);
   }
-  return u32_fail(87);
+  return 0;
 }

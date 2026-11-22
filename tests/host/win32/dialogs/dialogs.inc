@@ -1086,37 +1086,56 @@ static void test_win98_input_and_events(void) {
   drain_input(); CHECK(saw_win_event(0x800C, parent));
   CHECK(SetWindowPos(parent, 0, 30, 50, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
   drain_input(); CHECK(saw_win_event(0x800B, parent));
-  /* GetMenuBarInfo on a menu bar. A bar without items has an empty rectangle
-   * (Wine 10.0 user32 tests menu.c test_getmenubarinfo). */
-  HMENU bar = CreateMenu();
+  /* GetMenuBarInfo, fx-syscolor round 5: the Windows results Wine 10.0
+   * dlls/user32/tests/menu.c test_getmenubarinfo records, its todo_wine check
+   * included. Without a menu, with an unknown object or an item out of range
+   * the call fails and leaves the last error alone; a wrong cbSize is
+   * ERROR_INVALID_PARAMETER; OBJID_CLIENT on a window that is not a popup
+   * menu is ERROR_INVALID_MENU_HANDLE; a bar without items is (0,0)-(0,0). */
   test_menubarinfo info = {.cbSize = sizeof(info)};
+  SetLastError(0xdeadbeef);
+  CHECK(!GetMenuBarInfo(parent, -3, 0, &info) && GetLastError() == 0xdeadbeef);
+  HMENU bar = CreateMenu();
   CHECK(bar && SetMenu(parent, bar));
-  CHECK(GetMenuBarInfo(parent, -3, 0, &info) && info.hMenu == bar && !info.rcBar.left && !info.rcBar.top &&
-        !info.rcBar.right && !info.rcBar.bottom);
-  CHECK(AppendMenuA(bar, MF_STRING, 1, "&File") && AppendMenuA(bar, MF_STRING, 2, "&Edit"));
-  CHECK(DrawMenuBar(parent));
-  CHECK(GetMenuBarInfo(parent, -3, 0, &info) && info.hMenu == bar && !info.hwndMenu &&
-        info.rcBar.right > info.rcBar.left && info.rcBar.bottom > info.rcBar.top && !info.flags);
-  RECT whole = info.rcBar;
-  /* fx-syscolor round 3, Wine 10.0 win32u/menu.c calc_menu_bar_size: a 1-pixel
-   * line above the items, rows of SM_CYMENU - 1 (iMenuHeight); the single-line
-   * bar is SM_CYMENU, so the client area starts SM_CYMENU below the bar's top. */
-  RECT client;
-  POINT corner = {0, 0};
-  /* fx-syscolor round 4 (lead decision 2): item 0 is the whole bar, its top
-   * line included (Wine NtUserGetMenuBarInfo: menu->Height), SM_CYMENU high,
-   * ending at the client area's top and right edges; an item is a row of
-   * SM_CYMENU - 1 below the line. */
-  CHECK(info.rcBar.bottom - info.rcBar.top == GetSystemMetrics(15));
-  CHECK(GetClientRect(parent, &client) && ClientToScreen(parent, &corner) &&
-        info.rcBar.bottom == corner.y && info.rcBar.right == corner.x + client.right);
-  CHECK(GetMenuBarInfo(parent, -3, 2, &info) && info.rcBar.left >= whole.left &&
-        info.rcBar.right <= whole.right && info.rcBar.top == whole.top + 1 && info.rcBar.bottom == whole.bottom &&
-        info.rcBar.bottom - info.rcBar.top == GetSystemMetrics(15) - 1);
-  CHECK(!GetMenuBarInfo(parent, -3, 3, &info) && GetLastError() == 87);
-  info.cbSize = 0;
+  SetLastError(0xdeadbeef);
+  CHECK(!GetMenuBarInfo(0, -4, 0, &info) && GetLastError() == 1400);
+  SetLastError(0xdeadbeef);
+  CHECK(!GetMenuBarInfo(parent, -4, 0, &info) && GetLastError() == 1401);
+  SetLastError(0xdeadbeef);
+  CHECK(!GetMenuBarInfo(parent, -3, -1, &info) && GetLastError() == 0xdeadbeef);
+  info.cbSize = 1000;
+  SetLastError(0xdeadbeef);
   CHECK(!GetMenuBarInfo(parent, -3, 0, &info) && GetLastError() == 87);
   info.cbSize = sizeof(info);
+  SetLastError(0xdeadbeef);
+  CHECK(!GetMenuBarInfo(parent, 123, 0, &info) && GetLastError() == 0xdeadbeef);
+  CHECK(GetMenuBarInfo(parent, -3, 0, &info) && info.hMenu == bar && !info.rcBar.left && !info.rcBar.top &&
+        !info.rcBar.right && !info.rcBar.bottom && !info.flags);
+  CHECK(AppendMenuA(bar, MF_STRING, 1, "&File") && AppendMenuA(bar, MF_STRING, 2, "&Edit"));
+  CHECK(SetMenu(parent, bar));
+  SetLastError(0xdeadbeef);
+  CHECK(!GetMenuBarInfo(parent, -3, 200, &info) && GetLastError() == 0xdeadbeef);
+  SetLastError(0xdeadbeef);
+  CHECK(!GetMenuBarInfo(parent, -3, 3, &info) && GetLastError() == 0xdeadbeef);
+  /* Item 0: the first item's top and bottom (the bar's 1-pixel top line,
+   * Wine win32u/menu.c calc_menu_bar_size, excluded), from its left edge to
+   * the window's right edge less the same offset. */
+  RECT frame, first, second;
+  CHECK(GetMenuBarInfo(parent, -3, 0, &info) && info.hMenu == bar && !info.hwndMenu && !info.flags);
+  CHECK(GetWindowRect(parent, &frame) && GetMenuItemRect(parent, bar, 0, &first));
+  CHECK(info.rcBar.left == first.left && info.rcBar.top == first.top && info.rcBar.bottom == first.bottom &&
+        info.rcBar.right == frame.right - first.left + frame.left);
+  /* fx-syscolor round 3: one row of SM_CYMENU - 1 below the line, so the row
+   * ends at the client area's top and its right edge is the client's. */
+  RECT client;
+  POINT corner = {0, 0};
+  CHECK(info.rcBar.bottom - info.rcBar.top == GetSystemMetrics(15) - 1);
+  CHECK(GetClientRect(parent, &client) && ClientToScreen(parent, &corner) &&
+        info.rcBar.bottom == corner.y && info.rcBar.right == corner.x + client.right);
+  /* Item 2 equals GetMenuItemRect of item 1. */
+  CHECK(GetMenuBarInfo(parent, -3, 2, &info) && GetMenuItemRect(parent, bar, 1, &second) &&
+        EqualRect(&info.rcBar, &second) && info.hMenu == bar && !info.flags);
+  CHECK(second.top == first.top && second.bottom == first.bottom && second.left >= first.right);
   CHECK(!GetMenuBarInfo(edit, -3, 0, &info));
   win_event_count = 0;
   CHECK(DestroyWindow(edit));
