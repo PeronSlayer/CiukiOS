@@ -65,3 +65,13 @@ Round 2 committed (e5f7e10d8) and merged (3e52eafea, clean).
 5. The list box's partly visible last item drawing over the inner border: fix it (clip to the client area as Windows).
 6. Clean the worktree's build/ of the Wine/core DLL builds and Open Watcom tools you added, once the suites pass.
 7. Rerun user32/dialogs/gdi32/Win16/desktop appearance/v3/Wine frames; report.
+
+## Lead decisions on round 3 (2026-11-22 22:40) — round 4 (small)
+
+Round 3 committed (merge into the integration after the running canonical build). Decision 1 (title size + frame
+border as the key): confirmed. Decision 3 (client area 1 px lower under a 19 px menu bar): accepted, as Windows/Wine.
+1. SM_CYSIZE (metric 31): the caption height as Windows/Wine; re-pin the status-bar frames after review.
+2. GetMenuBarInfo: report the bar including the 1 px line, as Wine.
+3. Rebuild the core and Wine DLL set the Wine frames test needs (builtins.py, wine_upper.py cached-build; restore
+   config/wine-upper.json if only core hashes change), rerun it, then delete the builds again.
+4. Rerun user32/dialogs/Win16/Wine frames; report.

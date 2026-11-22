@@ -332,13 +332,57 @@ against the new render; pixel diff, then by eye):
   CRC `3bb653e3` -> `dc488c97`.
 - Wine frames: rendered twice with identical hashes, reviewed by eye, pinned.
 
+## Round 4 (lead decisions of 2026-11-22 22:40)
+
+Sources (Wine 10.0 tree at `~/Desktop/CiukiOS/build/external/wine-10.0`):
+
+- `dlls/win32u/sysparams.c` get_system_metrics 6483-6489: `SM_CXSIZE` is the
+  `CaptionWidth` entry (at least 8), `SM_CYSIZE` is
+  `SPI_GETNONCLIENTMETRICS` `iCaptionHeight`. Microsoft Learn
+  GetSystemMetrics: SM_CXSIZE/SM_CYSIZE are "the width and height of a
+  button in a window caption or title bar, in pixels".
+- `dlls/comctl32/status.c` 580 and 867: a status bar's minimum height is
+  SM_CYSIZE, rounded down to even.
+- `dlls/win32u/menu.c` calc_menu_bar_size 2131-2192 (the bar starts with a
+  1-pixel top line, `menu->Height` includes it) and NtUserGetMenuBarInfo:
+  OBJID_MENU item 0 is item 0's rectangle with `right = left +
+  menu->Width` and `bottom = top + menu->Height`; an item `n` is
+  GetMenuItemRect(`n - 1`); a bar without items gives an empty rectangle.
+- `dlls/user32/tests/menu.c` test_getmenubarinfo: on Windows (the
+  assertion is `todo_wine`) item 0's top and bottom are those of item 0's
+  rectangle, its right edge mirrors the left frame; an empty bar answers
+  (0,0)-(0,0) (not `todo_wine`).
+
+Decisions and implementation:
+
+1. SM_CYSIZE (31) answers iCaptionHeight: the skin and no-desktop value is
+   20 (SM_CYCAPTION 21 minus SM_CYBORDER), a customised title size answers
+   that size, a classic scheme its caption size; SM_CXSIZE (30) stays
+   iCaptionWidth (`sdk/win32/user32/system.c`). Tests: `user32_test.c`
+   (no desktop, the three custom title sizes, every high-contrast scheme)
+   and `dialogs.inc` `metrics` (SM_CXSIZE/SM_CYSIZE equal the
+   SPI_GETNONCLIENTMETRICS items).
+2. GetMenuBarInfo OBJID_MENU item 0 is the whole bar including its 1-pixel
+   top line: from the bar's top to its bottom (`u32_menu_height`, the Wine
+   `menu->Height`, SM_CYMENU for one row), left at item 0, right at the
+   client area's right edge; a bar without items gives an empty rectangle
+   (`sdk/win32/user32/menu.c`). Wine places the top at item 0's top, one
+   pixel lower, so its rectangle ends one pixel inside the client area;
+   CiukiOS ends it at the client's top (decision needed in the report).
+   Test: `dialogs.inc` (bar height SM_CYMENU, bottom at the client's top,
+   item 2 one pixel below the bar's top and SM_CYMENU - 1 high, empty bar).
+
+Evidence (host, 2026-11-22): user32 6 OK, dialogs 41 OK, Win16 UI 13 OK and
+apps 12 OK, Wine scheme frames 1 OK; no pinned frame changed. No pinned frame
+contains a status bar (the Wine COMCTL32 status bar is the only consumer of
+SM_CYSIZE; its minimum height under the skins becomes 20 instead of 18). The
+core and Wine upper builds were redone for the Wine frames: the Wine DLL bytes
+reproduced the record, only the core-DLL hashes moved, so
+`config/wine-upper.json` was restored and the builds deleted.
+
 ## Open points
 
 - The harness stand-in frames (dialogs suite and H1) have no native
   desktop caption; the real frame is the desktop's own.
 - Round 3: the list box clipping and the SM_CYMENU / 51-53 items above are
-  closed. SM_CYSIZE (31) answers the caption-button width dimension, not
-  iCaptionHeight as Wine (round 3, item 3: lead decision).
-- GetMenuBarInfo OBJID_MENU item 0 returns the union of the item
-  rectangles (below the 1-pixel line); Wine returns item 0's top plus the
-  bar height. Not changed.
+  closed. Round 4 closes SM_CYSIZE (31) and GetMenuBarInfo item 0 (above).

@@ -252,7 +252,12 @@ int W32API GetSystemMetrics(int n) {
      * "Size") plus the one-pixel SM_CYBORDER line (Wine 10.0 win32u/sysparams.c get_system_metrics:
      * ncm.iCaptionHeight + 1; Microsoft Learn GetSystemMetrics, NONCLIENTMETRICS). */
     case 4: return appearance_metric(AP_ACTIVE_TITLE,20)+1;
-    case 30: case 31: return ap_scale(a,a->dimension[AP_CAPTION_WIDTH]);
+    /* fx-syscolor round 4 (lead decision 1): SM_CXSIZE (30) is the caption-button width, iCaptionWidth;
+     * SM_CYSIZE (31) its height, iCaptionHeight (Wine 10.0 win32u/sysparams.c get_system_metrics:
+     * ncm.iCaptionHeight; Microsoft Learn GetSystemMetrics: "the width and height of a button in a window
+     * caption or title bar"). It answered the width dimension. */
+    case 30: return ap_scale(a,a->dimension[AP_CAPTION_WIDTH]);
+    case 31: return appearance_metric(AP_ACTIVE_TITLE,20);
     case 49: case 50: return ap_scale(a,16);
     /* fx-syscolor round 3 (lead decision 3), Wine 10.0 win32u/sysparams.c get_system_metrics and Microsoft
      * Learn GetSystemMetrics/NONCLIENTMETRICS: SM_CYSMCAPTION (51) is the small caption, iSmCaptionHeight + 1
@@ -326,8 +331,9 @@ int W32API GetSystemMetrics(int n) {
   case 29:
     return 27;
   case 30:
-  case 31:
     return 18;
+  case 31:
+    return 20;   /* fx-syscolor round 4: SM_CYSIZE = iCaptionHeight 20 (SM_CYCAPTION 21 - SM_CYBORDER) */
   case 32:
   case 33:
     return 3;

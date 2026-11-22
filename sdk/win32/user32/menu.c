@@ -2159,15 +2159,25 @@ BOOL W32API GetMenuBarInfo(HWND h, LONG object, LONG item, u32_menubarinfo *info
     if (item) {
       if (!u32_menu_item_rect(h, w->menu, (UINT)item - 1, &bar))
         return 0;
-    } else {
+    } else if (m->count) {
+      /* fx-syscolor round 4 (lead decision 2): the whole bar, its 1-pixel top
+       * line included, as Wine's menu->Height (calc_menu_bar_size starts the
+       * bar with that line): from the bar's top to its bottom, SM_CYMENU for a
+       * single-line bar; left at item 0, right at the client area's right
+       * edge (Wine: item 0's left + menu->Width, the bar width). Wine puts the
+       * top at item 0's top, one pixel below the line, so its rectangle ends
+       * one pixel inside the client area; here it ends at the client's top.
+       * A bar without items has an empty rectangle (Wine user32 tests
+       * menu.c test_getmenubarinfo: (0,0)-(0,0)). */
+      int height = u32_menu_height(w);
       POINT o = u32_surface_origin(w);
-      for (UINT i = 0; i < m->count; i++) {
+      bar = m->items[0].rect;
+      for (UINT i = 1; i < m->count; i++) {
         RECT r = m->items[i].rect;
-        if (!i)
-          bar = r;
-        else
-          UnionRect(&bar, &bar, &r);
+        UnionRect(&bar, &bar, &r);
       }
+      bar.top = 0;
+      bar.bottom = height;
       OffsetRect(&bar, o.x, o.y);
       RECT client;
       POINT corner = {0, 0};

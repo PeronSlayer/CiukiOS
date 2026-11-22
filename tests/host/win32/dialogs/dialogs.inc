@@ -1086,11 +1086,15 @@ static void test_win98_input_and_events(void) {
   drain_input(); CHECK(saw_win_event(0x800C, parent));
   CHECK(SetWindowPos(parent, 0, 30, 50, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
   drain_input(); CHECK(saw_win_event(0x800B, parent));
-  /* GetMenuBarInfo on a menu bar. */
+  /* GetMenuBarInfo on a menu bar. A bar without items has an empty rectangle
+   * (Wine 10.0 user32 tests menu.c test_getmenubarinfo). */
   HMENU bar = CreateMenu();
-  CHECK(bar && AppendMenuA(bar, MF_STRING, 1, "&File") && AppendMenuA(bar, MF_STRING, 2, "&Edit"));
-  CHECK(SetMenu(parent, bar));
   test_menubarinfo info = {.cbSize = sizeof(info)};
+  CHECK(bar && SetMenu(parent, bar));
+  CHECK(GetMenuBarInfo(parent, -3, 0, &info) && info.hMenu == bar && !info.rcBar.left && !info.rcBar.top &&
+        !info.rcBar.right && !info.rcBar.bottom);
+  CHECK(AppendMenuA(bar, MF_STRING, 1, "&File") && AppendMenuA(bar, MF_STRING, 2, "&Edit"));
+  CHECK(DrawMenuBar(parent));
   CHECK(GetMenuBarInfo(parent, -3, 0, &info) && info.hMenu == bar && !info.hwndMenu &&
         info.rcBar.right > info.rcBar.left && info.rcBar.bottom > info.rcBar.top && !info.flags);
   RECT whole = info.rcBar;
@@ -1099,11 +1103,16 @@ static void test_win98_input_and_events(void) {
    * bar is SM_CYMENU, so the client area starts SM_CYMENU below the bar's top. */
   RECT client;
   POINT corner = {0, 0};
-  CHECK(info.rcBar.bottom - info.rcBar.top == GetSystemMetrics(15) - 1);
+  /* fx-syscolor round 4 (lead decision 2): item 0 is the whole bar, its top
+   * line included (Wine NtUserGetMenuBarInfo: menu->Height), SM_CYMENU high,
+   * ending at the client area's top and right edges; an item is a row of
+   * SM_CYMENU - 1 below the line. */
+  CHECK(info.rcBar.bottom - info.rcBar.top == GetSystemMetrics(15));
   CHECK(GetClientRect(parent, &client) && ClientToScreen(parent, &corner) &&
-        corner.y - (info.rcBar.top - 1) == GetSystemMetrics(15));
+        info.rcBar.bottom == corner.y && info.rcBar.right == corner.x + client.right);
   CHECK(GetMenuBarInfo(parent, -3, 2, &info) && info.rcBar.left >= whole.left &&
-        info.rcBar.right <= whole.right && info.rcBar.top >= whole.top);
+        info.rcBar.right <= whole.right && info.rcBar.top == whole.top + 1 && info.rcBar.bottom == whole.bottom &&
+        info.rcBar.bottom - info.rcBar.top == GetSystemMetrics(15) - 1);
   CHECK(!GetMenuBarInfo(parent, -3, 3, &info) && GetLastError() == 87);
   info.cbSize = 0;
   CHECK(!GetMenuBarInfo(parent, -3, 0, &info) && GetLastError() == 87);
@@ -1273,6 +1282,9 @@ static void test_system_metrics_complete(void) {
   w32_put32(ncm, sizeof(ncm));
   CHECK(SystemParametersInfoA(41, sizeof(ncm), ncm, 0));
   CHECK(GetSystemMetrics(4) == (int)w32_u32(ncm + 20) + 1);
+  /* fx-syscolor round 4: SM_CXSIZE/SM_CYSIZE are iCaptionWidth/iCaptionHeight (Wine get_system_metrics). */
+  CHECK(GetSystemMetrics(30) == (int)w32_u32(ncm + 16) && GetSystemMetrics(31) == (int)w32_u32(ncm + 20));
+  CHECK(GetSystemMetrics(30) == 18 && GetSystemMetrics(31) == 20);
   CHECK(GetSystemMetrics(51) == (int)w32_u32(ncm + 88) + 1 && GetSystemMetrics(52) == (int)w32_u32(ncm + 84) &&
         GetSystemMetrics(53) == (int)w32_u32(ncm + 88));
   CHECK(GetSystemMetrics(15) == (int)w32_u32(ncm + 156) + 1 && GetSystemMetrics(54) == (int)w32_u32(ncm + 152) &&
