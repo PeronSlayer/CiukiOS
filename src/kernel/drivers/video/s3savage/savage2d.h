@@ -42,6 +42,11 @@ struct savage_io {
     /* RE046-B section 7: 2D readback supports halfword bus cycles only. */
     uint16_t (*read16)(void *, uint32_t);
     void (*write16)(void *, uint32_t, uint16_t);
+    /* fx-q3cpu round 7, optional: one word of the status shadow (the
+     * frame-buffer area through the cursor page's UC alias, or the DRI
+     * page) as the DDX's 2D waits read it; NULL: a plain volatile load.
+     * The host model sets it to give the read its bus time. */
+    uint32_t (*read_status)(void *, const volatile uint32_t *);
 };
 struct savage2d {
     struct savage_ddx *ddx;
@@ -262,7 +267,38 @@ struct savage2d {
     bool shadow_requested, shadow_on;
     const char *shadow_reason;
     uint64_t shadow_reads, mmio_reads, shadow_waits, shadow_qualified, shadow_refused;
+    /* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 1): display3d.cfg
+     * shadow=1 is X's Option "ShadowStatus" "on" (savage_driver.c 1363-1371)
+     * in full: without DRI, SavageInitShadowStatus (3192-3219) puts the
+     * status area in the last 32 bytes of the cursor area (the chip writes
+     * its own memory: no bus mastering) and the 2D waits become
+     * ShadowWaitQueue/ShadowWait (455-475, 429-452). area_config: the
+     * switch, set by the activation for an eligible engine; area_on: the
+     * area is programmed and passed the CiukiOS qualification (as the
+     * page: a tag within SHADOW_LATENCY_US); area_refused: refused for the
+     * boot (upstream's off program ran). ddx_status: the shadow the DDX's
+     * waits read during the current owner entry (NULL: the registers),
+     * ddx_deadline its bound. Counters: entries run on the shadow, the
+     * shadow words they read, the event tags their ShadowWaits emitted,
+     * and the DDX's MM48C60 reads (its register waits). drm_open: 3D words
+     * queued without a fence since the last fence or idle proof
+     * (savage2d_drm_queue_more), so a 2D ShadowWait (WAIT 2D only) cannot
+     * vouch for them. */
+    bool area_config, area_on, area_refused, drm_open;
+    uint32_t area_phys;
+    const char *area_reason;
+    volatile uint32_t *ddx_status;
+    uint64_t ddx_deadline;
+    uint64_t area_qualified, ddx_shadow_ops, ddx_shadow_reads, ddx_tags, ddx_status_reads;
 };
+/* fx-q3cpu round 7: the frame-buffer status area of X's non-DRI
+ * ShadowStatus, savage_driver.c 3201-3206: CursorKByte*1024 + 4096 - 32,
+ * i.e. the last 32 bytes of the owner's 4 KiB cursor page. */
+#define SAVAGE_SHADOW_AREA_OFFSET (4096u - 32u)
+/* Whether shadow=1 can program the area on this engine: NULL, or the
+ * reason it cannot ("chip", "no_cob", "no_cursor"). Before the start. */
+const char *savage2d_area_eligible(const struct savage2d *, enum savage_chip, uint32_t cob_offset,
+                                   const uint8_t *cursor, uint32_t cursor_offset);
 /* fx-q3cpu round 5: the DRI screen's shadow status enable (savage_dri.c
  * 649-686, then SavageInitialize2DEngine as savage_driver.c 3483-3486
  * reruns it when the shadow setting changes). page: 4096 bytes of

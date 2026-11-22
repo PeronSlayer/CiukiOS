@@ -1956,40 +1956,75 @@ static const char *savage_agp_screen(void)
  * bounded like the 3D probe's marker. A marker that cannot be written
  * keeps AGP off for that client (fail closed, as the 2D attempt). */
 #define SAVAGE_AGP_MARKER_US 2000000u
-extern int sysvc_system_rewrite(const char *,const char *,size_t,size_t) __attribute__((weak));
+/* fx-q3cpu round 7: fs/sysvc.h sysvc_system_edit (weak: fixtures without
+ * the SYSTEM services). */
+extern int sysvc_system_edit(const char *,size_t,size_t (*)(void *,const char *,size_t,bool,char *,size_t),
+                             void *,char *,size_t) __attribute__((weak));
 static bool savage_agp_fallen;   /* this boot found an unfinished attempt */
 static uint64_t agp_marker_now(void *ctx) { struct savage2d *e=ctx; return e->io.now_us(e->io.ctx); }
 static void agp_marker_pause(void *ctx) { (void)ctx; task_sleep_ms(1); }
 static bool savage_shadow_fallen;   /* fx-q3cpu round 6: the same for the shadow page */
 /* fx-q3cpu round 6: display3d.cfg as this boot now runs it: the switches read
- * at boot, with what a fallback of this boot turned off, so that the AGP and
- * the shadow fallback (both possible after one freeze) keep each other's
- * decision and the keys they do not own. */
+ * at boot, with what a fallback of this boot turned off. Since round 7 only
+ * the base of a rewrite whose file cannot be read back (below). */
 static struct system_display3d savage_display3d_now(void)
 {
     struct system_display3d d={system_agp_switch() && !savage_agp_fallen,system_present_overlap_switch(),
         savage_shadow_fallen ? SYSTEM_SHADOW_OFF : system_shadow_switch()};
     return d;
 }
-/* The SYSTEM rewrite of display3d.cfg (127 bytes kept, as the setting
- * service) with a comment line; 0 or the error, -ENODEV without the service. */
-static int savage_display3d_rewrite(struct savage_mesa_client *m,const char *operation,const char *comment,
+/* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 2): a fallback
+ * changes only its own key of display3d.cfg as the file says it now. The
+ * file is read back under the rewrite's own deny-write handle
+ * (sysvc_system_edit), so a DISPLAY3D change made earlier in this boot (the
+ * SYSTEM setting service, which writes the same file the same way) keeps its
+ * keys, and so does the other fallback's decision, which is in the file
+ * already. A file that cannot be read back or does not parse (the boot reader
+ * then takes the defaults) gets this boot's switches with the fallback's key,
+ * round 6's text. The read buffer is 1023 bytes: the boot reader takes a
+ * longer valid file than the 127 bytes the setting service writes. */
+#define SAVAGE_DISPLAY3D_READ 1023u
+struct savage_display3d_edit {
+    const char *comment, *source;
+    bool agp_off, shadow_off;
+    struct system_display3d next;
+};
+static size_t savage_display3d_apply(void *ctx,const char *current,size_t length,bool readable,char *out,size_t size)
+{
+    struct savage_display3d_edit *e=ctx;
+    struct system_display3d d,check;
+    if (readable && system_display3d_parse(current,length,&d)) e->source=length ? "file" : "empty";
+    else { d=savage_display3d_now(); e->source=readable ? "invalid" : "unreadable"; }
+    if (e->agp_off) d.agp=false;
+    if (e->shadow_off) d.shadow=SYSTEM_SHADOW_OFF;
+    size_t n=system_display3d_format(&d,e->comment,true,out,size);
+    if (!n || n>127 || !system_display3d_parse(out,n,&check) || check.agp!=d.agp ||
+        check.present_overlap!=d.present_overlap || check.shadow!=d.shadow) { e->source="format"; return 0; }
+    e->next=d;
+    return n;
+}
+/* The SYSTEM rewrite of display3d.cfg with a comment line; 0 or the error,
+ * -ENODEV without the service. Record (fx-q3cpu round 7): `[3d] display3d
+ * rewrite op=<agp-fallback|shadow-fallback> read=<file|empty|invalid|
+ * unreadable|format|none> agp= present_overlap= shadow= error=`, read= what
+ * the file held (none: not read), then the switches written (on error=0)
+ * or that would have been. */
+static int savage_display3d_rewrite(struct savage_mesa_client *m,const char *operation,struct savage_display3d_edit *e,
                                     char settings[96])
 {
-    struct system_display3d now=savage_display3d_now(),check;
     char text[192];
-    size_t length=system_display3d_format(&now,comment,true,text,sizeof(text));
+    e->source="none"; e->next=savage_display3d_now();
     if (savage_settings_path(settings,96,false,SYSTEM_DISPLAY3D_FILE)) return -ENAMETOOLONG;
-    if (!length || length>127 || !system_display3d_parse(text,length,&check) || check.agp!=now.agp ||
-        check.present_overlap!=now.present_overlap || check.shadow!=now.shadow) return -EINVAL;
-    if (!sysvc_system_rewrite) return -ENODEV;
+    if (!sysvc_system_edit) return -ENODEV;   /* no record: nothing was read */
     struct savage2d *engine=m->device->engine;
     struct vfs_request request={.arg=engine,.deadline=agp_marker_now(engine)+SAVAGE_AGP_MARKER_US,
         .now=agp_marker_now,.pause=agp_marker_pause,.operation=operation,.site="native",.background=true};
     struct fs_request_scope scope;
     fs_request_enter(&scope,&request);
-    int written=sysvc_system_rewrite(settings,text,length,127);
+    int written=sysvc_system_edit(settings,SAVAGE_DISPLAY3D_READ,savage_display3d_apply,e,text,sizeof(text));
     fs_request_leave(&scope);
+    klog("[3d] display3d rewrite op=%s read=%s agp=%u present_overlap=%u shadow=%s error=%d",operation,e->source,
+        e->next.agp ? 1u : 0u,e->next.present_overlap ? 1u : 0u,system_shadow_name(e->next.shadow),written);
     return written;
 }
 
@@ -2012,13 +2047,15 @@ static int savage_agp_marker(struct savage_mesa_client *m,bool clear,bool *previ
     return e;
 }
 /* The fallback: AGP off now, display3d.cfg agp=0 for the next boots (the
- * other keys as this boot runs them, savage_display3d_now). */
+ * other keys as the file has them, savage_display3d_rewrite). */
 static const char *savage_agp_fallback(struct savage_mesa_client *m)
 {
     savage_agp_fallen=true;
     const bool overlap=system_present_overlap_switch();
     char settings[96];
-    int written=savage_display3d_rewrite(m,"agp-fallback","agp=0 written by CiukiOS: an AGP attempt did not finish (fx-savageagp)",settings);
+    struct savage_display3d_edit edit={.comment="agp=0 written by CiukiOS: an AGP attempt did not finish (fx-savageagp)",
+        .agp_off=true};
+    int written=savage_display3d_rewrite(m,"agp-fallback",&edit,settings);
     /* The marker is cleared only once display3d.cfg carries the decision. */
     int cleared=written ? -EAGAIN : savage_agp_marker(m,true,0);
     klog("[agp] fallback agp=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u present_overlap=%u retry=\"ciuki-update display3d agp=1\" path=C:%s",
@@ -2198,14 +2235,15 @@ static int savage_shadow_drop(struct savage_mesa_client *m,const char *reason)
     return e;
 }
 /* A marker an earlier client left: the page off now, display3d.cfg
- * shadow=0 for the next boots (the other keys as this boot runs them). */
+ * shadow=0 for the next boots (the other keys as the file has them). */
 static void savage_shadow_fallback(struct savage_mesa_client *m)
 {
     savage_shadow_fallen=true;
     int dropped=savage_shadow_drop(m,"previous_attempt");
     char settings[96];
-    int written=savage_display3d_rewrite(m,"shadow-fallback",
-        "shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)",settings);
+    struct savage_display3d_edit edit={.comment="shadow=0 written by CiukiOS: a shadow status attempt did not finish (fx-q3cpu)",
+        .shadow_off=true};
+    int written=savage_display3d_rewrite(m,"shadow-fallback",&edit,settings);
     int cleared=written ? -EAGAIN : savage_shadow_marker(m,true,0);
     klog("[3d] shadow fallback shadow=0 reason=previous_attempt display3d=%s error=%d marker_cleared=%u page=%s retry=\"ciuki-update display3d shadow=auto\" path=C:%s",
         written ? "unchanged" : "shadow=0",written,cleared ? 0u : 1u,dropped==-EBUSY ? "busy" : dropped ? "error" : "off",settings);

@@ -739,6 +739,58 @@ static void test_jobs(void)
     bad.reserved[3]=0; bad.done=1; CHECK(service(&admin,CIUKI_RECOVERY_JOB,&bad,sizeof(bad))==-EINVAL);
     puts("H16 sec-sysvc2 SYSTEM job: the at-start ScanDisk reports go to C:\\SYSTEM\\LOGS\\SCANDISK.LOG as SYSTEM for a Guest, standard user, administrator, interim or SYSTEM request, once per start and drive, in the tools' format; the log stays SYSTEM's; no-session service subject EPERM PASS");
 }
+/* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 2): the SYSTEM
+ * read-modify-write the display fallbacks use (sysvc_system_edit) on the
+ * real FAT/VFS: the edit sees the text the setting service wrote earlier,
+ * its result replaces it; 0 writes nothing; a file over keep is passed as
+ * unreadable; a missing file reads as empty. */
+struct edit_probe { char seen[64]; size_t length; bool readable; unsigned calls; const char *result; };
+static size_t edit_probe_fn(void *ctx,const char *current,size_t length,bool readable,char *out,size_t size)
+{
+    struct edit_probe *e=ctx; e->calls++; e->length=length; e->readable=readable;
+    CHECK(current && current[length]==0 && length<sizeof(e->seen));
+    memcpy(e->seen,current,length+1);
+    if (!e->result) return 0;
+    size_t n=strlen(e->result); CHECK(n<size); memcpy(out,e->result,n+1); return n;
+}
+static void test_system_edit(void)
+{
+    char text[512], out[192]; size_t n;
+    struct edit_probe e={.result="# fallback\r\nagp=0\r\npresent_overlap=1\r\n"};
+    CHECK(!sysvc_system_edit("/System/Settings/display3d.cfg",1023,edit_probe_fn,&e,out,sizeof(out)));
+    CHECK(e.calls==1 && e.readable && e.length==24 && !strcmp(e.seen,"agp=1\npresent_overlap=1\n"));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==strlen(e.result) && !memcmp(text,e.result,n));
+    /* 0: nothing written, the file keeps its text. */
+    struct edit_probe none={0};
+    CHECK(sysvc_system_edit("/System/Settings/display3d.cfg",1023,edit_probe_fn,&none,out,sizeof(out))==-EINVAL);
+    CHECK(none.calls==1 && none.readable && !strcmp(none.seen,e.result));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==strlen(e.result) && !memcmp(text,e.result,n));
+    /* Larger than keep: passed as unreadable, the edit's text still written. */
+    struct edit_probe small={.result="agp=0\r\n"};
+    CHECK(!sysvc_system_edit("/System/Settings/display3d.cfg",8,edit_probe_fn,&small,out,sizeof(out)));
+    CHECK(small.calls==1 && !small.readable && !small.length && !small.seen[0]);
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==7 && !memcmp(text,"agp=0\r\n",7));
+    /* A missing file: created, read as empty. */
+    CHECK(!kernel_exists("C:/System/Settings/edit-probe.cfg"));
+    struct edit_probe fresh={.result="x=1\n"};
+    CHECK(!sysvc_system_edit("/System/Settings/edit-probe.cfg",127,edit_probe_fn,&fresh,out,sizeof(out)));
+    CHECK(fresh.calls==1 && fresh.readable && !fresh.length);
+    CHECK(!kernel_read("C:/System/Settings/edit-probe.cfg",text,sizeof(text),&n) && n==4 && !memcmp(text,"x=1\n",4));
+    /* Refused arguments: no call. */
+    struct edit_probe refused={.result="x"};
+    CHECK(sysvc_system_edit("/System/Settings/edit-probe.cfg",0,edit_probe_fn,&refused,out,sizeof(out))==-EINVAL);
+    CHECK(sysvc_system_edit("/System/Settings/edit-probe.cfg",127,0,&refused,out,sizeof(out))==-EINVAL);
+    CHECK(sysvc_system_edit("/System/Settings/edit-probe.cfg",127,edit_probe_fn,&refused,out,0)==-EINVAL);
+    CHECK(!refused.calls);
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+    CHECK(!vfs_delete(&t,"C:/System/Settings/edit-probe.cfg")); vfs_table_destroy(&t);
+    CHECK(!kernel_exists("C:/System/Settings/edit-probe.cfg"));
+    /* The rewrite form is unchanged (the setting service): the file back to
+     * the text the rest of this test expects. */
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==24);
+    puts("fx-q3cpu round 7: sysvc_system_edit reads the current text under its own handle and writes the edit PASS");
+}
 static void test_settings(void)
 {
     char text[512]; size_t n;
@@ -795,6 +847,7 @@ static void test_settings(void)
     CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==33 && !memcmp(text+24,"shadow=0\n",9));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=auto\n",36));
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
+    test_system_edit();
     CHECK(!kernel_exists("C:/System/DOS/CONFIG.SYS") && !kernel_exists("C:/System/DOS/AUTOEXEC.BAT"));
     CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:" UPDATE_TRIAL_CFG));
     CHECK(net_ipx_frame_type()==CIUKI_IPX_FRAME_AUTO);

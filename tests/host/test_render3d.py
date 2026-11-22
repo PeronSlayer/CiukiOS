@@ -260,7 +260,9 @@ class RenderTests(unittest.TestCase):
         # load, durable shadow attempt), 78 a shadow attempt an earlier boot
         # left (shadow=0 written), 79 shadow=0, 80 both fallbacks at once,
         # 81 an attempt left earlier in the same boot with the page on.
-        for variant in range(1,82):
+        # fx-q3cpu round 7: 82 both fallbacks after a DISPLAY3D change made
+        # earlier in the boot (display3d.cfg read back, only their keys).
+        for variant in range(1,83):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

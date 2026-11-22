@@ -677,10 +677,14 @@ static __attribute__((unused)) void model_fault(void *ctx)
     ((struct model *)ctx)->fault_count++;
     if (initializing || ((struct model *)ctx)->production_fault) hw_fault(NULL);
 }
+/* fx-q3cpu round 7: savage_shadow_test.c's status writer wraps model_write
+ * for the boot path too (init_with_io through boot_init). */
+static void (*model_write_hook)(void *,uint32_t,uint32_t);
 static __attribute__((unused)) struct savage_io model_io(void)
 {
-    return (struct savage_io){&m,model_read,model_write,
-        model_now,model_delay,model_drain,model_fault,model_read8,model_write8,model_port_read,model_port_write,model_read16,model_write16};
+    return (struct savage_io){&m,model_read,model_write_hook ? model_write_hook : model_write,
+        model_now,model_delay,model_drain,model_fault,model_read8,model_write8,model_port_read,model_port_write,model_read16,model_write16,
+        NULL};   /* fx-q3cpu round 7: read_status, a plain load */
 }
 const struct accel_ops *boot_init(const struct fb_device *d, struct vfs *vfs)
 { CHECK(marker_thread_running); boot_calls++; struct savage_io io=model_io(); return init_with_io(d,vfs,&io); }

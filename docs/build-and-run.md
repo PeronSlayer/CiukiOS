@@ -336,7 +336,14 @@ before fx-agpport); `shadow` is `auto`.
   file) and `1` give the first Mesa client of the boot the page, with agp=0
   as with agp=1 (upstream enables it for DRI on a PCI bus too); `0` keeps the
   status registers (`[3d] shadow screen on=0 reason=switch_off`). See
-  `docs/validation/fx-q3cpu.md` section 12.
+  `docs/validation/fx-q3cpu.md` section 12. `1` also does what X's
+  `"on"` does without DRI (fx-q3cpu round 7, section 13): from boot, the
+  desktop's 2D engine writes its status words to the last 32 bytes of the
+  cursor page, and the 2D waits read them there rather than the status
+  register (`[accel] savage shadow area on|refused ...`, `area=` and
+  `ddx_shadow=` in `[accel] driver=savage`). Only on the SuperSavage with
+  its command overflow buffer; `auto` and `0` leave the 2D waits on the
+  registers.
 
 Set them over SSH as an administrator, with `ciuki-update display3d` or the
 command prompt's `DISPLAY3D` (no argument shows the three values). Both go
@@ -362,13 +369,20 @@ rewrites `display3d.cfg` with `shadow=0` (the other keys kept), logged as
 `[3d] shadow fallback shadow=0 reason=previous_attempt ...`. To use the page
 again, run `ciuki-update display3d shadow=auto` and reboot.
 
+Both fallbacks read `display3d.cfg` back first and change only their own key
+(fx-q3cpu round 7), so a `DISPLAY3D` or `ciuki-update display3d` change made
+earlier in the same boot keeps its values. `[3d] display3d rewrite
+op=agp-fallback|shadow-fallback read=file|empty|invalid|unreadable ...`
+names what the file held and the switches written. A file that cannot be
+read back or does not parse gets this boot's switches with the fallback's key.
+
 ```bash
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=1'
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d present_overlap=1'
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=0 present_overlap=0'   # both off
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d shadow=0'   # status registers only
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 reboot
-ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' | grep -a 'display3d\|\[agp\]\|\[pci\] master\|mesa heaps\|\[3d\] shadow\|\[accel\] savage shadow\|\[3d\] feed\|feed-stop'
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' | grep -a 'display3d\|\[agp\]\|\[pci\] master\|mesa heaps\|\[3d\] shadow\|\[accel\] savage shadow\|\[accel\] driver=savage\|\[3d\] feed\|feed-stop'
 ```
 
 Shell built-ins: `help`, `whoami`, `ciuki-status` (build id, installed
