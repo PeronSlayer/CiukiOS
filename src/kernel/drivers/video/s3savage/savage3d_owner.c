@@ -499,7 +499,20 @@ static int job_sleep(void *ctx) { (void)ctx; return fbdev_render3d_sleep(); }
 extern void fbdev_render3d_notice(const char *,unsigned) __attribute__((weak));
 static void job_notice(void *ctx,const char *line,unsigned flush_ms)
 { (void)ctx; if (fbdev_render3d_notice) fbdev_render3d_notice(line,flush_ms); }
-static void mesa_park(void *ctx) { (void)ctx; fbdev_render3d_park(); }
+/* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 6): before the
+ * claim parks, fbdev learns whether anything the client queued writes the
+ * scanout (a presentation's copy not proven complete: drm_visible >
+ * drm_done, savage2d.h); if nothing does, the desktop's CPU presents go
+ * through the parked claim (fbdev.c present_begin_cpu). Weak for the
+ * fixtures without fbdev. */
+extern void fbdev_render3d_park_screen(bool) __attribute__((weak));
+static void mesa_park(void *ctx)
+{
+    (void)ctx;
+    if (fbdev_render3d_park_screen)
+        fbdev_render3d_park_screen(device.engine && !device.engine->quarantined && device.engine->drm_visible<=device.engine->drm_done);
+    fbdev_render3d_park();
+}
 static int mesa_resume(void *ctx,uint32_t generation) { (void)ctx; return fbdev_render3d_resume(generation); }
 static bool safe_extent(uint32_t first,uint32_t bytes)
 {
@@ -2597,8 +2610,15 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
      * screen's) and serves this client's waits as well. */
     if (a->token!=CIUKI_DRM_DESKTOP_TOKEN) savage_shadow_client(m);
     /* fx-agpport Part B switch (display3d.cfg present_overlap=1, default
-     * 0): one frame in flight, or the synchronous presentation of before. */
-    d->present_overlap=system_present_overlap_switch(); d->engine->drm_overlap=d->present_overlap;
+     * 0): one frame in flight, or the synchronous presentation of before.
+     * fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 3): the
+     * desktop's own client always uses the retained ring (its animation
+     * frames one in flight, CIUKI_DRM_PRESENT_ASYNC), whatever the switch,
+     * which stays the games' (Mesa 7.11.2 savageioctl.c 457-473: the swap
+     * waits only for the previous frame's event, "don't sync, but limit the
+     * lag to one frame"). */
+    d->present_overlap=a->token==CIUKI_DRM_DESKTOP_TOKEN || system_present_overlap_switch();
+    d->engine->drm_overlap=d->present_overlap;
     int e=xddx_dri1_screen_init(&m->dri1,m,&dri_ops,s->generation);
     if(!e)e=xddx_dri1_finish_screen_init(&m->dri1);
     /* Zero the whole private heap with explicit offscreen linear 2D fills.

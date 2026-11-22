@@ -924,7 +924,9 @@ struct desktop {
                   * the longest finish of one (ns), the resident strips the motion found
                   * loaded of its total, and the scene behind staged ahead in idle turns
                   * (pixels of the hold's box, compositor.c prestage). */
-                 uint64_t gpu_async, gpu_wait_ns_max, prestaged_px; unsigned resident_strips, resident_total; } stats;
+                 uint64_t gpu_async, gpu_wait_ns_max, prestaged_px; unsigned resident_strips, resident_total;
+                 /* fx-anim3d round 4: engine fills of the image box's front plane (a cold motion) */
+                 unsigned gpu_clears; } stats;
         /* fx-deskopen (docs/design/window-animations.md section 9): the
          * hold. While it is active the screen keeps, inside box, the pixels
          * it showed when the hold began (under) with the bands over them;

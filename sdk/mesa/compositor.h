@@ -101,6 +101,21 @@ int cm_comp_finish(struct cm_comp *);
  * pixels (same size w x h): later cm_comp_load calls read it there. The
  * strip count, or a negative errno (no grid of that size). */
 int cm_comp_retain(struct cm_comp *, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h);
+/* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 4): the screen box
+ * (x, y, w, h) of the private front plane filled with zero by the engine's
+ * solid fill: glClear(GL_COLOR_BUFFER_BIT) under a scissor of the box, which
+ * Mesa 7.11.2 emits as SAVAGE_CMD_CLEAR over the drawable's cliprects
+ * intersected with the scissor (savageioctl.c savageDDClear 328-430,
+ * savageFlushCmdBufLocked 576-600; savagestate.c savageDDScissor 621-635
+ * flushes the buffered commands with the old scissor first) and the Linux
+ * verifier executes as one BCI_CMD_RECT solid fill per box (savage_state.c
+ * savage_dispatch_clear 827-900), the rectangle fill the X.Org savage
+ * driver's solid fill uses (savage_exa.c SavageSolid). Queued, not waited
+ * for: the requests that follow are ordered behind it on the engine. The
+ * kernel marks the front-plane tiles the full-mask fill writes completely
+ * as clean instead of zeroing them with the CPU (lazily zeroed planes:
+ * savage3d_owner.c mesa_plane_use). 0 or the error. */
+int cm_comp_clear(struct cm_comp *, int32_t x, int32_t y, int32_t w, int32_t h);
 void cm_comp_close(struct cm_comp *);
 void cm_comp_get_stats(const struct cm_comp *, struct cm_comp_stats *);
 #endif
