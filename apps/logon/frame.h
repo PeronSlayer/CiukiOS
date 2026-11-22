@@ -39,6 +39,8 @@ struct lui_frame {
     struct {
         int pending, kind, direction, active, clock;   /* clock: the progress clock runs */
         uint64_t start_us;
+        uint64_t built_us, shown_us;   /* clock time of the frame built / last presented */
+        int paced;                     /* a frame of this dissolve is on the screen */
         struct du_rect box;
         unsigned progress;   /* the last frame's eased progress, 0..256 */
         struct du_rect seg[8];   /* the rectangles each frame recomputes (frame.c) */
@@ -66,6 +68,10 @@ void lui_frame_stats_take(struct lui_frame *, struct lui_frame_stats *);
 void lui_frame_transition(struct lui_frame *, int kind, int direction);
 /* A dissolve is requested or running: bind every frame until it lands. */
 int lui_frame_animating(const struct lui_frame *);
+/* fx-animfluid round 3: the frame bound last is on the screen (now: the
+ * view's microsecond clock). Starts a SHOW's clock after its first frame and
+ * bounds how far the next frame may advance (LUI_MOTION_CATCHUP_US). */
+void lui_frame_presented(struct lui_frame *, uint64_t now);
 /* Cancels a running dissolve: the next bind presents the target at once. */
 void lui_frame_transition_cancel(struct lui_frame *);
 #endif

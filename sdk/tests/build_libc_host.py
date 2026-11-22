@@ -101,6 +101,10 @@ def build(lua_files=False):
                            '-include',str(ROOT/'sdk/tests/host_runtime.h')] if path.suffix=='.c' else ['-m64']
             if path.name=='locale.c' and path.parent.name=='libciuki':
                 compile_flags += ['-I',str(source/'newlib/libc/locale')]
+            if path.name=='posix.c' and path.parent.name=='libciuki':
+                # As sdk/build_sdk.py: posix.c alone includes the private, not installed
+                # <ciuki/w32_transport.h> (fx-traysession), after the sysroot headers.
+                compile_flags += ['-I',str(ROOT/'src/kernel/include')]
             if path.name=='libc_smoke.c':
                 compile_flags += ['-DCIUKI_LIBC_HOST_REGIONAL=1','-DCIUKI_LIBC_HOST_STDIO=1']
             if lua_files and path.suffix=='.c':

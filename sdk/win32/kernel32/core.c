@@ -970,23 +970,20 @@ DWORD W32API GetThreadId(HANDLE h) {
   SetLastError(a.type == W32_OBJ_THREAD ? 50 : 6);
   return 0;
 }
-/* Largest free block of the heap; NO_ERROR with zero when none is free. */
+/* Largest free block of the heap; NO_ERROR with zero when none is free.
+ * fx-q3cpu round 3: ntdll's RtlCompactHeap, as Windows and Wine 10.0
+ * kernelbase (memory.c 716) call it; an invalid heap sets
+ * ERROR_INVALID_HANDLE there. */
 DWORD W32API HeapCompact(HANDLE h, DWORD flags) {
-  (void)flags;
-  struct w32_heap_entry e;
-  w32_fill(&e, 0, sizeof(e));
-  DWORD largest = 0;
-  NTSTATUS s;
-  /* Free committed blocks only: RtlWalkHeap also reports regions and the
-   * uncommitted tail of each subheap. */
-  while (!(s = RtlWalkHeap(h, &e)))
-    if (!(e.Flags & (W32_HEAP_ENTRY_BUSY | W32_HEAP_ENTRY_REGION | W32_HEAP_ENTRY_UNCOMMITTED)) &&
-        e.DataSize > largest)
-      largest = (DWORD)e.DataSize;
-  if ((ULONG)s != 0x8000001au) {
-    SetLastError(6);
-    return 0;
-  }
   SetLastError(0);
-  return largest;
+  return RtlCompactHeap(h, flags);
+}
+/* fx-q3cpu round 3 (lead decision item 3): Wine 10.0 kernelbase memory.c
+ * 754-769 (kernel32.spec 951/955 import them): the ntdll functions, their
+ * NTSTATUS turned into the last error. */
+BOOL W32API HeapQueryInformation(HANDLE h, DWORD info_class, void *info, uintptr_t size, uintptr_t *size_out) {
+  return k32_status(RtlQueryHeapInformation(h, info_class, info, size, size_out));
+}
+BOOL W32API HeapSetInformation(HANDLE h, DWORD info_class, void *info, uintptr_t size) {
+  return k32_status(RtlSetHeapInformation(h, info_class, info, size));
 }

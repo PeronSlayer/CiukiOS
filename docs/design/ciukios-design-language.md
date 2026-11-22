@@ -245,6 +245,7 @@ The taxonomy and source inventory are in `control-panel-taxonomy.md`.
 | Regional Settings command row OK, Apply, Cancel; Display OK, Cancel, Apply | OK, Cancel, Apply. |
 | Labels describing encodings ("0=metric, 1=US", "101 = page") | Named choices or a value label in words (wording: fx-cpfunc). |
 | Appearance colour rows starting at two different x positions | One label column, one field column. |
+| Desktop Web's Left, Top, Width and Height captions as one label padded with spaces over four fields (misaligned since ae5c8d6c8, worse in Italian) | One caption per field, on the field's left edge and as wide, 4 px above it, ending in a colon with its own mnemonic (fx-schtasks). |
 | Network adapter tabs drawn as a 28 px strip with the settings outside; Renew/Release over "Clients and bindings..." | The tabs enclose the adapter settings; machine-wide buttons stand beside the adapter list. |
 | Control Panel home with no indication of what a category contains | Header band with the category name above the icons; description to follow. |
 | Command buttons 23 px (dialogs) and 24 px (Control Panel) | 23 px for new code; Control Panel pages keep 24 px until migrated page by page. |

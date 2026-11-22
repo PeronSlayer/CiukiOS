@@ -91,6 +91,9 @@ int ntfs_rw_set_attributes(struct ntfs_ro *, const struct ntfs_ro_node *, uint32
 int ntfs_rw_set_times(struct ntfs_ro *, const struct ntfs_ro_node *, uint64_t create_time,
                       uint64_t access_time, uint64_t write_time);
 int ntfs_rw_sync(struct ntfs_ro *);
+/* fx-usbstick round 2: ntfs_rw_sync, then the dirty flag cleared (Linux
+ * ntfs_sync_fs); the next change sets it again first. */
+int ntfs_rw_sync_volume(struct ntfs_ro *);
 /* Free clusters are counted from $Bitmap on the first call, then tracked. */
 int ntfs_rw_free_space(struct ntfs_ro *, uint64_t *free_bytes, uint32_t *cluster_bytes);
 #endif

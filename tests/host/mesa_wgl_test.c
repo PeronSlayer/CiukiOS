@@ -52,6 +52,7 @@ static struct {
     struct mock gpu;
     struct render3d_service *service;
     unsigned uploads,uploaded,reads,presents,opens,closes,events,waits;
+    unsigned inline_controls,ref_controls; /* fx-q3cpu round 3: CONTROL / CONTROL_REF */
     unsigned token,generation;
     int qualified,no_lease;
     int layout_change; /* q3vid: the next DRM_OPEN answers another layout */
@@ -112,7 +113,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
     /* fx-hlplay-gl round 2: an RGB565 drawable (16 bpp mode), mesa_savage_test rgb565_frame's layout. */
     if(a->format==16) { c.color_bits=16;c.color_pitch=1280; }
-    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait};
+    struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait,submit_more};
     model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=7,.generation=model.generation,
         .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
@@ -127,6 +128,25 @@ static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t
     if(a->resource==DRM_SAVAGE_BCI_EVENT_WAIT) model.waits++;
     uint64_t start=cpu_ns();
     struct mock *m=p;int e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+    model.inline_controls++;
+    control_cpu_ns+=cpu_ns()-start;return e;
+}
+/* fx-q3cpu round 3: CONTROL_REF, as savage3d_owner.c mesa_control_ref with
+ * the transport's copy_from_user (one address space here, so an address is
+ * the pointer itself; only a 32-bit build sends this record). */
+static int host_user_read(void *ctx,void *dst,uint32_t address,uint32_t bytes) {
+    (void)ctx; if(bytes) memcpy(dst,(const void *)(uintptr_t)address,bytes); return 0;
+}
+static int ref_read(void *ctx,void *dst,uintptr_t address,uint32_t bytes) {
+    const struct drm_user_copy *u=ctx; return address>UINT32_MAX ? -14 : u->read(u->ctx,dst,(uint32_t)address,bytes);
+}
+static int command_ref(void *p,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r) {
+    if(a->resource==DRM_SAVAGE_BCI_EVENT_EMIT) model.events++;
+    if(a->resource==DRM_SAVAGE_BCI_EVENT_WAIT) model.waits++;
+    uint64_t start=cpu_ns();
+    struct mock *m=p;
+    int e=mesa_drm_wire_control_ref(m->drm,a->resource,a->format,a->bytes ? &r->ref : NULL,ref_read,(void *)r->user,&a->sequence_lo);
+    model.ref_controls++;
     control_cpu_ns+=cpu_ns()-start;return e;
 }
 static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write) {
@@ -157,6 +177,14 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
             struct render3d_window w={.x=100,.y=50,.count=1,.box={{100,50,740,530}}};
             return lease ? drm_present_window(model.service,10,a,&screen,&w) : -13;
         }
+    }
+    /* fx-q3cpu round 3: the transport's direct_control wraps the caller's
+     * record with its copy_from_user. */
+    struct drm_user_copy user={0,host_user_read,NULL};
+    struct drm_control_ref ref={.user=&user,.record_bytes=a->kind==CIUKI_DRM_CONTROL_REF ? a->bytes : 0};
+    if(a->kind==CIUKI_DRM_CONTROL_REF) {
+        if(a->bytes) { assert(a->bytes==sizeof(ref.ref)); memcpy(&ref.ref,data,sizeof(ref.ref)); }
+        data=&ref;
     }
     int e=drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
     if(!e && a->kind==CIUKI_DRM_OPEN) q3vid_after_open();
@@ -457,7 +485,7 @@ int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
-    const struct drm_driver driver={1,open_device,close_device,command,transfer,present,NULL,NULL,present_window};
+    const struct drm_driver driver={1,open_device,close_device,command,transfer,present,NULL,NULL,present_window,command_ref,NULL /* fx-q3cpu round 5 control_out */};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
     model.service=calloc(1,sizeof(*model.service));assert(model.service);
     model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
@@ -598,5 +626,14 @@ int main(int argc,char **argv) {
     q3_gl16(); /* q3gl16: the trial crash at the first wglMakeCurrent of a 16 bpp Quake III */
     q3vid(); /* q3vid: vid_restart with the lease revoked and granted again */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
+    /* fx-q3cpu round 3: a 32-bit Mesa sends every Savage command as
+     * CONTROL_REF; a 64-bit host model keeps the inline record. */
+#if UINTPTR_MAX<=0xffffffffu
+    assert(model.ref_controls && !model.inline_controls);
+#else
+    assert(model.inline_controls && !model.ref_controls);
+#endif
+    printf("Savage wire: %u CONTROL_REF, %u inline CONTROL (%s build) PASS\n",model.ref_controls,model.inline_controls,
+        UINTPTR_MAX<=0xffffffffu ? "32-bit" : "64-bit");
     puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
 }

@@ -331,7 +331,7 @@ int main(int argc, char **argv)
         if (i == STANDARD) strcpy(peers[i].profile, "/Windows/Profiles/u000003e9");
         if (i == GUEST) strcpy(peers[i].profile, "/Windows/Profiles/u000001f5");
     }
-    struct rb_authority a = { NULL, role, retain, release, inspect, NULL };
+    struct rb_authority a = { NULL, role, retain, release, inspect, NULL, NULL };
     struct rb_storage s = { .read = storage_read, .write = storage_write };
     CHECK(!rb_init(&broker, &a, &s, NULL));
     broker.checker = &checker;

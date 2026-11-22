@@ -91,9 +91,16 @@ struct accel_ops {
      * wait (EXA: Copy/DoneCopy, then exaMarkSync instead of exaWaitSync).
      * The engine runs on; cpu_ready() is false and sync() is the WaitMarker
      * that proves it idle, with the driver's own bounded wait and fault
-     * handling. Same validation and failure contract as copy_rect. Last
-     * member. */
+     * handling. Same validation and failure contract as copy_rect. */
     int (*copy_mark)(void *, const struct fb_rect *, int32_t, int32_t);
+    /* fx-animfluid round 4, optional, presenter held: a kernel-only
+     * write-combined alias of the engine-only rows: the address of row *first,
+     * rows [*first, *end) `*pitch` bytes apart, valid until the next call into
+     * the driver; NULL when the rows are not CPU-reachable write-combined (no
+     * lease, 3D owner, MTRR WC refused). fbdev writes them only after the
+     * engine's queued work completed (sync, cpu_ready), as EXA's exaWaitSync
+     * before a CPU access, and drains the WC buffers afterwards. Last member. */
+    uint8_t *(*offscreen_cpu)(void *, uint32_t *first, uint32_t *end, uint32_t *pitch);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

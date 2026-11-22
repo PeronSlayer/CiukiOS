@@ -154,10 +154,12 @@ static inline BOOLEAN wine_heap_bsr(DWORD *index, uint64_t mask) {
 
 /* The SList of the LFH bins (winnt.h SLIST_ENTRY/SLIST_HEADER; algorithm of
  * Wine 10.0 dlls/ntdll/sync.c). Wine's pop reads entry->Next inside
- * __TRY/__EXCEPT_PAGE_FAULT because another thread may free the entry; the
- * core has no such guard, so a pop racing with the release of a whole LFH
- * group to the backend is not tolerated (docs/validation/fx-q3cpu.md). */
+ * __TRY/__EXCEPT_PAGE_FAULT because another thread may free the entry;
+ * fx-q3cpu round 3: so does this one, with the core's frame (w32/seh_try.h),
+ * so a pop racing with the release of a whole LFH group is tolerated as on
+ * Wine (the faulting read is retried after the failed compare-exchange). */
 #if defined(__i386__)
+#include <w32/seh_try.h>
 typedef struct _SLIST_ENTRY {
     struct _SLIST_ENTRY *Next;
 } SLIST_ENTRY;
@@ -184,16 +186,29 @@ static inline SLIST_ENTRY *wine_heap_slist_push(SLIST_HEADER *list, SLIST_ENTRY 
                                           __ATOMIC_SEQ_CST, __ATOMIC_RELAXED));
     return old.Next.Next;
 }
-static inline SLIST_ENTRY *wine_heap_slist_pop(SLIST_HEADER *list) {
+/* Wine 10.0 sync.c 1131-1147 (i386): the read of entry->Next may fault when
+ * another thread popped the entry and released its page; the __EXCEPT block
+ * leaves `new` as it is, as Wine's, and the compare-exchange then fails
+ * because that pop changed the header (depth and sequence). Not inlined:
+ * __builtin_setjmp's function keeps its own frame. */
+static __attribute__((noinline, unused)) SLIST_ENTRY *wine_heap_slist_pop(SLIST_HEADER *list) {
     SLIST_HEADER old, new;
     SLIST_ENTRY *entry;
-    old.Alignment = __atomic_load_n(&list->Alignment, __ATOMIC_ACQUIRE);
     do {
+        old.Alignment = __atomic_load_n(&list->Alignment, __ATOMIC_ACQUIRE);
         if (!(entry = old.Next.Next))
             return 0;
-        new.Next.Next = entry->Next;
-        new.Depth = old.Depth - 1;
-        new.Sequence = old.Sequence + 1;
+        /* entry could be deleted by another thread */
+        __TRY
+        {
+            new.Next.Next = entry->Next;
+            new.Depth = old.Depth - 1;
+            new.Sequence = old.Sequence + 1;
+        }
+        __EXCEPT_PAGE_FAULT
+        {
+        }
+        __ENDTRY
     } while (!__atomic_compare_exchange_n(&list->Alignment, &old.Alignment, new.Alignment, 0,
                                           __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE));
     return entry;

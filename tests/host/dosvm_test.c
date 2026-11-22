@@ -1627,7 +1627,7 @@ int main(void)
         free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_PROPERTIES")) { test_dos_properties(); test_pif_limits(); free(ram); fflush(stdout); return 0; }
-    if (getenv("CIUKI_VM_DOSFULL")) { test_fullscreen_service(); test_fullscreen_dosfull(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DOSFULL")) { test_fullscreen_service(); test_fullscreen_dosfull(); test_fullscreen_snapshot(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_CLIPBOARD")) { test_programmatic_clipboard(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_SAVE_TEST")) {
         test_persistent_provider(); test_lazy_provider(); test_client_boundary();
@@ -1774,6 +1774,7 @@ int main(void)
     test_fullscreen_dpmi_refusal();
     test_fullscreen_more_modes();
     test_fullscreen_dosfull();
+    test_fullscreen_snapshot();
     test_dosvesa();
     test_edid_vbe();
     test_fullscreen_vbe();

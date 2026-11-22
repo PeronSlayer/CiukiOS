@@ -25,3 +25,21 @@ or history (the lead commits the merge), no QEMU, no image builds.
    tests/host/test_sshd if touched. Classification pass for the files you touch. Report build/codex/fx-hangdiag2-report.md
    with the hardware qualification procedure the lead runs when the trial machine is back (how to provoke a soft and a
    hard lockup safely, what the next-boot report must show, how to disable the watchdog from the terminal).
+
+## Lead decisions on round 1 (2026-11-22 11:25) — round 2: merge onto the current integration line
+
+Round 1 committed on wt/hangdiag2 (c3c16c3e5). The integration line moved a lot since dc66d4e46 (fx-q3cpu rounds 3-7,
+fx-sshchk, fx-suitereds, fx-redswin32, fx-usbstick, fx-t23logs, fx-winerecord, fx-animfluid round 5, fx-gamesquit...).
+0. FIRST: the lead has started `git merge wt/beta-img53L` in this worktree; nine files are in conflict
+   (apps/terminal/admin_system.c, config/native-layout-classes.json, docs/design/ssh-admin.md,
+   src/kernel/core/render3d_transport.c, src/kernel/core/system_settings.c, src/kernel/drivers/video/s3savage/owner.c,
+   src/kernel/include/ciuki/abi.h, src/kernel/include/ciuki/system_settings.h, tests/host/security/system_services_test.c).
+   Keep every change of both sides; renumber your recovery operations and system setting to the next free values if the
+   integration line used 15/16/12 meanwhile (say which), one field per line in abi.h with abi_layout rows, regenerate
+   docs/developer-api.md; for native-layout-classes.json take the integration side and classify only your own new hits.
+   Do not commit (the lead commits the merge).
+1. Decisions: stop at the point of no return (a hanging power-off stays hung): accepted. Soft-lockup push from the timer
+   interrupt at 10 s: accepted. WATCHDOG /PROVOKE stays (administrators only) until the qualification. Loader tokens:
+   no — watchdog.cfg via WATCHDOG is the interface. The fx-usbstick worker-stuck record: make sure the soft-lockup dump
+   names a stuck USB worker (the usbstick lane left the hook for this branch).
+2. Then re-run your suites on the merged tree (kernel, fs, ABI, terminal, sshd) and report.

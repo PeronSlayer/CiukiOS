@@ -71,7 +71,9 @@ void scheduling_sleep(uint32_t ms)
 }
 static void worker_entry(void) { watchdog_main(0); }
 static unsigned owner_sets;
-void kwait_set_owner(struct kwait *q,struct task *owner) { q->owner=owner; owner_sets++; }
+/* owner_sets counts the job queue's owner (set once); fx-q3cpu round 3:
+ * the service reservation (render3d_transport.c) sets its own per holder. */
+void kwait_set_owner(struct kwait *q,struct task *owner) { q->owner=owner; if (q==&job_completions) owner_sets++; }
 void *desktop_buffer_alloc(uint32_t n,enum mm_owner owner)
 { (void)owner; return calloc(1,(n+PAGE_SIZE-1)&~(PAGE_SIZE-1)); }
 void desktop_buffer_free(void *p,uint32_t n,enum mm_owner owner)

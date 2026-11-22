@@ -15,6 +15,7 @@ int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* rec
 #include <assert.h>
 #include "../../desktop/legacy_dib_fixtures.h"
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -1323,6 +1324,13 @@ static void test_shell_restart(void) {
   CHECK(UnregisterClassA(cls.lpszClassName,0));
   puts("PASS tray restart: retained HDC pixels, fresh tuples, hidden and shown TaskbarCreated, application icon re-add, duplicate episode ignored");
 }
+static UINT ended_on_close;
+static intptr_t W32API end_on_close(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  (void)wp; (void)lp;
+  if (m == WM_INITDIALOG) return 1;
+  if (m == WM_CLOSE) { ended_on_close++; EndDialog(h, 15); return 1; }
+  return 0;
+}
 static void test_desktop_close(void) {
   MSG msg;
   HWND h = CreateWindowExA(0, "USER fixture", "closing", WS_VISIBLE | WS_CAPTION,
@@ -1391,7 +1399,26 @@ static void test_desktop_close(void) {
     DispatchMessageA(&msg);
   CHECK(!IsWindow(h) && !close_acks(before, wire));
   puts("PASS T23 desktop close is SC_CLOSE: an SC_CLOSE-ignoring window survives and declines, grayed Close declines at once, enabled Close destroys");
+  /* fx-gamesquit (trial upd12n, Worms Armageddon): a modeless dialog whose
+   * WM_CLOSE calls EndDialog (MFC's modal loop over CreateDialog destroys it
+   * later) is ending: no decline after the SC_CLOSE dispatch, and none when
+   * it is destroyed. */
+  HWND dlg = CreateDialogIndirectParamA(0, &prompt_template.t, 0, end_on_close, 0);
+  CHECK(dlg);
+  ValidateRect(dlg, 0);
+  w = u32_window(dlg);
+  CHECK(w && w->wire);
+  wire = w->wire;
+  before = outgoing_count;
+  ended_on_close = 0;
+  event(w, DESK_CLOSE_REQUEST, 0, 0);
+  for (UINT i = 0; i < 100 && PeekMessageA(&msg, 0, 0, 0, 1); i++)
+    DispatchMessageA(&msg);
+  CHECK(ended_on_close == 1 && IsWindow(dlg) && !close_acks(before, wire) && w->desktop_close);
+  CHECK(DestroyWindow(dlg) && !close_acks(before, wire));
+  puts("PASS fx-gamesquit desktop close of a dialog that calls EndDialog: no decline, destroyed silently");
 }
+#include "t23logs_test.inc"
 /* f5-19b (Win16 contract P2): the wait hooks run at the two blocking sites
  * only, always with the USER lock released (token before USER lock), in
  * matched pairs; with no table USER behaves as before. */
@@ -4178,8 +4205,10 @@ static void test_gl_failure(void) {
 static unsigned peek_yields, peek_sessions;
 static int32_t (*peek_forward)(void *, DWORD);
 static void peek_yield(void) { peek_yields++; }
+static unsigned peek_calls;
 static int32_t peek_call(void *record, DWORD bytes) {
   const struct ciuki_w32_header *h = record;
+  peek_calls++;
   if (h->operation == W32_SERVICE &&
       ((const struct ciuki_w32_service_args *)record)->action == W32_SVC_SESSION)
     peek_sessions++;
@@ -4218,6 +4247,36 @@ static void test_peek_yield(void) {
   /* GetMessage's own peek does not yield before it blocks. */
   CHECK(PostMessageA(windows[0], WM_USER + 78, 0, 0));
   CHECK(GetMessageA(&m, 0, 0, 0) && m.message == WM_USER + 78 && peek_yields == 2);
+  /* fx-gamesquit round 2 item 4: Half-Life's launcher menu is an MFC idle
+   * loop (CWinThread::Run: PeekMessage(PM_NOREMOVE) and OnIdle), about 2,400
+   * empty peeks a second on the trial machine (W32_S_YIELD, upd12n boot 57).
+   * The kernel calls and host time of one empty peek with this fixture's
+   * windows (the launcher has 27). */
+  {
+    HWND launcher = CreateWindowExA(0, "Button", "Half-Life", WS_POPUP | WS_VISIBLE, 0, 0, 640, 480, 0, 0, 0, 0);
+    CHECK(launcher);
+    for (unsigned i = 0; i < 26; i++)
+      CHECK(CreateWindowExA(0, i < 13 ? "Button" : "Static", "x", WS_CHILD | WS_VISIBLE, 50, (int)(20 * i), 196, 20,
+                            launcher, (HMENU)(uintptr_t)(1000 + i), 0, 0));
+    for (unsigned i = 0; i < 1000 && PeekMessageA(&m, 0, 0, 0, PM_REMOVE); i++)
+      DispatchMessageA(&m);
+    unsigned mine = 0;
+    for (UINT i = 0; i < U32_WINDOWS; i++)
+      mine += u32_windows[i].handle && u32_windows[i].tid == GetCurrentThreadId();
+    unsigned calls = peek_calls, yields = peek_yields, n = 2000;
+    struct timespec t0, t1;
+    timespec_get(&t0, TIME_UTC);
+    for (unsigned i = 0; i < n; i++)
+      CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
+    timespec_get(&t1, TIME_UTC);
+    double ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
+    printf("COST fx-gamesquit empty PeekMessage: windows=%u kernel_calls_per_peek=%.2f yields_per_peek=%.2f host_ns=%.0f\n",
+           mine, (double)(peek_calls - calls) / n, (double)(peek_yields - yields) / n, ns);
+    CHECK(peek_yields - yields == n);
+    CHECK(DestroyWindow(launcher));
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
+    }
+  }
   u32_backend.yield = 0;
   u32_backend.call = peek_forward;
   printf("TRACE fx-hlplay: empty PeekMessage yields once (not with PM_NOYIELD) and polls the session service once\n");
@@ -7222,6 +7281,100 @@ static void test_gaps_events(void)
   puts("PASS fx-gaps-a external accessibility callbacks: ordered deferred delivery, emitter identity, filters and unhook cancellation");
 }
 
+/* fx-t23logs X1: no WinEvent publication while the desktop says that nobody
+ * subscribes. Windows calls no hook when none is installed (Microsoft Learn,
+ * IsWinEventHookInstalled: never a false negative; Wine 10.0
+ * dlls/win32u/hook.c NtUserNotifyWinEvent returns before the server request
+ * when is_hooked(WH_WINEVENT) is false, and is_hooked answers TRUE while the
+ * count is unknown). The fixture desktop behaves as apps/desktop/client.c:
+ * a subscription change is queued before its SUBSCRIBE's RESULT. */
+static BOOL x1_desktop_silent;
+static UINT x1_incontext_calls;
+static void x1_state(unsigned listening) {
+  CHECK(in_tail - in_head < 256);
+  struct ciuki_message *m = &incoming[in_tail++ % 256];
+  desk_v3_message(m, DESK_ACCESS_LISTENERS, 4, 0, 0, 0);
+  desk_put32(m->data + 16, listening);
+}
+static void x1_reply(const struct ciuki_message *sent, BOOL after_result) {
+  if (!after_result && !x1_desktop_silent && sent->data[1] == DESK_ACCESS_SUBSCRIBE)
+    x1_state(desk_get32(sent->data + 16));
+}
+static void W32API x1_incontext(HANDLE h, DWORD event, HWND w, LONG object, LONG child, DWORD tid, DWORD time) {
+  (void)h; (void)w; (void)object; (void)child; (void)tid; (void)time;
+  CHECK(event == 0x8006); x1_incontext_calls++;
+}
+static void W32API x1_never(HANDLE h, DWORD event, HWND w, LONG object, LONG child, DWORD tid, DWORD time) {
+  (void)h; (void)event; (void)w; (void)object; (void)child; (void)tid; (void)time;
+  CHECK(0);
+}
+static unsigned x1_published(DWORD event) {
+  unsigned before = gaps_publications;
+  NotifyWinEvent(event, 0, -4, 0);
+  return gaps_publications - before;
+}
+static void test_t23logs_listeners(void) {
+  void (*saved_hook)(const struct ciuki_message *, BOOL) = desk_reply_hook;
+  desk_reply_hook = x1_reply;
+  CHECK(u32_connect());
+  u32_pump();
+  /* 1. A connection the desktop has not told yet publishes. */
+  CHECK(x1_published(0x8005) == 1 && IsWinEventHookInstalled(0x8005));
+  /* 2. Nobody subscribes: NotifyWinEvent and USER's own events publish
+   * nothing; the shape of boot 58's Configure page (a page, 13 controls,
+   * shown, hidden, destroyed) sends no DESK_ACCESS_PUBLISH. */
+  x1_state(0); u32_pump();
+  CHECK(!x1_published(0x8005) && !IsWinEventHookInstalled(0x8005));
+  unsigned before = gaps_publications;
+  HWND page = CreateWindowExA(0, "USER fixture", "page", WS_VISIBLE | WS_CAPTION, 10, 10, 220, 120, 0, 0, 0, 0);
+  CHECK(page);
+  for (UINT i = 0; i < 13; i++)
+    CHECK(CreateWindowExA(0, "USER fixture", "control", WS_CHILD | WS_VISIBLE, 4 + 16 * (int)i, 4, 14, 14, page,
+                          (HMENU)(uintptr_t)(100 + i), 0, 0));
+  ShowWindow(page, 0 /* SW_HIDE */); ShowWindow(page, 5 /* SW_SHOW */);
+  CHECK(DestroyWindow(page));
+  CHECK(gaps_publications == before);
+  /* 3. This process subscribes (an in-context hook): the desktop's 1 is read
+   * before SetWinEventHook returns, so its next event is published, and the
+   * in-context hook runs once. */
+  x1_incontext_calls = 0;
+  HANDLE hook = SetWinEventHook(0x8006, 0x8006, (HINSTANCE)(uintptr_t)1, x1_incontext, 0, 0, 4);
+  CHECK(hook && IsWinEventHookInstalled(0x8006));
+  CHECK(x1_published(0x8006) == 1 && x1_incontext_calls == 1);
+  u32_pump(); CHECK(x1_incontext_calls == 1);   /* its own echo is not delivered again */
+  /* 4. Unhooked: the desktop's 0 is read before UnhookWinEvent returns. */
+  CHECK(UnhookWinEvent(hook));
+  CHECK(!x1_published(0x8006) && !IsWinEventHookInstalled(0x8006));
+  /* 5. Another program subscribes and unsubscribes: the states apply in
+   * order at the next retrieval; an unread state is not applied yet. */
+  x1_state(1); x1_state(0); u32_pump(); CHECK(!x1_published(0x8005));
+  x1_state(0); x1_state(1); u32_pump(); CHECK(x1_published(0x8005) == 1);
+  x1_state(0); CHECK(x1_published(0x8005) == 1);
+  u32_pump(); CHECK(!x1_published(0x8005));
+  /* 6. A hook of this process is never a false negative, even before the
+   * desktop's state arrives. */
+  x1_desktop_silent = 1;
+  hook = SetWinEventHook(0x8007, 0x8007, 0, x1_never, 0, 0, 0);
+  CHECK(hook && IsWinEventHookInstalled(0x8007));
+  CHECK(UnhookWinEvent(hook));
+  x1_desktop_silent = 0;
+  CHECK(!IsWinEventHookInstalled(0x8007));
+  /* 7. A new desktop (shell restart): the connection publishes until the new
+   * desktop has told it (this fixture's HELLO answer carries no state). */
+  int32_t (*previous_call)(void *, uint32_t) = u32_backend.call;
+  u32_backend.call = shell_backend_call; shell_reconnects = 0;
+  u32_desktop.disconnected = 1;
+  u32_shell_changed(0x1234ab01); u32_pump();
+  CHECK(!u32_desktop.disconnected && shell_reconnects == 1);
+  u32_backend.call = previous_call;
+  CHECK(x1_published(0x8005) == 1 && IsWinEventHookInstalled(0x8005));
+  u32_pump();
+  desk_reply_hook = saved_hook;
+  puts("PASS fx-t23logs X1 USER: publishes until told, nothing (NotifyWinEvent, a page of 13 controls) while nobody subscribes, "
+       "its own subscription read before SetWinEventHook/UnhookWinEvent return, states applied in order, no false negative "
+       "for its own hook, a reconnected desktop starts unknown");
+}
+
 /* fx-w32first: w32srv round trips of a dialog's creation. Each control's
  * directory record is created complete (parent, owner, style, class) by
  * WINDOW_ALLOC and its creation changes (WM_NCCREATE text, the show) reach
@@ -7434,6 +7587,7 @@ static void run(void) {
   test_high_contrast_file();
   test_spi();
   test_gaps_events();
+  test_t23logs_listeners();
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_g18_shell();
   test_shell_folder();
@@ -7508,6 +7662,7 @@ static void run(void) {
   }
   ui_kernel_switch(0);
   test_desktop_close();
+  test_t23logs_modeless_end(); /* fx-t23logs */
   test_shell_restart();
   test_imm();
   test_modal_prompt_wire();

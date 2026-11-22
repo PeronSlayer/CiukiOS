@@ -179,7 +179,7 @@ check core.logon_motion kind=logon area=0 bound=1000 rows=SS-1
 # fx-animfluid: the session's own records of this boot, from BOOT.LOG: no "[desktop] stall stage=idle" record
 # with no input pending (an idle or concealed desktop owes no frame), no start blocked for 500 ms, the Registry
 # Checker request on its worker, the Start menu's first frame within 100 ms and the Files and Control Panel
-# windows within 1 s of the click (figures only for screens that were not opened). Evaluated by
+# windows within 500 ms of the click (figures only for screens that were not opened). Evaluated by
 # ciuki-areatest report, never run by the driver; run it with the checks that open those screens
 # (only=shell.session_fluid,shell.menu,shell.files,...).
 check shell.session_fluid kind=session area=1 bound=1000 rows=WM-22,SM-1

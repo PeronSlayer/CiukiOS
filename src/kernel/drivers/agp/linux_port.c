@@ -565,24 +565,14 @@ static const char *chipset_name(const struct agp_bridge_data *b)
     if (d->vendor == PCI_VENDOR_ID_NVIDIA) return "nvidia-agp";
     return "agp";
 }
-int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_status *out)
+/* The PCI functions the port sees (plat set). The Linux probes see the host
+ * bridges, memory controllers and other system functions, plus the one
+ * display function that asked for AGP. Every other display function stays
+ * with its CiukiOS owner, so intel-gtt's IGD lookup (find_gmch) cannot take
+ * over an integrated device that drivers/video/i810 owns. */
+static void enumerate(const struct ciuki_agp_pci *requester)
 {
-    if (started || failed) { if (out) *out = status; return status.up ? 0 : -ENODEV; }
-    plat = ciuki_agp_platform_get ? ciuki_agp_platform_get() : NULL;
-    if (!plat || !plat->pci_count || !plat->pci_get || !plat->cfg_read || !plat->cfg_write ||
-        !plat->alloc_pages || !plat->free_pages || !plat->phys_to_virt || !plat->virt_to_phys ||
-        !plat->alloc || !plat->free || !plat->flush_caches || !plat->now_us || !plat->delay_us ||
-        !plat->total_pages || !requester) {
-        failed = true; status.reason = "no_platform"; if (out) *out = status; return -ENODEV;
-    }
-    started = true;
     reset_port();
-    memset(&stats, 0, sizeof(stats));
-    /* The Linux probes see the host bridges, memory controllers and other
-     * system functions, plus the one display function that asked for AGP.
-     * Every other display function stays with its CiukiOS owner, so
-     * intel-gtt's IGD lookup (find_gmch) cannot take over an integrated
-     * device that drivers/video/i810 owns. */
     unsigned n = plat->pci_count(plat->ctx);
     for (unsigned i = 0; i < n; i++) {
         struct ciuki_agp_pci p;
@@ -602,6 +592,20 @@ int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_st
             buses[secondary].number = secondary; buses[secondary].self = d;
         }
     }
+}
+int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_status *out)
+{
+    if (started || failed) { if (out) *out = status; return status.up ? 0 : -ENODEV; }
+    plat = ciuki_agp_platform_get ? ciuki_agp_platform_get() : NULL;
+    if (!plat || !plat->pci_count || !plat->pci_get || !plat->cfg_read || !plat->cfg_write ||
+        !plat->alloc_pages || !plat->free_pages || !plat->phys_to_virt || !plat->virt_to_phys ||
+        !plat->alloc || !plat->free || !plat->flush_caches || !plat->now_us || !plat->delay_us ||
+        !plat->total_pages || !requester) {
+        failed = true; status.reason = "no_platform"; if (out) *out = status; return -ENODEV;
+    }
+    started = true;
+    enumerate(requester);
+    memset(&stats, 0, sizeof(stats));
     if (!requester_dev) { disable_with("requester_absent"); started = false; if (out) *out = status; return -ENODEV; }
     /* xf86-video-savage savage_driver.c: psav->IsPCI =
      * (pci_device_get_agp_info(psav->PciInfo) == NULL); a PCI card never
@@ -785,6 +789,38 @@ int ciuki_agp_drm_free(uint32_t handle)
     stats.frees++;
     emit("[agp] free handle=%u current_pages=%d pinned=%u", handle, atomic_read(&agp_bridge->current_memory_agp),
          stats.pinned_pages);
+    return 0;
+}
+/* fx-q3cpu round 6 (lead decision 2026-11-22 01:58 item 1): the
+ * requester's driver load without AGP. Linux runs it at DRM load whatever
+ * the bus (drm_pci.c drm_legacy_get_pci_dev -> pci_enable_device, then
+ * savage_bci.c 561-577 savage_driver_load -> pci_set_master), and X keeps
+ * that DRM when AGP is off or fails ("falling back to PCI mode",
+ * xf86-video-savage 2.3.9 savage_dri.c 986-997), with the DRI shadow status
+ * page enabled (savage_dri.c 649-686). When no bring-up enumerated the
+ * functions, the same scan runs here; nothing else of the port runs: no
+ * chipset probe, GATT, aperture or AGP command register. After a bring-up
+ * (agp=1, or one that failed after the scan) the same devices are used, and
+ * a second enable is only counted (pci_enable_device_flags). */
+int ciuki_agp_pci_master(const struct ciuki_agp_pci *requester)
+{
+    if (!requester) return -EINVAL;
+    if (!device_count && !started) {
+        plat = ciuki_agp_platform_get ? ciuki_agp_platform_get() : NULL;
+        if (!plat || !plat->pci_count || !plat->pci_get || !plat->cfg_read || !plat->cfg_write) return -ENODEV;
+        enumerate(requester);
+    }
+    struct pci_dev *d = requester_dev;
+    if (!d || d->bus->number != requester->bus || d->devfn != PCI_DEVFN(requester->dev, requester->fn)) return -ENODEV;
+    int e = pci_enable_device(d);
+    if (e) { emit("[pci] master device=%s error=%d", d->name, e); return e; }
+    pci_set_master(d);
+    struct pci_dev *bridge = upstream_bridge(d);
+    u16 bridge_cmd = 0, device_cmd = 0;
+    if (bridge) pci_read_config_word(bridge, PCI_COMMAND, &bridge_cmd);
+    pci_read_config_word(d, PCI_COMMAND, &device_cmd);
+    emit("[pci] master device=%s command=%04x bridge=%s bridge_command=%04x agp=%s",
+         d->name, device_cmd, bridge ? bridge->name : "none", bridge_cmd, status.up ? "up" : "off");
     return 0;
 }
 int ciuki_agp_set_master(void)

@@ -18,7 +18,6 @@
 #include <ciuki/blackbox.h>
 #include <ciuki/netlog.h>
 #include <ciuki/boot_info.h>
-#include <ciuki/setup_mode.h>
 #include <ciuki/sched_watchdog.h>
 #include <ciuki/system_settings.h>
 #pragma weak blackbox_capture
@@ -107,6 +106,9 @@ static struct {
     bool reboot_tco, reboot_nmi, reboot_stopped;
     uint8_t reboot_phase;
     volatile hd_display_report display;
+    /* fx-hangdiag2 round 2: the USB topology workers (fx-usbstick round 2,
+     * usb_core.c usb_worker_report, registered by usb_init). */
+    volatile hd_display_report usb;
     /* report */
     struct hd_prev prev;
     struct hd_prev_log prevlog;
@@ -234,22 +236,22 @@ static int tco_set_timeout(void)     /* iTCO_wdt_set_timeout, v1 */
     hd.tmrval = t;
     return 0;
 }
-static bool option(const char *token) { return setup_option_token(g_boot.options, sizeof(g_boot.options), token); }
-/* fx-hangdiag2: the switches. The loader refuses BOOT.CFG tokens it does
- * not list (src/boot/ciukldr/menu.inc option_tokens), so the machine setting
- * C:\SYSTEM\SETTINGS\watchdog.cfg (system_settings.h, the terminal's
- * WATCHDOG) is the way to set them; the tokens stay for a loader that passes
- * them. "Off" wins over "on". */
+/* fx-hangdiag2: the switches come only from the machine setting
+ * C:\SYSTEM\SETTINGS\watchdog.cfg (system_settings.h; the terminal's
+ * WATCHDOG writes it). Lead decision 2026-11-22: no BOOT.CFG token (the
+ * loader refuses tokens it does not list, src/boot/ciukldr/menu.inc
+ * option_tokens), so the kernel reads none: `lapic` and `hangdiag=*` in the
+ * boot options are ignored. A key left out keeps the default. */
 static int wd_setting(unsigned which)
 {
     const struct system_watchdog *w = system_watchdog_settings ? system_watchdog_settings() : 0;
     if (!w) return SYSTEM_WD_DEFAULT;
     return which == 0 ? w->tco : which == 1 ? w->nmi : w->lapic;
 }
-static bool tco_never(void) { return option("hangdiag=notco") || wd_setting(0) == 0; }
-static bool tco_any(void) { return option("hangdiag=tco") || wd_setting(0) == 1; }
-static bool nmi_never(void) { return option("hangdiag=nonmi") || wd_setting(1) == 0; }
-static bool lapic_wanted(void) { return option("lapic") || wd_setting(2) == 1; }
+static bool tco_never(void) { return wd_setting(0) == 0; }
+static bool tco_any(void) { return wd_setting(0) == 1; }
+static bool nmi_never(void) { return wd_setting(1) == 0; }
+static bool lapic_wanted(void) { return wd_setting(2) == 1; }
 
 static void tco_probe(void)
 {
@@ -327,7 +329,8 @@ static void counter_off(void)
     if (hd.apic) apic_write(APIC_LVTPC, APIC_DM_NMI | APIC_LVT_MASKED);
 }
 /* Linux v2.6.12 init_bsp_APIC (UP, PIC mode: "virtual wire") after
- * clear_local_APIC; only with the "lapic" option (Linux's own default). */
+ * clear_local_APIC; only with watchdog.cfg lapic=1 (Linux's "lapic" option;
+ * without it, Linux's own default). */
 static void virtual_wire(uint32_t maxlvt)
 {
     apic_write(APIC_LVTT, APIC_LVT_MASKED);
@@ -353,7 +356,7 @@ static const char *nmi_setup(void)
     if (!g_tsc_per_ms) return "no_clock";
     bool lapic = lapic_wanted();
     /* fx-hangdiag2: Linux detect_init_APIC (v2.6.12) order: CPUID first;
-     * IA32_APIC_BASE is read only when CPUID reports an APIC or "lapic"
+     * IA32_APIC_BASE is read only when CPUID reports an APIC or lapic=1
      * asks to re-enable one. */
     if (!(d & (1u << 9)) && !lapic) return "apic_disabled_by_bios";
     uint64_t base = rdmsr(MSR_APICBASE);
@@ -378,7 +381,7 @@ static const char *nmi_setup(void)
     if (maxlvt < 4) return "no_lvtpc";
     if (!wire || forced) {
         /* The firmware does not run the PIC through LINT0: changing the
-         * interrupt path needs the explicit "lapic" option. */
+         * interrupt path needs the explicit lapic=1 switch. */
         if (!lapic) return "apic_not_virtual_wire";
         uint32_t f = irq_save();
         virtual_wire(maxlvt);
@@ -494,6 +497,15 @@ static void dump(struct dump_buffers *b, const char *kind, const struct trap_fra
         EMIT(b->line, "[hangdiag] display %s", b->text);
         disk_if(to_disk, b->line);
     }
+    /* fx-hangdiag2 round 2: the USB topology workers that are busy, waiting
+     * or suspended, with their phase and its age (a worker stuck in one
+     * phase, as `[usb] worker stuck` names it from 30 s); plain words, no
+     * hardware read, so before the push. */
+    hd_display_report usb = hd.usb;
+    if (usb && usb(b->text, sizeof(b->text), false) > 0) {
+        EMIT(b->line, "[hangdiag] usb %s", b->text);
+        disk_if(to_disk, b->line);
+    }
     unsigned sent = push();
     /* Last: one live read of the engine status through the existing mapping
      * (a hung bus may stall it; everything above has already left). */
@@ -582,6 +594,7 @@ void hangdiag_nmi(struct trap_frame *tf)
 }
 void hangdiag_touch(void) { hd_hard_touch(&hd.hard); }
 void hangdiag_display_reporter(hd_display_report fn) { hd.display = fn; }
+void hangdiag_usb_reporter(hd_display_report fn) { hd.usb = fn; }
 
 /* ---- soft lockup (core/sched_watchdog.c, PIT interrupt) ---- */
 static struct dump_buffers irq_buffers;

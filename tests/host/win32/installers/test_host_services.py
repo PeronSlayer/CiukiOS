@@ -554,4 +554,117 @@ class NativeBridgeTests(unittest.TestCase):
         self.run_bridge('asan')
 
 
+class SendRelayTests(unittest.TestCase):
+    """fx-winerecord: the kernel's send records between two H1 processes (src/kernel/proc/win32/message.c
+    message_call), on real Linux thread IDs: this process sends, a live child process's thread receives."""
+    WM_SETTEXT, WM_GETTEXT, WM_SETTINGCHANGE, WM_COPYDATA, WM_NCCREATE, WM_USER = 0xc, 0xd, 0x1a, 0x4a, 0x81, 0x400
+
+    def setUp(self):
+        self.peer = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(lambda: (self.peer.kill(), self.peer.wait()))
+        me = SimpleNamespace(pid=os.getpid(), closed=False, terminating=False)
+        self.other = SimpleNamespace(pid=self.peer.pid, closed=False, terminating=False)
+        self.relay = h.SendRelay(SimpleNamespace(sessions=[me, self.other]))
+        self.me, self.tid = os.getpid(), threading.get_native_id()
+        self.rtid = self.peer.pid   # the child's main thread
+
+    def call(self, pid, op, tid, peer=0, token=0, flags=0, bytes_=0, value=0, message=(0,) * 7, data=b'',
+             cap=h.LIMIT):
+        status, raw = self.relay.call(pid, h.RELAY.pack(op, tid, peer, token, flags, bytes_, value, 0, *message) + data,
+                                      cap)
+        self.assertEqual(status, 0)
+        fields = h.RELAY.unpack_from(raw)
+        return dict(zip(('op', 'tid', 'peer', 'token', 'flags', 'bytes', 'value', 'error'), fields[:8]),
+                    message=fields[8:], data=raw[h.RELAY.size:])
+
+    def start(self, message, data=b'', bytes_=None, flags=0, lparam=0, peer=None):
+        return self.call(self.me, h.RELAY_START, self.tid, self.rtid if peer is None else peer, flags=flags,
+                         bytes_=len(data) if bytes_ is None else bytes_, message=(0x1234, message, 7, lparam, 0, 0, 0),
+                         data=data)
+
+    def test_copied_send_get_reply_poll(self):
+        sent = self.start(self.WM_COPYDATA, b'\x01\0\0\0\x04\0\0\0data')
+        self.assertEqual(sent['error'], 0)
+        token = sent['token']
+        self.assertTrue(token & h.RELAY_TOKEN)
+        pending = self.call(self.peer.pid, h.RELAY_PENDING, self.rtid)
+        self.assertEqual((pending['value'], pending['token']), (1, token))   # the newest, so new input is marked
+        later = self.start(self.WM_USER + 7, flags=h.RELAY_NOTIFY)['token']
+        pending = self.call(self.peer.pid, h.RELAY_PENDING, self.rtid)
+        self.assertEqual((pending['value'], pending['token']), (2, later))
+        first = self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=0)   # oldest first: the 12-byte copy
+        self.assertEqual((first['token'], first['error'], first['bytes']), (0, 122, 12))
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_CANCEL, self.rtid, token=later)['error'], 6)   # not its own
+        self.assertEqual(self.call(self.me, h.RELAY_CANCEL, self.tid, token=later)['error'], 0)
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_PENDING, self.rtid + 1)['value'], 0)   # another thread
+        short = self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=4)
+        self.assertEqual((short['error'], short['bytes'], short['token']), (122, 12, 0))   # not taken
+        self.assertEqual(self.call(self.me, h.RELAY_POLL, self.tid, token=token)['flags'], 0)   # pending
+        got = self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=64)
+        self.assertEqual((got['token'], got['bytes'], got['data']), (token, 12, b'\x01\0\0\0\x04\0\0\0data'))
+        self.assertEqual(got['message'], (0x1234, self.WM_COPYDATA, 7, 0, 0, 0, 0))
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_PENDING, self.rtid)['value'], 0)
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=64)['token'], 0)   # delivered once
+        self.assertEqual(self.call(self.me, h.RELAY_REPLY, self.tid, token=token, value=5)['error'], 6)   # not the receiver
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_REPLY, self.rtid, token=token, value=5)['error'], 0)
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_REPLY, self.rtid, token=token, value=6)['error'], 6)   # once
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_POLL, self.rtid, token=token)['error'], 6)   # not the sender
+        done = self.call(self.me, h.RELAY_POLL, self.tid, token=token)
+        self.assertEqual((done['flags'], done['value'], done['error'], done['data']), (h.RELAY_REPLIED, 5, 0, b''))
+        self.assertEqual(self.call(self.me, h.RELAY_POLL, self.tid, token=token)['error'], 6)   # collected
+
+    def test_text_output_returns_the_receivers_buffer(self):
+        token = self.start(self.WM_GETTEXT, bytes_=16)['token']
+        got = self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=16)
+        self.assertEqual(got['data'], bytes(16))
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_REPLY, self.rtid, token=token, value=3,
+                                   data=bytes(17))['error'], 87)   # more than the sender's buffer
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_REPLY, self.rtid, token=token, value=3, data=b'abc\0')['error'], 0)
+        done = self.call(self.me, h.RELAY_POLL, self.tid, token=token)
+        self.assertEqual((done['value'], done['data']), (3, b'abc\0' + bytes(12)))
+
+    def test_notify_needs_no_poll_and_strings_stay_synchronous(self):
+        token = self.start(self.WM_USER + 5, flags=h.RELAY_NOTIFY)['token']
+        self.assertTrue(token)
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=0)['token'], token)
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_REPLY, self.rtid, token=token)['error'], 0)
+        self.assertEqual(self.relay.sends, {})   # a notify ends with its reply
+        self.assertEqual(self.start(self.WM_SETTINGCHANGE, b'Policy\0', flags=h.RELAY_NOTIFY)['error'], 1159)
+        self.assertEqual(self.start(self.WM_SETTINGCHANGE, flags=h.RELAY_NOTIFY, lparam=0x1000)['error'], 1159)
+        self.assertEqual(self.start(self.WM_SETTINGCHANGE, b'ShellState\0')['error'], 0)   # a send copies it
+
+    def test_refusals_follow_the_kernel(self):
+        self.assertEqual(self.start(self.WM_USER, peer=0x7ffffff0)['error'], 1444)    # no such thread
+        self.assertEqual(self.start(self.WM_USER, peer=self.tid)['error'], 1444)      # the sender's own process
+        self.assertEqual(self.start(self.WM_COPYDATA)['error'], 87)                   # pointer without its copy
+        self.assertEqual(self.start(self.WM_USER, b'raw')['error'], 87)               # bytes for a scalar message
+        self.assertEqual(self.start(self.WM_SETTINGCHANGE, lparam=0x1000)['error'], 87)   # a raw string pointer
+        self.assertEqual(self.start(self.WM_SETTINGCHANGE, b'Policy')['error'], 87)   # unterminated copy
+        self.assertEqual(self.start(self.WM_NCCREATE)['error'], 87)                   # pointer-bearing system message
+        self.assertEqual(self.start(self.WM_SETTEXT, bytes(h.RELAY_BYTES + 1))['error'], 87)
+        self.assertEqual(self.relay.sends, {})
+        status, _ = self.relay.call(self.me, b'short', h.LIMIT)
+        self.assertEqual(status, -22)
+        status, _ = self.relay.call(self.me, h.RELAY.pack(h.RELAY_START, self.tid, self.rtid, 0, 0, 9, 0, 0,
+                                                          0, self.WM_SETTEXT, 0, 0, 0, 0, 0) + b'abc', h.LIMIT)
+        self.assertEqual(status, -22)   # the copy is not as long as the record says
+        self.other.closed = True
+        self.assertEqual(self.start(self.WM_USER)['error'], 1444)                     # an ended process
+
+    def test_cancel_and_process_exit(self):
+        token = self.start(self.WM_USER)['token']
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_CANCEL, self.rtid, token=token)['error'], 6)   # not its own
+        self.assertEqual(self.call(self.me, h.RELAY_CANCEL, self.tid, token=token)['error'], 0)
+        self.assertEqual(self.relay.sends, {})
+        waiting = self.start(self.WM_USER)['token']
+        self.start(self.WM_USER + 1, flags=h.RELAY_NOTIFY)
+        self.relay.exited(self.peer.pid)   # the receiver's process ends: the send fails, the notify is dropped
+        self.assertEqual(len(self.relay.sends), 1)
+        done = self.call(self.me, h.RELAY_POLL, self.tid, token=waiting)
+        self.assertEqual((done['flags'], done['error']), (h.RELAY_REPLIED, 1062))
+        self.start(self.WM_USER)
+        self.relay.exited(self.me)         # the sender's process ends: its sends go
+        self.assertEqual(self.relay.sends, {})
+
+
 if __name__ == '__main__': unittest.main()

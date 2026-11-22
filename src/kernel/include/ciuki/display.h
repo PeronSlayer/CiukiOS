@@ -36,6 +36,8 @@ void display_present_holder_fault(uint32_t pid);
  * the native provider's registers when it set the lease ("native-dac"),
  * otherwise VBE 4F09h ("vbe-4f09"). *path names the route taken. */
 int display_present_palette(unsigned first, unsigned count, const uint8_t *bgr0, const char **path);
+/* fx-gamesquit round 3: that DAC's precision now (6 or 8; 0 unknown). */
+unsigned display_present_dac_bits(void);
 int display_recovery_query(struct ciuki_display_recovery *);
 struct ciuki_w32_display_args;
 uint32_t w32_display_call(struct proc_thread *, struct ciuki_w32_display_args *);

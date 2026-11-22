@@ -223,7 +223,12 @@ static int pushbuf(struct nv_mesa *nv, struct drm_file *file, void *payload, u32
 }
 
 /* ---- kernel-side BO data path (BO_WRITE/BO_READ, server push buffer) ----- */
-static int bo_access(struct nouveau_bo *nvbo, u32 offset, void *data, u32 bytes, int write)
+/* fx-q3cpu round 5: with user set, data is the caller's address and each
+ * page is copied straight between the caller and the object's mapping (the
+ * transport's ua_read/ua_write), so CONTROL_REF's BO_WRITE/BO_READ bytes
+ * cross once, as a Linux client's mmap'ed BO would be written once. */
+static int bo_access_user(struct nouveau_bo *nvbo, u32 offset, void *data, u32 bytes, int write,
+                          const struct nv_mesa_user *user)
 {
     struct ttm_buffer_object *bo = &nvbo->bo;
     if (offset > bo->mem.size || bytes > bo->mem.size - offset) return -EINVAL;
@@ -241,7 +246,12 @@ static int bo_access(struct nouveau_bo *nvbo, u32 offset, void *data, u32 bytes,
         ret = ttm_bo_kmap(bo, page, 1, &map);
         if (ret) break;
         char *virt = (char *)ttm_kmap_obj_virtual(&map, &iomem) + in;
-        if (write) {
+        if (user) {
+            /* x86 memcpy_toio/memcpy_fromio are plain copies (asm/io.h). */
+            u32 address = (u32)(uintptr_t)data + done;
+            if (write ? user->read(user->ctx, virt, address, n) : user->write(user->ctx, address, virt, n))
+                ret = -EFAULT;
+        } else if (write) {
             if (iomem) memcpy_toio(virt, (char *)data + done, n);
             else memcpy(virt, (char *)data + done, n);
         } else {
@@ -254,21 +264,32 @@ static int bo_access(struct nouveau_bo *nvbo, u32 offset, void *data, u32 bytes,
     ttm_bo_unreserve(bo);
     return ret;
 }
+static int bo_access(struct nouveau_bo *nvbo, u32 offset, void *data, u32 bytes, int write)
+{
+    return bo_access_user(nvbo, offset, data, bytes, write, NULL);
+}
 
-static int bo_range(struct nv_mesa *nv, u32 command, void *payload, u32 bytes)
+static int bo_range_user(struct nv_mesa *nv, u32 command, void *payload, u32 bytes, u32 data_address,
+                         const struct nv_mesa_user *user)
 {
     struct cm_nouveau_bo_range *r = payload;
-    if (bytes < sizeof(*r) || bytes - sizeof(*r) != r->bytes || !r->bytes || r->bytes > CM_NOUVEAU_RANGE_BYTES) return -EINVAL;
+    if (user ? bytes != sizeof(*r) || !data_address : bytes < sizeof(*r) || bytes - sizeof(*r) != r->bytes) return -EINVAL;
+    if (!r->bytes || r->bytes > CM_NOUVEAU_RANGE_BYTES) return -EINVAL;
     struct drm_gem_object *gem = drm_gem_object_lookup(nv->port.dev, nv->client, r->handle);
     if (!gem) return -ENOENT;
     int write = command == CM_NOUVEAU_BO_WRITE;
-    int ret = bo_access(nouveau_gem_object(gem), r->offset, r + 1, r->bytes, write);
+    int ret = bo_access_user(nouveau_gem_object(gem), r->offset, user ? (void *)(uintptr_t)data_address : (void *)(r + 1),
+                             r->bytes, write, user);
     drm_gem_object_unreference_unlocked(gem);
     if (!ret) {
         if (write) { nv->port.stats.bo_writes++; nv->port.stats.write_bytes += r->bytes; }
         else { nv->port.stats.bo_reads++; nv->port.stats.read_bytes += r->bytes; }
     }
     return ret;
+}
+static int bo_range(struct nv_mesa *nv, u32 command, void *payload, u32 bytes)
+{
+    return bo_range_user(nv, command, payload, bytes, 0, NULL);
 }
 
 /* ---- the display server (X server + xf86-video-nouveau 1.0.1) -------------- */
@@ -604,6 +625,103 @@ int nv_mesa_control(struct nv_mesa *nv, uint32_t command, void *payload, uint32_
     ciuki_nv_wait_step();
     ciuki_nv_leave();
     return ret;
+}
+
+/* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 1): CONTROL_REF.
+ * Linux v6.1.100 drm_ioctl copies the ioctl argument once (kdata) and the
+ * handler copies what it points to: nouveau_gem_ioctl_pushbuf (Linux v3.3
+ * nouveau_gem.c 668-678) takes push and buffers with u_memcpya (525-540),
+ * nouveau_gem_pushbuf_reloc_apply the relocations (551), and
+ * validate_list writes the presumed offsets back with DRM_COPY_TO_USER
+ * (460). Here argument is the transport's kdata and those copies reach
+ * the caller's memory through user (port.c user windows), so nothing is
+ * flattened and copied twice any more. */
+static int pushbuf_ref(struct nv_mesa *nv, struct drm_nouveau_gem_pushbuf *req, u32 bytes)
+{
+    struct ciuki_nv_port *p = &nv->port;
+    if (bytes != sizeof(*req)) return -EINVAL;
+    if (req->nr_push) {
+        /* Linux bounds the counts before it copies (nouveau_gem.c 647-666);
+         * the products below are then far inside 32 bits. */
+        if (req->nr_buffers > NOUVEAU_GEM_MAX_BUFFERS || req->nr_relocs > NOUVEAU_GEM_MAX_RELOCS ||
+            req->nr_push > NOUVEAU_GEM_MAX_PUSH) return -EINVAL;
+        u64 lists[3][2] = {{req->buffers, req->nr_buffers * sizeof(struct drm_nouveau_gem_pushbuf_bo)},
+                           {req->push, req->nr_push * sizeof(struct drm_nouveau_gem_pushbuf_push)},
+                           {req->relocs, req->nr_relocs * sizeof(struct drm_nouveau_gem_pushbuf_reloc)}};
+        for (unsigned i = 0; i < 3; i++)
+            if (lists[i][1] && (!lists[i][0] || lists[i][0] > UINT32_MAX || lists[i][0] + lists[i][1] > (u64)UINT32_MAX + 1))
+                return -EFAULT;
+        ciuki_nv_user_window(req->buffers, (u32)lists[0][1], 1);
+        ciuki_nv_user_window(req->push, (u32)lists[1][1], 0);
+        ciuki_nv_user_window(req->relocs, (u32)lists[2][1], 0);
+        /* pushbuf()'s index check, on the copy reloc_apply takes. */
+        p->reloc_user = (uintptr_t)req->relocs;
+        p->reloc_bytes = (u32)lists[2][1];
+        p->reloc_buffers = req->nr_buffers;
+    }
+    p->reloc_refused = 0;
+    int ret = run_ioctl(nv, nv->client, driver_ioctl(DRM_NOUVEAU_GEM_PUSHBUF), req, sizeof(*req));
+    if (ret && p->reloc_refused) ret = -EINVAL;
+    p->reloc_refused = 0;
+    if (!ret && req->nr_push) p->stats.pushbufs++;
+    return ret;
+}
+
+int nv_mesa_control_ref(struct nv_mesa *nv, uint32_t command, void *argument, uint32_t argument_bytes,
+                        uint32_t data_address, uint32_t data_bytes, const struct nv_mesa_user *user)
+{
+    struct cm_nouveau_wire *w = argument;
+    if (!nv || !user || !user->read || !user->write || !w || argument_bytes < sizeof(*w) ||
+        w->version != CM_NOUVEAU_WIRE_VERSION || w->command != command || w->bytes != argument_bytes - sizeof(*w))
+        return -EINVAL;
+    void *payload = w + 1;
+    if (command != CM_NOUVEAU_BO_WRITE && command != CM_NOUVEAU_BO_READ) {
+        if (data_bytes || data_address) return -EINVAL;
+        if (command != DRM_NOUVEAU_GEM_PUSHBUF) return nv_mesa_control(nv, command, payload, w->bytes);
+    }
+    struct ciuki_nv_port *p = &nv->port;
+    int ret;
+    ciuki_nv_enter(p);
+    p->user = user;
+    if (command == DRM_NOUVEAU_GEM_PUSHBUF) {
+        ret = pushbuf_ref(nv, payload, w->bytes);
+    } else {
+        struct cm_nouveau_bo_range *r = payload;
+        ret = w->bytes == sizeof(*r) && r->bytes == data_bytes ?
+              bo_range_user(nv, command, payload, w->bytes, data_address, user) : -EINVAL;
+    }
+    p->user = NULL;
+    if (ret) p->stats.refused++;
+    ciuki_nv_windows_clear();
+    ciuki_nv_wait_step();
+    ciuki_nv_leave();
+    return ret;
+}
+
+/* Linux drm_ioctl copies back _IOC_SIZE bytes of an ioctl whose command has
+ * IOC_OUT (v3.3 drm_drv.c; v6.1.100 drm_ioctl.c out_size), the direction
+ * being the one of the driver's table entry (nouveau_ioctls[],
+ * nouveau_channel.c 475-488: DRM_IOCTL_NOUVEAU_* of nouveau_drm.h 205-216;
+ * drm.h 637-639 for the GEM core ioctls). */
+uint32_t nv_mesa_reply_bytes(uint32_t command, const void *record, uint32_t bytes)
+{
+    const struct cm_nouveau_wire *w = record;
+    if (!w || bytes < sizeof(*w) || w->version != CM_NOUVEAU_WIRE_VERSION || w->command != command ||
+        w->bytes != bytes - sizeof(*w)) return 0;
+    const struct drm_ioctl_desc *d = command < 0x80 ? driver_ioctl(command) :
+        command == CM_NOUVEAU_GEM_CLOSE ? &gem_close : command == CM_NOUVEAU_GEM_FLINK ? &gem_flink :
+        command == CM_NOUVEAU_GEM_OPEN ? &gem_open : NULL;
+    if (command == CM_NOUVEAU_BO_READ) return bytes;  /* private: the bytes read follow the range */
+    if (!d || !(_IOC_DIR(d->cmd_drv) & _IOC_READ)) return 0;
+    uint32_t out = (uint32_t)sizeof(*w) + _IOC_SIZE(d->cmd_drv);
+    /* The flattened list of the inline record holds the presumed offsets
+     * validate_list writes back (its user buffer array on Linux). */
+    if (command == DRM_NOUVEAU_GEM_PUSHBUF && bytes >= out) {
+        const struct drm_nouveau_gem_pushbuf *req = (const void *)(w + 1);
+        if (!req->buffers && !req->push && !req->relocs)
+            out += req->nr_buffers * (uint32_t)sizeof(struct drm_nouveau_gem_pushbuf_bo);
+    }
+    return out < bytes ? out : bytes;
 }
 
 int nv_mesa_wire(struct nv_mesa *nv, uint32_t command, void *record, uint32_t bytes)

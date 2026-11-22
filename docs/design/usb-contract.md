@@ -1249,3 +1249,87 @@ Round 2 adds two things:
 
 Pointer buttons merge per device (fx-rclick): each device's transitions are
 delivered. docs/validation/fx-usbhid.md lists every difference from Linux.
+
+## Amendment fx-usbstick (2026-11-22): root-hub polling outside the topology worker
+
+Trial machine, boots 57-59 of 2026-11-22: a 64 GB stick inserted after boot
+produced no record at all; the only USB records are the boot enumeration of
+the three ICH3-M UHCI controllers and the scans of the first ~1.2 s. UHCI has
+no root-hub change interrupt (UHCI 1.1 section 2.1.7), so every insertion
+depends on polling. Before this amendment the only poll was the usb-host
+worker's own 250 ms scan; nothing outside it could observe a root-port change
+or say why the worker did not service it.
+
+Sources: Linux v6.12 `drivers/usb/core/hcd.c` `rh_timer_func` ->
+`usb_hcd_poll_rh_status` (re-armed at `(jiffies/(HZ/4) + 1) * (HZ/4)`; a
+change that cannot be delivered stays pending, `HCD_FLAG_POLL_PENDING`) and
+`drivers/usb/host/uhci-hub.c` `get_hub_status_data` (a port whose `RWC_BITS`,
+OCC|PEC|CSC, are set is reported). Windows 98: USB is enumerated
+automatically and hot-pluggable devices are installed by plugging them in
+(Resource Kit `wrkc24_1.htm`, Plug and Play Support; `wrkc30_1.htm`, USB).
+
+Contract:
+
+- Every controller has a root-hub poll timer (`usb_rh_poll`, a ktimer on the
+  deferred-work thread, 250 ms boundaries). It only reads PORTSC (UHCI CSC,
+  PEDC, CCS; OHCI CSC, PESC, CCS; EHCI CSC, PEC, OCC, CCS of a port it owns),
+  never acknowledges a change. A change bit, or a connection that differs
+  from the worker's last recorded state, marks the port pending, records
+  `[usb] roothub change controller= port= portsc= connected= tick=` and wakes
+  the worker with a device service deadline (`task_device_deadline`).
+- The worker scans at once when a port is pending, also with `usbscan=0`;
+  a controller with an external hub keeps its 250 ms cadence because hub
+  ports are only seen by polling the hub.
+- A pending change that no scan has started to service within
+  `USB_RH_STALL_MS` (2 s) is recorded once:
+  `[usb] roothub stall controller= ports= pending_ms= last_scan_ms= busy=
+  busy_site= suspended= ready= quarantined= scans=` (`busy_site` is the
+  return address of the general reservation's taker).
+- Hot-plug evidence for the next trial: a stick that produces no `roothub
+  change` record was never seen by the port (power, cable, port); a `change`
+  without the worker's `port=N ... event=connect` and with a `stall` names
+  the software state that blocked the worker.
+
+Host evidence: `tests/host/usb/fx21_test.c` `hotplug_any_time` (production
+UHCI register/schedule model, receiver on port 1, stick inserted/removed on
+port 2 between scans) and `tests/host/usb/workers_test.c` (timer arming and
+wake on the native worker loop). Details: `docs/validation/fx-usbstick.md`.
+
+### Round 2 (2026-11-22): a worker stuck in a wait is named
+
+Lead decision 6 of fx-usbstick: the hot-plug root cause stays open until the
+next trial; the records stay and a topology worker stuck in a wait must be
+named, also by the hang diagnostics (fx-hangdiag2). Source: Linux v6.12
+`kernel/hung_task.c` (`check_hung_uninterruptible_tasks`, "INFO: task %s:%d
+blocked for more than %ld seconds", default timeout 120 s), which observes a
+blocked task from another thread instead of relying on the task itself.
+
+- Each controller's worker is a task named after its PCI function
+  (`usb-00:1d.1`), so `[sched] watchdog ... task=/oldest=` and the hang dump
+  tell the ICH3-M workers apart (formerly all three were `usb-host`).
+- The worker keeps its phase in `struct usb_host` (`worker_phase`,
+  `worker_since`, `worker_wait_site`): `idle` (sleeping between turns),
+  `offline`, `step`, `scan`, `enumerate`, `hub`, `devices`, `storage`
+  (mass-storage service: media checks, publication, mount), `reservation`
+  (waiting in `usb_host_take`/`usb_host_take_until` for a reservation another
+  task holds or for a suspended controller; `worker_wait_site` is the
+  waiting caller). Only the worker's own turns write it.
+- The poll timer (`rh_timer_event`, deferred-work thread) calls
+  `usb_worker_watch`: a worker in one non-idle phase for `USB_WORKER_STUCK_MS`
+  (30 s: above the 20 s bind deadline, below Linux's 120 s) is recorded as
+  `[usb] worker stuck controller= task= id= state= depends_on= phase=
+  phase_ms= wait_site= busy= busy_site= suspended= ready= quarantined=
+  pending= last_scan_ms= count=`, again every `USB_WORKER_STUCK_REPEAT_MS`
+  (120 s) while it lasts. `[usb] roothub stall` also carries `phase=
+  phase_ms= wait_site=`.
+- `usb_worker_report(out, cap, live)` formats the workers that are not idle
+  (busy, waiting, suspended, pending ports) and counts the idle ones, in one
+  line, without locks, allocation or I/O (callable from the PIT interrupt or
+  the NMI). `usb_init` registers it through the weak
+  `hangdiag_usb_reporter()` (same signature as fx-hangdiag2's display
+  reporter); the hang dump prints it as `[hangdiag] usb <report>` once the
+  two branches are integrated (the hook lives in fx-hangdiag2's
+  `hangdiag.c`).
+
+Host evidence: `tests/host/usb/workers_test.c` (real `usb_core.c` worker
+loop, phase, watch and report functions).

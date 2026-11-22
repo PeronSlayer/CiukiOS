@@ -113,3 +113,46 @@ queue record still drain at once. `blkreq.c` reports a trickle of completed
 requests (fewer than 16, no cancellation, timeout, refusal or limit change) at
 a 10 min heartbeat; `pager.c` repeats an unchanged line only at a 10 min
 heartbeat. Research and host evidence: `docs/validation/fx-idlework.md`.
+
+## Amendment fx-t23logs D2 (2026-11-22, lead decision)
+
+Trial upd12n boot 58 (46 minutes away from the lab) kept the minutes 0-2 and
+40-46: the ring wrapped twice (`rotations=2`) and each wrap cut `BOOT.LOG`
+back to its 128 KiB prefix. In the lap that survived, the DOS VM's periodic
+performance families were over half of the bytes (`vm_perf_*` DATA alone 43 %
+of a DOS session: about 50 rows per 5 s per VM). The boot log now covers the
+whole boot:
+
+- `BOOT.LOG` keeps its prefix and the boot's first lap. The ring then goes on
+  in segment files `BOOT.L01`..`BOOT.L12` (`BOOTLOG_SEGMENT` = 2.625 MiB
+  each). A segment starts with `[bootlog] segment seq=<n> ms=<uptime>` and
+  holds whole records (a file ends at a record boundary). When the boot's
+  segments are all used, the oldest is deleted and its name reused (oldest
+  dropped first; the prefix and the first lap are never dropped).
+- At activation the earlier boots' segments move with their log
+  (`BOOT.Lnn` to `BOOT1.Lnn` to `BOOT2.Lnn`, `vfs_log_rotate` per name), and
+  the boot's maximum is chosen from the free space: the three kept boots'
+  segments take at most 1/8 of it (`BOOTLOG_SEGMENT_SHARE`), at most 12 per
+  boot (34.25 MiB with `BOOT.LOG`). Below one segment's share, or when a
+  segment cannot be created, the single-file wrap stays. The RAM queue and
+  the prefix are unchanged.
+- `ciuki-logs boot`, `boot1` and `boot2` print the log and then its segments in
+  sequence order; `ciuki-areatest report` reads them in the same order. The
+  `[kernel] bootlog` record adds `segments=<seq>/<max> reused=<n>
+  segment_error=<e>`.
+- Outside evidence collection (no selected run that has begun,
+  `rec_active()`), the DOS VM's five-second banks are published for its first
+  4 windows and then once a minute, its two-second `[dosvm] perf` rows for
+  the first 10 windows and then once a minute, `[dos-output]` once a minute
+  (cumulative counters), and the `vm_perf_*` DATA rows are droppable (the
+  verbose class). Calibrations, the acceptance suite and the conformance
+  battery select a run and keep every window protected at the old cadence.
+
+The budget (12 segments per boot, the three kept boots' segments within 1/8
+of the free space) was accepted by the lead on 2026-11-22 (directive
+fx-t23logs, round 3, X2).
+
+Host evidence: `tests/host/bootlog_test.c` (segments),
+`tests/host/sshd/boot_segments_test.c`, `tests/host/record_runtime_test.c`,
+`tests/host/contention_budget_test.c`, `tests/host/dosvm_output_serial_test.c`;
+`docs/validation/fx-t23logs.md`.

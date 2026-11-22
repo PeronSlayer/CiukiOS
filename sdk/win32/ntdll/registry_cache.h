@@ -17,10 +17,10 @@ static void registry_read_stats(int hit)
 {
     registry_read_hits+=!!hit;
     if(++registry_read_queries!=256)return;
-    char line[40]="queries=256,hits=",digits[10];unsigned at=16,n=0,value=registry_read_hits;
-    do{digits[n++]=(char)('0'+value%10);value/=10;}while(value);
-    while(n)line[at++]=digits[--n];line[at]=0;
-    w32_diag("registry-cache","ntdll.dll",line);
+    /* fx-gamesquit: a load record the kernel keeps (registry_broker.h). */
+    char line[48];unsigned at=0;
+    registry_digits(line,&at,"registry-cache:256.hits:",registry_read_hits);line[at]=0;
+    w32_diag("load","ntdll.dll",line);
     registry_read_queries=registry_read_hits=0;
 }
 static struct { uint32_t key, readable; } registry_keys[256];

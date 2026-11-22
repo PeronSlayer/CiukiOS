@@ -317,6 +317,30 @@ void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t 
 void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 { return replace_mmio(window, capacity, phys, bytes, true); }
 
+/* fx-animfluid round 4: a second kernel alias of video memory the framebuffer
+ * MTRR already makes write-combined (Linux ioremap_wc inside an
+ * arch_phys_wc_add range; Windows MmMapIoSpaceEx PAGE_WRITECOMBINE). The pages
+ * use PAT index 0 (verified WB), so MTRR WC applies (Intel SDM Vol. 3A
+ * Table 12-7); no MSR is touched. Refused (0, nothing mapped) unless every
+ * page of the range is inside the programmed WC range: an uncached alias
+ * would be no faster than the engine's host-data path it replaces. The
+ * pointer returned addresses `phys` (the window maps from its page start). */
+void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
+{
+    uint32_t va = (uint32_t)(uintptr_t)window, off = phys & (PAGE_SIZE - 1);
+    uint64_t span = ((uint64_t)bytes + off + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    if (!bytes || span > capacity || span > UINT32_MAX || va < MMIO_REGION || (va & (PAGE_SIZE - 1)) ||
+        (uint64_t)va + capacity > MMIO_END || (uint64_t)PAGE_ALIGN_DOWN(phys) + span > 0x100000000ull ||
+        !mtrr_framebuffer_covers(PAGE_ALIGN_DOWN(phys), (uint32_t)span)) return 0;
+    vmm_revoke_mmio(window, capacity);
+    for (uint32_t i = 0; i < span; i += PAGE_SIZE) {
+        kmap(va + i, PAGE_ALIGN_DOWN(phys) + i, PTE_W);
+        invlpg(va + i);
+        if (!((i / PAGE_SIZE + 1) & 127u)) kpreempt_point();
+    }
+    return (void *)(uintptr_t)(va + off);
+}
+
 void *kstack_alloc(void)
 {
     for (unsigned s = 0; s < STACK_SLOTS; s++) {

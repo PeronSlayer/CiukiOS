@@ -239,6 +239,13 @@ static int savage_dispatch_state(drm_savage_private_t * dev_priv,
 		ret = savage_verify_state_s4(dev_priv, start, count, regs);
 		if (ret != 0)
 			return ret;
+#ifdef CIUKI_DRM_PORT
+		/* CiukiOS (fx-q3cpu round 4): its own checks of this STATE
+		 * command and its register mirror, before the words go out. */
+		ret = ciuki_savage_state(dev_priv, start, count, regs);
+		if (ret != 0)
+			return ret;
+#endif
 		/* scissor regs are emitted in savage_dispatch_draw */
 		if (start < SAVAGE_DRAWCTRL0_S4) {
 			if (start + count > SAVAGE_DRAWCTRL1_S4 + 1)
@@ -499,6 +506,13 @@ static int savage_dispatch_vb_prim(drm_savage_private_t * dev_priv,
 		return -EINVAL;
 	}
 
+#ifdef CIUKI_DRM_PORT
+	/* CiukiOS (fx-q3cpu round 4): targets and vertices of this draw. */
+	if (ciuki_savage_draw(dev_priv, skip, vtxbuf, vb_size, vb_stride,
+			      start, n, NULL) != 0)
+		return -EINVAL;
+#endif
+
 	prim <<= 25;
 	while (n != 0) {
 		/* Can emit up to 255 vertices (85 triangles) at once. */
@@ -751,6 +765,14 @@ static int savage_dispatch_vb_idx(drm_savage_private_t * dev_priv,
 			  vtx_size, vb_stride);
 		return -EINVAL;
 	}
+
+#ifdef CIUKI_DRM_PORT
+	/* CiukiOS (fx-q3cpu round 4): targets, indices and vertices of
+	 * this draw. */
+	if (ciuki_savage_draw(dev_priv, skip, vtxbuf, vb_size, vb_stride,
+			      0, n, idx) != 0)
+		return -EINVAL;
+#endif
 
 	prim <<= 25;
 	while (n != 0) {

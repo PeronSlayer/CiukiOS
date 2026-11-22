@@ -3,10 +3,19 @@
 #define CIUKI_PARTITION_H
 #include "blkdev.h"
 #define PARTITION_MAX 64u
-struct partition { uint64_t start, count; uint8_t type; bool bootable, logical; };
+/* fx-usbstick: gpt marks an entry of a GUID Partition Table (type is then
+ * 0); basic_data is the Microsoft Basic Data type, the only GPT type Windows
+ * gives a drive letter on removable disks (FAT, exFAT or NTFS inside). */
+struct partition { uint64_t start, count; uint8_t type; bool bootable, logical, gpt, basic_data; };
 struct partition_table { struct partition entries[PARTITION_MAX]; unsigned count, ebr_reads; };
 /* Atomic result: on any error count is zero. LBA28 and 64 EBRs maximum. */
 int partition_scan(struct blkdev *, struct partition_table *);
+/* fx-usbstick: removable media (USB). The MBR scan without the LBA28 cap
+ * (an MBR entry addresses 32-bit LBAs; Windows and Linux mount such sticks
+ * up to 2 TiB), and a protective MBR (type EEh) selects the GUID Partition
+ * Table (UEFI 2.10 section 5.3, Linux v6.12 block/partitions/efi.c). */
+int partition_scan_removable(struct blkdev *, struct partition_table *);
+int partition_scan_gpt(struct blkdev *, struct partition_table *);
 /* MBR system IDs of FAT volumes: 01h FAT12, 04h FAT16 below 32 MiB,
  * 06h FAT16 (MS-DOS 4 "huge"), 0Bh FAT32, 0Ch FAT32 and 0Eh FAT16 through
  * INT 13h extensions (Microsoft "Disk Partition Types" and ntdddisk.h

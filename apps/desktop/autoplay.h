@@ -42,6 +42,15 @@ struct desk_autoplay {
     int phase, saved;
     int open, selected, always, want_commit;
     uint64_t launching_ns; /* AP_LAUNCHING since */
+    /* fx-animfluid round 4: from the media event to the prompt. seen_ns: when
+     * this desktop first observed the generation; visible_ns: its first
+     * presented frame; event_ns: the later of the two for the active medium
+     * (what the user can perceive), submit_ns/ready_ns: its probe; probe_ms and
+     * preference_ms: the worker's own times; held: why a ready prompt last
+     * waited ("[desktop] autoplay timing"). */
+    uint64_t seen_ns[26], cd_seen_ns[4], visible_ns, event_ns, submit_ns, ready_ns;
+    uint32_t probe_ms, preference_ms;
+    const char *held;
 };
 /* fx-autorun: a drive's AUTORUN.INF label and AutoPlay verb for My Computer. */
 struct ap_drive_info {
@@ -72,7 +81,11 @@ int desk_autoplay_launch(struct desktop *);
 /* The launch worker's result for a Windows program AutoPlay queued. */
 void desk_autoplay_completed(struct desktop *, int result);
 /* Prepare before the first frame; service never creates threads or performs
- * filesystem/registry I/O. Stop is for teardown, after busy() becomes false. */
+ * filesystem/registry I/O. Stop is for teardown, after busy() becomes false.
+ * fx-animfluid round 4: the worker's probe of a medium starts as soon as the
+ * medium is known, also before the first presented frame and while a menu
+ * or a starting program owns the input; only the prompt and a saved action
+ * wait for the screen and for the input. */
 int desk_autoplay_prepare(struct desktop *);
 int desk_autoplay_busy(struct desktop *);
 void desk_autoplay_stop(struct desktop *);

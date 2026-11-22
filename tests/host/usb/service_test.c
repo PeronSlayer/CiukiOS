@@ -75,7 +75,9 @@ struct task *task_create_kernel(const char *name,void (*fn)(void *),void *arg,en
         input_worker.state=T_BLOCKED;input_worker.prio=prio;input_fn=fn;input_arg=arg;
         return input_create_failed ? NULL:&input_worker;
     }
-    assert(!strcmp(name,"usb-host") && arg);
+    /* fx-usbstick round 2: one worker name per controller (its PCI
+     * function; this model's controller is 00:00.0). */
+    assert(!strcmp(name,"usb-00:00.0") && arg);
     if(create_failed) return NULL;
     snprintf(worker.name,sizeof(worker.name),"%s",name);
     worker.state=T_BLOCKED;worker.prio=prio;worker_fn=fn;worker_arg=arg;return &worker;
@@ -122,6 +124,11 @@ bool kwait_wait_until(struct kwait *q,kwait_cond_fn condition,void *arg,uint64_t
     return condition(arg);
 }
 
+/* fx-usbstick: the native root-hub poll timer (usb_core.c rh_timer_event). */
+static unsigned rh_arms; static uint64_t rh_arm_deadline; static struct task *rh_deadline_task;
+void ktimer_arm(struct ktimer *t,uint64_t deadline,unsigned kind,void *owner,const uint32_t *generation,ktimer_fn fn)
+{ assert(t && !kind && owner && generation && *generation && fn && deadline%250==0 && deadline>g_ticks);rh_arms++;rh_arm_deadline=deadline; }
+void task_device_deadline(struct task *t,uint64_t deadline) { (void)deadline;rh_deadline_task=t; }
 #undef CIUKI_USB_HOST
 #include "../../../src/kernel/usb/usb_core.c"
 
@@ -400,8 +407,9 @@ int main(int argc,char **argv)
         assert(!usb_get(0)->ready && !(m.config[1]&4) && !strcmp(usb_get(0)->reason,"service_thread_failed"));
     } else {
         assert(created==2 && started==2 && worker.state==T_READY);
-        assert(worker_arg==usb_get(0) && !strcmp(worker.name,"usb-host"));
+        assert(worker_arg==usb_get(0) && !strcmp(worker.name,"usb-00:00.0"));
         assert(usb_get(0)->ready && !usb_get(0)->device_count);
+        assert(rh_arms==1 && rh_arm_deadline%250==0 && !rh_deadline_task && usb_get(0)->rh_worker==&worker && usb_get(0)->rh_generation); /* fx-usbstick poll timer */
         assert(!usb_input_ready()); /* a controller alone is not an input device */
         assert(!service_entries && service_queues==1 && !first_scans);
         if(!strcmp(argv[1],"csc-cleared")) m.regs[0x10/4]&=~0x00020002u;

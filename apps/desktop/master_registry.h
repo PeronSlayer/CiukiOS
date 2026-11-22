@@ -23,6 +23,7 @@
 #define reg_get_string desktop_master_reg_get_string
 #define reg_get_text desktop_master_reg_get_text
 #define reg_hardware desktop_master_reg_hardware
+#define reg_hold desktop_master_reg_hold
 #define reg_import desktop_master_reg_import
 #define reg_key desktop_master_reg_key
 #define reg_load desktop_master_reg_load
@@ -35,6 +36,7 @@
 #define reg_put desktop_master_reg_put
 #define reg_read_only desktop_master_reg_read_only
 #define reg_recover desktop_master_reg_recover
+#define reg_release desktop_master_reg_release
 #define reg_root_name desktop_master_reg_root_name
 #define reg_serialise desktop_master_reg_serialise
 #define reg_set_binary desktop_master_reg_set_binary

@@ -9,6 +9,8 @@
 #include <ciuki/present_abi.h>
 #include <ciuki/fbdev.h>
 #include "tests/host/win32/gdi32/support.h"
+#include "src/kernel/drivers/video/drm/drm.h"
+#include "tests/host/drm_transport_model.h"
 #include "src/kernel/drivers/video/i810/i8103d.h"
 #include "mesa_i810_mock.h"
 #define GL_TEXTURE1_ARB (GL_TEXTURE0_ARB+1)
@@ -61,7 +63,8 @@ int i8103d_mesa_transfer(struct i8103d_device *d,const struct i810_mesa_config *
 }
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=640,.height=480,.bpp=16,.pitch=1280,.size=640*480*2,.generation=model.generation};
-    return drm_dispatch(model.service,10,a,data,a->bytes,&fb,a->token==model.token && a->generation==model.generation);
+    /* fx-q3cpu round 5: through the production transport's copies. */
+    return drm_model_dispatch(model.service,10,a,data,&fb,a->token==model.token && a->generation==model.generation);
 }
 static void triangle(void) {
     w32_glBegin(GL_TRIANGLES);w32_glColor4f(1,.5f,.25f,.5f);
@@ -149,5 +152,9 @@ int main(void) {
     model.no_lease=0;assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
+    /* fx-q3cpu round 5: the SAREA ages (last_enqueue/dispatch/quiescent)
+     * came back with every control. */
+    printf("i810 wire: %u inline CONTROL, %u replies (%llu bytes)\n",drm_model.controls,drm_model.replies,(unsigned long long)drm_model.replied);
+    assert(drm_model.controls && drm_model.replies==drm_model.controls);
     puts("WGL: ten real Mesa frames, two textures, zero spans/readback, sharing, lease change, single/front buffer and permanent fallback PASS");
 }

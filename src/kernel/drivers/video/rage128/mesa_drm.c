@@ -26,6 +26,7 @@ struct r128_mesa {
     unsigned temp_used;
     uint32_t last_frame,last_dispatch;
     int error;
+    const struct r128_mesa_user *user; /* fx-q3cpu round 5: inside r128_mesa_control_ref only */
 };
 _Static_assert(sizeof(struct r128_mesa)+(RING_WORDS+32u)*4u+2u*CM_R128_BUFFER_BYTES<384u*1024u,"verifier resident reservation");
 uint32_t r128_mesa_read(struct r128_mesa *m,unsigned reg) {
@@ -43,6 +44,12 @@ void *r128_mesa_tmp(struct r128_mesa *m,const void *p,size_t n) {
     if(n>CM_R128_BUFFER_BYTES-m->temp_used)return (void *)(intptr_t)-ENOMEM;
     void *out=m->temp+m->temp_used;m->temp_used+=(n+3u)&~3u;
     if(p)memcpy(out,p,n);return out;
+}
+unsigned long r128_mesa_copy_from_user(struct r128_mesa *m,void *to,const void *from,unsigned long n) {
+    if(!n) return 0;
+    if(m && m->user) return (uintptr_t)from>UINT32_MAX || n>UINT32_MAX ||
+        m->user->read(m->user->ctx,to,(uint32_t)(uintptr_t)from,(uint32_t)n) ? n : 0;
+    memcpy(to,from,n);return 0;
 }
 int r128_wait_ring(drm_r128_private_t *p,int n) { (void)p;(void)n;return -EBUSY; }
 int r128_do_cce_idle(drm_r128_private_t *p) {
@@ -125,9 +132,13 @@ static int vertex_valid(const drm_r128_sarea_t *s,const uint32_t *v) {
     for(unsigned i=start;i<s->vertsize;i++) if((v[i]&0x7f800000u)==0x7f800000u) return 0;
     return 1;
 }
-static int preflight(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wire *w,uint32_t bytes) {
-    if(bytes<sizeof(*w) || w->version!=CM_R128_WIRE_VERSION ||
-       w->vertex_bytes>CM_R128_BUFFER_BYTES || bytes-sizeof(*w)!=w->vertex_bytes ||
+/* payload: the vertex_bytes after the header (inline CONTROL) or already
+ * in the DMA buffer (CONTROL_REF); NULL only for CONTROL_REF's STIPPLE,
+ * whose mask upstream reads itself and this check never inspects. */
+static int preflight(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wire *w,const void *payload,uint32_t payload_bytes) {
+    if(w->version!=CM_R128_WIRE_VERSION ||
+       w->vertex_bytes>CM_R128_BUFFER_BYTES || payload_bytes!=w->vertex_bytes ||
+       (!payload && payload_bytes && cmd!=DRM_R128_STIPPLE) ||
        w->state.nbox>R128_NR_SAREA_CLIPRECTS || w->state.pfCurrentPage || w->state.pfAllowPageFlip ||
        (w->state.dirty&~R128_UPLOAD_ALL)) return -EINVAL;
     const drm_r128_sarea_t *s=&w->state;
@@ -147,7 +158,7 @@ static int preflight(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wire 
         if(!s->nbox || !state_valid(&m->config,s) || a[0]<1 || a[0]>7 ||
            (s->vc_format&~0x1c9u) || !(s->vc_format&8u) ||
            s->vertsize!=4u+!!(s->vc_format&1u)+!!(s->vc_format&0x40u)+2*!!(s->vc_format&0x80u)+2*!!(s->vc_format&0x100u)) return -EINVAL;
-        const uint32_t *v=(const void *)(w+1);unsigned nv;
+        const uint32_t *v=payload;unsigned nv;
         if(cmd==DRM_R128_VERTEX) {
             uint64_t n=(uint64_t)a[1]*s->vertsize*4;
             if(n>CM_R128_BUFFER_BYTES || a[2]>1) return -EINVAL;
@@ -209,16 +220,15 @@ void r128_mesa_destroy(struct r128_mesa *m) {
     if(m->temp) h.free(h.ctx,m->temp);
     if(m->ring) h.free(h.ctx,m->ring);if(m->vertices) h.free(h.ctx,m->vertices);h.free(h.ctx,m);
 }
-int r128_mesa_control(struct r128_mesa *m,unsigned cmd,void *data,uint32_t bytes,uint32_t *frame,uint32_t *dispatch) {
-    if(!m || !data || ((uintptr_t)data&3u) || !frame || !dispatch) return -EINVAL;
-    const struct cm_r128_wire *w=data;
-    int e=preflight(m,cmd,w,bytes);if(e) { m->stats.rejected++;return e; }
+static int control_run(struct r128_mesa *m,unsigned cmd,const struct cm_r128_wire *w,const void *payload,
+                       uint32_t stipple_user,uint32_t *frame,uint32_t *dispatch) {
+    int e=preflight(m,cmd,w,payload,w->vertex_bytes);if(e) { m->stats.rejected++;return e; }
     m->error=0;m->temp_used=0;m->state=w->state;m->state.last_frame=m->last_frame;m->state.last_dispatch=m->last_dispatch;
     /* Each copied submission is self-contained, including first-client clips. */
     m->state.dirty=R128_UPLOAD_ALL;
     m->upstream.ring.tail=0;m->upstream.ring.space=RING_WORDS*4;
     m->buffer.used=m->buffer.pending=0;memset(&m->buffer_private,0,sizeof(m->buffer_private));
-    if(w->vertex_bytes) memcpy(m->vertices,w+1,w->vertex_bytes);
+    if(w->vertex_bytes && payload && payload!=m->vertices) memcpy(m->vertices,payload,w->vertex_bytes);
     const uint32_t *a=w->argument;
     switch(cmd) {
     case DRM_R128_VERTEX: {
@@ -236,7 +246,8 @@ int r128_mesa_control(struct r128_mesa *m,unsigned cmd,void *data,uint32_t bytes
     }
     case DRM_R128_SWAP:e=r128_cce_swap(&m->device,NULL,&m->file);break;
     case DRM_R128_STIPPLE: {
-        drm_r128_stipple_t s={(void *)m->vertices};e=r128_cce_stipple(&m->device,&s,&m->file);break;
+        drm_r128_stipple_t s={m->user ? (void *)(uintptr_t)stipple_user : (void *)m->vertices};
+        e=r128_cce_stipple(&m->device,&s,&m->file);break;
     }
     case DRM_R128_CCE_IDLE:e=m->host.idle?m->host.idle(m->host.ctx):0;break;
     default:e=-EOPNOTSUPP;break;
@@ -249,6 +260,38 @@ int r128_mesa_control(struct r128_mesa *m,unsigned cmd,void *data,uint32_t bytes
     m->stats.submissions++;m->stats.words+=m->upstream.ring.tail;
     if(cmd==DRM_R128_VERTEX || cmd==DRM_R128_INDICES) m->stats.draws++;
     return 0;
+}
+int r128_mesa_control(struct r128_mesa *m,unsigned cmd,void *data,uint32_t bytes,uint32_t *frame,uint32_t *dispatch) {
+    if(!m || !data || ((uintptr_t)data&3u) || !frame || !dispatch) return -EINVAL;
+    const struct cm_r128_wire *w=data;
+    if(bytes<sizeof(*w) || bytes-sizeof(*w)!=w->vertex_bytes) { m->stats.rejected++;return -EINVAL; }
+    return control_run(m,cmd,w,w+1,0,frame,dispatch);
+}
+/* fx-q3cpu round 5 (lead decision 2026-11-21 23:40 item 1): CONTROL_REF.
+ * Linux r128 clients write vertices into a mapped DMA buffer and the ioctl
+ * names it (r128_cce_vertex/indices: buf->idx), so the kernel copies no
+ * vertex at all; CiukiOS maps no client buffer, so the one copy is from the
+ * caller straight into that DMA buffer (m->vertices), replacing the copy
+ * into a kernel record and the memcpy from it. STIPPLE's mask is copied by
+ * upstream's copy_from_user (r128_state.c 1504) from the caller. */
+int r128_mesa_control_ref(struct r128_mesa *m,unsigned cmd,const void *argument,uint32_t argument_bytes,
+                          uint32_t data_address,uint32_t data_bytes,const struct r128_mesa_user *user,
+                          uint32_t *frame,uint32_t *dispatch) {
+    if(!m || !argument || ((uintptr_t)argument&3u) || argument_bytes!=sizeof(struct cm_r128_wire) ||
+       !user || !user->read || !frame || !dispatch) return -EINVAL;
+    const struct cm_r128_wire *w=argument;
+    if(w->vertex_bytes!=data_bytes || data_bytes>CM_R128_BUFFER_BYTES || (data_bytes && !data_address)) {
+        m->stats.rejected++;return -EINVAL;
+    }
+    const void *payload=NULL;
+    if(data_bytes && cmd!=DRM_R128_STIPPLE) {
+        if(user->read(user->ctx,m->vertices,data_address,data_bytes)) { m->stats.rejected++;return -EFAULT; }
+        payload=m->vertices;
+    }
+    m->user=user;
+    int e=control_run(m,cmd,w,payload,data_address,frame,dispatch);
+    m->user=NULL;
+    return e;
 }
 void r128_mesa_get_stats(const struct r128_mesa *m,struct r128_mesa_stats *s) { *s=m->stats; }
 int r128_mesa_load_microcode(const struct r128_mesa_host *h,const void *data,size_t bytes) {

@@ -32,6 +32,7 @@ void u32_desktop_cleanup(DWORD tid) {
     u32_desktop.transport.close(u32_desktop.channel);
     connected = 0;
     w32_fill(&u32_desktop, 0, sizeof(u32_desktop));
+    u32_winevent_listeners(-1);
   }
 }
 static int tx(int fd, const struct ciuki_message *m, uint32_t flags) {
@@ -56,6 +57,7 @@ BOOL u32_connect(void) {
   if (u32_backend.call(&a, sizeof(a)) || a.error || !a.result)
     return u32_fail(a.error ? a.error : 1062);
   struct du3_transport t = {tx, rx, info, close_fd};
+  u32_winevent_listeners(-1);   /* fx-t23logs X1: told after HELLO */
   if (du3_connect(&u32_desktop, (int)a.endpoint, &t) < 0)
     return u32_fail(1062);
   connected = 1;
@@ -120,7 +122,8 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * fx-os-help: a NULL window is only the authenticated Help broker request;
    * its result is matched by the connection request token, with both IDs zero. */
   if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH) ||
-      (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL && op!=DESK_HOTKEY) ||
+      (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL && op!=DESK_HOTKEY &&
+              op!=DESK_SETTING_CHANGED /* fx-sshchk round 6 */ && op!=DESK_SYSCOLORS /* round 8 */) ||
       (w->wire && !w->generation) || (w->closing && op != DESK_CLOSE))) ||
       !u32_connect())
     return 0;
@@ -538,9 +541,12 @@ static BOOL mouse_held(const struct desk_packet *p, const struct u32_thread *t) 
 }
 static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   if (p->opcode==DESK_ACCESS_EVENT) { u32_winevent_receive(p->access_event); return; }
+  if (p->opcode==DESK_ACCESS_LISTENERS) { u32_winevent_listeners((int)p->flags); return; }   /* fx-t23logs X1 */
   if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
   if(p->opcode==DESK_REGIONAL_CHANGED) { u32_regional_changed(); return; }
+  if(p->opcode==DESK_SETTING_CHANGED) { u32_setting_changed(p->index,p->values[0]); return; } /* fx-sshchk round 5/7 */
+  if(p->opcode==DESK_SYSCOLORS) { u32_syscolors_load(p); return; } /* fx-sshchk round 8: the session's colours */
   if(p->opcode==DESK_HOTKEY_PRESSED) { u32_hotkey_pressed(p); return; } /* fx-gap61 w32r4 */
   if(p->opcode==DESK_V3_ABOUT_CLOSED) { about_closed_event(p->request); return; }
   if(p->opcode==DESK_INPUT_STATE) {
@@ -569,7 +575,7 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
       static const UINT actions[DESK_INPUT_VALUES+1]={0,0,23,11,0,33,93,105,87,113,32,91,
           0,0,0,57,65,65,65,63,63,63,59,51,51,51,51,51,53,55,55,55,55,61,61};
       for(UINT i=0;i<U32_WINDOWS;i++)if(u32_windows[i].handle && !u32_windows[i].parent)
-        SendNotifyMessageA(u32_windows[i].handle,0x1a,p->index<sizeof(actions)/sizeof(actions[0]) ? actions[p->index] : 0,0);
+        u32_notify_system(u32_windows[i].handle,0x1a,p->index<sizeof(actions)/sizeof(actions[0]) ? actions[p->index] : 0,0);
     }
     return;
   }
@@ -841,6 +847,7 @@ static void restore_shell(void) {
   if (connected) u32_desktop.transport.close(u32_desktop.channel);
   struct du3_transport transport={tx,rx,info,close_fd};
   connected=0;
+  u32_winevent_listeners(-1);   /* fx-t23logs X1: the new desktop tells it after HELLO */
   if (du3_connect(&u32_desktop,(int)a.endpoint,&transport)<0) {
     close_fd((int)a.endpoint); recovering=0; return;
   }

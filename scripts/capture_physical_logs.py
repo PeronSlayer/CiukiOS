@@ -44,7 +44,9 @@ PATHS = (
     'VM/VMFORK.EXE',
 ) + tuple(f'SYSTEM/DOSR{vm}{generation}.BIN'
           for vm in range(1, 4) for generation in range(8)) + tuple(
-          f'SYSTEM/DOSA{vm}{generation}.BIN' for vm in range(1, 4) for generation in range(8))
+          f'SYSTEM/DOSA{vm}{generation}.BIN' for vm in range(1, 4) for generation in range(8)) + tuple(
+          # fx-t23logs D2: the boot logs' segments (bootlog.h BOOTLOG_SEGMENTS).
+          f'SYSTEM/LOGS/{base}.L{index:02d}' for base in ('BOOT', 'BOOT1', 'BOOT2') for index in range(1, 13))
 
 
 def main():

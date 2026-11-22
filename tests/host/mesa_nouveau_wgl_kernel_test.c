@@ -20,6 +20,7 @@
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "src/kernel/drivers/video/render3d.h"
 #include <ciuki/fbdev.h>
+#include "tests/host/drm_transport_model.h" 
 static struct nvgm gpu;
 static void *cookie;
 static struct {
@@ -75,7 +76,8 @@ static struct nv_mesa_owner owner={.io=&io,.pci_device=0x0110,.ready=1,.begin=be
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     struct fb_device fb={.width=640,.height=480,.bpp=32,.pitch=2560,.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
-    int e=drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
+    /* fx-q3cpu round 5: through the production transport's copies. */
+    int e=drm_model_dispatch(model.service,10,a,data,&fb,lease);
     if(e) fprintf(stderr,"DRM kind=%u command=%u bytes=%u error=%d\n",a->kind,a->resource,a->bytes,e);
     return e;
 }
@@ -170,6 +172,15 @@ int main(void) {
     model.qualified=0;rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
     assert(!gl_current()->mesa_private);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    /* fx-q3cpu round 5: the in-place replies (GETPARAM, CHANNEL_ALLOC,
+     * GEM_NEW/INFO, GEM_PUSHBUF, BO_READ...) came back through the copy;
+     * a 32-bit build sent every request as CONTROL_REF, its pushbuf arrays
+     * and BO bytes copied by the port itself. */
+    printf("Nouveau wire: %u CONTROL_REF, %u inline CONTROL, %u replies (%llu bytes), %llu data bytes read, %llu written (%s build)\n",
+        drm_model.refs,drm_model.controls,drm_model.replies,(unsigned long long)drm_model.replied,
+        (unsigned long long)drm_model.data_read,(unsigned long long)drm_model.data_written,sizeof(void *)==4 ? "32-bit" : "64-bit");
+    assert(drm_model.replies && (sizeof(void *)==4 ? drm_model.refs && !drm_model.controls && drm_model.data_read :
+                                                   drm_model.controls && !drm_model.refs));
     assert(DeleteDC(model.dc));test_reset();free(model.service);
     assert(!gpu.pages_live);free(cookie);nvgm_free(&gpu);
     puts("WGL -> shared Mesa nouveau -> copied DRM dispatcher -> nv2d DRM driver 10 -> Linux v3.3 nouveau port: frames, share group, single buffer, software provider without qualification PASS");

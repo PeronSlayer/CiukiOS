@@ -13,6 +13,7 @@
 #include "tests/host/win32/gdi32/support.h"
 #include "radeon_drm.h"
 #include "mesa_radeon_mock.h"
+#include "tests/host/drm_transport_model.h"
 #include "src/kernel/drivers/video/radeon2d/radeon3d.h"
 #include "src/kernel/drivers/video/radeon2d/mesa_owner.h"
 #include "src/kernel/drivers/video/drm/drm.h"
@@ -62,7 +63,8 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
 {
     struct fb_device fb = {.width = 640, .height = 480, .bpp = 32, .pitch = 2560, .generation = model.generation};
     int lease = a->token == model.token && a->generation == model.generation;
-    int e = drm_dispatch(model.service, 10, a, data, a->bytes, &fb, lease);
+    /* fx-q3cpu round 5: through the production transport's copies. */
+    int e = drm_model_dispatch(model.service, 10, a, data, &fb, lease);
     if (e) fprintf(stderr, "DRM kind=%u command=%#x bytes=%u error=%d\n", a->kind, a->resource, a->bytes, e);
     return e;
 }
@@ -85,7 +87,7 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
     model.token = 11; model.generation = 12; model.qualified = 1; model.no_lease = 0;
     model.opens = model.releases = 0;
     struct radeon_mesa_owner owner = {.transport = {.ctx = &model.gpu, .submit = submit, .idle = idle,
-        .gart_write = gart_write, .memory = memory_transfer},
+        .gart_write = gart_write, .memory = memory_transfer, .gart_write_user = gart_write_user},
         .chip = {.pci_id = pci, .family = family, .r200 = (uint32_t)r200, .mc_fb_location = TEST_MC_FB_LOCATION,
                  .config_aper_size = 0x04000000u},
         .generation = 12, .ready = 1, .initialize = initialize, .guards = guards, .release = release};
@@ -141,9 +143,15 @@ static void session(const char *name, uint32_t pci, uint32_t family, int r200)
         if (!frame) uploaded = model.gpu.uploaded;
         else assert(model.gpu.uploaded == uploaded); /* resident textures stay resident */
     }
-    printf("WGL %s: %u presents, %u draws, %u swaps, %llu upload bytes, %u GART writes\n", name, model.gpu.presents,
-           model.gpu.draws, model.gpu.swaps, (unsigned long long)uploaded, model.gpu.gart_writes);
+    printf("WGL %s: %u presents, %u draws, %u swaps, %llu upload bytes, %u GART writes (%u read from the caller once)\n", name,
+           model.gpu.presents, model.gpu.draws, model.gpu.swaps, (unsigned long long)uploaded, model.gpu.gart_writes,
+           model.gpu.gart_user_writes);
     assert(model.gpu.presents == 10 && model.gpu.draws >= 10 && model.gpu.swaps == 10 && uploaded);
+    /* fx-q3cpu round 6: a 32-bit client sends every command as CONTROL_REF,
+     * so every GART write is the one copy from the caller; the 64-bit model
+     * keeps the inline record (its payload is already in the kernel copy). */
+    if (sizeof(void *) == 4) assert(model.gpu.gart_writes && model.gpu.gart_user_writes == model.gpu.gart_writes);
+    else assert(!model.gpu.gart_user_writes);
     /* Software spans through the shared device. Mesa's radeon drivers draw
      * pixels with meta (GPU quads, not rasterised by this decoder); reads
      * use swrast spans on the static back buffer: a word placed in VRAM at
@@ -197,5 +205,11 @@ int main(void)
     setbuf(stdout, NULL);
     session("R100 (RV200)", 0x5157, FAMILY_RV200, 0);
     session("R200", 0x514C, FAMILY_R200, 1);
+    /* fx-q3cpu round 5: a 32-bit build sends every command as CONTROL_REF;
+     * command buffers, textures and GART bytes are copied by the kernel
+     * once, where upstream copies them. */
+    printf("Radeon wire: %u CONTROL_REF, %u inline CONTROL, %llu data bytes read (%s build)\n", drm_model.refs,
+           drm_model.controls, (unsigned long long)drm_model.data_read, sizeof(void *) == 4 ? "32-bit" : "64-bit");
+    assert(sizeof(void *) == 4 ? drm_model.refs && !drm_model.controls && drm_model.data_read : drm_model.controls && !drm_model.refs);
     return 0;
 }

@@ -139,8 +139,14 @@ static void computer_tests(void)
     assert(fm_create(&m, "No", 1) == -EPERM && fm_rename(&m, 0, "No") == -EPERM && fm_clipboard(&m, 1) == -EPERM);
     assert(!fm_navigate(&m, "C:\\") && m.count == 3);
     assert(!strcmp(m.entries[0].name, ".config"));
-    /* fx-sshchk item 7: /dev, /mnt, /tmp are hidden+system folders: shown only with hidden files shown
-     * and protected operating system files not hidden (Windows' own system folders) */
+    /* fx-sshchk item 7: /dev, /mnt, /tmp are hidden+system folders (Windows' own system folders); round 6:
+     * shown only with "Hide protected operating system files" off, whatever "Show hidden files" says
+     * (SHCONTF_INCLUDESUPERHIDDEN); on by default, as Windows */
+    assert(m.hide_system == 1 && !m.show_hidden);
+    assert(fm_internal_shown(0, 0) && fm_internal_shown(1, 0) && !fm_internal_shown(1, 1) && !fm_internal_shown(0, 1));
+    assert(!fm_listing_hides("/Games", "sys", 4u, 0, 1) && fm_listing_hides("/Games", "h", 2u, 0, 0) &&
+           !fm_listing_hides("/Games", "h", 2u, 1, 1) && fm_listing_hides("/Games", "hs", 6u, 1, 1) &&
+           !fm_listing_hides("/Games", "hs", 6u, 0, 0) && fm_listing_hides("/", "dev", 0u, 1, 1));
     assert(fm_internal_attributes("/dev") == FM_ATTR_INTERNAL && fm_internal_attributes("/MNT") == FM_ATTR_INTERNAL);
     assert(!fm_internal_attributes("/Games/tmp") && !fm_internal_attributes("/") && !fm_internal_attributes("/Documents"));
     m.show_hidden = 1; m.hide_system = 1;
@@ -148,6 +154,8 @@ static void computer_tests(void)
     m.hide_system = 0;
     assert(!fm_navigate(&m, "C:\\") && m.count == 5);
     m.show_hidden = 0;
+    assert(!fm_navigate(&m, "C:\\") && m.count == 5);   /* dev and tmp stay: hidden system items */
+    m.hide_system = 1;
     assert(!fm_navigate(&m, "C:\\") && m.count == 3);
     assert(!fm_up(&m) && !m.path[0] && m.entries[m.active].selected && !strcmp(m.entries[m.active].name, "C:"));
     assert(!fm_history(&m, -1) && !strcmp(m.path, "/"));

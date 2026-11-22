@@ -766,6 +766,21 @@ int display_present_palette(unsigned first,unsigned count,const uint8_t *bgr0,co
     if (path) *path="vbe-4f09";
     return biosvm_video_palette ? biosvm_video_palette(first,count,bgr0) : -ENOSYS;
 }
+/* fx-gamesquit round 3: the precision of the DAC display_present_palette
+ * loads (6 or 8): the provider's lease precision, else its verified packed
+ * precision; the VESA driver's DAC width after its last 4F02h/4F08h
+ * (biosvm_video_dac_bits). Both routes scale an 8-bit entry to it with
+ * rounding, (c*max+127)/255 (s3savage platform.c load_indexed, vesa ddx.c
+ * vesa_ddx_palette). */
+unsigned display_present_dac_bits(void)
+{
+    const struct display_mode_provider *p=present_provider;
+    if (p) {
+        unsigned bits=p->lease_dac_bits ? p->lease_dac_bits() : p->indexed_dac_bits;
+        return bits==6 || bits==8 ? bits : 0;
+    }
+    return biosvm_video_dac_bits ? biosvm_video_dac_bits() : 0;
+}
 static bool delegated_saved;
 static uint16_t delegated_mode;
 static uint32_t delegated_refresh;

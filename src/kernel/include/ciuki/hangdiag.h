@@ -169,4 +169,9 @@ void hangdiag_report(struct ciuki_hang_report *);
  * registers (the Savage 2D owner does). */
 typedef int (*hd_display_report)(char *out, size_t cap, bool live);
 void hangdiag_display_reporter(hd_display_report);
+/* fx-hangdiag2 round 2: the same signature for the USB topology workers'
+ * state (usb_core.c usb_worker_report: phase and its age, wait site,
+ * reservation; plain words, live unused), registered by usb_init (declared
+ * weak in usb.h); every lockup dump prints it as `[hangdiag] usb ...`. */
+void hangdiag_usb_reporter(hd_display_report);
 #endif

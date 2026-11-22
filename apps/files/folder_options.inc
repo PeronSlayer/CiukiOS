@@ -61,6 +61,7 @@ static int folder_options_accept(struct files_app *a,int button)
         a->model.single_click=single; a->model.separate_windows=separate;
         snprintf(d->text,sizeof(d->text),_("Cannot save Folder Options: %s"),ciuki_strerror(-error)); return 1;
     }
+    if (a->shell_state) a->shell_state(a);   /* fx-sshchk round 5: WM_SETTINGCHANGE "ShellState" */
     unsigned options=(d->items[8].value?FM_FULL_TITLE:0) | (d->items[9].value?0:FM_FORGET_VIEWS) |
         (d->items[15].value?FM_SINGLE_CLICK:0) | (d->items[17].value?FM_WEB_VIEW:0);
     /* fx-explorer: Windows 98's click style also governs the desktop icons;
@@ -92,7 +93,7 @@ static void folder_options(struct files_app *a)
     du_property_sheet(a->ui,D_INFO,_("Folder Options"),560,362,option_pages,3);
     struct du_dialog *d=&a->ui->dialog; d->accept=property_accept; d->accept_ctx=a;
     d->changed=property_changed; d->sheet_ctx=a;
-    static const char *const labels[]={NC_("dialog:files-options", "Show &hidden files"),NC_("dialog:files-options", "Hide &system files"),
+    static const char *const labels[]={NC_("dialog:files-options", "Show &hidden files"),NC_("dialog:files-options", "Hide protected operating &system files (Recommended)"),
         NC_("dialog:files-options", "Hide known file &extensions"),NC_("dialog:files-options", "Show &Map Network Drive button in toolbar"),
         NC_("dialog:files-options", "Display the &full path in the title bar"),NC_("dialog:files-options", "&Remember each folder's view settings")};
     int values[]={a->model.show_hidden,a->model.hide_system,a->model.hide_extensions,!!(a->navigation.hidden&FM_SHOW_MAP_DRIVE),

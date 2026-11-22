@@ -88,6 +88,7 @@ class LoaderTests(unittest.TestCase):
                 self.assertEqual(struct.unpack_from('<HH',raw,optional+48),(major,0))
                 out=self.command(self.h0,'load',self.images/name,self.images,'observe')
                 self.assertIn('PASS load',out)
+                self.assertNotIn('[win32] module ',out)   # fx-gamesquit round 4: preferred base, no record
                 records=[l for l in out.splitlines() if 'newer-subsystem-version' in l]
                 self.assertEqual(records,['[win32] load '+name+' newer-subsystem-version'] if major>5 else [])
                 self.assertNotIn('[win32] load image newer-subsystem-version',out)
@@ -110,6 +111,19 @@ class LoaderTests(unittest.TestCase):
                 self.assertIn(expected,out)
                 if expected.startswith('PASS'):
                     self.assertIn('relocated-from-reserved-base',out)
+                    # fx-gamesquit round 4: the module record names the
+                    # preferred and actual bases and SizeOfImage, which
+                    # scripts/symbol_map.py uses to resolve the module.
+                    import re
+                    size=struct.unpack_from('<I',raw,fixtures.O+56)[0]
+                    records=re.findall(r'\[win32\] module (\S+) relocated:([0-9a-f]{8}):([0-9a-f]{8}):([0-9a-f]{8})$',out,re.M)
+                    self.assertEqual(len(records),1,out)
+                    name,preferred,actual,image_size=records[0]
+                    self.assertEqual(name.casefold(),path.name.casefold())
+                    self.assertEqual((int(preferred,16),int(image_size,16)),(base,size))
+                    self.assertNotEqual(int(actual,16),base)
+                else:
+                    self.assertNotIn('[win32] module ',out)
 
     def test_runtime_models(self):
         for mode in ('heap','critical','strings','seh','loader','relocations','resources','stubs','heap-exceptions','process-exit'):

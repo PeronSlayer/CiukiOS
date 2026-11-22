@@ -245,10 +245,14 @@ static void test_memory_footprint(const char *directory)
     struct ciuki_media_volume volumes[26]={{0}};
     volumes[4]=(struct ciuki_media_volume){.version=CIUKI_MEDIA_VERSION,.size=sizeof(volumes[4]),
         .drive=4,.flags=CIUKI_MEDIA_REMOVABLE,.generation=1};
-    /* fx-acc2-cd: a menu defers AutoPlay; ordinary client focus does not. */
+    /* fx-acc2-cd: a menu defers AutoPlay's prompt; ordinary client focus does
+     * not. fx-animfluid round 4: the worker's probe runs under the menu (its
+     * disc reads need no input); only the prompt waits, with its reason. */
     desk_menu_open(&d,SH_MENU_START,0,0);
     desk_autoplay_update(&d,volumes); desk_autoplay_service(&d);
-    assert(!d.sh.autoplay.open && d.sh.autoplay.waiting==(1u<<4));
+    assert(!d.sh.autoplay.open && !d.sh.autoplay.waiting && d.sh.autoplay.phase==AP_PROBING);
+    autoplay_drain(&d); desk_autoplay_service(&d);
+    assert(!d.sh.autoplay.open && d.sh.autoplay.phase==AP_READY && !strcmp(d.sh.autoplay.held,"menu"));
     desk_menu_close(&d); autoplay_drain(&d); assert(d.sh.autoplay.open);
     assert(!strcmp(d.sh.autoplay.content.music,"/mnt/e")); footprint_frame(&d);
     memset(volumes,0,sizeof(volumes)); desk_autoplay_update(&d,volumes); desk_autoplay_service(&d);

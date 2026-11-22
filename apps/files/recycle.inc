@@ -563,6 +563,25 @@ static int rb_migrate_into(const struct fm_vfs *fs, struct rb_bin *b)
 }
 
 /* ---- opening a bin ---- */
+/* fx-sshchk round 6: the bin's folder at the volume root (RECYCLED, Windows
+ * 98; RECYCLER, NT) is a hidden folder on Windows (Microsoft KB Q136517,
+ * "How the Recycle Bin Stores Files": "Each hard disk contains a hidden
+ * folder named Recycled"). CiukiOS gives it the hidden and system
+ * attributes, the class its native views already give it
+ * (apps/desktop/system_folders.h; hidden+system is the shell's "protected
+ * operating system file"), so a Win32 program's listing (FindFirstFile,
+ * Wine's shell views, which follow Folder Options by these attributes)
+ * hides it exactly as Files does. Set when the bin is opened for writing,
+ * which also repairs a folder an earlier release made without them; nothing
+ * else of it changes. */
+static void rb_mark_system(const struct fm_vfs *fs, const char *folder)
+{
+    struct fm_meta m;
+    if (!fs->metadata || !fs->stat_path || fs->stat_path(fs->ctx, folder, &m) || m.type != FM_DIR) return;
+    if ((m.attributes & (CIUKI_ATTR_HIDDEN | CIUKI_ATTR_SYSTEM)) == (CIUKI_ATTR_HIDDEN | CIUKI_ATTR_SYSTEM)) return;
+    m.attributes = (m.attributes & (CIUKI_ATTR_READONLY | CIUKI_ATTR_HIDDEN | CIUKI_ATTR_SYSTEM)) | CIUKI_ATTR_HIDDEN | CIUKI_ATTR_SYSTEM;
+    (void)fs->metadata(fs->ctx, folder, &m);
+}
 static int rb_open_at(const struct fm_vfs *fs, char drive, int write, const char *dir, int legacy, struct rb_bin *b)
 {
     int r=0;
@@ -574,6 +593,9 @@ static int rb_open_at(const struct fm_vfs *fs, char drive, int write, const char
     if (write) {
         r = fs->mkdir(fs->ctx, dir);
         if (r && r != -EEXIST) return r;
+        char top[FM_PATH]; const char *mark = dir;
+        if (strstr(dir, "/RECYCLER/") && !fm_parent(top, dir)) mark = top;   /* RECYCLER, not the user's folder */
+        rb_mark_system(fs, mark);
     }
     struct rb_bin lock = {0};
     memcpy(lock.dir, dir, strnlen(dir, RB_DIRLEN - 1)); lock.dir[RB_DIRLEN - 1] = 0;   /* "/mnt/x/RECYCLED" */
@@ -1079,6 +1101,9 @@ static int rb_retry_sync(void *ctx,int fd)
 { struct rb_retry *r=ctx; int e; do { e=r->fs.sync(r->fs.ctx,fd); } while (e<0 && job_retry(r->job,e)); return e; }
 static int rb_retry_close(void *ctx,int fd)
 { struct rb_retry *r=ctx; return r->fs.close(r->fs.ctx,fd); }
+/* fx-sshchk round 6: the bin folder's attributes (rb_mark_system); best effort, never retried. */
+static int rb_retry_metadata(void *ctx,const char *path,const struct fm_meta *meta)
+{ struct rb_retry *r=ctx; return r->fs.metadata ? r->fs.metadata(r->fs.ctx,path,meta) : -ENOSYS; }
 static int rb_retry_list(void *ctx,const char *path,unsigned flags,fm_emit emit,void *arg)
 {
     struct rb_retry *r=ctx; int e; struct listing names;
@@ -1094,7 +1119,8 @@ static struct fm_vfs rb_retry_fs(struct rb_retry *r)
 {
     return (struct fm_vfs){.ctx=r,.list=rb_retry_list,.stat_path=rb_retry_stat_path,
         .mkdir=rb_retry_mkdir,.rename=rb_retry_rename,.unlink=rb_retry_unlink,.rmdir=rb_retry_rmdir,
-        .open=rb_retry_open,.read=rb_retry_read,.write=rb_retry_write,.sync=rb_retry_sync,.close=rb_retry_close};
+        .open=rb_retry_open,.read=rb_retry_read,.write=rb_retry_write,.sync=rb_retry_sync,.close=rb_retry_close,
+        .metadata=r->fs.metadata ? rb_retry_metadata : NULL};
 }
 static int rb_job_begin_once(struct fm_job *);
 __attribute__((noinline)) static int rb_job_begin(struct fm_job *j)

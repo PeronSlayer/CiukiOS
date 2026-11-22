@@ -64,6 +64,11 @@ int shell_capture_panel(struct shell *s, const char *who, struct shell_capture *
 int shell_capture_write_bmp(const struct shell_capture *c, const struct at_shot_rect *rect, const char *path);
 /* areatest.c: ciuki-areatest (fx-area-selftest) */
 int shell_areatest(struct shell *s, int argc, char *argv[]);
+/* fx-t23logs D2: the segments of a boot log ("BOOT.LOG": BOOT.Lnn, ...) in
+ * their sequence order; at most SHELL_BOOT_SEGMENTS_MAX names. */
+#define SHELL_BOOT_SEGMENTS_MAX 16u
+#define SHELL_LOG_NAME_MAX 48u   /* CIUKI_SYSTEM_LOG_NAME_MAX (logs.c asserts it) */
+unsigned shell_boot_segments(const char *log, char names[][SHELL_LOG_NAME_MAX], unsigned capacity);
 /* logs.c */
 int shell_status(struct shell *s);
 int shell_logs(struct shell *s, const char *name);
@@ -72,6 +77,8 @@ int shell_path_normalize(const char *in, char *out, size_t capacity);
 int shell_path_protected(const char *path);
 int shell_path_readable(const char *path);
 int shell_path_writable(const char *path);
+/* fx-sshchk round 3: scp uploads and screenshots, anywhere not protected. */
+int shell_path_uploadable(const char *path);
 int shell_scp_allowed(int argc, char *argv[], const char **path, const char **why);
 /* fx-sshchk item 8: scp's command line (the path is the rest of the line,
  * spaces included) and its path namespace (drive letters, '\\', ~, home). */

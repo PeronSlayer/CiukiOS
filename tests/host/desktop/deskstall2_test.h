@@ -18,6 +18,60 @@ static void stall2_no_false(const char *which,unsigned records)
     if (records) fprintf(stderr,"fx-deskstall2 %s: false_stalls=%u\n",which,records);
     assert(!records);
 }
+/* The frame on screen equals a composition of the whole scene. */
+static void stall2_full_redraw(struct desktop *d,const char *what)
+{
+    size_t bytes=(size_t)d->width*d->height*4;
+    uint32_t *saved=malloc(bytes); assert(saved); memcpy(saved,d->pixels,bytes);
+    desk_composite(d,(struct desk_box){0,0,(int)d->width,(int)d->height});
+    (void)desk_animation_held_restore(d,d->pixels,saved);
+    if (memcmp(saved,d->pixels,bytes)) { fprintf(stderr,"fx-animfluid: frame differs from a full redraw: %s\n",what); abort(); }
+    free(saved);
+}
+/* fx-animfluid round 3: a stand-in for the kernel's directory watches
+ * (customize_runtime.inc custom_watch_ops). */
+#define W2_MAX 32
+static struct {
+    char armed[W2_MAX][CFG_PATH_MAX]; unsigned char subtree[W2_MAX],names[W2_MAX],open[W2_MAX];
+    unsigned count,arms,rearms,releases,polls;
+    const char *missing[4],*refused; int refusal,changed;
+} w2;
+static int w2_arm(const char *path,int subtree,int names)
+{
+    for (unsigned k=0;k<4;k++) if (w2.missing[k] && !strcmp(w2.missing[k],path)) return -ENOENT;
+    if (w2.refused && !strcmp(w2.refused,path)) return w2.refusal;
+    assert(w2.count<W2_MAX);
+    snprintf(w2.armed[w2.count],CFG_PATH_MAX,"%s",path);
+    w2.subtree[w2.count]=(unsigned char)subtree; w2.names[w2.count]=(unsigned char)names; w2.open[w2.count]=1;
+    w2.arms++; return 100+(int)w2.count++;
+}
+static int w2_rearm(int fd,int names)
+{ assert(fd>=100 && fd<100+(int)w2.count && w2.open[fd-100] && w2.names[fd-100]==names); w2.rearms++; return 0; }
+static void w2_release(int fd)
+{ assert(fd>=100 && fd<100+(int)w2.count && w2.open[fd-100]); w2.open[fd-100]=0; w2.releases++; }
+static int w2_changed(const int *fd,unsigned count)
+{
+    for (unsigned k=0;k<count;k++) assert(fd[k]>=100 && fd[k]<100+(int)w2.count && w2.open[fd[k]-100]);
+    w2.polls++; return w2.changed;
+}
+static const struct custom_watch_ops w2_ops={w2_arm,w2_rearm,w2_release,w2_changed};
+static int w2_watched(const struct custom_watch *set,const char *path,int subtree,int names)
+{
+    for (unsigned k=0;k<set->count;k++)
+        if (!strcmp(set->path[k],path) && set->subtree[k]==subtree && set->names[k]==names) return 1;
+    return 0;
+}
+static void w2_roots(struct sh_folder_snapshot *s)
+{
+    s->folders_count=SH_ROOTS;
+    strcpy(s->folders[SH_ROOT_START],"/Shared/Start Menu");
+    strcpy(s->folders[SH_ROOT_PROGRAMS],"/Shared/Start Menu/Programs");       /* inside the Start Menu watch */
+    strcpy(s->folders[SH_ROOT_QUICK],"/Profile/Quick Launch");
+    strcpy(s->folders[SH_ROOT_LINKS],"/Profile/Links");
+    strcpy(s->folders[SH_ROOT_DESKTOP],"/Shared/Desktop");
+    strcpy(s->folders[SH_ROOT_FAVORITES],"/Profile/Favorites/Deep");          /* does not exist yet */
+    strcpy(s->folders[SH_ROOT_USER_PROGRAMS],"/Profile/Start Menu/Programs");
+}
 static void test_deskstall2(const char *which)
 {
     static struct desktop d;
@@ -197,9 +251,12 @@ static void test_deskstall2(const char *which)
         w->result=c; w->ready=1; w->result_gen=3;
         custom_service(&d);
         assert(d.sh.custom==c && d.sh.custom_gen_have==3 && custom_adopt_count[0]==2 && d.damage.count);
-        unsigned long long changed_px=0;
-        for (unsigned i=0;i<d.damage.count;i++) changed_px+=(unsigned long long)d.damage.boxes[i].w*d.damage.boxes[i].h;
-        assert(changed_px>=320ull*240ull);
+        /* fx-animfluid round 3: the open menu and the taskbar are filled,
+         * not the whole screen; the frame equals a full redraw. */
+        d.frame_stats.scene_px=0; assert(!desk_redraw(&d));
+        unsigned long long changed_px=d.frame_stats.scene_px;
+        assert(changed_px && changed_px<320ull*240ull);
+        stall2_full_redraw(&d,"menu-rescan changed answer");
         /* 4. An edit's answer and a failed scan are never taken for "the same". */
         assert(!custom_snapshot_same(c,c,0,SH_EDIT_ADD) && !custom_snapshot_same(c,c,-EIO,SH_EDIT_NONE));
         assert(custom_snapshot_same(c,c,0,SH_EDIT_REFRESH) && !custom_snapshot_same(NULL,c,0,0));
@@ -210,6 +267,126 @@ static void test_deskstall2(const char *which)
         printf("MENU-RESCAN unchanged_answer_px=%llu changed_answer_px=%llu first_px=%llu before_px_1024x768=786432 before_t23_model_ms=%u after_px=0 after_t23_model_ms=0\n",
                same_px,changed_px,first_px,(unsigned)((786432ull*85ull+786432ull*4ull*1000ull/45ull)/1000000ull));
         desk_menu_close(&d); free(d.sh.custom); d.sh.custom=NULL; d.sh.gate=1; d.power.state=0;
+    } else if (!strcmp(which,"menu-watch")) {
+        /* fx-animfluid round 3: a Start menu whose folders are watched and
+         * silent opens with no scan and no held key (the trial machine
+         * scanned for 0.9-2.6 s at every opening and held the keyboard for
+         * it). A change, a failed or missing watch keep the old behaviour.
+         * Production custom_service / custom_watch_arm; the worker's
+         * mailbox and the watch service are filled by hand. */
+        struct custom_worker *w=&custom_worker;
+        memset(w,0,sizeof(*w)); memset(&w2,0,sizeof(w2)); w->desktop=&d; w->started=1; w->watch_ops=&w2_ops;
+        assert(!pthread_mutex_init(&w->lock,NULL) && !pthread_cond_init(&w->changed,NULL));
+        desk_snapshot_pending=custom_snapshot_pending; desk_snapshot_current=custom_snapshot_current;
+        d.sh.gate=0;
+        struct sh_folder_snapshot *a=calloc(1,sizeof(*a)),*b=calloc(1,sizeof(*b)),*c=calloc(1,sizeof(*c));
+        assert(a && b && c);
+        w2_roots(a); a->count=2;
+        strcpy(a->entries[0].label,"Calculator"); strcpy(a->entries[0].path,"/Shared/Start Menu/Calculator.lnk"); a->entries[0].folder=-1;
+        strcpy(a->entries[1].label,"Notepad"); strcpy(a->entries[1].path,"/Shared/Start Menu/Notepad.lnk"); a->entries[1].folder=-1;
+        *b=*a; *c=*a; c->count=3;
+        strcpy(c->entries[2].label,"Paint"); strcpy(c->entries[2].path,"/Shared/Start Menu/Paint.lnk"); c->entries[2].folder=-1;
+        /* 1. The worker arms the roots before it reads them: one subtree
+         * watch per root, none for a root inside another, the nearest
+         * existing ancestor (names only) for a root that is not there. */
+        w2.missing[0]="/Profile/Favorites/Deep"; w2.missing[1]="/Profile/Favorites";
+        custom_watch_arm(w,a);
+        assert(w->watch.valid && w->watch.count>=6 && w->watch.count<=CUSTOM_WATCH_MAX && w2.arms==w->watch.count && !w2.rearms);
+        assert(w2_watched(&w->watch,"/Shared/Start Menu",1,0) && w2_watched(&w->watch,"/Profile/Quick Launch",1,0));
+        assert(w2_watched(&w->watch,"/Profile/Links",1,0) && w2_watched(&w->watch,"/Shared/Desktop",1,0));
+        assert(w2_watched(&w->watch,"/Profile/Start Menu/Programs",1,0) && w2_watched(&w->watch,"/Profile",0,1));
+        for (unsigned k=0;k<w->watch.count;k++) assert(strcmp(w->watch.path[k],"/Shared/Start Menu/Programs"));
+        unsigned watched=w->watch.count;
+        /* 2. The session's first scan is adopted and drawn. */
+        w->result=a; w->ready=1; w->result_gen=0;
+        custom_service(&d);
+        assert(d.sh.custom==a && !w->pending && !d.sh.custom_refresh);
+        assert(!desk_redraw(&d));
+        /* 3. Nothing changed: the Start menu, Programs and a second opening
+         * ask for no scan; no key waits (pending=0). */
+        unsigned want=d.sh.custom_gen_want;
+        for (unsigned round=0;round<2;round++) {
+            desk_menu_open(&d,SH_MENU_START,0,0);
+            assert(d.sh.levels==1 && !d.sh.menu_gen && d.sh.custom_gen_want==want && !d.sh.custom_refresh);
+            assert(!desk_snapshot_pending(&d));
+            struct ciuki_input_event key={.type=CIUKI_INPUT_KEY,.code=DU_KEY_DOWN,.value=1};
+            assert(!desk_shell_typeahead(&d,&key) && !d.sh.held_count);
+            custom_service(&d); assert(!w->pending && !d.sh.custom_refresh);
+            assert(!desk_redraw(&d)); stall2_full_redraw(&d,"menu-watch current menu");
+            desk_menu_close(&d); assert(!desk_redraw(&d));
+        }
+        assert(d.sh.custom_opens_current>=2 && w2.polls>=2);
+        /* 4. A watched folder changed while the menu was closed: one scan
+         * in the background, a second after the first sign of it. */
+        stall2_now=d.now_ns=stall2_now+1000000000ull;
+        w2.changed=1; custom_service(&d);
+        assert(d.sh.custom_watch_due && !w->pending);
+        stall2_now=d.now_ns=stall2_now+CUSTOM_WATCH_COALESCE_NS-1; custom_service(&d); assert(!w->pending);
+        /* 5. The menu opens before that scan: as before, it asks for a scan
+         * of its own and holds the keys until the answer. */
+        desk_menu_open(&d,SH_MENU_START,0,0);
+        assert(d.sh.menu_gen==want+1 && d.sh.custom_gen_want==want+1 && desk_snapshot_pending(&d));
+        { struct ciuki_input_event key={.type=CIUKI_INPUT_KEY,.code=DU_KEY_DOWN,.value=1};
+          assert(desk_shell_typeahead(&d,&key) && d.sh.held_count==1); }
+        custom_service(&d); assert(w->pending && w->gen==want+1);
+        assert(!desk_redraw(&d));
+        /* The worker: the same roots are armed again, none opened; then its answer. */
+        w->pending=0; w2.changed=0; unsigned arms=w2.arms;
+        w2.missing[0]=w2.missing[1]=NULL;                 /* Favorites exists now */
+        custom_watch_arm(w,c);
+        assert(w->watch.valid && w->watch.count==watched && w2.rearms==watched-1 && w2.arms==arms+1 && w2.releases==1);
+        assert(w2_watched(&w->watch,"/Profile/Favorites/Deep",1,0) && !w2_watched(&w->watch,"/Profile",0,1));
+        w->result=c; w->ready=1; w->result_gen=want+1; w->result_entries=3;
+        d.frame_stats.scene_px=0;
+        custom_service(&d);
+        assert(d.sh.custom==c && !desk_snapshot_pending(&d) && d.sh.levels==1 && !w->pending);
+        desk_shell_menu_keys_service(&d); assert(!d.sh.held_count);
+        assert(!desk_redraw(&d));
+        unsigned long long fill_px=d.frame_stats.scene_px;
+        assert(fill_px && fill_px<320ull*240ull);        /* the menu is filled, the screen is not repainted */
+        stall2_full_redraw(&d,"menu-watch filled menu");
+        desk_menu_close(&d); assert(!desk_redraw(&d));
+        d.sh.custom_watch_due=0; want=d.sh.custom_gen_want;
+        /* 6. The background scan when no menu asked. */
+        stall2_now=d.now_ns=stall2_now+1000000000ull;
+        w2.changed=1; custom_service(&d); assert(d.sh.custom_watch_due && !w->pending);
+        stall2_now=d.now_ns=d.sh.custom_watch_due; custom_service(&d);
+        assert(w->pending && !d.sh.custom_watch_due && d.sh.custom_gen_want==want);
+        w->pending=0; w2.changed=0; custom_watch_arm(w,b);
+        *b=*c; w->result=b; w->ready=1; w->result_gen=want; custom_service(&d);
+        assert(d.sh.custom==c && !d.damage.count && !w->pending);   /* the same folders: nothing drawn */
+        desk_menu_open(&d,SH_MENU_START,0,0); assert(!d.sh.menu_gen && !d.sh.custom_refresh);
+        desk_menu_close(&d); assert(!desk_redraw(&d));
+        /* 7. An input of the scan changed (a toolbar folder): not current. */
+        strcpy(d.sh.cfg.toolbar_folder[0],"/Shared/Tools");
+        desk_menu_open(&d,SH_MENU_START,0,0); assert(d.sh.menu_gen && d.sh.custom_refresh);
+        desk_menu_close(&d); d.sh.cfg.toolbar_folder[0][0]=0; d.sh.custom_refresh=0; d.sh.custom_gen_want=d.sh.custom_gen_have;
+        desk_menu_open(&d,SH_MENU_START,0,0); assert(!d.sh.menu_gen); desk_menu_close(&d);
+        /* 8. A failed watch is not trusted and schedules no scan. */
+        stall2_now=d.now_ns=stall2_now+1000000000ull;
+        w2.changed=-EIO; custom_service(&d);
+        assert(!w->watch.valid && !d.sh.custom_watch_due && !w->pending);
+        desk_menu_open(&d,SH_MENU_START,0,0); assert(d.sh.menu_gen && d.sh.custom_refresh);
+        desk_menu_close(&d); d.sh.custom_refresh=0; d.sh.custom_gen_want=d.sh.custom_gen_have; w2.changed=0;
+        /* 9. A root that cannot be watched (no permission, or only a
+         * volume-wide watch): the set is not valid, every opening scans. */
+        struct sh_folder_snapshot *e=calloc(1,sizeof(*e)); assert(e); w2_roots(e);
+        w2.refused="/Shared/Desktop"; w2.refusal=-EOPNOTSUPP; w->watch.count=0;   /* forget the old set: every root is opened */
+        custom_watch_arm(w,e);
+        assert(!w->watch.valid);
+        desk_menu_open(&d,SH_MENU_START,0,0); assert(d.sh.menu_gen && d.sh.custom_refresh);
+        desk_menu_close(&d); d.sh.custom_refresh=0;
+        /* 10. More roots than watches: not valid either. */
+        for (unsigned k=0;k<CFG_TOOLBARS;k++) snprintf(e->folders[SH_ROOT_CUSTOM+k],CFG_PATH_MAX,"/Tools/Bar%u",k);
+        w2.refused=NULL; w->watch.count=0; custom_watch_arm(w,e);
+        assert(!w->watch.valid && w->watch.count<=CUSTOM_WATCH_MAX);
+        assert(custom_watch_covers("/A/B","/a/b/c") && custom_watch_covers("/A/B","/A/B") && !custom_watch_covers("/A/B","/A/Bc") &&
+               custom_watch_covers("/","/x") && !custom_watch_covers("/A/B/C","/A/B"));
+        printf("MENU-WATCH watched=%u opens_without_scan=3 fill_px=%llu screen_px=76800 arms=%u rearms=%u polls=%u\n",
+               watched,fill_px,w2.arms,w2.rearms,w2.polls);
+        free(e); d.sh.custom=NULL; free(c);   /* a and b were freed when their successors were adopted */
+        desk_snapshot_pending=NULL; desk_snapshot_current=NULL; d.sh.gate=1;
+        frames=stall2_present_count;
     } else if (!strcmp(which,"startup")) {
         /* fx-animfluid: the two session-start records of the trial machine
          * (boot 47: "stall stage=idle worker=idle/idle no_frame_ms=549/1098

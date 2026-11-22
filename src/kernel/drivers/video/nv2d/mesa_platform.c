@@ -257,8 +257,9 @@ static int end(void *ctx, int lost)
  * nouveau_load, every ioctl, the DRI2 present, the poll and nouveau_unload
  * still run beside the desktop's cursor, LeaveVT and the DOS mode provider,
  * all of which run under the fbdev presenter, and a Mesa DRM operation runs
- * on the display worker without it (display_present_drm_control releases
- * lease_lock before dispatching). So the dispatcher client (mesa_owner.c)
+ * under the render3d service reservation (the display worker's poll, or
+ * since fx-q3cpu round 4 a CONTROL in the calling thread) without it
+ * (display_present_drm_control releases lease_lock before dispatching). So the dispatcher client (mesa_owner.c)
  * and the hardware probe run each of them inside one presenter 3D section
  * (fbdev_render3d_enter), as the Savage owner brackets its BCI. end's
  * take-back (nv2d_mesa_restart: fbdev_accel_probe takes the presenter

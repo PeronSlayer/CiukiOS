@@ -782,6 +782,54 @@ static void scenario_t23_bridge_master(void)
     teardown_and_check_leaks();
     puts("AGP 830MP: upstream PCI-to-AGP bridge enabled and bus-mastered before the card (Linux pci_enable_bridge) PASS");
 }
+/* fx-q3cpu round 6: the same driver load with AGP off (display3d.cfg agp=0)
+ * or failed. Linux enables the card and its upstream bridge and sets bus
+ * mastering at DRM load on any bus (drm_legacy_get_pci_dev ->
+ * pci_enable_device, savage_driver_load -> pci_set_master), and X enables the
+ * DRI shadow status page in PCI mode too (savage_dri.c 649-686, 986-997).
+ * Without a bring-up the port enumerates the functions itself and touches
+ * nothing else: no chipset probe, no GATT, no aperture, no AGP command. */
+static void scenario_t23_pci_master(void)
+{
+    setup(); model_t23(0x00, 0xe0000000u);
+    t23_p2p->cfg[0x04] = 0x00; t23_p2p->cfg[0x0d] = 0x00;  /* firmware: decode and master off */
+    struct ciuki_agp_pci req = requester_of(t23_savage);
+    unsigned host_writes = t23_bridge->writes;
+    CHECK(!ciuki_agp_pci_master(&req));
+    CHECK(t23_p2p->cfg[0x04] == 0x07 && t23_p2p->cfg[0x0d] == 64);
+    CHECK((t23_savage->cfg[0x04] & 0x07) == 0x07 && t23_savage->cfg[0x0d] == 64);
+    int bridge_cmd = last_write(t23_p2p, 0x04), card_cmd = last_write(t23_savage, 0x04);
+    CHECK(bridge_cmd >= 0 && card_cmd > bridge_cmd);       /* the bridge first */
+    CHECK(logged("[pci] master device=0000:01:00.0 command=0007 bridge=0000:00:01.0 bridge_command=0007 agp=off"));
+    /* No AGP: the host bridge (APSIZE, ATTBASE, AGPCTRL, AGP command) and the
+     * IGD are untouched, no page was allocated, AGP is still not started. */
+    CHECK(t23_bridge->writes == host_writes && t23_igd->writes == 0 && live_pages == 0 && pinned_total == 0);
+    struct ciuki_agp_status st; ciuki_agp_status_get(&st);
+    CHECK(!st.up && !strcmp(st.reason, "not_started"));
+    CHECK(ciuki_agp_drm_acquire() == -19 && ciuki_agp_set_master() == -19);
+    /* A second driver load is counted, not repeated. */
+    unsigned writes = t23_p2p->writes + t23_savage->writes;
+    CHECK(!ciuki_agp_pci_master(&req) && t23_p2p->writes + t23_savage->writes == writes);
+    /* Another function than the enumerated requester is refused. */
+    struct ciuki_agp_pci other = req; other.fn = 1;
+    CHECK(ciuki_agp_pci_master(&other) == -19 && ciuki_agp_pci_master(NULL) == -22);
+    teardown_and_check_leaks();
+    puts("PCI driver load without AGP (agp=0): T23 PCI-to-AGP bridge then the card enabled and bus-mastered, no chipset probe, GATT or aperture PASS");
+}
+/* After a bring-up that found no AGP bridge driver, the driver load uses the
+ * functions that bring-up enumerated. */
+static void scenario_pci_master_after_failed_bringup(void)
+{
+    setup(); model_t23(0x3f, 0xe0000000u);                 /* not in intel_830mp_sizes: no bridge */
+    t23_p2p->cfg[0x04] = 0x00;
+    struct ciuki_agp_pci req = requester_of(t23_savage);
+    CHECK(ciuki_agp_bringup(&req, NULL) != 0);
+    CHECK(!ciuki_agp_pci_master(&req));
+    CHECK((t23_p2p->cfg[0x04] & 0x04) && (t23_savage->cfg[0x04] & 0x04));
+    CHECK(logged("[pci] master device=0000:01:00.0 command=0007 bridge=0000:00:01.0 bridge_command=0007 agp=off"));
+    teardown_and_check_leaks();
+    puts("PCI driver load after a refused AGP bring-up: same devices, bridge and card bus-mastered PASS");
+}
 /* fx-savageagp: the gate before a command buffer can make the device fetch
  * a texture from AGP: bound, pinned, published. */
 static void scenario_agp_ready(void)
@@ -832,15 +880,43 @@ static void scenario_switches(void)
         {"AGP=1\n", false, false, false},
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        struct system_display3d d = {true, true};
+        struct system_display3d d = {true, true, 7};
         bool ok = system_display3d_parse(cases[i].text, strlen(cases[i].text), &d);
         CHECK(ok == cases[i].ok);
-        if (ok) CHECK(d.agp == cases[i].agp && d.present_overlap == cases[i].overlap);
-        else CHECK(d.agp && d.present_overlap);  /* untouched: the caller keeps its defaults (off) */
+        if (ok) CHECK(d.agp == cases[i].agp && d.present_overlap == cases[i].overlap && d.shadow == SYSTEM_SHADOW_AUTO);
+        else CHECK(d.agp && d.present_overlap && d.shadow == 7);  /* untouched: the caller keeps its defaults */
     }
-    /* Without the kernel's settings (weak, absent) both switches are off. */
-    CHECK(!system_agp_switch() && !system_present_overlap_switch());
-    puts("display3d.cfg switches: defaults off, agp/present_overlap 0|1, comments/CRLF, invalid file keeps both off PASS");
+    /* fx-q3cpu round 6: shadow=auto|0|1 (X.Org Option "ShadowStatus"), auto by
+     * default; any other value invalidates the file like the other keys. */
+    static const struct { const char *text; bool ok; unsigned shadow; } shadow_cases[] = {
+        {"shadow=auto\n", true, SYSTEM_SHADOW_AUTO}, {"shadow=0\r\n", true, SYSTEM_SHADOW_OFF},
+        {"agp=1\npresent_overlap=0\nshadow=1\n", true, SYSTEM_SHADOW_ON}, {" shadow=1 \n", true, SYSTEM_SHADOW_ON},
+        {"shadow=1\nshadow=auto\n", true, SYSTEM_SHADOW_AUTO},
+        {"shadow=2\n", false, 0}, {"shadow=\n", false, 0}, {"shadow=AUTO\n", false, 0}, {"shadow=on\n", false, 0},
+        {"shadow\n", false, 0}, {"SHADOW=1\n", false, 0}, {"agp=1\nshadow=yes\n", false, 0},
+    };
+    for (unsigned i = 0; i < sizeof(shadow_cases) / sizeof(shadow_cases[0]); i++) {
+        struct system_display3d d = system_display3d_default();
+        bool ok = system_display3d_parse(shadow_cases[i].text, strlen(shadow_cases[i].text), &d);
+        CHECK(ok == shadow_cases[i].ok);
+        if (ok) CHECK(d.shadow == shadow_cases[i].shadow);
+    }
+    /* The writers' text: shadow only when not auto, parsed back unchanged. */
+    for (unsigned bits = 0; bits < 12; bits++) {
+        struct system_display3d d = {(bits & 1) != 0, (bits & 2) != 0, bits >> 2}, back = {true, true, 7};
+        char text[160];
+        size_t n = system_display3d_format(&d, bits & 4 ? "written by a test" : NULL, bits & 8, text, sizeof(text));
+        CHECK(n == strlen(text) && n <= 127 && system_display3d_parse(text, n, &back));
+        CHECK(back.agp == d.agp && back.present_overlap == d.present_overlap && back.shadow == d.shadow);
+        CHECK((strstr(text, "shadow=") != NULL) == (d.shadow != SYSTEM_SHADOW_AUTO));
+    }
+    struct system_display3d off = {false, true, SYSTEM_SHADOW_OFF};
+    char text[128];
+    CHECK(system_display3d_format(&off, "x", true, text, sizeof(text)) && !strcmp(text, "# x\r\nagp=0\r\npresent_overlap=1\r\nshadow=0\r\n"));
+    CHECK(!system_display3d_format(&off, NULL, false, text, 20) && !text[0]);   /* too small: empty */
+    /* Without the kernel's settings (weak, absent): agp/present_overlap off, shadow auto. */
+    CHECK(!system_agp_switch() && !system_present_overlap_switch() && system_shadow_switch() == SYSTEM_SHADOW_AUTO);
+    puts("display3d.cfg switches: defaults off/auto, agp/present_overlap 0|1, shadow auto|0|1, comments/CRLF, invalid file keeps the defaults, writers' text round-trips PASS");
 }
 int main(int argc, char **argv)
 {
@@ -854,6 +930,7 @@ int main(int argc, char **argv)
         {"runtime-fault", scenario_runtime_fault}, {"switches", scenario_switches},
         {"gpu-pins", scenario_gpu_pins},
         {"t23-bridge-master", scenario_t23_bridge_master}, {"agp-ready", scenario_agp_ready},
+        {"t23-pci-master", scenario_t23_pci_master}, {"pci-master-failed-bringup", scenario_pci_master_after_failed_bringup},
     };
     if (argc == 2 && !strcmp(argv[1], "list")) {
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) puts(cases[i].name);

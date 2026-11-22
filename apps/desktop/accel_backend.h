@@ -164,6 +164,8 @@ extern int desk_accel_flip_mode;
  * slot's area when it still has `rows` rows. */
 uint32_t desk_accel_place(struct desktop *, int slot, uint32_t rows, int keep);
 void desk_accel_offscreen_reset(struct desktop *);
+/* fx-animfluid round 5: the refresh timing deferred during a reveal is learned now. */
+void desk_accel_timing_due(struct desktop *);
 void desk_accel_release(struct desktop *);
 
 /* Diagnostics for the host harness and the [desktop] record. */

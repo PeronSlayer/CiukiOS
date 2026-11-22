@@ -102,7 +102,7 @@ int main(void)
         now=acct_sys_monotonic_ms();
         if(rb_tick(&server.broker,now)){
             acct_sys_log("[registry] periodic-commit-failed");
-            for(unsigned h=0;h<2;h++)if(registry.hive[h].dirty)registry.hive[h].dirty_since=now;
+            wr_hive_retry(&registry,now);   /* fx-sshchk round 3: mounted user hives too */
             commit_retry=now+2000;
         }
         if(server.broker.faulted){

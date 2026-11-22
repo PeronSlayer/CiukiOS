@@ -864,10 +864,20 @@ static uint32_t token_u32(const char *text, const char *key)
 static void count16(uint16_t *n) { if (*n < 65535u) ++*n; }
 static void slice_session_line(struct at_slice *s, const char *line, size_t n)
 {
-    const char *at = find_bytes(line, n, "[desktop] ");
-    if (!at) return;
     struct at_session_slice *x = &s->session;
     char text[AT_LINE_MAX], v[24];
+    const char *stage = find_bytes(line, n, "[launch-stage] name=");
+    if (stage) {
+        /* fx-animfluid round 4: the kernel's load of a program image; disk_bytes > 0
+         * is a cold start (src/kernel/fs/cache.c counts the sectors it had to read). */
+        record_text(text, sizeof(text), line, n, stage);
+        if (token_value(text, "name", v, sizeof(v)) && (!strcmp(v, "files") || !strcmp(v, "control")) &&
+            token_u32(text, "disk_bytes") && token_u32(text, "pid"))
+            x->cold_pid[x->cold_next++ % 8u] = token_u32(text, "pid");
+        return;
+    }
+    const char *at = find_bytes(line, n, "[desktop] ");
+    if (!at) return;
     record_text(text, sizeof(text), line, n, at);
     const char *body = text + 10;
     if (!strncmp(body, "stall stage=", 12)) {
@@ -896,9 +906,16 @@ static void slice_session_line(struct at_slice *s, const char *line, size_t n)
         uint32_t ms = token_u32(text, "ms");
         count16(&x->menus); if (ms > x->menu_ms_max) x->menu_ms_max = ms;
     } else if (!strncmp(body, "first-frame name=", 17) && token_value(text, "name", v, sizeof(v))) {
-        uint32_t ms = token_u32(text, "total_ms");
-        if (!strcmp(v, "files")) { count16(&x->files); if (ms > x->files_ms_max) x->files_ms_max = ms; }
-        else if (!strcmp(v, "control")) { count16(&x->controls); if (ms > x->control_ms_max) x->control_ms_max = ms; }
+        uint32_t ms = token_u32(text, "total_ms"), pid = token_u32(text, "pid");
+        int cold = 0;
+        for (unsigned k = 0; pid && k < 8u; k++) cold |= x->cold_pid[k] == pid;
+        if (!strcmp(v, "files")) {
+            if (cold) { count16(&x->files_cold); if (ms > x->files_cold_ms_max) x->files_cold_ms_max = ms; }
+            else { count16(&x->files); if (ms > x->files_ms_max) x->files_ms_max = ms; }
+        } else if (!strcmp(v, "control")) {
+            if (cold) { count16(&x->controls_cold); if (ms > x->control_cold_ms_max) x->control_cold_ms_max = ms; }
+            else { count16(&x->controls); if (ms > x->control_ms_max) x->control_ms_max = ms; }
+        }
     }
 }
 void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *line, size_t n)
@@ -958,6 +975,8 @@ void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *
         uint32_t frames = token_u32(text, "frames"), ms = token_u32(text, "ms");
         uint32_t frame = token_u32(text, "frame_max_us"), interval = token_u32(text, "interval_max_us");
         uint16_t f = (uint16_t)(frames > 65535u ? 65535u : frames);
+        uint32_t pre = token_u32(text, "precomposed_px");   /* fx-animfluid round 5 (0 on older records) */
+        if (!s->reveals || pre < s->reveal_precomposed_min) s->reveal_precomposed_min = pre;
         if (!s->reveals || f < s->reveal_frames_min) s->reveal_frames_min = f;
         if (ms > s->reveal_ms_max) s->reveal_ms_max = ms;
         if (frame > s->reveal_worst_us) s->reveal_worst_us = frame;
@@ -995,6 +1014,22 @@ void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *
              * not a motion, so only its frame time is judged. */
             char capv[16];
             int imageless = token_value(text, "cap", capv, sizeof(capv)) && strtoul(capv, NULL, 10) == 0;
+            /* fx-animfluid round 4: image=0 says it directly (the record prints a cap of 0
+             * as 1000); ring_rows > 0 with image=0 is a large close or minimise that kept
+             * off-screen rows for its image and still drew none. */
+            {
+                char iv[8], rv[16];
+                int has_image = token_value(text, "image", iv, sizeof(iv)) != NULL;
+                unsigned long rows = token_value(text, "ring_rows", rv, sizeof(rv)) ? strtoul(rv, NULL, 10) : 0;
+                if (has_image && !strcmp(iv, "0")) {
+                    imageless = 1;
+                    if (rows && s->anims_ring_noimage[i] < 65535u) s->anims_ring_noimage[i]++;
+                }
+                if (token_value(text, "ring_px_max", rv, sizeof(rv))) {
+                    unsigned long px = strtoul(rv, NULL, 10);
+                    if (px > s->anim_ring_px_max[i]) s->anim_ring_px_max[i] = (uint32_t)(px > 0xffffffffu ? 0xffffffffu : px);
+                }
+            }
             if (imageless) {
                 if (max > s->anim_frame_max_us[i]) s->anim_frame_max_us[i] = max;
                 if (!s->anims[i]) s->anim_fps_min[i] = 65535u;
@@ -1058,7 +1093,9 @@ static int slice_windows(const struct at_slice *s, struct at_check *c, unsigned 
         at_figure_u(c->figures, sizeof(c->figures), "anim_frame_max_us", s->anim_frame_max_us[i]);
         if (s->anims_timed[i]) at_figure_u(c->figures, sizeof(c->figures), "anim_frames", s->anim_frames_min[i]);
         at_figure_u(c->figures, sizeof(c->figures), "anim_cap", s->anim_cap_min[i] ? s->anim_cap_min[i] : 1000u);
+        if (s->anim_ring_px_max[i]) at_figure_u(c->figures, sizeof(c->figures), "anim_ring_px", s->anim_ring_px_max[i]);
         if (s->anims_unheld[i]) { c->status = AT_FAIL; at_set_reason(c, "zoom_over_window"); }
+        else if (s->anims_ring_noimage[i]) { c->status = AT_FAIL; at_set_reason(c, "anim_ring_no_image"); }
         else if (s->anim_fps_min[i] < AT_OPEN_FPS_MIN) { c->status = AT_FAIL; at_set_reason(c, "anim_fps_low"); }
         else if (s->anim_frame_max_us[i] >= AT_OPEN_FRAME_MAX_US) { c->status = AT_FAIL; at_set_reason(c, "anim_frame_slow"); }
         else if (s->anims_short[i]) { c->status = AT_FAIL; at_set_reason(c, "anim_frames_low"); }
@@ -1129,6 +1166,10 @@ static int slice_logon(const struct at_slice *s, struct at_check *c)
     if (s->reveals) {
         at_figure_u(c->figures, sizeof(c->figures), "reveal_frames", s->reveal_frames_min);
         at_figure_u(c->figures, sizeof(c->figures), "reveal_ms", s->reveal_ms_max);
+        /* fx-animfluid round 5: the frame composed under LOGON's screen (0: a reveal
+         * composed after the activation, as before round 5; a figure, the frame
+         * times above are the verdict). */
+        at_figure_u(c->figures, sizeof(c->figures), "reveal_precomposed_px", s->reveal_precomposed_min);
     }
     if (!s->logon_transitions) { c->status = AT_FAIL; at_set_reason(c, "no_transitions"); return was; }
     at_figure_u(c->figures, sizeof(c->figures), "frames_min", s->logon_frames_min);
@@ -1164,6 +1205,8 @@ static int slice_session(const struct at_slice *s, struct at_check *c)
     if (x->menus) at_figure_u(c->figures, sizeof(c->figures), "menu_ms", x->menu_ms_max);
     if (x->files) at_figure_u(c->figures, sizeof(c->figures), "files_ms", x->files_ms_max);
     if (x->controls) at_figure_u(c->figures, sizeof(c->figures), "control_ms", x->control_ms_max);
+    if (x->files_cold) at_figure_u(c->figures, sizeof(c->figures), "files_cold_ms", x->files_cold_ms_max);   /* fx-animfluid round 4 */
+    if (x->controls_cold) at_figure_u(c->figures, sizeof(c->figures), "control_cold_ms", x->control_cold_ms_max);
     c->status = AT_PASS;
     if (!x->starts) { c->status = AT_FAIL; at_set_reason(c, "no_session_records"); }
     else if (x->stalls_idle) { c->status = AT_FAIL; at_set_reason(c, "idle_stall"); }

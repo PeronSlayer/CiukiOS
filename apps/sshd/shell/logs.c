@@ -7,7 +7,10 @@
  *   version=... from /System/BUILD.TXT
  *   uptime_ms=, uptime=, network=, ipv4=, account=, admin=
  * ciuki-logs prints C:\SYSTEM\LOGS\BOOT.LOG (boot), BOOT1/BOOT2.LOG, SSH.LOG
- * (ssh) or any name under /System/Logs; `list` names the files.
+ * (ssh) or any name under /System/Logs; `list` names the files. fx-t23logs
+ * D2: boot, boot1 and boot2 print the boot log and then its segments
+ * (BOOT.Lnn, BOOT1.Lnn, BOOT2.Lnn: the ring continued after BOOT.LOG's first
+ * lap) in the order of their "[bootlog] segment seq=<n>" first lines.
  *
  * /System/Logs is SECRET: the shell runs under the administrator's own
  * credential, which cannot open it, exactly as at the console. The logs are
@@ -136,6 +139,44 @@ static int print_log(struct shell *s, const char *name)
     return 0;
 }
 
+/* "BOOT.L07" for base "BOOT" (case-insensitive, as FAT names). */
+static bool segment_name(const char *leaf, const char *base)
+{
+    size_t n = strlen(base);
+    for (size_t i = 0; i < n; i++) if (!leaf[i] || (leaf[i] | 32) != (base[i] | 32)) return false;
+    return leaf[n] == '.' && (leaf[n + 1] | 32) == 'l' && leaf[n + 2] >= '0' && leaf[n + 2] <= '9' &&
+           leaf[n + 3] >= '0' && leaf[n + 3] <= '9' && !leaf[n + 4];
+}
+_Static_assert(SHELL_LOG_NAME_MAX == CIUKI_SYSTEM_LOG_NAME_MAX, "shell.h log name size");
+unsigned shell_boot_segments(const char *log, char names[][SHELL_LOG_NAME_MAX], unsigned capacity)
+{
+    char base[CIUKI_SYSTEM_LOG_NAME_MAX];
+    size_t b = strcspn(log, ".");
+    if (b >= sizeof(base)) return 0;
+    memcpy(base, log, b); base[b] = 0;
+    static const char header[] = "[bootlog] segment seq=";
+    unsigned seqs[SHELL_BOOT_SEGMENTS_MAX], count = 0;
+    if (capacity > SHELL_BOOT_SEGMENTS_MAX) capacity = SHELL_BOOT_SEGMENTS_MAX;
+    for (unsigned i = 0;; i++) {
+        char leaf[CIUKI_SYSTEM_LOG_NAME_MAX];
+        uint32_t total = 0;
+        if (ciuki_system_log_list(CIUKI_SYSTEM_LOG_MACHINE, i, leaf, &total) < 0) break;
+        if (!segment_name(leaf, base) || count == capacity) continue;
+        char head[48];
+        size_t have = 0, got = 1;
+        while (got && have < sizeof(head) - 1 &&
+               !ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE, leaf, (uint32_t)have, head + have, sizeof(head) - 1 - have, &got, &total))
+            have += got;
+        head[have] = 0;
+        if (strncmp(head, header, sizeof(header) - 1)) continue;   /* not one of ours: left to `list` */
+        unsigned long seq = strtoul(head + sizeof(header) - 1, NULL, 10);
+        unsigned at = count++;
+        while (at && seqs[at - 1] > seq) { seqs[at] = seqs[at - 1]; memcpy(names[at], names[at - 1], CIUKI_SYSTEM_LOG_NAME_MAX); at--; }
+        seqs[at] = (unsigned)seq; snprintf(names[at], CIUKI_SYSTEM_LOG_NAME_MAX, "%s", leaf);
+    }
+    return count;
+}
+
 int shell_logs(struct shell *s, const char *name)
 {
     if (!strcmp(name, "list")) {
@@ -151,13 +192,19 @@ int shell_logs(struct shell *s, const char *name)
         }
     }
     const char *leaf = name;
+    bool boot = true;
     if (!strcmp(name, "boot")) leaf = "BOOT.LOG";
     else if (!strcmp(name, "boot1")) leaf = "BOOT1.LOG";
     else if (!strcmp(name, "boot2")) leaf = "BOOT2.LOG";
-    else if (!strcmp(name, "ssh")) leaf = "SSH.LOG";
+    else if (!strcmp(name, "ssh")) { leaf = "SSH.LOG"; boot = false; }
     else if (!*name || strchr(name, '\\') || strchr(name, ':') || strstr(name, "..") || strlen(name) >= CIUKI_SYSTEM_LOG_NAME_MAX) {
         shell_printf(s, _("ciuki-logs: a log name as `ciuki-logs list` prints it\n"));
         return 2;
-    }
-    return print_log(s, leaf);
+    } else boot = false;
+    int e = print_log(s, leaf);
+    if (e || !boot) return e;
+    static char segments[SHELL_BOOT_SEGMENTS_MAX][CIUKI_SYSTEM_LOG_NAME_MAX];
+    unsigned count = shell_boot_segments(leaf, segments, SHELL_BOOT_SEGMENTS_MAX);
+    for (unsigned i = 0; i < count && !e; i++) e = print_log(s, segments[i]);
+    return e;
 }

@@ -1,0 +1,220 @@
+CiukiOS Wine 10.0: classic installer destination paths and drive labels.
+
+SPDX-License-Identifier: LGPL-2.1-or-later
+Applies after 0023. Authored CiukiOS changes; no additional upstream code.
+Keep CB_DIR strings unchanged, decorate drive labels only in WM_DRAWITEM,
+and let OFN_NOVALIDATE deliver uncreated paths to the caller's hook.
+
+--- a/dlls/comdlg32/filedlg31.c
++++ b/dlls/comdlg32/filedlg31.c
+@@ -435,19 +435,37 @@
+     }
+     if (lpdis->CtlType == ODT_COMBOBOX && lpdis->CtlID == cmb2)
+     {
+-        char root[] = "a:";
++        WCHAR root[] = L"a:\\", label[MAX_PATH], display[MAX_PATH + 6];
++        if (lpdis->itemID == (UINT)-1) return TRUE;
+         if (!(str = heap_alloc(BUFFILEALLOC)))
+             return FALSE;
+-	SendMessageW(lpdis->hwndItem, CB_GETLBTEXT, lpdis->itemID,
+-                      (LPARAM)str);
+-        root[0] += str[2] - 'a';
+-        switch(GetDriveTypeA(root))
++	if (SendMessageW(lpdis->hwndItem, CB_GETLBTEXT, lpdis->itemID,
++                         (LPARAM)str) == CB_ERR)
++        {
++            heap_free(str);
++            return TRUE;
++        }
++        if (lpdis->itemID == (UINT)-1 || lstrlenW(str) != 5 || str[0] != '[' ||
++            str[1] != '-' || str[3] != '-' || str[4] != ']')
++        {
++            heap_free(str);
++            return TRUE;
++        }
++        root[0] = str[2];
++        switch(GetDriveTypeW(root))
+         {
+         case DRIVE_REMOVABLE: hIcon = hFloppy; break;
+         case DRIVE_CDROM:     hIcon = hCDRom; break;
+         case DRIVE_REMOTE:    hIcon = hNet; break;
+         case DRIVE_FIXED:
+         default:           hIcon = hHDisk; break;
++        }
++        display[0] = root[0]; display[1] = ':'; display[2] = 0;
++        if (GetVolumeInformationW(root, label, ARRAY_SIZE(label), NULL, NULL, NULL, NULL, 0) && label[0])
++        {
++            lstrcatW(display, L" [");
++            lstrcatW(display, label);
++            lstrcatW(display, L"]");
+         }
+ 	if (lpdis->itemState & ODS_SELECTED)
+ 	{
+@@ -456,7 +474,7 @@
+ 	}
+ 	ExtTextOutW(lpdis->hDC, lpdis->rcItem.left + fldrWidth,
+                   lpdis->rcItem.top + 1, ETO_OPAQUE | ETO_CLIPPED,
+-                  &(lpdis->rcItem), str, lstrlenW(str), NULL);
++                  &(lpdis->rcItem), display, lstrlenW(display), NULL);
+ 
+ 	if (lpdis->itemState & ODS_SELECTED)
+ 	{
+@@ -818,6 +836,7 @@
+     LPOPENFILENAMEW ofnW = lfs->ofnW;
+     WCHAR filename[BUFFILE];
+     int multiple = 0;
++    BOOL raw = FALSE;
+     int copied_size = min( ofnW->lStructSize, sizeof(ofnsav) );
+ 
+     memcpy( &ofnsav, ofnW, copied_size ); /* for later restoring */
+@@ -829,13 +848,21 @@
+         GetDlgItemTextW( hWnd, edt1, filename, ARRAY_SIZE(filename));
+ 
+     TRACE("got filename = %s\n", debugstr_w(filename));
++    /* OFN_NOVALIDATE delegates a typed path to FILEOK, including missing
++     * parents. Internal drive/filter changes still navigate normally. */
++    if (!internalUse && (ofnW->Flags & OFN_NOVALIDATE))
++    {
++        const WCHAR *p = filename;
++        while (*p == ' ') p++;
++        raw = *p != 0;
++    }
+     if (!internalUse && !path && lfs->open && (ofnW->Flags & OFN_ALLOWMULTISELECT))
+     {
+         multiple = FD31_MultipleResult(lfs, filename);
+         if (multiple < 0) return FALSE;
+     }
+     /* if we did not click in file list to get there */
+-    if (!multiple && control != lst1)
++    if (!multiple && control != lst1 && !raw)
+     {
+         if (!FD31_TestPath( lfs, filename) )
+            return FALSE;
+@@ -852,7 +879,7 @@
+         return TRUE;
+     }
+ 
+-    if (!multiple) FD31_UpdateFileTitle(lfs);
++    if (!multiple && !(ofnW->Flags & OFN_NOVALIDATE)) FD31_UpdateFileTitle(lfs);
+     if (lfs->hook)
+     {
+         lRet = FD31_CallWindowProc(lfs, lfs->fileokstring,
+@@ -882,22 +909,22 @@
+  */
+ static LRESULT FD31_DiskChange( const FD31_DATA *lfs )
+ {
+-    LONG lRet;
+-    HWND hWnd = lfs->hwnd;
+-    LPWSTR pstr;
+-    WCHAR diskname[BUFFILE];
+-
+-    FD31_StripEditControl(hWnd);
+-    lRet = SendDlgItemMessageW(hWnd, cmb2, CB_GETCURSEL, 0, 0L);
+-    if (lRet == LB_ERR)
+-        return 0;
+-    pstr = heap_alloc(BUFFILEALLOC);
+-    SendDlgItemMessageW(hWnd, cmb2, CB_GETLBTEXT, lRet,
+-                         (LPARAM)pstr);
+-    wsprintfW(diskname, L"%c:", pstr[2]);
+-    heap_free(pstr);
+-
+-    return FD31_Validate( lfs, diskname, cmb2, lRet, TRUE );
++    HWND hwnd = lfs->hwnd, combo = GetDlgItem(hwnd, cmb2);
++    LRESULT item = SendMessageW(combo, CB_GETCURSEL, 0, 0);
++    WCHAR raw[6], drive[3] = {0, ':', 0};
++
++    if (item == CB_ERR || SendMessageW(combo, CB_GETLBTEXTLEN, item, 0) != 5) return FALSE;
++    if (SendMessageW(combo, CB_GETLBTEXT, item, (LPARAM)raw) == CB_ERR ||
++        raw[0] != '[' || raw[1] != '-' || raw[3] != '-' || raw[4] != ']') return FALSE;
++    drive[0] = raw[2];
++    if (!FD31_ScanDir(lfs->ofnW, hwnd, drive)) return FALSE;
++    FD31_StripEditControl(hwnd);
++    /* A successful navigation is not file validation. TestPath returns
++     * FALSE for a directory, which used to bypass this notification and
++     * left installer hooks unable to synchronize their path edit. */
++    if (lfs->hook)
++        FD31_CallWindowProc(lfs, lfs->lbselchstring, cmb2, MAKELONG(item, CD_LBSELCHANGE));
++    return TRUE;
+ }
+ 
+ /***********************************************************************
+@@ -1220,6 +1247,49 @@
+     lfs->fileokstring = RegisterWindowMessageA(FILEOKSTRINGA);
+ 
+     return lfs;
++}
++
++#define FD31_DESTINATION_BROWSE 1
++/* CiukiOS fx-dlgdir: a destination can be uncreated. Browse its deepest
++ * existing ancestor without changing the proposed edit text or creating it.
++ * An explicit initial directory has precedence in the Windows 98 model. */
++static BOOL FD31_InitialDir(const OPENFILENAMEW *ofn, HWND hwnd)
++{
++    WCHAR path[BUFFILE], *cut, *slash;
++    const WCHAR *initial = ofn->lpstrInitialDir;
++    BOOL from_file = !initial && ofn->lpstrFile && ofn->lpstrFile[0];
++    UINT len, root = 0;
++
++    if (from_file) initial = ofn->lpstrFile;
++    if (!initial || !*initial) return FD31_ScanDir(ofn, hwnd, L"");
++    if (lstrlenW(initial) >= ARRAY_SIZE(path)) return FALSE;
++    lstrcpyW(path, initial);
++    if (from_file && !wcschr(path, '\\') && !wcschr(path, '/') && !wcschr(path, ':'))
++        return FD31_ScanDir(ofn, hwnd, L"");
++    if (path[1] == ':' && (path[2] == '\\' || path[2] == '/')) root = 3;
++    else if (path[0] == '\\' && path[1] == '\\')
++    {
++        /* Never climb above a UNC share onto the current local drive. */
++        cut = wcschr(path + 2, '\\');
++        if (!cut || !cut[1]) return FALSE;
++        slash = wcschr(cut + 1, '\\');
++        root = slash ? slash - path : lstrlenW(path);
++    }
++    for (;;)
++    {
++        if (FD31_ScanDir(ofn, hwnd, path)) return TRUE;
++        len = lstrlenW(path);
++        while (len > root && (path[len - 1] == '\\' || path[len - 1] == '/')) path[--len] = 0;
++        if (len <= root) return FALSE;
++        cut = wcsrchr(path, '\\');
++        slash = wcsrchr(path, '/');
++        if (!cut || (slash && slash > cut)) cut = slash;
++        if (!cut) return FALSE;
++        if (cut == path + 2 && path[1] == ':') cut++;
++        if ((UINT)(cut - path) < root) return FALSE;
++        *cut = 0;
++        if (!*path) return FALSE;
++    }
+ }
+ 
+ /***********************************************************************
+@@ -1298,27 +1368,10 @@
+   /* get drive list */
+   *tmpstr = 0;
+   DlgDirListComboBoxW(hWnd, tmpstr, cmb2, 0, DDL_DRIVES | DDL_EXCLUSIVE);
+-  /* read initial directory */
+-  /* FIXME: Note that this is now very version-specific (See MSDN description of
+-   * the OPENFILENAME structure).  For example under 2000/XP any path in the
+-   * lpstrFile overrides the lpstrInitialDir, but not under 95/98/ME
+-   */
+-  if (ofn->lpstrInitialDir != NULL)
+-    {
+-      int len;
+-      lstrcpynW(tmpstr, ofn->lpstrInitialDir, 511);
+-      len = lstrlenW(tmpstr);
+-      if (len > 0 && tmpstr[len-1] != '\\'  && tmpstr[len-1] != ':') {
+-        tmpstr[len]='\\';
+-        tmpstr[len+1]='\0';
+-      }
+-    }
+-  else
+-    *tmpstr = 0;
+-  if (!FD31_ScanDir(ofn, hWnd, tmpstr)) {
++  if (!FD31_InitialDir(ofn, hWnd)) {
+     *tmpstr = 0;
+     if (!FD31_ScanDir(ofn, hWnd, tmpstr))
+-      WARN("Couldn't read initial directory %s!\n", debugstr_w(tmpstr));
++      WARN("Couldn't read initial directory!\n");
+   }
+   /* select current drive in combo 2, omit missing drives */
+   {

@@ -1049,6 +1049,13 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         err = (int)fbdev_native_capabilities();
         /* fx-deskmotion2: the driver queues marked copies (abi.h). */
         if ((err&1) && acceleration && acceleration->copy_mark) err|=(int)CIUKI_ACCEL_CAP_MARKERS;
+        /* fx-animfluid round 4: off-screen WRITEs are write-combined CPU copies (abi.h). */
+        if ((err&1) && acceleration && acceleration->offscreen_cpu) {
+            uint32_t of=0, oe=0, pitch=0;
+            uint32_t first=0, end=offscreen_end(&first);
+            if (end && acceleration->offscreen_cpu(acceleration->ctx,&of,&oe,&pitch) && of==first && oe==end &&
+                pitch==device.pitch) err|=(int)CIUKI_ACCEL_CAP_OFFSCREEN_WC;
+        }
         goto done;
     }
     if (q->operation == CIUKI_ACCEL_OFFSCREEN) {
@@ -1177,6 +1184,42 @@ done:
     return err;
 }
 
+/* fx-animfluid round 4: an off-screen band (inside [first, end)) written by
+ * the CPU through the driver's write-combined alias (accel_ops.offscreen_cpu)
+ * after the engine's queued work completed: xorg-server EXA's exaCopyDirty
+ * falls back to exaMemcpyBox into the linear aperture after
+ * ExaDoPrepareAccess -> exaWaitSync (exa_migration_classic.c, exa.c). `rows`
+ * holds native pixels (swdib_convert ran); only `c` (inside dst) is written.
+ * Presenter held, inside present_begin. 0, or -EOPNOTSUPP when the driver
+ * has no such alias for these rows, -EIO when the engine is not idle. */
+static uint64_t offscreen_cpu_bands, offscreen_cpu_bytes;
+static int offscreen_cpu_write(const struct fb_rect *dst, const struct fb_rect *c, const void *rows, uint32_t stride,
+                               uint32_t first, uint32_t end)
+{
+    const struct accel_ops *a = acceleration;
+    uint32_t of = 0, oe = 0, pitch = 0, bpp = device.bpp / 8u;
+    uint8_t *base = a && a->offscreen_cpu ? a->offscreen_cpu(a->ctx, &of, &oe, &pitch) : 0;
+    if (!base || of != first || oe != end || pitch != device.pitch || !bpp || c->x < 0 || c->y < (int32_t)first ||
+        (uint64_t)(uint32_t)c->y + (uint32_t)c->height > end ||
+        (uint64_t)(uint32_t)c->x + (uint32_t)c->width > device.width) return -EOPNOTSUPP;
+    if (marker_settle()) return -EIO;
+    if (!a->cpu_ready(a->ctx) && (a->sync(a->ctx) || !a->cpu_ready(a->ctx))) return -EIO;
+    size_t bytes = (size_t)(uint32_t)c->width * bpp;
+    for (int32_t y = 0; y < c->height; y++) {
+        const uint8_t *src = (const uint8_t *)rows + (size_t)(c->y - dst->y + y) * stride + (size_t)(c->x - dst->x) * bpp;
+        uint8_t *out = base + (size_t)((uint32_t)(c->y + y) - first) * pitch + (size_t)(uint32_t)c->x * bpp;
+        memcpy(out, src, bytes);
+    }
+    framebuffer_write_drain();   /* the engine may read these rows next (a COPY) */
+    offscreen_cpu_bytes += (uint64_t)bytes * (uint32_t)c->height;
+    /* The first band, then at 1024, 4096, 16384... bands (logarithmic volume). */
+    uint64_t n = ++offscreen_cpu_bands;
+    if (n == 1 || (n >= 1024 && !(n & (n - 1)) && (n & 0x5555555555555555ull)))
+        klog("[display] offscreen-write path=cpu-wc first_row=%u end_row=%u pitch=%u bands=%llu bytes=%llu",
+             first, end, pitch, (unsigned long long)n, (unsigned long long)offscreen_cpu_bytes);
+    return 0;
+}
+
 /* f2-92 CIUKI_ACCEL_WRITE, one band: `rows` holds dst->height rows of
  * dst->width 0xXXRRGGBB pixels, `stride` bytes apart, in kernel memory the
  * caller filled outside every lock; it is converted in place to the native
@@ -1215,6 +1258,15 @@ int fbdev_accel_write_epoch(uint32_t generation, const struct fb_rect *dst, cons
         c.width = (int32_t)(x1 - c.x); c.height = (int32_t)(y1 - c.y);
     }
     swdib_convert(&device, dst, rows, stride);
+    /* fx-animfluid round 4: off-screen rows by a write-combined CPU copy
+     * where the driver maps them so (a successful engine write's answer: 0);
+     * otherwise the engine's host-data path below. */
+    if (band > 0 && !offscreen_cpu_write(dst, &c, rows, stride, first, end)) {
+        display_driver_count(CIUKI_ENGINE_WRITE, false);
+        (void)present_end(&device,&busy,false);
+        err = 0;
+        goto done;
+    }
     if (acceleration && acceleration->write_rect && (acceleration->capabilities(acceleration->ctx) & 1u) &&
         (!acceleration->verify_write || !acceleration->verify_write(acceleration->ctx))) {
         service_begin();

@@ -89,7 +89,7 @@ static void run(const struct chip *chip,int bits,unsigned depth) {
     int stencil=zbits==24;
     struct cm_display d={.driver=CM_NOUVEAU_DRIVER_ID,.chipset=chip->device,.width=w,.height=h,
         .color_bits=bits,.depth_bits=zbits,.double_buffer=1,.alpha_bits=bits==32?8:0,.stencil_bits=stencil?8:0,
-        .color_pitch=(w*cpp+63u)&~63u,.depth_pitch=(w*(zbits==16?2:4)+63u)&~63u,.opaque=&m,.ioctl=nouveau_mock_ioctl};
+        .color_pitch=(w*cpp+63u)&~63u,.depth_pitch=(w*(zbits==16?2:4)+63u)&~63u,.opaque=&m,.ioctl=nouveau_mock_request};
     struct cm_context *ctx=cm_create(&d,NULL);
     if(!ctx) { fprintf(stderr,"%s %d-bit: context creation failed (refused %u)\n",chip->name,bits,m.refused);abort(); }
     assert(m.channels_live==1 && !m.refused);
@@ -130,7 +130,7 @@ static void run(const struct chip *chip,int bits,unsigned depth) {
 static void shared(void) {
     struct nouveau_mock m;nvm_init(&m,0x11,0x0110,64,64,4,4);
     struct cm_display d={.driver=CM_NOUVEAU_DRIVER_ID,.chipset=0x0110,.width=64,.height=64,.color_bits=32,.depth_bits=24,
-        .double_buffer=1,.color_pitch=256,.depth_pitch=256,.opaque=&m,.ioctl=nouveau_mock_ioctl};
+        .double_buffer=1,.color_pitch=256,.depth_pitch=256,.opaque=&m,.ioctl=nouveau_mock_request};
     struct cm_context *a=cm_create(&d,NULL);assert(a);
     GLuint t=texture(16,0xffffffffu);
     /* A second context of the share group: same DRI screen (one GEM handle
@@ -154,20 +154,23 @@ static int count_exchange(void *o,struct ciuki_w32_render3d_args *a,void *data) 
     return a->kind==CIUKI_DRM_CONTROL && a->resource==DRM_NOUVEAU_GETPARAM?0:-22;
 }
 static void wire(void) {
+    /* fx-q3cpu round 5: the encoder takes the adapter's cm_nouveau_request. */
     struct { struct cm_nouveau_wire h; struct drm_nouveau_getparam g; } r={{CM_NOUVEAU_WIRE_VERSION,DRM_NOUVEAU_GETPARAM,sizeof(r.g),0},{0,0}};
-    assert(!cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_GETPARAM,&r,sizeof(r)) && exchanged==1);
-    r.h.version=2;assert(cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_GETPARAM,&r,sizeof(r))==-22);
-    r.h.version=CM_NOUVEAU_WIRE_VERSION;r.h.bytes=4;assert(cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_GETPARAM,&r,sizeof(r))==-22);
-    r.h.bytes=sizeof(r.g);assert(cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_SETPARAM,&r,sizeof(r))==-22);
-    assert(cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_GETPARAM,&r,CM_NOUVEAU_WIRE_LIMIT+1)==-22);
-    assert(cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_GETPARAM,NULL,sizeof(r))==-22);
+    struct cm_nouveau_request q={&r.h,NULL,0};
+    assert(!cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_GETPARAM,&q,sizeof(q)) && exchanged==1);
+    r.h.version=2;assert(cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_GETPARAM,&q,sizeof(q))==-22);
+    r.h.version=CM_NOUVEAU_WIRE_VERSION;r.h.bytes=CM_NOUVEAU_WIRE_LIMIT;assert(cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_GETPARAM,&q,sizeof(q))==-22);
+    r.h.bytes=sizeof(r.g);assert(cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_SETPARAM,&q,sizeof(q))==-22);
+    assert(cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_GETPARAM,&q,sizeof(q)+1)==-22);
+    assert(cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_GETPARAM,NULL,sizeof(q))==-22);
+    q.data_bytes=4;assert(cm_nouveau_wire_control(NULL,count_exchange,DRM_NOUVEAU_GETPARAM,&q,sizeof(q))==-22); /* data without a pointer */
     assert(exchanged==1);
     puts("nouveau wire: version, length, command and size bounds refused before any exchange PASS");
 }
 static void refusals(void) {
     struct nouveau_mock m;nvm_init(&m,0x10,0x0100,64,64,4,4);
     struct cm_display d={.driver=CM_NOUVEAU_DRIVER_ID,.chipset=0x0100,.width=64,.height=64,.color_bits=16,.depth_bits=24,
-        .double_buffer=1,.color_pitch=128,.depth_pitch=256,.opaque=&m,.ioctl=nouveau_mock_ioctl};
+        .double_buffer=1,.color_pitch=128,.depth_pitch=256,.opaque=&m,.ioctl=nouveau_mock_request};
     d.stencil_bits=8;d.depth_bits=16;d.depth_pitch=128;assert(!cm_create(&d,NULL)); /* stencil only with Z24S8 */
     d.stencil_bits=0;d.alpha_bits=8;assert(!cm_create(&d,NULL)); /* alpha only with ARGB8888 */
     d.alpha_bits=0;d.color_bits=32;d.color_pitch=200;assert(!cm_create(&d,NULL)); /* 64-byte pitch alignment */

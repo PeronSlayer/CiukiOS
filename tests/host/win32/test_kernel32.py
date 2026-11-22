@@ -85,8 +85,9 @@ class Kernel32Files(unittest.TestCase):
     # fx-q3cpu round 2: the heap is Wine 10.0's heap.c; the host models the NT
     # virtual-memory services (heap_host_vm.c) and runs the production
     # critical sections (critical.c over futexes).
+    # fx-q3cpu round 3: the i386 SList pop's page-fault frame (ntdll/seh_try.c).
     HEAP_SOURCES=('sdk/win32/ntdll/heap.c','sdk/win32/ntdll/critical.c','sdk/win32/services/bytes.c',
-                  'tests/host/win32/heap_host_vm.c')
+                  'tests/host/win32/heap_host_vm.c','sdk/win32/ntdll/seh_try.c')
     HEAP_FLAGS=('-std=c17','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-D_GNU_SOURCE','-pthread',
                 '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
                 '-I'+str(ROOT/'sdk/win32/ntdll/wine_heap'),'-I'+str(ROOT/'third_party/wine/ntdll/include'))
@@ -121,6 +122,23 @@ class Kernel32Files(unittest.TestCase):
         result=subprocess.run([timing,'timing'],capture_output=True,text=True,timeout=600)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         print(result.stdout,end='')
+
+    def test_seh_try_page_fault(self):
+        """fx-q3cpu round 3: __TRY/__EXCEPT_PAGE_FAULT over the core SEH and the LFH SList race (seh_try_test.c, i386)."""
+        out=ROOT/'build/host/win32/seh-try';out.mkdir(parents=True,exist_ok=True)
+        for opt in ('-O0','-O2'):
+            program=out/('seh'+opt)
+            subprocess.run(['clang','-m32','-march=pentiumpro','-mno-sse',opt,'-g','-std=c17','-Wall','-Wextra','-Werror',
+                            '-DW32_HOST_MODEL','-D_GNU_SOURCE','-fsanitize=undefined','-fno-sanitize-recover=all',
+                            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+                            '-I'+str(ROOT/'sdk/win32/ntdll/wine_heap'),'-I'+str(ROOT/'third_party/wine/ntdll/include'),
+                            str(ROOT/'tests/host/win32/seh_try_test.c'),str(ROOT/'sdk/win32/ntdll/seh_try.c'),
+                            str(ROOT/'sdk/win32/ntdll/exception.c'),str(ROOT/'sdk/win32/services/bytes.c'),
+                            '-o',str(program)],check=True,timeout=300)
+            result=subprocess.run([program],capture_output=True,text=True,timeout=120)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS fx-q3cpu __TRY/__EXCEPT_PAGE_FAULT',result.stdout)
+            print(opt,result.stdout,end='')
 
     def test_bytes_word_copy(self):
         """fx-q3cpu: word-wise w32_copy/w32_fill equal the byte loops (bytes_equivalence_test.c)."""

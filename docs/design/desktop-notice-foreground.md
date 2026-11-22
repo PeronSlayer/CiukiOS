@@ -66,6 +66,44 @@ service turn after closure, outside close/answer callbacks. The queue has
 16 entries; overflow is diagnosed and the incoming notice is discarded
 without touching an existing dialog. No new panic path is used.
 
+## AutoPlay: from the media event to the prompt (fx-animfluid round 4)
+
+Windows 98 AutoRun acts on the drive's insertion notification and reads only
+`Autorun.inf` (Microsoft Learn, "Creating an AutoRun-enabled CD-ROM
+Application": the drive's drivers "detect when a user inserts a compact disc
+and notify the system"; "Enabling and Disabling AutoRun": the foreground
+window is asked with "QueryCancelAutoPlay", SHIFT suppresses it). The prompt
+of CiukiOS keeps its input rules (this document) and separates the worker's
+disc reads from them:
+
+- The probe of a new volume is submitted as soon as the desktop observes it:
+  before the first presented frame of a session, and while a menu, a dialog,
+  a drag or a starting program owns the input. It waits only for a
+  full-screen program or a display lease (`probe_deferred`).
+- The prompt, and a remembered action, wait for the first presented frame and
+  for the input (`input_owner`); the reason is kept (`held`). Since
+  fx-animfluid round 5 (lead decision 2026-11-22) a starting program no longer
+  owns the input for AutoPlay: the 5 s launch-feedback hold (`launching`)
+  is gone, as Windows asks only the foreground window. The prompt opens as a
+  non-activating notice; the starting program's window still takes the focus
+  when it appears. Sources (fetched 2026-11-22): Microsoft Learn, "Enabling
+  and Disabling AutoRun"
+  (https://learn.microsoft.com/en-us/windows/win32/shell/autoplay-reg: the
+  "QueryCancelAutoPlay" message goes to the foreground window, which may
+  cancel) and "Creating an AutoRun-enabled CD-ROM Application"
+  (https://learn.microsoft.com/en-us/windows/win32/shell/autoplay). Nothing
+  there delays AutoRun for a program that is still starting.
+- The prompt's `[desktop] first-frame name=AutoPlay` record counts from the
+  media event: the later of the volume's first observation and the desktop's
+  first frame (before round 4 it counted from the last key or click, which
+  has nothing to do with the disc).
+- `[desktop] autoplay timing <prompt|saved> seen_ms= wait_ms= probe_ms=
+  pref_ms= held_ms= held= event_ms=`: observation to now, observation to the
+  probe's start, the worker's disc and registry reads, how long the ready
+  result waited and why (`first-frame`, `menu`, `shell-window`,
+  `dos-window`, `command`, `move`, `flyout`, `switcher`, `fullscreen`,
+  `lease`, `window`, `none`), and the delay a user can perceive.
+
 ## Acceptance checkpoints
 
 Acceptance follow-up, 2026-11-04: Q191824 permits cancelling the low-space

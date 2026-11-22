@@ -272,6 +272,40 @@ static void dialog_answer(int index)
     int id=du_dialog_id(&ui); assert(id); du_dialog_close(&ui);
     struct du_event r={.type=DU_EV_DIALOG,.id=id,.index=index}; files_event(&ui,&r,&app); files_test_wait(&app);
 }
+/* fx-usbstick round 2: a USB card reader without a card (E:, /dev/media
+ * USB type without the medium bit) is listed in Computer and the tree as
+ * "Removable Disk (E:)", a Removable Drive; opening it asks the reader once
+ * (MEDIA_FLOPPY_LOAD), then "Please insert a disk into drive E:" with
+ * Retry/Cancel; a card inserted before Retry is browsed. No frames. */
+static int card_loads, card_in;
+static int load_card(unsigned d)
+{
+    assert(d==4); card_loads++;
+    if (!card_in) return -ENXIO;
+    if (fake_lookup("/mnt/e")<0) { fake_create("/mnt/e",FM_DIR); fake_file("/mnt/e/DCIM.TXT",12,1); }
+    media_state.removable_mask|=1u<<4; media_state.generation[4]=7; return 0;
+}
+static void card_reader_ui_tests(void)
+{
+    fake_image_tree(); memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
+    app.media_read=read_media; app.media_load=load_card;
+    media_state=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media_state)};
+    media_state.type[4]=CIUKI_MEDIA_USB; media_state.generation[4]=6; card_loads=card_in=0;
+    assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
+    int row=list_find("E:");
+    assert(row>=0 && !strcmp(app.rows[row].text[0],"Removable Disk (E:)") && !strcmp(app.rows[row].text[2],"Removable Drive"));
+    assert(app.rows[row].icon16 && app.rows[row].icon16==du_icon_argb(du_icon_name("place:removable"),16));
+    int tree_e=0; for (unsigned i=0;i<app.tree_count;i++) tree_e|=!strcmp(app.tree[i].path,"/mnt/e"); assert(tree_e);
+    assert(!files_navigate(&app,"E:\\"));
+    assert(card_loads==1 && !app.model.path[0] && strstr(ui.dialog.text,"Please insert a disk into drive E:"));
+    assert(ui.dialog.buttons==2 && ui.dialog.cancel==1); /* Retry, Cancel */
+    dialog_answer(0); assert(card_loads==2 && strstr(ui.dialog.text,"Please insert a disk into drive E:"));
+    dialog_answer(1); assert(card_loads==2 && !du_dialog_id(&ui) && !app.model.path[0]);
+    card_in=1; assert(!files_navigate(&app,"E:\\"));
+    assert(card_loads==3 && !du_dialog_id(&ui) && !strcmp(app.model.path,"/mnt/e") && list_find("DCIM.TXT")>=0);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-usbstick Files: empty card reader E: listed as Removable Disk (E:), reader asked on open, Insert-disk prompt with Retry/Cancel, browse after a card");
+}
 static void floppy_ui_tests(void)
 {
     fake_image_tree(); memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
@@ -1402,6 +1436,7 @@ int main(int argc, char **argv)
     fixed_volume_ui_tests();
     empty_optical_ui_tests();
     floppy_ui_tests();
+    card_reader_ui_tests();
     external_removal_tests();
     label_cache_tests();
     optical_poll_tests();

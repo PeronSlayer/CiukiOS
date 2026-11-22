@@ -2728,6 +2728,9 @@ removable_mask includes ejectable USB and optical media; type[] distinguishes th
 fx-emptydrive: a CD-ROM drive owns its letter from boot; type[] reports
 CIUKI_MEDIA_OPTICAL there with or without a disc, removable_mask has the
 bit (and generation[] the medium) only while a disc is mounted.
+fx-usbstick round 2: a USB card reader without a card reports
+CIUKI_MEDIA_USB at its letter without its removable_mask bit, generation[]
+the reader's; MEDIA_SAFE_REMOVE of that generation ejects the reader.
 A removal names a generation and ejects the physical USB device or CD.
 
 ```c
@@ -2839,6 +2842,9 @@ fx-17b: floppy drives A:/B: report type CIUKI_MEDIA_FLOPPY whenever the
 controller found the drive; removable_mask has the bit only while a
 diskette is mounted. MEDIA_FLOPPY_LOAD (request: ciuki_media_remove with
 generation 0) reads the diskette in the drive (Retry); ENXIO: no disk.
+fx-usbstick round 2: also on a USB card reader's empty letter (drive
+3..25): the kernel polls the reader for a card; ENXIO: no card, ENODEV:
+not a floppy or card-reader letter.
 
 ```c
 #define CIUKI_MEDIA_FLOPPY 4u
@@ -6698,7 +6704,7 @@ fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value
 #define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u
 ```
 
-fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1
+fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q3cpu round 6: shadow=auto|0|1
 
 ```c
 #define CIUKI_SYSTEM_SETTING_WATCHDOG 12u
@@ -7802,6 +7808,18 @@ on kernels before it (-EINVAL), use CIUKI_ACCEL_COPY.
 ```c
 #define CIUKI_ACCEL_COPY_MARK 18u
 #define CIUKI_ACCEL_CAP_MARKERS 4u
+```
+
+fx-animfluid round 4: CIUKI_ACCEL_QUERY answer bit. A CIUKI_ACCEL_WRITE
+into the engine-only rows (CIUKI_ACCEL_OFFSCREEN) is a CPU copy through a
+kernel-only write-combined mapping of them, made after the engine's queued
+work completed and drained before the return (xorg-server EXA's CPU upload
+after exaWaitSync), not host-data words through the engine; it answers 0
+like an engine write. Without the bit those writes are engine host data
+(on the Savage one uncached store a pixel), much dearer a pixel.
+
+```c
+#define CIUKI_ACCEL_CAP_OFFSCREEN_WC 8u
 ```
 
 fx-deskmotion2: wait until the engine has completed every request queued
@@ -9808,7 +9826,9 @@ struct ciuki_w32_header {
 ```
 
 F7 copied render3d records. Addresses name bounded user RAM, never VRAM.
-All dispatch runs on the existing display worker. State enum ordinals follow
+Dispatch runs on the existing display worker, except CIUKI_DRM_CONTROL_REF
+(fx-q3cpu round 3) and CIUKI_DRM_CONTROL (round 4), which run in the
+calling thread. State enum ordinals follow
 the native render3d contract; unknown state is rejected before submission.
 
 ```c
@@ -9861,6 +9881,26 @@ copied, ordinal_lo=the drawable stamp, width/height=its size now.
 
 ```c
 #define CIUKI_DRM_PRESENT_WINDOW 9u
+```
+
+fx-q3cpu round 3: CONTROL with the Linux ioctl's own argument shape.
+resource and format are CONTROL's (the family's DRM command and flags);
+for a command buffer address/bytes name one ciuki_drm_cmdbuf_ref whose
+ranges are the caller's own memory, which the kernel copies once (Linux
+copy_from_user in savage_bci_cmdbuf); commands without a buffer carry
+bytes 0. It runs in the calling thread, as a Linux DRM ioctl, not as a
+display-worker job. Families without it answer EOPNOTSUPP; CONTROL with
+the inline ciuki_drm_cmdbuf record stays accepted.
+fx-q3cpu round 5: the rage128, radeon, unichrome and nouveau ports take
+a ciuki_drm_ioctl_ref instead (address/bytes name it, or bytes 0). The
+kernel copies its argument once (Linux drm_ioctl's copy of the ioctl
+argument), the port copies its data range once where upstream calls
+copy_from_user, and the argument's reply bytes are copied back as Linux
+copies an _IOWR argument back. CONTROL (inline) records of every family
+get the same copy back (the family's reply bytes at the record's head).
+
+```c
+#define CIUKI_DRM_CONTROL_REF 10u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u
@@ -9928,6 +9968,40 @@ struct ciuki_drm_cmdbuf {
     uint32_t vertex_stride;
     uint32_t box_count;
 };
+```
+
+CONTROL_REF command buffer (drm_savage_cmdbuf_t without dma_idx/discard):
+command_bytes (8-byte headers and data), vertex_bytes (the used part of
+the client vertex buffer) and box_count 8-byte clip rectangles, each at
+its address in the calling process. Lengths are checked before any copy.
+
+```c
+struct ciuki_drm_cmdbuf_ref {
+    uint32_t command_address;
+    uint32_t command_bytes;
+    uint32_t vertex_address;
+    uint32_t vertex_bytes;
+    uint32_t vertex_stride;
+    uint32_t box_address;
+    uint32_t box_count;
+};
+```
+
+fx-q3cpu round 5: CONTROL_REF of the rage128, radeon, unichrome and
+nouveau ports. argument_address/argument_bytes: the family's CONTROL
+record head (its ioctl argument: wire header and the Linux record), at
+most CIUKI_DRM_IOCTL_ARGUMENT_MAX bytes; data_address/data_bytes: the
+user memory that argument names (vertices, command words, texture rows,
+BO contents), copied by the port itself. Both ranges are the caller's.
+
+```c
+struct ciuki_drm_ioctl_ref {
+    uint32_t argument_address;
+    uint32_t argument_bytes;
+    uint32_t data_address;
+    uint32_t data_bytes;
+};
+#define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u
@@ -11297,6 +11371,22 @@ registering thread when it retrieves messages, never in the emitter.
 #define DESK_ACCESS_SUBSCRIBE 113u
 #define DESK_ACCESS_PUBLISH 114u
 #define DESK_ACCESS_EVENT 115u
+```
+
+fx-t23logs X1: whether any connection subscribes (Windows calls WinEvent
+hooks only when one is installed: Microsoft Learn, IsWinEventHookInstalled;
+Wine 10.0 dlls/win32u/hook.c NtUserNotifyWinEvent returns before the
+server request when is_hooked(WH_WINEVENT) is false). Server to client,
+connection scope (window, generation and request 0), no descriptors,
+payload: listening u32 (0 or 1). A minor-1 connection (DESK_V3_SESSION_MINOR)
+hears the current state after HELLO and every change after it; a change
+made by SUBSCRIBE is queued to every connection before that request's
+RESULT, so it precedes any input or activation sent later. USER publishes
+nothing while the last state heard is 0; a new connection publishes until
+it hears one. Minor-0 connections never receive it.
+
+```c
+#define DESK_ACCESS_LISTENERS 130u
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u
@@ -11811,8 +11901,158 @@ GPU_WINDOW_EVENT (desktop to client, 32 bytes): u32 serial answered (0
   window moves, is covered, uncovered, minimised or restored.
 
 ```c
-DESK_GPU_WINDOW = 126, DESK_GPU_WINDOW_EVENT = 127
+DESK_GPU_WINDOW = 126, DESK_GPU_WINDOW_EVENT = 127,
+```
+
+fx-sshchk round 5: WM_SETTINGCHANGE. SETTING_CHANGED (desktop to
+program, no window, no fds, 12-byte payload): u32 section
+(DESK_SETTING_*), u32 flags (DESK_SETTING_NOTIFY: a change, sent to
+every v2 native window and v3 Win32 process; without it, the current
+value, sent to each new native window), u32 value (SHELLSTATE: the
+DESK_SHELLSTATE_* bits of the user's Folder Options, as the desktop
+read them from HKCU\...\Explorer\Advanced, ShellState and
+CabinetState; DESK_SHELLSTATE_KNOWN set when it could read them).
+Files asks for the announcement with DESK_SETTINGS request
+DESK_SETTINGS_SHELLSTATE after its Folder Options write the registry;
+the desktop re-reads the store and, when the values changed, notifies.
+libdeskui keeps the value for its Open/Save As and Browse For Folder
+dialogs and counts the changes (du_setting_generation); USER32 posts
+WM_SETTINGCHANGE (wParam 0, lParam the registry leaf "ShellState") to
+the process's top-level windows, as ReactOS SHGetSetSettings
+broadcasts after it writes the Explorer settings and as Microsoft's
+WM_SETTINGCHANGE page describes ("the leaf node in the registry").
+fx-sshchk round 6: also a v3 request from a Win32 program (windowless,
+same 12 bytes, flags DESK_SETTING_NOTIFY, value 0) whose USER32
+broadcast WM_SETTINGCHANGE for the section (HWND_BROADCAST, lParam
+"ShellState" or the Explorer\Advanced key, or 0 with wParam 0): the
+desktop re-reads the store and notifies the native windows only (the
+Win32 top-level windows already had the broadcast); V3_RESULT 0, or
+-EPERM without a shell, -EBUSY while a session query runs.
+fx-sshchk round 7: one section per WM_SETTINGCHANGE topic a Win32
+program can broadcast (Microsoft Learn, WM_SETTINGCHANGE; Environment
+Variables), and WM_SYSCOLORCHANGE (SetSysColors), in both directions:
+USER32 forwards the program's broadcast (request value: POLICY its
+wParam, SPI the SystemParametersInfo action, else 0) and the desktop
+tells the native windows; a change made on the native side (Regional
+Settings, the wallpaper) reaches the Win32 windows as WM_SETTINGCHANGE
+with the same topic. desk_setting_value_valid checks the value.
+
+```c
+DESK_SETTING_CHANGED = 128,
+```
+
+fx-sshchk round 8: SetSysColors for the whole session (Microsoft Learn,
+SetSysColors: "sends a WM_SYSCOLORCHANGE message to all windows" and
+"affects only the current session. The new colors are not saved when
+the system terminates"; Wine 10.0 win32u/sysparams.c NtUserSetSysColors
+writes them to the volatile registry key). v3, no window, no fds,
+DESK_SYSCOLORS_BYTES payload: u32 set mask, u32 clear mask (bit n =
+COLOR_* index n, 0..28; the masks are disjoint), then 29 u32 COLORREFs
+(0x00BBGGRR) in index order, zero for an index not in the set mask.
+Program to desktop: a request (V3_RESULT 0, or -EPERM without a shell,
+during a session gate or a power transition). USER32 sets an index whose
+new value differs from what the session showed before any SetSysColors
+and clears one that returns to it, so a program that restores the colours
+it read leaves no trace. The desktop keeps the resulting overlay for the
+session only (never in desktop.cfg): it draws with it (frames, captions,
+bars, the desktop colour), tells the native windows (DESK_SETTING_CHANGED
+COLORS) and sends the overlay to every v3 connection. Desktop to program
+(no request, clear mask 0): the whole overlay, sent after each change, to
+each new v3 connection after HELLO and with every theme change; USER32
+answers GetSysColor from it and, when it changed, sends WM_SYSCOLORCHANGE
+to the process's top-level windows and repaints them. A durable change of
+the appearance (Display Properties, a scheme, high contrast, a skin) or
+the next session's settings end the overlay, as Display Properties
+replaces every colour on Windows.
+
+```c
+DESK_SYSCOLORS = 129
 };
+#define DESK_SYSCOLORS_COUNT 29u
+```
+
+COLOR_SCROLLBAR (0) .. COLOR_GRADIENTINACTIVECAPTION (28)
+
+```c
+#define DESK_SYSCOLORS_MASK 0x1fffffffu
+#define DESK_SYSCOLORS_BYTES 124u
+```
+
+set mask, clear mask, 29 COLORREFs
+
+```c
+#define DESK_SETTING_SHELLSTATE 1u
+```
+
+Folder Options (Explorer\Advanced, ShellState, CabinetState)
+
+```c
+#define DESK_SETTING_INTL 2u
+```
+
+fx-sshchk round 7: lParam "intl", the regional formats; value 0
+
+```c
+#define DESK_SETTING_ENVIRONMENT 3u
+```
+
+lParam "Environment"; value 0. fx-sshchk round 8 (lead decision 2): a notification
+only, as on Windows 98, whose environment comes from AUTOEXEC.BAT at start; no
+registry environment store is re-read and new programs keep the session's block
+
+```c
+#define DESK_SETTING_POLICY 4u
+```
+
+lParam "Policy"; value wParam: 1 computer policy, 0 user policy. Round 8: a
+notification only; CiukiOS keeps no policy cache to refresh
+
+```c
+#define DESK_SETTING_METRICS 5u
+```
+
+lParam "WindowMetrics" (Control Panel\Desktop\WindowMetrics); value 0
+
+```c
+#define DESK_SETTING_COLORS 6u
+```
+
+WM_SYSCOLORCHANGE (a broadcast, the session's SetSysColors: DESK_SYSCOLORS); value 0
+
+```c
+#define DESK_SETTING_SPI 7u
+```
+
+wParam a SystemParametersInfo action (1..0xFFFF), e.g. SPI_SETDESKWALLPAPER 20
+
+```c
+#define DESK_SETTING_LAST 7u
+#define DESK_SETTING_NOTIFY 1u
+#define DESK_SPI_SETDESKWALLPAPER 20u
+#define DESK_SPI_SETDESKPATTERN 21u
+#define DESK_SHELLSTATE_SHOW_HIDDEN 0x01u
+#define DESK_SHELLSTATE_HIDE_SYSTEM 0x02u
+#define DESK_SHELLSTATE_HIDE_EXTENSIONS 0x04u
+#define DESK_SHELLSTATE_ATTRIBUTES 0x08u
+#define DESK_SHELLSTATE_SINGLE_CLICK 0x10u
+#define DESK_SHELLSTATE_SEPARATE_WINDOWS 0x20u
+#define DESK_SHELLSTATE_KNOWN 0x80000000u
+#define DESK_SHELLSTATE_VALUES 0x8000003fu
+```
+
+fx-sshchk round 7: the value a DESK_SETTING_CHANGED record may carry for its section.
+
+```c
+static inline int desk_setting_value_valid(unsigned section, unsigned value)
+{
+    switch (section) {
+    case DESK_SETTING_SHELLSTATE: return !(value & ~DESK_SHELLSTATE_VALUES);
+    case DESK_SETTING_POLICY: return value <= 1u;
+    case DESK_SETTING_SPI: return value >= 1u && value <= 0xffffu;
+    case DESK_SETTING_INTL: case DESK_SETTING_ENVIRONMENT: case DESK_SETTING_METRICS: case DESK_SETTING_COLORS: return !value;
+    default: return 0;
+    }
+}
 #define DESK_HOTKEYS 64u
 #define DESK_REGIONAL_FIELDS 26u
 ```
@@ -13802,6 +14042,20 @@ const char *reg_root_name(const struct reg_root *);
 int reg_read_only(const struct reg_root *);
 int reg_name_equal(const char *, const char *);
 uint64_t reg_generation(struct reg_root *);
+```
+
+A group of reads from one snapshot (fx-animfluid). Every get/enum otherwise
+refreshes the root first: recovery checks plus a whole-file read per value.
+reg_hold refreshes the root once (not at all on a handle just opened and
+not read yet) and, until the matching reg_release, reads answer from that
+loaded tree. Holds nest. Mutations and reg_generation still refresh and
+check the disk generation. A held handle can be stale against another
+writer for the length of the hold, as two unheld reads can be between
+each other. reg_hold returns 0, or -1 with errno and no hold taken.
+
+```c
+int reg_hold(struct reg_root *);
+void reg_release(struct reg_root *);
 int reg_create_key(struct reg_root *, const char *key);
 ```
 
@@ -15556,6 +15810,11 @@ enum du_dialog_icon { DU_DLG_ICON_NONE, DU_DLG_ICON_INFO, DU_DLG_ICON_WARNING, D
 ```
 
 Directory entries for the open/save dialog, from a replaceable lister.
+fx-sshchk round 4: attributes are the Windows FILE_ATTRIBUTE_* bits
+(DU_FILE_ATTR_HIDDEN, DU_FILE_ATTR_SYSTEM, ...) with DU_FILE_ATTR_KNOWN
+set when the lister filled them; a lister that leaves them 0 (zeroed or
+never set) lets the dialog read them from the native file information
+when the user's Folder Options would hide something.
 
 ```c
 #define DU_FILE_NAME 766
@@ -15564,9 +15823,86 @@ Directory entries for the open/save dialog, from a replaceable lister.
 255 UTF-16 units in UTF-8, matching the native file model
 
 ```c
-struct du_file_entry { char name[DU_FILE_NAME]; int directory; uint64_t size; };
+struct du_file_entry {
+    char name[DU_FILE_NAME];
+    int directory;
+    uint64_t size;
+    uint32_t attributes;
+};
+#define DU_FILE_ATTR_READONLY 0x01u
+#define DU_FILE_ATTR_HIDDEN 0x02u
+#define DU_FILE_ATTR_SYSTEM 0x04u
+#define DU_FILE_ATTR_KNOWN 0x80000000u
 typedef int (*du_lister)(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
 int du_posix_lister(void *ctx, const char *path, struct du_file_entry *out, unsigned capacity, unsigned *count);
+```
+
+fx-sshchk round 5: the Win32 registry transport of this process, as
+Files' fm_registry_exchange (w32srv records, sdk/win32/include/w32/
+server.h): a program that has one installs it before its first dialog,
+and the toolkit then reads the user's Folder Options from the registry
+(HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced).
+NULL: the toolkit uses the values the desktop read from there and sent to
+the window (DESK_SETTING_CHANGED), else the files.view copy an earlier
+release wrote (before its migration).
+
+```c
+extern uint32_t (*du_registry_exchange)(const void *, uint32_t, void *, uint32_t, uint32_t *);
+```
+
+fx-sshchk round 5: WM_SETTINGCHANGE for native programs. The desktop
+sends DESK_SETTING_CHANGED to every window when a shared setting changes;
+du_setting_generation counts these changes per section (0 before the
+first; the current value a new window receives is not one), so a
+program re-reads that setting when the count moved, from any thread.
+DU_SETTING_SHELLSTATE: the Folder Options ("ShellState").
+
+```c
+#define DU_SETTING_SHELLSTATE 1u
+```
+
+fx-sshchk round 7: the other WM_SETTINGCHANGE topics, from the native
+side or a Win32 program's broadcast (protocol.h DESK_SETTING_*): the
+regional formats ("intl": call setlocale(LC_ALL, "") again to read
+them), "Environment", "Policy", "WindowMetrics", the system colours
+(WM_SYSCOLORCHANGE) and a SystemParametersInfo action (the wallpaper).
+The window's message hook also receives each DESK_SETTING_CHANGED
+(index the section, values[0] the value), as a Win32 window receives
+WM_SETTINGCHANGE. fx-sshchk round 8: "Environment" and "Policy" are
+notifications only (Windows 98 takes the environment from AUTOEXEC.BAT
+at start; there is no policy cache): nothing is re-read. COLORS also
+follows a Win32 program's SetSysColors, which applies to the session.
+
+```c
+#define DU_SETTING_INTL 2u
+#define DU_SETTING_ENVIRONMENT 3u
+#define DU_SETTING_POLICY 4u
+#define DU_SETTING_METRICS 5u
+#define DU_SETTING_COLORS 6u
+#define DU_SETTING_SPI 7u
+unsigned du_setting_generation(unsigned section);
+```
+
+fx-sshchk round 4 decision 5: the Open/Save As and Browse For Folder
+dialogs list a folder as Files does, by the user's Folder Options
+("Show hidden files", "Hide protected operating system files"; round 5:
+read from the registry store above), as Windows' common dialogs follow Explorer's settings unless
+OFN_FORCESHOWHIDDEN is given. du_folder_view_read reads the two settings
+(both 0 when the user never saved them, Files' defaults);
+du_folder_view_filter drops, in place, the entries of folder such a view
+hides (the system's internal folders count as hidden+system,
+apps/desktop/system_folders.h) and returns the count kept; force is
+OFN_FORCESHOWHIDDEN ("a file that is marked both system and hidden is not
+shown").
+
+```c
+struct du_folder_view {
+    int show_hidden;
+    int hide_system;
+};
+void du_folder_view_read(struct du_folder_view *);
+unsigned du_folder_view_filter(const struct du_folder_view *, int force, const char *folder,
+                               struct du_file_entry *entries, unsigned count);
 
 struct du_dialog {
     enum du_dialog_kind kind;
@@ -16203,6 +16539,9 @@ not exist with the Windows wording. The New Folder button calls make_dir
 DU_FILE_CREATE_PROMPT asks before Open returns a missing file name; Yes
 returns the path without creating it, No/Cancel keep the picker open.
 FILE_MUST_EXIST takes precedence. Save As keeps its overwrite behaviour.
+The list follows the user's Folder Options for hidden and protected
+files (du_folder_view_filter); DU_FILE_FORCE_SHOW_HIDDEN is
+OFN_FORCESHOWHIDDEN. A hidden name typed in full is still found.
 Returns 0 or -errno (the folder could not be listed).
 
 ```c
@@ -16210,7 +16549,7 @@ struct du_file_filter { const char *label, *pattern; };
 enum { DU_FILE_SAVE = 1, DU_FILE_OVERWRITE_PROMPT = 2, DU_FILE_FILE_MUST_EXIST = 4,
        DU_FILE_PATH_MUST_EXIST = 8, DU_FILE_NO_NEW_FOLDER = 16,
        DU_FILE_ALLOW_MULTIPLE = 32, DU_FILE_READONLY_BOX = 64, DU_FILE_READONLY = 128,
-       DU_FILE_CREATE_PROMPT = 256 };
+       DU_FILE_CREATE_PROMPT = 256, DU_FILE_FORCE_SHOW_HIDDEN = 512 };
 typedef int (*du_mkdir_fn)(void *ctx, const char *path);
 typedef int (*du_rename_fn)(void *ctx, const char *from, const char *to);
 typedef int (*du_remove_fn)(void *ctx, const char *path);
@@ -16366,6 +16705,8 @@ DU_FOLDER_EDITBOX enables a typed destination with validation. The
 tree starts at root and opens initial. prompt is shown above
 the tree. F2 and Make New Folder edit the selected non-root name in place;
 rename_dir defaults to POSIX rename, Enter commits and Escape cancels.
+The tree follows the user's Folder Options for hidden and protected
+folders, as Files and SHBrowseForFolder do (du_folder_view_filter).
 Result: DU_EV_DIALOG index 0, text the folder path.
 
 ```c

@@ -66,7 +66,7 @@ static struct model {
     unsigned second;
     unsigned storage_slot;
     size_t bytes;
-    uint8_t setup[8], cbw[31], response[36], sense[18], mbr[512];
+    uint8_t setup[8], cbw[32], response[36], sense[18], mbr[512];
     unsigned cbw_at, at, remaining, total, offset, status, in_toggle, out_toggle;
     unsigned commands, writes, flushes, resets, clear_in, clear_out, packets;
     unsigned stage; /* 0 CBW, 1 data, 2 CSW */
@@ -105,12 +105,102 @@ static struct model {
      * the driver's FSBR loop from the modelled schedule (negative control). */
     unsigned nak_every, nak_seen; bool no_reclamation;
     uint64_t setup_at;
+    /* fx-usbstick (Linux v6.12 usb-storage/sd behaviour): a 32-byte CBW
+     * (US_FL_BULK32); INQUIRY version byte; START STOP UNIT count and the
+     * spin-up time it starts; capacity reported by READ CAPACITY(10)
+     * (rc10_lba, 0 = from the image) and (16) (rc16_sectors, 0 = refused
+     * with ILLEGAL REQUEST 20h); a residue reported with complete data on
+     * one opcode; device response lengths of REQUEST SENSE and MODE SENSE;
+     * the write-protect bit only in MODE SENSE(10); a 64-sector window of
+     * the medium at window_lba for capacities larger than the image; a
+     * 13-byte CSW sent in place of the data stage; the CDBs of the last
+     * READ/WRITE and of the last command of each length. */
+    bool cbw32, skip_data_phase;
+    unsigned inquiry_version, start_stops, spinup_ms, request_senses, sense_alloc, mode_alloc;
+    unsigned mode_bytes, mode10_wp, sense_bytes, rc16_commands, rc10_commands;
+    uint32_t rc10_lba; uint64_t rc16_sectors; uint32_t rc16_block;
+    uint8_t bogus_residue_cmd; uint32_t bogus_residue;
+    uint64_t window_lba; uint8_t window[64*512];
+    uint8_t last_rw[16], last_cdb_len; unsigned rw16_commands, mode10_commands;
+    uint64_t last_rw_lba; uint32_t last_rw_count;
+    /* GET MAX LUN requests; a 96-byte REQUEST SENSE failed with CHECK
+     * CONDITION; descriptor-format (72h) sense; zero-length packets sent
+     * before the CSW. */
+    unsigned max_lun_requests, zlp_csw, sense_additional; bool sense96_fail, descriptor_sense;
+    /* fx-usbstick round 2: the opcodes of every CBW in order (command log),
+     * the SETUP packets of every control request, the init functions'
+     * CBWs (UCR-61S2B ECh, Option REZERO UNIT 01h) and their raw bytes, a
+     * Sierra SWoC information block, an INQUIRY vendor/product override,
+     * and a clock that advances by now_step on every reading (a waiter's
+     * bound without a worker). */
+    uint8_t ops[256]; unsigned op_count;
+    uint8_t setups[16][8]; unsigned setup_count;
+    uint8_t init_cbw[32]; unsigned init_cbws, rezeros;
+    uint8_t swoc[60]; unsigned swoc_requests, swoc_bytes;
+    const char *inquiry_text; unsigned now_step;
+    /* READ(10)s to let through before nak_mount NAKs (the bind's block-zero
+     * read), and how many first READ(10)s first_read_delay slows. */
+    unsigned nak_mount_after, slow_reads;
+    bool fail_lba0; /* READ of LBA 0: data sent, CHECK CONDITION 03/11/00 */
+    bool not_removable; /* INQUIRY RMB=0 (a fixed medium) */
 } m;
 static int packet(struct usb_device *,unsigned,unsigned,unsigned,void *,unsigned,bool);
 static struct usb_device *device(void);
+/* fx-usbstick round 2: tests/host/usb/media_changed_stub.c, D2's side of the
+ * card-reader interface in storage_run.sh/ehci_run.sh. Weak: the fairness
+ * group of host_fs_tests.sh includes this file without the stand-in. */
+extern unsigned stub_media_changed_calls __attribute__((weak)), stub_empty_letters __attribute__((weak));
+extern uint64_t stub_media_changed_capacity __attribute__((weak));
+extern uint32_t stub_media_changed_generation __attribute__((weak)), stub_media_changed_lbs __attribute__((weak));
+extern int stub_media_changed_force __attribute__((weak));
+extern uint64_t stub_media_changed_log[8] __attribute__((weak));
+extern void (*stub_media_changed_hook)(struct blkdev *) __attribute__((weak));
+/* At every storage_removable_media_changed call of a change: no WRITE has
+ * reached the device since the change was armed, the generation is new;
+ * at the retiring call (capacity 0) READ/WRITE are refused without a
+ * command (media_changed); at the mounting call the fence is lifted. */
+static unsigned hook_writes, hook_calls;
+static uint32_t hook_generation;
+static void between_calls(struct blkdev *dev)
+{
+    uint8_t b[512]={0};unsigned commands=m.commands;
+    assert(dev==&device()->storage.block && m.writes==hook_writes && dev->media_generation!=hook_generation);
+    if(!dev->capacity) {
+        assert(device()->storage.media_changed);
+        assert(dev->write(dev,0,1,b)<0 && dev->read(dev,0,1,b)<0 && m.commands==commands);
+    } else assert(!device()->storage.media_changed);
+    hook_calls++;
+}
+static void hook_arm(void)
+{ hook_writes=m.writes;hook_generation=device()->storage.block.media_generation;hook_calls=0;
+  if(&stub_media_changed_hook) stub_media_changed_hook=between_calls; }
+/* The letter of the device's mounted volume (the stand-in remounts a new
+ * medium with the real add, which does not reuse a USB letter; D2 keeps
+ * it), -1 without one. */
+static int usb_letter(void)
+{
+    struct storage *s=storage_get();
+    for(unsigned d=4;d<26;d++)
+        if(s->volumes[d].present && s->volumes[d].removable && s->volumes[d].part.parent==&device()->storage.block &&
+           (s->vfs.volumes[d]==&s->volumes[d].fat || (s->volumes[d].rofs && s->vfs.ro_volumes[d]==&s->volumes[d].rofs->ro)))
+            return (int)d;
+    return -1;
+}
+static void stub_reset(void)
+{
+    if(&stub_media_changed_calls) stub_media_changed_calls=0;
+    if(&stub_empty_letters) stub_empty_letters=0;
+    if(&stub_media_changed_capacity) stub_media_changed_capacity=0;
+    if(&stub_media_changed_generation) stub_media_changed_generation=0;
+    if(&stub_media_changed_force) stub_media_changed_force=0;
+    if(&stub_media_changed_hook) stub_media_changed_hook=NULL;
+}
 static uint32_t be32(const uint8_t *b) {return (uint32_t)b[0]<<24|(uint32_t)b[1]<<16|(uint32_t)b[2]<<8|b[3];}
 static void put32(uint8_t *b,uint32_t v) {b[0]=v>>24;b[1]=v>>16;b[2]=v>>8;b[3]=v;}
-static uint64_t now(void *c) { (void)c; return m.frozen_clock ? 0 : m.now; }
+static uint64_t now(void *c) { (void)c; if(m.now_step) m.now+=m.now_step; return m.frozen_clock ? 0 : m.now; }
+/* Bytes per logical block of the modelled medium (READ CAPACITY block
+ * length; 0 is answered as 0 and the driver assumes 512). */
+static unsigned block_bytes(void) { return m.sector_size ? m.sector_size : 512u; }
 static volatile uint32_t *uhci_dma(void *c,uint32_t address,unsigned bytes)
 {
     (void)c;assert(address>=m.h.dma_phys && address-m.h.dma_phys<=USB_DMA_BYTES-bytes);
@@ -195,42 +285,79 @@ static bool over_limit(const uint8_t *cdb,unsigned bytes)
 }
 static void start_command(void)
 {
-    assert(fs_rd32(m.cbw)==0x43425355 && m.cbw[13]==0 && m.cbw[14]>=6 && m.cbw[14]<=10);
+    assert(fs_rd32(m.cbw)==0x43425355 && m.cbw[13]==0 && m.cbw[14]>=6 && m.cbw[14]<=16);
+    m.last_cdb_len=m.cbw[14];
+    if(m.op_count<sizeof(m.ops)) m.ops[m.op_count]=m.cbw[15];
+    m.op_count++;
     m.commands++; m.status=0; m.total=fs_rd32(m.cbw+8); m.remaining=m.total; m.at=0;
     m.command_at=m.now;
     m.stage=m.remaining ? 1 : 2;
     const uint8_t *c=m.cbw+15; memset(m.response,0,sizeof(m.response));
     switch(c[0]) {
-    case 0x12: assert(m.total==36);m.inquiries++;m.response[1]=0x80;m.response[2]=2;m.response[4]=31;break;
-    case 0x03: assert(m.total==18);memcpy(m.response,m.sense,18);break;
+    case 0x12: assert(m.total==36);m.inquiries++;m.response[1]=m.not_removable ? 0 : 0x80;m.response[2]=(uint8_t)m.inquiry_version;m.response[4]=31;
+        if(fs_rd32(m.cbw+4)==0x78563412) {m.init_cbws++;memcpy(m.init_cbw,m.cbw,31);} /* option_inquiry's CBW */
+        memcpy(m.response+8,m.inquiry_text ? m.inquiry_text : "CIUKI   USB MODEL       1.00",28);break;
+    case 0xec: /* UCR-61S2B activation (initializers.c): no data, status good */
+        assert(!m.total && m.cbw[14]==12);m.init_cbws++;memcpy(m.init_cbw,m.cbw,31);break;
+    case 0x01: /* Option REZERO UNIT (option_ms.c): one byte IN */
+        assert(m.total==1 && m.cbw[12]==0x80);m.rezeros++;memcpy(m.init_cbw,m.cbw,31);break;
+    case 0x03: assert(m.total==18 || m.total==96);m.request_senses++;m.sense_alloc=m.total;
+        if(m.total==96 && m.sense96_fail) {m.status=1;break;} /* m.sense keeps the pending condition */
+        if(m.descriptor_sense) {m.response[0]=0x72;m.response[1]=m.sense[2];m.response[2]=m.sense[12];m.response[3]=m.sense[13];}
+        else if(!m.sense[0]) {m.response[0]=0x70;m.response[7]=10;} /* NO SENSE, fixed format */
+        else memcpy(m.response,m.sense,18);
+        if(m.sense_additional) m.response[7]=(uint8_t)m.sense_additional; /* claims more than 18 bytes */
+        break;
+    case 0x1b: assert(!m.total && c[1]==1 && c[4]==1);m.start_stops++; /* IMMED, START */
+        if(m.spinup_ms) {m.never_ready=false;m.ready_at=m.now+m.spinup_ms;}
+        break;
+    case 0x9e:
+        assert(c[1]==0x10 && m.total==32 && c[13]==32);m.rc16_commands++;
+        if(!m.rc16_sectors) {failed(5,0x20);break;}
+        put32(m.response,(uint32_t)((m.rc16_sectors-1)>>32));put32(m.response+4,(uint32_t)(m.rc16_sectors-1));
+        put32(m.response+8,m.rc16_block ? m.rc16_block : m.sector_size);break;
+    case 0x5a: assert(m.total==192 && c[2]==0x3f && c[8]==192);m.modes++;m.mode10_commands++;m.mode_alloc=m.total;
+        m.response[1]=6;m.response[3]=m.wp || m.mode10_wp ? 0x80:0;break;
     case 0x00:
         assert(!m.total);m.ready_commands++;
         if(m.ua || m.initial_ua) {m.ua=false;if(m.initial_ua)m.initial_ua--;failed(6,0x28);}
         else if(m.no_medium) failed(2,0x3a);
         else if(m.never_ready || m.now<m.ready_at) {failed(2,4);m.sense[13]=(uint8_t)m.not_ready_ascq;}
         break;
-    case 0x25: assert(m.total==8);put32(m.response,(uint32_t)(m.bytes/512+(m.second ? m.second : m.offset)-1));put32(m.response+4,m.sector_size);break;
+    case 0x25: assert(m.total==8);m.rc10_commands++;
+        put32(m.response,m.rc10_lba ? m.rc10_lba : (uint32_t)((m.bytes+(uint64_t)(m.second ? m.second : m.offset)*512)/block_bytes()-1));
+        put32(m.response+4,m.sector_size);break;
     case 0x35:
         assert(!m.total);m.flushes++;
         if(m.no_flush) failed(5,0x20); else if(m.fail_flush) failed(4,0x44);
         break;
-    case 0x1a: assert(m.total==4);m.modes++;m.response[0]=3;m.response[2]=m.wp ? 0x80:0;break;
-    case 0x28: case 0x2a:
-        assert(m.total==((unsigned)c[7]*256+c[8])*512);
-        if(c[0]==0x2a) {m.writes++;if(m.total/512>m.max_write_sectors)m.max_write_sectors=m.total/512;}
+    case 0x1a: assert(m.total==192 && c[1]==0 && c[2]==0x3f && c[4]==192);m.modes++;m.mode_alloc=m.total; /* DBD=0, all pages */
+        m.response[0]=3;m.response[2]=m.wp ? 0x80:0;break;
+    case 0x28: case 0x2a: case 0x88: case 0x8a: {
+        bool sixteen=c[0]==0x88 || c[0]==0x8a;
+        m.last_rw_lba=sixteen ? (uint64_t)be32(c+2)<<32|be32(c+6) : be32(c+2);
+        m.last_rw_count=sixteen ? be32(c+10) : (unsigned)c[7]*256+c[8];
+        memcpy(m.last_rw,c,16);if(sixteen)m.rw16_commands++;
+        if(m.fail_lba0 && !m.last_rw_lba && (c[0]==0x28 || c[0]==0x88)) failed(3,0x11);
+        assert(m.total==m.last_rw_count*block_bytes());
+        if(c[0]==0x2a || c[0]==0x8a) {m.writes++;if(m.total/512>m.max_write_sectors)m.max_write_sectors=m.total/512;}
         else {m.read_commands++;if(m.total/512>m.max_read_sectors)m.max_read_sectors=m.total/512;}
-        break;
+        break;}
     default: assert(!"unexpected SCSI command");
     }
     if(command_hook) command_hook();
 }
 static void medium_bytes(void *buffer,unsigned n,bool write)
 {
-    uint64_t pos=(uint64_t)be32(m.cbw+17)*512+m.at;
+    uint64_t pos=m.last_rw_lba*block_bytes()+m.at;
     uint8_t *b=buffer;
     while(n) {
         unsigned take=n;
-        if(pos<(uint64_t)m.offset*512) {
+        if(m.window_lba && pos>=m.window_lba*block_bytes() && pos<m.window_lba*block_bytes()+sizeof(m.window)) {
+            uint64_t at=pos-m.window_lba*block_bytes();
+            if(take>sizeof(m.window)-at) take=(unsigned)(sizeof(m.window)-at);
+            if(write) memcpy(m.window+at,b,take); else memcpy(b,m.window+at,take);
+        } else if(pos<(uint64_t)m.offset*512) {
             assert(!write); if(take>512-pos%512)take=512-pos%512;
             if(pos<512)memcpy(b,m.mbr+(unsigned)pos,take);else memset(b,0,take);
         } else {
@@ -251,9 +378,16 @@ static int packet(struct usb_device *d,unsigned ep,unsigned pid,unsigned toggle,
     (void)d; assert(!periodic && n<=USB_STORAGE_MODEL_PACKET_MAX); m.packets++;
     uint8_t *b=buffer;
     if(!ep) {
-        if(pid==USB_PID_SETUP) {assert(n==8);memcpy(m.setup,b,8);m.setup_at=m.now;return 8;}
+        if(pid==USB_PID_SETUP) {
+            assert(n==8);memcpy(m.setup,b,8);m.setup_at=m.now;
+            if(m.setup_count<16) memcpy(m.setups[m.setup_count],b,8);
+            m.setup_count++;return 8;
+        }
         unsigned req=m.setup[1];
-        if(req==0xfe && pid==USB_PID_IN && n) {if(m.max_lun_stall)return -USB_EPIPE;b[0]=0;return 1;}
+        if(req==0xfe && pid==USB_PID_IN && n) {m.max_lun_requests++;if(m.max_lun_stall)return -USB_EPIPE;b[0]=0;return 1;}
+        if(m.setup[0]==0xc0 && req==0x0a && pid==USB_PID_IN && n) { /* Sierra GetSwocInfo */
+            m.swoc_requests++;unsigned k=m.swoc_bytes<n ? m.swoc_bytes : n;memcpy(b,m.swoc,k);return (int)k;
+        }
         if(!n) {
             if(req==0xff && m.now-m.setup_at<m.reset_nak_ms) return -USB_EAGAIN;
             if(req==0xff) {m.resets++;if(m.reset_fail)return -USB_EPIPE;m.stage=0;m.cbw_at=0;m.reset_order=1;}
@@ -276,18 +410,19 @@ static int packet(struct usb_device *d,unsigned ep,unsigned pid,unsigned toggle,
         assert(pid==USB_PID_OUT);
         if(m.cbw_stall) {m.cbw_stall=false;return -USB_EPIPE;}
         if(m.limit_reaction==4 && n==31 && !m.cbw_at && over_limit(b+15,fs_rd32(b+8))) return -USB_EPIPE;
-        assert(n<=31-m.cbw_at);memcpy(m.cbw+m.cbw_at,b,n);m.cbw_at+=n;
-        if(m.cbw_at==31){m.cbw_at=0;start_command();}
+        unsigned cbw_bytes=m.cbw32 ? 32u : 31u;
+        assert(n<=cbw_bytes-m.cbw_at);memcpy(m.cbw+m.cbw_at,b,n);m.cbw_at+=n;
+        if(m.cbw_at==cbw_bytes){m.cbw_at=0;assert(!m.cbw32 || !m.cbw[31]);start_command();}
     } else if(m.stage==1) {
         if(m.cbw[15]==0x28 && m.read_commands<=m.read_fault_commands &&
            m.read_fault_kind==1 && m.at==512) return -USB_EAGAIN;
-        if(m.cbw[15]==0x28 && m.read_commands==1 &&
+        if(m.cbw[15]==0x28 && (m.read_commands==1 || m.read_commands<=m.slow_reads) &&
            m.now-m.command_at<m.first_read_delay) return -USB_EAGAIN;
         if(m.nak_every && m.cbw[15]==0x28 && m.at && !(m.at/64%m.nak_every) && m.nak_seen!=m.at) {m.nak_seen=m.at;return -USB_EAGAIN;}
         if(m.data_nak && m.cbw[15]==0x28 && m.at==m.data_nak_offset &&
            m.now-m.command_at<m.data_nak_ms) return -USB_EAGAIN;
         if(m.forever_data || (m.nak_capacity && m.cbw[15]==0x25) ||
-           (m.nak_mount && m.cbw[15]==0x28) ||
+           (m.nak_mount && m.cbw[15]==0x28 && m.read_commands>m.nak_mount_after) ||
            (m.nak_prepare && m.cbw[15]==0x28 && m.read_commands>=3) ||
            (m.nak_eighth && m.cbw[15]==0x28 && m.read_commands>=3 && m.at==448)) return -USB_EAGAIN;
         if(m.forever_stall && m.cbw[15]==0x12) {failed(3,0x11);m.stage=2;return -USB_EPIPE;}
@@ -301,17 +436,27 @@ static int packet(struct usb_device *d,unsigned ep,unsigned pid,unsigned toggle,
             failed(5,0x24);m.stage=2;m.limit_phase=m.limit_reaction==2;return -USB_EPIPE;
         }
         if(m.cbw[15]==0x1a && m.mode_stall) {failed(5,0x20);m.stage=2;return -USB_EPIPE;}
+        if(m.cbw[15]==0x1a && m.skip_data_phase && !m.at && pid==USB_PID_IN && n>=13) {
+            /* The device goes straight to the status stage with a CSW. */
+            uint8_t csw[13]={0};fs_wr32(csw,0x53425355);fs_wr32(csw+4,fs_rd32(m.cbw+4));fs_wr32(csw+8,m.total);
+            memcpy(b,csw,13);m.skip_data_phase=false;m.stage=0;m.at=0;*(pid==USB_PID_IN ? &m.in_toggle : &m.out_toggle)^=1;return 13;
+        }
         unsigned requested=n;
+        if(m.cbw[15]==0x01 && n>m.remaining) n=m.remaining; /* option_rezero asks for 1024 */
         assert(n<=m.remaining && (pid==USB_PID_IN)==!!(m.cbw[12]&0x80));
         if(m.cbw[15]==0x28 && m.read_limit && n>m.read_limit-m.at) n=m.read_limit-m.at;
         unsigned limit_bytes=m.limit_reaction==3 && pid==USB_PID_IN && over_limit(m.cbw+15,m.total) ? m.transfer_limit*512 : 0;
         if(limit_bytes && n>limit_bytes-m.at) n=limit_bytes-m.at;
         if(m.cbw[15]==0x12 && n>m.inquiry_bytes-m.at) n=m.inquiry_bytes-m.at;
         if(m.cbw[15]==0x25 && n>m.capacity_bytes-m.at) n=m.capacity_bytes-m.at;
-        if(m.cbw[15]==0x28 || m.cbw[15]==0x2a) medium_bytes(b,n,pid==USB_PID_OUT);
+        unsigned answer=m.cbw[15]==0x03 ? m.sense_bytes : m.cbw[15]==0x1a ? m.mode_bytes :
+                        m.cbw[15]==0x5a ? 8u : m.cbw[15]==0x9e ? 32u : ~0u;
+        if(n>answer-m.at) n=answer-m.at;
+        bool medium=m.cbw[15]==0x28 || m.cbw[15]==0x2a || m.cbw[15]==0x88 || m.cbw[15]==0x8a;
+        if(medium) medium_bytes(b,n,pid==USB_PID_OUT);
         else {assert(pid==USB_PID_IN && m.at+n<=sizeof(m.response));memcpy(b,m.response+m.at,n);}
         m.at+=n;m.remaining-=n;if(!m.remaining || (m.cbw[15]==0x12 && m.at==m.inquiry_bytes) ||
-            (m.cbw[15]==0x25 && m.at==m.capacity_bytes) ||
+            (m.cbw[15]==0x25 && m.at==m.capacity_bytes) || m.at==answer ||
             (m.cbw[15]==0x28 && (m.read_limit || limit_bytes) && n<requested)){m.stage=2;m.at=0;}
     } else {
         assert(pid==USB_PID_IN);
@@ -321,11 +466,13 @@ static int packet(struct usb_device *d,unsigned ep,unsigned pid,unsigned toggle,
         if(m.csw_stall){m.csw_stall=false;return -USB_EPIPE;}
         if(m.cbw[15]==0x28 && m.read_csw_stalls){m.read_csw_stalls--;return -USB_EPIPE;}
         if(m.cbw[15]==0x1a && m.mode_csw_stalls){m.mode_csw_stalls--;return -USB_EPIPE;}
+        if(m.zlp_csw && !m.at){m.zlp_csw--;*expected^=1;return 0;}
         bool bad=m.bad_signature || (m.cbw[15]==0x28 && m.read_commands<=m.read_fault_commands && m.read_fault_kind==3);
         uint8_t csw[13]={0};fs_wr32(csw,bad ? 0 : 0x53425355);
         bool bad_residue=m.bad_residue || (m.cbw[15]==0x28 && m.read_bad_residue && !m.at);
         if(m.cbw[15]==0x28 && m.read_bad_residue && !m.at)m.read_bad_residue--;
         fs_wr32(csw+4,fs_rd32(m.cbw+4)+(m.bad_tag?1:0));fs_wr32(csw+8,bad_residue ? m.total+1 : m.remaining);
+        if(m.bogus_residue_cmd && m.cbw[15]==m.bogus_residue_cmd && !m.at) fs_wr32(csw+8,m.bogus_residue);
         csw[12]=m.phase_error || m.limit_phase ? 2 : (uint8_t)m.status;m.limit_phase=false;
         unsigned take=n;if(m.short_csw && take)take--;
         assert(m.at+take<=13);memcpy(b,csw+m.at,take);m.at+=take;
@@ -339,7 +486,8 @@ static struct usb_device *device(void) {return &m.h.devices[m.storage_slot];}
 static struct blkdev *block(void) {return &device()->storage.block;}
 static void setup(const char *path,bool partitioned)
 {
-    memset(&m,0,sizeof(m));records_at=0;records[0]=0;m.inquiry_bytes=36;m.capacity_bytes=8;
+    memset(&m,0,sizeof(m));records_at=0;records[0]=0;m.inquiry_bytes=36;m.capacity_bytes=8;stub_reset();
+    m.inquiry_version=2;m.sense_bytes=18;m.mode_bytes=4;
     irq_lease_lost=false;
     for(unsigned i=0;i<3;i++)m.h.claims[i]=-1;
     m.connected=true;m.sector_size=512;m.offset=partitioned?8:0;m.not_ready_ascq=1;
@@ -370,7 +518,8 @@ static void use_uhci(void)
     for(unsigned i=0;i<1024;i++) ((uint32_t *)m.dma)[i]=(m.h.dma_phys+USB_ED)|2;
 }
 static void cleanup(void)
-{storage_destroy(storage_get());assert(!fs_host_contig_live);fs_lock_destroy(&m.h.transfer_lock);assert(!munmap(m.image,m.bytes));if(m.second_image)assert(!munmap(m.second_image,m.bytes));}
+{storage_destroy(storage_get());assert(!fs_host_contig_live);fs_lock_destroy(&m.h.transfer_lock);
+ if(device()->storage.bounce){fs_page_free(device()->storage.bounce);device()->storage.bounce=NULL;}assert(!munmap(m.image,m.bytes));if(m.second_image)assert(!munmap(m.second_image,m.bytes));}
 static void attach(void)
 {assert(!usb_storage_attach(device()));}
 static void mount_device(void) {attach();usb_storage_service(&m.h);assert(storage_get()->vfs.volumes[4]);}
@@ -433,6 +582,25 @@ static void errors(const char *path)
             assert(block()->read(block(),0,1,b)<0 && !block()->quarantined && device()->storage.online);
             assert(!block()->read(block(),0,1,b));usb_storage_service(&m.h);assert(storage_get()->vfs.volumes[4]);cleanup();continue;
         }
+        if(mode==9) {
+            /* fx-usbstick round 2: UNIT ATTENTION on a removable medium
+             * (RMB=1) fails the command and marks a change (Linux
+             * scsi_io_completion_action); later READ/WRITE are refused
+             * without a command until the worker's check revalidated the
+             * medium and handed it to storage_removable_media_changed. */
+            uint32_t generation=block()->media_generation;hook_arm();
+            assert(block()->read(block(),0,1,b)==-FS_EIO && !block()->quarantined && device()->storage.media_changed);
+            unsigned stopped=m.commands;assert(block()->write(block(),1,1,b)<0 && block()->read(block(),0,1,b)<0 && m.commands==stopped);
+            assert(strstr(records,"[usb-storage] media_change addr=1 cmd=00 sense=06/28/00 source=command"));
+            usb_storage_service(&m.h);
+            assert(!device()->storage.media_changed && block()->media_generation!=generation && !block()->quarantined);
+            /* The old volumes are retired first (capacity 0), then the
+             * revalidated medium is mounted. */
+            assert(stub_media_changed_calls==2 && !stub_media_changed_log[0] && stub_media_changed_log[1]==block()->capacity);
+            assert(block()->capacity && hook_calls==2);
+            assert(usb_letter()>=4 && !block()->read(block(),0,1,b) && !memcmp(b,m.image,512));
+            cleanup();continue;
+        }
         assert(block()->read(block(),0,1,b)<0 && block()->quarantined);
         unsigned stopped=m.commands;assert(stopped>=before && block()->write(block(),1,1,b)<0 && m.commands==stopped);
         usb_storage_service(&m.h);assert(!storage_get()->vfs.volumes[4]);cleanup();
@@ -445,8 +613,11 @@ static void errors(const char *path)
     assert(usb_storage_eject(storage_get(),4,block()->media_generation)<0);
     assert(!device()->storage.ejected && block()->quarantined && !clean_flag());
     usb_storage_service(&m.h);assert(!storage_get()->vfs.volumes[4]);cleanup();
+    /* fx-usbstick round 2: the medium gone (02/3A) with the reader still
+     * attached: an empty letter, not a lost device. */
     setup(path,false);mount_device();m.no_medium=true;m.now+=2000;usb_storage_service(&m.h);
-    assert(!storage_get()->vfs.volumes[4] && block()->quarantined);cleanup();
+    assert(!storage_get()->vfs.volumes[4] && !block()->quarantined && !block()->capacity && !device()->storage.medium_present);
+    assert(stub_media_changed_calls==1 && !stub_media_changed_capacity && device()->storage.published);cleanup();
     puts("PASS USB BOT errors: CBW/data/CSW stalls, phase/tag/signature/residue/length/timeout, I/O removal, media change/absence, failed flush, no write retry");
 }
 static void partitions(const char *path)
@@ -492,9 +663,16 @@ static void readonly(const char *path)
     mount_device();assert(!storage_get()->volumes[4].fat.readonly && storage_get()->volumes[4].fat.dirty_preserved && !m.writes);
     assert(!storage_enable_write(storage_get(),4));
     assert(!usb_storage_eject(storage_get(),4,block()->media_generation) && !clean_flag());cleanup();
-    setup(path,false);m.sector_size=4096;assert(usb_storage_attach(device())<0);
-    assert(!device()->storage.online && !m.writes);cleanup();
-    puts("PASS USB write admission: flush-less stick read-write in write-through mode (no flush sent), write-protected stays read-only without writes, dirty stick writable with its indication kept, non-512 sectors rejected");
+    /* fx-usbstick round 2 (I1): 4096-byte logical blocks bind as Linux sd
+     * binds them (capacity in 512-byte sectors, logical_block_size 4096);
+     * a size sd does not support ("Unsupported sector size") leaves a
+     * present medium with capacity 0, no command after READ CAPACITY. */
+    setup(path,false);m.sector_size=4096;attach();
+    assert(device()->storage.online && block()->logical_block_size==4096 && block()->capacity==m.bytes/4096*8 && !m.writes);cleanup();
+    setup(path,false);m.sector_size=520;attach();
+    assert(device()->storage.online && device()->storage.medium_present && !block()->capacity && !m.read_commands && !m.modes);
+    assert(strstr(records,"block=520 source=rc10 cdb=10 quirks=00000000 blocks=0 supported=0"));cleanup();
+    puts("PASS USB write admission: flush-less stick read-write in write-through mode (no flush sent), write-protected stays read-only without writes, dirty stick writable with its indication kept, 4096-byte blocks bound, unsupported sizes empty");
 }
 static void uhci_transport(const char *path)
 {
@@ -502,17 +680,22 @@ static void uhci_transport(const char *path)
      * The device NAKs INQUIRY while preparing its response, with no ACK or
      * toggle change. This exposed the old 500 ms packet timeout. */
     setup(path,false);use_uhci();m.inquiry_delay=750;attach();
-    assert(m.naks>USB_TIMEOUT_MS && m.commands==5 && device()->storage.online);
+    /* INQUIRY, TEST UNIT READY, READ CAPACITY(10), READ(10) of block 0
+     * (fx-usbstick round 2: sd_read_block_zero), MODE SENSE, SYNCHRONIZE
+     * CACHE. */
+    assert(m.naks>USB_TIMEOUT_MS && m.commands==6 && device()->storage.online);
+    static const uint8_t bind_ops[6]={0x12,0x00,0x25,0x28,0x1a,0x35};
+    assert(m.op_count==6 && !memcmp(m.ops,bind_ops,6) && m.read_commands==1 && m.last_rw_lba==0 && m.last_rw_count==1);
     assert(!m.resets && !m.clear_in && !m.clear_out && !m.writes);
     cleanup();
     setup(path,false);use_uhci();m.inquiry_delay=USB_BIND_BULK_MS+500;m.late_ack=true;attach();
-    assert(m.late_acks==1 && m.commands==5 && !m.resets && device()->storage.online);cleanup();
+    assert(m.late_acks==1 && m.commands==6 && !m.resets && device()->storage.online);cleanup();
     /* A short standard INQUIRY is accepted only with consistent residue.
      * 36/64 is the usual short USB packet; these are genuinely short CDB
      * responses to the existing 36-byte allocation. */
     for(unsigned bytes=5;bytes<=35;bytes+=30) {
         setup(path,false);use_uhci();m.inquiry_bytes=bytes;attach();
-        assert(m.commands==5 && device()->storage.online && !m.resets);cleanup();
+        assert(m.commands==6 && device()->storage.online && !m.resets);cleanup();
     }
     setup(path,false);use_uhci();m.inquiry_bytes=4;
     assert(usb_storage_attach(device())<0);
@@ -533,7 +716,7 @@ static void uhci_transport(const char *path)
     cleanup();
     setup(path,false);use_uhci();m.data_stall=true;
     attach();
-    assert(device()->storage.online && m.commands==7 && m.clear_in==2 && m.clear_out==1 && m.resets==1 && !m.writes);
+    assert(device()->storage.online && m.commands==8 && m.clear_in==2 && m.clear_out==1 && m.resets==1 && !m.writes);
     assert(strstr(records,"stall addr=1 reason=data tag=1") && strstr(records,"stage=data expected=36 actual=0 result=-32"));
     assert(strstr(records,"csw_tag=1 status=1 residue=36"));cleanup();
     setup(path,false);use_uhci();m.data_babble=true;
@@ -611,9 +794,12 @@ static void attach_tolerance(const char *path)
         assert(block()->quarantined && !device()->storage.online && !block()->capacity && !m.modes && !m.writes);
         complete_fault_record();cleanup();
     }
+    /* fx-usbstick round 2 (I2): a reader without a medium binds empty, as
+     * Linux sd keeps a zero-capacity disk; nothing after TEST UNIT READY. */
     setup(path,false);use_uhci();m.no_medium=true;m.mode_stall=true;
-    assert(usb_storage_attach(device())<0);
-    assert(block()->quarantined && !device()->storage.online && !m.modes && !m.writes);cleanup();
+    assert(!usb_storage_attach(device()));
+    assert(!block()->quarantined && device()->storage.online && !device()->storage.medium_present && !block()->capacity);
+    assert(!m.modes && !m.writes && !m.rc10_commands && !m.read_commands && !m.flushes);cleanup();
     puts("PASS USB F1-53 attach: one reset-qualified INQUIRY retry, persistent timeout/reset failure/CRC quarantine, optional MODE SENSE STALL, DATA0 recovery, short capacity rejection and readiness/write/flush admission");
 }
 static void failed_mount(const char *path)
@@ -622,6 +808,7 @@ static void failed_mount(const char *path)
         setup(path,true);use_uhci();
         if(mode==3) {m.inquiry_delay=USB_BIND_BULK_MS+500;m.inquiry_delays=1;}
         attach();
+        m.read_commands=0; /* count the publication reads only (not the bind's block-zero read) */
         if(mode==0)m.nak_prepare=true;
         if(mode==1 || mode==3)m.nak_eighth=true;
         if(mode==2)memset(m.image,0,512); /* Recognized FAT partition, invalid BPB. */
@@ -667,20 +854,41 @@ static void failed_mount(const char *path)
 }
 static void readiness_bounds(const char *path)
 {
-    for(unsigned kind=0;kind<3;kind++) {
+    /* fx-usbstick: Linux v6.12 sd_spinup_disk inside the 20 s bind budget.
+     * Each poll is one scsi_execute_cmd(TEST UNIT READY): four TURs (three
+     * retries) unless the medium is absent; NOT READY sends one START STOP
+     * UNIT and polls every second; UNIT ATTENTION 28h polls for 5 s;
+     * 04/03 (manual intervention) stops at once. */
+    const unsigned polls=USB_BIND_TIMEOUT_MS/1000u+1u;
+    for(unsigned kind=0;kind<6;kind++) {
         setup(path,false);
-        if(kind==0) {m.never_ready=true;m.not_ready_ascq=2;} /* initialization required */
-        if(kind==1)m.initial_ua=3;
-        if(kind==2) {m.never_ready=true;m.frozen_clock=true;}
-        assert(usb_storage_attach(device())<0);
-        assert(block()->quarantined && device()->quarantined && !m.writes);
-        assert(m.ready_commands==(kind==1 ? 3u : kind==0 ? 1u : USB_BIND_TIMEOUT_MS/100u+1));
+        if(kind==0) {m.never_ready=true;m.not_ready_ascq=2;}            /* initialization required, never spins up */
+        if(kind==1) m.initial_ua=3;                                      /* three UNIT ATTENTIONs, ready at the 4th TUR */
+        if(kind==2) {m.never_ready=true;m.frozen_clock=true;}            /* becoming ready forever, frozen clock */
+        if(kind==3) m.initial_ua=1000;                                   /* persistent UNIT ATTENTION 28h */
+        if(kind==4) {m.never_ready=true;m.not_ready_ascq=2;m.spinup_ms=1500;} /* 02/04/02 -> START STOP UNIT -> ready */
+        if(kind==5) {m.never_ready=true;m.not_ready_ascq=3;}            /* manual intervention required */
+        uint64_t begin=m.now;
+        int e=usb_storage_attach(device());
+        if(kind==1 || kind==4) {
+            assert(!e && device()->storage.online && !block()->quarantined);
+            assert(kind==1 ? m.ready_commands==4 && !m.start_stops : m.start_stops==1 && m.ready_commands>4);
+            if(kind==4) assert(m.now-begin>=1500 && strstr(records,"[usb-storage] spinup addr=1 sense=02/04/02 start_stop=1"));
+            cleanup();continue;
+        }
+        assert(e<0 && block()->quarantined && device()->quarantined && !m.writes);
         assert(!device()->storage.bind_reserved && !m.h.busy);
-        assert(strstr(records,"reason=not_ready stage=ready"));
         assert(strstr(records,"stage=ready addr=1 elapsed_ms="));
+        if(kind==0) {
+            assert(m.start_stops==1 && m.ready_commands>=4*(polls-2));
+            assert(strstr(records,"reason=bind_deadline stage=ready") && m.now-begin<=USB_BIND_TIMEOUT_MS);
+        }
+        if(kind==2) assert(m.start_stops==1 && m.ready_commands==4*polls && strstr(records,"reason=not_ready stage=ready"));
+        if(kind==3) assert(!m.start_stops && m.ready_commands==24 && m.now-begin>=5000 && strstr(records,"reason=not_ready stage=ready"));
+        if(kind==5) assert(!m.start_stops && m.ready_commands==4 && strstr(records,"reason=not_ready stage=ready"));
         cleanup();
     }
-    puts("PASS F1-62 readiness: initialization-required fails immediately, UNIT ATTENTION limited to three probes, frozen clock has finite polling");
+    puts("PASS fx-usbstick readiness (sd_spinup_disk): 4-TUR polls, START STOP UNIT once on NOT READY, 02/04/02 spun up, UNIT ATTENTION window 5 s, 04/03 final, bind deadline and frozen clock bounded");
 }
 static void prepare_validation(const char *path)
 {
@@ -907,9 +1115,16 @@ static void caller_isolation(const char *path)
         if(e!=expected || !stop_fired) fprintf(stderr,"caller isolation uhci=%u expire=%u mode=%u result=%d expected=%d fired=%u\n",
             uhci,expire,mode,e,expected,stop_fired);
         assert(e==expected && stop_fired);
-        if(faulted) {
+        if(mode==8) {
+            /* fx-usbstick round 2: the cancelled TUR still observes the
+             * UNIT ATTENTION: a medium change of a removable medium, no
+             * quarantine; the worker revalidates and remounts it. */
+            assert(!block()->quarantined && device()->storage.online && device()->storage.media_changed);
+            usb_storage_service(&m.h);
+            assert(!device()->storage.media_changed && block()->media_generation!=generation && usb_letter()>=4);
+            assert(!block()->read(block(),0,2,buf) && !memcmp(buf,m.image,sizeof(buf)));
+        } else if(faulted) {
             assert(block()->quarantined && !device()->storage.online);
-            if(mode==8)assert(!strcmp(device()->reason,"media_changed"));
             usb_storage_service(&m.h);assert(!storage_get()->vfs.volumes[4]);
         } else {
             assert(device()->storage.online && device()->storage.published && !block()->quarantined);
@@ -940,7 +1155,7 @@ static void caller_isolation(const char *path)
     assert(m.commands==commands && !block()->quarantined && device()->storage.online);
     assert(strstr(records,"boundary=host_wait result=-205"));
     assert(!block()->read(block(),0,1,buf));cleanup();
-    puts("PASS img18 USB caller isolation: cancel/expiry before CBW, TUR CSW, READ data/CSW, WRITE/FLUSH, CSW stall, media check, busy host; faults/media changes still detach");
+    puts("PASS img18 USB caller isolation: cancel/expiry before CBW, TUR CSW, READ data/CSW, WRITE/FLUSH, CSW stall, media check, busy host; faults still detach, a medium change revalidates");
 }
 int main(int argc,char **argv)
 {

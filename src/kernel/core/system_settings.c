@@ -17,10 +17,12 @@ static char text[24576];
  * file; other keys are ignored here) or the `ssh=1` boot option. */
 static bool ssh_enabled;
 bool system_ssh_enabled(void) { return ssh_enabled; }
-/* fx-agpport: display3d.cfg switches (system_settings.h), both off by default. */
-static struct system_display3d display3d;
+/* fx-agpport: display3d.cfg switches (system_settings.h), agp and
+ * present_overlap off by default; fx-q3cpu round 6: shadow auto. */
+static struct system_display3d display3d = {false, false, SYSTEM_SHADOW_AUTO};
 bool system_agp_enabled(void) { return display3d.agp; }
 bool system_present_overlap_enabled(void) { return display3d.present_overlap; }
+unsigned system_shadow_setting(void) { return display3d.shadow; }
 /* fx-hangdiag2: watchdog.cfg switches (system_settings.h), defaults until read. */
 static struct system_watchdog watchdog = {SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
 const struct system_watchdog *system_watchdog_settings(void) { return &watchdog; }
@@ -127,11 +129,12 @@ void system_settings_load(struct vfs *v)
     ssh_enabled = (n > 0 && system_ssh_parse(text, (size_t)n)) ||
         (&g_boot && setup_option_token(g_boot.options, sizeof(g_boot.options), "ssh=1"));
     if (ssh_enabled) klog("[settings] ssh service enabled (%s)", n > 0 && system_ssh_parse(text, (size_t)n) ? "trial.cfg" : "boot option");
-    display3d = (struct system_display3d){false, false};
+    display3d = system_display3d_default();
     n = read_machine_setting(SYSTEM_DISPLAY3D_FILE);
     const char *source = n > 0 ? (system_display3d_parse(text, (size_t)n, &display3d) ? "display3d.cfg" : "invalid") : "default";
-    if (n > 0 && source[0] == 'i') display3d = (struct system_display3d){false, false};
-    klog("[settings] display3d agp=%u present_overlap=%u source=%s", display3d.agp, display3d.present_overlap, source);
+    if (n > 0 && source[0] == 'i') display3d = system_display3d_default();
+    klog("[settings] display3d agp=%u present_overlap=%u shadow=%s source=%s", display3d.agp, display3d.present_overlap,
+         system_shadow_name(display3d.shadow), source);
     watchdog = (struct system_watchdog){SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
     n = read_machine_setting(SYSTEM_WATCHDOG_FILE);
     source = n > 0 ? (system_watchdog_parse(text, (size_t)n, &watchdog) ? "watchdog.cfg" : "invalid") : "default";

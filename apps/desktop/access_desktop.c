@@ -193,7 +193,7 @@ unsigned desk_access_overlay(const struct desktop *d, struct desk_box boxes[2])
 static void retheme(struct desktop *d)
 {
     if (desk_theme_use(cfg_effective_theme(&d->sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);
-    if(d->sh.cfg.appearance_set) desk_appearance_apply(&d->sh.cfg.appearance);
+    desk_appearance_use(d);   /* fx-sshchk round 8: the session's SetSysColors overlay */
     desk_theme_changed(d);
 }
 static void pointer_scheme(struct desktop *d)

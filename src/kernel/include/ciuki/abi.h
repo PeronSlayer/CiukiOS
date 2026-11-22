@@ -2118,6 +2118,9 @@ _Static_assert(sizeof(struct ciuki_sntp) == 176, "SNTP ABI");
  * fx-emptydrive: a CD-ROM drive owns its letter from boot; type[] reports
  * CIUKI_MEDIA_OPTICAL there with or without a disc, removable_mask has the
  * bit (and generation[] the medium) only while a disc is mounted.
+ * fx-usbstick round 2: a USB card reader without a card reports
+ * CIUKI_MEDIA_USB at its letter without its removable_mask bit, generation[]
+ * the reader's; MEDIA_SAFE_REMOVE of that generation ejects the reader.
  * A removal names a generation and ejects the physical USB device or CD. */
 #define CIUKI_MEDIA_VERSION 2u
 #define CIUKI_MEDIA_VERSION_1 1u
@@ -2197,7 +2200,10 @@ struct ciuki_media_remove {
 /* fx-17b: floppy drives A:/B: report type CIUKI_MEDIA_FLOPPY whenever the
  * controller found the drive; removable_mask has the bit only while a
  * diskette is mounted. MEDIA_FLOPPY_LOAD (request: ciuki_media_remove with
- * generation 0) reads the diskette in the drive (Retry); ENXIO: no disk. */
+ * generation 0) reads the diskette in the drive (Retry); ENXIO: no disk.
+ * fx-usbstick round 2: also on a USB card reader's empty letter (drive
+ * 3..25): the kernel polls the reader for a card; ENXIO: no card, ENODEV:
+ * not a floppy or card-reader letter. */
 #define CIUKI_MEDIA_FLOPPY 4u
 #define MEDIA_FLOPPY_LOAD 0x4d05u
 /* fx-17b: volume space for Properties. free_clusters is exact unless
@@ -4069,7 +4075,7 @@ _Static_assert(sizeof(struct ciuki_system_job) == 32, "system job ABI");
 #define CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC 8u
 #define CIUKI_SYSTEM_SETTING_DOS_BOOT 9u
 #define CIUKI_SYSTEM_SETTING_TRIAL 10u /* fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value */
-#define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u /* fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1 */
+#define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u /* fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q3cpu round 6: shadow=auto|0|1 */
 #define CIUKI_SYSTEM_SETTING_WATCHDOG 12u /* fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1 */
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
@@ -4516,6 +4522,14 @@ enum { CIUKI_ACCEL_QUERY, CIUKI_ACCEL_COPY, CIUKI_ACCEL_FILL,
  * on kernels before it (-EINVAL), use CIUKI_ACCEL_COPY. */
 #define CIUKI_ACCEL_COPY_MARK 18u
 #define CIUKI_ACCEL_CAP_MARKERS 4u
+/* fx-animfluid round 4: CIUKI_ACCEL_QUERY answer bit. A CIUKI_ACCEL_WRITE
+ * into the engine-only rows (CIUKI_ACCEL_OFFSCREEN) is a CPU copy through a
+ * kernel-only write-combined mapping of them, made after the engine's queued
+ * work completed and drained before the return (xorg-server EXA's CPU upload
+ * after exaWaitSync), not host-data words through the engine; it answers 0
+ * like an engine write. Without the bit those writes are engine host data
+ * (on the Savage one uncached store a pixel), much dearer a pixel. */
+#define CIUKI_ACCEL_CAP_OFFSCREEN_WC 8u
 /* fx-deskmotion2: wait until the engine has completed every request queued
  * before marker `colour` (EXA WaitMarker; the Savage driver waits for the
  * engine idle and its queue empty, xf86-video-savage 2.3.9 savage_exa.c
@@ -5791,7 +5805,9 @@ struct ciuki_w32_header {
 _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen size");
 
 /* F7 copied render3d records. Addresses name bounded user RAM, never VRAM.
- * All dispatch runs on the existing display worker. State enum ordinals follow
+ * Dispatch runs on the existing display worker, except CIUKI_DRM_CONTROL_REF
+ * (fx-q3cpu round 3) and CIUKI_DRM_CONTROL (round 4), which run in the
+ * calling thread. State enum ordinals follow
  * the native render3d contract; unknown state is rejected before submission. */
 #define W32_RENDER3D 514u
 #define CIUKI_R3D_VERSION 4u
@@ -5830,6 +5846,22 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
  * drawable's visible boxes at its screen position and returns levels=boxes
  * copied, ordinal_lo=the drawable stamp, width/height=its size now. */
 #define CIUKI_DRM_PRESENT_WINDOW 9u
+/* fx-q3cpu round 3: CONTROL with the Linux ioctl's own argument shape.
+ * resource and format are CONTROL's (the family's DRM command and flags);
+ * for a command buffer address/bytes name one ciuki_drm_cmdbuf_ref whose
+ * ranges are the caller's own memory, which the kernel copies once (Linux
+ * copy_from_user in savage_bci_cmdbuf); commands without a buffer carry
+ * bytes 0. It runs in the calling thread, as a Linux DRM ioctl, not as a
+ * display-worker job. Families without it answer EOPNOTSUPP; CONTROL with
+ * the inline ciuki_drm_cmdbuf record stays accepted.
+ * fx-q3cpu round 5: the rage128, radeon, unichrome and nouveau ports take
+ * a ciuki_drm_ioctl_ref instead (address/bytes name it, or bytes 0). The
+ * kernel copies its argument once (Linux drm_ioctl's copy of the ioctl
+ * argument), the port copies its data range once where upstream calls
+ * copy_from_user, and the argument's reply bytes are copied back as Linux
+ * copies an _IOWR argument back. CONTROL (inline) records of every family
+ * get the same copy back (the family's reply bytes at the record's head). */
+#define CIUKI_DRM_CONTROL_REF 10u
 #define CIUKI_DRM_TEXTURE 1u
 #define CIUKI_DRM_FRONT 2u
 #define CIUKI_DRM_BACK 3u
@@ -5881,6 +5913,32 @@ struct ciuki_drm_cmdbuf {
     uint32_t vertex_stride;
     uint32_t box_count;
 };
+/* CONTROL_REF command buffer (drm_savage_cmdbuf_t without dma_idx/discard):
+ * command_bytes (8-byte headers and data), vertex_bytes (the used part of
+ * the client vertex buffer) and box_count 8-byte clip rectangles, each at
+ * its address in the calling process. Lengths are checked before any copy. */
+struct ciuki_drm_cmdbuf_ref {
+    uint32_t command_address;
+    uint32_t command_bytes;
+    uint32_t vertex_address;
+    uint32_t vertex_bytes;
+    uint32_t vertex_stride;
+    uint32_t box_address;
+    uint32_t box_count;
+};
+/* fx-q3cpu round 5: CONTROL_REF of the rage128, radeon, unichrome and
+ * nouveau ports. argument_address/argument_bytes: the family's CONTROL
+ * record head (its ioctl argument: wire header and the Linux record), at
+ * most CIUKI_DRM_IOCTL_ARGUMENT_MAX bytes; data_address/data_bytes: the
+ * user memory that argument names (vertices, command words, texture rows,
+ * BO contents), copied by the port itself. Both ranges are the caller's. */
+struct ciuki_drm_ioctl_ref {
+    uint32_t argument_address;
+    uint32_t argument_bytes;
+    uint32_t data_address;
+    uint32_t data_bytes;
+};
+#define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

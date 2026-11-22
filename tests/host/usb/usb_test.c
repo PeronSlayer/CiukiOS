@@ -23,6 +23,13 @@ int storage_add_removable_bounded(struct storage *s,struct blkdev *b,
 int storage_remove_removable(struct storage *s,struct blkdev *b,bool surprise) { (void)s;(void)b;(void)surprise;assert(0);return -FS_EIO; }
 int storage_remove_removable_locked(struct storage *s,struct blkdev *b,bool surprise) { return storage_remove_removable(s,b,surprise); }
 int storage_activate_removable(struct storage *s,struct blkdev *b) { (void)s;(void)b;assert(0);return 0; }
+/* fx-usbstick round 2 (I2): the media-change notification and the bounce
+ * page of 4 KiB-sector media; neither is reachable without a filesystem. */
+int storage_removable_media_changed(struct storage *s,struct blkdev *b,
+                                    bool (*cancel)(void *),void (*pause)(void *),void *ctx)
+{ (void)s;(void)b;(void)cancel;(void)pause;(void)ctx;assert(0);return -FS_EIO; }
+void *fs_page_alloc(void) { return NULL; } /* no fs_port.c here */
+struct blkdev *storage_removable_empty_locked(struct storage *s,unsigned drive) { (void)s;(void)drive; abort(); }
 struct ciuki_boot_info g_boot;
 /* Controller models supply the effective boot decision at this boundary. */
 bool drivers_input_firmware(void)

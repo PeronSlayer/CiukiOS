@@ -1053,6 +1053,87 @@ static void task_creation_order(void)
     tap(DU_KEY_ESC);d.width=W;
     clean();puts("PASS fx-w98func taskbar creation order, reused slots, minimize/activation stability, keyboard traversal and overflow focus");
 }
+/* fx-animfluid round 3: opening and closing the Start menu repaints what
+ * changes (the menu, the Start tab, the task button that loses or regains
+ * the activation, the overlap of a window whose order against the bar
+ * changed), not the whole taskbar. The same sequence is run twice: as the
+ * desktop does it, and with the whole taskbar damaged at every step (what
+ * desk_taskbar_raise and desk_focus did before). Every frame of both runs
+ * equals a full redraw, the two runs' frames are identical, and the first
+ * composes fewer pixels. */
+#define SMD_STEPS 10
+static unsigned long long smd_step(int whole,uint32_t **keep,const char *what)
+{
+    if (whole) desk_damage_add(&d.damage,desk_taskbar(&d),W,H);
+    d.frame_stats.scene_px=0; fake_presents=0; assert(!desk_redraw(&d));
+    unsigned long long px=d.frame_stats.scene_px;
+    frame_matches(what);
+    *keep=malloc((size_t)W*H*4); assert(*keep); memcpy(*keep,d.pixels,(size_t)W*H*4);
+    return px;
+}
+static unsigned smd_run(int whole,uint32_t *frames[SMD_STEPS],unsigned long long px[SMD_STEPS])
+{
+    unsigned n=0; struct desk_box overlap;
+    setup(); int a=window_new(42,"files");
+    desk_focus(&d,a); frame_matches("Start damage: one window");
+    assert(!desk_intersect(desk_outer(&d.clients[a]),desk_taskbar(&d),&overlap));
+    /* 1-4: no window touches the bar. Pointer, then keyboard. */
+    desk_menu_open(&d,SH_MENU_START,0,0); assert(d.menu_open && d.sh.bar_raised);
+    px[n]=smd_step(whole,&frames[n],"Start opens over a free bar"); n++;
+    desk_menu_close(&d); assert(!d.menu_open && d.focus==a && !d.sh.bar_raised);
+    px[n]=smd_step(whole,&frames[n],"Start closes over a free bar"); n++;
+    tap(KEY_WIN); assert(d.menu_open);
+    px[n]=smd_step(whole,&frames[n],"Windows key opens Start"); n++;
+    tap(DU_KEY_ESC); assert(!d.menu_open && d.focus==a);
+    px[n]=smd_step(whole,&frames[n],"Esc closes Start"); n++;
+    /* 5-8: a focused window lies over the bar; the menu's activation
+     * raises the bar above it and the close gives the window back. */
+    /* The bar is always on top: only a topmost window activates above it. */
+    int v=v3_window(400,410,200,150);
+    { struct desk_client *c=&d.clients[v]; struct ciuki_message m;
+      v3_msg(&m,DESK_V3_WINDOW_ORDER,20,c->v3_id,c->v3_generation);
+      desk_put32(m.data+16,DESK_V3_ORDER_Z); desk_put32(m.data+20,DESK_V3_ORDER_TOPMOST);
+      assert(!desk_v3_receive(&d,v3_root,&m)); }
+    desk_focus(&d,v);
+    assert(desk_intersect(desk_outer(&d.clients[v]),desk_taskbar(&d),&overlap) && !desk_taskbar_above(&d,v));
+    frame_matches("Start damage: window over the bar");
+    desk_menu_open(&d,SH_MENU_START,0,0); assert(d.menu_open && desk_taskbar_above(&d,v));
+    px[n]=smd_step(whole,&frames[n],"Start opens, bar rises above a window"); n++;
+    desk_menu_close(&d); assert(!d.menu_open && d.focus==v && !desk_taskbar_above(&d,v));
+    px[n]=smd_step(whole,&frames[n],"Start closes, window back above the bar"); n++;
+    desk_menu_open(&d,SH_MENU_START,0,0);
+    px[n]=smd_step(whole,&frames[n],"Start opens again"); n++;
+    desk_focus(&d,a); assert(!d.menu_open && d.focus==a);
+    px[n]=smd_step(whole,&frames[n],"another activation closes Start"); n++;
+    /* 9-10: the empty bar is clicked (raise without a menu), then a window. */
+    desk_taskbar_raise(&d); assert(desk_taskbar_above(&d,v));
+    px[n]=smd_step(whole,&frames[n],"bar raised alone"); n++;
+    point(10,H/2); desk_focus(&d,v); assert(!desk_taskbar_above(&d,v));
+    px[n]=smd_step(whole,&frames[n],"window activated above the bar"); n++;
+    assert(n==SMD_STEPS);
+    v3_root=-1; clean();
+    return n;
+}
+static void start_menu_damage(void)
+{
+    static const char *const names[SMD_STEPS]={"open","close","win-open","esc-close","open-over-window",
+        "close-over-window","open-again","activation-close","bar-raise","window-raise"};
+    uint32_t *now[SMD_STEPS],*old[SMD_STEPS]; unsigned long long px[SMD_STEPS],was[SMD_STEPS];
+    unsigned long long total=0,total_was=0;
+    unsigned n=smd_run(0,now,px); assert(smd_run(1,old,was)==n);
+    setup(); unsigned long long bar=(unsigned long long)desk_taskbar(&d).w*(unsigned long long)desk_taskbar(&d).h; clean();
+    for (unsigned k=0;k<n;k++) {
+        if (memcmp(now[k],old[k],(size_t)W*H*4)) { fprintf(stderr,"Start damage: step %s differs from the whole-bar repaint\n",names[k]); abort(); }
+        printf("fx-animfluid start-damage step=%s scene_px=%llu whole_bar_px=%llu\n",names[k],px[k],was[k]);
+        assert(px[k]<=was[k]);
+        total+=px[k]; total_was+=was[k]; free(now[k]); free(old[k]);
+    }
+    /* Over a free bar the bar's own pixels were the difference: at least
+     * half of it is no longer composed at the opening and at the close. */
+    assert(was[0]-px[0]>=bar/2 && was[1]-px[1]>=bar/2);
+    printf("PASS fx-animfluid Start menu damage: %u steps pixel-identical to the whole-taskbar repaint, scene_px %llu (was %llu), taskbar %llu px at %dx%d\n",
+           n,total,total_was,bar,W,H);
+}
 #include "w98func2_test.h"
 int main(void)
 {
@@ -1069,6 +1150,7 @@ int main(void)
     topmost_bands();
     g20_all();
     sc_cases();
+    start_menu_damage();
     cascade(); tile(); exclusions(); minimize_all(); taskbar_menu(); mnemonics(); windows_keys(); start_menu_activation(); taskbar_focus();
     alt_keys(); context_keys(); caption_icon(); v3_zoom_limits();
     printf("PASS G4 taskbar: cascade and tile geometry, exclusions, undo, minimize all and Show Desktop, taskbar menu, access keys, Windows-key shortcuts, Start menu closed by an activation, taskbar keyboard focus, Alt shortcuts, context-menu keys, caption icon, Win32 maximised state and track limits; %u frames equal to a full redraw\n",checked);

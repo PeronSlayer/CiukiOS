@@ -1,0 +1,37 @@
+CiukiOS Help: free WinHelp's keyword B-tree copies with the help file.
+LGPL-2.1-or-later. Authored CiukiOS change; no additional upstream code.
+Wine 10.0 HLPFILE_GetKeywords copies |KWBTREE and |KWDATA into the HLPFILE
+but HLPFILE_FreeHlpFile never frees them (one leak per opened .hlp with a
+keyword index), the missing-|KWDATA path leaves kwbtree pointing at freed
+memory (winhelp.c tests kwbtree for NULL), and the failed kwdata allocation
+frees the NULL kwdata instead of kwbtree. Both buffers now live and die with
+the HLPFILE; a failed path leaves kwbtree NULL.
+
+--- a/programs/winhlp32/hlpfile.c
++++ b/programs/winhlp32/hlpfile.c
+@@ -2200,13 +2200,15 @@
+     {
+         WINE_ERR("corrupted help file: kwbtree present but kwdata absent\n");
+         free(hlpfile->kwbtree);
++        hlpfile->kwbtree = NULL;
+         return FALSE;
+     }
+     clen = cend - cbuf;
+     hlpfile->kwdata = malloc(clen);
+     if (!hlpfile->kwdata)
+     {
+-        free(hlpfile->kwdata);
++        free(hlpfile->kwbtree);
++        hlpfile->kwbtree = NULL;
+         return FALSE;
+     }
+     memcpy(hlpfile->kwdata, cbuf, clen);
+@@ -2337,6 +2339,8 @@
+     free(hlpfile->phrases_buffer);
+     free(hlpfile->topic_map);
+     free(hlpfile->help_on_file);
++    free(hlpfile->kwbtree);
++    free(hlpfile->kwdata);
+     free(hlpfile);
+ }
+ 

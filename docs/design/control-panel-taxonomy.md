@@ -252,6 +252,52 @@ view values and record offsets are unchanged. No migration is necessary. Host ev
 claim of hardware or QEMU validation.
 
 
+## Start of the Home page (fx-animfluid round 4)
+
+Windows needs only each item's name, icon and description to show the
+Control Panel's list, and an item works on its own state when the user
+chooses it: "The CPL_INQUIRE message provides information in a form that
+Windows can cache, which results in much better performance", and
+CPL_DBLCLK is the "notification that the user has chosen the icon ... The
+function should display the corresponding dialog box" (Microsoft Learn,
+"Control Panel Message Processing",
+<https://learn.microsoft.com/en-us/windows/win32/shell/message-processing>,
+fetched 2026-11-21). The CiukiOS panel keeps the same split on its Home page:
+the list from what the program already holds, each page's state when the
+page is opened:
+
+- `cp_attach` with `host.deferred_start` (set by `apps/control/main.c`; the
+  harnesses attach complete) and the Home page builds the window, the
+  categories, the tasks and the applet tiles from the tables in the program
+  and reads nothing: no settings file, no device inventory, no hardware
+  profiles, no sound scheme, no mixer, no icon file. The tiles and the tree
+  keep fixed icon gutters, so no text moves when the icons arrive.
+- After that frame has been rendered and its damage has left for the desktop,
+  `startup_poll` (main.c) runs `cp_startup_step` once a turn: the Home page's
+  icons first (the only load the user sees), then the settings, the device
+  inventory, the hardware profiles, the sound scheme and the mixer. Input is
+  served between the steps; no step runs under a captured pointer or a
+  dialog.
+- The theme of the first frame is the one the toolkit already follows for
+  the session; the settings step switches only when the profile's effective
+  theme is another one.
+- Any navigation away from Home (`cp_open`, a game's properties sheet) first
+  runs what is left, so every page is built from the state it was built from
+  before. A start on any other page (`--panel=`) reads its state ahead of the
+  page, as before.
+- Records: `[control] startup-detail ... deferred=1` (the steps before the
+  first frame, all 0 for a deferred start, and `page_us`), then
+  `[control] startup-deferred icons_us= settings_us= inventory_us=
+  hardware_us= sounds_us= mixer_us= total_us= first_frame_us= done_us=
+  forced= icon_reads= icons_decoded=` when the loads are complete
+  (`first_frame_us`: from the program's start to the first frame's
+  departure; `forced=1`: a navigation ran the rest at once).
+
+Test: `tests/host/desktop/control_startup_test.c`
+(`python3 -m unittest tests.host.desktop.test_control_startup`): no host call
+and no icon read for the first frame, one load a step in that order, the
+finished frame byte-identical to a complete start.
+
 ## Retained control source index
 
 The inventory above gives the stored key family and user/machine scope for

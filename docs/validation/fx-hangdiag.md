@@ -409,7 +409,7 @@ Planned ends:
     read by `system_settings_load` before `hangdiag_start` and written by the
     terminal's `WATCHDOG` command through SYSTEM SETTING 12 (administrators).
     "Off" wins over "on". The kernel still reads the tokens, should the loader
-    ever list them.
+    ever list them (superseded in round 2 by decision 21: it reads none).
 19. **A deliberate lockup for the qualification.** `WATCHDOG /PROVOKE
     SOFT|HARD` (call 99 operation 16, administrators) is refused with ENODEV
     unless the TCO is armed, so a provoked hang always ends in the reset. It
@@ -536,3 +536,150 @@ The other tests:
 Still not covered on the host: everything listed above as hardware-only,
 the IBM BIOS's handling of a TCO reset during POST, and `lapic` on the
 trial machine.
+
+## fx-hangdiag2 round 2: merge onto the current integration line (2026-11-22)
+
+`git merge wt/beta-img53L` (c159308e5, 49 commits after dc66d4e46: fx-q3cpu
+rounds 3-7, fx-sshchk, fx-suitereds, fx-redswin32, fx-usbstick, fx-t23logs,
+fx-winerecord, fx-animfluid round 5, fx-gamesquit and others) into
+`wt/hangdiag2` (c3c16c3e5). Host-tested only; no QEMU run, no image.
+
+### Conflicts and the merged tree
+
+| File | Resolution |
+| --- | --- |
+| `src/kernel/include/ciuki/abi.h` | fx-q3cpu round 6's `DISPLAY3D` comment (`shadow=auto\|0\|1`) and this lane's `CIUKI_SYSTEM_SETTING_WATCHDOG 12u` below it |
+| `src/kernel/include/ciuki/system_settings.h` | the integration side's `system_display3d_format` and `system_settings_path`, then the `watchdog.cfg` block (its comment now names the SETTINGS folder and the lead decision on tokens) |
+| `src/kernel/core/system_settings.c` | `system_shadow_setting` and the `display3d` defaults/log with `shadow=`; the watchdog reader after them |
+| `src/kernel/core/render3d_transport.c` | fx-q3cpu's `user_read`/`user_write`/`direct_control`, then this lane's weak `hangdiag_note_3d` declaration; the stamp stays the first line of `w32_render3d_call`, before `t_entry`, so it also covers `direct_control` (CONTROL and CONTROL_REF in the calling thread), which that function calls |
+| `src/kernel/drivers/video/s3savage/owner.c` | both includes (`system_settings.h`, `hangdiag.h`); the round-1 pointer-before-mapping order of `register_idle` and the sweep is unchanged, no new `registers` revocation on the integration side |
+| `apps/terminal/admin_system.c` | the `DISPLAY3D` usage with `SHADOW=AUTO\|0\|1`, then the `WATCHDOG` row |
+| `docs/design/ssh-admin.md` | the Display 3D row with `shadow`, then the Hang detection row |
+| `tests/host/security/system_services_test.c` | the `shadow=` checks, then the watchdog checks, then `test_system_edit()` |
+| `config/native-layout-classes.json` | the integration side's file, plus this lane's own hits (below) |
+
+Semantic break found outside the conflicts: fx-q3cpu round 6 (item 3) names
+the machine settings files through the SETTINGS folder ID
+(`system_settings_path`: `/CiukiOS/System/Settings` on a native layout) in
+`fs/sysvc_jobs.c`, where the auto-merged `CIUKI_SYSTEM_SETTING_WATCHDOG` case
+still wrote the literal `/System/Settings/watchdog.cfg`. It now uses
+`system_settings_path(settings, sizeof(settings), "", SYSTEM_WATCHDOG_FILE)`
+like `display3d.cfg` and `ipx.cfg`. The reader (`read_machine_setting`)
+already chose the folder by `NATIVE.LAY`; the terminal reads the logical
+`/System/Settings/watchdog.cfg` as it reads `display3d.cfg`.
+
+Numbers: call 99 operations 15 (`HANG`) and 16 (`HANG_PROVOKE`) and SYSTEM
+SETTING 12 (`WATCHDOG`) stay. The integration line ends at operation 14
+(`SCAN_PROGRESS`) and setting 11 (`DISPLAY3D`); `main` (e1ca5458a) at
+operation 10 and setting 6; none of the 80 most recent branches and no
+worktree in `~/Desktop/CiukiDEV` defines operation 15-29 or setting 12-19
+other than this lane. No new record or constant in round 2:
+`tests/host/abi_layout_test.c` unchanged, `docs/developer-api.md`
+regenerated (byte-identical).
+
+Native-layout classes: the integration side's snapshot, plus this lane's 16
+hits with round 1's decisions (`hangdiag.c` 5, `hangdiag_model.c` 2, `abi.h`
+2, `grants.c` 1, the terminal 5, the desktop catalog 1). The integration
+side's classified `admin_system_native.c` display3d line was replaced by this
+lane's edited line (same decision), and round 1's `hangdiag.c` comment on
+`watchdog.cfg` by its round-2 wording (same decision). The lane's files now give the same gate
+result as the integration side alone (15 unclassified / 7 stale, all lines of
+other lanes: fx-q3cpu, fx-sshfix).
+
+### Watchdog safety of the integration line's new code
+
+| Change | What runs | Longest interrupts-off / no-switch stretch | Result |
+| --- | --- | --- | --- |
+| fx-q3cpu rounds 3-5: DRM CONTROL and CONTROL_REF in the calling thread | the Savage BCI waits go through `hw_delay`: `udelay` in 500 us steps with `kpreempt_point` between them; one 500 ms deadline per stream window (`RENDER3D_WAIT_US`), Linux bounds 1 s / 5 s | 500 us without a safe point | safe |
+| fx-q3cpu round 6: Savage shadow status platform check | `irq_save` around one CF8h/CFCh configuration read | microseconds | safe |
+| fx-animfluid round 4: `mtrr_framebuffer_extend` | `irq_save` around the MTRR reads, the plan and one MTRR update | one MTRR update (cache flush) | safe |
+| fx-gamesquit rounds 3-4: full-screen DOS snapshots | the park waits with `task_sleep_ms(1)` for at most `FS_SNAPSHOT_PARK_MS` (100 ms); DAC reads in 16-entry `irq_save` slices | 48 port reads | safe |
+| fx-usbstick: USB mass-storage spin-up (up to 100 s) | `usb_poll_pause` sleeps 1 ms per step (`io.sleep`) | one TUR command | safe |
+| fx-t23logs: boot-log segment files | task-context drain through the VFS; `bootlog_capture` (the dump's sink) unchanged | none in interrupt context | safe |
+
+### Decisions (continuing the numbering above)
+
+20. **Lead decisions on round 1 (2026-11-22 11:25).** Accepted: the stop at
+    the point of no return (decision 10: a power off that hangs after it
+    stays hung); the soft-lockup push from the timer interrupt at 10 s
+    (decision 13). `WATCHDOG /PROVOKE` stays, administrators only, until
+    the hardware qualification (decision 19); its future after the
+    qualification is the lead's.
+21. **No BOOT.CFG tokens** (lead decision: "watchdog.cfg via WATCHDOG is the
+    interface"; supersedes the last sentence of decision 18). The kernel
+    no longer reads `lapic`, `hangdiag=notco`, `hangdiag=nonmi` or
+    `hangdiag=tco` from the boot options (`hangdiag.c` dropped its
+    `setup_option_token` calls and the `setup_mode.h` include); the loader
+    is unchanged and still refuses them. The switches come only from
+    `watchdog.cfg`. The log values `reason=option` and `lapic=lapic_option`
+    keep their spelling (the qualification procedure quotes them); they now
+    mean the `watchdog.cfg` switch.
+22. **The lockup dumps name the USB topology workers.** fx-usbstick round 2
+    left the hook for this branch: `usb_init` registers `usb_worker_report`
+    through the weak `hangdiag_usb_reporter` (`ciuki/usb.h`), and its patch
+    (`usbstick-r2-hangdiag2.patch` in the usbstick worktree's
+    `build/codex/`) is applied here in substance: `hangdiag.c` keeps the
+    reporter beside the display one and every dump (the soft lockup at
+    10 s, the withhold at 30 s, the hard-lockup NMI) prints
+    `[hangdiag] usb <report>` after the display line and before the push;
+    on disk only where the dump writes raw sectors. The report reads plain
+    words (phase, its age, the wait site, the reservation and its taker,
+    pending root ports) with no lock, wait, allocation or hardware read, so
+    it is safe in the NMI and in the timer interrupt. Linux names a task
+    blocked too long the same way (`kernel/hung_task.c` v6.12,
+    <https://github.com/torvalds/linux/blob/v6.12/kernel/hung_task.c>); the
+    USB side's `[usb] worker stuck` record (30 s, repeated every 120 s) is
+    unchanged.
+
+### Host evidence (round 2)
+
+`tests/host/hangdiag_test.c`:
+
+- `usb_worker_named`: with the USB reporter registered, the 10 s soft-lockup
+  dump logs and pushes `[hangdiag] usb uhci0 task=usb-uhci0 ... phase=bind
+  ms=31000 ...` after the display line and writes no sector; the 30 s
+  withhold writes it to the raw sectors; the hard-lockup NMI dump names it
+  too; without a registration no line appears.
+- `watchdog_settings`: BOOT.CFG tokens (`hangdiag=notco hangdiag=nonmi
+  lapic`) change nothing without the file (TCO armed, APIC left disabled),
+  and with the file the file decides (`hangdiag=tco` with `tco=0`:
+  disarmed). Every former token case now sets `watchdog.cfg`.
+
+The suites on the merged tree (2026-11-22, host only). Every line of
+`scripts/test/host_kernel_tests.sh` ran once, in five ranges. This lane's
+harnesses all pass: `PASS hangdiag`, power runtime, reboot/serial, netlog,
+sched watchdog, ABI (4845 checks), sshd, the security devices and system
+services tests, lwIP `--kernel`, USB, and `test_render3d.py` (39 tests,
+which cover the `render3d_transport.c` hook). The terminal tests (including
+`fx-hangdiag2 WATCHDOG`) pass, and so does the fs suite apart from its
+`artifacts` budget (89 groups, 1 failed). The remaining failures are
+pre-existing on c159308e5 or environmental (no prepared SDK in the
+worktree). Two failures came from load or from resuming the run, and both
+pass when run alone: the Winsock `drain()` 4 s wait, and a storage fixture
+left dirty by a stopped run. The DOS extenders' WAR2 case times out at
+1800 s as in round 1. The table is in `build/codex/hangdiag2-report.md`,
+"Verification". The `isr.asm` spurious-vector comment now names the
+`watchdog.cfg` switch (decision 21).
+
+### Changes to the hardware qualification procedure (round 2)
+
+The procedure above stands, with these additions:
+
+- Steps 4 and 5: every lockup dump now has a `[hangdiag] usb ...` line after
+  the `[hangdiag] display ...` line. With no USB activity it reads
+  `[hangdiag] usb idle=N/N` (N = the USB controllers the kernel serves);
+  a busy or waiting topology worker is spelled out as `<controller>
+  task=usb-<bus:dev.fn> id=<id> state=<state> depends_on=<task>
+  phase=<phase> ms=<age> wait=<site> busy=<0|1> site=<taker> susp=<0|1>
+  pend=<ports>` (`usb_core.c` `usb_worker_report`), followed by
+  `idle=<idle>/<controllers>`. Step 4 shows it in the 10 s dump
+  (netlog) and in the 30 s withhold dump (netlog and the black-box sectors
+  replayed at the next start).
+- Optional step 4b (USB): with a USB stick inserted and a copy to it running,
+  repeat step 4. The `[hangdiag] usb` line must name the stick's controller
+  with the phase the worker was in when the CPU was taken.
+- Step 7 and every switch: BOOT.CFG tokens play no part. Writing `lapic` or
+  `hangdiag=...` in BOOT.CFG is still refused by the loader; the switches
+  are only `WATCHDOG TCO=… NMI=… LAPIC=…` (`watchdog.cfg`).
+
+Commands and exit codes: `build/codex/hangdiag2-report.md`, "Round 2".

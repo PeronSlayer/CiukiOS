@@ -55,6 +55,7 @@ static int code_of(char c, int *shift)
     at = strchr(shifted, c); if (c && at) { *shift = 1; return plain_codes[at - shifted]; }
     return 0;
 }
+static int test_boot(char out[ST_BOOT]) { strcpy(out, "boot-gui"); return 0; }
 static void type(const char *t)
 {
     for (; *t; t++) {
@@ -98,6 +99,12 @@ static void select_program(int row)
     at_click(&ui, r.x + 40, r.y + r.h / 2);
 }
 static const char *cell(int row, int col) { return du_get(&ui, 1)->items[row].text[col]; }
+static int row_of(const char *name)
+{
+    struct du_widget *w = du_get(&ui, 1); assert(w);
+    for (unsigned r = 1; r < w->count; r++) if (!strcmp(cell((int)r, 0), name)) return (int)r;
+    assert(!"task row not found"); return -1;
+}
 static struct st_store read_file(void)
 {
     static struct st_store st; st_init(&st);
@@ -332,6 +339,130 @@ int main(int argc, char **argv)
     expect_dialog("created 1 scheduled task."); dismiss(0);
     st = read_file(); assert(st.count == 8 && task(&st, "ScanDisk")->minute_of_day == 720 && task(&st, "Disk Cleanup")->minute_of_day == 1260);
     menu_pick(ADVANCED_MENU, 0); click(12); assert(s.mode == STUI_FOLDER);        /* Cancel */
+
+    /* fx-schtasks: When I log on has no time page; When the computer is idle asks for its minutes (1 to 999). */
+    open_wizard(); next();
+    put(22, "/bin/backup"); next(); assert(s.wiz.page == WP_NAME);
+    put(24, "Logon task"); click(35); assert(s.wiz.kind == ST_AT_LOGON && du_get(&ui, 36)->value == 0);
+    next(); assert(s.wiz.page == WP_FINISH);
+    next(); assert(s.mode == STUI_FOLDER);
+    st = read_file(); t = task(&st, "Logon task");
+    assert(t && t->kind == ST_AT_LOGON && t->minute_of_day == 0 && t->idle_trigger == 0 && t->start.year == 1970 && !strcmp(t->command, "/bin/backup"));
+    assert(!strcmp(cell(row_of("Logon task"), 1), "At logon") && !strcmp(cell(row_of("Logon task"), 2), "At logon"));
+    open_wizard(); next();
+    put(22, "/bin/sweep"); next(); put(24, "Idle task"); click(36); assert(s.wiz.kind == ST_WHEN_IDLE);
+    snap("wizard-name-kinds");
+    next(); assert(s.wiz.page == WP_WHEN && du_get(&ui, 48) && !du_get(&ui, 41) && !strcmp(text_of(48), "10"));
+    snap("wizard-when-idle");
+    put(48, "0"); next(); warned("1 to 999"); assert(s.wiz.page == WP_WHEN);
+    put(48, "1000"); next(); warned("1 to 999");
+    put(48, "5x"); next(); warned("1 to 999");
+    put(48, ""); next(); warned("1 to 999");
+    put(48, "20"); next(); assert(s.wiz.page == WP_FINISH);
+    click(10); assert(s.wiz.page == WP_WHEN && !strcmp(text_of(48), "20"));
+    click(10); assert(s.wiz.page == WP_NAME); click(34); next(); assert(s.wiz.page == WP_FINISH);   /* At startup again: no minutes page */
+    click(10); click(36); next(); assert(s.wiz.page == WP_WHEN && !strcmp(text_of(48), "20")); next(); next();
+    assert(s.mode == STUI_FOLDER);
+    st = read_file(); t = task(&st, "Idle task");
+    assert(t && t->kind == ST_WHEN_IDLE && t->idle_trigger == 20 && t->minute_of_day == 0 && t->start.year == 1970);
+    assert(!strcmp(cell(row_of("Idle task"), 1), "When idle for 20 minutes") && !strcmp(cell(row_of("Idle task"), 2), "When idle"));
+    /* Properties: the idle minutes and the kind radios; changing the kind away and back. */
+    select_row(row_of("Idle task")); at_tap(&ui, DU_KEY_ENTER); assert(s.mode == STUI_PROPS);
+    at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB); assert(s.props.tab == 1);
+    assert(du_get(&ui, 127)->value == 1 && !du_get(&ui, 148)->hidden && du_get(&ui, 131)->hidden && du_get(&ui, 133)->hidden && !strcmp(text_of(148), "20"));
+    snap("props-schedule-idle");
+    put(148, "0"); click(103); warned("1 to 999"); st = read_file(); assert(task(&st, "Idle task")->idle_trigger == 20);
+    put(148, "45"); click(103); st = read_file(); assert(task(&st, "Idle task")->idle_trigger == 45 && task(&st, "Idle task")->kind == ST_WHEN_IDLE);
+    click(121); assert(du_get(&ui, 148)->hidden && !du_get(&ui, 131)->hidden);
+    put(131, "07:15"); put(133, "2026-10-12"); click(103);
+    st = read_file(); t = task(&st, "Idle task"); assert(t->kind == ST_DAILY && t->idle_trigger == 0 && t->minute_of_day == 435);
+    click(127); assert(!du_get(&ui, 148)->hidden && du_get(&ui, 131)->hidden); click(103);
+    st = read_file(); t = task(&st, "Idle task"); assert(t->kind == ST_WHEN_IDLE && t->idle_trigger == 45 && t->minute_of_day == 0 && t->start.year == 1970);
+    click(126); assert(du_get(&ui, 148)->hidden && du_get(&ui, 131)->hidden); click(101); assert(s.mode == STUI_FOLDER);
+    st = read_file(); t = task(&st, "Idle task"); assert(t->kind == ST_AT_LOGON && t->idle_trigger == 0);
+    assert(!strcmp(cell(row_of("Idle task"), 1), "At logon"));
+    /* A first day set by SCHTASKS /SD stays when the sheet is applied; the page has no date for these kinds. */
+    st = read_file(); for (unsigned i = 0; i < st.count; i++) if (!strcmp(st.t[i].name, "Logon task")) st.t[i].start = (struct st_date){ 2031, 5, 6 };
+    write_store(&st); stui_refresh(&s);
+    select_row(row_of("Logon task")); at_tap(&ui, DU_KEY_ENTER); click(103); click(101);
+    st = read_file(); t = task(&st, "Logon task"); assert(t->kind == ST_AT_LOGON && t->start.year == 2031 && t->start.month == 5 && t->start.day == 6);
+    st = read_file(); st_remove(&st, "Logon task"); st_remove(&st, "Idle task"); write_store(&st); stui_refresh(&s);
+
+    /* fx-schtasks round 2: Advanced Schedule Options (every N, the Nth weekday, repeat, end date) and the fields a SCHTASKS task carries */
+    st_init(&st);
+    {
+        struct st_task f; memset(&f, 0, sizeof(f)); snprintf(f.command, sizeof(f.command), "/Programs/calc");
+        f.created = clock_now; f.last_run = -1; f.start = (struct st_date){ 2026, 10, 11 };
+        snprintf(f.name, sizeof(f.name), "Nth"); f.kind = ST_MONTHLY; f.month_week = ST_SECOND; f.weekday_mask = 1; f.minute_of_day = 540; assert(!st_add(&st, &f));
+        memset(&f, 0, sizeof(f)); snprintf(f.command, sizeof(f.command), "/Programs/calc"); f.created = clock_now; f.last_run = -1; f.start = (struct st_date){ 2026, 10, 11 };
+        snprintf(f.name, sizeof(f.name), "Series"); f.kind = ST_DAILY; f.interval = 3; f.minute_of_day = 17 * 60; f.repeat_minutes = 20; f.repeat_duration = 900; f.repeat_kill = 1;
+        f.end = (struct st_date){ 2027, 1, 31 }; assert(!st_add(&st, &f));
+    }
+    write_store(&st); stui_refresh(&s);
+    assert(!strcmp(cell(row_of("Nth"), 1), "The second Sunday of every month at 09:00"));
+    assert(!strcmp(cell(row_of("Series"), 1), "Every 3 days at 17:00, repeating every 20 minutes for 900 minutes, until 2027-01-31"));
+    select_row(row_of("Nth")); at_tap(&ui, DU_KEY_ENTER); assert(s.mode == STUI_PROPS);
+    at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB); assert(s.props.tab == 1);
+    assert(du_get(&ui, 134)->hidden && du_get(&ui, 135)->hidden && !du_get(&ui, 149)->hidden);       /* no day box: the weekday sets the day */
+    snap("props-schedule-nth");
+    click(149); assert(s.props.advanced && du_get(&ui, 402) && du_get(&ui, 441)->value == 1 && du_get(&ui, 451)->value == 1 && du_get(&ui, 460)->value == 1);
+    assert(!du_get(&ui, 404) || 1); assert(du_get(&ui, 450)->disabled == 0 && du_get(&ui, 408)->disabled && !du_get(&ui, 406)->value);
+    snap("props-advanced-monthly");
+    click(454); click(465); put(402, "2027-12-31"); click(412);                                           /* the last Friday, until the end of 2027 */
+    assert(!s.props.advanced && s.props.tab == 1); click(101); assert(s.mode == STUI_FOLDER);
+    st = read_file(); t = task(&st, "Nth"); assert(t->kind == ST_MONTHLY && t->month_week == ST_LAST && t->weekday_mask == 32 && t->end.year == 2027 && t->end.month == 12);
+    assert(!strcmp(cell(row_of("Nth"), 1), "The last Friday of every month at 09:00, until 2027-12-31"));
+    select_row(row_of("Nth")); at_tap(&ui, DU_KEY_ENTER); at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB);
+    click(149); click(440); click(412); assert(!du_get(&ui, 135)->hidden);                               /* back to a day of the month */
+    put(135, "15"); click(101);
+    st = read_file(); t = task(&st, "Nth"); assert(t->month_week == ST_BY_DAY && t->day_of_month == 15 && t->weekday_mask == 0 && t->end.year == 2027);
+    select_row(row_of("Nth")); at_tap(&ui, DU_KEY_ENTER); at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB);
+    click(149); click(442); click(412); click(101);
+    st = read_file(); t = task(&st, "Nth"); assert(t->month_week == ST_LASTDAY && t->day_of_month == 0);
+    assert(!strcmp(cell(row_of("Nth"), 1), "The last day of every month at 09:00, until 2027-12-31"));
+    /* every N, repeat, end date: the fields show what is stored; bad values are refused with the page kept */
+    select_row(row_of("Series")); at_tap(&ui, DU_KEY_ENTER); at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB);
+    click(149); assert(!strcmp(text_of(404), "3") && !strcmp(text_of(402), "2027-01-31") && du_get(&ui, 406)->value == 1 && !strcmp(text_of(408), "20") && !strcmp(text_of(410), "15:00") && du_get(&ui, 411)->value == 1);
+    assert(!du_get(&ui, 408)->disabled && !du_get(&ui, 440));                                            /* no month rows for a daily task */
+    put(404, "366"); click(412); warned("1 to 365"); assert(s.props.advanced);
+    put(404, "0"); click(412); warned("1 to 365");
+    put(404, "2"); put(402, "2026-02-30"); click(412); warned("must exist in the calendar");
+    put(402, "2026-10-01"); click(412); warned("cannot be before the start date");
+    put(402, "2027-01-31"); put(408, "0"); click(412); warned("1 to 599940");
+    put(408, "30"); put(410, "0:20"); click(412); warned("longer than the repeat interval");
+    put(410, "1:75"); click(412); warned("HH:MM");
+    put(410, "2:00"); click(412); assert(!s.props.advanced); click(101);
+    st = read_file(); t = task(&st, "Series"); assert(t->interval == 2 && t->repeat_minutes == 30 && t->repeat_duration == 120 && t->repeat_kill && t->end.year == 2027 && t->enabled);
+    select_row(row_of("Series")); at_tap(&ui, DU_KEY_ENTER); at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB); click(149);
+    click(406); assert(du_get(&ui, 408)->disabled && du_get(&ui, 411)->disabled); click(413); assert(!s.props.advanced);   /* Cancel keeps everything */
+    click(102); st = read_file(); assert(task(&st, "Series")->repeat_minutes == 30);
+    select_row(row_of("Series")); at_tap(&ui, DU_KEY_ENTER); at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB); click(149); click(406); click(412);
+    assert(!s.props.advanced); click(101);
+    st = read_file(); t = task(&st, "Series"); assert(t->repeat_minutes == 0 && t->repeat_duration == 0 && !t->repeat_kill && t->interval == 2);
+    /* the options belong to their kinds: a weekly task keeps its mask and every N, a one-time task has no end date or interval, an event task nothing */
+    select_row(row_of("Series")); at_tap(&ui, DU_KEY_ENTER); at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB);
+    put(131, "09:00"); put(133, "2026-10-20"); click(124); click(101);                                      /* One time only */
+    st = read_file(); t = task(&st, "Series"); assert(t->kind == ST_ONCE && t->interval == 0 && t->end.year == 0 && t->month_week == 0);
+    select_row(row_of("Series")); at_tap(&ui, DU_KEY_ENTER); at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB); click(149);
+    click(406); put(408, "15"); put(410, "1:00"); click(412); click(101);                                  /* a one-time task may repeat */
+    st = read_file(); t = task(&st, "Series"); assert(t->kind == ST_ONCE && t->repeat_minutes == 15 && t->repeat_duration == 60);
+    select_row(row_of("Series")); at_tap(&ui, DU_KEY_ENTER); at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB);
+    assert(!du_get(&ui, 149)->hidden); click(126); assert(du_get(&ui, 149)->hidden); click(101);          /* When I log on: no Advanced button, no repeat */
+    st = read_file(); t = task(&st, "Series"); assert(t->kind == ST_AT_LOGON && t->repeat_minutes == 0 && t->repeat_duration == 0);
+    /* a task made At startup (or created so) carries the boot it was created in */
+    st_boot_source = test_boot;
+    select_row(row_of("Series")); at_tap(&ui, DU_KEY_ENTER); at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB); click(125); click(101);
+    st = read_file(); t = task(&st, "Series"); assert(t->kind == ST_AT_START && !strcmp(t->boot, "boot-gui"));
+    for (unsigned i = 0; i < st.count; i++) if (!strcmp(st.t[i].name, "Series")) snprintf(st.t[i].boot, ST_BOOT, "boot-old");
+    write_store(&st); stui_refresh(&s);
+    select_row(row_of("Series")); at_tap(&ui, DU_KEY_ENTER); click(101);
+    st = read_file(); t = task(&st, "Series"); assert(t->kind == ST_AT_START && !strcmp(t->boot, "boot-old"));    /* unchanged kind: the stamp is kept */
+    select_row(row_of("Series")); at_tap(&ui, DU_KEY_ENTER); at_chord(&ui, DU_KEY_LCTRL, DU_KEY_TAB); click(126); click(101);
+    st = read_file(); t = task(&st, "Series"); assert(t->kind == ST_AT_LOGON && !t->boot[0]);
+    open_wizard(); next(); put(22, "/bin/greet"); next(); put(24, "Wizard boot"); click(34); next(); next();
+    st = read_file(); t = task(&st, "Wizard boot"); assert(t && t->kind == ST_AT_START && !strcmp(t->boot, "boot-gui"));
+    st_boot_source = NULL;
+    st = read_file(); st_remove(&st, "Nth"); st_remove(&st, "Series"); st_remove(&st, "Wizard boot"); write_store(&st); stui_refresh(&s);
 
     /* A full folder: Finish says so, nothing is written. */
     st_init(&st);

@@ -281,82 +281,15 @@
      ]
     },
     {
-     "name": "post-1",
+     "name": "post-info",
      "check": "engine",
      "required": false,
-     "timeout": 240,
-     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=MessageBox title=\"[^\"]*\" text=\"[^\"]*\" buttons=00000002 result=pending$",
      "settle": 3,
      "actions": [
       {
-       "screendump": "hl-post-1"
-      },
-      {
-       "keys": "n"
-      }
-     ],
-     "screen_settle": {
-      "changed": true,
-      "stable": 3,
-      "timeout": 60,
-      "small_px": 16384
-     },
-     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
-    },
-    {
-     "name": "post-2",
-     "check": "engine",
-     "required": false,
-     "timeout": 240,
-     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
-     "settle": 3,
-     "actions": [
-      {
-       "screendump": "hl-post-2"
-      },
-      {
-       "keys": "n"
-      }
-     ],
-     "screen_settle": {
-      "changed": true,
-      "stable": 3,
-      "timeout": 60,
-      "small_px": 16384
-     },
-     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
-    },
-    {
-     "name": "post-3",
-     "check": "engine",
-     "required": false,
-     "timeout": 240,
-     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
-     "settle": 3,
-     "actions": [
-      {
-       "screendump": "hl-post-3"
-      },
-      {
-       "keys": "n"
-      }
-     ],
-     "screen_settle": {
-      "changed": true,
-      "stable": 3,
-      "timeout": 60,
-      "small_px": 16384
-     },
-     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
-    },
-    {
-     "name": "post-finish",
-     "check": "engine",
-     "required": false,
-     "settle": 3,
-     "actions": [
-      {
-       "screendump": "hl-post-finish"
+       "screendump": "hl-post-info"
       },
       {
        "keys": "ret"
@@ -364,18 +297,77 @@
      ],
      "screen_settle": {
       "changed": true,
-      "stable": 5,
+      "stable": 3,
       "timeout": 60,
       "small_px": 16384
      },
-     "note": "Enter = Fine / Finish (restart-later already chosen with N)"
+     "note": "fx-gamesquit (acc-hl 5ceebbb2): after the copy the IS5 engine reports that DirectX is current in a MessageBox with OK only (buttons=00000002, IDOK); N, which the old post-1 sent, is no key of an OK box on Windows 98 either, so the box stayed and the setup never went on. Enter = OK"
+    },
+    {
+     "name": "post-question",
+     "check": "engine",
+     "required": false,
+     "timeout": 20,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=MessageBox title=\"[^\"]*\" text=\"[^\"]*\" buttons=000000c0 result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-question"
+      },
+      {
+       "keys": "n"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60,
+      "small_px": 16384
+     },
+     "note": "a Yes/No question (buttons=000000c0: IDYES and IDNO), the DirectX offer when the installed DirectX is older: N = No"
+    },
+    {
+     "name": "post-components",
+     "check": "engine",
+     "required": false,
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=CreateDialog title=\"Selezione componenti\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-components"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60,
+      "small_px": 16384
+     },
+     "note": "fx-gamesquit: the optional components page after the copy (Opzione1..9, < Indietro, Avanti >, Annulla; acc-hl 5ceebbb2 serial 7484): Enter = Avanti with the setup's default choices. It got no key before, and w-shutdown's Esc opened Esci dall'installazione over it"
     },
     {
      "name": "engine-exit",
      "check": "engine",
-     "timeout": 300,
-     "required": false,
-     "wait": "^\\[win32\\] exit pid=<<engine>> code=(?P<engine_code>[0-9a-f]{8}) "
+     "timeout": 600,
+     "on_fail": "continue",
+     "wait": "^\\[win32\\] exit pid=<<engine>> code=(?P<engine_code>[0-9a-f]{8}) ",
+     "fallback": {
+      "actions": [
+       {
+        "screendump": "hl-engine-waiting"
+       },
+       {
+        "keys": "ret"
+       }
+      ],
+      "timeout": 300,
+      "counts_as": "pass"
+     },
+     "note": "fx-gamesquit: the IS5 engine finishes by itself after the components page (acc-hl 5ceebbb2: IsUn0410.exe, 'Installazione completata.', exit code 0). Required now: Shut Down while the setup still runs is refused by it (WM_QUERYENDSESSION; desktop 'end-session cancelled at=0'), as Windows 98 refuses it, and the run then stopped without the files reaching the disk (acc-hl-play found no hl.exe). A finish page still waiting after 600 s gets Enter (Fine)"
     },
     {
      "name": "w-shutdown",
@@ -719,82 +711,15 @@
      ]
     },
     {
-     "name": "post-1",
+     "name": "post-info",
      "check": "engine",
      "required": false,
-     "timeout": 240,
-     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=MessageBox title=\"[^\"]*\" text=\"[^\"]*\" buttons=00000002 result=pending$",
      "settle": 3,
      "actions": [
       {
-       "screendump": "hl-post-1"
-      },
-      {
-       "keys": "n"
-      }
-     ],
-     "screen_settle": {
-      "changed": true,
-      "stable": 3,
-      "timeout": 60,
-      "small_px": 16384
-     },
-     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
-    },
-    {
-     "name": "post-2",
-     "check": "engine",
-     "required": false,
-     "timeout": 240,
-     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
-     "settle": 3,
-     "actions": [
-      {
-       "screendump": "hl-post-2"
-      },
-      {
-       "keys": "n"
-      }
-     ],
-     "screen_settle": {
-      "changed": true,
-      "stable": 3,
-      "timeout": 60,
-      "small_px": 16384
-     },
-     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
-    },
-    {
-     "name": "post-3",
-     "check": "engine",
-     "required": false,
-     "timeout": 240,
-     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
-     "settle": 3,
-     "actions": [
-      {
-       "screendump": "hl-post-3"
-      },
-      {
-       "keys": "n"
-      }
-     ],
-     "screen_settle": {
-      "changed": true,
-      "stable": 3,
-      "timeout": 60,
-      "small_px": 16384
-     },
-     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
-    },
-    {
-     "name": "post-finish",
-     "check": "engine",
-     "required": false,
-     "settle": 3,
-     "actions": [
-      {
-       "screendump": "hl-post-finish"
+       "screendump": "hl-post-info"
       },
       {
        "keys": "ret"
@@ -802,18 +727,77 @@
      ],
      "screen_settle": {
       "changed": true,
-      "stable": 5,
+      "stable": 3,
       "timeout": 60,
       "small_px": 16384
      },
-     "note": "Enter = Fine / Finish (restart-later already chosen with N)"
+     "note": "fx-gamesquit (acc-hl 5ceebbb2): after the copy the IS5 engine reports that DirectX is current in a MessageBox with OK only (buttons=00000002, IDOK); N, which the old post-1 sent, is no key of an OK box on Windows 98 either, so the box stayed and the setup never went on. Enter = OK"
+    },
+    {
+     "name": "post-question",
+     "check": "engine",
+     "required": false,
+     "timeout": 20,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=MessageBox title=\"[^\"]*\" text=\"[^\"]*\" buttons=000000c0 result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-question"
+      },
+      {
+       "keys": "n"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60,
+      "small_px": 16384
+     },
+     "note": "a Yes/No question (buttons=000000c0: IDYES and IDNO), the DirectX offer when the installed DirectX is older: N = No"
+    },
+    {
+     "name": "post-components",
+     "check": "engine",
+     "required": false,
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=CreateDialog title=\"Selezione componenti\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-components"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60,
+      "small_px": 16384
+     },
+     "note": "fx-gamesquit: the optional components page after the copy (Opzione1..9, < Indietro, Avanti >, Annulla; acc-hl 5ceebbb2 serial 7484): Enter = Avanti with the setup's default choices. It got no key before, and w-shutdown's Esc opened Esci dall'installazione over it"
     },
     {
      "name": "engine-exit",
      "check": "engine",
-     "timeout": 300,
-     "required": false,
-     "wait": "^\\[win32\\] exit pid=<<engine>> code=(?P<engine_code>[0-9a-f]{8}) "
+     "timeout": 600,
+     "on_fail": "continue",
+     "wait": "^\\[win32\\] exit pid=<<engine>> code=(?P<engine_code>[0-9a-f]{8}) ",
+     "fallback": {
+      "actions": [
+       {
+        "screendump": "hl-engine-waiting"
+       },
+       {
+        "keys": "ret"
+       }
+      ],
+      "timeout": 300,
+      "counts_as": "pass"
+     },
+     "note": "fx-gamesquit: the IS5 engine finishes by itself after the components page (acc-hl 5ceebbb2: IsUn0410.exe, 'Installazione completata.', exit code 0). Required now: Shut Down while the setup still runs is refused by it (WM_QUERYENDSESSION; desktop 'end-session cancelled at=0'), as Windows 98 refuses it, and the run then stopped without the files reaching the disk (acc-hl-play found no hl.exe). A finish page still waiting after 600 s gets Enter (Fine)"
     },
     {
      "name": "menu-refresh",

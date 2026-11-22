@@ -325,6 +325,19 @@ static void test_startup_display3d_bootcfg(void)
     SINGLE("DISPLAY3D agp=1", 0); HAS(o, "apply at the next start"); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=1\npresent_overlap=0\n")); free(o);
     SINGLE("DISPLAY3D PRESENT_OVERLAP=1", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=1\npresent_overlap=1\n")); free(o);
     SINGLE("DISPLAY3D agp=2", 2); free(o);
+    /* fx-q3cpu round 6: shadow=auto|0|1 (X.Org Option "ShadowStatus"),
+     * shown as auto by default and never written while auto. */
+    SINGLE("DISPLAY3D", 0); HAS(o, "agp=1\npresent_overlap=1\nshadow=auto\n"); free(o);
+    SINGLE("DISPLAY3D shadow=0", 0); HAS(o, "shadow=0\n"); HAS(o, "apply at the next start");
+    assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=1\npresent_overlap=1\nshadow=0\n")); free(o);
+    HAS(audit_log, "display3d agp=1 present_overlap=1 shadow=0");
+    SINGLE("DISPLAY3D", 0); HAS(o, "shadow=0\n"); free(o);
+    SINGLE("DISPLAY3D AGP=0 SHADOW=1", 0); assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=0\npresent_overlap=1\nshadow=1\n")); free(o);
+    SINGLE("DISPLAY3D shadow=AUTO", 0); HAS(o, "shadow=auto\n");
+    assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=0\npresent_overlap=1\n")); free(o);
+    SINGLE("DISPLAY3D shadow=2", 2); free(o);
+    SINGLE("DISPLAY3D shadow=", 2); free(o);
+    assert(!strcmp(setting_text[TERM_SETTING_DISPLAY3D], "agp=0\npresent_overlap=1\n"));
 
     SINGLE("BOOTCFG", 0); HAS(o, "Startup selection: Normal startup"); HAS(o, "ScanDisk after an improper shutdown: Ask"); free(o);
     SINGLE("BOOTCFG /STARTUP SELECTIVE -NETWORK -SOUND /MENU ON", 0);

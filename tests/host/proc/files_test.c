@@ -1208,6 +1208,11 @@ int optical_eject(struct storage *s,unsigned drive,uint32_t gen)
     if (gen!=321) return -FS_EIO;
     optical_removals++; return media_result;
 }
+/* fx-usbstick round 2: this observation backend has no USB card reader
+ * (the empty-reader letter is tested by test_storage_namespace). Weak:
+ * harnesses that also link mount.c (native disk, diskmgmt2) get the real one. */
+__attribute__((weak)) struct blkdev *storage_removable_empty_locked(struct storage *s,unsigned drive)
+{ (void)s;(void)drive; return 0; }
 /* MEDIA_GET_VOLUME formats stable IDs with the production bounded formatter. */
 #include "../../../src/kernel/lib/fmt.c"
 #include "../../../src/kernel/drivers/media_dev.c"

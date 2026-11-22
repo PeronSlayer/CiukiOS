@@ -224,6 +224,45 @@ int main(void) {
     w32_heap_thread_detach();
     CHECK(!RtlDestroyHeap(lfh));
 
+    /* fx-q3cpu round 3: the exports Windows' ntdll has over Wine's functions:
+     * RtlGetProcessHeaps (the main heap first; nothing stored when the
+     * array is too small), Query/SetHeapInformation (compatibility 0/2),
+     * the user value and flags of a block, and RtlCompactHeap (largest
+     * committed free block; Wine's own is a stub returning 0). */
+    {
+        void *extra = RtlCreateHeap(HEAP_GROWABLE, 0, 0, 0, 0, 0);
+        void *list[16] = {0};
+        ULONG total = RtlGetProcessHeaps(0, 0);
+        CHECK(total >= 3 && total <= 16 && RtlGetProcessHeaps(16, list) == total && list[0] == process);
+        unsigned seen = 0;
+        for (ULONG i = 0; i < total; i++) seen += list[i] == crt || list[i] == extra;
+        CHECK(seen == 2);
+        void *few[2] = {(void *)1, (void *)2};
+        CHECK(RtlGetProcessHeaps(2, few) == total && few[0] == (void *)1 && few[1] == (void *)2);
+        ULONG info = 7; uintptr_t got = 0;
+        CHECK(!RtlQueryHeapInformation(extra, 0, &info, sizeof(info), &got) && info == 0 && got == sizeof(info));
+        info = 2;
+        CHECK(!RtlSetHeapInformation(extra, 0, &info, sizeof(info)));
+        CHECK(!RtlQueryHeapInformation(extra, 0, &info, sizeof(info), &got) && info == 2);
+        CHECK(RtlQueryHeapInformation(extra, 0, &info, 2, &got) == (NTSTATUS)0xc0000023 && got == sizeof(info));
+        CHECK(RtlQueryHeapInformation(extra, 5, &info, sizeof(info), &got) == (NTSTATUS)0xc0000003);
+        /* HEAP_SETTABLE_USER_VALUE (0x100) gives the block its user value. */
+        void *block = RtlAllocateHeap(extra, 0x100, 1000), *value = 0;
+        ULONG user_flags = 0;
+        CHECK(block && RtlSetUserValueHeap(extra, 0, block, (void *)0x1234));
+        CHECK(RtlSetUserFlagsHeap(extra, 0, block, 0, 0x200));
+        CHECK(RtlGetUserInfoHeap(extra, 0, block, &value, &user_flags) && value == (void *)0x1234 && user_flags == 0x200);
+        void *small = RtlAllocateHeap(extra, 0, 64);
+        CHECK(small && RtlFreeHeap(extra, 0, block));
+        ULONG largest = RtlCompactHeap(extra, 0);
+        CHECK(largest >= 1000);
+        CHECK(RtlFreeHeap(extra, 0, small) && !RtlDestroyHeap(extra));
+        CHECK(RtlGetProcessHeaps(16, list) == total - 1);
+        static uint32_t not_a_heap[64];
+        NtCurrentTeb()->LastErrorValue = 0;
+        CHECK(!RtlCompactHeap(not_a_heap, 0) && NtCurrentTeb()->LastErrorValue == 6);
+    }
+
     /* heap-zero: new and grown bytes are zero even in reused blocks. */
     void *shim = RtlCreateHeap(0, 0, 0, 0, 0, 0);
     uint8_t *dirty = RtlAllocateHeap(shim, 0, 200);

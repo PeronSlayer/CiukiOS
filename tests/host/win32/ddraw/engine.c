@@ -1393,6 +1393,200 @@ static void convert555_exhaustive(void) {
   assert(fast[65536] == 0xa5a5 && fast[65537] == 0xa5a5);
   puts("PASS fx-hlfix 555 shim: word-wide conversion equals the DIB engine for all 65536 values");
 }
+/* fx-gamesquit: the span-based Blt (sdk/win32/ddraw/blit.c) against the
+ * earlier per-pixel loop, kept here verbatim as the reference: random
+ * formats (8, 16 565/555, 24, 32 bpp, mixed layouts for the converting
+ * path), rectangles reaching outside the surface, stretches, mirrors, the
+ * sixteen source/destination ROPs, colour fills, source and destination keys
+ * (surface and override), clip lists of 1..4 rectangles that may overlap or
+ * lie outside, and a source that is the destination itself. Every byte of the
+ * destination, pitch padding included, must equal the reference. */
+static uint32_t blt_seed = 0x9e3779b9u;
+static uint32_t blt_rand(uint32_t n) {
+  blt_seed ^= blt_seed << 13;
+  blt_seed ^= blt_seed >> 17;
+  blt_seed ^= blt_seed << 5;
+  return n ? blt_seed % n : 0;
+}
+static BOOL blt_ref_key(DWORD v, DDKEY k) { return v >= k.low && v <= k.high; }
+static void blt_reference(struct w32_dib *d, const struct w32_dib *input,
+                          RECT dr, RECT sr, BOOL use_source, BOOL fill,
+                          DWORD fill_value, unsigned rop, DWORD effects,
+                          const RECT *clips, DWORD count, BOOL source_key,
+                          DDKEY sk, BOOL dest_key, DDKEY dk) {
+  BOOL raw = use_source && input->bpp == d->bpp &&
+             input->masks[0] == d->masks[0] && input->masks[1] == d->masks[1] &&
+             input->masks[2] == d->masks[2];
+  LONG left = dr.left < 0 ? 0 : dr.left, top = dr.top < 0 ? 0 : dr.top,
+       right = dr.right, bottom = dr.bottom;
+  if (right > (LONG)d->width) right = d->width;
+  if (bottom > (LONG)d->height) bottom = d->height;
+  for (LONG y = top; y < bottom; y++)
+    for (LONG x = left; x < right; x++) {
+      BOOL in = 0;
+      for (DWORD i = 0; i < count; i++)
+        if (x >= clips[i].left && x < clips[i].right && y >= clips[i].top && y < clips[i].bottom) in = 1;
+      if (!in) continue;
+      DWORD mask = d->bpp == 8 ? 255 : d->masks[0] | d->masks[1] | d->masks[2];
+      DWORD dp = w32_dib_raw(d, x, y) & mask;
+      if (dest_key && !blt_ref_key(dp, dk)) continue;
+      DWORD sp = 0;
+      if (use_source && !fill) {
+        LONG sx = (LONG)((uint64_t)(x - dr.left) * (sr.right - sr.left) / (dr.right - dr.left));
+        LONG sy = (LONG)((uint64_t)(y - dr.top) * (sr.bottom - sr.top) / (dr.bottom - dr.top));
+        if (effects & DDBLTFX_MIRRORLEFTRIGHT) sx = sr.right - sr.left - 1 - sx;
+        if (effects & DDBLTFX_MIRRORUPDOWN) sy = sr.bottom - sr.top - 1 - sy;
+        DWORD source_mask = input->bpp == 8 ? 255 : input->masks[0] | input->masks[1] | input->masks[2];
+        sx += sr.left; sy += sr.top;
+        sp = w32_dib_raw(input, sx, sy) & source_mask;
+        if (source_key && blt_ref_key(sp, sk)) continue;
+        if (!raw) sp = w32_dib_encode(d, w32_dib_rgb(input, sx, sy));
+      }
+      w32_dib_put(d, x, y, fill ? fill_value : w32_gdi_rop3(rop, 0, sp, dp));
+    }
+}
+static void blt_set_format(DD *surface, DWORD bpp, BOOL x555) {
+  struct w32_dib *dib = &((struct dd_surface *)surface->owner)->dib;
+  if (bpp == 16 && x555) { dib->masks[0] = 0x7c00; dib->masks[1] = 0x3e0; dib->masks[2] = 31; }
+  if (bpp == 8) for (unsigned i = 0; i < 256; i++) dib->colors[i] = (i * 0x9b1d3u) & 0xffffff;
+}
+static RECT blt_rect(LONG w, LONG h, BOOL outside) {
+  LONG l, t, r, b;
+  if (outside) {
+    l = (LONG)blt_rand((DWORD)w + 8) - 6; t = (LONG)blt_rand((DWORD)h + 8) - 6;
+    r = l + 1 + (LONG)blt_rand((DWORD)w + 10); b = t + 1 + (LONG)blt_rand((DWORD)h + 10);
+  } else {
+    l = (LONG)blt_rand((DWORD)w); t = (LONG)blt_rand((DWORD)h);
+    r = l + 1 + (LONG)blt_rand((DWORD)(w - l)); b = t + 1 + (LONG)blt_rand((DWORD)(h - t));
+  }
+  return (RECT){l, t, r, b};
+}
+static void blt_differential(void) {
+  static const DWORD depths[4] = {8, 16, 24, 32};
+  DD *d = device();
+  unsigned compared = 0, spans = 0;
+  for (unsigned iteration = 0; iteration < 6000; iteration++) {
+    DWORD dbpp = depths[blt_rand(4)], sbpp = blt_rand(5) ? dbpp : depths[blt_rand(4)];
+    BOOL d555 = dbpp == 16 && blt_rand(3) == 0, s555 = sbpp == dbpp ? d555 : sbpp == 16 && blt_rand(2);
+    LONG tw = 1 + (LONG)blt_rand(40), th = 1 + (LONG)blt_rand(24);
+    LONG sw = 1 + (LONG)blt_rand(40), sh = 1 + (LONG)blt_rand(24);
+    BOOL same = blt_rand(6) == 0;
+    DD *t = surface(d, (DWORD)tw, (DWORD)th, dbpp, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+    blt_set_format(t, dbpp, d555);
+    DD *s = same ? t : surface(d, (DWORD)sw, (DWORD)sh, sbpp, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+    if (!same) blt_set_format(s, sbpp, s555);
+    struct w32_dib *td = &((struct dd_surface *)t->owner)->dib, *sd = &((struct dd_surface *)s->owner)->dib;
+    if (same) { sw = tw; sh = th; }
+    for (DWORD i = 0; i < td->size; i++) td->bits[i] = (uint8_t)blt_rand(256);
+    if (!same) for (DWORD i = 0; i < sd->size; i++) sd->bits[i] = (uint8_t)blt_rand(256);
+    if (blt_rand(4) == 0) {   /* long runs: equal values make keys and fills meet */
+      for (DWORD i = 0; i < td->size; i++) td->bits[i] &= 3;
+      for (DWORD i = 0; i < sd->size; i++) sd->bits[i] &= 3;
+    }
+    DWORD flags = DDBLT_WAIT, effects = 0;
+    DDFX fx = {.size = sizeof(fx)};
+    BOOL fill = blt_rand(8) == 0, use_source = !fill;
+    unsigned rop = 0xcc;
+    if (!fill && blt_rand(3) == 0) {
+      unsigned v = blt_rand(16);
+      rop = (v << 4) | v;
+      flags |= DDBLT_ROP;
+      fx.rop = (DWORD)rop << 16;
+    }
+    if (fill) { flags |= DDBLT_COLORFILL; fx.fill = blt_seed; }
+    RECT sr = blt_rect(sw, sh, 0);
+    BOOL unscaled = blt_rand(2);
+    RECT dr = unscaled ? (RECT){0, 0, sr.right - sr.left, sr.bottom - sr.top} : blt_rect(tw, th, blt_rand(3) == 0);
+    if (unscaled) {
+      LONG ox = (LONG)blt_rand((DWORD)tw + 6) - 3, oy = (LONG)blt_rand((DWORD)th + 6) - 3;
+      dr.left += ox; dr.right += ox; dr.top += oy; dr.bottom += oy;
+    }
+    if (!fill && blt_rand(6) == 0) { effects = 1 + blt_rand(3); effects = (effects & 1 ? 2 : 0) | (effects & 2 ? 4 : 0); flags |= DDBLT_DDFX; fx.effects = effects; }
+    DWORD smask = sd->bpp == 8 ? 255 : sd->masks[0] | sd->masks[1] | sd->masks[2];
+    DWORD dmask = td->bpp == 8 ? 255 : td->masks[0] | td->masks[1] | td->masks[2];
+    BOOL source_key = !fill && blt_rand(4) == 0, dest_key = blt_rand(6) == 0;
+    DDKEY sk = {0, 0}, dk = {0, 0};
+    if (source_key) {
+      DWORD a = w32_dib_raw(sd, (int)blt_rand((DWORD)sw), (int)blt_rand((DWORD)sh)) & smask, b = a + blt_rand(3);
+      sk = (DDKEY){a, b};
+      if (blt_rand(2)) { flags |= DDBLT_KEYSRCOVERRIDE; fx.srckey = sk; }
+      else { assert(KEY(s, DDCKEY_SRCBLT | (b != a ? DDCKEY_COLORSPACE : 0), &sk) == 0); flags |= DDBLT_KEYSRC; }
+    }
+    if (dest_key) {
+      DWORD a = w32_dib_raw(td, (int)blt_rand((DWORD)tw), (int)blt_rand((DWORD)th)) & dmask, b = a + blt_rand(200);
+      dk = (DDKEY){a, b};
+      if (blt_rand(2)) { flags |= DDBLT_KEYDESTOVERRIDE; fx.destkey = dk; }
+      else { assert(KEY(t, DDCKEY_DESTBLT | (b != a ? DDCKEY_COLORSPACE : 0), &dk) == 0); flags |= DDBLT_KEYDEST; }
+    }
+    RECT clips[4] = {{0, 0, tw, th}};
+    DWORD count = 1;
+    DD *clipper = 0;
+    if (blt_rand(3) == 0) {
+      count = 1 + blt_rand(4);
+      struct { RGNDATAHEADER h; RECT r[4]; } region = {{32, 1, count, count * sizeof(RECT), {0, 0, 0, 0}}, {{0}}};
+      for (DWORD i = 0; i < count; i++) region.r[i] = clips[i] = blt_rect(tw, th, blt_rand(2));
+      assert(DirectDrawCreateClipper(0, &clipper, 0) == 0);
+      assert(METHOD(clipper, 7, DDRESULT (*)(DD *, RGNDATA *, DWORD))(clipper, (RGNDATA *)&region, 0) == 0);
+      assert(METHOD(t, 28, DDRESULT (*)(DD *, DD *))(t, clipper) == 0);
+    }
+    uint8_t *expected = malloc(td->size), *source = malloc(sd->size);
+    assert(expected && source);
+    memcpy(expected, td->bits, td->size);
+    memcpy(source, sd->bits, sd->size);
+    struct w32_dib ref = *td, input = *sd;
+    ref.bits = expected;
+    input.bits = source;
+    blt_reference(&ref, &input, dr, sr, use_source, fill, fx.fill, rop, effects, clips, count,
+                  source_key, sk, dest_key, dk);
+    DDRESULT r = BLT(t, &dr, fill ? 0 : s, fill ? 0 : &sr, flags, &fx);
+    assert(r == 0);
+    if (memcmp(td->bits, expected, td->size)) {
+      printf("FAIL blt-differential iteration=%u dbpp=%u sbpp=%u d555=%d s555=%d same=%d fill=%d rop=%02x effects=%u "
+             "sk=%d dk=%d clips=%u dr=%ld,%ld,%ld,%ld sr=%ld,%ld,%ld,%ld\n", iteration, dbpp, sbpp, d555, s555, same,
+             fill, rop, effects, source_key, dest_key, count, (long)dr.left, (long)dr.top, (long)dr.right,
+             (long)dr.bottom, (long)sr.left, (long)sr.top, (long)sr.right, (long)sr.bottom);
+      abort();
+    }
+    compared++;
+    spans += count;
+    free(expected);
+    free(source);
+    if (clipper) RELEASE(clipper);
+    if (!same) RELEASE(s);
+    RELEASE(t);
+  }
+  clean(d);
+  printf("PASS blt-differential compared=%u clip_rects=%u\n", compared, spans);
+}
+/* The cost of one full 640x480 frame through Blt (the Worms front end's
+ * per-frame copies): unscaled copy, keyed copy and colour fill. */
+static void blt_benchmark(void) {
+  DD *d = device();
+  static const DWORD depths[2] = {8, 16};
+  for (unsigned k = 0; k < 2; k++) {
+    DWORD bpp = depths[k];
+    DD *s = surface(d, 640, 480, bpp, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY),
+       *t = surface(d, 640, 480, bpp, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+    authored(s, 1);
+    DDKEY key = {pattern(3, 2, 1, bpp), pattern(3, 2, 1, bpp)};
+    assert(KEY(s, DDCKEY_SRCBLT, &key) == 0);
+    DDFX fill = {.size = sizeof(fill), .fill = 0x21};
+    static const char *const names[3] = {"copy", "keyed", "fill"};
+    for (unsigned op = 0; op < 3; op++) {
+      struct timespec start, end;
+      clock_gettime(CLOCK_MONOTONIC, &start);
+      for (unsigned i = 0; i < 50; i++)
+        assert(BLT(t, 0, op == 2 ? 0 : s, 0, DDBLT_WAIT | (op == 1 ? DDBLT_KEYSRC : 0) | (op == 2 ? DDBLT_COLORFILL : 0),
+                   op == 2 ? &fill : 0) == 0);
+      clock_gettime(CLOCK_MONOTONIC, &end);
+      uint64_t ns = (uint64_t)(end.tv_sec - start.tv_sec) * 1000000000ull + end.tv_nsec - start.tv_nsec;
+      printf("BENCH blt_640480x%u_%s_ns=%llu iterations=50\n", bpp, names[op], (unsigned long long)(ns / 50));
+    }
+    RELEASE(s);
+    RELEASE(t);
+  }
+  clean(d);
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
   w32_ddraw_set_backend(&backend);
@@ -1410,8 +1604,11 @@ int main(int argc, char **argv) {
     callback_lifetime();
   else if (!strcmp(argv[1], "concurrency"))
     concurrency();
-  else if (!strcmp(argv[1], "benchmark"))
+  else if (!strcmp(argv[1], "benchmark")) {
     benchmark();
+    blt_benchmark();
+  } else if (!strcmp(argv[1], "blt-differential"))
+    blt_differential();
   else if (!strcmp(argv[1], "abi"))
     abi();
   else if (!strcmp(argv[1], "state")) {

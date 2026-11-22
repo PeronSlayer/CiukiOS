@@ -373,6 +373,12 @@ static void web_properties(void)
     /* fx-areafix2 (upd12j cp.desktop-web): no desktop items, no rows; the
      * four free settings slots were listed as "(empty desktop item)". */
     assert(du_get(&ui,CP_WEB_LIST)->count==0 && !du_get(&ui,CP_WEB_NEW)->disabled && du_get(&ui,CP_WEB_REMOVE)->disabled);
+    for(int i=0;i<4;i++) {   /* fx-schtasks: a caption over each rectangle field, on its left edge and as wide, 4 px above it, naming it */
+        struct du_widget *caption=du_get(&ui,6211+i),*field=du_get(&ui,CP_WEB_X+i);
+        assert(caption && field && caption->kind==DU_LABEL && field->kind==DU_EDIT && caption->box.x==field->box.x && caption->box.w==field->box.w);
+        assert(field->box.y-(caption->box.y+caption->box.h)>=2 && field->box.y-(caption->box.y+caption->box.h)<=4 && caption->buddy==CP_WEB_X+i);
+    }
+    assert(strstr(du_get(&ui,6211)->text,"Left") && strstr(du_get(&ui,6212)->text,"Top") && strstr(du_get(&ui,6213)->text,"Width") && strstr(du_get(&ui,6214)->text,"Height"));
     du_post(&ui,DU_EV_ACTIVATE,CP_WEB_ENABLE,0);assert(app.cfg.web_enabled);
     du_set_text(du_get(&ui,CP_WEB_URL),"file:///Documents/Desktop.html");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
     assert(du_get(&ui,CP_WEB_LIST)->count==1 && !strcmp(du_get(&ui,CP_WEB_LIST)->items[0].text[0],"file:///Documents/Desktop.html"));

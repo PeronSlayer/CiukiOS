@@ -12,7 +12,7 @@
  * a stalled scheduler (dump at the emergency, kicks withheld at 30 s, the
  * reset); a GPU engine hang event; a healthy machine that is never reset;
  * the counter that never fires (QEMU TCG); a BIOS-disabled APIC with and
- * without "lapic"; the NMI_NOW self-test; SERR and unknown NMIs; sleep;
+ * without watchdog.cfg lapic=1; the NMI_NOW self-test; SERR and unknown NMIs; sleep;
  * an orderly restart and a fatal screen; a NO_REBOOT strap.
  * Build: tests/host/hangdiag_test.c + core/hangdiag_model.c + core/netlog.c
  * with -DNETLOG_HOST (scripts/test/host_kernel_tests.sh).
@@ -235,6 +235,12 @@ bool power_watchdog_armed(void) { return restart_fenced; }
 static struct system_watchdog wd_cfg = {SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
 static bool wd_cfg_present;
 const struct system_watchdog *system_watchdog_settings(void) { return wd_cfg_present ? &wd_cfg : 0; }
+/* A watchdog.cfg read at this boot (machine() starts without one). */
+#define D SYSTEM_WD_DEFAULT
+static void cfg(int tco, int nmi, int lapic)
+{
+    wd_cfg = (struct system_watchdog){(int8_t)tco, (int8_t)nmi, (int8_t)lapic}; wd_cfg_present = true;
+}
 /* The standby flush (core/storage_power.c): -EAGAIN while pending, then the
  * result, at most 10 s after the request (absolute PIT milliseconds). */
 static int storage_result; static unsigned storage_syncs, storage_polls, netlog_flushes;
@@ -288,6 +294,7 @@ static unsigned nmi_ms;
 static void machine(bool apic_on, const char *options)
 {
     memset(&hw, 0, sizeof(hw));
+    wd_cfg = (struct system_watchdog){D, D, D}; wd_cfg_present = false;   /* no watchdog.cfg */
     hw.gen_sts = 0x00000f02u;          /* NO_REBOOT strap value as an example */
     hw.smi_en = 0x0000402bu; hw.tmr = 4; hw.cur = 4; hw.tco1_cnt = 0x0800;
     hw.apicbase = 0xfee00000u | (apic_on ? 0x900u : 0x100u); hw.apic_cpuid = apic_on;
@@ -583,6 +590,57 @@ static void soft_lockup(void)
     printf("PASS soft lockup: dump at the 10 s emergency, kicks withheld at 30 s, reset %u s later\n", resets_at);
 }
 
+/* fx-hangdiag2 round 2 (lead decision 2026-11-22 item 1): the lockup dumps
+ * name a stuck USB topology worker. usb_init registers usb_worker_report
+ * (usb_core.c, fx-usbstick round 2); this fake returns its format for a
+ * worker 31 s into one phase (already `[usb] worker stuck`). */
+static unsigned usb_reports;
+static int usb_report(char *out, size_t cap, bool live)
+{
+    usb_reports++;
+    CHECK(!live);
+    return snprintf(out, cap, "uhci0 task=usb-uhci0 id=12 state=2 depends_on=none phase=bind ms=31000 wait=c0177777 busy=1 site=c0188888 susp=0 pend=1; idle=2/3");
+}
+static void usb_worker_named(void)
+{
+    machine(true, 0); boot(); stuck_frame();
+    usb_reports = 0;
+    hangdiag_usb_reporter(usb_report);
+    hangdiag_start();
+    run(3000, true);
+    hangdiag_phase(HD_PHASE_DESKTOP, 0);
+    stalled = true; stall_since = g_ticks - 10000;
+    uint32_t f = irq_save(); hangdiag_soft_lockup(&stuck, true); irq_restore(f);
+    /* The 10 s soft-lockup dump: RAM, serial and the network, no disk. */
+    CHECK(logged("[hangdiag] usb uhci0 task=usb-uhci0 id=12 state=2 depends_on=none phase=bind ms=31000 wait=c0177777 busy=1 site=c0188888 susp=0 pend=1; idle=2/3"));
+    sent[sent_used] = 0;
+    CHECK(strstr(sent, "[hangdiag] usb uhci0 task=usb-uhci0") && !bb_sectors && usb_reports == 1);
+    CHECK(strstr(log_text, "[hangdiag] display ") < strstr(log_text, "[hangdiag] usb "));
+    /* The withhold at 30 s writes the dump, the USB line too, to the raw sectors. */
+    for (unsigned s = 0; s < 40 && !logged("tco kicks withheld"); s++) run(1000, true);
+    bb_disk[bb_disk_used] = 0;
+    CHECK(logged("tco kicks withheld") && strstr(bb_disk, "[hangdiag] usb uhci0 task=usb-uhci0") && usb_reports == 2);
+    puts(line_of("[hangdiag] usb "));
+    /* The hard-lockup NMI dump names it as well. */
+    machine(true, 0); boot(); stuck_frame();
+    usb_reports = 0;
+    hangdiag_usb_reporter(usb_report);
+    hangdiag_start();
+    run(4000, true);
+    hangdiag_phase(HD_PHASE_DESKTOP, 0);
+    run(12000, false);
+    CHECK(logged("[hangdiag] hard-lockup ms=10000") && logged("[hangdiag] usb uhci0 task=usb-uhci0") && usb_reports == 1);
+    bb_disk[bb_disk_used] = 0;
+    CHECK(strstr(bb_disk, "[hangdiag] usb uhci0"));
+    /* Without a registration (no USB, or an image without fx-usbstick) no line. */
+    machine(true, 0); boot(); stuck_frame(); hangdiag_start(); run(3000, true);
+    stalled = true; stall_since = g_ticks - 10000;
+    f = irq_save(); hangdiag_soft_lockup(&stuck, true); irq_restore(f);
+    CHECK(logged("[hangdiag] soft-lockup ms=10000") && !logged("[hangdiag] usb "));
+    stalled = false;
+    puts("PASS usb worker: the soft-lockup, withhold and hard-lockup dumps name the USB topology workers' phase");
+}
+
 /* Healthy machine for ten minutes: never reset; a recovered stall resumes kicks. */
 static void healthy_and_recovered(void)
 {
@@ -614,13 +672,13 @@ static void nmi_variants(void)
     /* T23 class: APIC disabled by the BIOS, Linux's default without "lapic". */
     machine(false, 0); boot(); hangdiag_start();
     CHECK(logged("[hangdiag] nmi watchdog off reason=apic_disabled_by_bios") && !(hw.apicbase & 0x800));
-    /* With "lapic": re-enabled and put in virtual wire, then checked. */
-    machine(false, "lapic"); boot(); hangdiag_start();
+    /* With watchdog.cfg lapic=1: re-enabled and put in virtual wire, then checked. */
+    machine(false, 0); cfg(D, D, 1); boot(); hangdiag_start();
     CHECK((hw.apicbase & 0x800) && apic_page[0x350 / 4] == 0x700u && apic_page[0x360 / 4] == 0x400u &&
           (apic_page[0xf0 / 4] & 0x3ffu) == 0x3ffu);
     CHECK(logged("lapic=lapic_option"));
-    /* "hangdiag=nonmi": no NMI source, no self-test. */
-    machine(true, "hangdiag=nonmi"); boot(); hangdiag_start();
+    /* nmi=0: no NMI source, no self-test. */
+    machine(true, 0); cfg(D, 0, D); boot(); hangdiag_start();
     CHECK(logged("[hangdiag] nmi watchdog off reason=option") && !logged("nmi selftest"));
     /* NMI_NOW not delivered: the bit is cleared again. */
     machine(true, 0); hw.nmi_now_delivers = false; boot(); hangdiag_start();
@@ -631,7 +689,7 @@ static void nmi_variants(void)
     CHECK(logged("[hangdiag] nmi reason=80 PCI system error (SERR) eip=c0400000") && !(hw.reason & 0x80));
     hangdiag_nmi(&nmi_frame);
     CHECK(logged("[hangdiag] Uhhuh. NMI received for unknown reason 00 eip=c0400000"));
-    puts("PASS NMI sources: dead counter off after 3 s, BIOS-disabled APIC (lapic option), self-test, SERR, unknown");
+    puts("PASS NMI sources: dead counter off after 3 s, BIOS-disabled APIC (watchdog.cfg lapic=1), self-test, SERR, unknown");
 }
 
 static void power_paths(void)
@@ -665,12 +723,12 @@ static void power_paths(void)
     machine(true, 0); hw.strap_no_reboot = true; hw.gen_sts |= 2u; boot(); hangdiag_start();
     CHECK(logged("[hangdiag] tco refused reason=no_reboot_strap") && !hd.tco_armed);
     /* An ICH4-M (same v1 registers, datasheet not checked here): probed and
-     * disarmed unless BOOT.CFG says hangdiag=tco; hangdiag=notco wins. */
+     * disarmed unless watchdog.cfg says tco=1; tco=0 disarms any. */
     machine(true, 0); hw.lpc_id = 0x24cc8086u; boot(); hangdiag_start();
     CHECK(logged("[hangdiag] tco disarmed chip=ICH4-M reason=unqualified_chipset") && (hw.tco1_cnt & 0x0800) && (hw.gen_sts & 2u));
-    machine(true, "hangdiag=tco"); hw.lpc_id = 0x24cc8086u; boot(); hangdiag_start();
+    machine(true, 0); cfg(1, D, D); hw.lpc_id = 0x24cc8086u; boot(); hangdiag_start();
     CHECK(logged("[hangdiag] tco armed chip=ICH4-M"));
-    machine(true, "hangdiag=notco"); boot(); hangdiag_start();
+    machine(true, 0); cfg(0, D, D); boot(); hangdiag_start();
     CHECK(logged("[hangdiag] tco disarmed chip=ICH3-M reason=option"));
     machine(true, 0); hw.lpc_id = 0x71108086u; boot(); hangdiag_start();
     CHECK(logged("[hangdiag] tco absent lpc=71108086") && !logged("tco armed"));
@@ -888,8 +946,8 @@ static void stop_paths(void)
     run(90000, true);
     run(60000, false);
     CHECK(!hw.resets && !logged("hard-lockup"));
-    /* Without a TCO (hangdiag=notco) nothing is armed again. */
-    machine(true, "hangdiag=notco"); boot(); hangdiag_start();
+    /* Without a TCO (tco=0) nothing is armed again. */
+    machine(true, 0); cfg(0, D, D); boot(); hangdiag_start();
     f = irq_save(); hangdiag_stop("reboot"); hangdiag_reboot_returned(); irq_restore(f);
     CHECK(!hd.tco_armed && logged("[hangdiag] reset returned tco=off"));
     puts("PASS stop paths: a stop from task context restores IF and is final, panic entry turns the NMI source off and keeps the TCO, the fatal screen stops it, a returned PCI reset re-arms");
@@ -905,32 +963,32 @@ static void watchdog_settings(void)
     static const char *const bad[] = {"tco=2\n", "tco=\n", "speed=1\n", "TCO=0\n", "tco=0\nagp=1\n", "nmi=01\n"};
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) CHECK(!system_watchdog_parse(bad[i], strlen(bad[i]), &w));
     /* tco=0: probed, the status read for the report, never armed. */
-    wd_cfg = (struct system_watchdog){0, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT}; wd_cfg_present = true;
-    machine(true, 0); boot(); hangdiag_start();
+    machine(true, 0); cfg(0, D, D); boot(); hangdiag_start();
     CHECK(logged("[hangdiag] tco disarmed chip=ICH3-M reason=option") && !hd.tco_armed && (hw.tco1_cnt & 0x0800) && (hw.gen_sts & 2u));
     CHECK(logged("[hangdiag] previous boot:"));
     /* tco=1: an iTCO v1 bridge whose datasheet was not checked here. */
-    wd_cfg.tco = 1;
-    machine(true, 0); hw.lpc_id = 0x24cc8086u; boot(); hangdiag_start();
+    machine(true, 0); cfg(1, D, D); hw.lpc_id = 0x24cc8086u; boot(); hangdiag_start();
     CHECK(logged("[hangdiag] tco armed chip=ICH4-M") && hd.tco_armed);
-    /* "Off" wins: BOOT.CFG's hangdiag=notco (a loader that passes it) over tco=1. */
-    machine(true, "hangdiag=notco"); boot(); hangdiag_start();
-    CHECK(logged("[hangdiag] tco disarmed chip=ICH3-M reason=option"));
-    /* nmi=0: no detector, no NMI_NOW self-test. */
-    wd_cfg = (struct system_watchdog){SYSTEM_WD_DEFAULT, 0, SYSTEM_WD_DEFAULT};
-    machine(true, 0); boot(); hangdiag_start();
-    CHECK(logged("[hangdiag] nmi watchdog off reason=option") && !logged("nmi selftest") && !(hw.evntsel & (1u << 22)));
-    /* lapic=1: a BIOS-disabled APIC is enabled and put in virtual wire. */
-    wd_cfg = (struct system_watchdog){SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, 1};
-    machine(false, 0); boot(); hangdiag_start();
-    CHECK((hw.apicbase & 0x800) && logged("lapic=lapic_option"));
-    /* Defaults with a file that sets nothing. */
-    wd_cfg = (struct system_watchdog){SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT, SYSTEM_WD_DEFAULT};
-    machine(false, 0); boot(); hangdiag_start();
+    /* Lead decision 2026-11-22: watchdog.cfg is the only interface. BOOT.CFG
+     * tokens (which the loader refuses anyway) change nothing: without the
+     * file the defaults hold, with it the file decides. */
+    machine(false, "hangdiag=notco hangdiag=nonmi lapic"); boot(); hangdiag_start();
     CHECK(logged("[hangdiag] tco armed chip=ICH3-M") && logged("[hangdiag] nmi watchdog off reason=apic_disabled_by_bios") &&
           !(hw.apicbase & 0x800));
-    wd_cfg_present = false;
-    puts("PASS watchdog.cfg: grammar (display3d.cfg's), tco=0 never arms, tco=1 arms any iTCO v1, off wins, nmi=0, lapic=1, defaults");
+    machine(true, "hangdiag=tco"); cfg(0, D, D); hw.lpc_id = 0x24cc8086u; boot(); hangdiag_start();
+    CHECK(logged("[hangdiag] tco disarmed chip=ICH4-M reason=option") && !hd.tco_armed);
+    /* nmi=0: no detector, no NMI_NOW self-test. */
+    machine(true, 0); cfg(D, 0, D); boot(); hangdiag_start();
+    CHECK(logged("[hangdiag] nmi watchdog off reason=option") && !logged("nmi selftest") && !(hw.evntsel & (1u << 22)));
+    /* lapic=1: a BIOS-disabled APIC is enabled and put in virtual wire. */
+    machine(false, 0); cfg(D, D, 1); boot(); hangdiag_start();
+    CHECK((hw.apicbase & 0x800) && logged("lapic=lapic_option"));
+    /* Defaults with a file that sets nothing. */
+    machine(false, 0); cfg(D, D, D); boot(); hangdiag_start();
+    CHECK(logged("[hangdiag] tco armed chip=ICH3-M") && logged("[hangdiag] nmi watchdog off reason=apic_disabled_by_bios") &&
+          !(hw.apicbase & 0x800));
+    machine(true, 0);
+    puts("PASS watchdog.cfg: grammar (trial.cfg lines, values 0|1), tco=0 never arms, tco=1 arms any iTCO v1, BOOT.CFG tokens ignored, nmi=0, lapic=1, defaults");
 }
 static jmp_buf provoke_return;
 static bool provoke_irq_off;
@@ -944,7 +1002,7 @@ static void provoked(void)
 {
     /* Refusals: an unknown kind, no armed TCO (nothing would end the hang),
      * storage that refused to stop (nothing changed). */
-    machine(true, "hangdiag=notco"); boot(); stuck_frame(); hangdiag_start();
+    machine(true, 0); cfg(0, D, D); boot(); stuck_frame(); hangdiag_start();
     CHECK(hangdiag_provoke(3) == -EINVAL && hangdiag_provoke(CIUKI_HANG_PROVOKE_SOFT) == -ENODEV && !storage_syncs);
     machine(true, 0); boot(); stuck_frame(); hangdiag_start();
     run(4000, true);
@@ -994,6 +1052,7 @@ int main(void)
     model();
     hard_lockup_and_reset();
     soft_lockup();
+    usb_worker_named();
     healthy_and_recovered();
     nmi_variants();
     power_paths();

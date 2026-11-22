@@ -34,6 +34,8 @@ int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n
  * table; an unqualified service never queues, waits or restores. */
 int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done,bool setup)
 { (void)s; (void)p; (void)n; (void)done; (void)setup; assert(!"unqualified service queued a batch"); return -EIO; }
+int savage2d_drm_queue_more(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done,bool setup)
+{ (void)s; (void)p; (void)n; (void)done; (void)setup; assert(!"unqualified service continued a batch"); return -EIO; }
 int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
 { (void)s; (void)ticket; assert(!"unqualified service waited on the ring"); return -EIO; }
 int savage2d_drm_poll(struct savage2d *s) { (void)s; assert(!"unqualified service polled the ring"); return -EIO; }

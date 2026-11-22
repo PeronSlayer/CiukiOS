@@ -175,3 +175,45 @@ NTSTATUS W32API RtlWalkHeap(void *heap, struct w32_heap_entry *entry) {
         entry->DataSize -= pad;
     return status;
 }
+/* fx-q3cpu round 3 (lead decision 2026-11-21 18:30 item 3): the other NT
+ * heap functions of Wine 10.0's heap.c, exported as Windows' ntdll does
+ * (Wine ntdll.spec: RtlGetProcessHeaps 765, RtlQueryHeapInformation 937,
+ * RtlSetHeapInformation 1014, RtlGetUserInfoHeap 777, RtlSetUserValueHeap
+ * 1041, RtlSetUserFlagsHeap 1040, RtlCompactHeap 543). */
+ULONG W32API RtlGetProcessHeaps(ULONG count, void **heaps) { return wine_RtlGetProcessHeaps(count, (HANDLE *)heaps); }
+NTSTATUS W32API RtlQueryHeapInformation(void *heap, uint32_t info_class, void *info, uintptr_t size,
+                                        uintptr_t *size_out) {
+    return wine_RtlQueryHeapInformation(heap, (HEAP_INFORMATION_CLASS)info_class, info, size, (SIZE_T *)size_out);
+}
+NTSTATUS W32API RtlSetHeapInformation(void *heap, uint32_t info_class, void *info, uintptr_t size) {
+    return wine_RtlSetHeapInformation(heap, (HEAP_INFORMATION_CLASS)info_class, info, size);
+}
+BOOLEAN W32API RtlGetUserInfoHeap(void *heap, ULONG flags, void *ptr, void **user_value, ULONG *user_flags) {
+    return wine_RtlGetUserInfoHeap(heap, flags, ptr, user_value, user_flags);
+}
+BOOLEAN W32API RtlSetUserValueHeap(void *heap, ULONG flags, void *ptr, void *user_value) {
+    return wine_RtlSetUserValueHeap(heap, flags, ptr, user_value);
+}
+BOOLEAN W32API RtlSetUserFlagsHeap(void *heap, ULONG flags, void *ptr, ULONG clear, ULONG set) {
+    return wine_RtlSetUserFlagsHeap(heap, flags, ptr, clear, set);
+}
+/* Windows returns the size of the largest committed free block (Microsoft
+ * Learn, HeapCompact). Wine 10.0's RtlCompactHeap is a FIXME stub returning
+ * 0 (heap.c 2279), so this export is the one that does not call Wine's
+ * function: it reads Wine's own walk (the computation kernel32 HeapCompact
+ * made in round 2). An invalid heap: 0 and ERROR_INVALID_HANDLE. */
+ULONG W32API RtlCompactHeap(void *heap, ULONG flags) {
+    (void)flags;
+    struct w32_heap_entry e = {0};
+    ULONG largest = 0;
+    NTSTATUS status;
+    while (!(status = RtlWalkHeap(heap, &e)))
+        if (!(e.Flags & (W32_HEAP_ENTRY_BUSY | W32_HEAP_ENTRY_REGION | W32_HEAP_ENTRY_UNCOMMITTED)) &&
+            e.DataSize > largest)
+            largest = (ULONG)e.DataSize;
+    if (status != STATUS_NO_MORE_ENTRIES) {
+        wine_heap_set_error(6); /* ERROR_INVALID_HANDLE */
+        return 0;
+    }
+    return largest;
+}

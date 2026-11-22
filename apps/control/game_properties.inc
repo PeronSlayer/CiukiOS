@@ -100,6 +100,7 @@ static void game_load(struct cp_app *a)
 void cp_game_open(struct cp_app *a,unsigned game)
 {
     if (!game || game>DESK_GAME_COUNT || a->joystick_busy || a->game_busy || a->joystick_save_pending) return;
+    startup_finish(a);   /* fx-animfluid round 4: the sheet reads the settings and the inventory */
     a->page=CP_JOYSTICK;a->status[0]=0;a->joystick_game=game;a->game_open=1;game_load(a);build(a);
 }
 static void game_poll(struct cp_app *a)

@@ -193,9 +193,40 @@ static void ui_evidence(void){
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS typed UI evidence: 160 bytes, full arrays, one sanitized line, kernel PID, independent 128/512 process caps and lifecycle reset");
 }
+/* fx-gamesquit round 4: the loader's record of a module placed away from
+ * its preferred base (sdk/win32/ldr/loader.c module_record). The kernel
+ * writes it only for a range the caller maps itself, with exact hex fields,
+ * at most 64 per process plus one suppression line. */
+static void module_records(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.kind=1};
+    strcpy((char *)a.payload,"module check=relocated:7d000000:00400000:00001000 module=C:\\Private\\comcat.dll");
+    w32_diagnostic_record(t,&a);
+    char expect[160];snprintf(expect,sizeof(expect),"[win32] module pid=%u name=comcat.dll preferred=7d000000 base=00400000 size=00001000\n",p->pid);
+    CHECK(!strcmp(diagnostic_log,expect));
+    static const char *const refused[]={
+        "module check=relocated:7d000000:00500000:00001000 module=a.dll",     /* not mapped by the caller */
+        "module check=relocated:7d000000:00400000:00002000 module=a.dll",     /* larger than the mapping */
+        "module check=relocated:00400000:00400000:00001000 module=a.dll",     /* not relocated */
+        "module check=relocated:7d000000:00400000:00000000 module=a.dll",     /* empty */
+        "module check=relocated:7D000000:00400000:00001000 module=a.dll",     /* not the loader's digits */
+        "module check=relocated:7d000000:00400000:0001000 module=a.dll",      /* short field */
+        "module check=relocated:7d000000:00400000:00001000:0 module=a.dll",   /* trailing field */
+        "module check=relocated:7d000000:00400800:00000800 module=a.dll",     /* not a page base */
+        "module check=moved:7d000000:00400000:00001000 module=a.dll",
+    };
+    for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,refused[i]);w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    }
+    strcpy((char *)a.payload,"module check=relocated:7d000000:00400000:00001000 module=b.dll");
+    for(unsigned i=1;i<70;i++){diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK((i<64)==!!strstr(diagnostic_log,"name=b.dll"));}
+    CHECK(p->w32->diagnostics->modules==65);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS module records: relocated bases of the caller's own mappings, exact fields, 64 per process");
+}
 int main(void){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
-    ui_evidence();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+    ui_evidence();module_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
 }

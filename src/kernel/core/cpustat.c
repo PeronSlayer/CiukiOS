@@ -682,8 +682,9 @@ static void cpu_emit(void)
         timing.pic_mask_writes, timing.pic_mask_out_max_us);
     klog_periodic("[kernel] long_paths serial_spin_ms=0 serial_drop=%u console_repaint_ms=%u bootlog_drain_ms=%u bootlog_queued=%u elf_load_ms=%u zero_pages_ms=%u work_max_us=%llu",
         serial_dropped(), ms(path[CPU_CONSOLE]), ms(path[CPU_BOOTLOG]), log.queued, ms(path[CPU_ELF]), ms(path[CPU_ZERO]), work.max_run_us);
-    klog_periodic("[kernel] bootlog writes=%llu bytes=%llu metadata=%llu rotations=%u dropped=%u",
-        log.writes, log.bytes_written, log.metadata_writes, log.rotations, log.dropped);
+    klog_periodic("[kernel] bootlog writes=%llu bytes=%llu metadata=%llu rotations=%u dropped=%u segments=%u/%u reused=%u segment_error=%d",
+        log.writes, log.bytes_written, log.metadata_writes, log.rotations, log.dropped,
+        log.segments, log.segment_max, log.segment_reuses, log.segment_error);
     klog_periodic("[kernel] bootlog dropped_protected=%u dropped_verbose=%u records_protected=%u records_verbose=%u",
         log.dropped_protected, log.dropped_verbose, log.records_dropped_protected, log.records_dropped_verbose);
     klog_periodic("[kernel] bootlog dropped_statistic=%u records_statistic=%u budget_dropped_lines=%u budget_windows=%u",

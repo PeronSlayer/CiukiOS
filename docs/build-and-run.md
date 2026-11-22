@@ -319,9 +319,11 @@ scp -O -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.b
 
 #### 3D hardware-path switches (fx-agpport)
 
-Two switches in `C:\SYSTEM\SETTINGS\display3d.cfg`, read at boot
-(`[settings] display3d agp= present_overlap= source=`), both **off** by
-default. Off is exactly the behaviour before fx-agpport.
+Three switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
+`C:\CiukiOS\System\Settings` on a native layout), read at boot
+(`[settings] display3d agp= present_overlap= shadow= source=`). `agp` and
+`present_overlap` are **off** by default (off is exactly the behaviour
+before fx-agpport); `shadow` is `auto`.
 
 - `agp=1`: Linux agpgart brings up the AGP bridge at the first Mesa client.
   Each client then gets a 16 MiB AGP texture heap. With `agp=0` the bridge
@@ -329,14 +331,28 @@ default. Off is exactly the behaviour before fx-agpport.
   agp=switch_off`).
 - `present_overlap=1`: the 3D presentation keeps one frame in flight. With
   `present_overlap=0` it drains the engine every frame, as before.
+- `shadow=auto|0|1` (fx-q3cpu round 6): the Savage shadow status page,
+  X.Org's `Option "ShadowStatus"`. `auto` (the default, never written to the
+  file) and `1` give the first Mesa client of the boot the page, with agp=0
+  as with agp=1 (upstream enables it for DRI on a PCI bus too); `0` keeps the
+  status registers (`[3d] shadow screen on=0 reason=switch_off`). See
+  `docs/validation/fx-q3cpu.md` section 12. `1` also does what X's
+  `"on"` does without DRI (fx-q3cpu round 7, section 13): from boot, the
+  desktop's 2D engine writes its status words to the last 32 bytes of the
+  cursor page, and the 2D waits read them there rather than the status
+  register (`[accel] savage shadow area on|refused ...`, `area=` and
+  `ddx_shadow=` in `[accel] driver=savage`). Only on the SuperSavage with
+  its command overflow buffer; `auto` and `0` leave the 2D waits on the
+  registers.
 
-Set them over SSH as an administrator. `ciuki-update display3d` goes
+Set them over SSH as an administrator, with `ciuki-update display3d` or the
+command prompt's `DISPLAY3D` (no argument shows the three values). Both go
 through the SYSTEM setting service. A key you do not name keeps its value.
-Both changes take effect at the next boot.
+Changes take effect at the next boot.
 
 AGP fallback (fx-savageagp, `docs/validation/fx-savageagp.md`). Every
 `agp=1` Quake III/Mesa client runs under a durable attempt
-(`C:/system/settings/accel-agp-<vendor>-<device>.cfg`, `[agp] attempt
+(`accel-agp-<vendor>-<device>.cfg` in the SETTINGS folder, `[agp] attempt
 begin|end`). It is cleared only by the client's clean close. If a freeze,
 an engine reset or a refused close leaves the attempt behind, the next agp=1
 client turns AGP off: it plays on the card heap and rewrites `display3d.cfg`
@@ -345,12 +361,28 @@ reason=previous_attempt ...`. Later boots read `[settings] display3d agp=0
 source=display3d.cfg`. To try AGP again, run `ciuki-update display3d agp=1`
 and reboot.
 
+Shadow page fallback (fx-q3cpu round 6): every client that uses the shadow
+status page runs under its own durable attempt
+(`accel-shadow-<vendor>-<device>.cfg`, `[3d] shadow attempt begin|end`), with
+the same rules: an attempt left behind turns the page off for the boot and
+rewrites `display3d.cfg` with `shadow=0` (the other keys kept), logged as
+`[3d] shadow fallback shadow=0 reason=previous_attempt ...`. To use the page
+again, run `ciuki-update display3d shadow=auto` and reboot.
+
+Both fallbacks read `display3d.cfg` back first and change only their own key
+(fx-q3cpu round 7), so a `DISPLAY3D` or `ciuki-update display3d` change made
+earlier in the same boot keeps its values. `[3d] display3d rewrite
+op=agp-fallback|shadow-fallback read=file|empty|invalid|unreadable ...`
+names what the file held and the switches written. A file that cannot be
+read back or does not parse gets this boot's switches with the fallback's key.
+
 ```bash
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=1'
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d present_overlap=1'
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=0 present_overlap=0'   # both off
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d shadow=0'   # status registers only
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 reboot
-ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' | grep -a 'display3d\|\[agp\]\|mesa heaps\|\[3d\] feed\|feed-stop'
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' | grep -a 'display3d\|\[agp\]\|\[pci\] master\|mesa heaps\|\[3d\] shadow\|\[accel\] savage shadow\|\[accel\] driver=savage\|\[3d\] feed\|feed-stop'
 ```
 
 Shell built-ins: `help`, `whoami`, `ciuki-status` (build id, installed
@@ -832,6 +864,74 @@ program is stripped and `setup_program_sha256` is the installed file,
 `installed_sha256`, `installed_bytes`. The per-file `elf` evidence under
 `lua`/`desktop`/`tcc`/`netsurf` still describes the complete build outputs.
 Host tests: `tests/host/test_image_native_strip.py`.
+
+### Symbol map of a build (fx-gamesquit round 3)
+
+The image build writes `symbol-map.json.gz` beside the image (build output,
+never inside the image), so the address profiles a trial machine logs can be
+named against that build's own binaries. One record per module the build
+produced: path in the image, kind (`kernel`, `pe`, `elf`), load ranges and
+symbols as absolute addresses. Format and parser: `scripts/symbol_map.py`.
+
+- Built-in PE DLLs and programs: `make apps` links every PE with
+  `LINK=/map` in the environment (`apps/build_apps.py`; lld-link prepends
+  `LINK` to its command line as MSVC link.exe does, so a recipe's own
+  `/map:<file>` still wins). Each link leaves `<output stem>.map` beside its
+  PE (`opengl32.py` keeps its own in `opengl32-objects/`). The PE bytes do
+  not change. A map is used only when it describes the same link: preferred
+  load address, timestamp (unless a `/brepro` "Repro mode" map) and every
+  exported address of the PE present in it. Otherwise the PE's export table
+  is used and the record says `symbols_from: exports`.
+- The cached Wine "upper" DLLs and programs (`scripts/win32/wine_upper.py`,
+  fx-gamesquit round 4): every link of the recipe adds
+  `-Wl,-map:<cache>/pe/<stem>.map` (recipe field `map`; winegcc passes the
+  option to lld-link unchanged). The map is a side file, so the PE hashes of
+  `config/wine-upper.json` do not move, but the recipe key does: the first
+  `make upper` after the change rebuilds the set once. `upper_dlls.py` copies
+  each map beside its staged PE, where the symbol map finds it. Until that
+  rebuild, and for the other cached Wine lanes (`wsh.py`, `wine_help.py`,
+  `wine9_d3d.py`), the records stay `symbols_from: exports`.
+- Native programs and services (ELF32 ET_EXEC, all at 0x400000): their
+  `.symtab`, which `--strip-debug` keeps.
+- The kernel: the complete `build/f0/VMM.ELF`.
+- `identity` is the installed identity (the SHA-256 of the image's
+  `/System/SFC.LST`, the value `ciuki-update status` reports and the name of
+  the deploy's log folder `legacy/local/physical/<identity>/`).
+- `scripts/ciuki_deploy.py` copies the map into each deploy log folder it
+  collects (`deploy-<timestamp>/symbol-map.json.gz`) when the map's identity
+  is the deployed one; the journal's `symbol-map` step says `copied`,
+  `other-identity` (an intermediate part of a split update, or a newer build)
+  or `absent`. For an image written with `dd`, copy the map from beside that
+  image yourself.
+
+Resolving a trial's profile records (`[3d] prof` 4 KiB pages and `[3d] prof64`
+64-byte lines of a present-lease holder, Win32 games included, and `[fault] ...
+eip=`):
+
+```bash
+python3 scripts/symbol_map.py profile --map legacy/local/physical/<identity>/deploy-<ts>/symbol-map.json.gz \
+    [--identity <hex prefix>] [--pid N] legacy/local/physical/<identity>/net/boot-*.log
+python3 scripts/symbol_map.py lookup --map build/f0/symbol-map.json.gz [--program desktop] 703e1234 c052f900
+```
+
+An address in 0x400000–0x6fffffff belongs to the program the pid runs
+(`[launch-stage] name=<program> pid=<pid>`): it resolves against a native
+program of the build, and a Win32 program's own code stays an address. An
+export-only module prints the module offset first and the preceding export
+only as a hint (`USER32.DLL+0x40dc0 ~EnableWindow+0x2b0`).
+
+A DLL the Win32 loader places away from its preferred base writes one
+`[win32] module pid=<pid> name=<dll> preferred=<hex> base=<hex> size=<hex>`
+record (fx-gamesquit round 4: `sdk/win32/ldr/loader.c` sends it, the kernel
+checks that the range is mapped by that process and writes at most 64 per
+process). `profile` applies it to that pid until its `[win32] exit`: the
+address resolves against the map's module of that name at its preferred base
+and prints `@<actual base>` (`TDLL.DLL!_helper+0x2 @00a10000`), or, for a DLL
+the build did not produce (a game's own DLL), `<dll>+<rva>`. By hand:
+`lookup --relocated <dll>:<preferred>:<base>:<size> <address>`. Built-ins
+always load at their manifest bases, so the record is rare.
+Host tests: `tests/host/test_symbol_map.py`, `tests/host/win32/test_loader.py`
+(the loader's record), `tests/host/win32/diagnostics` (the kernel's checks).
 
 
 ### Unattended hardware sweep

@@ -60,3 +60,80 @@ second: `[3d] cpu game_us=524024 desktop_us=42846 display_us=293265`, `[3d] seco
 max_us=53309`, `[3d] gpu busy_us=511354 bound=cpu`, `[3d] calls syscalls=1893 user_ms=484 kernel_ms=74`. The display
 worker (Render3D submits) costs ~10 ms per frame on the hardware too: item 2 of round 2 is confirmed as the main
 fixed cost. Calibrate the cost model on these figures.
+
+## Lead decisions on round 2 (2026-11-21 18:30) — round 3
+
+Round 2 committed on wt/q3cpu (d8555cbd1). Trial machine measured round 1 at 27.1 fps where the model said 22-25:
+the model is pessimistic; keep calibrating it on the hardware figures.
+1. Heap port as delivered: accepted (Wine 10.0 + dd22c706, top-down regions, HEAP_GENERATE_EXCEPTIONS as Windows).
+   Behaviour changes matching Wine/NT accepted; write the freed-block precision into the contract.
+2. **Render3D submit like Linux (driver rule 2):** run the control in the caller's thread as the Linux savage DRM ioctl
+   does (savage_bci_cmdbuf in the process context), copy the user command buffer once (ABI change allowed: new ABI
+   rows in tests/host/abi_layout_test.c, keep the old record working for one release if an older user DLL can call
+   it), verify and emit to the hardware without the staged copy, no display-worker hand-off on the submit path.
+   Keep the [3d] submit record so the next hardware run attributes what remains.
+3. Export the other NT heap functions now compiled (RtlGetProcessHeaps, RtlSetHeapInformation, RtlQueryHeapInformation,
+   RtlWalkHeap, ...) exactly as Windows' ntdll does, with kernel32's GetProcessHeaps / HeapSetInformation /
+   HeapQueryInformation forwarding as on Windows.
+4. Wine's page-fault guard in the small-block allocator: implement it with the Win32 core's own structured exception
+   handling (the __TRY/__EXCEPT_PAGE_FAULT Wine uses) so the cross-thread race is tolerated as on Wine; if the core
+   lacks the primitive, implement the primitive.
+5. Suites green (render3d all cases, kernel32, loader, gdi32, registry, installers, Mesa savage, ABI, test_teb_layout
+   reported pre-existing: say which commit broke it), updated projection, report build/codex/fx-q3cpu-report.md.
+
+## Lead decisions on round 3 (2026-11-21 20:59) — round 4
+
+Round 3 committed on wt/q3cpu. The trial machine is away until tomorrow; host evidence only for now.
+1. Move the other eight DRM families to the same in-caller control path (Linux runs every DRM ioctl in the caller's
+   context; the platform glue is shared, AGENTS.md driver rule 3), with their host replays green.
+2. A command buffer refused part-way: follow Linux — refuse that buffer, keep accepting the client's next ones.
+3. Several fenced PIO windows for a buffer over the fake-DMA size: accepted if it is what savage_bci.c's faked DMA does
+   (cite the lines); otherwise copy upstream.
+4. RtlCompactHeap returning the largest free block (Windows) and GetProcessHeaps storing nothing when the array is too
+   small (NT): accepted.
+5. Fix the stale literal in test_teb_layout here (merge 0f3c6cbe4, cite it in the commit note of your report).
+   test_rage3d's link error (gl_kernel_window* in kernel_replay.c) belongs to the suite-reds work: leave it.
+6. The "CiukiOS preflight" (~part of the 4 ms with the verifier): Linux has only savage_state.c's verifier. Remove
+   any step that duplicates it or make it constant-cost, keeping every security check the verifier does not cover
+   (list them). Update the projection and the hardware procedure (section 9.6).
+
+## Lead decisions on round 4 (2026-11-21 23:40) — round 5
+
+Round 4 committed on wt/q3cpu.
+1. Per-family CONTROL_REF for rage128, radeon, unichrome and nouveau too (one copy like Linux; ABI rows): yes.
+2. Write-back data of a CONTROL record must reach the caller as Linux's DRM ioctl does for _IOWR (copy_to_user of the
+   reply): fix it for every family (unichrome ALLOCMEM/FREEMEM, nouveau in-place replies), host tests that fail today.
+3. CIUKI_DRM_PRESENT_PLANE missing from render3d_wire_valid: fix it, with a test.
+4. Transport failure ends the client, verifier refusal does not: confirmed.
+5. Shadow status (deferred until the first agp=1 hardware run, which passed on 2026-11-21): port it as upstream does
+   with DRI — xf86-video-savage's ShadowStatus/status page and the savage DRM's use of it (savage_bci.c wait functions
+   reading the shadow instead of the MMIO status register), so FIFO waits stop reading the chip over PCI; cite the
+   source lines; record `[3d] feed` figures before/after in the model. Update the projection and procedure 10.6.
+6. (added 23:57, from fx-nlclass6) src/kernel/drivers/video/s3savage/savage3d_owner.c:1951 hard-codes `/System/Settings/`
+   in the AGP fallback rewrite and :1904/:1931 spell the marker as `C:/system/settings/accel-agp-...cfg`: resolve both
+   through the SETTINGS folder ID the way drivers/video/attempt.c writes the marker, and log the real path.
+
+## Lead decisions on round 5 (2026-11-22 01:58) — round 6 (then wait for hardware figures)
+
+1. Shadow page with agp=0: copy upstream — if xf86-video-savage/the savage DRM enable ShadowStatus with DRI on a PCI
+   bus too, do the same (bus mastering on the card is needed for DRI anyway); cite the lines either way.
+2. Add a display3d.cfg switch `shadow=auto|0|1` (X.Org's Option "ShadowStatus"), settable with DISPLAY3D over SSH
+   and shown by `display3d`.
+3. Move drivers/video/attempt.c and fs/sysvc_jobs.c:212 to the SETTINGS folder ID too (no literal C:/system/settings).
+4. Radeon's GART write gets the one-copy path as well.
+5. Add test_savage_shadow.py and test_mesa_ref_wire.py to the suite lists the lead runs (and wherever host suites are
+   enumerated).
+6. Then stop: the next step needs the trial machine's [3d] submit / prof64 / shadow_waits figures (procedure 11.8).
+7. (added 02:15, from fx-redsmisc) test_mesa_sdk reports Mesa software-render stack frames up to 328 KB
+   (`_swrast_CopyPixels`) against the 4 KiB application rule: find which native/Win32 threads can reach swrast (no-3D
+   machines, fallbacks) and their stack sizes; make it safe the way upstream platforms do (large thread stacks for GL
+   threads, or Mesa's own MAX_WIDTH/heap configuration), never by editing Mesa's algorithms; test it.
+
+## Lead decisions on round 6 (2026-11-22 04:38) — round 7 (then stop for hardware figures)
+
+1. shadow=1: port X's non-DRI meaning too (the status area for the desktop's 2D engine waits, as xf86-video-savage does
+   without DRI), so 1 is not an alias of auto; cite the lines.
+2. The fallbacks read display3d.cfg back before rewriting it (a DISPLAY3D change made earlier in the boot survives).
+3. Other hard-coded settings paths: a separate lane will move them to folder IDs; not here.
+4. Native Mesa GL thread stacks: recorded, nothing to ship now.
+5. Then stop; the next step needs the trial machine's figures.

@@ -58,6 +58,14 @@ static double compose_ns=COMPOSE_NS, replay_ns_b=LFB_NS_B;
  * BCI host-data words, uncached MMIO writes), band_us each band's own cost.
  * The defaults are the round 1-6 constants (no band cost). */
 static double write_ns_b=WRITE_NS_B, band_us=0.0;
+/* fx-animfluid round 4: a kernel whose off-screen WRITE is a write-combined
+ * CPU copy (CIUKI_ACCEL_CAP_OFFSCREEN_WC; fbdev.c offscreen_cpu_write): each
+ * 4 KiB band costs its copy from user memory into the staging page (RAM),
+ * its copy into video memory at the row present's rate (the same CPU store
+ * into WC memory: 6.33 ns a byte on the T23, LFB_NS_B in the model) and
+ * WC_BAND_US of presenter lock, engine check and drain; no engine work. */
+#define WC_BAND_US 4.0
+static int offscreen_wc;
 static int refresh_supported=1;
 
 static struct desktop d;
@@ -80,6 +88,7 @@ static struct {
      * that syncs first: a CPU present, a batch, a synchronous request). */
     uint64_t marked_px, marker_ns, markers;
     uint64_t write_bands;   /* fx-animhw: 4 KiB staging bands of CIUKI_ACCEL_WRITE */
+    uint64_t wc_px, wc_bands;   /* fx-animfluid round 4: off-screen WRITE pixels/bands copied write-combined */
 } k, t0;
 /* fx-deskmotion2: the engine's own timeline. A marked copy starts when the
  * engine is free (at once, or after the copies queued before it) and runs
@@ -101,7 +110,8 @@ static double frame_cost_ns(void)
         (double)(k.engine_ops-t0.engine_ops)*ENGINE_US*1000.0+(double)(f->compare_px-f0.compare_px)*8.0*CMP_NS_B+
         (double)(k.engine_px-t0.engine_px)*engine_ns_px+(double)(k.vblank_ns-t0.vblank_ns)+
         (double)(k.replay_bytes-t0.replay_bytes)*replay_ns_b+(double)(k.spin_ns-t0.spin_ns)+
-        (double)(k.records-t0.records)*record_us*1000.0+(double)(k.marker_ns-t0.marker_ns);
+        (double)(k.records-t0.records)*record_us*1000.0+(double)(k.marker_ns-t0.marker_ns)+
+        (double)(k.wc_px-t0.wc_px)*4.0*(LFB_NS_B+RAM_NS_B)+(double)(k.wc_bands-t0.wc_bands)*WC_BAND_US*1000.0;
 }
 static uint64_t vclock(void) { return timed_frame ? vnow+(uint64_t)frame_cost_ns() : vnow; }
 /* fbdev's exaWaitSync: the kernel waits for a queued marked copy before any
@@ -287,7 +297,8 @@ static int service(int display, const struct ciuki_accel_request *q)
     (void)display; k.entries++;
     const struct desk_accel_backend *e=&desk_accel_software;
     switch (q->operation) {
-    case CIUKI_ACCEL_QUERY: return (int)(caps|((caps&1u) && !markers_off ? CIUKI_ACCEL_CAP_MARKERS : 0u));   /* fx-deskmotion2 */
+    case CIUKI_ACCEL_QUERY: return (int)(caps|((caps&1u) && !markers_off ? CIUKI_ACCEL_CAP_MARKERS : 0u)|   /* fx-deskmotion2 */
+                                         ((caps&1u) && offscreen_wc ? CIUKI_ACCEL_CAP_OFFSCREEN_WC : 0u));   /* fx-animfluid round 4 */
     case CIUKI_ACCEL_OFFSCREEN: return caps&1u ? (int)(2048u<<16|768u) : 0;
     case CIUKI_ACCEL_CACHE_EPOCH: return (int)cache_epoch;
     case CIUKI_ACCEL_VBLANK: {
@@ -371,6 +382,16 @@ static int service(int display, const struct ciuki_accel_request *q)
             rows[y*r->width+x]=src[((uint32_t)r->src_y+y)*pitch+(uint32_t)r->src_x+x]&0xffffffu;
         assert(!e->upload(&model,r->dst_x,r->dst_y,(int)r->width,(int)r->height,rows,r->width));
         free(rows);
+        if (offscreen_wc && r->dst_y>=768) {
+            /* fx-animfluid round 4: the CPU copies the bands write-combined; no engine. */
+            uint32_t tile=r->width>1024u ? 1024u : r->width;
+            for (uint32_t x=0;x<r->width;x+=tile) {
+                uint32_t tw=r->width-x<tile ? r->width-x : tile, band=1024u/tw;
+                k.wc_bands+=(r->height+band-1)/band;
+            }
+            k.wc_px+=(uint64_t)r->width*r->height;
+            return 0;
+        }
         k.engine_ops++; k.write_px+=(uint64_t)r->width*r->height; k.engine_px+=(uint64_t)r->width*r->height;
         {   /* grants.c accel_write: tiles of at most 1024 pixels, bands of one page */
             uint32_t tile=r->width>1024u ? 1024u : r->width;
@@ -1209,10 +1230,11 @@ static struct anim_result animation_run(int win, int what, int other)
             int held=d.animation.hold.active;
             double c=timed();
             if (getenv("ANIM_DEBUG"))
-                fprintf(stderr,"anim %d frame %u records=%llu cmp_kib=%llu compare_px=%llu held=%d->%d cost_ms=%.2f scene_px=%llu copy_kib=%llu replay_kib=%llu engine_ops=%llu engine_px=%llu waits_us=%llu\n",what,r.frames,
+                fprintf(stderr,"anim %d frame %u records=%llu cmp_kib=%llu compare_px=%llu held=%d->%d cost_ms=%.2f scene_px=%llu copy_kib=%llu replay_kib=%llu engine_ops=%llu engine_px=%llu waits_us=%llu lfb_kib=%llu entries=%llu wc_px=%llu\n",what,r.frames,
                         (unsigned long long)(k.records-recs),(unsigned long long)((memcmp_bytes-cmpb)/1024),(unsigned long long)d.frame_stats.compare_px,held,
                         d.animation.hold.active,c/1e6,(unsigned long long)d.frame_stats.scene_px,(unsigned long long)(d.frame_stats.copy_bytes/1024),
-                        (unsigned long long)((k.replay_bytes-rep)/1024),(unsigned long long)(k.engine_ops-ops),(unsigned long long)(k.engine_px-t0.engine_px),(unsigned long long)((k.vblank_ns+k.spin_ns+k.marker_ns-waits)/1000));
+                        (unsigned long long)((k.replay_bytes-rep)/1024),(unsigned long long)(k.engine_ops-ops),(unsigned long long)(k.engine_px-t0.engine_px),(unsigned long long)((k.vblank_ns+k.spin_ns+k.marker_ns-waits)/1000),
+                        (unsigned long long)(d.frame_stats.lfb_bytes/1024),(unsigned long long)(k.entries-t0.entries),(unsigned long long)(k.wc_px-t0.wc_px));
             double waited=(double)(k.vblank_ns+k.spin_ns+k.marker_ns-waits)/1e6;
             if (waited>r.wait_max_ms) r.wait_max_ms=waited;
             if (c/1e6-waited>r.work_max_ms) r.work_max_ms=c/1e6-waited;
@@ -1340,6 +1362,12 @@ static void animations(const char *tag)
         if (!strict) continue;
         /* fx-deskopen round 2: a dialog (the owned sheet) moves in 120 ms. */
         if (i==6) assert(r[i].frames>=6 && r[i].frames<=10 && r[i].span_ms>=100.0 && r[i].span_ms<=160.0);
+        /* fx-animfluid round 3: the maximise draws its image filtered (bilinear,
+         * about 70 ns a pixel in this model against 40), which leaves less of each
+         * frame to stage the window at its new size: two more refreshes wait at
+         * the end (19-20 frames, a span of 300-320 ms); every frame stays within a
+         * refresh (the assert below). */
+        else if (i==2) assert(r[i].frames>=12 && r[i].frames<=20 && r[i].span_ms>=180.0 && r[i].span_ms<=320.0);
         else if (i<7) assert(r[i].frames>=12 && r[i].frames<=18 && r[i].span_ms>=180.0 && r[i].span_ms<=300.0);   /* + the commit frame, a wait for staging */
         /* fx-animfluid round 2 (directive target): every frame of the plain motions,
          * the first and the commit included, within one refresh on the T23 profile:
@@ -1396,12 +1424,16 @@ static int animations_hw(const char *tag, int strict)
      * memory beside the locked wallpaper: 512 rows at 1024x768x32); the
      * 800x600 rows are reported (their commit presents the rows video
      * memory cannot hold with the CPU: decision in docs/validation/fx-animhw.md). */
+    /* fx-animfluid round 4: with the write-combined off-screen WRITE (the
+     * kernel of this round on the Savage) the 800x600 close and minimise move
+     * the window's image (a ring hold) and are gated: every frame within a
+     * refresh, an image drawn (image=1). gate 2: gated only with offscreen_wc. */
     static const struct { const char *name; unsigned w, h; int what, gate; } runs[]={
         {"open-656x477",656,477,ANIM_OPEN,1},{"close-656x477",656,477,ANIM_CLOSE,1},
         {"minimise-656x477",656,477,ANIM_MINIMISE,1},{"restore-656x477",656,477,ANIM_RESTORE,1},
         {"open-608x455",608,455,ANIM_OPEN,1},{"close-608x455",608,455,ANIM_CLOSE,1},
-        {"open-800x600",800,600,ANIM_OPEN,0},{"close-800x600",800,600,ANIM_CLOSE,0},
-        {"minimise-800x600",800,600,ANIM_MINIMISE,0},{"restore-800x600",800,600,ANIM_RESTORE,0},
+        {"open-800x600",800,600,ANIM_OPEN,0},{"close-800x600",800,600,ANIM_CLOSE,2},
+        {"minimise-800x600",800,600,ANIM_MINIMISE,2},{"restore-800x600",800,600,ANIM_RESTORE,0},
         {"maximise-800x600",800,600,ANIM_MAXIMISE,0},{"restore-from-maximise",800,600,ANIM_UNMAXIMISE,0}};
     int missed=0, win=-1; unsigned w=0, h=0;
     for (unsigned i=0;i<sizeof(runs)/sizeof(runs[0]);i++) {
@@ -1413,23 +1445,77 @@ static int animations_hw(const char *tag, int strict)
             win=window_new(10,20,w,h,100,DESK_TOPBAR+20,0); anim_resizable(win);
             idle(3000000000ull); check("animhw setup");
         }
-        anim_allow_immediate=!runs[i].gate;
+        int gate=runs[i].gate==1 || (runs[i].gate==2 && offscreen_wc);
+        anim_allow_immediate=!gate;
         struct anim_result r=animation_run(win,runs[i].what,-1);
         anim_allow_immediate=0;
         unsigned long long fps=record_field(anim_record,"fps"), frame=record_field(anim_record,"frame_max_us"),
             frames=record_field(anim_record,"frames"), commit=record_field(anim_record,"commit_us");
         int immediate=!strncmp(anim_record,"immediate",9);
+        int image=!immediate && record_field(anim_record,"image")>0;
         int ok=immediate || (fps>=55 && frame<=DESK_FRAME_NS/1000);
+        if (runs[i].gate==2 && offscreen_wc) ok=ok && image && frames>=12;   /* the window's image moves */
         printf("TABLE t23hw animation-%s %s frames=%llu fps=%llu frame_max_us=%llu commit_us=%llu work_max_ms=%.2f span_ms=%.1f "
-               "hold_us=%llu extend_ms=%llu self_test=%s target=%s%s\n",
+               "hold_us=%llu extend_ms=%llu image=%d cap=%llu ring_px_max=%llu ring_rows=%llu wc=%d self_test=%s target=%s%s\n",
                runs[i].name,tag,frames,fps,frame,commit,r.work_max_ms,r.span_ms,record_field(anim_record,"hold_us"),
-               record_field(anim_record,"extend_ms"),fps<50 ? "anim_fps_low" : frame>=20000 ? "anim_frame_slow" : "pass",
-               immediate ? "immediate" : ok ? "met" : "missed",runs[i].gate ? "" : " (reported)");
-        missed+=!ok && runs[i].gate;
+               record_field(anim_record,"extend_ms"),image,record_field(anim_record,"cap"),record_field(anim_record,"ring_px_max"),
+               record_field(anim_record,"ring_rows"),offscreen_wc,fps<50 ? "anim_fps_low" : frame>=20000 ? "anim_frame_slow" : "pass",
+               immediate ? "immediate" : ok ? "met" : "missed",gate ? "" : " (reported)");
+        missed+=!ok && gate;
         if (strict && !ok) fprintf(stderr,"fx-animhw: %s misses one frame a refresh: %s",runs[i].name,anim_record);
     }
     teardown();
     return missed;
+}
+/* fx-animfluid round 5: the desktop's rise out of LOGON's screen on the
+ * calibrated T23 profile (trial boot 57, round-2 code: "[desktop] reveal frames=3
+ * ms=249 frame_max_us=137000"). A cold LOGON session desktop (no frame composed
+ * yet, its background cache empty) whose frames the kernel refuses at the pointer
+ * sync while LOGON's screen is up (EBUSY), then LOGON's activation (the RESYNC
+ * input event) and the strips at the refresh. Every strip is priced and the final
+ * scanout is checked against the software scene. Returns the strips over a refresh. */
+static int reveal_concealed_flag;
+static int reveal_pointer(struct desktop *dp, int publish)
+{ (void)dp; (void)publish; if (reveal_concealed_flag) { errno=EBUSY; return -EBUSY; } return 0; }
+static int reveal_hw(const char *tag)
+{
+    setup(1);
+    d.logon_session=1; d.reveal=(struct desk_reveal){.armed=-1};
+    d.pointer_position=reveal_pointer; d.pointer_resync=1; reveal_concealed_flag=1;
+    desk_damage_add(&d.damage,(struct desk_box){0,0,(int)d.width,(int)d.height},d.width,d.height);
+    double concealed_ms=0; unsigned refused=0;
+    for (uint64_t end=vnow+400000000ull;vnow<end;) {
+        d.now_ns=vnow;
+        if (!desk_frame_due(&d,vnow)) { vnow+=1000000ull; continue; }
+        memset(&d.frame_stats,0,sizeof(d.frame_stats)); f0=d.frame_stats; t0=k; cmp0=memcmp_bytes; timed_frame=1;
+        int e=desk_redraw(&d);
+        double c=frame_cost_ns(); timed_frame=0; vnow+=(uint64_t)c+1000000ull;
+        assert(e); refused++; concealed_ms+=c/1e6;
+    }
+    assert(refused && d.reveal.precomposed && d.frame_valid);
+    reveal_concealed_flag=0;
+    struct ciuki_input_event ev={.type=CIUKI_INPUT_RESYNC};
+    d.now_ns=vnow; desk_input(&d,&ev);
+    double max=0, first=0; unsigned frames=0, over=0;
+    uint64_t px=0;
+    while (!d.reveal.ready && frames<60) {
+        d.now_ns=vnow;
+        if (!desk_frame_due(&d,vnow)) { vnow+=1000000ull; continue; }
+        double c=timed();
+        if (!frames) first=c/1e6;
+        if (getenv("REVEAL_DEBUG")) fprintf(stderr,"reveal strip %u top=%d cost_ms=%.2f scene_px=%llu lfb_bytes=%llu copy_kib=%llu engine_ops=%llu waits_us=%llu\n",frames,d.reveal.top,c/1e6,
+            (unsigned long long)d.frame_stats.scene_px,(unsigned long long)d.frame_stats.lfb_bytes,(unsigned long long)(d.frame_stats.copy_bytes/1024),
+            (unsigned long long)(k.engine_ops-t0.engine_ops),(unsigned long long)((k.vblank_ns+k.spin_ns+k.marker_ns-t0.vblank_ns-t0.spin_ns-t0.marker_ns)/1000));
+        frames++; px+=d.frame_stats.scene_px;
+        if (c/1e6>max) max=c/1e6;
+        over+=c>(double)DESK_FRAME_NS;
+    }
+    char line[256]; int n=desk_reveal_line(&d,line,sizeof(line)); assert(n>0);
+    idle(300000000ull); check("reveal: the whole desktop after its rise");
+    printf("TABLE t23hw reveal %s strips=%u first_ms=%.2f strip_max_ms=%.2f composed_px_after_activation=%llu concealed_frames=%u concealed_work_ms=%.1f over_refresh=%u record: %s",
+           tag,frames,first,max,(unsigned long long)px,refused,concealed_ms,over,line);
+    teardown(); d.pointer_position=NULL;
+    return frames<12 ? (int)frames+100 : (int)over;
 }
 static void t23_profile(void)
 {
@@ -1502,8 +1588,16 @@ int main(void)
     model=(struct desk_accel_surface){video,1024,1024,2048,0,0,0,0};
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"t23")) { t23_profile(); free(video); return 0; }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animhw")) {   /* fx-animhw: the calibrated rows alone */
+        /* fx-animfluid round 4: DESKACCEL_WC=0 models the kernel before it
+         * (off-screen WRITE as engine host data); default the round's kernel. */
+        offscreen_wc=!getenv("DESKACCEL_WC") || atoi(getenv("DESKACCEL_WC"));
         uint32_t native=batch_native; t23hw_profile_begin(); int missed=animations_hw("animhw",0); t23hw_profile_end(native);
+        offscreen_wc=0;
         printf("animhw missed=%d\n",missed); free(video); return 0;
+    }
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"reveal")) {   /* fx-animfluid round 5: the reveal row alone */
+        uint32_t native=batch_native; t23hw_profile_begin(); int bad=reveal_hw("t23hw"); t23hw_profile_end(native);
+        printf("reveal bad=%d\n",bad); free(video); return bad!=0;
     }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animations")) {   /* fx-deskopen: the animation rows alone */
         uint32_t native=batch_native; t23_profile_begin(); animations("deskopen"); t23_profile_end(native); free(video); return 0;
@@ -1644,6 +1738,17 @@ int main(void)
         t23hw_profile_begin(); int missed=animations_hw("animhw",1); t23hw_profile_end(native);
         assert(!missed);
         puts("PASS fx-animhw calibrated T23 profile: every animation frame of the self-test's windows within one refresh, at the refresh rate, the commit one frame");
+        /* fx-animfluid round 4: the same rows on the kernel of this round
+         * (write-combined off-screen WRITE): the 800x600 close and minimise
+         * now move the window's image, every frame within a refresh. */
+        offscreen_wc=1;
+        t23hw_profile_begin(); missed=animations_hw("animhw-wc",1); t23hw_profile_end(native);
+        offscreen_wc=0;
+        assert(!missed);
+        puts("PASS fx-animfluid round 4 T23 profile with write-combined off-screen writes: 800x600 close and minimise carry the window's image, every frame within one refresh");
+        t23hw_profile_begin(); int bad=reveal_hw("t23hw"); t23hw_profile_end(native);
+        assert(!bad);
+        puts("PASS fx-animfluid round 5 T23 reveal: composed while concealed, then at least 12 strips each within one refresh, nothing composed after the activation but the pointer");
     }
     puts("PASS fx-deskaccel measurements: drags, wallpaper exposure, Files thumbnails, scrolling");
     free(video);

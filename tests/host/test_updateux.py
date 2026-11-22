@@ -9,14 +9,24 @@ import json
 import os
 import runpy
 import subprocess
+import types
+import unittest
 
 ROOT=Path(__file__).resolve().parents[2]
+GROUPS=('storage','proc','abi','ui','target','notice','services','manifest','splash','open')
 
-def main():
+def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ubsan',action='store_true')
-    parser.add_argument('--group',choices=('storage','proc','abi','ui','target','notice','services','manifest','splash','open'),required=True)
-    args=parser.parse_args()
+    # Without --group every group runs in turn (the host runner executes a module without
+    # unittest cases as a plain script, without arguments).
+    parser.add_argument('--group',choices=GROUPS)
+    args=parser.parse_args(argv)
+    for group in (args.group,) if args.group else GROUPS:
+        qualify(types.SimpleNamespace(group=group,ubsan=args.ubsan))
+    return 0
+
+def qualify(args):
     out=ROOT/'build/codex/updateux';out.mkdir(parents=True,exist_ok=True)
     env=dict(os.environ,TMPDIR=str(out))
     sanitize='undefined' if args.ubsan else 'address,undefined'
@@ -115,7 +125,14 @@ def main():
             width,height=map(int,raw.with_suffix('.size').read_text().split())
             Image.frombytes('RGB',(width,height),raw.read_bytes(),'raw','BGRX').save(raw.with_suffix('.png'))
             raw.unlink();raw.with_suffix('.size').unlink()
-    return 0
+
+
+class UpdateUxGroups(unittest.TestCase):
+    """The same groups under unittest (python3 -m unittest tests.host.test_updateux, or discover)."""
+
+
+for _group in GROUPS:
+    setattr(UpdateUxGroups,'test_'+_group,lambda self,group=_group: qualify(types.SimpleNamespace(group=group,ubsan=False)))
 
 if __name__=='__main__':
     raise SystemExit(main())

@@ -87,7 +87,8 @@ class RuntimeProtocolTests(unittest.TestCase):
 
     def test_registry_account_cache(self):
         # fx-sessionr2: machine.sid once per service life, the profile per
-        # (uid, account generation), the account check on every request.
+        # (uid, account generation), the account check on every check
+        # (fx-gamesquit round 2: the broker checks when a link opens).
         program = OUT / 'registry_accounts_cache'
         subprocess.run(['clang', '-std=c17', '-D_GNU_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-Wno-macro-redefined', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',

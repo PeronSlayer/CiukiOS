@@ -7,6 +7,7 @@ static bool mask_data;
 static uint32_t mask_value;
 static bool hold_events,advance_events,release_fifo;
 static uint16_t tags[128];
+static const uint32_t invalid_more[]={0x9601001eu,0,0x12345678};
 static unsigned tag_count,tag_next;
 static void mesa_write(void *ctx,uint32_t offset,uint32_t value)
 {
@@ -63,6 +64,19 @@ static void async_fifo(void)
     CHECK(s->fifo_used_max==32 && s->fifo_samples && s->fifo_wait_us>0);
     m.fifo_model=false;release_fifo=false;
     m.reg[SAVAGE_EVENT_STATUS/4]=tags[tag_count-1];CHECK(!savage2d_drm_finish(s));
+    /* fx-q3cpu round 4: a continued faked-DMA flush (savage2d_drm_queue_more)
+     * goes to the BCI with no fence, no tag and no ring slot; the control's
+     * last flush is fenced and its ticket covers both. */
+    m.reg[SAVAGE_EVENT_STATUS/4]=500;tag_count=tag_next=0;
+    uint64_t tail=s->drm_tail,unfenced=s->drm_unfenced;unsigned more_before=emitted;
+    CHECK(!savage2d_drm_queue_more(s,command,2,&done,false) && done==2 && emitted==more_before+2);
+    CHECK(!tag_count && s->drm_tail==tail && !s->drm_count && !s->cpu_safe && s->drm_unfenced==unfenced+2);
+    CHECK(!savage2d_drm_queue_more(s,command,2,&done,false) && !tag_count && s->drm_tail==tail);
+    CHECK(!savage2d_drm_queue(s,command,2,&done,false) && tag_count==1 && tags[0]==501 && s->drm_tail==tail+1);
+    CHECK(emitted==more_before+2+2+2+2); /* six command words and one WAIT+EVENT fence */
+    m.reg[SAVAGE_EVENT_STATUS/4]=tags[0];CHECK(!savage2d_drm_finish(s) && s->drm_done==tail+1 && s->cpu_safe);
+    CHECK(savage2d_drm_queue_more(s,invalid_more,3,&done,true)==-EINVAL && !done);
+    tag_count=tag_next=0;
     unsigned before=emitted;const uint32_t invalid[]={0x9601001eu,0,0x12345678};
     CHECK(savage2d_drm_queue(s,invalid,3,&done,true)==-EINVAL && !done && emitted==before);
     /* Real presenter is released, drawing/generation/accelerator pin remains. */
@@ -74,7 +88,7 @@ static void async_fifo(void)
     CHECK(!fbdev_render3d_resume(42) && locks==1 && s->idle_waits==waits);
     fbdev_render3d_leave();CHECK(!accel_inflight && !drawing && !locks);
     hold_events=false;finish();
-    puts("Async PIO: deferred return, prefix waits, physical ffff/wrap/baseline, full rings/FIFO, invalid tail and retained framebuffer pin PASS");
+    puts("Async PIO: deferred return, prefix waits, physical ffff/wrap/baseline, full rings/FIFO, unfenced continuation covered by the next fence, invalid tail and retained framebuffer pin PASS");
     for (unsigned variant=0;variant<4;variant++) {
         prepare(32);m.exact_clock=true;test_engine.render3d_qualified=true;
         s=&test_engine;s->io.write32=mesa_write;s->io.delay_us=async_delay;

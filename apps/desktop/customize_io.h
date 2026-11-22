@@ -277,7 +277,10 @@ static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
 }
 /* user_programs (fx-acc4): the session's own Start Menu\Programs, or NULL/""
  * without a profile; the All Users folder itself is never scanned twice. */
-static inline void sh_snapshot_load_user(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg,const char *user_programs)
+/* fx-animfluid round 3: the root folders alone (no directory is read), so
+ * the Start menu worker can arm its change watches on them before the scan
+ * (customize_runtime.inc custom_watch_arm). */
+static inline void sh_snapshot_roots(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg,const char *user_programs)
 {
     memset(s,0,sizeof(*s)); s->folders_count=SH_ROOTS;
     char marker[CFG_PATH_MAX],quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
@@ -289,8 +292,11 @@ static inline void sh_snapshot_load_user(struct sh_folder_snapshot *s,const stru
     if (user_programs && *user_programs && strlen(user_programs)<CFG_PATH_MAX && sh_path_valid(user_programs) &&
         strcasecmp(user_programs,sh_programs_folder()))
         strcpy(s->folders[SH_ROOT_USER_PROGRAMS],user_programs);
-    for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k);
 }
+static inline void sh_snapshot_scan(struct sh_folder_snapshot *s)
+{ for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k); }
+static inline void sh_snapshot_load_user(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg,const char *user_programs)
+{ sh_snapshot_roots(s,cfg,user_programs); sh_snapshot_scan(s); }
 static inline void sh_snapshot_load(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg)
 { sh_snapshot_load_user(s,cfg,NULL); }
 /* fx-settings-save: the recent documents list is per user ($HOME/recent.lst,

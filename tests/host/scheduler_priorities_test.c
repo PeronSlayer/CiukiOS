@@ -810,6 +810,41 @@ static void raw_input_test(void)
     raw_reader=0; ui.process=0; ui.state=T_BLOCKED; priority_update(&ui);
     puts("fx-nsresponsive raw input: the desktop input reader runs at 13 for 20 ms after each queued event, ahead of a focused client's +2 boost (motion dispatch 0 ms, was >= 10 ms) PASS");
 }
+/* fx-animfluid round 3: the trusted logon screen beside a starting session.
+ * The session desktop's compositor (P_INTERACTIVE, 9) is CPU-bound while it
+ * starts; LOGON_UI draws its "Please wait" dissolve: 4 ms of work, then it
+ * sleeps to the next 60 Hz frame. At P_NORMAL (7, upd12m) it ran only when
+ * the 100 ms starvation boost lifted it (T23 boot 52: a 15,048 px frame took
+ * 111 ms, the next frame came 172 ms later); in the high class (13,
+ * supervisor.c) every frame starts within a tick of its wake-up. */
+static void logon_ui_class_test(void)
+{
+    unsigned waits[2]={0,0}, frames[2]={0,0};
+    for (unsigned high=0;high<2;high++) {
+        priority_reset(); task_focus(&ui);
+        if (high) task_set_class(&middle,P_HIGH);
+        task_start(&ui); task_start(&middle); schedule();
+        unsigned work=0; uint64_t ready=g_ticks; bool waiting=true;
+        for (unsigned tick=0;tick<2000;tick++) {
+            if (g_current==&middle) {
+                if (waiting) {
+                    unsigned wait=(unsigned)(g_ticks>ready ? g_ticks-ready : 0);
+                    if (wait>waits[high]) waits[high]=wait;
+                    waiting=false; work=0;
+                }
+                run_tick(0);
+                if (++work>=4) { frames[high]++; ready=g_ticks+13; waiting=true; task_sleep_ms(13); }
+                else kpreempt_point();
+            } else { run_tick(0); kpreempt_point(); }
+        }
+        CHECK(high ? middle.base_priority==SCHED_HIGH : middle.base_priority==CIUKI_SCHED_NORMAL);
+    }
+    CHECK(waits[0]>=90 && frames[0]<=25);       /* the trial machine's figures: a frame every ~100 ms */
+    CHECK(waits[1]<=1 && frames[1]>=110);       /* one 60 Hz frame per 17 ms (2000 ms / 17 = 117) */
+    middle.prio=P_NORMAL; priority_update(&middle);
+    printf("fx-animfluid logon class: beside a busy compositor at 9, LOGON_UI at 7 waits %u ms for a turn (%u frames in 2 s), at 13 %u ms (%u frames) PASS\n",
+           waits[0],frames[0],waits[1],frames[1]);
+}
 #ifndef SCHED_PRIORITIES_TEST_MAIN
 #define SCHED_PRIORITIES_TEST_MAIN main
 #endif
@@ -823,5 +858,6 @@ int SCHED_PRIORITIES_TEST_MAIN(int argc,char **argv)
     reservation_inheritance_test();holder_dispatch_test();idle_reader_inheritance_test();foreground_process_test();start_boost_test();compositor_class_test();channel_request_lifetime();
     lowered_worker_test();
     raw_input_test();
+    logon_ui_class_test();
     return 0;
 }

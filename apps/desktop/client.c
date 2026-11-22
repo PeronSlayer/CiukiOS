@@ -99,6 +99,7 @@ static void text_caret(struct desktop *d,int i,const struct desk_packet *p)
     c->text_caret=clipped;c->text_caret_stamp=++d->acc.tracking_serial;
 }
 static uint64_t client_clock(struct desktop *);
+static void shell_state_send(struct desktop *, int, int, int);   /* fx-sshchk round 5, round 6 native_only */
 static int netsurf_wallpaper_request(const struct desk_client *c, const struct desk_packet *p)
 {
     static const char prefix[] = "--set-wallpaper=";
@@ -149,6 +150,61 @@ static void contrast_state(struct desktop *d,int i)
     desk_put32(m.data+20,scheme>=0 ? (unsigned)scheme : 0);
     desk_queue(d,i,&m);
 }
+/* fx-sshchk round 8: the session's SetSysColors overlay to one v3 connection
+ * (DESK_SYSCOLORS, protocol.h): set mask, clear mask 0, the 29 COLORREFs. */
+static void syscolors_state(struct desktop *d,int i)
+{
+    struct ciuki_message m;
+    desk_v3_message(&m,DESK_SYSCOLORS,DESK_SYSCOLORS_BYTES,0,0,0);
+    desk_put32(m.data+16,d->syscolor_mask); desk_put32(m.data+20,0);
+    for(unsigned k=0;k<DESK_SYSCOLORS_COUNT;k++)
+        desk_put32(m.data+24+4*k,(d->syscolor_mask&(1u<<k)) ? d->syscolor[k] : 0);
+    desk_queue(d,i,&m);
+}
+/* ---- fx-t23logs X1: WinEvents only while somebody listens ----------------
+ * Windows calls WinEvent hooks only when one is installed: NotifyWinEvent
+ * returns at once otherwise (Microsoft Learn, NotifyWinEvent and
+ * IsWinEventHookInstalled; Wine 10.0 dlls/win32u/hook.c NtUserNotifyWinEvent
+ * tests is_hooked(WH_WINEVENT), the hook count the server keeps in each
+ * queue's shared memory, before any server request). Here the subscribers
+ * are the connections with access_events; every minor-1 v3 connection hears
+ * whether there is one (DESK_ACCESS_LISTENERS, protocol.h) and USER skips its
+ * DESK_ACCESS_PUBLISH while there is none. On the trial machine (upd12n,
+ * boot 58) no program subscribed and Half-Life still sent 83 publications
+ * every 2 s while it created its Configure page. */
+static int access_anchor(const struct desk_client *c)
+{
+    return c->hello && c->version==DESK_V3_VERSION && c->channel>=0 && !c->v3_peer;
+}
+static void access_state(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    struct ciuki_message m;
+    desk_v3_message(&m,DESK_ACCESS_LISTENERS,4,0,0,0);
+    desk_put32(m.data+16,d->access_listening);
+    c->access_owed=0;
+    if (!access_anchor(c) || c->minor<DESK_V3_SESSION_MINOR) return;
+    desk_queue(d,i,&m);
+    /* desk_queue keeps a control message at the tail of the transmit ring or
+     * of its overflow, or discards it behind an overflow of control messages
+     * only (v3_hold). A discarded state is owed: desk_flush sends the current
+     * one once the transport has drained, so no connection keeps a stale 0. */
+    const struct ciuki_message *tail=c->v3_over_count ? &c->v3_over[(c->v3_over_head+c->v3_over_count-1)%DESK_V3_OVER_MAX] :
+        c->tx_count ? &c->tx[(c->tx_head+c->tx_count-1)%DESK_TX_MAX] : NULL;
+    if (!tail || tail->data[1]!=DESK_ACCESS_LISTENERS || desk_get32(tail->data+16)!=d->access_listening) c->access_owed=1;
+}
+void desk_access_listeners(struct desktop *d)
+{
+    unsigned listening=0, subscriber=0;
+    for (int i=0;i<DESK_CLIENTS;i++)
+        if (access_anchor(&d->clients[i]) && d->clients[i].access_events) { listening=1; subscriber=d->clients[i].pid; break; }
+    if (listening==d->access_listening) return;
+    d->access_listening=listening;
+    unsigned told=0;
+    for (int i=0;i<DESK_CLIENTS;i++)
+        if (access_anchor(&d->clients[i]) && d->clients[i].minor>=DESK_V3_SESSION_MINOR) { access_state(d,i); told++; }
+    fprintf(stderr,"[desktop] access listeners=%u pid=%u connections=%u\n",listening,subscriber,told);
+}
 void desk_theme_changed(struct desktop *d)
 {
     desk_render_release(d); d->sh.background_valid=0;
@@ -157,8 +213,12 @@ void desk_theme_changed(struct desktop *d)
      * clients. The state is carried directly; saving desktop.cfg is deferred. */
     if(d->shell) for(int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
-        if(c->hello && c->version==DESK_V3_VERSION && c->channel>=0 && !c->v3_peer) contrast_state(d,i);
+        if(c->hello && c->version==DESK_V3_VERSION && c->channel>=0 && !c->v3_peer) {
+            contrast_state(d,i);
+            if(d->syscolor_mask || d->syscolor_announce) syscolors_state(d,i);   /* fx-sshchk round 8 */
+        }
     }
+    d->syscolor_announce=0;
 }
 int desk_free_slots(const struct desktop *d)
 {
@@ -479,8 +539,10 @@ void desk_drop_client(struct desktop *d, int i)
     if (c->channel >= 0 && !c->v3_peer && !c->channel_invalid) d->ops.close(c->channel);
     if (d->about == i) { d->about = -1; d->sh.about_app.active = 0; desk_about_closed(d); }   /* fx-aboutui: the next About is CiukiOS's own unless a program asks */
     if (c->internal) desk_internal_closed(d, i);
+    int subscriber=c->access_events && !c->v3_peer;   /* fx-t23logs X1 */
     memset(c, 0, sizeof(*c));
     c->channel = c->surface = -1;
+    if (subscriber) desk_access_listeners(d);
     if (d->animation.client==i) { d->animation.client=-1; d->animation.launch=0; }   /* fx-deskopen */
     for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].owner_id==id) d->clients[j].owner_id=0;
     /* fx-t31-ui review: while the Start menu is open the focus is parked at
@@ -502,6 +564,12 @@ void desk_drop_client(struct desktop *d, int i)
     }
     if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
     desk_cursor_update(d);
+    /* fx-t23logs: the process End Task ended has no window left. */
+    if (d->end_task_ending && d->end_task_ending==pid) {
+        int left=0;
+        for (int j=0;j<DESK_CLIENTS;j++) left|=d->clients[j].pid==pid && d->clients[j].window;
+        if (!left) d->end_task_ending=0;
+    }
     if (program_window) end_task_window_gone(d,pid,id);   /* fx-endtask */
 }
 /* fx-accept: a window entering or leaving the "Not responding" state, also in
@@ -606,17 +674,25 @@ static void exclusive_liveness(struct desktop *d)
         c->ping_pending=c->ping_queued=0;
         c->next_ping_ns=d->now_ns+1000000000ull;
         c->v3_busy_mark=0;
+        c->v3_hung=0; c->v3_live_ns=d->now_ns;   /* fx-t23logs D1: a fresh 5 s after the lease */
         if (c->unresponsive) {
             c->unresponsive=0;
             unresponsive_record(d,c,0,"exclusive");
         }
     }
 }
-static void v3_set_busy(struct desktop *d, int pi, int busy)
+/* fx-t23logs D1 (lead decision 2026-11-22), Windows IsHungAppWindow: a
+ * window is "not responding" only when its thread has not processed messages
+ * for 5 s (Microsoft Learn, IsHungAppWindow). A backlog that overflowed the
+ * transmit ring (v3_busy) is not that by itself: a program that reads its
+ * messages slowly is still answering. Only when the transport has taken
+ * nothing for DESK_HUNG_NS (v3_progress_ns: its last accepted send, or when
+ * its queue became non-empty) are its windows marked, and a flush attempted
+ * in the same turn must still find it full. Before, the overflow marked the
+ * windows at once (fx-ghl: the ghost and Alt+F4's End Task dialog for a
+ * program merely behind). */
+static void v3_mark_busy(struct desktop *d, int pi, int busy)
 {
-    struct desk_client *p=&d->clients[pi];
-    if (p->v3_busy==busy) return;
-    p->v3_busy=busy;
     for (int j=0;j<DESK_CLIENTS;j++) {
         struct desk_client *w=&d->clients[j];
         if (w->channel<0 || (j!=pi && w->v3_peer!=(unsigned)pi+1) || !w->window || w->minimized==2) continue;
@@ -627,6 +703,29 @@ static void v3_set_busy(struct desktop *d, int pi, int busy)
         /* fx-2: the task button shows the state too ("Not responding"). */
         if (d->shell) desk_damage_add(&d->damage,desk_task_button(d,j),d->width,d->height);
     }
+}
+static void v3_set_busy(struct desktop *d, int pi, int busy)
+{
+    struct desk_client *p=&d->clients[pi];
+    if (p->v3_busy==busy) return;
+    p->v3_busy=busy;
+    if (!busy) { p->v3_hung=0; v3_mark_busy(d,pi,0); }
+}
+uint64_t desk_busy_deadline(const struct desktop *d, const struct desk_client *p)
+{
+    if (!p->v3_busy || p->v3_hung || p->channel<0 || exclusive_client(d,p)) return UINT64_MAX;
+    uint64_t since=p->v3_progress_ns>p->v3_live_ns ? p->v3_progress_ns : p->v3_live_ns;
+    return since>UINT64_MAX-DESK_HUNG_NS ? UINT64_MAX : since+DESK_HUNG_NS;
+}
+static void v3_busy_verdict(struct desktop *d, int pi)
+{
+    struct desk_client *p=&d->clients[pi];
+    if (p->v3_failed || d->now_ns<desk_busy_deadline(d,p)) return;
+    desk_flush(d,pi);   /* the program may have read while the desktop was away */
+    if (p->channel<0) return;
+    if (d->now_ns<desk_busy_deadline(d,p)) return;
+    p->v3_hung=1;
+    v3_mark_busy(d,pi,1);
 }
 /* fx-ghl: a message that carries user input (pointer motion, wheel, raw
  * delta, button, key, character, RESYNC). Everything else is control: window,
@@ -1128,6 +1227,8 @@ void desk_flush(struct desktop *d, int i)
         }
         c->key_resync_others=left;
     }
+    /* fx-t23logs X1: a listener state the full transport could not keep. */
+    if (c->access_owed && !c->v3_over_count && c->tx_count<DESK_TX_MAX && c->channel>=0) access_state(d,i);
     while (c->channel >= 0 && c->tx_count && budget--) {
         struct ciuki_message *message = &c->tx[c->tx_head];
         unsigned flags = DONTWAIT;
@@ -1389,15 +1490,31 @@ static int animation_cap(struct desktop *d)
 {
     uint64_t budget=desk_sprite_budget_px(d);
     struct desk_box a=d->animation.from, b=d->animation.to;
+    /* fx-animfluid round 3: a motion that draws its image larger than the
+     * snapshot (a maximise) draws it filtered, at the filtered rate. */
+    const struct desk_sprite *sp=&d->animation.sprite;
+    if (!sp->slide && sp->img && (a.w>sp->img_w || a.h>sp->img_h || b.w>sp->img_w || b.h>sp->img_h)) {
+        uint64_t f=desk_sprite_budget_filtered_px(d);
+        if (f<budget) budget=f;
+    }
     uint64_t aa=(uint64_t)a.w*(uint64_t)a.h, ab=(uint64_t)b.w*(uint64_t)b.h, full=aa>ab ? aa : ab;
     d->animation.e_lo=0; d->animation.e_hi=4096; d->animation.stats.cap_permille=1000;
+    /* fx-animfluid round 4: a ring hold (compositor.c present_ring) shows what
+     * the image uncovers by engine copies from off-screen rows; its first
+     * moving frame fits a refresh with an image up to desk_ring_first_px. */
+    int ring=animation_closing(d->animation.kind) && desk_hold_ring(d)>0;
+    if (ring) {
+        uint64_t r=desk_ring_first_px(d);
+        if (r<budget) budget=r;
+    }
     if (d->animation.sprite.slide || full<=budget) return 1;
     if ((aa<ab ? aa : ab)>budget) return 0;
     /* A close or minimise repaints the window's whole box in its first moving
      * frame (every pixel is either the scaled image or the scene it uncovers):
-     * a window larger than the budget cannot start one within a refresh, so it
-     * goes at once (as with animations off) instead of with slow frames. */
-    if (animation_closing(d->animation.kind)) return 0;
+     * on the CPU path a window larger than the budget cannot start one within a
+     * refresh, so it goes at once (as with animations off) instead of with slow
+     * frames. A ring hold starts at the largest image that fits instead. */
+    if (animation_closing(d->animation.kind) && !ring) return 0;
     int lo=0, hi=4096;   /* the e where the area crosses the budget */
     for (int k=0;k<14;k++) {
         int mid=(lo+hi)/2;
@@ -1482,6 +1599,7 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
     d->animation.stats.held=d->animation.hold.active; d->animation.stats.duration_ns=d->animation.duration;
+    d->animation.stats.ring_rows=(unsigned)desk_hold_ring(d);   /* fx-animfluid round 4 */
     if (!animation_cap(d)) {
         /* No size of the image fits a refresh (a window larger than the
          * budget). No image moves, but the change keeps its hold: what lies
@@ -2331,6 +2449,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->step_width = p.step_width; c->step_height = p.step_height;
         if (!++d->next_window_id) ++d->next_window_id;
         c->window_id = d->next_window_id;
+        if (d->shell_state&DESK_SHELLSTATE_KNOWN) shell_state_send(d,i,0,0);   /* fx-sshchk round 5: the current Folder Options */
         c->task_order=++d->next_task_order;
         memcpy(c->title, p.title, sizeof(c->title));
         c->frame = desk_frame(s.width, s.height, 0, DESK_TOPBAR);
@@ -2822,9 +2941,11 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         /* G3: Task Manager may open the Shut Down dialog (its File > Shut Down). */
         int taskman_power = c->taskman && p.request == DESK_SETTINGS_OPEN_POWER;
         /* fx-explorer: Files' Folder Options set the desktop icons' click style. */
-        int files_click = c->program == DESK_APP_FILES && p.request == DESK_SETTINGS_FOLDER_CLICK;
+        int files_click = c->program == DESK_APP_FILES && (p.request == DESK_SETTINGS_FOLDER_CLICK ||
+                                                          p.request == DESK_SETTINGS_SHELLSTATE);   /* fx-sshchk round 5 */
         int32_t result = (c->program != DESK_APP_CONTROL && !taskman_power && !files_click) || !d->shell ? -EPERM : desk_session_busy(d) ? -EBUSY : 0;
         if (!result && p.request == DESK_SETTINGS_FOLDER_CLICK) result = desk_shell_folder_click(d, (int)p.values[0]);
+        if (!result && p.request == DESK_SETTINGS_SHELLSTATE) desk_setting_changed(d, DESK_SETTING_SHELLSTATE);
         if (!result && p.request == DESK_SETTINGS_OPEN_POWER && desk_internal_open(d,DESK_INTERNAL_SHUTDOWN)<0) result=-ENOMEM;
         if (!result && p.request==DESK_SETTINGS_SAVER_PREVIEW) result=desk_saver_start(d,p.values[0]);
         if (!result && p.request==DESK_SETTINGS_PASSWORD_SET) result=desk_session_password_set(d);   /* sec-user-04 */
@@ -3196,6 +3317,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
         if (c->channel >= 0 && c->version==DESK_V3_VERSION && !c->v3_peer) v3_check_silent(d,i);
+        if (c->v3_busy) v3_busy_verdict(d,i);   /* fx-t23logs D1 */
     }
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
@@ -3914,16 +4036,36 @@ void desk_close_timeouts(struct desktop *d)
         return;
     }
 }
-/* T23 c42f556e: the close a user asks for. The first request is the
- * program's WM_CLOSE (user32 delivers SC_CLOSE, as the title button does on
- * Windows); asking again while the window is still "Closing..." means the
- * program did not close: unless it is showing its own prompt and answering
- * (CLOSE_ACK LATER), "This program is not responding" opens at once, as a
- * second End Task does. */
+/* The close a user asks for (title button, Alt+F4, the task button's
+ * Close). Each request is the program's WM_SYSCOMMAND SC_CLOSE (user32), as
+ * every Alt+F4 is on Windows. fx-t23logs D1 (lead decision 2026-11-22,
+ * superseding the T23 c42f556e rule that a second request on a "Closing..."
+ * window opened "This program is not responding" at once): a program that
+ * keeps processing its messages is never declared not responding, however
+ * often the user asks; the close is sent again. Only a hung window, one that
+ * has processed nothing for DESK_HUNG_NS (`unresponsive`: an unanswered PING
+ * or a transport that took nothing for that long, Windows IsHungAppWindow),
+ * gets the dialog at once on a repeated request. A program that answered
+ * CLOSE_ACK LATER is showing its own prompt in its window and is not asked
+ * again (a prompt in a window of its own is the modal target and gets the
+ * request). Close Program's End Task (desk_task_end) stays the way to end
+ * any program. Boot 58 (trial upd12n): the third Alt+F4 on Half-Life's
+ * prompt, 0.5 s after the second, opened the dialog for a game that
+ * answered every PING; End Task then killed it. */
+static void close_again(struct desktop *d, int t)
+{
+    struct desk_client *c=&d->clients[t];
+    if (c->internal || c->close_later || c->version<DESK_SHELL_VERSION) return;
+    struct ciuki_message m;
+    desk_message(&m,DESK_CLOSE_REQUEST,4);
+    desk_queue(d,t,&m);
+    fprintf(stderr,"[desktop] close again pid=%u window=%u\n",c->pid,c->window_id);
+}
 /* Review 2, finding 7: while the session waits on a Win32 program (its
- * prompt, or a query that pumps), closing or End Task on one of its windows
- * is the explicit escalation: "This program is not responding" with End
- * Task and Cancel for the session. */
+ * prompt, or a query that pumps), End Task on one of its windows is the
+ * explicit escalation: "This program is not responding" with End Task and
+ * Cancel for the session. fx-t23logs D1: the user's close (Alt+F4) escalates
+ * only for a hung window; on a responsive one it reaches the prompt. */
 static int session_escalate(struct desktop *d, int i)
 {
     struct desk_session *s=&d->session;
@@ -3942,14 +4084,20 @@ void desk_user_close(struct desktop *d, int i)
     if (i<0 || i>=DESK_CLIENTS || !d->clients[i].window) return;
     int t=desk_modal_target(d,i);
     struct desk_client *c=&d->clients[t];
-    if (session_escalate(d,t)) return;
-    if (!c->internal && c->closing && c->version!=DESK_VERSION && c->pid && c->pid!=d->self_pid && d->terminate &&
-        !desk_session_busy(d) && (c->unresponsive || !c->close_later)) {
+    /* fx-t23logs D1: the session's End Task dialog only for a hung window;
+     * one already open for this program takes the focus back. */
+    if (d->end_task.kind && d->end_task.session && d->end_task.window>=0 && d->end_task.pid==c->pid && c->pid) {
+        desk_focus(d,d->end_task.window); return;
+    }
+    if (c->unresponsive && session_escalate(d,t)) return;
+    if (!c->internal && c->closing && c->unresponsive && c->version!=DESK_VERSION && c->pid && c->pid!=d->self_pid &&
+        d->terminate && !desk_session_busy(d)) {
         if (d->now_ns<c->hang_retry_ns) return;
         if (d->end_task.kind && !d->end_task.session && d->end_task.window>=0) { desk_focus(d,d->end_task.window); return; }
         desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,c->pid,c->window_id,c->title);
         return;
     }
+    if (c->closing) { if (!desk_session_busy(d)) close_again(d,t); return; }
     desk_request_close(d,i);
 }
 /* poll() reported POLLNVAL for this slot's channel: the descriptor is not
@@ -5342,6 +5490,14 @@ void desk_end_task_open(struct desktop *d, int kind, int session, uint32_t pid, 
     desk_caption_damage(d,w);
     fprintf(stderr,"[desktop] end task dialog kind=%s pid=%u session=%d\n",kind==DESK_HANG_DOS ? "dos" : "not-responding",pid,session);
 }
+/* fx-t23logs: End Task did not end PID after all (a stale session dialog, a
+ * refused SIGKILL): its windows may be activated again, as after Cancel. */
+static void end_task_unmark(struct desktop *d, uint32_t pid)
+{
+    if (!pid || d->end_task_ending!=pid) return;
+    d->end_task_ending=0;
+    if (d->focus<0 && !d->menu_open) desk_focus(d,desk_next_window(d,-1,pid,NULL));
+}
 /* end: 1 End Task (Yes), 0 Cancel (No), -1 dismissed (the program answered,
  * closed or exited, or the session ended). */
 void desk_end_task_choice(struct desktop *d, int end)
@@ -5350,18 +5506,29 @@ void desk_end_task_choice(struct desktop *d, int end)
     if (!e.kind) return;
     memset(&d->end_task,0,sizeof(d->end_task)); d->end_task.window=-1;
     if (e.session) d->session.escalated=0;   /* answered or dismissed: the escalation latch ends */
+    /* fx-t23logs (trial boot 58): End Task terminates the program, so the
+     * dialog's close must not activate it again. Before, dropping the dialog
+     * focused the program's window, its full-screen lease was granted again
+     * (640x480 mode set, a 1.3 s display call of the desktop) and only then
+     * was the process killed; its exit focused its next window and asked a
+     * lease once more. The mark lasts until the last window of the process
+     * is gone (desk_drop_client); a path that does not end it clears it. */
+    int ending=end>0 && e.pid && e.pid!=d->self_pid && d->terminate && !(e.session && e.kind==DESK_HANG_DOS);
+    if (ending) d->end_task_ending=e.pid;
     if (e.window>=0 && e.window<DESK_CLIENTS && d->clients[e.window].internal==DESK_INTERNAL_END_TASK) desk_drop_client(d,e.window);
     if (end<0) return;
     struct desk_session_part *p=e.session ? session_current(d) : NULL;
-    if (e.session && !p) return;
-    if (e.session && end>=0) {
+    int stale=0;
+    if (e.session && p) {
         /* Review 4, finding 2: the answer applies to the participant the
          * dialog was opened for; a dialog that outlived its participant is
          * only dismissed. */
         int matches=p->kind==DESK_PART_WIN32 ? d->session.w32_pid==e.pid :
                     p->kind==DESK_PART_WINDOW ? e.target && p->window_id==e.target : 0;
-        if (!matches) { fprintf(stderr,"[desktop] end task dialog stale pid=%u target=%u: dismissed\n",e.pid,e.target); return; }
+        stale=!matches;
+        if (stale) fprintf(stderr,"[desktop] end task dialog stale pid=%u target=%u: dismissed\n",e.pid,e.target);
     }
+    if (e.session && (!p || stale)) { if (ending) end_task_unmark(d,e.pid); return; }
     if (!end) {
         if (e.session) { desk_session_cancel(d); return; }
         if (e.kind==DESK_HANG_NOT_RESPONDING)
@@ -5384,6 +5551,7 @@ void desk_end_task_choice(struct desktop *d, int end)
     if (e.pid && e.pid!=d->self_pid && d->terminate) { errno=0; r=d->terminate(e.pid,SIGKILL); error=errno; }
     fprintf(stderr,"[desktop] end task pid=%u result=%d\n",e.pid,r ? -(error ? error : EIO) : 0);
     if (!r) desk_sound(d,SOUND_END_TASK);
+    else if (ending) end_task_unmark(d,e.pid);   /* not ended: its windows may be activated again */
     if (e.session) {
         if (p->kind==DESK_PART_WINDOW) session_agree(d,p,DESK_PART_GONE);
         else {
@@ -5533,10 +5701,16 @@ void desk_native_flags(struct desktop *d, int i, unsigned flags)
 }
 void desk_taskbar_raise(struct desktop *d)
 {
+    /* fx-animfluid round 3: raising the bar changes no pixel of the bar
+     * itself. What a new order against the windows uncovers is damaged by
+     * desk_stack_damage (the SetWindowPos rule: only the overlap of a
+     * pair whose order changed); the Start button, task buttons and
+     * popups are damaged by their own state changes (desk_menu_open,
+     * desk_shell_reconcile). Formerly the whole bar (32,768 px at
+     * 1024x768) was repainted on every Start menu opening. */
     d->sh.bar_raised=1;
     d->sh.bar_order=++d->order;
     desk_v3_restack(d);
-    desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
 }
 void desk_v3_pointer_release(struct desktop *d)
 {
@@ -6077,6 +6251,113 @@ void desk_preferences_changed(struct desktop *d)
     for(int i=0;i<DESK_CLIENTS;i++)if(d->clients[i].hello && (d->clients[i].version==DESK_V3_VERSION ?
         !d->clients[i].v3_peer : d->clients[i].window)) input_state(d,i,0);
 }
+/* fx-sshchk round 5: WM_SETTINGCHANGE. A shared setting changed (Files'
+ * Folder Options wrote HKCU\...\Explorer\Advanced): the desktop applies it
+ * to its own views (the desktop icons re-read their Folder Options at the
+ * next poll) and tells every program, native windows (libdeskui
+ * du_setting_generation) and Win32 processes (USER32 posts WM_SETTINGCHANGE
+ * "ShellState" to its top-level windows), as Windows broadcasts the message
+ * to all top-level windows (learn.microsoft.com/windows/win32/winmsg/
+ * wm-settingchange; ReactOS SHGetSetSettings sends it after the write). */
+/* One SETTING_CHANGED(SHELLSTATE) to client k (-1: every program). notify:
+ * a change, also to Win32 processes (USER32 posts WM_SETTINGCHANGE) unless
+ * native_only; otherwise the current value for native windows only.
+ * fx-sshchk round 6: native_only when a Win32 program broadcast the
+ * change itself (its USER32 already sent WM_SETTINGCHANGE to every Win32
+ * top-level window, HWND_BROADCAST), so no Win32 window hears it twice. */
+static void shell_state_send(struct desktop *d, int target, int notify, int native_only)
+{
+    for (int k=target<0 ? 0 : target;k<(target<0 ? DESK_CLIENTS : target+1);k++) {
+        struct desk_client *c=&d->clients[k];
+        struct ciuki_message event;
+        if (!c->hello || c->channel<0) continue;
+        if (c->version==DESK_V3_VERSION) {
+            if (c->v3_peer || !notify || native_only) continue;
+            desk_v3_message(&event,DESK_SETTING_CHANGED,12,0,0,0);
+            desk_put32(event.data+16,DESK_SETTING_SHELLSTATE); desk_put32(event.data+20,DESK_SETTING_NOTIFY);
+            desk_put32(event.data+24,d->shell_state);
+        } else {
+            /* libdeskui windows (resize minor); owned dialogs share their owner's process */
+            if (c->version!=DESK_SHELL_VERSION || c->minor!=DESK_RESIZE_MINOR || !c->window || c->owned_sub) continue;
+            desk_message(&event,DESK_SETTING_CHANGED,16);
+            desk_put32(event.data+4,DESK_SETTING_SHELLSTATE); desk_put32(event.data+8,notify ? DESK_SETTING_NOTIFY : 0u);
+            desk_put32(event.data+12,d->shell_state);
+        }
+        desk_queue(d,k,&event);
+    }
+}
+/* announce: DESK_ANNOUNCE_ALL from a native writer (Files' Folder Options),
+ * DESK_ANNOUNCE_NATIVE from a Win32 program's broadcast (USER32 forwarded
+ * its WM_SETTINGCHANGE, fx-sshchk round 6); both pending: every program. */
+#define DESK_ANNOUNCE_ALL 1
+#define DESK_ANNOUNCE_NATIVE 2
+/* fx-sshchk round 7: SETTING_CHANGED(section, NOTIFY, value) for the other
+ * WM_SETTINGCHANGE topics: to every native window, and to every Win32
+ * process (USER32 sends the topic to its top-level windows) unless
+ * native_only, when a Win32 program broadcast it itself. */
+void desk_setting_announce(struct desktop *d, unsigned section, uint32_t value, int native_only)
+{
+    if (section<=DESK_SETTING_SHELLSTATE || section>DESK_SETTING_LAST || !desk_setting_value_valid(section,value)) return;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        struct desk_client *c=&d->clients[k];
+        struct ciuki_message event;
+        if (!c->hello || c->channel<0) continue;
+        if (c->version==DESK_V3_VERSION) {
+            if (c->v3_peer || native_only) continue;
+            desk_v3_message(&event,DESK_SETTING_CHANGED,12,0,0,0);
+            desk_put32(event.data+16,section); desk_put32(event.data+20,DESK_SETTING_NOTIFY); desk_put32(event.data+24,value);
+        } else {
+            if (c->version!=DESK_SHELL_VERSION || c->minor!=DESK_RESIZE_MINOR || !c->window || c->owned_sub) continue;
+            desk_message(&event,DESK_SETTING_CHANGED,16);
+            desk_put32(event.data+4,section); desk_put32(event.data+8,DESK_SETTING_NOTIFY); desk_put32(event.data+12,value);
+        }
+        desk_queue(d,k,&event);
+    }
+}
+/* The SystemParametersInfo actions whose values live in the appearance
+ * record the desktop keeps in desktop.cfg (USER32 u32_appearance_commit
+ * writes it): non-client, icon and minimized metrics, the icon title font,
+ * the border, the icon spacing and wrap, drag full windows, high contrast,
+ * the animation, font smoothing and menu animation settings. */
+static int spi_appearance(uint32_t action)
+{
+    switch (action) {
+    case 6: case 13: case 24: case 26: case 34: case 37: case 42: case 44: case 46:
+    case 67: case 73: case 75: case 0x1003: return 1;
+    default: return 0;
+    }
+}
+static void setting_changed(struct desktop *d, unsigned section, uint32_t value, int announce)
+{
+    if (section!=DESK_SETTING_SHELLSTATE) {
+        /* fx-sshchk round 7: a Win32 program's broadcast. The desktop re-reads what it keeps for the topic
+         * (the appearance a program's SystemParametersInfo or Display applet wrote to desktop.cfg: the
+         * theme poll, at once) and repaints the clock for "intl" (its resident regional formats are the
+         * store, which SetLocaleInfo changes through DESK_REGIONAL); the native windows hear the topic. */
+        if (section==DESK_SETTING_METRICS || section==DESK_SETTING_COLORS || (section==DESK_SETTING_SPI && spi_appearance(value)))
+            d->theme_reread=1;
+        if (section==DESK_SETTING_INTL) desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+        desk_setting_announce(d,section,value,announce==DESK_ANNOUNCE_NATIVE);
+        return;
+    }
+    d->shell_state_announce|=announce;
+    if (!desk_folder_view_changed(d)) {   /* no folder poll to re-read them */
+        int pending=d->shell_state_announce; d->shell_state_announce=0;
+        shell_state_send(d,-1,1,!(pending&DESK_ANNOUNCE_ALL));
+    }
+}
+void desk_setting_changed(struct desktop *d, unsigned section) { setting_changed(d,section,0,DESK_ANNOUNCE_ALL); }
+/* The folder poll read the Folder Options (values | DESK_SHELLSTATE_KNOWN):
+ * the first reading goes to the open native windows; a later different one
+ * is a change, announced to every program. */
+void desk_shell_state_read(struct desktop *d, uint32_t values)
+{
+    uint32_t old=d->shell_state; int announce=d->shell_state_announce;
+    d->shell_state=values; d->shell_state_announce=0;
+    if (values==old) return;
+    if (old&DESK_SHELLSTATE_KNOWN || announce) shell_state_send(d,-1,1,announce==DESK_ANNOUNCE_NATIVE);
+    else shell_state_send(d,-1,0,0);
+}
 /* fx-gap61 w32r3: a Win32 program's SetLocaleInfo (DESK_REGIONAL). The value is checked, applied to the
  * resident settings and saved by the desktop that owns the profile's desktop.cfg, so no later save reverts
  * it; every v3 connection then hears DESK_REGIONAL_CHANGED (WM_SETTINGCHANGE "intl" in USER32). */
@@ -6099,6 +6380,31 @@ static int regional_setting(struct desktop *d, const struct desk_packet *p)
         desk_put32(event.data+16,p->index);
         desk_queue(d,k,&event);
     }
+    desk_setting_announce(d,DESK_SETTING_INTL,0,1);   /* fx-sshchk round 7: the native windows hear "intl" too */
+    return 0;
+}
+/* fx-sshchk round 8: a Win32 program's SetSysColors (DESK_SYSCOLORS). Windows applies it to the whole
+ * session and sends WM_SYSCOLORCHANGE to all windows, without saving it (Microsoft Learn, SetSysColors;
+ * Wine 10.0 NtUserSetSysColors writes the volatile key): the desktop keeps the overlay in memory only
+ * (desk_preferences_persistent never sees it), draws with it, tells the native windows (COLORS, as for a
+ * broadcast WM_SYSCOLORCHANGE) and sends it to every v3 connection (desk_theme_changed), whose USER32
+ * notifies its top-level windows. */
+static int syscolors_set(struct desktop *d, const struct desk_packet *p)
+{
+    if(!d->shell || d->sh.gate || d->power.state) return -EPERM;
+    desk_syscolors_check(d);   /* a durable change since the last call ends the old overlay first */
+    uint32_t mask=(d->syscolor_mask|p->flags)&~p->index;
+    for(unsigned k=0;k<DESK_SYSCOLORS_COUNT;k++) {
+        if(p->flags&(1u<<k)) d->syscolor[k]=p->input_settings[k];
+        else if(!(mask&(1u<<k))) d->syscolor[k]=0;
+    }
+    if(!d->syscolor_mask) desk_syscolors_base(d,&d->syscolor_base);   /* the durable state the overlay is made on */
+    d->syscolor_mask=mask; d->syscolor_announce=1;
+    if (desk_theme_use(cfg_effective_theme(&d->sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);
+    desk_appearance_use(d);
+    desk_theme_changed(d);   /* repaint; the overlay to every Win32 process */
+    d->sh.wall_valid=0;      /* COLOR_DESKTOP */
+    desk_setting_announce(d,DESK_SETTING_COLORS,0,1);
     return 0;
 }
 /* fx-gap61 w32r4: RegisterHotKey/UnregisterHotKey of a Win32 program (DESK_HOTKEY, protocol.h), after
@@ -6319,10 +6625,16 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             struct ciuki_message ready; desk_v3_message(&ready,DESK_V3_SHELL_READY,0,0,0,0);
             desk_queue(d,peer,&ready);
         }
-        contrast_state(d,peer); return 0;
+        contrast_state(d,peer);
+        if(d->syscolor_mask) syscolors_state(d,peer);   /* fx-sshchk round 8: the session's colours */
+        access_state(d,peer);   /* fx-t23logs X1: minor 1 only */
+        return 0;
     }
     if (!id && !generation && p.opcode==DESK_ACCESS_SUBSCRIBE) {
         anchor->access_events=p.flags;
+        /* fx-t23logs X1: every connection hears a change before this RESULT,
+         * so it is ahead of any input or activation sent to them later. */
+        desk_access_listeners(d);
         if(p.request)v3_reply(d,peer,&p,0);
         return 0;
     }
@@ -6346,6 +6658,24 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     }
     if(p.opcode==DESK_REGIONAL && !id && !generation) {
         int error=regional_setting(d,&p);
+        if(p.request)v3_reply(d,peer,&p,error);
+        return error;
+    }
+    if(p.opcode==DESK_SYSCOLORS && !id && !generation) {   /* fx-sshchk round 8: SetSysColors */
+        int error=syscolors_set(d,&p);
+        if(p.request)v3_reply(d,peer,&p,error);
+        return error;
+    }
+    if(p.opcode==DESK_SETTING_CHANGED && !id && !generation) {
+        /* fx-sshchk round 6: a Win32 program broadcast WM_SETTINGCHANGE for
+         * the Explorer settings (HWND_BROADCAST, lParam "ShellState"; USER32
+         * forwards it): the desktop re-reads the store as for Files' request
+         * and tells the native windows, which are not Win32 top-level
+         * windows (Microsoft: HWND_BROADCAST reaches "all top-level windows
+         * in the system"). Any Win32 program may ask, as any may broadcast;
+         * the reading is the user's own registry, never the request. */
+        int error=!d->shell ? -EPERM : desk_session_busy(d) ? -EBUSY : 0;
+        if(!error) setting_changed(d,p.index,p.values[0],DESK_ANNOUNCE_NATIVE);   /* round 7: every topic */
         if(p.request)v3_reply(d,peer,&p,error);
         return error;
     }
@@ -6619,6 +6949,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     case DESK_V3_ACTIVATE:
         /* Activation alone must never show a hidden window. */
         if (p.focused && c->minimized==2) { error=-EINVAL; break; }
+        /* fx-t23logs: a program End Task is terminating cannot take the focus back. */
+        if (p.focused && d->end_task_ending && c->pid==d->end_task_ending) { error=-ESRCH; break; }
         if (p.focused) {
             if (desk_autoplay_present_blocked(d,c)) desk_background(d,i);
             else { c->minimized=0; desk_focus(d,i); v3_configure(d,i); }

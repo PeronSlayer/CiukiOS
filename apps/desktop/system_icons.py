@@ -395,6 +395,16 @@ def startup_atlas(parsed=None, rgba=None, c=None):
              'drive-optical', 'drive-removable-media', 'media-floppy',
              'document-new', 'document-open', 'document-save', 'document-print')
     images = [(name, size, parsed[name][size]) for name in sorted(names) for size in (16, 22, 32)]
+    # fx-animfluid round 3: the 16-pixel icons Files' first window also shows
+    # (the session's Pictures/Music/Videos places since fx-layout L5, the
+    # Folders pane's Network, Recycle Bin and Printers nodes, the Computer
+    # view's Dial-Up and Scheduled Tasks rows). Without them every Files
+    # start opened the QOI store as well: five more reads, three decodes
+    # (trial machine: icon_reads=10 instead of 5). The pixel data stays
+    # within three 64 KiB guest reads.
+    small = ('image-x-generic', 'audio-x-generic', 'video-x-generic', 'network-workgroup',
+             'user-trash', 'printer', 'network-wired', 'x-office-calendar')
+    images += [(name, 16, parsed[name][16]) for name in small]
     images += [('ciuki', size, c.area_scale(rgba, 256, size)) for size in (16, 22, 32, 48)]
     directory, pixels = bytearray(), bytearray()
     offset = 32 + 80 * len(images)
@@ -405,7 +415,7 @@ def startup_atlas(parsed=None, rgba=None, c=None):
         directory += struct.pack('<64sIIII', name.encode(), size, offset + len(pixels), c.fnv1a(image), 0)
         pixels += argb
     total = offset + len(pixels)
-    if len(images) > 128 or total > 256 * 1024:
+    if len(images) > 128 or total > 256 * 1024 or len(pixels) > 3 * 65536:
         raise ValueError('Startup atlas exceeds its fixed reader budget')
     return struct.pack('<8sIIIIII', b'CIUKIA01', 1, len(images), offset, total, 0, 0) + directory + pixels
 

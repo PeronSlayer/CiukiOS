@@ -9,7 +9,8 @@
  * conversion writes 4 bytes a pixel: at 1024x768x16 a 64 KiB band received
  * 128 KiB. Covered: 16 bpp (RGB565, pitch padding, widths that do and do
  * not divide 64 KiB, the 2048-pixel limit), 32 bpp, and the fixed RGB332
- * 8-bit palette. SPDX-License-Identifier: GPL-2.0-only */
+ * 8-bit palette (no lease: the desktop's system palette; an INDEX8 lease's
+ * DAC palette is display_present_frames_test.c indexed_capture). SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_PRESENT_MODE_TEST
 #define main display_existing_main
 #include "display_test.c"
@@ -64,6 +65,7 @@ static bool blocks_free(void) { for (unsigned i = 0; i < 4; i++) if (blocks[i].d
 static uint8_t *user_pixels;
 static uint32_t user_bytes;
 static unsigned pins_live, user_writes;
+static void (*user_write_hook)(void);   /* fx-gamesquit round 3: runs after each band's user copy */
 int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t n, bool write)
 {
     (void)u; (void)pin; (void)write;
@@ -77,7 +79,9 @@ int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t n)
     (void)u;
     if (dst < USER_BASE || dst - USER_BASE > user_bytes || n > user_bytes - (dst - USER_BASE)) return -EFAULT;
     memcpy(user_pixels + (dst - USER_BASE), src, n); /* reads n bytes of the band: ASan checks it */
-    user_writes++; return 0;
+    user_writes++;
+    if (user_write_hook) user_write_hook();
+    return 0;
 }
 void kpreempt_point(void) {}
 bool w32_service_desktop_client(struct process *p, uint32_t pid) { (void)p; (void)pid; return false; }
@@ -138,7 +142,8 @@ static void check_capture(unsigned width, unsigned height, unsigned bpp, unsigne
     q.capacity = user_bytes; q.bytes = 0;
     unsigned writes = user_writes;
     assert(!snapshot(&q));
-    assert(!pins_live && blocks_free() && contig_calls == 1 && contig_pages_max <= 16);
+    /* fx-gamesquit item 5: an 8-bit mode adds the indexed read-back table's page. */
+    assert(!pins_live && blocks_free() && contig_calls == 1 && contig_pages_max <= 16u + (bpp == 8));
     unsigned band_rows = 65536u / (width * 4); if (!band_rows) band_rows = 1;
     assert(user_writes - writes == (height + band_rows - 1) / band_rows);
     for (unsigned y = 0; y < height; y++)
@@ -190,8 +195,203 @@ static void check_busy_capture(unsigned until, int expect)
     assert(!pins_live && blocks_free());
     free(user_pixels); user_pixels = 0; user_bytes = 0; contig_calls = contig_pages_max = 0;
 }
+/* fx-gamesquit round 3 (lead decision 3): a full-screen DOS session holds
+ * the display while the desktop's fbdev is stopped (every read-back gave
+ * -EIO). Its packed VBE picture is read from the session's framebuffer
+ * (display.c fullscreen_lfb, set here as display.c sets it for a linear
+ * full screen) and, at 8 bpp, expanded through the table of colours the DAC
+ * shows (dosvm_fullscreen_capture_info, faked: the DOS VM test checks its
+ * table, tests/host/dosvm_fullscreen_test.inc). */
+static int dos_info_error;
+static uint16_t dos_info_mode;
+static uint32_t dos_lut[256];
+static unsigned dos_info_calls;
+static bool dos_dac_held;   /* round 4: the owner holds the DAC ports (capture_info answers 1) */
+int dosvm_fullscreen_capture_info(uint16_t *mode, uint32_t lut[256])
+{
+    dos_info_calls++;
+    if (dos_info_error) return dos_info_error;
+    *mode = dos_info_mode;
+    if (lut && dos_dac_held) return 1;
+    if (lut) memcpy(lut, dos_lut, sizeof(dos_lut));
+    return 0;
+}
+/* fx-gamesquit round 4 (lead decision 2), faked here; the DOS VM test checks
+ * the adapter reads (tests/host/dosvm_fullscreen_test.inc). dac_snapshot:
+ * the adapter's table while the owner holds the DAC ports (-EAGAIN: it was
+ * reclaimed meanwhile, the model's table is valid again). vga_snapshot: a
+ * VGA-mode full screen, its rows as XRGB8888. */
+static int dos_dac_error;
+static uint32_t dos_dac_lut[256];
+static unsigned dos_dac_calls;
+int dosvm_fullscreen_dac_snapshot(uint32_t lut[256])
+{
+    dos_dac_calls++;
+    if (dos_dac_error == -EAGAIN) { dos_dac_held = false; return -EAGAIN; }
+    if (dos_dac_error) return dos_dac_error;
+    memcpy(lut, dos_dac_lut, sizeof(dos_dac_lut));
+    return 0;
+}
+struct dosvm_vga_snapshot { uint32_t magic, rows; };
+static int dos_vga_error = -EOPNOTSUPP;
+static unsigned dos_vga_calls, dos_vga_width, dos_vga_height;
+static uint32_t vga_pixel(unsigned x, unsigned y) { return (pattern(x, y) * 2654435761u) & 0xffffff; }
+size_t dosvm_vga_snapshot_bytes(void) { return 303000; }   /* the kernel's: a cvga_state and its maps */
+int dosvm_fullscreen_vga_snapshot(struct dosvm_vga_snapshot *s, unsigned *width, unsigned *height)
+{
+    dos_vga_calls++;
+    if (dos_vga_error) return dos_vga_error;
+    s->magic = 0x56474153u; s->rows = 0;
+    *width = dos_vga_width; *height = dos_vga_height;
+    return 0;
+}
+int dosvm_vga_snapshot_row(struct dosvm_vga_snapshot *s, unsigned y, uint32_t *xrgb)
+{
+    assert(s->magic == 0x56474153u);
+    if (y >= dos_vga_height) return -EIO;
+    for (unsigned x = 0; x < dos_vga_width; x++) xrgb[x] = vga_pixel(x, y);
+    s->rows++;
+    return 0;
+}
+static void dos_leaves(void) { fullscreen_display = false; user_write_hook = 0; }
+static void check_dos_capture(uint16_t number, unsigned pitch)
+{
+    const struct dos_video_mode *m = dos_video_mode(number);
+    assert(m);
+    unsigned bpp = m->bpp, bytes = (bpp + 7) / 8, width = m->width, height = m->height;
+    assert(pitch >= width * bytes);
+    uint8_t *vram = malloc((size_t)pitch * height); assert(vram);
+    memset(vram, 0xa5, (size_t)pitch * height);
+    for (unsigned y = 0; y < height; y++)
+        for (unsigned x = 0; x < width; x++) {
+            uint32_t v = pattern(x, y);
+            for (unsigned b = 0; b < bytes; b++) vram[(size_t)y * pitch + x * bytes + b] = (uint8_t)(v >> (8 * b));
+        }
+    /* A six-bit DAC: every entry one of its 64 levels per gun (bit replication). */
+    for (unsigned i = 0; i < 256; i++) {
+        unsigned r = (i * 7) & 63, g = (i * 13 + 5) & 63, b = (255 - i) & 63;
+        dos_lut[i] = widen(r, 6) << 16 | widen(g, 6) << 8 | widen(b, 6);
+    }
+    fixture();   /* the desktop's own mode stays in fbdev, stopped */
+    fullscreen_display = true; switching = false; fullscreen_native = false; fullscreen_banked = false;
+    fullscreen_lfb = (struct display_lfb){ 0xE0000000u, pitch * height, pitch, (uint16_t)width, (uint16_t)height, (uint8_t)bpp, 0, vram };
+    dos_info_mode = number; dos_info_error = 0;
+    struct ciuki_display_capture q = { .version = CIUKI_DISPLAY_CAPTURE_VERSION, .size = sizeof(q) };
+    assert(!snapshot(&q));
+    assert(q.width == width && q.height == height && q.pitch == width * 4 && q.bytes == width * height * 4 &&
+           q.format == CIUKI_DISPLAY_CAPTURE_XRGB8888);
+    user_bytes = q.bytes; user_pixels = malloc(user_bytes); assert(user_pixels);
+    q.address = USER_BASE; q.capacity = user_bytes; q.bytes = 0;
+    assert(!snapshot(&q));
+    assert(!pins_live && blocks_free() && contig_calls == 1 && contig_pages_max <= 16u + (bpp == 8));
+    for (unsigned y = 0; y < height; y++)
+        for (unsigned x = 0; x < width; x++) {
+            uint32_t v = pattern(x, y), want;
+            if (bpp == 8) want = dos_lut[v & 255];
+            else if (bpp == 15) { v &= 0x7fff; want = widen((v >> 10) & 31, 5) << 16 | widen((v >> 5) & 31, 5) << 8 | widen(v & 31, 5); }
+            else if (bpp == 16) { v &= 0xffff; want = widen((v >> 11) & 31, 5) << 16 | widen((v >> 5) & 63, 6) << 8 | widen(v & 31, 5); }
+            else want = v & 0xffffff;
+            uint32_t got; memcpy(&got, user_pixels + ((size_t)y * width + x) * 4, 4);
+            if (got != want) { printf("FAIL DOS %03xh %ux%ux%u pixel %u,%u: %08x expected %08x\n", number, width, height, bpp, x, y, got, want); exit(1); }
+        }
+    /* The session leaves during the capture: the next band refuses, nothing
+     * is read from the revoked mapping. */
+    unsigned band_rows = 65536u / (width * 4);
+    if (height > band_rows) {
+        user_write_hook = dos_leaves; q.bytes = 0;
+        assert(snapshot(&q) == -EAGAIN && !pins_live && blocks_free());
+        user_write_hook = 0; fullscreen_display = true; contig_calls = contig_pages_max = 0;
+    }
+    /* Refusals: a transition, no capturable full screen (neither linear nor,
+     * round 4, a VGA mode: the faked vga_snapshot refuses) or a banked mode
+     * (no kernel mapping): no fbdev fallback, no -EIO. */
+    dos_info_error = -EBUSY; q.bytes = 0; assert(snapshot(&q) == -EBUSY);
+    dos_info_error = -EOPNOTSUPP; q.bytes = 0; assert(snapshot(&q) == -EOPNOTSUPP);
+    dos_info_error = 0; fullscreen_lfb.mapped = NULL; fullscreen_banked = true; q.bytes = 0; assert(snapshot(&q) == -EOPNOTSUPP);
+    fullscreen_banked = false; switching = true; q.bytes = 0; assert(snapshot(&q) == -EBUSY); switching = false;
+    assert(!pins_live && blocks_free());
+    fullscreen_display = false; memset(&fullscreen_lfb, 0, sizeof(fullscreen_lfb));
+    free(vram); free(user_pixels); user_pixels = 0; user_bytes = 0; contig_calls = contig_pages_max = 0;
+}
+/* fx-gamesquit round 4: an 8-bit VBE owner holding the DAC ports: the
+ * shot's table is the adapter's (dac_snapshot), or the model's again when
+ * the owner was reclaimed while it parked. */
+static void check_dos_held_dac(void)
+{
+    for (unsigned i = 0; i < 256; i++) dos_dac_lut[i] = ((i * 0x010203u) ^ 0x00a5005au) & 0xffffff;
+    dos_dac_held = true; dos_dac_error = 0; dos_dac_calls = 0;
+    for (unsigned i = 0; i < 256; i++) dos_lut[i] = 0x123456;   /* the stale model copy: never shown */
+    const struct dos_video_mode *m = dos_video_mode(0x101);
+    unsigned width = m->width, height = m->height, pitch = 640;
+    uint8_t *vram = malloc((size_t)pitch * height); assert(vram);
+    for (unsigned y = 0; y < height; y++) for (unsigned x = 0; x < width; x++) vram[(size_t)y * pitch + x] = (uint8_t)pattern(x, y);
+    fixture();
+    fullscreen_display = true; switching = false; fullscreen_native = false; fullscreen_banked = false;
+    fullscreen_lfb = (struct display_lfb){ 0xE0000000u, pitch * height, pitch, (uint16_t)width, (uint16_t)height, 8, 0, vram };
+    dos_info_mode = 0x101; dos_info_error = 0;
+    struct ciuki_display_capture q = { .version = CIUKI_DISPLAY_CAPTURE_VERSION, .size = sizeof(q) };
+    assert(!snapshot(&q) && !dos_dac_calls);   /* the size needs no table: no park */
+    user_bytes = q.bytes; user_pixels = malloc(user_bytes); assert(user_pixels);
+    for (unsigned round = 0; round < 2; round++) {
+        /* round 1: reclaimed while parking; capture_info gives the model's table (dos_lut). */
+        if (round) { dos_dac_held = true; dos_dac_error = -EAGAIN; for (unsigned i = 0; i < 256; i++) dos_lut[i] = ~dos_dac_lut[i] & 0xffffff; }
+        q.address = USER_BASE; q.capacity = user_bytes; q.bytes = 0; dos_dac_calls = 0;
+        assert(!snapshot(&q) && dos_dac_calls == 1 && !pins_live && blocks_free());
+        for (unsigned y = 0; y < height; y += 7) for (unsigned x = 0; x < width; x += 5) {
+            uint32_t got; memcpy(&got, user_pixels + ((size_t)y * width + x) * 4, 4);
+            uint32_t want = (round ? dos_lut : dos_dac_lut)[pattern(x, y) & 255];
+            if (got != want) { printf("FAIL held DAC round %u pixel %u,%u: %08x expected %08x\n", round, x, y, got, want); exit(1); }
+        }
+    }
+    dos_dac_held = true; dos_dac_error = -EBUSY; q.bytes = 0; assert(snapshot(&q) == -EBUSY && !pins_live && blocks_free());
+    dos_dac_held = false; dos_dac_error = 0; fullscreen_display = false; memset(&fullscreen_lfb, 0, sizeof(fullscreen_lfb));
+    free(vram); free(user_pixels); user_pixels = 0; user_bytes = 0; contig_calls = contig_pages_max = 0;
+}
+/* fx-gamesquit round 4: a VGA-mode full screen (capture_info: no linear
+ * picture) is read through the session's snapshot: its geometry (320x200
+ * for 13h, 320x240 for Mode X), every row through dosvm_vga_snapshot_row
+ * into the user's XRGB8888 buffer, one contiguous allocation for the
+ * snapshot and a row, nothing left pinned or allocated. */
+static void check_dos_vga(unsigned width, unsigned height)
+{
+    fixture();
+    fullscreen_display = true; switching = false; fullscreen_native = false; fullscreen_banked = false;
+    memset(&fullscreen_lfb, 0, sizeof(fullscreen_lfb));
+    dos_info_error = -EOPNOTSUPP; dos_vga_error = 0; dos_vga_width = width; dos_vga_height = height; dos_vga_calls = 0;
+    struct ciuki_display_capture q = { .version = CIUKI_DISPLAY_CAPTURE_VERSION, .size = sizeof(q) };
+    assert(!snapshot(&q) && dos_vga_calls == 1);
+    assert(q.width == width && q.height == height && q.pitch == width * 4 && q.bytes == width * height * 4 &&
+           q.format == CIUKI_DISPLAY_CAPTURE_XRGB8888 && !pins_live && blocks_free());
+    user_bytes = q.bytes; user_pixels = malloc(user_bytes); assert(user_pixels);
+    q.address = USER_BASE; q.capacity = user_bytes - 4; q.bytes = 0;
+    assert(snapshot(&q) == -ENOSPC && !pins_live && blocks_free());
+    q.capacity = user_bytes; q.bytes = 0; contig_calls = contig_pages_max = 0;
+    assert(!snapshot(&q) && !pins_live && blocks_free() && contig_calls == 1 && contig_pages_max == (303000u + 4095u) / 4096u + 2u);
+    for (unsigned y = 0; y < height; y++) for (unsigned x = 0; x < width; x++) {
+        uint32_t got; memcpy(&got, user_pixels + ((size_t)y * width + x) * 4, 4);
+        if (got != vga_pixel(x, y)) { printf("FAIL DOS VGA %ux%u pixel %u,%u: %08x expected %08x\n", width, height, x, y, got, vga_pixel(x, y)); exit(1); }
+    }
+    /* Refusals pass through: a transition or a park timeout, no VGA full screen. */
+    dos_vga_error = -EBUSY; q.bytes = 0; assert(snapshot(&q) == -EBUSY && !pins_live && blocks_free());
+    dos_vga_error = -EOPNOTSUPP; q.bytes = 0; assert(snapshot(&q) == -EOPNOTSUPP && !pins_live && blocks_free());
+    dos_info_error = 0; fullscreen_display = false;
+    free(user_pixels); user_pixels = 0; user_bytes = 0; contig_calls = contig_pages_max = 0;
+}
 int main(void)
 {
+    check_dos_held_dac();
+    check_dos_vga(320, 200);   /* mode 13h */
+    check_dos_vga(320, 240);   /* Mode X */
+    check_dos_vga(640, 480);   /* mode 12h */
+    puts("fx-gamesquit round 4 DOS capture: held DAC read from the adapter (reclaimed: the model's table), VGA-mode "
+         "snapshots 320x200, 320x240, 640x480 row by row, ENOSPC and refusals PASS");
+    check_dos_capture(0x101, 1024);   /* 640x480x8 with pitch padding: the DAC table */
+    check_dos_capture(0x111, 1280);   /* 640x480 r5g6b5 */
+    check_dos_capture(0x121, 640);    /* 320x200 x1r5g5b5 */
+    check_dos_capture(0x123, 1280);   /* 320x200 x8r8g8b8 */
+    assert(dos_info_calls);
+    puts("fx-gamesquit DOS full-screen capture: packed VBE 8 (the DAC's colours), 15, 16 and 32 bpp from the session's framebuffer, "
+         "a session that leaves mid-capture refused, held DAC / VGA / banked / transition refused PASS");
     check_capture(1024, 768, 16, 2048);   /* the review's case: 64 KiB band, 128 KiB of output on 853cc0aec */
     check_capture(1000, 37, 16, 2048);    /* a band that is not a whole number of pages, pitch padding */
     check_capture(2048, 20, 16, 4096);    /* the widest panel: 8 rows a band */

@@ -22,7 +22,7 @@ static void appearance_notify(UINT action) {
     appearance_reset_metrics();
     for(UINT i=0;i<U32_WINDOWS;i++) if(u32_windows[i].handle && !u32_windows[i].parent) {
       HWND h=u32_windows[i].handle;
-      PostMessageA(h,21,0,0); PostMessageA(h,0x1a,action,0); InvalidateRect(h,0,1);
+      PostMessageA(h,21,0,0); u32_post_system(h,0x1a,action,0); InvalidateRect(h,0,1);
     }
 }
 void u32_appearance_load(const char *value) {
@@ -127,16 +127,28 @@ static BOOL appearance_set_ncm(const uint8_t *p) {
     if(!u32_appearance_commit(&next)) return 0;
     appearance=next; return 1;
 }
-static DWORD colors[29] = {0xc0c0c0, 0x808000, 0x800000, 0x808080, 0xc0c0c0,
+static const DWORD colors[29] = {0xc0c0c0, 0x808000, 0x800000, 0x808080, 0xc0c0c0,
                            0xffffff, 0,        0,        0,        0xffffff,
                            0xc0c0c0, 0xc0c0c0, 0x808080, 0x800000, 0xffffff,
                            0xc0c0c0, 0x808080, 0x808080, 0,        0xc0c0c0,
                            0xffffff, 0x000000, 0xdfdfdf, 0x000000, 0xe1ffff,
                            0x000000, 0x000000, 0xd0d0d0, 0x000000};
-static DWORD color_overrides;
+/* fx-sshchk round 8: the session's SetSysColors overlay as the desktop keeps
+ * it (DESK_SYSCOLORS): bit n of color_overrides = COLOR_* index n answers
+ * color_overlay[n] (COLORREF). */
+static DWORD color_overrides, color_overlay[29];
 static DWORD settings[128];
 int u32_spi_metric(int, int);
 static uint8_t setting_written[128];
+/* The colour the session had before any SetSysColors: the desktop's
+ * appearance record, or Windows' standard colours without one. */
+static DWORD syscolor_durable(int n) {
+  if(appearance_set) {
+    uint32_t rgb=ap_colour(&appearance,n);
+    return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
+  }
+  return colors[n];
+}
 DWORD W32API GetSysColor(int n) {
   U32_GUARD;
   u32_settings();
@@ -144,13 +156,46 @@ DWORD W32API GetSysColor(int n) {
     uint32_t rgb=hc_colour(contrast_scheme,n);
     return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
   }
-  if(n>=0 && n<29 && (color_overrides&(1u<<n))) return colors[n];
-  if(appearance_set && n>=0 && n<29) {
-    uint32_t rgb=ap_colour(&appearance,n);
-    return ((rgb&255)<<16)|(rgb&0xff00)|((rgb>>16)&255);
-  }
-  return n >= 0 && n < 29 ? colors[n] : 0;
+  if(n>=0 && n<29 && (color_overrides&(1u<<n))) return color_overlay[n];
+  return n >= 0 && n < 29 ? syscolor_durable(n) : 0;
 }
+/* fx-sshchk round 8: the session's colours changed (the desktop's overlay,
+ * or this process's own SetSysColors): Windows sends WM_SYSCOLORCHANGE to
+ * the top-level windows and repaints all visible windows (Microsoft Learn,
+ * SetSysColors and WM_SYSCOLORCHANGE; Wine 10.0 NtUserSetSysColors:
+ * HWND_BROADCAST, then RedrawWindow RDW_INVALIDATE | RDW_ERASE |
+ * RDW_ALLCHILDREN). own: the caller's SetSysColors, which sends (Wine
+ * send_message_timeout); the desktop's event posts, as USER's other
+ * system notifications do. Returns whether anything changed. */
+static BOOL syscolors_take(DWORD mask, const DWORD *values, BOOL own) {
+  BOOL changed = mask != color_overrides;
+  for (UINT k = 0; k < 29; k++) {
+    DWORD v = (mask & (1u << k)) ? values[k] & 0xffffffu : 0;
+    changed |= v != color_overlay[k];
+    color_overlay[k] = v;
+  }
+  color_overrides = mask;
+  if (!changed) return 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    HWND h = u32_windows[i].handle;
+    if (!h || u32_windows[i].parent) continue;
+    if (own) SendMessageA(h, 21, 0, 0); else u32_post_system(h, 21, 0, 0);
+    RedrawWindow(h, 0, 0, 0x1 | 0x4 | 0x80);   /* RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN */
+  }
+  return 1;
+}
+void u32_syscolors_load(const struct desk_packet *p) {
+  (void)syscolors_take(p->flags, p->input_settings, 0);
+}
+/* fx-sshchk round 8: SetSysColors applies to the whole session (Microsoft
+ * Learn: "sends a WM_SYSCOLORCHANGE message to all windows ... this function
+ * affects only the current session. The new colors are not saved when the
+ * system terminates"). The desktop keeps the session's overlay
+ * (DESK_SYSCOLORS): an index set back to the colour the session had before any
+ * SetSysColors leaves the overlay, so a program that restores what it read
+ * leaves no trace. Invalid arguments fail with ERROR_INVALID_PARAMETER before
+ * anything changes. Without a desktop (no session to share) the colours stay
+ * this process's. n == 0 changes nothing and sends nothing. */
 BOOL W32API SetSysColors(int n, const int *index, const DWORD *values) {
   U32_GUARD;
   if (n < 0 || (!index && n) || (!values && n))
@@ -158,12 +203,33 @@ BOOL W32API SetSysColors(int n, const int *index, const DWORD *values) {
   for (int i = 0; i < n; i++)
     if (index[i] < 0 || index[i] >= 29)
       return u32_fail(87);
-  for (int i = 0; i < n; i++) {
-    colors[index[i]] = values[i] & 0xffffff; color_overrides|=1u<<index[i];
+  if (!n) return 1;
+  u32_settings();
+  static DWORD next[29];   /* USER calls are serialized under the process USER lock */
+  DWORD set = 0, clear = 0;
+  for (UINT k = 0; k < 29; k++) next[k] = color_overlay[k];
+  for (int i = 0; i < n; i++) {   /* in order: the last value for an index wins */
+    UINT k = (UINT)index[i];
+    DWORD v = values[i] & 0xffffffu;
+    if (v == syscolor_durable((int)k)) { clear |= 1u << k; set &= ~(1u << k); next[k] = 0; }
+    else { set |= 1u << k; clear &= ~(1u << k); next[k] = v; }
   }
-  for (UINT i = 0; i < U32_WINDOWS; i++)
-    if (u32_windows[i].handle && !u32_windows[i].parent)
-      SendMessageA(u32_windows[i].handle, 21, 0, 0);
+  DWORD error = GetLastError();
+  if (u32_connect()) {
+    uint8_t data[DESK_SYSCOLORS_BYTES];
+    w32_fill(data, 0, sizeof(data));
+    desk_put32(data, set); desk_put32(data + 4, clear);
+    for (UINT k = 0; k < 29; k++) if (set & (1u << k)) desk_put32(data + 8 + 4 * k, next[k]);
+    static struct u32_window context;   /* see u32_input_setting: 4 KiB frame limit */
+    w32_fill(&context, 0, sizeof(context));
+    if (!u32_wire(&context, DESK_SYSCOLORS, data, sizeof(data), -1)) return 0;
+  }
+  SetLastError(error);
+  /* The desktop's copy of the overlay may have arrived during the wait (then nothing changes here);
+   * merge into the overlay as it stands now, not as it stood before the wait. */
+  for (UINT k = 0; k < 29; k++)
+    if (!((set | clear) & (1u << k))) next[k] = color_overlay[k];
+  (void)syscolors_take((color_overrides | set) & ~clear, next, 1);
   return 1;
 }
 int W32API GetSystemMetrics(int n) {
@@ -410,7 +476,102 @@ void u32_regional_changed(void)
 {
   static const char intl[]="intl";
   for(UINT i=0;i<U32_WINDOWS;i++)
-    if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,0,(LPARAM)(uintptr_t)intl);
+    if(u32_windows[i].handle && !u32_windows[i].parent) u32_notify_system(u32_windows[i].handle,0x1a,0,(LPARAM)(uintptr_t)intl);
+}
+/* fx-sshchk round 5: another program changed a shared setting (Files' Folder
+ * Options: DESK_SETTING_SHELLSTATE, the Explorer settings in the user's
+ * registry). Windows sends WM_SETTINGCHANGE to every top-level window with
+ * lParam the registry leaf ("ShellState", as ReactOS SHGetSetSettings
+ * broadcasts after it writes them; Microsoft: "When the string is a
+ * registry name, it typically indicates only the leaf node in the
+ * registry"), so a program's shell views re-read them.
+ * fx-sshchk round 7: every section the desktop announces, with the topic
+ * Windows uses (Microsoft Learn, WM_SETTINGCHANGE): "intl" (wParam 0) for
+ * the regional formats, "Environment", "Policy" (wParam 1 computer policy,
+ * 0 user policy), the registry leaf "WindowMetrics", WM_SYSCOLORCHANGE for
+ * the colours (SetSysColors: "sends a WM_SYSCOLORCHANGE message to all
+ * windows"), and wParam the SystemParametersInfo action with lParam NULL
+ * for SPI (the wallpaper Regional/Display Properties changed). A change a
+ * Win32 program broadcast itself never comes back here (the desktop tells
+ * the native windows only). */
+void u32_setting_changed(UINT section, UINT value)
+{
+  static const char *const topics[DESK_SETTING_LAST+1]={0,"ShellState","intl","Environment","Policy","WindowMetrics",0,0};
+  if(!section || section>DESK_SETTING_LAST) return;
+  for(UINT i=0;i<U32_WINDOWS;i++) {
+    HWND h=u32_windows[i].handle;
+    if(!h || u32_windows[i].parent) continue;
+    if(section==DESK_SETTING_COLORS) u32_post_system(h,0x15,0,0);   /* WM_SYSCOLORCHANGE */
+    else if(section==DESK_SETTING_SPI) u32_notify_system(h,0x1a,value,0);
+    else u32_notify_system(h,0x1a,section==DESK_SETTING_POLICY ? value : 0,(LPARAM)(uintptr_t)topics[section]);
+  }
+}
+/* fx-sshchk round 6: a Win32 program broadcast WM_SETTINGCHANGE itself
+ * (HWND_BROADCAST, BroadcastSystemMessage) after writing the Explorer
+ * settings, as ReactOS SHGetSetSettings does ("ShellState") or a tweak
+ * program does with the key's path or no string at all. The Win32
+ * top-level windows already have the message (u32_broadcast); the native
+ * windows (Files, the desktop's icons, libdeskui dialogs) hear it through
+ * the desktop (DESK_SETTING_CHANGED request): it re-reads the user's store
+ * and notifies them when the values changed. The name: the leaf
+ * "ShellState" or "Advanced" (Microsoft, WM_SETTINGCHANGE: "it typically
+ * indicates only the leaf node in the registry, but it can also be the full
+ * registry path"), compared without case; no string with wParam 0 too.
+ * fx-sshchk round 7: the other topics a program can broadcast reach the
+ * native windows as well (u32_setting_section): "intl", "Environment",
+ * "Policy" (wParam 1 or 0), "WindowMetrics" (leaf or full path),
+ * WM_SYSCOLORCHANGE, and a SystemParametersInfo action in wParam (with
+ * lParam NULL, "" as Wine sends, or another section name). Other strings
+ * name nothing the native side keeps and are not forwarded. */
+int u32_stricmp(const char *, const char *);   /* classic.c */
+static const char *setting_leaf(const char *text)
+{
+  const char *leaf=text;
+  for(const char *p=text;*p;p++) if(*p=='\\') leaf=p+1;
+  return leaf;
+}
+UINT u32_setting_section(UINT m, WPARAM wp, const char *text, UINT *value)
+{
+  *value=0;
+  if(m==0x15) return DESK_SETTING_COLORS;
+  if(m!=0x1a) return 0;
+  if(text && *text) {
+    const char *leaf=setting_leaf(text);
+    if(!u32_stricmp(leaf,"ShellState") || !u32_stricmp(leaf,"Advanced")) return DESK_SETTING_SHELLSTATE;
+    if(!u32_stricmp(text,"intl")) return DESK_SETTING_INTL;
+    if(!u32_stricmp(leaf,"Environment")) return DESK_SETTING_ENVIRONMENT;
+    if(!u32_stricmp(text,"Policy")) { *value=wp==1; return DESK_SETTING_POLICY; }
+    if(!u32_stricmp(leaf,"WindowMetrics")) return DESK_SETTING_METRICS;
+  } else if(!text && !wp) return DESK_SETTING_SHELLSTATE;
+  if(wp && wp<=0xffffu) { *value=(UINT)wp; return DESK_SETTING_SPI; }
+  return 0;
+}
+void u32_broadcast_native(UINT m, WPARAM wp, LPARAM lp, BOOL wide)
+{
+  if(m!=0x1a && m!=0x15) return;
+  char text[300]; const char *name=0;
+  if(m==0x1a && lp) {
+    UINT n=0; name=text; text[0]=0;
+    if(wide) {
+      const WCHAR *w=(const WCHAR *)lp;
+      while(n<sizeof(text)-1 && w[n]) n++;
+      if(!w[n]) u32_to_ansi(text,sizeof(text),w,-1);   /* longer: no topic of ours, only wParam counts */
+    } else {
+      const char *a=(const char *)lp;
+      while(n<sizeof(text)-1 && a[n]) { text[n]=a[n]; n++; }
+      text[a[n] ? 0 : n]=0;
+    }
+  }
+  UINT value=0, section=u32_setting_section(m,wp,name,&value);
+  if(!section) return;
+  uint8_t data[12];
+  desk_put32(data,section);desk_put32(data+4,DESK_SETTING_NOTIFY);
+  desk_put32(data+8,section==DESK_SETTING_SHELLSTATE ? 0 : value);
+  static struct u32_window context;   /* see u32_input_setting: 4 KiB frame limit */
+  w32_fill(&context,0,sizeof(context));
+  DWORD error=GetLastError();
+  (void)u32_wire(&context,DESK_SETTING_CHANGED,data,sizeof(data),-1);
+  SetLastError(error);
 }
 void u32_input_refresh(void)
 {
@@ -421,7 +582,8 @@ void u32_input_refresh(void)
   DWORD error=GetLastError();(void)u32_input_setting(0,0,DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS);SetLastError(error);busy=0;
 }
 static void appearance_reset_metrics(void) {
-    spi.ncm_set=spi.font_set=spi.icons_set=0; color_overrides=0;
+    /* fx-sshchk round 8: the SetSysColors overlay is the desktop's (DESK_SYSCOLORS ends it). */
+    spi.ncm_set=spi.font_set=spi.icons_set=0;
 }
 int u32_spi_metric(int n, int fallback) {
   u32_input_refresh();
@@ -863,7 +1025,7 @@ static BOOL saver_spi(UINT action, UINT param, void *out, UINT flags) {
   if (!get && (flags&2))
     for (UINT i=0;i<U32_WINDOWS;i++)
       if (u32_windows[i].handle && !u32_windows[i].parent)
-        SendNotifyMessageA(u32_windows[i].handle,0x1a,action,0);
+        u32_notify_system(u32_windows[i].handle,0x1a,action,0);
   return 1;
 }
 /* fx-bc-acc1 (AC-3, AC-6): ShowSounds, SoundSentry and SerialKeys are the desktop's system-wide settings,
@@ -957,7 +1119,7 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
     BOOL global=acc_global(action,param,out,flags);
     if(global==1 && (flags&2) && action!=56 && action!=62)
       for(UINT i=0;i<U32_WINDOWS;i++)
-        if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,action,0);
+        if(u32_windows[i].handle && !u32_windows[i].parent) u32_notify_system(u32_windows[i].handle,0x1a,action,0);
     return global;
   }
   u32_settings();
@@ -975,7 +1137,7 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
     if(!u32_appearance_commit(&next)) return 0;
     appearance=next; appearance_set=1; spi.min_animate=!(next.effects&AP_NO_WINDOW_ANIMATION);
     if(flags&2) for(UINT i=0;i<U32_WINDOWS;i++)
-      if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,action,0);
+      if(u32_windows[i].handle && !u32_windows[i].parent) u32_notify_system(u32_windows[i].handle,0x1a,action,0);
     return 1;
   }
   if(appearance_set && (action==38 || action==74 || action==0x1002)) {
@@ -992,7 +1154,7 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
     if(!u32_appearance_commit(&next)) return 0;
     appearance=next; appearance_set=1;
     if(flags&2) for(UINT i=0;i<U32_WINDOWS;i++)
-      if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,action,0);
+      if(u32_windows[i].handle && !u32_windows[i].parent) u32_notify_system(u32_windows[i].handle,0x1a,action,0);
     return 1;
   }
   if (action==14 || action==15 || action==16 || action==17 || action==97 ||
@@ -1030,7 +1192,7 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
   if (setter && (flags & 2))
     for (UINT i = 0; i < U32_WINDOWS; i++)
       if (u32_windows[i].handle && !u32_windows[i].parent)
-        SendNotifyMessageA(u32_windows[i].handle, 0x1a, action, 0);
+        u32_notify_system(u32_windows[i].handle,0x1a, action, 0);
   return result;
 }
 /* MessageBeep plays the user's system sound for the icon (the desktop owns the

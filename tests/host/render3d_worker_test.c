@@ -58,22 +58,36 @@ void display_worker_wake(void) { }
 static struct task worker_task;
 static unsigned owner_sets;
 struct task *display_worker_task(void) { return &worker_task; }
-void kwait_set_owner(struct kwait *q,struct task *owner) { q->owner=owner; owner_sets++; }
+/* owner_sets counts the job queue's owner (set once); fx-q3cpu round 3:
+ * the service reservation (render3d_transport.c) sets its own per holder. */
+void kwait_set_owner(struct kwait *q,struct task *owner) { q->owner=owner; if (q==&job_completions) owner_sets++; }
+/* fx-q3cpu round 3: the calling thread, which reserves the service around
+ * a CONTROL_REF; service_handover models another holder (the worker's poll)
+ * that gives it back when the caller waits. */
+static struct task caller_task;
+struct task *g_current=&caller_task;
+static unsigned service_handover;
+unsigned service_waits; /* read by render3d_completion_test.c */
+/* The caller's memory: user_memory at address 1 (fx-q3cpu round 5: any
+ * address inside it, for records that name several ranges). */
 int ua_read(const struct uaddr *u,void *out,uint32_t address,uint32_t n) {
     (void)u;
-    if (fail_read || address!=1 || n>sizeof(user_memory)) return -EFAULT;
-    memcpy(out,user_memory,n);return 0;
+    if (fail_read || !address || address-1u>sizeof(user_memory) || n>sizeof(user_memory)-(address-1u)) return -EFAULT;
+    memcpy(out,user_memory+address-1u,n);return 0;
 }
 int ua_write(const struct uaddr *u,uint32_t address,const void *data,uint32_t n) {
     (void)u;
-    if (fail_write || address!=1 || n>sizeof(user_memory)) return -EFAULT;
-    memcpy(user_memory,data,n);return 0;
+    if (fail_write || !address || address-1u>sizeof(user_memory) || n>sizeof(user_memory)-(address-1u)) return -EFAULT;
+    memcpy(user_memory+address-1u,data,n);return 0;
 }
 void task_sleep_ms(uint32_t ms) { g_ticks+=ms;sleep_count++;if (!stop_worker) { dispatches++;w32_render3d_poll(); } }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks+ms; }
 bool kwait_wait_until(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t deadline)
 {
-    (void)q;
+    if (q==&service_waiters) {
+        assert(service_handover && service_holder && service_holder!=g_current && q->owner==service_holder);
+        service_handover--; service_waits++; service_holder=0; return true;
+    }
     if (!cond(arg) && !stop_worker) { dispatches++;w32_render3d_poll(); }
     if (!cond(arg)) g_ticks=deadline;
     return cond(arg);

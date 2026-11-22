@@ -176,6 +176,14 @@ int cvga_modex_row(const cvga_state *, unsigned y, unsigned *base, unsigned *pan
 int cvga_modex_dirty(unsigned base, unsigned pan, unsigned width,
                      const uint8_t dirty[4][CVGA_DIRTY_BYTES]);
 
+/* fx-gamesquit round 4: sets bit (a & 7) of used[p][a >> 3] for every plane
+ * byte p:a that scanout reads (the addresses cvga_render_row8 reads for
+ * every geometry row, plus the two text font banks in plane 2); bits
+ * already set stay set. 1, or 0 for unrenderable geometry (nothing
+ * defined); a blanked screen reads nothing. A screen snapshot reads only
+ * these bytes from the adapter. */
+int CVGA_CALL cvga_scanout_bytes(const cvga_state *v, uint8_t used[4][CVGA_PLANE_SIZE / 8]);
+
 /* 1 when text row y (geometry row) shows a blinking character with blink
  * enabled, or a scanline of the visible text cursor: the only pixels that
  * change with the CVGA_BLINK_VISIBLE / CVGA_CURSOR_VISIBLE phases. 0 for

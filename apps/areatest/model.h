@@ -330,6 +330,11 @@ struct at_slice {
      * (duration_ms=) and that drew fewer frames than it allows; the fewest
      * frames of such a record and the lowest scale cap (permille, 1000 = none). */
     uint16_t anims_timed[AT_CHECKS_MAX], anims_short[AT_CHECKS_MAX], anim_frames_min[AT_CHECKS_MAX], anim_cap_min[AT_CHECKS_MAX];
+    /* fx-animfluid round 4: records of a close or minimise whose box went to off-screen
+     * memory (ring_rows > 0) but drew no image (image=0: the window was not carried), and
+     * the largest part of a box one frame showed by engine copies (ring_px_max). */
+    uint16_t anims_ring_noimage[AT_CHECKS_MAX];
+    uint32_t anim_ring_px_max[AT_CHECKS_MAX];
     struct at_game_slice game[AT_GAME_SLOTS];   /* fx-gamecheck */
     unsigned games;
     int probe_blocked;
@@ -343,6 +348,7 @@ struct at_slice {
      * and the worst frame time or interval. */
     uint16_t reveals, reveal_frames_min;
     uint32_t reveal_ms_max, reveal_worst_us;
+    uint32_t reveal_precomposed_min;   /* fx-animfluid round 5: the least precomposed_px= of the reveals (0: one came cold) */
     /* fx-animfluid: the session records of the boot (kind session), outside
      * the slices. */
     struct at_session_slice {
@@ -351,6 +357,13 @@ struct at_slice {
         uint16_t starts, first_frames, menus, files, controls, wallpapers, dailies, dailies_blocking;
         uint32_t start_ms, first_frame_ms, menu_ms_max, files_ms_max, control_ms_max, wallpaper_ms_max, daily_ms_max;
         char wallpaper[12];          /* the last wallpaper record's source */
+        /* fx-animfluid round 4 (lead decision 5): Files and Control Panel starts whose image the
+         * kernel read from the disk ("[launch-stage] name= pid= ... disk_bytes=" above 0, joined to
+         * the desktop's "first-frame name= pid=" by pid) are figures apart; files_slow and
+         * control_slow judge the warm starts only. */
+        uint32_t cold_pid[8]; uint8_t cold_next;
+        uint16_t files_cold, controls_cold;
+        uint32_t files_cold_ms_max, control_cold_ms_max;
     } session;
 };
 /* fx-animfluid (docs/design/window-animations.md section 11): the logon's
@@ -370,15 +383,20 @@ struct at_slice {
  * 200 ms, 6 of 120 ms). */
 #define AT_ANIM_FRAMES_MIN(duration_ms) ((duration_ms) * 60u / 1000u > 1u ? (duration_ms) * 60u / 1000u - 1u : 0u)
 /* fx-animfluid, screens load at once. The Start menu is drawn from the
- * snapshot in memory: its first frame within 0.1 s of the click or key (the
- * limit under which a response feels instantaneous: J. Nielsen, "Response
- * Times: The 3 Important Limits", after Miller 1968 and Card et al. 1991,
- * https://www.nngroup.com/articles/response-times-3-important-limits/). A
- * program's window (Files, Control Panel) is complete on the screen within
- * 1 s of the click, the limit for an uninterrupted flow of thought in the
- * same source; the trial machine's boot 47 showed Files after 937 ms. */
+ * snapshot in memory: its first frame within 0.1 s of the click or key.
+ * Source, fetched 2026-11-21: J. Nielsen, "Response Times: The 3 Important
+ * Limits" (1 January 1993, from Usability Engineering chapter 5, an update
+ * added 2014; the advice cited there from [Miller 1968; Card et al. 1991]),
+ * https://www.nngroup.com/articles/response-times-3-important-limits/ :
+ * "0.1 second is about the limit for having the user feel that the system
+ * is reacting instantaneously" and "1.0 second is about the limit for the
+ * user's flow of thought to stay uninterrupted, even though the user will
+ * notice the delay". A program's window (Files, Control Panel) is complete
+ * on the screen within 0.5 s of the click: half of the second limit (lead
+ * decision 2026-11-21, fx-animfluid round 3; it was 1 s, which the trial
+ * machine's boot 47 met with Files at 937 ms, a delay the owner reported). */
 #define AT_SESSION_MENU_MS 100u
-#define AT_SESSION_WINDOW_MS 1000u
+#define AT_SESSION_WINDOW_MS 500u
 void at_slice_begin(struct at_slice *, const char *run);
 void at_slice_line(struct at_slice *, const struct at_manifest *, const char *line, size_t length);
 /* Applies the slice to the checks: a PASS check with an unmatched expect or a

@@ -677,6 +677,11 @@ msgid "Compact Disc (%s)"
 msgstr "Compact disc (%s)"
 
 #: apps/files/app.c
+#, c-format
+msgid "Removable Disk (%s)"
+msgstr "Disco rimovibile (%s)"
+
+#: apps/files/app.c
 msgid "(unknown)"
 msgstr "(sconosciuta)"
 
@@ -2788,8 +2793,8 @@ msgstr "Mostra file &nascosti"
 
 #: apps/files/folder_options.inc
 msgctxt "dialog:files-options"
-msgid "Hide &system files"
-msgstr "Nascondi file di &sistema"
+msgid "Hide protected operating &system files (Recommended)"
+msgstr "Nascondi i file protetti di &sistema (consigliato)"
 
 #: apps/files/folder_options.inc
 msgctxt "dialog:files-options"

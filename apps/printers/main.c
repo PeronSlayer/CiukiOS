@@ -619,6 +619,7 @@ int main(int argc,char **argv)
     }
     extern uint32_t files_registry_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *);
     fm_registry_exchange=files_registry_exchange;
+    du_registry_exchange=files_registry_exchange;   /* fx-sshchk round 5: Folder Options for the dialogs */
     a->dispatch=launch_handler;
     if(du_window_open(&a->window,&a->ui,channel,660,430,_("Printers"))){drop_free(a);free(a);return 1;}
     setup(a);a->window.message=message;a->window.close_request=close_request;a->window.query_end_session=query_end_session;a->window.user=a;

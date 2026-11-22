@@ -1999,8 +1999,8 @@ msgid "Programs that start with Windows (System Configuration, Startup).\n\nSTAR
 msgstr "Programmi avviati con Windows (Configurazione di sistema, Avvio).\n\nSTARTUP [LIST]\nSTARTUP ENABLE | DISABLE nome\n"
 
 #: apps/terminal/admin_system.c
-msgid "3D display settings read at the next start (C:\\SYSTEM\\SETTINGS\\display3d.cfg).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1]\n"
-msgstr "Impostazioni dello schermo 3D lette al prossimo avvio (C:\\SYSTEM\\SETTINGS\\display3d.cfg).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1]\n"
+msgid "3D display settings read at the next start (C:\\SYSTEM\\SETTINGS\\display3d.cfg).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n"
+msgstr "Impostazioni dello schermo 3D lette al prossimo avvio (C:\\SYSTEM\\SETTINGS\\display3d.cfg).\n\nDISPLAY3D [AGP=0|1] [PRESENT_OVERLAP=0|1] [SHADOW=AUTO|0|1]\n"
 
 #: apps/terminal/admin_system.c
 msgid "Startup options of the next start (System Configuration).\n\nBOOTCFG [/QUERY]\nBOOTCFG /STARTUP NORMAL | DIAGNOSTIC | SELECTIVE [+class | -class ...]\nBOOTCFG /MENU ON|OFF    shows the Startup menu\nBOOTCFG /SCAN ASK|ON|OFF   ScanDisk after an improper shutdown\nBOOTCFG /SERIAL ON|OFF  the serial-port boot log\n  classes: DISPLAY SOUND NETWORK USB PORTS POWER STARTUP\n"
@@ -2579,10 +2579,6 @@ msgstr "Aggiunge o rimuove componenti di Windows e crea un disco di ripristino.\
 #: apps/terminal/admin_users.c
 msgid "Shows and controls the CiukiOS services.\n\nSC QUERY [servicename | state= all]\nSC QC servicename\nSC START servicename\nSC STOP servicename\nSC CONFIG servicename start= {auto | demand | disabled}\n"
 msgstr "Mostra e controlla i servizi di CiukiOS.\n\nSC QUERY [nomeservizio | state= all]\nSC QC nomeservizio\nSC START nomeservizio\nSC STOP nomeservizio\nSC CONFIG nomeservizio start= {auto | demand | disabled}\n"
-
-#: apps/terminal/admin_users.c
-msgid "Shows and changes the scheduled tasks.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V]\nSCHTASKS /CREATE /TN taskname /TR program /SC {ONCE | DAILY | WEEKLY | MONTHLY | ONSTART}\n         [/ST hh:mm] [/SD date] [/D days] [/F]\nSCHTASKS /DELETE /TN taskname [/F]\nSCHTASKS /RUN /TN taskname\nSCHTASKS /CHANGE /TN taskname [/TR program] [/ST hh:mm] [/ENABLE | /DISABLE]\n"
-msgstr "Mostra e modifica le operazioni pianificate.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V]\nSCHTASKS /CREATE /TN nomeoperazione /TR programma /SC {ONCE | DAILY | WEEKLY | MONTHLY | ONSTART}\n         [/ST hh:mm] [/SD data] [/D giorni] [/F]\nSCHTASKS /DELETE /TN nomeoperazione [/F]\nSCHTASKS /RUN /TN nomeoperazione\nSCHTASKS /CHANGE /TN nomeoperazione [/TR programma] [/ST hh:mm] [/ENABLE | /DISABLE]\n"
 
 #: apps/terminal/admin_users.c
 msgid "The command completed successfully.\n\n"
@@ -3184,6 +3180,19 @@ msgid "At system start up"
 msgstr "All'avvio del sistema"
 
 #: apps/terminal/admin_users.c
+msgid "At logon time"
+msgstr "All'accesso"
+
+#: apps/terminal/admin_users.c
+msgid "When idle"
+msgstr "Quando inattivo"
+
+#: apps/terminal/admin_users.c
+#, c-format
+msgid "When idle for %u min"
+msgstr "Inattivo per %u min"
+
+#: apps/terminal/admin_users.c
 msgid "Disabled"
 msgstr "Disattivata"
 
@@ -3198,14 +3207,6 @@ msgstr "Pronta"
 #: apps/terminal/admin_users.c
 msgid "Invalid value for /FO option."
 msgstr "Valore non valido per l'opzione /FO."
-
-#: apps/terminal/admin_users.c
-msgid "Only a modifier of 1 is supported: one run per day, week or month."
-msgstr "È supportato solo il modificatore 1: un'esecuzione al giorno, alla settimana o al mese."
-
-#: apps/terminal/admin_users.c
-msgid "Scheduled tasks run on this computer under the account of the user whose task list holds them."
-msgstr "Le operazioni pianificate vengono eseguite su questo computer con l'account dell'utente nel cui elenco si trovano."
 
 #: apps/terminal/admin_users.c
 msgid "Invalid argument/option."
@@ -3271,8 +3272,20 @@ msgid "Invalid value for /TR option."
 msgstr "Valore non valido per l'opzione /TR."
 
 #: apps/terminal/admin_users.c
-msgid "Invalid value for /SC option. Use ONCE, DAILY, WEEKLY, MONTHLY or ONSTART."
-msgstr "Valore non valido per l'opzione /SC. Usare ONCE, DAILY, WEEKLY, MONTHLY o ONSTART."
+msgid "Invalid syntax. Mandatory option '/I' is needed with /SC ONIDLE."
+msgstr "Sintassi non valida. L'opzione '/I' è obbligatoria con /SC ONIDLE."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /I option: a whole number of minutes from 1 to 999."
+msgstr "Valore non valido per l'opzione /I: un numero intero di minuti da 1 a 999."
+
+#: apps/terminal/admin_users.c
+msgid "The /I option is used with /SC ONIDLE."
+msgstr "L'opzione /I si usa con /SC ONIDLE."
+
+#: apps/terminal/admin_users.c
+msgid "The /ST option is used with /SC ONCE, DAILY, WEEKLY or MONTHLY."
+msgstr "L'opzione /ST si usa con /SC ONCE, DAILY, WEEKLY o MONTHLY."
 
 #: apps/terminal/admin_users.c
 msgid "Invalid value for /ST option."
@@ -3281,6 +3294,214 @@ msgstr "Valore non valido per l'opzione /ST."
 #: apps/terminal/admin_users.c
 msgid "Invalid value for /SD option."
 msgstr "Valore non valido per l'opzione /SD."
+
+#: apps/terminal/admin_users.c
+msgid "Shows and changes the scheduled tasks.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V] [/RU user]\nSCHTASKS /CREATE /TN taskname /TR program /SC {MINUTE | HOURLY | DAILY | WEEKLY | MONTHLY | ONCE |\n         ONSTART | ONLOGON | ONIDLE} [/MO modifier] [/D days] [/M months] [/ST hh:mm] [/I minutes]\n         [/RI minutes] [/ET hh:mm | /DU hhhh:mm] [/K] [/SD date] [/ED date] [/RU user] [/F]\nSCHTASKS /DELETE /TN taskname [/RU user] [/F]\nSCHTASKS /RUN /TN taskname\nSCHTASKS /CHANGE /TN taskname [/TR program] [/ST hh:mm] [/SD date] [/ED date] [/RI minutes]\n         [/ET hh:mm | /DU hhhh:mm] [/K] [/ENABLE | /DISABLE] [/RU user]\n  /MO  MINUTE 1-1439, HOURLY 1-23, DAILY 1-365 days, WEEKLY 1-52 weeks, MONTHLY 1-12 months or\n       FIRST | SECOND | THIRD | FOURTH | LAST (with /D weekday) or LASTDAY (with /M)\n  /RU  an administrator works on the task list of another user\n"
+msgstr "Mostra e modifica le operazioni pianificate.\n\nSCHTASKS [/QUERY] [/FO {TABLE | LIST | CSV}] [/NH] [/V] [/RU utente]\nSCHTASKS /CREATE /TN nomeoperazione /TR programma /SC {MINUTE | HOURLY | DAILY | WEEKLY | MONTHLY | ONCE |\n         ONSTART | ONLOGON | ONIDLE} [/MO modificatore] [/D giorni] [/M mesi] [/ST hh:mm] [/I minuti]\n         [/RI minuti] [/ET hh:mm | /DU hhhh:mm] [/K] [/SD data] [/ED data] [/RU utente] [/F]\nSCHTASKS /DELETE /TN nomeoperazione [/RU utente] [/F]\nSCHTASKS /RUN /TN nomeoperazione\nSCHTASKS /CHANGE /TN nomeoperazione [/TR programma] [/ST hh:mm] [/SD data] [/ED data] [/RI minuti]\n         [/ET hh:mm | /DU hhhh:mm] [/K] [/ENABLE | /DISABLE] [/RU utente]\n  /MO  MINUTE 1-1439, HOURLY 1-23, DAILY 1-365 giorni, WEEKLY 1-52 settimane, MONTHLY 1-12 mesi oppure\n       FIRST | SECOND | THIRD | FOURTH | LAST (con /D giorno della settimana) o LASTDAY (con /M)\n  /RU  un amministratore lavora sull'elenco delle operazioni di un altro utente\n"
+
+#: apps/terminal/admin_users.c
+msgid "first"
+msgstr "prima"
+
+#: apps/terminal/admin_users.c
+msgid "second"
+msgstr "seconda"
+
+#: apps/terminal/admin_users.c
+msgid "third"
+msgstr "terza"
+
+#: apps/terminal/admin_users.c
+msgid "fourth"
+msgstr "quarta"
+
+#: apps/terminal/admin_users.c
+msgid "last"
+msgstr "ultima"
+
+#: apps/terminal/admin_users.c
+msgid ", every %u days"
+msgstr ", ogni %u giorni"
+
+#: apps/terminal/admin_users.c
+msgid ", every %u weeks"
+msgstr ", ogni %u settimane"
+
+#: apps/terminal/admin_users.c
+msgid ", every %u months"
+msgstr ", ogni %u mesi"
+
+#: apps/terminal/admin_users.c
+msgid ", last day"
+msgstr ", ultimo giorno"
+
+#: apps/terminal/admin_users.c
+msgid "Minute"
+msgstr "Ogni minuti"
+
+#: apps/terminal/admin_users.c
+msgid "Hourly"
+msgstr "Ogni ore"
+
+#: apps/terminal/admin_users.c
+msgid ", every %u min"
+msgstr ", ogni %u min"
+
+#: apps/terminal/admin_users.c
+msgid ", every %u h"
+msgstr ", ogni %u h"
+
+#: apps/terminal/admin_users.c
+msgid ", for %u min"
+msgstr ", per %u min"
+
+#: apps/terminal/admin_users.c
+msgid ", repeat every %u min for %u min%s"
+msgstr ", ripetizione ogni %u min per %u min%s"
+
+#: apps/terminal/admin_users.c
+msgid ", stop at the end"
+msgstr ", arresto alla fine"
+
+#: apps/terminal/admin_users.c
+msgid ", until %04d-%02d-%02d"
+msgstr ", fino al %04d-%02d-%02d"
+
+#: apps/terminal/admin_users.c
+msgid "The /ET and /DU options cannot be used together."
+msgstr "Le opzioni /ET e /DU non possono essere usate insieme."
+
+#: apps/terminal/admin_users.c
+msgid "The /RI option is not used with /SC MINUTE or HOURLY: /MO is the interval."
+msgstr "L'opzione /RI non si usa con /SC MINUTE o HOURLY: l'intervallo è /MO."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /RI option: a whole number of minutes from 1 to 599940."
+msgstr "Valore non valido per l'opzione /RI: un numero intero di minuti da 1 a 599940."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /ET option."
+msgstr "Valore non valido per l'opzione /ET."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /DU option: hhhh:mm, from one minute to 9999 hours."
+msgstr "Valore non valido per l'opzione /DU: hhhh:mm, da un minuto a 9999 ore."
+
+#: apps/terminal/admin_users.c
+msgid "The /K option needs a repetition: use /RI with /ET or /DU."
+msgstr "L'opzione /K richiede una ripetizione: usare /RI con /ET o /DU."
+
+#: apps/terminal/admin_users.c
+msgid "The /RI option needs /ET or /DU."
+msgstr "L'opzione /RI richiede /ET o /DU."
+
+#: apps/terminal/admin_users.c
+msgid "The end time or duration must be longer than the repeat interval."
+msgstr "L'ora di fine o la durata deve essere maggiore dell'intervallo di ripetizione."
+
+#: apps/terminal/admin_users.c
+msgid "Only accounts of this computer are used: type the user name, or .\\user."
+msgstr "Si usano solo account di questo computer: digitare il nome utente, oppure .\\utente."
+
+#: apps/terminal/admin_users.c
+msgid "Scheduled tasks run in the session of a user: SYSTEM is not a user account."
+msgstr "Le operazioni pianificate vengono eseguite nella sessione di un utente: SYSTEM non è un account utente."
+
+#: apps/terminal/admin_users.c
+msgid "The account service is not available."
+msgstr "Il servizio account non è disponibile."
+
+#: apps/terminal/admin_users.c
+msgid "No mapping between account names and security IDs was done."
+msgstr "Non è stata eseguita alcuna mappatura tra nomi account e ID di sicurezza."
+
+#: apps/terminal/admin_users.c
+msgid "Access is denied: the tasks of another user are managed by an administrator."
+msgstr "Accesso negato: le operazioni di un altro utente sono gestite da un amministratore."
+
+#: apps/terminal/admin_users.c
+msgid "Scheduled tasks run on this computer in the session of the user whose task list holds them: no password or remote computer is used."
+msgstr "Le operazioni pianificate vengono eseguite su questo computer nella sessione dell'utente il cui elenco le contiene: non si usano password né computer remoti."
+
+#: apps/terminal/admin_users.c
+msgid "The /RU option is not used with /RUN: a task starts in the session of its owner."
+msgstr "L'opzione /RU non si usa con /RUN: un'operazione parte nella sessione del suo proprietario."
+
+#: apps/terminal/admin_users.c
+msgid "Access is denied."
+msgstr "Accesso negato."
+
+#: apps/terminal/admin_users.c
+msgid "ONEVENT is a Windows Vista event-log trigger and is not offered. Scheduled Tasks has the Windows 98 schedules MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY, ONCE, ONSTART, ONLOGON and ONIDLE."
+msgstr "ONEVENT è un trigger di Windows Vista basato sul registro eventi e non è disponibile. Operazioni pianificate offre le pianificazioni di Windows 98 MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY, ONCE, ONSTART, ONLOGON e ONIDLE."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /SC option. Use MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY, ONCE, ONSTART, ONLOGON or ONIDLE."
+msgstr "Valore non valido per l'opzione /SC. Usare MINUTE, HOURLY, DAILY, WEEKLY, MONTHLY, ONCE, ONSTART, ONLOGON o ONIDLE."
+
+#: apps/terminal/admin_users.c
+msgid "The /MO, /M, /RI, /ET, /DU, /K and /ED options are used with the calendar schedules, not with ONSTART, ONLOGON or ONIDLE."
+msgstr "Le opzioni /MO, /M, /RI, /ET, /DU, /K e /ED si usano con le pianificazioni a calendario, non con ONSTART, ONLOGON o ONIDLE."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /MO option: MINUTE takes 1 to 1439 minutes."
+msgstr "Valore non valido per l'opzione /MO: MINUTE accetta da 1 a 1439 minuti."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /MO option: HOURLY takes 1 to 23 hours."
+msgstr "Valore non valido per l'opzione /MO: HOURLY accetta da 1 a 23 ore."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /MO option: DAILY takes 1 to 365 days."
+msgstr "Valore non valido per l'opzione /MO: DAILY accetta da 1 a 365 giorni."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /MO option: WEEKLY takes 1 to 52 weeks."
+msgstr "Valore non valido per l'opzione /MO: WEEKLY accetta da 1 a 52 settimane."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /MO option: MONTHLY takes 1 to 12 months, FIRST, SECOND, THIRD, FOURTH, LAST or LASTDAY."
+msgstr "Valore non valido per l'opzione /MO: MONTHLY accetta da 1 a 12 mesi, FIRST, SECOND, THIRD, FOURTH, LAST o LASTDAY."
+
+#: apps/terminal/admin_users.c
+msgid "The /MO option is used with /SC MINUTE, HOURLY, DAILY, WEEKLY or MONTHLY."
+msgstr "L'opzione /MO si usa con /SC MINUTE, HOURLY, DAILY, WEEKLY o MONTHLY."
+
+#: apps/terminal/admin_users.c
+msgid "The /M option is used with /SC MONTHLY."
+msgstr "L'opzione /M si usa con /SC MONTHLY."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /M option: JAN, FEB, MAR, APR, MAY, JUN, JUL, AUG, SEP, OCT, NOV, DEC or *."
+msgstr "Valore non valido per l'opzione /M: JAN, FEB, MAR, APR, MAY, JUN, JUL, AUG, SEP, OCT, NOV, DEC o *."
+
+#: apps/terminal/admin_users.c
+msgid "The /D option is not used with /MO LASTDAY."
+msgstr "L'opzione /D non si usa con /MO LASTDAY."
+
+#: apps/terminal/admin_users.c
+msgid "The /M option is needed with /MO LASTDAY: the months, or * for every month."
+msgstr "L'opzione /M è necessaria con /MO LASTDAY: i mesi, oppure * per tutti i mesi."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /D option: one day, MON, TUE, WED, THU, FRI, SAT or SUN, with /MO FIRST, SECOND, THIRD, FOURTH or LAST."
+msgstr "Valore non valido per l'opzione /D: un solo giorno, MON, TUE, WED, THU, FRI, SAT o SUN, con /MO FIRST, SECOND, THIRD, FOURTH o LAST."
+
+#: apps/terminal/admin_users.c
+msgid "The /ED option is used with /SC MINUTE, HOURLY, DAILY, WEEKLY or MONTHLY."
+msgstr "L'opzione /ED si usa con /SC MINUTE, HOURLY, DAILY, WEEKLY o MONTHLY."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid value for /ED option."
+msgstr "Valore non valido per l'opzione /ED."
+
+#: apps/terminal/admin_users.c
+msgid "The schedule is not valid."
+msgstr "La pianificazione non è valida."
+
+#: apps/terminal/admin_users.c
+msgid "Invalid syntax. Specify at least one of /TR, /ST, /SD, /ED, /RI, /ET, /DU, /K, /ENABLE or /DISABLE."
+msgstr "Sintassi non valida. Specificare almeno una delle opzioni /TR, /ST, /SD, /ED, /RI, /ET, /DU, /K, /ENABLE o /DISABLE."
 
 #: apps/terminal/admin_users.c
 msgid "Invalid value for /D option: MON,TUE,WED,THU,FRI,SAT,SUN or *."
@@ -3336,10 +3557,6 @@ msgstr "OPERAZIONE RIUSCITA: l'operazione pianificata \"%s\" è stata eliminata.
 #, c-format
 msgid "SUCCESS: Attempted to run the scheduled task \"%s\".\n"
 msgstr "OPERAZIONE RIUSCITA: tentativo di eseguire l'operazione pianificata \"%s\".\n"
-
-#: apps/terminal/admin_users.c
-msgid "Invalid syntax. Specify at least one of /TR, /ST, /SD, /ENABLE or /DISABLE."
-msgstr "Sintassi non valida. Specificare almeno una tra /TR, /ST, /SD, /ENABLE o /DISABLE."
 
 #: apps/terminal/admin_users.c
 msgid "The task's new schedule is not valid."
