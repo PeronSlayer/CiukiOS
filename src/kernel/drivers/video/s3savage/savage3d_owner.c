@@ -532,7 +532,7 @@ static void mesa_park(void *ctx)
 {
     (void)ctx;
     if (fbdev_render3d_park_screen)
-        fbdev_render3d_park_screen(device.engine && !device.engine->quarantined && device.engine->drm_visible<=device.engine->drm_done);
+        fbdev_render3d_park_screen(device && device->engine && !device->engine->quarantined && device->engine->drm_visible<=device->engine->drm_done);
     fbdev_render3d_park();
 }
 static int mesa_resume(void *ctx,uint32_t generation) { (void)ctx; return fbdev_render3d_resume(generation); }
