@@ -128,20 +128,47 @@ void ciuki_ui_keepalive(void)
     if(!ciuki_ui_pump)return;
     keepalive_at(now());
 }
+#ifdef CIUKI_HOST
+/* fx-redsb host probe (responsive.c "cancel-measure"): a cut held until the
+ * check that follows a real text measurement (font.c calls
+ * ciuki_layout_check_next and then ciuki_layout_expired), so a host test
+ * can place a Stop where the round 4 defect needed it instead of wherever a
+ * time-based yield happens to land. Never set outside that probe. */
+bool ciuki_layout_probe_hold_cut;
+static bool after_measure,measure_window;
+#endif
 void ciuki_layout_check_next(void)
 {
     /* the next check is a multiple of the stride: it reads the clock */
     clock_checks=0;
+#ifdef CIUKI_HOST
+    after_measure=true;
+#endif
 }
 bool ciuki_layout_cancel_now(void)
 {
     if(cancelled_seen)return true;
+#ifdef CIUKI_HOST
+    if(ciuki_layout_probe_hold_cut && !measure_window)return false;
+#endif
     if(!cancellable || !ciuki_turn_cancel_layout_pending || !ciuki_turn_cancel_layout_pending())return false;
     expired_seen=cancelled_seen=true;
     if(ciuki_turn_cancel_cut)ciuki_turn_cancel_cut();
     return true;
 }
+static bool layout_expired(void);
 bool ciuki_layout_expired(void)
+{
+#ifdef CIUKI_HOST
+    measure_window=after_measure;after_measure=false;
+    bool expired=layout_expired();
+    measure_window=false;
+    return expired;
+#else
+    return layout_expired();
+#endif
+}
+static bool layout_expired(void)
 {
     if(expired_seen)return true;
     /* Untimed (local) layout without a desktop channel or a turn to slice:
