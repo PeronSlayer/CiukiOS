@@ -285,4 +285,11 @@ static void rebound(void *device) {
         c->area->driver.ctxOwner=0; c->area->common.lock.lock=0;
     }
 }
-const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144,rebound};
+/* fx-d3dsav round 2: lease_gamma=1. xf86-video-savage 2.3.9 enables the
+ * CLUT in the 32 bpp pixel path (savage_driver.c SavageWriteMode SR1B = 18h,
+ * "Enable gamma correction"; SavageModeInit: SR1B = 18h at depth 24) and
+ * xf86HandleColormaps(..., CMAP_PALETTED_TRUECOLOR) loads gamma ramps through
+ * SavageLoadPalette; the kernel's s3savage provider does the same on the
+ * lease (platform.c savage_display_lease_gamma). 16 bpp keeps SR1B = 10h
+ * (CLUT bypassed) upstream, so the kernel refuses ramps there. */
+const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144,rebound,1};

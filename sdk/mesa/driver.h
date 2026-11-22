@@ -20,6 +20,12 @@ struct cm_driver {
      * the old kernel device and make the next submission reload the
      * complete hardware state. Null when the family keeps none. */
     void (*rebound)(void *device);
+    /* fx-d3dsav round 2: this family's kernel display provider loads the
+     * device gamma ramp of a full-screen lease into the hardware colormap
+     * (W32_DISPLAY_GAMMA with W32_DISPLAY_GAMMA_HARDWARE), so the GL
+     * provider may present device gamma and WineD3D may offer
+     * D3DCAPS2_FULLSCREENGAMMA (opengl32 gl_caps_gamma). 0: no such path. */
+    uint32_t lease_gamma;
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);

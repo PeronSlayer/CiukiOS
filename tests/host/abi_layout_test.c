@@ -799,6 +799,8 @@ _Static_assert(__builtin_offsetof(struct ciuki_gl_window, drawable_height) == 32
 /* fx-hlplay round 4: GRANT first=NATIVE16 leases the mode's own 16-bit layout. */
 _Static_assert(W32_DISPLAY_GRANT_NATIVE16 == 1u, "fx-hlplay native 16-bit lease");
 _Static_assert(CIUKI_PRESENT_XRGB1555 == 3u && CIUKI_PRESENT_RGB565 == 2u, "fx-hlplay lease formats");
+/* fx-d3dsav round 2: GAMMA first=HARDWARE loads the lease ramp into the colormap. */
+_Static_assert(W32_DISPLAY_GAMMA_HARDWARE == 1u, "fx-d3dsav hardware lease gamma");
 /* USER and GDI currently have independent handle/geometry declarations.
  * Namespace USER's conflicting type names inside this combined ABI oracle. */
 #define HDC ABI_INPUT_HDC

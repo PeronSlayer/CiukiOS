@@ -154,6 +154,9 @@ class DirectDrawTests(unittest.TestCase):
         self.assertIn('PASS fx-wormsrun Team17 DirectX2D',self.execute('team17'))
     def test_3ddevice_caps_class(self):
         self.assertIn('PASS fx-wormsrun 3DDEVICE caps class',self.execute('caps-class'))
+    def test_direct3d_without_hal_after_the_gl_refused_handover(self):
+        # fx-d3dsav round 2: Wine's DirectDraw switches it on (lead decision 2).
+        self.assertIn('PASS fx-d3dsav Direct3D without a HAL',self.execute('direct3d-no-hal'))
     def test_generation_layout_dispatch_refcounts_and_cap_sizes(self):self.execute('abi')
     def test_locks_dc_flip_loss_and_ten_regrants_without_leaks(self):
         session=json.loads((HERE/'session.json').read_text())

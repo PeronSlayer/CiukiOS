@@ -144,6 +144,7 @@ bool savage_ddx_cursor_truecolor(const struct savage_ddx *);
 int savage_ddx_cursor_show(struct savage_ddx *, bool);
 int savage_ddx_dac_bits(struct savage_ddx *);
 int savage_ddx_palette(struct savage_ddx *,unsigned first,unsigned count,const uint8_t *bgr0);
+int savage_ddx_sr1b(struct savage_ddx *); /* fx-d3dsav round 2 */
 int savage_ddx_dpms(struct savage_ddx *, unsigned mode);
 /* DRI1 uses the existing authenticated Mesa/DRM owner, never raw X clients. */
 struct savage_ddx_dri {

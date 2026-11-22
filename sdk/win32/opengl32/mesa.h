@@ -21,4 +21,6 @@ extern const char *gl_mesa_lease_refusal; /* fx-hlplay-gl: target, window, refus
 extern int gl_mesa_lease_error;
 void gl_mesa_shutdown(void);
 void gl_mesa_gamma_block(struct gl_context *);
+/* fx-d3dsav round 2 (present.c): device gamma of a Mesa context on its lease. */
+void gl_mesa_gamma_lease(struct gl_context *, uint32_t token, uint32_t generation, int family);
 #endif

@@ -20,8 +20,9 @@ does not authorize release or qualify a system image.
 - WineD3D `directx.c`, `utils.c`: use USER display enumeration and its stable
   single-display ID instead of WDDM adapter/ownership handles. DXGI exclusive
   ownership reports unsupported; D3D7/8/9 use the existing USER mode lease.
-  Clear windowed-rendering and fullscreen-gamma capability bits while the
-  Mesa bridge requires exclusive leases and blocks GDI software gamma.
+  Windowed rendering is advertised (fx-glwindow GPU window regions);
+  fullscreen gamma only for a GL family whose lease takes the device ramp in
+  hardware (fx-d3dsav round 2, below).
 - WineD3D `swapchain.c`: GDI presentation uses a DIB with the upstream
   downloaded resource's actual masks/pitch, instead of WDDM DC creation.
   Ordinary OpenGL presentation retains Wine's complete swapchain pipeline.
@@ -215,3 +216,42 @@ The DXTn formats themselves come from Mesa: `GL_EXT_texture_compression_s3tc`
 appears on Savage4-class chips once Mesa finds libtxc_dxtn
 (`third_party/libtxc_dxtn`, `sdk/mesa/dxtn.c`). Design record:
 [direct3d-savage-qualification.md](../../docs/design/direct3d-savage-qualification.md).
+
+## fx-d3dsav round 2 changes (2026-11-22)
+
+Lead decisions 2-4 of `docs/directives/fx-d3dsav.md`; same zero-fuzz patch
+(38 files reproduce the prepared tree from the pristine inputs):
+
+- `d3d8/directx.c`, `d3d8/d3d8_private.h`, `d3d9/directx.c`,
+  `d3d9/d3d9_private.h` (new sections): when `wined3d_create` fails (the GL
+  provider refuses WineD3D), `d3d8_init`/`d3d9_init` retry with
+  `WINED3D_NO3D` and mark the object `ciuki_no_hal`; `Direct3DCreate8`,
+  `Direct3DCreate9` and `Direct3DCreate9Ex` then return their objects, as
+  Windows 98 creates them over a display driver without a Direct3D HAL.
+  Adapter count, identifier, modes and display mode answer from the
+  display; `CheckDeviceType`, `CheckDeviceFormat`,
+  `CheckDeviceMultiSampleType`, `CheckDepthStencilMatch`,
+  `CheckDeviceFormatConversion` (9), `GetDeviceCaps`, `CreateDevice` and
+  `CreateDeviceEx` (9Ex) return `D3DERR_NOTAVAILABLE` after the adapter
+  index check. One record through ntdll's `w32_diag`
+  (`load d3d8.dll direct3d8:no-hal-gl-refused`, `d3d9.dll direct3d9:...`).
+  Upstream returns NULL / `D3DERR_NOTAVAILABLE` from `Direct3DCreate9Ex`.
+- `ddraw/main.c`: the authored module comes from ntdll's private
+  `w32_ldr_authored_ddraw` (in a Direct3D process `LoadLibrary("ddraw.dll")`
+  names this module itself), falling back to `LoadLibraryA`; on handover the
+  authored DirectDraw's `w32_ddraw_direct3d_no_hal(TRUE)` switches on its
+  Direct3D object without a HAL (no device enumerated, `CreateDevice`
+  `DDERR_OUTOFMEMORY`, the Windows runtime's answer for an unavailable HAL
+  device: Wine's own `dlls/ddraw/tests/d3d.c` accepts it).
+- `wined3d/adapter_gl.c`, `wined3d/wined3d_private.h`: after the capability
+  context has been used, `opengl32!gl_caps_gamma` (private) answers whether
+  the nominated Mesa family takes a full-screen lease's device ramp in
+  hardware; stored as `wined3d_adapter.ciuki_fullscreen_gamma`.
+- `wined3d/directx.c`: `Caps2` advertises `WINED3DCAPS2_CANRENDERWINDOWED`
+  again (upstream value; windowed GL renders into the window's GPU region,
+  fx-glwindow) and `WINED3DCAPS2_FULLSCREENGAMMA` only with
+  `ciuki_fullscreen_gamma`; `WINEDDCAPS2_PRIMARYGAMMA` the same way.
+  WineD3D sets and reads the ramp through `CreateDCW("\\.\DISPLAY1")` and
+  `Set/GetDeviceGammaRamp` (unchanged upstream `wined3d_output_set_gamma_ramp`);
+  CiukiOS GDI now opens that display device name as the display (Microsoft
+  `CreateDC`: "either DISPLAY or the name of a specific display device").

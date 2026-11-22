@@ -60,6 +60,12 @@ struct display_mode_provider {
      * lease_palette loads use now, 0 when unknown; NULL: indexed_dac_bits.
      * The screen read-back expands the loaded values as the DAC shows them. */
     unsigned (*lease_dac_bits)(void);
+    /* fx-d3dsav round 2, optional: load a 16/32-bpp present lease's device
+     * gamma ramp (256 B,G,R,0 entries, 8-bit components) into the provider's
+     * colormap while the published lease holds the screen, as the X server
+     * does through LoadPalette for CMAP_PALETTED_TRUECOLOR screens.
+     * -EOPNOTSUPP when the current lease's pixel path has no colormap. */
+    int (*lease_gamma)(const uint8_t *bgr0);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;

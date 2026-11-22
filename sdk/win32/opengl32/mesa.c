@@ -7,6 +7,7 @@
 /* Existing provider fixtures supply their own simulated GL driver. The real
  * Mesa/DRM fixture opts into the production bridge with CIUKI_MESA_HOST. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) { (void)dc;(void)format;return 0; }
+BOOL W32API w32_gl_caps_gamma(HDC dc) { (void)dc;return 0; }
 int gl_mesa_bind(struct gl_context *c) { (void)c; return 0; }
 void gl_mesa_unbind(struct gl_context *c) { (void)c; }
 void gl_mesa_close(struct gl_context *c) { (void)c; }
@@ -117,6 +118,16 @@ static struct cm_device *open_device(struct gl_context *c,struct ciuki_w32_rende
     open_record(device?0:open_error?open_error:-5,attempts,start && end>=start?end-start:0);
     return device;
 }
+/* fx-d3dsav round 2: WineD3D's D3DCAPS2_FULLSCREENGAMMA/DDCAPS2_PRIMARYGAMMA
+ * (Wine 9 platform patch, adapter_gl.c): the nominated family presents device
+ * gamma on its full-screen lease (cm_driver.lease_gamma), answered for the
+ * current read-only capability context of DC. */
+BOOL W32API w32_gl_caps_gamma(HDC dc) {
+    GL_GUARD;
+    struct gl_context *c=gl_current();
+    struct mesa_state *m=c && c->capability && c->dc==dc ? c->mesa_private : 0;
+    return m && cm_device_lease_gamma(m->shared->device);
+}
 /* Private Wine capability enumeration: one bounded read-only layout query. */
 BOOL W32API w32_gl_caps_format(HDC dc,int format) {
     GL_GUARD;
@@ -219,7 +230,13 @@ int gl_mesa_bind(struct gl_context *c) {
         if(m && cm_device_can_follow(m->shared->device)) { lost_record(m->shared); return cm_make_current(m->context)?1:-1; }
         return m?-1:0;
     }
-    if(m) return follow(m->shared,&a)>=0 && cm_make_current(m->context)?1:-1;
+    if(m) {
+        int f=follow(m->shared,&a);
+        if(f<0 || !cm_make_current(m->context)) return -1;
+        /* fx-d3dsav round 2: the ramp once the device follows the lease. */
+        if(f) gl_mesa_gamma_lease(c,a.token,a.generation,cm_device_lease_gamma(m->shared->device));
+        return 1;
+    }
     if(shared && follow(shared,&a)<0) return 0;
     int fresh=!shared;
     if(fresh) {
@@ -241,7 +258,7 @@ int gl_mesa_bind(struct gl_context *c) {
         return 0;
     }
     shared->refs++; c->mesa_private=m;
-    gl_mesa_gamma_block(c);
+    gl_mesa_gamma_lease(c,a.token,a.generation,cm_device_lease_gamma(shared->device)); /* fx-d3dsav round 2 */
     gl_hw_close(c);
     if(!c->doublebuffer) {
         ((void (*)(unsigned))cm_get_proc("glDrawBuffer"))(GL_FRONT);
@@ -337,6 +354,8 @@ int gl_mesa_present(struct gl_context *c,int front) {
     if(!gl_mesa_lease(c,&lease)) { lost_record(m->shared); return 0; }
     int f=follow(m->shared,&lease);
     if(f<0) return 0;
+    /* fx-d3dsav round 2: a new GDI ramp or a new grant reaches the colormap. */
+    if(f) gl_mesa_gamma_lease(c,lease.token,lease.generation,cm_device_lease_gamma(m->shared->device));
     unsigned source=c->mesa_present_source;
     int e=(source || front || !c->doublebuffer)?cm_finish(m->context):cm_swap(m->context);
     if(!f) {

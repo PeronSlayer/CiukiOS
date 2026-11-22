@@ -9,7 +9,8 @@
 struct dd_object {
   struct dd_object *next;
   DWORD kind, refs, bytes;
-  DD interfaces[7];
+  /* fx-d3dsav round 2: a device's IDirect3D, 2, 3, 7 are entries 7-10. */
+  DD interfaces[11];
 };
 struct dd_device;
 struct dd_palette {
@@ -71,6 +72,10 @@ extern const void *const dd_surface_vt[5][49];
 extern const void *const dd_palette_vt[],
     *const dd_clipper_vt[], *const dd_gamma_vt[], *const dd_color_vt[];
 extern const struct dd_backend dd_native_backend;
+/* fx-d3dsav round 2 (direct3d.c): Direct3D without a HAL. */
+extern const void *const dd_direct3d_vt[4][12];
+extern const DDGUID dd_direct3d_iids[4];
+extern DWORD dd_direct3d_no_hal;
 /* fx-hlplay round 5 (device.c): a 16-bit lease of WxH is 1:5:5:5. */
 BOOL dd_lease_mode_555(const struct dd_display *, DWORD w, DWORD h);
 extern const struct dd_backend *dd_backend;

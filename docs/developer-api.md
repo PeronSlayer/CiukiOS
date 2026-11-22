@@ -13619,6 +13619,20 @@ without conversion. first=0 keeps the requested format.
 #define W32_DISPLAY_GRANT_NATIVE16 1u
 ```
 
+fx-d3dsav round 2: GAMMA with first=W32_DISPLAY_GAMMA_HARDWARE asks for the
+ramp in the display hardware: the native provider that set the lease mode
+loads it into its colormap (S3 Savage at 32 bpp, as xf86-video-savage's
+LoadPalette with CMAP_PALETTED_TRUECOLOR does), so frames the GPU scans out
+directly show it and CPU frames of the lease are no longer corrected in
+software (no double correction). EOPNOTSUPP (error) when the lease has no
+such path: no native provider, an indexed or 16-bpp lease, or a provider
+without the colormap load. first=0 keeps the software correction of CPU
+frames, unless the lease's ramp is already in hardware.
+
+```c
+#define W32_DISPLAY_GAMMA_HARDWARE 1u
+```
+
 CAPTURE: desktop only, exact holder pid/token/generation. address=0 queries
 the visible XRGB8888 layout in surface; otherwise count is destination byte
 capacity at address. Copies one completed visible frame, including borders.
@@ -13674,6 +13688,8 @@ static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_
     if (a->action==W32_DISPLAY_CAPTURE) return !(a->first || (!a->address && a->count));
     if (a->action==W32_DISPLAY_FRAME)
         return !a->count ? !a->first : (a->count&0xffffu) && (a->count>>16);
+    if (a->action==W32_DISPLAY_GAMMA)
+        return !a->count && (!a->first || a->first==W32_DISPLAY_GAMMA_HARDWARE);
     if (a->action!=W32_DISPLAY_PALETTE && (a->first || a->count)) return 0;
     return !(a->action==W32_DISPLAY_REVOKE && a->address);
 }
@@ -15321,7 +15337,7 @@ session start: entries read (or -1: cold); also names the file the worker rewrit
 int du_file_icons_cache_save(void);
 ```
 
-write it now (atomic); 0 or -1
+write it now (in place, checksummed: fx-w32fix round 4); 0 or -1
 
 ```c
 int du_file_icon_warm(const char *key, int64_t mtime, unsigned slot_mask);

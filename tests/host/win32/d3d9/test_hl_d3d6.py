@@ -45,8 +45,11 @@ class HalfLifeDirect3D6(unittest.TestCase):
     def test_software_renderer_on_wine_ddraw_where_its_frame_texture_fits(self):
         # Under Wine's DirectDraw a CPU-drawn flip chain reaches the screen
         # as one padded texture per frame. At 320x240 (512x256) it fits the
-        # Mesa Savage limit; at 640x480 (1024x512) it does not, which is why
-        # hl.exe's entry scopes the shim to hw.dll (assets/win32/SHIMS.INI).
+        # Mesa Savage limit under every heap layout; 640x480 (1024x512) needs
+        # the 1024 that only large heaps give (the trial machine's with AGP,
+        # fx-d3dsav round 2), and hl.exe's entry scopes the shim to hw.dll
+        # (assets/win32/SHIMS.INI) so its software renderer keeps the authored
+        # DirectDraw.
         for color in (16, 32):
             with self.subTest(color=color):
                 out = self.run_case(color, 5)

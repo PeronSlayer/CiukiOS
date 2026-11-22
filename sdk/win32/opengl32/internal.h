@@ -123,6 +123,9 @@ struct gl_context {
   unsigned logged_present_path;
   uint64_t logged_presents;
   unsigned gamma_registered, gamma_blocked, gamma_valid, gamma_serial, gamma_token, gamma_generation;
+  /* fx-d3dsav round 2: the kernel refused the hardware ramp on the Mesa
+   * lease gamma_token/gamma_generation (not retried for that lease). */
+  unsigned gamma_hw_refused;
   HBITMAP back;
   /* f7-14 completion accounting shared by SwapBuffers and the native frame
    * boundary: draws/clears executed by the provider versus the scalar path,
