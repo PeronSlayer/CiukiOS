@@ -576,6 +576,10 @@ static const char *client_icon(const struct desktop *d, int i)
     if (c->internal == DESK_INTERNAL_SHORTCUT || c->internal == DESK_INTERNAL_SHORTCUT_WIZARD) return "emblem-symbolic-link";
     if (c->internal == DESK_INTERNAL_TRANSFER || c->internal==DESK_INTERNAL_PROGRAMS) return "folder";
     if (c->internal == DESK_INTERNAL_SHUTDOWN || c->internal == DESK_INTERNAL_POWER) return "system-shutdown";
+    if (c->internal == DESK_INTERNAL_TRANSFER_PROMPT) {   /* fx-nestdlg round 2: the prompt's own icon, not the last shell message's */
+        const struct desk_folder *f=d->sh.folder; int kind=f && f->prompt ? f->prompt->dialog.icon : DU_DLG_ICON_QUESTION;
+        return du_message_icon_name(kind) ? du_message_icon_name(kind) : "dialog-question";
+    }
     if (c->internal) return du_message_icon_name(d->sh.message_kind) ? du_message_icon_name(d->sh.message_kind) : "dialog-information";
     if (!strncmp(c->application_path,"/Programs/",10) && strchr(c->application_path+10,'/')) return c->application_path;
     if (c->application_path[0] && !program_find(c->application) &&
@@ -5949,6 +5953,9 @@ static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32
     }
     case DESK_INTERNAL_AUTOPLAY: *w = 430; *h = 252; break;
     case DESK_INTERNAL_RUN: *w = 372; *h = 128; break;
+    case DESK_INTERNAL_TRANSFER_PROMPT:   /* fx-nestdlg round 2: the message box's own size */
+        if (!desk_folder_prompt_size(d,w,h)) { *w=400; *h=140; }
+        break;
     case DESK_INTERNAL_RUN_BROWSE: {   /* fx-owned-dialogs-2: the file dialog's own size */
         const struct du_ui *b=d->sh.run ? d->sh.run->browser : NULL;
         *w=b ? (uint32_t)(b->dialog.box.w-2*DESK_BORDER) : 594; *h=b ? (uint32_t)(b->dialog.box.h-DESK_TITLE-DESK_BORDER) : 373;
@@ -5992,6 +5999,11 @@ static int internal_open(struct desktop *d, int kind, int notice)
         if (run<0) return -1;
         owner=d->clients[run].window_id;
     }
+    if (kind==DESK_INTERNAL_TRANSFER_PROMPT) {   /* fx-nestdlg round 2: owned by the Copying window */
+        int copying=internal_find(d,DESK_INTERNAL_TRANSFER);
+        if (copying<0) return -1;
+        owner=d->clients[copying].window_id;
+    }
     int i = kind==DESK_INTERNAL_CONSOLE ? -1 : internal_find(d, kind);
     if (i >= 0 && kind != DESK_INTERNAL_MESSAGE) {
         if (!notice && !status) {
@@ -6020,7 +6032,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
     internal_size(d, kind, &w, &h);
     c->internal = kind; c->window = 1; c->slot_tier = tier;
     c->owner_id=owner;
-    if (kind != DESK_INTERNAL_MESSAGE && kind != DESK_INTERNAL_POWER && !status)
+    if (kind != DESK_INTERNAL_MESSAGE && kind != DESK_INTERNAL_POWER && kind != DESK_INTERNAL_TRANSFER_PROMPT && !status)
         desk_sound(d,kind == DESK_INTERNAL_SHUTDOWN ? SOUND_QUESTION : kind==DESK_INTERNAL_END_TASK ? du_message_sound(DU_DLG_ICON_WARNING) : SOUND_WINDOW_OPEN);
     if (!++d->next_window_id) ++d->next_window_id;
     c->window_id = d->next_window_id;
@@ -6061,7 +6073,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
         struct desk_box f=d->clients[k].frame;
         x=f.x+(f.w-c->frame.w)/2; y=f.y+(f.h-c->frame.h)/2;
     }
-    if (kind==DESK_INTERNAL_RUN_BROWSE) {   /* centred on Run, inside the work area (DS_CENTER) */
+    if (kind==DESK_INTERNAL_RUN_BROWSE || kind==DESK_INTERNAL_TRANSFER_PROMPT) {   /* centred on the owner, inside the work area (DS_CENTER) */
         struct desk_box work=desk_work_area(d);
         if (x+c->frame.w>work.x+work.w) x=work.x+work.w-c->frame.w;
         if (y+c->frame.h>work.y+work.h) y=work.y+work.h-c->frame.h;
@@ -6123,6 +6135,7 @@ void desk_internal_closed(struct desktop *d, int index)
     if (d->clients[index].internal==DESK_INTERNAL_SHORTCUT_WIZARD && d->sh.folder) { d->sh.folder->wizard_window=-1; desk_folder_shortcut_close(d); }
     if (d->about == index) d->about = -1;
     if (d->clients[index].internal==DESK_INTERNAL_RUN_BROWSE) run_browse_closed(d);   /* fx-owned-dialogs-2: Close is Cancel */
+    if (d->clients[index].internal==DESK_INTERNAL_TRANSFER_PROMPT) desk_folder_prompt_closed(d);   /* fx-nestdlg round 2: Cancel */
     if (d->clients[index].internal==DESK_INTERNAL_RUN && d->sh.run) {
         struct desk_run_ui *r=d->sh.run;
         if(d->sh.text_editor==d->sh.text_editors[0]) {d->sh.text_editor=NULL;d->sh.text_editor_mode=0;}
@@ -6489,6 +6502,8 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         desk_folder_shortcut_paint(d,content,clip); return;
     case DESK_INTERNAL_TRANSFER:
         desk_folder_dialog_paint(d,content,clip); return;
+    case DESK_INTERNAL_TRANSFER_PROMPT:
+        desk_folder_prompt_paint(d,content,clip); return;
     case DESK_INTERNAL_AUTOPLAY: {
         struct desk_autoplay *a=&d->sh.autoplay;
         char title[96];
@@ -6683,6 +6698,7 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
     }
     case DESK_INTERNAL_SHORTCUT_WIZARD: desk_folder_shortcut_click(d,x,y); return 1;
     case DESK_INTERNAL_TRANSFER: desk_folder_dialog_click(d,x,y); return 1;
+    case DESK_INTERNAL_TRANSFER_PROMPT: desk_folder_prompt_click(d,x,y); return 1;
     case DESK_INTERNAL_AUTOPLAY: {
         struct desk_autoplay *a=&d->sh.autoplay;
         int row=(y-content.y-58)/24;
@@ -7745,7 +7761,7 @@ static int internal_key(struct desktop *d, int index, int code, int value)
     if(d->clients[index].internal==DESK_INTERNAL_CONSOLE)return dc_key(d,index,code,value);
     struct desk_client *c = &d->clients[index];
     if (c->internal==DESK_INTERNAL_SHORTCUT) return shortcut_key(d,index,code,value);
-    if (c->internal==DESK_INTERNAL_TRANSFER) { desk_folder_dialog_key(d,code,value); return 1; }
+    if (c->internal==DESK_INTERNAL_TRANSFER || c->internal==DESK_INTERNAL_TRANSFER_PROMPT) { desk_folder_dialog_key(d,code,value); return 1; }
     if (c->internal==DESK_INTERNAL_RUN_BROWSE) {   /* fx-owned-dialogs-2: the Browse window's keys, releases included */
         if (d->sh.run && d->sh.run->browser) {
             struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value};

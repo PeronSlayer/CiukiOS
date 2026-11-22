@@ -40,6 +40,14 @@ struct desk_folder {
     char destination[FM_PATH];
     struct du_ui *dialog;
     uint32_t *dialog_pixels;
+    /* fx-nestdlg round 2: a copy error (Retry/Cancel) or Confirm File/Folder
+     * Replace is its own window (DESK_INTERNAL_TRANSFER_PROMPT) owned by the
+     * Copying window, which stays below it, disabled, as in Files. prompt is
+     * its toolkit state (allocated with the first prompt), prompt_window its
+     * client or -1, prompt_answered: its answer reached the worker. */
+    struct du_ui *prompt;
+    uint32_t *prompt_pixels;
+    int prompt_window, prompt_answered;
     uint64_t progress_ns;
     int busy, command, index, ready, editing, select_all;
     int extension_pending;          /* fx-deskbasics: the rename waits for the extension question */
@@ -96,8 +104,17 @@ int desk_folder_transfer(struct desktop *, char *const *paths, unsigned count, c
                          unsigned effect, int trash, int place, int32_t x, int32_t y);
 void desk_folder_dialog_paint(struct desktop *, struct desk_box, struct desk_box);
 void desk_folder_dialog_click(struct desktop *, int x, int y);
+/* Keys go to the innermost window: the prompt while there is one. */
 void desk_folder_dialog_key(struct desktop *, int code, int value);
 void desk_folder_cancel(struct desktop *);
+/* fx-nestdlg round 2: the prompt window owned by the Copying window. */
+void desk_folder_prompt_paint(struct desktop *, struct desk_box, struct desk_box);
+void desk_folder_prompt_click(struct desktop *, int x, int y);
+/* Its Close button, Alt+F4 or its window going: Cancel. */
+void desk_folder_prompt_cancel(struct desktop *);
+void desk_folder_prompt_closed(struct desktop *);
+/* The prompt's client size (its dialog box without the frame); 0 without one. */
+int desk_folder_prompt_size(const struct desktop *, uint32_t *w, uint32_t *h);
 int desk_folder_link_read(struct desktop *, const char *, struct desk_launch_record *);
 int desk_folder_cached_stat(struct desktop *, const char *, struct fm_meta *);
 int desk_folder_link_create(struct desktop *, const char *, const char *, const struct desk_launch_record *);

@@ -126,10 +126,11 @@ static int find_event(struct du_ui *u, const struct du_event *e)
 int du_find_dialog(struct du_ui *u, int id, int replace, const struct du_find *initial, du_find_fn fn, void *ctx)
 {
     unsigned flags = initial ? initial->flags : DU_FIND_DOWN;
-    du_dialog_begin(u, DU_DLG_FIND, id, replace ? C_("dialog title","Replace") : C_("dialog title","Find"), "");
+    int refused = du_dialog_begin(u, DU_DLG_FIND, id, replace ? C_("dialog title","Replace") : C_("dialog title","Find"), "");
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
     struct find_state *s = calloc(1, sizeof(*s));
-    if (!s) { du_dialog_close(u); return -ENOMEM; }
+    if (!s) { du_dialog_close(u); return refused ? DU_DIALOG_REFUSED : -ENOMEM; }
     s->fn = fn; s->ctx = ctx; s->replace = replace != 0;
     d->state = s; d->free_state = free;
     d->buttons = 2; d->cancel = 1; d->focus = FD_WHAT; d->accept = find_accept; d->on_event = find_event;
@@ -176,7 +177,7 @@ int du_find_dialog(struct du_ui *u, int id, int replace, const struct du_find *i
     if (replace) group->hidden = up->hidden = down->hidden = 1;   /* Replace has no direction */
     du_dialog_item(u, FD_STATUS, DU_LABEL, 0, "")->box = (struct du_rect){b.x + 14, b.y + b.h - 3 - 24, b.w - 28, 16};
     find_enable(d);
-    return 0;
+    return refused ? DU_DIALOG_REFUSED : 0;
 }
 
 /* ======================================================================= */
@@ -503,10 +504,11 @@ static void color_free(void *state) { free(state); }
 
 int du_color_dialog(struct du_ui *u, int id, uint32_t initial, uint32_t *custom, unsigned flags)
 {
-    du_dialog_begin(u, DU_DLG_COLOR, id, C_("dialog title","Color"), "");
+    int refused = du_dialog_begin(u, DU_DLG_COLOR, id, C_("dialog title","Color"), "");
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
     struct color_state *c = calloc(1, sizeof(*c));
-    if (!c) { du_dialog_close(u); return -ENOMEM; }
+    if (!c) { du_dialog_close(u); return refused ? DU_DIALOG_REFUSED : -ENOMEM; }
     c->custom = custom ? custom : c->own;
     if (!custom) for (int i = 0; i < 16; i++) c->own[i] = 0xffffff;
     c->sel_basic = c->sel_custom = -1; c->expanded = (flags & DU_COLOR_FULL_OPEN) != 0 && !(flags & DU_COLOR_PREVENT_FULL);
@@ -539,7 +541,7 @@ int du_color_dialog(struct du_ui *u, int id, uint32_t initial, uint32_t *custom,
     color_resize(u);
     color_set_rgb(u, initial, -1);
     damage(u);
-    return 0;
+    return refused ? DU_DIALOG_REFUSED : 0;
 }
 
 /* ======================================================================= */
@@ -763,10 +765,11 @@ int du_font_dialog(struct du_ui *u, int id, const struct du_font_choice *initial
 {
     static const char *const defaults[3] = {"Liberation Mono", "Liberation Sans", "Liberation Serif"}; /* l10n-ignore */
     if (!families || !family_count) { families = defaults; family_count = 3; }
-    du_dialog_begin(u, DU_DLG_FONT, id, C_("dialog title","Font"), "");
+    int refused = du_dialog_begin(u, DU_DLG_FONT, id, C_("dialog title","Font"), "");
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
     struct font_state *f = calloc(1, sizeof(*f));
-    if (!f) { du_dialog_close(u); return -ENOMEM; }
+    if (!f) { du_dialog_close(u); return refused ? DU_DIALOG_REFUSED : -ENOMEM; }
     if (initial) f->c = *initial;
     else { snprintf(f->c.family, sizeof(f->c.family), "%s", families[0]); f->c.points = 10; }
     if (!f->c.points) f->c.points = 10;
@@ -824,7 +827,7 @@ int du_font_dialog(struct du_ui *u, int id, const struct du_font_choice *initial
     du_combo_set(script, f->script_rows, 1, 0);
     du_set_tip(script, _("Character sets supported by this font"));
     font_sync(u);
-    return 0;
+    return refused ? DU_DIALOG_REFUSED : 0;
 }
 
 int du_font_dialog_catalog(struct du_ui *u,int id,const struct du_font_choice *initial,
@@ -1316,10 +1319,11 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
 {
     if (!u || !o) return -EINVAL;
     if ((o->root && strlen(o->root)>=DU_TEXT_MAX) || (o->initial && strlen(o->initial)>=DU_TEXT_MAX)) return -ENAMETOOLONG;
-    du_dialog_begin(u, DU_DLG_FOLDER, id, o->title ? o->title : _("Browse For Folder"), o->prompt ? o->prompt : _("Select a folder:"));
+    int refused = du_dialog_begin(u, DU_DLG_FOLDER, id, o->title ? o->title : _("Browse For Folder"), o->prompt ? o->prompt : _("Select a folder:"));
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
     struct folder_state *s = calloc(1, sizeof(*s));
-    if (!s) { du_dialog_close(u); return -ENOMEM; }
+    if (!s) { du_dialog_close(u); return refused ? DU_DIALOG_REFUSED : -ENOMEM; }
     s->lister = o->lister ? o->lister : du_posix_lister; s->lister_ctx = o->lister_ctx; s->list_each = o->list_each;
     du_folder_view_read(&s->view);
     s->make_dir = o->make_dir ? o->make_dir : fd_posix_mkdir; s->make_dir_ctx = o->make_dir_ctx;
@@ -1383,6 +1387,7 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
     path_edit->box = (struct du_rect){b.x + 76, row - 58, b.w - 90, 22}; path_edit->hidden = !s->editbox;
     struct du_widget *path_label = du_dialog_item(u, BF_PATH_LABEL, DU_LABEL, 0, _("&Folder:"));
     path_label->box = (struct du_rect){b.x + 14, row - 58, 60, 22}; path_label->hidden = !s->editbox; path_label->buddy = BID_PATH;
+    if (refused) return DU_DIALOG_REFUSED;   /* never shown: nothing is listed */
     /* Open the chain down to the initial folder, then select it. */
     s->nodes[0].expanded = 1; folder_load_start(u, 0); s->selected = 0;
     if (o->initial) {

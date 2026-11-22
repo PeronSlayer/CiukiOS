@@ -1107,6 +1107,7 @@ static int owned_modal(const struct du_ui *u)
 
 int du_window_turn(struct du_window *w, uint64_t now)
 {
+    if (w->ui) du_dialog_unpark(w->ui);   /* fx-nestdlg round 2 */
     if (w->closed) return 0;
     if (flush(w)) return -1;
     for (unsigned n = 0; n < 32 && w->count < DU_TX_MAX - 2; n++) {

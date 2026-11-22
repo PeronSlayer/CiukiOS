@@ -282,13 +282,16 @@ static struct du_widget *item(struct du_dialog *d, unsigned i, enum du_kind kind
 }
 
 /* Everything a dialog owns, released before it is replaced or closed. */
-static void release(struct du_ui *u)
+static void release_parts(struct du_dialog *d)
 {
-    struct du_dialog *d = &u->dialog;
-    du_overlays_forget(u, d->items, DU_DIALOG_ITEMS);
     places_close(d);
     free(d->entries); free(d->rows); du_names_free(&d->entry_names);
     if (d->free_state) d->free_state(d->state);
+}
+static void release(struct du_ui *u)
+{
+    du_overlays_forget(u, u->dialog.items, DU_DIALOG_ITEMS);
+    release_parts(&u->dialog);
 }
 
 /* fx-owned-dialogs-2: the toolkit's dialog stack. A dialog opened from a
@@ -301,6 +304,39 @@ static int stacked(const struct du_ui *u, unsigned serial)
 {
     for (unsigned k = 0; k < u->dialog_depth; k++) if (u->dialog_stack[k]->dialog.serial == serial) return 1;
     return 0;
+}
+/* fx-nestdlg round 2 (docs/validation/fx-nestdlg.md): a dialog that cannot
+ * stack on the current one (DU_DIALOG_DEPTH below it, or no memory) is
+ * refused, as DialogBox returns -1 when it cannot create the dialog: the
+ * current dialog is never replaced. A beep (MessageBeep(MB_OK)) and, inside
+ * the window, its caption flash say so. The refused dialog is still built,
+ * as the current one, in a scratch copy: the open dialog is parked
+ * (u->dialog_parked) so that the caller's own writes to u->dialog after the
+ * constructor land in the scratch; du_dialog_unpark puts the open dialog
+ * back, at the end of the callback that asked (FROM_DIALOG) or before the
+ * toolkit handles anything else. 1: parked; 0: no memory, nothing built. */
+static int park(struct du_ui *u)
+{
+    if (u->sound) u->sound(u->sound_ctx, SOUND_INFORMATION);
+    if (!u->dialog_owned) { u->dialog_flash = 6; u->dialog_flash_due = u->now + FLASH_NS; }
+    struct du_dialog_level *l = malloc(sizeof(*l));
+    if (!l) return 0;
+    memcpy(&l->dialog, &u->dialog, sizeof(l->dialog));
+    l->canvas = (struct du_canvas){0}; l->shown = l->focused = l->dirty = 0;
+    u->dialog_parked = l;
+    return 1;
+}
+void du_dialog_unpark(struct du_ui *u)
+{
+    struct du_dialog_level *l = u ? u->dialog_parked : NULL;
+    if (!l) return;
+    u->dialog_parked = NULL;
+    /* Only the scratch's own memory: the open dialog's overlays point at the
+     * same items and stay valid once it is copied back. */
+    release_parts(&u->dialog);
+    memcpy(&u->dialog, &l->dialog, sizeof(u->dialog));
+    free(l);
+    dialog_damage(u);
 }
 static int push(struct du_ui *u)
 {
@@ -343,11 +379,22 @@ const struct du_dialog *du_dialog_level(const struct du_ui *u, unsigned level)
 /* Application code that runs for the current dialog (changed, accept, hooks):
  * a dialog it opens is owned by this one. */
 #define FROM_DIALOG(u, stmt) do { unsigned du_calling_ = (u)->dialog_calling; (u)->dialog_calling = (u)->dialog.serial; \
-        stmt; (u)->dialog_calling = du_calling_; } while (0)
+        int du_parked_ = (u)->dialog_parked != NULL; stmt; (u)->dialog_calling = du_calling_; \
+        if (!du_parked_) du_dialog_unpark(u); } while (0)
 
-static void begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char *title, const char *text)
+/* 0: the dialog is built as the current one. 1: refused, built in the
+ * scratch (park); -1: refused and nothing may be built (no memory). */
+static int begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char *title, const char *text)
 {
     struct du_dialog *d = &u->dialog;
+    if (u->dialog_parked) {
+        /* A dialog opened while a refused one is being built replaces the
+         * scratch, which is discarded all the same. */
+        u->dialog_nest = 0;
+        release_parts(d);
+        memset(d, 0, sizeof(*d));
+        goto scratch;
+    }
     /* A program that rebuilds the dialog it shows (the same kind and id: a
      * refreshed list, the next page, the dialog brought back after its child)
      * replaces it in place and keeps its window. Any other dialog opened from
@@ -355,9 +402,15 @@ static void begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char 
     int rebuild = d->kind && d->kind == kind && d->id == id;
     int nest = d->kind && !rebuild && (u->dialog_nest || (u->dialog_calling && u->dialog_calling == d->serial));
     unsigned serial = rebuild ? d->serial : 0;
-    u->dialog_nest = 0; u->dialog_flash = 0;
+    u->dialog_nest = 0;
+    if (nest && (u->dialog_depth >= DU_DIALOG_DEPTH || !push(u))) {
+        if (!park(u)) return -1;
+        memset(d, 0, sizeof(*d));
+        goto scratch;
+    }
+    u->dialog_flash = 0;
     if (d->kind) dialog_damage(u);
-    if (!nest || !push(u)) release(u);
+    if (!nest) release(u);
     memset(d, 0, sizeof(*d));
     d->kind = kind; d->id = id; d->capture = -1;
     if (!serial) {
@@ -371,6 +424,13 @@ static void begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char 
     du_menu_close(u);
     du_release(u);
     dialog_damage(u);
+    return 0;
+scratch:
+    /* Serial 0: never the owner of anything, never a window. */
+    d->kind = kind; d->id = id; d->capture = -1;
+    snprintf(d->title, sizeof(d->title), "%s", title ? title : "");
+    snprintf(d->text, sizeof(d->text), "%s", text ? text : "");
+    return 1;
 }
 
 static void place(struct du_ui *u, int w, int h)
@@ -414,22 +474,23 @@ static int body_y(const struct du_dialog *d) { return d->box.y + 3 + TITLE_H; }
 /* Shared with commdlg.c. */
 struct du_widget *du_dialog_item(struct du_ui *u, unsigned i, enum du_kind kind, int id, const char *text)
 { return item(&u->dialog, i, kind, id, text); }
-void du_dialog_begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char *title, const char *text)
-{ begin(u, kind, id, title, text); }
+int du_dialog_begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char *title, const char *text)
+{ return begin(u, kind, id, title, text); }
 void du_dialog_place(struct du_ui *u, int w, int h) { place(u, w, h); }
 void du_dialog_damage(struct du_ui *u) { dialog_damage(u); }
 int du_dialog_body_y(const struct du_dialog *d) { return body_y(d); }
 
-void du_message(struct du_ui *u, int id, const char *title, const char *text, int icon,
-                const char *const *buttons, unsigned count, int def, int cancel)
+int du_message(struct du_ui *u, int id, const char *title, const char *text, int icon,
+               const char *const *buttons, unsigned count, int def, int cancel)
 {
     const char *ok[1]; ok[0] = _("&OK");
     if (!buttons || !count) { buttons = ok; count = 1; }
     if (count > 4) count = 4;
-    begin(u, DU_DLG_MESSAGE, id, title, text);
+    int refused = begin(u, DU_DLG_MESSAGE, id, title, text);
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
     d->icon = icon; d->buttons = count;
-    if (u->sound) u->sound(u->sound_ctx,du_message_sound(icon));
+    if (u->sound && !refused) u->sound(u->sound_ctx,du_message_sound(icon));
     d->cancel = cancel >= 0 && (unsigned)cancel < count ? cancel : (int)count - 1;
     d->focus = def >= 0 && (unsigned)def < count ? def : 0;
     for (unsigned i = 0; i < count; i++) {
@@ -451,6 +512,7 @@ void du_message(struct du_ui *u, int id, const char *title, const char *text, in
     if(w<row_width)w=row_width;
     place(u, w, DESK_FRAME_TITLE + h + 3);
     button_row(d, count, d->box.y + d->box.h - 3 - 10 - BTN_H);
+    return refused ? DU_DIALOG_REFUSED : 0;
 }
 
 /* fx-nestdlg: a message box owned by the current dialog (MessageBox with
@@ -465,12 +527,12 @@ int du_dialog_alert(struct du_ui *u, int icon, const char *title, const char *te
     snprintf(shown, sizeof(shown), "%s", title ? title : u->dialog.kind ? u->dialog.title : "");
     unsigned parent = u->dialog.serial;
     int owned = u->dialog.kind != 0;
-    if (owned && u->dialog_depth >= DU_DIALOG_DEPTH) {   /* no room: never replace the dialog it explains */
-        if (u->sound) u->sound(u->sound_ctx, du_message_sound(icon));
+    if (owned && (u->dialog_parked || u->dialog_depth >= DU_DIALOG_DEPTH)) {   /* no room: never replace the dialog it explains */
+        if (u->sound && !u->dialog_parked) u->sound(u->sound_ctx, du_message_sound(icon));   /* a refused dialog's scratch beeped already */
         return -1;
     }
     if (owned) du_dialog_nest(u);
-    du_message(u, ID_ALERT, shown, text, icon, NULL, 0, 0, 0);
+    if (du_message(u, ID_ALERT, shown, text, icon, NULL, 0, 0, 0) < 0) return -1;
     if (!owned || (u->dialog_depth && u->dialog_stack[u->dialog_depth - 1]->dialog.serial == parent))
         u->dialog.on_result = alert_result;
     return 0;
@@ -484,10 +546,11 @@ int du_dialog_problem(struct du_ui *u, int icon, const char *format, ...)
     return 1;
 }
 
-void du_input_box(struct du_ui *u, int id, const char *title, const char *prompt, const char *initial)
+int du_input_box(struct du_ui *u, int id, const char *title, const char *prompt, const char *initial)
 {
-    begin(u, DU_DLG_INPUT, id, title, prompt);
-    if (u->sound) u->sound(u->sound_ctx,SOUND_QUESTION);
+    int refused = begin(u, DU_DLG_INPUT, id, title, prompt);
+    if (refused < 0) return DU_DIALOG_REFUSED;
+    if (u->sound && !refused) u->sound(u->sound_ctx,SOUND_QUESTION);
     struct du_dialog *d = &u->dialog;
     d->buttons = 2; d->cancel = 1; d->focus = 2;
     item(d, 0, DU_BUTTON, ID_BUTTON, "OK"); item(d, 1, DU_BUTTON, ID_BUTTON - 1, _("Cancel"));
@@ -498,6 +561,7 @@ void du_input_box(struct du_ui *u, int id, const char *title, const char *prompt
     place(u, w, 3 + TITLE_H + 12 + lines * LINE_H + 6 + 22 + 16 + BTN_H + 10 + 3);
     e->box = (struct du_rect){d->box.x + 14, body_y(d) + 12 + lines * LINE_H + 6, d->box.w - 28, 22};
     button_row(d, 2, d->box.y + d->box.h - 3 - 10 - BTN_H);
+    return refused ? DU_DIALOG_REFUSED : 0;
 }
 
 /* fx-nestdlg: a progress window below the current dialog (an error or a
@@ -527,9 +591,10 @@ static int progress_below(struct du_ui *u, int id, const char *title, const char
     return 0;
 }
 
-void du_progress(struct du_ui *u, int id, const char *title, const char *text, unsigned value, unsigned total)
+int du_progress(struct du_ui *u, int id, const char *title, const char *text, unsigned value, unsigned total)
 {
-    if (progress_below(u, id, title, text, value, total)) return;
+    if (!u->dialog_parked && progress_below(u, id, title, text, value, total)) return 0;
+    int refused = u->dialog_parked != NULL;
     struct du_dialog *d = &u->dialog;
     int fresh = d->kind != DU_DLG_PROGRESS || d->id != id;
     /* fx-chunked: an indeterminate bar (total 0) is drawn without a phase
@@ -541,7 +606,8 @@ void du_progress(struct du_ui *u, int id, const char *title, const char *text, u
         (title && strncmp(d->title,title,sizeof(d->title)-1)) ||
         (text && strncmp(d->text,text,sizeof(d->text)-1));
     if (fresh) {
-        begin(u, DU_DLG_PROGRESS, id, title, text);
+        refused = begin(u, DU_DLG_PROGRESS, id, title, text);
+        if (refused < 0) return DU_DIALOG_REFUSED;
         d->buttons = 1; d->cancel = 0; d->focus = 0;
         item(d, 0, DU_BUTTON, ID_BUTTON, _("Cancel"));
         item(d, 1, DU_PROGRESS, ID_BAR, "");
@@ -565,11 +631,13 @@ void du_progress(struct du_ui *u, int id, const char *title, const char *text, u
     d->items[1].value = (int)(value > 0x7fffffffu ? 0x7fffffffu : value);
     d->items[1].total = (int)(total > 0x7fffffffu ? 0x7fffffffu : total);
     /* Keep full invalidation and merge any pending bounded repaint. */
+    if (refused) return DU_DIALOG_REFUSED;
     if (changed && u->dialog_owned) u->dialog_dirty = 1;
     else if (changed) {
         if (!u->dirty) u->dirty = 2;
         else if (u->dirty==3) du_invalidate(u,d->box);
     }
+    return 0;
 }
 
 /* ---- file dialogs ---- */
@@ -1450,7 +1518,8 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     if (!save && (o->flags & DU_FILE_ALLOW_MULTIPLE) && (!o->result || !o->result->files)) return -EINVAL;
     if (o->result) { o->result->count = 0; o->result->required = 0; o->result->read_only = 0; }
     const char *title = o->title ? o->title : save ? _("Save As") : _("Open");
-    begin(u, save ? DU_DLG_SAVE : DU_DLG_OPEN, id, title, "");
+    int refused = begin(u, save ? DU_DLG_SAVE : DU_DLG_OPEN, id, title, "");
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
     d->lister = o->lister ? o->lister : du_posix_lister; d->lister_ctx = o->lister_ctx; d->list_each = o->list_each;
     /* fx-bigfolders: entries and rows grow with the folder listed (navigate, refilter) */
@@ -1459,7 +1528,11 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     d->places = calloc(2, sizeof(*d->places)); /* published list + poll scratch */
     struct file_state *f = calloc(1, sizeof(*f));
     if (d->places) d->places->fd = -1;
-    if (!d->entries || !d->rows || !d->places || !f) { free(f); release(u); memset(d, 0, sizeof(*d)); d->capture = -1; return -ENOMEM; }
+    if (!d->entries || !d->rows || !d->places || !f) {
+        free(f);
+        if (refused) return DU_DIALOG_REFUSED;   /* the scratch releases the rest */
+        release(u); memset(d, 0, sizeof(*d)); d->capture = -1; return -ENOMEM;
+    }
     d->state = f; d->free_state = file_free;
     profile_child(f->desktop, sizeof(f->desktop), "Desktop");
     f->rename_item = o->rename_item ? o->rename_item : posix_rename;
@@ -1542,6 +1615,7 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     item(d, F_SUB_NO, DU_BUTTON, ID_SUB_NO, _("&No"))->hidden = 1;
     item(d, F_SUB_EDIT, DU_EDIT, ID_SUB_EDIT, "")->hidden = 1;
     item(d, F_SUB_CANCEL, DU_BUTTON, ID_SUB_CANCEL, _("Cancel"))->hidden = 1;
+    if (refused) return DU_DIALOG_REFUSED;   /* never shown: not listed */
     char documents[161];
     const char *initial=o->folder && o->folder[0] ? o->folder : profile_documents(documents);
     if (!strcmp(initial,profile_home())) initial=profile_documents(documents);
@@ -1559,10 +1633,11 @@ int du_file_dialog(struct du_ui *u, int id, int save, const char *title, const c
     return du_file_open(u, id, &o);
 }
 
-void du_property_sheet(struct du_ui *u, int id, const char *title, int width, int height,
-                       const struct du_item *pages, unsigned count)
+int du_property_sheet(struct du_ui *u, int id, const char *title, int width, int height,
+                      const struct du_item *pages, unsigned count)
 {
-    begin(u, DU_DLG_PROGRESS, id, title, "");
+    int refused = begin(u, DU_DLG_PROGRESS, id, title, "");
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
     d->sheet = 1; d->buttons = 3; d->cancel = 1; d->focus = 0;
     place(u, width, height);
@@ -1573,6 +1648,7 @@ void du_property_sheet(struct du_ui *u, int id, const char *title, int width, in
     struct du_widget *tabs = item(d, 3, DU_TABS, ID_BAR, "");
     tabs->items = (struct du_item *)pages; tabs->count = count;
     tabs->box = (struct du_rect){d->box.x + 10, body_y(d) + 6, d->box.w - 20, d->box.h - 74};
+    return refused ? DU_DIALOG_REFUSED : 0;
 }
 struct du_widget *du_property_control(struct du_ui *u, unsigned slot, enum du_kind kind, int id,
                                      struct du_rect box, const char *text)
@@ -1587,10 +1663,11 @@ struct du_widget *du_property_control(struct du_ui *u, unsigned slot, enum du_ki
 /* fx-bc-fm1 round 2: a modal form without tabs (Add Favorite, Organize
  * Favorites): text at the top, caller-owned controls in slots 4.. placed
  * with du_property_control, closing buttons at the bottom right. */
-void du_form_dialog(struct du_ui *u, int id, const char *title, const char *text, int width, int height,
-                    const char *const *buttons, unsigned count, int cancel)
+int du_form_dialog(struct du_ui *u, int id, const char *title, const char *text, int width, int height,
+                   const char *const *buttons, unsigned count, int cancel)
 {
-    begin(u, DU_DLG_PROGRESS, id, title, text);
+    int refused = begin(u, DU_DLG_PROGRESS, id, title, text);
+    if (refused < 0) return DU_DIALOG_REFUSED;
     struct du_dialog *d = &u->dialog;
     if (count < 1) count = 1;
     if (count > 3) count = 3;
@@ -1601,6 +1678,7 @@ void du_form_dialog(struct du_ui *u, int id, const char *title, const char *text
     for (unsigned i = 0; i < count; i++) item(d, i, DU_BUTTON, ID_BUTTON - (int)i, buttons[i]);
     button_row(d, count, d->box.y + d->box.h - BTN_H - 12);
     item(d, 3, DU_LABEL, 0, "")->hidden = 1;
+    return refused ? DU_DIALOG_REFUSED : 0;
 }
 
 void du_dialog_icon(struct du_ui *u, const uint32_t *argb32)
@@ -1612,8 +1690,14 @@ struct du_rect du_dialog_button(const struct du_ui *u, unsigned i)
 
 void du_dialog_close(struct du_ui *u)
 {
-    if (u->dialog.kind) dialog_damage(u);
     struct du_dialog *d = &u->dialog;
+    if (u->dialog_parked) {
+        /* Closing a refused dialog closes only its scratch: the open dialog
+         * and the ones below it stay. */
+        release_parts(d); memset(d, 0, sizeof(*d)); d->capture = -1;
+        return;
+    }
+    if (u->dialog.kind) dialog_damage(u);
     u->dialog_flash = 0;
     release(u);
     memset(d,0,sizeof(*d)); d->capture=-1;
@@ -1636,6 +1720,7 @@ void du_dialog_close(struct du_ui *u)
 }
 void du_dialog_close_all(struct du_ui *u)
 {
+    du_dialog_unpark(u);
     while (u->dialog.kind || u->dialog_depth) du_dialog_close(u);
 }
 
@@ -1678,6 +1763,7 @@ static void finish(struct du_ui *u, int index)
 
 void du_dialog_finish(struct du_ui *u, int index, const char *text)
 {
+    if (u->dialog_parked) { du_dialog_close(u); return; }   /* a refused dialog reports nothing */
     int id = u->dialog.id; unsigned key = (unsigned)u->dialog.result;
     void (*result)(struct du_ui *, int, const char *, void *) = u->dialog.on_result; void *ctx = u->dialog.result_ctx;
     du_dialog_close(u);
@@ -2849,6 +2935,7 @@ void du_dialog_cancel(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog;
     if (!d->kind) return;
+    if (u->dialog_parked) { du_dialog_close(u); return; }   /* a refused dialog reports nothing */
     if (!d->count && d->on_draw) { du_dialog_close(u); return; }
     finish(u, d->cancel);
 }

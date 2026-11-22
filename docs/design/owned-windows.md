@@ -188,6 +188,16 @@ active caption and the keyboard, and a press outside them ends them (the menu lo
 - Files: Confirm Attribute Changes (Compress of a folder) is owned by the Properties sheet; copy errors
   and Confirm File/Folder Replace are owned by the progress window. About forty in-dialog error texts of
   Files, WordPad, Control Panel and Dial-Up Server are owned message boxes now.
+- Round 2: with `DU_DIALOG_DEPTH` owners below the current dialog, a dialog that would stack on it is
+  refused (DialogBox's -1): a beep (and the caption flash inside the window), every constructor returns
+  `DU_DIALOG_REFUSED` (-EBUSY), the current dialog is never replaced. The refused dialog is built in a
+  scratch (`du_ui.dialog_parked` holds the open one) that the toolkit discards at the end of the
+  callback that asked or before its next input, tick or paint, so a caller that ignores the result
+  cannot write into the open dialog.
+- Round 2: the desktop's own copy (`apps/desktop/folder.c`) shows its Retry/Cancel error and Confirm
+  File/Folder Replace in a built-in window `DESK_INTERNAL_TRANSFER_PROMPT` owned by the Copying window
+  (disabled below it), sized from the message box and centred on the owner in the work area, as Run's
+  Browse; Close, Alt+F4 or the window going is Cancel.
 
 ## fx-bc-ax8: persistent tool windows (floating control bars)
 

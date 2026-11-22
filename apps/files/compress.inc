@@ -180,7 +180,9 @@ static int confirm_attributes(struct files_app *a, struct du_ui *u, int button)
              value == 1 ? _("compress") : _("uncompress"));
     static const char *const buttons[] = {N_("OK"), N_("Cancel")};
     const char *shown[2] = {_(buttons[0]), _(buttons[1])};
-    du_form_dialog(u, D_CONFIRM_ATTRIBUTES, _("Confirm Attribute Changes"), text, 470, 250, shown, 2, 1);
+    /* Refused (fx-nestdlg round 2: the sheet sits at full depth): the beep
+     * was the answer; the sheet stays open with nothing applied (Cancel). */
+    if (du_form_dialog(u, D_CONFIRM_ATTRIBUTES, _("Confirm Attribute Changes"), text, 470, 250, shown, 2, 1) < 0) return 1;
     if (du_dialog_id(u) != D_CONFIRM_ATTRIBUTES) return 0;
     struct du_dialog *d = &u->dialog;
     d->accept = confirm_attributes_accept; d->accept_ctx = a;

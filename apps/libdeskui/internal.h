@@ -112,7 +112,10 @@ void du_overlays_forget(struct du_ui *, const struct du_widget *items, unsigned 
 /* Run fn(u, w, arg) with the dialog's event capture, as for a control of the dialog. */
 void du_dialog_route(struct du_ui *, void (*fn)(struct du_ui *, struct du_widget *, int), struct du_widget *, int arg);
 struct du_widget *du_dialog_item(struct du_ui *, unsigned index, enum du_kind, int id, const char *text);
-void du_dialog_begin(struct du_ui *, enum du_dialog_kind, int id, const char *title, const char *text);
+/* 0 built as the current dialog; 1 refused (DU_DIALOG_DEPTH), built in the
+ * scratch that du_dialog_unpark discards; -1 refused, build nothing. */
+int du_dialog_begin(struct du_ui *, enum du_dialog_kind, int id, const char *title, const char *text);
+void du_dialog_unpark(struct du_ui *);
 void du_dialog_place(struct du_ui *, int w, int h);
 void du_dialog_damage(struct du_ui *);
 int du_dialog_body_y(const struct du_dialog *);

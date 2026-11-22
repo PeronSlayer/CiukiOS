@@ -1266,8 +1266,20 @@ _Static_assert(__builtin_offsetof(struct du_ui,about_open)==272492,"fx-aboutui d
 _Static_assert(__builtin_offsetof(struct du_ui,scroll_notes)==272496,"fx-deskaccel du_ui.scroll_notes offset");
 _Static_assert(__builtin_offsetof(struct du_ui,scroll_note_count)==272592,"fx-deskaccel du_ui.scroll_note_count offset");
 _Static_assert(__builtin_offsetof(struct du_ui,scroll_note_lost)==272596,"fx-deskaccel du_ui.scroll_note_lost offset");
-_Static_assert(sizeof(struct du_ui)==272600,"fx-bc-fm1 du_ui size (filesperf3: +800, 100 embedded du_widget records gained item_shown/item_ctx; fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups; fx-aboutui; fx-deskaccel round 3: scroll notes)");
+/* fx-nestdlg: the in-window caption flash (round 1) and the parked current
+ * dialog of a refused one (round 2), appended after the scroll notes. */
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash)==272600,"fx-nestdlg du_ui.dialog_flash offset");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_flash_due)==272604,"fx-nestdlg du_ui.dialog_flash_due offset");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_parked)==272612,"fx-nestdlg round 2 du_ui.dialog_parked offset");
+_Static_assert(sizeof(struct du_ui)==272616,"fx-bc-fm1 du_ui size (filesperf3: +800, 100 embedded du_widget records gained item_shown/item_ctx; fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups; fx-aboutui; fx-deskaccel round 3: scroll notes; fx-nestdlg: caption flash, parked dialog)");
 #endif
+_Static_assert(sizeof(((struct du_ui *)0)->dialog_flash)==4 && sizeof(((struct du_ui *)0)->dialog_flash_due)==8,"fx-nestdlg caption flash state widths");
+_Static_assert(sizeof(((struct du_ui *)0)->dialog_parked)==sizeof(void *),"fx-nestdlg round 2 parked dialog pointer width");
+_Static_assert(__builtin_offsetof(struct du_ui,dialog_parked)>__builtin_offsetof(struct du_ui,dialog_flash_due),"fx-nestdlg round 2 dialog_parked appended last");
+_Static_assert(DU_DIALOG_REFUSED==-16 && DU_DIALOG_REFUSED==-EBUSY,"fx-nestdlg round 2 refused dialog result (-EBUSY)");
+_Static_assert(DU_DIALOG_DEPTH==4,"fx-owned-dialogs-2 dialog stack depth (owners below the current dialog)");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&du_message),int (*)(struct du_ui *,int,const char *,const char *,int,const char *const *,unsigned,int,int)),"fx-nestdlg round 2 du_message returns its result");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&du_progress),int (*)(struct du_ui *,int,const char *,const char *,unsigned,unsigned)),"fx-nestdlg round 2 du_progress returns its result");
 _Static_assert(DU_SCROLLS==4,"fx-deskaccel round 3 scroll notes per present");
 _Static_assert(sizeof(struct du_scroll_note)==24 && __builtin_offsetof(struct du_scroll_note,dest)==0 &&
                __builtin_offsetof(struct du_scroll_note,dx)==16 && __builtin_offsetof(struct du_scroll_note,dy)==20,"fx-deskaccel du_scroll_note layout");
@@ -1286,7 +1298,7 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==272600,"UI with canvas caret callback size (filesperf3 du_widget growth; fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state; fx-aboutui; fx-deskaccel scroll notes)");
+_Static_assert(sizeof(struct du_ui)==272616,"UI with canvas caret callback size (filesperf3 du_widget growth; fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state; fx-aboutui; fx-deskaccel scroll notes; fx-nestdlg caption flash and parked dialog)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==271896,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");

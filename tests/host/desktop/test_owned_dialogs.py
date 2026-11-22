@@ -92,7 +92,7 @@ class OwnedDialogTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
             for line in ("PASS message box", "PASS property sheet", "PASS minimise/restore", "PASS caption buttons",
                          "PASS modeless Find", "PASS help pop-up", "PASS Win32 owned windows",
-                         "PASS nested chain and owner close", "PASS three levels", "PASS fx-nestdlg five owned levels", "PASS menu outside the owner",
+                         "PASS nested chain and owner close", "PASS three levels", "PASS fx-nestdlg five owned levels", "PASS fx-nestdlg round 2 glue", "PASS menu outside the owner",
                          "PASS combo list outside the dialog", "PASS tooltips and What's This?", "PASS fx-followups1 tooltip pop-ups fade in", "PASS in-window stack", "PASS protocol forms",
                          "PASS tool window: own controls, owned combo list, saved place, caption double-click, Close request",
                          "PASS fx-owned-dialogs end to end"):

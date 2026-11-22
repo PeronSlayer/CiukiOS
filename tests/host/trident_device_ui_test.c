@@ -10,12 +10,13 @@ int mkstemp(char *template_path);
 static char message[DU_DIALOG_TEXT];
 static struct cp_app app;
 static struct du_ui ui;
-void du_message(struct du_ui *u,int id,const char *title,const char *text,int icon,
-                const char *const *buttons,unsigned count,int def,int cancel)
+int du_message(struct du_ui *u,int id,const char *title,const char *text,int icon,
+               const char *const *buttons,unsigned count,int def,int cancel)
 {
     (void)title; (void)icon; (void)buttons; (void)def; (void)cancel;
     assert(u==&ui && id==D_PROPERTIES && count==3);
     snprintf(message,sizeof(message),"%s",text);
+    return 0;
 }
 void du_dialog_icon(struct du_ui *u,const uint32_t *argb) { assert(u==&ui); (void)argb; }
 const uint32_t *du_icon_argb(const char *name,unsigned size) { (void)name; assert(size==32); return NULL; }

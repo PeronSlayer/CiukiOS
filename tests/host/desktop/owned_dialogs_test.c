@@ -604,6 +604,17 @@ static void test_five_levels(const char *dir)
     assert(desk_modal_target(d, anchor) == slot[4] && d->focus == slot[4]);
     for (unsigned k = 0; k < 5; k++) assert(desk_modal_target(d, slot[k]) == slot[4] && !desk_task_visible(&d->clients[slot[k]]));
     capture(dir, "five-levels");
+    /* fx-nestdlg round 2: a sixth dialog is refused; no window is created,
+     * the fifth keeps its window, contents and place. */
+    uint32_t fifth = d->clients[slot[4]].window_id; struct desk_box fifth_frame = d->clients[slot[4]].frame;
+    du_dialog_nest(&ui);
+    assert(du_message(&ui, 9830, "Sixth", "No room for this one.", DU_DLG_ICON_ERROR, NULL, 0, 0, 0) == DU_DIALOG_REFUSED);
+    ui.dialog.on_result = NULL; snprintf(ui.dialog.title, sizeof(ui.dialog.title), "clobbered");   /* a caller that does not check */
+    pump();
+    assert(!ui.dialog_parked && ui.dialog.id == 9809 && !strcmp(ui.dialog.title, "Level 5") && du_dialog_depth(&ui) == 4);
+    assert(dialog_slot() == slot[4] && d->clients[slot[4]].window_id == fifth && d->focus == slot[4]);
+    assert(d->clients[slot[4]].frame.x == fifth_frame.x && d->clients[slot[4]].frame.w == fifth_frame.w && d->clients[slot[4]].frame.h == fifth_frame.h);
+    for (int k = 0; k < DESK_CLIENTS; k++) assert(!d->clients[k].window || d->clients[k].owner_id != fifth);
     struct desk_box first = desk_content(&d->clients[slot[0]]);
     click(first.x + 6, first.y + first.h - 6);
     assert(d->focus == slot[4] && d->clients[slot[4]].alert_flashes > 0 && du_dialog_depth(&ui) == 4);
@@ -643,6 +654,7 @@ static void test_five_levels(const char *dir)
     du_dialog_close(&ui); pump();
     assert(dialog_slot() < 0 && d->focus == anchor);
     puts("PASS fx-nestdlg five owned levels and a progress window owning its error box");
+    puts("PASS fx-nestdlg round 2 glue: a sixth dialog is refused, no window created, the fifth unchanged");
 }
 
 /* Context menu and its cascade: owned pop-up windows that may leave the
