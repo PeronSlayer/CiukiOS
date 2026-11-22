@@ -26,7 +26,7 @@ static int role(void *p){(void)p;return 0;}
 static int inspect(void *p,uintptr_t lease,struct rb_identity *out){struct boundary *b=p;if(!lease||lease>3||!b->live[lease-1])return -ESRCH;*out=b->peer[lease-1];return 0;}
 static int retain(void *p,uintptr_t l){struct boundary *b=p;if(!l||l>3||!b->live[l-1])return -ESRCH;b->refs[l-1]++;return 0;}
 static void release(void *p,uintptr_t l){struct boundary *b=p;assert(l&&l<=3&&b->refs[l-1]);b->refs[l-1]--;}
-static struct rb_authority authority(void){return (struct rb_authority){&f,role,retain,release,inspect,NULL};}
+static struct rb_authority authority(void){return (struct rb_authority){&f,role,retain,release,inspect,NULL,NULL};}
 static int storage_read(void *p,unsigned root,char **out,size_t *n){struct boundary *b=p;if(root<1||root>2)return -EACCES;b->reads++;*n=b->lengths[root-1];*out=malloc(*n);assert(*out);memcpy(*out,b->roots[root-1],*n);return 0;}
 static int storage_write(void *p,unsigned root,const char *v,size_t n,uint64_t expected){struct boundary *b=p;struct rt *old=reg_parse(root==1?"System":"Programs",b->roots[root-1],b->lengths[root-1]);assert(old);int e=old->generation==expected?0:-EAGAIN;reg_tree_free(old);if(e)return e;char *data=malloc(n);assert(data);memcpy(data,v,n);free(b->roots[root-1]);b->roots[root-1]=data;b->lengths[root-1]=n;b->writes++;return 0;}
 void reg_remote_close(struct reg_remote *r){if(r->fd>=0)rb_disconnect(&broker,(unsigned)r->fd);r->fd=-1;}
@@ -494,6 +494,101 @@ static void remote_session_cases(void)
     memset(hive_files,0,sizeof(hive_files));
     puts("fx-sshchk broker: HKCU per user shared by its REMOTE session, another user's REMOTE session in its own mounted hive, SYSTEM in .DEFAULT, console takes the hive, no SYSTEM rights for a non-SYSTEM link PASS");
 }
+/* fx-gamesquit round 2 (lead decision 2): the link is the token. With the
+ * production authority's live check the caller's identity is checked when
+ * the link opens (inspect: in production a QUERY_PEER pair and an ACCOUNTS
+ * lookup) and kept; each request confirms the peer only (one QUERY_PEER).
+ * The Half-Life launcher replay below counts both per request on the same
+ * Win32 sequence with and without the live check (hl.exe on the trial
+ * machine: 6.2 s blocked on REGISTRY at start, upd12n boot 57). */
+static unsigned inspect_calls,live_calls;static int inspect_disabled;
+static int counting_inspect(void *p,uintptr_t lease,struct rb_identity *out)
+{inspect_calls++;if(inspect_disabled)return -EACCES;return inspect(p,lease,out);}
+static int counting_live(void *p,uintptr_t lease){struct boundary *b=p;live_calls++;return !lease||lease>3||!b->live[lease-1]?-ESRCH:0;}
+struct replay_cost { unsigned requests,inspects,lives; };
+static struct replay_cost hl_replay(int with_live)
+{
+    struct rb_identity saved[3];memcpy(saved,f.peer,sizeof(saved));
+    f.peer[0]=(struct rb_identity){.uid=1000,.session=1,.interactive=1,.process_generation=1,.machine_sid={1,2,3},.volume=42,
+                                   .account_generation=1,.groups={545},.group_count=1};
+    strcpy(f.peer[0].profile,"/Windows/Profiles/u000003e8");strcpy(f.peer[0].name,"Alice");
+    struct wr_server s;struct wr_io io={NULL,hive_read,hive_write,hive_patch,hive_sync,hive_log};assert(wr_init_secure(&s,&io,0));
+    struct rb_authority a=authority();a.inspect=counting_inspect;if(with_live)a.live=counting_live;
+    struct rb_storage storage={.context=&f,.read=storage_read,.write=storage_write};
+    assert(!rb_init(&broker,&a,&storage,&s));
+    inspect_calls=live_calls=0;struct replay_cost c={0};
+    unsigned slot;assert(!rb_connect(&broker,1,&slot));
+    /* hl.exe's launcher: its settings key (created on a first run), the
+     * settings written back, many queries of its values, machine keys read. */
+    struct w32r_reply r=w32_call(slot,W32R_CREATE,W32R_HKCU,"Software\\Valve\\Half-Life\\Settings",0xf003f,NULL,0);c.requests++;
+    assert(!r.error);uint32_t settings=r.key;
+    for(unsigned i=0;i<16;i++){r=w32_call(slot,W32R_SET,settings,"",0,"640",4);c.requests++;assert(!r.error);}
+    for(unsigned i=0;i<400;i++){r=w32_call(slot,W32R_QUERY,settings,"",0,NULL,0);c.requests++;assert(!r.error);}
+    for(unsigned i=0;i<60;i++){
+        r=w32_call(slot,W32R_OPEN,W32R_HKLM,"Software",0x20019,NULL,0);c.requests++;assert(!r.error);
+        uint32_t k=r.key;r=w32_call(slot,W32R_CLOSE,k,"",0,NULL,0);c.requests++;assert(!r.error);
+    }
+    r=w32_call(slot,W32R_CLOSE,settings,"",0,NULL,0);c.requests++;assert(!r.error);
+    c.inspects=inspect_calls;c.lives=live_calls;
+    rb_disconnect(&broker,slot);rb_destroy(&broker);wr_destroy(&s);
+    memcpy(f.peer,saved,sizeof(saved));
+    for(unsigned i=0;i<8;i++)free(hive_files[i].bytes);
+    memset(hive_files,0,sizeof(hive_files));
+    return c;
+}
+static void token_cases(void)
+{
+    struct replay_cost before=hl_replay(0),after=hl_replay(1);
+    printf("COST fx-gamesquit HL launcher replay: %u Win32 registry requests; per-call checks %u inspects (%.2f/request: "
+           "%.2f ACCOUNTS lookups and %.2f QUERY_PEER in production) -> link token %u inspect (the opening check) + %u live checks "
+           "(%.2f QUERY_PEER/request, 0 ACCOUNTS)\n",before.requests,before.inspects,(double)before.inspects/before.requests,
+           (double)before.inspects/before.requests,2.0*before.inspects/before.requests,after.inspects,after.lives,
+           (double)after.lives/after.requests);
+    assert(before.requests==after.requests&&before.inspects>=2*before.requests&&!before.lives);
+    assert(after.inspects==1&&after.lives>=after.requests&&after.lives<=3*after.requests);
+    /* The token keeps the rights the link was opened with (an NT access
+     * token is fixed for the process): Alice made an administrator after the
+     * open still cannot write HKLM on that link; a new link can. */
+    struct rb_identity saved[3];memcpy(saved,f.peer,sizeof(saved));
+    f.peer[0]=(struct rb_identity){.uid=1000,.session=1,.interactive=1,.process_generation=1,.machine_sid={1,2,3},.volume=42,
+                                   .account_generation=1,.groups={545},.group_count=1};
+    strcpy(f.peer[0].profile,"/Windows/Profiles/u000003e8");strcpy(f.peer[0].name,"Alice");
+    struct wr_server s;struct wr_io io={NULL,hive_read,hive_write,hive_patch,hive_sync,hive_log};assert(wr_init_secure(&s,&io,0));
+    struct rb_authority a=authority();a.inspect=counting_inspect;a.live=counting_live;
+    struct rb_storage storage={.context=&f,.read=storage_read,.write=storage_write};
+    assert(!rb_init(&broker,&a,&storage,&s));
+    unsigned plain,admin;assert(!rb_connect(&broker,1,&plain));
+    f.peer[0].groups[0]=544;
+    struct w32r_reply r=w32_call(plain,W32R_CREATE,W32R_HKLM,"Software\\Token",0xf003f,NULL,0);assert(r.error==5);
+    assert(!rb_connect(&broker,1,&admin));
+    r=w32_call(admin,W32R_CREATE,W32R_HKLM,"Software\\Token",0xf003f,NULL,0);assert(!r.error);
+    r=w32_call(admin,W32R_CLOSE,r.key,"",0,NULL,0);assert(!r.error);
+    /* A disabled account is refused when a link opens; ACCOUNTS disables an
+     * account only after its sessions ended, which ends their links: the
+     * next request of a link whose peer is gone is refused, no account read. */
+    inspect_disabled=1;unsigned refused;assert(rb_connect(&broker,1,&refused)==-EACCES);inspect_disabled=0;
+    unsigned inspects=inspect_calls;f.live[0]=0;
+    size_t n=sizeof(struct w32r_request)+sizeof("Software")+1,used=0;uint8_t *in=calloc(1,n),out[2048];assert(in);
+    struct w32r_request q={.version=1,.op=W32R_OPEN,.key=W32R_HKLM,.access=0x20019,.path_bytes=sizeof("Software"),.name_bytes=1};
+    memcpy(in,&q,sizeof(q));memcpy(in+sizeof(q),"Software",sizeof("Software"));
+    assert(rb_exchange(&broker,plain,RB_WIN32,in,n,out,sizeof(out),&used)==-ESRCH&&inspect_calls==inspects);free(in);
+    f.live[0]=1;
+    rb_disconnect(&broker,plain);rb_disconnect(&broker,admin);rb_destroy(&broker);wr_destroy(&s);
+    for(unsigned i=0;i<8;i++)free(hive_files[i].bytes);
+    memset(hive_files,0,sizeof(hive_files));
+    /* The commit point of a machine root still checks the account then: an
+     * administrator demoted after opening the link is refused at COMMIT. */
+    f.peer[0].groups[0]=544;
+    struct rb_storage st={.context=&f,.read=storage_read,.write=storage_write};assert(!rb_init(&broker,&a,&st,NULL));
+    struct reg_root *root=reg_open_root_at("System","/caller-cannot-select-authority");assert(root);
+    unsigned writes=f.writes;assert(!reg_set_int32(root,"System\\Token","value",1)&&f.writes==writes+1);
+    inspects=inspect_calls;f.peer[0].groups[0]=545;
+    assert(reg_set_int32(root,"System\\Token","value",2)==-1&&errno==EACCES&&f.writes==writes+1&&inspect_calls>inspects);
+    reg_close_root(root);rb_destroy(&broker);
+    memcpy(f.peer,saved,sizeof(saved));
+    puts("fx-gamesquit broker token: identity checked when the link opens and kept (rights fixed for the link, a new link sees the change), "
+         "a dead peer refused without an account read, a disabled account refused at open, machine-root COMMIT re-checked PASS");
+}
 static int jr_read(void *p,unsigned s,uint32_t uid,uint8_t **out,size_t *n){struct boundary *b=p;(void)s;(void)uid;if(!b->journal)return -ENOENT;*out=malloc(b->journal_size);assert(*out);memcpy(*out,b->journal,b->journal_size);*n=b->journal_size;return 0;}
 static int jr_write(void *p,unsigned s,uint32_t uid,const void *v,size_t n){struct boundary *b=p;(void)s;(void)uid;if(++b->step==b->cut)return -EIO;uint8_t *data=malloc(n);assert(data);memcpy(data,v,n);free(b->journal);b->journal=data;b->journal_size=n;return 0;}
 static int account(void *p,uint32_t uid,struct rb_identity *c,int *enabled){struct boundary *b=p;*c=b->peer[0];c->uid=uid;c->account_generation=7;if(b->demoted){c->groups[0]=545;c->group_count=1;}*enabled=!b->deleted;return 0;}
@@ -547,7 +642,7 @@ int main(void){
     for(unsigned i=0;i<3;i++){f.live[i]=1;f.peer[i]=(struct rb_identity){.uid=1000+i,.session=1+i,.groups={545},.group_count=1,.process_generation=1,.machine_sid={1,2,3},.volume=42,.account_generation=1};}
     for(unsigned i=0;i<2;i++){struct rt *t=reg_tree_new(i?"Programs":"System");assert(t);f.roots[i]=reg_serialise(t,NULL,&f.lengths[i]);assert(f.roots[i]);reg_tree_free(t);}
     struct rb_authority a=authority();struct rb_storage s={.context=&f,.read=storage_read,.write=storage_write};
-    assert(!rb_init(&broker,&a,&s,NULL));native_cases();win32_cases();rb_destroy(&broker);native_profile_cases();remote_session_cases();admin_load_cases();restart_cases();
+    assert(!rb_init(&broker,&a,&s,NULL));native_cases();win32_cases();rb_destroy(&broker);native_profile_cases();remote_session_cases();admin_load_cases();token_cases();restart_cases();
     free(f.user_file);
     for(unsigned i=0;i<2;i++)free(f.roots[i]);for(unsigned i=0;i<3;i++)assert(!f.refs[i]);
     puts("H07 broker production: PASS");return 0;

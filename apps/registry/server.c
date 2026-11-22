@@ -10,19 +10,20 @@ static void clear(struct rb_client *c){if(c->body){memset(c->body,0,c->total);fr
 /* fx-gamesquit: one record per link for every RB_COST_BATCH requests and at
  * its end when it made RB_COST_MIN or more: requests, Win32 requests, the
  * milliseconds this service spent on them (frame complete to reply sent),
- * the longest, and the ACCOUNTS lookups made for them (two per request:
- * rb_exchange checks the caller before and after the operation). The
+ * the longest, the ACCOUNTS lookups made for them (two per request until
+ * fx-gamesquit round 2; now none after the link's opening check) and the
+ * kernel QUERY_PEER checks (the per-request liveness of the link). The
  * client's own wait (its [win32] activity IPCReceive figures) minus
  * service_ms is the transport and scheduling share. */
 #define RB_COST_BATCH 256u
 #define RB_COST_MIN 16u
 static void link_cost(const struct rb_client *c,const char *why)
 {
-    fprintf(stderr,"[registry] link-cost endpoint=%u pid=%u why=%s requests=%u win32=%u service_ms=%llu max_ms=%llu account_calls=%llu account_ms=%llu\n",
+    fprintf(stderr,"[registry] link-cost endpoint=%u pid=%u why=%s requests=%u win32=%u service_ms=%llu max_ms=%llu account_calls=%llu account_ms=%llu peer_checks=%llu\n",
             c->endpoint,c->pid,why,c->requests,c->win32_requests,(unsigned long long)c->service_ms,(unsigned long long)c->max_ms,
-            (unsigned long long)c->account_calls,(unsigned long long)c->account_ms);
+            (unsigned long long)c->account_calls,(unsigned long long)c->account_ms,(unsigned long long)c->peer_checks);
 }
-static void cost_reset(struct rb_client *c){c->requests=c->win32_requests=0;c->service_ms=c->max_ms=c->account_calls=c->account_ms=0;}
+static void cost_reset(struct rb_client *c){c->requests=c->win32_requests=0;c->service_ms=c->max_ms=c->account_calls=c->account_ms=c->peer_checks=0;}
 static void close_client(struct rb_server *s,struct rb_client *c)
 {if(c->lease&&c->requests>=RB_COST_MIN)link_cost(c,"end");
  if(c->lease){rb_disconnect(&s->broker,c->slot);rb_kernel_retire(&s->kernel,c->lease);}clear(c);memset(c,0,sizeof(*c));c->fd=-1;}
@@ -81,7 +82,7 @@ static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_mess
     uint8_t *reply=malloc(RB_BODY_MAX);if(!reply)return -ENOMEM;size_t n=0;
     int e=0;if(c->op<RB_WIN32&&c->total>=32&&rb_get64(c->body+16)!=expected)e=-EINVAL;
     struct rb_account_stats before={0};if(rb_account_stats)rb_account_stats(&before);
-    uint64_t started=acct_sys_monotonic_ms();
+    uint64_t peers_before=s->kernel.peer_queries,started=acct_sys_monotonic_ms();
     if(!e)e=rb_exchange(&s->broker,c->slot,c->op,c->body,c->total,reply,RB_BODY_MAX,&n);
     slow_request(c,started,&before,e);
     if(e&&c->op>=RB_CHECKER_LIST&&c->op<=RB_CHECKER_STATUS)
@@ -90,7 +91,7 @@ static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_mess
     {   /* fx-gamesquit: the link's cost (link_cost) */
         uint64_t spent=acct_sys_monotonic_ms()-started;struct rb_account_stats after={0};if(rb_account_stats)rb_account_stats(&after);
         c->requests++;if(c->op>=RB_WIN32)c->win32_requests++;c->service_ms+=spent;if(spent>c->max_ms)c->max_ms=spent;
-        c->account_calls+=after.calls-before.calls;c->account_ms+=after.ms-before.ms;
+        c->account_calls+=after.calls-before.calls;c->account_ms+=after.ms-before.ms;c->peer_checks+=s->kernel.peer_queries-peers_before;
         if(c->requests>=RB_COST_BATCH){link_cost(c,"batch");cost_reset(c);}
     }
     clear(c);

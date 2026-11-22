@@ -20,10 +20,40 @@
  * included production file only. */
 static uint8_t host_pages[8][4096] __attribute__((aligned(4096)));
 static unsigned pages_out;
-static void *host_p2v(uint32_t page) { assert(page && page<=8*4096 && !(page&4095)); return host_pages[page/4096-1]; }
+/* fx-gamesquit item 5: the screen read-backs' contiguous pages (one exact
+ * heap block, so ASan sees any access past it) and their user buffer, only
+ * while the indexed capture check has set capture_user. */
+#define CAPTURE_TOKEN 0x100000u
+#define CAPTURE_USER 0x2000000u
+static uint8_t *contig_block, *capture_user;
+static unsigned contig_pages, contig_freed, contig_last;
+static uint32_t capture_user_bytes;
+static void *host_p2v(uint32_t page)
+{
+    if (page>=CAPTURE_TOKEN) {
+        assert(contig_block && page-CAPTURE_TOKEN<contig_pages*4096u);
+        return contig_block+(page-CAPTURE_TOKEN);
+    }
+    assert(page && page<=8*4096 && !(page&4095)); return host_pages[page/4096-1];
+}
 uint32_t pmm_alloc(void) { for (unsigned i=0;i<8;i++) if (!(pages_out&(1u<<i))) { pages_out|=1u<<i; return (i+1)*4096; } return 0; }
-void pmm_free(uint32_t page) { unsigned i=page/4096-1; assert(page && i<8 && (pages_out&(1u<<i))); pages_out&=~(1u<<i); }
-uint32_t pmm_alloc_contig(uint32_t pages) { (void)pages; return 0; }
+void pmm_free(uint32_t page)
+{
+    if (page>=CAPTURE_TOKEN) {
+        assert(contig_block && !((page-CAPTURE_TOKEN)&4095) && page-CAPTURE_TOKEN<contig_pages*4096u);
+        if (++contig_freed==contig_pages) { free(contig_block); contig_block=0; contig_pages=contig_freed=0; }
+        return;
+    }
+    unsigned i=page/4096-1; assert(page && i<8 && (pages_out&(1u<<i))); pages_out&=~(1u<<i);
+}
+uint32_t pmm_alloc_contig(uint32_t pages)
+{
+    if (!capture_user) return 0;
+    assert(!contig_block && pages);
+    contig_block=malloc((size_t)pages*4096); assert(contig_block);
+    contig_pages=pages; contig_freed=0; contig_last=pages;
+    return CAPTURE_TOKEN;
+}
 
 /* User memory: the fixture's own 1 KiB copy_from_user window below
  * USER_BASE (palette records), the frame buffer at USER_BASE. */
@@ -33,6 +63,10 @@ static unsigned reads, read_bytes, pins_live;
 int ua_pin(struct uaddr *u,struct ua_pin *pin,uint32_t base,uint32_t n,bool write)
 {
     (void)u;(void)pin;(void)write;
+    if (base>=CAPTURE_USER) {
+        if (!capture_user || base-CAPTURE_USER>capture_user_bytes || n>capture_user_bytes-(base-CAPTURE_USER)) return -EFAULT;
+        pins_live++; *pin=(struct ua_pin){.base=base,.end=base+n,.prepared_end=(base+n+4095)&~4095u}; return 0;
+    }
     if (base<USER_BASE ? base>sizeof(user) || n>sizeof(user)-base :
         base-USER_BASE>sizeof(user_frame) || n>sizeof(user_frame)-(base-USER_BASE)) return -EFAULT;
     pins_live++; *pin=(struct ua_pin){.base=base,.end=base+n,.prepared_end=(base+n+4095)&~4095u}; return 0;
@@ -57,7 +91,14 @@ int ua_read(const struct uaddr *u,void *out,uint32_t base,uint32_t n)
     reads++; read_bytes+=n; memcpy(out,user_frame+(base-USER_BASE),n); return 0;
 }
 int ua_write(const struct uaddr *u,uint32_t dst,const void *src,uint32_t n)
-{ (void)u;(void)dst;(void)src;(void)n;return -EFAULT; }
+{
+    (void)u;
+    if (!capture_user || dst<CAPTURE_USER || dst-CAPTURE_USER>capture_user_bytes || n>capture_user_bytes-(dst-CAPTURE_USER))
+        return -EFAULT;
+    memcpy(capture_user+(dst-CAPTURE_USER),src,n); return 0;
+}
+static struct proc_thread capture_thread={.process=&desktop};
+struct proc_thread *proc_thread_for(const struct task *task) { (void)task; return &capture_thread; }
 static unsigned preempts;
 void kpreempt_point(void) { preempts++; }
 bool w32_service_desktop_client(struct process *p,uint32_t pid) { return p==&desktop && pid==other.pid; }
@@ -1021,6 +1062,106 @@ static void indexed_lease(void)
     puts("PASS fx-ddraw8b concurrent SetEntries during a DAC load: no own load, merged into the running loader's next pass, latest colours in update order");
 }
 
+/* fx-gamesquit item 5 (trial upd12n, games.worms-intro.bmp): both screen
+ * read-backs of an INDEX8 lease on the 8-bpp mode, the SSH snapshot
+ * (display_capture_system, banded) and the desktop's W32_DISPLAY_CAPTURE,
+ * give the colours on the DAC for the scanout's indices: the mode's system
+ * palette before the program's first SetEntries, then the loaded entries
+ * (after gamma), not the program's table while a load is refused. Before the
+ * fix both expanded the indices through the RGB332 encoding. */
+#define SNAP_RECORD 4096u
+static int ssh_snapshot(void)
+{
+    const struct fb_device *f=fbdev_get();
+    struct ciuki_display_capture q={.version=CIUKI_DISPLAY_CAPTURE_VERSION,.size=sizeof(q),
+        .address=CAPTURE_USER,.capacity=f->width*f->height*4};
+    memcpy(user+SNAP_RECORD,&q,sizeof(q));
+    int e=display_capture_system(&desktop,SNAP_RECORD);
+    assert(!pins_live && !contig_block && !capture_thread.cleanup);
+    return e;
+}
+static int desktop_capture(void)
+{
+    const struct fb_device *f=fbdev_get();
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_CAPTURE,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=CAPTURE_USER,.count=f->width*f->height*4};
+    w32_display_call(&desk_thread,&q);
+    assert(!pins_live && !contig_block && !desk_thread.cleanup);
+    return (int)q.error;
+}
+static uint32_t system_colour(const struct fb_device *f, unsigned i)
+{
+    unsigned r=(i>>f->red_pos)&7u, g=(i>>f->green_pos)&7u, b=(i>>f->blue_pos)&3u;
+    return (r*255/7)<<16 | (g*255/7)<<8 | b*255/3;
+}
+static void captures_are(const uint32_t colour[256], const char *what)
+{
+    const struct fb_device *f=fbdev_get();
+    for (unsigned path=0;path<2;path++) {
+        memset(capture_user,0xee,capture_user_bytes);
+        int e=path ? desktop_capture() : ssh_snapshot();
+        if (e) { printf("FAIL %s: %s capture error %d\n",what,path ? "desktop" : "ssh",e); exit(1); }
+        for (unsigned y=0;y<f->height;y++)
+            for (unsigned x=0;x<f->width;x++) {
+                uint32_t got, want=colour[f->mapped[(size_t)y*f->pitch+x]];
+                memcpy(&got,capture_user+((size_t)y*f->width+x)*4,4);
+                if (got!=want) {
+                    printf("FAIL %s: %s capture pixel %u,%u index %u: %06x expected %06x\n",what,path ? "desktop" : "ssh",
+                           x,y,f->mapped[(size_t)y*f->pitch+x],got,want);
+                    exit(1);
+                }
+            }
+    }
+}
+static void indexed_capture(void)
+{
+    lease_extra=0x105;
+    lease_mode(0x105,(struct ciuki_present_surface){640,480,640,640*480,CIUKI_PRESENT_INDEX8},1);
+    const struct fb_device *f=fbdev_get();
+    assert(f->bpp==8 && f->red_size==3 && f->green_size==3 && f->blue_size==2);
+    capture_user_bytes=f->width*f->height*4; capture_user=malloc(capture_user_bytes); assert(capture_user);
+    uint32_t shown[256];
+    for (unsigned i=0;i<256;i++) shown[i]=system_colour(f,i);
+    fill_source();
+    assert(!present(0,0));
+    captures_are(shown,"no SetEntries yet: the mode's system palette");
+    /* The program's palette (Worms: a logo ramp), one load of 256 entries. */
+    uint32_t entries[256];
+    for (unsigned i=0;i<256;i++) { entries[i]=rnd()&0xffffff; memcpy(user+i*4,&entries[i],4); shown[i]=entries[i]; }
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=0,.first=0,.count=256};
+    w32_display_call(&game_thread,&q); assert(!q.error);
+    captures_are(shown,"after SetEntries(0,256)");
+    /* The table takes one page past the pixels: the SSH band (25 rows),
+     * the desktop's whole screen. */
+    assert(!ssh_snapshot() && contig_last==(65536u/(640*4)*640*4+4095)/4096+1);
+    assert(!desktop_capture() && contig_last==640*480*4/4096+1);
+    /* A refused DAC load leaves the old colour on the screen and in the shot. */
+    uint32_t refused=0x0badf0; memcpy(user,&refused,4);
+    dac_error=-EBUSY;
+    q.first=5; q.count=1; w32_display_call(&game_thread,&q); assert(!q.error && palette[5]==refused);
+    dac_error=0;
+    captures_are(shown,"refused DAC load");
+    /* A fade step that loads: the shot follows it; the gamma ramp applies. */
+    q.first=5; q.count=1; w32_display_call(&game_thread,&q); assert(!q.error);
+    shown[5]=refused;
+    captures_are(shown,"fade step loaded");
+    struct ciuki_present_gamma ramp;
+    for (unsigned i=0;i<256;i++) ramp.red[i]=ramp.green[i]=ramp.blue[i]=(uint16_t)((255-i)*257);
+    memcpy(user,&ramp,sizeof(ramp));
+    q=(struct ciuki_w32_display_args){.action=W32_DISPLAY_GAMMA,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=0};
+    assert(sizeof(ramp)<=sizeof(user));
+    w32_display_call(&game_thread,&q); assert(!q.error);
+    for (unsigned i=0;i<256;i++) shown[i]=~shown[i]&0xffffffu;
+    captures_are(shown,"inverting gamma ramp");
+    unlease(); lease_extra=0;
+    /* The desktop's own 8-bpp mode (no lease) still reads through the system palette. */
+    free(capture_user); capture_user=0; capture_user_bytes=0;
+    puts("PASS fx-gamesquit 8-bpp INDEX8 lease read-backs (SSH snapshot and desktop capture): system palette before "
+         "the first load, then the colours on the DAC (refused load not shown, fade step shown, gamma applied)");
+}
+
 /* --- fx-gamecursor2: the kernel's software pointer over a present lease ---
  * A leased mode without a hardware cursor (no accelerator, or one without
  * capability bit 1) answers the desktop's cursor requests with the software
@@ -1326,6 +1467,7 @@ int main(int argc, char **argv)
 #endif
     formats();
     indexed_lease();
+    indexed_capture();
     soft_cursor();
     soft_cursor_indexed();
     direct_frames();

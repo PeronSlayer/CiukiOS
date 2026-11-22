@@ -49,6 +49,7 @@ class Win32BrokerTests(unittest.TestCase):
         print(result.stdout,end='')
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('H07 broker production: PASS',result.stdout)
+        self.assertIn('fx-gamesquit broker token:',result.stdout)
 
     def test_kernel_isolation(self):
         out=ROOT/'build/host/security/win32-isolation'
@@ -95,6 +96,7 @@ class Win32BrokerTests(unittest.TestCase):
         self.assertIn('fx-acceptwake REGISTRY:',result.stdout)
         self.assertIn('fx-acceptwake REGISTRY wait bound:',result.stdout)
         self.assertIn('fx-acc12 registry fairness:',result.stdout)
+        self.assertIn('fx-gamesquit REGISTRY token:',result.stdout)
 
     def test_durable_restart_storage_and_quarantine(self):
         out=ROOT/'build/host/security/restart-store'

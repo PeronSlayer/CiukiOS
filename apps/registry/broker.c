@@ -17,6 +17,7 @@ static int admin(const struct rb_identity *s){if(!s->uid)return 1;for(unsigned i
 static const char *root_name(unsigned root){return root==RB_SYSTEM?"System":root==RB_PROGRAMS?"Programs":root==RB_USERS?"Users":NULL;}
 static void discard(struct rb_link *l){if(l->stage){memset(l->stage,0,l->total);free(l->stage);}l->stage=NULL;l->root=l->total=l->received=0;l->expected=0;}
 static int current(struct rb_broker *,struct rb_link *,struct rb_identity *);
+static int fresh(struct rb_broker *,struct rb_link *,struct rb_identity *);
 /* sec-sysvc2 (checker.c; weak: broker fixtures without Registry Checker). */
 extern int rb_checker_exchange(struct rb_checker *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                                uint8_t *,size_t,size_t *) __attribute__((weak));
@@ -49,9 +50,14 @@ static int snapshot_exchange(struct rb_broker *b,struct rb_link *l,const struct 
         if(!data || !size || size>4u*1024u*1024u) {
             if(data){memset(data,0,size);free(data);}return -EIO;
         }
-        struct rb_identity fresh={0};e=current(b,l,&fresh);
-        if(!e && (!admin(&fresh) || fresh.account_generation!=c->account_generation ||
-           fresh.volume!=c->volume || memcmp(fresh.machine_sid,c->machine_sid,sizeof(c->machine_sid))))e=-EAGAIN;
+        /* fx-gamesquit round 2: the commit-point check; the snapshot keeps
+         * the link's token (c), whose account generation is the one the
+         * link was opened with, so only the rights, the volume and the
+         * installation must still hold. Without authority.live c is itself
+         * fresh and its generation must still match. */
+        struct rb_identity now={0};e=fresh(b,l,&now);
+        if(!e && (!admin(&now) || (!b->authority.live && now.account_generation!=c->account_generation) ||
+           now.volume!=c->volume || memcmp(now.machine_sid,c->machine_sid,sizeof(c->machine_sid))))e=-EAGAIN;
         if(e){memset(data,0,size);free(data);return e;}
         l->snapshot=data;l->snapshot_bytes=(uint32_t)size;
         l->snapshot_token=++b->high_snapshot;l->snapshot_identity=*c;
@@ -220,7 +226,28 @@ int rb_bind_hive(struct rb_broker *b,const struct rb_identity *c)
     strcpy(s->user_branch,sid);s->subject.uid=c->uid;s->subject.session=c->session;
     return wr_flush(s)?-EIO:0;
 }
+/* fx-gamesquit round 2 (lead decision 2): the caller of a request is the
+ * link's token, its identity as checked at rb_connect (Windows NT checks
+ * access when a handle is opened and keeps the granted access on the handle:
+ * learn.microsoft.com/windows/win32/secauthz/access-tokens, "Access Rights
+ * and Access Masks"). Each request confirms only that the kernel still names
+ * the accepted peer (authority.live: one QUERY_PEER, no ACCOUNTS lookup).
+ * The trial's hl.exe made two ACCOUNTS round trips and four QUERY_PEER calls
+ * per registry call here (6.2 s of its 14.2 s launcher start, upd12n).
+ * Without authority.live (fixtures) the full check below runs instead. */
 static int current(struct rb_broker *b,struct rb_link *l,struct rb_identity *c)
+{
+    if(!b->authority.live)return fresh(b,l,c);
+    int e=b->authority.live(b->authority.context,l->retained);
+    if(e){fprintf(stderr,"[registry] link refused id=%u check=live error=%d\n",l->id,e);return e;}
+    *c=l->identity;return 0;
+}
+/* The complete check: kernel peer, committed account (enabled, groups,
+ * profile) and installation identity. rb_connect runs it for every link;
+ * the two commit points that publish machine-wide state as an
+ * administrator (a native root COMMIT, a Registry Checker snapshot) run it
+ * again at that moment. */
+static int fresh(struct rb_broker *b,struct rb_link *l,struct rb_identity *c)
 {
     int e=b->authority.inspect(b->authority.context,l->retained,c);
     if(e){fprintf(stderr,"[registry] link refused id=%u check=inspect error=%d\n",l->id,e);return e;}
@@ -278,8 +305,8 @@ static int native(struct rb_broker *b,struct rb_link *l,const struct rb_identity
                 /* Every key/value of the complete staged root was parsed before
                  * publication. Machine System/Programs have one fixed policy;
                  * Users never uses this writer. No caller pathname is opened. */
-                struct rb_identity fresh={0};e=current(b,l,&fresh);
-                if(!e&&!admin(&fresh))e=-EACCES;
+                struct rb_identity now={0};e=fresh(b,l,&now);
+                if(!e&&!admin(&now))e=-EACCES;
                 if(!e) {
                     e=cache_barrier(1);
                     if(!e) {
@@ -404,7 +431,7 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
     }
     if(scoped){s->subject.uid=saved_uid;s->subject.session=saved_session;memcpy(s->user_branch,saved_branch,sizeof(saved_branch));}
     if(barrier)return barrier;
-    struct rb_identity fresh={0};if(!e)e=current(b,l,&fresh);
+    struct rb_identity after={0};if(!e)e=current(b,l,&after);
     if(e){b->faulted=1;return e;}
     /* fx-acc4: no commit here. W32R_FLUSH commits inside wr_dispatch and
      * reports its error in the reply; other changes wait for rb_tick. */

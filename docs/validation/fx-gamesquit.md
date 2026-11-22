@@ -102,7 +102,7 @@ Breakdown from boot 57 (pid 32), cross-checked with boot 45 (pid 28, menu 46.9 s
 | launcher window | t = 13.5–14.2 s | `open_ms=14246` | |
 | lease → sierra.avi end | ~15 s | `media\sierra.avi`: 240 frames × 66.667 ms = **16.0 s** | content |
 | valve.avi | ~9–10 s | `media\valve.avi`: 150 frames × 66.667 ms = **10.0 s** | content |
-| engine window → menu | ~7 s | "Half-Life" window, hw.dll, GL, menu settle | mixed |
+| engine window → menu | ~7 s | "Half-Life" window, hw.dll, GL, menu settle (round 2, §6: no engine; the launcher's menu dialog, 3.9 s) | mixed |
 
 The movies (26.0 s, read from the AVI headers of the owner's installation) play at their own
 speed. They are not skipped by the self-test's 96 `Z` keys on Windows 98 either: hl.exe opens them
@@ -136,7 +136,7 @@ Changes for item 2 (measurement; no behaviour changed):
 
 No speculative change was made to the per-call identity checks: they are a recorded security
 property ("disabling an account or changing its groups takes effect at the next registry call",
-accounts.c). Decision for the lead in the report.
+accounts.c). Decision for the lead in the report. (Round 2: decided and changed, see §5.)
 
 ## 3. acc-hl: the power-off that never came, the installation not saved
 
@@ -166,6 +166,131 @@ for a finish page) before `w-shutdown`. Host test
 replays the 5ceebbb2 record sequence through the runner. acc-hl-gl's `hl-window` timeout in
 b21173a7 is the CD-key dialog the checklist recorded on 2026-11-20 (no key in QEMU), outside this
 directive.
+
+## Round 2 (lead decisions of 2026-11-21 22:29; written 22:55 CET)
+
+### 4. Worms intro colours (directive item 5)
+
+Evidence: `legacy/local/physical/upd12n/games/shots/games.worms-intro.bmp` (640×480, 24-bit) and the
+boot 57 netlog (pid 34, token 21499).
+
+- **The screen was right.** The lease was INDEX8 on the Savage's native 640×480×8 mode (mode 257);
+  `[display] present_lease=palette token=21499 path=native-dac first=0 count=256 result=0` shows the
+  program's palette reached the DAC, and frames went through the index identity (`path=convert`).
+- **The capture was wrong.** All 156 colours of the BMP are exact expansions of RGB332
+  (r·255/7, g·255/7, b·255/3). Read back as indices, the picture is two clean grey ramps
+  (the WORMS logo and the MicroProse lettering) with no noise. The read-back
+  (`display_capture_system` and the desktop's `W32_DISPLAY_CAPTURE`, `core/display_present.c`
+  `capture_expand`) expanded every 8-bit pixel through the fbdev index encoding, which describes the
+  desktop's own system palette (`fbdev.c indexed_layout`). For an INDEX8 lease the pixels are the
+  program's indices, and their colours are whatever is on the DAC.
+- Windows 98 reference: on a palettised primary, `IDirectDrawPalette::SetEntries` changes the
+  hardware palette ("the palette of the display hardware", DirectX 6 SDK
+  `IDirectDrawSurface::SetPalette`;
+  https://learn.microsoft.com/windows/win32/api/ddraw/nf-ddraw-idirectdrawpalette-setentries). A
+  read-back of an 8-bit screen gets its colour table from that palette (GDI `GetDIBits`,
+  `DIB_RGB_COLORS`). The VBE route is function 09h, Set/Get Palette Data (VESA BIOS Extension 3.0).
+  X.Org does the same for a PseudoColor screen (`xf86cmap.c` `CMapRefreshColors` → `LoadPalette`).
+- Fix: `display_present.c` keeps `dac_shown[256]`, the XRGB colour of every index as it is on the
+  DAC:
+  - The grant starts from the mode transaction's system palette, which the fbdev encoding describes.
+  - Each *successful* DAC load overwrites its entries with the bytes it sent (after gamma), in load
+    order.
+  - A refused load leaves the old colours, as on the screen.
+
+  Both read-backs of an 8-bit scanout that is an INDEX8 lease of the same fbdev generation expand
+  through a copy of that table, taken under `lease_lock` into one extra page after the band (SSH
+  capture) or after the pixels (desktop capture). Direct-colour modes are unchanged, and so is the
+  desktop's own 8-bit mode (masks).
+- Host test (`tests/host/display_present_frames_test.c` `indexed_capture`) runs the production lease,
+  palette loader and fbdev on the fixture's 640×480×8 mode, with both read-backs, under
+  ASan/UBSan. It checks:
+  - the system palette before the first load;
+  - `SetEntries(0,256)`;
+  - a refused DAC load (the old colour stays);
+  - a fade step;
+  - an inverting gamma ramp;
+  - the extra page counts.
+
+  On the round-1 `display_present.c` it fails:
+  `FAIL after SetEntries(0,256): ssh capture pixel 0,0 index 169: b64855 expected 8c230d`.
+- Not covered: a six-bit DAC (Savage `lease8_bits=6`) shows the top six bits of each component. The
+  capture reports the eight bits sent, a difference of at most 3/255 per component.
+
+### 5. Registry identity: the link is the token (lead decision 2)
+
+Windows NT checks access when a handle is opened, against the caller's access token, and keeps the
+granted access on the handle. Later calls on the handle check that access mask, not the account
+(https://learn.microsoft.com/windows/win32/secauthz/access-tokens;
+https://learn.microsoft.com/windows/win32/sysinfo/registry-key-security-and-access-rights: the
+access is requested with `samDesired` at `RegOpenKeyEx`/`RegCreateKeyEx`). The token is built at
+logon and does not follow later account changes.
+
+- CiukiOS before: every request re-read the caller. `rb_exchange` → `current()` → `inspect`: two
+  `QUERY_PEER` and one ACCOUNTS round trip. The Win32 path did it again after the operation, and on
+  every hive I/O (`io_live`).
+- Now (`apps/registry/broker.{h,c}`, `kernel_adapter.c`): `struct rb_authority` has an optional
+  `live` callback (production: `QUERY_PEER`, the endpoint generation and the 64-byte kernel
+  credential unchanged).
+  - `current()` returns the identity checked by `rb_connect` (the full inspect: account enabled,
+    groups, profile, installation SID). That identity is the link's token.
+  - The two commit points that publish machine-wide state as an administrator (a native System or
+    Programs root COMMIT, a Registry Checker snapshot BEGIN) still run the full check at that moment
+    (`fresh()`).
+  - Fixtures without `live` keep the old per-call check.
+- "Account disabled" follows from the existing rule. ACCOUNTS refuses to disable, delete or retype
+  an account, or to reset another user's password, while the account has a live console or REMOTE
+  session: `apps/accounts/service.c` "destructive" → `active_uid` → `live_session` answers
+  `-EBUSY`, and User Accounts shows "This account is logged on. It can be changed after the user
+  logs off". `security_session_query` covers REMOTE sessions too. An administrator who wants it at
+  once logs the user off (LOGON `FORCE_LOGOFF`, sec-user-04). A link of such an account therefore
+  never outlives the change: its process has ended, and the next request fails the live check
+  (`[registry] link refused id= check=live`). The refusal records are kept.
+- Measured on the host (the trial records are the next step):
+  - HL launcher replay, production broker and w32srv, 538 Win32 requests
+    (`tests/host/security/win32_broker_test.c` `token_cases`): per-call checks 1,097 inspects
+    (2.04 a request, i.e. 2.04 ACCOUNTS lookups and 4.08 `QUERY_PEER` in production). With the
+    token: 1 inspect at open and 1,096 live checks (2.04 `QUERY_PEER` a request, 0 ACCOUNTS).
+  - Production server, kernel adapter and kernel `QUERY_PEER` (`registry_adapter_test.c`
+    `test_token`), 200 requests: account lookups 201 → 1, and `peer_checks` (new `link-cost`
+    field) 600 → 400.
+- Expected effect on the trial machine: on the boot 57 slow requests, the ACCOUNTS lookups were
+  100–312 ms of 100–343 ms (`[registry] slow-request op=16 ... account_ms=`). The launcher's 6.2 s
+  registry phase loses the two ACCOUNTS round trips per call. The trial's `[win32] load
+  check=registry-rpc` (client wait) and `[registry] link-cost ... account_calls= peer_checks=` give
+  the new figure.
+
+### 6. Half-Life: from the second movie to the menu (lead decision 4)
+
+Round 1 called this span "engine window → menu, ~7 s". Boot 57 shows no engine in it: the window
+the self-test waits for is the **launcher's own "Half-Life" menu** (`CreateDialog title="Half-Life"`,
+New Game, Hazard Course, and so on, owner-drawn), shown after `media\valve.avi`.
+
+| time (boot ms) | event | hl.exe main thread |
+| --- | --- | --- |
+| 277,1xx | `valve.avi` window destroyed; hidden `Half-Life` window and a `SysAnimate32` created | |
+| 277.2–278.9 s (1.7 s) | menu resources: 25.8 MB of allocations, 1,668 page faults in one second, owner-draw bitmaps loaded | 257 ms user + 256 ms kernel per second |
+| ~278.9 s | `CreateDialog "Half-Life"` (modeless), the buttons shown | |
+| 278.9–281.1 s (2.2 s) | the menu animates; the self-test's settle check (`wait_settled_as`, animated windows allowed) passes at t=47 | 374–490 ms user per second |
+| after | the same profile continues in the menu | ~750 ms user per second |
+
+- The menu loop is the program's own. hl.exe's launcher is MFC (`CWinThread::Run`: `PeekMessage
+  PM_NOREMOVE` then `OnIdle` while it returns TRUE; https://learn.microsoft.com/cpp/mfc/idle-loop-processing),
+  plus a `MsgWaitForMultipleObjects` helper at 45BD70h (disassembly of the owner's hl.exe,
+  read-only). The trial counted about 2,400 empty peeks a second (`System:266:6`, W32_S_YIELD:
+  `PeekMessage` on an empty queue yields as in Wine 10.0 `NtUserPeekMessage` and ReactOS
+  `co_IntGetPeekMessage`).
+- CiukiOS's share of one empty peek, measured (`tests/host/win32/user32/user32_test.c`
+  `test_peek_yield`, 29 windows, the launcher's shape): 1 kernel call, 1 yield, 3.5 µs of host
+  time. At 2,400 peeks a second that is under 0.1 s of the 0.75 s per second, even at ten times the
+  host cost. The rest is the launcher's idle work (user32 and gdi32 drawing, the animation;
+  profile buckets 0x704xxxxx = user32, 0x703bxxxx = gdi32 in this build's layout, 0x70020640
+  unresolved: a relocated PE, likely Wine comctl32's Animate control).
+- No change made: the profile cannot be symbolized against the trial binaries. This repository
+  holds no copy of the upd12n image's user32.dll/gdi32.dll, and a local build's layout does not
+  match (its offsets put the AVI phase in `w32_gdi_draw_text`). Decision for the lead in the report.
+- Round 1's estimate of the menu cost was 4–6 s of "engine". The measured span is 3.9 s from the
+  end of the movie to a settled menu, of which 1.7 s is the dialog's construction.
 
 ## Verification
 

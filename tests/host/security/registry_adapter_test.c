@@ -69,7 +69,8 @@ static struct proc_thread *registry_role_fixture(unsigned role,struct process **
     struct ciuki_file f=fixture_file();struct proc_strings *s=proc_strings_new();CHECK(s&&!proc_strings_add(s,"role",5,false));
     CHECK(!prepare_image(*out,&f,s,0));proc_strings_free(s);proc_publish(*out,0);return thread_of(*out);
 }
-static int account(void *p,uint32_t uid,struct rb_identity *out,int *enabled){(void)p;*out=(struct rb_identity){.uid=uid,.machine_sid={1,2,3},.volume=31,.account_generation=1};*enabled=1;return 0;}
+static unsigned account_lookups; /* fx-gamesquit round 2: ACCOUNTS op-1 lookups the adapter made */
+static int account(void *p,uint32_t uid,struct rb_identity *out,int *enabled){(void)p;account_lookups++;*out=(struct rb_identity){.uid=uid,.machine_sid={1,2,3},.volume=31,.account_generation=1};*enabled=1;return 0;}
 static struct ciuki_security_args cache_call(struct proc_thread *thread,unsigned op,int fd,unsigned flags,int error)
 {
     acting=thread;
@@ -203,6 +204,47 @@ static void test_fairness(struct rb_server *s,struct proc_thread *server)
     acting=server;rb_server_step(s,0);
     for(unsigned w=0;w<2;w++){g_current=&controller;stop_collect(users[w]);}
     puts("fx-acc12 registry fairness: one whole request per link per step, a busy link never holds the others PASS");
+}
+/* fx-gamesquit round 2 (lead decision 2): one link's registry requests
+ * through the production server, kernel adapter and kernel QUERY_PEER,
+ * counted as the link-cost record counts them (peer_checks) plus the
+ * adapter's account lookups: the per-call identity check (authority.live
+ * absent, the old broker) against the link token. */
+struct token_cost { unsigned requests,lookups; uint64_t peer_checks; };
+static struct token_cost token_replay(struct rb_server *s,struct proc_thread *server,int keep_token)
+{
+    struct process *user;struct proc_thread *t=make_process(proc_supervisor(),&user);acting=t;
+    struct ciuki_security_link link;struct ciuki_security_link in={.version=1,.size=64,.service=4};
+    struct ciuki_security_args a={.version=1,.size=64,.operation=CIUKI_SECURITY_SERVICE_CONNECT};
+    CHECK(!acct_sys_security(&a,&in,64,&link,64));
+    int (*live)(void *,uintptr_t)=s->broker.authority.live;if(!keep_token)s->broker.authority.live=NULL;
+    unsigned lookups=account_lookups;
+    acting=server;rb_server_step(s,0);
+    struct token_cost c={0};
+    for(uint64_t id=1;id<=200;id++){
+        fairness_read(t,&link,id);acting=server;rb_server_step(s,0);CHECK(fairness_replies(t,&link)==1);c.requests++;
+    }
+    for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease&&s->clients[i].endpoint==link.endpoint_generation){
+        CHECK(s->clients[i].requests==c.requests);c.peer_checks=s->clients[i].peer_checks;
+    }
+    c.lookups=account_lookups-lookups;
+    acting=t;CHECK(!acct_sys_close(link.endpoint_fd));acting=server;rb_server_step(s,0);
+    s->broker.authority.live=live;g_current=&controller;stop_collect(user);
+    return c;
+}
+static void test_token(struct rb_server *s,struct proc_thread *server)
+{
+    CHECK(s->broker.authority.live);   /* the production adapter provides it */
+    struct token_cost before=token_replay(s,server,0),after=token_replay(s,server,1);
+    printf("COST fx-gamesquit REGISTRY link (production server/adapter, kernel QUERY_PEER): %u requests; per-call check: "
+           "account lookups=%u peer_checks=%llu -> link token: account lookups=%u (the opening check) peer_checks=%llu\n",
+           before.requests,before.lookups,(unsigned long long)before.peer_checks,after.lookups,(unsigned long long)after.peer_checks);
+    /* Per request: before, inspect's QUERY_PEER pair and one lookup, plus the
+     * reply's lease check (server.c answer); after, the live check and the
+     * reply's lease check. */
+    CHECK(before.lookups==before.requests+1&&before.peer_checks==3*before.requests);
+    CHECK(after.lookups==1&&after.peer_checks==2*after.requests);
+    puts("fx-gamesquit REGISTRY token: one account lookup per link (was one per request), two QUERY_PEER per request (was three) PASS");
 }
 #ifdef CIUKI_POLICY_COVERAGE
 /* ---- sec-k08 H13 (tests/host/security/test_policy_coverage.py): the
@@ -427,7 +469,7 @@ int main(void)
     g_ticks+=30000;checker_request(s,server_thread,client_thread,&out,RB_CHECKER_BACKUP,3);
     CHECK(checker_calls==2);
     puts("fx-accfix5 registry: startup backup, DOS-window channel/surface create and exit, later backup dispatched PASS");
-    test_fairness(s,server_thread);acting=client_thread;
+    test_fairness(s,server_thread);test_token(s,server_thread);acting=client_thread;
     uintptr_t retained=0;for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease)retained=s->clients[i].lease;
     acting=server_thread;struct rb_identity identity;CHECK(!s->broker.authority.inspect(&s->kernel,retained,&identity)&&!identity.uid&&identity.volume==31&&identity.machine_sid[2]==3);
     acting=client_thread;CHECK(!acct_sys_close(out.endpoint_fd));acting=server_thread;

@@ -17,6 +17,8 @@ struct rb_kernel {
     void *context;
     int (*account)(void *,uint32_t,struct rb_identity *,int *enabled);
     int listener; /* fx-acceptwake: listening descriptor + 1 (0: none yet) */
+    /* fx-gamesquit round 2: QUERY_PEER checks of accepted leases (records) */
+    uint64_t peer_queries;
 };
 int rb_kernel_init(struct rb_kernel *,struct rb_authority *);
 int rb_kernel_accept(struct rb_kernel *,uintptr_t *lease,int *fd,uint32_t *generation);

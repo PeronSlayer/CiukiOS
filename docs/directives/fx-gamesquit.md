@@ -38,3 +38,15 @@ with the wrong palette (or palette updates applied to the wrong entries/at the w
 itself is wrong or only the capture (the capture path for an 8-bpp DirectDraw exclusive surface, the Savage 8-bpp
 native mode with its DAC palette, IDirectDrawPalette::SetEntries timing, WM_PALETTECHANGED), fix the cause, and make
 the self-test's screenshot of an 8-bpp game use the palette actually on the DAC. Host test with an 8-bpp fixture.
+
+## Lead decisions on round 1 (2026-11-21 22:29) — round 2
+
+Round 1 committed on wt/gamesquit.
+1. Item 5 (Worms intro colours, added at 21:43 while round 1 ran) is not done: do it first.
+2. Registry identity checks: follow Windows NT — check access when a key is opened and keep it on the handle (cache);
+   enforce "account disabled" by ending the account's sessions (the accounts service already logs them off), not by
+   re-checking on every call; keep the audit. Measure before/after with the new records on the Half-Life replay and
+   cut the launcher's 6.2 s registry wait accordingly.
+3. Self-test HL intro: keep `Z`, movies count as content: accepted.
+4. Break down Half-Life's ~7 s from engine window to menu and fix what is CiukiOS's cost.
+5. Suites green, report with the trial-machine and QEMU checks (acc-hl-install, acc-worms, acc-indexed-ddraw-640).

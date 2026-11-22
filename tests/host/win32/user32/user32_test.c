@@ -15,6 +15,7 @@ int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* rec
 #include <assert.h>
 #include "../../desktop/legacy_dib_fixtures.h"
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -4203,8 +4204,10 @@ static void test_gl_failure(void) {
 static unsigned peek_yields, peek_sessions;
 static int32_t (*peek_forward)(void *, DWORD);
 static void peek_yield(void) { peek_yields++; }
+static unsigned peek_calls;
 static int32_t peek_call(void *record, DWORD bytes) {
   const struct ciuki_w32_header *h = record;
+  peek_calls++;
   if (h->operation == W32_SERVICE &&
       ((const struct ciuki_w32_service_args *)record)->action == W32_SVC_SESSION)
     peek_sessions++;
@@ -4243,6 +4246,36 @@ static void test_peek_yield(void) {
   /* GetMessage's own peek does not yield before it blocks. */
   CHECK(PostMessageA(windows[0], WM_USER + 78, 0, 0));
   CHECK(GetMessageA(&m, 0, 0, 0) && m.message == WM_USER + 78 && peek_yields == 2);
+  /* fx-gamesquit round 2 item 4: Half-Life's launcher menu is an MFC idle
+   * loop (CWinThread::Run: PeekMessage(PM_NOREMOVE) and OnIdle), about 2,400
+   * empty peeks a second on the trial machine (W32_S_YIELD, upd12n boot 57).
+   * The kernel calls and host time of one empty peek with this fixture's
+   * windows (the launcher has 27). */
+  {
+    HWND launcher = CreateWindowExA(0, "Button", "Half-Life", WS_POPUP | WS_VISIBLE, 0, 0, 640, 480, 0, 0, 0, 0);
+    CHECK(launcher);
+    for (unsigned i = 0; i < 26; i++)
+      CHECK(CreateWindowExA(0, i < 13 ? "Button" : "Static", "x", WS_CHILD | WS_VISIBLE, 50, (int)(20 * i), 196, 20,
+                            launcher, (HMENU)(uintptr_t)(1000 + i), 0, 0));
+    for (unsigned i = 0; i < 1000 && PeekMessageA(&m, 0, 0, 0, PM_REMOVE); i++)
+      DispatchMessageA(&m);
+    unsigned mine = 0;
+    for (UINT i = 0; i < U32_WINDOWS; i++)
+      mine += u32_windows[i].handle && u32_windows[i].tid == GetCurrentThreadId();
+    unsigned calls = peek_calls, yields = peek_yields, n = 2000;
+    struct timespec t0, t1;
+    timespec_get(&t0, TIME_UTC);
+    for (unsigned i = 0; i < n; i++)
+      CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
+    timespec_get(&t1, TIME_UTC);
+    double ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / n;
+    printf("COST fx-gamesquit empty PeekMessage: windows=%u kernel_calls_per_peek=%.2f yields_per_peek=%.2f host_ns=%.0f\n",
+           mine, (double)(peek_calls - calls) / n, (double)(peek_yields - yields) / n, ns);
+    CHECK(peek_yields - yields == n);
+    CHECK(DestroyWindow(launcher));
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
+    }
+  }
   u32_backend.yield = 0;
   u32_backend.call = peek_forward;
   printf("TRACE fx-hlplay: empty PeekMessage yields once (not with PM_NOYIELD) and polls the session service once\n");

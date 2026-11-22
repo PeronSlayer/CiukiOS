@@ -27,6 +27,17 @@ struct rb_authority {
      * (profile root, name), for an administrator's REG LOAD of a user who is
      * not logged on. 0 or negative errno; NULL refuses such loads. */
     int (*account)(void *,uint32_t uid,struct rb_identity *,int *enabled);
+    /* fx-gamesquit round 2 (lead decision 2), optional: 0 while the lease
+     * still names the peer it was accepted for (same endpoint generation,
+     * same kernel credential), negative errno otherwise; no account lookup.
+     * With it the broker follows Windows NT: the caller's identity is
+     * checked when its link is opened (inspect, rb_connect) and kept on the
+     * link as its token; each request only confirms the link is live. An
+     * account is disabled, deleted or retyped only while it has no live
+     * session (ACCOUNTS answers -EBUSY otherwise: apps/accounts/service.c
+     * "destructive", kernel_adapter.c active_uid), so no link of such an
+     * account outlives the change. NULL keeps the full inspect per check. */
+    int (*live)(void *,uintptr_t);
 };
 struct rb_storage {
     void *context;

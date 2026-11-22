@@ -9,7 +9,8 @@
  * conversion writes 4 bytes a pixel: at 1024x768x16 a 64 KiB band received
  * 128 KiB. Covered: 16 bpp (RGB565, pitch padding, widths that do and do
  * not divide 64 KiB, the 2048-pixel limit), 32 bpp, and the fixed RGB332
- * 8-bit palette. SPDX-License-Identifier: GPL-2.0-only */
+ * 8-bit palette (no lease: the desktop's system palette; an INDEX8 lease's
+ * DAC palette is display_present_frames_test.c indexed_capture). SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_PRESENT_MODE_TEST
 #define main display_existing_main
 #include "display_test.c"
@@ -138,7 +139,8 @@ static void check_capture(unsigned width, unsigned height, unsigned bpp, unsigne
     q.capacity = user_bytes; q.bytes = 0;
     unsigned writes = user_writes;
     assert(!snapshot(&q));
-    assert(!pins_live && blocks_free() && contig_calls == 1 && contig_pages_max <= 16);
+    /* fx-gamesquit item 5: an 8-bit mode adds the indexed read-back table's page. */
+    assert(!pins_live && blocks_free() && contig_calls == 1 && contig_pages_max <= 16u + (bpp == 8));
     unsigned band_rows = 65536u / (width * 4); if (!band_rows) band_rows = 1;
     assert(user_writes - writes == (height + band_rows - 1) / band_rows);
     for (unsigned y = 0; y < height; y++)

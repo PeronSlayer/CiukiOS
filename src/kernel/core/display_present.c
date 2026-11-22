@@ -97,6 +97,31 @@ extern int biosvm_video_palette(unsigned, unsigned, const uint8_t *) __attribute
 static unsigned dac_dirty_first=256, dac_dirty_end;
 static bool dac_loading;
 static uint32_t dac_loads; /* DAC loads of this lease (host model, records) */
+/* fx-gamesquit item 5 (trial upd12n, Worms Armageddon intro shot): the
+ * colours the DAC shows for an indexed lease, XRGB8888 per index, for the
+ * screen read-backs. The scanout of an INDEX8 lease holds the program's
+ * indices; the capture expanded them through the fbdev RGB332 index encoding
+ * (the desktop's system palette), so every 8-bit game screenshot came out as
+ * colour noise. The grant starts from the palette the mode transaction
+ * installed (the system palette, which that encoding describes); each
+ * successful DAC load then overwrites its entries with the bytes it sent
+ * (after gamma), in load order: what the panel shows, not the program's
+ * pending table. Under lease_lock. */
+static uint32_t dac_shown[256];
+static unsigned capture_component(uint32_t value, unsigned bits)
+{
+    if (bits==5) return (value<<3)|(value>>2);
+    if (bits==6) return (value<<2)|(value>>4);
+    return value*255/((1u<<bits)-1);
+}
+/* A native pixel value through the mode's colour masks, as XRGB8888. */
+static uint32_t capture_masked(const struct fb_device *f, uint32_t v)
+{
+    unsigned r=capture_component((v>>f->red_pos)&((1u<<f->red_size)-1),f->red_size);
+    unsigned g=capture_component((v>>f->green_pos)&((1u<<f->green_size)-1),f->green_size);
+    unsigned bl=capture_component((v>>f->blue_pos)&((1u<<f->blue_size)-1),f->blue_size);
+    return (r<<16)|(g<<8)|bl;
+}
 static bool lease_indexed(const struct ciuki_present_surface *s, const struct fb_device *f)
 {
     return s->format==CIUKI_PRESENT_INDEX8 && f->bpp==8;
@@ -640,6 +665,9 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
         }
         palette_result=1;
         dac_dirty_first=256; dac_dirty_end=0; dac_loads=0; dac_loading=false;
+        /* The mode transaction's system palette, which the fbdev index
+         * encoding describes, is on the DAC until the first load. */
+        for (unsigned i=0;i<256;++i) dac_shown[i]=f->bpp==8 ? capture_masked(f,i) : 0;
         active=true;
         if (lease_perf_begin) lease_perf_begin(holder,desktop_pid,token,fb_generation);
         a->token=token; a->generation=fb_generation; a->scale=scale; a->surface=leased;
@@ -1076,11 +1104,15 @@ static int capture_valid(struct process *p, const struct ciuki_w32_display_args 
         !valid(proc_find(holder),a) || !present_client(p,holder)) return -EACCES;
     return frame_running || awaiting_first_frame ? -EAGAIN : 0;
 }
-static unsigned capture_component(uint32_t value, unsigned bits)
+/* fx-gamesquit item 5: the read-back palette of the scanout described by f,
+ * or 0 when its pixels are direct colour (or the desktop's 8-bit system
+ * palette, which the masks describe). An INDEX8 lease on this very scanout
+ * (same fbdev generation) reads through the DAC shadow. Under lease_lock. */
+static bool capture_indexed_lut(const struct fb_device *f, uint32_t out[256])
 {
-    if (bits==5) return (value<<3)|(value>>2);
-    if (bits==6) return (value<<2)|(value>>4);
-    return value*255/((1u<<bits)-1);
+    if (!active || transfer || f->generation!=fb_generation || !lease_indexed(&layout,f)) return false;
+    memcpy(out,dac_shown,sizeof(dac_shown));
+    return true;
 }
 /* fx-hlplay round 4: every screen read-back (the desktop's CAPTURE and the
  * SSH snapshot) expands native pixels through the mode's colour masks only:
@@ -1088,17 +1120,14 @@ static unsigned capture_component(uint32_t value, unsigned bits)
  * x1r5g5b5), where the direct present leaves a program's spare bits, never
  * reach the XRGB8888 result, whose X byte is 0. In place, backwards (the
  * output is never smaller than the native pixels). */
-static void capture_expand(const struct fb_device *f, uint8_t *raw, unsigned pixels, bool preempt)
+static void capture_expand(const struct fb_device *f, uint8_t *raw, unsigned pixels, const uint32_t *lut, bool preempt)
 {
     uint32_t *rgb=(void *)raw;
     unsigned bytes=f->bpp/8;
     for (unsigned i=pixels;i--;) {
         uint32_t v=0;
         for (unsigned b=0;b<bytes;b++) v|=(uint32_t)raw[i*bytes+b]<<(b*8);
-        unsigned r=capture_component((v>>f->red_pos)&((1u<<f->red_size)-1),f->red_size);
-        unsigned g=capture_component((v>>f->green_pos)&((1u<<f->green_size)-1),f->green_size);
-        unsigned bl=capture_component((v>>f->blue_pos)&((1u<<f->blue_size)-1),f->blue_size);
-        rgb[i]=(r<<16)|(g<<8)|bl;
+        rgb[i]=lut && bytes==1 ? lut[v]&0xffffffu : capture_masked(f,v);
         if (preempt && !(i&4095)) kpreempt_point();
     }
 }
@@ -1118,19 +1147,24 @@ static int capture(struct proc_thread *t, struct ciuki_w32_display_args *a)
     struct capture_operation op={.memory=t->process->memory};
     t->cleanup=capture_cleanup; t->operation=&op;
     e=ua_pin(op.memory,&op.pin,a->address,bytes,true); op.pinned=!e;
+    /* fx-gamesquit item 5: on an 8-bit mode one page past the pixels holds
+     * the indexed read-back palette. */
+    unsigned pages=(bytes+PAGE_SIZE-1)/PAGE_SIZE, lut_page=f.bpp==8;
     if (!e) {
-        unsigned pages=(bytes+PAGE_SIZE-1)/PAGE_SIZE;
-        op.base=pmm_alloc_contig(pages);
+        op.base=pmm_alloc_contig(pages+lut_page);
         if (!op.base) e=-ENOMEM;
-        else op.pages=pages;
+        else op.pages=pages+lut_page;
     }
+    uint32_t *lut=0;
     kmutex_lock(&lease_lock);
     if (!e) e=capture_valid(t->process,a);
     if (!e) e=fbdev_capture(a->generation,P2V(op.base),bytes);
+    if (!e && lut_page && capture_indexed_lut(&f,(uint32_t *)((uint8_t *)P2V(op.base)+pages*PAGE_SIZE)))
+        lut=(uint32_t *)((uint8_t *)P2V(op.base)+pages*PAGE_SIZE);
     kmutex_unlock(&lease_lock);
     /* Expand the immutable native snapshot outside both display locks.
      * Backwards traversal lets RGB565 expand in place without a second copy. */
-    if (!e) capture_expand(&f,P2V(op.base),f.width*f.height,true);
+    if (!e) capture_expand(&f,P2V(op.base),f.width*f.height,lut,true);
     /* User copies may fault/yield: all display locks have been released. */
     if (!e) e=ua_write(op.memory,a->address,P2V(op.base),bytes);
     t->cleanup=0; t->operation=0; capture_cleanup(&op);
@@ -1168,13 +1202,25 @@ int display_capture_system(struct process *p, uint32_t record)
     if (!band_rows) band_rows=1;
     unsigned band_bytes=band_rows*f.width*4;
     unsigned band_pages=(band_bytes+PAGE_SIZE-1)/PAGE_SIZE;
+    /* fx-gamesquit item 5: an 8-bit scanout may be an INDEX8 lease whose
+     * indices mean the colours on the DAC; their table goes in one more page
+     * after the band. Taken once, at the start: a SetEntries during the
+     * capture shows in the next one (the bands are not one instant either). */
+    bool lut_page=f.bpp==8;
     struct capture_operation op={.memory=p->memory};
     t->cleanup=capture_cleanup; t->operation=&op;
     e=ua_pin(op.memory,&op.pin,q.address,bytes,true); op.pinned=!e;
     if (!e) {
-        op.base=pmm_alloc_contig(band_pages);
+        op.base=pmm_alloc_contig(band_pages+lut_page);
         if (!op.base) e=-ENOMEM;
-        else op.pages=band_pages;
+        else op.pages=band_pages+lut_page;
+    }
+    uint32_t *lut=0;
+    if (!e && lut_page) {
+        uint32_t *table=(uint32_t *)((uint8_t *)P2V(op.base)+band_pages*PAGE_SIZE);
+        kmutex_lock(&lease_lock);
+        if (capture_indexed_lut(&f,table)) lut=table;
+        kmutex_unlock(&lease_lock);
     }
     /* fx-q3stab (trial d44cde08, shot_err=11 "No more processes"): a band
      * meets the presenter busy (a full-screen game's frame or 3D job in
@@ -1192,7 +1238,7 @@ int display_capture_system(struct process *p, uint32_t record)
         }
         if (e) break;
         /* Expand the native rows in place, backwards (RGB565 grows). */
-        capture_expand(&f,raw,f.width*rows,false);
+        capture_expand(&f,raw,f.width*rows,lut,false);
         kpreempt_point();
         e=ua_write(op.memory,q.address+y*f.width*4,raw,f.width*rows*4);
     }
@@ -1282,6 +1328,10 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
             kmutex_lock(&lease_lock);
             bool report=token==lease_token && loaded!=palette_result;
             if (token==lease_token) dac_loads++;
+            /* fx-gamesquit item 5: what this load put on the DAC. */
+            if (token==lease_token && active && !loaded)
+                for (unsigned i=0;i<dac_count;i++)
+                    dac_shown[dac_first+i]=(uint32_t)dac[i*4+2]<<16 | (uint32_t)dac[i*4+1]<<8 | dac[i*4];
             if (report) palette_result=loaded;
             if (report) {
                 /* One record per lease and outcome: first load, then changes. */
