@@ -278,3 +278,38 @@ Lead decisions of 2026-11-22 11:32 (directive `docs/directives/fx-anim3d.md`, it
   take it too; the T23 model prices its first match frame's 12,228,608-byte burst at 394 ms uncached (352 ms
   measured on the trial machine, `docs/validation/fx-gq3.md`) and 114 ms write-combined (101 ms at the
   T23's measured 6.33 ns a byte).
+
+## fx-anim3d round 4 amendment (2026-11-22): the desktop on the retained ring, windowed swaps that give the engine back, CPU presents through a parked claim
+
+Lead decisions of 2026-11-22 17:40 (directive `docs/directives/fx-anim3d.md`, items 3, 4 and 6); design in
+[window animations, 16.11](window-animations.md#1611-round-4-lead-decisions-of-2026-11-22-1740).
+
+- **The desktop's client is always on the retained ring.** `savage3d_owner.c mesa_open` sets
+  `present_overlap` (and the engine's `drm_overlap`) for `CIUKI_DRM_DESKTOP_TOKEN` whatever
+  `display3d.cfg present_overlap` says; that switch stays the games' (default 0). The desktop's frames are
+  queued one in flight (`CIUKI_DRM_PRESENT_ASYNC`), as Mesa 7.11.2 `savageSwapBuffers` (`savageioctl.c`
+  457-473) waits only for the previous frame's event. Owner test variant 83 checks it with the switch off.
+- **The engine's solid fill for the desktop's front plane** (item 4). The desktop clears an image box of its
+  front plane with `glClear` under a scissor of the box (`sdk/mesa/compositor.c cm_comp_clear`). Mesa 7.11.2
+  emits it as `SAVAGE_CMD_CLEAR` (`savageioctl.c savageDDClear` 328-430: full colour mask; the scissor cuts the
+  drawable's cliprect in `savageFlushCmdBufLocked` 576-600, and `savagestate.c savageDDScissor` 621-635
+  flushes what was buffered with the old scissor first); the pinned verifier executes it as one
+  `BCI_CMD_RECT` fill a box (Linux v6.1 `savage_state.c savage_dispatch_clear` 827-900, the rectangle fill
+  xf86-video-savage's `SavageSolid` uses). `ciuki_savage_clear` names the front plane with `covered`, so
+  `mesa_plane_use` marks the wholly covered tiles clean and zeroes nothing with the CPU (the desktop widens
+  the box to whole 4 KiB pages of whole tiles). Nothing new in the kernel: the round-3 clear hook already did
+  this for every client.
+- **Every windowed DRM swap gives the engine back** (item 6). `display_drawable.c` passes `R3D_WINDOW_RELEASE`
+  for a windowed client's `PRESENT_WINDOW` and for its repaint, so `mesa_present_from` ends the copy with
+  `savage3d_mesa_sync` (drain and release) instead of `savage3d_mesa_wait` plus park: no claim stays parked
+  for the display worker's 20 ms release (`SAVAGE3D_MESA_HOLD_US`) after another process's copy. The client
+  pays one claim entry at its next request a frame (it used to pay one a request before fx-q3mesa3, about
+  22 a Quake III frame).
+- **CPU presents through a parked claim.** Before the claim parks, `savage3d_owner.c mesa_park` tells fbdev
+  whether anything queued writes the scanout (`fbdev_render3d_park_screen`: `drm_visible <= drm_done`, the
+  engine not quarantined). While a claim is parked with that proof, `fbdev_present_native_rows`/`_spans` (the
+  desktop's row presents) write the visible rows without taking the drawing claim and without synchronising
+  the engine (`fbdev.c present_begin_cpu`): the pixels they write are none a queued command writes, and the
+  presenter lock they hold keeps the client from resuming (or from its own CPU transfers) meanwhile. Resume
+  and leave forget the proof; engine requests and batches are refused as before (the engine is the
+  client's). `tests/host/fbdev_test.c parked_present_tests`.

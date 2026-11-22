@@ -150,6 +150,9 @@ __attribute__((weak)) uint64_t desk_anim3d_fence(struct desktop *d) { (void)d; r
 __attribute__((weak)) int desk_anim3d_async(const struct desktop *d) { (void)d; return 0; }
 __attribute__((weak)) int desk_anim3d_candidate(const struct desktop *d) { (void)d; return -1; }
 __attribute__((weak)) void desk_anim3d_ram_changed(struct desktop *d, struct desk_box b) { (void)d; (void)b; }
+/* fx-anim3d round 4 (anim3d.h): the resident strips evicted for a window
+ * move's off-screen memory (none without anim3d.c). */
+__attribute__((weak)) int desk_anim3d_evict(struct desktop *d) { (void)d; return 0; }
 extern void access_mag_paint(uint32_t *, size_t, struct access_mag_box, const uint32_t *, size_t, struct access_mag_box, unsigned, int, uint32_t) __attribute__((weak));
 extern void desk_access_reconcile(struct desktop *) __attribute__((weak));
 extern void desk_shell_background(struct desktop *, struct desk_box) __attribute__((weak));
@@ -5649,7 +5652,7 @@ int desk_animation_line(struct desktop *d, char *line, size_t size)
         "hold_us=%llu gap_max_us=%llu cpu_us=%llu extend_ms=%llu duration_ms=%llu sprite_px_max=%llu cap=%u held_frames=%u "
         "image=%d ring_px_max=%llu ring_rows=%u path=%s tex_upload_us=%llu gpu_frames=%llu gpu_us_max=%llu "
         "gpu_px_max=%llu gpu=%s gpu_rate_ps=%llu start_us=%llu gpu_start_us=%llu gpu_async=%llu gpu_wait_us_max=%llu "
-        "resident=%u/%u prestaged_px=%llu\n",
+        "resident=%u/%u prestaged_px=%llu gpu_clears=%u\n",
         names[a->kind>=0 && a->kind<8 ? a->kind : 0],(unsigned long long)a->frames,(unsigned long long)ms,
         (unsigned long long)(ms ? a->frames*1000ull/ms : a->frames),(unsigned long long)(a->frame_max_ns/1000),
         (unsigned long long)(a->composite_ns/1000),(unsigned long long)(a->present_ns/1000),(unsigned long long)a->scene_px,
@@ -5673,7 +5676,8 @@ int desk_animation_line(struct desktop *d, char *line, size_t size)
          * finish, the resident strips found loaded of the image's, and the
          * scene behind staged ahead in idle turns (pixels). */
         (unsigned long long)a->gpu_async,(unsigned long long)(a->gpu_wait_ns_max/1000u),a->resident_strips,a->resident_total,
-        (unsigned long long)a->prestaged_px);
+        (unsigned long long)a->prestaged_px,
+        a->gpu_clears);   /* fx-anim3d round 4: engine fills of the front plane (a cold motion) */
     memset(a,0,sizeof(*a));
     return n>0 && (size_t)n<size ? n : 0;
 }
@@ -5709,6 +5713,16 @@ static int present_move(struct desktop *d, int moving, int engine_copy, int scro
 {
     (void)scrolling;
     int flip=0;
+    /* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 1): a window
+     * move is the 2D path that takes off-screen memory frame by frame (page 1
+     * to flip, the staging rows of a banded downward move: accel_backend.c
+     * desk_accel_page, desk_accel_band_plan). While the resident strips'
+     * device holds those rows as its 3D heap they are evicted first, as EXA's
+     * exaOffscreenAlloc evicts a removable area for a new allocation, and the
+     * rows are learnt back now (a new cache epoch), before this frame places
+     * anything there. Nothing of this frame referenced the old rows: there
+     * were none to use. */
+    if (moving && engine_copy && *complete && desk_anim3d_evict(d)) desk_accel_rows_back(d);
     uint64_t begin=time_now(d);
     if (desk_accel_page && desk_accel_flip && *complete && (d->flip_front || (moving && engine_copy))) {
         int able=d->accel && (d->accel_caps&1u) && d->hw_cursor && d->scanout_valid && !d->restore_cpu_frame;
@@ -6288,7 +6302,26 @@ static void hold_commit(struct desktop *d)
 {
     struct desk_hold *h=&d->animation.hold;
     if (!h->active) return;
-    desk_anim3d_ram_changed(d,h->box);   /* fx-anim3d round 3 */
+    if (h->gpu_cover.w>0) {
+        /* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 5): the RAM
+         * frame after this commit differs from the window image the 3D engine
+         * drew (the strips an opening motion leaves resident: anim3d.c
+         * keep_opened) only outside what its last frame showed (gpu_shown),
+         * in the window's paints since (gpu_changed) and in a released part
+         * (live): only those strips are stale. */
+        pixman_region32_t r, shown;
+        pixman_region32_init_rect(&r,h->box.x,h->box.y,(unsigned)h->box.w,(unsigned)h->box.h);
+        region_load(d,&shown,&h->gpu_shown);
+        if (h->gpu_changed.count) { pixman_region32_t ch; region_load(d,&ch,&h->gpu_changed); pixman_region32_subtract(&shown,&shown,&ch); pixman_region32_fini(&ch); }
+        if (h->live.w>0 && h->live.h>0) {
+            pixman_region32_t l; pixman_region32_init_rect(&l,h->live.x,h->live.y,(unsigned)h->live.w,(unsigned)h->live.h);
+            pixman_region32_subtract(&shown,&shown,&l); pixman_region32_fini(&l);
+        }
+        pixman_region32_subtract(&r,&r,&shown);
+        int m; const pixman_box32_t *rb=pixman_region32_rectangles(&r,&m);
+        for (int j=0;j<m;j++) desk_anim3d_ram_changed(d,box_region(rb[j]));
+        pixman_region32_fini(&shown); pixman_region32_fini(&r);
+    } else desk_anim3d_ram_changed(d,h->box);   /* fx-anim3d round 3 */
     hold_stage(d,UINT64_MAX);
     /* fx-deskopen round 2: only the frozen pieces; a released part is the
      * live scene already (composed and presented with the frames). */
@@ -7382,7 +7415,19 @@ static int redraw_frame(struct desktop *d)
     }
     d->direct_settling=0;
     uint64_t flush_begin=time_now(d);
-    if (complete) { if (frame_flush(d)) { engine_failed(d); complete=0; } }
+    if (complete) {
+        int fe=frame_flush(d);
+        /* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 6): a batch
+         * the kernel refused at its admission (EBUSY: another process's 3D
+         * claim holds the engine, fbdev accel_inflight; EAGAIN, EINTR) did not
+         * run: the screen is as it was and the frame's damage is kept for the
+         * retry (f2-96 accel_retry: repeated, never an engine loss). Treating
+         * it as an engine failure made every retry a whole-screen software
+         * frame (786,432 pixels, 75 ms on the T23 model), which a windowed GL
+         * program's next frame refused again: the desktop's typing never
+         * reached the screen beside a 30 fps GL window. */
+        if (fe) { if (!accel_retry(fe)) engine_failed(d); complete=0; }
+    }
     else d->frame_command_count=d->frame_command_samples=0;
     s->flush_ns+=time_now(d)-flush_begin;
     if (d->flip_frame) {

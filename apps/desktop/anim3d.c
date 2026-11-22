@@ -38,12 +38,25 @@ static struct {
     struct desk_box touch; int touched;
     int queued, resident;
     uint32_t generation;        /* round 3: the framebuffer generation the device was opened for */
+    int index;                  /* round 4: the motion's window (prepare's index) */
 } g;
 static int disabled;            /* a 3D fault: the CPU paths for the rest of the session */
 static uint64_t learned_ps;     /* this machine's 3D frame time a drawn pixel, smoothed */
 /* round 3: the last 3D frame's copy stayed queued (the kernel's retained
- * ring: present_overlap); the finish waits seen last (smoothed, ns). */
-static int async_seen;
+ * ring: present_overlap); the finish waits seen last (smoothed, ns).
+ * Round 4 (lead decision 2026-11-22 17:40 item 3): the kernel queues the
+ * desktop's copies whatever display3d.cfg present_overlap says
+ * (savage3d_owner.c mesa_open), so a session starts expecting it; a reply
+ * that says the copy completed (a kernel without the retained ring) turns
+ * it off until a queued one is seen again. */
+static int async_seen=1;
+/* Round 4 (anim3d.h): host tests' switches for the comparison with rounds 2
+ * and 3 (no resident strips nor scene staged ahead; no eviction). */
+int desk_anim3d_resident_disabled, desk_anim3d_evict_disabled, desk_anim3d_prepare_round3;
+/* Round 4 item 1: the resident strips evicted for the 2D path's off-screen
+ * memory (desk_anim3d_evict): their device closed at `at_ns`; they are built
+ * again in the first idle turn without 2D pressure (resident_step). */
+static struct { uint64_t count, close_ns, at_ns; int pending; } evicted;
 static uint64_t wait_ns;
 static uint32_t heap_bytes;     /* the card texture heap the last QUERY offered */
 /* The calibration (anim3d.h DESK_GPU_PROBE_FIXED_NS): its device is g's
@@ -67,7 +80,11 @@ static struct {
     uint64_t stale;             /* strips whose RAM rows changed since their upload (or never uploaded) */
     uint64_t changed_ns;        /* the last change of the RAM frame over the frame */
     int touched;                /* rows of the frame whose front-plane pages were used */
-} res={.client=-1};
+    /* round 4 item 5: the candidate last seen (slot and window id): a new
+     * one (a maximised window that appeared or gained focus) is prepared at
+     * once, without the quiet time a painting window waits for */
+    int seen_client; uint32_t seen_id;
+} res={.client=-1,.seen_client=-1};
 
 static const char *const reason_names[]={"off","on","unavailable","refused","memory","slow","busy","lease","yield",
     "fault","disabled","late","cursor","uncalibrated","start","load"};
@@ -111,7 +128,32 @@ void desk_anim3d_reset(void)
     if (was && desk_accel_rows_back) desk_accel_rows_back(was);   /* the rows back, learnt at once */
     memset(&g,0,sizeof(g));
     memset(&cal,0,sizeof(cal));
-    disabled=0; learned_ps=0; async_seen=0; wait_ns=0; heap_bytes=0;
+    disabled=0; learned_ps=0; async_seen=1; wait_ns=0; heap_bytes=0;
+    memset(&evicted,0,sizeof(evicted)); res.seen_client=-1; res.seen_id=0;
+}
+static int candidate(const struct desktop *d, struct desk_box *frame);
+/* Round 4 (lead decision 2026-11-22 17:40 item 5): an opening motion (open,
+ * restore, maximise of a maximised window) ends with its strips holding the
+ * window drawn alone at its frame and its front plane drawn there (the exact
+ * last frame): when that window is the candidate the device stays and the
+ * strips become its resident strips, so a close right after the window
+ * appeared moves with its first frame. They now read the RAM frame for later
+ * loads; the hold's commit marks stale only what differs from the image
+ * (compositor.c hold_commit: outside what the 3D engine's last frame showed,
+ * and the window's paints during the motion). 1: kept. */
+static int keep_opened(struct desktop *d)
+{
+    const struct desk_gpu_backend *b=g.b;
+    if (desk_anim3d_resident_disabled || desk_anim3d_prepare_round3 || !g.opening || g.final!=2 || g.lost || !g.open || g.state!=G_RUNNING || !b || !b->retain ||
+        !b->finish || !d->pixels || !d->animation.active) return 0;
+    struct desk_box frame;
+    int c=candidate(d,&frame);
+    if (c<0 || c!=g.index || frame.x!=g.drawn.x || frame.y!=g.drawn.y || frame.w!=g.drawn.w || frame.h!=g.drawn.h) return 0;
+    int n=b->retain(b->ctx,d->pixels+(size_t)frame.y*d->width+(size_t)frame.x,d->width,(uint32_t)frame.w,(uint32_t)frame.h);
+    if (n<=0 || (unsigned)n!=g.strips) return 0;
+    res.client=c; res.frame=frame; res.pixels=d->pixels; res.strips=(unsigned)n; res.stale=0; res.touched=frame.h; res.changed_ns=0;
+    res.seen_client=c; res.seen_id=d->clients[c].window_id;
+    return 1;
 }
 void desk_anim3d_end(struct desktop *d)
 {
@@ -120,6 +162,13 @@ void desk_anim3d_end(struct desktop *d)
      * stays for the next motion's decision (desk_anim3d_prepare closes it
      * when that motion is not the 3D engine's). */
     if (g.state==G_IDLE && !cal.step && g.open && !g.lost) return;
+    if (keep_opened(d)) {
+        /* (what the last frame queued is finished by the next frame's fence) */
+        g.state=G_IDLE; g.lost=0; g.moved=0; g.loaded=g.strips; g.drawn=(struct desk_box){0,0,0,0};
+        g.opening=0; g.final=0; g.need=0; g.touch=(struct desk_box){0,0,0,0}; g.touched=0; g.resident=0;
+        g.reason=DESK_GPU_OFF;
+        return;
+    }
     close_device();
     /* A motion takes over a calibration's device: it starts again later. */
     if (cal.step) { cal.step=0; cal.retry_ns=0; }
@@ -193,9 +242,14 @@ static int backend_ok(const struct desk_gpu_backend *b, int opening)
  * at full size fits a refresh at that rate. */
 static int candidate(const struct desktop *d, struct desk_box *frame)
 {
-    if (disabled || !cal.fill_ps || !d->time_ns || !d->accel || !d->hw_cursor || !d->pixels || d->saver_active ||
+    if (desk_anim3d_resident_disabled || disabled || !cal.fill_ps || !d->time_ns || !d->accel || !d->hw_cursor || !d->pixels || d->saver_active ||
         d->flip_front || d->flip_page || d->v3_lease_state) return -1;
     int i=d->focus;
+    /* Round 4: the Start menu takes the focus while it is open and gives it
+     * back (shell.c desk_menu_open/close: menu_focus); the window keeps its
+     * strips meanwhile instead of closing and opening the device around
+     * every menu (each 53 ms of idle work on the T23 model). */
+    if (i<0 && d->menu_open) i=d->menu_focus;
     if (i<0 || i>=DESK_CLIENTS) return -1;
     const struct desk_client *c=&d->clients[i];
     if (!c->window || !c->zoomed || c->collapsed || !desk_scene_visible(d,c)) return -1;
@@ -299,7 +353,7 @@ static int prepare(struct desktop *d, struct desk_box hold, struct desk_box imag
         if (e) { g.reason=e==-EBUSY ? DESK_GPU_BUSY : e==-EACCES ? DESK_GPU_LEASE : DESK_GPU_REFUSED; return 0; }
         g.open=1; g.generation=d->accel_generation;
     }
-    g.state=G_PENDING; g.lost=0; g.moved=0; g.opening=opening; g.final=0; g.need=0;
+    g.state=G_PENDING; g.lost=0; g.moved=0; g.opening=opening; g.final=0; g.need=0; g.index=index;
     /* The box whose front-plane pages the motion uses: its image at full
      * size (a close's start, an opening motion's end); the resident strips'
      * rows used already count. */
@@ -482,6 +536,14 @@ uint64_t desk_anim3d_reserve_ns(const struct desktop *d)
 {
     if (g.d!=d || g.lost) return 0;
     if (desk_anim3d_async(d)) return DESK_GPU_ASYNC_CPU_NS+wait_ns;
+    /* Round 4: a cold close or minimise (strips still to load) with
+     * asynchronous frames moves as soon as its strips are in, and its hold
+     * stages what each moving frame uncovers beside the engine's work
+     * (desk_anim3d_tick, compositor.c sprite_stage_after): its waiting frames
+     * give their work budget to the strips first (the staging keeps its
+     * minimal slice). On the T23 model a cold maximised close started 176 ms
+     * after the click with one strip a waiting frame beside 70 ms of staging. */
+    if (g.state==G_LOADING && !g.opening && async_seen && g.b && g.b->present_async && g.b->finish) return DESK_GPU_FRAME_WORK_NS;
     return g.state==G_LOADING ? DESK_GPU_WAIT_RESERVE_NS : 0;
 }
 /* Round 3: the front-plane pages of rows [touched, touched + DESK_GPU_TOUCH_ROWS)
@@ -513,6 +575,29 @@ static int touch_rows_max(const struct desk_gpu_backend *b, struct desk_box box,
     int e=b->probe(b->ctx,box.x,box.y+*touched,box.w,rows);
     if (!e) *touched+=rows;
     return e;
+}
+/* Round 4 (lead decision 2026-11-22 17:40 item 4): the front-plane pages
+ * of `box` made clean by the engine's solid fill (backend clear: Mesa's
+ * SAVAGE_CMD_CLEAR, one BCI rectangle fill), queued behind what the client
+ * sent before and ahead of its next draw, instead of probe draws whose
+ * pages the kernel zeroes with the CPU (21.7 ms of the T23 model's stores
+ * for a maximised window). The box is widened to whole pages of whole tiles
+ * inside the screen (SuperSavage 32 bpp tiles of 32x16 pixels, 2 KiB:
+ * xf86-video-savage 2.3.9 savage_driver.h 253-264, TILEWIDTH_32BPP and
+ * TILEHEIGHT; a 4 KiB page holds two of them side by side), so the kernel
+ * marks every page it covers clean and zeroes none (savage3d_owner.c
+ * mesa_plane_use with a full-mask clear). The pixels it writes outside the
+ * image are never shown (no box of the plane outside a drawn image is ever
+ * presented). 0 or the error. */
+static int clear_box(const struct desk_gpu_backend *b, const struct desktop *d, struct desk_box box)
+{
+    int32_t x0=box.x&~63, y0=box.y&~15, x1=(box.x+box.w+63)&~63, y1=(box.y+box.h+15)&~15;
+    if (x0<0) x0=0;
+    if (y0<0) y0=0;
+    if (x1>(int32_t)d->width) x1=(int32_t)d->width;
+    if (y1>(int32_t)d->height) y1=(int32_t)d->height;
+    if (x1<=x0 || y1<=y0) return 0;
+    return b->clear(b->ctx,x0,y0,x1-x0,y1-y0);
 }
 static void load_step(struct desktop *d, uint64_t frame_begin)
 {
@@ -550,7 +635,14 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
             last=clock_ns(d)-s0;
             if (clock_ns(d)+last>until) break;
         }
-        while (!e && !g.need && g.touch.w>0 && g.touched<g.touch.h && clock_ns(d)<until) {
+        /* Round 4: a cold motion (the device not resident) has its image
+         * box's front plane filled by the engine in one queued request, after
+         * its strips (a transfer waits for the engine to be idle first). */
+        if (!e && !g.need && g.touch.w>0 && g.touched<g.touch.h && b->clear) {
+            e=clear_box(b,d,(struct desk_box){g.touch.x,g.touch.y+g.touched,g.touch.w,g.touch.h-g.touched});
+            if (!e) { g.touched=g.touch.h; g.queued=1; d->animation.stats.gpu_clears++; }
+        }
+        while (!e && !b->clear && !g.need && g.touch.w>0 && g.touched<g.touch.h && clock_ns(d)<until) {
             int rows=touch_fit(g.touch,g.touched,until-clock_ns(d));
             if (!rows) break;
             e=touch_rows_max(b,g.touch,&g.touched,rows);
@@ -678,10 +770,28 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         if (mine) { close_device(); return 2; }
         return 0;
     }
+    /* Round 4 item 1: evicted for the 2D path's off-screen memory, they are
+     * built again in the first idle turn that path no longer holds it: no
+     * window moving and page 1 not shown (a page 1 kept placed for the next
+     * move is a cache, which the device's OPEN takes back as EXA's
+     * exaOffscreenAlloc evicts a removable area). */
+    if (evicted.pending) {
+        if (d->drag>=0 || d->flip_front || d->copy_pending || d->move_damage.count) return 0;
+        evicted.pending=0;
+    }
+    /* Round 4 (lead decision 2026-11-22 17:40 item 5): a maximised window
+     * that just appeared (after its first present: candidate needs it in the
+     * scene) or gained the focus is prepared at once: no quiet time before
+     * its device opens and its strips load (a close right after it appeared,
+     * or of a window the close button's press focused, would otherwise start
+     * about 120 ms late). Its later changes still wait for the quiet time. */
+    if (!desk_anim3d_prepare_round3 && (c!=res.seen_client || d->clients[c].window_id!=res.seen_id)) {
+        res.seen_client=c; res.seen_id=d->clients[c].window_id; res.changed_ns=0;
+    }
     if (!mine) {
         if (g.d && g.d!=d) return 0;
-        /* The candidate's window has been quiet a moment (a window just
-         * opened or restored paints first). */
+        /* A window that changed since it became the candidate has been quiet
+         * a moment (or a refused OPEN is asked again after that time). */
         if (res.changed_ns && now-res.changed_ns<DESK_GPU_WARM_QUIET_NS) return 0;
         uint32_t texture=0;
         int e=b->query(b->ctx,d->width,d->height,d->accel_generation,&texture);
@@ -699,11 +809,13 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         int n=b->image(b->ctx,d->pixels+(size_t)frame.y*d->width+(size_t)frame.x,d->width,(uint32_t)frame.w,(uint32_t)frame.h);
         if (n<=0) return resident_fail(n<0 ? n : -EINVAL);
         res.client=c; res.frame=frame; res.pixels=d->pixels; res.strips=(unsigned)n; res.stale=mask_of((unsigned)n);
-        res.touched=0; res.changed_ns=now;
+        /* round 4: the loads start at the next turn; a change of the RAM frame
+         * over it from now on marks strips stale and waits for the quiet time */
+        res.touched=0; res.changed_ns=desk_anim3d_prepare_round3 ? now : 0;
         return mine ? 1 : 2;
     }
     if (!res.stale && res.touched>=res.frame.h) return 0;
-    if (now-res.changed_ns<DESK_GPU_WARM_QUIET_NS) return 0;   /* the window is painting: later */
+    if (res.changed_ns && now-res.changed_ns<DESK_GPU_WARM_QUIET_NS) return 0;   /* the window is painting: later */
     uint64_t t0=clock_ns(d), until=t0+DESK_GPU_WARM_SLICE_NS;
     int did=0, e=0;
     while (!e && res.stale && clock_ns(d)<until) {
@@ -711,7 +823,13 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         e=b->load(b->ctx,k);
         if (!e) { res.stale&=~(1ull<<k); did=1; g.queued=1; }
     }
-    while (!e && !res.stale && res.touched<res.frame.h && clock_ns(d)<until) {
+    /* Round 4 item 4: the frame's front plane filled by the engine, queued
+     * (finished below) after the strips. */
+    if (!e && !res.stale && res.touched<res.frame.h && b->clear && clock_ns(d)<until) {
+        e=clear_box(b,d,(struct desk_box){res.frame.x,res.frame.y+res.touched,res.frame.w,res.frame.h-res.touched});
+        if (!e) { res.touched=res.frame.h; did=1; g.queued=1; }
+    }
+    while (!e && !b->clear && !res.stale && res.touched<res.frame.h && clock_ns(d)<until) {
         int rows=touch_fit(res.frame,res.touched,until-clock_ns(d));
         if (!rows) break;
         e=touch_rows_max(b,res.frame,&res.touched,rows);
@@ -721,6 +839,51 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
     /* The engine goes back to the 2D owner before the desktop draws again. */
     if (did) (void)desk_anim3d_fence(d);
     return did ? 1 : mine ? 0 : 2;
+}
+/* Round 4 (lead decision 2026-11-22 17:40 item 1, anim3d.h): the resident
+ * strips give their video memory back as soon as the 2D path needs off-screen
+ * memory, as EXA's off-screen manager evicts removable areas when an
+ * allocation does not fit (xorg-server 1.7.7 exa/exa_offscreen.c 165-280
+ * exaOffscreenAlloc: exaFindAreaToEvict 92- picks the cheapest areas,
+ * ExaOffscreenKickOut 65-69 calls their owner's save callback and frees
+ * them). Nothing is saved: the strips are a copy of the RAM
+ * frame and are built again in an idle turn (resident_step). Only an idle
+ * device (no motion, no calibration) is evicted. 1: closed (the caller
+ * learns the new cache epoch at once). */
+int desk_anim3d_evict(struct desktop *d)
+{
+    if (desk_anim3d_evict_disabled || g.d!=d || !g.open || g.state!=G_IDLE || cal.step) return 0;
+    uint64_t t0=clock_ns(d);
+    close_device();
+    uint64_t spent=clock_ns(d)-t0;
+    evicted.count++; evicted.close_ns+=spent; evicted.at_ns=t0; evicted.pending=1;
+    char line[96];
+    int n=snprintf(line,sizeof(line),"[desktop] anim3d evict close_us=%llu count=%llu\n",(unsigned long long)(spent/1000u),
+                   (unsigned long long)evicted.count);
+    if (n>0) (void)!write(STDERR_FILENO,line,(size_t)n<sizeof(line) ? (size_t)n : sizeof(line)-1u);
+    return 1;
+}
+uint64_t desk_anim3d_evictions(void) { return evicted.count; }
+/* Round 4 item 1 (input.c desk_focus): the focus left the maximised window
+ * whose strips are resident for a window that is not maximised (a press on
+ * another window, whose drag may follow and wants page 1 or a banded move's
+ * staging rows): the strips serve nothing any more and
+ * give their video memory back in the input's turn, before the frame of that
+ * press, instead of at the next idle turn or in the first move frame (whose
+ * phase the device's CLOSE would push against the beam). A focus moving to
+ * another maximised window keeps the device (its strips imaged again in an
+ * idle turn); the Start menu keeps it (candidate: menu_focus). */
+void desk_anim3d_focus(struct desktop *d)
+{
+    if (g.d!=d || !g.open || g.state!=G_IDLE || cal.step || res.client<0) return;
+    /* A window took the focus (no focus at all: the Start menu opening, which
+     * gives it back, or the desktop clicked: the idle turn decides) from a
+     * window that stays on the screen: a minimised or closing window hands
+     * the focus on before its motion begins, which takes the strips over. */
+    if (d->focus<0 || candidate(d,NULL)>=0 || res.client>=DESK_CLIENTS) return;
+    const struct desk_client *was=&d->clients[res.client];
+    if (!was->window || was->minimized || d->animation.active) return;
+    if (desk_anim3d_evict(d) && desk_accel_rows_back) desk_accel_rows_back(d);
 }
 /* ---- the calibration (anim3d.h DESK_GPU_PROBE_FIXED_NS) ---- */
 /* The largest window on the screen whose close or minimise the 3D path
@@ -834,8 +997,16 @@ int desk_anim3d_idle(struct desktop *d, uint64_t now)
          * of rows a turn: the kernel zeroes each at its first use (every
          * client's planes are zeroed lazily), which is no part of the fill
          * the probe measures. */
-        int rows=touch_fit(cal.box,cal.touched,DESK_GPU_WARM_SLICE_NS);
-        int e=touch_rows_max(b,cal.box,&cal.touched,rows ? rows : 16);
+        int e;
+        if (b->clear) {
+            /* round 4 item 4: the engine's solid fill, finished by the next
+             * idle turn's fence before the timed probe */
+            e=clear_box(b,d,cal.box);
+            if (!e) cal.touched=cal.box.h;
+        } else {
+            int rows=touch_fit(cal.box,cal.touched,DESK_GPU_WARM_SLICE_NS);
+            e=touch_rows_max(b,cal.box,&cal.touched,rows ? rows : 16);
+        }
         if (e) return cal_fail(e);
         g.queued=1;
         if (cal.touched>=cal.box.h) cal.step=3;

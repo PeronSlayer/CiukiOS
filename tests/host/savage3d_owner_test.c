@@ -1208,6 +1208,11 @@ static void anim3d83(struct render3d_service *client)
     assert(!drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true) && client->drm);
     const bool wc=wc_maps3==maps+1;
     assert(wc==wc3 && wc_extends3);
+    /* Round 4 (lead decision 2026-11-22 17:40 item 3): the desktop's client
+     * is on the retained ring (one frame in flight) with display3d.cfg
+     * present_overlap=0 (variant 83: the switch off; a game's client keeps
+     * the switch, variant 73). */
+    assert(!system_present_overlap_switch() && observed3->present_overlap && engine3.drm_overlap);
     char expect[96];
     snprintf(expect,sizeof(expect),"[3d] mesa zero bytes=0 ");
     assert(strstr(mesa_zero83,expect) && strstr(mesa_zero83," lazy_texture=1 ") && strstr(mesa_zero83," lazy_planes=1"));
@@ -1269,7 +1274,7 @@ static void anim3d83(struct render3d_service *client)
     assert(!drm_close_service(client) && !client->drm);
     mesa_teardown3=mesa_client3=false;
     printf("fx-anim3d round 3 mode %ux%ux32: desktop client fills nothing at open, planes zeroed by tile row and texture heap by page at first use, "
-        "uploads %s PASS\n",fb3.width,fb3.height,wc ? "write-combined" : "uncached (no MTRR range)");
+        "uploads %s; round 4: on the retained ring with present_overlap=0 PASS\n",fb3.width,fb3.height,wc ? "write-combined" : "uncached (no MTRR range)");
 }
 static void mesa_mode73(struct render3d_service *client)
 {

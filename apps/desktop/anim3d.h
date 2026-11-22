@@ -67,6 +67,13 @@ struct desk_gpu_backend {
     int (*present_async)(void *ctx, int32_t x1, int32_t y1, int32_t x2, int32_t y2);
     int (*finish)(void *ctx);
     int (*retain)(void *ctx, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h);
+    /* Round 4 (lead decision 2026-11-22 17:40 item 4), optional: the box of
+     * the private front plane filled by the engine's solid fill (Mesa's
+     * SAVAGE_CMD_CLEAR, sdk/mesa/compositor.c cm_comp_clear), queued: the
+     * kernel marks the tiles it writes whole as clean instead of zeroing
+     * their pages with the CPU at their first use. Without it the plane's
+     * pages are used through probe draws (the kernel's CPU zeroing). */
+    int (*clear)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
 };
 /* anim3d_mesa.c (absent in host builds without Mesa). */
 extern const struct desk_gpu_backend desk_gpu_mesa __attribute__((weak));
@@ -264,6 +271,24 @@ void desk_anim3d_ram_changed(struct desktop *, struct desk_box);
  * after the device closed outside an idle turn (the rows are back), and the
  * pre-staged scene's figures for the record. */
 void desk_accel_rows_back(struct desktop *);
+/* ---- round 4 (lead decisions 2026-11-22 17:40) ----
+ * Item 1, compositor.c present_move: a window move's frame needs off-screen
+ * memory (page 1 to flip, the staging rows of a banded downward move) while
+ * the resident strips' device holds it as the 3D heap: the strips are
+ * evicted (the device closed, record `[desktop] anim3d evict`), 1 when they
+ * were (the caller learns the new cache epoch at once: desk_accel_rows_back).
+ * They are built again in the first idle turn without such a move. */
+int desk_anim3d_evict(struct desktop *);
+uint64_t desk_anim3d_evictions(void);
+/* input.c desk_focus (declared weak there): the focus changed; the resident
+ * strips of a window that lost it are evicted at once when no maximised
+ * window has the focus now. */
+void desk_anim3d_focus(struct desktop *);
+/* Host tests: 1 = round 2's behaviour (no resident strips and no scene
+ * staged ahead: desk_anim3d_candidate is -1); 1 = round 3's (no eviction);
+ * 1 = round 3's preparation (a new candidate waits for the quiet time, and
+ * an opening motion's strips are not kept: item 5's "before"). */
+extern int desk_anim3d_resident_disabled, desk_anim3d_evict_disabled, desk_anim3d_prepare_round3;
 /* Host tests: forget the session state (fault, learned rates). */
 void desk_anim3d_reset(void);
 #endif

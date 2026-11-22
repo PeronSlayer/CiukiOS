@@ -221,6 +221,7 @@ void desk_window_record(const struct desktop *d, int i, const char *state)
     if (n > 0 && (size_t)n < sizeof(line)) desk_diag_record(line, n);
 }
 extern void desk_shell_edit_blur(struct desktop *) __attribute__((weak));
+extern void desk_anim3d_focus(struct desktop *) __attribute__((weak));   /* fx-anim3d round 4 */
 void desk_focus(struct desktop *d, int i)
 {
     if (i>=0 && i<DESK_CLIENTS && d->clients[i].window) { desk_desktop_lower(d); d->sh.task_page_manual=0; }
@@ -343,6 +344,9 @@ void desk_focus(struct desktop *d, int i)
     }
     desk_v3_restack(d);
     desk_dos_pointer(d);   /* fx-pif: an exclusive-mouse DOS window takes the pointer */
+    /* fx-anim3d round 4: the resident strips of a maximised window that lost
+     * the focus give their video memory back now (anim3d.c). */
+    if (desk_anim3d_focus) desk_anim3d_focus(d);
 }
 int desk_contains(struct desk_box b, int32_t x, int32_t y)
 { return x >= b.x && y >= b.y && (int64_t)x < (int64_t)b.x+b.w && (int64_t)y < (int64_t)b.y+b.h; }

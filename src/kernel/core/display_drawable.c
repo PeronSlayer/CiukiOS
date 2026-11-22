@@ -199,6 +199,16 @@ int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_r
     unsigned copied=0;
     if (d->count && presentable(d)) {
         struct render3d_window w; place(&w,d);
+        /* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 6): the swap
+         * gives the engine back once its copy completed, as the desktop's own
+         * synchronous copy does (R3D_WINDOW_RELEASE), instead of leaving the
+         * claim parked until the display worker's release (20 ms), during
+         * which the desktop's presents were refused: an X server's DRI2 swap
+         * is a copy the server makes among its own requests, and it stalls no
+         * other client (xorg-server 1.7.7 hw/xfree86/dri2/dri2.c 312-339
+         * DRI2CopyRegion: the driver's CopyRegion, a blit in the server's own
+         * command stream). */
+        w.flags=R3D_WINDOW_RELEASE;
         struct fb_device f=*fbdev_get();
         e=drm_present_window(service,pid,r,&f,&w);
         if (!e) copied=d->count;
@@ -234,6 +244,7 @@ void display_drawable_repaint(void *service)
             /* The intact front plane holds the last swapped frame. */
             struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_PRESENT_WINDOW,
                 .context=d->context,.resource=CIUKI_DRM_FRONT,.generation=d->frame_generation,.token=d->handle};
+            w.flags=R3D_WINDOW_RELEASE;   /* fx-anim3d round 4: as the client's own swap */
             if (!drm_present_window(service,d->owner,&a,&f,&w)) d->repaints++;
             continue;
         }

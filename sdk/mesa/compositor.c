@@ -308,6 +308,24 @@ int cm_comp_probe(struct cm_comp *c, int32_t x, int32_t y, int32_t w, int32_t h)
     if (glGetError()!=GL_NO_ERROR && !c->error) c->error=-22;
     return c->error;
 }
+int cm_comp_clear(struct cm_comp *c, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    if (!c || w<=0 || h<=0 || x<0 || y<0 || (uint32_t)(x+w)>c->width || (uint32_t)(y+h)>c->height) return -22;
+    if (c->error) return c->error;
+    if (!cm_make_current(c->context)) return -5;
+    /* GL's scissor rows count from the bottom (savageFlushCmdBufLocked turns
+     * them into the drawable's top-down cliprect: dPriv->h - y - h). The
+     * scissor change flushes what is buffered with the old state first, and
+     * disabling it again flushes the clear with the box (savageDDScissor). */
+    glScissor((GLint)x,(GLint)(c->height-(uint32_t)(y+h)),(GLsizei)w,(GLsizei)h);
+    glEnable(GL_SCISSOR_TEST);
+    glClearColor(0.0f,0.0f,0.0f,0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glFlush();
+    if (glGetError()!=GL_NO_ERROR && !c->error) c->error=-22;
+    return c->error;
+}
 int cm_comp_present(struct cm_comp *c, const int32_t (*boxes)[4], unsigned count)
 {
     if (!c) return -22;

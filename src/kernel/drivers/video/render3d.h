@@ -208,7 +208,11 @@ struct render3d_window {
      * R3D_WINDOW_FINISH with no box, wait for everything the client queued
      * and give the engine back (savage3d_mesa_sync); R3D_WINDOW_RELEASE, a
      * synchronous copy also gives the engine back when it completed (the
-     * desktop draws with the CPU next). 0: the windowed swap of before. */
+     * desktop draws with the CPU next). Round 4 (lead decision 2026-11-22
+     * 17:40 item 6): every windowed DRM client's swap and repaint is
+     * R3D_WINDOW_RELEASE too, so another process's windowed GL swap never
+     * leaves the claim parked in front of the desktop's presents.
+     * 0: the windowed swap of before (render3d contexts). */
     unsigned flags;
 };
 #define R3D_WINDOW_ASYNC 1u
@@ -348,6 +352,10 @@ void fbdev_render3d_leave(void);
 /* Private retained drawing claim; park releases presenter, not exclusion.
  * Resume is cleanup-capable after admission/lease revocation. */
 void fbdev_render3d_park(void);
+/* fx-anim3d round 4: called just before park: true when nothing the client
+ * queued writes the scanout, so the desktop's CPU presents may go through
+ * the parked claim (fbdev.c present_begin_cpu). */
+void fbdev_render3d_park_screen(bool);
 int fbdev_render3d_resume(uint32_t);
 /* Inside enter/leave only: yields the presenter mutex, keeps the job's claim. */
 void fbdev_render3d_yield(void);

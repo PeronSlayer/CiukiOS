@@ -40,6 +40,8 @@ static struct {
      * and the copies queued (ASYNC) and finished (FINISH) */
     int32_t foot_x1, foot_y1, foot_x2, foot_y2;
     unsigned plane_calls, other_planes, queued, finishes, released;
+    /* fx-anim3d round 4: full-mask clears (covered footprints) and the last one's box */
+    unsigned covered_calls; int32_t cover_x1, cover_y1, cover_x2, cover_y2;
     /* the draws of the current frame */
     unsigned draws;
     struct { uint32_t addr, descr, local, dest, ctrl; float x0, y0, x1, y1, s0, t0, s1, t1; unsigned alpha, n; } draw[64];
@@ -69,9 +71,11 @@ static int texture_use(void *ctx,uint32_t at,uint32_t bytes)
 static int plane_use(void *ctx,unsigned plane,int32_t x1,int32_t y1,int32_t x2,int32_t y2,int covered)
 {
     (void)ctx;
-    assert(x1>=0 && y1>=0 && x2<=(int32_t)W && y2<=(int32_t)H && x1<x2 && y1<y2 && !covered);
+    assert(x1>=0 && y1>=0 && x2<=(int32_t)W && y2<=(int32_t)H && x1<x2 && y1<y2);
     model.plane_calls++;
     if (plane!=CIUKI_DRM_FRONT) { model.other_planes++; return 0; }
+    /* round 4: the engine's fill of a box (cm_comp_clear) writes every byte of it */
+    if (covered) { model.covered_calls++; model.cover_x1=x1; model.cover_y1=y1; model.cover_x2=x2; model.cover_y2=y2; return 0; }
     if (x1<model.foot_x1) model.foot_x1=x1;
     if (y1<model.foot_y1) model.foot_y1=y1;
     if (x2>model.foot_x2) model.foot_x2=x2;
@@ -385,6 +389,31 @@ int main(void)
         printf("PASS fx-anim3d round 3 async frames: 11 copies queued and finished, the last synchronous, strips retained (no upload), "
                "%u front-plane footprints, no depth or back plane\n",model.plane_calls-plane_calls);
         free(copy);
+    }
+    /* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 4): the front
+     * plane's box filled by the engine (cm_comp_clear: glClear under a scissor
+     * of the box, which Mesa 7.11.2 emits as SAVAGE_CMD_CLEAR over the
+     * drawable's cliprect cut by the scissor, savageFlushCmdBufLocked): the
+     * pinned verifier accepts it, names the front plane alone with a full
+     * mask (covered: the kernel marks its tiles clean instead of zeroing
+     * them), its box exactly the requested one; nothing is presented; the
+     * draws after it are not clipped by the scissor any more. */
+    {
+        unsigned covered=model.covered_calls, presents=model.presents, rejected=model.gpu.rejected, others=model.other_planes;
+        frame_reset();
+        assert(!cm_comp_clear(c,0,16,1024,720));
+        assert(model.covered_calls==covered+1 && model.cover_x1==0 && model.cover_y1==16 && model.cover_x2==1024 && model.cover_y2==736);
+        assert(model.presents==presents && model.gpu.rejected==rejected && model.other_planes==others && !model.draws);
+        assert(!cm_comp_clear(c,64,32,128,48) && model.covered_calls==covered+2 &&
+               model.cover_x1==64 && model.cover_y1==32 && model.cover_x2==192 && model.cover_y2==80);
+        foot_reset(); frame_reset();
+        assert(!cm_comp_draw(c,100,100,200,150,256));
+        check_foot(100,100,200,150);
+        assert(model.covered_calls==covered+2 && model.gpu.rejected==rejected);
+        assert(cm_comp_clear(c,-1,0,10,10)==-22 && cm_comp_clear(c,0,0,(int32_t)W+1,10)==-22 && cm_comp_clear(c,0,0,0,10)==-22);
+        cm_comp_get_stats(c,&st);
+        assert(!st.fallback_mask && !st.software_spans && !st.error);
+        puts("PASS fx-anim3d round 4 engine fill: SAVAGE_CMD_CLEAR of the scissored front-plane box, full mask (tiles clean, no CPU zeroing), nothing presented, later draws unclipped");
     }
     printf("Mesa anim3d stream: 12 frames, %llu command bytes, %llu vertex bytes, %llu draws; engine fill %llu px, copy %llu px\n",
         (unsigned long long)st.command_bytes,(unsigned long long)st.vertex_bytes,(unsigned long long)st.draws,

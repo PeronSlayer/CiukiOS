@@ -92,6 +92,9 @@ static int finish(void *ctx)
 { (void)ctx; return m.comp ? cm_comp_finish(m.comp) : -ENODEV; }
 static int retain(void *ctx, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h)
 { (void)ctx; return m.comp ? cm_comp_retain(m.comp,pixels,stride,w,h) : -ENODEV; }
+/* round 4 (anim3d.h clear): the box filled by the engine's solid fill. */
+static int clear(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h)
+{ (void)ctx; return m.comp ? cm_comp_clear(m.comp,x,y,w,h) : -ENODEV; }
 static void close_client(void *ctx)
 {
     (void)ctx;
@@ -100,4 +103,4 @@ static void close_client(void *ctx)
 }
 const struct desk_gpu_backend desk_gpu_mesa={.name="mesa-savage",.query=query,.texture_need=cm_comp_texture_need,
     .open=open_client,.image=image,.load=load,.probe=probe,.draw=draw,.draw_exact=draw_exact,.present=present,.close=close_client,
-    .present_async=present_async,.finish=finish,.retain=retain};
+    .present_async=present_async,.finish=finish,.retain=retain,.clear=clear};
