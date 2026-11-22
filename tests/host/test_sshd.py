@@ -309,7 +309,8 @@ class KernelHooks(unittest.TestCase):
         self.assertIn("int display_capture_system(struct process *p, uint32_t record)", present)
         # review item 6: banded capture, no frame-sized contiguous allocation
         self.assertIn("fbdev_capture_rows(f.generation,y,rows", present)
-        self.assertIn("pmm_alloc_contig(band_pages)", present)
+        # fx-gamesquit round 2: plus one page for an 8-bit scanout's DAC table
+        self.assertIn("pmm_alloc_contig(band_pages+lut_page)", present)
         # re-review A: the band holds the 4-byte output, not the native bytes
         self.assertIn("unsigned band_rows=65536u/(f.width*4);", present)
         self.assertIn("unsigned band_bytes=band_rows*f.width*4;", present)

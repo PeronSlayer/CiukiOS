@@ -22,6 +22,23 @@ static int error(struct w32_loader *l, ULONG code, const char *reason, const cha
     }
     return 0;
 }
+/* fx-gamesquit round 4: one "[win32] module" record (kernel
+ * diagnostics.c) for a module placed away from its preferred base: name,
+ * preferred base, actual base and SizeOfImage, which the profile tools
+ * (scripts/symbol_map.py) need to resolve addresses inside it. Built-ins
+ * always load at their manifest bases, so the record is rare. */
+static void module_record(const struct w32_module *m) {
+    static const char digits[] = "0123456789abcdef";
+    char detail[40] = "relocated";
+    ULONG values[3] = {m->pe.preferred, (ULONG)(uintptr_t)m->pe.image, m->pe.size}, at = 9;
+    for (unsigned k = 0; k < 3; k++) {
+        detail[at++] = ':';
+        for (int shift = 28; shift >= 0; shift -= 4)
+            detail[at++] = digits[(values[k] >> shift) & 15];
+    }
+    detail[at] = 0;
+    w32_diag("module", m->name, detail);
+}
 static void clear_error(struct w32_loader *l) {
     w32_fill(&l->error, 0, sizeof(l->error));
 }
@@ -694,6 +711,8 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
         return 0;
     }
     m->builtin = builtin != 0;
+    if (!(flags & W32_LOAD_DATAFILE) && (ULONG)(uintptr_t)m->pe.image != m->pe.preferred)
+        module_record(m);
     if (flags & W32_LOAD_EXECUTABLE) {
         play_notify("loader","map");
         w32_diag("startup",m->name,"mapped");

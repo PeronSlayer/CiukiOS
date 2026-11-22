@@ -49,6 +49,7 @@ uint32_t w32r_host_gate(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c)
     if(op==CIUKI_SYS_FCNTL){assert(a==7);return 8;}
     if(op==CIUKI_SYS_CLOSE){assert(a==8);queued=0;wr_session_close(&session);session.pid=10;return 0;}
     if(op==CIUKI_SYS_SLEEP_MS){clock_ms+=(uint32_t)a;return 0;}
+    if(op==CIUKI_SYS_CLOCK_GETTIME)return (uint32_t)-38; /* fx-gamesquit: registry_broker.h timing */
     assert(a==8 && c<=1);
     struct ciuki_message *m=(void *)b;
     if(op==CIUKI_SYS_CHANNEL_SEND){

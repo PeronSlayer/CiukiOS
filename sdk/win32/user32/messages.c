@@ -669,7 +669,11 @@ void u32_dispatch_after(const MSG *m) {
      * decline, so the desktop ends its "Closing..." state. A destroyed
      * window sent CLOSE instead. */
     struct u32_window *w = u32_window(m->hwnd);
-    if (w && w->desktop_close && !w->destroying) {
+    /* fx-gamesquit: a dialog that called EndDialog while handling the close
+     * is ending, not declining (trial upd12n: Worms Armageddon's main menu,
+     * "declined-by-program" logged after its EndDialog(15)); its CLOSED
+     * follows when its owner destroys it. */
+    if (w && w->desktop_close && !w->destroying && !u32_dialog_ended(m->hwnd)) {
       static const uint8_t declined[4];
       w->desktop_close = 0;
       u32_wire(w, DESK_CLOSE_ACK, declined, sizeof(declined), -1);

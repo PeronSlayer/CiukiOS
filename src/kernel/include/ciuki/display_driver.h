@@ -56,6 +56,10 @@ struct display_mode_provider {
      * access, no safe point inside). */
     int (*lease_prepare)(const struct fb_device *, uint16_t);
     int (*lease_palette)(unsigned first, unsigned count, const uint8_t *bgr0);
+    /* fx-gamesquit round 3, optional: the DAC precision (6 or 8) the
+     * lease_palette loads use now, 0 when unknown; NULL: indexed_dac_bits.
+     * The screen read-back expands the loaded values as the DAC shows them. */
+    unsigned (*lease_dac_bits)(void);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;

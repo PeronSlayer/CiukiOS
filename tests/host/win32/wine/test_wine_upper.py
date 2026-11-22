@@ -378,6 +378,75 @@ class StagingTests(unittest.TestCase):
             self.assertFalse(wu.qualified_by_evidence(RECORD, name))
 
 
+class LinkMapTests(unittest.TestCase):
+    """fx-gamesquit round 4 (lead decision 1): every upper DLL and program
+    links with an lld-link map beside its PE (wu.MAP). A real link through
+    the clang driver as winegcc runs it for i686-windows (--no-default-config,
+    -Wl,-timestamp:0, -Wl,-base:, -Wl,-debug:dwarf, then llvm-objcopy
+    --strip-all): the stripped PE is byte-identical with and without the map,
+    so the recorded hashes hold, and the image's symbol map takes the map's
+    symbols (static functions too) instead of the export table."""
+    SOURCE = ('static int helper(int x) { return x * 5 + 3; }\n'
+              '__declspec(dllexport) int __stdcall WineApi(int x) { return helper(x) - 1; }\n'
+              'int __stdcall DllMain(void *h, unsigned r, void *p) { (void)h; (void)r; (void)p; return 1; }\n')
+
+    def test_map_beside_the_pe_leaves_the_pe_unchanged(self):
+        import shlex
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import symbol_map
+        parent = ROOT / 'build/host/win32'
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='wine-map-', dir=parent) as directory:
+            work = Path(directory)
+            (work / 'w.c').write_text(self.SOURCE)
+            subprocess.run(['clang', '--target=i686-windows', '-O1', '-fno-inline', '-c', 'w.c', '-o', 'w.o'],
+                           cwd=work, check=True)
+            pe = work / 'pe'
+            pe.mkdir()
+            base = 0x74000000
+            link = ['clang', '--target=i686-windows', '-fuse-ld=lld', '-shared', '-nostdlib', 'w.o',
+                    '-Wl,-entry:DllMain@12', '-Wl,-debug:dwarf', *shlex.split(wu.LDFLAGS + f' -Wl,-base:{base:#x}')]
+            # The same output name (the export table names the DLL), one link with the map, one without.
+            for folder, extra in (('mapped', shlex.split(wu.map_flag(wu.map_path(pe, 'wine.dll')))), ('plain', [])):
+                (work / folder).mkdir()
+                subprocess.run([*link, *extra, '-o', f'{folder}/wine.dll'], cwd=work, check=True)
+                subprocess.run(['llvm-objcopy', '--strip-all', f'{folder}/wine.dll', f'{folder}/stripped.dll'],
+                               cwd=work, check=True)
+            self.assertTrue((pe / 'wine.map').is_file())
+            self.assertFalse(list((work / 'plain').glob('*.map')))
+            self.assertEqual((work / 'mapped/stripped.dll').read_bytes(), (work / 'plain/stripped.dll').read_bytes())
+            (work / 'mapped/stripped.dll').rename(pe / 'wine.dll')
+            module = symbol_map.pe_module('/System/Win32/wine.dll', pe / 'wine.dll')
+            self.assertEqual((module['symbols_from'], module['base']), ('map', base))
+            names = {row[2] for row in module['symbols']}
+            self.assertTrue({'_WineApi@4', '_helper'} <= names, names)
+            # The staged copy carries its map, so the image build finds it.
+            staged = work / 'staged'
+            staged.mkdir()
+            (staged / 'wine.dll').write_bytes((pe / 'wine.dll').read_bytes())
+            upper_dlls.copy_link_map(pe / 'wine.dll', staged / 'wine.dll')
+            self.assertEqual((staged / 'wine.map').read_bytes(), (pe / 'wine.map').read_bytes())
+            self.assertEqual(symbol_map.pe_module('/x', staged / 'wine.dll')['symbols_from'], 'map')
+            (pe / 'wine.map').unlink()
+            upper_dlls.copy_link_map(pe / 'wine.dll', staged / 'wine.dll')   # no map: no stale copy
+            self.assertFalse((staged / 'wine.map').exists())
+
+    def test_map_is_part_of_the_recipe(self):
+        self.assertEqual(wu.map_path(Path('/b/pe'), 'hhctrl.ocx'), Path('/b/pe/hhctrl.map'))
+        with self.assertRaisesRegex(ValueError, 'commas or blanks'):
+            wu.map_flag('/build/a,b/x.map')
+        with self.assertRaisesRegex(ValueError, 'commas or blanks'):
+            wu.map_flag('/build/a b/x.map')
+        self.assertNotIn('map', wu.LDFLAGS)          # the other Wine lanes key their caches on LDFLAGS
+        _, parts = wu.recipe_key()
+        self.assertEqual(parts['map'], wu.MAP)       # a cache built without maps is rebuilt once
+        record = copy.deepcopy(RECORD)
+        record['recipe'].pop('map', None)
+        self.assertNotIn('link maps', wu.render(record))
+        record['recipe']['map'] = wu.MAP
+        self.assertIn(f'link maps `{wu.MAP}`', wu.render(record))
+
+
 class LocalBuildTests(unittest.TestCase):
     def setUp(self):
         if not (BUILD / 'build.json').is_file():

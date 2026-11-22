@@ -584,6 +584,13 @@ int savage_display_lease_prepare(const struct fb_device *f,uint16_t id)
  * (SavageLoadPalette has no wait), and the kernel is non-preemptible
  * (docs/design/execution-abi.md), so no mode transaction interleaves. A
  * failure disables the 8-bpp native path for later leases only. */
+/* fx-gamesquit round 3: the precision load_indexed scales the lease's
+ * entries to (SR1B as verified at the lease's begin), for the screen
+ * read-back; 0 without an 8-bpp lease. */
+unsigned savage_display_lease_dac_bits(void)
+{
+    return lease8 && (lease8_bits==6 || lease8_bits==8) ? lease8_bits : 0;
+}
 int savage_display_lease_palette(unsigned first,unsigned count,const uint8_t *bgr0)
 {
     if(!bgr0 || !count || first>255 || count>256-first)return -EINVAL;

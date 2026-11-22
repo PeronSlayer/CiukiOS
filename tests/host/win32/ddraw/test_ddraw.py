@@ -145,6 +145,9 @@ class DirectDrawTests(unittest.TestCase):
         self.assertIn('PASS',result.stdout)
         return result.stdout
     def test_exclusive_clipboard_pixels(self):self.execute('clipboard')
+    def test_span_blt_matches_the_per_pixel_reference(self):
+        # fx-gamesquit: blit.c's span transfer against the earlier per-pixel loop.
+        self.assertIn('PASS blt-differential',self.execute('blt-differential'))
     def test_failed_mode_retires_the_old_primary_before_returning(self):self.execute('failed-mode')
     def test_team17_directx2d_close_reopen_cycles(self):
         # fx-wormsrun: Worms Armageddon's DirectX2D.dll display sequence.

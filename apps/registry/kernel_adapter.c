@@ -24,8 +24,9 @@ static struct rb_kernel_link *link(void *p,uintptr_t lease)
     struct rb_kernel_link *l=k->links+slot-1;
     return l->refs&&l->serial==serial?l:NULL;
 }
-static int peer(struct rb_kernel_link *l,struct ciuki_credential *out)
+static int peer(struct rb_kernel *k,struct rb_kernel_link *l,struct ciuki_credential *out)
 {
+    k->peer_queries++;
     if(!l||l->retiring){fprintf(stderr,"[registry] lease refused check=%s\n",l?"retiring":"missing");return -ESRCH;}
     struct ciuki_security_args a={.endpoint_fd=l->wire.endpoint_fd};int e=call(CIUKI_SECURITY_QUERY_PEER,&a,NULL,out,64);
     if(e){fprintf(stderr,"[registry] lease refused check=query_peer fd=%d endpoint=%u error=%d\n",l->wire.endpoint_fd,l->wire.endpoint_generation,e);return e;}
@@ -37,18 +38,18 @@ static int peer(struct rb_kernel_link *l,struct ciuki_credential *out)
     return 0;
 }
 static int retain(void *p,uintptr_t lease)
-{struct rb_kernel_link *l=link(p,lease);struct ciuki_credential c;int e=peer(l,&c);if(e)return e;if(l->refs==UINT32_MAX)return -EAGAIN;l->refs++;return 0;}
+{struct rb_kernel_link *l=link(p,lease);struct ciuki_credential c;int e=peer(p,l,&c);if(e)return e;if(l->refs==UINT32_MAX)return -EAGAIN;l->refs++;return 0;}
 static void release(void *p,uintptr_t lease)
 {struct rb_kernel_link *l=link(p,lease);if(!l)return;if(!--l->refs){acct_sys_close(l->wire.endpoint_fd);memset(l,0,sizeof(*l));}}
 static int inspect(void *p,uintptr_t lease,struct rb_identity *out)
 {
-    struct rb_kernel *k=p;struct rb_kernel_link *l=link(p,lease);struct ciuki_credential c;int e=peer(l,&c);if(e)return e;
+    struct rb_kernel *k=p;struct rb_kernel_link *l=link(p,lease);struct ciuki_credential c;int e=peer(k,l,&c);if(e)return e;
     struct rb_identity current={0};int enabled=0;
     if(!k->account)return -EIO;e=k->account(k->context,c.uid,&current,&enabled);if(e)return e;
     if(!enabled||current.uid!=c.uid)return -EACCES;
     *out=current;out->session=c.session_id;out->interactive=c.session_id&&(c.flags&CIUKI_CRED_INTERACTIVE)?1u:0u;out->group_count=c.group_count;memcpy(out->groups,c.groups,sizeof(c.groups));
     out->role=l->wire.peer_role;out->process_generation=l->wire.peer_process_generation;
-    return peer(l,&c); /* account query may yield; lease must still name this peer */
+    return peer(k,l,&c); /* account query may yield; lease must still name this peer */
 }
 /* fx-sshchk decision 3: the account store's record of uid (profile, name),
  * for an administrator's load of a user who is not logged on. */
@@ -60,10 +61,13 @@ static int account(void *p,uint32_t uid,struct rb_identity *out,int *enabled)
     *out=current;out->session=0;out->interactive=0;out->group_count=0;memset(out->groups,0,sizeof(out->groups));
     return 0;
 }
+/* fx-gamesquit round 2: the per-request check, the accepted peer only
+ * (QUERY_PEER: endpoint generation and credential unchanged; broker.h). */
+static int live(void *p,uintptr_t lease){struct ciuki_credential c;return peer(p,link(p,lease),&c);}
 int rb_kernel_init(struct rb_kernel *k,struct rb_authority *a)
 {
     if(!k||!a)return -EINVAL;memset(k,0,sizeof(*k));
-    *a=(struct rb_authority){k,role,retain,release,inspect,account};return 0;
+    *a=(struct rb_authority){k,role,retain,release,inspect,account,live};return 0;
 }
 int rb_kernel_accept(struct rb_kernel *k,uintptr_t *lease,int *fd,uint32_t *generation)
 {
@@ -87,4 +91,5 @@ int rb_kernel_listen(struct rb_kernel *k)
 }
 void rb_kernel_shutdown(struct rb_kernel *k){if(k->listener){acct_sys_close(k->listener-1);k->listener=0;}}
 void rb_kernel_retire(struct rb_kernel *k,uintptr_t lease){struct rb_kernel_link *l=link(k,lease);if(l){l->retiring=1;release(k,lease);}}
-int rb_kernel_live(struct rb_kernel *k,uintptr_t lease){struct ciuki_credential c;return peer(link(k,lease),&c);}
+int rb_kernel_live(struct rb_kernel *k,uintptr_t lease){return live(k,lease);}
+uint32_t rb_kernel_peer_pid(struct rb_kernel *k,uintptr_t lease){struct rb_kernel_link *l=link(k,lease);return l?l->wire.peer_pid:0;}

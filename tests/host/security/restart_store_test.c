@@ -46,7 +46,7 @@ static int capture(void *p,unsigned scope,uint32_t uid,const void *v,size_t n){(
 static int account(void *p,uint32_t uid,struct rb_identity *c,int *enabled){int e=identity(p,1,c);assert(uid==1000);*enabled=1;return e;}
 static int authorize(void *p,uintptr_t lease,const struct rb_identity *c,unsigned scope,uint8_t *job,int replay){(void)p;(void)lease;(void)c;(void)scope;(void)job;(void)replay;return 0;}
 static int unused(void *p,uintptr_t lease,const uint8_t *job){(void)p;(void)lease;(void)job;return -EOPNOTSUPP;}
-static void fixtures(void){struct rb_authority a={NULL,role,retain,release,identity,NULL};struct rj_backend b={.read=absent,.write=capture,.account=account,.authorize=authorize,.apply=unused,.launch=unused};
+static void fixtures(void){struct rb_authority a={NULL,role,retain,release,identity,NULL,NULL};struct rj_backend b={.read=absent,.write=capture,.account=account,.authorize=authorize,.apply=unused,.launch=unused};
  struct rj_queue q;uint32_t sid[]={1,2,3};assert(!rj_open(&q,&a,&b,RJ_PERSONAL,1000,sid,42));
  struct rj_spec spec={.kind=RJ_PROGRAM,.mask=1,.source="",.target="",.executable="/a",.arguments="",.cwd="/"};uint64_t id;
  assert(!rj_admit(&q,1,&spec,&id));assert(!rj_admit(&q,1,&spec,&id));rj_close(&q);}

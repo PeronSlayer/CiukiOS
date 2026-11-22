@@ -9,6 +9,10 @@ struct rb_client {
     uint32_t endpoint,op,total,received;
     uint64_t request,last,expected,deadline;
     uint8_t *body;
+    /* fx-gamesquit: the link's cost since its last link-cost record (the
+     * T23 trial upd12n: hl.exe waited about 6 s on this service at start). */
+    uint32_t pid,requests,win32_requests;
+    uint64_t service_ms,max_ms,account_calls,account_ms,peer_checks;
 };
 struct rb_server {
     struct rb_kernel kernel;

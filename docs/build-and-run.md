@@ -833,6 +833,74 @@ program is stripped and `setup_program_sha256` is the installed file,
 `lua`/`desktop`/`tcc`/`netsurf` still describes the complete build outputs.
 Host tests: `tests/host/test_image_native_strip.py`.
 
+### Symbol map of a build (fx-gamesquit round 3)
+
+The image build writes `symbol-map.json.gz` beside the image (build output,
+never inside the image), so the address profiles a trial machine logs can be
+named against that build's own binaries. One record per module the build
+produced: path in the image, kind (`kernel`, `pe`, `elf`), load ranges and
+symbols as absolute addresses. Format and parser: `scripts/symbol_map.py`.
+
+- Built-in PE DLLs and programs: `make apps` links every PE with
+  `LINK=/map` in the environment (`apps/build_apps.py`; lld-link prepends
+  `LINK` to its command line as MSVC link.exe does, so a recipe's own
+  `/map:<file>` still wins). Each link leaves `<output stem>.map` beside its
+  PE (`opengl32.py` keeps its own in `opengl32-objects/`). The PE bytes do
+  not change. A map is used only when it describes the same link: preferred
+  load address, timestamp (unless a `/brepro` "Repro mode" map) and every
+  exported address of the PE present in it. Otherwise the PE's export table
+  is used and the record says `symbols_from: exports`.
+- The cached Wine "upper" DLLs and programs (`scripts/win32/wine_upper.py`,
+  fx-gamesquit round 4): every link of the recipe adds
+  `-Wl,-map:<cache>/pe/<stem>.map` (recipe field `map`; winegcc passes the
+  option to lld-link unchanged). The map is a side file, so the PE hashes of
+  `config/wine-upper.json` do not move, but the recipe key does: the first
+  `make upper` after the change rebuilds the set once. `upper_dlls.py` copies
+  each map beside its staged PE, where the symbol map finds it. Until that
+  rebuild, and for the other cached Wine lanes (`wsh.py`, `wine_help.py`,
+  `wine9_d3d.py`), the records stay `symbols_from: exports`.
+- Native programs and services (ELF32 ET_EXEC, all at 0x400000): their
+  `.symtab`, which `--strip-debug` keeps.
+- The kernel: the complete `build/f0/VMM.ELF`.
+- `identity` is the installed identity (the SHA-256 of the image's
+  `/System/SFC.LST`, the value `ciuki-update status` reports and the name of
+  the deploy's log folder `legacy/local/physical/<identity>/`).
+- `scripts/ciuki_deploy.py` copies the map into each deploy log folder it
+  collects (`deploy-<timestamp>/symbol-map.json.gz`) when the map's identity
+  is the deployed one; the journal's `symbol-map` step says `copied`,
+  `other-identity` (an intermediate part of a split update, or a newer build)
+  or `absent`. For an image written with `dd`, copy the map from beside that
+  image yourself.
+
+Resolving a trial's profile records (`[3d] prof` 4 KiB pages and `[3d] prof64`
+64-byte lines of a present-lease holder, Win32 games included, and `[fault] ...
+eip=`):
+
+```bash
+python3 scripts/symbol_map.py profile --map legacy/local/physical/<identity>/deploy-<ts>/symbol-map.json.gz \
+    [--identity <hex prefix>] [--pid N] legacy/local/physical/<identity>/net/boot-*.log
+python3 scripts/symbol_map.py lookup --map build/f0/symbol-map.json.gz [--program desktop] 703e1234 c052f900
+```
+
+An address in 0x400000–0x6fffffff belongs to the program the pid runs
+(`[launch-stage] name=<program> pid=<pid>`): it resolves against a native
+program of the build, and a Win32 program's own code stays an address. An
+export-only module prints the module offset first and the preceding export
+only as a hint (`USER32.DLL+0x40dc0 ~EnableWindow+0x2b0`).
+
+A DLL the Win32 loader places away from its preferred base writes one
+`[win32] module pid=<pid> name=<dll> preferred=<hex> base=<hex> size=<hex>`
+record (fx-gamesquit round 4: `sdk/win32/ldr/loader.c` sends it, the kernel
+checks that the range is mapped by that process and writes at most 64 per
+process). `profile` applies it to that pid until its `[win32] exit`: the
+address resolves against the map's module of that name at its preferred base
+and prints `@<actual base>` (`TDLL.DLL!_helper+0x2 @00a10000`), or, for a DLL
+the build did not produce (a game's own DLL), `<dll>+<rva>`. By hand:
+`lookup --relocated <dll>:<preferred>:<base>:<size> <address>`. Built-ins
+always load at their manifest bases, so the record is rare.
+Host tests: `tests/host/test_symbol_map.py`, `tests/host/win32/test_loader.py`
+(the loader's record), `tests/host/win32/diagnostics` (the kernel's checks).
+
 
 ### Unattended hardware sweep
 
