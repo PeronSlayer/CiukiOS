@@ -4,7 +4,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <sys/time.h>
-#include "main/dlopen.h"
 __declspec(dllimport) unsigned long __stdcall GetTickCount(void);
 __declspec(dllimport) void __stdcall Sleep(unsigned long);
 int gettimeofday(struct timeval *t,void *zone) {
@@ -12,9 +11,6 @@ int gettimeofday(struct timeval *t,void *zone) {
 }
 int usleep(unsigned us) { Sleep((us+999)/1000); return 0; }
 int ffs(int x) { unsigned n; __asm__("bsfl %1,%0":"=r"(n):"r"((unsigned)x):"cc"); return x ? (int)n+1 : 0; }
-void *_mesa_dlopen(const char *name,int flags) { (void)name; (void)flags; return 0; }
-GenericFunc _mesa_dlsym(void *handle,const char *name) { (void)handle; (void)name; return 0; }
-void _mesa_dlclose(void *handle) { (void)handle; }
 int sched_yield(void) { Sleep(0); return 0; }
 /* fx-gap61: radeon_bo_legacy.c rounds buffer objects to the page size (i386: 4 KiB). */
 int getpagesize(void) { return 4096; }

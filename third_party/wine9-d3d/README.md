@@ -187,3 +187,31 @@ handlers and extension tables already expose the supported modes. This is
 hardware state selection inside Wine's existing FFP backend, without a
 software combiner, fabricated extension, removed backend or new panic path.
 See [the source comparison and limits](../../docs/design/direct3d-limited-texture-env.md).
+
+## fx-d3dsav changes (2026-11-22)
+
+- `ddraw/main.c` (new section of the patch): `ddraw_ciuki_authored()`. At the
+  first DirectDraw entry point of the process Wine's DirectDraw creates a
+  WineD3D object with `DDRAW_WINED3D_FLAGS` once; when the GL adapter cannot be
+  created (the GL provider refuses WineD3D: no nominated Mesa driver for the
+  display) and `LoadLibraryA("ddraw.dll")` is another module (the authored
+  DirectDraw, because the loader gave this DirectDraw to a Direct3D client as
+  the separate module `wineddraw.dll`), `DirectDrawCreate`,
+  `DirectDrawCreateEx`, `DirectDrawEnumerateA` and `DirectDrawEnumerateExA`
+  forward to it. One record through ntdll's `w32_diag`
+  (`load wineddraw.dll direct3d:wined3d-gl | direct3d:authored-fallback-gl-refused |
+  direct3d:wined3d-no3d-gl-refused`). Under the whole-process shim the
+  upstream NO3D retry stays.
+- `ddraw/ddraw.c`: `DirectDrawCreateClipper` forwards to the same authored
+  DirectDraw in that case (its clippers belong to its objects).
+- `ddraw/ddraw_private.h`: the helper's declaration.
+- `wined3d/state.c`: the legacy texture-environment helper treats DXT1-DXT5
+  as RGBA textures (`legacy_s3tc`): Wine's format table gives compressed
+  formats no channel sizes, and WineD3D samples them as the RGBA S3TC GL
+  formats (`utils.c`). Before this, ValidateDevice refused every stage that
+  sampled a DXTn texture on Savage, SiS 300 and Rage 128.
+
+The DXTn formats themselves come from Mesa: `GL_EXT_texture_compression_s3tc`
+appears on Savage4-class chips once Mesa finds libtxc_dxtn
+(`third_party/libtxc_dxtn`, `sdk/mesa/dxtn.c`). Design record:
+[direct3d-savage-qualification.md](../../docs/design/direct3d-savage-qualification.md).

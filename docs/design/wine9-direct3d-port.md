@@ -384,3 +384,11 @@ its separate UBSan oracle and devctl uniqueness check pass. These process
 failures are not leak-clean acceptance. No leak option or sandbox policy was
 changed. The graphics candidates remain unqualified until that evidence and
 the lead-owned integration/runtime/title/hardware gates are complete.
+
+## fx-d3dsav (2026-11-22)
+
+Direct3D through DirectDraw is selected automatically for Direct3D clients,
+with a per-process fallback to the authored DirectDraw when the GL provider
+refuses WineD3D; Savage exposes S3TC (libtxc_dxtn linked into Mesa) and the
+legacy texture-environment validator accepts DXT1-5. Design record:
+[direct3d-savage-qualification.md](direct3d-savage-qualification.md).

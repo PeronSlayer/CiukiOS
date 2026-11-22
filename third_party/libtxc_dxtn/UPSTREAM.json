@@ -1,0 +1,16 @@
+{
+  "name": "libtxc_dxtn 1.0 (S3TC/DXTn compression and decompression), as integrated into Mesa",
+  "author": "Roland Scheidegger",
+  "license": "MIT",
+  "url": "https://archive.mesa3d.org/mesa-21.3.9.tar.xz",
+  "archive_sha256": "91fe6f20339884e37a7c47bfba42fb1cd397512c9ed5ad423de369f047cd8b5c",
+  "archive_path": "mesa-21.3.9/src/mesa/main/texcompress_s3tc_tmp.h",
+  "files": {
+    "texcompress_s3tc_tmp.h": "7fcbd8f1f02341b4f871806547da57f186c77748563d87a944ab7aeeddc012cd"
+  },
+  "upstream_commits": {
+    "04396a134f003aece573df593acfa1ab4418ffe8": "mesa: Import libtxc_dxtn sources (Mesa 17.3)",
+    "f7daa737": "mesa: Combine libtxc_dxtn sources into texcompress_s3tc_tmp.h (Mesa 17.3)"
+  },
+  "changes": "none: byte-identical copy of the pinned archive member"
+}

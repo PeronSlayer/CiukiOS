@@ -113,6 +113,7 @@ void w32_ldr_process_detach(struct w32_loader *);
 struct w32_module *w32_ldr_module(struct w32_loader *, const char *);
 const char *w32_ldr_store_name(const struct w32_loader *, const char *); /* fx-d3dinteg */
 const char *w32_ldr_import_name(const struct w32_loader *, const char *, const char *); /* fx-d3dinteg */
+int w32_ldr_d3d_client(const void *, ULONG); /* fx-d3dsav: the image holds an IID_IDirect3D[2,3,7] */
 void *w32_ldr_proc(struct w32_loader *, struct w32_module *, const char *, ULONG, ULONG);
 int w32_ldr_thread_attach(struct w32_loader *, struct w32_teb *);
 void w32_ldr_thread_detach(struct w32_loader *, struct w32_teb *);

@@ -12,6 +12,22 @@
 #endif
 void d3d_native_lease(int available) { model.no_lease=!available; }
 unsigned d3d_native_driver(void) { return D3D_DRIVER_ID; }
+/* fx-d3dsav: a DXTn input is sampled from a texture Mesa holds in its S3TC
+ * format (Savage: the hardware TFT_S3TC4Bit/4A4Bit/4CA4Bit formats of
+ * savagetex.c), never decompressed by WineD3D or Mesa. Read after the draw,
+ * on unit 0, as the legacy check below reads the environments. */
+int d3d_native_s3tc(void);
+void d3d_native_check_compressed(void) {
+    assert(d3d_native_s3tc());
+    GLint saved=0;w32_glGetIntegerv(0x84e0 /* GL_ACTIVE_TEXTURE_ARB */,&saved);
+    w32_glActiveTextureARB(GL_TEXTURE0_ARB);
+    GLint compressed=0,internal=0;
+    w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,0,0x86a1 /* GL_TEXTURE_COMPRESSED_ARB */,&compressed);
+    w32_glGetTexLevelParameteriv(GL_TEXTURE_2D,0,0x1003 /* GL_TEXTURE_INTERNAL_FORMAT */,&internal);
+    w32_glActiveTextureARB(saved);assert(!w32_glGetError());
+    assert(compressed && internal>=0x83f0 && internal<=0x83f3); /* GL_COMPRESSED_RGB(A)_S3TC_DXT1/3/5_EXT */
+    printf("PASS S3TC texture sampled compressed internal=%04x\n",(unsigned)internal);
+}
 void d3d_native_check_legacy(unsigned frame) {
     if(D3D_DRIVER_ID!=1 && D3D_DRIVER_ID!=3 && D3D_DRIVER_ID!=6)return;
     GLint saved=0;w32_glGetIntegerv(0x84e0 /* GL_ACTIVE_TEXTURE_ARB */,&saved);
@@ -169,8 +185,10 @@ void d3d_native_application_readback(int begin) {
     }
 }
 void d3d_native_surface_close(int hardware) {
-    extern int d3d_formats_only;
-    assert(hardware && (model.opens || d3d_formats_only) && model.opens==model.closes && !model.service->drm);
+    extern int d3d_formats_only, d3d_gl_refused;
+    /* fx-d3dsav: with the GL provider refused no GPU client may ever open. */
+    assert(!d3d_gl_refused || !model.opens);
+    assert(hardware && (model.opens || d3d_formats_only || d3d_gl_refused) && model.opens==model.closes && !model.service->drm);
     assert(DeleteDC(model.dc));model.dc=0;
     printf("D3D_MESA teardown opens=%u closes=%u presents=%u uploads=%u\n",model.opens,model.closes,model.presents,model.uploads);
     D3D_EXTRA_CLEANUP

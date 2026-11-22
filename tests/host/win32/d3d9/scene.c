@@ -51,6 +51,7 @@ extern unsigned d3d_native_selected_presents(void);
 extern void d3d_native_check_flip(unsigned,int);
 extern void d3d_native_check_draw(int);
 extern void d3d_native_check_legacy(unsigned);
+extern void d3d_native_check_compressed(void);
 extern void d3d_native_fail_present(int),d3d_native_swap_guard(void);
 extern void d3d_native_lease(int),d3d_native_caps_only(void),d3d_native_start_scene(void);
 extern void d3d_native_focus(int);
@@ -142,7 +143,7 @@ void scene(void) {
     CHECK(IDirectDraw7_CreateSurface(dd,&desc,&texture,NULL));
     DDSURFACEDESC2 lock={.dwSize=sizeof(lock)};
     CHECK(IDirectDrawSurface7_Lock(texture,NULL,&lock,DDLOCK_WAIT,NULL));
-    void *bits=lock.lpSurface;int pitch=lock.lPitch;
+    void *bits=lock.lpSurface;int pitch=lock_pitch(&lock);
 #else
     d3d_native_lease(0);
     TYPE(IDirect3D) *d3d=FACTORY(D3D_SDK_VERSION);
@@ -211,7 +212,7 @@ void scene(void) {
             CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_SELECTARG1));
             CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG1));
             CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,
-                (d3d_texture_format==21 || d3d_texture_format==25 || d3d_texture_format==26)?D3DTA_TEXTURE:D3DTA_CURRENT));
+                alpha_texture()?D3DTA_TEXTURE:D3DTA_CURRENT));
         } else if(frame==4) {
             CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_ADD));
             CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));
@@ -240,6 +241,7 @@ void scene(void) {
 #if D3D_VERSION == 7
         d3d_scene_cost();
         d3d_native_check_legacy(frame);
+        if(!frame && compressed_texture())d3d_native_check_compressed();
         d3d_native_check_draw(!(flip_count&1));
         if(d3d_readback)application_readback(target);
         if(!d3d_draw_only) {
@@ -257,6 +259,7 @@ void scene(void) {
         }
 #else
         d3d_scene_cost();d3d_native_check_legacy(frame);
+        if(!frame && compressed_texture())d3d_native_check_compressed();
         CHECK(CALL(Present,NULL,NULL,NULL,NULL));
         assert(d3d_native_presents()>presented);
 #endif
@@ -279,7 +282,7 @@ void scene(void) {
     assert(IDirectDrawSurface7_IsLost(primary)==DDERR_SURFACELOST);
     CHECK(IDirectDrawSurface7_Restore(primary));CHECK(IDirectDrawSurface7_Restore(depth));
     CHECK(IDirectDrawSurface7_IsLost(primary));CHECK(IDirectDrawSurface7_IsLost(target));
-    CHECK(IDirectDrawSurface7_Lock(texture,NULL,&lock,DDLOCK_READONLY|DDLOCK_WAIT,NULL));check_texture(lock.lpSurface,lock.lPitch);
+    CHECK(IDirectDrawSurface7_Lock(texture,NULL,&lock,DDLOCK_READONLY|DDLOCK_WAIT,NULL));check_texture(lock.lpSurface,lock_pitch(&lock));
     CHECK(IDirectDrawSurface7_Unlock(texture,NULL));
     CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
     CHECK(CALL(BeginScene));

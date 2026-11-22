@@ -76,7 +76,7 @@ static void limited_validation(SceneDevice *device) {
     CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG1));
     expect_validation(device,D3DERR_UNSUPPORTEDALPHAOPERATION); /* MODULATE color, replaced alpha. */
     CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_SELECTARG1));
-    int alpha=d3d_texture_format==21 || d3d_texture_format==25 || d3d_texture_format==26;
+    int alpha=alpha_texture();
     expect_validation(device,alpha?D3D_OK:D3DERR_UNSUPPORTEDALPHAOPERATION);
     CHECK(CALL(SetTextureStageState,0,D3DTSS_ALPHAOP,D3DTOP_MODULATE));
     expect_validation(device,alpha?D3DERR_UNSUPPORTEDALPHAOPERATION:D3D_OK);

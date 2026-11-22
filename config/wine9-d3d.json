@@ -19,24 +19,24 @@
     "ddraw.dll": {
       "base": 1965555712,
       "license": "LGPL-2.1-or-later",
-      "sha256": "56cf4645a359ff6c948c1fa70be5dd61b4db54625e2ab3a110d37ac66e1ccc35",
+      "sha256": "469f094e853c9c8ec770d4474b0993638dc46db973971fc5ea61a36b220385d4",
       "size_of_image": 352256,
       "staged_name": "wineddraw.dll"
     },
     "wined3d.dll": {
       "base": 1962934272,
       "license": "LGPL-2.1-or-later",
-      "sha256": "65ed61efbc40d186a2a1484e718acbe7d49fa0a4d8616364e49efb8da706d824",
+      "sha256": "2f6d30dd8a3c9dd054b63550fabdfb44dc1c66abd22c73b5d1ceca994582415f",
       "size_of_image": 2289664,
       "staged_name": "wined3d.dll"
     }
   },
   "image_staged": true,
   "ldflags": "--no-default-config -Wl,-timestamp:0",
-  "platform_patch_sha256": "ebd642d6266f7cbd7c675875664230b65e4044272531418f64e0ba853ee21a7a",
-  "recipe_sha256": "3cd690a66613b5e8060c441861f65b28afba7968feda92a2d0576366df34f404",
+  "platform_patch_sha256": "274b3e2ded5186a2a33b2a718df4913e3ad19075018c93eb186d671995ef4aa7",
+  "recipe_sha256": "47ac2a40df9a70c517e3ff44f8923380fbf1662be479a9a8d84f038600ff1d2a",
   "runtime_qualified": false,
   "schema": 1,
-  "selection": "ddraw-wined3d@1 shim (SHIMS.INI or the AppCompat override); default: the authored ddraw.dll",
+  "selection": "Direct3D clients (a module holding IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3 or IID_IDirect3D7) bind their ddraw.dll imports to wineddraw.dll; ddraw-wined3d@1 (SHIMS.INI or the AppCompat override) decides instead; default: the authored ddraw.dll, also when the GL provider refuses WineD3D",
   "version": "wine-9.0"
 }

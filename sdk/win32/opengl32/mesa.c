@@ -26,6 +26,7 @@ struct mesa_state {
     unsigned frames,window_frames,fallback;
     uint64_t window_ms;
     unsigned window_swapping; /* fx-glwindow: the desktop was told of the first windowed swap */
+    unsigned gl_errors; /* fx-d3dsav: nonzero glGetError answers of a rendering context */
 };
 static struct shared_device *shared;
 static int open_error; /* fx-q3native: the kernel's answer to the last DRM_OPEN */
@@ -249,8 +250,26 @@ int gl_mesa_bind(struct gl_context *c) {
     c->path_hardware=1; c->path_reason="mesa";
     return 1;
 }
+/* fx-d3dsav: GL errors of a rendering context, the "no GL errors" evidence
+ * of Direct3D over WineD3D (whose checkGLcall reads glGetError after its GL
+ * calls while the d3d ERR channel is on, the Wine default) and of any GL
+ * program. The first error of a context is recorded with its value, the
+ * total once at context close; capability contexts (Wine's caps probing,
+ * which tolerates errors by design) are not counted. */
+static void error_record(struct gl_context *c,struct mesa_state *m,unsigned value) {
+    if(c->capability || !value || ++m->gl_errors!=1) return;
+    char line[256]; unsigned at=0;
+    text(line,&at,"[gl] mesa error="); number(line,&at,"",value);
+    number(line,&at," c=",(uintptr_t)c->handle);
+    text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
+}
 void gl_mesa_close(struct gl_context *c) {
     struct mesa_state *m=c->mesa_private; if(!m) return;
+    if(m->gl_errors) {
+        char line[256]; unsigned at=0;
+        number(line,&at,"[gl] mesa errors=",m->gl_errors); number(line,&at," c=",(uintptr_t)c->handle);
+        text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
+    }
     cm_destroy(m->context); c->mesa_private=0;
     if(!--m->shared->refs) {
         cm_device_close(m->shared->device); if(shared==m->shared) shared=0; gl_dealloc(m->shared);
@@ -281,11 +300,12 @@ int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,unio
     }
     struct mesa_state *m=c->mesa_private;
     if(!cm_make_current(m->context)) { gl_error(c,GL_INVALID_OPERATION); return 1; }
-    if(id==ID_glGetError && c->error) { result->i=c->error; c->error=0; return 1; }
+    if(id==ID_glGetError && c->error) { result->i=c->error; c->error=0; error_record(c,m,(unsigned)result->i); return 1; }
     switch(id) {
 #include "mesa_dispatch.inc"
     default: cm_error(GL_INVALID_OPERATION); break;
     }
+    if(id==ID_glGetError) error_record(c,m,(unsigned)result->i);
     struct cm_cost cost; cm_get_cost(m->context,&cost);
     if(cost.error) cm_error(GL_INVALID_OPERATION);
     if(!c->mesa_independent_planes && (id==ID_glFlush || id==ID_glFinish)) {
