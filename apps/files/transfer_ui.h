@@ -97,7 +97,9 @@ static inline const char *fm_error_reason(int error)
     default: return D_("files", N_("The operation failed."));
     }
 }
-static inline void fm_retry_dialog(struct du_ui *ui,int id,const struct transfer_view *v)
+/* 0 shown; DU_DIALOG_REFUSED (fx-nestdlg round 2): the owner's stack is full,
+ * the caller answers Cancel. The same for fm_replace_dialog. */
+static inline int fm_retry_dialog(struct du_ui *ui,int id,const struct transfer_view *v)
 {
     const char *buttons[]={D_("files", N_("&Retry")),D_("files", N_("Cancel"))};
     char text[DU_DIALOG_TEXT];
@@ -106,7 +108,7 @@ static inline void fm_retry_dialog(struct du_ui *ui,int id,const struct transfer
         v->kind==FM_DELETE ? D_("files", N_("Error Deleting File or Folder")) : D_("files", N_("Error Reading File or Folder"));
     snprintf(text,sizeof(text),D_("files", N_("Cannot process '%.120s':\n%s\n\nCorrect the problem and click Retry, or click Cancel to stop the operation.")),
         fm_basename(v->source),fm_error_reason(v->retry_error));
-    du_message(ui,id,title,text,DU_DLG_ICON_ERROR,buttons,2,0,1);
+    return du_message(ui,id,title,text,DU_DLG_ICON_ERROR,buttons,2,0,1);
 }
 /* fx-17: the outcome of a finished copy/move/delete, Windows 98 Explorer
  * style. A failure names the item and the reason; a removed medium names
@@ -187,7 +189,7 @@ static inline void fm_dialog_time(char *out, size_t n, int64_t stamp)
     /* fx-w98audit: local time (the system zone), as the Details view shows the same file; it was UTC. */
     if (stamp>0 && desk_localtime(&when,&t)) strftime(out,n,"%Y-%m-%d %H:%M",&t);
 }
-static inline void fm_replace_dialog(struct du_ui *ui, int id, const struct transfer_view *v)
+static inline int fm_replace_dialog(struct du_ui *ui, int id, const struct transfer_view *v)
 {
     const char *const buttons[]={D_("files", N_("&Yes")),D_("files", N_("Yes to &All")),D_("files", N_("&No")),D_("files", N_("Cancel"))};
     char text[DU_DIALOG_TEXT], a1[48], a2[48], t1[24], t2[24];
@@ -204,8 +206,8 @@ static inline void fm_replace_dialog(struct du_ui *ui, int id, const struct tran
                  "Would you like to replace the existing file\n\t%s, modified %s\n\nwith this one?\n\t%s, modified %s")),
                  name, a1, t1[0] ? t1 : "-", a2, t2[0] ? t2 : "-");
     }
-    du_message(ui, id, v->prompt_dir ? D_("files", N_("Confirm Folder Replace")) : D_("files", N_("Confirm File Replace")), text,
-               DU_DLG_ICON_QUESTION, buttons, 4, 0, 3);
+    return du_message(ui, id, v->prompt_dir ? D_("files", N_("Confirm Folder Replace")) : D_("files", N_("Confirm File Replace")), text,
+                      DU_DLG_ICON_QUESTION, buttons, 4, 0, 3);
 }
 /* A bounded summary cannot name every retained descendant. Both front ends
  * follow it with one warning per original, on acknowledgement, not on a

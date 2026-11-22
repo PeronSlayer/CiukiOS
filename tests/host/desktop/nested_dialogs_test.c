@@ -64,6 +64,9 @@ static void frame(const char *name)
     if (!out) return;
     char path[1024]; snprintf(path, sizeof(path), "%s/nestdlg-%s.xrgb", out, name);
     FILE *f = fopen(path, "wb"); assert(f); assert(fwrite(pixels, 4, W * H, f) == W * H); fclose(f);
+    /* The harness's review copies (frame_review.py) take the size from here. */
+    snprintf(path, sizeof(path), "%s/nestdlg-%s.size", out, name);
+    f = fopen(path, "w"); assert(f); fprintf(f, "%d %d\n", W, H); fclose(f);
 }
 static uint32_t at(int x, int y) { return pixels[(size_t)y * W + (size_t)x]; }
 
@@ -225,11 +228,88 @@ static void result_from_parent(void)
     puts("PASS fx-nestdlg on_result runs for the owner: a dialog it opens stacks on the owner");
 }
 
+/* fx-nestdlg round 2 (lead decision 4): at full depth a new dialog never
+ * replaces the current one. It is refused with the beep (and the caption
+ * flash inside the window), the constructor returns DU_DIALOG_REFUSED, and a
+ * caller that ignores it and keeps writing to u->dialog writes to a scratch
+ * that the toolkit discards: the open dialog is unchanged. */
+static int refused_result = 1;
+static void careless_changed(struct du_ui *u, const struct du_event *e, void *ctx)
+{
+    (void)ctx;
+    if (e->type != DU_EV_ACTIVATE || e->id != NEXT) return;
+    refused_result = du_message(u, 777, "Refused", "A sixth dialog.", DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+    /* What a caller that does not check writes after the constructor. */
+    u->dialog.on_result = result_owner; u->dialog.id = 778;
+    snprintf(u->dialog.title, sizeof(u->dialog.title), "clobbered");
+}
+static void full_depth_refused(void)
+{
+    du_init(&ui, pixels, W, H); ui.event = event; ui.sound = sound; ui.focused_window = 1;
+    open_level(0);
+    for (unsigned n = 1; n < 5; n++) { du_dialog_nest(&ui); open_level(n); }   /* the program stacks them (du_dialog_nest) */
+    assert(du_dialog_depth(&ui) == DU_DIALOG_DEPTH && levels_count == DU_DIALOG_DEPTH && ui.dialog.id == BASE + 4);
+    ui.dialog.changed = careless_changed; ui.dialog.focus = 5;
+    unsigned top = ui.dialog.serial; struct du_rect box = ui.dialog.box;
+    char field[DU_TEXT_MAX]; snprintf(field, sizeof(field), "%s", ui.dialog.items[5].text);
+
+    /* From the top dialog's callback (FROM_DIALOG): refused, restored when it returns. */
+    unsigned before = beeps; event_count = 0;
+    click_item(4);
+    assert(refused_result == DU_DIALOG_REFUSED && beeps == before + 1 && beep_last == SOUND_INFORMATION);
+    assert(!ui.dialog_parked && ui.dialog.serial == top && ui.dialog.id == BASE + 4 && !strcmp(ui.dialog.title, "Level 5"));
+    assert(ui.dialog.changed == careless_changed && !ui.dialog.on_result && ui.dialog.box.x == box.x && ui.dialog.box.w == box.w);
+    assert(!strcmp(ui.dialog.items[5].text, field) && du_dialog_depth(&ui) == DU_DIALOG_DEPTH && levels_count == DU_DIALOG_DEPTH);
+    assert(!last_dialog());
+    assert(ui.dialog_flash == 6);
+    for (unsigned k = 0; k < DU_DIALOG_DEPTH; k++) assert(du_dialog_level(&ui, k)->id == BASE + (int)k);
+    frame("refused");
+
+    /* From the program (du_dialog_nest, outside any callback): every
+     * constructor refuses; the scratch takes the program's writes and goes
+     * at the toolkit's next turn (input, tick or paint). */
+    static const char *const buttons[2] = {"OK", "Cancel"};
+    du_dialog_nest(&ui);
+    assert(du_property_sheet(&ui, 880, "Sheet", 300, 200, NULL, 0) == DU_DIALOG_REFUSED);
+    assert(ui.dialog_parked && ui.dialog.sheet == 1 && du_dialog_id(&ui) == 880 && levels_count == DU_DIALOG_DEPTH + 1);
+    assert(du_property_control(&ui, 4, DU_EDIT, 881, (struct du_rect){10, 10, 100, 22}, "scratch"));   /* the scratch is a real sheet */
+    du_dialog_close(&ui);   /* closes the scratch only */
+    assert(!ui.dialog.kind && du_dialog_depth(&ui) == DU_DIALOG_DEPTH && ui.dialog_parked);
+    du_tick(&ui, now);
+    assert(!ui.dialog_parked && ui.dialog.serial == top && levels_count == DU_DIALOG_DEPTH);
+    before = beeps;
+    du_dialog_nest(&ui); assert(du_input_box(&ui, 882, "Name", "Name:", "x") == DU_DIALOG_REFUSED); ui.dialog.on_result = result_owner;
+    du_dialog_nest(&ui); assert(du_form_dialog(&ui, 883, "Form", "", 300, 200, buttons, 2, 1) == DU_DIALOG_REFUSED);   /* replaces the scratch */
+    du_dialog_nest(&ui); assert(du_progress(&ui, 884, "Copying...", "c.txt", 1, 10) == DU_DIALOG_REFUSED);
+    du_dialog_nest(&ui); assert(du_file_dialog(&ui, 885, 1, "Save As", "/", "a.txt", NULL, NULL) == DU_DIALOG_REFUSED);
+    du_dialog_nest(&ui); assert(du_find_dialog(&ui, 886, 0, NULL, NULL, NULL) == DU_DIALOG_REFUSED);
+    du_dialog_nest(&ui); assert(du_color_dialog(&ui, 887, 0xff0000, NULL, 0) == DU_DIALOG_REFUSED);
+    du_dialog_nest(&ui); assert(du_font_dialog(&ui, 888, NULL, NULL, 0, 0, NULL, NULL) == DU_DIALOG_REFUSED);
+    struct du_folder_options fo = {.title = "Browse"};
+    du_dialog_nest(&ui); assert(du_folder_dialog(&ui, 889, &fo) == DU_DIALOG_REFUSED);
+    assert(du_dialog_alert(&ui, DU_DLG_ICON_ERROR, NULL, "no room") == -1);
+    /* One beep per refusal: the first parks; while parked the next ones
+     * replace the scratch (already refused) and stay silent. */
+    assert(beeps == before + 1 && ui.dialog_parked && levels_count == DU_DIALOG_DEPTH + 1);
+    ui.dirty = 1; du_render(&ui);
+    assert(!ui.dialog_parked && ui.dialog.serial == top && !ui.dialog.on_result && levels_count == DU_DIALOG_DEPTH);
+
+    /* Keys still go to the top dialog; Esc unwinds the stack. */
+    for (unsigned k = 5; k-- > 0;) {
+        assert(ui.dialog.id == BASE + (int)k);
+        key(DU_KEY_ESC);
+    }
+    assert(!ui.dialog.kind && !du_dialog_depth(&ui) && !levels_count);
+    du_dialog_close_all(&ui);
+    puts("PASS fx-nestdlg full depth: a sixth dialog is refused (beep, flash, DU_DIALOG_REFUSED), never replaces the top; careless writes land in a discarded scratch");
+}
+
 int main(int argc, char **argv)
 {
     out = argc > 1 ? argv[1] : NULL;
     five_levels();
     progress_owned_prompt();
     result_from_parent();
+    full_depth_refused();
     return 0;
 }

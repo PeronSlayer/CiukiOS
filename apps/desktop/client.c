@@ -4043,6 +4043,7 @@ static void request_close(struct desktop *d, int i, int modal)
     if (modal) i=desk_modal_target(d,i);
     struct desk_client *c=&d->clients[i];
     if (c->internal==DESK_INTERNAL_TRANSFER) { desk_folder_cancel(d); return; }
+    if (c->internal==DESK_INTERNAL_TRANSFER_PROMPT) { desk_folder_prompt_cancel(d); return; }   /* fx-nestdlg round 2: Close is Cancel */
     if (c->internal) { desk_drop_client(d,i); return; }
     if (c->closing) return;
     c->closing=1; c->close_sent_ns=d->now_ns ? d->now_ns : 1; c->close_later=0;

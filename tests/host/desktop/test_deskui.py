@@ -47,6 +47,8 @@ NESTDLG_FRAMES = {
     "nestdlg-flash-done.xrgb": "ce705b1708a5a925ab0ff4318412d06fb84455dc5bf06296a32b0a4bf8a864d8",
     "nestdlg-flash-inverted.xrgb": "1b1519e717dc010d46415e3605d9d4447613bcc606efc0f1b9accc6793c3d300",
     "nestdlg-progress-prompt.xrgb": "14b6ab59711625b41ab1af09c93e74029b62dd9572801b01f686cd83c6b17869",
+    # fx-nestdlg round 2, reviewed 2026-11-22: a sixth dialog refused, Level 5 intact, caption in its flash phase.
+    "nestdlg-refused.xrgb": "0cddc6cee6fa90468a1ee8bc82b0a3cdc1b0650abe02aacb76de9c1229749b13",
 }
 TOOLKIT_FRAMES = {
     'deskui-input.xrgb': '833d4dbf7f61a84da24006e5bb644f203f63186de8553ac95539be5aa15d1f81',
@@ -257,7 +259,7 @@ class DeskuiTests(unittest.TestCase):
         stdout, digests = self.run_harness("nested-dialogs", ["tests/host/desktop/nested_dialogs_test.c", *TOOLKIT], frames=True,
                                            cflags=("-Wl,--wrap=malloc", "-Wl,--wrap=free"))
         for line in ("PASS fx-nestdlg five levels", "PASS fx-nestdlg progress window owns its error box",
-                     "PASS fx-nestdlg on_result runs for the owner"):
+                     "PASS fx-nestdlg on_result runs for the owner", "PASS fx-nestdlg full depth"):
             self.assertIn(line, stdout)
         self.check_frames(digests, NESTDLG_FRAMES, "NESTDLG")
 

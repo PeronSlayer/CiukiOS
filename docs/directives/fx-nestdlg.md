@@ -30,3 +30,18 @@ dialog is a separate top-level desktop window when the desktop glue is present (
 4. Host tests: nesting/close order, focus return, input routing to the innermost dialog, disabled owner, Esc/Enter,
    memory of a 4-deep stack, every converted program; golden frames reviewed by eye; desktop, deskui, Files, l10n
    suites; native-layout classification of new files. Report build/codex/fx-nestdlg-report.md.
+
+## Lead decisions on round 1 (2026-11-22 20:30) — round 2, last
+
+Round 1 committed (bc904c246) and merged (b05a583e3; dialog.c conflict with fx-bigfolders' progressive fill resolved:
+both kept — flash_tick and fill_tick, next poll = fill now / flash due / places poll).
+1. Read-only, Hidden, Archive, System: follow Windows 98 (no confirmation); only Compress (an NTFS/XP feature) asks:
+   accepted as implemented.
+2. File dialog prompts without the desktop glue: later (recorded as a follow-up).
+3. The desktop's own folder windows (apps/desktop/folder.c): copy errors and Confirm File Replace must sit over the
+   Copying window as in Files; size the internal window for a stacked owned box as the desktop does for real dialogs.
+4. At full depth a new dialog never replaces the top one: it is refused with the beep (as the error boxes already are),
+   and the caller gets an error it handles.
+5. Merge note: fx-ntfswrite round 4 (running) adds an XP "Applying attributes..." progress window with Cancel to Files'
+   compression; when it lands the lead merges it with your Confirm Attribute Changes. Do not implement that window here.
+6. Rerun deskui, owned-dialogs, Files, desktop folder/window-model, file operations, l10n; report.

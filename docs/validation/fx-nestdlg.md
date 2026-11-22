@@ -79,8 +79,8 @@ unrelated to DOS sessions.
 Depth: five levels (the current dialog and four owners). The chains named by the directive need two or
 three (a Properties sheet > Confirm Attribute Changes; Save As > overwrite prompt; a progress window >
 error box; Display Properties > Advanced > Color); the deepest chain in the native programs found by
-the audit is Files Properties > Change Icon > its error box (three). Opening one more from a full stack replaces the current dialog as before;
-`du_dialog_alert` refuses instead (beep, -1) so an error never destroys the dialog it explains.
+the audit is Files Properties > Change Icon > its error box (three). In round 1 opening one more from a full stack replaced the current dialog and only
+`du_dialog_alert` refused (beep, -1); since round 2 every constructor refuses (section "Round 2").
 
 Memory (host x86-64 measurement, `nested_dialogs_test`, malloc wrapped): one heap level per owner,
 `sizeof(struct du_dialog_level)` = 102 624 bytes, four levels = 410 496 bytes, all freed when the stack
@@ -134,7 +134,7 @@ except two fields appended at the end). Nothing is copied on the stack (4 KiB i6
 | Kept: Control Advanced Display "Waiting for settings to finish saving..." and the acceleration retry result | transient status of the dialog, not an error of the input | unchanged |
 | Kept: Print dialog status, Find status line, the Display countdown, network password prompt text | Windows 98 shows these inside the dialog too | unchanged |
 | Kept: Control Panel main-window status lines (`text(a, C_STATUS, ...)`, Display labels) | main window, not a dialog | unchanged |
-| Gap: desktop folder windows' copy progress (`apps/desktop/folder.c`) | Retry/Replace replace the progress in the desktop's internal transfer window, which is sized to the current dialog | unchanged (needs that window to show a stack; report) |
+| Desktop folder windows' copy progress (`apps/desktop/folder.c`) | Retry/Replace replaced the progress in the desktop's internal transfer window, which is sized to the current dialog | round 2: own window owned by the Copying window (below) |
 | Gap: file dialog prompts without the glue | panels | unchanged (decision 5) |
 | Limits recorded by round 2 (Change adapter driver, Defragment Now / Disk Cleanup from drive Properties, Run history) | unchanged | unchanged |
 
@@ -156,3 +156,59 @@ On the canonical image: Files > folder on an NTFS volume > Properties > Compress
 Attribute Changes over the sheet; a copy onto a full disk shows the error over the still visible
 "Copying..." window; a click on the Control Panel window behind Virtual Memory's error beeps and
 flashes the error box.
+
+## Round 2 (lead decisions of 2026-11-22 20:30)
+
+Sources added (checked 2026-11-22):
+
+- DialogBoxParam, Return value: "If the function fails because the *hWndParent* parameter is invalid,
+  the return value is zero. ... If the function fails for any other reason, the return value is -1."
+  https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-dialogboxparama
+- MessageBeep, MB_OK: "The sound specified as the Windows Default Beep sound."
+  https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messagebeep (CiukiOS has no
+  separate Default Beep event; `SOUND_INFORMATION` is the one `desk_modal_alert` already plays.)
+
+Decisions 1, 2 and 5 of the lead are recorded as given (Compress only; file-dialog prompts without the
+glue later; fx-ntfswrite's "Applying attributes..." window is not done here). Implemented:
+
+1. **Full depth refuses (decision 4).** `begin()` in `apps/libdeskui/dialog.c`: a dialog that would stack
+   on the current one when `DU_DIALOG_DEPTH` owners are below it (or when the level cannot be
+   allocated) is refused as DialogBox fails with -1: `SOUND_INFORMATION` (MessageBeep(MB_OK)), the
+   in-window caption flash, and `DU_DIALOG_REFUSED` (-EBUSY) from `du_message`, `du_input_box`,
+   `du_progress`, `du_property_sheet`, `du_form_dialog` (now `int`, source-compatible),
+   `du_file_open`/`du_file_dialog`, `du_find_dialog`, `du_color_dialog`, `du_font_dialog`(`_catalog`),
+   `du_folder_dialog`. The current dialog is never replaced. About 120 call sites write `u->dialog`
+   after a constructor; so that none of them can corrupt the open dialog, the refused one is built in a
+   scratch: the open dialog is copied to `du_ui.dialog_parked` and copied back by `du_dialog_unpark`
+   at the end of the application callback that asked (`FROM_DIALOG`) or at the start of `du_input`,
+   `du_tick`, `du_render`, `du_render_dialog` and `du_window_turn`. The scratch never gets a window
+   (serial 0), callbacks or `DU_EV_DIALOG`; a file or folder dialog in it lists nothing. While it
+   exists, further constructors replace it silently and `du_dialog_close` closes only it. Without memory
+   for the scratch the constructor returns the same error and builds nothing.
+   Callers that handle it: Files copy errors and Replace answer Cancel (`progress`, `replace_prompt`);
+   Confirm Attribute Changes keeps the sheet open with nothing applied; `du_dialog_alert` returns -1
+   (one beep). No native program reaches five levels (deepest found: three).
+2. **Desktop copy prompts over the Copying window (decision 3).** `apps/desktop/folder.c`: the Retry/
+   Cancel error and Confirm File/Folder Replace are a second toolkit state (`desk_folder.prompt`) shown
+   in a new built-in window `DESK_INTERNAL_TRANSFER_PROMPT` owned by the Copying window
+   (`DESK_INTERNAL_TRANSFER`), which keeps its size, title and last progress below. As the desktop does
+   for Run's Browse (and for program dialogs): sized from the message box, centred on the owner inside
+   the work area, `desk_modal_target` disables the owner (a press on it beeps and flashes the prompt,
+   close requests go to the prompt), no taskbar button, Close only, the prompt's own caption icon. It
+   is active when the Copying window is, otherwise a background notice as the Copying window itself.
+   Keys sent to either window go to the prompt; its answer, Close, Alt+F4 or the window going (Cancel)
+   reach the worker, and the window closes at once, giving the activation back to the Copying window.
+   No memory or no free window slot answers Cancel, as when the Copying window cannot open.
+3. **ABI record.** `tests/host/abi_layout_test.c` pins `du_ui.dialog_flash`/`dialog_flash_due` (round 1,
+   whose i686 size assertion had not been updated: 272 600 -> 272 612) and `dialog_parked` (272 612;
+   size 272 616), `DU_DIALOG_REFUSED == -EBUSY`, and the `int` results of `du_message`/`du_progress`.
+   No syscall or message number is added.
+
+Round 2 host tests: `full_depth_refused` in `nested_dialogs_test.c` (callback and program paths, all
+eleven constructors, careless writes discarded, one beep, levels freed, Esc still unwinds; frame
+`nestdlg-refused` reviewed and pinned), the glue check in `owned_dialogs_test.c` `test_five_levels` (no
+sixth window, the fifth unchanged), `folder_transfer_test.h` (prompt owned by and centred on the Copying
+window, Copying window disabled, Close and Esc are Cancel; `desktop-replace-0/1` re-pinned after review).
+Guest check for the lead: on the desktop, paste a file onto an existing one: Confirm File Replace sits
+over the still visible "Copying..." window, and a click on that window beeps and flashes the prompt.
+

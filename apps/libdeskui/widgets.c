@@ -175,7 +175,9 @@ void du_emit(struct du_ui *u, struct du_event e)
         struct du_widget *w=du_get(u,e.id);
         if (!(e.type==DU_EV_CHANGE && w && w->kind==DU_TEXTAREA)) du_invalidate_widget(u,e.id);
     }
+    int parked = u->dialog_parked != NULL;
     if (u->event) u->event(u, &e, u->user);
+    if (!parked) du_dialog_unpark(u);   /* fx-nestdlg round 2: a dialog the handler had refused goes with it */
     du_view_restore(u, left);
 }
 
@@ -562,6 +564,7 @@ static struct du_rect ta_caret(struct du_widget *w);
 static struct du_rect caret_rect(struct du_ui *,int);
 void du_tick(struct du_ui *u, uint64_t now)
 {
+    du_dialog_unpark(u);   /* fx-nestdlg round 2: a refused dialog's scratch ends here */
     if (now > u->now) u->now = now;
     if(u->menu_opened && (u->menu>=0 || u->popup) && u->now>=u->menu_opened) {
         unsigned step=(unsigned)((u->now-u->menu_opened)/20000000ull+1);
@@ -1724,6 +1727,7 @@ static void fill_face(struct du_canvas *c, struct du_rect r, const struct du_rec
 }
 void du_render(struct du_ui *u)
 {
+    du_dialog_unpark(u);
     struct du_canvas *c=&u->canvas;
     if (du_fit_labels(u)) u->dirty=1;
 #ifdef CIUKI_TEXT_AUDIT
@@ -1786,6 +1790,7 @@ void du_render(struct du_ui *u)
  * overlays (open combo box list, tooltip, What's This? text). */
 void du_render_dialog(struct du_ui *u)
 {
+    du_dialog_unpark(u);
     if (!u->dialog_shown) return;
     du_fit_labels(u);       /* fx-l10nfit: before the view's coordinates are entered */
     int entered=du_view_enter(u);
@@ -2269,6 +2274,7 @@ static void key_down(struct du_ui *u, unsigned code)
 
 void du_input(struct du_ui *u, const struct ciuki_input_event *e)
 {
+    du_dialog_unpark(u);
     if (e->monotonic_ns > u->now) u->now = e->monotonic_ns;
     if ((e->type==CIUKI_INPUT_KEY && e->value) || e->type==CIUKI_INPUT_TEXT ||
         (e->type==CIUKI_INPUT_BUTTON && e->value) || (e->type==CIUKI_INPUT_MOTION && u->buttons))

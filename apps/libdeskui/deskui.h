@@ -785,6 +785,10 @@ struct du_ui {
      * inverted at 6 and at odd counts), dialog_flash_due the next one. */
     unsigned dialog_flash;
     uint64_t dialog_flash_due;
+    /* fx-nestdlg round 2: the open current dialog while a refused one is
+     * built in its place (du_dialog_nest's DU_DIALOG_REFUSED); NULL
+     * otherwise. The toolkit puts it back before it handles anything else. */
+    struct du_dialog_level *dialog_parked;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -940,7 +944,19 @@ void du_render_dialog(struct du_ui *);
  * anywhere else. du_dialog_close closes the current one (its parent comes
  * back); du_dialog_close_all closes them all. du_dialog_depth counts the
  * dialogs below the current one; du_dialog_level(u, k) is dialog k (0 the
- * bottom, depth the current one). */
+ * bottom, depth the current one).
+ * fx-nestdlg round 2: with DU_DIALOG_DEPTH dialogs below the current one, a
+ * dialog that would stack on it is refused (DialogBox's -1): a beep (and,
+ * drawn inside the window, the caption flash); the current dialog stays as
+ * it was, and the constructor (du_message,
+ * du_input_box, du_progress, du_property_sheet, du_form_dialog, du_file_open,
+ * du_file_dialog, du_find_dialog, du_font_dialog, du_color_dialog,
+ * du_folder_dialog) returns DU_DIALOG_REFUSED. The caller handles it as the
+ * dialog's Cancel. Until control returns to the toolkit the refused dialog is
+ * built in a scratch copy as the current one (u->dialog), so the caller's
+ * later writes to u->dialog never reach the open dialog; the scratch is then
+ * discarded without callbacks or DU_EV_DIALOG. Other results: 0 shown. */
+#define DU_DIALOG_REFUSED (-16)   /* -EBUSY */
 void du_dialog_nest(struct du_ui *);
 /* fx-nestdlg: a message box owned by the current dialog (a validation or
  * apply error of a sheet or form, Windows' MessageBox with the dialog as
@@ -970,9 +986,9 @@ unsigned du_popups(struct du_ui *, struct du_popup_box *out, unsigned max);
 void du_render_popup(struct du_ui *, const struct du_popup_box *, struct du_canvas *);
 void du_popup_placed(struct du_ui *, const struct du_popup_box *, int x, int y);
 void du_popups_close(struct du_ui *);
-void du_message(struct du_ui *, int id, const char *title, const char *text, int icon,
+int du_message(struct du_ui *, int id, const char *title, const char *text, int icon,
                 const char *const *buttons, unsigned count, int def, int cancel);
-void du_input_box(struct du_ui *, int id, const char *title, const char *prompt, const char *initial);
+int du_input_box(struct du_ui *, int id, const char *title, const char *prompt, const char *initial);
 int du_file_dialog(struct du_ui *, int id, int save, const char *title, const char *folder,
                    const char *name, du_lister, void *ctx);
 /* G16 Open / Save As (GetOpenFileName, GetSaveFileName). One filter is
@@ -1153,11 +1169,11 @@ int du_find_text(const char *text, size_t length, size_t from, const struct du_f
 /* fx-nestdlg: while a prompt raised by the progress window is stacked on it
  * (du_dialog_nest before du_message), du_progress with the same id updates
  * that progress window in place below the prompt. */
-void du_progress(struct du_ui *, int id, const char *title, const char *text, unsigned value, unsigned total);
+int du_progress(struct du_ui *, int id, const char *title, const char *text, unsigned value, unsigned total);
 /* OK=0, Cancel=1, Apply=2; accept may keep the sheet open after Apply/error.
  * Control slots 4..9 are caller-owned, boxes relative to the sheet body.
  * Page labels and callbacks remain valid until the sheet closes. */
-void du_property_sheet(struct du_ui *, int id, const char *title, int width, int height,
+int du_property_sheet(struct du_ui *, int id, const char *title, int width, int height,
                        const struct du_item *pages, unsigned count);
 struct du_widget *du_property_control(struct du_ui *, unsigned slot, enum du_kind, int id,
                                      struct du_rect, const char *text);
@@ -1165,7 +1181,7 @@ struct du_widget *du_property_control(struct du_ui *, unsigned slot, enum du_kin
  * text is drawn at the top; caller controls use slots 4.. through
  * du_property_control (their events reach dialog.changed); buttons (1..3)
  * close it with DU_EV_DIALOG index i after dialog.accept; Esc is `cancel`. */
-void du_form_dialog(struct du_ui *, int id, const char *title, const char *text, int width, int height,
+int du_form_dialog(struct du_ui *, int id, const char *title, const char *text, int width, int height,
                     const char *const *buttons, unsigned count, int cancel);
 void du_dialog_icon(struct du_ui *, const uint32_t *argb32);
 void du_dialog_close(struct du_ui *);

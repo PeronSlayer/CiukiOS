@@ -3527,7 +3527,8 @@ static void progress(struct files_app *a)
     pthread_mutex_lock(&w->lock);
     w->ui_view=w->view; pthread_mutex_unlock(&w->lock);
     if (w->ui_view.retry_error) {
-        if (du_dialog_id(a->ui)!=D_RETRY) { progress_owns_prompt(a); fm_retry_dialog(a->ui,D_RETRY,&w->ui_view); }
+        /* fx-nestdlg round 2: a prompt the full stack refuses answers Cancel. */
+        if (du_dialog_id(a->ui)!=D_RETRY) { progress_owns_prompt(a); if (fm_retry_dialog(a->ui,D_RETRY,&w->ui_view)<0) transfer_command(a,1,-1); }
     } else fm_progress_dialog(a->ui,D_PROGRESS,a->job.kind,a->job.destination,&w->ui_view,w->started_at);
 }
 static void properties_dialog(struct files_app *);
@@ -4238,7 +4239,7 @@ static void replace_prompt(struct files_app *a)
     struct files_transfer *w=a->transfer;
     pthread_mutex_lock(&w->lock); w->ui_view=w->view; pthread_mutex_unlock(&w->lock);
     progress_owns_prompt(a);
-    fm_replace_dialog(a->ui,D_REPLACE,&w->ui_view);
+    if (fm_replace_dialog(a->ui,D_REPLACE,&w->ui_view)<0) transfer_command(a,0,FM_CANCEL);   /* refused (fx-nestdlg round 2): Cancel */
 }
 
 static void job_tick(struct files_app *a)
