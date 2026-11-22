@@ -1212,24 +1212,45 @@ class Round5Tests(unittest.TestCase):
         painted "governmentisland" for "government island". Round 4's test
         captured before the page settled. The cut lands at a time-based
         yield, so the test repeats it: every run must give the uncut frame
-        once the page has settled (1.5 s). CIUKI_NETSURF_CUT_RESET=0 (round
-        4's code) differs in at least one run (5 of 6 on the workstation)."""
+        once the page has settled (1.5 s).
+
+        fx-redsb: where a time-based yield lands decides whether a cut
+        interrupts a measurement, so a Stop at yield 3 showed round 4's
+        defect in 0 to 5 of 6 runs depending on the host load (0/6 in the
+        loaded hostfull5 run of 2026-11-22, 1/6 alone). The host probe
+        action cancel-measure (responsive.c, budget.c) holds the same Stop
+        until the check after the next real text measurement, which places
+        the cut inside the measuring work: with CIUKI_NETSURF_CUT_RESET=0
+        (round 4's code) a cut at the measurement after yield 1, 2 or 3 of
+        this page painted a different frame in every run (3 of 3 each, and
+        in the module run), after yield 4 in 3 of 3 runs alone and not in
+        the module run (the edge), from yield 5 on never (the pass has left
+        the text it measures first). The fixed code must give the uncut
+        frame at all four; the negative control must differ at least once
+        (a host that runs the pass slower in CPU time moves the yields
+        earlier in the work, towards yield 1's text)."""
         with tempfile.TemporaryDirectory(prefix="r5-cutstate-", dir=self.out) as name:
             folder = Path(name)
             url = wiki_page(folder).as_uri()
             _, _, ref = self.run_probe(url, folder, "frame@1", "cutstate-ref", wait_ms=1500)
             ref = hashlib.sha256(ref).hexdigest()
-            fixed, old = [], []
+            fixed, measured, old = [], [], []
             for run in range(6):
                 _, _, final = self.run_probe(url, folder, "cancel@3", "cutstate-%d" % run, wait_ms=1500)
                 fixed.append(hashlib.sha256(final).hexdigest() == ref)
-            for run in range(6):
-                _, _, final = self.run_probe(url, folder, "cancel@3", "cutstate-old-%d" % run, wait_ms=1500,
-                                             CIUKI_NETSURF_CUT_RESET="0")
+            for at in range(1, 5):
+                text, _, final = self.run_probe(url, folder, "cancel-measure@%d" % at, "cutstate-m%d" % at, wait_ms=1500)
+                self.assertIn("[netsurf] probe action=cancel-measure n=0 yield=%d how=requested" % at, text)
+                measured.append(hashlib.sha256(final).hexdigest() == ref)
+                text, _, final = self.run_probe(url, folder, "cancel-measure@%d" % at, "cutstate-old-%d" % at,
+                                                wait_ms=1500, CIUKI_NETSURF_CUT_RESET="0")
+                self.assertIn("[netsurf] probe action=cancel-measure n=0 yield=%d how=requested" % at, text)
                 old.append(hashlib.sha256(final).hexdigest() == ref)
             print(f"Stop at yield 3, frame 1.5 s later identical to the uncut page: {sum(fixed)}/6"
-                  f" | negative control (CIUKI_NETSURF_CUT_RESET=0): {sum(old)}/6", flush=True)
+                  f" | Stop at the measurement after yield 1-4: {sum(measured)}/4"
+                  f" | negative control (CIUKI_NETSURF_CUT_RESET=0): {sum(old)}/4", flush=True)
             self.assertEqual(fixed, [True] * 6)
+            self.assertEqual(measured, [True] * 4)
             self.assertIn(False, old)
 
     def test_bookmarks_parsed_off_ui_thread(self):

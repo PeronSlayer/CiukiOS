@@ -68,8 +68,9 @@ int __wrap_close(int fd)
 }
 
 /* ---- framebuffer_run's environment: the progress dialog is open ---- */
-typedef struct { int type; union { int controlcode; } value; } nsfb_event_t;
-enum { NSFB_EVENT_CONTROL=1 };
+typedef struct { int type; union { int controlcode; struct { int x,y; } vector; } value; } nsfb_event_t;
+/* fx-area-browser round 4 (patch 0067): the surface's scrolled-view marker */
+enum { NSFB_EVENT_CONTROL=1, NSFB_EVENT_CIUKI_SCROLLED=0x101 };
 enum { NSFB_CONTROL_QUIT=1 };
 typedef struct fbtk_widget fbtk_widget_t;
 struct gui_window;
@@ -128,6 +129,12 @@ static void ciuki_frame_bench_run(fbtk_widget_t *w,struct gui_window *g) { (void
 /* fx-nsresponsive: framebuffer_run marks its turn phases; the measurement is not under test here */
 void ciuki_turn_mark(enum ciuki_turn_phase phase) { (void) phase; }
 void ciuki_turn_input_read(void) {}
+/* fx-area-browser rounds 4-5 (patch 0067): the host probe hook and the
+ * last-frame scroll lag around the redraw; no probe and no scrolling here. */
+void (*ciuki_turn_probe_main)(void);
+static int ciuki_async_lag_x,ciuki_async_lag_y;
+static void ciuki_async_before_redraw(void) { }
+static void ciuki_async_after_redraw(void) { assert(!ciuki_async_lag_x && !ciuki_async_lag_y); }
 #include "framebuffer_run.inc"
 
 int main(int argc,char **argv)

@@ -48,6 +48,15 @@ static int fake_close(int fd)
 /* Only path-join from the large Files model is needed by the local adapter. */
 int fm_join(char *out,const char *parent,const char *name)
 { int n=snprintf(out,FM_PATH,"%s/%s",parent,name);return n<0||n>=FM_PATH?-ENAMETOOLONG:0; }
+/* fx-sshchk round 2 made the adapter mark the system's internal folders
+ * (vfs.c metadata_stat and list). Same rule as apps/files/model.c: the
+ * shared header, with the model's parent/basename split. */
+#include "../../../apps/desktop/system_folders.h"
+int fm_hidden(const char *parent,const char *name) { return desk_system_folder(parent,name); }
+uint32_t fm_internal_attributes(const char *path)
+{ char parent[FM_PATH];const char *slash=path?strrchr(path,'/'):NULL;size_t n;
+  if(!slash||path[0]!='/'||!path[1])return 0;n=slash==path?1:(size_t)(slash-path);if(n>=sizeof parent)return 0;
+  memcpy(parent,path,n);parent[n]=0;return fm_hidden(parent,slash+1)?FM_ATTR_INTERNAL:0; }
 static int found;
 struct share_list { unsigned count,disk,printer; };
 static int emit_share(const char *name,const struct fm_meta *m,void *ctx)

@@ -655,7 +655,13 @@ class NetworkTests(unittest.TestCase):
             # The budget deferred connections; a phase still finishes the
             # connection it started (one 16 KiB wire slice).
             self.assertGreater(new["pump_deferrals"],0)
-            self.assertLessEqual(new["pump_phase_max_us"],old["pump_phase_max_us"])
+            # fx-redsb: the longest phase is no longer than the budget-off
+            # baseline, or it is one indivisible pump turn (pump_max_us of the
+            # same run: the handshake's public-key step, which the budget,
+            # checked between connections, cannot split). Comparing that
+            # step's CPU time across two processes was noise: 74.9 ms against
+            # 57.2 ms on a loaded host, both phases a single turn.
+            self.assertLessEqual(new["pump_phase_max_us"],max(old["pump_phase_max_us"],new["pump_max_us"]))
             # Every TLS record ends at a slice point (round 4), so pump phases
             # are sliced. The longest pump turn left is the handshake's
             # public-key step inside BearSSL (one call, 60-70 ms here: this
