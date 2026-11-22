@@ -91,9 +91,13 @@ int drm_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render
         if(a->kind==CIUKI_DRM_OPEN && s->next_handle==UINT32_MAX) return -ENOSPC;
         c=s->host.alloc(s->host.ctx,sizeof(*c)); if(!c) return -ENOMEM;
         memset(c,0,sizeof(*c)); c->driver=s->backend->drm;
+        /* fx-anim3d round 5 (abi.h): the desktop's client names the
+         * off-screen rows its 2D cache keeps; the reserve claims the rest. */
+        s->keep_rows=desktop ? a->resource : 0;
         int e=s->backend->reserve ? s->backend->reserve(s->device) : 0;
-        if(e) { s->host.free(s->host.ctx,c); return e; }
+        if(e) { s->keep_rows=0; s->host.free(s->host.ctx,c); return e; }
         e=c->driver->open(s,a,&c->info,&c->private);
+        s->keep_rows=0;
         if(e) { if(s->backend->unreserve) s->backend->unreserve(s->device); s->host.free(s->host.ctx,c); return e; }
         c->pid=pid; c->token=a->token; c->generation=a->generation; c->desktop=desktop;
         c->handle=++s->next_handle; s->drm=c; a->context=c->handle;

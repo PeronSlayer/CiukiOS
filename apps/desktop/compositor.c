@@ -153,6 +153,7 @@ __attribute__((weak)) void desk_anim3d_ram_changed(struct desktop *d, struct des
 /* fx-anim3d round 4 (anim3d.h): the resident strips evicted for a window
  * move's off-screen memory (none without anim3d.c). */
 __attribute__((weak)) int desk_anim3d_evict(struct desktop *d) { (void)d; return 0; }
+__attribute__((weak)) uint32_t desk_anim3d_keeps_rows(const struct desktop *d) { (void)d; return 0; }   /* fx-anim3d round 5 */
 extern void access_mag_paint(uint32_t *, size_t, struct access_mag_box, const uint32_t *, size_t, struct access_mag_box, unsigned, int, uint32_t) __attribute__((weak));
 extern void desk_access_reconcile(struct desktop *) __attribute__((weak));
 extern void desk_shell_background(struct desktop *, struct desk_box) __attribute__((weak));
@@ -2291,6 +2292,24 @@ int desk_sprite_take(struct desktop *d, int i, int from_screen)
         uint32_t *ram=d->pixels; int staging=hold_staging;
         render_cache_prepare(d);
         d->pixels=scratch; hold_staging=1;   /* no sprite, no fresh-RAM notes: not the RAM frame */
+        /* fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 5): the
+         * frame's rounded top corners blend with their underlay (frame_border:
+         * strips of radius + 1 pixels by radius at both top corners), which
+         * must be what is behind the window at the end. The frozen image is the
+         * screen at the start: where the window already covered its new frame
+         * (a maximise of a window at the maximised frame, its surface already
+         * that size), it holds the window's own old corner pixels, which an
+         * opening motion's exact last frame through the 3D engine showed (the
+         * commit presents only what that image does not cover: a wrong pixel
+         * at 1,24). Those strips are composed first as the scene without the
+         * window (prestage_skip, as the scene staged behind a window). */
+        {
+            int pad=desk_theme->radius+1, skip=prestage_skip;
+            struct desk_box fr=c->frame, corners[2]={{fr.x,fr.y,pad,desk_theme->radius},{fr.x+fr.w-pad,fr.y,pad,desk_theme->radius}}, b;
+            prestage_skip=i;
+            for (unsigned k=0;k<2;k++) if (desk_theme->radius>0 && desk_intersect(corners[k],f,&b)) scene_body(d,b);
+            prestage_skip=skip;
+        }
         window_draw(d,i,f);
         d->pixels=ram; hold_staging=staging;
         for (int y=0;y<f.h;y++) memcpy(img+(size_t)y*(size_t)f.w,scratch+(size_t)(f.y+y)*d->width+(size_t)f.x,(size_t)f.w*4u);
@@ -3589,6 +3608,44 @@ static int prestage_step(struct desktop *d);   /* fx-anim3d round 3 */
 void desk_accel_rows_back(struct desktop *d)
 {
     if (d->accel && (d->accel_caps&1u)) vram_query(d);
+}
+/* fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 1, anim3d.h): the
+ * off-screen rows the 2D path needs while `candidate`, a maximised window
+ * whose strips the desktop's 3D client keeps resident, is on the screen,
+ * computed from the caches this file and accel_backend.c place, as X.Org
+ * gives EXA the video memory its DRI buffers leave (xf86-video-savage 2.3.9
+ * savage_accel.c SavageInitAccel; X takes a constant 2 MiB, here the real
+ * need):
+ * - the window caches vram_check places (DESK_VRAM_ENTRIES - 1 slots,
+ *   front-most windows first), each its surface's rows, except the
+ *   candidate's own: the strips are its image, and its surface cache, at
+ *   its size, would take most of what the strips leave;
+ * - not the wallpaper's locked screen of rows: a maximised window covers
+ *   the work area, so no wallpaper pixel is on the screen while the
+ *   strips are resident (the close or minimise that uncovers it stages the
+ *   scene in RAM and presents it as rows);
+ * - a banded move's staging (accel_backend.c band_area: 2 k rows for a move
+ *   of k rows; the first move's timed copy, desk_accel_flip_wanted, asks
+ *   2 x DESK_ACCEL_CALIBRATE_ROWS = 128, the most any move asks below that);
+ * - the keyed WRITE command row vram_query reserves.
+ * Page 1 (a flip, a whole screen of rows) is no part of it: a move that
+ * wants it evicts the device (present_move). */
+#define DESK_KEEP_STAGING_ROWS 128u   /* accel_backend.h: 2 x DESK_ACCEL_CALIBRATE_ROWS */
+uint32_t desk_accel_keep_rows(const struct desktop *d, int candidate)
+{
+    if (!d->accel || !(d->accel_caps&1u) || !d->pixels || !d->height) return 0;
+    uint32_t rows=DESK_KEEP_STAGING_ROWS;
+    if ((d->command_caps&CIUKI_CAP_KEYED) && (d->command_native&(1u<<CIUKI_CMD_WRITE))) rows++;
+    int seen=0; uint64_t last=UINT64_MAX;
+    while (seen<DESK_VRAM_ENTRIES-1) {
+        int best=-1;
+        for (int i=0;i<DESK_CLIENTS;i++) if (vram_window_ok(d,&d->clients[i]) && d->clients[i].order<last &&
+            (best<0 || d->clients[i].order>d->clients[best].order)) best=i;
+        if (best<0) break;
+        last=d->clients[best].order; seen++;
+        if (best!=candidate) rows+=d->clients[best].info.height;
+    }
+    return rows;
 }
 int desk_accel_cache_step(struct desktop *d, uint64_t now)
 {
@@ -5708,6 +5765,15 @@ int desk_interaction_line(struct desktop *d, char *line, size_t size)
  * on the engine. Returns the flip state; clears *complete on a failure.
  * fx-deskmotion2: run before the composition when markers let the copy
  * overlap it, after it otherwise. */
+/* fx-anim3d round 5: the move would flip (flip_begin's decision before it
+ * asks for page 1): page 1 never fits the rows a resident 3D device leaves. */
+static int move_wants_flip(struct desktop *d, pixman_region32_t *copied)
+{
+    if (!desk_accel_page || !desk_accel_flip || !desk_accel_flip_wanted || d->gpu_windows || d->flip_front) return 0;
+    if (!d->accel || !(d->accel_caps&1u) || !d->hw_cursor || !d->scanout_valid || d->restore_cpu_frame) return 0;
+    const pixman_box32_t *e=pixman_region32_extents(copied);
+    return desk_accel_flip_wanted(d,e->x2-e->x1,e->y2-e->y1)>0;
+}
 static int present_move(struct desktop *d, int moving, int engine_copy, int scrolling,
                         pixman_region32_t *copied, const struct ciuki_rect *copy, int *complete)
 {
@@ -5722,7 +5788,12 @@ static int present_move(struct desktop *d, int moving, int engine_copy, int scro
      * rows are learnt back now (a new cache epoch), before this frame places
      * anything there. Nothing of this frame referenced the old rows: there
      * were none to use. */
-    if (moving && engine_copy && *complete && desk_anim3d_evict(d)) desk_accel_rows_back(d);
+    /* fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 1): a device that
+     * leaves the 2D path its own rows (desk_accel_keep_rows) is evicted only
+     * when the move wants page 1 (a flip), which never fits them; the staging
+     * rows of a banded move are in them. */
+    if (moving && engine_copy && *complete && (!desk_anim3d_keeps_rows(d) || move_wants_flip(d,copied)) && desk_anim3d_evict(d))
+        desk_accel_rows_back(d);
     uint64_t begin=time_now(d);
     if (desk_accel_page && desk_accel_flip && *complete && (d->flip_front || (moving && engine_copy))) {
         int able=d->accel && (d->accel_caps&1u) && d->hw_cursor && d->scanout_valid && !d->restore_cpu_frame;

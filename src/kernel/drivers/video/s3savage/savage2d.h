@@ -77,6 +77,12 @@ struct savage2d {
      * rows unavailable; fills and copies unaffected). */
     const struct fb_device *fb;
     int write_state;
+    /* fx-anim3d round 5: rows of the off-screen area, from its first row,
+     * the next savage2d_cache_transfer(take) leaves to the 2D cache (the
+     * desktop's 3D client takes only the rows after them, as X.Org's
+     * savage driver gives EXA the memory below the DRI buffers); consumed
+     * by that call. 0: the 3D owner takes every off-screen row. */
+    uint32_t cache_keep_rows;
     bool offscreen_ok;
     bool active, quarantined, cpu_safe, touched, supersavage, cursor_loaded, status_logged;
     /* submitted includes BCI register setup, before drawing is enabled. */

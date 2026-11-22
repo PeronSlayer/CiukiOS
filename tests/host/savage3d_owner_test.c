@@ -116,6 +116,11 @@ static struct savage3d_device *observed3;
 static bool wc3;
 static unsigned wc_maps3, wc_extends3;
 static uint8_t *heap_host3;
+/* fx-anim3d round 5 (83): the first heap byte the owner claims (0: the
+ * heap's first; the desktop's client keeping 2D rows: after them) and the
+ * rows the last take left to the 2D cache. */
+static uint32_t claim_base3, keep_seen3;
+static uint32_t base3(void) { return claim_base3 ? claim_base3 : heap_first3; }
 bool mtrr_framebuffer_extend(uint32_t phys,uint32_t bytes)
 {
     assert(phys==0xe0000000u && bytes>heap_first3);
@@ -123,7 +128,7 @@ bool mtrr_framebuffer_extend(uint32_t phys,uint32_t bytes)
 }
 void *vmm_alias_write_combined(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
-    assert(wc3 && window && capacity>=bytes && phys==0xe0000000u+heap_first3 && heap_host3);
+    assert(wc3 && window && capacity>=bytes && phys==0xe0000000u+base3() && heap_host3);
     wc_maps3++; return heap_host3;
 }
 static unsigned minimum_calls3, minimum_total3, marker_diagnostics3, fault_messages3;
@@ -569,7 +574,7 @@ uint32_t pmm_total_usable(void) { return 20000; }
 int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *owner,bool share)
 {
     assert(!locked3 && prepared3 && claimed3<ARRAY_SIZE(claims3) && type==RES_MMIO && !share && !strcmp(owner,"savage-3d"));
-    if (!(claimed3%2)) assert(first==0xe0000000+heap_first3 && end==0xe0000000+engine3.cursor_offset);
+    if (!(claimed3%2)) assert(first==0xe0000000+base3() && end==0xe0000000+engine3.cursor_offset);
     else assert(first==0xf0000000 && end==0xf0800000);
     unsigned i=claimed3++;
     claims3[i]=(struct resource){.type=type,.start=first,.end=end,.owner=owner,.generation=7+i,.state=RS_CLAIMED};
@@ -608,15 +613,16 @@ int registry_quarantine(int h,gen_t generation)
 void *vmm_reserve_mmio(uint32_t bytes) { reserves3++; return backing_alloc3(bytes); }
 void *vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
-    assert(!locked3 && capacity>=bytes && (phys==0xe0000000+heap_first3 || phys==0xf0000000));
-    if (phys==0xe0000000+heap_first3) heap_host3=p;   /* fx-anim3d round 2: the heap's host memory */
+    assert(!locked3 && capacity>=bytes && (phys==0xe0000000+base3() || phys==0xf0000000));
+    if (phys==0xe0000000+base3()) heap_host3=p;   /* fx-anim3d round 2: the heap's host memory */
     return variant3==4 && phys==0xf0000000 ? 0 : p;
 }
 void vmm_revoke_mmio(void *p,uint32_t bytes) { assert(!locked3 && p && bytes); }
 int savage2d_cache_transfer(void *ctx,bool take)
 {
     assert(ctx==&engine3 && prepared3 && !locked3);
-    if (take) engine3.rows=engine3.height;
+    keep_seen3=take ? engine3.cache_keep_rows : 0; engine3.cache_keep_rows=0;   /* fx-anim3d round 5 */
+    if (take) engine3.rows=keep_seen3 ? engine3.height+keep_seen3 : engine3.height;
     else engine3.rows=2048;
     return 0;
 }
@@ -1221,6 +1227,12 @@ static void anim3d83(struct render3d_service *client)
     snprintf(expect,sizeof(expect),"[3d] mesa zero bytes=0 ");
     assert(strstr(mesa_zero83,expect) && strstr(mesa_zero83," lazy_texture=1 ") && strstr(mesa_zero83," lazy_planes=1"));
     assert(info.texture_bytes>=4*4096u && !info.agp_texture_bytes);
+    /* Round 5: one colour plane (back names the front plane), the depth plane
+     * right after the front's guard gap. */
+    {
+        const uint32_t color=(info.color_pitch*((fb3.height+15u)&~15u)+4095u)&~4095u;
+        assert(info.back==info.front && info.depth==info.front+color+8192u);
+    }
     /* Round 3: what an earlier owner left in the front plane's first three
      * tile rows (each tile row: color_pitch/128 tiles of 2 KiB); a read of
      * row 17's first pixels (tile row 1) zeroes that tile row alone. */
@@ -1276,9 +1288,47 @@ static void anim3d83(struct render3d_service *client)
     assert(drm_dispatch(client,7,&up,page,8,&fb3,true)==-EINVAL);
     mesa_teardown3=true;
     assert(!drm_close_service(client) && !client->drm);
-    mesa_teardown3=mesa_client3=false;
+    mesa_teardown3=false;
+    /* Round 5 (lead decision 2026-11-22 21:25 item 1): the desktop's client
+     * keeping off-screen rows for the 2D cache (abi.h: resource on its QUERY
+     * and OPEN). QUERY answers the layout after them; one that leaves no
+     * room for the planes and the minimum texture heap is ENOMEM; OPEN hands
+     * the rows to the 2D cache transfer, claims and maps the heap from the
+     * page after them, and its transfers land there; a game's token ignores
+     * resource (the whole heap). */
+    {
+        const uint32_t keep=429;   /* the desktop's 2D need of the T23 model (window-animations.md 16.13) */
+        const uint32_t base=(heap_first3+keep*fb3.pitch+4095u)&~4095u;
+        struct ciuki_drm_info full, part;
+        struct ciuki_w32_render3d_args q=a; q.kind=CIUKI_DRM_QUERY; q.resource=0; q.context=0;
+        assert(!drm_dispatch(client,7,&q,&full,sizeof(full),&fb3,true) && full.heap_first==heap_first3);
+        q.resource=keep;
+        assert(!drm_dispatch(client,7,&q,&part,sizeof(part),&fb3,true));
+        assert(part.heap_first==base && part.heap_bytes==full.heap_bytes-(base-heap_first3) && part.front==base+4096u &&
+               part.texture_bytes==full.texture_bytes-(base-heap_first3) && part.texture-part.heap_first==full.texture-full.heap_first);
+        q.resource=full.texture_bytes/fb3.pitch+2u;   /* the texture heap no longer fits after them */
+        assert(drm_dispatch(client,7,&q,&part,sizeof(part),&fb3,true)==-ENOMEM && !client->drm);
+        struct ciuki_w32_render3d_args o=a; o.resource=keep; o.context=0;
+        claim_base3=base; keep_seen3=0; heap_host3=0;
+        unsigned claims=claimed3;
+        assert(!drm_dispatch(client,7,&o,&info,sizeof(info),&fb3,true) && client->drm);
+        assert(keep_seen3==keep && engine3.rows==engine3.height+keep && claimed3==claims+2 &&
+               claims3[claims].start==0xe0000000u+base && info.heap_first==base && info.front==base+4096u && heap_host3);
+        uint8_t *texture=heap_host3+(info.texture-info.heap_first);
+        memset(texture,0x5a,4096u);
+        uint8_t eight[8]={9,8,7,6,5,4,3,2};
+        struct ciuki_w32_render3d_args u=o; u.kind=CIUKI_DRM_UPLOAD; u.format=CIUKI_DRM_TEXTURE; u.resource=16; u.bytes=8;
+        assert(!drm_dispatch(client,7,&u,eight,8,&fb3,true));
+        for (unsigned i=0;i<4096u;i++) assert(texture[i]==(i>=16 && i<24 ? eight[i-16] : 0));
+        u.resource=info.texture_bytes-4; assert(drm_dispatch(client,7,&u,eight,8,&fb3,true)==-EINVAL);
+        mesa_teardown3=true;
+        assert(!drm_close_service(client) && !client->drm && engine3.rows==2048);
+        mesa_teardown3=false;
+        claim_base3=0;
+    }
+    mesa_client3=false;
     printf("fx-anim3d round 3 mode %ux%ux32: desktop client fills nothing at open, planes zeroed by tile row and texture heap by page at first use, "
-        "uploads %s; round 4: on the retained ring with present_overlap=0 PASS\n",fb3.width,fb3.height,wc ? "write-combined" : "uncached (no MTRR range)");
+        "uploads %s; round 4: on the retained ring with present_overlap=0; round 5: QUERY/OPEN keeping 429 rows for the 2D cache, heap claimed after them PASS\n",fb3.width,fb3.height,wc ? "write-combined" : "uncached (no MTRR range)");
 }
 static void mesa_mode73(struct render3d_service *client)
 {

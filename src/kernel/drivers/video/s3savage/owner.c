@@ -80,6 +80,7 @@ static int offscreen_claim;
 static uint32_t offscreen_first_row, offscreen_end_row;
 static uint8_t *offscreen_alias;
 static uint32_t offscreen_cpu_pitch;
+static uint32_t offscreen_live_end(void);   /* fx-anim3d round 5 (defined below) */
 extern void savage3d_boot_diagnostic(struct savage2d *, const struct fb_device *) __attribute__((weak));
 extern void savage3d_bind_vfs(struct vfs *) __attribute__((weak));
 extern int savage3d_owner_stop(struct savage2d *) __attribute__((weak));
@@ -1494,7 +1495,7 @@ static uint8_t *offscreen_cpu(void *ctx, uint32_t *first, uint32_t *end, uint32_
     struct savage2d *s = ctx;
     uint32_t f = 0, e = offscreen_rows(ctx, &f);
     if (s != &engine || !offscreen_alias || offscreen_claim < 0 || !e || f != offscreen_first_row ||
-        e != offscreen_end_row || !s->fb || s->fb->pitch != offscreen_cpu_pitch || !first || !end || !pitch) return 0;
+        e != offscreen_live_end() || !s->fb || s->fb->pitch != offscreen_cpu_pitch || !first || !end || !pitch) return 0;
     *first = f; *end = e; *pitch = offscreen_cpu_pitch;
     return offscreen_alias;
 }
@@ -2043,6 +2044,12 @@ static gen_t offscreen_generation;
 static int cob_claim = -1;
 static gen_t cob_generation;
 static uint32_t offscreen_first_row, offscreen_end_row;
+/* fx-anim3d round 5: while the 3D owner holds only part of the off-screen
+ * rows (savage2d_cache_transfer with cache_keep_rows), the end of the rows
+ * the 2D claim keeps; 0 while the claim covers [offscreen_first_row,
+ * offscreen_end_row) or nothing. */
+static uint32_t offscreen_kept_end;
+static uint32_t offscreen_live_end(void) { return offscreen_kept_end ? offscreen_kept_end : offscreen_end_row; }
 /* fx-animfluid round 4: a kernel-only write-combined alias of the leased
  * off-screen rows [offscreen_first_row, offscreen_end_row), so the display
  * service's CIUKI_ACCEL_WRITE into them is a CPU copy after the engine is
@@ -2074,11 +2081,12 @@ static void offscreen_unmap(void)
 static void offscreen_map(const struct fb_device *d)
 {
     offscreen_unmap();
-    if (offscreen_claim < 0 || offscreen_end_row <= offscreen_first_row || !d || !d->pitch || !d->phys ||
+    uint32_t live_end = offscreen_live_end();   /* fx-anim3d round 5: the kept rows only */
+    if (offscreen_claim < 0 || live_end <= offscreen_first_row || !d || !d->pitch || !d->phys ||
         !mtrr_framebuffer_extend || !vmm_alias_write_combined) return;
     uint64_t phys = (uint64_t)d->phys + (uint64_t)offscreen_first_row * d->pitch;
-    uint64_t bytes = (uint64_t)(offscreen_end_row - offscreen_first_row) * d->pitch;
-    uint64_t extent = (uint64_t)offscreen_end_row * d->pitch;
+    uint64_t bytes = (uint64_t)(live_end - offscreen_first_row) * d->pitch;
+    uint64_t extent = (uint64_t)live_end * d->pitch;
     if (phys + bytes > UINT32_MAX || extent > UINT32_MAX) return;
     bool wc = mtrr_framebuffer_extend(d->phys, (uint32_t)extent);
     uint32_t need = PAGE_ALIGN_UP((uint32_t)bytes + ((uint32_t)phys & (PAGE_SIZE - 1u)));
@@ -2090,7 +2098,7 @@ static void offscreen_map(const struct fb_device *d)
         offscreen_alias = vmm_alias_write_combined(offscreen_window, offscreen_capacity, (uint32_t)phys, (uint32_t)bytes);
     if (offscreen_alias) offscreen_cpu_pitch = d->pitch;
     klog("[accel] savage offscreen-cpu first=%u end=%u bytes=%u wc=%d mapped=%d", offscreen_first_row,
-        offscreen_end_row, (uint32_t)bytes, wc ? 1 : 0, offscreen_alias ? 1 : 0);
+        live_end, (uint32_t)bytes, wc ? 1 : 0, offscreen_alias ? 1 : 0);
 }
 static uint32_t cursor_phys;
 static uint8_t *cursor_mapping;
@@ -2476,13 +2484,50 @@ static bool offscreen_idle(int handle, gen_t generation)
     return true;
 }
 /* Revocable cache, not permanent 2D storage. The caller owns the presenter
- * and idle drawing domain; existing batch snapshots are rechecked there. */
+ * and idle drawing domain; existing batch snapshots are rechecked there.
+ * fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 1): a take with
+ * s->cache_keep_rows leaves the first rows of the off-screen area to the 2D
+ * cache and gives the 3D owner only the rest, as the X.Org savage driver
+ * shares video memory between its DRI buffers and EXA's off-screen pixmaps
+ * (xf86-video-savage 2.3.9 savage_accel.c SavageInitAccel: EXAendfb =
+ * backOffset, the DRI buffers and the texture heap above it). The kept rows
+ * are claimed again on their own (their contents stay; the caller's take
+ * still advances the cache epoch, so the desktop places its caches anew in
+ * them), the off-screen bound (offscreen_rows) and the write-combined alias
+ * shrink to them, and every engine request beyond them is refused by the
+ * existing bounds (fbdev row_band, batch snapshots of the target size). The
+ * return claims the whole area again; the kept rows were never the 3D
+ * owner's, so their proof (write_state, offscreen_ok) and contents stand
+ * and no epoch is needed for them; the rows given back hold no cache of
+ * this epoch (the desktop placed none beyond the kept end). */
+static int offscreen_reclaim(uint32_t end_row)
+{
+    const struct fb_device *fb=engine.fb;
+    uint32_t first=fb->phys+offscreen_first_row*fb->pitch,end=fb->phys+end_row*fb->pitch;
+    int claim=registry_claim(RES_MMIO,first,end,"savage-offscreen",false);
+    if (claim<0) return claim;
+    gen_t generation=registry_get(claim)->generation;
+    int e=registry_activate(claim,generation);
+    if (e) { registry_quarantine(claim,generation); return e; }
+    offscreen_claim=claim; offscreen_generation=generation;
+    return 0;
+}
 int savage2d_cache_transfer(void *ctx,bool take)
 {
     struct savage2d *s=ctx;
+    uint32_t keep=s==&engine ? s->cache_keep_rows : 0;
+    if (s==&engine) s->cache_keep_rows=0;   /* one take only */
     if (s==&engine && settle_marked(s)) return -EIO;   /* fx-deskmotion2 */
     if (s!=&engine || !s->active || s->quarantined || !s->cpu_safe || s->event_pending) return -EIO;
     if (take) {
+        uint32_t kept_end=0;
+        if (keep) {
+            /* The kept rows end strictly inside the area (the 3D owner gets
+             * the rest) and only a whole claim is split. */
+            if (offscreen_claim<0 || offscreen_kept_end || offscreen_end_row<=offscreen_first_row ||
+                keep>=offscreen_end_row-offscreen_first_row || !s->fb || !s->fb->pitch) return -EINVAL;
+            kept_end=offscreen_first_row+keep;
+        }
         offscreen_unmap();   /* fx-animfluid round 4: the rows become the 3D owner's */
         if (offscreen_claim>=0) {
             int e=registry_quiesce(offscreen_claim,offscreen_generation,offscreen_idle);
@@ -2490,21 +2535,45 @@ int savage2d_cache_transfer(void *ctx,bool take)
             if (e) { registry_quarantine(offscreen_claim,offscreen_generation); return e; }
             offscreen_claim=-1;
         }
+        if (kept_end) {
+            int e=offscreen_reclaim(kept_end);
+            if (!e) {
+                offscreen_kept_end=kept_end; s->offscreen_first=offscreen_first_row; s->rows=kept_end;
+                if (savage_ddx_set_rows(s->ddx,s->rows)) e=-EIO;
+            }
+            if (!e) { offscreen_map(s->fb); return 0; }
+            /* The kept claim failed: everything is the 3D owner's, as before. */
+            if (offscreen_claim>=0) {
+                int r=registry_quiesce(offscreen_claim,offscreen_generation,offscreen_idle);
+                if (!r) r=registry_release(offscreen_claim,offscreen_generation);
+                if (r) registry_quarantine(offscreen_claim,offscreen_generation);
+                offscreen_claim=-1;
+            }
+            offscreen_kept_end=0; s->rows=s->height; s->offscreen_ok=false;
+            (void)savage_ddx_set_rows(s->ddx,s->rows);
+            return e;
+        }
         s->rows=s->height; s->offscreen_ok=false;
         return 0;
     }
-    if (offscreen_claim>=0 || offscreen_end_row<=offscreen_first_row) return 0;
-    const struct fb_device *fb=s->fb;
-    uint32_t first=fb->phys+offscreen_first_row*fb->pitch,end=fb->phys+offscreen_end_row*fb->pitch;
-    int claim=registry_claim(RES_MMIO,first,end,"savage-offscreen",false);
-    if (claim<0) return claim;
-    gen_t generation=registry_get(claim)->generation;
-    int e=registry_activate(claim,generation);
-    if (e) { registry_quarantine(claim,generation); return e; }
-    offscreen_claim=claim; offscreen_generation=generation;
+    if (offscreen_end_row<=offscreen_first_row) return 0;
+    if (offscreen_claim>=0 && !offscreen_kept_end) return 0;
+    bool kept=offscreen_claim>=0;
+    if (kept) {
+        /* fx-anim3d round 5: the kept rows' claim grows back to the area. */
+        offscreen_unmap();
+        int e=registry_quiesce(offscreen_claim,offscreen_generation,offscreen_idle);
+        if (!e) e=registry_release(offscreen_claim,offscreen_generation);
+        if (e) { registry_quarantine(offscreen_claim,offscreen_generation); return e; }
+        offscreen_claim=-1;
+    }
+    offscreen_kept_end=0;
+    int e=offscreen_reclaim(offscreen_end_row);
+    if (e) { if (kept) { s->rows=s->height; s->offscreen_ok=false; (void)savage_ddx_set_rows(s->ddx,s->rows); } return e; }
     s->offscreen_first=offscreen_first_row; s->rows=offscreen_end_row;
     if (savage_ddx_set_rows(s->ddx,s->rows)) return -EIO;
-    offscreen_map(fb);   /* fx-animfluid round 4 */
+    offscreen_map(s->fb);   /* fx-animfluid round 4 */
+    if (kept) return 0;   /* fx-anim3d round 5: the kept rows' proof and contents stand */
     /* Contents were overwritten by 3D. First use proves a new cache. */
     s->offscreen_ok=false;
     if (s->write_state>0) s->write_state=0; /* never retry a failed hardware gate */
@@ -2657,6 +2726,7 @@ static int runtime_stop(void *ctx)
         if (err) { stop_failure("offscreen-release",err,offscreen_claim,offscreen_generation); hw_fault(0); engine.quarantined = true; return err; }
         offscreen_claim = -1; engine.rows = engine.height;
     }
+    offscreen_kept_end = 0;   /* fx-anim3d round 5 */
     if (cursor_claim >= 0 && cursor_mapping) {
         err = registry_quiesce(cursor_claim, cursor_generation, cursor_idle);
         if (!err) err = registry_release(cursor_claim, cursor_generation);
@@ -3122,6 +3192,7 @@ static const struct accel_ops *init_with_io(const struct fb_device *d, struct vf
     /* f2-92: rows after the scanout lease, below the cursor page and
      * X.Org's 2048-line limit, for the display service's offscreen copies. */
     offscreen_first_row = offscreen_end_row = 0;
+    offscreen_kept_end = 0;   /* fx-anim3d round 5 */
     uint32_t first_row, end_row;
     if (offscreen_claim < 0 && savage2d_offscreen_span(d, usable, cursor ? off : 0, &first_row, &end_row)) {
         uint32_t base = d->phys + first_row * d->pitch, end = d->phys + end_row * d->pitch;

@@ -13,6 +13,7 @@ const struct desk_gpu_backend *desk_gpu_backend_override;
 /* compositor.c (round 3); weak like every hook between the two files. */
 extern void desk_accel_rows_back(struct desktop *) __attribute__((weak));
 extern uint64_t desk_prestage_px(const struct desktop *, int, struct desk_box) __attribute__((weak));
+extern uint32_t desk_accel_keep_rows(const struct desktop *, int) __attribute__((weak));   /* round 5 */
 
 enum { G_IDLE, G_PENDING, G_LOADING, G_RUNNING };
 /* One motion at a time (the desktop animates one window), one desktop a
@@ -39,6 +40,9 @@ static struct {
     int queued, resident;
     uint32_t generation;        /* round 3: the framebuffer generation the device was opened for */
     int index;                  /* round 4: the motion's window (prepare's index) */
+    /* round 5: the loaded strips' content hashes (strip_hash), bit k of
+     * hashed: hash[k] is strip k's */
+    uint64_t hashed, hash[64];
 } g;
 static int disabled;            /* a 3D fault: the CPU paths for the rest of the session */
 static uint64_t learned_ps;     /* this machine's 3D frame time a drawn pixel, smoothed */
@@ -58,7 +62,16 @@ int desk_anim3d_resident_disabled, desk_anim3d_evict_disabled, desk_anim3d_prepa
  * again in the first idle turn without 2D pressure (resident_step). */
 static struct { uint64_t count, close_ns, at_ns; int pending; } evicted;
 static uint64_t wait_ns;
-static uint32_t heap_bytes;     /* the card texture heap the last QUERY offered */
+static uint32_t heap_bytes;     /* the card texture heap the last QUERY of the whole heap offered */
+/* Round 5 (lead decision 2026-11-22 21:25 item 1, anim3d.h): the off-screen
+ * rows the open device leaves to the 2D path (keep_rows of its OPEN), and
+ * the last layout found too small for a window's resident strips (asked
+ * again only when the rows the 2D path needs, the window's size or the
+ * mode change). */
+int desk_anim3d_keep_disabled;
+static uint32_t dev_keep;
+static struct { uint32_t keep, w, h, generation, texture; int valid; } nofit;
+static uint64_t nofit_count;
 /* The calibration (anim3d.h DESK_GPU_PROBE_FIXED_NS): its device is g's
  * (g.open, g.b, g.d) while g.state stays G_IDLE. */
 static struct {
@@ -84,7 +97,35 @@ static struct {
      * one (a maximised window that appeared or gained focus) is prepared at
      * once, without the quiet time a painting window waits for */
     int seen_client; uint32_t seen_id;
+    uint32_t window_id;         /* round 5: the window id of `client` when imaged */
+    int parked;                 /* round 5: kept without loads while not the candidate (sticky) */
+    int fresh;                  /* round 5: the candidate again: loads without the quiet time until all are in */
+    uint64_t hashed, hash[64];  /* round 5: as g's, for the resident strips */
 } res={.client=-1,.seen_client=-1};
+/* Round 5: a strip marked stale (the RAM frame was composed over it: a
+ * raise, a menu, the window's own paint) is uploaded again only when its
+ * texels changed. Its texels as the backend uploads them (sdk/mesa/
+ * compositor.c cm_comp_load: image rows first - 1 .. first + rows, clamped,
+ * of its columns; GL_RGB, so without the top byte) are hashed, two 32-bit
+ * multiplicative lanes (64 bits: a false match about once in 2^64), the
+ * hash kept with the upload. The T23 model prices it at 2 ns a byte
+ * (desk_anim3d_hash_hook, host tests only); an upload costs about 14.6 ns a
+ * byte there (the calibration's upload_ps_b). */
+void (*desk_anim3d_hash_hook)(uint64_t bytes);
+static uint32_t strip_w(uint32_t w);
+static uint64_t strip_hash(const uint32_t *px, uint32_t stride, uint32_t w, uint32_t h, unsigned k)
+{
+    uint32_t t=strip_w(w), cols=(w+t-1u)/t, first=(k/cols)*DESK_GPU_STRIP_INNER, x0=(k%cols)*t;
+    uint32_t rows=h-first<DESK_GPU_STRIP_INNER ? h-first : DESK_GPU_STRIP_INNER, cw=w-x0<t ? w-x0 : t;
+    uint32_t a=2166136261u, b=0x9e3779b9u;
+    for (int32_t y=(int32_t)first-1;y<=(int32_t)(first+rows);y++) {
+        uint32_t yy=y<0 ? 0u : (uint32_t)y>=h ? h-1u : (uint32_t)y;
+        const uint32_t *row=px+(size_t)yy*stride+x0;
+        for (uint32_t x=0;x<cw;x++) { uint32_t v=row[x]&0xffffffu; a=(a^v)*16777619u; b=(b^v)*0x85ebca6bu; b^=b>>13; }
+    }
+    if (desk_anim3d_hash_hook) desk_anim3d_hash_hook((uint64_t)(rows+2u)*cw*4u);
+    return (uint64_t)a<<32|b;
+}
 
 static const char *const reason_names[]={"off","on","unavailable","refused","memory","slow","busy","lease","yield",
     "fault","disabled","late","cursor","uncalibrated","start","load"};
@@ -118,7 +159,7 @@ static void set_reason(struct desktop *d, unsigned r)
 static void close_device(void)
 {
     if (g.open && g.b && g.b->close) g.b->close(g.b->ctx);   /* CLOSE completes what was queued */
-    g.open=0; g.queued=0;
+    g.open=0; g.queued=0; dev_keep=0; res.parked=0; res.fresh=0; res.hashed=0; g.hashed=0;
     res.client=-1; res.strips=0; res.stale=0; res.touched=0; res.pixels=NULL;
 }
 void desk_anim3d_reset(void)
@@ -130,7 +171,31 @@ void desk_anim3d_reset(void)
     memset(&cal,0,sizeof(cal));
     disabled=0; learned_ps=0; async_seen=1; wait_ns=0; heap_bytes=0;
     memset(&evicted,0,sizeof(evicted)); res.seen_client=-1; res.seen_id=0;
+    dev_keep=0; memset(&nofit,0,sizeof(nofit)); nofit_count=0;
 }
+/* Round 5: the rows the 2D path needs beside window c's strips (compositor.c
+ * desk_accel_keep_rows), 0 with round 4's reservation. */
+static uint32_t need_rows(const struct desktop *d, int c)
+{
+    if (desk_anim3d_keep_disabled || !desk_accel_keep_rows) return 0;
+    return desk_accel_keep_rows(d,c);
+}
+/* The card heap a layout must offer for strips of `need` bytes: them, and
+ * at least what keeps the strips' texture size (anim3d.h DESK_GPU_HEAP_MIN). */
+static uint32_t heap_need(uint32_t need) { return need>DESK_GPU_HEAP_MIN ? need : DESK_GPU_HEAP_MIN; }
+/* The rows a device for strips of `need` bytes can leave to the 2D path:
+ * `keep` when the layout after them still holds the strips (one QUERY), 0
+ * otherwise (the device takes the whole heap, as round 4). */
+static uint32_t keep_fit(const struct desktop *d, const struct desk_gpu_backend *b, uint32_t keep, uint32_t need, uint32_t *texture)
+{
+    uint32_t part=0;
+    if (texture) *texture=0;
+    if (!keep) return 0;
+    int e=b->query(b->ctx,d->width,d->height,d->accel_generation,keep,&part);
+    if (texture) *texture=e ? 0 : part;
+    return !e && part>=heap_need(need) ? keep : 0;
+}
+uint32_t desk_anim3d_keeps_rows(const struct desktop *d) { return g.d==d && g.open ? dev_keep : 0; }
 static int candidate(const struct desktop *d, struct desk_box *frame);
 /* Round 4 (lead decision 2026-11-22 17:40 item 5): an opening motion (open,
  * restore, maximise of a maximised window) ends with its strips holding the
@@ -149,10 +214,13 @@ static int keep_opened(struct desktop *d)
     struct desk_box frame;
     int c=candidate(d,&frame);
     if (c<0 || c!=g.index || frame.x!=g.drawn.x || frame.y!=g.drawn.y || frame.w!=g.drawn.w || frame.h!=g.drawn.h) return 0;
+    /* Round 5: only a device that leaves the 2D path the rows it needs now. */
+    if (need_rows(d,c)>dev_keep) return 0;
     int n=b->retain(b->ctx,d->pixels+(size_t)frame.y*d->width+(size_t)frame.x,d->width,(uint32_t)frame.w,(uint32_t)frame.h);
     if (n<=0 || (unsigned)n!=g.strips) return 0;
     res.client=c; res.frame=frame; res.pixels=d->pixels; res.strips=(unsigned)n; res.stale=0; res.touched=frame.h; res.changed_ns=0;
-    res.seen_client=c; res.seen_id=d->clients[c].window_id;
+    res.seen_client=c; res.seen_id=d->clients[c].window_id; res.window_id=d->clients[c].window_id;
+    res.hashed=g.hashed; memcpy(res.hash,g.hash,sizeof(res.hash));
     return 1;
 }
 void desk_anim3d_end(struct desktop *d)
@@ -288,7 +356,7 @@ static int prepare(struct desktop *d, struct desk_box hold, struct desk_box imag
     if (d->saver_active || d->flip_front || d->flip_page || !d->accel) return 0;
     if (!cal.fill_ps) { g.reason=DESK_GPU_UNCALIBRATED; return 0; }
     uint32_t texture=0;
-    int e=b->query(b->ctx,d->width,d->height,d->accel_generation,&texture);
+    int e=b->query(b->ctx,d->width,d->height,d->accel_generation,0,&texture);
     if (e) { g.reason=e==-EBUSY ? DESK_GPU_BUSY : e==-EACCES ? DESK_GPU_REFUSED : DESK_GPU_UNAVAILABLE; return 0; }
     heap_bytes=texture;
     /* The strips carry the image (the frame's on-screen part), not the shadow. */
@@ -348,10 +416,15 @@ static int prepare(struct desktop *d, struct desk_box hold, struct desk_box imag
     g.open_ns=0;
     if (!open_now) {
         uint64_t t0=clock_ns(d);
-        e=b->open(b->ctx,d->width,d->height,d->accel_generation);
+        /* Round 5: the 2D path keeps the rows it needs beside the motion's
+         * window when its strips still fit after them (its caches stay; an
+         * opening motion's strips may then stay resident, keep_opened);
+         * otherwise the device takes the whole heap, as round 4. */
+        uint32_t keep=keep_fit(d,b,need_rows(d,index),need,NULL);
+        e=b->open(b->ctx,d->width,d->height,d->accel_generation,keep);
         g.open_ns=clock_ns(d)-t0;
         if (e) { g.reason=e==-EBUSY ? DESK_GPU_BUSY : e==-EACCES ? DESK_GPU_LEASE : DESK_GPU_REFUSED; return 0; }
-        g.open=1; g.generation=d->accel_generation;
+        g.open=1; g.generation=d->accel_generation; dev_keep=keep;
     }
     g.state=G_PENDING; g.lost=0; g.moved=0; g.opening=opening; g.final=0; g.need=0; g.index=index;
     /* The box whose front-plane pages the motion uses: its image at full
@@ -407,6 +480,7 @@ void desk_anim3d_start(struct desktop *d)
         int n=b->retain(b->ctx,s->img,(uint32_t)s->img_w,(uint32_t)s->img_w,(uint32_t)s->img_h);
         if (n>0 && (unsigned)n==res.strips) {
             g.strips=(unsigned)n; g.need=res.stale&mask_of((unsigned)n);
+            g.hashed=res.hashed&mask_of((unsigned)n); memcpy(g.hash,res.hash,sizeof(g.hash));
             g.loaded=g.strips-(unsigned)popcount64(g.need);
             d->animation.stats.resident_strips=g.loaded; d->animation.stats.resident_total=g.strips;
             g.state=g.need || g.touched<g.touch.h ? G_LOADING : G_RUNNING;
@@ -614,7 +688,7 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
         if (n<=0) {
             e=n<0 ? n : -EINVAL;
             if (e==-ENOSPC) { set_reason(d,DESK_GPU_MEMORY); close_device(); g.lost=1; return; }
-        } else { g.strips=(unsigned)n; g.loaded=0; g.need=mask_of((unsigned)n); g.state=G_LOADING; }
+        } else { g.strips=(unsigned)n; g.loaded=0; g.need=mask_of((unsigned)n); g.state=G_LOADING; g.hashed=0; }
         /* No strip in this frame: the change's first frame carries its own
          * work (a minimise's taskbar, the first staging slice). */
     } else {
@@ -626,12 +700,25 @@ static void load_step(struct desktop *d, uint64_t frame_begin)
          * box's front-plane pages, as many rows as the budget allows. */
         uint64_t until=frame_begin && frame_begin<=t0 ? frame_begin+DESK_GPU_FRAME_WORK_NS : t0+DESK_GPU_LOAD_SLICE_NS;
         uint64_t last=0;
+        const struct desk_sprite *img=&d->animation.sprite;
         while (!e && g.need) {
             unsigned k=0; while (!(g.need>>k&1u)) k++;
             uint64_t s0=clock_ns(d);
+            /* Round 5: a resident strip marked stale whose texels are those
+             * already loaded is not uploaded again (strip_hash). Only a strip
+             * with a hash is hashed: a cold motion's uploads cost no hashing
+             * (its strips get theirs when the idle turns load them, resident_step). */
+            int known=(g.hashed>>k&1u)!=0;
+            uint64_t hash=known ? strip_hash(img->img,(uint32_t)img->img_w,(uint32_t)img->img_w,(uint32_t)img->img_h,k) : 0;
+            if (known && g.hash[k]==hash) {
+                g.need&=~(1ull<<k); g.loaded++; d->animation.stats.resident_strips++;
+                if (clock_ns(d)>until) break;
+                continue;
+            }
             e=b->load(b->ctx,k);
             if (e) break;
             g.need&=~(1ull<<k); g.loaded++; g.queued=1;
+            if (known) g.hash[k]=hash;
             last=clock_ns(d)-s0;
             if (clock_ns(d)+last>until) break;
         }
@@ -757,9 +844,34 @@ void desk_anim3d_ram_changed(struct desktop *d, struct desk_box b)
         if (k<res.strips) res.stale|=1ull<<k;
     }
 }
+/* Round 5: the strips' window lost the focus (to a window that is not
+ * maximised, whose drag follows, or to no window) but stays on the screen as
+ * it was imaged, and the device leaves the 2D path the rows it needs: the
+ * device stays, without loads (other windows may cover the window now; what
+ * they change of it marks its strips stale through the RAM frame), so a
+ * close of that window, also without the focus (taskbar, keyboard, the
+ * program itself), starts at once. */
+static int sticky(const struct desktop *d)
+{
+    if (!dev_keep || res.client<0 || res.client>=DESK_CLIENTS || !res.strips || d->animation.active || d->saver_active ||
+        d->flip_front || d->flip_page || d->v3_lease_state || !d->hw_cursor || d->pixels!=res.pixels) return 0;
+    const struct desk_client *c=&d->clients[res.client];
+    struct desk_box on;
+    if (!c->window || c->window_id!=res.window_id || !c->zoomed || c->collapsed || c->minimized || !desk_scene_visible(d,c) ||
+        !desk_intersect(c->frame,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},&on) ||
+        on.x!=res.frame.x || on.y!=res.frame.y || on.w!=res.frame.w || on.h!=res.frame.h) return 0;
+    return need_rows(d,res.client)<=dev_keep;
+}
+static void nofit_record(uint32_t keep, uint32_t texture, uint32_t need)
+{
+    char line[160];
+    int n=snprintf(line,sizeof(line),"[desktop] anim3d resident nofit keep_rows=%u texture=%u need=%u count=%llu\n",keep,texture,
+                   heap_need(need),(unsigned long long)nofit_count);
+    if (n>0) (void)!write(STDERR_FILENO,line,(size_t)n<sizeof(line) ? (size_t)n : sizeof(line)-1u);
+}
 /* One idle step of the resident strips: 0 nothing done (the cache step may
- * run: the rows are the 3D heap, it finds none), 1 work done, 2 the device
- * opened or closed (the compositor learns the cache epoch). */
+ * run in the rows the device leaves to the 2D path, round 5), 1 work done,
+ * 2 the device opened or closed (the compositor learns the cache epoch). */
 static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, uint64_t now)
 {
     struct desk_box frame;
@@ -767,9 +879,20 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
     int mine=g.d==d && g.open && g.state==G_IDLE;
     if (mine && g.generation!=d->accel_generation) { close_device(); return 2; }   /* the mode changed: a new device later */
     if (c<0) {
+        if (mine && sticky(d)) { res.parked=1; return 0; }
         if (mine) { close_device(); return 2; }
         return 0;
     }
+    /* Round 5: the parked window has the focus again (its raise recomposed
+     * it, marking its strips stale): prepared at once, as a window that just
+     * gained the focus (round 4 item 5), without the quiet time. */
+    if (res.parked) { res.parked=0; if (mine && c==res.client) { res.changed_ns=0; res.fresh=1; } }
+    /* Round 5 (lead decision 2026-11-22 21:25 item 1): the 2D path needs more
+     * rows than the open device leaves it (a window appeared or grew): the
+     * device gives them back now, and opens again below in a later turn with
+     * them left, if the strips still fit after them. */
+    uint32_t keep=need_rows(d,c);
+    if (mine && keep>dev_keep) { close_device(); return 2; }
     /* Round 4 item 1: evicted for the 2D path's off-screen memory, they are
      * built again in the first idle turn that path no longer holds it: no
      * window moving and page 1 not shown (a page 1 kept placed for the next
@@ -793,14 +916,30 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         /* A window that changed since it became the candidate has been quiet
          * a moment (or a refused OPEN is asked again after that time). */
         if (res.changed_ns && now-res.changed_ns<DESK_GPU_WARM_QUIET_NS) return 0;
+        uint32_t need=b->texture_need((uint32_t)frame.w,(uint32_t)frame.h);
+        /* Round 5: a layout already found too small for these strips beside
+         * these rows is not asked again until one of them changes. */
+        if (nofit.valid && nofit.keep==keep && nofit.w==(uint32_t)frame.w && nofit.h==(uint32_t)frame.h &&
+            nofit.generation==d->accel_generation) return 0;
         uint32_t texture=0;
-        int e=b->query(b->ctx,d->width,d->height,d->accel_generation,&texture);
+        int e=b->query(b->ctx,d->width,d->height,d->accel_generation,0,&texture);
         if (!e) heap_bytes=texture;
-        if (e || b->texture_need((uint32_t)frame.w,(uint32_t)frame.h)>texture) return 0;
+        if (e || need>texture) return 0;
+        uint32_t part=0;
+        if (keep && keep_fit(d,b,keep,need,&part)!=keep) {
+            /* The strips do not fit the card heap the 2D path's rows leave:
+             * they are not loaded, and this window's close starts cold (its
+             * motion opens the device with the whole heap, prepare). */
+            nofit=(__typeof__(nofit)){keep,(uint32_t)frame.w,(uint32_t)frame.h,d->accel_generation,part,1};
+            nofit_count++;
+            nofit_record(keep,part,need);
+            return 0;
+        }
+        nofit.valid=0;
         g.d=d; g.b=b;
-        e=b->open(b->ctx,d->width,d->height,d->accel_generation);
+        e=b->open(b->ctx,d->width,d->height,d->accel_generation,keep);
         if (e) { res.changed_ns=now; return 0; }   /* refused (a game, the heap): asked again after the quiet time */
-        g.open=1; g.generation=d->accel_generation; res.client=-1;
+        g.open=1; g.generation=d->accel_generation; res.client=-1; dev_keep=keep;
     }
     if (res.client!=c || res.pixels!=d->pixels || res.frame.x!=frame.x || res.frame.y!=frame.y ||
         res.frame.w!=frame.w || res.frame.h!=frame.h) {
@@ -809,19 +948,28 @@ static int resident_step(struct desktop *d, const struct desk_gpu_backend *b, ui
         int n=b->image(b->ctx,d->pixels+(size_t)frame.y*d->width+(size_t)frame.x,d->width,(uint32_t)frame.w,(uint32_t)frame.h);
         if (n<=0) return resident_fail(n<0 ? n : -EINVAL);
         res.client=c; res.frame=frame; res.pixels=d->pixels; res.strips=(unsigned)n; res.stale=mask_of((unsigned)n);
+        res.window_id=d->clients[c].window_id; res.hashed=0;
         /* round 4: the loads start at the next turn; a change of the RAM frame
          * over it from now on marks strips stale and waits for the quiet time */
         res.touched=0; res.changed_ns=desk_anim3d_prepare_round3 ? now : 0;
         return mine ? 1 : 2;
     }
-    if (!res.stale && res.touched>=res.frame.h) return 0;
-    if (res.changed_ns && now-res.changed_ns<DESK_GPU_WARM_QUIET_NS) return 0;   /* the window is painting: later */
+    if (!res.stale && res.touched>=res.frame.h) { res.fresh=0; return 0; }
+    /* Round 5: nothing loads while the Start menu is open (it covers part of
+     * the window in the RAM frame; its strips there are stale already and load
+     * once it closed and the window was quiet). */
+    if (d->menu_open && !desk_anim3d_keep_disabled) return 0;
+    if (res.changed_ns && now-res.changed_ns<DESK_GPU_WARM_QUIET_NS && !res.fresh) return 0;   /* the window is painting: later */
     uint64_t t0=clock_ns(d), until=t0+DESK_GPU_WARM_SLICE_NS;
     int did=0, e=0;
+    const uint32_t *src=d->pixels+(size_t)res.frame.y*d->width+(size_t)res.frame.x;
     while (!e && res.stale && clock_ns(d)<until) {
         unsigned k=0; while (!(res.stale>>k&1u)) k++;
+        /* Round 5: unchanged texels are not uploaded again (strip_hash). */
+        uint64_t hash=strip_hash(src,d->width,(uint32_t)res.frame.w,(uint32_t)res.frame.h,k);
+        if ((res.hashed>>k&1u) && res.hash[k]==hash) { res.stale&=~(1ull<<k); did=1; continue; }
         e=b->load(b->ctx,k);
-        if (!e) { res.stale&=~(1ull<<k); did=1; g.queued=1; }
+        if (!e) { res.stale&=~(1ull<<k); did=1; g.queued=1; res.hash[k]=hash; res.hashed|=1ull<<k; }
     }
     /* Round 4 item 4: the frame's front plane filled by the engine, queued
      * (finished below) after the strips. */
@@ -876,6 +1024,10 @@ uint64_t desk_anim3d_evictions(void) { return evicted.count; }
 void desk_anim3d_focus(struct desktop *d)
 {
     if (g.d!=d || !g.open || g.state!=G_IDLE || cal.step || res.client<0) return;
+    /* Round 5: a device that leaves the 2D path its rows is not in the way of
+     * the drag that may follow (its staging rows are there): it stays for the
+     * window, which keeps its strips without loading (resident_step, sticky). */
+    if (dev_keep) return;
     /* A window took the focus (no focus at all: the Start menu opening, which
      * gives it back, or the desktop clicked: the idle turn decides) from a
      * window that stays on the screen: a minimised or closing window hands
@@ -958,7 +1110,7 @@ int desk_anim3d_idle(struct desktop *d, uint64_t now)
         struct desk_box box;
         if (!cal_window(d,&box)) return 0;
         uint32_t texture=0;
-        int e=b->query(b->ctx,d->width,d->height,d->accel_generation,&texture);
+        int e=b->query(b->ctx,d->width,d->height,d->accel_generation,0,&texture);
         if (!e && b->texture_need(probe_w(box.w),probe_h(box.h))>texture) e=-ENOSPC;
         if (e) { cal.retry_ns=now+DESK_GPU_CAL_RETRY_NS; return 0; }
         heap_bytes=texture;
@@ -966,7 +1118,7 @@ int desk_anim3d_idle(struct desktop *d, uint64_t now)
         if (g.d==d && g.open) close_device();   /* (a resident device: none before the calibration) */
         g.d=d; g.b=b; g.state=G_IDLE; g.lost=0;
         cal.box=box; cal.touched=0;
-        e=b->open(b->ctx,d->width,d->height,d->accel_generation);
+        e=b->open(b->ctx,d->width,d->height,d->accel_generation,0);   /* the calibration: the whole heap, for a moment */
         cal.open_ns=clock_ns(d)-t0;
         if (e) {
             /* never a fault: the kernel's OPEN refusal (as a motion's) */

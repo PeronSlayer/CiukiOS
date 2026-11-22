@@ -110,17 +110,41 @@ static void test_late_media(void)
         frames,wakes,(unsigned long long)(max/1000));
 }
 
-/* Complete one real worker request without submitting another request. */
+/* Complete one real worker request without submitting another request.
+ * fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 6): the worker
+ * publishes each completion with desk_wake (desktop.h, after it released its
+ * mailbox lock); the test waits on that event, its own condition variable
+ * signalled by the wake hook, instead of 3000 polls of 1 ms, which a loaded
+ * host outran ("media retry worker timeout" with the load average at 16-21).
+ * The predicate is checked under the hook's mutex before each wait, so a
+ * completion before the hook was installed, or between a check and the wait,
+ * is never lost. Bounded generously: a worker that never completes still
+ * fails, after 120 s. */
+static pthread_mutex_t media_test_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t media_test_done=PTHREAD_COND_INITIALIZER;
+static void media_test_wake(void *ctx)
+{
+    (void)ctx;
+    pthread_mutex_lock(&media_test_lock);pthread_cond_broadcast(&media_test_done);pthread_mutex_unlock(&media_test_lock);
+}
 static void media_retry_collect(struct desktop *d)
 {
-    for (unsigned i=0;i<3000;i++) {
+    __atomic_store_n(&d->wake_ctx,(void *)d,__ATOMIC_RELEASE);
+    __atomic_store_n(&d->wake,media_test_wake,__ATOMIC_RELEASE);
+    struct timespec deadline;clock_gettime(CLOCK_REALTIME,&deadline);deadline.tv_sec+=120;
+    pthread_mutex_lock(&media_test_lock);
+    for (;;) {
         pthread_mutex_lock(&media_worker.lock);
         int ready=media_worker.ready && media_worker.completed==media_worker.requested;
         pthread_mutex_unlock(&media_worker.lock);
-        if (ready) { media_poll(d); return; }
-        struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);
+        if (ready) break;
+        if (pthread_cond_timedwait(&media_test_done,&media_test_lock,&deadline)==ETIMEDOUT) {
+            pthread_mutex_unlock(&media_test_lock);
+            assert(!"media retry worker timeout (120 s)");
+        }
     }
-    assert(!"media retry worker timeout");
+    pthread_mutex_unlock(&media_test_lock);
+    media_poll(d);
 }
 static void test_media_retry(void)
 {

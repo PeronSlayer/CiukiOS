@@ -92,3 +92,20 @@ four new weak defaults).
 7. Fault and yield cases ending with one long frame (41.2 / 33.8 ms): bring them under the frame budget or explain
    why a single long frame is unavoidable and what Windows/X do there.
 8. Rerun the T23 model gate, desktop, deskaccel, window model, render3d and savage owner suites; report.
+
+## Lead decisions on round 4 (2026-11-22 21:25) — round 5
+
+Round 4 committed (f926110e0) and merged (a0e2ca14e, clean).
+1. Slower first drag frame with strips loaded (41.9 ms vs 30.4 ms): not accepted (owner: absolute fluidity). Give the
+   desktop's 3D client a smaller reservation so the 2D caches keep their memory (about 1.8 MB at 1024x768x32 on a
+   16 MiB card, computed from the real cache needs, not a constant), as X.Org shares off-screen memory between DRI and
+   EXA; strips that do not fit are not loaded and that close starts cold. Measure: no 2D operation slower than round 2,
+   closes as fast as the memory allows; report both.
+2. One engine re-entry per frame for windowed GL programs: accepted if their frame rate on the model drops by less than
+   2 %; report the figure.
+3. The refused-batch retry for every refused batch: confirmed.
+4. Fault/yield: keep the two long frames (rare loss paths; Windows also redraws after a lost surface): accepted.
+5. The model defect you found (maximising a window whose surface is already the full maximised size leaves a wrong
+   pixel): find the cause and fix it, with a test.
+6. Fix the test_shell_launcher 3-second wait if it is a fragile fixed timeout (wait on the event, bounded generously).
+7. Rerun the T23 model gate, desktop, deskaccel, window model, render3d, presenter suites; report.

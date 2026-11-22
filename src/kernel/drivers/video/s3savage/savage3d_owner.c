@@ -24,6 +24,13 @@
 static struct savage3d_device *device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *linear, *aperture;
+/* fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 1): the claimed
+ * part of the heap, [heap_base, device->heap.first + device->heap.bytes):
+ * the whole heap, or for the desktop's animation client the rows after the
+ * ones the 2D cache keeps (heap_keep_rows, savage2d.h cache_keep_rows).
+ * linear and heap_wc map exactly that part. */
+static uint32_t heap_base, heap_keep_rows;
+static uint32_t heap_end(void) { return device->heap.first+device->heap.bytes; }
 static void *linear_window, *aperture_window;
 static uint32_t linear_capacity;
 static int claims[2]={-1,-1};
@@ -118,6 +125,20 @@ static struct savage2d *pending_engine;
 /* fx-t29: what a ge_pending hang's job borrowed, given back by the re-run. */
 static struct { bool valid; uint32_t tile, power, dirty; } pending_regs;
 static struct fb_device pending_fb;
+/* The first heap byte of a client whose desktop keeps `rows` off-screen
+ * rows for its 2D cache: the kept rows end at most at the heap's first byte
+ * plus rows * pitch (the 2D off-screen rows start at or before it,
+ * savage2d_offscreen_span), page aligned up. 0: no such layout (no rows
+ * left after them for the 3D owner, or no pitch). */
+static uint32_t keep_base(uint32_t rows)
+{
+    if (!rows) return device->heap.first;
+    const struct fb_device *fb=device->engine && device->engine->fb ? device->engine->fb : &pending_fb;
+    uint32_t pitch=fb->pitch;
+    if (!pitch || rows>2048u) return 0;
+    uint64_t at=((uint64_t)device->heap.first+(uint64_t)rows*pitch+4095u)&~4095ull;
+    return at<heap_end() ? (uint32_t)at : 0;
+}
 static struct task *probe_task;
 static bool probe_finished;
 /* Admission may finish before the read-only serial dump. Worker lifetime
@@ -437,14 +458,14 @@ void savage3d_bind_vfs(struct vfs *vfs) { marker_vfs=vfs; }
 static uint32_t memory_read(void *ctx,bool alias,uint32_t offset,unsigned bytes)
 {
     (void)ctx;
-    volatile uint8_t *p=alias ? aperture+offset : linear+offset-device->heap.first;
+    volatile uint8_t *p=alias ? aperture+offset : linear+offset-heap_base;
     if (bytes==2) return *(volatile uint16_t *)p;
     return *(volatile uint32_t *)p;
 }
 static void memory_write(void *ctx,bool alias,uint32_t offset,uint32_t value,unsigned bytes)
 {
     (void)ctx;
-    volatile uint8_t *p=alias ? aperture+offset : linear+offset-device->heap.first;
+    volatile uint8_t *p=alias ? aperture+offset : linear+offset-heap_base;
     if (bytes==2) *(volatile uint16_t *)p=(uint16_t)value;
     else *(volatile uint32_t *)p=value;
 }
@@ -482,21 +503,22 @@ static void heap_wc_map(const struct fb_device *fb)
     heap_wc_unmap();
     bool wc=false;
     uint64_t extent=(uint64_t)device->heap.first+device->heap.bytes;
-    if (mtrr_framebuffer_extend && vmm_alias_write_combined && fb && fb->phys && device->heap.bytes &&
-        !(device->heap.first&(PAGE_SIZE-1u)) && (uint64_t)fb->phys+extent<=UINT32_MAX) {
+    uint32_t claimed=heap_base>=device->heap.first && heap_base<heap_end() ? heap_end()-heap_base : 0;
+    if (mtrr_framebuffer_extend && vmm_alias_write_combined && fb && fb->phys && claimed &&
+        !(heap_base&(PAGE_SIZE-1u)) && (uint64_t)fb->phys+extent<=UINT32_MAX) {
         wc=mtrr_framebuffer_extend(fb->phys,(uint32_t)extent);
-        uint32_t need=PAGE_ALIGN_UP(device->heap.bytes);
+        uint32_t need=PAGE_ALIGN_UP(claimed);
         if (wc && heap_wc_capacity<need) {
             heap_wc_window=vmm_reserve_mmio(need);   /* bump-allocated VA: reserved again only to grow */
             heap_wc_capacity=heap_wc_window ? need : 0;
         }
         if (wc && heap_wc_window)
-            heap_wc=vmm_alias_write_combined(heap_wc_window,heap_wc_capacity,fb->phys+device->heap.first,device->heap.bytes);
+            heap_wc=vmm_alias_write_combined(heap_wc_window,heap_wc_capacity,fb->phys+heap_base,claimed);
     }
     /* Once per change: the heap is claimed again for every client. */
     int state=heap_wc ? 1 : wc ? 2 : 0;
     if (state!=heap_wc_logged)
-        klog("[3d] texture-wc heap_first=%u bytes=%u wc=%d mapped=%d",device->heap.first,device->heap.bytes,
+        klog("[3d] texture-wc heap_first=%u bytes=%u wc=%d mapped=%d",heap_base,claimed,
             wc ? 1 : 0,heap_wc ? 1 : 0);
     heap_wc_logged=state;
 }
@@ -504,9 +526,9 @@ static int memory_write_block(void *ctx,uint32_t offset,const void *src,uint32_t
 {
     (void)ctx;
     if (!heap_wc) return -EOPNOTSUPP;
-    if (!src || !bytes || offset<device->heap.first || bytes>device->heap.bytes ||
-        offset-device->heap.first>device->heap.bytes-bytes) return -EINVAL;
-    memcpy((void *)(uintptr_t)(heap_wc+(offset-device->heap.first)),src,bytes);
+    if (!src || !bytes || offset<heap_base || heap_base>=heap_end() || bytes>heap_end()-heap_base ||
+        offset-heap_base>heap_end()-heap_base-bytes) return -EINVAL;
+    memcpy((void *)(uintptr_t)(heap_wc+(offset-heap_base)),src,bytes);
     cpu_write_drain();
     return 0;
 }
@@ -578,7 +600,7 @@ static bool release_proof(int handle,gen_t generation)
     }
     if (handle==claims[0] && generation==generations[0] && linear) {
         heap_wc_unmap();   /* fx-anim3d round 2: drained and revoked first */
-        vmm_revoke_mmio((void *)linear,device->heap.bytes); linear=0;
+        vmm_revoke_mmio((void *)linear,heap_end()-heap_base); linear=0;
     }
     return true;
 }
@@ -603,16 +625,26 @@ static void lost_notify(void *ctx)
     (void)ctx;
     for (unsigned i=0;i<2;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
 }
-static int cache_transfer(bool take)
+/* fx-anim3d round 5: keep, the off-screen rows a take leaves to the 2D
+ * cache (savage2d.h cache_keep_rows; 0 for every caller but the desktop's
+ * animation client's reservation). */
+static int cache_transfer_keep(bool take,uint32_t keep)
 {
+    if (take && device->engine) device->engine->cache_keep_rows=keep;
     int e=fbdev_render3d_cache(device->generation,savage2d_cache_transfer,device->engine,take);
+    if (device->engine) device->engine->cache_keep_rows=0;
+    if (!e) heap_keep_rows=take ? keep : 0;
     if (!e) cache_borrowed=take;
     else if (!take && cache_borrowed && e==-EBUSY) cache_return_pending=true;
     return e;
 }
-static int claim_heap(const struct fb_device *fb,uint32_t alias)
+static int cache_transfer(bool take) { return cache_transfer_keep(take,0); }
+/* fx-anim3d round 5: base is the first claimed heap byte (heap_base). */
+static int claim_heap(const struct fb_device *fb,uint32_t alias,uint32_t base)
 {
-    uint32_t bases[]={fb->phys+device->heap.first,alias},sizes[]={device->heap.bytes,SAVAGE3D_ALIAS_BYTES};
+    if (base<device->heap.first || base>=heap_end()) return -EINVAL;
+    heap_base=base;
+    uint32_t bases[]={fb->phys+base,alias},sizes[]={heap_end()-base,SAVAGE3D_ALIAS_BYTES};
     int e=0;
     for (unsigned i=0;!e && i<2;i++) {
         claims[i]=registry_claim(RES_MMIO,bases[i],bases[i]+sizes[i],"savage-3d",false);
@@ -668,8 +700,18 @@ static int reserve_heap(void *ctx)
 {
     (void)ctx;
     if (device->lost || !device->qualified) return -ENODEV;
+    /* fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 1): the
+     * desktop's animation client names the off-screen rows its 2D cache
+     * keeps (drm.c: CIUKI_DRM_DESKTOP_TOKEN, abi.h); every other client
+     * takes the whole heap, as before. */
+    uint32_t keep=device->consumer ? device->consumer->keep_rows : 0;
+    uint32_t base=keep_base(keep);
+    if (!base) return -ENOMEM;
     cache_return_pending=false;
-    if (cache_borrowed && linear && aperture) return 0;
+    if (cache_borrowed && linear && aperture && heap_keep_rows==keep) return 0;
+    /* Borrowed with another split (a return the presenter deferred): give
+     * it back first; still borrowed, the OPEN is refused for now. */
+    if (cache_borrowed) { return_heap(0); if (cache_borrowed) return -EBUSY; }
     /* A passing desktop draw, batch or cursor write holds the drawing domain
      * for a moment: retry for at most 100 ms (1 ms sleeps, no lock held but
      * the preparation pin) instead of turning the GL OPEN into a permanent
@@ -683,14 +725,20 @@ static int reserve_heap(void *ctx)
     e=-EBUSY;
     for (unsigned attempt=0;attempt<100 && e==-EBUSY;attempt++) {
         if (attempt) task_sleep_ms(1);
-        e=cache_transfer(true);
+        e=cache_transfer_keep(true,keep);
     }
     struct render3d_extent heap={0}; uint32_t required=0,free_bytes=0,largest=0;
-    if (!e) e=savage3d_mode_heap(device->engine,&pending_fb,g_boot.display.vram_bytes,&heap,&required);
+    /* With rows kept the 2D engine's rows end at the kept rows, so the mode
+     * heap is not recomputed (the qualified device->heap stands); the free run
+     * must be exactly the claimed part: the kept rows stay the 2D owner's
+     * claim, the rest is free for this client. mesa_open sizes its planes and
+     * texture heap in that part (ENOMEM when they do not fit). */
+    if (!e && !keep) e=savage3d_mode_heap(device->engine,&pending_fb,g_boot.display.vram_bytes,&heap,&required);
+    if (!e && keep) heap=(struct render3d_extent){base,heap_end()-base};
     if (!e) e=available_heap(&pending_fb,&heap,&free_bytes,&largest);
     /* A service's allocation addresses cannot change behind its back. */
-    if (!e && (heap.first!=device->heap.first || heap.bytes!=device->heap.bytes || largest<required)) e=-EAGAIN;
-    if (!e) e=claim_heap(&pending_fb,layout_key.alias);
+    if (!e && (heap.first!=base || heap.first+heap.bytes!=heap_end() || (!keep && largest<required))) e=-EAGAIN;
+    if (!e) e=claim_heap(&pending_fb,layout_key.alias,base);
     /* fx-anim3d round 2: Mesa clients' texture uploads through a
      * write-combined alias of the heap (not for the boot's qualification,
      * which keeps its own uncached stores). */
@@ -711,9 +759,9 @@ static int reserve_heap(void *ctx)
         /* fx-glperf2: native jobs use the retained ring under the same
          * display3d.cfg switch as the Mesa presentation (default off). */
         device->present_overlap=system_present_overlap_switch(); device->engine->drm_overlap=device->present_overlap;
-        klog("[3d] runtime state=reserve generation=%u width=%u height=%u heap_first=%u heap_bytes=%u texture_bytes=%u transfer_bound_us=%u revalidate_bound_us=%u mode_ready_bound_us=%u",
+        klog("[3d] runtime state=reserve generation=%u width=%u height=%u heap_first=%u heap_bytes=%u texture_bytes=%u transfer_bound_us=%u revalidate_bound_us=%u mode_ready_bound_us=%u keep_rows=%u claimed_first=%u",
             device->generation,device->mode_width,device->mode_height,device->heap.first,device->heap.bytes,device->texture_bytes,
-            SAVAGE3D_READBACK_US,SAVAGE3D_REVALIDATE_US,SAVAGE3D_MODE_READY_US);
+            SAVAGE3D_READBACK_US,SAVAGE3D_REVALIDATE_US,SAVAGE3D_MODE_READY_US,keep,base);
     }
     return e;
 }
@@ -1366,7 +1414,7 @@ static void qualification(void)
             device->texture_bytes=(heap.bytes-(2*cp+2048*rows+4*8192u+24576u))&~4095u;
         else if (heap.bytes>=required+224u*1024)
             device->texture_bytes=480u*1024;
-        e=claim_heap(fb,alias); reason="claim_mapping";
+        e=claim_heap(fb,alias,device->heap.first); reason="claim_mapping";
     }
     struct render3d_service *scratch=0;
     bool minimum_ran=false;
@@ -1982,9 +2030,11 @@ static void mesa_free(void *ctx,void *p)
 static int lazy_zero(struct savage_mesa_client *m,uint32_t at,uint32_t bytes)
 {
     struct savage3d_device *d=m->device;
-    if(at<d->heap.first || bytes>d->heap.bytes || at-d->heap.first>d->heap.bytes-bytes) return -EINVAL;
-    if(heap_wc) { memset((void *)(uintptr_t)(heap_wc+(at-d->heap.first)),0,bytes); cpu_write_drain(); }
-    else if(linear) memset((void *)(uintptr_t)(linear+(at-d->heap.first)),0,bytes);
+    /* fx-anim3d round 5: the claimed part only (heap_base). */
+    uint32_t end=d->heap.first+d->heap.bytes;
+    if(at<heap_base || heap_base>=end || bytes>end-heap_base || at-heap_base>end-heap_base-bytes) return -EINVAL;
+    if(heap_wc) { memset((void *)(uintptr_t)(heap_wc+(at-heap_base)),0,bytes); cpu_write_drain(); }
+    else if(linear) memset((void *)(uintptr_t)(linear+(at-heap_base)),0,bytes);
     else return -ENODEV;
     if(at>=m->config.texture) m->lazy_zeroed+=bytes; else m->plane_zeroed+=bytes;
     return 0;
@@ -2068,6 +2118,9 @@ static int mesa_plane_use(void *ctx,unsigned plane,int32_t x1,int32_t y1,int32_t
     struct savage_mesa_client *m=ctx;
     const struct mesa_drm_config *c=&m->config;
     if(!m->lazy) return 0;
+    /* fx-anim3d round 5: one colour plane (back names the front plane): its
+     * BACK accesses are the front plane's pages. */
+    if(plane==CIUKI_DRM_BACK && c->back==c->front) plane=CIUKI_DRM_FRONT;
     unsigned r=plane==CIUKI_DRM_FRONT ? 0 : plane==CIUKI_DRM_BACK ? 1 : plane==CIUKI_DRM_DEPTH ? 2 : 4;
     if(r>2) return -EINVAL;
     if(!m->stale_pages[r]) return 0;
@@ -2587,16 +2640,38 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         (a->format!=16 && a->format!=32) || (a->levels!=16 && a->levels!=24) ||
         (a->format==16 && (!d->color565_qualified || a->levels==24)) ||
         (a->levels==24 && !d->depth24_qualified)) return -EOPNOTSUPP;
+    /* fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 1): the
+     * desktop's animation client's heap starts after the off-screen rows its
+     * 2D cache keeps (abi.h: resource on its OPEN and QUERY); reserve_heap
+     * claimed exactly that part for an OPEN. Every other client: the whole
+     * heap, resource ignored as before. */
+    uint32_t first=s->heap_first;
+    if (a->token==CIUKI_DRM_DESKTOP_TOKEN && a->resource) {
+        first=keep_base(a->resource);
+        if (!first || first<s->heap_first || first>=s->heap_end) return -ENOMEM;
+    }
+    if (a->kind==CIUKI_DRM_OPEN && first!=heap_base) return -EAGAIN;
     struct savage_mesa_client *m=s->host.alloc(s->host.ctx,sizeof(*m)); if(!m) return -ENOMEM;
     memset(m,0,sizeof(*m)); m->service=s; m->device=d;
     struct mesa_drm_config *c=&m->config;
     *c=(struct mesa_drm_config){.chipset=7,.width=a->width,.height=a->height,.color_bits=a->format,
-        .depth_bits=a->levels,.heap_first=s->heap_first,.heap_bytes=s->heap_end-s->heap_first};
+        .depth_bits=a->levels,.heap_first=first,.heap_bytes=s->heap_end-first};
     c->color_pitch=(c->width*(c->color_bits/8)+127u)&~127u;
     c->depth_pitch=(c->width*(c->depth_bits==16?2:4)+127u)&~127u;
     uint32_t color=(c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u;
     uint32_t depth=(c->depth_pitch*((c->height+15)&~15u)+4095u)&~4095u;
     c->front=c->heap_first+4096; c->back=c->front+color+8192; c->depth=c->back+color+8192;
+    /* fx-anim3d round 5 (lead decision 2026-11-22 21:25 item 1, the smaller
+     * reservation): the desktop's animation client draws into its front plane
+     * only, with a single-buffered visual (sdk/mesa/compositor.c; Mesa 7.11.2
+     * savage_xmesa.c savageCreateBuffer creates no back renderbuffer for it,
+     * savageFillInModes offers GLX_NONE back-buffer modes), and copies boxes
+     * of it to the screen (PRESENT_BOXES): it gets no back plane. Its back
+     * offset names the front plane (one colour plane: mesa_drm.c config_valid
+     * accepts that alias, its BACK accesses are the front plane's), and its
+     * depth plane follows the front plane, so the card texture heap after
+     * them is a colour plane larger and the 2D cache can keep more rows. */
+    if (a->token==CIUKI_DRM_DESKTOP_TOKEN) { c->back=c->front; c->depth=c->front+color+8192; }
     /* fx-savage16: the card texture heap is everything the client's own
      * planes leave, as xf86-video-savage 2.3.9 sizes it (savage_accel.c
      * SavageInitAccel: textureSize = videoRambytes - cursor - COB -

@@ -1633,7 +1633,11 @@ static int animation_start_held(struct desktop *d, struct desk_box from, struct 
         /* fx-anim3d round 2 (lead decision 7): and an open, restore or maximise
          * of a maximised window (its image: the window at its frame). */
         int opening=kind==DESK_ANIM_OPEN || kind==DESK_ANIM_RESTORE || kind==DESK_ANIM_MAXIMISE;
-        if ((!at_end || opening) && kind!=DESK_ANIM_SHEET && desk_anim3d_prepare)
+        /* fx-anim3d round 5: an opening motion whose box does not change (a
+         * maximise of a window already at the maximised frame) grows nothing:
+         * no strips to upload for it, the CPU path commits it. */
+        int still=opening && from.x==to.x && from.y==to.y && from.w==to.w && from.h==to.h;
+        if ((!at_end || opening) && !still && kind!=DESK_ANIM_SHEET && desk_anim3d_prepare)
             gpu=desk_anim3d_prepare(d,hold,at_end ? d->clients[index].frame : image.w>0 ? image : d->clients[index].frame,kind,index);
         held=at_end ? desk_hold_begin_rows(d,hold,commit) : desk_hold_begin_sprite(d,hold);
         if (!held && desk_anim3d_end) desk_anim3d_end(d);
