@@ -300,9 +300,41 @@ static void hive_in_place(void)
     wr_destroy(&s);clear(&d);
     puts("PASS fx-w32fix round 2 hive commit: six commits rewrite their slots in place (no truncation), a slot longer than its record loads, a torn in-place write keeps the other slot");
 }
+/* fx-w32fix round 3 (lead decision 1): a hive commits by the window
+ * directory's rule: 2000 ms after its first change, postponed while requests
+ * keep arriving, at the latest WR_DIRECTORY_CAP after the first change. A
+ * value written every second with a read between for 24 s: two commits (at
+ * the cap) instead of one every 2 s, then the rest once requests stop. */
+static void hive_flow(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);uint32_t k=create(&s,"Flow");CHECK(!wr_flush(&s));
+    unsigned syncs=d.syncs,commits=0,old_rule=0;uint64_t dirty_from=0,old_from=0,last=0;
+    for(uint64_t now=2000;now<=26000;now+=500){
+        unsigned before=d.syncs;CHECK(!wr_tick(&s,now));
+        if(d.syncs!=before){CHECK(d.syncs==before+2&&!s.hive[0].dirty&&dirty_from&&now-dirty_from==WR_DIRECTORY_CAP);commits++;dirty_from=0;}
+        if(now%1000)CHECK(!get(&s,k,"v"));   /* a read holds it off too */
+        else{
+            char v[24];snprintf(v,sizeof(v),"%llu",(unsigned long long)now);
+            CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,v,(uint32_t)strlen(v)+1,0)&&s.hive[0].dirty);
+            if(!dirty_from)dirty_from=now;
+            if(!old_from)old_from=now;
+        }
+        if(old_from&&now-old_from>=2000){old_rule++;old_from=0;}   /* the former rule */
+        last=now;
+    }
+    CHECK(commits==2&&d.syncs==syncs+4&&s.hive[0].dirty&&wr_deadline(&s)==last+WR_DIRECTORY_QUIET);
+    CHECK(!wr_tick(&s,last+WR_DIRECTORY_QUIET-1)&&s.hive[0].dirty);
+    CHECK(!wr_tick(&s,last+WR_DIRECTORY_QUIET)&&!s.hive[0].dirty&&d.syncs==syncs+6);
+    CHECK(old_rule>=4*commits&&!d.hive_truncations);
+    wr_destroy(&s);start(&s,&d);k=create(&s,"Flow");CHECK(!get(&s,k,"v")&&!strcmp((const char *)result+40,"26000"));
+    wr_destroy(&s);clear(&d);
+    printf("PASS fx-w32fix round 3 hive commit: a write a second and a read between for 24 s -> %u commits (the former 2000 ms rule: %u), "
+           "then one %u ms after the last request; cap %u ms\n",commits,old_rule,WR_DIRECTORY_QUIET,WR_DIRECTORY_CAP);
+}
 static void lifecycle(void)
 {
     hive_in_place();
+    hive_flow();
     struct disk d={0};struct wr_server s;start(&s,&d);uint32_t k=create(&s,"Persist");CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,"x",1,0));
     CHECK(!wr_tick(&s,1999)&&s.hive[0].sequence==0);CHECK(!wr_tick(&s,2000)&&s.hive[0].sequence==1);
     /* fx-netshare-io: the same value again is not a change: no dirty hive, no commit. */

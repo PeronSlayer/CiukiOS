@@ -224,12 +224,16 @@ struct wr_hive *wr_hive_at(struct wr_server *s, unsigned h)
     if (h < WR_HIVE_MOUNT) return &s->hive[h];
     return wr_hive_loaded(s, h) ? &s->mounts[h - WR_HIVE_MOUNT].state : NULL;
 }
+/* fx-w32fix round 3 (lead decision 1): a hive's lazy commit waits while
+ * requests flow, as the window directory's checkpoint does (wr_lazy_due:
+ * 2000 ms after the first change and WR_DIRECTORY_QUIET after the last
+ * request, at the latest WR_DIRECTORY_CAP after the first change). */
 uint64_t wr_hive_deadline(struct wr_server *s)
 {
     uint64_t due = UINT64_MAX;
     for (unsigned h = 0; h < wr_hive_end(s); h++) {
         struct wr_hive *v = WR_PERSISTENT(h) ? wr_hive_at(s, h) : NULL;
-        if (v && v->dirty && v->dirty_since + 2000 < due) due = v->dirty_since + 2000;
+        if (v && v->dirty) { uint64_t at = wr_lazy_due(v->dirty_since, s->request_at); if (at < due) due = at; }
     }
     return due;
 }
@@ -259,7 +263,7 @@ uint32_t wr_tick(struct wr_server *s, uint64_t now)
     if(s->session_only)return d;
     for (unsigned h = 0; h < wr_hive_end(s); h++) {
         struct wr_hive *v = WR_PERSISTENT(h) && wr_hive_loaded(s, h) ? wr_hive_at(s, h) : NULL;
-        if (v && v->dirty && now >= v->dirty_since && now - v->dirty_since >= 2000) { uint32_t e = wr_commit(s, h); if (e) return e; }
+        if (v && v->dirty && now >= wr_lazy_due(v->dirty_since, s->request_at)) { uint32_t e = wr_commit(s, h); if (e) return e; }
     }
     return d;
 }

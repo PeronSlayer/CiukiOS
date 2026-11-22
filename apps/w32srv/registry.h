@@ -57,6 +57,20 @@ struct wr_io {
  * pays at most one checkpoint per WR_DIRECTORY_CAP instead of one every 2 s. */
 #define WR_DIRECTORY_QUIET 2000u
 #define WR_DIRECTORY_CAP 10000u
+/* fx-w32fix round 3 (lead decision 1): the persistent hives follow the same
+ * rule (wr_tick, wr_hive_deadline): a dirty hive commits 2000 ms after its
+ * first unsaved change, postponed until WR_DIRECTORY_QUIET ms after the last
+ * request of any kind, and at the latest WR_DIRECTORY_CAP ms after that first
+ * change. Each commit is a write and two fsyncs on the service's only thread;
+ * an installer's burst of registry calls (Half-Life: 315 on one link) paid
+ * one every 2 s. The time a lazy store (the window directory or a hive) dirty
+ * since `dirty_since` is due, given the last request at `request_at`. */
+static inline uint64_t wr_lazy_due(uint64_t dirty_since, uint64_t request_at)
+{
+    uint64_t at = dirty_since + 2000u, quiet = request_at + WR_DIRECTORY_QUIET, cap = dirty_since + WR_DIRECTORY_CAP;
+    if (quiet > at) at = quiet;
+    return at < cap ? at : cap;
+}
 /* fx-sshchk lead decision 3: HKEY_USERS holds every logged-on user's hive at
  * once (Microsoft Learn, "HKEY_USERS": "the default user profile and the
  * user profiles of users who are currently logged on"), and an
@@ -151,9 +165,10 @@ struct wr_server {
 struct wr_hive *wr_hive_at(struct wr_server *, unsigned h);
 unsigned wr_hive_end(const struct wr_server *);
 int wr_hive_loaded(const struct wr_server *, unsigned h);
-/* The earliest lazy commit due (dirty_since + 2000) of the loaded
- * persistent hives, UINT64_MAX when none is dirty; and a failed commit's
- * retry: every dirty hive waits the interval again from now. */
+/* The earliest lazy commit due (wr_lazy_due; fx-w32fix round 3: it waits
+ * while requests flow, capped) of the loaded persistent hives, UINT64_MAX
+ * when none is dirty; and a failed commit's retry: every dirty hive waits
+ * the interval again from now. */
 uint64_t wr_hive_deadline(struct wr_server *);
 void wr_hive_retry(struct wr_server *, uint64_t now);
 int wr_init(struct wr_server *, const struct wr_io *, uint64_t now);
@@ -219,6 +234,13 @@ size_t wr_mount_size(const struct wr_server *, unsigned m);
 uint32_t wr_switch_profile(struct wr_server *, const char *name, const char *root,
                            const char *new_branch, uint32_t old_uid, const char *old_branch);
 uint32_t wr_commit(struct wr_server *, unsigned);
+/* fx-w32fix round 3 (lead decision 2): persistent hive h as a committed CRG
+ * slot record built from memory (no I/O): its committed record when clean,
+ * the record its next commit would write when dirty. 1 with *image
+ * (malloc-owned, *bytes) and *slot (the slot file it stands for); 0 when the
+ * hive was never committed and is unchanged (no slot file); -1 for memory or
+ * an invalid hive. */
+int wr_hive_image(struct wr_server *, unsigned h, uint8_t **image, size_t *bytes, unsigned *slot);
 int wr_directory_init(struct wr_server *);
 void wr_directory_free(struct wr_server *);
 uint32_t wr_directory_call(struct wr_server *, uint32_t, const struct w32r_request *,

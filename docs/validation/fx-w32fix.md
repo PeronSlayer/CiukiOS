@@ -262,3 +262,252 @@ runs a backup inside one request; see the report's remaining gaps.
   The hive's lifetime is the logon's, not a connection's.
 - `docs/design/user-security-kernel.md` (SESSION_QUERY) and
   `docs/design/ssh-admin.md` (REMOTE sessions in the same id space).
+
+## 8. Round 3 (lead decisions of 2026-11-22 13:57)
+
+Recorded 2026-11-22 14:53. Host evidence only; the lead runs the QEMU cases.
+
+### 8.1 Hive commits wait while requests flow (decision 1)
+
+`wr_lazy_due` (`apps/w32srv/registry.h`) is now the one rule for the window
+directory's checkpoint and for every persistent hive (`wr_tick`,
+`wr_hive_deadline`). A dirty hive commits 2000 ms after its first unsaved
+change. While requests keep arriving it waits until 2000 ms after the last
+one, and it commits at the latest 10 000 ms after the first change. In the
+registry broker `rb_exchange` marks `wr_server.request_at` for every request:
+native, Win32 and Registry Checker requests all count. Before this, native
+requests did not count, and only `wr_dispatch` marked a Win32 request.
+
+| Scenario (host) | HEAD rule | round 3 |
+| --- | ---: | ---: |
+| w32srv: a write a second, a read between, 24 s (`registry_test.c` `hive_flow`) | 8 commits | 2 (at the 10 s cap) + 1 after 2 s of quiet |
+| broker: a Win32 HKCU write a second, a native read between, 24 s (`win32_broker_test.c` `w32fix_flow_cases`) | 8 commits | 2 + 1 |
+
+The "HEAD rule" column counts the 2-second periods of the former rule along
+the same request sequence. `hive_flow` built against HEAD's
+`apps/w32srv/registry.c` fails at `registry_test.c:314` (a commit before the
+cap). The broker case was not built against HEAD sources: the header
+layouts differ.
+
+### 8.2 Registry Checker backups from a memory copy, written by a worker (decision 2)
+
+Before this round, a backup or daily backup ran inside one broker request.
+That request did all of this on the broker's only thread:
+- `wr_flush`: a write and two fsyncs per dirty hive;
+- `collect`: both native roots read, both hive slot files read whole, two
+  `stat` calls and a directory read;
+- `local_list` twice: 100 `stat` probes and every existing archive read whole
+  and CRC-checked each time;
+- the oldest archive deleted, every collected file read again, and the new
+  archive written and fsynced.
+
+On the trial images this took 5682 ms (acc-desktop-cd) and 6600 ms
+(acc-hl-install), and every other registry client waited behind it.
+
+Now:
+- **On the broker thread, between requests** (`rb_checker_begin` via
+  `checker_request` in `apps/registry/broker.c`):
+  - the request is checked (rights, comment);
+  - the two native roots' committed texts are read (`root_text`, as the
+    broker's own reader does);
+  - the Win32 machine hive is copied from memory (`wr_hive_image`,
+    `apps/w32srv/storage.c`). The copy is the committed slot record the hive
+    stands for: a clean hive gives its committed record (same sequence and
+    slot file); a dirty one gives the record its next commit would write
+    (sequence + 1, the other slot);
+  - nothing is written and nothing is committed.
+- **On one worker thread** (`rc_capture_backup` / `rc_capture_daily`,
+  `apps/sysrecovery/regcheck.c`): it reads BOOT.CFG, HWPROF.CFG and the
+  settings `.cfg` files, builds the CRB, lists and rotates the backups, then
+  writes and syncs the archive. It touches no broker state. It publishes
+  `done` with release order, and the broker joins the thread before it reads
+  the results.
+- **The request** waits parked (`rb_exchange` returns -EINPROGRESS).
+  `apps/registry/server.c` keeps its op and request id. At the start of each
+  pass it answers what can proceed (`resume_parked`: `rb_parked_next`, then
+  `rb_resume`). While a job runs, the service's wait is bounded at 50 ms
+  (`RB_JOB_POLL_MS`).
+- **Other Registry Checker requests** during a job:
+  - LIST, BACKUP, DAILY, RESTORE and FIX queue behind the job in arrival
+    order, because they use the backup directory;
+  - STATUS is answered at once: it reads only the roots and RESTORE.PND,
+    which the job never writes;
+  - a second request on a parked link is refused by the kernel channel
+    (send returns -16) before it reaches the server.
+- **A requester that leaves**: the backup is still written and its reply is
+  dropped (`requester=gone` in the log line).
+- **An orderly stop** waits for the archive (`rb_checker_join` in
+  `apps/registry/main.c`).
+- **The log line** gains the two shares, for example `[registry] checker
+  backup uid=1000 name=RB004.CRB result=0 snapshot_ms=0 write_ms=10`.
+- The engine API for local callers (`rc_backup`, `rc_daily`, `rc_snapshot`)
+  is unchanged. It now uses the same capture: the registry part first, then
+  the files.
+
+Host tests:
+- `tests/host/security/registry_checker_test.c` `test_background_backup`
+  (production broker, checker, engine and libreg on a fixture drive; the
+  Win32 hive's slot files live in a fake store, so a backup's hive entry can
+  only come from the broker's memory). The worker is held at a gate:
+  - another link's RB_MACHINE_ID, a STATUS and a Win32 write are served;
+  - the backup committed nothing (fake store write and sync counts are
+    unchanged);
+  - LIST and DAILY queue and are answered in order after the job;
+  - the archive's hive entry (`SYSTEM.CRG.1`, sequence 2, valid header and
+    text CRCs) holds the uncommitted value written before the copy and not
+    the one written after;
+  - a clean hive's entry equals the committed slot record byte for byte;
+  - restoring that archive at the next start installs the slot;
+  - a requester that leaves gets its backup written;
+  - `rb_checker_join` finishes a running job.
+- `tests/host/security/registry_adapter_test.c` `test_parked_reply` (real
+  kernel channels and the production server, with a fake job seam):
+  - three passes serve another link while the job runs, with a wait bound of
+    at most 50 ms;
+  - the parked request is answered by the next pass with its op and request
+    id;
+  - the parked link's second send gets -16;
+  - a leaving requester's reply is dropped;
+  - the existing `checker_request` helper now asserts that a backup is
+    answered by the pass after the one that took it.
+
+### 8.3 HKU hive unloaded after the lazy commit (decision 3)
+
+Accepted by the lead; no change.
+
+### 8.4 O_TRUNC audit of the app files (decision 4)
+
+Cost model (section 2, measured on the production FAT32/VFS):
+- an `O_TRUNC` of a non-empty file costs 3-6 device flushes;
+- creating a file costs about 10-12;
+- an in-place overwrite or an append costs none.
+
+The audit covers every `O_TRUNC` in `apps/` (35 files) and every truncating
+`fopen` mode (`"w"`, `"wb"`, `"w+b"`; 25 files). Exclusive modes (`"wx"`,
+`"wbx"`) only create files.
+
+**Rewritten often, changed.**
+- `apps/libdeskui/recent.c` (the recent-documents list).
+- How often: `du_recent_add` rewrites `recent.lst` for every document a
+  program opens or saves. Before, it was `fopen("wb")` of the live file.
+- Crash rule: a cache. Every line is validated (`du_recent_parse`), so a torn
+  rewrite can only lose entries.
+- Now: the file is overwritten in place without `O_TRUNC`. A shorter list
+  leaves the rest of the file as blank lines, which the parser skips. The
+  file only grows to its longest list (15 paths). A longer list extends it
+  by appending.
+- Test: `tests/host/desktop/keymap_test.c` (run by `test_accessories`
+  `test_keymap_and_recent`) checks that the file keeps its size after a
+  clear and after a shorter list, that it reads back exactly, and that it
+  grows for longer paths. With HEAD's `recent.c` the test fails at
+  `keymap_test.c:62`.
+
+**Already write-new-then-rename** (the `O_TRUNC` or `"w"` applies to a
+temporary or staging name created for this write; the live file is replaced
+by rename). They stay, because an atomic replacement is the crash rule these
+files need. Apps marked * are rewritten more than occasionally; the
+decisions section of the report lists them for the lead.
+- In the `O_TRUNC` list:
+  - `accounts/recovery_boot.c:63`
+  - `ciuknote/vfs.c:80` (Notepad save)
+  - `control/components.c:198`
+  - `desktop/wallpaper_io.c:153`
+  - `dosbox/realmode.h:42`
+  - `libprint/netprint.c:143`
+  - `libprint/print.c:94`
+  - `mail/session.c:240` *
+  - `netshare/config.c:157`
+  - `netshare/secrets.c:41`
+  - `sysrecovery/bootcfg.c:75`
+  - `sysrecovery/recovery_store.c:139`
+  - `systools/schedtask_main.c:61`
+  - `terminal/admin_users_native.c:355`
+  - the area-test harness: `areatest/areatest_main.c:299,417,1004`,
+    `desktop/areatest_desk.c:72`, `sshd/shell/areatest.c:62`
+- In the `fopen` list:
+  - `accessories/dcc_main.c:69`
+  - `control/panel_geometry.h:32` *
+  - `desktop/schedsvc.c:56` * (Task Scheduler state, fsynced)
+  - `desktop/sound_storage.c:97`
+  - `libdeskui/fileicon.c:1210` * (checksummed icon cache, saved by its
+    worker after idle)
+  - `mail/groups.c:82`, `mail/imap.c:271` *, `mail/ldap.c:247`
+  - `music/playlist.c:132`
+  - `netshare/daemon.c:156`, `netshare/ui.c:30`
+  - `paint/paint.c:2278`
+  - `serial/telnet_model.c:68`
+  - `sysrecovery/vcm.c:72`
+
+The desktop's own state files (`settings_io.c`, `customize_io.h`,
+`start_layout.h`, `link_fixup_store.h`, `documents.h`, `libdeskui/publish.h`)
+create their temporary with `O_EXCL` and rename it, so they are not in
+either list.
+
+**A protocol already handles the file.**
+- `accounts/storage_posix.c:106`: the account store's write seam. Its callers
+  write durable `.new`, staging or intent names and rename them
+  (`persist.c`, `store.c` `write_durable`, `checkpoint.c`), on account
+  changes only.
+- `registry/restart_posix.c:34`: the restart journal (next file plus intent
+  marker, `restart_store.c`), used by installer restarts.
+- `w32srv/posix_io.c:38` (`io.write`): it creates a hive or directory slot or
+  the journal, or empties the journal inside a checkpoint once the journal
+  reaches 64 KiB (rounds 1-2); never on a request's path.
+- `desktop/soundfont.c:306`: the durable `.bak` copy of the previous SoundFont
+  options, written before the atomic rename (Control Panel save).
+- `dosbox/port_settings.h:34`: alternating slot files chosen by sequence,
+  saved by the Control Panel's game-port page.
+
+**New files only** (the target was just created or freed):
+- `accounts/tree_posix.c:83`: profile tree copy; each file is written from
+  offset 0 when it is created.
+- `libprint/print.c:134,500,719`: the owner record, job data and `data` file,
+  each in a freshly created lock or job directory.
+- `sysrecovery/regcheck.c:88` (`write_new`): `RBnnn.CRB` under a number the
+  rotation freed, or a `.rcn` temporary.
+- `sysrecovery/recovery_store.c:476`: Setup's staging part, prepared once
+  per recovery set.
+- `wordpad/main.c:126`: an OLE input file in a freshly created folder.
+- `serial/serial_model.c:460`: a transfer temporary, new or appended.
+
+**User actions, rare, or with the user's chosen target** (replacing the target
+is what the user asked for):
+- `control/accel_retry.h:37`: the "retry 3D acceleration" request.
+- `desktop/win32_crash.c:79`: a report per crashed program.
+- `games/mines_model.c:151`: best times, only on a new record.
+- `libprint/print.c:687`: "Print to file" output, replaced at the first copy's
+  first byte.
+- `libprint/emf.c:52`: spool replay output, once per job.
+- `serial/serial_model.c:338,412,427`: an XMODEM receive into the user's file,
+  a ZMODEM resume record per transfer, and a copy of a received file.
+- `setup/native.c:96,111`: Setup's one-time install.
+- `sshd/shell/screenshot.c:77`: the path the command names.
+- `sysrecovery/sfc.c:180`, `sysrecovery/vcm.c:25`: restoring one file.
+- `sysrecovery/sigverif.c:170`, `systools/sysinfo_main.c:56`,
+  `systools/sysmon_main.c:49`: logs and reports the user starts.
+- `w32srv/shell_fs.c:77`: installer shortcuts (PROGMAN AddItem). The restart
+  journal's write through it goes to a temporary that is then renamed.
+- `dosbox/joystick_settings.h:47`: defined, but no caller in the tree.
+
+**Not a local rewrite.**
+- `files/smb_client.c:417,432`: maps the caller's `O_TRUNC` to an SMB create
+  disposition on a remote server.
+- `netshare/server.c:335`: applies the client's create disposition
+  (supersede, overwrite), as a Windows file server does.
+- `desktop/render_wallpaper.c:49,70`: a host build tool
+  (`scripts/build_image.py`); it does not run on CiukiOS.
+- `w32srv/storage.c:155`, `w32srv/directory.c:15`: comments.
+
+### 8.5 Sources (round 3)
+
+- Windows 98 Resource Kit, local extraction `build/rskt`: ch. 27 "Restoring
+  the Registry" (`wrkc27_3.htm`): Registry Checker "backs up configuration
+  files once a day"; ch. 31 "Using Registry Checker" (`wrkc31_3.htm`): it
+  backs up the registry into a CAB file in `\Windows\Sysbckup`, at most
+  `MaxBackupCopies` (5) kept.
+- Microsoft Learn, RegSaveKeyW
+  (https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regsavekeyw):
+  a loaded key and its subkeys are saved from the registry to a new file. The
+  page directs backup applications to the Volume Shadow Copy service.
+- Section 2 of this record and `tests/host/fs/test_w32srv_atoms.c`: FAT32
+  cost of truncation, creation, in-place overwrite and append.

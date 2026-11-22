@@ -41,3 +41,16 @@ Round 1 committed (9043a77f8) and merged; the lead rebuilds and re-runs acc-desk
    appropriate deadline, as a background job.
 5. Suites green (w32srv, registry core/checker, win32_broker, user32, desktop, installers host services, fs group
    w32srv-atoms), report.
+
+## Lead decisions on round 2 (2026-11-22 13:57) — round 3
+
+Round 2 committed. QEMU on the round-1 image: acc-desktop-cd PASS, acc-indexed-ddraw-640 PASS (acc-hl running).
+1. Hives: the same wait-while-busy rule as w32srv (flush 2 s after the last request, cap 10 s).
+2. The daily backup must not hold the registry service for 5-7 s: take a consistent snapshot of the hives cheaply (the
+   in-memory images under the service's lock, as Windows' Registry Checker copies the hives) and write the backup from
+   the snapshot on a worker, so clients never wait for the disk.
+3. HKU hive unloaded after the lazy commit: accepted.
+4. Audit the ~32 app files that rewrite non-empty files with O_TRUNC: for every file rewritten often (settings saves,
+   journals, caches, the desktop's state files), overwrite in place or write-new-then-rename as the file's crash rule
+   requires; list the rest with the reason they can stay.
+5. Suites green, report.

@@ -138,11 +138,7 @@ static int replay(struct wr_server *s,int require_journal)
  * (user32's class registration, an installer's dialogs) thus never stalls on
  * the checkpoint's two fsyncs every 2 s; at most once per WR_DIRECTORY_CAP. */
 static uint64_t due(const struct wr_server *s,const struct directory *d)
-{
-    uint64_t at=d->dirty_since+2000,quiet=s->request_at+WR_DIRECTORY_QUIET,cap=d->dirty_since+WR_DIRECTORY_CAP;
-    if(quiet>at)at=quiet;
-    return at<cap?at:cap;
-}
+{return wr_lazy_due(d->dirty_since,s->request_at);}   /* fx-w32fix round 3: shared with the hives (registry.h) */
 uint32_t wr_directory_commit(struct wr_server *s,int force)
 {
     struct directory *d=s->directory;if(!d||!d->dirty)return 0;

@@ -87,6 +87,14 @@ static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_mess
     uint64_t peers_before=s->kernel.peer_queries,started=acct_sys_monotonic_ms();
     if(!e)e=rb_exchange(&s->broker,c->slot,c->op,c->body,c->total,reply,RB_BODY_MAX,&n);
     slow_request(c,started,&before,e);
+    if(e==-EINPROGRESS){
+        /* fx-w32fix round 3 (lead decision 2): parked behind the Registry
+         * Checker backup job; resume_parked answers it. No stream deadline:
+         * the client waits with its own (REG_RPC_BACKGROUND_MS for backups). */
+        c->parked=1;c->parked_at=started;c->last=c->request;
+        memset(c->body,0,c->total);free(c->body);c->body=NULL;c->received=c->total=0;c->expected=0;c->deadline=0;
+        memset(reply,0,RB_BODY_MAX);free(reply);return 0;
+    }
     if(e&&c->op>=RB_CHECKER_LIST&&c->op<=RB_CHECKER_STATUS)
         fprintf(stderr,"[registry] checker refused op=%u endpoint=%u error=%d\n",c->op,c->endpoint,e);
     int sent=answer(s,c,e,reply,n);memset(reply,0,RB_BODY_MAX);free(reply);c->last=c->request;
@@ -99,6 +107,28 @@ static int frame(struct rb_server *s,struct rb_client *c,const struct ciuki_mess
     clear(c);
     if(s->broker.links[c->slot].stage||s->broker.links[c->slot].reply||s->broker.links[c->slot].snapshot)c->deadline=acct_sys_monotonic_ms()+5000;
     return sent;
+}
+/* fx-w32fix round 3 (lead decision 2): the parked Registry Checker requests
+ * that can proceed (the finished backup's own request, then the queued ones
+ * in arrival order) are answered here, at the start of a pass, so a backup
+ * never holds the other links (acc-desktop-cd: 5682 ms, acc-hl-install:
+ * 6600 ms inside one request). */
+static void resume_parked(struct rb_server *s)
+{
+    for(unsigned guard=0;guard<2*RB_LINK_MAX;guard++){
+        int slot=rb_parked_next(&s->broker);if(slot<0)return;
+        struct rb_client *c=NULL;
+        for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease&&s->clients[i].parked&&s->clients[i].slot==(unsigned)slot)c=s->clients+i;
+        uint8_t *reply=malloc(RB_BODY_MAX);if(!reply)return;   /* retried at the next pass */
+        size_t n=0;int e=rb_resume(&s->broker,(unsigned)slot,reply,RB_BODY_MAX,&n);
+        if(e==-EINPROGRESS||!c){memset(reply,0,RB_BODY_MAX);free(reply);continue;}   /* it started the next job */
+        if(e)fprintf(stderr,"[registry] checker refused op=%u endpoint=%u error=%d\n",c->op,c->endpoint,e);
+        int sent=answer(s,c,e,reply,n);memset(reply,0,RB_BODY_MAX);free(reply);
+        uint64_t spent=acct_sys_monotonic_ms()-c->parked_at;
+        c->requests++;c->service_ms+=spent;if(spent>c->max_ms)c->max_ms=spent;
+        c->parked=0;clear(c);
+        if(sent)close_client(s,c);
+    }
 }
 void rb_server_step(struct rb_server *s,unsigned idle_ms)
 {
@@ -116,12 +146,14 @@ void rb_server_step(struct rb_server *s,unsigned idle_ms)
         unsigned slot;e=rb_connect(&s->broker,lease,&slot);if(e){rb_kernel_retire(&s->kernel,lease);continue;}
         s->clients[i]=(struct rb_client){.lease=lease,.fd=fd,.endpoint=generation,.slot=slot,.pid=rb_kernel_peer_pid(&s->kernel,lease)};
     }
+    resume_parked(s);   /* fx-w32fix round 3 */
     int fds[RB_LINK_MAX+1];unsigned count=0;
     for(unsigned i=0;i<RB_LINK_MAX;i++)if(s->clients[i].lease){
         struct rb_client *c=s->clients+i;
         for(unsigned burst=0;burst<64&&c->lease;burst++){
             struct ciuki_message m={0};int r=acct_sys_channel_recv(c->fd,&m,0);if(r==-EAGAIN)break;
             if(r<=0){close_client(s,c);break;}
+            if(c->parked){close_client(s,c);break;}   /* fx-w32fix round 3: nothing may come before its answer */
             if(m.fd_count){for(unsigned j=0;j<m.fd_count;j++)acct_sys_close(m.fds[j]);close_client(s,c);break;}
             if(frame(s,c,&m)){close_client(s,c);break;}
             /* fx-acc12: one whole request per link per step. A program the
@@ -177,6 +209,7 @@ unsigned rb_server_wait_ms(const struct rb_server *s,uint64_t now,uint64_t not_b
         if(commit!=UINT64_MAX&&commit<not_before)commit=not_before;
         if(commit<due)due=commit;
     }
+    if(rb_parked_waiting(&s->broker)&&now+RB_JOB_POLL_MS<due)due=now+RB_JOB_POLL_MS;   /* fx-w32fix round 3: a backup job */
     if(due==UINT64_MAX)return RB_WAIT_FOREVER;
     if(due<=now)return 0;
     return due-now>=RB_WAIT_FOREVER?RB_WAIT_FOREVER-1:(unsigned)(due-now);
