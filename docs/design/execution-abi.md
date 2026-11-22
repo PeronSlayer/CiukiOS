@@ -2786,6 +2786,19 @@ Path-only STAT and enumeration do not acquire an identity. Providers without
 a retained FAT identity, including device nodes, leave both fields zero; pipe
 handles retain their existing unsupported handle-STAT error.
 
+fx-ntfswrite round 4 amendment: file actions 25 `W32_F_FSCTL` (by handle;
+`flags` = FSCTL_GET_COMPRESSION 0x9003C or FSCTL_SET_COMPRESSION 0x9C040,
+`low` the COMPRESSION_FORMAT_* state to set, `result` the state read) and 26
+`W32_F_COMPRESSED_SIZE` (by path; `low`/`high` the bytes a compressed or
+sparse NTFS file holds, otherwise its size) follow `W32_F_WATCH_NEXT`; the
+copied-record validator accepts actions 1–26. The file-info `attributes`
+word of an NTFS object may carry FILE_ATTRIBUTE_COMPRESSED (0x800),
+_SPARSE_FILE (0x200) and _ENCRYPTED (0x4000); NORMAL (0x80) only alone. The
+native call 98 gains operation 4 `CIUKI_FILE_INFO_COMPRESSION_STEP` with the
+40-byte `ciuki_compression_step` record, and `ciuki_dirent.d_flags` gains
+`CIUKI_DIRENT_COMPRESSED` (2) and `CIUKI_DIRENT_ENCRYPTED` (4); see
+`../validation/fx-ntfswrite.md`, "Round 4".
+
 Kernel32 splits `file_id` into `nFileIndexHigh/Low` and copies `volume_serial`
 to `dwVolumeSerialNumber` in `GetFileInformationByHandle`. This follows
 Microsoft's [handle query](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfileinformationbyhandle)

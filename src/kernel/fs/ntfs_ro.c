@@ -5654,19 +5654,37 @@ int ntfs_rw_set_attributes(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint
  *   compress: (1) every compression unit becomes wholly allocated or wholly
  *   a hole (a sparse file's partly allocated units are filled with zeros,
  *   the last unit is completed), then the attribute is flagged compressed
- *   (cunit 16 clusters, the sparse flag cleared, FILE_ATTRIBUTE_COMPRESSED
- *   set) in one base-record commit: every unit then reads as stored as it
- *   is, so the file reads the same before and after; (2) unit by unit, as
- *   the compressed write path decides (cw_*: zeros become holes, a unit
- *   whose LZNT1 stream saves a cluster is stored compressed in fresh
- *   clusters, the old ones freed after the record), committed in batches.
+ *   (cunit 16 clusters, FILE_ATTRIBUTE_COMPRESSED set) in one base-record
+ *   commit: every unit then reads as stored as it is, so the file reads the
+ *   same before and after; (2) unit by unit, as the compressed write path
+ *   decides (cw_*: zeros become holes, a unit whose LZNT1 stream saves a
+ *   cluster is stored compressed in fresh clusters, the old ones freed after
+ *   the record), committed in batches.
  *   uncompress: (1) every unit not already stored as it is is written as
- *   it is in sixteen fresh clusters (holes as zeros), in batches, the
- *   attribute still compressed; (2) one commit clears the flags and cuts
- *   the allocation to the data. A cut at any point leaves the old or the
- *   new form of each unit, a readable file with the same bytes, and at
- *   most leaked clusters; COMPACT /F (force) runs step 2 of a compression
- *   again over a file already flagged, finishing one a cut interrupted.
+ *   it is in sixteen fresh clusters, in batches, the attribute still
+ *   compressed; (2) one commit clears the flags and cuts the allocation to
+ *   the data. A cut at any point leaves the old or the new form of each
+ *   unit, a readable file with the same bytes, and at most leaked clusters;
+ *   COMPACT /F (force) runs step 2 of a compression again over a file
+ *   already flagged, finishing one a cut interrupted.
+ * fx-ntfswrite round 4, holes (lead decision 1). FSCTL_SET_COMPRESSION does
+ * not change a stream's sparse state ([MS-FSA] v20250909 2.1.5.10.30 sets
+ * only IsCompressed and FILE_ATTRIBUTE_COMPRESSED; round 3 cleared the
+ * sparse flags): a sparse file keeps FILE_ATTRIBUTE_SPARSE_FILE and its
+ * $DATA ATTR_IS_SPARSE while compressed. Uncompressing: a file that is not
+ * sparse gets every hole allocated as zeros (a stream that is not sparse is
+ * fully allocated: 2.1.5.10.38 FSCTL_SET_SPARSE allocates every unallocated
+ * extent when IsSparse becomes FALSE, 2.1.5.10.22 reports a non-sparse
+ * stream wholly allocated); a sparse one keeps its holes, and units past the
+ * valid data length become holes (2.1.5.10.30: "If Open.Stream.IsSparse is
+ * TRUE, the object store SHOULD free any allocated compression
+ * unit-aligned extents beyond Open.Stream.ValidDataLength"); it ends as an
+ * ordinary sparse stream (ATTR_IS_SPARSE, compression unit 16 clusters as
+ * Windows records it: libntfs-3g attrib.c ntfs_attr_update_meta).
+ * Steps (round 4, ntfs_rw_set_compression_step): step 2 of a compression
+ * and step 1 of an uncompression run over a bounded range of units per call;
+ * between calls the file is a consistent compressed stream (each unit stored
+ * compressed, as it is, or a hole), so stopping there is a cancel.
  * The file's write time is kept (only the change time moves), as
  * Explorer shows a compressed file's date unchanged. Encrypted files, other
  * compression methods and clusters over 4 KiB (Windows cannot compress
@@ -5679,20 +5697,25 @@ static int cz_si(struct ntfs_ro *v, uint32_t set, uint32_t clear)
     si_touch(v,v->filerec,false);
     return 0;
 }
-/* Step 2 of a compression (on) or step 1 of an uncompression (off). */
-static int cz_units(struct ntfs_ro *v, uint64_t ref, struct stream *s, bool on)
+/* Step 2 of a compression (on) or step 1 of an uncompression (off), over
+ * units [u0,u1); sparse (off only): holes stay, units past the valid data
+ * length become holes. */
+static int cz_units(struct ntfs_ro *v, uint64_t ref, struct stream *s, bool on, bool sparse, uint64_t u0, uint64_t u1)
 {
     TRY(cu_buffers(v,true));
     uint32_t k=1u<<s->cunit, unit=v->cluster<<s->cunit; int e=0;
-    uint64_t units=(s->coverage+k-1) >> s->cunit;
     stream_clear(&v->cnew); stream_clear(&v->cfree);
-    for (uint64_t u=0;!e && u<units;u++) {
+    for (uint64_t u=u0;!e && u<u1;u++) {
         uint64_t uv=u<<s->cunit, us=u*unit; uint32_t kind, real;
         e=cu_layout(s,uv,k,&kind,&real); if (e) break;
         if (!on) {
-            if (kind==CU_RAW && real==k) continue;
-            e=cu_load(v,s,u);
-            if (!e) e=cw_store(v,s,uv,k,k,v->cu_unc);
+            if (sparse && (kind==CU_SPARSE || us>=s->initialized)) {
+                if (kind!=CU_SPARSE) e=cw_store(v,s,uv,k,0,0);
+            } else if (kind==CU_RAW && real==k) continue;
+            else {
+                e=cu_load(v,s,u);
+                if (!e) e=cw_store(v,s,uv,k,k,v->cu_unc);
+            }
         } else {
             if (kind!=CU_RAW) continue; /* holes and compressed units stay */
             if (us>=s->size || us>=s->initialized) e=cw_store(v,s,uv,k,0,0); /* zeros: a hole */
@@ -5758,9 +5781,21 @@ static int cz_folder(struct ntfs_ro *v, uint64_t ref, bool on)
     TRY(cz_si(v,on ? 0x800u : 0,on ? 0 : 0x800u));
     return record_store(v,ref&REF_MASK,v->filerec);
 }
-int ntfs_rw_set_compression(struct ntfs_ro *v, const struct ntfs_ro_node *n, bool on, bool force)
+/* The units [u0,u1) a step from byte position covers (budget 0: all). */
+static void cz_range(const struct stream *s, uint32_t unit, uint64_t position, uint32_t budget,
+                     uint64_t *u0, uint64_t *u1, uint64_t *units)
 {
-    RW_CHECK(v); if (!n) return -NTFS_RO_EINVAL;
+    uint64_t k=(uint64_t)1 << s->cunit;
+    *units=(s->coverage+k-1) >> s->cunit;
+    *u0=position/unit; if (*u0>*units) *u0=*units;
+    *u1=budget && *units-*u0>budget ? *u0+budget : *units;
+}
+int ntfs_rw_set_compression_step(struct ntfs_ro *v, const struct ntfs_ro_node *n, bool on, bool force,
+                                 struct ntfs_rw_cstep *st)
+{
+    RW_CHECK(v); if (!n || !st) return -NTFS_RO_EINVAL;
+    uint64_t from=st->position; uint32_t budget=st->units;
+    st->done=0; st->total=0;
     TRY(pending_sync(v));
     uint64_t ref=n->reference;
     TRY(file_open_rw(v,ref));
@@ -5770,10 +5805,12 @@ int ntfs_rw_set_compression(struct ntfs_ro *v, const struct ntfs_ro_node *n, boo
     TRY(ensure_dirty(v));
     v->convert=true;
     if (u16(v->filerec+22)&2) {
+        st->done=1; st->position=0;
         if (!force && !(fa&0x800)==!on) return 0;
         TRY(cz_folder(v,ref,on));
         return pending_add(v,ref);
     }
+    /* Round 4: the sparse state is kept (MS-FSA 2.1.5.10.30). */
     uint32_t doff; int missing=rec_attr(v->filerec,0x80,"",&doff);
     if (missing && missing!=-NTFS_RO_ENOENT) return missing;
     if (!missing && !v->filerec[doff+8]) {
@@ -5781,15 +5818,17 @@ int ntfs_rw_set_compression(struct ntfs_ro *v, const struct ntfs_ro_node *n, boo
         uint16_t f=u16(v->filerec+doff+12);
         if (f&0xfffeu) return UNSUP;
         put16(v->filerec+doff+12,on ? 1 : 0);
-        TRY(cz_si(v,on ? 0x800u : 0,on ? 0x200u : 0x800u));
+        TRY(cz_si(v,on ? 0x800u : 0,on ? 0 : 0x800u));
         TRY(record_store(v,ref&REF_MASK,v->filerec));
+        st->done=1; st->position=0;
         return pending_add(v,ref);
     }
     int e=build_stream(v,ref,0x80,"",&v->work);
     if (e==-NTFS_RO_ENOENT) {
         /* No $DATA (Windows always has one): the flags alone. */
-        TRY(cz_si(v,on ? 0x800u : 0,on ? 0x200u : 0x800u));
+        TRY(cz_si(v,on ? 0x800u : 0,on ? 0 : 0x800u));
         TRY(record_store(v,ref&REF_MASK,v->filerec));
+        st->done=1; st->position=0;
         return pending_add(v,ref);
     }
     TRY(e);
@@ -5798,8 +5837,9 @@ int ntfs_rw_set_compression(struct ntfs_ro *v, const struct ntfs_ro_node *n, boo
     if (s->resident) {
         if (s->flags&0xfffeu) return UNSUP;
         TRY(data_ext_flags(v,ref,on ? 1 : 0));
-        TRY(cz_si(v,on ? 0x800u : 0,on ? 0x200u : 0x800u));
+        TRY(cz_si(v,on ? 0x800u : 0,on ? 0 : 0x800u));
         TRY(record_store(v,ref&REF_MASK,v->filerec));
+        st->done=1; st->position=0;
         return pending_add(v,ref);
     }
     if (vdl_lookup(v,ref)>s->initialized) {
@@ -5807,9 +5847,11 @@ int ntfs_rw_set_compression(struct ntfs_ro *v, const struct ntfs_ro_node *n, boo
         TRY(wflush(v)); vdl_patch(v,ref,s); vdl_clear(v,ref);
     }
     bool packed=(s->flags&1)!=0, unflagged=!(fa&0x800);
+    uint32_t unit=v->cluster << 4; uint64_t u0, u1, units;
     if (on) {
         if (!packed) {
-            /* Step 1: whole units, then the flag, in one commit. */
+            /* Step 1: whole units, then the flag, in one commit; a step
+             * position from an earlier conversion no longer applies. */
             undo_begin(v);
             uint64_t k=16, cover=(s->coverage+k-1)&~(k-1);
             bool sparse=(s->flags&0x8000)!=0;
@@ -5827,27 +5869,49 @@ int ntfs_rw_set_compression(struct ntfs_ro *v, const struct ntfs_ro_node *n, boo
                 if (!e && real && holes) e=stream_fill(v,s,uv,uv+k,0,0,&filled);
             }
             if (e) { undo_rollback(v,0); return e; }
-            s->flags=(uint16_t)((s->flags&~0x8000u)|1u); s->cunit=4;
-            TRY(cz_commit(v,ref,s,0x800u,0x200u,0,0));
-        } else if (!force) return pending_add(v,ref);
-        /* Step 2. */
-        TRY(cz_units(v,ref,s,true));
-        if (packed && unflagged) { TRY(file_open_rw(v,ref)); TRY(cz_si(v,0x800u,0x200u)); TRY(record_store(v,ref&REF_MASK,v->filerec)); }
+            s->flags=(uint16_t)(s->flags|1u); s->cunit=4;
+            TRY(cz_commit(v,ref,s,0x800u,0,0,0));
+            from=0;
+        } else if (!force && !from) { st->done=1; st->position=0; return pending_add(v,ref); }
+        /* Step 2, over this call's units. */
+        cz_range(s,unit,from,budget,&u0,&u1,&units);
+        st->total=units*unit;
+        TRY(cz_units(v,ref,s,true,false,u0,u1));
+        st->position=u1*unit;
+        if (u1<units) return pending_add(v,ref);
+        if (packed && unflagged) { TRY(file_open_rw(v,ref)); TRY(cz_si(v,0x800u,0)); TRY(record_store(v,ref&REF_MASK,v->filerec)); }
+        st->done=1;
         return pending_add(v,ref);
     }
     if (!packed) {
         if (!unflagged) { TRY(cz_si(v,0,0x800u)); TRY(record_store(v,ref&REF_MASK,v->filerec)); }
+        st->done=1; st->position=0;
         return pending_add(v,ref);
     }
-    TRY(cz_units(v,ref,s,false));
+    bool sparse=(s->flags&0x8000) || (fa&0x200);
+    cz_range(s,unit,from,budget,&u0,&u1,&units);
+    st->total=units*unit;
+    TRY(cz_units(v,ref,s,false,sparse,u0,u1));
+    st->position=u1*unit;
+    if (u1<units) return pending_add(v,ref);
+    /* The last step: units a write compressed again between the steps (the
+     * namespace lock is released between them) are converted too. */
+    if (u0) TRY(cz_units(v,ref,s,false,sparse,0,u0));
     /* Step 2: the flags cleared and the allocation cut to the data. */
     uint64_t keep=(s->size+v->cluster-1) >> v->cluster_shift;
     TRY(stream_assign(v,&v->work2,s));
     if (s->coverage>keep) stream_cut(s,keep,v->cluster_shift);
-    s->flags=(uint16_t)(s->flags&~0x80ffu); s->cunit=0;
+    if (sparse) { s->flags=(uint16_t)((s->flags&~0x00ffu)|0x8000u); s->cunit=4; }
+    else { s->flags=(uint16_t)(s->flags&~0x80ffu); s->cunit=0; }
     undo_begin(v);
-    TRY(cz_commit(v,ref,s,0,0x800u,&v->work2,keep));
+    TRY(cz_commit(v,ref,s,sparse ? 0x200u : 0,0x800u,&v->work2,keep));
+    st->done=1;
     return pending_add(v,ref);
+}
+int ntfs_rw_set_compression(struct ntfs_ro *v, const struct ntfs_ro_node *n, bool on, bool force)
+{
+    struct ntfs_rw_cstep st={0};
+    return ntfs_rw_set_compression_step(v,n,on,force,&st);
 }
 int ntfs_rw_set_times(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t create_time,
                       uint64_t access_time, uint64_t write_time)

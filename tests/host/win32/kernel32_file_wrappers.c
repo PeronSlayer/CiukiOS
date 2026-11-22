@@ -223,10 +223,50 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     memcpy((void *)(uintptr_t)a->buffer, &info, sizeof(info));
     break;
   }
+  case W32_F_FSCTL:
+    /* fx-ntfswrite round 4: an NTFS file on handle 4, state LZNT1. */
+    io_flags = a->flags; io_low = a->low;
+    CHECK(!a->path && !a->buffer);
+    if (a->handle != 4) a->error = 6;
+    else if (a->flags == W32_FSCTL_GET_COMPRESSION) a->result = W32_COMPRESSION_FORMAT_LZNT1;
+    else if (a->flags != W32_FSCTL_SET_COMPRESSION) a->error = 1;
+    else if (a->low > W32_COMPRESSION_FORMAT_LZNT1) a->error = 87;
+    break;
+  case W32_F_COMPRESSED_SIZE: {
+    const char *p = (const char *)(uintptr_t)a->path;
+    if (strstr(p, "missing")) a->error = 2;
+    else if (strstr(p, "huge")) { a->low = ~0u; a->high = 1; }
+    else { a->low = 12288; a->high = 0; }
+    break;
+  }
   default:
     CHECK(0);
   }
   return 0;
+}
+/* fx-ntfswrite round 4: DeviceIoControl FSCTL_GET/SET_COMPRESSION buffers and
+ * results (MS-FSA 2.1.5.10.9/30: a USHORT state, a buffer under two bytes
+ * ERROR_INVALID_PARAMETER) and GetCompressedFileSizeA's high part. */
+extern DWORD W32API GetCompressedFileSizeA(const char *, DWORD *);
+static void compression_facade(void) {
+  uint16_t state = 9, in = W32_COMPRESSION_FORMAT_DEFAULT;
+  DWORD done = 7, high = 5;
+  CHECK(DeviceIoControl((HANDLE)4, 0x9003c, 0, 0, &state, sizeof(state), &done, 0) &&
+        state == W32_COMPRESSION_FORMAT_LZNT1 && done == 2 && io_flags == W32_FSCTL_GET_COMPRESSION);
+  done = 7;
+  CHECK(!DeviceIoControl((HANDLE)4, 0x9003c, 0, 0, &state, 1, &done, 0) && GetLastError() == 87 && !done);
+  CHECK(!DeviceIoControl((HANDLE)4, 0x9003c, 0, 0, 0, 2, &done, 0) && GetLastError() == 998);
+  CHECK(DeviceIoControl((HANDLE)4, 0x9c040, &in, sizeof(in), 0, 0, &done, 0) && !done && io_low == 1 &&
+        io_flags == W32_FSCTL_SET_COMPRESSION);
+  CHECK(!DeviceIoControl((HANDLE)4, 0x9c040, &in, 1, 0, 0, &done, 0) && GetLastError() == 87);
+  in = 3;
+  CHECK(!DeviceIoControl((HANDLE)4, 0x9c040, &in, sizeof(in), 0, 0, &done, 0) && GetLastError() == 87);
+  in = 0;
+  CHECK(!DeviceIoControl((HANDLE)99, 0x9c040, &in, sizeof(in), 0, 0, &done, 0) && GetLastError() == 6);
+  CHECK(GetCompressedFileSizeA("C:\\packed.bin", &high) == 12288 && !high);
+  SetLastError(1234);
+  CHECK(GetCompressedFileSizeA("C:\\huge.bin", &high) == ~0u && high == 1 && GetLastError() == 0);
+  CHECK(GetCompressedFileSizeA("C:\\missing.bin", 0) == ~0u && GetLastError() == 2);
 }
 extern DWORD W32API GetLogicalDrives(void);
 extern DWORD W32API GetDriveTypeA(const char *);
@@ -394,6 +434,7 @@ static void *run(void *unused) {
   CHECK(UnlockFileEx((HANDLE)4,0,8,1,&lock)&&!lock.internal);
   upper_files();
   empty_drive_facade();
+  compression_facade();
   mapped_drive=1;SetLastError(1234);
   CHECK((GetLogicalDrives()&(1u<<25))&&GetDriveTypeA("Z:\\")==4&&GetLastError()==1234);
   DWORD a,b,c,d;CHECK(!GetDiskFreeSpaceA("Z:\\",&a,&b,&c,&d)&&GetLastError()==50);
@@ -415,5 +456,6 @@ int main(void) {
        "process ambiguity");
   puts("PASS file wrappers f5-20A attributes handle information size pointer device final path");
   puts("PASS file wrappers fx-emptydrive GetLogicalDrives GetDriveType DRIVE_CDROM ERROR_NOT_READY volume space");
+  puts("PASS file wrappers fx-ntfswrite round 4 DeviceIoControl compression GetCompressedFileSize");
   return 0;
 }

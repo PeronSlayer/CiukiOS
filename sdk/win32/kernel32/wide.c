@@ -124,6 +124,12 @@ BOOL W32API GetFileAttributesExW(const WCHAR *p, DWORD level, void *out) {
   PATH(p, a) return 0;
   return GetFileAttributesExA(a, level, out);
 }
+/* fx-ntfswrite round 4. */
+DWORD W32API GetCompressedFileSizeW(const WCHAR *p, DWORD *high) {
+  extern DWORD W32API GetCompressedFileSizeA(const char *, DWORD *);
+  PATH(p, a) return ~0u;
+  return GetCompressedFileSizeA(a, high);
+}
 BOOL W32API MoveFileExW(const WCHAR *from, const WCHAR *to, DWORD flags) {
   extern BOOL W32API MoveFileExA(const char *, const char *, DWORD);
   /* Match the ANSI 9x refusal before attempting path conversion. */

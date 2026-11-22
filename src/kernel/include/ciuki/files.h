@@ -249,6 +249,13 @@ int px_rename_as_locked(struct px_namespace *, struct px_node *, const char *, c
                         const struct security_subject *);
 int px_file_info_set_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
                                const struct ciuki_file_info *, const struct security_subject *);
+/* fx-ntfswrite round 4: one bounded step of a compression change (call 98,
+ * CIUKI_FILE_INFO_COMPRESSION_STEP); updates position, total and state. */
+int px_compression_step_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
+                                  struct ciuki_compression_step *, const struct security_subject *);
+/* The same on an already resolved node (the Win32 FSCTL relay). */
+int px_compression_step_node_locked(struct px_node *, struct ciuki_compression_step *);
+
 /* Win32 DeleteFile on a resolved node: REMOVE intent now, deletion possibly
  * deferred to the last close of the same identity. */
 int px_delete_as_locked(struct px_node *, const struct security_subject *);

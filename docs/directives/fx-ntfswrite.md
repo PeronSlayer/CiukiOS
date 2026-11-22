@@ -34,3 +34,24 @@ Round 2 committed on wt/ntfswrite.
 4. The credits rows for linux-exfat and linux-usb-storage belong to fx-usbstick (told).
 5. The lead runs the f4-media ntfs-compressed-* QEMU cases at the next build.
 6. Suites green, report.
+
+## Lead decisions on round 3 (2026-11-22 16:20) — round 4, last
+
+Rounds 1-3 committed (6e82c2ade) and merged into the integration line (87eba0964, clean).
+1. Uncompressing holes: as NTFS does for a file without FILE_ATTRIBUTE_SPARSE_FILE, holes become allocated zeros
+   (the file is not sparse, so every cluster is allocated); a file that carries the sparse attribute keeps its holes.
+   Record the rule and its source in the validation record.
+2. COMPACT on a named folder without /S changes only the folder's flag: accepted (matches the documented /C text,
+   "directories will be marked so that files added afterward will be compressed").
+3. Folder confirmation as a second checkbox in the sheet: accepted for now. Nested modal dialogs in libdeskui are a
+   toolkit area of their own, recorded by the lead for after this package.
+4. Progress window: yes, as XP "Applying attributes..." (file name, progress bar, Cancel). Cancel stops at a unit
+   boundary and leaves every file consistent (converted units stay converted, the flag reflects the real state).
+5. Close the remaining gaps:
+   - Win32: GetFileAttributes/GetFileAttributesEx/FindFirstFile report FILE_ATTRIBUTE_COMPRESSED (and SPARSE where it
+     applies); DeviceIoControl FSCTL_GET_COMPRESSION / FSCTL_SET_COMPRESSION wired to syscall 98 (COMPRESSION_FORMAT_NONE
+     / DEFAULT / LZNT1, errors as Windows: ERROR_INVALID_FUNCTION on FAT volumes); GetCompressedFileSize returns the
+     allocated size. Wine kernelbase/ntdll sources as the reference for the mapping. Win32 host tests.
+   - Files: compressed files in blue, with the XP Folder Options switch "Show encrypted or compressed NTFS files in
+     color" (default on, as XP); themes keep their colours readable (use the scheme's accent where blue is unreadable).
+6. Rerun the NTFS, VFS, Files, terminal, Win32 file-API and l10n suites; report.

@@ -118,6 +118,8 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fx-w98audit: files-tree re-pinned (the script now visits /system/Ciuki for the folder-into-itself case first; reviewed).
 # fx-w98audit: g6-file without the Contains: row (a file); files-context-background and files-menu-view show Arrange Icons as a cascade (reviewed).
 G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': 'c9cf859bc9c552ce8c25daf680b804f8502498054c4cfaf5d6a9c9e5f1bfb1a1',   # fx-areafix-life2: console shortcut Program page
+             'fx-ntfswrite-r4-progress.xrgb': '699a38205bd021315d5eef77c42aafffb931f1a5cd502315945342cac1e49eb3',   # fx-ntfswrite round 4 (reviewed 2026-11-22): Applying attributes..., half done
+             'fx-ntfswrite-r4-tints.xrgb': '5cf33ebedb9c3adcef5b832b71c121abb2880059b8ee7d8d6fa881bca2815dd1',      # fx-ntfswrite round 4 (reviewed 2026-11-22): compressed blue, encrypted green (Details)
              'fx-props-duke.xrgb': 'f75f7dbe207e84552f0a152abf39ce16256c468dbe81cc8962a6c0dffd157464',
  'fx-props-permissions.xrgb': '9db3126ec4773cf2f76849965b3afc11e1043141d9ecc904832c4505ece987a0',
  'fx-props-shortcut.xrgb': 'abb10145f7b579719a405f4c1761b6e900637861562305757b2dcec9004b1b6d',

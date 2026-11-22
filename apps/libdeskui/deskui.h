@@ -310,6 +310,17 @@ struct du_item {
     const uint32_t *icon16, *icon32;
     uint8_t selected, ghost, depth, expanded, children;
 };
+/* fx-ntfswrite round 4: Windows XP draws compressed NTFS files in blue and
+ * encrypted ones in green (Folder Options, "Show encrypted or compressed
+ * NTFS files in color"; du_widget.tints). du_tint_ink gives the colour on
+ * paper (the list's background): XP's RGB(0,0,255) / RGB(0,128,0) where they read at 4.5:1
+ * (WCAG 2 text contrast); otherwise, for compressed items, the scheme's
+ * accent if that reads; otherwise the XP colour mixed toward the theme's
+ * ink until it reads. Selected items keep the selection colours. */
+enum { DU_TINT_NONE, DU_TINT_COMPRESSED, DU_TINT_ENCRYPTED };
+uint32_t du_tint_ink(unsigned tint, uint32_t paper);
+/* Contrast ratio x100 of two colours (WCAG 2 formula, gamma 2 approximation). */
+unsigned du_contrast_x100(uint32_t a, uint32_t b);
 struct du_column { const char *title; int width, right; };
 struct du_icon_position {
     int x;
@@ -435,6 +446,10 @@ struct du_widget {
      * Text 0 (the label) and icon16 of every item stay filled by the owner (type-ahead, List view widths, gutter). */
     void (*item_shown)(struct du_widget *, unsigned index, void *ctx);
     void *item_ctx;
+    /* fx-ntfswrite round 4: DU_LISTVIEW, optional row-aligned DU_TINT_* of
+     * each item (its text colour unless selected; du_tint_ink), caller-owned
+     * like previews, at least count entries while set. */
+    const uint8_t *tints;
 };
 
 #define DU_ANCHOR_LEFT   1u

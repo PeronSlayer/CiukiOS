@@ -387,7 +387,8 @@ static struct px_node *ro_node_entry(struct px_namespace *s, struct px_node *par
     n->ro=parent->ro; n->ro_id=entry->id; n->ro_size=entry->size;
     n->drive=parent->drive; n->generation=parent->generation;
     memcpy(n->entry.name,entry->name,sizeof(n->entry.name)); memcpy(n->entry.alias,entry->alias,sizeof(n->entry.alias));
-    n->entry.attr=entry->attr; ro_entry_times(n,entry); return n;
+    n->entry.attr=entry->attr; n->entry.provider_ext=(uint8_t)(entry->ext & FS_RO_EXT_FILE_ATTRIBUTES);
+    ro_entry_times(n,entry); return n;
 }
 /* ---- fx-bc-ntfsw: writable fs_ro volumes (NTFS) ------------------------ */
 static int ro_mutable(struct px_node *n)
@@ -420,7 +421,8 @@ static void ro_node_update(struct px_node *n)
     struct fs_ro_node fresh;
     if (VFS_IO(n->space->vfs,fs_ro_refresh(n->ro,n->ro_id,&fresh))) return;
     n->ro_size=fresh.size; n->entry.size=fresh.size>UINT32_MAX ? UINT32_MAX : (uint32_t)fresh.size;
-    n->entry.attr=fresh.attr; ro_entry_times(n,&fresh);
+    n->entry.attr=fresh.attr; n->entry.provider_ext=(uint8_t)(fresh.ext & FS_RO_EXT_FILE_ATTRIBUTES);
+    ro_entry_times(n,&fresh);
 }
 static int64_t ro_unix(uint64_t ft, uint32_t *ms)
 {
@@ -1857,7 +1859,7 @@ static int ro_info_set(struct px_node *n, const struct ciuki_file_info *in)
          * attribute): in place, safely; EOPNOTSUPP where the provider has
          * no compression (exFAT) or cannot compress this object. */
         err = px_error(VFS_IO(n->space->vfs,fs_ro_set_compression(n->ro,n->ro_id,(in->attributes & CIUKI_ATTR_COMPRESSED) != 0,
-                                                                   (in->mask & CIUKI_FILE_INFO_COMPRESSION_FORCE) != 0)));
+                                                                   (in->mask & CIUKI_FILE_INFO_COMPRESSION_FORCE) != 0,0)));
         vfs_ro_changed_locked(n->space->vfs, n->ro, n->ro_id);
         if (err) return err;
     }
@@ -1937,6 +1939,44 @@ int px_file_info_set_as_locked(struct px_namespace *s, struct px_node *cwd, cons
     if (!err && (in->mask & CIUKI_FILE_INFO_COMPRESSION) && r.node->volume && !r.node->mountpoint)
         err = px_policy_check_locked(r.node, subject, POLICY_WRITE);
     if (!err) err = file_info_set_inner(r.node, in);
+    vfs_turn_drop_locked(s->vfs, turn);
+    return err;
+}
+
+/* fx-ntfswrite round 4: one bounded step of FSCTL_SET_COMPRESSION on a
+ * resolved node. Only a provider with compression (NTFS) converts: FAT,
+ * devices, network shares, exFAT and CDs answer EOPNOTSUPP (Windows:
+ * STATUS_INVALID_DEVICE_REQUEST, ERROR_INVALID_FUNCTION; MS-FSA
+ * 2.1.5.10.30), a read-only NTFS mount EROFS, a volume root EINVAL (as
+ * SET). The namespace lock is held for this step only. */
+int px_compression_step_node_locked(struct px_node *n, struct ciuki_compression_step *step)
+{
+    if (!n->ro || !n->ro->ops || !n->ro->ops->write || !n->ro->ops->write->set_compression) return -EOPNOTSUPP;
+    int err = ro_mutable(n); if (err) return err;
+    if (n->mountpoint) return -EINVAL;
+    uint32_t units = step->units ? step->units : CIUKI_COMPRESSION_STEP_UNITS;
+    if (units > CIUKI_COMPRESSION_STEP_UNITS_MAX) units = CIUKI_COMPRESSION_STEP_UNITS_MAX;
+    struct fs_ro_cstep st = { .position = step->position, .units = units };
+    err = px_error(VFS_IO(n->space->vfs,fs_ro_set_compression(n->ro,n->ro_id,(step->flags & CIUKI_COMPRESSION_STEP_COMPRESS) != 0,
+                                                               (step->flags & CIUKI_COMPRESSION_STEP_FORCE) != 0,&st)));
+    vfs_ro_changed_locked(n->space->vfs, n->ro, n->ro_id);
+    if (!err) px_changed_locked(n);
+    step->position = st.position; step->total = st.total; step->state = st.done ? CIUKI_COMPRESSION_STEP_DONE : 0;
+    return err;
+}
+/* The rights of SET with CIUKI_FILE_INFO_COMPRESSION (round 3): metadata
+ * and write on a FAT object; the writer turn precedes resolution. */
+int px_compression_step_as_locked(struct px_namespace *s, struct px_node *cwd, const char *path,
+                                  struct ciuki_compression_step *step, const struct security_subject *subject)
+{
+    if (!subject) return -EACCES;
+    uint32_t turn = 0;
+    int err = px_turn_take_path_locked(s, cwd, path, &turn);
+    struct px_path r;
+    if (!err) err = px_resolve_as_locked(s, cwd, path, false, subject, &r);
+    if (!err && r.node->volume && !r.node->mountpoint) err = px_policy_check_locked(r.node, subject, POLICY_META);
+    if (!err && r.node->volume && !r.node->mountpoint) err = px_policy_check_locked(r.node, subject, POLICY_WRITE);
+    if (!err) err = px_compression_step_node_locked(r.node, step);
     vfs_turn_drop_locked(s->vfs, turn);
     return err;
 }
@@ -2710,6 +2750,10 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
         struct fs_ro_node entry; int err=VFS_IO(dir->space->vfs,fs_ro_next(dir->ro,dir->ro_id,&cursor,&entry));
         if (err) { px_ro_check_locked(dir); return err==-FS_ENOENT ? 0 : px_error(err); }
         n=ro_node_entry(dir->space,dir,&entry); if (!n) return -ENOMEM; name=n->entry.name;
+        /* fx-ntfswrite round 4: compressed and encrypted NTFS entries (Files
+         * draws them in colour, as Windows XP's Explorer). */
+        listed_flags = (uint8_t)((entry.ext & FS_RO_EXT_COMPRESSED ? CIUKI_DIRENT_COMPRESSED : 0) |
+                                 (entry.ext & FS_RO_EXT_ENCRYPTED ? CIUKI_DIRENT_ENCRYPTED : 0));
     } else {
         struct fat_entry entry; int err=0;
         const struct nl_namespace *views; char *logical=listing_views(dir,&views);

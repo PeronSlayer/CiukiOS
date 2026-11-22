@@ -5275,6 +5275,15 @@ these entries; this flag is never an on-disk FAT attribute.
 
 ```c
 #define CIUKI_DIRENT_VIEW 1u
+```
+
+fx-ntfswrite round 4: the entry is an NTFS file or folder with
+FILE_ATTRIBUTE_COMPRESSED or FILE_ATTRIBUTE_ENCRYPTED (Windows XP shows
+them in colour); never set on FAT.
+
+```c
+#define CIUKI_DIRENT_COMPRESSED 2u
+#define CIUKI_DIRENT_ENCRYPTED 4u
 struct ciuki_dirent {
     uint64_t d_ino;
 ```
@@ -5405,6 +5414,14 @@ mask ignores it, as SetFileAttributes does).
 
 ```c
 #define CIUKI_ATTR_COMPRESSED 0x800u
+```
+
+fx-ntfswrite round 4: FILE_ATTRIBUTE_ENCRYPTED, reported only by the
+native listing (CIUKI_DIRENT_ENCRYPTED) for callers that keep Win32
+attribute words; never accepted by SET.
+
+```c
+#define CIUKI_ATTR_ENCRYPTED 0x4000u
 #define CIUKI_FILE_INFO_ATTRIBUTES 1u
 #define CIUKI_FILE_INFO_CREATED 2u
 #define CIUKI_FILE_INFO_ACCESSED 4u
@@ -5529,6 +5546,82 @@ char short_name[16];
 ```
 
 72: 8.3 alias, NUL terminated
+
+```c
+};
+```
+
+fx-ntfswrite round 4: compression changes in bounded steps, call 98 with
+struct ciuki_compression_step (operation COMPRESSION_STEP), so a caller
+shows progress and can stop (Windows XP "Applying attributes..." with
+Cancel) and the namespace lock is never held for a whole large file. One
+call converts at most `units` compression units (0: STEP_UNITS, capped at
+STEP_UNITS_MAX) from byte `position` (0 on the first call; then the
+position the previous call returned) and returns the next position, the
+bytes the conversion covers (`total`) and STEP_DONE in `state` once the
+object is in the requested state. Stopping between calls leaves a
+consistent object: units already converted stay so and
+CIUKI_ATTR_COMPRESSED tells the real state (a compression marks the file
+compressed in its first call, an uncompression clears it in its last). A
+folder, a resident or empty file is done in one call. flags: COMPRESS
+(else uncompress) and FORCE (COMPACT /F, with COMPRESS). Same rights and
+errors as SET with CIUKI_FILE_INFO_COMPRESSION (EOPNOTSUPP on FAT, exFAT,
+CD and network volumes; EROFS on read-only media).
+
+```c
+#define CIUKI_FILE_INFO_COMPRESSION_STEP 4u
+#define CIUKI_COMPRESSION_STEP_COMPRESS 1u
+#define CIUKI_COMPRESSION_STEP_FORCE 2u
+#define CIUKI_COMPRESSION_STEP_DONE 1u
+#define CIUKI_COMPRESSION_STEP_UNITS 32u
+#define CIUKI_COMPRESSION_STEP_UNITS_MAX 256u
+struct ciuki_compression_step {
+    uint32_t version;
+```
+
+0: CIUKI_FILE_INFO_VERSION
+
+```c
+uint32_t size;
+```
+
+4: sizeof(struct ciuki_compression_step)
+
+```c
+uint32_t operation;
+```
+
+8: CIUKI_FILE_INFO_COMPRESSION_STEP
+
+```c
+uint32_t flags;
+```
+
+12: CIUKI_COMPRESSION_STEP_COMPRESS, _FORCE
+
+```c
+uint64_t position;
+```
+
+16: in/out, byte offset of the next step
+
+```c
+uint64_t total;
+```
+
+24: out, bytes the conversion covers
+
+```c
+uint32_t units;
+```
+
+32: in, compression units at most
+
+```c
+uint32_t state;
+```
+
+36: out, CIUKI_COMPRESSION_STEP_DONE
 
 ```c
 };
@@ -12667,6 +12760,19 @@ EROFS).
 
 ```c
 int ciuki_set_compression(const char *path, int compressed, int force);
+```
+
+fx-ntfswrite round 4: one bounded step of the same conversion (system call
+98, CIUKI_FILE_INFO_COMPRESSION_STEP, record in ciuki/abi.h). The caller
+sets step->flags (CIUKI_COMPRESSION_STEP_COMPRESS, _FORCE), step->units
+(0: CIUKI_COMPRESSION_STEP_UNITS) and step->position (0 for the first
+call, then what the previous call returned); the call fills position,
+total and state (CIUKI_COMPRESSION_STEP_DONE). Stopping between calls is a
+cancel: the object stays consistent. ciuki_set_compression runs these
+steps to the end. 0, or -1 with errno as ciuki_set_compression.
+
+```c
+int ciuki_compression_step(const char *path, struct ciuki_compression_step *step);
 #endif
 ```
 
@@ -15306,6 +15412,25 @@ struct du_item {
     const uint32_t *icon16, *icon32;
     uint8_t selected, ghost, depth, expanded, children;
 };
+```
+
+fx-ntfswrite round 4: Windows XP draws compressed NTFS files in blue and
+encrypted ones in green (Folder Options, "Show encrypted or compressed
+NTFS files in color"; du_widget.tints). du_tint_ink gives the colour on
+paper (the list's background): XP's RGB(0,0,255) / RGB(0,128,0) where they read at 4.5:1
+(WCAG 2 text contrast); otherwise, for compressed items, the scheme's
+accent if that reads; otherwise the XP colour mixed toward the theme's
+ink until it reads. Selected items keep the selection colours.
+
+```c
+enum { DU_TINT_NONE, DU_TINT_COMPRESSED, DU_TINT_ENCRYPTED };
+uint32_t du_tint_ink(unsigned tint, uint32_t paper);
+```
+
+Contrast ratio x100 of two colours (WCAG 2 formula, gamma 2 approximation).
+
+```c
+unsigned du_contrast_x100(uint32_t a, uint32_t b);
 struct du_column { const char *title; int width, right; };
 struct du_icon_position {
     int x;
@@ -15615,6 +15740,14 @@ Text 0 (the label) and icon16 of every item stay filled by the owner (type-ahead
 ```c
 void (*item_shown)(struct du_widget *, unsigned index, void *ctx);
     void *item_ctx;
+```
+
+fx-ntfswrite round 4: DU_LISTVIEW, optional row-aligned DU_TINT_* of
+each item (its text colour unless selected; du_tint_ink), caller-owned
+like previews, at least count entries while set.
+
+```c
+const uint8_t *tints;
 };
 
 #define DU_ANCHOR_LEFT   1u

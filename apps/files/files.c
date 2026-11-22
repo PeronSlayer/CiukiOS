@@ -422,9 +422,10 @@ static int native_info(const char *path,struct ciuki_file_info *info)
 }
 static int native_attributes(const char *path,uint32_t attributes)
 { return ciuki_set_attributes(path,attributes) ? -errno : 0; }
-/* fx-ntfswrite round 3: the Compress attribute (system call 98). */
-static int native_compression(const char *path,int on,int force)
-{ return ciuki_set_compression(path,on,force) ? -errno : 0; }
+/* fx-ntfswrite round 3/4: the Compress attribute, one bounded step at a
+ * time (system call 98, CIUKI_FILE_INFO_COMPRESSION_STEP). */
+static int native_compression_step(const char *path,struct ciuki_compression_step *step)
+{ return ciuki_compression_step(path,step) ? -errno : 0; }
 static int native_volume_label(unsigned drive,char out[33])
 {
     struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
@@ -607,7 +608,7 @@ int main(int argc, char **argv)
     a->media_load=media_load; a->media_space=media_space; a->media_filesystem=media_filesystem; a->ntfs_status=ntfs_status;
     a->media_defrag=media_defrag; a->media_convert=media_convert; a->media_format=media_format; a->media_format_status=media_format_status; a->cleanup_fs=fm_native_cleanup_vfs();
     a->backup_call=native_backup; a->media_image=media_image; a->media_format=media_format; a->cleanup_fs=fm_native_cleanup_vfs();
-    a->file_info=native_info; a->set_attributes=native_attributes; a->set_compression=native_compression; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
+    a->file_info=native_info; a->set_attributes=native_attributes; a->compression_step=native_compression_step; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
     a->dos_profile_read=native_dos_profile; a->dos_profile_write=native_dos_profile_save; a->dos_update=native_dos_update;
     a->dos_version=native_dos_version;
     a->dos_usage=native_dos_usage; a->set_dos_usage=native_set_dos_usage;
@@ -621,7 +622,7 @@ int main(int argc, char **argv)
     const struct fm_vfs *browser_fs=fm_native_vfs();
     if (fm_dos_path(path)) {
         fm_dos_init(&m->dos,native_private_entry); browser_fs=&m->dos.fs;
-        a->file_info=native_info; a->set_attributes=NULL; a->set_compression=NULL; a->version_info=NULL;
+        a->file_info=native_info; a->set_attributes=NULL; a->compression_step=NULL; a->version_info=NULL;
         a->dos_profile_read=NULL; a->dos_usage=NULL; a->set_dos_usage=NULL;
     }
     if (files_setup(a, &m->ui, browser_fs, path)) { du_window_destroy(&m->window); free(m); return 1; }

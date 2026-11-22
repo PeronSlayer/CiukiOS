@@ -191,6 +191,7 @@ struct files_app {
     struct fm_model model;
     struct fm_job job;
     struct du_item *rows; struct files_row *texts; unsigned capacity, text_capacity;   /* filesperf2: the texts move with the folder cache */
+    uint8_t *row_tints;   /* fx-ntfswrite round 4: DU_TINT_* of each row (W_LIST tints), capacity entries */
     char row_label[FM_PATH + 8], row_location[FM_PATH];   /* filesperf2: files_update's scratch for a row's label and search location */
     struct files_place places[FILES_PLACES]; struct du_item place_items[FILES_PLACES]; unsigned place_count;
     struct files_node *tree; struct du_item *tree_items; unsigned tree_count, tree_capacity, tree_item_capacity;
@@ -283,7 +284,9 @@ struct files_app {
     struct files_maintenance *maintenance;
     /* fx-ntfswrite round 3 (compress.inc): the Compress attribute. */
     struct files_compress *compress;
-    int (*set_compression)(const char *, int compressed, int force);
+    /* fx-ntfswrite round 4: one bounded conversion step (system call 98,
+     * CIUKI_FILE_INFO_COMPRESSION_STEP); 0 or -errno. */
+    int (*compression_step)(const char *, struct ciuki_compression_step *);
     int property_compressible, property_compress, property_compress_folders;
     int (*media_defrag)(int step, struct ciuki_media_defrag *);
     int (*media_convert)(int execute, struct ciuki_media_convert *);

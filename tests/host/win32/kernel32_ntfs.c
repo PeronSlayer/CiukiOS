@@ -51,6 +51,40 @@ static uint32_t w32_attr(const char *path, uint32_t attributes)
   return a.error;
 }
 static uint8_t pattern_byte(uint32_t off, unsigned seed) { return (uint8_t)((off * 131 + seed) & 0xff); }
+/* fx-ntfswrite round 4: DeviceIoControl compression controls, attributes by
+ * path and by search, GetCompressedFileSize, through the production relay. */
+static uint32_t test_fsctl(uint32_t h, uint32_t code, uint32_t in, uint32_t *out)
+{
+  struct ciuki_w32_file_args a = {.action = W32_F_FSCTL, .handle = h, .flags = code, .low = in};
+  CHECK(!w32_file_call(client_thread, &a));
+  if (out) *out = a.result;
+  return a.error;
+}
+static uint32_t path_attributes(const char *path)
+{
+  put_path(USER, path);
+  struct ciuki_w32_file_args a = {.action = W32_F_STAT, .path = USER, .buffer = USER2, .bytes = sizeof(struct ciuki_w32_file_info)};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error);
+  struct ciuki_w32_file_info f; CHECK(!ua_read(client->memory, &f, USER2, sizeof(f)));
+  return f.attributes;
+}
+static uint32_t find_attributes(const char *pattern)
+{
+  put_path(USER, pattern);
+  struct ciuki_w32_file_args a = {.action = W32_F_FIRST, .path = USER, .buffer = USER2, .bytes = sizeof(struct ciuki_w32_file_info)};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error);
+  struct ciuki_w32_file_info f; CHECK(!ua_read(client->memory, &f, USER2, sizeof(f)));
+  close_handle(a.result);
+  return f.attributes;
+}
+static uint64_t compressed_size(const char *path, uint32_t *error)
+{
+  put_path(USER, path);
+  struct ciuki_w32_file_args a = {.action = W32_F_COMPRESSED_SIZE, .path = USER};
+  CHECK(!w32_file_call(client_thread, &a));
+  *error = a.error;
+  return (uint64_t)a.high << 32 | a.low;
+}
 
 int main(int argc, char **argv)
 {
@@ -224,6 +258,80 @@ int main(int argc, char **argv)
     CHECK(!path_request("E:\\Notify\\Inner\\deep.txt", W32_F_DELETE) && !path_request("E:\\Notify\\Inner", W32_F_RMDIR));
     CHECK(!path_request("E:\\Notify", W32_F_RMDIR) && !path_request("E:\\Elsewhere", W32_F_RMDIR));
     puts("PASS fx-gap61 w32r4 NTFS change notification: create/write/truncate/attributes/subtree/move/delete/rmdir");
+  }
+  /* fx-ntfswrite round 4: FSCTL_SET_COMPRESSION / FSCTL_GET_COMPRESSION on a
+   * handle (MS-FSA 2.1.5.10.30/2.1.5.10.9), FILE_ATTRIBUTE_COMPRESSED and
+   * _SPARSE_FILE in GetFileAttributes(Ex), GetFileInformationByHandle and
+   * FindFirstFile, GetCompressedFileSize; ERROR_INVALID_FUNCTION on FAT. */
+  {
+    CHECK(!path_request("E:\\Games\\Packed", W32_F_MKDIR));
+    uint32_t ph = w32_open("E:\\Games\\Packed\\text.bin", 0xc0000000u, 1, &error); CHECK(!error && ph);
+    static uint8_t text[300000];
+    static const char phrase[] = "CiukiOS compresses NTFS files as Windows XP does. ";
+    for (uint32_t i = 0; i < sizeof(text); i++) text[i] = (uint8_t)phrase[i % (sizeof(phrase) - 1)];
+    for (uint32_t at = 0; at < sizeof(text); at += 60000) CHECK(!w32_write(ph, text + at, 60000));
+    uint32_t state = 9;
+    CHECK(!test_fsctl(ph, W32_FSCTL_GET_COMPRESSION, 0, &state) && state == W32_COMPRESSION_FORMAT_NONE);
+    CHECK(!(path_attributes("E:\\Games\\Packed\\text.bin") & 0x800));
+    CHECK(compressed_size("E:\\Games\\Packed\\text.bin", &error) == sizeof(text) && !error);
+    CHECK(!test_fsctl(ph, W32_FSCTL_SET_COMPRESSION, W32_COMPRESSION_FORMAT_DEFAULT, 0));
+    CHECK(!test_fsctl(ph, W32_FSCTL_GET_COMPRESSION, 0, &state) && state == W32_COMPRESSION_FORMAT_LZNT1);
+    CHECK((path_attributes("E:\\Games\\Packed\\text.bin") & 0x880) == 0x800);   /* no NORMAL beside it */
+    CHECK(find_attributes("E:\\Games\\Packed\\*.bin") & 0x800);
+    CHECK(handle_info(ph).attributes & 0x800);
+    uint64_t packed = compressed_size("E:\\Games\\Packed\\text.bin", &error);
+    CHECK(!error && packed && packed < sizeof(text) / 4 && !(packed % 4096));
+    /* The file reads the same through the handle. */
+    struct ciuki_w32_file_args r = {.action = W32_F_READ, .handle = ph, .buffer = BUF, .bytes = 4096, .low = 123456, .flags = 0x10000};
+    CHECK(!w32_file_call(client_thread, &r) && !r.error && r.result == 4096);
+    uint8_t got[4096]; CHECK(!ua_read(client->memory, got, BUF, sizeof(got)) && !memcmp(got, text + 123456, sizeof(got)));
+    /* Refusals: a state outside 0-2, another control code, a handle without
+     * read and write access (FILE_READ_DATA | FILE_WRITE_DATA). */
+    CHECK(test_fsctl(ph, W32_FSCTL_SET_COMPRESSION, 3, 0) == 87);
+    CHECK(test_fsctl(ph, 0x000900c4u /* FSCTL_SET_SPARSE */, 0, 0) == 1);
+    uint32_t rh = w32_open("E:\\Games\\Packed\\text.bin", 0x80000000u, 3, &error); CHECK(!error && rh);
+    CHECK(test_fsctl(rh, W32_FSCTL_SET_COMPRESSION, 0, 0) == 5);
+    CHECK(!test_fsctl(rh, W32_FSCTL_GET_COMPRESSION, 0, &state) && state == W32_COMPRESSION_FORMAT_LZNT1);
+    close_handle(rh);
+    CHECK(test_fsctl(0x400, W32_FSCTL_GET_COMPRESSION, 0, &state) == 6);
+    /* Uncompress, then compress again (ntfs-3g reads it afterwards). */
+    CHECK(!test_fsctl(ph, W32_FSCTL_SET_COMPRESSION, W32_COMPRESSION_FORMAT_NONE, 0));
+    CHECK(!(path_attributes("E:\\Games\\Packed\\text.bin") & 0x800));
+    CHECK(compressed_size("E:\\Games\\Packed\\text.bin", &error) == sizeof(text) && !error);
+    CHECK(!test_fsctl(ph, W32_FSCTL_SET_COMPRESSION, W32_COMPRESSION_FORMAT_LZNT1, 0));
+    CHECK(compressed_size("E:\\Games\\Packed\\text.bin", &error) == packed && !error);
+    close_handle(ph);
+    /* A folder (read handle with FILE_FLAG_BACKUP_SEMANTICS): its state only;
+     * files created in it afterwards are compressed. */
+    struct ciuki_w32_file_args fo = {.action = W32_F_OPEN, .path = USER, .access = 0x80000000u, .share = 7,
+                                     .disposition = 3, .flags = 0x02000000u};
+    put_path(USER, "E:\\Games\\Packed"); CHECK(!w32_file_call(client_thread, &fo) && !fo.error && fo.result);
+    CHECK(!test_fsctl(fo.result, W32_FSCTL_GET_COMPRESSION, 0, &state) && state == W32_COMPRESSION_FORMAT_NONE);
+    CHECK(!test_fsctl(fo.result, W32_FSCTL_SET_COMPRESSION, W32_COMPRESSION_FORMAT_DEFAULT, 0));
+    CHECK(!test_fsctl(fo.result, W32_FSCTL_GET_COMPRESSION, 0, &state) && state == W32_COMPRESSION_FORMAT_LZNT1);
+    CHECK((path_attributes("E:\\Games\\Packed") & 0x810) == 0x810);
+    uint32_t nh = w32_open("E:\\Games\\Packed\\new.txt", 0xc0000000u, 1, &error); CHECK(!error && nh);
+    CHECK(!w32_write(nh, text, 7000)); close_handle(nh);
+    CHECK(path_attributes("E:\\Games\\Packed\\new.txt") & 0x800);
+    CHECK(!test_fsctl(fo.result, W32_FSCTL_SET_COMPRESSION, W32_COMPRESSION_FORMAT_NONE, 0));
+    CHECK(!(path_attributes("E:\\Games\\Packed") & 0x800) && (path_attributes("E:\\Games\\Packed\\new.txt") & 0x800));
+    close_handle(fo.result);
+    /* A sparse file libntfs-3g wrote (the caller's fixture). */
+    uint32_t sparse = path_attributes("E:\\sparse.bin");
+    CHECK((sparse & 0x200) && !(sparse & 0x880));
+    CHECK(find_attributes("E:\\spar*.bin") & 0x200);
+    uint64_t on_disk = compressed_size("E:\\sparse.bin", &error);
+    CHECK(!error && on_disk == 2 * 4096);
+    /* FAT (C:) has no compression: ERROR_INVALID_FUNCTION; its size on disk is its size. */
+    uint32_t ch = w32_open("C:\\round4.txt", 0xc0000000u, 1, &error); CHECK(!error && ch);
+    CHECK(!w32_write(ch, text, 5000));
+    CHECK(test_fsctl(ch, W32_FSCTL_GET_COMPRESSION, 0, &state) == 1);
+    CHECK(test_fsctl(ch, W32_FSCTL_SET_COMPRESSION, W32_COMPRESSION_FORMAT_DEFAULT, 0) == 1);
+    CHECK(!(path_attributes("C:\\round4.txt") & 0x800));
+    CHECK(compressed_size("C:\\round4.txt", &error) == 5000 && !error);
+    close_handle(ch); CHECK(!path_request("C:\\round4.txt", W32_F_DELETE));
+    CHECK(compressed_size("E:\\missing.bin", &error) == 0 && error == 2);
+    puts("PASS fx-ntfswrite round 4 Win32 FSCTL_GET/SET_COMPRESSION, FILE_ATTRIBUTE_COMPRESSED/SPARSE_FILE, GetCompressedFileSize");
   }
   /* fx-gap61 w32r4: a watch of the drive signals when its volume goes away
    * (eject, media change, unmount), like every watch of that letter. */

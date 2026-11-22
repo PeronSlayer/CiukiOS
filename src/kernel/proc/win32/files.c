@@ -317,10 +317,20 @@ static bool protected_path(struct px_namespace *s, struct px_node *cwd,
   if (lexical_prefix(path, "/CIUKIOS/SYSTEM/WIN32")) return true; /* fx-layout: the layout-1 backing */
   return managed ? lexical_prefix(path, "/SYSTEM/WIN32") : lexical_prefix(path, "/SYSTEM");
 }
+/* fx-ntfswrite round 4: ext holds an NTFS object's FS_RO_EXT_* bits, reported
+ * as FILE_ATTRIBUTE_COMPRESSED, _SPARSE_FILE and _ENCRYPTED (Win32
+ * GetFileAttributes, GetFileAttributesEx, FindFirstFile; Wine 10.0 ntdll
+ * reports the FILE_BASIC_INFORMATION attributes as they are). NORMAL (128)
+ * only when no other bit is set. */
+static uint32_t provider_attributes(unsigned ext) {
+  return (ext & FS_RO_EXT_COMPRESSED ? 0x800u : 0) | (ext & FS_RO_EXT_SPARSE ? 0x200u : 0) |
+         (ext & FS_RO_EXT_ENCRYPTED ? 0x4000u : 0);
+}
 static void file_info(struct ciuki_w32_file_info *f, const struct fat_entry *e,
-                      uint64_t size) {
+                      uint64_t size, unsigned ext) {
   memset(f, 0, sizeof(*f));
-  f->attributes = e->attr ? e->attr : 128;
+  uint32_t attributes = e->attr | provider_attributes(ext);
+  f->attributes = attributes ? attributes : 128;
   f->size_low = (uint32_t)size;
   f->size_high = (uint32_t)(size >> 32);
   f->create_date = e->times.create_date;
@@ -378,6 +388,80 @@ void w32_file_handle_close(struct process *p,struct w32_object *o) {
   fs_event_wake(&v->volume_changed);
   vfs_unlock(v);
 }
+/* fx-ntfswrite round 4: DeviceIoControl(FSCTL_GET_COMPRESSION /
+ * FSCTL_SET_COMPRESSION) on a file handle, as Windows XP NTFS answers them
+ * ([MS-FSA] v20250909 2.1.5.10.9 and 2.1.5.10.30; Wine 10.0 kernelbase
+ * DeviceIoControl -> NtFsControlFile, ntdll error.h STATUS_INVALID_DEVICE_
+ * REQUEST -> ERROR_INVALID_FUNCTION). SET runs the call-98 compression steps
+ * (CIUKI_FILE_INFO_COMPRESSION_STEP) to the end, taking the namespace lock
+ * for one step at a time; a thread being terminated stops between steps
+ * with a consistent file (ERROR_OPERATION_ABORTED). */
+static uint32_t w32_fsctl_error(int e) {
+  return e == -EOPNOTSUPP ? 1 : e == -EROFS ? 19 : e == -ENOSPC ? 112 : e == -EACCES || e == -EPERM ? 5 : dos_error(e);
+}
+static uint32_t w32_fsctl(struct px_namespace *s, struct w32_object *o, struct ciuki_w32_file_args *a) {
+  struct file_description *d = o->u.file.description;
+  struct px_node *n = d->node;
+  bool compression = n->ro && n->ro->ops && n->ro->ops->write && n->ro->ops->write->set_compression;
+  if (a->flags == W32_FSCTL_GET_COMPRESSION) {
+    if (!compression)
+      return 1;
+    vfs_lock(s->vfs, vfs_drive_mask(n->drive));
+    struct fs_ro_node fresh;
+    int e = px_ro_check_locked(n);
+    if (!e)
+      e = px_error(VFS_IO(s->vfs, fs_ro_refresh(n->ro, n->ro_id, &fresh)));
+    vfs_unlock(s->vfs);
+    if (e)
+      return w32_fsctl_error(e);
+    a->result = fresh.ext & FS_RO_EXT_COMPRESSED ? W32_COMPRESSION_FORMAT_LZNT1 : W32_COMPRESSION_FORMAT_NONE;
+    return 0;
+  }
+  if (a->flags != W32_FSCTL_SET_COMPRESSION || !compression)
+    return 1;
+  if (a->low > W32_COMPRESSION_FORMAT_LZNT1)
+    return 87;
+  /* The code's required access: FILE_READ_DATA | FILE_WRITE_DATA. A folder
+   * handle can only be opened for reading here (W32_F_OPEN refuses
+   * GENERIC_WRITE on a directory), so a folder needs a read handle and the
+   * rights of call 98's path form (the writable volume, checked per step). */
+  bool folder = n->kind == PX_DIRECTORY;
+  uint32_t need = folder ? 0x80000000u : 0xc0000000u;
+  if ((o->u.file.access & need) != need || system_node(n))
+    return 5;
+  struct ciuki_compression_step step = {.version = CIUKI_FILE_INFO_VERSION, .size = sizeof(step),
+                                        .operation = CIUKI_FILE_INFO_COMPRESSION_STEP,
+                                        .flags = a->low ? CIUKI_COMPRESSION_STEP_COMPRESS : 0,
+                                        .units = CIUKI_COMPRESSION_STEP_UNITS};
+  for (;;) {
+    if (w32_comm_cancelled())
+      return 995;
+    vfs_lock(s->vfs, vfs_drive_mask(n->drive));
+    int e = folder ? 0 : file_description_authorize_locked(d, POLICY_WRITE); /* sec-k03 */
+    if (!e)
+      e = px_compression_step_node_locked(n, &step);
+    vfs_unlock(s->vfs);
+    if (e)
+      return w32_fsctl_error(e);
+    if (step.state & CIUKI_COMPRESSION_STEP_DONE)
+      return 0;
+  }
+}
+/* fx-ntfswrite round 4: GetCompressedFileSize. A compressed or sparse NTFS
+ * file reports what it holds on disk, any other object its size (Microsoft
+ * GetCompressedFileSizeW: "the actual file size for noncompressed files"). */
+static int compressed_size_locked(struct px_node *n, uint64_t *out) {
+  *out = n->network ? n->network->info.size : n->ro ? n->ro_size : n->entry.size;
+  if (!n->ro)
+    return 0;
+  struct fs_ro_node fresh;
+  int e = px_error(VFS_IO(n->space->vfs, fs_ro_refresh(n->ro, n->ro_id, &fresh)));
+  if (!e && (fresh.ext & FS_RO_EXT_ALLOCATED) && (fresh.ext & (FS_RO_EXT_COMPRESSED | FS_RO_EXT_SPARSE)))
+    *out = fresh.allocated;
+  else if (!e)
+    *out = fresh.size;
+  return e;
+}
 static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) {
   struct process *p = t->process;
   struct px_node *cwd = p->cwd;
@@ -397,7 +481,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
                    a->action == W32_F_SEEK || a->action == W32_F_TRUNCATE ||
                    a->action == W32_F_FLUSH || a->action == W32_F_LOCK ||
                    a->action == W32_F_UNLOCK || a->action == W32_F_COMM ||
-                   a->action == W32_F_NEXT || a->action == W32_F_WATCH_NEXT ||
+                   a->action == W32_F_NEXT || a->action == W32_F_WATCH_NEXT || a->action == W32_F_FSCTL ||
                    ((a->action == W32_F_STAT || a->action == W32_F_TIMES) && !a->path);
   char none[5] = {0};
   char *names = by_handle ? 0 : w32_alloc(FS_PATH_BYTES * 3 + CIUKI_PATH_MAX * 2);
@@ -608,7 +692,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
                                 : dos_error(px_error(e));
       else {
         struct ciuki_w32_file_info info;
-        file_info(&info, entry, entry->size);
+        file_info(&info, entry, entry->size, entry->provider_times ? entry->provider_ext : 0);
         if (state->search.namespace_view) info.attributes = (info.attributes & ~128u) | CIUKI_FILE_ATTRIBUTE_REPARSE_POINT;
         if (a->bytes != sizeof(info) ||
             copy_to_user(a->buffer, &info, sizeof(info)))
@@ -699,6 +783,17 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       }
     } else if (p->cwd_release)
       p->cwd_release(old);
+    goto done;
+  }
+  if (a->action == W32_F_FSCTL) {
+    struct w32_object *o = w32_lookup(t, a->handle, W32_OBJ_FILE);
+    if (!o) {
+      error = 6;
+      goto done;
+    }
+    w32_retain(o);
+    error = w32_fsctl(s, o, a);
+    w32_release(o);
     goto done;
   }
   if (a->action == W32_F_READ || a->action == W32_F_WRITE ||
@@ -979,7 +1074,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       } else {
         struct ciuki_w32_file_info f;
         file_info(&f, &d->node->entry,
-                  d->node->network ? d->node->network->info.size : d->node->ro ? d->node->ro_size : d->node->entry.size);
+                  d->node->network ? d->node->network->info.size : d->node->ro ? d->node->ro_size : d->node->entry.size,
+                  d->node->ro ? d->node->entry.provider_ext : 0);
         /* Snapshot validity, mount/media generation and owning location under
          * the identity lock. Expired and non-FAT identities stay zero. */
         uint32_t volume_serial;
@@ -1143,12 +1239,24 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       if (!e) {
         struct ciuki_w32_file_info f;
         file_info(&f, &r.node->entry,
-                  r.node->network ? r.node->network->info.size : r.node->ro ? r.node->ro_size : r.node->entry.size);
+                  r.node->network ? r.node->network->info.size : r.node->ro ? r.node->ro_size : r.node->entry.size,
+                  r.node->ro ? r.node->entry.provider_ext : 0);
         if (r.view) f.attributes = (f.attributes & ~128u) | CIUKI_FILE_ATTRIBUTE_REPARSE_POINT;
         if (a->bytes != sizeof(f) || copy_to_user(a->buffer, &f, sizeof(f)))
           e = -EFAULT;
       }
       break;
+    case W32_F_COMPRESSED_SIZE: {
+      e = px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &r);
+      uint64_t size = 0;
+      if (!e)
+        e = compressed_size_locked(r.node, &size);
+      if (!e) {
+        a->low = (uint32_t)size;
+        a->high = (uint32_t)(size >> 32);
+      }
+      break;
+    }
     case W32_F_DELETE: {
       /* f1-89 Amendment 1 item 2: the writer turn precedes the resolution,
        * so no other mutation can retire the resolved entry meanwhile. */

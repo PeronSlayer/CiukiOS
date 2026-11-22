@@ -1652,7 +1652,7 @@ static void ro_entry(const struct fs_ro_node *n, struct fat_entry *out)
 {
     memset(out, 0, sizeof(*out)); memcpy(out->name, n->name, sizeof(out->name));
     memcpy(out->alias, n->alias, sizeof(out->alias)); out->size = (uint32_t)n->size; out->attr = n->attr;
-    out->provider_times=true;
+    out->provider_times=true; out->provider_ext=(uint8_t)(n->ext & FS_RO_EXT_FILE_ATTRIBUTES);
     out->create_filetime=n->create_time; out->access_filetime=n->access_time; out->write_filetime=n->write_time;
     uint16_t time; uint8_t tenths;
     fs_filetime_dos(n->create_time,&out->times.create_date,&out->times.create_time,&out->times.create_tenths);
