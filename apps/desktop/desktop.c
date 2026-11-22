@@ -2943,8 +2943,9 @@ static void startup_launch(struct desktop *d,const char *name)
 static struct { int boot; uint32_t launched, shown, backup, frames; uint64_t next_ns; } selftest_view;
 #ifdef __i386__
 /* sec-user-06 (S2-6): "registry-backup" asks for one synchronous Registry
- * Checker backup through the SYSTEM registry broker, the request whose 5 s
- * deadline the desktop's start-up backup shares. The answer is a debug-log
+ * Checker backup through the SYSTEM registry broker, the request the
+ * desktop's start-up backup shares (fx-w32fix round 2: a background job's
+ * deadline, REG_RPC_BACKGROUND_MS, not the interactive 5 s). The answer is a debug-log
  * line the kernel hands to the running self-test check (selftest.h). An
  * account that is not an administrator gets EPERM from the broker. */
 static struct cp_job selftest_registry_job;

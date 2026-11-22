@@ -150,6 +150,57 @@ static const char *const classes[]={"Button","Edit","Static","ListBox","ScrollBa
                                     "#32770","#32768","MDICLIENT"};
 #define CLASSES (sizeof(classes)/sizeof(*classes))
 
+/* fx-w32fix round 2 (lead decision 2): the registry service's hive commit
+ * (apps/w32srv/storage.c wr_commit, used by registry#35 for SYSTEM.CRG and
+ * every USER.CRG) on the same FAT32/VFS. Before this round every commit
+ * after a slot's first rewrote it with write (O_TRUNC): the truncation's
+ * publication barriers came on top of the two fsyncs. Now an existing slot
+ * is rewritten in place; a record that shrinks leaves a stale tail the
+ * loader ignores (declared length). A hive of about 60 KiB of text, twelve
+ * commits each after one changed value, then one after half its values
+ * were removed. */
+static void hive_commits(void) {
+    static struct wr_server h; memset(&h,0,sizeof(h)); h.io=disk_io;
+    h.roots[0]=wr_add_key(&h,NULL,"HKLM",0); CHECK(h.roots[0]);
+    struct wr_key *software=wr_add_key(&h,h.roots[0],"Software",0); CHECK(software);
+    struct wr_key *vendors[300];
+    for (unsigned i=0;i<300;i++) {
+        char name[32]; snprintf(name,sizeof(name),"Vendor%03u",i); vendors[i]=wr_add_key(&h,software,name,0); CHECK(vendors[i]);
+        for (unsigned v=0;v<4;v++) {
+            char value[16], data[48]; snprintf(value,sizeof(value),"Value%u",v); snprintf(data,sizeof(data),"C:\\Program Files\\Vendor%03u\\%u",i,v);
+            CHECK(!wr_put(&h,vendors[i],value,1,data,(uint32_t)strlen(data)+1));
+        }
+    }
+    unsigned creating=0, steady=0, steady_flushes=0, steady_outside=0, steady_truncations=0, worst=0;
+    for (unsigned c=0;c<13;c++) {
+        char data[32]; snprintf(data,sizeof(data),"commit %u",c);
+        if (c==12) for (unsigned i=0;i<300;i+=2) for (unsigned v=0;v<4;v++) { char value[16]; snprintf(value,sizeof(value),"Value%u",v); CHECK(!wr_remove_value(&h,vendors[i],value)); }
+        CHECK(!wr_put(&h,vendors[7],"Changed",1,data,(uint32_t)strlen(data)+1));
+        unsigned before=f.flushes, writes=truncating_writes, created=creating_writes, inside=sync_flushes;
+        CHECK(!wr_commit(&h,0));
+        unsigned flushes=f.flushes-before, outside=flushes-(sync_flushes-inside), truncations=truncating_writes-writes;
+        if (trace || c<3 || c==12) printf("step hive_commit=%u flushes=%u flushes_outside_fsync=%u truncating_writes=%u creating_writes=%u\n",
+                                          c,flushes,outside,truncations,creating_writes-created);
+        if (creating_writes!=created) { creating++; continue; }
+        steady++; steady_flushes+=flushes; steady_outside+=outside; steady_truncations+=truncations; if (flushes>worst) worst=flushes;
+    }
+    printf("RESULT hive commits on FAT32: %u creating a slot, %u on existing slots: %u flushes (%u outside the fsyncs, worst %u per commit), truncating_writes=%u\n",
+           creating,steady,steady_flushes,steady_outside,worst,steady_truncations);
+    COST(creating==2 && !steady_truncations && !steady_outside);
+    /* The last record is shorter than its slot file: it loads (declared length). */
+    size_t slot_bytes=file_size(h.hive[0].slot ? "SYSTEM.CRG.1" : "SYSTEM.CRG.0");
+    printf("step hive shrunk: record=%zu slot file=%zu\n",40+h.hive[0].text,slot_bytes);
+#ifndef MEASURE
+    CHECK(slot_bytes>40+h.hive[0].text);
+#endif
+    static struct wr_server c; memset(&c,0,sizeof(c)); c.io=disk_io;
+    CHECK(wr_load_hive(&c,0) && c.hive[0].sequence==h.hive[0].sequence);
+    struct wr_key *k=wr_walk(&c,0,"Software\\Vendor007"); CHECK(k && !wr_walk(&c,0,"Software\\Vendor007\\Missing"));
+    struct wr_key *odd=wr_walk(&c,0,"Software\\Vendor001"), *even=wr_walk(&c,0,"Software\\Vendor002");
+    CHECK(odd && odd->values && even && !even->values);
+    wr_destroy(&c); wr_destroy(&h);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc==2 || argc==3); trace=argc==3 && !strcmp(argv[2],"trace");
     CHECK(!fake_open(&f,argv[1]));
@@ -266,8 +317,10 @@ int main(int argc, char **argv) {
       CHECK(!atom(W32R_ATOM_ADD,0,"After compaction",0,&id) && id>kept && wr_new_id(&server)>hwnd); }
 
     wr_destroy(&server);
+    hive_commits();
     vfs_table_destroy(&t);
     CHECK(!vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache); fake_close(&f);
-    puts("PASS w32srv atoms on FAT32: no device flush per atom_add or HWND reservation, checkpoint = two fsyncs, process-crash recovery, bounded journal");
+    puts("PASS w32srv atoms on FAT32: no device flush per atom_add or HWND reservation, checkpoint = two fsyncs, process-crash recovery, bounded journal; "
+         "hive commit = two fsyncs on an existing slot (fx-w32fix round 2)");
     return 0;
 }

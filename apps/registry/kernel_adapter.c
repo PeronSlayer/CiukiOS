@@ -24,11 +24,17 @@ static struct rb_kernel_link *link(void *p,uintptr_t lease)
     struct rb_kernel_link *l=k->links+slot-1;
     return l->refs&&l->serial==serial?l:NULL;
 }
+/* fx-w32fix round 2 (lead decision 3): QUERY_PEER answers -ESRCH once the
+ * client has closed its end of the link or its process has ended
+ * (src/kernel/proc/channel.c channel_peer_live): an ordinary disconnect,
+ * which rb_server_step reports as "link closed by client". Only another
+ * answer (or a changed peer, below) is a refused lease. */
 static int peer(struct rb_kernel *k,struct rb_kernel_link *l,struct ciuki_credential *out)
 {
     k->peer_queries++;
     if(!l||l->retiring){fprintf(stderr,"[registry] lease refused check=%s\n",l?"retiring":"missing");return -ESRCH;}
     struct ciuki_security_args a={.endpoint_fd=l->wire.endpoint_fd};int e=call(CIUKI_SECURITY_QUERY_PEER,&a,NULL,out,64);
+    if(e==-ESRCH)return e;
     if(e){fprintf(stderr,"[registry] lease refused check=query_peer fd=%d endpoint=%u error=%d\n",l->wire.endpoint_fd,l->wire.endpoint_generation,e);return e;}
     if(a.result!=l->wire.endpoint_generation||memcmp(out,&l->credential,64)){
         fprintf(stderr,"[registry] lease refused check=identity endpoint=%u/%u uid=%u/%u session=%u/%u credential_changed=%u\n",
@@ -64,10 +70,21 @@ static int account(void *p,uint32_t uid,struct rb_identity *out,int *enabled)
 /* fx-gamesquit round 2: the per-request check, the accepted peer only
  * (QUERY_PEER: endpoint generation and credential unchanged; broker.h). */
 static int live(void *p,uintptr_t lease){struct ciuki_credential c;return peer(p,link(p,lease),&c);}
+/* fx-w32fix round 2 (lead decision 2): whether logon session `session`
+ * (console or REMOTE) is still active; SESSION_QUERY answers SYSTEM for
+ * every issued id (user-security-kernel.md, ssh-admin.md). ESRCH: unknown. */
+static int session_live(void *p,uint32_t session)
+{
+    (void)p;struct ciuki_security_args a={.session_id=session};
+    int e=call(CIUKI_SECURITY_SESSION_QUERY,&a,NULL,NULL,0);
+    if(e==-ESRCH)return 0;
+    if(e)return e;
+    return a.state==CIUKI_SECURITY_SESSION_ACTIVE;
+}
 int rb_kernel_init(struct rb_kernel *k,struct rb_authority *a)
 {
     if(!k||!a)return -EINVAL;memset(k,0,sizeof(*k));
-    *a=(struct rb_authority){k,role,retain,release,inspect,account,live};return 0;
+    *a=(struct rb_authority){k,role,retain,release,inspect,account,live,session_live};return 0;
 }
 int rb_kernel_accept(struct rb_kernel *k,uintptr_t *lease,int *fd,uint32_t *generation)
 {

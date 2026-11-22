@@ -126,3 +126,139 @@ and in-place patches and appends cost none.
   patch may extend a slot, and patching a missing file fails as `open(O_WRONLY)` does. The
   eight-class interleave asserts no truncation and two fsyncs per checkpoint. It fails on the
   unfixed `directory.c` (`registry_test.c:692: d.truncations==truncations`).
+
+## 7. Round 2 (lead decisions of 2026-11-22 13:04)
+
+### 7.1 The directory checkpoint waits while requests flow (decision 1)
+
+- `apps/w32srv/directory.c` `due()`: the checkpoint is due 2000 ms after the
+  first unsaved change, postponed until `WR_DIRECTORY_QUIET` (2000 ms) after
+  the last request, and at the latest `WR_DIRECTORY_CAP` (10 000 ms) after
+  the first change. Every request counts: `wr_dispatch` records
+  `request_at`, so window reads, messages and font requests hold the
+  checkpoint off too, not only atom and window changes.
+- A client's exit (`wr_exit`) no longer forces the checkpoint (w32srv's
+  per-client disconnect) or the hive commits (the registry service's link
+  close); see 7.2. Its window and local-atom removals wait for the lazy
+  checkpoint. A crash before it leaves the dead client's windows and local
+  atoms in the cache; the next server's `wr_reconcile` removes them because
+  the process is not alive (tested).
+- `tests/host/win32/registry_test.c` lazy-directory: a change a second with a
+  read between them for 30 s costs 2 checkpoints, the former 2000 ms rule 10
+  (computed in the same loop); a quiet gap then commits 2000 ms after the
+  last request; the cap alone commits exactly 10 000 ms after the first
+  change while requests keep coming every 500 ms.
+
+### 7.2 Hive commits: in place, lazily, and kept for the session (decision 2)
+
+**In place.** `apps/w32srv/storage.c wr_commit` rewrites an existing slot
+`*.CRG.<slot>` from offset 0 with `io.patch` (same write, fsync, marker,
+fsync order); `struct wr_hive.file_bytes[2]` records the slot sizes known
+from the load and from earlier commits (zeroed when a profile is seeded from
+the default-user template, whose files are not the profile's). A failed
+in-place write forgets the size, so the retry creates the file. Every CRG
+reader now takes the CRC-checked declared length as the record and ignores
+later bytes:
+
+| Reader | Change | Test (fails on HEAD) |
+| --- | --- | --- |
+| `apps/w32srv/storage.c valid()` | `n >= 40 + length`, CRC over `length`, parse `length` | `registry_test lifecycle` (hive_in_place), FAT replay below |
+| `apps/sysrecovery/regcheck.c slot_valid()` | same | `tests/host/sysrecovery_test.c test_inplace_slot` (2 failures on HEAD) |
+| `scripts/test/win32_inventory.py parse_hive()` | same, parses `data[40:40+length]` | `tests/host/test_win32_native_evidence.py test_hive_slot_longer_than_its_record` (HEAD returns None) |
+
+A torn in-place write of the inactive slot leaves it invalid (its header or
+CRC no longer matches), as the truncation did: the loader keeps the other
+slot. The sampled torn-write test (`registry-tests faults`, 340 800 byte
+positions and every fsync stage) passes.
+
+FAT32 replay (`tests/host/fs/test_w32srv_atoms.c` hive_commits, production
+`fat.c`/`vfs.c`, a hive of about 100 KiB of text (55 KiB after the last
+commit's removals), device FLUSH commands counted):
+
+| 11 commits of an existing slot | HEAD (O_TRUNC) | round 2 (in place) |
+| --- | ---: | ---: |
+| device flushes | 99 (9 per commit) | 66 (6 per commit) |
+| flushes outside the two fsyncs | 33 | 0 |
+| truncating writes | 11 | 0 |
+
+The two commits that create `SYSTEM.CRG.0` and `.1` cost 12 and 10 flushes in
+both (FAT file creation, once per hive).
+
+**Lazily.** Measured with the production broker
+(`tests/host/security/win32_broker_test.c` `w32fix_commit_cases`; HEAD figures
+from the same test built with `-DW32FIX_HEAD` against HEAD's broker and
+w32srv sources):
+
+| Scenario | HEAD | round 2 |
+| --- | ---: | ---: |
+| console user's 5 programs (one link each), commits when their links close | 5 | 0 |
+| ... commits by the lazy flush afterwards | 0 | 1 |
+| another user's SSH session, 5 commands (one link each): commits during them | 5 | 0 |
+| ... hive slot reads during them (reloads) | 12 | 4 (one load) |
+| ... hive loaded after the commands / after the lazy flush | no / no | yes / yes |
+| ... after logoff: commits, still loaded | 0, no | 0, no |
+| truncating writes in the whole scenario | 8 | 0 |
+
+So since fx-sshchk round 4 a logged-on user whose hive is a mount (an SSH
+user, or a user demoted by a console logon) had it committed and unloaded
+after every command and read back for the next one; and every link close of
+any user (one per Win32 process, per Registry Checker call, per short-lived
+tool) committed every dirty hive. The console user's own hive is the primary
+hive and was never unloaded, but it was committed at every link close.
+
+Fix:
+- `wr_exit` commits nothing (see 7.1); the broker's `rb_disconnect` closes
+  the link's handles only.
+- A mount stays loaded while a logon session of its user is active:
+  `rb_authority.session_live` (kernel `CIUKI_SECURITY_SESSION_QUERY`, which
+  answers SYSTEM for every issued id, `docs/design/user-security-kernel.md`),
+  asked at most once a second per mount while the answer is "active"; the
+  sessions are noted from the user's links (`rb_disconnect`, `mount_user`)
+  and from a demoted primary user (`rb_bind_hive`).
+- An unused dirty mount is no longer committed by the request or link close
+  that left it unused: `rb_tick`'s lazy flush commits it and then trims it.
+  Under memory pressure (a load that ran out) unused mounts still go at once,
+  committed first.
+
+### 7.3 The registry service's disconnect log (decision 3)
+
+`apps/registry/kernel_adapter.c peer()` no longer logs `-ESRCH` from
+QUERY_PEER (the client closed its end or exited) as "lease refused";
+`apps/registry/server.c` reports it as `[registry] link closed by client
+endpoint=<n> pid=<pid>`, and a reply the client no longer waits for as
+`[registry] reply dropped op=<op> endpoint=<n> pid=<pid>: client closed the
+link`. Other errors and a changed peer are still "lease refused" / "link
+retired".
+
+### 7.4 Registry Checker backups as background jobs (decision 4)
+
+The daily backup (`op=36`) took 5682 ms (acc-desktop-cd) and 6600 ms
+(acc-hl-install) in the broker, past libreg's fixed 5 s RPC limit
+(`sdk/libreg/transport.c`), so the desktop's `registry-daily` worker
+reported `result=-110` while the broker went on and made the backup.
+`struct reg_remote` (private header `sdk/libreg/transport.h`) gains
+`deadline_ms` (0: `REG_RPC_DEADLINE_MS`, 5000); `apps/sysrecovery/regcheck.c
+ask()` gives `RB_CHECKER_BACKUP` and `RB_CHECKER_DAILY` the background
+deadline `REG_RPC_BACKGROUND_MS` (120 s). Their callers are background
+workers (the desktop's daily and self-test workers, `scanreg /backup`) or the
+Registry Checker/System Configuration tool's own request. The broker still
+runs a backup inside one request; see the report's remaining gaps.
+
+### 7.5 Sources (round 2)
+
+- Windows 98 Resource Kit, local extraction `build/rskt`: ch. 31
+  (`wrkc31_4.htm`): data is written to the registry "after changed data has
+  aged more than a few seconds, or when an application intentionally flushes
+  the data"; ch. 31 (`wrkc31_3.htm`): each user's profile carries its own
+  HKEY_CURRENT_USER (User.dat), loaded at logon.
+- Microsoft Learn, RegFlushKey
+  (https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regflushkey):
+  the registry flushes modifications to disk at regular intervals of time;
+  an explicit flush is expensive.
+- Microsoft Learn, UnloadUserProfile
+  (https://learn.microsoft.com/windows/win32/api/userenv/nf-userenv-unloaduserprofile):
+  the call that unloads a user's profile and registry hive loaded by
+  LoadUserProfile (logon); every handle into the hive must be closed first.
+  The hive's lifetime is the logon's, not a connection's.
+- `docs/design/user-security-kernel.md` (SESSION_QUERY) and
+  `docs/design/ssh-admin.md` (REMOTE sessions in the same id space).

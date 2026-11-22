@@ -51,7 +51,7 @@ int reg_registry_rpc(struct reg_remote *r,unsigned op,const void *in,size_t n,vo
     if(!used||n>RB_BODY_MAX||(!in&&n)||(!out&&cap))return reg_fail(EINVAL);
     *used=0;if(r->fd<0&&connect_registry(r))return -1;
     if(r->serial==UINT64_MAX){reg_remote_close(r);return reg_fail(EOVERFLOW);}
-    uint64_t id=++r->serial,deadline=monotonic()+5000;size_t at=0;
+    uint64_t id=++r->serial,deadline=monotonic()+(r->deadline_ms?r->deadline_ms:REG_RPC_DEADLINE_MS);size_t at=0;
     do{
         struct ciuki_message m={0};uint8_t *h=m.data;size_t take=n-at;if(take>192)take=192;
         wr32(h,0x31435343);wr32(h+4,1);wr32(h+8,64);wr32(h+12,r->service?r->service:4);wr32(h+16,op);wr32(h+20,1);

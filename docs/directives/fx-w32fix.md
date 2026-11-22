@@ -25,3 +25,19 @@ The same image also FAILS acc-hl: the Half-Life installer's copy dialog ("Sto co
 (acc-hl-install, acc-hl-gl), so the installed hl.exe never exists (acc-hl-play). Serial (local, private):
 /home/peronslayer/Desktop/CiukiOS/legacy/local/qemu-evidence/acc-hl-install-c159308e5-serial.log — check it shows the
 same registry/w32srv pattern, and make sure your fix covers installers too.
+
+## Lead decisions on round 1 (2026-11-22 13:04) — round 2
+
+Round 1 committed (9043a77f8) and merged; the lead rebuilds and re-runs acc-desktop-cd / acc-hl now.
+1. Defer w32srv's checkpoint while requests are flowing (cap ~10 s), so a burst never pays two fsyncs every 2 s.
+2. The registry service's hive commit (wr_commit) truncating its slot files: fix it the same way (overwrite in place,
+   readers accept a longer file than the checksummed length), relaxing the CRG format checks in every reader
+   consistently, with tests. Also measure how often hives are committed since fx-sshchk round 4 unloads (and commits)
+   an unused hive after each request: if the console user's or a running program's hive is committed and unloaded per
+   request, that is wrong (Windows keeps a logged-on user's hive loaded for the session) — fix it so loaded hives are
+   committed by the lazy flusher, not per request.
+3. Reword the registry service's disconnect log: an ordinary client close is not a refused lease.
+4. The desktop's daily registry backup must not run into libreg's 5 s RPC deadline: chunk it or give its worker the
+   appropriate deadline, as a background job.
+5. Suites green (w32srv, registry core/checker, win32_broker, user32, desktop, installers host services, fs group
+   w32srv-atoms), report.

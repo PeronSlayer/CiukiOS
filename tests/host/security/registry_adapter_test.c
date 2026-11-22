@@ -279,8 +279,14 @@ static int dead_write(void *p,const char *name,const void *v,size_t n)
     unsigned i=dead_file(name,1);CHECK(i<8);uint8_t *copy=malloc(n?n:1);CHECK(copy);memcpy(copy,v,n);
     free(dead_files[i].bytes);dead_files[i].bytes=copy;dead_files[i].size=n;dead_writes++;return 0;
 }
+/* fx-w32fix round 2: an existing hive slot is rewritten in place from offset
+ * 0 (it may grow); a missing file cannot be patched. */
 static int dead_patch(void *p,const char *name,size_t at,const void *v,size_t n){(void)p;unsigned i=dead_file(name,0);
-    CHECK(i<8&&at<=dead_files[i].size&&n<=dead_files[i].size-at);memcpy(dead_files[i].bytes+at,v,n);return 0;}
+    if(i==8)return -1;
+    CHECK(at<=dead_files[i].size);
+    if(n>dead_files[i].size-at){CHECK(!at);uint8_t *grown=realloc(dead_files[i].bytes,n);CHECK(grown);dead_files[i].bytes=grown;dead_files[i].size=n;}
+    if(!at)dead_writes++;
+    memcpy(dead_files[i].bytes+at,v,n);return 0;}
 static int dead_sync(void *p,const char *name){(void)p;(void)name;return 0;}
 static void dead_log(void *p,const char *line){(void)p;(void)line;}
 static int dead_has(const char *text)
@@ -343,7 +349,11 @@ static void test_dead_client(struct rb_server *s,struct proc_thread *server)
     acting=server;rb_server_step(s,0);
     CHECK(!kill_armed&&!kill_victim&&!s->broker.faulted);
     CHECK(wr_walk(w,0,"Software\\DeadClient"));               /* the operation ran */
-    CHECK(!w->hive[0].dirty&&dead_writes>writes&&dead_has("DeadClient")); /* the dead link's exit committed it */
+    /* fx-w32fix round 2 (lead decision 2): the dead link's exit commits
+     * nothing; the lazy flush commits the change 2000 ms after it was made */
+    CHECK(w->hive[0].dirty&&dead_writes==writes);
+    CHECK(!rb_tick(&s->broker,w->hive[0].dirty_since+2000));
+    CHECK(!w->hive[0].dirty&&dead_writes>writes&&dead_has("DeadClient"));
     acting=server;rb_server_step(s,0);CHECK(!live_links(s));
     /* 2: killed at the first hive write of its W32R_FLUSH (inside the
      * operation): the commit completes. */
@@ -368,7 +378,7 @@ static void test_dead_client(struct rb_server *s,struct proc_thread *server)
     CHECK(!rb_init(&s->broker,&a,&st,NULL));s->broker.checker=checker;
     for(unsigned i=0;i<8;i++)free(dead_files[i].bytes);memset(dead_files,0,sizeof(dead_files));
     puts("fx-gamesquit REGISTRY dead client: killed at the barrier and inside its flush, the operation completes, "
-         "the broker is not faulted, the dead link alone is retired with its hives committed, a new client reads both keys PASS");
+         "the broker is not faulted, the dead link alone is retired (its change committed by the lazy flush, fx-w32fix round 2), a new client reads both keys PASS");
 }
 #ifdef CIUKI_POLICY_COVERAGE
 /* ---- sec-k08 H13 (tests/host/security/test_policy_coverage.py): the
@@ -612,6 +622,11 @@ int main(void)
     acting=server_thread;g_ticks+=5001;rb_server_step(s,0);
     for(unsigned i=0;i<RB_LINK_MAX;i++)CHECK(!s->kernel.links[i].refs&&!s->broker.links[i].stage);
     test_dead_client(s,server_thread);
+    /* fx-w32fix round 2 (lead decision 2): the user-hive lifetime check asks
+     * the kernel as the registry service (SYSTEM, SESSION_QUERY): a session
+     * that was never issued is not active (0), never a refusal. */
+    acting=server_thread;CHECK(s->broker.authority.session_live&&s->broker.authority.session_live(&s->kernel,4000000u)==0);
+    puts("fx-w32fix REGISTRY session check: SESSION_QUERY as SYSTEM, an unknown session is not active PASS");
 #ifdef CIUKI_POLICY_COVERAGE
     {struct process *accounts_role;struct proc_thread *accounts_thread=registry_role_fixture(CIUKI_SECURITY_ROLE_ACCOUNT,&accounts_role);
      (void)accounts_thread;h13_channels(s,server_thread,accounts_role);g_current=&controller;proc_discard(accounts_role);proc_collect();} /* sec-k08 */

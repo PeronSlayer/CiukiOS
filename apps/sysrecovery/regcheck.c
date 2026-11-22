@@ -164,13 +164,17 @@ static const char *const slots[RC_SLOTS] = { RC_MACHINE "/SYSTEM.CRG.0", RC_MACH
 /* A committed Win32 machine hive slot (apps/w32srv/storage.c: 40-byte CRG1
  * header for hive 0, CRC-32 of the first 28 header bytes and of the text,
  * the COMMITTED mark); its loader takes the valid slot with the higher
- * sequence, so only that one is backed up. */
+ * sequence, so only that one is backed up. fx-w32fix round 2: the broker
+ * rewrites a slot in place, so the file may be longer than its record; the
+ * CRC-checked declared length is the record, later bytes are stale (the
+ * loader's rule, storage.c valid()). The file is backed up and restored
+ * whole. */
 #define CRG_HEADER 40u
 static bool slot_valid(const uint8_t *b, size_t n, uint64_t *sequence)
 {
     if (n < CRG_HEADER || memcmp(b, "CRG1", 4) || rd32(b + 4) != 1 || rd32(b + 8) != 0 || rd32(b + 20) > RC_MAX_BYTES ||
-        n != CRG_HEADER + (size_t)rd32(b + 20) || rd32(b + 36) || rd32(b + 28) != crc32(0, b, 28) ||
-        rd32(b + 24) != crc32(0, b + CRG_HEADER, n - CRG_HEADER) || rd32(b + 32) != 0x43524731u) return false;
+        n - CRG_HEADER < (size_t)rd32(b + 20) || rd32(b + 36) || rd32(b + 28) != crc32(0, b, 28) ||
+        rd32(b + 24) != crc32(0, b + CRG_HEADER, rd32(b + 20)) || rd32(b + 32) != 0x43524731u) return false;
     *sequence = rd32(b + 12) | (uint64_t)rd32(b + 16) << 32;
     return *sequence && *sequence != UINT64_MAX;
 }
@@ -761,6 +765,15 @@ static int ask(unsigned op, const void *tail, size_t tail_bytes, uint8_t *out, s
      * not leave a cached lease for a later manual/self-test backup, across
      * service replacement or cancellation. Never replay an uncertain write. */
     struct reg_remote broker = { .fd = -1 };
+    /* fx-w32fix round 2 (lead decision 4): a backup copies the registry
+     * inside the broker (hive commit, every root and the active hive slot,
+     * a new archive written and synced); it took 5682 ms on the trial image
+     * (a7530f8447db02dc), past the interactive 5 s RPC limit, so the
+     * desktop's registry-daily worker gave up (-110) while the broker went
+     * on and made the backup. Backups are background jobs (the desktop's
+     * daily worker, the Registry Checker window's worker): their request
+     * gets a background deadline. */
+    if (op == RB_CHECKER_BACKUP || op == RB_CHECKER_DAILY) broker.deadline_ms = REG_RPC_BACKGROUND_MS;
     int error=reg_registry_rpc(&broker, op, in, 32 + tail_bytes, out, cap, &got) ? -(errno ? errno : EIO) : 0;
     reg_remote_close(&broker);
     if (error) return error;
