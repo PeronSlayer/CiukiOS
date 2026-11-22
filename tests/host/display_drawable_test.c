@@ -59,13 +59,15 @@ int render3d_scanout_window(struct render3d_service *s,uint32_t pid,const struct
     return scanout_result;
 }
 static unsigned drm_presents, dispatches;
+static int drm_queue_async;   /* fx-anim3d round 3: the fake driver leaves asynchronous copies queued */
 static struct render3d_window drm_window;
 static struct ciuki_w32_render3d_args drm_args;
 int drm_present_window(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
                        const struct fb_device *fb,const struct render3d_window *w)
 {
     assert(locked && s==(void *)0x5000 && (pid==client.pid || pid==desktop.pid) && fb->generation==device.generation);
-    drm_presents++; drm_window=*w; drm_args=*a; return 0;
+    drm_presents++; drm_window=*w; drm_args=*a;
+    return w->flags==R3D_WINDOW_ASYNC && drm_queue_async ? 1 : 0;   /* fx-anim3d round 3: the copy stayed queued */
 }
 static int fake_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
 {
@@ -267,6 +269,7 @@ int main(void)
         .resource=CIUKI_DRM_FRONT,.bytes=sizeof(boxes)};
     assert(!display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch));
     assert(drm_presents==p0+1 && r.levels==2 && drm_window.x==0 && drm_window.y==0 && drm_window.count==2 &&
+        drm_window.flags==R3D_WINDOW_RELEASE && r.format==0 &&
         drm_window.box[1].x1==200 && drm_window.box[1].y2==380 && drm_args.bytes==0 && drm_args.resource==CIUKI_DRM_FRONT &&
         drm_args.token==T && logs==logs_before+1 && strstr(last_log,"desktop-3d first-frame pid=2 boxes=2 plane=front"));
     r.resource=CIUKI_DRM_BACK; assert(!display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch));
@@ -281,14 +284,25 @@ int main(void)
     wrong=boxes; wrong.boxes[1].y2=481; assert(display_desktop_drm_control(service,desktop.pid,&r,&wrong,sizeof(wrong),fake_dispatch)==-EINVAL);
     assert(display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes)-4,fake_dispatch)==-EINVAL);
     assert(drm_presents==p0+2 && strstr(last_log,"desktop-3d refused pid=2 error=-22 count=1"));
-    /* No box: nothing copied, success. */
+    /* fx-anim3d round 3: no box is the finish (the client's queued work
+     * completes and the engine goes back to the 2D owner): no frame. */
     wrong=boxes; wrong.count=0; assert(!display_desktop_drm_control(service,desktop.pid,&r,&wrong,sizeof(wrong),fake_dispatch) &&
-        r.levels==0 && drm_presents==p0+2);
+        r.levels==0 && drm_presents==p0+3 && drm_window.count==0 && drm_window.flags==R3D_WINDOW_FINISH);
+    /* CIUKI_DRM_PRESENT_ASYNC: the copy may stay queued (the reply says so);
+     * a synchronous copy gives the engine back; other format bits refused. */
+    r.format=CIUKI_DRM_PRESENT_ASYNC; drm_queue_async=1;
+    assert(!display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch) &&
+        drm_presents==p0+4 && drm_window.flags==R3D_WINDOW_ASYNC && r.levels==2 && r.format==CIUKI_DRM_PRESENT_ASYNC);
+    r.format=CIUKI_DRM_PRESENT_ASYNC; drm_queue_async=0;   /* (no retained ring: completed) */
+    assert(!display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch) &&
+        drm_presents==p0+5 && drm_window.flags==R3D_WINDOW_ASYNC && r.format==0);
+    r.format=2; assert(display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch)==-EINVAL && drm_presents==p0+5);
+    r.format=0; p0+=3;
     /* A lease or a suspended grant refuses the copy (the worker then reaps the client). */
     lease_active=true; assert(display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch)==-EACCES);
     lease_active=false; presentable_grant=false;
     assert(display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch)==-EACCES);
     presentable_grant=true; assert(drm_presents==p0+2 && !locked);
-    puts("PASS fx-anim3d desktop client authority, screen-sized OPEN, lease presentations refused, PRESENT_BOXES plane copies and record rules, lease refusal");
+    puts("PASS fx-anim3d desktop client authority, screen-sized OPEN, lease presentations refused, PRESENT_BOXES plane copies and record rules, lease refusal; round 3: the finish, asynchronous copies and their reply, synchronous copies give the engine back");
     return 0;
 }

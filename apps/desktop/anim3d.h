@@ -57,6 +57,16 @@ struct desk_gpu_backend {
     int (*draw_exact)(void *ctx, int32_t x, int32_t y, int32_t w, int32_t h);
     int (*present)(void *ctx, int32_t x1, int32_t y1, int32_t x2, int32_t y2);
     void (*close)(void *ctx);
+    /* Round 3 (section 16.9), optional. present_async: as present, but the
+     * kernel may leave the copy queued behind the frame's draw (1: queued,
+     * one frame in flight, the caller finishes it before its CPU touches
+     * the screen; 0: completed). finish: everything queued completes and
+     * the engine goes back to the 2D owner. retain: the loaded strips stay
+     * and now carry the image at pixels (same w x h; later loads read it
+     * there): the strip count, or a negative errno. */
+    int (*present_async)(void *ctx, int32_t x1, int32_t y1, int32_t x2, int32_t y2);
+    int (*finish)(void *ctx);
+    int (*retain)(void *ctx, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h);
 };
 /* anim3d_mesa.c (absent in host builds without Mesa). */
 extern const struct desk_gpu_backend desk_gpu_mesa __attribute__((weak));
@@ -92,8 +102,9 @@ extern const struct desk_gpu_backend *desk_gpu_backend_override;
 #define DESK_GPU_UPLOAD_PS_BYTE 32000ull
 /* The device opens in desk_anim3d_prepare, before the hold is chosen (the
  * kernel's heap reservation and guard pages, the DRI1 screen and Mesa's
- * context; the desktop's client is not zero-filled: savage3d_owner.c
- * mesa_open): a refused OPEN leaves the motion to round 4. Then a load step
+ * context; round 3: nothing is zero-filled at OPEN, every page at its first
+ * use: savage3d_owner.c mesa_open), unless the resident strips' device is
+ * open already: a refused OPEN leaves the motion to round 4. Then a load step
  * a frame: strips while its time is under DESK_GPU_LOAD_SLICE_NS (at least
  * one), the staging beside it leaving DESK_GPU_LOAD_RESERVE_NS of the frame
  * to it. */
@@ -113,12 +124,53 @@ extern const struct desk_gpu_backend *desk_gpu_backend_override;
  * moves with an image of its own (any but a maximised one: its ring hold
  * starts at once, from part of the window's size) takes the 3D path (from
  * full size) only when the 3D motion would start within two refreshes of the
- * click: the device's opening (with the kernel's zero-fill of its planes)
- * and the strips' upload as this machine's calibration measured them, and
- * the scene behind staged first (desk_sprite_stage_ps). A maximised window,
+ * click: the device's opening (none when the resident strips' device is
+ * open) and the strips' upload as this machine's calibration measured them,
+ * the front-plane pages used first (round 3: the kernel zeroes each at its
+ * first use), and the scene behind staged first (desk_sprite_stage_ps, less
+ * what was staged ahead; none with asynchronous frames). A maximised window,
  * which round 4 changes without an image, takes the 3D path whatever its
  * start. */
 #define DESK_GPU_START_NS (2ull*DESK_FRAME_NS)
+
+/* fx-anim3d round 3 (lead decisions 2026-11-22 11:32, section 16.9).
+ * Item 1, the close within two refreshes of the click:
+ * - asynchronous 3D frames: each frame's copy is queued (present_async) and
+ *   finished at the next frame's start, before its first CPU access to the
+ *   screen (desk_anim3d_fence), as a GL compositor's swap with a fence (Mesa
+ *   7.11.2 savageSwapBuffers: "don't sync, but limit the lag to one frame");
+ *   the staging beside a 3D frame runs while the engine draws it
+ *   (compositor.c, after desk_anim3d_frame).
+ * - the scene behind the focused large window staged ahead in idle turns
+ *   (compositor.c prestage, invalidated by damage), adopted by the hold.
+ * - the focused maximised window's image kept resident as strips in the
+ *   desktop's client in idle turns (resident strips: its device open, the
+ *   strips re-uploaded where the RAM frame changed, after the window has
+ *   been quiet DESK_GPU_WARM_QUIET_NS, at most DESK_GPU_WARM_SLICE_NS of
+ *   work an idle turn), and its front-plane pages used once (the kernel
+ *   zeroes them lazily at first use: savage3d_owner.c mesa_plane_use) so no
+ *   frame pays for it. The 2D off-screen rows are the 3D heap meanwhile:
+ *   behind a maximised window they hold nothing the screen shows; a motion
+ *   the 3D engine does not carry closes the device first (prepare). */
+#define DESK_GPU_WARM_QUIET_NS 100000000ull
+/* sdk/mesa/compositor.h's strip grid (CM_COMP_TILE_W, CM_COMP_STRIP_INNER):
+ * which strips a change of the RAM frame makes stale. */
+#define DESK_GPU_STRIP_W 512u
+#define DESK_GPU_STRIP_INNER 62u
+/* The kernel's lazy zeroing of a front-plane page at its first use, a byte
+ * (savage3d_owner.c lazy_zero: a write-combined CPU store, the row
+ * present's rate: 7.46 ns in the T23 model, 6.33 on the T23). */
+#define DESK_GPU_ZERO_PS_B 7500ull
+#define DESK_GPU_WARM_SLICE_NS 4000000ull
+/* The calibration's probe and the resident strips' plane use: at most this
+ * many rows of the window's frame a step (each row's front-plane pages are
+ * zeroed by the kernel at their first use: about 7.5 ns a byte of the T23's
+ * write-combined stores, 31 us a 1024-pixel row). */
+#define DESK_GPU_TOUCH_ROWS 128
+/* An asynchronous 3D frame's CPU part: Mesa's submission and the two DRM
+ * requests (the draw and the queued copy); the engine draws while the CPU
+ * stages, and the next frame's finish waits for what is left of it. */
+#define DESK_GPU_ASYNC_CPU_NS 400000ull
 
 /* Why a motion did or did not use the 3D engine (the record's gpu=). */
 enum desk_gpu_reason {
@@ -193,6 +245,25 @@ void desk_anim3d_frame(struct desktop *, uint64_t frame_begin);
  * off-screen rows are the 3D heap, no cache step may run), 2 when it just
  * closed the device (the rows are back as a new cache epoch), 0 none. */
 int desk_anim3d_idle(struct desktop *, uint64_t now);
+/* ---- round 3 hooks ----
+ * compositor.c redraw_frame (before the frame's first access to the
+ * screen) and desk_accel_cache_step: a 3D frame or load left work queued:
+ * finish it now (the engine back to the 2D owner). Returns the wait (ns). */
+uint64_t desk_anim3d_fence(struct desktop *);
+/* compositor.c: 1 when the running 3D motion's frames are asynchronous (the
+ * last copy was queued): the staging may run after the 3D step. */
+int desk_anim3d_async(const struct desktop *);
+/* compositor.c prestage: the window whose close the 3D path would carry
+ * and whose scene behind is worth staging ahead (the focused large window:
+ * visible, above the CPU image budget), or -1. */
+int desk_anim3d_candidate(const struct desktop *);
+/* compositor.c scene(): the RAM frame was composed in this box (the
+ * resident strips over it are stale). */
+void desk_anim3d_ram_changed(struct desktop *, struct desk_box);
+/* compositor.c exports for anim3d.c (round 3): learn the cache epoch at once
+ * after the device closed outside an idle turn (the rows are back), and the
+ * pre-staged scene's figures for the record. */
+void desk_accel_rows_back(struct desktop *);
 /* Host tests: forget the session state (fault, learned rates). */
 void desk_anim3d_reset(void);
 #endif

@@ -1741,14 +1741,21 @@ struct savage_mesa_client {
     /* fx-anim3d round 2: the device's texture upload counters at OPEN. */
     uint64_t wc_at_open,uc_at_open;
     /* fx-anim3d round 2 (lead decision 2026-11-22 item 4): a client whose
-     * card texture heap is zeroed lazily (the desktop's animation client):
-     * one bit a 4 KiB page of [config.texture, + texture_bytes), set while
-     * the page still holds what an earlier owner left. The heap is at most
-     * 32 MiB (mesa_drm.c config_valid). lazy_zeroed counts the bytes the
-     * kernel zeroed on first use. */
+     * card texture heap is zeroed lazily. Round 3 (lead decision 2026-11-22
+     * 11:32 item 2: one rule for every client): every client's planes
+     * (front, back, depth) and card texture heap are zeroed lazily, page by
+     * page at their first use. One bit a 4 KiB page of the private heap
+     * [config.heap_first, + heap_bytes), set while the page still holds
+     * what an earlier owner left (the guard pages are written at OPEN and
+     * never stale). The heap is at most 32 MiB (mesa_drm.c config_valid).
+     * stale_pages counts the stale pages of the front, back, depth plane
+     * and texture heap (the per-draw check returns at once for a clean
+     * plane); lazy_zeroed counts the texture heap's bytes the kernel zeroed
+     * on first use, plane_zeroed the planes'. */
     bool lazy;
     uint32_t stale[32u*1024u*1024u/4096u/32u];
-    uint64_t lazy_zeroed;
+    uint32_t stale_pages[4];
+    uint64_t lazy_zeroed, plane_zeroed;
     int last_error; uint32_t last_command;
     /* Wall time, including presenter yields and engine waits. poll_us is
      * nested within these intervals, never an additional CPU-time charge. */
@@ -1941,13 +1948,53 @@ static int lazy_zero(struct savage_mesa_client *m,uint32_t at,uint32_t bytes)
     if(heap_wc) { memset((void *)(uintptr_t)(heap_wc+(at-d->heap.first)),0,bytes); cpu_write_drain(); }
     else if(linear) memset((void *)(uintptr_t)(linear+(at-d->heap.first)),0,bytes);
     else return -ENODEV;
-    m->lazy_zeroed+=bytes;
+    if(at>=m->config.texture) m->lazy_zeroed+=bytes; else m->plane_zeroed+=bytes;
     return 0;
 }
-/* [at, at + bytes) of the card texture heap is about to be used: `covered`
- * is the part of it the caller writes completely itself (an upload), whose
- * pages need no zeroing; every other stale byte of the touched pages is
- * zeroed now. The pages are clean afterwards. */
+/* fx-anim3d round 3: which of the client's regions (0 front, 1 back, 2
+ * depth, 3 card texture heap) holds the heap address; 4: a guard page. */
+static unsigned lazy_region(const struct mesa_drm_config *c,uint32_t at)
+{
+    uint32_t color=c->color_pitch*((c->height+15u)&~15u), depth=c->depth_pitch*((c->height+15u)&~15u);
+    if(at>=c->front && at-c->front<color) return 0;
+    if(at>=c->back && at-c->back<color) return 1;
+    if(at>=c->depth && at-c->depth<depth) return 2;
+    if(at>=c->texture && at-c->texture<c->texture_bytes) return 3;
+    return 4;
+}
+/* [first, end) of the private heap is about to be used: [cfirst, cend) is
+ * the part of it the caller writes completely itself (an upload, a
+ * full-mask clear's whole tiles), whose bytes need no zeroing; every other
+ * stale byte of the touched pages is zeroed now. The pages are clean
+ * afterwards. The engine never touches a stale page (every path to it
+ * comes here first), so the CPU zeroes it without waiting for the engine,
+ * through the write-combined alias when there is one (lazy_zero). */
+static int lazy_range(struct savage_mesa_client *m,uint32_t first,uint64_t end,uint32_t cfirst,uint64_t cend)
+{
+    if(!m->lazy || end<=first) return 0;
+    const struct mesa_drm_config *c=&m->config;
+    uint64_t heap_end=(uint64_t)c->heap_first+c->heap_bytes;
+    if(first<c->heap_first || end>heap_end) return -EINVAL;
+    for(uint32_t page=(first-c->heap_first)/4096u;(uint64_t)c->heap_first+(uint64_t)page*4096u<end;page++) {
+        if(!(m->stale[page/32u]&(1u<<(page%32u)))) continue;
+        uint32_t p0=c->heap_first+page*4096u;
+        uint64_t p1=(uint64_t)p0+4096u;
+        int e=0;
+        uint64_t c0=cfirst>p0 ? cfirst : p0, c1=cend<p1 ? cend : p1;
+        if(c0>=c1) e=lazy_zero(m,p0,4096u);
+        else {
+            if(c0>p0) e=lazy_zero(m,p0,(uint32_t)(c0-p0));
+            if(!e && c1<p1) e=lazy_zero(m,(uint32_t)c1,(uint32_t)(p1-c1));
+        }
+        if(e) return e;
+        m->stale[page/32u]&=~(1u<<(page%32u));
+        unsigned r=lazy_region(c,p0);
+        if(r<4 && m->stale_pages[r]) m->stale_pages[r]--;
+    }
+    return 0;
+}
+/* [at, at + bytes) of the card texture heap is about to be used (round 2):
+ * `covered`, the caller writes all of it (an upload). */
 static int lazy_use(struct savage_mesa_client *m,uint32_t at,uint32_t bytes,bool covered)
 {
     if(!m->lazy || !bytes) return 0;
@@ -1955,20 +2002,8 @@ static int lazy_use(struct savage_mesa_client *m,uint32_t at,uint32_t bytes,bool
     uint64_t end=(uint64_t)at+bytes, heap_end=(uint64_t)c->texture+c->texture_bytes;
     if(end<=c->texture || at>=heap_end) return 0;   /* not the card texture heap */
     if(at<c->texture || end>heap_end) return -EINVAL;
-    for(uint32_t page=(at-c->texture)/4096u;(uint64_t)c->texture+(uint64_t)page*4096u<end;page++) {
-        if(!(m->stale[page/32u]&(1u<<(page%32u)))) continue;
-        uint32_t first=c->texture+page*4096u, last=first+4096u;
-        int e=0;
-        if(!covered) e=lazy_zero(m,first,4096u);
-        else {
-            /* The upload writes [at, end) of this page; zero the rest. */
-            if(first<at) e=lazy_zero(m,first,at-first);
-            if(!e && end<last) e=lazy_zero(m,(uint32_t)end,last-(uint32_t)end);
-        }
-        if(e) return e;
-        m->stale[page/32u]&=~(1u<<(page%32u));
-    }
-    return 0;
+    if(!m->stale_pages[3]) return 0;
+    return lazy_range(m,at,end,covered ? at : 0,covered ? end : 0);
 }
 /* An upload that failed after lazy_use: its pages are stale again (the
  * covered part was never written); a later use zeroes them whole. */
@@ -1976,18 +2011,54 @@ static void lazy_stale(struct savage_mesa_client *m,uint32_t at,uint32_t bytes)
 {
     const struct mesa_drm_config *c=&m->config;
     if(!m->lazy || !bytes || at<c->texture || (uint64_t)at+bytes>(uint64_t)c->texture+c->texture_bytes) return;
-    for(uint32_t page=(at-c->texture)/4096u;(uint64_t)c->texture+(uint64_t)page*4096u<(uint64_t)at+bytes;page++)
-        m->stale[page/32u]|=1u<<(page%32u);
+    for(uint32_t page=(at-c->heap_first)/4096u;(uint64_t)c->heap_first+(uint64_t)page*4096u<(uint64_t)at+bytes;page++)
+        if(!(m->stale[page/32u]&(1u<<(page%32u)))) { m->stale[page/32u]|=1u<<(page%32u); m->stale_pages[3]++; }
 }
 /* mesa_drm.h host.use: a verified command buffer samples this footprint. */
 static int mesa_use(void *ctx,uint32_t at,uint32_t bytes)
 { return lazy_use(ctx,at,bytes,false); }
+/* fx-anim3d round 3 (lead decision 2026-11-22 11:32 item 2): the pixels
+ * [x1,x2) x [y1,y2) of a plane are about to be used (mesa_drm.h host.plane,
+ * a presentation, a transfer). The planes are tiled as the engine draws
+ * them (mesa_drm.c targets_valid: 32 or 64 pixel wide tiles by colour depth,
+ * 16 rows, 2 KiB each, row-major, pitch/128 a tile row: xf86-video-savage
+ * 2.3.9 savage_driver.h TILE_SIZE_BYTE, TILEHEIGHT, TILEWIDTH_16BPP/32BPP),
+ * so each tile row of the box is one byte run of the plane. covered: the
+ * caller writes every byte of the tiles wholly inside the box. */
+static int mesa_plane_use(void *ctx,unsigned plane,int32_t x1,int32_t y1,int32_t x2,int32_t y2,int covered)
+{
+    struct savage_mesa_client *m=ctx;
+    const struct mesa_drm_config *c=&m->config;
+    if(!m->lazy) return 0;
+    unsigned r=plane==CIUKI_DRM_FRONT ? 0 : plane==CIUKI_DRM_BACK ? 1 : plane==CIUKI_DRM_DEPTH ? 2 : 4;
+    if(r>2) return -EINVAL;
+    if(!m->stale_pages[r]) return 0;
+    if(x1<0) x1=0;
+    if(y1<0) y1=0;
+    if(x2>(int32_t)c->width) x2=(int32_t)c->width;
+    if(y2>(int32_t)c->height) y2=(int32_t)c->height;
+    if(x1>=x2 || y1>=y2) return 0;
+    uint32_t base=r==0 ? c->front : r==1 ? c->back : c->depth, pitch=r==2 ? c->depth_pitch : c->color_pitch;
+    unsigned bpp=r==2 ? (c->depth_bits==16 ? 2u : 4u) : c->color_bits/8u;
+    uint32_t tw=bpp==2 ? 64u : 32u, per_row=pitch/128u;
+    uint32_t tx1=(uint32_t)x1/tw, tx2=((uint32_t)x2+tw-1u)/tw;              /* touched tile columns */
+    uint32_t cx1=((uint32_t)x1+tw-1u)/tw, cx2=(uint32_t)x2/tw;              /* wholly inside */
+    for(uint32_t ty=(uint32_t)y1/16u;ty*16u<(uint32_t)y2;ty++) {
+        uint32_t row=base+ty*per_row*2048u;
+        uint32_t cf=0, ce=0;
+        if(covered && ty*16u>=(uint32_t)y1 && ty*16u+16u<=(uint32_t)y2 && cx1<cx2) { cf=row+cx1*2048u; ce=row+cx2*2048u; }
+        int e=lazy_range(m,row+tx1*2048u,(uint64_t)row+(uint64_t)tx2*2048u,cf,ce);
+        if(e) return e;
+        if(!m->stale_pages[r]) break;
+    }
+    return 0;
+}
 /* X.Org DRI1 screen hooks are backed by the same verified Linux DRM
  * instance and authenticated display generation. No raw X client maps. */
 static int dri_screen(void *ctx)
 {
     struct savage_mesa_client *m=ctx;
-    struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit,mesa_tail,mesa_wait,mesa_submit_more,mesa_use};
+    struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit,mesa_tail,mesa_wait,mesa_submit_more,mesa_use,mesa_plane_use};
     m->drm=mesa_drm_create(&host,&m->config);return m->drm?0:-ENOMEM;
 }
 static int dri_finish(void *ctx)
@@ -2532,20 +2603,27 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     if(!e)e=xddx_dri1_finish_screen_init(&m->dri1);
     /* Zero the whole private heap with explicit offscreen linear 2D fills.
      * No stale pixels or texture bytes from a previous process are exposed.
-     * fx-anim3d round 2 (lead decision 2026-11-22 item 4: the desktop's
-     * animation client too, no exception): every client's planes (front,
-     * back, depth and their guards) are filled here; the desktop's card
-     * texture heap is zeroed lazily instead, page by page at its first use
-     * (lazy_use: as Linux TTM clears a buffer object at its allocation, not
-     * the pool at open), because its 4.28 MiB of fills at 1024x768x32 (about
-     * 14 ms of the T23's engine, measured copy rate) would otherwise open
-     * every large window animation while its strips overwrite most of it. */
-    m->lazy=a->token==CIUKI_DRM_DESKTOP_TOKEN;
-    uint32_t fill_end=m->lazy ? c->texture : c->heap_first+c->heap_bytes;
+     * fx-anim3d round 2 (lead decision 2026-11-22 item 4): the desktop's
+     * card texture heap was zeroed lazily, page by page at its first use.
+     * Round 3 (lead decision 2026-11-22 11:32 item 2: one rule for every
+     * client, as Linux TTM clears a buffer object when it is allocated, not
+     * the pool when a client opens): every client's planes (front, back,
+     * depth) and card texture heap are zeroed lazily, page by page at their
+     * first use (lazy_range: a verified draw, CLEAR or SWAP through
+     * host.plane, a texture footprint through host.use, an upload, a read,
+     * a presentation). Nothing is filled here any more; the guard pages are
+     * written by savage3d_mesa_guards below, so they are never stale. The
+     * fill loop stays for a client with no lazy rule (none today). */
+    m->lazy=true;
+    uint32_t fill_end=m->lazy ? c->heap_first : c->heap_first+c->heap_bytes;
     if(m->lazy) {
-        uint32_t pages=c->texture_bytes/4096u;
-        memset(m->stale,0,sizeof(m->stale));
-        for(uint32_t page=0;page<pages && page<sizeof(m->stale)*8u;page++) m->stale[page/32u]|=1u<<(page%32u);
+        uint32_t pages=c->heap_bytes/4096u;
+        memset(m->stale,0,sizeof(m->stale)); memset(m->stale_pages,0,sizeof(m->stale_pages));
+        for(uint32_t page=0;page<pages && page<sizeof(m->stale)*8u;page++) {
+            unsigned r=lazy_region(c,c->heap_first+page*4096u);
+            if(r>3) continue;   /* a guard page (written at OPEN) */
+            m->stale[page/32u]|=1u<<(page%32u); m->stale_pages[r]++;
+        }
     }
     uint64_t fill_start=mesa_clock(m);
     for(uint32_t at=c->heap_first;!e && at<fill_end;) {
@@ -2601,8 +2679,8 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     /* fx-anim3d round 2: the fills at open (bytes, the engine's time for
      * them); lazy_texture=1 for a client whose card texture heap is zeroed
      * at its first use instead (the desktop's animation client). */
-    klog("[3d] mesa zero bytes=%u us=%llu lazy_texture=%u texture_bytes=%u",fill_end-c->heap_first,fill_us,
-        m->lazy ? 1u : 0u,c->texture_bytes);
+    klog("[3d] mesa zero bytes=%u us=%llu lazy_texture=%u texture_bytes=%u lazy_planes=%u",fill_end-c->heap_first,fill_us,
+        m->lazy ? 1u : 0u,c->texture_bytes,m->lazy ? 1u : 0u);
     /* fx-agpport: the texture heaps Mesa gets at this mode (savage_xmesa.c
      * textureSize[SAVAGE_CARD_HEAP] and [SAVAGE_AGP_HEAP]). */
     klog("[3d] mesa heaps width=%u height=%u color=%u depth=%u card_bytes=%u agp_bytes=%u agp_texture=%08x agp=%s agp_switch=%u present_overlap=%u",
@@ -2628,8 +2706,9 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
      * write-combined alias (wc_bytes) and word by word (uc_bytes: no MTRR
      * range over the heap); lazy_zeroed_bytes, the stale texture-heap bytes
      * zeroed at their first use (lazy_use). */
-    klog("[3d] mesa texture wc_bytes=%llu uc_bytes=%llu lazy_zeroed_bytes=%llu lazy=%u",
-        m->device->texture_wc_bytes-m->wc_at_open,m->device->texture_uc_bytes-m->uc_at_open,m->lazy_zeroed,m->lazy ? 1u : 0u);
+    klog("[3d] mesa texture wc_bytes=%llu uc_bytes=%llu lazy_zeroed_bytes=%llu lazy=%u plane_zeroed_bytes=%llu",
+        m->device->texture_wc_bytes-m->wc_at_open,m->device->texture_uc_bytes-m->uc_at_open,m->lazy_zeroed,m->lazy ? 1u : 0u,
+        m->plane_zeroed);
 }
 static int mesa_close(void *ctx)
 {
@@ -2746,6 +2825,15 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
         bool texture=plane==CIUKI_DRM_TEXTURE;
         e=texture && (at>m->config.texture_bytes || bytes>m->config.texture_bytes-at || ((at|bytes)&3u)) ? -EINVAL :
             texture ? lazy_use(m,m->config.texture+at,bytes,write) : 0;
+        /* fx-anim3d round 3: a plane's transfer (linear pixel rows through
+         * the tiled aperture, savage3d_mesa_transfer) uses the whole rows it
+         * touches; savage3d_mesa_transfer refuses a range outside the plane. */
+        if(!e && !texture && bytes && (plane==CIUKI_DRM_FRONT || plane==CIUKI_DRM_BACK || plane==CIUKI_DRM_DEPTH)) {
+            const struct mesa_drm_config *c=&m->config;
+            uint32_t bpp=plane==CIUKI_DRM_DEPTH ? (c->depth_bits==16 ? 2u : 4u) : c->color_bits/8u, row=c->width*bpp;
+            if(row && at<=row*c->height && bytes<=row*c->height-at)
+                e=mesa_plane_use(m,plane,0,(int32_t)(at/row),(int32_t)c->width,(int32_t)((at+bytes-1u)/row+1u),0);
+        }
         if(!e) {
             e=savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
             if(e && texture && write) lazy_stale(m,m->config.texture+at,bytes);
@@ -2761,7 +2849,20 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
                                const struct render3d_window *w)
 {
     struct savage_mesa_client *m=ctx;
+    /* fx-anim3d round 3: the desktop's finish (no box, render3d.h
+     * R3D_WINDOW_FINISH) is no frame. */
+    if(w && !w->count) return savage3d_mesa_present_window(m->device,&m->config,fb,plane,w);
     uint64_t start=mesa_clock(m);
+    /* fx-anim3d round 3: the presented boxes of the plane (all of it for a
+     * lease's presentation) are read by the copy: their stale pages, if
+     * any (a box nothing was drawn into), are zeroed first. */
+    {
+        int used=0;
+        if(w) for(unsigned i=0;i<w->count && !used;i++)
+            used=mesa_plane_use(m,plane,w->box[i].x1-w->x,w->box[i].y1-w->y,w->box[i].x2-w->x,w->box[i].y2-w->y,0);
+        else used=mesa_plane_use(m,plane,0,0,(int32_t)m->config.width,(int32_t)m->config.height,0);
+        if(used) return used;
+    }
     /* fx-q3mesa2/3: sampled guards per frame (the complete pages are
      * checked at open and at close). fx-agpport Part B: the presentation
      * waits only for the previous frame's copy (Mesa savageSwapBuffers
@@ -2771,13 +2872,21 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
     int e=w ? savage3d_mesa_present_window(m->device,&m->config,fb,plane,w) :
           named ? savage3d_mesa_present_plane(m->device,&m->config,fb,plane)
                 : savage3d_mesa_present(m->device,&m->config,fb);
+    /* fx-anim3d round 3: 1, the desktop's copy queued (R3D_WINDOW_ASYNC). */
+    int queued=e>0;
+    if(queued) e=0;
     m->present_us+=mesa_clock(m)-start;
     if (!e) drm_frame_perf_present(&m->perf,mesa_clock(m));
     uint64_t frame=++m->frames;
     if(e || frame<=2 || frame==60 || !(frame%600)) {
         uint32_t front=0,back=0,screen=0; int read=0;
         if(!e) {
-            read=savage3d_mesa_pixel(m->device,&m->config,CIUKI_DRM_FRONT,&front);
+            /* fx-anim3d round 3: the sampled centre pixels' pages are used
+             * (a stale page is zeroed, never read into the record). */
+            int32_t cx=(int32_t)m->config.width/2, cy=(int32_t)m->config.height/2;
+            read=mesa_plane_use(m,CIUKI_DRM_FRONT,cx,cy,cx+1,cy+1,0);
+            if(!read) read=mesa_plane_use(m,CIUKI_DRM_BACK,cx,cy,cx+1,cy+1,0);
+            if(!read) read=savage3d_mesa_pixel(m->device,&m->config,CIUKI_DRM_FRONT,&front);
             if(!read) read=savage3d_mesa_pixel(m->device,&m->config,CIUKI_DRM_BACK,&back);
             unsigned bytes=fb->bpp/8,ox=(fb->width-m->config.width)/2,oy=(fb->height-m->config.height)/2;
             if(w) { ox=(unsigned)(w->x>0 ? w->x : 0); oy=(unsigned)(w->y>0 ? w->y : 0); }
@@ -2794,7 +2903,7 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
         else klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d",
             frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e);
     }
-    return e;
+    return e ? e : queued;
 }
 static int mesa_present(void *ctx,const struct fb_device *fb)
 { return mesa_present_source(ctx,fb,CIUKI_DRM_FRONT,false,0); }

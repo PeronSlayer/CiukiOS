@@ -1083,15 +1083,17 @@ static void mesa_stop3(void)
     struct ciuki_drm_info info;
     struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=11,
         .generation=fb3.generation,.width=640,.height=480,.format=32,.levels=16,.bytes=sizeof(info)};
-    /* Fail after one completed initialization fill. OPEN never admits async
-     * work before its heap clearing/guards succeed, so this partial client
-     * can be destroyed without an outstanding asynchronous writer. */
-    mesa_fail_fill3=2;mesa_fill_count3=0;
-    assert(drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true)==-EIO);
-    assert(!client->drm && !observed3->mesa_active && !engine3.drm_count && !engine3.drm_tail &&
-        engine3.cpu_safe && !observed3->dirty && !observed3->lost && !locked3);
-    mesa_fail_fill3=0;
+    /* fx-anim3d round 3 (lead decision 2026-11-22 11:32 item 2): OPEN fills
+     * nothing any more (every client's planes and texture heap are zeroed
+     * lazily at their first use): a failure armed on the first engine
+     * submission is never reached, and OPEN still admits no async work
+     * before its guards succeed (no ring ticket, the engine CPU-safe).
+     * (Round 2 failed the second initialization fill here.) */
+    mesa_fail_fill3=1;mesa_fill_count3=0;
     int opened_drm=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
+    assert(opened_drm || (!mesa_fill_count3 && !observed3->mesa_active && !engine3.drm_count && !engine3.drm_tail &&
+        engine3.cpu_safe && !observed3->dirty && !observed3->lost && !locked3));
+    mesa_fail_fill3=0;
     if(opened_drm) fprintf(stderr,"Mesa open=%d qualified=%u full=%u perspective=%u color=%u depth=%u lost=%u heap=%u..%u texture=%u\n",
         opened_drm,observed3->qualified,observed3->fullsize_qualified,observed3->perspective_qualified,
         observed3->color565_qualified,observed3->depth24_qualified,observed3->lost,client->heap_first,client->heap_end,observed3->texture_bytes);
@@ -1191,8 +1193,10 @@ static void mesa_planes76(struct render3d_service *client,const struct ciuki_w32
 }
 /* fx-anim3d round 2 (variant 83, lead decisions 2026-11-22 items 1 and 4):
  * the desktop's animation client (CIUKI_DRM_DESKTOP_TOKEN) at the desktop's
- * 32 bpp. OPEN fills its planes only (zero_bytes = texture - heap_first,
- * lazy_texture=1); its texture heap is zeroed page by page at first use:
+ * 32 bpp. Round 3 (lead decision 2026-11-22 11:32 item 2): OPEN fills
+ * nothing (zero_bytes=0, lazy_texture=1 lazy_planes=1): its planes are
+ * zeroed page by page at first use too (a plane read zeroes the whole tile
+ * rows it touches, nothing else). Its texture heap is zeroed page by page at first use:
  * an upload zeroes the rest of the stale pages it writes, a read the stale
  * pages it reads, a written page is never zeroed again. Card texture
  * uploads go through the write-combined alias when the MTRR range covers
@@ -1209,9 +1213,30 @@ static void anim3d83(struct render3d_service *client)
     const bool wc=wc_maps3==maps+1;
     assert(wc==wc3 && wc_extends3);
     char expect[96];
-    snprintf(expect,sizeof(expect),"[3d] mesa zero bytes=%u ",info.texture-info.heap_first);
-    assert(strstr(mesa_zero83,expect) && strstr(mesa_zero83," lazy_texture=1 "));
+    snprintf(expect,sizeof(expect),"[3d] mesa zero bytes=0 ");
+    assert(strstr(mesa_zero83,expect) && strstr(mesa_zero83," lazy_texture=1 ") && strstr(mesa_zero83," lazy_planes=1"));
     assert(info.texture_bytes>=4*4096u && !info.agp_texture_bytes);
+    /* Round 3: what an earlier owner left in the front plane's first three
+     * tile rows (each tile row: color_pitch/128 tiles of 2 KiB); a read of
+     * row 17's first pixels (tile row 1) zeroes that tile row alone. */
+    {
+        const uint32_t tile_row=info.color_pitch/128u*2048u;
+        uint8_t *front=heap_host3+(info.front-info.heap_first);
+        memset(front,0x5a,3u*tile_row);
+        uint8_t px[16]; memset(px,0xee,sizeof(px));
+        struct ciuki_w32_render3d_args rf=a; rf.kind=CIUKI_DRM_READ; rf.format=CIUKI_DRM_FRONT;
+        rf.resource=17u*info.width*4u; rf.bytes=sizeof(px);
+        assert(!drm_dispatch(client,7,&rf,px,sizeof(px),&fb3,true));
+        /* Page granularity (the front plane starts on a page): the pages that
+         * hold any byte of tile row 1 are zero, every other byte is as left. */
+        const uint32_t z0=tile_row/4096u*4096u, z1=(2u*tile_row+4095u)/4096u*4096u;
+        for (uint32_t i=0;i<3u*tile_row;i++) assert(front[i]==(i>=z0 && i<z1 ? 0 : 0x5a));
+        for (unsigned i=0;i<sizeof(px);i++) assert(!px[i]);
+        /* A second read of the clean tile row zeroes nothing more. */
+        front[tile_row]=0x11;
+        assert(!drm_dispatch(client,7,&rf,px,sizeof(px),&fb3,true) && front[tile_row]==0x11);
+        memset(front,0,3u*tile_row);
+    }
     /* What an earlier owner left in the texture heap. */
     uint8_t *tex=heap_host3+(info.texture-info.heap_first);
     memset(tex,0x5a,4*4096u);
@@ -1247,8 +1272,8 @@ static void anim3d83(struct render3d_service *client)
     mesa_teardown3=true;
     assert(!drm_close_service(client) && !client->drm);
     mesa_teardown3=mesa_client3=false;
-    printf("fx-anim3d round 2 mode %ux%ux32: desktop client planes filled at open (%u bytes), texture heap zeroed at first use, "
-        "uploads %s PASS\n",fb3.width,fb3.height,info.texture-info.heap_first,wc ? "write-combined" : "uncached (no MTRR range)");
+    printf("fx-anim3d round 3 mode %ux%ux32: desktop client fills nothing at open, planes zeroed by tile row and texture heap by page at first use, "
+        "uploads %s PASS\n",fb3.width,fb3.height,wc ? "write-combined" : "uncached (no MTRR range)");
 }
 static void mesa_mode73(struct render3d_service *client)
 {
@@ -1286,9 +1311,12 @@ static void mesa_mode73(struct render3d_service *client)
     assert(info.texture_bytes>observed3->texture_bytes || cpp==4);
     char expect[64]; snprintf(expect,sizeof(expect)," cpp=%u zpp=%u heap_bytes=%u",cpp,zpp,info.heap_bytes);
     assert(strstr(mesa_open73,expect));
-    /* fx-anim3d round 2: a game's client fills its whole heap at open. */
-    snprintf(expect,sizeof(expect),"[3d] mesa zero bytes=%u ",info.heap_bytes);
-    assert(strstr(mesa_zero83,expect) && strstr(mesa_zero83," lazy_texture=0 "));
+    /* fx-anim3d round 2: a game's client filled its whole heap at open.
+     * Round 3 (lead decision 2026-11-22 11:32 item 2, one rule for every
+     * client): nothing is filled at open; planes and texture heap are zeroed
+     * lazily at their first use, as the desktop's. */
+    snprintf(expect,sizeof(expect),"[3d] mesa zero bytes=0 ");
+    assert(strstr(mesa_zero83,expect) && strstr(mesa_zero83," lazy_texture=1 ") && strstr(mesa_zero83," lazy_planes=1"));
     /* fx-q3cpu round 5: tried once per boot; round 6: none after a fallback. */
     assert(shadow_screens3==(variant3==78 || both3() ? 0u : 1u));
     char heaps[160]; snprintf(heaps,sizeof(heaps)," card_bytes=%u agp_bytes=%u",info.texture_bytes,variant3==74 ? 16u<<20 : 0u);

@@ -252,7 +252,10 @@ void display_drawable_repaint(void *service)
  * through the ported Mesa driver and the pinned Linux verifier, and copy a
  * plane into screen boxes it names (PRESENT_BOXES). The copy runs under this
  * module's lock and completes before the call returns, as a windowed swap:
- * the desktop may draw there with the CPU at once. The game's lease rules
+ * the desktop may draw there with the CPU at once. Round 3: with
+ * CIUKI_DRM_PRESENT_ASYNC on the retained ring the copy may stay queued (the
+ * reply says so); the desktop then finishes it (a PRESENT_BOXES with no box)
+ * before its next CPU present (section 16.9). The game's lease rules
  * are unchanged: a lease suspends the grant (the client is then no longer
  * live and is reaped), and any other client's OPEN closes it first (drm.c). */
 static uint32_t desktop_frames, desktop_refused;
@@ -287,19 +290,28 @@ int display_desktop_drm_control(void *service, uint32_t pid, struct ciuki_w32_re
         if (e) return e;
         /* Neither a lease presentation nor a window's swap is the desktop's.
          * Nor a READ: the desktop only presents what it drew (fx-anim3d round
-         * 2: its heap is zero-filled like every client's, the planes at OPEN
-         * and the texture heap at first use, savage3d_owner.c mesa_open and
-         * lazy_use; the refusal keeps its request set minimal). */
+         * 2: its heap is zero-filled like every client's; round 3: every page
+         * at its first use, savage3d_owner.c mesa_open, lazy_range; the
+         * refusal keeps its request set minimal). */
         if (present_kind || r->kind==CIUKI_DRM_READ) return -EACCES;
         return dispatch(service,pid,r,data,bytes,&f);
     }
     const struct ciuki_present_drawable *b=data;
     unsigned copied=0;
+    bool queued=false;
     if (!b || bytes!=sizeof(*b) || b->x || b->y || b->width!=f.width || b->height!=f.height ||
-        (r->resource!=CIUKI_DRM_FRONT && r->resource!=CIUKI_DRM_BACK)) e=-EINVAL;
+        (r->resource!=CIUKI_DRM_FRONT && r->resource!=CIUKI_DRM_BACK) ||
+        (r->format&~CIUKI_DRM_PRESENT_ASYNC)) e=-EINVAL;
     else e=ciuki_present_drawable_valid(b,f.width,f.height);
-    if (!e && b->count) {
-        struct render3d_window w={.x=0,.y=0,.count=b->count};
+    /* fx-anim3d round 3 (lead decision 2026-11-22 11:32 item 1): with
+     * CIUKI_DRM_PRESENT_ASYNC the copies may stay queued behind the frame's
+     * draw (the retained ring: one frame in flight, as a GL compositor's
+     * swap with a fence); no box is the finish: everything the client
+     * queued completes and the engine goes back to the 2D owner before the
+     * desktop's CPU presents. A synchronous copy gives the engine back too. */
+    if (!e) {
+        struct render3d_window w={.x=0,.y=0,.count=b->count,
+            .flags=!b->count ? R3D_WINDOW_FINISH : (r->format&CIUKI_DRM_PRESENT_ASYNC) ? R3D_WINDOW_ASYNC : R3D_WINDOW_RELEASE};
         for (unsigned i=0;i<b->count;i++) {
             w.box[i].x1=b->boxes[i].x1; w.box[i].y1=b->boxes[i].y1;
             w.box[i].x2=b->boxes[i].x2; w.box[i].y2=b->boxes[i].y2;
@@ -307,11 +319,12 @@ int display_desktop_drm_control(void *service, uint32_t pid, struct ciuki_w32_re
         struct ciuki_w32_render3d_args a=*r;
         a.bytes=0;   /* drm_present_window: the boxes are the window's, no payload */
         e=drm_present_window(service,pid,&a,&f,&w);
+        if (e>0) { queued=true; e=0; }
         if (!e) copied=b->count;
     }
-    if (!e) { r->levels=copied; desktop_frames++; }
+    if (!e) { r->levels=copied; r->format=queued ? CIUKI_DRM_PRESENT_ASYNC : 0; if (copied) desktop_frames++; }
     else desktop_refused++;
-    bool first=!e && desktop_frames==1;
+    bool first=!e && copied && desktop_frames==1;
     uint32_t refused=desktop_refused;
     kmutex_unlock(&lock);
     if (first) klog("[display] desktop-3d first-frame pid=%u boxes=%u plane=%s",pid,copied,

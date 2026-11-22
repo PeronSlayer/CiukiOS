@@ -78,6 +78,11 @@ struct mesa_drm {
     uint32_t *vertex_stamp,vertex_generation;
     struct { uint32_t count; uint64_t ticket; } events[64];
     unsigned event_head,event_count;
+    /* fx-anim3d round 3: the clip rectangle upstream's walk emitted last
+     * (savage_dispatch_draw emits one per box before that box's draws),
+     * which bounds the pixels a draw can touch (the scissor). */
+    struct drm_clip_rect clip;
+    int clip_valid;
 };
 void mesa_drm_bci_write(struct mesa_drm *m,uint32_t word) {
     if (m->bci_count<CM_BCI_WORDS) m->bci[m->bci_count++]=word;
@@ -113,6 +118,8 @@ uint32_t mesa_drm_read(struct mesa_drm *m,uint32_t reg) {
 static int ciuki_savage_state(drm_savage_private_t *,unsigned,unsigned,const uint32_t *);
 static int ciuki_savage_draw(drm_savage_private_t *,unsigned,const uint32_t *,unsigned,unsigned,
     unsigned,unsigned,const uint16_t *);
+static int ciuki_savage_clear(drm_savage_private_t *,unsigned,uint32_t,unsigned,const struct drm_clip_rect *);
+static int ciuki_savage_swap(drm_savage_private_t *,unsigned,const struct drm_clip_rect *);
 static void ciuki_fake_dma_flush(drm_savage_private_t *);
 static void ciuki_fake_dma_flush_last(drm_savage_private_t *);
 #pragma clang diagnostic push
@@ -314,6 +321,7 @@ static int buffer_checks(struct mesa_drm *m,const drm_savage_cmdbuf_t *b) {
         memset(m->vertex_stamp,0,CM_VERTICES*sizeof(*m->vertex_stamp)); m->vertex_generation=1;
     }
     m->targets=-1;
+    m->clip_valid=0;   /* fx-anim3d round 3: no draw before this buffer's first clip */
     return 0;
 }
 /* A STATE command savage_verify_state_s4 accepted, before its words are
@@ -335,6 +343,58 @@ static int ciuki_savage_state(drm_savage_private_t *dev_priv,unsigned start,unsi
     m->targets=-1; /* any register write revalidates targets and textures */
     return 0;
 }
+/* fx-anim3d round 3 (lead decision 2026-11-22 11:32 item 2): the pixels a
+ * draw can touch, for the lazily zeroed planes (mesa_drm.h host.plane): its
+ * vertices' bounds, a pixel wider on each side for the rasterisation rule
+ * and Mesa's sub-pixel offsets (savagecontext.h SUBPIXEL_X/Y), inside the
+ * clip rectangle upstream emitted for this box (the scissor) and the
+ * drawable. The colour target is the plane DESTCTRL names (targets_valid
+ * proved it is the front or back plane); the depth plane is touched only
+ * with zBufEn (Mesa 7.11.2 savage_3d_reg.h savageRegZBufCtrl_s4 bit 5,
+ * which savagestate.c savageDDDepthFunc_s4 sets for the depth test, for
+ * stencil and while colour writes are off). Positions are IEEE singles that
+ * vertex_valid bounded to 4096 in magnitude: integer arithmetic only. */
+static int32_t float_floor(uint32_t bits) {
+    uint32_t mag=bits&0x7fffffffu;
+    int neg=(int)(bits>>31);
+    if(mag<0x3f800000u) return neg && mag ? -1 : 0;
+    unsigned shift=150u-(mag>>23);   /* 23 - unbiased exponent: 11..23 */
+    uint32_t mant=(mag&0x7fffffu)|0x800000u, whole=mant>>shift;
+    int frac=(mant&((1u<<shift)-1u))!=0;
+    return neg ? -(int32_t)whole-(frac ? 1 : 0) : (int32_t)whole;
+}
+static int draw_planes(struct mesa_drm *m,const uint32_t *vtxbuf,unsigned vb_stride,unsigned start,unsigned n,const uint16_t *idx) {
+    if(!m->host.plane || !n) return 0;
+    int32_t x1=INT32_MAX,y1=INT32_MAX,x2=INT32_MIN,y2=INT32_MIN;
+    for(unsigned i=0;i<n;i++) {
+        const uint32_t *v=vtxbuf+(idx ? idx[i] : start+i)*vb_stride;
+        int32_t x=float_floor(v[0]),y=float_floor(v[1]);
+        if(x<x1) x1=x;
+        if(x>x2) x2=x;
+        if(y<y1) y1=y;
+        if(y>y2) y2=y;
+    }
+    x1-=1; y1-=1; x2+=2; y2+=2;
+    /* (upstream emits a box's clip before its draws; without one, the
+     * drawable bounds them) */
+    if(m->clip_valid) {
+        if(x1<m->clip.x1) x1=m->clip.x1;
+        if(y1<m->clip.y1) y1=m->clip.y1;
+        if(x2>m->clip.x2) x2=m->clip.x2;
+        if(y2>m->clip.y2) y2=m->clip.y2;
+    }
+    if(x2>(int32_t)m->config.width) x2=(int32_t)m->config.width;
+    if(y2>(int32_t)m->config.height) y2=(int32_t)m->config.height;
+    if(x1<0) x1=0;
+    if(y1<0) y1=0;
+    if(x1>=x2 || y1>=y2) return 0;
+    const struct mesa_drm_config *c=&m->config;
+    uint32_t dest=m->registers[SAVAGE_DESTCTRL_S4]&~0x80u;
+    unsigned color=((dest>>8)&0x3fffu)==(c->back>>11) ? CIUKI_DRM_BACK : CIUKI_DRM_FRONT;
+    int e=m->host.plane(m->host.ctx,color,x1,y1,x2,y2,0);
+    if(!e && (m->registers[SAVAGE_ZBUFCTRL_S4]&(1u<<5))) e=m->host.plane(m->host.ctx,CIUKI_DRM_DEPTH,x1,y1,x2,y2,0);
+    return e ? -EINVAL : 0;
+}
 /* A vertex-buffer draw (SAVAGE_CMD_VB_PRIM: idx NULL, vertices start..start+n-1;
  * SAVAGE_CMD_VB_IDX: the n indices) that upstream accepted, before any of
  * its words are emitted: the destination and depth registers name the
@@ -353,7 +413,42 @@ static int ciuki_savage_draw(drm_savage_private_t *dev_priv,unsigned skip,const 
         if(v>=nv || !vertex_cached(m,vtxbuf,vb_stride,v,skip)) return -EINVAL;
     }
     m->draws++;
+    return draw_planes(m,vtxbuf,vb_stride,start,n,idx);
+}
+/* fx-anim3d round 3: CLEAR and SWAP as upstream dispatches them (their
+ * boxes are the client's clip rectangles, inside its drawable:
+ * buffer_checks). A full-mask clear writes every byte of the boxes, a swap
+ * every byte of the front plane's boxes after reading the back plane's. */
+static int ciuki_savage_clear(drm_savage_private_t *dev_priv,unsigned flags,uint32_t mask,unsigned nbox,
+    const struct drm_clip_rect *boxes) {
+    struct mesa_drm *m=dev_priv->port;
+    if(!m->host.plane) return 0;
+    static const unsigned bits[3]={SAVAGE_FRONT,SAVAGE_BACK,SAVAGE_DEPTH};
+    static const unsigned planes[3]={CIUKI_DRM_FRONT,CIUKI_DRM_BACK,CIUKI_DRM_DEPTH};
+    for(unsigned i=0;i<nbox;i++) for(unsigned k=0;k<3;k++) {
+        if(!(flags&bits[k])) continue;
+        int e=m->host.plane(m->host.ctx,planes[k],boxes[i].x1,boxes[i].y1,boxes[i].x2,boxes[i].y2,mask==0xffffffffu);
+        if(e) return e;
+    }
     return 0;
+}
+static int ciuki_savage_swap(drm_savage_private_t *dev_priv,unsigned nbox,const struct drm_clip_rect *boxes) {
+    struct mesa_drm *m=dev_priv->port;
+    if(!m->host.plane) return 0;
+    for(unsigned i=0;i<nbox;i++) {
+        const struct drm_clip_rect *b=boxes+i;
+        int e=m->host.plane(m->host.ctx,CIUKI_DRM_BACK,b->x1,b->y1,b->x2,b->y2,0);
+        if(!e) e=m->host.plane(m->host.ctx,CIUKI_DRM_FRONT,b->x1,b->y1,b->x2,b->y2,1);
+        if(e) return e;
+    }
+    return 0;
+}
+/* fx-anim3d round 3: upstream's Savage4 clip emitter, remembering the box
+ * (the scissor of the draws that follow it). */
+static void ciuki_emit_clip_rect(drm_savage_private_t *dev_priv,const struct drm_clip_rect *pbox) {
+    struct mesa_drm *m=dev_priv->port;
+    m->clip=*pbox; m->clip_valid=1;
+    savage_emit_clip_rect_s4(dev_priv,pbox);
 }
 struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa_drm_config *c) {
     if(!h || !h->alloc || !h->free || !h->submit || (!!h->tail!=!!h->wait) || !c || !config_valid(c)) return NULL;
@@ -385,7 +480,7 @@ struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa
     p->depth_bd=(c->depth_pitch/(p->depth_bpp/8))|SAVAGE_BD_BW_DISABLE|(p->depth_bpp<<16)|(1u<<24);
     p->fake_dma.handle=m->fake; p->fake_dma.size=sizeof(m->fake); p->cmd_dma=&p->fake_dma;
     p->dma_pages=m->pages; p->nr_dma_pages=4; p->dma_flush=ciuki_fake_dma_flush;
-    p->emit_clip_rect=savage_emit_clip_rect_s4; p->wait_evnt=savage_bci_wait_event_reg;
+    p->emit_clip_rect=ciuki_emit_clip_rect; p->wait_evnt=savage_bci_wait_event_reg;
     return m;
 }
 void mesa_drm_destroy(struct mesa_drm *m) {

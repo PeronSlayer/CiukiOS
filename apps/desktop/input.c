@@ -128,7 +128,16 @@ static void release(struct desktop *d, const struct ciuki_input_event *base)
     d->routed_buttons = 0; d->routed_popup = 0;
 }
 /* Focus changes tint the caption and thin frame edges, never the client well. */
+static void focus_damage_parts(struct desktop *d, int i);
 static void focus_damage(struct desktop *d, int i)
+{
+    /* fx-anim3d round 3: the window's own restyle inside its frame is no
+     * change of the scene behind it (compositor.c desk_damage_owner). */
+    if (desk_damage_owner) desk_damage_owner(d,i);
+    focus_damage_parts(d,i);
+    if (desk_damage_owner) desk_damage_owner(d,-1);
+}
+static void focus_damage_parts(struct desktop *d, int i)
 {
     struct desk_box f=d->clients[i].frame;
     if(d->clients[i].internal==DESK_INTERNAL_RUN)
@@ -242,7 +251,11 @@ void desk_focus(struct desktop *d, int i)
     if (i == d->focus) {
         if (i>=0 && d->shell && desk_taskbar_above(d,i)) {
             d->clients[i].order=++d->order; desk_v3_restack(d);
+            /* fx-anim3d round 3: raising the window changes nothing of the
+             * scene behind it inside its frame (desk_damage_owner). */
+            if (desk_damage_owner) desk_damage_owner(d,i);
             desk_damage_add(&d->damage,desk_outer(&d->clients[i]),d->width,d->height);
+            if (desk_damage_owner) desk_damage_owner(d,-1);
         }
         return;
     }

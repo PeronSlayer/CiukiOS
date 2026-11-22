@@ -78,6 +78,20 @@ static int present(void *ctx, int32_t x1, int32_t y1, int32_t x2, int32_t y2)
     const int32_t box[1][4]={{x1,y1,x2,y2}};
     return cm_comp_present(m.comp,box,1);
 }
+/* round 3 (section 16.9): the asynchronous copy (1 while queued), the
+ * finish before the desktop's CPU presents, the strips kept for an image
+ * now at another address (anim3d.h). */
+static int present_async(void *ctx, int32_t x1, int32_t y1, int32_t x2, int32_t y2)
+{
+    (void)ctx;
+    if (!m.comp) return -ENODEV;
+    const int32_t box[1][4]={{x1,y1,x2,y2}};
+    return cm_comp_present_async(m.comp,box,1);
+}
+static int finish(void *ctx)
+{ (void)ctx; return m.comp ? cm_comp_finish(m.comp) : -ENODEV; }
+static int retain(void *ctx, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h)
+{ (void)ctx; return m.comp ? cm_comp_retain(m.comp,pixels,stride,w,h) : -ENODEV; }
 static void close_client(void *ctx)
 {
     (void)ctx;
@@ -85,4 +99,5 @@ static void close_client(void *ctx)
     m.comp=NULL;
 }
 const struct desk_gpu_backend desk_gpu_mesa={.name="mesa-savage",.query=query,.texture_need=cm_comp_texture_need,
-    .open=open_client,.image=image,.load=load,.probe=probe,.draw=draw,.draw_exact=draw_exact,.present=present,.close=close_client};
+    .open=open_client,.image=image,.load=load,.probe=probe,.draw=draw,.draw_exact=draw_exact,.present=present,.close=close_client,
+    .present_async=present_async,.finish=finish,.retain=retain};

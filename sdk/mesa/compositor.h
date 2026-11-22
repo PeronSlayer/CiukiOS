@@ -88,6 +88,19 @@ int cm_comp_probe(struct cm_comp *, int32_t x, int32_t y, int32_t w, int32_t h);
 /* The front plane into these screen boxes ([x1,y1,x2,y2), pairwise
  * disjoint, at most 32); returns when the copies completed. */
 int cm_comp_present(struct cm_comp *, const int32_t (*boxes)[4], unsigned count);
+/* fx-anim3d round 3 (section 16.9): the same, asynchronous where the kernel
+ * can (CIUKI_DRM_PRESENT_ASYNC: the Savage's retained ring, one frame in
+ * flight as Mesa savageSwapBuffers' lastSwap): 1 while the copies stay
+ * queued (the caller finishes them before its CPU touches the screen), 0
+ * once they completed, or the error. */
+int cm_comp_present_async(struct cm_comp *, const int32_t (*boxes)[4], unsigned count);
+/* Everything the client queued completes and the engine goes back to the
+ * 2D owner (a PRESENT_BOXES with no box). 0 or the error. */
+int cm_comp_finish(struct cm_comp *);
+/* fx-anim3d round 3: the loaded strips stay; the image they carry is now at
+ * pixels (same size w x h): later cm_comp_load calls read it there. The
+ * strip count, or a negative errno (no grid of that size). */
+int cm_comp_retain(struct cm_comp *, const uint32_t *pixels, uint32_t stride, uint32_t w, uint32_t h);
 void cm_comp_close(struct cm_comp *);
 void cm_comp_get_stats(const struct cm_comp *, struct cm_comp_stats *);
 #endif
