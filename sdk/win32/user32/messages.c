@@ -628,7 +628,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
   u32_winevent_dispatch();
   u32_mark();
   DWORD windows[U32_WINDOWS], count = 0;
-  BOOL hardware = 0;
+  BOOL hardware = 0, key_input = 0;
   if (own_windows || (h && h != (HWND)(intptr_t)-1))
     for (UINT i = 0; i < U32_WINDOWS; i++)
       if (u32_windows[i].handle &&
@@ -654,6 +654,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
       /* MDI review, finding 3: only real input (the kernel's queue class,
        * not QS_POSTMESSAGE) is a hardware message. */
       hardware = !(a.bits & (QS_POSTMESSAGE | QS_HOTKEY)) && (a.bits & QS_INPUT);
+      key_input = hardware && (a.bits & QS_KEY);
       goto found;
     }
   }
@@ -750,7 +751,16 @@ found:
   }
   if ((flags & PM_REMOVE) && hardware)
     u32_mouse_notify(out); /* fx-mdi: WM_PARENTNOTIFY for a button press */
+  /* fx-bksp round 2: which key down this is (input.c u32_key_retrieved),
+   * for TranslateMessage of the MSG the program now holds (after the
+   * WH_GETMESSAGE hooks, which may change it). */
+  BOOL key_down = out->message == WM_KEYDOWN || out->message == WM_SYSKEYDOWN;
+  UINT key_seq = key_down && key_input ? u32_key_retrieved(t, out, flags & PM_REMOVE) : 0;
   u32_hooks(3, 0, flags & 1, (LPARAM)out);
+  if (key_down) {
+    t->last_key = *out;
+    t->last_key_seq = key_seq;
+  }
   u32_mark();
   return 1;
 }
@@ -788,37 +798,43 @@ BOOL W32API TranslateMessage(const MSG *m) {
   struct u32_thread *t = u32_thread();
   if (!t)
     return 0;
-  BOOL translated = 0;
+  /* fx-bksp round 2: the key down this MSG is: the one PeekMessage or
+   * GetMessage just returned, or the record it matches (input.c). Only that
+   * key's characters are posted, so a filtered retrieval that translates a
+   * later key first leaves an unread key's characters in place, and two
+   * identical key downs of one millisecond stay two keys. */
+  UINT seq = t->last_key_seq && t->last_key.hwnd == m->hwnd && t->last_key.message == m->message &&
+             t->last_key.wParam == m->wParam && (DWORD)t->last_key.lParam == (DWORD)m->lParam &&
+             t->last_key.time == m->time ? t->last_key_seq : u32_key_lookup(t, m);
+  struct u32_key_record *key = u32_key_record(t, seq);
+  if (key)
+    key->translated = 1;
   for (UINT i = 0; i < t->text_count;) {
     MSG text = t->text[i];
-    /* fx-bksp: and the same key (scan code and extended bit, lParam bits
-     * 16-24; the text carries its key down's lParam): keys of one
-     * millisecond keep their own characters. */
-    if (text.hwnd == m->hwnd && text.time == m->time &&
-        !(((DWORD)text.lParam ^ (DWORD)m->lParam) & 0x01ff0000u)) {
-      /* fx-bksp: text recorded before this key's belongs to key downs
-       * already retrieved and never translated (input.c text_push). */
-      if (!translated && i) {
-        for (UINT j = i; j < t->text_count; j++)
-          t->text[j - i] = t->text[j];
-        t->text_count -= i;
-        i = 0;
-        text = t->text[0];
-      }
+    UINT text_seq = t->text_seq[i];
+    struct u32_key_record *owner = u32_key_record(t, text_seq);
+    /* No record (a key down older than the log): the key's text by window,
+     * time and scan code with the extended bit (lParam bits 16-24). */
+    BOOL mine = seq ? text_seq == seq
+                    : !owner && text.hwnd == m->hwnd && text.time == m->time &&
+                          !(((DWORD)text.lParam ^ (DWORD)m->lParam) & 0x01ff0000u);
+    /* Stale: the text of a key down retrieved before this one and never
+     * translated (IsDialogMessage's Tab, a game's keys); a key still queued
+     * keeps its text. */
+    BOOL stale = !mine && key && key->removed &&
+                 (owner ? owner->removed && !owner->translated && owner->removed < key->removed
+                        : (int)(text_seq - seq) < 0);
+    if (mine)
       u32_queue(t->id, m->hwnd, text.message, text.wParam, text.lParam,
                 QS_POSTMESSAGE, u32_ticks(), text.pt);
-      for (UINT j = i + 1; j < t->text_count; j++)
+    if (mine || stale) {
+      for (UINT j = i + 1; j < t->text_count; j++) {
         t->text[j - 1] = t->text[j];
+        t->text_seq[j - 1] = t->text_seq[j];
+      }
       t->text_count--;
-      translated = 1;
-    } else if (translated)
-      break; /* fx-bksp: one key's characters are adjacent; the next key's stay */
-    else
+    } else
       i++;
-  }
-  if (!translated) {
-    t->translate_window = m->hwnd;
-    t->translate_time = m->time;
   }
   return 1;
 }

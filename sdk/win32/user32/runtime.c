@@ -859,7 +859,10 @@ void u32_clear_thread_input(void) {
   for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id) {
     threads[i].dead_accent=0;
     w32_fill(threads[i].keys,0,256);threads[i].text_count=0;
-    threads[i].key_window=threads[i].translate_window=0;threads[i].key_lparam=0;threads[i].key_typed=0;
+    threads[i].key_window=0;threads[i].key_lparam=0;threads[i].key_typed=0;
+    /* fx-bksp round 2: the key-down log goes with the cleared input. */
+    w32_fill(threads[i].key_log,0,sizeof(threads[i].key_log));
+    threads[i].key_seq=threads[i].last_key_seq=0;
   }
 }
 BOOL u32_exiting;

@@ -196,6 +196,21 @@ struct u32_pending_event {
   struct u32_pending_event *next;
   struct desk_packet packet;
 };
+/* fx-bksp round 2: one key down USER queued (WM_KEYDOWN, WM_SYSKEYDOWN or
+ * the VK_PACKET of SendInput Unicode), as the queue holds it, with its
+ * sequence number, its retrieval order (0 while queued) and whether
+ * TranslateMessage ran for it. */
+#define U32_KEY_LOG 32
+struct u32_key_record {
+  HWND hwnd;
+  UINT message;
+  WPARAM wparam;
+  LPARAM lparam;
+  DWORD time;
+  UINT seq;
+  UINT removed;
+  BOOL translated;
+};
 struct u32_thread {
   BOOL dde_active; /* synchronous DDE modal transaction on this task */
   BOOL session_active;
@@ -219,12 +234,23 @@ struct u32_thread {
   UINT request_wait;
   UINT winevent_depth;
   MSG text[64];
+  /* fx-bksp round 2: the sequence number of the key down each pending
+   * character belongs to (u32_key_posted); TranslateMessage moves exactly
+   * that key's characters. */
+  UINT text_seq[64];
   UINT text_count, dead_accent, dead_layout, key_scan, keyboard_layout;
   /* fx-bksp: the last key down made its character itself (a control or
    * keypad key, USER's TranslateMessage character); its TEXT is ignored. */
   BOOL key_typed;
-  HWND key_window, translate_window;
-  DWORD key_time, translate_time, key_lparam;
+  HWND key_window;
+  DWORD key_time, key_lparam;
+  /* fx-bksp round 2: the key downs this thread's USER queued, newest
+   * U32_KEY_LOG of them (input.c), the current key down's number (its TEXT
+   * pairs with it), the retrieval order counter, and the last key down
+   * PeekMessage/GetMessage returned with its number (TranslateMessage). */
+  struct u32_key_record key_log[U32_KEY_LOG];
+  UINT key_log_next, key_seq, key_seq_next, key_removed_next, last_key_seq;
+  MSG last_key;
   LPARAM message_extra; /* fx-gap61 w32r4: Get/SetMessageExtraInfo (w32r4_ports.c) */
   /* fx-q3msg: this thread's record in the queue status page (index + 1),
    * and Wine's guard: a PeekMessage at least every 3 s makes every call. */
@@ -461,6 +487,11 @@ void u32_clipboard_changed(DWORD);
 void u32_event(const struct desk_packet *);
 void u32_event_release(const struct desk_packet *);
 void u32_input(struct u32_window *, const struct ciuki_input_event *);
+UINT u32_key_posted(struct u32_thread *, HWND, UINT, WPARAM, LPARAM, DWORD);
+struct u32_key_record *u32_key_record(struct u32_thread *, UINT);
+UINT u32_key_retrieved(struct u32_thread *, const MSG *, BOOL);
+UINT u32_key_lookup(struct u32_thread *, const MSG *);
+void u32_text_push(struct u32_thread *, MSG, UINT);
 extern UINT u32_input_depth;   /* an input event is being turned into messages: no wire round trip (desktop channel pump) inside */
 void u32_clear_input(void);
 void u32_clear_thread_input(void);

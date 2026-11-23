@@ -88,34 +88,57 @@ static inline unsigned ciuki_input_compose_layout(int layout, unsigned *pending,
 }
 
 /* fx-bksp: the characters of the keys whose character is a control
- * character in every layout, as Windows TranslateMessage/ToUnicode makes
- * them from the CONTROL column of the layout's virtual-key table (US
- * kbdus.c aVkToWch*: VK_BACK '\b' / Ctrl 0x7f, VK_TAB '\t' (no Ctrl
- * character), VK_RETURN '\r' / Ctrl '\n', VK_ESCAPE 0x1b with any modifier,
- * VK_CANCEL (Ctrl+Break) 0x03). `code` is the public set-1 code (E0 keys
- * | 0x100). Returns the character, -1 when the chord makes none, or -2 when
- * the key is not one of them (the layout decides). */
-static inline int ciuki_input_control_key(unsigned code, int ctrl)
+ * character in every layout, without Ctrl (the base and Shift columns of
+ * the layout's virtual-key table, US kbdus.c aVkToWch*: VK_BACK '\b',
+ * VK_TAB '\t', VK_RETURN '\r', VK_ESCAPE 0x1b, VK_CANCEL (Ctrl+Break)
+ * 0x03). `code` is the public set-1 code (E0 keys | 0x100). Returns the
+ * character, or -2 when the key is not one of them (the layout decides).
+ * Ctrl chords go through ciuki_input_ctrl_vk. */
+static inline int ciuki_input_control_key(unsigned code)
 {
     switch (code) {
-    case 0x0e: return ctrl ? 0x7f : 0x08;          /* Backspace */
-    case 0x0f: return ctrl ? -1 : 0x09;            /* Tab */
-    case 0x1c: case 0x11c: return ctrl ? 0x0a : 0x0d;   /* Enter, keypad Enter */
+    case 0x0e: return 0x08;                        /* Backspace */
+    case 0x0f: return 0x09;                        /* Tab */
+    case 0x1c: case 0x11c: return 0x0d;            /* Enter, keypad Enter */
     case 0x01: return 0x1b;                        /* Esc */
     case 0x146: return 0x03;                       /* Ctrl+Break (VK_CANCEL) */
     default: return -2;
     }
 }
-/* fx-bksp: the character of a Ctrl chord (no AltGr) on a key whose layout
- * character is `ch`: Ctrl+A..Z 0x01..0x1a, Ctrl+[ \ ] 0x1b..0x1d, Ctrl+^
- * 0x1e, Ctrl+_ 0x1f, Ctrl+@ 0x00 (the '@'..'_' row of the CONTROL column),
- * Ctrl+Space a space; -1 when the chord makes no character (Ctrl+1,
- * Ctrl+;). */
-static inline int ciuki_input_ctrl_char(unsigned ch)
+/* fx-bksp round 2: the character of a Ctrl chord without Alt, from the
+ * key's virtual key (in the active layout) and Shift, as Wine 10.0
+ * win32u/input.c kbd_tables_vkey_to_wchar makes it: VK_A..VK_Z give
+ * 0x01..0x1a with or without Shift; any other key takes the US table
+ * (kbdus.c) after its virtual key is known, modification 2 (Ctrl) or 3
+ * (Shift+Ctrl). Modification 2 exists in the three- and four-column rows:
+ * VK_OEM_4 0x1b, VK_OEM_6 0x1d, VK_OEM_5 and VK_OEM_102 0x1c, VK_BACK
+ * 0x7f, VK_ESCAPE 0x1b, VK_RETURN '\n', VK_SPACE ' ', VK_CANCEL 0x03
+ * ('2', '6' and VK_OEM_MINUS are WCH_NONE there); modification 3 only in
+ * the four-column rows: '2' 0x00, '6' 0x1e, VK_OEM_MINUS 0x1f. So the
+ * Italian ù key (VK_OEM_5) gives 0x1c and the Italian \ key (VK_OEM_2)
+ * none. Returns the character or -1 for none. */
+static inline int ciuki_input_ctrl_vk(unsigned vk, int shift)
 {
-    if (ch == ' ') return ' ';
-    if (ch >= 'a' && ch <= 'z') ch -= 32;
-    return ch >= '@' && ch <= '_' ? (int)(ch & 31) : -1;
+    if (vk >= 'A' && vk <= 'Z') return (int)(vk - 'A' + 1);
+    if (shift) {
+        switch (vk) {
+        case '2': return 0x00;
+        case '6': return 0x1e;
+        case 0xbd: return 0x1f;                    /* VK_OEM_MINUS */
+        default: return -1;
+        }
+    }
+    switch (vk) {
+    case 0xdb: return 0x1b;                        /* VK_OEM_4 */
+    case 0xdd: return 0x1d;                        /* VK_OEM_6 */
+    case 0xdc: case 0xe2: return 0x1c;             /* VK_OEM_5, VK_OEM_102 */
+    case 0x08: return 0x7f;                        /* VK_BACK */
+    case 0x1b: return 0x1b;                        /* VK_ESCAPE */
+    case 0x0d: return 0x0a;                        /* VK_RETURN */
+    case 0x20: return 0x20;                        /* VK_SPACE */
+    case 0x03: return 0x03;                        /* VK_CANCEL */
+    default: return -1;
+    }
 }
 
 static inline unsigned ciuki_input_utf8(unsigned cp, char out[5])

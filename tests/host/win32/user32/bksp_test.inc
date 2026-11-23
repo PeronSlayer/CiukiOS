@@ -362,10 +362,272 @@ static void bk_richedit_case(void) {
   CHECK(DestroyWindow(frame));
   discard();
 }
+/* fx-bksp round 2 (Codex review of a4742a343, 2026-11-23): the five
+ * conformance defects and the SendInput gap, each against the Windows rule
+ * (Microsoft PeekMessage, ToUnicodeEx; kbdus.c; Wine 10.0 win32u/input.c
+ * kbd_tables_vkey_to_wchar). */
+UINT W32API SendInput(UINT, const void *, int);
+static WPARAM bk_all[32];
+static UINT bk_all_count;
+static UINT bk_all_message[32];
+static WNDPROC bk_edit2_proc;
+static intptr_t W32API bk_record(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if ((m == WM_CHAR || m == 0x103 /* WM_DEADCHAR */) && bk_all_count < 32) {
+    bk_all_message[bk_all_count] = m;
+    bk_all[bk_all_count++] = wp;
+  }
+  return CallWindowProcA(bk_edit2_proc, h, m, wp, lp);
+}
+/* Ctrl (and Shift) held around keys of the active layout, in one transport
+ * shape; the characters the program's loop gets. */
+static void bk_ctrl_keys(HWND top, BOOL shift, const UINT *scans, UINT n, UINT mode) {
+  bk_edge(top, 0x1d, 1);
+  if (shift) bk_edge(top, 0x2a, 1);
+  for (UINT i = 0; i < n; i++) bk_key(top, scans[i], 'x', mode);
+  if (shift) bk_edge(top, 0x2a, 0);
+  bk_edge(top, 0x1d, 0);
+}
+/* A round-2 expectation: a failure names its review finding and the run
+ * goes on, so one run shows every finding that fails; the case fails at
+ * its end. */
+static UINT bk_failures;
+#define BK_EXPECT(finding, cond)                                                              \
+  do {                                                                                        \
+    if (!(cond)) {                                                                            \
+      fprintf(stderr, "fx-bksp round 2 finding %d FAILED line %d: %s\n", finding, __LINE__, #cond); \
+      bk_failures++;                                                                          \
+    }                                                                                         \
+  } while (0)
+static void bk_text_r2(int finding, HWND edit, const char *expect, const char *what) {
+  char text[64] = "";
+  GetWindowTextA(edit, text, sizeof(text));
+  if (strcmp(text, expect)) {
+    /* bytes as hex: the harness reads the output as UTF-8 */
+    fprintf(stderr, "fx-bksp round 2 finding %d %s:", finding, what);
+    for (const char *c = text; *c; c++) fprintf(stderr, " %02x", (unsigned char)*c);
+    fprintf(stderr, ", expected");
+    for (const char *c = expect; *c; c++) fprintf(stderr, " %02x", (unsigned char)*c);
+    fprintf(stderr, "\n");
+  }
+  BK_EXPECT(finding, !strcmp(text, expect));
+}
+static void bk_round2_cases(void) {
+  HWND frame = CreateWindowExA(0, "USER fixture", "Setup", WS_VISIBLE | WS_CAPTION, 20, 20, 320, 200, 0, 0, 0, 0);
+  CHECK(frame);
+  UINT gain[2] = {1, 1};
+  event(u32_window(frame), DESK_V3_ACTIVATE, gain, 2);
+  u32_pump(); discard();
+  HWND e1 = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 5, 5, 200, 20, frame, (HMENU)1, 0, 0);
+  HWND e2 = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 5, 30, 200, 20, frame, (HMENU)2, 0, 0);
+  CHECK(e1 && e2);
+  MSG msg;
+  /* 1. A filtered PeekMessage translates a later key (B, for e2) while an
+   * earlier one (A, for e1) is still unread: A keeps its character. */
+  {
+    SetWindowTextA(e1, ""); SetWindowTextA(e2, "");
+    SetFocus(e1);
+    bk_key(frame, bk_scan('a'), 'a', BK_KERNEL);
+    u32_pump();   /* A is queued for e1 */
+    SetFocus(e2);
+    bk_key(frame, bk_scan('b'), 'b', BK_KERNEL);
+    u32_pump();
+    CHECK(PeekMessageA(&msg, e2, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE) && msg.wParam == 'B');
+    BK_EXPECT(1, TranslateMessage(&msg));
+    DispatchMessageA(&msg);
+    bk_pump();
+    bk_text_r2(1, e1, "a", "filtered retrieval, earlier key");
+    bk_text_r2(1, e2, "b", "filtered retrieval, later key");
+  }
+  /* 4. Two Backspace presses of one millisecond (same hwnd, time and
+   * lParam): translating the first posts one WM_CHAR 8 and leaves the
+   * second key's character to the second key, so a loop that does not
+   * translate the second erases one character. */
+  bk_edit2_proc = (WNDPROC)(uintptr_t)SetWindowLongA(e1, -4, (LONG)(uintptr_t)bk_record);
+  CHECK(bk_edit2_proc);
+  SetFocus(e1);
+  for (UINT mode = BK_KERNEL; mode <= BK_NONE; mode++) {
+    SetWindowTextA(e1, "abc");
+    SendMessageA(e1, EM_SETSEL, 3, 3);
+    bk_all_count = 0;
+    bk_key(frame, 0x0e, '\b', mode);
+    bk_key(frame, 0x0e, '\b', mode);
+    u32_pump();
+    MSG downs[2];
+    UINT n = 0;
+    while (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE)) {
+      if (msg.message == WM_KEYDOWN && n < 2) {
+        downs[n] = msg;
+        if (!n) CHECK(TranslateMessage(&msg));
+        n++;
+      }
+      DispatchMessageA(&msg);
+    }
+    CHECK(n == 2 && downs[0].time == downs[1].time && downs[0].lParam == downs[1].lParam &&
+          downs[0].hwnd == downs[1].hwnd);
+    if (bk_all_count != 1) fprintf(stderr, "fx-bksp same-ms Backspace %s: %u WM_CHAR\n", bk_mode_name[mode], bk_all_count);
+    BK_EXPECT(4, bk_all_count == 1 && bk_all[0] == 8 && bk_all_message[0] == WM_CHAR);
+    bk_text_r2(4, e1, "ab", "same-ms Backspace, second untranslated");
+    /* Both translated: one character each, in order. */
+    bk_all_count = 0;
+    bk_key(frame, 0x0e, '\b', mode);
+    bk_key(frame, 0x0e, '\b', mode);
+    u32_pump();
+    n = 0;
+    while (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE)) {
+      if (msg.message == WM_KEYDOWN) {
+        UINT before = bk_all_count;
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+        MSG c;
+        while (PeekMessageA(&c, 0, WM_CHAR, WM_CHAR, PM_REMOVE)) DispatchMessageA(&c);
+        BK_EXPECT(4, bk_all_count == before + 1);   /* exactly this key's character */
+        n++;
+        continue;
+      }
+      DispatchMessageA(&msg);
+    }
+    BK_EXPECT(4, n == 2 && bk_all_count == 2);
+    bk_text_r2(4, e1, "", "same-ms Backspace, both translated");
+  }
+  /* 2. Italian layout: a Ctrl chord takes the US CONTROL column of the
+   * key's virtual key (Wine kbd_tables_vkey_to_wchar): ù (VK_OEM_5) 0x1c,
+   * \ (VK_OEM_2) none, ' (VK_OEM_4) 0x1b, ì (VK_OEM_6) 0x1d, < (VK_OEM_102)
+   * 0x1c, è (VK_OEM_1) none, Ctrl+Shift+- (VK_OEM_MINUS) 0x1f, Ctrl+Shift+6
+   * 0x1e, whatever TEXT the transport sends. */
+  uintptr_t original = ActivateKeyboardLayout(0x04100410u, 0);
+  CHECK(original);
+  uintptr_t it = GetKeyboardLayout(0);
+  bk_pump();
+  for (UINT mode = BK_KERNEL; mode <= BK_NONE; mode++) {
+    bk_all_count = 0;
+    static const UINT plain[] = {0x2b, 0x29, 0x0c, 0x0d, 0x56, 0x1a};
+    static const UINT shifted[] = {0x35, 0x07};
+    bk_ctrl_keys(frame, 0, plain, 6, mode);
+    bk_ctrl_keys(frame, 1, shifted, 2, mode);
+    bk_pump();
+    static const WPARAM expect[] = {0x1c, 0x1b, 0x1d, 0x1c, 0x1f, 0x1e};
+    BOOL same = bk_all_count == 6;
+    for (UINT i = 0; same && i < 6; i++) same = bk_all[i] == expect[i] && bk_all_message[i] == WM_CHAR;
+    if (!same) {
+      fprintf(stderr, "fx-bksp Italian Ctrl %s:", bk_mode_name[mode]);
+      for (UINT i = 0; i < bk_all_count; i++) fprintf(stderr, " %02x", (unsigned)bk_all[i]);
+      fprintf(stderr, "\n");
+    }
+    BK_EXPECT(2, same);
+  }
+  {
+    uint8_t keys[256] = {0};
+    WCHAR out[2] = {0};
+    keys[17] = keys[162] = 0x80;
+    BK_EXPECT(2, ToUnicodeEx(0xdc, 0x2b, keys, out, 2, 0, it) == 1 && out[0] == 0x1c);   /* ù */
+    BK_EXPECT(2, ToUnicodeEx(0xbf, 0x29, keys, out, 2, 0, it) == 0);                     /* \ */
+    BK_EXPECT(2, ToUnicodeEx(0xdb, 0x0c, keys, out, 2, 0, it) == 1 && out[0] == 0x1b);   /* ' */
+    BK_EXPECT(2, ToUnicodeEx(0xba, 0x1a, keys, out, 2, 0, it) == 0);                     /* è */
+    keys[16] = keys[160] = 0x80;
+    BK_EXPECT(2, ToUnicodeEx(0xbd, 0x35, keys, out, 2, 0, it) == 1 && out[0] == 0x1f);
+    BK_EXPECT(2, ToUnicodeEx('6', 0x07, keys, out, 2, 0, it) == 1 && out[0] == 0x1e);
+  }
+  /* 5. A keypad character meets a pending dead key as any character does:
+   * dead ^ (Shift+ì), keypad 1, a gives WM_DEADCHAR ^, then ^ 1 a, as
+   * ToUnicodeEx composes the same keys. */
+  bk_numlock(frame, 1);
+  {
+    SetWindowTextA(e1, "");
+    bk_all_count = 0;
+    bk_chord(frame, 0x2a, 0x0d, '^', BK_KERNEL);
+    bk_key(frame, 0x4f, 0, BK_NONE);   /* keypad 1: never a TEXT */
+    bk_key(frame, bk_scan('a'), 'a', BK_KERNEL);
+    bk_pump();
+    static const UINT messages[] = {0x103, WM_CHAR, WM_CHAR, WM_CHAR};
+    static const WPARAM chars[] = {'^', '^', '1', 'a'};
+    BOOL same = bk_all_count == 4;
+    for (UINT i = 0; same && i < 4; i++) same = bk_all[i] == chars[i] && bk_all_message[i] == messages[i];
+    if (!same) {
+      fprintf(stderr, "fx-bksp dead key + keypad:");
+      for (UINT i = 0; i < bk_all_count; i++) fprintf(stderr, " %03x:%02x", bk_all_message[i], (unsigned)bk_all[i]);
+      fprintf(stderr, "\n");
+    }
+    BK_EXPECT(5, same);
+    bk_text_r2(5, e1, "^1a", "dead key + keypad");
+  }
+  {
+    uint8_t keys[256] = {0};
+    WCHAR out[2] = {0};
+    keys[16] = keys[160] = 0x80;
+    BK_EXPECT(5, ToUnicodeEx(0xdd, 0x0d, keys, out, 2, 0, it) == -1 && out[0] == '^');
+    keys[16] = keys[160] = 0;
+    keys[0x90] = 1;
+    BK_EXPECT(5, ToUnicodeEx(0x61, 0x4f, keys, out, 2, 0, it) == 2 && out[0] == '^' && out[1] == '1');
+    BK_EXPECT(5, ToUnicodeEx('A', 0x1e, keys, out, 2, 0, it) == 1 && out[0] == 'a');
+  }
+  CHECK(ActivateKeyboardLayout(0x04090409u, 0));   /* the kbdus.c rows */
+  bk_pump();
+  /* 3. Shift+Ctrl is modification 3: only '2', '6' and VK_OEM_MINUS have
+   * a character there (kbdus.c aVkToWch4); Backspace, Enter, Space and
+   * [ make none; letters stay 0x01..0x1a (Wine). */
+  for (UINT mode = BK_KERNEL; mode <= BK_NONE; mode++) {
+    bk_all_count = 0;
+    static const UINT keys3[] = {0x0e, 0x1c, 0x39, 0x1a, 0x1e, 0x03, 0x07, 0x0c};
+    bk_ctrl_keys(frame, 1, keys3, 8, mode);
+    bk_pump();
+    static const WPARAM expect[] = {0x01, 0x00, 0x1e, 0x1f};
+    BOOL same = bk_all_count == 4;
+    for (UINT i = 0; same && i < 4; i++) same = bk_all[i] == expect[i] && bk_all_message[i] == WM_CHAR;
+    if (!same) {
+      fprintf(stderr, "fx-bksp Ctrl+Shift %s:", bk_mode_name[mode]);
+      for (UINT i = 0; i < bk_all_count; i++) fprintf(stderr, " %02x", (unsigned)bk_all[i]);
+      fprintf(stderr, "\n");
+    }
+    BK_EXPECT(3, same);
+  }
+  {
+    uint8_t keys[256] = {0};
+    WCHAR out[2] = {0};
+    uintptr_t hkl = GetKeyboardLayout(0);
+    keys[17] = keys[162] = keys[16] = keys[160] = 0x80;
+    BK_EXPECT(3, ToUnicodeEx(0x08, 0x0e, keys, out, 2, 0, hkl) == 0);
+    BK_EXPECT(3, ToUnicodeEx(0x0d, 0x1c, keys, out, 2, 0, hkl) == 0);
+    BK_EXPECT(3, ToUnicodeEx(0x20, 0x39, keys, out, 2, 0, hkl) == 0);
+    BK_EXPECT(3, ToUnicodeEx('A', 0x1e, keys, out, 2, 0, hkl) == 1 && out[0] == 1);
+    BK_EXPECT(3, ToUnicodeEx('2', 0x03, keys, out, 2, 0, hkl) == 1 && out[0] == 0);
+    keys[16] = keys[160] = 0;
+    BK_EXPECT(3, ToUnicodeEx(0x08, 0x0e, keys, out, 2, 0, hkl) == 1 && out[0] == 0x7f);
+    BK_EXPECT(3, ToUnicodeEx(0x0d, 0x1c, keys, out, 2, 0, hkl) == 1 && out[0] == '\n');
+    BK_EXPECT(3, ToUnicodeEx(0x20, 0x39, keys, out, 2, 0, hkl) == 1 && out[0] == ' ');
+    BK_EXPECT(3, ToUnicodeEx('2', 0x03, keys, out, 2, 0, hkl) == 0);
+  }
+  /* 6. After more than 64 keys retrieved untranslated (a game, the dialog
+   * manager), SendInput KEYEVENTF_UNICODE still types: no error 1816. */
+  for (UINT k = 0; k < 80; k++) bk_key(frame, 0x0e, '\b', BK_KERNEL);
+  discard();
+  CHECK(u32_thread()->text_count == 64);
+  SetWindowTextA(e1, "");
+  uint8_t inputs[2 * 28] = {0};
+  w32_put32(inputs, 1); w32_put16(inputs + 6, 0xe9); w32_put32(inputs + 8, 4 /* UNICODE */);
+  w32_put32(inputs + 28, 1); w32_put16(inputs + 34, 0xe9); w32_put32(inputs + 36, 6 /* UNICODE | KEYUP */);
+  for (UINT k = 0; k < 3; k++) {
+    SetLastError(0);
+    UINT sent = SendInput(2, inputs, 28);
+    if (sent != 2) fprintf(stderr, "fx-bksp SendInput Unicode: error %u\n", (unsigned)GetLastError());
+    BK_EXPECT(6, sent == 2);
+  }
+  BK_EXPECT(6, u32_thread()->text_count <= 64);
+  bk_pump();
+  bk_text_r2(6, e1, "\xe9\xe9\xe9", "SendInput Unicode after 80 untranslated keys");
+  SetWindowLongA(e1, -4, (LONG)(uintptr_t)bk_edit2_proc);
+  CHECK(ActivateKeyboardLayout(original, 0));
+  bk_pump();
+  CHECK(DestroyWindow(frame));
+  discard();
+  CHECK(!bk_failures);
+  puts("PASS fx-bksp round 2: filtered retrieval keeps unread text, same-ms keys paired by sequence, "
+       "Italian Ctrl by virtual key, Shift+Ctrl modification 3, keypad through dead keys, SendInput Unicode after 64 stale keys");
+}
 static void test_bksp(void) {
   bk_window_cases();
   bk_dialog_cases();
   bk_richedit_case();
+  bk_round2_cases();
   puts("PASS fx-bksp Backspace/Tab/Enter/Esc/Ctrl/keypad WM_CHAR: plain, subclassed and RichEdit edits, "
        "CD-key dialog through IsDialogMessage, kernel TEXT / TEXT 0 / no TEXT");
 }
