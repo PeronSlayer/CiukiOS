@@ -64,13 +64,14 @@ static BOOL key(UINT vk, UINT scan, DWORD flags) {
     HWND h = t->focus && u32_root(u32_window(t->focus)) == root ? t->focus : root->handle;
     DWORD time = u32_ticks();
     LPARAM lp = u32_key_lparam(scan & 255, down, !down, 0);
+    /* fx-cxkeys: accepted VK_PACKET downs must retain their character.
+     * Reserve before posting, so exhaustion fails SendInput without a
+     * keydown whose live text was discarded (or an evicted unread key). */
+    if (down && (!u32_key_reserve(t) || !u32_text_reserve(t, 1))) return 0;
     if (!u32_queue(t->id, h, down ? WM_KEYDOWN : WM_KEYUP, 0xe7 /* VK_PACKET */,
                    lp, QS_KEY, time, u32_pointer)) return 0;
     if (down) {
-      /* fx-bksp round 2: the VK_PACKET key down is a logged key like a
-       * physical one, and its character takes the same buffer path, which
-       * gives up stale text when full: the untranslated keys of a game or of
-       * the dialog manager no longer make SendInput fail with 1816. */
+      /* The reserved key record and character now belong to this packet. */
       UINT seq = u32_key_posted(t, h, WM_KEYDOWN, 0xe7, lp, time);
       u32_text_push(t, (MSG){h, WM_CHAR, (WPARAM)u32_ansi(scan & 0xffff), lp, time, u32_pointer}, seq);
       /* Retain the Unicode text notification for subscribed input clients. */

@@ -183,6 +183,7 @@ __attribute__((weak)) BOOL W32API DeleteFileA(const char *name) {
 #endif
 HANDLE W32API GetProcessHeap(void) { return (HANDLE)1; }
 static unsigned allocations,allocation_calls;
+static unsigned heap_fail_after; /* one-shot input-reservation failure */
 /* One-shot regression hook: recycle a retired GlobalAlloc block, poisoning
  * its old payload so reconstruction must restore the serialized bytes. */
 static HANDLE global_reuse_once;
@@ -190,6 +191,7 @@ static BOOL global_reuse_ready;
 void *W32API HeapAlloc(HANDLE h, DWORD flags, DWORD n) {
   (void)h;
   (void)flags;
+  if (heap_fail_after && !--heap_fail_after) return 0;
   DWORD size = (n + 32 + 4095) & ~4095u;
   DWORD *p = mmap(0, size, PROT_READ | PROT_WRITE,
                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
