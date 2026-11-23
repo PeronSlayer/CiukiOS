@@ -233,23 +233,23 @@ struct u32_thread {
    * (desktop.c u32_wire_token); its mouse input is held until it returns. */
   UINT request_wait;
   UINT winevent_depth;
-  MSG text[64];
+  MSG *text;
   /* fx-bksp round 2: the sequence number of the key down each pending
    * character belongs to (u32_key_posted); TranslateMessage moves exactly
    * that key's characters. */
-  UINT text_seq[64];
-  UINT text_count, dead_accent, dead_layout, key_scan, keyboard_layout;
+  UINT *text_seq;
+  UINT text_count, text_capacity, dead_accent, dead_layout, key_scan, keyboard_layout;
   /* fx-bksp: the last key down made its character itself (a control or
    * keypad key, USER's TranslateMessage character); its TEXT is ignored. */
   BOOL key_typed;
   HWND key_window;
   DWORD key_time, key_lparam;
-  /* fx-bksp round 2: the key downs this thread's USER queued, newest
-   * U32_KEY_LOG of them (input.c), the current key down's number (its TEXT
-   * pairs with it), the retrieval order counter, and the last key down
-   * PeekMessage/GetMessage returned with its number (TranslateMessage). */
-  struct u32_key_record key_log[U32_KEY_LOG];
-  UINT key_log_next, key_seq, key_seq_next, key_removed_next, last_key_seq;
+  /* fx-cxkeys: grow to retain every unread key down; only records known
+   * to have been retrieved can be reclaimed (input.c). Keep the current
+   * key's TEXT identity, retrieval order, and the last returned MSG and its
+   * identity for TranslateMessage. */
+  struct u32_key_record *key_log;
+  UINT key_log_count, key_log_capacity, key_seq, key_seq_next, key_removed_next, last_key_seq;
   MSG last_key;
   LPARAM message_extra; /* fx-gap61 w32r4: Get/SetMessageExtraInfo (w32r4_ports.c) */
   /* fx-q3msg: this thread's record in the queue status page (index + 1),
@@ -488,6 +488,10 @@ void u32_event(const struct desk_packet *);
 void u32_event_release(const struct desk_packet *);
 void u32_input(struct u32_window *, const struct ciuki_input_event *);
 UINT u32_key_posted(struct u32_thread *, HWND, UINT, WPARAM, LPARAM, DWORD);
+BOOL u32_key_reserve(struct u32_thread *);
+BOOL u32_text_reserve(struct u32_thread *, UINT);
+void u32_text_remove(struct u32_thread *, UINT);
+void u32_key_clear(struct u32_thread *);
 struct u32_key_record *u32_key_record(struct u32_thread *, UINT);
 UINT u32_key_retrieved(struct u32_thread *, const MSG *, BOOL);
 UINT u32_key_lookup(struct u32_thread *, const MSG *);

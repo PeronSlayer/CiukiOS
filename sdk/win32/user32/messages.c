@@ -813,26 +813,21 @@ BOOL W32API TranslateMessage(const MSG *m) {
     MSG text = t->text[i];
     UINT text_seq = t->text_seq[i];
     struct u32_key_record *owner = u32_key_record(t, text_seq);
-    /* No record (a key down older than the log): the key's text by window,
-     * time and scan code with the extended bit (lParam bits 16-24). */
+    /* Legacy/untracked input can match by window, time and scan code. A
+     * missing owner is never evidence that some other key was consumed. */
     BOOL mine = seq ? text_seq == seq
                     : !owner && text.hwnd == m->hwnd && text.time == m->time &&
                           !(((DWORD)text.lParam ^ (DWORD)m->lParam) & 0x01ff0000u);
     /* Stale: the text of a key down retrieved before this one and never
      * translated (IsDialogMessage's Tab, a game's keys); a key still queued
      * keeps its text. */
-    BOOL stale = !mine && key && key->removed &&
-                 (owner ? owner->removed && !owner->translated && owner->removed < key->removed
-                        : (int)(text_seq - seq) < 0);
+    BOOL stale = !mine && key && key->removed && owner && owner->removed &&
+                 !owner->translated && (int)(owner->removed - key->removed) < 0;
     if (mine)
       u32_queue(t->id, m->hwnd, text.message, text.wParam, text.lParam,
                 QS_POSTMESSAGE, u32_ticks(), text.pt);
     if (mine || stale) {
-      for (UINT j = i + 1; j < t->text_count; j++) {
-        t->text[j - 1] = t->text[j];
-        t->text_seq[j - 1] = t->text_seq[j];
-      }
-      t->text_count--;
+      u32_text_remove(t, i);
     } else
       i++;
   }

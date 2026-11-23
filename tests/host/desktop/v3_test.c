@@ -1583,8 +1583,33 @@ static void q3keys_count(unsigned from, unsigned window, struct q3keys_seen *see
         else { seen[code].releases++; seen[code].down=0; }
     }
 }
+static void cxkeys_focus_release(void)
+{
+    static const int keys[]={0x1f,0x32,0x39,0x40,DU_KEY_F4,DU_KEY_ESC,DU_KEY_TAB};
+    for (unsigned k=0;k<sizeof(keys)/sizeof(*keys);k++) for (int alt_held=0;alt_held<2;alt_held++) {
+        setup(); int root=peer(10,42), a=create(root,20,1,1,0,0);
+        int other=peer(11,43), b=create(other,21,2,1,0,0);
+        desk_focus(&d,a); desk_focus(&d,b); desk_focus(&d,a); flush();
+        key(keys[k],1); flush();
+        int shortcut=keys[k]==DU_KEY_TAB ? DU_KEY_ESC : DU_KEY_TAB;
+        key(0x38,1); key(shortcut,1); key(shortcut,0); key(0x38,0); flush();
+        assert(d.focus==b && !d.keys[keys[k]] && d.sh.alt_used);
+        if (alt_held) key(0x38,1);
+        unsigned before=fake_sent;
+        key(keys[k],0); flush();
+        struct q3keys_seen seen[0x201]; memset(seen,0,sizeof(seen));
+        q3keys_count(before,d.clients[b].v3_id,seen);
+        if (seen[keys[k]].releases!=1) fprintf(stderr,"fx-cxkeys focus release missing: key=%#x alt=%d\n",keys[k],alt_held);
+        assert(seen[keys[k]].releases==1 && !seen[keys[k]].presses);
+        assert(!seen[shortcut].presses && !seen[shortcut].releases);
+        if (alt_held) key(0x38,0);
+        cleanup();
+    }
+    puts("PASS fx-cxkeys focus release: held keys reach the new focus, shortcut releases stay with shell");
+}
 static void q3keys_stale_alt(void)
 {
+    cxkeys_focus_release();
     /* Quake III demo default.cfg: arrows/WASD move, Space +moveup, C +movedown,
      * Ctrl +attack, Shift +speed, Tab +scores, M as typed by a player. */
     static const int keys[]={0x11,0x1f,0x1e,0x20,0x39,0x1d,0x2a,0x0f,0x148,0x150,0x14b,0x14d,0x2e,0x32};
