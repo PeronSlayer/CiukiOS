@@ -164,18 +164,45 @@ DWORD API dd_add(DD *c) {
   GUARD;
   return ++((struct dd_object *)c->owner)->refs;
 }
-/* fx-wormsdd (direct3d.c): no surface (also an orphaned implicit one) or
- * palette of D, and no clipper of D or of DirectDrawCreateClipper, is
- * alive: nothing the program holds would reach Wine's DirectDraw after D is
- * handed over to it. */
-BOOL dd_device_pristine(struct dd_device *d) {
+/* fx-wormsdd round 2 (direct3d.c; Codex review P1). A clipper belongs to
+ * no DirectDraw object: Wine 9 ddraw7_CreateClipper is DirectDrawCreateClipper
+ * (dlls/ddraw/ddraw.c 3481-3488), struct ddraw_clipper holds no DirectDraw
+ * (ddraw_private.h 401-408), and ddraw_surface7_SetClipper (surface.c 4585)
+ * attaches any clipper through unsafe_impl_from_IDirectDrawClipper, which
+ * asserts Wine's vtable (clipper.c 389-396). Palettes are the same
+ * (ddraw_surface_set_palette, surface.c 523, checks no owner), and Blt,
+ * BltFast and AddAttachedSurface take any surface. So no authored object of
+ * any DirectDraw object may survive into a process where Wine's objects
+ * live: D is handed over only as the one authored object alive (no other
+ * DirectDraw object, no surface, palette or clipper whoever created it;
+ * forwarders are Wine's side), and a proven process creates Wine's objects
+ * only while no authored object is alive. */
+BOOL dd_handover_ready(struct dd_device *d) {
   for (struct dd_object *o = objects; o; o = o->next)
-    if ((o->kind == 2 && ((struct dd_surface *)o)->device == d) ||
-        (o->kind == 3 && ((struct dd_palette *)o)->creator == d) ||
-        (o->kind == 4 && (!((struct dd_clipper *)o)->creator ||
-                          ((struct dd_clipper *)o)->creator == d)))
+    if (o != &d->base && o->kind != DD_KIND_FORWARD)
       return 0;
   return 1;
+}
+BOOL dd_authored_alive(void) {
+  for (struct dd_object *o = objects; o; o = o->next)
+    if (o->kind != DD_KIND_FORWARD)
+      return 1;
+  return 0;
+}
+/* The object's interface by its vtable: a foreign interface (Wine's, in an
+ * explicit ddraw-wined3d process where both DirectDraws live) is never read
+ * as an authored layout (its kind field would be some Wine member). */
+BOOL dd_interface_is(const DD *i, DWORD kind) {
+  if (!i)
+    return 0;
+  const void *const *vt = i->vt;
+  if (kind == 2) {
+    for (unsigned g = 0; g < 5; g++)
+      if (vt == dd_surface_vt[g])
+        return 1;
+    return 0;
+  }
+  return (kind == 3 && vt == dd_palette_vt) || (kind == 4 && vt == dd_clipper_vt);
 }
 BOOL dd_unlink(struct dd_object *o) {
   struct dd_object **slot = &objects;
@@ -346,8 +373,8 @@ DDRESULT dd_create_palette(DD *c, DWORD flags, PALETTEENTRY *entries, DD **out,
     return DDERR_OUTOFMEMORY;
   DWORD gen = 1;
   const void *const *vt = dd_palette_vt;
+  (void)c;
   dd_init(&p->base, 3, sizeof(*p), &gen, &vt, 1);
-  p->creator = c ? c->owner : 0;
   p->flags = flags;
   w32_copy(p->colors, entries, 1024);
   *out = &p->base.interfaces[0];
@@ -499,8 +526,7 @@ static DDRESULT API clip_set_hwnd(DD *c, DWORD flags, uintptr_t hwnd) {
 const void *const dd_clipper_vt[] = {dd_query,     dd_add,    dd_release,
                                      clip_list,    clip_hwnd, clip_init,
                                      clip_changed, clip_set,  clip_set_hwnd};
-static DDRESULT create_clipper(DWORD flags, DD **out, void *outer,
-                               struct dd_device *creator) {
+static DDRESULT create_clipper(DWORD flags, DD **out, void *outer) {
   GUARD;
   if (!out)
     return DDERR_INVALIDPARAMS;
@@ -516,20 +542,23 @@ static DDRESULT create_clipper(DWORD flags, DD **out, void *outer,
   const void *const *vt = dd_clipper_vt;
   dd_init(&p->base, 4, sizeof(*p), &gen, &vt, 1);
   p->initialized = 1;
-  p->creator = creator;
   *out = &p->base.interfaces[0];
   return 0;
 }
-/* fx-wormsdd: in a proven Direct3D process the clipper is Wine's, as the
- * DirectDraw objects created from then on (direct3d.c): clippers attach to
- * any object's surfaces, and Wine's surfaces accept only Wine's clippers. */
+/* fx-wormsdd: in a proven Direct3D process without authored objects the
+ * clipper is Wine's, as the DirectDraw objects created then (direct3d.c):
+ * clippers attach to any object's surfaces, and Wine's surfaces accept only
+ * Wine's clippers. IDirectDraw::CreateClipper of an authored object (only
+ * reachable while that object lives, so never beside Wine's objects) and of
+ * a forwarder (Wine's own CreateClipper) are the same function, as in Wine. */
 DDRESULT API DirectDrawCreateClipper(DWORD flags, DD **out, void *outer) {
   DDRESULT(API * wine)(DWORD, DD **, void *) =
       dd_direct3d_forward("DirectDrawCreateClipper");
   if (wine)
     return wine(flags, out, outer);
-  return create_clipper(flags, out, outer, 0);
+  return create_clipper(flags, out, outer);
 }
 DDRESULT dd_create_clipper(DD *c, DWORD flags, DD **out, void *outer) {
-  return create_clipper(flags, out, outer, c ? c->owner : 0);
+  (void)c;
+  return create_clipper(flags, out, outer);
 }

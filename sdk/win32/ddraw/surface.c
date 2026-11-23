@@ -638,7 +638,8 @@ static DDRESULT API set_palette(DD *c, DD *palette) {
   struct dd_surface *s = c->owner;
   if (s->dib.bpp != 8)
     return DDERR(320);
-  if (palette && palette->kind != 3)
+  /* fx-wormsdd round 2: by vtable (objects.c dd_interface_is). */
+  if (palette && !dd_interface_is(palette, 3))
     return DDERR_INVALIDPARAMS;
   struct dd_palette *p = palette ? palette->owner : 0;
   if (p)
@@ -664,7 +665,7 @@ static DDRESULT API get_palette(DD *c, DD **out) {
 }
 static DDRESULT API set_clipper(DD *c, DD *clipper) {
   GUARD;
-  if (clipper && clipper->kind != 4)
+  if (clipper && !dd_interface_is(clipper, 4))
     return DDERR_INVALIDPARAMS;
   struct dd_surface *s = c->owner;
   if (clipper)
@@ -720,7 +721,7 @@ static DDRESULT API get_key(DD *c, DWORD flags, DDKEY *out) {
 }
 static DDRESULT API add_attached(DD *c, DD *other) {
   GUARD;
-  if (!other || other->kind != 2)
+  if (!dd_interface_is(other, 2))
     return DDERR_INVALIDPARAMS;
   struct dd_surface *s = c->owner, *b = other->owner;
   if (s == b || s->count >= 3 || b->device != s->device ||

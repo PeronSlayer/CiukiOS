@@ -180,7 +180,8 @@ static BOOL blt_disjoint(const RECT *rects, DWORD n) {
 DDRESULT API dd_blt(DD *c, const RECT *dest, DD *source, const RECT *src,
                     DWORD flags, const DDFX *fx) {
   GUARD;
-  if (!c || c->kind != 2 || (source && source->kind != 2))
+  /* fx-wormsdd round 2: the source by vtable (objects.c dd_interface_is). */
+  if (!c || c->kind != 2 || (source && !dd_interface_is(source, 2)))
     return DDERR_INVALIDPARAMS;
   struct dd_surface *d = c->owner, *s = source ? source->owner : 0;
   if (flags & ~(DDBLT_COLORFILL | DDBLT_DDFX | DDBLT_KEYDEST |
@@ -356,7 +357,7 @@ done:
 DDRESULT API dd_blt_fast(DD *c, DWORD x, DWORD y, DD *source, const RECT *src,
                          DWORD flags) {
   GUARD;
-  if (!c || !source || source->kind != 2 || c->kind != 2 || (flags & ~0x33u))
+  if (!c || !dd_interface_is(source, 2) || c->kind != 2 || (flags & ~0x33u))
     return DDERR_INVALIDPARAMS;
   struct dd_surface *d = c->owner, *s = source->owner;
   if (d->clipper)
