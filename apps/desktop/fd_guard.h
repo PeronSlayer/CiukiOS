@@ -7,8 +7,16 @@
 #ifndef DESK_FD_GUARD_H
 #define DESK_FD_GUARD_H
 enum { DESK_FD_DISPLAY = 1, DESK_FD_INPUT, DESK_FD_OUTPUT };
-void desk_fd_guard(int fd, unsigned role) __attribute__((weak));
-void desk_fd_unguard(int fd) __attribute__((weak));
-unsigned desk_fd_guarded(int fd) __attribute__((weak));
-unsigned desk_fd_guard_refusals(void) __attribute__((weak));
+/* fd_guard.c defines DESK_FD_GUARD_IMPL: its definitions are strong and win over the empty weak ones of
+ * compositor.c, which libdeskui users (logon-ui, demos) link without the guard: the SDK checker refuses
+ * undefined weak symbols. */
+#ifdef DESK_FD_GUARD_IMPL
+#define DESK_FD_GUARD_LINK
+#else
+#define DESK_FD_GUARD_LINK __attribute__((weak))
+#endif
+void desk_fd_guard(int fd, unsigned role) DESK_FD_GUARD_LINK;
+void desk_fd_unguard(int fd) DESK_FD_GUARD_LINK;
+unsigned desk_fd_guarded(int fd) DESK_FD_GUARD_LINK;
+unsigned desk_fd_guard_refusals(void) DESK_FD_GUARD_LINK;
 #endif

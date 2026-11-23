@@ -31,6 +31,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <ciuki/abi.h>
+#define DESK_FD_GUARD_IMPL
 #include "fd_guard.h"
 
 int __real_close(int fd);

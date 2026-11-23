@@ -2,6 +2,12 @@
  * Integer-only CPU compositor. All drawing is clipped before pixel access. */
 #include "desktop.h"
 #include "fd_guard.h"
+/* fx-picfreeze round 2: empty fallbacks for programs that link libdeskui without fd_guard.c (the desktop's
+ * strong definitions win); the SDK checker refuses undefined weak symbols. */
+__attribute__((weak)) void desk_fd_guard(int fd, unsigned role) { (void)fd; (void)role; }
+__attribute__((weak)) void desk_fd_unguard(int fd) { (void)fd; }
+__attribute__((weak)) unsigned desk_fd_guarded(int fd) { (void)fd; return 0u; }
+__attribute__((weak)) unsigned desk_fd_guard_refusals(void) { return 0u; }
 #include "saver.h"
 #include <ciuki/present_abi.h>
 #include <errno.h>
