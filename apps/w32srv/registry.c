@@ -572,7 +572,8 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
     if (a.op == W32R_SHUTDOWN) { r.error = shutdown_call(s, pid, &a, path, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op == W32R_HIVE) { r.error = *name ? 87 : wr_hive_call(s, pid, &a, path, data, &r, bytes, cap - sizeof(r)); goto done; }
     if (a.op >= W32R_ATOM_ADD) {
-        if (cap < sizeof(r) + W32R_DATA + W32R_NAME) { r.error = 87; goto done; }
+        /* fx-xprocwin round 7: the reply this operation can have (server.h). */
+        if (cap < sizeof(r) + w32r_directory_reply_max(a.op)) { r.error = 87; goto done; }
         r.error = wr_directory_call(s, pid, &a, name, data, &r, bytes); goto done;
     }
     if (a.op == W32R_USERNAME) {

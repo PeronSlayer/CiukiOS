@@ -112,6 +112,41 @@ static uint64_t coarse_monotonic(void)
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
     return (uint64_t)t.tv_sec*1000000000ull+(uint32_t)t.tv_nsec;
 }
+/* fx-xprocwin round 2: the parent chain of PID from one kernel snapshot
+ * (SetForegroundWindow: "The calling process was started by the foreground
+ * process"). A process whose creator has ended belongs to the supervisor
+ * (pid 1): the chain ends there and its age is reported (struct
+ * desk_fg_chain); so is whether INPUT_PID still runs. */
+static const struct ciuki_proc_record *proc_find_record(const struct ciuki_proc_record *r, unsigned n, uint32_t pid)
+{
+    for (unsigned k=0;k<n;k++) if (r[k].pid==pid && r[k].state!=CIUKI_PROC_ZOMBIE) return &r[k];
+    return NULL;
+}
+static int process_chain(struct desktop *d, uint32_t pid, uint32_t input_pid, struct desk_fg_chain *out)
+{
+    (void)d;
+    static struct { struct ciuki_proc_system system; struct ciuki_proc_record records[CIUKI_PROCESS_MAX]; } list;
+    int count=ciuki_proc_list(&list,sizeof(list));
+    if (count<0 || (unsigned)count!=list.system.records || list.system.records>CIUKI_PROCESS_MAX ||
+        list.system.version!=CIUKI_PROC_VERSION || list.system.size!=sizeof(list.system)) return -EIO;
+    unsigned n=list.system.records;
+    const struct ciuki_proc_record *at=proc_find_record(list.records,n,pid);
+    if (!at) return -ESRCH;
+    out->count=0; out->orphan_age_ns=UINT64_MAX;
+    out->input_alive=input_pid && proc_find_record(list.records,n,input_pid)!=NULL;
+    while (out->count<DESK_FG_ANCESTORS) {
+        if (at->ppid==1 && at->pid!=1) {   /* its creator has ended */
+            if (list.system.tick_hz && list.system.total_ticks>=at->start_tick)
+                out->orphan_age_ns=(list.system.total_ticks-at->start_tick)*(1000000000ull/list.system.tick_hz);
+            break;
+        }
+        if (!at->ppid || at->ppid==at->pid) break;
+        out->up[out->count++]=at->ppid;
+        at=proc_find_record(list.records,n,at->ppid);
+        if (!at) break;
+    }
+    return 0;
+}
 static uint64_t monotonic(void);
 /* fx-animsmooth: the compositor thread's frame boost while a window
  * animation runs (abi.h CIUKI_PRIORITY_FRAME; client.c desk_animation_tick). */
@@ -867,6 +902,8 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
     c->awaiting_frame=desk_program_graphical(program->name);
     c->initial_show=d->launch_show;
     c->launch_origin=d->launch_request.origin;
+    /* fx-xprocwin round 2: started for the user, it may take the foreground (client.c desk_fg_allowed). */
+    c->fg_grant_ns=desk_fg_request_grants(d) ? (d->now_ns ? d->now_ns : 1) : 0;
     c->launched_ns=monotonic();
     c->launch_input_ns=click_ns;
     /* fx-animfluid round 2: a launch the user clicked remembers the box under
@@ -1681,6 +1718,77 @@ static int power_machine_migrate(int own_hibernate)
 #endif
 }
 #include "storage_reads.inc"
+/* ---- fx-xprocwin round 3: HKCU\Control Panel\Desktop foreground values ----
+ * foreground_settings.h. At logon (settings_load) the user's hive is read
+ * once the Win32 service answers: a value there is the user's, as Windows
+ * reads it at logon, and desktop.cfg follows it; a value only desktop.cfg
+ * has (saved before round 3) is written to the hive. SPIF_UPDATEINIFILE marks
+ * the changed value (client.c DESK_FG_SET_TIMEOUT/_FLASH) and this job
+ * writes it. One job at a time, never on the frame thread; a registry that
+ * cannot be reached yet is tried again every two seconds, at most 30 times
+ * for the logon read. */
+#include "foreground_settings.h"
+_Static_assert(DESK_FG_REG_TIMEOUT==DESK_FG_REGISTRY_HAS_TIMEOUT && DESK_FG_REG_FLASH==DESK_FG_REGISTRY_HAS_FLASH,
+               "one bit per foreground value");
+extern uint32_t desk_w32_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *) __attribute__((weak));
+static struct {
+    struct cp_job job;
+    int logon, read_error, write_error;
+    unsigned mask, attempts;
+    struct desk_fg_registry values, found;
+    uint64_t retry_ns;
+} fg_registry;
+static void fg_registry_work(void *unused)
+{
+    (void)unused; desk_worker_role("foreground-registry");
+    fg_registry.read_error=fg_registry.logon ? desk_fg_registry_read(desk_w32_exchange,&fg_registry.found) : 0;
+    fg_registry.write_error=fg_registry.mask ? desk_fg_registry_write(desk_w32_exchange,&fg_registry.values,fg_registry.mask) : 0;
+}
+static void fg_registry_service(struct desktop *d)
+{
+    struct desk_fg *f=&d->fg;
+    if (cp_job_ready(&fg_registry.job)) {
+        cp_job_finish(&fg_registry.job);
+        if (fg_registry.write_error) {
+            f->registry_dirty|=fg_registry.mask;   /* written again with the next attempt */
+            fprintf(stderr,"[desktop] foreground registry write mask=%u error=%d\n",fg_registry.mask,fg_registry.write_error);
+        }
+        if (fg_registry.logon) {
+            int unreachable=fg_registry.read_error==-EPIPE || fg_registry.read_error==-ENOSYS;
+            if (!fg_registry.read_error) {
+                const struct desk_fg_registry *v=&fg_registry.found;
+                f->registry_logon=0;
+                /* A value set meanwhile (SPIF_UPDATEINIFILE, still dirty) wins. */
+                if ((v->present&DESK_FG_REGISTRY_HAS_TIMEOUT) && !(f->registry_dirty&DESK_FG_REG_TIMEOUT)) {
+                    f->timeout_ms=v->timeout_ms;
+                    if (!d->sh.cfg.foreground_lock_set || d->sh.cfg.foreground_lock_timeout!=(int)v->timeout_ms) {
+                        d->sh.cfg.foreground_lock_set=1; d->sh.cfg.foreground_lock_timeout=(int)v->timeout_ms; d->sh.want_save=1;
+                    }
+                } else if (d->sh.cfg.foreground_lock_set && !(v->present&DESK_FG_REGISTRY_HAS_TIMEOUT)) f->registry_dirty|=DESK_FG_REG_TIMEOUT;
+                if ((v->present&DESK_FG_REGISTRY_HAS_FLASH) && !(f->registry_dirty&DESK_FG_REG_FLASH)) {
+                    f->flash_count=v->flash_count;
+                    if (!d->sh.cfg.foreground_flash_set || d->sh.cfg.foreground_flash_count!=(int)v->flash_count) {
+                        d->sh.cfg.foreground_flash_set=1; d->sh.cfg.foreground_flash_count=(int)v->flash_count; d->sh.want_save=1;
+                    }
+                } else if (d->sh.cfg.foreground_flash_set && !(v->present&DESK_FG_REGISTRY_HAS_FLASH)) f->registry_dirty|=DESK_FG_REG_FLASH;
+            } else if (!unreachable || fg_registry.attempts>=30) {
+                f->registry_logon=0;
+                fprintf(stderr,"[desktop] foreground registry read error=%d attempts=%u\n",fg_registry.read_error,fg_registry.attempts);
+            }
+        }
+        if (fg_registry.read_error || fg_registry.write_error) fg_registry.retry_ns=d->now_ns+2000000000ull;
+    }
+    if (fg_registry.job.started || !desk_w32_exchange || !d->shell || d->sh.gate || d->power.state) return;
+    if (!f->registry_logon && !f->registry_dirty) return;
+    if (fg_registry.retry_ns && d->now_ns<fg_registry.retry_ns) return;
+    fg_registry.retry_ns=0;
+    fg_registry.logon=f->registry_logon;
+    fg_registry.attempts=fg_registry.logon ? fg_registry.attempts+1 : 0;
+    fg_registry.mask=f->registry_logon ? 0 : f->registry_dirty;   /* the logon read first: it may change what to write */
+    fg_registry.values=(struct desk_fg_registry){.timeout_ms=f->timeout_ms,.flash_count=f->flash_count};
+    if (cp_job_start(&fg_registry.job,fg_registry_work,NULL,d->wake,d->wake_ctx)) { fg_registry.retry_ns=d->now_ns+2000000000ull; return; }
+    f->registry_dirty&=~fg_registry.mask;
+}
 static void settings_save_failed(struct desktop *d,int error);
 static void settings_load(struct desktop *d)
 {
@@ -1697,6 +1805,12 @@ static void settings_load(struct desktop *d)
     settings_snapshot_error=0;
     if (user_worker.settings_present) settings_snapshot_loaded=1;
     d->sh.cfg=user_worker.settings;
+    desk_spi_durable_end(d);   /* fx-xprocwin round 5: a new session has no session-only SPI write */
+    /* fx-xprocwin round 2: the saved foreground lock settings, else the Windows defaults. */
+    d->fg.timeout_ms=d->sh.cfg.foreground_lock_set ? (uint32_t)d->sh.cfg.foreground_lock_timeout : DESK_FG_LOCK_TIMEOUT_MS;
+    d->fg.flash_count=d->sh.cfg.foreground_flash_set ? (uint32_t)d->sh.cfg.foreground_flash_count : DESK_NOTICE_FLASH_COUNT;
+    /* fx-xprocwin round 3: the user's HKCU\Control Panel\Desktop values follow (fg_registry_service). */
+    d->fg.registry_logon=1; d->fg.registry_dirty=0; fg_registry.attempts=0; fg_registry.retry_ns=0;
     desk_syscolors_end(d);   /* fx-sshchk round 8: SetSysColors lasts one session (Microsoft Learn) */
     int rejected=user_worker.settings_rejected;
     if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
@@ -1729,9 +1843,14 @@ static int theme_poll_async(struct desktop *d,uint64_t now)
     static struct ciuki_settings incoming;
     cfg_defaults(&incoming);
     if(!error) (void)cfg_parse(&incoming,text,n);
-    int changed=strcmp(d->sh.cfg.theme,incoming.theme) || d->sh.cfg.document_icon!=incoming.document_icon || d->sh.cfg.recycle_icon!=incoming.recycle_icon || d->sh.cfg.pointer_scheme!=incoming.pointer_scheme || d->sh.cfg.desktop_color!=incoming.desktop_color || d->sh.cfg.appearance_set!=incoming.appearance_set ||
-        memcmp(&d->sh.cfg.appearance,&incoming.appearance,sizeof(incoming.appearance));
+    /* fx-xprocwin round 5: a program's session-only SystemParametersInfo write is not in the file; compare
+     * with the record the file should hold, and a different one (another writer) ends the session's. */
+    static struct appearance durable; int durable_set; uint32_t durable_colour;
+    desk_spi_durable_view(d,&durable,&durable_set,&durable_colour);
+    int changed=strcmp(d->sh.cfg.theme,incoming.theme) || d->sh.cfg.document_icon!=incoming.document_icon || d->sh.cfg.recycle_icon!=incoming.recycle_icon || d->sh.cfg.pointer_scheme!=incoming.pointer_scheme || durable_colour!=incoming.desktop_color || durable_set!=incoming.appearance_set ||
+        memcmp(&durable,&incoming.appearance,sizeof(incoming.appearance));
     if(!changed) return 0;
+    desk_spi_durable_end(d);
     strcpy(d->sh.cfg.theme,incoming.theme); d->sh.cfg.appearance=incoming.appearance;
     d->sh.cfg.appearance_set=incoming.appearance_set; d->sh.cfg.desktop_color=incoming.desktop_color;
     d->sh.cfg.pointer_scheme=incoming.pointer_scheme; d->sh.cfg.document_icon=incoming.document_icon; d->sh.cfg.recycle_icon=incoming.recycle_icon;
@@ -1782,7 +1901,7 @@ static int shutdown_wait(struct desktop *d)
 {
     master_candidate_latest(d); /* fx-9b: a press after the last mixer poll too */
     if (d->mixer_reply_active || master_candidate_save(d->mixer_fd)) return 0; /* fx-9b: the last key change first */
-    if (custom_busy() || media_busy() || media_remove_busy() || observer_repair_busy() || shell_reads.job.started) return 0;
+    if (custom_busy() || media_busy() || media_remove_busy() || observer_repair_busy() || shell_reads.job.started || fg_registry.job.started) return 0;
     if (desk_autoplay_busy(d)) return 0;
     if (desk_folder_busy(d)) return 0;
     if (wallpaper_worker_started && desk_wall_worker_busy(&wallpaper_worker)) return 0;
@@ -3751,6 +3870,7 @@ static void shell_service(struct desktop *d)
             int previous_default=sh->cfg.keyboard_default;
             cfg_defaults(&sh->cfg);
             int rejected=reload_error ? 0 : cfg_parse(&sh->cfg,reload_text,reload_size);
+            desk_spi_durable_end(d);   /* fx-xprocwin round 5: the file's appearance is the session's again */
             desk_layout_reload(d,previous_default);
             if (keep) desk_shell_positions_keep(d,&unsaved);
             if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
@@ -3855,6 +3975,7 @@ static void shell_service(struct desktop *d)
     }
     if (!sh->gate) links_service(d); /* submit new Run/Browse work before sleeping */
     shell_reads_service(d);
+    fg_registry_service(d);   /* fx-xprocwin round 3 */
     desktop_wait("shell-done");
 }
 __attribute__((weak)) int desk_startup_begin(int skip) { (void)skip; return -ENOSYS; }
@@ -4100,6 +4221,10 @@ struct links_worker {
     int repair_ui_answer; /* UI-only answer retained until mailbox acquisition */
     char repair_source[FM_PATH],repair_target[260];
     unsigned requested_origin, completed_origin; /* fx-autorun: DESK_LAUNCH_* of the queued record launch */
+    /* fx-xprocwin round 3: the requester could set the foreground when it
+     * asked (desk_fg_request_grants); a queued launch, shell-open, install or
+     * File > Send hands that right on to the process it starts, or not. */
+    int requested_fg, completed_fg;
     struct desk_link_entry published[DESK_LINKS], scratch[DESK_LINKS];
     struct link_stamp published_stamps[DESK_LINKS], scratch_stamps[DESK_LINKS];
 };
@@ -4315,7 +4440,7 @@ static int links_edit_once(struct links_worker *w)
 /* fx-gap61 axr3: File > Send of Paint and WordPad. Windows 98 calls MAPISendDocuments on the default MAPI client; here that is the
  * Software\Clients\Mail client Files' Send To uses (fm_mail_send), and CiukiOS Mail when none is registered. 0 started, native=1 for
  * CiukiOS Mail, -errno on failure. */
-static int mail_send_once(const char *file,int *native)
+static int mail_send_once(const char *file,int *native,int foreground)
 {
     struct desk_launch_record *r=malloc(sizeof(*r)); char *draft=malloc(FM_PATH),folder[256];
     if(!r || !draft) { free(r); free(draft); return -ENOMEM; }
@@ -4324,7 +4449,7 @@ static int mail_send_once(const char *file,int *native)
     int e=fm_mail_send(fm_native_vfs(),file,dir,r,draft,NULL);
     if(e==FM_MAIL_SEND_NATIVE) { *native=1; e=0; }
     else if(!e) {
-        e=ciuki_win32_shell_launch_origin(r,0);   /* as Files' Send To (shell-open): no AutoPlay origin */
+        e=ciuki_win32_shell_launch_origin(r,foreground ? 0u : DESK_LAUNCH_NO_FOREGROUND);   /* as Files' Send To (shell-open): no AutoPlay origin */
         if(e<0)(void)unlink(draft); else e=0;
     }
     free(r); free(draft); return e;
@@ -4375,7 +4500,8 @@ static void *links_thread(void *arg)
         else if (history) { w->history_requested=0; w->history_busy=1; }
         else if (browse) { w->browse_requested=0; w->browse_busy=1; }
         else if (launch) { memcpy(path,w->source,sizeof(path)); w->launch_requested=0; w->launch_busy=1;
-            w->completed_origin=launch==3 ? w->requested_origin : 0; w->requested_origin=0; }
+            w->completed_origin=launch==3 ? w->requested_origin : 0; w->requested_origin=0;
+            w->completed_fg=w->requested_fg; w->requested_fg=1; }
         else { w->scan_requested=0; games=w->games_requested; w->games_requested=0; w->scanning=1; }
         pthread_mutex_unlock(&w->mutex);
         if(edit){
@@ -4408,7 +4534,7 @@ static void *links_thread(void *arg)
             pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else if (launch==5) {
             /* fx-gap61 axr3: File > Send. The registered mail client gets the draft off the event loop; no client: CiukiOS Mail. */
-            int native=0, result=mail_send_once(path,&native);
+            int native=0, result=mail_send_once(path,&native,w->completed_fg);
             pthread_mutex_lock(&w->mutex);
             w->mail_result=result; w->mail_native=native; snprintf(w->mail_file,sizeof(w->mail_file),"%s",path);
             w->mail_done=1; w->launch_busy=0; pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
@@ -4442,7 +4568,7 @@ static void *links_thread(void *arg)
             }
             /* A direct executable launch has no shortcut file to repair. */
             if(!result && link_cancelled(w))result=-ECANCELED;
-            if (!result) result=ciuki_win32_shell_launch_origin(r,w->completed_origin);
+            if (!result) result=ciuki_win32_shell_launch_origin(r,w->completed_origin|(w->completed_fg ? 0u : DESK_LAUNCH_NO_FOREGROUND));
             free(r);
             /* fx-w32first: a launch rescans the shortcuts only when it rewrote one
              * (a repaired target). The full walk otherwise ran during every
@@ -4697,6 +4823,7 @@ static int link_launch_async(struct desktop *d,const struct desk_launch_record *
     if (!desk_launch_valid(record)) { pthread_mutex_unlock(&w->mutex); return -EINVAL; }
     if (source) { snprintf(w->source,sizeof(w->source),"%s",source); w->launch_requested=1;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); w->requested_origin=0; }
     else { w->requested_record=*record; w->launch_requested=3;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); w->requested_origin=d->launch_request.origin; }
+    w->requested_fg=desk_fg_request_grants(d);   /* fx-xprocwin round 3 */
     d->launch_link_until=d->now_ns+5000000000ull;
     desk_cursor_update(d);
     pthread_cond_signal(&w->changed); pthread_mutex_unlock(&w->mutex); return 0;
@@ -4723,7 +4850,7 @@ static int mail_send_path(struct desktop *d,const char *file)
     if (pthread_mutex_trylock(&w->mutex)) return -EBUSY;
     int e=0;
     if (w->launch_requested || w->launch_busy || w->completed || w->mail_done) e=-EBUSY;
-    else { strcpy(w->source,file); w->launch_requested=5; __atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); pthread_cond_signal(&w->changed); }
+    else { strcpy(w->source,file); w->launch_requested=5; w->requested_fg=desk_fg_request_grants(d); __atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); pthread_cond_signal(&w->changed); }
     pthread_mutex_unlock(&w->mutex); return e;
 }
 static int shell_open_path(struct desktop *d,const char *path)
@@ -4737,6 +4864,7 @@ static int shell_open_path(struct desktop *d,const char *path)
     if (w->launch_requested || w->launch_busy || w->completed) e=-EBUSY;
     else {
         d->launch_link_until=d->now_ns+5000000000ull; desk_cursor_update(d); strcpy(w->source,path); w->launch_requested=4;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE);
+        w->requested_fg=desk_fg_request_grants(d);   /* fx-xprocwin round 3: the requester's right, kept by the queue */
         w->open_requested=(d->launch_request.origin==DESK_LAUNCH_CLIENT && d->launch_request.opcode==DESK_LAUNCH) ||
                           d->launch_request.origin==DESK_LAUNCH_BRIDGE;   /* fx-sshfix L6: the bridge's reply waits */
         if (w->open_requested) { w->open_request=d->launch_request; d->launch_deferred=1; }   /* filesperf3: TASK_RESULT at completion */
@@ -4761,7 +4889,7 @@ static int install_program(struct desktop *d,const char *path)
     int e=0;
     if(w->launch_requested || w->launch_busy || w->completed)e=-EBUSY;
     else if(strlen(path)>=sizeof(w->source))e=-ENAMETOOLONG;
-    else {d->launch_link_until=d->now_ns+5000000000ull;desk_cursor_update(d);strcpy(w->source,path);w->launch_requested=2;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE);pthread_cond_signal(&w->changed);}
+    else {d->launch_link_until=d->now_ns+5000000000ull;desk_cursor_update(d);strcpy(w->source,path);w->launch_requested=2;w->requested_fg=desk_fg_request_grants(d);__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE);pthread_cond_signal(&w->changed);}
     pthread_mutex_unlock(&w->mutex);return e;
 }
 static void links_start(struct desktop *d)
@@ -4776,6 +4904,7 @@ static void links_start(struct desktop *d)
 #endif
     snprintf(w->profile_programs,sizeof(w->profile_programs),"%s",d->sh.profile.programs); /* sec-user-05 */
     w->scan_requested=w->games_requested=1; /* the first scan also queries the bundled games */
+    w->requested_fg=1;   /* fx-xprocwin round 3: every request sets it */
     fm_registry_exchange=desk_w32_exchange;
     du_registry_exchange=desk_w32_exchange;   /* fx-sshchk round 5: the shell's dialogs read Folder Options there */
     du_file_icon_registry=fm_registry_get;
@@ -4807,7 +4936,11 @@ static void links_service(struct desktop *d)
     }
     if (d->scheme_registry_dirty && !w->scheme_requested && !w->scheme_busy && d->now_ns>=w->scheme_retry_ns) {
         static struct appearance want;   /* the desktop is one thread; keep the frame small */
-        cfg_win32_appearance(&d->sh.cfg,&want,1);
+        /* fx-xprocwin round 5: HKCU holds the durable scheme, not a program's session-only SPI write
+         * (Wine 10.0 sysparams.c save_entry: without SPIF_UPDATEINIFILE only the volatile key). */
+        static struct ciuki_settings durable;
+        desk_preferences_persistent(d,&durable);
+        cfg_win32_appearance(&durable,&want,1);
         d->scheme_registry_dirty=0;
         if (!w->scheme_written || memcmp(&want,&w->scheme_last,sizeof(want))) {
             w->scheme=want; w->scheme_requested=1; pthread_cond_signal(&w->changed);
@@ -5157,6 +5290,7 @@ int main(int argc, char **argv)
     du_clip_bind(desk_clip_local,d);
     d->now_ns=monotonic(); /* startup notifications use the same clock as service turns */
     d->time_ns=monotonic; d->cpu_ns=process_cpu; d->frame_boost=frame_boost;
+    d->process_chain=process_chain;   /* fx-xprocwin round 2 */
     d->screen_control=screen_control; d->monitor_power=monitor_power; d->lfb_bytes_per_pixel=(info.bpp+7)/8;
     d->accel=ciuki_display_accel;
     d->accel_info=ciuki_display_accel_info;

@@ -60,6 +60,10 @@ static void route(struct desktop *d, int i, unsigned op, const struct ciuki_inpu
 {
     struct ciuki_message m;
     if (op==DESK_KEY) key_record(d,i,e);
+    /* fx-xprocwin round 2: the process that received the last input event
+     * (SetForegroundWindow); a press only, not a release or a repeat. */
+    if (i>=0 && ((op==DESK_KEY && e->type==CIUKI_INPUT_KEY && e->value==1) || (op==DESK_BUTTON && e->value)))
+        desk_fg_press(d,i);
     desk_event_message(&m, op, e); desk_queue(d, i, &m);
 }
 void desk_route_text(struct desktop *d, unsigned ch)
@@ -369,6 +373,23 @@ int desk_hit(const struct desktop *d, int32_t x, int32_t y)
     if (d->shell && (desk_contains(desk_taskbar(d),x,y) || (y>=0 && y<DESK_TOPBAR)) && desk_taskbar_above(d,best)) return -1;
     return best;
 }
+/* fx-xprocwin round 3: WindowFromPoint's window (DESK_V3_WINDOW_AT) in Win32
+ * screen units: a Win32 window is hit in the rectangle its program's
+ * GetWindowRect reports. Round 4 (lead decision 1): USER frames a captioned
+ * top-level window with the desktop's frame at the appearance's DPI
+ * (sdk/win32/user32/windows.c u32_frame, appearance.h ap_caption_frame) and a
+ * pop-up with its exact frame, so that rectangle is the desktop's frame for
+ * every window; unlike desk_hit, the resize margin outside the frame and the
+ * desktop web icons are no window. The shell's own areas answer -1. */
+int desk_win32_window_at(const struct desktop *d, int32_t x, int32_t y)
+{
+    if (d->shell && desk_start_contains(d,x,y)) return -1;
+    int best=-1;
+    for (int i=0;i<DESK_CLIENTS;i++) if (desk_scene_visible(d,&d->clients[i]) &&
+        desk_contains(d->clients[i].frame,x,y) && (best<0 || desk_layer_above(&d->clients[i],&d->clients[best]))) best=i;
+    if (d->shell && (desk_contains(desk_taskbar(d),x,y) || (y>=0 && y<DESK_TOPBAR)) && desk_taskbar_above(d,best)) return -1;
+    return best;
+}
 unsigned desk_resize_hit(const struct desk_client *c, int32_t x, int32_t y)
 {
     if (desk_popup_sizing(c)) {
@@ -589,6 +610,16 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
     if (in->sequence && in->source!=DESK_ACCESS_SOURCE && (int32_t)(in->sequence-d->input_sequence)>0)
         d->input_sequence=in->sequence;
     d->last_input_ns=d->now_ns ? d->now_ns : stamp;
+    /* fx-xprocwin round 2: a press is the desktop's own until route() hands
+     * it to a program. LockSetForegroundWindow (Remarks): "The system
+     * automatically enables calls to SetForegroundWindow if the user presses
+     * the ALT key or takes some action that causes the system itself to
+     * change the foreground window (for example, clicking a background
+     * window)." */
+    int press=(in->type==CIUKI_INPUT_KEY && in->value==1) || (in->type==CIUKI_INPUT_BUTTON && in->value);
+    int focus_before=d->focus;
+    if (press) desk_fg_press(d,-1);
+    if (in->type==CIUKI_INPUT_KEY && in->value==1 && (in->code==0x38 || in->code==0x138)) d->fg.lock_pid=0;
     if (d->input_pending) d->input_pending();
     if (in->monotonic_ns && d->now_ns>=in->monotonic_ns &&
         d->now_ns-in->monotonic_ns>d->stats.input_lag_ns)
@@ -597,6 +628,7 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
         d->now_ns-in->monotonic_ns>d->pending_input_lag_ns)
         d->pending_input_lag_ns=d->now_ns-in->monotonic_ns;
     route_input(d,in);
+    if (press && d->focus!=focus_before) d->fg.lock_pid=0;
 }
 /* fx-menuhold: everything after the input statistics, so a held keyboard
  * event replays through exactly the path it would have taken on arrival. */

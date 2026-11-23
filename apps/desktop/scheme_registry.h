@@ -33,6 +33,7 @@
 
 #define DESK_SCHEME_COLORS_KEY "Control Panel\\Colors"                     /* l10n-ignore: registry key */
 #define DESK_SCHEME_METRICS_KEY "Control Panel\\Desktop\\WindowMetrics"    /* l10n-ignore: registry key */
+#define DESK_SCHEME_DESKTOP_KEY "Control Panel\\Desktop"                   /* l10n-ignore: registry key */
 #define DESK_SCHEME_COLOURS 29u
 #define DESK_SCHEME_SIZES 12u
 #define DESK_SCHEME_FONTS 6u
@@ -113,6 +114,15 @@ static inline void desk_scheme_logfont16(const struct appearance *a, int item, u
     size_t n = strlen(face);
     memcpy(out + 18, face, n < 31 ? n : 31);
 }
+/* fx-xprocwin round 6: HKCU\Control Panel\Desktop "UserPreferencesMask": the registry reference's default
+ * with bit 1 (menu animation) from the record's Effects. */
+#define DESK_SCHEME_PREFERENCES_DEFAULT 0x80003E9Eu
+#define DESK_SCHEME_PREFERENCE_MENU_ANIMATION 0x02u
+static inline uint32_t desk_scheme_preferences_mask(const struct appearance *a)
+{
+    uint32_t mask = DESK_SCHEME_PREFERENCES_DEFAULT & ~DESK_SCHEME_PREFERENCE_MENU_ANIMATION;
+    return (a->effects & AP_MENU_ANIMATION) ? mask | DESK_SCHEME_PREFERENCE_MENU_ANIMATION : mask;
+}
 /* Writes the scheme. 0, or the first -errno (-EPIPE/-ENOSYS: the registry
  * cannot be reached; the caller retries at the next change). */
 static inline int desk_scheme_registry_write(desk_explorer_exchange x, const struct appearance *a)
@@ -135,6 +145,33 @@ static inline int desk_scheme_registry_write(desk_explorer_exchange x, const str
     for (unsigned i = 0; !e && i < DESK_SCHEME_FONTS; i++) {
         uint8_t font[DESK_SCHEME_LOGFONT16]; desk_scheme_logfont16(a, desk_scheme_font_item(i), font);
         e = desk_explorer_set(x, key, desk_scheme_font_name(i), 3, font, sizeof(font));
+    }
+    /* fx-xprocwin round 6 (lead decision 3): the window animation (SPI_SETANIMATION's iMinAnimate) is
+     * WindowMetrics "MinAnimate", REG_SZ "0" (disabled) or "1" (enabled, the default) (Windows 2000 Registry
+     * Reference, MinAnimate, learn.microsoft.com cc938230: "Determines whether a window animates while being
+     * resized", set from Display's Effects tab). */
+    if (!e) e = desk_explorer_set(x, key, "MinAnimate", 1, (a->effects & AP_NO_WINDOW_ANIMATION) ? "0" : "1", 2);   /* l10n-ignore: registry value */
+    desk_explorer_close(x, key);
+    if (e) return e;
+    /* fx-xprocwin round 5: two of the Effects a program sets with SystemParametersInfo live under
+     * HKCU\Control Panel\Desktop as Windows keeps them: "DragFullWindows" REG_SZ "1"/"0" (Wine 10.0
+     * sysparams.c BOOL_ENTRY(DRAGFULLWINDOWS, FALSE, DESKTOP_KEY, "DragFullWindows"); ReactOS sysparams.c
+     * SPI_SETDRAGFULLWINDOWS stores VAL_DRAG under KEY_DESKTOP) and "FontSmoothing" REG_SZ "2"/"0" (Wine
+     * UINT_ENTRY(FONTSMOOTHING, 2, DESKTOP_KEY, "FontSmoothing"); ReactOS reads VAL_FONTSMOOTHING "== 2").
+     * fx-xprocwin round 6 (lead decision 3): menu animation is bit 1 (0x02) of the REG_BINARY
+     * UserPreferencesMask (Windows 2000 Registry Reference, UserPreferencesMask, learn.microsoft.com
+     * cc957204: bit 1 "Menu animation"; Wine 10.0 USERPREF_ENTRY(MENUANIMATION, 0, 0x02); ReactOS
+     * UPM_MENUANIMATION). The other bits keep the reference's default 0x80003E9E (no Windows 98 table was
+     * reachable; KB187222 shows Windows 98 keeps the same REG_BINARY value), written as the four
+     * little-endian bytes ReactOS stores (RegWriteUserSetting(..., REG_BINARY, &dwRegMask, sizeof(DWORD))). */
+    e = desk_explorer_key(x, W32R_CREATE, DESK_SCHEME_DESKTOP_KEY, &key);
+    if (e) return e;
+    e = desk_explorer_set(x, key, "DragFullWindows", 1, (a->effects & AP_FULL_DRAG) ? "1" : "0", 2);   /* l10n-ignore: registry value */
+    if (!e) e = desk_explorer_set(x, key, "FontSmoothing", 1, (a->effects & AP_SMOOTH) ? "2" : "0", 2);  /* l10n-ignore: registry value */
+    if (!e) {
+        uint32_t mask = desk_scheme_preferences_mask(a);
+        uint8_t bytes[4] = {(uint8_t)mask, (uint8_t)(mask >> 8), (uint8_t)(mask >> 16), (uint8_t)(mask >> 24)};
+        e = desk_explorer_set(x, key, "UserPreferencesMask", 3, bytes, sizeof(bytes));   /* l10n-ignore: registry value */
     }
     desk_explorer_close(x, key);
     return e;

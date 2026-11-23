@@ -2084,8 +2084,8 @@ static void test_mail_send_worker(void)
     extern uint32_t (*fm_registry_exchange)(const void *,uint32_t,void *,uint32_t,uint32_t *);
     fm_registry_exchange=NULL;
     static const struct fm_vfs fs={0};shortcut_edit_fs=&fs;
-    int native=0;assert(!mail_send_once("/Documents/Letter.rtf",&native) && native==1);
-    assert(mail_send_once("/Documents/Letter.rtf",&native)==0);   /* a second call behaves the same */
+    int native=0;assert(!mail_send_once("/Documents/Letter.rtf",&native,1) && native==1);
+    assert(mail_send_once("/Documents/Letter.rtf",&native,0)==0);   /* a second call behaves the same (fx-xprocwin round 3: also without the foreground right) */
     shortcut_edit_fs=NULL;
     links_worker=previous;assert(!pthread_cond_destroy(&w->changed) && !pthread_mutex_destroy(&w->mutex));
     free(w);free(d);fake_reset();
@@ -2341,6 +2341,12 @@ static void test_g26c_path_queue(void)
     desk_init(d,&fake_ops,640,480);w->desktop=d;links_worker=w;d->open_path=shell_open_path;
     assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));
     assert(!shell_open_path(d,"/Documents/download.txt") && w->launch_requested==4 && !strcmp(w->source,"/Documents/download.txt"));
+    /* fx-xprocwin round 3: the queue keeps the requester's foreground right
+     * (the shell's own request has it; a background program's does not). */
+    assert(w->requested_fg==1);
+    w->launch_requested=0; d->launch_request.fg_denied=1;
+    assert(!shell_open_path(d,"/Documents/download.txt") && w->launch_requested==4 && !w->requested_fg);
+    memset(&d->launch_request,0,sizeof(d->launch_request));
     struct desk_launch_record record={.label="Browser",.target="/Programs/netsurf",.arguments="\"https://ciuki.example/\"",.show=1};
     assert(link_launch_async(d,&record)==-EBUSY);w->launch_requested=0;
     assert(!link_launch_async(d,&record) && w->launch_requested==3 && !memcmp(&w->requested_record,&record,sizeof(record)));

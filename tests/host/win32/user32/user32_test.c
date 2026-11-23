@@ -12,6 +12,7 @@ int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* rec
 #include "../../../../apps/desktop/help_request.h"
 #include "../../../../sdk/win32/help/winhelp_wire.h"
 #include "../../../../apps/desktop/sounds.h"
+#include "../../../../apps/desktop/appearance_spi.h"   /* fx-xprocwin round 5 */
 #include <assert.h>
 #include "../../desktop/legacy_dib_fixtures.h"
 #include <stdio.h>
@@ -77,6 +78,7 @@ __attribute__((weak)) DWORD W32API GetEnvironmentVariableA(const char *name,char
   strcpy(out,g23_profile); return n;
 }
 static BOOL message_drive_held, use_appearance_snapshot;
+static BOOL snapshot_skin_caption; /* fx-xprocwin round 4: DESK_INPUT_SKIN_CAPTION on the fixture's record */
 static unsigned gaps_publications;
 static BOOL access_subscribed;
 static UINT message_file_requests, appearance_fixture_serial;
@@ -446,9 +448,12 @@ int W32API WideCharToMultiByte(DWORD page, DWORD flags, const WCHAR *s, int n,
 static struct wr_server server;
 static UINT exchanges;
 static UINT session_polls;
+static DWORD exchange_window_get_cap; /* fx-xprocwin round 7: the largest reply capacity of a W32R_WINDOW_GET */
 DWORD w32r_exchange(const void *r, DWORD n, void *out, DWORD cap, DWORD *used) {
   exchanges++;
   const struct w32r_request *request=r;
+  if (request->op == W32R_WINDOW_GET && cap > exchange_window_get_cap)
+    exchange_window_get_cap = cap;
   if(request->op==W32R_ENDSESSION){
     CHECK(cap==sizeof(struct w32r_reply));
     if(request->index==W32R_SESSION_POLL)session_polls++;
@@ -519,6 +524,20 @@ static void g18_snapshot_length(int fd,DWORD length) {
 static struct ciuki_message outgoing[4096], incoming[256];
 static UINT outgoing_peak;
 static UINT outgoing_count, in_head, in_tail, reject_opcode;
+/* fx-xprocwin round 2: the desktop's foreground lock (DESK_V3_FOREGROUND)
+ * and WindowFromPoint (DESK_V3_WINDOW_AT) answers. */
+static UINT fg_fixture_timeout = 200000, fg_fixture_flash = 3, fg_fixture_requests, window_at_requests;
+static int fg_fixture_error, activate_fixture_error;
+static uint32_t fg_fixture_last[4], window_at_fixture;
+/* fx-xprocwin round 3: the menu-mode notices (DESK_FG_MENU) the desktop heard. */
+static UINT fg_fixture_menu_enters, fg_fixture_menu_leaves;
+static uint32_t fg_fixture_menu_hwnd;
+/* fx-xprocwin round 5: the desktop's answer to a SystemParametersInfo appearance write (DESK_APPEARANCE_SPI):
+ * the last write's bytes, and, while the fixture serves an appearance record, that record with the write applied
+ * (the fixture's record is the Win32 view itself) sent back before the RESULT, as the desktop does. */
+static UINT spi_fixture_requests;
+static int spi_fixture_error;
+static uint8_t spi_fixture_last[AP_SPI_BYTES];
 static DWORD lease_token = 0x40, lease_generation = 0x80, lease_serial;
 static BOOL lease_eio;
 static int lease_retry_error;
@@ -701,7 +720,8 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
         desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+(use_appearance_snapshot ? 8+DESK_APPEARANCE_PART_BYTES : 0),desk_get32(sent->data+4),desk_get32(sent->data+8),desk_get32(sent->data+12));
         for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
         if(flags&DESK_INPUT_THREAD_LAYOUT)desk_put32(state->data+16,value);
-        desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags);
+        desk_put32(state->data+16+DESK_INPUT_VALUES*4,key);
+        desk_put32(state->data+20+DESK_INPUT_VALUES*4,flags|(use_appearance_snapshot && snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0));
         if(use_appearance_snapshot) {
           UINT at=24+DESK_INPUT_VALUES*4;
           desk_put32(state->data+at,appearance_fixture_serial);desk_put32(state->data+at+4,part);
@@ -711,6 +731,54 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
           }
         }
       }
+    }
+    if (sent->data[1]==DESK_V3_FOREGROUND) {
+      fg_fixture_requests++;
+      for (UINT k=0;k<4;k++) fg_fixture_last[k]=desk_get32(sent->data+16+4*k);
+      if (!fg_fixture_error && fg_fixture_last[0]==4) fg_fixture_timeout=fg_fixture_last[1];
+      if (!fg_fixture_error && fg_fixture_last[0]==5) fg_fixture_flash=fg_fixture_last[1];
+      if (fg_fixture_last[0]==8) {
+        if (fg_fixture_last[1]) fg_fixture_menu_enters++, fg_fixture_menu_hwnd=fg_fixture_last[3];
+        else fg_fixture_menu_leaves++;
+      }
+      CHECK(in_tail-in_head<256);
+      struct ciuki_message *state=&incoming[in_tail++%256];
+      desk_v3_message(state,DESK_V3_FOREGROUND,12,desk_get32(sent->data+4),0,0);
+      desk_put32(state->data+16,fg_fixture_timeout); desk_put32(state->data+20,fg_fixture_flash); desk_put32(state->data+24,0);
+    }
+    if (sent->data[1]==DESK_APPEARANCE_SPI) {
+      struct desk_packet parsed; struct ap_spi q;
+      CHECK(desk_parse(sent,1,0,&parsed) && ap_spi_decode(&q,sent->data+16,sent->length-16));
+      spi_fixture_requests++; memcpy(spi_fixture_last,sent->data+16,AP_SPI_BYTES);
+      struct appearance record;
+      if (!spi_fixture_error && use_appearance_snapshot && ap_decode(&record,snapshot_appearance)) {
+        struct appearance before=record;
+        CHECK(!ap_spi_apply(&record,&before,0,&q));
+        if (memcmp(&record,&before,sizeof(record))) {
+          ap_encode(&record,snapshot_appearance);
+          if(!++appearance_fixture_serial)++appearance_fixture_serial;
+          for(UINT part=0;part<DESK_APPEARANCE_PARTS;part++) {
+            CHECK(in_tail-in_head<256);
+            struct ciuki_message *state=&incoming[in_tail++%256];
+            desk_v3_message(state,DESK_INPUT_STATE,DESK_INPUT_VALUES*4+8+8+DESK_APPEARANCE_PART_BYTES,0,0,0);
+            for(UINT k=0;k<DESK_INPUT_VALUES;k++)desk_put32(state->data+16+k*4,shared_input[k]);
+            desk_put32(state->data+20+DESK_INPUT_VALUES*4,snapshot_skin_caption ? DESK_INPUT_SKIN_CAPTION : 0);
+            UINT at=24+DESK_INPUT_VALUES*4;
+            desk_put32(state->data+at,appearance_fixture_serial);desk_put32(state->data+at+4,part);
+            for(UINT k=0;k<DESK_APPEARANCE_PART_BYTES;k++) {
+              uint32_t byte=0;CHECK(ap_unhex(snapshot_appearance+2*(part*DESK_APPEARANCE_PART_BYTES+k),2,&byte));
+              state->data[at+8+k]=(uint8_t)byte;
+            }
+          }
+        }
+      }
+    }
+    if (sent->data[1]==DESK_V3_WINDOW_AT) {
+      window_at_requests++;
+      CHECK(in_tail-in_head<256);
+      struct ciuki_message *at=&incoming[in_tail++%256];
+      desk_v3_message(at,DESK_V3_WINDOW_AT,12,desk_get32(sent->data+4),0,0);
+      desk_put32(at->data+16,window_at_fixture); desk_put32(at->data+20,window_at_fixture ? 77u : 0u); desk_put32(at->data+24,0);
     }
     if (sent->data[1]==DESK_V3_CLIPBOARD) { fixture_clipboard(sent); return 0; }
     BOOL carrier_invalid=0;
@@ -761,6 +829,10 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       desk_put32(reply->data + 20,
                  carrier_invalid ? (DWORD)-22 :
                  sent->data[1] == DESK_V3_LEASE && lease_error ? (DWORD)lease_error :
+                 sent->data[1] == DESK_V3_FOREGROUND && fg_fixture_error ? (DWORD)fg_fixture_error :
+                 sent->data[1] == DESK_APPEARANCE_SPI && spi_fixture_error ? (DWORD)spi_fixture_error :
+                 sent->data[1] == DESK_V3_ACTIVATE && activate_fixture_error && desk_get32(sent->data + 16) ?
+                     (DWORD)activate_fixture_error :
                  sent->data[1] == reject_opcode ? (DWORD)-12 : 0);
       if (sent->data[1] == reject_opcode)
         reject_opcode = 0;
@@ -5546,10 +5618,10 @@ static void test_g23_appearance(void) {
   }
   CHECK(colour_notice && metric_notice);
   CHECK(GetSysColor(13)==0x332211);
-  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==37 && GetSystemMetrics(38)==144);   /* iCaptionHeight 36 + 1 */
+  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==31 && GetSystemMetrics(38)==144);   /* iCaptionHeight 30 + 1 (fx-xprocwin round 6: ap_default's 20 at 144 DPI) */
   uint8_t ncm[340]={0}; w32_put32(ncm,340);
   CHECK(SystemParametersInfoA(41,340,ncm,0));
-  CHECK(w32_u32(ncm+8)==24 && w32_u32(ncm+20)==36 && !strcmp((char *)ncm+52,"Inter"));
+  CHECK(w32_u32(ncm+8)==24 && w32_u32(ncm+20)==30 && !strcmp((char *)ncm+52,"Inter"));
   CHECK((int32_t)w32_u32(ncm+280)==-18);
   BOOL enabled=0;
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
@@ -5560,57 +5632,51 @@ static void test_g23_appearance(void) {
   uint8_t anim[8]={0}; w32_put32(anim,8);
   CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
   w32_put32(anim,12); CHECK(!SystemParametersInfoA(72,12,anim,0) && GetLastError()==87);
-  /* The fixture refuses disk writes: failed shared setters retain the value. */
-  CHECK(!SystemParametersInfoA(37,0,0,1));
+  /* fx-xprocwin round 5 (lead decision 1): the Effects and NONCLIENTMETRICS are the desktop's: a write goes to it
+   * (DESK_APPEARANCE_SPI) and a refused one keeps the value. */
+  spi_fixture_error=-1;
+  CHECK(!SystemParametersInfoA(37,0,0,1) && GetLastError()==5);
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
   w32_put32(anim,8); w32_put32(anim+4,0); CHECK(!SystemParametersInfoA(73,8,anim,1));
   CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
+  spi_fixture_error=0;
   w32_put32(ncm,339); CHECK(!SystemParametersInfoA(42,339,ncm,0) && GetLastError()==87);
 #ifndef U32_TEST_EXTERNAL_MODULES
+  /* The defect this round fixes: USER32 wrote its Win32 view of the record (the skin's 24-pixel band as Windows'
+   * iCaptionHeight 20, its menus as 18, the faces folded) to desktop.cfg as the desktop's own record, for every
+   * effect setter and for a SPI_SETNONCLIENTMETRICS that only wrote back what it had read. It writes no file now,
+   * in the machine settings or a profile's own (fx-settings-save-2): the desktop saves its record itself. */
   g23_files_enabled=1; strcpy(g23_config,"keyboard=it\nfuture_key=kept\n");
+  ap_encode(&value,snapshot_appearance); use_appearance_snapshot=1;
+  UINT writes=spi_fixture_requests;
   CHECK(SystemParametersInfoA(37,0,0,1));
-  CHECK(strstr(g23_config,"future_key=kept\n") && strstr(g23_config,"appearance="));
-  CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
-  /* fx-deskmotion: SPI_SETANIMATION writes the same appearance record. */
+  CHECK(spi_fixture_requests==writes+1 && w32_u32(spi_fixture_last)==1 && w32_u32(spi_fixture_last+4)==37 &&
+        w32_u32(spi_fixture_last+8)==AP_FULL_DRAG && !w32_u32(spi_fixture_last+12) && !w32_u32(spi_fixture_last+16));
+  CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);   /* the desktop's record, in force when the call returns */
+  /* fx-deskmotion: SPI_SETANIMATION is the inverted window-animation bit of the same record. */
   w32_put32(anim,8); w32_put32(anim+4,0); CHECK(SystemParametersInfoA(73,8,anim,1));
-  CHECK(strstr(g23_config,"appearance=") && SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==0);
+  CHECK(w32_u32(spi_fixture_last+4)==73 && w32_u32(spi_fixture_last+8)==AP_NO_WINDOW_ANIMATION &&
+        w32_u32(spi_fixture_last+12)==AP_NO_WINDOW_ANIMATION);
+  CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==0);
   CHECK(SystemParametersInfoA(0x1002,0,&enabled,0) && enabled);   /* menus keep their own bit */
   w32_put32(anim+4,1); CHECK(SystemParametersInfoA(73,8,anim,1));
   CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
-  /* A long profile containing saved cursor paths survives a Win32
-   * appearance write; the former 32 KiB ceiling refused this profile. */
-  memset(g23_config,'#',36000); g23_config[36000]='\n';
-  strcpy(g23_config+36001,"pointer_name=My Pointers\npointer_file1=/system/cursors/hourglass.ani\n");
-  CHECK(SystemParametersInfoA(37,0,0,1));
-  CHECK(strlen(g23_config)>36000 && strstr(g23_config,"pointer_file1=/system/cursors/hourglass.ani\n"));
+  CHECK(SystemParametersInfoA(75,0,0,0) && w32_u32(spi_fixture_last)==0 && w32_u32(spi_fixture_last+8)==AP_SMOOTH);
+  CHECK(SystemParametersInfoA(74,0,&enabled,0) && !enabled);
+  CHECK(SystemParametersInfoA(0x1003,0,(void *)0,3) && w32_u32(spi_fixture_last)==3 &&
+        w32_u32(spi_fixture_last+8)==AP_MENU_ANIMATION && !w32_u32(spi_fixture_last+12));
+  CHECK(SystemParametersInfoA(0x1002,0,&enabled,0) && !enabled);
+  /* GetNonClientMetrics written back unchanged: nothing travels but the action and its flags. */
   w32_put32(ncm,340); CHECK(SystemParametersInfoA(41,340,ncm,0));
   CHECK(SystemParametersInfoA(42,340,ncm,1));
-  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==37);
-  g23_flush_failure=1;
-  CHECK(!SystemParametersInfoA(37,1,0,1));
-  CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
-  g23_flush_failure=0; g23_temporary=0;g23_rename_failure=1;
-  CHECK(!SystemParametersInfoA(37,1,0,1));
-  CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
-  g23_rename_failure=0;g23_temporary=0;
-  /* fx-settings-save-2: in a profile session the keys go to the user's own
-   * Settings\desktop.cfg (HKCU class), never the machine file a standard
-   * user may not write; a name without a lossless native spelling keeps
-   * the machine file. */
+  CHECK(w32_u32(spi_fixture_last+4)==42 && !w32_u32(spi_fixture_last+8) && !w32_u32(spi_fixture_last+16) &&
+        !w32_u32(spi_fixture_last+20));
+  CHECK(GetSystemMetrics(2)==24 && GetSystemMetrics(4)==31);
   g23_profile="C:\\Windows\\Profiles\\Ciuki User";
-  g23_dos="C:\\Windows\\Profiles\\Ciuki User\\Settings\\desktop.cfg";
-  g23_dos_temp="C:\\Windows\\Profiles\\Ciuki User\\Settings\\desktop.cfg.appearance.tmp";
-  g23_native="/Windows/Profiles/Ciuki User/Settings/desktop.cfg";
-  g23_native_temp="/Windows/Profiles/Ciuki User/Settings/desktop.cfg.appearance.tmp";
-  strcpy(g23_config,"wallpaper=none\nfuture_key=user\n");
-  CHECK(SystemParametersInfoA(37,1,0,1));
-  CHECK(strstr(g23_config,"future_key=user\n") && strstr(g23_config,"appearance=") && !g23_temporary);
-  CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
-  g23_profile="C:\\Windows\\Profiles\\Ciuk\xe8";
-  g23_dos="C:\\system\\settings\\desktop.cfg"; g23_dos_temp="C:\\system\\settings\\desktop.cfg.appearance.tmp";
-  g23_native="/system/settings/desktop.cfg"; g23_native_temp="/system/settings/desktop.cfg.appearance.tmp";
-  CHECK(SystemParametersInfoA(37,0,0,1));
-  g23_profile=0; g23_files_enabled=0;
+  CHECK(SystemParametersInfoA(37,1,0,1) && SystemParametersInfoA(75,1,0,1) && SystemParametersInfoA(0x1003,0,(void *)1,1));
+  g23_profile=0;
+  CHECK(!strcmp(g23_config,"keyboard=it\nfuture_key=kept\n") && !g23_temporary);
+  use_appearance_snapshot=0; g23_files_enabled=0;
 #endif
   u32_appearance_load("");
   colour_notice=metric_notice=0;

@@ -110,6 +110,30 @@ class SettingsSave2Tests(unittest.TestCase):
             finally:
                 os.chmod(machine, 0o755)
 
+    def test_foreground_registry_store(self):
+        """fx-xprocwin round 3: SPI foreground values mirrored to HKCU\\Control Panel\\Desktop
+        (ForegroundLockTimeout, ForegroundFlashCount, REG_DWORD), against the real w32srv model."""
+        scratch = ROOT / "build/host"; scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="foreground-settings", dir=scratch) as temp:
+            work = (Path(temp) / "work").resolve()
+            machine = work / "system/settings"; machine.mkdir(parents=True)
+            binary = Path(temp) / "explorer-settings"
+            sources = ["tests/host/desktop/explorer_settings_test.c", "apps/files/model.c", "apps/files/transfer.c"]
+            sources += ["apps/w32srv/" + n + ".c" for n in ("registry", "storage", "defaults", "directory", "protocol", "posix_io")]
+            subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L", "-Wno-macro-redefined",
+                            "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                            f'-DDESK_MACHINE_SETTINGS_DIR="{machine}"', "-I", str(ROOT / "src/kernel/include"),
+                            "-I", str(ROOT / "sdk/win32/include"), *(str(ROOT / s) for s in sources), "-pthread", "-o", str(binary)], check=True)
+            base = {k: v for k, v in os.environ.items() if not k.startswith("CIUKI_") and k != "USERPROFILE"}
+            base["ASAN_OPTIONS"] = "detect_leaks=0"
+            settings = work / "Windows/Profiles/carol/Settings"; settings.mkdir(parents=True)
+            (settings / "desktop.cfg").write_text("wallpaper=none\n")
+            documents = work / "Windows/Profiles/carol/Documents"; documents.mkdir()
+            env = dict(base, CIUKI_SETTINGS=str(settings / "desktop.cfg"), HOME=str(documents))
+            result = subprocess.run([str(binary), "foreground", str(work)], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("explorer-settings foreground", result.stdout)
+
     def test_static_class_audit(self):
         """No per-user writer of a session names the machine settings folder."""
         def text(path): return (ROOT / path).read_text()

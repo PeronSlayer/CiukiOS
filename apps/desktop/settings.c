@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "icon_labels.h"
 #include "theme.h"
+#include "appearance_spi.h"   /* fx-xprocwin round 5 */
 #include "wallpaper.h"
 #include "serialkeys.h"
 #include <errno.h>
@@ -85,12 +86,28 @@ void cfg_defaults(struct ciuki_settings *s)
 const char *cfg_effective_theme(const struct ciuki_settings *s)
 { return (s->access.contrast & ACC_ON) && access_scheme_valid(s->access.scheme) ? s->access.scheme : s->theme; }
 
-void cfg_win32_appearance(const struct ciuki_settings *s, struct appearance *out, int contrast)
+int cfg_win32_appearance(const struct ciuki_settings *s, struct appearance *out, int contrast)
 {
-    desk_win32_appearance(out,s->theme,&s->appearance,s->appearance_set,
-                          s->desktop_color==CFG_DESKTOP_COLOR ? NULL : &s->desktop_color);
+    int skin=desk_win32_appearance(out,s->theme,&s->appearance,s->appearance_set,
+                                   s->desktop_color==CFG_DESKTOP_COLOR ? NULL : &s->desktop_color);
     int scheme=contrast && (s->access.contrast&ACC_ON) ? hc_index(s->access.scheme) : -1;
-    if(scheme>=0) hc_appearance(out,(unsigned)scheme);
+    if(scheme>=0) hc_appearance(out,(unsigned)scheme);   /* the classic scheme's own sizes, in the same units */
+    return skin;
+}
+
+int cfg_win32_spi(struct ciuki_settings *s, const struct ap_spi *q)
+{
+    if(!s->appearance_set) appearance_from_skin(s);   /* the record the desktop draws: the skin's own */
+    struct appearance view, skin, next=s->appearance;
+    (void)cfg_win32_appearance(s,&view,0);
+    const struct desk_theme *t=settings_skin(s);
+    int skinned=t && hc_index(t->name)<0;   /* a High Contrast skin's view is its record (desk_win32_appearance) */
+    if(skinned) desk_skin_appearance(t,&skin,s->appearance.item[AP_DESKTOP].colour);
+    if(ap_spi_apply(&next,&view,skinned ? &skin : NULL,q)) return -EINVAL;
+    int changed=memcmp(&next,&s->appearance,sizeof(next))!=0;
+    s->appearance=next;
+    cfg_appearance_normalise(s);
+    return changed;
 }
 
 int cfg_theme_index(const char *name)
@@ -413,6 +430,8 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
     if (!strcmp(key, "notify_sounds")) { int on; if (!flag(v,&on)) return 0; s->notify_silent=!on; return 1; }
     if (!strcmp(key, "notify_fullscreen")) return flag(v,&s->notify_fullscreen);
     if (!strcmp(key, "folder_single_click")) return flag(v,&s->folder_single_click);
+    if (!strcmp(key, "foreground_lock_timeout")) return (s->foreground_lock_set=number(v,0,0x7fffffff,&s->foreground_lock_timeout));
+    if (!strcmp(key, "foreground_flash_count")) return (s->foreground_flash_set=number(v,0,1000,&s->foreground_flash_count));
     if (!strcmp(key, "notify_mute")) {
         memset(s->notify_mute,0,sizeof(s->notify_mute));
         unsigned k=0; const char *at=v;
@@ -601,6 +620,16 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
     }
     if (s->folder_single_click) {
         n=snprintf(out+used,size-used,"folder_single_click=1\n");
+        if (n<0 || (size_t)n>=size-used) return 0;
+        used+=(size_t)n;
+    }
+    if (s->foreground_lock_set) {
+        n=snprintf(out+used,size-used,"foreground_lock_timeout=%d\n",s->foreground_lock_timeout);
+        if (n<0 || (size_t)n>=size-used) return 0;
+        used+=(size_t)n;
+    }
+    if (s->foreground_flash_set) {
+        n=snprintf(out+used,size-used,"foreground_flash_count=%d\n",s->foreground_flash_count);
         if (n<0 || (size_t)n>=size-used) return 0;
         used+=(size_t)n;
     }

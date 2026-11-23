@@ -340,7 +340,7 @@ LRESULT u32_invoke_w(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   struct u32_window *w = u32_window(h);
   if (!w)
     return 0;
-  if (m == U32_DESTROY || m == U32_FOREGROUND || U32_FOREIGN_REQUEST(m))
+  if (m == U32_DESTROY || m == U32_FOREGROUND || m == U32_REFRAME || U32_FOREIGN_REQUEST(m))
     return u32_invoke(h, m, wp, lp);
   LRESULT request;
   if (m == WM_COPYDATA && u32_winpos_request(h, lp, &request)) /* fx-xprocwin */

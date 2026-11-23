@@ -106,6 +106,7 @@ class Win32AdapterTests(unittest.TestCase):
                         *(str(ROOT/s) for s in sources),'-pthread','-o',str(binary)],check=True,env=env)
         result=subprocess.run([binary],env=env,capture_output=True,text=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-xprocwin round 3 Win32 launches',result.stdout)
         (ROOT/'build/codex/f5-09b-native-lifecycle.log').write_text(result.stdout+result.stderr)
 
     def test_profile_temp_folder_created_at_logon(self):

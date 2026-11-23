@@ -31,6 +31,30 @@ static inline void ap_default_edges(struct appearance *a) {
     a->edge[AP_EDGE_LIGHT]=0xdfdfdf; a->edge[AP_EDGE_ALTERNATE]=0;
 }
 static inline int ap_scale(const struct appearance *a,int x) { return (x*(int)a->dpi+48)/96; }
+/* fx-xprocwin round 4 (lead decision 1): the frame the desktop draws around a captioned top-level window
+ * (theme.h DESK_FRAME_BORDER, DESK_FRAME_TITLE at the scheme's dpi), from the scheme record USER has. USER
+ * frames its windows with it, so Win32 window rectangles are the desktop's pixels.
+ * fx-xprocwin round 6 (lead decision 4): for every scheme (the skins, the classic and High Contrast schemes, a
+ * size the user or a program set) the title item is Windows' iCaptionHeight and the band is the border plus
+ * the caption plus the one-pixel SM_CYBORDER line, as Windows draws the caption inside the frame (Wine 10.0
+ * win32u/sysparams.c get_system_metrics: SM_CYCAPTION = iCaptionHeight + 1; defwnd.c adjust_window_rect adds
+ * the frame and SM_CYCAPTION), scaled as one figure (the sum of separately scaled parts differs by a pixel
+ * at most DPIs). So SM_CYFRAME + SM_CYCAPTION is the band the desktop draws. */
+static inline void ap_caption_frame(const struct appearance *a,int *border,int *band) {
+    *border=ap_scale(a,a->item[AP_ACTIVE_BORDER].size);
+    *band=ap_scale(a,a->item[AP_ACTIVE_TITLE].size+a->item[AP_ACTIVE_BORDER].size+1);
+}
+/* fx-xprocwin round 6 (lead decision 4): records written before this round held the skins' own title as the
+ * 24-pixel band (over the 3-pixel border) and their menu as the 19-pixel rows, which USER reported as
+ * iCaptionHeight 20 and iMenuHeight 18; every other size was already Windows' value. ap_encode marks a record
+ * in the current units (AP_RECORD_UNITS, in the effects word of the text only); ap_decode converts an
+ * unmarked one once, exactly as USER saw it, so its Win32 view and the skin's look are kept. */
+#define AP_RECORD_UNITS 0x8000u
+static inline void ap_record_migrate(struct appearance *a) {
+    for(int i=AP_ACTIVE_TITLE;i<=AP_INACTIVE_TITLE;i++)
+        if(a->item[i].size==24 && a->item[AP_ACTIVE_BORDER].size==3) a->item[i].size=20;
+    if(a->item[AP_MENU].size==19) a->item[AP_MENU].size=18;
+}
 static inline int ap_name_equal(const char *a,const char *b) {
     for(;;a++,b++) {
         unsigned x=(unsigned char)*a,y=(unsigned char)*b;
@@ -57,8 +81,10 @@ static inline void ap_default(struct appearance *a,int scheme) {
     a->dpi=96; a->effects=AP_FULL_DRAG|AP_SMOOTH|AP_MENU_ANIMATION;
     for(int i=0;i<AP_ITEMS;i++) a->item[i]=(struct ap_item){0xc0c0c0,0xc0c0c0,0,18,0,9,0};
     a->item[AP_DESKTOP].colour=0x008080;
-    a->item[AP_ACTIVE_TITLE]=(struct ap_item){0x000080,0x1084d0,0xffffff,24,1,10,1};
-    a->item[AP_INACTIVE_TITLE]=(struct ap_item){0x808080,0xb5b5b5,0xc0c0c0,24,1,10,1};
+    /* fx-xprocwin round 6 (lead decision 4): a title size is Windows' iCaptionHeight in every record; the band
+     * drawn is the border plus the caption plus the SM_CYBORDER line (ap_caption_frame): 3 + 20 + 1 = 24. */
+    a->item[AP_ACTIVE_TITLE]=(struct ap_item){0x000080,0x1084d0,0xffffff,20,1,10,1};
+    a->item[AP_INACTIVE_TITLE]=(struct ap_item){0x808080,0xb5b5b5,0xc0c0c0,20,1,10,1};
     a->item[AP_WINDOW].colour=a->item[AP_MESSAGE].colour=0xffffff;
     a->item[AP_ICON]=(struct ap_item){0x008080,0x008080,0xffffff,32,0,9,0};
     a->item[AP_ICON_X].size=96; a->item[AP_ICON_Y].size=94;
@@ -186,7 +212,7 @@ static inline void ap_hexword(char *p,uint32_t v,int digits) {
     for(int i=digits-1;i>=0;i--) { p[i]=hex[v&15]; v>>=4; }
 }
 static inline void ap_encode(const struct appearance *a,char out[AP_HEX_BYTES+1]) {
-    ap_hexword(out,a->dpi,4); ap_hexword(out+4,a->effects,4);
+    ap_hexword(out,a->dpi,4); ap_hexword(out+4,a->effects|AP_RECORD_UNITS,4);
     for(int i=0;i<AP_ITEMS;i++) {
         char *p=out+8+i*32; const struct ap_item *v=&a->item[i];
         ap_hexword(p,v->colour,8); ap_hexword(p+8,v->gradient,8); ap_hexword(p+16,v->text,8);
@@ -210,7 +236,8 @@ static inline int ap_decode(struct appearance *a,const char *p) {
     unsigned length=0; while(length<=AP_HEX_BYTES && p[length]) length++;
     if((length!=AP_HEX_BYTES && length!=AP_LEGACY_HEX_BYTES) || !ap_unhex(p,4,&v)) return 0;
     ap_default_edges(&next);
-    next.dpi=(uint16_t)v; if(!ap_unhex(p+4,4,&v)) return 0; next.effects=(uint16_t)v;
+    next.dpi=(uint16_t)v; if(!ap_unhex(p+4,4,&v)) return 0;
+    int units=!!(v&AP_RECORD_UNITS); next.effects=(uint16_t)(v&~AP_RECORD_UNITS);
     for(int i=0;i<AP_ITEMS;i++) {
         struct ap_item *t=&next.item[i]; const char *s=p+8+i*32;
         if(!ap_unhex(s,8,&t->colour) || !ap_unhex(s+8,8,&t->gradient) || !ap_unhex(s+16,8,&t->text)) return 0;
@@ -233,6 +260,7 @@ static inline int ap_decode(struct appearance *a,const char *p) {
         if(!ap_unhex(p+AP_LEGACY_HEX_BYTES+AP_EDGES*8+i*2,2,&v)) return 0;
         next.dimension[i]=(uint8_t)v;
     }
+    if(!units) ap_record_migrate(&next);
     if(!ap_valid(&next)) return 0;
     *a=next; return 1;
 }

@@ -260,6 +260,28 @@ UINT u32_utf8(char *out, UINT cap, const char *s) {
   out[n] = 0;
   return n;
 }
+/* fx-xprocwin round 7: w32srv requests made by this process (a host count:
+ * fx-wormsplay measured ~350 a second from per-frame IsWindow /
+ * IsWindowVisible on other processes' handles). */
+UINT u32_directory_rpcs;
+/* The highest window handle w32srv has named to this process (its own
+ * allocations and the records it read). w32srv hands out window handles
+ * from a counter that only grows (apps/w32srv/directory.c wr_new_id; the
+ * reserved block is checkpointed, so a restarted server continues above
+ * it): a handle at or below this one that w32srv no longer knows was
+ * destroyed and names no window again, so its "invalid window" answer can be
+ * kept (u32_directory_window). A higher handle may not exist yet and is
+ * always asked. */
+static uint32_t directory_highest;
+/* The largest reply w32srv gives to OP (w32/server.h
+ * w32r_directory_reply_max). The transport refuses a reply larger than the
+ * capacity it is given and drops the channel (ntdll server.c progress), so
+ * the bound is the server's own; other operations keep W32R_MAX. */
+static DWORD reply_bound(UINT op) {
+  return op >= W32R_ATOM_ADD && w32r_directory_reply_max(op) < W32R_DATA
+             ? sizeof(struct w32r_reply) + w32r_directory_reply_max(op)
+             : W32R_MAX;
+}
 BOOL u32_directory(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
                    const char *name, const void *data, DWORD n,
                    struct w32r_reply *reply, void *result, DWORD cap) {
@@ -278,13 +300,12 @@ BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
   unsigned length=w32_strlen(utf8);
   if (length>1020) return u32_fail(87);
   DWORD len = w32_strlen(utf8) + 1,
-        total = sizeof(struct w32r_request) + 1 + len + n;
-  uint8_t *in = u32_alloc(total), *out = u32_alloc(W32R_MAX);
-  if (!in || !out) {
-    u32_free(in);
-    u32_free(out);
+        total = sizeof(struct w32r_request) + 1 + len + n, bound = reply_bound(op);
+  /* fx-xprocwin round 7: one heap block of the request and the largest
+   * reply w32srv can give to OP (no 64 KiB reply buffer per lookup). */
+  uint8_t *in = u32_alloc(total + bound), *out = in ? in + total : 0;
+  if (!in)
     return 0;
-  }
   struct w32r_request r = {.version = 1,
                            .op = op,
                            .key = U32_PTR(h),
@@ -300,7 +321,8 @@ BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
   if (n)
     w32_copy(in + sizeof(r) + 1 + len, data, n);
   DWORD used = 0;
-  DWORD e = u32_backend.rpc(in, total, out, W32R_MAX, &used);
+  DWORD e = u32_backend.rpc(in, total, out, bound, &used);
+  u32_directory_rpcs++;
   if (!e) {
     if (used < sizeof(*reply))
       e = 13;
@@ -313,10 +335,12 @@ BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
         e = 13;
       if (!e && reply->data_bytes)
         w32_copy(result, out + sizeof(*reply), reply->data_bytes);
+      if (!e && (op == W32R_WINDOW_ALLOC || op == W32R_WINDOW_GET || op == W32R_WINDOW_ENUM) &&
+          reply->key > directory_highest && reply->key < 0x80000000u)
+        directory_highest = reply->key;
     }
   }
   u32_free(in);
-  u32_free(out);
   return e ? u32_fail(e) : 1;
 }
 /* fx-wormsplay: window handles this process destroyed. w32srv allocates
@@ -353,8 +377,17 @@ BOOL u32_directory_window(HWND h, struct w32r_window *v, char *title) {
   struct w32r_reply r;
   if (u32_handle_is_retired(h) && !u32_window(h))
     return u32_fail(1400); /* ERROR_INVALID_WINDOW_HANDLE, as w32srv answers */
-  if (!u32_directory(W32R_WINDOW_GET, h, 0, 0, 0, "", 0, 0, &r, b, sizeof(b)) ||
-      r.data_bytes < sizeof(*v) + 1)
+  if (!u32_directory(W32R_WINDOW_GET, h, 0, 0, 0, "", 0, 0, &r, b, sizeof(b))) {
+    /* fx-xprocwin round 7: a window another process destroyed answers as
+     * invalid from now on without a round trip, as the handles this process
+     * destroyed do (Windows 98 reads USER's heap, Wine 10.0 its shared
+     * handle table; neither asks a server). Only a handle w32srv has
+     * already issued: its handles are never reused. */
+    if (GetLastError() == 1400 && U32_PTR(h) <= directory_highest)
+      u32_handle_retired(h);
+    return 0;
+  }
+  if (r.data_bytes < sizeof(*v) + 1)
     return 0;
   w32_copy(v, b, sizeof(*v));
   if (title) {
@@ -499,7 +532,8 @@ static void record_of(struct u32_window *w, struct w32r_window *v) {
                             .exstyle = w->exstyle,
                             .id = w->id,
                             .instance = U32_PTR(w->instance),
-                            .state = w->unicode ? W32R_WINDOW_UNICODE : 0,
+                            .state = (w->unicode ? W32R_WINDOW_UNICODE : 0) |
+                                     ((uint32_t)(w->cls->c.cbWndExtra > 0 ? w->cls->c.cbWndExtra : 0) << W32R_WINDOW_EXTRA_SHIFT),
                             .window_left = w->rect.left,
                             .window_top = w->rect.top,
                             .window_right = w->rect.right,
@@ -785,99 +819,9 @@ int strncmp(const char *a, const char *b, size_t n) {
 
 /* The desktop owns this existing plain configuration file. Only its keyboard
  * and double-click keys cross this boundary; the desktop theme never does. */
-static int compare_prefix(const char *a, const char *b, UINT n) {
-  for (UINT i = 0; i < n; i++)
-    if (a[i] != b[i])
-      return 1;
-  return 0;
-}
-/* fx-settings-save-2: SystemParametersInfo's appearance keys are per user
- * (HKCU\Control Panel\Desktop, Windows 98 Resource Kit Table 31.8): in a
- * profile session they go to the user's own Settings\desktop.cfg, the
- * file the session desktop reads (apps/desktop/personal_dir.h), never to
- * the machine C:\system\settings\desktop.cfg that a standard user may
- * not write. USERPROFILE is the DOS-spelled C:\Windows\Profiles\<name>
- * (sdk/win32/services/start.c); the native spelling the rename gate takes
- * is derived from it for printable-ASCII names, the others keep the
- * machine file (no lossy code-page round trip). 0: no profile session. */
-static int appearance_personal(char dos[256], char dos_temp[288], char native[256], char native_temp[288]) {
-  static const char leaf[]="\\Settings\\desktop.cfg", suffix[]=".appearance.tmp";
-  char root[200]; DWORD saved=GetLastError();
-  DWORD n=GetEnvironmentVariableA("USERPROFILE",root,sizeof(root));
-  SetLastError(saved);
-  if(!n || n>=sizeof(root) || n<4 || (root[0]|32)!='c' || root[1]!=':' || root[2]!='\\') return 0;
-  for(DWORD i=0;i<n;i++) {
-    unsigned char c=(unsigned char)root[i];
-    if(c<0x20 || c>0x7e || c=='/' || (c=='\\' && root[i+1]=='.')) return 0;
-  }
-  while(n>3 && root[n-1]=='\\') n--;
-  if(n+sizeof(leaf)+sizeof(suffix)>256) return 0;
-  DWORD at=0;
-  for(DWORD i=0;i<n;i++) dos[at++]=root[i];
-  for(DWORD i=0;i<sizeof(leaf);i++) dos[at+i]=leaf[i];
-  at=0;
-  for(DWORD i=2;dos[i];i++) native[at++]=dos[i]=='\\' ? '/' : dos[i];
-  native[at]=0;
-  DWORD d=0; while(dos[d]) { dos_temp[d]=dos[d]; d++; }
-  DWORD v=0; while(native[v]) { native_temp[v]=native[v]; v++; }
-  for(DWORD i=0;i<sizeof(suffix);i++) { dos_temp[d+i]=suffix[i]; native_temp[v+i]=suffix[i]; }
-  return 1;
-}
-/* Merge only the shared appearance keys. CREATE_NEW serializes writers;
- * flush and replace publish a complete file, preserving unrelated settings. */
-BOOL u32_appearance_commit(const struct appearance *a) {
-  if(!ap_valid(a)) return u32_fail(87);
-  char *data=u32_alloc(AP_SETTINGS_MAX+1), *output=u32_alloc(AP_SETTINGS_MAX+1+AP_HEX_BYTES+64);
-  if(!data || !output) { u32_free(data); u32_free(output); return u32_fail(8); }
-  char hex[AP_HEX_BYTES+1]; ap_encode(a,hex);
-  UINT saved=u32_suspend(); DWORD count=0, used=0, error=0;
-  const char *path="C:\\system\\settings\\desktop.cfg";
-  const char *temporary="C:\\system\\settings\\desktop.cfg.appearance.tmp";
-  const char *native_path="/system/settings/desktop.cfg";
-  const char *native_temporary="/system/settings/desktop.cfg.appearance.tmp";
-  char own[256], own_temp[288], own_native[256], own_native_temp[288];
-  if(appearance_personal(own,own_temp,own_native,own_native_temp)) {
-    path=own; temporary=own_temp; native_path=own_native; native_temporary=own_native_temp;
-  }
-  HANDLE in=CreateFileA(path,0x80000000u,7,0,3,0,0);
-  if(in!=K32_INVALID) {
-    if(!ReadFile(in,data,AP_SETTINGS_MAX,&count,0) || count==AP_SETTINGS_MAX) error=13;
-    CloseHandle(in);
-  } else if(GetLastError()!=2 && GetLastError()!=3) error=GetLastError();
-  data[count]=0;
-  for(DWORD at=0; !error && at<count;) {
-    DWORD start=at; while(at<count && data[at]!='\n') at++;
-    if(at<count) at++;
-    DWORD n=at-start;
-    if((n>=11 && !compare_prefix(data+start,"appearance=",11)) ||
-       (n>=14 && !compare_prefix(data+start,"desktop_color=",14))) continue;
-    w32_copy(output+used,data+start,n); used+=n;
-  }
-  if(used && output[used-1]!='\n') output[used++]='\n';
-  w32_copy(output+used,"appearance=",11); used+=11;
-  w32_copy(output+used,hex,AP_HEX_BYTES); used+=AP_HEX_BYTES; output[used++]='\n';
-  w32_copy(output+used,"desktop_color=",14); used+=14;
-  ap_hexword(output+used,a->item[AP_DESKTOP].colour,6); used+=6; output[used++]='\n';
-  HANDLE out=K32_INVALID;
-  if (used>=AP_SETTINGS_MAX) error=13;
-  if(!error) {
-    out=CreateFileA(temporary,0x40000000u,0,0,1,0,0);
-    if(out==K32_INVALID) error=GetLastError();
-  }
-  if(out!=K32_INVALID) {
-    DWORD written=0;
-    if(!WriteFile(out,output,used,&written,0) || written!=used || !FlushFileBuffers(out)) error=GetLastError() ? GetLastError() : 29;
-    CloseHandle(out);
-    if(!error) {
-      int32_t status=(int32_t)u32_backend.gate(CIUKI_SYS_RENAME,
-        U32_PTR(native_temporary),U32_PTR(native_path),0);
-      if(status<0) error=status==-13 ? 5 : 29;
-    }
-    if(error) DeleteFileA(temporary);
-  }
-  u32_resume(saved); u32_free(data); u32_free(output);
-  return error ? u32_fail(error) : 1;
-}
+/* fx-xprocwin round 5 (lead decision 1): USER no longer writes desktop.cfg. SystemParametersInfo's appearance
+ * writes go to the desktop (system.c appearance_spi_send, DESK_APPEARANCE_SPI), which owns that file and the
+ * profile's own copy (fx-settings-save-2) and saves the record in its own units. */
 /* The desktop owns the resident input/appearance snapshot. Refresh over
  * its channel only: no settings file, registry or drive admission in a
  * message/ping/input path (fx-q3resp). Explicit preference setters retain

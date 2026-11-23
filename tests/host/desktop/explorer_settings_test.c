@@ -26,6 +26,7 @@
 #include "../../../apps/files/model.h"
 #include "../../../apps/files/operations.h"
 #include "../../../apps/desktop/explorer_settings.h"
+#include "../../../apps/desktop/foreground_settings.h"   /* fx-xprocwin round 3 */
 #include "../../../apps/w32srv/registry.h"
 
 static int v_stat(void *c, const char *p, struct fm_meta *m)
@@ -226,6 +227,42 @@ static void bob(struct fm_model *m)
     puts("explorer-settings bob");
 }
 
+/* fx-xprocwin round 3: SPI_SETFOREGROUNDLOCKTIMEOUT and
+ * SPI_SETFOREGROUNDFLASHCOUNT kept as Windows keeps them,
+ * HKCU\Control Panel\Desktop ForegroundLockTimeout and ForegroundFlashCount
+ * (REG_DWORD; apps/desktop/foreground_settings.h). */
+static void foreground(void)
+{
+    struct desk_fg_registry v={.timeout_ms=1,.flash_count=1,.present=3};
+    assert(!desk_fg_registry_read(exchange,&v) && !v.present);                 /* nothing stored yet */
+    struct desk_fg_registry w={.timeout_ms=5000,.flash_count=7};
+    assert(!desk_fg_registry_write(exchange,&w,0) && !creates);                 /* an empty mask writes nothing */
+    assert(!desk_fg_registry_write(exchange,&w,DESK_FG_REGISTRY_HAS_FLASH));
+    assert(!desk_fg_registry_read(exchange,&v) && v.present==DESK_FG_REGISTRY_HAS_FLASH && v.flash_count==7);
+    assert(!desk_fg_registry_write(exchange,&w,DESK_FG_REGISTRY_HAS_TIMEOUT|DESK_FG_REGISTRY_HAS_FLASH));
+    uint8_t raw[8]; unsigned got=0; uint32_t type=0;
+    assert(!reg_get("Control Panel\\Desktop","ForegroundLockTimeout",raw,sizeof(raw),&got,&type) && type==4 && got==4 &&
+           desk_explorer_le32(raw)==5000);
+    assert(!reg_get("Control Panel\\Desktop","ForegroundFlashCount",raw,sizeof(raw),&got,&type) && type==4 && got==4 &&
+           desk_explorer_le32(raw)==7);
+    assert(!desk_fg_registry_read(exchange,&v) && v.present==3 && v.timeout_ms==5000 && v.flash_count==7);
+    /* Written by a program or a .reg file: the desktop's ranges; a value of
+     * another shape is no value. */
+    reg_dword("Control Panel\\Desktop","ForegroundLockTimeout",4,0xffffffffu);
+    reg_set("Control Panel\\Desktop","ForegroundFlashCount",1,"3",2);
+    assert(!desk_fg_registry_read(exchange,&v) && v.present==DESK_FG_REGISTRY_HAS_TIMEOUT && v.timeout_ms==0x7fffffffu);
+    reg_dword("Control Panel\\Desktop","ForegroundFlashCount",4,5000);
+    assert(!desk_fg_registry_read(exchange,&v) && v.present==3 && v.flash_count==1000);
+    reg_delete("Control Panel\\Desktop","ForegroundLockTimeout");
+    assert(!desk_fg_registry_read(exchange,&v) && v.present==DESK_FG_REGISTRY_HAS_FLASH);
+    /* An unreachable registry and a refused key are reported. */
+    registry_down=1;
+    assert(desk_fg_registry_read(exchange,&v)==-EPIPE && desk_fg_registry_write(exchange,&w,1)==-EPIPE);
+    registry_down=0; refuse_create=1;
+    assert(desk_fg_registry_write(exchange,&w,1)==-EACCES);
+    refuse_create=0;
+    puts("explorer-settings foreground");
+}
 int main(int argc, char **argv)
 {
     assert(argc==3); snprintf(work,sizeof(work),"%s",argv[2]);
@@ -237,6 +274,7 @@ int main(int argc, char **argv)
     struct fm_model *m=malloc(sizeof(*m)); assert(m); fm_init(m,&posix);
     if (!strcmp(argv[1],"alice")) alice(m);
     else if (!strcmp(argv[1],"bob")) bob(m);
+    else if (!strcmp(argv[1],"foreground")) foreground();
     else return 2;
     fm_destroy(m); free(m); fm_registry_exchange=NULL; wr_destroy(&registry);
     return 0;

@@ -269,6 +269,13 @@ struct w32r_window {
     uint32_t z;
 };
 #define W32R_WINDOW_UNICODE 1u
+/* fx-xprocwin round 2: state bits 16..31 are the window's extra bytes
+ * (its class's cbWndExtra, at most 4096): another process's GetWindowLong
+ * and SetWindowLong of an extra-byte offset are checked against it before
+ * the window's thread is asked for the value (Wine 10.0 win32u/window.c
+ * get_window_long_size reads the server's copy; CiukiOS keeps the bytes in
+ * the owning USER). */
+#define W32R_WINDOW_EXTRA_SHIFT 16u
 /* fx-xprocwin: one entry of W32R_WINDOW_PLACE, the geometry fields of the
  * window's record (same meaning as in struct w32r_window). */
 struct w32r_window_place {
@@ -284,6 +291,23 @@ struct w32r_window_place {
     uint32_t z;
 };
 #define W32R_PLACE_MAX (W32R_DATA / 40u)
+/* fx-xprocwin round 7: the most reply data the window directory gives to
+ * OP (apps/w32srv/directory.c wr_directory_call): a window record and its
+ * title (titles are under W32R_NAME bytes, wr_name), a class atom's name,
+ * or no data. USER asks for that much instead of W32R_MAX (a lookup of
+ * another process's window was a 70 KiB reply buffer, fx-wormsplay), and
+ * w32srv checks the same bound before it answers. Any other directory
+ * operation keeps W32R_DATA + W32R_NAME. */
+#define W32R_WINDOW_REPLY_MAX ((uint32_t)sizeof(struct w32r_window) + W32R_NAME)
+static inline uint32_t w32r_directory_reply_max(uint32_t op)
+{
+    switch (op) {
+    case W32R_WINDOW_GET: case W32R_WINDOW_ENUM: return W32R_WINDOW_REPLY_MAX;
+    case W32R_WINDOW_CLASS: return W32R_NAME;
+    case W32R_WINDOW_ALLOC: case W32R_WINDOW_SET: case W32R_WINDOW_FREE: return 0;
+    default: return W32R_DATA + W32R_NAME;
+    }
+}
 /* One native message, exactly 256 bytes. Stop-and-wait fragments avoid
  * exhausting the 64-message kernel queue. Each client has one in-flight
  * transaction. BEGIN resets a prior partial transaction; READ pulls replies.

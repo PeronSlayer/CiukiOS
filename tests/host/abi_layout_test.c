@@ -530,6 +530,7 @@ _Static_assert(__builtin_offsetof(struct w32r_window,client_right)==68,"w32r_win
 _Static_assert(__builtin_offsetof(struct w32r_window,client_bottom)==72,"w32r_window.client_bottom");
 _Static_assert(__builtin_offsetof(struct w32r_window,z)==76,"w32r_window.z");
 _Static_assert(W32R_WINDOW_UNICODE==1u,"fx-xprocwin w32r_window.state unicode bit");
+_Static_assert(W32R_WINDOW_EXTRA_SHIFT==16u && (4096u<<W32R_WINDOW_EXTRA_SHIFT)>>W32R_WINDOW_EXTRA_SHIFT==4096u,"fx-xprocwin round 2 w32r_window.state extra-byte count");
 _Static_assert(W32R_USER_CLEANUP==0x10au && W32R_WINDOW_PLACE==0x10bu && W32R_WINDOW_CHILDREN==0x10cu,"fx-xprocwin window tree RPCs");
 _Static_assert(sizeof(struct w32r_window_place)==40,"w32r_window_place size");
 _Static_assert(_Alignof(struct w32r_window_place)==4,"w32r_window_place alignment");
@@ -544,6 +545,7 @@ _Static_assert(__builtin_offsetof(struct w32r_window_place,client_right)==28,"w3
 _Static_assert(__builtin_offsetof(struct w32r_window_place,client_bottom)==32,"w32r_window_place.client_bottom");
 _Static_assert(__builtin_offsetof(struct w32r_window_place,z)==36,"w32r_window_place.z");
 _Static_assert(W32R_PLACE_MAX==1638u,"fx-xprocwin PLACE entries per request (W32R_DATA / 40)");
+_Static_assert(W32R_WINDOW_REPLY_MAX==1101u,"fx-xprocwin round 7 window record reply bound (80 + W32R_NAME)");
 _Static_assert(sizeof(((struct ciuki_security_launch *)0)->reserved)==8,"ciuki_security_launch reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki_security_console reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");
@@ -1301,6 +1303,37 @@ _Static_assert(DESK_ACCESS_SUBSCRIBE==113u,"fx-gaps-a DESK_ACCESS_SUBSCRIBE");
 _Static_assert(DESK_ACCESS_PUBLISH==114u,"fx-gaps-a DESK_ACCESS_PUBLISH");
 _Static_assert(DESK_ACCESS_EVENT==115u,"fx-gaps-a DESK_ACCESS_EVENT");
 _Static_assert(DESK_ACCESS_LISTENERS==130u,"fx-t23logs X1 DESK_ACCESS_LISTENERS (server to client, listening u32)");
+_Static_assert(DESK_V3_FOREGROUND==131u && DESK_V3_WINDOW_AT==132u,"fx-xprocwin round 2 desktop opcodes (foreground lock, WindowFromPoint)");
+_Static_assert(DESK_FG_LOCK==1u && DESK_FG_UNLOCK==2u && DESK_FG_ALLOW==3u && DESK_FG_SET_TIMEOUT==4u && DESK_FG_SET_FLASH==5u &&
+               DESK_FG_QUERY==6u && DESK_FG_FOR==7u,"fx-xprocwin round 2 DESK_V3_FOREGROUND actions (LSFW_LOCK 1, LSFW_UNLOCK 2)");
+_Static_assert(DESK_FG_MENU==8u,"fx-xprocwin round 3 DESK_V3_FOREGROUND menu-mode notice (No menus are active)");
+/* fx-xprocwin round 4: USER frames captioned windows as the desktop does (appearance.h ap_caption_frame), so
+ * round 3's fixed DESK_V3_WIN32_BORDER/_CAPTION are gone; the INPUT_STATE flag says the record's caption is the
+ * skin's band, the ACTIVATE bit makes a SetActiveWindow refusal quiet. */
+_Static_assert(DESK_INPUT_SKIN_CAPTION==32u && !(DESK_INPUT_SKIN_CAPTION&(3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_THREAD_LAYOUT)),
+               "fx-xprocwin round 4 DESK_INPUT_STATE skin caption flag");
+_Static_assert(DESK_V3_ACTIVATE_QUIET==2u,"fx-xprocwin round 4 DESK_V3_ACTIVATE quiet bit (SetActiveWindow)");
+/* fx-xprocwin round 5: a Win32 program's SystemParametersInfo appearance write goes to the desktop
+ * (appearance_spi.h): 134 is the next opcode after fx-mail's DESK_URL_OPEN 133; one record field per line. */
+#include "../../apps/desktop/appearance_spi.h"
+_Static_assert(DESK_APPEARANCE_SPI==134u && DESK_APPEARANCE_SPI_BYTES==56u && AP_SPI_BYTES==56u,"fx-xprocwin round 5 DESK_APPEARANCE_SPI");
+_Static_assert(AP_SPI_SIZES==9 && AP_SPI_FONTS==5 && AP_SPI_FACE_PROPORTIONAL==1 && AP_SPI_FACE_FIXED==2,"fx-xprocwin round 5 write fields");
+_Static_assert(AP_SPI_BORDER==0 && AP_SPI_SCROLL==1 && AP_SPI_TITLE==2 && AP_SPI_SMALL_TITLE==3 && AP_SPI_MENU==4,"fx-xprocwin round 5 sizes");
+_Static_assert(AP_SPI_SCROLL_HEIGHT==5 && AP_SPI_CAPTION_WIDTH==6 && AP_SPI_SMALL_WIDTH==7 && AP_SPI_MENU_WIDTH==8,"fx-xprocwin round 5 widths");
+_Static_assert(AP_SPI_EFFECTS==30u && AP_SPI_FONT_FACE(4)==0x1000u,"fx-xprocwin round 5 effect and face masks");
+_Static_assert(__builtin_offsetof(struct ap_spi,flags)==0,"ap_spi.flags");
+_Static_assert(__builtin_offsetof(struct ap_spi,action)==4,"ap_spi.action");
+_Static_assert(__builtin_offsetof(struct ap_spi,effect_mask)==8,"ap_spi.effect_mask");
+_Static_assert(__builtin_offsetof(struct ap_spi,effects)==12,"ap_spi.effects");
+_Static_assert(__builtin_offsetof(struct ap_spi,size_mask)==16,"ap_spi.size_mask");
+_Static_assert(__builtin_offsetof(struct ap_spi,font_mask)==20,"ap_spi.font_mask");
+_Static_assert(__builtin_offsetof(struct ap_spi,size)==24,"ap_spi.size");
+_Static_assert(__builtin_offsetof(struct ap_spi,font)==33,"ap_spi.font");
+_Static_assert(sizeof(struct ap_spi_font)==3 && sizeof(struct ap_spi)==48,"ap_spi extent (host form; the wire is AP_SPI_BYTES)");
+/* fx-xprocwin round 6 (lead decision 4): the appearance record's text (desktop.cfg and the DESK_INPUT_STATE parts)
+ * marks the current units (title and menu as iCaptionHeight/iMenuHeight) in the effects word, above every effect
+ * bit; DESK_INPUT_SKIN_CAPTION is now set on every snapshot. */
+_Static_assert(AP_RECORD_UNITS==0x8000u && !(AP_RECORD_UNITS&31u) && AP_NO_WINDOW_ANIMATION==16,"fx-xprocwin round 6 record units mark");
 _Static_assert(sizeof(((struct desk_packet *)0)->access_event)==28,"fx-gaps-a event tuple extent");
 _Static_assert(__builtin_offsetof(struct desk_packet,access_event)==__builtin_offsetof(struct desk_packet,owned)+4,"fx-gaps-a event tuple appended");
 #include "../../apps/desktop/settings_catalog.h"
@@ -1576,6 +1609,14 @@ _Static_assert(__builtin_offsetof(struct desk_explorer_view,attributes)==12,"fx-
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,single_click)==16,"fx-sshchk round 5 desk_explorer_view.single_click");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,separate_windows)==20,"fx-sshchk round 5 desk_explorer_view.separate_windows");
 _Static_assert(__builtin_offsetof(struct desk_explorer_view,show_comp_color)==24,"fx-uismall desk_explorer_view.show_comp_color");
+#include "../../apps/desktop/foreground_settings.h"
+/* fx-xprocwin round 3: HKCU\Control Panel\Desktop ForegroundLockTimeout/ForegroundFlashCount (foreground_settings.h). */
+_Static_assert(DESK_FG_REGISTRY_HAS_TIMEOUT==1u && DESK_FG_REGISTRY_HAS_FLASH==2u,"fx-xprocwin round 3 foreground registry value bits");
+_Static_assert(DESK_FG_REGISTRY_TIMEOUT_MAX==0x7fffffffu && DESK_FG_REGISTRY_FLASH_MAX==1000u,"fx-xprocwin round 3 foreground registry clamps");
+_Static_assert(sizeof(struct desk_fg_registry)==12,"fx-xprocwin round 3 desk_fg_registry size");
+_Static_assert(__builtin_offsetof(struct desk_fg_registry,timeout_ms)==0,"fx-xprocwin round 3 desk_fg_registry.timeout_ms");
+_Static_assert(__builtin_offsetof(struct desk_fg_registry,flash_count)==4,"fx-xprocwin round 3 desk_fg_registry.flash_count");
+_Static_assert(__builtin_offsetof(struct desk_fg_registry,present)==8,"fx-xprocwin round 3 desk_fg_registry.present");
 _Static_assert(DU_FONT_FIXED_CELL==2u,"G16B DU_FONT_FIXED_CELL");
 #if defined(__i386__)
 _Static_assert(sizeof(struct du_file_result)==20,"G16B du_file_result size");
@@ -6839,6 +6880,12 @@ static int fail(const char *key, const char *reason)
 
 int main(int argc, char **argv)
 {
+    /* fx-xprocwin round 7: the window directory's reply bounds (server.h). */
+    if(w32r_directory_reply_max(W32R_WINDOW_GET)!=1101u || w32r_directory_reply_max(W32R_WINDOW_ENUM)!=1101u ||
+       w32r_directory_reply_max(W32R_WINDOW_CLASS)!=W32R_NAME || w32r_directory_reply_max(W32R_WINDOW_ALLOC) ||
+       w32r_directory_reply_max(W32R_WINDOW_SET) || w32r_directory_reply_max(W32R_WINDOW_FREE) ||
+       w32r_directory_reply_max(W32R_WINDOW_CHILDREN)!=W32R_DATA+W32R_NAME)
+        return fail("w32r_directory_reply_max","window directory reply bound differs");
     /* Literal GUID oracle, independent of the producer's format tables.
      * Wine 10.0 include/dinput.h, predefined object types. */
     const GUID *force_guids[]={&GUID_ConstantForce,&GUID_RampForce,&GUID_Square,&GUID_Sine,&GUID_Triangle,&GUID_SawtoothUp,&GUID_SawtoothDown,&GUID_Spring,&GUID_Damper,&GUID_Inertia,&GUID_Friction};

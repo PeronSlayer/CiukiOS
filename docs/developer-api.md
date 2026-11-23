@@ -11425,8 +11425,15 @@ The state is installed before CONFIGURE, records or activation.
 
 ACTIVATE requests are 8 bytes (focus, app-active). Server events accept
 an optional third DWORD: the opposite Win32 UI thread, 0 for native/shell.
+fx-xprocwin round 4 (lead decision 2): a client's app-active word may add
+DESK_V3_ACTIVATE_QUIET to an activation (focus 1): refused by the
+foreground lock, the request fails (-EACCES) without flashing the window's
+taskbar button. USER's SetActiveWindow sends it; SetForegroundWindow and
+the activation of ShowWindow/SetWindowPos (ReactOS co_WinPosSetWindowPos
+activates through co_IntSetForegroundWindow) do not.
 
 ```c
+#define DESK_V3_ACTIVATE_QUIET 2u
 #define DESK_V3_CREATE_STATE_VERSION 1u
 #define DESK_V3_CAPTURE 1u
 #define DESK_V3_CLIP 2u
@@ -11666,7 +11673,17 @@ query opt-in to accessibility values 22..34
 
 window-scoped session locale; never persisted
 
+fx-xprocwin round 4 (lead decision 1): desktop to client, on every part of an
+appearance snapshot whose active title item stands for the skin's own caption
+band (theme.c desk_win32_appearance returned DESK_WIN32_SKIN_CAPTION: the band
+less the border and SM_CYBORDER). USER frames a captioned top-level window
+with the band the desktop draws, the item plus the border item plus one at the
+record's dpi (appearance.h ap_caption_frame), and the border item at that dpi.
+fx-xprocwin round 6 (lead decision 4): every record's title item is iCaptionHeight and every band is drawn
+as border + caption + 1, so the desktop sets the flag on every snapshot and USER no longer reads it.
+
 ```c
+#define DESK_INPUT_SKIN_CAPTION 32u
 #define DESK_APPEARANCE_PARTS 4u
 #define DESK_APPEARANCE_PART_BYTES 88u
 enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
@@ -11719,6 +11736,74 @@ it hears one. Minor-0 connections never receive it.
 
 ```c
 #define DESK_ACCESS_LISTENERS 130u
+```
+
+fx-xprocwin round 2: the Windows 98 foreground lock (desktop.h struct
+desk_fg). Client to desktop, connection scope (window, generation 0), a
+request token, no descriptors, 16 bytes: action, value, flags, hwnd.
+Actions: 1 LSFW_LOCK and 2 LSFW_UNLOCK (LockSetForegroundWindow);
+3 AllowSetForegroundWindow, value = process ID or 0xffffffff (ASFW_ANY);
+4 SPI_SETFOREGROUNDLOCKTIMEOUT and 5 SPI_SETFOREGROUNDFLASHCOUNT, value =
+milliseconds or count, flags = SPIF_UPDATEINIFILE (1) persists it;
+6 query; 7 SetForegroundWindow of another process's window, value = that
+window's process ID, hwnd = the window: when the caller may set the
+foreground, that process may activate it now (its thread performs the
+activation), otherwise the window's taskbar button flashes.
+fx-xprocwin round 3: 8 menu mode, value 1 when the program enters a menu
+loop (its menu bar, the system menu or TrackPopupMenu), 0 when it leaves
+it, hwnd = the menu's owner window: SetForegroundWindow's "No menus are
+active" covers programs' own menus. USER does not wait for this answer.
+RESULT 0, -EACCES (the caller may not set the foreground, or does not hold
+the lock it releases) or -EINVAL (no such process or window: Windows'
+ERROR_INVALID_PARAMETER). Before the
+RESULT of every request the desktop answers this opcode, desktop to
+client, with the same token, window 0, 12 bytes: lock time-out ms, flash
+count, flags (bit 0: the lock is held).
+
+```c
+#define DESK_V3_FOREGROUND 131u
+#define DESK_FG_LOCK 1u
+#define DESK_FG_UNLOCK 2u
+#define DESK_FG_ALLOW 3u
+#define DESK_FG_SET_TIMEOUT 4u
+#define DESK_FG_SET_FLASH 5u
+#define DESK_FG_QUERY 6u
+#define DESK_FG_FOR 7u
+#define DESK_FG_MENU 8u
+```
+
+fx-xprocwin round 2: WindowFromPoint across processes. Only the desktop
+knows how the windows of different processes are stacked (each USER's z
+values are its own). Client to desktop, connection scope, a request token,
+8 bytes: signed screen x, y. Before the RESULT (0) the desktop answers this
+opcode with the same token, window 0, 12 bytes: the HWND (DESK_V3_WIN32_HWND)
+of the topmost visible window whose frame holds the point, its process ID,
+0; HWND 0 when the point is over the taskbar, the desktop or a window
+without a Win32 identity.
+fx-xprocwin round 3: the point is in Win32 screen units, a Win32 window is
+hit in the rectangle its GetWindowRect reports (input.c
+desk_win32_window_at). Round 4: USER frames a captioned top-level window
+with the desktop's frame at the appearance's DPI (DESK_INPUT_SKIN_CAPTION,
+appearance.h ap_caption_frame), so that rectangle is the desktop's frame.
+
+```c
+#define DESK_V3_WINDOW_AT 132u
+```
+
+fx-xprocwin round 5 (lead decision 1): a Win32 program's SystemParametersInfo write of a value the
+desktop's appearance record holds (SPI_SETDRAGFULLWINDOWS 37, SPI_SETANIMATION 73, SPI_SETFONTSMOOTHING 75,
+SPI_SETNONCLIENTMETRICS 42, SPI_SETMENUANIMATION 0x1003). Client to desktop, connection scope (window,
+generation 0), a request token, no descriptors, DESK_APPEARANCE_SPI_BYTES: what the program changed
+against the Win32 view USER answers, in that view's units (appearance_spi.h has the layout). The desktop
+maps each value back to its own record (appearance_spi.h ap_spi_apply), draws it, sends the new record to
+every program (DESK_INPUT_STATE) and, with SPIF_UPDATEINIFILE, saves it in desktop.cfg and the registry
+copy; without the flag the change lasts for the session. SPIF_SENDCHANGE: the native windows and the other
+Win32 programs hear DESK_SETTING_CHANGED(SPI, action). RESULT 0, -EPERM (no shell, session gate or a
+power transition) or -EINVAL (the result is not a valid record). 133 is fx-mail's DESK_URL_OPEN.
+
+```c
+#define DESK_APPEARANCE_SPI 134u
+#define DESK_APPEARANCE_SPI_BYTES 56u
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u

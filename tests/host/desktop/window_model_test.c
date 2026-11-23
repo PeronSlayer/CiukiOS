@@ -143,6 +143,7 @@ static int fake_launch(struct desktop *dd, const struct desk_program *program)
     snprintf(c->application,sizeof(c->application),"%s",program->name);
     c->program=desk_program_kind(program->name);
     c->launch_origin=dd->launch_request.origin;
+    c->fg_grant_ns=desk_fg_request_grants(dd) ? (dd->now_ns ? dd->now_ns : 1) : 0;   /* as desktop.c launch_bind (fx-xprocwin round 2) */
     c->awaiting_frame=desk_program_graphical(program->name);
     c->gfxdemo=!strcmp(program->name,"gfxdemo"); c->dosbox=!strcmp(program->name,"dosbox");
     c->launched_ns=c->launch_input_ns=dd->now_ns; c->spawn_pending=1;
@@ -475,6 +476,11 @@ static void wm_begin(unsigned m, int shell)
     }
     memset(apps,0,sizeof(apps)); next_fd=10; next_pid=100; wm_clock=1000000000ull; d.now_ns=wm_clock;
     d.launch=fake_launch; v3_root=-1; link_variant=0; gfx_serial=0;
+    /* fx-xprocwin round 2: the rows describe drawing; which activation the
+     * foreground lock refuses is v3_test.c's (xprocwin_foreground_lock). Here
+     * the lock time-out is 0 (ForegroundLockTimeout=0, Microsoft KB 886217),
+     * so every activation a row asks for is granted, as before the lock. */
+    d.fg.timeout_ms=0;
     if (shell) d.v3_links_list=fake_links;
     for (unsigned k=0;k<sizeof(wm_programs)/sizeof(*wm_programs);k++) {
         snprintf(d.programs[k].name,sizeof(d.programs[k].name),"%s",wm_programs[k]);

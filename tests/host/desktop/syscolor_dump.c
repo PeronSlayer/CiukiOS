@@ -9,11 +9,13 @@
 #include <stdio.h>
 #include "settings.h"
 #include "theme.h"
+/* fx-xprocwin round 4: "tag=hex:N", N the record's DESK_INPUT_SKIN_CAPTION flag (cfg_win32_appearance's
+ * DESK_WIN32_SKIN_CAPTION), which the desktop sends with the record. */
 static void dump(const char *tag, const struct ciuki_settings *s, int contrast, int last)
 {
     struct appearance a; char hex[AP_HEX_BYTES+1];
-    cfg_win32_appearance(s,&a,contrast); assert(ap_valid(&a)); ap_encode(&a,hex);
-    printf("%s=%s%s",tag,hex,last ? "\n" : ";");
+    int skin=cfg_win32_appearance(s,&a,contrast); assert(ap_valid(&a)); ap_encode(&a,hex);
+    printf("%s=%s:%d%s",tag,hex,skin==DESK_WIN32_SKIN_CAPTION,last ? "\n" : ";");
 }
 int main(void)
 {

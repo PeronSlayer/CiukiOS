@@ -82,9 +82,12 @@ static void test_scheme_frames(void) {
   UINT schemes = 0;
   for (char *item = strtok(copy, ";"); item; item = strtok(0, ";")) {
     char *hex = strchr(item, '=');
-    CHECK(hex && strlen(hex + 1) == AP_HEX_BYTES);
+    CHECK(hex && strlen(hex + 1) == AP_HEX_BYTES + 2 && hex[1 + AP_HEX_BYTES] == ':');
     *hex++ = 0;
-    u32_appearance_load(hex);
+    /* fx-xprocwin round 4: the record's DESK_INPUT_SKIN_CAPTION flag, as the desktop sends it. */
+    BOOL skin_caption = hex[AP_HEX_BYTES + 1] == '1';
+    hex[AP_HEX_BYTES] = 0;
+    u32_appearance_load_caption(hex, skin_caption);
     drain(0);
     struct appearance expected;
     CHECK(ap_decode(&expected, hex));

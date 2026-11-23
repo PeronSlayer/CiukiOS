@@ -13,7 +13,7 @@ int du_file_menu_command(struct du_ui *, int command, int owner);
 void du_control_help(struct du_widget *);
 int du_tree_command(struct du_ui *, struct du_widget *, unsigned);
 
-#define DU_MENUBAR (desk_appearance_active ? desk_metric(AP_MENU,20) : 20)
+#define DU_MENUBAR (desk_appearance_active ? desk_menu_bar() : 20)   /* fx-xprocwin round 6: iMenuHeight + 2 */
 #define DU_DOUBLE_CLICK_NS 500000000ull
 
 void du_region_add(struct du_rect *, unsigned *, struct du_rect);
