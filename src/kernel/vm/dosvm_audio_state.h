@@ -125,6 +125,13 @@ struct dosvm_audio {
     bool suspended; /* device timeline frozen; renderer silenced */
     bool reset_pending; /* successful outer EXEC; wait for the shell's input boundary */
     uint16_t reset_psp; /* parent must be selected again, after extender cleanup */
+    /* fx-descent2: the DOS termination type (INT 21h/4Dh AH: 1 Ctrl-C,
+     * 2 critical-error abort) of an abnormal end anywhere in the current
+     * EXEC chain; the outer EXEC return then resets the devices at once. */
+    uint8_t abnormal_term;
+    /* That reset's record for the worker: bit 7 pending, bits 0-1 the
+     * termination type, bit 2 MPU-401 in UART mode, bit 3 DSP transfer. */
+    uint8_t abnormal_record;
     uint64_t suspend_tick, suspend_tsc;
     /* Lifetime cadence evidence survives the periodic diagnostic resets and
      * guest DSP/OPL resets; released with this VM generation. */
@@ -180,6 +187,9 @@ struct dosvm_audio {
 struct dosvm;
 int dosvm_audio_init(struct dosvm *);
 void dosvm_audio_reset(struct dosvm *);
+/* fx-descent2: dosvm_audio_reset after an abnormal end (termination type
+ * 1 or 2) and its coalesced record. */
+void dosvm_audio_abnormal_reset(struct dosvm *, unsigned term);
 void dosvm_audio_suspend(struct dosvm *, bool);
 void dosvm_audio_close(struct dosvm *);
 /* Publish elapsed time, service one bounded turn; true retains a continuation.

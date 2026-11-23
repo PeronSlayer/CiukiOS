@@ -1506,6 +1506,7 @@ static void test_t23dosperf(void) {}
 #include "dosvm_war2b_test.inc"
 #include "dosvm_duke3dsvga_test.inc"
 #include "dosvm_duke3daudio_test.inc"
+#include "dosvm_descent2_test.inc"  /* fx-descent2 r2: MPU lean reads, HMI SB16 exit, abnormal-end reset */
 #include "dosvm_doswinlag_test.inc"
 #include "dosvm_dosvideo_test.inc"
 #ifndef OPLPOLL_HEAD_BASELINE
@@ -1621,10 +1622,12 @@ int main(void)
         /* fx-descent2: the replays alone (CIUKI_VM_MPU=descent2). */
         if (!strcmp(getenv("CIUKI_VM_MPU"),"descent2")) {
             test_mpu_hmi_sos_replay(); test_mpu_exit_class();
+            test_descent2_mpu_lean(); test_descent2_hmi_sb_exit(); test_descent2_abnormal_end();
             free(ram); fflush(stdout); return 0;
         }
         test_mpu_uart_exit(); test_mpu_reset_log();
         test_mpu_hmi_sos_replay(); test_mpu_exit_class();
+        test_descent2_mpu_lean(); test_descent2_hmi_sb_exit(); test_descent2_abnormal_end();
         if (strcmp(getenv("CIUKI_VM_MPU"),"reset")) { test_mpu_uart(); test_sb_midi(); test_vm_midi(); }
         free(ram); fflush(stdout); return 0;
     }
@@ -1697,6 +1700,7 @@ int main(void)
 #endif
     test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
     test_duke_audio_startup();test_duke_audio_dpmi_irq();test_duke_audio_exec_chain();
+    test_descent2_mpu_lean();test_descent2_hmi_sb_exit();test_descent2_abnormal_end();
     test_dpmi_lock();
     test_dpmiconf();
     test_dpmi_page_probes();

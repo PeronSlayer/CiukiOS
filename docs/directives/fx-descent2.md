@@ -16,3 +16,14 @@ any serial captures named there (legacy/local/qemu-evidence/, build/test-runs/ i
 2. Check the same class: every DOS title of games20.json that uses the MPU-401 or a General MIDI driver on exit.
 3. Make the gameplay plan of descent2 ready for the lead's calibration run (the steps that exit the game), report the
    QEMU command. Report build/codex/fx-descent2-report.md.
+
+## Lead decisions on round 1 (2026-11-23 01:35) — round 2 (after the upd12o package)
+
+Round 1 committed (ded1c341b) and merged (c03a36475). The lead runs the descent2 calibration in QEMU after the package.
+1. Approved: move MPU-401 status/data reads to the lean trap path, as fx-wc2-pmflags did for the SB status reads
+   (copy that rule; bounded side effects identical), with a bench on the host model and the expected T23 exit time.
+2. The second possible stall after the MPU exit (the Sound Blaster driver shutdown that follows): replay HMI's SB
+   shutdown sequence too and make sure nothing waits unbounded there.
+3. A program crashing mid-batch with the MPU left in UART mode: reset the MPU-401 (and SB) when the VM's process
+   ends abnormally too, with a test.
+4. Rerun the dosvm audio tests, dosvm_test, dos_calibrate tests; report.

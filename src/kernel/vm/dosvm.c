@@ -180,6 +180,18 @@ static bool lean_dsp_read(const struct dosvm *v, uint16_t port, unsigned width, 
     return !write && width == 1 && sb &&
         (port == sb + 0xA || port == sb + 0xC || port == sb + 0xE || port == sb + 0xF);
 }
+/* fx-descent2: the MPU-401's data (330h) and status (331h) reads under the
+ * same rule. The handler is the ordinary exit's (mpu_byte through the
+ * registry): a status read only counts itself, a data read consumes the
+ * pending ACK, and neither raises an IRQ or touches DMA, so lean_after
+ * finds no obligation the read made. Command and data writes (reset, Enter
+ * UART, MIDI bytes) keep the ordinary route. HMI SOS's mpu401.com polls
+ * 331h up to 262,143 times at exit and 65,537 at start-up, 20-23 us each on
+ * the T23's ordinary route (docs/validation/fx-descent2.md). */
+static bool lean_mpu_read(uint16_t port, unsigned width, bool write)
+{
+    return !write && width == 1 && (port == DOSVM_MPU_BASE || port == DOSVM_MPU_BASE + 1);
+}
 /* fx-exitcost: the byte ports dosvm_trap_fast retires (with the VGA
  * selects), and the imm8 sites where lean_io met one. */
 static bool fast_port(const struct dosvm *v, uint16_t port)
@@ -408,7 +420,8 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
             if (len == 2 && fast_port(v, port)) fast_site_learn(v, v->frame_pm, (uint16_t)f->tf.cs, f->tf.eip);
         }
         if (!(op & 1)) width = 1;
-        if (!lean_port(v, port, width) && !lean_dsp_read(v, port, width, op & 2))
+        if (!lean_port(v, port, width) && !lean_dsp_read(v, port, width, op & 2) &&
+            !lean_mpu_read(port, width, op & 2))
             return 0; /* not a hot port: no candidate */
     }
     route_candidate(v);
@@ -2253,11 +2266,28 @@ bool dosvm_trap(struct trap_frame *tf)
         if (exec_frame_popped(v, f, top)) {
             v->exec_pending = top;
             observe_retire_seq(v, v->exec_frame[top].seq); /* the child's frames are gone with it */
+            /* fx-descent2: the child's INT 21h/4Dh word is still in the
+             * kernel's SDA at this IRET (fx-bc-dospipe). Termination type 1
+             * (Ctrl-C) or 2 (critical-error Abort) at any depth marks the
+             * chain (RBIL INT 21h/AH=4Dh; K2043 kernel.asm _term_type). */
+            uint16_t term_word;
+            if (!(f->tf.eflags & V86_CF) && dosvm_file_return_code && !dosvm_file_return_code(v, &term_word) &&
+                ((term_word >> 8) == 1 || (term_word >> 8) == 2))
+                v->audio.abnormal_term = (uint8_t)(term_word >> 8);
             /* Stack retirement is observation, not device destruction.
              * The shell confirms the end of the full chain at input. */
-            if (!top && !(f->tf.eflags & V86_CF) && !v->exec_overflow) {
-                v->audio.reset_pending = true;
-                v->audio.reset_psp = v->exec_frame[top].psp;
+            if (!top) {
+                uint8_t abnormal = v->audio.abnormal_term;
+                v->audio.abnormal_term = 0;
+                if (!(f->tf.eflags & V86_CF) && !v->exec_overflow) {
+                    v->audio.reset_pending = true;
+                    v->audio.reset_psp = v->exec_frame[top].psp;
+                    /* An abnormal end ran no shutdown code: the batch's next
+                     * line must not inherit UART mode or a running transfer
+                     * (fx-descent2). A remaining DPMI client keeps the
+                     * deferred rule, as at the shell's input boundary. */
+                    if (abnormal && !v->dpmi.active && !v->dpmi.clients) dosvm_audio_abnormal_reset(v, abnormal);
+                }
             }
             /* The armed command's own EXEC record (the same call site and
              * stack: a batch runs each line from one FreeCOM site), returned

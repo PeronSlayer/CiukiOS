@@ -898,11 +898,26 @@ void dosvm_audio_reset(struct dosvm *v)
     }
     audio_device_init(v);
     v->audio.reset_pending = false;
+    v->audio.abnormal_term = 0;
     v->memory.pool.dma_dirty = true; /* release old DMA pins at the monitor's settle point */
     audio_queue_reset(&v->audio.q);
     v->audio.advance_end = v->audio.clock;
     if (audio_vm_quiesce) audio_vm_quiesce(v->info.key, v->audio.suspended);
     irq_restore(flags);
+}
+/* fx-descent2: a program that ended abnormally (Ctrl-C/Ctrl-Break or a
+ * critical-error Abort: DOS termination type 1 or 2) ran no shutdown code,
+ * so the MPU-401 can stay in UART mode and a DSP transfer can keep running.
+ * A batch file's next line would inherit that state before the shell's
+ * input boundary: HMI SOS's single reset gets no ACK from UART mode and
+ * disables its music (error 8). The monitor calls this at the outer EXEC
+ * return (dosvm.c); the record is printed by the worker, never here. */
+void dosvm_audio_abnormal_reset(struct dosvm *v, unsigned term)
+{
+    if (!v->audio.q.page_count) return;
+    uint8_t record = (uint8_t)(0x80u | (term & 3u) | (v->audio.mpu_uart ? 4u : 0u) | (v->audio.sb.x.active ? 8u : 0u));
+    dosvm_audio_reset(v);
+    v->audio.abnormal_record = record;
 }
 void dosvm_audio_suspend(struct dosvm *v, bool suspended)
 {
@@ -1145,7 +1160,7 @@ void dosvm_audio_log(struct dosvm *v)
                    mpu->rd[0] + mpu->rd[1] + mpu->wr[0] + mpu->wr[1] >= 256;
     if (!verbose && v->audio.diag.attachment && !v->audio.diag.count &&
         (v->audio.diag.opl_activity || !v->audio.opl_key_writes) && !midi_due && !mpu_due &&
-        !v->audio.diag.cadence_pending && !mpu->reset_pending) return;
+        !v->audio.diag.cadence_pending && !mpu->reset_pending && !v->audio.abnormal_record) return;
     for (unsigned i = 0; i < v->dpmi.depth; i++)
         if (v->dpmi.rec[i].flags & DPMI_RF_HWINT) return;
     /* One short line per 100 ms, physical IF enabled, outside the complete
@@ -1227,6 +1242,14 @@ void dosvm_audio_log(struct dosvm *v)
         klog("[dosvm] mpu reset mode=%s ack=%u vm=%u gen=%u",
              uart ? "uart" : "intelligent", (unsigned)!uart,
              v->info.key.id, v->info.key.generation);
+        return;
+    }
+    if (v->audio.abnormal_record) {
+        uint8_t r = v->audio.abnormal_record;
+        v->audio.abnormal_record = 0;
+        irq_restore(f);
+        klog("[dosvm] audio reset cause=abnormal term=%u mpu_uart=%u sb_active=%u vm=%u gen=%u",
+             r & 3u, (r >> 2) & 1u, (r >> 3) & 1u, v->info.key.id, v->info.key.generation);
         return;
     }
     unsigned kind = 0; uint32_t a = 0, b = 0, c = 0;
