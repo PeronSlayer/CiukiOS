@@ -430,7 +430,8 @@ void desk_accel_settle(struct desktop *d)
     struct desk_accel_state *s=d->accel_state;
     if (!s || !s->stale_count) return;
     struct desk_box access[2];
-    int engine_move=d->accel && (d->accel_caps&1u) && d->hw_cursor && d->scanout_valid;
+    /* fx-gldemo2: a CPU frame (compositor.c engine_busy_frame) moves in RAM. */
+    int engine_move=d->accel && (d->accel_caps&1u) && d->hw_cursor && d->scanout_valid && !d->restore_cpu_frame;
     int soft_pointer=!d->hw_cursor && !d->hw_cursor_shown;
     if (desk_accel_lazy_disabled || !d->frame_valid || !d->scanout_valid || soft_pointer || d->saver_active ||
         (d->copy_pending && !engine_move) || (desk_access_overlay && desk_access_overlay(d,access))) {

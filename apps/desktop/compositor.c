@@ -2933,18 +2933,32 @@ static uint64_t refused_frame_time(struct desktop *d, uint64_t from)
     if (d->refused_frames<DESK_REFUSED_FRAMES) d->refused_frames++;
     return from+(d->refused_frames>=DESK_REFUSED_FRAMES ? DESK_REFUSED_NS : DESK_FRAME_NS);
 }
+/* fx-gldemo2: the requests that draw or wait for drawing (a refusal of one
+ * fails the frame's presentation), as opposed to queries and the pointer's
+ * registers. */
+static int accel_draws(uint32_t operation)
+{
+    return operation==CIUKI_ACCEL_COPY || operation==CIUKI_ACCEL_COPY_MARK || operation==CIUKI_ACCEL_FILL ||
+           operation==CIUKI_ACCEL_PATTERN || operation==CIUKI_ACCEL_WRITE || operation==CIUKI_ACCEL_FLIP ||
+           operation==CIUKI_ACCEL_WAIT_MARKER;
+}
 static int accel_call(struct desktop *d, struct ciuki_accel_request *q)
 {
     q->size=sizeof(*q); q->generation=d->accel_generation;
     if (q->operation==CIUKI_ACCEL_COPY || q->operation==CIUKI_ACCEL_COPY_MARK || q->operation==CIUKI_ACCEL_WRITE)
         q->background=d->vram_epoch;
-    return d->accel ? d->accel(d->display,q) : -ENOSYS;
+    int e=d->accel ? d->accel(d->display,q) : -ENOSYS;
+    /* fx-gldemo2: the frame's latest engine refusal or error (desk_redraw;
+     * engine_failed runs right after the request that failed). */
+    if (e<0 && accel_draws(q->operation)) d->engine_error=-e;
+    return e;
 }
 /* f2-96: answers that leave the engine and its cursor exactly as they were
  * (fbdev: a mode change or another presenter owns the display, a stale
  * generation, a caught signal). The request is repeated, never treated as
  * an engine loss. */
 static int accel_retry(int error) { return error==-EBUSY || error==-EAGAIN || error==-EINTR; }
+static int engine_busy_refused(struct desktop *d);   /* fx-gldemo2 (below, with engine_failed) */
 /* QUERY; a busy or stale answer keeps the capabilities already known. */
 static uint32_t accel_query(struct desktop *d)
 {
@@ -3040,6 +3054,7 @@ static int command_submit_targets(struct desktop *d, const struct ciuki_batch_re
     struct ciuki_batch_reply reply={0};
     int e=d->batch(d->display,blob,total,&reply);
     free(blob);
+    if (e<0) d->engine_error=-e;   /* fx-gldemo2: the latest, as accel_call */
     if (reply.fence) {
         if (!(reply.flags&CIUKI_FENCE_CPU_SAFE)) d->recovering_fence=reply.fence;
         else {
@@ -3212,7 +3227,7 @@ static void vram_free(struct desk_vram_entry *e)
     if (e->kind!=DESK_VRAM_HOLD) free(e->shadow);   /* a hold's rows are its own buffer */
     memset(e,0,sizeof(*e));
 }
-static void vram_query(struct desktop *d)
+static int vram_query(struct desktop *d)
 {
     d->vram_queries++;
     struct ciuki_accel_request epoch={.operation=CIUKI_ACCEL_CACHE_EPOCH};
@@ -3241,6 +3256,7 @@ static void vram_query(struct desktop *d)
         d->vram_end=end-1; /* reserve one row, disjoint from legacy caches */
     }
     if (desk_accel_offscreen_reset) desk_accel_offscreen_reset(d);   /* fx-deskaccel */
+    return rows;   /* fx-gldemo2: -EBUSY while another claim holds the engine */
 }
 static void vram_reset(struct desktop *d)
 {
@@ -3340,6 +3356,7 @@ static int screen_copy(struct desktop *d, const struct ciuki_rect *r)
 {
     struct ciuki_accel_request q={.operation=CIUKI_ACCEL_COPY,.rect=*r};
     if (d->copy_marking && !d->flip_frame ? marked_copy(d,&q) : frame_accel(d,&q)) {
+        if (engine_busy_refused(d)) return -1;   /* fx-gldemo2 */
         d->frame_stats.accel_fallback++;
         d->scanout_valid=0;
         d->accel_caps=accel_query(d);
@@ -3649,6 +3666,11 @@ static int vram_write(struct desktop *d, const uint32_t *src, uint32_t stride, u
     q.write.pixels_lo=(uint32_t)at; q.write.pixels_hi=(uint32_t)((uint64_t)at>>32);
     q.write.stride=stride*4u; q.write.source_width=width; q.write.source_height=height;
     int e=accel_call(d,&q);
+    /* fx-gldemo2: refused because another claim holds the engine (a
+     * windowed 3D client's): no failure, the rows wait for a later idle
+     * turn. Counted as failures, three refusals beside Graphics Demo ended
+     * the caches for the session. */
+    if (e==-EBUSY) return -EBUSY;
     if (e) {
         /* Three failed uploads in a row end the caches until the next
          * accelerator reset; a quarantine also clears the capability. */
@@ -3669,8 +3691,9 @@ static int vram_upload(struct desktop *d, struct desk_vram_entry *e)
     if (!src) { e->valid=0; e->uploaded=0; return 0; }
     uint32_t rows=e->height-e->uploaded;
     if (rows>DESK_VRAM_STEP_ROWS) rows=DESK_VRAM_STEP_ROWS;
-    if (vram_write(d,src+(size_t)e->uploaded*stride,stride,e->width,rows,0,rows,e->row+e->uploaded)) {
-        if (e->kind) { e->valid=0; e->uploaded=0; }
+    int w=vram_write(d,src+(size_t)e->uploaded*stride,stride,e->width,rows,0,rows,e->row+e->uploaded);
+    if (w) {
+        if (e->kind && w!=-EBUSY) { e->valid=0; e->uploaded=0; }   /* fx-gldemo2: a busy engine keeps the rows uploaded */
         return 0;
     }
     e->uploaded+=rows;
@@ -3986,7 +4009,9 @@ static int scroll_plan(struct desktop *d, struct ciuki_rect *out, pixman_region3
     /* fx-doswin3 round 3: no plan while any RAM pixels are older than the
      * scanout (direct_stale): a candidate's translated source could match
      * them and copy different scanout pixels. */
-    if (!(d->accel_caps&1u) || !d->hw_cursor || !d->scanout_valid ||
+    /* fx-gldemo2: nor in a CPU frame (restore_cpu_frame: the engine is
+     * another claim's, or a new lease's first frame): a scroll is an engine copy. */
+    if (!(d->accel_caps&1u) || !d->hw_cursor || !d->scanout_valid || d->restore_cpu_frame ||
         !d->damage.count || d->power.state || d->direct_stale.count) return 0;
     pixman_region32_t dirty;region_load(d,&dirty,&d->damage);
     /* fx-deskaccel round 2: a window that sent DESK_SCROLL names its
@@ -4058,8 +4083,27 @@ static int scroll_plan(struct desktop *d, struct ciuki_rect *out, pixman_region3
 /* Present the composite surface directly. There is no second frame to copy
  * or compare. COPY's exact destination is excluded from upload rows by the
  * caller; FILL is used only after checking every pixel in its span. */
+/* fx-gldemo2 (T23 upd12q boot 70): a request or batch refused at its
+ * admission because another claim holds the engine (EBUSY: a windowed 3D
+ * client's, fbdev accel_inflight) did not run: the screen holds what the
+ * frame presented before it, all of it composed RAM pixels. The frame's
+ * damage is kept and presented again, by the CPU (restore_cpu_frame: the
+ * retry draws nothing through the engine), as Windows 9x's display driver
+ * falls back to the DIB engine for what its accelerator does not take. The
+ * whole-screen recovery frame (engine_failed, screen_copy) made every
+ * refusal a 786,432-pixel composition that the client's next request
+ * refused again: the desktop composed 15 whole screens a second and showed
+ * none while Graphics Demo's cube spun. A window move (its copy may have run
+ * on the scanout only) and a flip keep the recovery frame. 1: handled. */
+static int engine_busy_refused(struct desktop *d)
+{
+    if (d->engine_error!=EBUSY || d->copy_pending || d->flip_frame || d->flip_front) return 0;
+    d->busy_refusals++; d->restore_cpu_frame=1;
+    return 1;
+}
 static int engine_failed(struct desktop *d)
 {
+    if (engine_busy_refused(d)) return -1;
     /* A failed engine may have changed part of scanout. Retain a full
      * software recovery frame rather than trusting it. */
     d->frame_stats.accel_fallback++;
@@ -7652,11 +7696,50 @@ int desk_reveal_line(struct desktop *d, char *line, size_t size)
 }
 static int redraw_frame(struct desktop *d);
 static void frame_outcome(struct desktop *, int result, int error);
+/* ---- fx-gldemo2: another claim holds the engine ----
+ * T23 upd12q boot 70: Graphics Demo's windowed cube ran on the Savage's Mesa
+ * path; between its requests its claim stayed parked (fbdev accel_inflight,
+ * savage3d.c SAVAGE3D_MESA_HOLD_US re-armed by every frame's controls, and no
+ * swap copy gave it back while the window's region had no published box).
+ * Every engine request and batch of the desktop was refused (EBUSY), each
+ * refusal became a whole-screen recovery frame, and the pointer's moves were
+ * refused too: the desktop and the pointer froze while the cube spun. The
+ * kernel's OFFSCREEN answer (vram_query, every frame) says so before the
+ * frame draws: such a frame composes and presents its damage with the CPU
+ * (restore_cpu_frame), which the kernel lets through the parked claim
+ * (fbdev.c present_begin_cpu, grants.c grant_present), and moves the
+ * hardware pointer, whose registers the claim does not own (fbdev.c
+ * render3d_claim_parked). Windows 98's display minidrivers draw with the DIB
+ * engine "on-screen operations that do not pass to the adapter for hardware
+ * acceleration" (Resource Kit, chapter 24). A record every 2 s at most while
+ * it happens: busy runs, CPU frames, refusals met inside a frame. */
+#define DESK_BUSY_RECORD_NS 2000000000ull
+static void engine_busy_frame(struct desktop *d, int busy, uint64_t now)
+{
+    d->engine_busy=busy;
+    if (busy) {
+        d->restore_cpu_frame=1; d->busy_frames++;
+        if (!d->busy_since_ns) { d->busy_since_ns=now ? now : 1; d->busy_runs++; }
+    } else d->busy_since_ns=0;
+    if (!d->busy_logged_ns || now<d->busy_logged_ns) { d->busy_logged_ns=now; return; }
+    if (now-d->busy_logged_ns<DESK_BUSY_RECORD_NS) return;
+    if (d->busy_frames || d->busy_refusals)
+        fprintf(stderr,"[desktop] engine-busy window_ms=%llu runs=%u cpu_frames=%u refusals=%u busy=%d\n",
+                (unsigned long long)((now-d->busy_logged_ns)/1000000ull),d->busy_runs,d->busy_frames,d->busy_refusals,busy);
+    d->busy_frames=d->busy_refusals=d->busy_runs=0; d->busy_logged_ns=now;
+}
 int desk_redraw(struct desktop *d)
 {
     d->present_error=0;   /* fx-picfreeze: this frame's own refusal, if any */
+    /* fx-gldemo2: upd12q's "present failed (errno=9)" and stall records
+     * "display_error=9" named an older call's EBADF: the frame had failed on
+     * an engine refusal (EBUSY), which the SDK returns as -errno without
+     * setting errno, and the display watchdog took the stale error for a hard
+     * one. The frame's engine answer (engine_error) now comes before errno. */
+    d->engine_error=0;
     int r=redraw_frame(d);
     int error=errno;
+    if (r<0) error=d->present_error ? d->present_error : d->engine_error ? d->engine_error : error ? error : EIO;
     pointer_track_state(d);
     DESK_TEXT_AUDIT_CANVAS(d->pixels,(int)d->width,(int)d->height);
     frame_outcome(d,r,error);
@@ -7709,9 +7792,11 @@ static int output_recreate(struct desktop *d)
     (void)d->ops.unmap(d->pixels,(bytes+CIUKI_PAGE_SIZE-1)&~(size_t)(CIUKI_PAGE_SIZE-1));
     /* fx-picfreeze round 2 (fd_guard.c): the old number is not this
      * desktop's any more (another object may hold it): its protection goes. */
-    if (desk_fd_unguard) desk_fd_unguard(d->output);
+    /* The empty weak fallbacks above always exist (11635e6d1): called
+     * directly (gcc -Werror=address refused the address tests). */
+    desk_fd_unguard(d->output);
     d->pixels=pixels; d->output=fd;
-    if (desk_fd_guard) desk_fd_guard(fd,DESK_FD_OUTPUT);
+    desk_fd_guard(fd,DESK_FD_OUTPUT);
     return 1;
 }
 /* The next frame is a whole CPU frame on page 0 from a recomposed RAM frame. */
@@ -7921,8 +8006,9 @@ static int redraw_frame(struct desktop *d)
     (void)desk_anim3d_fence(d);
     hold_frame(d);   /* fx-deskopen: its slice and its commit are this frame's work */
     uint64_t begin=time_now(d);
+    int offscreen=0;
     if (d->accel) {
-        vram_query(d);
+        offscreen=vram_query(d);
         command_query(d);
         uint32_t had=d->accel_caps;
         d->accel_caps=accel_query(d);
@@ -7954,6 +8040,7 @@ static int redraw_frame(struct desktop *d)
         }
         if (!d->hw_cursor && d->hw_cursor_shown) pointer_hide(d);
     }
+    engine_busy_frame(d,offscreen==-EBUSY && (d->accel_caps&1u),frame_begin);   /* fx-gldemo2 */
     s->present_ns+=time_now(d)-begin;
     /* fx-animfluid: the strip of the desktop rising out of LOGON's screen. Round 5:
      * after the engine's activation, whose desk_accel_reset damages the whole screen
@@ -7991,7 +8078,8 @@ static int redraw_frame(struct desktop *d)
     }
     struct ciuki_rect copy=d->copy_rect;
     int moving=d->copy_pending && d->frame_valid;
-    int engine_copy=moving && d->accel && (d->accel_caps&1u) && d->hw_cursor && d->scanout_valid;
+    /* fx-gldemo2: a CPU frame (another claim holds the engine) moves the window in RAM. */
+    int engine_copy=moving && d->accel && (d->accel_caps&1u) && d->hw_cursor && d->scanout_valid && !d->restore_cpu_frame;
     pixman_region32_t copied;pixman_region32_init(&copied);
     int scrolling=!moving && !d->direct_settling && scroll_plan(d,&copy,&copied);
     scroll_hints_clear(d);   /* fx-deskaccel: a hint describes the frame being composed */

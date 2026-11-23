@@ -1164,6 +1164,17 @@ struct desktop {
      * output surface is never re-created, host models). */
     int present_error, frame_error;
     uint64_t failing_since_ns, probe_ns, watchdog_ns;
+    /* fx-gldemo2 (compositor.c engine_failed, redraw_frame): engine_error:
+     * the latest refusal or error an engine request or batch of this frame
+     * answered (positive errno, 0 none), the frame's error when no present
+     * was refused (before errno, which an engine refusal does not set);
+     * engine_busy: this frame found the engine held by another claim (the
+     * OFFSCREEN answer EBUSY: a windowed 3D client's, fbdev accel_inflight)
+     * and composes and presents its damage with the CPU; busy_*: the
+     * engine-busy record's counters since busy_logged_ns. */
+    int engine_error, engine_busy;
+    unsigned busy_frames, busy_refusals, busy_runs;
+    uint64_t busy_logged_ns, busy_since_ns;
     unsigned output_recreated, recover_failures, watchdog_runs;
     int recover_logged;   /* the current run of incomplete frames has its check record */
     int (*output_create)(uint32_t, uint32_t, uint32_t);

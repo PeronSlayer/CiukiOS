@@ -226,7 +226,20 @@ static void gpu_2d(void);   /* fx-anim3d round 3: a 2D request while the 3D clai
  * parked claim while nothing it queued writes the scanout (fbdev.c
  * present_begin_cpu), i.e. except during the copy. Engine requests and
  * batches still wait for its controls (the claim is the client's). */
-static struct { int on, fixed; uint64_t start, period, render, copy, hold, refused_cpu, refused_engine; } fgl;
+/* fx-gldemo2 (T23 upd12q boot 70): `held`: Graphics Demo's windowed cube,
+ * whose claim the kernel never gives back while it renders (its window's
+ * region had no published box, so no swap copy released it, and every frame's
+ * controls re-armed SAVAGE3D_MESA_HOLD_US): every engine request and batch is
+ * refused for as long as it runs. Its jobs run `active` ns of each period
+ * (resumed: the presenter is the job's); between them the claim is parked.
+ * `old_kernel`: fbdev before fx-gldemo2, whose CPU present (fbdev_present,
+ * grant_present's path) and the desktop's cursor requests did not pass a
+ * parked claim and whose CACHE_EPOCH read was refused with the rest; the new
+ * one lets the CPU present and the pointer through the parked claim and makes
+ * a present tile wait for a running job (grants.c GRANT_PRESENT_CLAIM_WAIT_MS),
+ * modelled as that wait. cursor_*: the hardware pointer's moves. */
+static struct { int on, fixed, held, old_kernel; uint64_t start, period, render, copy, hold, active, refused_cpu, refused_engine, waited_ns;
+                uint64_t cursor_moves, cursor_refused, cursor_at; } fgl;
 static uint64_t vclock(void);
 static int fgl_refuses(int cpu)
 {
@@ -234,13 +247,23 @@ static int fgl_refuses(int cpu)
     uint64_t now=vclock();
     if (now<fgl.start) return 0;
     uint64_t ph=(now-fgl.start)%fgl.period, copy_end=fgl.render+fgl.copy;
-    int no=!fgl.fixed ? ph<copy_end+fgl.hold : cpu ? ph>=fgl.render && ph<copy_end : ph<copy_end;
+    int no=fgl.held ? !cpu || fgl.old_kernel || ph<fgl.active :
+           !fgl.fixed ? ph<copy_end+fgl.hold : cpu ? ph>=fgl.render && ph<copy_end : ph<copy_end;
     if (no) { if (cpu) fgl.refused_cpu++; else fgl.refused_engine++; }
     return no;
 }
+/* fx-gldemo2: the new kernel's present tile waits for the running job instead of refusing. */
+static int fgl_cpu_refused(void)
+{
+    if (!fgl_refuses(1)) return 0;
+    if (!fgl.held || fgl.old_kernel) return 1;
+    uint64_t ph=(vclock()-fgl.start)%fgl.period, wait=fgl.active-ph;
+    fgl.refused_cpu--; fgl.waited_ns+=wait; k.marker_ns+=wait;
+    return 0;
+}
 static int present(int display, int surface, const struct ciuki_rect *r)
 {
-    if (fgl_refuses(1)) return -EBUSY;
+    if (fgl_cpu_refused()) return -EBUSY;
     (void)display; k.entries++; model_settle(); gpu_2d();
     unsigned stride; const uint32_t *src=surface_of(surface,&stride);
     assert(r->dst_y>=0 && r->dst_y+(int64_t)r->height<=768);   /* the CPU present reaches visible rows only */
@@ -695,7 +718,17 @@ static const struct desk_gpu_backend fake_gpu_r3={.name="t23-model-r3",.query=gp
     .present_async=gpu_present_async,.finish=gpu_finish,.retain=gpu_retain};
 static int service(int display, const struct ciuki_accel_request *q)
 {
-    if (q->operation!=CIUKI_ACCEL_QUERY && fgl_refuses(0)) return -EBUSY;   /* fx-anim3d round 4: fbdev accel_inflight */
+    int cursor_op=q->operation==CIUKI_ACCEL_CURSOR_SET || q->operation==CIUKI_ACCEL_CURSOR_MOVE || q->operation==CIUKI_ACCEL_CURSOR_SHOW;
+    if (fgl.on && fgl.held && !fgl.old_kernel && (cursor_op || q->operation==CIUKI_ACCEL_CACHE_EPOCH)) {
+        /* fx-gldemo2: the pointer's registers and the epoch counter pass a
+         * parked claim (fbdev.c render3d_claim_parked); a running job holds
+         * the presenter, the pointer's request is refused then and retried. */
+        if (cursor_op && fgl_refuses(1)) { fgl.refused_cpu--; fgl.cursor_refused++; return -EBUSY; }
+    } else if (q->operation!=CIUKI_ACCEL_QUERY && fgl_refuses(0)) {   /* fx-anim3d round 4: fbdev accel_inflight */
+        if (cursor_op) fgl.cursor_refused++;
+        return -EBUSY;
+    }
+    if (q->operation==CIUKI_ACCEL_CURSOR_MOVE && (caps&2u)) { fgl.cursor_moves++; fgl.cursor_at=vclock(); }
     (void)display; k.entries++;
     if (q->operation!=CIUKI_ACCEL_QUERY) gpu_2d();   /* fx-anim3d round 3 */
     const struct desk_accel_backend *e=&desk_accel_software;
@@ -2412,6 +2445,106 @@ static int anim3d_foreign_gl(void)
     if (!ok) fprintf(stderr,"anim3d foreign gl: round 4 not better\n");
     return !ok;
 }
+/* ---- fx-gldemo2 (T23 upd12q boot 70, owner 2026-11-23 20:49) ----
+ * Graphics Demo's windowed cube on the Savage's Mesa path: while it spun the
+ * desktop stopped redrawing and the pointer stood still. Its claim was never
+ * given back (fgl.held above); the desktop's engine requests were refused,
+ * each refusal a whole-screen recovery frame that the claim refused again,
+ * and the pointer's moves were refused as well. Here, on the T23 model:
+ * typing in a desktop window (a glyph every 50 ms) and a mouse motion with
+ * each glyph, beside such a claim; the time from the glyph's paint to the
+ * end of the first frame that put it on the screen, from the motion to the
+ * hardware pointer's move, whole-screen frames, the display watchdog's resets
+ * and the frames' errors. old_kernel: fbdev before fx-gldemo2 (the CPU
+ * present and the pointer refused by the parked claim). */
+struct gld_result {
+    double glyph_max_ms, glyph_avg_ms, pointer_max_ms, pointer_avg_ms;
+    unsigned unshown, unmoved, frames, refused_frames, whole_frames, watchdog_resets, hard_errors, soft_errors, hw_pointer;
+    uint64_t fallbacks, waited_us, cursor_refused;
+};
+static struct gld_result gldemo_case(int old_kernel)
+{
+    struct gld_result o={0};
+    setup(1);
+    int win=window_new(10,20,400,300,100,DESK_TOPBAR+40,0);
+    (void)window_new(11,21,640,480,420,200,1);   /* Graphics Demo's window: its region keeps its RAM image */
+    idle(2000000000ull); check("gldemo setup");
+    o.hw_pointer=(unsigned)d.hw_cursor;
+    uint64_t fallback0=d.stats.accel_fallback;
+    /* The 3D runtime's reserve took the off-screen rows (fbdev_render3d_cache:
+     * a new epoch), and the claim stays the client's from its first control. */
+    cache_epoch++;
+    fgl=(__typeof__(fgl)){.on=1,.held=1,.old_kernel=old_kernel,.start=vnow+3000000ull,.period=33333333ull,.active=2000000ull};
+    uint32_t *p=(uint32_t *)d.clients[win].pixels; double sum=0, psum=0; unsigned rnd=4242, moved_n=0;
+    for (unsigned key=0;key<40;key++) {
+        int x=8+(int)(key%40)*9, y=20;
+        for (int yy=0;yy<16;yy++) for (int xx=0;xx<8;xx++) p[(size_t)(y+yy)*400u+(size_t)(x+xx)]=((xx^yy)&1) ? 0x000000u : 0x2050a0u;
+        uint64_t typed=vnow; d.now_ns=vnow; client_damage(win,(struct desk_box){x,y,8,16});
+        struct ciuki_input_event ev={.type=CIUKI_INPUT_MOTION,.value=(key&1) ? 7 : -5,.value2=(key&2) ? 3 : -2};
+        desk_input(&d,&ev);
+        uint64_t moves0=fgl.cursor_moves, moved_at=0; int shown=0;
+        for (;;) {
+            uint64_t due=desk_frame_time(&d,vnow); if (due>vnow) vnow=due;
+            rnd=rnd*1103515245u+12345u; vnow+=(uint64_t)((rnd>>16)%2000u)*1000ull;   /* the loop's wake-up lateness */
+            if (vnow-typed>2000000000ull) { if (!shown) o.unshown++; if (!moved_at) o.unmoved++; break; }
+            d.now_ns=vnow;
+            memset(&d.frame_stats,0,sizeof(d.frame_stats)); f0=d.frame_stats; t0=k; cmp0=memcmp_bytes; timed_frame=1;
+            int e=desk_redraw(&d);
+            double c=frame_cost_ns(); timed_frame=0; vnow+=(uint64_t)c;
+            o.frames++;
+            if (d.frame_stats.scene_px>=(uint64_t)d.width*d.height) o.whole_frames++;
+            if (e) {
+                o.refused_frames++;
+                if (d.frame_error==EBUSY || d.frame_error==EAGAIN || d.frame_error==EINTR) o.soft_errors++; else o.hard_errors++;
+            }
+            char line[256];
+            if (desk_display_watchdog(&d,vnow,line,sizeof(line))>0 && strstr(line,"action=")) o.watchdog_resets++;
+            if (!moved_at && (d.hw_cursor ? fgl.cursor_moves>moves0 : !e)) moved_at=d.hw_cursor ? fgl.cursor_at : vnow;
+            if (!e && !d.damage.count && !d.present_damage.count) shown=1;
+            if (getenv("GLDEMO_DEBUG")) fprintf(stderr,"gldemo old=%d key=%u e=%d err=%d cost_ms=%.2f scene_px=%llu damage=%u busy=%d moved=%d\n",old_kernel,key,e,d.frame_error,c/1e6,
+                (unsigned long long)d.frame_stats.scene_px,d.damage.count,d.engine_busy,moved_at!=0);
+            if (shown && moved_at) break;
+        }
+        if (shown) { double lat=(double)(vnow-typed)/1e6; sum+=lat; if (lat>o.glyph_max_ms) o.glyph_max_ms=lat; }
+        if (moved_at) { double lat=(double)(moved_at-typed)/1e6; psum+=lat; moved_n++; if (lat>o.pointer_max_ms) o.pointer_max_ms=lat; }
+        rnd=rnd*1103515245u+12345u;
+        fgl_idle(50000000ull+(uint64_t)((rnd>>16)%7000u)*1000ull);
+    }
+    o.cursor_refused=fgl.cursor_refused; o.waited_us=fgl.waited_ns/1000u;
+    fgl.on=0;
+    idle(300000000ull); check("gldemo end");
+    unsigned shown_n=40u-o.unshown;
+    o.glyph_avg_ms=shown_n ? sum/shown_n : 0; o.pointer_avg_ms=moved_n ? psum/moved_n : 0;
+    o.fallbacks=d.stats.accel_fallback-fallback0;
+    teardown();
+    return o;
+}
+static int gldemo(int strict)
+{
+    uint32_t native=batch_native; t23hw_profile_begin();
+    struct gld_result a=gldemo_case(1), b=gldemo_case(0);
+    t23hw_profile_end(native);
+    const struct gld_result *r[2]={&a,&b};
+    for (int i=0;i<2;i++)
+        printf("TABLE t23hw gldemo kernel=%s glyph_to_screen_max_ms=%.1f glyph_to_screen_avg_ms=%.1f not_shown_in_2s=%u "
+               "pointer_move_max_ms=%.1f pointer_move_avg_ms=%.1f pointer_not_moved_in_2s=%u hw_pointer=%u frames=%u refused_frames=%u "
+               "whole_screen_frames=%u engine_fallbacks=%llu watchdog_actions=%u hard_errors=%u soft_errors=%u cursor_refused=%llu present_wait_us=%llu\n",
+               i ? "fx-gldemo2" : "before",r[i]->glyph_max_ms,r[i]->glyph_avg_ms,r[i]->unshown,r[i]->pointer_max_ms,r[i]->pointer_avg_ms,r[i]->unmoved,
+               r[i]->hw_pointer,r[i]->frames,r[i]->refused_frames,r[i]->whole_frames,(unsigned long long)r[i]->fallbacks,r[i]->watchdog_resets,
+               r[i]->hard_errors,r[i]->soft_errors,(unsigned long long)r[i]->cursor_refused,(unsigned long long)r[i]->waited_us);
+    /* fx-gldemo2: beside a 3D claim that is never given back, every glyph and
+     * every motion reaches the screen within three refreshes, no frame is a
+     * whole-screen recovery, the watchdog never acts and no frame reports a
+     * hard error; the kernel before it showed neither. */
+    int ok=b.hw_pointer && !b.unshown && !b.unmoved && b.glyph_max_ms<=50.0 && b.pointer_max_ms<=50.0 && !b.whole_frames &&
+           !b.fallbacks && !b.watchdog_resets && !b.hard_errors && (a.unshown || a.unmoved);
+    if (!ok) fprintf(stderr,"gldemo: the desktop or the pointer still stalls beside a held 3D claim\n");
+    if (strict) {
+        assert(ok);
+        puts("PASS fx-gldemo2 desktop and pointer beside a windowed 3D client whose claim is never given back: every glyph and every pointer motion on the screen within three refreshes on the T23 model, no whole-screen recovery frame, no display-watchdog action, refusals reported as EBUSY; the kernel before fx-gldemo2 left both frozen");
+    }
+    return !ok;
+}
 static int full_surface_case(int placed, int motion3d, unsigned w, unsigned h, const char *row);   /* round 5 item 5 (below) */
 /* Round 5 item 1: with an 800x600 and a 640x500 window behind the maximised
  * one the 2D path needs 128 + 600 + 500 rows (desk_accel_keep_rows), more than
@@ -3066,6 +3199,9 @@ int main(void)
             puts("PASS fx-animsmooth logged cases: every open, close and sheet of trial upd12p within one refresh at the refresh rate under the trial conditions");
         }
         free(video); return 0;
+    }
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"gldemo")) {   /* fx-gldemo2: the held 3D claim alone */
+        int bad=gldemo(!getenv("DESKACCEL_REPORT")); free(video); return bad ? 1 : 0;
     }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"anim3d")) {   /* fx-anim3d: the 3D rows alone */
         int missed=anim3d_hw(!getenv("DESKACCEL_REPORT")); free(video); return missed ? 1 : 0;

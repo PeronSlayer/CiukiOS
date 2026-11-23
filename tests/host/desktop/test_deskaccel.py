@@ -106,6 +106,24 @@ class DeskAccelTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
             self.assertIn("PASS fx-anim3d maximised and 800x600", result.stdout)
 
+    def test_gldemo(self):
+        """fx-gldemo2 (T23 upd12q boot 70): typing and pointer motions beside a
+        windowed 3D client whose claim is never given back (Graphics Demo's
+        cube on the Savage's Mesa path): every glyph and motion on the screen
+        within three refreshes on the T23 model, no whole-screen recovery
+        frame, no display-watchdog action; the kernel before fx-gldemo2 left
+        both frozen (tests/host/fbdev_test.c and tests/host/proc/desktop_test.c
+        hold the kernel half)."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-gldemo-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "gldemo"})
+            print("".join(line + "\n" for line in result.stdout.splitlines() if line.startswith(("TABLE", "PASS"))), end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-gldemo2 desktop and pointer beside a windowed 3D client", result.stdout)
+
     def test_precise_clock(self):
         """fx-animsmooth: apps/desktop/precise_clock.h, the desktop's
         sub-millisecond clock over the 1 ms CLOCK_MONOTONIC."""
