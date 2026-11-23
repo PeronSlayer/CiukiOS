@@ -4,6 +4,7 @@
 #include "../../../apps/desktop/help_request.h"
 #include "../../../apps/desktop/pointer_position.h"   /* fx-phantomclick: desk_lease_route_session */
 #include "../../../apps/libdeskui/v3.h"
+#include "../../../apps/desktop/appearance_spi.h"   /* fx-xprocwin round 5 */
 #include "../../../assets/cursors/hourglass.h"
 #include <assert.h>
 #include <errno.h>
@@ -3302,6 +3303,203 @@ static void xprocwin_round4(void)
     cleanup();
     puts("PASS fx-xprocwin round 4: USER's caption frame is the desktop's at 96/120/144 DPI (skin, colours, classic schemes, changed sizes, High Contrast), its flag on the wire; a refused SetActiveWindow is quiet, SetForegroundWindow's flashes");
 }
+/* fx-xprocwin round 5. A Win32 program's SystemParametersInfo appearance write (DESK_APPEARANCE_SPI). */
+static int r5_spi(int root, uint32_t action, uint32_t flags, const struct ap_spi *write)
+{
+    flush(); unsigned before=fake_sent;
+    struct ap_spi q=*write; q.action=action; q.flags=flags;
+    struct ciuki_message m; msg(&m,DESK_APPEARANCE_SPI,AP_SPI_BYTES,0,0); m.sender_pid=d.clients[root].pid;
+    ap_spi_encode(&q,m.data+16);
+    check_packet(&m,1,NULL);
+    int e=desk_v3_receive(&d,root,&m); flush();
+    assert(fg_result(token)==e);
+    /* A changed record reaches the caller before its RESULT: the call returns with it in force. */
+    int state=-1, result=-1, caller=d.clients[root].channel;
+    for (unsigned k=before;k<fake_sent;k++) if (fake_destinations[k]==caller) {
+        if (fake_messages[k].data[1]==DESK_INPUT_STATE && state<0) state=(int)k;
+        if (fake_messages[k].data[1]==DESK_V3_RESULT && desk_get32(fake_messages[k].data+4)==token) result=(int)k;
+    }
+    assert(result>=0 && (state<0 || state<result));
+    return e;
+}
+static struct ap_spi r5_effect(uint32_t action, int on)
+{ struct ap_spi q={0}; q.effect_mask=ap_spi_effect(action); q.effects=(action==73 ? !on : on) ? q.effect_mask : 0; return q; }
+static struct ap_spi r5_size(unsigned k, unsigned value)
+{ struct ap_spi q={0}; q.size_mask=1u<<k; q.size[k]=(uint8_t)value; return q; }
+static void r5_apply(void)
+{
+    if (desk_theme_use(cfg_effective_theme(&d.sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);
+    desk_appearance_use(&d); desk_theme_changed(&d);
+}
+static void xprocwin_round5(void)
+{
+    struct ciuki_message m; struct desk_packet p; static struct appearance view, skin; static struct ciuki_settings s;
+    /* Protocol: client to desktop, connection scope, a token, one action's own fields. */
+    struct ap_spi q=r5_effect(37,0); q.action=37; q.flags=3;
+    msg(&m,DESK_APPEARANCE_SPI,AP_SPI_BYTES,0,0); ap_spi_encode(&q,m.data+16);
+    check_packet(&m,1,NULL); assert(desk_parse(&m,1,NULL,&p) && p.opcode==DESK_APPEARANCE_SPI && p.index==37 && p.flags==3);
+    assert(!desk_parse(&m,0,NULL,&p));                                                  /* never server to client */
+    struct ciuki_message bad=m; desk_put32(bad.data+4,0); assert(!desk_parse(&bad,1,NULL,&p));       /* a token */
+    bad=m; desk_put32(bad.data+8,1); desk_put32(bad.data+12,1); assert(!desk_parse(&bad,1,NULL,&p));   /* no window */
+    static const struct { unsigned at; uint8_t value; } wrong[]={
+        {16,4},{20,38},{24,6},{28,4},{32,1},{33,1},{36,1},{49,1},{55,1},{60,1},{72,1}};
+    for (unsigned k=0;k<sizeof(wrong)/sizeof(*wrong);k++) {   /* flags, action, mask, values, padding */
+        bad=m; bad.data[wrong[k].at]=wrong[k].value; assert(!desk_parse(&bad,1,NULL,&p));
+    }
+    q=r5_size(AP_SPI_TITLE,30); q.action=42;
+    ap_spi_encode(&q,m.data+16); assert(desk_parse(&m,1,NULL,&p) && p.index==42);
+    bad=m; bad.data[16+24+AP_SPI_TITLE]=0; assert(!desk_parse(&bad,1,NULL,&p));           /* a present size is 1..128 */
+    bad=m; bad.data[16+24+AP_SPI_TITLE]=129; assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; bad.data[16+8]=AP_FULL_DRAG; assert(!desk_parse(&bad,1,NULL,&p));              /* NONCLIENTMETRICS has no effect */
+    q=(struct ap_spi){0}; q.action=42; q.font_mask=1u|AP_SPI_FONT_FACE(4); q.font[0]=(struct ap_spi_font){12,1,0};
+    q.font[4].face=AP_SPI_FACE_FIXED; ap_spi_encode(&q,m.data+16); assert(desk_parse(&m,1,NULL,&p));
+    bad=m; bad.data[16+36]=5; assert(!desk_parse(&bad,1,NULL,&p));                        /* 6..36 points */
+    bad=m; bad.data[16+36+16+2]=3; assert(!desk_parse(&bad,1,NULL,&p));                   /* two families */
+    bad=m; bad.data[16+36+4+2]=1; assert(!desk_parse(&bad,1,NULL,&p));                    /* an absent face is 0 */
+
+    /* The defect (fx-xprocwin round 4, decision 2): USER32 wrote its Win32 view back to desktop.cfg as the desktop's
+     * record. Read back, that record is no longer the skin: the desktop draws Windows' 20-pixel caption band,
+     * 18-pixel menu rows and 32-pixel icons instead of the skin's 24, 19 and 48. */
+    setup();
+    cfg_defaults(&s); assert(!s.appearance_set);
+    assert(cfg_win32_appearance(&s,&view,0)==DESK_WIN32_SKIN_CAPTION && view.item[AP_ACTIVE_TITLE].size==20 &&
+           view.item[AP_MENU].size==18 && view.item[AP_ICON].size==32);
+    s.appearance=view; s.appearance_set=1; cfg_appearance_normalise(&s); assert(s.appearance_set);
+    d.sh.cfg=s; r5_apply();
+    assert(DESK_FRAME_TITLE==20 && desk_metric(AP_MENU,19)==18);
+    cfg_defaults(&d.sh.cfg); r5_apply(); assert(DESK_FRAME_TITLE==24);
+
+    /* The fix, on the production desktop: the skin as installed at 96 DPI, one Win32 program and another. */
+    int root=peer(10,42), other=peer(11,43);
+    (void)r4_input_flags(root); (void)r4_input_flags(other);   /* both take the appearance record */
+    cfg_defaults(&d.sh.cfg); r5_apply();
+    const struct desk_theme *t=desk_theme_named(DESK_THEME_DEFAULT); assert(t);
+    desk_skin_appearance(t,&skin,t->desktop);
+    /* 1. A program writes back what it read (GetNonClientMetrics, then SPI_SETNONCLIENTMETRICS with
+     * SPIF_UPDATEINIFILE | SPIF_SENDCHANGE): nothing changed, the record stays the skin's, nothing is drawn
+     * differently; the other program and the native windows still hear the action. */
+    d.sh.want_save=0; unsigned from=fake_sent;
+    q=(struct ap_spi){0}; assert(!r5_spi(root,42,3,&q));
+    assert(!d.sh.cfg.appearance_set && d.sh.want_save && DESK_FRAME_TITLE==24 && DESK_FRAME_BORDER==3);
+    unsigned heard_other=0, heard_caller=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_SETTING_CHANGED) {
+        assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.index==DESK_SETTING_SPI && p.values[0]==42);
+        heard_other+=fake_destinations[k]==11; heard_caller+=fake_destinations[k]==10;
+    }
+    assert(heard_other==1 && !heard_caller);
+    static char text[CFG_TEXT_MAX]; static struct ciuki_settings durable; static struct appearance saved;
+    desk_preferences_persistent(&d,&durable); size_t n=cfg_format(&durable,text,sizeof(text));
+    assert(n && !strstr(text,"appearance="));
+    /* 2. The four Effects with SPIF_UPDATEINIFILE: the effect changes, the rest of the record stays in the desktop's
+     * units (the skin's 24-pixel band, 19-pixel menus and 48-pixel icons), and so does what desktop.cfg gets. */
+    static const uint32_t effects[4][2]={{37,AP_FULL_DRAG},{75,AP_SMOOTH},{0x1003,AP_MENU_ANIMATION},{73,AP_NO_WINDOW_ANIMATION}};
+    for (unsigned k=0;k<4;k++) {
+        q=r5_effect(effects[k][0],0); assert(!r5_spi(root,effects[k][0],1,&q));
+        assert(d.sh.cfg.appearance_set && (effects[k][0]==73 ? (d.sh.cfg.appearance.effects&effects[k][1])!=0 : !(d.sh.cfg.appearance.effects&effects[k][1])));
+        assert(d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==24 && d.sh.cfg.appearance.item[AP_MENU].size==19 &&
+               d.sh.cfg.appearance.item[AP_ICON].size==48 && DESK_FRAME_TITLE==24);
+        desk_preferences_persistent(&d,&durable); n=cfg_format(&durable,text,sizeof(text));
+        assert(n && ap_settings_decode(&saved,text,(unsigned)n) && saved.item[AP_ACTIVE_TITLE].size==24 &&
+               saved.item[AP_MENU].size==19 && saved.item[AP_ICON].size==48 && saved.effects==d.sh.cfg.appearance.effects);
+        (void)cfg_win32_appearance(&d.sh.cfg,&view,0);
+        assert(view.item[AP_ACTIVE_TITLE].size==20 && view.effects==d.sh.cfg.appearance.effects);
+        q=r5_effect(effects[k][0],1); assert(!r5_spi(root,effects[k][0],1,&q));
+        assert(!d.sh.cfg.appearance_set);   /* back to the skin as installed */
+    }
+    /* 3. NONCLIENTMETRICS, each value mapped back: a 30-pixel iCaptionHeight is a 30-pixel title, 20 (the skin's
+     * band less its border and SM_CYBORDER) is the skin's 24 again; iMenuHeight 22 is 22, 18 the skin's 19. */
+    q=r5_size(AP_SPI_TITLE,30); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==30 && d.sh.cfg.appearance.item[AP_INACTIVE_TITLE].size==30 && DESK_FRAME_TITLE==30);
+    assert(!cfg_win32_appearance(&d.sh.cfg,&view,0) && view.item[AP_ACTIVE_TITLE].size==30);
+    q=r5_size(AP_SPI_TITLE,20); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set && DESK_FRAME_TITLE==24 && cfg_win32_appearance(&d.sh.cfg,&view,0)==DESK_WIN32_SKIN_CAPTION);
+    q=r5_size(AP_SPI_MENU,22); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.item[AP_MENU].size==22 && (cfg_win32_appearance(&d.sh.cfg,&view,0),view.item[AP_MENU].size==22));
+    q=r5_size(AP_SPI_MENU,18); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set && d.sh.cfg.appearance.item[AP_MENU].size==19);
+    /* A border change keeps the caption the program saw: 5 over the 20 it read, then 3 again is the skin's band. */
+    q=r5_size(AP_SPI_BORDER,5); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.item[AP_ACTIVE_BORDER].size==5 && d.sh.cfg.appearance.item[AP_INACTIVE_BORDER].size==5 &&
+           d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size==20 && DESK_FRAME_BORDER==5 && DESK_FRAME_TITLE==20);
+    assert(!cfg_win32_appearance(&d.sh.cfg,&view,0) && view.item[AP_ACTIVE_BORDER].size==5 && view.item[AP_ACTIVE_TITLE].size==20);
+    q=r5_size(AP_SPI_BORDER,3); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set && DESK_FRAME_BORDER==3 && DESK_FRAME_TITLE==24);
+    /* Fonts: the caption's height and weight; a family the desktop draws (Inconsolata for the message font, then
+     * Inter, which is the skin's own face again); the widths the desktop does not draw stay for USER. */
+    q=(struct ap_spi){0}; q.font_mask=1u<<AP_SPI_FONT_CAPTION; q.font[0]=(struct ap_spi_font){12,1,0};
+    assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].points==12 && d.sh.cfg.appearance.item[AP_INACTIVE_TITLE].points==12 &&
+           d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].font==skin.item[AP_ACTIVE_TITLE].font);
+    q.font[0]=(struct ap_spi_font){skin.item[AP_ACTIVE_TITLE].points,skin.item[AP_ACTIVE_TITLE].style,0}; assert(!r5_spi(root,42,1,&q));
+    q=(struct ap_spi){0}; q.font_mask=AP_SPI_FONT_FACE(AP_SPI_FONT_MESSAGE); q.font[AP_SPI_FONT_MESSAGE].face=AP_SPI_FACE_FIXED;
+    assert(!r5_spi(root,42,1,&q) && d.sh.cfg.appearance.item[AP_MESSAGE].font==3);
+    assert((cfg_win32_appearance(&d.sh.cfg,&view,0),!strcmp(ap_font_face(view.item[AP_MESSAGE].font),"Inconsolata")));
+    q.font[AP_SPI_FONT_MESSAGE].face=AP_SPI_FACE_PROPORTIONAL;
+    assert(!r5_spi(root,42,1,&q) && d.sh.cfg.appearance.item[AP_MESSAGE].font==skin.item[AP_MESSAGE].font);
+    q=r5_size(AP_SPI_SCROLL_HEIGHT,20); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.cfg.appearance.dimension[AP_SCROLL_HEIGHT]==20 && DESK_FRAME_TITLE==24 && DESK_FRAME_BORDER==3);
+    q=r5_size(AP_SPI_SCROLL_HEIGHT,16); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set);
+    /* 4. Without SPIF_UPDATEINIFILE the change is the session's: drawn and sent, not saved; a later write with the
+     * flag saves its own value; once both agree the session has nothing of its own. */
+    d.sh.want_save=0;
+    q=r5_size(AP_SPI_TITLE,30); assert(!r5_spi(root,42,0,&q));
+    assert(DESK_FRAME_TITLE==30 && !d.sh.want_save && d.spi_durable.active);
+    desk_preferences_persistent(&d,&durable); assert(!durable.appearance_set);
+    n=cfg_format(&durable,text,sizeof(text)); assert(n && !strstr(text,"appearance="));
+    q=r5_size(AP_SPI_MENU,22); assert(!r5_spi(root,42,1,&q));
+    assert(d.sh.want_save && d.spi_durable.active && DESK_FRAME_TITLE==30);
+    desk_preferences_persistent(&d,&durable);
+    assert(durable.appearance_set && durable.appearance.item[AP_MENU].size==22 && durable.appearance.item[AP_ACTIVE_TITLE].size==24);
+    q=r5_size(AP_SPI_TITLE,30); assert(!r5_spi(root,42,1,&q));
+    assert(!d.spi_durable.active);
+    desk_preferences_persistent(&d,&durable); assert(durable.appearance.item[AP_ACTIVE_TITLE].size==30);
+    q=r5_size(AP_SPI_TITLE,20); assert(!r5_spi(root,42,1,&q));
+    q=r5_size(AP_SPI_MENU,18); assert(!r5_spi(root,42,1,&q));
+    assert(!d.sh.cfg.appearance_set && !d.spi_durable.active);
+    /* 5. Refusals change nothing: a title below Appearance's 18 pixels, and no shell session. */
+    q=r5_size(AP_SPI_TITLE,16); assert(r5_spi(root,42,1,&q)==-EINVAL && !d.sh.cfg.appearance_set && DESK_FRAME_TITLE==24);
+    d.sh.gate=1; q=r5_effect(37,0); assert(r5_spi(root,37,1,&q)==-EPERM); d.sh.gate=0;
+    assert(!d.sh.cfg.appearance_set);
+    cleanup();
+
+    /* Decision 2: a live change of the text size keeps each window's content; another frame change keeps the frame. */
+    setup(); root=peer(10,42);
+    cfg_defaults(&d.sh.cfg); r5_apply();
+    int w=create(root,20,1,1,DESK_V3_OVERLAPPED,0), pop=create(root,21,2,1,DESK_V3_POPUP,0);
+    int z=create(root,22,3,1,DESK_V3_OVERLAPPED,0), rolled=create(root,23,4,1,DESK_V3_OVERLAPPED,0);
+    desk_zoom(&d,z); assert(d.clients[z].zoomed);
+    desk_collapse(&d,rolled); assert(d.clients[rolled].collapsed && d.clients[rolled].frame.h==24);
+    struct desk_box content=desk_content(&d.clients[w]), frame=d.clients[w].frame, popup=d.clients[pop].frame;
+    struct desk_box zoomed=d.clients[z].frame, restore=d.clients[z].restore, shade=d.clients[rolled].frame;
+    int shade_height=d.clients[rolled].shade_height;
+    assert(content.w==200 && content.h==100 && frame.w==206 && frame.h==127);
+    for (int dpi=144;dpi>=96;dpi-=48) {   /* 96 -> 144 -> 96 */
+        d.sh.cfg.appearance.dpi=(uint16_t)dpi; cfg_appearance_normalise(&d.sh.cfg); r5_apply();
+        int b=dpi==144 ? 5 : 3, band=dpi==144 ? 36 : 24;
+        assert(DESK_FRAME_BORDER==b && DESK_FRAME_TITLE==band);
+        struct desk_box now=desk_content(&d.clients[w]);
+        assert(now.w==content.w && now.h==content.h && d.clients[w].frame.x==frame.x && d.clients[w].frame.y==frame.y &&
+               d.clients[w].frame.w==200+2*b && d.clients[w].frame.h==100+band+b);
+        assert(!memcmp(&d.clients[pop].frame,&popup,sizeof(popup)));
+        assert(!memcmp(&d.clients[z].frame,&zoomed,sizeof(zoomed)) && d.clients[z].restore.x==restore.x &&
+               d.clients[z].restore.w==restore.w+2*(b-3) && d.clients[z].restore.h==restore.h+(band-24)+(b-3));
+        assert(d.clients[rolled].frame.h==band && d.clients[rolled].frame.w==shade.w+2*(b-3) &&
+               d.clients[rolled].shade_height==shade_height+(band-24)+(b-3));
+    }
+    /* An Appearance size at the same text size: the frames stay and the content follows (ReactOS
+     * SpiNotifyNCMetricsChanged); a rolled-up window shows the new band. */
+    d.sh.cfg.appearance.item[AP_ACTIVE_TITLE].size=d.sh.cfg.appearance.item[AP_INACTIVE_TITLE].size=30;
+    cfg_appearance_normalise(&d.sh.cfg); r5_apply();
+    assert(DESK_FRAME_TITLE==30 && !memcmp(&d.clients[w].frame,&frame,sizeof(frame)) && desk_content(&d.clients[w]).h==100-6);
+    assert(d.clients[rolled].frame.h==30);
+    cfg_defaults(&d.sh.cfg); r5_apply(); desk_appearance_apply(NULL);
+    cleanup();
+    puts("PASS fx-xprocwin round 5: a program's SPI appearance write is mapped back to the desktop's record (re-applied "
+         "metrics leave the skin, Effects, caption/menu/border/fonts/widths, session-only vs SPIF_UPDATEINIFILE, "
+         "SENDCHANGE to the others, refusals); a live text-size change keeps every window's content, other frame "
+         "changes keep the frame");
+}
 static void t23logs_access_listeners(void)
 {
     /* The packet: server to client, connection scope, 0 or 1. */
@@ -3598,6 +3796,7 @@ int main(int argc,char **argv)
     xprocwin_foreground_lock();
     xprocwin_round3();
     xprocwin_round4();
+    xprocwin_round5();
     win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

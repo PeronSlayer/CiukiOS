@@ -22,6 +22,7 @@ void desk_console_bridge_completed(struct desktop *, uint32_t token, int result)
 #include "../dosbox/autorun.h"   /* fx-dosmode: the DOS Box command rules */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
 #include "console_program.h"   /* fx-areafix-life2: Close on exit */
+#include "appearance_spi.h"   /* fx-xprocwin round 5 */
 #include <errno.h>
 #include <string.h>
 #include <strings.h>
@@ -218,6 +219,7 @@ void desk_theme_changed(struct desktop *d)
 {
     desk_render_release(d); d->sh.background_valid=0;
     d->scheme_registry_dirty=1;   /* fx-syscolor */
+    desk_frames_follow(d);        /* fx-xprocwin round 5 */
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
     /* Only connection anchors: one snapshot per v3 program, including idle
      * clients. The state is carried directly; saving desktop.cfg is deferred. */
@@ -6596,7 +6598,16 @@ void desk_preferences_persistent(const struct desktop *d,struct ciuki_settings *
     for(unsigned k=1;k<=DESK_INPUT_VALUES;k++)if(d->input_volatile_mask&(UINT64_C(1)<<(k-1)))
         *cfg_input_field(out,k)=(int)d->input_saved[k-1];
     out->keyboard=out->keyboard_default;
+    desk_spi_durable_view(d,&out->appearance,&out->appearance_set,&out->desktop_color);   /* fx-xprocwin round 5 */
 }
+void desk_spi_durable_view(const struct desktop *d,struct appearance *a,int *set,uint32_t *colour)
+{
+    const struct desk_spi_durable *k=&d->spi_durable;
+    *a=k->active ? k->appearance : d->sh.cfg.appearance;
+    *set=k->active ? k->appearance_set : d->sh.cfg.appearance_set;
+    *colour=k->active ? k->desktop_color : d->sh.cfg.desktop_color;
+}
+void desk_spi_durable_end(struct desktop *d) { d->spi_durable.active=0; }
 unsigned desk_layout_for(const struct desktop *d,int i)
 {
     unsigned v=i>=0 ? d->clients[i].input_layout : d->layout_shell;
@@ -6708,8 +6719,9 @@ void desk_setting_announce(struct desktop *d, unsigned section, uint32_t value, 
     }
 }
 /* The SystemParametersInfo actions whose values live in the appearance
- * record the desktop keeps in desktop.cfg (USER32 u32_appearance_commit
- * writes it): non-client, icon and minimized metrics, the icon title font,
+ * record the desktop keeps in desktop.cfg (fx-xprocwin round 5: a Win32
+ * program's write reaches it through DESK_APPEARANCE_SPI, a native writer's
+ * through the file): non-client, icon and minimized metrics, the icon title font,
  * the border, the icon spacing and wrap, drag full windows, high contrast,
  * the animation, font smoothing and menu animation settings. */
 static int spi_appearance(uint32_t action)
@@ -6838,6 +6850,102 @@ int desk_win32_hotkey_key(struct desktop *d, unsigned vk, unsigned modifiers, in
         return 1;
     }
     return 0;
+}
+/* fx-xprocwin round 5 (lead decision 1): a Win32 program's SystemParametersInfo appearance write
+ * (DESK_APPEARANCE_SPI, appearance_spi.h). Until this round USER32 wrote its Win32 view of the scheme to
+ * desktop.cfg as the desktop's record, so re-applying what a program had read left the desktop drawing
+ * Windows' 20-pixel caption and 18-pixel menus. The desktop now maps the change back to its own record
+ * (settings.c cfg_win32_spi), draws it and sends the new record to every program, as Windows applies an SPI
+ * value to the whole session (ReactOS sysparams.c: the value is set in memory, then stored with
+ * SPIF_UPDATEINIFILE). With SPIF_UPDATEINIFILE it is saved (desktop.cfg, and the registry copy through
+ * desk_theme_changed's scheme_registry_dirty); without it desktop.cfg and HKCU keep the durable record
+ * (struct desk_spi_durable; Wine 10.0 sysparams.c save_entry writes the volatile key). SPIF_SENDCHANGE: the
+ * native windows and the other Win32 programs hear the action; the caller's USER32 tells its own windows. */
+static int appearance_spi(struct desktop *d, int anchor, const struct desk_packet *p)
+{
+    if(!d->shell || d->sh.gate || d->power.state) return -EPERM;
+    struct ap_spi q;
+    if(!ap_spi_decode(&q,p->appearance,AP_SPI_BYTES)) return -EINVAL;
+    struct desk_spi_durable *k=&d->spi_durable;
+    static struct ciuki_settings durable;   /* the desktop is one thread; keep the frame small */
+    if((q.flags&1) && k->active) {          /* the same write on the durable record */
+        durable=d->sh.cfg; durable.appearance=k->appearance; durable.appearance_set=k->appearance_set;
+        durable.desktop_color=k->desktop_color;
+        if(cfg_win32_spi(&durable,&q)<0) return -EINVAL;
+    }
+    struct appearance before=d->sh.cfg.appearance; int before_set=d->sh.cfg.appearance_set;
+    uint32_t before_colour=d->sh.cfg.desktop_color;
+    int changed=cfg_win32_spi(&d->sh.cfg,&q);
+    if(changed<0) return -EINVAL;
+    if(q.flags&1) {
+        if(k->active) {
+            k->appearance=durable.appearance; k->appearance_set=durable.appearance_set; k->desktop_color=durable.desktop_color;
+            k->active=memcmp(&k->appearance,&d->sh.cfg.appearance,sizeof(k->appearance)) ||
+                k->appearance_set!=d->sh.cfg.appearance_set || k->desktop_color!=d->sh.cfg.desktop_color;
+        }
+        d->sh.want_save=1;
+    } else if(changed && !k->active) {
+        k->appearance=before; k->appearance_set=before_set; k->desktop_color=before_colour; k->active=1;
+    }
+    fprintf(stderr,"[desktop] spi appearance pid=%u action=%#x flags=%u changed=%d session=%d\n",
+        d->clients[anchor].pid,q.action,q.flags,changed,k->active);
+    if(changed) {
+        if(d->syscolor_mask) desk_syscolors_base(d,&d->syscolor_base);   /* an SPI value is no colour: the overlay stays */
+        if(desk_theme_use(cfg_effective_theme(&d->sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);
+        desk_appearance_use(d);
+        desk_theme_changed(d);
+        d->input_change_key=0; d->input_change_flags=0;
+        desk_preferences_changed(d);   /* the new record to every program, the caller's before its RESULT */
+    }
+    if(q.flags&2) for(int c=0;c<DESK_CLIENTS;c++) {   /* WM_SETTINGCHANGE(action) to everybody else */
+        struct desk_client *x=&d->clients[c];
+        struct ciuki_message event;
+        if(!x->hello || x->channel<0 || c==anchor) continue;
+        if(x->version==DESK_V3_VERSION) {
+            if(x->v3_peer) continue;
+            desk_v3_message(&event,DESK_SETTING_CHANGED,12,0,0,0);
+            desk_put32(event.data+16,DESK_SETTING_SPI); desk_put32(event.data+20,DESK_SETTING_NOTIFY); desk_put32(event.data+24,q.action);
+        } else {
+            if(x->version!=DESK_SHELL_VERSION || x->minor!=DESK_RESIZE_MINOR || !x->window || x->owned_sub) continue;
+            desk_message(&event,DESK_SETTING_CHANGED,16);
+            desk_put32(event.data+4,DESK_SETTING_SPI); desk_put32(event.data+8,DESK_SETTING_NOTIFY); desk_put32(event.data+12,q.action);
+        }
+        desk_queue(d,c,&event);
+    }
+    return 0;
+}
+/* fx-xprocwin round 5 (lead decision 2): a live change of the text size (the appearance's dpi) keeps every
+ * window's content: its frame grows or shrinks around it and the frame's top left corner stays. Windows 98
+ * applies a font-size change only after a restart (Resource Kit, chapter 24), when every program creates its
+ * windows again around the client areas it asks for; programs do not expect their client area to change
+ * under them. Any other change of the frame (an Appearance size, a scheme, High Contrast) keeps the frame and
+ * fits the content in it again, as Windows re-frames each top-level window with its rectangle (ReactOS
+ * sysparams.c SpiNotifyNCMetricsChanged: SWP_FRAMECHANGED | SWP_NOMOVE with the window's own size). USER32
+ * does the same for its windows when the record's dpi changes (system.c caption_frame_refresh), so the two
+ * agree without a placement. A maximised window keeps filling the work area (its restore frame keeps its
+ * content); a native one is told its new content (CONFIGURE). Captionless pop-ups and the desktop's own
+ * windows keep their frames; a rolled-up window keeps its title band. */
+void desk_frames_follow(struct desktop *d)
+{
+    int border=DESK_FRAME_BORDER, title=DESK_FRAME_TITLE, dpi=desk_appearance_active ? desk_appearance.dpi : 96;
+    int known=d->frame_known, db=border-d->frame_border, dt=title-d->frame_title, scaled=dpi!=d->frame_dpi;
+    d->frame_known=1; d->frame_border=border; d->frame_title=title; d->frame_dpi=dpi;
+    if(!known || (!db && !dt)) return;
+    for(int i=0;i<DESK_CLIENTS;i++) {
+        struct desk_client *c=&d->clients[i];
+        if(!c->window || c->internal || (c->v3_style&3)==DESK_V3_POPUP) continue;
+        desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+        if(scaled && c->zoomed) {
+            c->restore.w+=2*db; c->restore.h+=dt+db;
+            if(c->version!=DESK_V3_VERSION) { if(!++c->resize_serial) ++c->resize_serial; configure(d,i,0); }
+        } else if(scaled) {
+            c->frame.w+=2*db;
+            if(c->collapsed) c->shade_height+=dt+db; else c->frame.h+=dt+db;
+        }
+        if(c->collapsed) c->frame.h=title;
+        desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+    }
+    fprintf(stderr,"[desktop] frames follow border=%d title=%d dpi=%d keep=%s\n",border,title,dpi,scaled ? "content" : "frame");
 }
 static int input_setting(struct desktop *d, int i, const struct desk_packet *p)
 {
@@ -7057,6 +7165,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     if(p.opcode==DESK_SYSCOLORS && !id && !generation) {   /* fx-sshchk round 8: SetSysColors */
         int error=syscolors_set(d,&p);
         if(p.request)v3_reply(d,peer,&p,error);
+        return error;
+    }
+    if(p.opcode==DESK_APPEARANCE_SPI && !id && !generation) {   /* fx-xprocwin round 5 */
+        int error=appearance_spi(d,peer,&p);
+        v3_reply(d,peer,&p,error);
         return error;
     }
     if(p.opcode==DESK_SETTING_CHANGED && !id && !generation) {

@@ -65,3 +65,17 @@ Round 3 committed (merged after the package, with QEMU acc-t23 + installer cases
    start of this round if it conflicts — resolve keeping both sides: fx-syscolor changed USER32 metrics/colours and
    GetMenuBarInfo; fx-nestdlg owned dialogs; fx-mail adds DESK_URL_OPEN 133 later).
 4. Rerun desktop v3, window model, USER32, H1 fixture, installer groups/census, Wine suites; report.
+
+## Lead decisions on round 4 (2026-11-23 06:35) — round 5
+
+Round 4 committed (merged after the package with QEMU first).
+1. Decision 2 (USER32 writing its Win32 view of the scheme back to desktop.cfg as the desktop's record): this is a real
+   defect class — reproduce it in a host test (SystemParametersInfo with SPIF_UPDATEINIFILE for drag, font smoothing,
+   animations, non-client metrics), then fix it so programs' SPI writes go to the Win32 registry view and never replace
+   the desktop's own skin record; the desktop applies only the user-visible settings Windows would (the ones Display
+   Properties exposes), mapped back to its own units.
+2. Decision 3: on a live DPI change keep each window's client area and grow/shrink the frame around it (programs do not
+   expect their client area to change under them).
+3. Decision 1 (non-skin schemes drawn as border + caption + 1): yes, but as its own directive after the package —
+   record it in the report; do not do it here.
+4. Rerun desktop v3, window model, USER32, dialogs, H1 fixture; report.

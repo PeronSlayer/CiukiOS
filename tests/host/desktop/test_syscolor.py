@@ -25,8 +25,9 @@ class SysColorTests(unittest.TestCase):
                                     env={'ASAN_OPTIONS': 'detect_leaks=0', 'PATH': '/usr/bin:/bin'})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('PASS fx-syscolor', result.stdout)
-            # 2 skins + 2 x 12 High Contrast selections + 34 classic schemes.
-            self.assertIn('PASS fx-syscolor 60 schemes', result.stdout)
+            # 2 skins + 2 x 12 High Contrast selections + 34 classic schemes + the skin with two Effects off
+            # (fx-xprocwin round 5: DragFullWindows and FontSmoothing in the registry copy).
+            self.assertIn('PASS fx-syscolor 61 schemes', result.stdout)
 
     def test_sources_stay_single(self):
         """No second copy of the scheme colours: USER takes them from the desktop's snapshot and
@@ -37,7 +38,9 @@ class SysColorTests(unittest.TestCase):
         client = (ROOT / 'apps/desktop/client.c').read_text()
         self.assertIn('cfg_win32_appearance(&d->sh.cfg,&win32,0)', client)
         desktop = (ROOT / 'apps/desktop/desktop.c').read_text()
-        self.assertIn('cfg_win32_appearance(&d->sh.cfg,&want,1)', desktop)
+        # fx-xprocwin round 5: the registry copy is the durable settings' (a program's session-only
+        # SystemParametersInfo write is left out, desk_preferences_persistent), through the same function.
+        self.assertIn('desk_preferences_persistent(d,&durable);\n        cfg_win32_appearance(&durable,&want,1)', desktop)
 
 
 if __name__ == '__main__':

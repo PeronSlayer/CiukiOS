@@ -208,6 +208,12 @@ const char *cfg_effective_theme(const struct ciuki_settings *);
  * DESK_WIN32_SKIN_CAPTION (fx-xprocwin round 4), 0 once High Contrast replaced the sizes. */
 struct appearance;
 int cfg_win32_appearance(const struct ciuki_settings *, struct appearance *, int contrast);
+/* fx-xprocwin round 5 (lead decision 1): a Win32 program's SystemParametersInfo write (appearance_spi.h),
+ * mapped back to the settings' own appearance record (ap_spi_apply against cfg_win32_appearance's view and
+ * the skin's record) and normalised (an untouched skin stays unset). 1 when the record changed, 0 when the
+ * write changed nothing, -EINVAL when the result is not a valid record (the settings are unchanged). */
+struct ap_spi;
+int cfg_win32_spi(struct ciuki_settings *, const struct ap_spi *);
 /* Mouse speed as a rational multiplier num/8 applied to relative motion. */
 int cfg_mouse_numerator(int speed);
 #endif

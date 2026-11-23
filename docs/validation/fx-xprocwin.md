@@ -619,3 +619,166 @@ Core PEs rebuilt in the worktree (`scripts/win32/builtins.py`), the Help candida
 | `wine.test_wine_help`, `test_help_render` (8); `test_help_deployment` | OK; 7/8 as rounds 1-3 (`PASS whole Wine WinHelp HLP ...`, `FAIL real CHM viewer window`: its own directive) |
 | Wine: `test_upper_dlls`, `test_cached_upper`, `test_fd31_tree`, `test_installer_ui`, `test_filedlg`, `test_folder_options_patch`, `test_crypt_modules`, `test_h1_alertable`, `test_w32a_controls` (54); `test_syscolor_frames` (HC Open boxes re-pinned after review) | OK |
 | installers: the tier/protocol/flow group (67), `test_installers`/`test_installer_media`/`test_census_shell`/`test_census_wait` (75), the title group (53, 17 environment skips), `test_census_media` | OK; census 52, no skip |
+
+## 10. Round 5: lead decisions of 2026-11-23 06:35
+
+Decision 1 (USER32 wrote its Win32 view of the scheme to desktop.cfg as the desktop's record: reproduce, fix) and
+decision 2 (a live DPI change keeps each window's client area) are implemented here. Decision 3 (non-skin schemes drawn
+as border + caption + 1) is its own directive after the package: not done here (10.5). 10.6 lists the runs (decision 4).
+
+### 10.1 Sources
+
+- Microsoft Learn, SystemParametersInfoA, <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-systemparametersinfoa>:
+  fWinIni SPIF_UPDATEINIFILE "Writes the new system-wide parameter setting to the user profile", SPIF_SENDCHANGE
+  "Broadcasts the WM_SETTINGCHANGE message after updating the user profile"; SPI_SETNONCLIENTMETRICS "Sets the metrics
+  associated with the nonclient area of nonminimized windows"; SPI_SETFONTSMOOTHING "Enables or disables the font
+  smoothing feature".
+- Wine 10.0 `dlls/win32u/sysparams.c` (<https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/win32u/sysparams.c>):
+  `save_entry` writes the value to the user's key and deletes the volatile copy with SPIF_UPDATEINIFILE, and only to the
+  volatile key without it; `load_entry` reads the volatile value first. So a write without the flag is in force for the
+  session (every process reads it) and never reaches the profile. Entries `BOOL_ENTRY(DRAGFULLWINDOWS, FALSE,
+  DESKTOP_KEY, "DragFullWindows")`, `UINT_ENTRY(FONTSMOOTHING, 2, DESKTOP_KEY, "FontSmoothing")`, the WindowMetrics
+  `TWIPS_ENTRY`s (BorderWidth, CaptionHeight, CaptionWidth, MenuHeight, MenuWidth, ...).
+- ReactOS `win32ss/user/ntuser/sysparams.c` (<https://raw.githubusercontent.com/reactos/reactos/master/win32ss/user/ntuser/sysparams.c>):
+  `SpiSetInt` sets the value in memory and stores it with `SpiStoreSzInt` only when `fl & SPIF_UPDATEINIFILE`;
+  `case SPI_SETDRAGFULLWINDOWS: return SpiSetInt(&gspv.bDragFullWindows, uiParam, KEY_DESKTOP, VAL_DRAG, fl)`; the font
+  smoothing value is read as `SpiLoadInt(KEY_DESKTOP, VAL_FONTSMOOTHING, 0) == 2`; `SPI_SETMENUANIMATION` is
+  `SpiSetUserPref(UPM_MENUANIMATION, ...)` and `sysparams.h` defines `UPM_MENUANIMATION = 0x02` (a bit of the binary
+  UserPreferencesMask). `SPI_SETNONCLIENTMETRICS` sets `gspv.ncm`, stores the WindowMetrics values with the flag, then
+  calls `SpiNotifyNCMetricsChanged`, which re-frames every top-level window with
+  `co_WinPosSetWindowPos(..., rcWindow.left, rcWindow.top, width, height, SWP_FRAMECHANGED | SWP_NOACTIVATE |
+  SWP_NOCOPYBITS | SWP_NOMOVE | SWP_NOZORDER | SWP_NOREDRAW)`: a metrics change keeps each window's rectangle.
+  `MinAnimate` (the window animation's registry value) occurs in neither ReactOS file, and the Microsoft registry pages
+  for it could not be reached; it is not written (10.2).
+- Windows 98 Resource Kit, chapter 24, "Configuring Display Resolution and Colors" (`build/rskt/wrkc24_3.htm`):
+  Display Properties "Change color schemes and text styles in all screen elements, including fonts used in dialog
+  boxes, menus, and title bars"; for the font size "You must shut down and restart Windows 98 for the font size changes
+  to take effect". A program therefore never sees its client area change under it with the text size on Windows 98:
+  every window is created again, around the client area its program asks for.
+- CiukiOS Display Properties (`apps/control/app.c`, Effects and Appearance pages): the four Effects boxes (large icons,
+  window contents while dragging, font smoothing, "Animate windows, menus and lists", which sets the menu and window
+  animation together, KB187222), the Appearance items' sizes and fonts, the text size; the four NONCLIENTMETRICS widths
+  (iScrollHeight, iCaptionWidth, iSmCaptionWidth, iMenuWidth) are not on them, and the desktop draws none of them.
+
+### 10.2 Decision 1: a program's SPI writes never replace the desktop's record
+
+**The defect.** USER32 answers SystemParametersInfo from the Win32 view of the desktop's record (`theme.c
+desk_win32_appearance`): for the skin, iCaptionHeight 20 for the 24-pixel band (SM_CYCAPTION 21), iMenuHeight 18 for
+the 19-pixel rows, SM_CXICON 32 and a 9-point icon font for the 48-pixel Inter 13 icons, the faces as two names. For
+SPI_SETDRAGFULLWINDOWS, SPI_SETFONTSMOOTHING, SPI_SETMENUANIMATION, SPI_SETANIMATION and SPI_SETNONCLIENTMETRICS it
+wrote that whole view to desktop.cfg as `appearance=` (`runtime.c u32_appearance_commit`, whatever the SPIF flags), and
+the desktop's theme poll took it as its own record. A program that only re-applied what it had read left the desktop
+drawing a 20-pixel band, 18-pixel menus and 32-pixel icons. Reproduced in `v3_test.c xprocwin_round5` on the
+production desktop (that record read back: `DESK_FRAME_TITLE` 20, menu rows 18) and asserted gone in
+`user32_test.c test_g23_appearance` (no file is written; the old test asserted the write).
+
+**The fix.**
+
+- USER32 (`sdk/win32/user32/system.c`) sends each such write to the desktop: **`DESK_APPEARANCE_SPI` = 134** (client to
+  desktop, connection scope, a request token, `DESK_APPEARANCE_SPI_BYTES` = 56; 133 is fx-mail's DESK_URL_OPEN), with
+  the layout of the new shared header `apps/desktop/appearance_spi.h` (`struct ap_spi`, `ap_spi_encode/decode`). Only
+  what the program changed against what USER had reported travels, in 96-DPI units of the Win32 view: an effect bit
+  (37, 73 inverted, 75, 0x1003); for NONCLIENTMETRICS each size that differs from what SPI_GETNONCLIENTMETRICS
+  answered (iBorderWidth, iScrollWidth, iCaptionHeight, iSmCaptionHeight, iMenuHeight, and the four widths) and each
+  font whose height, weight or italic differs, with its face only when it names one of the desktop's two families
+  (Inter, Inconsolata, `ap_font_face`; "Tahoma" or "MS Sans Serif" leave the desktop's face). Sizes and points are
+  checked as before (ERROR_INVALID_PARAMETER, nothing sent). USER writes no file (`u32_appearance_commit` and its
+  profile path helper are removed); a refused request keeps the value.
+- The desktop (`client.c appearance_spi`) maps the write back to its own record (`settings.c cfg_win32_spi`,
+  `appearance_spi.h ap_spi_apply`, the inverse of `desk_win32_appearance`): an iCaptionHeight equal to the skin's band
+  less its border and SM_CYBORDER is the skin's band while the border is the skin's, iMenuHeight 18 is the skin's 19,
+  a border change keeps the caption the program saw, a family maps to the skin's own face for the item when it is of
+  that family; then `cfg_appearance_normalise` (an untouched skin stays "no appearance"). The Win32 view of the result
+  is what the program set. It draws the record (`desk_theme_use`, `desk_appearance_use`, `desk_theme_changed`) and
+  sends it to every program (`desk_preferences_changed`): the caller gets it before its RESULT, so the call returns
+  with the value in force. RESULT -EINVAL (not a valid record: a caption below Appearance's 18 pixels), -EPERM (no
+  shell, session gate, power transition).
+- SPIF_UPDATEINIFILE: the desktop saves its own record in its own units (desktop.cfg through its writer; HKCU through
+  the registry copy, `scheme_registry_dirty`). Without it the change is the session's, as Wine's volatile key:
+  `struct desk_spi_durable` keeps the record desktop.cfg holds; `desk_preferences_persistent` (every save) and the
+  registry copy use it, the theme poll compares the file with it (`desk_spi_durable_view`), a later write with the
+  flag applies to both, and a file reload, a logon or a different file ends it (`desk_spi_durable_end`). The SetSysColors
+  overlay stays across such a write (it is no colour: `syscolor_base` is taken again).
+- SPIF_SENDCHANGE: the caller's USER32 tells its own top-level windows (WM_SETTINGCHANGE with the action), the desktop
+  tells the native windows and every other Win32 program (`DESK_SETTING_CHANGED`, SPI, action).
+- What the desktop applies: every value its Display Properties expose (the Effects, the Appearance sizes and fonts),
+  as Windows applies them; the four widths it does not draw stay in the record for USER and the registry copy; a face
+  outside its two families keeps its face. The registry copy (`scheme_registry.h`) now also writes `DragFullWindows`
+  ("1"/"0") and `FontSmoothing` ("2"/"0") under `HKCU\Control Panel\Desktop`; menu animation (a bit of the binary
+  UserPreferencesMask) and the window animation (no primary source reached for `MinAnimate`) are not written.
+
+### 10.3 Decision 2: a live text-size change keeps every client area
+
+- Desktop (`client.c desk_frames_follow`, called from `desk_theme_changed` after every appearance change): when the
+  frame metrics change together with the appearance's dpi, every window (not the desktop's own, not a captionless
+  pop-up) keeps its content: the frame grows or shrinks by 2 x border on the width and title + border on the height,
+  its top left corner fixed; a minimized or hidden window's frame (its restore place) too; a maximized window keeps
+  filling the work area, its restore frame keeps its content and a native one is configured with its new content; a
+  rolled-up window keeps its title band and its unrolled height follows. Any other frame change (an Appearance size, a
+  scheme, High Contrast) keeps the frames as before (ReactOS `SpiNotifyNCMetricsChanged`), and a rolled-up window takes
+  the new band height. The desktop logs `[desktop] frames follow border=.. title=.. dpi=.. keep=content|frame`.
+- USER32 (`system.c caption_frame_refresh`, `windows.c u32_reframe`): the frame records the record's dpi
+  (`u32_caption_dpi`); when it changes, `U32_REFRAME` carries the old frame (border | band << 16) and keep-client: the
+  window's new rectangle is its old client size inside the new frame, same top left corner, placed as the desktop
+  already placed it (`u32_set_window_pos(..., U32_POS_DESKTOP)`: WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, no WM_SIZE, no
+  surface change, no PLACE unless the program changes the size in WM_WINDOWPOSCHANGING); a minimized or maximized
+  window's restore rectangle keeps its client area, a maximized window keeps its rectangle (frame-only re-frame). A
+  window created while the dpi changed is re-framed the same way.
+
+### 10.4 Tests
+
+- `tests/host/desktop/v3_test.c xprocwin_round5` (production desktop, `test_v3`, `PASS fx-xprocwin round 5`): the
+  packet (direction, token, no window, every field and padding byte); the defect reproduced; on the skin at 96 DPI with
+  two programs: a write of the unchanged metrics with SPIF_UPDATEINIFILE | SPIF_SENDCHANGE leaves "no appearance",
+  draws nothing differently, saves no `appearance=`, and the other program hears the action (the caller does not);
+  the four Effects off and on (the record keeps 24/19/48, desktop.cfg gets the desktop's units, the Win32 view the
+  effect); caption 30 then 20 (the skin's 24 again), menu 22 then 18 (19 again), border 5 (caption 20 kept) then 3, a
+  caption font, the message font's family and back, a width; a session-only caption (drawn, not saved, the durable
+  record unchanged), a saved menu during it, then the caption saved (the session has nothing of its own);
+  -EINVAL and -EPERM change nothing; the caller's new record precedes its RESULT. Decision 2: 96 -> 144 -> 96 DPI
+  keeps a window's content (frame 210 x 141 at 144 DPI around 200 x 100), its origin, a pop-up's frame, a maximized
+  window's frame and its restore frame's content, a rolled-up window's band; a 30-pixel title at 96 DPI keeps the frame.
+- `tests/host/win32/user32/xprocwin_test.inc test_xprocwin_round5` (`test_user32`, `TRACE fx-xprocwin round 5`):
+  unchanged NONCLIENTMETRICS send only the action and flags; caption 30 px at 120 DPI (24), a 12-point caption font, a
+  family, an unknown face not sent; the desktop's new record is answered when the call returns; a caption below 18 is
+  refused before anything travels; SPIF_SENDCHANGE reaches the program's own window; 96 -> 144 DPI grows a minimized and
+  a maximized window's restore rectangle by (4, 14) and keeps the maximized rectangle. `test_xprocwin_round4`'s live
+  case: 96 -> 144 DPI keeps the client area 294 x 173 (rectangle 304 x 214, no WM_SIZE, RESIZE or PLACE); Windows
+  Standard at 144 DPI keeps the rectangle (client 300 x 185, WM_SIZE, RESIZE, no PLACE). The user32 fixture answers
+  `DESK_APPEARANCE_SPI` as the desktop does (the write applied to its record and sent back before the RESULT).
+- `test_g23_appearance`: refused writes keep the values; the four Effects and an unchanged NONCLIENTMETRICS go to the
+  desktop with the expected bytes, are answered from its record, and no desktop.cfg is written (machine or profile).
+- `tests/host/desktop/syscolor_test.c`: the registry copy holds DragFullWindows and FontSmoothing for every scheme, and
+  for the skin with both Effects off (61 schemes).
+- `tests/host/abi_layout_test.c`: DESK_APPEARANCE_SPI 134, 56 bytes, the field indices and `struct ap_spi` one field
+  per line; `docs/developer-api.md` regenerated.
+
+### 10.5 Not done here
+
+- Decision 3 (non-skin schemes and user title sizes drawn as border + caption + 1, so that GetSystemMetrics adds up
+  to the desktop's band for every scheme): its own directive after the package, as the lead decided. Until then a
+  program that sets iCaptionHeight to exactly the skin's band (24) or iMenuHeight to the skin's 19 reads back 20 or 18
+  (the forward conversion of `desk_win32_appearance` is not one to one there).
+- The window animation and menu animation in the registry copy (MinAnimate: no primary source reached; menu animation:
+  a bit of the binary UserPreferencesMask whose other bits CiukiOS does not keep).
+- SPI_SETICONMETRICS, SPI_SETICONTITLELOGFONT and the icon spacing stay this process's own (unchanged by this round).
+- A session-only write reaches the desktop's frames and Win32 programs; native programs draw their own content from
+  desktop.cfg (as with the SetSysColors overlay).
+- A frame change other than the text size still leaves a native window's content well changed without telling the
+  program (pre-existing; a resizable native client whose resize handshake is in flight fails the desktop's surface-swap
+  size check and is closed): reported to the lead as a decision.
+
+### 10.6 Results (host, this worktree, one suite at a time, `nice -n 19`, final code)
+
+Core PEs rebuilt in the worktree (`scripts/win32/builtins.py`); `config/wine-upper.json` unchanged (the canonical build
+refreshes its core hashes).
+
+| Suite | Result |
+| --- | --- |
+| i686 `ciuki-cc -O2 -Wall -Wextra -Werror` of the 9 touched desktop and USER32 files | OK |
+| `scripts/test/host_kernel_tests.sh --abi` | PASS, 4877 contract checks |
+| desktop: `test_v3` (`PASS fx-xprocwin round 5`, rounds 2-4 lines, frame goldens unchanged), `test_window_model` (3; 12829 + 35 frames identical to a full redraw, 704 s), `test_desktop` (44, 3 environment skips), `test_syscolor` (2, 61 schemes), `test_settings_save2` (4), `test_win32_adapter` (7) | OK |
+| `user32.test_user32.User32Tests.test_production_user32` | OK, `TRACE fx-xprocwin round 5` and the updated round 4 and G23 lines |
+| `dialogs.test_dialogs` | 41 OK, goldens unchanged |
+| `installers.test_xprocwin` (two H1 processes) | OK, `PASS xprocwin 49 checks` |
+| Wine: `test_syscolor_frames` (goldens unchanged), `test_wine_upper` | OK; 26 with 1 skip (core PEs changed since the record) |

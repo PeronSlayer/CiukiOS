@@ -1763,6 +1763,7 @@ static void settings_load(struct desktop *d)
     settings_snapshot_error=0;
     if (user_worker.settings_present) settings_snapshot_loaded=1;
     d->sh.cfg=user_worker.settings;
+    desk_spi_durable_end(d);   /* fx-xprocwin round 5: a new session has no session-only SPI write */
     /* fx-xprocwin round 2: the saved foreground lock settings, else the Windows defaults. */
     d->fg.timeout_ms=d->sh.cfg.foreground_lock_set ? (uint32_t)d->sh.cfg.foreground_lock_timeout : DESK_FG_LOCK_TIMEOUT_MS;
     d->fg.flash_count=d->sh.cfg.foreground_flash_set ? (uint32_t)d->sh.cfg.foreground_flash_count : DESK_NOTICE_FLASH_COUNT;
@@ -1800,9 +1801,14 @@ static int theme_poll_async(struct desktop *d,uint64_t now)
     static struct ciuki_settings incoming;
     cfg_defaults(&incoming);
     if(!error) (void)cfg_parse(&incoming,text,n);
-    int changed=strcmp(d->sh.cfg.theme,incoming.theme) || d->sh.cfg.document_icon!=incoming.document_icon || d->sh.cfg.recycle_icon!=incoming.recycle_icon || d->sh.cfg.pointer_scheme!=incoming.pointer_scheme || d->sh.cfg.desktop_color!=incoming.desktop_color || d->sh.cfg.appearance_set!=incoming.appearance_set ||
-        memcmp(&d->sh.cfg.appearance,&incoming.appearance,sizeof(incoming.appearance));
+    /* fx-xprocwin round 5: a program's session-only SystemParametersInfo write is not in the file; compare
+     * with the record the file should hold, and a different one (another writer) ends the session's. */
+    static struct appearance durable; int durable_set; uint32_t durable_colour;
+    desk_spi_durable_view(d,&durable,&durable_set,&durable_colour);
+    int changed=strcmp(d->sh.cfg.theme,incoming.theme) || d->sh.cfg.document_icon!=incoming.document_icon || d->sh.cfg.recycle_icon!=incoming.recycle_icon || d->sh.cfg.pointer_scheme!=incoming.pointer_scheme || durable_colour!=incoming.desktop_color || durable_set!=incoming.appearance_set ||
+        memcmp(&durable,&incoming.appearance,sizeof(incoming.appearance));
     if(!changed) return 0;
+    desk_spi_durable_end(d);
     strcpy(d->sh.cfg.theme,incoming.theme); d->sh.cfg.appearance=incoming.appearance;
     d->sh.cfg.appearance_set=incoming.appearance_set; d->sh.cfg.desktop_color=incoming.desktop_color;
     d->sh.cfg.pointer_scheme=incoming.pointer_scheme; d->sh.cfg.document_icon=incoming.document_icon; d->sh.cfg.recycle_icon=incoming.recycle_icon;
@@ -3816,6 +3822,7 @@ static void shell_service(struct desktop *d)
             int previous_default=sh->cfg.keyboard_default;
             cfg_defaults(&sh->cfg);
             int rejected=reload_error ? 0 : cfg_parse(&sh->cfg,reload_text,reload_size);
+            desk_spi_durable_end(d);   /* fx-xprocwin round 5: the file's appearance is the session's again */
             desk_layout_reload(d,previous_default);
             if (keep) desk_shell_positions_keep(d,&unsaved);
             if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
@@ -4881,7 +4888,11 @@ static void links_service(struct desktop *d)
     }
     if (d->scheme_registry_dirty && !w->scheme_requested && !w->scheme_busy && d->now_ns>=w->scheme_retry_ns) {
         static struct appearance want;   /* the desktop is one thread; keep the frame small */
-        cfg_win32_appearance(&d->sh.cfg,&want,1);
+        /* fx-xprocwin round 5: HKCU holds the durable scheme, not a program's session-only SPI write
+         * (Wine 10.0 sysparams.c save_entry: without SPIF_UPDATEINIFILE only the volatile key). */
+        static struct ciuki_settings durable;
+        desk_preferences_persistent(d,&durable);
+        cfg_win32_appearance(&durable,&want,1);
         d->scheme_registry_dirty=0;
         if (!w->scheme_written || memcmp(&want,&w->scheme_last,sizeof(want))) {
             w->scheme=want; w->scheme_requested=1; pthread_cond_signal(&w->changed);

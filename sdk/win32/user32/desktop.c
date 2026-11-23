@@ -126,7 +126,8 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
   if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH) ||
       (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL && op!=DESK_HOTKEY &&
               op!=DESK_SETTING_CHANGED /* fx-sshchk round 6 */ && op!=DESK_SYSCOLORS /* round 8 */ &&
-              op!=DESK_V3_FOREGROUND && op!=DESK_V3_WINDOW_AT /* fx-xprocwin round 2 */) ||
+              op!=DESK_V3_FOREGROUND && op!=DESK_V3_WINDOW_AT /* fx-xprocwin round 2 */ &&
+              op!=DESK_APPEARANCE_SPI /* round 5 */) ||
       (w->wire && !w->generation) || (w->closing && op != DESK_CLOSE))) ||
       !u32_connect())
     return 0;

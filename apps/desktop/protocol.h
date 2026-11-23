@@ -334,6 +334,18 @@ enum desk_input_key { DESK_INPUT_LAYOUT=1, DESK_INPUT_DELAY, DESK_INPUT_SPEED,
  * with the desktop's frame at the appearance's DPI (DESK_INPUT_SKIN_CAPTION,
  * appearance.h ap_caption_frame), so that rectangle is the desktop's frame. */
 #define DESK_V3_WINDOW_AT 132u
+/* fx-xprocwin round 5 (lead decision 1): a Win32 program's SystemParametersInfo write of a value the
+ * desktop's appearance record holds (SPI_SETDRAGFULLWINDOWS 37, SPI_SETANIMATION 73, SPI_SETFONTSMOOTHING 75,
+ * SPI_SETNONCLIENTMETRICS 42, SPI_SETMENUANIMATION 0x1003). Client to desktop, connection scope (window,
+ * generation 0), a request token, no descriptors, DESK_APPEARANCE_SPI_BYTES: what the program changed
+ * against the Win32 view USER answers, in that view's units (appearance_spi.h has the layout). The desktop
+ * maps each value back to its own record (appearance_spi.h ap_spi_apply), draws it, sends the new record to
+ * every program (DESK_INPUT_STATE) and, with SPIF_UPDATEINIFILE, saves it in desktop.cfg and the registry
+ * copy; without the flag the change lasts for the session. SPIF_SENDCHANGE: the native windows and the other
+ * Win32 programs hear DESK_SETTING_CHANGED(SPI, action). RESULT 0, -EPERM (no shell, session gate or a
+ * power transition) or -EINVAL (the result is not a valid record). 133 is fx-mail's DESK_URL_OPEN. */
+#define DESK_APPEARANCE_SPI 134u
+#define DESK_APPEARANCE_SPI_BYTES 56u
 #define DESK_NATIVE_TOPMOST 1u
 #define DESK_NATIVE_TOPMOST_MENU 2u
 #define DESK_NATIVE_FLAGS 3u

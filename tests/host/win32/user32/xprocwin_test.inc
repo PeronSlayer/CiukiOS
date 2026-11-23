@@ -698,7 +698,8 @@ static void test_xprocwin_round3(void) {
  * the desktop puts the content under, CONFIGURE's content origin gives back
  * the same window rectangle, AdjustWindowRectEx and GetWindowRect are the
  * desktop's pixels, at 96, 120 and 144 DPI; a new record re-frames the
- * windows (rectangle kept, client area and surface follow, WM_SIZE).
+ * windows (rectangle kept, client area and surface follow, WM_SIZE), except
+ * a new text size, which keeps the client area (round 5, decision 2).
  * Decision 2: SetActiveWindow asks quietly (DESK_V3_ACTIVATE_QUIET), the
  * activation of ShowWindow/SetWindowPos and SetForegroundWindow do not. */
 #define XP4_OVERLAPPED (WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | 0x00020000u | 0x00010000u) /* WS_OVERLAPPEDWINDOW */
@@ -867,21 +868,39 @@ static void test_xprocwin_round4(void) {
   discard();
   RECT r, c;
   UINT before = outgoing_count, mark = xp4_logged = 0;
+  /* fx-xprocwin round 5 (lead decision 2): a new text size keeps the client area (294 x 173) and the frame grows
+   * around it from the same top left corner (5 and 36 at 144 DPI), as the desktop grows its frame
+   * (desk_frames_follow): WM_NCCALCSIZE and WM_WINDOWPOSCHANGED, no WM_SIZE, no surface change, no placement. */
   xp4_skin(&skin, 144);
   xp4_snapshot(&skin, 1);
   GetWindowRect(h, &r);
   GetClientRect(h, &c);
-  CHECK(r.left == 100 && r.top == 80 && r.right == 400 && r.bottom == 280 && c.right == 290 && c.bottom == 159);
+  CHECK(r.left == 100 && r.top == 80 && r.right == 100 + 294 + 10 && r.bottom == 80 + 173 + 36 + 5 &&
+        c.right == 294 && c.bottom == 173);
   int nc = xp4_find(h, WM_NCCALCSIZE, mark), changed = xp4_find(h, WM_WINDOWPOSCHANGED, mark),
       size = xp4_find(h, WM_SIZE, mark);
-  CHECK(nc >= 0 && changed > nc && size > changed && xp4_log[size].lp == (LPARAM)((159u << 16) | 290u));
+  CHECK(nc >= 0 && changed > nc && size < 0);
+  CHECK(!xp4_sent(before, DESK_V3_RESIZE, w->wire) && !xp4_sent(before, DESK_V3_PLACE, w->wire));
+  /* A scheme at the same text size (Windows Standard, 2 and 27 at 144 DPI) keeps the rectangle and the client
+   * area follows (round 4; ReactOS SpiNotifyNCMetricsChanged): WM_SIZE and the surface, no placement. */
+  before = outgoing_count; mark = xp4_logged;
+  struct appearance standard;
+  ap_builtin(&standard, 0);
+  standard.dpi = 144;
+  xp4_snapshot(&standard, 0);
+  GetWindowRect(h, &r);
+  GetClientRect(h, &c);
+  CHECK(r.left == 100 && r.top == 80 && r.right == 404 && r.bottom == 294 && c.right == 304 - 4 && c.bottom == 214 - 27 - 2);
+  nc = xp4_find(h, WM_NCCALCSIZE, mark); changed = xp4_find(h, WM_WINDOWPOSCHANGED, mark); size = xp4_find(h, WM_SIZE, mark);
+  CHECK(nc >= 0 && changed > nc && size > changed && xp4_log[size].lp == (LPARAM)((185u << 16) | 300u));
   const struct ciuki_message *resize = xp4_sent(before, DESK_V3_RESIZE, w->wire);
-  CHECK(resize && desk_get32(resize->data + 16) == 290 && desk_get32(resize->data + 20) == 159);
+  CHECK(resize && desk_get32(resize->data + 16) == 300 && desk_get32(resize->data + 20) == 185);
   CHECK(!xp4_sent(before, DESK_V3_PLACE, w->wire));
   /* The same record again changes nothing. */
   mark = xp4_logged;
+  xp4_snapshot(&standard, 0);
+  CHECK(xp4_find(h, WM_SIZE, mark) < 0 && xp4_find(h, WM_NCCALCSIZE, mark) < 0);
   xp4_snapshot(&skin, 1);
-  CHECK(xp4_find(h, WM_SIZE, mark) < 0);
   /* Decision 2: SetActiveWindow asks quietly; ShowWindow's activation and SetForegroundWindow do not. */
   HWND other = CreateWindowExA(0, "XprocR4", "Other", XP4_OVERLAPPED, 140, 120, 200, 120, 0, 0, 0, 0);
   CHECK(other);
@@ -908,8 +927,105 @@ static void test_xprocwin_round4(void) {
   discard();
   puts("TRACE fx-xprocwin round 4: captioned windows framed as the desktop at 96/120/144 DPI (CREATE/PLACE frame "
        "origin, CONFIGURE, GetWindowRect, AdjustWindowRectEx, GetWindowInfo), classic and High Contrast records, "
-       "pop-ups exact, a new record re-frames (rectangle kept, WM_SIZE, surface); SetActiveWindow asks quietly, "
+       "pop-ups exact, a new text size keeps the client area (round 5), a scheme at the same size keeps the rectangle "
+       "(WM_SIZE, surface); SetActiveWindow asks quietly, "
        "ShowWindow/SetWindowPos/SetForegroundWindow do not");
+}
+/* fx-xprocwin round 5. Decision 1: a SystemParametersInfo appearance write goes to the desktop
+ * (DESK_APPEARANCE_SPI) with only what the program changed against what USER reported, in 96-DPI units of
+ * the Win32 view; USER32 writes no file and answers the desktop's new record when the call returns.
+ * Decision 2: a new text size keeps the restore rectangle's client area of a minimized or maximized window,
+ * and a maximized window keeps filling its rectangle. */
+static UINT xp5_setting_37;
+static LRESULT W32API xp5_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == 0x1a && wp == 37)
+    xp5_setting_37++;
+  return xp4_proc(h, m, wp, lp);
+}
+static void test_xprocwin_round5(void) {
+  discard();
+  WNDCLASSA cls = {.lpfnWndProc = xp5_proc, .lpszClassName = "XprocR5"};
+  CHECK(RegisterClassA(&cls));
+  struct appearance skin;
+  xp4_skin(&skin, 120);
+  ap_encode(&skin, snapshot_appearance);
+  use_appearance_snapshot = 1;
+  snapshot_skin_caption = 1;
+  xp4_snapshot(&skin, 1);
+  uint8_t ncm[340] = {0};
+  w32_put32(ncm, 340);
+  CHECK(SystemParametersInfoA(41, 340, ncm, 0));
+  CHECK(w32_u32(ncm + 4) == 4 && w32_u32(ncm + 20) == 25 && (int32_t)w32_u32(ncm + 24) == -17); /* at 120 DPI */
+  /* Written back unchanged: the action and its flags, nothing else. */
+  UINT writes = spi_fixture_requests;
+  CHECK(SystemParametersInfoA(42, 340, ncm, 3));
+  struct ap_spi q;
+  CHECK(spi_fixture_requests == writes + 1 && ap_spi_decode(&q, spi_fixture_last, AP_SPI_BYTES) && q.action == 42 &&
+        q.flags == 3 && !q.size_mask && !q.font_mask && !q.effect_mask);
+  /* A 30-pixel caption (24 at 96 DPI), a 12-point caption font, Inconsolata for the message font; "Tahoma" for
+   * the menu font names no face the desktop draws and is not sent. */
+  w32_put32(ncm + 20, 30);
+  w32_put32(ncm + 24, (DWORD)-20);
+  strcpy((char *)ncm + 160 + 28, "Tahoma");
+  strcpy((char *)ncm + 280 + 28, "Inconsolata");
+  CHECK(SystemParametersInfoA(42, 340, ncm, 1));
+  CHECK(ap_spi_decode(&q, spi_fixture_last, AP_SPI_BYTES) && q.action == 42 && q.flags == 1 &&
+        q.size_mask == 1u << AP_SPI_TITLE && q.size[AP_SPI_TITLE] == 24 &&
+        q.font_mask == ((1u << AP_SPI_FONT_CAPTION) | AP_SPI_FONT_FACE(AP_SPI_FONT_MESSAGE)) &&
+        q.font[AP_SPI_FONT_CAPTION].points == 12 && q.font[AP_SPI_FONT_CAPTION].style == 1 &&
+        q.font[AP_SPI_FONT_MESSAGE].face == AP_SPI_FACE_FIXED);
+  /* The desktop's new record is in force when the call returns. */
+  uint8_t back[340] = {0};
+  w32_put32(back, 340);
+  CHECK(SystemParametersInfoA(41, 340, back, 0) && w32_u32(back + 20) == 30 && (int32_t)w32_u32(back + 24) == -20 &&
+        !strcmp((char *)back + 280 + 28, "Inconsolata") && !strcmp((char *)back + 160 + 28, "Inter"));
+  /* A caption below Appearance's 18 pixels is refused before anything travels. */
+  writes = spi_fixture_requests;
+  w32_put32(back + 20, 10);
+  CHECK(!SystemParametersInfoA(42, 340, back, 1) && GetLastError() == 87 && spi_fixture_requests == writes);
+  /* SPIF_SENDCHANGE: this program's top-level windows hear the action (the desktop tells the others). */
+  HWND h = CreateWindowExA(0, "XprocR5", "Five", XP4_OVERLAPPED | WS_VISIBLE, 100, 80, 300, 200, 0, 0, 0, 0);
+  CHECK(h);
+  discard();
+  xp5_setting_37 = 0;
+  CHECK(SystemParametersInfoA(37, 0, 0, 2) && ap_spi_decode(&q, spi_fixture_last, AP_SPI_BYTES) && q.action == 37 &&
+        q.flags == 2 && q.effect_mask == AP_FULL_DRAG && !q.effects);
+  MSG msg;
+  for (UINT i = 0; i < 64 && PeekMessageA(&msg, 0, 0, 0, 1); i++)
+    DispatchMessageA(&msg);
+  CHECK(xp5_setting_37 == 1);
+  CHECK(SystemParametersInfoA(37, 1, 0, 0));
+  CHECK(DestroyWindow(h));
+  /* Decision 2: a minimized and a maximized window at 96 DPI, then 144 DPI. */
+  xp4_skin(&skin, 96);
+  ap_encode(&skin, snapshot_appearance);
+  xp4_snapshot(&skin, 1);
+  HWND low = CreateWindowExA(0, "XprocR5", "Min", XP4_OVERLAPPED | WS_VISIBLE, 100, 80, 300, 200, 0, 0, 0, 0);
+  HWND high = CreateWindowExA(0, "XprocR5", "Max", XP4_OVERLAPPED | WS_VISIBLE, 120, 90, 300, 200, 0, 0, 0, 0);
+  CHECK(low && high);
+  ShowWindow(low, 6 /* SW_MINIMIZE */);
+  ShowWindow(high, 3 /* SW_MAXIMIZE */);
+  CHECK(IsIconic(low) && IsZoomed(high));
+  struct xp_placement pl = {.length = sizeof(pl)}, ph = {.length = sizeof(ph)}, al = {.length = sizeof(al)},
+                      ah = {.length = sizeof(ah)};
+  RECT zoomed, now;
+  CHECK(GetWindowPlacement(low, &pl) && GetWindowPlacement(high, &ph) && GetWindowRect(high, &zoomed));
+  xp4_skin(&skin, 144);
+  xp4_snapshot(&skin, 1);
+  CHECK(GetWindowPlacement(low, &al) && GetWindowPlacement(high, &ah) && GetWindowRect(high, &now));
+  CHECK(al.normal.left == pl.normal.left && al.normal.top == pl.normal.top &&
+        al.normal.right == pl.normal.right + 4 && al.normal.bottom == pl.normal.bottom + 14);
+  CHECK(ah.normal.left == ph.normal.left && ah.normal.right == ph.normal.right + 4 && ah.normal.bottom == ph.normal.bottom + 14);
+  CHECK(EqualRect(&now, &zoomed) && IsZoomed(high) && IsIconic(low));
+  CHECK(DestroyWindow(low) && DestroyWindow(high));
+  CHECK(UnregisterClassA("XprocR5", 0));
+  use_appearance_snapshot = 0;
+  snapshot_skin_caption = 0;
+  u32_appearance_load("");
+  discard();
+  puts("TRACE fx-xprocwin round 5: SystemParametersInfo appearance writes go to the desktop with only the changed "
+       "values (unchanged NONCLIENTMETRICS, caption, caption font, a family the desktop draws, an unknown face kept, "
+       "refused sizes, SENDCHANGE); a new text size keeps minimized and maximized windows' restore client areas");
 }
 static void test_xprocwin(void) {
   test_xprocwin_queries();
@@ -921,6 +1037,7 @@ static void test_xprocwin(void) {
   test_xprocwin_round2();
   test_xprocwin_round3();
   test_xprocwin_round4();
+  test_xprocwin_round5();
   puts("PASS fx-xprocwin another process's windows: window-server queries, requests to the owning thread, lazy "
        "publication");
 }

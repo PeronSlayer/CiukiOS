@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "icon_labels.h"
 #include "theme.h"
+#include "appearance_spi.h"   /* fx-xprocwin round 5 */
 #include "wallpaper.h"
 #include "serialkeys.h"
 #include <errno.h>
@@ -91,6 +92,21 @@ int cfg_win32_appearance(const struct ciuki_settings *s, struct appearance *out,
     int scheme=contrast && (s->access.contrast&ACC_ON) ? hc_index(s->access.scheme) : -1;
     if(scheme>=0) { hc_appearance(out,(unsigned)scheme); skin=0; }   /* the classic scheme's own sizes */
     return skin;
+}
+
+int cfg_win32_spi(struct ciuki_settings *s, const struct ap_spi *q)
+{
+    if(!s->appearance_set) appearance_from_skin(s);   /* the record the desktop draws: the skin's own */
+    struct appearance view, skin, next=s->appearance;
+    (void)cfg_win32_appearance(s,&view,0);
+    const struct desk_theme *t=settings_skin(s);
+    int skinned=t && hc_index(t->name)<0;   /* a High Contrast skin's view is its record (desk_win32_appearance) */
+    if(skinned) desk_skin_appearance(t,&skin,s->appearance.item[AP_DESKTOP].colour);
+    if(ap_spi_apply(&next,&view,skinned ? &skin : NULL,q)) return -EINVAL;
+    int changed=memcmp(&next,&s->appearance,sizeof(next))!=0;
+    s->appearance=next;
+    cfg_appearance_normalise(s);
+    return changed;
 }
 
 int cfg_theme_index(const char *name)

@@ -1276,6 +1276,14 @@ struct desktop {
     /* fx-syscolor: the durable scheme may have changed (desk_theme_changed): the desktop's worker reflects it in
      * HKCU\Control Panel\Colors and Desktop\WindowMetrics (scheme_registry.h) when it differs from the copy written. */
     int scheme_registry_dirty;
+    /* fx-xprocwin round 5 (lead decision 1): a Win32 program's SystemParametersInfo appearance write without
+     * SPIF_UPDATEINIFILE (DESK_APPEARANCE_SPI) is the session's: while `active`, this is the appearance as
+     * desktop.cfg and the registry copy keep it (desk_preferences_persistent, the theme poll). A write with the
+     * flag applies to both; a durable change read from desktop.cfg ends the session's. */
+    struct desk_spi_durable { struct appearance appearance; uint32_t desktop_color; int appearance_set, active; } spi_durable;
+    /* fx-xprocwin round 5 (lead decision 2): the frame metrics (DESK_FRAME_BORDER/TITLE) and the appearance's
+     * dpi the windows were last framed with (client.c desk_frames_follow); known once set. */
+    int frame_border, frame_title, frame_dpi, frame_known;
     struct desk_syscolor_base {
         struct appearance appearance; uint32_t desktop_color, contrast; int appearance_set;
         char theme[32], scheme[ACC_SCHEME_MAX];
@@ -1829,6 +1837,13 @@ unsigned desk_layout_for(const struct desktop *, int);
 void desk_layout_select(struct desktop *, int, unsigned);
 void desk_layout_reload(struct desktop *, int previous_default);
 void desk_preferences_persistent(const struct desktop *, struct ciuki_settings *);
+/* fx-xprocwin round 5: the appearance as desktop.cfg keeps it (the session's SystemParametersInfo writes left
+ * out), for the theme poll's comparison; and the end of the session's writes once a durable one was read. */
+void desk_spi_durable_view(const struct desktop *, struct appearance *, int *appearance_set, uint32_t *desktop_color);
+void desk_spi_durable_end(struct desktop *);
+/* fx-xprocwin round 5 (lead decision 2): after an appearance change (desk_theme_changed), a changed text size
+ * (dpi) keeps every window's content and grows or shrinks its frame around it. */
+void desk_frames_follow(struct desktop *);
 void desk_cursor_update(struct desktop *);
 void desk_geometry_begin(struct desktop *, int index, int size);
 void desk_geometry_end(struct desktop *, int cancel);

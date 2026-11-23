@@ -11,8 +11,9 @@ void u32_appearance_load_caption(const char *, BOOL skin_caption);
 /* The frame of a captioned top-level window, as the desktop draws it at the scheme's dpi (appearance.h
  * ap_caption_frame); 3 and 24 without an appearance. Changes reach the windows through U32_REFRAME. */
 void u32_caption_frame(int *border, int *band);
+/* fx-xprocwin round 5: the record's dpi that frame was computed at (96 without a record). */
+int u32_caption_dpi(void);
 void u32_contrast_load(DWORD,unsigned,BOOL);
-BOOL u32_appearance_commit(const struct appearance *);
 BOOL u32_clip_call(UINT, HWND, UINT, DWORD, const void *, DWORD, struct w32r_reply *, void *, DWORD);
 void u32_clip_event(const struct desk_packet *);
 BOOL u32_clip_rpc(struct desk_clip_wire *,const void *,struct desk_clip_wire *,void **);
@@ -60,9 +61,12 @@ void u32_menu_mode(BOOL on, HWND owner); /* fx-xprocwin round 3: DESK_FG_MENU, n
 #define U32_FOREIGN_REQUEST(m) ((m) >= U32_GETLONG && (m) <= U32_SHOWWINDOW)
 /* fx-xprocwin round 4: private, same-process notify: the caption frame changed
  * (u32_caption_frame); the window keeps its rectangle, as the desktop keeps its
- * frame, and its client area follows (SetWindowPos SWP_FRAMECHANGED). */
+ * frame, and its client area follows (SetWindowPos SWP_FRAMECHANGED).
+ * fx-xprocwin round 5: wParam the old frame (border | band << 16), lParam 1
+ * when the text size (dpi) changed: the window keeps its client area and the
+ * frame grows or shrinks around it (system.c caption_frame_refresh). */
 #define U32_REFRAME 0x7ffffff9u
-LRESULT u32_reframe(HWND h);
+LRESULT u32_reframe(HWND h, WPARAM old_frame, LPARAM keep_client);
 HWND u32_set_active(HWND h, BOOL flash); /* fx-xprocwin round 4: SetActiveWindow is u32_set_active(h, 0) */
 struct u32_window;
 BOOL u32_dcs_movable(struct u32_window *root);

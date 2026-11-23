@@ -91,6 +91,17 @@ static void registry_matches(const struct appearance *w)
         assert(got[13]==1 && !strcmp((const char *)got+18,ap_font_face(w->item[item].font))); checks++;
     }
     desk_explorer_close(exchange,colours); desk_explorer_close(exchange,metrics);
+    /* fx-xprocwin round 5: DragFullWindows "1"/"0" and FontSmoothing "2"/"0" under Control Panel\Desktop. */
+    uint32_t desktop=0;
+    assert(!desk_explorer_key(exchange,W32R_OPEN,DESK_SCHEME_DESKTOP_KEY,&desktop));
+    static const char *const names[2]={"DragFullWindows","FontSmoothing"};
+    for (unsigned i=0;i<2;i++) {
+        char got[8]={0}; unsigned n=0; uint32_t type=0;
+        const char *want=i ? ((w->effects&AP_SMOOTH) ? "2" : "0") : ((w->effects&AP_FULL_DRAG) ? "1" : "0");
+        assert(!desk_explorer_value(exchange,desktop,names[i],(uint8_t *)got,sizeof(got)-1,&n,&type));
+        assert(type==1 && n==2 && !strcmp(got,want)); checks++;
+    }
+    desk_explorer_close(exchange,desktop);
 }
 static void check_scheme(const struct ciuki_settings *s, const char *what)
 {
@@ -162,6 +173,9 @@ int main(int argc, char **argv)
         }
         check_scheme(&s,ap_builtin_name(i));
     }
+    /* fx-xprocwin round 5: Effects a program turned off reach the registry copy ("0" for both values). */
+    cfg_defaults(&s); s.appearance.effects&=(uint16_t)~(AP_FULL_DRAG|AP_SMOOTH); cfg_appearance_normalise(&s);
+    assert(s.appearance_set); check_scheme(&s,"skin, no full drag, no smoothing");
     wr_destroy(&registry);
     printf("PASS fx-syscolor %u schemes: Win32 COLOR_* equals the desktop's own colours, classic tables exact, "
            "Win32 metrics, registry copy (%u checks)\n",schemes,checks);

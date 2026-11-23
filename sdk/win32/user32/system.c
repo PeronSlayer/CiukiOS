@@ -5,6 +5,7 @@
 #include "../../../apps/desktop/high_contrast.h"
 #include "../../../apps/desktop/serialkeys.h"
 #include "../../../apps/desktop/start-orb.h"   /* fx-startbar: the desktop's top bar height */
+#include "../../../apps/desktop/appearance_spi.h"   /* fx-xprocwin round 5 */
 static DWORD contrast_flags=0x7e;
 static unsigned contrast_scheme;
 static BOOL contrast_live;
@@ -27,22 +28,37 @@ static const struct appearance *effective_appearance(void) {
  * the desktop redraws its frames for; a program's own SPI write reaches it through the desktop's next
  * record. appearance_skin_caption: DESK_INPUT_SKIN_CAPTION of the record (appearance.h ap_caption_frame). */
 static BOOL appearance_skin_caption;
-static int caption_border=3, caption_band=24;
+static int caption_border=3, caption_band=24, caption_dpi=96;
 void u32_caption_frame(int *border, int *band) { *border=caption_border; *band=caption_band; }
+int u32_caption_dpi(void) { return caption_dpi; }
 static void caption_frame_refresh(void) {
-    int border=3, band=24;
-    if(appearance_set || (contrast_flags&1))
-      ap_caption_frame(effective_appearance(),appearance_set && !(contrast_flags&1) && appearance_skin_caption,&border,&band);
-    if(border==caption_border && band==caption_band) return;
+    int border=3, band=24, dpi=96;
+    if(appearance_set || (contrast_flags&1)) {
+      const struct appearance *a=effective_appearance();
+      ap_caption_frame(a,appearance_set && !(contrast_flags&1) && appearance_skin_caption,&border,&band);
+      dpi=a->dpi;
+    }
+    int old_border=caption_border, old_band=caption_band;
+    BOOL keep=dpi!=caption_dpi;
+    caption_dpi=dpi;
+    if(border==old_border && band==old_band) return;
     caption_border=border; caption_band=band;
-    /* The desktop keeps every frame where it is and fits the content in it again: each captioned top-level
-     * window keeps its rectangle and its client area follows (WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WM_SIZE),
-     * in the window's own thread. */
+    /* An Appearance size, a scheme or High Contrast: the desktop keeps every frame where it is and fits the
+     * content in it again, so each captioned top-level window keeps its rectangle and its client area follows
+     * (WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WM_SIZE), in the window's own thread.
+     * fx-xprocwin round 5 (lead decision 2): a new text size (the record's dpi) keeps each window's client
+     * area instead and the frame grows or shrinks around it, its top left corner fixed, as the desktop does
+     * (client.c desk_frames_follow); a minimized or maximized window's restore rectangle keeps its client
+     * area too, and a maximized window keeps filling the work area. */
+    int db=border-old_border, dt=band-old_band;
     for(UINT i=0;i<U32_WINDOWS;i++) {
       struct u32_window *w=&u32_windows[i];
-      if(w->handle && !w->parent && !w->creating && !w->destroying && !(w->style&WS_MINIMIZE) &&
-         u32_popup_border(w->style,w->exstyle)<0)
-        u32_notify_system(w->handle,U32_REFRAME,0,0);
+      if(!w->handle || w->parent || w->creating || w->destroying || u32_popup_border(w->style,w->exstyle)>=0) continue;
+      if(keep && (w->style&(WS_MINIMIZE|WS_MAXIMIZE)) && !IsRectEmpty(&w->normal)) {
+        w->normal.right+=2*db; w->normal.bottom+=dt+db;
+      }
+      if(!(w->style&WS_MINIMIZE))
+        u32_notify_system(w->handle,U32_REFRAME,(WPARAM)(old_border|old_band<<16),keep && !(w->style&WS_MAXIMIZE));
     }
 }
 static void appearance_notify(UINT action) {
@@ -120,46 +136,79 @@ static void appearance_font(uint8_t *out,int item) {
     w32_put32(out+16,ap_font_weight(a,item)); out[20]=(uint8_t)ap_font_italic(a,item); out[23]=1;
     const char *name=ap_font_face(a->item[item].font); w32_copy(out+28,name,w32_strlen(name)+1);
 }
-static unsigned appearance_unscale(uint32_t pixels) {
-    return (unsigned)((pixels*96+appearance.dpi/2)/appearance.dpi);
+/* fx-xprocwin round 5 (lead decision 1): a program's SystemParametersInfo write of a value the desktop's
+ * appearance record holds goes to the desktop (DESK_APPEARANCE_SPI, apps/desktop/appearance_spi.h), which maps
+ * it back to its own record, draws it, keeps it for the session or saves it (SPIF_UPDATEINIFILE: desktop.cfg
+ * and HKCU through the registry copy) and sends every program the new record, this one before the request's
+ * RESULT, so the call returns with the new value in force. USER wrote its Win32 view of the record (Windows'
+ * iCaptionHeight 20 and iMenuHeight 18 for the skin's 24-pixel band and 19-pixel rows, the faces folded to two)
+ * to desktop.cfg as the desktop's own: a program that only wrote back what it had read changed the desktop's
+ * look. Only what the program changed against what USER reported travels, in 96-DPI units of that view. */
+int u32_stricmp(const char *, const char *);   /* classic.c */
+static uint16_t effects_alone=AP_FULL_DRAG|AP_SMOOTH|AP_MENU_ANIMATION;   /* without a record (ap_default's) */
+static uint16_t effects_now(void) { return appearance_set ? appearance.effects : effects_alone; }
+static BOOL appearance_spi_send(UINT action, struct ap_spi *q, UINT flags) {
+    q->flags=flags&3; q->action=action;
+    uint8_t data[AP_SPI_BYTES];
+    ap_spi_encode(q,data);
+    static struct u32_window context;   /* see u32_input_setting: 4 KiB frame limit */
+    w32_fill(&context,0,sizeof(context));
+    return u32_wire(&context,DESK_APPEARANCE_SPI,data,sizeof(data),-1);
 }
-static BOOL appearance_set_ncm(const uint8_t *p) {
-    struct appearance next=appearance;
-    if(w32_u32(p+4)>20 || w32_u32(p+8)>320 || w32_u32(p+20)>320 || w32_u32(p+156)>320) return u32_fail(87);
-    static const unsigned metric_offsets[]={4,8,20,156};
-    static const int metric_items[]={AP_ACTIVE_BORDER,AP_SCROLLBAR,AP_ACTIVE_TITLE,AP_MENU};
-    for(unsigned i=0;i<4;i++) {
-      unsigned size=appearance_unscale(w32_u32(p+metric_offsets[i]));
-      if(size<(unsigned)ap_size_min(metric_items[i]) || size>(unsigned)ap_size_max(metric_items[i])) return u32_fail(87);
+static BOOL appearance_spi_effect(UINT action, BOOL on, UINT flags) {
+    struct ap_spi q;
+    w32_fill(&q,0,sizeof(q));
+    uint32_t bit=ap_spi_effect(action);
+    q.effect_mask=bit; q.effects=(action==73 ? !on : on) ? bit : 0;   /* AP_NO_WINDOW_ANIMATION is inverted */
+    if(!appearance_spi_send(action,&q,flags)) return 0;
+    effects_alone=(uint16_t)((effects_alone&~bit)|q.effects);
+    return 1;
+}
+static unsigned appearance_unscale(const struct appearance *a, uint32_t pixels) {
+    return (unsigned)((pixels*96+a->dpi/2)/a->dpi);
+}
+static BOOL appearance_spi_ncm(const uint8_t *p, UINT flags) {
+    const struct appearance *a=effective_appearance();
+    struct ap_spi q;
+    w32_fill(&q,0,sizeof(q));
+    /* AP_SPI_* order: iBorderWidth, iScrollWidth, iCaptionHeight, iSmCaptionHeight, iMenuHeight, then the
+     * widths iScrollHeight, iCaptionWidth, iSmCaptionWidth, iMenuWidth (NONCLIENTMETRICSA offsets). */
+    static const uint8_t offsets[AP_SPI_SIZES]={4,8,20,88,156,12,16,84,152};
+    static const int8_t items[AP_SPI_SIZES]={AP_ACTIVE_BORDER,AP_SCROLLBAR,AP_ACTIVE_TITLE,AP_SMALL_TITLE,AP_MENU,-1,-1,-1,-1};
+    static const uint8_t dimensions[4]={AP_SCROLL_HEIGHT,AP_CAPTION_WIDTH,AP_SMALL_WIDTH,AP_MENU_WIDTH};
+    for(unsigned k=0;k<AP_SPI_SIZES;k++) {
+      unsigned own=items[k]>=0 ? a->item[items[k]].size : a->dimension[dimensions[k-AP_SPI_SCROLL_HEIGHT]];
+      uint32_t got=w32_u32(p+offsets[k]);
+      if(got==(uint32_t)ap_scale(a,(int)own)) continue;   /* what USER reported: unchanged */
+      if(got>(k==AP_SPI_BORDER ? 20u : 320u)) return u32_fail(87);
+      unsigned size=appearance_unscale(a,got);
+      if(items[k]>=0 ? size<(unsigned)ap_size_min(items[k]) || size>(unsigned)ap_size_max(items[k]) : !size || size>128)
+        return u32_fail(87);
+      q.size[k]=(uint8_t)size; q.size_mask|=1u<<k;
     }
-    static const unsigned dimension_offsets[]={12,16,84,152};
-    for(unsigned i=0;i<AP_DIMENSIONS;i++) {
-      if(w32_u32(p+dimension_offsets[i])>320) return u32_fail(87);
-      unsigned size=appearance_unscale(w32_u32(p+dimension_offsets[i]));
-      if(!size || size>128) return u32_fail(87);
-      next.dimension[i]=(uint8_t)size;
+    static const uint16_t fonts[AP_SPI_FONTS]={24,92,160,220,280};
+    for(unsigned f=0;f<AP_SPI_FONTS;f++) {
+      const uint8_t *font=p+fonts[f]; int item=ap_spi_font_item(f);
+      int32_t height=(int32_t)w32_u32(font);
+      BOOL bold=w32_u32(font+16)>=700, italic=font[20]!=0;
+      if(height!=ap_font_height(a,item) || bold!=(ap_font_weight(a,item)>=700) || italic!=!!ap_font_italic(a,item)) {
+        if(height==INT32_MIN || height>240 || height<-240) return u32_fail(87);
+        if(height<0) height=-height;
+        unsigned points=((unsigned)height*72+a->dpi/2)/a->dpi;
+        if(points<6 || points>36) return u32_fail(87);
+        q.font[f].points=(uint8_t)points; q.font[f].style=(uint8_t)((bold ? 1 : 0)|(italic ? 2 : 0));
+        q.font_mask|=1u<<f;
+      }
+      /* The face: the desktop draws Inter and Inconsolata. Another name (a program's "MS Sans Serif" or
+       * "Tahoma") leaves the desktop's face. */
+      char face[32];
+      w32_copy(face,font+28,31); face[31]=0;
+      if(!u32_stricmp(face,ap_font_face(a->item[item].font))) continue;
+      unsigned family=!u32_stricmp(face,ap_font_face(3)) ? AP_SPI_FACE_FIXED :     /* ap_font_face: 3 Inconsolata */
+                      !u32_stricmp(face,ap_font_face(0)) ? AP_SPI_FACE_PROPORTIONAL : 0;   /* 0 Inter */
+      if(family) { q.font[f].face=(uint8_t)family; q.font_mask|=AP_SPI_FONT_FACE(f); }
     }
-    next.item[AP_ACTIVE_BORDER].size=appearance_unscale(w32_u32(p+4));
-    next.item[AP_INACTIVE_BORDER].size=next.item[AP_ACTIVE_BORDER].size;
-    next.item[AP_SCROLLBAR].size=appearance_unscale(w32_u32(p+8));
-    next.item[AP_ACTIVE_TITLE].size=appearance_unscale(w32_u32(p+20));
-    next.item[AP_INACTIVE_TITLE].size=next.item[AP_ACTIVE_TITLE].size;
-    next.item[AP_MENU].size=appearance_unscale(w32_u32(p+156));
-    static const unsigned offsets[]={24,92,160,220,280};
-    static const unsigned items[]={AP_ACTIVE_TITLE,AP_SMALL_TITLE,AP_MENU,AP_TOOLTIP,AP_MESSAGE};
-    for(unsigned i=0;i<5;i++) {
-      const uint8_t *font=p+offsets[i]; int32_t height=(int32_t)w32_u32(font);
-      if(height==INT32_MIN || height>240 || height<-240) return u32_fail(87);
-      if(height<0) height=-height;
-      unsigned points=((unsigned)height*72+next.dpi/2)/next.dpi;
-      if(points<6 || points>36) return u32_fail(87);
-      struct ap_item *v=&next.item[items[i]];
-      v->points=(uint8_t)points; v->style=(w32_u32(font+16)>=700 ? 1 : 0)|(font[20] ? 2 : 0);
-      v->font=font[28]=='I' && font[29]=='n' && font[30]=='c' ? 3 : 0;
-    }
-    if(!ap_valid(&next)) return u32_fail(87);
-    if(!u32_appearance_commit(&next)) return 0;
-    appearance=next; return 1;
+    return appearance_spi_send(42,&q,flags);
 }
 /* fx-sshchk round 8: the session's SetSysColors overlay as the desktop keeps
  * it (DESK_SYSCOLORS): bit n of color_overrides = COLOR_* index n answers
@@ -997,8 +1046,7 @@ static BOOL spi_set(UINT action, UINT param, void *in) {
   case 42: /* SPI_SETNONCLIENTMETRICS */
     if (!in || w32_u32(in) != 340)
       return u32_fail(87);
-    if(appearance_set) return appearance_set_ncm(in);
-    w32_copy(spi.ncm, in, 340);
+    w32_copy(spi.ncm, in, 340);   /* no desktop record: this process's own (with one: appearance_spi_ncm) */
     spi.ncm_set = 1;
     return 1;
   case 44: /* SPI_SETMINIMIZEDMETRICS */
@@ -1191,38 +1239,30 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
   }
   u32_settings();
   /* fx-deskmotion: ANIMATIONINFO.iMinAnimate is the desktop's window
-   * animation setting (Display Properties > Effects, AP_NO_WINDOW_ANIMATION). */
-  if(appearance_set && action==72) {
+   * animation setting (Display Properties > Effects, AP_NO_WINDOW_ANIMATION).
+   * fx-xprocwin round 5: the four Effects and NONCLIENTMETRICS are written through the desktop
+   * (appearance_spi_send); without a record yet USER answers the last value it set. */
+  if(action==72) {
     if(!out || w32_u32(out)!=8) return u32_fail(87);
-    w32_put32((uint8_t *)out+4,!(appearance.effects&AP_NO_WINDOW_ANIMATION)); return 1;
+    w32_put32((uint8_t *)out+4,!(effects_now()&AP_NO_WINDOW_ANIMATION)); return 1;
   }
-  if(action==73) {   /* like SPI_SETDRAGFULLWINDOWS below: the desktop's record is the setting */
+  if(action==38 || action==74 || action==0x1002)
+    return put_bool(out,!!(effects_now()&(action==38 ? AP_FULL_DRAG : action==74 ? AP_SMOOTH : AP_MENU_ANIMATION)));
+  BOOL written=-1;
+  if(action==73) {
     if(!out || w32_u32(out)!=8) return u32_fail(87);
-    struct appearance next=appearance;
-    if(!appearance_set) ap_default(&next,5);
-    next.effects=(uint16_t)(w32_u32((const uint8_t *)out+4) ? next.effects&~AP_NO_WINDOW_ANIMATION : next.effects|AP_NO_WINDOW_ANIMATION);
-    if(!u32_appearance_commit(&next)) return 0;
-    appearance=next; appearance_set=1; spi.min_animate=!(next.effects&AP_NO_WINDOW_ANIMATION);
-    if(flags&2) for(UINT i=0;i<U32_WINDOWS;i++)
-      if(u32_windows[i].handle && !u32_windows[i].parent) u32_notify_system(u32_windows[i].handle,0x1a,action,0);
-    return 1;
+    written=appearance_spi_effect(action,w32_u32((const uint8_t *)out+4)!=0,flags);
+    if(written) spi.min_animate=!!w32_u32((const uint8_t *)out+4);
+  } else if(action==37 || action==75 || action==0x1003)
+    written=appearance_spi_effect(action,action==0x1003 ? !!(uintptr_t)out : !!param,flags);
+  else if(action==42 && appearance_set) {
+    if(!out || w32_u32(out)!=340) return u32_fail(87);
+    written=appearance_spi_ncm(out,flags);
   }
-  if(appearance_set && (action==38 || action==74 || action==0x1002)) {
-    if(!out) return u32_fail(87);
-    *(BOOL *)out=!!(appearance.effects&(action==38 ? AP_FULL_DRAG : action==74 ? AP_SMOOTH : AP_MENU_ANIMATION)); return 1;
-  }
-  if(!appearance_set && action==0x1002) return put_bool(out,1);
-  if(action==37 || action==75 || action==0x1003) {
-    unsigned bit=action==37 ? AP_FULL_DRAG : action==75 ? AP_SMOOTH : AP_MENU_ANIMATION;
-    unsigned enabled=action==0x1003 ? !!(uintptr_t)out : !!param;
-    struct appearance next=appearance;
-    if(!appearance_set) ap_default(&next,5);
-    next.effects=(uint16_t)((next.effects&~bit)|(enabled ? bit : 0));
-    if(!u32_appearance_commit(&next)) return 0;
-    appearance=next; appearance_set=1;
-    if(flags&2) for(UINT i=0;i<U32_WINDOWS;i++)
+  if(written!=(BOOL)-1) {
+    if(written && (flags&2)) for(UINT i=0;i<U32_WINDOWS;i++)
       if(u32_windows[i].handle && !u32_windows[i].parent) u32_notify_system(u32_windows[i].handle,0x1a,action,0);
-    return 1;
+    return written;
   }
   if (action==14 || action==15 || action==16 || action==17 || action==97 ||
       action==114 || action==118 || action==119) return saver_spi(action,param,out,flags);

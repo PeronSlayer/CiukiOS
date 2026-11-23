@@ -272,7 +272,7 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (m == U32_FOREGROUND)
     return u32_foreground_request(h);
   if (m == U32_REFRAME) /* fx-xprocwin round 4 */
-    return u32_reframe(h);
+    return u32_reframe(h, wp, lp);
   if (U32_FOREIGN_REQUEST(m)) /* fx-xprocwin: another process's ShowWindow, EnableWindow, SetWindowLong */
     return u32_foreign_request(h, m, wp, lp);
   if (m == U32_DESTROY) {

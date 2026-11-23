@@ -1262,6 +1262,23 @@ _Static_assert(DESK_FG_MENU==8u,"fx-xprocwin round 3 DESK_V3_FOREGROUND menu-mod
 _Static_assert(DESK_INPUT_SKIN_CAPTION==32u && !(DESK_INPUT_SKIN_CAPTION&(3u|DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS|DESK_INPUT_THREAD_LAYOUT)),
                "fx-xprocwin round 4 DESK_INPUT_STATE skin caption flag");
 _Static_assert(DESK_V3_ACTIVATE_QUIET==2u,"fx-xprocwin round 4 DESK_V3_ACTIVATE quiet bit (SetActiveWindow)");
+/* fx-xprocwin round 5: a Win32 program's SystemParametersInfo appearance write goes to the desktop
+ * (appearance_spi.h): 134 is the next opcode after fx-mail's DESK_URL_OPEN 133; one record field per line. */
+#include "../../apps/desktop/appearance_spi.h"
+_Static_assert(DESK_APPEARANCE_SPI==134u && DESK_APPEARANCE_SPI_BYTES==56u && AP_SPI_BYTES==56u,"fx-xprocwin round 5 DESK_APPEARANCE_SPI");
+_Static_assert(AP_SPI_SIZES==9 && AP_SPI_FONTS==5 && AP_SPI_FACE_PROPORTIONAL==1 && AP_SPI_FACE_FIXED==2,"fx-xprocwin round 5 write fields");
+_Static_assert(AP_SPI_BORDER==0 && AP_SPI_SCROLL==1 && AP_SPI_TITLE==2 && AP_SPI_SMALL_TITLE==3 && AP_SPI_MENU==4,"fx-xprocwin round 5 sizes");
+_Static_assert(AP_SPI_SCROLL_HEIGHT==5 && AP_SPI_CAPTION_WIDTH==6 && AP_SPI_SMALL_WIDTH==7 && AP_SPI_MENU_WIDTH==8,"fx-xprocwin round 5 widths");
+_Static_assert(AP_SPI_EFFECTS==30u && AP_SPI_FONT_FACE(4)==0x1000u,"fx-xprocwin round 5 effect and face masks");
+_Static_assert(__builtin_offsetof(struct ap_spi,flags)==0,"ap_spi.flags");
+_Static_assert(__builtin_offsetof(struct ap_spi,action)==4,"ap_spi.action");
+_Static_assert(__builtin_offsetof(struct ap_spi,effect_mask)==8,"ap_spi.effect_mask");
+_Static_assert(__builtin_offsetof(struct ap_spi,effects)==12,"ap_spi.effects");
+_Static_assert(__builtin_offsetof(struct ap_spi,size_mask)==16,"ap_spi.size_mask");
+_Static_assert(__builtin_offsetof(struct ap_spi,font_mask)==20,"ap_spi.font_mask");
+_Static_assert(__builtin_offsetof(struct ap_spi,size)==24,"ap_spi.size");
+_Static_assert(__builtin_offsetof(struct ap_spi,font)==33,"ap_spi.font");
+_Static_assert(sizeof(struct ap_spi_font)==3 && sizeof(struct ap_spi)==48,"ap_spi extent (host form; the wire is AP_SPI_BYTES)");
 _Static_assert(sizeof(((struct desk_packet *)0)->access_event)==28,"fx-gaps-a event tuple extent");
 _Static_assert(__builtin_offsetof(struct desk_packet,access_event)==__builtin_offsetof(struct desk_packet,owned)+4,"fx-gaps-a event tuple appended");
 #include "../../apps/desktop/settings_catalog.h"

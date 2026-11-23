@@ -3,6 +3,7 @@
 #include "settings_catalog.h"
 #include "sounds.h"
 #include "high_contrast.h"
+#include "appearance_spi.h"   /* fx-xprocwin round 5 */
 #include <errno.h>
 #include <limits.h>
 #include <string.h>
@@ -415,7 +416,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
     }
     if(p->opcode==DESK_V3_ABOUT_CLOSED)   /* fx-aboutui round 4: server to client, the token of the request it closes */
         return !client && !n && !m->fd_count && !p->window_id && !p->generation && p->request;
-    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_ACCESS_LISTENERS || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_REGIONAL || p->opcode==DESK_REGIONAL_CHANGED || p->opcode==DESK_SETTING_CHANGED || p->opcode==DESK_SYSCOLORS || p->opcode==DESK_HOTKEY || p->opcode==DESK_HOTKEY_PRESSED || p->opcode==DESK_V3_RESULT || p->opcode==DESK_V3_FOREGROUND || p->opcode==DESK_V3_WINDOW_AT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
+    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_ACCESS_LISTENERS || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_REGIONAL || p->opcode==DESK_REGIONAL_CHANGED || p->opcode==DESK_SETTING_CHANGED || p->opcode==DESK_SYSCOLORS || p->opcode==DESK_HOTKEY || p->opcode==DESK_HOTKEY_PRESSED || p->opcode==DESK_V3_RESULT || p->opcode==DESK_V3_FOREGROUND || p->opcode==DESK_V3_WINDOW_AT || p->opcode==DESK_APPEARANCE_SPI || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
     switch (p->opcode) {
     case DESK_LAUNCH:
         /* v3 launch: byte count followed by one argument. G15B: Win32's
@@ -460,6 +461,14 @@ static int v3_parse(const struct ciuki_message *m, int client,
                       (p->index==DESK_FG_MENU && p->values[0]>1))
                    : p->flags>1) return 0;
         expected=n; break;
+    case DESK_APPEARANCE_SPI: {   /* fx-xprocwin round 5 (protocol.h, appearance_spi.h) */
+        _Static_assert(DESK_APPEARANCE_SPI_BYTES==AP_SPI_BYTES,"appearance write extent");
+        _Static_assert(AP_SPI_BYTES<=sizeof(p->appearance),"appearance write storage");
+        struct ap_spi write;
+        if (!client || m->fd_count || p->window_id || p->generation || !p->request || !ap_spi_decode(&write,b,n)) return 0;
+        p->flags=write.flags; p->index=write.action; memcpy(p->appearance,b,AP_SPI_BYTES);
+        expected=n; break;
+    }
     case DESK_ACCESS_LISTENERS:   /* fx-t23logs X1: server to client, listening 0/1 */
         if (client || n!=4 || m->fd_count || p->window_id || p->generation || p->request || desk_get32(b)>1) return 0;
         p->flags=desk_get32(b); expected=4; break;
@@ -794,7 +803,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->index=desk_get32(b); p->result=(int32_t)desk_get32(b+4);
         if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_REGIONAL && p->index!=DESK_HOTKEY && p->index!=DESK_LAUNCH && p->index!=DESK_ACCESS_SUBSCRIBE &&
              p->index!=DESK_SETTING_CHANGED && p->index!=DESK_SYSCOLORS && p->index!=DESK_V3_FOREGROUND &&
-             p->index!=DESK_V3_WINDOW_AT) || !p->request || p->result>0 || p->result < -4095) return 0;
+             p->index!=DESK_V3_WINDOW_AT && p->index!=DESK_APPEARANCE_SPI) || !p->request || p->result>0 || p->result < -4095) return 0;
         expected=8; break;
     case DESK_V3_ACTIVATE:
         if (n!=8 && (!client && n!=12)) return 0;

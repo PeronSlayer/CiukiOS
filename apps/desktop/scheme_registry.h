@@ -33,6 +33,7 @@
 
 #define DESK_SCHEME_COLORS_KEY "Control Panel\\Colors"                     /* l10n-ignore: registry key */
 #define DESK_SCHEME_METRICS_KEY "Control Panel\\Desktop\\WindowMetrics"    /* l10n-ignore: registry key */
+#define DESK_SCHEME_DESKTOP_KEY "Control Panel\\Desktop"                   /* l10n-ignore: registry key */
 #define DESK_SCHEME_COLOURS 29u
 #define DESK_SCHEME_SIZES 12u
 #define DESK_SCHEME_FONTS 6u
@@ -136,6 +137,20 @@ static inline int desk_scheme_registry_write(desk_explorer_exchange x, const str
         uint8_t font[DESK_SCHEME_LOGFONT16]; desk_scheme_logfont16(a, desk_scheme_font_item(i), font);
         e = desk_explorer_set(x, key, desk_scheme_font_name(i), 3, font, sizeof(font));
     }
+    desk_explorer_close(x, key);
+    if (e) return e;
+    /* fx-xprocwin round 5: two of the Effects a program sets with SystemParametersInfo live under
+     * HKCU\Control Panel\Desktop as Windows keeps them: "DragFullWindows" REG_SZ "1"/"0" (Wine 10.0
+     * sysparams.c BOOL_ENTRY(DRAGFULLWINDOWS, FALSE, DESKTOP_KEY, "DragFullWindows"); ReactOS sysparams.c
+     * SPI_SETDRAGFULLWINDOWS stores VAL_DRAG under KEY_DESKTOP) and "FontSmoothing" REG_SZ "2"/"0" (Wine
+     * UINT_ENTRY(FONTSMOOTHING, 2, DESKTOP_KEY, "FontSmoothing"); ReactOS reads VAL_FONTSMOOTHING "== 2"). Menu
+     * animation is bit 0x02 of the binary UserPreferencesMask (ReactOS sysparams.h UPM_MENUANIMATION), whose
+     * other bits are other preferences, and no primary source names the window animation's value: neither is
+     * written here. */
+    e = desk_explorer_key(x, W32R_CREATE, DESK_SCHEME_DESKTOP_KEY, &key);
+    if (e) return e;
+    e = desk_explorer_set(x, key, "DragFullWindows", 1, (a->effects & AP_FULL_DRAG) ? "1" : "0", 2);   /* l10n-ignore: registry value */
+    if (!e) e = desk_explorer_set(x, key, "FontSmoothing", 1, (a->effects & AP_SMOOTH) ? "2" : "0", 2);  /* l10n-ignore: registry value */
     desk_explorer_close(x, key);
     return e;
 }

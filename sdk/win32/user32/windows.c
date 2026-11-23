@@ -288,10 +288,11 @@ static HWND create_window(DWORD ex, const char *klass, const char *title,
    * at the scheme's DPI: the desktop's record is read before the first frame
    * is computed (a program's first window, before any GetSystemMetrics), and
    * a frame that changed during the creation re-frames the window below. */
-  int frame_border = 0, frame_band = 0;
+  int frame_border = 0, frame_band = 0, frame_dpi = 96;
   if (!(style & WS_CHILD)) {
     u32_settings();
     u32_caption_frame(&frame_border, &frame_band);
+    frame_dpi = u32_caption_dpi(); /* fx-xprocwin round 5 */
   }
   struct u32_window *w = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++)
@@ -543,7 +544,7 @@ static HWND create_window(DWORD ex, const char *klass, const char *title,
     int now_border, now_band;
     u32_caption_frame(&now_border, &now_band);
     if (now_border != frame_border || now_band != frame_band) {
-      u32_reframe(hwnd);
+      u32_reframe(hwnd, (WPARAM)(frame_border | frame_band << 16), u32_caption_dpi() != frame_dpi);
       if (!(w = u32_window(hwnd)))
         return 0;
     }
@@ -949,12 +950,30 @@ void u32_frame(DWORD style, DWORD ex, int *bx, int *by) {
  * content into it again; the window keeps its rectangle and the frame change
  * recomputes its client area (WM_NCCALCSIZE, WM_WINDOWPOSCHANGED and WM_SIZE
  * when it changed), resizing the surface, as a SetWindowPos with
- * SWP_FRAMECHANGED does. */
-LRESULT u32_reframe(HWND h) {
+ * SWP_FRAMECHANGED does (ReactOS sysparams.c SpiNotifyNCMetricsChanged).
+ * fx-xprocwin round 5 (lead decision 2): keep_client, the text size (dpi)
+ * changed: the desktop keeps the window's content and grows or shrinks the
+ * frame around it, its top left corner fixed (client.c desk_frames_follow),
+ * so the window keeps its client area: the new rectangle is the old client
+ * size (the old rectangle less old_frame, border | band << 16) inside the new
+ * frame, placed as the desktop already placed it (U32_POS_DESKTOP: no PLACE
+ * unless the program changes the size in WM_WINDOWPOSCHANGING). A maximized
+ * window keeps filling the work area (its rectangle). */
+LRESULT u32_reframe(HWND h, WPARAM old_frame, LPARAM keep_client) {
   struct u32_window *w = u32_window(h);
   if (!w || w->parent || w->creating || w->destroying || (w->style & WS_MINIMIZE) ||
       u32_popup_border(w->style, w->exstyle) >= 0)
     return 0;
+  if (keep_client && !(w->style & WS_MAXIMIZE)) {
+    int old_border = (int)(old_frame & 0xffffu), old_band = (int)(old_frame >> 16 & 0xffffu), border, band;
+    u32_caption_frame(&border, &band);
+    int cx = w->rect.right - w->rect.left - 2 * old_border, cy = w->rect.bottom - w->rect.top - old_band - old_border;
+    if (cx >= 0 && cy >= 0) {
+      WINDOWPOS pos = {h, 0, w->rect.left, w->rect.top, cx + 2 * border, cy + band + border,
+                       SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE};
+      return u32_set_window_pos(&pos, U32_POS_DESKTOP);
+    }
+  }
   return SetWindowPos(h, 0, 0, 0, 0, 0,
                       SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
