@@ -133,3 +133,62 @@ There, its explicit `ddraw-wined3d@1(hw.dll)` entry decided.
   DirectX2D.dll in the i386 PE replay on the production DirectDraw.
 
 Commands and exit codes: `build/codex/fx-wormsdd-report.md`.
+
+## Round 2 (2026-11-23): Codex review findings
+
+Design and sources: `docs/design/direct3d-savage-qualification.md` §7.1. Host evidence only; no
+image has been built from this state.
+
+- **P1, cross-object clippers.** An object is handed over only when it is the one authored object
+  alive (`objects.c` `dd_handover_ready`). A proven process creates Wine objects only while no
+  authored object is alive (`dd_authored_alive`, record `direct3d:proven-authored-alive`).
+  Authored surface methods recognise clippers, palettes and surfaces by vtable
+  (`dd_interface_is`).
+- **P2, COM identity.** `QueryInterface` of a forwarder answers the object's own interfaces: IUnknown
+  is entry 0, IDirectDraw* are entries 0-3, and IDirect3D* are entries 7-10, which forward to Wine's
+  IDirect3D* (`dd_forward_d3d_vt`). Wine's `QueryInterface` still runs for each Direct3D request,
+  so Wine records the Direct3D version.
+- **P3, failed replay.** The hand-over commits only after Wine's object took the level, the mode
+  and the Direct3D interface. Otherwise Wine's object is released, the authored object takes the
+  level and mode back through its own methods (`device.c` `dd_device_restore`), and the request
+  answers `E_NOINTERFACE`. Records: `direct3d:handover-replay-failed`,
+  `direct3d:handover-query-failed` and `direct3d:handover-restore-failed`.
+
+Host tests, in `engine.c` `direct3d-handover` (ASan+UBSan, including `-fsanitize=function`):
+
+- **Case 2 (P2).** IUnknown is the same pointer before and after the hand-over, both from the object
+  and from its IDirect3D7. `IDirect3D7` ↔ `IDirectDraw7` is symmetric. A repeated request keeps one
+  Wine reference and Wine records version 7. Other IIDs answer `E_NOINTERFACE`.
+  `EnumDevices` and `CreateDevice` reach Wine's IDirect3D7 with the program's arguments.
+- **Case 4 (P2).** The interfaces are reached by generation:
+  - IDirect3D2 `CreateDevice` (slot 8) reaches Wine's IDirect3D2;
+  - IDirect3D `EnumDevices` (slot 4) reaches Wine's IDirect3D, and Wine records version 1;
+  - IDirect3D3 `EvictManagedTextures` (slot 11) reaches Wine's IDirect3D3.
+- **Case 5b (P1, the Codex scenario).** Clipper C is created through object A, and pristine object
+  B is asked for IDirect3D7. B is refused and stays authored; C attaches to B's authored surface.
+  While authored objects live, a proven process still creates authored objects. A palette that
+  outlived its object and a second DirectDraw object also refuse. Once B is alone it is handed
+  over, and every clipper from then on is Wine's: through B's `CreateClipper` and through
+  `DirectDrawCreateClipper`.
+- **Case 5c (P3).** Each failure leaves the object authored, on the device list, and answering
+  `E_NOINTERFACE`. Wine's object is destroyed in each case:
+  - the mode is refused: the level and the 640x480x16 mode come back on a new lease, and an
+    exclusive primary works afterwards;
+  - the level is refused: the 800x600x32 mode comes back;
+  - Wine refuses the Direct3D interface;
+  - the authored lease is refused on restore: recorded, and the object shows no mode set.
+- **Case 10 (authored side).** Foreign interfaces that carry the authored `kind` value are refused
+  by `SetClipper`, `SetPalette`, `Blt`, `BltFast` and `AddAttachedSurface`. Authored objects are
+  still accepted.
+
+Mutation check: a scratchpad copy of `sdk/win32/ddraw`, with one round-1 behaviour restored at a
+time. `engine direct3d-handover` must fail in each case.
+
+| Mutation | Failing assertion |
+| --- | --- |
+| Round-1 emulation: other objects and their clippers ignored | 5b, the Codex scenario (`engine.c:1374`) |
+| Clippers and devices ignored | 5, a `DirectDrawCreateClipper` clipper (`engine.c:1337`) |
+| Proven process forwards beside authored objects | 5b, `DirectDrawCreate` stays authored (`engine.c:1379`) |
+| Forwarder `QueryInterface` sent to Wine | 2, the IUnknown identity (`engine.c:1236`) |
+| Failed replay committed | 5c, `E_NOINTERFACE` (`engine.c:1427`) |
+| `SetClipper` checks the `kind` field | 10, foreign clipper (`engine.c:1560`) |

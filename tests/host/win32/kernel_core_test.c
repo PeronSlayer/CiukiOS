@@ -551,12 +551,74 @@ static unsigned hlnew2_repairs, hlnew2_contexts;
 static void hlnew2_klog(const char *fmt)
 {
     if (strstr(fmt, "[win32] fpu-repair ")) hlnew2_repairs++;
-    if (strstr(fmt, "[win32] fpu-context ")) hlnew2_contexts++;
+    if (strstr(fmt, "[win32] fpu-context ")) {
+        CHECK(strstr(fmt, "zero_fcw=") && strstr(fmt, "applied=caller-state"));
+        CHECK(!strstr(fmt, "kept=thread-state"));
+        hlnew2_contexts++;
+    }
 }
 static uint16_t ext16(const struct ciuki_w32_context *c, unsigned at) { uint16_t v; memcpy(&v, c->extended + at, 2); return v; }
 static uint32_t ext32(const struct ciuki_w32_context *c, unsigned at) { uint32_t v; memcpy(&v, c->extended + at, 4); return v; }
 static uint16_t hw16(unsigned at) { uint16_t v; memcpy(&v, hardware + at, 2); return v; }
 static uint32_t hw32(unsigned at) { uint32_t v; memcpy(&v, hardware + at, 4); return v; }
+/* fx-cxfpu P1: conflicting caller images, not just matching captured state. */
+static void test_context_extended_precedence(void)
+{
+    struct ciuki_w32_context live = {.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | W32_CONTEXT_EXTENDED};
+    live.floating.control = 0x027f;
+    for (unsigned zero_float = 0; zero_float < 2; zero_float++) {
+        struct ciuki_w32_context user = live, state = live;
+        user.floating.control = zero_float ? 0 : 0x027f;
+        user.floating.status = 0x3800; user.floating.tag = 0xfffc;
+        memset(user.floating.registers, 0xab, 80);
+        user.extended[0] = 0x7f; user.extended[1] = 0x03;
+        user.extended[2] = 0x00; user.extended[3] = 0x28; user.extended[4] = 0x80;
+        memset(user.extended + 32, 0xcd, 10);
+        uint32_t mx = 0x9f80; memcpy(user.extended + 24, &mx, 4);
+        memset(user.extended + 160, 0xef, 128);
+        CHECK(!w32_context_apply(&state, &user, true, 0xffbf));
+        CHECK(ext16(&state, 0) == 0x037f && ext16(&state, 2) == 0x2800 && state.extended[4] == 0x80);
+        CHECK(!memcmp(state.extended + 32, user.extended + 32, 10));
+        CHECK(ext32(&state, 24) == mx && !memcmp(state.extended + 160, user.extended + 160, 128));
+        CHECK(!memcmp(&state.floating, &live.floating, sizeof(live.floating)));
+    }
+    puts("PASS fx-cxfpu P1: ExtendedRegisters wins over conflicting FloatSave, including zero FCW in the ignored FloatSave");
+}
+/* fx-cxfpu P2: a zero input FCW selects real state; only reserved bits change. */
+static void test_context_zero_fcw(void)
+{
+    struct ciuki_w32_context live = {.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | W32_CONTEXT_EXTENDED};
+    live.floating.control = 0x027f; live.extended[0] = 0x7f; live.extended[1] = 0x02;
+    uint32_t mx = 0x9f80; memcpy(live.extended + 24, &mx, 4);
+    memset(live.extended + 160, 0x5a, 128);
+    for (unsigned both = 0; both < 2; both++) {
+        struct ciuki_w32_context user = live, state = live;
+        user.flags = W32_CONTEXT_EXTENDED | (both ? W32_CONTEXT_FLOAT : 0);
+        user.extended[0] = user.extended[1] = 0;
+        user.extended[2] = 0x20; user.extended[4] = 1;
+        memset(user.extended + 32, 0xbc, 10); memset(user.extended + 160, 0xcd, 128);
+        CHECK(w32_context_apply(&state, &user, true, 0xffbf) == W32_CONTEXT_FP_ZERO_EXTENDED);
+        CHECK(ext16(&state, 0) == 0x0040 && ext16(&state, 2) == 0x20 && state.extended[4] == 1);
+        CHECK(!memcmp(state.extended + 32, user.extended + 32, 10));
+        CHECK(ext32(&state, 24) == mx && !memcmp(state.extended + 160, user.extended + 160, 128));
+    }
+    for (unsigned fxsr = 0; fxsr < 2; fxsr++) {
+        struct ciuki_w32_context user = live, state = live;
+        if (!fxsr) state.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT;
+        user.flags = W32_CONTEXT_FLOAT; user.floating.control = 0;
+        user.floating.status = 0x3800; user.floating.tag = 0xfffc;
+        memset(user.floating.registers, 0xab, 80);
+        CHECK(w32_context_apply(&state, &user, fxsr, 0xffbf) == W32_CONTEXT_FP_ZERO_FLOAT);
+        CHECK(state.floating.control == 0x0040 && state.floating.status == 0x3800 && state.floating.tag == 0xfffc);
+        CHECK(!memcmp(state.floating.registers, user.floating.registers, 80));
+        if (fxsr) {
+            CHECK(ext16(&state, 0) == 0x0040 && ext16(&state, 2) == 0x3800 && state.extended[4] == 1);
+            for (unsigned k = 0; k < 8; k++) CHECK(!memcmp(state.extended + 32 + k * 16, user.floating.registers + k * 10, 10));
+            CHECK(ext32(&state, 24) == mx && !memcmp(state.extended + 160, live.extended + 160, 128));
+        }
+    }
+    puts("PASS fx-cxfpu P2: zero FCW applies selected x87/XMM state with masks preserved, with and without FXSR");
+}
 static uint16_t x87_stored_cw(uint16_t cw)
 {
     uint16_t saved, out;
@@ -567,8 +629,8 @@ static uint16_t x87_stored_cw(uint16_t cw)
 }
 static void test_fpu_hlnew_round2(void)
 {
-    /* The premise of "control word 0 = unfilled": the processor stores
-     * bit 6 as 1 whatever FLDCW loaded (here: the host CPU). */
+    /* Hardware normalizes reserved bit 6. This is an invariant of a
+     * kernel-owned save image, not a sentinel for caller-supplied CONTEXT. */
     CHECK(x87_stored_cw(0x0000) & 0x40);
     CHECK(x87_stored_cw(0x037f) == 0x037f);
     g_cpu_fxsr = g_cpu_sse = true; fpu_init();
@@ -615,39 +677,9 @@ static void test_fpu_hlnew_round2(void)
     if (hw16(0) != 0x27f || hw32(24) != 0x1f80) { printf("fx-hlnew: FLOAT-only import left FCW %04x MXCSR %08x\n", hw16(0), hw32(24)); fflush(stdout); }
     CHECK(hw16(0) == 0x27f && hw32(24) == 0x1f80 && tk.fpu_repair_count == 0);
     fpu_w32_import(&tk, &live);            /* back to the thread's own state */
-    /* (1) RtlCaptureContext's flags 0x1000f over an unfilled FloatSave. The
-     * sanitizer alone makes it 0040, which leaves #MF pending after an
-     * inexact operation and is named c000008f: the trial's crash. */
-    user = live; state = live;
-    memset(&user.floating, 0, sizeof(user.floating)); user.flags = 0x1000f;
-    state.floating = user.floating; w32_context_sanitize(&state, true, 0xffbf);
-    CHECK((state.floating.control & 0xffff) == 0x0040 && (x87_inexact_status(0x0040) & 0x80));
-    CHECK(w32_exception_code(16, false, 0x0040, 0xa0, 0) == 0xc000008f);
-    state = live;
-    CHECK(w32_context_apply(&state, &user, true, 0xffbf) == W32_CONTEXT_FP_UNFILLED_FLOAT);
-    CHECK((state.floating.control & 0xffff) == 0x27f && ext16(&state, 0) == 0x27f);
-    CHECK((state.flags & 0x20) && ext32(&state, 24) == 0x9f80);
-    /* ExtendedRegisters named (0x1003f) but unfilled: FCW 0040 and MXCSR 0
-     * before; now the FXSAVE part is the thread's, FloatSave applies. */
-    user = live; user.flags = 0x1003f; memset(user.extended, 0, 512);
-    state = live;
-    CHECK(w32_context_apply(&state, &user, true, 0xffbf) == W32_CONTEXT_FP_UNFILLED_EXTENDED);
-    CHECK(ext16(&state, 0) == 0x27f && ext32(&state, 24) == 0x9f80);
-    for (unsigned k = 0; k < 128; k++) CHECK(state.extended[160 + k] == (uint8_t)(0xa5 ^ k));
-    memset(&user.floating, 0, sizeof(user.floating)); state = live;
-    CHECK(w32_context_apply(&state, &user, true, 0xffbf) ==
-          (W32_CONTEXT_FP_UNFILLED_FLOAT | W32_CONTEXT_FP_UNFILLED_EXTENDED));
-    CHECK(ext16(&state, 0) == 0x27f && (state.floating.control & 0xffff) == 0x27f);
-    /* (3) A kernel-built FP-fault context (both parts: FCW 0040, FSW PE|ES)
-     * whose handler masks through FloatSave and clears the status, then
-     * continues: the thread resumes masked (the extended image used to win). */
-    user = live; user.flags = 0x1003f;
-    user.floating.control = 0x0040; user.floating.status = 0x00a0;
-    uint16_t fault_cw = 0x0040, fault_sw = 0x00a0; memcpy(user.extended, &fault_cw, 2); memcpy(user.extended + 2, &fault_sw, 2);
-    user.floating.control |= 0x3f; user.floating.status = 0;
-    state = live;
-    CHECK(!w32_context_apply(&state, &user, true, 0xffbf));
-    CHECK(ext16(&state, 0) == 0x007f && ext16(&state, 2) == 0 && ext32(&state, 24) == 0x9f80);
+    /* fx-cxfpu: conflicting images and zero caller FCW are covered by
+     * test_context_extended_precedence/test_context_zero_fcw. A FLOAT-only
+     * continuation still merges into the thread's current SSE state. */
     /* FLOAT only (RtlUnwind/RtlRaiseException): x87 from FloatSave, the
      * tag word converted (ST in physical 0 valid only), registers in
      * logical order with zero padding; MXCSR and XMM stay the thread's
@@ -670,18 +702,20 @@ static void test_fpu_hlnew_round2(void)
     struct ciuki_w32_context plain = live; plain.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT;
     CHECK(!w32_context_apply(&plain, &user, false, 0) && !(plain.flags & 0x20));
     CHECK((plain.floating.control & 0xffff) == 0x037f);
-    /* End to end through NtContinue (w32_continue): an unfilled FloatSave
-     * leaves the thread on 027F with its MXCSR; one record per thread and
-     * operation. */
+    /* End to end through NtContinue: a requested zero FCW becomes 0040
+     * (masks unchanged), with its register payload and the thread's SSE
+     * state preserved; the diagnostic is once per thread and operation. */
     user = live; memset(&user.floating, 0, sizeof(user.floating)); user.flags = 0x1000f; user.eip = 0x401234;
+    user.floating.tag = 0xfffc; memset(user.floating.registers, 0xcd, 10);
     CHECK(w32_continue(&th, &tf, &user) && tf.eip == 0x401234 && hlnew2_contexts == 1);
     CHECK(w32_continue(&th, &tf, &user) && hlnew2_contexts == 1);
-    w32_fpu_context_note(&th, 1, W32_CONTEXT_FP_UNFILLED_EXTENDED, 0x401234);
-    w32_fpu_context_note(&th, 2, W32_CONTEXT_FP_UNFILLED_FLOAT, 0x401234);
-    w32_fpu_context_note(&th, 1, W32_CONTEXT_FP_UNFILLED_FLOAT, 0x401234);
+    w32_fpu_context_note(&th, 1, W32_CONTEXT_FP_ZERO_EXTENDED, 0x401234);
+    w32_fpu_context_note(&th, 2, W32_CONTEXT_FP_ZERO_FLOAT, 0x401234);
+    w32_fpu_context_note(&th, 1, W32_CONTEXT_FP_ZERO_FLOAT, 0x401234);
     CHECK(hlnew2_contexts == 3 && tk.fpu_context_noted == 7);
     g_current = &tk; fpu_task_switch(g_current); fpu_handle_nm();
-    CHECK(hw16(0) == 0x27f && hw32(24) == 0x9f80 && !(x87_inexact_status(hw16(0)) & 0x80));
+    CHECK(hw16(0) == 0x0040 && hw32(24) == 0x9f80 && (x87_inexact_status(hw16(0)) & 0x80));
+    CHECK(!memcmp(hardware + 32, user.floating.registers, 10) && hardware[4] == 1 && !tk.fpu_repair_count);
     /* (2) The lazy area overwritten while the thread is switched out. A plain
      * FXRSTOR would load FCW 0: #MF pending after an inexact operation. */
     g_current = &other; fpu_task_switch(g_current); fpu_handle_nm();
@@ -729,7 +763,7 @@ static void test_fpu_hlnew_round2(void)
     on_klog = saved_klog; g_ticks = saved_ticks;
     fpu_task_release(&tk); fpu_task_release(&other); fpu_task_release(&native);
     g_current = &controller;
-    puts("PASS fx-hlnew round 2 FPU: an unfilled FloatSave/ExtendedRegisters (FCW 0 -> 0040, PM clear, c000008f) is not loaded by NtContinue/NtRaiseException/SetThreadContext; FloatSave over the FXSAVE image as Windows (handler masks apply, MXCSR/XMM kept); an unfilled lazy area restores 027F/1F80 (native 037F), refused MXCSR bits cleared; fpu-context and fpu-repair recorded once");
+    puts("PASS fx-hlnew round 2 FPU: FLOAT-only keeps MXCSR/XMM; zero caller FCW applies as 0040 with its payload; kernel-owned zero lazy area restores 027F/1F80 (native 037F), refused MXCSR bits cleared; truthful fpu-context and fpu-repair recorded once");
 }
 static void test_context(void)
 {
@@ -2220,6 +2254,8 @@ static void test_network_sections(void)
 #endif
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--context-extended")) { test_context_extended_precedence(); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "--context-zero")) { test_context_zero_fcw(); return 0; }
     if (argc == 3 && !strcmp(argv[1], "--pe")) {
         FILE *f = fopen(argv[2], "rb"); CHECK(f);
         CHECK(!fseek(f,0,SEEK_END)); long size = ftell(f); CHECK(size >= 0 && size <= 1048576);
@@ -2248,6 +2284,7 @@ int main(int argc, char **argv)
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
 #endif
+    test_context_extended_precedence();test_context_zero_fcw();
     test_memory();test_records();test_fpu();test_fpu_hlnew();test_fpu_hlnew_round2();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

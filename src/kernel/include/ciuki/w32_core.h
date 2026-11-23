@@ -74,6 +74,16 @@ enum w32_file_action {
 /* W32_F_DISK: validate path as an existing authorized directory (Ex query).
  * Zero retains the root/type query used by legacy disk API clients. */
 #define W32_DISK_DIRECTORY 1u
+/* fx-scrun: W32_F_STAT on a handle (path 0): flags names the Win32 API that
+ * asks, for the [win32] file-fail record only (the answer is the same). */
+#define W32_STAT_INFORMATION 0u /* GetFileInformationByHandle */
+#define W32_STAT_SIZE 1u        /* GetFileSize, GetFileSizeEx */
+#define W32_STAT_TYPE 2u        /* GetFileType */
+#define W32_STAT_DEVICE 3u      /* DeviceIoControl */
+#define W32_STAT_FINAL_PATH 4u  /* GetFinalPathNameByHandle */
+#define W32_STAT_COPY 5u        /* CopyFile's source */
+#define W32_STAT_NATIVE 6u      /* NtQueryInformationFile */
+#define W32_STAT_TIME 7u        /* GetFileTime */
 struct ciuki_w32_file_args {
   struct ciuki_w32_header header;
   uint32_t action, handle, path, path2, buffer, bytes;

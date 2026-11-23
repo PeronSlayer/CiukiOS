@@ -105,6 +105,34 @@ static void di_new_case(int kind, const char *made, int sort, int automatic)
     di_refresh();
 }
 static void di_type(const char *s) { for (size_t i=0;s[i];i++) { d.sh.text_insert=(unsigned char)s[i]; (void)desk_shell_key(&d,0,1); d.sh.text_insert=0; } }
+static void di_cached_hidden_shortcuts(void)
+{
+    const char *name="Shared Game.lnk";
+    fake_file(DI_SHARED "/Shared Game.lnk",120,1); di_refresh();
+    d.v3_links=calloc(3,sizeof(*d.v3_links)); assert(d.v3_links); d.v3_link_count=3;
+    const char *roots[]={DI_SHARED,"/Windows/Desktop",DI_USER};
+    for (unsigned i=0;i<3;i++) {
+        struct desk_link_entry *link=&d.v3_links[i];
+        snprintf(link->source,sizeof(link->source),"%s/%s",roots[i],name);
+        snprintf(link->launch.label,sizeof(link->launch.label),"Cached game %u",i);
+        strcpy(link->launch.target,"C:\\Games\\game.exe"); link->launch.show=1; link->desktop=1;
+    }
+    di_refresh(); assert(named(name)>=3 && named("Cached game 1")>=3 && named("Cached game 2")>=3);
+    /* Remove the actual shared file through the Standard user's confirmation. */
+    di_select(named(name)); key(DU_KEY_DELETE); desk_folder_service(&d);
+    assert(d.sh.confirm==SH_CONFIRM_HIDE_SHARED); key(DU_KEY_ENTER); di_settle();
+    assert(cfg_hidden_shared_has(&d.sh.cfg,"SHARED GAME.LNK"));
+    assert(named(name)<0 && named("Cached game 0")<0 && named("Cached game 1")<0);
+    assert(named("Cached game 2")>=3 && fake_lookup(DI_SHARED "/Shared Game.lnk")>=0);
+    di_refresh(); poll_folder(&d);
+    assert(named("Cached game 0")<0 && named("Cached game 1")<0 && named("Cached game 2")>=3);
+    /* Restore visibility, including the legacy cached path absent from the folder model. */
+    cfg_hidden_shared_clear(&d.sh.cfg); di_refresh();
+    assert(named(name)>=3 && named("Cached game 0")<0 && named("Cached game 1")>=3);
+    free(d.v3_links); d.v3_links=NULL; d.v3_link_count=0;
+    assert(!fake_vfs.unlink(fake_vfs.ctx,DI_SHARED "/Shared Game.lnk")); di_refresh();
+    puts("PASS fx-cxdesk hidden shared shortcuts: native and legacy caches stay hidden after refresh; personal cache survives; clearing restores visibility");
+}
 static void deskitems_cases(const char *frames, const char *portrait)
 {
     setvbuf(stdout,NULL,_IOLBF,0); poll_frame=pthread_self(); out=NULL; di_out=frames; fake_reset(); fake_image_tree();
@@ -130,6 +158,7 @@ static void deskitems_cases(const char *frames, const char *portrait)
     const char *const shown[]={"Worms Armageddon.lnk","New Text Document.txt","hghghg.txt",DI_QUAKE,DI_("Pictures"),DI_("Network Neighborhood")};
     for (unsigned i=0;i<6;i++) if (named(shown[i])<0) { fprintf(stderr,"missing %s\n",shown[i]); abort(); }
     dit_frame("deskitems-owner-desktop");
+    di_cached_hidden_shortcuts();
 
     /* 1. The owner's steps: New > Text Document on his desktop opens the editor on "New Text Document (2).txt". */
     /* The owner's first step at 09:54 UTC: his desktop held "Worms Armageddon.lnk" and "hghghg.txt"; New >

@@ -4010,6 +4010,13 @@ static void icons_build(struct desktop *d)
     }
     /* Cached installed links also survive native folder rebuilds. */
     for (unsigned k=0;d->v3_links && k<d->v3_link_count;k++) if (d->v3_links[k].desktop==1 && desk_launch_valid(&d->v3_links[k].launch)) {
+        /* fx-cxdesk: the cache must honor the shared-name filter of the folder view too.
+         * Check the physical parent: a personal link with that name remains visible. */
+        char parent[FM_PATH];
+        if (!fm_parent(parent,d->v3_links[k].source) &&
+            (fm_same_path(parent,profile_common_folder(34)) || fm_same_path(parent,DESK_FOLDER) ||
+             fm_same_path(parent,"/Windows/Desktop")) &&
+            cfg_hidden_shared_has(&d->sh.cfg,fm_basename(d->v3_links[k].source))) continue;
         int native_entry=0;
         if (d->sh.folder) for (unsigned i=0;i<d->sh.folder->model.count;i++) {
             char path[FM_PATH];
@@ -6315,9 +6322,10 @@ static void service_notice_next(struct desktop *d)
          * band of the old mode on the screen, the dialog invisible under them. */
         for (int k=0;k<DESK_CLIENTS;k++) {
             struct desk_client *c=&d->clients[k];
-            if (c->channel<0 || c->pid!=n->pid || !c->unresponsive) continue;
-            c->unresponsive=0; c->v3_busy_mark=0; c->ping_pending=c->ping_queued=0;
-            fprintf(stderr,"[desktop] not-responding pid=%u window=%u state=0 cause=crash-dialog\n",c->pid,c->window_id);
+            if (c->channel<0 || c->pid!=n->pid) continue;
+            if (c->unresponsive)
+                fprintf(stderr,"[desktop] not-responding pid=%u window=%u state=0 cause=crash-dialog\n",c->pid,c->window_id);
+            c->unresponsive=0; c->v3_busy_mark=0; c->v3_hung=0; c->ping_pending=c->ping_queued=0;
         }
         desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
     }
@@ -8048,6 +8056,14 @@ static int swallowed(struct desktop *d, int code, int release)
         if (d->sh.chord[k] == code + 1) { if (release) d->sh.chord[k] = 0; return 1; }
     return 0;
 }
+/* fx-cxkeys: a physical shortcut press owns its repeat/release across a
+ * focus change. alt_used and the focus-local d->keys cannot establish that. */
+static int alt_shortcut(struct desktop *d, int code, int value)
+{
+    d->sh.alt_used=1;
+    if (value==1) swallow_press(d,code);
+    return 1;
+}
 void desk_shell_welcome(struct desktop *d)
 {
     if (program_index(d,"welcome")<0) return;
@@ -8315,10 +8331,10 @@ int desk_shell_key(struct desktop *d, int code, int value)
         desk_v3_restack(d);
         d->sh.alt_used=1; return 1;
     }
-    if (d->sh.modifiers & DU_ALT) {
+    if ((d->sh.modifiers & DU_ALT) && value) {
         if (code==DU_KEY_ENTER && d->sh.levels) {
             if (value==1) (void)menu_properties(d);
-            d->sh.alt_used=1; return 1;
+            return alt_shortcut(d,code,value);
         }
         if ((code==DU_KEY_SPACE && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_SPACE)) ||
             (code==DU_KEY_TAB && !d->sh.switcher && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_TAB)) ||
@@ -8329,7 +8345,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         }
         if (code==DU_KEY_ENTER && d->focus<0 && d->sh.icon_selected>=0 && d->sh.icon_selected<d->sh.icon_count) {
             if (value==1) act(d,&(struct sh_item){.action=SH_ACT_ICON_PROPERTIES,.arg=d->sh.icon_selected});
-            d->sh.alt_used=1; return 1;
+            return alt_shortcut(d,code,value);
         }
         if (code==DU_KEY_ENTER && d->focus>=0 && d->clients[d->focus].version==DESK_V3_VERSION) {
             if (value==1) {
@@ -8339,7 +8355,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
                 desk_put32(m.data+24,c->info.width); desk_put32(m.data+28,c->info.height); desk_put32(m.data+32,32);
                 desk_v3_revoke(d); desk_queue(d,d->focus,&m);
             }
-            d->sh.alt_used=1; return 1;
+            return alt_shortcut(d,code,value);
         }
         if (code==DU_KEY_SPACE) {
             /* USER owns application additions and disabled system commands. */
@@ -8351,17 +8367,17 @@ int desk_shell_key(struct desktop *d, int code, int value)
                 desk_menu_open(d,SH_MENU_TASK,d->clients[i].frame.x,d->clients[i].frame.y+DESK_TITLE);
                 d->sh.menus[0].hot=0;
             }
-            d->sh.alt_used=1; return 1;
+            return alt_shortcut(d,code,value);
         }
         if (code == 0x1f && d->focus < 0 && d->sh.icon_selected < 0 && !desk_task_count(d)) {
             /* ALT+S, with no window open and nothing selected on the desktop: the Start menu. */
             if (value == 1) toggle_start(d);
-            d->sh.alt_used = 1; return 1;
+            return alt_shortcut(d,code,value);
         }
         if (code == 0x32 && d->focus < 0) {
             /* KB-13: Alt+M with the focus on the desktop or the taskbar minimises all windows. */
             if (value == 1) { if (d->sh.levels) desk_menu_close(d); (void)desk_minimize_all(d); }
-            d->sh.alt_used = 1; return 1;
+            return alt_shortcut(d,code,value);
         }
         if (code == 0x40) {
             /* KB-9: Alt+F6 brings the next window of the same program to the front. */
@@ -8377,7 +8393,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
                 }
                 if (back >= 0) desk_focus(d, back);
             }
-            d->sh.alt_used = 1; return 1;
+            return alt_shortcut(d,code,value);
         }
         if (code == DU_KEY_TAB) {
             if (value) {
@@ -8385,8 +8401,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
                 if (d->sh.switcher) { desk_v3_revoke(d); desk_v3_pointer_release(d); switcher_step(d, reverse); }
                 else switcher_open(d, reverse);
             }
-            d->sh.alt_used = 1;
-            return 1;
+            return alt_shortcut(d,code,value);
         }
         if (code == DU_KEY_F4) {
             if (value == 1) {
@@ -8399,8 +8414,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
                 else if (target >= 0) desk_user_close(d, target);
                 else desk_internal_open(d, DESK_INTERNAL_SHUTDOWN);
             }
-            d->sh.alt_used = 1;
-            return 1;
+            return alt_shortcut(d,code,value);
         }
         if (code == DU_KEY_ESC) {
             if (value==1) {
@@ -8446,19 +8460,10 @@ int desk_shell_key(struct desktop *d, int code, int value)
                     }
                 }
             }
-            d->sh.alt_used = 1; return 1;
+            return alt_shortcut(d,code,value);
         }
         if (value && !d->sh.alt_routed) { desk_route_key(d, d->sh.alt_code, 1); d->sh.alt_routed = 1; }
-        if (!value && d->sh.alt_used && !d->keys[code] && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f)) return 1;
     }
-    /* The release of an Alt shortcut's key (Alt+Tab: Alt let go before Tab)
-     * stays with the shell only when the press never reached the program.
-     * fx-q3keys (upd12o, Quake III): alt_used outlives the Alt hold (it is
-     * cleared by the next Alt press only), so after one Alt+Tab or Alt+F4
-     * every later release of Space, S, M, Tab, Esc, F4 and F6 was swallowed
-     * although the program had received the press: +moveup, +back and
-     * +scores stayed held. d->keys records the presses the focus received. */
-    if (!value && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f) && d->sh.alt_used && !d->keys[code]) return 1;
     /* fx-t31-ui (owner request): Ctrl+Shift+Esc opens Task Manager (Tasks),
      * or brings it to the front, wherever the focus is (the Windows NT/2000
      * shortcut; Windows 98's Close Program list stays on Ctrl+Alt+Del). A

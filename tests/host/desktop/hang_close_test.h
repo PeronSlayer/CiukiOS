@@ -977,7 +977,21 @@ static void test_endtask_lifetime(void)
     {
         int game=es_v3_window(91,"Half-Life"); assert(game>=0);
         struct desk_client *gc=&d->clients[game];
+        /* fx-cxfpu P2: a real, full transport that never drains while held.
+         * Include another window on the peer and another process as a control. */
+        int other_window=hc_v3_more(game), healthy=es_v3_window(92,"Other program");
+        assert(other_window>=0 && healthy>=0);
+        struct desk_client *transport=&d->clients[gc->v3_peer-1];
+        fake_block=1;
+        struct ciuki_message queued;
+        desk_v3_message(&queued,DESK_V3_ACTIVATE,4,0,gc->v3_id,gc->v3_generation);
+        for (unsigned k=0;k<DESK_TX_MAX+1;k++) desk_queue(d,game,&queued);
+        assert(transport->tx_count==DESK_TX_MAX && transport->v3_over_count && transport->v3_busy);
+        assert(desk_busy_deadline(d,transport)!=UINT64_MAX);
+        transport->v3_hung=1; /* an earlier backlog verdict must also be withdrawn */
         gc->unresponsive=1; gc->ping_pending=1;
+        gc->v3_busy_mark=1;
+        d->clients[other_window].ping_pending=d->clients[other_window].ping_queued=1;
         assert(desk_ping_tracked(d,gc));
         d->damage.count=0;
         struct ciuki_w32_fault hl={.kind=W32_REPORT_CRASH,.pid=91,.code=0xc000008fu};
@@ -986,6 +1000,8 @@ static void test_endtask_lifetime(void)
         if (et_internal(d,DESK_INTERNAL_MESSAGE)<0) desk_shell_tick(d);
         assert(desk_fault_held(d,91) && !desk_fault_held(d,92));
         assert(!gc->unresponsive && !gc->ping_pending && !desk_ping_tracked(d,gc));
+        assert(!transport->v3_hung && !d->clients[other_window].ping_pending && !d->clients[other_window].ping_queued);
+        assert(desk_busy_deadline(d,transport)==UINT64_MAX);
         int full=0;
         for (unsigned k=0;k<d->damage.count;k++)
             full|=d->damage.boxes[k].x<=0 && d->damage.boxes[k].y<=0 &&
@@ -993,13 +1009,19 @@ static void test_endtask_lifetime(void)
                   d->damage.boxes[k].y+d->damage.boxes[k].h>=(int)d->height;
         assert(full);
         for (unsigned turn=0;turn<12;turn++) shutdown_at(d->now_ns+1000000000ull);   /* 12 s with no answer */
-        assert(!gc->unresponsive);
+        assert(!gc->unresponsive && !gc->v3_busy_mark && !d->clients[other_window].unresponsive);
+        assert(transport->tx_count==DESK_TX_MAX && transport->v3_busy && !transport->v3_hung);
+        assert(desk_ping_tracked(d,&d->clients[healthy]) && d->clients[healthy].unresponsive);
         assert(!desk_v3_dialog_accept(d) && et_fault_closes==1);                  /* Close */
         assert(!desk_fault_held(d,91));
+        assert(desk_busy_deadline(d,transport)!=UINT64_MAX);
+        shutdown_at(d->now_ns+1);
+        assert(gc->unresponsive && d->clients[other_window].unresponsive && transport->v3_hung);
+        fake_block=0;
         { int m=et_internal(d,DESK_INTERNAL_MESSAGE); if (m>=0) desk_drop_client(d,m); }
     }
     shutdown_cleanup(); d->power_alive=NULL; d->v3_fault_close=NULL; et_gone_pid=0;
-    puts("PASS fx-hlnew: a program held by its crash dialog is not marked Not responding, an earlier mark is withdrawn, the screen is composed again");
+    puts("PASS fx-cxfpu crash-held: a full non-draining transport stays exempt; peer windows stay responsive; other programs and post-dialog backlog detection still work");
 
     /* 6. The frame counters the self-test subtracts never go backwards
      * across the 2 s sample (performance_sample zeroes d->stats). */

@@ -34,6 +34,7 @@ struct files_favdir {
 struct files_barref { int16_t dir; uint16_t index; uint8_t kind, group; };
 struct files_organize;
 struct files_type_catalog;
+struct files_removal;   /* fx-ejectui */
 struct ns_browser;
 /* fx-bc-fm1: network drive commands for the Map/Disconnect toolbar buttons
  * and Tools menu. files_app.network_command is NULL until the SMB client
@@ -349,6 +350,10 @@ struct files_app {
     int ntfs_notified;
     int (*media_remove)(unsigned drive, uint32_t generation);
     int (*media_blockers)(unsigned drive, uint32_t generation, struct ciuki_media_blockers *);
+    /* fx-ejectui: the Eject/Safely Remove request in flight on its own
+     * thread (app.c removal_start); NULL when none. The window keeps
+     * painting while the tray opens or the device is flushed. */
+    struct files_removal *removal;
     /* fx-17b: read the diskette in floppy drive A:/B: (MEDIA_FLOPPY_LOAD);
      * 0 mounted, -ENXIO no disk. space: volume capacity and free count. */
     int (*media_load)(unsigned drive);

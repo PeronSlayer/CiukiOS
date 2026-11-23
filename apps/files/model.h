@@ -553,5 +553,21 @@ int rb_describe(const struct fm_vfs *, uint32_t fixed, unsigned *count, char nam
 int rb_full(const struct fm_vfs *, uint32_t fixed);             /* 1 when any bin or the legacy Trash holds something */
 int rb_migrate(const struct fm_vfs *);                           /* /Documents/Trash -> C:\RECYCLED */
 unsigned rb_drives(const struct fm_vfs *, uint32_t fixed, char out[26]);  /* fixed drives that exist */
+/* fx-ejectui: the letters D:..Z: that may hold a fixed disk's Recycle Bin,
+ * from /dev/media's state (removable_mask and type[26]). Windows 98 keeps a
+ * Recycle Bin per hard disk (RK ch. 10, "Managing the Recycle Bin to Free
+ * Disk Space") and deletes on removable media at once. A letter the kernel
+ * classifies (type != CIUKI_MEDIA_NONE: a CD-ROM drive with or without a
+ * disc, a USB medium or empty card reader, a safely removed or quarantined
+ * USB device) is removable even while its medium bit is clear: before, an
+ * ejected CD's D: became "fixed", and the bin checks stat'ed D:\ on every
+ * folder poll (upd12p: the desktop's folder worker waited 2.2 s on D:
+ * while the tray opened). */
+static inline uint32_t rb_fixed_mask(uint32_t removable_mask, const uint32_t type[26])
+{
+    uint32_t fixed = ~removable_mask & 0x03fffff8u;
+    for (unsigned i = 3; i < 26; i++) if (type[i]) fixed &= ~(1u << i);
+    return fixed;
+}
 const char *rb_refusal_text(int reason);
 #endif

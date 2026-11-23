@@ -134,6 +134,7 @@ struct files_worker {
     int stopping, busy;
 };
 static int scan_submit(struct files_app *, enum scan_kind, const char *, int);
+static void removal_service(struct files_app *);   /* fx-ejectui */
 static void merge_free(struct files_app *);   /* fx-bigfolders round 3 */
 static void dos_versions_dialog(struct files_app *);
 static int types_read(struct files_scan *);
@@ -1749,7 +1750,7 @@ static int removal_target(struct files_app *a)
 /* G2: the drives whose volumes are fixed disks (they keep a Recycle Bin);
  * only known once the media state has been read. */
 static uint32_t files_fixed(const struct files_app *a)
-{ return a->media.version ? ~a->media.removable_mask & 0x03fffff8u : 0; }
+{ return a->media.version ? rb_fixed_mask(a->media.removable_mask,a->media.type) : 0; }
 static const int bin_header_of_key[6] = {0, 4, 3, 5, 1, 2};   /* sort key -> Details column */
 static const unsigned bin_key_of_header[6] = {0, 4, 5, 2, 1, 3};
 /* ---- fx-bc-fm1: Undo label, bars, Explorer Bar rows, network drives ---- */
@@ -5767,6 +5768,7 @@ static void files_service(struct du_ui *u,void *ctx)
     int previous_focus=a->command_focus;
     if (focused_object(a)!=previous_focus && !du_dialog_id(a->ui)) files_update(a);
     scan_poll(a); loading_grace(a); job_tick(a); compress_service(a); thumb_service(a); favorites_service(a); summary_service(a);
+    removal_service(a);   /* fx-ejectui */
     widest_service(a); if (!deferred_step(a)) sort_task_step(a); find_service(a); fit_service(a);   /* fx-bigfolders rounds 3-4 */
     /* fx-exeicons: icons the worker published since the rows were built. */
     unsigned icons=du_file_icons_generation();
@@ -6386,6 +6388,97 @@ static void tree_clipboard(struct files_app *a,const char *path,int cut)
     else { a->note[0]=0; files_update(a); }
 }
 
+/* fx-ejectui: Eject (a CD) and Safely Remove (a USB medium or card reader)
+ * run MEDIA_SAFE_REMOVE on a thread of their own. The call returns when the
+ * device finished: the tray is open (START STOP UNIT, 2.3 s on the T23,
+ * upd12p boot-000065) or the stick is flushed and stopped. Before, Files
+ * made it on the window's thread, which neither painted nor answered for
+ * that time. The kernel detaches the volume first and tells the media
+ * observers at once (the desktop's notification, as Windows broadcasts
+ * DBT_DEVICEREMOVECOMPLETE with DBTF_MEDIA and the shell's
+ * SHCNE_MEDIAREMOVED, learn.microsoft.com); this window applies the result
+ * as soon as the call ends. No media poll of this window is made meanwhile:
+ * a listing of the drive it started would hold a directory of the drive and
+ * make the kernel's in-use check refuse the removal. One request at a time. */
+struct files_removal {
+    pthread_t thread;
+    struct du_ui *ui;
+    int (*remove)(unsigned, uint32_t);
+    int (*blockers)(unsigned, uint32_t, struct ciuki_media_blockers *);
+    unsigned drive; uint32_t generation;
+    int optical, threaded, result, have_blockers, done;
+    struct ciuki_media_blockers list;
+};
+static void *removal_run(void *arg)
+{
+    struct files_removal *r=arg;
+    r->result=r->remove(r->drive,r->generation);
+    if (r->result==-EBUSY && r->blockers) r->have_blockers=!r->blockers(r->drive,r->generation,&r->list);
+    __atomic_store_n(&r->done,1,__ATOMIC_RELEASE);
+    if (r->threaded) du_wake(r->ui);
+    return NULL;
+}
+static void removal_finish(struct files_app *a,struct files_removal *r)
+{
+    unsigned d=r->drive;
+    if (r->result==-EBUSY) {
+        char text[1024];
+        desk_media_blocker_text(text,sizeof(text),r->have_blockers ? &r->list : NULL,desk_media_dialog_body(a->width,a->height));
+        const char *buttons[] = {_("&OK")};
+        du_message(a->ui,D_INFO,_("Drive is in use"),text,DU_DLG_ICON_WARNING,buttons,1,0,0);
+    } else if (r->result) error_box(a,_("Safely remove"),_("The drive could not be safely removed:"),r->result);
+    else {
+        /* Raw/blank-media slots outlive a missing /mnt directory. The
+         * acknowledged removal must expire this cached slot immediately,
+         * when the media state still names the generation removed. */
+        if (a->media.generation[d]==r->generation) {
+            a->media.removable_mask&=~(1u<<d);
+            /* fx-emptydrive: an ejected CD-ROM drive keeps its letter. */
+            a->media.type[d]=r->optical ? CIUKI_MEDIA_OPTICAL : CIUKI_MEDIA_SAFE_REMOVED;
+        }
+        a->model.drive_slots=floppy_slots(a);
+        /* Windows 98 leaves a window on another drive where it is; one on
+         * the removed medium, and My Computer itself, show My Computer. */
+        int here=media_drive(a->loading ? a->loading_path : a->model.path);
+        if (here==(int)d || (!a->model.path[0] && !a->model.searching)) files_navigate(a,FM_COMPUTER);
+        else { a->media_polled=0; (void)scan_submit(a,SCAN_MEDIA,NULL,0); }
+        snprintf(a->note,sizeof(a->note),"%s",r->optical ? _("The disc has been ejected.") : _("It is safe to unplug the USB device."));
+        files_update(a);
+    }
+}
+static void removal_start(struct files_app *a,unsigned d)
+{
+    if (a->removal) return;   /* the request in flight answers first */
+    struct files_removal *r=calloc(1,sizeof(*r));
+    if (!r) { error_box(a,_("Safely remove"),_("The drive could not be safely removed:"),-ENOMEM); return; }
+    r->ui=a->ui; r->remove=a->media_remove; r->blockers=a->media_blockers;
+    r->drive=d; r->generation=a->media.generation[d]; r->optical=a->media.type[d]==CIUKI_MEDIA_OPTICAL;
+    r->list=(struct ciuki_media_blockers){.version=CIUKI_MEDIA_VERSION,.size=sizeof(r->list),.drive=d,.generation=r->generation};
+    a->removal=r; r->threaded=1;
+    /* fx-cxdesk: exhausting thread slots must not put mechanical I/O back on the window thread. */
+    int error=pthread_create(&r->thread,NULL,removal_run,r);
+    if (error) {
+        a->removal=NULL; free(r);
+        error_box(a,_("Safely remove"),_("The drive could not be safely removed:"),-error);
+    }
+}
+static void removal_service(struct files_app *a)
+{
+    struct files_removal *r=a->removal;
+    if (!r || !__atomic_load_n(&r->done,__ATOMIC_ACQUIRE)) return;
+    if (r->threaded) pthread_join(r->thread,NULL);
+    a->removal=NULL;
+    removal_finish(a,r); free(r);
+}
+static void removal_stop(struct files_app *a)
+{
+    struct files_removal *r=a->removal;
+    if (!r) return;
+    /* The device call ends within its command deadline; its result has no
+     * window left to show it in. */
+    if (r->threaded) pthread_join(r->thread,NULL);
+    a->removal=NULL; free(r);
+}
 static void command(struct files_app *a, int id)
 {
     struct fm_model *m = &a->model;
@@ -6545,23 +6638,7 @@ static void command(struct files_app *a, int id)
     case C_SAFE_REMOVE: {
         int d=removal_target(a);
         if (d<3) break;
-        int optical=a->media.type[d]==CIUKI_MEDIA_OPTICAL;
-        int r=a->media_remove((unsigned)d,a->media.generation[d]);
-        if (r==-EBUSY) {
-            struct ciuki_media_blockers b; char text[1024];
-            int have=a->media_blockers && !a->media_blockers((unsigned)d,a->media.generation[d],&b);
-            desk_media_blocker_text(text,sizeof(text),have ? &b : NULL,desk_media_dialog_body(a->width,a->height));
-            const char *buttons[] = {_("&OK")};
-            du_message(a->ui,D_INFO,_("Drive is in use"),text,DU_DLG_ICON_WARNING,buttons,1,0,0);
-        } else if (r) error_box(a,_("Safely remove"),_("The drive could not be safely removed:"),r);
-        else {
-            /* Raw/blank-media slots outlive a missing /mnt directory. The
-             * acknowledged removal must expire this cached slot immediately. */
-            a->media.removable_mask&=~(1u<<(unsigned)d);
-            /* fx-emptydrive: an ejected CD-ROM drive keeps its letter. */
-            a->media.type[d]=optical ? CIUKI_MEDIA_OPTICAL : CIUKI_MEDIA_SAFE_REMOVED;
-            a->model.drive_slots=floppy_slots(a);
-            files_navigate(a,FM_COMPUTER); snprintf(a->note,sizeof(a->note),"%s",optical ? _("The disc has been ejected.") : _("It is safe to unplug the USB device.")); files_update(a); }
+        removal_start(a,(unsigned)d);   /* fx-ejectui: off the window's thread */
         break;
     }
     case C_BACK: case C_FORWARD:
@@ -7363,14 +7440,14 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
     case DU_EV_TICK:
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
-        else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); }
+        else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); removal_service(a); }
         else if (e->id == T_SAVE) { loading_grace(a); navigation_flush(a); }   /* filesperf: the deferred history save; filesperf2: the Loading grace */
         else if (e->id == T_TREE_EDIT) {   /* fx-renameedit round 2: the slow second click's double-click time ran out */
             unsigned row = (unsigned)a->tree_edit_armed - 1u; a->tree_edit_armed = 0; du_timer_stop(a->ui, T_TREE_EDIT);
             if (row < a->tree_count && row == W(a, W_TREE)->active && du_focused(a->ui) == W_TREE && a->rename_index < 0)
                 (void)tree_rename_start(a, row);
         }
-        else if (e->id == T_MEDIA && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui)) {
+        else if (e->id == T_MEDIA && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui) && !a->removal) {
             struct files_worker *w = a->worker;
             if (w && !pthread_mutex_trylock(&w->lock)) {
                 int idle = !w->busy && !w->pending && !w->result && !a->merge;   /* fx-bigfolders round 3: a merge first */
@@ -7700,6 +7777,7 @@ void files_destroy(struct files_app *a)
     free(a->find_type_items); free(a->find_type_labels); free(a->find_type_values); a->find_type_items=NULL; a->find_type_labels=NULL; a->find_type_values=NULL; a->find_type_count=0;
     fm_drag_free(a->shell_paths,NULL,a->shell_count); a->shell_paths=NULL; a->shell_count=0;
     disk_stop(a);
+    removal_stop(a);   /* fx-ejectui */
     a->ui->service=NULL;
     du_timer_stop(a->ui,T_DRAG_REFRESH);
     fm_drag_free(a->drag_paths,a->drag_types,a->drag_count); a->drag_paths=NULL; a->drag_types=NULL; a->drag_count=0;

@@ -79,7 +79,15 @@ static unsigned frame_length;
 static char frame_probe[24];
 #ifndef CIUKI_DESKTOP_REAL_INPUT
 #ifndef CIUKI_HOST_KLOG
-void klog(const char *fmt, ...) { (void)fmt; }
+#define DESKTOP_TEST_KLOG_CAPTURE 1
+/* fx-picfreeze: the text of the last kernel record, and how many. */
+static char klog_last[512];
+static unsigned klog_calls;
+void klog(const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt); kvsnprintf(klog_last, sizeof(klog_last), fmt, ap); va_end(ap);
+    klog_calls++;
+}
 #endif
 void klog_periodic(const char *fmt, ...) __attribute__((alias("klog")));
 #endif
@@ -892,6 +900,110 @@ static void test_command_transport(struct process *p, int grant)
     puts("display batch transport: production syscall, pinned cross-page replies, all-or-nothing preflight, 64 fences, status/cancel/release, managed RGB565/BGR888/XRGB surfaces and reservation protection PASS");
 }
 
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+/* fx-picfreeze round 2 (grants.c fd_release_note): every path that ends a
+ * surface/display/input slot of the session desktop (the grant owner)
+ * names itself, the slot, the closing task's user EIP/ESP and, on a close
+ * system call, its top four user stack words; an over-release that frees
+ * the output description while the table names it is recorded; ordinary
+ * window surfaces are rate-limited, output-class records are kept. */
+static uint8_t picfreeze_kstack[KSTACK_SIZE] __attribute__((aligned(16)));
+static int picfreeze_presented(struct process *p, int32_t display)
+{
+    int fd = surface_create(p, 16, 2, 1); CHECK(fd >= 0);
+    struct ciuki_rect box = { 0, 0, 8, 8, 16, 2 };
+    CHECK(!desktop_fd(p, fd)->presented && !grant_present(p, display, fd, &box) && desktop_fd(p, fd)->presented);
+    return fd;
+}
+static bool picfreeze_has(const char *needle) { return strstr(klog_last, needle) != 0; }
+static void test_picfreeze_desc_release(struct process *p, int32_t display)
+{
+    char want[96];
+    fd_note_output = fd_note_other = (struct fd_note_budget){0};
+    /* 1. The desktop's own close() of its output (the upd12o/upd12p loss):
+     * path, slot, kind, the syscall frame's EIP and the user stack words. */
+    int out = picfreeze_presented(p, display);
+    void *saved_kstack = g_current->kstack; bool saved_user = g_current->user;
+    g_current->kstack = picfreeze_kstack; g_current->user = true;
+    struct trap_frame *uf = (struct trap_frame *)(picfreeze_kstack + KSTACK_SIZE - sizeof(*uf));
+    *uf = (struct trap_frame){ .eax = CIUKI_SYS_CLOSE, .ebx = (uint32_t)out, .ebp = BUFFER + 3200, .eip = 0x08048123u,
+        .cs = 0x1b, .user_esp = BUFFER + 3072, .user_ss = 0x23 };
+    const uint32_t words[4] = { 0x0804a001u, 0x0804b002u, 0x0804c003u, 0x0804d004u };
+    CHECK(!ua_write(p->memory, BUFFER + 3072, words, sizeof(words)));
+    /* The saved-EBP chain: three frames, then a frame pointer that goes
+     * down (a broken chain) ends the walk. */
+    const uint32_t chain[8] = { BUFFER + 3264, 0x08050001u, 0, 0, 0, 0, 0, 0 };
+    const uint32_t chain2[4] = { BUFFER + 3328, 0x08060002u, 0, 0 };
+    const uint32_t chain3[2] = { BUFFER + 3000, 0x08070003u };
+    CHECK(!ua_write(p->memory, BUFFER + 3200, chain, sizeof(chain)) && !ua_write(p->memory, BUFFER + 3264, chain2, sizeof(chain2)) &&
+          !ua_write(p->memory, BUFFER + 3328, chain3, sizeof(chain3)));
+    unsigned calls = klog_calls;
+    struct trap_frame call = { .eax = CIUKI_SYS_CLOSE, .ebx = (uint32_t)out };
+    CHECK(desktop_fd_syscall(&call) && call.eax == 0 && !p->fds[out].object);
+    CHECK(klog_calls == calls + 1 && !strncmp(klog_last, "[display] desc-release path=close ", 34));
+    snprintf(want, sizeof(want), "pid=%u fd=%d kind=surface output=1", p->pid, out); CHECK(picfreeze_has(want));
+    snprintf(want, sizeof(want), " nr=%u ", (unsigned)CIUKI_SYS_CLOSE); CHECK(picfreeze_has(want));
+    CHECK(picfreeze_has("eip=08048123") && picfreeze_has("stack=0804a001,0804b002,0804c003,0804d004"));
+    CHECK(picfreeze_has("frames=08050001,08060002,08070003,00000000"));
+    printf("fx-picfreeze r2: %s\n", klog_last);
+    /* 2. dup2() onto the output's number, and 3. a kernel-path close: the
+     * kernel paths never copy user memory (no stack words). */
+    int out2 = picfreeze_presented(p, display), spare = surface_create(p, 3, 3, 1);
+    CHECK(spare >= 0);
+    calls = klog_calls;
+    CHECK(desktop_dup(p, spare, out2, true, 0) == out2);
+    snprintf(want, sizeof(want), "path=dup2 pid=%u fd=%d kind=surface output=1", p->pid, out2);
+    CHECK(klog_calls == calls + 1 && picfreeze_has(want));
+    printf("fx-picfreeze r2: %s\n", klog_last);
+    CHECK(!desktop_close(p, out2) && !desktop_close(p, spare));   /* out2 names the spare's description now */
+    int out3 = picfreeze_presented(p, display);
+    calls = klog_calls;
+    CHECK(!desktop_close(p, out3));
+    snprintf(want, sizeof(want), "path=kernel-close pid=%u fd=%d kind=surface output=1", p->pid, out3);
+    CHECK(klog_calls == calls + 1 && picfreeze_has(want) && picfreeze_has("stack=00000000,00000000,00000000,00000000") &&
+          picfreeze_has("frames=00000000,00000000,00000000,00000000"));
+    /* 4. A duplicate of the display grant closed: kind=display, output-class. */
+    int grant_dup = desktop_dup(p, display, 0, false, 0); CHECK(grant_dup >= 0);
+    calls = klog_calls;
+    CHECK(!desktop_close(p, grant_dup));
+    CHECK(klog_calls == calls + 1 && picfreeze_has("kind=display output=1"));
+    /* 5. An install that finds the slot taken (channel_recv, surface_create). */
+    int out5 = picfreeze_presented(p, display);
+    calls = klog_calls;
+    fd_release_note(p, out5, 0, FD_NOTE_INSTALL_OVER, 0);
+    snprintf(want, sizeof(want), "path=install-over pid=%u fd=%d kind=surface output=1", p->pid, out5);
+    CHECK(klog_calls == calls + 1 && picfreeze_has(want));
+    /* 6. An over-release: the output description's last reference goes
+     * while the desktop's table still names it (every later present would
+     * read freed memory): recorded with the slot found by the table scan. */
+    struct desktop_description *victim = desktop_fd(p, out5);
+    calls = klog_calls;
+    victim->object.release(&victim->object);   /* the table's own reference, released by someone else */
+    snprintf(want, sizeof(want), "path=freed-installed pid=%u fd=%d kind=surface output=1 refs=0", p->pid, out5);
+    CHECK(klog_calls == calls + 1 && picfreeze_has(want));
+    printf("fx-picfreeze r2: %s\n", klog_last);
+    p->fds[out5] = (struct proc_fd){0};        /* the freed description leaves the fixture's table */
+    /* 7. Ordinary window surfaces (closed by the desktop once mapped): at
+     * most 4 records every 10 s; the next record counts the dropped ones. */
+    int plain[6];
+    for (unsigned i = 0; i < 6; i++) { plain[i] = surface_create(p, 3, 3, 1); CHECK(plain[i] >= 0); }
+    fd_note_other = (struct fd_note_budget){0};   /* step 2's spare closes used two */
+    calls = klog_calls;
+    for (unsigned i = 0; i < 5; i++) CHECK(!desktop_close_path(p, plain[i], FD_NOTE_CLOSE));
+    CHECK(klog_calls == calls + 4 && picfreeze_has("output=0"));
+    g_ticks += 10000;
+    CHECK(!desktop_close_path(p, plain[5], FD_NOTE_CLOSE));
+    CHECK(klog_calls == calls + 5 && picfreeze_has("output=0") && picfreeze_has("suppressed=1"));
+    /* 8. The desktop's channels are not recorded, nor a close that finds
+     * the number already empty (EBADF). */
+    calls = klog_calls;
+    int32_t pair[2]; CHECK(!channel_pair(p, pair));
+    CHECK(desktop_close(p, CIUKI_OPEN_MAX - 1) == -EBADF && klog_calls == calls);
+    CHECK(!desktop_close(p, pair[0]) && !desktop_close(p, pair[1]) && klog_calls == calls);
+    g_current->kstack = saved_kstack; g_current->user = saved_user;
+    puts("fx-picfreeze r2: desc-release records (close/dup2/kernel-close/display/install-over/freed, rate limit) PASS");
+}
+#endif
 static void test_desktop_present(void)
 {
     struct process *p;
@@ -1096,6 +1208,10 @@ static void test_desktop_present(void)
     points = preempt_points; on_preempt_point = present_mapping_change;
     CHECK(grant_present(p, grants[0], dos_fd, &window) == -EIO);
     CHECK(!on_preempt_point && preempt_points == points + 1 && !presenting && !t->cleanup && !t->operation);
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+    device.generation = 1;   /* the mapping change above made the display stale (-EIO) */
+    test_picfreeze_desc_release(p, grants[0]);
+#endif
     free(screen);
     device = (struct fb_device){ 0 };
     desktop_clean(p);

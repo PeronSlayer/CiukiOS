@@ -600,7 +600,6 @@ static void bk_round2_cases(void) {
    * manager), SendInput KEYEVENTF_UNICODE still types: no error 1816. */
   for (UINT k = 0; k < 80; k++) bk_key(frame, 0x0e, '\b', BK_KERNEL);
   discard();
-  CHECK(u32_thread()->text_count == 64);
   SetWindowTextA(e1, "");
   uint8_t inputs[2 * 28] = {0};
   w32_put32(inputs, 1); w32_put16(inputs + 6, 0xe9); w32_put32(inputs + 8, 4 /* UNICODE */);
@@ -611,7 +610,6 @@ static void bk_round2_cases(void) {
     if (sent != 2) fprintf(stderr, "fx-bksp SendInput Unicode: error %u\n", (unsigned)GetLastError());
     BK_EXPECT(6, sent == 2);
   }
-  BK_EXPECT(6, u32_thread()->text_count <= 64);
   bk_pump();
   bk_text_r2(6, e1, "\xe9\xe9\xe9", "SendInput Unicode after 80 untranslated keys");
   SetWindowLongA(e1, -4, (LONG)(uintptr_t)bk_edit2_proc);
@@ -623,7 +621,118 @@ static void bk_round2_cases(void) {
   puts("PASS fx-bksp round 2: filtered retrieval keeps unread text, same-ms keys paired by sequence, "
        "Italian Ctrl by virtual key, Shift+Ctrl modification 3, keypad through dead keys, SendInput Unicode after 64 stale keys");
 }
+static void cxkeys_filtered_text(HWND frame, HWND a, HWND b) {
+  MSG msg;
+  UINT failures = bk_failures;
+  SetFocus(a); bk_key(frame, bk_scan('a'), 'a', BK_KERNEL); u32_pump();
+  SetFocus(b);
+  for (UINT i = 0; i < 32; i++) bk_key(frame, bk_scan('b'), 'b', BK_KERNEL);
+  u32_pump();
+  CHECK(PeekMessageA(&msg, b, WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE));
+  CHECK(PeekMessageA(&msg, b, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE));
+  CHECK(TranslateMessage(&msg));
+  CHECK(PeekMessageA(&msg, a, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE));
+  CHECK(TranslateMessage(&msg));
+  while (PeekMessageA(&msg, a, WM_CHAR, WM_CHAR, PM_REMOVE)) DispatchMessageA(&msg);
+  bk_text_r2(4, a, "a", "fx-cxkeys unread text beyond key log");
+  discard(); u32_clear_input();
+  if (bk_failures == failures) puts("PASS fx-cxkeys finding 4: filtered retrieval preserves unread text beyond 32 keys");
+}
+static int32_t (*cxkeys_forward)(void *, DWORD);
+static int32_t cxkeys_refuse_key(void *record, DWORD bytes) {
+  struct ciuki_w32_header *h = record;
+  if (h->operation == W32_MESSAGE) {
+    struct ciuki_w32_message_args *a = record;
+    if (a->action == W32_MSG_POST && a->message.message == WM_KEYDOWN) {
+      a->error = 1816;
+      return 0;
+    }
+  }
+  return cxkeys_forward(record, bytes);
+}
+static void cxkeys_unicode_text(HWND frame, HWND a) {
+  MSG msg;
+  UINT failures = bk_failures;
+  /* Each accepted packet must yield its own character, including beyond
+   * both former fixed limits. Distinct letters also check order/pairing. */
+  SetFocus(a); SetWindowTextA(a, "");
+  uint8_t packet[28] = {0};
+  w32_put32(packet, 1); w32_put32(packet + 8, 4 /* UNICODE */);
+  char expected[130];
+  for (UINT i = 0; i < 129; i++) {
+    expected[i] = (char)('a' + i % 26);
+    w32_put16(packet + 6, (uint16_t)expected[i]);
+    CHECK(SendInput(1, packet, 28) == 1);
+  }
+  expected[129] = 0;
+  UINT count = 0;
+  while (PeekMessageA(&msg, a, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE)) {
+    CHECK(msg.wParam == 0xe7); CHECK(TranslateMessage(&msg)); count++;
+  }
+  CHECK(count == 129);
+  char actual[130] = {0};
+  count = 0;
+  while (PeekMessageA(&msg, a, WM_CHAR, WM_CHAR, PM_REMOVE)) {
+    if (count < 129) actual[count] = (char)msg.wParam;
+    count++;
+  }
+  if (count != 129 || strcmp(actual, expected)) fprintf(stderr,"fx-cxkeys Unicode: %u characters, expected 129 in order\n",count);
+  BK_EXPECT(5, count == 129 && !strcmp(actual, expected));
+  /* Refused storage must not publish a packet; previously accepted text
+   * must survive a failed growth, including the second text allocation. */
+  for (UINT fail = 1; fail <= 3; fail++) {
+    u32_clear_input();
+    unsigned before = allocations;
+    heap_fail_after = fail;
+    SetLastError(0);
+    CHECK(!SendInput(1, packet, 28) && GetLastError() == 8);
+    CHECK(!heap_fail_after);
+    CHECK(!PeekMessageA(&msg, a, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE));
+    u32_clear_input();
+    CHECK(allocations == before);
+  }
+  for (UINT i = 0; i < 32; i++) CHECK(SendInput(1, packet, 28) == 1);
+  heap_fail_after = 1;
+  CHECK(!SendInput(1, packet, 28));
+  CHECK(!heap_fail_after);
+  count = 0;
+  while (PeekMessageA(&msg, a, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE)) {
+    CHECK(TranslateMessage(&msg)); count++;
+  }
+  CHECK(count == 32);
+  count = 0;
+  while (PeekMessageA(&msg, a, WM_CHAR, WM_CHAR, PM_REMOVE)) {
+    CHECK(msg.wParam == packet[6]); count++;
+  }
+  CHECK(count == 32);
+  /* Rejected physical keydowns must not strand dynamic records either. */
+  u32_clear_input();
+  cxkeys_forward = u32_backend.call;
+  u32_backend.call = cxkeys_refuse_key;
+  struct ciuki_input_event down = {.type=CIUKI_INPUT_KEY,.code=0x0e,.value=1};
+  for (UINT i=0;i<80;i++) u32_input(u32_window(frame), &down);
+  u32_backend.call = cxkeys_forward;
+  CHECK(!u32_thread()->key_log_count && !u32_thread()->text_count);
+  CHECK(!PeekMessageA(&msg, a, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE));
+  if (bk_failures == failures) puts("PASS fx-cxkeys finding 5: 129 accepted Unicode packets retain all characters; allocation failures preserve prior input");
+}
+static void cxkeys_unread_text(void) {
+  HWND frame = CreateWindowExA(0, "USER fixture", "Input", WS_VISIBLE | WS_CAPTION, 20, 20, 320, 200, 0, 0, 0, 0);
+  CHECK(frame);
+  UINT gain[2] = {1, 1};
+  event(u32_window(frame), DESK_V3_ACTIVATE, gain, 2);
+  u32_pump(); discard(); u32_clear_input();
+  HWND a = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 5, 5, 250, 20, frame, 0, 0, 0);
+  HWND b = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 5, 30, 250, 20, frame, 0, 0, 0);
+  CHECK(a && b);
+  UINT failures = bk_failures;
+  cxkeys_filtered_text(frame, a, b);
+  cxkeys_unicode_text(frame, a);
+  CHECK(DestroyWindow(frame)); discard(); u32_clear_input();
+  CHECK(bk_failures == failures);
+}
 static void test_bksp(void) {
+  cxkeys_unread_text();
   bk_window_cases();
   bk_dialog_cases();
   bk_richedit_case();

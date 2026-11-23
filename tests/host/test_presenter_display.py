@@ -85,6 +85,9 @@ class PresenterTests(unittest.TestCase):
             self.assertIn('PASS fx-gamecursor2 '+name,result.stdout)
         # fx-glqual: the pointer under a parked Mesa claim (upd12p errors=582).
         self.assertIn('PASS fx-glqual lease pointer under a parked 3D claim:',result.stdout)
+        # fx-hlcursor: hardware share and final pointer in the lease record,
+        # the pointer through a parked 3D claim.
+        self.assertIn('PASS fx-hlcursor lease pointer:',result.stdout)
         for source in ('crtc','retrace','edid-range','assumed'):
             self.assertIn('PASS fx-hlplay flip refresh (engine): source='+source,result.stdout)
         print(result.stdout,end='')

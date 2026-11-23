@@ -155,6 +155,31 @@ errors=0`).
    `[display] lease-cursor-owed token= deferred= paid=` beside the unchanged
    `lease-cursor` line (its 256-byte klog budget is already near full).
 
+   **Round 2 (2026-11-23, merge with fx-hlcursor `53d346129`).** fx-hlcursor
+   fixed the same refusal on the integration line (its defect 3); the merged
+   `fbdev.c` keeps one mechanism, fx-hlcursor's, with this lane's settlement
+   on top:
+   - admission: fx-hlcursor's `lsc_parked_claim` (lease, parked claim, no
+     batch or mode change, pinned driver = current) replaces this lane's
+     `lsc_parked`/`lsc_pointer_request`. The **hardware cursor is admitted**
+     under a parked claim (register writes and its own image area under the
+     presenter, xf86-video-savage 2.3.9 `savage_cursor.c`); this lane's
+     refusal of hardware-cursor operations under a claim is dropped;
+   - pixels: fx-hlcursor's `lsc_begin`/`lsc_end` (`present_begin_cpu`) and its
+     `lsc_cpu`, which never synchronises a parked client's engine, also from
+     the band writers that borrow the claim (this lane's `lsc_borrowed` flag
+     covered only the pointer's own calls); a page already current needs no
+     claim (`lsc_current`);
+   - settlement (this lane): a change the shown page cannot show yet is owed
+     (`lsc_owe`), settled by the next frame, flip, include or request, by the
+     owner's next proven park and by the claim's release (`lsc_settle`,
+     called with `render3d_parked` already set so no engine sync). `deferred`
+     counts each wait once (it counted every refused redraw in fx-hlcursor),
+     `paid` the waits a later draw settled;
+   - records: fx-hlcursor's `lease-cursor` and `lease-cursor-hw` lines are
+     unchanged; `lease-cursor-owed token= deferred= paid=` follows them when
+     the lease had a wait.
+
 ## 4. Host evidence
 
 See `build/codex/glqual-report.md` (worktree) for commands and exit codes:
@@ -164,7 +189,10 @@ game 1's owed END and the desktop's stale request; worker QUERY EBUSY cases),
 rule), `tests/host/win32/gl/test_gl.py` (BUSY at creation then hardware,
 transient answer keeps the session, admission records),
 `tests/host/test_mesa_wgl.py` (select record at Mesa bind),
-`tests/host/test_presenter_display.py` (pointer under a parked claim).
+`tests/host/test_presenter_display.py` (pointer under a parked claim; after
+the round-2 merge both `PASS fx-glqual lease pointer under a parked 3D claim`
+and fx-hlcursor's `PASS fx-hlcursor lease pointer` run on the merged
+`fbdev.c`).
 
 ## 5. Remaining
 

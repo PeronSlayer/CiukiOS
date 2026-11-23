@@ -118,12 +118,31 @@ static void suspend_interleave(void)
     struct ciuki_w32_context c;
     CHECK(!ua_read(interleave_thread->process->memory, &c, a.context, sizeof(c)));
     CHECK(c.eax == 42);
+    /* fx-cxfpu: GET with both FP flags returns both saved representations. */
+    CHECK(!memcmp(&c.floating, &interleave_thread->w32->context->floating, sizeof(c.floating)));
+    CHECK(!memcmp(c.extended, interleave_thread->w32->context->extended, sizeof(c.extended)));
     c.eax = 77;
     c.debug[0] = 0x1234;
+    c.floating.control = 0x027f;
+    c.extended[0] = 0x7f; c.extended[1] = 0x03;
+    c.extended[2] = c.extended[3] = 0; c.extended[4] = 1;
+    memset(c.extended + 32, 0, 128);
+    c.extended[39] = 0x80; c.extended[40] = 0xff; c.extended[41] = 0x3f; /* ST0 = 1.0 */
     memset(c.extended + 160, 0x51, 128);
     CHECK(!ua_write(interleave_thread->process->memory, a.context, &c, sizeof(c)));
     a.action = W32_CTX_SET;
     CHECK(!w32_context_call(interleave_thread, &a) && !a.error);
+    /* FLOAT-only and combined GET must reflect the extended SET, not the
+     * conflicting FloatSave supplied to SET or the older saved legacy copy. */
+    a.action = W32_CTX_GET;
+    for (unsigned both = 0; both < 2; both++) {
+        a.flags = W32_CONTEXT_FLOAT | (both ? W32_CONTEXT_EXTENDED : 0);
+        CHECK(!w32_context_call(interleave_thread, &a) && !a.error);
+        CHECK(!ua_read(interleave_thread->process->memory, &c, a.context, sizeof(c)));
+        CHECK(c.floating.control == 0x037f && c.floating.tag == 0xfffc);
+        CHECK(c.floating.registers[7] == 0x80 && c.floating.registers[8] == 0xff && c.floating.registers[9] == 0x3f);
+        if (both) CHECK(ext16(&c, 0) == 0x037f && !memcmp(c.floating.registers, c.extended + 32, 10));
+    }
     a.action = W32_CTX_RESUME;
     CHECK(!w32_context_call(interleave_thread, &a) && a.result == 1);
 }

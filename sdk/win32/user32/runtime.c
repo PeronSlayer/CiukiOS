@@ -860,9 +860,7 @@ void u32_clear_thread_input(void) {
     threads[i].dead_accent=0;
     w32_fill(threads[i].keys,0,256);threads[i].text_count=0;
     threads[i].key_window=0;threads[i].key_lparam=0;threads[i].key_typed=0;
-    /* fx-bksp round 2: the key-down log goes with the cleared input. */
-    w32_fill(threads[i].key_log,0,sizeof(threads[i].key_log));
-    threads[i].key_seq=threads[i].last_key_seq=0;
+    u32_key_clear(&threads[i]);
   }
 }
 BOOL u32_exiting;
@@ -903,6 +901,7 @@ static void cleanup_thread(DWORD tid, UINT mode) {
         u32_free(f->data);
         u32_free(f);
       }
+      u32_key_clear(t);
       w32_fill(t, 0, sizeof(*t));
     }
   }

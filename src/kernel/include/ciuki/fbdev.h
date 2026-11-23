@@ -242,9 +242,19 @@ struct fbdev_lease_cursor_stats {
     uint32_t shapes, colour, shows, hides, moves, tracked, draws, restores, excludes, errors;
     int last_error;
     bool software;
-    /* fx-glqual: times the shown page came to owe the pointer (a parked 3D
-     * claim without its owner's scanout proof), and times that was paid. */
-    uint32_t deferred, paid;
+    /* fx-hlcursor: the hardware cursor's share of the same lease (until
+     * then a lease whose pointer the hardware cursor showed left no record,
+     * and software=1 stayed set after a two-colour shape handed it back),
+     * the requests the pointer answered while a 3D client's claim was
+     * parked (parked), those still refused busy (busy), the software
+     * pointer's changes kept for the next possible draw (deferred), and
+     * which pointer showed it at the end: 0 none, 1 software, 2 hardware. */
+    uint32_t hw_shapes, hw_moves, hw_shows, hw_hides, hw_tracked, parked, busy, deferred;
+    unsigned final;
+    /* fx-glqual: deferred counts the times the shown page came to owe the
+     * pointer (a parked 3D claim without its owner's scanout proof), once
+     * per wait, not per request; paid the times a later draw settled it. */
+    uint32_t paid;
 };
 void fbdev_lease_cursor_begin(uint32_t generation, bool indexed);
 void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out);

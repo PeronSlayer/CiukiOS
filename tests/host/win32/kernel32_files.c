@@ -634,7 +634,7 @@ static void probe_change_notification(void) {
   puts("PASS fx-areafix2 W32CORE change-notification sequence");
 }
 /* fx-scinst: the [win32] file-fail record of failing Win32 file calls. */
-static char fail_lines[24][240];
+static char fail_lines[64][256];
 static unsigned fail_seen;
 static bool fail_capture;
 void w32_fail_observer(const char *line) {
@@ -642,12 +642,22 @@ void w32_fail_observer(const char *line) {
   if (fail_seen < sizeof(fail_lines) / sizeof(*fail_lines)) snprintf(fail_lines[fail_seen], sizeof(*fail_lines), "%s", line);
   fail_seen++;
 }
+static void fail_reset(void) {
+  memset(g_current->w32_fail_key, 0, sizeof(g_current->w32_fail_key));
+  memset(g_current->w32_fail_repeats, 0, sizeof(g_current->w32_fail_repeats));
+  g_current->w32_fail_next = 0;
+}
+static const char *fail_find(unsigned from, const char *a, const char *b) {
+  for (unsigned i = from; i < fail_seen && i < sizeof(fail_lines) / sizeof(*fail_lines); i++)
+    if (strstr(fail_lines[i], a) && (!b || strstr(fail_lines[i], b))) return fail_lines[i];
+  return 0;
+}
 static void file_fail_records(void) {
   fail_capture = true; fail_seen = 0;
-  g_current->w32_fail_window = fs_now_ms(); g_current->w32_fail_count = g_current->w32_fail_dropped = 0;
+  fail_reset();
   CHECK(path_request("C:\\WINDOWS", W32_F_MKDIR) == 183);                       /* exists: a failure, recorded */
   CHECK(fail_seen == 1 && strstr(fail_lines[0], "[win32] file-fail pid=") &&
-        strstr(fail_lines[0], " api=CreateDirectory action=12 error=183 path=\"C:\\WINDOWS\""));
+        strstr(fail_lines[0], " api=CreateDirectory action=12 error=183 path=\"C:\\WINDOWS\" id="));
   /* GetFileAttributes: a missing name in an existing folder is ERROR_FILE_NOT_FOUND, a name below a
    * missing folder ERROR_PATH_NOT_FOUND (the StarCraft install folder checks). */
   struct ciuki_w32_file_info info;
@@ -660,10 +670,10 @@ static void file_fail_records(void) {
   CHECK(!w32_file_call(client_thread, &a) && a.error == 3);
   CHECK(fail_seen == 3 && strstr(fail_lines[2], " api=GetFileAttributes action=7 error=3 path=") &&
         strstr(fail_lines[2], "Starcraft\""));
-  /* CreateFile of a missing file names the API, access and disposition. */
+  /* CreateFile of a missing file names the API, access, disposition, flags and sharing. */
   CHECK(open_request("C:\\WINDOWS\\absent.dat", 0x80000000u, 1, 3).error == 2);
   CHECK(fail_seen == 4 && strstr(fail_lines[3], " api=CreateFile action=1 error=2 path=") &&
-        strstr(fail_lines[3], " access=80000000 disposition=3"));
+        strstr(fail_lines[3], " access=80000000 disposition=3 flags=0 share=1 id="));
   /* Not failures: OPEN_ALWAYS of an existing file (183) and the end of a FindNextFile enumeration (18). */
   struct ciuki_w32_file_args opened = open_request("C:\\WINDOWS\\fail.tmp", 0x40000000u, 0, 2);
   CHECK(!opened.error); close_handle(opened.result);
@@ -677,24 +687,106 @@ static void file_fail_records(void) {
   CHECK(!w32_file_call(client_thread, &a) && a.error == 18);
   close_handle(find);
   CHECK(fail_seen == 4);
-  /* Rate limit: eight records per task and window; the first record of the next window counts the rest. */
-  g_current->w32_fail_window = fs_now_ms(); g_current->w32_fail_count = 0;
+  /* fx-scrun: a call on a handle names the handle's file and the API KERNEL32 asked for (W32_STAT_*):
+   * ReadFile on a write-only handle (ERROR_ACCESS_DENIED), GetFileType/GetFileSize of a handle that
+   * is no file (ERROR_INVALID_HANDLE, handle= only). */
+  opened = open_request("C:\\WINDOWS\\fail.tmp", 0x40000000u, 0, 3);
+  CHECK(!opened.error && opened.result);
+  a = (struct ciuki_w32_file_args){.action = W32_F_READ, .handle = opened.result, .buffer = USER2, .bytes = 4};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 5);
+  CHECK(fail_seen == 5 && strstr(fail_lines[4], " api=ReadFile action=2 error=5 path=\"C:\\WINDOWS\\fail.tmp\" handle="));
+  close_handle(opened.result);
+  a = (struct ciuki_w32_file_args){.action = W32_F_STAT, .handle = 0x1234, .flags = W32_STAT_TYPE, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 6);
+  CHECK(fail_seen == 6 && strstr(fail_lines[5], " api=GetFileType action=7 error=6 handle=1234 id=") && !strstr(fail_lines[5], "path="));
+  a = (struct ciuki_w32_file_args){.action = W32_F_STAT, .handle = 0x1234, .flags = W32_STAT_SIZE, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 6);
+  CHECK(fail_seen == 7 && strstr(fail_lines[6], " api=GetFileSize action=7 error=6 handle=1234 "));
+  a = (struct ciuki_w32_file_args){.action = W32_F_STAT, .handle = 0x1234, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 6);
+  CHECK(fail_seen == 8 && strstr(fail_lines[7], " api=GetFileInformationByHandle action=7 error=6 handle=1234 "));
+  /* fx-scrun: identical failures fold into a count, distinct ones are never dropped. Ten DeleteFile
+   * of one missing file: one record, nine folded. */
+  fail_reset();
+  unsigned base = fail_seen;
   for (unsigned i = 0; i < 10; i++) CHECK(path_request("C:\\WINDOWS\\NOFILE.TXT", W32_F_DELETE) == 2);
-  CHECK(fail_seen == 12 && g_current->w32_fail_dropped == 2);
-  CHECK(strstr(fail_lines[11], " api=DeleteFile action=10 error=2 ") && !strstr(fail_lines[11], "dropped="));
-  g_current->w32_fail_window = fs_now_ms() - W32_FAIL_WINDOW_MS;
-  CHECK(path_request("C:\\WINDOWS\\NOFILE.TXT", W32_F_DELETE) == 2);
-  CHECK(fail_seen == 13 && strstr(fail_lines[12], " dropped=2") && !g_current->w32_fail_dropped);
+  CHECK(fail_seen == base + 1 && strstr(fail_lines[base], " api=DeleteFile action=10 error=2 ") &&
+        !strstr(fail_lines[base], "repeated="));
+  char id[16];
+  const char *at = strstr(fail_lines[base], " id=");
+  CHECK(at && sscanf(at, " id=%8s", id) == 1);
+  /* Twelve distinct failures (more than the eight slots): twelve records; the eighth reuses the
+   * NOFILE.TXT slot, whose nine folded repeats are published first (file-fail-repeat, same id). */
+  for (unsigned i = 0; i < 12; i++) {
+    char path[64]; snprintf(path, sizeof(path), "C:\\WINDOWS\\MISSING%u.TXT", i);
+    CHECK(path_request(path, W32_F_DELETE) == 2);
+  }
+  CHECK(fail_seen == base + 1 + 12 + 1);
+  const char *repeat = fail_find(base, "[win32] file-fail-repeat pid=", " repeated=9");
+  CHECK(repeat && strstr(repeat, " api=DeleteFile action=10 error=2 ") && strstr(repeat, id));
+  for (unsigned i = 0; i < 12; i++) {
+    char name[32]; snprintf(name, sizeof(name), "MISSING%u.TXT\"", i);
+    CHECK(fail_find(base, " api=DeleteFile ", name));
+  }
+  /* The same failure after its window: a record carrying the repeats folded since the last one. */
+  base = fail_seen;
+  for (unsigned i = 0; i < 4; i++) CHECK(path_request("C:\\WINDOWS\\MISSING11.TXT", W32_F_DELETE) == 2);
+  CHECK(fail_seen == base);
+  for (unsigned i = 0; i < W32_FAIL_SLOTS; i++) g_current->w32_fail_ms[i] -= W32_FAIL_WINDOW_MS;
+  CHECK(path_request("C:\\WINDOWS\\MISSING11.TXT", W32_F_DELETE) == 2);
+  CHECK(fail_seen == base + 1 && strstr(fail_lines[base], "MISSING11.TXT\"") && strstr(fail_lines[base], " repeated=4"));
+  /* An open count whose window passed is published at the thread's next failure, or when it dies. */
+  base = fail_seen;
+  CHECK(path_request("C:\\WINDOWS\\MISSING11.TXT", W32_F_DELETE) == 2 && fail_seen == base);   /* folded: 1 */
+  for (unsigned i = 0; i < W32_FAIL_SLOTS; i++) g_current->w32_fail_ms[i] -= W32_FAIL_WINDOW_MS;
+  CHECK(path_request("C:\\WINDOWS\\OTHER.TXT", W32_F_DELETE) == 2);
+  CHECK(fail_seen == base + 2 && strstr(fail_lines[base], "file-fail-repeat") && strstr(fail_lines[base], " repeated=1") &&
+        strstr(fail_lines[base + 1], "OTHER.TXT\""));
+  CHECK(path_request("C:\\WINDOWS\\OTHER.TXT", W32_F_DELETE) == 2 && fail_seen == base + 2);
+  w32_fail_flush(g_current);
+  CHECK(fail_seen == base + 3 && strstr(fail_lines[base + 2], "file-fail-repeat") && strstr(fail_lines[base + 2], " repeated=1"));
+  w32_fail_flush(g_current);
+  CHECK(fail_seen == base + 3);
   /* A long path keeps its tail and the line stays within the record buffer. */
   char longer[240] = "C:\\WINDOWS";
   while (strlen(longer) < 200) strcat(longer, "\\Folder Name");
   strcat(longer, "\\final.txt");
+  base = fail_seen;
   uint32_t long_error = path_request(longer, W32_F_DELETE);
   CHECK(long_error == 2 || long_error == 3);
-  CHECK(fail_seen == 14 && strlen(fail_lines[13]) < 240 && strstr(fail_lines[13], "path=\"...") && strstr(fail_lines[13], "final.txt\""));
+  CHECK(fail_seen == base + 1 && strlen(fail_lines[base]) < 256 && strstr(fail_lines[base], "path=\"...") &&
+        strstr(fail_lines[base], "final.txt\""));
+  /* fx-cxdesk: both long MoveFile operands share the line budget with id and the folded count. */
+  char destination[240]; strcpy(destination,longer);
+  strcpy(strrchr(destination,'\\')+1,"destination.txt");
+  fail_reset(); base=fail_seen;
+  put_path(USER,longer); put_path(USER+512,destination);
+  a=(struct ciuki_w32_file_args){.action=W32_F_MOVE,.path=USER,.path2=USER+512};
+  for (unsigned i=0;i<5;i++) { CHECK(!w32_file_call(client_thread,&a) && a.error); }
+  CHECK(fail_seen==base+1);
+  for (unsigned i=0;i<W32_FAIL_SLOTS;i++) g_current->w32_fail_ms[i]-=W32_FAIL_WINDOW_MS;
+  CHECK(!w32_file_call(client_thread,&a) && a.error);
+  CHECK(fail_seen==base+2);
+  const char *move=fail_lines[base+1];
+  CHECK(strlen(move)<sizeof(fail_lines[0]) && strstr(move," api=MoveFile ") &&
+        strstr(move," path=\"...") && strstr(move,"final.txt\"") && strstr(move," to=\"...") &&
+        strstr(move,"destination.txt\"") && strstr(move," id=") && strstr(move," repeated=4"));
+  puts("PASS fx-cxdesk long MoveFile record: both filename tails, closed quotes, id and repeated=4 retained");
+  /* fx-scrun: a folder opened without FILE_FLAG_BACKUP_SEMANTICS is ERROR_ACCESS_DENIED also while
+   * another handle holds it without sharing (the StarCraft installer's C:\\Programs got 32). */
+  put_path(USER, "C:\\WINDOWS");
+  a = (struct ciuki_w32_file_args){.action = W32_F_OPEN, .path = USER, .access = 0x80000000u, .share = 0,
+                                    .disposition = 3, .flags = 0x02000000u};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result);
+  uint32_t folder = a.result;
+  CHECK(open_request("C:\\WINDOWS", 0xc0000000u, 3, 3).error == 5);
+  CHECK(open_request("C:\\WINDOWS", 0x80000000u, 0, 3).error == 5);
+  close_handle(folder);
   CHECK(path_request("C:\\WINDOWS\\fail.tmp", W32_F_DELETE) == 0);
   fail_capture = false;
-  puts("PASS fx-scinst file-fail records: API, error, path, exclusions, rate limit; GetFileAttributes 2/3");
+  puts("PASS fx-scinst file-fail records: API, error, path, exclusions; GetFileAttributes 2/3");
+  puts("PASS fx-scrun file-fail records: handle paths, W32_STAT_* API names, identical failures folded "
+       "(repeated=, file-fail-repeat), distinct never dropped; folder open stays 5 under a share conflict");
 }
 #ifdef CHAINCACHE_PATHS
 #define main kernel32_fixture_main

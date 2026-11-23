@@ -1,0 +1,78 @@
+fx-cdread: scp source() never sends the previous block after a read error.
+
+Dropbear's scp.c (an OpenSSH 4.x copy) keeps writing bp->buf after a failed
+read "to stay sync'd up" but never clears it, so every remaining block of
+the announced length repeats the last block that was read. On the T23
+(boot 63, 2026-11-23) the StarCraft CD left the drive 343 MB into a 625 MB
+`scp -O ...:/mnt/d/INSTALL.EXE`: the copy kept its full size with one 2048-byte
+sector repeated to the end. OpenSSH scp.c 1.278 source() zero-fills the
+unread bytes and the buffer after each error write; this is that backport,
+plus an EIO fallback for a short read without errno and, on CiukiOS, a
+kernel-log record of the failing offset (the client only gets the status
+line after the whole length).
+--- a/src/scp.c
++++ b/src/scp.c
+@@ -870,7 +870,7 @@
+ 	struct stat stb;
+ 	static BUF buffer;
+ 	BUF *bp;
+-	off_t i, amt, statbytes;
++	off_t i, amt, statbytes, failed;
+ 	size_t result;
+ 	int fd = -1, haderr, indx;
+ 	char *last, *name, buf[2048];
+@@ -947,18 +947,28 @@
+         (void)statbytes;
+ #endif
+ 		/* Keep writing after an error so that we stay sync'd up. */
++		failed = -1;
+ 		for (haderr = i = 0; i < stb.st_size; i += bp->cnt) {
+ 			amt = bp->cnt;
+ 			if (i + amt > stb.st_size)
+ 				amt = stb.st_size - i;
+ 			if (!haderr) {
+ 				result = atomicio(read, fd, bp->buf, amt);
+-				if (result != (size_t)amt)
+-					haderr = errno;
++				if (result != (size_t)amt) {
++					/* fx-cdread: OpenSSH scp.c 1.278 source(): the
++					 * bytes that were not read go out as zeros,
++					 * never as the previous block left in the
++					 * buffer; a short read without errno is still
++					 * an error. */
++					haderr = errno ? errno : EIO;
++					failed = i + (off_t)result;
++					memset(bp->buf + result, 0, amt - result);
++				}
+ 			}
+-			if (haderr)
++			if (haderr) {
+ 				(void) atomicio(vwrite, remout, bp->buf, amt);
+-			else {
++				memset(bp->buf, 0, amt);
++			} else {
+ 				result = atomicio(vwrite, remout, bp->buf, amt);
+ 				if (result != (size_t)amt)
+ 					haderr = errno;
+@@ -979,8 +989,20 @@
+ 		}
+ 		if (!haderr)
+ 			(void) atomicio(vwrite, remout, "", 1);
+-		else
++		else {
++#ifdef __CIUKIOS__
++			/* fx-cdread: the client only sees the status line
++			 * after the whole length; keep the cause in the log. */
++			if (failed >= 0) {
++				char line[320];
++				snprintf(line, sizeof line, "scp read failed file=%s offset=%lld size=%lld zero_filled=%lld error=%d",
++				    name, (long long)failed, (long long)stb.st_size,
++				    (long long)(stb.st_size - failed), haderr);
++				ciuki_ssh_log_line(3, line);
++			}
++#endif
+ 			run_err("%s: %s", name, strerror(haderr));
++		}
+ 		(void) response();
+ 	}
+ }

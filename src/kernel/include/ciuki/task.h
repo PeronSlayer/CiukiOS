@@ -157,7 +157,13 @@ struct task {
     uint64_t w32_slow_window;
     uint32_t w32_slow_count, w32_slow_suppressed, w32_slow_max;
     uint32_t w32_file_window, w32_file_count;
-    uint32_t w32_fail_window, w32_fail_count, w32_fail_dropped; /* fx-scinst: [win32] file-fail records */
+    /* fx-scinst/fx-scrun: [win32] file-fail records of this thread: its last
+     * W32_FAIL_SLOTS distinct failures (identity key, record time, repeats
+     * folded since, action | api << 8 | error << 16 | path << 31). */
+#define W32_FAIL_SLOTS 8u
+    uint32_t w32_fail_key[W32_FAIL_SLOTS], w32_fail_ms[W32_FAIL_SLOTS];
+    uint32_t w32_fail_repeats[W32_FAIL_SLOTS], w32_fail_what[W32_FAIL_SLOTS];
+    uint32_t w32_fail_next, w32_fail_pid, w32_fail_tid;
     bool w32_activity_valid;
     uint64_t kernel_base, user_base, account_start, stretch_start, max_stretch;
     /* f2-96: firmware (SMM) time proven inside the open accounting interval;

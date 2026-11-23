@@ -679,3 +679,29 @@ void dd_device_finalized(struct dd_device *d) {
   if (exclusive == d)
     exclusive = 0;
 }
+/* fx-wormsdd round 2 (direct3d.c; Codex review P3). The hand-over gives the
+ * display back exactly as set_cooperative's DDSCL_NORMAL path, before
+ * Wine's object takes the program's level and mode. When that replay fails
+ * (or the hand-over is abandoned) Wine's object is released first - Wine 9
+ * ddraw_destroy sets DDSCL_NORMAL and restores the display mode
+ * (dlls/ddraw/ddraw.c 421-424) - and the program's level and mode are set
+ * again here through the methods the program called, so the object it keeps
+ * holds the state it established or reports through its methods that it
+ * lost it. Called with the DirectDraw lock held. */
+void dd_device_give_back(struct dd_device *d) {
+  if ((d->mode_set || (d->coop & DDSCL_EXCLUSIVE)) && dd_backend->release)
+    dd_backend->release(d->hwnd);
+  dd_lose(d);
+  d->mode_set = 0;
+  d->coop = 0;
+  d->mode = (struct dd_mode){d->display.width, d->display.height, d->display.bpp};
+  dd_device_finalized(d);
+}
+DDRESULT dd_device_restore(struct dd_device *d, uintptr_t hwnd, DWORD coop, DWORD mode_set,
+                           struct dd_mode mode) {
+  DD *c = &d->base.interfaces[3];
+  DDRESULT r = coop ? set_cooperative(c, hwnd, coop) : 0;
+  if (!r && mode_set)
+    r = set_mode(c, mode.width, mode.height, mode.bpp, 0, 0);
+  return r;
+}
