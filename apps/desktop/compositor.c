@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>   /* fx-picfreeze: PROT_*, MAP_FAILED (output re-creation) */
 #include "rows.h"
 #include "pointer_image.h"
 #include <pthread.h>
@@ -4155,12 +4156,31 @@ static void command_capture_previous(struct desktop *d)
     d->command_old_box=b;
     for (int y=0;y<b.h;y++) memcpy(d->command_old_pixels+(size_t)y*b.w,d->pixels+(size_t)(b.y+y)*d->width+b.x,(size_t)b.w*4);
 }
+/* fx-picfreeze: every CPU present of the desktop goes through here, so a
+ * refused present leaves its errno for the frame's outcome (desk_redraw ->
+ * frame_outcome): EBUSY/EINTR/EAGAIN are another owner or a retry, anything
+ * else is checked (desk_present_recover). */
+static int present_call(struct desktop *d, int surface, const struct ciuki_rect *r)
+{
+    int e=d->ops.present(d->display,surface,r);
+    if (e) d->present_error=e<-1 ? -e : errno ? errno : EIO;   /* -1 and errno (the SDK), or a direct -errno */
+    return e;
+}
+/* A DOS window's own surface descriptor that the kernel no longer knows:
+ * the number is not this desktop's any more and is never closed by it; the
+ * window keeps its mapping (c->pixels), so direct_client composes it. */
+static void direct_surface_lost(struct desktop *d, int index)
+{
+    struct desk_client *c=&d->clients[index];
+    fprintf(stderr,"[desktop] present-recover direct pid=%u surface=%d error=%d action=composed\n",c->pid,c->surface,EBADF);
+    c->surface=-1;
+}
 /* fx-deskaccel round 3: the CPU present of RAM rows, or in a flip frame
  * whose back page is page 1 the same rows through the engine's WRITE. */
 static int screen_present(struct desktop *d, const struct ciuki_rect *r)
 {
     flip_note(d,r->dst_x,r->dst_y,r->width,r->height);
-    if (!d->flip_frame || !d->flip_rows) return d->ops.present(d->display,d->output,r);
+    if (!d->flip_frame || !d->flip_rows) return present_call(d,d->output,r);
     struct ciuki_rect w=*r; w.dst_y+=d->flip_rows;
     return flip_upload(d,&w) ? -1 : 0;
 }
@@ -5075,7 +5095,13 @@ static int direct_present(struct desktop *d, int index)
         struct desk_box b=box_region(r[k]);
         struct ciuki_rect rect={b.x-content.x,b.y-content.y,b.x,b.y,(uint32_t)b.w,(uint32_t)b.h};
         desk_damage_add(&d->direct_stale,b,d->width,d->height);
-        if (d->ops.present(d->display,c->surface,&rect)) { result=-1; break; }
+        if (present_call(d,c->surface,&rect)) {
+            /* fx-picfreeze: a window surface that is no longer this
+             * desktop's descriptor (EBADF) is never presented straight
+             * again; its mapping still feeds the composed path. */
+            if (d->present_error==EBADF) direct_surface_lost(d,index);
+            result=-1; break;
+        }
         uint64_t px=(uint64_t)b.w*b.h;
         d->frame_stats.damage_px+=px; d->frame_stats.direct_px+=px;
         d->frame_stats.lfb_bytes+=px*(d->lfb_bytes_per_pixel ? d->lfb_bytes_per_pixel : 4);
@@ -7223,12 +7249,165 @@ int desk_reveal_line(struct desktop *d, char *line, size_t size)
     return n>0 && (size_t)n<size ? n : 0;
 }
 static int redraw_frame(struct desktop *d);
+static void frame_outcome(struct desktop *, int result, int error);
 int desk_redraw(struct desktop *d)
 {
+    d->present_error=0;   /* fx-picfreeze: this frame's own refusal, if any */
     int r=redraw_frame(d);
+    int error=errno;
     pointer_track_state(d);
     DESK_TEXT_AUDIT_CANVAS(d->pixels,(int)d->width,(int)d->height);
+    frame_outcome(d,r,error);
+    errno=error;
     return r;
+}
+/* ---- fx-picfreeze: a present refused for good, and the display watchdog ----
+ * upd12o (T23 boot 63, about four hours after a day of games, installers and
+ * lease revokes): opening the Pictures folder logged `desktop: present failed
+ * (errno=9)` and then `stall stage=idle ... display=refused` every 500 ms for
+ * as long as the log ran. Every later frame composed the whole screen (16
+ * frames per 2 s sample, scene_px 12,582,912 = 16 x 1024 x 768), its display
+ * grant still answered the frame's query (redraw_frame's display_info), and
+ * its CPU present failed at once with EBADF: the kernel's answer when the
+ * surface descriptor is no longer a surface description of this process
+ * (syscalls_desktop.c CIUKI_SYS_PRESENT). The desktop's own output surface
+ * descriptor had stopped naming its surface, and nothing re-created it: the
+ * refused-frame wait (fx-fsload) retried the same descriptor for ever.
+ *
+ * DirectDraw's model for a lost surface is to restore it and draw its
+ * contents again (IDirectDrawSurface7::Restore: "Surfaces can be lost because
+ * the mode of the graphics adapter was changed or because an application
+ * received exclusive access to the graphics adapter"; Restore "does not
+ * reload any bitmaps that might have existed in the surface"), and after a
+ * display change every window is repainted (WM_DISPLAYCHANGE is "sent to all
+ * windows when the display resolution has changed"; InvalidateRect(NULL)
+ * "invalidates and redraws all windows"). The desktop does the same: a hard
+ * present error (not EBUSY/EINTR/EAGAIN) checks the grant and the output
+ * surface; a lost output surface is re-created from the RAM frame's pixels
+ * (the mapping outlives its descriptor) and the whole screen is composed and
+ * presented again; the old number is never closed (it is no longer this
+ * desktop's). A display that keeps refusing for DESK_DISPLAY_WATCHDOG_NS while
+ * its grant still answers (no other owner, no concealment) is recovered by
+ * desk_display_watchdog: the same check, then the page-flip, engine and
+ * frame state reset to a full CPU frame. Each step leaves one record. */
+static int present_soft(int error) { return error==EBUSY || error==EINTR || error==EAGAIN; }
+/* The output surface again, with the pixels the RAM frame holds now.
+ * 1 re-created, <0 the error (the old surface stays in use). */
+static int output_recreate(struct desktop *d)
+{
+    if (!d->output_create || !d->pixels || hold_staging) return -ENOSYS;
+    int fd=d->output_create(d->width,d->height,CIUKI_SURFACE_XRGB8888);
+    if (fd<0) return -(errno ? errno : ENOMEM);
+    struct ciuki_surface_info info={.size=sizeof(info)};
+    size_t bytes=(size_t)d->width*d->height*4u;
+    uint32_t *pixels=d->ops.info(fd,&info) || info.width!=d->width || info.height!=d->height ? MAP_FAILED :
+        d->ops.map(fd,PROT_READ|PROT_WRITE);
+    if (!pixels || pixels==MAP_FAILED) { int e=errno ? errno : ENOMEM; d->ops.close(fd); return -e; }
+    memcpy(pixels,d->pixels,bytes);
+    (void)d->ops.unmap(d->pixels,(bytes+CIUKI_PAGE_SIZE-1)&~(size_t)(CIUKI_PAGE_SIZE-1));
+    d->pixels=pixels; d->output=fd;
+    return 1;
+}
+/* The next frame is a whole CPU frame on page 0 from a recomposed RAM frame. */
+static void display_repaint(struct desktop *d)
+{
+    if (d->flip_front || d->flip_frame) flip_reset(d);
+    else flip_behind_all(d);
+    d->frame_valid=0; d->scanout_valid=0; d->cursor_valid=0; d->cursor_dirty=1;
+    d->restore_cpu_frame=1; d->copy_pending=0; d->move_damage.count=0; d->direct_stale.count=0;
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+    d->refused_frames=0; d->next_frame_ns=0;
+}
+/* The grant (0, or why its query was refused) and the output surface (0,
+ * or why it is not this desktop's full-screen surface any more). */
+static void present_check(struct desktop *d, int *display, int *output)
+{
+    struct ciuki_framebuffer_info fb={.size=sizeof(fb)};
+    *display=0;
+    if (d->display_info && d->display_info(d->display,&fb)) *display=errno ? errno : EIO;
+    else if (d->display_info && (fb.width!=d->width || fb.height!=d->height)) *display=EAGAIN;   /* a mode change: display_poll */
+    struct ciuki_surface_info info={.size=sizeof(info)};
+    if (d->ops.info(d->output,&info)) *output=errno ? errno : EBADF;
+    else *output=info.width!=d->width || info.height!=d->height || info.format!=CIUKI_SURFACE_XRGB8888 ? ESTALE : 0;
+}
+static int recover_line(char *line, size_t size, const char *what, int error, int display, int output, const char *action,
+                        const struct desktop *d, uint64_t refused_ms)
+{
+    if (!line || !size) return 0;
+    int n=snprintf(line,size,"[desktop] %s error=%d display=%d output=%d action=%s fd=%d refused_ms=%llu recreated=%u failures=%u watchdog=%u\n",
+                   what,error,display,output,action,d->output,(unsigned long long)refused_ms,d->output_recreated,d->recover_failures,d->watchdog_runs);
+    if (n<0 || (size_t)n>=size) { line[0]=0; return 0; }
+    return n;
+}
+int desk_present_recover(struct desktop *d, int error, uint64_t now, char *line, size_t size)
+{
+    if (line && size) line[0]=0;
+    if (!error || present_soft(error) || d->v3_lease_state) return 0;
+    if (d->probe_ns && now<d->probe_ns) return 0;
+    d->probe_ns=now+DESK_PRESENT_PROBE_NS;
+    int display, output, result=0;
+    present_check(d,&display,&output);
+    const char *action="checked";
+    if (display==EBUSY || display==EAGAIN) action="owned";   /* another owner or a mode change: their own paths */
+    else if (output) {
+        result=output_recreate(d);
+        action=result>0 ? "recreated" : "recreate-failed";
+    } else if (display) action="grant";   /* the grant itself is refused: kept, retried at the refused cadence */
+    if (result>0) { d->output_recreated++; display_repaint(d); }
+    else if (result<0) { d->recover_failures++; d->probe_ns=now+4u*DESK_PRESENT_PROBE_NS; }   /* no memory for it: once a second */
+    uint64_t refused_ms=d->failing_since_ns && now>d->failing_since_ns ? (now-d->failing_since_ns)/1000000ull : 0;
+    /* One record per run of refused frames, every re-creation, and failed
+     * re-creations 1, 2, 4, 8... of the session. */
+    if (result>0 || !d->recover_logged || (result<0 && !(d->recover_failures&(d->recover_failures-1))))
+        recover_line(line,size,"present-recover",error,display,output,action,d,refused_ms);
+    d->recover_logged=1;
+    return result;
+}
+int desk_display_watchdog(struct desktop *d, uint64_t now, char *line, size_t size)
+{
+    if (line && size) line[0]=0;
+    if (!d->failing_since_ns || !desk_display_refused(d) || d->v3_lease_state || present_soft(d->frame_error)) return 0;
+    if (now<d->failing_since_ns+DESK_DISPLAY_WATCHDOG_NS || (d->watchdog_ns && now<d->watchdog_ns)) return 0;
+    d->watchdog_ns=now+DESK_DISPLAY_WATCHDOG_NS;
+    int display, output, result=0;
+    present_check(d,&display,&output);
+    const char *action;
+    if (display==EBUSY || display==EAGAIN) action="owned";
+    else if (display) action="grant";
+    else {
+        d->watchdog_runs++;
+        if (output) {
+            result=output_recreate(d);
+            if (result>0) d->output_recreated++; else d->recover_failures++;
+        }
+        /* The output is this desktop's (or new): what refuses is the frame's
+         * own state (a page flip, the engine): back to a full CPU frame on
+         * page 0 with the engine's capabilities learnt again. */
+        display_repaint(d);
+        desk_accel_reset(d,d->accel_generation);
+        d->restore_cpu_frame=1;
+        action=output ? (result>0 ? "recreated" : "recreate-failed") : "reset";
+    }
+    recover_line(line,size,"display-watchdog",d->frame_error,display,output,action,d,(now-d->failing_since_ns)/1000000ull);
+    return !strcmp(action,"owned") || !strcmp(action,"grant") ? 0 : 1;
+}
+/* After every frame: a completed (or not owed) frame ends the run; a refused
+ * one starts it and a hard present error is checked at once. */
+static void frame_outcome(struct desktop *d, int result, int error)
+{
+    uint64_t now=time_now(d);
+    if (result>=0) {
+        d->failing_since_ns=0; d->frame_error=0; d->recover_logged=0; d->watchdog_ns=0;
+        return;
+    }
+    d->frame_error=d->present_error ? d->present_error : error ? error : EIO;
+    if (!d->failing_since_ns) d->failing_since_ns=now ? now : 1;
+    if (d->present_error && !present_soft(d->present_error)) {
+        char line[256];
+        int r=desk_present_recover(d,d->present_error,now,line,sizeof(line));
+        if (line[0]) fputs(line,stderr);
+        (void)r;
+    }
 }
 static int redraw_frame(struct desktop *d)
 {
@@ -7281,7 +7460,7 @@ static int redraw_frame(struct desktop *d)
         if (d->flip_front && flip_land(d,time_now(d))) flip_reset(d);
         saver_scene(d,b);
         struct ciuki_rect r={0,0,0,0,d->width,d->height};
-        int e=d->ops.present(d->display,d->output,&r);
+        int e=present_call(d,d->output,&r);
         if (!e) {
             d->presents++; d->damage.count=d->move_damage.count=d->present_damage.count=0;
             d->cursor_dirty=0;

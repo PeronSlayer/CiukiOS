@@ -17,6 +17,7 @@
 #pragma weak display_monitor_query
 #pragma weak display_refresh_query
 #pragma weak grant_display_info
+#pragma weak grant_output_close   /* fx-picfreeze: grants.c; host file harnesses link no display grants */
 /* fx-ota ssh: the SSH service lineage's panel snapshot (display_present.c).
  * security_sshd_lineage is the kernel's (security.c, always linked); the
  * pragma keeps host fixtures that compile this file without security.c
@@ -525,6 +526,12 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
     if ((nr == CIUKI_SYS_READ || nr == CIUKI_SYS_WRITE || nr == CIUKI_SYS_PREAD || nr == CIUKI_SYS_PWRITE) && tf->edx > CIUKI_IO_MAX) return -EINVAL;
     if (nr == CIUKI_SYS_GETDENTS && (tf->edx < CIUKI_GETDENTS_MIN || tf->edx > CIUKI_GETDENTS_MAX)) return -EINVAL;
     if (nr == CIUKI_SYS_LSEEK64 && tf->esi > SEEK_END) return -EINVAL;
+    /* fx-picfreeze: a close or dup2 that ends the descriptor of the last
+     * full-screen present surface leaves its caller in the log (grants.c). */
+    if ((nr == CIUKI_SYS_CLOSE || (nr == CIUKI_SYS_DUP2 && tf->ebx != tf->ecx && file_fd_object(p, (int32_t)tf->ebx))) &&
+        grant_output_close)
+        grant_output_close(p, (int32_t)(nr == CIUKI_SYS_CLOSE ? tf->ebx : tf->ecx), tf->eip,
+                           (tf->cs & 3) == 3 ? tf->user_esp : 0, nr == CIUKI_SYS_CLOSE ? "close" : "dup2");
     if (nr == CIUKI_SYS_CLOSE) return file_close(p, (int32_t)tf->ebx);
     if (nr == CIUKI_SYS_DUP) return file_dup(p, (int32_t)tf->ebx, 0, false, 0);
     if (nr == CIUKI_SYS_DUP2) return file_dup(p, (int32_t)tf->ebx, (int32_t)tf->ecx, true, 0);

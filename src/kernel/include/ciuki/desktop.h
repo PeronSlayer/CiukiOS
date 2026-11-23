@@ -131,6 +131,8 @@ void grants_console_timing(struct grants_console_timing *out);
 /* --- sec-k07 (end) --- */
 int grant_display_info(struct process *p, int32_t fd, struct ciuki_framebuffer_info *out);
 int grant_present(struct process *p, int32_t display, int32_t surface, const struct ciuki_rect *rect);
+/* fx-picfreeze: record a close/dup2 that ends the descriptor of the last full-screen present surface. */
+void grant_output_close(struct process *p, int32_t fd, uint32_t eip, uint32_t esp, const char *op);
 int grant_accel(struct process *p, int32_t display, const struct ciuki_accel_request *request);
 int grant_accel_info(struct process *, int32_t, const struct ciuki_accel_request *, struct ciuki_accel_info *);
 int grant_input_read(struct process *p, int32_t fd, uint32_t events, uint32_t capacity);

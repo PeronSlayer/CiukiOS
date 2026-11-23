@@ -682,6 +682,12 @@ class DesktopTests(unittest.TestCase):
             subprocess.run([str(binary), "--music-midi"], check=True, env=env)
             subprocess.run([str(binary), "--mail-send"], check=True, env=env)   # fx-gap61 axr3
             subprocess.run([str(binary), "--g26c-path"], check=True, env=env)
+            # fx-picfreeze: a lost output descriptor (EBADF) and the display watchdog
+            picfreeze = subprocess.run([str(binary), "--picfreeze"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(picfreeze.returncode, 0, picfreeze.stdout + picfreeze.stderr)
+            self.assertIn("PASS fx-picfreeze:", picfreeze.stdout)
+            self.assertIn("present-recover error=9 display=0 output=9 action=recreated", picfreeze.stderr)
+            print(picfreeze.stdout, end="")
             reopen = subprocess.run([str(binary), "--browser-reopen"], check=True,
                                     env=dict(env, CIUKI_DESK_DIAG="1"), capture_output=True, text=True)
             print(reopen.stdout, end="")
