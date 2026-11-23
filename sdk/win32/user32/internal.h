@@ -220,6 +220,9 @@ struct u32_thread {
   UINT winevent_depth;
   MSG text[64];
   UINT text_count, dead_accent, dead_layout, key_scan, keyboard_layout;
+  /* fx-bksp: the last key down made its character itself (a control or
+   * keypad key, USER's TranslateMessage character); its TEXT is ignored. */
+  BOOL key_typed;
   HWND key_window, translate_window;
   DWORD key_time, translate_time, key_lparam;
   LPARAM message_extra; /* fx-gap61 w32r4: Get/SetMessageExtraInfo (w32r4_ports.c) */

@@ -1471,6 +1471,43 @@ static void gamekeys_send(int a, int type, int code, int value)
     struct ciuki_message m; struct ciuki_input_event e={.type=(uint32_t)type,.code=code,.value=value};
     desk_event_message(&m,DESK_KEY,&e); desk_queue(&d,a,&m);
 }
+/* fx-bksp (owner 2026-11-23, StarCraft's CD-key dialog): the kernel's TEXT
+ * for Backspace, Tab and Enter ('\b' '\t' '\r') reached a Win32 window as
+ * 0 after the desktop's layout pass (fx-layouts): no table holds a
+ * character for those keys. They keep the kernel's character; letters
+ * still get the layout's (Italian here), and a key with no character in
+ * either sends nothing new. */
+static void bksp_text_routing(void)
+{
+    setup(); int root=peer(10,42); int a=create(root,20,1,1,DESK_V3_OVERLAPPED,0); flush();
+    desk_focus(&d,a); assert(d.focus==a); flush();
+    d.sh.cfg.keyboard=1;   /* Italian, the trial machine's layout */
+    static const struct { int scan; int ch; int expect; } keys[]={
+        {0x0e,'\b',8},{0x0f,'\t',9},{0x1c,'\r',13},{0x1a,'[',0xe8},{0x1e,'a','a'},{0x0e,'\b',8}};
+    unsigned sent0=fake_sent;
+    for (unsigned k=0;k<sizeof(keys)/sizeof(keys[0]);k++) {
+        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=keys[k].scan,.value=1,.monotonic_ns=1000000000ull+k*50000000ull};
+        desk_input(&d,&e);
+        struct ciuki_input_event t={.type=CIUKI_INPUT_TEXT,.code=keys[k].ch,.monotonic_ns=e.monotonic_ns};
+        desk_input(&d,&t);
+        e.value=0; desk_input(&d,&e);
+    }
+    flush();
+    unsigned n=0; int codes[16];
+    for (unsigned k=sent0;k<fake_sent;k++) {
+        struct desk_packet p; if (!desk_parse(&fake_messages[k],0,NULL,&p) || p.opcode!=DESK_KEY) continue;
+        if (p.event.type!=CIUKI_INPUT_TEXT) continue;
+        assert(p.window_id==1 && n<16); codes[n++]=p.event.code;
+    }
+    if (n!=sizeof(keys)/sizeof(keys[0])) fprintf(stderr,"fx-bksp: %u TEXT events\n",n);
+    assert(n==sizeof(keys)/sizeof(keys[0]));
+    for (unsigned k=0;k<n;k++) {
+        if (codes[k]!=keys[k].expect) fprintf(stderr,"fx-bksp: TEXT %u = %d, expected %d\n",k,codes[k],keys[k].expect);
+        assert(codes[k]==keys[k].expect);
+    }
+    cleanup();
+    puts("PASS fx-bksp desktop TEXT routing: Backspace/Tab/Enter keep the kernel's control character for a Win32 window, letters take the layout's");
+}
 static void gamekeys_slow_client(void)
 {
     setup(); int root=peer(10,42); int a=create(root,20,1,1,0,0); flush(); d.focus=a;
@@ -3181,6 +3218,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    win32_tooltip_fade(); shell_window_band(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); setting_changed(); syscolors_session(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); bksp_text_routing(); ghl_busy_program(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

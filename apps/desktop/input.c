@@ -761,6 +761,13 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             unsigned mods=(d->sh.modifiers&DU_SHIFT ? CIUKI_KEYMAP_SHIFT : 0) |
                 (d->sh.alt_code==0x138 ? CIUKI_KEYMAP_ALTGR : 0) | (d->text_caps ? CIUKI_KEYMAP_CAPS : 0);
             unsigned ch=ciuki_input_char(d->sh.cfg.keyboard,d->text_scan,mods);
+            /* fx-bksp: a key whose character no layout table holds keeps the
+             * kernel's control character (Backspace '\b', Tab '\t', Enter
+             * '\r'): since fx-layouts (2026-10-29) it reached a Win32/Win16
+             * program as 0 or not at all, so Backspace erased nothing in an
+             * edit control. Native toolkits take text >= 32 only. */
+            if(!ch && e.code>0 && (e.code<32 || e.code==127) &&
+               ciuki_input_control_key(d->text_scan,0)!=-2) ch=(unsigned)e.code;
             if(!ch && (d->focus<0 || !d->clients[d->focus].v3_peer))break;
             e.code=(int)ch; /* USER may have a different thread-local HKL. */
         }

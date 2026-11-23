@@ -791,14 +791,29 @@ BOOL W32API TranslateMessage(const MSG *m) {
   BOOL translated = 0;
   for (UINT i = 0; i < t->text_count;) {
     MSG text = t->text[i];
-    if (text.hwnd == m->hwnd && text.time == m->time) {
+    /* fx-bksp: and the same key (scan code and extended bit, lParam bits
+     * 16-24; the text carries its key down's lParam): keys of one
+     * millisecond keep their own characters. */
+    if (text.hwnd == m->hwnd && text.time == m->time &&
+        !(((DWORD)text.lParam ^ (DWORD)m->lParam) & 0x01ff0000u)) {
+      /* fx-bksp: text recorded before this key's belongs to key downs
+       * already retrieved and never translated (input.c text_push). */
+      if (!translated && i) {
+        for (UINT j = i; j < t->text_count; j++)
+          t->text[j - i] = t->text[j];
+        t->text_count -= i;
+        i = 0;
+        text = t->text[0];
+      }
       u32_queue(t->id, m->hwnd, text.message, text.wParam, text.lParam,
                 QS_POSTMESSAGE, u32_ticks(), text.pt);
       for (UINT j = i + 1; j < t->text_count; j++)
         t->text[j - 1] = t->text[j];
       t->text_count--;
       translated = 1;
-    } else
+    } else if (translated)
+      break; /* fx-bksp: one key's characters are adjacent; the next key's stay */
+    else
       i++;
   }
   if (!translated) {

@@ -1134,6 +1134,22 @@ void ui_fixture_input(HWND window, UINT scancode, UINT ch) {
   if (ch) input_event(w, CIUKI_INPUT_TEXT, ch, 0);
   if (scancode) input_event(w, CIUKI_INPUT_KEY, scancode, 0);
 }
+/* fx-bksp: one key with its TEXT in the shape the transport delivers it:
+ * text >= 0 sends that code (0 is what the desktop's layout pass sent for
+ * Backspace before fx-bksp), text < 0 sends none. */
+void ui_fixture_key(HWND window, UINT scancode, int text);
+void ui_fixture_key(HWND window, UINT scancode, int text) {
+  struct u32_window *w = window ? u32_window(window) : 0;
+  for (UINT i = 0; !window && i < U32_WINDOWS; i++) {
+    struct u32_window *c = &u32_windows[i];
+    if (c->handle && !c->parent && (c->style & 0x10000000u) && !(c->style & 0x08000000u) && (!w || c->z > w->z))
+      w = c;
+  }
+  if (!w || in_tail - in_head > 250) return;
+  input_event(w, CIUKI_INPUT_KEY, scancode, 1);
+  if (text >= 0) input_event(w, CIUKI_INPUT_TEXT, (UINT)text, 0);
+  input_event(w, CIUKI_INPUT_KEY, scancode, 0);
+}
 /* win16fix: the operator's mouse resting/moving over a program window: one
  * motion event (surface coordinates x, y) for the topmost visible enabled
  * top-level window, or for `window`, as the desktop sends DESK_MOTION. */
@@ -6392,6 +6408,7 @@ static void test_production_gdi(void) {
 #include "w32r4_test.inc"
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
+#include "bksp_test.inc" /* fx-bksp */
 #include "xprocwin_test.inc" /* fx-xprocwin */
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
@@ -7905,6 +7922,7 @@ static void run(void) {
   test_imm();
   test_modal_prompt_wire();
   test_instfocus();
+  test_bksp(); /* fx-bksp */
   test_lifecycle();
   test_victim_send_frame();
   test_class_table();

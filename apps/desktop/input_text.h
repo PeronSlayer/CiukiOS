@@ -87,6 +87,37 @@ static inline unsigned ciuki_input_compose_layout(int layout, unsigned *pending,
     out[0]=ch;return 1;
 }
 
+/* fx-bksp: the characters of the keys whose character is a control
+ * character in every layout, as Windows TranslateMessage/ToUnicode makes
+ * them from the CONTROL column of the layout's virtual-key table (US
+ * kbdus.c aVkToWch*: VK_BACK '\b' / Ctrl 0x7f, VK_TAB '\t' (no Ctrl
+ * character), VK_RETURN '\r' / Ctrl '\n', VK_ESCAPE 0x1b with any modifier,
+ * VK_CANCEL (Ctrl+Break) 0x03). `code` is the public set-1 code (E0 keys
+ * | 0x100). Returns the character, -1 when the chord makes none, or -2 when
+ * the key is not one of them (the layout decides). */
+static inline int ciuki_input_control_key(unsigned code, int ctrl)
+{
+    switch (code) {
+    case 0x0e: return ctrl ? 0x7f : 0x08;          /* Backspace */
+    case 0x0f: return ctrl ? -1 : 0x09;            /* Tab */
+    case 0x1c: case 0x11c: return ctrl ? 0x0a : 0x0d;   /* Enter, keypad Enter */
+    case 0x01: return 0x1b;                        /* Esc */
+    case 0x146: return 0x03;                       /* Ctrl+Break (VK_CANCEL) */
+    default: return -2;
+    }
+}
+/* fx-bksp: the character of a Ctrl chord (no AltGr) on a key whose layout
+ * character is `ch`: Ctrl+A..Z 0x01..0x1a, Ctrl+[ \ ] 0x1b..0x1d, Ctrl+^
+ * 0x1e, Ctrl+_ 0x1f, Ctrl+@ 0x00 (the '@'..'_' row of the CONTROL column),
+ * Ctrl+Space a space; -1 when the chord makes no character (Ctrl+1,
+ * Ctrl+;). */
+static inline int ciuki_input_ctrl_char(unsigned ch)
+{
+    if (ch == ' ') return ' ';
+    if (ch >= 'a' && ch <= 'z') ch -= 32;
+    return ch >= '@' && ch <= '_' ? (int)(ch & 31) : -1;
+}
+
 static inline unsigned ciuki_input_utf8(unsigned cp, char out[5])
 {
     if(cp<128){out[0]=(char)cp;out[1]=0;return 1;}
