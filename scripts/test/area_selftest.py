@@ -42,8 +42,11 @@ ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "config/area-selftest.lst"
 INVENTORY = ROOT / "docs/design/os-feature-inventory.md"
 KINDS = ("program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files", "game",
-         "logon", "session", "ui")
-GAME_RECIPES = ("q3menu", "q3demo", "hl", "worms")   # fx-gamecheck: model.h AT_GAME_NAMES
+         "logon", "session", "ui", "desk")
+GAME_RECIPES = ("q3menu", "q3demo", "hl", "worms", "q3keys", "hlnew", "wormsmatch", "scinstall")   # fx-gamecheck, fx-t23verify: model.h AT_GAME_NAMES
+DESK_RECIPES = ("newfile",)   # fx-t23verify: model.h AT_DESK_RECIPES
+PREDICATES = 6                # apps/areatest/model.h AT_PREDICATES (fx-t23verify)
+ROUTE = re.compile(r"^(?:[1-9][0-9]{0,2}(?:\+[1-9][0-9]{0,2}){0,5})(?:_[1-9][0-9]{0,2}(?:\+[1-9][0-9]{0,2}){0,5})*$")   # model.c at_game_route
 STATUSES = ("PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL")
 ROW_ID = re.compile(r"^[A-Z][A-Z0-9]*-[0-9]+[a-z]?$")
 CHECK_ID = re.compile(r"^[a-z0-9._-]{1,31}$")
@@ -96,7 +99,8 @@ UI_VERBS = ("mkdir", "mkfile", "mktext", "binpolicy", "open", "settle", "close",
             "gone", "title", "shot", "exists", "absent", "size", "text", "readonly", "writable", "count", "dirs", "link", "alias",
             "wait", "run", "contains", "same")
 UI_KEYS = {"ctrl", "shift", "alt", "enter", "esc", "tab", "space", "backspace", "del", "delete", "ins", "home", "end", "pgup",
-           "pgdn", "up", "down", "left", "right", "apps", "win", "f11", "f12", "dot", *(f"f{n}" for n in range(1, 11))}
+           "pgdn", "up", "down", "left", "right", "apps", "win", "f11", "f12", "dot", *(f"f{n}" for n in range(1, 11)),
+           *(f"kp{n}" for n in range(10)), "numlock"}   # fx-t23verify: the keypad digits and NumLock
 UI_WINDOW = {"settle", "close", "keys", "type", "alt", "letter", "dialog", "gone", "title", "shot"}
 UI_TYPEABLE = re.compile(r"^[A-Za-z0-9. ]+$")
 UI_REL = re.compile(r"^[A-Za-z0-9 ._/-]+$")
@@ -271,8 +275,8 @@ def parse_manifest(text: str) -> Manifest:
                     setattr(c, key, value)
                 elif key in ("expect", "reject"):
                     getattr(c, key).append(value)
-                    if len(getattr(c, key)) > 4:   # apps/areatest/model.h AT_PREDICATES
-                        raise ManifestError(f"line {number}: more than four {key} predicates")
+                    if len(getattr(c, key)) > PREDICATES:
+                        raise ManifestError(f"line {number}: more than {PREDICATES} {key} predicates")
                 elif key == "rows":
                     c.rows = [r for r in value.split(",") if r]
                     if len(c.rows) > 12 or len(set(c.rows)) != len(c.rows) or not all(ROW_ID.match(r) for r in c.rows):
@@ -298,6 +302,12 @@ def parse_manifest(text: str) -> Manifest:
                     raise ManifestError(f"line {number}: {c.id} needs an absolute program=")
                 if c.arg.split(" ", 1)[0] not in GAME_RECIPES:
                     raise ManifestError(f"line {number}: {c.id} needs arg=<recipe>")
+                if c.arg.split(" ", 1)[0] == "wormsmatch":   # the front end's key route is part of the recipe
+                    keys = [w[5:] for w in c.arg.split(" ")[1:] if w.startswith("keys=")]
+                    if not keys or not ROUTE.match(keys[0]) or any(int(v) > 767 for v in re.split(r"[+_]", keys[0])):
+                        raise ManifestError(f"line {number}: {c.id} wormsmatch needs keys=<chords>")
+            if c.kind == "desk" and c.arg not in DESK_RECIPES:
+                raise ManifestError(f"line {number}: {c.id} needs arg=<recipe>")
             if (c.kind == "ui") != bool(c.steps):
                 raise ManifestError(f"line {number}: steps= belongs to a ui check, which needs it")
             if c.kind == "ui":
@@ -640,7 +650,7 @@ def build_index(directory: Path, report_path: Path | None, manifest: Manifest, m
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("check-manifest", "sync"):
+    for name in ("check-manifest", "validate", "sync"):   # fx-t23verify: validate = check-manifest (directive wording)
         p = sub.add_parser(name)
         p.add_argument("--manifest", type=Path, default=MANIFEST)
         p.add_argument("--inventory", type=Path, default=INVENTORY)
@@ -678,7 +688,7 @@ def main(argv=None) -> int:
             print(f"missing picture {name}")
         print(f"shots-index: {listed} listed, {len(unlisted)} not in the report, {len(missing)} missing -> {index}")
         return 1 if missing else (0 if listed + len(unlisted) else 2)
-    if args.command == "check-manifest":
+    if args.command in ("check-manifest", "validate"):
         problems = check_manifest(manifest, inventory_rows(args.inventory.read_text()))
         for p in problems:
             print(p)

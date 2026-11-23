@@ -353,12 +353,16 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         reply(d, i, p->serial, p->request, desk_shell_areatest_standby(d), NULL, 0);
         return;
     case DESK_AT_INPUT: {
-        if (p->values[0] != CIUKI_INPUT_KEY || !p->values[1] || p->values[1] > 767 || p->values[2] > 2) {
+        /* fx-t23verify: the TEXT a keyboard's press is followed by (i8042.c key_emit), so a Win32/Win16 edit
+         * gets its characters through the desktop's layout pass exactly as from the keyboard */
+        int text = p->values[0] == CIUKI_INPUT_TEXT;
+        if (text ? !p->values[1] || p->values[1] > 127 || p->values[2] :
+                   p->values[0] != CIUKI_INPUT_KEY || !p->values[1] || p->values[1] > 767 || p->values[2] > 2) {
             reply(d, i, p->serial, p->request, -EINVAL, NULL, 0); return;
         }
         struct ciuki_input_event e;
         memset(&e, 0, sizeof(e));
-        e.type = CIUKI_INPUT_KEY; e.code = (int32_t)p->values[1]; e.value = (int32_t)p->values[2];
+        e.type = text ? CIUKI_INPUT_TEXT : CIUKI_INPUT_KEY; e.code = (int32_t)p->values[1]; e.value = text ? 0 : (int32_t)p->values[2];
         e.monotonic_ns = d->now_ns;
         desk_input(d, &e);
         reply(d, i, p->serial, p->request, 0, NULL, 0);
@@ -369,6 +373,13 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         int r = desk_shell_areatest_end_task(d, v);
         for (unsigned n = 0; n < DESK_AT_END_TASK_BYTES / 4; n++) desk_put32(payload + n * 4, v[n]);
         reply(d, i, p->serial, p->request, r, payload, r ? 0 : DESK_AT_END_TASK_BYTES);
+        return;
+    }
+    case DESK_AT_DESKTOP: {   /* fx-t23verify: desk.newfile */
+        if (p->values[0] > 1) { reply(d, i, p->serial, p->request, -EINVAL, NULL, 0); return; }
+        unsigned n = 0;
+        int r = desk_shell_areatest_desktop(d, p->values[0], payload, sizeof(payload), &n);
+        reply(d, i, p->serial, p->request, r, payload, r ? 0 : n);
         return;
     }
     case DESK_AT_MENU_SHOW: {   /* fx-areashots */

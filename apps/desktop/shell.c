@@ -8926,5 +8926,40 @@ int desk_shell_areatest_end_task(const struct desktop *d, uint32_t out[11])
     return 0;
 }
 
+/* fx-t23verify: DESK_AT_DESKTOP (protocol.h). Action 1 is what a user does to reach New > Text file from the
+ * keyboard: the desktop takes the focus (Win+D's place), nothing is selected (a click on the background), and
+ * Shift+F10 opens the background's menu (desktop_menu_key, KB-8). Action 0 reports the inline name editor. */
+int desk_shell_areatest_desktop(struct desktop *d, unsigned action, uint8_t *out, size_t cap, unsigned *n)
+{
+    *n = 0;
+    if (!d->shell) return -ENODEV;
+    struct desk_folder *f = d->sh.folder;
+    if (action == 1) {
+        if (d->power.state) return -EBUSY;
+        if (!f || !d->sh.cfg.desktop_icons) return -ENODEV;
+        if (f->busy || f->action) return -EBUSY;
+        desk_menu_close(d);
+        desk_focus(d, -1);
+        for (int k = 0; k < d->sh.icon_count; k++) if (d->sh.icons[k].selected) mark(d, k, 0);
+        d->sh.icon_selected = -1;
+        desktop_menu_key(d);
+        return d->sh.levels > 0 && d->sh.menus[0].kind == SH_MENU_DESKTOP ? 0 : -EIO;
+    }
+    if (cap < 7) return -ENOSPC;
+    uint32_t flags = (f && f->editing >= 0 && (unsigned)f->editing < f->model.count ? DESK_AT_DESKTOP_EDITING : 0u) |
+                     (d->sh.levels > 0 ? DESK_AT_DESKTOP_MENU : 0u);
+    for (unsigned k = 0; k < 4; k++) out[k] = (uint8_t)(flags >> (8 * k));
+    size_t at = 4;
+    const char *parts[3] = {f ? f->model.path : "", (flags & DESK_AT_DESKTOP_EDITING) ? f->editing_name : "",
+                            (flags & DESK_AT_DESKTOP_EDITING) ? f->edit : ""};
+    for (unsigned k = 0; k < 3; k++) {
+        size_t room = cap - at - (2u - k), len = strlen(parts[k]);   /* the later parts keep their NUL */
+        if (len >= room) len = room ? room - 1 : 0;
+        memcpy(out + at, parts[k], len); at += len; out[at++] = 0;
+    }
+    *n = (unsigned)at;
+    return 0;
+}
+
 #include "logon.inc"
 #include "taskbar_custom.inc"

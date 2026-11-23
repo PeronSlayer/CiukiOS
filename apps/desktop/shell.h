@@ -487,6 +487,9 @@ int desk_shell_areatest_menu_show(struct desktop *, unsigned depth, int kind, co
 int desk_shell_areatest_standby(struct desktop *);
 /* fx-q3stab round 2: DESK_AT_END_TASK_DIALOG (protocol.h): the open End Task dialog as 11 payload words; -ENOENT none. */
 int desk_shell_areatest_end_task(const struct desktop *, uint32_t out[11]);
+/* fx-t23verify: DESK_AT_DESKTOP (protocol.h): action 0 the inline editor's state into `out` (*n bytes), 1 opens
+ * the desktop background's menu. */
+int desk_shell_areatest_desktop(struct desktop *, unsigned action, uint8_t *out, size_t cap, unsigned *n);
 int desk_shell_wheel(struct desktop *, int detents);   /* wheel over the focused built-in window; 1 when consumed */
 int desk_internal_click(struct desktop *, int index, int32_t x, int32_t y);
 void desk_shell_scale_motion(struct desktop *, int32_t *dx, int32_t *dy);
